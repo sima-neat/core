@@ -98,9 +98,8 @@ RUN_TEST("graph_migration_phase3_lifecycle_backpressure_test", [] {
         break;
       }
     }
-    const auto stats_after_burst = simaai::neat::run_internal::input_stats(run);
-    require(saw_reject || stats_after_burst.dropped_frames > 0 ||
-                stats_after_burst.push_failures > 0,
+    // input_stats().dropped_frames counts inputs waiting for a format change, not overflow.
+    require(saw_reject || simaai::neat::run_internal::stats(run).inputs_dropped > 0,
             "rapid non-blocking push burst at queue_depth=1 should reject or record a drop");
     require(run.running(), "try_push backpressure must leave the connected Run active");
     require(run.last_error().empty(), "try_push backpressure must not latch a connected-Run error");

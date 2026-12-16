@@ -21,8 +21,11 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <future>
 #include <mutex>
+#include <stdexcept>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -41,11 +44,34 @@ struct PolicyProbeResult {
   int accepted = 0;
   bool saw_false = false;
   std::uint64_t inputs_dropped = 0;
+  std::vector<simaai::neat::InputDropInfo> drops;
 };
 
-simaai::neat::Run make_async_rgb_run_with_policy(const simaai::neat::Tensor& seed,
-                                                 simaai::neat::OverflowPolicy overflow_policy,
-                                                 int queue_depth = 1) {
+// Records every on_input_drop call. Callbacks of one try_push run on the pushing thread.
+struct DropLog {
+  std::mutex mu;
+  std::vector<simaai::neat::InputDropInfo> drops;
+  std::function<void(const simaai::neat::InputDropInfo&)> callback() {
+    return [this](const simaai::neat::InputDropInfo& info) {
+      std::lock_guard lock(mu);
+      drops.push_back(info);
+    };
+  }
+  std::vector<simaai::neat::InputDropInfo> snapshot() {
+    std::lock_guard lock(mu);
+    return drops;
+  }
+};
+
+const char* overflow_reason(simaai::neat::OverflowPolicy policy) {
+  return policy == simaai::neat::OverflowPolicy::KeepLatest ? "overflow_keep_latest"
+                                                            : "overflow_drop_incoming";
+}
+
+simaai::neat::Run make_async_rgb_run_with_policy(
+    const simaai::neat::Tensor& seed, simaai::neat::OverflowPolicy overflow_policy,
+    int queue_depth = 1,
+    std::function<void(const simaai::neat::InputDropInfo&)> on_input_drop = {}) {
   using namespace simaai::neat;
 
   Graph graph;
@@ -63,6 +89,7 @@ simaai::neat::Run make_async_rgb_run_with_policy(const simaai::neat::Tensor& see
   run_opt.queue_depth = queue_depth;
   run_opt.overflow_policy = overflow_policy;
   run_opt.advanced.copy_input = true;
+  run_opt.on_input_drop = std::move(on_input_drop);
 
   return graph.build(TensorList{seed}, run_opt);
 }
@@ -81,7 +108,8 @@ PolicyProbeResult probe_policy(simaai::neat::OverflowPolicy policy, PushPath pat
   using namespace simaai::neat;
 
   const Tensor seed = make_color_tensor(64, 48, ImageSpec::PixelFormat::RGB, 0x4A);
-  Run run = make_async_rgb_run_with_policy(seed, policy, 1);
+  DropLog log;
+  Run run = make_async_rgb_run_with_policy(seed, policy, 1, log.callback());
   cv::Mat mat_seed(48, 64, CV_8UC3, cv::Scalar(40, 100, 180));
   const Sample sample_seed = tensor_to_sample(seed);
 
@@ -127,7 +155,31 @@ PolicyProbeResult probe_policy(simaai::neat::OverflowPolicy policy, PushPath pat
 
   result.inputs_dropped = run_internal::stats(run).inputs_dropped;
   run.stop();
+  result.drops = log.snapshot();
   return result;
+}
+
+// Every counted overflow is reported once, as the input the queue actually held: a raw image
+// as a Tensor, a TensorList as the TensorSet Sample it becomes, a Sample as itself, and an
+// opaque holder as Unknown. None of them carries a frame ID, so it stays -1.
+void require_overflow_records(const PolicyProbeResult& result, simaai::neat::OverflowPolicy policy,
+                              simaai::neat::SampleKind kind, const std::string& path) {
+  using namespace simaai::neat;
+  require(result.drops.size() == result.inputs_dropped,
+          path + ": one on_input_drop call per counted drop");
+  for (const auto& drop : result.drops) {
+    require(drop.reason == overflow_reason(policy), path + ": wrong drop reason " + drop.reason);
+    require(drop.kind == kind, path + ": wrong dropped input kind");
+    require(drop.frame_id == -1 && drop.stream_id == "default" && drop.port_name == "default",
+            path + ": an input without identity must report the default ingress");
+    if (kind == SampleKind::Unknown) {
+      require(drop.media_type.empty() && drop.format.empty() && drop.width == -1 &&
+                  drop.height == -1 && drop.depth == -1,
+              path + ": an opaque holder has no media description");
+    } else {
+      require(drop.width == 64 && drop.height == 48, path + ": wrong dropped input geometry");
+    }
+  }
 }
 
 void require_policy_parity(simaai::neat::OverflowPolicy policy, bool expect_backpressure_false,
@@ -153,6 +205,11 @@ void require_policy_parity(simaai::neat::OverflowPolicy policy, bool expect_back
   require(tensor.accepted > 0, "Tensor path accepted no input");
   require(sample.accepted > 0, "Sample path accepted no input");
   require(holder.accepted > 0, "Holder path accepted no input");
+
+  require_overflow_records(mat, policy, simaai::neat::SampleKind::Tensor, "Mat");
+  require_overflow_records(tensor, policy, simaai::neat::SampleKind::TensorSet, "TensorList");
+  require_overflow_records(sample, policy, simaai::neat::SampleKind::Tensor, "Sample");
+  require_overflow_records(holder, policy, simaai::neat::SampleKind::Unknown, "Holder");
 
   if (expect_drops) {
     require(mat.inputs_dropped > 0, "Mat path expected dropped inputs");
@@ -186,8 +243,9 @@ simaai::neat::Sample make_tensor_pair(int id) {
   return sample;
 }
 
-simaai::neat::Run make_tensor_pair_run(const simaai::neat::Sample& seed,
-                                       simaai::neat::OverflowPolicy policy) {
+simaai::neat::Run
+make_tensor_pair_run(const simaai::neat::Sample& seed, simaai::neat::OverflowPolicy policy,
+                     std::function<void(const simaai::neat::InputDropInfo&)> on_input_drop = {}) {
   using namespace simaai::neat;
   InputOptions input;
   input.payload_type = PayloadType::Tensor;
@@ -200,6 +258,7 @@ simaai::neat::Run make_tensor_pair_run(const simaai::neat::Sample& seed,
   options.queue_depth = 1;
   options.overflow_policy = policy;
   options.advanced.copy_input = true;
+  options.on_input_drop = std::move(on_input_drop);
   return graph.build(Sample{seed}, options);
 }
 
@@ -222,8 +281,21 @@ void runner_try_push_preserves_policy_and_ownership(simaai::neat::OverflowPolicy
                                                     bool tensor_list) {
   using namespace simaai::neat;
   const Sample seed = make_tensor_pair(7);
-  Run run = make_tensor_pair_run(seed, policy);
-  auto core = std::const_pointer_cast<runtime::RunCore>(run_internal::core(run));
+  std::vector<InputDropInfo> drops;
+  std::shared_ptr<runtime::RunCore> core;
+  bool queue_lock_free = true;
+  std::int64_t queued_at_report = -1;
+  // The callback runs after admission released the queue lock. It throws to show that its
+  // exception does not change the admission result.
+  Run run = make_tensor_pair_run(seed, policy, [&](const InputDropInfo& info) {
+    drops.push_back(info);
+    std::unique_lock queue_lock(core->pipeline.in_mu, std::try_to_lock);
+    queue_lock_free = queue_lock.owns_lock();
+    if (queue_lock_free && !core->pipeline.in_queue.empty())
+      queued_at_report = core->pipeline.in_queue.front().msg.frame_id;
+    throw std::runtime_error("on_input_drop test exception");
+  });
+  core = std::const_pointer_cast<runtime::RunCore>(run_internal::core(run));
   Model::Runner runner(std::move(run));
   auto submit = [&](const Sample& sample) {
     return tensor_list ? runner.try_push(sample.tensors) : runner.try_push(sample);
@@ -284,6 +356,21 @@ void runner_try_push_preserves_policy_and_ownership(simaai::neat::OverflowPolicy
   require(old_storage.expired() == replaces, "Only replacement may release queued storage");
   require(core->inputs_dropped.load() == (policy == OverflowPolicy::Block ? 0U : 1U),
           "Runner must preserve drop accounting");
+  require(drops.size() == core->inputs_dropped.load(), "Runner must report each counted drop");
+  if (!drops.empty()) {
+    const auto& drop = drops.front();
+    require(queue_lock_free, "on_input_drop must run without the input queue lock");
+    require(drop.reason == overflow_reason(policy), "Runner reported the wrong drop reason");
+    require(drop.kind == SampleKind::TensorSet && drop.port_name == "default",
+            "Runner must report the admitted TensorSet at the default ingress");
+    // DropIncoming refuses the latest pair; KeepLatest evicts the older one.
+    const std::int64_t dropped_id = replaces ? 1 : 2;
+    require(drop.frame_id == (tensor_list ? -1 : dropped_id) &&
+                drop.stream_id == (tensor_list ? "default" : "stream0"),
+            "Runner must report the dropped input's own identity");
+    require(queued_at_report == (tensor_list ? -1 : (replaces ? 2 : 1)),
+            "on_input_drop must run after the input was admitted");
+  }
   {
     std::lock_guard queue_lock(core->pipeline.in_mu);
     require(core->pipeline.in_queue.size() == 1, "Runner must retain one pending sample");
@@ -387,6 +474,8 @@ void named_input_backpressure(simaai::neat::OverflowPolicy policy, Topology topo
   options.queue_depth = 1;
   options.overflow_policy = policy;
   options.output_memory = OutputMemory::Owned;
+  DropLog log;
+  options.on_input_drop = log.callback();
   Run run = graph.build(make_tensor_pair(0), options);
   auto measurement = run.start_measurement();
   // Stall both the consumer and the producer. Once push times out, the last accepted sample
@@ -405,6 +494,7 @@ void named_input_backpressure(simaai::neat::OverflowPolicy policy, Topology topo
           "push must wait for input space under every overflow policy");
   require(run.last_error().empty(), "input timeout must leave the run usable");
   require(run_internal::stats(run).inputs_dropped == 0, "blocking push must preserve queued work");
+  require(log.snapshot().empty(), "a blocking push that times out is not an overflow drop");
 
   const bool replace = policy == OverflowPolicy::KeepLatest;
   const auto submit_start = std::chrono::steady_clock::now();
@@ -412,6 +502,17 @@ void named_input_backpressure(simaai::neat::OverflowPolicy policy, Topology topo
           "try_push must apply the configured policy at named input");
   require(std::chrono::steady_clock::now() - submit_start < std::chrono::seconds(1),
           "try_push must return without waiting for input space");
+  const auto drops = log.snapshot();
+  require(drops.size() == (policy == OverflowPolicy::Block ? 0U : 1U),
+          "graph try_push must report each counted drop once");
+  if (!drops.empty()) {
+    // DropIncoming refuses the new pair; KeepLatest evicts the last accepted, still queued pair.
+    require(drops.front().reason == overflow_reason(policy) &&
+                drops.front().frame_id == (replace ? accepted - 1 : 128) &&
+                drops.front().kind == SampleKind::TensorSet &&
+                drops.front().stream_id == "stream0" && drops.front().port_name == "in",
+            "graph try_push must report the dropped pair with its own identity");
+  }
   const auto drain = [&](int expected) {
     require_tensor_pair(run.pull_tensors("out", 2000), expected);
     if (fanout)
@@ -436,6 +537,141 @@ void named_input_backpressure(simaai::neat::OverflowPolicy policy, Topology topo
           "only policy drops count as dropped inputs");
 }
 
+simaai::neat::Sample make_bundle(std::initializer_list<int> ids) {
+  simaai::neat::Sample bundle;
+  bundle.kind = simaai::neat::SampleKind::Bundle;
+  for (int id : ids)
+    bundle.fields.push_back(make_tensor_pair(id));
+  return bundle;
+}
+
+// A single-pipeline Run admits every item of a Bundle before it reports the first drop, so a
+// callback cannot run between two admissions of one try_push.
+void linear_bundle_reports_after_admission(simaai::neat::OverflowPolicy policy) {
+  using namespace simaai::neat;
+  const Sample seed = make_tensor_pair(7);
+  std::shared_ptr<runtime::RunCore> core;
+  std::vector<std::int64_t> dropped;
+  std::uint64_t dropped_at_first_report = 0;
+  std::int64_t queued_at_first_report = -1;
+  Run run = make_tensor_pair_run(seed, policy, [&](const InputDropInfo& info) {
+    if (dropped.empty()) {
+      dropped_at_first_report = core->inputs_dropped.load();
+      std::lock_guard queue_lock(core->pipeline.in_mu);
+      queued_at_first_report = core->pipeline.in_queue.front().msg.frame_id;
+    }
+    dropped.push_back(info.frame_id);
+  });
+  core = std::const_pointer_cast<runtime::RunCore>(run_internal::core(run));
+  require(run.try_push(seed), "bundle warmup must be accepted");
+  require_tensor_pair(run.pull_tensors(2000), 7);
+
+  // Park the input worker after it dequeued a gate input, leaving one free queue slot.
+  std::unique_lock timing_lock(core->latency_mu);
+  require(run.try_push(seed), "bundle gate input must be accepted");
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  bool parked = false;
+  while (!parked && std::chrono::steady_clock::now() < deadline) {
+    {
+      std::lock_guard queue_lock(core->pipeline.in_mu);
+      parked = core->pipeline.in_queue.empty();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  require(parked, "bundle input worker must reach the gate");
+
+  const auto enqueued_before = core->inputs_enqueued.load();
+  const bool accepted = run.try_push(make_bundle({11, 12, 13}));
+  switch (policy) {
+  case OverflowPolicy::Block:
+    require(!accepted && dropped.empty(), "Block must refuse without reporting a drop");
+    break;
+  case OverflowPolicy::DropIncoming:
+    // 11 fills the queue, 12 is refused, and the call stops before 13.
+    require(!accepted && dropped == std::vector<std::int64_t>{12},
+            "DropIncoming must report only the refused item");
+    require(core->inputs_enqueued.load() == enqueued_before + 1,
+            "DropIncoming must not admit items after the refused one");
+    require(dropped_at_first_report == 1 && queued_at_first_report == 11,
+            "DropIncoming must report after the call's admission");
+    break;
+  case OverflowPolicy::KeepLatest:
+    require(accepted && dropped == std::vector<std::int64_t>{11, 12},
+            "KeepLatest must report each evicted item in order");
+    require(dropped_at_first_report == 2 && queued_at_first_report == 13,
+            "KeepLatest must admit the whole bundle before the first report");
+    break;
+  }
+  {
+    std::lock_guard queue_lock(core->pipeline.in_mu);
+    core->pipeline.in_queue.clear();
+  }
+  run.close_input();
+  timing_lock.unlock();
+  run.close();
+}
+
+// A graph-backed Run reports a Bundle's drops after admitting it and after its public-push
+// guard ended. The callback, or another thread while the callback waits, may close the Run: the
+// call keeps the core alive until it returns.
+void graph_bundle_callback_closes_run(simaai::neat::OverflowPolicy policy,
+                                      bool close_from_other_thread) {
+  using namespace simaai::neat;
+  InputOptions input;
+  input.payload_type = PayloadType::Tensor;
+  input.format = FormatTag::FP32;
+  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+  Graph graph;
+  graph.add(nodes::Input("in", input));
+  graph.add(nodes::Output("out", OutputOptions::EveryFrame(1)));
+  RunOptions options;
+  options.queue_depth = 1;
+  options.overflow_policy = policy;
+  options.output_memory = OutputMemory::Owned;
+  Run run;
+  std::weak_ptr<const runtime::RunCore> weak_core;
+  std::vector<std::int64_t> dropped;
+  std::uint64_t dropped_at_first_report = 0;
+  std::size_t pushes_in_flight_at_first_report = 1;
+  options.on_input_drop = [&](const InputDropInfo& info) {
+    if (dropped.empty()) {
+      if (auto core = std::const_pointer_cast<runtime::RunCore>(weak_core.lock())) {
+        dropped_at_first_report = core->inputs_dropped.load();
+        std::lock_guard lock(core->graph_execution().public_ingress_mu);
+        pushes_in_flight_at_first_report = core->graph_execution().public_pushes_inflight;
+      }
+      if (close_from_other_thread)
+        std::thread([&] { run.close(); }).join();
+      else
+        run.close();
+    }
+    dropped.push_back(info.frame_id);
+  };
+  run = graph.build(make_tensor_pair(0), options);
+  weak_core = run_internal::core(run);
+  require(run_internal::core(run)->graph_execution_ != nullptr,
+          "named input fixture must run as a graph");
+  int accepted = 0;
+  while (accepted < 128 && run.push("in", make_tensor_pair(accepted)))
+    ++accepted;
+  require(accepted > 0 && accepted < 128, "blocking push must time out on a full graph input");
+
+  const bool result = run.try_push("in", make_bundle({900, 901}));
+  if (policy == OverflowPolicy::KeepLatest) {
+    require(result && dropped == std::vector<std::int64_t>{accepted - 1, 900},
+            "graph KeepLatest must report each evicted item after a callback closed the Run");
+    require(dropped_at_first_report == 2,
+            "graph KeepLatest must admit the whole bundle before the first report");
+  } else {
+    require(!result && dropped == std::vector<std::int64_t>{900},
+            "graph DropIncoming must report only the refused item");
+    require(dropped_at_first_report == 1, "graph DropIncoming must report after admission");
+  }
+  require(pushes_in_flight_at_first_report == 0,
+          "on_input_drop must run after the public-push guard ended");
+  require(!run && weak_core.expired(), "the Run closed by the callback must release its core");
+}
+
 } // namespace
 
 RUN_TEST("unit_run_overflow_policy_parity_test", ([] {
@@ -452,6 +688,11 @@ RUN_TEST("unit_run_overflow_policy_parity_test", ([] {
                named_input_backpressure(policy, Topology::DirectFanout);
              for (bool tensor_list : {false, true}) {
                runner_try_push_preserves_policy_and_ownership(policy, tensor_list);
+             }
+             linear_bundle_reports_after_admission(policy);
+             if (policy != OverflowPolicy::Block) {
+               graph_bundle_callback_closes_run(policy, false);
+               graph_bundle_callback_closes_run(policy, true);
              }
            }
            runner_rejects_extra_tensor_inputs();

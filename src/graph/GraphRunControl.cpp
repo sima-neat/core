@@ -1,4 +1,5 @@
 #include "internal/GraphRunState.h"
+#include "pipeline/internal/InputDropReport.h"
 
 #include <stdexcept>
 
@@ -436,6 +437,11 @@ bool GraphRun::push_state(const std::shared_ptr<State>& state, NodeId node_id, P
     return false;
   }
   enforce_graphrun_public_sample_push_transferable(sample, "GraphRun::push");
+  // Room for the report is made before the push, so recording a refusal cannot throw.
+  const auto& on_input_drop = state->core->graph_options.pipeline.on_input_drop;
+  pipeline_internal::InputDropRecords drops;
+  if (on_input_drop)
+    drops.reserve_one();
   state->core->inputs_enqueued.fetch_add(1, std::memory_order_relaxed);
   const auto entry_at = std::chrono::steady_clock::now();
   const bool ok = state->core->graph_push(node_id, port, has_port, sample,
@@ -448,6 +454,11 @@ bool GraphRun::push_state(const std::shared_ptr<State>& state, NodeId node_id, P
     state->core->inputs_pushed.fetch_add(1, std::memory_order_relaxed);
   } else {
     state->core->inputs_dropped.fetch_add(1, std::memory_order_relaxed);
+    // Callers stop at the first refused sample, so this is the end of their push.
+    if (on_input_drop) {
+      drops.add(sample, "graph_push_rejected", "");
+      drops.report(on_input_drop);
+    }
   }
   return ok;
 }
@@ -456,8 +467,10 @@ bool GraphRun::push(NodeId node_id, const Sample& samples) {
   if (samples.empty()) {
     throw std::runtime_error("GraphRun::push: empty sample list");
   }
+  // An on_input_drop callback may stop this GraphRun; keep the state alive for the push.
+  const auto state = state_;
   for (const auto& sample : samples) {
-    if (!push_state(state_, node_id, kInvalidPort, false, sample)) {
+    if (!push_state(state, node_id, kInvalidPort, false, sample)) {
       return false;
     }
   }
@@ -468,8 +481,10 @@ bool GraphRun::push(NodeId node_id, PortId port, const Sample& samples) {
   if (samples.empty()) {
     throw std::runtime_error("GraphRun::push: empty sample list");
   }
+  // An on_input_drop callback may stop this GraphRun; keep the state alive for the push.
+  const auto state = state_;
   for (const auto& sample : samples) {
-    if (!push_state(state_, node_id, port, true, sample)) {
+    if (!push_state(state, node_id, port, true, sample)) {
       return false;
     }
   }

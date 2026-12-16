@@ -11,6 +11,10 @@
 #include <string>
 #include <vector>
 
+namespace simaai::neat::pipeline_internal {
+class InputDropRecords;
+} // namespace simaai::neat::pipeline_internal
+
 namespace simaai::neat::runtime {
 
 struct EdgeRouterOptions {
@@ -19,6 +23,8 @@ struct EdgeRouterOptions {
   // Internal graph handoffs stop the run on a backpressure timeout.
   bool request_stop_on_backpressure = true;
   std::optional<OverflowPolicy> public_try_push_policy;
+  // Owned by the public try_push call; set only when it has an on_input_drop callback.
+  pipeline_internal::InputDropRecords* public_drops = nullptr;
 };
 
 struct EdgeRouterDispatchOptions {

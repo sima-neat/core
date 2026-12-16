@@ -11,6 +11,7 @@
 #include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/GstDataAdapter.h"
 #include "pipeline/internal/GstDiagnosticsUtil.h"
+#include "pipeline/internal/InputDropReport.h"
 #include "pipeline/internal/TensorMath.h"
 #include "pipeline/internal/SampleUtil.h"
 #include "pipeline/internal/TensorUtil.h"
@@ -562,55 +563,76 @@ bool handle_appsrc_push_fail(InputStream::State& st, const char* where, GstFlowR
   return true;
 }
 
-InputDropInfo drop_info_from_spec(const SampleSpec& spec, const char* reason) {
+namespace {
+
+// Describes an input that waits for a format change, for a later on_input_drop report.
+InputDropInfo pending_drop_info(const SampleSpec& spec, const Sample* source) noexcept {
   InputDropInfo info;
-  info.kind = SampleKind::TensorSet;
-  info.media_type = spec.media_type;
-  info.format = spec.format;
+  info.kind = source ? source->kind : SampleKind::Tensor;
   info.width = spec.width;
   info.height = spec.height;
   info.depth = spec.depth;
-  info.reason = reason ? reason : "";
+  if (source)
+    info.frame_id = source->frame_id;
+  try {
+    info.media_type = spec.media_type;
+    info.format = spec.format;
+    if (source) {
+      info.stream_id = source->stream_id;
+      info.port_name = source->port_name;
+    }
+  } catch (...) {
+    // Out of memory: the remaining fields stay unknown.
+  }
   return info;
 }
 
-void notify_drop(InputStream::State& st, const SampleSpec& spec, const char* reason) {
+// Reports a pending input that was dropped. The caller has already released it.
+void notify_pending_drop(InputStream::State& st, InputDropInfo info, const char* reason) noexcept {
   if (!st.opt.on_input_drop)
     return;
-  st.opt.on_input_drop(drop_info_from_spec(spec, reason));
+  try {
+    info.reason = reason;
+  } catch (...) {
+  }
+  pipeline_internal::report_input_drop(st.opt.on_input_drop, info);
 }
+
+} // namespace
 
 void discard_pending_buffer(InputStream::State& st, const char* reason) {
   if (!st.pending_buffer)
     return;
-  if (st.pending_spec.has_value()) {
-    notify_drop(st, *st.pending_spec, reason);
-  }
+  InputDropInfo dropped = std::move(st.pending_drop);
+  st.pending_drop = {};
   release_input_buffer(st.pending_buffer, "discard_pending_buffer");
   st.pending_buffer = nullptr;
   st.pending_spec.reset();
   st.pending_alloc_ns = 0;
   st.pending_map_ns = 0;
   st.pending_copy_ns = 0;
+  notify_pending_drop(st, std::move(dropped), reason);
 }
 
 void queue_pending_buffer(InputStream::State& st, BuiltBuffer pending, const SampleSpec& spec,
-                          const char* reason) {
+                          const char* reason, const Sample* source) {
   if (!pending.buffer) {
     throw std::runtime_error(std::string(reason ? reason : "InputStream") +
                              ": pending buffer missing");
   }
+  std::optional<InputDropInfo> overwritten;
   if (st.pending_buffer) {
-    if (st.pending_spec.has_value()) {
-      notify_drop(st, *st.pending_spec, "pending_regime_overwrite");
-    }
+    overwritten = std::move(st.pending_drop);
     release_input_buffer(st.pending_buffer, "queue_pending_buffer:overwrite");
   }
   st.pending_buffer = pending.buffer;
   st.pending_spec = spec;
+  st.pending_drop = st.opt.on_input_drop ? pending_drop_info(spec, source) : InputDropInfo{};
   st.pending_alloc_ns = pending.alloc_ns;
   st.pending_map_ns = pending.map_ns;
   st.pending_copy_ns = pending.copy_ns;
+  if (overwritten)
+    notify_pending_drop(st, std::move(*overwritten), "pending_regime_overwrite");
 }
 
 bool flush_pending_buffer(InputStream::State& st, const char* where) {
@@ -619,6 +641,7 @@ bool flush_pending_buffer(InputStream::State& st, const char* where) {
   GstBuffer* buf = st.pending_buffer;
   st.pending_buffer = nullptr;
   st.pending_spec.reset();
+  st.pending_drop = {};
   const bool timings = st.timing_enabled;
   if (timings) {
     st.alloc_ns.fetch_add(st.pending_alloc_ns, std::memory_order_relaxed);

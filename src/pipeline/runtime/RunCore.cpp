@@ -11,6 +11,7 @@
 #include "pipeline/internal/BuildTiming.h"
 #include "pipeline/internal/EnvUtil.h"
 #include "pipeline/internal/ErrorUtil.h"
+#include "pipeline/internal/InputDropReport.h"
 #include "pipeline/internal/RealtimeFrameCredit.h"
 #include "pipeline/internal/SampleUtil.h"
 #include "pipeline/internal/TensorTransfer.h"
@@ -1024,6 +1025,8 @@ static bool enqueue_graph_input(RunCore& core, graph::runtime::BlockingQueue<Mes
   using graph::runtime::QueueOffer;
   std::optional<Message> evicted;
   QueueOffer result;
+  if (options.public_drops)
+    options.public_drops->reserve_one();
   {
     auto& execution = core.graph_execution();
     std::lock_guard lock(execution.public_ingress_mu);
@@ -1036,10 +1039,14 @@ static bool enqueue_graph_input(RunCore& core, graph::runtime::BlockingQueue<Mes
   if (result == QueueOffer::ReplacedOldest) {
     pipeline_internal::release_realtime_frame_credits_for_sample(evicted->sample,
                                                                  "async-input-drop-oldest");
-  }
-  if (result == QueueOffer::ReplacedOldest ||
-      (result == QueueOffer::Full && policy == OverflowPolicy::DropIncoming)) {
     core.inputs_dropped.fetch_add(1, std::memory_order_relaxed);
+    if (options.public_drops)
+      options.public_drops->add(evicted->sample, "overflow_keep_latest", "default");
+  } else if (result == QueueOffer::Full && policy == OverflowPolicy::DropIncoming) {
+    // A refused offer leaves `message` with the caller.
+    core.inputs_dropped.fetch_add(1, std::memory_order_relaxed);
+    if (options.public_drops)
+      options.public_drops->add(message.sample, "overflow_drop_incoming", "default");
   }
   return result == QueueOffer::Enqueued || result == QueueOffer::ReplacedOldest;
 }

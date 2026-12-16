@@ -142,6 +142,8 @@ struct InputStream::State {
   int pending_count = 0;
   GstBuffer* pending_buffer = nullptr;
   std::optional<SampleSpec> pending_spec;
+  // The pending input as on_input_drop reports it; filled only when that callback is set.
+  InputDropInfo pending_drop;
   std::uint64_t pending_alloc_ns = 0;
   std::uint64_t pending_map_ns = 0;
   std::uint64_t pending_copy_ns = 0;
@@ -307,11 +309,10 @@ struct BufferUnrefGuard {
   }
 };
 
-InputDropInfo drop_info_from_spec(const SampleSpec& spec, const char* reason);
-void notify_drop(InputStream::State& st, const SampleSpec& spec, const char* reason);
 void discard_pending_buffer(InputStream::State& st, const char* reason);
+// `source` is the Sample being queued, or null for a raw cv::Mat or Tensor.
 void queue_pending_buffer(InputStream::State& st, BuiltBuffer pending, const SampleSpec& spec,
-                          const char* reason);
+                          const char* reason, const Sample* source);
 bool flush_pending_buffer(InputStream::State& st, const char* where);
 BuiltBuffer build_buffer_with_fill(
     InputStream::State& st, const char* where, const std::function<size_t(uint8_t*, size_t)>& fill,

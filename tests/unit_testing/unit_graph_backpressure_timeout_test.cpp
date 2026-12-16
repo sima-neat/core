@@ -92,6 +92,10 @@ RUN_TEST("unit_graph_backpressure_timeout_test", [] {
   run_opt.edge_queue = 1;
   run_opt.push_timeout_ms = 100;
   run_opt.pull_timeout_ms = 20;
+  std::vector<simaai::neat::InputDropInfo> drops;
+  run_opt.pipeline.on_input_drop = [&](const simaai::neat::InputDropInfo& info) {
+    drops.push_back(info);
+  };
   simaai::neat::graph::GraphRun run = simaai::neat::graph::build(std::move(g), run_opt);
 
   simaai::neat::Sample sample;
@@ -101,10 +105,12 @@ RUN_TEST("unit_graph_backpressure_timeout_test", [] {
 
   const auto start = std::chrono::steady_clock::now();
   bool saw_timeout = false;
+  int refused = -1;
   for (int i = 0; i < 200; ++i) {
     sample.frame_id = i;
     if (!run.push(fan, simaai::neat::Sample{sample})) {
       saw_timeout = true;
+      refused = i;
       break;
     }
   }
@@ -116,5 +122,23 @@ RUN_TEST("unit_graph_backpressure_timeout_test", [] {
   require(elapsed_ms < 5000, "graph push backpressure timeout took too long");
   const std::string err = run.last_error();
   require_contains(err, "backpressure timeout", "expected actionable backpressure timeout error");
+  // The refused push is counted as a dropped input and reported once, with its identity.
+  require(drops.size() == 1 && drops.front().reason == "graph_push_rejected" &&
+              drops.front().frame_id == refused &&
+              drops.front().stream_id == "backpressure-timeout" &&
+              drops.front().kind == simaai::neat::SampleKind::Tensor,
+          "a refused GraphRun push must be reported once as graph_push_rejected");
   run.stop();
+
+  // A stopped run refuses the first item of a push; the items after it are never attempted.
+  simaai::neat::Sample stopped;
+  stopped.kind = simaai::neat::SampleKind::Bundle;
+  for (int id : {900, 901}) {
+    sample.frame_id = id;
+    stopped.fields.push_back(sample);
+  }
+  require(!run.push(fan, stopped), "a stopped GraphRun must refuse a push");
+  require(drops.size() == 2 && drops.back().reason == "graph_push_rejected" &&
+              drops.back().frame_id == 900,
+          "a stopped GraphRun must report only the refused item");
 });
