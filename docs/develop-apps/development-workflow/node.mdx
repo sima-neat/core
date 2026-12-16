@@ -371,7 +371,7 @@ Use source-owned groups when the graph should read media by itself. Build those 
 | Raw or encoded H.264/H.265/MJPEG video output | `nodes::groups::VideoSender(...)` / `pyneat.groups.video_sender(...)` | `VideoSenderOptions::FromRaw(encode_options)` or `Passthrough(codec)` | `host`, `channel`, `video_port_base`, encoder/RTP options |
 | RTP/H.264 over UDP output | `nodes::groups::UdpH264OutputGroup(...)` / `pyneat.groups.udp_h264_output_group(...)` | destination host/port when the defaults are not right | `h264_caps`, `payload_type`, `config_interval` |
 
-A variable-rate MP4 can declare no frame rate (`framerate=0/1`), which the decoder refuses. Set `source_fps` on `VideoInputGroupOptions` to the file's rate; a rate declared in the file wins, and frame timestamps are kept.
+A variable-rate MP4 can declare no frame rate (`framerate=0/1`), which the decoder refuses. Set `source_fps` on `VideoInputGroupOptions` to the file's nominal rate, for example `30` for a recording made at 30 fps. A rate declared in the file wins, and frame timestamps are kept. `output_caps.fps` does not help here: it applies after the decoder, which has already refused the stream. A saved graph keeps neither this setting nor the file source role, so after loading, rebuild the group from its options, as for the RTSP groups.
 
 A source-owned graph is a different runtime shape than an app-pushed graph:
 

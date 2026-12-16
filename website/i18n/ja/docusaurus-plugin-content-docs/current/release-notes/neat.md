@@ -17,7 +17,7 @@ SiMa.ai Neat Library のリリースノート。
 - `dtype` を明示しない場合、`Tensor.from_list` は整数を `Int32` に変換するときにオーバーフローが生じると `ValueError` を返すようになりました。表示されたインデックスを確認して値を修正するか、値を正確に保持できるサポート対象のデータ型を選んでください。
 - Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`OutputOptions` と `Model::RouteOptions` にフィールドが追加されました。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
 - PyNeat で `Sample.tensor` または `Sample.tensors` を読み取ると、テンソルのメタデータがコピーされるようになりました。メタデータを編集したら、テンソルまたはリストをサンプルに代入し直してください。テンソルのデータは引き続き共有されます。
-- `VideoInputGroupOptions`にABI 8（`libsima_neat.so.8`）で`source_fps`フィールドが追加されました。C++アプリケーション、プラグイン、Pythonバインディングを対応するヘッダーで再ビルドしてください。フレームレートを宣言しないMP4（`framerate=0/1`）を開くには、このフィールドを設定してください。caps エラーには、拒否された caps が表示されるようになりました。
+- `VideoInputGroupOptions`にABI 8（`libsima_neat.so.8`）で`source_fps`フィールドが追加されました。C++アプリケーション、プラグイン、Pythonバインディングを対応するヘッダーで再ビルドしてください。フレームレートを宣言しないMP4（`framerate=0/1`）を開くには、このフィールドを設定してください。caps エラーには、失敗したステージの前段が現在提示している caps が分かる場合に表示され、ビデオデコーダーのエンコード済み入力がフレームレートを宣言していない場合は `source_fps` が示されるようになりました。
 
 ### グラフの出力名 {#v070-graph-outputs}
 
