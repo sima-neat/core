@@ -3122,6 +3122,11 @@ install(
   DESTINATION share/sima-neat/test-assets/tests/assets/ssd-contract
   COMPONENT extras
 )
+install(
+  FILES "${CMAKE_SOURCE_DIR}/tests/assets/video/h264_bframes_edit_list.mp4"
+  DESTINATION share/sima-neat/test-assets/tests/assets/video
+  COMPONENT extras
+)
 
 # Model-archive, decoder, and codec perf fixtures used by installed tests.
 # Keep install/package jobs self-contained too. Some CI/CD paths package or

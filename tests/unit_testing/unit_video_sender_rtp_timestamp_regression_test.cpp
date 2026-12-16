@@ -7,6 +7,7 @@
 #include "asset_utils.h"
 #include "gst/GstInit.h"
 #include "jpeg_rtp_udp_sink_fixture.h"
+#include "shifted_timeline_fixture.h"
 #include "nodes/common/Caps.h"
 #include "nodes/common/FileInput.h"
 #include "nodes/common/Output.h"
@@ -31,6 +32,7 @@
 #include <initializer_list>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -68,8 +70,9 @@ std::vector<std::int64_t> source_pts_ns() {
 }
 
 // RTP timestamp of the last packet of every access unit, in arrival order, until `count` are read.
-std::vector<std::uint32_t> marker_rtp_timestamps(sima_test::UdpReceiver& receiver,
-                                                 std::size_t count) {
+std::vector<std::uint32_t>
+marker_rtp_timestamps(sima_test::UdpReceiver& receiver, std::size_t count,
+                      std::vector<std::chrono::steady_clock::time_point>* arrivals = nullptr) {
   std::vector<std::uint32_t> timestamps;
   std::string packet;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
@@ -79,6 +82,8 @@ std::vector<std::uint32_t> marker_rtp_timestamps(sima_test::UdpReceiver& receive
     const auto* bytes = reinterpret_cast<const std::uint8_t*>(packet.data());
     if ((bytes[1] & 0x80) == 0)
       continue;
+    if (arrivals)
+      arrivals->push_back(std::chrono::steady_clock::now());
     timestamps.push_back((std::uint32_t{bytes[4]} << 24) | (std::uint32_t{bytes[5]} << 16) |
                          (std::uint32_t{bytes[6]} << 8) | std::uint32_t{bytes[7]});
   }
@@ -100,12 +105,10 @@ std::vector<std::uint32_t> sent_rtp_timestamps() {
   return timestamps;
 }
 
-void passthrough_rtp_follows_sample_pts() {
-  const auto pts = source_pts_ns();
-  require(pts.front() > 0, "fixture must start at a non-zero presentation timestamp");
-
-  const auto rtp = sent_rtp_timestamps();
-  require(rtp.size() == pts.size(), "expected one marker packet per frame, got " +
+// Every frame's RTP timestamp is its PTS at 90 kHz, give or take one tick.
+void require_rtp_follows_pts(const std::vector<std::uint32_t>& rtp,
+                             const std::vector<std::int64_t>& pts, const std::string& label) {
+  require(rtp.size() == pts.size(), label + ": expected one marker packet per frame, got " +
                                         std::to_string(rtp.size()) + " for " +
                                         std::to_string(pts.size()) + " frames");
   std::string mismatches;
@@ -119,7 +122,13 @@ void passthrough_rtp_follows_sample_pts() {
                     " (" + std::to_string(diff) + " ticks)";
     }
   }
-  require(mismatches.empty(), "rtp timestamps differ from Sample.pts_ns:" + mismatches);
+  require(mismatches.empty(), label + ": rtp timestamps differ from the PTS:" + mismatches);
+}
+
+void passthrough_rtp_follows_sample_pts() {
+  const auto pts = source_pts_ns();
+  require(pts.front() > 0, "fixture must start at a non-zero presentation timestamp");
+  require_rtp_follows_pts(sent_rtp_timestamps(), pts, "passthrough");
 }
 
 GstSegment offset_time_segment() {
@@ -138,14 +147,15 @@ GstSegment offset_time_segment() {
   return segment;
 }
 
-// Runs the probe on `event` the way a pad would and returns the event left in the probe info.
-GstEvent* run_probe(GstEvent* event) {
+// Runs a probe on `event` the way a pad would and returns the event left in the probe info.
+GstEvent* run_probe(
+    GstEvent* event,
+    GstPadProbeCallback probe = simaai::neat::pipeline_internal::rewrite_segment_to_pts_timeline,
+    gpointer element = nullptr) {
   GstPadProbeInfo info{};
   info.type = GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM;
   info.data = event;
-  require(simaai::neat::pipeline_internal::rewrite_segment_to_pts_timeline(
-              nullptr, &info, nullptr) == GST_PAD_PROBE_OK,
-          "probe must let the event through");
+  require(probe(nullptr, &info, element) == GST_PAD_PROBE_OK, "probe must let the event through");
   return GST_PAD_PROBE_INFO_EVENT(&info);
 }
 
@@ -210,6 +220,47 @@ void segment_probe_replaces_only_shifted_time_segments() {
   gst_event_unref(replaced);
 }
 
+// Sends a shifted segment to `sink` and requires the pad to hold a zero-based one afterwards.
+void require_shifted_segment_zeroed(GstPad* sink, const std::string& label) {
+  const GstSegment shifted = shifted_timeline_fixture::edit_segment(GST_SECOND, 0);
+  gst_pad_send_event(sink, gst_event_new_segment(&shifted));
+  GstEvent* sticky = gst_pad_get_sticky_event(sink, GST_EVENT_SEGMENT, 0);
+  require(sticky != nullptr, label + ": no segment reached the payloader");
+  const GstSegment* seen = nullptr;
+  gst_event_parse_segment(sticky, &seen);
+  require(seen && seen->start == 0 && seen->time == 0 && seen->base == 0,
+          label + ": payloader saw a shifted segment");
+  gst_event_unref(sticky);
+}
+
+// The sink variant moves the difference into ts-offset and resets only what it moved.
+void sink_ts_offset_follows_the_segment() {
+  simaai::neat::gst_init_once();
+  using shifted_timeline_fixture::edit_segment;
+  using simaai::neat::pipeline_internal::rewrite_sink_segment_to_pts_timeline;
+  GstElement* sink = gst_element_factory_make("fakesink", nullptr);
+  require(sink != nullptr, "fakesink is not available");
+  auto offset_after = [&](GstClockTime start, GstClockTime base) {
+    const GstSegment segment = edit_segment(start, base);
+    GstEvent* left =
+        run_probe(gst_event_new_segment(&segment), rewrite_sink_segment_to_pts_timeline, sink);
+    gst_event_unref(left);
+    gint64 offset = 0;
+    g_object_get(sink, "ts-offset", &offset, nullptr);
+    return offset;
+  };
+  const gint64 preset = 12345;
+  g_object_set(sink, "ts-offset", preset, nullptr);
+  require(offset_after(0, 0) == preset, "a zero-based stream must keep the offset that was set");
+  require(offset_after(2070 * GST_MSECOND, 0) == -2070 * static_cast<gint64>(GST_MSECOND),
+          "a segment starting at 2.07 s needs an offset of -2.07 s");
+  require(offset_after(70 * GST_MSECOND, GST_SECOND) == 930 * static_cast<gint64>(GST_MSECOND),
+          "the next edit (start 0.07 s, base 1 s) needs an offset of +0.93 s");
+  require(offset_after(0, 0) == 0,
+          "a zero-based segment after a shifted one must reset the offset");
+  gst_object_unref(sink);
+}
+
 // The payloader is found by factory, whatever its element name or nesting.
 void attached_probe_zeroes_segment_on_any_payloader() {
   simaai::neat::gst_init_once();
@@ -228,16 +279,14 @@ void attached_probe_zeroes_segment_on_any_payloader() {
 
     GstPad* sink = gst_element_get_static_pad(pay, "sink");
     gst_element_set_state(pipeline, GST_STATE_PAUSED);
-    const GstSegment shifted = offset_time_segment();
     gst_pad_send_event(sink, gst_event_new_stream_start("t"));
-    gst_pad_send_event(sink, gst_event_new_segment(&shifted));
-    GstEvent* sticky = gst_pad_get_sticky_event(sink, GST_EVENT_SEGMENT, 0);
-    require(sticky != nullptr, std::string(factory) + ": no segment reached the payloader");
-    const GstSegment* seen = nullptr;
-    gst_event_parse_segment(sticky, &seen);
-    require(seen && seen->start == 0 && seen->time == 0 && seen->base == 0,
-            std::string(factory) + ": payloader saw a shifted segment");
-    gst_event_unref(sticky);
+    require_shifted_segment_zeroed(sink, factory);
+    if (std::string(factory) == simaai::neat::internal::kJpegRtpUdpSinkFactory) {
+      gint64 offset = 0;
+      g_object_get(pay, "ts-offset", &offset, nullptr);
+      require(offset == -static_cast<gint64>(GST_SECOND),
+              "the sink must take the shift into its ts-offset");
+    }
     gst_element_set_state(pipeline, GST_STATE_NULL);
     gst_object_unref(sink);
     gst_object_unref(pipeline);
@@ -344,100 +393,157 @@ void elements_after_payloader_see_the_upstream_segment() {
   }
 }
 
-// Moves the stream one second ahead: buffer PTS/DTS and the segment start, as a source with a
-// start offset would.
-GstPadProbeReturn shift_timeline_one_second(GstPad*, GstPadProbeInfo* info, gpointer) {
-  if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) {
-    GstBuffer* buffer = gst_buffer_make_writable(GST_PAD_PROBE_INFO_BUFFER(info));
-    GST_BUFFER_PTS(buffer) += GST_SECOND;
-    if (GST_BUFFER_DTS_IS_VALID(buffer))
-      GST_BUFFER_DTS(buffer) += GST_SECOND;
-    GST_PAD_PROBE_INFO_DATA(info) = buffer;
-    return GST_PAD_PROBE_OK;
+using shifted_timeline_fixture::Edit;
+
+std::vector<std::int64_t> edit_pts(const std::vector<Edit>& edits) {
+  std::vector<std::int64_t> pts;
+  for (const Edit& edit : edits) {
+    for (int frame = 0; frame < edit.frames; ++frame)
+      pts.push_back(static_cast<std::int64_t>(shifted_timeline_fixture::frame_pts(edit, frame)));
   }
+  return pts;
+}
+
+// `frames` encoded frames whose timeline the shift element sets from the edit list.
+std::string shifted_source(int frames, const std::string& encoder) {
+  return "videotestsrc num-buffers=" + std::to_string(frames) +
+         " ! video/x-raw,format=I420,width=160,height=96,framerate=30/1 ! " + encoder + " ! " +
+         shifted_timeline_fixture::kElement;
+}
+
+// What came out of one shifted JPEG pipeline.
+struct JpegRun {
+  std::vector<std::uint32_t> rtp;
+  std::vector<std::chrono::steady_clock::time_point> at;
+  std::vector<shifted_timeline_fixture::Produced> produced;
+  std::vector<std::pair<GstClockTime, GstClockTime>> segments_after; // (start, base) of "after"
+  gint64 ts_offset = 0;                                              // of the element "snk"
+};
+
+GstPadProbeReturn note_segment(GstPad*, GstPadProbeInfo* info, gpointer run) {
   GstEvent* event = GST_PAD_PROBE_INFO_EVENT(info);
   if (event && GST_EVENT_TYPE(event) == GST_EVENT_SEGMENT) {
-    const GstSegment* in = nullptr;
-    gst_event_parse_segment(event, &in);
-    GstSegment shifted = *in;
-    shifted.start = GST_SECOND;
-    shifted.time = 0;
-    shifted.position = GST_SECOND;
-    GstEvent* replacement = gst_event_new_segment(&shifted);
-    gst_event_unref(event);
-    GST_PAD_PROBE_INFO_DATA(info) = replacement;
+    static_cast<JpegRun*>(run)->segments_after.emplace_back(segment_of(event)->start,
+                                                            segment_of(event)->base);
   }
   return GST_PAD_PROBE_OK;
 }
 
-// JPEG frames whose timeline starts at one second, sent through `tail`; returns the marker RTP
-// timestamps seen on the wire.
-std::vector<std::uint32_t> shifted_jpeg_rtp_timestamps(const std::string& tail_format) {
+// Sends the frames of `edits` through the shift element and `tail_format` (one %d: the port).
+JpegRun run_jpeg_through(const std::vector<Edit>& edits, const std::string& tail_format) {
+  shifted_timeline_fixture::set_edits(edits);
+  const std::size_t frames = edit_pts(edits).size();
   sima_test::UdpReceiver receiver(0);
   char tail[512];
   std::snprintf(tail, sizeof(tail), tail_format.c_str(), receiver.port());
   const std::string description =
-      "videotestsrc num-buffers=" + std::to_string(kJpegFrames) +
-      " ! video/x-raw,format=I420,width=160,height=96,framerate=30/1 ! jpegenc ! identity "
-      "name=shifter ! " +
-      tail;
-  GError* error = nullptr;
-  GstElement* pipeline = gst_parse_launch(description.c_str(), &error);
+      shifted_source(static_cast<int>(frames), "jpegenc") + " ! " + tail;
+  GstElement* pipeline = gst_parse_launch(description.c_str(), nullptr);
   require(pipeline != nullptr, "failed to parse: " + description);
-  GstElement* shifter = gst_bin_get_by_name(GST_BIN(pipeline), "shifter");
-  GstPad* src = gst_element_get_static_pad(shifter, "src");
-  gst_pad_add_probe(
-      src,
-      static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM),
-      shift_timeline_one_second, nullptr, nullptr);
-  gst_object_unref(src);
-  gst_object_unref(shifter);
   simaai::neat::pipeline_internal::attach_rtp_payloader_pts_timeline_probes(pipeline);
-
+  JpegRun run;
+  if (GstElement* after = gst_bin_get_by_name(GST_BIN(pipeline), "after")) {
+    GstPad* pad = gst_element_get_static_pad(after, "sink");
+    gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, note_segment, &run, nullptr);
+    gst_object_unref(pad);
+    gst_object_unref(after);
+  }
   gst_element_set_state(pipeline, GST_STATE_PLAYING);
-  GstBus* bus = gst_element_get_bus(pipeline);
-  GstMessage* message = gst_bus_timed_pop_filtered(
-      bus, 20 * GST_SECOND, static_cast<GstMessageType>(GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
-  const bool eos = message && GST_MESSAGE_TYPE(message) == GST_MESSAGE_EOS;
-  if (message)
-    gst_message_unref(message);
-  gst_object_unref(bus);
+  run.rtp = marker_rtp_timestamps(receiver, frames, &run.at);
+  if (GstElement* sink = gst_bin_get_by_name(GST_BIN(pipeline), "snk")) {
+    g_object_get(sink, "ts-offset", &run.ts_offset, nullptr);
+    gst_object_unref(sink);
+  }
   gst_element_set_state(pipeline, GST_STATE_NULL);
   gst_object_unref(pipeline);
-  require(eos, "pipeline did not reach EOS: " + description);
-  return marker_rtp_timestamps(receiver, static_cast<std::size_t>(kJpegFrames));
+  run.produced = shifted_timeline_fixture::produced();
+  return run;
 }
 
-void require_follows_shifted_pts(const std::vector<std::uint32_t>& rtp, const std::string& label) {
-  require(rtp.size() == static_cast<std::size_t>(kJpegFrames),
-          label + ": expected one marker packet per frame, got " + std::to_string(rtp.size()));
-  for (std::size_t i = 0; i < rtp.size(); ++i) {
-    const std::uint64_t pts_ns = GST_SECOND + i * GST_SECOND / 30;
-    const auto expected = static_cast<std::uint32_t>(pts_ns * 90000ULL / 1000000000ULL);
-    const auto diff = static_cast<std::int32_t>(rtp[i] - expected);
-    require(diff >= -1 && diff <= 1, label + ": frame " + std::to_string(i) + " rtp " +
-                                         std::to_string(rtp[i]) + " expected " +
-                                         std::to_string(expected));
+// Each frame must leave well before a one second offset could have elapsed. The bound leaves
+// room for slow emulated hosts; measured send delays are tens to a few hundred milliseconds.
+void require_sent_promptly(const std::vector<shifted_timeline_fixture::Produced>& produced,
+                           const std::vector<std::chrono::steady_clock::time_point>& at,
+                           const std::string& label) {
+  require(at.size() == produced.size() && !at.empty(), label + ": frames and packets differ");
+  for (std::size_t i = 0; i < at.size(); ++i) {
+    const auto ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(at[i] - produced[i].at).count();
+    require(ms < 700, label + ": frame " + std::to_string(i) + " left " + std::to_string(ms) +
+                          " ms after it was produced");
   }
 }
 
-void jpeg_rtp_follows_shifted_pts() {
+// RTP follows the PTS of every frame of `edits`, however JPEG is sent: behind a stock payloader
+// each upstream segment is also restored for the next element, and the combined sink (when the
+// Scheduler ships it) keeps its ts-offset equal to the last segment's. Returns the stock RTP.
+std::vector<std::uint32_t> require_jpeg_rtp_follows_pts(const std::vector<Edit>& edits, bool sync,
+                                                        const std::string& label) {
   simaai::neat::gst_init_once();
   // Decided before any stand-in is registered: the real sink exists only with a Scheduler that
   // ships it.
   const bool real_sink =
       simaai::neat::element_exists(simaai::neat::internal::kJpegRtpUdpSinkFactory);
-  require_follows_shifted_pts(
-      shifted_jpeg_rtp_timestamps(
-          "rtpjpegpay timestamp-offset=0 ! udpsink host=127.0.0.1 port=%d sync=false async=false"),
-      "rtpjpegpay");
-  if (real_sink) {
-    require_follows_shifted_pts(
-        shifted_jpeg_rtp_timestamps(std::string(simaai::neat::internal::kJpegRtpUdpSinkFactory) +
-                                    " host=127.0.0.1 port=%d timestamp-offset=0 sync=false "
-                                    "async=false"),
-        "neatjpegudpsink");
+  const std::string send =
+      std::string(" host=127.0.0.1 port=%d async=false sync=") + (sync ? "true" : "false");
+  const auto pts = edit_pts(edits);
+
+  const JpegRun stock = run_jpeg_through(
+      edits, "rtpjpegpay timestamp-offset=0 ! identity name=after ! udpsink" + send);
+  require_rtp_follows_pts(stock.rtp, pts, label + " rtpjpegpay");
+  require(stock.segments_after.size() == edits.size(),
+          label + ": the element behind the payloader saw " +
+              std::to_string(stock.segments_after.size()) + " segments");
+  for (std::size_t i = 0; i < edits.size(); ++i) {
+    require(stock.segments_after[i] == std::make_pair(edits[i].start, edits[i].base),
+            label + ": segment " + std::to_string(i) + " behind the payloader is not upstream's");
   }
+  if (sync)
+    require_sent_promptly(stock.produced, stock.at, label + " rtpjpegpay");
+
+  if (real_sink) {
+    const JpegRun combined =
+        run_jpeg_through(edits, std::string(simaai::neat::internal::kJpegRtpUdpSinkFactory) +
+                                    " name=snk timestamp-offset=0" + send);
+    require_rtp_follows_pts(combined.rtp, pts, label + " neatjpegudpsink");
+    require(combined.ts_offset ==
+                static_cast<gint64>(edits.back().base) - static_cast<gint64>(edits.back().start),
+            label + ": neatjpegudpsink ts-offset is " + std::to_string(combined.ts_offset));
+    if (sync)
+      require_sent_promptly(combined.produced, combined.at, label + " neatjpegudpsink");
+  }
+  return stock.rtp;
+}
+
+void jpeg_rtp_follows_shifted_pts() {
+  require_jpeg_rtp_follows_pts({{GST_SECOND, 0, GST_SECOND, kJpegFrames}}, false, "shifted");
+}
+
+// Two edits as qtdemux announces them: the media time restarts and the base carries on. RTP
+// follows the raw PTS, so it steps back where the second edit begins.
+void jpeg_rtp_follows_pts_across_edits() {
+  const auto rtp =
+      require_jpeg_rtp_follows_pts({{2070 * GST_MSECOND, 0, 2070 * GST_MSECOND, 3},
+                                    {70 * GST_MSECOND, GST_SECOND, 70 * GST_MSECOND, 3}},
+                                   false, "two edits");
+  require(static_cast<std::int32_t>(rtp[3] - rtp[2]) < 0, "rtp must step back at the second edit");
+}
+
+// A zero-based segment after a shifted one must reach the next element as it is.
+void jpeg_rtp_follows_pts_after_zero_based_segment() {
+  require_jpeg_rtp_follows_pts({{2 * GST_SECOND, 0, 2 * GST_SECOND, 3}, {0, 0, 0, 3}}, false,
+                               "zero-based after shifted");
+}
+
+// A trimmed file's pre-roll: the first frames lie before the segment start.
+void jpeg_rtp_follows_pts_before_segment_start() {
+  require_jpeg_rtp_follows_pts({{GST_SECOND, 0, 900 * GST_MSECOND, kJpegFrames}}, false,
+                               "pre-roll");
+}
+
+// With a one second offset between PTS and running time, a synchronized sender sends at once.
+void synchronized_jpeg_sender_sends_without_waiting() {
+  require_jpeg_rtp_follows_pts({{GST_SECOND, 0, GST_SECOND, kJpegFrames}}, true, "synchronized");
 }
 
 // The payloader of a built graph, found by factory (null when the graph has none); caller unrefs.
@@ -484,14 +590,7 @@ void require_built_payloader_zeroes_segment(const std::vector<GstElement*>& pipe
   } else {
     gst_pad_send_event(sink, gst_event_new_stream_start("t"));
   }
-  const GstSegment shifted = offset_time_segment();
-  gst_pad_send_event(sink, gst_event_new_segment(&shifted));
-  GstEvent* sticky = gst_pad_get_sticky_event(sink, GST_EVENT_SEGMENT, 0);
-  require(sticky != nullptr, label + ": no segment reached the payloader");
-  const GstSegment* seen = segment_of(sticky);
-  require(seen->start == 0 && seen->time == 0 && seen->base == 0,
-          label + ": payloader saw a shifted segment");
-  gst_event_unref(sticky);
+  require_shifted_segment_zeroed(sink, label);
   gst_object_unref(sink);
   gst_object_unref(payloader);
 }
@@ -568,14 +667,67 @@ void fused_fan_in_sender_zeroes_segment() {
   run.stop();
 }
 
+// A Core-built sender fed by `source`, whose frames start one second into the timeline: RTP must
+// equal the PTS the source produced, and a synchronized sender must not wait for the offset.
+void require_core_sender_follows_pts(const std::string& source, nodes::groups::RtspCodec codec,
+                                     bool sync, const std::string& label) {
+  simaai::neat::gst_init_once();
+  shifted_timeline_fixture::set_edits({{GST_SECOND, 0, GST_SECOND, kJpegFrames}});
+  sima_test::UdpReceiver receiver(0);
+  auto options = nodes::groups::VideoSenderOptions::Passthrough(codec);
+  options.host = "127.0.0.1";
+  options.video_port_base = receiver.port();
+  options.sync = sync;
+  Graph graph("rtp_ts_shifted_sender");
+  graph.add(nodes::Custom(source, InputRole::Source));
+  graph.add(nodes::groups::VideoSender(options));
+  Run run = graph.build();
+  std::vector<std::chrono::steady_clock::time_point> at;
+  const auto rtp = marker_rtp_timestamps(receiver, static_cast<std::size_t>(kJpegFrames), &at);
+  run.stop();
+  const auto produced = shifted_timeline_fixture::produced();
+  std::vector<std::int64_t> pts;
+  for (const auto& frame : produced)
+    pts.push_back(static_cast<std::int64_t>(frame.pts));
+  require_rtp_follows_pts(rtp, pts, label);
+  if (sync)
+    require_sent_promptly(produced, at, label);
+}
+
+void core_mjpeg_sender_rtp_follows_shifted_pts() {
+  for (const bool sync : {false, true}) {
+    require_core_sender_follows_pts(shifted_source(kJpegFrames, "jpegenc") + " ! image/jpeg",
+                                    nodes::groups::RtspCodec::MJPEG, sync,
+                                    sync ? "mjpeg sender, sync" : "mjpeg sender");
+  }
+}
+
+// Needs a software H.265 encoder in the plugin set.
+void core_h265_sender_rtp_follows_shifted_pts() {
+  simaai::neat::gst_init_once();
+  if (!simaai::neat::element_exists("x265enc"))
+    return;
+  require_core_sender_follows_pts(
+      shifted_source(kJpegFrames, "x265enc tune=zerolatency speed-preset=ultrafast ! h265parse") +
+          " ! video/x-h265,stream-format=byte-stream,alignment=au",
+      nodes::groups::RtspCodec::H265, false, "h265 sender");
+}
+
 } // namespace
 
 RUN_TEST("unit_video_sender_rtp_timestamp_regression_test", ([] {
            segment_helper_zeroes_the_timeline();
            segment_probe_replaces_only_shifted_time_segments();
            jpeg_rtp_follows_shifted_pts();
+           jpeg_rtp_follows_pts_across_edits();
+           jpeg_rtp_follows_pts_after_zero_based_segment();
+           jpeg_rtp_follows_pts_before_segment_start();
+           synchronized_jpeg_sender_sends_without_waiting();
+           core_mjpeg_sender_rtp_follows_shifted_pts();
+           core_h265_sender_rtp_follows_shifted_pts();
            input_fed_sender_zeroes_segment();
            fused_fan_in_sender_zeroes_segment();
+           sink_ts_offset_follows_the_segment();
            attached_probe_zeroes_segment_on_any_payloader();
            elements_after_payloader_see_the_upstream_segment();
            passthrough_rtp_follows_sample_pts();
