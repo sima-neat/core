@@ -68,6 +68,8 @@ def main() -> int:
             continue
         done = run.pull("done", 10)
         if done is not None:
+            while (token := run.pull("tokens", 0)) is not None:
+                print(sample_text(token), end="", flush=True)
             break
         error = run.pull("error", 10)
         if error is not None:
