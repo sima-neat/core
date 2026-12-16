@@ -29,8 +29,9 @@
 //                the not-carried form, a decoder failure codec.decode_failed
 //   caps            an encoded pull's caps text as GStreamer 1.26's h264parse states it.
 //   codecs          step A: the plan of a Motion JPEG and an H.265 chain that ends encoded, the
-//                caps text and durations of their units, and a scripted Motion JPEG camera's
-//                pulls (one JPEG picture each, image/jpeg) to its end (Closed io.source_ended)
+//                caps text and durations of their units, a USB camera's JPEG caps text, and a
+//                scripted Motion JPEG camera's pulls (one JPEG picture each, image/jpeg) to its
+//                end (Closed io.source_ended)
 //   parameter sets  RtspSource::Options::parameter_set_interval per chain (PLAN-U1 section 3):
 //                -1 for a decoded chain; h264parse's config-interval for one that ends encoded
 //                (H264Depacketize's -1 -> 0, a parser behind it as given); two timers refused
@@ -2709,6 +2710,18 @@ RUN_TEST(
                 "codecs: rtpjpegdepay's caps: " + caps(j, JPEG, -1, false));
         require(runtime::dataflow_encoded_unit_duration(j, JPEG, 7) == -1,
                 "codecs: a JPEG's duration (none, with an SDP rate too)");
+        // A USB camera's JPEG pictures: GStreamer's UsbCameraInput caps of a webcam's 1280x720
+        // MJPEG mode (v4l2src's fields behind its capsfilter), and with no colorimetry stated.
+        const std::string usb = runtime::dataflow_usb_jpeg_caps(1280, 720, 30, 1, "2:4:7:1");
+        require(usb == "image/jpeg, width=(int)1280, height=(int)720, framerate=(fraction)30/1, "
+                       "parsed=(boolean)true, pixel-aspect-ratio=(fraction)1/1, "
+                       "interlace-mode=(string)progressive, colorimetry=(string)2:4:7:1",
+                "codecs: a USB camera's JPEGs: " + usb);
+        const std::string plain = runtime::dataflow_usb_jpeg_caps(640, 480, 30000, 1001, "");
+        require(plain == "image/jpeg, width=(int)640, height=(int)480, "
+                         "framerate=(fraction)30000/1001, parsed=(boolean)true, "
+                         "pixel-aspect-ratio=(fraction)1/1, interlace-mode=(string)progressive",
+                "codecs: a USB camera's JPEGs, no colorimetry: " + plain);
         j.chroma_format = 2;
         j.framerate_milli = 0;
         require(caps(j, JPEG, 15, true) ==

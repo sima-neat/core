@@ -169,7 +169,8 @@ struct DataflowOpenedCamera {
   std::optional<pipeline_internal::df::media::RtspSession> rtsp;
   std::optional<pipeline_internal::df::media::CameraSource::Camera> mipi;
   std::optional<pipeline_internal::df::media::UvcSource::Options> usb;
-  /// A USB camera as the probe resolved it: a YUYV camera's colour and colorimetry.
+  /// A USB camera as the probe resolved it: a YUYV camera's colour and colorimetry; an MJPEG
+  /// camera's colorimetry is its mode's (capture_facts), for its JPEGs' caps.
   CameraInfo usb_info;
   [[nodiscard]] bool opened() const noexcept {
     return rtsp || mipi || usb;

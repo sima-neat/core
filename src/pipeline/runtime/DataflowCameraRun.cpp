@@ -174,12 +174,10 @@ df::PortSpec usb_units_spec(const media::UvcSource::Options& usb) {
                       .media = true};
 }
 
-// The caps text of a USB camera's JPEG pictures: the one UsbCameraInput's capsfilter states on
-// GStreamer (image/jpeg, the size and the rate as asked).
-std::string usb_jpeg_caps(const media::UvcSource::Options& usb) {
-  return "image/jpeg, width=(int)" + std::to_string(usb.width) + ", height=(int)" +
-         std::to_string(usb.height) + ", framerate=(fraction)" + std::to_string(usb.fps_num) + "/" +
-         std::to_string(usb.fps_den);
+// The caps text of a USB camera's JPEG pictures (dataflow_usb_jpeg_caps): the mode as asked, and
+// the mode's `colorimetry` (DataflowOpenedCamera::usb_info).
+std::string usb_jpeg_caps(const media::UvcSource::Options& usb, std::string_view colorimetry) {
+  return dataflow_usb_jpeg_caps(usb.width, usb.height, usb.fps_num, usb.fps_den, colorimetry);
 }
 
 // A USB camera of format "MJPEG" whose chain ends encoded: its source -> a Fetch per Output, each
@@ -187,11 +185,10 @@ std::string usb_jpeg_caps(const media::UvcSource::Options& usb) {
 // is usb_jpeg_caps; each unit lasts the asked frame period, as v4l2src stamps it. Each Output's
 // link is Block and as deep as the Output's: a slow puller makes the source drop at its port (it
 // never holds the camera back).
-std::unique_ptr<DataflowCameraRun> start_encoded_usb(const DataflowRunConfig& config,
-                                                     const DataflowCameraConfig& camera,
-                                                     const media::UvcSource::Options& usb,
-                                                     const std::vector<std::size_t>& outputs,
-                                                     const char* where) {
+std::unique_ptr<DataflowCameraRun>
+start_encoded_usb(const DataflowRunConfig& config, const DataflowCameraConfig& camera,
+                  const media::UvcSource::Options& usb, std::string_view colorimetry,
+                  const std::vector<std::size_t>& outputs, const char* where) {
   auto run = std::make_unique<DataflowCameraRun>();
   run->encoded = true;
   run->codec = EncodedSpec::Codec::JPEG;
@@ -201,7 +198,7 @@ std::unique_ptr<DataflowCameraRun> start_encoded_usb(const DataflowRunConfig& co
   run->caps_fps_num = camera.local_fps_num;
   run->caps_fps_den = camera.local_fps_den;
   run->unit_duration_ns = dataflow_camera_frame_duration(*run);
-  run->caps = usb_jpeg_caps(usb);
+  run->caps = usb_jpeg_caps(usb, colorimetry);
   const df::PortSpec units = usb_units_spec(usb);
   df::Net net;
   const auto source = net.add<media::UvcSource>("camera", usb);
@@ -359,8 +356,9 @@ DataflowStreamDescription local_description(const DataflowCameraConfig& camera) 
 // A USB camera's source, as the build reads it: the shared probe resolves the camera's node (it
 // reads a frame unless the node has a CameraInfo, and refuses a format its JPEGs do not decode to),
 // then capture_facts reads its bus and the mode's frame size (a YUYV mode: its row pitch too).
-// Nothing stays open. `info`: the camera as the probe resolved it. Throws the probe's failures as
-// throw_usb_probe_error gives them.
+// Nothing stays open. `info`: the camera as the probe resolved it; an MJPEG camera's colorimetry,
+// which the probe does not record, the mode's as capture_facts reads it (its JPEGs' caps). Throws
+// the probe's failures as throw_usb_probe_error gives them.
 media::UvcSource::Options dataflow_usb_camera(const DataflowCameraConfig& camera,
                                               std::uint32_t stream, const std::string& where,
                                               CameraInfo& info) {
@@ -376,6 +374,9 @@ media::UvcSource::Options dataflow_usb_camera(const DataflowCameraConfig& camera
     throw;
   } catch (const std::runtime_error& e) {
     throw_usb_probe_error(camera, id, e.what(), where);
+  }
+  if (!camera.yuyv) {
+    info.colorimetry = std::move(facts.colorimetry);
   }
   media::UvcSource::Options out;
   out.device = info.device;
@@ -751,7 +752,8 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
                                                          kDataflowCameraSizeHint);
     }
     if (camera.encoded && sessions[k].usb) {
-      return start_encoded_usb(config, camera, *sessions[k].usb, planned.outputs, where);
+      return start_encoded_usb(config, camera, *sessions[k].usb, sessions[k].usb_info.colorimetry,
+                               planned.outputs, where);
     }
     if (camera.encoded) {
       // A chain that ends encoded is a component of its own: the qualifier never merges it.
@@ -968,7 +970,7 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
   if (!first.unit_outputs.empty()) {
     run->codec = dataflow_encoded_codec(first.codec);
     if (sessions[0].usb) {
-      run->caps = usb_jpeg_caps(*sessions[0].usb);
+      run->caps = usb_jpeg_caps(*sessions[0].usb, sessions[0].usb_info.colorimetry);
       run->unit_duration_ns = dataflow_camera_frame_duration(*run);
     } else {
       run->caps =

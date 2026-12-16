@@ -1828,6 +1828,20 @@ std::string jpeg_caps(const media::StreamDescription& d, int caps_fixup_fps, boo
 
 } // namespace
 
+std::string dataflow_usb_jpeg_caps(std::uint32_t width, std::uint32_t height, std::uint32_t fps_num,
+                                   std::uint32_t fps_den, std::string_view colorimetry) {
+  std::string caps = "image/jpeg, width=(int)" + std::to_string(width) + ", height=(int)" +
+                     std::to_string(height) + ", framerate=(fraction)" + std::to_string(fps_num) +
+                     "/" + std::to_string(fps_den) +
+                     ", parsed=(boolean)true, pixel-aspect-ratio=(fraction)1/1, "
+                     "interlace-mode=(string)progressive";
+  if (!colorimetry.empty()) {
+    caps += ", colorimetry=(string)";
+    caps += colorimetry;
+  }
+  return caps;
+}
+
 std::string dataflow_encoded_caps(const media::StreamDescription& d, EncodedSpec::Codec codec,
                                   int caps_fixup_fps, bool jpeg_parsed) {
   switch (codec) {

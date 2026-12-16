@@ -1,5 +1,7 @@
 #include "nodes/io/internal/UvcCaptureFacts.h"
 
+#include "nodes/io/internal/UvcMode.h"
+
 #include <linux/videodev2.h>
 
 #include <fcntl.h>
@@ -10,6 +12,7 @@
 #include <cstring>
 #include <filesystem>
 #include <stdexcept>
+#include <utility>
 
 namespace fs = std::filesystem;
 
@@ -72,6 +75,13 @@ CaptureFacts capture_facts(const std::string& id, const std::string& device, std
   facts.bus_info.assign(bus, strnlen(bus, sizeof(cap.bus_info)));
   facts.frame_bytes = fmt.fmt.pix.sizeimage;
   facts.row_bytes = fmt.fmt.pix.bytesperline;
+  // v4l2src states no colorimetry for a node of no colour space (V4L2_COLORSPACE_DEFAULT).
+  if (fmt.fmt.pix.colorspace != V4L2_COLORSPACE_DEFAULT) {
+    YuyvColor color = yuyv_color(fmt.fmt.pix);
+    if (!color.error) {
+      facts.colorimetry = std::move(color.colorimetry);
+    }
+  }
   return facts;
 }
 
