@@ -818,7 +818,7 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
   bool quant_enabled = resolve_step_enabled(effective.quantize.enable, tensor_auto_quant);
   bool tess_enabled = resolve_step_enabled(effective.tessellate.enable, tensor_auto_tess);
 
-  // The route's Preproc stage takes image input and fuses quantize/tessellate; it is the family.
+  // Image input takes the route's Preproc stage; its capabilities list what the route fuses.
   const bool image_route = image_ingress && kind == InputKind::Image;
   // Image ingress defaults to pixels/255 (mean 0, stddev 1); raw-pixel models set Off.
   // Fixed arithmetic has no implied /255, so this default supplies a missing factor.
@@ -903,8 +903,7 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
       throw std::invalid_argument("preprocess planner: internal capability lookup failure");
     }
     ensure_supported(*fam, resize_enabled, color_enabled, layout_enabled, normalize_enabled,
-                     quant_enabled && !image_route, tess_enabled && !image_route,
-                     family_name(family));
+                     quant_enabled, tess_enabled, family_name(family));
   }
 
   const bool explicit_off_resize =

@@ -12,6 +12,7 @@
 
 #include <memory>
 #include <string>
+#include <utility>
 #include <variant>
 
 namespace {
@@ -101,14 +102,22 @@ RUN_TEST("unit_model_preproc_normalize_off_quantize_regression_test", ([] {
            on.preprocess.normalize.enable = AutoFlag::On;
            auto preset = auto_options;
            preset.preprocess.preset = NormalizePreset::COCO_YOLO;
-           // Image input with quantize On still takes the route's fused Preproc stage.
+           // Image input with quantize and/or tessellate On still takes the route's fused
+           // Preproc stage, which quantizes and tessellates on this pack.
            Model::Options image_quant;
            image_quant.preprocess.kind = InputKind::Image;
            image_quant.preprocess.quantize.enable = AutoFlag::On;
+           auto image_tess = image_quant;
+           image_tess.preprocess.quantize.enable = AutoFlag::Auto;
+           image_tess.preprocess.tessellate.enable = AutoFlag::On;
+           auto image_quant_tess = image_quant;
+           image_quant_tess.preprocess.tessellate.enable = AutoFlag::On;
            auto letterbox_quant = auto_options;
            letterbox_quant.preprocess.quantize.enable = AutoFlag::On;
            Model::Options tensor_quant;
            tensor_quant.preprocess.quantize.enable = AutoFlag::On;
+           auto tensor_quant_tess = tensor_quant;
+           tensor_quant_tess.preprocess.tessellate.enable = AutoFlag::On;
 
            for (const auto* fixture : {&strict, &half}) {
              const std::string name = fixture == &strict ? "strict 255.07/-128: " : "0.5/0: ";
@@ -117,24 +126,32 @@ RUN_TEST("unit_model_preproc_normalize_off_quantize_regression_test", ([] {
              require_quantized_stage(*fixture, auto_options, true, name + "normalize Auto");
              require_quantized_stage(*fixture, on, true, name + "normalize On");
              require_quantized_stage(*fixture, preset, true, name + "preset");
-             for (const auto* options : {&image_quant, &letterbox_quant}) {
-               const std::string label =
-                   name +
-                   (options == &image_quant ? "image, quantize On" : "letterbox, quantize On");
+             const std::pair<const Model::Options*, const char*> image_requests[] = {
+                 {&image_quant, "image, quantize On"},
+                 {&image_tess, "image, tessellate On"},
+                 {&image_quant_tess, "image, quantize and tessellate On"},
+                 {&letterbox_quant, "letterbox, quantize On"}};
+             for (const auto& [options, request] : image_requests) {
+               const std::string label = name + request;
                require_quantized_stage(*fixture, *options, true, label);
-               const auto plan = Model(fixture->tar_path, *options).resolved_preprocess_plan();
+               const Model model(fixture->tar_path, *options);
+               const auto plan = model.resolved_preprocess_plan();
                require(plan.resolved_kind == InputKind::Image &&
                            plan.graph_family == PreprocessGraphFamily::Preproc &&
                            plan.effective.normalize.enable == AutoFlag::On,
                        label + ": the image route must plan the Preproc family, normalized");
+               require(PreprocOptions(model).tessellate,
+                       label + ": the fused Preproc stage must tessellate");
              }
-             // Quantize intent without image hints keeps the pack's tensor route, unnormalized.
-             const auto tensor_plan =
-                 Model(fixture->tar_path, tensor_quant).resolved_preprocess_plan();
-             require(tensor_plan.resolved_kind == InputKind::Tensor &&
-                         tensor_plan.graph_family != PreprocessGraphFamily::Preproc &&
-                         tensor_plan.effective.normalize.enable == AutoFlag::Off,
-                     name + "tensor quantize On: tensor input must stay unnormalized");
+             // Quantize/tessellate intent without image hints keeps the pack's QuantTess route.
+             for (const auto* options : {&tensor_quant, &tensor_quant_tess}) {
+               const auto tensor_plan =
+                   Model(fixture->tar_path, *options).resolved_preprocess_plan();
+               require(tensor_plan.resolved_kind == InputKind::Tensor &&
+                           tensor_plan.graph_family == PreprocessGraphFamily::QuantTess &&
+                           tensor_plan.effective.normalize.enable == AutoFlag::Off,
+                       name + "tensor intent: tensor input must keep its family, unnormalized");
+             }
            }
 
            {

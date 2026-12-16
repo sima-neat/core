@@ -511,6 +511,31 @@ RUN_TEST(
           require(!opt.rescale_factor.has_value(),
                   "ordinary image preprocessing must not gain a fixed rescale factor");
         }
+        // This route's Preproc stage casts to BF16 without quantizing or tessellating, so
+        // image or tensor requests for either are refused instead of advertised.
+        for (const auto kind : {InputKind::Image, InputKind::Tensor}) {
+          for (const bool tess : {false, true}) {
+            auto unsupported = image;
+            unsupported.preprocess.kind = kind;
+            (tess ? unsupported.preprocess.tessellate.enable
+                  : unsupported.preprocess.quantize.enable) = AutoFlag::On;
+            const std::string label = std::string(kind == InputKind::Image ? "image " : "tensor ") +
+                                      (tess ? "tessellate" : "quantize") + " On";
+            bool refused = false;
+            try {
+              Model model(fixture.tar_path, unsupported);
+            } catch (const std::exception& e) {
+              refused = true;
+              require_contains(e.what(),
+                               kind == InputKind::Tensor
+                                   ? std::string("unavailable")
+                                   : std::string("does not support requested op '") +
+                                         (tess ? "tessellate'" : "quantize'"),
+                               label + ": the refusal must name the missing operation");
+            }
+            require(refused, label + ": a route without that operation must refuse it");
+          }
+        }
         {
           // The raw-model hint appears only when planner diagnostics are requested.
           auto verbose = image;

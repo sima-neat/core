@@ -670,6 +670,25 @@ RUN_TEST(
         require(!plan_preprocess(fixed, caps, kImageIngress).resolved_plan.effective.rescale_factor,
                 "planner: explicit fixed recipes must not gain a rescale_factor");
 
+        // On image input the Preproc family quantizes and tessellates only what its route fuses.
+        PreprocessCapabilities unfused = caps;
+        unfused.preproc.supports_quantize = false;
+        unfused.preproc.supports_tessellate = false;
+        for (const bool tess : {false, true}) {
+          Model::Options request;
+          request.preprocess.kind = InputKind::Image;
+          (tess ? request.preprocess.tessellate.enable : request.preprocess.quantize.enable) =
+              AutoFlag::On;
+          require_throws_contains(
+              [&] { (void)plan_preprocess(request, unfused, kImageIngress); },
+              tess ? "requested op 'tessellate'" : "requested op 'quantize'",
+              "planner: an image request the route does not fuse must be refused");
+          const auto fused = plan_preprocess(request, caps, kImageIngress);
+          require(fused.resolved_plan.graph_family == PreprocessGraphFamily::Preproc &&
+                      identity(fused),
+                  "planner: a fused image request must plan the normalized Preproc family");
+        }
+
         // Quantize or tessellate intent selects a tensor family, never the image default.
         const std::pair<std::pair<AutoFlag, AutoFlag>, PreprocessGraphFamily> tensor_intents[] = {
             {{AutoFlag::On, AutoFlag::Auto}, PreprocessGraphFamily::Quant},

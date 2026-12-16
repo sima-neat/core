@@ -103,7 +103,8 @@ struct PreprocessPlannerResult {
 };
 
 PreprocessCapabilities inspect_preprocess_capabilities(const ModelPack& pack);
-// image_ingress: the selected route starts with Preproc, where normalize Auto resolves On.
+// image_ingress: the selected route starts with Preproc, where normalize Auto resolves On;
+// capabilities.preproc then lists the quantize/tessellate that route fuses.
 PreprocessPlannerResult plan_preprocess(const Model::Options& options,
                                         const PreprocessCapabilities& capabilities,
                                         bool image_ingress);
