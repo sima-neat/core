@@ -554,5 +554,37 @@ select_and_normalize_local_artifact_paths
                          ['BUILD_TUTORIALS=OFF'])
 
 
+class SanitizerLinkTest(unittest.TestCase):
+    def test_sanitizer_programs_need_only_the_libraries_they_use(self):
+        # Installed programs have no RUNPATH: a NEEDED library they never call can be unresolvable.
+        tools = [shutil.which(name) for name in ('cmake', 'c++', 'readelf')]
+        self.assertTrue(all(tools), 'CMake, a C++ compiler and readelf are test prerequisites')
+        cmake, compiler, readelf = tools
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root/'unused.cpp').write_text('int unused() { return 1; }\n')
+            (root/'main.cpp').write_text('int main() { return 0; }\n')
+            (root/'CMakeLists.txt').write_text(
+                'cmake_minimum_required(VERSION 3.16)\nproject(sanitizer_link CXX)\n'
+                f'include("{ROOT}/cmake/Sanitizers.cmake")\nsimaneat_configure_sanitizers()\n'
+                'add_library(unused SHARED unused.cpp)\nadd_executable(app main.cpp)\n'
+                'target_link_libraries(app PRIVATE unused)\n')
+            for mode, options, runtimes in (
+                    ('asan-ubsan', ['-DSIMA_ENABLE_ASAN=ON', '-DSIMA_ENABLE_UBSAN=ON'], ['libasan', 'libubsan']),
+                    ('tsan', ['-DSIMA_ENABLE_TSAN=ON'], ['libtsan'])):
+                with self.subTest(mode=mode):
+                    build = root/mode
+                    for command in ([cmake, '-S', str(root), '-B', str(build), f'-DCMAKE_CXX_COMPILER={compiler}',
+                                     *options], [cmake, '--build', str(build)]):
+                        # The SDK login environment's target flags must not reach the host compiler.
+                        result = subprocess.run(command, text=True, capture_output=True, env={
+                            'PATH': os.environ['PATH'], 'HOME': temporary, 'LANG': 'C'})
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    needed = subprocess.check_output([readelf, '-d', str(build/'app')], text=True)
+                    for runtime in runtimes:
+                        self.assertIn(runtime, needed)
+                    self.assertNotIn('libunused.so', needed)
+
+
 if __name__ == "__main__":
     unittest.main()

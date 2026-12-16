@@ -64,7 +64,9 @@ function(simaneat_configure_sanitizers)
   endif()
 
   add_compile_options(${SIMANEAT_SANITIZER_FLAGS})
-  add_link_options(${SIMANEAT_SANITIZER_FLAGS})
+  # Debian GCC drops its default --as-needed when -fsanitize is linked; installed programs
+  # have no RUNPATH, so they must need only what they use, as in a standard build.
+  add_link_options(${SIMANEAT_SANITIZER_FLAGS} -Wl,--as-needed)
 
   # Sanitizer builds should retain symbols and predictable optimization.
   add_compile_options(-g -O1)

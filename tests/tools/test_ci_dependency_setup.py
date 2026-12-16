@@ -65,6 +65,7 @@ elif args == ['shared-helper', 'selected-sdk', 'configure']:
 elif args[0] == 'exec' and args[-3:-1] == ['bash', '-lc']:
     assert args[-4] == 'selected-sdk'
     assert './build.sh ${CORE_BUILD_ARGS}' in args[-1]
+    Path(os.environ['COMMANDS'] + '.idle').write_text(os.environ.get('SCCACHE_IDLE_TIMEOUT', 'unset'))
     sys.exit(int(os.environ['BUILD_STATUS']))
 else:
     raise AssertionError(args)
@@ -97,6 +98,9 @@ else:
         sanitizer = '' if mode == 'standard' else f' --{mode}'
         assert f'CORE_BUILD_ARGS=--all --clean --no-doc --update-sysroot{sanitizer}' in calls[build[0]]
         assert f'CORE_BUILD_MODE={mode}' in calls[build[0]]
+        # Only sanitizer builds keep the compiler cache server through one very long compilation.
+        assert calls[build[0]][calls[build[0]].index('SCCACHE_S3_RW_MODE') + 2] == 'SCCACHE_IDLE_TIMEOUT'
+        assert Path(f'{commands}.idle').read_text() == ('unset' if mode == 'standard' else '0')
     if configure_status and image_matches:
         assert 'fixture package configuration failed' in result.stderr
 

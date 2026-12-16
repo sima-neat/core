@@ -261,8 +261,12 @@ class SanitizerLaneTests(unittest.TestCase):
         self.assertIn("(inputs.build_mode == 'asan-ubsan' || inputs.build_mode == 'tsan')", sanitizer["if"])
         self.assertEqual(sanitizer["runs-on"]["group"],
                          "${{ needs.resolve-test-runner.outputs.modalix_runner_group }}")
-        # The same firmware guard as the standard DevKit shards, before anything is installed.
-        self.assertEqual(sanitizer["steps"][0], yaml.safe_load(job_block("test-devkit-shard"))["steps"][0])
+        # The same firmware guard, storage cleanup and environment as the standard DevKit shards.
+        shard = yaml.safe_load(job_block("test-devkit-shard"))
+        self.assertEqual(sanitizer["steps"][0], shard["steps"][0])
+        cleanup = "Pre-install devkit storage cleanup"
+        self.assertEqual(sanitizer_step(cleanup), next(s for s in shard["steps"] if s.get("name") == cleanup))
+        self.assertEqual(sanitizer["env"]["VULCAN_ENV"], shard["env"]["VULCAN_ENV"])
         self.assertEqual(sanitizer_step("Download this run's sanitizer package")["with"]["name"],
                          "neat-core-dist-${{ inputs.build_mode }}")
         self.assertEqual(sanitizer_step("Prepare ResNet-50 package")["if"],
@@ -286,27 +290,40 @@ class SanitizerLaneTests(unittest.TestCase):
         # The installer needs the DevKit's sudo password, as in the standard install.
         self.assertEqual(step["env"]["DEVKIT_PASSWORD"], "${{ secrets.DEVKIT_PASSWORD }}")
         for mode in ("asan-ubsan", "tsan"):
-            for published, curl_status, installed in (("this run", 0, True), ("older build", 0, False),
-                                                      ("", 22, False)):
-                with self.subTest(mode=mode, published=published, curl_status=curl_status), \
+            for published, curl_status, failed_installs, installed in (
+                    ("this run", 0, 0, True), ("this run", 0, 1, True), ("older build", 0, 0, False),
+                    ("", 22, 0, False)):
+                with self.subTest(mode=mode, published=published, curl_status=curl_status,
+                                  failed_installs=failed_installs), \
                         tempfile.TemporaryDirectory() as temporary:
                     root = Path(temporary)
                     calls = root / "calls"
                     stub(root / "bin/curl", f'echo "curl $*" >> {calls}\n'
                          f'[[ {curl_status} == 0 ]] || exit {curl_status}\n'
                          f'printf "%s" "{published}" > "${{@: -1}}"\n')
+                    # The resolver prints a notice before its JSON, as sima-cli does.
                     stub(root / "bin/sima-cli", f'echo "sima-cli $*" >> {calls}\n'
-                         f'[[ ! -e _work/producer ]] || echo "producer copy kept" >> {calls}\n')
+                         'if [[ "${@: -1}" == --json ]]; then\n'
+                         '  printf \'Environment: board\\n{"metadata_url": "https://artifacts.example/%s/m.json"}\\n\' "$5"\n'
+                         '  exit 0\nfi\n'
+                         f'[[ ! -e _work/producer ]] || echo "producer copy kept" >> {calls}\n'
+                         f'echo x >> {root}/installs\n'
+                         f'(( $(wc -l < {root}/installs) > {failed_installs} ))\n')
+                    stub(root / "bin/sleep", f'echo "sleep $*" >> {calls}\n')
                     (root / "_work/producer").mkdir(parents=True)
                     (root / "_work/producer/metadata-all.json").write_text("this run")
-                    result = run_step(step, root, {
-                        "ARTIFACT_BASE_URL": "https://artifacts.example/", "BUILD_MODE": mode,
-                        "GITHUB_REF_NAME": "feature/x", "GITHUB_SHA": "0123456789ab" + "c" * 28})
-                    url = f"https://artifacts.example/core/feature%252Fx/0123456789ab/core-{mode}/metadata-all.json"
+                    result = run_step(step, root, {"BUILD_MODE": mode, "VULCAN_ENV": "staging",
+                                                   "GITHUB_REF_NAME": "feature/x",
+                                                   "GITHUB_SHA": "0123456789ab" + "c" * 28})
+                    spec = f"core/core-{mode}@feature/x:0123456789ab"
+                    install = f"sima-cli install --neat --env staging {spec} -t all"
                     log = calls.read_text()
-                    self.assertIn(f"curl -fsSL {url} -o _work/published-metadata-all.json", log)
+                    self.assertIn(f"{install} --json\n", log)
+                    self.assertIn(f"curl -fsSL https://artifacts.example/{spec}/m.json "
+                                  "-o _work/published-metadata-all.json", log)
                     self.assertEqual(result.returncode == 0, installed, result.stderr)
-                    self.assertEqual(f"sima-cli install -m {url}" in log, installed)
+                    self.assertEqual(log.count(f"{install}\n"), failed_installs + 1 if installed else 0)
+                    self.assertEqual("sleep 10" in log, failed_installs > 0)
                     # Only the metadata comparison needs the producer copy; it must not use DevKit disk.
                     self.assertNotIn("producer copy kept", log)
                     self.assertFalse((root / "_work/producer").exists())

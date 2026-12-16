@@ -486,7 +486,11 @@ jobs:
 
         case "${core_build_mode}" in
           standard) CORE_BUILD_ARGS="--all --clean --no-doc --update-sysroot" ;;
-          asan-ubsan | tsan) CORE_BUILD_ARGS="--all --clean --no-doc --update-sysroot --${core_build_mode}" ;;
+          asan-ubsan | tsan)
+            CORE_BUILD_ARGS="--all --clean --no-doc --update-sysroot --${core_build_mode}"
+            # An instrumented PyNeat module compiles for longer than sccache's 600 s idle shutdown.
+            export SCCACHE_IDLE_TIMEOUT=0
+            ;;
           *)
             echo "build_mode: unknown mode '${core_build_mode}'; use standard, asan-ubsan or tsan." >&2
             exit 1
@@ -518,6 +522,7 @@ jobs:
           -e SCCACHE_REGION \
           -e SCCACHE_S3_KEY_PREFIX \
           -e SCCACHE_S3_RW_MODE \
+          -e SCCACHE_IDLE_TIMEOUT \
           -e AWS_ACCESS_KEY_ID \
           -e AWS_SECRET_ACCESS_KEY \
           -e AWS_SESSION_TOKEN \
@@ -1910,6 +1915,7 @@ jobs:
     env:
       BUILD_MODE: ${{ inputs.build_mode }}
       SIMA_CLI_CHECK_FOR_UPDATE: "0"
+      VULCAN_ENV: ${{ needs.resolve-vulcan-config.outputs.vulcan_env }}
 
     steps:
       - name: Verify selected DevKit firmware
@@ -1949,6 +1955,12 @@ jobs:
           rm -f ./*-Linux-core.deb ./*-Linux-dev.deb ./*extras.tar.gz ./*.whl ./neat-*.deb ./sima-lmm-*.deb ./metadata*.json ./install_neat_framework.sh ./install_sentinel.sh ./neat-install-manifest.txt || true
           find . -maxdepth 1 -type d -name 'sima-neat-*-Linux-extras' -exec rm -rf {} +
 
+      - name: Pre-install devkit storage cleanup
+        env:
+          DEVKIT_PASSWORD: ${{ secrets.DEVKIT_PASSWORD }}
+        run: |
+          ./scripts/cleanup_devkit_storage.sh
+
       - name: Download this run's sanitizer package
         uses: actions/download-artifact@v4
         with:
@@ -1957,7 +1969,6 @@ jobs:
 
       - name: Install this run's sanitizer publication
         env:
-          ARTIFACT_BASE_URL: ${{ needs.resolve-vulcan-config.outputs.artifact_base_url }}
           DEVKIT_PASSWORD: ${{ secrets.DEVKIT_PASSWORD }}
         run: |
           if ! command -v sima-cli >/dev/null 2>&1; then
@@ -1966,10 +1977,11 @@ jobs:
           fi
           trap 'rm -rf _work/producer' EXIT
           REF_NAME="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
-          # Publication folders encode the branch twice, as tools/ci/acquire_core_qualification.py does.
-          BRANCH_KEY="$(python3 -c 'import sys; from urllib.parse import quote; print(quote(quote(sys.argv[1], safe=""), safe=""))' "${REF_NAME}")"
-          METADATA_URL="${ARTIFACT_BASE_URL%/}/core/${BRANCH_KEY}/${GITHUB_SHA::12}/core-${BUILD_MODE}/metadata-all.json"
-          echo "Installing from ${METADATA_URL}"
+          # The standard install's selector, with the mode's publication folder as package path.
+          PACKAGE_SPEC="core/core-${BUILD_MODE}@${REF_NAME}:${GITHUB_SHA::12}"
+          RESOLVED="$(sima-cli install --neat --env "${VULCAN_ENV}" "${PACKAGE_SPEC}" -t all --json)"
+          METADATA_URL="$(python3 -c 'import json, sys; text = sys.argv[1]; print(json.loads(text[text.index("{"):])["metadata_url"])' "${RESOLVED}")"
+          echo "Installing ${PACKAGE_SPEC} from ${METADATA_URL}"
           curl -fsSL "${METADATA_URL}" -o _work/published-metadata-all.json
           # Standard and sanitizer packages of one commit share a version: only this run's metadata proves the folder.
           if ! cmp -s _work/published-metadata-all.json _work/producer/metadata-all.json; then
@@ -1978,7 +1990,18 @@ jobs:
           fi
           # The shared build uploads one whole artifact; drop it before installing a second copy.
           rm -rf _work/producer
-          sima-cli install -m "${METADATA_URL}"
+          for attempt in 1 2 3 4; do
+            if sima-cli install --neat --env "${VULCAN_ENV}" "${PACKAGE_SPEC}" -t all; then
+              break
+            fi
+            if [[ "${attempt}" -eq 4 ]]; then
+              echo "Artifact installation failed after ${attempt} attempts." >&2
+              exit 1
+            fi
+            delay=$((attempt * 10))
+            echo "Artifact installation attempt ${attempt} failed; retrying in ${delay}s." >&2
+            sleep "${delay}"
+          done
 
       - name: Locate installed tests and check instrumentation
         run: |
