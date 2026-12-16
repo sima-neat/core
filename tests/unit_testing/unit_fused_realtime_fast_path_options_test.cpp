@@ -296,8 +296,8 @@ void decoder_input_parser() {
     const auto parser = elements.front();
     require(elements.size() >= 2 && parser.find("_decoder_parse") != std::string::npos,
             what + ": no parser in front of the decoder: " + build.pipeline_string);
-    require_contains(build.pipeline_string, expected + " name=" + parser + " ! neatdecoder name=" +
-                                                elements[1] + " ",
+    require_contains(build.pipeline_string,
+                     expected + " name=" + parser + " ! neatdecoder name=" + elements[1] + " ",
                      what + ": parser not directly before the decoder");
     require(count_occurrences(build.pipeline_string, "parse name=") == 1,
             what + ": more than one parser: " + build.pipeline_string);
@@ -315,10 +315,10 @@ void decoder_input_parser() {
   require_parser(render(h264(",stream-format=avc3,alignment=au"), {decoder(SimaDecodeType::AVC)},
                         true, NameTransform{"cam_", "_3"}),
                  1, "h264parse", "avc3 with queues and a name transform");
-  require_contains(render(h264(avc), {nodes::Queue(), decoder(SimaDecodeType::H264, "front")})
-                       .pipeline_string,
-                   "h264parse name=n2_decoder_parse ! neatdecoder name=front ",
-                   "explicit Queue and decoder name");
+  require_contains(
+      render(h264(avc), {nodes::Queue(), decoder(SimaDecodeType::H264, "front")}).pipeline_string,
+      "h264parse name=n2_decoder_parse ! neatdecoder name=front ",
+      "explicit Queue and decoder name");
   require_parser(render(h265(",stream-format=hvc1,alignment=au"), {decoder(SimaDecodeType::H265)}),
                  1, "h265parse", "hvc1");
   require_parser(render(h265(",stream-format=hev1,alignment=au"), {decoder(SimaDecodeType::HEVC)}),
@@ -333,33 +333,35 @@ void decoder_input_parser() {
                         {std::make_shared<FragmentNode>("SimaDecode", "neatdecoder", "decoder",
                                                         " dec-type=\"H265\"")}),
                  1, "h265parse", "loaded SimaDecode");
-  require_parser(render(h264(avc), {std::make_shared<FragmentNode>("H264Decode", "neatdecoder",
-                                                                   "decoder")}),
-                 1, "h264parse", "loaded H264Decode");
+  require_parser(
+      render(h264(avc), {std::make_shared<FragmentNode>("H264Decode", "neatdecoder", "decoder")}),
+      1, "h264parse", "loaded H264Decode");
 
-  require_unchanged(render(h264(",stream-format=byte-stream,alignment=au"),
-                           {decoder(SimaDecodeType::H264)}),
-                    "byte-stream");
-  require_unchanged(render(h264(",stream-format=avc,alignment=nal"), {decoder(SimaDecodeType::H264)}),
-                    "NAL alignment");
+  require_unchanged(
+      render(h264(",stream-format=byte-stream,alignment=au"), {decoder(SimaDecodeType::H264)}),
+      "byte-stream");
+  require_unchanged(
+      render(h264(",stream-format=avc,alignment=nal"), {decoder(SimaDecodeType::H264)}),
+      "NAL alignment");
   require_unchanged(render(h264(",stream-format=avc"), {decoder(SimaDecodeType::H264)}),
                     "missing alignment");
   require_unchanged(render(h264(",alignment=au"), {decoder(SimaDecodeType::H264)}),
                     "missing stream-format");
-  require_unchanged(render(h264(",stream-format=avc,alignment=au,level={3,4}"),
-                           {decoder(SimaDecodeType::H264)}),
-                    "unfixed caps");
+  require_unchanged(
+      render(h264(",stream-format=avc,alignment=au,level={3,4}"), {decoder(SimaDecodeType::H264)}),
+      "unfixed caps");
   require_unchanged(render(h264(avc), {decoder(SimaDecodeType::H265)}), "H.264 into H.265 decoder");
-  require_unchanged(render(h265(",stream-format=hvc1,alignment=au"), {decoder(SimaDecodeType::H264)}),
-                    "H.265 into H.264 decoder");
+  require_unchanged(
+      render(h265(",stream-format=hvc1,alignment=au"), {decoder(SimaDecodeType::H264)}),
+      "H.265 into H.264 decoder");
   require_unchanged(render(encoded("image/jpeg", ""), {decoder(SimaDecodeType::MJPEG)}), "JPEG");
-  require_unchanged(render(h264(avc), {std::make_shared<FragmentNode>("Custom", "neatdecoder",
-                                                                      "decoder")}),
-                    "custom fragment");
+  require_unchanged(
+      render(h264(avc), {std::make_shared<FragmentNode>("Custom", "neatdecoder", "decoder")}),
+      "custom fragment");
   require_unchanged(render(h264(avc), {}), "non-decoder consumer");
   const auto parsed = render(h264(avc), {nodes::H264Parse(1), decoder(SimaDecodeType::H264)});
   require_unchanged(parsed, "existing parser");
-  require(count_occurrences(parsed.pipeline_string, "h264parse") == 1,
+  require(count_occurrences(parsed.pipeline_string, "h264parse name=") == 1,
           "an existing parser was duplicated");
 }
 
