@@ -26,7 +26,7 @@ slug: /develop-apps/development-workflow/genai-model/direct-api
 | 處理方式 | 用於 |
 |--------|---------|
 | `genai::GenAIModel` | 自動偵測的 LLM、VLM 或 ASR 模型目錄。 |
-| `genai::VisionLanguageModel` | 僅限文字的 LLM 和具有圖像功能的 VLM。 |
+| `genai::VisionLanguageModel` | 使用 LLM 和 VLM 產生文字，模型支援時也可輸入圖片和音訊。 |
 | `genai::ASRModel` | 語音轉文字模型。 |
 
 ## 執行文字請求
@@ -210,6 +210,155 @@ print(model.run(request).text)
 對於關於相同圖片的重複問題，`VisionLanguageModel.encode(...)` 可以在模型中快取圖片嵌入。然後設定 `request.use_cached_images =
 true` 或使用包含 `use_cached_images = true` 的聊天訊息。
 
+## 在聊天請求中加入音訊
+
+接受音訊的聊天模型（例如多模態 Gemma 4 E2B 或 E4B）可同時接收提示詞與音訊。傳送音訊前，請先確認 `accepts_audio()` 為 true。使用 `GenAIModel` 時，還要確認 `task()` 為 `GenAITask::VisionLanguage`，因為 ASR 模型也接受音訊，但不接受提示詞。單一輪次時，請設定 `prompt`，並設定 `audio_file` 或 `audio` 其中之一。模型會先讀取 `images`（如果有），接著是音訊，最後是提示詞文字。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::genai::VisionLanguageModel model(
+    "/media/nvme/llima/models/Gemma-4-E2B-it-GPTQ-Multimodal-a16w4");
+
+simaai::neat::genai::GenerationRequest request;
+request.prompt = "Summarize the recording.";
+request.audio_file = "call.wav";
+request.max_new_tokens = 128;
+
+std::cout << model.run(request).text << "\n";
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+from pathlib import Path
+
+model = neat.genai.VisionLanguageModel(
+    "/media/nvme/llima/models/Gemma-4-E2B-it-GPTQ-Multimodal-a16w4"
+)
+
+request = neat.genai.GenerationRequest()
+request.prompt = "Summarize the recording."
+request.audio_file = Path("call.wav")
+request.max_new_tokens = 128
+
+print(model.run(request).text)
+```
+
+</CodeTab>
+</CodeTabs>
+
+若要傳入取樣值而非檔案，請先清除 `request.audio_file`，再設定 `request.audio`；同時設定兩者的請求會遭到拒絕。請使用 16 kHz 的 Float32 單聲道取樣值，並依此範例設定音訊中繼資料。其中 `samples` 是 `std::vector<float>` 或一維 `float32` NumPy 陣列：
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+auto audio = simaai::neat::Tensor::from_vector(
+    samples, {static_cast<std::int64_t>(samples.size())}, simaai::neat::TensorMemory::CPU);
+audio.semantic.audio =
+    simaai::neat::AudioSpec{.sample_rate = 16000, .channels = 1, .interleaved = true};
+request.audio_file.reset();
+request.audio = audio;
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+audio = neat.Tensor.from_numpy(samples, copy=True, memory=neat.TensorMemory.CPU)
+spec = neat.AudioSpec()
+spec.sample_rate = 16000
+spec.channels = 1
+spec.interleaved = True
+audio.semantic.audio = spec
+request.audio_file = None
+request.audio = audio
+```
+
+</CodeTab>
+</CodeTabs>
+
+若要傳送對話歷史，請依模型應讀取的順序，將每個輪次的輸入放入 `ChatMessage.parts`。每個部分可以是文字、RGB 圖片張量、如上所示的音訊張量、音訊檔案路徑，或 `data` 為 base64 且 `format` 設為 `"wav"` 或 `"mp3"` 的 `EncodedAudio`：
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+const auto image = simaai::neat::genai::ImageList{cv::imread("scene.jpg")}.tensors().front();
+
+simaai::neat::genai::ChatMessage turn;
+turn.role = "user";
+turn.parts = {image, std::filesystem::path{"call.wav"},
+              std::string{"Does the speaker describe this picture?"}};
+
+simaai::neat::genai::GenerationRequest chat;
+chat.messages = {turn};
+std::cout << model.run(chat).text << "\n";
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+image = neat.Tensor.from_numpy(rgb, copy=True, image_format=neat.PixelFormat.RGB)
+
+turn = neat.genai.ChatMessage()
+turn.role = "user"
+turn.parts = [image, Path("call.wav"), "Does the speaker describe this picture?"]
+
+chat = neat.genai.GenerationRequest()
+chat.messages = [turn]
+print(model.run(chat).text)
+```
+
+</CodeTab>
+</CodeTabs>
+
+在 Python 中，`str` 部分代表文字，因此音訊檔案請使用 `pathlib.Path`。像 `rgb` 這樣的 NumPy 圖片，請如上例先轉換為 `Tensor`。
+
+若要傳送已在記憶體中的 WAV 或 MP3 位元組，請使用 `EncodedAudio` 部分，而不是路徑。在 C++ 中，`wav_base64` 是存放 base64 編碼檔案內容的 `std::string`：
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::genai::GenerationRequest spoken_chat;
+auto& spoken = spoken_chat.messages.emplace_back();
+spoken.role = "user";
+spoken.parts.emplace_back(simaai::neat::genai::EncodedAudio{.data = std::move(wav_base64),
+                                                            .format = "wav"});
+spoken.parts.emplace_back(std::string{"Summarize the recording."});
+
+std::cout << model.run(spoken_chat).text << "\n";
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+import base64
+
+clip = neat.genai.EncodedAudio()
+clip.data = base64.b64encode(Path("call.wav").read_bytes()).decode("ascii")
+clip.format = "wav"
+
+spoken = neat.genai.ChatMessage()
+spoken.role = "user"
+spoken.parts = [clip, "Summarize the recording."]
+
+spoken_chat = neat.genai.GenerationRequest()
+spoken_chat.messages = [spoken]
+print(model.run(spoken_chat).text)
+```
+
+</CodeTab>
+</CodeTabs>
+
+請透過模型的 `run()` 或 `stream()` 傳送音訊。`VisionLanguage` Graph 片段不接受音訊。
+
 ## 切換 LoRA 轉接器
 
 使用 LLiMa 的 `LORA_BRANCH` 模式編譯的模型可以切換儲存在 `npy_files/<adapter-name>` 下的相容轉接器。
@@ -376,13 +525,18 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 
 ## 請求規則
 
-`GenerationRequest` 的設計是為了明確：
+`GenerationRequest` 的設計是為了明確。文字生成請求遵循下列規則：
 
-- 使用 `prompt` 或 `messages` 其中之一，不要同時使用。
+- `prompt` 與非空的 `messages` 清單必須恰好設定其中之一。
 - 僅在搭配 `prompt` 時使用 `system_prompt`。
-- 僅透過 `prompt` 直接附加圖片；透過 `ChatMessage.images` 附加每個訊息的圖片。
-- 每個提示詞或聊天訊息可使用直接附加的圖片或快取圖片。訊息記錄可在不同訊息中混用兩種圖片，其中最多一個訊息可使用快取圖片。
-- ASR 請求使用音訊欄位，而不是文字或圖片欄位。
+- 僅透過 `prompt` 直接附加圖片；透過 `ChatMessage.images` 或 `ChatMessage.parts` 附加每個訊息的圖片。
+- `audio` 和 `audio_file` 只能擇一使用，且僅能搭配 `prompt`。使用 `messages` 時，請將音訊放入 `ChatMessage.parts`。
+- 在單一聊天訊息中，只能使用 `parts`，或使用 `content` 和 `images`。
+- `parts` 中的路徑是音訊檔案。`parts` 中的張量若有 `semantic.audio` 即為音訊，否則必須是 UInt8 HWC RGB 圖片。
+- 每個提示詞或聊天訊息可使用直接附加的圖片或快取圖片，`parts` 中的圖片張量也適用此規則。訊息記錄可在不同訊息中混用兩種圖片，其中最多一個訊息可使用快取圖片。
+- 只將圖片傳送給 `accepts_image()` 為 true 的模型，只將音訊傳送給 `accepts_audio()` 為 true 的模型。
+
+ASR 請求只能使用 `audio` 或 `audio_file` 其中之一，並會拒絕 `prompt`、`system_prompt`、`cache_id`、`messages`、`tools`、`tool_choice` 和圖片欄位。
 
 對於 Qwen3 或 Gemma 4 E2B/E4B 等推理模型，設定 `GenerationRequest.enable_thinking` 以啟用推理功能。完整的結果將推理過程保留在 `GenerationResult.reasoning` 中，最終答案則保留在 `GenerationResult.text` 中；串流的 `TokenSample` 物件同樣使用 `reasoning` 和 `text`。
 

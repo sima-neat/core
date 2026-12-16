@@ -26,7 +26,7 @@ LLM, VLM 또는 ASR 모델이 애플리케이션과 동일한 프로세스에서
 | 핸들 | 사용 용도 |
 |--------|---------|
 | `genai::GenAIModel` | 자동으로 감지된 LLM, VLM 또는 ASR 모델 디렉터리 |
-| `genai::VisionLanguageModel` | 텍스트 전용 LLM 및 이미지 처리 기능이 있는 VLM |
+| `genai::VisionLanguageModel` | LLM 및 VLM을 사용한 텍스트 생성. 모델이 지원하면 이미지와 오디오 입력도 포함 |
 | `genai::ASRModel` | 음성-텍스트 모델 |
 
 ## 텍스트 요청 실행
@@ -210,6 +210,155 @@ print(model.run(request).text)
 동일한 이미지에 대한 반복적인 질문의 경우, `VisionLanguageModel.encode(...)`는 모델 내에서 이미지 임베딩을 캐시할 수 있습니다. 그런 다음 `request.use_cached_images =
 true`를 설정하거나 `use_cached_images = true`를 사용하여 채팅 메시지를 보냅니다.
 
+## 채팅 요청에 오디오 추가
+
+멀티모달 Gemma 4 E2B 또는 E4B처럼 오디오를 받는 채팅 모델은 프롬프트와 함께 오디오를 받습니다. 오디오를 보내기 전에 `accepts_audio()`가 true인지 확인하세요. `GenAIModel`에서는 `task()`가 `GenAITask::VisionLanguage`인지도 확인하세요. ASR 모델도 오디오를 받지만 프롬프트는 받지 않기 때문입니다. 한 턴에서는 `prompt`와 함께 `audio_file` 또는 `audio` 중 하나를 설정하세요. 모델은 `images`가 있으면 먼저 읽고, 다음으로 오디오, 마지막으로 프롬프트 텍스트를 읽습니다.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::genai::VisionLanguageModel model(
+    "/media/nvme/llima/models/Gemma-4-E2B-it-GPTQ-Multimodal-a16w4");
+
+simaai::neat::genai::GenerationRequest request;
+request.prompt = "Summarize the recording.";
+request.audio_file = "call.wav";
+request.max_new_tokens = 128;
+
+std::cout << model.run(request).text << "\n";
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+from pathlib import Path
+
+model = neat.genai.VisionLanguageModel(
+    "/media/nvme/llima/models/Gemma-4-E2B-it-GPTQ-Multimodal-a16w4"
+)
+
+request = neat.genai.GenerationRequest()
+request.prompt = "Summarize the recording."
+request.audio_file = Path("call.wav")
+request.max_new_tokens = 128
+
+print(model.run(request).text)
+```
+
+</CodeTab>
+</CodeTabs>
+
+파일 대신 샘플을 전달하려면 `request.audio_file`을 비운 뒤 `request.audio`를 설정하세요. 둘 다 설정된 요청은 거부됩니다. 16 kHz Float32 모노 샘플을 사용하고, 이 예제처럼 오디오 메타데이터를 설정하세요. 여기서 `samples`는 `std::vector<float>` 또는 1차원 `float32` NumPy 배열입니다.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+auto audio = simaai::neat::Tensor::from_vector(
+    samples, {static_cast<std::int64_t>(samples.size())}, simaai::neat::TensorMemory::CPU);
+audio.semantic.audio =
+    simaai::neat::AudioSpec{.sample_rate = 16000, .channels = 1, .interleaved = true};
+request.audio_file.reset();
+request.audio = audio;
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+audio = neat.Tensor.from_numpy(samples, copy=True, memory=neat.TensorMemory.CPU)
+spec = neat.AudioSpec()
+spec.sample_rate = 16000
+spec.channels = 1
+spec.interleaved = True
+audio.semantic.audio = spec
+request.audio_file = None
+request.audio = audio
+```
+
+</CodeTab>
+</CodeTabs>
+
+대화 기록에서는 각 턴의 입력을 모델이 읽을 순서대로 `ChatMessage.parts`에 넣으세요. 각 파트는 텍스트, RGB 이미지 텐서, 위와 같은 오디오 텐서, 오디오 파일 경로, 또는 base64 `data`와 `"wav"` 또는 `"mp3"`로 설정한 `format`을 가진 `EncodedAudio`입니다.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+const auto image = simaai::neat::genai::ImageList{cv::imread("scene.jpg")}.tensors().front();
+
+simaai::neat::genai::ChatMessage turn;
+turn.role = "user";
+turn.parts = {image, std::filesystem::path{"call.wav"},
+              std::string{"Does the speaker describe this picture?"}};
+
+simaai::neat::genai::GenerationRequest chat;
+chat.messages = {turn};
+std::cout << model.run(chat).text << "\n";
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+image = neat.Tensor.from_numpy(rgb, copy=True, image_format=neat.PixelFormat.RGB)
+
+turn = neat.genai.ChatMessage()
+turn.role = "user"
+turn.parts = [image, Path("call.wav"), "Does the speaker describe this picture?"]
+
+chat = neat.genai.GenerationRequest()
+chat.messages = [turn]
+print(model.run(chat).text)
+```
+
+</CodeTab>
+</CodeTabs>
+
+Python에서 `str` 파트는 텍스트이므로 오디오 파일에는 `pathlib.Path`를 사용하세요. `rgb` 같은 NumPy 이미지는 위 예제처럼 먼저 `Tensor`로 변환하세요.
+
+메모리에 있는 WAV 또는 MP3 바이트를 보내려면 경로 대신 `EncodedAudio` 파트를 사용하세요. C++의 `wav_base64`는 base64로 인코딩한 파일을 담은 `std::string`입니다.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::genai::GenerationRequest spoken_chat;
+auto& spoken = spoken_chat.messages.emplace_back();
+spoken.role = "user";
+spoken.parts.emplace_back(simaai::neat::genai::EncodedAudio{.data = std::move(wav_base64),
+                                                            .format = "wav"});
+spoken.parts.emplace_back(std::string{"Summarize the recording."});
+
+std::cout << model.run(spoken_chat).text << "\n";
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+import base64
+
+clip = neat.genai.EncodedAudio()
+clip.data = base64.b64encode(Path("call.wav").read_bytes()).decode("ascii")
+clip.format = "wav"
+
+spoken = neat.genai.ChatMessage()
+spoken.role = "user"
+spoken.parts = [clip, "Summarize the recording."]
+
+spoken_chat = neat.genai.GenerationRequest()
+spoken_chat.messages = [spoken]
+print(model.run(spoken_chat).text)
+```
+
+</CodeTab>
+</CodeTabs>
+
+오디오는 모델의 `run()` 또는 `stream()`으로 보내세요. `VisionLanguage` 그래프 프래그먼트는 오디오를 받지 않습니다.
+
 ## LoRA 어댑터 전환
 
 LLiMa의 `LORA_BRANCH` 모드로 컴파일된 모델은 `npy_files/<adapter-name>`에 저장된 호환 가능한 어댑터를 전환할 수 있습니다.
@@ -375,13 +524,18 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 
 ## 요청 규칙
 
-`GenerationRequest`는 의도적으로 명확하게 정의되어 있습니다.
+`GenerationRequest`는 의도적으로 명확하게 정의되어 있습니다. 텍스트 생성 요청은 다음 규칙을 따릅니다.
 
-- `prompt` 또는 `messages` 중 하나만 사용하고, 둘 다 사용하지 마십시오.
+- `prompt`와 비어 있지 않은 `messages` 목록 중 정확히 하나를 설정하십시오.
 - `system_prompt`는 `prompt`와 함께만 사용하십시오.
-- 이미지는 `prompt`를 사용하여 직접 첨부하고, 메시지별 이미지는 `ChatMessage.images`를 통해 첨부하십시오.
-- 각 프롬프트나 채팅 메시지에는 직접 이미지 또는 캐시된 이미지 중 한 종류만 사용하세요. 메시지 기록에서는 두 종류를 서로 다른 메시지에 사용할 수 있으며, 캐시된 이미지는 최대 한 메시지에만 넣을 수 있습니다.
-- ASR 요청은 텍스트 또는 이미지 필드가 아닌 오디오 필드를 사용합니다.
+- 이미지는 `prompt`를 사용하여 직접 첨부하고, 메시지별 이미지는 `ChatMessage.images` 또는 `ChatMessage.parts`를 통해 첨부하십시오.
+- `audio`와 `audio_file` 중 하나만, `prompt`와 함께 사용하십시오. `messages`를 사용할 때는 오디오를 `ChatMessage.parts`에 넣으십시오.
+- 한 채팅 메시지에서는 `parts`를 사용하거나 `content`와 `images`를 사용하십시오.
+- `parts`의 경로는 오디오 파일입니다. `parts`의 텐서는 `semantic.audio`가 있으면 오디오이고, 없으면 UInt8 HWC RGB 이미지여야 합니다.
+- 각 프롬프트나 채팅 메시지에는 직접 이미지 또는 캐시된 이미지 중 한 종류만 사용하세요. `parts`의 이미지 텐서도 마찬가지입니다. 메시지 기록에서는 두 종류를 서로 다른 메시지에 사용할 수 있으며, 캐시된 이미지는 최대 한 메시지에만 넣을 수 있습니다.
+- 이미지는 `accepts_image()`가 true인 모델에만, 오디오는 `accepts_audio()`가 true인 모델에만 보내십시오.
+
+ASR 요청은 `audio` 또는 `audio_file` 중 정확히 하나를 사용합니다. `prompt`, `system_prompt`, `cache_id`, `messages`, `tools`, `tool_choice` 및 이미지 필드는 거부됩니다.
 
 Qwen3 또는 Gemma 4 E2B/E4B와 같은 추론 모델의 경우 `GenerationRequest.enable_thinking`를 설정하여 추론을 활성화하십시오. 완전한 결과는 `GenerationResult.reasoning`에 추론 내용을, 최종 답변은 `GenerationResult.text`에 저장합니다. 스트리밍되는 `TokenSample` 객체도 마찬가지로 `reasoning` 및 `text`를 사용합니다.
 

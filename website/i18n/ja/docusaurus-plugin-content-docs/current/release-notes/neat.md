@@ -15,9 +15,10 @@ SiMa.ai Neat Library のリリースノート。
 - Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`UsbCameraInputOptions`、`UsbCameraInfo`、`PreprocOptions`、`ColorConvertOptions`、`SimaEncodeOptions` にフィールドが追加されました。`usb_camera_info()` は大きくなった `UsbCameraInfo` を値で返すため、MJPEG カメラだけを使う C++ アプリケーションも影響を受けます。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。ソースコードの変更は不要です。ABI 7 のバイナリ（0.6.2）を再利用したり、互換用のシンボリックリンクを追加したりしないでください。
 - `SimaBEVPool` は常に密な NHWC `[1,nX,nY,nZ*C]` テンソルを出力し、BEV モデルはこれをそのまま入力として受け取ります。`SimaBEVPoolOptions::output_storage` と `pyneat.SimaBEVPoolOptions.output_storage` は、それらが選択していた NCHW 出力とともに削除されました。NCHW が必要な場合は、bev を自分で転置してください。bev のチャネルは軸 3 で縮約してください（例: `SimaArgMaxOptions::axis = 3`）。`SimaBEVPoolOptions` のレイアウトは ABI 8（`libsima_neat.so.8`）で変更されます。対応するヘッダーで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
 - `dtype` を明示しない場合、`Tensor.from_list` は整数を `Int32` に変換するときにオーバーフローが生じると `ValueError` を返すようになりました。表示されたインデックスを確認して値を修正するか、値を正確に保持できるサポート対象のデータ型を選んでください。
-- Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`OutputOptions` と `Model::RouteOptions` にフィールドが追加されました。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
+- Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`OutputOptions`、`Model::RouteOptions`、`genai::ChatMessage` にフィールドが追加されました。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
 - C++ と Python の `queue_depth` の既定値は `-1` になりました。プリセットに従う場合は未設定のままにします。4 を明示すると、以前の `Realtime` の 2、`Reliable` の 8、同期実行の 1 の代わりに、いずれも 4 になります。深さを設定しない場合、ブランチ、または名前付き入力／出力を持つ非同期グラフでは全出力が共有するデバイス上サンプル上限が `Realtime` で 4（以前は 6）、`Balanced` で 6、`Reliable` で 10（以前は 6）になります。名前のない単純な線形グラフはセグメント単位のウィンドウを維持します。
 - PyNeat で `Sample.tensor` または `Sample.tensors` を読み取ると、テンソルのメタデータがコピーされるようになりました。メタデータを編集したら、テンソルまたはリストをサンプルに代入し直してください。テンソルのデータは引き続き共有されます。
+- PCIe のホストとカードの GenAI パッケージは一緒にアップグレードしてください。ホストまたはカードが以前のリリースのままだと、モデルを起動できません。`pcie::genai::ChatMessage` に `parts` が追加されたため、C++ ホストアプリケーションを更新後のヘッダーで再ビルドしてください。古いオブジェクトファイルを再リンクするだけでは不十分です。[パッケージの互換性](/develop-apps/development-workflow/genai-model/pcie-api#package-compatibility) を参照してください。
 
 ### グラフの出力名 {#v070-graph-outputs}
 
@@ -31,6 +32,11 @@ SiMa.ai Neat Library のリリースノート。
 ### USB カメラ {#v070-usb-cameras}
 
 - `UsbCameraInput` で非圧縮の YUYV モードをキャプチャできるようになりました。`UsbCameraInputOptions::format` を `UsbCameraFormat::YUYV` に設定すると、`usb_camera_info()` が正確なモードを確認し、カメラの色行列、レンジ、カラリメトリを返します。フレームでモデルを実行するにはそれらを `PreprocOptions::input_color` に、H.264 用に NV12 へ変換するには `ColorConvertOptions::input_colorimetry` に渡します。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` を指定すると、エンコーダーの前段での CPU 変換を拒否します。既定値は引き続き MJPEG です。[USBカメラを使う](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv) を参照してください。
+
+### GenAI の音声チャット {#v070-genai-audio}
+
+- マルチモーダルの Gemma 4 E2B や E4B など、音声を受け付けるチャットモデルは、プロンプトと一緒に音声を受け取ります。`VisionLanguageModel` に `accepts_audio()` が追加されました。`GenerationRequest::prompt` と `audio_file` または `audio` を設定するか、新しい `ChatMessage::parts` にテキスト、画像、音声を順番に入れます。`EncodedAudio` は base64 の WAV または MP3 データを保持します。PCIe GenAI API も同じ入力を受け付けます。[直接 GenAI API](/develop-apps/development-workflow/genai-model/direct-api) と [PCIe GenAI API](/develop-apps/development-workflow/genai-model/pcie-api) を参照してください。
+- `GenAIServer` は、`/v1/chat/completions` では `input_audio` コンテンツパートとして、`/api/chat` と `/api/generate` では `images` 内の base64 の WAV または MP3 の要素として音声を受け付けます。[GenAI サーバー](/develop-apps/development-workflow/genai-model/genai-server) を参照してください。
 
 ### 非推奨 {#v070-deprecations}
 

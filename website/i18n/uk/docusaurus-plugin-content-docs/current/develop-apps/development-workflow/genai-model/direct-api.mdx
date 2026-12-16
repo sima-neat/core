@@ -26,7 +26,7 @@ slug: /develop-apps/development-workflow/genai-model/direct-api
 | Дескриптор | Для чого використовувати |
 |--------|---------|
 | `genai::GenAIModel` | Теки моделей LLM, VLM або ASR з автоматичним визначенням типу. |
-| `genai::VisionLanguageModel` | Текстові LLM і VLM, що підтримують зображення. |
+| `genai::VisionLanguageModel` | Генерування тексту з LLM і VLM, зокрема з вхідними зображеннями й аудіо, якщо модель їх приймає. |
 | `genai::ASRModel` | Моделі перетворення мовлення на текст. |
 
 ## Надсилання текстового запиту
@@ -210,6 +210,155 @@ print(model.run(request).text)
 У випадку повторюваних запитань щодо одного й того ж зображення, `VisionLanguageModel.encode(...)` може зберігати в моделі векторні представлення зображень у кеші. Потім встановіть `request.use_cached_images =
 true` або використовуйте повідомлення в чаті з параметром `use_cached_images = true`.
 
+## Додавання аудіо до запиту чату
+
+Чат-моделі, що приймають аудіо, як-от мультимодальні Gemma 4 E2B або E4B, отримують аудіо разом із промптом. Перш ніж надсилати аудіо, перевірте, що `accepts_audio()` повертає true. У `GenAIModel` також перевірте, що `task()` дорівнює `GenAITask::VisionLanguage`, бо ASR-моделі теж приймають аудіо, але не приймають промпт. Для одного ходу розмови задайте `prompt` і один із параметрів `audio_file` або `audio`. Модель спочатку читає `images`, якщо вони є, потім аудіо, а потім текст промпту.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::genai::VisionLanguageModel model(
+    "/media/nvme/llima/models/Gemma-4-E2B-it-GPTQ-Multimodal-a16w4");
+
+simaai::neat::genai::GenerationRequest request;
+request.prompt = "Summarize the recording.";
+request.audio_file = "call.wav";
+request.max_new_tokens = 128;
+
+std::cout << model.run(request).text << "\n";
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+from pathlib import Path
+
+model = neat.genai.VisionLanguageModel(
+    "/media/nvme/llima/models/Gemma-4-E2B-it-GPTQ-Multimodal-a16w4"
+)
+
+request = neat.genai.GenerationRequest()
+request.prompt = "Summarize the recording."
+request.audio_file = Path("call.wav")
+request.max_new_tokens = 128
+
+print(model.run(request).text)
+```
+
+</CodeTab>
+</CodeTabs>
+
+Щоб передати відліки замість файлу, очистьте `request.audio_file` і задайте `request.audio`; запит з обома полями відхиляється. Використовуйте монофонічні відліки Float32 з частотою 16 кГц і задайте аудіометадані, як у цьому прикладі. Тут `samples` — це `std::vector<float>` або одновимірний масив NumPy `float32`:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+auto audio = simaai::neat::Tensor::from_vector(
+    samples, {static_cast<std::int64_t>(samples.size())}, simaai::neat::TensorMemory::CPU);
+audio.semantic.audio =
+    simaai::neat::AudioSpec{.sample_rate = 16000, .channels = 1, .interleaved = true};
+request.audio_file.reset();
+request.audio = audio;
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+audio = neat.Tensor.from_numpy(samples, copy=True, memory=neat.TensorMemory.CPU)
+spec = neat.AudioSpec()
+spec.sample_rate = 16000
+spec.channels = 1
+spec.interleaved = True
+audio.semantic.audio = spec
+request.audio_file = None
+request.audio = audio
+```
+
+</CodeTab>
+</CodeTabs>
+
+Для історії розмови додайте вхідні дані кожного ходу до `ChatMessage.parts` у тому порядку, в якому модель має їх прочитати. Частина — це текст, тензор зображення RGB, аудіотензор, як показано вище, шлях до аудіофайлу або `EncodedAudio` з `data` у base64 і `format` зі значенням `"wav"` або `"mp3"`:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+const auto image = simaai::neat::genai::ImageList{cv::imread("scene.jpg")}.tensors().front();
+
+simaai::neat::genai::ChatMessage turn;
+turn.role = "user";
+turn.parts = {image, std::filesystem::path{"call.wav"},
+              std::string{"Does the speaker describe this picture?"}};
+
+simaai::neat::genai::GenerationRequest chat;
+chat.messages = {turn};
+std::cout << model.run(chat).text << "\n";
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+image = neat.Tensor.from_numpy(rgb, copy=True, image_format=neat.PixelFormat.RGB)
+
+turn = neat.genai.ChatMessage()
+turn.role = "user"
+turn.parts = [image, Path("call.wav"), "Does the speaker describe this picture?"]
+
+chat = neat.genai.GenerationRequest()
+chat.messages = [turn]
+print(model.run(chat).text)
+```
+
+</CodeTab>
+</CodeTabs>
+
+У Python частина `str` — це текст, тому для аудіофайлу використовуйте `pathlib.Path`. Зображення NumPy, як-от `rgb`, спершу перетворіть на `Tensor`, як показано вище.
+
+Щоб надіслати байти WAV або MP3, які вже є в пам’яті, використовуйте частину `EncodedAudio` замість шляху. У C++ `wav_base64` — це `std::string`, що містить файл, закодований у base64:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::genai::GenerationRequest spoken_chat;
+auto& spoken = spoken_chat.messages.emplace_back();
+spoken.role = "user";
+spoken.parts.emplace_back(simaai::neat::genai::EncodedAudio{.data = std::move(wav_base64),
+                                                            .format = "wav"});
+spoken.parts.emplace_back(std::string{"Summarize the recording."});
+
+std::cout << model.run(spoken_chat).text << "\n";
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+import base64
+
+clip = neat.genai.EncodedAudio()
+clip.data = base64.b64encode(Path("call.wav").read_bytes()).decode("ascii")
+clip.format = "wav"
+
+spoken = neat.genai.ChatMessage()
+spoken.role = "user"
+spoken.parts = [clip, "Summarize the recording."]
+
+spoken_chat = neat.genai.GenerationRequest()
+spoken_chat.messages = [spoken]
+print(model.run(spoken_chat).text)
+```
+
+</CodeTab>
+</CodeTabs>
+
+Надсилайте аудіо через `run()` або `stream()` моделі. Фрагмент графа `VisionLanguage` не приймає аудіо.
+
 ## Перемикання адаптерів LoRA
 
 Моделі, скомпільовані з використанням режиму `LORA_BRANCH` від LLiMa, можуть перемикатися між сумісними адаптерами, що зберігаються в `npy_files/<adapter-name>`:
@@ -383,14 +532,19 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 
 ## Правила запитів
 
-`GenerationRequest` навмисно сформульовано чітко:
+`GenerationRequest` навмисно сформульовано чітко. Запити на генерування тексту виконують такі правила:
 
-- Використовуйте або `prompt`, або `messages`, але не обидва одночасно.
+- Задайте рівно одне: `prompt` або непорожній список `messages`.
 - Використовуйте `system_prompt` лише разом із `prompt`.
 - Додавайте зображення безпосередньо лише за допомогою `prompt`; додавайте зображення для кожного окремого повідомлення через
-  `ChatMessage.images`.
-- В одній підказці або повідомленні використовуйте вкладені або кешовані зображення. Історія може містити обидва типи в різних повідомленнях, причому кешовані зображення можна використати щонайбільше в одному повідомленні.
-- Запити ASR використовують аудіополя, а не текстові чи графічні поля.
+  `ChatMessage.images` або `ChatMessage.parts`.
+- Використовуйте або `audio`, або `audio_file`, і лише разом із `prompt`. З `messages` додавайте аудіо до `ChatMessage.parts`.
+- В одному повідомленні чату використовуйте або `parts`, або `content` і `images`.
+- Шлях у `parts` — це аудіофайл. Тензор у `parts` є аудіо, якщо має `semantic.audio`; інакше він має бути зображенням UInt8 HWC RGB.
+- В одній підказці або повідомленні використовуйте вкладені або кешовані зображення; це стосується й тензорів зображень у `parts`. Історія може містити обидва типи в різних повідомленнях, причому кешовані зображення можна використати щонайбільше в одному повідомленні.
+- Надсилайте зображення лише моделі, у якої `accepts_image()` повертає true, а аудіо — лише моделі, у якої `accepts_audio()` повертає true.
+
+Запити ASR використовують рівно одне з полів `audio` або `audio_file`. Вони відхиляють `prompt`, `system_prompt`, `cache_id`, `messages`, `tools`, `tool_choice` і поля зображень.
 
 Щоб увімкнути міркування в моделях із міркуваннями, як-от Qwen3 або Gemma 4 E2B/E4B, установіть `GenerationRequest.enable_thinking`.
 У повних результатах міркування зберігаються в `GenerationResult.reasoning`, а остаточна відповідь — у `GenerationResult.text`;

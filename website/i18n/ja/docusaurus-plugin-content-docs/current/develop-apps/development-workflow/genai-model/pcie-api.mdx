@@ -19,6 +19,10 @@ C++ では `simaai::neat::pcie::genai`、Python では `pyneatpcie.genai` を使
 - 接続されたカードが、インストール手順に従って設定されていることを確認してください。
 - ホスト上に LLiMa モデルディレクトリを準備してください。カード上のローカルパスではなく、絶対パスまたはアプリケーションの現在の作業ディレクトリからの相対パスを渡します。モデルを開いている間は、ファイルを読み取り可能な状態に保ち、変更しないでください。
 
+### パッケージの互換性 {#package-compatibility}
+
+ホストとカードの GenAI パッケージは同じリリースのものをインストールし、アップグレード後は C++ ホストアプリケーションを再ビルドしてください。パッケージに互換性がない場合、モデルを開くときに `GenAI protocol/session mismatch` で失敗するか、`connection.startup_timeout_ms`（既定値は 15 分）の経過後に `GenAI worker readiness timed out` で失敗します。
+
 ## テキストリクエストを実行する
 
 この例では、アプリケーションの現在の作業ディレクトリ配下の `./models/` に `Qwen3-0.6B-Autoround-a16w4` が配置されていることを前提とします。
@@ -70,13 +74,69 @@ with genai.GenAIModel("./models/Qwen3-0.6B-Autoround-a16w4", connection) as mode
 
 投機的デコーディングを使用するには、準備済みのターゲット／ドラフトのペアの親ディレクトリを渡します。たとえば、`target/` と `draft/` を含む `./models/speculative-pair` です。コンパイル済みの設定がターゲットとドラフトの役割を識別します。両方のモデルは同じカードセッションでロードされ、追加のリクエストオプションは不要です。両モデル分のカードメモリを確保してください。
 
-テキスト生成では `request.reasoning_effort` を `"low"`（既定）、`"medium"`、`"high"` のいずれかに設定します。これは、推論内容を返すかどうかを制御する `request.enable_thinking` とは独立しています。対応するホストとカードのパッケージを使用してください。GenAI プロトコルリビジョン 3 は、要求された effort を黙って無視せず、古い相手を拒否します。パッケージ更新後は C++ ホストアプリケーションを再ビルドしてください。
+テキスト生成では `request.reasoning_effort` を `"low"`（既定）、`"medium"`、`"high"` のいずれかに設定します。これは、推論内容を返すかどうかを制御する `request.enable_thinking` とは独立しています。
 
 ## ストリーミング、メディア、複数モデル
 
 - `model.stream(request)` を使用し、`TokenSample` を反復処理して出力をストリーミングします。モデルを再利用する前に、`cancel()` を呼び出して終端サンプルを読み取ってください。各モデルで同時に実行できるリクエストは 1 つです。
-- VLM では `request.images`（UInt8 HWC RGB の PCIe テンソル。Python では NumPy 配列も使用可能）を使用します。画像ファイルはアプリケーションで読み込み、RGB に変換してから設定します。ASR では `request.audio_file` または `request.audio`（Float32 のモノラルサンプル）と `request.sample_rate` を使用します。
+- VLM では `request.images`（UInt8 HWC RGB の PCIe テンソル。Python では NumPy 配列も使用可能）を使用します。画像ファイルはアプリケーションで読み込み、RGB に変換してから設定します。ASR では、プロンプトを指定せずに `request.audio_file` または `request.audio`（Float32 のモノラルサンプル）と `request.sample_rate` を使用します。
 - 会話履歴は `request.messages` で渡してください。個別のリクエストは以前の履歴を引き継ぎません。
 - 独立したモデルごとにハンドルを作成してください。カードのリソースの範囲内で GenAI モデルとビジョンモデルを併用できます。スループットはワークロードに依存します。
+
+## チャットリクエストに音声を追加する
+
+マルチモーダルの Gemma 4 E2B や E4B など、音声を受け付けるチャットモデルは、プロンプトと一緒に音声を受け取ります。音声を送る前に、`model.task()` が `GenAITask::VisionLanguage` であり、`model.accepts_audio()` が true であることを確認してください。ASR モデルも音声を受け付けますが、プロンプトは受け付けません。1 回のターンでは、`request.prompt` と、`request.audio_file` または `request.audio` のどちらかを設定します。会話履歴では、テキスト、画像、音声を、モデルに読ませる順序で `ChatMessage.parts` に入れます。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+genai::GenAIModel model("./models/Gemma-4-E2B-it-GPTQ-Multimodal-a16w4", connection);
+
+genai::GenerationRequest request;
+request.prompt = "Summarize the recording.";
+request.audio_file = "call.wav";
+std::cout << model.run(request).text << '\n';
+
+genai::ChatMessage turn;
+turn.role = "user";
+turn.parts = {image, std::filesystem::path{"call.wav"},
+              std::string{"Does the speaker describe this picture?"}};
+genai::GenerationRequest chat;
+chat.messages = {turn};
+std::cout << model.run(chat).text << '\n';
+model.close();
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+from pathlib import Path
+
+model_dir = "./models/Gemma-4-E2B-it-GPTQ-Multimodal-a16w4"
+with genai.GenAIModel(model_dir, connection) as model:
+    request = genai.GenerationRequest()
+    request.prompt = "Summarize the recording."
+    request.audio_file = Path("call.wav")
+    print(model.run(request).text)
+
+    turn = genai.ChatMessage()
+    turn.role = "user"
+    turn.parts = [rgb, Path("call.wav"), "Does the speaker describe this picture?"]
+    chat = genai.GenerationRequest()
+    chat.messages = [turn]
+    print(model.run(chat).text)
+```
+
+</CodeTab>
+</CodeTabs>
+
+ここで `image` は UInt8 RGB `[H,W,3]` の PCIe テンソル、`rgb` は同じ画像の C 連続な NumPy 配列です。Python では、`parts` と `messages` にはリスト全体を代入してください。要素を追加してもリクエストは変更されません。
+
+- `parts` では、1 次元のテンソルは音声で、それ以外のテンソルは UInt8 RGB `[H,W,3]` の画像である必要があり、パスは常に音声ファイルです。Python では `str` はテキストになるため、音声ファイルには `pathlib.Path` を使用してください。
+- PCM サンプルには、C++ の `pcie::Tensor::from_vector(samples, {n})` や Python の 1 次元で C 連続な `float32` NumPy 配列など、Float32 モノラル `[N]` のテンソルを使用し、`request.sample_rate`（既定値 16000）を設定します。
+- メモリ上にある WAV または MP3 データには、base64 の `data` と、`"wav"` または `"mp3"` に設定した `format` を持つ `EncodedAudio` を追加します。
+- 1 つのリクエストのメディアは合計で最大 256 MiB です。ホストはメディアを `connection.media_directory` 配下に書き込みます。
 
 共通のリクエスト、結果、ストリーミングの概念については、[直接 GenAI API](/develop-apps/development-workflow/genai-model/direct-api) を参照してください。ローカル Core の型ではなく PCIe のリクエスト型とテンソル型を使用します。このリモート API は、LoRA の切り替え、キャッシュ済み画像の再利用、GenAI グラフの構成を公開していません。
