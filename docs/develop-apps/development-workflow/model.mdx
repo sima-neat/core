@@ -290,7 +290,7 @@ C++ builds with OpenCV support also expose `model.run(std::vector<cv::Mat>{frame
 A model can have multiple input ports, a compiled batch size, or both. Do not mix those concepts:
 
 - **Multiple inputs** means one tensor per model ingress. Inspect `model.input_specs()` for the expected order and contracts.
-- **Batch** means the model was compiled to process several logical samples per inference. Inspect `model.compiled_batch_size()`.
+- **Batch** means the model was compiled to run several inferences per submission, one per batch slot. Inspect `model.compiled_batch_size()`.
 - **Python input lists** choose the ingress list, not the batch dimension. `model.run([tensor])` is one ingress. It does not turn `tensor` into batch size 1.
 
 <CodeTabs>
@@ -835,16 +835,18 @@ reports.
 The benchmark measures single-flight latency, then runs a separate throughput pass. Both count
 single inferences, as `fps` does. One inference is one batch slot, not one input tensor: a model
 compiled at batch 2 (`compiled_batch_size()`) runs two inferences each time it receives one complete
-set of inputs, however many inputs it has. Each pass submits complete input sets until it has
-measured at least `num_samples` inferences and `min_duration_ms` has elapsed (10 s by default), so
-both passes stop by the same rule and the throughput pass's power and temperature readings cover
-several telemetry samples rather than a short burst. `latency_ms` is the mean latency of the
+set of inputs, however many inputs it has. Each pass submits complete input sets until both
+conditions hold: it has measured at least `num_samples` inferences, and `min_duration_ms` has
+elapsed (10 s by default). Both passes stop by the same rule, and the throughput pass's power and
+temperature readings cover several telemetry samples rather than a short burst. `latency_ms` is the mean latency of the
 latency pass, and `latency_p50_ms`, `latency_p95_ms`, and `latency_p99_ms` are its percentiles.
 Latency is the time of one submission, which carries a whole batch. `throughput_samples` is the
 number of inferences the throughput pass measured and `throughput_duration_ms` is its length. For
 example, a batch-2 model with `num_samples = 3` and `min_duration_ms = 0` submits two batches in
-each pass, so `throughput_samples` is 4, while `energy_joules` covers 3 inferences. For a quick
-smoke check, set `min_duration_ms` to 0 to stop each pass after `num_samples` inferences:
+each pass, so `throughput_samples` is 4. If the pass collected SoM power samples, `energy_joules`
+covers 3 inferences; a pass that short usually ends before the first sample, and the power fields
+stay zero. For a quick smoke check, set `min_duration_ms` to 0 to stop each pass after the first
+whole batches that cover `num_samples` inferences:
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">

@@ -290,7 +290,7 @@ result = model.run([tensor], timeout_ms=2000)
 一個模型可以有多個輸入端口、已編譯的批次大小，或兩者兼具。請勿混淆這些概念：
 
 - **多個輸入**表示每個模型輸入一個張量。請檢查 `model.input_specs()` 以了解預期的順序和合約。
-- **批次**表示模型已編譯以處理每個推論中的多個邏輯樣本。請檢查 `model.compiled_batch_size()`。
+- **批次**表示模型已編譯為每次提交執行多次推論，每個批次槽位一次。請檢查 `model.compiled_batch_size()`。
 - **Python 輸入列表**選擇輸入列表，而不是批次維度。`model.run([tensor])` 是一個輸入。它不會將 `tensor` 轉換為批次大小 1。
 
 <CodeTabs>
@@ -808,7 +808,7 @@ print("input=", report.input, "fps=", report.fps)  # input= provided
 
 ### 執行長度
 
-基準測試會測量單次執行（single-flight）延遲，然後執行另一個獨立的吞吐量階段。兩個階段都與 `fps` 一樣計算單次推論。一次推論是一個批次槽位，而不是一個輸入張量：以批次 2 編譯的模型（`compiled_batch_size()`）每收到一組完整的輸入就執行兩次推論，不論它有多少個輸入。每個階段都會持續提交完整的輸入組，直到至少測量了 `num_samples` 次推論且已經過 `min_duration_ms`（預設為 10 秒），因此兩個階段依相同規則停止，吞吐量階段的功耗和溫度讀數也會涵蓋多個遙測樣本，而不只是短暫的爆發。`latency_ms` 是延遲階段的平均延遲，`latency_p50_ms`、`latency_p95_ms` 和 `latency_p99_ms` 則是其百分位數。延遲是一次提交的時間，而一次提交包含整個批次。`throughput_samples` 是吞吐量階段測量的推論次數，`throughput_duration_ms` 是其長度。例如，`num_samples = 3` 且 `min_duration_ms = 0` 的批次 2 模型在每個階段提交兩個批次，因此 `throughput_samples` 為 4，而 `energy_joules` 涵蓋 3 次推論。若要進行快速的初步檢查，請將 `min_duration_ms` 設為 0，讓每個階段在測量 `num_samples` 次推論後即停止：
+基準測試會測量單次執行（single-flight）延遲，然後執行另一個獨立的吞吐量階段。兩個階段都與 `fps` 一樣計算單次推論。一次推論是一個批次槽位，而不是一個輸入張量：以批次 2 編譯的模型（`compiled_batch_size()`）每收到一組完整的輸入就執行兩次推論，不論它有多少個輸入。每個階段都會持續提交完整的輸入組，直到兩個條件都成立：至少測量了 `num_samples` 次推論，且已經過 `min_duration_ms`（預設為 10 秒）。兩個階段依相同規則停止，吞吐量階段的功耗和溫度讀數也會涵蓋多個遙測樣本，而不只是短暫的爆發。`latency_ms` 是延遲階段的平均延遲，`latency_p50_ms`、`latency_p95_ms` 和 `latency_p99_ms` 則是其百分位數。延遲是一次提交的時間，而一次提交包含整個批次。`throughput_samples` 是吞吐量階段測量的推論次數，`throughput_duration_ms` 是其長度。例如，`num_samples = 3` 且 `min_duration_ms = 0` 的批次 2 模型在每個階段提交兩個批次，因此 `throughput_samples` 為 4。若該階段收集到 SoM 功耗樣本，`energy_joules` 涵蓋 3 次推論；這麼短的階段通常在第一個樣本之前就結束，功耗欄位會維持為零。若要進行快速的初步檢查，請將 `min_duration_ms` 設為 0，讓每個階段在涵蓋 `num_samples` 次推論的第一批完整批次後即停止：
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
