@@ -2733,6 +2733,14 @@ RUN_TEST(
                          "framerate=(fraction)30000/1001, parsed=(boolean)true, "
                          "pixel-aspect-ratio=(fraction)1/1, interlace-mode=(string)progressive",
                 "codecs: a USB camera's JPEGs, no colorimetry: " + plain);
+        // A USB camera's YUYV frames: GStreamer's UsbCameraInput caps of a webcam's 640x480 YUYV
+        // mode (its capsfilter's fields, then v4l2src's square pixels).
+        const std::string yuyv = runtime::dataflow_usb_yuyv_caps(640, 480, 30, 1, "2:4:7:1");
+        require(yuyv == "video/x-raw, format=(string)YUY2, interlace-mode=(string)progressive, "
+                        "width=(int)640, height=(int)480, framerate=(fraction)30/1, "
+                        "colorimetry=(string)2:4:7:1, chroma-site=(string)jpeg, "
+                        "pixel-aspect-ratio=(fraction)1/1",
+                "codecs: a USB camera's YUYV frames: " + yuyv);
         // The name of a camera's pulled frames (Sample::stream_label, segment_name, stream_id,
         // Stamp::stream_name), as GStreamer's CameraInput (MIPI) and UsbCameraInput (YUYV) stamp
         // them at their source: alone, the buffer name ("camera" unless the program names it) and

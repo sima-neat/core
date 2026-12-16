@@ -1221,17 +1221,14 @@ std::string dataflow_camera_caps(const DataflowCameraRun& run, std::uint32_t cam
     num /= g;
     den /= g;
   }
-  const std::string size = ", width=(int)" + std::to_string(frame.width) + ", height=(int)" +
-                           std::to_string(frame.height) + ", framerate=(fraction)" +
-                           std::to_string(num) + "/" + std::to_string(den);
   if (frame.format == DataflowDecodedFrame::Format::YUYV) {
-    // UsbCameraInput's capsfilter on GStreamer, its fields in its order.
-    return "video/x-raw, format=(string)YUY2, interlace-mode=(string)progressive" + size +
-           ", colorimetry=(string)" + (own ? run.chains[camera].colorimetry : run.colorimetry) +
-           ", chroma-site=(string)jpeg";
+    return dataflow_usb_yuyv_caps(frame.width, frame.height, num, den,
+                                  own ? run.chains[camera].colorimetry : run.colorimetry);
   }
   return std::string("video/x-raw, format=(string)") + dataflow_frame_format_name(frame.format) +
-         size;
+         ", width=(int)" + std::to_string(frame.width) + ", height=(int)" +
+         std::to_string(frame.height) + ", framerate=(fraction)" + std::to_string(num) + "/" +
+         std::to_string(den);
 }
 
 const char* dataflow_encoded_media_type(EncodedSpec::Codec codec) noexcept {

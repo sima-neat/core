@@ -1874,6 +1874,17 @@ std::string dataflow_usb_jpeg_caps(std::uint32_t width, std::uint32_t height, st
   return caps;
 }
 
+std::string dataflow_usb_yuyv_caps(std::uint32_t width, std::uint32_t height, std::uint64_t fps_num,
+                                   std::uint64_t fps_den, std::string_view colorimetry) {
+  std::string caps = "video/x-raw, format=(string)YUY2, interlace-mode=(string)progressive";
+  caps += ", width=(int)" + std::to_string(width) + ", height=(int)" + std::to_string(height) +
+          ", framerate=(fraction)" + std::to_string(fps_num) + "/" + std::to_string(fps_den) +
+          ", colorimetry=(string)";
+  caps += colorimetry;
+  caps += ", chroma-site=(string)jpeg, pixel-aspect-ratio=(fraction)1/1";
+  return caps;
+}
+
 std::string dataflow_encoded_caps(const media::StreamDescription& d, EncodedSpec::Codec codec,
                                   int caps_fixup_fps, bool jpeg_parsed) {
   switch (codec) {

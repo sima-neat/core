@@ -243,8 +243,8 @@ const DataflowDecodedFrame& dataflow_camera_layout(const DataflowCameraRun& run,
 // The caps text of a pulled frame of camera `camera` (kMerged: the first answered camera's), as
 // GStreamer's Sample::caps_string states a decoded frame ("video/x-raw, format=(string)NV12,
 // width=(int)W, height=(int)H, framerate=(fraction)N/D"): its layout's format and size, its own
-// rate; a YUYV camera's frame as UsbCameraInput's capsfilter states it (format YUY2, its
-// colorimetry); or for a chain that ends encoded its access units' (DataflowCameraRun::caps).
+// rate; a YUYV camera's frame as UsbCameraInput states it (dataflow_usb_yuyv_caps: format YUY2,
+// its colorimetry); or for a chain that ends encoded its access units' (DataflowCameraRun::caps).
 std::string dataflow_camera_caps(const DataflowCameraRun& run,
                                  std::uint32_t camera = DataflowCameraRun::kMerged);
 // An encoded chain's codec as a pull states it (DataflowCameraConfig::codec): the media type (a

@@ -764,6 +764,12 @@ std::string dataflow_encoded_caps(const simaai::dataflow::media::StreamDescripti
 std::string dataflow_usb_jpeg_caps(std::uint32_t width, std::uint32_t height, std::uint32_t fps_num,
                                    std::uint32_t fps_den, std::string_view colorimetry);
 
+// The caps text of a USB camera's YUYV frames, byte for byte as GStreamer's UsbCameraInput states
+// it: its capsfilter's fields in its order (format YUY2, progressive, the size and rate, the
+// probe's `colorimetry`, chroma-site jpeg), then v4l2src's square pixels.
+std::string dataflow_usb_yuyv_caps(std::uint32_t width, std::uint32_t height, std::uint64_t fps_num,
+                                   std::uint64_t fps_den, std::string_view colorimetry);
+
 // A unit's duration as the chain's last element states it: H.264 and H.265 from the SPS's timing
 // (the rate the caps text states before any caps fixup), else `otherwise`; Motion JPEG none (-1),
 // as neither rtpjpegdepay nor jpegparse states one.
