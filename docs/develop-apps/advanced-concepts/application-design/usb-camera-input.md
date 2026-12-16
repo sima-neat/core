@@ -214,7 +214,7 @@ Webcams often pad frames past the JPEG end marker, and some frames arrive incomp
 | `sent no usable MJPEG frame` | The camera sends JPEGs Neat cannot decode, such as 4:4:4 sampling, or no frames at all. |
 | `is no longer /dev/videoN` | The camera was unplugged, moved or renumbered after the Graph was created. Call `UsbCameraInput` again. |
 | `is not at '/dev/videoN' as its UsbCameraInfo says` | The camera was unplugged, moved or renumbered after `usb_camera_info`, or the info is for another camera. Call `usb_camera_info` again and pass the new info. |
-| `cannot decode the JPEG frames of UsbCameraInput '...'` | `SimaDecode` cannot decode the camera's JPEGs to its output. With `raw_output` on, an NV12 or NV16 `out_format` must match the camera's sampling; I420 works with either. With `raw_output` off, the decoder writes NV12 first, so every `out_format` except I420 needs 4:2:0 JPEGs. Set `out_format` to `usb_camera_info().decoded_format`, keep `raw_output` on, and set the model's `preprocess.color_convert.input_format` to match. |
+| `cannot decode the JPEG frames of UsbCameraInput '...'` | The decoder's `out_format` does not match the sampling of the camera's JPEGs. Set `out_format` to `usb_camera_info().decoded_format`, keep `raw_output` on, and set the model's `preprocess.color_convert.input_format` to match. |
 | `has no YUYV mode 640x480 at 30/1 fps; YUYV modes: ...` | Pick a listed YUYV mode. |
 | `has no YUYV capture node` | The camera does not send YUYV. Capture MJPEG. |
 | `YUYV requires an even width` | Pick a YUYV mode with an even width. |

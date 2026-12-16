@@ -214,7 +214,7 @@ graph.connect(source, pyneat.groups.video_sender(sender), video_link)
 | `sent no usable MJPEG frame` | 攝影機傳送 Neat 無法解碼的 JPEG（例如 4:4:4 取樣），或完全沒有傳送影格。 |
 | `is no longer /dev/videoN` | 建立圖之後，攝影機被拔除、移動或重新編號。請再次呼叫 `UsbCameraInput`。 |
 | `is not at '/dev/videoN' as its UsbCameraInfo says` | 呼叫 `usb_camera_info` 之後，攝影機被拔除、移動或重新編號，或該資訊屬於另一台攝影機。請再次呼叫 `usb_camera_info` 並傳入新的資訊。 |
-| `cannot decode the JPEG frames of UsbCameraInput '...'` | `SimaDecode` 無法將攝影機的 JPEG 解碼為其輸出格式。`raw_output` 開啟時，NV12 或 NV16 的 `out_format` 必須與攝影機的取樣相符；I420 兩種取樣皆可使用。`raw_output` 關閉時，解碼器會先寫出 NV12，因此除 I420 外的每個 `out_format` 都需要 4:2:0 JPEG。請將 `out_format` 設為 `usb_camera_info().decoded_format`，保持 `raw_output` 開啟，並將模型的 `preprocess.color_convert.input_format` 設為相符的值。 |
+| `cannot decode the JPEG frames of UsbCameraInput '...'` | 解碼器的 `out_format` 與攝影機 JPEG 的取樣不符。請將 `out_format` 設為 `usb_camera_info().decoded_format`，保持 `raw_output` 開啟，並將模型的 `preprocess.color_convert.input_format` 設為相符的值。 |
 | `has no YUYV mode 640x480 at 30/1 fps; YUYV modes: ...` | 選擇列出的 YUYV 模式。 |
 | `has no YUYV capture node` | 攝影機不傳送 YUYV。請擷取 MJPEG。 |
 | `YUYV requires an even width` | 選擇寬度為偶數的 YUYV 模式。 |

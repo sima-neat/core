@@ -34,12 +34,10 @@ enum class SimaDecodeType {
 struct SimaDecodeOptions {
   SimaDecodeType type = SimaDecodeType::H264; ///< Encoded input type.
   int sima_allocator_type = 2;                ///< SiMa allocator type for decoder output buffers.
-  /// Raw output pixel format. For JPEG/MJPEG with `raw_output` on (the default), NV12 needs
-  /// 4:2:0 frames and NV16 needs 4:2:2 frames. With `raw_output` off, every format except I420
-  /// is decoded to NV12 first, so it needs 4:2:0 frames. When the decoder's source is a
-  /// `UsbCameraInput` that carries the camera's MJPEG sampling for its mode (as
-  /// `usb_camera_info()` reports it), `build()` reports a mismatch as `misconfig.media_format`
-  /// before the pipeline starts; set `out_format` to `usb_camera_info().decoded_format` and keep
+  /// Raw output pixel format. For JPEG and MJPEG input, NV12 needs 4:2:0 frames, NV16 needs
+  /// 4:2:2 frames and I420 takes either. With `raw_output` off, every format except I420 needs
+  /// 4:2:0 frames. When a `UsbCameraInput` feeds the decoder, `build()` reports a mismatch as
+  /// `misconfig.media_format`; set this to `usb_camera_info().decoded_format` and keep
   /// `raw_output` on.
   FormatSpec out_format = FormatTag::NV12;
   std::string decoder_name; ///< Decoder element name override; empty = auto-pick.
