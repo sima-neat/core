@@ -343,14 +343,13 @@ nlohmann::json ollama_tool_call_message(const Json& tool_calls) {
 }
 
 nlohmann::json chat_message_response(const GenerationResult& result, bool ollama = false) {
-  nlohmann::json message = {{"role", "assistant"}};
+  nlohmann::json message;
   if (result.tool_calls.empty()) {
-    message["content"] = result.text;
+    message = {{"role", "assistant"}, {"content", result.text}};
   } else if (ollama) {
     message = ollama_tool_call_message(result.tool_calls);
   } else {
-    message["content"] = nullptr;
-    message["tool_calls"] = result.tool_calls;
+    message = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", result.tool_calls}};
   }
   if (!result.reasoning.empty()) {
     message[ollama ? "thinking" : "reasoning_content"] = result.reasoning;
