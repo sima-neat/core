@@ -320,6 +320,38 @@ void test_upload_disables_connection_sharing() {
   require_no_connection_sharing(directory.path / "scp-arguments", "sima@card.example:", "scp");
 }
 
+// Output that the user's SSH or shell configuration writes without ending its line must not hide
+// the owner record of a builder that started. The fake ssh prints such output and runs the start
+// script locally, with the card's paths moved into a private directory.
+void test_start_record_follows_unterminated_output() {
+  Directory directory;
+  const auto& dir = directory.path;
+  std::filesystem::create_directories(dir / "run");
+  std::filesystem::create_directories(dir / "log");
+  const auto pidfile = dir / "run" / "q0.pid";
+  const auto builder = dir / "pcie-pipeline-builder";
+  std::ofstream(builder) << "#!/bin/sh\necho $$ >"
+                         << pcie_internal::SshRunner::shell_escape(pidfile.string())
+                         << "\nexec sleep 1\n";
+  const auto ssh = dir / "ssh";
+  std::ofstream(ssh) << "#!/bin/sh\nprintf 'notice:'\nfor script; do :; done\n"
+                     << "exec /bin/bash -c \"$(printf '%s' \"$script\" | sed"
+                     << " -e 's#/run/sima-neat/pcie#" << (dir / "run").string() << "#g'"
+                     << " -e 's#/var/log/sima-neat/pcie#" << (dir / "log").string() << "#g'"
+                     << " -e 's#/usr/bin/pcie-pipeline-builder#" << builder.string() << "#g')\"\n";
+  for (const auto& tool : {builder, ssh}) {
+    std::filesystem::permissions(tool, std::filesystem::perms::owner_all);
+  }
+
+  SearchPath search(dir);
+  simaai::neat::pcie::ConnectionOptions connection;
+  connection.card_host = "card.example";
+  const int launched_pid = pcie_internal::RemoteRuntime(connection).start(0, "/tmp/model", {});
+  require(launched_pid == std::stoi(read_file(pidfile)),
+          "start returned " + std::to_string(launched_pid) + ", not the builder's PID " +
+              read_file(pidfile));
+}
+
 void test_child_cleanup_shell() {
   const std::string cleanup = pcie_internal::RemoteRuntime::child_cleanup_shell_function();
   const auto normal = pcie_internal::SshRunner::run(
@@ -442,6 +474,7 @@ int main() {
       throw std::runtime_error("remote start output without a launched PID must be rejected");
     }
     test_launched_pid_record_must_be_a_complete_line();
+    test_start_record_follows_unterminated_output();
     const pcie_internal::RemoteStatus matching_status{.state = "ready", .pid = launched_pid};
     const pcie_internal::RemoteStatus replacement_status{.state = "ready", .pid = launched_pid + 1};
     if (!pcie_internal::RemoteRuntime::status_owner_matches(matching_status, launched_pid) ||
