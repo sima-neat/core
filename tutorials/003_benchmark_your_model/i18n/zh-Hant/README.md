@@ -15,7 +15,7 @@
 
 ## Walkthrough
 
-第 001 章和第 002 章展示了如何執行模型一次，然後如何以非同步方式驅動它。本章回答了下一個實際問題：「此模型在設備上的執行速度如何？」基準測試 API 故意設計得較小。您載入模型，選擇要測量的樣本數量，呼叫 `benchmark(...)`，並讀取傳回的 `BenchmarkReport`。
+第 001 章和第 002 章展示了如何執行模型一次，然後如何以非同步方式驅動它。本章回答了下一個實際問題：「此模型在設備上的執行速度如何？」基準測試 API 故意設計得較小。您載入模型，選擇要測量的推論次數，呼叫 `benchmark(...)`，並讀取傳回的 `BenchmarkReport`。
 
 基準測試使用模型的 `input_specs()` 來建立確定性的合成輸入。這使得它對於快速的模型初步基準測試以及比較已編譯的模型變體非常有用，但它不是相機基準測試。它不包括相機解碼、實際的預處理變化、動態輸入大小或依賴資料的後處理行為。
 
@@ -31,7 +31,7 @@
 
 呼叫 `benchmark(samples)`。API 會預熱模型，測量單次執行（single-flight）延遲，接著在另一個非同步推送/拉取階段中測量吞吐量，將摘要列印到標準輸出，並在 `BenchmarkReport` 中傳回相同的主要值。
 
-每個階段都會持續執行，直到至少測量了 `samples` 個輸入且已經過 10 秒，因此吞吐量階段的功耗和溫度讀數會涵蓋多個樣本。設定 `BenchmarkOptions::min_duration_ms` 可變更此下限；設為 0 則可進行快速的初步檢查，讓每個階段在測量 `samples` 個輸入後即停止。
+`samples` 計算的是單次推論。一次推論是一個批次槽位，因此以批次 2 編譯的模型（`compiled_batch_size()`）在基準測試每提交一組完整的輸入時執行兩次推論。每個階段都會以完整批次持續提交，直到至少測量了 `samples` 次推論且已經過 10 秒，因此吞吐量階段的功耗和溫度讀數會涵蓋多個樣本。設定 `BenchmarkOptions::min_duration_ms` 可變更此下限；設為 0 則可進行快速的初步檢查，讓每個階段在測量 `samples` 次推論後即停止。
 
 其路徑以 BoxDecode 結尾的檢測模型也可以使用 `BenchmarkOptions`。設定 `original_width`、`original_height` 和 `resize_mode`，以描述源圖像幾何形狀，BoxDecode 在將檢測映射到模型座標時使用該幾何形狀。合成張量仍然保持模型形狀：
 
@@ -48,7 +48,7 @@ Python 會透過 `pyneat.BenchmarkOptions` 公開相同的欄位。設定原始�
 
 ### 閱讀報告 {#step-read-report}
 
-傳回的報告以大多數使用者需要的標題欄位開頭：以毫秒為單位的平均端到端延遲、以每秒幀數為單位的吞吐量、以瓦特為單位的平均與峰值 SoM 功耗，以及處理 `samples` 個輸入所需的能量（以焦耳為單位）。`throughput_duration_ms` 會回報吞吐量階段執行了多久。
+傳回的報告以大多數使用者需要的標題欄位開頭：以毫秒為單位的平均端到端延遲、以每秒推論次數為單位的吞吐量、以瓦特為單位的平均與峰值 SoM 功耗，以及處理 `samples` 次推論所需的能量（以焦耳為單位）。延遲是一次提交的時間，而一次提交包含整個批次。`throughput_samples` 和 `throughput_duration_ms` 會回報吞吐量階段測量的推論次數與執行了多久。
 
 功耗資料來自 Sentinel，也就是 Neat 安裝程式所設定的板子遙測常駐程式。`report.telemetry` 還包含吞吐量階段的電源軌功耗、晶粒與板子溫度、CPU 使用率以及 MLA 記憶體；各欄位說明請參閱[測量模型執行效能](/develop-apps/development-workflow/model#power-and-board-telemetry)。如果 Sentinel 未執行，基準測試仍會報告延遲和吞吐量，將功耗欄位保持為零，並將 `report.telemetry.status` 設定為原因。
 
@@ -126,27 +126,29 @@ python3 share/sima-neat/tutorials/003_benchmark_your_model/benchmark_your_model.
 ```text
 NEAT Benchmark
 Input: synthetic
-Samples: 100
+Samples: 100 inferences
 Compiled batch: 1
 Measurement detail: e2e+throughput-only
-Latency: 1.97 ms
-FPS:     1457.04 inferences/s
-Batch throughput: 1457.04 batches/s
-Throughput window: 30.09 s, 43849 inputs
-Power:         13.19 W avg, 13.81 W peak (SoM)
-MLA power:     3.05 W avg, 3.25 W max
-Energy:        0.91 J for 100 inputs
-Die temp:      46.34 °C avg, 47.56 °C max
-CPU usage:     12.38 % avg, 13.22 % max
-MLA memory:    29.65 MiB
-Linux memory:  682.88 MiB avg, 697.41 MiB max
-Telemetry:     Sentinel main:766066b74f49, 15 samples
-report_latency_ms=1.96852
-report_fps=1457.04
-report_avg_power_watts=13.1875
-report_energy_joules=0.905085
-report_peak_power_watts=13.8125
-report_throughput_duration_ms=30094.5
+Latency: 1.85 ms per batch
+Latency window: 10.00 s, 5103 inferences
+FPS:     1475.01 inferences/s
+Batch throughput: 1475.01 batches/s
+Throughput window: 10.02 s, 14776 inferences
+Power:         12.71 W avg, 13.68 W peak (SoM)
+MLA power:     3.12 W avg, 3.46 W max
+Energy:        0.86 J for 100 inferences
+Die temp:      44.84 °C
+CPU usage:     13.53 % avg, 17.54 % max
+MLA memory:    64.89 MiB
+EV74 memory:   2.21 MiB
+Linux memory:  766.20 MiB avg, 794.62 MiB max
+Telemetry:     Sentinel main:45ae251879d6, 5 samples
+report_latency_ms=1.85261
+report_fps=1475.01
+report_avg_power_watts=12.7116
+report_energy_joules=0.861793
+report_peak_power_watts=13.6843
+report_throughput_duration_ms=10017.5
 report_telemetry_status=ok
 [OK] 003_benchmark_your_model
 ```

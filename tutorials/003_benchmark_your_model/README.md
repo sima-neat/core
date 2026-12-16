@@ -15,7 +15,7 @@ Run a compiled model with deterministic synthetic tensors and print the headline
 
 ## Walkthrough
 
-Chapters 001 and 002 showed how to run a model once and then how to drive it asynchronously. This chapter answers the next practical question: "How fast does this model run on the device?" The benchmark API is intentionally small. You load the model, choose how many samples to measure, call `benchmark(...)`, and read the returned `BenchmarkReport`.
+Chapters 001 and 002 showed how to run a model once and then how to drive it asynchronously. This chapter answers the next practical question: "How fast does this model run on the device?" The benchmark API is intentionally small. You load the model, choose how many inferences to measure, call `benchmark(...)`, and read the returned `BenchmarkReport`.
 
 The benchmark uses the model's `input_specs()` to create deterministic synthetic inputs. That makes it useful for a quick model smoke benchmark and for comparing compiled model variants, but it is not a camera benchmark. It does not include camera decode, real preprocessing variability, dynamic input sizes, or data-dependent postprocessing behavior.
 
@@ -31,7 +31,7 @@ Start with the same compiled `.tar.gz` archive used by the earlier model tutoria
 
 Call `benchmark(samples)`. The API warms up the model, measures single-flight latency, then measures throughput in a separate async push/pull pass, prints a summary to stdout, and returns the same headline values in a `BenchmarkReport`.
 
-Each pass runs until it has measured at least `samples` inputs and 10 seconds have passed, so the throughput pass's power and temperature readings cover several samples. Set `BenchmarkOptions::min_duration_ms` to change that floor, or to 0 for a quick smoke check that stops each pass after `samples` inputs.
+`samples` counts single inferences. One inference is one batch slot, so a model compiled at batch 2 (`compiled_batch_size()`) runs two inferences each time the benchmark submits one complete set of inputs. Each pass submits whole batches until it has measured at least `samples` inferences and 10 seconds have passed, so the throughput pass's power and temperature readings cover several samples. Set `BenchmarkOptions::min_duration_ms` to change that floor, or to 0 for a quick smoke check that stops each pass once it has measured `samples` inferences.
 
 Detection models whose route ends in BoxDecode can also use `BenchmarkOptions`. Set
 `original_width`, `original_height`, and `resize_mode` to describe the source-image geometry that
@@ -53,7 +53,7 @@ benchmark geometry takes precedence over deprecated BoxDecode geometry in `Model
 
 ### Read the report {#step-read-report}
 
-The returned report starts with the headline fields most users need: average end-to-end latency in milliseconds, throughput in frames per second, average and peak SoM power in watts, and the energy in joules needed to process `samples` inputs. `throughput_duration_ms` reports how long the throughput pass ran.
+The returned report starts with the headline fields most users need: average end-to-end latency in milliseconds, throughput in inferences per second, average and peak SoM power in watts, and the energy in joules needed to process `samples` inferences. Latency is the time of one submission, which carries a whole batch. `throughput_samples` and `throughput_duration_ms` report how many inferences the throughput pass measured and how long it ran.
 
 Power comes from Sentinel, the board telemetry daemon that the Neat installer sets up. `report.telemetry` also carries rail power, die and board temperatures, CPU utilization, and MLA memory for the throughput pass; see [Measure model execution](/develop-apps/development-workflow/model#power-and-board-telemetry) for each field. If Sentinel is not running, the benchmark still reports latency and throughput, leaves the power fields at zero, and sets `report.telemetry.status` to the reason.
 
@@ -150,27 +150,29 @@ Expected output (exact numbers depend on the model, board, and current load; the
 ```text
 NEAT Benchmark
 Input: synthetic
-Samples: 100
+Samples: 100 inferences
 Compiled batch: 1
 Measurement detail: e2e+throughput-only
-Latency: 1.97 ms
-FPS:     1457.04 inferences/s
-Batch throughput: 1457.04 batches/s
-Throughput window: 30.09 s, 43849 inputs
-Power:         13.19 W avg, 13.81 W peak (SoM)
-MLA power:     3.05 W avg, 3.25 W max
-Energy:        0.91 J for 100 inputs
-Die temp:      46.34 °C avg, 47.56 °C max
-CPU usage:     12.38 % avg, 13.22 % max
-MLA memory:    29.65 MiB
-Linux memory:  682.88 MiB avg, 697.41 MiB max
-Telemetry:     Sentinel main:766066b74f49, 15 samples
-report_latency_ms=1.96852
-report_fps=1457.04
-report_avg_power_watts=13.1875
-report_energy_joules=0.905085
-report_peak_power_watts=13.8125
-report_throughput_duration_ms=30094.5
+Latency: 1.85 ms per batch
+Latency window: 10.00 s, 5103 inferences
+FPS:     1475.01 inferences/s
+Batch throughput: 1475.01 batches/s
+Throughput window: 10.02 s, 14776 inferences
+Power:         12.71 W avg, 13.68 W peak (SoM)
+MLA power:     3.12 W avg, 3.46 W max
+Energy:        0.86 J for 100 inferences
+Die temp:      44.84 °C
+CPU usage:     13.53 % avg, 17.54 % max
+MLA memory:    64.89 MiB
+EV74 memory:   2.21 MiB
+Linux memory:  766.20 MiB avg, 794.62 MiB max
+Telemetry:     Sentinel main:45ae251879d6, 5 samples
+report_latency_ms=1.85261
+report_fps=1475.01
+report_avg_power_watts=12.7116
+report_energy_joules=0.861793
+report_peak_power_watts=13.6843
+report_throughput_duration_ms=10017.5
 report_telemetry_status=ok
 [OK] 003_benchmark_your_model
 ```

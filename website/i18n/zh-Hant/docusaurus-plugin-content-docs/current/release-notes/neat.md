@@ -17,6 +17,7 @@ SiMa.ai Neat Library 的版本資訊。
 - 若未明確指定 `dtype`，現在 `Tensor.from_list` 在整數轉換成 `Int32` 會溢位時，會引發 `ValueError`。請檢查顯示的索引並修正該值，或選擇能精確保留該值且受支援的資料類型。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions` 和 `Model::RouteOptions` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - 現在讀取 `Sample.tensor` 或 `Sample.tensors` 時，PyNeat 會複製張量的中繼資料。編輯中繼資料後，請將張量或清單指派回樣本的欄位。張量資料仍會共用。
+- 對於批次模型，`Model::benchmark` 現在與 `fps` 一樣計算單次推論：`BenchmarkOptions::num_samples`、`BenchmarkReport::throughput_samples` 和 `energy_joules` 將每個批次槽位計為一次推論，每個測量階段會以完整批次提交，直到涵蓋 `num_samples`。`MeasureOptions::logical_batch_size` 的預設值現在為 0（自動），因此 `Model::Runner` 回報的 `throughput_inferences_per_s` 為批次速率乘以 `compiled_batch_size()`。批次大小為 1 的結果不變。若要繼續測量 K 個批次，請要求 K × `compiled_batch_size()` 個樣本，且不要再將 `energy_joules` 除以批次大小。若要將每個輸出計為一次推論，請將 `logical_batch_size` 設為 1。
 
 ### 圖形輸出名稱 {#v070-graph-outputs}
 

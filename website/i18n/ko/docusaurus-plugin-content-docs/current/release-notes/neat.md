@@ -17,6 +17,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - `dtype`을 명시하지 않으면 이제 `Tensor.from_list`에서 정수를 `Int32`로 변환하는 동안 오버플로가 발생할 때 `ValueError`가 발생합니다. 표시된 인덱스를 확인하여 값을 수정하거나 값을 정확히 유지할 수 있는 지원 데이터 유형을 선택하세요.
 - Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `OutputOptions`와 `Model::RouteOptions`에 필드가 추가되었습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
 - 이제 PyNeat에서 `Sample.tensor` 또는 `Sample.tensors`를 읽으면 텐서 메타데이터가 복사됩니다. 메타데이터를 수정한 후 텐서 또는 목록을 샘플에 다시 할당하세요. 텐서 데이터는 계속 공유됩니다.
+- 배치 모델에서 `Model::benchmark`는 이제 `fps`와 마찬가지로 개별 추론을 셉니다. `BenchmarkOptions::num_samples`, `BenchmarkReport::throughput_samples`, `energy_joules`는 배치 슬롯 하나를 추론 하나로 세며, 각 패스는 `num_samples`를 채울 때까지 배치 단위로 제출합니다. `MeasureOptions::logical_batch_size`의 기본값이 이제 0(자동)이므로 `Model::Runner`는 `throughput_inferences_per_s`를 배치 속도에 `compiled_batch_size()`를 곱한 값으로 보고합니다. 배치 크기 1의 결과는 바뀌지 않습니다. 계속 K개 배치를 측정하려면 K × `compiled_batch_size()`개 샘플을 요청하고, `energy_joules`를 배치 크기로 나누지 마세요. 출력 하나를 추론 하나로 세려면 `logical_batch_size`를 1로 설정하세요.
 
 ### 그래프 출력 이름 {#v070-graph-outputs}
 

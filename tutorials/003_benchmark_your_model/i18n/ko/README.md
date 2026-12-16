@@ -15,7 +15,7 @@
 
 ## Walkthrough
 
-1장과 2장에서는 모델을 한 번 실행하고 비동기적으로 실행하는 방법을 보여주었습니다. 이 장에서는 다음 실질적인 질문에 답합니다. "이 모델은 장치에서 얼마나 빠르게 실행됩니까?" 벤치마크 API는 의도적으로 작게 설계되었습니다. 모델을 로드하고, 측정할 샘플 수를 선택한 다음, `benchmark(...)`를 호출하고 반환된 `BenchmarkReport`를 읽습니다.
+1장과 2장에서는 모델을 한 번 실행하고 비동기적으로 실행하는 방법을 보여주었습니다. 이 장에서는 다음 실질적인 질문에 답합니다. "이 모델은 장치에서 얼마나 빠르게 실행됩니까?" 벤치마크 API는 의도적으로 작게 설계되었습니다. 모델을 로드하고, 측정할 추론 수를 선택한 다음, `benchmark(...)`를 호출하고 반환된 `BenchmarkReport`를 읽습니다.
 
 벤치마크는 모델의 `input_specs()`를 사용하여 결정적인 합성 입력을 생성합니다. 이는 빠른 모델 성능 테스트와 컴파일된 모델 변형을 비교하는 데 유용하지만 카메라 벤치마크는 아닙니다. 카메라 디코딩, 실제 전처리 가변성, 동적 입력 크기 또는 데이터 종속적 후처리 동작이 포함되지 않습니다.
 
@@ -31,7 +31,7 @@
 
 `benchmark(samples)`를 호출합니다. API는 모델을 준비하고, 단일 실행(single-flight) 지연 시간을 측정한 다음, 별도의 비동기 푸시/풀 패스에서 처리량을 측정하고, 요약을 표준 출력으로 출력한 뒤, 동일한 주요 값을 `BenchmarkReport`로 반환합니다.
 
-각 패스는 최소 `samples`개의 입력을 측정하고 10초가 경과할 때까지 실행되므로 처리량 패스의 전력 및 온도 측정값은 여러 샘플에 걸쳐 수집됩니다. 이 하한을 변경하려면 `BenchmarkOptions::min_duration_ms`를 설정하고, 각 패스가 `samples`개의 입력 후에 중지하는 빠른 스모크 테스트를 하려면 0으로 설정합니다.
+`samples`는 개별 추론을 셉니다. 추론 하나는 배치 슬롯 하나이므로, 배치 2로 컴파일된 모델(`compiled_batch_size()`)은 벤치마크가 완전한 입력 세트 하나를 제출할 때마다 추론 2개를 실행합니다. 각 패스는 최소 `samples`개의 추론을 측정하고 10초가 경과할 때까지 배치 단위로 제출하므로 처리량 패스의 전력 및 온도 측정값은 여러 샘플에 걸쳐 수집됩니다. 이 하한을 변경하려면 `BenchmarkOptions::min_duration_ms`를 설정하고, 각 패스가 `samples`개의 추론을 측정하면 중지하는 빠른 스모크 테스트를 하려면 0으로 설정합니다.
 
 BoxDecode로 끝나는 경로를 가진 감지 모델은 `BenchmarkOptions`를 사용할 수도 있습니다. `original_width`, `original_height` 및 `resize_mode`를 설정하여 BoxDecode가 모델 좌표에서 감지를 매핑할 때 사용하는 소스 이미지의 기하학적 구조를 설명합니다. 합성 텐서는 모델의 형태를 유지합니다.
 
@@ -48,7 +48,7 @@ Python은 `pyneat.BenchmarkOptions`를 통해 동일한 필드를 노출합니�
 
 ### 보고서 읽기 {#step-read-report}
 
-반환되는 보고서는 대부분의 사용자가 필요로 하는 주요 필드로 시작합니다. 즉, 평균 엔드투엔드 지연 시간(밀리초), 초당 프레임 단위의 처리량, 평균 및 최대 SoM 전력(와트), `samples`개의 입력을 처리하는 데 필요한 에너지(줄)입니다. `throughput_duration_ms`는 처리량 패스가 실행된 시간을 보고합니다.
+반환되는 보고서는 대부분의 사용자가 필요로 하는 주요 필드로 시작합니다. 즉, 평균 엔드투엔드 지연 시간(밀리초), 초당 추론 단위의 처리량, 평균 및 최대 SoM 전력(와트), `samples`개의 추론을 처리하는 데 필요한 에너지(줄)입니다. 지연 시간은 배치 전체를 담은 제출 한 번의 시간입니다. `throughput_samples`와 `throughput_duration_ms`는 처리량 패스가 측정한 추론 수와 실행된 시간을 보고합니다.
 
 전력 값은 Neat 설치 프로그램이 설정하는 보드 텔레메트리 데몬인 Sentinel에서 제공됩니다. `report.telemetry`에는 처리량 패스 동안의 레일 전력, 다이 및 보드 온도, CPU 사용률, MLA 메모리도 포함됩니다. 각 필드에 대해서는 [모델 실행 측정](/develop-apps/development-workflow/model#power-and-board-telemetry)을 참조하십시오. Sentinel이 실행 중이 아닌 경우에도 벤치마크는 지연 시간과 처리량을 보고하고, 전력 필드를 0으로 두며, `report.telemetry.status`에 그 이유를 설정합니다.
 
@@ -126,27 +126,29 @@ python3 share/sima-neat/tutorials/003_benchmark_your_model/benchmark_your_model.
 ```text
 NEAT Benchmark
 Input: synthetic
-Samples: 100
+Samples: 100 inferences
 Compiled batch: 1
 Measurement detail: e2e+throughput-only
-Latency: 1.97 ms
-FPS:     1457.04 inferences/s
-Batch throughput: 1457.04 batches/s
-Throughput window: 30.09 s, 43849 inputs
-Power:         13.19 W avg, 13.81 W peak (SoM)
-MLA power:     3.05 W avg, 3.25 W max
-Energy:        0.91 J for 100 inputs
-Die temp:      46.34 °C avg, 47.56 °C max
-CPU usage:     12.38 % avg, 13.22 % max
-MLA memory:    29.65 MiB
-Linux memory:  682.88 MiB avg, 697.41 MiB max
-Telemetry:     Sentinel main:766066b74f49, 15 samples
-report_latency_ms=1.96852
-report_fps=1457.04
-report_avg_power_watts=13.1875
-report_energy_joules=0.905085
-report_peak_power_watts=13.8125
-report_throughput_duration_ms=30094.5
+Latency: 1.85 ms per batch
+Latency window: 10.00 s, 5103 inferences
+FPS:     1475.01 inferences/s
+Batch throughput: 1475.01 batches/s
+Throughput window: 10.02 s, 14776 inferences
+Power:         12.71 W avg, 13.68 W peak (SoM)
+MLA power:     3.12 W avg, 3.46 W max
+Energy:        0.86 J for 100 inferences
+Die temp:      44.84 °C
+CPU usage:     13.53 % avg, 17.54 % max
+MLA memory:    64.89 MiB
+EV74 memory:   2.21 MiB
+Linux memory:  766.20 MiB avg, 794.62 MiB max
+Telemetry:     Sentinel main:45ae251879d6, 5 samples
+report_latency_ms=1.85261
+report_fps=1475.01
+report_avg_power_watts=12.7116
+report_energy_joules=0.861793
+report_peak_power_watts=13.6843
+report_throughput_duration_ms=10017.5
 report_telemetry_status=ok
 [OK] 003_benchmark_your_model
 ```

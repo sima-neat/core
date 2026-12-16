@@ -15,7 +15,7 @@
 
 ## Walkthrough
 
-第001章と第002章では、モデルを一度実行する方法、および非同期で実行する方法を示しました。この章では、次の実践的な質問に答えます。「このモデルはデバイス上でどのくらいの速度で実行されるか？」ベンチマークAPIは、意図的に小さく設計されています。モデルをロードし、測定するサンプル数を指定し、`benchmark(...)`を呼び出し、返された`BenchmarkReport`を読み取ります。
+第001章と第002章では、モデルを一度実行する方法、および非同期で実行する方法を示しました。この章では、次の実践的な質問に答えます。「このモデルはデバイス上でどのくらいの速度で実行されるか？」ベンチマークAPIは、意図的に小さく設計されています。モデルをロードし、測定する推論の数を指定し、`benchmark(...)`を呼び出し、返された`BenchmarkReport`を読み取ります。
 
 ベンチマークでは、モデルの`input_specs()`を使用して、決定的な合成入力を生成します。これにより、モデルの簡単なベンチマークテストや、コンパイルされたモデルのバリアントを比較するのに役立ちますが、カメラベンチマークではありません。カメラのデコード、実際のプリプロセスにおける変動、動的な入力サイズ、またはデータに依存する後処理の動作は含まれません。
 
@@ -31,7 +31,7 @@
 
 `benchmark(samples)`を呼び出します。このAPIは、モデルをウォームアップし、入力を1つずつ実行してレイテンシを測定した後、別の非同期プッシュ/プルのパスでスループットを測定し、概要を標準出力に出力し、同じ主要な値を`BenchmarkReport`として返します。
 
-各パスは、少なくとも`samples`個の入力を測定し、かつ10秒が経過するまで続くため、スループット測定パスの電力と温度の値は複数のサンプルにわたります。この下限を変更するには`BenchmarkOptions::min_duration_ms`を設定します。0に設定すると、各パスが`samples`個の入力の後で停止する簡単なスモークテストになります。
+`samples`は個々の推論を数えます。1推論はバッチの1スロットなので、バッチ2でコンパイルされたモデル（`compiled_batch_size()`）は、ベンチマークが入力の完全なセットを1つ投入するたびに2推論を実行します。各パスは、少なくとも`samples`個の推論を測定し、かつ10秒が経過するまでバッチ単位で投入を続けるため、スループット測定パスの電力と温度の値は複数のサンプルにわたります。この下限を変更するには`BenchmarkOptions::min_duration_ms`を設定します。0に設定すると、各パスが`samples`個の推論を測定した時点で停止する簡単なスモークテストになります。
 
 BoxDecodeで終わる検出モデルは、`BenchmarkOptions`も使用できます。`original_width`、`original_height`、および`resize_mode`を設定して、BoxDecodeがモデル座標から検出をマッピングするときに使用するソース画像のジオメトリを記述します。合成テンソルはモデルの形状のままです。
 
@@ -48,7 +48,7 @@ Pythonは、`pyneat.BenchmarkOptions`を通じて、同じフィールドを公�
 
 ### レポートを読む {#step-read-report}
 
-返されるレポートは、ほとんどのユーザーが必要とする主要なフィールドから始まります。これには、ミリ秒単位の平均エンドツーエンドのレイテンシ、1秒あたりのフレーム数で表されるスループット、ワット単位のSoMの平均電力とピーク電力、および`samples`個の入力の処理に必要なジュール単位のエネルギーが含まれます。`throughput_duration_ms`は、スループット測定パスの実行時間を示します。
+返されるレポートは、ほとんどのユーザーが必要とする主要なフィールドから始まります。これには、ミリ秒単位の平均エンドツーエンドのレイテンシ、1秒あたりの推論数で表されるスループット、ワット単位のSoMの平均電力とピーク電力、および`samples`個の推論の処理に必要なジュール単位のエネルギーが含まれます。レイテンシは1回の投入にかかる時間で、1回の投入はバッチ全体を運びます。`throughput_samples`と`throughput_duration_ms`は、スループット測定パスで測定した推論の数と実行時間を示します。
 
 電力は、NeatのインストーラーがセットアップするボードのテレメトリデーモンであるSentinelから取得されます。`report.telemetry`には、スループット測定パスのレール電力、ダイとボードの温度、CPU使用率、MLAメモリも含まれます。各フィールドについては、[モデルの実行を測定する](/develop-apps/development-workflow/model#power-and-board-telemetry)を参照してください。Sentinelが実行されていない場合でも、ベンチマークはレイテンシとスループットを報告し、電力フィールドをゼロのままにして、`report.telemetry.status`にその理由を設定します。
 
@@ -126,27 +126,29 @@ python3 share/sima-neat/tutorials/003_benchmark_your_model/benchmark_your_model.
 ```text
 NEAT Benchmark
 Input: synthetic
-Samples: 100
+Samples: 100 inferences
 Compiled batch: 1
 Measurement detail: e2e+throughput-only
-Latency: 1.97 ms
-FPS:     1457.04 inferences/s
-Batch throughput: 1457.04 batches/s
-Throughput window: 30.09 s, 43849 inputs
-Power:         13.19 W avg, 13.81 W peak (SoM)
-MLA power:     3.05 W avg, 3.25 W max
-Energy:        0.91 J for 100 inputs
-Die temp:      46.34 °C avg, 47.56 °C max
-CPU usage:     12.38 % avg, 13.22 % max
-MLA memory:    29.65 MiB
-Linux memory:  682.88 MiB avg, 697.41 MiB max
-Telemetry:     Sentinel main:766066b74f49, 15 samples
-report_latency_ms=1.96852
-report_fps=1457.04
-report_avg_power_watts=13.1875
-report_energy_joules=0.905085
-report_peak_power_watts=13.8125
-report_throughput_duration_ms=30094.5
+Latency: 1.85 ms per batch
+Latency window: 10.00 s, 5103 inferences
+FPS:     1475.01 inferences/s
+Batch throughput: 1475.01 batches/s
+Throughput window: 10.02 s, 14776 inferences
+Power:         12.71 W avg, 13.68 W peak (SoM)
+MLA power:     3.12 W avg, 3.46 W max
+Energy:        0.86 J for 100 inferences
+Die temp:      44.84 °C
+CPU usage:     13.53 % avg, 17.54 % max
+MLA memory:    64.89 MiB
+EV74 memory:   2.21 MiB
+Linux memory:  766.20 MiB avg, 794.62 MiB max
+Telemetry:     Sentinel main:45ae251879d6, 5 samples
+report_latency_ms=1.85261
+report_fps=1475.01
+report_avg_power_watts=12.7116
+report_energy_joules=0.861793
+report_peak_power_watts=13.6843
+report_throughput_duration_ms=10017.5
 report_telemetry_status=ok
 [OK] 003_benchmark_your_model
 ```

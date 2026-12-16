@@ -17,6 +17,7 @@ Release notes for the SiMa.ai Neat Library.
 - Without an explicit `dtype`, `Tensor.from_list` now raises `ValueError` when an integer would overflow `Int32` during conversion. Check the reported index and correct the value or choose a supported data type that preserves it.
 - The Neat Library C++ ABI is now 8 (`libsima_neat.so.8`). `OutputOptions` and `Model::RouteOptions` gained fields. Rebuild C++ applications, plugins, and Python bindings with matching headers and runtime packages.
 - PyNeat now copies tensor metadata when you read `Sample.tensor` or `Sample.tensors`. After editing metadata, assign the tensor or list back to the sample. The tensor data remains shared.
+- On a batched model, `Model::benchmark` counts single inferences, as `fps` does: `BenchmarkOptions::num_samples`, `BenchmarkReport::throughput_samples` and `energy_joules` count one inference per batch slot, and each pass submits whole batches until it covers `num_samples`. `MeasureOptions::logical_batch_size` now defaults to 0 (automatic), so a `Model::Runner` reports `throughput_inferences_per_s` as its batch rate multiplied by `compiled_batch_size()`. Batch-1 results do not change. To keep measuring K batches, request K × `compiled_batch_size()` samples, and stop dividing `energy_joules` by the batch size. Set `logical_batch_size` to 1 to count one inference per output.
 
 ### Graph output names {#v070-graph-outputs}
 

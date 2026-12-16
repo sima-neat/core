@@ -17,6 +17,7 @@ SiMa.ai Neat Library のリリースノート。
 - `dtype` を明示しない場合、`Tensor.from_list` は整数を `Int32` に変換するときにオーバーフローが生じると `ValueError` を返すようになりました。表示されたインデックスを確認して値を修正するか、値を正確に保持できるサポート対象のデータ型を選んでください。
 - Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`OutputOptions` と `Model::RouteOptions` にフィールドが追加されました。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
 - PyNeat で `Sample.tensor` または `Sample.tensors` を読み取ると、テンソルのメタデータがコピーされるようになりました。メタデータを編集したら、テンソルまたはリストをサンプルに代入し直してください。テンソルのデータは引き続き共有されます。
+- バッチ処理されたモデルでは、`Model::benchmark` は `fps` と同様に個々の推論を数えるようになりました。`BenchmarkOptions::num_samples`、`BenchmarkReport::throughput_samples`、`energy_joules` はバッチの 1 スロットを 1 推論として数え、各パスは `num_samples` に達するまでバッチ単位で投入します。`MeasureOptions::logical_batch_size` の既定値は 0（自動）になったため、`Model::Runner` は `throughput_inferences_per_s` をバッチレートに `compiled_batch_size()` を掛けた値として報告します。バッチサイズ 1 の結果は変わりません。引き続き K バッチを測定するには K × `compiled_batch_size()` サンプルを指定し、`energy_joules` をバッチサイズで割るのをやめてください。出力 1 つを 1 推論として数えるには、`logical_batch_size` を 1 に設定します。
 
 ### グラフの出力名 {#v070-graph-outputs}
 
