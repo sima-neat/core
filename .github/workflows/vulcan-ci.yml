@@ -1586,25 +1586,36 @@ jobs:
           fi
           # SIMA_MPK_EXTRACT_ROOT and SIMA_GST_REGISTRY_DIR stay unset here, so ModelPack extracts
           # under its first writable default base (an NVMe mount, /data/simaai/coprocessing/models,
-          # then ${TMPDIR:-/tmp}/simaai/coprocessing/models) and GStreamer keeps its registry in /tmp.
-          # Record that state read-only, with the installed image the YOLOv8s scenario reads. A base
-          # that does not exist yet is shown by its nearest existing parent, which ModelPack would
-          # create it under. The registry caches are listed again when the step ends, so the log
-          # shows which one it used.
-          echo "Default storage for the matrix: user=$(id -un) TMPDIR=${TMPDIR:-<unset>}"
+          # ${TMPDIR:-/tmp}/simaai/coprocessing/models, then ./tmp/model_extract) and GStreamer keeps
+          # its registry in /tmp. Record that state read-only, with the installed image the YOLOv8s
+          # scenario reads. A base that does not exist yet is shown by its nearest existing parent,
+          # which ModelPack would create it under. The bases and registry caches are listed again
+          # when the step ends: ModelPack writes only into the base it selects, so that base is the
+          # first one created or modified during the step. A registry cache is identified only when
+          # the step creates or rewrites it; GStreamer reuses an unchanged cache without writing it.
+          echo "Default storage for the matrix: user=$(id -un) uid=$(id -u) TMPDIR=${TMPDIR:-<unset>}" \
+            "SIMA_MPK_EXTRACT_ROOT=${SIMA_MPK_EXTRACT_ROOT:-<unset>}" \
+            "SIMA_GST_REGISTRY_DIR=${SIMA_GST_REGISTRY_DIR:-<unset>}" \
+            "GST_REGISTRY_1_0=${GST_REGISTRY_1_0:-<unset>}"
           grep '^/dev/nvme' /proc/mounts || echo "No /dev/nvme mounts"
-          for base in $(awk '$1 ~ /^\/dev\/nvme/ {print $2 "/simaai/coprocessing/models"}' /proc/mounts) \
-            /data/simaai/coprocessing/models "${TMPDIR:-/tmp}/simaai/coprocessing/models"; do
-            dir="${base}"
-            while [[ ! -e "${dir}" ]]; do dir="$(dirname "${dir}")"; done
-            echo "${base}: $(ls -ld "${dir}")"
-            df -PT "${dir}" | tail -n 1 || true
-          done
+          extraction_bases() {
+            for base in $(awk '$1 ~ /^\/dev\/nvme/ {print $2 "/simaai/coprocessing/models"}' /proc/mounts) \
+              /data/simaai/coprocessing/models "${TMPDIR:-/tmp}/simaai/coprocessing/models" \
+              "${PWD}/tmp/model_extract"; do
+              dir="${base}"
+              while [[ ! -e "${dir}" ]]; do dir="$(dirname "${dir}")"; done
+              echo "${base}: $(ls -ld --time-style=full-iso "${dir}")"
+              if [[ "${1:-}" == "with-fs" ]]; then
+                df -PT "${dir}" | tail -n 1 || true
+              fi
+            done
+          }
           registry_caches() {
             ls -l --time-style=full-iso /tmp/sima_gst_registry_*.bin || echo "No /tmp registry cache"
           }
+          extraction_bases with-fs
           registry_caches
-          trap registry_caches EXIT
+          trap 'echo "Matrix storage at exit:"; extraction_bases; registry_caches' EXIT
           sha256sum "$(cat _work/extras_prefix.txt)/share/sima-neat/test-assets/tests/images/people.jpg" || true
           python3 tests/perf/tools/run_perf_matrix.py \
             --prebuilt-tests-dir "${TEST_DIR}" \
