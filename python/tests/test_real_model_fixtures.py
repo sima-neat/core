@@ -827,6 +827,64 @@ def test_tensor_input_model_unseeded_build_accepts_hwc(monkeypatch, as_sample):
       np.testing.assert_array_equal(actual, expected)
 
 
+@pytest.mark.parametrize("policy",
+                         [pyneat.OverflowPolicy.DropIncoming, pyneat.OverflowPolicy.KeepLatest])
+@pytest.mark.parametrize("submit", ["tensors", "sample"])
+def test_model_runner_try_push_reports_input_drops(policy, submit):
+  model = _tensor_input_model(_env_path("SIMA_YOLO_TAR"))
+  frame = pyneat.Tensor.from_numpy(np.zeros((1, 640, 640, 3), np.float32), copy=True,
+                                   memory=pyneat.TensorMemory.DSP)
+  drops = []
+  run_options = pyneat.RunOptions()
+  run_options.queue_depth = 1
+  run_options.overflow_policy = policy
+  run_options.on_input_drop = drops.append
+  runner = model.build([frame], run_options=run_options)
+
+  def sample(frame_id):
+    item = _sample_from_tensor(frame)
+    item.frame_id = frame_id
+    return item
+
+  accepted = []
+  try:
+    scope = runner.start_measurement()
+    for call in range(200):
+      if submit == "tensors":
+        accepted.append(runner.try_push_tensors([frame]))
+      else:
+        accepted.append(runner.try_push_samples(sample(call)))
+      if len(drops) >= 3:
+        break
+    while runner.pull(5000) is not None:
+      pass
+    report = scope.stop()
+  finally:
+    runner.close()
+
+  assert len(drops) >= 3
+  assert len(drops) == report.counters.inputs_dropped
+  reason = ("overflow_keep_latest" if policy == pyneat.OverflowPolicy.KeepLatest else
+            "overflow_drop_incoming")
+  for drop in drops:
+    assert drop.reason == reason
+    assert drop.stream_id and drop.port_name
+  dropped = [drop.frame_id for drop in drops]
+  if submit == "tensors":
+    # A TensorList carries no frame ID.
+    assert all(frame_id == -1 for frame_id in dropped)
+    return
+  assert len(set(dropped)) == len(dropped)
+  refused_calls = [call for call, ok in enumerate(accepted) if not ok]
+  if policy == pyneat.OverflowPolicy.DropIncoming:
+    # The refused Samples are exactly the pushes that returned False.
+    assert dropped == refused_calls
+  else:
+    # KeepLatest accepts every push and reports each replaced input once.
+    assert not refused_calls
+    assert all(0 <= frame_id < len(accepted) - 1 for frame_id in dropped)
+
+
 def test_cpu_quantize_input_matches_letterboxed_fp32_tensor_contract():
   image = _decode_rgb_image(_fixture_image_path(Path("tests/images/people.jpg")))
   preproc_model = _image_input_model(_env_path("SIMA_YOLO_TAR"))

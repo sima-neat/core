@@ -24,6 +24,7 @@
 #include "genai/VisionLanguageModel.h"
 #include "graphs/Fragments.h"
 #include "model/Model.h"
+#include "model/internal/ModelInternal.h"
 #include "nodes/common/Output.h"
 #include "nodes/common/Queue.h"
 #include "nodes/common/VideoConvert.h"
@@ -99,6 +100,7 @@
 #include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/TensorMath.h"
 #include "pipeline/internal/TensorUtil.h"
+#include "pipeline/runtime/RunCore.h"
 #include "pipeline/FormatSpec.h"
 #include "pipeline/EncodedSampleUtil.h"
 #include "neat/version.h"
@@ -1411,6 +1413,22 @@ Sample sample_batch_from_python_input(const nb::object& input) {
   throw std::runtime_error("expected list/tuple of Sample");
 }
 
+// RunOptions.on_input_drop holding a Python callable. Native code calls it on the thread that
+// dropped the input, with or without the GIL, and must not see its exceptions: it takes the GIL
+// and reports a Python exception through sys.unraisablehook. Like nanobind's own callable
+// wrapper, copying and destroying it take the GIL.
+struct PyInputDropCallback : nb::detail::pyfunc_wrapper {
+  using pyfunc_wrapper::pyfunc_wrapper;
+  void operator()(const simaai::neat::InputDropInfo& info) const {
+    nb::gil_scoped_acquire gil;
+    try {
+      nb::handle{f}(info);
+    } catch (nb::python_error& e) {
+      e.discard_as_unraisable(nb::handle(f));
+    }
+  }
+};
+
 void reject_single_tensor_or_sample(const nb::object& input, const char* where) {
   if (nb::isinstance<Sample>(input)) {
     throw std::runtime_error(std::string(where) +
@@ -1484,6 +1502,15 @@ bool detection_decode_type_error_message(const std::string& msg) {
   return msg.find("is not a ") != std::string::npos ||
          msg.find("expected a BBOX-family") != std::string::npos ||
          msg.find("format mismatch") != std::string::npos;
+}
+
+// The core is taken under the GIL, which is then released: a graph-backed Run waits here for
+// in-flight pushes, and an on_input_drop callback on its input worker may need the GIL.
+void close_input_run(Run& run) {
+  if (const auto core = simaai::neat::run_internal::core(run)) {
+    nb::gil_scoped_release release;
+    core->close_input();
+  }
 }
 
 template <typename... Args> nb::tuple pull_status(Run& run, Args... args) {
@@ -2832,7 +2859,20 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("power_monitor", &RunOptions::power_monitor)
       .def_rw("run_export", &RunOptions::run_export)
       .def_rw("graph_run_export", &RunOptions::graph_run_export)
-      .def_rw("on_input_drop", &RunOptions::on_input_drop)
+      .def_prop_rw(
+          "on_input_drop",
+          [](const RunOptions& self) -> nb::object {
+            // Return the assigned callable itself, not a wrapper.
+            if (const auto* callback = self.on_input_drop.target<PyInputDropCallback>())
+              return nb::borrow(callback->f);
+            return nb::cast(self.on_input_drop);
+          },
+          [](RunOptions& self, std::optional<nb::callable> callback) {
+            self.on_input_drop = callback ? std::function<void(const simaai::neat::InputDropInfo&)>(
+                                                PyInputDropCallback(callback->ptr()))
+                                          : nullptr;
+          },
+          nb::for_setter(nb::arg("callback").none()))
       .def(
           "enable_board_power",
           [](RunOptions& self, int sample_interval_ms) -> RunOptions& {
@@ -3112,7 +3152,7 @@ NB_MODULE(_pyneat_core, m) {
             return run.try_push(tensor_batch_from_python_input(input, copy, layout, image_format));
           },
           "input"_a, "copy"_a = false, "layout"_a = nb::none(), "image_format"_a = nb::none())
-      .def("close_input", &Run::close_input)
+      .def("close_input", &close_input_run)
       .def("poll_source_event", &Run::poll_source_event)
       .def("pull_status", &pull_status<std::string, int>, "name"_a, "timeout_ms"_a = -1,
            pull_status_doc)
@@ -5197,7 +5237,10 @@ NB_MODULE(_pyneat_core, m) {
            static_cast<MeasureScope (simaai::neat::Model::Runner::*)(const MeasureOptions&)>(
                &simaai::neat::Model::Runner::start_measurement),
            "options"_a = MeasureOptions{})
-      .def("close_input", &simaai::neat::Model::Runner::close_input)
+      .def("close_input",
+           [](simaai::neat::Model::Runner& runner) {
+             close_input_run(simaai::neat::internal::ModelAccess::run(runner));
+           })
       .def("close", &simaai::neat::Model::Runner::close);
 
   nb::class_<simaai::neat::BenchmarkOptions>(m, "BenchmarkOptions")
