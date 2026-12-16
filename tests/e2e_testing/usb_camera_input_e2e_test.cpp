@@ -17,6 +17,7 @@
 #include "pipeline/FormatSpec.h"
 #include "pipeline/Graph.h"
 #include "pipeline/GraphOptions.h"
+#include "pipeline/NeatError.h"
 #include "test_utils.h"
 #include "udp_test_utils.h"
 
@@ -215,8 +216,20 @@ int main() {
       graph.add(simaai::neat::nodes::SimaDecode(mismatched));
       graph.add(model);
       graph.add(simaai::neat::nodes::Output());
-      require_neat_error([&] { (void)graph.build(); }, simaai::neat::error_codes::kMediaFormat,
-                         nv16 ? "Received format: JPEG 4:2:2" : "Received format: JPEG 4:2:0");
+      try {
+        (void)graph.build();
+        return fail_test("a SimaDecode set to the other layout must fail at build");
+      } catch (const simaai::neat::NeatError& e) {
+        require(e.report().error_code == simaai::neat::error_codes::kMediaFormat,
+                "mismatch error code: " + e.report().error_code);
+        // Only the build-time check names the camera; the decoder's own refusal does not.
+        require_contains(
+            e.what(), "cannot decode the JPEG frames of UsbCameraInput '" + std::string(id) + "'",
+            "the mismatch is refused at build");
+        require_contains(e.what(),
+                         nv16 ? "Received format: JPEG 4:2:2" : "Received format: JPEG 4:2:0",
+                         "the camera's sampling");
+      }
     }
     opt.framerate_num = 1000;
     try {

@@ -802,7 +802,9 @@ void check_decode_format_check() {
   const Graph original = linear(camera(FormatTag::NV16), decode(FormatTag::NV12));
   refused(original, from_422, "JPEG 4:2:2", "graph before save");
   char tmpl[] = "/tmp/usb_camera_decode_XXXXXX";
-  const fs::path dir(::mkdtemp(tmpl));
+  const char* made = ::mkdtemp(tmpl);
+  require(made != nullptr, "mkdtemp for the saved graph");
+  const fs::path dir(made);
   const std::string path = (dir / "graph.json").string();
   original.save(path);
   const Graph loaded = Graph::load(path);
