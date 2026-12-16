@@ -1958,11 +1958,13 @@ jobs:
       - name: Install this run's sanitizer publication
         env:
           ARTIFACT_BASE_URL: ${{ needs.resolve-vulcan-config.outputs.artifact_base_url }}
+          DEVKIT_PASSWORD: ${{ secrets.DEVKIT_PASSWORD }}
         run: |
           if ! command -v sima-cli >/dev/null 2>&1; then
             echo "sima-cli not found on test runner." >&2
             exit 1
           fi
+          trap 'rm -rf _work/producer' EXIT
           REF_NAME="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
           # Publication folders encode the branch twice, as tools/ci/acquire_core_qualification.py does.
           BRANCH_KEY="$(python3 -c 'import sys; from urllib.parse import quote; print(quote(quote(sys.argv[1], safe=""), safe=""))' "${REF_NAME}")"
@@ -1974,6 +1976,8 @@ jobs:
             echo "${METADATA_URL} is not this run's ${BUILD_MODE} package; check that publication replaced the folder." >&2
             exit 1
           fi
+          # The shared build uploads one whole artifact; drop it before installing a second copy.
+          rm -rf _work/producer
           sima-cli install -m "${METADATA_URL}"
 
       - name: Locate installed tests and check instrumentation

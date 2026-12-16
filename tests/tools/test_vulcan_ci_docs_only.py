@@ -272,7 +272,8 @@ class SanitizerLaneTests(unittest.TestCase):
                          '--test-dir "$(cat _work/test_dir.txt)"')
         caller = yaml.safe_load((ROOT / ".github/workflows/sanitizers.yml").read_text())
         matrix = caller["jobs"]["sanitizer"]
-        self.assertEqual(matrix["strategy"], {"fail-fast": False,
+        # The shared runner resolver uploads one fixed-name artifact: the modes must not overlap.
+        self.assertEqual(matrix["strategy"], {"fail-fast": False, "max-parallel": 1,
                                               "matrix": {"build_mode": ["asan-ubsan", "tsan"]}})
         self.assertEqual(matrix["uses"], "./.github/workflows/vulcan-ci.yml")
         self.assertEqual(matrix["secrets"], "inherit")
@@ -282,6 +283,8 @@ class SanitizerLaneTests(unittest.TestCase):
 
     def test_install_reads_only_this_runs_publication(self) -> None:
         step = sanitizer_step("Install this run's sanitizer publication")
+        # The installer needs the DevKit's sudo password, as in the standard install.
+        self.assertEqual(step["env"]["DEVKIT_PASSWORD"], "${{ secrets.DEVKIT_PASSWORD }}")
         for mode in ("asan-ubsan", "tsan"):
             for published, curl_status, installed in (("this run", 0, True), ("older build", 0, False),
                                                       ("", 22, False)):
@@ -292,7 +295,8 @@ class SanitizerLaneTests(unittest.TestCase):
                     stub(root / "bin/curl", f'echo "curl $*" >> {calls}\n'
                          f'[[ {curl_status} == 0 ]] || exit {curl_status}\n'
                          f'printf "%s" "{published}" > "${{@: -1}}"\n')
-                    stub(root / "bin/sima-cli", f'echo "sima-cli $*" >> {calls}\n')
+                    stub(root / "bin/sima-cli", f'echo "sima-cli $*" >> {calls}\n'
+                         f'[[ ! -e _work/producer ]] || echo "producer copy kept" >> {calls}\n')
                     (root / "_work/producer").mkdir(parents=True)
                     (root / "_work/producer/metadata-all.json").write_text("this run")
                     result = run_step(step, root, {
@@ -303,6 +307,9 @@ class SanitizerLaneTests(unittest.TestCase):
                     self.assertIn(f"curl -fsSL {url} -o _work/published-metadata-all.json", log)
                     self.assertEqual(result.returncode == 0, installed, result.stderr)
                     self.assertEqual(f"sima-cli install -m {url}" in log, installed)
+                    # Only the metadata comparison needs the producer copy; it must not use DevKit disk.
+                    self.assertNotIn("producer copy kept", log)
+                    self.assertFalse((root / "_work/producer").exists())
                     if published == "older build":
                         self.assertIn(f"is not this run's {mode} package", result.stderr)
 

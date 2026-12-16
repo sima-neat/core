@@ -146,6 +146,8 @@ if [[ "${SKIP_BUILD}" == "1" ]]; then
     echo "ERROR: SANITIZER_TEST_DIR does not exist: ${TEST_DIR}" >&2
     exit 1
   fi
+  # One absolute spelling, so a relative path or a trailing slash still matches and rebases.
+  TEST_DIR="$(cd -- "${TEST_DIR}" && pwd -P)"
   PREFLIGHT_DIR="${TEST_DIR}"
   if [[ "${TEST_DIR}" == */lib/sima-neat/tests ]]; then
     # Installed extras keep the producer's build-tree paths; point them at this install.
@@ -225,11 +227,11 @@ for case in ET.parse(sys.argv[1]).getroot().iter('testcase'):
     print(f"[sanitizer-gate] {kind}: {case.get('name')} (status {case.get('status')})")
 PYCLASSIFY
 
-# CTest exits 0 when a test skips; the results must show that every selected ID passed.
-python3 tools/ci/verify_ctest_exact_selection.py --test-dir "${TEST_DIR}" --regex "${regex}" --junit "${JUNIT}"
 if [[ "${ctest_rc}" -ne 0 ]]; then
   echo "[sanitizer-gate] ${MODE}: CTest exited ${ctest_rc}." >&2
   exit "${ctest_rc}"
 fi
+# CTest exits 0 when a test skips; the results must show that every selected ID passed.
+python3 tools/ci/verify_ctest_exact_selection.py --test-dir "${TEST_DIR}" --regex "${regex}" --junit "${JUNIT}"
 
 echo "[sanitizer-gate] ${MODE}: all ${#TESTS[@]} tests passed."

@@ -32,6 +32,8 @@ jobs:
     if: github.event_name != 'schedule'
     strategy:
       fail-fast: false
+      # The shared runner resolver uploads a fixed-name, overwritten artifact: run one mode at a time.
+      max-parallel: 1
       matrix:
         build_mode: [asan-ubsan, tsan]
     uses: ./.github/workflows/vulcan-ci.yml

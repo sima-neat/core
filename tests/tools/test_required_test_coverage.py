@@ -667,9 +667,7 @@ raise SystemExit(8 if result in ('sanitizer', 'functional') else 0)
 '''
 
 
-@pytest.mark.parametrize('mode,count', [('asan-ubsan', 38), ('tsan', 10)])
-@pytest.mark.parametrize('result', ['pass', 'skip', 'sanitizer', 'functional'])
-def test_sanitizer_gate_accepts_only_every_selected_test_passed(tmp_path, mode, count, result):
+def run_sanitizer_gate(tmp_path, mode, result, test_dir_argument=None):
     # A copy of the gate and its verifier, so the per-mode JUnit file lands in tmp_path.
     for relative in ('scripts/ci/run_sanitizer_gate.sh', 'tools/ci/verify_ctest_exact_selection.py',
                      'tools/ci/check_test_coverage.py'):
@@ -678,22 +676,40 @@ def test_sanitizer_gate_accepts_only_every_selected_test_passed(tmp_path, mode, 
     (tmp_path / 'bin').mkdir()
     (tmp_path / 'bin/ctest').write_text(f'#!{sys.executable}\n' + FAKE_CTEST)
     (tmp_path / 'bin/ctest').chmod(0o755)
-    tests = tmp_path / 'extras/lib/sima-neat/tests'
+    tests = tmp_path.resolve() / 'extras/lib/sima-neat/tests'
     tests.mkdir(parents=True)
     (tests / 'CTestTestfile.cmake').write_text('add_test(t "/runner/core/build/tests/unit_builder_test")\n')
     completed = subprocess.run(
-        ['bash', str(tmp_path / 'scripts/ci/run_sanitizer_gate.sh'), '--mode', mode, '--test-dir', str(tests)],
-        text=True, capture_output=True,
+        ['bash', str(tmp_path / 'scripts/ci/run_sanitizer_gate.sh'), '--mode', mode,
+         '--test-dir', test_dir_argument or str(tests)],
+        cwd=tmp_path, text=True, capture_output=True,
         env={**os.environ, 'PATH': f'{tmp_path / "bin"}:{os.environ["PATH"]}', 'FIXTURE_RESULT': result})
-    output = completed.stdout + completed.stderr
     # Installed tests run from the install, not from the producer's build tree.
     assert (tests / 'CTestTestfile.cmake').read_text() == f'add_test(t "{tests}/unit_builder_test")\n'
+    return completed, completed.stdout + completed.stderr
+
+
+@pytest.mark.parametrize('mode,count', [('asan-ubsan', 38), ('tsan', 10)])
+@pytest.mark.parametrize('result', ['pass', 'skip', 'sanitizer', 'functional'])
+def test_sanitizer_gate_accepts_only_every_selected_test_passed(tmp_path, mode, count, result):
+    completed, output = run_sanitizer_gate(tmp_path, mode, result)
     assert (tmp_path / f'_work/sanitizer-{mode}.xml').is_file()
-    assert (completed.returncode == 0) is (result == 'pass'), output
     if result == 'pass':
+        assert completed.returncode == 0, output
         assert f'[sanitizer-gate] {mode}: all {count} tests passed.' in output
     elif result == 'skip':
+        # CTest exits 0 for a skip; only the result check refuses it.
+        assert completed.returncode == 1, output
         assert '[sanitizer-gate] not run: ' in output and 'Required tests did not pass' in output
     else:
+        # A failing test returns CTest's own status, not the result check's.
+        assert completed.returncode == 8, output
         kind = 'sanitizer report' if result == 'sanitizer' else 'functional failure'
         assert f'[sanitizer-gate] {kind}: ' in output
+        assert f'[sanitizer-gate] {mode}: CTest exited 8.' in output
+
+
+@pytest.mark.parametrize('test_dir', ['extras/lib/sima-neat/tests', 'extras/lib/sima-neat/tests/'])
+def test_sanitizer_gate_rebases_a_relative_or_slash_terminated_test_dir(tmp_path, test_dir):
+    completed, output = run_sanitizer_gate(tmp_path, 'tsan', 'pass', test_dir)
+    assert completed.returncode == 0, output
