@@ -45,9 +45,58 @@ neat::Run run = graph.build();
 
 Most webcams send 4:2:2 JPEGs, which decode to `NV16`. A model whose input format (`preprocess.color_convert.input_format`) is `NV12` takes `NV16` frames as well, so the same model runs behind either kind of webcam.
 
-To decode the JPEGs of an `"MJPEG"` camera, put a `SimaDecode` of type `MJPEG` behind it, with `out_format` set to `decoded_format`. One graph cannot pull both the JPEGs and their decoded frames: an `Output` beside the `SimaDecode` is refused. A `SimaDecode` behind an `"NV12"`, `"NV16"` or `"YUYV"` camera is refused too.
+To decode the JPEGs of an `"MJPEG"` camera, put a `SimaDecode` of type `MJPEG` behind it, with `out_format` set to `decoded_format`. A `SimaDecode` behind an `"NV12"`, `"NV16"` or `"YUYV"` camera is refused.
 
-For `"YUYV"`, pick a YUYV mode with an even width. `camera_info()` records the camera's color in `info.color`, and a model behind the camera reads the frames with that color. To read them with another one, set `input_color` on the model's `Preproc`. YUYV frames need much more USB bandwidth than JPEGs, so cameras list YUYV at lower resolutions or frame rates.
+To pull the JPEGs as well, connect an `Output` beside the `SimaDecode`:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+opt.format = "MJPEG";
+const neat::CameraInfo jpeg_info = neat::camera_info(opt);
+
+neat::SimaDecodeOptions decode;
+decode.type = neat::SimaDecodeType::MJPEG;
+decode.out_format = jpeg_info.decoded_format;  // NV12 or NV16
+
+auto camera = neat::nodes::CameraInput(opt, jpeg_info);
+auto decoder = neat::nodes::SimaDecode(decode);
+
+neat::Graph graph;
+graph.connect(camera, decoder);
+graph.connect(decoder, neat::nodes::Output("frames"));
+graph.connect(camera, neat::nodes::Output("jpegs", neat::OutputOptions::Latest()));
+neat::Run run = graph.build();
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+opt.format = "MJPEG"  # opt: the pyneat.CameraInputOptions of the USB camera
+jpeg_info = pyneat.camera_info(opt)
+
+decode = pyneat.SimaDecodeOptions()
+decode.type = pyneat.SimaDecodeType.MJPEG
+decode.out_format = jpeg_info.decoded_format  # NV12 or NV16
+
+camera = pyneat.nodes.camera_input(opt, jpeg_info)
+decoder = pyneat.nodes.sima_decode(decode)
+
+graph = pyneat.Graph()
+graph.connect(camera, decoder)
+graph.connect(decoder, pyneat.nodes.output("frames"))
+graph.connect(camera, pyneat.nodes.output("jpegs", pyneat.OutputOptions.latest()))
+run = graph.build()
+```
+
+</CodeTab>
+</CodeTabs>
+
+The `Output` beside the decoder keeps the newest pictures, as many as its `max_buffers`, and never slows the decoder; the camera holds one more buffer for each picture this output can keep. Each pull gives a copy of the picture, so pictures your program keeps hold none of the camera's buffers. A picture and the frame decoded from it carry the same `stamp.frame_id` and `stamp.source_time` in `Tensor::metadata()`, so you can pair them. The decoded frames may also go into a model, but not into a merge of several cameras: with a merge, the `Output` beside the `SimaDecode` is refused.
+
+For `"YUYV"`, pick a YUYV mode with an even width. `camera_info()` records the camera's color in `info.color`, and a model behind the camera reads the frames with that color, in the model's own preprocessing (`Model::Options::preprocess`). A `Preproc` node of your own behind the camera, the GStreamer backend's way to pass the color, is refused on the Dataflow backend. YUYV frames need much more USB bandwidth than JPEGs, so cameras list YUYV at lower resolutions or frame rates.
 
 Each frame carries its arrival time on the board's monotonic clock: see [Frame time and sensor fusion](/reference/nodes/camera-input#frame-time). For the options, the formats each backend carries and the error codes, see the [CameraInput reference](/reference/nodes/camera-input). With two USB cameras, connect them to different USB controllers when their modes are large: cameras on one controller share its bandwidth, and a camera that cannot get enough fails the build with `io.open`.
 

@@ -211,10 +211,12 @@ node = pyneat.nodes.camera_input(opt, info)  # USB, info = pyneat.camera_info(op
 | MIPI, `NV12` | Yes. | Yes. |
 | MIPI, another raw format | Refused at `Graph::build` (`misconfig.option_out_of_range`): a MIPI camera gives `NV12` frames on this backend. | Yes, when the camera offers it. |
 | USB, `NV12` or `NV16` | Yes: the camera's JPEGs are decoded inside `CameraInput`, so a `SimaDecode` behind the camera is refused. | Refused at `Graph::build` (`misconfig.pipeline_shape`): use `nodes::UsbCameraInput` with the same camera ID. |
-| USB, `MJPEG` | Yes: one JPEG picture per frame, to an `Output` or to a `SimaDecode` of type `MJPEG` (a `Queue` between them is allowed). Into a model or any other node, refused at `Graph::build` (`misconfig.pipeline_shape`). The JPEGs and their decoded frames cannot both go out: an `Output` beside the `SimaDecode` is refused. | Use `nodes::UsbCameraInput`. |
+| USB, `MJPEG` | Yes: one JPEG picture per frame, to an `Output`, to a `SimaDecode` of type `MJPEG` (a `Queue` between them is allowed), or to both, as described below this table. Into a model or any other node, refused at `Graph::build` (`misconfig.pipeline_shape`). | Use `nodes::UsbCameraInput`. |
 | USB, `YUYV` | Yes: packed 4:2:2 frames to an `Output`, or into a model whose input format is `NV12`, `NV16` or `YUYV`. Even width only. A decoder behind the camera is refused (`misconfig.pipeline_shape`). | Use `nodes::UsbCameraInput` ([Capture YUYV](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)). |
 
 A refusal names what is not carried and how to select the other backend. Neither backend falls back to the other.
+
+On the Dataflow backend one graph can pull both the JPEGs of a USB `MJPEG` camera and their decoded frames: connect an `Output` beside the `SimaDecode`, whose frames go to an `Output` of their own or into a model. The `Output` beside the `SimaDecode` keeps the newest pictures, as many as its `max_buffers`, and never slows the decoder. The camera holds one more buffer for each picture that `Output` can keep, so keep `max_buffers` small (`OutputOptions::Latest()` keeps one). Each pull gives a copy of the picture, so the pictures your program keeps hold none of the camera's buffers. A picture and the frame decoded from it carry the same `stamp.frame_id` and `stamp.source_time` in `Tensor::metadata()`. When the decoded frames go into a merge of several cameras, the `Output` beside the `SimaDecode` is refused (`misconfig.pipeline_shape`).
 
 On the Dataflow backend a model takes a camera's frames as they come, with no conversion stage, when its input format (`preprocess.color_convert.input_format`) fits them:
 
@@ -223,7 +225,7 @@ On the Dataflow backend a model takes a camera's frames as they come, with no co
 | `NV12` or `NV16` | `NV12` or `NV16` |
 | `YUYV` | `NV12`, `NV16` or `YUYV` |
 
-The model's preprocessing reads `NV12` and `NV16` frames as BT.601 full range. It reads a `YUYV` camera's frames with the camera's own color, the one `camera_info().color` reports, unless the model's `Preproc` sets `input_color`.
+The model's preprocessing reads `NV12` and `NV16` frames as BT.601 full range. It reads a `YUYV` camera's frames with the camera's own color, the one `camera_info().color` reports. A `Preproc` node of your own behind a `YUYV` camera is refused at `Graph::build` (`misconfig.pipeline_shape`), and the message says to use the model's own preprocessing (`Model::Options::preprocess`) or the GStreamer backend.
 
 On the Dataflow backend each frame also carries its capture time: see [Frame time and sensor fusion](#frame-time). On the GStreamer backend `Tensor::metadata()` has no `media`.
 
@@ -234,6 +236,7 @@ On the Dataflow backend each frame also carries its capture time: see [Frame tim
 | Input role | Source node. The graph pulls frames from the camera; the app does not push samples into this node. |
 | Output media type | `video/x-raw`. With `format` `"MJPEG"`: `image/jpeg`, one encoded JPEG picture per sample (`PayloadType::Encoded`, codec `JPEG`). |
 | Output format | The requested `format`. A `YUYV` frame is tagged `YUY2`, as GStreamer names it, and its tensor is `UInt8` in HWC layout, shape `{height, width, 2}`. |
+| Stream label | Each frame's `Sample::stream_label` and `Sample::segment_name` are the node's `buffer_name`, on both backends. A camera on its own gives an empty `Sample::stream_id`; in a merge of several cameras, `Sample::stream_id` tells the cameras apart, with the same IDs on both backends. The JPEGs of an `MJPEG` camera carry no label, and the frames of a `SimaDecode` behind it carry the decoder's. |
 | Memory contract | The camera's frames go downstream in device memory without a copy. On the GStreamer backend, with fallback enabled, a MIPI frame that is not one DMA-BUF is copied into a CMA DMA-BUF. |
 | Caps certainty | Static hint based on the requested options. |
 
@@ -323,6 +326,7 @@ def frame_time(run, readout_ns):
 
 - One program at a time holds a camera. A second program, or a second `CameraInput` on the same camera, fails `Graph::build` with `io.open`.
 - `capture_buffer_count` is at most `128`. The camera's driver decides how many frames it gives. A graph that holds more frames of a MIPI camera at once than the driver gives fails `Graph::build` with `misconfig.option_out_of_range`; the message gives the numbers. Lower `capture_buffer_count`, `queue_depth`, or the `max_buffers` of the `Queue` or `Output` behind the camera.
+- When a second MIPI camera starts, a MIPI camera that is already running may lose its frames once, for a fraction of a second. This happens on both backends.
 - A MIPI camera's first frames may come faster than the frame rate you asked; the rate settles after them. Use `source_time`, not the frame count, to measure time.
 - A local camera that is unplugged or stops sending is not reconnected: build the graph again. An IP camera is reconnected as its reconnect options say.
 
@@ -394,6 +398,13 @@ RtspDecodedInput (IP)     --+
 ```
 
 The cameras may differ in bus, frame size and format. See [Several cameras into one model](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend).
+
+On the Dataflow backend, pull a USB `MJPEG` camera's JPEGs beside its decoded frames:
+
+```text
+CameraInput (USB, MJPEG) --+--> SimaDecode --> model.graph(...) or Output
+                           +--> Output (the JPEGs)
+```
 
 ## Failure modes {#failures}
 
