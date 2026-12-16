@@ -932,11 +932,20 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
                   " or " + std::to_string(3 * coordinate_channels) +
                   " channels (one or three anchors). Input " + std::to_string(boxes) + " has " +
                   std::to_string(box_channels) + " channels" + depth_hint);
-        // Every head shares the first head's anchors and objectness. The exact
-        // depth check below names any input of a later head that disagrees.
+        // Every head shares the first head's anchors and objectness, so the first
+        // score head must fit either. The exact depth check below names any input
+        // of a later head that disagrees.
         if (h == 0) {
           decoded_anchors = static_cast<int>(box_channels) / coordinate_channels;
-          decoded_objectness = logical_depth(scores) != decoded_anchors * p.num_classes;
+          const auto score_channels = logical_depth(scores);
+          const auto plain = decoded_anchors * p.num_classes;
+          if (score_channels != plain && score_channels != plain + decoded_anchors)
+            invalid(std::string(box_decode_type_token(p.decode_type)) + " input " +
+                    std::to_string(scores) + " requires " + std::to_string(plain) + " or " +
+                    std::to_string(plain + decoded_anchors) + " channels for num_classes=" +
+                    std::to_string(p.num_classes) + ". Input " + std::to_string(scores) + " has " +
+                    std::to_string(score_channels) + " channels" + depth_hint);
+          decoded_objectness = score_channels != plain;
         }
         anchors = decoded_anchors;
       }

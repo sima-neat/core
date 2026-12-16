@@ -3233,10 +3233,24 @@ void exact_role_depths() {
     // One channel too few or too many on any role is refused on that input.
     for (std::size_t i = 0; i < heads.size(); ++i)
       for (int delta : {-1, 1}) {
-        if (heads[i][1] + delta < 1 || heads[i][1] == profile.audited_box_depth)
+        if (heads[i][1] == profile.audited_box_depth)
           continue;
         auto mutated = heads;
         mutated[i][1] += delta;
+        // A role of zero channels (YOLOX objectness) is refused as an invalid shape.
+        if (mutated[i][1] < 1) {
+          for (int kind : {1, 0})
+            try {
+              check(make(mutated, kind, kind == 1 && pad_dense), geometry);
+              throw std::runtime_error("zero-channel role accepted");
+            } catch (const std::invalid_argument& error) {
+              require(std::string(error.what()).find("head extent outside supported range") !=
+                          std::string::npos,
+                      (std::string("zero-channel role refusal lost its reason: ") + error.what())
+                          .c_str());
+            }
+          continue;
+        }
         for (int kind : {1, 0})
           expect_depth_error(make(mutated, kind, kind == 1 && pad_dense), geometry, i, heads[i][1],
                              mutated[i][1]);
@@ -3331,19 +3345,38 @@ void exact_role_depths() {
       expect_depth_error(decoded(heads, classes, split, kind),
                          {64, 64, 64, 64, ResizeMode::Letterbox}, input, expected, actual);
   };
-  refuse({{8, 4}, {8, 1}}, 2, false, 1, 3, 1);
-  refuse({{8, 4}, {8, 4}}, 2, false, 1, 3, 4);
+  // The first score head sets objectness for every level, so a depth that fits neither
+  // A * N nor A * (N + 1) names both.
+  const auto refuse_first = [&](const Heads& heads, int classes, bool split, std::size_t input,
+                                int anchors, int actual) {
+    const auto i = std::to_string(input);
+    for (int kind : {1, 0})
+      expect_role_error(decoded(heads, classes, split, kind),
+                        {64, 64, 64, 64, ResizeMode::Letterbox},
+                        " input " + i + " requires " + std::to_string(anchors * classes) + " or " +
+                            std::to_string(anchors * (classes + 1)) +
+                            " channels for num_classes=" + std::to_string(classes) + ". Input " +
+                            i + " has " + std::to_string(actual) + " channels.");
+  };
+  refuse_first({{8, 4}, {8, 1}}, 2, false, 1, 1, 1);
+  refuse_first({{8, 4}, {8, 4}}, 2, false, 1, 1, 4);
   for (int depth : {5, 7, 8, 10})
-    refuse({{8, 12}, {8, depth}}, 2, false, 1, 9, depth);
-  refuse({{8, 4}, {8, 2}}, 3, false, 1, 4, 2);
-  refuse({{8, 4}, {8, 3}}, 1, false, 1, 2, 3);
-  refuse({{8, 1}, {8, 2}, {8, 2}}, 2, true, 0, 3, 1);
+    refuse_first({{8, 12}, {8, depth}}, 2, false, 1, 3, depth);
+  refuse_first({{8, 4}, {8, 2}}, 3, false, 1, 1, 2);
+  refuse_first({{8, 4}, {8, 3}}, 1, false, 1, 1, 3);
+  refuse_first({{8, 1}, {8, 2}, {8, 2}}, 2, true, 0, 1, 1);
+  // A corrupt first level is reported against both depths, not as objectness, while the
+  // later levels hold N classes.
+  refuse_first({{8, 4}, {8, 1}, {4, 4}, {4, 2}, {2, 4}, {2, 2}}, 2, false, 1, 1, 1);
+  refuse_first({{8, 4}, {8, 4}, {4, 4}, {4, 2}, {2, 4}, {2, 2}}, 2, false, 1, 1, 4);
   for (int depth : {1, 3})
     refuse({{8, 2}, {8, depth}, {8, 2}}, 2, true, 1, 2, depth);
-  for (int depth : {5, 7}) {
+  // Scores-first [2, 2, ...] fits two classes, so a one-channel last head is the extents.
+  refuse({{8, 2}, {8, 2}, {8, 1}}, 2, true, 2, 2, 1);
+  for (int depth : {5, 7, 8, 10}) {
     refuse({{8, 6}, {8, depth}, {8, 6}}, 2, true, 1, 6, depth);
     // Three-anchor centers that are not whole anchors make the first head scores.
-    refuse({{8, depth}, {8, 6}, {8, 6}}, 2, true, 0, 9, depth);
+    refuse_first({{8, depth}, {8, 6}, {8, 6}}, 2, true, 0, 3, depth);
     // Scores-first [6, 6, ...] fits two classes, so a wrong last head is the extents.
     refuse({{8, 6}, {8, 6}, {8, depth}}, 2, true, 2, 6, depth);
   }
@@ -3355,7 +3388,7 @@ void exact_role_depths() {
   refuse({{8, 6}, {8, 6}, {8, 9}}, 1, true, 2, 6, 9);
   // Two anchors of boxes are not a decodable layout: [4, 8] with two classes is one anchor
   // of boxes and a score head of the wrong depth.
-  refuse({{8, 4}, {8, 8}}, 2, false, 1, 3, 8);
+  refuse_first({{8, 4}, {8, 8}}, 2, false, 1, 1, 8);
   // Every level shares the first level's anchors and objectness: a mismatch on a later
   // level names its input and depths.
   refuse({{8, 4}, {8, 2}, {4, 4}, {4, 1}, {2, 4}, {2, 2}}, 2, false, 3, 2, 1);
@@ -3414,6 +3447,10 @@ void exact_role_depths() {
   object(Option::InterleavedByHead, 11, {{8, 12, 16, 's'}, {8, 4, 0, 'b'}},
          "[16 (12), 4] scores first");
   object(Option::InterleavedByHead, 2, {{8, 4, 16, 'b'}, {8, 2, 0, 's'}}, "[16 (4), 2]");
+  // [16 (4), 4] with three classes fits both orders. FP32 admits the unpadded objectness
+  // head, so it decodes boxes first, whatever the padding (base read it scores first).
+  object(Option::InterleavedByHead, 3, {{8, 4, 16, 'b'}, {8, 4, 0, 's'}},
+         "[16 (4), 4], 3 classes, boxes first");
   object(Option::InterleavedByHead, 2, {{8, 4, 0, 'b'}, {8, 2, 16, 's'}}, "[4, 16 (2)]");
   object(Option::Split3Interleaved, 2, {{8, 2, 0, 'c'}, {8, 2, 0, 'e'}, {8, 2, 0, 's'}},
          "[2, 2, 2]");

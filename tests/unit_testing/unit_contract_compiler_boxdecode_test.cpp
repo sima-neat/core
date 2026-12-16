@@ -770,20 +770,23 @@ RUN_TEST(
                         " num_classes=" + std::to_string(configured) + " was read as class depth " +
                         std::to_string(finalized.num_classes));
           }
-      // A decoded YOLO score head with objectness (80 classes, 81 channels) whose tile equals
-      // the class count: the tile is still storage. Left at 0, the count is the head depth, as
-      // on dense storage, so the trained count must be set.
-      for (int configured : {0, 80}) {
-        const auto finalized = finalize_boxdecode_static_contract(
-            make_packed_heads(BoxDecodeType::Yolo,
-                              {{"boxes", {80, 80, 4}}, {"class_score", {80, 80, 81}}}, 80),
-            BoxDecodeType::Yolo, std::nullopt, std::nullopt, BoxDecodeTypeOption::Auto, 0.25, 0.55,
-            100, configured, {});
-        require(
-            finalized.num_classes == (configured ? 80 : 81),
-            "decoded yolo objectness head with tile 80 num_classes=" + std::to_string(configured) +
-                " was read as class depth " + std::to_string(finalized.num_classes));
-      }
+      // Decoded YOLO score heads for 80 classes whose tile equals the class count: one anchor
+      // with objectness (81 channels), three anchors with objectness (243) and without (240).
+      // The tile is still storage. Left at 0, the count is the head depth, as on dense
+      // storage, so the trained count must be set.
+      for (const auto& [boxes, scores] : {std::pair{4, 81}, std::pair{12, 243}, std::pair{12, 240}})
+        for (int configured : {0, 80}) {
+          const auto finalized = finalize_boxdecode_static_contract(
+              make_packed_heads(BoxDecodeType::Yolo,
+                                {{"boxes", {80, 80, boxes}}, {"class_score", {80, 80, scores}}},
+                                80),
+              BoxDecodeType::Yolo, std::nullopt, std::nullopt, BoxDecodeTypeOption::Auto, 0.25,
+              0.55, 100, configured, {});
+          require(finalized.num_classes == (configured ? 80 : scores),
+                  "decoded yolo score head of " + std::to_string(scores) +
+                      " channels with tile 80 num_classes=" + std::to_string(configured) +
+                      " was read as class depth " + std::to_string(finalized.num_classes));
+        }
 
       // Named-node precedence is sentinel-aware: Auto/-1 inherit Model choices, while concrete
       // wire-format selections remain node-owned.

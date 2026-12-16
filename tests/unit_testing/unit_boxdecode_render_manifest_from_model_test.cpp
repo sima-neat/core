@@ -363,9 +363,9 @@ RUN_TEST(
             throw std::runtime_error("decoded YOLO accepted a contradicting num_classes");
           } catch (const std::invalid_argument& error) {
             require_contains(error.what(),
-                             "yolo input 3 requires " + std::to_string(classes + 1) +
-                                 " channels for num_classes=" + std::to_string(classes) +
-                                 ". Input 3 has 80 channels.",
+                             "yolo input 3 requires " + std::to_string(classes) + " or " +
+                                 std::to_string(classes + 1) + " channels for num_classes=" +
+                                 std::to_string(classes) + ". Input 3 has 80 channels.",
                              "decoded YOLO class-count refusal");
           }
         }
