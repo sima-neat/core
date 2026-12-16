@@ -82,11 +82,14 @@ For each error code, see the [error code catalog](/reference/error-codes/).
 
 ### What Neat does not check
 
-- **Who made the archive, and whether someone changed it.** Neat does not check a signature,
-  and it has no expected checksum to compare the archive with.
+- **Who made the archive, and whether someone changed it.** Neat checks no signature, and it
+  does not compare the archive with a digest that you trust.
 - **What the programs in the archive do.** A model archive contains programs. MLA binaries run
   on the accelerator. Some models also contain modules that run on the Arm CPU, inside your
   application's process.
+- **Files outside the archive.** The MPK manifest can name an executable outside the archive by
+  an absolute path. The path checks above do not cover such a file. Deploy and authenticate it
+  the same way as the archive.
 
 The checks above keep the files of an archive inside its directory. They do not make an
 untrusted archive safe to load.
