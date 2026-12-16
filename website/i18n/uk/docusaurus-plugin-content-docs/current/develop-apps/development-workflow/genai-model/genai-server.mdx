@@ -176,6 +176,11 @@ curl http://<modalix-ip>:9998/api/generate \
 `images` кожного повідомлення `/api/chat` або у верхньому масиві `images`
 для `/api/generate`.
 
+Коли модель викликає інструмент, `/api/chat` повертає виклики в
+`message.tool_calls`, де `function.arguments` кожного виклику є об’єктом JSON, а
+`message.content` є порожнім рядком, як із потоковою передачею, так і без неї.
+`/v1/chat/completions` повертає `function.arguments` як рядок JSON.
+
 ## Моделі з міркуваннями
 
 Моделі з міркуваннями, як-от Qwen3 або Gemma 4 E2B/E4B, можуть повертати міркування окремо від остаточної відповіді. Для запиту, сумісного з OpenAI, задайте `enable_thinking` на верхньому рівні запиту:

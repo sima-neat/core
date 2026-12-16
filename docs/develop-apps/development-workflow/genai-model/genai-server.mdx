@@ -216,6 +216,11 @@ Both Ollama-compatible endpoints stream newline-delimited JSON by default. Set
 each `/api/chat` message's `images` array or in the top-level `images` array
 for `/api/generate`.
 
+When the model calls a tool, `/api/chat` returns the calls in
+`message.tool_calls` with each call's `function.arguments` as a JSON object and
+`message.content` as an empty string, with and without streaming.
+`/v1/chat/completions` returns `function.arguments` as a JSON string.
+
 ## Reasoning models
 
 Reasoning Models like Qwen3 or Gemma 4 E2B/E4B can return reasoning separately from the
