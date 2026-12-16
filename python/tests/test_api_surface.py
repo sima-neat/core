@@ -1896,7 +1896,7 @@ def test_model_unseeded_build_forwards_options(form):
   }[form]
 
   run_opt.queue_depth = -2
-  with pytest.raises(pyneat.NeatError, match=r"RunOptions\.queue_depth must be >= 0") as invalid:
+  with pytest.raises(pyneat.NeatError, match=r"RunOptions\.queue_depth must be -1 \(preset default\) or >= 0") as invalid:
     build()
   assert invalid.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
   run_opt.queue_depth = 1
