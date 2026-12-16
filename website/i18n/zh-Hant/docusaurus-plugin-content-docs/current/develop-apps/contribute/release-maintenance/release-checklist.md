@@ -44,10 +44,9 @@ slug: /develop-apps/contribute/release-checklist
 
 ## 排程測試通道
 
-這些通道不會阻止發布。崩潰/正確性、壓力、消毒器和模糊測試每晚執行。
+這些通道不會阻止發布。重複執行的壓力與崩潰測試、消毒器和模糊測試每晚執行。
 長時間測試每週執行。
 
-- `.github/workflows/test-crash-correctness-nightly.yml`
 - `.github/workflows/test-stress-nightly.yml`
 - `.github/workflows/sanitizers.yml`
 - `.github/workflows/vulcan-fuzz-nightly.yml`
