@@ -8,6 +8,7 @@
 #include "nodes/io/Input.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/NeatError.h"
+#include "pipeline/internal/RealtimeFrameCredit.h"
 #include "pipeline/Run.h"
 #include "pipeline/runtime/RunInternal.h"
 #include "pipeline/runtime/RunCore.h"
@@ -44,6 +45,7 @@ struct PolicyProbeResult {
   int accepted = 0;
   bool saw_false = false;
   std::uint64_t inputs_dropped = 0;
+  std::string last_error;
   std::vector<simaai::neat::InputDropInfo> drops;
 };
 
@@ -154,6 +156,7 @@ PolicyProbeResult probe_policy(simaai::neat::OverflowPolicy policy, PushPath pat
   }
 
   result.inputs_dropped = run_internal::stats(run).inputs_dropped;
+  result.last_error = run.last_error();
   run.stop();
   result.drops = log.snapshot();
   return result;
@@ -167,12 +170,14 @@ void require_overflow_records(const PolicyProbeResult& result, simaai::neat::Ove
   using namespace simaai::neat;
   require(result.drops.size() == result.inputs_dropped,
           path + ": one on_input_drop call per counted drop");
+  require(result.last_error.empty(), path + ": a reported drop must leave the Run healthy");
   for (const auto& drop : result.drops) {
     require(drop.reason == overflow_reason(policy), path + ": wrong drop reason " + drop.reason);
     require(drop.kind == kind, path + ": wrong dropped input kind");
     require(drop.frame_id == -1 && drop.stream_id == "default" && drop.port_name == "default",
             path + ": an input without identity must report the default ingress");
     if (kind == SampleKind::Unknown) {
+      // Its spec cannot be derived; the drop is still counted and reported.
       require(drop.media_type.empty() && drop.format.empty() && drop.width == -1 &&
                   drop.height == -1 && drop.depth == -1,
               path + ": an opaque holder has no media description");
@@ -545,6 +550,26 @@ simaai::neat::Sample make_bundle(std::initializer_list<int> ids) {
   return bundle;
 }
 
+// Parks a single-pipeline Run's input worker after it dequeued `gate`, so the input queue has
+// one free slot and nothing is consumed while the returned lock is held.
+std::unique_lock<std::mutex> park_linear_input_worker(simaai::neat::Run& run,
+                                                      simaai::neat::runtime::RunCore& core,
+                                                      const simaai::neat::Sample& gate) {
+  std::unique_lock timing_lock(core.latency_mu);
+  require(run.try_push(gate), "gate input must be accepted");
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  bool parked = false;
+  while (!parked && std::chrono::steady_clock::now() < deadline) {
+    {
+      std::lock_guard queue_lock(core.pipeline.in_mu);
+      parked = core.pipeline.in_queue.empty();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  require(parked, "input worker must reach the gate");
+  return timing_lock;
+}
+
 // A single-pipeline Run admits every item of a Bundle before it reports the first drop, so a
 // callback cannot run between two admissions of one try_push.
 void linear_bundle_reports_after_admission(simaai::neat::OverflowPolicy policy) {
@@ -565,20 +590,7 @@ void linear_bundle_reports_after_admission(simaai::neat::OverflowPolicy policy) 
   core = std::const_pointer_cast<runtime::RunCore>(run_internal::core(run));
   require(run.try_push(seed), "bundle warmup must be accepted");
   require_tensor_pair(run.pull_tensors(2000), 7);
-
-  // Park the input worker after it dequeued a gate input, leaving one free queue slot.
-  std::unique_lock timing_lock(core->latency_mu);
-  require(run.try_push(seed), "bundle gate input must be accepted");
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-  bool parked = false;
-  while (!parked && std::chrono::steady_clock::now() < deadline) {
-    {
-      std::lock_guard queue_lock(core->pipeline.in_mu);
-      parked = core->pipeline.in_queue.empty();
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  }
-  require(parked, "bundle input worker must reach the gate");
+  auto timing_lock = park_linear_input_worker(run, *core, seed);
 
   const auto enqueued_before = core->inputs_enqueued.load();
   const bool accepted = run.try_push(make_bundle({11, 12, 13}));
@@ -609,6 +621,145 @@ void linear_bundle_reports_after_admission(simaai::neat::OverflowPolicy policy) 
   run.close_input();
   timing_lock.unlock();
   run.close();
+}
+
+// KeepLatest returns the realtime credit an evicted input carries exactly once, after the call
+// has replaced it in the queue.
+void linear_keep_latest_returns_evicted_credit() {
+  using namespace simaai::neat;
+  const Sample seed = make_tensor_pair(7);
+  std::vector<std::int64_t> dropped;
+  Run run = make_tensor_pair_run(seed, OverflowPolicy::KeepLatest, [&](const InputDropInfo& info) {
+    dropped.push_back(info.frame_id);
+  });
+  const auto core = std::const_pointer_cast<runtime::RunCore>(run_internal::core(run));
+  require(run.try_push(seed), "warmup must be accepted");
+  require_tensor_pair(run.pull_tensors(2000), 7);
+
+  auto lane = pipeline_internal::make_realtime_frame_credit_lane(1);
+  require(lane->gate->try_acquire(), "the test lane must grant its credit");
+  const std::uint64_t ns = pipeline_internal::next_realtime_frame_credit_namespace();
+  require(pipeline_internal::register_realtime_frame_credit(ns, "stream0", 11, lane),
+          "the test credit must register");
+  const Sample credited = make_tensor_pair(11);
+  pipeline_internal::attach_realtime_frame_credit_to_sample(
+      credited, pipeline_internal::RealtimeFrameCredit{ns, "stream0", 11});
+
+  auto timing_lock = park_linear_input_worker(run, *core, seed);
+  require(run.try_push(credited), "the credited input must be queued");
+  require(lane->gate->inflight() == 1, "a queued input keeps its credit");
+  require(run.try_push(make_tensor_pair(12)), "KeepLatest must accept the replacement");
+  require(dropped == std::vector<std::int64_t>{11}, "the credited input must be the one evicted");
+  const auto released = [&] {
+    return lane->released_by_output.load() + lane->released_without_output.load();
+  };
+  require(lane->gate->inflight() == 0 && released() == 1,
+          "the evicted input's credit must be returned once");
+  timing_lock.unlock();
+  run.close();
+  require(released() == 1, "closing the Run must not return the credit again");
+}
+
+// When a later item of a Bundle throws, the input the call already dropped is still reported,
+// once, and the failing item's own error reaches the caller.
+void linear_bundle_error_reports_dropped_prefix() {
+  using namespace simaai::neat;
+  const Sample seed = make_tensor_pair(7);
+  std::vector<std::int64_t> dropped;
+  Run run = make_tensor_pair_run(seed, OverflowPolicy::KeepLatest, [&](const InputDropInfo& info) {
+    dropped.push_back(info.frame_id);
+  });
+  const auto core = std::const_pointer_cast<runtime::RunCore>(run_internal::core(run));
+  require(run.try_push(seed), "warmup must be accepted");
+  require_tensor_pair(run.pull_tensors(2000), 7);
+
+  Sample incompatible = make_tensor_pair(13);
+  incompatible.tensors.front() =
+      Tensor::from_vector(std::vector<std::uint8_t>{13, 0}, {2}, TensorMemory::CPU);
+  std::string expected;
+  try {
+    (void)run.try_push(incompatible);
+  } catch (const NeatError& error) {
+    expected = error.what();
+  }
+  require(!expected.empty(), "an incompatible pair must be refused with an error");
+
+  auto timing_lock = park_linear_input_worker(run, *core, seed);
+  // 11 fills the free slot, 12 evicts it, and the incompatible item then throws.
+  Sample bundle = make_bundle({11, 12});
+  bundle.fields.push_back(incompatible);
+  std::string thrown;
+  try {
+    (void)run.try_push(bundle);
+  } catch (const NeatError& error) {
+    thrown = error.what();
+  }
+  require(thrown == expected, "the failing item's own error must reach the caller");
+  require(dropped == std::vector<std::int64_t>{11} && core->inputs_dropped.load() == 1,
+          "the input evicted before the error must be counted and reported once");
+  {
+    std::lock_guard queue_lock(core->pipeline.in_mu);
+    require(core->pipeline.in_queue.size() == 1 &&
+                core->pipeline.in_queue.front().msg.frame_id == 12,
+            "the item admitted before the error must stay queued");
+    core->pipeline.in_queue.clear();
+  }
+  run.close_input();
+  timing_lock.unlock();
+  run.close();
+}
+
+// A single-pipeline Run's callback, or another thread while the callback waits, may close the
+// Run: the try_push call admitted the whole Bundle first and keeps the core alive until it
+// returns.
+void linear_bundle_callback_closes_run(simaai::neat::OverflowPolicy policy,
+                                       bool close_from_other_thread) {
+  using namespace simaai::neat;
+  const Sample seed = make_tensor_pair(7);
+  Run run;
+  std::weak_ptr<const runtime::RunCore> weak_core;
+  std::unique_lock<std::mutex> timing_lock;
+  std::vector<std::int64_t> dropped;
+  std::uint64_t dropped_at_first_report = 0;
+  bool queue_lock_free = false;
+  run = make_tensor_pair_run(seed, policy, [&](const InputDropInfo& info) {
+    if (dropped.empty()) {
+      if (auto core = std::const_pointer_cast<runtime::RunCore>(weak_core.lock())) {
+        dropped_at_first_report = core->inputs_dropped.load();
+        std::unique_lock queue_lock(core->pipeline.in_mu, std::try_to_lock);
+        queue_lock_free = queue_lock.owns_lock();
+      }
+      // Release the parked worker, so that close() can join it.
+      timing_lock.unlock();
+      if (close_from_other_thread)
+        std::thread([&] { run.close(); }).join();
+      else
+        run.close();
+    }
+    dropped.push_back(info.frame_id);
+  });
+  weak_core = run_internal::core(run);
+  {
+    auto core = std::const_pointer_cast<runtime::RunCore>(run_internal::core(run));
+    require(core->graph_execution_ == nullptr, "unnamed fixture must run as one pipeline");
+    require(run.try_push(seed), "warmup must be accepted");
+    require_tensor_pair(run.pull_tensors(2000), 7);
+    timing_lock = park_linear_input_worker(run, *core, seed);
+  }
+
+  const bool result = run.try_push(make_bundle({11, 12, 13}));
+  if (policy == OverflowPolicy::KeepLatest) {
+    require(result && dropped == std::vector<std::int64_t>{11, 12},
+            "KeepLatest must report each evicted item after a callback closed the Run");
+    require(dropped_at_first_report == 2,
+            "KeepLatest must admit the whole bundle before the first report");
+  } else {
+    require(!result && dropped == std::vector<std::int64_t>{12},
+            "DropIncoming must report only the refused item");
+    require(dropped_at_first_report == 1, "DropIncoming must report after admission");
+  }
+  require(queue_lock_free, "on_input_drop must run without the input queue lock");
+  require(!run && weak_core.expired(), "the Run closed by the callback must release its core");
 }
 
 // A graph-backed Run reports a Bundle's drops after admitting it and after its public-push
@@ -691,9 +842,13 @@ RUN_TEST("unit_run_overflow_policy_parity_test", ([] {
              }
              linear_bundle_reports_after_admission(policy);
              if (policy != OverflowPolicy::Block) {
+               linear_bundle_callback_closes_run(policy, false);
+               linear_bundle_callback_closes_run(policy, true);
                graph_bundle_callback_closes_run(policy, false);
                graph_bundle_callback_closes_run(policy, true);
              }
            }
+           linear_bundle_error_reports_dropped_prefix();
+           linear_keep_latest_returns_evicted_credit();
            runner_rejects_extra_tensor_inputs();
          }));

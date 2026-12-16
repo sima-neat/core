@@ -429,6 +429,18 @@ bool GraphRun::running() const {
   return state_ && !state_->stop_requested();
 }
 
+namespace {
+
+// The name a legacy push records for its ingress in measurements and drop reports.
+std::string legacy_input_name(NodeId node_id, PortId port, bool has_port) {
+  std::string name = "graph_input.n" + std::to_string(node_id);
+  if (has_port)
+    name += ".p" + std::to_string(port);
+  return name;
+}
+
+} // namespace
+
 bool GraphRun::push_state(const std::shared_ptr<State>& state, NodeId node_id, PortId port,
                           bool has_port, const Sample& sample) {
   if (!state) {
@@ -437,30 +449,29 @@ bool GraphRun::push_state(const std::shared_ptr<State>& state, NodeId node_id, P
     return false;
   }
   enforce_graphrun_public_sample_push_transferable(sample, "GraphRun::push");
-  // Room for the report is made before the push, so recording a refusal cannot throw.
-  const auto& on_input_drop = state->core->graph_options.pipeline.on_input_drop;
-  pipeline_internal::InputDropRecords drops;
-  if (on_input_drop)
-    drops.reserve_one();
   state->core->inputs_enqueued.fetch_add(1, std::memory_order_relaxed);
   const auto entry_at = std::chrono::steady_clock::now();
   const bool ok = state->core->graph_push(node_id, port, has_port, sample,
                                           state->core->graph_options.router_options());
   if (ok) {
-    const std::string endpoint =
-        has_port ? ("graph_input.n" + std::to_string(node_id) + ".p" + std::to_string(port))
-                 : ("graph_input.n" + std::to_string(node_id));
-    state->core->record_graph_sample_entry(endpoint, sample, entry_at);
+    state->core->record_graph_sample_entry(legacy_input_name(node_id, port, has_port), sample,
+                                           entry_at);
     state->core->inputs_pushed.fetch_add(1, std::memory_order_relaxed);
-  } else {
-    state->core->inputs_dropped.fetch_add(1, std::memory_order_relaxed);
-    // Callers stop at the first refused sample, so this is the end of their push.
-    if (on_input_drop) {
-      drops.add(sample, "graph_push_rejected", "");
-      drops.report(on_input_drop);
-    }
+    return true;
   }
-  return ok;
+  state->core->inputs_dropped.fetch_add(1, std::memory_order_relaxed);
+  // Callers stop at the first refused sample, so this is the end of their push.
+  if (const auto& on_input_drop = state->core->graph_options.pipeline.on_input_drop) {
+    std::string name;
+    try {
+      name = legacy_input_name(node_id, port, has_port);
+    } catch (...) {
+      // Out of memory: a missing stream or port stays empty.
+    }
+    pipeline_internal::report_input_drop(on_input_drop, pipeline_internal::describe_dropped_input(
+                                                            sample, "graph_push_rejected", name));
+  }
+  return false;
 }
 
 bool GraphRun::push(NodeId node_id, const Sample& samples) {

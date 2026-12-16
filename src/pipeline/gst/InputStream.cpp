@@ -603,15 +603,15 @@ void notify_pending_drop(InputStream::State& st, InputDropInfo info, const char*
 void discard_pending_buffer(InputStream::State& st, const char* reason) {
   if (!st.pending_buffer)
     return;
-  InputDropInfo dropped = std::move(st.pending_drop);
-  st.pending_drop = {};
+  std::optional<InputDropInfo> dropped = std::exchange(st.pending_drop, std::nullopt);
   release_input_buffer(st.pending_buffer, "discard_pending_buffer");
   st.pending_buffer = nullptr;
   st.pending_spec.reset();
   st.pending_alloc_ns = 0;
   st.pending_map_ns = 0;
   st.pending_copy_ns = 0;
-  notify_pending_drop(st, std::move(dropped), reason);
+  if (dropped)
+    notify_pending_drop(st, std::move(*dropped), reason);
 }
 
 void queue_pending_buffer(InputStream::State& st, BuiltBuffer pending, const SampleSpec& spec,
@@ -620,14 +620,22 @@ void queue_pending_buffer(InputStream::State& st, BuiltBuffer pending, const Sam
     throw std::runtime_error(std::string(reason ? reason : "InputStream") +
                              ": pending buffer missing");
   }
-  std::optional<InputDropInfo> overwritten;
-  if (st.pending_buffer) {
-    overwritten = std::move(st.pending_drop);
-    release_input_buffer(st.pending_buffer, "queue_pending_buffer:overwrite");
+  // Copy the spec before changing anything: if the copy throws, the input already waiting stays
+  // queued, and is still reported when it is dropped later.
+  std::optional<SampleSpec> next_spec;
+  try {
+    next_spec.emplace(spec);
+  } catch (...) {
+    release_input_buffer(pending.buffer, "queue_pending_buffer:spec");
+    throw;
   }
+  std::optional<InputDropInfo> overwritten = std::exchange(st.pending_drop, std::nullopt);
+  if (st.pending_buffer)
+    release_input_buffer(st.pending_buffer, "queue_pending_buffer:overwrite");
   st.pending_buffer = pending.buffer;
-  st.pending_spec = spec;
-  st.pending_drop = st.opt.on_input_drop ? pending_drop_info(spec, source) : InputDropInfo{};
+  st.pending_spec = std::move(next_spec);
+  if (st.opt.on_input_drop)
+    st.pending_drop = pending_drop_info(spec, source);
   st.pending_alloc_ns = pending.alloc_ns;
   st.pending_map_ns = pending.map_ns;
   st.pending_copy_ns = pending.copy_ns;
@@ -641,7 +649,7 @@ bool flush_pending_buffer(InputStream::State& st, const char* where) {
   GstBuffer* buf = st.pending_buffer;
   st.pending_buffer = nullptr;
   st.pending_spec.reset();
-  st.pending_drop = {};
+  st.pending_drop.reset();
   const bool timings = st.timing_enabled;
   if (timings) {
     st.alloc_ns.fetch_add(st.pending_alloc_ns, std::memory_order_relaxed);

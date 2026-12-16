@@ -1037,16 +1037,19 @@ static bool enqueue_graph_input(RunCore& core, graph::runtime::BlockingQueue<Mes
         queue.offer(std::move(message), policy == OverflowPolicy::KeepLatest ? &evicted : nullptr);
   }
   if (result == QueueOffer::ReplacedOldest) {
-    pipeline_internal::release_realtime_frame_credits_for_sample(evicted->sample,
-                                                                 "async-input-drop-oldest");
+    // Count and record the eviction first: releasing credits allocates and may throw.
     core.inputs_dropped.fetch_add(1, std::memory_order_relaxed);
     if (options.public_drops)
-      options.public_drops->add(evicted->sample, "overflow_keep_latest", "default");
+      options.public_drops->add(pipeline_internal::describe_dropped_input(
+          evicted->sample, "overflow_keep_latest", "default"));
+    pipeline_internal::release_realtime_frame_credits_for_sample(evicted->sample,
+                                                                 "async-input-drop-oldest");
   } else if (result == QueueOffer::Full && policy == OverflowPolicy::DropIncoming) {
     // A refused offer leaves `message` with the caller.
     core.inputs_dropped.fetch_add(1, std::memory_order_relaxed);
     if (options.public_drops)
-      options.public_drops->add(message.sample, "overflow_drop_incoming", "default");
+      options.public_drops->add(pipeline_internal::describe_dropped_input(
+          message.sample, "overflow_drop_incoming", "default"));
   }
   return result == QueueOffer::Enqueued || result == QueueOffer::ReplacedOldest;
 }

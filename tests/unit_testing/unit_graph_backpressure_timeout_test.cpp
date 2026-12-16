@@ -88,6 +88,7 @@ RUN_TEST("unit_graph_backpressure_timeout_test", [] {
   auto sink_b = g.add(make_pass_node("sink_b"));
   g.connect(fan, sink_a, "left", "in");
   g.connect(fan, sink_b, "right", "in");
+  const simaai::neat::graph::PortId in_port = g.intern_port("in");
   simaai::neat::graph::GraphRunOptions run_opt;
   run_opt.edge_queue = 1;
   run_opt.push_timeout_ms = 100;
@@ -97,6 +98,7 @@ RUN_TEST("unit_graph_backpressure_timeout_test", [] {
     drops.push_back(info);
   };
   simaai::neat::graph::GraphRun run = simaai::neat::graph::build(std::move(g), run_opt);
+  auto measurement = run.start_measurement();
 
   simaai::neat::Sample sample;
   sample.kind = simaai::neat::SampleKind::Tensor;
@@ -141,4 +143,28 @@ RUN_TEST("unit_graph_backpressure_timeout_test", [] {
   require(drops.size() == 2 && drops.back().reason == "graph_push_rejected" &&
               drops.back().frame_id == 900,
           "a stopped GraphRun must report only the refused item");
+
+  // A refused sample without a stream or port reports the legacy ingress name; each push form
+  // names its own ingress, and an identity field the sample has is kept.
+  simaai::neat::Sample anonymous = sample;
+  anonymous.frame_id = -1;
+  anonymous.stream_id.clear();
+  const std::string fan_name = "graph_input.n" + std::to_string(fan);
+  const std::string port_name = fan_name + ".p" + std::to_string(in_port);
+  require(!run.push(fan, in_port, anonymous), "a stopped GraphRun must refuse a port push");
+  require(drops.size() == 3 && drops.back().reason == "graph_push_rejected" &&
+              drops.back().frame_id == -1 && drops.back().stream_id == port_name &&
+              drops.back().port_name == port_name,
+          "a refused port push without identity must report its ingress");
+  require(!run.input(fan).push(anonymous), "a stopped GraphRun must refuse an Input push");
+  require(drops.size() == 4 && drops.back().stream_id == fan_name &&
+              drops.back().port_name == fan_name,
+          "a refused Input push without identity must report its ingress");
+  anonymous.port_name = "explicit";
+  require(!run.input(fan, in_port).push(anonymous), "a stopped GraphRun must refuse a push");
+  require(drops.size() == 5 && drops.back().stream_id == port_name &&
+              drops.back().port_name == "explicit",
+          "a refused push must keep the identity the sample has");
+  require(measurement.stop().counters.inputs_dropped == drops.size(),
+          "every counted GraphRun push refusal must be reported once");
 });

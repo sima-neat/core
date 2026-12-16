@@ -142,8 +142,8 @@ struct InputStream::State {
   int pending_count = 0;
   GstBuffer* pending_buffer = nullptr;
   std::optional<SampleSpec> pending_spec;
-  // The pending input as on_input_drop reports it; filled only when that callback is set.
-  InputDropInfo pending_drop;
+  // The pending input as on_input_drop reports it; set only when that callback is set.
+  std::optional<InputDropInfo> pending_drop;
   std::uint64_t pending_alloc_ns = 0;
   std::uint64_t pending_map_ns = 0;
   std::uint64_t pending_copy_ns = 0;

@@ -8,19 +8,13 @@
 
 #include <cstdio>
 #include <exception>
+#include <utility>
 
 namespace simaai::neat::pipeline_internal {
 
-void InputDropRecords::reserve_one() {
-  if (records_.size() == records_.capacity())
-    records_.reserve(records_.empty() ? 4 : 2 * records_.size());
-}
-
-InputDropInfo* InputDropRecords::add(SampleKind kind, const char* reason,
+InputDropInfo describe_dropped_input(SampleKind kind, const char* reason,
                                      std::string_view default_name) noexcept {
-  if (records_.size() == records_.capacity())
-    return nullptr;
-  InputDropInfo& info = records_.emplace_back();
+  InputDropInfo info;
   info.kind = kind;
   try {
     info.reason = reason;
@@ -29,44 +23,53 @@ InputDropInfo* InputDropRecords::add(SampleKind kind, const char* reason,
   } catch (...) {
     // Out of memory: the record keeps the fields assigned so far.
   }
-  return &info;
+  return info;
 }
 
-void InputDropRecords::add(const Sample& dropped, const char* reason,
-                           std::string_view default_name) noexcept {
-  InputDropInfo* info = add(dropped.kind, reason, default_name);
-  if (!info)
-    return;
-  info->frame_id = dropped.frame_id;
+InputDropInfo describe_dropped_input(const Sample& dropped, const char* reason,
+                                     std::string_view default_name) noexcept {
+  InputDropInfo info = describe_dropped_input(dropped.kind, reason, default_name);
+  info.frame_id = dropped.frame_id;
   try {
     if (!dropped.stream_id.empty())
-      info->stream_id = dropped.stream_id;
+      info.stream_id = dropped.stream_id;
     if (!dropped.port_name.empty())
-      info->port_name = dropped.port_name;
+      info.port_name = dropped.port_name;
+    // The media description comes from metadata only; the payload is never mapped or copied.
+    auto spec = derive_sample_spec_or_error(dropped);
+    if (spec) {
+      info.width = spec.value().width;
+      info.height = spec.value().height;
+      info.depth = spec.value().depth;
+      info.media_type = std::move(spec.value().media_type);
+      info.format = std::move(spec.value().format);
+    }
   } catch (...) {
+    // The description is best effort; the drop itself is still reported.
   }
-  describe_dropped_sample(*info, dropped);
+  return info;
+}
+
+void InputDropRecords::reserve_one() {
+  if (first_ && more_.size() == more_.capacity())
+    more_.reserve(more_.empty() ? 4 : 2 * more_.size());
+}
+
+void InputDropRecords::add(InputDropInfo&& info) noexcept {
+  if (!first_)
+    first_.emplace(std::move(info));
+  else if (more_.size() < more_.capacity())
+    more_.push_back(std::move(info));
 }
 
 void InputDropRecords::report(const InputDropCallback& callback) noexcept {
-  for (const auto& info : records_)
+  if (!first_)
+    return;
+  report_input_drop(callback, *first_);
+  for (const auto& info : more_)
     report_input_drop(callback, info);
-  records_.clear();
-}
-
-void describe_dropped_sample(InputDropInfo& info, const Sample& sample) noexcept {
-  try {
-    auto spec = derive_sample_spec_or_error(sample);
-    if (!spec)
-      return;
-    info.width = spec.value().width;
-    info.height = spec.value().height;
-    info.depth = spec.value().depth;
-    info.media_type = std::move(spec.value().media_type);
-    info.format = std::move(spec.value().format);
-  } catch (...) {
-    // The payload description is best effort; the drop itself is still reported.
-  }
+  first_.reset();
+  more_.clear();
 }
 
 void report_input_drop(const InputDropCallback& callback, const InputDropInfo& info) noexcept {

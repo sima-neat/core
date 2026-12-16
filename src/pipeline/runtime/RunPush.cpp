@@ -405,37 +405,36 @@ void release_realtime_credits_for_dropped_input(const InputItem& item, const cha
 // A single-pipeline Run has one unnamed ingress.
 constexpr std::string_view kLinearIngressName = "default";
 
-// Records an input a single-pipeline queue dropped. A Sample keeps its own kind and identity, a
-// raw image is a Tensor, and an opaque holder is Unknown.
-void record_linear_drop(pipeline_internal::InputDropRecords& drops, const runtime::RunCore& core,
-                        QueuedInputKind kind, const Sample* msg, const cv::Mat* mat,
-                        const char* reason) noexcept {
-  if (kind == QueuedInputKind::Message && msg) {
-    drops.add(*msg, reason, kLinearIngressName);
-    return;
-  }
-  InputDropInfo* info =
-      drops.add(kind == QueuedInputKind::Holder ? SampleKind::Unknown : SampleKind::Tensor, reason,
-                kLinearIngressName);
-  if (!info || kind != QueuedInputKind::Mat || !mat)
-    return;
+// Describes an input a single-pipeline queue dropped. A Sample keeps its own kind and identity,
+// a raw image is a Tensor, and an opaque holder is Unknown.
+InputDropInfo describe_linear_drop(const runtime::RunCore& core, QueuedInputKind kind,
+                                   const Sample* msg, const cv::Mat* mat,
+                                   const char* reason) noexcept {
+  if (kind == QueuedInputKind::Message && msg)
+    return pipeline_internal::describe_dropped_input(*msg, reason, kLinearIngressName);
+  InputDropInfo info = pipeline_internal::describe_dropped_input(
+      kind == QueuedInputKind::Holder ? SampleKind::Unknown : SampleKind::Tensor, reason,
+      kLinearIngressName);
+  if (kind != QueuedInputKind::Mat || !mat)
+    return info;
   try {
     const SampleSpec spec = derive_mat_spec_or_throw(*mat, declared_linear_input(core));
-    info->width = spec.width;
-    info->height = spec.height;
-    info->depth = spec.depth;
-    info->media_type = spec.media_type;
-    info->format = spec.format;
+    info.width = spec.width;
+    info.height = spec.height;
+    info.depth = spec.depth;
+    info.media_type = spec.media_type;
+    info.format = spec.format;
   } catch (...) {
     // The payload description is best effort; the drop itself is still reported.
   }
+  return info;
 }
 
 // What one admission to a single-pipeline queue dropped. Declare it before locking in_mu: it is
-// destroyed after the lock is released, also when admission throws, and then returns the evicted
-// input's realtime credits and releases its payload outside the lock. With `drops` set (a public
-// try_push with an on_input_drop callback) it also records the dropped input; internal segment
-// forwarding leaves it null, so its overflow is only counted on the segment.
+// destroyed after the lock is released, also when admission throws. With `drops` set (a public
+// try_push with an on_input_drop callback) it then records the dropped input; internal segment
+// forwarding leaves it null, so its overflow is only counted on the segment. Last, it returns
+// the evicted input's realtime credits and releases its payload, outside the lock.
 struct AdmissionDrop {
   AdmissionDrop(const runtime::RunCore& core, pipeline_internal::InputDropRecords* drops,
                 QueuedInputKind kind, const Sample* msg = nullptr, const cv::Mat* mat = nullptr)
@@ -446,21 +445,23 @@ struct AdmissionDrop {
   AdmissionDrop(const AdmissionDrop&) = delete;
   AdmissionDrop& operator=(const AdmissionDrop&) = delete;
   ~AdmissionDrop() {
-    if (evicted) {
-      try {
-        release_realtime_credits_for_dropped_input(*evicted, "async-input-drop-oldest");
-      } catch (const std::exception& e) {
-        std::fprintf(stderr, "[PIPELINE] releasing the credits of a dropped input failed: %s\n",
-                     e.what());
-      }
-    }
-    if (!drops)
+    if (drops && refused)
+      drops->add(describe_linear_drop(core, kind, msg, mat, "overflow_drop_incoming"));
+    if (!evicted)
       return;
-    if (refused)
-      record_linear_drop(*drops, core, kind, msg, mat, "overflow_drop_incoming");
-    if (evicted)
-      record_linear_drop(*drops, core, evicted->kind, &evicted->msg, &evicted->mat,
-                         "overflow_keep_latest");
+    if (drops)
+      drops->add(describe_linear_drop(core, evicted->kind, &evicted->msg, &evicted->mat,
+                                      "overflow_keep_latest"));
+    // Collecting the credit keys allocates. A destructor cannot rethrow, and the eviction is
+    // already counted and recorded, so a failure is only logged.
+    try {
+      release_realtime_credits_for_dropped_input(*evicted, "async-input-drop-oldest");
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "[PIPELINE] releasing the credits of a dropped input failed: %s\n",
+                   e.what());
+    } catch (...) {
+      std::fprintf(stderr, "[PIPELINE] releasing the credits of a dropped input failed\n");
+    }
   }
 
   const runtime::RunCore& core;

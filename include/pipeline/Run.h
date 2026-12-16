@@ -254,9 +254,11 @@ struct RunOptions {
    * - `"pending_regime_overwrite"`: an input waiting for an input-format change was replaced by
    *   a newer one.
    *
-   * Each `try_push` drop is also counted in `MeasureCounters::inputs_dropped`. Blocking `push`
-   * never drops. Losses inside the Run (between internal pipelines, or at an `Output` that
-   * drops) and inputs discarded while the Run shuts down are not reported here.
+   * The overflow and `graph_push_rejected` drops are also counted in
+   * `MeasureCounters::inputs_dropped`. A blocking `Run::push` never causes an overflow drop. A
+   * `GraphRun::push` stops at its first refused sample, and the samples after it are neither
+   * pushed nor reported. Losses inside the Run (between internal pipelines, or at an `Output`
+   * that drops) and inputs discarded while the Run shuts down are not reported here.
    *
    * The callback runs synchronously, without any Run lock held:
    * - For `try_push` and `GraphRun::push` drops, on the pushing thread, once the call has
@@ -268,9 +270,9 @@ struct RunOptions {
    *   Run (not even `try_push`, which would add a second producer), must not stop, close or
    *   destroy the Run, and must not wait for work that needs that worker.
    *
-   * Callbacks can run concurrently; synchronize shared state. An exception thrown by the
-   * callback is logged and does not change the push result. To let a callback that waits for
-   * the Python GIL finish, close or stop a Run explicitly before discarding it.
+   * Callbacks can run concurrently; synchronize shared state. A callback of another thread's
+   * `try_push` can still be running when `close()` returns. An exception thrown by the callback
+   * is logged and does not change the push result.
    */
   std::function<void(const struct InputDropInfo&)> on_input_drop;
 };
@@ -298,10 +300,10 @@ struct InputDropInfo {
   /// distinct `frame_id` values.
   int64_t frame_id = -1;
   /// The input's `stream_id`. A `try_push` drop of an input without one reports the name of the
-  /// input it was pushed to (`"default"` for an unnamed input).
+  /// input it was pushed to (`"default"` for an unnamed input), and a `GraphRun::push` drop
+  /// reports `"graph_input.n<node>"`, with `".p<port>"` for a push to a port.
   std::string stream_id;
-  /// The input's `port_name`. A `try_push` drop of an input without one reports the name of the
-  /// input it was pushed to (`"default"` for an unnamed input).
+  /// The input's `port_name`, filled like `stream_id` when the input has none.
   std::string port_name;
   std::string reason; ///< Why the input was dropped; see `RunOptions::on_input_drop`.
 };
@@ -522,9 +524,11 @@ struct MeasureInputStats {
   std::uint64_t push_failures = 0;
   std::uint64_t pull_count = 0;
   std::uint64_t poll_count = 0;
-  /// Inputs queued pending an input-format change, when the Run executes directly as a single
-  /// pipeline. Graph-backed Runs report 0; child stream statistics are not aggregated. This is
-  /// not a loss counter: use `MeasureCounters::inputs_dropped` and `RunOptions::on_input_drop`.
+  /// Inputs held back for an input-format change, when the Run executes directly as a single
+  /// pipeline. Each is later replaced by a newer input or cancelled (both reported to
+  /// `RunOptions::on_input_drop`), or released when the Run closes. Graph-backed Runs report 0;
+  /// child stream statistics are not aggregated. Overflow drops are counted in
+  /// `MeasureCounters::inputs_dropped` instead.
   std::uint64_t dropped_frames = 0;
   std::uint64_t renegotiations = 0;
   std::uint64_t alloc_grows = 0;
