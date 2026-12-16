@@ -18,6 +18,8 @@
 #include "model/internal/ModelPack.h"
 #include "nodes/common/Queue.h"
 #include "nodes/io/Input.h"
+#include "nodes/groups/internal/RtspSourceGroup.h"
+#include "pipeline/internal/RtspReconnect.h"
 #include "nodes/sima/PCIeSrc.h"
 #include "nodes/sima/Preproc.h"
 #include "nodes/sima/SimaEncode.h"
@@ -87,6 +89,13 @@ struct PreparedSourcePipeline {
   bool has_sink = false;
   NameTransform name_transform{};
 };
+
+void set_rtsp_monitor(pipeline_internal::RtspReconnectSource& source,
+                      const pipeline_internal::SourceMonitor& monitor, const std::string& label) {
+  source.events = monitor.events;
+  source.label =
+      label.empty() || label.find("://") != std::string::npos ? source.source_name : label;
+}
 
 InputContract input_contract_from_fused_ingress_spec(const OutputSpec& spec);
 
@@ -343,7 +352,7 @@ int source_meta_channels_from_format(const std::string& format, int fallback = -
   const std::string up = source_meta_upper_copy(format);
   if (up == "GRAY" || up == "GRAY8")
     return 1;
-  if (up == "RGB" || up == "BGR" || up == "NV12" || up == "I420" || up == "YUYV")
+  if (up == "RGB" || up == "BGR" || up == "NV12" || up == "I420" || up == "YUYV" || up == "YUY2")
     return 3;
   return fallback;
 }
@@ -408,8 +417,6 @@ InputOptions source_meta_input_options_for_node(const std::vector<std::shared_pt
                                                 const std::string& buffer_name) {
   InputOptions opt;
   opt.buffer_name = buffer_name;
-  opt.use_simaai_pool = true;
-  opt.memory_policy = InputMemoryPolicy::Ev74;
 
   const OutputSpec spec = source_meta_output_spec_for_node(nodes[node_index]);
   if (spec.media_type == "video/x-raw" ||
@@ -791,7 +798,9 @@ void attach_source_sima_meta_probes(GstElement* pipeline,
 PreparedSourcePipeline prepare_source_pipeline_from_nodes(
     const std::vector<std::shared_ptr<Node>>& nodes, const GraphOptions& sess_opt, RunMode mode,
     const RunOptions& opt, bool require_sink, bool public_output_contract,
-    std::string& last_pipeline, const char* where, std::size_t internal_edge_queue = 0) {
+    std::string& last_pipeline, const char* where, std::size_t internal_edge_queue = 0,
+    const pipeline_internal::SourceMonitor& monitor = {},
+    std::span<const std::string> compatible_output_names = {}) {
   const pipeline_internal::ScopedBuildTiming timing(
       "prepare_source_pipeline_from_nodes",
       std::string("where=") + (where ? where : "Graph::build(source)") + " nodes=" +
@@ -821,7 +830,9 @@ PreparedSourcePipeline prepare_source_pipeline_from_nodes(
   // --- 3. option resolution ---------------------------------------------------------
   const RunOptions requested_opt = session_build_resolve_build_opt(mode, opt);
   RunOptions merged_opt = session_build_apply_run_defaults(requested_opt, sess_opt);
-  InputStreamOptions stream_opt = session_build_make_stream_options(merged_opt, mode);
+  InputStreamOptions stream_opt = session_build_make_stream_options(
+      merged_opt, mode,
+      graph_build_internal::terminal_output_placement(build_nodes, compatible_output_names));
   stream_opt.public_output_contract = public_output_contract;
   graph_build_internal::apply_explicit_public_output_options(stream_opt, build_nodes);
   // Source-mode pipelines own live/producers such as MIPI/libcamera, RTSP, and
@@ -837,11 +848,11 @@ PreparedSourcePipeline prepare_source_pipeline_from_nodes(
       should_insert_boundaries_for_mode("SIMA_GST_RUN_INSERT_BOUNDARIES", false);
   const NameTransform name_transform = make_name_transform(sess_opt);
   BuildResult br = build_pipeline_full(build_nodes, insert_boundaries, "mysink", insert_queue2,
-                                       name_transform, &sess_opt);
-  if (graph_build_internal::explicit_public_terminal_output(stream_opt, build_nodes)) {
-    br.terminal_host_endpoint = session_build_public_output_endpoint_selector(build_nodes);
-  }
+                                       name_transform, &sess_opt, &stream_opt);
+  session_build_configure_output_storage(br, build_nodes, stream_opt, compatible_output_names);
   maybe_compile_source_contracts(&br, build_nodes, sess_opt, where);
+  for (auto& source : br.rtsp_reconnect_sources)
+    set_rtsp_monitor(source, monitor, monitor.label);
   if (mode == RunMode::Sync) {
     session_build_clamp_sync_kernel_runner_capacity(br);
   }
@@ -876,12 +887,13 @@ PreparedSourcePipeline prepare_source_pipeline_from_nodes(
                                                       !public_output_contract);
   session_build_reserve_kernel_runner_outputs(br, stream_opt);
   pipeline_internal::GstPipelinePtr pipeline(session_build_parse_pipeline_or_throw(br, where));
-  session_build_dump_pipeline_element_properties(pipeline.get());
   if (env_bool("SIMA_GST_ENFORCE_NAMES", false)) {
     enforce_names_contract(pipeline.get(), br);
   }
   pipeline_internal::attach_rtp_jpeg_end_marker_probes(pipeline.get());
   attach_boundary_probes(pipeline.get(), br.diag);
+  pipeline_internal::attach_rtsp_reconnect(pipeline.get(), br.rtsp_reconnect_sources);
+  session_build_dump_pipeline_element_properties(pipeline.get());
   attach_stage_timing_probes(pipeline.get(), br.diag, stream_opt.enable_timings);
   attach_element_timing_probes(pipeline.get(), br.diag, stream_opt.enable_timings);
   attach_element_flow_probes(pipeline.get(), br.diag);
@@ -963,17 +975,17 @@ Graph::PreparedSource Graph::prepare_source_(RunMode mode, const RunOptions& opt
   };
 }
 
-SourceStreamBuildContext
-session_build_source_stream_internal(const std::vector<std::shared_ptr<Node>>& nodes,
-                                     const std::shared_ptr<void>& guard, std::string& last_pipeline,
-                                     const GraphOptions& sess_opt, const RunOptions& opt,
-                                     RunMode mode, bool require_sink, bool public_output_contract,
-                                     std::size_t internal_edge_queue, const char* where) {
+SourceStreamBuildContext session_build_source_stream_internal(
+    const std::vector<std::shared_ptr<Node>>& nodes, const std::shared_ptr<void>& guard,
+    std::string& last_pipeline, const GraphOptions& sess_opt, const RunOptions& opt, RunMode mode,
+    bool require_sink, bool public_output_contract, std::size_t internal_edge_queue,
+    const char* where, const pipeline_internal::SourceMonitor& monitor,
+    std::span<const std::string> compatible_output_names) {
   gst_init_once();
 
   PreparedSourcePipeline src = prepare_source_pipeline_from_nodes(
       nodes, sess_opt, mode, opt, require_sink, public_output_contract, last_pipeline, where,
-      internal_edge_queue);
+      internal_edge_queue, monitor, compatible_output_names);
 
   const int snapshot_wait_override_ms = public_output_contract ? -1 : 0;
   set_state_or_throw(src.pipeline.get(), GST_STATE_PLAYING, where, src.diag,
@@ -1004,7 +1016,8 @@ fused_materialize_nodes(const std::vector<std::shared_ptr<Node>>& nodes) {
 void append_fused_node_fragment(BuildResult* br, std::ostringstream* pipeline,
                                 const std::shared_ptr<Node>& node, int actual_index,
                                 const NameTransform& name_transform, const GraphOptions* sess_opt,
-                                bool prepend_link, const char* extra_fragment_props = nullptr) {
+                                bool prepend_link, const char* extra_fragment_props = nullptr,
+                                const RtspSourceGroup& rtsp_group = RtspSourceGroup()) {
   if (!br || !br->diag || !pipeline || !node) {
     return;
   }
@@ -1037,7 +1050,7 @@ void append_fused_node_fragment(BuildResult* br, std::ostringstream* pipeline,
   }
   nr.elements = frag.element_names;
   br->diag->node_reports.push_back(nr);
-  (*pipeline) << nr.backend_fragment;
+  rtsp_group.render(*pipeline, *br, *node, nr);
 }
 
 std::string gst_double_quote(std::string value) {
@@ -1456,7 +1469,7 @@ void attach_fused_realtime_pad_probes(GstElement* pipeline) {
     return;
   }
   GValue item = G_VALUE_INIT;
-  while (gst_iterator_next(it, &item) == GST_ITERATOR_OK) {
+  while (next_diagnostic_element(it, &item)) {
     GstElement* elem = GST_ELEMENT(g_value_get_object(&item));
     if (!elem) {
       g_value_reset(&item);
@@ -1946,7 +1959,9 @@ std::optional<std::size_t> parse_fused_branch_index_from_name(const std::string&
 struct FusedEncodedOutputProbeContext {
   runtime::FusedRealtimeIngressBranch::EncodedOutput output;
   runtime::FusedEncodedOutputDispatch dispatch;
-  bool copy_output = false;
+  bool copy_output;
+  std::shared_ptr<std::atomic_bool> interrupt{};
+  std::function<void(const PullError&)> on_closed{};
 };
 
 Sample make_fused_encoded_output_sample(GstBuffer* buffer, GstCaps* caps,
@@ -2062,10 +2077,17 @@ Sample make_fused_encoded_output_sample(GstBuffer* buffer, GstCaps* caps,
 
 GstPadProbeReturn fused_encoded_output_probe(GstPad* pad, GstPadProbeInfo* info,
                                              gpointer user_data) {
-  if ((GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) == 0) {
+  auto* context = static_cast<FusedEncodedOutputProbeContext*>(user_data);
+  if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM) {
+    if (GST_EVENT_TYPE(GST_PAD_PROBE_INFO_EVENT(info)) == GST_EVENT_EOS && context->on_closed) {
+      // A queue between the source and this tap can still hold frames when the source ends.
+      PullError ended;
+      ended.code = error_codes::kSourceEnded;
+      ended.message = "RTSP source reached end of stream";
+      context->on_closed(ended);
+    }
     return GST_PAD_PROBE_OK;
   }
-  auto* context = static_cast<FusedEncodedOutputProbeContext*>(user_data);
   GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
   GstCaps* caps = pad ? gst_pad_get_current_caps(pad) : nullptr;
   std::string error;
@@ -2077,7 +2099,8 @@ GstPadProbeReturn fused_encoded_output_probe(GstPad* pad, GstPadProbeInfo* info,
     }
     Sample sample = make_fused_encoded_output_sample(buffer, caps, context->output.stream_id,
                                                      context->copy_output);
-    dispatch_result = context->dispatch(context->output, std::move(sample), &error);
+    dispatch_result =
+        context->dispatch(context->output, std::move(sample), context->interrupt.get(), &error);
   } catch (const std::exception& ex) {
     error = ex.what();
   } catch (...) {
@@ -2108,11 +2131,11 @@ GstPadProbeReturn fused_encoded_output_probe(GstPad* pad, GstPadProbeInfo* info,
   return GST_PAD_PROBE_DROP;
 }
 
-std::size_t attach_fused_encoded_output_probes(GstElement* pipeline,
-                                               const runtime::FusedRealtimeIngress& ingress,
-                                               const runtime::FusedEncodedOutputDispatch& dispatch,
-                                               bool copy_output,
-                                               const NameTransform& name_transform) {
+std::size_t attach_fused_encoded_output_probes(
+    GstElement* pipeline, const runtime::FusedRealtimeIngress& ingress,
+    const runtime::FusedEncodedOutputDispatch& dispatch, bool copy_output,
+    const NameTransform& name_transform,
+    std::span<const pipeline_internal::RtspReconnectSource> rtsp_sources = {}) {
   if (!pipeline) {
     return 0U;
   }
@@ -2151,8 +2174,15 @@ std::size_t attach_fused_encoded_output_probes(GstElement* pipeline,
 
     auto* context =
         new FusedEncodedOutputProbeContext{*branch.encoded_output, dispatch, copy_output};
+    const auto source = std::ranges::find(rtsp_sources, branch_index,
+                                          &pipeline_internal::RtspReconnectSource::branch_index);
+    if (source != rtsp_sources.end()) {
+      context->interrupt = source->interrupt_encoded_push;
+      context->on_closed = source->on_closed;
+    }
+    const auto probe_types = GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM;
     const gulong probe = gst_pad_add_probe(
-        src, GST_PAD_PROBE_TYPE_BUFFER, fused_encoded_output_probe, context,
+        src, static_cast<GstPadProbeType>(probe_types), fused_encoded_output_probe, context,
         +[](gpointer data) { delete static_cast<FusedEncodedOutputProbeContext*>(data); });
     gst_object_unref(src);
     if (probe == 0) {
@@ -2575,7 +2605,7 @@ void attach_fused_realtime_branch_counters(GstElement* pipeline, std::size_t bra
     GstIterator* queue_it = gst_bin_iterate_elements(GST_BIN(pipeline));
     if (queue_it) {
       GValue item = G_VALUE_INIT;
-      while (gst_iterator_next(queue_it, &item) == GST_ITERATOR_OK) {
+      while (next_diagnostic_element(queue_it, &item)) {
         GstElement* elem = GST_ELEMENT(g_value_get_object(&item));
         if (!elem) {
           g_value_reset(&item);
@@ -2610,7 +2640,7 @@ void attach_fused_realtime_branch_counters(GstElement* pipeline, std::size_t bra
     return;
   }
   GValue item = G_VALUE_INIT;
-  while (gst_iterator_next(it, &item) == GST_ITERATOR_OK) {
+  while (next_diagnostic_element(it, &item)) {
     GstElement* elem = GST_ELEMENT(g_value_get_object(&item));
     if (!elem) {
       g_value_reset(&item);
@@ -3145,12 +3175,16 @@ BuildResult build_fused_realtime_source_pipeline(
       first = false;
     }
     const std::size_t prefix_end = has_encoded_boundary ? encoded_split : nodes.size();
+    const RtspSourceGroup rtsp_group{std::span(nodes).first(prefix_end)};
     for (std::size_t node_index = 0; node_index < prefix_end; ++node_index) {
       const auto& node = nodes[node_index];
       append_fused_node_fragment(&br, &ss, node, branch_actual_indices[branch_index][node_index],
-                                 branch_transform, &sess_opt, /*prepend_link=*/!first);
+                                 branch_transform, &sess_opt, /*prepend_link=*/!first, nullptr,
+                                 rtsp_group);
       first = false;
     }
+    if (rtsp_group.source)
+      br.rtsp_reconnect_sources.back().branch_index = branch_index;
     if (has_encoded_output) {
       // This private identity is the public source fan-out boundary made
       // concrete inside the fused pipeline. A single graph-owned probe on its
@@ -3271,7 +3305,7 @@ std::size_t attach_fused_encoded_output_probe_for_test(
   runtime::FusedEncodedOutputDispatch dispatch;
   if (observe) {
     dispatch = [observe](const runtime::FusedRealtimeIngressBranch::EncodedOutput&, Sample&& sample,
-                         std::string*) {
+                         const std::atomic_bool*, std::string*) {
       observe(sample);
       return runtime::FusedEncodedOutputDispatchResult::Delivered;
     };
@@ -3402,7 +3436,10 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
     const std::vector<std::shared_ptr<Node>>& consumer_nodes, const std::shared_ptr<void>& guard,
     std::string& last_pipeline, const GraphOptions& sess_opt, const RunOptions& opt, RunMode mode,
     bool require_sink, bool public_output_contract, std::size_t internal_edge_queue,
-    const char* where, const runtime::FusedEncodedOutputDispatch& encoded_output_dispatch) {
+    const char* where, const runtime::FusedEncodedOutputDispatch& encoded_output_dispatch,
+    const runtime::FusedEncodedOutputCloseDispatch& encoded_output_close,
+    const pipeline_internal::SourceMonitor& monitor,
+    std::span<const std::string> compatible_output_names) {
   gst_init_once();
   const pipeline_internal::ScopedBuildTiming timing(
       "prepare_fused_realtime_source_pipeline",
@@ -3447,7 +3484,10 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
 
   const RunOptions requested_opt = session_build_resolve_build_opt(mode, opt);
   RunOptions merged_opt = session_build_apply_run_defaults(requested_opt, sess_opt);
-  InputStreamOptions stream_opt = session_build_make_stream_options(merged_opt, mode);
+  InputStreamOptions stream_opt =
+      session_build_make_stream_options(merged_opt, mode,
+                                        graph_build_internal::terminal_output_placement(
+                                            build_consumer_nodes, compatible_output_names));
   stream_opt.public_output_contract = public_output_contract;
   graph_build_internal::apply_explicit_public_output_options(stream_opt, build_consumer_nodes);
   stream_opt.teardown_policy = pipeline_internal::InputStreamTeardownPolicy::BoundedPreferred;
@@ -3478,6 +3518,25 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
                                                         build_branch_nodes, branch_actual_indices,
                                                         name_transform, "mysink", sess_opt,
                                                         /*enable_terminal_loans=*/has_sink);
+  if (stream_opt.output_placement == OutputPlacement::DSP)
+    session_build_configure_output_storage(br, build_consumer_nodes, stream_opt,
+                                           compatible_output_names);
+  for (auto& source : br.rtsp_reconnect_sources) {
+    const auto i = source.branch_index;
+    set_rtsp_monitor(source, monitor,
+                     i < monitor.branch_labels.size() ? monitor.branch_labels[i]
+                                                      : ingress.branches[i].stream_id);
+    const auto& output = ingress.branches[i].encoded_output;
+    if (!output)
+      continue;
+    if (!output->options.drop && output->options.max_buffers > 0) {
+      source.interrupt_encoded_push = std::make_shared<std::atomic_bool>(false);
+    }
+    if (encoded_output_close)
+      source.on_closed = [encoded_output_close, i](const PullError& error) {
+        encoded_output_close(i, error);
+      };
+  }
   maybe_compile_fused_realtime_contracts(&br, build_consumer_nodes, build_branch_nodes,
                                          branch_actual_indices, sess_opt, where,
                                          fused_ingress_spec);
@@ -3509,12 +3568,13 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
                                                       !public_output_contract);
   session_build_reserve_kernel_runner_outputs(br, stream_opt);
   pipeline_internal::GstPipelinePtr pipeline(session_build_parse_pipeline_or_throw(br, where));
-  session_build_dump_pipeline_element_properties(pipeline.get());
   if (env_bool("SIMA_GST_ENFORCE_NAMES", false)) {
     enforce_names_contract(pipeline.get(), br);
   }
   pipeline_internal::attach_rtp_jpeg_end_marker_probes(pipeline.get());
   attach_boundary_probes(pipeline.get(), br.diag);
+  pipeline_internal::attach_rtsp_reconnect(pipeline.get(), br.rtsp_reconnect_sources);
+  session_build_dump_pipeline_element_properties(pipeline.get());
   attach_stage_timing_probes(pipeline.get(), br.diag, stream_opt.enable_timings);
   attach_element_timing_probes(pipeline.get(), br.diag, stream_opt.enable_timings);
   attach_element_flow_probes(pipeline.get(), br.diag);
@@ -3522,7 +3582,8 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
   attach_fused_realtime_stage_counters(pipeline.get(), ingress);
   attach_fused_decoder_timing_probes(pipeline.get(), ingress);
   attach_fused_encoded_output_probes(pipeline.get(), ingress, encoded_output_dispatch,
-                                     stream_opt.copy_output, name_transform);
+                                     stream_opt.copy_output, name_transform,
+                                     br.rtsp_reconnect_sources);
 
   for (std::size_t branch_index = 0; branch_index < build_branch_nodes.size(); ++branch_index) {
     std::vector<std::shared_ptr<Node>> logical = build_branch_nodes[branch_index];

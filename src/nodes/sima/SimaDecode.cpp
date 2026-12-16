@@ -1,4 +1,5 @@
 #include "nodes/sima/SimaDecode.h"
+#include "nodes/sima/internal/DecoderNextElement.h"
 #include "nodes/sima/internal/JpegOutputFormat.h"
 
 #include "gst/GstHelpers.h"
@@ -119,7 +120,7 @@ void append_decoder_properties(std::ostringstream& ss, const SimaDecodeOptions& 
     ss << " dec-fmt=" << dec_fmt;
   }
   if (!opt.next_element.empty()) {
-    ss << " next-element=" << opt.next_element;
+    ss << " next-element=" << internal::decoder_next_element_wire_name(opt.next_element);
   }
   if (opt.dec_width > 0) {
     ss << " dec-width=" << opt.dec_width;

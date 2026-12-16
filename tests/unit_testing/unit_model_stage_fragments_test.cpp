@@ -3,6 +3,7 @@
 #include "nodes/sima/DetessDequant.h"
 #include "pipeline/internal/contract/ContractCompiler.h"
 #include "pipeline/graph/internal/GraphTestHooks.h"
+#include "pipeline/graph/internal/GraphBuildInternal.h"
 #include "pipeline/graph/GraphDetail.h"
 #include "pipeline/internal/sima/ContractRender.h"
 #include "pipeline/internal/sima/KernelStageRecipe.h"
@@ -148,6 +149,49 @@ RUN_TEST(
       const auto fixture = make_stage_fixture("model_stage_fragments");
       Model model(fixture.tar_path);
 
+      Model::RouteOptions output_route;
+      output_route.include_output = true;
+      output_route.output = OutputOptions::Latest();
+      output_route.output.sync = true;
+      output_route.output.placement = OutputPlacement::DSP;
+      const auto output_nodes =
+          internal::ModelAccess::build_public_route_nodes(model, output_route);
+      const auto* output = dynamic_cast<const Output*>(output_nodes.back().get());
+      require(output && output->options().max_buffers == 1 && output->options().drop &&
+                  output->options().sync && output->options().placement == OutputPlacement::DSP,
+              "model routes must forward all OutputOptions to their generated Output");
+      output_route.include_output = false;
+      const auto open_nodes = internal::ModelAccess::build_public_route_nodes(model, output_route);
+      require(!dynamic_cast<const Output*>(open_nodes.back().get()),
+              "output options must not close an open model fragment");
+
+      // A public endpoint label must not select a model head, even when it
+      // looks like a slot or matches an actual producer output name.
+      for (const auto* name : {"features", "0", "detessdequant_0"}) {
+        Graph graph;
+        graph.add(model);
+        OutputOptions placement;
+        placement.placement = OutputPlacement::DSP;
+        graph.add(nodes::Output(name, placement));
+        const auto plan = runtime::compile_public_graph(graph, {});
+        require(plan.pipeline_segments.size() == 1, "model route should remain a linear fragment");
+        const auto& nodes = plan.pipeline_segments.front().nodes;
+        const auto endpoint = session_build_public_output_endpoint_selector(nodes);
+        si::ManifestBuildDiagnostics diagnostics;
+        auto contracts = compile_node_contracts(nodes, {}, &diagnostics);
+        auto manifest = render_manifest_from_compiled_contracts(contracts, {}, &diagnostics);
+        require(manifest && diagnostics.errors.empty(), "named model output must compile");
+        const auto failure = si::prepare_kernel_stage_recipes(&*manifest, {}, {}, {}, {});
+        require(!failure, failure ? failure->field + ": " + failure->message : "");
+        si::finalize_pipeline_storage(*manifest, &endpoint, placement.placement);
+        const auto& layout = *manifest->stages.back().frame_layout;
+        require(!layout.outputs.empty(), "model fixture must publish outputs");
+        for (const auto& binding : layout.outputs)
+          require(layout.allocations.at(binding.span.allocation_index).policy ==
+                      client::AllocationPolicy::RequireCma,
+                  "endpoint labels must preserve compatible placement of all model outputs");
+      }
+
       const auto memory_fixture = sima_test::make_strict_model_archive_fixture(
           "model_fragment_memory", {}, true, "yolo_v9c_seg", true);
       for (const auto* target : {"EV74", "A65"}) {
@@ -157,17 +201,30 @@ RUN_TEST(
         Model overridden(memory_fixture.tar_path, options);
         for (const bool advanced : {false, true}) {
           Model::RouteOptions route;
+          route.include_input = true;
           if (advanced)
             route.advanced_execution.preprocess_target = target;
           else
             route.processcvu.pre_run_target = target;
           runtime::FragmentBoundaryHints hints;
           auto fragment = internal::ModelAccess::build_graph_fragment(overridden, route, &hints);
+          const auto allocation = std::string(target) == "EV74"
+                                      ? pipeline_internal::InputMemoryTarget::Cma
+                                      : pipeline_internal::InputMemoryTarget::Dms0;
           require(hints.ingress_inputs.size() == 1U &&
-                      hints.ingress_inputs.front().memory_policy == (std::string(target) == "EV74"
-                                                                         ? InputMemoryPolicy::Ev74
-                                                                         : InputMemoryPolicy::Dms0),
+                      hints.ingress_inputs.front().memory_policy == InputMemoryPolicy::Auto &&
+                      hints.ingress_allocation == allocation,
                   "fragment input memory must follow the route override, not the model default");
+          Graph composed;
+          composed.add(fragment);
+          const auto plan = runtime::compile_public_graph(composed, {});
+          require(plan.pipeline_segments.size() == 1U &&
+                      plan.pipeline_segments.front().input_allocation == allocation,
+                  "composed model input must keep its planned allocation");
+          const auto* input =
+              dynamic_cast<const Input*>(plan.pipeline_segments.front().nodes.front().get());
+          require(input && input->options().memory_policy == InputMemoryPolicy::Auto,
+                  "the model allocation must stay in the execution plan");
         }
       }
 

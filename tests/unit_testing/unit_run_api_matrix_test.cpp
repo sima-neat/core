@@ -10,6 +10,7 @@
 #include "runtime_test_utils.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <opencv2/core.hpp>
 
@@ -37,7 +38,7 @@ simaai::neat::Run make_async_rgb_run_with_copy_input(const simaai::neat::Tensor&
   InputOptions src_opt;
   src_opt.payload_type = simaai::neat::PayloadType::Image;
   src_opt.format = simaai::neat::FormatTag::RGB;
-  src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+  src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   src_opt.max_width = 96;
   src_opt.max_height = 96;
   src_opt.max_depth = 3;
@@ -61,7 +62,7 @@ simaai::neat::Run make_async_drop_run(const simaai::neat::Tensor& seed) {
   InputOptions src_opt;
   src_opt.payload_type = PayloadType::Image;
   src_opt.format = FormatTag::RGB;
-  src_opt.memory_policy = InputMemoryPolicy::SystemMemory;
+  src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   src_opt.max_width = 96;
   src_opt.max_height = 96;
   src_opt.max_depth = 3;
@@ -712,7 +713,7 @@ RUN_TEST(
         InputOptions src_opt;
         src_opt.payload_type = simaai::neat::PayloadType::Image;
         src_opt.format = simaai::neat::FormatTag::RGB;
-        src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+        src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
         src_opt.max_width = 96;
         src_opt.max_height = 96;
         src_opt.max_depth = 3;
@@ -748,7 +749,7 @@ RUN_TEST(
         InputOptions src_opt;
         src_opt.payload_type = simaai::neat::PayloadType::Image;
         src_opt.format = simaai::neat::FormatTag::RGB;
-        src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+        src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
         src_opt.max_width = 96;
         src_opt.max_height = 96;
         src_opt.max_depth = 3;

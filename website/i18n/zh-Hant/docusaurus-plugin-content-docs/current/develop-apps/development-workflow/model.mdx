@@ -567,7 +567,7 @@ postprocess = model.fragment(pyneat.ModelStage.Postprocess)
 
 | 需求 | 欄位 | 備註 |
 |---|---|---|
-| 選擇模型管理的預處理在何處執行 | `advanced_execution.preprocess_target` | 僅在您正在驗證放置位置時，才使用目標標記，例如 `"AUTO"`、`"A65"` 或 `"EV74"`。 |
+| 選擇模型管理的預處理在何處執行 | `advanced_execution.preprocess_target` | 僅在您正在驗證放置位置時，才使用目標標記，例如 `"AUTO"`、`"CPU"` 或 `"DSP"`。 |
 | 選擇模型管理的後處理在何處執行 | `advanced_execution.postprocess_target` | 用於可以在多個目標上執行的後處理階段。 |
 | 允許預處理以非同步方式執行 | `advanced_execution.preprocess_async` | 在啟用之前和之後測量延遲和吞吐量。 |
 | 允許 MLA 推論以非同步方式執行 | `advanced_execution.inference_async` | 對於保持工作進度的串流工作負載很有用。 |
@@ -782,7 +782,7 @@ cv::cvtColor(cv::imread("bus.jpg"), image, cv::COLOR_BGR2RGB);  // the format in
 simaai::neat::BenchmarkOptions options;
 options.inputs = simaai::neat::TensorList{
     simaai::neat::Tensor::from_cv_mat(image, simaai::neat::ImageSpec::PixelFormat::RGB,
-                                      simaai::neat::TensorMemory::EV74)};
+                                      simaai::neat::TensorMemory::DSP)};
 
 simaai::neat::BenchmarkReport report = model.benchmark(options);
 std::cout << "input=" << report.input << " fps=" << report.fps << "\n";  // input=provided

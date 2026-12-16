@@ -25,12 +25,11 @@ namespace simaai::neat {
  * @param read_only If true, the returned tensor references @p mat's data (caller
  *                  must keep @p mat alive); if false, the tensor owns a copy.
  * @return Tensor with shape and dtype derived from @p mat.
- * @deprecated Use the TensorMemory overload. The default from_cv_mat(mat, fmt)
- *             now creates an EV74-placed tensor; pass TensorMemory::CPU/A65
- *             explicitly when CPU placement is intended.
+ * @deprecated Use the TensorMemory overload. The two-argument overload uses DSP placement.
+ *             Pass TensorMemory::CPU explicitly for CPU placement.
  */
-[[deprecated("Use from_cv_mat(mat, fmt, TensorMemory::EV74/CPU/MLA); "
-             "from_cv_mat(mat, fmt) defaults to EV74 placement.")]] Tensor
+[[deprecated("Use from_cv_mat(mat, fmt, TensorMemory::DSP/CPU/MLA); "
+             "from_cv_mat(mat, fmt) defaults to DSP placement.")]] Tensor
 from_cv_mat(const cv::Mat& mat, ImageSpec::PixelFormat fmt, bool read_only);
 
 /**
@@ -46,7 +45,7 @@ Tensor from_cv_mat_view(const cv::Mat& mat,
                         bool read_only = true);
 
 Tensor from_cv_mat(const cv::Mat& mat, ImageSpec::PixelFormat fmt = ImageSpec::PixelFormat::BGR,
-                   TensorMemory memory = TensorMemory::EV74);
+                   TensorMemory memory = TensorMemory::DSP);
 Tensor from_cv_mat(const cv::Mat& mat, TensorMemory memory);
 
 } // namespace simaai::neat

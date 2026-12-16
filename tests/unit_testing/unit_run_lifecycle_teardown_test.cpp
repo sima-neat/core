@@ -15,6 +15,7 @@
 #include "runtime_test_utils.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <gst/app/gstappsink.h>
 #include <gst/gst.h>
@@ -275,7 +276,7 @@ void realtime_graph_close_releases_runtime() {
   InputOptions input;
   input.payload_type = PayloadType::Image;
   input.format = FormatTag::RGB;
-  input.memory_policy = InputMemoryPolicy::SystemMemory;
+  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   source.add(nodes::Input("image", input));
   Graph output("output");
   output.add(nodes::Output("output", OutputOptions::EveryFrame(2)));
@@ -326,7 +327,7 @@ void lazy_failure_after_completed_run_closes_on_assertion(bool explicit_close) {
   InputOptions input;
   input.payload_type = PayloadType::Image;
   input.format = FormatTag::RGB;
-  input.memory_policy = InputMemoryPolicy::SystemMemory;
+  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   source.add(nodes::Input("image", input));
   Graph output("output");
   output.add(nodes::Output("output", OutputOptions::EveryFrame(2)));

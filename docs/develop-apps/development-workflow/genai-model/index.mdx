@@ -60,6 +60,16 @@ the same process as the model. Use the server when clients should not link
 against the Neat runtime or when one process should route requests to multiple
 served models.
 
+## Set the MLA priority for vision and GenAI models
+
+A vision `Model` and a GenAI model in one process share one MLA priority. The
+model that loads first sets it: the platform default, 0, when the vision model
+loads first, or 10 when the GenAI model loads first. Lower numbers have higher
+priority. Set `MLA_CTX_PRIORITY` before the application starts to choose the
+value yourself; negative values require `CAP_SYS_NICE`. For vision with strict
+latency requirements, run vision and GenAI in separate processes so that each
+keeps its own priority.
+
 ## Next steps
 
 - Run models from a host machine with the [PCIe GenAI APIs](/develop-apps/development-workflow/genai-model/pcie-api).
