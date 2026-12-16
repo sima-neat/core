@@ -731,8 +731,8 @@ Advanced tensor-contract rules:
   per class in floating point (SSDlite keeps up to 300 candidates per class before
   NMS). The output is the same BBOX payload. Other SSD profiles and class counts
   keep their existing behavior.
-- `Detr` infers class channels from the maximum head depth and requires a valid
-  class dimension.
+- `Detr` takes the foreground class count from the score head: its depth minus the
+  final background channel.
 - `EffDet` and `Centernet` use their model-family contracts; do
   not route them through a YOLO decode type.
 - `*-seg` decode types produce box-leading output plus task-specific mask data.
@@ -747,7 +747,8 @@ Every head must have exactly the logical depth its role needs for `decode_type`,
 carrier and the tile of packed storage are storage, not role depth. A head with
 another depth fails when the pipeline is built. For most decode types the error is
 `misconfig.pipeline_shape` and the message names the decode type, the input and both
-depths; `Detr`, `DetrFocal` and `YoloXSegPose` name the head layout they require.
+depths; `Detr`, `DetrFocal`, `YoloXSegPose`, `YoloV8Obb` and `YoloV26Obb` name the
+head layout they require.
 
 | Decode type | Role depths per feature level |
 | --- | --- |
@@ -767,7 +768,7 @@ depths; `Detr`, `DetrFocal` and `YoloXSegPose` name the head layout they require
 | `Detr` | Boxes `4`, classes `N + 1` (background included) |
 | `DetrFocal` | Boxes `4`, classes `N` |
 | `Ssd` | Per level, localization `4 * priors` and confidence `classes * priors` of the selected profile |
-| `Yolo` | Boxes `4 * A` with `A` anchors; scores `A * N`, or `A * (N + 1)` with objectness. With a `Split3*` option, centers and extents of `2 * A` each |
+| `Yolo` | Boxes `4 * A` with `A` anchors (`1` or `3`); scores `A * N`, or `A * (N + 1)` with objectness. With a `Split3*` option, centers and extents of `2 * A` each |
 
 Decoded `Yolo` reads its layout from depth. A first head of `4` or `12` channels
 (`2` or `6` with split extents) holds the boxes, unless only the scores-first order

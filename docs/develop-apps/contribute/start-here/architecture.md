@@ -1063,12 +1063,13 @@ For model-managed YOLO26 detection, pose, segmentation, and oriented-box routes,
 authoritative class count. `Model::Options::num_classes = 0` selects that inferred value. A positive
 value must match it; a contradiction fails during contract construction and reports the configured
 value, the MPK-derived value, and the decode type. This prevents an invalid class count from being
-used to interpret the grouped raw-head layout. SSD300 keeps its documented prefix selection.
-YOLOv5, oriented YOLO, YOLOX segmentation-pose and classic DETR also refuse a value that differs from
-the derived one. The other numerical decode families use the configured value in place of an
-unreliable inferred one, and then require every head to have exactly the depth that value implies;
-a configured value cannot narrow a head. Decoded YOLO reads objectness from depth, so a value that
-fits another valid layout is accepted. Pose and SuperPoint decoders keep their family-specific rules.
+used to interpret the grouped raw-head layout. SSD300 keeps its documented prefix selection;
+the other SSD profiles require the encoded count. YOLOv5, oriented YOLO, YOLOX segmentation-pose
+and classic DETR also refuse a value that differs from the derived one. The other numerical decode
+families use the configured value in place of an unreliable inferred one, and then require every
+head to have exactly the depth that value implies; a configured value cannot narrow a head.
+Decoded YOLO reads objectness from depth, so a value that fits another valid layout is accepted.
+Pose and SuperPoint decoders keep their family-specific rules.
 
 ##### YOLO26 oriented-box contract
 
