@@ -129,7 +129,7 @@ node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)
 
 ## 相機控制 {#camera-controls}
 
-六個相機控制欄位都是選用的。欄位未設定時，Neat 不會設定該控制，libcamera 會維持自己的行為；在大多數相機上，這表示自動曝光與自動白平衡為開啟狀態。若要在光線變化時保持畫面穩定，或為了影像拼接讓多部相機一致，請設定欄位以要求固定值。
+六個相機控制欄位都是選用的。六個欄位都未設定時，Neat 會將相機控制交給 libcamera。若要在光線變化時保持畫面穩定，或為了影像拼接讓多部相機一致，請設定欄位以要求固定值。
 
 手動值需要在同一組選項中關閉對應的自動模式：`exposure_time_us`、`analogue_gain` 與 `digital_gain` 需要 `auto_exposure = false`，`color_gains` 需要 `auto_white_balance = false`。若自動模式未設定或為 `true`，Neat 會拒絕該值，而不會替您關閉模式。這兩組彼此獨立：您可以固定白平衡，同時保留自動曝光。
 

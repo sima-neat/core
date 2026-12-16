@@ -129,7 +129,7 @@ provider supports at most `128`.
 
 ## Camera controls {#camera-controls}
 
-The six camera control fields are optional. When a field is unset, Neat does not set that control and libcamera keeps its own behavior; on most cameras that means automatic exposure and automatic white balance. Set a field to request a fixed value, for example to keep the image steady under changing light or to match several cameras for stitching.
+The six camera control fields are optional. With all six controls unset, Neat leaves camera control to libcamera. Set a field to request a fixed value, for example to keep the image steady under changing light or to match several cameras for stitching.
 
 A manual value needs its automatic mode switched off in the same options: `exposure_time_us`, `analogue_gain` and `digital_gain` require `auto_exposure = false`, and `color_gains` requires `auto_white_balance = false`. Neat refuses a value whose automatic mode is unset or `true` instead of turning the mode off for you. The two families are independent: you can fix the white balance and keep automatic exposure.
 
