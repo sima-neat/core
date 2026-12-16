@@ -3,6 +3,7 @@
 
 #include "internal/InputStream.h"
 #include "pipeline/ErrorCodes.h"
+#include "pipeline/graph/internal/GraphBuildInternal.h"
 #include "pipeline/RunExport.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/internal/Diagnostics.h"
@@ -277,6 +278,9 @@ std::shared_ptr<runtime::RunCore> runtime::RunCore::start_single_pipeline(
   RunCoreStartupGuard startup_guard(st);
   st->pipeline.stream = std::move(stream);
   st->opt = opt;
+  // Direct starts can bypass graph option resolution. Only an explicit zero is unbounded.
+  if (opt.queue_depth < 0)
+    st->opt.queue_depth = session_build_resolve_build_opt(mode, opt).queue_depth;
   st->opt.overflow_policy = resolve_overflow_policy(opt);
   st->pipeline.stream_opt = stream_opt;
   st->mode = mode;
