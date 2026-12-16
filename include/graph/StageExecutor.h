@@ -144,8 +144,8 @@ public:
   /// Ask an active stage to cancel long-running work. Optional — default is a no-op.
   virtual void request_stop() {}
 
-  /// Tear down. Called once on the stage's worker thread after its last `on_input`/`on_tick`,
-  /// before downstream sees the stage complete.
+  /// Tear down. Called once on the stage's worker thread after its last `on_input` and, when
+  /// its input drained, before downstream sees the stage complete.
   virtual void stop() {}
 
   /**

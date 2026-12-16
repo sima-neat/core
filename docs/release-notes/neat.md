@@ -34,7 +34,7 @@ Release notes for the SiMa.ai Neat Library.
 
 ### Run statistics {#v070-run-stats}
 
-- `inputs_dropped` also counts samples that a `ByFrame` or `ByPts` combine, or the input join of a multi-input `Model`, discards without delivering: evicted, replaced by a same-key sample, or still unmatched when all of its inputs have ended or the run stops. Earlier releases discarded these samples without a count.
+- `inputs_dropped` also counts samples that a `ByFrame` or `ByPts` combine, or the input join of a multi-input `Model`, discards without delivering: evicted, replaced by a same-key sample, or still unmatched when all of its inputs have ended. Earlier releases discarded these samples without a count.
 
 ### Deprecations {#v070-deprecations}
 

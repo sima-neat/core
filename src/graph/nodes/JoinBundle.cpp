@@ -260,7 +260,9 @@ void JoinBundle::stop() {
   }
   pending_.clear();
   order_.clear();
-  report_dropped_(dropped);
+  // On a stopped run these samples were only waiting for a partner still in flight.
+  if (emitter_ != nullptr && !emitter_->stop_requested())
+    report_dropped_(dropped);
 }
 
 std::shared_ptr<simaai::neat::graph::Node> JoinBundleNode(std::vector<std::string> inputs,

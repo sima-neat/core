@@ -484,6 +484,8 @@ Policies:
 | `CombinePolicy::ByFrame` | Match samples with exactly the same `Sample::frame_id`. Missing frame IDs fail; there is no PTS fallback. |
 | `CombinePolicy::ByPts` | Match samples with exactly the same `Sample::pts_ns` presentation timestamp. Missing PTS fails; there is no frame-id fallback. |
 
+A sample whose partner has not arrived waits in the combine and keeps its memory. Once more than 4,096 keys are waiting, the oldest are discarded; the rest are discarded when all of the combine's inputs have ended. Each discarded sample adds to `inputs_dropped`, which is final once the output reaches end of stream.
+
 Plain language:
 
 - `ByFrame` means “give me left and right samples with the same frame number.”

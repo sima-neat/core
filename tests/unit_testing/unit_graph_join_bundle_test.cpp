@@ -29,12 +29,13 @@ void check_unmatched_samples_are_reported() {
       return true;
     }
     bool stop_requested() const override {
-      return false;
+      return stopping;
     }
     void report_dropped_inputs(std::uint64_t count) override {
       dropped += count;
     }
     std::uint64_t dropped = 0;
+    bool stopping = false;
   };
 
   auto make_join = [&](JoinBundleOptions opt, DropRecorder& rec) {
@@ -110,6 +111,17 @@ void check_unmatched_samples_are_reported() {
     require(rec.dropped == 2, "stop should report every still-pending sample");
     join->stop();
     require(rec.dropped == 2, "a second stop should report nothing more");
+  }
+
+  // stop() on a stopping run releases pending samples without reporting them.
+  {
+    DropRecorder rec;
+    auto join = make_join({}, rec);
+    std::vector<StageOutMsg> out;
+    push(*join, encoded_port, 1, out);
+    rec.stopping = true;
+    join->stop();
+    require(rec.dropped == 0, "stop on a stopping run should report no drops");
   }
 }
 

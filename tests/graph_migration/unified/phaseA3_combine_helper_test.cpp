@@ -71,20 +71,24 @@ void require_strict_combine_error(simaai::neat::Run& run, const std::string& inp
   require_contains(run.last_error(), needle, label + ": runtime error mismatch");
 }
 
-// Samples that a ByFrame combine never matches must be accounted for once its input ends: every
+// Samples that a keyed combine never matches must be accounted for once its inputs end: every
 // pushed sample is either part of a delivered bundle or counted as a dropped input.
-void require_unmatched_combine_samples_are_counted() {
+void require_unmatched_combine_samples_are_counted(simaai::neat::CombinePolicy policy) {
   constexpr int kFrames = 12;
-  simaai::neat::Graph join = simaai::neat::graphs::Combine({"left", "right"}, "combined",
-                                                           simaai::neat::CombinePolicy::ByFrame);
+  const bool by_pts = policy == simaai::neat::CombinePolicy::ByPts;
+  const auto keyed_sample = [by_pts](int frame, std::string stream_id, uint8_t value) {
+    return by_pts ? sample_with_pts(1000 + frame, std::move(stream_id), value)
+                  : sample_with_frame(frame, std::move(stream_id), value);
+  };
+  simaai::neat::Graph join = simaai::neat::graphs::Combine({"left", "right"}, "combined", policy);
   simaai::neat::Run run = join.build();
 
   int matched = 0;
   for (int frame = 0; frame < kFrames; ++frame) {
-    require(run.push("left", simaai::neat::Sample{sample_with_frame(frame, "cam-left", 0x11)}),
+    require(run.push("left", simaai::neat::Sample{keyed_sample(frame, "cam-left", 0x11)}),
             "Unmatched Combine left push failed: " + run.last_error());
     if (frame % 2 == 0) {
-      require(run.push("right", simaai::neat::Sample{sample_with_frame(frame, "cam-right", 0x22)}),
+      require(run.push("right", simaai::neat::Sample{keyed_sample(frame, "cam-right", 0x22)}),
               "Unmatched Combine right push failed: " + run.last_error());
       auto out = run.pull("combined", 5000);
       require(out.has_value(), "Unmatched Combine pull timed out: " + run.last_error());
@@ -115,9 +119,9 @@ void require_unmatched_combine_samples_are_counted() {
   run.close();
 }
 
-// Samples still pending in a ByFrame combine when the run stops are counted as dropped inputs by
-// the time stop() returns.
-void require_pending_combine_samples_are_counted_at_stop() {
+// Samples still pending in a ByFrame combine when the run stops were only waiting for a partner,
+// so stop() releases them without counting them as dropped inputs.
+void require_pending_combine_samples_are_not_counted_at_stop() {
   constexpr int kUnmatched = 5;
   simaai::neat::Graph join = simaai::neat::graphs::Combine({"left", "right"}, "combined",
                                                            simaai::neat::CombinePolicy::ByFrame);
@@ -140,9 +144,9 @@ void require_pending_combine_samples_are_counted_at_stop() {
   run.stop();
 
   const simaai::neat::RunStats stats = simaai::neat::run_internal::stats(run);
-  require(stats.inputs_dropped == static_cast<std::uint64_t>(kUnmatched),
-          "Stopped Combine should count each pending sample as dropped: inputs_dropped=" +
-              std::to_string(stats.inputs_dropped) + " expected=" + std::to_string(kUnmatched));
+  require(stats.inputs_dropped == 0U,
+          "Stopped Combine should not count pending samples as dropped: inputs_dropped=" +
+              std::to_string(stats.inputs_dropped));
   require(run.last_error().empty(),
           "Stopped Combine should not raise an error: " + run.last_error());
   run.close();
@@ -484,8 +488,9 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
     run.close();
   }
 
-  require_unmatched_combine_samples_are_counted();
-  require_pending_combine_samples_are_counted_at_stop();
+  require_unmatched_combine_samples_are_counted(simaai::neat::CombinePolicy::ByFrame);
+  require_unmatched_combine_samples_are_counted(simaai::neat::CombinePolicy::ByPts);
+  require_pending_combine_samples_are_not_counted_at_stop();
 
   {
     simaai::neat::Graph join = simaai::neat::graphs::Combine({"left", "right"}, "combined",

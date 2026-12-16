@@ -62,8 +62,10 @@ struct JoinBundleOptions {
  * Buffers samples per join key (selected by `JoinKeyPolicy`) and emits a bundle once the
  * required inputs are present (or once `emit_partial` allows). Unmatched keys are evicted
  * by capacity (`max_pending_keys`) or by timeout (`timeout_ms`). Every sample dropped by
- * eviction, replaced by a same-key sample on the same input, or still pending at `stop()` is
- * reported through `StageEmitter::report_dropped_inputs()`; no partial bundle is emitted.
+ * eviction, replaced by a same-key sample on the same input, or still pending once the input
+ * has drained is reported through `StageEmitter::report_dropped_inputs()`; these samples are
+ * never emitted as part of a partial bundle. Samples pending when the run is stopped are
+ * released without a report.
  *
  * @see JoinBundleNode
  * @see JoinKeyPolicy
@@ -83,7 +85,7 @@ public:
   void on_input(StageMsg&& msg, std::vector<StageOutMsg>& out) override;
   /// Periodic tick used to evict timed-out pending keys.
   void on_tick(std::int64_t now_ns, std::vector<StageOutMsg>& out) override;
-  /// Drop, count and release every sample still pending.
+  /// Release every sample still pending; report them as dropped unless the run is stopping.
   void stop() override;
 
 private:
