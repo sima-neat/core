@@ -1412,7 +1412,7 @@ private:
     taken.published_ns = at.source_time.clock == df::ClockId::Monotonic && at.source_time.ns > 0
                              ? at.source_time.ns
                              : -1;
-    const bool owned = owned_output();
+    const bool owned = owned_output() || fetched.copied;
     if (fetched.units) {
       // An encoded unit (a chain that ends encoded, or a tap beside the decoder), as GStreamer's
       // Run hands an encoded buffer (InputStreamPull: make_encoded_sample).

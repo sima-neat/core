@@ -162,12 +162,31 @@ std::uint32_t dataflow_local_framerate_milli(const DataflowCameraConfig& camera)
                          (std::uint64_t{camera.local_fps_num} * 1000U + den / 2U) / den);
 }
 
+// A USB camera's JPEG pictures as a Fetch takes them: one UInt8 tensor in the source's Ev74 slot,
+// at most align4K(frame_bytes), the bound of the source's port (media::UvcSource, Mjpeg).
+df::PortSpec usb_units_spec(const media::UvcSource::Options& usb) {
+  const std::int64_t bound =
+      std::max<std::int64_t>((std::int64_t{usb.frame_bytes} + 4095) & ~4095, 1);
+  return df::PortSpec{.payload = df::TensorSpec{.dtype = df::DType::UInt8,
+                                                .shape = df::Shape::of({df::Dim{1, bound}}),
+                                                .layout = df::Dense{}},
+                      .memory = df::MemoryKind::Ev74,
+                      .media = true};
+}
+
+// The caps text of a USB camera's JPEG pictures: the one UsbCameraInput's capsfilter states on
+// GStreamer (image/jpeg, the size and the rate as asked).
+std::string usb_jpeg_caps(const media::UvcSource::Options& usb) {
+  return "image/jpeg, width=(int)" + std::to_string(usb.width) + ", height=(int)" +
+         std::to_string(usb.height) + ", framerate=(fraction)" + std::to_string(usb.fps_num) + "/" +
+         std::to_string(usb.fps_den);
+}
+
 // A USB camera of format "MJPEG" whose chain ends encoded: its source -> a Fetch per Output, each
 // pull one JPEG picture as the camera gave it, in the source's Ev74 slot (no copy). The caps text
-// is the one UsbCameraInput's capsfilter states on GStreamer (image/jpeg, the size and the rate as
-// asked); each unit lasts the asked frame period, as v4l2src stamps it. Each Output's link is
-// Block and as deep as the Output's: a slow puller makes the source drop at its port (it never
-// holds the camera back).
+// is usb_jpeg_caps; each unit lasts the asked frame period, as v4l2src stamps it. Each Output's
+// link is Block and as deep as the Output's: a slow puller makes the source drop at its port (it
+// never holds the camera back).
 std::unique_ptr<DataflowCameraRun> start_encoded_usb(const DataflowRunConfig& config,
                                                      const DataflowCameraConfig& camera,
                                                      const media::UvcSource::Options& usb,
@@ -182,16 +201,8 @@ std::unique_ptr<DataflowCameraRun> start_encoded_usb(const DataflowRunConfig& co
   run->caps_fps_num = camera.local_fps_num;
   run->caps_fps_den = camera.local_fps_den;
   run->unit_duration_ns = dataflow_camera_frame_duration(*run);
-  run->caps = "image/jpeg, width=(int)" + std::to_string(usb.width) + ", height=(int)" +
-              std::to_string(usb.height) + ", framerate=(fraction)" + std::to_string(usb.fps_num) +
-              "/" + std::to_string(usb.fps_den);
-  const std::int64_t bound =
-      std::max<std::int64_t>((std::int64_t{usb.frame_bytes} + 4095) & ~4095, 1);
-  const df::PortSpec units{.payload = df::TensorSpec{.dtype = df::DType::UInt8,
-                                                     .shape = df::Shape::of({df::Dim{1, bound}}),
-                                                     .layout = df::Dense{}},
-                           .memory = df::MemoryKind::Ev74,
-                           .media = true};
+  run->caps = usb_jpeg_caps(usb);
+  const df::PortSpec units = usb_units_spec(usb);
   df::Net net;
   const auto source = net.add<media::UvcSource>("camera", usb);
   run->source = source.index;
@@ -951,14 +962,20 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
       run->binding.pulled = run->pulled.get();
     }
   }
-  // A tap's units (DataflowCameraConfig::unit_outputs) as an encoded chain's: one camera only, of
-  // H.264 (the compiler refuses a tap beside another codec's decoder).
+  // A tap's units (DataflowCameraConfig::unit_outputs) as an encoded chain's: one camera only (the
+  // compiler refuses a tap in a merge), of H.264 or Motion JPEG (it refuses a tap beside an H.265
+  // decoder). A USB camera's JPEG pictures as start_encoded_usb describes them.
   if (!first.unit_outputs.empty()) {
-    run->codec = EncodedSpec::Codec::H264;
-    run->caps =
-        dataflow_encoded_caps(sessions[0].rtsp->description(), run->codec, first.caps_fixup_fps);
-    run->unit_duration_ns = dataflow_encoded_unit_duration(
-        sessions[0].rtsp->description(), run->codec, dataflow_camera_frame_duration(*run));
+    run->codec = dataflow_encoded_codec(first.codec);
+    if (sessions[0].usb) {
+      run->caps = usb_jpeg_caps(*sessions[0].usb);
+      run->unit_duration_ns = dataflow_camera_frame_duration(*run);
+    } else {
+      run->caps =
+          dataflow_encoded_caps(sessions[0].rtsp->description(), run->codec, first.caps_fixup_fps);
+      run->unit_duration_ns = dataflow_encoded_unit_duration(
+          sessions[0].rtsp->description(), run->codec, dataflow_camera_frame_duration(*run));
+    }
   }
   // The Net: each camera -> its decoder -> [its Outputs], and either the one camera's route or the
   // merge of every camera -> [the route] -> its Outputs. One camera keeps the names it always had.
@@ -983,11 +1000,16 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
   std::vector<df::OutputRef> frames_out;
   std::vector<df::PortSpec> units; // per camera: its access units as a tap's Fetch takes them
   for (std::size_t k = 0; k < n; ++k) {
-    // A local camera has no tap (the qualifier keeps taps to IP cameras): no units spec.
-    units.push_back(
-        sessions[k].usb || sessions[k].mipi
-            ? df::PortSpec{}
-            : units_spec(sessions[k].rtsp ? sessions[k].rtsp->description() : late[k]->planned));
+    // A MIPI camera, and a USB camera that decodes its JPEGs itself or gives YUYV frames, have no
+    // tap: no units spec.
+    if (sessions[k].mipi || (sessions[k].usb && !planned.chains[k].local_units)) {
+      units.emplace_back();
+    } else if (sessions[k].usb) {
+      units.push_back(usb_units_spec(*sessions[k].usb));
+    } else {
+      units.push_back(
+          units_spec(sessions[k].rtsp ? sessions[k].rtsp->description() : late[k]->planned));
+    }
   }
   for (std::size_t k = 0; k < n; ++k) {
     const DataflowCameraConfig& camera = planned.chains[k];
@@ -1031,13 +1053,24 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
       run->decoder = decoder_index;
     }
     // A tap: the source's port fans out to the decoder and to these Fetches, one message shared
-    // by every link (no copy of the units).
+    // by every link (no copy of the units). An IP camera's tap link is Block, as deep as the
+    // Output's (units_link): a slow puller holds the source back, as GStreamer's tee. A USB
+    // camera's keeps the newest pictures, as many as the Output's max_buffers (DropOldest): the
+    // decoder never waits for the tap, and each pull copies its picture out of the camera's slot,
+    // so a program that keeps pictures holds none of them (its Fetch retains none). The source's
+    // slots count the tap's as the Plan counts every link: its depth and the one in a pull.
+    const bool usb_tap = sessions[k].usb.has_value();
     for (const std::size_t output : camera.unit_outputs) {
-      const auto fetch =
-          net.add<df::Fetch>(fetch_name(output), units[k], df::Fetch::Options{.retained = 1});
-      run->fetches.push_back(
-          {output, fetch.index, false, static_cast<std::uint32_t>(k), /*units=*/true});
-      require(net.connect(*source_out, fetch.in(), units_link(config, output)), where);
+      const auto fetch = net.add<df::Fetch>(fetch_name(output), units[k],
+                                            df::Fetch::Options{.retained = usb_tap ? 0U : 1U});
+      run->fetches.push_back({output, fetch.index, false, static_cast<std::uint32_t>(k),
+                              /*units=*/true, /*copied=*/usb_tap});
+      require(net.connect(*source_out, fetch.in(),
+                          usb_tap ? df::LinkPolicy{.depth = config.outputs[output].terminal_depth,
+                                                   .overflow = df::Overflow::DropOldest,
+                                                   .stale_after = {}}
+                                  : units_link(config, output)),
+              where);
     }
     if (decoders[k]) {
       require(

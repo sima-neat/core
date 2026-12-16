@@ -81,7 +81,8 @@ struct DataflowCameraConfig {
   /// The camera's bus: an IP camera (RTSPInput's chain), or a local CameraInput, a MIPI camera or a
   /// USB camera (CameraInputOptions::transport). A local camera's chain is its CameraInput alone,
   /// both its source and the node whose frames go on (decoder_text names it): it has no `source`,
-  /// URL, reconnect, tuning or tap; codec Jpeg and yuv422 are a USB camera's decoder's.
+  /// URL, reconnect or tuning; codec Jpeg and yuv422 are a USB camera's decoder's. A USB camera of
+  /// format "MJPEG" (`local_units`) is the source of a chain that goes on as an IP camera's.
   enum class Bus : unsigned char { Rtsp, Mipi, Usb };
   Bus bus = Bus::Rtsp;
   /// A local camera's CameraInput node: its options (and CameraInfo, capture buffer count) are read
@@ -111,8 +112,8 @@ struct DataflowCameraConfig {
   /// shape).
   bool encoded = false;
   /// A USB camera of format "MJPEG": its source hands the camera's JPEGs on as units, to its
-  /// Outputs (`encoded`) or to the chain's SimaDecode (type MJPEG), as an IP camera's
-  /// depacketizer hands them on.
+  /// Outputs (`encoded`), to the chain's SimaDecode (type MJPEG), or to both (a tap,
+  /// `unit_outputs`), as an IP camera's depacketizer hands them on.
   bool local_units = false;
   /// Which keyframes carry the stream's SPS and PPS in front (RtspSource::Options::
   /// parameter_set_interval): -1 every one (a decoded chain: the decoder's contract); for an
@@ -180,10 +181,11 @@ struct DataflowCameraConfig {
   /// behind its Model's last stage.
   std::vector<std::size_t> frame_outputs;
   std::vector<std::size_t> route_outputs;
-  /// A decoded chain's tap: the Outputs that take its access units beside the decoder (indexes
-  /// into the Run's outputs), and the parameter_set_interval of those units as GStreamer's chain
-  /// hands them on (H264Depacketize's h264parse: X < 0 -> 0, X -> X). With a tap the source runs
-  /// with that interval: the decoder restarts from the parameter sets it holds.
+  /// A decoded chain's tap: the Outputs that take its access units (an IP camera's H.264 or Motion
+  /// JPEG units, a USB camera's JPEG pictures) beside the decoder (indexes into the Run's
+  /// outputs), and the parameter_set_interval of those units as GStreamer's chain hands them on
+  /// (H264Depacketize's h264parse: X < 0 -> 0, X -> X; a JPEG has none). With a tap the source
+  /// runs with that interval: the decoder restarts from the parameter sets it holds.
   std::vector<std::size_t> unit_outputs;
   std::int32_t units_parameter_set_interval = 0;
 };

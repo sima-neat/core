@@ -14,13 +14,17 @@
 //             lower-case USB format, two cameras in two components and in one merge, a USB and an
 //             IP camera in one merge (the local camera is opened before any IP camera is
 //             connected), a YUYV and an NV12 camera merged into an Output, a MIPI camera merged
-//             with a USB or an IP camera
+//             with a USB or an IP camera, a "MJPEG" camera's JPEGs to an Output beside its
+//             SimaDecode (a tap: from the camera, from a Queue behind it, through graphs::Branch;
+//             in front of a Model: unit_dataflow_camera_plan_test)
 //   refused   a MIPI format other than NV12; a camera and a public Input (the source named by its
-//             kind); a SimaDecode behind a USB camera of format
-//             NV12 or YUYV; a pushed Input in a merge with a YUYV camera (not the first);
-//             UsbCameraInput, GStreamer's node, by name; a local camera's own queue
+//             kind); a SimaDecode behind a USB camera of format NV12 or YUYV; a pushed Input in a
+//             merge with a YUYV camera (not the first); a "MJPEG" camera's tap whose decoder's
+//             frames go into a merge, and its JPEGs to Outputs at two places with no decoder (as an
+//             IP camera's); UsbCameraInput, GStreamer's node, by name; a local camera's own queue
 //             with leaky_queue = false in front of a merge (a Block link: the queue mapping), while
 //             leaky_queue = true and insert_queue = false are carried there (KeepLatest)
+#include "graphs/Fragments.h"
 #include "nodes/common/JpegParse.h"
 #include "nodes/common/Output.h"
 #include "nodes/common/Queue.h"
@@ -31,6 +35,7 @@
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
+#include "pipeline/GraphOptions.h"
 #include "pipeline/NeatError.h"
 #include "support/backend_selection.h"
 #include "test_utils.h"
@@ -379,6 +384,45 @@ void carried_rows() {
     g.add(nodes::Output());
     opens_usb("USB: MJPEG into a SimaDecode stating the camera's size and rate", std::move(g), kId);
   }
+  // A tap: the camera's JPEGs to an Output beside its SimaDecode, as an IP camera's units beside
+  // its decoder. From the camera, from a Queue behind it, and through graphs::Branch.
+  const auto tapped = [](bool queue) {
+    SimaDecodeOptions decode;
+    decode.type = SimaDecodeType::MJPEG;
+    Graph g;
+    std::shared_ptr<Node> from = nodes::CameraInput(usb("MJPEG"));
+    if (queue) {
+      std::shared_ptr<Node> behind = nodes::Queue();
+      g.connect(from, behind);
+      from = behind;
+    }
+    auto decoder = nodes::SimaDecode(decode);
+    g.connect(from, decoder);
+    g.connect(decoder, nodes::Output("frames"));
+    g.connect(from, nodes::Output("jpegs"));
+    return g;
+  };
+  opens_usb("USB: MJPEG to an Output beside a SimaDecode (a tap)", tapped(false), kId);
+  opens_usb("USB: MJPEG to an Output beside a SimaDecode, from a Queue", tapped(true), kId);
+  {
+    SimaDecodeOptions decode;
+    decode.type = SimaDecodeType::MJPEG;
+    Graph branch = graphs::Branch("jpegs", {"units", "decode"});
+    Graph units("units");
+    units.add(nodes::Input("units"));
+    units.add(nodes::Output("jpegs_out"));
+    Graph decoded_frames("decode");
+    decoded_frames.add(nodes::Input("decode"));
+    decoded_frames.add(nodes::SimaDecode(decode));
+    decoded_frames.add(nodes::Output("frames"));
+    Graph source;
+    source.add(nodes::CameraInput(usb("MJPEG")));
+    Graph g;
+    g.connect(source, branch);
+    g.connect(branch, units);
+    g.connect(branch, decoded_frames);
+    opens_usb("USB: MJPEG through graphs::Branch to an Output and a SimaDecode", std::move(g), kId);
+  }
   {
     // Any other node between the camera and its decoder (a Queue is allowed).
     SimaDecodeOptions decode;
@@ -414,17 +458,48 @@ void refused_rows() {
     opens_usb("USB: MJPEG through a graph's Input to its Output", std::move(g), kId);
   }
   {
-    // A tap (units to an Output beside the decoder) is an IP camera's only.
+    // A tap whose decoder's frames go into a merge: refused as an IP camera's, before any camera
+    // is looked for.
     SimaDecodeOptions decode;
     decode.type = SimaDecodeType::MJPEG;
+    GraphLinkOptions link;
+    link.policy = GraphLinkPolicy::RealtimeLatestByStream;
+    Graph branch = graphs::Branch("jpegs", {"units", "decode"});
+    Graph units("units");
+    units.add(nodes::Input("units"));
+    units.add(nodes::Output("jpegs_out"));
+    Graph decoded_frames("decode");
+    decoded_frames.add(nodes::Input("decode"));
+    decoded_frames.add(nodes::SimaDecode(decode));
+    Graph other;
+    other.add(nodes::CameraInput(usb("NV12", "usb-b")));
+    Graph source;
+    source.add(nodes::CameraInput(usb("MJPEG")));
+    const Graph into = detector();
+    Graph g;
+    g.connect(other, into, link);
+    g.connect(source, branch);
+    g.connect(branch, units);
+    g.connect(branch, decoded_frames);
+    g.connect(decoded_frames, into, link);
+    refused("USB: MJPEG to an Output beside a SimaDecode whose frames go into a merge",
+            std::move(g), error_codes::kPipelineShape, node(usb("MJPEG")),
+            "it hands its access units to Outputs beside a decoder whose frames go into a merge "
+            "of several cameras, and a tap beside the decoder is carried only for a camera of its "
+            "own on this backend");
+  }
+  {
+    // The JPEGs to Outputs at two places of a chain with no decoder: refused as an IP camera's.
     Graph g;
     auto camera = nodes::CameraInput(usb("MJPEG"));
-    auto decoder = nodes::SimaDecode(decode);
-    g.connect(camera, decoder);
-    g.connect(decoder, nodes::Output("frames"));
-    g.connect(camera, nodes::Output("jpegs"));
-    fails("USB: MJPEG to an Output beside a SimaDecode", std::move(g), error_codes::kPipelineShape,
-          {"it feeds 2 nodes, and a camera's chain is one line from its source to its decoder"});
+    auto queue = nodes::Queue();
+    g.connect(camera, nodes::Output("first"));
+    g.connect(camera, queue);
+    g.connect(queue, nodes::Output("second"));
+    refused("USB: MJPEG to an Output and to another behind a Queue", std::move(g),
+            error_codes::kPipelineShape, node(usb("MJPEG")),
+            "it hands its access units to Outputs at two places of one chain with no decoder, and "
+            "an encoded camera's Outputs on this backend are fed from one node");
   }
   {
     // A SimaDecode behind a USB camera that states another size or rate than the camera's.

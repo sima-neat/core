@@ -439,8 +439,11 @@ Qualification qualify(const DataflowGraphView& view) {
     //   RTSPInput -> Queue* -> the depacketizer
     //     -> (Queue | H264CapsFixup | H264Parse | JpegParse | EncodedCapsFixup)* -> Output+
     // and a decoded chain may hand its access units to Outputs beside the decoder (a tap, as
-    // graphs::Branch behind RtspEncodedInput does), from any node after H264Depacketize:
+    // graphs::Branch behind RtspEncodedInput does), from any node after the depacketizer:
     //   ... H264Depacketize -> (Queue | H264CapsFixup)* -> { Output+, the decoder's line }
+    // (RTPJpegDepacketize the same; a tap beside an H.265 decoder is refused). A USB CameraInput
+    // of format "MJPEG" stands where the depacketizer does: CameraInput -> Queue* -> the decoder,
+    // its tap from the camera or a Queue.
     // Every Output is fed by one camera, or by one merge: several decoded chains joined by
     // GraphLinkPolicy::RealtimeLatestByStream links into one Model's first stage or one Output
     // (CameraMerge), whose chains are one component.
@@ -575,7 +578,8 @@ Qualification qualify(const DataflowGraphView& view) {
               ? simaai::neat::internal::camera::camera_input_options(*view.vertices[source])
               : nullptr;
       // A USB camera of format "MJPEG" gives the camera's JPEGs: its chain goes on as an IP
-      // camera's after its depacketizer (to Outputs, or to a SimaDecode), without a tap.
+      // camera's after its depacketizer (to Outputs, to a SimaDecode, or to a SimaDecode and to
+      // Outputs beside it: a tap).
       const bool local_units = local != nullptr && local->transport == CameraTransport::USB &&
                                dataflow_local_camera_format(*local) == "MJPEG";
       if (local && !local_units) {
@@ -587,8 +591,7 @@ Qualification qualify(const DataflowGraphView& view) {
       // The chain up to its decoder: one line.
       for (std::size_t steps = 0; at != At::Decoded && at != At::Encoded; ++steps) {
         std::vector<std::size_t> next_all = successors(vertex);
-        if (at == At::Depacketized && next_all.size() > 1U && chain.unit_outputs.empty() &&
-            !local_units) {
+        if (at == At::Depacketized && next_all.size() > 1U && chain.unit_outputs.empty()) {
           // A tap: Outputs on the units, and one other node, the line on to the decoder.
           std::vector<std::size_t> taps;
           std::vector<std::size_t> others;
@@ -1256,15 +1259,11 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
                   "camera of its own on this backend"};
           return;
         }
-        if (camera->codec != DataflowCameraConfig::Codec::H264) {
-          // U1 carries H.264 access units; another codec's tap is not carried yet.
+        if (camera->codec == DataflowCameraConfig::Codec::H265) {
           *why = {nullptr, "node " + camera->source_text,
-                  "it hands the camera's " +
-                      std::string(camera->codec == DataflowCameraConfig::Codec::H265
-                                      ? "H.265"
-                                      : "Motion JPEG") +
-                      " units to Outputs beside the decoder, and a tap beside the decoder on this "
-                      "backend carries H.264 access units only"};
+                  "it hands the camera's H.265 units to Outputs beside the decoder, and a tap "
+                  "beside the decoder on this backend carries H.264 access units and Motion JPEG "
+                  "pictures only"};
           return;
         }
         // A tap beside the decoder: the source runs with the tap's interval (PLAN-U1 section 3).

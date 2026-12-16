@@ -58,6 +58,9 @@ struct DataflowCameraRun {
     bool routed = false;
     std::uint32_t camera = 0;
     bool units = false; ///< the Fetch takes the source's access units (encoded chain, tap)
+    /// A pull copies its message out of the source's slot (a USB camera's tap beside its
+    /// decoder): the slot goes back to the camera at the pull, whatever OutputMemory says.
+    bool copied = false;
   };
   std::vector<Fetched> fetches;
   std::uint32_t source = 0;      ///< the first camera's RtspSource operator index (its report row)
@@ -74,7 +77,7 @@ struct DataflowCameraRun {
   /// timing (dataflow_encoded_unit_duration); -1 when none.
   std::int64_t unit_duration_ns = -1;
   /// The caps text of the units an encoded chain or a tap hands out, made at the start from the
-  /// stream's description (dataflow_encoded_caps).
+  /// stream's description (dataflow_encoded_caps), or a USB camera's mode.
   std::string caps;
   /// What a pulled message is: the model route's output (`binding.pulled`), or the decoder's frame.
   DataflowInputBinding binding;

@@ -128,8 +128,8 @@ DataflowCameraConfig::Tuning tuning_of(const std::string& value) {
 // - transport: MIPI gives Bus::Mipi; USB gives Bus::Usb, its JPEGs decoded (codec Jpeg).
 // - format: compared in any case; a MIPI camera takes "NV12" only, a USB camera "NV12" or "NV16"
 //   (yuv422), decoded in the chain (codec Jpeg); "MJPEG" gives the camera's JPEGs as units
-//   (local_units: to Outputs, or to a SimaDecode behind it); "YUYV" gives the camera's packed
-//   4:2:2 frames as they are (yuyv: no decoder).
+//   (local_units: to Outputs, to a SimaDecode behind it, or to both); "YUYV" gives the camera's
+//   packed 4:2:2 frames as they are (yuyv: no decoder).
 // - width, height: the size its frames must have, checked once the camera is open.
 // - framerate_num, framerate_den: asked of the camera; the caps text carries the fraction as
 //   asked and each frame's duration comes from it.
@@ -606,7 +606,7 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
     return out;
   }
   out.stated_fps = decoder_fps > 0 ? decoder_fps : depacketize_fps;
-  // A tap's units (H.264) and an encoded chain's: the parser's config-interval as GStreamer's
+  // A tap's units and an encoded chain's: the parser's config-interval as GStreamer's
   // chain runs it; H265Depacketize's h265parse runs with config-interval=-1; a JPEG has none.
   out.units_parameter_set_interval = out.codec == Codec::H265   ? -1
                                      : out.codec == Codec::Jpeg ? 0

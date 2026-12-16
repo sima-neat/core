@@ -58,8 +58,8 @@ struct CameraInputOptions {
   // USB, any case: "NV12" or "NV16": the camera's JPEG frames decoded by the hardware decoder.
   //      Which one the camera's JPEGs decode to is camera_info().decoded_format; most webcams send
   //      4:2:2 JPEGs, which decode to "NV16", and a Graph build refuses the other value.
-  //    "MJPEG": the camera's JPEG frames as it sends them, to an Output or to a SimaDecode of
-  //      type MJPEG for decoded frames.
+  //    "MJPEG": the camera's JPEG frames as it sends them, to an Output, to a SimaDecode of type
+  //      MJPEG for decoded frames, or to both.
   //    "YUYV": packed 4:2:2 frames as the camera sends them, to an Output or to a Model (pass
   //      camera_info().color to PreprocOptions::input_color). YUYV requires an even width.
   std::string format = "NV12";
