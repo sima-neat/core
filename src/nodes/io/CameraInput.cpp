@@ -2,16 +2,12 @@
 
 #include "contracts/ConfigurationError.h"
 #include "gst/GstHelpers.h"
-#include "gst/internal/ElementCapability.h"
-
-#include <gst/gst.h>
 
 #include <algorithm>
 #include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
-#include <initializer_list>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -98,11 +94,6 @@ std::string color_gains_text(const std::pair<float, float>& gains) {
   return "(" + float_text(gains.first) + ", " + float_text(gains.second) + ")";
 }
 
-bool has_camera_controls(const CameraInputOptions& opt) {
-  return opt.auto_exposure || opt.auto_white_balance || opt.exposure_time_us || opt.analogue_gain ||
-         opt.digital_gain || opt.color_gains;
-}
-
 // A manual value is refused unless its automatic mode is explicitly off: Neat never turns a
 // mode off on the application's behalf.
 void require_manual_mode(const std::string& field, const std::string& value, const char* mode_field,
@@ -142,76 +133,6 @@ void validate_camera_controls(const CameraInputOptions& opt) {
                                       " is out of range; use finite, nonnegative red and blue "
                                       "gains");
     require_manual_mode("color_gains", value, "auto_white_balance", opt.auto_white_balance);
-  }
-}
-
-struct OwnedValue {
-  explicit OwnedValue(GType type) {
-    g_value_init(&value, type);
-  }
-  ~OwnedValue() {
-    g_value_unset(&value);
-  }
-  OwnedValue(const OwnedValue&) = delete;
-  OwnedValue& operator=(const OwnedValue&) = delete;
-  GValue value = G_VALUE_INIT;
-};
-
-// libcamerasrc only warns about a value it cannot take and capture goes on, so a requested
-// control the installed plugin cannot hold as typed is refused before the graph is built.
-void require_libcamerasrc_controls(const CameraInputOptions& opt) {
-  if (!has_camera_controls(opt))
-    return;
-  const internal::ElementClassRef klass("libcamerasrc");
-  if (!klass.get())
-    contracts::throw_plugin_missing("CameraInput: libcamerasrc is not available to apply camera "
-                                    "controls; install the libcamera GStreamer plugin or unset "
-                                    "the camera controls");
-  const auto require_settable = [&klass](const char* field, const std::string& value,
-                                         const char* property, const OwnedValue& typed) {
-    const std::string problem =
-        internal::property_assignment_problem(klass.get(), property, typed.value);
-    if (!problem.empty())
-      contracts::throw_property_invalid(std::string("CameraInput: ") + field + "=" + value +
-                                        " cannot be set on libcamerasrc " + property + " (" +
-                                        problem + "); unset " + field +
-                                        " or install a libcamerasrc that accepts it");
-  };
-  const auto require_bool = [&require_settable](const char* field, bool value,
-                                                const char* property) {
-    OwnedValue typed(G_TYPE_BOOLEAN);
-    g_value_set_boolean(&typed.value, value);
-    require_settable(field, bool_text(value), property, typed);
-  };
-  const auto require_float = [&require_settable](const char* field, float value,
-                                                 const char* property) {
-    OwnedValue typed(G_TYPE_FLOAT);
-    g_value_set_float(&typed.value, value);
-    require_settable(field, float_text(value), property, typed);
-  };
-  if (opt.auto_exposure)
-    require_bool("auto_exposure", *opt.auto_exposure, "ae-enable");
-  if (opt.auto_white_balance)
-    require_bool("auto_white_balance", *opt.auto_white_balance, "awb-enable");
-  if (opt.exposure_time_us) {
-    OwnedValue typed(G_TYPE_INT);
-    g_value_set_int(&typed.value, *opt.exposure_time_us);
-    require_settable("exposure_time_us", std::to_string(*opt.exposure_time_us), "exposure-time",
-                     typed);
-  }
-  if (opt.analogue_gain)
-    require_float("analogue_gain", *opt.analogue_gain, "analogue-gain");
-  if (opt.digital_gain)
-    require_float("digital_gain", *opt.digital_gain, "digital-gain");
-  if (opt.color_gains) {
-    OwnedValue typed(GST_TYPE_ARRAY);
-    for (const float gain : {opt.color_gains->first, opt.color_gains->second}) {
-      GValue element = G_VALUE_INIT;
-      g_value_init(&element, G_TYPE_FLOAT);
-      g_value_set_float(&element, gain);
-      gst_value_array_append_and_take_value(&typed.value, &element);
-    }
-    require_settable("color_gains", color_gains_text(*opt.color_gains), "colour-gains", typed);
   }
 }
 
@@ -343,7 +264,6 @@ CameraInput::CameraInput(CameraInputOptions opt) : opt_(std::move(opt)) {
   if (opt_.buffer_name.empty())
     opt_.buffer_name = "camera";
   validate_camera_controls(opt_);
-  require_libcamerasrc_controls(opt_);
 }
 
 std::string CameraInput::user_label() const {

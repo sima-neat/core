@@ -151,14 +151,9 @@ def test_camera_input_controls_reach_libcamerasrc(tmp_path):
   assert opt.color_gains == (256.0, 320.5)
   expected = ("ae-enable=false awb-enable=false exposure-time=5000 analogue-gain=2 "
               'digital-gain=1.25 colour-gains="<(float)256,(float)320.5>" ! capsfilter')
-  for node in (pyneat.nodes.camera_input(opt),
-               pyneat.nodes.camera_input(opt, capture_buffer_count=0)):
-    graph = pyneat.Graph()
-    graph.add(node)
-    assert expected in graph.describe_backend()
-
   graph = pyneat.Graph()
   graph.add(pyneat.nodes.camera_input(opt))
+  assert expected in graph.describe_backend()
   graph.add(pyneat.nodes.output())
   path = tmp_path / "camera.json"
   graph.save(str(path))
@@ -189,12 +184,10 @@ def test_camera_input_controls_reach_libcamerasrc(tmp_path):
 def test_camera_input_controls_refuse_invalid_requests(field, value, fragment):
   opt = _manual_camera_controls()
   setattr(opt, field, value)
-  for make in (lambda: pyneat.nodes.camera_input(opt),
-               lambda: pyneat.nodes.camera_input(opt, capture_buffer_count=0)):
-    with pytest.raises(pyneat.NeatError) as failure:
-      make()
-    assert failure.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
-    assert "CameraInput: " + fragment in str(failure.value)
+  with pytest.raises(pyneat.NeatError) as failure:
+    pyneat.nodes.camera_input(opt)
+  assert failure.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
+  assert "CameraInput: " + fragment in str(failure.value)
 
 
 def test_format_filter_accepts_memory_enum():

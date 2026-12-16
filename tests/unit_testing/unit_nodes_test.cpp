@@ -81,6 +81,12 @@ static void check_camera_controls() {
       simaai::neat::nodes::CameraInput(auto_only)->backend_fragment(0);
   require_contains(auto_fragment, "n0_camera_src ae-enable=true awb-enable=true ! capsfilter",
                    "CameraInput explicit automatic modes");
+  simaai::neat::CameraInputOptions disable_only;
+  disable_only.auto_exposure = false;
+  disable_only.auto_white_balance = false;
+  require_contains(simaai::neat::nodes::CameraInput(disable_only)->backend_fragment(0),
+                   "n0_camera_src ae-enable=false awb-enable=false ! capsfilter",
+                   "CameraInput automatic modes switched off without manual values");
   simaai::neat::CameraInputOptions wb_only;
   wb_only.auto_white_balance = false;
   wb_only.color_gains = std::pair<float, float>{0.0F, 1.5F};

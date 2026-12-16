@@ -2,7 +2,6 @@
 #include "gst/GstHelpers.h"
 
 #include "gst/GstInit.h"
-#include "gst/internal/ElementCapability.h"
 
 #include <gst/gst.h>
 
@@ -22,11 +21,34 @@ bool element_exists(const char* factory) {
 }
 
 bool element_property_exists(const char* factory, const char* property_name) {
-  if (!property_name || !*property_name) {
+  if (!factory || !*factory || !property_name || !*property_name) {
     return false;
   }
-  const internal::ElementClassRef klass(factory);
-  return klass.get() && g_object_class_find_property(klass.get(), property_name) != nullptr;
+  gst_init_once();
+  GstElementFactory* f = gst_element_factory_find(factory);
+  if (!f) {
+    return false;
+  }
+  // A factory discovered from the registry can still have an invalid element
+  // type until its plugin feature is loaded.  Querying that lazy factory made
+  // capability detection depend on call order (the first CameraInput could
+  // miss a property that the second one observed).  Load the feature before
+  // inspecting the class so every caller sees the same property surface.
+  GstPluginFeature* loaded_feature = gst_plugin_feature_load(GST_PLUGIN_FEATURE(f));
+  GstElementFactory* loaded_factory = loaded_feature ? GST_ELEMENT_FACTORY(loaded_feature) : f;
+  const GType element_type = gst_element_factory_get_element_type(loaded_factory);
+  bool found = false;
+  if (element_type != G_TYPE_INVALID) {
+    if (auto* klass = G_OBJECT_CLASS(g_type_class_ref(element_type)); klass) {
+      found = g_object_class_find_property(klass, property_name) != nullptr;
+      g_type_class_unref(klass);
+    }
+  }
+  if (loaded_feature) {
+    gst_object_unref(loaded_feature);
+  }
+  gst_object_unref(f);
+  return found;
 }
 
 std::string factory_plugin_path(const char* factory) {
