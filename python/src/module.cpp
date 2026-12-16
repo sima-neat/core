@@ -24,7 +24,6 @@
 #include "genai/VisionLanguageModel.h"
 #include "graphs/Fragments.h"
 #include "model/Model.h"
-#include "model/internal/ModelInternal.h"
 #include "nodes/common/Output.h"
 #include "nodes/common/Queue.h"
 #include "nodes/common/VideoConvert.h"
@@ -100,7 +99,6 @@
 #include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/TensorMath.h"
 #include "pipeline/internal/TensorUtil.h"
-#include "pipeline/runtime/RunCore.h"
 #include "pipeline/FormatSpec.h"
 #include "pipeline/EncodedSampleUtil.h"
 #include "neat/version.h"
@@ -1502,15 +1500,6 @@ bool detection_decode_type_error_message(const std::string& msg) {
   return msg.find("is not a ") != std::string::npos ||
          msg.find("expected a BBOX-family") != std::string::npos ||
          msg.find("format mismatch") != std::string::npos;
-}
-
-// The core is taken under the GIL, which is then released: a graph-backed Run waits here for
-// in-flight pushes, and an on_input_drop callback on its input worker may need the GIL.
-void close_input_run(Run& run) {
-  if (const auto core = simaai::neat::run_internal::core(run)) {
-    nb::gil_scoped_release release;
-    core->close_input();
-  }
 }
 
 template <typename... Args> nb::tuple pull_status(Run& run, Args... args) {
@@ -3152,7 +3141,7 @@ NB_MODULE(_pyneat_core, m) {
             return run.try_push(tensor_batch_from_python_input(input, copy, layout, image_format));
           },
           "input"_a, "copy"_a = false, "layout"_a = nb::none(), "image_format"_a = nb::none())
-      .def("close_input", &close_input_run)
+      .def("close_input", &Run::close_input)
       .def("poll_source_event", &Run::poll_source_event)
       .def("pull_status", &pull_status<std::string, int>, "name"_a, "timeout_ms"_a = -1,
            pull_status_doc)
@@ -5237,10 +5226,7 @@ NB_MODULE(_pyneat_core, m) {
            static_cast<MeasureScope (simaai::neat::Model::Runner::*)(const MeasureOptions&)>(
                &simaai::neat::Model::Runner::start_measurement),
            "options"_a = MeasureOptions{})
-      .def("close_input",
-           [](simaai::neat::Model::Runner& runner) {
-             close_input_run(simaai::neat::internal::ModelAccess::run(runner));
-           })
+      .def("close_input", &simaai::neat::Model::Runner::close_input)
       .def("close", &simaai::neat::Model::Runner::close);
 
   nb::class_<simaai::neat::BenchmarkOptions>(m, "BenchmarkOptions")
