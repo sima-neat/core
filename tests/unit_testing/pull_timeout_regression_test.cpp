@@ -6,6 +6,7 @@
 #include "pipeline/graph/internal/GraphTestHooks.h"
 #include "pipeline/runtime/RunCore.h"
 #include "pipeline/runtime/RunInternal.h"
+#include "model_archive_test_utils.h"
 #include "test_main.h"
 #include "test_utils.h"
 #include "support/legacy_input_memory_policy.h"
@@ -219,6 +220,48 @@ RUN_TEST("pull_timeout_regression_test", [] {
             "an expired pull must leave a late output for the next pull");
     require(graph_run.pull("out", 0, sample, &error) == PullStatus::Closed,
             "the sink must report closure after its final output");
+  }
+
+  {
+    sima_test::ScopedEnvVar build_timeout("SIMA_GRAPH_BUILD_TIMEOUT_MS", "350");
+    auto core = std::make_shared<runtime::RunCore>();
+    core->graph_execution_ = std::make_unique<runtime::ExecutionGraphRuntime>();
+    auto& execution = core->graph_execution();
+    runtime::Endpoint output;
+    output.kind = runtime::Endpoint::Kind::GraphSink;
+    output.node = 0;
+    execution.plan.default_output = output;
+    execution.node_to_pipeline[output.node] = 0;
+    execution.pipelines.emplace_back(std::make_unique<runtime::PipelineSegmentRuntime>());
+    auto sink = std::make_shared<runtime::GraphSinkQueue>(1, nullptr,
+                                                          runtime::GraphSinkQueue::Delivery::Owned);
+    execution.sinks[output.node] = sink;
+
+    static thread_local runtime::RunCore* waiting = nullptr;
+    waiting = core.get();
+    Sample sample;
+    PullError error;
+    {
+      const run_internal::WaitInterruptScope interrupt([] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        auto& graph = waiting->graph_execution();
+        graph.pipelines.front()->transport.built.store(true);
+        graph.sinks.at(0)->push(runtime::RuntimeSinkQueueMsg{});
+      });
+      require(core->pull(350, sample, &error) == PullStatus::Timeout,
+              "a returning handler exceeded the lazy build deadline");
+      require(core->pull(0, sample, &error) == PullStatus::Ok,
+              "the next pull must recover the output queued during startup");
+    }
+    {
+      const run_internal::WaitInterruptScope interrupt([] {
+        waiting->graph_execution().sinks.at(0)->push(runtime::RuntimeSinkQueueMsg{});
+        waiting->close();
+      });
+      require(core->pull(1500, sample, &error) == PullStatus::Closed,
+              "a returning handler closed the graph while a frame arrived");
+    }
+    waiting = nullptr;
   }
 
   {

@@ -1531,6 +1531,9 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
               (has_timeout && std::chrono::steady_clock::now() >= deadline))
             break;
           run_internal::check_wait_interrupt(lock);
+          if (core.stop_started.load() ||
+              (has_timeout && std::chrono::steady_clock::now() >= deadline))
+            return std::nullopt;
         }
       }
       if (!pipe.transport.built.load(std::memory_order_acquire)) {
@@ -1588,6 +1591,8 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
       if (deadline && std::chrono::steady_clock::now() >= *deadline)
         break;
       run_internal::check_wait_interrupt();
+      if (core.stop_started.load())
+        return std::nullopt;
     }
   }
   if (!popped) {
