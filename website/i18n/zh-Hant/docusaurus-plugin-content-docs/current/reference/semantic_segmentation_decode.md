@@ -62,7 +62,11 @@ model = pyneat.Model("segformer_b0_ade_512_w8a8_mpk.tar.gz", options)
 
 將 1280×720 影像放入 512×512 畫布時，影像從第 112 列開始，占用 512×288。Core 會解碼 1280×1280（像素數和類別圖儲存空間比直接縮放多 78%），並傳回第 280 至 999 列。若影像為 720×1280，則傳回第 280 至 999 欄。請依張量步幅讀取：列間距仍為 1280 個元素，批次項目間也可能有空隙。 若輸入高度為 1280 像素，也請將 `preprocess.input_max_height` 設為至少 1280。
 
-執行下一個運算前，請透過 `Output` 取出檢視。如果模型允許拉伸，可將 `resize.enable` 設為 `On`，並將 `resize.mode` 設為 `Stretch`，避免解碼較大的網格。使用 ImageNet 預設組時，若只設定模式，可能仍會使用預設的置中等比例填補。若 `Crop` 捨棄像素、已啟用 `NO_SCALING`，或尺寸與位置無法確定或超出範圍，建構函式會拒絕產生影格類別圖。請改為要求畫布。
+執行下一個運算前，請透過 `Output` 取出檢視。如果模型允許拉伸，可將 `resize.enable` 設為 `On`，並將 `resize.mode` 設為 `Stretch`，避免解碼較大的網格。使用 ImageNet 預設組時，若只設定模式，可能仍會使用預設的置中等比例填補。
+
+如果您啟用縮放，但規劃器無法推算未指定的尺寸，則在驗證影格視窗之前就可能擲回 `std::runtime_error`（Python 為 `RuntimeError`）。請明確指定縮放後的寬度和高度。若 `Crop` 捨棄像素、已啟用 `NO_SCALING`、畫布大小不明，或 `Letterbox` 視窗無效，視窗驗證就會擲回 `std::invalid_argument`（Python 為 `ValueError`）。請改為要求畫布。
+
+若 `Letterbox` 需要填補，視窗驗證會將完整解碼結果的寬度和高度各限制在 2²⁴ 像素以內。`Stretch` 和恰好填滿畫布的 `Letterbox` 會略過這項檢查。核心仍可能在後續階段拒絕不支援的輸出尺寸。
 
 ## 在圖中使用節點
 

@@ -85,8 +85,17 @@ also set `preprocess.input_max_height` to at least 1280.
 Pull the view through `Output` before another operation. To avoid the larger decode when
 the model allows stretching, set `resize.enable` to `On` and `resize.mode` to `Stretch`.
 Setting just the mode with the ImageNet preset may leave the default centered letterbox in
-effect. If `Crop` discards pixels, `NO_SCALING` is active, or the geometry is unresolved
-or out of range, the constructor rejects a frame map. Request the canvas instead.
+effect.
+
+If you enable resizing and the planner cannot infer missing dimensions, it can raise
+`std::runtime_error` (Python `RuntimeError`) before Core checks the frame window.
+Set both resize dimensions explicitly. Window validation raises `std::invalid_argument`
+(Python `ValueError`) if `Crop` discards pixels, `NO_SCALING` is active, the canvas size
+is unknown or the `Letterbox` window is invalid. Request the canvas instead.
+
+For padded `Letterbox`, window validation limits each full decode dimension to 2²⁴ pixels.
+`Stretch` and an exact-fit `Letterbox` skip this check. The kernel can still reject an
+unsupported output size later.
 
 ## Use the node in a graph
 
