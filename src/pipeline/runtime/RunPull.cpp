@@ -141,6 +141,13 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
                                                   label + ": timeout waiting for graph output");
     return PullStatus::Timeout;
   };
+  const auto& sinks = core.graph_execution().sinks;
+  const auto sink = sinks.find(node_id);
+  if (sink == sinks.end() || !sink->second)
+    return unavailable();
+  const auto delivery = sink->second->delivery();
+  // Only a failed zero-copy loan can put the message back on the queue.
+  const bool owned = delivery == runtime::GraphSinkQueue::Delivery::Owned;
   auto loan_wait = std::chrono::milliseconds::zero();
   std::optional<std::chrono::steady_clock::time_point> deadline;
   if (timeout_ms > 0) {
@@ -160,26 +167,25 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
           std::chrono::duration_cast<std::chrono::milliseconds>(*deadline - now).count());
     }
 
-    auto queued = core.graph_pull_msg_with_restore_reservation(node_id, wait_ms);
+    auto queued = owned ? core.graph_pull_msg(node_id, wait_ms)
+                        : core.graph_pull_msg_with_restore_reservation(node_id, wait_ms);
     if (!queued.has_value())
       return unavailable();
 
-    const auto delivery = core.graph_sink_delivery(node_id);
     std::string loan_error;
-    // The queued sample keeps the producer buffer alive during an owned copy.
-    if (delivery == runtime::GraphSinkQueue::Delivery::Owned ||
-        attach_public_holder_loan_or_error(core, queued->sample, &loan_error)) {
-      clear_graph_output_loan_stall(core, node_id);
-      out = std::move(queued->sample);
-      (void)core.graph_release_sink_restore_reservation(node_id);
+    if (owned || attach_public_holder_loan_or_error(core, queued->sample, &loan_error)) {
+      if (!owned) {
+        clear_graph_output_loan_stall(core, node_id);
+        (void)core.graph_release_sink_restore_reservation(node_id);
+      }
       try {
-        core.graph_finish_sink_pull(out, delivery);
+        core.graph_finish_sink_pull(queued->sample, delivery);
       } catch (const std::exception& e) {
-        out = Sample{};
         pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull,
                                                       label + ": " + e.what());
         return PullStatus::Error;
       }
+      out = std::move(queued->sample);
       return PullStatus::Ok;
     }
 
@@ -587,16 +593,15 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
                              available_output_names(*this));
       return PullStatus::Error;
     }
-    Sample value;
-    const PullStatus graph_status = pull_graph_output_with_public_loan(
-        *st, endpoint->node, timeout_ms, "Run::pull", value, err);
+    const PullStatus graph_status =
+        pull_graph_output_with_public_loan(*st, endpoint->node, timeout_ms, "Run::pull", out, err);
     if (graph_status == PullStatus::Ok) {
       const auto now = std::chrono::steady_clock::now();
-      st->record_graph_sample_output(default_output_name(*st), value, now);
+      const auto name = default_output_name(*st);
+      st->record_graph_sample_output(name, out, now);
       runtime::trace_graph_message_event(runtime::TraceGraphMessageEventType::GraphOutputPull,
                                          st->graph_execution_.get(), runtime::invalid_edge_index(),
-                                         value, default_output_name(*st));
-      out = std::move(value);
+                                         out, name);
       st->outputs_pulled.fetch_add(1, std::memory_order_relaxed);
       std::lock_guard<std::mutex> timing_lock(st->latency_mu);
       if (!st->pull_timing_init) {
