@@ -1160,7 +1160,7 @@ bool plan_camera_route(const DataflowGraphView& view, std::span<const std::size_
     }
     // A Model that reads NV12 or NV16 frames takes an NV16 camera too, and one that reads NV12,
     // NV16 or YUYV frames a YUYV camera: the preproc's request is made for the camera's format.
-    if (format != "NV16" && format != "NV12" && (!camera.yuyv || format != "YUYV")) {
+    if (format != "NV16" && format != "NV12" && (!camera.yuyv || !dataflow_yuyv_format(format))) {
       throw_dataflow_camera_format(
           camera, (format.empty() ? std::string("NV12") : format) + " (the Model's input format)",
           camera.yuyv ? "YUYV (format \"YUYV\")" : "NV16 (out_format = NV16)",

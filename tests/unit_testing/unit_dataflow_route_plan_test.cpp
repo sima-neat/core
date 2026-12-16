@@ -322,12 +322,12 @@ void decoded(const Yolo& y) {
            "a decoder's chroma plane beyond its frame");
 }
 
-// A USB camera's YUYV frames into a model whose preproc reads YUYV frames: the manifest's YUYV
-// preproc that states no colour takes the camera's (the frame's matrix and range), and a preproc
-// that states one (a program's Preproc with PreprocOptions::input_color) keeps it; with no camera's
-// frames such a preproc does not lower, in the words GStreamer's build gives. The package's
-// preproc of YUYV frames alone, its Input as a camera's route declares it (plan_camera_route); a
-// failure to make a manifest is this row's.
+// A USB camera's YUYV frames into a model whose preproc reads YUYV frames (spelled "YUY2", as
+// GStreamer names them): the manifest's YUYV preproc that states no colour takes the camera's (the
+// frame's matrix and range), and a preproc that states one (a program's Preproc with
+// PreprocOptions::input_color) keeps it; with no camera's frames such a preproc does not lower, in
+// the words GStreamer's build gives. The package's preproc of YUYV frames alone, its Input as a
+// camera's route declares it (plan_camera_route); a failure to make a manifest is this row's.
 void yuyv_color(const std::string& yolo) {
   InputOptions declared;
   declared.payload_type = PayloadType::Image;
@@ -381,6 +381,13 @@ void yuyv_color(const std::string& yolo) {
           what + ": the manifest: " + pipeline_internal::dataflow_not_carried_sentence(why));
     if (!manifest) {
       return {};
+    }
+    // The Model's preprocess and a Preproc spell YUYV frames as GStreamer does, "YUY2".
+    for (const si::StageStaticSpec& stage : manifest->stages) {
+      if (stage.processcvu.graph_name == "preproc") {
+        const std::string& spelled = stage.processcvu.input_img_type;
+        check(spelled == "YUY2", what + ": the preproc reads " + spelled + " frames, not YUY2");
+      }
     }
     const auto route = plan_dataflow_route_stages(*manifest, declared, {}, {}, &why, &frame);
     check(static_cast<bool>(route),

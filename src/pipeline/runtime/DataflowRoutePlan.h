@@ -18,11 +18,14 @@
 #include "pipeline/internal/DataflowNotCarried.h"
 #include "pipeline/internal/sima/SimaPluginStaticManifest.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace simaai::neat::runtime {
@@ -61,6 +64,18 @@ struct DataflowDecodedFrame {
 inline const char* dataflow_frame_format_name(DataflowDecodedFrame::Format format) {
   using Format = DataflowDecodedFrame::Format;
   return format == Format::YUYV ? "YUYV" : format == Format::NV16 ? "NV16" : "NV12";
+}
+
+// Whether a stage's image format names YUYV frames (packed 4:2:2), in any case: Core's "YUYV" or
+// GStreamer's "YUY2", which a Model's preprocess states (a program's Preproc may state either).
+// Every compare of a stage's format with YUYV goes through it.
+inline bool dataflow_yuyv_format(std::string_view format) {
+  const auto is = [format](std::string_view name) {
+    return std::equal(format.begin(), format.end(), name.begin(), name.end(), [](char a, char b) {
+      return std::toupper(static_cast<unsigned char>(a)) == b;
+    });
+  };
+  return is("YUYV") || is("YUY2");
 }
 
 // The layout table of the cameras of one component: equal frames (size, pitch, plane offsets,

@@ -1206,7 +1206,8 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   si::ProcessCvuStagePayload camera_payload;
   const si::ProcessCvuStagePayload* request_payload = &payload;
   const bool camera_yuyv = decoded && decoded->format == DataflowDecodedFrame::Format::YUYV;
-  if (decoded && (format == "NV12" || format == "NV16" || (camera_yuyv && format == "YUYV"))) {
+  if (decoded &&
+      (format == "NV12" || format == "NV16" || (camera_yuyv && dataflow_yuyv_format(format)))) {
     const char* const own = dataflow_frame_format_name(decoded->format);
     if (format != own || camera_yuyv) {
       camera_payload = payload;
@@ -1226,7 +1227,7 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   // (d)): its frame is one buffer of two planes, as an NV12 decoder's.
   const bool nv16 = format == "NV16" && decoded;
   // YUYV frames come from a USB camera only: one packed plane at the camera's pitch.
-  const bool yuyv = format == "YUYV" && camera_yuyv;
+  const bool yuyv = camera_yuyv && dataflow_yuyv_format(format);
   if (format != "RGB" && format != "BGR" && !nv12 && !nv16 && !yuyv) {
     return "it reads " + (format.empty() ? std::string("an unnamed format") : format) +
            " frames: only packed RGB and BGR frames and NV12 frames run (I420 and NV16 are other "
@@ -2490,7 +2491,7 @@ dataflow_model_manifest(const std::vector<std::shared_ptr<Node>>& route,
     for (si::StageStaticSpec& stage : manifest->stages) {
       si::ProcessCvuStagePayload& payload = stage.processcvu;
       if (stage.payload_kind != si::StagePayloadKind::ProcessMla && !payload.image_transform &&
-          !payload.input_color && upper(payload.input_img_type) == "YUYV") {
+          !payload.input_color && dataflow_yuyv_format(payload.input_img_type)) {
         ImageColorOptions color;
         color.matrix = decoded->matrix;
         color.range = decoded->range;
