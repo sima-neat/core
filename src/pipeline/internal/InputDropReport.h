@@ -15,7 +15,8 @@ namespace simaai::neat::pipeline_internal {
 using InputDropCallback = std::function<void(const InputDropInfo&)>;
 
 // Describes a dropped Sample with its own kind and identity. `default_name` fills an empty
-// stream_id or port_name. Never throws: a field that cannot be filled stays unknown.
+// stream_id or port_name. Never throws: a field that cannot be filled (out of memory, or a
+// payload whose spec cannot be derived) stays unknown.
 InputDropInfo describe_dropped_input(const Sample& dropped, const char* reason,
                                      std::string_view default_name) noexcept;
 // Describes a dropped input that is not a Sample; the caller fills its media description.
@@ -28,7 +29,9 @@ InputDropInfo describe_dropped_input(SampleKind kind, const char* reason,
 class InputDropRecords {
 public:
   // Makes room for one more record. Call it before an admission that may drop an input, so
-  // that recording the drop afterwards cannot fail. Allocates only once a record is held.
+  // that recording the drop afterwards cannot fail. Allocates only once a record is held: the
+  // first admission of a call never allocates here, and a later one may, even if it drops
+  // nothing.
   void reserve_one();
   // Keeps `info` if there is room for it, and otherwise skips it. Never throws.
   void add(InputDropInfo&& info) noexcept;
@@ -39,7 +42,8 @@ public:
   void report(const InputDropCallback& callback) noexcept;
 
 private:
-  // The first record is stored inline, so a call that drops at most one input never allocates.
+  // The first record is stored inline, so a call that drops nothing, or only at its first
+  // admission, allocates no record storage. The record's own strings can still allocate.
   std::optional<InputDropInfo> first_;
   std::vector<InputDropInfo> more_;
 };

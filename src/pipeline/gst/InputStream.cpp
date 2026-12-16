@@ -565,26 +565,33 @@ bool handle_appsrc_push_fail(InputStream::State& st, const char* where, GstFlowR
 
 namespace {
 
-// Describes an input that waits for a format change, for a later on_input_drop report.
+// Describes an input that waits for a format change, for a later on_input_drop report. Its
+// media strings are taken from the pending spec when it is dropped.
 InputDropInfo pending_drop_info(const SampleSpec& spec, const Sample* source) noexcept {
   InputDropInfo info;
   info.kind = source ? source->kind : SampleKind::Tensor;
   info.width = spec.width;
   info.height = spec.height;
   info.depth = spec.depth;
-  if (source)
+  if (source) {
     info.frame_id = source->frame_id;
-  try {
-    info.media_type = spec.media_type;
-    info.format = spec.format;
-    if (source) {
+    try {
       info.stream_id = source->stream_id;
       info.port_name = source->port_name;
+    } catch (...) {
+      // Out of memory: the remaining fields stay unknown.
     }
-  } catch (...) {
-    // Out of memory: the remaining fields stay unknown.
   }
   return info;
+}
+
+// Completes the record of the pending input that is being dropped with its media strings.
+// `spec` is the pending spec, which is reset right after.
+void take_pending_media(InputDropInfo& info, std::optional<SampleSpec>& spec) noexcept {
+  if (!spec)
+    return;
+  info.media_type = std::move(spec->media_type);
+  info.format = std::move(spec->format);
 }
 
 // Reports a pending input that was dropped. The caller has already released it.
@@ -604,6 +611,8 @@ void discard_pending_buffer(InputStream::State& st, const char* reason) {
   if (!st.pending_buffer)
     return;
   std::optional<InputDropInfo> dropped = std::exchange(st.pending_drop, std::nullopt);
+  if (dropped)
+    take_pending_media(*dropped, st.pending_spec);
   release_input_buffer(st.pending_buffer, "discard_pending_buffer");
   st.pending_buffer = nullptr;
   st.pending_spec.reset();
@@ -630,6 +639,8 @@ void queue_pending_buffer(InputStream::State& st, BuiltBuffer pending, const Sam
     throw;
   }
   std::optional<InputDropInfo> overwritten = std::exchange(st.pending_drop, std::nullopt);
+  if (overwritten)
+    take_pending_media(*overwritten, st.pending_spec);
   if (st.pending_buffer)
     release_input_buffer(st.pending_buffer, "queue_pending_buffer:overwrite");
   st.pending_buffer = pending.buffer;

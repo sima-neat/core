@@ -8,33 +8,43 @@
 
 #include <cstdio>
 #include <exception>
+#include <string>
 #include <utility>
 
 namespace simaai::neat::pipeline_internal {
+
+namespace {
+
+// Assigns one field. Out of memory, the field stays unknown and the others are still filled.
+void fill(std::string& field, std::string_view value) noexcept {
+  try {
+    field = value;
+  } catch (...) {
+  }
+}
+
+} // namespace
 
 InputDropInfo describe_dropped_input(SampleKind kind, const char* reason,
                                      std::string_view default_name) noexcept {
   InputDropInfo info;
   info.kind = kind;
-  try {
-    info.reason = reason;
-    info.stream_id = default_name;
-    info.port_name = default_name;
-  } catch (...) {
-    // Out of memory: the record keeps the fields assigned so far.
-  }
+  fill(info.reason, reason);
+  fill(info.stream_id, default_name);
+  fill(info.port_name, default_name);
   return info;
 }
 
 InputDropInfo describe_dropped_input(const Sample& dropped, const char* reason,
                                      std::string_view default_name) noexcept {
-  InputDropInfo info = describe_dropped_input(dropped.kind, reason, default_name);
+  InputDropInfo info;
+  info.kind = dropped.kind;
   info.frame_id = dropped.frame_id;
+  fill(info.reason, reason);
+  // Each identity field is either the Sample's own or the default, never a mix after a failure.
+  fill(info.stream_id, dropped.stream_id.empty() ? default_name : dropped.stream_id);
+  fill(info.port_name, dropped.port_name.empty() ? default_name : dropped.port_name);
   try {
-    if (!dropped.stream_id.empty())
-      info.stream_id = dropped.stream_id;
-    if (!dropped.port_name.empty())
-      info.port_name = dropped.port_name;
     // The media description comes from metadata only; the payload is never mapped or copied.
     auto spec = derive_sample_spec_or_error(dropped);
     if (spec) {

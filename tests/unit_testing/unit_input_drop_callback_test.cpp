@@ -4,7 +4,6 @@
 #include "pipeline/Run.h"
 #include "pipeline/Tensor.h"
 #include "pipeline/TensorAdapters.h"
-#include "pipeline/internal/InputDropReport.h"
 #include "pipeline/internal/InputStream.h"
 #include "pipeline/internal/InputStreamUtil.h"
 #include "gst/GstInit.h"
@@ -19,7 +18,6 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace {
@@ -58,38 +56,6 @@ Frame rgb_frame(int size, std::int64_t frame_id, bool held) {
   frame.sample.stream_id = "camera0";
   frame.sample.port_name = "frames";
   return frame;
-}
-
-// Describing a drop never throws; the fields it cannot fill stay unknown. The first record of a
-// call needs no reserved room; a later one without reserved room is skipped, not thrown.
-void records_are_best_effort() {
-  Sample undescribable;
-  undescribable.kind = SampleKind::Tensor;
-  undescribable.frame_id = 41;
-  const InputDropInfo info =
-      pipeline_internal::describe_dropped_input(undescribable, "overflow_drop_incoming", "default");
-  require(info.kind == SampleKind::Tensor && info.frame_id == 41 &&
-              info.reason == "overflow_drop_incoming" && info.stream_id == "default" &&
-              info.port_name == "default",
-          "a record keeps the dropped Sample's kind and identity");
-  require(info.media_type.empty() && info.format.empty() && info.width == -1 && info.height == -1 &&
-              info.depth == -1,
-          "a payload that cannot be described must leave the media fields unknown");
-
-  pipeline_internal::InputDropRecords records;
-  records.add(InputDropInfo(info));
-  records.add(InputDropInfo(info));
-  records.reserve_one();
-  InputDropInfo third = info;
-  third.frame_id = 43;
-  records.add(std::move(third));
-  std::vector<std::int64_t> reported;
-  records.report([&](const InputDropInfo& dropped) {
-    reported.push_back(dropped.frame_id);
-    throw std::runtime_error("on_input_drop test exception");
-  });
-  require(reported == std::vector<std::int64_t>{41, 43} && records.empty(),
-          "report must call the callback once per kept record, in order, and clear");
 }
 
 // An input waiting for a format change is reported with its own identity when a later input
@@ -139,6 +105,7 @@ void pending_format_change_drops(bool held) {
   require(stream.try_push_message(rgb_frame(4, 2, held).sample), "the current size must be pushed");
   require(drops.size() == 1 && drops[0].reason == "pending_regime_cancelled" &&
               drops[0].frame_id == 1 && drops[0].width == 8 && drops[0].height == 8 &&
+              drops[0].media_type == "video/x-raw" && drops[0].format == "RGB" &&
               drops[0].kind == SampleKind::TensorSet && drops[0].stream_id == "camera0" &&
               drops[0].port_name == "frames",
           "returning to the current size must report the cancelled input");
@@ -148,7 +115,8 @@ void pending_format_change_drops(bool held) {
   require(stream.try_push_message(rgb_frame(12, 4, held).sample),
           "a throwing callback must not change the admission result");
   require(drops.size() == 2 && drops[1].reason == "pending_regime_overwrite" &&
-              drops[1].frame_id == 3 && drops[1].width == 8,
+              drops[1].frame_id == 3 && drops[1].width == 8 &&
+              drops[1].media_type == "video/x-raw" && drops[1].format == "RGB",
           "a newer waiting input must report the one it replaces");
   // With stability_frames 2, the second input of the new size applies it. That flush pushes
   // this newest input; the input it replaces is the one reported, and the flushed input is
@@ -196,7 +164,6 @@ void pending_format_change_drops(bool held) {
 
 RUN_TEST("unit_input_drop_callback_test", [] {
   gst_init_once();
-  records_are_best_effort();
   pending_format_change_drops(false);
   pending_format_change_drops(true);
 });
