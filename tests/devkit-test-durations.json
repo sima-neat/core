@@ -115,6 +115,11 @@
     "detr_resnet50_multi_output_test": 20.0,
     "rf_detr_small_pipeline_test": 30.0,
     "supertonic3_batch2_test": 15.0,
-    "edgetam_tracking_test": 22.0
+    "edgetam_tracking_test": 22.0,
+    "model_browser_contract_dinov3_vit_s_16": 4.8,
+    "model_browser_contract_inception_v3": 2.7,
+    "model_browser_contract_segformer_b0_ade_512": 2.7,
+    "model_browser_contract_yolo26n_seg": 2.8,
+    "model_browser_contract_yolox_s": 2.4
   }
 }

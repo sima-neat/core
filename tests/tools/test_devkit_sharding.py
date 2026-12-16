@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -231,6 +232,18 @@ def test_model_browser_suite_prepares_only_selected_packages(tmp_path, monkeypat
     empty = {}
     partitioner.prepare_model_browser_suite({'other'}, empty, tmp_path)
     assert calls == [] and empty == {}
+
+
+def test_model_browser_suite_rows_run_on_every_push():
+    # A row labelled long is excluded from push runs; a row the partitioner does not know has no package.
+    cmake = (ROOT / 'tests/CMakeLists.txt').read_text()
+    block = re.search(r'foreach\(_mb ([^)]*)\)(.*?)endforeach\(\)', cmake, re.S)
+    assert block, 'model_browser_contract_suite_test registration not found'
+    registered = {f'model_browser_contract_{i}': (i, v)
+                  for i, v in (entry.split(':') for entry in block.group(1).split())}
+    assert registered == partitioner.MODEL_BROWSER_SUITE
+    assert re.findall(r'LABELS "([^"]*)"', block.group(2)) == ['strict;e2e;modalix-only']
+    assert 'SIMA_TEST_IS_LONG' not in block.group(2)
 
 
 def test_real_ctest_partition_executes_all_selected_tests(tmp_path):

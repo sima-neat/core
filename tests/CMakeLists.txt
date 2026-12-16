@@ -1378,11 +1378,9 @@ if (NOT model_browser_contract_suite_test IN_LIST PIPELINESESSION_TEST_BLACKLIST
     )
     simaneat_append_ctest_env(model_browser_contract_${_mb_id})
     set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
-      LABELS "strict;e2e;long;modalix-only")
+      LABELS "strict;e2e;modalix-only")
     set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
       RESOURCE_LOCK "accelerator-device")
-    set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
-      ENVIRONMENT "SIMA_TEST_IS_LONG=1")
   endforeach()
 endif()
 
