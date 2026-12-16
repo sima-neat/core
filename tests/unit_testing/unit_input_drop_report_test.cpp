@@ -86,6 +86,16 @@ void identity_is_never_attributed_to_the_wrong_ingress() {
   require(info.port_name == "default" && info.frame_id == 7 &&
               info.reason == "overflow_keep_latest" && info.kind == SampleKind::TensorSet,
           "the other fields must still be filled");
+
+  // A format-change record copies the identity with no default; the port_name still survives.
+  dropped.port_name = "port";
+  InputDropInfo pending;
+  fail_from_bytes = 4096;
+  pipeline_internal::copy_dropped_identity(pending, dropped, {});
+  fail_from_bytes = 0;
+  require(pending.stream_id.empty() && pending.port_name == "port" && pending.frame_id == 7 &&
+              pending.kind == SampleKind::TensorSet,
+          "a pending record must keep the identity fields that can be copied");
 }
 
 } // namespace

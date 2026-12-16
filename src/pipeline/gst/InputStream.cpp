@@ -569,19 +569,12 @@ namespace {
 // media strings are taken from the pending spec when it is dropped.
 InputDropInfo pending_drop_info(const SampleSpec& spec, const Sample* source) noexcept {
   InputDropInfo info;
-  info.kind = source ? source->kind : SampleKind::Tensor;
+  info.kind = SampleKind::Tensor;
+  if (source)
+    pipeline_internal::copy_dropped_identity(info, *source, {});
   info.width = spec.width;
   info.height = spec.height;
   info.depth = spec.depth;
-  if (source) {
-    info.frame_id = source->frame_id;
-    try {
-      info.stream_id = source->stream_id;
-      info.port_name = source->port_name;
-    } catch (...) {
-      // Out of memory: the remaining fields stay unknown.
-    }
-  }
   return info;
 }
 

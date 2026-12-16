@@ -19,12 +19,17 @@ using InputDropCallback = std::function<void(const InputDropInfo&)>;
 // payload whose spec cannot be derived) stays unknown.
 InputDropInfo describe_dropped_input(const Sample& dropped, const char* reason,
                                      std::string_view default_name) noexcept;
+// Copies the dropped Sample's kind, frame_id, stream_id and port_name into `info`; an empty
+// stream_id or port_name becomes `default_name`. Never throws: a field that cannot be copied
+// stays empty, and the other fields are still filled.
+void copy_dropped_identity(InputDropInfo& info, const Sample& dropped,
+                           std::string_view default_name) noexcept;
 // Describes a dropped input that is not a Sample; the caller fills its media description.
 InputDropInfo describe_dropped_input(SampleKind kind, const char* reason,
                                      std::string_view default_name) noexcept;
 
 // The `on_input_drop` records of one push call. Admission adds a record for each input it
-// drops; the caller reports them after the whole call has finished admitting, so application
+// drops; the caller reports them after the call's last admission attempt, so application
 // code never runs under a runtime lock or between two admissions of the same call.
 class InputDropRecords {
 public:

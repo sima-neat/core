@@ -25,6 +25,15 @@ void fill(std::string& field, std::string_view value) noexcept {
 
 } // namespace
 
+void copy_dropped_identity(InputDropInfo& info, const Sample& dropped,
+                           std::string_view default_name) noexcept {
+  info.kind = dropped.kind;
+  info.frame_id = dropped.frame_id;
+  // Each identity field is either the Sample's own or the default, never a mix after a failure.
+  fill(info.stream_id, dropped.stream_id.empty() ? default_name : dropped.stream_id);
+  fill(info.port_name, dropped.port_name.empty() ? default_name : dropped.port_name);
+}
+
 InputDropInfo describe_dropped_input(SampleKind kind, const char* reason,
                                      std::string_view default_name) noexcept {
   InputDropInfo info;
@@ -38,12 +47,8 @@ InputDropInfo describe_dropped_input(SampleKind kind, const char* reason,
 InputDropInfo describe_dropped_input(const Sample& dropped, const char* reason,
                                      std::string_view default_name) noexcept {
   InputDropInfo info;
-  info.kind = dropped.kind;
-  info.frame_id = dropped.frame_id;
+  copy_dropped_identity(info, dropped, default_name);
   fill(info.reason, reason);
-  // Each identity field is either the Sample's own or the default, never a mix after a failure.
-  fill(info.stream_id, dropped.stream_id.empty() ? default_name : dropped.stream_id);
-  fill(info.port_name, dropped.port_name.empty() ? default_name : dropped.port_name);
   try {
     // The media description comes from metadata only; the payload is never mapped or copied.
     auto spec = derive_sample_spec_or_error(dropped);
