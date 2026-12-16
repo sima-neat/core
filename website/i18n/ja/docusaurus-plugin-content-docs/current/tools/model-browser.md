@@ -29,7 +29,7 @@ sima-cli models list -q rf_detr_nano
 ID とバリアントがわかっている場合は、モデルを直接ダウンロードします。
 
 ```bash
-sima-cli models download --id rf_detr_nano --variant w8a8_w16a16
+sima-cli models download --id rf_detr_nano --variant w8a8_mixed_w16a16
 ```
 
 コマンドはモデルを `models/<model id>/<variant>/` に保存します。別の場所に保存するには、`--output <folder>` を追加します。
