@@ -31,6 +31,7 @@ SiMa.ai Neat Library 的版本資訊。
 ### USB 攝影機 {#v070-usb-cameras}
 
 - `UsbCameraInput` 可擷取未壓縮的 YUYV 模式。將 `UsbCameraInputOptions::format` 設為 `UsbCameraFormat::YUYV`；`usb_camera_info()` 會檢查確切的模式，並傳回攝影機的色彩矩陣、範圍和色度資訊。將它們傳給 `PreprocOptions::input_color` 以對影格執行模型，並傳給 `ColorConvertOptions::input_colorimetry` 以轉換為 H.264 所需的 NV12。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` 會拒絕編碼器前的任何 CPU 轉換。預設格式仍為 MJPEG。請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)。
+- 當攝影機的取樣已知時，`build()` 會在管線啟動前，將與 USB 攝影機 MJPEG 取樣不符的 `SimaDecode` `out_format` 回報為 `misconfig.media_format`。請將 `out_format` 設為 `usb_camera_info().decoded_format`。請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input)。
 
 ### 棄用項目 {#v070-deprecations}
 
