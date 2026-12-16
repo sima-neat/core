@@ -763,7 +763,7 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
         "preprocess.resize.placement TopLeft requires ResizeMode.Letterbox");
 
   // MPK input_range contains observed calibration extrema, not a preprocessing
-  // recipe. Only explicit settings or a preset can enable normalization.
+  // recipe.
 
   validate_layout_convert_spec(effective.layout_convert);
 
@@ -818,11 +818,12 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
   bool quant_enabled = resolve_step_enabled(effective.quantize.enable, tensor_auto_quant);
   bool tess_enabled = resolve_step_enabled(effective.tessellate.enable, tensor_auto_tess);
 
+  // The route's Preproc stage takes image input and fuses quantize/tessellate; it is the family.
+  const bool image_route = image_ingress && kind == InputKind::Image;
   // Image ingress defaults to pixels/255 (mean 0, stddev 1); raw-pixel models set Off.
   // Fixed arithmetic has no implied /255, so this default supplies a missing factor.
-  if (image_ingress && kind == InputKind::Image && effective.enable != AutoFlag::Off &&
-      effective.normalize.enable == AutoFlag::Auto && !normalize_requested_or_preset &&
-      !quant_enabled && !tess_enabled) {
+  if (image_route && effective.enable != AutoFlag::Off &&
+      effective.normalize.enable == AutoFlag::Auto && !normalize_requested_or_preset) {
     normalize_enabled = true;
     out.normalize_auto_without_config = true;
     if (fixed_arithmetic && !effective.rescale_factor)
@@ -882,7 +883,9 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
 
   PreprocessGraphFamily family = PreprocessGraphFamily::Disabled;
   if (enabled) {
-    if (quant_enabled && tess_enabled) {
+    if (image_route) {
+      family = PreprocessGraphFamily::Preproc;
+    } else if (quant_enabled && tess_enabled) {
       family = PreprocessGraphFamily::QuantTess;
     } else if (quant_enabled) {
       family = PreprocessGraphFamily::Quant;
@@ -900,7 +903,8 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
       throw std::invalid_argument("preprocess planner: internal capability lookup failure");
     }
     ensure_supported(*fam, resize_enabled, color_enabled, layout_enabled, normalize_enabled,
-                     quant_enabled, tess_enabled, family_name(family));
+                     quant_enabled && !image_route, tess_enabled && !image_route,
+                     family_name(family));
   }
 
   const bool explicit_off_resize =

@@ -526,6 +526,15 @@ RUN_TEST(
           { Model model(fixture.tar_path, image); }
           require_not_contains(quiet.finish(), "preprocess.normalize=Auto resolved",
                                "ordinary construction must not print the image default");
+          // An authored fixed factor sets the scale, so the hint does not offer Off.
+          verbose.preprocess.rescale_factor = 1.0f;
+          StderrCapture fixed;
+          { Model model(fixture.tar_path, verbose); }
+          const std::string fixed_log = fixed.finish();
+          require_contains(fixed_log, "preprocess.rescale_factor sets the pixel scale",
+                           "planner diagnostics must name the authored fixed factor");
+          require_not_contains(fixed_log, "set preprocess.normalize.enable=Off",
+                               "normalize Off does not undo an authored fixed factor");
         }
 
 #ifdef SIMA_NEAT_INTERNAL
@@ -601,6 +610,18 @@ RUN_TEST(
         options.preprocess.transforms = {transform};
         require_identity(check(transform_fixture, options, true, "transform Auto over simple Off"),
                          "transform Auto");
+        {
+          // Transforms replace the simple settings, so the hint names the Normalize transform.
+          auto verbose = options;
+          verbose.verbose.planner = true;
+          StderrCapture capture;
+          { Model model(transform_fixture.tar_path, verbose); }
+          const std::string log = capture.finish();
+          require_contains(log, "set enable=Off on a Normalize transform",
+                           "planner diagnostics must name the transform setting");
+          require_not_contains(log, "set preprocess.normalize.enable=Off",
+                               "the simple setting is ignored when transforms override it");
+        }
         options.preprocess.transforms[0].normalize.enable = AutoFlag::Off;
         check(transform_fixture, options, false, "transform Off");
         options.preprocess.transforms[0].normalize.enable = AutoFlag::On;

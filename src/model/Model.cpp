@@ -4286,9 +4286,16 @@ internal::PreprocessPlannerResult build_preprocess_plan(const std::string& tar_g
     session_route_plan.diagnostics.push_back("route-ambiguous=" + route.ambiguity_reason);
   }
   if (plan.normalize_auto_without_config) {
+    // Name the setting that changes the scale: transforms replace the simple settings.
+    const auto& rp = plan.resolved_plan;
     session_route_plan.diagnostics.push_back(
-        "preprocess.normalize=Auto resolved On for image input. For models trained on raw "
-        "[0,255] pixels, set preprocess.normalize.enable=Off.");
+        std::string("preprocess.normalize=Auto resolved On for image input. ") +
+        (rp.requested.rescale_factor
+             ? "The authored preprocess.rescale_factor sets the pixel scale."
+         : rp.transforms_override
+             ? "For models trained on raw [0,255] pixels, set enable=Off on a Normalize transform "
+               "in preprocess.transforms."
+             : "For models trained on raw [0,255] pixels, set preprocess.normalize.enable=Off."));
   }
   if (options.decode_type == BoxDecodeType::EdgeTamTrack && session_route_plan.boxdecode_selected) {
     // EdgeTAM tracking: the raw outputs are exactly what the same Model returns without BoxDecode.

@@ -101,6 +101,14 @@ RUN_TEST("unit_model_preproc_normalize_off_quantize_regression_test", ([] {
            on.preprocess.normalize.enable = AutoFlag::On;
            auto preset = auto_options;
            preset.preprocess.preset = NormalizePreset::COCO_YOLO;
+           // Image input with quantize On still takes the route's fused Preproc stage.
+           Model::Options image_quant;
+           image_quant.preprocess.kind = InputKind::Image;
+           image_quant.preprocess.quantize.enable = AutoFlag::On;
+           auto letterbox_quant = auto_options;
+           letterbox_quant.preprocess.quantize.enable = AutoFlag::On;
+           Model::Options tensor_quant;
+           tensor_quant.preprocess.quantize.enable = AutoFlag::On;
 
            for (const auto* fixture : {&strict, &half}) {
              const std::string name = fixture == &strict ? "strict 255.07/-128: " : "0.5/0: ";
@@ -109,6 +117,22 @@ RUN_TEST("unit_model_preproc_normalize_off_quantize_regression_test", ([] {
              require_quantized_stage(*fixture, auto_options, true, name + "normalize Auto");
              require_quantized_stage(*fixture, on, true, name + "normalize On");
              require_quantized_stage(*fixture, preset, true, name + "preset");
+             for (const auto* options : {&image_quant, &letterbox_quant}) {
+               const std::string label =
+                   name + (options == &image_quant ? "image, quantize On" : "letterbox, quantize On");
+               require_quantized_stage(*fixture, *options, true, label);
+               const auto plan = Model(fixture->tar_path, *options).resolved_preprocess_plan();
+               require(plan.resolved_kind == InputKind::Image &&
+                           plan.graph_family == PreprocessGraphFamily::Preproc &&
+                           plan.effective.normalize.enable == AutoFlag::On,
+                       label + ": the image route must plan the Preproc family, normalized");
+             }
+             // Quantize intent without image hints keeps the pack's tensor route, unnormalized.
+             const auto tensor_plan = Model(fixture->tar_path, tensor_quant).resolved_preprocess_plan();
+             require(tensor_plan.resolved_kind == InputKind::Tensor &&
+                         tensor_plan.graph_family != PreprocessGraphFamily::Preproc &&
+                         tensor_plan.effective.normalize.enable == AutoFlag::Off,
+                     name + "tensor quantize On: tensor input must stay unnormalized");
            }
 
            {

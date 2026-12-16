@@ -919,18 +919,24 @@ void run_unpreset_normalize_case(const fs::path& tar_path, const cv::Mat& model_
     require(pre.size() == 1U, label + ": Preproc should return exactly one tensor");
     // Tiled payloads carry tile padding, which is not part of the logical output.
     out.tiled = pre.front().has_tiled_storage();
-    if (!out.tiled)
+    if (!out.tiled) {
       out.output = pre.front().copy_dense_bytes_tight();
+      require(!out.output.empty(), label + ": Preproc output must have bytes to compare");
+    }
     const simaai::neat::TensorList infer = simaai::neat::stages::Infer(pre, model);
     require(infer.size() == 1U, label + ": Infer should return exactly one tensor");
     require(require_preprocess_meta(infer.front(), label).normalize,
             label + ": runtime normalize metadata must be set");
-    // The Model's BoxDecode expects normalized input: a copy whose metadata claims raw pixels
-    // is refused before decoding. The accuracy run below decodes the matching metadata.
     simaai::neat::stages::BoxDecodeOptions box_opt(simaai::neat::BoxDecodeType::YoloV8);
     box_opt.detection_threshold = 0.52;
     box_opt.nms_iou_threshold = 0.5;
     box_opt.top_k = 100;
+    // The staged BoxDecode accepts the inference Sample with its matching metadata ...
+    const simaai::neat::Sample inferred = simaai::neat::stages::Infer(
+        simaai::neat::Sample{simaai::neat::sample_from_tensors(pre)}, model);
+    require(simaai::neat::stages::BoxDecode(inferred, model, box_opt).size() == 1U,
+            label + ": staged BoxDecode should return one result");
+    // ... and refuses a copy whose metadata differs only in preproc_normalize=false.
     const simaai::neat::Tensor raw_claim = copy_with_normalize_cleared(infer.front(), label);
     bool refused = false;
     try {
@@ -939,14 +945,22 @@ void run_unpreset_normalize_case(const fs::path& tar_path, const cv::Mat& model_
                                             model, box_opt);
     } catch (const std::exception& e) {
       refused = true;
-      require_contains(e.what(), "preproc_normalize",
-                       label + ": the refusal must name preproc_normalize");
+      require_contains(e.what(),
+                       "invalid preprocess metadata field 'preproc_normalize': expected op "
+                       "'normalize' enabled=true but observed false",
+                       label + ": the refusal must be the normalize mismatch");
     }
     require(refused, label + ": BoxDecode must refuse metadata without normalization");
     if (accuracy_enabled) {
       out.boxes = run_boxdecode(model, model_input, opt, label);
-      const AccuracyResult acc = match_people_boxes(out.boxes, label);
-      require(acc.ok, "accuracy mismatch for " + label + ": " + acc.note);
+      std::vector<objdet::ExpectedBox> people;
+      for (const auto& box : objdet::expected_people_boxes())
+        if (box.class_id == 0)
+          people.push_back(box);
+      const objdet::MatchResult match =
+          objdet::match_expected_boxes(out.boxes, people, 0.52f, 0.30f);
+      require(people.size() == 2U && match.ok,
+              label + ": both expected people must be detected: " + match.note);
     }
     return out;
   };
@@ -974,8 +988,13 @@ void run_unpreset_normalize_case(const fs::path& tar_path, const cv::Mat& model_
                 std::to_string(i));
   }
   std::cout << "PREPROC_MATRIX_UNPRESET model=" << model_id << " tiled=" << (auto_run.tiled ? 1 : 0)
-            << " compared_bytes=" << auto_run.output.size() << " boxes=" << auto_run.boxes.size()
-            << "\n";
+            << " compared_bytes="
+            << (auto_run.tiled ? std::string("none") : std::to_string(auto_run.output.size()))
+            << " boxes=" << auto_run.boxes.size() << " person_scores=";
+  for (const auto& box : auto_run.boxes)
+    if (box.class_id == 0)
+      std::cout << box.score << ",";
+  std::cout << "\n";
 }
 
 void run_model_case(const fs::path& tar_path, const cv::Mat& frame_bgr, bool accuracy_enabled) {
