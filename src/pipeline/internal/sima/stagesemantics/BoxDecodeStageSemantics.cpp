@@ -744,8 +744,9 @@ int infer_boxdecode_num_classes_from_contract(const BoxDecodeStaticContract& con
     }
     return contract.num_classes;
   }
-  if (contract.decode_type == BoxDecodeType::YoloV5) {
-    // A packed raw head may legitimately have a class-like tensor name, but its
+  if (contract.decode_type == BoxDecodeType::YoloV5 ||
+      contract.decode_type == BoxDecodeType::YoloV7) {
+    // A combined raw head may legitimately have a class-like tensor name, but its
     // channel depth is 3 * (classes + 5), not the class count itself.
     if (const int classes = infer_packed_yolo_class_depth(contract); classes > 0) {
       return classes;
@@ -917,15 +918,6 @@ void finalize_superpoint_contract(BoxDecodeStaticContract* contract, const char*
     throw std::invalid_argument(std::string(context ? context : "BoxDecode") +
                                 "(SuperPoint): exactly two inputs are required");
   }
-  auto logical_channels = [](const BoxDecodeTensorStaticContract& tensor) {
-    if (tensor.source_storage_kind == BoxDecodeSourceStorageKind::PackedCBlock ||
-        tensor.source_storage_kind == BoxDecodeSourceStorageKind::PackedHwcC16) {
-      return tensor.input_shape.size() >= 3U ? tensor.input_shape.back() : 0;
-    }
-    return tensor.slice_shape.size() >= 3U
-               ? tensor.slice_shape.back()
-               : (tensor.input_shape.size() >= 3U ? tensor.input_shape.back() : 0);
-  };
   int detector_index = -1;
   int descriptor_index = -1;
   auto name_matches = [](const BoxDecodeTensorStaticContract& tensor, const std::string& id) {
@@ -987,7 +979,7 @@ void finalize_superpoint_contract(BoxDecodeStaticContract* contract, const char*
   }
   if (detector_index < 0) {
     for (std::size_t i = 0; i < contract->tensors.size(); ++i) {
-      if (logical_channels(contract->tensors[i]) == 65) {
+      if (boxdecode_tensor_logical_depth(contract->tensors[i]) == 65) {
         if (detector_index >= 0) {
           throw std::invalid_argument(std::string(context ? context : "BoxDecode") +
                                       "(SuperPoint): ambiguous 65-channel detector inputs");
@@ -1007,7 +999,8 @@ void finalize_superpoint_contract(BoxDecodeStaticContract* contract, const char*
   auto& descriptor = contract->tensors[static_cast<std::size_t>(descriptor_index)];
   detector.role = BoxDecodeTensorRole::DetectorLogits;
   descriptor.role = BoxDecodeTensorRole::DescriptorGrid;
-  if (logical_channels(detector) != 65 || logical_channels(descriptor) <= 0) {
+  if (boxdecode_tensor_logical_depth(detector) != 65 ||
+      boxdecode_tensor_logical_depth(descriptor) <= 0) {
     throw std::invalid_argument(std::string(context ? context : "BoxDecode") +
                                 "(SuperPoint): detector must have 65 channels and descriptor "
                                 "dimension must be positive");
@@ -1041,12 +1034,12 @@ void finalize_superpoint_contract(BoxDecodeStaticContract* contract, const char*
                                 "(SuperPoint): detector and descriptor input dtypes must each "
                                 "be INT8, BF16, or FP32");
   }
-  if (sp.descriptor_dim > 0 && sp.descriptor_dim != logical_channels(descriptor)) {
+  if (sp.descriptor_dim > 0 && sp.descriptor_dim != boxdecode_tensor_logical_depth(descriptor)) {
     throw std::invalid_argument(std::string(context ? context : "BoxDecode") +
                                 "(SuperPoint): descriptor dimension conflicts with tensor "
                                 "geometry");
   }
-  sp.descriptor_dim = logical_channels(descriptor);
+  sp.descriptor_dim = boxdecode_tensor_logical_depth(descriptor);
   if (sp.nms_radius < 0 || sp.border_margin < 0 || sp.cell_stride <= 0 ||
       sp.descriptor_stride <= 0 || sp.descriptor_dim <= 0) {
     throw std::invalid_argument(std::string(context ? context : "BoxDecode") +

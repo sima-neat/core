@@ -839,6 +839,16 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
         by_role = true;
         for (std::size_t i = 1; i < heads; ++i)
           by_role = by_role && logical_depth(i) == logical_depth(0);
+        // Equal depths cannot tell grouped boxes from interleaved roles. Every
+        // role of a head shares its grid, so grouped order must pair each role
+        // with the grid of its head.
+        const auto grid = [&](std::size_t i) {
+          const auto& input = runtime.logical_inputs[i];
+          const auto extent = hwc(input.shape, input.layout);
+          return std::array{extent[0], extent[1]};
+        };
+        for (std::size_t i = heads; by_role && i < heads * per_head; ++i)
+          by_role = grid(i) == grid(i % heads);
       }
     }
     auto port = [&](std::size_t head, std::size_t role) {
@@ -892,9 +902,19 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
       else if (split_extents)
         extra = port(h, 1);
       if (decoded) {
-        const auto c = logical_depth(boxes);
         const int coordinate_channels = split_extents ? 2 : 4;
-        if (c != coordinate_channels && c != coordinate_channels * 3) {
+        // Whole anchors of boxes, and N classes per anchor with or without objectness.
+        const auto fits = [&](std::size_t box, std::size_t score) {
+          const auto a = logical_depth(box) / coordinate_channels;
+          const auto depth = logical_depth(score);
+          return logical_depth(box) % coordinate_channels == 0 &&
+                 (depth == a * p.num_classes || depth == a * (p.num_classes + 1));
+        };
+        // A first role of one or three anchors of boxes holds the boxes, unless
+        // only the scores-first order fits the class count.
+        const auto c = logical_depth(boxes);
+        if ((c != coordinate_channels && c != coordinate_channels * 3) ||
+            (!fits(port(h, 0), port(h, per_head - 1)) && fits(port(h, 1), port(h, 0)))) {
           scores = port(h, 0);
           boxes = port(h, 1);
           if (split_extents)
@@ -907,13 +927,13 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
                   std::to_string(boxes) + " requires " + std::to_string(coordinate_channels) +
                   " channels per anchor. Input " + std::to_string(boxes) + " has " +
                   std::to_string(box_channels) + " channels" + depth_hint);
-        anchors = static_cast<int>(box_channels) / coordinate_channels;
-        const auto score_channels = logical_depth(scores);
-        const bool objectness = score_channels != anchors * p.num_classes;
-        if (h && (decoded_anchors != anchors || decoded_objectness != objectness))
-          invalid("decoded head options disagree");
-        decoded_anchors = anchors;
-        decoded_objectness = objectness;
+        // Every head shares the first head's anchors and objectness. The exact
+        // depth check below names any input of a later head that disagrees.
+        if (h == 0) {
+          decoded_anchors = static_cast<int>(box_channels) / coordinate_channels;
+          decoded_objectness = logical_depth(scores) != decoded_anchors * p.num_classes;
+        }
+        anchors = decoded_anchors;
       }
       if (selected_profile == "detr_v1") {
         if (logical_depth(boxes) != 4)

@@ -3200,7 +3200,7 @@ void exact_role_depths() {
     Heads heads;
     for (int depth : depths)
       heads.push_back({8, depth});
-    for (int kind : {1, 0})
+    for (int kind : {1, 0, 2})
       if (kind == 0 || !scan)
         require(role_depths(check(decoded(heads, 2, split, kind))) == depths,
                 "valid decoded YOLO heads changed");
@@ -3232,18 +3232,42 @@ void exact_role_depths() {
   require(role_depths(check(decoded({{8, 3}, {8, 2}, {8, 2}}, 2, true, 0))) ==
               std::vector<int>{3, 2, 2},
           "scores-first split-extents layout changed");
-  // Wrong decoded depths name the role the port-order rule resolved.
-  expect_depth_error(decoded({{8, 4}, {8, 1}}), {64, 64, 64, 64, ResizeMode::Letterbox}, 1, 3, 1);
-  expect_depth_error(decoded({{8, 4}, {8, 4}}), {64, 64, 64, 64, ResizeMode::Letterbox}, 1, 3, 4);
+  // Only the scores-first order fits 11 classes with objectness: [12, 4] is scores, then
+  // boxes, on exact, C-block and mixed carriers alike.
+  auto scores_first = decoded({{8, 12}, {8, 4}}, 11, false, 0);
+  require(role_depths(check(scores_first)) == std::vector<int>{12, 4},
+          "scores-first decoded YOLO layout was read as three anchors of boxes");
+  scores_first = source(BoxDecodeType::Yolo, 11);
+  input(scores_first, 8, 8, 16);
+  scores_first.payload.slice_shapes.back().sizes[2] = 12;
+  input(scores_first, 8, 8, 4);
+  require(role_depths(check(scores_first)) == std::vector<int>{12, 4},
+          "padded scores-first decoded YOLO layout changed");
+  // Wrong decoded depths name the role the port-order rule resolved, on dense and C-block
+  // storage.
+  const auto refuse = [&](const Heads& heads, int classes, bool split, std::size_t input,
+                          int expected, int actual) {
+    for (int kind : {1, 0})
+      expect_depth_error(decoded(heads, classes, split, kind),
+                         {64, 64, 64, 64, ResizeMode::Letterbox}, input, expected, actual);
+  };
+  refuse({{8, 4}, {8, 1}}, 2, false, 1, 3, 1);
+  refuse({{8, 4}, {8, 4}}, 2, false, 1, 3, 4);
   for (int depth : {5, 7, 8, 10})
-    expect_depth_error(decoded({{8, 12}, {8, depth}}), {64, 64, 64, 64, ResizeMode::Letterbox}, 1,
-                       9, depth);
-  expect_depth_error(decoded({{8, 4}, {8, 2}}, 3), {64, 64, 64, 64, ResizeMode::Letterbox}, 1, 4,
-                     2);
-  expect_depth_error(decoded({{8, 4}, {8, 3}}, 1), {64, 64, 64, 64, ResizeMode::Letterbox}, 1, 2,
-                     3);
-  expect_depth_error(decoded({{8, 1}, {8, 2}, {8, 2}}, 2, true),
-                     {64, 64, 64, 64, ResizeMode::Letterbox}, 0, 3, 1);
+    refuse({{8, 12}, {8, depth}}, 2, false, 1, 9, depth);
+  refuse({{8, 4}, {8, 2}}, 3, false, 1, 4, 2);
+  refuse({{8, 4}, {8, 3}}, 1, false, 1, 2, 3);
+  refuse({{8, 1}, {8, 2}, {8, 2}}, 2, true, 0, 3, 1);
+  for (int depth : {1, 3})
+    refuse({{8, 2}, {8, depth}, {8, 2}}, 2, true, 1, 2, depth);
+  for (int depth : {5, 7})
+    refuse({{8, 6}, {8, depth}, {8, 6}}, 2, true, 1, 6, depth);
+  // Every level shares the first level's anchors and objectness: a mismatch on a later
+  // level names its input and depths.
+  refuse({{8, 4}, {8, 2}, {4, 4}, {4, 1}, {2, 4}, {2, 2}}, 2, false, 3, 2, 1);
+  refuse({{8, 4}, {8, 2}, {4, 4}, {4, 3}, {2, 4}, {2, 2}}, 2, false, 3, 2, 3);
+  refuse({{8, 4}, {8, 3}, {4, 4}, {4, 2}, {2, 4}, {2, 3}}, 2, false, 3, 3, 2);
+  refuse({{8, 4}, {8, 2}, {4, 12}, {4, 2}, {2, 4}, {2, 2}}, 2, false, 2, 4, 12);
   const auto per_anchor = [&](const Heads& heads, bool split, int coordinates, int depth) {
     expect_role_error(decoded(heads, 2, split), {64, 64, 64, 64, ResizeMode::Letterbox},
                       " box input 1 requires " + std::to_string(coordinates) +
@@ -3262,6 +3286,25 @@ void exact_role_depths() {
       {{8, 4}, {8, 1}, {8, 2}, {4, 4}, {4, 1}, {4, 2}, {2, 4}, {2, 1}, {2, 2}}, 1, true);
   require(role_depths(check(auto_x)) == std::vector<int>{4, 1, 2, 4, 1, 2, 4, 1, 2},
           "padded carriers changed Auto grouping");
+  // Equal depths across roles: grouped order would pair different grids, so the heads are
+  // interleaved, whatever the carriers.
+  const Heads equal_depths{{8, 4}, {8, 4}, {4, 4}, {4, 4}, {2, 4}, {2, 4}};
+  for (int kind : {1, 0, 2})
+    require(role_depths(check(role_source(BoxDecodeType::Yolo, BoxDecodeTypeOption::Auto, 4,
+                                          equal_depths, kind))) == depths_of(equal_depths),
+            "equal-depth interleaved heads were grouped by role");
+  require(role_depths(check(role_source(BoxDecodeType::Yolo, BoxDecodeTypeOption::Auto, 3,
+                                        equal_depths, 0))) == depths_of(equal_depths),
+          "equal-depth interleaved heads with objectness were grouped by role");
+  auto mixed = source(BoxDecodeType::Yolo, 3);
+  mixed.payload.decode_type_option = BoxDecodeTypeOption::Auto;
+  for (int side : {8, 4, 2}) {
+    input(mixed, side, side, 4);
+    input(mixed, side, side, 16);
+    mixed.payload.slice_shapes.back().sizes[2] = 4;
+  }
+  require(role_depths(check(mixed)) == depths_of(equal_depths),
+          "padded score carriers changed Auto grouping");
   // Storage remains a separate guard: a dense slice deeper than its carrier is refused.
   auto deep_slice = source(BoxDecodeType::YoloV8);
   input(deep_slice, 8, 8, 64);

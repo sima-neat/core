@@ -742,23 +742,34 @@ RUN_TEST(
           grouped_dfl.push_back({name + std::to_string(side), {side, side, depth}});
       const std::vector<std::pair<BoxDecodeType, std::vector<PackedHead>>> packed_cases{
           {BoxDecodeType::YoloV7, per_grid({{"head", 255}})},
+          // A class-like name does not make a combined head's depth the class count.
+          {BoxDecodeType::YoloV7, per_grid({{"class_score_", 255}})},
           {BoxDecodeType::YoloX,
            per_grid({{"bbox_", 4}, {"objectness_logit_", 1}, {"class_logit_", 80}})},
           {BoxDecodeType::YoloX, per_grid({{"out_a", 4}, {"out_b", 1}, {"out_c", 80}})},
           {BoxDecodeType::YoloV8, grouped_dfl},
           {BoxDecodeType::Yolo, {{"boxes", {80, 80, 4}}, {"scores", {80, 80, 80}}}}};
       for (const auto& [type, heads] : packed_cases)
-        for (int tile : {16, 512}) {
-          const auto finalized = finalize_boxdecode_static_contract(
-              make_packed_heads(type, heads, tile), type, std::nullopt, std::nullopt,
-              type == BoxDecodeType::YoloV8 ? BoxDecodeTypeOption::GroupedByRoleLogit
-                                            : BoxDecodeTypeOption::Auto,
-              0.25, 0.55, 100, 0, {});
-          require(finalized.num_classes == 80,
-                  "packed " + std::string(box_decode_type_token(type)) + " tile " +
-                      std::to_string(tile) + " was read as class depth " +
-                      std::to_string(finalized.num_classes));
-        }
+        // Tile 0 is dense storage: the slice is the whole head.
+        for (int tile : {16, 80, 512, 0})
+          for (int configured : {0, 80}) {
+            auto contract = make_packed_heads(type, heads, tile);
+            if (!tile) {
+              mark_storage(contract, BoxDecodeSourceStorageKind::DenseHwcPhysical);
+              for (auto& tensor : contract.tensors)
+                tensor.slice_shape = tensor.input_shape;
+            }
+            const auto finalized = finalize_boxdecode_static_contract(
+                contract, type, std::nullopt, std::nullopt,
+                type == BoxDecodeType::YoloV8 ? BoxDecodeTypeOption::GroupedByRoleLogit
+                                              : BoxDecodeTypeOption::Auto,
+                0.25, 0.55, 100, configured, {});
+            require(finalized.num_classes == 80,
+                    std::string(box_decode_type_token(type)) + " " +
+                        contract.tensors[0].logical_name + " tile " + std::to_string(tile) +
+                        " num_classes=" + std::to_string(configured) + " was read as class depth " +
+                        std::to_string(finalized.num_classes));
+          }
 
       // Named-node precedence is sentinel-aware: Auto/-1 inherit Model choices, while concrete
       // wire-format selections remain node-owned.

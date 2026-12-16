@@ -659,11 +659,14 @@ int main(int argc, char** argv) {
       contract.decoder(decoded);
       const TensorList boxes =
           Model(archive.string(), decoded).run(std::vector<cv::Mat>{images[0]}, timeout_ms);
-      const auto result = simaai::neat::decode_bbox_tensor(boxes.front(), images[0].cols,
-                                                           images[0].rows, decoded.top_k, false);
-      const auto people = std::count_if(result.boxes.begin(), result.boxes.end(),
-                                        [](const auto& box) { return box.class_id == 0; });
-      check(people > 0, "decoder finds a person", std::to_string(people) + " person boxes");
+      check(boxes.size() == 1, "decoder returns one BBOX tensor", std::to_string(boxes.size()));
+      if (boxes.size() == 1) {
+        const auto result = simaai::neat::decode_bbox_tensor(boxes.front(), images[0].cols,
+                                                             images[0].rows, decoded.top_k, false);
+        const auto people = std::count_if(result.boxes.begin(), result.boxes.end(),
+                                          [](const auto& box) { return box.class_id == 0; });
+        check(people > 0, "decoder finds a person", std::to_string(people) + " person boxes");
+      }
       // The class count is the class-head depth, never a selection of the first classes.
       for (int classes : {81, 79}) {
         decoded.num_classes = classes;
