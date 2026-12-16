@@ -37,9 +37,10 @@ struct SimaDecodeOptions {
   /// Raw output pixel format. For JPEG/MJPEG with `raw_output` on (the default), NV12 needs
   /// 4:2:0 frames and NV16 needs 4:2:2 frames. With `raw_output` off, every format except I420
   /// is decoded to NV12 first, so it needs 4:2:0 frames. When the decoder's source is a
-  /// `UsbCameraInput` that carries the camera's MJPEG sampling (as `usb_camera_info()` reports
-  /// it), `build()` reports a mismatch as `misconfig.media_format` before the pipeline starts;
-  /// set `out_format` to `usb_camera_info().decoded_format`.
+  /// `UsbCameraInput` that carries the camera's MJPEG sampling for its mode (as
+  /// `usb_camera_info()` reports it), `build()` reports a mismatch as `misconfig.media_format`
+  /// before the pipeline starts; set `out_format` to `usb_camera_info().decoded_format` and keep
+  /// `raw_output` on.
   FormatSpec out_format = FormatTag::NV12;
   std::string decoder_name; ///< Decoder element name override; empty = auto-pick.
   bool raw_output = true;   ///< If true, emit decoder-native raw buffers directly.

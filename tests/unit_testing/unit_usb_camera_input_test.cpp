@@ -321,7 +321,7 @@ void check_from_info() {
   // No such file: opening it would fail, so a match shows the device is not touched.
   const std::string device = (sys.root / "dev/video1").string();
   const UsbCameraInfo info{device, FormatTag::NV16, 0};
-  const auto from_info = uvc::camera_from_info(opt.camera_name, info, sys.root.string());
+  const auto from_info = uvc::camera_from_info(opt, info, sys.root.string());
   // What resolve_mjpeg_camera() returns for the same camera, after it read a frame.
   const uvc::ResolvedCamera probed{device, FormatTag::NV16, opt.camera_name, sys.root.string(), 0};
   const std::string fragment = uvc::camera_node(opt, from_info)->backend_fragment(0);
@@ -339,7 +339,7 @@ void check_from_info() {
 
   const auto stale = [&](const UsbCameraInfo& i, const std::string& label) {
     require_throws<std::runtime_error>(
-        [&] { (void)uvc::camera_from_info(opt.camera_name, i, sys.root.string()); },
+        [&] { (void)uvc::camera_from_info(opt, i, sys.root.string()); },
         "Call usb_camera_info again", label);
   };
   // Info for the metadata node, or renumbered: the capture node index no longer matches.
@@ -773,6 +773,29 @@ void check_decode_format_check() {
       linear(simaai::neat::nodes::Custom("videotestsrc ! jpegenc", simaai::neat::InputRole::Source),
              decode(FormatTag::NV12), true),
       "a source that does not know its sampling");
+
+  // Sampling read in another mode is unknown for this one: UsbCameraInput(opt, info) with info
+  // from another mode leaves the check to the decoder. Info without a mode keeps its sampling.
+  {
+    FakeSysfs sys;
+    sys.camera("3.1", {"video1"});
+    UsbCameraInfo info{(sys.root / "dev/video1").string(), FormatTag::NV12, 0};
+    const auto from_info = [&] {
+      return uvc::camera_node(opt, uvc::camera_from_info(opt, info, sys.root.string()));
+    };
+    info.width = 1280;
+    info.height = 720;
+    info.framerate_num = opt.framerate_num;
+    info.framerate_den = opt.framerate_den;
+    accepted(linear(from_info(), decode(FormatTag::NV16)), "sampling read in another mode");
+    info.width = opt.width;
+    info.height = opt.height;
+    refused(linear(from_info(), decode(FormatTag::NV16)), "JPEG 4:2:2 for out_format=NV16",
+            "JPEG 4:2:0", "sampling read in this mode");
+    info.width = info.height = info.framerate_num = info.framerate_den = 0;
+    refused(linear(from_info(), decode(FormatTag::NV16)), "JPEG 4:2:2 for out_format=NV16",
+            "JPEG 4:2:0", "sampling without a recorded mode");
+  }
 
   // A saved graph keeps no camera sampling: the loaded graph compiles with the same decoder
   // configuration, so the check is deferred to the decoder, not satisfied.

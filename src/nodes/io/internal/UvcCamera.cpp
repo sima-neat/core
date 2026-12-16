@@ -366,14 +366,20 @@ void require_still_connected(const ResolvedCamera& camera) {
                              "to open it.");
 }
 
-ResolvedCamera camera_from_info(const std::string& id, const UsbCameraInfo& info,
+ResolvedCamera camera_from_info(const UsbCameraInputOptions& opt, const UsbCameraInfo& info,
                                 const std::string& sysfs_root) {
+  const std::string& id = opt.camera_name;
   ResolvedCamera camera{info.device, info.decoded_format, id, sysfs_root, info.node_index};
   if (!still_connected(camera))
     throw std::runtime_error("UsbCameraInput: USB camera '" + id + "' is not at '" + info.device +
                              "' as its UsbCameraInfo says; it was unplugged, moved or renumbered "
                              "since, or the info is for another camera. Call usb_camera_info "
                              "again and pass the new info.");
+  // The sampling was read in the recorded mode; another mode may sample differently.
+  if (info.width != 0 &&
+      (info.width != opt.width || info.height != opt.height ||
+       info.framerate_num != opt.framerate_num || info.framerate_den != opt.framerate_den))
+    camera.sampling = FormatTag::Auto;
   return camera;
 }
 
