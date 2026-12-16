@@ -247,8 +247,8 @@ struct RunOptions {
    *   and `overflow_policy` is `DropIncoming`.
    * - `"overflow_keep_latest"`: `try_push` evicted the oldest waiting input to make room, under
    *   `KeepLatest`. The record describes the evicted input, not its replacement.
-   * - `"graph_push_rejected"`: a legacy `graph::GraphRun::push` failed (timeout, closed input or
-   *   stopped run).
+   * - `"graph_push_rejected"`: a legacy `graph::GraphRun::push` refused the sample, for example
+   *   on a timeout or a stopped run.
    * - `"pending_regime_cancelled"`: an input waiting for an input-format change was discarded
    *   because the next input returned to the current format.
    * - `"pending_regime_overwrite"`: an input waiting for an input-format change was replaced by
