@@ -274,8 +274,8 @@ struct PreprocessOptions {
   /// Original FP32 source multiplier (RGB/Gray before resize; YUV after its decode boundary).
   /// Presence selects fixed source arithmetic;
   /// normalize.mean/stddev then mean a post-resize subtraction/division, with no implied /255.
-  /// It applies with normalize On or Off. If other options select fixed arithmetic, this is
-  /// unset and normalize is Auto without statistics or a preset, the Model uses 1/255.
+  /// It applies with normalize On or Off. Unset under fixed arithmetic, Model image input with
+  /// normalize Auto and no has_explicit_stats or preset (bare mean/stddev too) gets 1/255.
   std::optional<float> rescale_factor;
   /// Original positive FP32 INT8 step, never reconstructed from a reciprocal.
   /// Model routes require agreement with the MPK quantizer; zero point stays model-owned.

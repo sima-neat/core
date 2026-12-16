@@ -78,7 +78,7 @@ opt.preprocess.normalize.enable = pyneat.AutoFlag.Off
 
 Якщо задано `preprocess.transforms`, перетворення замінюють ці параметри: натомість задайте `enable` як `Off` у перетворенні `Normalize`, а якщо його немає в списку, додайте його.
 
-Щоб побачити, як Model розв'язала параметр, прочитайте `resolved_preprocess_plan().effective.normalize`. Якщо задати `Model::Options::verbose.planner` або докладний вивід, планувальник також повідомить, що `Auto` розв'язано як On, і назве параметр, який це вимикає.
+Щоб побачити, як Model розв'язала параметр, прочитайте `resolved_preprocess_plan().effective.normalize`. Якщо задати `Model::Options::verbose.planner` або докладний вивід, планувальник також повідомить, коли застосовує це типове значення (`Auto` для вхідного зображення без `has_explicit_stats` чи пресета). Він назве параметр, який вимикає нормалізацію, або, якщо задано `rescale_factor`, повідомить, що цей коефіцієнт визначає масштаб пікселів.
 
 ## Фіксована арифметика джерела {#fixed-source-arithmetic}
 
@@ -107,7 +107,7 @@ p.floating_conversion = pyneat.PreprocFloatingConversion.NearestEven
 model = pyneat.Model("/path/to/bf16_model.tar.gz", options)
 ```
 
-Для RGB/Gray `rescale_factor` множить пікселі до зміни розміру; увімкнена нормалізація потім віднімає `normalize.mean` і ділить на `normalize.stddev`. Цей шлях не додає неявне `/255`. Коефіцієнт діє незалежно від того, увімкнено нормалізацію чи ні, тож саме він задає масштаб пікселів: з коефіцієнтом `1` `Auto` не ділить на 255, а з `1/255` `Off` не повертає сирі пікселі. Для немасштабованих пікселів задайте коефіцієнт `1`. Лише якщо `rescale_factor` не задано, а `normalize.enable` залишено в `Auto` без статистик чи пресета, Model використовує `1/255`. Зберігайте початкові коефіцієнти FP32, не перетворюючи їх на старі афінні параметри. Фіксована арифметика підтримує `NO_SCALING`, `NEAREST` і `BILINEAR_ANTIALIASED`, але не звичайну bilinear чи bicubic.
+Для RGB/Gray `rescale_factor` множить пікселі до зміни розміру; увімкнена нормалізація потім віднімає `normalize.mean` і ділить на `normalize.stddev`. Цей шлях не додає неявне `/255`. Коефіцієнт діє незалежно від того, увімкнено нормалізацію чи ні, тож саме він задає масштаб пікселів: з коефіцієнтом `1` `Auto` не ділить на 255, а з `1/255` `Off` не повертає сирі пікселі. Для немасштабованих пікселів задайте коефіцієнт `1`. Лише якщо `rescale_factor` не задано, а `normalize.enable` залишено в `Auto` без `has_explicit_stats` чи пресета, Model використовує `1/255`, зокрема й тоді, коли `normalize.mean` і `normalize.stddev` задано без `has_explicit_stats`. В інших випадках увімкнена нормалізація потребує коефіцієнта від вас. Зберігайте початкові коефіцієнти FP32, не перетворюючи їх на старі афінні параметри. Фіксована арифметика підтримує `NO_SCALING`, `NEAREST` і `BILINEAR_ANTIALIASED`, але не звичайну bilinear чи bicubic.
 
 BF16 за замовчуванням і далі використовує відсікання. Лише явне `PreprocFloatingConversion.NearestEven` обирає округлення до найближчого парного. Окремий `PreprocOptions.output_dtype="FP16"` обирає binary16, який завжди використовує таке округлення. Окремий `PreprocOptions` має ті самі фіксовані параметри. `NormalizationOptions` також приймає `rescale_factor` і `floating_conversion`, а `ResizeInterpolation.BilinearAntialiased` обирає інтерполяцію для `nodes.resize`.
 

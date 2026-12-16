@@ -78,7 +78,7 @@ opt.preprocess.normalize.enable = pyneat.AutoFlag.Off
 
 If you set `preprocess.transforms`, the transforms replace these settings: set `enable` to `Off` on the `Normalize` transform instead, and add one if the list has none.
 
-To see what a Model resolved, read `resolved_preprocess_plan().effective.normalize`. With `Model::Options::verbose.planner` or verbose output set, the planner also reports when `Auto` resolved On and names the setting that turns it off.
+To see what a Model resolved, read `resolved_preprocess_plan().effective.normalize`. With `Model::Options::verbose.planner` or verbose output set, the planner also reports when it applies this default (`Auto` on image input without `has_explicit_stats` or a preset). It names the setting that turns normalization off or, with an authored `rescale_factor`, says that this factor sets the pixel scale.
 
 ## Fixed source arithmetic {#fixed-source-arithmetic}
 
@@ -107,7 +107,7 @@ p.floating_conversion = pyneat.PreprocFloatingConversion.NearestEven
 model = pyneat.Model("/path/to/bf16_model.tar.gz", options)
 ```
 
-For RGB/Gray, `rescale_factor` multiplies source pixels before resizing; enabled normalization then subtracts `normalize.mean` and divides by `normalize.stddev` after resizing. No implicit `/255` is added on this route. The factor applies whether normalization is on or off, so it sets the pixel scale: with a factor of `1`, `Auto` does not divide by 255, and with `1/255`, `Off` does not restore raw pixels. Set the factor to `1` for unscaled input. Only when you set no `rescale_factor` and leave `normalize.enable` at `Auto` without statistics or a preset does a Model use `1/255`. Preserve the original FP32 coefficients rather than converting them to legacy affine parameters. The fixed arithmetic supports `NO_SCALING`, `NEAREST` and `BILINEAR_ANTIALIASED`, not ordinary bilinear or bicubic.
+For RGB/Gray, `rescale_factor` multiplies source pixels before resizing; enabled normalization then subtracts `normalize.mean` and divides by `normalize.stddev` after resizing. No implicit `/255` is added on this route. The factor applies whether normalization is on or off, so it sets the pixel scale: with a factor of `1`, `Auto` does not divide by 255, and with `1/255`, `Off` does not restore raw pixels. Set the factor to `1` for unscaled input. Only when you set no `rescale_factor` and leave `normalize.enable` at `Auto` without `has_explicit_stats` or a preset does a Model use `1/255`, also when you set `normalize.mean` and `normalize.stddev` without `has_explicit_stats`. Otherwise, enabled normalization needs the factor from you. Preserve the original FP32 coefficients rather than converting them to legacy affine parameters. The fixed arithmetic supports `NO_SCALING`, `NEAREST` and `BILINEAR_ANTIALIASED`, not ordinary bilinear or bicubic.
 
 BF16 still truncates by default; only explicit `PreprocFloatingConversion.NearestEven` selects nearest-even. Standalone `PreprocOptions.output_dtype="FP16"` selects binary16, which always rounds nearest-even. The same fixed options are available on standalone `PreprocOptions`; `NormalizationOptions` also accepts `rescale_factor` and `floating_conversion`, and `ResizeInterpolation.BilinearAntialiased` selects the sampler on `nodes.resize`.
 

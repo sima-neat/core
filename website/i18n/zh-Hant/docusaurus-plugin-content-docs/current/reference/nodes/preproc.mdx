@@ -78,7 +78,7 @@ opt.preprocess.normalize.enable = pyneat.AutoFlag.Off
 
 若設定了 `preprocess.transforms`，轉換會取代這些設定：請改為將 `Normalize` 轉換的 `enable` 設為 `Off`；若清單中沒有，請新增一個。
 
-若要查看 Model 的解析結果，請讀取 `resolved_preprocess_plan().effective.normalize`。設定 `Model::Options::verbose.planner` 或詳細輸出後，規劃器也會在 `Auto` 解析為 On 時提出說明，並指出關閉它的設定。
+若要查看 Model 的解析結果，請讀取 `resolved_preprocess_plan().effective.normalize`。設定 `Model::Options::verbose.planner` 或詳細輸出後，規劃器也會在套用此預設行為時（影像輸入為 `Auto`，且沒有 `has_explicit_stats` 或預設）提出說明。它會指出關閉正規化的設定；若您指定了 `rescale_factor`，則說明由該係數決定像素尺度。
 
 ## 固定順序的來源運算 {#fixed-source-arithmetic}
 
@@ -107,7 +107,7 @@ p.floating_conversion = pyneat.PreprocFloatingConversion.NearestEven
 model = pyneat.Model("/path/to/bf16_model.tar.gz", options)
 ```
 
-對 RGB/Gray，`rescale_factor` 會在縮放尺寸前乘上來源像素；啟用的正規化接著在縮放後減去 `normalize.mean`，再除以 `normalize.stddev`。此路徑不會隱含加入 `/255`。無論正規化開啟或關閉，此係數都會套用，因此由它決定像素尺度：係數為 `1` 時，`Auto` 不會除以 255；係數為 `1/255` 時，`Off` 也不會還原原始像素。若保留原始像素範圍，請將係數設為 `1`。只有在未設定 `rescale_factor`，且 `normalize.enable` 保持為沒有統計值或預設的 `Auto` 時，Model 才會使用 `1/255`。請保留原始 FP32 係數，不要折疊成舊版仿射參數。固定運算支援 `NO_SCALING`、`NEAREST`、`BILINEAR_ANTIALIASED`，不支援一般 bilinear 或 bicubic。
+對 RGB/Gray，`rescale_factor` 會在縮放尺寸前乘上來源像素；啟用的正規化接著在縮放後減去 `normalize.mean`，再除以 `normalize.stddev`。此路徑不會隱含加入 `/255`。無論正規化開啟或關閉，此係數都會套用，因此由它決定像素尺度：係數為 `1` 時，`Auto` 不會除以 255；係數為 `1/255` 時，`Off` 也不會還原原始像素。若保留原始像素範圍，請將係數設為 `1`。只有在未設定 `rescale_factor`，且 `normalize.enable` 保持為 `Auto`、沒有 `has_explicit_stats` 或預設時，Model 才會使用 `1/255`；以 `normalize.mean` 與 `normalize.stddev` 設定統計值但未設定 `has_explicit_stats` 時也是如此。其他情況下，啟用的正規化需要您自行設定係數。請保留原始 FP32 係數，不要折疊成舊版仿射參數。固定運算支援 `NO_SCALING`、`NEAREST`、`BILINEAR_ANTIALIASED`，不支援一般 bilinear 或 bicubic。
 
 BF16 預設仍使用截斷。只有明確指定 `PreprocFloatingConversion.NearestEven` 才會使用最接近偶數捨入。獨立的 `PreprocOptions.output_dtype="FP16"` 會選擇 binary16，且一律使用最接近偶數捨入。獨立 `PreprocOptions` 也提供相同固定選項；`NormalizationOptions` 另接受 `rescale_factor` 與 `floating_conversion`，而 `ResizeInterpolation.BilinearAntialiased` 可選擇 `nodes.resize` 的取樣方式。
 
