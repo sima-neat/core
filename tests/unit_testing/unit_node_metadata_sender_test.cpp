@@ -367,7 +367,7 @@ RUN_TEST(
                        "MetadataSender refused-port send error mismatch");
 
       constexpr int kRefusedPorts[][2] = {{91000, 0}, {65536, 9100}, {9100, 56436}, {65535, 1},
-                                          {0, 0},     {-1, 0},       {INT_MAX, 1}};
+                                          {0, 0},     {-1, 0},       {INT_MAX, 1},  {INT_MIN, -1}};
       for (const auto& [port_base, channel] : kRefusedPorts) {
         const std::string label = std::to_string(port_base) + " + " + std::to_string(channel);
         simaai::neat::MetadataSenderOptions refused_opt;
