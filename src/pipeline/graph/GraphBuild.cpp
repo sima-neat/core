@@ -1252,9 +1252,9 @@ static void dump_node_debug_options(const std::vector<std::shared_ptr<Node>>& no
       const auto& opt = pre->options();
       std::ostringstream os;
       os << "[OPTS]   Preproc config=\"" << pre->config_path() << "\""
-         << " input=" << opt.input_width() << "x" << opt.input_height()
-         << " fmt=" << opt.input_img_type << " output=" << opt.output_width() << "x"
-         << opt.output_height() << " out_fmt=" << opt.output_img_type
+         << " next_cpu=" << opt.next_cpu << " input=" << opt.input_width() << "x"
+         << opt.input_height() << " fmt=" << opt.input_img_type << " output=" << opt.output_width()
+         << "x" << opt.output_height() << " out_fmt=" << opt.output_img_type
          << " normalize=" << (opt.normalize ? "true" : "false")
          << " tessellate=" << (opt.tessellate ? "true" : "false")
          << " num_buffers=" << opt.num_buffers;
