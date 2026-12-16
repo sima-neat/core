@@ -773,9 +773,15 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
     effective.enable = AutoFlag::On;
   }
 
+  // An image route fits frames through the Preproc even when no resize field is set.
+  const bool resize_inferred_for_image =
+      effective.kind == InputKind::Image && effective.resize.enable == AutoFlag::Auto &&
+      !resize_configured(effective.resize) && effective.preset != NormalizePreset::COCO_YOLO &&
+      effective.quantize.enable != AutoFlag::On && effective.tessellate.enable != AutoFlag::On;
   bool resize_enabled = resolve_step_enabled(effective.resize.enable,
                                              resize_configured(effective.resize) ||
-                                                 effective.preset == NormalizePreset::COCO_YOLO);
+                                                 effective.preset == NormalizePreset::COCO_YOLO ||
+                                                 resize_inferred_for_image);
   bool color_enabled = resolve_step_enabled(effective.color_convert.enable,
                                             color_formats_configured(effective.color_convert));
   bool layout_enabled =
@@ -863,6 +869,10 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
   const AutoFlag requested_tess_flag = effective.tessellate.enable;
 
   effective.resize.enable = resize_enabled ? AutoFlag::On : AutoFlag::Off;
+  // The Model-managed Preproc fills an inferred letterbox with its node default 0; the
+  // ResizeSpec default 114 applies to requested resizes.
+  if (resize_enabled && resize_inferred_for_image)
+    effective.resize.pad_value = 0;
   effective.color_convert.enable = color_enabled ? AutoFlag::On : AutoFlag::Off;
   effective.layout_convert.enable = layout_enabled ? AutoFlag::On : AutoFlag::Off;
   effective.normalize.enable = normalize_enabled ? AutoFlag::On : AutoFlag::Off;

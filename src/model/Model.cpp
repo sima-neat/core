@@ -1560,6 +1560,13 @@ bool user_explicit_off(const PreprocessOptions& request, bool transforms_overrid
   return false;
 }
 
+bool image_route_resize_explicit_off(const internal::PreprocessPlannerResult& plan) {
+  return plan.resolved_plan.requested.kind == InputKind::Image &&
+         route_uses_image_ingress(plan.session_route_plan) &&
+         user_explicit_off(plan.resolved_plan.requested, plan.resolved_plan.transforms_override,
+                           TransformType::Resize);
+}
+
 template <typename ContractT>
 bool populate_spec_from_route_contract(const ContractT& contract, TensorSpec* spec) {
   if (!spec || !contract.valid) {
@@ -4450,6 +4457,16 @@ internal::PreprocessPlannerResult build_preprocess_plan(const std::string& tar_g
     }
   }
 
+  // An image route whose resize the caller switched off serves only model-sized frames.
+  if (image_route_resize_explicit_off(plan)) {
+    if (capability.mla_input_dims.width > 0) {
+      plan.modelpack_max_width = capability.mla_input_dims.width;
+    }
+    if (capability.mla_input_dims.height > 0) {
+      plan.modelpack_max_height = capability.mla_input_dims.height;
+    }
+  }
+
   if (!plan.include_preprocess_stage) {
     plan.resolved_plan.enabled = false;
     plan.resolved_plan.graph_family = PreprocessGraphFamily::Disabled;
@@ -6455,6 +6472,29 @@ InputInfo require_input_info(const InputInfo& info, bool tensor_mode) {
   return info;
 }
 
+void require_model_sized_seed_when_resize_off(const internal::PreprocessPlannerResult& plan,
+                                              const InputInfo& input) {
+  if (!image_route_resize_explicit_off(plan)) {
+    return;
+  }
+  const auto& mla = plan.resolved_plan.mla_contract;
+  if (mla.width <= 0 || mla.height <= 0) {
+    return;
+  }
+  if (input.width == mla.width && input.height == mla.height) {
+    return;
+  }
+  const std::string model_size = std::to_string(mla.width) + "x" + std::to_string(mla.height);
+  throw_model_error(
+      error_codes::kInputShape,
+      "Model::build: preprocess.resize.enable is Off, so frames must match the model input size; "
+      "got a " +
+          std::to_string(input.width) + "x" + std::to_string(input.height) + " frame for a " +
+          model_size + " model input.",
+      "Leave preprocess.resize.enable at Auto or set it On to fit other frame sizes, or send " +
+          model_size + " frames.");
+}
+
 std::string tensor_appsrc_format_for_plan(const internal::PreprocessPlannerResult& plan,
                                           const InputOptions& src_opt) {
   std::string format =
@@ -6634,6 +6674,9 @@ build_pipeline_nodes(const Model& model, const internal::ModelPack& pack, const 
   if (popt.include_input) {
     if (input) {
       src_opt = appsrc_from_info(require_input_info(*input, tensor_mode));
+      if (!externalize_preprocess) {
+        require_model_sized_seed_when_resize_off(plan, *input);
+      }
       // A seed supplies the current shape, not the model's input capacity.
       const InputOptions capacity = pack.input_appsrc_options(tensor_mode);
       src_opt.max_width = capacity.max_width;

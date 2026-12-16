@@ -224,6 +224,37 @@ RUN_TEST(
                 "planner: COCO_YOLO stddev must default to 1");
       }
 
+      // An image route with no resize configured declares the centered letterbox it performs.
+      {
+        Model::Options opt;
+        opt.preprocess.kind = InputKind::Image;
+        const auto& resize = plan_preprocess(opt, caps).resolved_plan.effective.resize;
+        require(resize.enable == AutoFlag::On, "planner: image kind must infer the resize");
+        require(resize.pad_value == 0, "planner: inferred resize must pad with 0");
+        require(resize.mode == ResizeMode::Letterbox &&
+                    resize.placement == LetterboxPlacement::Center,
+                "planner: inferred resize must be a centered letterbox");
+
+        opt.preprocess.resize.enable = AutoFlag::Off;
+        require(plan_preprocess(opt, caps).resolved_plan.effective.resize.enable == AutoFlag::Off,
+                "planner: explicit resize Off must stay Off");
+        opt.preprocess.resize.enable = AutoFlag::On;
+        require(plan_preprocess(opt, caps).resolved_plan.effective.resize.pad_value == 114,
+                "planner: explicit resize On must keep the default pad");
+
+        // Families without a resize step stay valid for an image kind.
+        PreprocessCapabilities no_resize_caps = caps;
+        no_resize_caps.quant.supports_resize = false;
+        no_resize_caps.tess.supports_resize = false;
+        no_resize_caps.quanttess.supports_resize = false;
+        opt.preprocess.resize = {};
+        opt.preprocess.quantize.enable = AutoFlag::On;
+        (void)plan_preprocess(opt, no_resize_caps);
+        opt.preprocess.quantize.enable = AutoFlag::Auto;
+        opt.preprocess.tessellate.enable = AutoFlag::On;
+        (void)plan_preprocess(opt, no_resize_caps);
+      }
+
       // The EfficientSAM3 encoder recipe applies statistics only when marked explicit.
       {
         Model::Options opt;

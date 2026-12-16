@@ -352,6 +352,119 @@ std::vector<int> shape3(int h, int w, int c) {
   return out;
 }
 
+simaai::neat::Tensor make_cpu_rgb_tensor(int width, int height) {
+  simaai::neat::Tensor t;
+  t.dtype = simaai::neat::TensorDType::UInt8;
+  t.layout = simaai::neat::TensorLayout::HWC;
+  t.shape = {height, width, 3};
+  t.device = {simaai::neat::DeviceType::CPU, 0};
+  t.storage = simaai::neat::make_cpu_owned_storage(static_cast<std::size_t>(width) * height * 3);
+  t.semantic.image = simaai::neat::ImageSpec{simaai::neat::ImageSpec::PixelFormat::RGB, ""};
+  return t;
+}
+
+simaai::neat::Model::Options image_options_with_capacity(int width, int height) {
+  simaai::neat::Model::Options options;
+  options.preprocess.kind = simaai::neat::InputKind::Image;
+  options.preprocess.input_max_width = width;
+  options.preprocess.input_max_height = height;
+  options.preprocess.input_max_depth = 3;
+  return options;
+}
+
+// An image route with no resize configured must declare the fit it performs into the model
+// input, and hand the Preproc stage the same resize.
+void check_image_route_declares_inferred_resize() {
+  using namespace simaai::neat;
+  const auto fixture = make_preproc_fixture("image_route_inferred_resize");
+  Model model(fixture.tar_path, image_options_with_capacity(700, 577));
+  const auto plan = model.resolved_preprocess_plan();
+  const auto& resize = plan.effective.resize;
+  require(resize.enable == AutoFlag::On, "image route under resize Auto must resolve resize On");
+  require(plan.enabled && plan.graph_family != PreprocessGraphFamily::Disabled,
+          "image route under resize Auto must not report preprocessing as disabled");
+  require(resize.mode == ResizeMode::Letterbox && resize.placement == LetterboxPlacement::Center,
+          "inferred resize must be a centered letterbox");
+  const std::string pad = std::to_string(resize.pad_value);
+  require(resize.pad_value == 0, "inferred letterbox must pad with 0, got " + pad);
+  require(resize.width == 640 && resize.height == 640,
+          "inferred resize must target the model input");
+  require(!plan.explicit_knobs.resize, "inferred resize must not be reported as explicit");
+  require(model.preprocess_requirements().has_preproc_stage,
+          "image route with an inferred resize must report a Preproc stage");
+
+  const PreprocOptions stage(model);
+  require(stage.pad_value == resize.pad_value, "Preproc stage pad must match the resolved plan");
+  require(stage.output_width() == 640 && stage.output_height() == 640,
+          "Preproc stage must output the model input size");
+
+  // Under Auto the capacity stays the configured input_max.
+  const auto appsrc = model.input_appsrc_options(false);
+  require(appsrc.max_width == 700 && appsrc.max_height == 577,
+          "resize Auto must keep the configured input capacity");
+}
+
+// An explicit Off must not leave room for frames that would be fitted silently.
+void check_explicit_resize_off_refuses_other_sizes() {
+  using namespace simaai::neat;
+  const auto fixture = make_preproc_fixture("image_route_resize_off");
+  auto options = image_options_with_capacity(700, 577);
+  options.preprocess.resize.enable = AutoFlag::Off;
+  Model model(fixture.tar_path, options);
+
+  const auto appsrc = model.input_appsrc_options(false);
+  require(appsrc.max_width == 640 && appsrc.max_height == 640,
+          "resize Off must pin the input capacity to the model input, got " +
+              std::to_string(appsrc.max_width) + "x" + std::to_string(appsrc.max_height));
+
+  for (const auto& size : {std::pair<int, int>{700, 577}, std::pair<int, int>{320, 240}}) {
+    const auto frame = std::to_string(size.first) + "x" + std::to_string(size.second);
+    bool threw = false;
+    try {
+      (void)model.build(TensorList{make_cpu_rgb_tensor(size.first, size.second)});
+    } catch (const NeatError& e) {
+      threw = true;
+      const std::string what = e.what();
+      require(e.report().error_code == "misconfig.input_shape",
+              "frame " + frame + " must be refused with misconfig.input_shape, got " +
+                  e.report().error_code + ": " + what);
+      require_contains(what, frame, "refusal must name the frame size");
+      require_contains(what, "640x640", "refusal must name the model input size");
+      require_not_contains(what, "input_max", "refusal must not suggest raising input_max");
+    }
+    require(threw, "frame " + frame + " must be refused under resize Off");
+  }
+}
+
+// Behaviour that must stay as it is around the inferred resize.
+void check_resize_inference_leaves_other_routes_alone() {
+  using namespace simaai::neat;
+  const auto fixture = make_preproc_fixture("image_route_resize_guards");
+
+  Model::Options options;
+  options.preprocess.kind = InputKind::Tensor;
+  require(Model(fixture.tar_path, options).resolved_preprocess_plan().effective.resize.enable ==
+              AutoFlag::Off,
+          "tensor route must not infer a resize");
+
+  options = {};
+  require(Model(fixture.tar_path, options).resolved_preprocess_plan().effective.resize.enable ==
+              AutoFlag::Off,
+          "default kind must not infer a resize");
+
+  options = image_options_with_capacity(700, 577);
+  options.preprocess.resize.enable = AutoFlag::On;
+  Model enabled(fixture.tar_path, options);
+  require(enabled.resolved_preprocess_plan().effective.resize.pad_value == 114,
+          "explicit resize On must keep the default pad");
+  require(enabled.input_appsrc_options(false).max_width == 700,
+          "explicit resize On must keep the configured capacity");
+
+  options = {};
+  options.preprocess.kind = InputKind::Image;
+  (void)Model(fixture.tar_path, options);
+}
+
 } // namespace
 
 RUN_TEST(
@@ -1256,4 +1369,8 @@ RUN_TEST(
 #endif
         }
       }
+
+      check_image_route_declares_inferred_resize();
+      check_explicit_resize_off_refuses_other_sizes();
+      check_resize_inference_leaves_other_routes_alone();
     }));
