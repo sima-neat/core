@@ -18,6 +18,7 @@ SiMa.ai Neat Library のリリースノート。
 - Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`OutputOptions` と `Model::RouteOptions` にフィールドが追加されました。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
 - C++ と Python の `queue_depth` の既定値は `-1` になりました。プリセットに従う場合は未設定のままにします。4 を明示すると、以前の `Realtime` の 2、`Reliable` の 8、同期実行の 1 の代わりに、いずれも 4 になります。深さを設定しない場合、ブランチ、または名前付き入力／出力を持つ非同期グラフでは全出力が共有するデバイス上サンプル上限が `Realtime` で 4（以前は 6）、`Balanced` で 6、`Reliable` で 10（以前は 6）になります。名前のない単純な線形グラフはセグメント単位のウィンドウを維持します。
 - PyNeat で `Sample.tensor` または `Sample.tensors` を読み取ると、テンソルのメタデータがコピーされるようになりました。メタデータを編集したら、テンソルまたはリストをサンプルに代入し直してください。テンソルのデータは引き続き共有されます。
+- 画像入力が 1 つで画像の前処理（`preprocess.kind = Image`）を使うモデルで、`Model.build`、`Model.run`、`Model.execution_plan` に複数の入力を渡したり、`ModelRunner.run`、`ModelRunner.push`、`ModelRunner.push_tensors`、`ModelRunner.try_push_tensors` に誤った数のテンソルを渡したりすると、`error_code == "misconfig.input_shape"` の `pyneat.NeatError` が発生するようになりました。`Model.run` では、テンソルのリストを渡すすべての呼び出しと、サンプルのリストを渡す初回の呼び出しに当てはまります。4 つの `ModelRunner` メソッドは、空のテンソルリストに対してもこのエラーを報告します。画像入力が複数あるモデルでは、`Model.build`、`Model.run`、`Model.execution_plan` にテンソルリストを渡すと、引き続き `RuntimeError` が発生します。`RuntimeError` を捕捉するハンドラーや以前のメッセージを照合するハンドラーは、`pyneat.NeatError` を捕捉して `error_code` を確認するように更新してください。
 
 ### グラフの出力名 {#v070-graph-outputs}
 

@@ -18,6 +18,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `OutputOptions`와 `Model::RouteOptions`에 필드가 추가되었습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
 - C++ 및 Python의 `queue_depth` 기본값이 `-1`로 바뀌었습니다. 프리셋을 따르려면 설정하지 마세요. 4를 명시하면 `Realtime`의 2, `Reliable`의 8, 동기 실행의 1 대신 모두 4를 사용합니다. 깊이를 설정하지 않은 경우 분기 또는 이름이 지정된 입력이나 출력이 있는 비동기 그래프는 모든 출력이 공유하는 장치 기반 샘플 한도로 `Realtime` 4개(이전 6개), `Balanced` 6개, `Reliable` 10개(이전 6개)를 사용합니다. 이름 없는 단순 선형 그래프는 세그먼트별 한도를 유지합니다.
 - 이제 PyNeat에서 `Sample.tensor` 또는 `Sample.tensors`를 읽으면 텐서 메타데이터가 복사됩니다. 메타데이터를 수정한 후 텐서 또는 목록을 샘플에 다시 할당하세요. 텐서 데이터는 계속 공유됩니다.
+- 이미지 입력이 하나이고 이미지 전처리(`preprocess.kind = Image`)를 사용하는 모델에서 `Model.build`, `Model.run` 또는 `Model.execution_plan`에 입력을 두 개 이상 전달하거나 `ModelRunner.run`, `ModelRunner.push`, `ModelRunner.push_tensors` 또는 `ModelRunner.try_push_tensors`에 잘못된 개수의 텐서를 전달하면 이제 `error_code == "misconfig.input_shape"`인 `pyneat.NeatError`가 발생합니다. `Model.run`에서는 텐서 목록을 전달하는 모든 호출과 샘플 목록을 전달하는 첫 호출에 적용됩니다. 네 가지 `ModelRunner` 메서드는 빈 텐서 목록에 대해서도 이 오류를 보고합니다. 이미지 입력이 여러 개인 모델에서는 `Model.build`, `Model.run` 또는 `Model.execution_plan`에 텐서 목록을 전달하면 계속 `RuntimeError`가 발생합니다. `RuntimeError`를 처리하거나 이전 메시지와 비교하는 핸들러는 `pyneat.NeatError`를 처리하고 `error_code`를 확인하도록 수정하세요.
 
 ### 그래프 출력 이름 {#v070-graph-outputs}
 

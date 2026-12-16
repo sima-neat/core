@@ -18,6 +18,7 @@ SiMa.ai Neat Library 的版本資訊。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions` 和 `Model::RouteOptions` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - C++ 和 Python 的 `queue_depth` 預設值現為 `-1`。若要沿用預設組態，請勿設定此值。明確指定 4 時，現在在 `Realtime` 下為 4（先前為 2）、在 `Reliable` 下為 4（先前為 8），同步執行也為 4（先前為 1）。未設定深度時，具有分支或具名輸入／輸出的非同步圖形會由所有輸出共用裝置記憶體樣本上限：`Realtime` 為 4 個（先前為 6 個）、`Balanced` 為 6 個、`Reliable` 為 10 個（先前為 6 個）。沒有名稱的簡單線性圖形維持區段本身的視窗。
 - 現在讀取 `Sample.tensor` 或 `Sample.tensors` 時，PyNeat 會複製張量的中繼資料。編輯中繼資料後，請將張量或清單指派回樣本的欄位。張量資料仍會共用。
+- 若只有一個影像輸入的模型使用影像前處理（`preprocess.kind = Image`），現在將多個輸入傳給 `Model.build`、`Model.run` 或 `Model.execution_plan`，或將數量錯誤的張量傳給 `ModelRunner.run`、`ModelRunner.push`、`ModelRunner.push_tensors` 或 `ModelRunner.try_push_tensors`，會引發 `error_code == "misconfig.input_shape"` 的 `pyneat.NeatError`。對於 `Model.run`，這適用於每次以張量清單進行的呼叫，以及第一次以樣本清單進行的呼叫。這四個 `ModelRunner` 方法對空的張量清單也會回報此錯誤。對於有多個影像輸入的模型，將張量清單傳給 `Model.build`、`Model.run` 或 `Model.execution_plan` 仍會引發 `RuntimeError`。請將捕捉 `RuntimeError` 或比對先前訊息的處理常式改為捕捉 `pyneat.NeatError` 並檢查 `error_code`。
 
 ### 圖形輸出名稱 {#v070-graph-outputs}
 
