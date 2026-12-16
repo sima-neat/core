@@ -637,7 +637,8 @@ void check_decode_format_check() {
     return simaai::neat::runtime::compile_public_graph(graph, simaai::neat::RunOptions{});
   };
   const auto refused = [&](const Graph& graph, const std::string& expected,
-                           const std::string& received, const std::string& label) {
+                           const std::string& received, const std::string& label,
+                           const std::string& decoder = "SimaDecode (node ") {
     try {
       (void)compile(graph);
     } catch (const simaai::neat::NeatError& e) {
@@ -645,7 +646,7 @@ void check_decode_format_check() {
               label + ": error code " + e.report().error_code);
       require_contains(e.what(), "Expected format: " + expected, label);
       require_contains(e.what(), "Received format: " + received, label);
-      require_contains(e.what(), "SimaDecode", label + ": names the decoder");
+      require_contains(e.what(), decoder, label + ": names the decoder");
       require_contains(e.what(), "UsbCameraInput '" + opt.camera_name + "'",
                        label + ": names the camera");
       require_contains(e.report().repro_note, "usb_camera_info().decoded_format", label);
@@ -722,15 +723,15 @@ void check_decode_format_check() {
     return graph;
   };
   refused(shared_parse(FormatTag::NV16, FormatTag::NV12), from_422, "JPEG 4:2:2",
-          "shared JpegParse, second decoder mismatched");
+          "shared JpegParse, second decoder mismatched", "SimaDecode (node 4)");
   refused(shared_parse(FormatTag::NV12, FormatTag::NV16), from_422, "JPEG 4:2:2",
-          "shared JpegParse, first decoder mismatched");
+          "shared JpegParse, first decoder mismatched", "SimaDecode (node 2)");
   accepted(shared_parse(FormatTag::NV16, FormatTag::NV16), "shared JpegParse, both matching");
 
   // Two cameras converging on one JpegParse: the camera whose sampling is refused is named.
   {
     auto other = opt;
-    other.camera_name = "/base/pci@7000000000-3.2:1.0-046d:08e5";
+    other.camera_name = "/base/pci@7000000000-3.2:1.0-1234:5678";
     other.buffer_name = "camera2";
     const auto parse = simaai::neat::nodes::JpegParse();
     Graph graph("usb_camera_converging");
@@ -742,16 +743,22 @@ void check_decode_format_check() {
                        "UsbCameraInput '" + other.camera_name + "'");
   }
 
-  // A JpegParse cycle that the camera reaches still ends in the compiler's DAG error.
-  const auto first_parse = simaai::neat::nodes::JpegParse();
-  const auto second_parse = simaai::neat::nodes::JpegParse();
-  Graph cycle("jpeg_parse_cycle");
-  cycle.connect(camera(FormatTag::NV16), first_parse);
-  cycle.connect(first_parse, second_parse);
-  cycle.connect(second_parse, first_parse);
-  cycle.connect(second_parse, simaai::neat::nodes::SimaDecode(decode(FormatTag::NV16)));
-  require_throws<std::exception>([&] { (void)compile(cycle); }, "graph must be a DAG",
-                                 "JpegParse cycle");
+  // The walk ends on a JpegParse cycle that the camera reaches. With a matching decoder the
+  // compiler's DAG error follows; a mismatched one is reported first, as the source-name check
+  // before it does for its own error.
+  const auto parse_cycle = [&](FormatTag out) {
+    const auto first_parse = simaai::neat::nodes::JpegParse();
+    const auto second_parse = simaai::neat::nodes::JpegParse();
+    Graph cycle("jpeg_parse_cycle");
+    cycle.connect(camera(FormatTag::NV16), first_parse);
+    cycle.connect(first_parse, second_parse);
+    cycle.connect(second_parse, first_parse);
+    cycle.connect(second_parse, simaai::neat::nodes::SimaDecode(decode(out)));
+    return cycle;
+  };
+  require_throws<std::exception>([&] { (void)compile(parse_cycle(FormatTag::NV16)); },
+                                 "graph must be a DAG", "JpegParse cycle");
+  refused(parse_cycle(FormatTag::NV12), from_422, "JPEG 4:2:2", "JpegParse cycle, mismatched");
 
   // A raw_output format the decoder cannot write keeps SimaDecode's own error.
   require_throws<std::invalid_argument>(
@@ -805,11 +812,16 @@ void check_decode_format_check() {
   char tmpl[] = "/tmp/usb_camera_decode_XXXXXX";
   const char* made = ::mkdtemp(tmpl);
   require(made != nullptr, "mkdtemp for the saved graph");
-  const fs::path dir(made);
-  const std::string path = (dir / "graph.json").string();
+  const struct RemovedDir {
+    fs::path root;
+    ~RemovedDir() {
+      std::error_code ec;
+      fs::remove_all(root, ec);
+    }
+  } dir{made};
+  const std::string path = (dir.root / "graph.json").string();
   original.save(path);
   const Graph loaded = Graph::load(path);
-  fs::remove_all(dir);
   const std::string fragment = decoder_fragment(loaded);
   for (const char* property : {"dec-type=mjpeg", "zero-copy-output=true", "dec-fmt=NV12"})
     require_contains(fragment, property, "the loaded decoder keeps the refused configuration");
