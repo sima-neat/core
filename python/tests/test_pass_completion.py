@@ -65,6 +65,8 @@ def test_measure_options_logical_batch_size_defaults_to_automatic():
   assert opt.logical_batch_size == 0
   opt.logical_batch_size = 1
   assert opt.logical_batch_size == 1
+  # A report holds the value a measurement used, never the automatic request.
+  assert pyneat.MeasureReport().options.logical_batch_size == 1
 
 
 def test_measure_plugin_latency_attribution_fields():

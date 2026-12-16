@@ -166,7 +166,7 @@ struct BenchmarkReport {
  * Per-run benchmark geometry takes precedence over deprecated model-construction BoxDecode hints.
  */
 struct BenchmarkOptions {
-  int num_samples = 100; ///< Number of measured inferences (batch slots); must be greater than 0.
+  int num_samples = 100; ///< Minimum number of measured inferences (batch slots); must be > 0.
   std::optional<int> original_width;  ///< Source-image width, in pixels.
   std::optional<int> original_height; ///< Source-image height, in pixels.
   /// Resize policy used to map the source geometry to the model input. When omitted, use the
@@ -606,8 +606,9 @@ public:
    *
    * Defaults to 1 when the model is not batched. Callers that drive multiple logical inferences
    * per push/pull cycle should use this to size their input batches. Tensor `input_specs()`
-   * already include any MPK-authored batch axis, including batch one. `benchmark()` and the
-   * measurement of a `Runner` count this many inferences per push/pull cycle.
+   * already include any MPK-authored batch axis, including batch one. `benchmark()` counts this
+   * many inferences per push/pull cycle, and so does a default measurement on a `Runner` from
+   * `build()`.
    */
   int compiled_batch_size() const;
   /// Returns the full resolved preprocess plan (intent-driven; richer than
@@ -709,8 +710,10 @@ public:
     /// One-shot synchronous push+pull from `Sample` inputs.
     simaai::neat::Sample run(const simaai::neat::Sample& inputs, int timeout_ms = -1);
 
-    /// Start observing caller-owned push/pull code without consuming outputs. By default each
-    /// pulled output counts as `compiled_batch_size()` inferences.
+    /// Start observing caller-owned push/pull code without consuming outputs. On a Runner from
+    /// `Model::build()`, a default measurement counts each pulled output as
+    /// `compiled_batch_size()` inferences; a Runner made from a `Run` counts 1, and an explicit
+    /// `MeasureOptions::logical_batch_size` wins.
     simaai::neat::MeasureScope start_measurement(const simaai::neat::MeasureOptions& opt = {});
     /// Deprecated: use `start_measurement()`. True also collects plugin latency.
     [[deprecated("Plugin latency is deprecated and will be removed")]]
