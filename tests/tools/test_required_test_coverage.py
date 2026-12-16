@@ -460,11 +460,12 @@ def test_encoder_runtime_alias_uses_canonical_guarded_registration():
     ]
 
 
-sys.path.insert(0, str(ROOT / 'tools/ci'))
 exact_spec = importlib.util.spec_from_file_location(
     'exact_selection', ROOT / 'tools/ci/verify_ctest_exact_selection.py')
 exact_selection = importlib.util.module_from_spec(exact_spec)
-exact_spec.loader.exec_module(exact_selection)
+# The tool imports its sibling check_test_coverage, as it does when run from tools/ci.
+with patch.object(sys, 'path', [str(ROOT / 'tools/ci'), *sys.path]):
+    exact_spec.loader.exec_module(exact_selection)
 
 
 def exact_lane_regexes():
@@ -545,11 +546,44 @@ def test_exact_lane_gate_precedes_each_execution_and_preserves_scope():
     assert run.count(guard) == 2 and run.count(execution) == 1 and run.count(results) == 1
     # Selection is checked before the repeat; every ID must have passed, none skipped, after it.
     assert run.index(junit_path) < run.index(guard + '\n') < run.index(execution) < run.index(results)
-    # A count of 1 runs each test once; nothing returns green without running the tests.
-    assert '[[ ! "${REPEAT_COUNT}" =~ ^[1-9][0-9]*$ ]]' in run
     assert 'exit 0' not in run
     text = (ROOT / '.github/workflows/test-stress-nightly.yml').read_text()
     assert 'STRESS_REGEX' not in text and 'stress_iters' not in text
+
+
+def repeat_step_run():
+    workflow = yaml.safe_load((ROOT / '.github/workflows/test-stress-nightly.yml').read_text())
+    [step] = [step for step in workflow['jobs']['stress-gate']['steps'] if "REPEAT_REGEX='" in step.get('run', '')]
+    return step['run']
+
+
+@pytest.mark.parametrize('count,runs', [
+    ('1', True), ('20', True), ('1000', True),
+    ('0', False), ('1001', False), ('4294967297', False), ('', False), ('-1', False), ('2; true', False),
+])
+def test_repeat_step_runs_counts_ctest_can_hold(tmp_path, count, runs):
+    # CTest narrows the count to int: 4294967297 would run each test once and report green.
+    bin_dir = tmp_path / 'bin'; bin_dir.mkdir()
+    log = tmp_path / 'calls.log'
+    for tool in ('ctest', 'python3'):
+        (bin_dir / tool).write_text(f'#!/bin/sh\necho "{tool} $*" >> "{log}"\n')
+        (bin_dir / tool).chmod(0o755)
+    prefix = tmp_path / 'prefix'
+    test_dir = prefix / 'lib/sima-neat/tests'; test_dir.mkdir(parents=True)
+    image = prefix / 'share/sima-neat/test-assets/test.jpg'; image.parent.mkdir(parents=True); image.write_text('jpg')
+    model = tmp_path / 'resnet_50.tar.gz'; model.write_text('mpk')
+    (tmp_path / '_work').mkdir(); (tmp_path / '_work/test_dir.txt').write_text(f'{test_dir}\n')
+    env = {'PATH': f'{bin_dir}:/usr/bin:/bin', 'GITHUB_WORKSPACE': str(tmp_path), 'REPEAT_COUNT': count,
+           'SIMA_RESNET50_TAR': str(model)}
+    result = subprocess.run(['bash', '-e', '-c', repeat_step_run()], cwd=tmp_path, env=env,
+                            capture_output=True, text=True)
+    calls = log.read_text() if log.exists() else ''
+    if runs:
+        assert result.returncode == 0, result.stderr
+        assert f'--repeat until-fail:{count} ' in calls and '--junit' in calls
+    else:
+        assert result.returncode == 1 and calls == ''
+        assert 'repeat_count' in result.stderr
 
 
 def exact_lane_junit_fixture(tmp_path):

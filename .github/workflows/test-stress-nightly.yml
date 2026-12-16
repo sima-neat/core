@@ -6,13 +6,17 @@ on:
   workflow_dispatch:
     inputs:
       repeat_count:
-        description: "Times each stress and crash-prone test runs (until-fail)"
+        description: "Times each stress and crash-prone test runs (until-fail), 1 to 1000"
         required: false
         default: "20"
         type: string
 
 permissions:
   contents: read
+
+# One repeat run at a time: a manual run waits for the nightly instead of taking a second DevKit.
+concurrency:
+  group: stress-nightly-${{ github.ref }}
 
 jobs:
   # A scheduled run always uses the default branch. The test names below must
@@ -151,9 +155,12 @@ jobs:
         timeout-minutes: 15
         run: |
           # Without a model, unit_model_infer_output_name_test passes without loading one.
-          MODEL_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/model-browser.XXXXXX")"
-          RESNET_MPK="$(python3 scripts/ci/prepare_model_browser_fixture.py \
-            --id resnet_50 --variant w8a8 --output "${MODEL_DIR}")"
+          RESNET_MPK="${SIMA_RESNET50_TAR:-}"
+          if [[ -z "${RESNET_MPK}" ]]; then
+            MODEL_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/model-browser.XXXXXX")"
+            RESNET_MPK="$(python3 scripts/ci/prepare_model_browser_fixture.py \
+              --id resnet_50 --variant w8a8 --output "${MODEL_DIR}")"
+          fi
           printf 'SIMA_RESNET50_TAR=%s\n' "${RESNET_MPK}" >> "${GITHUB_ENV}"
 
       - name: Run Modalix preflight
@@ -167,8 +174,9 @@ jobs:
         run: |
           TEST_DIR="$(cat _work/test_dir.txt)"
           JUNIT="${GITHUB_WORKSPACE}/_work/repeat.xml"
-          if [[ ! "${REPEAT_COUNT}" =~ ^[1-9][0-9]*$ ]]; then
-            echo "repeat_count: '${REPEAT_COUNT}' is not a positive whole number; pass 1 or more." >&2
+          # CTest narrows the count to int: a larger value can wrap to a single run that passes.
+          if [[ ! "${REPEAT_COUNT}" =~ ^[1-9][0-9]{0,3}$ ]] || (( REPEAT_COUNT > 1000 )); then
+            echo "repeat_count: '${REPEAT_COUNT}' is not a whole number from 1 to 1000; pass a count in that range." >&2
             exit 1
           fi
           TEST_IMAGE="$(dirname "$(dirname "$(dirname "${TEST_DIR}")")")/share/sima-neat/test-assets/test.jpg"
