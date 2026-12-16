@@ -139,3 +139,41 @@ graph.connect(encoded_source, video_sender)
 ```
 
 송신 브랜치는 `SimaDecode` 앞에서 분기하므로 비디오를 다시 인코딩하거나 디코딩된 프레임을 CPU로 복사하지 않습니다.
+
+### MP4 파일 분기하기 {#fan-out-an-mp4-file}
+
+MP4 파일도 같은 방식으로 분기합니다. 인코딩된 소스로 `FileInput`, `VideoTrackSelect`, `H264Parse`를 사용하세요.
+
+```cpp
+simaai::neat::Graph encoded_source("encoded_source");
+encoded_source.add(simaai::neat::nodes::FileInput("clip.mp4"));
+encoded_source.add(simaai::neat::nodes::VideoTrackSelect(0));
+encoded_source.add(simaai::neat::nodes::H264Parse(1));
+```
+
+```python
+encoded_source = pyneat.Graph("encoded_source")
+encoded_source.add(pyneat.nodes.file_input("clip.mp4"))
+encoded_source.add(pyneat.nodes.video_track_select(0))
+encoded_source.add(pyneat.nodes.h264_parse(1))
+```
+
+MP4 파일은 패킷화된 액세스 유닛을 저장합니다. H.264는 `stream-format=avc` 또는 `avc3`, H.265는 `hvc1` 또는 `hev1`입니다. 각 브랜치는 `codec_data`를 포함해 이를 그대로 받습니다. 송신기는 이를 직접 파싱합니다. `SimaDecode`는 바이트 스트림 액세스 유닛만 읽으므로, 디코더 브랜치가 패킷화된 액세스 유닛을 받으면 Neat가 `SimaDecode` 앞에 `h264parse` 또는 `h265parse`를 넣습니다. 파이프라인에는 디코더와 함께 `n<index>_decoder_parse`로 표시됩니다. RTSP 소스는 이미 바이트 스트림 액세스 유닛을 전달하므로 파서가 필요하지 않습니다.
+
+디코더 브랜치의 파서는 압축 데이터를 한 번 더 읽고 다시 씁니다. 소스의 모든 소비자가 바이트 스트림 액세스 유닛을 받을 수 있다면, 대신 소스 파서가 그 형식을 만들도록 설정하세요. 그러면 Neat는 파서를 추가하지 않습니다.
+
+```cpp
+simaai::neat::H264ParseOptions parse;
+parse.enforce_caps = true;
+parse.alignment = simaai::neat::H264ParseOptions::Alignment::AU;
+parse.stream_format = simaai::neat::H264ParseOptions::StreamFormat::ByteStream;
+encoded_source.add(simaai::neat::nodes::H264Parse(parse));
+```
+
+```python
+parse = pyneat.H264ParseOptions()
+parse.enforce_caps = True
+parse.alignment = pyneat.H264ParseAlignment.AU
+parse.stream_format = pyneat.H264ParseStreamFormat.ByteStream
+encoded_source.add(pyneat.nodes.h264_parse(parse))
+```

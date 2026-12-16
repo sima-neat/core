@@ -144,3 +144,41 @@ graph.connect(encoded_source, video_sender)
 ```
 
 傳送端分支位於 `SimaDecode` 之前，因此不會重新編碼影片，也不會將解碼後的影格複製到 CPU。
+
+### 分流 MP4 檔案 {#fan-out-an-mp4-file}
+
+MP4 檔案也以相同方式分流。使用 `FileInput`、`VideoTrackSelect` 與 `H264Parse` 作為編碼來源：
+
+```cpp
+simaai::neat::Graph encoded_source("encoded_source");
+encoded_source.add(simaai::neat::nodes::FileInput("clip.mp4"));
+encoded_source.add(simaai::neat::nodes::VideoTrackSelect(0));
+encoded_source.add(simaai::neat::nodes::H264Parse(1));
+```
+
+```python
+encoded_source = pyneat.Graph("encoded_source")
+encoded_source.add(pyneat.nodes.file_input("clip.mp4"))
+encoded_source.add(pyneat.nodes.video_track_select(0))
+encoded_source.add(pyneat.nodes.h264_parse(1))
+```
+
+MP4 檔案儲存的是封包化的存取單元：H.264 為 `stream-format=avc` 或 `avc3`，H.265 為 `hvc1` 或 `hev1`。每個分支都會原封不動地收到這些資料，包括 `codec_data`。傳送端會自行剖析。`SimaDecode` 只能讀取位元組串流格式的存取單元，因此當解碼器分支收到封包化的存取單元時，Neat 會在 `SimaDecode` 之前放入 `h264parse` 或 `h265parse`。管線會將它與解碼器一起列為 `n<index>_decoder_parse`。RTSP 來源本身就提供位元組串流格式的存取單元，不需要剖析器。
+
+解碼器分支中的剖析器會再讀取並改寫一次壓縮資料。如果來源的所有使用端都接受位元組串流格式的存取單元，請改由來源剖析器產生這種格式，Neat 就不會加入剖析器：
+
+```cpp
+simaai::neat::H264ParseOptions parse;
+parse.enforce_caps = true;
+parse.alignment = simaai::neat::H264ParseOptions::Alignment::AU;
+parse.stream_format = simaai::neat::H264ParseOptions::StreamFormat::ByteStream;
+encoded_source.add(simaai::neat::nodes::H264Parse(parse));
+```
+
+```python
+parse = pyneat.H264ParseOptions()
+parse.enforce_caps = True
+parse.alignment = pyneat.H264ParseAlignment.AU
+parse.stream_format = pyneat.H264ParseStreamFormat.ByteStream
+encoded_source.add(pyneat.nodes.h264_parse(parse))
+```

@@ -169,3 +169,41 @@ graph.connect(encoded_source, video_sender)
 ```
 
 The sender branch stays before `SimaDecode`, so it does not re-encode video or copy decoded frames to CPU.
+
+### Fan out an MP4 file {#fan-out-an-mp4-file}
+
+An MP4 file fans out the same way. Use `FileInput`, `VideoTrackSelect` and `H264Parse` as the encoded source:
+
+```cpp
+simaai::neat::Graph encoded_source("encoded_source");
+encoded_source.add(simaai::neat::nodes::FileInput("clip.mp4"));
+encoded_source.add(simaai::neat::nodes::VideoTrackSelect(0));
+encoded_source.add(simaai::neat::nodes::H264Parse(1));
+```
+
+```python
+encoded_source = pyneat.Graph("encoded_source")
+encoded_source.add(pyneat.nodes.file_input("clip.mp4"))
+encoded_source.add(pyneat.nodes.video_track_select(0))
+encoded_source.add(pyneat.nodes.h264_parse(1))
+```
+
+An MP4 file stores packetized access units: `stream-format=avc` or `avc3` for H.264, `hvc1` or `hev1` for H.265. Each branch receives them unchanged, including `codec_data`. The sender parses them itself. `SimaDecode` reads byte-stream access units only, so when a decoder branch receives packetized access units, Neat puts `h264parse` or `h265parse` in front of `SimaDecode`. The pipeline lists it with the decoder as `n<index>_decoder_parse`. An RTSP source already delivers byte-stream access units and needs no parser.
+
+The parser in the decoder branch reads and rewrites the compressed data a second time. When every consumer of the source accepts byte-stream access units, let the source parser produce them instead, and Neat adds no parser:
+
+```cpp
+simaai::neat::H264ParseOptions parse;
+parse.enforce_caps = true;
+parse.alignment = simaai::neat::H264ParseOptions::Alignment::AU;
+parse.stream_format = simaai::neat::H264ParseOptions::StreamFormat::ByteStream;
+encoded_source.add(simaai::neat::nodes::H264Parse(parse));
+```
+
+```python
+parse = pyneat.H264ParseOptions()
+parse.enforce_caps = True
+parse.alignment = pyneat.H264ParseAlignment.AU
+parse.stream_format = pyneat.H264ParseStreamFormat.ByteStream
+encoded_source.add(pyneat.nodes.h264_parse(parse))
+```

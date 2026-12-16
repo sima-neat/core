@@ -139,3 +139,41 @@ graph.connect(encoded_source, video_sender)
 ```
 
 送信側の分岐は `SimaDecode` の前にあるため、映像を再エンコードしたり、デコード済みのフレームを CPU にコピーしたりしません。
+
+### MP4 ファイルを分散する {#fan-out-an-mp4-file}
+
+MP4 ファイルも同じ方法で分散できます。エンコード済みのソースとして `FileInput`、`VideoTrackSelect`、`H264Parse` を使用します。
+
+```cpp
+simaai::neat::Graph encoded_source("encoded_source");
+encoded_source.add(simaai::neat::nodes::FileInput("clip.mp4"));
+encoded_source.add(simaai::neat::nodes::VideoTrackSelect(0));
+encoded_source.add(simaai::neat::nodes::H264Parse(1));
+```
+
+```python
+encoded_source = pyneat.Graph("encoded_source")
+encoded_source.add(pyneat.nodes.file_input("clip.mp4"))
+encoded_source.add(pyneat.nodes.video_track_select(0))
+encoded_source.add(pyneat.nodes.h264_parse(1))
+```
+
+MP4 ファイルはパケット化されたアクセスユニットを格納しています。H.264 では `stream-format=avc` または `avc3`、H.265 では `hvc1` または `hev1` です。各分岐はこれを `codec_data` も含めてそのまま受け取ります。送信側は自分でこれを解析します。`SimaDecode` はバイトストリーム形式のアクセスユニットしか読み取れないため、デコーダーの分岐がパケット化されたアクセスユニットを受け取ると、Neat は `SimaDecode` の前に `h264parse` または `h265parse` を挿入します。パイプラインでは、これはデコーダーとともに `n<index>_decoder_parse` として表示されます。RTSP ソースはすでにバイトストリーム形式のアクセスユニットを出力するため、パーサーは不要です。
+
+デコーダーの分岐のパーサーは、圧縮データをもう一度読み取って書き換えます。ソースのすべての消費側がバイトストリーム形式のアクセスユニットを受け付ける場合は、代わりにソースのパーサーでその形式を出力してください。この場合、Neat はパーサーを追加しません。
+
+```cpp
+simaai::neat::H264ParseOptions parse;
+parse.enforce_caps = true;
+parse.alignment = simaai::neat::H264ParseOptions::Alignment::AU;
+parse.stream_format = simaai::neat::H264ParseOptions::StreamFormat::ByteStream;
+encoded_source.add(simaai::neat::nodes::H264Parse(parse));
+```
+
+```python
+parse = pyneat.H264ParseOptions()
+parse.enforce_caps = True
+parse.alignment = pyneat.H264ParseAlignment.AU
+parse.stream_format = pyneat.H264ParseStreamFormat.ByteStream
+encoded_source.add(pyneat.nodes.h264_parse(parse))
+```
