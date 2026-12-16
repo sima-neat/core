@@ -9,16 +9,19 @@
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/EncodedSampleUtil.h"
 #include "pipeline/Graph.h"
+#include "pipeline/runtime/RunCore.h"
 #include "test_utils.h"
 #include "support/legacy_input_memory_policy.h"
 #include "udp_test_utils.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <future>
 #include <iostream>
+#include <mutex>
 #include <numeric>
 #include <set>
 
@@ -193,12 +196,35 @@ void run_case(const std::string& name, std::vector<Sample> frames,
   std::cout << "[OK] " << name << " frames=" << frames.size() << "\n";
 }
 
+std::size_t count_occurrences(const std::string& text, const std::string& token) {
+  std::size_t count = 0;
+  for (auto at = text.find(token); at != std::string::npos; at = text.find(token, at + 1)) {
+    ++count;
+  }
+  return count;
+}
+
+// Launch strings of the Run's pipeline segments, built or failed, that are not being built now.
+std::vector<std::string> rendered_segments(const Run& run) {
+  std::vector<std::string> segments;
+  for (const auto& segment : run_internal::core(run)->graph_execution().pipelines) {
+    if (!segment) {
+      continue;
+    }
+    std::lock_guard<std::mutex> lock(segment->transport.mu);
+    if (!segment->transport.building && !segment->last_pipeline.empty()) {
+      segments.push_back(segment->last_pipeline);
+    }
+  }
+  return segments;
+}
+
 // An MP4 track fanned out to SimaDecode and a passthrough VideoSender. The decoder leg receives
 // the demuxer's packetized (avc, hvc1) access units through its own Input.
-void run_encoded_fanout(SimaDecodeType codec, const fs::path& root) {
-  const bool h264 = codec == SimaDecodeType::H264;
+void run_encoded_fanout(SimaDecodeType stream, SimaDecodeType decode, const fs::path& root) {
+  const bool h264 = stream == SimaDecodeType::H264;
   const std::string stem = h264 ? "h264" : "h265";
-  const std::string name = stem + "-fanout";
+  const std::string name = stem + (stream == decode ? "-fanout" : "-fanout-codec-mismatch");
   constexpr int kWidth = 160;
   constexpr int kHeight = 96;
   constexpr std::size_t kPictures = 12;
@@ -216,13 +242,13 @@ void run_encoded_fanout(SimaDecodeType codec, const fs::path& root) {
     source.custom("h265parse name=hvc1_parse config-interval=1 ! capsfilter name=hvc1_caps "
                   "caps=\"video/x-h265,stream-format=hvc1,alignment=au\"");
   }
-  SimaDecodeOptions decode;
-  decode.type = codec;
-  decode.dec_width = kWidth;
-  decode.dec_height = kHeight;
-  decode.dec_fps = 10;
+  SimaDecodeOptions options;
+  options.type = decode;
+  options.dec_width = kWidth;
+  options.dec_height = kHeight;
+  options.dec_fps = 10;
   Graph decoder(name + "-decoder");
-  decoder.add(nodes::SimaDecode(decode));
+  decoder.add(nodes::SimaDecode(options));
   decoder.add(nodes::Output(OutputOptions::EveryFrame(16)));
   auto sender = nodes::groups::VideoSenderOptions::Passthrough(
       h264 ? nodes::groups::RtspCodec::H264 : nodes::groups::RtspCodec::H265);
@@ -234,8 +260,24 @@ void run_encoded_fanout(SimaDecodeType codec, const fs::path& root) {
   graph.connect(source, decoder);
   graph.connect(source, nodes::groups::VideoSender(sender));
   auto run = graph.build();
+  const std::string parser = h264 ? "h264parse name=" : "h265parse name=";
   std::size_t marked = 0;
   try {
+    if (stream != decode) {
+      // A decoder of the other codec keeps its Input unparsed and fails instead of decoding.
+      Sample sample;
+      PullError error;
+      const auto status = run.pull(10000, sample, &error);
+      require(status == PullStatus::Error, name + ": the decoder was not refused, pull status " +
+                                               std::to_string(static_cast<int>(status)));
+      for (const auto& segment : rendered_segments(run)) {
+        require(segment.find("_decoder_parse") == std::string::npos,
+                name + ": a parser was added: " + segment);
+      }
+      run.stop();
+      std::cout << "[OK] " << name << " refused: " << error.message << "\n";
+      return;
+    }
     // Pixels only: across a branch boundary the decoder currently pairs B-frame pictures with
     // the timestamps of the access units in decode order.
     for (std::size_t i = 0; i < kPictures; ++i) {
@@ -249,8 +291,14 @@ void run_encoded_fanout(SimaDecodeType codec, const fs::path& root) {
             name + ": missing EOS or extra output");
     // Every picture ends in one RTP packet with the marker bit set.
     const auto payload_type = static_cast<unsigned>(sender.rtp.payload_type);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     std::string packet;
-    while (marked < kPictures && udp.recv_one(&packet, 5000)) {
+    while (marked < kPictures) {
+      const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+          deadline - std::chrono::steady_clock::now());
+      if (left.count() <= 0 || !udp.recv_one(&packet, static_cast<int>(left.count()))) {
+        break;
+      }
       const auto byte = [&](std::size_t at) { return static_cast<unsigned>(packet[at]) & 0xffU; };
       require(packet.size() > 12 && (byte(0) >> 6) == 2 && (byte(1) & 0x7fU) == payload_type,
               name + ": expected RTP version 2 with payload type " + std::to_string(payload_type) +
@@ -258,6 +306,33 @@ void run_encoded_fanout(SimaDecodeType codec, const fs::path& root) {
                   std::to_string(byte(0)) + "," + std::to_string(byte(1)));
       marked += (byte(1) & 0x80U) != 0 ? 1 : 0;
     }
+    // The decoder leg parses its own copy; the sender leg keeps the packetized caps.
+    const std::string packetized =
+        h264 ? "stream-format=(string)avc," : "stream-format=(string)hvc1,";
+    std::size_t decoders = 0;
+    std::size_t senders = 0;
+    for (const auto& segment : rendered_segments(run)) {
+      const auto caps_at = segment.find("caps=\"");
+      const std::string input_caps =
+          segment.rfind("appsrc ", 0) == 0 && caps_at != std::string::npos
+              ? segment.substr(caps_at, segment.find('"', caps_at + 6) - caps_at)
+              : std::string();
+      if (segment.find("neatdecoder") != std::string::npos) {
+        ++decoders;
+        require(count_occurrences(segment, "parse name=") == 1 &&
+                    segment.find(parser) != std::string::npos,
+                name + ": the decoder leg needs exactly one " + parser + ": " + segment);
+      } else if (segment.find("udpsink") != std::string::npos) {
+        ++senders;
+        require(input_caps.find(packetized) != std::string::npos &&
+                    input_caps.find("codec_data=(buffer)") != std::string::npos &&
+                    segment.find("_decoder_parse") == std::string::npos,
+                name + ": the sender leg lost its packetized caps: " + segment);
+      }
+    }
+    require(decoders == 1 && senders == 1,
+            name + ": expected one decoder and one sender segment, got " +
+                std::to_string(decoders) + " and " + std::to_string(senders));
   } catch (...) {
     run.stop();
     throw;
@@ -272,10 +347,10 @@ void run_encoded_fanout(SimaDecodeType codec, const fs::path& root) {
 int main() {
   try {
     gst_init_once();
-    for (auto codec : {SimaDecodeType::H264, SimaDecodeType::H265}) {
-      run_encoded_fanout(codec, sima_test::test_codec_perf_h264_fixture_path().parent_path());
-    }
     const auto root = sima_test::test_codec_perf_h264_fixture_path().parent_path();
+    run_encoded_fanout(SimaDecodeType::H264, SimaDecodeType::H264, root);
+    run_encoded_fanout(SimaDecodeType::H265, SimaDecodeType::H265, root);
+    run_encoded_fanout(SimaDecodeType::H264, SimaDecodeType::H265, root);
     for (auto codec : {SimaDecodeType::H264, SimaDecodeType::H265}) {
       const std::string name = codec == SimaDecodeType::H264 ? "h264" : "h265";
       SimaDecodeOptions options;

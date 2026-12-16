@@ -3133,7 +3133,8 @@ static const char* decoder_input_parser(const std::vector<std::shared_ptr<Node>>
   if (!format || !alignment || std::strcmp(alignment, "au") != 0) {
     return nullptr;
   }
-  // Loaded graphs keep only the fragment; without dec-type the element decodes H.264.
+  // Loaded graphs keep only the fragment. A fragment without dec-type (H264Decode) is taken as
+  // H.264 here; the element itself would pick the codec from the caps.
   std::string codec = "h264";
   for (const auto& assignment : gst::launch::analyze(decoder_fragment).assignments) {
     if (assignment.key == "dec-type") {

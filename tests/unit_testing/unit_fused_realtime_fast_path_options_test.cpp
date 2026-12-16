@@ -47,6 +47,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -58,6 +59,7 @@
 
 #include <gst/app/gstappsink.h>
 #include <gst/app/gstappsrc.h>
+#include <unistd.h>
 
 namespace {
 
@@ -307,14 +309,48 @@ void decoder_input_parser() {
             what + ": a parser was added: " + build.pipeline_string);
   };
 
+  // A saved graph keeps only the decoder's kind and fragment, and the graph's name transform.
+  for (const auto type : {SimaDecodeType::H264, SimaDecodeType::H265}) {
+    const bool is_h264 = type == SimaDecodeType::H264;
+    const std::string what = is_h264 ? "saved H.264 graph" : "saved H.265 graph";
+    GraphOptions naming;
+    naming.element_name_prefix = "cam_";
+    naming.element_name_suffix = "_3";
+    Graph graph("saved_decoder", naming);
+    graph.add(nodes::Input(is_h264 ? h264(avc) : h265(",stream-format=hvc1,alignment=au")));
+    graph.add(decoder(type));
+    graph.add(nodes::Output());
+    const auto require_one_parser = [&](const std::string& pipeline, const std::string& when) {
+      require_contains(pipeline,
+                       std::string(is_h264 ? "h264parse" : "h265parse") +
+                           " name=cam_n1_decoder_parse_3 ! neatdecoder name=cam_n1_decoder_3 ",
+                       what + " " + when + ": transformed parser and decoder names");
+      require(count_occurrences(pipeline, "parse name=") == 1,
+              what + " " + when + ": not exactly one parser: " + pipeline);
+    };
+    const std::string original = graph.describe_backend(false);
+    require_one_parser(original, "before saving");
+    const auto path = std::filesystem::temp_directory_path() /
+                      ("neat_decoder_parser_" + std::to_string(::getpid()) + ".json");
+    graph.save(path.string());
+    const std::string loaded = Graph::load(path.string()).describe_backend(false);
+    std::filesystem::remove(path);
+    require_one_parser(loaded, "after loading");
+    require(loaded == original, what + ": the loaded graph renders differently: " + loaded);
+  }
+
   auto plain = render(h264(avc), {decoder(SimaDecodeType::H264)});
   require_parser(plain, 1, "h264parse", "avc");
   require(plain.diag->node_reports[1].elements ==
               std::vector<std::string>{"n1_decoder_parse", "n1_decoder"},
           "the parser is not reported with the decoder node");
-  require_parser(render(h264(",stream-format=avc3,alignment=au"), {decoder(SimaDecodeType::AVC)},
-                        true, NameTransform{"cam_", "_3"}),
-                 1, "h264parse", "avc3 with queues and a name transform");
+  const auto transformed =
+      render(h264(",stream-format=avc3,alignment=au"), {decoder(SimaDecodeType::AVC)}, true,
+             NameTransform{"cam_", "_3"});
+  require_parser(transformed, 1, "h264parse", "avc3 with queues and a name transform");
+  require(transformed.diag->node_reports[1].elements ==
+              std::vector<std::string>{"cam_n1_decoder_parse_3", "cam_n1_decoder_3"},
+          "avc3 with queues and a name transform: parser or decoder name not transformed");
   require_contains(
       render(h264(avc), {nodes::Queue(), decoder(SimaDecodeType::H264, "front")}).pipeline_string,
       "h264parse name=n2_decoder_parse ! neatdecoder name=front ",
@@ -328,14 +364,14 @@ void decoder_input_parser() {
   require_parser(render(h264(avc), {nodes::H264Decode(2, "NV12", "", true)}), 1, "h264parse",
                  "deprecated H264Decode");
 #pragma GCC diagnostic pop
-  // Loaded graphs keep only the kind and the rendered fragment.
-  require_parser(render(h265(",stream-format=hev1,alignment=au"),
-                        {std::make_shared<FragmentNode>("SimaDecode", "neatdecoder", "decoder",
-                                                        " dec-type=\"H265\"")}),
-                 1, "h265parse", "loaded SimaDecode");
+  // Without dec-type, parser selection treats a decoder fragment as H.264.
   require_parser(
       render(h264(avc), {std::make_shared<FragmentNode>("H264Decode", "neatdecoder", "decoder")}),
-      1, "h264parse", "loaded H264Decode");
+      1, "h264parse", "decoder fragment without dec-type");
+  require_unchanged(
+      render(h265(",stream-format=hvc1,alignment=au"),
+             {std::make_shared<FragmentNode>("H264Decode", "neatdecoder", "decoder")}),
+      "H.265 into a decoder fragment without dec-type");
 
   require_unchanged(
       render(h264(",stream-format=byte-stream,alignment=au"), {decoder(SimaDecodeType::H264)}),
