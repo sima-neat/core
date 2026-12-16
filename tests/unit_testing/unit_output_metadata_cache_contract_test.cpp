@@ -4,8 +4,10 @@
 #include "runtime_segment_allocator_fixture.h"
 #include "test_main.h"
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <string_view>
+#include <thread>
 #include "pipeline/DetectionTypes.h"
 #include "pipeline/FeatureTypes.h"
 #include "pipeline/internal/sima/KernelStageRecipe.h"
@@ -300,6 +302,7 @@ void refused_window_releases_buffer() {
   spec.shape = head.shape;
   spec.caps_key = neat::capkey_from_spec(spec);
   neat::InputStreamOptions options;
+  options.enable_timings = true;
   options.teardown_policy = internal::InputStreamTeardownPolicy::MustReachNull;
   options.class_map_window = neat::internal::ClassMapWindow{5, 4, 3, 4, 1};
 
@@ -317,8 +320,14 @@ void refused_window_releases_buffer() {
     gst_app_src_set_caps(GST_APP_SRC(src), gst_sample_get_caps(input.sample.get()));
     require(gst_element_set_state(pipeline, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
             "start class-map pipeline");
-    if (worker)
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    if (worker) {
       stream.start([](neat::Sample) {});
+      // The first poll, unlike running(), follows appsink callback installation.
+      while (stream.stats().poll_count == 0 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      require(stream.stats().poll_count > 0, "class-map worker did not complete its first poll");
+    }
 
     // Transfer the only buffer reference so the fixture's weak notify tracks the actual carrier.
     auto* buffer = gst_buffer_ref(input.buffer.get());
@@ -327,7 +336,6 @@ void refused_window_releases_buffer() {
     require(gst_app_src_push_buffer(GST_APP_SRC(src), buffer) == GST_FLOW_OK, "push class map");
     std::string failure;
     if (worker) {
-      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
       while (stream.running() && std::chrono::steady_clock::now() < deadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
       failure = stream.last_error();
