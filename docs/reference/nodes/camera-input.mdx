@@ -115,11 +115,80 @@ node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)
 | `leaky_queue` | `true` | Make the queue leaky downstream so live graphs prefer recent frames over stale backlog. |
 | `queue_depth` | `2` | Maximum queued buffers when `insert_queue` is true. |
 | `allow_cpu_fallback` | `false` | If `false`, forward the camera's DMA-BUF and fail on any frame that would need a copy. Set it to `true` only to let Neat's private bridge copy such frames into a CMA DMA-BUF. |
+| `auto_exposure` | unset | `true` or `false` turns automatic exposure and gain on or off. Unset leaves libcamera's behavior. |
+| `auto_white_balance` | unset | `true` or `false` turns automatic white balance on or off. Unset leaves libcamera's behavior. |
+| `exposure_time_us` | unset | Exposure time in microseconds, greater than `0`. Requires `auto_exposure = false`. |
+| `analogue_gain` | unset | Sensor gain in the camera's native units, at least `1`. Requires `auto_exposure = false`. |
+| `digital_gain` | unset | Gain applied after the sensor, in the camera's native units, at least `1`. Requires `auto_exposure = false`. |
+| `color_gains` | unset | Red and blue gains, in that order, in the camera's native units, `0` or more. Requires `auto_white_balance = false`. |
 
 `capture_buffer_count` is an argument to `CameraInputWithCaptureBuffers`, not a
 `CameraInputOptions` field. It defaults to `0`, which preserves the camera
 pipeline's own default. The camera pipeline validates its limit; Neat's
 provider supports at most `128`.
+
+## Camera controls {#camera-controls}
+
+The six camera control fields are optional. When a field is unset, Neat does not set that control and libcamera keeps its own behavior; on most cameras that means automatic exposure and automatic white balance. Set a field to request a fixed value, for example to keep the image steady under changing light or to match several cameras for stitching.
+
+A manual value needs its automatic mode switched off in the same options: `exposure_time_us`, `analogue_gain` and `digital_gain` require `auto_exposure = false`, and `color_gains` requires `auto_white_balance = false`. Neat refuses a value whose automatic mode is unset or `true` instead of turning the mode off for you. The two families are independent: you can fix the white balance and keep automatic exposure.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+neat::CameraInputOptions opt;
+opt.auto_exposure = false;
+opt.exposure_time_us = 5000;
+opt.analogue_gain = 2.0F;
+opt.digital_gain = 1.0F;
+opt.auto_white_balance = false;
+opt.color_gains = std::pair<float, float>{256.0F, 320.0F};  // red, blue
+
+neat::Graph graph;
+graph.add(neat::nodes::CameraInput(opt));
+graph.add(neat::nodes::Output("frames"));
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+opt = pyneat.CameraInputOptions()
+opt.auto_exposure = False
+opt.exposure_time_us = 5000
+opt.analogue_gain = 2.0
+opt.digital_gain = 1.0
+opt.auto_white_balance = False
+opt.color_gains = (256.0, 320.0)  # red, blue
+
+graph = pyneat.Graph()
+graph.add(pyneat.nodes.camera_input(opt))
+graph.add(pyneat.nodes.output("frames"))
+```
+
+</CodeTab>
+</CodeTabs>
+
+In Python, assign `None` to a field to unset it again.
+
+Neat passes each value unchanged to the `libcamerasrc` property of the same meaning (`ae-enable`, `awb-enable`, `exposure-time`, `analogue-gain`, `digital-gain` and `colour-gains`). The values are requests to the camera, not guarantees:
+
+- Gains are in the camera's native units, which differ between cameras. The example values are not a recommendation: read the ranges your camera reports before you choose values.
+- The camera can round a value to its own steps, and it can limit the exposure time by the frame rate.
+- A camera that does not support a control ignores it, and libcamera logs a warning. Neat does not report this as an error.
+
+Check what your camera supports on the DevKit, then try the settings outside Neat and look for warnings:
+
+<ShellCommand prompt="devkit">
+gst-inspect-1.0 libcamerasrc
+cam -c 1 --list-controls
+GST_DEBUG=2 gst-launch-1.0 -e libcamerasrc ae-enable=false exposure-time=5000 ! \
+  'video/x-raw,format=NV12,width=1920,height=1080,framerate=30/1' ! \
+  identity eos-after=30 ! fakesink
+</ShellCommand>
+
+Check the frames under the lighting you will use before you rely on fixed settings.
 
 ## Input and output contract
 
@@ -193,6 +262,8 @@ For model pipelines, configure preprocessing through `Model::Options::preprocess
 | Error | Likely cause |
 | --- | --- |
 | `build.plugin_missing` | `libcamerasrc` or `neatcamerabridge` is missing from the runtime plugin set. |
+| `misconfig.option_out_of_range` | A camera control value is out of range, or its automatic mode is not set to `false`. The message names the field and the value. |
+| `build.property_invalid` | The installed `libcamerasrc` cannot take a requested camera control with the expected type and range. Unset the control or install a matching camera plugin. |
 | `misconfig.media_caps` / `not-negotiated` | The camera does not support the requested format, resolution, or framerate. |
 | `misconfig.media_caps` / `gstreamer.camera_configuration_unsupported` | `libcamerasrc` failed negotiation because the camera does not offer the requested resolution or pixel format. Capture at a supported size; for model graphs, let model preprocessing resize it, and for other graphs use `VideoScale` followed by `CapsRaw`. |
 | Strict zero-copy error | `allow_cpu_fallback` is false and the camera delivered a frame that is not one DMA-BUF with its planes back to back. |

@@ -75,6 +75,14 @@ gst-launch-1.0 -e libcamerasrc ! \
 
 `videoconvert`と`jpegenc`は、今回の単発のデバッグチェックには問題ありません。ただし、処理速度が重要な場合は、これらの処理をモデルのパイプラインから除外してください。
 
+露出、ゲイン、ホワイトバランスを固定する場合は、カメラがサポートする制御とその範囲を一覧表示します。
+
+<ShellCommand prompt="devkit">
+cam -c 1 --list-controls
+</ShellCommand>
+
+次に、[CameraInput のカメラ制御](/reference/nodes/camera-input#camera-controls)の説明に従って `CameraInputOptions` で設定します。未設定の制御は libcamera の自動動作のままです。
+
 ## 生のMLA煙のグラフを作成する。
 
 まず、生の MLA ルートから始めます。これにより、モデル固有のポスト処理を追加する前に、カメラのフレームが CVU 前処理と MLA 推論に到達することがわかります。

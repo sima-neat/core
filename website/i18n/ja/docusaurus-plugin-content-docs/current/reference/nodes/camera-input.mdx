@@ -115,8 +115,77 @@ node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)
 | `leaky_queue` | `true` | キューをダウンストリームで「リーキー」にし、リアルタイムのグラフが、古いバックログよりも新しいフレームを優先するようにします。|
 | `queue_depth` | `2` | 。`insert_queue` が true の場合に、キューに格納できる最大バッファー数。|
 | `allow_cpu_fallback` | `false` | `false` の場合、カメラの DMA-BUF を転送し、コピーが必要なフレームがあれば失敗します。`true` に設定するのは、Neat のプライベートブリッジがそのようなフレームを CMA DMA-BUF にコピーできるようにする場合のみです。|
+| `auto_exposure` | 未設定 | `true` または `false` で自動露出と自動ゲインをオンまたはオフにします。未設定の場合は libcamera の動作のままです。|
+| `auto_white_balance` | 未設定 | `true` または `false` で自動ホワイトバランスをオンまたはオフにします。未設定の場合は libcamera の動作のままです。|
+| `exposure_time_us` | 未設定 | マイクロ秒単位の露出時間で、`0` より大きい値です。`auto_exposure = false` が必要です。|
+| `analogue_gain` | 未設定 | カメラ固有の単位で指定するセンサーゲインで、`1` 以上です。`auto_exposure = false` が必要です。|
+| `digital_gain` | 未設定 | センサーの後段で適用されるゲインで、カメラ固有の単位で `1` 以上です。`auto_exposure = false` が必要です。|
+| `color_gains` | 未設定 | 赤と青のゲインをこの順に、カメラ固有の単位で `0` 以上で指定します。`auto_white_balance = false` が必要です。|
 
 `capture_buffer_count` は、`CameraInputOptions` のフィールドではなく、`CameraInputWithCaptureBuffers` への引数です。デフォルト値は `0` であり、これによりカメラのパイプライン自身のデフォルトが維持されます。カメラのパイプラインは、その制限を検証します。Neat のプロバイダーは、最大 `128` までをサポートします。
+
+## カメラ制御 {#camera-controls}
+
+6 つのカメラ制御フィールドはいずれも省略可能です。フィールドが未設定の場合、Neat はその制御を設定せず、libcamera が独自の動作を続けます。ほとんどのカメラでは、自動露出と自動ホワイトバランスが有効な状態です。照明が変化しても画像を安定させたい場合や、スティッチングのために複数のカメラを揃えたい場合などは、フィールドを設定して固定値を要求します。
+
+手動の値を使うには、同じオプションで対応する自動モードをオフにする必要があります。`exposure_time_us`、`analogue_gain`、`digital_gain` には `auto_exposure = false` が、`color_gains` には `auto_white_balance = false` が必要です。自動モードが未設定または `true` の場合、Neat はモードを代わりにオフにするのではなく、その値を拒否します。2 つの系統は独立しているため、ホワイトバランスを固定したまま自動露出を使うこともできます。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+neat::CameraInputOptions opt;
+opt.auto_exposure = false;
+opt.exposure_time_us = 5000;
+opt.analogue_gain = 2.0F;
+opt.digital_gain = 1.0F;
+opt.auto_white_balance = false;
+opt.color_gains = std::pair<float, float>{256.0F, 320.0F};  // red, blue
+
+neat::Graph graph;
+graph.add(neat::nodes::CameraInput(opt));
+graph.add(neat::nodes::Output("frames"));
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+opt = pyneat.CameraInputOptions()
+opt.auto_exposure = False
+opt.exposure_time_us = 5000
+opt.analogue_gain = 2.0
+opt.digital_gain = 1.0
+opt.auto_white_balance = False
+opt.color_gains = (256.0, 320.0)  # red, blue
+
+graph = pyneat.Graph()
+graph.add(pyneat.nodes.camera_input(opt))
+graph.add(pyneat.nodes.output("frames"))
+```
+
+</CodeTab>
+</CodeTabs>
+
+Python では、フィールドに `None` を代入すると未設定に戻ります。
+
+Neat は各値を変更せずに、同じ意味の `libcamerasrc` プロパティ（`ae-enable`、`awb-enable`、`exposure-time`、`analogue-gain`、`digital-gain`、`colour-gains`）に渡します。これらの値はカメラへの要求であり、保証ではありません。
+
+- ゲインはカメラ固有の単位で、カメラによって異なります。例の値は推奨値ではありません。値を選ぶ前に、カメラが報告する範囲を確認してください。
+- カメラは値を独自の刻みに丸めることがあり、露出時間はフレームレートによって制限されることがあります。
+- 制御をサポートしていないカメラはその制御を無視し、libcamera が警告をログに出力します。Neat はこれをエラーとして報告しません。
+
+DevKit でカメラがサポートする内容を確認し、Neat の外で設定を試して警告が出ないか確認します。
+
+<ShellCommand prompt="devkit">
+gst-inspect-1.0 libcamerasrc
+cam -c 1 --list-controls
+GST_DEBUG=2 gst-launch-1.0 -e libcamerasrc ae-enable=false exposure-time=5000 ! \
+  'video/x-raw,format=NV12,width=1920,height=1080,framerate=30/1' ! \
+  identity eos-after=30 ! fakesink
+</ShellCommand>
+
+固定設定に頼る前に、実際に使う照明の下でフレームを確認してください。
 
 ## 入力と出力の契約
 
@@ -165,6 +234,8 @@ CameraInput -> model.graph({include_input=false, include_output=true})
 | エラー | 考えられる原因 |
 | --- | --- |
 | `build.plugin_missing` | ランタイムプラグインセットに、`libcamerasrc` または `neatcamerabridge` が含まれていません。|
+| `misconfig.option_out_of_range` | カメラ制御の値が範囲外であるか、対応する自動モードが `false` に設定されていません。メッセージにはフィールド名と値が示されます。|
+| `build.property_invalid` | インストールされている `libcamerasrc` が、要求されたカメラ制御を想定どおりの型と範囲で受け付けられません。その制御を未設定にするか、対応するカメラプラグインをインストールしてください。|
 | `misconfig.media_caps` / `not-negotiated` | カメラは、要求されたフォーマット、解像度、またはフレームレートをサポートしていません。|
 | `misconfig.media_caps` / `gstreamer.camera_configuration_unsupported` | カメラが要求された解像度またはピクセルフォーマットを提供していないため、`libcamerasrc` のネゴシエーションが失敗しました。サポートされているサイズでキャプチャしてください。モデルグラフではモデルの前処理でサイズを変更し、それ以外のグラフでは `VideoScale` の後に `CapsRaw` を使用してください。|
 | 厳密なゼロコピーエラーが発生しました。| `allow_cpu_fallback` は false に設定されており、カメラが、各平面が連続して並んだ 1 つの DMA-BUF ではないフレームを渡しました。|

@@ -75,6 +75,14 @@ gst-launch-1.0 -e libcamerasrc ! \
 
 `videoconvert`와 `jpegenc`은 일회성 디버그 검사에 적합합니다. 처리량이 중요한 경우 모델 파이프라인에서 제외하십시오.
 
+노출, 게인 또는 화이트 밸런스를 고정하려면 카메라가 지원하는 제어와 그 범위를 나열하십시오.
+
+<ShellCommand prompt="devkit">
+cam -c 1 --list-controls
+</ShellCommand>
+
+그런 다음 [CameraInput 카메라 제어](/reference/nodes/camera-input#camera-controls)에 설명된 대로 `CameraInputOptions`에서 설정하십시오. 설정하지 않은 제어는 libcamera의 자동 동작을 유지합니다.
+
 ## 원시 MLA 연기 그래프를 생성합니다.
 
 먼저 원본 MLA 경로를 사용하세요. 이를 통해 카메라 프레임이 모델별 후처리를 추가하기 전에 CVU 전처리 및 MLA 추론 단계에 도달하는지 확인할 수 있습니다.

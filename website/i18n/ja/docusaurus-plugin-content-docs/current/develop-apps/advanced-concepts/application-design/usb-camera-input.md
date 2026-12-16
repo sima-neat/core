@@ -7,7 +7,7 @@ slug: /develop-apps/advanced-concepts/usb-camera-input
 
 # USBカメラを使う
 
-`nodes::UsbCameraInput` は、USB（UVC）Webカメラを読み取ります。既定ではMJPEGをキャプチャーしてカメラのJPEGフレームを出力します。`format` を `UsbCameraFormat::YUYV` に設定すると、[YUYVをキャプチャーする](#capture-yuyv)で説明するように、代わりに非圧縮のYUYVフレームをキャプチャーします。カメラの固定IDを渡します。`UsbCameraInputOptions` は（[MIPIカメラ](./mipi-camera-input.md)の）`CameraInputOptions` のフィールド名と既定値を使いますが、`camera_name` は必須で、`format` は `UsbCameraFormat`（既定値は `MJPEG`）です。
+`nodes::UsbCameraInput` は、USB（UVC）Webカメラを読み取ります。既定ではMJPEGをキャプチャーしてカメラのJPEGフレームを出力します。`format` を `UsbCameraFormat::YUYV` に設定すると、[YUYVをキャプチャーする](#capture-yuyv)で説明するように、代わりに非圧縮のYUYVフレームをキャプチャーします。カメラの固定IDを渡します。`UsbCameraInputOptions` は（[MIPIカメラ](./mipi-camera-input.md)の）`CameraInputOptions` のフレームとキューのフィールド名と既定値を使いますが、`camera_name` は必須で、`format` は `UsbCameraFormat`（既定値は `MJPEG`）です。カメラ制御のフィールドはありません。
 
 ```text
 USB camera -> UsbCameraInput (JPEG) -+-> VideoSender passthrough (MJPEG)

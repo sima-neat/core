@@ -75,6 +75,14 @@ gst-launch-1.0 -e libcamerasrc ! \
 
 `videoconvert` 和 `jpegenc` 對於這次的單次除錯檢查來說，效果還不錯。當吞吐量很重要時，請將它們排除在模型管線之外。
 
+若您打算固定曝光、增益或白平衡，請列出相機支援的控制及其範圍：
+
+<ShellCommand prompt="devkit">
+cam -c 1 --list-controls
+</ShellCommand>
+
+接著依照 [CameraInput 相機控制](/reference/nodes/camera-input#camera-controls)的說明，在 `CameraInputOptions` 中設定。未設定的控制會維持 libcamera 的自動行為。
+
 ## 建立原始的 MLA 煙霧圖
 
 從一個原始的 MLA 路線開始。它證明了在您新增特定模型的後處理之前，相機畫面是否已到達 CVU 預處理和 MLA 推論階段。

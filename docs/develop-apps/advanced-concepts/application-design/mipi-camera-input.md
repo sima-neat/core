@@ -75,6 +75,14 @@ gst-launch-1.0 -e libcamerasrc ! \
 
 `videoconvert` and `jpegenc` are fine for this one-off debug check. Keep them out of the model pipeline when throughput matters.
 
+If you plan to fix exposure, gain or white balance, list the controls the camera supports and their ranges:
+
+<ShellCommand prompt="devkit">
+cam -c 1 --list-controls
+</ShellCommand>
+
+Then set them in `CameraInputOptions` as described in [CameraInput camera controls](/reference/nodes/camera-input#camera-controls). Unset controls keep libcamera's automatic behavior.
+
 ## Build a raw MLA smoke graph
 
 Start with a raw MLA route. It proves that camera frames reach CVU preprocessing and MLA inference before you add model-specific postprocessing.
