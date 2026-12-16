@@ -13,7 +13,9 @@ namespace simaai::neat {
 
 struct MetadataSenderOptions {
   std::string host = "127.0.0.1";
+  /// Stream number. The destination UDP port is `metadata_port_base + channel`.
   int channel = 0;
+  /// UDP port of channel 0. `metadata_port_base + channel` must be in [1, 65535].
   int metadata_port_base = 9100;
 };
 
@@ -51,6 +53,8 @@ struct MetadataSenderStats {
 
 class MetadataSender {
 public:
+  /// On failure `ok()` returns false and `err`, when given, receives the reason: a destination
+  /// port outside [1, 65535], a host that does not resolve, or a socket error.
   explicit MetadataSender(const MetadataSenderOptions& opt, std::string* err = nullptr);
   MetadataSender(const MetadataSenderOptions& opt, const MetadataSenderSendOptions& send_opt,
                  std::string* err = nullptr);
@@ -62,6 +66,7 @@ public:
 
   bool ok() const;
   const std::string& host() const;
+  /// Destination UDP port, or 0 when the port was refused at construction.
   int metadata_port() const;
   bool nonblocking() const;
   /// Return a concurrent diagnostic snapshot; fields need not represent one transaction.
