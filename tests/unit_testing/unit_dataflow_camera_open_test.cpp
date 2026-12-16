@@ -29,9 +29,9 @@
 //                the not-carried form, a decoder failure codec.decode_failed
 //   caps            an encoded pull's caps text as GStreamer 1.26's h264parse states it.
 //   codecs          step A: the plan of a Motion JPEG and an H.265 chain that ends encoded, the
-//                caps text and durations of their units, a USB camera's JPEG caps text, and a
-//                scripted Motion JPEG camera's pulls (one JPEG picture each, image/jpeg) to its
-//                end (Closed io.source_ended)
+//                caps text and durations of their units, a USB camera's JPEG caps text and the
+//                label of a camera's frames, and a scripted Motion JPEG camera's pulls (one JPEG
+//                picture each, image/jpeg) to its end (Closed io.source_ended)
 //   parameter sets  RtspSource::Options::parameter_set_interval per chain (PLAN-U1 section 3):
 //                -1 for a decoded chain; h264parse's config-interval for one that ends encoded
 //                (H264Depacketize's -1 -> 0, a parser behind it as given); two timers refused
@@ -150,6 +150,7 @@
 #include "nodes/common/Queue.h"
 #include "nodes/groups/RtspDecodedInput.h"
 #include "nodes/groups/RtspEncodedInput.h"
+#include "nodes/io/CameraInput.h"
 #include "nodes/io/Input.h"
 #include "nodes/io/RTSPInput.h"
 #include "nodes/rtp/H264Depacketize.h"
@@ -2722,6 +2723,40 @@ RUN_TEST(
                          "framerate=(fraction)30000/1001, parsed=(boolean)true, "
                          "pixel-aspect-ratio=(fraction)1/1, interlace-mode=(string)progressive",
                 "codecs: a USB camera's JPEGs, no colorimetry: " + plain);
+        // The label of a camera's pulled frames (Sample::stream_label, segment_name): a USB
+        // camera of its own whose frames are its own carries its buffer_name ("camera" unless the
+        // program names it), as GStreamer's UsbCameraInput stamps them; its JPEGs (to a SimaDecode
+        // or an Output), a merge, a MIPI camera and an IP camera keep their stream's name.
+        CameraInputOptions webcam;
+        webcam.transport = CameraTransport::USB;
+        webcam.camera_name = "usb-x";
+        webcam.width = 640;
+        webcam.height = 480;
+        for (const char* format : {"YUYV", "NV16", "NV12"}) {
+          webcam.format = format;
+          webcam.buffer_name = "webcam";
+          const runtime::DataflowCameraConfig named = plan({nodes::CameraInput(webcam)});
+          webcam.buffer_name.clear();
+          const runtime::DataflowCameraConfig unnamed = plan({nodes::CameraInput(webcam)});
+          require(runtime::dataflow_camera_frames_label(named, false) == "webcam" &&
+                      runtime::dataflow_camera_frames_label(unnamed, false) == "camera" &&
+                      runtime::dataflow_camera_frames_label(named, true).empty(),
+                  std::string("codecs: a USB camera's frames' label, format ") + format + ": " +
+                      runtime::dataflow_camera_frames_label(named, false) + ", " +
+                      runtime::dataflow_camera_frames_label(unnamed, false));
+        }
+        webcam.format = "MJPEG";
+        webcam.buffer_name = "webcam";
+        CameraInputOptions mipi;
+        mipi.buffer_name = "webcam";
+        require(runtime::dataflow_camera_frames_label(plan({nodes::CameraInput(webcam)}), false)
+                        .empty() &&
+                    runtime::dataflow_camera_frames_label(plan({nodes::CameraInput(mipi)}), false)
+                        .empty() &&
+                    runtime::dataflow_camera_frames_label(raw, false).empty() &&
+                    runtime::dataflow_camera_frames_label(parsed, false).empty(),
+                "codecs: the frames of a USB camera's JPEGs, a MIPI and an IP camera keep their "
+                "stream's name");
         j.chroma_format = 2;
         j.framerate_milli = 0;
         require(caps(j, JPEG, 15, true) ==

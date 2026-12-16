@@ -896,6 +896,7 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
     if (camera.yuyv) {
       chain.colorimetry = sessions[k].usb_info.colorimetry;
     }
+    chain.label = dataflow_camera_frames_label(camera, merged != nullptr);
   }
   run->framerate_milli = run->chains[lead].framerate_milli;
   run->caps_fps_num = run->chains[lead].caps_fps_num;

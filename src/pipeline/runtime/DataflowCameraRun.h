@@ -98,6 +98,10 @@ struct DataflowCameraRun {
     /// A YUYV camera's colorimetry as the probe negotiated it (CameraInfo::colorimetry), which the
     /// caps text of its pulled frames states as UsbCameraInput's does; empty for another camera.
     std::string colorimetry;
+    /// The stream_label and segment_name of the camera's pulled frames when they are not its
+    /// stream's name (dataflow_camera_frames_label: a USB camera's buffer_name); empty: the
+    /// stream's name.
+    std::string label;
   };
   std::vector<Chain> chains;
   /// Each camera of the component (its chains, in order): what a failed pull names of it

@@ -269,6 +269,16 @@ std::string dataflow_local_camera_format(const CameraInputOptions& opt) {
   return format;
 }
 
+std::string dataflow_camera_frames_label(const DataflowCameraConfig& camera, bool merged) {
+  if (merged || camera.bus != DataflowCameraConfig::Bus::Usb || camera.local_units ||
+      !camera.local) {
+    return {};
+  }
+  const CameraInputOptions* opt =
+      simaai::neat::internal::camera::camera_input_options(*camera.local);
+  return opt ? opt->buffer_name : std::string();
+}
+
 std::string_view dataflow_camera_frames(const Node& decoder) {
   if (const auto* usb = simaai::neat::internal::camera::usb_camera_input_options(decoder)) {
     const std::string format = dataflow_local_camera_format(*usb);

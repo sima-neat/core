@@ -1476,8 +1476,11 @@ private:
         camera_frame(camera, of, owned, message, frame);
         const Stamp& stamp = frame.stamp();
         pipeline_internal::apply_pulled_stamp(stamp, out);
-        out.stream_label = stamp.stream_name;
-        out.segment_name = stamp.stream_name;
+        const std::string& label = of < camera.chains.size() && !camera.chains[of].label.empty()
+                                       ? camera.chains[of].label
+                                       : stamp.stream_name;
+        out.stream_label = label;
+        out.segment_name = label;
         out.input_seq = -1;
         out.orig_input_seq = -1;
         out.output_index = 0;

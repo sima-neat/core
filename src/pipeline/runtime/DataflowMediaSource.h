@@ -234,6 +234,13 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
                      std::span<const std::size_t> vertices, const std::string& prefix,
                      const std::string& suffix, pipeline_internal::DataflowNotCarried* why);
 
+// The stream_label and segment_name of a camera's pulled frames when they are not its stream's
+// name (DataflowCameraRun::Chain::label): a USB camera of its own (not `merged`) whose frames are
+// the CameraInput's own (YUYV, or the JPEGs it decodes) gives CameraInputOptions::buffer_name, the
+// buffer-name GStreamer's UsbCameraInput stamps on its frames; "" for any other (an IP camera's and
+// a SimaDecode's frames carry the decoder's name, a merge's frames their stream id).
+std::string dataflow_camera_frames_label(const DataflowCameraConfig& camera, bool merged);
+
 // The frame size the options state against the camera's visible `width` x `height`: empty when they
 // agree or none is stated; otherwise the sentence naming the option and the camera's size, which
 // the build fails with as misconfig.media_caps (GStreamer's code: its caps negotiation refuses the
