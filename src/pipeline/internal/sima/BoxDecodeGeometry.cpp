@@ -134,27 +134,29 @@ bool partial_frame(const Published& frame, const Geometry& geometry, AffineState
          !boxdecode_affine_covers_image(*frame.matrix, geometry.width, geometry.height,
                                         geometry.placed, kFullFrameTolerance);
 }
-std::optional<rt::Error> interpret(const Published& frame, Geometry& geometry, bool complete,
-                                   bool uniform, bool affine_optional, bool want_partial) {
+std::optional<rt::Error> interpret(const Published& frame, Geometry& geometry,
+                                   const BoxDecodeGeometryOptions& options) {
   geometry.roi_ambiguous =
       geometry.roi_list && (!frame.capacity || *frame.capacity != 1 || !frame.valid_rois);
   geometry.roi_empty = geometry.roi_list && !geometry.roi_ambiguous && *frame.valid_rois != 1;
-  const auto state = classify_affine(frame, geometry, affine_optional);
+  const auto state = classify_affine(frame, geometry, options.frame_affine_optional);
   geometry.affine = frame.matrix;
   // A top-left letterbox can cover the entire image but still need a different translation.
   const auto& placed = geometry.placed;
   const bool off_center =
-      (want_partial || state == AffineState::Absent) && geometry.resize == "letterbox" &&
+      (options.full_frame_only || state == AffineState::Absent) &&
+      (geometry.resize.empty() ? options.resize == ResizeMode::Letterbox
+                               : geometry.resize == "letterbox") &&
       placed[2] > 0 && placed[3] > 0 &&
       boxdecode_pads_off_center(placed[0], geometry.canvas_width - placed[0] - placed[2], placed[1],
                                 geometry.canvas_height - placed[1] - placed[3]);
-  if (want_partial)
+  if (options.full_frame_only)
     geometry.partial = off_center || geometry.roi_empty ||
                        partial_frame(frame, geometry, classify_affine(frame, geometry, true));
   // Contradicting affine fields are an error for every reader, not only for those that map boxes.
   if (state == AffineState::Malformed)
     return invalid(frame.affine_error);
-  if (!complete)
+  if (!options.complete_geometry)
     return std::nullopt;
   if (geometry.roi_ambiguous)
     return ambiguous_roi_list();
@@ -169,15 +171,14 @@ std::optional<rt::Error> interpret(const Published& frame, Geometry& geometry, b
       *frame.source_rect != std::array<std::int64_t, 4>{0, 0, geometry.width, geometry.height})
     return invalid("an ROI frame published no usable model-to-original transform");
   if (state == AffineState::Present) {
-    auto transform = checked_transform(*frame.matrix, uniform, geometry);
+    auto transform = checked_transform(*frame.matrix, options.uniform_transform_required, geometry);
     if (const auto* error = std::get_if<rt::Error>(&transform))
       return *error;
     geometry.transform = std::get<Transform>(transform);
   }
   return std::nullopt;
 }
-rt::Result<Geometry> read_geometry(GstBuffer* buffer, bool complete, bool uniform,
-                                   bool affine_optional = false, bool want_partial = false) {
+rt::Result<Geometry> read_geometry(GstBuffer* buffer, const BoxDecodeGeometryOptions& options) {
   if (!buffer)
     return invalid("input buffer is absent");
   std::string error;
@@ -213,8 +214,7 @@ rt::Result<Geometry> read_geometry(GstBuffer* buffer, bool complete, bool unifor
                       (!published.source_rect ||
                        *published.source_rect ==
                            std::array<std::int64_t, 4>{0, 0, geometry.width, geometry.height});
-    if (auto failure =
-            interpret(published, geometry, complete, uniform, affine_optional, want_partial))
+    if (auto failure = interpret(published, geometry, options))
       return *failure;
     return geometry;
   }
@@ -314,7 +314,7 @@ rt::Result<Geometry> read_geometry(GstBuffer* buffer, bool complete, bool unifor
         published.source_rect = rect;
     }
   }
-  if (complete) {
+  if (options.complete_geometry) {
     // PreprocessRuntimeMeta::resized_* is the size before padding (Core's own projection writes
     // the canvas there and the placed image in scaled_*). The model canvas is the placed image
     // plus its pads, as compile_boxdecode_kernel() computes it; a crop publishes its canvas.
@@ -322,8 +322,7 @@ rt::Result<Geometry> read_geometry(GstBuffer* buffer, bool complete, bool unifor
     geometry.model_width = crop ? resized_width : static_cast<int>(geometry.canvas_width);
     geometry.model_height = crop ? resized_height : static_cast<int>(geometry.canvas_height);
   }
-  if (auto failure =
-          interpret(published, geometry, complete, uniform, affine_optional, want_partial))
+  if (auto failure = interpret(published, geometry, options))
     return *failure;
   return geometry;
 }
@@ -376,9 +375,7 @@ void attach_boxdecode_geometry_resolver(KernelStageRecipe& recipe, std::size_t m
            bool found = false, found_transform_authority = false, partial = false,
                 override_conflict = false;
            for (auto* buffer : buffers) {
-             auto parsed = read_geometry(buffer, options.complete_geometry,
-                                         options.uniform_transform_required,
-                                         options.frame_affine_optional, options.full_frame_only);
+             auto parsed = read_geometry(buffer, options);
              if (const auto* error = std::get_if<rt::Error>(&parsed))
                return *error;
              const auto geometry = std::get<Geometry>(parsed);
@@ -559,7 +556,7 @@ void attach_boxdecode_fixed_image_guard(KernelStageRecipe& recipe, std::size_t m
              return invalid("prepared operation and input buffers are required");
            bool described = false;
            for (auto* buffer : buffers) {
-             auto parsed = read_geometry(buffer, false, false);
+             auto parsed = read_geometry(buffer, {});
              if (const auto* error = std::get_if<rt::Error>(&parsed))
                return *error;
              const auto& geometry = std::get<Geometry>(parsed);

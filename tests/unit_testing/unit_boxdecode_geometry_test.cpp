@@ -657,6 +657,11 @@ void published_frame_geometry() {
                     G_TYPE_INT, 0, "preproc_scaled_height", G_TYPE_INT, 0, nullptr);
   require(take(resolve_boxed(executor.preparer(), one)) == projected,
           "legacy letterbox metadata with resized_* before padding was not read as its canvas");
+  gst_structure_remove_field(meta, "preproc_resize_mode");
+  const auto missing = resolve_boxed(executor.preparer(), one);
+  const auto* error = std::get_if<rt::Error>(&missing);
+  require(error && error->message.find("required resize-mode metadata") != std::string::npos,
+          "the admitted resize mode replaced required frame metadata");
 }
 // Compact facts of a 1280x720 frame stretched into 640x640 from the issue's ROI.
 simaai::gst::TensorBufferPreprocessFacts stretched_roi_facts() {
@@ -997,9 +1002,16 @@ void full_frame_only_geometry() {
   gst_structure_set(meta, "preproc_scaled_height", G_TYPE_INT, 360, "preproc_pad_top", G_TYPE_INT,
                     140, "preproc_pad_bottom", G_TYPE_INT, 140, nullptr);
   require(take(resolve(executor.preparer(), one)) == base, "a whole letterboxed frame was refused");
+  gst_structure_remove_field(meta, "preproc_resize_mode");
+  require(take(resolve(executor.preparer(), one)) == base,
+          "a centered frame needed a redundant resize mode");
+  gst_structure_set(meta, "preproc_resize_mode", G_TYPE_STRING, "letterbox", nullptr);
   gst_structure_set(meta, "preproc_pad_top", G_TYPE_INT, 0, "preproc_pad_bottom", G_TYPE_INT, 280,
                     "preproc_affine_m12", G_TYPE_DOUBLE, 0., nullptr);
   require(refused("off-center letterbox"), "top-left placement used a transform-free executable");
+  gst_structure_remove_field(meta, "preproc_resize_mode");
+  require(refused("off-center letterbox"),
+          "a Letterbox override let a top-left frame use centered decoding");
   gst_structure_set(meta, "preproc_pad_top", G_TYPE_INT, 140, "preproc_pad_bottom", G_TYPE_INT, 140,
                     nullptr);
   // Preprocess rounds the placed extent; a pixel of drift is still the whole frame.
