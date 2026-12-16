@@ -167,7 +167,12 @@ bool RemoteRuntime::is_managed_upload_path(const std::string& remote_path) {
 
 int RemoteRuntime::parse_launched_pid(const std::string& output) {
   constexpr const char* marker = "launched_pid=";
-  const std::size_t marker_pos = output.rfind(marker);
+  // The start script echoes the record as a line of its own; the marker elsewhere in a line is
+  // not a record.
+  std::size_t marker_pos = output.rfind(marker);
+  while (marker_pos != std::string::npos && marker_pos > 0 && output[marker_pos - 1] != '\n') {
+    marker_pos = output.rfind(marker, marker_pos - 1);
+  }
   if (marker_pos == std::string::npos) {
     throw std::runtime_error("remote start output does not contain a launched PID");
   }
@@ -176,9 +181,12 @@ int RemoteRuntime::parse_launched_pid(const std::string& output) {
   while (end < output.size() && std::isdigit(static_cast<unsigned char>(output[end]))) {
     ++end;
   }
-  // The start script echoes one complete line. Output cut inside that line (for example after a
-  // timeout) could leave a shorter, valid-looking PID that belongs to another process.
-  if (end == begin || end == output.size() || output[end] != '\n') {
+  // Output cut inside the line (for example after a timeout) could leave a shorter,
+  // valid-looking PID that belongs to another process, so the line must be complete. A
+  // terminal requested by the SSH configuration (RequestTTY) ends it with "\r\n".
+  const bool complete_line =
+      output.compare(end, 1, "\n") == 0 || output.compare(end, 2, "\r\n") == 0;
+  if (end == begin || !complete_line) {
     throw std::runtime_error("remote start output contains an invalid launched PID");
   }
   const long long parsed = std::stoll(output.substr(begin, end - begin));
