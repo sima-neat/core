@@ -19,6 +19,7 @@ from test_decode_segmentation_pose import BOX_BYTES, POSE_BYTES, POSE_POINTS, _t
 
 # x, y, w, h, score, class. Slot 1 has zero width.
 BOXES = [(10, 20, 30, 40, 0.5, 1), (50, 60, 0, 40, 0.625, 5), (70, 80, 60, 50, 0.75, 2)]
+PAYLOAD_BYTES = 4 + len(BOXES) * (BOX_BYTES + POSE_BYTES)
 
 
 def _payload():
@@ -29,7 +30,7 @@ def _payload():
     for point in range(POSE_POINTS):
       out += struct.pack("<IIf", 1000 * (slot + 1) + point, 2000 * (slot + 1) + point,
                          0.25 * (slot + 1))
-  assert len(out) == 4 + len(BOXES) * (BOX_BYTES + POSE_BYTES)
+  assert len(out) == PAYLOAD_BYTES
   return bytes(out)
 
 
@@ -71,10 +72,10 @@ def test_clamp_to_moves_boxes_and_not_keypoints():
   assert keypoints.tobytes() == plain_keypoints.tobytes()
 
 
-# 688 bytes is the size of a three-slot payload: only the tensor type is wrong.
+# Both hold the bytes of a three-slot payload: only the tensor type is wrong.
 @pytest.mark.parametrize("array", [
-    np.zeros((1, 688), dtype=np.uint8),
-    np.zeros(172, dtype=np.float32),
+    np.zeros((1, PAYLOAD_BYTES), dtype=np.uint8),
+    np.zeros(PAYLOAD_BYTES // 4, dtype=np.float32),
 ], ids=["rank2_uint8", "rank1_float32"])
 def test_untagged_tensor_that_is_not_a_byte_buffer_is_a_type_error(array):
   tensor = pyneat.Tensor.from_numpy(array, copy=True, memory=pyneat.TensorMemory.CPU)
