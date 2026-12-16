@@ -50,8 +50,7 @@ bool attach_public_holder_loan_or_error(runtime::RunCore& core, Sample& sample,
   if (core.pipeline.stream_opt.holder_loan_credits_auto &&
       required > core.pipeline.stream_opt.holder_loan_per_sample_arity) {
     core.pipeline.stream_opt.holder_loan_per_sample_arity = required;
-    const int sample_window = std::max(1, core.pipeline.stream_opt.holder_loan_sample_window);
-    core.pipeline.stream_opt.holder_loan_credits = sample_window * required;
+    core.pipeline.stream_opt.update_holder_loan_credits();
     gate->configure(core.pipeline.stream_opt.holder_loan_credits);
   }
   std::string err;
@@ -88,8 +87,10 @@ void warn_if_loan_stalled(runtime::LoanStall& stall, std::chrono::steady_clock::
   stall.warned = true;
   std::cerr << "[WARN] " << message << " (no output delivered for "
             << std::chrono::duration_cast<std::chrono::milliseconds>(stalled_for).count()
-            << " ms). Unreleased outputs are queued downstream or held by the app; to hold "
-               "more, raise RunOptions.queue_depth or use OutputMemory::Owned.\n";
+            << " ms). Unreleased outputs are queued downstream or held by the app. "
+               "Raising RunOptions.queue_depth also "
+               "deepens input and edge queues. Use OutputMemory::Owned only when CPU copies "
+               "are acceptable and no output needs DSP placement.\n";
 }
 
 void warn_if_graph_output_loan_stalled(runtime::RunCore& core, simaai::neat::graph::NodeId node,
