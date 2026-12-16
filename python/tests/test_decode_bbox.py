@@ -28,8 +28,8 @@ from test_real_model_fixtures import (
 BOX_COLUMNS = 6  # x1, y1, x2, y2, score, class_id
 
 
-def _yolov8_image_model(model_tar, score_threshold=0.25, top_k=100):
-  """Image-input YOLOv8 model with the full ModelOptions the doc example uses."""
+def _yolov8_image_options(score_threshold=0.25, top_k=100):
+  """Image-input YOLOv8 ModelOptions as the doc example sets them."""
   opt = pyneat.ModelOptions()
   opt.preprocess.kind   = pyneat.InputKind.Image
   opt.preprocess.preset = pyneat.NormalizePreset.COCO_YOLO
@@ -37,7 +37,12 @@ def _yolov8_image_model(model_tar, score_threshold=0.25, top_k=100):
   opt.score_threshold   = score_threshold
   opt.nms_iou_threshold = 0.45
   opt.top_k             = top_k
-  return pyneat.Model(str(model_tar), opt)
+  return opt
+
+
+def _yolov8_image_model(model_tar, score_threshold=0.25, top_k=100):
+  """Image-input YOLOv8 model with the full ModelOptions the doc example uses."""
+  return pyneat.Model(str(model_tar), _yolov8_image_options(score_threshold, top_k))
 
 
 def _detr_image_model(model_tar, score_threshold, top_k):
