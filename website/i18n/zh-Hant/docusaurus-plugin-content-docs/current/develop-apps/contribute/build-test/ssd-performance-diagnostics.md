@@ -53,8 +53,10 @@ CI 只透過效能矩陣執行此情境。CTest 項目帶有 `long` 標籤，而
 `SIMA_MPK_EXTRACT_ROOT` 與 `SIMA_GST_REGISTRY_DIR` 設定都相同的結果。測試執行檔會以建置時的標頭編譯 `RunOptions{}` 等預設選項，因此請勿以其他
 Core 執行階段執行它。在 CI 中，矩陣步驟不設定 `SIMA_MPK_EXTRACT_ROOT` 與
 `SIMA_GST_REGISTRY_DIR`，因此模型解壓縮使用預設儲存位置，GStreamer 登錄檔使用
-`/tmp`。該步驟的工作記錄會記下預設儲存位置候選、`/tmp` 登錄檔快取以及已安裝
-影像的 SHA-256。CI 的效能 CTest 步驟則將這兩個變數設為 `RUNNER_TEMP` 下的目錄。
+`/tmp`。該步驟的工作記錄會列出矩陣執行前後的預設解壓縮目錄與 `/tmp` 登錄檔快取，
+以及已安裝影像的 SHA-256。CI 的效能 CTest 步驟則將這兩個變數設為 `RUNNER_TEMP`
+下的目錄。下列命令與矩陣相同，直接執行該執行檔：若要與矩陣一致，請取消設定這兩個
+變數；若要與 CTest 步驟的儲存位置一致，請將兩者 export 為新的空目錄。
 
 若要記錄執行期間記憶體用量的變化，請在 DevKit 上執行已安裝的執行檔，並從程序
 外部取樣：

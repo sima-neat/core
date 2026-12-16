@@ -65,9 +65,12 @@ executable compiles default options such as `RunOptions{}` from the headers it
 was built with, so do not run it against another Core runtime. The CI matrix
 step leaves `SIMA_MPK_EXTRACT_ROOT` and `SIMA_GST_REGISTRY_DIR` unset, so model
 extraction uses the default storage and the GStreamer registry uses `/tmp`. Its
-job log records the default storage candidates, the `/tmp` registry caches and
-the SHA-256 of the installed image. The CI performance CTest step sets both
-variables to directories under `RUNNER_TEMP`.
+job log lists the default extraction directories and the `/tmp` registry caches
+before and after the matrix, and the SHA-256 of the installed image. The CI
+performance CTest step sets both variables to directories under `RUNNER_TEMP`.
+The commands below run the executable directly, as the matrix does: unset both
+variables to match the matrix, or export both to new, empty directories to match
+the CTest step's storage.
 
 To record how memory use changes during a run, run the installed executable on
 the DevKit and sample it from outside the process:
