@@ -19,6 +19,7 @@
 #include "nodes/groups/RtspEncodedInput.h"
 #include "nodes/groups/VideoSender.h"
 #include "nodes/rtp/H264Depacketize.h"
+#include "nodes/sima/H264DecodeSima.h"
 #include "nodes/sima/H264Packetize.h"
 #include "nodes/sima/H264Parse.h"
 #include "nodes/sima/PCIeSrc.h"
@@ -258,6 +259,110 @@ void graph_worker_budget() {
   }
 }
 
+// A native decoder reads byte-stream access units only. Its Input's packetized access units of
+// the same codec get exactly one parser; every other Input reaches the decoder unchanged.
+void decoder_input_parser() {
+  using namespace simaai::neat;
+  const auto encoded = [](const std::string& media, const std::string& fields) {
+    InputOptions options;
+    options.payload_type = PayloadType::Encoded;
+    options.caps_override = media + fields + ",width=(int)160,height=(int)96";
+    return options;
+  };
+  const auto h264 = [&](const std::string& fields) { return encoded("video/x-h264", fields); };
+  const auto h265 = [&](const std::string& fields) { return encoded("video/x-h265", fields); };
+  const std::string avc = ",stream-format=(string)avc,alignment=(string)au,codec_data=(buffer)01";
+  const auto decoder = [](SimaDecodeType type, std::string name = {}) {
+    SimaDecodeOptions options;
+    options.type = type;
+    options.decoder_name = std::move(name);
+    return nodes::SimaDecode(options);
+  };
+  const auto render = [](const InputOptions& input, std::vector<std::shared_ptr<Node>> consumers,
+                         bool queues = false, const NameTransform& transform = {}) {
+    std::vector<std::shared_ptr<Node>> chain{nodes::Input(input)};
+    chain.insert(chain.end(), consumers.begin(), consumers.end());
+    chain.push_back(nodes::Output());
+    GraphOptions options;
+    auto build = build_pipeline_full(chain, false, "mysink", queues, transform, &options);
+    require_contains(build.pipeline_string, "caps=\"" + input.caps_override + "\"",
+                     "the Input caps changed");
+    require(build.diag->node_reports.size() == chain.size(), "the graph node count changed");
+    return build;
+  };
+  const auto require_parser = [](const BuildResult& build, std::size_t node,
+                                 const std::string& expected, const std::string& what) {
+    const auto& elements = build.diag->node_reports.at(node).elements;
+    const auto parser = elements.front();
+    require(elements.size() >= 2 && parser.find("_decoder_parse") != std::string::npos,
+            what + ": no parser in front of the decoder: " + build.pipeline_string);
+    require_contains(build.pipeline_string, expected + " name=" + parser + " ! neatdecoder name=" +
+                                                elements[1] + " ",
+                     what + ": parser not directly before the decoder");
+    require(count_occurrences(build.pipeline_string, "parse name=") == 1,
+            what + ": more than one parser: " + build.pipeline_string);
+  };
+  const auto require_unchanged = [](const BuildResult& build, const std::string& what) {
+    require(build.pipeline_string.find("_decoder_parse") == std::string::npos,
+            what + ": a parser was added: " + build.pipeline_string);
+  };
+
+  auto plain = render(h264(avc), {decoder(SimaDecodeType::H264)});
+  require_parser(plain, 1, "h264parse", "avc");
+  require(plain.diag->node_reports[1].elements ==
+              std::vector<std::string>{"n1_decoder_parse", "n1_decoder"},
+          "the parser is not reported with the decoder node");
+  require_parser(render(h264(",stream-format=avc3,alignment=au"), {decoder(SimaDecodeType::AVC)},
+                        true, NameTransform{"cam_", "_3"}),
+                 1, "h264parse", "avc3 with queues and a name transform");
+  require_contains(render(h264(avc), {nodes::Queue(), decoder(SimaDecodeType::H264, "front")})
+                       .pipeline_string,
+                   "h264parse name=n2_decoder_parse ! neatdecoder name=front ",
+                   "explicit Queue and decoder name");
+  require_parser(render(h265(",stream-format=hvc1,alignment=au"), {decoder(SimaDecodeType::H265)}),
+                 1, "h265parse", "hvc1");
+  require_parser(render(h265(",stream-format=hev1,alignment=au"), {decoder(SimaDecodeType::HEVC)}),
+                 1, "h265parse", "hev1");
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+  require_parser(render(h264(avc), {nodes::H264Decode(2, "NV12", "", true)}), 1, "h264parse",
+                 "deprecated H264Decode");
+#pragma GCC diagnostic pop
+  // Loaded graphs keep only the kind and the rendered fragment.
+  require_parser(render(h265(",stream-format=hev1,alignment=au"),
+                        {std::make_shared<FragmentNode>("SimaDecode", "neatdecoder", "decoder",
+                                                        " dec-type=\"H265\"")}),
+                 1, "h265parse", "loaded SimaDecode");
+  require_parser(render(h264(avc), {std::make_shared<FragmentNode>("H264Decode", "neatdecoder",
+                                                                   "decoder")}),
+                 1, "h264parse", "loaded H264Decode");
+
+  require_unchanged(render(h264(",stream-format=byte-stream,alignment=au"),
+                           {decoder(SimaDecodeType::H264)}),
+                    "byte-stream");
+  require_unchanged(render(h264(",stream-format=avc,alignment=nal"), {decoder(SimaDecodeType::H264)}),
+                    "NAL alignment");
+  require_unchanged(render(h264(",stream-format=avc"), {decoder(SimaDecodeType::H264)}),
+                    "missing alignment");
+  require_unchanged(render(h264(",alignment=au"), {decoder(SimaDecodeType::H264)}),
+                    "missing stream-format");
+  require_unchanged(render(h264(",stream-format=avc,alignment=au,level={3,4}"),
+                           {decoder(SimaDecodeType::H264)}),
+                    "unfixed caps");
+  require_unchanged(render(h264(avc), {decoder(SimaDecodeType::H265)}), "H.264 into H.265 decoder");
+  require_unchanged(render(h265(",stream-format=hvc1,alignment=au"), {decoder(SimaDecodeType::H264)}),
+                    "H.265 into H.264 decoder");
+  require_unchanged(render(encoded("image/jpeg", ""), {decoder(SimaDecodeType::MJPEG)}), "JPEG");
+  require_unchanged(render(h264(avc), {std::make_shared<FragmentNode>("Custom", "neatdecoder",
+                                                                      "decoder")}),
+                    "custom fragment");
+  require_unchanged(render(h264(avc), {}), "non-decoder consumer");
+  const auto parsed = render(h264(avc), {nodes::H264Parse(1), decoder(SimaDecodeType::H264)});
+  require_unchanged(parsed, "existing parser");
+  require(count_occurrences(parsed.pipeline_string, "h264parse") == 1,
+          "an existing parser was duplicated");
+}
+
 } // namespace
 
 RUN_TEST(
@@ -271,6 +376,7 @@ RUN_TEST(
       ScopedUnsetEnv rtsp_backpressure_override("SIMA_RTSP_ALLOW_BACKPRESSURE");
 
       simaai::neat::gst_init_once();
+      decoder_input_parser();
 
       for (const std::string& cvu_segment :
            {std::string("neatprocesscvu name=standalone async=true"),

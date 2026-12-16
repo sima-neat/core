@@ -4,12 +4,14 @@
 #include "nodes/sima/H264Parse.h"
 #include "nodes/common/Output.h"
 #include "nodes/common/VideoTrackSelect.h"
+#include "nodes/groups/VideoSender.h"
 #include "nodes/io/Input.h"
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/EncodedSampleUtil.h"
 #include "pipeline/Graph.h"
 #include "test_utils.h"
 #include "support/legacy_input_memory_policy.h"
+#include "udp_test_utils.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -190,11 +192,87 @@ void run_case(const std::string& name, std::vector<Sample> frames,
           "retained output changed during later decoding or stop");
   std::cout << "[OK] " << name << " frames=" << frames.size() << "\n";
 }
+
+// An MP4 track fanned out to SimaDecode and a passthrough VideoSender. The decoder leg receives
+// the demuxer's packetized (avc, hvc1) access units through its own Input.
+void run_encoded_fanout(SimaDecodeType codec, const fs::path& root) {
+  const bool h264 = codec == SimaDecodeType::H264;
+  const std::string stem = h264 ? "h264" : "h265";
+  const std::string name = stem + "-fanout";
+  constexpr int kWidth = 160;
+  constexpr int kHeight = 96;
+  constexpr std::size_t kPictures = 12;
+  constexpr std::size_t kFrameBytes = kWidth * kHeight * 3 / 2;
+  const auto reference = read_bytes(root / (stem + "_ipb.nv12"));
+  require(reference.size() >= kPictures * kFrameBytes, name + ": short software reference");
+  sima_test::UdpReceiver udp;
+
+  Graph source(name + "-source");
+  source.add(nodes::FileInput((root / (stem + "_ipb.mp4")).string()));
+  source.add(nodes::VideoTrackSelect(0));
+  if (h264) {
+    source.add(nodes::H264Parse(1));
+  } else {
+    source.custom("h265parse config-interval=1 ! video/x-h265,stream-format=hvc1,alignment=au");
+  }
+  SimaDecodeOptions decode;
+  decode.type = codec;
+  decode.dec_width = kWidth;
+  decode.dec_height = kHeight;
+  decode.dec_fps = 10;
+  Graph decoder(name + "-decoder");
+  decoder.add(nodes::SimaDecode(decode));
+  decoder.add(nodes::Output(OutputOptions::EveryFrame(16)));
+  auto sender = nodes::groups::VideoSenderOptions::Passthrough(
+      h264 ? nodes::groups::RtspCodec::H264 : nodes::groups::RtspCodec::H265);
+  sender.host = "127.0.0.1";
+  sender.video_port_base = udp.port();
+  sender.channel = 0;
+
+  Graph graph(name);
+  graph.connect(source, decoder);
+  graph.connect(source, nodes::groups::VideoSender(sender));
+  auto run = graph.build();
+  std::size_t marked = 0;
+  try {
+    std::int64_t previous_pts = -1;
+    for (std::size_t i = 0; i < kPictures; ++i) {
+      const auto out = pull_frame(run);
+      require(out.pts_ns > previous_pts, name + ": pictures left presentation order");
+      previous_pts = out.pts_ns;
+      const auto pixels = visible_pixels(out, false, kWidth, kHeight);
+      require(std::equal(pixels.begin(), pixels.end(), reference.begin() + i * kFrameBytes),
+              name + ": picture " + std::to_string(i) + " differs from the software reference");
+    }
+    Sample extra;
+    PullError error;
+    require(run.pull(5000, extra, &error) == PullStatus::Closed,
+            name + ": missing EOS or extra output");
+    // Every picture ends in one RTP packet with the marker bit set.
+    std::string packet;
+    while (marked < kPictures && udp.recv_one(&packet, 5000)) {
+      const auto byte = [&](std::size_t at) { return static_cast<unsigned>(packet[at]) & 0xffU; };
+      require(packet.size() > 12 && (byte(0) >> 6) == 2 && (byte(1) & 0x7fU) == 96,
+              name + ": the sender emitted a packet that is not RTP version 2 with type 96");
+      marked += (byte(1) & 0x80U) != 0 ? 1 : 0;
+    }
+  } catch (...) {
+    run.stop();
+    throw;
+  }
+  run.stop();
+  require(marked == kPictures,
+          name + ": the sender completed " + std::to_string(marked) + " of 12 pictures");
+  std::cout << "[OK] " << name << " pictures=" << kPictures << "\n";
+}
 } // namespace
 
 int main() {
   try {
     gst_init_once();
+    for (auto codec : {SimaDecodeType::H264, SimaDecodeType::H265}) {
+      run_encoded_fanout(codec, sima_test::test_codec_perf_h264_fixture_path().parent_path());
+    }
     const auto root = sima_test::test_codec_perf_h264_fixture_path().parent_path();
     for (auto codec : {SimaDecodeType::H264, SimaDecodeType::H265}) {
       const std::string name = codec == SimaDecodeType::H264 ? "h264" : "h265";

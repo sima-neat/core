@@ -3108,6 +3108,55 @@ void RtspSourceGroup::render(std::ostream& stream, BuildResult& build, const Nod
   }
 }
 
+// A native decoder reads byte-stream access units only. An Input seeded with packetized ones (an
+// MP4 sample, or the far side of a fan-out) needs a parser that converts them in front of it.
+static const char* decoder_input_parser(const std::vector<std::shared_ptr<Node>>& nodes,
+                                        std::size_t index, const std::string& decoder_fragment) {
+  const auto* input = dynamic_cast<const Input*>(nodes.front().get());
+  const std::string kind = nodes[index]->kind();
+  if (index == 0 || !input || input->options().caps_override.empty() ||
+      (kind != "SimaDecode" && kind != "H264Decode")) {
+    return nullptr;
+  }
+  for (std::size_t i = 1; i < index; ++i) {
+    if (nodes[i]->kind() != "Queue") {
+      return nullptr;
+    }
+  }
+  g_autoptr(GstCaps) caps = gst_caps_from_string(input->options().caps_override.c_str());
+  if (!caps || !gst_caps_is_fixed(caps)) {
+    return nullptr;
+  }
+  const GstStructure* structure = gst_caps_get_structure(caps, 0);
+  const char* format = gst_structure_get_string(structure, "stream-format");
+  const char* alignment = gst_structure_get_string(structure, "alignment");
+  if (!format || !alignment || std::strcmp(alignment, "au") != 0) {
+    return nullptr;
+  }
+  // Loaded graphs keep only the fragment; without dec-type the element decodes H.264.
+  std::string codec = "h264";
+  for (const auto& assignment : gst::launch::analyze(decoder_fragment).assignments) {
+    if (assignment.key == "dec-type") {
+      codec = assignment.canonical_value;
+      break;
+    }
+  }
+  const auto codec_is = [&](const char* name, const char* alias) {
+    return g_ascii_strcasecmp(codec.c_str(), name) == 0 ||
+           g_ascii_strcasecmp(codec.c_str(), alias) == 0;
+  };
+  const auto format_is = [&](const char* first, const char* second) {
+    return std::strcmp(format, first) == 0 || std::strcmp(format, second) == 0;
+  };
+  if (gst_structure_has_name(structure, "video/x-h264")) {
+    return codec_is("h264", "avc") && format_is("avc", "avc3") ? "h264parse" : nullptr;
+  }
+  if (gst_structure_has_name(structure, "video/x-h265")) {
+    return codec_is("h265", "hevc") && format_is("hvc1", "hev1") ? "h265parse" : nullptr;
+  }
+  return nullptr;
+}
+
 BuildResult build_pipeline_full(const std::vector<std::shared_ptr<Node>>& nodes,
                                 bool insert_boundaries, const std::string& appsink_name,
                                 bool insert_queue2, const NameTransform& name_transform,
@@ -3172,6 +3221,12 @@ BuildResult build_pipeline_full(const std::vector<std::shared_ptr<Node>>& nodes,
     nr.kind = nodes[i]->kind();
     nr.user_label = nodes[i]->user_label();
     NodeFragment frag = make_node_fragment(nodes[i], static_cast<int>(i), name_transform);
+    if (const char* parser = decoder_input_parser(nodes, i, frag.fragment)) {
+      const std::string name =
+          apply_name_transform(name_transform, "n" + std::to_string(i) + "_decoder_parse");
+      frag.fragment = std::string(parser) + " name=" + name + " ! " + frag.fragment;
+      frag.element_names.insert(frag.element_names.begin(), name);
+    }
     nr.backend_fragment =
         session_build_apply_fast_path_options_to_fragment(frag.fragment, sess_opt);
     nr.elements = frag.element_names;
