@@ -3082,6 +3082,85 @@ void expect_depth_error(const CompiledBoxDecodeContract& s, BoxDecodeGeometryOpt
                         " channels for num_classes=" + std::to_string(s.payload.num_classes) +
                         ". Input " + i + " has " + std::to_string(actual) + " channels.");
 }
+// One FP32 decoded YOLO head in port order: grid side, logical depth, carrier depth and
+// role (b boxes, c centers, e extents, s scores).
+struct DecodedHead {
+  int side, depth, carrier;
+  char role;
+};
+// Executes decoded YOLO heads that hold one object on the last anchor of cell (1, 1) of
+// every grid: (cx, cy, w, h) = (20, 30, 10, 6) with objectness and class 1 logits 8, and
+// every other score logit -8. Returns the published (x, y, width, height, class).
+std::array<std::int32_t, 5> decoded_object(BoxDecodeTypeOption option, int classes,
+                                           const std::vector<DecodedHead>& heads) {
+  auto request = source(BoxDecodeType::Yolo, classes);
+  request.payload.decode_type_option = option;
+  int anchors = 1;
+  for (const auto& head : heads) {
+    input(request, head.side, head.side, head.carrier, "FP32");
+    request.payload.slice_shapes.back().sizes[2] = head.depth;
+    if (head.role == 'b' || head.role == 'c')
+      anchors = head.depth / (head.role == 'b' ? 4 : 2);
+  }
+  const auto prepared = check(request);
+  const auto& members = prepared.compiled.recipe->members;
+  require(prepared.decode_member == 0, "FP32 decoded YOLO heads gained an adapter");
+  const auto& numerical = members[prepared.decode_member].executable;
+  const auto& publication = members.back().executable;
+  const auto description = inspect(numerical);
+  std::vector<std::shared_ptr<HostStorage>> inputs, outputs;
+  std::vector<c::ConstBytes> in, public_inputs;
+  std::vector<c::MutableBytes> out;
+  for (const auto& req : description.input_requirements()) {
+    inputs.push_back(std::make_shared<HostStorage>(req.storage_bytes));
+    in.push_back({static_cast<const std::byte*>(inputs.back()->memory.get()), req.storage_bytes});
+  }
+  const std::array<float, 4> box{20.f, 30.f, 10.f, 6.f};
+  for (std::size_t i = 0; i < heads.size(); ++i) {
+    const auto& head = heads[i];
+    auto& storage = *inputs[i];
+    const auto cell = std::size_t(head.side + 1) * std::size_t(head.carrier);
+    if (head.role == 's') {
+      for (std::size_t e = 0; e < std::size_t(head.side * head.side * head.carrier); ++e)
+        storage.set_float(e, -8.f);
+      const auto per_anchor = std::size_t(head.depth / anchors);
+      const auto last = cell + (anchors - 1) * per_anchor;
+      if (per_anchor == std::size_t(classes) + 1)
+        storage.set_float(last, 8.f);
+      storage.set_float(last + per_anchor - classes + 1, 8.f);
+    } else {
+      const std::size_t width = head.role == 'b' ? 4 : 2, first = head.role == 'e' ? 2 : 0;
+      for (std::size_t k = 0; k < width; ++k)
+        storage.set_float(cell + (anchors - 1) * width + k, box[first + k]);
+    }
+  }
+  for (const auto& req : description.output_requirements()) {
+    outputs.push_back(std::make_shared<HostStorage>(req.storage_bytes));
+    auto* data = static_cast<std::byte*>(outputs.back()->memory.get());
+    out.push_back({data, req.storage_bytes});
+    public_inputs.push_back({data, req.storage_bytes});
+  }
+  test::OperationProbe executor, publisher;
+  require(!executor.prepare(numerical) && !publisher.prepare(publication),
+          "decoded YOLO numerical/publication preparation failed");
+  const auto status = executor.execute_host(executor.operation(), in, out);
+  require(!status, status ? status->message.c_str() : "decoded YOLO numerical execution failed");
+  const auto wire_bytes = inspect(publication).output_requirements()[0].storage_bytes;
+  HostStorage wire(wire_bytes);
+  const std::array<c::MutableBytes, 1> published{
+      {{static_cast<std::byte*>(wire.memory.get()), wire_bytes}}};
+  require(!publisher.execute_host(publisher.operation(), public_inputs, published),
+          "decoded YOLO publication failed");
+  require(wire.read<std::int32_t>(0) == 1, "decoded YOLO published other than one object");
+  return {wire.read<std::int32_t>(4), wire.read<std::int32_t>(8), wire.read<std::int32_t>(12),
+          wire.read<std::int32_t>(16), wire.read<std::int32_t>(24)};
+}
+// Decoding resolved every role: the object's box (top-left 15, 27; 10 x 6) and class 1.
+void expect_decoded_object(BoxDecodeTypeOption option, int classes,
+                           const std::vector<DecodedHead>& heads, const char* layout) {
+  if (decoded_object(option, classes, heads) != std::array<std::int32_t, 5>{15, 27, 10, 6, 1})
+    throw std::runtime_error(std::string("decoded YOLO roles resolved wrongly: ") + layout);
+}
 void exact_role_depths() {
   struct Profile {
     BoxDecodeType type;
@@ -3196,7 +3275,8 @@ void exact_role_depths() {
                                                                      {{12, 6}, false, true},
                                                                      {{12, 9}, false, true},
                                                                      {{2, 2, 2}, true, false},
-                                                                     {{6, 6, 6}, true, true}}) {
+                                                                     {{6, 6, 6}, true, true},
+                                                                     {{6, 6, 9}, true, true}}) {
     Heads heads;
     for (int depth : depths)
       heads.push_back({8, depth});
@@ -3260,25 +3340,115 @@ void exact_role_depths() {
   refuse({{8, 1}, {8, 2}, {8, 2}}, 2, true, 0, 3, 1);
   for (int depth : {1, 3})
     refuse({{8, 2}, {8, depth}, {8, 2}}, 2, true, 1, 2, depth);
-  for (int depth : {5, 7})
+  for (int depth : {5, 7}) {
     refuse({{8, 6}, {8, depth}, {8, 6}}, 2, true, 1, 6, depth);
+    // Three-anchor centers that are not whole anchors make the first head scores.
+    refuse({{8, depth}, {8, 6}, {8, 6}}, 2, true, 0, 9, depth);
+    // Scores-first [6, 6, ...] fits two classes, so a wrong last head is the extents.
+    refuse({{8, 6}, {8, 6}, {8, depth}}, 2, true, 2, 6, depth);
+  }
+  // Split extents with objectness and three anchors, [6, 6, 9]: one class more reads as
+  // objectness-free classes (documented); one class less fits only scores first.
+  require(role_depths(check(decoded({{8, 6}, {8, 6}, {8, 9}}, 3, true, 0))) ==
+              std::vector<int>{6, 6, 9},
+          "objectness-free reading of split three-anchor scores changed");
+  refuse({{8, 6}, {8, 6}, {8, 9}}, 1, true, 2, 6, 9);
+  // Two anchors of boxes are not a decodable layout: [4, 8] with two classes is one anchor
+  // of boxes and a score head of the wrong depth.
+  refuse({{8, 4}, {8, 8}}, 2, false, 1, 3, 8);
   // Every level shares the first level's anchors and objectness: a mismatch on a later
   // level names its input and depths.
   refuse({{8, 4}, {8, 2}, {4, 4}, {4, 1}, {2, 4}, {2, 2}}, 2, false, 3, 2, 1);
   refuse({{8, 4}, {8, 2}, {4, 4}, {4, 3}, {2, 4}, {2, 2}}, 2, false, 3, 2, 3);
   refuse({{8, 4}, {8, 3}, {4, 4}, {4, 2}, {2, 4}, {2, 3}}, 2, false, 3, 3, 2);
   refuse({{8, 4}, {8, 2}, {4, 12}, {4, 2}, {2, 4}, {2, 2}}, 2, false, 2, 4, 12);
+  // Kernels decodes one or three anchors; any other box depth names the box input.
   const auto per_anchor = [&](const Heads& heads, bool split, int coordinates, int depth) {
-    expect_role_error(decoded(heads, 2, split), {64, 64, 64, 64, ResizeMode::Letterbox},
-                      " box input 1 requires " + std::to_string(coordinates) +
-                          " channels per anchor. Input 1 has " + std::to_string(depth) +
-                          " channels.");
+    for (int kind : {1, 0})
+      expect_role_error(decoded(heads, 2, split, kind), {64, 64, 64, 64, ResizeMode::Letterbox},
+                        " box input 1 requires " + std::to_string(coordinates) + " or " +
+                            std::to_string(3 * coordinates) +
+                            " channels (one or three anchors). Input 1 has " +
+                            std::to_string(depth) + " channels.");
   };
   for (int depth : {3, 5, 6})
     per_anchor({{8, depth}, {8, 2}}, false, 4, 2);
   for (int depth : {11, 13})
     per_anchor({{8, depth}, {8, 6}}, false, 4, 6);
+  per_anchor({{8, 6}, {8, 8}}, false, 4, 8);
   per_anchor({{8, 3}, {8, 3}, {8, 2}}, true, 2, 3);
+  per_anchor({{8, 4}, {8, 4}, {8, 2}}, true, 2, 4);
+  // A one-anchor layout with a padded first carrier, [16 (4), 4] and three classes, is
+  // boxes then scores with objectness, or scores with objectness then boxes. Neither depth
+  // nor the carriers tell them apart, so boxes come first. Kernels scans an objectness head
+  // whole, which this unpadded BF16 score carrier does not allow, so the build fails rather
+  // than decode boxes as scores.
+  auto unresolved = source(BoxDecodeType::Yolo, 3);
+  input(unresolved, 8, 8, 16);
+  unresolved.payload.slice_shapes.back().sizes[2] = 4;
+  input(unresolved, 8, 8, 4);
+  try {
+    check(unresolved);
+    throw std::runtime_error("decoded YOLO took its port order from carrier padding");
+  } catch (const std::invalid_argument& error) {
+    const std::string message = error.what();
+    require(message.find("whole-head scan requires physical channels padded to 16") !=
+                std::string::npos,
+            "unpadded objectness scan refusal lost its reason");
+  }
+  // Execution, not depths, proves the resolved roles where depths repeat: boxes, centers,
+  // extents and scores each decode to the object's box and class.
+  using Option = BoxDecodeTypeOption;
+  const auto object = [&](Option option, int classes, std::vector<DecodedHead> heads,
+                          const char* layout) {
+    for (auto& head : heads)
+      head.carrier = head.carrier ? head.carrier : head.depth;
+    expect_decoded_object(option, classes, heads, layout);
+  };
+  object(Option::InterleavedByHead, 2, {{8, 4, 0, 'b'}, {8, 2, 0, 's'}}, "[4, 2]");
+  object(Option::InterleavedByHead, 2, {{8, 4, 0, 'b'}, {8, 3, 0, 's'}}, "[4, 3]");
+  object(Option::InterleavedByHead, 2, {{8, 12, 0, 'b'}, {8, 6, 0, 's'}}, "[12, 6]");
+  object(Option::InterleavedByHead, 2, {{8, 12, 0, 'b'}, {8, 9, 0, 's'}}, "[12, 9]");
+  object(Option::InterleavedByHead, 3, {{8, 4, 0, 'b'}, {8, 4, 0, 's'}}, "[4, 4], 3 classes");
+  object(Option::InterleavedByHead, 11, {{8, 12, 0, 's'}, {8, 4, 0, 'b'}}, "[12, 4] scores first");
+  object(Option::InterleavedByHead, 11, {{8, 12, 16, 's'}, {8, 4, 0, 'b'}},
+         "[16 (12), 4] scores first");
+  object(Option::InterleavedByHead, 2, {{8, 4, 16, 'b'}, {8, 2, 0, 's'}}, "[16 (4), 2]");
+  object(Option::InterleavedByHead, 2, {{8, 4, 0, 'b'}, {8, 2, 16, 's'}}, "[4, 16 (2)]");
+  object(Option::Split3Interleaved, 2, {{8, 2, 0, 'c'}, {8, 2, 0, 'e'}, {8, 2, 0, 's'}},
+         "[2, 2, 2]");
+  object(Option::Split3Interleaved, 2, {{8, 6, 0, 'c'}, {8, 6, 0, 'e'}, {8, 6, 0, 's'}},
+         "[6, 6, 6]");
+  object(Option::Split3Interleaved, 2, {{8, 6, 0, 'c'}, {8, 6, 0, 'e'}, {8, 9, 0, 's'}},
+         "[6, 6, 9]");
+  object(Option::Split3Interleaved, 2, {{8, 3, 0, 's'}, {8, 2, 0, 'c'}, {8, 2, 0, 'e'}},
+         "[3, 2, 2] scores first");
+  // Auto: equal depths on per-head grids are interleaved; grouped heads stay grouped.
+  for (int classes : {4, 3})
+    object(Option::Auto, classes,
+           {{8, 4, 0, 'b'},
+            {8, 4, 0, 's'},
+            {4, 4, 0, 'b'},
+            {4, 4, 0, 's'},
+            {2, 4, 0, 'b'},
+            {2, 4, 0, 's'}},
+           "Auto [4, 4] per grid");
+  object(Option::Auto, 3,
+         {{8, 4, 0, 'b'},
+          {8, 4, 16, 's'},
+          {4, 4, 0, 'b'},
+          {4, 4, 16, 's'},
+          {2, 4, 0, 'b'},
+          {2, 4, 16, 's'}},
+         "Auto [4, 16 (4)] per grid");
+  object(Option::Auto, 2,
+         {{8, 4, 0, 'b'},
+          {4, 4, 0, 'b'},
+          {2, 4, 0, 'b'},
+          {8, 2, 0, 's'},
+          {4, 2, 0, 's'},
+          {2, 2, 0, 's'}},
+         "Auto grouped");
 
   // Auto grouping compares logical depths: padded interleaved YOLOX heads stay interleaved.
   auto auto_x = role_source(

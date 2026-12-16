@@ -903,17 +903,21 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
         extra = port(h, 1);
       if (decoded) {
         const int coordinate_channels = split_extents ? 2 : 4;
-        // Whole anchors of boxes, and N classes per anchor with or without objectness.
+        // Kernels decodes one or three anchors per cell.
+        const auto anchor_boxes = [&](std::size_t box) {
+          const auto depth = logical_depth(box);
+          return depth == coordinate_channels || depth == 3 * coordinate_channels;
+        };
+        // N classes per anchor of boxes, with or without objectness.
         const auto fits = [&](std::size_t box, std::size_t score) {
           const auto a = logical_depth(box) / coordinate_channels;
           const auto depth = logical_depth(score);
-          return logical_depth(box) % coordinate_channels == 0 &&
+          return anchor_boxes(box) &&
                  (depth == a * p.num_classes || depth == a * (p.num_classes + 1));
         };
         // A first role of one or three anchors of boxes holds the boxes, unless
         // only the scores-first order fits the class count.
-        const auto c = logical_depth(boxes);
-        if ((c != coordinate_channels && c != coordinate_channels * 3) ||
+        if (!anchor_boxes(port(h, 0)) ||
             (!fits(port(h, 0), port(h, per_head - 1)) && fits(port(h, 1), port(h, 0)))) {
           scores = port(h, 0);
           boxes = port(h, 1);
@@ -922,10 +926,11 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
         } else
           scores = port(h, per_head - 1);
         const auto box_channels = logical_depth(boxes);
-        if (box_channels % coordinate_channels)
+        if (!anchor_boxes(boxes))
           invalid(std::string(box_decode_type_token(p.decode_type)) + " box input " +
                   std::to_string(boxes) + " requires " + std::to_string(coordinate_channels) +
-                  " channels per anchor. Input " + std::to_string(boxes) + " has " +
+                  " or " + std::to_string(3 * coordinate_channels) +
+                  " channels (one or three anchors). Input " + std::to_string(boxes) + " has " +
                   std::to_string(box_channels) + " channels" + depth_hint);
         // Every head shares the first head's anchors and objectness. The exact
         // depth check below names any input of a later head that disagrees.
