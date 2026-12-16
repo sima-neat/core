@@ -335,6 +335,23 @@ void test_child_cleanup_shell() {
           "launched-child cleanup affected the existing owner");
 }
 
+// Output cut inside the launched_pid line, for example after a timeout, must not yield a
+// shorter PID that may belong to another process.
+void test_incomplete_launched_pid_is_rejected() {
+  require(pcie_internal::RemoteRuntime::parse_launched_pid("launched_pid=12345\nqueue_busy\n") ==
+              12345,
+          "a complete launched_pid line followed by more output must be accepted");
+  for (const std::string output : {"launched_pid=123", "launched_pid=", "launched_pid=12x45\n"}) {
+    bool rejected = false;
+    try {
+      (void)pcie_internal::RemoteRuntime::parse_launched_pid(output);
+    } catch (const std::runtime_error&) {
+      rejected = true;
+    }
+    require(rejected, "incomplete or malformed launched PID was accepted: \"" + output + "\"");
+  }
+}
+
 void test_start_failure_cleanup_classification() {
   for (const int exit_code : {9, 10, 11, 12, 14, 15, 16}) {
     require(pcie_internal::RemoteRuntime::start_failure_cleanup_safe(exit_code, false),
@@ -401,6 +418,7 @@ int main() {
     if (!rejected_missing_pid) {
       throw std::runtime_error("remote start output without a launched PID must be rejected");
     }
+    test_incomplete_launched_pid_is_rejected();
     const pcie_internal::RemoteStatus matching_status{.state = "ready", .pid = launched_pid};
     const pcie_internal::RemoteStatus replacement_status{.state = "ready", .pid = launched_pid + 1};
     if (!pcie_internal::RemoteRuntime::status_owner_matches(matching_status, launched_pid) ||

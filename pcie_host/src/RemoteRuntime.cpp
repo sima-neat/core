@@ -176,7 +176,9 @@ int RemoteRuntime::parse_launched_pid(const std::string& output) {
   while (end < output.size() && std::isdigit(static_cast<unsigned char>(output[end]))) {
     ++end;
   }
-  if (end == begin) {
+  // The start script echoes one complete line. Output cut inside that line (for example after a
+  // timeout) could leave a shorter, valid-looking PID that belongs to another process.
+  if (end == begin || end == output.size() || output[end] != '\n') {
     throw std::runtime_error("remote start output contains an invalid launched PID");
   }
   const long long parsed = std::stoll(output.substr(begin, end - begin));
