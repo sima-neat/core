@@ -1590,7 +1590,18 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
       }
       if (deadline && std::chrono::steady_clock::now() >= *deadline)
         break;
-      run_internal::check_wait_interrupt();
+      run_internal::check_pull_interrupt([&] {
+        if (reserve_restore_slot || it->second->delivery() != GraphSinkQueue::Delivery::Owned)
+          return false;
+        popped = it->second->try_pop_if(queued, [&](const RuntimeSinkQueueMsg& msg) {
+          return !core.stop_started.load() &&
+                 (!deadline || std::chrono::steady_clock::now() < *deadline) &&
+                 !run_internal::sample_needs_owned_copy(msg.sample);
+        });
+        return popped;
+      });
+      if (popped)
+        break;
       if (core.stop_started.load())
         return std::nullopt;
     }

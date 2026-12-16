@@ -40,7 +40,7 @@ using pipeline_internal::trim_copy;
 
 namespace {
 
-thread_local void (*g_wait_interrupt_check)() = nullptr;
+thread_local run_internal::WaitInterruptScope* g_wait_interrupt = nullptr;
 
 bool attach_public_holder_loan_or_error(runtime::RunCore& core, Sample& sample,
                                         std::string* message) {
@@ -520,23 +520,34 @@ std::optional<SourceEvent> Run::poll_source_event() {
 }
 
 run_internal::WaitInterruptScope::WaitInterruptScope(void (*check)())
-    : previous_(std::exchange(g_wait_interrupt_check, check)) {}
+    : previous_(std::exchange(g_wait_interrupt, check ? this : nullptr)), check_(check) {}
+
+run_internal::WaitInterruptScope::WaitInterruptScope(void* context,
+                                                     void (*check)(void*, const TryFinishPull&))
+    : previous_(std::exchange(g_wait_interrupt, check ? this : nullptr)), context_(context),
+      check_pull_(check) {}
 
 run_internal::WaitInterruptScope::~WaitInterruptScope() {
-  g_wait_interrupt_check = previous_;
+  g_wait_interrupt = previous_;
 }
 
 bool run_internal::wait_interrupt_active() {
-  return g_wait_interrupt_check != nullptr;
+  return g_wait_interrupt != nullptr;
+}
+
+void run_internal::check_pull_interrupt(const TryFinishPull& try_finish) {
+  // Disable nested checks during a handler and while unwinding an exception.
+  if (auto* scope = std::exchange(g_wait_interrupt, nullptr)) {
+    if (scope->check_pull_)
+      scope->check_pull_(scope->context_, try_finish);
+    else
+      scope->check_();
+    g_wait_interrupt = scope;
+  }
 }
 
 void run_internal::check_wait_interrupt() {
-  // Cleared while it runs and once it throws, so neither a Run the caller closes from it nor the
-  // unwinding teardown can be interrupted.
-  if (auto* check = std::exchange(g_wait_interrupt_check, nullptr)) {
-    check();
-    g_wait_interrupt_check = check;
-  }
+  check_pull_interrupt({});
 }
 
 void run_internal::check_wait_interrupt(std::unique_lock<std::mutex>& lock) {
@@ -700,7 +711,20 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
     st->pipeline.out_cv.wait_for(lock, slice);
     if (!interruptible || std::chrono::steady_clock::now() < interrupt_check_at)
       return std::nullopt;
-    run_internal::check_wait_interrupt(lock);
+    lock.unlock();
+    run_internal::check_pull_interrupt([&] {
+      if (!lock.try_lock())
+        return false;
+      if (!st->pipeline.out_queue.empty() && !st->stop_started.load() &&
+          (!deadline || std::chrono::steady_clock::now() < *deadline) &&
+          !pipeline_internal::sample_has_device_gstsample_holder(st->pipeline.out_queue.front()))
+        return true;
+      lock.unlock();
+      return false;
+    });
+    if (lock.owns_lock())
+      return std::nullopt;
+    lock.lock();
     const auto now = std::chrono::steady_clock::now();
     interrupt_check_at = now + run_internal::kWaitInterruptSlice;
 

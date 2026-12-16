@@ -135,17 +135,38 @@ RUN_TEST("pull_timeout_regression_test", [] {
   }
 
   {
-    static thread_local runtime::RunCore* delayed = nullptr;
-    delayed = run_internal::core(run).get();
-    const run_internal::WaitInterruptScope interrupt([] {
-      std::this_thread::sleep_for(std::chrono::milliseconds(250));
-      std::lock_guard lock(delayed->pipeline.out_mu);
-      delayed->pipeline.out_queue.emplace_back();
-    });
+    const run_internal::WaitInterruptScope interrupt(
+        run_internal::core(run).get(),
+        [](void* context, const run_internal::TryFinishPull& finish) {
+          auto& pipeline = static_cast<runtime::RunCore*>(context)->pipeline;
+          require(!finish(), "an empty linear queue must resume the wait");
+          {
+            std::lock_guard lock(pipeline.out_mu);
+            pipeline.out_queue.emplace_back().frame_id = 42;
+          }
+          require(finish(), "a ready linear output must finish during the check");
+        });
+    Sample sample;
+    require(run.pull(1500, sample) == PullStatus::Ok && sample.frame_id == 42,
+            "linear pull lost the output delivered during the check");
+    require(run.pull(0, sample) == PullStatus::Timeout, "linear pull duplicated the output");
+  }
+
+  {
+    const run_internal::WaitInterruptScope interrupt(
+        run_internal::core(run).get(),
+        [](void* context, const run_internal::TryFinishPull& finish) {
+          auto& pipeline = static_cast<runtime::RunCore*>(context)->pipeline;
+          std::this_thread::sleep_for(std::chrono::milliseconds(250));
+          {
+            std::lock_guard lock(pipeline.out_mu);
+            pipeline.out_queue.emplace_back();
+          }
+          require(!finish(), "an expired linear pull took the late output");
+        });
     Sample sample;
     PullError error;
     const auto late = run.pull(350, sample, &error);
-    delayed = nullptr;
     require(late == PullStatus::Timeout, "linear pull exceeded its deadline in a handler");
     require(run.pull(0, sample, &error) == PullStatus::Ok,
             "the next linear pull must recover the late output");
@@ -154,14 +175,16 @@ RUN_TEST("pull_timeout_regression_test", [] {
   {
     static thread_local runtime::RunCore* waiting = nullptr;
     waiting = run_internal::core(run).get();
-    const run_internal::WaitInterruptScope interrupt([] {
-      PullError failure;
-      failure.code = error_codes::kUnexpectedEos;
-      failure.message = "unexpected end of stream";
-      failure.report.emplace();
-      waiting->set_terminal_error(std::move(failure));
-      waiting->close();
-    });
+    const run_internal::WaitInterruptScope interrupt(
+        nullptr, [](void*, const run_internal::TryFinishPull& finish) {
+          PullError failure;
+          failure.code = error_codes::kUnexpectedEos;
+          failure.message = "unexpected end of stream";
+          failure.report.emplace();
+          waiting->set_terminal_error(std::move(failure));
+          waiting->close();
+          require(!finish(), "a closed linear pipeline resumed the pull");
+        });
     Sample sample;
     PullError error;
     const auto status = run.pull(1500, sample, &error);
@@ -206,11 +229,13 @@ RUN_TEST("pull_timeout_regression_test", [] {
     // A returning signal handler can outlast the remaining timeout.
     static thread_local runtime::GraphSinkQueue* delayed_sink = nullptr;
     delayed_sink = sinks.begin()->second.get();
-    const run_internal::WaitInterruptScope interrupt([] {
-      std::this_thread::sleep_for(std::chrono::milliseconds(250));
-      delayed_sink->push(runtime::RuntimeSinkQueueMsg{});
-      delayed_sink->close();
-    });
+    const run_internal::WaitInterruptScope interrupt(
+        nullptr, [](void*, const run_internal::TryFinishPull& finish) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(250));
+          delayed_sink->push(runtime::RuntimeSinkQueueMsg{});
+          delayed_sink->close();
+          require(!finish(), "an expired graph pull took the late output");
+        });
     Sample sample;
     PullError error;
     const auto late = graph_run.pull("out", 350, sample, &error);
@@ -254,10 +279,25 @@ RUN_TEST("pull_timeout_regression_test", [] {
               "the next pull must recover the output queued during startup");
     }
     {
-      const run_internal::WaitInterruptScope interrupt([] {
-        waiting->graph_execution().sinks.at(0)->push(runtime::RuntimeSinkQueueMsg{});
-        waiting->close();
-      });
+      const run_internal::WaitInterruptScope interrupt(
+          sink.get(), [](void* context, const run_internal::TryFinishPull& finish) {
+            require(!finish(), "an empty sink must resume the wait");
+            runtime::RuntimeSinkQueueMsg msg;
+            msg.sample.frame_id = 43;
+            static_cast<runtime::GraphSinkQueue*>(context)->push(std::move(msg));
+            require(finish(), "a ready graph output must finish during the check");
+          });
+      require(core->pull(1500, sample, &error) == PullStatus::Ok && sample.frame_id == 43,
+              "graph pull lost the output delivered during the check");
+      require(sink->size() == 0, "graph pull left the output queued");
+    }
+    {
+      const run_internal::WaitInterruptScope interrupt(
+          nullptr, [](void*, const run_internal::TryFinishPull& finish) {
+            waiting->graph_execution().sinks.at(0)->push(runtime::RuntimeSinkQueueMsg{});
+            waiting->close();
+            require(!finish(), "a closed graph took a queued frame");
+          });
       require(core->pull(1500, sample, &error) == PullStatus::Closed,
               "a returning handler closed the graph while a frame arrived");
     }

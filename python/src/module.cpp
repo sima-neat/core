@@ -1511,6 +1511,26 @@ struct InterruptibleWait {
   nb::gil_scoped_release release;
 };
 
+// A frame can arrive while the signal check is waiting for the GIL. Keep that acquisition
+// only if this pull can return immediately. All further waits run with the GIL released.
+struct InterruptiblePull {
+  static void check(void* context, const simaai::neat::run_internal::TryFinishPull& try_finish) {
+    auto& release = static_cast<InterruptiblePull*>(context)->release;
+    release.reset();
+    if (PyErr_CheckSignals() != 0) {
+      PythonSignalError error{nb::python_error()};
+      release.emplace();
+      throw std::move(error);
+    }
+    if (!try_finish || !try_finish())
+      release.emplace();
+  }
+
+  simaai::neat::run_internal::WaitInterruptScope interrupt{
+      this, PyThread_get_thread_ident() == python_main_thread_id ? check : nullptr};
+  std::optional<nb::gil_scoped_release> release{std::in_place};
+};
+
 // An InterruptibleWait for a run() call. A signal handler must not call run() on the object it
 // interrupted: Model.run() would deadlock on its lock, and Run.run() could swap outputs.
 struct InterruptibleRun : InterruptibleWait {
@@ -1533,7 +1553,7 @@ template <typename... Args> nb::tuple pull_status(Run& run, Args... args) {
   PullError error;
   PullStatus status;
   {
-    InterruptibleWait wait;
+    InterruptiblePull wait;
     status = run.pull(args..., sample, &error);
   }
   return nb::make_tuple(status, std::move(sample), std::move(error));
@@ -3177,9 +3197,9 @@ NB_MODULE(_pyneat_core, m) {
       .def(
           "pull",
           [](Run& run, std::string name, int timeout_ms) { return run.pull(name, timeout_ms); },
-          "name"_a, "timeout_ms"_a = -1, nb::call_guard<InterruptibleWait>())
+          "name"_a, "timeout_ms"_a = -1, nb::call_guard<InterruptiblePull>())
       .def("pull", static_cast<std::optional<Sample> (Run::*)(int)>(&Run::pull),
-           "timeout_ms"_a = -1, nb::call_guard<InterruptibleWait>())
+           "timeout_ms"_a = -1, nb::call_guard<InterruptiblePull>())
       .def(
           "pull_tensors",
           [](Run& run, std::string name, int timeout_ms) {

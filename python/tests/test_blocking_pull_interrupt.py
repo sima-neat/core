@@ -51,6 +51,8 @@ _CASES = (
     "linear:graph_run_changed_in_handler",
     "linear:close_in_handler",
     "connected:close_in_handler",
+    "linear:push_in_handler",
+    "connected:push_in_handler",
 )
 _CHILD_COMPLETE = "blocking call ended"
 _SIGNAL_DELAY_S = 0.5
@@ -175,6 +177,12 @@ def _exercise(case: str) -> None:
     if explicit_run:
       expected, message = RuntimeError, "status=Closed"
     limit = 5.0  # Includes closing the Run.
+  elif call == "push_in_handler":
+    def push_in_handler(signum, frame):
+      pushed = run.push([tensor]) if topology == "linear" else run.push("input", [tensor])
+      assert pushed, run.last_error()
+
+    signal.signal(signal.SIGINT, push_in_handler)
   elif call == "worker_pull":
     worker = threading.Thread(target=lambda: worker_outputs.append(run.pull(timeout_ms=5000)))
     worker.start()
@@ -255,6 +263,7 @@ def _exercise(case: str) -> None:
   try:
     result = block()
   except expected as error:
+    assert call != "push_in_handler", "the returning handler interrupted the pull"
     assert not closes_run or explicit_run, "closing during pull should return None"
     assert message in str(error), error
     if call.endswith("_reentered"):
@@ -262,7 +271,7 @@ def _exercise(case: str) -> None:
   else:
     assert (closes_run and not explicit_run and result is None) or (
         call == "pull_finite_deadline" and result is None
-    ), f"{call} returned {result!r}"
+    ) or (call == "push_in_handler" and result is not None), f"{call} returned {result!r}"
   if call == "graph_run_teardown":
     assert len(sent_at) == 2, "Graph.run() returned before the second SIGINT"
   elapsed = time.monotonic() - sent_at[0]
