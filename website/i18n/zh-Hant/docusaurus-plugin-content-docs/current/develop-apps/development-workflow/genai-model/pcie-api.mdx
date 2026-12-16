@@ -86,7 +86,7 @@ with genai.GenAIModel("./models/Qwen3-0.6B-Autoround-a16w4", connection) as mode
 
 ## 在聊天請求中加入音訊
 
-接受音訊的模型（例如多模態 Gemma 4 E2B 或 E4B）可同時接收提示詞與音訊。請先檢查 `model.accepts_audio()`。單一輪次時，請設定 `request.prompt`，並設定 `request.audio_file` 或 `request.audio` 其中之一。若要傳送對話歷史，請依模型應讀取的順序，將文字、影像和音訊放入 `ChatMessage.parts`：
+接受音訊的聊天模型（例如多模態 Gemma 4 E2B 或 E4B）可同時接收提示詞與音訊。傳送音訊前，請確認 `model.task()` 為 `GenAITask::VisionLanguage`，且 `model.accepts_audio()` 為 true；ASR 模型也接受音訊，但不接受提示詞。單一輪次時，請設定 `request.prompt`，並設定 `request.audio_file` 或 `request.audio` 其中之一。若要傳送對話歷史，請依模型應讀取的順序，將文字、影像和音訊放入 `ChatMessage.parts`：
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -140,7 +140,7 @@ with genai.GenAIModel(model_dir, connection) as model:
 - `parts` 中的路徑一律代表音訊檔案。請將影像載入為 RGB 張量。
 - 若編碼後的音訊已在記憶體中，請加入 `EncodedAudio`，其 `data` 為 base64，`format` 設為 `"wav"` 或 `"mp3"`。
 - 在 Python 中，文字使用 `str`，音訊檔案使用 `pathlib.Path`，媒體則使用 PCIe `Tensor`、`EncodedAudio` 或 NumPy 陣列。
-- 請求只能使用 `prompt` 或 `messages` 其中之一。`request.audio` 和 `request.audio_file` 搭配 `prompt` 使用；使用 `messages` 時，請將音訊放入 `ChatMessage.parts`。每個輪次只能使用 `parts`，或使用 `content` 和 `images`。
+- 聊天請求必須恰好設定 `prompt` 與非空的 `messages` 清單其中之一。`request.audio` 和 `request.audio_file` 搭配 `prompt` 使用；使用 `messages` 時，請將音訊放入 `ChatMessage.parts`。每個輪次只能使用 `parts`，或使用 `content` 和 `images`。
 
 主機會將請求媒體複製為 `connection.media_directory` 下的檔案，卡端再透過 PCIe 讀取。單一請求的媒體總計最多 256 MiB。
 

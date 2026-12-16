@@ -117,8 +117,10 @@ controls whether reasoning is returned.
 
 ## Add audio to a chat request
 
-Models that accept audio, such as multimodal Gemma 4 E2B or E4B, take audio
-together with a prompt. Check `model.accepts_audio()` first. For one turn, set
+Chat models that accept audio, such as multimodal Gemma 4 E2B or E4B, take
+audio together with a prompt. Before sending audio, check that `model.task()`
+is `GenAITask::VisionLanguage` and that `model.accepts_audio()` is true; an ASR
+model also accepts audio but takes no prompt. For one turn, set
 `request.prompt` and either `request.audio_file` or `request.audio`. For
 conversation history, put text, images, and audio in `ChatMessage.parts` in the
 order the model should read them:
@@ -186,9 +188,10 @@ the request.
   and `format` set to `"wav"` or `"mp3"`.
 - In Python, use `str` for text, `pathlib.Path` for an audio file, and a PCIe
   `Tensor`, `EncodedAudio`, or NumPy array for media.
-- A request uses either `prompt` or `messages`. `request.audio` and
-  `request.audio_file` go with `prompt`; with `messages`, put audio in
-  `ChatMessage.parts`. A turn uses either `parts` or `content` and `images`.
+- A chat request sets exactly one of `prompt` and a nonempty `messages` list.
+  `request.audio` and `request.audio_file` go with `prompt`; with `messages`,
+  put audio in `ChatMessage.parts`. A turn uses either `parts` or `content` and
+  `images`.
 
 The host copies request media into files under `connection.media_directory`,
 and the card reads them over PCIe. The media of one request can total at most

@@ -135,13 +135,13 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
 
 對於 VLM 請求，OpenAI 對話 `image_url` 內容部分必須包含一個 base64 資料 URI，例如 `data:image/jpeg;base64,...`。影像解碼需要一個具有 OpenCV 支援的 Neat 版本。
 
-對於接受音訊的模型，請加入 `input_audio` 內容部分。`data` 包含 WAV 或 MP3 檔案經 base64 編碼的位元組，`format` 為 `wav` 或 `mp3`。模型會依陣列順序讀取內容部分：
+對於接受音訊的聊天模型（例如多模態 Gemma 4 E2B），請加入 `input_audio` 內容部分。`data` 包含 WAV 或 MP3 檔案經 base64 編碼的位元組，`format` 為 `wav` 或 `mp3`。模型會依陣列順序讀取內容部分：
 
 ```bash
 curl http://<modalix-ip>:9998/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "<audio-capable-model>",
+    "model": "<audio-chat-model>",
     "messages": [{
       "role": "user",
       "content": [
@@ -195,7 +195,7 @@ Ollama 相容的端點預設會串流傳輸以換行符分隔的 JSON。將 `str
 curl http://<modalix-ip>:9998/api/chat \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "<audio-capable-model>",
+    "model": "<audio-chat-model>",
     "messages": [
       {"role": "user", "content": "Summarize the recording.", "images": ["<base64 WAV bytes>"]}
     ],
@@ -205,7 +205,7 @@ curl http://<modalix-ip>:9998/api/chat \
 curl http://<modalix-ip>:9998/api/generate \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "<audio-capable-model>",
+    "model": "<audio-chat-model>",
     "prompt": "Summarize the recording.",
     "images": ["<base64 WAV bytes>"],
     "stream": false

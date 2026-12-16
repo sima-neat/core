@@ -87,7 +87,7 @@ with genai.GenAIModel("./models/Qwen3-0.6B-Autoround-a16w4", connection) as mode
 
 ## 채팅 요청에 오디오 추가
 
-멀티모달 Gemma 4 E2B 또는 E4B처럼 오디오를 받는 모델은 프롬프트와 함께 오디오를 받습니다. 먼저 `model.accepts_audio()`를 확인하세요. 한 턴에서는 `request.prompt`와 함께 `request.audio_file` 또는 `request.audio` 중 하나를 설정하세요. 대화 기록에서는 텍스트, 이미지, 오디오를 모델이 읽을 순서대로 `ChatMessage.parts`에 넣으세요.
+멀티모달 Gemma 4 E2B 또는 E4B처럼 오디오를 받는 채팅 모델은 프롬프트와 함께 오디오를 받습니다. 오디오를 보내기 전에 `model.task()`가 `GenAITask::VisionLanguage`이고 `model.accepts_audio()`가 true인지 확인하세요. ASR 모델도 오디오를 받지만 프롬프트는 받지 않습니다. 한 턴에서는 `request.prompt`와 함께 `request.audio_file` 또는 `request.audio` 중 하나를 설정하세요. 대화 기록에서는 텍스트, 이미지, 오디오를 모델이 읽을 순서대로 `ChatMessage.parts`에 넣으세요.
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -141,7 +141,7 @@ with genai.GenAIModel(model_dir, connection) as model:
 - `parts`의 경로는 항상 오디오 파일입니다. 이미지는 RGB 텐서로 읽어 들이세요.
 - 메모리에 있는 인코딩된 오디오는 base64 `data`와 `"wav"` 또는 `"mp3"`로 설정한 `format`을 가진 `EncodedAudio`로 추가하세요.
 - Python에서는 텍스트에 `str`, 오디오 파일에 `pathlib.Path`, 미디어에 PCIe `Tensor`, `EncodedAudio` 또는 NumPy 배열을 사용하세요.
-- 요청은 `prompt`와 `messages` 중 하나만 사용합니다. `request.audio`와 `request.audio_file`은 `prompt`와 함께 사용하고, `messages`를 사용할 때는 오디오를 `ChatMessage.parts`에 넣으세요. 각 턴은 `parts`를 사용하거나 `content`와 `images`를 사용합니다.
+- 채팅 요청은 `prompt`와 비어 있지 않은 `messages` 목록 중 정확히 하나를 설정합니다. `request.audio`와 `request.audio_file`은 `prompt`와 함께 사용하고, `messages`를 사용할 때는 오디오를 `ChatMessage.parts`에 넣으세요. 각 턴은 `parts`를 사용하거나 `content`와 `images`를 사용합니다.
 
 호스트는 요청 미디어를 `connection.media_directory` 아래의 파일로 복사하고, 카드는 이 파일을 PCIe로 읽습니다. 한 요청의 미디어는 합계 최대 256 MiB입니다.
 

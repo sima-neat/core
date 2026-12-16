@@ -242,11 +242,12 @@ true` or use a chat message with `use_cached_images = true`.
 
 ## Add audio to a chat request
 
-Models that accept audio, such as multimodal Gemma 4 E2B or E4B, take audio
-together with a prompt. Check `accepts_audio()` on `GenAIModel` or
-`VisionLanguageModel` before sending audio. For one turn, set `prompt` and
-either `audio_file` or `audio`. The model reads any `images` first, then the
-audio, then the prompt text.
+Chat models that accept audio, such as multimodal Gemma 4 E2B or E4B, take
+audio together with a prompt. Before sending audio, check `accepts_audio()` on
+`VisionLanguageModel`. On `GenAIModel`, also check that `task()` is
+`GenAITask::VisionLanguage`: an ASR model reports `accepts_audio()` too, but it
+takes no prompt. For one turn, set `prompt` and either `audio_file` or `audio`.
+The model reads any `images` first, then the audio, then the prompt text.
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -551,7 +552,7 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 `GenerationRequest` is intentionally explicit. Text generation requests
 follow these rules:
 
-- Use either `prompt` or `messages`, not both.
+- Set exactly one of `prompt` and a nonempty `messages` list.
 - Use `system_prompt` only with `prompt`.
 - Attach images directly only with `prompt`; attach per-message images through
   `ChatMessage.images` or `ChatMessage.parts`.

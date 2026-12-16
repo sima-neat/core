@@ -212,7 +212,7 @@ true`를 설정하거나 `use_cached_images = true`를 사용하여 채팅 메�
 
 ## 채팅 요청에 오디오 추가
 
-멀티모달 Gemma 4 E2B 또는 E4B처럼 오디오를 받는 모델은 프롬프트와 함께 오디오를 받습니다. 오디오를 보내기 전에 `GenAIModel` 또는 `VisionLanguageModel`에서 `accepts_audio()`를 확인하세요. 한 턴에서는 `prompt`와 함께 `audio_file` 또는 `audio` 중 하나를 설정하세요. 모델은 `images`가 있으면 먼저 읽고, 다음으로 오디오, 마지막으로 프롬프트 텍스트를 읽습니다.
+멀티모달 Gemma 4 E2B 또는 E4B처럼 오디오를 받는 채팅 모델은 프롬프트와 함께 오디오를 받습니다. 오디오를 보내기 전에 `VisionLanguageModel`에서 `accepts_audio()`를 확인하세요. `GenAIModel`에서는 `task()`가 `GenAITask::VisionLanguage`인지도 확인하세요. ASR 모델도 `accepts_audio()`를 보고하지만 프롬프트는 받지 않습니다. 한 턴에서는 `prompt`와 함께 `audio_file` 또는 `audio` 중 하나를 설정하세요. 모델은 `images`가 있으면 먼저 읽고, 다음으로 오디오, 마지막으로 프롬프트 텍스트를 읽습니다.
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -488,7 +488,7 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 
 `GenerationRequest`는 의도적으로 명확하게 정의되어 있습니다. 텍스트 생성 요청은 다음 규칙을 따릅니다.
 
-- `prompt` 또는 `messages` 중 하나만 사용하고, 둘 다 사용하지 마십시오.
+- `prompt`와 비어 있지 않은 `messages` 목록 중 정확히 하나를 설정하십시오.
 - `system_prompt`는 `prompt`와 함께만 사용하십시오.
 - 이미지는 `prompt`를 사용하여 직접 첨부하고, 메시지별 이미지는 `ChatMessage.images` 또는 `ChatMessage.parts`를 통해 첨부하십시오.
 - `audio`와 `audio_file` 중 하나만, `prompt`와 함께 사용하십시오. `messages`를 사용할 때는 오디오를 `ChatMessage.parts`에 넣으십시오.

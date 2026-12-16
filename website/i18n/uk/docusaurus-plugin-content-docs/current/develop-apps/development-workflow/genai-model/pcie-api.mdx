@@ -87,7 +87,7 @@ with genai.GenAIModel("./models/Qwen3-0.6B-Autoround-a16w4", connection) as mode
 
 ## Додавання аудіо до запиту чату
 
-Моделі, що приймають аудіо, як-от мультимодальні Gemma 4 E2B або E4B, отримують аудіо разом із промптом. Спершу перевірте `model.accepts_audio()`. Для одного ходу розмови задайте `request.prompt` і один із параметрів `request.audio_file` або `request.audio`. Для історії розмови додайте текст, зображення й аудіо до `ChatMessage.parts` у тому порядку, в якому модель має їх прочитати:
+Чат-моделі, що приймають аудіо, як-от мультимодальні Gemma 4 E2B або E4B, отримують аудіо разом із промптом. Перш ніж надсилати аудіо, перевірте, що `model.task()` дорівнює `GenAITask::VisionLanguage`, а `model.accepts_audio()` повертає true; ASR-модель теж приймає аудіо, але не приймає промпт. Для одного ходу розмови задайте `request.prompt` і один із параметрів `request.audio_file` або `request.audio`. Для історії розмови додайте текст, зображення й аудіо до `ChatMessage.parts` у тому порядку, в якому модель має їх прочитати:
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -141,7 +141,7 @@ with genai.GenAIModel(model_dir, connection) as model:
 - Шлях у `parts` завжди означає аудіофайл. Завантажуйте зображення в тензори RGB.
 - Для закодованого аудіо, яке вже є в пам’яті, додайте `EncodedAudio` з `data` у base64 і `format` зі значенням `"wav"` або `"mp3"`.
 - У Python використовуйте `str` для тексту, `pathlib.Path` для аудіофайлу, а для медіа — `Tensor` PCIe, `EncodedAudio` або масив NumPy.
-- Запит використовує або `prompt`, або `messages`. `request.audio` і `request.audio_file` використовуються з `prompt`; з `messages` додавайте аудіо до `ChatMessage.parts`. Хід розмови використовує або `parts`, або `content` і `images`.
+- Запит чату задає рівно одне: `prompt` або непорожній список `messages`. `request.audio` і `request.audio_file` використовуються з `prompt`; з `messages` додавайте аудіо до `ChatMessage.parts`. Хід розмови використовує або `parts`, або `content` і `images`.
 
 Хост копіює медіа запиту у файли в `connection.media_directory`, а карта читає їх через PCIe. Загальний обсяг медіа одного запиту — не більше 256 MiB.
 

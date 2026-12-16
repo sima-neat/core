@@ -85,7 +85,7 @@ with genai.GenAIModel("./models/Qwen3-0.6B-Autoround-a16w4", connection) as mode
 
 ## チャットリクエストに音声を追加する
 
-マルチモーダルの Gemma 4 E2B や E4B など、音声を受け付けるモデルは、プロンプトと一緒に音声を受け取ります。最初に `model.accepts_audio()` を確認してください。1 回のターンでは、`request.prompt` と、`request.audio_file` または `request.audio` のどちらかを設定します。会話履歴では、テキスト、画像、音声を、モデルに読ませる順序で `ChatMessage.parts` に入れます。
+マルチモーダルの Gemma 4 E2B や E4B など、音声を受け付けるチャットモデルは、プロンプトと一緒に音声を受け取ります。音声を送る前に、`model.task()` が `GenAITask::VisionLanguage` であり、`model.accepts_audio()` が true であることを確認してください。ASR モデルも音声を受け付けますが、プロンプトは受け付けません。1 回のターンでは、`request.prompt` と、`request.audio_file` または `request.audio` のどちらかを設定します。会話履歴では、テキスト、画像、音声を、モデルに読ませる順序で `ChatMessage.parts` に入れます。
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -139,7 +139,7 @@ with genai.GenAIModel(model_dir, connection) as model:
 - `parts` 内のパスは常に音声ファイルです。画像は RGB テンソルに読み込んでください。
 - メモリ上にあるエンコード済みの音声には、base64 の `data` と、`"wav"` または `"mp3"` に設定した `format` を持つ `EncodedAudio` を追加します。
 - Python では、テキストには `str`、音声ファイルには `pathlib.Path`、メディアには PCIe の `Tensor`、`EncodedAudio`、または NumPy 配列を使用します。
-- リクエストでは `prompt` と `messages` のどちらか一方を使用します。`request.audio` と `request.audio_file` は `prompt` と組み合わせます。`messages` を使う場合は、音声を `ChatMessage.parts` に入れてください。各ターンでは、`parts` か、`content` と `images` のどちらかを使用します。
+- チャットリクエストでは、`prompt` と空でない `messages` リストのうち、ちょうど一方を設定します。`request.audio` と `request.audio_file` は `prompt` と組み合わせます。`messages` を使う場合は、音声を `ChatMessage.parts` に入れてください。各ターンでは、`parts` か、`content` と `images` のどちらかを使用します。
 
 ホストはリクエストのメディアを `connection.media_directory` 配下のファイルにコピーし、カードはそれらを PCIe 経由で読み取ります。1 つのリクエストのメディアは合計で最大 256 MiB です。
 

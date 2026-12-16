@@ -163,15 +163,16 @@ For VLM requests, an OpenAI chat `image_url` content part must contain a base64
 data URI such as `data:image/jpeg;base64,...`. Image decoding requires a Neat
 build with OpenCV support.
 
-For a model that accepts audio, add an `input_audio` content part. `data` holds
-the base64-encoded bytes of a WAV or MP3 file, and `format` is `wav` or `mp3`.
-The model reads content parts in array order:
+For a chat model that accepts audio, such as multimodal Gemma 4 E2B, add an
+`input_audio` content part. `data` holds the base64-encoded bytes of a WAV or
+MP3 file, and `format` is `wav` or `mp3`. The model reads content parts in
+array order:
 
 ```bash
 curl http://<modalix-ip>:9998/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "<audio-capable-model>",
+    "model": "<audio-chat-model>",
     "messages": [{
       "role": "user",
       "content": [
@@ -246,7 +247,7 @@ by the text:
 curl http://<modalix-ip>:9998/api/chat \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "<audio-capable-model>",
+    "model": "<audio-chat-model>",
     "messages": [
       {"role": "user", "content": "Summarize the recording.", "images": ["<base64 WAV bytes>"]}
     ],
@@ -256,7 +257,7 @@ curl http://<modalix-ip>:9998/api/chat \
 curl http://<modalix-ip>:9998/api/generate \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "<audio-capable-model>",
+    "model": "<audio-chat-model>",
     "prompt": "Summarize the recording.",
     "images": ["<base64 WAV bytes>"],
     "stream": false

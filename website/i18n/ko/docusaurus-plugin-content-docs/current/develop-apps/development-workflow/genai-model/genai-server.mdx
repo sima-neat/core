@@ -133,13 +133,13 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
 
 VLM 요청의 경우 OpenAI 채팅 `image_url` 콘텐츠 부분에는 `data:image/jpeg;base64,...`와 같은 base64 데이터 URI가 포함되어야 합니다. 이미지 디코딩에는 OpenCV 지원이 있는 Neat 빌드가 필요합니다.
 
-오디오를 받는 모델에는 `input_audio` 콘텐츠 파트를 추가하세요. `data`에는 WAV 또는 MP3 파일의 바이트를 base64로 인코딩해 넣고, `format`은 `wav` 또는 `mp3`로 설정합니다. 모델은 콘텐츠 파트를 배열 순서대로 읽습니다.
+멀티모달 Gemma 4 E2B처럼 오디오를 받는 채팅 모델에는 `input_audio` 콘텐츠 파트를 추가하세요. `data`에는 WAV 또는 MP3 파일의 바이트를 base64로 인코딩해 넣고, `format`은 `wav` 또는 `mp3`로 설정합니다. 모델은 콘텐츠 파트를 배열 순서대로 읽습니다.
 
 ```bash
 curl http://<modalix-ip>:9998/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "<audio-capable-model>",
+    "model": "<audio-chat-model>",
     "messages": [{
       "role": "user",
       "content": [
@@ -193,7 +193,7 @@ Ollama와 호환되는 모든 엔드포인트는 기본적으로 줄 바꿈 문�
 curl http://<modalix-ip>:9998/api/chat \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "<audio-capable-model>",
+    "model": "<audio-chat-model>",
     "messages": [
       {"role": "user", "content": "Summarize the recording.", "images": ["<base64 WAV bytes>"]}
     ],
@@ -203,7 +203,7 @@ curl http://<modalix-ip>:9998/api/chat \
 curl http://<modalix-ip>:9998/api/generate \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "<audio-capable-model>",
+    "model": "<audio-chat-model>",
     "prompt": "Summarize the recording.",
     "images": ["<base64 WAV bytes>"],
     "stream": false

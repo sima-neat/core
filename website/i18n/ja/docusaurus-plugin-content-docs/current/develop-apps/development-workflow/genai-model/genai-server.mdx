@@ -137,13 +137,13 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
 VLMリクエストの場合、OpenAIチャット `image_url` コンテンツの一部には、base64でエンコードされたデータURI（例：）が含まれている必要があります。 `data:image/jpeg;base64,...`画像デコードには、 Neat
 OpenCVに対応した状態でビルドします。
 
-音声を受け付けるモデルには、`input_audio` コンテンツパートを追加します。`data` には WAV または MP3 ファイルのバイトを base64 でエンコードしたものを入れ、`format` は `wav` または `mp3` にします。モデルはコンテンツパートを配列の順序で読みます。
+マルチモーダルの Gemma 4 E2B など、音声を受け付けるチャットモデルには、`input_audio` コンテンツパートを追加します。`data` には WAV または MP3 ファイルのバイトを base64 でエンコードしたものを入れ、`format` は `wav` または `mp3` にします。モデルはコンテンツパートを配列の順序で読みます。
 
 ```bash
 curl http://<modalix-ip>:9998/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "<audio-capable-model>",
+    "model": "<audio-chat-model>",
     "messages": [{
       "role": "user",
       "content": [
@@ -197,7 +197,7 @@ Ollama互換のエンドポイントは、デフォルトで改行で区切ら�
 curl http://<modalix-ip>:9998/api/chat \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "<audio-capable-model>",
+    "model": "<audio-chat-model>",
     "messages": [
       {"role": "user", "content": "Summarize the recording.", "images": ["<base64 WAV bytes>"]}
     ],
@@ -207,7 +207,7 @@ curl http://<modalix-ip>:9998/api/chat \
 curl http://<modalix-ip>:9998/api/generate \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "<audio-capable-model>",
+    "model": "<audio-chat-model>",
     "prompt": "Summarize the recording.",
     "images": ["<base64 WAV bytes>"],
     "stream": false

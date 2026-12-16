@@ -212,7 +212,7 @@ true` 或使用包含 `use_cached_images = true` 的聊天訊息。
 
 ## 在聊天請求中加入音訊
 
-接受音訊的模型（例如多模態 Gemma 4 E2B 或 E4B）可同時接收提示詞與音訊。傳送音訊前，請先在 `GenAIModel` 或 `VisionLanguageModel` 上檢查 `accepts_audio()`。單一輪次時，請設定 `prompt`，並設定 `audio_file` 或 `audio` 其中之一。模型會先讀取 `images`（如果有），接著是音訊，最後是提示詞文字。
+接受音訊的聊天模型（例如多模態 Gemma 4 E2B 或 E4B）可同時接收提示詞與音訊。傳送音訊前，請先在 `VisionLanguageModel` 上檢查 `accepts_audio()`。在 `GenAIModel` 上，還要確認 `task()` 為 `GenAITask::VisionLanguage`：ASR 模型也會回報 `accepts_audio()`，但不接受提示詞。單一輪次時，請設定 `prompt`，並設定 `audio_file` 或 `audio` 其中之一。模型會先讀取 `images`（如果有），接著是音訊，最後是提示詞文字。
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -489,7 +489,7 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 
 `GenerationRequest` 的設計是為了明確。文字生成請求遵循下列規則：
 
-- 使用 `prompt` 或 `messages` 其中之一，不要同時使用。
+- `prompt` 與非空的 `messages` 清單必須恰好設定其中之一。
 - 僅在搭配 `prompt` 時使用 `system_prompt`。
 - 僅透過 `prompt` 直接附加圖片；透過 `ChatMessage.images` 或 `ChatMessage.parts` 附加每個訊息的圖片。
 - `audio` 和 `audio_file` 只能擇一使用，且僅能搭配 `prompt`。使用 `messages` 時，請將音訊放入 `ChatMessage.parts`。

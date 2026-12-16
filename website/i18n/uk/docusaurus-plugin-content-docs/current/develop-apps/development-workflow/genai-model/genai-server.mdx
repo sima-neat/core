@@ -138,13 +138,13 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
 
 Для запитів VLM частина вмісту OpenAI chat `image_url` повинна містити URI даних у форматі base64, наприклад `data:image/jpeg;base64,...`. Для декодування зображення потрібна збірка Neat з підтримкою OpenCV.
 
-Для моделі, що приймає аудіо, додайте частину вмісту `input_audio`. `data` містить закодовані в base64 байти файлу WAV або MP3, а `format` має значення `wav` або `mp3`. Модель читає частини вмісту в порядку масиву:
+Для чат-моделі, що приймає аудіо, як-от мультимодальної Gemma 4 E2B, додайте частину вмісту `input_audio`. `data` містить закодовані в base64 байти файлу WAV або MP3, а `format` має значення `wav` або `mp3`. Модель читає частини вмісту в порядку масиву:
 
 ```bash
 curl http://<modalix-ip>:9998/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "<audio-capable-model>",
+    "model": "<audio-chat-model>",
     "messages": [{
       "role": "user",
       "content": [
@@ -200,7 +200,7 @@ curl http://<modalix-ip>:9998/api/generate \
 curl http://<modalix-ip>:9998/api/chat \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "<audio-capable-model>",
+    "model": "<audio-chat-model>",
     "messages": [
       {"role": "user", "content": "Summarize the recording.", "images": ["<base64 WAV bytes>"]}
     ],
@@ -210,7 +210,7 @@ curl http://<modalix-ip>:9998/api/chat \
 curl http://<modalix-ip>:9998/api/generate \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "<audio-capable-model>",
+    "model": "<audio-chat-model>",
     "prompt": "Summarize the recording.",
     "images": ["<base64 WAV bytes>"],
     "stream": false
