@@ -5,6 +5,7 @@
 
 #include "nodes/common/EncodedCapsFixup.h"
 #include "gst/GstHelpers.h"
+#include "gst/GstInit.h"
 #include "nodes/common/JpegParse.h"
 #include "nodes/common/Queue.h"
 #include "nodes/common/VideoRate.h"
@@ -16,9 +17,13 @@
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/Graph.h"
 #include "pipeline/PayloadType.h"
+#include "pipeline/graph/internal/GraphBuildInternal.h"
 #include "pipeline/graph/internal/GraphTestHooks.h"
 
 #include "test_utils.h"
+
+#include <gst/gst.h>
+#include <gst/sdp/sdp.h>
 
 #include <functional>
 #include <iostream>
@@ -678,6 +683,72 @@ void check_decoded_mjpeg_output_caps_decoder_fallback() {
   }
 }
 
+void emit_sdp(GstElement* rtspsrc, const char* text) {
+  GstSDPMessage* sdp = nullptr;
+  require(gst_sdp_message_new_from_text(text, &sdp) == GST_SDP_OK, "could not parse test SDP");
+  g_signal_emit_by_name(rtspsrc, "on-sdp", sdp);
+  gst_sdp_message_free(sdp);
+}
+
+// The SDP rate reaches the fixup through the source's on-sdp handler, and the handler stays
+// valid when the fixup element is released while the source is kept.
+void check_sdp_handler_outlives_fixup() {
+  using namespace simaai::neat;
+  gst_init_once();
+  GError* error = nullptr;
+  GstElement* pipeline = gst_parse_launch(
+      "rtspsrc name=n0_rtspsrc location=rtsp://127.0.0.1:1/unused appsrc name=src format=time "
+      "caps=image/jpeg,width=64,height=64 ! identity name=n1_encoded_capsfix ! appsink "
+      "name=sink sync=false",
+      &error);
+  if (error)
+    g_error_free(error);
+  require(pipeline != nullptr, "could not create the SDP handler pipeline");
+  GstElement* rtspsrc = gst_bin_get_by_name(GST_BIN(pipeline), "n0_rtspsrc");
+  GstElement* fixup = gst_bin_get_by_name(GST_BIN(pipeline), "n1_encoded_capsfix");
+  gst_element_set_locked_state(rtspsrc, TRUE);
+  EncodedCapsFixupOptions fix{"image/jpeg", -1};
+  fix.use_rtsp_sdp_fps = true;
+  session_build_attach_encoded_caps_fixups(
+      pipeline, {nodes::RTSPInput("rtsp://127.0.0.1:1/unused"), nodes::EncodedCapsFixup(fix)}, {});
+  emit_sdp(rtspsrc, "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=s\r\nt=0 0\r\n"
+                    "m=video 0 RTP/AVP 26\r\na=rtpmap:26 JPEG/90000\r\na=framerate:15\r\n");
+
+  require(gst_element_set_state(pipeline, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "could not start the SDP handler pipeline");
+  GstElement* source = gst_bin_get_by_name(GST_BIN(pipeline), "src");
+  GstBuffer* buffer = gst_buffer_new_allocate(nullptr, 16, nullptr);
+  GstFlowReturn ret = GST_FLOW_ERROR;
+  g_signal_emit_by_name(source, "push-buffer", buffer, &ret);
+  gst_buffer_unref(buffer);
+  gst_object_unref(source);
+  GstState state = GST_STATE_NULL;
+  require(ret == GST_FLOW_OK && gst_element_get_state(pipeline, &state, nullptr, 30 * GST_SECOND) ==
+                                    GST_STATE_CHANGE_SUCCESS,
+          "the SDP handler pipeline did not preroll");
+  GstElement* sink = gst_bin_get_by_name(GST_BIN(pipeline), "sink");
+  GstPad* sink_pad = gst_element_get_static_pad(sink, "sink");
+  GstCaps* caps = gst_pad_get_current_caps(sink_pad);
+  gchar* text = caps ? gst_caps_to_string(caps) : nullptr;
+  const std::string negotiated = text ? text : "";
+  g_free(text);
+  if (caps)
+    gst_caps_unref(caps);
+  gst_object_unref(sink_pad);
+  gst_object_unref(sink);
+  require_contains(negotiated, "framerate=(fraction)15/1",
+                   "the SDP rate should reach the stream through the fixup");
+
+  // Release the fixup with its probes; the kept source must not reach freed state.
+  gst_element_set_state(pipeline, GST_STATE_NULL);
+  gst_bin_remove(GST_BIN(pipeline), fixup);
+  gst_object_unref(fixup);
+  emit_sdp(rtspsrc, "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=s\r\nt=0 0\r\n"
+                    "m=video 0 RTP/AVP 26\r\na=rtpmap:26 JPEG/90000\r\na=framerate:20\r\n");
+  gst_object_unref(rtspsrc);
+  gst_object_unref(pipeline);
+}
+
 void check_mjpeg_sdp_fps_matches_selected_payload() {
   constexpr const char* kMixedSdp = "v=0\r\n"
                                     "o=- 0 0 IN IP4 127.0.0.1\r\n"
@@ -864,6 +935,7 @@ int main() {
     check_decoded_source_fps_and_videorate();
     check_decoded_mjpeg_output_caps_decoder_fallback();
     check_mjpeg_sdp_fps_matches_selected_payload();
+    check_sdp_handler_outlives_fixup();
     check_payload_type_resolution_matrix();
     check_invalid_codec_errors();
     std::cout << "[OK] unit_rtsp_encoded_input_group_test passed\n";

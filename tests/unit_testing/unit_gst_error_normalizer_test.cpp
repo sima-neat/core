@@ -6,6 +6,7 @@
 #include "gst/GstInit.h"
 #include "nodes/common/EncodedCapsFixup.h"
 #include "nodes/common/Queue.h"
+#include "nodes/rtp/H264CapsFixup.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/gst/InputStreamInternal.h"
@@ -361,6 +362,12 @@ void attach_encoded_fixup(GstElement* pipeline) {
       pipeline, {nodes::Queue(), nodes::EncodedCapsFixup({"video/x-h264", 30})}, {});
 }
 
+void attach_h264_fixup(GstElement* pipeline) {
+  using namespace simaai::neat;
+  session_build_attach_h264_caps_fixups(pipeline,
+                                        {nodes::Queue(), nodes::H264CapsFixup(30, 64, 64)}, {});
+}
+
 } // namespace
 
 RUN_TEST(
@@ -374,6 +381,7 @@ RUN_TEST(
       require_drain_keeps_bus_error();
       require_upstream_caps_diagnostics();
       require_repaired_rate_gets_no_advice("n1_encoded_capsfix", attach_encoded_fixup);
+      require_repaired_rate_gets_no_advice("n1_h264_capsfix", attach_h264_fixup);
 
       // The plugin wire record and cold graph preparation use the same canonical
       // fields. Human prose must not affect classification or erase the cause.

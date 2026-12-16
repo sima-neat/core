@@ -1288,6 +1288,8 @@ struct H264CapsFixupCtx {
   bool derived_dims_logged = false;
   bool sprop_logged = false;
 };
+// The fixup's sink-pad and src-pad probes and an RTSP on-sdp handler share one context.
+using H264CapsFixupCtxRef = std::shared_ptr<H264CapsFixupCtx>;
 
 struct EncodedCapsFixupCtx {
   std::string element_name;
@@ -1300,9 +1302,12 @@ struct EncodedCapsFixupCtx {
   std::atomic<int> sdp_fps{0};
   GstClockTime frame_interval = 0;
   GstClockTime last_pts = GST_CLOCK_TIME_NONE;
+  // Touched only by the CAPS-event path, which the pad serializes.
   bool logged = false;
   bool missing_logged = false;
 };
+// The fixup's sink-pad and src-pad probes and an RTSP on-sdp handler share one context.
+using EncodedCapsFixupCtxRef = std::shared_ptr<EncodedCapsFixupCtx>;
 
 static bool h264_sdp_dump_enabled() {
   static int cached = -1;
@@ -1759,7 +1764,7 @@ static void h264_caps_fixup_try_derive_dims(GstPad* pad, GstPadProbeInfo* info,
 }
 
 static void h264_caps_fixup_on_sdp(GstElement* /*src*/, GstSDPMessage* sdp, gpointer user_data) {
-  auto* ctx = reinterpret_cast<H264CapsFixupCtx*>(user_data);
+  auto* ctx = user_data ? static_cast<H264CapsFixupCtxRef*>(user_data)->get() : nullptr;
   if (!ctx || !sdp)
     return;
 
@@ -2010,7 +2015,7 @@ static void h264_caps_fixup_try_derive_fps(GstPad* pad, GstPadProbeInfo* info,
 
 static GstPadProbeReturn h264_caps_fixup_cb(GstPad* pad, GstPadProbeInfo* info,
                                             gpointer user_data) {
-  auto* ctx = reinterpret_cast<H264CapsFixupCtx*>(user_data);
+  auto* ctx = user_data ? static_cast<H264CapsFixupCtxRef*>(user_data)->get() : nullptr;
   if (!ctx)
     return GST_PAD_PROBE_OK;
 
@@ -2054,16 +2059,6 @@ static GstPadProbeReturn h264_caps_fixup_cb(GstPad* pad, GstPadProbeInfo* info,
     if (!changed) {
       gst_caps_unref(new_caps);
       return GST_PAD_PROBE_OK;
-    }
-
-    if (!ctx->logged) {
-      int log_width = 0;
-      int log_height = 0;
-      gst_structure_get_int(s, "width", &log_width);
-      gst_structure_get_int(s, "height", &log_height);
-      std::fprintf(stderr, "[rtsp] %s: H264 caps missing fields; applying %dx%d@%d (%s)\n",
-                   ctx->element_name.c_str(), log_width, log_height, log_fps, log_source);
-      ctx->logged = true;
     }
 
     GstQuery* new_query = gst_query_new_accept_caps(new_caps);
@@ -2188,10 +2183,10 @@ static int find_rtp_jpeg_payload_type_for_fixup(const std::vector<std::shared_pt
   return -1;
 }
 
-static H264CapsFixupCtx* make_h264_caps_fixup_ctx(GstElement* pipeline, const H264CapsFixup& fix,
-                                                  const std::string& element_name,
-                                                  const std::string& rtsp_element_name) {
-  auto* ctx = new H264CapsFixupCtx();
+static H264CapsFixupCtxRef make_h264_caps_fixup_ctx(GstElement* pipeline, const H264CapsFixup& fix,
+                                                    const std::string& element_name,
+                                                    const std::string& rtsp_element_name) {
+  auto ctx = std::make_shared<H264CapsFixupCtx>();
   ctx->element_name = element_name;
   ctx->fallback_fps = fix.fallback_fps();
   ctx->fallback_width = fix.fallback_width();
@@ -2200,7 +2195,10 @@ static H264CapsFixupCtx* make_h264_caps_fixup_ctx(GstElement* pipeline, const H2
   if (!ctx->rtsp_element_name.empty()) {
     GstElement* rtspsrc = gst_bin_get_by_name(GST_BIN(pipeline), ctx->rtsp_element_name.c_str());
     if (rtspsrc) {
-      g_signal_connect(rtspsrc, "on-sdp", G_CALLBACK(h264_caps_fixup_on_sdp), ctx);
+      g_signal_connect_data(
+          rtspsrc, "on-sdp", G_CALLBACK(h264_caps_fixup_on_sdp), new H264CapsFixupCtxRef(ctx),
+          [](gpointer p, GClosure*) { delete static_cast<H264CapsFixupCtxRef*>(p); },
+          GConnectFlags(0));
       gst_object_unref(rtspsrc);
     }
   }
@@ -2208,7 +2206,7 @@ static H264CapsFixupCtx* make_h264_caps_fixup_ctx(GstElement* pipeline, const H2
 }
 
 static void encoded_caps_fixup_on_sdp(GstElement* /*src*/, GstSDPMessage* sdp, gpointer user_data) {
-  auto* ctx = reinterpret_cast<EncodedCapsFixupCtx*>(user_data);
+  auto* ctx = user_data ? static_cast<EncodedCapsFixupCtxRef*>(user_data)->get() : nullptr;
   if (!ctx || !sdp)
     return;
 
@@ -2514,6 +2512,12 @@ static void attach_rtsp_diagnostics(GstElement* pipeline,
   }
 }
 
+static void add_h264_caps_fixup_probe(GstPad* pad, unsigned types, const H264CapsFixupCtxRef& ctx) {
+  gst_pad_add_probe(
+      pad, static_cast<GstPadProbeType>(types), h264_caps_fixup_cb, new H264CapsFixupCtxRef(ctx),
+      +[](gpointer p) { delete static_cast<H264CapsFixupCtxRef*>(p); });
+}
+
 static void attach_h264_caps_fixups(GstElement* pipeline,
                                     const std::vector<std::shared_ptr<Node>>& nodes,
                                     const NameTransform& name_transform,
@@ -2535,23 +2539,26 @@ static void attach_h264_caps_fixups(GstElement* pipeline,
     if (!elem)
       continue;
 
+    GstPad* sink = gst_element_get_static_pad(elem, "sink");
     GstPad* src = gst_element_get_static_pad(elem, "src");
-    if (!src) {
+    if (!sink || !src) {
+      if (sink)
+        gst_object_unref(sink);
+      if (src)
+        gst_object_unref(src);
       gst_object_unref(elem);
       continue;
     }
 
     const std::string rtsp_name =
         find_rtsp_input_name_for_fixup(nodes, i, name_transform, node_indices);
-    auto* ctx = make_h264_caps_fixup_ctx(pipeline, *fix, names[0], rtsp_name);
-    gst_pad_add_probe(
-        src,
-        static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM |
-                                     GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM |
-                                     GST_PAD_PROBE_TYPE_BUFFER),
-        h264_caps_fixup_cb, ctx,
-        +[](gpointer p) { delete reinterpret_cast<H264CapsFixupCtx*>(p); });
+    const H264CapsFixupCtxRef ctx = make_h264_caps_fixup_ctx(pipeline, *fix, names[0], rtsp_name);
+    // As for EncodedCapsFixup: CAPS is repaired before the src pad stores it.
+    add_h264_caps_fixup_probe(sink, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, ctx);
+    add_h264_caps_fixup_probe(src, GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM | GST_PAD_PROBE_TYPE_BUFFER,
+                              ctx);
 
+    gst_object_unref(sink);
     gst_object_unref(src);
     gst_object_unref(elem);
 
@@ -2570,20 +2577,18 @@ static void attach_h264_caps_fixups(GstElement* pipeline,
       continue;
     }
 
-    auto* upstream_ctx = make_h264_caps_fixup_ctx(pipeline, *fix, upstream_caps, rtsp_name);
-    gst_pad_add_probe(
-        upstream_src,
-        static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM |
-                                     GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM),
-        h264_caps_fixup_cb, upstream_ctx,
-        +[](gpointer p) { delete reinterpret_cast<H264CapsFixupCtx*>(p); });
+    add_h264_caps_fixup_probe(
+        upstream_src, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM | GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM,
+        make_h264_caps_fixup_ctx(pipeline, *fix, upstream_caps, rtsp_name));
 
     gst_object_unref(upstream_src);
     gst_object_unref(upstream_elem);
   }
 }
 
-static bool encoded_caps_fixup_apply(GstStructure* s, EncodedCapsFixupCtx* ctx, bool* out_changed) {
+// Pure: also called for ACCEPT_CAPS queries, which are not serialized with CAPS events.
+static bool encoded_caps_fixup_apply(GstStructure* s, const EncodedCapsFixupCtx* ctx,
+                                     bool* out_changed, bool* out_missing) {
   if (!s || !ctx)
     return false;
   const char* media = gst_structure_get_name(s);
@@ -2600,15 +2605,8 @@ static bool encoded_caps_fixup_apply(GstStructure* s, EncodedCapsFixupCtx* ctx, 
     if (fps > 0) {
       gst_structure_set(s, "framerate", GST_TYPE_FRACTION, fps, 1, nullptr);
       changed = true;
-    } else if (!ctx->missing_logged) {
-      std::fprintf(stderr,
-                   "[caps] %s: %s missing/invalid framerate; no fallback or RTSP SDP "
-                   "framerate available. Set an explicit FPS fallback, e.g. "
-                   "RtspEncodedInput/RtspDecodedInput/HttpMjpegDecodedInput/VideoInputGroup "
-                   "source_fps; legacy "
-                   "decoded-input dec_fps or output_caps.fps also works where supported\n",
-                   ctx->element_name.c_str(), ctx->media_type.c_str());
-      ctx->missing_logged = true;
+    } else if (out_missing) {
+      *out_missing = true;
     }
   }
 
@@ -2617,8 +2615,8 @@ static bool encoded_caps_fixup_apply(GstStructure* s, EncodedCapsFixupCtx* ctx, 
   return true;
 }
 
-static bool encoded_caps_fixup_apply_caps(GstCaps* caps, EncodedCapsFixupCtx* ctx,
-                                          bool* out_changed) {
+static bool encoded_caps_fixup_apply_caps(GstCaps* caps, const EncodedCapsFixupCtx* ctx,
+                                          bool* out_changed, bool* out_missing = nullptr) {
   if (!caps || !ctx)
     return false;
   bool changed = false;
@@ -2626,7 +2624,7 @@ static bool encoded_caps_fixup_apply_caps(GstCaps* caps, EncodedCapsFixupCtx* ct
   for (guint i = 0; i < n; ++i) {
     GstStructure* s = gst_caps_get_structure(caps, i);
     bool structure_changed = false;
-    if (!encoded_caps_fixup_apply(s, ctx, &structure_changed)) {
+    if (!encoded_caps_fixup_apply(s, ctx, &structure_changed, out_missing)) {
       return false;
     }
     changed = changed || structure_changed;
@@ -2634,6 +2632,19 @@ static bool encoded_caps_fixup_apply_caps(GstCaps* caps, EncodedCapsFixupCtx* ct
   if (out_changed)
     *out_changed = changed;
   return true;
+}
+
+static void encoded_caps_fixup_log_missing_once(EncodedCapsFixupCtx* ctx) {
+  if (ctx->missing_logged)
+    return;
+  std::fprintf(stderr,
+               "[caps] %s: %s missing/invalid framerate; no fallback or RTSP SDP "
+               "framerate available. Set an explicit FPS fallback, e.g. "
+               "RtspEncodedInput/RtspDecodedInput/HttpMjpegDecodedInput/VideoInputGroup "
+               "source_fps; legacy "
+               "decoded-input dec_fps or output_caps.fps also works where supported\n",
+               ctx->element_name.c_str(), ctx->media_type.c_str());
+  ctx->missing_logged = true;
 }
 
 static int encoded_caps_fixup_applied_fps(const EncodedCapsFixupCtx* ctx) {
@@ -2692,9 +2703,6 @@ static bool http_mjpeg_timestamping_enabled(const std::vector<std::shared_ptr<No
   return false;
 }
 
-// The sink-pad probe and the src-pad probe share one context.
-using EncodedCapsFixupCtxRef = std::shared_ptr<EncodedCapsFixupCtx>;
-
 static GstPadProbeReturn encoded_caps_fixup_cb(GstPad* pad, GstPadProbeInfo* info,
                                                gpointer user_data) {
   auto* ctx = user_data ? static_cast<EncodedCapsFixupCtxRef*>(user_data)->get() : nullptr;
@@ -2726,7 +2734,6 @@ static GstPadProbeReturn encoded_caps_fixup_cb(GstPad* pad, GstPadProbeInfo* inf
       return GST_PAD_PROBE_OK;
     }
 
-    encoded_caps_fixup_log_once(ctx);
     GstQuery* new_query = gst_query_new_accept_caps(new_caps);
     gboolean ok = gst_pad_peer_query(pad, new_query);
     gboolean result = FALSE;
@@ -2755,10 +2762,13 @@ static GstPadProbeReturn encoded_caps_fixup_cb(GstPad* pad, GstPadProbeInfo* inf
 
   GstCaps* new_caps = gst_caps_copy(caps);
   bool changed = false;
-  if (!encoded_caps_fixup_apply_caps(new_caps, ctx, &changed)) {
+  bool missing = false;
+  if (!encoded_caps_fixup_apply_caps(new_caps, ctx, &changed, &missing)) {
     gst_caps_unref(new_caps);
     return GST_PAD_PROBE_OK;
   }
+  if (missing)
+    encoded_caps_fixup_log_missing_once(ctx);
   if (!changed) {
     gst_caps_unref(new_caps);
     return GST_PAD_PROBE_OK;
@@ -2826,7 +2836,12 @@ static void attach_encoded_caps_fixups(GstElement* pipeline,
     if (!ctx->rtsp_element_name.empty()) {
       GstElement* rtspsrc = gst_bin_get_by_name(GST_BIN(pipeline), ctx->rtsp_element_name.c_str());
       if (rtspsrc) {
-        g_signal_connect(rtspsrc, "on-sdp", G_CALLBACK(encoded_caps_fixup_on_sdp), ctx.get());
+        // The source can outlive the fixup element, so the handler keeps its own reference.
+        g_signal_connect_data(
+            rtspsrc, "on-sdp", G_CALLBACK(encoded_caps_fixup_on_sdp),
+            new EncodedCapsFixupCtxRef(ctx),
+            [](gpointer p, GClosure*) { delete static_cast<EncodedCapsFixupCtxRef*>(p); },
+            GConnectFlags(0));
         gst_object_unref(rtspsrc);
       }
     }
