@@ -1,6 +1,8 @@
 """RunOptions.on_input_drop reports every input that try_push's overflow policy drops."""
 
+import gc
 import sys
+import weakref
 
 import numpy as np
 import pytest
@@ -106,6 +108,73 @@ def test_sample_drops_report_the_dropped_frame_id(named, policy):
     assert all(accepted)
   # Every pushed Sample was either processed or reported as dropped, never both.
   assert sorted(pulled + dropped) == list(range(len(accepted)))
+
+
+@pytest.mark.parametrize("named", [False, True])
+@pytest.mark.parametrize("policy",
+                         [pn.OverflowPolicy.DropIncoming, pn.OverflowPolicy.KeepLatest])
+def test_sample_list_is_admitted_before_its_drops_are_reported(named, policy):
+  """try_push of several Samples finishes its admission attempts before the first report, so
+  a callback that closes the Run cannot interrupt the call."""
+  drops = []
+  close_on_report = []
+
+  def on_drop(info):
+    drops.append(info.frame_id)
+    if close_on_report and len(drops) == close_on_report[0] + 1:
+      run.close()
+
+  run = _build(named, policy, on_drop)
+  try:
+    _push_until_dropped(run, drops, lambda i: run.try_push([_sample(i)]))
+    close_on_report.append(len(drops))
+    accepted = run.try_push([_sample(1000), _sample(1001), _sample(1002)])
+  finally:
+    run.close()
+
+  reported = drops[close_on_report[0]:]
+  if policy == pn.OverflowPolicy.KeepLatest:
+    # Every item was admitted; each report names an input it replaced, in admission order.
+    assert accepted
+    assert reported and reported[1:] == sorted(reported[1:])
+    assert set(reported[1:]) <= {1000, 1001}
+  else:
+    # The call stopped at its first refused item; the items after it were not attempted.
+    assert not accepted
+    assert len(reported) == 1 and reported[0] in (1000, 1001, 1002)
+
+
+class _Recorder:
+
+  def __init__(self):
+    self.drops = []
+
+  def __call__(self, info):
+    self.drops.append(info)
+
+
+def test_replaced_and_released_callbacks():
+  first, second = _Recorder(), _Recorder()
+  first_ref, second_ref = weakref.ref(first), weakref.ref(second)
+  options = pn.RunOptions()
+  options.on_input_drop = first
+  options.on_input_drop = second
+  assert options.on_input_drop is second
+  del first, options
+  gc.collect()
+  assert first_ref() is None, "a replaced callback must be released"
+
+  run = _build(False, pn.OverflowPolicy.DropIncoming, second)
+  try:
+    _push_until_dropped(run, second.drops, lambda _: run.try_push([_tensor(1.0)]))
+  finally:
+    run.close()
+  # The reported records are copies that outlive the dispatch and the Run.
+  assert all(drop.reason == "overflow_drop_incoming" and drop.frame_id == -1
+             for drop in second.drops)
+  del run, second
+  gc.collect()
+  assert second_ref() is None, "a destroyed Run must release its callback"
 
 
 def test_callback_exception_is_unraisable_and_keeps_the_admission():

@@ -847,6 +847,7 @@ def test_model_runner_try_push_reports_input_drops(policy, submit):
     return item
 
   accepted = []
+  pulled = []
   try:
     scope = runner.start_measurement()
     for call in range(200):
@@ -856,8 +857,9 @@ def test_model_runner_try_push_reports_input_drops(policy, submit):
         accepted.append(runner.try_push_samples(sample(call)))
       if len(drops) >= 3:
         break
-    while runner.pull(5000) is not None:
-      pass
+    runner.close_input()
+    while (out := runner.pull(5000)) is not None:
+      pulled.append(out.frame_id)
     report = scope.stop()
   finally:
     runner.close()
@@ -869,6 +871,8 @@ def test_model_runner_try_push_reports_input_drops(policy, submit):
   for drop in drops:
     assert drop.reason == reason
     assert drop.stream_id and drop.port_name
+  # Every push was either delivered or reported as dropped.
+  assert len(pulled) + len(drops) == len(accepted)
   dropped = [drop.frame_id for drop in drops]
   if submit == "tensors":
     # A TensorList carries no frame ID.
@@ -882,7 +886,8 @@ def test_model_runner_try_push_reports_input_drops(policy, submit):
   else:
     # KeepLatest accepts every push and reports each replaced input once.
     assert not refused_calls
-    assert all(0 <= frame_id < len(accepted) - 1 for frame_id in dropped)
+  # Every pushed Sample was either delivered or reported as dropped, never both.
+  assert sorted(pulled + dropped) == list(range(len(accepted)))
 
 
 def test_cpu_quantize_input_matches_letterboxed_fp32_tensor_contract():
