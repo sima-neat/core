@@ -20,16 +20,40 @@
 #include <opencv2/core.hpp>
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <future>
 #include <mutex>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
+
+namespace {
+// While nonzero, the next allocation of exactly this many bytes on this thread fails.
+thread_local std::size_t fail_next_allocation_of = 0;
+} // namespace
+
+void* operator new(std::size_t bytes) {
+  if (bytes != 0 && bytes == fail_next_allocation_of) {
+    fail_next_allocation_of = 0;
+    throw std::bad_alloc();
+  }
+  if (void* memory = std::malloc(bytes == 0 ? 1 : bytes))
+    return memory;
+  throw std::bad_alloc();
+}
+void operator delete(void* memory) noexcept {
+  std::free(memory);
+}
+void operator delete(void* memory, std::size_t) noexcept {
+  std::free(memory);
+}
 
 namespace {
 
@@ -853,6 +877,52 @@ void graph_bundle_callback_closes_run(simaai::neat::OverflowPolicy policy,
   require(!run && weak_core.expired(), "the Run closed by the callback must release its core");
 }
 
+// A graph-backed KeepLatest call runs out of memory while it makes room for its second record,
+// after its first item evicted the waiting input. The eviction is still counted and reported
+// once, the allocation failure reaches the caller, the public-push guard is released, and the
+// item admitted before the failure stays queued.
+void graph_bundle_allocation_failure_reports_dropped_prefix() {
+  using namespace simaai::neat;
+  RunOptions options = named_pair_run_options(OverflowPolicy::KeepLatest);
+  std::vector<std::int64_t> dropped;
+  options.on_input_drop = [&](const InputDropInfo& info) { dropped.push_back(info.frame_id); };
+  Run run = build_stalled_named_pair_run(options);
+  const auto core = std::const_pointer_cast<runtime::RunCore>(run_internal::core(run));
+  const int accepted = stall_named_pair_run(run);
+  const auto dropped_before = core->inputs_dropped.load();
+  const auto enqueued_before = core->inputs_enqueued.load();
+
+  bool out_of_memory = false;
+  // The record list's first growth: room for four more records after the inline one.
+  fail_next_allocation_of = 4 * sizeof(InputDropInfo);
+  try {
+    (void)run.try_push("in", make_bundle({900, 901}));
+  } catch (const std::bad_alloc&) {
+    out_of_memory = true;
+  }
+  fail_next_allocation_of = 0;
+  require(out_of_memory, "the allocation failure must reach the caller");
+  require(dropped == std::vector<std::int64_t>{accepted - 1} &&
+              core->inputs_dropped.load() == dropped_before + 1,
+          "the input evicted before the failure must be counted and reported once");
+  require(core->inputs_enqueued.load() == enqueued_before + 1,
+          "only the item admitted before the failure must count as enqueued");
+  {
+    std::lock_guard lock(core->graph_execution().public_ingress_mu);
+    require(core->graph_execution().public_pushes_inflight == 0,
+            "the public-push guard must be released when the call throws");
+  }
+  run.close_input();
+  for (int id = 0; id < accepted - 1; ++id)
+    require_tensor_pair(run.pull_tensors("out", 2000), id);
+  require_tensor_pair(run.pull_tensors("out", 2000), 900);
+  Sample out;
+  require(run.pull("out", 2000, out) == PullStatus::Closed,
+          "the item admitted before the failure must be the last one delivered");
+  require(dropped.size() == 1, "draining must not report anything else");
+  run.close();
+}
+
 // The first callback of a try_push calls back into its Run: a nested try_push, a pull that does
 // not wait, close_input and stop. The nested try_push reports its own drop once, from inside
 // the outer callback, and the outer call's result and records are unchanged.
@@ -873,10 +943,11 @@ void callback_reenters_run(simaai::neat::OverflowPolicy policy, bool graph) {
     nested_accepted =
         graph ? run.try_push("in", make_tensor_pair(20)) : run.try_push(make_tensor_pair(20));
     dropped_after_nested = weak_core.lock()->inputs_dropped.load();
-    (void)(graph ? run.pull_tensors("out", 0) : run.pull_tensors(0));
-    run.close_input();
+    // Release the parked worker before pulling: pull takes the output lock, then latency_mu.
     if (timing_lock.owns_lock())
       timing_lock.unlock();
+    (void)(graph ? run.pull_tensors("out", 0) : run.pull_tensors(0));
+    run.close_input();
     run.stop();
   };
   int accepted = 0;
@@ -998,6 +1069,7 @@ RUN_TEST("unit_run_overflow_policy_parity_test", ([] {
            public_format_change_statistic(false);
            public_format_change_statistic(true);
            linear_bundle_error_reports_dropped_prefix();
+           graph_bundle_allocation_failure_reports_dropped_prefix();
            linear_keep_latest_returns_evicted_credit();
            runner_rejects_extra_tensor_inputs();
          }));
