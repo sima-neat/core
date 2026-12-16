@@ -8,6 +8,7 @@
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <iomanip>
 #include <optional>
 #include <sstream>
@@ -425,6 +426,8 @@ std::string redact_uri_credentials(std::string value) {
   return value;
 }
 
+constexpr std::string_view kTruncatedSuffix = "...<truncated>";
+
 std::string truncate(std::string value, std::size_t max_bytes = 4096) {
   value = redact_uri_credentials(std::move(value));
   if (value.size() <= max_bytes)
@@ -434,7 +437,7 @@ std::string truncate(std::string value, std::size_t max_bytes = 4096) {
     --boundary;
   }
   value.resize(boundary);
-  value += "...<truncated>";
+  value += kTruncatedSuffix;
   return value;
 }
 
@@ -605,52 +608,60 @@ GstCaps* upstream_peer_caps(GstElement* element) {
   return caps;
 }
 
-// Negotiation fields shown in a caps error. Opaque buffers (codec_data) and unknown fields,
-// which may carry keys, are left out.
+// Negotiation fields shown in a caps error, as plain scalars only: opaque buffers
+// (codec_data), unknown fields that may carry keys and long strings are left out.
 std::string caps_summary(const GstCaps* caps) {
   if (gst_caps_is_any(caps) || gst_caps_get_size(caps) < 1)
     return {};
   constexpr std::array<const char*, 12> kShownFields = {
       "format",  "width", "height",        "framerate",   "stream-format",      "alignment",
       "profile", "level", "chroma-format", "colorimetry", "pixel-aspect-ratio", "interlace-mode"};
+  constexpr std::size_t kMaxStringValue = 64;
+  constexpr std::size_t kMaxFact = 512;
   const GstStructure* s = gst_caps_get_structure(caps, 0);
   GstStructure* shown = gst_structure_new_empty(gst_structure_get_name(s));
   for (int i = 0; i < gst_structure_n_fields(s); ++i) {
     const char* field = gst_structure_nth_field_name(s, i);
-    if (std::find_if(kShownFields.begin(), kShownFields.end(), [field](const char* shown_field) {
-          return g_strcmp0(field, shown_field) == 0;
-        }) != kShownFields.end())
-      gst_structure_set_value(shown, field, gst_structure_get_value(s, field));
+    const GValue* value = gst_structure_get_value(s, field);
+    const bool allowed_name =
+        std::find_if(kShownFields.begin(), kShownFields.end(), [field](const char* name) {
+          return g_strcmp0(field, name) == 0;
+        }) != kShownFields.end();
+    const bool scalar = G_VALUE_HOLDS_INT(value) || G_VALUE_HOLDS_BOOLEAN(value) ||
+                        GST_VALUE_HOLDS_FRACTION(value) ||
+                        (G_VALUE_HOLDS_STRING(value) && g_value_get_string(value) &&
+                         std::strlen(g_value_get_string(value)) <= kMaxStringValue);
+    if (allowed_name && scalar)
+      gst_structure_set_value(shown, field, value);
   }
   gchar* text = gst_structure_to_string(shown);
-  std::string out = truncate(text ? text : "", 512);
+  std::string out = truncate(text ? text : "", kMaxFact - kTruncatedSuffix.size());
   g_free(text);
   gst_structure_free(shown);
   return out;
 }
 
-// A video decoder by its class; a still-image decoder needs no frame rate.
-bool is_video_decoder(GstElementFactory* factory) {
+// A decoder by its element class.
+bool is_decoder(GstElementFactory* factory) {
   const char* klass =
       factory ? gst_element_factory_get_metadata(factory, GST_ELEMENT_METADATA_KLASS) : nullptr;
-  if (!klass)
-    return false;
-  const std::string_view text(klass);
-  return text.find("Decoder") != std::string_view::npos &&
-         text.find("Image") == std::string_view::npos;
+  return klass && std::string_view(klass).find("Decoder") != std::string_view::npos;
 }
 
-// Encoded caps whose frame rate is 0/1 or absent, as a variable-rate MP4 demuxes.
-bool encoded_caps_without_rate(const GstCaps* caps) {
+// A video stream that needs a rate and declares none: H.264 or H.265 with framerate 0/1 or
+// none (a variable-rate MP4), or JPEG with framerate 0/1. A JPEG without the field may be a
+// single image, which a decoder takes without a rate.
+bool video_caps_without_rate(const GstCaps* caps) {
   if (gst_caps_get_size(caps) != 1)
     return false;
   const GstStructure* s = gst_caps_get_structure(caps, 0);
   gint num = -1;
   gint den = 0;
-  return (gst_structure_has_name(s, "video/x-h264") || gst_structure_has_name(s, "video/x-h265") ||
-          gst_structure_has_name(s, "image/jpeg")) &&
-         (!gst_structure_has_field(s, "framerate") ||
-          (gst_structure_get_fraction(s, "framerate", &num, &den) && num == 0));
+  const bool zero_rate = gst_structure_get_fraction(s, "framerate", &num, &den) && num == 0;
+  if (gst_structure_has_name(s, "image/jpeg"))
+    return zero_rate;
+  return (gst_structure_has_name(s, "video/x-h264") || gst_structure_has_name(s, "video/x-h265")) &&
+         (zero_rate || !gst_structure_has_field(s, "framerate"));
 }
 
 bool safe_production_reason(const std::string& reason) {
@@ -1407,7 +1418,7 @@ RawGstError parse_gst_error_message(GstMessage* message) {
     GstElement* element = GST_ELEMENT(GST_MESSAGE_SRC(message));
     if (GstCaps* caps = upstream_peer_caps(element)) {
       out.decoder_input_rate_missing =
-          is_video_decoder(gst_element_get_factory(element)) && encoded_caps_without_rate(caps);
+          is_decoder(gst_element_get_factory(element)) && video_caps_without_rate(caps);
       std::string summary = caps_summary(caps);
       if (!summary.empty())
         out.details.insert_or_assign("upstream-caps", std::move(summary));

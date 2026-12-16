@@ -206,8 +206,40 @@ void require_upstream_caps_diagnostics() {
                   missing_rate.find("Configure both stages to use compatible formats"),
           "the frame-rate advice should be the first action:\n" + missing_rate);
 
-  const std::string jpeg_no_rate = caps_refusal_text("image/jpeg,width=64,height=64");
-  require_contains(jpeg_no_rate, kAdvice, "encoded caps without a frame rate should be named");
+  // A JPEG stream from a demuxer says 0/1; a JPEG without the field may be a single image,
+  // which a decoder takes without a rate.
+  const std::string jpeg_stream = caps_refusal_text("image/jpeg,width=64,height=64,framerate=0/1");
+  require_contains(jpeg_stream, kAdvice, "a JPEG stream without a rate should be named");
+  const std::string jpeg_image = caps_refusal_text("image/jpeg,width=64,height=64");
+  require_contains(jpeg_image, "Upstream caps: image/jpeg", "a single JPEG should show its caps");
+  require(jpeg_image.find(kAdvice) == std::string::npos,
+          "a single JPEG must not get the source_fps advice:\n" + jpeg_image);
+
+  // Allowed names show only plain values: a buffer or an over-long string under an allowed
+  // name stays out, and the whole fact keeps to 512 bytes.
+  const std::string private_caps =
+      caps_refusal_text("application/x-private,format=(buffer)5ec2e7,width=64", "identity");
+  require_contains(private_caps, "Upstream caps: application/x-private, width=(int)64",
+                   "plain fields of unknown media should still be shown");
+  require(private_caps.find("5ec2e7") == std::string::npos,
+          "a buffer under an allowed name must not be shown:\n" + private_caps);
+  const std::string long_value(100, 'p');
+  const std::string long_string = caps_refusal_text(
+      std::string(kH264Caps) + ",profile=" + long_value + ",framerate=30/1", "identity");
+  require(long_string.find(long_value.substr(0, 65)) == std::string::npos,
+          "an over-long string must not be shown:\n" + long_string);
+  std::string many_fields = "video/x-h264";
+  for (const char* field : {"format", "stream-format", "alignment", "profile", "level",
+                            "chroma-format", "colorimetry", "interlace-mode"})
+    many_fields += std::string(",") + field + "=" + std::string(60, 'v');
+  const std::string limited = caps_refusal_text(many_fields, "identity");
+  const std::size_t fact = limited.find("Upstream caps: ");
+  require(fact != std::string::npos, "the long caps fact is missing:\n" + limited);
+  const std::size_t value_start = fact + std::string("Upstream caps: ").size();
+  const std::size_t value_end = limited.find('\n', value_start);
+  require(value_end - value_start <= 512 && limited.find("...<truncated>") != std::string::npos,
+          "the caps fact must keep to 512 bytes with its truncation mark, got " +
+              std::to_string(value_end - value_start));
 
   // Only negotiation fields are shown: no opaque codec_data and no unknown field such as a
   // key, and the rate stays visible however long the codec_data is.
