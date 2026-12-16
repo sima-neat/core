@@ -13,11 +13,13 @@ slug: /develop-apps/advanced-concepts/metadata_sender
 
 - デフォルトホスト：`127.0.0.1`
 - デフォルトメタデータポートベース：`9100`
-- チャネルポートルール：`metadata_port_base + channel`
+- チャネルポートルール：`metadata_port_base + channel`（1～65535）
 - デフォルト送信モード：ノンブロッキング（`MSG_DONTWAIT`）
 - ペイロードエンコーディング：UTF-8 JSONテキスト
 - 必須の最上位フィールド：`type`、`data`
 - 最大論理ペイロード：65,507バイト
+
+`MetadataSender`は、作成時にチャネルポートが1～65535の範囲外であれば拒否します。C++では`ok()`が`false`を返し、コンストラクターの`err`文字列に理由が設定されます。Pythonでは`pyneat.MetadataSender(...)`が`RuntimeError`を送出します。
 
 `MetadataSender`は、各UDPペイロードを1200バイト以下に保ちます。1200バイトまでのJSONペイロードは、変更されていない1つのデータグラムのままです。より大きなペイロードは、この12バイトのバイナリヘッダーを持つチャンクに分割されます。
 
