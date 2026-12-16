@@ -749,6 +749,50 @@ void check_sdp_handler_outlives_fixup() {
   gst_object_unref(pipeline);
 }
 
+// A rate derived from buffer timestamps replaces the fallback the fixup guessed: upstream
+// 0/1, fallback 30, buffers 40 ms apart -> 25/1 reaches downstream.
+void check_h264_derived_rate_replaces_fallback() {
+  using namespace simaai::neat;
+  gst_init_once();
+  GError* error = nullptr;
+  GstElement* pipeline = gst_parse_launch(
+      "appsrc name=src format=time caps=video/x-h264,stream-format=byte-stream,alignment=au,"
+      "width=64,height=64,framerate=0/1 ! identity name=n1_h264_capsfix ! appsink name=sink "
+      "sync=false",
+      &error);
+  if (error)
+    g_error_free(error);
+  require(pipeline != nullptr, "could not create the derived-rate pipeline");
+  session_build_attach_h264_caps_fixups(pipeline,
+                                        {nodes::Queue(), nodes::H264CapsFixup(30, 64, 64)}, {});
+  require(gst_element_set_state(pipeline, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "could not start the derived-rate pipeline");
+  GstElement* source = gst_bin_get_by_name(GST_BIN(pipeline), "src");
+  GstElement* sink = gst_bin_get_by_name(GST_BIN(pipeline), "sink");
+  std::string last_caps;
+  for (int i = 0; i < 6; ++i) {
+    GstBuffer* buffer = gst_buffer_new_allocate(nullptr, 16, nullptr);
+    GST_BUFFER_PTS(buffer) = static_cast<GstClockTime>(i) * 40 * GST_MSECOND;
+    GstFlowReturn ret = GST_FLOW_ERROR;
+    g_signal_emit_by_name(source, "push-buffer", buffer, &ret);
+    gst_buffer_unref(buffer);
+    require(ret == GST_FLOW_OK, "could not push H.264 buffer " + std::to_string(i));
+    GstSample* sample = nullptr;
+    g_signal_emit_by_name(sink, "try-pull-sample", static_cast<guint64>(30 * GST_SECOND), &sample);
+    require(sample != nullptr, "missing H.264 buffer " + std::to_string(i));
+    gchar* text = gst_caps_to_string(gst_sample_get_caps(sample));
+    last_caps = text ? text : "";
+    g_free(text);
+    gst_sample_unref(sample);
+  }
+  gst_object_unref(source);
+  gst_object_unref(sink);
+  gst_element_set_state(pipeline, GST_STATE_NULL);
+  gst_object_unref(pipeline);
+  require_contains(last_caps, "framerate=(fraction)25/1",
+                   "the rate derived from buffer timestamps should replace the fallback");
+}
+
 void check_mjpeg_sdp_fps_matches_selected_payload() {
   constexpr const char* kMixedSdp = "v=0\r\n"
                                     "o=- 0 0 IN IP4 127.0.0.1\r\n"
@@ -936,6 +980,7 @@ int main() {
     check_decoded_mjpeg_output_caps_decoder_fallback();
     check_mjpeg_sdp_fps_matches_selected_payload();
     check_sdp_handler_outlives_fixup();
+    check_h264_derived_rate_replaces_fallback();
     check_payload_type_resolution_matrix();
     check_invalid_codec_errors();
     std::cout << "[OK] unit_rtsp_encoded_input_group_test passed\n";

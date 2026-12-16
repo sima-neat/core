@@ -1287,6 +1287,17 @@ struct H264CapsFixupCtx {
   bool derived_logged = false;
   bool derived_dims_logged = false;
   bool sprop_logged = false;
+  // Set by the CAPS repair when it filled a field with a fallback guess; a value derived
+  // from the stream may then replace it (declared and SDP values are never replaced).
+  std::atomic<bool> width_is_fallback{false};
+  std::atomic<bool> height_is_fallback{false};
+  std::atomic<bool> fps_is_fallback{false};
+};
+
+struct H264FallbackFields {
+  bool width = false;
+  bool height = false;
+  bool fps = false;
 };
 // The fixup's sink-pad and src-pad probes and an RTSP on-sdp handler share one context.
 using H264CapsFixupCtxRef = std::shared_ptr<H264CapsFixupCtx>;
@@ -1728,16 +1739,20 @@ static void h264_caps_fixup_try_derive_dims(GstPad* pad, GstPadProbeInfo* info,
                 continue;
               int cw = 0;
               int ch = 0;
-              if (!gst_structure_get_int(s, "width", &cw) || cw <= 0) {
+              if (!gst_structure_get_int(s, "width", &cw) || cw <= 0 ||
+                  ctx->width_is_fallback.load()) {
                 gst_structure_set(s, "width", G_TYPE_INT, w, nullptr);
                 changed = true;
               }
-              if (!gst_structure_get_int(s, "height", &ch) || ch <= 0) {
+              if (!gst_structure_get_int(s, "height", &ch) || ch <= 0 ||
+                  ctx->height_is_fallback.load()) {
                 gst_structure_set(s, "height", G_TYPE_INT, h, nullptr);
                 changed = true;
               }
             }
             if (changed) {
+              ctx->width_is_fallback.store(false);
+              ctx->height_is_fallback.store(false);
               GstEvent* ev = gst_event_new_caps(new_caps);
               gst_caps_unref(new_caps);
               gst_pad_push_event(pad, ev);
@@ -1854,8 +1869,8 @@ static void h264_caps_fixup_on_sdp(GstElement* /*src*/, GstSDPMessage* sdp, gpoi
 }
 
 static bool h264_caps_fixup_apply(GstPad* pad, GstStructure* s, H264CapsFixupCtx* ctx,
-                                  bool* out_changed, int* out_log_fps,
-                                  const char** out_log_source) {
+                                  bool* out_changed, int* out_log_fps, const char** out_log_source,
+                                  H264FallbackFields* fallbacks = nullptr) {
   if (!s || !ctx)
     return false;
 
@@ -1872,6 +1887,8 @@ static bool h264_caps_fixup_apply(GstPad* pad, GstStructure* s, H264CapsFixupCtx
     } else if (ctx->fallback_width > 0) {
       gst_structure_set(s, "width", G_TYPE_INT, ctx->fallback_width, nullptr);
       changed = true;
+      if (fallbacks)
+        fallbacks->width = true;
     }
   }
 
@@ -1884,6 +1901,8 @@ static bool h264_caps_fixup_apply(GstPad* pad, GstStructure* s, H264CapsFixupCtx
     } else if (ctx->fallback_height > 0) {
       gst_structure_set(s, "height", G_TYPE_INT, ctx->fallback_height, nullptr);
       changed = true;
+      if (fallbacks)
+        fallbacks->height = true;
     }
   }
 
@@ -1901,6 +1920,8 @@ static bool h264_caps_fixup_apply(GstPad* pad, GstStructure* s, H264CapsFixupCtx
     } else if (ctx->fallback_fps > 0) {
       applied_fps = ctx->fallback_fps;
       fps_source = "fallback";
+      if (fallbacks)
+        fallbacks->fps = true;
     }
     if (applied_fps <= 0) {
       if (out_changed)
@@ -1989,8 +2010,8 @@ static void h264_caps_fixup_try_derive_fps(GstPad* pad, GstPadProbeInfo* info,
       continue;
     int num = 0;
     int den = 0;
-    const bool has_fps =
-        gst_structure_get_fraction(s, "framerate", &num, &den) && den == 1 && num > 0;
+    const bool has_fps = gst_structure_get_fraction(s, "framerate", &num, &den) && den == 1 &&
+                         num > 0 && !ctx->fps_is_fallback.load();
     if (!has_fps) {
       gst_structure_set(s, "framerate", GST_TYPE_FRACTION, fps, 1, nullptr);
       changed = true;
@@ -2001,6 +2022,7 @@ static void h264_caps_fixup_try_derive_fps(GstPad* pad, GstPadProbeInfo* info,
     gst_caps_unref(new_caps);
     return;
   }
+  ctx->fps_is_fallback.store(false);
 
   GstEvent* new_ev = gst_event_new_caps(new_caps);
   gst_caps_unref(new_caps);
@@ -2101,11 +2123,15 @@ static GstPadProbeReturn h264_caps_fixup_cb(GstPad* pad, GstPadProbeInfo* info,
   bool changed = false;
   int log_fps = 0;
   const char* log_source = nullptr;
-  if (!h264_caps_fixup_apply(pad, s, ctx, &changed, &log_fps, &log_source)) {
+  H264FallbackFields fallbacks;
+  if (!h264_caps_fixup_apply(pad, s, ctx, &changed, &log_fps, &log_source, &fallbacks)) {
     gst_caps_unref(new_caps);
     gst_event_unref(ev);
     return GST_PAD_PROBE_DROP;
   }
+  ctx->width_is_fallback.store(fallbacks.width);
+  ctx->height_is_fallback.store(fallbacks.height);
+  ctx->fps_is_fallback.store(fallbacks.fps);
 
   if (!changed) {
     gst_caps_unref(new_caps);
