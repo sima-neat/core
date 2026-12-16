@@ -42,6 +42,8 @@ Use the constructor that matches your source data.
 | Python list | `pyneat.Tensor.from_list(data, shape=..., dtype=...)` |
 | Encoded media bytes | `pyneat.Sample.from_encoded(data, caps_string, port_name=...)` |
 
+When you omit `dtype`, `Tensor.from_list` converts lists of Python integers that NumPy reads as `int64` to `Int32`. The first value outside `-2147483648` to `2147483647` raises `ValueError` with its index and value. If your model accepts floating-point input, `dtype="float64"` preserves every integer from `-(2**53)` through `2**53` exactly.
+
 Use `copy=True` when the source buffer might go away before Neat finishes reading it. Use `copy=False` only when your app owns the lifetime. No mystery buffers.
 
 <CodeTabs>
@@ -238,6 +240,16 @@ Common fields:
 | `logical_output_index` | Logical output identity for models with multiple outputs. |
 
 Python `Sample` is iterable. A non-bundle sample behaves like one logical item; a bundle iterates over its `fields`.
+
+In Python, reading `sample.tensor` or `sample.tensors` copies the tensor metadata and shares the underlying data. Editing `sample.tensor.route.name` directly changes only the temporary copy. To update the sample, edit the copy and assign it back.
+
+```python
+tensor = sample.tensor
+tensor.route.name = "boxes"
+sample.tensor = tensor
+```
+
+For a `TensorSet`, read the list once with `tensors = sample.tensors`. Edit the entries and assign the whole list back with `sample.tensors = tensors`.
 
 ### Choose `TensorSet` or `Bundle`
 
