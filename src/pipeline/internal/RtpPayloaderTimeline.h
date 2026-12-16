@@ -6,19 +6,18 @@
 
 namespace simaai::neat::pipeline_internal {
 
-// rtpbasepayload stamps from running time. Giving the payloader the zero TIME segment makes RTP
-// follow the buffer PTS (with timestamp-offset=0) whatever segment upstream elements announce.
+// rtpbasepayload stamps from running time. A TIME segment whose running time is not the buffer
+// PTS is moved to start at zero, so RTP follows the PTS (with timestamp-offset=0).
 inline GstSegment pts_timeline_segment(const GstSegment& segment) {
   GstSegment out = segment;
-  if (segment.format != GST_FORMAT_TIME) {
+  if (segment.format != GST_FORMAT_TIME ||
+      (segment.start == 0 && segment.base == 0 && segment.offset == 0)) {
     return out;
   }
   out.start = 0;
   out.time = 0;
   out.base = 0;
   out.offset = 0;
-  out.position = 0;
-  out.stop = GST_CLOCK_TIME_NONE;
   return out;
 }
 
@@ -75,6 +74,10 @@ inline GstPadProbeReturn rewrite_sink_segment_to_pts_timeline(GstPad*, GstPadPro
   }
   // Only an offset this probe set is reset, so a zero-based stream leaves the property alone.
   static const GQuark shifted = g_quark_from_static_string("neat-rtp-sink-clock-shifted");
+  if (!g_object_class_find_property(G_OBJECT_GET_CLASS(sink), "ts-offset")) {
+    replace_with_pts_timeline_segment(info);
+    return GST_PAD_PROBE_OK;
+  }
   GstEvent* replaced = replace_with_pts_timeline_segment(info);
   if (!replaced && !g_object_get_qdata(G_OBJECT(sink), shifted)) {
     return GST_PAD_PROBE_OK;

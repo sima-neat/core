@@ -1,7 +1,5 @@
-// An element that restamps the frames passing through it from an edit list and announces one
-// TIME segment per edit, as a demuxer playing an edited file does. It also records when each frame
-// was pushed on, so a test can compare the time a frame was produced with the time it was sent.
-// The edit list is process-wide: set_edits() before building each pipeline.
+// Test element that restamps frames from an edit list, announces one TIME segment per edit and
+// records when each frame was pushed. The edit list is process-wide: set_edits() before a build.
 #pragma once
 
 #include "gst/GstInit.h"

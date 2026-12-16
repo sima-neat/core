@@ -28,6 +28,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <iostream>
 #include <cstdio>
 #include <initializer_list>
 #include <string>
@@ -165,9 +166,17 @@ void segment_helper_zeroes_the_timeline() {
 
   const GstSegment shifted = offset_time_segment();
   const GstSegment zeroed = pts_timeline_segment(shifted);
-  require(zeroed.start == 0 && zeroed.time == 0 && zeroed.base == 0 && zeroed.offset == 0 &&
-              zeroed.position == 0 && zeroed.stop == GST_CLOCK_TIME_NONE,
-          "TIME segment must start from zero and be open ended");
+  require(zeroed.start == 0 && zeroed.time == 0 && zeroed.base == 0 && zeroed.offset == 0,
+          "TIME segment must start from zero");
+  require(zeroed.position == 5000 && zeroed.stop == 9000, "position and stop must be kept");
+  GstSegment clipped;
+  gst_segment_init(&clipped, GST_FORMAT_TIME);
+  clipped.stop = 9000;
+  clipped.position = 5000;
+  clipped.time = 2000;
+  const GstSegment untouched = pts_timeline_segment(clipped);
+  require(gst_segment_is_equal(&clipped, &untouched),
+          "a segment already on the PTS timeline must be left alone");
   require(zeroed.format == GST_FORMAT_TIME && zeroed.rate == 2.0 && zeroed.applied_rate == 0.5 &&
               zeroed.flags == GST_SEGMENT_FLAG_RESET && zeroed.duration == 7000,
           "format, rates, flags and duration must be kept");
@@ -213,8 +222,7 @@ void segment_probe_replaces_only_shifted_time_segments() {
   require(gst_event_get_seqnum(replaced) == seqnum, "replacement must keep the seqnum");
   const GstSegment* out = nullptr;
   gst_event_parse_segment(replaced, &out);
-  require(out && out->start == 0 && out->time == 0 && out->base == 0 &&
-              out->stop == GST_CLOCK_TIME_NONE,
+  require(out && out->start == 0 && out->time == 0 && out->base == 0 && out->offset == 0,
           "replacement must carry the zeroed segment");
   gst_event_unref(original);
   gst_event_unref(replaced);
@@ -460,8 +468,8 @@ JpegRun run_jpeg_through(const std::vector<Edit>& edits, const std::string& tail
   return run;
 }
 
-// Each frame must leave well before a one second offset could have elapsed. The bound leaves
-// room for slow emulated hosts; measured send delays are tens to a few hundred milliseconds.
+// A sender that paced on the raw PTS would hold each frame for the five second segment offset.
+// The bound leaves room for a slow start; measured delays are at most a few hundred milliseconds.
 void require_sent_promptly(const std::vector<shifted_timeline_fixture::Produced>& produced,
                            const std::vector<std::chrono::steady_clock::time_point>& at,
                            const std::string& label) {
@@ -469,14 +477,13 @@ void require_sent_promptly(const std::vector<shifted_timeline_fixture::Produced>
   for (std::size_t i = 0; i < at.size(); ++i) {
     const auto ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(at[i] - produced[i].at).count();
-    require(ms < 700, label + ": frame " + std::to_string(i) + " left " + std::to_string(ms) +
-                          " ms after it was produced");
+    require(ms < 2000, label + ": frame " + std::to_string(i) + " left " + std::to_string(ms) +
+                           " ms after it was produced");
   }
 }
 
-// RTP follows the PTS of every frame of `edits`, however JPEG is sent: behind a stock payloader
-// each upstream segment is also restored for the next element, and the combined sink (when the
-// Scheduler ships it) keeps its ts-offset equal to the last segment's. Returns the stock RTP.
+// RTP follows the PTS of every frame of `edits` through rtpjpegpay (upstream segments restored
+// behind it) and through the combined sink when registered. Returns the stock payloader's RTP.
 std::vector<std::uint32_t> require_jpeg_rtp_follows_pts(const std::vector<Edit>& edits, bool sync,
                                                         const std::string& label) {
   simaai::neat::gst_init_once();
@@ -484,6 +491,8 @@ std::vector<std::uint32_t> require_jpeg_rtp_follows_pts(const std::vector<Edit>&
   // ships it.
   const bool real_sink =
       simaai::neat::element_exists(simaai::neat::internal::kJpegRtpUdpSinkFactory);
+  std::cout << "[info] " << label << ": neatjpegudpsink " << (real_sink ? "ran" : "not registered")
+            << "\n";
   const std::string send =
       std::string(" host=127.0.0.1 port=%d async=false sync=") + (sync ? "true" : "false");
   const auto pts = edit_pts(edits);
@@ -543,7 +552,8 @@ void jpeg_rtp_follows_pts_before_segment_start() {
 
 // With a one second offset between PTS and running time, a synchronized sender sends at once.
 void synchronized_jpeg_sender_sends_without_waiting() {
-  require_jpeg_rtp_follows_pts({{GST_SECOND, 0, GST_SECOND, kJpegFrames}}, true, "synchronized");
+  require_jpeg_rtp_follows_pts({{5 * GST_SECOND, 0, 5 * GST_SECOND, kJpegFrames}}, true,
+                               "synchronized");
 }
 
 // The payloader of a built graph, found by factory (null when the graph has none); caller unrefs.
@@ -672,7 +682,7 @@ void fused_fan_in_sender_zeroes_segment() {
 void require_core_sender_follows_pts(const std::string& source, nodes::groups::RtspCodec codec,
                                      bool sync, const std::string& label) {
   simaai::neat::gst_init_once();
-  shifted_timeline_fixture::set_edits({{GST_SECOND, 0, GST_SECOND, kJpegFrames}});
+  shifted_timeline_fixture::set_edits({{5 * GST_SECOND, 0, 5 * GST_SECOND, kJpegFrames}});
   sima_test::UdpReceiver receiver(0);
   auto options = nodes::groups::VideoSenderOptions::Passthrough(codec);
   options.host = "127.0.0.1";
@@ -705,8 +715,10 @@ void core_mjpeg_sender_rtp_follows_shifted_pts() {
 // Needs a software H.265 encoder in the plugin set.
 void core_h265_sender_rtp_follows_shifted_pts() {
   simaai::neat::gst_init_once();
-  if (!simaai::neat::element_exists("x265enc"))
+  if (!simaai::neat::element_exists("x265enc")) {
+    std::cout << "[info] h265 sender: x265enc not registered, case not run\n";
     return;
+  }
   require_core_sender_follows_pts(
       shifted_source(kJpegFrames, "x265enc tune=zerolatency speed-preset=ultrafast ! h265parse") +
           " ! video/x-h265,stream-format=byte-stream,alignment=au",
@@ -716,6 +728,7 @@ void core_h265_sender_rtp_follows_shifted_pts() {
 } // namespace
 
 RUN_TEST("unit_video_sender_rtp_timestamp_regression_test", ([] {
+           passthrough_rtp_follows_sample_pts();
            segment_helper_zeroes_the_timeline();
            segment_probe_replaces_only_shifted_time_segments();
            jpeg_rtp_follows_shifted_pts();
@@ -730,5 +743,4 @@ RUN_TEST("unit_video_sender_rtp_timestamp_regression_test", ([] {
            sink_ts_offset_follows_the_segment();
            attached_probe_zeroes_segment_on_any_payloader();
            elements_after_payloader_see_the_upstream_segment();
-           passthrough_rtp_follows_sample_pts();
          }));
