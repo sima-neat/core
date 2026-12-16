@@ -12,6 +12,10 @@
 #include <string_view>
 
 namespace simaai::neat::pipeline_internal::sima {
+bool boxdecode_pads_off_center(std::int64_t left, std::int64_t right, std::int64_t top,
+                               std::int64_t bottom) {
+  return std::abs(left - right) > 1 || std::abs(top - bottom) > 1;
+}
 namespace {
 namespace rt = ::simaai::scheduler::client;
 namespace scheduler = ::simaai::scheduler::client;
@@ -32,8 +36,7 @@ struct Geometry {
   bool roi_ambiguous = false;
   // A single-slot ROI list that holds no valid ROI has no crop to decode.
   bool roi_empty = false;
-  // The frame was preprocessed from an ROI list, a crop or a window of the source; set only
-  // when the caller asks (profiles that accept no transform).
+  // A whole-frame decoder cannot reproduce this crop, window or placement.
   bool partial = false;
 };
 // A published affine differing from the whole-image mapping by up to this many model
@@ -138,10 +141,16 @@ std::optional<rt::Error> interpret(const Published& frame, Geometry& geometry, b
   geometry.roi_empty = geometry.roi_list && !geometry.roi_ambiguous && *frame.valid_rois != 1;
   const auto state = classify_affine(frame, geometry, affine_optional);
   geometry.affine = frame.matrix;
-  // The full-frame guard reads dimensions-only metadata by the same rule, whatever the profile.
+  // A top-left letterbox can cover the entire image but still need a different translation.
+  const auto& placed = geometry.placed;
+  const bool off_center =
+      (want_partial || state == AffineState::Absent) && geometry.resize == "letterbox" &&
+      placed[2] > 0 && placed[3] > 0 &&
+      boxdecode_pads_off_center(placed[0], geometry.canvas_width - placed[0] - placed[2], placed[1],
+                                geometry.canvas_height - placed[1] - placed[3]);
   if (want_partial)
-    geometry.partial = partial_frame(frame, geometry, classify_affine(frame, geometry, true)) ||
-                       geometry.roi_empty;
+    geometry.partial = off_center || geometry.roi_empty ||
+                       partial_frame(frame, geometry, classify_affine(frame, geometry, true));
   // Contradicting affine fields are an error for every reader, not only for those that map boxes.
   if (state == AffineState::Malformed)
     return invalid(frame.affine_error);
@@ -153,6 +162,9 @@ std::optional<rt::Error> interpret(const Published& frame, Geometry& geometry, b
     return empty_roi_list();
   // Only genuinely dimensions-only frames take the recipe's fallback; a published partial ROI
   // without a usable transform has none to fall back to.
+  if (off_center && state == AffineState::Absent)
+    return invalid("SimaBoxDecode: off-center letterbox has no model-to-original transform; "
+                   "publish the frame affine or center the letterbox");
   if (state == AffineState::Absent && frame.source_rect &&
       *frame.source_rect != std::array<std::int64_t, 4>{0, 0, geometry.width, geometry.height})
     return invalid("an ROI frame published no usable model-to-original transform");
@@ -414,10 +426,9 @@ void attach_boxdecode_geometry_resolver(KernelStageRecipe& recipe, std::size_t m
            if (options.full_frame_only && partial)
              return invalid(
                  ("SimaBoxDecode: " + options.profile +
-                  " maps boxes over the whole frame, but this frame was preprocessed from an ROI, "
-                  "a crop or a window of the source; its kernel accepts no model-to-original "
-                  "transform. Preprocess the whole frame, or use a detection profile that takes "
-                  "the preprocess transform")
+                  " cannot map an ROI, a crop or a window of the source, or an off-center "
+                  "letterbox without a model-to-original transform; preprocess the whole "
+                  "frame with centered placement")
                      .c_str());
            const std::string_view expected_resize =
                options.resize == ResizeMode::Stretch ? "stretch"

@@ -212,12 +212,9 @@ BoxDecodeGeometryOptions sam_boxdecode_geometry(BoxDecodeType type,
 bool boxdecode_letterbox_is_off_center(const PreprocessRuntimeMeta* observed,
                                        const ProcessCvuStagePayload* upstream_preprocess) {
   if (observed && !observed->resize_mode.empty()) {
-    // The adapter centers with floor((canvas - scaled) / 2); producers may round
-    // the odd pixel either way, so only a larger imbalance is a placement.
-    const auto imbalance = [](int a, int b) { return std::abs(std::int64_t(a) - b) > 1; };
     return observed->resize_mode == "letterbox" &&
-           (imbalance(observed->pad_left, observed->pad_right) ||
-            imbalance(observed->pad_top, observed->pad_bottom));
+           boxdecode_pads_off_center(observed->pad_left, observed->pad_right, observed->pad_top,
+                                     observed->pad_bottom);
   }
   if (!upstream_preprocess || upstream_preprocess->aspect_ratio != 1)
     return false;
@@ -228,14 +225,10 @@ bool boxdecode_letterbox_is_off_center(const PreprocessRuntimeMeta* observed,
          padding == "BOTTOMRIGHT";
 }
 
-namespace {
-// `kernel_transform` tries the preprocess transform on the profiles that only newer kernels
-// accept (pose, segmentation, 91-class multiclass SSD).
-CompiledKernelContract compile_boxdecode_kernel_with(const CompiledBoxDecodeContract& compiled,
-                                                     const ContractCompileInput& input,
-                                                     BoxDecodeGeometryOptions geometry,
-                                                     std::optional<ResizeMode> resize_mode,
-                                                     bool kernel_transform) {
+CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract& compiled,
+                                                const ContractCompileInput& input,
+                                                BoxDecodeGeometryOptions geometry,
+                                                std::optional<ResizeMode> resize_mode) {
   namespace si = ::simaai::neat::pipeline_internal::sima;
   // The old plugin resolved source carriers dynamically from metadata.
   // Runner requires their allocation extents once, before admitting work.
@@ -379,14 +372,12 @@ CompiledKernelContract compile_boxdecode_kernel_with(const CompiledBoxDecodeCont
   const bool upstream_image_transform =
       input.upstream_preprocess && input.upstream_preprocess->payload.image_transform;
   const bool crop_requested = resize_mode == ResizeMode::Crop || upstream_crop;
-  const bool detection_transform =
-      boxdecode_payload_supports_detection_transform(compiled.payload) ||
-      (kernel_transform && boxdecode_payload_may_take_transform(compiled.payload));
+  const bool axis_aligned_transform = boxdecode_supports_axis_aligned_transform(compiled.payload);
   geometry.uniform_transform_required = box_decode_type_is_oriented(compiled.payload.decode_type);
   geometry.complete_geometry =
       compiled.payload.decode_type == BoxDecodeType::YoloXSegPose ||
       geometry.uniform_transform_required ||
-      (detection_transform &&
+      (axis_aligned_transform &&
        (crop_requested || upstream_image_transform || geometry.model_to_original.has_value()));
   const auto affine = [](const PreprocessRuntimeMeta& meta) {
     return std::array<double, 6>{meta.affine_m00, meta.affine_m01, meta.affine_m02,
@@ -414,12 +405,12 @@ CompiledKernelContract compile_boxdecode_kernel_with(const CompiledBoxDecodeCont
     return compile_sam_kernel(
         admitted, observed,
         input.upstream_preprocess ? &input.upstream_preprocess->payload : nullptr, geometry);
-  if (observed && observed->resize_mode == "crop" && detection_transform)
+  if (observed && observed->resize_mode == "crop" && axis_aligned_transform)
     geometry.complete_geometry = true;
   // Keep fixed-size decoding static when there is no source of per-frame geometry.
   const bool frame_geometry_source = input.upstream_preprocess || observed ||
                                      geometry.original_width <= 0 || geometry.original_height <= 0;
-  geometry.full_frame_only = frame_geometry_source && !detection_transform &&
+  geometry.full_frame_only = frame_geometry_source && !axis_aligned_transform &&
                              !geometry.complete_geometry &&
                              compiled.payload.decode_type != BoxDecodeType::SuperPoint;
   geometry.profile = box_decode_type_token(compiled.payload.decode_type);
@@ -436,15 +427,15 @@ CompiledKernelContract compile_boxdecode_kernel_with(const CompiledBoxDecodeCont
       input.upstream_preprocess ? &input.upstream_preprocess->payload : nullptr);
   if (off_center_letterbox && !geometry.complete_geometry &&
       compiled.payload.decode_type != BoxDecodeType::SuperPoint) {
-    if (!detection_transform)
+    if (!axis_aligned_transform)
       throw std::invalid_argument(
           std::string("SimaBoxDecode: ") + box_decode_type_token(compiled.payload.decode_type) +
           " decodes only a centered letterbox; a non-centered placement requires the explicit "
-          "model-to-original transform, which only detection profiles admit");
+          "model-to-original transform; use centered whole-frame preprocessing");
     geometry.complete_geometry = true;
   }
   if (input.upstream_preprocess &&
-      (upstream_crop || (detection_transform && upstream_image_transform) ||
+      (upstream_crop || (axis_aligned_transform && upstream_image_transform) ||
        (!observed &&
         (crop_requested || ((geometry.uniform_transform_required || off_center_letterbox) &&
                             !geometry.model_to_original))))) {
@@ -508,7 +499,7 @@ CompiledKernelContract compile_boxdecode_kernel_with(const CompiledBoxDecodeCont
     observed = std::move(meta);
     geometry.require_frame_transform = true;
   }
-  if (frame_geometry_source && detection_transform && !geometry.complete_geometry) {
+  if (frame_geometry_source && axis_aligned_transform && !geometry.complete_geometry) {
     geometry.complete_geometry = true;
     geometry.frame_affine_optional = true;
   }
@@ -615,6 +606,11 @@ CompiledKernelContract compile_boxdecode_kernel_with(const CompiledBoxDecodeCont
     throw std::invalid_argument("SimaBoxDecode: oriented boxes require authoritative ingress "
                                 "preprocess affine metadata (explicit identity for model pixels)");
   auto native = si::prepare_boxdecode_kernel(admitted, geometry);
+  if (native.whole_frame_fallback) {
+    geometry.model_to_original.reset();
+    geometry.complete_geometry = geometry.frame_affine_optional = false;
+    geometry.full_frame_only = true;
+  }
   if (compiled.payload.decode_type != BoxDecodeType::SuperPoint) {
     auto recipe = std::make_shared<si::KernelStageRecipe>(*native.compiled.recipe);
     const bool require_mode =
@@ -628,18 +624,5 @@ CompiledKernelContract compile_boxdecode_kernel_with(const CompiledBoxDecodeCont
     native.compiled.recipe = std::move(recipe);
   }
   return std::move(native.compiled);
-}
-} // namespace
-
-CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract& compiled,
-                                                const ContractCompileInput& input,
-                                                BoxDecodeGeometryOptions geometry,
-                                                std::optional<ResizeMode> resize_mode) {
-  try {
-    return compile_boxdecode_kernel_with(compiled, input, geometry, resize_mode, true);
-  } catch (const BoxDecodeTransformUnavailable&) {
-    // The installed kernel accepts no transform for this profile: whole frames only.
-    return compile_boxdecode_kernel_with(compiled, input, geometry, resize_mode, false);
-  }
 }
 } // namespace simaai::neat::pipeline_internal::sima

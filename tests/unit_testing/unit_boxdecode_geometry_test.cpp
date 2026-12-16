@@ -309,15 +309,6 @@ void letterbox_placement() {
   facts.pad_left = facts.pad_right = 0;
   require(!core::boxdecode_letterbox_is_off_center(&facts, &policy),
           "published facts must take precedence over the Preproc policy");
-  using simaai::neat::BoxDecodeType;
-  for (const auto type : {BoxDecodeType::YoloV8, BoxDecodeType::YoloV26, BoxDecodeType::Detr,
-                          BoxDecodeType::DetrFocal, BoxDecodeType::Ssd})
-    require(core::boxdecode_supports_detection_transform(type),
-            "detection profile lost its explicit transform");
-  for (const auto type : {BoxDecodeType::YoloV8Seg, BoxDecodeType::YoloV8Pose,
-                          BoxDecodeType::RcnnStage1, BoxDecodeType::SuperPoint})
-    require(!core::boxdecode_supports_detection_transform(type),
-            "auxiliary or proposal payload implicitly admitted an explicit transform");
 }
 // Segment Anything geometry comes only from published preprocess facts: a
 // top-left letterbox (MobileSAM) or a stretch (EdgeTAM, EfficientSAM,
@@ -891,7 +882,9 @@ void frame_metadata_formats() {
   facts.affine = {2., 0., 0., 0., 2., 0.};
   auto result = same(guard, facts, "top-left placement differs per format");
   const auto* error = std::get_if<rt::Error>(&result);
-  require(error && error->message.find("off-center letterbox") != std::string::npos &&
+  require(error && error->code == rt::ErrorCode::InvalidRequest &&
+              error->field == "boxdecode.geometry" &&
+              error->message.find("off-center letterbox") != std::string::npos &&
               error->message.find(guarded.profile) != std::string::npos,
           "whole-frame guard accepted a top-left letterbox after a centered frame");
   detection.resize = simaai::neat::ResizeMode::Letterbox;

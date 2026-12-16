@@ -114,7 +114,8 @@ struct RoiRun {
 std::unique_ptr<RoiRun> admit_roi(const CompiledBoxDecodeContract& heads, ResizeMode preproc_mode,
                                   const BoxDecodeGeometryOptions& geometry,
                                   std::optional<ResizeMode> resize = std::nullopt) {
-  auto preproc = std::make_shared<CompiledNodeContract>(roi_preproc(preproc_mode, geometry.model_width));
+  auto preproc =
+      std::make_shared<CompiledNodeContract>(roi_preproc(preproc_mode, geometry.model_width));
   auto producer = std::make_shared<CompiledNodeContract>();
   producer->logical_stage_id = "roi_head_producer";
   producer->kernel.emplace();
@@ -280,10 +281,10 @@ void roi_no_transform_profiles() {
   RoiFrame whole = full_letterbox();
   RoiFrame roi = roi_letterbox();
   whole.canvas = roi.canvas = 544;
-  whole.placed = {0, 112, 544, 306};
-  whole.affine = {1280. / 544, 0., 0., 0., 1280. / 544, -112. * 1280. / 544};
-  roi.placed = {0, 112, 544, 306};
-  roi.affine = {640. / 544, 0., 400., 0., 640. / 544, 200. - 112. * 640. / 544};
+  whole.placed = {0, 119, 544, 306};
+  whole.affine = {1280. / 544, 0., 0., 0., 1280. / 544, -119. * 1280. / 544};
+  roi.placed = {0, 119, 544, 306};
+  roi.affine = {640. / 544, 0., 400., 0., 640. / 544, 200. - 119. * 640. / 544};
   auto run = admit_roi(heads, ResizeMode::Letterbox, geometry);
   auto carrier = roi_carrier(whole);
   require(std::holds_alternative<c::PreparedSelection>(select_frame(*run, carrier.get())),
@@ -389,6 +390,10 @@ void roi_pose_seg_known_point() {
                                    std::to_string(have[i]) + ", expected " +
                                    std::to_string(want[i]));
     };
+    auto top_left = full_letterbox();
+    top_left.placed[1] = 0;
+    top_left.affine[5] = 0.;
+    near(decode(top_left, nullptr), 2., 2., 0., 0.);
     near(decode(roi_letterbox(), &first_masks), 1., 1., 400., 60.);
     near(decode(roi_half_letterbox(), &second_masks), .5, .5, 100., -20.);
     if (masks) {
@@ -445,6 +450,10 @@ void roi_ssd_variants(CompiledBoxDecodeContract heads, int side, int columns, in
   };
   const auto first = decode(100, 50);
   require(first.count == 1 && first.w > 0 && first.h > 0, "SSD expected one foreground prior");
+  if (side == 300)
+    require(std::abs(first.x - 465) <= 2 && std::abs(first.y - 106) <= 2 &&
+                std::abs(first.w - 60) <= 2 && std::abs(first.h - 30) <= 2,
+            "SSD-Mobile-300 lost the unequal Stretch scales");
   expect_box(decode(500, 250), {1, first.x + 400, first.y + 200, first.w, first.h},
              "SSD did not follow the stretched ROI");
   expect_box(decode(100, 50), first, "SSD kept the second ROI transform");
@@ -461,21 +470,24 @@ void roi_ssd_variants(CompiledBoxDecodeContract heads, int side, int columns, in
   }
 }
 
-// Which profiles take the preprocess transform: ordinary detection yes; multiclass SSD shares
-// BoxDecodeType::Ssd with the detection recipe, but its kernel profile accepts none.
 void roi_transform_support() {
   BoxDecodeStagePayload payload;
+  const auto check_support = [&](bool eligible, bool dependent) {
+    require(boxdecode_supports_axis_aligned_transform(payload) == eligible &&
+                boxdecode_transform_is_kernel_dependent(payload) == dependent,
+            box_decode_type_token(payload.decode_type));
+  };
   payload.decode_type = BoxDecodeType::Ssd;
   payload.num_classes = 81;
   payload.ssd_recipe_id = stagesemantics::SsdRecipeId::Ssd300V1;
-  require(boxdecode_payload_supports_detection_transform(payload),
-          "legacy SSD must accept the preprocess transform");
+  check_support(true, false);
+  payload.num_classes = 91;
+  payload.ssd_recipe_id = stagesemantics::SsdRecipeId::SsdMobile320V1;
+  check_support(true, false);
   for (const auto id : {stagesemantics::SsdRecipeId::SsdMobile300V1,
                         stagesemantics::SsdRecipeId::SsdLiteMobile320V1}) {
-    payload.num_classes = 91;
     payload.ssd_recipe_id = id;
-    require(!boxdecode_payload_supports_detection_transform(payload),
-            "multiclass SSD joined the unconditional set");
+    check_support(true, true);
   }
   for (const auto type :
        {BoxDecodeType::Yolo, BoxDecodeType::YoloV5, BoxDecodeType::YoloV6, BoxDecodeType::YoloV7,
@@ -483,33 +495,20 @@ void roi_transform_support() {
         BoxDecodeType::YoloV26, BoxDecodeType::YoloX, BoxDecodeType::EffDet, BoxDecodeType::Detr,
         BoxDecodeType::DetrFocal, BoxDecodeType::Centernet}) {
     payload.decode_type = type;
-    require(boxdecode_payload_supports_detection_transform(payload),
-            "detection profile lost the preprocess transform");
+    check_support(true, false);
   }
-  // Pose, segmentation and 91-class SSD take the transform only from kernels that have it:
-  // admission tries it; they are never part of the unconditional set. RCNN never takes it.
   for (const auto type :
        {BoxDecodeType::YoloV5Seg, BoxDecodeType::YoloV7Seg, BoxDecodeType::YoloV8Seg,
         BoxDecodeType::YoloV9Seg, BoxDecodeType::YoloV10Seg, BoxDecodeType::YoloV8Pose,
         BoxDecodeType::YoloV26Pose, BoxDecodeType::YoloV26Seg}) {
     payload.decode_type = type;
-    require(!boxdecode_payload_supports_detection_transform(payload) &&
-                boxdecode_payload_may_take_transform(payload),
-            "pose/segmentation must be tried against the installed kernel");
+    check_support(true, true);
   }
-  payload.decode_type = BoxDecodeType::RcnnStage1;
-  require(!boxdecode_payload_supports_detection_transform(payload) &&
-              !boxdecode_payload_may_take_transform(payload),
-          "RCNN proposals must never take a transform");
-  payload.decode_type = BoxDecodeType::Ssd;
-  payload.ssd_recipe_id = stagesemantics::SsdRecipeId::Ssd300V1;
-  payload.num_classes = 81;
-  require(!boxdecode_payload_may_take_transform(payload), "legacy SSD is not capability-gated");
-  for (const auto id : {stagesemantics::SsdRecipeId::SsdMobile300V1,
-                        stagesemantics::SsdRecipeId::SsdLiteMobile320V1}) {
-    payload.num_classes = 91;
-    payload.ssd_recipe_id = id;
-    require(boxdecode_payload_may_take_transform(payload), "multiclass SSD is capability-gated");
+  for (const auto type :
+       {BoxDecodeType::RcnnStage1, BoxDecodeType::SuperPoint, BoxDecodeType::YoloXSegPose,
+        BoxDecodeType::MobileSam, BoxDecodeType::YoloV26Obb}) {
+    payload.decode_type = type;
+    check_support(false, false);
   }
 }
 

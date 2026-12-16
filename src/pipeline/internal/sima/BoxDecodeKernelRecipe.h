@@ -6,7 +6,6 @@
 #include "model/PreprocessPlan.h"
 #include <array>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include "pipeline/internal/contract/PluginCompiledContracts.h"
 
@@ -40,19 +39,9 @@ struct BoxDecodeGeometryOptions {
   bool full_frame_only = false;
   std::string profile;
 };
-// Axis-aligned ordinary boxes only; proposals and auxiliary payloads are not
-// implicitly admitted when a new decode type is added.
-bool boxdecode_supports_detection_transform(BoxDecodeType);
-// The same for one admitted payload: multiclass SSD shares BoxDecodeType::Ssd with the
-// detection recipe, but its kernel profile accepts no transform.
-bool boxdecode_payload_supports_detection_transform(const BoxDecodeStagePayload&);
-// Pose, segmentation and 91-class multiclass SSD: the transform is accepted only by kernels from
-// the Kernels release that added it. Admission tries it; prepare_boxdecode_kernel() throws
-// BoxDecodeTransformUnavailable when the installed kernel refuses it and nothing else.
-bool boxdecode_payload_may_take_transform(const BoxDecodeStagePayload&);
-struct BoxDecodeTransformUnavailable : std::invalid_argument {
-  using std::invalid_argument::invalid_argument;
-};
+// Axis-aligned profiles that can consume a producer affine, subject to numerical admission.
+bool boxdecode_supports_axis_aligned_transform(const BoxDecodeStagePayload&);
+bool boxdecode_transform_is_kernel_dependent(const BoxDecodeStagePayload&);
 // Segment Anything: the resize each model was trained on (MobileSAM a top-left
 // letterbox, the others a stretch).
 ResizeMode sam_required_resize(BoxDecodeType);
@@ -71,6 +60,8 @@ SamMaskSelection resolve_sam_mask_selection(BoxDecodeType, int masks, bool multi
 struct BoxDecodeKernelRecipeResult {
   CompiledKernelContract compiled;
   std::size_t decode_member = 0;
+  // The executable has no transform: admission must guard every frame before use.
+  bool whole_frame_fallback = false;
 };
 // Cold lowering only: immutable numerical admission, explicit format transforms
 // and Core wire publication. No input bytes, device connection or per-frame math.
