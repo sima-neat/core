@@ -742,13 +742,14 @@ void check_decode_format_check() {
                        "UsbCameraInput '" + other.camera_name + "'");
   }
 
-  // A JpegParse cycle still ends in the compiler's DAG error.
+  // A JpegParse cycle that the camera reaches still ends in the compiler's DAG error.
   const auto first_parse = simaai::neat::nodes::JpegParse();
   const auto second_parse = simaai::neat::nodes::JpegParse();
   Graph cycle("jpeg_parse_cycle");
+  cycle.connect(camera(FormatTag::NV16), first_parse);
   cycle.connect(first_parse, second_parse);
   cycle.connect(second_parse, first_parse);
-  cycle.connect(second_parse, simaai::neat::nodes::SimaDecode(decode(FormatTag::NV12)));
+  cycle.connect(second_parse, simaai::neat::nodes::SimaDecode(decode(FormatTag::NV16)));
   require_throws<std::exception>([&] { (void)compile(cycle); }, "graph must be a DAG",
                                  "JpegParse cycle");
 
