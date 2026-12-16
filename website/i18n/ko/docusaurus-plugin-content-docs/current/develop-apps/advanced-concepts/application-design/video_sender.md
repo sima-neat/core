@@ -160,7 +160,7 @@ encoded_source.add(pyneat.nodes.h264_parse(1))
 
 MP4 파일은 패킷화된 액세스 유닛을 저장합니다. H.264는 `stream-format=avc` 또는 `avc3`, H.265는 `hvc1` 또는 `hev1`입니다. 각 브랜치는 `codec_data`를 포함해 이를 그대로 받습니다. 송신기는 이를 직접 파싱합니다. `SimaDecode`는 바이트 스트림 액세스 유닛만 읽으므로, 디코더 브랜치가 패킷화된 액세스 유닛을 받으면 Neat가 `SimaDecode` 앞에 `h264parse` 또는 `h265parse`를 넣습니다. 파이프라인에는 디코더와 함께 `n<index>_decoder_parse`로 표시됩니다. RTSP 소스는 이미 바이트 스트림 액세스 유닛을 전달하므로 파서가 필요하지 않습니다.
 
-디코더 브랜치의 파서는 압축 데이터를 한 번 더 읽고 다시 씁니다. 소스의 모든 소비자가 바이트 스트림 액세스 유닛을 받을 수 있다면, 대신 소스 파서가 그 형식을 만들도록 설정하세요. 그러면 Neat는 파서를 추가하지 않습니다.
+디코더 브랜치의 파서는 압축 데이터를 한 번 더 읽고 다시 씁니다. 소스의 모든 소비자가 바이트 스트림 액세스 유닛을 받을 수 있다면, 소스의 `H264Parse(1)`을 그 형식을 만드는 파서로 바꾸세요. 그러면 Neat는 파서를 추가하지 않습니다.
 
 ```cpp
 simaai::neat::H264ParseOptions parse;
@@ -177,3 +177,7 @@ parse.alignment = pyneat.H264ParseAlignment.AU
 parse.stream_format = pyneat.H264ParseStreamFormat.ByteStream
 encoded_source.add(pyneat.nodes.h264_parse(parse))
 ```
+
+:::caution
+B 프레임이 있는 스트림에서는 디코더 브랜치의 파서 뒤에서 디코딩된 픽처가 표시 순서로 나오지만, 타임스탬프는 디코딩 순서에 따른 액세스 유닛의 것을 가집니다. 예를 들어 66, 100, 133, 166 ms가 아니라 66, 166, 100, 133 ms가 됩니다. 이는 Neat가 넣는 파서와 직접 추가한 파서 모두에 해당합니다. 애플리케이션이 픽처 타임스탬프를 사용한다면 소스의 `H264Parse(1)`을 위의 바이트 스트림 파서로 바꾸세요. 디코더 브랜치에 다른 파서를 추가하지 마세요. 타임스탬프는 그곳에서 파서가 실행되지 않을 때만 올바릅니다.
+:::

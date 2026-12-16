@@ -190,7 +190,7 @@ encoded_source.add(pyneat.nodes.h264_parse(1))
 
 An MP4 file stores packetized access units: `stream-format=avc` or `avc3` for H.264, `hvc1` or `hev1` for H.265. Each branch receives them unchanged, including `codec_data`. The sender parses them itself. `SimaDecode` reads byte-stream access units only, so when a decoder branch receives packetized access units, Neat puts `h264parse` or `h265parse` in front of `SimaDecode`. The pipeline lists it with the decoder as `n<index>_decoder_parse`. An RTSP source already delivers byte-stream access units and needs no parser.
 
-The parser in the decoder branch reads and rewrites the compressed data a second time. When every consumer of the source accepts byte-stream access units, let the source parser produce them instead, and Neat adds no parser:
+The parser in the decoder branch reads and rewrites the compressed data a second time. When every consumer of the source accepts byte-stream access units, replace the source's `H264Parse(1)` with a parser that produces them, and Neat adds no parser:
 
 ```cpp
 simaai::neat::H264ParseOptions parse;
@@ -207,3 +207,7 @@ parse.alignment = pyneat.H264ParseAlignment.AU
 parse.stream_format = pyneat.H264ParseStreamFormat.ByteStream
 encoded_source.add(pyneat.nodes.h264_parse(parse))
 ```
+
+:::caution
+With B-frames, pictures decoded behind a parser in the decoder branch come out in presentation order but carry the timestamps of the access units in decode order, for example 66, 166, 100 and 133 ms instead of 66, 100, 133 and 166 ms. This applies to the parser that Neat adds and to one that you add yourself. If your application uses picture timestamps, replace the source's `H264Parse(1)` with the byte-stream parser above. Do not add another parser to the decoder branch: the timestamps are right only when no parser runs there.
+:::

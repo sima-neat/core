@@ -165,7 +165,7 @@ encoded_source.add(pyneat.nodes.h264_parse(1))
 
 MP4 檔案儲存的是封包化的存取單元：H.264 為 `stream-format=avc` 或 `avc3`，H.265 為 `hvc1` 或 `hev1`。每個分支都會原封不動地收到這些資料，包括 `codec_data`。傳送端會自行剖析。`SimaDecode` 只能讀取位元組串流格式的存取單元，因此當解碼器分支收到封包化的存取單元時，Neat 會在 `SimaDecode` 之前放入 `h264parse` 或 `h265parse`。管線會將它與解碼器一起列為 `n<index>_decoder_parse`。RTSP 來源本身就提供位元組串流格式的存取單元，不需要剖析器。
 
-解碼器分支中的剖析器會再讀取並改寫一次壓縮資料。如果來源的所有使用端都接受位元組串流格式的存取單元，請改由來源剖析器產生這種格式，Neat 就不會加入剖析器：
+解碼器分支中的剖析器會再讀取並改寫一次壓縮資料。如果來源的所有使用端都接受位元組串流格式的存取單元，請將來源的 `H264Parse(1)` 換成產生這種格式的剖析器，Neat 就不會加入剖析器：
 
 ```cpp
 simaai::neat::H264ParseOptions parse;
@@ -182,3 +182,7 @@ parse.alignment = pyneat.H264ParseAlignment.AU
 parse.stream_format = pyneat.H264ParseStreamFormat.ByteStream
 encoded_source.add(pyneat.nodes.h264_parse(parse))
 ```
+
+:::caution
+對含有 B 畫格的串流而言，在解碼器分支中位於剖析器之後解碼的畫面會依顯示順序輸出，但帶有的是依解碼順序排列的存取單元時間戳記，例如 66、166、100、133 毫秒，而不是 66、100、133、166 毫秒。這同時適用於 Neat 加入的剖析器，以及你自行加入的剖析器。如果應用程式會使用畫面時間戳記，請將來源的 `H264Parse(1)` 換成上方的位元組串流剖析器。不要在解碼器分支中再加入其他剖析器：只有在那裡沒有剖析器執行時，時間戳記才會正確。
+:::
