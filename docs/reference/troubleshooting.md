@@ -246,7 +246,7 @@ Use a reusable `Run`, then make the runtime policy explicit:
 - Use `RunPreset::Realtime` / `pyneat.RunPreset.Realtime` for live inputs where freshness matters.
 - Use `RunPreset::Reliable` / `pyneat.RunPreset.Reliable` for batch or file processing where every input matters.
 - Use `try_push(...)` when the app should not block on a full queue.
-- Set `on_input_drop` to count drops by `stream_id`, `frame_id`, `port_name`, and reason.
+- Set `on_input_drop` to see each input that `try_push(...)` dropped, with its reason, `stream_id`, `port_name` and the `frame_id` it carried. A tensor list has no frame ID and reports `-1`; push samples with distinct `frame_id` values to identify the exact inputs that were dropped.
 - Pull continuously. A full output queue can throttle the whole graph.
 - Release or copy outputs before pushing more if the app may hold runtime-backed buffers.
 

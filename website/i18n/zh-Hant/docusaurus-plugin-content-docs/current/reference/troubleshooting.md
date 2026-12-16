@@ -243,7 +243,7 @@ python3 share/sima-neat/tutorials/023_run_mipi_camera_model/run_mipi_camera_mode
 - 對於需要即時處理且資料時效性至關重要的即時輸入，請使用 `RunPreset::Realtime` / `pyneat.RunPreset.Realtime`。
 - 對於需要處理每個輸入檔案的批次或檔案處理，請使用 `RunPreset::Reliable` / `pyneat.RunPreset.Reliable`。
 - 當應用程式不應因佇列已滿而停止運作時，請使用 `try_push(...)`。
-- 將 `on_input_drop` 設定為依據 `stream_id`、`frame_id`、`port_name` 以及原因來計算丟棄的次數。
+- 設定 `on_input_drop` 以查看 `try_push(...)` 丟棄的每個輸入，以及其原因、`stream_id`、`port_name` 和輸入所帶的 `frame_id`。張量清單沒有影格 ID，因此回報 `-1`；若要準確識別被丟棄的輸入，請推送具有不同 `frame_id` 值的樣本。
 - 持續拉取。如果輸出佇列已滿，可能會影響整個圖的效能。
 - 在推送更多內容之前，先釋放或複製輸出，以防應用程式可能保留由執行階段支援的緩衝區。
 

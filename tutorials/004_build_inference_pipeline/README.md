@@ -110,7 +110,7 @@ Common knobs:
 - `queue_depth`: runtime queue depth.
 - `overflow_policy`: queue overflow behavior (`Block`, `KeepLatest`, `DropIncoming`).
 - `output_memory`: output ownership policy (`Auto`, `ZeroCopy`, `Owned`).
-- `on_input_drop`: callback hook for dropped input events.
+- `on_input_drop`: callback for inputs that `try_push` drops when the input queue is full, or that are discarded during an input-format change. See [Threading Model](/develop-apps/advanced-concepts/execution-model/threading) for where it runs.
 
 For queue-depth, overflow, and measurement under load, see [Tune Throughput and Queue Depth](/tutorials/tune-throughput-and-queues).
 

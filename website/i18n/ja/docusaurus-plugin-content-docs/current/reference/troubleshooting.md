@@ -243,7 +243,7 @@ python3 share/sima-neat/tutorials/023_run_mipi_camera_model/run_mipi_camera_mode
 - リアルタイムで入力されるデータなど、最新の情報が必要な場合は、`RunPreset::Realtime` / `pyneat.RunPreset.Realtime` を使用してください。
 - すべての入力が重要な、バッチ処理やファイル処理には、`RunPreset::Reliable` / `pyneat.RunPreset.Reliable` を使用してください。
 - キューがいっぱいになったときに、アプリの処理をブロックさせたくない場合は、`try_push(...)` を使用してください。
-- `on_input_drop` を設定して、`stream_id`、`frame_id`、`port_name`、および理由別にドロップ数をカウントします。
+- `on_input_drop` を設定して、`try_push(...)` が破棄した各入力を、理由、`stream_id`、`port_name`、および入力が持っていた `frame_id` とともに確認します。テンソルリストにはフレーム ID がないため、`-1` を通知します。破棄された入力を正確に特定するには、異なる `frame_id` を持つサンプルをプッシュします。
 - 継続的にデータを取得してください。出力キューが一杯になると、グラフ全体の処理速度が低下する可能性があります。
 - アプリがランタイムによって管理されるバッファーを保持している可能性がある場合は、プッシュする前に、出力のリリースまたはコピーを行ってください。
 

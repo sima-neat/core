@@ -110,7 +110,7 @@ tensor_rank=3
 - `queue_depth`: 런타임 큐 깊이.
 - `overflow_policy`: 큐 오버플로 동작(`Block`, `KeepLatest`, `DropIncoming`).
 - `output_memory`: 출력 소유권 정책(`Auto`, `ZeroCopy`, `Owned`).
-- `on_input_drop`: 삭제된 입력 이벤트에 대한 콜백 훅.
+- `on_input_drop`: 입력 큐가 가득 찼을 때 `try_push`가 폐기한 입력 또는 입력 형식 변경 중 폐기된 입력에 대한 콜백. 실행 위치는 [스레드 모델](/develop-apps/advanced-concepts/execution-model/threading)을 참조하십시오.
 
 큐 깊이, 오버플로 및 부하 상태에서의 측정에 대해서는 [처리량 및 큐 깊이 조정](/tutorials/tune-throughput-and-queues)을 참조하십시오.
 

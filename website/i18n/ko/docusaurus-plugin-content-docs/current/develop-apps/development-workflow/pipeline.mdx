@@ -280,7 +280,7 @@ preview = run.pull("preview", timeout_ms=2000)
 | 초기 빌드에서 첫 번째 샘플의 오류를 조기에 감지해야 합니다. | `startup_preflight = true` | 초기 빌드 결과의 무결성을 유지합니다. `pull(...)` 또는 `last_error()`를 통해 이후에 초기 샘플 실패가 발생할 수 있는 경우에만 비활성화하십시오. |
 | 소스 버퍼의 수명은 짧습니다. | `advanced.copy_input = true` | `push(...)` 이후에 사라질 수 있는 입력 메모리를 보호합니다. |
 | 입력 크기에 대한 제한을 설정해야 합니다. | `advanced.max_input_bytes` | 입력값이 너무 크면 그래프에 입력되기 전에 거부합니다. |
-| 입력 드롭 측정 | `inputs_dropped`, `on_input_drop` | 카운터는 오버플로 정책으로 폐기된 샘플 수를 기록합니다. 콜백은 입력 형식 변경 중 폐기된 프레임을 알려 줍니다. |
+| 입력 드롭 측정 | `inputs_dropped`, `on_input_drop` | 카운터는 `try_push()`가 오버플로 정책에 따라 폐기한 입력 수를 기록합니다. 콜백은 이러한 입력과 입력 형식 변경 중 폐기된 입력을 하나씩, 이유 및 폐기된 입력의 `frame_id`, `stream_id`, `port_name`과 함께 알려 줍니다. 푸시한 텐서 목록에는 프레임 ID가 없으므로 `-1`을 보고합니다. 폐기된 입력을 구분하려면 서로 다른 `frame_id` 값을 가진 샘플을 푸시하십시오. 콜백이 실행되는 위치는 [스레드 모델](/develop-apps/advanced-concepts/execution-model/threading)을 참조하십시오. |
 | 빌드 시점에 증거 자료가 필요합니다. | `run_export` | 실행이 완료될 때 실행 스냅샷을 생성합니다. |
 
 ### DMA-BUF 출력 유지와 해제
@@ -318,7 +318,7 @@ DSP 접근성을 보장하지 않습니다.
 simaai::neat::RunOptions options;
 options.preset = simaai::neat::RunPreset::Realtime;
 options.on_input_drop = [](const simaai::neat::InputDropInfo& drop) {
-  std::cerr << "dropped input from stream " << drop.stream_id
+  std::cerr << "dropped input " << drop.frame_id << " from stream " << drop.stream_id
             << ": " << drop.reason << "\n";
 };
 
@@ -333,7 +333,7 @@ options = pyneat.RunOptions()
 options.preset = pyneat.RunPreset.Realtime
 
 def on_drop(drop: pyneat.InputDropInfo) -> None:
-    print(f"dropped input from stream {drop.stream_id}: {drop.reason}")
+    print(f"dropped input {drop.frame_id} from stream {drop.stream_id}: {drop.reason}")
 
 
 options.on_input_drop = on_drop
@@ -488,7 +488,8 @@ run = graph.build([tensor])
 
 - `queue_depth`는 이 기본값을 사용하는 각 런타임 큐의 용량을 설정합니다. 여러 큐와 처리 단계가 동시에 프레임을 보유할 수 있습니다. 기본값 `-1`을 사용하면 동기 실행 시 큐 깊이는 1입니다. 비동기 실행 시에는 `Realtime`에서 2, `Balanced`에서 4, `Reliable`에서 8입니다. 두 모드 모두 깊이를 4와 같이 명시적으로 지정하면 해당 값이 기본값보다 우선합니다.
 - `push()`는 빈자리를 기다립니다. 입력 큐가 가득 차면 `try_push()`는 `overflow_policy`를 적용합니다.
-- `inputs_enqueued`는 수락한 샘플 수이고 `inputs_dropped`는 정책에 따라 폐기한 샘플 수입니다. `Block`에서 재시도할 수 있는 거부는 두 카운터에 포함되지 않습니다.
+- `inputs_enqueued`는 수락한 샘플 수이고 `inputs_dropped`는 정책에 따라 폐기한 샘플 수입니다. `on_input_drop`은 폐기된 샘플마다 거부된 입력에는 `overflow_drop_incoming`, 교체된 이전 입력에는 `overflow_keep_latest`를 보고합니다. `Block`에서 재시도할 수 있는 거부는 두 카운터에 포함되지 않으며 보고되지 않습니다.
+- `MeasureReport.input.dropped_frames`는 손실 카운터가 아닙니다. Run이 하나의 파이프라인으로 실행될 때 입력 형식 변경을 기다린 입력 수를 세며, 그래프로 실행되는 Run은 0을 보고합니다.
 
 깊이 `0`은 큐 제한을 없애므로 메모리 사용량과 지연 시간이 무한정 증가할 수 있습니다. `-1`보다 작은 값은 `misconfig.option_out_of_range` 오류를 일으킵니다.
 
