@@ -311,7 +311,7 @@ graph.add(pyneat.nodes.output())
 </CodeTab>
 </CodeTabs>
 
-模型會像處理任何影像輸入一樣正規化 YUYV 影格：除非設定 `preprocess.normalize.mean` 與 `preprocess.normalize.stddev` 或預設，像素會縮放到 `[0, 1]`。若模型以原始 `[0, 255]` 像素訓練，請在建立模型之前將正規化設為 `Off`：
+模型會像處理任何影像輸入一樣正規化 YUYV 影格：像素會先除以 255，再套用 `preprocess.normalize.mean` 與 `preprocess.normalize.stddev`；除非您或預設設定了它們，其值為 0 與 1。若模型以原始 `[0, 255]` 像素訓練，請在建立模型之前將正規化設為 `Off`：
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">

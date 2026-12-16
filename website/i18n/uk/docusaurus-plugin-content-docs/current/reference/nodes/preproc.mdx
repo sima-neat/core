@@ -64,7 +64,7 @@ tensors = pyneat.stages.preproc(
 
 ## Нормалізація {#normalization}
 
-Model типово нормалізує вхідні зображення: якщо залишити `preprocess.normalize.enable` у значенні `Auto`, пікселі масштабуються до `[0, 1]`, а далі використовуються середнє 0 і стандартне відхилення 1. Наведені вище приклади покладаються на це. Власні `normalize.mean` і `normalize.stddev` або пресет, наприклад `NormalizePreset::ImageNet`, замінюють ці статистики. Тензорний вхід не нормалізується. Neat не зчитує нормалізацію з пакета моделі.
+Model типово нормалізує вхідні зображення: якщо залишити `preprocess.normalize.enable` у значенні `Auto`, пікселі діляться на 255, а далі використовуються `normalize.mean` і `normalize.stddev`, які дорівнюють 0 і 1, якщо їх не задати, тож вхід лежить у `[0, 1]`. Наведені вище приклади покладаються на це. Задані вами `normalize.mean` і `normalize.stddev` застосовуються. Пресет, наприклад `NormalizePreset::ImageNet`, задає власні статистики, якщо не задати `normalize.has_explicit_stats`, який зберігає ваші. Тензорний вхід не нормалізується. Neat не зчитує нормалізацію з пакета моделі. З [фіксованою арифметикою джерела](#fixed-source-arithmetic) замість ділення на 255 діє `rescale_factor`.
 
 Для моделі, навченої на сирих пікселях `[0, 255]`, вимкніть нормалізацію перед створенням Model:
 
@@ -76,7 +76,9 @@ opt.preprocess.normalize.enable = AutoFlag::Off;
 opt.preprocess.normalize.enable = pyneat.AutoFlag.Off
 ```
 
-Щоб побачити, як Model розв'язала параметр, прочитайте `resolved_preprocess_plan().effective.normalize`. Якщо задати `Model::Options::verbose.planner`, планувальник також повідомить, що `Auto` розв'язано як On.
+Якщо задано `preprocess.transforms`, перетворення замінюють ці параметри: натомість задайте `enable` як `Off` у перетворенні `Normalize`, а якщо його немає в списку, додайте його.
+
+Щоб побачити, як Model розв'язала параметр, прочитайте `resolved_preprocess_plan().effective.normalize`. Якщо задати `Model::Options::verbose.planner` або докладний вивід, планувальник також повідомить, що `Auto` розв'язано як On, і назве параметр, який це вимикає.
 
 ## Фіксована арифметика джерела {#fixed-source-arithmetic}
 
@@ -105,7 +107,7 @@ p.floating_conversion = pyneat.PreprocFloatingConversion.NearestEven
 model = pyneat.Model("/path/to/bf16_model.tar.gz", options)
 ```
 
-Для RGB/Gray `rescale_factor` множить пікселі до зміни розміру; увімкнена нормалізація потім віднімає `normalize.mean` і ділить на `normalize.stddev`. Цей шлях не додає неявне `/255`. Для немасштабованих пікселів задайте коефіцієнт `1`. Лише якщо `normalize.enable` залишено в `Auto` без статистик чи пресета і `rescale_factor` не задано, Model використовує `1/255`. Зберігайте початкові коефіцієнти FP32, не перетворюючи їх на старі афінні параметри. Фіксована арифметика підтримує `NO_SCALING`, `NEAREST` і `BILINEAR_ANTIALIASED`, але не звичайну bilinear чи bicubic.
+Для RGB/Gray `rescale_factor` множить пікселі до зміни розміру; увімкнена нормалізація потім віднімає `normalize.mean` і ділить на `normalize.stddev`. Цей шлях не додає неявне `/255`. Коефіцієнт діє незалежно від того, увімкнено нормалізацію чи ні, тож саме він задає масштаб пікселів: з коефіцієнтом `1` `Auto` не ділить на 255, а з `1/255` `Off` не повертає сирі пікселі. Для немасштабованих пікселів задайте коефіцієнт `1`. Лише якщо `rescale_factor` не задано, а `normalize.enable` залишено в `Auto` без статистик чи пресета, Model використовує `1/255`. Зберігайте початкові коефіцієнти FP32, не перетворюючи їх на старі афінні параметри. Фіксована арифметика підтримує `NO_SCALING`, `NEAREST` і `BILINEAR_ANTIALIASED`, але не звичайну bilinear чи bicubic.
 
 BF16 за замовчуванням і далі використовує відсікання. Лише явне `PreprocFloatingConversion.NearestEven` обирає округлення до найближчого парного. Окремий `PreprocOptions.output_dtype="FP16"` обирає binary16, який завжди використовує таке округлення. Окремий `PreprocOptions` має ті самі фіксовані параметри. `NormalizationOptions` також приймає `rescale_factor` і `floating_conversion`, а `ResizeInterpolation.BilinearAntialiased` обирає інтерполяцію для `nodes.resize`.
 
@@ -224,7 +226,7 @@ opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 | --- | --- |
 | `opt.preprocess.color_convert.input_format` | Підказка щодо формату вхідного зображення: `RGB`, `BGR`, `GRAY8`, `NV12`, `NV16`, `I420`, `YUYV` або `Auto`. Кадрам `YUYV` потрібен колір камери в `PreprocOptions::input_color`; див. [Використання USB-камери](/develop-apps/advanced-concepts/usb-camera-input#run-a-model-on-yuyv-frames). |
 | `opt.preprocess.color_convert.output_format` | Колірний простір вхідних даних моделі, зазвичай `RGB`, `BGR` або `GRAY8`. |
-| `opt.preprocess.normalize.enable` | Увімкнути або вимкнути нормалізацію середнього значення/стандартного відхилення. Для вхідних зображень `Auto` вмикає її: статистики задає пресет або `normalize.has_explicit_stats`, інакше пікселі масштабуються до `[0, 1]`. Тензорний вхід не нормалізується. Для моделей, навчених на сирих пікселях `[0, 255]`, задайте `Off`; керований моделлю етап зображення INT8 усе одно застосовує квантувальник пакета. |
+| `opt.preprocess.normalize.enable` | Увімкнути або вимкнути нормалізацію середнього значення/стандартного відхилення. Для вхідних зображень `Auto` вмикає її: пікселі діляться на 255, далі застосовуються `normalize.mean` і `normalize.stddev` (0 і 1, якщо їх не задали ви або пресет). Фіксована арифметика джерела замість ділення використовує `rescale_factor`. Тензорний вхід не нормалізується. Для моделей, навчених на сирих пікселях `[0, 255]`, задайте `Off`; керований моделлю етап зображення INT8 усе одно застосовує квантувальник пакета. |
 | `opt.preprocess.normalize.mean` | Середнє значення для кожного каналу. Відповідає попередній обробці, що використовувалася під час навчання моделі. |
 | `opt.preprocess.normalize.stddev` | Дільник для кожного каналу. Використовуйте ті самі нормалізовані статистичні дані каналів, які використовувалися під час навчання моделі, наприклад, значення в стилі ImageNet, близькі до `{0.229,0.224,0.225}`. |
 | `opt.preprocess.quantize.enable` | Планувальник/інструмент керування для користувача, що дозволяє отримати квантований вихід, коли модель цього потребує. |

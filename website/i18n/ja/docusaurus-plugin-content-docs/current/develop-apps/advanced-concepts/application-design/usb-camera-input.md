@@ -311,7 +311,7 @@ graph.add(pyneat.nodes.output())
 </CodeTab>
 </CodeTabs>
 
-モデルは他の画像入力と同じように YUYV フレームを正規化します。`preprocess.normalize.mean` と `preprocess.normalize.stddev`、またはプリセットを設定しない限り、画素は `[0, 1]` にスケーリングされます。生の `[0, 255]` 画素で学習したモデルでは、モデルを作成する前に正規化を `Off` にします。
+モデルは他の画像入力と同じように YUYV フレームを正規化します。画素は 255 で除算され、その後 `preprocess.normalize.mean` と `preprocess.normalize.stddev` が適用されます。これらは、ユーザーまたはプリセットが設定しない限り 0 と 1 です。生の `[0, 255]` 画素で学習したモデルでは、モデルを作成する前に正規化を `Off` にします。
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">

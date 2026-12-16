@@ -143,9 +143,11 @@ struct LayoutConvertSpec {
 
 /// Mean/stddev normalization parameters.
 ///
-/// On Model image input, `Auto` resolves On: pixels are scaled to `[0, 1]` and then use
-/// `mean`/`stddev` (mean 0 and stddev 1 unless set or supplied by a preset). Tensor input
-/// stays unnormalized. Set `Off` for models trained on raw `[0, 255]` pixels.
+/// On Model image input, `Auto` resolves On: pixels are divided by 255, then `mean`/`stddev`
+/// apply (0 and 1 unless set; a preset replaces them unless `has_explicit_stats`). Fixed
+/// source arithmetic uses `rescale_factor` instead of /255. Tensor input stays unnormalized.
+/// Set `Off` for models trained on raw `[0, 255]` pixels (on the `Normalize` transform when
+/// `transforms` are set).
 /// @ingroup model
 struct NormalizeSpec {
   AutoFlag enable = AutoFlag::Auto;                 ///< On/off/auto.
@@ -272,8 +274,8 @@ struct PreprocessOptions {
   /// Original FP32 source multiplier (RGB/Gray before resize; YUV after its decode boundary).
   /// Presence selects fixed source arithmetic;
   /// normalize.mean/stddev then mean a post-resize subtraction/division, with no implied /255.
-  /// If fixed arithmetic is selected and normalize is Auto without statistics or a preset,
-  /// the Model uses 1/255 when this is unset.
+  /// It applies with normalize On or Off. If other options select fixed arithmetic, this is
+  /// unset and normalize is Auto without statistics or a preset, the Model uses 1/255.
   std::optional<float> rescale_factor;
   /// Original positive FP32 INT8 step, never reconstructed from a reciprocal.
   /// Model routes require agreement with the MPK quantizer; zero point stays model-owned.

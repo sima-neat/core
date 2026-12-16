@@ -311,7 +311,7 @@ graph.add(pyneat.nodes.output())
 </CodeTab>
 </CodeTabs>
 
-The model normalizes YUYV frames like any image input: pixels are scaled to `[0, 1]` unless you set `preprocess.normalize.mean` and `preprocess.normalize.stddev` or a preset. For a model trained on raw `[0, 255]` pixels, set normalization `Off` before you create the model:
+The model normalizes YUYV frames like any image input: pixels are divided by 255 and then use `preprocess.normalize.mean` and `preprocess.normalize.stddev`, which are 0 and 1 unless you or a preset set them. For a model trained on raw `[0, 255]` pixels, set normalization `Off` before you create the model:
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">

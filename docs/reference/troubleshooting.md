@@ -361,11 +361,11 @@ Pass one or the other, not both.
 ### 23. An image-input Model on a quantized INT8 model returns few, no, or low-quality detections
 
 :::info Cause
-The normalization does not match the model's training. With `preprocess.normalize.enable` at `Auto`, image input is scaled to `[0,1]` (mean 0, standard deviation 1) unless you set statistics or a preset. With `Off`, the stage quantizes the raw 0–255 pixel values.
+The normalization does not match the model's training. With `preprocess.normalize.enable` at `Auto`, image input is divided by 255 and then uses `normalize.mean` and `normalize.stddev` (0 and 1 unless you or a preset set them). With `Off`, the stage quantizes the raw 0–255 pixel values. With fixed source arithmetic, `preprocess.rescale_factor` sets the pixel scale in both cases.
 :::
 
 :::tip Fix
-Read `resolved_preprocess_plan().effective.normalize` and compare it with the model's training preprocessing. For a model trained on raw `0–255` pixels, set `preprocess.normalize.enable` to `Off`. For other statistics, set `normalize.mean` and `normalize.stddev` or a preset.
+Read `resolved_preprocess_plan().effective.normalize` and compare it with the model's training preprocessing. For a model trained on raw `0–255` pixels, set `preprocess.normalize.enable` to `Off`, or `enable` to `Off` on the `Normalize` transform if you use `preprocess.transforms`; with fixed source arithmetic, set `preprocess.rescale_factor` to `1`. For other statistics, set `normalize.mean` and `normalize.stddev` or a preset.
 :::
 
 ## Coming from another stack

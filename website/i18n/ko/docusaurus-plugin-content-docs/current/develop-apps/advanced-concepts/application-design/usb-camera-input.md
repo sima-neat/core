@@ -311,7 +311,7 @@ graph.add(pyneat.nodes.output())
 </CodeTab>
 </CodeTabs>
 
-모델은 다른 이미지 입력과 마찬가지로 YUYV 프레임을 정규화합니다. `preprocess.normalize.mean`과 `preprocess.normalize.stddev` 또는 프리셋을 설정하지 않으면 픽셀이 `[0, 1]`로 스케일링됩니다. 원시 `[0, 255]` 픽셀로 학습한 모델이라면 모델을 만들기 전에 정규화를 `Off`로 설정하세요.
+모델은 다른 이미지 입력과 마찬가지로 YUYV 프레임을 정규화합니다. 픽셀을 255로 나눈 다음 `preprocess.normalize.mean`과 `preprocess.normalize.stddev`를 적용하며, 사용자나 프리셋이 설정하지 않으면 이 값은 0과 1입니다. 원시 `[0, 255]` 픽셀로 학습한 모델이라면 모델을 만들기 전에 정규화를 `Off`로 설정하세요.
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">

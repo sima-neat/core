@@ -358,11 +358,11 @@ case simaai::neat::PullStatus::Error:
 ### 23. 量子化 INT8 モデル上の画像入力 Model で、検出が少ない、まったく得られない、または品質が低い
 
 :::info 原因
-正規化がモデルの学習時の前処理と一致していません。`preprocess.normalize.enable` が `Auto` の場合、統計値やプリセットを設定しない限り、画像入力は `[0,1]`（平均 0、標準偏差 1）にスケーリングされます。`Off` の場合、ステージは 0〜255 の生のピクセル値を量子化します。
+正規化がモデルの学習時の前処理と一致していません。`preprocess.normalize.enable` が `Auto` の場合、画像入力は 255 で除算され、その後 `normalize.mean` と `normalize.stddev`（ユーザーまたはプリセットが設定しない限り 0 と 1）が使われます。`Off` の場合、ステージは 0〜255 の生のピクセル値を量子化します。固定のソース演算では、どちらの場合も `preprocess.rescale_factor` がピクセルのスケールを決めます。
 :::
 
 :::tip 修正
-`resolved_preprocess_plan().effective.normalize` を読み、モデルの学習時の前処理と比較してください。`0–255` の生のピクセルで学習したモデルでは、`preprocess.normalize.enable` を `Off` にします。別の統計値を使う場合は、`normalize.mean` と `normalize.stddev`、またはプリセットを設定してください。
+`resolved_preprocess_plan().effective.normalize` を読み、モデルの学習時の前処理と比較してください。`0–255` の生のピクセルで学習したモデルでは、`preprocess.normalize.enable` を `Off` にします。`preprocess.transforms` を使う場合は `Normalize` 変換の `enable` を `Off` にし、固定のソース演算では `preprocess.rescale_factor` を `1` にします。別の統計値を使う場合は、`normalize.mean` と `normalize.stddev`、またはプリセットを設定してください。
 :::
 
 ## 別のスタックから来た

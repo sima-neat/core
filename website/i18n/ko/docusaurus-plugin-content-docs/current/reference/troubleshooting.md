@@ -359,11 +359,11 @@ case simaai::neat::PullStatus::Error:
 ### 23. 양자화된 INT8 모델의 이미지 입력 Model이 감지 결과를 적게 반환하거나, 전혀 반환하지 않거나, 품질이 낮음
 
 :::info 원인
-정규화가 모델 학습 시의 전처리와 일치하지 않습니다. `preprocess.normalize.enable`이 `Auto`이면 통계값이나 프리셋을 설정하지 않는 한 이미지 입력이 `[0,1]`(평균 0, 표준 편차 1)로 스케일링됩니다. `Off`이면 스테이지는 0–255 원시 픽셀 값을 양자화합니다.
+정규화가 모델 학습 시의 전처리와 일치하지 않습니다. `preprocess.normalize.enable`이 `Auto`이면 이미지 입력을 255로 나눈 다음 `normalize.mean`과 `normalize.stddev`(사용자나 프리셋이 설정하지 않으면 0과 1)를 사용합니다. `Off`이면 스테이지는 0–255 원시 픽셀 값을 양자화합니다. 고정 소스 연산에서는 두 경우 모두 `preprocess.rescale_factor`가 픽셀 스케일을 결정합니다.
 :::
 
 :::tip 해결
-`resolved_preprocess_plan().effective.normalize`를 읽고 모델 학습 시의 전처리와 비교하십시오. `0–255` 원시 픽셀로 학습된 모델에서는 `preprocess.normalize.enable`을 `Off`로 설정하십시오. 다른 통계값이 필요하면 `normalize.mean`과 `normalize.stddev` 또는 프리셋을 설정하십시오.
+`resolved_preprocess_plan().effective.normalize`를 읽고 모델 학습 시의 전처리와 비교하십시오. `0–255` 원시 픽셀로 학습된 모델에서는 `preprocess.normalize.enable`을 `Off`로 설정하십시오. `preprocess.transforms`를 사용하면 `Normalize` 변환의 `enable`을 `Off`로 설정하고, 고정 소스 연산에서는 `preprocess.rescale_factor`를 `1`로 설정하십시오. 다른 통계값이 필요하면 `normalize.mean`과 `normalize.stddev` 또는 프리셋을 설정하십시오.
 :::
 
 ## 다른 스택에서 왔습니다.
