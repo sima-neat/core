@@ -261,14 +261,15 @@ struct RunOptions {
    * that drops) and inputs discarded while the Run shuts down are not reported here.
    *
    * The callback runs synchronously, without any Run lock held:
-   * - For `try_push` and `GraphRun::push` drops, on the pushing thread, once the call has
-   *   finished admitting its inputs: no input of a multi-input call is admitted after the first
-   *   callback starts. The callback may push to, pull from, close or stop the Run; it must not
-   *   drop inputs without bound by pushing again.
+   * - For `try_push` and `GraphRun::push` drops, on the pushing thread, after the call's last
+   *   admission attempt, also when the call stopped at a refused input or threw: no input of a
+   *   multi-input call is admitted after the first callback starts. The callback may push to,
+   *   pull from, close or stop the Run; it must not drop inputs without bound by pushing again.
    * - For format-change drops, on the thread that feeds the input pipeline. In an asynchronous
-   *   Run that is the Run's internal input worker. There the callback must not push to the
-   *   Run (not even `try_push`, which would add a second producer), must not stop, close or
-   *   destroy the Run, and must not wait for work that needs that worker.
+   *   Run that is an input worker the Run owns; in a graph-backed Run, the worker of one of
+   *   its internal pipelines. There the callback must not push to the owning Run (not even
+   *   `try_push`, which would add a second producer), must not stop, close or destroy it, and
+   *   must not wait for work that needs that worker.
    *
    * Callbacks can run concurrently; synchronize shared state. A callback of another thread's
    * `try_push` can still be running when `close()` returns. An exception thrown by the callback

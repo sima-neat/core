@@ -34,9 +34,9 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 ### 입력 드롭 보고 {#v070-input-drops}
 
-- 이제 `RunOptions::on_input_drop`은 입력 큐가 가득 찼을 때 `try_push`가 폐기한 각 입력을 보고합니다. 거부된 입력에는 `overflow_drop_incoming`, 교체된 이전 입력에는 `overflow_keep_latest`를 사용합니다. 레거시 `GraphRun::push`가 거부한 샘플도 `graph_push_rejected`로 보고합니다. `MeasureCounters::inputs_dropped`는 변경되지 않았습니다. 이러한 오버플로 폐기와, 이전과 같이 레거시 `GraphRun::push`가 거부한 각 샘플을 셉니다.
-- 각 보고에는 폐기된 입력 자체의 종류, `frame_id`, `stream_id`, `port_name`이 포함됩니다. 이러한 폐기에서 스트림 또는 포트가 없으면 샘플을 푸시한 입력의 이름을 보고합니다. `GraphRun::push`의 경우 `graph_input.n<node>`이며, 포트로 푸시한 경우 `graph_input.n<node>.p<port>`입니다. 텐서 목록에는 프레임 ID가 없으므로 `-1`을 보고합니다. 폐기된 각 입력을 식별하려면 서로 다른 `frame_id` 값을 가진 샘플을 푸시하십시오. 입력 형식 변경 중 폐기된 입력에 대한 보고(`pending_regime_cancelled`, `pending_regime_overwrite`)는 입력 자체의 필드를 담으며(없으면 비어 있음), 더 이상 모든 입력을 `TensorSet`으로 표시하지 않습니다.
-- 콜백은 `Run` 잠금을 보유하지 않은 상태에서 실행됩니다. `try_push`의 경우 호출 전체가 입력을 수락한 후 푸시한 스레드에서 실행됩니다. 콜백에서 발생한 예외는 로그에 기록되며 더 이상 Run을 중지하지 않습니다. PyNeat에서는 `sys.unraisablehook`으로 전달됩니다. [스레드 모델](/develop-apps/advanced-concepts/threading)을 참조하십시오.
+- 이제 `RunOptions::on_input_drop`은 입력 큐가 가득 찼을 때 `try_push`가 폐기한 각 입력을 보고합니다. 거부된 입력에는 `overflow_drop_incoming`, 교체된 이전 입력에는 `overflow_keep_latest`를 사용합니다. 레거시 `GraphRun::push`가 거부한 샘플도 `graph_push_rejected`로 보고합니다. `MeasureCounters::inputs_dropped`는 변경되지 않았습니다. 이러한 오버플로 폐기와, 이전과 같이 레거시 `GraphRun::push`가 거부한 각 샘플을 셉니다. Run 내부에서 손실된 입력(내부 파이프라인 사이나 드롭하는 `Output` 등)과 Run이 종료되는 동안 해제된 입력은 보고되지 않습니다.
+- 각 보고에는 Run이 큐에 넣은 입력의 종류(텐서 목록은 `TensorSet`, 하나의 파이프라인으로 실행되는 Run의 원시 이미지는 `Tensor`, `push_holder` 입력은 `Unknown`, 푸시한 샘플은 자체 종류)와 입력 자체의 `frame_id`, `stream_id`, `port_name`이 포함됩니다. 이러한 폐기에서 스트림 또는 포트가 없으면 샘플을 푸시한 입력의 이름을 보고합니다. `GraphRun::push`의 경우 `graph_input.n<node>`이며, 포트로 푸시한 경우 `graph_input.n<node>.p<port>`입니다. 텐서 목록에는 프레임 ID가 없으므로 `-1`을 보고합니다. 폐기된 각 입력을 식별하려면 서로 다른 `frame_id` 값을 가진 샘플을 푸시하십시오. 입력 형식 변경 중 폐기된 입력에 대한 보고(`pending_regime_cancelled`, `pending_regime_overwrite`)는 입력 자체의 필드를 담으며(없으면 비어 있음), 더 이상 모든 입력을 `TensorSet`으로 표시하지 않습니다.
+- 콜백은 `Run` 잠금을 보유하지 않은 상태에서 실행됩니다. `try_push`의 경우 호출의 마지막 수락 시도 후 푸시한 스레드에서 실행됩니다. 호출이 거부된 입력에서 멈추었거나 예외를 던진 경우에도 마찬가지입니다. 콜백에서 발생한 예외는 로그에 기록되며 더 이상 Run을 중지하지 않습니다. PyNeat에서는 `sys.unraisablehook`으로 전달됩니다. [스레드 모델](/develop-apps/advanced-concepts/threading)을 참조하십시오.
 - `MeasureReport.input.dropped_frames`의 의미는 그대로입니다. 하나의 파이프라인으로 실행되는 Run에서 입력 형식 변경 때문에 보류된 입력 수이며, 그래프로 실행되는 Run에서는 0입니다. 보류된 입력은 나중에 교체되거나 취소되며(둘 다 `on_input_drop`이 보고합니다), 또는 Run을 닫을 때 해제됩니다.
 
 ### 사용 중단 예정 {#v070-deprecations}

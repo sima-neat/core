@@ -770,8 +770,9 @@ bool push_public_sample(const std::shared_ptr<runtime::RunCore>& core, const Sam
 }
 
 // Owns the on_input_drop records of one public try_push call. It keeps the RunCore alive and
-// reports the records when the call returns or throws: after every input of the call was
-// admitted and every queue lock and public-push guard was released. A callback may therefore
+// reports the records when the call returns or throws: after the call's last admission attempt
+// (it may have stopped at a refused or failing input) and after every queue lock and public-push
+// guard was released. A callback may therefore
 // push to, close or stop the Run; nothing in the call touches the Run after it.
 class PublicInputDrops {
 public:
@@ -1304,7 +1305,7 @@ bool Run::try_push(const Sample& msgs) {
     throw std::runtime_error(
         decorate_with_error_code(error_codes::kRuntimePull, "Run::try_push: empty sample list"));
   }
-  // Every item of the call is admitted before any drop of the call is reported.
+  // Every admission attempt of the call happens before any drop of the call is reported.
   PublicInputDrops drops(core_);
   if (core_ && core_->graph_execution_) {
     if (auto route = graph_default_input_route_processor(*core_)) {

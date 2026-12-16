@@ -356,6 +356,8 @@ run = graph.build(options)
 </CodeTab>
 </CodeTabs>
 
+To tell dropped inputs apart, push Samples that carry their own `frame_id`, as in [Preserve stream identity](#preserve-stream-identity). A pushed tensor list has no frame ID and reports `-1`.
+
 Do not set every knob because it exists. The fastest way to get lost is to tune before you have a baseline.
 
 ### Runtime option recipes
@@ -631,7 +633,7 @@ For batch work, close input, drain output, then close the run. For live work, st
 
 If throughput falls off a cliff, check whether the app is holding output samples too long. Zero-copy can be fast, but pinned buffers are still pinned buffers.
 
-## Preserve stream identity
+## Preserve stream identity {#preserve-stream-identity}
 
 Multistream graphs need identity before they need tuning. Preserve `stream_id` and `frame_id` so you can prove fairness, detect starvation, and count drops.
 
