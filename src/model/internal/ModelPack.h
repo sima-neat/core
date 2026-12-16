@@ -210,7 +210,6 @@ public:
   ModelPack(const std::string& tar_gz, const std::string& media_type, const std::string& format,
             int depth, int max_width = 0, int max_height = 0, int max_depth = 0,
             bool normalize = false, std::vector<float> mean = {}, std::vector<float> stddev = {},
-            const std::string& preproc_next_cpu = {},
             PipelineType requested_pipeline_type = PipelineType::Preproc,
             const std::string& upstream_name = "decoder", int num_buffers_cvu = 4,
             int num_buffers_mla = 4, int queue_max_buffers = 0, int64_t queue_max_time_ns = -1,
@@ -220,7 +219,7 @@ public:
 #if defined(SIMA_WITH_OPENCV)
   ModelPack(const std::string& tar_gz, const cv::Mat& mat, int max_width = 0, int max_height = 0,
             int max_depth = 0, bool normalize = false, std::vector<float> mean = {},
-            std::vector<float> stddev = {}, const std::string& preproc_next_cpu = {},
+            std::vector<float> stddev = {},
             PipelineType requested_pipeline_type = PipelineType::Preproc,
             const std::string& upstream_name = "decoder", int num_buffers_cvu = 4,
             int num_buffers_mla = 4, int queue_max_buffers = 0, int64_t queue_max_time_ns = -1,
@@ -278,9 +277,6 @@ public:
   int num_buffers_mla() const {
     return options_.num_buffers_mla;
   }
-  const std::string& preproc_next_cpu() const {
-    return options_.preproc_next_cpu;
-  }
 
   simaai::neat::InputOptions input_appsrc_options(bool tensor_mode) const;
 
@@ -313,7 +309,6 @@ private:
     int max_input_height = 0;
     int max_input_depth = 0;
 
-    std::string preproc_next_cpu;
     PipelineType requested_pipeline_type = PipelineType::Preproc;
     std::string upstream_name = "decoder";
 

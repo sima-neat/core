@@ -334,15 +334,6 @@ void runtime::RunCore::close() {
         if (!mf_str.empty()) {
           oss << "Model fragments: " << mf_str << "\n";
         }
-        if (!diag->next_cpu_decisions.empty()) {
-          oss << "Next CPU decisions:\n";
-          for (const auto& d : diag->next_cpu_decisions) {
-            oss << "  - node=" << d.node_index << " kind=" << d.node_kind;
-            if (!d.node_label.empty())
-              oss << " label=" << d.node_label;
-            oss << " next_cpu=" << d.next_cpu << " applied=" << (d.applied ? "1" : "0") << "\n";
-          }
-        }
       }
 
       const int queue2_depth = (diag && diag->queue2_enabled)

@@ -292,44 +292,6 @@ void enforce_preproc_output_dtype_policy(PreprocOptions* opt, json* cfg) {
   }
 }
 
-std::string read_next_cpu_string(const json& j) {
-  auto normalize = [](const json& v) -> std::string {
-    if (v.is_number_integer()) {
-      const int cpu = v.get<int>();
-      if (cpu == 0)
-        return "APU";
-      if (cpu == 1)
-        return "CVU";
-      if (cpu == 2)
-        return "MLA";
-      return {};
-    }
-    if (v.is_string()) {
-      const std::string up = upper_copy(v.get<std::string>());
-      if (up == "APU" || up == "A65")
-        return "APU";
-      if (up == "CVU")
-        return "CVU";
-      if (up == "MLA")
-        return "MLA";
-    }
-    return {};
-  };
-
-  if (j.contains("next_cpu")) {
-    const std::string val = normalize(j["next_cpu"]);
-    if (!val.empty())
-      return val;
-  }
-  if (j.contains("simaai__params") && j["simaai__params"].is_object()) {
-    const auto& params = j["simaai__params"];
-    if (params.contains("next_cpu")) {
-      return normalize(params["next_cpu"]);
-    }
-  }
-  return {};
-}
-
 json build_preproc_json(const PreprocOptions& opt);
 
 } // namespace
