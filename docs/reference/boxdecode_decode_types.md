@@ -600,8 +600,9 @@ derived from the MPK tensor contract:
 | Any supported model | positive integer | same value | Use the configured class count. |
 | Model with an ambiguous class split | positive integer | unavailable | Use the configured class count. This is required when a split single-class head cannot be inferred reliably. |
 | YOLOv5 or YOLO26 | positive integer | different value | Fail before pipeline construction and report both values. These raw-head layouts derive their class count from tensor depth. |
+| YOLOv8 oriented boxes, YOLOX segmentation-pose or DETR | positive integer | different value | Fail before pipeline construction. These decoders require the class count the heads encode. |
 | SSD | positive integer | different value | SSD300 selects the first `num_classes` classes; the other SSD profiles require the encoded count. See the SSD `num_classes` contract below. |
-| Another pre-YOLO26 non-pose YOLO family, EfficientDet, CenterNet or DETR | positive integer | different value | Use the configured class count. Every head must then have exactly the depth that count requires ([role depths](#role-depths)), or the build fails with `misconfig.pipeline_shape`. `num_classes` is the number of classes the heads encode, not a selection: to keep some classes, filter the decoded boxes by `class_id`, and raise `top_k` if other classes fill the output. Pose decoders and SuperPoint retain their family-specific rules. |
+| Another pre-YOLO26 non-pose YOLO family, EfficientDet or CenterNet | positive integer | different value | Use the configured class count. Every head must then have exactly the depth that count requires ([role depths](#role-depths)), or the build fails with `misconfig.pipeline_shape`. Decoded `Yolo` reads objectness from depth, so a count that fits another valid layout is accepted. `num_classes` is the number of classes the heads encode, not a selection: to keep some classes, filter the decoded boxes by `class_id`, and raise `top_k` if other classes fill the output. Pose decoders and SuperPoint retain their family-specific rules. |
 
 `detection_threshold` is the name used by the BoxDecode node/stage
 constructors. `ModelOptions.score_threshold` is the model-route option that
@@ -744,8 +745,9 @@ new explicitly supported profile rather than weakening the matcher.
 Every head must have exactly the logical depth its role needs for `decode_type`,
 `decode_type_option` and `num_classes` (`N` below). Channel padding of a dense
 carrier and the tile of packed storage are storage, not role depth. A head with
-another depth fails with `misconfig.pipeline_shape`; the message names the decode
-type, the input and both depths.
+another depth fails when the pipeline is built. For most decode types the error is
+`misconfig.pipeline_shape` and the message names the decode type, the input and both
+depths; `Detr`, `DetrFocal` and `YoloXSegPose` name the head layout they require.
 
 | Decode type | Role depths per feature level |
 | --- | --- |
@@ -768,13 +770,16 @@ type, the input and both depths.
 | `Yolo` | Boxes `4 * A` with `A` anchors; scores `A * N`, or `A * (N + 1)` with objectness. With a `Split3*` option, centers and extents of `2 * A` each |
 
 Decoded `Yolo` reads its layout from depth. A first head of `4` or `12` channels
-(`2` or `6` with split extents) holds the boxes; any other first head holds the
-scores. A score head of `A * (N + 1)` channels carries objectness. Two cases follow:
+(`2` or `6` with split extents) holds the boxes, unless only the scores-first order
+fits `N`; any other first head holds the scores. A score head of `A * (N + 1)`
+channels carries objectness. Every level uses the anchors and objectness of the
+first level. Two cases follow:
 
-- Set `num_classes` on a head with objectness. Left at `0`, the class count is read
-  from the score depth, so the objectness channel is decoded as one more class.
-- Declare the heads in this order. A set that also fits the other order is decoded
-  in that order: with split extents and two classes, `[3, 2, 2]` is scores with
+- Set `num_classes`. Left at `0`, the class count is guessed from head depth: a
+  one-anchor score head with objectness then decodes the objectness channel as one
+  more class, and three-anchor heads fail.
+- Declare boxes first. A set that fits only the scores-first order is decoded in
+  that order: with split extents and two classes, `[3, 2, 2]` is scores with
   objectness, then boxes and extents.
 
 ## Python note
