@@ -822,24 +822,6 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
     if (count < (masks ? 1U : 0U) || (count - (masks ? 1 : 0)) % per_head)
       invalid("head arity does not match profile/task");
     const std::size_t heads = (count - (masks ? 1 : 0)) / per_head;
-    bool by_role = ssd || oriented;
-    if (!ssd && !combined && heads > 1) {
-      if (option != BoxDecodeTypeOption::Auto)
-        by_role = grouped(option);
-      else {
-        // Preserve the legacy static Auto grouping rule, using authored tensor
-        // geometry only. Kernel admission checks every resulting role/shape.
-        const auto depth = [&](std::size_t i) {
-          return hwc(runtime.logical_inputs[i].shape, runtime.logical_inputs[i].layout)[2];
-        };
-        by_role = true;
-        for (std::size_t i = 1; i < heads; ++i)
-          by_role = by_role && depth(i) == depth(0);
-      }
-    }
-    auto port = [&](std::size_t head, std::size_t role) {
-      return by_role ? role * heads + head : head * per_head + role;
-    };
     const auto logical_depth = [&](std::size_t index) {
       const auto& input = runtime.logical_inputs[index];
       // Dense carriers may have channel padding; packed slice depth is a tile,
@@ -847,6 +829,23 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
       return p.tensor_storage_kind[index] == 1 ? slice_hwc(p, index, input)[2]
                                                : hwc(input.shape, input.layout)[2];
     };
+    bool by_role = ssd || oriented;
+    if (!ssd && !combined && heads > 1) {
+      if (option != BoxDecodeTypeOption::Auto)
+        by_role = grouped(option);
+      else {
+        // Preserve the legacy static Auto grouping rule, using authored logical
+        // tensor geometry only. Kernel admission checks every resulting role/shape.
+        by_role = true;
+        for (std::size_t i = 1; i < heads; ++i)
+          by_role = by_role && logical_depth(i) == logical_depth(0);
+      }
+    }
+    auto port = [&](std::size_t head, std::size_t role) {
+      return by_role ? role * heads + head : head * per_head + role;
+    };
+    const auto depth_hint = ". Set num_classes to the class count the heads encode, and check "
+                            "decode_type and decode_type_option against the exported heads.";
     std::vector<int> channels(count);
     const stagesemantics::SsdRecipeDescriptor* ssd_descriptor = nullptr;
     std::string_view ssd_recipe = "none";
@@ -893,8 +892,7 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
       else if (split_extents)
         extra = port(h, 1);
       if (decoded) {
-        const auto c =
-            hwc(runtime.logical_inputs[boxes].shape, runtime.logical_inputs[boxes].layout)[2];
+        const auto c = logical_depth(boxes);
         const int coordinate_channels = split_extents ? 2 : 4;
         if (c != coordinate_channels && c != coordinate_channels * 3) {
           scores = port(h, 0);
@@ -903,11 +901,14 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
             extra = port(h, 2);
         } else
           scores = port(h, per_head - 1);
-        const auto box_channels =
-            hwc(runtime.logical_inputs[boxes].shape, runtime.logical_inputs[boxes].layout)[2];
+        const auto box_channels = logical_depth(boxes);
+        if (box_channels % coordinate_channels)
+          invalid(std::string(box_decode_type_token(p.decode_type)) + " box input " +
+                  std::to_string(boxes) + " requires " + std::to_string(coordinate_channels) +
+                  " channels per anchor. Input " + std::to_string(boxes) + " has " +
+                  std::to_string(box_channels) + " channels" + depth_hint);
         anchors = static_cast<int>(box_channels) / coordinate_channels;
-        const auto score_channels =
-            hwc(runtime.logical_inputs[scores].shape, runtime.logical_inputs[scores].layout)[2];
+        const auto score_channels = logical_depth(scores);
         const bool objectness = score_channels != anchors * p.num_classes;
         if (h && (decoded_anchors != anchors || decoded_objectness != objectness))
           invalid("decoded head options disagree");
@@ -997,8 +998,13 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
       channels.back() = 32;
     }
     for (std::size_t i = 0; i < count; ++i) {
-      if (oriented && logical_depth(i) != channels[i])
-        invalid("Oriented YOLO requires exact logical role depths");
+      // Every role has exactly the depth its decode type, option and class count
+      // imply. Dense channel padding and packed tiles are storage, never role depth.
+      if (const auto depth = logical_depth(i); depth != channels[i])
+        invalid(std::string(box_decode_type_token(p.decode_type)) + " input " + std::to_string(i) +
+                " requires " + std::to_string(channels[i]) +
+                " channels for num_classes=" + std::to_string(p.num_classes) + ". Input " +
+                std::to_string(i) + " has " + std::to_string(depth) + " channels" + depth_hint);
       inputs.push_back(build.input(source, i, channels[i], true));
       if (inputs.back().tensor.dtype == k::DType::Int8) {
         const auto& q = quantization(runtime.logical_inputs[i]);

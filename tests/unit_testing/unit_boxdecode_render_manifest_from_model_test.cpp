@@ -12,6 +12,7 @@
 #include "pipeline/Graph.h"
 #include "pipeline/internal/contract/ContractCompiler.h"
 #include "pipeline/internal/contract/CompiledNodeContractQuery.h"
+#include "pipeline/internal/sima/BoxDecodeKernelRecipe.h"
 #include "pipeline/internal/sima/ContractRender.h"
 #include "pipeline/internal/sima/KernelStageRecipe.h"
 #include "pipeline/internal/sima/StageMemoryPolicy.h"
@@ -333,6 +334,7 @@ RUN_TEST(
         options.decode_type = BoxDecodeType::Yolo;
         options.decode_type_option = BoxDecodeTypeOption::GroupedByRoleProbability;
         options.num_classes = 80;
+        options.top_k = 100;
         Model model(decoded.tar_path, options);
         for (bool sync : {false, true}) {
           const auto contract = internal::ModelAccess::build_boxdecode_stage_contract(model, sync);
@@ -342,6 +344,30 @@ RUN_TEST(
                       contract.payload.num_classes == 80 &&
                       contract.runtime_contract.logical_inputs.size() == 6,
                   "decoded YOLO model heads must retain pixel coordinates and probability scores");
+        }
+        // The decoder compares the configured class count with the 80-channel score heads:
+        // 78 and 81 contradict them and are refused before the first frame.
+        const pipeline_internal::sima::BoxDecodeGeometryOptions geometry{640, 640, 640, 640,
+                                                                         ResizeMode::Letterbox};
+        for (int classes : {80, 78, 81}) {
+          options.num_classes = classes;
+          Model candidate(decoded.tar_path, options);
+          const auto contract =
+              internal::ModelAccess::build_boxdecode_stage_contract(candidate, false);
+          if (classes == 80) {
+            (void)pipeline_internal::sima::prepare_boxdecode_kernel(contract, geometry);
+            continue;
+          }
+          try {
+            (void)pipeline_internal::sima::prepare_boxdecode_kernel(contract, geometry);
+            throw std::runtime_error("decoded YOLO accepted a contradicting num_classes");
+          } catch (const std::invalid_argument& error) {
+            require_contains(error.what(),
+                             "yolo input 3 requires " + std::to_string(classes + 1) +
+                                 " channels for num_classes=" + std::to_string(classes) +
+                                 ". Input 3 has 80 channels.",
+                             "decoded YOLO class-count refusal");
+          }
         }
       }
 

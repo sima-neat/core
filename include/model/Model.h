@@ -406,6 +406,10 @@ public:
     /// Number of classes produced by detection heads. Set this for detection MPKs whose raw
     /// class-head depth cannot be inferred reliably (for example single-class YOLO split heads).
     /// `0` keeps legacy inference / MPK-provided metadata.
+    /// A positive value must be the class count the exported heads encode for the selected
+    /// decode type; building the pipeline fails when it contradicts the head depths (see the
+    /// BoxDecode role-depth table). It does not select classes (filter decoded boxes by
+    /// `class_id`). SSD300 is the exception: it selects its first `num_classes` encoded classes.
     int num_classes = 0;
     YoloXSegPoseOptions yolox_seg_pose; ///< YOLOX segmentation/pose-specific settings.
     /// Semantic-segmentation class-map decode; replaces the dequantize/cast postprocess.

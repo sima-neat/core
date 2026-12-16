@@ -134,6 +134,10 @@ struct Contract {
   std::function<void(const TensorList&, const std::string&)> known_answer;
   // Answer on images[1], checked on the second run; empty when the row checks no answer there.
   std::function<void(const TensorList&, const std::string&)> second_answer;
+  // BoxDecode settings for a raw-head package, added to `configure`; empty when the row decodes
+  // nothing. With them the package decodes a person on images[0], and a class count one above or
+  // below the class heads is refused.
+  std::function<void(Model::Options&)> decoder;
 };
 
 bool matches(const Tensor& t, const OutputSpec& spec) {
@@ -551,6 +555,15 @@ const std::map<std::string, Contract>& contracts() {
         },
         [](const TensorList& out, const std::string& image) {
           check_strongest_cell_class(out, image, 20, 16);
+        },
+        // README step 6: YOLOX decode with NMS IoU 0.65. The outputs are grouped by role, so
+        // the class heads are inputs 6 to 8.
+        [](Model::Options& opt) {
+          opt.decode_type = simaai::neat::BoxDecodeType::YoloX;
+          opt.decode_type_option = simaai::neat::BoxDecodeTypeOption::Split3Grouped;
+          opt.nms_iou_threshold = 0.65f;
+          opt.score_threshold = 0.25f;
+          opt.top_k = 100;
         }}},
   };
   return table;
@@ -639,6 +652,37 @@ int main(int argc, char** argv) {
     if (contract.second_answer)
       contract.second_answer(second, contract.images[1]);
     check(all_bytes(first) == first_bytes, "the first output is unchanged after a second run");
+
+    if (contract.decoder) {
+      Model::Options decoded;
+      contract.configure(decoded);
+      contract.decoder(decoded);
+      const TensorList boxes =
+          Model(archive.string(), decoded).run(std::vector<cv::Mat>{images[0]}, timeout_ms);
+      const auto result = simaai::neat::decode_bbox_tensor(boxes.front(), images[0].cols,
+                                                           images[0].rows, decoded.top_k, false);
+      const auto people = std::count_if(result.boxes.begin(), result.boxes.end(),
+                                        [](const auto& box) { return box.class_id == 0; });
+      check(people > 0, "decoder finds a person", std::to_string(people) + " person boxes");
+      // The class count is the class-head depth, never a selection of the first classes.
+      for (int classes : {81, 79}) {
+        decoded.num_classes = classes;
+        const std::string name = "num_classes=" + std::to_string(classes) + " is refused";
+        try {
+          require_neat_error(
+              [&] {
+                Model wrong(archive.string(), decoded);
+                (void)wrong.run(std::vector<cv::Mat>{images[0]}, timeout_ms);
+              },
+              "misconfig.pipeline_shape",
+              "input 6 requires " + std::to_string(classes) + " channels for num_classes=" +
+                  std::to_string(classes) + ". Input 6 has 80 channels");
+          check(true, name);
+        } catch (const std::exception& e) {
+          check(false, name, e.what());
+        }
+      }
+    }
 
     if (failures > 0) {
       std::cerr << "[FAIL] " << id << ": " << failures << " check(s) failed\n";
