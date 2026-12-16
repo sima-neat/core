@@ -214,7 +214,7 @@ graph.connect(source, pyneat.groups.video_sender(sender), video_link)
 | `sent no usable MJPEG frame` | 카메라가 Neat가 디코딩할 수 없는 JPEG(예: 4:4:4 샘플링)를 보내거나 프레임을 전혀 보내지 않습니다. |
 | `is no longer /dev/videoN` | 그래프를 만든 뒤 카메라를 뽑았거나 옮겼거나 번호가 바뀌었습니다. `UsbCameraInput`을 다시 호출하세요. |
 | `is not at '/dev/videoN' as its UsbCameraInfo says` | `usb_camera_info`를 호출한 뒤 카메라를 뽑았거나 옮겼거나 번호가 바뀌었거나, 정보가 다른 카메라의 것입니다. `usb_camera_info`를 다시 호출하고 새 정보를 전달하세요. |
-| `cannot decode the JPEG frames of UsbCameraInput '...'` | `SimaDecode`가 카메라의 JPEG를 출력 형식으로 디코딩할 수 없습니다. `raw_output`이 켜져 있으면 `out_format`이 카메라의 샘플링과 맞아야 합니다. `raw_output`이 꺼져 있으면 디코더가 먼저 NV12를 쓰므로, I420을 제외한 모든 `out_format`에는 4:2:0 JPEG가 필요합니다. `out_format`은 `usb_camera_info().decoded_format`으로 설정하고 `raw_output`은 켜 둔 채, 모델의 `preprocess.color_convert.input_format`도 그에 맞게 설정하세요. |
+| `cannot decode the JPEG frames of UsbCameraInput '...'` | `SimaDecode`가 카메라의 JPEG를 출력 형식으로 디코딩할 수 없습니다. `raw_output`이 켜져 있으면 NV12 또는 NV16 `out_format`이 카메라의 샘플링과 맞아야 합니다. I420은 어느 샘플링에서도 동작합니다. `raw_output`이 꺼져 있으면 디코더가 먼저 NV12를 쓰므로, I420을 제외한 모든 `out_format`에는 4:2:0 JPEG가 필요합니다. `out_format`은 `usb_camera_info().decoded_format`으로 설정하고 `raw_output`은 켜 둔 채, 모델의 `preprocess.color_convert.input_format`도 그에 맞게 설정하세요. |
 | `has no YUYV mode 640x480 at 30/1 fps; YUYV modes: ...` | 목록에 있는 YUYV 모드를 고르세요. |
 | `has no YUYV capture node` | 카메라가 YUYV를 보내지 않습니다. MJPEG를 캡처하세요. |
 | `YUYV requires an even width` | 너비가 짝수인 YUYV 모드를 고르세요. |
