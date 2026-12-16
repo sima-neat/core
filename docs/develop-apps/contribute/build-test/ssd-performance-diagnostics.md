@@ -33,12 +33,65 @@ p99 limit. Backend p99 is reported for diagnosis and has no limit. The general
 throughput tolerance does not widen the component limit. Keep that limit, fixtures,
 warmups, iterations and deadlines unchanged during diagnosis.
 
+## Check the workload and memory limits
+
+`yolov8s_boxdecode` decodes the installed Core test extras image
+`tests/images/people.jpg` (640x427 BGR). The scenario fails, and never skips,
+when that image or the `SIMA_YOLO_TAR` model archive is missing, empty or
+unreadable. It downloads nothing. Earlier weekly results used an image
+downloaded at run time, normally 1280x720; do not compare them with results for
+the installed image.
+
+Only the performance matrix compares results with the checked-in baseline.
+General metrics receive the baseline's 10% regression tolerance, so the
+270,000 KB peak RSS value fails only above 297,000 KB. The 0.85 ms stage p99
+limit is absolute. The CTest entry `yolov8s_boxdecode_perf_smoke` checks
+execution, output and component completeness but compares no limits.
+
+`rss_peak_kb` is the process lifetime peak (`ru_maxrss`), read after the
+measured loop. It includes archive loading, image decoding, graph construction,
+warmup, measurement and latency collection, and mapped libraries. It does not
+identify which allocation owns the memory, and it does not include accelerator
+memory that is not mapped into the process.
+
+The scenario runs in the weekly long suite, as the last matrix scenario
+selected by `--include-long`. Compare results only when they come from the same
+entry point, Platform build, model archive, image, and Core runtime and headers.
+The test executable compiles default options such as `RunOptions{}` from the
+headers it was built with, so do not run it against another Core runtime. In CI
+the matrix step leaves `SIMA_MPK_EXTRACT_ROOT` and `SIMA_GST_REGISTRY_DIR` unset,
+so model extraction uses the default storage and the GStreamer registry uses
+`/tmp`. The CTest step sets both variables.
+
+To see which phase raises memory use, run the installed executable on the
+DevKit and sample it from outside the process:
+
+```bash
+: "${CORE_TESTS:?set the installed target test directory}"
+: "${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
+"$CORE_TESTS/perf_yolov8s_boxdecode_test" > boxdecode-metrics.json &
+pid=$!
+while kill -0 "$pid" 2> /dev/null; do
+  date +%s.%N
+  grep -E '^(VmRSS|VmHWM|RssAnon|RssFile|RssShmem):' "/proc/$pid/status"
+  cat "/proc/$pid/smaps_rollup"
+  sleep 0.5
+done > boxdecode-memory.log 2> /dev/null
+wait "$pid"
+```
+
+Sampling can miss a short peak and does not identify allocation owners; use an
+allocation profiler for that. `SIMA_PERF_ITERS` and `SIMA_YOLOV8S_PERF_WARMUP`
+change the iteration and warmup counts for diagnosis only. Results with those
+changes do not qualify the baseline.
+
 ## Retain the existing evidence
 
 The performance matrix now saves complete captured stdout and stderr for every
-scenario attempt, including successful runs, malformed output, skips and
-supervisor failures. Each result's `run_meta.artifacts` points to a unique
-`scenario-logs/` directory containing:
+scenario attempt, including successful runs, failed runs, malformed output and
+supervisor failures. Current scenarios either pass or fail; the result schema
+still reads `SKIP` results saved by older matrix runs. Each result's
+`run_meta.artifacts` points to a unique `scenario-logs/` directory containing:
 
 - `stdout.log` and `stderr.log`: complete captured streams, not only their tails.
 - `invocation.json`: command, working directory, iterations, deadline and the two

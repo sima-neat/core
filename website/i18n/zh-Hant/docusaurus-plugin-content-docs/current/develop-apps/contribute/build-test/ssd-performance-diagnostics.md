@@ -29,10 +29,55 @@ Core 擁有輸出線路格式；Kernels 擁有數值操作。Scheduler 透過 Ru
 後端 p99 僅供診斷回報，沒有上限。一般吞吐量容忍度不會放寬此元件限制。
 診斷時請保持限制、測試固定資料、暖機、迭代次數與期限不變。
 
+## 檢查工作負載與記憶體限制
+
+`yolov8s_boxdecode` 會解碼已安裝的 Core 測試 extras 影像
+`tests/images/people.jpg`（640x427 BGR）。當此影像或 `SIMA_YOLO_TAR` 模型封存檔
+不存在、為空或無法讀取時，情境會失敗，絕不略過。它不會下載任何內容。先前的每週
+結果使用執行時下載的影像（通常為 1280x720）；請勿將其與已安裝影像的結果比較。
+
+只有效能矩陣會將結果與已納入版本控制的基準比較。一般指標會套用基準的 10%
+退化容忍度，因此 270,000 KB 的峰值 RSS 值只有在超過 297,000 KB 時才會失敗。
+0.85 ms 的階段 p99 上限是絕對值。CTest 項目 `yolov8s_boxdecode_perf_smoke`
+會檢查執行、輸出與元件完整性，但不會與限制比較。
+
+`rss_peak_kb` 是程序存續期間的峰值（`ru_maxrss`），在量測迴圈之後讀取。它包含
+封存檔載入、影像解碼、圖建構、暖機、量測、延遲收集以及已對映的程式庫。它無法
+指出記憶體屬於哪個配置，也不包含未對映到程序中的加速器記憶體。
+
+此情境在每週 long 套件中執行，是 `--include-long` 所選的最後一個矩陣情境。
+只比較進入點、Platform 組建、模型封存檔、影像以及 Core 執行階段與標頭都相同的
+結果。測試執行檔會以建置時的標頭編譯 `RunOptions{}` 等預設選項，因此請勿以其他
+Core 執行階段執行它。在 CI 中，矩陣步驟不設定 `SIMA_MPK_EXTRACT_ROOT` 與
+`SIMA_GST_REGISTRY_DIR`，因此模型解壓縮使用預設儲存位置，GStreamer 登錄檔使用
+`/tmp`。CTest 步驟會設定這兩個變數。
+
+若要查看哪個階段使記憶體用量增加，請在 DevKit 上執行已安裝的執行檔，並從程序
+外部取樣：
+
+```bash
+: "${CORE_TESTS:?set the installed target test directory}"
+: "${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
+"$CORE_TESTS/perf_yolov8s_boxdecode_test" > boxdecode-metrics.json &
+pid=$!
+while kill -0 "$pid" 2> /dev/null; do
+  date +%s.%N
+  grep -E '^(VmRSS|VmHWM|RssAnon|RssFile|RssShmem):' "/proc/$pid/status"
+  cat "/proc/$pid/smaps_rollup"
+  sleep 0.5
+done > boxdecode-memory.log 2> /dev/null
+wait "$pid"
+```
+
+取樣可能錯過短暫的峰值，也無法識別配置的擁有者；請改用配置分析工具。
+`SIMA_PERF_ITERS` 與 `SIMA_YOLOV8S_PERF_WARMUP` 僅供診斷時變更迭代與暖機次數。
+變更這些值的結果不能用來驗證基準。
+
 ## 保留現有證據
 
 效能矩陣現在會為每次情境嘗試保存完整擷取的 stdout 與 stderr，涵蓋成功執行、
-格式錯誤輸出、略過與監督程式失敗。每個結果的 `run_meta.artifacts` 都會指向
+失敗執行、格式錯誤輸出與監督程式失敗。目前的情境只會通過或失敗；結果結構描述
+仍可讀取舊版矩陣執行所保存的 `SKIP` 結果。每個結果的 `run_meta.artifacts` 都會指向
 唯一的 `scenario-logs/` 目錄，其中包含：
 
 - `stdout.log` 與 `stderr.log`：完整擷取的串流，不只是末尾內容。

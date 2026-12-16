@@ -31,10 +31,61 @@ Scheduler는 검증된 구성원을 Runner를 통해 제출합니다.
 백엔드 p99는 진단용으로 보고되며 제한이 없습니다. 일반 처리량 허용 오차는 이 구성 요소 제한을 확대하지 않습니다.
 진단하는 동안 제한, 픽스처, 워밍업, 반복 횟수 및 제한 시간을 그대로 유지하세요.
 
+## 워크로드와 메모리 제한 확인하기
+
+`yolov8s_boxdecode`는 설치된 Core 테스트 extras 이미지
+`tests/images/people.jpg`(640x427 BGR)를 디코딩합니다. 이 이미지나 `SIMA_YOLO_TAR`
+모델 아카이브가 없거나 비어 있거나 읽을 수 없으면 시나리오는 건너뛰지 않고
+실패합니다. 아무것도 다운로드하지 않습니다. 이전 주간 결과는 실행 시
+다운로드한 이미지(보통 1280x720)를 사용했으므로 설치된 이미지의 결과와
+비교하지 마세요.
+
+체크인된 기준과 결과를 비교하는 것은 성능 매트릭스뿐입니다. 일반 지표에는
+기준의 10% 회귀 허용 오차가 적용되므로 270,000 KB 최대 RSS 값은 297,000 KB를
+초과할 때만 실패합니다. 0.85 ms 단계 p99 제한은 절대값입니다. CTest 항목
+`yolov8s_boxdecode_perf_smoke`는 실행, 출력 및 구성 요소 완전성을 확인하지만
+제한과 비교하지는 않습니다.
+
+`rss_peak_kb`는 프로세스 수명 동안의 최대값(`ru_maxrss`)이며 측정 루프 이후에
+읽습니다. 아카이브 로드, 이미지 디코딩, 그래프 구성, 워밍업, 측정, 지연 시간
+수집 및 매핑된 라이브러리를 포함합니다. 어떤 할당이 메모리를 소유하는지는
+알려 주지 않으며, 프로세스에 매핑되지 않은 가속기 메모리는 포함하지 않습니다.
+
+이 시나리오는 주간 long 스위트에서 `--include-long`이 선택하는 마지막 매트릭스
+시나리오로 실행됩니다. 진입점, Platform 빌드, 모델 아카이브, 이미지, Core
+런타임 및 헤더가 모두 같은 결과만 비교하세요. 테스트 실행 파일은
+`RunOptions{}` 같은 기본 옵션을 빌드할 때 사용한 헤더로 컴파일하므로 다른 Core
+런타임에서 실행하지 마세요. CI의 매트릭스 단계는 `SIMA_MPK_EXTRACT_ROOT`와
+`SIMA_GST_REGISTRY_DIR`를 설정하지 않으므로 모델 추출은 기본 저장소를 사용하고
+GStreamer 레지스트리는 `/tmp`를 사용합니다. CTest 단계는 두 변수를 모두 설정합니다.
+
+어느 단계에서 메모리 사용량이 늘어나는지 확인하려면 DevKit에서 설치된 실행
+파일을 실행하고 프로세스 외부에서 샘플링하세요.
+
+```bash
+: "${CORE_TESTS:?set the installed target test directory}"
+: "${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
+"$CORE_TESTS/perf_yolov8s_boxdecode_test" > boxdecode-metrics.json &
+pid=$!
+while kill -0 "$pid" 2> /dev/null; do
+  date +%s.%N
+  grep -E '^(VmRSS|VmHWM|RssAnon|RssFile|RssShmem):' "/proc/$pid/status"
+  cat "/proc/$pid/smaps_rollup"
+  sleep 0.5
+done > boxdecode-memory.log 2> /dev/null
+wait "$pid"
+```
+
+샘플링은 짧은 최대값을 놓칠 수 있고 할당 소유자를 식별하지 못합니다. 이를
+위해서는 할당 프로파일러를 사용하세요. `SIMA_PERF_ITERS`와
+`SIMA_YOLOV8S_PERF_WARMUP`은 진단 목적으로만 반복 횟수와 워밍업 횟수를
+변경합니다. 이 값을 변경한 결과는 기준을 검증하지 않습니다.
+
 ## 기존 증거 보존하기
 
-성능 매트릭스는 이제 성공한 실행, 잘못된 출력, 건너뛰기 및 감독자 실패를 포함하여
-모든 시나리오 시도의 stdout과 stderr를 완전히 저장합니다. 각 결과의
+성능 매트릭스는 이제 성공한 실행, 실패한 실행, 잘못된 출력 및 감독자 실패를 포함하여
+모든 시나리오 시도의 stdout과 stderr를 완전히 저장합니다. 현재 시나리오는 통과하거나
+실패할 뿐이며, 결과 스키마는 이전 매트릭스 실행이 저장한 `SKIP` 결과를 계속 읽습니다. 각 결과의
 `run_meta.artifacts`는 다음을 포함하는 고유한 `scenario-logs/` 디렉터리를 가리킵니다.
 
 - `stdout.log`와 `stderr.log`: 마지막 부분만이 아닌 전체 캡처 스트림.
