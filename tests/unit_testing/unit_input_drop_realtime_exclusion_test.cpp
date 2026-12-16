@@ -95,8 +95,9 @@ void internal_overflow_is_not_reported(OverflowPolicy policy) {
       const Tensor frame =
           make_color_tensor(32, 24, ImageSpec::PixelFormat::RGB, static_cast<std::uint8_t>(i + 1));
       require(run.push("image", TensorList{frame}), "a blocking public push must be accepted");
-      // The first input is taken by the parked worker; later ones wait in its queue.
-      wait_until(
+      // The first input is taken by the parked worker; later ones wait in its queue. This only
+      // paces the loop: the barrier is the drop check after it.
+      (void)wait_until(
           [&] {
             std::lock_guard lock(target->pipeline.in_mu);
             return !target->pipeline.in_queue.empty() || target->inputs_dropped.load() > 0;
@@ -105,13 +106,29 @@ void internal_overflow_is_not_reported(OverflowPolicy policy) {
     }
     require(wait_until([&] { return target->inputs_dropped.load() > 0; }),
             "the stalled realtime target must drop an input");
+    {
+      std::lock_guard lock(drops_mu);
+      require(drops.empty(), "an internal realtime drop must not be reported to on_input_drop");
+      require(core->inputs_dropped.load() == 0,
+              "an internal realtime drop must not count as a public input drop");
+    }
+    // try_push on the same Run, still stalled, until its public input overflows: each public
+    // drop is counted and reported once, and nothing the realtime link drops is.
+    for (std::uint8_t i = 0; i < 255 && core->inputs_dropped.load() == 0; ++i) {
+      const Tensor frame = make_color_tensor(32, 24, ImageSpec::PixelFormat::RGB, i);
+      (void)run.try_push("image", TensorList{frame});
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    require(core->inputs_dropped.load() > 0, "the stalled public input must overflow");
+    std::lock_guard lock(drops_mu);
+    require(drops.size() == core->inputs_dropped.load(),
+            "every public drop must be reported once, and no internal one");
+    for (const auto& drop : drops)
+      require(drop.reason == (policy == OverflowPolicy::KeepLatest ? "overflow_keep_latest"
+                                                                   : "overflow_drop_incoming"),
+              "a public drop must carry its overflow reason");
   }
   run.close();
-
-  std::lock_guard lock(drops_mu);
-  require(drops.empty(), "an internal realtime drop must not be reported to on_input_drop");
-  require(core->inputs_dropped.load() == 0,
-          "an internal realtime drop must not count as a public input drop");
 }
 
 } // namespace

@@ -868,24 +868,29 @@ def test_model_runner_try_push_reports_input_drops(policy, submit):
   assert len(drops) == report.counters.inputs_dropped
   reason = ("overflow_keep_latest" if policy == pyneat.OverflowPolicy.KeepLatest else
             "overflow_drop_incoming")
+  # Every drop names the same admitted representation and ingress.
+  assert len({(drop.kind, drop.stream_id, drop.port_name) for drop in drops}) == 1
   for drop in drops:
     assert drop.reason == reason
     assert drop.stream_id and drop.port_name
   # Every push was either delivered or reported as dropped.
   assert len(pulled) + len(drops) == len(accepted)
+  refused_calls = [call for call, ok in enumerate(accepted) if not ok]
+  if policy == pyneat.OverflowPolicy.DropIncoming:
+    # Each refused push returned False.
+    assert len(refused_calls) == len(drops)
+  else:
+    # KeepLatest accepts every push and reports each replaced input once.
+    assert not refused_calls
   dropped = [drop.frame_id for drop in drops]
   if submit == "tensors":
     # A TensorList carries no frame ID.
     assert all(frame_id == -1 for frame_id in dropped)
     return
   assert len(set(dropped)) == len(dropped)
-  refused_calls = [call for call, ok in enumerate(accepted) if not ok]
   if policy == pyneat.OverflowPolicy.DropIncoming:
     # The refused Samples are exactly the pushes that returned False.
     assert dropped == refused_calls
-  else:
-    # KeepLatest accepts every push and reports each replaced input once.
-    assert not refused_calls
   # Every pushed Sample was either delivered or reported as dropped, never both.
   assert sorted(pulled + dropped) == list(range(len(accepted)))
 

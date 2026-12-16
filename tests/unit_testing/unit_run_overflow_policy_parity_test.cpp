@@ -628,15 +628,20 @@ void linear_bundle_reports_after_admission(simaai::neat::OverflowPolicy policy) 
 void linear_keep_latest_returns_evicted_credit() {
   using namespace simaai::neat;
   const Sample seed = make_tensor_pair(7);
+  auto lane = pipeline_internal::make_realtime_frame_credit_lane(1);
+  const auto released = [&] {
+    return lane->released_by_output.load() + lane->released_without_output.load();
+  };
   std::vector<std::int64_t> dropped;
+  bool returned_before_report = false;
   Run run = make_tensor_pair_run(seed, OverflowPolicy::KeepLatest, [&](const InputDropInfo& info) {
     dropped.push_back(info.frame_id);
+    returned_before_report = lane->gate->inflight() == 0 && released() == 1;
   });
   const auto core = std::const_pointer_cast<runtime::RunCore>(run_internal::core(run));
   require(run.try_push(seed), "warmup must be accepted");
   require_tensor_pair(run.pull_tensors(2000), 7);
 
-  auto lane = pipeline_internal::make_realtime_frame_credit_lane(1);
   require(lane->gate->try_acquire(), "the test lane must grant its credit");
   const std::uint64_t ns = pipeline_internal::next_realtime_frame_credit_namespace();
   require(pipeline_internal::register_realtime_frame_credit(ns, "stream0", 11, lane),
@@ -650,9 +655,7 @@ void linear_keep_latest_returns_evicted_credit() {
   require(lane->gate->inflight() == 1, "a queued input keeps its credit");
   require(run.try_push(make_tensor_pair(12)), "KeepLatest must accept the replacement");
   require(dropped == std::vector<std::int64_t>{11}, "the credited input must be the one evicted");
-  const auto released = [&] {
-    return lane->released_by_output.load() + lane->released_without_output.load();
-  };
+  require(returned_before_report, "the evicted input's credit must be returned before its report");
   require(lane->gate->inflight() == 0 && released() == 1,
           "the evicted input's credit must be returned once");
   timing_lock.unlock();
@@ -722,6 +725,7 @@ void linear_bundle_callback_closes_run(simaai::neat::OverflowPolicy policy,
   std::vector<std::int64_t> dropped;
   std::uint64_t dropped_at_first_report = 0;
   bool queue_lock_free = false;
+  bool retained = true;
   run = make_tensor_pair_run(seed, policy, [&](const InputDropInfo& info) {
     if (dropped.empty()) {
       if (auto core = std::const_pointer_cast<runtime::RunCore>(weak_core.lock())) {
@@ -736,6 +740,8 @@ void linear_bundle_callback_closes_run(simaai::neat::OverflowPolicy policy,
       else
         run.close();
     }
+    // The call keeps the core after the handle closed, through every later report.
+    retained = retained && !weak_core.expired();
     dropped.push_back(info.frame_id);
   });
   weak_core = run_internal::core(run);
@@ -759,14 +765,20 @@ void linear_bundle_callback_closes_run(simaai::neat::OverflowPolicy policy,
     require(dropped_at_first_report == 1, "DropIncoming must report after admission");
   }
   require(queue_lock_free, "on_input_drop must run without the input queue lock");
+  require(retained, "the try_push call must keep the core until its last report");
   require(!run && weak_core.expired(), "the Run closed by the callback must release its core");
 }
 
-// A graph-backed Run reports a Bundle's drops after admitting it and after its public-push
-// guard ended. The callback, or another thread while the callback waits, may close the Run: the
-// call keeps the core alive until it returns.
-void graph_bundle_callback_closes_run(simaai::neat::OverflowPolicy policy,
-                                      bool close_from_other_thread) {
+// A named tensor-pair input, so the Run executes as a graph.
+simaai::neat::RunOptions named_pair_run_options(simaai::neat::OverflowPolicy policy) {
+  simaai::neat::RunOptions options;
+  options.queue_depth = 1;
+  options.overflow_policy = policy;
+  options.output_memory = simaai::neat::OutputMemory::Owned;
+  return options;
+}
+
+simaai::neat::Run build_stalled_named_pair_run(const simaai::neat::RunOptions& options) {
   using namespace simaai::neat;
   InputOptions input;
   input.payload_type = PayloadType::Tensor;
@@ -775,15 +787,35 @@ void graph_bundle_callback_closes_run(simaai::neat::OverflowPolicy policy,
   Graph graph;
   graph.add(nodes::Input("in", input));
   graph.add(nodes::Output("out", OutputOptions::EveryFrame(1)));
-  RunOptions options;
-  options.queue_depth = 1;
-  options.overflow_policy = policy;
-  options.output_memory = OutputMemory::Owned;
+  Run run = graph.build(make_tensor_pair(0), options);
+  require(run_internal::core(run)->graph_execution_ != nullptr,
+          "named input fixture must run as a graph");
+  return run;
+}
+
+// Pushes without pulling until a blocking push times out, so every queue of the graph is full.
+// Returns the number of accepted pairs; the last one, `accepted - 1`, waits at the input.
+int stall_named_pair_run(simaai::neat::Run& run) {
+  int accepted = 0;
+  while (accepted < 128 && run.push("in", make_tensor_pair(accepted)))
+    ++accepted;
+  require(accepted > 0 && accepted < 128, "blocking push must time out on a full graph input");
+  return accepted;
+}
+
+// A graph-backed Run reports a Bundle's drops after admitting it and after its public-push
+// guard ended. The callback, or another thread while the callback waits, may close the Run: the
+// call keeps the core alive until it returns.
+void graph_bundle_callback_closes_run(simaai::neat::OverflowPolicy policy,
+                                      bool close_from_other_thread) {
+  using namespace simaai::neat;
+  RunOptions options = named_pair_run_options(policy);
   Run run;
   std::weak_ptr<const runtime::RunCore> weak_core;
   std::vector<std::int64_t> dropped;
   std::uint64_t dropped_at_first_report = 0;
   std::size_t pushes_in_flight_at_first_report = 1;
+  bool retained = true;
   options.on_input_drop = [&](const InputDropInfo& info) {
     if (dropped.empty()) {
       if (auto core = std::const_pointer_cast<runtime::RunCore>(weak_core.lock())) {
@@ -796,16 +828,13 @@ void graph_bundle_callback_closes_run(simaai::neat::OverflowPolicy policy,
       else
         run.close();
     }
+    // The call keeps the core after the handle closed, through every later report.
+    retained = retained && !weak_core.expired();
     dropped.push_back(info.frame_id);
   };
-  run = graph.build(make_tensor_pair(0), options);
+  run = build_stalled_named_pair_run(options);
   weak_core = run_internal::core(run);
-  require(run_internal::core(run)->graph_execution_ != nullptr,
-          "named input fixture must run as a graph");
-  int accepted = 0;
-  while (accepted < 128 && run.push("in", make_tensor_pair(accepted)))
-    ++accepted;
-  require(accepted > 0 && accepted < 128, "blocking push must time out on a full graph input");
+  const int accepted = stall_named_pair_run(run);
 
   const bool result = run.try_push("in", make_bundle({900, 901}));
   if (policy == OverflowPolicy::KeepLatest) {
@@ -820,7 +849,123 @@ void graph_bundle_callback_closes_run(simaai::neat::OverflowPolicy policy,
   }
   require(pushes_in_flight_at_first_report == 0,
           "on_input_drop must run after the public-push guard ended");
+  require(retained, "the try_push call must keep the core until its last report");
   require(!run && weak_core.expired(), "the Run closed by the callback must release its core");
+}
+
+// The first callback of a try_push calls back into its Run: a nested try_push, a pull that does
+// not wait, close_input and stop. The nested try_push reports its own drop once, from inside
+// the outer callback, and the outer call's result and records are unchanged.
+void callback_reenters_run(simaai::neat::OverflowPolicy policy, bool graph) {
+  using namespace simaai::neat;
+  const Sample seed = make_tensor_pair(7);
+  Run run;
+  std::weak_ptr<const runtime::RunCore> weak_core;
+  std::unique_lock<std::mutex> timing_lock;
+  std::vector<std::int64_t> dropped;
+  bool reentered = false;
+  bool nested_accepted = false;
+  std::uint64_t dropped_after_nested = 0;
+  const auto on_drop = [&](const InputDropInfo& info) {
+    dropped.push_back(info.frame_id);
+    if (std::exchange(reentered, true))
+      return;
+    nested_accepted =
+        graph ? run.try_push("in", make_tensor_pair(20)) : run.try_push(make_tensor_pair(20));
+    dropped_after_nested = weak_core.lock()->inputs_dropped.load();
+    (void)(graph ? run.pull_tensors("out", 0) : run.pull_tensors(0));
+    run.close_input();
+    if (timing_lock.owns_lock())
+      timing_lock.unlock();
+    run.stop();
+  };
+  int accepted = 0;
+  if (graph) {
+    RunOptions options = named_pair_run_options(policy);
+    options.on_input_drop = on_drop;
+    run = build_stalled_named_pair_run(options);
+    weak_core = run_internal::core(run);
+    accepted = stall_named_pair_run(run);
+  } else {
+    run = make_tensor_pair_run(seed, policy, on_drop);
+    weak_core = run_internal::core(run);
+    auto core = std::const_pointer_cast<runtime::RunCore>(weak_core.lock());
+    require(core->graph_execution_ == nullptr, "unnamed fixture must run as one pipeline");
+    require(run.try_push(seed), "warmup must be accepted");
+    require_tensor_pair(run.pull_tensors(2000), 7);
+    timing_lock = park_linear_input_worker(run, *core, seed);
+  }
+
+  // Linear: one free slot, so 11 is admitted and 12 overflows. Graph: the input is full, so
+  // 900 overflows (DropIncoming stops there) and 901 replaces it under KeepLatest.
+  const bool keep = policy == OverflowPolicy::KeepLatest;
+  const bool result =
+      graph ? run.try_push("in", make_bundle({900, 901})) : run.try_push(make_bundle({11, 12}));
+  std::vector<std::int64_t> expected;
+  if (graph)
+    expected = keep ? std::vector<std::int64_t>{accepted - 1, 901, 900}
+                    : std::vector<std::int64_t>{900, 20};
+  else
+    expected = keep ? std::vector<std::int64_t>{11, 12} : std::vector<std::int64_t>{12, 20};
+  require(result == keep && nested_accepted == keep,
+          "reentrant calls must not change the outer or nested admission result");
+  require(dropped == expected, "the nested drop must be reported once, inside the outer callback");
+  require(dropped_after_nested == (graph && keep ? 3U : 2U) &&
+              run_internal::stats(run).inputs_dropped == dropped.size(),
+          "each drop must be counted once");
+  run.close();
+}
+
+// An input of a new size waits for a second one before the Run applies it, and is reported
+// when the next input returns to the current size. A Run that executes as one pipeline counts
+// the waiting input in input.dropped_frames; a graph-backed Run reports 0 there. Neither is an
+// overflow drop.
+void public_format_change_statistic(bool named) {
+  using namespace simaai::neat;
+  InputOptions input;
+  input.payload_type = PayloadType::Image;
+  input.format = FormatTag::RGB;
+  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+  input.max_width = 96;
+  input.max_height = 96;
+  input.max_depth = 3;
+  Graph graph;
+  graph.add(named ? nodes::Input("in", input) : nodes::Input(input));
+  graph.add(named ? nodes::Output("out", OutputOptions::EveryFrame(8))
+                  : nodes::Output(OutputOptions::EveryFrame(8)));
+  DropLog log;
+  RunOptions options;
+  options.preset = RunPreset::Balanced;
+  options.on_input_drop = log.callback();
+  Run run = graph.build(TensorList{make_color_tensor(64, 48, ImageSpec::PixelFormat::RGB, 0x10)},
+                        options);
+  require((run_internal::core(run)->graph_execution_ != nullptr) == named,
+          "the fixture must run in the expected representation");
+  const auto frame = [](int width, int height, int id) {
+    Sample sample = tensor_to_sample(make_color_tensor(width, height, ImageSpec::PixelFormat::RGB,
+                                                       static_cast<std::uint8_t>(id)));
+    sample.frame_id = id;
+    return sample;
+  };
+  const auto push = [&](const Sample& sample) {
+    return named ? run.push("in", sample) : run.push(sample);
+  };
+  auto scope = run.start_measurement();
+  require(push(frame(64, 48, 1)), "the first input must be accepted");
+  require(push(frame(32, 24, 2)), "an input of a new size must be accepted");
+  require(push(frame(64, 48, 3)), "an input of the current size must be accepted");
+  for (int i = 0; i < 2; ++i)
+    require((named ? run.pull("out", 3000) : run.pull(3000)).has_value(),
+            "the inputs of the current size must be delivered");
+  const MeasureReport report = scope.stop();
+  const auto drops = log.snapshot();
+  require(drops.size() == 1 && drops[0].reason == "pending_regime_cancelled" &&
+              drops[0].frame_id == 2 && drops[0].width == 32 && drops[0].height == 24,
+          "the cancelled input must be reported with its own identity");
+  require(report.input.dropped_frames == (named ? 0U : 1U),
+          "input.dropped_frames counts the waiting input only on a single-pipeline Run");
+  require(report.counters.inputs_dropped == 0, "a format change is not an overflow drop");
+  run.close();
 }
 
 } // namespace
@@ -846,8 +991,12 @@ RUN_TEST("unit_run_overflow_policy_parity_test", ([] {
                linear_bundle_callback_closes_run(policy, true);
                graph_bundle_callback_closes_run(policy, false);
                graph_bundle_callback_closes_run(policy, true);
+               callback_reenters_run(policy, false);
+               callback_reenters_run(policy, true);
              }
            }
+           public_format_change_statistic(false);
+           public_format_change_statistic(true);
            linear_bundle_error_reports_dropped_prefix();
            linear_keep_latest_returns_evicted_credit();
            runner_rejects_extra_tensor_inputs();
