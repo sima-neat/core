@@ -17,6 +17,11 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/vulcan-ci.yml"
 
 
+# Standard keeps its artifact name; each sanitizer call in one run gets its own.
+MODE_DIST = ("${{ (inputs.build_mode || 'standard') == 'standard' && 'neat-core-dist' "
+             "|| format('neat-core-dist-{0}', inputs.build_mode) }}")
+
+
 def job_block(name: str) -> str:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     match = re.search(
@@ -40,13 +45,13 @@ class VulcanCiDocsOnlyTests(unittest.TestCase):
             "versioned_runner_group_prefix": "modalix-devkit-",
         })
         self.assertEqual(resolver["needs"], ["detect-changes", "resolve-vulcan-config", "build"])
-        self.assertEqual(resolver["with"]["manifest_artifact"], "neat-core-dist")
+        self.assertEqual(resolver["with"]["manifest_artifact"], MODE_DIST)
         self.assertEqual(resolver["with"]["manifest_path"], "scheduler-sdk-policy.json")
         self.assertEqual(resolver["with"]["shared_workflow_ref"], "main")
         self.assertIs(resolver["with"]["allow-version-fallback"], False)
         self.assertEqual(resolver["secrets"]["app_id"], "${{ secrets.NEAT_RELEASES_APP_ID }}")
-        self.assertIn("== 'standard'", resolver["if"])
-        self.assertIn("needs.detect-changes.outputs.docs_only != 'true'", resolver["if"])
+        # Sanitizer builds resolve their DevKit with the same resolver, from their own build.
+        self.assertEqual(resolver["if"], "${{ needs.detect-changes.outputs.docs_only != 'true' }}")
         devkit = yaml.safe_load(job_block("test-devkit-shard"))
         self.assertEqual(devkit["runs-on"]["group"],
                          "${{ needs.resolve-test-runner.outputs.modalix_runner_group }}")
@@ -54,7 +59,7 @@ class VulcanCiDocsOnlyTests(unittest.TestCase):
     def test_devkit_target_uses_dependency_sdk_policy(self) -> None:
         resolver = yaml.safe_load(job_block("resolve-test-runner"))
         dependencies = json.loads((ROOT / "deps/manifest.json").read_text())
-        self.assertEqual(resolver["with"]["manifest_artifact"], "neat-core-dist")
+        self.assertEqual(resolver["with"]["manifest_artifact"], MODE_DIST)
         self.assertEqual(resolver["with"]["manifest_path"], "scheduler-sdk-policy.json")
         self.assertNotIn("elxr_version", dependencies)
         self.assertEqual(dependencies["scheduler"], {"policy": "snap"})
@@ -219,6 +224,113 @@ class VulcanCiDocsOnlyTests(unittest.TestCase):
         self.assertTrue(any(step.get("if") == "${{ always() }}" for step in cleanup))
         self.assertTrue(any(step.get("uses", "").startswith("actions/upload-artifact@")
                             and step.get("if") == "${{ always() }}" for step in hardware["steps"]))
+
+
+
+def sanitizer_step(name: str) -> dict:
+    steps = yaml.safe_load(job_block("test-sanitizer"))["steps"]
+    [step] = [step for step in steps if step.get("name") == name]
+    return step
+
+
+def run_step(step: dict, cwd: Path, env: dict) -> subprocess.CompletedProcess:
+    # The shell GitHub uses for a run step on Linux.
+    return subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+                          cwd=cwd, env={"PATH": f"{cwd / 'bin'}:/usr/bin:/bin", **env},
+                          text=True, capture_output=True)
+
+
+def stub(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/bash\n" + text)
+    path.chmod(0o755)
+
+
+class SanitizerLaneTests(unittest.TestCase):
+    def test_each_mode_builds_publishes_and_tests_its_own_package(self) -> None:
+        build = yaml.safe_load(job_block("build"))
+        publish = yaml.safe_load(job_block("publish-vulcan-artifacts"))
+        self.assertEqual(build["with"]["artifact_name"], MODE_DIST)
+        self.assertEqual(publish["with"]["artifact_pattern"], MODE_DIST)
+        self.assertEqual(publish["with"]["artifact_folder"],
+                         "${{ (inputs.build_mode || 'standard') == 'standard' && '.' "
+                         "|| format('core-{0}', inputs.build_mode) }}")
+        sanitizer = yaml.safe_load(job_block("test-sanitizer"))
+        self.assertEqual(sanitizer["needs"],
+                         ["resolve-vulcan-config", "resolve-test-runner", "publish-vulcan-artifacts"])
+        self.assertIn("(inputs.build_mode == 'asan-ubsan' || inputs.build_mode == 'tsan')", sanitizer["if"])
+        self.assertEqual(sanitizer["runs-on"]["group"],
+                         "${{ needs.resolve-test-runner.outputs.modalix_runner_group }}")
+        # The same firmware guard as the standard DevKit shards, before anything is installed.
+        self.assertEqual(sanitizer["steps"][0], yaml.safe_load(job_block("test-devkit-shard"))["steps"][0])
+        self.assertEqual(sanitizer_step("Download this run's sanitizer package")["with"]["name"],
+                         "neat-core-dist-${{ inputs.build_mode }}")
+        self.assertEqual(sanitizer_step("Prepare ResNet-50 package")["if"],
+                         "${{ inputs.build_mode == 'asan-ubsan' }}")
+        self.assertEqual(sanitizer_step("Run sanitizer gate")["run"],
+                         'bash scripts/ci/run_sanitizer_gate.sh --mode "${BUILD_MODE}" '
+                         '--test-dir "$(cat _work/test_dir.txt)"')
+        caller = yaml.safe_load((ROOT / ".github/workflows/sanitizers.yml").read_text())
+        matrix = caller["jobs"]["sanitizer"]
+        self.assertEqual(matrix["strategy"], {"fail-fast": False,
+                                              "matrix": {"build_mode": ["asan-ubsan", "tsan"]}})
+        self.assertEqual(matrix["uses"], "./.github/workflows/vulcan-ci.yml")
+        self.assertEqual(matrix["secrets"], "inherit")
+        # A called workflow cannot gain permissions that its caller does not grant.
+        self.assertEqual(caller["permissions"], yaml.safe_load(WORKFLOW.read_text())["permissions"])
+        self.assertFalse((ROOT / ".github/workflows/vulcan-fuzz-nightly.yml").exists())
+
+    def test_install_reads_only_this_runs_publication(self) -> None:
+        step = sanitizer_step("Install this run's sanitizer publication")
+        for mode in ("asan-ubsan", "tsan"):
+            for published, curl_status, installed in (("this run", 0, True), ("older build", 0, False),
+                                                      ("", 22, False)):
+                with self.subTest(mode=mode, published=published, curl_status=curl_status), \
+                        tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    calls = root / "calls"
+                    stub(root / "bin/curl", f'echo "curl $*" >> {calls}\n'
+                         f'[[ {curl_status} == 0 ]] || exit {curl_status}\n'
+                         f'printf "%s" "{published}" > "${{@: -1}}"\n')
+                    stub(root / "bin/sima-cli", f'echo "sima-cli $*" >> {calls}\n')
+                    (root / "_work/producer").mkdir(parents=True)
+                    (root / "_work/producer/metadata-all.json").write_text("this run")
+                    result = run_step(step, root, {
+                        "ARTIFACT_BASE_URL": "https://artifacts.example/", "BUILD_MODE": mode,
+                        "GITHUB_REF_NAME": "feature/x", "GITHUB_SHA": "0123456789ab" + "c" * 28})
+                    url = f"https://artifacts.example/core/feature%252Fx/0123456789ab/core-{mode}/metadata-all.json"
+                    log = calls.read_text()
+                    self.assertIn(f"curl -fsSL {url} -o _work/published-metadata-all.json", log)
+                    self.assertEqual(result.returncode == 0, installed, result.stderr)
+                    self.assertEqual(f"sima-cli install -m {url}" in log, installed)
+                    if published == "older build":
+                        self.assertIn(f"is not this run's {mode} package", result.stderr)
+
+    def test_installed_package_must_carry_the_modes_instrumentation(self) -> None:
+        step = sanitizer_step("Locate installed tests and check instrumentation")
+        markers = {"asan-ubsan": "__asan_init __ubsan_handle_add_overflow", "tsan": "__tsan_init"}
+        for mode in ("asan-ubsan", "tsan"):
+            for built, accepted in (("asan-ubsan", mode == "asan-ubsan"), ("tsan", mode == "tsan"),
+                                    ("asan-only", False)):
+                with self.subTest(mode=mode, built=built), tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    tests = root / "sima-neat-extras/lib/sima-neat/tests"
+                    tests.mkdir(parents=True)
+                    (tests / "CTestTestfile.cmake").write_text("")
+                    content = "__asan_init" if built == "asan-only" else markers[built]
+                    library = root / "usr/lib/libsima_neat.so.8"
+                    library.parent.mkdir(parents=True)
+                    for path in (library, tests / "unit_builder_test",
+                                 tests / "graph_validate_report_regression_test"):
+                        path.write_text(f"ELF {content}\n")
+                    stub(root / "bin/ldd", f'echo "libsima_neat.so.8 => {library} (0x0)"\n')
+                    (root / "_work").mkdir()
+                    result = run_step(step, root, {"BUILD_MODE": mode, "GITHUB_WORKSPACE": str(root)})
+                    self.assertEqual(result.returncode == 0, accepted, result.stdout + result.stderr)
+                    if accepted:
+                        self.assertEqual((root / "_work/test_dir.txt").read_text().strip(), str(tests))
+                    else:
+                        self.assertIn(f"this is not a {mode} build", result.stderr)
 
 
 if __name__ == "__main__":

@@ -44,9 +44,10 @@ def test_dependency_dag_and_publication_gate():
     assert 'code-hygiene' in needs('publish-vulcan-artifacts')
     gate = job('publish-vulcan-artifacts')
     assert "needs.build.result == 'success'" in gate
-    assert "== 'fuzz' || needs.code-hygiene.result == 'success'" in gate
+    assert "== 'tsan' || needs.code-hygiene.result == 'success'" in gate
     assert 'publish-vulcan-artifacts' in needs('plan-devkit-tests')
     assert {'plan-devkit-tests', 'test-devkit-shard'} <= set(needs('test-devkit'))
+    assert {'publish-vulcan-artifacts', 'resolve-test-runner'} <= set(needs('test-sanitizer'))
 
 
 def test_hygiene_uses_vulcan_native_ubuntu_arm64_runner():
@@ -75,7 +76,8 @@ def test_build_tooling_runs_alongside_compilation_and_gates_publication():
     assert 'continue-on-error' not in job('build-tooling-tests')
 
 
-@pytest.mark.parametrize('mode', ['standard', 'fuzz'])
+# Hygiene runs for standard builds only; an unknown mode must never publish.
+@pytest.mark.parametrize('mode', ['standard', 'asan-ubsan', 'tsan', 'fuzz'])
 @pytest.mark.parametrize('outcome', ['success', 'failure', 'cancelled', 'skipped'])
 @pytest.mark.parametrize('validation_only', [False, True])
 def test_core_publication_requires_tooling_success_in_every_build_mode(mode, outcome, validation_only):
@@ -85,13 +87,13 @@ def test_core_publication_requires_tooling_success_in_every_build_mode(mode, out
         'always()': True, 'inputs.validation_only': validation_only,
         'needs.build.result': 'success', 'needs.build-tooling-tests.result': outcome,
         'inputs.build_mode': mode,
-        'needs.code-hygiene.result': 'skipped' if mode == 'fuzz' else 'success',
+        'needs.code-hygiene.result': 'success' if mode == 'standard' else 'skipped',
     }
     for key, value in values.items():
         expression = expression.replace(key, repr(value))
     expression = expression.replace('&&', ' and ').replace('||', ' or ').replace('!', ' not ')
     assert bool(eval(expression, {'__builtins__': {}}, {})) is (
-        outcome == 'success' and not validation_only)
+        outcome == 'success' and not validation_only and mode != 'fuzz')
 
 
 @pytest.mark.parametrize('outcome', ['success', 'failure', 'cancelled', 'skipped'])

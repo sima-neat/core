@@ -3,8 +3,6 @@ self-hosted-runner:
   labels:
     - argodvt2
     - cutting-edge
-    - dvt-3
-    - elxr-sdk
     - modalix
     - pcie
     - rtsp

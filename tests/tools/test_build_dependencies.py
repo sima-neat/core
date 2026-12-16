@@ -6,6 +6,7 @@ import json
 import os
 import platform
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -81,7 +82,7 @@ int main() {
         values = {name: 'OFF' for name in (
             'BUILD_TESTS', 'BUILD_TUTORIALS', 'BUILD_PYTHON', 'STRICT_WARNINGS',
             'SIMA_ENABLE_ASAN', 'SIMA_ENABLE_UBSAN', 'SIMA_ENABLE_TSAN',
-            'SIMANEAT_SANITIZER_GATE_ONLY_EXTRAS', 'BUILD_FUZZ',
+            'BUILD_FUZZ',
             'SKIP_NEAT_LLIMA', 'SIMANEAT_SCCACHE_ACTIVE', 'BUILD_DOCS', 'DOCS_ONLY')}
         values.update(BUILD_DIR=str(self.root / 'build'), BUILD_TYPE='Release',
                       NEAT_PACKAGE_BUILDINFO_JSON='', NEAT_BACKEND_DIR=str(self.root / 'deps'),
@@ -499,7 +500,7 @@ select_and_normalize_local_artifact_paths
         values = {name: 'OFF' for name in (
             'BUILD_TESTS', 'BUILD_TUTORIALS', 'BUILD_PYTHON', 'STRICT_WARNINGS',
             'SIMA_ENABLE_ASAN', 'SIMA_ENABLE_UBSAN', 'SIMA_ENABLE_TSAN',
-            'SIMANEAT_SANITIZER_GATE_ONLY_EXTRAS', 'BUILD_FUZZ',
+            'BUILD_FUZZ',
             'SKIP_NEAT_LLIMA', 'ELXR_SDK', 'SIMANEAT_SCCACHE_ACTIVE')}
         values.update(BUILD_DIR=str(self.root / 'reused-build'), BUILD_TYPE='Release',
                       BUILD_DOCS='ON', NEAT_PACKAGE_BUILDINFO_JSON='',
@@ -537,6 +538,20 @@ select_and_normalize_local_artifact_paths
                  "activate_elxr_build_env_if_needed", "prepare_scheduler_sdk", "build_dependencies.py prepare",
                  "ensure_neat_llima", "configure_cmake")
         self.assertEqual([main.index(step) for step in order], sorted(main.index(step) for step in order))
+
+    def test_sanitizer_packages_keep_tutorials_in_either_argument_order(self):
+        # Only the tutorial tree installs the root build.sh and the tutorial CTest file a package needs.
+        script = (shell_function('parse_args') + '\nBUILD_TUTORIALS=OFF\nBUILD_SANITIZER_MODE=""\n'
+                  'parse_args "$@"\nprintf "%s %s\\n" "$BUILD_TUTORIALS" "$BUILD_SANITIZER_MODE"\n')
+        for mode in ('asan-ubsan', 'tsan'):
+            for args in (['--all', f'--{mode}'], [f'--{mode}', '--all']):
+                with self.subTest(args=args):
+                    result = subprocess.run(['bash', '-c', script, 'build.sh', *args],
+                                            text=True, capture_output=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), f'ON {mode}')
+        self.assertEqual(re.findall(r'^\s*BUILD_TUTORIALS=OFF$', (ROOT / 'build.sh').read_text(), re.M),
+                         ['BUILD_TUTORIALS=OFF'])
 
 
 if __name__ == "__main__":

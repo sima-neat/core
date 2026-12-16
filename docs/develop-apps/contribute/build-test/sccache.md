@@ -137,7 +137,7 @@ The namespace deliberately includes:
 - `sccache-v1`: cache schema, allowing an intentional global reset
 - architecture: prevents arm64 and x86-64 compiler outputs from mixing
 - SDK cache identity: prevents incompatible SDK/toolchain outputs from mixing
-- build mode: keeps standard and fuzz instrumentation separate
+- build mode: keeps standard and sanitizer instrumentation separate
 - protected base branch: prevents `develop` and `main` from writing the same namespace
 
 The S3 bucket is private, encrypted with its own KMS key, and separate from the

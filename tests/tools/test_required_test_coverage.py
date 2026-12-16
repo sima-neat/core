@@ -643,3 +643,57 @@ set_tests_properties(selected PROPERTIES FIXTURES_REQUIRED example)
     # The preflight changed neither registration nor the real execution command.
     after = json.loads(subprocess.check_output(command, text=True))
     assert {test['name'] for test in after['tests']} == {'setup', 'selected', 'cleanup'}
+
+
+FAKE_CTEST = '''import json, os, re, sys
+args = sys.argv[1:]
+names = re.fullmatch(r'\\^\\((.*)\\)\\$', args[args.index('-R') + 1])[1].split('|')
+if '--show-only=json-v1' in args:
+    print(json.dumps({'tests': [{'name': name} for name in names]}))
+    raise SystemExit(0)
+result = os.environ['FIXTURE_RESULT']
+cases = []
+for index, name in enumerate(names):
+    if index or result == 'pass':
+        cases.append(f'<testcase name="{name}" status="run"/>')
+    elif result == 'skip':
+        cases.append(f'<testcase name="{name}" status="notrun"><skipped/></testcase>')
+    else:
+        text = 'WARNING: ThreadSanitizer: data race' if result == 'sanitizer' else 'expected 2, got 3'
+        cases.append(f'<testcase name="{name}" status="fail"><failure/><system-out>{text}</system-out></testcase>')
+with open(args[args.index('--output-junit') + 1], 'w') as output:
+    output.write('<testsuite>' + ''.join(cases) + '</testsuite>')
+raise SystemExit(8 if result in ('sanitizer', 'functional') else 0)
+'''
+
+
+@pytest.mark.parametrize('mode,count', [('asan-ubsan', 38), ('tsan', 10)])
+@pytest.mark.parametrize('result', ['pass', 'skip', 'sanitizer', 'functional'])
+def test_sanitizer_gate_accepts_only_every_selected_test_passed(tmp_path, mode, count, result):
+    # A copy of the gate and its verifier, so the per-mode JUnit file lands in tmp_path.
+    for relative in ('scripts/ci/run_sanitizer_gate.sh', 'tools/ci/verify_ctest_exact_selection.py',
+                     'tools/ci/check_test_coverage.py'):
+        (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / relative).write_text((ROOT / relative).read_text())
+    (tmp_path / 'bin').mkdir()
+    (tmp_path / 'bin/ctest').write_text(f'#!{sys.executable}\n' + FAKE_CTEST)
+    (tmp_path / 'bin/ctest').chmod(0o755)
+    tests = tmp_path / 'extras/lib/sima-neat/tests'
+    tests.mkdir(parents=True)
+    (tests / 'CTestTestfile.cmake').write_text('add_test(t "/runner/core/build/tests/unit_builder_test")\n')
+    completed = subprocess.run(
+        ['bash', str(tmp_path / 'scripts/ci/run_sanitizer_gate.sh'), '--mode', mode, '--test-dir', str(tests)],
+        text=True, capture_output=True,
+        env={**os.environ, 'PATH': f'{tmp_path / "bin"}:{os.environ["PATH"]}', 'FIXTURE_RESULT': result})
+    output = completed.stdout + completed.stderr
+    # Installed tests run from the install, not from the producer's build tree.
+    assert (tests / 'CTestTestfile.cmake').read_text() == f'add_test(t "{tests}/unit_builder_test")\n'
+    assert (tmp_path / f'_work/sanitizer-{mode}.xml').is_file()
+    assert (completed.returncode == 0) is (result == 'pass'), output
+    if result == 'pass':
+        assert f'[sanitizer-gate] {mode}: all {count} tests passed.' in output
+    elif result == 'skip':
+        assert '[sanitizer-gate] not run: ' in output and 'Required tests did not pass' in output
+    else:
+        kind = 'sanitizer report' if result == 'sanitizer' else 'functional failure'
+        assert f'[sanitizer-gate] {kind}: ' in output

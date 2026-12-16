@@ -328,7 +328,8 @@ def test_cloudfront_invalidation_encodes_s3_branch_keys(tmp_path):
     ('push', 'refs/tags/nightly', 'standard', False, '', False, False, True, False),
     ('workflow_dispatch', 'refs/tags/v0.6.0', 'standard', False, '', False, False, True, True),
     ('workflow_dispatch', 'refs/tags/v0.6.0', 'standard', True, '', False, False, True, False),
-    ('workflow_dispatch', 'refs/tags/v0.6.0', 'fuzz', False, '', False, False, True, False),
+    ('workflow_dispatch', 'refs/tags/v0.6.0', 'asan-ubsan', False, '', False, False, True, False),
+    ('workflow_dispatch', 'refs/tags/v0.6.0', 'tsan', False, '', False, False, True, False),
     ('workflow_dispatch', 'refs/tags/v0.6.0', 'standard', False, '123', False, False, True, False),
     ('workflow_dispatch', 'refs/tags/v0.6.0', 'standard', False, '', True, False, True, False),
     ('workflow_dispatch', 'refs/tags/v0.6.0', 'standard', False, '', False, True, True, False),
@@ -341,7 +342,8 @@ def test_cloudfront_invalidation_encodes_s3_branch_keys(tmp_path):
     ('workflow_dispatch', 'refs/heads/develop', 'standard', False, '', False, False, True, True),
     ('workflow_dispatch', 'refs/heads/main', 'standard', False, '', False, False, True, False),
     ('push', 'refs/heads/main', 'standard', False, '', False, False, True, False),
-    ('push', 'refs/heads/develop', 'fuzz', False, '', False, False, True, False),
+    ('push', 'refs/heads/develop', 'asan-ubsan', False, '', False, False, True, False),
+    ('push', 'refs/heads/develop', 'tsan', False, '', False, False, True, False),
     ('push', 'refs/heads/develop', 'standard', True, '', False, False, True, False),
     ('push', 'refs/heads/develop', 'standard', False, '123', False, False, True, False),
     ('push', 'refs/heads/develop', 'standard', False, '', True, False, True, False),
@@ -373,7 +375,8 @@ def test_automatic_develop_and_release_publication_gate(event, ref, mode, valida
     assert job['with'] == {'source_run_id': "${{ format('{0}', github.run_id) }}",
                            'publish_branch': True, 'validation_only': False}
     # Every standard job gates automatic publication, including optional hardware.
-    standard_jobs = set(caller['jobs']) - {'validate-offline', 'publish-offline-develop', 'validation-complete'}
+    standard_jobs = set(caller['jobs']) - {'validate-offline', 'publish-offline-develop', 'validation-complete',
+                                           'test-sanitizer'}
     assert set(job['needs']) == standard_jobs
 
 

@@ -147,6 +147,23 @@ if [[ "${SKIP_BUILD}" == "1" ]]; then
     exit 1
   fi
   PREFLIGHT_DIR="${TEST_DIR}"
+  if [[ "${TEST_DIR}" == */lib/sima-neat/tests ]]; then
+    # Installed extras keep the producer's build-tree paths; point them at this install.
+    EXTRAS_LIB_DIR="${TEST_DIR%/tests}"
+    mapfile -t REBASE_FILES < <(find "${EXTRAS_LIB_DIR}" -type f -name CTestTestfile.cmake | sort)
+    if [[ "${#REBASE_FILES[@]}" -eq 0 ]]; then
+      echo "[sanitizer-gate] setup failure: no CTestTestfile.cmake under ${EXTRAS_LIB_DIR}." >&2
+      exit 1
+    fi
+    sed -E -i \
+      -e "s|/[^\"[:space:]]*/build/tests/|${TEST_DIR}/|g" \
+      -e "s|/[^\"[:space:]]*/build/tutorials/|${EXTRAS_LIB_DIR}/tutorials/|g" \
+      "${REBASE_FILES[@]}"
+    if grep -nE '/build/(tests|tutorials)/' "${REBASE_FILES[@]}" >&2; then
+      echo "[sanitizer-gate] setup failure: build-tree paths remain in the installed CTest files above." >&2
+      exit 1
+    fi
+  fi
 else
   if [[ "${MODE}" == "asan-ubsan" ]]; then
     cmake -S . -B "${BUILD_DIR}" \
@@ -176,7 +193,43 @@ fi
 
 python3 tools/ci/verify_ctest_exact_selection.py --test-dir "${TEST_DIR}" --regex "${regex}"
 
-echo "[sanitizer-gate] running tests..."
-ctest --test-dir "${TEST_DIR}" --output-on-failure --no-tests=error -R "${regex}"
+# CTest resolves a relative JUnit path against the test directory; keep one absolute file per mode.
+JUNIT="${ROOT_DIR}/_work/sanitizer-${MODE}.xml"
+mkdir -p "$(dirname "${JUNIT}")"
+rm -f "${JUNIT}"
+echo "[sanitizer-gate] running ${#TESTS[@]} tests; results in ${JUNIT}"
+ctest_rc=0
+ctest --test-dir "${TEST_DIR}" --output-on-failure --no-tests=error -R "${regex}" \
+  --output-junit "${JUNIT}" || ctest_rc=$?
+if [[ ! -s "${JUNIT}" ]]; then
+  echo "[sanitizer-gate] setup failure: CTest exited ${ctest_rc} without writing ${JUNIT}." >&2
+  exit 1
+fi
 
-echo "[sanitizer-gate] ${MODE} passed."
+# Name each test that did not pass: sanitizer report, functional failure or not run.
+python3 - "${JUNIT}" <<'PYCLASSIFY'
+import sys
+import xml.etree.ElementTree as ET
+
+markers = ('ERROR: AddressSanitizer', 'ERROR: LeakSanitizer', 'WARNING: ThreadSanitizer',
+           'runtime error:')
+for case in ET.parse(sys.argv[1]).getroot().iter('testcase'):
+    if case.get('status') == 'run' and case.find('failure') is None:
+        continue
+    if case.find('failure') is None:
+        kind = 'not run'
+    elif any(marker in ''.join(case.itertext()) for marker in markers):
+        kind = 'sanitizer report'
+    else:
+        kind = 'functional failure'
+    print(f"[sanitizer-gate] {kind}: {case.get('name')} (status {case.get('status')})")
+PYCLASSIFY
+
+# CTest exits 0 when a test skips; the results must show that every selected ID passed.
+python3 tools/ci/verify_ctest_exact_selection.py --test-dir "${TEST_DIR}" --regex "${regex}" --junit "${JUNIT}"
+if [[ "${ctest_rc}" -ne 0 ]]; then
+  echo "[sanitizer-gate] ${MODE}: CTest exited ${ctest_rc}." >&2
+  exit "${ctest_rc}"
+fi
+
+echo "[sanitizer-gate] ${MODE}: all ${#TESTS[@]} tests passed."
