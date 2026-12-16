@@ -102,6 +102,20 @@ int main() {
     require(sample.pts_ns == 100 && sample.dts_ns == 200 && sample.duration_ns == 300,
             "encoded Sample timestamps mismatch");
 
+    // #1940: gst_caps_to_string() writes the field type, `encoding-name=(string)H264`.
+    for (const auto& [name, codec] : {std::pair{"H264", EncodedSpec::Codec::RTP_H264},
+                                      std::pair{"H265", EncodedSpec::Codec::RTP_H265}}) {
+      const std::string plain = std::string("application/x-rtp,media=video,encoding-name=") + name;
+      GstCaps* rtp_caps = gst_caps_from_string(plain.c_str());
+      require(rtp_caps != nullptr, "failed to parse RTP caps");
+      gchar* serialized = gst_caps_to_string(rtp_caps);
+      const std::string typed = serialized;
+      g_free(serialized);
+      gst_caps_unref(rtp_caps);
+      require(caps_to_codec(plain) == codec, "RTP caps codec mismatch: " + plain);
+      require(caps_to_codec(typed) == codec, "serialized RTP caps codec mismatch: " + typed);
+    }
+
     const std::string h264_caps = "video/x-h264,stream-format=(string)byte-stream,"
                                   "alignment=(string)au,parsed=(boolean)true";
     const std::string jpeg_caps = "image/jpeg,width=(int)16,height=(int)16";

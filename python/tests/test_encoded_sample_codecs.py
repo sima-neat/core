@@ -24,9 +24,15 @@ DATA = b"\x00\x00\x00\x01\x67"
      "RTP_H264"),
     ("application/x-rtp,media=video,encoding-name=H265", pyneat.EncodedCodec.RTP_H265,
      "RTP_H265"),
+    # #1940: the form gst_caps_to_string() writes.
+    ("application/x-rtp, media=(string)video, encoding-name=(string)H264",
+     pyneat.EncodedCodec.RTP_H264, "RTP_H264"),
+    ("application/x-rtp, media=(string)video, encoding-name=(string)H265",
+     pyneat.EncodedCodec.RTP_H265, "RTP_H265"),
     ("image/jpeg,width=(int)16,height=(int)16", pyneat.EncodedCodec.JPEG, "JPEG"),
     ("video/x-vp8", pyneat.EncodedCodec.UNKNOWN, ""),
-], ids=["h264", "h265_upper_case", "rtp_h264", "rtp_h265", "jpeg", "unknown"])
+], ids=["h264", "h265_upper_case", "rtp_h264", "rtp_h265", "rtp_h264_typed", "rtp_h265_typed",
+        "jpeg", "unknown"])
 def test_codec_and_tag_follow_the_caps(caps, codec, tag):
   sample = pyneat.make_encoded_sample(DATA, caps)
   assert sample.kind == pyneat.SampleKind.TensorSet

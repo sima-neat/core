@@ -35,10 +35,15 @@ const char* short_tag_for_codec(simaai::neat::EncodedSpec::Codec codec) {
 simaai::neat::EncodedSpec::Codec caps_to_codec(const std::string& caps_string) {
   const std::string caps = lower_copy(caps_string);
   const bool is_rtp = (caps.find("application/x-rtp") != std::string::npos);
-  if (is_rtp && caps.find("encoding-name=h264") != std::string::npos) {
+  // gst_caps_to_string() writes the field type: encoding-name=(string)H264.
+  const auto rtp_encoding = [&](const std::string& name) {
+    return is_rtp && (caps.find("encoding-name=" + name) != std::string::npos ||
+                      caps.find("encoding-name=(string)" + name) != std::string::npos);
+  };
+  if (rtp_encoding("h264")) {
     return simaai::neat::EncodedSpec::Codec::RTP_H264;
   }
-  if (is_rtp && caps.find("encoding-name=h265") != std::string::npos) {
+  if (rtp_encoding("h265")) {
     return simaai::neat::EncodedSpec::Codec::RTP_H265;
   }
   if (caps.find("video/x-h264") != std::string::npos) {
