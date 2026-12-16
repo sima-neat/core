@@ -185,6 +185,26 @@ def test_walkthrough_segments_pair_across_languages() -> None:
       )
 
 
+def test_walkthrough_002_python_pull_reads_tensor_set() -> None:
+  """Tutorial 002 pulls a tensor set, whose `sample.tensor` is None, so the
+  Python pull-results prose must use `sample.tensors[0]` like the script's
+  `first_tensor` (core#1859). The tutorial generator keeps the translations'
+  code spans identical to these."""
+  folder = TUTORIALS_ROOT / "002_run_inference_async"
+  assert "return sample.tensors[0]" in _tutorial_script_path(folder).read_text()
+
+  readme_text = (folder / "README.md").read_text()
+  step = re.search(
+      r"\{#step-pull-results\}(.*?)(?=^#{2,3} )", readme_text, re.DOTALL | re.MULTILINE
+  )
+  assert step, "002 README has no {#step-pull-results} section"
+  python = re.search(r"^\*\*Python:\*\*(.*)$", step.group(1), re.MULTILINE)
+  assert python, "002 pull-results step has no **Python:** paragraph"
+  spans = re.findall(r"`([^`]+)`", python.group(1))
+  assert not [s for s in spans if s.startswith("sample.tensor.")], spans
+  assert [s for s in spans if s.startswith("sample.tensors[0]")], spans
+
+
 def test_ctested_python_usage_comments_use_current_script_names() -> None:
   ctested_chapters = _ctested_chapters()
   for _, py_path in _tutorial_py_files():
