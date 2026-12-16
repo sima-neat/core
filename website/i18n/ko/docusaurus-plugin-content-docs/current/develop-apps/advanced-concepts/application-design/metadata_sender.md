@@ -19,7 +19,7 @@ slug: /develop-apps/advanced-concepts/metadata_sender
 - 필수 최상위 필드: `type`, `data`
 - 최대 논리적 페이로드: 65,507바이트
 
-`MetadataSender`는 생성 시 채널 포트가 1부터 65535까지의 범위를 벗어나면 이를 거부합니다. C++에서는 `ok()`가 `false`를 반환하고 생성자의 `err` 문자열에 이유가 담깁니다. Python에서는 `pyneat.MetadataSender(...)`가 `RuntimeError`를 발생시킵니다.
+`metadata_port_base + channel`이 1부터 65535까지의 범위를 벗어나면 송신자 생성이 실패합니다. C++에서는 `ok()`가 `false`를 반환하고 `err`에 이유가 담깁니다. Python에서는 `pyneat.MetadataSender(...)`가 `RuntimeError`를 발생시킵니다.
 
 `MetadataSender`는 각 UDP 페이로드를 1200바이트 이하로 유지합니다. 최대 1200바이트까지의 JSON 페이로드는 변경되지 않은 하나의 데이터그램으로 유지됩니다. 더 큰 페이로드는 다음 12바이트 이진 헤더를 사용하여 청크로 분할됩니다.
 

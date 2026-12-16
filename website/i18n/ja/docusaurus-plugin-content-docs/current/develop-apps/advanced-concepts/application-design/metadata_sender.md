@@ -19,7 +19,7 @@ slug: /develop-apps/advanced-concepts/metadata_sender
 - 必須の最上位フィールド：`type`、`data`
 - 最大論理ペイロード：65,507バイト
 
-`MetadataSender`は、作成時にチャネルポートが1～65535の範囲外であれば拒否します。C++では`ok()`が`false`を返し、コンストラクターの`err`文字列に理由が設定されます。Pythonでは`pyneat.MetadataSender(...)`が`RuntimeError`を送出します。
+`metadata_port_base + channel`が1～65535の範囲外の場合、送信側の作成は失敗します。C++では`ok()`が`false`を返し、`err`に理由が設定されます。Pythonでは`pyneat.MetadataSender(...)`が`RuntimeError`を送出します。
 
 `MetadataSender`は、各UDPペイロードを1200バイト以下に保ちます。1200バイトまでのJSONペイロードは、変更されていない1つのデータグラムのままです。より大きなペイロードは、この12バイトのバイナリヘッダーを持つチャンクに分割されます。
 
