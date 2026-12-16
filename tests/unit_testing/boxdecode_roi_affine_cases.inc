@@ -87,16 +87,16 @@ CompiledBoxDecodeContract roi_heads(CompiledBoxDecodeContract heads) {
   }
   return heads;
 }
-// The compiled Preproc that precedes BoxDecode: 1280x720 RGB into 640x640.
-CompiledNodeContract roi_preproc(ResizeMode mode) {
+// The compiled Preproc that precedes BoxDecode: 1280x720 RGB into the model canvas.
+CompiledNodeContract roi_preproc(ResizeMode mode, int side) {
   PreprocOptions options;
   options.set_input_shape({720, 1280, 3});
   options.input_img_type = options.output_img_type = "RGB";
-  options.set_output_shape({640, 640, 3});
+  options.set_output_shape({side, side, 3});
   options.resize_mode = mode;
   options.aspect_ratio = mode == ResizeMode::Letterbox;
-  options.scaled_width = mode == ResizeMode::Letterbox ? 640 : 640;
-  options.scaled_height = mode == ResizeMode::Letterbox ? 360 : 640;
+  options.scaled_width = side;
+  options.scaled_height = mode == ResizeMode::Letterbox ? side * 9 / 16 : side;
   options.output_dtype = "BF16";
   options.tessellate = false;
   options.single_output_handoff = true;
@@ -114,7 +114,7 @@ struct RoiRun {
 std::unique_ptr<RoiRun> admit_roi(const CompiledBoxDecodeContract& heads, ResizeMode preproc_mode,
                                   const BoxDecodeGeometryOptions& geometry,
                                   std::optional<ResizeMode> resize = std::nullopt) {
-  auto preproc = std::make_shared<CompiledNodeContract>(roi_preproc(preproc_mode));
+  auto preproc = std::make_shared<CompiledNodeContract>(roi_preproc(preproc_mode, geometry.model_width));
   auto producer = std::make_shared<CompiledNodeContract>();
   producer->logical_stage_id = "roi_head_producer";
   producer->kernel.emplace();
@@ -396,6 +396,67 @@ void roi_pose_seg_known_point() {
               (token + ": the mask fixture decoded an empty mask").c_str());
       require(whole_masks == first_masks && whole_masks == second_masks,
               (token + ": masks changed with the ROI; they stay in model space").c_str());
+    }
+  }
+}
+
+void roi_auxiliary_variants(CompiledBoxDecodeContract heads) {
+  heads = roi_heads(std::move(heads));
+  const BoxDecodeGeometryOptions geometry{640, 640, 0, 0, ResizeMode::Letterbox};
+  auto run = admit_roi(heads, ResizeMode::Letterbox, geometry);
+  const auto select = [&](const RoiFrame& frame) {
+    auto result = select_frame(*run, roi_carrier(frame).get());
+    if (const auto* error = std::get_if<c::Error>(&result))
+      throw std::runtime_error(error->message);
+    return std::get<c::PreparedSelection>(result);
+  };
+  const auto first = select(roi_letterbox());
+  require(select(roi_half_letterbox()) != first && select(roi_letterbox()) == first,
+          "auxiliary profile lost its per-frame geometry");
+  auto crop = admit_roi(heads, ResizeMode::Crop, geometry);
+  auto frame = full_stretch();
+  frame.mode = "crop";
+  frame.affine = {1.125, 0., 280., 0., 1.125, 0.};
+  require(!is_error(select_frame(*crop, roi_carrier(frame).get())), "producer Crop was refused");
+  frame.affine = {};
+  require(is_error(select_frame(*crop, roi_carrier(frame).get())), "Crop reused the cold seed");
+}
+
+void roi_ssd_variants(CompiledBoxDecodeContract heads, int side, int columns, int anchors) {
+  BoxDecodeGeometryOptions geometry{side, side, 1280, 720, ResizeMode::Stretch};
+  heads = roi_heads(std::move(heads));
+  auto run = admit_roi(heads, ResizeMode::Stretch, geometry);
+  const auto fill = [&](auto& inputs) {
+    for (std::size_t i = 6; i < 12; ++i)
+      for (std::size_t e = 0; e < inputs[i]->size / 2; ++e)
+        set_bf16(*inputs[i], e, -10.f);
+    set_bf16(*inputs[6], (4 * columns + 12) * anchors * 91 + 1, 5.f);
+  };
+  const auto decode = [&](int x, int y) {
+    auto frame = roi_stretch();
+    frame.canvas = side;
+    frame.placed = {0, 0, side, side};
+    frame.primary = {x, y, side * 2, side};
+    frame.affine = {2., 0., double(x), 0., 1., double(y)};
+    auto selected = select_frame(*run, roi_carrier(frame).get());
+    if (const auto* error = std::get_if<c::Error>(&selected))
+      throw std::runtime_error(error->message);
+    return execute_roi(*run, std::get<c::PreparedSelection>(selected), fill);
+  };
+  const auto first = decode(100, 50);
+  require(first.count == 1 && first.w > 0 && first.h > 0, "SSD expected one foreground prior");
+  expect_box(decode(500, 250), {1, first.x + 400, first.y + 200, first.w, first.h},
+             "SSD did not follow the stretched ROI");
+  expect_box(decode(100, 50), first, "SSD kept the second ROI transform");
+  geometry.model_to_original = std::array<float, 4>{2.f, 1.f, 100.f, 50.f};
+  for (auto mode : {ResizeMode::Crop, ResizeMode::Letterbox}) {
+    geometry.resize = mode;
+    try {
+      (void)prepare_boxdecode_kernel(heads, geometry);
+      throw std::runtime_error("an affine bypassed the SSD Stretch requirement");
+    } catch (const std::invalid_argument& error) {
+      require(std::string_view(error.what()).find("SSD requires Stretch") != std::string_view::npos,
+              "SSD resize error did not name Stretch");
     }
   }
 }

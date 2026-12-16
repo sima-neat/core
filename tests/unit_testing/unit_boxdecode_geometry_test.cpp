@@ -796,8 +796,10 @@ void frame_metadata_formats() {
     real.color_in = real.color_out = "RGB";
     const auto confirmed = take(same(seeded_resolve, real, "a confirmed identity differs"));
     real.affine = {};
-    require(take(same(seeded_resolve, real, "a dimensions-only frame differs")) != confirmed,
-            "a real identity transform was read as dimensions-only metadata");
+    require(confirmed != base, "a confirmed top-left identity reused the cold seed");
+    require(std::holds_alternative<rt::Error>(
+                same(seeded_resolve, real, "missing top-left affine differs per format")),
+            "off-center dimensions alone were treated as a usable transform");
   }
   // A published transform that is not axis-aligned is malformed in both.
   facts = stretched_roi_facts();
@@ -967,7 +969,7 @@ void frame_geometry_precedence() {
 }
 void full_frame_only_geometry() {
   probe::OperationProbe executor;
-  const auto checked = executable(true);
+  const auto checked = executable();
   require(!executor.prepare(checked), "real A65 preparation failed");
   const auto base = executor.operation();
   core::KernelStageRecipe recipe;
@@ -1002,6 +1004,11 @@ void full_frame_only_geometry() {
   gst_structure_set(meta, "preproc_scaled_height", G_TYPE_INT, 360, "preproc_pad_top", G_TYPE_INT,
                     140, "preproc_pad_bottom", G_TYPE_INT, 140, nullptr);
   require(take(resolve(executor.preparer(), one)) == base, "a whole letterboxed frame was refused");
+  gst_structure_set(meta, "preproc_pad_top", G_TYPE_INT, 0, "preproc_pad_bottom", G_TYPE_INT, 280,
+                    "preproc_affine_m12", G_TYPE_DOUBLE, 0., nullptr);
+  require(refused("off-center letterbox"), "top-left placement used a transform-free executable");
+  gst_structure_set(meta, "preproc_pad_top", G_TYPE_INT, 140, "preproc_pad_bottom", G_TYPE_INT, 140,
+                    nullptr);
   // Preprocess rounds the placed extent; a pixel of drift is still the whole frame.
   gst_structure_set(meta, "preproc_affine_m12", G_TYPE_DOUBLE, -282., nullptr);
   require(take(resolve(executor.preparer(), one)) == base, "rounding of the placed extent refused");

@@ -410,6 +410,7 @@ void query_source_dtypes() {
   }
 }
 
+void roi_ssd_variants(CompiledBoxDecodeContract heads, int side, int columns, int anchors);
 void families() {
   auto rcnn = source(BoxDecodeType::RcnnStage1, 1);
   for (int side : {136, 68, 34, 17, 9}) {
@@ -517,6 +518,9 @@ void families() {
         check(ssd, {fixture.side, fixture.side, fixture.side, fixture.side, ResizeMode::Stretch});
     const auto native =
         inspect(compiled.compiled.recipe->members[compiled.decode_member].executable);
+    if (fixture.id == stagesemantics::SsdRecipeId::SsdMobile300V1 ||
+        fixture.id == stagesemantics::SsdRecipeId::SsdLiteMobile320V1)
+      roi_ssd_variants(ssd, fixture.side, fixture.dims[0], fixture.anchors[0]);
     require(native.inputs().size() == 2 * fixture.dims.size(), "SSD input arity changed");
     for (std::size_t i = 0; i < fixture.dims.size(); ++i) {
       const auto& loc = native.inputs()[i];
@@ -530,17 +534,19 @@ void families() {
     }
   }
 }
+void roi_auxiliary_variants(CompiledBoxDecodeContract heads);
 void auxiliary_tasks() {
   for (auto type : {BoxDecodeType::YoloV26Pose, BoxDecodeType::YoloV8Pose}) {
     auto s = source(type, 1);
     s.payload.decode_type_option = BoxDecodeTypeOption::InterleavedByHead;
     const bool dfl = type == BoxDecodeType::YoloV8Pose;
-    for (int n : {8, 4, 2}) {
+    for (int n : {80, 40, 20}) {
       input(s, n, n, dfl ? 64 : 4);
       input(s, n, n, 1);
       input(s, n, n, 51);
     }
-    check(s);
+    check(s, {640, 640, 640, 640, ResizeMode::Letterbox});
+    roi_auxiliary_variants(std::move(s));
   }
   for (auto type :
        {BoxDecodeType::YoloV26Seg, BoxDecodeType::YoloV5Seg, BoxDecodeType::YoloV7Seg,
@@ -556,6 +562,7 @@ void auxiliary_tasks() {
     }
     input(s, 160, 160, 32);
     check(s, {640, 640, 640, 640, ResizeMode::Letterbox});
+    roi_auxiliary_variants(std::move(s));
   }
 }
 
@@ -3343,11 +3350,11 @@ int main(int argc, char** argv) {
     focal_numerical_publication(true);
     crop_source_geometry();
     composed_frontend_detection_geometry();
-    roi_affine_geometry();
     families();
     oriented_contract_and_execution();
     oriented_carrier_conversions();
     auxiliary_tasks();
+    roi_affine_geometry();
     yolo26_seg_identity_resize_contract();
     yolo26_direct_mask_projection();
     combined_task();
