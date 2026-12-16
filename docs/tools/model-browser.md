@@ -35,7 +35,7 @@ whether to download the model.
 Download a model directly when you know its ID and variant:
 
 ```bash
-sima-cli models download --id rf_detr_nano --variant w8a8_w16a16
+sima-cli models download --id rf_detr_nano --variant w8a8_mixed_w16a16
 ```
 
 The command saves the model under `models/<model id>/<variant>/`. Add
