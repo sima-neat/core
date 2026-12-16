@@ -15,6 +15,9 @@ RunStats stats(const Run& run);
 InputStreamStats input_stats(const Run& run);
 RunDiagSnapshot diag_snapshot(const Run& run);
 PowerSummary power_summary(const Run& run);
+// RunCore::close() returns at once when another thread is already closing; this waits for that
+// thread. Never call it from a Run's own worker thread, which close() joins.
+void close_and_wait(runtime::RunCore& core);
 
 template <typename T> inline bool queue_full(const std::deque<T>& q, int max) {
   return max > 0 && static_cast<int>(q.size()) >= max;

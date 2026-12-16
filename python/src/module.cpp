@@ -100,7 +100,7 @@
 #include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/TensorMath.h"
 #include "pipeline/internal/TensorUtil.h"
-#include "pipeline/runtime/RunCore.h"
+#include "pipeline/runtime/RunInternal.h"
 #include "pipeline/FormatSpec.h"
 #include "pipeline/EncodedSampleUtil.h"
 #include "neat/version.h"
@@ -1500,8 +1500,7 @@ void close_run(Run& run) {
   if (const auto core = simaai::neat::run_internal::core(run)) {
     nb::gil_scoped_release release;
     // Every caller returns with the Run closed, so it can reopen the same camera at once.
-    std::lock_guard<std::mutex> lock(core->python_close_mu);
-    core->close();
+    simaai::neat::run_internal::close_and_wait(*core);
   }
   run.close();
 }
@@ -5616,7 +5615,9 @@ NB_MODULE(_pyneat_core, m) {
       // os.PathLike both work. Same as the GenAI constructors above.
       .def(nb::init<std::filesystem::path>(), "model_path"_a,
            nb::call_guard<nb::gil_scoped_release>())
-      .def(nb::init<std::filesystem::path, const simaai::neat::Model::Options&>(), "model_path"_a,
+      // Options are taken by value here and in build(): nanobind copies them before it releases the
+      // GIL, so another Python thread may change its own object during the call.
+      .def(nb::init<std::filesystem::path, simaai::neat::Model::Options>(), "model_path"_a,
            "options"_a, nb::call_guard<nb::gil_scoped_release>())
       .def("preprocess", &simaai::neat::Model::preprocess)
       .def("inference", &simaai::neat::Model::inference)
@@ -5676,15 +5677,16 @@ NB_MODULE(_pyneat_core, m) {
            static_cast<simaai::neat::Model::Runner (simaai::neat::Model::*)()>(
                &simaai::neat::Model::build),
            nb::call_guard<nb::gil_scoped_release>())
-      .def("build_with_route_options",
-           static_cast<simaai::neat::Model::Runner (simaai::neat::Model::*)(
-               const simaai::neat::Model::RouteOptions&)>(&simaai::neat::Model::build),
-           "options"_a, nb::call_guard<nb::gil_scoped_release>())
+      .def(
+          "build_with_route_options",
+          [](simaai::neat::Model& model, simaai::neat::Model::RouteOptions options) {
+            return model.build(options);
+          },
+          "options"_a, nb::call_guard<nb::gil_scoped_release>())
       .def(
           "build",
           [](simaai::neat::Model& model, nb::object input,
-             const simaai::neat::Model::RouteOptions& route_options, const RunOptions& run_options,
-             bool copy) {
+             simaai::neat::Model::RouteOptions route_options, RunOptions run_options, bool copy) {
             reject_single_tensor_or_sample(input, "Model.build");
             if (python_sequence_all_samples(input)) {
               auto samples = sample_batch_from_python_input(input);

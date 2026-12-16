@@ -161,10 +161,11 @@ std::string InputStream::last_error() const {
 }
 
 std::optional<PullError> InputStream::last_error_detail() const {
-  if (!state_)
+  const auto state = std::atomic_load_explicit(&state_, std::memory_order_acquire);
+  if (!state)
     return std::nullopt;
-  std::lock_guard<std::mutex> lock(state_->error_mu);
-  return state_->terminal_error;
+  std::lock_guard<std::mutex> lock(state->error_mu);
+  return state->terminal_error;
 }
 
 InputStreamStats InputStream::stats() const {

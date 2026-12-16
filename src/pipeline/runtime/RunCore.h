@@ -339,9 +339,7 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   // down the same child pipeline. Only one caller may join its worker threads.
   mutable std::mutex stop_mu;
   bool stop_started = false;
-  // Serializes Python close() calls, which release the GIL. C++ close() still returns early when
-  // another thread is closing, so a worker callback may call it.
-  std::mutex python_close_mu;
+  std::mutex close_and_wait_mu; // See run_internal::close_and_wait().
   std::unordered_map<GraphSampleIdentityKey, GraphSampleTimingState, GraphSampleIdentityKeyHash>
       graph_sample_timing_by_key;
   std::deque<GraphSampleTimingOrderEntry> graph_sample_timing_order;

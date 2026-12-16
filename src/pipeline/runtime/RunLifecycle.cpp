@@ -256,6 +256,11 @@ void Run::stop() {
     core_->stop();
 }
 
+void run_internal::close_and_wait(runtime::RunCore& core) {
+  std::lock_guard<std::mutex> lock(core.close_and_wait_mu);
+  core.close();
+}
+
 void runtime::RunCore::close() {
   if (closed.exchange(true))
     return;
@@ -421,8 +426,10 @@ void runtime::RunCore::close() {
     // stop_graph() already snapshotted each child's diag context, so an active
     // MeasureScope survives these releases.
     for (auto& pipe : st->graph_execution_->pipelines) {
-      if (pipe && pipe->run_core) {
-        pipe->run_core->close();
+      const auto child =
+          pipe ? std::atomic_load_explicit(&pipe->run_core, std::memory_order_acquire) : nullptr;
+      if (child) {
+        child->close();
         // run.json() or a MeasureScope may be reading this child from another thread.
         std::atomic_store_explicit(&pipe->run_core, std::shared_ptr<RunCore>{},
                                    std::memory_order_release);
