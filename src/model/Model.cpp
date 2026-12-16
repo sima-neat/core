@@ -3532,10 +3532,11 @@ public:
       propagate_atomic_sample_identity(inputs.front(), &seed);
       return seed;
     }
-    require_exact_ingress_count(inputs.size(), ingress_contracts_, where, "ingress inputs");
+    // Build accepts exactly what Run::run accepts.
     if (uses_direct_tensor_set_route()) {
-      return build_fan_in_sample_from_samples(inputs, where);
+      return process_samples(inputs, where);
     }
+    require_exact_ingress_count(inputs.size(), ingress_contracts_, where, "ingress inputs");
     if (ingress_contracts_.size() > 1U ||
         session_route_has_ingress_join(plan_.session_route_plan)) {
       Sample processed = process_samples(inputs, where);
@@ -3573,11 +3574,13 @@ public:
       return processed;
     }
     if (uses_direct_tensor_set_route()) {
-      if (inputs.size() == 1U && sample_represents_multi_ingress_item(inputs.front()) &&
-          ingress_contracts_.size() > 1U) {
-        Sample bundle = inputs.front();
-        if (bundle.kind == SampleKind::Bundle &&
-            bundle.fields.size() == ingress_contracts_.size()) {
+      // One Bundle item is the ingress list, one field per input, for one input as for several.
+      // validate_samples checks the fields exactly as the same items passed separately; the
+      // Bundle's own attributes are checked as for an atomic TensorSet item.
+      if (inputs.size() == 1U && sample_represents_multi_ingress_item(inputs.front())) {
+        const Sample& bundle = inputs.front();
+        if (bundle.kind == SampleKind::Bundle) {
+          validate_sample_attributes(bundle, where);
           return build_fan_in_sample_from_samples(bundle, where);
         }
       }

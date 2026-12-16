@@ -18,6 +18,7 @@ SiMa.ai Neat Library 的版本資訊。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions` 和 `Model::RouteOptions` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - C++ 和 Python 的 `queue_depth` 預設值現為 `-1`。若要沿用預設組態，請勿設定此值。明確指定 4 時，現在在 `Realtime` 下為 4（先前為 2）、在 `Reliable` 下為 4（先前為 8），同步執行也為 4（先前為 1）。未設定深度時，具有分支或具名輸入／輸出的非同步圖形會由所有輸出共用裝置記憶體樣本上限：`Realtime` 為 4 個（先前為 6 個）、`Balanced` 為 6 個、`Reliable` 為 10 個（先前為 6 個）。沒有名稱的簡單線性圖形維持區段本身的視窗。
 - 現在讀取 `Sample.tensor` 或 `Sample.tensors` 時，PyNeat 會複製張量的中繼資料。編輯中繼資料後，請將張量或清單指派回樣本的欄位。張量資料仍會共用。
+- `Graph::run`（Python 中為 `graph.run([sample])`）現在會傳回其單一輸入項目的完整結果，也就是與 `Run::run` 相同的 `Sample`，而不只是第一個元素；直通的 `Bundle` 會保留每個欄位與連接埠名稱。對於直接接收張量輸入且具有多個輸入的模型，`Graph::build`、`Model::build` 和 `Model::run` 現在與 `Run::run` 一樣，接受一個每個模型輸入各有一個欄位的 `Bundle`。每個進入點都會如同個別傳入般檢查各欄位，並檢查 `Bundle` 本身的屬性，因此 `Graph::run`、`Run::run`、`Run::push` 和 `Model::run` 現在會拒絕帶有先前被忽略之無效屬性的 `Bundle`。對於多個輸入的模型，`Graph::run` 現在也與 `Run::run` 相同，會拒絕單一欄位容納整個輸入清單的單欄位 `Bundle`；請改為傳入該欄位。對於直接接收單一輸入的模型（以 MLA 開頭），`Graph::build`、`Model::build`、`Model::run`、`Run::run` 和 `Run::push` 現在會與 `Graph::run` 一樣檢查欄位的形狀，使用欄位而非 `Bundle` 的影格 ID、時間戳記與串流 ID，並拒絕具有多個欄位的 `Bundle`；`Graph::run` 現在也會拒絕帶有無效屬性的 `Bundle`。
 
 ### 圖形輸出名稱 {#v070-graph-outputs}
 
