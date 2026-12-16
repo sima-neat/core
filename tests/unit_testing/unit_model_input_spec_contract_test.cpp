@@ -269,6 +269,43 @@ void check_ingress_memory_policy() {
   }
 }
 
+// Checks only the format Model::run compares between calls. The rebuild itself needs a DevKit.
+void check_runner_image_format() {
+  using PixelFormat = ImageSpec::PixelFormat;
+  Model::Options options;
+  options.preprocess.kind = InputKind::Image;
+  const Model image(require_yolov9_tar(), options);
+  options.preprocess.kind = InputKind::Tensor;
+  const Model raw(require_yolov9_tar(), options);
+  const auto frame = [](PixelFormat format) {
+    Tensor tensor =
+        Tensor::from_vector(std::vector<std::uint8_t>(12), {2, 2, 3}, TensorMemory::CPU);
+    tensor.semantic.image = ImageSpec{format};
+    return TensorList{tensor};
+  };
+  const auto key = [](const Model& model, const auto& inputs) {
+    return internal::ModelAccess::runner_image_format(model, inputs);
+  };
+  for (const auto& [format, name] :
+       {std::pair{PixelFormat::BGR, "BGR"}, std::pair{PixelFormat::RGB, "RGB"}}) {
+    const TensorList tensors = frame(format);
+    const Sample samples = sample_from_tensors(tensors);
+    require(key(image, tensors) == name && key(image, samples) == name,
+            std::string("an image route must key its runner by the input format ") + name);
+    require(key(raw, tensors).empty() && key(raw, samples).empty(),
+            "a tensor route must not key its runner by an image format");
+  }
+  require(key(image, frame(PixelFormat::UNKNOWN)).empty(),
+          "a Tensor without an image format must not change the runner");
+#if defined(SIMA_WITH_OPENCV)
+  const std::vector<cv::Mat> color{cv::Mat::zeros(2, 2, CV_8UC3)};
+  const std::vector<cv::Mat> gray{cv::Mat::zeros(2, 2, CV_8UC1)};
+  require(key(image, color) == "BGR" && key(image, gray) == "GRAY8",
+          "an image route must key its runner by the cv::Mat channel count");
+  require(key(raw, color).empty(), "a tensor route must not key its runner by a cv::Mat format");
+#endif
+}
+
 sima_test::ModelArchiveFixture make_evo_style_multi_ingress_fixture(const std::string& tag) {
   return sima_test::make_model_archive_fixture(tag, {
                                                         {"etc/evo_style_multi_ingress_mpk.json",
@@ -758,6 +795,7 @@ RUN_TEST(
       check_synthetic_image_inputs();
       check_synthetic_tensor_contract_shapes();
       check_ingress_memory_policy();
+      check_runner_image_format();
       check_tensor_shape_metadata();
       check_model_input_projection();
       check_model_projection_keeps_tensor_views();
