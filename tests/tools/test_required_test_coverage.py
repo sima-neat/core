@@ -392,13 +392,26 @@ def test_inventory_workflow_uses_required_accounting_without_changing_selector()
     assert '--label-regex "devkit-package-inventory"' in workflow
 
 
-def test_kernel_runner_contract_has_required_source_gate_not_installed_registration():
+def build_tooling_step_and_pytest_args():
     workflow = yaml.safe_load((ROOT / '.github/workflows/vulcan-ci.yml').read_text())
     steps = workflow['jobs']['build-tooling-tests']['steps']
     step = next(item for item in steps if item['name'] == 'Run build-tooling tests')
     commands = step['run'].replace('\\\n', ' ').splitlines()
     pytest_command = next(line for line in commands if ' -m pytest ' in line)
-    assert shlex.split(pytest_command).count('tests/tools/check_kernel_runner_default.py') == 1
+    return step, shlex.split(pytest_command)
+
+
+def test_build_tooling_selects_every_tooling_test_by_name():
+    _, args = build_tooling_step_and_pytest_args()
+    # The shell expands the glob, so a new tests/tools/test_*.py runs without a list edit. Passing the
+    # folder instead would make pytest drop the explicit check_kernel_runner_default.py argument.
+    assert 'tests/tools' not in args and 'tests/tools/' not in args
+    assert [arg for arg in args if arg.startswith('tests/tools/test_')] == ['tests/tools/test_*.py']
+
+
+def test_kernel_runner_contract_has_required_source_gate_not_installed_registration():
+    step, args = build_tooling_step_and_pytest_args()
+    assert args.count('tests/tools/check_kernel_runner_default.py') == 1
     assert 'if' not in step and not step.get('continue-on-error', False)
     for relative in ('CMakeLists.txt', 'tests/CMakeLists.txt'):
         assert 'NAME unit_kernel_runner_default_contract' not in (ROOT / relative).read_text()

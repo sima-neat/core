@@ -10,17 +10,18 @@ sys.path.insert(0, str(ROOT / 'tools/ci'))
 import scheduler_sdk_policy as policy
 
 
-def release_policy():
-    return {'platform-version': '3.0.0', 'elxr_version': '3.0.0_master_B2499',
-            'sdk': {'channel': 'develop', 'sysroot-version': '3.0.0'},
-            'sysroot-version': '3.0.0'}
-
-
 def test_inherit_official_scheduler_pin_without_duplicate_core_firmware():
-    selected = release_policy()
     core = json.loads((ROOT / 'deps/manifest.json').read_text())
+    platform_version = core['platform-version']
+    selected = {
+        'platform-version': platform_version,
+        'elxr_version': f'{platform_version}_master_B2499',
+        'sdk': {'channel': 'develop', 'sysroot-version': platform_version},
+        'sysroot-version': platform_version,
+    }
     assert policy.validate(selected, core) == selected
-    for version in ('3.0.0~pre2499', '3.0.1', ''):
+    other_base = '0.0.1' if platform_version == '0.0.0' else '0.0.0'
+    for version in (f'{platform_version}~pre2499', other_base, ''):
         with pytest.raises(ValueError):
             policy.validate(dict(selected, **{'sysroot-version': version}), core)
     assert core['scheduler'] == {'policy': 'snap'}
