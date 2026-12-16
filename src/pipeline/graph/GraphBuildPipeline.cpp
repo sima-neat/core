@@ -1287,8 +1287,8 @@ struct H264CapsFixupCtx {
   bool derived_logged = false;
   bool derived_dims_logged = false;
   bool sprop_logged = false;
-  // Set by the CAPS repair when it filled a field with a fallback guess; a value derived
-  // from the stream may then replace it (declared and SDP values are never replaced).
+  // Set by the CAPS repair when this fixup filled a field from its own fallback; only such a
+  // field may be replaced by a value derived from the stream.
   std::atomic<bool> width_is_fallback{false};
   std::atomic<bool> height_is_fallback{false};
   std::atomic<bool> fps_is_fallback{false};
