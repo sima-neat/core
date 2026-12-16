@@ -81,7 +81,7 @@ gst-launch-1.0 -e libcamerasrc ! \
 cam -c 1 --list-controls
 </ShellCommand>
 
-Потім задайте їх у `CameraInputOptions`, як описано в розділі [Керування камерою CameraInput](/reference/nodes/camera-input#camera-controls). Незадані керування зберігають автоматичну поведінку libcamera.
+Потім задайте їх у `CameraInputOptions`, як описано в розділі [Керування камерою CameraInput](/reference/nodes/camera-input#camera-controls). Незадане поле нічого не встановлює; поведінку цього керування визначають вибрані автоматичні режими та камера.
 
 ## Побудова графа для димового тесту з необробленим виходом MLA
 

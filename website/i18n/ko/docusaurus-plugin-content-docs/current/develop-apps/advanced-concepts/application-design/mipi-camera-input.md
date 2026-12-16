@@ -81,7 +81,7 @@ gst-launch-1.0 -e libcamerasrc ! \
 cam -c 1 --list-controls
 </ShellCommand>
 
-그런 다음 [CameraInput 카메라 제어](/reference/nodes/camera-input#camera-controls)에 설명된 대로 `CameraInputOptions`에서 설정하십시오. 설정하지 않은 제어는 libcamera의 자동 동작을 유지합니다.
+그런 다음 [CameraInput 카메라 제어](/reference/nodes/camera-input#camera-controls)에 설명된 대로 `CameraInputOptions`에서 설정하십시오. 설정하지 않은 필드는 아무 설정도 추가하지 않으며, 해당 제어의 동작은 선택한 자동 모드와 카메라가 결정합니다.
 
 ## 원시 MLA 연기 그래프를 생성합니다.
 

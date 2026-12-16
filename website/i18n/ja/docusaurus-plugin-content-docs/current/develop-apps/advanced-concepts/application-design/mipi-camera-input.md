@@ -81,7 +81,7 @@ gst-launch-1.0 -e libcamerasrc ! \
 cam -c 1 --list-controls
 </ShellCommand>
 
-次に、[CameraInput のカメラ制御](/reference/nodes/camera-input#camera-controls)の説明に従って `CameraInputOptions` で設定します。未設定の制御は libcamera の自動動作のままです。
+次に、[CameraInput のカメラ制御](/reference/nodes/camera-input#camera-controls)の説明に従って `CameraInputOptions` で設定します。未設定のフィールドは何も設定しません。その制御の動作は、選択した自動モードとカメラによって決まります。
 
 ## 生のMLA煙のグラフを作成する。
 

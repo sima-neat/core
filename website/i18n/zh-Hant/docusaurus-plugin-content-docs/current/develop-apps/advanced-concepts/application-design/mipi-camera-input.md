@@ -81,7 +81,7 @@ gst-launch-1.0 -e libcamerasrc ! \
 cam -c 1 --list-controls
 </ShellCommand>
 
-接著依照 [CameraInput 相機控制](/reference/nodes/camera-input#camera-controls)的說明，在 `CameraInputOptions` 中設定。未設定的控制會維持 libcamera 的自動行為。
+接著依照 [CameraInput 相機控制](/reference/nodes/camera-input#camera-controls)的說明，在 `CameraInputOptions` 中設定。未設定的欄位不會加入任何設定；該控制的行為由您選擇的自動模式與相機決定。
 
 ## 建立原始的 MLA 煙霧圖
 

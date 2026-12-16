@@ -133,6 +133,8 @@ node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)
 
 手動值需要在同一組選項中關閉對應的自動模式：`exposure_time_us`、`analogue_gain` 與 `digital_gain` 需要 `auto_exposure = false`，`color_gains` 需要 `auto_white_balance = false`。若自動模式未設定或為 `true`，Neat 會拒絕該值，而不會替您關閉模式。這兩組彼此獨立：您可以固定白平衡，同時保留自動曝光。
 
+未設定的欄位不會加入任何設定：其值由您選擇的自動模式與相機決定。例如，在 `auto_exposure = false` 且只設定 `exposure_time_us` 時，增益也不再自動調整。
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
@@ -238,7 +240,7 @@ CameraInput -> model.graph({include_input=false, include_output=true})
 | --- | --- |
 | `build.plugin_missing` |，`libcamerasrc` 或 `neatcamerabridge` 缺少於執行階段的外掛程式集中。|
 | `misconfig.option_out_of_range` | 相機控制的值超出範圍，或其自動模式未設為 `false`。訊息會列出欄位與數值。|
-| `build.property_invalid` | 已安裝的 `libcamerasrc` 無法以預期的型別與範圍接受所要求的相機控制。請取消設定該控制，或安裝相符的相機外掛程式。|
+| `build.property_invalid` | 建置時，已安裝的 `libcamerasrc` 沒有所要求相機控制的屬性，或無法設定其值。請取消設定該控制，或安裝相符的相機外掛程式。|
 | `misconfig.media_caps` / `not-negotiated` | 攝影機不支援您所要求的格式、解析度或幀率。|
 | `misconfig.media_caps` / `gstreamer.camera_configuration_unsupported` | 攝影機未提供所要求的解析度或像素格式，因此 `libcamerasrc` 協商失敗。請以支援的尺寸擷取；模型圖形應由模型前處理調整尺寸，其他圖形則使用 `VideoScale`，後接 `CapsRaw`。|
 | 嚴格的零拷貝錯誤 |，`allow_cpu_fallback` 為「否」，且相機傳遞的幀並非各平面緊密相連的單一 DMA-BUF。|

@@ -81,7 +81,7 @@ If you plan to fix exposure, gain or white balance, list the controls the camera
 cam -c 1 --list-controls
 </ShellCommand>
 
-Then set them in `CameraInputOptions` as described in [CameraInput camera controls](/reference/nodes/camera-input#camera-controls). Unset controls keep libcamera's automatic behavior.
+Then set them in `CameraInputOptions` as described in [CameraInput camera controls](/reference/nodes/camera-input#camera-controls). An unset field adds no setting; the automatic modes you select and the camera decide how that control behaves.
 
 ## Build a raw MLA smoke graph
 

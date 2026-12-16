@@ -131,6 +131,8 @@ node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)
 
 수동 값을 사용하려면 같은 옵션에서 해당 자동 모드를 꺼야 합니다. `exposure_time_us`, `analogue_gain`, `digital_gain`에는 `auto_exposure = false`가 필요하고, `color_gains`에는 `auto_white_balance = false`가 필요합니다. 자동 모드가 설정되지 않았거나 `true`이면 Neat는 모드를 대신 끄지 않고 해당 값을 거부합니다. 두 그룹은 서로 독립적이므로 자동 노출을 유지한 채 화이트 밸런스만 고정할 수 있습니다.
 
+설정하지 않은 필드는 아무 설정도 추가하지 않습니다. 그 값은 선택한 자동 모드와 카메라가 결정합니다. 예를 들어 `auto_exposure = false`로 두고 `exposure_time_us`만 설정하면 게인도 더 이상 자동으로 조정되지 않습니다.
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
@@ -236,7 +238,7 @@ CameraInput -> model.graph({include_input=false, include_output=true})
 | --- | --- |
 | `build.plugin_missing` | 런타임 플러그인 세트에서 `libcamerasrc` 또는 `neatcamerabridge`가 누락되었습니다. |
 | `misconfig.option_out_of_range` | 카메라 제어 값이 범위를 벗어났거나 해당 자동 모드가 `false`로 설정되지 않았습니다. 메시지에 필드와 값이 표시됩니다. |
-| `build.property_invalid` | 설치된 `libcamerasrc`가 요청된 카메라 제어를 예상한 형식과 범위로 받을 수 없습니다. 해당 제어를 설정 해제하거나 맞는 카메라 플러그인을 설치하십시오. |
+| `build.property_invalid` | 빌드 시 설치된 `libcamerasrc`에 요청된 카메라 제어의 속성이 없거나 그 값을 설정할 수 없습니다. 해당 제어를 설정 해제하거나 맞는 카메라 플러그인을 설치하십시오. |
 | `misconfig.media_caps` / `not-negotiated` | 카메라가 요청된 형식, 해상도 또는 프레임 속도를 지원하지 않습니다. |
 | `misconfig.media_caps` / `gstreamer.camera_configuration_unsupported` | 카메라가 요청된 해상도 또는 픽셀 형식을 제공하지 않아 `libcamerasrc`의 협상이 실패했습니다. 지원되는 크기로 캡처하세요. 모델 그래프에서는 모델 전처리가 크기를 조정하도록 하고, 그 밖의 그래프에서는 `VideoScale` 다음에 `CapsRaw`를 사용하세요. |
 | 엄격한 제로 복사 오류, | `allow_cpu_fallback`은 false이고 카메라가 평면들이 연속으로 배치된 하나의 DMA-BUF가 아닌 프레임을 전달했습니다. |

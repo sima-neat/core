@@ -133,6 +133,8 @@ The six camera control fields are optional. When a field is unset, Neat does not
 
 A manual value needs its automatic mode switched off in the same options: `exposure_time_us`, `analogue_gain` and `digital_gain` require `auto_exposure = false`, and `color_gains` requires `auto_white_balance = false`. Neat refuses a value whose automatic mode is unset or `true` instead of turning the mode off for you. The two families are independent: you can fix the white balance and keep automatic exposure.
 
+An unset field adds no setting: the automatic modes you select and the camera decide its value. For example, with `auto_exposure = false` and only `exposure_time_us` set, the gain is no longer adjusted automatically either.
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
@@ -263,7 +265,7 @@ For model pipelines, configure preprocessing through `Model::Options::preprocess
 | --- | --- |
 | `build.plugin_missing` | `libcamerasrc` or `neatcamerabridge` is missing from the runtime plugin set. |
 | `misconfig.option_out_of_range` | A camera control value is out of range, or its automatic mode is not set to `false`. The message names the field and the value. |
-| `build.property_invalid` | The installed `libcamerasrc` cannot take a requested camera control with the expected type and range. Unset the control or install a matching camera plugin. |
+| `build.property_invalid` | At build time, the installed `libcamerasrc` has no property for a requested camera control or cannot set its value. Unset the control or install a matching camera plugin. |
 | `misconfig.media_caps` / `not-negotiated` | The camera does not support the requested format, resolution, or framerate. |
 | `misconfig.media_caps` / `gstreamer.camera_configuration_unsupported` | `libcamerasrc` failed negotiation because the camera does not offer the requested resolution or pixel format. Capture at a supported size; for model graphs, let model preprocessing resize it, and for other graphs use `VideoScale` followed by `CapsRaw`. |
 | Strict zero-copy error | `allow_cpu_fallback` is false and the camera delivered a frame that is not one DMA-BUF with its planes back to back. |
