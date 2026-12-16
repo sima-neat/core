@@ -292,7 +292,7 @@ Use these only for manual node construction. Model-managed construction populate
 | Runtime wiring | `graph_name`, `node_name`, `element_name`, `cpu`, `upstream_name`, `graph_input_name` |
 | Advanced buffer controls | `single_output_handoff`, `num_buffers`, `num_buffers_model`, `num_buffers_locked`, `model_managed_contract` |
 
-Setting `PreprocOptions.next_cpu` in PyNeat is deprecated in 0.7. Leave it unset so Core can plan output memory.
+`PreprocOptions.next_cpu` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset: Core plans the output memory from the nodes connected to `Preproc`. A set value still changes the memory that a standalone `Preproc` reports (`SystemMemory` for `"APU"` or `"CPU"`), and Core prints a warning once.
 
 ## Metadata and BoxDecode
 

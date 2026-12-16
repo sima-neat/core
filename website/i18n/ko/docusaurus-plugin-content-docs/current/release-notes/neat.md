@@ -35,6 +35,9 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.
 - C++과 PyNeat의 `InputOptions::memory_policy`와 `InputMemoryPolicy`는 사용이 권장되지 않으며 향후 릴리스에서 제거됩니다. 새 그래프에서는 입력 메모리 할당을 Core에 맡기세요. 기존 재정의와 저장된 그래프는 마이그레이션 기간 동안 계속 지원됩니다.
+- C++과 PyNeat의 `PreprocOptions::next_cpu`는 사용이 권장되지 않으며 `builder/NextCpuPolicy.h`의 C++ 헬퍼와 함께 1.0에서 제거됩니다. 이제 이 필드의 기본값은 비어 있습니다. 이 필드는 설정하지 마세요. Core가 연결된 노드를 기준으로 출력 메모리를 결정합니다. 값을 설정하면 기존 효과가 유지되고 경고가 한 번 출력됩니다. `"APU"` 또는 `"CPU"` 설정을 제거하면 독립 실행형 `Preproc`는 `SystemMemory` 대신 입력의 메모리를 보고하며, 입력에 메모리 정보가 없으면 `SimaAI`를 보고합니다. CPU에서 출력을 읽는 동작은 이전과 같지만, `VideoSender` 앞에 있는 NV12 `Preproc`는 프레임을 먼저 변환하지 않고 인코더에 바로 전달할 수 있습니다.
+- `nodes::groups::InferOptions`의 `preproc_next_cpu`, `num_buffers_cvu`, `num_buffers_mla`, `queue_max_buffers`, `queue_max_time_ns`, `queue_leaky`, `sync_mode` 필드는 사용이 권장되지 않으며 1.0에서 제거됩니다. 모델 경로가 자체 버퍼와 큐를 정하므로 이 필드들은 처음부터 효과가 없었습니다. 이제 `nodes::groups::preprocessing()`과 `nodes::groups::infer()`는 변경한 필드의 이름을 담은 경고를 출력합니다. 이 필드들은 기본값으로 두세요.
+- `SIMA_MLA_NEXT_CPU`를 환경 변수 참조에서 제거했습니다. Core는 이 변수를 읽은 적이 없습니다.
 
 ## 0.6.2 {#v062}
 

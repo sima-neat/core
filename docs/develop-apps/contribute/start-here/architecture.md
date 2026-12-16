@@ -1230,7 +1230,6 @@ Processor routing is determined by the MPK contract (the CVU/MLA stages defined
 in the model archive) plus optional runtime overrides:
 
 * `Model::Options` controls preprocess, postprocess, naming, and buffering choices.
-* `SIMA_MLA_NEXT_CPU` can override the next stage for MLA in some configs.
 * Pipeline nodes themselves are declarative; actual execution happens in the
   GStreamer plugins and their configs.
 

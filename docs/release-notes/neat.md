@@ -35,6 +35,9 @@ Release notes for the SiMa.ai Neat Library.
 
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.
 - `InputOptions::memory_policy` and `InputMemoryPolicy` are deprecated in C++ and PyNeat and will be removed in a future release. Leave input allocation to Core in new graphs. Existing overrides and saved graphs remain supported during migration.
+- `PreprocOptions::next_cpu` is deprecated in C++ and PyNeat and will be removed in 1.0, with the C++ helpers in `builder/NextCpuPolicy.h`. The field is now empty by default. Leave it unset; Core plans the output memory from the connected nodes. A set value keeps its effect and prints a warning once. If you remove `"APU"` or `"CPU"`, a standalone `Preproc` reports the memory of its input, or `SimaAI` when the input does not say, instead of `SystemMemory`. Reading the output on the CPU works as before, but an NV12 `Preproc` in front of a `VideoSender` may then pass its frames to the encoder directly instead of converting them first.
+- The `nodes::groups::InferOptions` fields `preproc_next_cpu`, `num_buffers_cvu`, `num_buffers_mla`, `queue_max_buffers`, `queue_max_time_ns`, `queue_leaky` and `sync_mode` are deprecated and will be removed in 1.0. They never took effect, because the model route sizes its own buffers and queues. `nodes::groups::preprocessing()` and `nodes::groups::infer()` now print a warning that names the fields you changed. Leave them at their defaults.
+- `SIMA_MLA_NEXT_CPU` is removed from the environment variable reference. Core never read it.
 
 ## 0.6.2 {#v062}
 

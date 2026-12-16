@@ -292,7 +292,7 @@ roi_tensors = pyneat.stages.preproc(
 | 執行階段設定 | `graph_name`、`node_name`、`element_name`、`cpu`、`upstream_name`、`graph_input_name` |
 | 進階緩衝區控制 | `single_output_handoff`、`num_buffers`、`num_buffers_model`、`num_buffers_locked`、`model_managed_contract` |
 
-在 PyNeat 中設定 `PreprocOptions.next_cpu` 已於 0.7 棄用。請保留預設值，讓 Core 規劃輸出記憶體。
+C++ 和 PyNeat 的 `PreprocOptions.next_cpu` 已棄用，並將於 1.0 移除。請勿設定此欄位：Core 會依據連接到 `Preproc` 的節點規劃輸出記憶體。若仍設定此值，獨立的 `Preproc` 所回報的記憶體仍會改變（`"APU"` 或 `"CPU"` 時為 `SystemMemory`），且 Core 會輸出一次警告。
 
 ## 元資料與 BoxDecode
 
