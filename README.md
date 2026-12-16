@@ -39,22 +39,28 @@ graph.add(simaai::neat::nodes::Output());
 auto out = graph.run(simaai::neat::TensorList{input_tensor});
 ```
 
-For unified runtime reporting, measure an explicit workload window:
+Measure your workload and, optionally, collect board telemetry in a separate
+window around it. Include `<iostream>` for `std::cout` in addition to `<neat.h>`:
 
 ```cpp
-simaai::neat::RunOptions run_opt;
-run_opt.enable_board_power();
+const simaai::neat::TensorList inputs{input_tensor};
+auto run = graph.build(inputs);
 
-auto run = graph.build(simaai::neat::TensorList{input_tensor}, run_opt);
+simaai::neat::TelemetryMonitor telemetry_monitor;
+telemetry_monitor.start();
 auto scope = run.start_measurement();
-run.push(simaai::neat::TensorList{input_tensor});
-(void)run.pull_tensors(5000);
+(void)run.run(inputs, 5000);
 auto report = scope.stop();
-std::cout << report.to_text();
+auto telemetry = telemetry_monitor.stop();
+std::cout << report.to_text() << telemetry;
 ```
 
-`start_measurement()` / `MeasureReport` is the single public surface for latency,
-throughput, counters, plugin/edge timing, and optional board power.
+With the default measurement options, `scope.stop()` returns a `MeasureReport`
+with throughput, end-to-end latency, and counters. Board power, temperatures,
+CPU usage, and memory come from the separate `Telemetry` result, not from the
+report's legacy power section. Sentinel samples the board every 2 seconds, so a
+short workload may finish without a sample. Check `telemetry.status` and measure
+a longer workload if the window was too short.
 
 ## Build NEAT
 
