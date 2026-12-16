@@ -35,6 +35,11 @@ template <class Fn> void rejects(Fn fn) {
   }
   throw std::runtime_error("Expected rejection");
 }
+// Neat's own SSH calls must not attach to a connection shared through the user's SSH config.
+bool no_connection_sharing(const std::string& arguments, const std::string& destination) {
+  const auto option = arguments.find("\n-o\nControlPath=none\n");
+  return option != std::string::npos && option < arguments.find(destination);
+}
 struct Directory {
   std::filesystem::path path;
   Directory() {
@@ -171,10 +176,17 @@ int main(int argc, char** argv) {
               override_address ? "192.168.1.42" : "10.0." + std::to_string(card) + ".2";
           require(contents.find("\nsima@" + expected + "\n") != std::string::npos,
                   "Card-specific address or explicit override reaches SSH");
+          require(no_connection_sharing(contents, "\nsima@"),
+                  "Session start disables SSH connection sharing");
           require(contents.find(Runner::shell_escape("/tmp")) != std::string::npos &&
                       contents.find("/srv/simaai/incoming") == std::string::npos,
                   "Worker uses the platform default receive directory without configuration");
           remote.stop();
+          std::ifstream stop_arguments(ssh_arguments);
+          const std::string stopped((std::istreambuf_iterator<char>(stop_arguments)), {});
+          require(stopped.find("kill -TERM") != std::string::npos &&
+                      no_connection_sharing(stopped, "\nsima@"),
+                  "Session stop disables SSH connection sharing");
           remote.start("target model", "draft model");
           std::ifstream pair_arguments(ssh_arguments);
           const std::string paired((std::istreambuf_iterator<char>(pair_arguments)), {});

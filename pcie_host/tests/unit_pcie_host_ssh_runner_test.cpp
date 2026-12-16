@@ -9,6 +9,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -36,6 +38,11 @@ std::string elapsed_ms(const Clock::time_point start) {
          " ms";
 }
 
+std::string read_file(const std::filesystem::path& path) {
+  std::ifstream in(path);
+  return {std::istreambuf_iterator<char>(in), {}};
+}
+
 struct Directory {
   std::filesystem::path path;
   Directory() {
@@ -47,6 +54,24 @@ struct Directory {
   ~Directory() {
     std::error_code ec;
     std::filesystem::remove_all(path, ec);
+  }
+};
+
+struct SearchPath {
+  std::optional<std::string> previous;
+  explicit SearchPath(const std::filesystem::path& directory) {
+    if (const char* value = std::getenv("PATH")) {
+      previous = value;
+    }
+    const std::string path = directory.string() + ":" + previous.value_or("/usr/bin:/bin");
+    require(setenv("PATH", path.c_str(), 1) == 0, "cannot set test executable search path");
+  }
+  ~SearchPath() {
+    if (previous) {
+      setenv("PATH", previous->c_str(), 1);
+    } else {
+      unsetenv("PATH");
+    }
   }
 };
 
@@ -187,6 +212,37 @@ void test_concurrent_commands_do_not_share_output_pipes() {
   require(Clock::now() - start < seconds(3), "concurrent command check took " + elapsed_ms(start));
 }
 
+void require_no_connection_sharing(const std::filesystem::path& arguments,
+                                   const std::string& destination, const std::string& name) {
+  const std::string args = read_file(arguments);
+  const auto option = args.find("\n-o\nControlPath=none\n");
+  const auto target = args.find("\n" + destination);
+  require(option != std::string::npos && target != std::string::npos && option < target,
+          name + " must pass -o ControlPath=none before the destination:\n" + args);
+}
+
+void test_upload_disables_connection_sharing() {
+  Directory directory;
+  for (const std::string tool : {"ssh", "scp"}) {
+    const auto fake = directory.path / tool;
+    std::ofstream(fake) << "#!/bin/sh\nprintf '%s\\n' \"$@\" > "
+                        << pcie_internal::SshRunner::shell_escape(
+                               (directory.path / (tool + "-arguments")).string())
+                        << "\n";
+    std::filesystem::permissions(fake, std::filesystem::perms::owner_all);
+  }
+  const auto model = directory.path / "model.tar.gz";
+  std::ofstream(model) << "model";
+
+  SearchPath search(directory.path);
+  simaai::neat::pcie::ConnectionOptions connection;
+  connection.card_host = "card.example";
+  const pcie_internal::RemoteRuntime runtime(connection);
+  (void)runtime.upload_file(model.string());
+  require_no_connection_sharing(directory.path / "ssh-arguments", "sima@card.example\n", "ssh");
+  require_no_connection_sharing(directory.path / "scp-arguments", "sima@card.example:", "scp");
+}
+
 void test_child_cleanup_shell() {
   const std::string cleanup = pcie_internal::RemoteRuntime::child_cleanup_shell_function();
   const auto normal = pcie_internal::SshRunner::run(
@@ -301,6 +357,7 @@ int main() {
     test_background_writers_do_not_delay_return();
     test_large_output_is_complete();
     test_concurrent_commands_do_not_share_output_pipes();
+    test_upload_disables_connection_sharing();
     std::cout << "[PASS] ssh runner\n";
     return 0;
   } catch (const std::exception& e) {

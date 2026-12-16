@@ -245,6 +245,7 @@ std::vector<std::string> RemoteRuntime::ssh_base() const {
   }
   cmd.insert(cmd.end(), {"-o", "StrictHostKeyChecking=accept-new"});
   cmd.insert(cmd.end(), {"-o", "ConnectTimeout=" + std::to_string(kConnectTimeoutSec)});
+  cmd.insert(cmd.end(), {"-o", "ControlPath=none"});
   cmd.push_back(endpoint());
   return cmd;
 }
@@ -258,6 +259,7 @@ std::vector<std::string> RemoteRuntime::scp_base() const {
   }
   cmd.insert(cmd.end(), {"-o", "StrictHostKeyChecking=accept-new"});
   cmd.insert(cmd.end(), {"-o", "ConnectTimeout=" + std::to_string(kConnectTimeoutSec)});
+  cmd.insert(cmd.end(), {"-o", "ControlPath=none"});
   return cmd;
 }
 
