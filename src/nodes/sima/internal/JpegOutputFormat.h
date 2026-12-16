@@ -30,7 +30,8 @@ public:
 
 // True when the decoder, configured as SimaDecode configures it for `opt` (a JPEG or MJPEG
 // type), refuses JPEG frames whose native output is `sampling` (NV12 for 4:2:0, NV16 for 4:2:2).
-// Zero-copy NV12 output needs 4:2:0 frames, and NV16 output needs 4:2:2 frames.
+// Zero-copy NV12 output needs 4:2:0 frames, and NV16 output needs 4:2:2 frames. False for a
+// raw_output format the decoder cannot write, which SimaDecode itself refuses.
 bool jpeg_decode_refuses(const SimaDecodeOptions& opt, FormatTag sampling);
 
 } // namespace simaai::neat::internal

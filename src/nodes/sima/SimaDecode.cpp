@@ -188,6 +188,10 @@ FormatTag internal::jpeg_output_format(std::span<const std::uint8_t> jpeg) {
 bool internal::jpeg_decode_refuses(const SimaDecodeOptions& opt, FormatTag sampling) {
   std::string output = native_decoder_output_format(opt);
   if (output.empty()) {
+    if (opt.raw_output) {
+      // backend_fragment() refuses this configuration with its own error.
+      return false;
+    }
     output = "NV12";
   }
   return (output == "NV12" && zero_copy_output(opt) && sampling == FormatTag::NV16) ||

@@ -660,6 +660,14 @@ void check_decode_format_check() {
       throw std::runtime_error(label + ": unexpected build error: " + e.what());
     }
   };
+  const auto decoder_fragment = [&](const Graph& graph) {
+    const auto plan = compile(graph);
+    const auto decoder = std::find_if(plan.public_nodes.begin(), plan.public_nodes.end(),
+                                      [](const auto& node) { return node.kind == "SimaDecode"; });
+    require(decoder != plan.public_nodes.end() && decoder->public_node,
+            "the compiled graph keeps its SimaDecode node");
+    return decoder->public_node->backend_fragment(static_cast<int>(decoder->id));
+  };
 
   // Every cell the decoder refuses (4:2:2 = NV16 sampling, 4:2:0 = NV12 sampling).
   const std::string from_422 = "JPEG 4:2:0 for out_format=NV12";
@@ -701,6 +709,21 @@ void check_decode_format_check() {
   refused(fan_out(FormatTag::NV16, FormatTag::NV12), from_422, "JPEG 4:2:2", "connected fan-out");
   accepted(fan_out(FormatTag::NV16, FormatTag::NV16), "connected fan-out, matching format");
 
+  // A JpegParse cycle still ends in the compiler's DAG error.
+  const auto first_parse = simaai::neat::nodes::JpegParse();
+  const auto second_parse = simaai::neat::nodes::JpegParse();
+  Graph cycle("jpeg_parse_cycle");
+  cycle.connect(first_parse, second_parse);
+  cycle.connect(second_parse, first_parse);
+  cycle.connect(second_parse, simaai::neat::nodes::SimaDecode(decode(FormatTag::NV12)));
+  require_throws<std::exception>([&] { (void)compile(cycle); }, "graph must be a DAG",
+                                 "JpegParse cycle");
+
+  // A raw_output format the decoder cannot write keeps SimaDecode's own error.
+  require_throws<std::invalid_argument>(
+      [&] { (void)decoder_fragment(linear(camera(FormatTag::NV16), decode(FormatTag::RGB))); },
+      "raw_output supports only", "raw RGB from 4:2:2");
+
   // Matching formats, I420, and sources whose sampling is unknown are left to the decoder.
   accepted(linear(camera(FormatTag::NV16), decode(FormatTag::NV16)), "NV16 from 4:2:2");
   accepted(linear(camera(FormatTag::NV12), decode(FormatTag::NV12)), "NV12 from 4:2:0");
@@ -728,13 +751,7 @@ void check_decode_format_check() {
   original.save(path);
   const Graph loaded = Graph::load(path);
   fs::remove_all(dir);
-  const auto plan = compile(loaded);
-  const auto decoder = std::find_if(plan.public_nodes.begin(), plan.public_nodes.end(),
-                                    [](const auto& node) { return node.kind == "SimaDecode"; });
-  require(decoder != plan.public_nodes.end() && decoder->public_node,
-          "the loaded graph keeps its SimaDecode node");
-  const std::string fragment =
-      decoder->public_node->backend_fragment(static_cast<int>(decoder->id));
+  const std::string fragment = decoder_fragment(loaded);
   for (const char* property : {"dec-type=mjpeg", "zero-copy-output=true", "dec-fmt=NV12"})
     require_contains(fragment, property, "the loaded decoder keeps the refused configuration");
 }

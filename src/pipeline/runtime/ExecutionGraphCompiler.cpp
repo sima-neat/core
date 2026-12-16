@@ -1691,26 +1691,35 @@ void validate_unique_source_buffer_names(
 template <typename Edges>
 void validate_jpeg_decode_formats(std::span<const std::shared_ptr<simaai::neat::Node>> vertices,
                                   const Edges& edges) {
-  const auto predecessors = [&](std::size_t vertex) {
-    std::vector<std::size_t> from;
-    for (const auto& edge : edges) {
-      if (edge.to == vertex && edge.from < vertices.size()) {
-        from.push_back(edge.from);
-      }
+  std::vector<std::vector<std::size_t>> incoming(vertices.size());
+  for (const auto& edge : edges) {
+    if (edge.from < incoming.size() && edge.to < incoming.size()) {
+      incoming[edge.to].push_back(edge.from);
     }
-    return from;
-  };
+  }
   for (std::size_t i = 0; i < vertices.size(); ++i) {
     const auto* decode = dynamic_cast<const simaai::neat::SimaDecode*>(vertices[i].get());
     if (!decode || (decode->options().type != SimaDecodeType::JPEG &&
                     decode->options().type != SimaDecodeType::MJPEG)) {
       continue;
     }
-    std::vector<std::size_t> sources = predecessors(i);
-    for (std::size_t s = 0; s < sources.size(); ++s) {
-      if (dynamic_cast<const simaai::neat::JpegParse*>(vertices[sources[s]].get())) {
-        const auto upstream = predecessors(sources[s]);
-        sources.insert(sources.end(), upstream.begin(), upstream.end());
+    // Each vertex once: the graph is not yet checked for cycles here.
+    std::vector<bool> seen(vertices.size(), false);
+    seen[i] = true;
+    std::vector<std::size_t> sources;
+    std::vector<std::size_t> pending{i};
+    while (!pending.empty()) {
+      const std::size_t current = pending.back();
+      pending.pop_back();
+      for (const std::size_t from : incoming[current]) {
+        if (seen[from]) {
+          continue;
+        }
+        seen[from] = true;
+        sources.push_back(from);
+        if (dynamic_cast<const simaai::neat::JpegParse*>(vertices[from].get())) {
+          pending.push_back(from);
+        }
       }
     }
     for (const std::size_t source : sources) {
