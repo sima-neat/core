@@ -191,22 +191,10 @@ bool is_late_output(runtime::RunCore& core, const Sample& sample, std::uint64_t 
     if (core.opt.overflow_policy == OverflowPolicy::KeepLatest)
       next -= core.inputs_dropped.load(std::memory_order_relaxed);
   }
-  // A parallel stage can finish any item in this call first. The sequence
-  // range stays fixed while the number still owed to the caller decreases.
+  // A buffering stage can return a retry before the timed-out input. Only
+  // discarding or manually pulling the earlier output settles that submission.
   const auto current = static_cast<std::uint64_t>(seq);
-  if (current < next && next - current <= sequence_count) {
-    // Parallel workers can finish a retry before an earlier submission. Keep
-    // checking the expected sequence until the late outputs actually arrive.
-    if (core.graph_execution_) {
-      const auto& groups = core.graph_execution_->stage_groups;
-      if (std::any_of(groups.begin(), groups.end(),
-                      [](const auto& group) { return group.instances.size() > 1; }))
-        return false;
-    }
-    core.run_outputs_owed.store(0, std::memory_order_relaxed);
-    return false;
-  }
-  return true;
+  return current >= next || next - current > sequence_count;
 }
 
 PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
@@ -421,8 +409,7 @@ PullStatus pull_run_output(runtime::RunCore* core, int timeout_ms, std::size_t o
   }
   PullStatus status;
   try {
-    status = core->pull_impl(timeout_ms, out, err, true, false,
-                             core->graph_execution_ ? batch_size : outputs_due);
+    status = core->pull_impl(timeout_ms, out, err, true, false, batch_size);
   } catch (...) {
     if (core->mode == RunMode::Async)
       core->run_outputs_owed.fetch_add(outputs_due, std::memory_order_relaxed);
@@ -973,7 +960,8 @@ PullStatus runtime::RunCore::pull_impl(int timeout_ms, Sample& out, PullError* e
     st->pipeline.out_queue.pop_front();
     st->pipeline.loan_stall = {};
     st->outputs_pulled.fetch_add(1, std::memory_order_relaxed);
-    settle_owed_run_output(*st);
+    if (!run_sequence_count)
+      settle_owed_run_output(*st);
     {
       const auto now = std::chrono::steady_clock::now();
       std::lock_guard<std::mutex> timing_lock(st->latency_mu);

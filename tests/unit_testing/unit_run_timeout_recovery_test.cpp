@@ -1,3 +1,4 @@
+#include "graph/nodes/LambdaStage.h"
 #include "graph/nodes/Map.h"
 #include "model/Model.h"
 #include "nodes/common/Output.h"
@@ -15,10 +16,13 @@
 
 #include <chrono>
 #include <future>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 using namespace simaai::neat;
@@ -96,14 +100,12 @@ Run build_named_graph(const std::string& stage) {
   return graph.build(TensorList{input(0x11)}, opt);
 }
 
-Run build_parallel_graph(int instances, graph::nodes::SampleMapFn worker,
-                         graph::nodes::SampleMapFn observe = {}) {
+Run build_stage_graph(std::shared_ptr<graph::Node> stage, graph::nodes::SampleMapFn observe = {}) {
   Graph app;
   InputOptions opt;
   opt.payload_type = PayloadType::Tensor;
   const auto source = app.append_pipeline_vertex_for_internal_graph_(nodes::Input("in", opt));
-  const auto workers = app.append_runtime_vertex_for_internal_graph_(
-      graph::nodes::Map(std::move(worker), "workers", {.instances = instances}));
+  const auto workers = app.append_runtime_vertex_for_internal_graph_(std::move(stage));
   app.connect_runtime_port_for_internal_graph_(source, "out", workers, "in");
   auto tail = workers;
   if (observe) {
@@ -115,6 +117,13 @@ Run build_parallel_graph(int instances, graph::nodes::SampleMapFn worker,
       nodes::Output("out", OutputOptions::EveryFrame()));
   app.connect_runtime_port_for_internal_graph_(tail, "out", sink, "in");
   return app.build();
+}
+
+Run build_parallel_graph(int instances, graph::nodes::SampleMapFn worker,
+                         graph::nodes::SampleMapFn observe = {}) {
+  return build_stage_graph(
+      graph::nodes::Map(std::move(worker), "workers", {.instances = instances}),
+      std::move(observe));
 }
 
 template <typename Runner, typename Inputs>
@@ -265,6 +274,69 @@ RUN_TEST("unit_run_timeout_recovery_test", [] {
     g_object_set(gate, "drop", FALSE, nullptr);
     gst_object_unref(gate);
     expect_run_output(run, 0x80);
+    expect_no_output(run);
+  }
+  {
+    std::cerr << "case: one stage buffers A and emits B before A\n";
+    auto reorder = [first = std::optional<Sample>{}](graph::StageMsg&& msg,
+                                                     std::vector<graph::StageOutMsg>& out,
+                                                     const graph::StagePorts& ports) mutable {
+      if (msg.sample.orig_input_seq == 0) {
+        first = std::move(msg.sample);
+        return;
+      }
+      out.push_back({ports.only_output(), std::move(msg.sample)});
+      if (first) {
+        out.push_back({ports.only_output(), std::move(*first)});
+        first.reset();
+      }
+    };
+    Run run = build_stage_graph(
+        graph::nodes::LambdaStageNode("Reorder", {"in"}, {"out"}, std::move(reorder)));
+    expect_run_timeout(run, 0x40);
+    expect_run_output(run, 0x80);
+    expect_run_output(run, 0xc0);
+    require(run_internal::core(run)->stats().outputs_dropped == 1,
+            "the buffered output must be discarded exactly once");
+    expect_no_output(run);
+  }
+  {
+    std::cerr << "case: a linear stage emits C and B before the timed-out A\n";
+    std::vector<std::shared_ptr<GstBuffer>> held;
+    Run run = build_test_run("identity name=delay");
+    auto core = run_internal::core(run);
+    GstElement* delay =
+        gst_bin_get_by_name(GST_BIN(core->pipeline.stream.pipeline_handle()), "delay_recovery");
+    require(delay != nullptr, "missing identity");
+    GstPad* pad = gst_element_get_static_pad(delay, "sink");
+    // Simulate a custom element that returns three intact buffers in reverse order.
+    gst_pad_add_probe(
+        pad, GST_PAD_PROBE_TYPE_BUFFER,
+        [](GstPad* sink, GstPadProbeInfo* info, gpointer data) {
+          auto& pending = *static_cast<decltype(held)*>(data);
+          if (pending.size() == 3)
+            return GST_PAD_PROBE_REMOVE;
+          pending.emplace_back(gst_buffer_ref(GST_PAD_PROBE_INFO_BUFFER(info)), gst_buffer_unref);
+          if (pending.size() == 3) {
+            GstPad* src = gst_element_get_static_pad(GST_PAD_PARENT(sink), "src");
+            for (auto it = pending.rbegin(); it != pending.rend(); ++it)
+              gst_pad_push(src, gst_buffer_ref(it->get()));
+            gst_object_unref(src);
+          }
+          return GST_PAD_PROBE_DROP;
+        },
+        &held, nullptr);
+    gst_object_unref(pad);
+    gst_object_unref(delay);
+    expect_run_timeout(run, 0x40);
+    const auto retry = make_bundle_sample({sample_from_tensors(TensorList{input(0x80)}),
+                                           sample_from_tensors(TensorList{input(0xc0)})});
+    const auto outputs = run.run(retry, kLongTimeoutMs);
+    require(outputs.size() == 2, "linear retry must deliver both current results");
+    expect_payload(tensors_from_sample(outputs.front()), 0xc0, "linear batch C");
+    expect_payload(tensors_from_sample(outputs[1]), 0x80, "linear batch B");
+    expect_run_output(run, 0xe0);
+    require(core->stats().outputs_dropped == 1, "only A may be discarded");
     expect_no_output(run);
   }
   {
