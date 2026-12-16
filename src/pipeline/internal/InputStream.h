@@ -15,6 +15,8 @@
 
 #include <gst/gst.h>
 
+#include <algorithm>
+#include <climits>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -104,6 +106,11 @@ struct InputStreamOptions {
   bool holder_loan_credits_auto = false;
   int holder_loan_sample_window = 1;
   int holder_loan_per_sample_arity = 1;
+  void update_holder_loan_credits() {
+    const int arity = std::max(1, holder_loan_per_sample_arity);
+    holder_loan_credits = std::clamp(holder_loan_sample_window, 1, INT_MAX / arity) * arity;
+  }
+
   // Device-first routes reject CPU-backed inputs before any copy fallback.
   // Explicit software conversion boundaries accept their real source domain.
   bool require_device_visible_input = false;

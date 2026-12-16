@@ -12,8 +12,8 @@ description: Add, change, or retire Core tests, replace model or media fixtures,
    pytest file and markers, to the job's selector in the owning workflow, such as
    [Vulcan CI](../../../.github/workflows/vulcan-ci.yml) or
    [Long Tests Weekly](../../../.github/workflows/long-tests-weekly.yml).
-   Check the job's inclusions and exclusions. Build Tooling Tests lists pytest
-   files explicitly, so update that list when adding a file to the job.
+   Check the job's inclusions and exclusions. Build Tooling Tests runs every
+   `tests/tools/test_*.py` by its name; add any other pytest file to its list.
 2. **Prepare fixtures.** Trace the selected job to its existing fixture helper
    or preparation step. For a Model Browser fixture used by a partitioned
    DevKit E2E test, reuse or extend the fixture mapping in the
