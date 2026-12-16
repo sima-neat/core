@@ -8,6 +8,7 @@
 #include "nodes/io/Input.h"
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/EncodedSampleUtil.h"
+#include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/runtime/RunCore.h"
 #include "test_utils.h"
@@ -270,10 +271,18 @@ void run_encoded_fanout(SimaDecodeType stream, SimaDecodeType decode, const fs::
       const auto status = run.pull(10000, sample, &error);
       require(status == PullStatus::Error, name + ": the decoder was not refused, pull status " +
                                                std::to_string(static_cast<int>(status)));
+      require(error.code == error_codes::kMediaCaps,
+              name + ": expected " + error_codes::kMediaCaps + ", got " + error.code);
+      std::size_t decoders = 0;
       for (const auto& segment : rendered_segments(run)) {
+        if (segment.find("neatdecoder") == std::string::npos)
+          continue;
+        ++decoders;
         require(segment.find("_decoder_parse") == std::string::npos,
                 name + ": a parser was added: " + segment);
       }
+      require(decoders == 1,
+              name + ": expected one decoder segment, got " + std::to_string(decoders));
       run.stop();
       std::cout << "[OK] " << name << " refused: " << error.message << "\n";
       return;
