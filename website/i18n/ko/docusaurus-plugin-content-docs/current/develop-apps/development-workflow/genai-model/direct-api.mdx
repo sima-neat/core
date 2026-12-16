@@ -212,7 +212,7 @@ true`를 설정하거나 `use_cached_images = true`를 사용하여 채팅 메�
 
 ## 채팅 요청에 오디오 추가
 
-멀티모달 Gemma 4 E2B 또는 E4B처럼 오디오를 받는 채팅 모델은 프롬프트와 함께 오디오를 받습니다. 오디오를 보내기 전에 `VisionLanguageModel`에서 `accepts_audio()`를 확인하세요. `GenAIModel`에서는 `task()`가 `GenAITask::VisionLanguage`인지도 확인하세요. ASR 모델도 `accepts_audio()`를 보고하지만 프롬프트는 받지 않습니다. 한 턴에서는 `prompt`와 함께 `audio_file` 또는 `audio` 중 하나를 설정하세요. 모델은 `images`가 있으면 먼저 읽고, 다음으로 오디오, 마지막으로 프롬프트 텍스트를 읽습니다.
+멀티모달 Gemma 4 E2B 또는 E4B처럼 오디오를 받는 채팅 모델은 프롬프트와 함께 오디오를 받습니다. 오디오를 보내기 전에 `accepts_audio()`가 true인지 확인하세요. `GenAIModel`에서는 `task()`가 `GenAITask::VisionLanguage`인지도 확인하세요. ASR 모델도 오디오를 받지만 프롬프트는 받지 않기 때문입니다. 한 턴에서는 `prompt`와 함께 `audio_file` 또는 `audio` 중 하나를 설정하세요. 모델은 `images`가 있으면 먼저 읽고, 다음으로 오디오, 마지막으로 프롬프트 텍스트를 읽습니다.
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -250,7 +250,7 @@ print(model.run(request).text)
 </CodeTab>
 </CodeTabs>
 
-파일 대신 샘플을 전달하려면 `request.audio_file`을 비운 뒤 `request.audio`를 설정하세요. 둘 다 설정된 요청은 거부됩니다. 텐서는 샘플이 하나 이상인 단일 플레인 Float32 `[N]` 텐서여야 하며, 오디오 메타데이터는 16 kHz, 1채널, 인터리브를 나타내야 합니다. 스트라이드가 있는 샘플도 허용됩니다. 여기서 `samples`는 `std::vector<float>` 또는 1차원 `float32` NumPy 배열입니다.
+파일 대신 샘플을 전달하려면 `request.audio_file`을 비운 뒤 `request.audio`를 설정하세요. 둘 다 설정된 요청은 거부됩니다. 16 kHz Float32 모노 샘플을 사용하고, 이 예제처럼 오디오 메타데이터를 설정하세요. 여기서 `samples`는 `std::vector<float>` 또는 1차원 `float32` NumPy 배열입니다.
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -317,7 +317,7 @@ print(model.run(chat).text)
 </CodeTab>
 </CodeTabs>
 
-Python에서 `parts`는 텍스트용 `str`, 오디오 파일용 `pathlib.Path`, `pyneat.Tensor`, `EncodedAudio`를 받습니다. `rgb` 같은 NumPy 이미지는 추가하기 전에 `Tensor.from_numpy(..., image_format=neat.PixelFormat.RGB)`로 변환하세요.
+Python에서 `str` 파트는 텍스트이므로 오디오 파일에는 `pathlib.Path`를 사용하세요. `rgb` 같은 NumPy 이미지는 위 예제처럼 먼저 `Tensor`로 변환하세요.
 
 메모리에 있는 WAV 또는 MP3 바이트를 보내려면 경로 대신 `EncodedAudio` 파트를 사용하세요. C++의 `wav_base64`는 base64로 인코딩한 파일을 담은 `std::string`입니다.
 
@@ -357,7 +357,7 @@ print(model.run(spoken_chat).text)
 </CodeTab>
 </CodeTabs>
 
-오디오는 모델의 `run()` 또는 `stream()`으로 보내세요. `VisionLanguage` 그래프 프래그먼트는 `prompt`, `image`, `use_cached_image` 입력만 받습니다.
+오디오는 모델의 `run()` 또는 `stream()`으로 보내세요. `VisionLanguage` 그래프 프래그먼트는 오디오를 받지 않습니다.
 
 ## LoRA 어댑터 전환
 

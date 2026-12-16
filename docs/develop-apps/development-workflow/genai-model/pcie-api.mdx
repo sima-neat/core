@@ -28,12 +28,11 @@ GenAI does not take a vision queue number or require `build()`.
 
 ### Package compatibility {#package-compatibility}
 
-Use host and card GenAI packages from the same release. Rebuild C++ host
-applications against the updated headers and packages. Incompatible GenAI
-protocol revisions prevent the model handle from starting: the constructor can
-throw `GenAI protocol/session mismatch`, or `GenAI worker readiness timed out` if
-the worker stops before requesting model assets. `connection.startup_timeout_ms`
-sets the readiness timeout; the default is 900000 ms (15 minutes).
+Install host and card GenAI packages from the same release, and rebuild C++
+host applications after you upgrade them. If the packages are incompatible,
+opening the model fails with `GenAI protocol/session mismatch`, or with
+`GenAI worker readiness timed out` after `connection.startup_timeout_ms`
+(15 minutes by default).
 
 ## Run a text request
 
@@ -170,32 +169,21 @@ with genai.GenAIModel(model_dir, connection) as model:
 </CodeTab>
 </CodeTabs>
 
-Here `image` is a UInt8 RGB `[H,W,3]` PCIe tensor and `rgb` is the same image
-as a C-contiguous NumPy array. Assign complete lists to `parts` and `messages`;
-in Python, these properties return copies, so appending to them does not change
-the request.
+Here `image` is a UInt8 RGB `[H,W,3]` PCIe tensor, and `rgb` is the same image
+as a C-contiguous NumPy array. In Python, assign whole lists to `parts` and
+`messages`; appending to them does not change the request.
 
+- In `parts`, a one-dimensional tensor is audio, any other tensor must be a
+  UInt8 RGB `[H,W,3]` image, and a path is always an audio file. In Python, a
+  `str` is text, so use `pathlib.Path` for an audio file.
 - For PCM samples, use a Float32 mono `[N]` tensor, such as
-  `pcie::Tensor::from_vector(samples, {n})` in C++ or a one-dimensional
-  `float32` NumPy array in Python, and set `request.sample_rate` (default
-  16000). The host accepts rates from 1 through 384000 Hz; the model decides
-  which rates it supports. PCIe tensors may be strided; NumPy arrays must be
-  C-contiguous.
-- The tensor's rank decides its meaning in `parts`: a one-dimensional tensor is
-  audio, and an image must be UInt8 RGB `[H,W,3]`.
-- A path in `parts` is always an audio file. Load images into RGB tensors.
-- For encoded audio already in memory, add `EncodedAudio` with base64 `data`
+  `pcie::Tensor::from_vector(samples, {n})` in C++ or a one-dimensional,
+  C-contiguous `float32` NumPy array in Python, and set `request.sample_rate`
+  (default 16000).
+- For WAV or MP3 data already in memory, add `EncodedAudio` with base64 `data`
   and `format` set to `"wav"` or `"mp3"`.
-- In Python, use `str` for text, `pathlib.Path` for an audio file, and a PCIe
-  `Tensor`, `EncodedAudio`, or NumPy array for media.
-- A chat request sets exactly one of `prompt` and a nonempty `messages` list.
-  `request.audio` and `request.audio_file` go with `prompt`; with `messages`,
-  put audio in `ChatMessage.parts`. A turn uses either `parts` or `content` and
-  `images`.
-
-The host copies request media into files under `connection.media_directory`,
-and the card reads them over PCIe. The media of one request can total at most
-256 MiB.
+- The media of one request can total at most 256 MiB. The host writes it under
+  `connection.media_directory`.
 
 See the [Direct GenAI APIs](/develop-apps/development-workflow/genai-model/direct-api)
 for shared request, result, and streaming concepts. Use PCIe request/tensor

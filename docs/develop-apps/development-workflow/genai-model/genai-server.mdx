@@ -186,10 +186,9 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
 EOF
 ```
 
-This example reads `call.wav` and sends the request body on standard input,
-because the base64 text of a recording can exceed the shell's limit for one
-command-line argument. Audio sent to a model that does not accept audio returns
-HTTP 400.
+The example sends the request body on standard input because a base64
+recording can be too long for one command-line argument. A model that does not
+accept audio returns HTTP 400.
 
 Prompts that leave no room for a reply return `context_length_exceeded`
 (HTTP 400, or an SSE error after streaming begins). Generation that reaches

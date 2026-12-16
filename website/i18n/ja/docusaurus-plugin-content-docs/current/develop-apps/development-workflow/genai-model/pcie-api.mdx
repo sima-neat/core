@@ -21,7 +21,7 @@ C++ では `simaai::neat::pcie::genai`、Python では `pyneatpcie.genai` を使
 
 ### パッケージの互換性 {#package-compatibility}
 
-ホストとカードの GenAI パッケージは同じリリースのものを使用してください。C++ ホストアプリケーションは、更新後のヘッダーとパッケージで再ビルドしてください。GenAI プロトコルのリビジョンに互換性がないと、モデルハンドルを開始できません。コンストラクタは `GenAI protocol/session mismatch` をスローするか、ワーカーがモデルアセットを要求する前に停止した場合は `GenAI worker readiness timed out` をスローすることがあります。準備完了を待つタイムアウトは `connection.startup_timeout_ms` で設定し、既定値は 900000 ms（15 分）です。
+ホストとカードの GenAI パッケージは同じリリースのものをインストールし、アップグレード後は C++ ホストアプリケーションを再ビルドしてください。パッケージに互換性がない場合、モデルを開くときに `GenAI protocol/session mismatch` で失敗するか、`connection.startup_timeout_ms`（既定値は 15 分）の経過後に `GenAI worker readiness timed out` で失敗します。
 
 ## テキストリクエストを実行する
 
@@ -132,15 +132,11 @@ with genai.GenAIModel(model_dir, connection) as model:
 </CodeTab>
 </CodeTabs>
 
-ここで `image` は UInt8 RGB `[H,W,3]` の PCIe テンソル、`rgb` は同じ画像の C 連続な NumPy 配列です。`parts` と `messages` にはリスト全体を代入してください。Python ではこれらのプロパティはコピーを返すため、要素を追加してもリクエストは変更されません。
+ここで `image` は UInt8 RGB `[H,W,3]` の PCIe テンソル、`rgb` は同じ画像の C 連続な NumPy 配列です。Python では、`parts` と `messages` にはリスト全体を代入してください。要素を追加してもリクエストは変更されません。
 
-- PCM サンプルには、C++ の `pcie::Tensor::from_vector(samples, {n})` や Python の 1 次元 `float32` NumPy 配列など、Float32 モノラル `[N]` のテンソルを使用し、`request.sample_rate`（既定値 16000）を設定します。ホストは 1～384000 Hz のレートを受け付けますが、どのレートをサポートするかはモデルによって決まります。PCIe テンソルはストライドを持つことができますが、NumPy 配列は C 連続である必要があります。
-- `parts` 内のテンソルの意味はランクで決まります。1 次元のテンソルは音声で、画像は UInt8 RGB `[H,W,3]` である必要があります。
-- `parts` 内のパスは常に音声ファイルです。画像は RGB テンソルに読み込んでください。
-- メモリ上にあるエンコード済みの音声には、base64 の `data` と、`"wav"` または `"mp3"` に設定した `format` を持つ `EncodedAudio` を追加します。
-- Python では、テキストには `str`、音声ファイルには `pathlib.Path`、メディアには PCIe の `Tensor`、`EncodedAudio`、または NumPy 配列を使用します。
-- チャットリクエストでは、`prompt` と空でない `messages` リストのうち、ちょうど一方を設定します。`request.audio` と `request.audio_file` は `prompt` と組み合わせます。`messages` を使う場合は、音声を `ChatMessage.parts` に入れてください。各ターンでは、`parts` か、`content` と `images` のどちらかを使用します。
-
-ホストはリクエストのメディアを `connection.media_directory` 配下のファイルにコピーし、カードはそれらを PCIe 経由で読み取ります。1 つのリクエストのメディアは合計で最大 256 MiB です。
+- `parts` では、1 次元のテンソルは音声で、それ以外のテンソルは UInt8 RGB `[H,W,3]` の画像である必要があり、パスは常に音声ファイルです。Python では `str` はテキストになるため、音声ファイルには `pathlib.Path` を使用してください。
+- PCM サンプルには、C++ の `pcie::Tensor::from_vector(samples, {n})` や Python の 1 次元で C 連続な `float32` NumPy 配列など、Float32 モノラル `[N]` のテンソルを使用し、`request.sample_rate`（既定値 16000）を設定します。
+- メモリ上にある WAV または MP3 データには、base64 の `data` と、`"wav"` または `"mp3"` に設定した `format` を持つ `EncodedAudio` を追加します。
+- 1 つのリクエストのメディアは合計で最大 256 MiB です。ホストはメディアを `connection.media_directory` 配下に書き込みます。
 
 共通のリクエスト、結果、ストリーミングの概念については、[直接 GenAI API](/develop-apps/development-workflow/genai-model/direct-api) を参照してください。ローカル Core の型ではなく PCIe のリクエスト型とテンソル型を使用します。このリモート API は、LoRA の切り替え、キャッシュ済み画像の再利用、GenAI グラフの構成を公開していません。

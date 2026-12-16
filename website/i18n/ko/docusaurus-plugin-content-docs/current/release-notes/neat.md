@@ -18,7 +18,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `OutputOptions`, `Model::RouteOptions`, `genai::ChatMessage`에 필드가 추가되었습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
 - C++ 및 Python의 `queue_depth` 기본값이 `-1`로 바뀌었습니다. 프리셋을 따르려면 설정하지 마세요. 4를 명시하면 `Realtime`의 2, `Reliable`의 8, 동기 실행의 1 대신 모두 4를 사용합니다. 깊이를 설정하지 않은 경우 분기 또는 이름이 지정된 입력이나 출력이 있는 비동기 그래프는 모든 출력이 공유하는 장치 기반 샘플 한도로 `Realtime` 4개(이전 6개), `Balanced` 6개, `Reliable` 10개(이전 6개)를 사용합니다. 이름 없는 단순 선형 그래프는 세그먼트별 한도를 유지합니다.
 - 이제 PyNeat에서 `Sample.tensor` 또는 `Sample.tensors`를 읽으면 텐서 메타데이터가 복사됩니다. 메타데이터를 수정한 후 텐서 또는 목록을 샘플에 다시 할당하세요. 텐서 데이터는 계속 공유됩니다.
-- PCIe GenAI는 순서가 있는 채팅 파트를 카드에 전달하기 위해 프로토콜 리비전 3 대신 4를 사용합니다. 호스트와 카드 패키지를 함께 업그레이드하세요. `pcie::genai::ChatMessage`에 `parts`가 추가되었으므로 업데이트된 헤더로 C++ 호스트 애플리케이션을 다시 빌드하세요. 기존 오브젝트 파일을 다시 링크하는 것만으로는 충분하지 않습니다. 호스트나 카드가 아직 리비전 3을 사용하면 모델 핸들이 시작되지 않습니다. [패키지 호환성](/develop-apps/development-workflow/genai-model/pcie-api#package-compatibility)을 참조하세요.
+- PCIe 호스트와 카드 GenAI 패키지를 함께 업그레이드하세요. 호스트나 카드가 이전 릴리스이면 모델을 시작할 수 없습니다. `pcie::genai::ChatMessage`에 `parts`가 추가되었으므로 업데이트된 헤더로 C++ 호스트 애플리케이션을 다시 빌드하세요. 기존 오브젝트 파일을 다시 링크하는 것만으로는 충분하지 않습니다. [패키지 호환성](/develop-apps/development-workflow/genai-model/pcie-api#package-compatibility)을 참조하세요.
 
 ### 그래프 출력 이름 {#v070-graph-outputs}
 

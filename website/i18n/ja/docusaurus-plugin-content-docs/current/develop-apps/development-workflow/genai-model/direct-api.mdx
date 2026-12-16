@@ -212,7 +212,7 @@ true` を設定するか、`use_cached_images = true` を含むチャットメ�
 
 ## チャットリクエストに音声を追加する
 
-マルチモーダルの Gemma 4 E2B や E4B など、音声を受け付けるチャットモデルは、プロンプトと一緒に音声を受け取ります。音声を送る前に、`VisionLanguageModel` の `accepts_audio()` を確認してください。`GenAIModel` では、`task()` が `GenAITask::VisionLanguage` であることも確認してください。ASR モデルも `accepts_audio()` を報告しますが、プロンプトは受け付けません。1 回のターンでは、`prompt` と、`audio_file` または `audio` のどちらかを設定します。モデルは `images` があればそれを最初に読み、次に音声、最後にプロンプトのテキストを読みます。
+マルチモーダルの Gemma 4 E2B や E4B など、音声を受け付けるチャットモデルは、プロンプトと一緒に音声を受け取ります。音声を送る前に、`accepts_audio()` が true であることを確認してください。`GenAIModel` では、`task()` が `GenAITask::VisionLanguage` であることも確認してください。ASR モデルも音声を受け付けますが、プロンプトは受け付けないためです。1 回のターンでは、`prompt` と、`audio_file` または `audio` のどちらかを設定します。モデルは `images` があればそれを最初に読み、次に音声、最後にプロンプトのテキストを読みます。
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -250,7 +250,7 @@ print(model.run(request).text)
 </CodeTab>
 </CodeTabs>
 
-ファイルの代わりにサンプルを渡すには、`request.audio_file` をクリアしてから `request.audio` を設定します。両方を設定したリクエストは拒否されます。テンソルは、少なくとも 1 つのサンプルを持つ単一プレーンの Float32 `[N]` テンソルで、その音声メタデータは 16 kHz、1 チャネル、インターリーブを示している必要があります。ストライド付きのサンプルも受け付けます。ここで `samples` は `std::vector<float>` または 1 次元の `float32` NumPy 配列です。
+ファイルの代わりにサンプルを渡すには、`request.audio_file` をクリアしてから `request.audio` を設定します。両方を設定したリクエストは拒否されます。16 kHz の Float32 モノラルサンプルを使い、この例のように音声メタデータを設定してください。ここで `samples` は `std::vector<float>` または 1 次元の `float32` NumPy 配列です。
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -317,7 +317,7 @@ print(model.run(chat).text)
 </CodeTab>
 </CodeTabs>
 
-Python では、`parts` はテキスト用の `str`、音声ファイル用の `pathlib.Path`、`pyneat.Tensor`、`EncodedAudio` を受け付けます。`rgb` のような NumPy 画像は、追加する前に `Tensor.from_numpy(..., image_format=neat.PixelFormat.RGB)` で変換してください。
+Python では、`str` のパートはテキストになるため、音声ファイルには `pathlib.Path` を使用してください。`rgb` のような NumPy 画像は、上の例のように先に `Tensor` に変換してください。
 
 メモリ上にある WAV または MP3 のバイト列を送るには、パスの代わりに `EncodedAudio` パートを使います。C++ の `wav_base64` は、ファイルを base64 エンコードした内容を保持する `std::string` です。
 
@@ -357,7 +357,7 @@ print(model.run(spoken_chat).text)
 </CodeTab>
 </CodeTabs>
 
-音声はモデルの `run()` または `stream()` で送信します。`VisionLanguage` グラフフラグメントが受け付ける入力は `prompt`、`image`、`use_cached_image` だけです。
+音声はモデルの `run()` または `stream()` で送信します。`VisionLanguage` グラフフラグメントは音声を受け付けません。
 
 ## LoRAアダプターの切り替え
 

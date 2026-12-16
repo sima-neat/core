@@ -21,7 +21,7 @@ C++에서는 `simaai::neat::pcie::genai`, Python에서는 `pyneatpcie.genai`를 
 
 ### 패키지 호환성 {#package-compatibility}
 
-같은 릴리스의 호스트 및 카드 GenAI 패키지를 사용하세요. C++ 호스트 애플리케이션은 업데이트된 헤더와 패키지로 다시 빌드하세요. GenAI 프로토콜 리비전이 호환되지 않으면 모델 핸들을 시작할 수 없습니다. 생성자는 `GenAI protocol/session mismatch`를 던지거나, 워커가 모델 에셋을 요청하기 전에 중지되면 `GenAI worker readiness timed out`을 던질 수 있습니다. 준비 대기 제한 시간은 `connection.startup_timeout_ms`로 설정하며 기본값은 900000 ms(15분)입니다.
+같은 릴리스의 호스트 및 카드 GenAI 패키지를 설치하고, 업그레이드한 후에는 C++ 호스트 애플리케이션을 다시 빌드하세요. 패키지가 호환되지 않으면 모델을 열 때 `GenAI protocol/session mismatch`로 실패하거나, `connection.startup_timeout_ms`(기본값 15분)가 지난 뒤 `GenAI worker readiness timed out`으로 실패합니다.
 
 ## 텍스트 요청 실행
 
@@ -134,15 +134,11 @@ with genai.GenAIModel(model_dir, connection) as model:
 </CodeTab>
 </CodeTabs>
 
-여기서 `image`는 UInt8 RGB `[H,W,3]` PCIe 텐서이고 `rgb`는 같은 이미지의 C 연속 NumPy 배열입니다. `parts`와 `messages`에는 전체 리스트를 할당하세요. Python에서는 이 속성들이 복사본을 반환하므로 항목을 추가해도 요청이 바뀌지 않습니다.
+여기서 `image`는 UInt8 RGB `[H,W,3]` PCIe 텐서이고, `rgb`는 같은 이미지를 담은 C 연속 NumPy 배열입니다. Python에서는 `parts`와 `messages`에 전체 리스트를 할당하세요. 항목을 추가해도 요청은 바뀌지 않습니다.
 
-- PCM 샘플에는 C++의 `pcie::Tensor::from_vector(samples, {n})`나 Python의 1차원 `float32` NumPy 배열 같은 Float32 모노 `[N]` 텐서를 사용하고 `request.sample_rate`(기본값 16000)를 설정하세요. 호스트는 1~384000 Hz의 샘플 레이트를 받지만, 어떤 레이트를 지원하는지는 모델이 결정합니다. PCIe 텐서는 스트라이드를 가질 수 있지만 NumPy 배열은 C 연속이어야 합니다.
-- `parts`에서 텐서의 의미는 랭크로 결정됩니다. 1차원 텐서는 오디오이며, 이미지는 UInt8 RGB `[H,W,3]`이어야 합니다.
-- `parts`의 경로는 항상 오디오 파일입니다. 이미지는 RGB 텐서로 읽어 들이세요.
-- 메모리에 있는 인코딩된 오디오는 base64 `data`와 `"wav"` 또는 `"mp3"`로 설정한 `format`을 가진 `EncodedAudio`로 추가하세요.
-- Python에서는 텍스트에 `str`, 오디오 파일에 `pathlib.Path`, 미디어에 PCIe `Tensor`, `EncodedAudio` 또는 NumPy 배열을 사용하세요.
-- 채팅 요청은 `prompt`와 비어 있지 않은 `messages` 목록 중 정확히 하나를 설정합니다. `request.audio`와 `request.audio_file`은 `prompt`와 함께 사용하고, `messages`를 사용할 때는 오디오를 `ChatMessage.parts`에 넣으세요. 각 턴은 `parts`를 사용하거나 `content`와 `images`를 사용합니다.
-
-호스트는 요청 미디어를 `connection.media_directory` 아래의 파일로 복사하고, 카드는 이 파일을 PCIe로 읽습니다. 한 요청의 미디어는 합계 최대 256 MiB입니다.
+- `parts`에서 1차원 텐서는 오디오이고, 그 밖의 텐서는 UInt8 RGB `[H,W,3]` 이미지여야 하며, 경로는 항상 오디오 파일입니다. Python에서 `str`은 텍스트이므로 오디오 파일에는 `pathlib.Path`를 사용하세요.
+- PCM 샘플에는 C++의 `pcie::Tensor::from_vector(samples, {n})`나 Python의 1차원 C 연속 `float32` NumPy 배열 같은 Float32 모노 `[N]` 텐서를 사용하고 `request.sample_rate`(기본값 16000)를 설정하세요.
+- 메모리에 있는 WAV 또는 MP3 데이터는 base64 `data`와 `"wav"` 또는 `"mp3"`로 설정한 `format`을 가진 `EncodedAudio`로 추가하세요.
+- 요청 하나의 미디어는 합계 최대 256 MiB입니다. 호스트는 미디어를 `connection.media_directory` 아래에 기록합니다.
 
 공통 요청, 결과 및 스트리밍 개념은 [직접 GenAI API](/develop-apps/development-workflow/genai-model/direct-api)를 참조하세요. 로컬 Core 타입 대신 PCIe 요청/텐서 타입을 사용하세요. 이 원격 API는 LoRA 전환, 캐시된 이미지 재사용 및 GenAI 그래프 구성을 제공하지 않습니다.

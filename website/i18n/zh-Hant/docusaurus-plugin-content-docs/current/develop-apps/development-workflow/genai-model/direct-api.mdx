@@ -212,7 +212,7 @@ true` 或使用包含 `use_cached_images = true` 的聊天訊息。
 
 ## 在聊天請求中加入音訊
 
-接受音訊的聊天模型（例如多模態 Gemma 4 E2B 或 E4B）可同時接收提示詞與音訊。傳送音訊前，請先在 `VisionLanguageModel` 上檢查 `accepts_audio()`。在 `GenAIModel` 上，還要確認 `task()` 為 `GenAITask::VisionLanguage`：ASR 模型也會回報 `accepts_audio()`，但不接受提示詞。單一輪次時，請設定 `prompt`，並設定 `audio_file` 或 `audio` 其中之一。模型會先讀取 `images`（如果有），接著是音訊，最後是提示詞文字。
+接受音訊的聊天模型（例如多模態 Gemma 4 E2B 或 E4B）可同時接收提示詞與音訊。傳送音訊前，請先確認 `accepts_audio()` 為 true。使用 `GenAIModel` 時，還要確認 `task()` 為 `GenAITask::VisionLanguage`，因為 ASR 模型也接受音訊，但不接受提示詞。單一輪次時，請設定 `prompt`，並設定 `audio_file` 或 `audio` 其中之一。模型會先讀取 `images`（如果有），接著是音訊，最後是提示詞文字。
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -250,7 +250,7 @@ print(model.run(request).text)
 </CodeTab>
 </CodeTabs>
 
-若要傳入取樣值而非檔案，請先清除 `request.audio_file`，再設定 `request.audio`；同時設定兩者的請求會遭到拒絕。張量必須是單一平面、至少含一個取樣值的 Float32 `[N]` 張量，且其音訊中繼資料必須標示 16 kHz、單聲道與交錯排列。有跨距（stride）的取樣值也可接受。其中 `samples` 是 `std::vector<float>` 或一維 `float32` NumPy 陣列：
+若要傳入取樣值而非檔案，請先清除 `request.audio_file`，再設定 `request.audio`；同時設定兩者的請求會遭到拒絕。請使用 16 kHz 的 Float32 單聲道取樣值，並依此範例設定音訊中繼資料。其中 `samples` 是 `std::vector<float>` 或一維 `float32` NumPy 陣列：
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -317,7 +317,7 @@ print(model.run(chat).text)
 </CodeTab>
 </CodeTabs>
 
-在 Python 中，`parts` 接受用於文字的 `str`、用於音訊檔案的 `pathlib.Path`、`pyneat.Tensor` 和 `EncodedAudio`。像 `rgb` 這樣的 NumPy 圖片，請先以 `Tensor.from_numpy(..., image_format=neat.PixelFormat.RGB)` 轉換後再加入。
+在 Python 中，`str` 部分代表文字，因此音訊檔案請使用 `pathlib.Path`。像 `rgb` 這樣的 NumPy 圖片，請如上例先轉換為 `Tensor`。
 
 若要傳送已在記憶體中的 WAV 或 MP3 位元組，請使用 `EncodedAudio` 部分，而不是路徑。在 C++ 中，`wav_base64` 是存放 base64 編碼檔案內容的 `std::string`：
 
@@ -357,7 +357,7 @@ print(model.run(spoken_chat).text)
 </CodeTab>
 </CodeTabs>
 
-請透過模型的 `run()` 或 `stream()` 傳送音訊。`VisionLanguage` Graph 片段只接受 `prompt`、`image` 和 `use_cached_image` 輸入。
+請透過模型的 `run()` 或 `stream()` 傳送音訊。`VisionLanguage` Graph 片段不接受音訊。
 
 ## 切換 LoRA 轉接器
 

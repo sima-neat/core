@@ -243,11 +243,11 @@ true` or use a chat message with `use_cached_images = true`.
 ## Add audio to a chat request
 
 Chat models that accept audio, such as multimodal Gemma 4 E2B or E4B, take
-audio together with a prompt. Before sending audio, check `accepts_audio()` on
-`VisionLanguageModel`. On `GenAIModel`, also check that `task()` is
-`GenAITask::VisionLanguage`: an ASR model reports `accepts_audio()` too, but it
-takes no prompt. For one turn, set `prompt` and either `audio_file` or `audio`.
-The model reads any `images` first, then the audio, then the prompt text.
+audio together with a prompt. Check that `accepts_audio()` is true before you
+send audio. With `GenAIModel`, also check that `task()` is
+`GenAITask::VisionLanguage`, because ASR models accept audio too but take no
+prompt. For one turn, set `prompt` and either `audio_file` or `audio`. The
+model reads any `images` first, then the audio, then the prompt text.
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -286,11 +286,9 @@ print(model.run(request).text)
 </CodeTabs>
 
 To pass samples instead of a file, clear `request.audio_file` and set
-`request.audio`; a request with both is rejected. The tensor must be a
-single-plane Float32 `[N]` tensor with at least one sample, and its audio
-metadata must say 16 kHz, one channel and interleaved. Strided samples are
-accepted. Here `samples` is a `std::vector<float>` or a one-dimensional
-`float32` NumPy array:
+`request.audio`; a request with both is rejected. Use Float32 mono samples at
+16 kHz and set the audio metadata as in this example. Here `samples` is a
+`std::vector<float>` or a one-dimensional `float32` NumPy array:
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -360,9 +358,8 @@ print(model.run(chat).text)
 </CodeTab>
 </CodeTabs>
 
-In Python, `parts` accepts `str` for text, `pathlib.Path` for an audio file,
-`pyneat.Tensor`, and `EncodedAudio`. Convert a NumPy image such as `rgb` with
-`Tensor.from_numpy(..., image_format=neat.PixelFormat.RGB)` before adding it.
+In Python, a `str` part is text, so use `pathlib.Path` for an audio file.
+Convert a NumPy image such as `rgb` to a `Tensor` first, as shown above.
 
 To send WAV or MP3 bytes that are already in memory, use an `EncodedAudio` part
 instead of a path. In C++, `wav_base64` is a `std::string` that holds the
@@ -405,7 +402,7 @@ print(model.run(spoken_chat).text)
 </CodeTabs>
 
 Send audio through the model's `run()` or `stream()`. The `VisionLanguage`
-graph fragment accepts only `prompt`, `image`, and `use_cached_image` inputs.
+graph fragment does not take audio.
 
 ## Switch LoRA adapters
 
