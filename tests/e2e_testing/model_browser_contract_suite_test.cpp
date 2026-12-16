@@ -8,6 +8,12 @@
 #include "gst/GstHelpers.h"
 #include "gst/GstInit.h"
 #include "model/Model.h"
+#include "nodes/common/Output.h"
+#include "nodes/common/Queue.h"
+#include "nodes/io/Input.h"
+#include "nodes/sima/ResizeArgMax.h"
+#include "pipeline/ErrorCodes.h"
+#include "pipeline/Graph.h"
 #include "pipeline/DetectionTypes.h"
 #include "test_utils.h"
 
@@ -556,6 +562,68 @@ const std::map<std::string, Contract>& contracts() {
   return table;
 }
 
+#if defined(SIMA_WITH_OPENCV)
+void check_letterbox(const std::string& archive, Model::Options opt, const cv::Mat& image) {
+  using namespace simaai::neat;
+  opt.preprocess.resize.mode = ResizeMode::Letterbox;
+  opt.semantic_segmentation.output_width = 640;
+  opt.semantic_segmentation.output_height = 427;
+  Model model(archive, opt);
+  const std::vector<cv::Mat> inputs{image};
+  constexpr int timeout_ms = 30000;
+  const auto first = model.run(inputs, timeout_ms);
+  const std::vector<std::int64_t> shape{1, 427, 640};
+  check(model.output_specs().at(0).shape == shape && first.at(0).shape == shape &&
+            first.front().is_contiguous(),
+        "Letterbox returns contiguous frame rows");
+  const auto bytes = bytes_of(first.front());
+
+  // 512x342 content at y=85 on the canvas becomes 640x427 at y=106 on a 640x639 grid.
+  Graph reference;
+  reference.add(nodes::Input(model.input_appsrc_options(false)));
+  reference.add(model.preprocess());
+  reference.add(model.inference());
+  reference.add(nodes::ResizeArgMax({.output_width = 640, .output_height = 639}));
+  reference.add(nodes::Output());
+  const auto grid = bytes_of(reference.build(inputs).run(inputs, timeout_ms).at(0));
+  check(grid.size() == 640 * 639 && bytes.size() == 640 * 427 &&
+            std::equal(bytes.begin(), bytes.end(), grid.begin() + 640 * 106),
+        "Letterbox returns rows 106..532 of the full decode");
+
+  auto runner = model.build(inputs);
+  check(runner.push(inputs), "Letterbox async push");
+  const auto output = tensors_from_sample(runner.pull(timeout_ms));
+  runner.close();
+  check(output.at(0).shape == shape && bytes_of(output.front()) == bytes,
+        "Letterbox async output matches sync");
+  Graph queued;
+  queued.add(nodes::Input(model.input_appsrc_options(false)));
+  queued.add(model.graph());
+  queued.add(nodes::Queue());
+  Graph sink;
+  sink.add(nodes::Output("labels"));
+  Graph connected;
+  connected.connect(queued, sink);
+  auto run = connected.build(inputs);
+  check(run.push(inputs), "connected Letterbox push");
+  const auto labels = run.pull_tensors("labels", timeout_ms);
+  run.close();
+  check(labels.at(0).shape == shape && bytes_of(labels.front()) == bytes,
+        "Queue and injected segment Output preserve the Letterbox window");
+  check(bytes_of(first.front()) == bytes, "first Letterbox output survives another run");
+
+  Graph incompatible;
+  incompatible.add(nodes::Input(model.input_appsrc_options(false)));
+  incompatible.add(model.graph());
+  incompatible.custom("identity");
+  incompatible.add(nodes::Output());
+  const auto report = incompatible.validate({}, image);
+  check(report.error_code == error_codes::kPipelineShape &&
+            report.repro_note.find("Stretch") != std::string::npos,
+        "refuse an opaque consumer before Output", report.repro_note);
+}
+#endif
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -639,6 +707,9 @@ int main(int argc, char** argv) {
     if (contract.second_answer)
       contract.second_answer(second, contract.images[1]);
     check(all_bytes(first) == first_bytes, "the first output is unchanged after a second run");
+
+    if (id == "segformer_b0_ade_512")
+      check_letterbox(archive.string(), opt, images[0]);
 
     if (failures > 0) {
       std::cerr << "[FAIL] " << id << ": " << failures << " check(s) failed\n";

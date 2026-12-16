@@ -992,6 +992,48 @@ static Sample output_from_sample_stream_inner(GstSample* sample, const char* whe
   return enc;
 }
 
+// Scheduler publishes the full decode. Only change this frame's public view, not
+// the cached template or the carrier shared with the producer.
+static void apply_class_map_window(Sample& out, const internal::ClassMapWindow& window) {
+  constexpr const char* mismatch =
+      "ResizeArgMax: class-map window does not match the admitted output";
+  if (!sample_has_tensor_list(out) || out.tensors.size() != 1)
+    throw std::runtime_error(mismatch);
+  auto& map = out.tensors.front();
+  auto& shape = map.shape;
+  const auto rank = shape.size();
+  if (!map.storage || !map.is_dense() || map.has_tiled_storage() ||
+      (map.dtype != TensorDType::UInt8 && map.dtype != TensorDType::Int32) ||
+      (rank != 2 && rank != 3) || shape.front() <= 0 || shape[rank - 2] != window.full_height ||
+      shape.back() != window.full_width || pipeline_internal::dense_storage_bounds_error(map) ||
+      !map.is_contiguous())
+    throw std::runtime_error(mismatch);
+
+  const std::int64_t elem = pipeline_internal::dtype_bytes(map.dtype);
+  auto& strides = map.strides_bytes;
+  const bool batched = rank == 3 && shape.front() > 1;
+  if (strides.empty() && (batched || window.width != window.full_width)) {
+    const auto row = window.full_width * elem;
+    if (rank == 3)
+      strides = {row * window.full_height, row, elem};
+    else
+      strides = {row, elem};
+  }
+
+  const auto offset = window.first_element * elem;
+  const auto limit = std::numeric_limits<std::int64_t>::max() - offset;
+  if (map.byte_offset > limit || map.route.physical_byte_offset < 0 ||
+      map.route.physical_byte_offset > limit)
+    throw std::runtime_error(mismatch);
+  map.byte_offset += offset;
+  map.route.physical_byte_offset += offset;
+  shape[rank - 2] = window.height;
+  shape.back() = window.width;
+  // Keep whole rows contiguous without shortening the pitch between real batches.
+  if (rank == 3 && !batched && !strides.empty())
+    strides.front() = strides[1] * window.height;
+}
+
 Sample output_from_sample_stream(GstSample* sample, const char* where, bool copy_output,
                                  const std::optional<OutputTensorOverride>* override_opt,
                                  InputStream::State* st) {
@@ -1000,6 +1042,8 @@ Sample output_from_sample_stream(GstSample* sample, const char* where, bool copy
     // Project producer-authored wire semantics before publishing raw Samples.
     // Both raw pull and TensorList convenience APIs must expose the same typed
     // tensors; an owning copy below preserves this metadata with its storage.
+    if (st && st->opt.class_map_window)
+      apply_class_map_window(out, *st->opt.class_map_window);
     tag_detection_format_in_sample(out);
     // Only retained source storage belongs to the producer. Mark it before an
     // owning copy replaces its storage; that copy can outlive the producer Run.

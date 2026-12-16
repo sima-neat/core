@@ -304,7 +304,7 @@ public:
    *
    * When enabled, a `ResizeArgMax` Node on the EV74 replaces the model's dequantize or cast
    * postprocess. It reads the MLA class scores in place, including channel padding that the
-   * MPK's slice stage drops, resizes them bilinearly to the output size and returns the first
+   * MPK's slice stage drops, resizes them bilinearly and returns the first
    * class with the largest score at each pixel. The model then outputs one `[N, H, W]` class
    * map: UINT8 for at most 256 classes, otherwise INT32.
    *
@@ -316,8 +316,12 @@ public:
    */
   struct SemanticSegmentationOptions {
     bool enable = false; ///< Replace the dequantize/cast postprocess with the class-map decode.
-    /// Class-map width. Leave `output_width` and `output_height` both `0` for the model input
-    /// size, or set both to the camera frame size to label every source pixel.
+    /// Leave both dimensions at 0 or specify the model input size for a canvas map with padding.
+    /// With model-managed image preprocessing, other sizes assume a fixed source frame size.
+    /// A different incoming size can misalign the map; Core does not check it per frame.
+    /// Letterbox returns a possibly strided window of a larger decode, with size and origin
+    /// rounded to whole pixels. Pull through Output before another operation. The constructor
+    /// rejects frame maps for lossy Crop, NO_SCALING or unresolved or out-of-range geometry.
     int output_width = 0;
     int output_height = 0; ///< Class-map height; see `output_width`.
     /// False (default): half-pixel centers, as PyTorch and Hugging Face `interpolate` use.

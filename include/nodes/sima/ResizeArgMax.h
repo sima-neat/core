@@ -6,7 +6,8 @@
  * Runs the kernels-library `resize_argmax` operation on the EV74. It bilinearly resizes
  * channels-last class scores to the output size and returns the first class with the largest
  * score at each pixel: SegFormer's `interpolate(mode="bilinear")` followed by `argmax`, without
- * storing the resized scores. There is no A65 implementation and no fallback.
+ * storing the resized scores. The standalone Node resizes the entire grid, including any
+ * letterbox padding. There is no A65 implementation and no fallback.
  */
 #pragma once
 
@@ -14,11 +15,17 @@
 #include "builder/NodeContractProvider.h"
 #include "builder/OutputSpec.h"
 
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace simaai::neat {
+
+namespace internal {
+struct ResizeArgMaxAccess;
+}
 
 /**
  * @brief Construction options for a `ResizeArgMax` Node.
@@ -79,7 +86,14 @@ public:
   }
 
 private:
+  friend struct internal::ResizeArgMaxAccess;
+  struct ClassMapWindow {
+    int full_width, full_height;
+    int width, height;
+    std::int64_t first_element;
+  };
   ResizeArgMaxOptions opt_;
+  std::optional<ClassMapWindow> window_;
 };
 
 } // namespace simaai::neat

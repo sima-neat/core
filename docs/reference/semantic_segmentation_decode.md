@@ -8,11 +8,9 @@ sidebar_position: 9
 
 `ResizeArgMax` turns a segmentation model's per-class scores into a class map
 at the size you choose. For each output pixel it bilinearly interpolates every
-class score and returns the class with the largest score. This is the decode that
-SegFormer and similar models need after the MLA: `interpolate(mode="bilinear")` to
-the target size, then `argmax` over the classes. It gives the same class map as
-Hugging Face `SegformerImageProcessor.post_process_semantic_segmentation` with
-`target_sizes`, and it never stores the resized scores.
+class score and returns the class with the largest score. For a whole score grid, this is
+SegFormer's `interpolate(mode="bilinear")` followed
+by `argmax` over classes. It never stores the resized scores.
 
 The decode runs on the EV74. There is no A65 implementation and no fallback.
 
@@ -29,28 +27,40 @@ class map instead of the scores.
 using namespace simaai::neat;
 
 Model::Options options;
+options.preprocess.kind = InputKind::Image;
+options.preprocess.preset = NormalizePreset::ImageNet;
+options.preprocess.resize.enable = AutoFlag::On;
+options.preprocess.resize.mode = ResizeMode::Letterbox;
 options.semantic_segmentation.enable = true;
 options.semantic_segmentation.output_width = 1280; // camera frame size
 options.semantic_segmentation.output_height = 720;
-Model model("segformer_b0_ade_512_mpk.tar.gz", options);
+Model model("segformer_b0_ade_512_w8a8_mpk.tar.gz", options);
 ```
 
 ```python
 import pyneat
 
 options = pyneat.ModelOptions()
+options.preprocess.kind = pyneat.InputKind.Image
+options.preprocess.preset = pyneat.NormalizePreset.ImageNet
+options.preprocess.resize.enable = pyneat.AutoFlag.On
+options.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 options.semantic_segmentation.enable = True
 options.semantic_segmentation.output_width = 1280  # camera frame size
 options.semantic_segmentation.output_height = 720
-model = pyneat.Model("segformer_b0_ade_512_mpk.tar.gz", options)
+model = pyneat.Model("segformer_b0_ade_512_w8a8_mpk.tar.gz", options)
 ```
 
 Combine these options with the preprocessing options your model needs. The
 model output is a single class-map tensor, `[N,H,W]`, and
 `model.info().selection.selected_post_kind` is `"resize_argmax"`.
 
-- Leave `output_width` and `output_height` both at 0 to use the model input size,
-  or set both to the source frame size so that every source pixel gets a class.
+- Leave `output_width` and `output_height` at 0 for the model input canvas, including
+  padding. Explicit canvas dimensions also select the canvas.
+- With model-managed image preprocessing, any other positive pair specifies the **fixed
+  source frame size**. Rebuild the model for a different size. Core does not check each
+  frame; a mismatch can misalign the map. For external preprocessing or regions of
+  interest, handle the coordinate conversion yourself.
 - `align_corners = false`, the default, uses half-pixel centers like PyTorch and
   Hugging Face. Set it to `true` only for a model trained with corner-aligned
   interpolation.
@@ -60,10 +70,30 @@ model output is a single class-map tensor, `[N,H,W]`, and
   `std::invalid_argument` (`ValueError` in Python) instead of returning scores. For
   any other model, add `nodes::ResizeArgMax(...)` after it in a `Graph`.
 
+With `Letterbox`, Core resizes the entire score grid so that the fitted image covers the
+frame, then returns a view without copying pixels. On each axis it multiplies the canvas
+size and the padding before the image by the frame size, divides by the fitted size and
+rounds each result to the nearest integer (ties up). The results are the full decode size
+and the start of the view. Both `align_corners` modes apply to that full grid.
+
+For 1280×720 on a 512×512 canvas, the image occupies 512×288 at row 112. Core decodes
+1280×1280 (78% more pixels and class-map storage than a direct resize) and returns rows
+280–999. For 720×1280 it returns columns 280–999. Respect the tensor strides: the row
+pitch is still 1280 elements, and batch items can have gaps. For a 1280-pixel-high input,
+also set `preprocess.input_max_height` to at least 1280.
+
+Pull the view through `Output` before another operation. To avoid the larger decode when
+the model allows stretching, set `resize.enable` to `On` and `resize.mode` to `Stretch`.
+Setting just the mode with the ImageNet preset may leave the default centered letterbox in
+effect. If `Crop` discards pixels, `NO_SCALING` is active, or the geometry is unresolved
+or out of range, the constructor rejects a frame map. Request the canvas instead.
+
 ## Use the node in a graph
 
+The standalone node always resizes the whole grid. It does not remove padding.
+
 `nodes::ResizeArgMax(...)` in C++ and `pyneat.nodes.resize_argmax(options)`
-in Python run the same decode on any tensor that matches the contract below. This
+in Python run this whole-grid decode on any tensor that matches the contract below. This
 fragment decodes one CMA-backed score tensor, `scores`, into a 512 by 512 class map:
 
 ```cpp

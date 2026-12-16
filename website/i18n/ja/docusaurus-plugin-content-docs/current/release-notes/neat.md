@@ -11,6 +11,7 @@ SiMa.ai Neat Library のリリースノート。
 
 ### 互換性に影響する変更 {#v070-breaking}
 
+- フレームサイズの `semantic_segmentation` マップから `Letterbox` のパディングが除かれるようになりました。フレームサイズを固定し、テンソルのストライドに従い、次の処理の前に `Output` から取り出してください。対応していない形状では、両寸法を 0 にしてキャンバスを指定するか、`Stretch` を有効にします。ABI 8 で `ResizeArgMax` の非公開レイアウトが変わるため、対応するヘッダーで再ビルドしてください。
 - モデルまたはグラフのオプションや `SIMA_PROCESSCVU_RUN_TARGET` で認識できない ProcessCVU ターゲットを指定すると、`misconfig.option_out_of_range` が発生するようになりました。無効な値を `AUTO`、`CPU`、または `DSP` に置き換えてください。
 - Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`UsbCameraInputOptions`、`UsbCameraInfo`、`PreprocOptions`、`ColorConvertOptions`、`SimaEncodeOptions` にフィールドが追加されました。`usb_camera_info()` は大きくなった `UsbCameraInfo` を値で返すため、MJPEG カメラだけを使う C++ アプリケーションも影響を受けます。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。ソースコードの変更は不要です。ABI 7 のバイナリ（0.6.2）を再利用したり、互換用のシンボリックリンクを追加したりしないでください。
 - `SimaBEVPool` は常に密な NHWC `[1,nX,nY,nZ*C]` テンソルを出力し、BEV モデルはこれをそのまま入力として受け取ります。`SimaBEVPoolOptions::output_storage` と `pyneat.SimaBEVPoolOptions.output_storage` は、それらが選択していた NCHW 出力とともに削除されました。NCHW が必要な場合は、bev を自分で転置してください。bev のチャネルは軸 3 で縮約してください（例: `SimaArgMaxOptions::axis = 3`）。`SimaBEVPoolOptions` のレイアウトは ABI 8（`libsima_neat.so.8`）で変更されます。対応するヘッダーで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。

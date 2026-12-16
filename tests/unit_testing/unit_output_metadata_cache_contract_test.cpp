@@ -265,13 +265,9 @@ void changed_legacy_metadata_is_not_static(int selected_change) {
   }
 }
 
-void warm_storage_extent_is_checked() {
-  auto publication = contract();
-  auto first = frame(publication, {false}, 17);
-  auto second = frame(publication, {false}, 89);
-  // Preserve metadata verbatim, but replace this frame's physical backing with
-  // an eight-byte memory. Neither descriptor fits; cache identity is not bounds authority.
-  // The fixture's Sample owns a second buffer reference: detach it before mutation.
+void shrink_backing(Frame& second) {
+  // Keep the metadata but shrink this frame's storage below the declared extent.
+  // Detach the fixture's second buffer reference before mutation.
   std::shared_ptr<GstCaps> caps(gst_caps_ref(gst_sample_get_caps(second.sample.get())),
                                 gst_caps_unref);
   second.sample.reset();
@@ -288,6 +284,99 @@ void warm_storage_extent_is_checked() {
   second.sample = {gst_sample_new(second.buffer.get(), caps.get(), nullptr, nullptr),
                    gst_sample_unref};
   require(bool(second.sample), "short legacy fixture sample recreation");
+}
+
+void class_map_window() {
+  for (const int batch : {0, 1, 2}) {
+    const std::int64_t elem = batch == 2 ? 4 : 1;
+    auto publication = contract();
+    publication.physical_outputs.front().size_bytes = 160;
+    publication.logical_outputs.resize(1);
+    auto& head = publication.logical_outputs.front();
+    head.byte_offset = 16;
+    head.size_bytes = 16 * elem * std::max(batch, 1);
+    head.dtype = elem == 1 ? SIMA_TENSOR_SET_DTYPE_UINT8_V1 : SIMA_TENSOR_SET_DTYPE_INT32_V1;
+    head.quant.reset();
+    head.stride_bytes.clear();
+    if (batch) {
+      head.layout = SIMA_TENSOR_SET_LAYOUT_UNKNOWN_V1;
+      head.shape.insert(head.shape.begin(), batch);
+      head.stride_bytes = {16 * elem, 4 * elem, elem};
+    }
+    for (const bool portrait : {false, true}) {
+      const int width = portrait ? 2 : 4;
+      const int height = portrait ? 4 : 2;
+      const int first = portrait ? 1 : 4;
+      for (const bool owned : {false, true}) {
+        neat::InputStream::State cache;
+        cache.opt.class_map_window = neat::internal::ClassMapWindow{4, 4, width, height, first};
+        for (const int seed : {3, 19}) {
+          auto source = frame(publication, {false}, seed, false, 160);
+          const auto sample = neat::output_from_sample_stream(source.sample.get(), "class map",
+                                                              owned, nullptr, &cache);
+          const auto& tensor = sample.tensors.at(0);
+          auto shape = head.shape;
+          shape[shape.size() - 2] = height;
+          shape.back() = width;
+          require(tensor.shape == shape && tensor.route.name == head.logical_name &&
+                      tensor.is_contiguous() == (!portrait && batch < 2),
+                  "class-map shape, identity or contiguity changed");
+          require(tensor.byte_offset == 16 + first * elem &&
+                      tensor.route.physical_byte_offset == tensor.byte_offset,
+                  "class-map window offset must include the parent exactly once");
+          if (!owned)
+            require(selected_memory(tensor, "class map") ==
+                        gst_buffer_peek_memory(source.buffer.get(), 0),
+                    "window detached a borrowed carrier");
+          std::vector<std::uint8_t> expected;
+          for (int n = 0; n < std::max(batch, 1); ++n)
+            for (int row = 0; row < height; ++row)
+              for (int i = 0; i < width * elem; ++i)
+                expected.push_back(seed + 16 + (n * 16 + first + row * 4) * elem + i);
+          require(tensor.copy_dense_bytes_tight() == expected, "class-map row or batch pitch");
+          std::string error;
+          auto envelope = internal::sample_to_gst_envelope_holder(sample, &error);
+          require(bool(envelope), "class-map reentry: " + error);
+          const auto reentry = neat::sample_from_gst_envelope(
+              static_cast<GstSample*>(envelope.get()), "class-map reentry", false, nullptr);
+          require(reentry.tensors.at(0).shape == shape &&
+                      reentry.tensors.front().copy_dense_bytes_tight() == expected,
+                  "reentry exposed padding or shifted the view");
+          const auto original = admitted_view(source.sample.get(), "class map").tensors().front();
+          require(original.byte_offset == 16 && original.shape == head.shape,
+                  "window changed the producer publication");
+        }
+        auto short_frame = frame(publication, {false}, 3, false, 160);
+        shrink_backing(short_frame);
+        bool short_rejected = false;
+        try {
+          (void)neat::output_from_sample_stream(short_frame.sample.get(), "short backing", owned,
+                                                nullptr, &cache);
+        } catch (const std::runtime_error&) {
+          short_rejected = true;
+        }
+        require(short_rejected, "window requires current-frame backing");
+        cache.opt.class_map_window->full_width = 5;
+        auto source = frame(publication, {false}, 3, false, 160);
+        bool refused = false;
+        try {
+          (void)neat::output_from_sample_stream(source.sample.get(), "wrong shape", owned, nullptr,
+                                                &cache);
+        } catch (const std::runtime_error& error) {
+          require_contains(error.what(), "class-map window", "unexpected window diagnostic");
+          refused = true;
+        }
+        require(refused, "class-map window must check the full execution shape");
+      }
+    }
+  }
+}
+
+void warm_storage_extent_is_checked() {
+  auto publication = contract();
+  auto first = frame(publication, {false}, 17);
+  auto second = frame(publication, {false}, 89);
+  shrink_backing(second);
   neat::InputStream::State state;
   (void)neat::output_from_sample_stream(first.sample.get(), "valid cache setup", false, nullptr,
                                         &state);
@@ -871,6 +960,7 @@ int main(int argc, char** argv) {
     if (selected == "publication") {
       model_tensor_publication_caps_match_dense_and_packed_consumers();
       producer_wire_publication_survives_conversion();
+      class_map_window();
     } else if (selected == "bounds") {
       warm_storage_extent_is_checked();
     } else if (selected == "table") {

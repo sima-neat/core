@@ -57,6 +57,7 @@
 #include "nodes/io/StillImageInput.h"
 #include "nodes/sima/Preproc.h"
 #include "nodes/common/Output.h"
+#include "nodes/common/Queue.h"
 
 #include <gst/gst.h>
 #include <gst/gstdebugutils.h>
@@ -3376,6 +3377,23 @@ void session_build_compile_contracts(BuildResult* build_result,
 
   const auto total_start = pipeline_internal::build_timing_now();
   pipeline_internal::sima::ManifestBuildDiagnostics diagnostics;
+  // A downstream kernel would see the padded raster, not the Sample view.
+  for (auto it = source_nodes.begin(); it != source_nodes.end(); ++it) {
+    const auto* decode = dynamic_cast<const ResizeArgMax*>(it->get());
+    if (!decode || !internal::ResizeArgMaxAccess::window(*decode))
+      continue;
+    auto sink = it + 1;
+    while (sink != source_nodes.end() && dynamic_cast<const Queue*>(sink->get()))
+      ++sink;
+    if (sink == source_nodes.end() || !dynamic_cast<const Output*>(sink->get()) ||
+        sink + 1 != source_nodes.end()) {
+      diagnostics.errors.emplace_back(
+          "Model::Options::semantic_segmentation: the Letterbox class-map window needs an "
+          "Output after ResizeArgMax; pull the map before another operation or use Stretch");
+    }
+    build_result->class_map_window = internal::ResizeArgMaxAccess::window(*decode);
+    break;
+  }
   const auto compile_start = pipeline_internal::build_timing_now();
   auto compiled = std::make_shared<CompiledPipelineContracts>(
       compile_node_contracts(source_nodes, compile_input, &diagnostics));

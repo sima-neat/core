@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <tuple>
 #include <simaai/scheduler/client/video_layout.h>
 
 namespace simaai::neat::pipeline_internal::sima::kernel_lowering {
@@ -435,24 +436,10 @@ Result<Rectangle> PreprocFrameAdapter::destination(std::int64_t source_w, std::i
   std::int64_t scaled_w = cfg.scaled_width > 0 ? cfg.scaled_width : w;
   std::int64_t scaled_h = cfg.scaled_height > 0 ? cfg.scaled_height : h;
   if (cfg.resize_mode ? *cfg.resize_mode == ResizeMode::Letterbox : cfg.aspect_ratio == 1) {
-    if (cfg.letterbox_nearest_extent) {
-      if (w * source_h < h * source_w) {
-        scaled_w = w;
-        scaled_h = internal::nearest_letterbox_extent(source_h, w, source_w);
-      } else {
-        scaled_h = h;
-        scaled_w = internal::nearest_letterbox_extent(source_w, h, source_h);
-      }
-      if (scaled_w < 1 || scaled_h < 1)
-        return invalid("destination", "letterbox rounds the shorter image side to zero pixels");
-    } else if (w * source_h < h * source_w) {
-      // Legacy contain geometry rounds the non-limiting axis upward in FP32.
-      scaled_w = w;
-      scaled_h = std::int64_t(std::ceil(float(source_h * w) / float(source_w)));
-    } else {
-      scaled_h = h;
-      scaled_w = std::int64_t(std::ceil(float(source_w * h) / float(source_h)));
-    }
+    std::tie(scaled_w, scaled_h) =
+        internal::letterbox_scaled_size(source_w, source_h, w, h, cfg.letterbox_nearest_extent);
+    if (cfg.letterbox_nearest_extent && (scaled_w < 1 || scaled_h < 1))
+      return invalid("destination", "letterbox rounds the shorter image side to zero pixels");
   }
   if (policy_->identity_interpolation) {
     // Legacy NO_SCALING copies the top-left source subset, never resizes it.
