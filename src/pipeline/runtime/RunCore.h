@@ -327,6 +327,17 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   std::string error;
   std::atomic<bool> push_refused_after_close{false};
   std::atomic<bool> caller_supplied_sequence{false};
+  // run() refuses while the newest push() number exceeds the highest pulled number (RunPull.cpp).
+  // Graph Runs store the newest number; single-pipeline Runs derive it.
+  std::atomic<std::int64_t> newest_push_seq{-1};
+  std::atomic<std::int64_t> highest_pulled_seq{-1};
+  // Where numbers cannot be trusted, one pulled output settles one pushed input instead.
+  std::atomic<std::uint64_t> push_outputs_pulled{0};
+  std::atomic<bool> unnumbered_output_pulled{false};
+  struct RunMark {
+    std::uint64_t enqueued = 0, pulled = 0, evicted = 0;
+  };
+  RunMark last_run_mark; // Only the thread that calls run() reads or writes it.
   std::optional<PullError> terminal_error_detail;
   std::string diag_sysinfo;
 #pragma GCC diagnostic push

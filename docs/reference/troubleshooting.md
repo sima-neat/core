@@ -368,6 +368,18 @@ Normalization is Off. Either it was set explicitly to `Off` (no warning), or it 
 For a detector trained on `[0,1]` input, enable normalization. For a model trained on raw `0–255` pixels, leave normalization off.
 :::
 
+### 24. `Run::run: outputs of earlier push() calls have not been pulled`
+
+:::info Cause
+`run(...)` pushes one input and returns the next output in order. An earlier `push(...)` on the same `Run` or runner still has an output that was not pulled, so `run(...)` would return that output instead of its own. It refuses before submitting anything.
+:::
+
+:::tip Fix
+Pull the pending outputs, then call `run(...)` again. Or submit the input with `push(...)` and `pull(...)` its output yourself.
+
+An input that produced no output, for example one that a filtering node dropped, keeps `run(...)` refused until you pull the output of a later pushed input. If the pushed Samples carry their own `input_seq` or `orig_input_seq`, if outputs carry no input sequence, or if a graph stage runs several instances, the `Run` counts one pulled output per pushed input instead. Inputs that a `KeepLatest` input queue replaced still count as settled, but an input that produced no output keeps `run(...)` refused until you rebuild the `Run`. For Samples forwarded from another `Run`, clear `input_seq` and `orig_input_seq` before the first push to avoid this.
+:::
+
 ## Coming from another stack
 
 - **"Where's my `.engine` / `.blob` / `.dlc` / `.hef`?"** — Neat loads a `.tar.gz` model archive; that's the equivalent compiled artifact.

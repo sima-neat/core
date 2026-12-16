@@ -108,11 +108,12 @@ constexpr auto kPullWaitPollQuantum = std::chrono::milliseconds(50);
 constexpr auto kPullErrorSettleTimeout = std::chrono::milliseconds(250);
 
 // A pulled default output settles one output owed by a timed-out run(), if any.
-void settle_owed_run_output(runtime::RunCore& core) {
+bool settle_owed_run_output(runtime::RunCore& core) {
   std::uint64_t owed = core.run_outputs_owed.load(std::memory_order_relaxed);
   while (owed > 0 &&
          !core.run_outputs_owed.compare_exchange_weak(owed, owed - 1, std::memory_order_relaxed)) {
   }
+  return owed > 0;
 }
 
 [[noreturn]] void throw_uncorrelated_run_recovery() {
@@ -399,6 +400,100 @@ bool input_options_expect_tensor_media_local(const std::optional<runtime::Pipeli
       code, with_hint(std::string(tag) + ": pull failed without details (status=Error)", hint)));
 }
 
+// The Run's number of a default output, or -1 when it carries none.
+std::int64_t pulled_output_number(const runtime::RunCore& core, const Sample& sample) {
+  return core.graph_execution_ ? sample.orig_input_seq : sample.input_seq;
+}
+
+// Inputs the public input queue replaced under KeepLatest.
+std::uint64_t keep_latest_evictions(const runtime::RunCore& core) {
+  const auto policy = core.graph_execution_ ? core.graph_options.pipeline.overflow_policy
+                                            : core.opt.overflow_policy;
+  return policy == OverflowPolicy::KeepLatest ? core.inputs_dropped.load(std::memory_order_relaxed)
+                                              : 0U;
+}
+
+// Records a pull from the default output; a manual pull also settles an output run() owes.
+void note_default_output_pulled(runtime::RunCore& core, const Sample& sample, bool manual) {
+  const auto seq = pulled_output_number(core, sample);
+  if (seq >= 0) {
+    auto highest = core.highest_pulled_seq.load(std::memory_order_relaxed);
+    while (highest < seq && !core.highest_pulled_seq.compare_exchange_weak(
+                                highest, seq, std::memory_order_relaxed)) {
+    }
+  } else {
+    core.unnumbered_output_pulled.store(true, std::memory_order_relaxed);
+  }
+  if (manual && !settle_owed_run_output(core))
+    core.push_outputs_pulled.fetch_add(1, std::memory_order_relaxed);
+}
+
+// Remembers what run() itself submitted, so those inputs never count as pushes.
+void mark_run_submissions(runtime::RunCore& core) {
+  core.last_run_mark = {core.inputs_enqueued.load(std::memory_order_relaxed),
+                        core.push_outputs_pulled.load(std::memory_order_relaxed),
+                        keep_latest_evictions(core)};
+}
+
+// Numbers cannot be trusted: caller-set, missing from outputs, or a stage with several instances.
+bool counts_pulled_outputs(const runtime::RunCore& core) {
+  if (core.caller_supplied_sequence.load(std::memory_order_relaxed) ||
+      core.unnumbered_output_pulled.load(std::memory_order_relaxed)) {
+    return true;
+  }
+  if (!core.graph_execution_)
+    return false;
+  const auto& groups = core.graph_execution_->stage_groups;
+  return std::any_of(groups.begin(), groups.end(),
+                     [](const auto& group) { return group.instances.size() > 1; });
+}
+
+// run() would return the next output in order, so it refuses while a push() output is unpulled.
+void throw_if_push_outputs_unpulled(const runtime::RunCore& core) {
+  const auto enqueued = core.inputs_enqueued.load(std::memory_order_relaxed);
+  // A failed Run (including a push after close_input) reports its own error from run().
+  if (enqueued == core.last_run_mark.enqueued || !core.last_error().empty() ||
+      core.push_refused_after_close.load(std::memory_order_relaxed))
+    return;
+  if (core.graph_execution_) {
+    const auto& plan = core.graph_execution_->plan;
+    if (!plan.default_input || !plan.default_output)
+      return;
+  } else if (!core.pipeline.supports_push || !core.pipeline.supports_pull) {
+    return;
+  }
+  const bool counted = counts_pulled_outputs(core);
+  if (counted) {
+    // One pulled output settles one pushed input. Evictions count only while no run() output is
+    // owed, because the evicted input may be that run()'s.
+    auto settled =
+        core.push_outputs_pulled.load(std::memory_order_relaxed) - core.last_run_mark.pulled;
+    if (!core.run_outputs_owed.load(std::memory_order_relaxed))
+      settled += keep_latest_evictions(core) - core.last_run_mark.evicted;
+    if (enqueued - core.last_run_mark.enqueued <= settled)
+      return;
+  } else {
+    // Same derivation as is_late_output: evicted inputs never get a number.
+    const std::int64_t newest =
+        core.graph_execution_
+            ? core.newest_push_seq.load(std::memory_order_relaxed)
+            : core.first_input_seq +
+                  static_cast<std::int64_t>(enqueued - keep_latest_evictions(core)) - 1;
+    if (newest <= core.highest_pulled_seq.load(std::memory_order_relaxed))
+      return;
+  }
+  throw std::runtime_error(decorate_with_error_code(
+      error_codes::kRuntimePull,
+      std::string("Run::run: outputs of earlier push() calls have not been pulled, and run() "
+                  "returns the next output in order, so it would return one of them. Pull them "
+                  "first, or push() this input and pull() its output.") +
+          (counted ? " This Run counts one pulled output per pushed input (input_seq set by the "
+                     "app, outputs without a sequence, or a stage with several instances), so if "
+                     "an input produced no output, rebuild the Run."
+                   : " An input that produced no output stays unpulled until the output of a later "
+                     "pushed input is pulled.")));
+}
+
 // A timeout or interrupted wait leaves the remaining Async submissions in flight.
 PullStatus pull_run_output(runtime::RunCore* core, int timeout_ms, std::size_t outputs_due,
                            Sample& out, PullError* err, std::uint64_t batch_size = 1) {
@@ -439,6 +534,8 @@ PullStatus pull_run_output(runtime::RunCore* core, int timeout_ms, std::size_t o
 // A route can fold several input fields into one submission. Count the items actually queued.
 template <typename Enqueue>
 std::uint64_t enqueue_run_inputs(runtime::RunCore* core, Enqueue&& enqueue) {
+  if (core)
+    throw_if_push_outputs_unpulled(*core);
   if (core && core->run_outputs_owed.load(std::memory_order_relaxed)) {
     if (core->caller_supplied_sequence.load(std::memory_order_relaxed))
       throw_uncorrelated_run_recovery();
@@ -447,7 +544,11 @@ std::uint64_t enqueue_run_inputs(runtime::RunCore* core, Enqueue&& enqueue) {
   const std::uint64_t before = core ? core->inputs_enqueued.load(std::memory_order_relaxed) : 0U;
   try {
     enqueue();
+    if (core)
+      mark_run_submissions(*core);
   } catch (...) {
+    if (core)
+      mark_run_submissions(*core);
     if (core && core->mode == RunMode::Async) {
       core->run_outputs_owed.fetch_add(core->inputs_enqueued.load(std::memory_order_relaxed) -
                                            before,
@@ -730,8 +831,7 @@ PullStatus runtime::RunCore::pull_impl(int timeout_ms, Sample& out, PullError* e
       st->outputs_pulled.fetch_add(1, std::memory_order_relaxed);
       // A matching run() result belongs to this call. Only a manual pull
       // can settle an earlier submission without discarding it.
-      if (!run_sequence_count)
-        settle_owed_run_output(*st);
+      note_default_output_pulled(*st, out, run_sequence_count == 0);
       std::lock_guard<std::mutex> timing_lock(st->latency_mu);
       if (!st->pull_timing_init) {
         st->first_pull_at = now;
@@ -960,8 +1060,7 @@ PullStatus runtime::RunCore::pull_impl(int timeout_ms, Sample& out, PullError* e
     st->pipeline.out_queue.pop_front();
     st->pipeline.loan_stall = {};
     st->outputs_pulled.fetch_add(1, std::memory_order_relaxed);
-    if (!run_sequence_count)
-      settle_owed_run_output(*st);
+    note_default_output_pulled(*st, out, run_sequence_count == 0);
     {
       const auto now = std::chrono::steady_clock::now();
       std::lock_guard<std::mutex> timing_lock(st->latency_mu);
@@ -1052,7 +1151,7 @@ PullStatus runtime::RunCore::pull_named_output(std::string_view output_name, int
     outputs_pulled.fetch_add(1, std::memory_order_relaxed);
     const auto& default_output = graph_execution_->plan.default_output;
     if (default_output.has_value() && default_output->node == endpoint->node) {
-      settle_owed_run_output(*this);
+      note_default_output_pulled(*this, out, true);
     }
     std::lock_guard<std::mutex> timing_lock(latency_mu);
     if (!pull_timing_init) {

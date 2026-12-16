@@ -848,6 +848,44 @@ def test_tensor_input_model_unseeded_build_accepts_hwc(monkeypatch, as_sample):
       np.testing.assert_array_equal(actual, expected)
 
 
+def test_model_runner_run_refuses_after_unpulled_push(monkeypatch):
+  monkeypatch.setenv("SIMA_INPUTSTREAM_PREFLIGHT_RUN", "1")
+  model = _tensor_input_model(_env_path("SIMA_YOLO_TAR"))
+  image = _decode_rgb_image(_fixture_image_path(Path("tests/images/people.jpg")))
+  image_model = _image_input_model(_env_path("SIMA_YOLO_TAR"))
+  # Only one image fixture exists; its mirror image gives a second, different input.
+  inputs = [
+      pyneat.Tensor.from_numpy(
+          _cpu_quantize_input(image_model, frame)[None], copy=True, memory=pyneat.TensorMemory.DSP)
+      for frame in (image, np.ascontiguousarray(image[:, ::-1]))
+  ]
+
+  def arrays(tensors):
+    return [t.to_numpy(copy=True) for t in tensors]
+
+  runner = model.build([inputs[0]])
+  try:
+    first = arrays(runner.run([inputs[0]], timeout_ms=30000))
+    second = arrays(runner.run([inputs[1]], timeout_ms=30000))
+    assert any(not np.array_equal(a, b) for a, b in zip(first, second))
+
+    # run() must refuse while a pushed output is unpulled, then return its own result.
+    assert runner.push([inputs[0]])
+    with pytest.raises(RuntimeError, match="have not been pulled"):
+      runner.run([inputs[1]], timeout_ms=30000)
+    pulled = arrays(_sample_tensors(runner.pull(30000)))
+    assert len(pulled) == len(first)
+    for actual, expected in zip(pulled, first):
+      np.testing.assert_array_equal(actual, expected)
+
+    again = arrays(runner.run([inputs[1]], timeout_ms=30000))
+    assert len(again) == len(second)
+    for actual, expected in zip(again, second):
+      np.testing.assert_array_equal(actual, expected)
+  finally:
+    runner.close()
+
+
 def test_cpu_quantize_input_matches_letterboxed_fp32_tensor_contract():
   image = _decode_rgb_image(_fixture_image_path(Path("tests/images/people.jpg")))
   preproc_model = _image_input_model(_env_path("SIMA_YOLO_TAR"))

@@ -732,6 +732,8 @@ public:
   /// A retry submits another input, so allow about twice normal inference latency or drain
   /// with `pull()` first. The default `-1` waits indefinitely, including during recovery.
   /// Use a finite timeout for graphs that can drop input.
+  /// While outputs of earlier `push()` calls have not been pulled, every overload throws
+  /// `std::runtime_error` without submitting. Pull them first.
   TensorList run(const TensorList& inputs, int timeout_ms = -1);
   /// One-shot synchronous push+pull from `Sample` inputs. See the recovery behavior on the
   /// `TensorList` overload.

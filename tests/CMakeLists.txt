@@ -622,6 +622,7 @@ set(UNIT_TESTS
   unit_power_telemetry_test
   unit_policy_defaults_test
   unit_run_api_matrix_test
+  unit_run_pending_push_regression_test
   unit_run_lifecycle_teardown_test
   unit_run_overflow_policy_parity_test
   unit_samplespec_test

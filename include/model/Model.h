@@ -706,6 +706,8 @@ public:
     /// first or rebuild if they never arrive. The default `-1` waits indefinitely, including
     /// during recovery. A retry submits another input, so allow about twice normal inference
     /// latency or drain pending output with `pull()` first.
+    /// Like `Run::run()`, every overload throws `std::runtime_error` without submitting while
+    /// outputs of earlier `push()` calls have not been pulled.
     simaai::neat::TensorList run(const simaai::neat::TensorList& inputs, int timeout_ms = -1);
     /// One-shot synchronous push+pull from `Sample` inputs. See the recovery behavior documented
     /// on the `TensorList` overload.

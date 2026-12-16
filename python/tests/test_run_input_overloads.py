@@ -254,4 +254,35 @@ def test_run_keyboard_interrupt_is_delivered_after_native_run_returns():
   finally:
     sender.cancel()
     sender.join()
+
+
+def test_run_refuses_while_pushed_output_is_unpulled():
+  options = pn.InputOptions()
+  options.payload_type = pn.PayloadType.Image
+  options.format = pn.Format.RGB
+  options.memory_policy = pn.InputMemoryPolicy.SystemMemory
+  options.width, options.height, options.depth = 8, 8, 3
+  graph = pn.Graph()
+  graph.add(pn.nodes.input(options))
+  graph.add(pn.nodes.output())
+
+  def frame(value):
+    return pn.Tensor.from_numpy(np.full((8, 8, 3), value, dtype=np.uint8), copy=True,
+                                 image_format=pn.PixelFormat.RGB, memory=pn.TensorMemory.CPU)
+
+  def first_value(outputs):
+    return int(outputs[0].to_numpy(copy=True).flat[0])
+
+  run_options = pn.RunOptions()
+  run_options.startup_preflight = False
+  run = graph.build([frame(1)], run_options)
+  try:
+    assert first_value(run.run([frame(0x22)], timeout_ms=3000)) == 0x22
+    assert run.push([frame(0x11)])
+    # run() must refuse instead of returning the earlier pushed input's output.
+    with pytest.raises(RuntimeError, match="Run::run"):
+      run.run([frame(0x33)], timeout_ms=3000)
+    assert first_value(run.pull_tensors(3000)) == 0x11
+    assert first_value(run.run([frame(0x33)], timeout_ms=3000)) == 0x33
+  finally:
     run.close()
