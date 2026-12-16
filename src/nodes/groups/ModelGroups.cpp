@@ -34,8 +34,8 @@ void warn_ignored_infer_options(const InferOptions& opt, const char* where) {
   note(opt.sync_mode != defaults.sync_mode, "sync_mode");
   if (!names.empty()) {
     std::fprintf(stderr,
-                 "[WARN] %s: InferOptions %s are deprecated and ignored. Leave them at their "
-                 "defaults; the model route sets its own buffers and queues.\n",
+                 "[WARN] %s: ignores deprecated InferOptions fields: %s. Leave them at their "
+                 "defaults.\n",
                  where, names.c_str());
   }
 }

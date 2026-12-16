@@ -470,7 +470,7 @@ RUN_TEST(
       // for them are ignored and named in a warning on each call that changes them.
       {
         const auto fixture = make_preproc_fixture("ignored_infer_options");
-        const std::string warning = "are deprecated and ignored";
+        const std::string warning = "ignores deprecated InferOptions fields: ";
         {
           StderrCapture capture;
           (void)nodes::groups::preprocessing(fixture.tar_path, nodes::groups::InferOptions{});
@@ -499,7 +499,12 @@ RUN_TEST(
                   std::string("the InferOptions warning must name ") + field + ":\n" + log);
         }
         require_contains(log, "nodes::groups::preprocessing", "the warning must name its API");
-        require_contains(log, "nodes::groups::infer", "the warning must name its API");
+        require_contains(log,
+                         "[WARN] nodes::groups::infer: ignores deprecated InferOptions fields: "
+                         "preproc_next_cpu, num_buffers_cvu, num_buffers_mla, queue_max_buffers, "
+                         "queue_max_time_ns, queue_leaky, sync_mode. Leave them at their "
+                         "defaults.\n",
+                         "the warning must name its API and every ignored field");
       }
 
       // Calibration extrema never specify a normalization recipe. In particular,
