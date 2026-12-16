@@ -7678,6 +7678,7 @@ Model::Runner Model::build(const Model::RouteOptions& opt,
   const RunOptions effective_run_opt = run_options_for_model_public_boundary(
       impl_->preprocess_plan, run_opt, build_opt.output.placement);
   Run run = p.build(dummy_inputs, effective_run_opt);
+  run_internal::core(run)->model_batch_size = compiled_batch_size();
   const auto ingress_names = ingress_names_from_contracts(ingress_contracts);
   if (tensor_mode) {
     return runner_with_model_input(std::move(run), src_opts.front(), input_allocation,
@@ -7740,6 +7741,7 @@ Model::Runner Model::build_with_model_options(const simaai::neat::TensorList& in
   const RunOptions effective_run_opt = run_options_for_model_public_boundary(
       impl_->preprocess_plan, run_opt, build_opt.output.placement);
   Run run = p.build(inputs, effective_run_opt);
+  run_internal::core(run)->model_batch_size = compiled_batch_size();
   const auto ingress_names = ingress_names_from_contracts(ingress_contracts);
   if (!tensor_mode) {
     return Runner(std::move(run), ingress_names);
@@ -7796,6 +7798,7 @@ Model::Runner Model::build(const simaai::neat::Sample& inputs, const Model::Rout
   const RunOptions effective_run_opt = run_options_for_model_public_boundary(
       impl_->preprocess_plan, run_opt, build_opt.output.placement);
   Run run = p.build(inputs, effective_run_opt);
+  run_internal::core(run)->model_batch_size = compiled_batch_size();
   Runner runner(std::move(run), ingress_names);
   if (tensor_mode) {
     // The Run checks each cv::Mat against its own ingress; only the TensorList count is added.
@@ -7862,6 +7865,7 @@ Model::Runner Model::build(const std::vector<cv::Mat>& inputs, const Model::Rout
   const RunOptions effective_run_opt = run_options_for_model_public_boundary(
       impl_->preprocess_plan, run_opt, build_opt.output.placement);
   Run run = p.build(inputs, effective_run_opt);
+  run_internal::core(run)->model_batch_size = compiled_batch_size();
   return Runner(std::move(run));
 }
 #endif

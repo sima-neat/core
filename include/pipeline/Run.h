@@ -314,7 +314,11 @@ struct MeasureOptions {
   std::string model;
   std::string input;
   std::string placement;
-  int logical_batch_size = 1;
+  /// Inferences each pulled output carries: `throughput_inferences_per_s` is
+  /// `throughput_batches_per_s` multiplied by it. 0 (default) means automatic: the compiled batch
+  /// size of the model a `Model::Runner` was built from, and 1 for any other run. A positive value
+  /// is used as given; the report holds the value used.
+  int logical_batch_size = 0;
 };
 
 /**
