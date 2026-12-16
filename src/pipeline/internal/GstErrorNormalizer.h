@@ -26,8 +26,8 @@ struct RawGstError {
   std::string debug;
   std::map<std::string, std::string> details;
   std::int64_t wall_time_us = 0;
-  // Decided on the caps themselves; the "upstream-caps" text may be truncated for display.
-  bool upstream_rate_missing = false;
+  // The failing element is a video decoder whose encoded input declares no frame rate.
+  bool decoder_input_rate_missing = false;
 };
 
 struct NormalizedDiagnostic {

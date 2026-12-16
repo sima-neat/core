@@ -18,6 +18,7 @@
 #include "test_main.h"
 #include "test_utils.h"
 
+#include <gst/base/gstbasetransform.h>
 #include <gst/gst.h>
 
 #include <atomic>
@@ -140,9 +141,41 @@ parse_caps_refusal(GstElement* pipeline, const char* element, GstStructure* deta
   return raw;
 }
 
-std::string caps_refusal_text(const std::string& upstream_caps) {
+// A video decoder stand-in: it passes everything through, and the tests post its refusal.
+typedef struct _NeatTestVideoDecoder {
+  GstBaseTransform parent;
+} NeatTestVideoDecoder;
+
+typedef struct _NeatTestVideoDecoderClass {
+  GstBaseTransformClass parent_class;
+} NeatTestVideoDecoderClass;
+
+G_DEFINE_TYPE(NeatTestVideoDecoder, neat_test_video_decoder, GST_TYPE_BASE_TRANSFORM)
+
+GstStaticPadTemplate neat_test_decoder_sink =
+    GST_STATIC_PAD_TEMPLATE("sink", GST_PAD_SINK, GST_PAD_ALWAYS, GST_STATIC_CAPS_ANY);
+GstStaticPadTemplate neat_test_decoder_src =
+    GST_STATIC_PAD_TEMPLATE("src", GST_PAD_SRC, GST_PAD_ALWAYS, GST_STATIC_CAPS_ANY);
+
+void neat_test_video_decoder_class_init(NeatTestVideoDecoderClass* klass) {
+  GstElementClass* element = GST_ELEMENT_CLASS(klass);
+  gst_element_class_add_static_pad_template(element, &neat_test_decoder_sink);
+  gst_element_class_add_static_pad_template(element, &neat_test_decoder_src);
+  gst_element_class_set_static_metadata(element, "Test video decoder", "Codec/Decoder/Video",
+                                        "Stand-in for a video decoder", "Neat tests");
+}
+
+void neat_test_video_decoder_init(NeatTestVideoDecoder* self) {
+  gst_base_transform_set_passthrough(GST_BASE_TRANSFORM(self), TRUE);
+}
+
+constexpr const char* kTestDecoder = "neattestvideodecoder";
+
+// `element` is the factory that refuses the caps: the decoder stand-in unless a test says so.
+std::string caps_refusal_text(const std::string& upstream_caps,
+                              const std::string& element = kTestDecoder) {
   PipelinePtr pipeline = run_until_prerolled("appsrc name=src format=time caps=\"" + upstream_caps +
-                                             "\" ! identity name=dec ! fakesink");
+                                             "\" ! " + element + " name=dec ! fakesink");
   auto diagnostic = simaai::neat::pipeline_internal::classify_gst_error(
       parse_caps_refusal(pipeline.get(), "dec"));
   require(diagnostic.error_code == simaai::neat::error_codes::kMediaCaps,
@@ -156,6 +189,9 @@ void require_upstream_caps_diagnostics() {
   using namespace simaai::neat;
   using namespace simaai::neat::pipeline_internal;
   constexpr const char* kAdvice = "The stream declares no frame rate";
+  require(gst_element_register(nullptr, kTestDecoder, GST_RANK_NONE,
+                               neat_test_video_decoder_get_type()),
+          "could not register the test decoder");
 
   const std::string missing_rate = caps_refusal_text(std::string(kH264Caps) + ",framerate=0/1");
   require_contains(missing_rate, "Upstream caps: video/x-h264",
@@ -172,21 +208,37 @@ void require_upstream_caps_diagnostics() {
   const std::string jpeg_no_rate = caps_refusal_text("image/jpeg,width=64,height=64");
   require_contains(jpeg_no_rate, kAdvice, "encoded caps without a frame rate should be named");
 
-  // A long codec_data pushes the rate past the display limit; the decision uses the caps.
+  // Only negotiation fields are shown: no opaque codec_data and no unknown field such as a
+  // key, and the rate stays visible however long the codec_data is.
   std::string codec_data;
   for (int i = 0; i < 2200; ++i)
-    codec_data += "01";
-  const std::string long_caps =
-      "video/x-h264,stream-format=avc,alignment=au,width=64,height=64,codec_data=(buffer)" +
-      codec_data;
+    codec_data += "c0";
+  const std::string long_caps = "video/x-h264,stream-format=avc,alignment=au,width=64,height=64,"
+                                "srtp-key=(buffer)5ec2e75ec2e7,codec_data=(buffer)" +
+                                codec_data;
   const std::string long_missing = caps_refusal_text(long_caps + ",framerate=0/1");
-  require_contains(long_missing, "<truncated>", "the long caps should be cut for display");
-  require(long_missing.find("framerate=") == std::string::npos,
-          "the rate should lie past the display limit in this check");
-  require_contains(long_missing, kAdvice, "a rate past the display limit should still be found");
+  require_contains(long_missing,
+                   "Upstream caps: video/x-h264, stream-format=(string)avc, alignment=(string)au, "
+                   "width=(int)64, height=(int)64, framerate=(fraction)0/1",
+                   "the shown caps should keep the negotiation fields in a fixed order");
+  require(long_missing.find("srtp-key") == std::string::npos &&
+              long_missing.find("5ec2e7") == std::string::npos &&
+              long_missing.find("codec_data") == std::string::npos &&
+              long_missing.find("c0c0") == std::string::npos,
+          "opaque or unknown caps fields must not be shown:\n" + long_missing);
+  require_contains(long_missing, kAdvice, "a rate after a long codec_data should be found");
   const std::string long_present = caps_refusal_text(long_caps + ",framerate=30/1");
   require(long_present.find(kAdvice) == std::string::npos,
-          "a rate past the display limit must not be mistaken for a missing one");
+          "a rate after a long codec_data must not be taken for a missing one");
+
+  // Only a video decoder needs the rate: another element refusing the same caps gets the
+  // caps but not the advice.
+  const std::string not_a_decoder =
+      caps_refusal_text(std::string(kH264Caps) + ",framerate=0/1", "identity");
+  require_contains(not_a_decoder, "Upstream caps: video/x-h264",
+                   "a non-decoder refusal should still show the caps");
+  require(not_a_decoder.find(kAdvice) == std::string::npos,
+          "a non-decoder refusal must not get the source_fps advice:\n" + not_a_decoder);
 
   const std::string other_reason = caps_refusal_text(std::string(kH264Caps) + ",framerate=30/1");
   require_contains(other_reason, "Upstream caps: video/x-h264",
@@ -229,9 +281,9 @@ void require_upstream_caps_diagnostics() {
 
   {
     // Graph::build and a later pull drain the bus with the same functions; both carry the fact.
-    PipelinePtr pipeline =
-        run_until_prerolled("appsrc name=src format=time caps=\"" + std::string(kH264Caps) +
-                            ",framerate=0/1\" ! identity name=dec ! appsink name=sink sync=false");
+    PipelinePtr pipeline = run_until_prerolled(
+        "appsrc name=src format=time caps=\"" + std::string(kH264Caps) + ",framerate=0/1\" ! " +
+        kTestDecoder + " name=dec ! appsink name=sink sync=false");
     auto diag = std::make_shared<DiagCtx>();
     GstElement* sink = gst_bin_get_by_name(GST_BIN(pipeline.get()), "sink");
     require(sink != nullptr, "missing appsink");
@@ -257,41 +309,56 @@ void require_upstream_caps_diagnostics() {
   }
 }
 
-// Without queues the fixup's own src pad feeds the decoder. Once it applied source_fps, a
-// refusal for another reason must not tell the customer to set source_fps.
-void require_repaired_rate_gets_no_advice() {
-  using namespace simaai::neat;
+// Without queues the fixup's own src pad feeds the decoder. Once a fixup applied its rate,
+// the decoder receives the repaired caps once, and a refusal for another reason shows them
+// without telling the customer to set source_fps.
+std::atomic<int> g_decoder_caps_events{0};
+
+void count_decoder_caps_events(GstElement* pipeline) {
+  GstElement* dec = gst_bin_get_by_name(GST_BIN(pipeline), "dec");
+  GstPad* pad = gst_element_get_static_pad(dec, "sink");
+  gst_pad_add_probe(
+      pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
+      +[](GstPad*, GstPadProbeInfo* info, gpointer) {
+        if (GST_EVENT_TYPE(GST_PAD_PROBE_INFO_EVENT(info)) == GST_EVENT_CAPS)
+          g_decoder_caps_events.fetch_add(1);
+        return GST_PAD_PROBE_OK;
+      },
+      nullptr, nullptr);
+  gst_object_unref(pad);
+  gst_object_unref(dec);
+}
+
+void require_repaired_rate_gets_no_advice(const char* fixup_element,
+                                          void (*attach_fixup)(GstElement*)) {
   using namespace simaai::neat::pipeline_internal;
-  static std::atomic<int> caps_events{0};
-  const auto attach = [](GstElement* pipeline) {
-    const std::vector<std::shared_ptr<Node>> nodes{nodes::Queue(),
-                                                   nodes::EncodedCapsFixup({"video/x-h264", 30})};
-    session_build_attach_encoded_caps_fixups(pipeline, nodes, {});
-    GstElement* dec = gst_bin_get_by_name(GST_BIN(pipeline), "dec");
-    GstPad* pad = gst_element_get_static_pad(dec, "sink");
-    gst_pad_add_probe(
-        pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
-        +[](GstPad*, GstPadProbeInfo* info, gpointer) {
-          if (GST_EVENT_TYPE(GST_PAD_PROBE_INFO_EVENT(info)) == GST_EVENT_CAPS)
-            caps_events.fetch_add(1);
-          return GST_PAD_PROBE_OK;
-        },
-        nullptr, nullptr);
-    gst_object_unref(pad);
-    gst_object_unref(dec);
-  };
+  g_decoder_caps_events.store(0);
+  static void (*attach)(GstElement*) = nullptr;
+  attach = attach_fixup;
   PipelinePtr pipeline = run_until_prerolled(
       "appsrc name=src format=time caps=\"" + std::string(kH264Caps) +
-          ",framerate=0/1\" ! identity name=n1_encoded_capsfix ! identity name=dec ! fakesink",
-      {"src"}, +attach);
-  require(caps_events.load() == 1, "the repaired caps should reach the decoder once, got " +
-                                       std::to_string(caps_events.load()));
+          ",framerate=0/1\" ! identity name=" + fixup_element + " ! " + kTestDecoder +
+          " name=dec ! fakesink",
+      {"src"}, +[](GstElement* p) {
+        attach(p);
+        count_decoder_caps_events(p);
+      });
+  require(g_decoder_caps_events.load() == 1,
+          std::string(fixup_element) + ": the repaired caps should reach the decoder once, got " +
+              std::to_string(g_decoder_caps_events.load()));
   const std::string text =
       render_diagnostic_body(classify_gst_error(parse_caps_refusal(pipeline.get(), "dec")), false);
   require_contains(text, "framerate=(fraction)30/1",
-                   "the caps error should show the rate the decoder was offered:\n" + text);
+                   std::string(fixup_element) +
+                       ": the caps error should show the rate the decoder was offered:\n" + text);
   require(text.find("The stream declares no frame rate") == std::string::npos,
-          "a repaired frame rate must not get the source_fps advice:\n" + text);
+          std::string(fixup_element) + ": a repaired rate must not get the advice:\n" + text);
+}
+
+void attach_encoded_fixup(GstElement* pipeline) {
+  using namespace simaai::neat;
+  session_build_attach_encoded_caps_fixups(
+      pipeline, {nodes::Queue(), nodes::EncodedCapsFixup({"video/x-h264", 30})}, {});
 }
 
 } // namespace
@@ -306,7 +373,7 @@ RUN_TEST(
 
       require_drain_keeps_bus_error();
       require_upstream_caps_diagnostics();
-      require_repaired_rate_gets_no_advice();
+      require_repaired_rate_gets_no_advice("n1_encoded_capsfix", attach_encoded_fixup);
 
       // The plugin wire record and cold graph preparation use the same canonical
       // fields. Human prose must not affect classification or erase the cause.

@@ -4,6 +4,7 @@
 #include "pipeline/ErrorCodes.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
@@ -604,6 +605,41 @@ GstCaps* upstream_peer_caps(GstElement* element) {
   return caps;
 }
 
+// Negotiation fields shown in a caps error. Opaque buffers (codec_data) and unknown fields,
+// which may carry keys, are left out.
+std::string caps_summary(const GstCaps* caps) {
+  if (gst_caps_is_any(caps) || gst_caps_get_size(caps) < 1)
+    return {};
+  constexpr std::array<const char*, 12> kShownFields = {
+      "format",  "width", "height",        "framerate",   "stream-format",      "alignment",
+      "profile", "level", "chroma-format", "colorimetry", "pixel-aspect-ratio", "interlace-mode"};
+  const GstStructure* s = gst_caps_get_structure(caps, 0);
+  GstStructure* shown = gst_structure_new_empty(gst_structure_get_name(s));
+  for (int i = 0; i < gst_structure_n_fields(s); ++i) {
+    const char* field = gst_structure_nth_field_name(s, i);
+    if (std::find_if(kShownFields.begin(), kShownFields.end(), [field](const char* shown_field) {
+          return g_strcmp0(field, shown_field) == 0;
+        }) != kShownFields.end())
+      gst_structure_set_value(shown, field, gst_structure_get_value(s, field));
+  }
+  gchar* text = gst_structure_to_string(shown);
+  std::string out = truncate(text ? text : "", 512);
+  g_free(text);
+  gst_structure_free(shown);
+  return out;
+}
+
+// A video decoder by its class; a still-image decoder needs no frame rate.
+bool is_video_decoder(GstElementFactory* factory) {
+  const char* klass =
+      factory ? gst_element_factory_get_metadata(factory, GST_ELEMENT_METADATA_KLASS) : nullptr;
+  if (!klass)
+    return false;
+  const std::string_view text(klass);
+  return text.find("Decoder") != std::string_view::npos &&
+         text.find("Image") == std::string_view::npos;
+}
+
 // Encoded caps whose frame rate is 0/1 or absent, as a variable-rate MP4 demuxes.
 bool encoded_caps_without_rate(const GstCaps* caps) {
   if (gst_caps_get_size(caps) != 1)
@@ -1168,7 +1204,7 @@ NormalizedDiagnostic media_caps(RawGstError raw) {
       "Configure both stages to use compatible formats, resolutions, and frame rates.",
       "Insert the appropriate video conversion, scaling, or rate-conversion stage.",
   };
-  if (out.raw.upstream_rate_missing) {
+  if (out.raw.decoder_input_rate_missing) {
     out.actions.insert(out.actions.begin(),
                        "The stream declares no frame rate. Set source_fps on the input group, or "
                        "add EncodedCapsFixup with fallback_fps in front of the decoder.");
@@ -1368,11 +1404,13 @@ RawGstError parse_gst_error_message(GstMessage* message) {
   // drained: the pad still holds the caps that were offered to the failing element.
   if (GST_MESSAGE_SRC(message) && GST_IS_ELEMENT(GST_MESSAGE_SRC(message)) &&
       !find_detail(out, {"input-caps", "input_caps", "upstream-caps"}).has_value()) {
-    if (GstCaps* caps = upstream_peer_caps(GST_ELEMENT(GST_MESSAGE_SRC(message)))) {
-      out.upstream_rate_missing = encoded_caps_without_rate(caps);
-      gchar* text = gst_caps_to_string(caps);
-      out.details.insert_or_assign("upstream-caps", truncate(text ? text : ""));
-      g_free(text);
+    GstElement* element = GST_ELEMENT(GST_MESSAGE_SRC(message));
+    if (GstCaps* caps = upstream_peer_caps(element)) {
+      out.decoder_input_rate_missing =
+          is_video_decoder(gst_element_get_factory(element)) && encoded_caps_without_rate(caps);
+      std::string summary = caps_summary(caps);
+      if (!summary.empty())
+        out.details.insert_or_assign("upstream-caps", std::move(summary));
       gst_caps_unref(caps);
     }
   }
