@@ -439,8 +439,8 @@ void request_pinned_ollama_weather_tool_call(int port) {
        Json::array({{{"role", "user"}, {"content", "What's the weather in Paris in celsius?"}}})}};
   auto client = make_client(port);
   request["stream"] = false;
-  const Json single = parse_response(client.Post("/api/chat", request.dump(), "application/json"),
-                                     "POST /api/chat " + label);
+  const auto single_response = client.Post("/api/chat", request.dump(), "application/json");
+  const Json single = parse_response(single_response, "POST /api/chat " + label);
   request["stream"] = true;
   const auto response = client.Post("/api/chat", request.dump(), "application/json");
   require(static_cast<bool>(response),
@@ -500,7 +500,11 @@ void request_pinned_ollama_weather_tool_call(int port) {
     require(message.at("content") == "",
             reply_label + ": with tool calls content should be an empty string");
   };
-  // A streamed reply is NDJSON, so a server that ignored "stream": true cannot pass.
+  // Each reply must come from its own path: a single JSON document for "stream": false and NDJSON
+  // for "stream": true. A one-line stream also parses as JSON, so the body alone cannot tell.
+  const std::string single_type = single_response->get_header_value("Content-Type");
+  require(single_type.rfind("application/json", 0) == 0,
+          label + ": stream:false reply should be application/json, got " + single_type);
   const std::string content_type = response->get_header_value("Content-Type");
   require(content_type.rfind("application/x-ndjson", 0) == 0,
           label + ": streamed reply should be application/x-ndjson, got " + content_type);
