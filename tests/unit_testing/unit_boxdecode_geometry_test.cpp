@@ -884,6 +884,22 @@ void frame_metadata_formats() {
   require(std::holds_alternative<rt::PreparedSelection>(
               same(guard, facts, "a whole frame decodes differently per format")),
           "a whole frame was refused by a full-frame-only profile");
+  // Full source coverage does not imply centered placement: the fallback would shift y by 280.
+  facts.placed = {0, 0, 640, 360};
+  facts.affine = {2., 0., 0., 0., 2., 0.};
+  auto result = same(guard, facts, "top-left placement differs per format");
+  const auto* error = std::get_if<rt::Error>(&result);
+  require(error && error->message.find("off-center letterbox") != std::string::npos &&
+              error->message.find(guarded.profile) != std::string::npos,
+          "whole-frame guard accepted a top-left letterbox after a centered frame");
+  detection.resize = simaai::neat::ResizeMode::Letterbox;
+  auto [placed_recipe, placed] = resolver(detection);
+  require(take(same(placed, facts, "top-left affine differs per format")) != base,
+          "off-center placement ignored its affine");
+  facts.affine = {};
+  require(std::holds_alternative<rt::Error>(
+              same(placed, facts, "absent placement transform differs per format")),
+          "off-center placement accepted without its affine");
   facts.primary = {2, 0, 1278, 720};
   facts.has_roi = true;
   facts.placed = {0, 139, 640, 361};

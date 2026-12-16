@@ -474,35 +474,29 @@ void roi_explicit_size_static() {
   (void)admit_roi(heads, ResizeMode::Letterbox, geometry);
 }
 
-// A kernel that refuses the transform of a capability-gated profile (an older release) must give
-// BoxDecodeTransformUnavailable, which admission turns into the whole-frame guard; any other
-// refusal stays an ordinary error. A non-finite scale stands in for the refusal: the kernel rejects
-// it with the transform and accepts the same request without one.
-void roi_transform_unavailable_trigger() {
-  const auto refuse = [](BoxDecodeType type, int levels_channels, bool& unavailable, bool& other) {
+// Invalid transforms are request errors, not evidence of a missing kernel capability.
+void roi_invalid_transform() {
+  for (auto type : {BoxDecodeType::YoloV26Pose, BoxDecodeType::YoloV26}) {
     auto s = source(type, 1);
     for (int n : {80, 40, 20}) {
       input(s, n, n, 4, "FP32");
       input(s, n, n, 1, "FP32");
-      if (levels_channels)
-        input(s, n, n, levels_channels, "FP32");
+      if (type == BoxDecodeType::YoloV26Pose)
+        input(s, n, n, 51, "FP32");
     }
     BoxDecodeGeometryOptions geometry{640, 640, 1280, 720, ResizeMode::Letterbox};
-    geometry.model_to_original = std::array<float, 4>{std::nanf(""), 1.f, 0.f, 0.f};
-    try {
-      (void)prepare_boxdecode_kernel(s, geometry);
-    } catch (const BoxDecodeTransformUnavailable&) {
-      unavailable = true;
-    } catch (const std::invalid_argument&) {
-      other = true;
+    for (float scale : {1.e32f, std::nanf("")}) {
+      geometry.model_to_original = std::array<float, 4>{scale, 1.f, 0.f, 0.f};
+      try {
+        (void)prepare_boxdecode_kernel(s, geometry);
+      } catch (const std::invalid_argument& error) {
+        if (std::string(error.what()).starts_with("BoxDecode kernel recipe: model_to_original:"))
+          continue;
+        throw;
+      }
+      throw std::runtime_error("invalid model_to_original was silently discarded");
     }
-  };
-  bool unavailable = false, other = false;
-  refuse(BoxDecodeType::YoloV26Pose, 51, unavailable, other);
-  require(unavailable && !other, "a refused transform of a gated profile was not reported as such");
-  unavailable = other = false;
-  refuse(BoxDecodeType::YoloV26, 0, unavailable, other);
-  require(!unavailable && other, "a refused transform of an ungated profile became a capability");
+  }
 }
 
 void roi_affine_geometry() {
@@ -512,5 +506,5 @@ void roi_affine_geometry() {
   roi_detr_stretch();
   roi_no_transform_profiles();
   roi_pose_seg_known_point();
-  roi_transform_unavailable_trigger();
+  roi_invalid_transform();
 }
