@@ -112,13 +112,12 @@ pcie_internal::CommandResult run_bounded(const std::string& script, const millis
 }
 
 // The background writer records its PID, and the command exits only after the writer has
-// written more than a pipe's capacity (wchar in /proc/<pid>/io): the runner has been reading
-// it, and it is still writing when the command exits. The writer stops when the runner closes
-// its pipe, and after 4 s at the latest.
+// written more than 128 KiB (wchar in /proc/<pid>/io, which also counts the few bytes of its PID
+// record). The writer keeps writing until the runner closes its pipe, or for 4 s at the latest.
 constexpr const char* kFloodOutput =
     "timeout 4 sh -c 'echo $$ >\"$0.pid\"; exec yes' \"$1\" & "
     "until [ -s \"$1.pid\" ] && [ \"$(sed -n 's/^wchar: //p' \"/proc/$(cat \"$1.pid\")/io\" "
-    "2>/dev/null)\" -gt 65536 ] 2>/dev/null; do sleep 0.01; done; : >\"$1.started\"";
+    "2>/dev/null)\" -gt 131072 ] 2>/dev/null; do sleep 0.01; done; : >\"$1.started\"";
 
 void test_background_writers_do_not_delay_return() {
   const auto timed = run_bounded(std::string(kHoldOutput) + " exec sleep 5", milliseconds(100),
@@ -134,10 +133,13 @@ void test_background_writers_do_not_delay_return() {
 
   const auto flooded = run_bounded(kFloodOutput, seconds(2), seconds(1),
                                    "finished command with a continuously writing background job");
-  require(!flooded.timed_out && flooded.exit_code == 0 && flooded.output.rfind("y\ny\n", 0) == 0,
+  // Everything the writer wrote before the command exited is captured, so more than 64 KiB of
+  // its output shows that it was running and the runner was reading it.
+  require(!flooded.timed_out && flooded.exit_code == 0 && flooded.output.rfind("y\ny\n", 0) == 0 &&
+              flooded.output.size() > 65536,
           "continuously writing background job must not change the exit status, got exit " +
-              std::to_string(flooded.exit_code) + " and output \"" + flooded.output.substr(0, 64) +
-              "\"");
+              std::to_string(flooded.exit_code) + " and " + std::to_string(flooded.output.size()) +
+              " bytes starting \"" + flooded.output.substr(0, 64) + "\"");
 }
 
 void test_large_output_is_complete() {
