@@ -468,8 +468,10 @@ void request_pinned_ollama_weather_tool_call(int port) {
             reply_label + ": done should be true, got " + reply.dump());
     const Json& message = reply.at("message");
     require(message.at("role") == "assistant", reply_label + ": message role should be assistant");
-    require(message.contains("tool_calls") && !message.at("tool_calls").empty(),
-            reply_label + ": the CI model should answer with a tool call");
+    require(message.contains("tool_calls") && message.at("tool_calls").is_array() &&
+                !message.at("tool_calls").empty(),
+            reply_label + ": the CI model should answer with an array of tool calls, got " +
+                message.dump());
     bool called_weather_for_paris = false;
     for (const Json& call : message.at("tool_calls")) {
       const std::string name = call.at("function").at("name").get<std::string>();
@@ -498,6 +500,10 @@ void request_pinned_ollama_weather_tool_call(int port) {
     require(message.at("content") == "",
             reply_label + ": with tool calls content should be an empty string");
   };
+  // A streamed reply is NDJSON, so a server that ignored "stream": true cannot pass.
+  const std::string content_type = response->get_header_value("Content-Type");
+  require(content_type.rfind("application/x-ndjson", 0) == 0,
+          label + ": streamed reply should be application/x-ndjson, got " + content_type);
   require_ollama_tool_call(streamed, label + " (stream true)");
   require_ollama_tool_call(single, label + " (stream false)");
   require(single.at("message") == streamed.at("message"),
