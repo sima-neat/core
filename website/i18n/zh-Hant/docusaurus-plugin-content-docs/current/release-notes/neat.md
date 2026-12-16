@@ -18,6 +18,7 @@ SiMa.ai Neat Library 的版本資訊。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions` 和 `Model::RouteOptions` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - C++ 和 Python 的 `queue_depth` 預設值現為 `-1`。若要沿用預設組態，請勿設定此值。明確指定 4 時，現在在 `Realtime` 下為 4（先前為 2）、在 `Reliable` 下為 4（先前為 8），同步執行也為 4（先前為 1）。未設定深度時，具有分支或具名輸入／輸出的非同步圖形會由所有輸出共用裝置記憶體樣本上限：`Realtime` 為 4 個（先前為 6 個）、`Balanced` 為 6 個、`Reliable` 為 10 個（先前為 6 個）。沒有名稱的簡單線性圖形維持區段本身的視窗。
 - 現在讀取 `Sample.tensor` 或 `Sample.tensors` 時，PyNeat 會複製張量的中繼資料。編輯中繼資料後，請將張量或清單指派回樣本的欄位。張量資料仍會共用。
+- Model 現在預設會將影像輸入正規化。`preprocess.normalize.enable` 保持為 `Auto` 且未設定統計值或預設時，像素會在量化前縮放到 `[0, 1]`（平均值 0、標準差 1）；先前會維持在 `[0, 255]`。明確的統計值、預設與張量輸入不受影響。若模型以原始 `[0, 255]` 像素訓練，請設定 `preprocess.normalize.enable = AutoFlag::Off`（`pyneat.AutoFlag.Off`）。已儲存的圖會保留所要求的 `Auto`：使用原始像素的模型請設為 `Off` 並重新儲存。請參閱 [Preproc 節點](/reference/nodes/preproc#normalization)。
 
 ### 圖形輸出名稱 {#v070-graph-outputs}
 

@@ -18,6 +18,7 @@ SiMa.ai Neat Library のリリースノート。
 - Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`OutputOptions` と `Model::RouteOptions` にフィールドが追加されました。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
 - C++ と Python の `queue_depth` の既定値は `-1` になりました。プリセットに従う場合は未設定のままにします。4 を明示すると、以前の `Realtime` の 2、`Reliable` の 8、同期実行の 1 の代わりに、いずれも 4 になります。深さを設定しない場合、ブランチ、または名前付き入力／出力を持つ非同期グラフでは全出力が共有するデバイス上サンプル上限が `Realtime` で 4（以前は 6）、`Balanced` で 6、`Reliable` で 10（以前は 6）になります。名前のない単純な線形グラフはセグメント単位のウィンドウを維持します。
 - PyNeat で `Sample.tensor` または `Sample.tensors` を読み取ると、テンソルのメタデータがコピーされるようになりました。メタデータを編集したら、テンソルまたはリストをサンプルに代入し直してください。テンソルのデータは引き続き共有されます。
+- Model は画像入力を既定で正規化するようになりました。`preprocess.normalize.enable` を `Auto` のままにし、統計値もプリセットも指定しない場合、画素は量子化の前に `[0, 1]`（平均 0、標準偏差 1）にスケーリングされます。以前は `[0, 255]` のままでした。明示的な統計値、プリセット、テンソル入力は変わりません。生の `[0, 255]` 画素で学習したモデルでは、`preprocess.normalize.enable = AutoFlag::Off`（`pyneat.AutoFlag.Off`）を設定してください。保存済みのグラフには要求どおりの `Auto` が保存されています。生の画素を使うモデルでは `Off` を設定して保存し直してください。[Preproc ノード](/reference/nodes/preproc#normalization)を参照してください。
 
 ### グラフの出力名 {#v070-graph-outputs}
 

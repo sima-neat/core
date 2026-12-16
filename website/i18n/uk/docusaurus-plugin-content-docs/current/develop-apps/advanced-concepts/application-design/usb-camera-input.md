@@ -311,6 +311,25 @@ graph.add(pyneat.nodes.output())
 </CodeTab>
 </CodeTabs>
 
+Модель нормалізує кадри YUYV так само, як будь-яке вхідне зображення: пікселі масштабуються до `[0, 1]`, якщо не задано `preprocess.normalize.mean` і `preprocess.normalize.stddev` або пресет. Для моделі, навченої на сирих пікселях `[0, 255]`, задайте нормалізацію `Off` перед створенням моделі:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+options.preprocess.normalize.enable = neat::AutoFlag::Off;
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options.preprocess.normalize.enable = pyneat.AutoFlag.Off
+```
+
+</CodeTab>
+</CodeTabs>
+
 Передобробка моделі для кадрів YUYV не підтримує:
 
 - згладжену дискретизацію під час зміни розміру (`ResizeInterpolation::BilinearAntialiased`);
@@ -318,7 +337,7 @@ graph.add(pyneat.nodes.output())
 - `ResizeMode::Crop`;
 - списки ROI під час виконання.
 
-Модель, передобробка якої потребує одного з цих параметрів, завершується помилкою під час збирання графа. Натомість захоплюйте MJPEG або спершу перетворіть кадри за допомогою `ColorConvert` на `ImageFormat::RGB` (задайте його `color` значення `info.color`, а `input_colorimetry` — значення `info.colorimetry`) і задайте вхідний формат моделі `PreprocessColorFormat::RGB`.
+Звичайна нормалізація, зокрема типова, не є фіксованою арифметикою джерела і працює з кадрами YUYV. Модель, передобробка якої потребує одного з цих параметрів, завершується помилкою під час збирання графа. Натомість захоплюйте MJPEG або спершу перетворіть кадри за допомогою `ColorConvert` на `ImageFormat::RGB` (задайте його `color` значення `info.color`, а `input_colorimetry` — значення `info.colorimetry`) і задайте вхідний формат моделі `PreprocessColorFormat::RGB`.
 
 ### Перегляд кадрів YUYV як H.264 {#view-yuyv-frames-as-h264}
 

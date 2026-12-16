@@ -311,6 +311,25 @@ graph.add(pyneat.nodes.output())
 </CodeTab>
 </CodeTabs>
 
+The model normalizes YUYV frames like any image input: pixels are scaled to `[0, 1]` unless you set `preprocess.normalize.mean` and `preprocess.normalize.stddev` or a preset. For a model trained on raw `[0, 255]` pixels, set normalization `Off` before you create the model:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+options.preprocess.normalize.enable = neat::AutoFlag::Off;
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options.preprocess.normalize.enable = pyneat.AutoFlag.Off
+```
+
+</CodeTab>
+</CodeTabs>
+
 Model preprocessing on YUYV frames does not support:
 
 - antialiased resize sampling (`ResizeInterpolation::BilinearAntialiased`);
@@ -318,7 +337,7 @@ Model preprocessing on YUYV frames does not support:
 - `ResizeMode::Crop`;
 - runtime ROI lists.
 
-A model whose preprocessing needs one of these fails when the graph is built. Capture MJPEG instead, or convert the frames first with `ColorConvert` to `ImageFormat::RGB` (set its `color` to `info.color` and its `input_colorimetry` to `info.colorimetry`) and set the model's input format to `PreprocessColorFormat::RGB`.
+Ordinary normalization, including the default, is not fixed source arithmetic and works on YUYV frames. A model whose preprocessing needs one of these fails when the graph is built. Capture MJPEG instead, or convert the frames first with `ColorConvert` to `ImageFormat::RGB` (set its `color` to `info.color` and its `input_colorimetry` to `info.colorimetry`) and set the model's input format to `PreprocessColorFormat::RGB`.
 
 ### View YUYV frames as H.264 {#view-yuyv-frames-as-h264}
 
