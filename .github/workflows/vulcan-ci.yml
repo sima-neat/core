@@ -414,7 +414,7 @@ jobs:
       compiler_cache_bucket: ${{ needs.resolve-compiler-cache.outputs.role_arn != '' && needs.resolve-vulcan-config.outputs.compiler_cache_bucket || '' }}
       compiler_cache_aws_region: ${{ needs.resolve-vulcan-config.outputs.compiler_cache_aws_region }}
       compiler_cache_key_prefix: ${{ needs.resolve-compiler-cache.outputs.key_prefix }}
-      compiler_cache_seed_key_prefix: ${{ needs.resolve-compiler-cache.outputs.seed_key_prefix }}
+      compiler_cache_seed_key_prefix: ""
       compiler_cache_role_arn: ${{ needs.resolve-compiler-cache.outputs.role_arn }}
       compiler_cache_rw_mode: ${{ needs.resolve-compiler-cache.outputs.rw_mode }}
       pre_build_command: |
