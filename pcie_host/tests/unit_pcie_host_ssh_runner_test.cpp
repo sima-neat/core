@@ -78,26 +78,47 @@ struct SearchPath {
 };
 
 // Keeps the runner's output pipe open from the background until the file $1 is removed, which
-// happens after the measured call returns, and for at most 5 s. The job ends by itself, so the
-// test never signals a process ID that may have been reused.
-constexpr const char* kHoldOutput =
-    "timeout 5 sh -c 'while [ -e \"$0\" ]; do sleep 0.05; done' \"$1\" &";
+// happens after the measured call returns, and for at most 5 s. It creates $1.started once it
+// holds the pipe and finds the file. The job ends by itself, so the test never signals a process
+// ID that may have been reused.
+constexpr const char* kHoldOutput = "timeout 5 sh -c '[ -e \"$0\" ] && : >\"$0.started\"; "
+                                    "while [ -e \"$0\" ]; do sleep 0.05; done' \"$1\" &";
 
 // Runs `script` with a fresh file path as $1 and checks that it returns within `bound`. The file
-// exists while the command runs and is removed when this returns.
+// exists while the command runs and is removed when this returns. The script must create
+// $1.started once its background job holds the output pipe; otherwise the timing proves nothing.
 pcie_internal::CommandResult run_bounded(const std::string& script, const milliseconds timeout,
                                          const milliseconds bound, const std::string& name) {
   Directory directory;
   const auto hold = directory.path / "hold";
   std::ofstream(hold).close();
+  require(std::filesystem::exists(hold), "fixture error: cannot create " + hold.string());
   const auto start = Clock::now();
   auto result =
       pcie_internal::SshRunner::run_for({"/bin/sh", "-c", script, "sh", hold.string()}, timeout);
-  require(Clock::now() - start < bound, name + " returned after " + elapsed_ms(start) +
-                                            "; a process that inherited the "
-                                            "output pipe must not delay the runner");
+  const bool in_time = Clock::now() - start < bound;
+  const std::string took = elapsed_ms(start);
+
+  const std::filesystem::path started = hold.string() + ".started";
+  const auto wait_until = Clock::now() + seconds(2);
+  while (!std::filesystem::exists(started) && Clock::now() < wait_until) {
+    std::this_thread::sleep_for(milliseconds(10));
+  }
+  require(std::filesystem::exists(started),
+          "fixture error: " + name + ": the background job never held the output pipe");
+  require(in_time, name + " returned after " + took +
+                       "; a process that inherited the output pipe must not delay the runner");
   return result;
 }
+
+// The background writer records its PID, and the command exits only after the writer has
+// written more than a pipe's capacity (wchar in /proc/<pid>/io): the runner has been reading
+// it, and it is still writing when the command exits. The writer stops when the runner closes
+// its pipe, and after 4 s at the latest.
+constexpr const char* kFloodOutput =
+    "timeout 4 sh -c 'echo $$ >\"$0.pid\"; exec yes' \"$1\" & "
+    "until [ -s \"$1.pid\" ] && [ \"$(sed -n 's/^wchar: //p' \"/proc/$(cat \"$1.pid\")/io\" "
+    "2>/dev/null)\" -gt 65536 ] 2>/dev/null; do sleep 0.01; done; : >\"$1.started\"";
 
 void test_background_writers_do_not_delay_return() {
   const auto timed = run_bounded(std::string(kHoldOutput) + " exec sleep 5", milliseconds(100),
@@ -111,13 +132,9 @@ void test_background_writers_do_not_delay_return() {
               finished.output.find("hello") != std::string::npos,
           "finished command with a background job must keep its exit status and output");
 
-  // The command exits only after the background writer has passed its first line of output to
-  // the runner. The writer stops when the runner closes its pipe, and after 4 s at the latest.
-  const auto flooded = run_bounded("timeout 4 yes | { head -n 1; : >\"$1.writing\"; exec cat; } & "
-                                   "while [ ! -e \"$1.writing\" ]; do sleep 0.01; done",
-                                   seconds(2), seconds(1),
+  const auto flooded = run_bounded(kFloodOutput, seconds(2), seconds(1),
                                    "finished command with a continuously writing background job");
-  require(!flooded.timed_out && flooded.exit_code == 0 && flooded.output.rfind("y\n", 0) == 0,
+  require(!flooded.timed_out && flooded.exit_code == 0 && flooded.output.rfind("y\ny\n", 0) == 0,
           "continuously writing background job must not change the exit status, got exit " +
               std::to_string(flooded.exit_code) + " and output \"" + flooded.output.substr(0, 64) +
               "\"");
