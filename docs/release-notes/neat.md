@@ -34,7 +34,7 @@ Release notes for the SiMa.ai Neat Library.
 
 ### Fixes {#v070-fixes}
 
-- PCIe `Model::build()` loads archives whose file names contain spaces or shell characters on hosts with OpenSSH older than 9.0, such as Ubuntu 22.04. On the card, characters other than ASCII letters, digits, `.`, `_` and `-` in the uploaded copy's name appear as `_`. Long uploaded names are shortened from the beginning to fit the card's filename limit while preserving their suffix.
+- PCIe `Model::build()` loads archives whose file names contain spaces or shell characters on hosts with OpenSSH older than 9.0, such as Ubuntu 22.04. On the card, each byte of the uploaded copy's name other than ASCII letters, digits, `.`, `_` and `-` appears as `_`, so a non-ASCII character appears as several `_`. Long uploaded names are shortened from the beginning to fit the card's filename limit while preserving their suffix.
 
 ### Deprecations {#v070-deprecations}
 
