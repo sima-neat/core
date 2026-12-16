@@ -54,19 +54,23 @@ warmup, measurement and latency collection, and mapped libraries. It does not
 identify which allocation owns the memory, and it does not include accelerator
 memory that is not mapped into the process.
 
-The scenario runs in the weekly long suite, as the last matrix scenario
-selected by `--include-long`. CI runs it only through the performance matrix.
-The CTest entry has the `long` label, which the CI performance CTest step
-excludes, so run that entry yourself for local or installed checks. Compare
-results only when they come from the same entry point, Platform build, model
-archive, image, and Core runtime and headers. The test executable compiles
-default options such as `RunOptions{}` from the headers it was built with, so do
-not run it against another Core runtime. The CI matrix step leaves
-`SIMA_MPK_EXTRACT_ROOT` and `SIMA_GST_REGISTRY_DIR` unset, so model extraction
-uses the default storage and the GStreamer registry uses `/tmp`.
+The scenario runs in the weekly long suite, after every standard scenario, as
+the last matrix scenario selected by `--include-long`. CI runs it only through
+the performance matrix. The CTest entry has the `long` label, which the CI
+performance CTest step excludes, so run that entry yourself for local or
+installed checks. Compare results only when they come from the same entry
+point, Platform build, model archive, image, Core runtime and headers, and
+`SIMA_MPK_EXTRACT_ROOT` and `SIMA_GST_REGISTRY_DIR` settings. The test
+executable compiles default options such as `RunOptions{}` from the headers it
+was built with, so do not run it against another Core runtime. The CI matrix
+step leaves `SIMA_MPK_EXTRACT_ROOT` and `SIMA_GST_REGISTRY_DIR` unset, so model
+extraction uses the default storage and the GStreamer registry uses `/tmp`. Its
+job log records the default storage candidates, the `/tmp` registry caches and
+the SHA-256 of the installed image. The CI performance CTest step sets both
+variables to directories under `RUNNER_TEMP`.
 
-To see which phase raises memory use, run the installed executable on the
-DevKit and sample it from outside the process:
+To record how memory use changes during a run, run the installed executable on
+the DevKit and sample it from outside the process:
 
 ```bash
 : "${CORE_TESTS:?set the installed target test directory}"
@@ -82,8 +86,8 @@ done > boxdecode-memory.log 2> /dev/null
 wait "$pid"
 ```
 
-Sampling can miss a short peak and does not identify allocation owners; use an
-allocation profiler for that. `SIMA_PERF_ITERS` and `SIMA_YOLOV8S_PERF_WARMUP`
+The log is a time series without phase markers. Sampling can miss a short peak
+and does not identify allocation owners; use an allocation profiler for that. `SIMA_PERF_ITERS` and `SIMA_YOLOV8S_PERF_WARMUP`
 change the iteration and warmup counts for diagnosis only. Results with those
 changes do not qualify the baseline.
 
