@@ -6,13 +6,32 @@
 #include <chrono>
 #include <csignal>
 #include <cstring>
+#include <fcntl.h>
 #include <poll.h>
 #include <stdexcept>
 #include <string>
+#include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 namespace simaai::neat::pcie::internal {
+namespace {
+
+// Output growth is the only post-fork step that can throw. On failure, keep the
+// captured prefix and stop capturing, so the child is still supervised and reaped.
+void append_output(std::string& output, bool& capturing, const char* data,
+                   const std::size_t size) noexcept {
+  if (!capturing) {
+    return;
+  }
+  try {
+    output.append(data, size);
+  } catch (...) {
+    capturing = false;
+  }
+}
+
+} // namespace
 
 std::string SshRunner::shell_escape(const std::string& value) {
   std::string out = "'";
@@ -45,9 +64,18 @@ CommandResult SshRunner::run_for(const std::vector<std::string>& args,
   }
   argv.push_back(nullptr);
 
+  // Both ends are close-on-exec, so a command started concurrently by another
+  // runner call cannot inherit them and hold this command's output open.
   int pipefd[2] = {-1, -1};
-  if (::pipe(pipefd) != 0) {
+  if (::pipe2(pipefd, O_CLOEXEC) != 0) {
     throw std::runtime_error(std::string("pipe failed: ") + std::strerror(errno));
+  }
+  const int read_flags = ::fcntl(pipefd[0], F_GETFL);
+  if (read_flags < 0 || ::fcntl(pipefd[0], F_SETFL, read_flags | O_NONBLOCK) != 0) {
+    const int error = errno;
+    ::close(pipefd[0]);
+    ::close(pipefd[1]);
+    throw std::runtime_error(std::string("pipe setup failed: ") + std::strerror(error));
   }
 
   const pid_t pid = ::fork();
@@ -58,21 +86,28 @@ CommandResult SshRunner::run_for(const std::vector<std::string>& args,
   }
 
   if (pid == 0) {
+    // exec closes both pipe ends. dup2 clears close-on-exec on the stdout and stderr copies,
+    // except when the write end already is one of them (the caller had closed it), so clear
+    // the flag explicitly.
     ::dup2(pipefd[1], STDOUT_FILENO);
     ::dup2(pipefd[1], STDERR_FILENO);
-    ::close(pipefd[0]);
-    ::close(pipefd[1]);
+    ::fcntl(STDOUT_FILENO, F_SETFD, 0);
+    ::fcntl(STDERR_FILENO, F_SETFD, 0);
 
     ::execvp(argv[0], argv.data());
     _exit(127);
   }
 
+  // From here on nothing may throw: RemoteRuntime::start treats an exception from the
+  // runner as "not launched" and may then remove the uploaded model. Failures are
+  // reported through CommandResult instead.
   ::close(pipefd[1]);
 
   CommandResult result;
   const auto effective_timeout = std::max(timeout, std::chrono::milliseconds(1));
   const auto deadline = std::chrono::steady_clock::now() + effective_timeout;
   std::array<char, 4096> buffer{};
+  bool capturing = true;
   bool child_done = false;
 
   while (!child_done) {
@@ -92,7 +127,7 @@ CommandResult SshRunner::run_for(const std::vector<std::string>& args,
     if (pr > 0 && (pfd.revents & POLLIN)) {
       const ssize_t n = ::read(pipefd[0], buffer.data(), buffer.size());
       if (n > 0) {
-        result.output.append(buffer.data(), static_cast<std::size_t>(n));
+        append_output(result.output, capturing, buffer.data(), static_cast<std::size_t>(n));
       }
     }
 
@@ -105,27 +140,41 @@ CommandResult SshRunner::run_for(const std::vector<std::string>& args,
       } else if (WIFSIGNALED(status)) {
         result.exit_code = 128 + WTERMSIG(status);
       }
+    } else if (wr < 0 && errno != EINTR) {
+      // The child is no longer ours to wait for or signal; report a failure.
+      child_done = true;
     }
   }
-
-  for (;;) {
-    const ssize_t n = ::read(pipefd[0], buffer.data(), buffer.size());
-    if (n > 0) {
-      result.output.append(buffer.data(), static_cast<std::size_t>(n));
-      continue;
-    }
-    break;
-  }
-  ::close(pipefd[0]);
 
   if (!child_done) {
     int status = 0;
-    ::waitpid(pid, &status, 0);
-    if (result.exit_code < 0) {
-      result.exit_code = result.timed_out ? 124 : 1;
+    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
     }
   }
 
+  // Collect only what is queued now that the child has exited. Waiting for EOF would also
+  // wait for any process that inherited the write end, such as a background job of the
+  // command or a shared SSH connection, which can outlive the command indefinitely.
+  int queued = 0;
+  if (capturing && ::ioctl(pipefd[0], FIONREAD, &queued) == 0) {
+    auto remaining = static_cast<std::size_t>(std::max(queued, 0));
+    while (remaining > 0) {
+      const ssize_t n = ::read(pipefd[0], buffer.data(), std::min(remaining, buffer.size()));
+      if (n > 0) {
+        append_output(result.output, capturing, buffer.data(), static_cast<std::size_t>(n));
+        remaining -= static_cast<std::size_t>(n);
+      } else if (n == 0 || errno != EINTR) {
+        break;
+      }
+    }
+  }
+  ::close(pipefd[0]);
+
+  if (result.timed_out) {
+    result.exit_code = 124;
+  } else if (result.exit_code < 0) {
+    result.exit_code = 1;
+  }
   return result;
 }
 

@@ -275,7 +275,7 @@ if (SIMAPCIE_BUILD_TESTS)
   add_executable(unit_pcie_host_ssh_runner_test
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit_pcie_host_ssh_runner_test.cpp
   )
-  target_link_libraries(unit_pcie_host_ssh_runner_test PRIVATE sima_neat_pcie_host)
+  target_link_libraries(unit_pcie_host_ssh_runner_test PRIVATE sima_neat_pcie_host Threads::Threads)
   target_include_directories(unit_pcie_host_ssh_runner_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
   add_executable(unit_pcie_host_async_test_runner_test
@@ -317,6 +317,7 @@ if (SIMAPCIE_BUILD_TESTS)
   add_test(NAME unit_pcie_host_lifecycle_test COMMAND unit_pcie_host_lifecycle_test)
   add_test(NAME unit_pcie_host_runtime_test COMMAND unit_pcie_host_runtime_test)
   add_test(NAME unit_pcie_host_ssh_runner_test COMMAND unit_pcie_host_ssh_runner_test)
+  set_tests_properties(unit_pcie_host_ssh_runner_test PROPERTIES TIMEOUT 20)
   add_test(NAME unit_pcie_host_async_test_runner_test COMMAND unit_pcie_host_async_test_runner_test)
 endif()
 

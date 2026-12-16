@@ -1,18 +1,190 @@
 #include "SshRunner.h"
 #include "RemoteRuntime.h"
 
+#include <atomic>
 #include <chrono>
+#include <csignal>
+#include <cstdlib>
+#include <exception>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <set>
 #include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <unistd.h>
 
 namespace pcie_internal = simaai::neat::pcie::internal;
 
 namespace {
 
+using Clock = std::chrono::steady_clock;
+using std::chrono::milliseconds;
+using std::chrono::seconds;
+
 void require(const bool condition, const std::string& message) {
   if (!condition) {
     throw std::runtime_error(message);
   }
+}
+
+std::string elapsed_ms(const Clock::time_point start) {
+  return std::to_string(std::chrono::duration_cast<milliseconds>(Clock::now() - start).count()) +
+         " ms";
+}
+
+struct Directory {
+  std::filesystem::path path;
+  Directory() {
+    char name[] = "/tmp/neat-pcie-ssh-runner-XXXXXX";
+    const char* created = mkdtemp(name);
+    require(created != nullptr, "mkdtemp failed");
+    path = created;
+  }
+  ~Directory() {
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
+  }
+};
+
+// Background processes started by a fixture write their PIDs to pid_file. They keep the
+// runner's output pipe open until the measured call has returned, then only they are stopped.
+struct BackgroundJobs {
+  Directory directory;
+  std::filesystem::path pid_file = directory.path / "pids";
+  ~BackgroundJobs() {
+    std::ifstream in(pid_file);
+    for (pid_t pid = 0; in >> pid;) {
+      if (pid > 0) {
+        ::kill(pid, SIGTERM);
+      }
+    }
+  }
+};
+
+// Runs `script` with the fixture's PID file as $1 and checks that it returns within `bound`.
+pcie_internal::CommandResult run_bounded(const std::string& script, const milliseconds timeout,
+                                         const milliseconds bound, const std::string& name) {
+  BackgroundJobs jobs;
+  const auto start = Clock::now();
+  auto result = pcie_internal::SshRunner::run_for(
+      {"/bin/sh", "-c", script, "sh", jobs.pid_file.string()}, timeout);
+  require(Clock::now() - start < bound, name + " returned after " + elapsed_ms(start) +
+                                            "; a process that inherited the "
+                                            "output pipe must not delay the runner");
+  return result;
+}
+
+void test_background_writers_do_not_delay_return() {
+  const auto timed = run_bounded("sleep 5 & echo $! >\"$1\"; exec sleep 5", milliseconds(100),
+                                 seconds(1), "timed-out command with a background job");
+  require(timed.timed_out && timed.exit_code == 124,
+          "timed-out command must report timed_out and exit 124");
+
+  const auto finished = run_bounded("sleep 5 & echo $! >\"$1\"; echo hello", seconds(2), seconds(1),
+                                    "finished command with a background job");
+  require(!finished.timed_out && finished.exit_code == 0 &&
+              finished.output.find("hello") != std::string::npos,
+          "finished command with a background job must keep its exit status and output");
+
+  const auto flooded = run_bounded("timeout 4 yes & echo $! >\"$1\"", seconds(2), seconds(1),
+                                   "finished command with a continuously writing background job");
+  require(!flooded.timed_out && flooded.exit_code == 0,
+          "continuously writing background job must not change the exit status");
+}
+
+void test_large_output_is_complete() {
+  std::string expected;
+  for (int i = 1; i <= 200000; ++i) {
+    expected += std::to_string(i) + "\n";
+  }
+  const auto start = Clock::now();
+  const auto result =
+      pcie_internal::SshRunner::run_for({"/bin/sh", "-c", "seq 1 200000"}, seconds(3));
+  require(Clock::now() - start < seconds(3), "large output took " + elapsed_ms(start));
+  require(!result.timed_out && result.exit_code == 0 && result.output == expected,
+          "large command output must be captured completely (got " +
+              std::to_string(result.output.size()) + " of " + std::to_string(expected.size()) +
+              " bytes)");
+}
+
+std::set<std::string> open_pipes() {
+  std::set<std::string> pipes;
+  for (const auto& entry : std::filesystem::directory_iterator("/proc/self/fd")) {
+    std::error_code ec;
+    const std::string target = std::filesystem::read_symlink(entry.path(), ec).string();
+    if (!ec && target.rfind("pipe:[", 0) == 0) {
+      pipes.insert(target);
+    }
+  }
+  return pipes;
+}
+
+// Command A keeps its output pipe open while command B starts. B's process must not
+// inherit A's pipe, or B and anything it leaves running would hold A's output open.
+void test_concurrent_commands_do_not_share_output_pipes() {
+  const auto start = Clock::now();
+  const auto before = open_pipes();
+  std::atomic<bool> a_done{false};
+  pcie_internal::CommandResult a_result;
+  std::exception_ptr a_error;
+  std::thread a([&] {
+    try {
+      a_result = pcie_internal::SshRunner::run_for({"/bin/sh", "-c", "sleep 2"}, seconds(5));
+    } catch (...) {
+      a_error = std::current_exception();
+    }
+    a_done = true;
+  });
+
+  std::string failure;
+  std::string a_pipe;
+  pcie_internal::CommandResult b_result;
+  try {
+    const auto wait_until = Clock::now() + seconds(1);
+    while (a_pipe.empty() && failure.empty() && !a_done && Clock::now() < wait_until) {
+      std::vector<std::string> added;
+      for (const auto& pipe : open_pipes()) {
+        if (before.count(pipe) == 0) {
+          added.push_back(pipe);
+        }
+      }
+      if (added.size() == 1) {
+        a_pipe = added.front();
+      } else if (added.size() > 1) {
+        failure = "fixture error: more than one new pipe while waiting for command A";
+      } else {
+        std::this_thread::sleep_for(milliseconds(5));
+      }
+    }
+    if (failure.empty() && a_pipe.empty()) {
+      failure = "fixture error: command A's output pipe did not appear in /proc/self/fd";
+    } else if (failure.empty() && a_done) {
+      failure = "fixture error: command A finished before command B started";
+    } else if (failure.empty()) {
+      b_result =
+          pcie_internal::SshRunner::run_for({"/bin/sh", "-c", "ls -l /proc/$$/fd"}, seconds(2));
+      if (a_done) {
+        failure = "fixture error: command A finished while command B was running";
+      }
+    }
+  } catch (const std::exception& e) {
+    failure = std::string("fixture error: ") + e.what();
+  }
+  a.join();
+
+  require(failure.empty(), failure);
+  require(!a_error && !a_result.timed_out && a_result.exit_code == 0,
+          "command A must finish normally");
+  require(!b_result.timed_out && b_result.exit_code == 0 &&
+              b_result.output.find("pipe:[") != std::string::npos,
+          "fixture error: command B could not list its descriptors: " + b_result.output);
+  require(b_result.output.find(a_pipe) == std::string::npos,
+          "command B inherited command A's output pipe " + a_pipe);
+  require(Clock::now() - start < seconds(3), "concurrent command check took " + elapsed_ms(start));
 }
 
 void test_child_cleanup_shell() {
@@ -126,6 +298,9 @@ int main() {
     }
     test_child_cleanup_shell();
     test_start_failure_cleanup_classification();
+    test_background_writers_do_not_delay_return();
+    test_large_output_is_complete();
+    test_concurrent_commands_do_not_share_output_pipes();
     std::cout << "[PASS] ssh runner\n";
     return 0;
   } catch (const std::exception& e) {
