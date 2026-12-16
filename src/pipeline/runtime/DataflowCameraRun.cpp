@@ -184,11 +184,13 @@ std::string usb_jpeg_caps(const media::UvcSource::Options& usb, std::string_view
 // pull one JPEG picture as the camera gave it, in the source's Ev74 slot (no copy). The caps text
 // is usb_jpeg_caps; each unit lasts the asked frame period, as v4l2src stamps it. Each Output's
 // link is Block and as deep as the Output's: a slow puller makes the source drop at its port (it
-// never holds the camera back).
+// never holds the camera back). Its one chain names the units as plan_camera_component names a
+// camera's (dataflow_camera_frames_name): a USB camera's JPEGs of its own carry no stream name.
 std::unique_ptr<DataflowCameraRun>
 start_encoded_usb(const DataflowRunConfig& config, const DataflowCameraConfig& camera,
-                  const media::UvcSource::Options& usb, std::string_view colorimetry,
-                  const std::vector<std::size_t>& outputs, const char* where) {
+                  std::uint32_t stream, const media::UvcSource::Options& usb,
+                  std::string_view colorimetry, const std::vector<std::size_t>& outputs,
+                  const char* where) {
   auto run = std::make_unique<DataflowCameraRun>();
   run->encoded = true;
   run->codec = EncodedSpec::Codec::JPEG;
@@ -199,6 +201,12 @@ start_encoded_usb(const DataflowRunConfig& config, const DataflowCameraConfig& c
   run->caps_fps_den = camera.local_fps_den;
   run->unit_duration_ns = dataflow_camera_frame_duration(*run);
   run->caps = usb_jpeg_caps(usb, colorimetry);
+  DataflowCameraRun::Chain& chain = run->chains.emplace_back();
+  chain.stream = stream;
+  chain.framerate_milli = run->framerate_milli;
+  chain.caps_fps_num = run->caps_fps_num;
+  chain.caps_fps_den = run->caps_fps_den;
+  chain.name = dataflow_camera_frames_name(camera, false);
   const df::PortSpec units = usb_units_spec(usb);
   df::Net net;
   const auto source = net.add<media::UvcSource>("camera", usb);
@@ -755,8 +763,8 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
                                                          kDataflowCameraSizeHint);
     }
     if (camera.encoded && sessions[k].usb) {
-      return start_encoded_usb(config, camera, *sessions[k].usb, sessions[k].usb_info.colorimetry,
-                               planned.outputs, where);
+      return start_encoded_usb(config, camera, streams[k], *sessions[k].usb,
+                               sessions[k].usb_info.colorimetry, planned.outputs, where);
     }
     if (camera.encoded) {
       // A chain that ends encoded is a component of its own: the qualifier never merges it.

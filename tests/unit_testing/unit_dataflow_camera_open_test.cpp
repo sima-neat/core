@@ -2777,7 +2777,12 @@ RUN_TEST(
         name_is(mipi_named, true, "mipi_imx", false, "a MIPI camera's frames");
         webcam.format = "MJPEG";
         webcam.buffer_name = "webcam";
+        // Alone to its Outputs the JPEGs end encoded: the camera's own Run (one chain), which
+        // takes the name of its JPEGs alone, as a SimaDecode's tap takes it.
         const runtime::DataflowCameraConfig jpegs = plan({nodes::CameraInput(webcam)});
+        require(jpegs.encoded && jpegs.local_units &&
+                    jpegs.bus == runtime::DataflowCameraConfig::Bus::Usb,
+                "codecs: a USB camera's JPEGs to an Output end encoded");
         for (const bool merged : {false, true}) {
           name_is(jpegs, merged, "", false, "a USB camera's JPEGs", !merged);
           name_is(raw, merged, "", false, "an IP camera's JPEGs");
