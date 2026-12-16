@@ -2551,8 +2551,7 @@ if (NOT preproc_roi_boxdecode_moving_test IN_LIST PIPELINESESSION_TEST_BLACKLIST
   set_tests_properties(preproc_roi_boxdecode_moving_test PROPERTIES TIMEOUT 120)
 endif()
 
-# The same moving ROI for pose and segmentation (Kernels with the transform for them), on the
-# Model Browser yolo26n_pose / yolo26n_seg fixtures of tools/ci/partition_devkit_e2e.py.
+# One seeded Infer -> BoxDecode run per Model Browser fixture.
 foreach (_roi_kind pose seg)
   set(_roi_test preproc_roi_boxdecode_${_roi_kind}_moving_test)
   add_pipeline_test(
@@ -2563,12 +2562,12 @@ foreach (_roi_kind pose seg)
     ARGS ${CMAKE_SOURCE_DIR}
     LOCK_ACCELERATOR
   )
-  if (_roi_kind STREQUAL "pose")
-    target_compile_definitions(${_roi_test} PRIVATE SIMA_ROI_TEST_POSE=1)
-  endif()
   if (NOT ${_roi_test} IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+    if (_roi_kind STREQUAL "pose")
+      target_compile_definitions(${_roi_test} PRIVATE SIMA_ROI_TEST_POSE=1)
+    endif()
     set_property(TEST ${_roi_test} APPEND PROPERTY
-      LABELS "e2e;obj_detection;preproc;roi;boxdecode")
+      LABELS "e2e;obj_detection;preproc;roi;boxdecode;modalix-only")
     set_tests_properties(${_roi_test} PROPERTIES TIMEOUT 120)
   endif()
 endforeach()

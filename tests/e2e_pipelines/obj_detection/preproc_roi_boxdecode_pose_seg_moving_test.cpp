@@ -3,13 +3,9 @@
 #endif
 /**
  * @example preproc_roi_boxdecode_pose_seg_moving_test.cpp
- * One built Preproc ROI -> MLA -> SimaBoxDecode graph over an ROI that moves between frames, for a
- * pose model (SIMA_ROI_TEST_POSE) or a segmentation model.
- *
- * The same image patch sits at two positions of a canvas and two same-sized ROIs select it, so the
- * model sees identical pixels both times. Every box (and every keypoint) must move by exactly the
- * offset between the ROIs. Segmentation masks stay in model space: the model saw the same pixels,
- * so each mask must be byte-identical to its counterpart's.
+ * Stage Preproc selects the same patch at two offsets. Feed the resulting samples A, B, A
+ * through one seeded Infer -> SimaBoxDecode run. Boxes and confident, unclamped keypoints
+ * follow the patch; masks stay on the model grid.
  */
 #include "model/Model.h"
 #include "nodes/groups/ModelGroups.h"
@@ -40,7 +36,7 @@ namespace {
 
 #ifdef SIMA_ROI_TEST_POSE
 constexpr bool kPose = true;
-constexpr const char* kTarEnv = "SIMA_POSE_TAR";
+constexpr const char* kTarEnv = "SIMA_YOLO26N_POSE_TAR";
 #else
 constexpr bool kPose = false;
 constexpr const char* kTarEnv = "SIMA_SEG_TAR";
@@ -53,6 +49,8 @@ constexpr float kTolerancePx = 3.0f;
 
 std::vector<float> floats(const simaai::neat::Tensor& tensor) {
   const auto bytes = tensor.copy_payload_bytes();
+  require(tensor.dtype == simaai::neat::TensorDType::Float32 && bytes.size() % sizeof(float) == 0,
+          "expected FP32 payload");
   std::vector<float> values(bytes.size() / sizeof(float));
   std::memcpy(values.data(), bytes.data(), values.size() * sizeof(float));
   return values;
@@ -77,16 +75,31 @@ Decoded decode(simaai::neat::Run& run, const simaai::neat::Sample& wire, const c
     tensor = &sample.tensor.value();
   require(tensor != nullptr, label + ": expected one tensor");
   Decoded result;
+  const auto read_boxes = [&](const simaai::neat::Tensor& boxes) {
+    require(boxes.shape.size() == 2 && boxes.shape[0] > 0 && boxes.shape[0] <= kTopK &&
+                boxes.shape[1] == 6,
+            label + ": expected [N,6] boxes");
+    result.boxes = floats(boxes);
+    require(result.boxes.size() == std::size_t(boxes.shape[0]) * 6, label + ": bad box extent");
+    return boxes.shape[0];
+  };
   if (kPose) {
     const auto pose =
         simaai::neat::decode_pose_tensor(*tensor, canvas.width, canvas.height, kTopK, true);
-    result.boxes = floats(pose.boxes);
+    const auto n = read_boxes(pose.boxes);
+    require(pose.keypoints.shape == std::vector<std::int64_t>{n, 17, 3},
+            label + ": expected [N,17,3] keypoints");
     result.keypoints = floats(pose.keypoints);
+    require(result.keypoints.size() == std::size_t(n) * 51, label + ": bad keypoint extent");
   } else {
     const auto seg =
         simaai::neat::decode_segmentation_tensor(*tensor, canvas.width, canvas.height, kTopK, true);
-    result.boxes = floats(seg.boxes);
+    const auto n = read_boxes(seg.boxes);
+    require(seg.masks.shape == std::vector<std::int64_t>{n, 160, 160} &&
+                seg.masks.dtype == simaai::neat::TensorDType::UInt8,
+            label + ": expected [N,160,160] masks");
     result.masks = seg.masks.copy_payload_bytes();
+    require(result.masks.size() == std::size_t(n) * 160 * 160, label + ": bad mask extent");
   }
   // Keep the confident detections; they come first, ordered by score.
   std::size_t n = 0;
@@ -100,15 +113,12 @@ bool near(float a, float b, float shift) {
   return std::abs(a + shift - b) <= kTolerancePx;
 }
 
-// Every detection of `from` must have the same detection in `to`, shifted by (dx, dy).
-// The kernel clamps keypoints to the frame (pose_coord_to_u32), so a keypoint the model places
-// beyond a frame edge cannot move by the offset; it is skipped. Returns the keypoints compared.
 bool clamped(const float* k, const cv::Size& frame) {
   return k[0] <= 0.5f || k[1] <= 0.5f || k[0] >= frame.width - 1.5f || k[1] >= frame.height - 1.5f;
 }
 
-std::size_t require_shifted(const Decoded& from, const Decoded& to, float dx, float dy,
-                            const cv::Size& frame, const std::string& label) {
+void require_shifted(const Decoded& from, const Decoded& to, float dx, float dy,
+                     const cv::Size& frame, const std::string& label) {
   std::size_t compared = 0;
   require(from.count == to.count, label + ": detection count changed with the ROI");
   for (std::size_t i = 0; i < from.count; ++i) {
@@ -121,7 +131,7 @@ std::size_t require_shifted(const Decoded& from, const Decoded& to, float dx, fl
       for (std::size_t k = 0; k < 17; ++k) {
         const float* p = &from.keypoints[(i * 17 + k) * 3];
         const float* q = &to.keypoints[(i * 17 + k) * 3];
-        if (p[2] < kMinScore || clamped(p, frame) || clamped(q, frame))
+        if (!(p[2] >= kMinScore && q[2] >= kMinScore) || clamped(p, frame) || clamped(q, frame))
           continue;
         require(near(p[0], q[0], dx) && near(p[1], q[1], dy),
                 label + ": keypoint " + std::to_string(k) + " did not move by the ROI offset");
@@ -130,12 +140,18 @@ std::size_t require_shifted(const Decoded& from, const Decoded& to, float dx, fl
     } else {
       // The mask is in model space and the model saw the same pixels.
       constexpr std::size_t kMask = 160 * 160;
-      require(from.masks.size() >= (i + 1) * kMask && to.masks.size() >= (i + 1) * kMask &&
-                  std::memcmp(&from.masks[i * kMask], &to.masks[i * kMask], kMask) == 0,
+      const auto* mask = &from.masks[i * kMask];
+      require(std::any_of(mask, mask + kMask, [](auto v) { return v != 0; }),
+              label + ": empty mask");
+      require(std::memcmp(mask, &to.masks[i * kMask], kMask) == 0,
               label + ": mask " + std::to_string(i) + " changed with the ROI");
     }
   }
-  return compared;
+  if (kPose)
+    require(compared >= 5, label + ": fewer than 5 confident, unclamped keypoints");
+  std::cout << label << ": shift=(" << dx << "," << dy << ") detections=" << from.count
+            << (kPose ? " keypoints=" : " identical masks=") << (kPose ? compared : from.count)
+            << "\n";
 }
 
 } // namespace
@@ -149,7 +165,7 @@ int main(int argc, char** argv) {
 
     const char* tar = std::getenv(kTarEnv);
     if (!tar || !*tar || !fs::exists(tar))
-      skip_long_test_exception(std::string("Set ") + kTarEnv + " to the model archive");
+      throw std::runtime_error(std::string("Set ") + kTarEnv + " to the model archive");
     const cv::Mat patch = sima_yolov8_test::load_people_image_or_skip(root);
 
     simaai::neat::Model::Options opt;
@@ -192,26 +208,18 @@ int main(int argc, char** argv) {
     graph.add(simaai::neat::nodes::groups::Infer(model));
     graph.add(simaai::neat::nodes::SimaBoxDecode(model, opt.decode_type, kMinScore, 0.5f, kTopK));
     graph.add(simaai::neat::nodes::Output());
-    auto run = graph.build_seeded_internal(simaai::neat::Sample{wire(frame, first)},
-                                           simaai::neat::RunMode::Sync);
+    const auto a = wire(frame, first);
+    auto run = graph.build_seeded_internal(simaai::neat::Sample{a}, simaai::neat::RunMode::Sync);
 
-    const auto at_first = decode(run, wire(frame, first), canvas, "first ROI");
+    const auto at_first = decode(run, a, canvas, "first ROI");
     require(at_first.count > 0, "the first ROI produced no detections");
     const auto at_second = decode(run, wire(moved_frame, second), canvas, "second ROI");
-    const std::size_t compared =
-        require_shifted(at_first, at_second, float(kShiftX), float(kShiftY), canvas, "second ROI");
-    if (kPose)
-      require(compared >= 5, "fewer than 5 confident, unclamped keypoints to compare");
-    // Returning to the first ROI must not keep the second ROI's transform.
-    const auto again = decode(run, wire(frame, first), canvas, "first ROI again");
-    require_shifted(at_first, again, 0.0f, 0.0f, canvas, "first ROI again");
+    require_shifted(at_first, at_second, kShiftX, kShiftY, canvas, "A -> B");
+    const auto again = decode(run, a, canvas, "first ROI again");
+    require_shifted(at_second, again, -kShiftX, -kShiftY, canvas, "B -> A");
     run.close_input();
     run.close();
-    std::cout << "[OK] preproc_roi_boxdecode_" << (kPose ? "pose" : "seg")
-              << "_moving_test detections=" << at_first.count << " keypoints=" << compared << "\n";
     return 0;
-  } catch (const SkipTest& e) {
-    return skip_long_test(e.what());
   } catch (const std::exception& e) {
     std::cerr << "[FAIL] " << e.what() << "\n";
     return 1;
