@@ -18,6 +18,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `OutputOptions`와 `Model::RouteOptions`에 필드가 추가되었습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
 - C++ 및 Python의 `queue_depth` 기본값이 `-1`로 바뀌었습니다. 프리셋을 따르려면 설정하지 마세요. 4를 명시하면 `Realtime`의 2, `Reliable`의 8, 동기 실행의 1 대신 모두 4를 사용합니다. 깊이를 설정하지 않은 경우 분기 또는 이름이 지정된 입력이나 출력이 있는 비동기 그래프는 모든 출력이 공유하는 장치 기반 샘플 한도로 `Realtime` 4개(이전 6개), `Balanced` 6개, `Reliable` 10개(이전 6개)를 사용합니다. 이름 없는 단순 선형 그래프는 세그먼트별 한도를 유지합니다.
 - 이제 PyNeat에서 `Sample.tensor` 또는 `Sample.tensors`를 읽으면 텐서 메타데이터가 복사됩니다. 메타데이터를 수정한 후 텐서 또는 목록을 샘플에 다시 할당하세요. 텐서 데이터는 계속 공유됩니다.
+- 이제 `Graph::run`(Python에서는 `graph.run([sample])`)은 첫 번째 요소만이 아니라 하나의 입력 항목에 대한 전체 결과를 `Run::run`과 같은 `Sample`로 반환합니다. 패스스루 `Bundle`은 모든 필드와 포트 이름을 유지합니다. 텐서 입력을 직접 받고 입력이 여러 개인 모델에서는 이제 `Graph::build`, `Model::build`, `Model::run`이 `Run::run`과 마찬가지로 모델 입력마다 필드가 하나씩 있는 `Bundle` 하나를 받습니다. 모든 진입점은 필드를 따로 전달한 것처럼 검사하고 `Bundle` 자체의 속성도 검사하므로, `Graph::run`, `Run::run`, `Run::push`, `Model::run`은 이전에 무시하던 잘못된 속성이 있는 `Bundle`을 이제 거부합니다. 입력이 여러 개인 모델에서는 이제 `Graph::run`도 `Run::run`과 마찬가지로 하나의 필드에 전체 입력 목록을 담은 단일 필드 `Bundle`을 거부합니다. 해당 필드를 전달하세요. 입력을 직접 받고 입력이 하나인 모델(MLA가 먼저 오는 모델)에서는 이제 `Graph::build`, `Model::build`, `Model::run`, `Run::run`, `Run::push`가 `Graph::run`과 마찬가지로 필드의 형태를 검사하고, `Bundle`이 아닌 필드의 프레임 ID, 타임스탬프, 스트림 ID를 사용하며, 필드가 두 개 이상인 `Bundle`을 거부합니다. `Graph::run`은 이제 잘못된 속성이 있는 `Bundle`도 거부합니다.
 
 ### 그래프 출력 이름 {#v070-graph-outputs}
 

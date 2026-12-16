@@ -19,6 +19,7 @@
 #include <opencv2/core.hpp>
 
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <utility>
@@ -227,7 +228,7 @@ RUN_TEST(
         run_sample.stop();
       }
 
-      // Sync run cache parity for Mat/Tensor overloads.
+      // Sync run cache parity for Mat/Tensor/Sample overloads.
       {
         Graph graph = make_rgb_graph();
         require_tensor_outputs(graph.run(std::vector<cv::Mat>{mat_seed}, run_opt),
@@ -238,6 +239,53 @@ RUN_TEST(
                                "sync run tensor first");
         require_tensor_outputs(graph.run(TensorList{tensor_seed}, run_opt),
                                "sync run tensor second");
+        require_tensor_sample_outputs(graph.run(Sample{sample_seed}, run_opt),
+                                      "sync run sample first");
+        require_tensor_sample_outputs(graph.run(Sample{sample_seed}, run_opt),
+                                      "sync run sample second");
+      }
+
+      // Sync run keeps a Bundle item whole: a batch of one Bundle returns that Bundle, with
+      // every field and port name, as Run::run does, for one field as for several (#1907).
+      using Fields = std::vector<std::pair<std::string, float>>;
+      for (const Fields& expected :
+           {Fields{{"left", 1.0F}, {"right", 2.0F}}, Fields{{"left", 1.0F}}}) {
+        InputOptions input;
+        input.payload_type = PayloadType::Tensor;
+        input.format = FormatTag::FP32;
+        input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+        input.width = 64;
+        input.height = 48;
+        input.depth = 3;
+        Graph graph;
+        graph.add(nodes::Input(input));
+        graph.add(nodes::Output());
+        Sample bundle = make_bundle_sample({});
+        for (const auto& [port, value] : expected) {
+          auto tensor = Tensor::from_vector(std::vector<float>(48 * 64 * 3, value), {48, 64, 3},
+                                            TensorMemory::CPU);
+          tensor.layout = TensorLayout::HWC;
+          bundle.fields.push_back(make_tensor_sample(port, std::move(tensor)));
+        }
+        Sample batch;
+        batch.push_back(std::move(bundle));
+        for (const char* call : {"first", "second"}) {
+          const std::string where =
+              "sync run " + std::to_string(expected.size()) + "-field bundle " + call;
+          const Sample out = graph.run(batch, run_opt);
+          require(out.kind == SampleKind::Bundle && out.fields.size() == expected.size(),
+                  where + ": expected the whole Bundle");
+          for (std::size_t i = 0; i < expected.size(); ++i) {
+            const auto tensors = tensors_from_sample(out.fields[i]);
+            require(tensors.size() == 1U, where + ": expected one tensor per field");
+            const auto bytes = tensors.front().copy_dense_bytes_tight();
+            float value = 0.0F;
+            require(bytes.size() >= sizeof(value), where + ": empty field tensor");
+            std::memcpy(&value, bytes.data(), sizeof(value));
+            require(out.fields[i].port_name == expected[i].first && value == expected[i].second,
+                    where + ": field " + std::to_string(i) + " lost its port name or value");
+          }
+        }
       }
 
       // Named endpoints take the same sync run path.

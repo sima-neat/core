@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -520,6 +521,288 @@ void check_atomic_sample_attributes(const Model& model,
   core->close();
 }
 
+Sample batch_of(Sample item) {
+  Sample batch;
+  batch.push_back(std::move(item));
+  return batch;
+}
+
+Tensor make_filled_tensor(const std::vector<int64_t>& shape, std::uint8_t fill) {
+  int64_t elements = 1;
+  for (const auto dim : shape)
+    elements *= dim;
+  auto tensor = Tensor::from_vector(std::vector<float>(static_cast<std::size_t>(elements)), shape,
+                                    TensorMemory::CPU);
+  tensor.layout = TensorLayout::HWC;
+  Mapping map = tensor.storage->map(MapMode::Write);
+  require(map.data != nullptr, "input tensor storage map failed");
+  std::memset(map.data, fill, static_cast<std::size_t>(elements) * sizeof(float));
+  return tensor;
+}
+
+std::pair<std::string, std::string> neat_error_of(const std::function<void()>& fn) {
+  try {
+    fn();
+  } catch (const NeatError& error) {
+    return {error.report().error_code, error.what()};
+  }
+  throw std::runtime_error("expected NeatError but no exception was thrown");
+}
+
+// Seed (build), process (Run::run) and push all admit the same inputs; a refused input
+// leaves the queue empty.
+struct RouteEntryPoints {
+  pipeline_internal::InputRouteProcessorPtr route;
+  decltype(runtime::RunCore::create_graph_compat()) core;
+
+  explicit RouteEntryPoints(pipeline_internal::InputRouteProcessorPtr r)
+      : route(std::move(r)), core(runtime::RunCore::create_graph_compat()) {
+    core->graph_execution_.reset();
+    core->pipeline.supports_push = true;
+    core->pipeline.input_route_processor = route;
+  }
+  ~RouteEntryPoints() {
+    core->close();
+  }
+
+  void refused(const Sample& input, const std::string& code, const std::string& what) const {
+    require_neat_error([&] { route->seed_samples(input, "Model::build"); }, code, what);
+    require_neat_error([&] { route->process_samples(input, "Run::run"); }, code, what);
+    for (const bool block : {true, false})
+      require_neat_error([&] { core->push_samples(input, block); }, code, what);
+    require(core->pipeline.in_queue.empty(), "a refused input must not enter the input queue");
+  }
+};
+
+// A batch of one Bundle with one field per model input is the same input as the fields passed
+// as separate items, at build and at run (#1907).
+void check_bundle_item_matches_items(Model& model,
+                                     const pipeline_internal::InputRouteProcessorPtr& route,
+                                     const std::vector<std::string>& names) {
+  const auto specs = model.input_specs();
+  require(specs.size() == 2U && names.size() == 2U,
+          "Bundle item test requires the two-input route");
+  const std::uint8_t fills[] = {0x11, 0x22};
+  const Sample a = make_tensor_sample(names[0], make_filled_tensor(specs[0].shape, fills[0]));
+  const Sample c = make_tensor_sample(names[1], make_filled_tensor(specs[1].shape, fills[1]));
+  Sample items;
+  items.push_back(a);
+  items.push_back(c);
+  const Sample bundled = batch_of(make_bundle_sample({a, c}));
+  const RouteEntryPoints entry(route);
+
+  // Build and run map the Bundle's fields exactly as the separate items.
+  const Sample expected = route->seed_samples(items, "Model::build");
+  for (const auto& [form, out] :
+       {std::pair{"seed", route->seed_samples(bundled, "Model::build")},
+        std::pair{"process", route->process_samples(bundled, "Run::run")}}) {
+    const auto got = tensors_from_sample(out);
+    const auto want = tensors_from_sample(expected);
+    require(got.size() == 2U && want.size() == 2U,
+            std::string(form) + ": Bundle item must give one tensor per input");
+    for (std::size_t i = 0; i < 2U; ++i) {
+      const auto got_bytes = got[i].copy_dense_bytes_tight();
+      const auto want_bytes = want[i].copy_dense_bytes_tight();
+      require(!got_bytes.empty() && !want_bytes.empty(),
+              std::string(form) + ": Bundle field " + std::to_string(i) + " has no bytes");
+      require(got[i].shape == want[i].shape && got_bytes.front() == fills[i] &&
+                  want_bytes.front() == fills[i] &&
+                  got[i].route.logical_index == want[i].route.logical_index &&
+                  got[i].route.route_slot == want[i].route.route_slot &&
+                  got[i].route.name == want[i].route.name &&
+                  got[i].route.segment_name == want[i].route.segment_name &&
+                  got[i].route.backend_name == want[i].route.backend_name,
+              std::string(form) + ": Bundle field " + std::to_string(i) +
+                  " must map as the same separate item");
+    }
+  }
+
+  // The Bundle's own attributes are checked, as for an atomic TensorSet item.
+  Sample bad_attr = bundled;
+  bad_attr.fields.front().attributes[std::string("bad\0key", 7)] = "value";
+  entry.refused(bad_attr, error_codes::kSampleAttributes, "contains a NUL byte");
+
+  // Only one Bundle level is the input list; a field holding the whole list is refused. Every
+  // entry point already refused the nested Bundle; Graph::run used to admit the wrapped
+  // TensorSet and now refuses it as the other entry points do.
+  runtime::FragmentBoundaryHints hints;
+  Graph g = internal::ModelAccess::build_graph_fragment(
+      model, {.include_input = true, .include_output = true}, &hints);
+  const Sample nested = batch_of(make_bundle_sample({make_bundle_sample({a, c})}));
+  entry.refused(nested, error_codes::kInputShape, ", got 1");
+  require_neat_error([&] { (void)g.run(nested); }, error_codes::kInputShape, ", got 1");
+  Sample atomic;
+  atomic.kind = SampleKind::TensorSet;
+  atomic.tensors = {a.tensors.front(), c.tensors.front()};
+  const Sample wrapped_atomic = batch_of(make_bundle_sample({atomic}));
+  entry.refused(wrapped_atomic, error_codes::kInputShape, ", got 1");
+  require_neat_error([&] { (void)g.run(wrapped_atomic); }, error_codes::kInputShape, ", got 1");
+
+  // A Bundle with the wrong field count is refused with its field count.
+  const Sample three = batch_of(make_bundle_sample({a, c, a}));
+  const Sample one = batch_of(make_bundle_sample({a}));
+  for (const auto& [input, what] : {std::pair{&three, ", got 3"}, std::pair{&one, ", got 1"}}) {
+    require_neat_error([&] { route->seed_samples(*input, "Model::build"); },
+                       error_codes::kInputShape, what);
+    require_neat_error([&] { route->process_samples(*input, "Run::run"); },
+                       error_codes::kInputShape, what);
+  }
+
+  // A bad field is refused by Model::build and Graph::run exactly as the same item.
+  // A smaller width fits the input capacity, so only the model's logical shape refuses it.
+  auto bad_shape = specs[1].shape;
+  require(bad_shape.size() == 4U, "two-input fixture input must be four-dimensional");
+  bad_shape[2] /= 2;
+  const Sample c_bad = make_tensor_sample(names[1], make_filled_tensor(bad_shape, fills[1]));
+  Sample items_bad;
+  items_bad.push_back(a);
+  items_bad.push_back(c_bad);
+  const Sample bundled_bad = batch_of(make_bundle_sample({a, c_bad}));
+  for (const auto& [label, call] :
+       {std::pair<const char*, std::function<void(const Sample&)>>{
+            "Model::build", [&](const Sample& input) { (void)model.build(input); }},
+        std::pair<const char*, std::function<void(const Sample&)>>{
+            "Graph::run", [&](const Sample& input) { (void)g.run(input); }}}) {
+    const auto want = neat_error_of([&] { call(items_bad); });
+    const auto got = neat_error_of([&] { call(bundled_bad); });
+    require(want.first == error_codes::kInputShape &&
+                want.second.find("input '" + names[1] + "': ingress[1]") != std::string::npos,
+            std::string(label) + ": the second item must be refused by its shape: " + want.second);
+    require(got == want, std::string(label) + ": Bundle field refused differently: " + got.second +
+                             " vs " + want.second);
+  }
+
+  // Graph::run seeds from the caller's batch, so the Bundle's attributes are checked
+  // before its fields.
+  Sample bad_attr_bad = bundled_bad;
+  bad_attr_bad.fields.front().attributes[std::string("bad\0key", 7)] = "value";
+  require_neat_error([&] { (void)g.run(bad_attr_bad); }, error_codes::kSampleAttributes);
+  require_neat_error([&] { (void)model.build(bad_attr_bad); }, error_codes::kSampleAttributes);
+}
+
+sima_test::ModelArchiveFixture make_single_mla_input_fixture() {
+  auto fixture = sima_test::make_model_archive_fixture("model_single_mla_input",
+                                                       {{"etc/single_mla_input_mpk.json",
+                                                         R"json({
+  "name": "single_mla_input", "model_path": "single_mla_input.onnx", "model_sdk_version": "2.1.0",
+  "sequence": 1,
+  "input_nodes": [
+    {"name": "x", "type": "buffer", "size": 32, "dtype": "bfloat16", "shape": [1, 2, 2, 4]}
+  ],
+  "plugins": [{
+    "name": "MLA_0", "sequence": 1, "processor": "MLA", "type": "sgpProcess",
+    "config_params": {
+      "desired_batch_size": 1, "actual_batch_size": 1, "number_of_quads_to_user": 1,
+      "input_types": [{"scalar": "bfloat16", "shape": [1, 2, 2, 4]}],
+      "output_types": [{"scalar": "bfloat16", "shape": [1, 2, 2, 4]}]
+    },
+    "input_nodes": [
+      {"name": "x", "type": "buffer", "size": 32, "dtype": "bfloat16", "shape": [1, 2, 2, 4]}
+    ],
+    "output_nodes": [
+      {"name": "MLA_0/y", "type": "buffer", "size": 32, "dtype": "bfloat16",
+       "shape": [1, 2, 2, 4], "layout": "normal"}
+    ],
+    "resources": {"executable": "model.elf"}
+  }]
+})json"},
+                                                        {"etc/pipeline_sequence.json",
+                                                         R"json({
+  "pipelines": [{"sequence": [{
+    "sequence_id": 1, "name": "MLA_0", "pluginId": "processmla",
+    "configPath": "0_process_mla.json", "processor": "MLA", "kernel": "infer", "input": "x"
+  }]}]
+})json"},
+                                                        {"etc/0_process_mla.json",
+                                                         R"json({
+  "node_name": "MLA_0", "input_buffers": [{"name": "x"}],
+  "input_format": ["EV81_BFLOAT16"], "data_type": ["EV81_BFLOAT16"],
+  "input_width": [2], "input_height": [2], "input_depth": [4],
+  "output_width": [2], "output_height": [2], "output_depth": [4]
+})json"}});
+  sima_test::write_topology_elf(std::filesystem::path(fixture.root_dir) / "share/model.elf",
+                                "data.ifm.b0", 32U, "data.ofm.b0", 32U);
+  const std::string archive = "tar -czf " + sima_test::model_archive_shell_quote(fixture.tar_path) +
+                              " -C " + sima_test::model_archive_shell_quote(fixture.root_dir) +
+                              " .";
+  require(std::system(archive.c_str()) == 0, "failed to archive single MLA input fixture");
+  return fixture;
+}
+
+Sample make_bf16_sample(const std::string& name, const std::vector<int64_t>& shape) {
+  int64_t elements = 1;
+  for (const auto dim : shape)
+    elements *= dim;
+  auto tensor =
+      Tensor::from_vector(std::vector<std::uint16_t>(static_cast<std::size_t>(elements), 0x3f80U),
+                          shape, TensorMemory::CPU);
+  tensor.dtype = TensorDType::BFloat16;
+  tensor.layout = TensorLayout::HWC;
+  return make_tensor_sample(name, std::move(tensor));
+}
+
+// On a single-input direct route a one-field Bundle is that field, exactly as for several
+// inputs: same checks, the field's own identity, and a wrong field count is refused.
+void check_single_input_bundle_item() {
+  const auto fixture = make_single_mla_input_fixture();
+  Model::Options options;
+  options.preprocess.kind = InputKind::Tensor;
+  Model model(fixture.tar_path, options);
+  runtime::FragmentBoundaryHints hints;
+  (void)internal::ModelAccess::build_graph_fragment(
+      model, {.include_input = true, .include_output = true}, &hints);
+  require(hints.input_route_processor && !hints.bundled_fan_in,
+          "single-input test requires the direct MLA route");
+  const auto& route = hints.input_route_processor;
+  const auto specs = model.input_specs();
+  require(specs.size() == 1U, "single-input fixture must declare exactly one input");
+  const auto& spec = specs.front();
+
+  Sample field = make_bf16_sample("x", spec.shape);
+  field.frame_id = 9;
+  field.pts_ns = 900;
+  field.stream_id = "field";
+  Sample outer = make_bundle_sample({field});
+  outer.frame_id = 7;
+  outer.pts_ns = 700;
+  outer.stream_id = "outer";
+  const Sample bundled = batch_of(outer);
+
+  // The field's frame id, timestamp and stream id reach the model.
+  const Sample expected = route->seed_samples(field, "Model::build");
+  require(expected.frame_id == 9 && expected.pts_ns == 900 && expected.stream_id == "field",
+          "the separate item must keep its identity");
+  RouteEntryPoints entry(route);
+  require(entry.core->push_samples(bundled, true) && entry.core->pipeline.in_queue.size() == 1U,
+          "a valid one-field Bundle must enter the input queue");
+  const Sample seeded = route->seed_samples(bundled, "Model::build");
+  const Sample processed = route->process_samples(bundled, "Run::run");
+  for (const Sample* out : std::initializer_list<const Sample*>{
+           &seeded, &processed, &entry.core->pipeline.in_queue.front().msg}) {
+    require(out->frame_id == expected.frame_id && out->pts_ns == expected.pts_ns &&
+                out->stream_id == expected.stream_id,
+            "a one-field Bundle must send its field's identity, not the Bundle's");
+  }
+  entry.core->pipeline.in_queue.clear();
+
+  // The field's shape is checked as the same separate item. A batch of two matches the
+  // input's width, height and depth but not its logical shape.
+  const Sample field_bad = make_bf16_sample("x", {2, 2, 2, 4});
+  const std::string shape_error =
+      "ingress[0] does not match canonical logical_shape [1,2,2,4], got [2,2,2,4]";
+  require_neat_error([&] { route->seed_samples(field_bad, "Model::build"); },
+                     error_codes::kInputShape, shape_error);
+  entry.refused(batch_of(make_bundle_sample({field_bad})), error_codes::kInputShape, shape_error);
+
+  // A single-input route takes one field, not the first of two.
+  entry.refused(batch_of(make_bundle_sample({field, field})), error_codes::kInputShape, ", got 2");
+
+  // The Bundle's own attributes are checked.
+  Sample bad_attr = bundled;
+  bad_attr.fields.front().attributes[std::string("bad\0key", 7)] = "value";
+  entry.refused(bad_attr, error_codes::kSampleAttributes, "contains a NUL byte");
+}
+
 void check_multi_ingress_wire_projection() {
   for (const bool reverse_public_order : {false, true}) {
     const auto fixture = make_evo_style_multi_ingress_fixture(
@@ -551,6 +834,11 @@ void check_multi_ingress_wire_projection() {
     require(hints.bundled_fan_in && hints.input_route_processor,
             "multi-input wire test requires the real bundled Model route");
     check_atomic_sample_attributes(model, hints.input_route_processor);
+    std::vector<std::string> input_names;
+    const auto manifest = nlohmann::json::parse(std::ifstream(manifest_path));
+    for (const auto& node : manifest["input_nodes"])
+      input_names.push_back(node["name"].get<std::string>());
+    check_bundle_item_matches_items(model, hints.input_route_processor, input_names);
     const auto nodes = internal::ModelAccess::build_public_preprocess_nodes(model);
     require(!nodes.empty() &&
                 hints.input_route_processor->model_input_shape(nodes.front()) == wire_shape,
@@ -762,6 +1050,7 @@ RUN_TEST(
       check_model_input_projection();
       check_model_projection_keeps_tensor_views();
       check_multi_ingress_wire_projection();
+      check_single_input_bundle_item();
 
       {
         const std::string tar = require_yolov9_tar();
