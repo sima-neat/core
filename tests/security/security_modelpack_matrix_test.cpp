@@ -3,6 +3,7 @@
 #include "model_archive_fixture_utils.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/NeatError.h"
+#include "pipeline/internal/sima/static_contract/MpkDecoder.h"
 #include "test_main.h"
 
 #include <algorithm>
@@ -132,6 +133,42 @@ std::size_t entry_count(const std::string& archive) {
   return list_entries(archive).size();
 }
 
+// The page names three ways an MPK executable reference reaches a file outside the archive.
+void executable_resolution_rows() {
+  namespace fs = std::filesystem;
+  namespace sc = simaai::neat::pipeline_internal::sima::static_contract;
+  const fs::path base = fs::path(sima_test::make_temp_dir("model_archive_exec_refs"));
+  const fs::path root = base / "pkg";
+  for (const char* dir : {"etc", "lib", "share"})
+    fs::create_directories(root / dir);
+  const fs::path manifest = root / "etc" / "model_mpk.json";
+  using Resolve = fs::path (*)(const fs::path&, const std::string&);
+  const std::vector<std::pair<const char*, Resolve>> resolvers = {
+      {"mla", &sc::resolve_mla_executable}, {"host", &sc::resolve_host_executable}};
+
+  sima_test::write_text_file(base / "outside.elf", "x");
+  const fs::path cwd_dir = base / "cwd";
+  sima_test::write_text_file(cwd_dir / "cwd_only.elf", "x");
+  const fs::path cwd = fs::current_path();
+  try {
+    fs::current_path(cwd_dir);
+    for (const auto& [kind, resolve] : resolvers) {
+      const std::string id = std::string("SEC_CASE=exec_ref_") + kind;
+      require(resolve(manifest, "/opt/elsewhere/model.elf") == "/opt/elsewhere/model.elf",
+              id + "_absolute: an absolute reference is used unchanged");
+      require(fs::equivalent(resolve(manifest, "../../outside.elf"), base / "outside.elf"),
+              id + "_parent: a reference with .. reaches a file outside the package");
+      require(resolve(manifest, "cwd_only.elf") == "cwd_only.elf",
+              id + "_working_directory: a name the package lacks resolves from the working "
+                   "directory");
+    }
+  } catch (...) {
+    fs::current_path(cwd);
+    throw;
+  }
+  fs::current_path(cwd);
+}
+
 // Every refusal and limit that the model archive page names, through the public Model(path).
 void public_model_rows() {
   namespace fs = std::filesystem;
@@ -149,6 +186,26 @@ void public_model_rows() {
   }
   require_model_refused("public_truncated", fixture("invalid/truncated_archive.tar.gz"),
                         error_codes::kIoParse, "invalid_archive");
+  fs::create_directory(scratch / "directory.tar.gz");
+  require_model_refused("public_not_regular_file", (scratch / "directory.tar.gz").string(),
+                        error_codes::kIoParse, "not a regular file");
+  const std::string no_entries = (scratch / "no_entries.tar.gz").string();
+  require(
+      std::system(("tar -czf " + sima_test::model_archive_shell_quote(no_entries) + " -T /dev/null")
+                      .c_str()) == 0,
+      "create an archive without entries");
+  require_model_refused("public_no_entries", no_entries, error_codes::kIoParse,
+                        "contains no entries");
+  require_model_refused("public_non_utf8_path", fixture("invalid/non_utf8_path_bytes.tar.gz"),
+                        error_codes::kIoParse, "UTF");
+  require_model_refused("public_lookalike_slash",
+                        fixture("invalid/unicode_traversal_fullwidth_slash.tar.gz"),
+                        error_codes::kIoParse, "unicode path confusable");
+  require_model_refused("public_lookalike_dot", fixture("invalid/unicode_confusable_dotdot.tar.gz"),
+                        error_codes::kIoParse, "unicode path confusable");
+  require_model_refused("public_repeated_entry",
+                        fixture("invalid/duplicate_header_same_path.tar.gz"), error_codes::kIoParse,
+                        "duplicate archive entry path");
   require_model_refused("public_absolute_path", fixture("invalid/absolute_path.tar.gz"),
                         error_codes::kIoParse, "absolute archive path");
   require_model_refused("public_parent_segment",
@@ -328,6 +385,7 @@ RUN_TEST("security_modelpack_matrix_test", ([] {
              run_security_case(tc.id, tc.rel, tc.code);
            }
            public_model_rows();
+           executable_resolution_rows();
 
            ModelArchiveLoaderOptions tiny;
            tiny.max_archive_bytes = 8ULL * 1024ULL * 1024ULL;
