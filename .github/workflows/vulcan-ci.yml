@@ -1590,9 +1590,10 @@ jobs:
           # its registry in /tmp. Record that state read-only, with the installed image the YOLOv8s
           # scenario reads. A base that does not exist yet is shown by its nearest existing parent,
           # which ModelPack would create it under. The bases and registry caches are listed again
-          # when the step ends: ModelPack writes only into the base it selects, so that base is the
-          # first one created or modified during the step. A registry cache is identified only when
-          # the step creates or rewrites it; GStreamer reuses an unchanged cache without writing it.
+          # when the step ends. These listings cover the whole matrix, not one scenario process:
+          # ModelPack can create a base and then reject it when its write probe fails, and
+          # GStreamer reuses an unchanged registry cache without writing it. A base or cache that
+          # changed during the step is therefore a candidate, not proof of what one process used.
           echo "Default storage for the matrix: user=$(id -un) uid=$(id -u) TMPDIR=${TMPDIR:-<unset>}" \
             "SIMA_MPK_EXTRACT_ROOT=${SIMA_MPK_EXTRACT_ROOT:-<unset>}" \
             "SIMA_GST_REGISTRY_DIR=${SIMA_GST_REGISTRY_DIR:-<unset>}" \
