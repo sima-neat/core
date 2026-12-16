@@ -325,13 +325,14 @@ print(model.run(chat).text)
 <CodeTab label="C++" lang="cpp">
 
 ```cpp
-simaai::neat::genai::ChatMessage spoken;
+simaai::neat::genai::GenerationRequest spoken_chat;
+auto& spoken = spoken_chat.messages.emplace_back();
 spoken.role = "user";
-spoken.parts = {simaai::neat::genai::EncodedAudio{.data = wav_base64, .format = "wav"},
-                std::string{"Summarize the recording."}};
+spoken.parts.emplace_back(simaai::neat::genai::EncodedAudio{.data = std::move(wav_base64),
+                                                            .format = "wav"});
+spoken.parts.emplace_back(std::string{"Summarize the recording."});
 
-chat.messages = {spoken};
-std::cout << model.run(chat).text << "\n";
+std::cout << model.run(spoken_chat).text << "\n";
 ```
 
 </CodeTab>
@@ -348,8 +349,9 @@ spoken = neat.genai.ChatMessage()
 spoken.role = "user"
 spoken.parts = [clip, "Summarize the recording."]
 
-chat.messages = [spoken]
-print(model.run(chat).text)
+spoken_chat = neat.genai.GenerationRequest()
+spoken_chat.messages = [spoken]
+print(model.run(spoken_chat).text)
 ```
 
 </CodeTab>
