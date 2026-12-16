@@ -32,19 +32,23 @@ slug: /develop-apps/contribute/mpk_contract
 
 ## 允許的佈局
 
-僅接受普通檔案進行解壓縮。允許目錄條目，但會忽略。
+只會解壓縮一般檔案。允許目錄條目，但會忽略。連結條目與其他類型的條目會被拒絕（見下文）。
 
-允許解壓縮的檔案類型：
+解壓縮的檔案類型：
 
 - JSON 設定檔案 (`*.json`) -> 解壓縮到 `etc/` 目錄下
+- YAML 檔案 (`*.yaml`、`*.yml`) -> 解壓縮到 `etc/` 目錄下
 - 共享物件 (`*.so`) -> 解壓縮到 `lib/` 目錄下
 - ELF 二進位檔案 (`*.elf`) -> 解壓縮到 `share/` 目錄下
+
+其他一般檔案：`ModelArchiveLoaderOptions::reject_unsupported_file_types`（預設為 `true`）會將它們以 `schema_error` 拒絕。`Model` 將其設為 `false`，因此 `Model` 會略過這些檔案而不解壓縮。
 
 所需的封存檔內容：
 
 - MPK 推理合約 (`mpk.json` 或 `*_mpk.json`)
-- 執行階段所需的載入器端階段/設定 JSON
 - 至少一個模型二進位成品 (`*.elf` 或 `*.so`)
+
+其他 JSON（例如 `pipeline_sequence.json` 或 `metadata.json`）為選用，載入封存檔時不會驗證。
 
 ## MPK 資訊清單載入
 
@@ -80,26 +84,15 @@ slug: /develop-apps/contribute/mpk_contract
 - 拒絕重複的正規化 tar 路徑，並將其視為 `invalid_archive`。
 - 拒絕 tar 標頭/校驗和損壞，並將其視為 `invalid_archive`。
 
-## JSON 和序列驗證
+## JSON 驗證
 
-`pipeline_sequence.json` 必須滿足以下條件：
+驗證封存檔時，只會剖析 MPK 資訊清單（`mpk.json` 和 `*_mpk.json`）：
 
-- JSON 物件，其中包含非空的 `pipelines` 陣列。
-- 第一個管線物件必須包含非空的 `sequence` 陣列。
-- 每個階段條目必須包含：
-  - `sequence_id`（整數）
-  - `name`（非空字串）
-  - `pluginId`（非空字串）
-  - `configPath`（非空字串）
-  - `processor`（非空字串）
-  - `kernel`（非空字串）
-- 拒絕重複的階段名稱。
-- 拒絕重複的 JSON 鍵。
-- 拒絕 JSON 巢狀層級超過載入器 `max_json_depth` 的情況。
-- 拒絕不受支援的 `kernel` 值。
-- `input` 中的階段依賴關係僅能參考：
-  - `decoder`，或
-  - 在穩定排序後，參考較早的階段名稱。
+- 拒絕無效的 JSON。
+- 拒絕任何深度的重複 JSON 鍵。
+- 拒絕巢狀深度超過載入器 `max_json_depth` 的 JSON。
+
+這些失敗屬於 `schema_error`。其他 JSON 條目只會計入 `max_total_json_bytes`。
 
 ## 錯誤分類
 
@@ -110,8 +103,12 @@ slug: /develop-apps/contribute/mpk_contract
 - `schema_error`
 - `unsupported_version`
 - `size_limit_exceeded`
+- `unsupported_extension`
+- `output_storage_unavailable`
+- `not_found`
 
 公開的錯誤訊息必須包含分類法金鑰，以便測試可以驗證確定性的分類。
+`Model` 會將 `not_found` 回報為 `io.model_not_found`，將 `size_limit_exceeded` 和 `output_storage_unavailable` 回報為 `io.open`，其他所有類別則回報為 `io.parse`。面向客戶的摘要請參閱 [Neat 在模型封存檔中檢查的項目](/develop-apps/advanced-concepts/mpk_contract#archive-trust)。
 
 ## 確定性要求
 

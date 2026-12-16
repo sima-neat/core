@@ -32,19 +32,27 @@ Archive requirements:
 
 ## Allowed Layout
 
-Only regular files are accepted for extraction. Directory entries are allowed but ignored.
+Only regular files are extracted. Directory entries are allowed but ignored. Link entries and
+other entry types are rejected (see below).
 
-Allowed extracted file classes:
+Extracted file classes:
 
 - JSON config files (`*.json`) -> extracted under `etc/`
+- YAML files (`*.yaml`, `*.yml`) -> extracted under `etc/`
 - Shared objects (`*.so`) -> extracted under `lib/`
 - ELF binaries (`*.elf`) -> extracted under `share/`
+
+Other regular files: `ModelArchiveLoaderOptions::reject_unsupported_file_types` (default `true`)
+rejects them as `schema_error`. `Model` sets it to `false`, so `Model` skips them without
+extracting them.
 
 Required package content:
 
 - The MPK inference contract (`mpk.json` or `*_mpk.json`)
-- Loader-side stage/config JSON needed by the runtime
 - At least one model binary artifact (`*.elf` or `*.so`)
+
+Other JSON, for example `pipeline_sequence.json` or `metadata.json`, is optional and is not
+validated when the archive is loaded.
 
 ## MPK Manifest Loading
 
@@ -85,26 +93,16 @@ Extraction behavior:
 - Duplicate normalized tar paths are rejected as `invalid_archive`.
 - Tar header/checksum corruption is rejected as `invalid_archive`.
 
-## JSON and Sequence Validation
+## JSON Validation
 
-`pipeline_sequence.json` must satisfy:
+Only MPK manifests (`mpk.json` and `*_mpk.json`) are parsed when the archive is validated:
 
-- JSON object with non-empty `pipelines` array.
-- First pipeline object must contain non-empty `sequence` array.
-- Each stage entry must include:
-  - `sequence_id` (integer)
-  - `name` (non-empty string)
-  - `pluginId` (non-empty string)
-  - `configPath` (non-empty string)
-  - `processor` (non-empty string)
-  - `kernel` (non-empty string)
-- Duplicate stage names are rejected.
-- Duplicate JSON keys are rejected.
+- Invalid JSON is rejected.
+- Duplicate JSON keys at any depth are rejected.
 - JSON nesting deeper than loader `max_json_depth` is rejected.
-- Unsupported `kernel` values are rejected.
-- Stage dependencies in `input` must only reference:
-  - `decoder`, or
-  - earlier stage names after stable ordering.
+
+These failures are `schema_error`. Other JSON entries only count towards
+`max_total_json_bytes`.
 
 ## Error Taxonomy
 
@@ -115,8 +113,14 @@ All model-archive or MPK-contract ingestion failures must map to one of the foll
 - `schema_error`
 - `unsupported_version`
 - `size_limit_exceeded`
+- `unsupported_extension`
+- `output_storage_unavailable`
+- `not_found`
 
 Public error messages must include the taxonomy key so tests can assert deterministic classification.
+`Model` reports `not_found` as `io.model_not_found`, `size_limit_exceeded` and
+`output_storage_unavailable` as `io.open`, and every other class as `io.parse`. The customer-facing
+summary is [What Neat checks in a model archive](/develop-apps/advanced-concepts/mpk_contract#archive-trust).
 
 ## Determinism Requirements
 

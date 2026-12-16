@@ -32,19 +32,23 @@ slug: /develop-apps/contribute/mpk_contract
 
 ## 許容されるレイアウト
 
-抽出には、通常のファイルのみが許可されます。ディレクトリエントリは許可されますが、無視されます。
+抽出されるのは通常のファイルだけです。ディレクトリエントリは許可されますが、無視されます。リンクエントリとその他の種類のエントリは拒否されます（以下を参照）。
 
-抽出可能なファイルクラス：
+抽出されるファイルクラス：
 
 - JSON設定ファイル（`*.json`）-> `etc/`の下に抽出されます。
+- YAMLファイル（`*.yaml`、`*.yml`）-> `etc/`の下に抽出されます。
 - 共有オブジェクト（`*.so`）-> `lib/`の下に抽出されます。
 - ELFバイナリ（`*.elf`）-> `share/`の下に抽出されます。
+
+その他の通常ファイル：`ModelArchiveLoaderOptions::reject_unsupported_file_types`（デフォルトは`true`）は、これらを`schema_error`として拒否します。`Model`はこれを`false`に設定するため、`Model`はこれらを抽出せずにスキップします。
 
 必要なパッケージコンテンツ：
 
 - MPK推論契約（`mpk.json`または`*_mpk.json`）
-- ランタイムに必要なローダー側のステージ/設定JSON
 - 少なくとも1つのモデルバイナリアーティファクト（`*.elf`または`*.so`）
+
+その他のJSON（たとえば`pipeline_sequence.json`や`metadata.json`）は任意であり、アーカイブのロード時には検証されません。
 
 ## MPK マニフェストの読み込み
 
@@ -80,26 +84,15 @@ slug: /develop-apps/contribute/mpk_contract
 - 正規化されたtarパスが重複している場合、`invalid_archive`として拒否されます。
 - tarヘッダー/チェックサムの破損は、`invalid_archive`として拒否されます。
 
-## JSONとシーケンスの検証
+## JSONの検証
 
-`pipeline_sequence.json`は、以下を満たす必要があります。
+アーカイブの検証時に解析されるのは、MPKマニフェスト（`mpk.json`と`*_mpk.json`）だけです。
 
-- 空ではない`pipelines`配列を持つJSONオブジェクト。
-- 最初のパイプラインオブジェクトには、空ではない`sequence`配列が含まれている必要があります。
-- 各ステージエントリには、以下が含まれている必要があります。
-  - `sequence_id`（整数）
-  - `name`（空でない文字列）
-  - `pluginId`（空でない文字列）
-  - `configPath`（空でない文字列）
-  - `processor`（空でない文字列）
-  - `kernel`（空でない文字列）
-- ステージ名が重複している場合は拒否されます。
-- JSONキーが重複している場合は拒否されます。
-- JSONのネストが、ローダーの`max_json_depth`よりも深い場合は拒否されます。
-- サポートされていない`kernel`の値は拒否されます。
-- `input`内のステージの依存関係は、次のいずれかのみを参照する必要があります。
-  - `decoder`、または
-  - 安定した順序で並べられた、それより前のステージ名。
+- 無効なJSONは拒否されます。
+- 任意の深さでの重複したJSONキーは拒否されます。
+- ローダーの`max_json_depth`より深いJSONのネストは拒否されます。
+
+これらのエラーは`schema_error`です。その他のJSONエントリは、`max_total_json_bytes`に加算されるだけです。
 
 ## エラー分類
 
@@ -110,8 +103,12 @@ slug: /develop-apps/contribute/mpk_contract
 - `schema_error`
 - `unsupported_version`
 - `size_limit_exceeded`
+- `unsupported_extension`
+- `output_storage_unavailable`
+- `not_found`
 
 公開されるエラーメッセージには、分類の決定性を検証するために、タクソノミキーを含める必要があります。
+`Model`は、`not_found`を`io.model_not_found`として、`size_limit_exceeded`と`output_storage_unavailable`を`io.open`として、その他のすべてのクラスを`io.parse`として報告します。顧客向けの概要は、[モデルアーカイブで Neat が確認すること](/develop-apps/advanced-concepts/mpk_contract#archive-trust)です。
 
 ## 決定性の要件
 

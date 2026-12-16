@@ -32,19 +32,23 @@ slug: /develop-apps/contribute/mpk_contract
 
 ## 허용되는 레이아웃
 
-추출을 위해 허용되는 파일은 일반 파일뿐입니다. 디렉터리 항목은 허용되지만 무시됩니다.
+일반 파일만 추출됩니다. 디렉터리 항목은 허용되지만 무시됩니다. 링크 항목과 기타 항목 유형은 거부됩니다(아래 참조).
 
-허용되는 추출 파일 클래스:
+추출되는 파일 클래스:
 
 - JSON 구성 파일(`*.json`) -> `etc/` 아래에 추출됨
+- YAML 파일(`*.yaml`, `*.yml`) -> `etc/` 아래에 추출됨
 - 공유 객체(`*.so`) -> `lib/` 아래에 추출됨
 - ELF 바이너리(`*.elf`) -> `share/` 아래에 추출됨
+
+기타 일반 파일: `ModelArchiveLoaderOptions::reject_unsupported_file_types`(기본값 `true`)는 이 파일을 `schema_error`로 거부합니다. `Model`은 이 값을 `false`로 설정하므로 `Model`은 이 파일을 추출하지 않고 건너뜁니다.
 
 필수 패키지 콘텐츠:
 
 - MPK 추론 계약(`mpk.json` 또는 `*_mpk.json`)
-- 런타임에서 필요한 로더 측 스테이지/구성 JSON
 - 최소 하나의 모델 바이너리 아티팩트(`*.elf` 또는 `*.so`)
+
+기타 JSON(예: `pipeline_sequence.json` 또는 `metadata.json`)은 선택 사항이며 아카이브를 로드할 때 검증되지 않습니다.
 
 ## MPK 매니페스트 로드
 
@@ -80,26 +84,15 @@ slug: /develop-apps/contribute/mpk_contract
 - 정규화된 tar 경로가 중복되면 `invalid_archive`로 거부
 - tar 헤더/체크섬 손상은 `invalid_archive`로 거부
 
-## JSON 및 시퀀스 검증
+## JSON 검증
 
-`pipeline_sequence.json`은 다음을 만족해야 합니다.
+아카이브를 검증할 때 구문 분석되는 것은 MPK 매니페스트(`mpk.json` 및 `*_mpk.json`)뿐입니다.
 
-- 비어 있지 않은 `pipelines` 배열이 있는 JSON 객체
-- 첫 번째 파이프라인 객체에는 비어 있지 않은 `sequence` 배열이 포함되어야 합니다.
-- 각 스테이지 항목에는 다음이 포함되어야 합니다.
-  - `sequence_id` (정수)
-  - `name` (비어 있지 않은 문자열)
-  - `pluginId` (비어 있지 않은 문자열)
-  - `configPath` (비어 있지 않은 문자열)
-  - `processor` (비어 있지 않은 문자열)
-  - `kernel` (비어 있지 않은 문자열)
-- 중복된 스테이지 이름은 거부됩니다.
-- 중복된 JSON 키는 거부됩니다.
+- 유효하지 않은 JSON은 거부됩니다.
+- 모든 깊이에서 중복된 JSON 키는 거부됩니다.
 - 로더 `max_json_depth`보다 깊은 JSON 중첩은 거부됩니다.
-- 지원되지 않는 `kernel` 값은 거부됩니다.
-- `input`의 스테이지 종속성은 다음만 참조해야 합니다.
-  - `decoder` 또는
-  - 안정적인 순서로 정렬된 이전 스테이지 이름
+
+이러한 실패는 `schema_error`입니다. 기타 JSON 항목은 `max_total_json_bytes`에만 합산됩니다.
 
 ## 오류 분류
 
@@ -110,8 +103,12 @@ slug: /develop-apps/contribute/mpk_contract
 - `schema_error`
 - `unsupported_version`
 - `size_limit_exceeded`
+- `unsupported_extension`
+- `output_storage_unavailable`
+- `not_found`
 
 공개 오류 메시지에는 분류의 결정성을 확인할 수 있도록 분류 체계 키가 포함되어야 합니다.
+`Model`은 `not_found`를 `io.model_not_found`로, `size_limit_exceeded`와 `output_storage_unavailable`을 `io.open`으로, 그 밖의 모든 클래스를 `io.parse`로 보고합니다. 고객용 요약은 [Neat이 모델 아카이브에서 확인하는 항목](/develop-apps/advanced-concepts/mpk_contract#archive-trust)입니다.
 
 ## 결정성 요구 사항
 
