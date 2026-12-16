@@ -4,6 +4,8 @@
 
 #include "gst/GstBusWatch.h"
 #include "gst/GstInit.h"
+#include "nodes/common/EncodedCapsFixup.h"
+#include "nodes/common/Queue.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/gst/InputStreamInternal.h"
@@ -11,18 +13,21 @@
 #include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/GstErrorNormalizer.h"
 #include "pipeline/internal/GstDiagnosticsUtil.h"
+#include "pipeline/graph/internal/GraphBuildInternal.h"
 #include "pipeline/runtime/RunCore.h"
 #include "test_main.h"
 #include "test_utils.h"
 
 #include <gst/gst.h>
 
+#include <atomic>
 #include <chrono>
 #include <initializer_list>
 #include <memory>
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -80,7 +85,8 @@ constexpr const char* kH264Caps =
 // Starts `launch`, pushes one buffer from each named appsrc and waits until the sinks have
 // prerolled, so every caps event has passed the element that will report the error.
 PipelinePtr run_until_prerolled(const std::string& launch,
-                                std::initializer_list<const char*> sources = {"src"}) {
+                                std::initializer_list<const char*> sources = {"src"},
+                                void (*before_start)(GstElement*) = nullptr) {
   GError* error = nullptr;
   PipelinePtr pipeline(gst_parse_launch(launch.c_str(), &error));
   const std::string parse_error = error ? error->message : "";
@@ -88,6 +94,8 @@ PipelinePtr run_until_prerolled(const std::string& launch,
     g_error_free(error);
   require(pipeline != nullptr && parse_error.empty(),
           "could not create caps test pipeline: " + parse_error);
+  if (before_start)
+    before_start(pipeline.get());
   require(gst_element_set_state(pipeline.get(), GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
           "could not start caps test pipeline: " + launch);
   for (const char* name : sources) {
@@ -249,6 +257,43 @@ void require_upstream_caps_diagnostics() {
   }
 }
 
+// Without queues the fixup's own src pad feeds the decoder. Once it applied source_fps, a
+// refusal for another reason must not tell the customer to set source_fps.
+void require_repaired_rate_gets_no_advice() {
+  using namespace simaai::neat;
+  using namespace simaai::neat::pipeline_internal;
+  static std::atomic<int> caps_events{0};
+  const auto attach = [](GstElement* pipeline) {
+    const std::vector<std::shared_ptr<Node>> nodes{nodes::Queue(),
+                                                   nodes::EncodedCapsFixup({"video/x-h264", 30})};
+    session_build_attach_encoded_caps_fixups(pipeline, nodes, {});
+    GstElement* dec = gst_bin_get_by_name(GST_BIN(pipeline), "dec");
+    GstPad* pad = gst_element_get_static_pad(dec, "sink");
+    gst_pad_add_probe(
+        pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
+        +[](GstPad*, GstPadProbeInfo* info, gpointer) {
+          if (GST_EVENT_TYPE(GST_PAD_PROBE_INFO_EVENT(info)) == GST_EVENT_CAPS)
+            caps_events.fetch_add(1);
+          return GST_PAD_PROBE_OK;
+        },
+        nullptr, nullptr);
+    gst_object_unref(pad);
+    gst_object_unref(dec);
+  };
+  PipelinePtr pipeline = run_until_prerolled(
+      "appsrc name=src format=time caps=\"" + std::string(kH264Caps) +
+          ",framerate=0/1\" ! identity name=n1_encoded_capsfix ! identity name=dec ! fakesink",
+      {"src"}, +attach);
+  require(caps_events.load() == 1, "the repaired caps should reach the decoder once, got " +
+                                       std::to_string(caps_events.load()));
+  const std::string text =
+      render_diagnostic_body(classify_gst_error(parse_caps_refusal(pipeline.get(), "dec")), false);
+  require_contains(text, "framerate=(fraction)30/1",
+                   "the caps error should show the rate the decoder was offered:\n" + text);
+  require(text.find("The stream declares no frame rate") == std::string::npos,
+          "a repaired frame rate must not get the source_fps advice:\n" + text);
+}
+
 } // namespace
 
 RUN_TEST(
@@ -261,6 +306,7 @@ RUN_TEST(
 
       require_drain_keeps_bus_error();
       require_upstream_caps_diagnostics();
+      require_repaired_rate_gets_no_advice();
 
       // The plugin wire record and cold graph preparation use the same canonical
       // fields. Human prose must not affect classification or erase the cause.

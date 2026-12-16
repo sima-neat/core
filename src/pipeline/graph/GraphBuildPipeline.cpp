@@ -2692,10 +2692,12 @@ static bool http_mjpeg_timestamping_enabled(const std::vector<std::shared_ptr<No
   return false;
 }
 
+// The sink-pad probe and the src-pad probe share one context.
+using EncodedCapsFixupCtxRef = std::shared_ptr<EncodedCapsFixupCtx>;
+
 static GstPadProbeReturn encoded_caps_fixup_cb(GstPad* pad, GstPadProbeInfo* info,
                                                gpointer user_data) {
-  (void)pad;
-  auto* ctx = reinterpret_cast<EncodedCapsFixupCtx*>(user_data);
+  auto* ctx = user_data ? static_cast<EncodedCapsFixupCtxRef*>(user_data)->get() : nullptr;
   if (!ctx)
     return GST_PAD_PROBE_OK;
 
@@ -2791,19 +2793,23 @@ static void attach_encoded_caps_fixups(GstElement* pipeline,
     if (!elem)
       continue;
 
+    GstPad* sink = gst_element_get_static_pad(elem, "sink");
     GstPad* src = gst_element_get_static_pad(elem, "src");
-    if (!src) {
+    if (!sink || !src) {
+      if (sink)
+        gst_object_unref(sink);
+      if (src)
+        gst_object_unref(src);
       gst_object_unref(elem);
       continue;
     }
 
-    auto* ctx = new EncodedCapsFixupCtx();
+    auto ctx = std::make_shared<EncodedCapsFixupCtx>();
     ctx->element_name = names[0];
     ctx->media_type = fix->options().media_type;
     ctx->fallback_fps = fix->options().fallback_fps;
     ctx->use_rtsp_sdp_fps = fix->options().use_rtsp_sdp_fps;
-    unsigned probe_types =
-        GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM | GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM;
+    unsigned probe_types = GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM;
     if (ctx->media_type == "image/jpeg" && ctx->fallback_fps > 0 && !ctx->use_rtsp_sdp_fps &&
         http_mjpeg_timestamping_enabled(nodes, i)) {
       ctx->frame_interval = std::max<GstClockTime>(GST_SECOND / ctx->fallback_fps, 1);
@@ -2820,14 +2826,22 @@ static void attach_encoded_caps_fixups(GstElement* pipeline,
     if (!ctx->rtsp_element_name.empty()) {
       GstElement* rtspsrc = gst_bin_get_by_name(GST_BIN(pipeline), ctx->rtsp_element_name.c_str());
       if (rtspsrc) {
-        g_signal_connect(rtspsrc, "on-sdp", G_CALLBACK(encoded_caps_fixup_on_sdp), ctx);
+        g_signal_connect(rtspsrc, "on-sdp", G_CALLBACK(encoded_caps_fixup_on_sdp), ctx.get());
         gst_object_unref(rtspsrc);
       }
     }
-    gst_pad_add_probe(
-        src, static_cast<GstPadProbeType>(probe_types), encoded_caps_fixup_cb, ctx,
-        +[](gpointer p) { delete reinterpret_cast<EncodedCapsFixupCtx*>(p); });
+    const auto add_probe = [&ctx](GstPad* pad, unsigned types) {
+      gst_pad_add_probe(
+          pad, static_cast<GstPadProbeType>(types), encoded_caps_fixup_cb,
+          new EncodedCapsFixupCtxRef(ctx),
+          +[](gpointer p) { delete static_cast<EncodedCapsFixupCtxRef*>(p); });
+    };
+    // CAPS is repaired on the sink pad, before the src pad stores it: the src pad then holds
+    // the repaired caps, and the event is pushed downstream once.
+    add_probe(sink, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM);
+    add_probe(src, probe_types);
 
+    gst_object_unref(sink);
     gst_object_unref(src);
     gst_object_unref(elem);
   }
