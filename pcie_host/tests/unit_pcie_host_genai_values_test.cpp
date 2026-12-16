@@ -38,7 +38,8 @@ template <class Fn> void rejects(Fn fn) {
 // Neat's own SSH calls must not attach to a connection shared through the user's SSH config.
 bool no_connection_sharing(const std::string& arguments, const std::string& destination) {
   const auto option = arguments.find("\n-o\nControlPath=none\n");
-  return option != std::string::npos && option < arguments.find(destination);
+  const auto target = arguments.find(destination);
+  return option != std::string::npos && target != std::string::npos && option < target;
 }
 struct Directory {
   std::filesystem::path path;
@@ -174,9 +175,10 @@ int main(int argc, char** argv) {
           const std::string contents((std::istreambuf_iterator<char>(arguments)), {});
           const auto expected =
               override_address ? "192.168.1.42" : "10.0." + std::to_string(card) + ".2";
-          require(contents.find("\nsima@" + expected + "\n") != std::string::npos,
+          const std::string destination = "\nsima@" + expected + "\n";
+          require(contents.find(destination) != std::string::npos,
                   "Card-specific address or explicit override reaches SSH");
-          require(no_connection_sharing(contents, "\nsima@"),
+          require(no_connection_sharing(contents, destination),
                   "Session start disables SSH connection sharing");
           require(contents.find(Runner::shell_escape("/tmp")) != std::string::npos &&
                       contents.find("/srv/simaai/incoming") == std::string::npos,
@@ -185,7 +187,7 @@ int main(int argc, char** argv) {
           std::ifstream stop_arguments(ssh_arguments);
           const std::string stopped((std::istreambuf_iterator<char>(stop_arguments)), {});
           require(stopped.find("kill -TERM") != std::string::npos &&
-                      no_connection_sharing(stopped, "\nsima@"),
+                      no_connection_sharing(stopped, destination),
                   "Session stop disables SSH connection sharing");
           remote.start("target model", "draft model");
           std::ifstream pair_arguments(ssh_arguments);

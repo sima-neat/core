@@ -4,7 +4,6 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
-#include <csignal>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
@@ -78,28 +77,22 @@ struct SearchPath {
   }
 };
 
-// Background processes started by a fixture write their PIDs to pid_file. They keep the
-// runner's output pipe open until the measured call has returned, then only they are stopped.
-struct BackgroundJobs {
-  Directory directory;
-  std::filesystem::path pid_file = directory.path / "pids";
-  ~BackgroundJobs() {
-    std::ifstream in(pid_file);
-    for (pid_t pid = 0; in >> pid;) {
-      if (pid > 0) {
-        ::kill(pid, SIGTERM);
-      }
-    }
-  }
-};
+// Keeps the runner's output pipe open from the background until the file $1 is removed, which
+// happens after the measured call returns, and for at most 5 s. The job ends by itself, so the
+// test never signals a process ID that may have been reused.
+constexpr const char* kHoldOutput =
+    "timeout 5 sh -c 'while [ -e \"$0\" ]; do sleep 0.05; done' \"$1\" &";
 
-// Runs `script` with the fixture's PID file as $1 and checks that it returns within `bound`.
+// Runs `script` with a fresh file path as $1 and checks that it returns within `bound`. The file
+// exists while the command runs and is removed when this returns.
 pcie_internal::CommandResult run_bounded(const std::string& script, const milliseconds timeout,
                                          const milliseconds bound, const std::string& name) {
-  BackgroundJobs jobs;
+  Directory directory;
+  const auto hold = directory.path / "hold";
+  std::ofstream(hold).close();
   const auto start = Clock::now();
-  auto result = pcie_internal::SshRunner::run_for(
-      {"/bin/sh", "-c", script, "sh", jobs.pid_file.string()}, timeout);
+  auto result =
+      pcie_internal::SshRunner::run_for({"/bin/sh", "-c", script, "sh", hold.string()}, timeout);
   require(Clock::now() - start < bound, name + " returned after " + elapsed_ms(start) +
                                             "; a process that inherited the "
                                             "output pipe must not delay the runner");
@@ -107,21 +100,27 @@ pcie_internal::CommandResult run_bounded(const std::string& script, const millis
 }
 
 void test_background_writers_do_not_delay_return() {
-  const auto timed = run_bounded("sleep 5 & echo $! >\"$1\"; exec sleep 5", milliseconds(100),
+  const auto timed = run_bounded(std::string(kHoldOutput) + " exec sleep 5", milliseconds(100),
                                  seconds(1), "timed-out command with a background job");
   require(timed.timed_out && timed.exit_code == 124,
           "timed-out command must report timed_out and exit 124");
 
-  const auto finished = run_bounded("sleep 5 & echo $! >\"$1\"; echo hello", seconds(2), seconds(1),
-                                    "finished command with a background job");
+  const auto finished = run_bounded(std::string(kHoldOutput) + " echo hello", seconds(2),
+                                    seconds(1), "finished command with a background job");
   require(!finished.timed_out && finished.exit_code == 0 &&
               finished.output.find("hello") != std::string::npos,
           "finished command with a background job must keep its exit status and output");
 
-  const auto flooded = run_bounded("timeout 4 yes & echo $! >\"$1\"", seconds(2), seconds(1),
+  // The command exits only after the background writer has passed its first line of output to
+  // the runner. The writer stops when the runner closes its pipe, and after 4 s at the latest.
+  const auto flooded = run_bounded("timeout 4 yes | { head -n 1; : >\"$1.writing\"; exec cat; } & "
+                                   "while [ ! -e \"$1.writing\" ]; do sleep 0.01; done",
+                                   seconds(2), seconds(1),
                                    "finished command with a continuously writing background job");
-  require(!flooded.timed_out && flooded.exit_code == 0,
-          "continuously writing background job must not change the exit status");
+  require(!flooded.timed_out && flooded.exit_code == 0 && flooded.output.rfind("y\n", 0) == 0,
+          "continuously writing background job must not change the exit status, got exit " +
+              std::to_string(flooded.exit_code) + " and output \"" + flooded.output.substr(0, 64) +
+              "\"");
 }
 
 void test_large_output_is_complete() {
