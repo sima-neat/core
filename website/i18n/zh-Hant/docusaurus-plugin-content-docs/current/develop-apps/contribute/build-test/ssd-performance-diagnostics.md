@@ -58,6 +58,37 @@ Core 執行階段執行它。在 CI 中，矩陣步驟不設定 `SIMA_MPK_EXTRAC
 下的目錄。下列命令與矩陣相同，直接執行該執行檔：若要與矩陣一致，請取消設定這兩個
 變數；若要與 CTest 步驟的儲存位置一致，請將兩者 export 為新的空目錄。
 
+使用 `--include-long` 時，矩陣依下列順序執行情境：
+
+1. `runtime_session_sync_rgb`
+2. `runtime_session_async_rgb`
+3. `runtime_graph_realtime_gate`
+4. `runtime_graph_fanout`
+5. `runtime_graph_join_bundle`
+6. `runtime_codec_mjpeg_decode`
+7. `runtime_codec_h264_decode`
+8. `runtime_codec_h265_decode`
+9. `runtime_model_archive_load`
+10. `yolox_seg_pose_payload_decode_representative`
+11. `yolox_seg_pose_payload_decode_heavy`
+12. `yolov8s_boxdecode`
+
+此情境維持每週執行，因為它未通過在每個 pull request 執行的規則。這些規則來自未變更的
+限制，而非量測值。在一台 Modalix DevKit（Platform 3.0.0 B2372、Model Browser
+yolov8s w8a8 封存檔、影像 SHA-256 `2f1bfa7634a64f7999ba5488ec904ad1f85bbc63d0fe4b9fe35f52abbf8c5f4f`）上，執行了 10 次認定與 10 次保留驗證的
+矩陣執行：
+
+| 規則 | 限制 | 量測值 | 結果 |
+|---|---|---|---|
+| 峰值 RSS，每次執行 | 282,150 KB（297,000 的 95%） | 246,316-247,304 KB | 通過 |
+| 階段 p99，每次保留驗證執行 | 0.765 ms（0.85 的 90%） | 0.704-0.859 ms；0.794 與 0.859 ms 超過 | 未通過 |
+| 20 次執行的最大值/最小值 | 1.10 | RSS 1.004；階段 p99 1.22 | 未通過 |
+| 效能通道增加的時間 | 27.6 s | 21.6 s，部分量測：只含 CTest 步驟與矩陣，不含編碼器矩陣與矩陣合約預檢 | 通過 |
+
+在每個 pull request 執行不需要額外準備固定資料：影像隨 Core 測試 extras 提供，且每次
+效能執行都已準備 YOLOv8s 封存檔。與這些規則無關，0.859 ms 的保留驗證執行也超過
+絕對的 0.85 ms 階段 p99 限制，因此該次執行未通過基準。
+
 若要記錄執行期間記憶體用量的變化，請在 DevKit 上執行已安裝的執行檔，並從程序
 外部取樣：
 

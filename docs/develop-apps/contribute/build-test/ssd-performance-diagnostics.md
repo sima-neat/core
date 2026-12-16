@@ -72,6 +72,39 @@ The commands below run the executable directly, as the matrix does: unset both
 variables to match the matrix, or export both to new, empty directories to match
 the CTest step's storage.
 
+With `--include-long`, the matrix runs these scenarios in this order:
+
+1. `runtime_session_sync_rgb`
+2. `runtime_session_async_rgb`
+3. `runtime_graph_realtime_gate`
+4. `runtime_graph_fanout`
+5. `runtime_graph_join_bundle`
+6. `runtime_codec_mjpeg_decode`
+7. `runtime_codec_h264_decode`
+8. `runtime_codec_h265_decode`
+9. `runtime_model_archive_load`
+10. `yolox_seg_pose_payload_decode_representative`
+11. `yolox_seg_pose_payload_decode_heavy`
+12. `yolov8s_boxdecode`
+
+The scenario stays weekly because it failed the rules for running on every pull
+request. Those rules come from the unchanged limits, not from measurements. One
+Modalix DevKit (Platform 3.0.0 B2372, Model Browser yolov8s w8a8 archive, image
+SHA-256 `2f1bfa7634a64f7999ba5488ec904ad1f85bbc63d0fe4b9fe35f52abbf8c5f4f`) ran
+10 qualification and 10 held-out matrix runs:
+
+| Rule | Limit | Measured | Result |
+|---|---|---|---|
+| Peak RSS, every run | 282,150 KB (95% of 297,000) | 246,316-247,304 KB | Pass |
+| Stage p99, every held-out run | 0.765 ms (90% of 0.85) | 0.704-0.859 ms; 0.794 and 0.859 ms over | Fail |
+| Maximum/minimum over the 20 runs | 1.10 | RSS 1.004; stage p99 1.22 | Fail |
+| Added performance-lane time | 27.6 s | 21.6 s, partial: CTest step and matrix only, without the encoder matrix or the matrix contract preflight | Pass |
+
+Running it on every pull request needs no extra fixture preparation: the image
+comes with the Core test extras, and every performance run already prepares the
+YOLOv8s archive. Separately from those rules, the 0.859 ms held-out run also
+exceeded the absolute 0.85 ms stage p99 limit, so that run failed the baseline.
+
 To record how memory use changes during a run, run the installed executable on
 the DevKit and sample it from outside the process:
 

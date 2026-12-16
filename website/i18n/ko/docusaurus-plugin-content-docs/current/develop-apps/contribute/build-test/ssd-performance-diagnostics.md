@@ -67,6 +67,40 @@ GStreamer 레지스트리는 `/tmp`를 사용합니다. 이 단계의 작업 로
 맞추려면 두 변수를 모두 해제하고, CTest 단계의 저장소와 맞추려면 두 변수를 새로운 빈
 디렉터리로 export하세요.
 
+`--include-long`을 지정하면 매트릭스는 다음 순서로 시나리오를 실행합니다.
+
+1. `runtime_session_sync_rgb`
+2. `runtime_session_async_rgb`
+3. `runtime_graph_realtime_gate`
+4. `runtime_graph_fanout`
+5. `runtime_graph_join_bundle`
+6. `runtime_codec_mjpeg_decode`
+7. `runtime_codec_h264_decode`
+8. `runtime_codec_h265_decode`
+9. `runtime_model_archive_load`
+10. `yolox_seg_pose_payload_decode_representative`
+11. `yolox_seg_pose_payload_decode_heavy`
+12. `yolov8s_boxdecode`
+실행합니다.
+
+이 시나리오가 주간 실행으로 남은 이유는 모든 풀 리퀘스트에서 실행하기 위한 규칙을
+통과하지 못했기 때문입니다. 이 규칙은 측정값이 아니라 변경하지 않은 제한에서
+나옵니다. Modalix DevKit 한 대(Platform 3.0.0 B2372, Model Browser yolov8s w8a8
+아카이브, 이미지 SHA-256 `2f1bfa7634a64f7999ba5488ec904ad1f85bbc63d0fe4b9fe35f52abbf8c5f4f`)에서 검증 실행 10회와 홀드아웃 실행 10회의
+매트릭스 실행을 했습니다.
+
+| 규칙 | 제한 | 측정값 | 결과 |
+|---|---|---|---|
+| 최대 RSS, 모든 실행 | 282,150 KB(297,000의 95%) | 246,316-247,304 KB | 통과 |
+| 단계 p99, 모든 홀드아웃 실행 | 0.765 ms(0.85의 90%) | 0.704-0.859 ms; 0.794 ms와 0.859 ms가 초과 | 실패 |
+| 20회 실행의 최대값/최소값 | 1.10 | RSS 1.004; 단계 p99 1.22 | 실패 |
+| 성능 레인 추가 시간 | 27.6 s | 21.6 s, 부분 측정: CTest 단계와 매트릭스만 포함하고 인코더 매트릭스와 매트릭스 계약 사전 점검은 제외 | 통과 |
+
+모든 풀 리퀘스트에서 실행해도 픽스처를 추가로 준비할 필요가 없습니다. 이미지는
+Core 테스트 extras에 포함되어 있고, 모든 성능 실행이 이미 YOLOv8s 아카이브를
+준비합니다. 이 규칙과 별개로 0.859 ms 홀드아웃 실행은 절대값인 0.85 ms 단계 p99
+제한도 초과했으므로 해당 실행은 기준에 실패했습니다.
+
 실행 중 메모리 사용량이 어떻게 변하는지 기록하려면 DevKit에서 설치된 실행
 파일을 실행하고 프로세스 외부에서 샘플링하세요.
 
