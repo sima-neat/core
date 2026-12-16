@@ -271,8 +271,13 @@ std::string dataflow_local_camera_format(const CameraInputOptions& opt) {
 
 DataflowCameraFramesName dataflow_camera_frames_name(const DataflowCameraConfig& camera,
                                                      bool merged) {
-  if (camera.local_units || !camera.local) {
+  if (!camera.local) {
     return {};
+  }
+  if (camera.local_units) {
+    DataflowCameraFramesName units;
+    units.units_unnamed = !merged;
+    return units;
   }
   const CameraInputOptions* opt =
       simaai::neat::internal::camera::camera_input_options(*camera.local);

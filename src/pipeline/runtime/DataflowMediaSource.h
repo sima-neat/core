@@ -247,12 +247,15 @@ struct DataflowCameraFramesName {
   /// No stream name (Sample::stream_id and Stamp::stream_name empty, Stamp::stream 0): the frames
   /// of a camera of its own (no merge).
   bool unnamed = false;
+  /// The same for the JPEG units of a USB camera of format "MJPEG" of its own, which GStreamer's
+  /// UsbCameraInput hands without a stream id (its source stamps no metadata on JPEGs).
+  bool units_unnamed = false;
 };
 
 // The name of the frames of `camera` (`merged`: it feeds a merge): a CameraInput whose frames are
 // its own (MIPI; USB YUYV, or the JPEGs it decodes) gives its buffer name, and no stream name when
-// it is not merged; any other camera (a USB camera's JPEGs and a SimaDecode's frames, which carry
-// the decoder's name, an IP camera) none.
+// it is not merged; a USB camera's JPEGs (format "MJPEG") no stream name when it is not merged, no
+// label (its units and a SimaDecode's frames keep their own); any other camera (an IP camera) none.
 DataflowCameraFramesName dataflow_camera_frames_name(const DataflowCameraConfig& camera,
                                                      bool merged);
 

@@ -2737,15 +2737,19 @@ RUN_TEST(
         // Stamp::stream_name), as GStreamer's CameraInput (MIPI) and UsbCameraInput (YUYV) stamp
         // them at their source: alone, the buffer name ("camera" unless the program names it) and
         // no stream name; in a merge (into an Output, or beside a Model), the buffer name and the
-        // merge's stream id. A USB camera's JPEGs (to a SimaDecode or an Output) and an IP camera
-        // keep their stream's name.
+        // merge's stream id. A USB camera's JPEGs (to a SimaDecode or an Output) carry no stream
+        // name alone (GStreamer's carry no stream id) and no label; a SimaDecode's frames and an IP
+        // camera keep their stream's name.
         const auto name_is = [](const runtime::DataflowCameraConfig& camera, bool merged,
-                                const std::string& label, bool unnamed, const std::string& row) {
+                                const std::string& label, bool unnamed, const std::string& row,
+                                bool units_unnamed = false) {
           const runtime::DataflowCameraFramesName got =
               runtime::dataflow_camera_frames_name(camera, merged);
-          require(got.label == label && got.unnamed == unnamed,
+          require(got.label == label && got.unnamed == unnamed &&
+                      got.units_unnamed == units_unnamed,
                   "codecs: the name of " + row + (merged ? " in a merge" : " alone") + ": label '" +
-                      got.label + "', unnamed " + (got.unnamed ? "yes" : "no"));
+                      got.label + "', unnamed " + (got.unnamed ? "yes" : "no") + ", units " +
+                      (got.units_unnamed ? "unnamed" : "named"));
         };
         CameraInputOptions webcam;
         webcam.transport = CameraTransport::USB;
@@ -2775,7 +2779,7 @@ RUN_TEST(
         webcam.buffer_name = "webcam";
         const runtime::DataflowCameraConfig jpegs = plan({nodes::CameraInput(webcam)});
         for (const bool merged : {false, true}) {
-          name_is(jpegs, merged, "", false, "a USB camera's JPEGs");
+          name_is(jpegs, merged, "", false, "a USB camera's JPEGs", !merged);
           name_is(raw, merged, "", false, "an IP camera's JPEGs");
           name_is(parsed, merged, "", false, "an IP camera's parsed JPEGs");
         }
