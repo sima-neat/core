@@ -45,9 +45,58 @@ neat::Run run = graph.build();
 
 多くのWebカメラは4:2:2のJPEGを送り、これは `NV16` にデコードされます。入力形式（`preprocess.color_convert.input_format`）が `NV12` のモデルは `NV16` フレームも受け取るため、どちらの種類のWebカメラの後ろでも同じモデルが動作します。
 
-`"MJPEG"` カメラのJPEGをデコードするには、その後ろにタイプ `MJPEG` の `SimaDecode` を置き、`out_format` に `decoded_format` を設定します。1つのグラフでJPEGとそのデコード済みフレームの両方を取り出すことはできません。`SimaDecode` と並べた `Output` は拒否されます。`"NV12"`、`"NV16"`、`"YUYV"` カメラの後ろに置いた `SimaDecode` も拒否されます。
+`"MJPEG"` カメラのJPEGをデコードするには、その後ろにタイプ `MJPEG` の `SimaDecode` を置き、`out_format` に `decoded_format` を設定します。`"NV12"`、`"NV16"`、`"YUYV"` カメラの後ろに置いた `SimaDecode` は拒否されます。
 
-`"YUYV"` では、幅が偶数のYUYVモードを選びます。`camera_info()` はカメラの色を `info.color` に記録し、カメラの後ろのモデルはその色でフレームを読み取ります。別の色で読み取るには、モデルの `Preproc` に `input_color` を設定します。YUYVフレームはJPEGよりはるかに多くのUSB帯域幅を必要とするため、カメラはYUYVをより低い解像度やフレームレートで提供します。
+JPEGも取り出すには、`SimaDecode` と並べて `Output` を接続します。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+opt.format = "MJPEG";
+const neat::CameraInfo jpeg_info = neat::camera_info(opt);
+
+neat::SimaDecodeOptions decode;
+decode.type = neat::SimaDecodeType::MJPEG;
+decode.out_format = jpeg_info.decoded_format;  // NV12 or NV16
+
+auto camera = neat::nodes::CameraInput(opt, jpeg_info);
+auto decoder = neat::nodes::SimaDecode(decode);
+
+neat::Graph graph;
+graph.connect(camera, decoder);
+graph.connect(decoder, neat::nodes::Output("frames"));
+graph.connect(camera, neat::nodes::Output("jpegs", neat::OutputOptions::Latest()));
+neat::Run run = graph.build();
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+opt.format = "MJPEG"  # opt: the pyneat.CameraInputOptions of the USB camera
+jpeg_info = pyneat.camera_info(opt)
+
+decode = pyneat.SimaDecodeOptions()
+decode.type = pyneat.SimaDecodeType.MJPEG
+decode.out_format = jpeg_info.decoded_format  # NV12 or NV16
+
+camera = pyneat.nodes.camera_input(opt, jpeg_info)
+decoder = pyneat.nodes.sima_decode(decode)
+
+graph = pyneat.Graph()
+graph.connect(camera, decoder)
+graph.connect(decoder, pyneat.nodes.output("frames"))
+graph.connect(camera, pyneat.nodes.output("jpegs", pyneat.OutputOptions.latest()))
+run = graph.build()
+```
+
+</CodeTab>
+</CodeTabs>
+
+デコーダーと並べた `Output` は最新の画像を `max_buffers` の数だけ保持し、デコーダーを遅らせることはありません。カメラは、この出力が保持できる画像1枚につきバッファーを1つ多く確保します。pullするたびに画像のコピーが返されるため、プログラムが保持する画像はカメラのバッファーを占有しません。画像と、それからデコードされたフレームは、`Tensor::metadata()` に同じ `stamp.frame_id` と `stamp.source_time` を持つため、両者を対応付けられます。デコード済みフレームはモデルにも送れますが、複数カメラのマージには送れません。マージがある場合、`SimaDecode` と並べた `Output` は拒否されます。
+
+`"YUYV"` では、幅が偶数のYUYVモードを選びます。`camera_info()` はカメラの色を `info.color` に記録し、カメラの後ろのモデルは、モデル自身の前処理（`Model::Options::preprocess`）でその色を使ってフレームを読み取ります。GStreamerバックエンドで色を渡す方法である、カメラの後ろに独自の `Preproc` ノードを置く構成は、Dataflowバックエンドでは拒否されます。YUYVフレームはJPEGよりはるかに多くのUSB帯域幅を必要とするため、カメラはYUYVをより低い解像度やフレームレートで提供します。
 
 各フレームは、ボードのモノトニッククロックでの到着時刻を持ちます。[フレーム時刻とセンサーフュージョン](/reference/nodes/camera-input#frame-time)を参照してください。オプション、各バックエンドが扱うフォーマット、エラーコードについては、[CameraInputリファレンス](/reference/nodes/camera-input)を参照してください。USBカメラを2台使い、どちらのモードも大きい場合は、別々のUSBコントローラーに接続してください。1つのコントローラーにつないだカメラはその帯域幅を共有し、十分な帯域幅を得られないカメラは `io.open` でビルドを失敗させます。
 

@@ -45,9 +45,58 @@ neat::Run run = graph.build();
 
 大多數網路攝影機傳送 4:2:2 JPEG，會解碼為 `NV16`。輸入格式（`preprocess.color_convert.input_format`）為 `NV12` 的模型也能接收 `NV16` 影格，因此同一個模型可以接在任一種網路攝影機之後執行。
 
-若要解碼 `"MJPEG"` 攝影機的 JPEG，請在其後方放置類型為 `MJPEG` 的 `SimaDecode`，並將 `out_format` 設為 `decoded_format`。同一個圖無法同時拉取 JPEG 與其解碼後的影格：與 `SimaDecode` 並列的 `Output` 會遭拒絕。接在 `"NV12"`、`"NV16"` 或 `"YUYV"` 攝影機後方的 `SimaDecode` 也會遭拒絕。
+若要解碼 `"MJPEG"` 攝影機的 JPEG，請在其後方放置類型為 `MJPEG` 的 `SimaDecode`，並將 `out_format` 設為 `decoded_format`。接在 `"NV12"`、`"NV16"` 或 `"YUYV"` 攝影機後方的 `SimaDecode` 會遭拒絕。
 
-若使用 `"YUYV"`，請選擇寬度為偶數的 YUYV 模式。`camera_info()` 會將攝影機的色彩記錄在 `info.color` 中，攝影機後方的模型會以該色彩讀取影格。若要改用其他色彩讀取，請在模型的 `Preproc` 上設定 `input_color`。YUYV 影格需要的 USB 頻寬遠高於 JPEG，因此攝影機通常只以較低的解析度或影格率列出 YUYV。
+若也要拉取 JPEG，請在 `SimaDecode` 旁並列連接一個 `Output`：
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+opt.format = "MJPEG";
+const neat::CameraInfo jpeg_info = neat::camera_info(opt);
+
+neat::SimaDecodeOptions decode;
+decode.type = neat::SimaDecodeType::MJPEG;
+decode.out_format = jpeg_info.decoded_format;  // NV12 or NV16
+
+auto camera = neat::nodes::CameraInput(opt, jpeg_info);
+auto decoder = neat::nodes::SimaDecode(decode);
+
+neat::Graph graph;
+graph.connect(camera, decoder);
+graph.connect(decoder, neat::nodes::Output("frames"));
+graph.connect(camera, neat::nodes::Output("jpegs", neat::OutputOptions::Latest()));
+neat::Run run = graph.build();
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+opt.format = "MJPEG"  # opt: the pyneat.CameraInputOptions of the USB camera
+jpeg_info = pyneat.camera_info(opt)
+
+decode = pyneat.SimaDecodeOptions()
+decode.type = pyneat.SimaDecodeType.MJPEG
+decode.out_format = jpeg_info.decoded_format  # NV12 or NV16
+
+camera = pyneat.nodes.camera_input(opt, jpeg_info)
+decoder = pyneat.nodes.sima_decode(decode)
+
+graph = pyneat.Graph()
+graph.connect(camera, decoder)
+graph.connect(decoder, pyneat.nodes.output("frames"))
+graph.connect(camera, pyneat.nodes.output("jpegs", pyneat.OutputOptions.latest()))
+run = graph.build()
+```
+
+</CodeTab>
+</CodeTabs>
+
+與解碼器並列的 `Output` 會保留最新的圖片，數量最多為其 `max_buffers`，而且從不拖慢解碼器；這個輸出每能保留一張圖片，攝影機就多占用一個緩衝區。每次拉取都會得到圖片的副本，因此程式保留的圖片不會占用攝影機的任何緩衝區。一張圖片與由它解碼出的影格，在 `Tensor::metadata()` 中帶有相同的 `stamp.frame_id` 與 `stamp.source_time`，因此可以將兩者配對。解碼後的影格也可以送入模型，但不能送入多台攝影機的合併：使用合併時，與 `SimaDecode` 並列的 `Output` 會遭拒絕。
+
+若使用 `"YUYV"`，請選擇寬度為偶數的 YUYV 模式。`camera_info()` 會將攝影機的色彩記錄在 `info.color` 中，攝影機後方的模型會在模型自身的前處理（`Model::Options::preprocess`）中以該色彩讀取影格。在攝影機後方自行加入 `Preproc` 節點是 GStreamer 後端傳遞色彩的方式，在 Dataflow 後端上會遭拒絕。YUYV 影格需要的 USB 頻寬遠高於 JPEG，因此攝影機通常只以較低的解析度或影格率列出 YUYV。
 
 每個影格都附有以板子的單調時鐘表示的抵達時間：請參閱[影格時間與感測器融合](/reference/nodes/camera-input#frame-time)。關於選項、各後端支援的格式與錯誤碼，請參閱 [CameraInput 參考](/reference/nodes/camera-input)。使用兩台 USB 攝影機且模式較大時，請將它們連接到不同的 USB 控制器：同一個控制器上的攝影機會共用其頻寬，無法取得足夠頻寬的攝影機會使建置以 `io.open` 失敗。
 

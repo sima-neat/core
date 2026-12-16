@@ -45,9 +45,58 @@ neat::Run run = graph.build();
 
 Більшість вебкамер надсилає JPEG 4:2:2, які декодуються в `NV16`. Модель із вхідним форматом (`preprocess.color_convert.input_format`) `NV12` також приймає кадри `NV16`, тому та сама модель працює з вебкамерою будь-якого з цих двох видів.
 
-Щоб декодувати JPEG камери `"MJPEG"`, поставте після неї `SimaDecode` типу `MJPEG`, у якого `out_format` дорівнює `decoded_format`. Один граф не може отримувати і JPEG, і декодовані з них кадри: `Output` поряд із `SimaDecode` відхиляється. `SimaDecode` після камери `"NV12"`, `"NV16"` або `"YUYV"` теж відхиляється.
+Щоб декодувати JPEG камери `"MJPEG"`, поставте після неї `SimaDecode` типу `MJPEG`, у якого `out_format` дорівнює `decoded_format`. `SimaDecode` після камери `"NV12"`, `"NV16"` або `"YUYV"` відхиляється.
 
-Для `"YUYV"` виберіть режим YUYV з парною шириною. `camera_info()` записує колір камери в `info.color`, і модель після камери читає кадри з цим кольором. Щоб читати їх з іншим кольором, задайте `input_color` у `Preproc` моделі. Кадри YUYV потребують значно більшої пропускної здатності USB, ніж JPEG, тому камери пропонують YUYV з нижчою роздільністю або частотою кадрів.
+Щоб отримувати ще й JPEG, під’єднайте `Output` поряд із `SimaDecode`:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+opt.format = "MJPEG";
+const neat::CameraInfo jpeg_info = neat::camera_info(opt);
+
+neat::SimaDecodeOptions decode;
+decode.type = neat::SimaDecodeType::MJPEG;
+decode.out_format = jpeg_info.decoded_format;  // NV12 or NV16
+
+auto camera = neat::nodes::CameraInput(opt, jpeg_info);
+auto decoder = neat::nodes::SimaDecode(decode);
+
+neat::Graph graph;
+graph.connect(camera, decoder);
+graph.connect(decoder, neat::nodes::Output("frames"));
+graph.connect(camera, neat::nodes::Output("jpegs", neat::OutputOptions::Latest()));
+neat::Run run = graph.build();
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+opt.format = "MJPEG"  # opt: the pyneat.CameraInputOptions of the USB camera
+jpeg_info = pyneat.camera_info(opt)
+
+decode = pyneat.SimaDecodeOptions()
+decode.type = pyneat.SimaDecodeType.MJPEG
+decode.out_format = jpeg_info.decoded_format  # NV12 or NV16
+
+camera = pyneat.nodes.camera_input(opt, jpeg_info)
+decoder = pyneat.nodes.sima_decode(decode)
+
+graph = pyneat.Graph()
+graph.connect(camera, decoder)
+graph.connect(decoder, pyneat.nodes.output("frames"))
+graph.connect(camera, pyneat.nodes.output("jpegs", pyneat.OutputOptions.latest()))
+run = graph.build()
+```
+
+</CodeTab>
+</CodeTabs>
+
+`Output` поряд із декодером зберігає найновіші зображення, стільки, скільки дозволяє його `max_buffers`, і ніколи не сповільнює декодер; камера утримує на один буфер більше для кожного зображення, яке може зберігати цей вихід. Кожне отримання дає копію зображення, тож зображення, які зберігає ваша програма, не утримують жодного буфера камери. Зображення й кадр, декодований із нього, мають однакові `stamp.frame_id` і `stamp.source_time` у `Tensor::metadata()`, тож їх можна зіставити. Декодовані кадри можуть також іти в модель, але не в злиття кількох камер: зі злиттям `Output` поряд із `SimaDecode` відхиляється.
+
+Для `"YUYV"` виберіть режим YUYV з парною шириною. `camera_info()` записує колір камери в `info.color`, і модель після камери читає кадри з цим кольором у власній попередній обробці моделі (`Model::Options::preprocess`). Власний вузол `Preproc` після камери, яким бекенд GStreamer передає колір, на бекенді Dataflow відхиляється. Кадри YUYV потребують значно більшої пропускної здатності USB, ніж JPEG, тому камери пропонують YUYV з нижчою роздільністю або частотою кадрів.
 
 Кожен кадр несе час надходження на плату за монотонним годинником плати: див. [Час кадру й злиття даних сенсорів](/reference/nodes/camera-input#frame-time). Параметри, формати, які підтримує кожен бекенд, і коди помилок див. у [довіднику CameraInput](/reference/nodes/camera-input). Якщо у вас дві USB-камери з великими режимами, під’єднайте їх до різних USB-контролерів: камери на одному контролері ділять його пропускну здатність, і камера, якій її не вистачає, спричиняє збій збирання з `io.open`.
 

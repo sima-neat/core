@@ -211,10 +211,12 @@ node = pyneat.nodes.camera_input(opt, info)  # USB, info = pyneat.camera_info(op
 | MIPI, `NV12` | 지원합니다. | 지원합니다. |
 | MIPI, 다른 원시 형식 | `Graph::build`에서 거부됩니다(`misconfig.option_out_of_range`). 이 백엔드에서 MIPI 카메라는 `NV12` 프레임을 제공합니다. | 카메라가 그 형식을 제공하면 지원합니다. |
 | USB, `NV12` 또는 `NV16` | 지원합니다. 카메라의 JPEG가 `CameraInput` 안에서 디코딩되므로, 카메라 뒤에 `SimaDecode`를 두면 거부됩니다. | `Graph::build`에서 거부됩니다(`misconfig.pipeline_shape`). 같은 카메라 ID로 `nodes::UsbCameraInput`을 사용하세요. |
-| USB, `MJPEG` | 지원합니다. 프레임마다 JPEG 사진 하나를 `Output` 또는 `SimaDecode`(유형 `MJPEG`)로 보냅니다(그 사이에 `Queue`를 둘 수 있습니다). 모델이나 그 밖의 노드로 보내면 `Graph::build`에서 거부됩니다(`misconfig.pipeline_shape`). JPEG와 그 디코딩된 프레임을 함께 내보낼 수는 없습니다. `Output`을 `SimaDecode` 옆에 두면 거부됩니다. | `nodes::UsbCameraInput`을 사용하세요. |
+| USB, `MJPEG` | 지원합니다. 프레임마다 JPEG 사진 하나를 `Output`이나 `SimaDecode`(유형 `MJPEG`)로 보내거나(그 사이에 `Queue`를 둘 수 있습니다), 이 표 아래에 설명한 대로 둘 다로 보냅니다. 모델이나 그 밖의 노드로 보내면 `Graph::build`에서 거부됩니다(`misconfig.pipeline_shape`). | `nodes::UsbCameraInput`을 사용하세요. |
 | USB, `YUYV` | 지원합니다. 패킹된 4:2:2 프레임을 `Output`으로 보내거나, 입력 형식이 `NV12`, `NV16` 또는 `YUYV`인 모델로 보냅니다. 짝수 너비만 지원합니다. 카메라 뒤에 디코더를 두면 거부됩니다(`misconfig.pipeline_shape`). | `nodes::UsbCameraInput`을 사용하세요([YUYV 캡처](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)). |
 
 거부 메시지는 지원되지 않는 항목과 다른 백엔드를 선택하는 방법을 알려 줍니다. 어느 백엔드도 다른 백엔드로 대신 전환하지 않습니다.
+
+Dataflow 백엔드에서는 한 그래프가 USB `MJPEG` 카메라의 JPEG와 그 디코딩된 프레임을 모두 가져올 수 있습니다. `SimaDecode` 옆에 `Output`을 연결하고, 디코딩된 프레임은 별도의 `Output`이나 모델로 보내세요. `SimaDecode` 옆의 `Output`은 `max_buffers`만큼 최신 사진을 보관하며, 디코더를 느리게 하지 않습니다. 그 `Output`이 보관할 수 있는 사진 하나마다 카메라가 버퍼를 하나 더 잡으므로 `max_buffers`는 작게 두세요(`OutputOptions::Latest()`는 하나를 보관합니다). pull할 때마다 사진의 복사본을 받으므로, 프로그램이 보관하는 사진은 카메라 버퍼를 잡지 않습니다. 사진과 그 사진에서 디코딩된 프레임은 `Tensor::metadata()`에 같은 `stamp.frame_id`와 `stamp.source_time`을 담습니다. 디코딩된 프레임을 여러 카메라의 병합으로 보내면 `SimaDecode` 옆의 `Output`은 거부됩니다(`misconfig.pipeline_shape`).
 
 Dataflow 백엔드에서는 모델의 입력 형식(`preprocess.color_convert.input_format`)이 카메라 프레임에 맞으면, 모델이 변환 단계 없이 카메라 프레임을 그대로 받습니다.
 
@@ -223,7 +225,7 @@ Dataflow 백엔드에서는 모델의 입력 형식(`preprocess.color_convert.in
 | `NV12` 또는 `NV16` | `NV12` 또는 `NV16` |
 | `YUYV` | `NV12`, `NV16` 또는 `YUYV` |
 
-모델의 전처리는 `NV12`와 `NV16` 프레임을 BT.601 전체 범위로 읽습니다. `YUYV` 카메라의 프레임은 카메라 자체의 색 정보, 즉 `camera_info().color`가 보고하는 값으로 읽습니다. 단, 모델의 `Preproc`이 `input_color`를 설정하면 그 값을 따릅니다.
+모델의 전처리는 `NV12`와 `NV16` 프레임을 BT.601 전체 범위로 읽습니다. `YUYV` 카메라의 프레임은 카메라 자체의 색 정보, 즉 `camera_info().color`가 보고하는 값으로 읽습니다. `YUYV` 카메라 뒤에 직접 둔 `Preproc` 노드는 `Graph::build`에서 거부되며(`misconfig.pipeline_shape`), 메시지는 모델 자체의 전처리(`Model::Options::preprocess`)나 GStreamer 백엔드를 사용하라고 안내합니다.
 
 Dataflow 백엔드에서는 각 프레임에 캡처 시각도 담깁니다. [프레임 시각과 센서 융합](#frame-time)을 참조하세요. GStreamer 백엔드에서는 `Tensor::metadata()`에 `media`가 없습니다.
 
@@ -234,6 +236,7 @@ Dataflow 백엔드에서는 각 프레임에 캡처 시각도 담깁니다. [프
 | 입력 역할 | 소스 노드입니다. 그래프가 카메라에서 프레임을 가져오며, 앱은 이 노드에 샘플을 푸시하지 않습니다. |
 | 출력 미디어 유형 | `video/x-raw`입니다. `format`이 `"MJPEG"`이면 `image/jpeg`이며, 샘플마다 인코딩된 JPEG 사진 하나가 담깁니다(`PayloadType::Encoded`, 코덱 `JPEG`). |
 | 출력 형식 | 요청한 `format`입니다. `YUYV` 프레임에는 GStreamer 이름인 `YUY2` 태그가 붙으며, 텐서는 HWC 레이아웃의 `UInt8`이고 형태는 `{height, width, 2}`입니다. |
+| 스트림 레이블 | 각 프레임의 `Sample::stream_label`과 `Sample::segment_name`은 두 백엔드 모두에서 노드의 `buffer_name`입니다. 카메라 하나만 있으면 `Sample::stream_id`는 비어 있습니다. 여러 카메라를 병합하면 `Sample::stream_id`로 카메라를 구분하며, ID는 두 백엔드에서 같습니다. `MJPEG` 카메라의 JPEG에는 레이블이 없고, 그 뒤의 `SimaDecode`가 내보내는 프레임에는 디코더의 레이블이 붙습니다. |
 | 메모리 계약 | 카메라 프레임은 복사 없이 장치 메모리에 담긴 채로 다운스트림에 전달됩니다. GStreamer 백엔드에서 폴백을 활성화하면, 하나의 DMA-BUF가 아닌 MIPI 프레임은 CMA DMA-BUF로 복사됩니다. |
 | Caps 확실성 | 요청한 옵션을 기반으로 한 정적 힌트입니다. |
 
@@ -323,6 +326,7 @@ def frame_time(run, readout_ns):
 
 - 한 번에 한 프로그램만 카메라를 점유할 수 있습니다. 두 번째 프로그램이나 같은 카메라의 두 번째 `CameraInput`은 `Graph::build`에서 `io.open`으로 실패합니다.
 - `capture_buffer_count`는 최대 `128`입니다. 카메라가 제공하는 프레임 수는 카메라 드라이버가 정합니다. MIPI 카메라의 프레임을 드라이버가 제공하는 수보다 많이 동시에 보유하는 그래프는 `Graph::build`에서 `misconfig.option_out_of_range`로 실패하며, 메시지에 해당 수치가 나옵니다. `capture_buffer_count`, `queue_depth`, 또는 `max_buffers`(카메라 뒤의 `Queue` 또는 `Output`)를 낮추세요.
+- 두 번째 MIPI 카메라가 시작되면, 이미 실행 중인 MIPI 카메라가 잠깐(1초 미만) 한 번 프레임을 잃을 수 있습니다. 두 백엔드 모두에서 일어납니다.
 - MIPI 카메라의 처음 몇 프레임은 요청한 프레임 속도보다 빨리 들어올 수 있으며, 그 뒤에 속도가 안정됩니다. 시간을 측정할 때는 프레임 수가 아니라 `source_time`을 사용하세요.
 - 분리되거나 전송을 멈춘 로컬 카메라는 다시 연결되지 않습니다. 그래프를 다시 빌드하세요. IP 카메라는 재연결 옵션에 따라 다시 연결됩니다.
 
@@ -369,6 +373,13 @@ RtspDecodedInput (IP)     --+
 ```
 
 카메라마다 버스, 프레임 크기, 형식이 달라도 됩니다. [여러 카메라를 하나의 모델로 연결하기](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend)를 참조하세요.
+
+Dataflow 백엔드에서 USB `MJPEG` 카메라의 JPEG를 디코딩된 프레임과 함께 가져오는 형태입니다.
+
+```text
+CameraInput (USB, MJPEG) --+--> SimaDecode --> model.graph(...) or Output
+                           +--> Output (the JPEGs)
+```
 
 ## 실패 유형 {#failures}
 

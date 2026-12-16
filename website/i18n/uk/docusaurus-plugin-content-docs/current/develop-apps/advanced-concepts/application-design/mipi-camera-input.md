@@ -251,6 +251,8 @@ neat::Run run = graph.build();
 neat::TensorList frame = run.pull("left", std::chrono::milliseconds(5000)).value();
 ```
 
+Коли запускається друга камера, перша може один раз втратити кадри на частку секунди. Це відбувається на обох бекендах.
+
 Щоб запустити одну модель на обох камерах, під’єднайте кожен `CameraInput` до того самого графа моделі, як описано в розділі [Кілька камер в одну модель](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend); `Sample::stream_id` кожного результату називає його камеру. На бекенді Dataflow камери можуть відрізнятися розміром і форматом, а також бути USB- чи IP-камерами.
 
 ## Вибір правильного режиму пам’яті

@@ -251,6 +251,8 @@ neat::Run run = graph.build();
 neat::TensorList frame = run.pull("left", std::chrono::milliseconds(5000)).value();
 ```
 
+2 台目のカメラが起動すると、1 台目のカメラのフレームが、1 秒未満の間 1 回だけ失われることがあります。これはどちらのバックエンドでも起こります。
+
 1 つのモデルで両方のカメラを処理するには、[複数のカメラを 1 つのモデルに接続する](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend)で説明しているように、各 `CameraInput` を同じモデルグラフに接続します。各結果の `Sample::stream_id` がそのカメラを示します。Dataflow バックエンドでは、カメラごとにサイズとフォーマットが異なっていてもよく、USB カメラや IP カメラを混在させることもできます。
 
 ## 適切なメモリモードを選択してください。

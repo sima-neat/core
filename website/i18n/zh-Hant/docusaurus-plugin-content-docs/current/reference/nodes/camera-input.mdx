@@ -211,10 +211,12 @@ node = pyneat.nodes.camera_input(opt, info)  # USB, info = pyneat.camera_info(op
 | MIPI，`NV12` | 支援。 | 支援。 |
 | MIPI，其他原始格式 | 在 `Graph::build` 時遭拒絕（`misconfig.option_out_of_range`）：在此後端上，MIPI 攝影機只提供 `NV12` 影格。 | 攝影機提供該格式時支援。 |
 | USB，`NV12` 或 `NV16` | 支援：攝影機的 JPEG 在 `CameraInput` 內解碼，因此接在攝影機後方的 `SimaDecode` 會遭拒絕。 | 在 `Graph::build` 時遭拒絕（`misconfig.pipeline_shape`）：請以相同的攝影機 ID 使用 `nodes::UsbCameraInput`。 |
-| USB，`MJPEG` | 支援：每個影格一張 JPEG 圖片，送到 `Output`，或送到類型為 `MJPEG` 的 `SimaDecode`（兩者之間可以有 `Queue`）。送入模型或其他任何節點時，會在 `Graph::build` 時遭拒絕（`misconfig.pipeline_shape`）。JPEG 與其解碼後的影格不能同時輸出：與 `SimaDecode` 並列的 `Output` 會遭拒絕。 | 請使用 `nodes::UsbCameraInput`。 |
+| USB，`MJPEG` | 支援：每個影格一張 JPEG 圖片，送到 `Output`、送到類型為 `MJPEG` 的 `SimaDecode`（兩者之間可以有 `Queue`），或同時送到兩者，如本表下方所述。送入模型或其他任何節點時，會在 `Graph::build` 時遭拒絕（`misconfig.pipeline_shape`）。 | 請使用 `nodes::UsbCameraInput`。 |
 | USB，`YUYV` | 支援：封裝的 4:2:2 影格送到 `Output`，或送入輸入格式為 `NV12`、`NV16` 或 `YUYV` 的模型。寬度須為偶數。接在攝影機後方的解碼器會遭拒絕（`misconfig.pipeline_shape`）。 | 請使用 `nodes::UsbCameraInput`（[擷取 YUYV](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)）。 |
 
 拒絕訊息會指出哪些內容不受支援，以及如何選擇另一個後端。兩個後端都不會自動改用另一個後端。
+
+在 Dataflow 後端上，一個圖可以同時拉取 USB `MJPEG` 攝影機的 JPEG 與其解碼後的影格：在 `SimaDecode` 旁並列連接一個 `Output`，解碼後的影格則送到另一個 `Output` 或送入模型。與 `SimaDecode` 並列的 `Output` 會保留最新的圖片，數量最多為其 `max_buffers`，而且從不拖慢解碼器。該 `Output` 每能保留一張圖片，攝影機就多占用一個緩衝區，因此請將 `max_buffers` 設小（`OutputOptions::Latest()` 只保留一張）。每次拉取都會得到圖片的副本，因此程式保留的圖片不會占用攝影機的任何緩衝區。一張圖片與由它解碼出的影格，在 `Tensor::metadata()` 中帶有相同的 `stamp.frame_id` 與 `stamp.source_time`。若解碼後的影格送入多台攝影機的合併，與 `SimaDecode` 並列的 `Output` 會遭拒絕（`misconfig.pipeline_shape`）。
 
 在 Dataflow 後端上，若模型的輸入格式（`preprocess.color_convert.input_format`）符合攝影機的影格，模型會直接接收這些影格，不經轉換階段：
 
@@ -223,7 +225,7 @@ node = pyneat.nodes.camera_input(opt, info)  # USB, info = pyneat.camera_info(op
 | `NV12` 或 `NV16` | `NV12` 或 `NV16` |
 | `YUYV` | `NV12`、`NV16` 或 `YUYV` |
 
-模型的前處理會將 `NV12` 與 `NV16` 影格視為 BT.601 全範圍讀取。`YUYV` 攝影機的影格則以攝影機自身的色彩讀取，也就是 `camera_info().color` 回報的色彩，除非模型的 `Preproc` 設定了 `input_color`。
+模型的前處理會將 `NV12` 與 `NV16` 影格視為 BT.601 全範圍讀取。`YUYV` 攝影機的影格則以攝影機自身的色彩讀取，也就是 `camera_info().color` 回報的色彩。在 `YUYV` 攝影機後方自行加入的 `Preproc` 節點會在 `Graph::build` 時遭拒絕（`misconfig.pipeline_shape`），訊息會指示改用模型自身的前處理（`Model::Options::preprocess`）或 GStreamer 後端。
 
 在 Dataflow 後端上，每個影格也附有擷取時間：請參閱[影格時間與感測器融合](#frame-time)。在 GStreamer 後端上，`Tensor::metadata()` 沒有 `media`。
 
@@ -234,6 +236,7 @@ node = pyneat.nodes.camera_input(opt, info)  # USB, info = pyneat.camera_info(op
 | 輸入角色 | 來源節點。圖從攝影機拉取影格；應用程式不會將樣本推送到此節點。 |
 | 輸出媒體類型 | `video/x-raw`。`format` 為 `"MJPEG"` 時：`image/jpeg`，每個樣本一張已編碼的 JPEG 圖片（`PayloadType::Encoded`，編解碼器 `JPEG`）。 |
 | 輸出格式 | 要求的 `format`。`YUYV` 影格會依 GStreamer 的命名標示為 `YUY2`，其張量為 HWC 排列的 `UInt8`，形狀為 `{height, width, 2}`。 |
+| 串流標籤 | 在兩個後端上，每個影格的 `Sample::stream_label` 與 `Sample::segment_name` 都是節點的 `buffer_name`。單獨一台攝影機的 `Sample::stream_id` 為空；在多台攝影機的合併中，`Sample::stream_id` 用來區分各台攝影機，兩個後端使用相同的 ID。`MJPEG` 攝影機的 JPEG 不帶標籤，其後方 `SimaDecode` 的影格則帶有解碼器的標籤。 |
 | 記憶體合約 | 攝影機的影格留在裝置記憶體中送往下游，不經複製。在 GStreamer 後端上啟用備援時，不是單一 DMA-BUF 的 MIPI 影格會被複製到 CMA DMA-BUF。 |
 | Caps 確定性 | 根據要求的選項提供的靜態提示。 |
 
@@ -323,6 +326,7 @@ def frame_time(run, readout_ns):
 
 - 同一時間只能有一個程式使用一台攝影機。第二個程式，或同一台攝影機上的第二個 `CameraInput`，會使 `Graph::build` 以 `io.open` 失敗。
 - `capture_buffer_count` 最多為 `128`。攝影機的驅動程式決定它提供多少影格。若圖同時持有的 MIPI 攝影機影格多於驅動程式提供的數量，`Graph::build` 會以 `misconfig.option_out_of_range` 失敗；訊息會列出相關數字。請降低 `capture_buffer_count`、`queue_depth`，或攝影機後方 `Queue` 或 `Output` 的 `max_buffers`。
+- 第二台 MIPI 攝影機啟動時，已在執行的 MIPI 攝影機可能會遺失一次影格，時間不到一秒。兩個後端都會發生。
 - MIPI 攝影機最初的幾個影格可能比您要求的影格率更快送達，之後速率就會穩定。測量時間請使用 `source_time`，而不是影格數。
 - 連接在板子上的攝影機被拔除或停止傳送時，不會重新連線：請重新建置圖。IP 攝影機則會依其重新連線選項重新連線。
 
@@ -369,6 +373,13 @@ RtspDecodedInput (IP)     --+
 ```
 
 這些攝影機的匯流排、影格大小與格式可以不同。請參閱[將多台攝影機接入同一個模型](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend)。
+
+在 Dataflow 後端上，可以在 USB `MJPEG` 攝影機的解碼影格旁一併拉取其 JPEG：
+
+```text
+CameraInput (USB, MJPEG) --+--> SimaDecode --> model.graph(...) or Output
+                           +--> Output (the JPEGs)
+```
 
 ## 失敗模式 {#failures}
 
