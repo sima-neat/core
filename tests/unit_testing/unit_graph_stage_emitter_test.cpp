@@ -592,8 +592,9 @@ RUN_TEST("unit_graph_stage_emitter_test", [] {
   }
 
   // Each output has its own queue. Every token emitted before done is queued by the time done
-  // can be pulled, so a non-blocking drain of tokens after done returns all of them. A full
-  // tokens output (four samples by default) blocks the stage, so done waits and nothing drops.
+  // can be pulled, so a non-blocking drain of tokens after done returns all of them. An output
+  // holds four samples by default: a token that fills the tokens output does not hold back done,
+  // and the stage waits only when it emits to a full output, so nothing drops.
   {
     simaai::neat::Graph graph;
     const auto input = add_input_endpoint(graph, "prompt");
@@ -608,10 +609,10 @@ RUN_TEST("unit_graph_stage_emitter_test", [] {
     simaai::neat::Sample sample;
     simaai::neat::PullError error;
 
-    require(run.push("prompt", make_text_sample("prompt", "3")), "push of a 3-token answer failed");
+    require(run.push("prompt", make_text_sample("prompt", "4")), "push of a 4-token answer failed");
     require(run.pull("done", 1000, sample, &error) == simaai::neat::PullStatus::Ok,
-            "3-token answer did not emit done");
-    for (int i = 0; i < 3; ++i) {
+            "done waited although its last token only filled the tokens output");
+    for (int i = 0; i < 4; ++i) {
       require(run.pull("tokens", 0, sample, &error) == simaai::neat::PullStatus::Ok,
               "token emitted before done was not queued when done was pulled");
       require(sample_text(sample) == "token-" + std::to_string(i), "queued tokens changed order");
@@ -619,16 +620,16 @@ RUN_TEST("unit_graph_stage_emitter_test", [] {
     require(run.pull("tokens", 0, sample, &error) == simaai::neat::PullStatus::Timeout,
             "drain after done returned a token that was never emitted");
 
-    require(run.push("prompt", make_text_sample("prompt", "6")), "push of a 6-token answer failed");
+    require(run.push("prompt", make_text_sample("prompt", "5")), "push of a 5-token answer failed");
     require(run.pull("done", 200, sample, &error) == simaai::neat::PullStatus::Timeout,
             "done was pulled while a token was waiting for room in the tokens output");
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 5; ++i) {
       require(run.pull("tokens", 1000, sample, &error) == simaai::neat::PullStatus::Ok,
               "full tokens output dropped a token");
       require(sample_text(sample) == "token-" + std::to_string(i), "blocked tokens changed order");
     }
     require(run.pull("done", 1000, sample, &error) == simaai::neat::PullStatus::Ok,
-            "6-token answer did not emit done after its tokens were read");
+            "5-token answer did not emit done after its tokens were read");
     require(run.pull("tokens", 0, sample, &error) == simaai::neat::PullStatus::Timeout,
             "drain after done returned a token that was never emitted");
     run.stop();
