@@ -94,7 +94,7 @@ curl http://<modalix-ip>:9998/v1/models
 | メソッド | ルート | 目的 |
 |---|---|---|
 | `GET` | `/v1/models` | 登録済みの利用可能なモデル名のリスト。 |
-| `POST` | `/v1/chat/completions` | テキスト、画像、ツール、ストリーミングを含む、OpenAI互換のチャット。 |
+| `POST` | `/v1/chat/completions` | テキスト、画像、音声、ツール、ストリーミングを含む、OpenAI互換のチャット。 |
 | `POST` | `/v1/completions` | OpenAI互換のプロンプト補完。 |
 | `POST` | `/v1/audio/transcriptions` | 複数のパートからなるオーディオ入力を文字起こし。 |
 | `POST` | `/v1/audio/translations` | 複数のパートからなる音声を英語に翻訳。 |
@@ -137,6 +137,26 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
 VLMリクエストの場合、OpenAIチャット `image_url` コンテンツの一部には、base64でエンコードされたデータURI（例：）が含まれている必要があります。 `data:image/jpeg;base64,...`画像デコードには、 Neat
 OpenCVに対応した状態でビルドします。
 
+音声を受け付けるモデルには、`input_audio` コンテンツパートを追加します。`data` には WAV または MP3 ファイルのバイトを base64 でエンコードしたものを入れ、`format` は `wav` または `mp3` にします。モデルはコンテンツパートを配列の順序で読みます。
+
+```bash
+curl http://<modalix-ip>:9998/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "<audio-capable-model>",
+    "messages": [{
+      "role": "user",
+      "content": [
+        {"type": "input_audio", "input_audio": {"data": "<base64 WAV bytes>", "format": "wav"}},
+        {"type": "text", "text": "Summarize the recording."}
+      ]
+    }],
+    "stream": false
+  }'
+```
+
+音声を受け付けないモデルに音声を送ると、HTTP 400 が返されます。
+
 応答用の空きがないプロンプトには `context_length_exceeded` を返します（HTTP 400、ストリーミング開始後は SSE エラー）。生成がコンテキストまたは出力トークン数の上限に達すると `finish_reason: "length"` を返します。正常に完了した場合は `"stop"` を返します。チャットリクエストごとにメッセージ履歴全体を送信してください。
 
 ## プロンプトコンテキストを再利用する
@@ -169,7 +189,30 @@ curl http://<modalix-ip>:9998/api/generate \
   }'
 ```
 
-Ollama互換のエンドポイントは、デフォルトで改行で区切られたJSONをストリーム形式で送信します。1つの完全なJSONレスポンスが必要な場合は、`stream` を `false` に設定してください。`/api/chat` は、`tools` と `tool_choice` も受け入れます。VLMリクエストの場合、各`/api/chat`メッセージの`images`配列、または最上位レベルの`images`配列に、生のBase64画像文字列を配置してください。これは、`/api/generate`で使用されます。
+Ollama互換のエンドポイントは、デフォルトで改行で区切られたJSONをストリーム形式で送信します。1つの完全なJSONレスポンスが必要な場合は、`stream` を `false` に設定してください。`/api/chat` は、`tools` と `tool_choice` も受け入れます。
+
+画像と音声は、生の base64 の添付データとして、`/api/chat` では各メッセージの `images` 配列に、`/api/generate` では `prompt` と並ぶ最上位の `images` 配列に入れます。各要素には、ファイルパスではなく、画像または WAV か MP3 ファイルのバイトを入れます。モデルは添付データを配列の順序で読み、その後にテキストを読みます。
+
+```bash
+curl http://<modalix-ip>:9998/api/chat \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "<audio-capable-model>",
+    "messages": [
+      {"role": "user", "content": "Summarize the recording.", "images": ["<base64 WAV bytes>"]}
+    ],
+    "stream": false
+  }'
+
+curl http://<modalix-ip>:9998/api/generate \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "<audio-capable-model>",
+    "prompt": "Summarize the recording.",
+    "images": ["<base64 WAV bytes>"],
+    "stream": false
+  }'
+```
 
 ## 推論モデル
 

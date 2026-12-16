@@ -34,7 +34,7 @@ wants the narrower API:
 | Handle | Use for |
 |--------|---------|
 | `genai::GenAIModel` | Auto-detected LLM, VLM, or ASR model directories. |
-| `genai::VisionLanguageModel` | Text-only LLMs and image-capable VLMs. |
+| `genai::VisionLanguageModel` | Text generation with LLMs and VLMs, including image and audio input when the model accepts it. |
 | `genai::ASRModel` | Speech-to-text models. |
 
 ## Run a text request
@@ -240,6 +240,128 @@ For repeated questions about the same image, `VisionLanguageModel.encode(...)`
 can cache image embeddings in the model. Then set `request.use_cached_images =
 true` or use a chat message with `use_cached_images = true`.
 
+## Add audio to a chat request
+
+Models that accept audio, such as multimodal Gemma 4 E2B or E4B, take audio
+together with a prompt. Check `accepts_audio()` on `GenAIModel` or
+`VisionLanguageModel` before sending audio. For one turn, set `prompt` and
+either `audio_file` or `audio`. The model reads any `images` first, then the
+audio, then the prompt text.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::genai::VisionLanguageModel model(
+    "/media/nvme/llima/models/Gemma-4-E2B-it-GPTQ-Multimodal-a16w4");
+
+simaai::neat::genai::GenerationRequest request;
+request.prompt = "Summarize the recording.";
+request.audio_file = "call.wav";
+request.max_new_tokens = 128;
+
+std::cout << model.run(request).text << "\n";
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+from pathlib import Path
+
+model = neat.genai.VisionLanguageModel(
+    "/media/nvme/llima/models/Gemma-4-E2B-it-GPTQ-Multimodal-a16w4"
+)
+
+request = neat.genai.GenerationRequest()
+request.prompt = "Summarize the recording."
+request.audio_file = Path("call.wav")
+request.max_new_tokens = 128
+
+print(model.run(request).text)
+```
+
+</CodeTab>
+</CodeTabs>
+
+To pass samples instead of a file, set `request.audio` instead of
+`request.audio_file`. The tensor must be a Float32 `[N]` tensor of mono 16 kHz
+samples with audio metadata. Here `samples` is a `std::vector<float>` or
+a one-dimensional `float32` NumPy array:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+auto audio = simaai::neat::Tensor::from_vector(
+    samples, {static_cast<std::int64_t>(samples.size())}, simaai::neat::TensorMemory::CPU);
+audio.semantic.audio =
+    simaai::neat::AudioSpec{.sample_rate = 16000, .channels = 1, .interleaved = true};
+request.audio = audio;
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+audio = neat.Tensor.from_numpy(samples, copy=True, memory=neat.TensorMemory.CPU)
+spec = neat.AudioSpec()
+spec.sample_rate = 16000
+spec.channels = 1
+spec.interleaved = True
+audio.semantic.audio = spec
+request.audio = audio
+```
+
+</CodeTab>
+</CodeTabs>
+
+For conversation history, put the inputs of each turn in `ChatMessage.parts`
+in the order the model should read them. A part is text, an RGB image tensor, an
+audio tensor like the one above, a path to an audio file, or `EncodedAudio` with
+base64 `data` and `format` set to `"wav"` or `"mp3"`:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+const auto image = simaai::neat::genai::ImageList{cv::imread("scene.jpg")}.tensors().front();
+
+simaai::neat::genai::ChatMessage turn;
+turn.role = "user";
+turn.parts = {image, std::filesystem::path{"call.wav"},
+              std::string{"Does the speaker describe this picture?"}};
+
+simaai::neat::genai::GenerationRequest chat;
+chat.messages = {turn};
+std::cout << model.run(chat).text << "\n";
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+image = neat.Tensor.from_numpy(rgb, copy=True, image_format=neat.PixelFormat.RGB)
+
+turn = neat.genai.ChatMessage()
+turn.role = "user"
+turn.parts = [image, Path("call.wav"), "Does the speaker describe this picture?"]
+
+chat = neat.genai.GenerationRequest()
+chat.messages = [turn]
+print(model.run(chat).text)
+```
+
+</CodeTab>
+</CodeTabs>
+
+In Python, `parts` accepts `str` for text, `pathlib.Path` for an audio file,
+`pyneat.Tensor`, and `EncodedAudio`. Convert a NumPy image such as `rgb` with
+`Tensor.from_numpy(..., image_format=neat.PixelFormat.RGB)` before adding it.
+
+Send audio through the model's `run()` or `stream()`. The `VisionLanguage`
+graph fragment accepts only `prompt`, `image`, and `use_cached_image` inputs.
+
 ## Switch LoRA adapters
 
 Models compiled with LLiMa's `LORA_BRANCH` mode can switch compatible adapters
@@ -422,15 +544,27 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 
 ## Request rules
 
-`GenerationRequest` is intentionally explicit:
+`GenerationRequest` is intentionally explicit. Text generation requests
+follow these rules:
 
 - Use either `prompt` or `messages`, not both.
 - Use `system_prompt` only with `prompt`.
 - Attach images directly only with `prompt`; attach per-message images through
-  `ChatMessage.images`.
-- Use either direct or cached images per prompt or chat message. A history can
-  mix them across messages, with cached images in at most one message.
-- ASR requests use audio fields, not text or image fields.
+  `ChatMessage.images` or `ChatMessage.parts`.
+- Use either `audio` or `audio_file`, and only with `prompt`. With `messages`,
+  put audio in `ChatMessage.parts`.
+- Within one chat message, use either `parts` or `content` and `images`.
+- A path in `parts` is an audio file. A tensor in `parts` is audio when it has
+  `semantic.audio`; otherwise it must be a UInt8 HWC RGB image.
+- Use either direct or cached images per prompt or chat message, including
+  image tensors in `parts`. A history can mix them across messages, with cached
+  images in at most one message.
+- Send images only to a model whose `accepts_image()` is true, and audio only
+  to a model whose `accepts_audio()` is true.
+
+ASR requests use exactly one of `audio` or `audio_file`. They reject `prompt`,
+`system_prompt`, `cache_id`, `messages`, `tools`, `tool_choice`, and image
+fields.
 
 Set `GenerationRequest.enable_thinking` for reasoning models like Qwen3 or Gemma 4
 E2B/E4B to enable reasoning. Complete results keep reasoning in `GenerationResult.reasoning` and the final answer in `GenerationResult.text`;

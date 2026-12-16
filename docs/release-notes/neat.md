@@ -15,9 +15,10 @@ Release notes for the SiMa.ai Neat Library.
 - The Neat Library C++ ABI is now 8 (`libsima_neat.so.8`). `UsbCameraInputOptions`, `UsbCameraInfo`, `PreprocOptions`, `ColorConvertOptions` and `SimaEncodeOptions` gained fields, and `usb_camera_info()` returns the larger `UsbCameraInfo` by value, so C++ applications that only use MJPEG cameras are affected too. Rebuild C++ applications, plugins and Python bindings with matching headers and runtime packages; source code needs no changes. Do not reuse ABI 7 binaries (0.6.2) or add compatibility symlinks.
 - `SimaBEVPool` always publishes a dense NHWC `[1,nX,nY,nZ*C]` tensor, which a BEV model takes as its input. `SimaBEVPoolOptions::output_storage` and `pyneat.SimaBEVPoolOptions.output_storage` are removed, with the NCHW output they selected; transpose the bev yourself if you need NCHW. Reduce the bev's channels over axis 3, for example with `SimaArgMaxOptions::axis = 3`. `SimaBEVPoolOptions` changes layout under ABI 8 (`libsima_neat.so.8`): rebuild C++ applications, plugins and Python bindings against matching headers.
 - Without an explicit `dtype`, `Tensor.from_list` now raises `ValueError` when an integer would overflow `Int32` during conversion. Check the reported index and correct the value or choose a supported data type that preserves it.
-- The Neat Library C++ ABI is now 8 (`libsima_neat.so.8`). `OutputOptions` and `Model::RouteOptions` gained fields. Rebuild C++ applications, plugins, and Python bindings with matching headers and runtime packages.
+- The Neat Library C++ ABI is now 8 (`libsima_neat.so.8`). `OutputOptions`, `Model::RouteOptions` and `genai::ChatMessage` gained fields. Rebuild C++ applications, plugins, and Python bindings with matching headers and runtime packages.
 - The C++ and Python default for `queue_depth` is now `-1`. Leave it unset for preset behavior. An explicit 4 now gives 4 instead of 2 for `Realtime`, 8 for `Reliable` or 1 for synchronous runs. With the depth unset, asynchronous graphs with branches or named inputs or outputs use a shared limit on device-backed samples held across all outputs of 4 for `Realtime` (was 6), 6 for `Balanced` and 10 for `Reliable` (was 6). Simple unnamed linear graphs keep their segment-local window.
 - PyNeat now copies tensor metadata when you read `Sample.tensor` or `Sample.tensors`. After editing metadata, assign the tensor or list back to the sample. The tensor data remains shared.
+- PCIe GenAI now uses protocol revision 4 instead of 3, so ordered chat parts reach the card. Upgrade the host and card packages together. `pcie::genai::ChatMessage` gained `parts`, so rebuild C++ host applications against the updated headers; relinking old object files is not enough. With mismatched packages, the model handle fails to start. See [Package compatibility](/develop-apps/development-workflow/genai-model/pcie-api#package-compatibility).
 
 ### Graph output names {#v070-graph-outputs}
 
@@ -31,6 +32,11 @@ Release notes for the SiMa.ai Neat Library.
 ### USB cameras {#v070-usb-cameras}
 
 - `UsbCameraInput` captures uncompressed YUYV modes. Set `UsbCameraInputOptions::format` to `UsbCameraFormat::YUYV`; `usb_camera_info()` checks the exact mode and returns the camera's color matrix, range and colorimetry. Pass them to `PreprocOptions::input_color` to run a model on the frames, and to `ColorConvertOptions::input_colorimetry` to convert them to NV12 for H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` refuses any CPU conversion in front of the encoder. MJPEG stays the default. See [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
+
+### GenAI audio chat {#v070-genai-audio}
+
+- Models that accept audio, such as multimodal Gemma 4 E2B or E4B, take audio together with a prompt. `VisionLanguageModel` gains `accepts_audio()`. Set `GenerationRequest::prompt` with `audio_file` or `audio`, or put text, images and audio in order in the new `ChatMessage::parts`. `EncodedAudio` carries base64 WAV or MP3 data. The PCIe GenAI API accepts the same inputs. See [Direct GenAI APIs](/develop-apps/development-workflow/genai-model/direct-api) and [PCIe GenAI APIs](/develop-apps/development-workflow/genai-model/pcie-api).
+- `GenAIServer` accepts audio as `input_audio` content parts on `/v1/chat/completions`, and as base64 WAV or MP3 entries in `images` on `/api/chat` and `/api/generate`. See [GenAI Server](/develop-apps/development-workflow/genai-model/genai-server).
 
 ### Deprecations {#v070-deprecations}
 

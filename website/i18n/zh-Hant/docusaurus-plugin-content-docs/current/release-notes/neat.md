@@ -15,9 +15,10 @@ SiMa.ai Neat Library 的版本資訊。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`UsbCameraInputOptions`、`UsbCameraInfo`、`PreprocOptions`、`ColorConvertOptions` 和 `SimaEncodeOptions` 新增了欄位，且 `usb_camera_info()` 以傳值方式傳回變大的 `UsbCameraInfo`，因此只使用 MJPEG 攝影機的 C++ 應用程式也會受到影響。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式和 Python 繫結；原始碼不需要修改。請勿重複使用 ABI 7 的二進位檔（0.6.2），也不要新增相容性符號連結。
 - `SimaBEVPool` 一律輸出密集的 NHWC `[1,nX,nY,nZ*C]` 張量，BEV 模型可直接將其作為輸入。`SimaBEVPoolOptions::output_storage` 與 `pyneat.SimaBEVPoolOptions.output_storage` 已連同其所選的 NCHW 輸出一併移除；若需要 NCHW，請自行轉置 bev。請在軸 3 上縮減 bev 的通道，例如 `SimaArgMaxOptions::axis = 3`。`SimaBEVPoolOptions` 的佈局在 ABI 8（`libsima_neat.so.8`）中變更：請使用相符的標頭重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - 若未明確指定 `dtype`，現在 `Tensor.from_list` 在整數轉換成 `Int32` 會溢位時，會引發 `ValueError`。請檢查顯示的索引並修正該值，或選擇能精確保留該值且受支援的資料類型。
-- Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions` 和 `Model::RouteOptions` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
+- Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions`、`Model::RouteOptions` 和 `genai::ChatMessage` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - C++ 和 Python 的 `queue_depth` 預設值現為 `-1`。若要沿用預設組態，請勿設定此值。明確指定 4 時，現在在 `Realtime` 下為 4（先前為 2）、在 `Reliable` 下為 4（先前為 8），同步執行也為 4（先前為 1）。未設定深度時，具有分支或具名輸入／輸出的非同步圖形會由所有輸出共用裝置記憶體樣本上限：`Realtime` 為 4 個（先前為 6 個）、`Balanced` 為 6 個、`Reliable` 為 10 個（先前為 6 個）。沒有名稱的簡單線性圖形維持區段本身的視窗。
 - 現在讀取 `Sample.tensor` 或 `Sample.tensors` 時，PyNeat 會複製張量的中繼資料。編輯中繼資料後，請將張量或清單指派回樣本的欄位。張量資料仍會共用。
+- PCIe GenAI 現在使用通訊協定修訂版 4（原為 3），讓有順序的聊天部分能傳到卡端。請同時升級主機與卡端套件。`pcie::genai::ChatMessage` 新增了 `parts`，因此請以更新後的標頭檔重新建置 C++ 主機應用程式；僅重新連結舊的目的檔並不足夠。套件不相符時，模型控制代碼會無法啟動。請參閱[套件相容性](/develop-apps/development-workflow/genai-model/pcie-api#package-compatibility)。
 
 ### 圖形輸出名稱 {#v070-graph-outputs}
 
@@ -31,6 +32,11 @@ SiMa.ai Neat Library 的版本資訊。
 ### USB 攝影機 {#v070-usb-cameras}
 
 - `UsbCameraInput` 可擷取未壓縮的 YUYV 模式。將 `UsbCameraInputOptions::format` 設為 `UsbCameraFormat::YUYV`；`usb_camera_info()` 會檢查確切的模式，並傳回攝影機的色彩矩陣、範圍和色度資訊。將它們傳給 `PreprocOptions::input_color` 以對影格執行模型，並傳給 `ColorConvertOptions::input_colorimetry` 以轉換為 H.264 所需的 NV12。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` 會拒絕編碼器前的任何 CPU 轉換。預設格式仍為 MJPEG。請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)。
+
+### GenAI 音訊聊天 {#v070-genai-audio}
+
+- 接受音訊的模型（例如多模態 Gemma 4 E2B 或 E4B）可同時接收提示詞與音訊。`VisionLanguageModel` 新增了 `accepts_audio()`。請設定 `GenerationRequest::prompt` 搭配 `audio_file` 或 `audio`，或將文字、圖片和音訊依序放入新的 `ChatMessage::parts`。`EncodedAudio` 承載 base64 WAV 或 MP3 資料。PCIe GenAI API 也接受相同的輸入。請參閱[直接 GenAI API](/develop-apps/development-workflow/genai-model/direct-api)和 [PCIe GenAI API](/develop-apps/development-workflow/genai-model/pcie-api)。
+- `GenAIServer` 在 `/v1/chat/completions` 上以 `input_audio` 內容部分接受音訊，在 `/api/chat` 和 `/api/generate` 上則以 `images` 中的 base64 WAV 或 MP3 項目接受音訊。請參閱 [GenAI 伺服器](/develop-apps/development-workflow/genai-model/genai-server)。
 
 ### 棄用項目 {#v070-deprecations}
 

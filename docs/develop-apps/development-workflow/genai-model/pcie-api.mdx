@@ -26,6 +26,15 @@ GenAI does not take a vision queue number or require `build()`.
   relative to your application's current working directory, not a card-local path.
   Keep the model files readable and unchanged while the model is open.
 
+### Package compatibility {#package-compatibility}
+
+Use host and card GenAI packages from the same release. Rebuild C++ host
+applications against the updated headers and packages. Incompatible GenAI
+protocol revisions prevent the model handle from starting: the constructor can
+throw `GenAI protocol/session mismatch`, or `GenAI worker readiness timed out` if
+the worker stops before requesting model assets. `connection.startup_timeout_ms`
+sets the readiness timeout; the default is 900000 ms (15 minutes).
+
 ## Run a text request
 
 This example assumes `Qwen3-0.6B-Autoround-a16w4` is in `./models/` beneath
@@ -89,9 +98,7 @@ memory for both models.
 
 For text generation, set `request.reasoning_effort` to `"low"` (the default),
 `"medium"`, or `"high"`. This is independent of `request.enable_thinking`, which
-controls whether reasoning is returned. Use matching host and card packages:
-GenAI protocol revision 3 rejects older peers rather than silently ignoring the
-requested effort. Rebuild C++ host applications after updating the packages.
+controls whether reasoning is returned.
 
 ## Streaming, media, and multiple models
 
@@ -101,11 +108,86 @@ requested effort. Rebuild C++ host applications after updating the packages.
 - For VLMs, use `request.images` (UInt8 HWC RGB PCIe tensors; Python also accepts
   NumPy arrays). Load image files in your application and convert to RGB before
   assigning them. For ASR, use `request.audio_file`
-  or `request.audio` (Float32 mono samples) with `request.sample_rate`.
+  or `request.audio` (Float32 mono samples) with `request.sample_rate`, without
+  a prompt.
 - Supply conversation history through `request.messages`; separate requests
   do not inherit earlier history.
 - Create separate handles for independent models. GenAI models can coexist
   with vision models, subject to card resources; throughput is workload-dependent.
+
+## Add audio to a chat request
+
+Models that accept audio, such as multimodal Gemma 4 E2B or E4B, take audio
+together with a prompt. Check `model.accepts_audio()` first. For one turn, set
+`request.prompt` and either `request.audio_file` or `request.audio`. For
+conversation history, put text, images, and audio in `ChatMessage.parts` in the
+order the model should read them:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+genai::GenerationRequest request;
+request.prompt = "Summarize the recording.";
+request.audio_file = "call.wav";
+std::cout << model.run(request).text << '\n';
+
+genai::ChatMessage turn;
+turn.role = "user";
+turn.parts = {image, std::filesystem::path{"call.wav"},
+              std::string{"Does the speaker describe this picture?"}};
+genai::GenerationRequest chat;
+chat.messages = {turn};
+std::cout << model.run(chat).text << '\n';
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+from pathlib import Path
+
+request = genai.GenerationRequest()
+request.prompt = "Summarize the recording."
+request.audio_file = Path("call.wav")
+print(model.run(request).text)
+
+turn = genai.ChatMessage()
+turn.role = "user"
+turn.parts = [rgb, Path("call.wav"), "Does the speaker describe this picture?"]
+chat = genai.GenerationRequest()
+chat.messages = [turn]
+print(model.run(chat).text)
+```
+
+</CodeTab>
+</CodeTabs>
+
+Here `image` is a UInt8 RGB `[H,W,3]` PCIe tensor and `rgb` is the same image
+as a C-contiguous NumPy array. Assign complete lists to `parts` and `messages`;
+in Python, these properties return copies, so appending to them does not change
+the request.
+
+- For PCM samples, use a Float32 mono `[N]` tensor, such as
+  `pcie::Tensor::from_vector(samples, {n})` in C++ or a one-dimensional
+  `float32` NumPy array in Python, and set `request.sample_rate` (default
+  16000). The host accepts rates from 1 through 384000 Hz; the model decides
+  which rates it supports. PCIe tensors may be strided; NumPy arrays must be
+  C-contiguous.
+- The tensor's rank decides its meaning in `parts`: a one-dimensional tensor is
+  audio, and an image must be UInt8 RGB `[H,W,3]`.
+- A path in `parts` is always an audio file. Load images into RGB tensors.
+- For encoded audio already in memory, add `EncodedAudio` with base64 `data`
+  and `format` set to `"wav"` or `"mp3"`.
+- In Python, use `str` for text, `pathlib.Path` for an audio file, and a PCIe
+  `Tensor`, `EncodedAudio`, or NumPy array for media.
+- A request uses either `prompt` or `messages`. `request.audio` and
+  `request.audio_file` go with `prompt`; with `messages`, put audio in
+  `ChatMessage.parts`. A turn uses either `parts` or `content` and `images`.
+
+The host copies request media into files under `connection.media_directory`,
+and the card reads them over PCIe. The media of one request can total at most
+256 MiB.
 
 See the [Direct GenAI APIs](/develop-apps/development-workflow/genai-model/direct-api)
 for shared request, result, and streaming concepts. Use PCIe request/tensor

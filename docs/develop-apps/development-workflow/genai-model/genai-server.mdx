@@ -111,7 +111,7 @@ Every generation and audio request must use one of these served names in its
 | Method | Route | Purpose |
 | --- | --- | --- |
 | `GET` | `/v1/models` | List registered served model names. |
-| `POST` | `/v1/chat/completions` | OpenAI-compatible chat, including text, images, tools, and streaming. |
+| `POST` | `/v1/chat/completions` | OpenAI-compatible chat, including text, images, audio, tools, and streaming. |
 | `POST` | `/v1/completions` | OpenAI-compatible prompt completion. |
 | `POST` | `/v1/audio/transcriptions` | Transcribe multipart audio input. |
 | `POST` | `/v1/audio/translations` | Translate multipart speech into English. |
@@ -163,6 +163,28 @@ For VLM requests, an OpenAI chat `image_url` content part must contain a base64
 data URI such as `data:image/jpeg;base64,...`. Image decoding requires a Neat
 build with OpenCV support.
 
+For a model that accepts audio, add an `input_audio` content part. `data` holds
+the base64-encoded bytes of a WAV or MP3 file, and `format` is `wav` or `mp3`.
+The model reads content parts in array order:
+
+```bash
+curl http://<modalix-ip>:9998/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "<audio-capable-model>",
+    "messages": [{
+      "role": "user",
+      "content": [
+        {"type": "input_audio", "input_audio": {"data": "<base64 WAV bytes>", "format": "wav"}},
+        {"type": "text", "text": "Summarize the recording."}
+      ]
+    }],
+    "stream": false
+  }'
+```
+
+Audio sent to a model that does not accept audio returns HTTP 400.
+
 Prompts that leave no room for a reply return `context_length_exceeded`
 (HTTP 400, or an SSE error after streaming begins). Generation that reaches
 the context or output-token limit returns `finish_reason: "length"`.
@@ -212,9 +234,34 @@ curl http://<modalix-ip>:9998/api/generate \
 
 Both Ollama-compatible endpoints stream newline-delimited JSON by default. Set
 `stream` to `false` for one complete JSON response. `/api/chat` also accepts
-`tools` and `tool_choice`. For VLM requests, put raw base64 image strings in
-each `/api/chat` message's `images` array or in the top-level `images` array
-for `/api/generate`.
+`tools` and `tool_choice`.
+
+For images and audio, put raw base64 attachments in each `/api/chat` message's
+`images` array, or in the top-level `images` array next to `prompt` for
+`/api/generate`. Each entry holds the bytes of an image or of a WAV or MP3
+file, not a file path. The model reads the attachments in array order, followed
+by the text:
+
+```bash
+curl http://<modalix-ip>:9998/api/chat \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "<audio-capable-model>",
+    "messages": [
+      {"role": "user", "content": "Summarize the recording.", "images": ["<base64 WAV bytes>"]}
+    ],
+    "stream": false
+  }'
+
+curl http://<modalix-ip>:9998/api/generate \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "<audio-capable-model>",
+    "prompt": "Summarize the recording.",
+    "images": ["<base64 WAV bytes>"],
+    "stream": false
+  }'
+```
 
 ## Reasoning models
 
