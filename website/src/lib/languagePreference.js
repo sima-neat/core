@@ -5,6 +5,8 @@ const CHANGE_EVENT = 'neat:langchange';
 // The page keeps its own copy because storage can be blocked or full: a choice must still
 // apply to the whole page when it cannot be saved or read back.
 let current = null;
+// The stored value a failed save could not replace; undefined after a save or when unreadable.
+let unsavedOver;
 
 export function normalizeLanguage(lang) {
   if (!lang) return null;
@@ -46,8 +48,10 @@ export function setLanguage(lang) {
   const next = normalizeLanguage(lang) || 'cpp';
   try {
     window.localStorage.setItem(STORAGE_KEY, next);
+    unsavedOver = undefined;
   } catch (_) {
     // Blocked or full storage: the choice holds for this page only.
+    unsavedOver = readStored();
   }
   announce(next);
 }
@@ -58,6 +62,9 @@ if (typeof window !== 'undefined') {
     if ((event.key !== null && event.key !== STORAGE_KEY) || isSessionStorage(event.storageArea)) return;
     // The event can arrive after a newer choice here: follow storage, its value only if unreadable.
     const stored = readStored();
+    // A queued event must not undo a choice that could not be saved over this same value.
+    if (stored !== undefined && stored === unsavedOver) return;
+    unsavedOver = undefined;
     announce((stored === undefined ? normalizeLanguage(event.newValue) : stored) || 'cpp');
   });
 }
