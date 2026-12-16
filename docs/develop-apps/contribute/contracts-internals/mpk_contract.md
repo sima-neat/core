@@ -42,6 +42,10 @@ Extracted file classes:
 - Shared objects (`*.so`) -> extracted under `lib/`
 - ELF binaries (`*.elf`) -> extracted under `share/`
 
+Each file is extracted under its file name only; the directories of its archive path are dropped.
+When two entries get the same destination, the later one overwrites the earlier one with only a
+warning, unless `reject_destination_collisions` is set (default `false`).
+
 Other regular files: `ModelArchiveLoaderOptions::reject_unsupported_file_types` (default `true`)
 rejects them as `schema_error`. `Model` sets it to `false`, so `Model` skips them without
 extracting them.
@@ -58,8 +62,12 @@ validated when the archive is loaded.
 
 Model loading, prepared-runtime builds, and the PCIe host read `mpk.json` through
 `MpkDecoder::load`. It reads the manifest once, builds the semantic `MpkContract` from those bytes,
-and resolves each stage executable inside the package: MLA executables from `share/`, `lib/`,
-then the package root; A65 modules from `lib/`, the package root, then `share/`. Execution
+and resolves each stage executable. An absolute name is used unchanged. A relative name is tried
+under `share/`, `lib/`, then the package root for MLA executables, and under `lib/`, the package
+root, then `share/` for A65 modules; then as given, relative to the working directory. The first
+existing file wins. A relative name may contain `..`, so executables are not confined to the
+package. `ModelPack` likewise prefixes `simaai__params.model_path` with `<package>/share/` and
+`model_info.path` with `<package>/lib/` without a check. Execution
 admission and the PCIe host decode the same bytes with the executables' ELF and GraphExecutor
 evidence, so the plan and the contract come from the same bytes.
 

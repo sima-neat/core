@@ -41,6 +41,8 @@ slug: /develop-apps/contribute/mpk_contract
 - 共享物件 (`*.so`) -> 解壓縮到 `lib/` 目錄下
 - ELF 二進位檔案 (`*.elf`) -> 解壓縮到 `share/` 目錄下
 
+每個檔案只以其檔名解壓縮，封存路徑中的目錄部分會被捨棄。若兩個條目的目的地相同，除非設定了 `reject_destination_collisions`（預設為 `false`），否則後面的條目會覆寫前面的條目，且只會發出警告。
+
 其他一般檔案：`ModelArchiveLoaderOptions::reject_unsupported_file_types`（預設為 `true`）會將它們以 `schema_error` 拒絕。`Model` 將其設為 `false`，因此 `Model` 會略過這些檔案而不解壓縮。
 
 所需的封存檔內容：
@@ -52,7 +54,7 @@ slug: /develop-apps/contribute/mpk_contract
 
 ## MPK 資訊清單載入
 
-模型載入、預備執行階段建置與 PCIe 主機都透過 `MpkDecoder::load` 讀取 `mpk.json`。它只讀取一次資訊清單，以這些位元組建立語意 `MpkContract`，並在套件內解析每個階段的執行檔：MLA 執行檔依序從 `share/`、`lib/`、套件根目錄尋找；A65 模組依序從 `lib/`、套件根目錄、`share/` 尋找。執行接納流程與 PCIe 主機會以執行檔的 ELF 與 GraphExecutor 證據解碼同一份位元組，因此計畫與合約來自同一份位元組。
+模型載入、預備執行階段建置與 PCIe 主機都透過 `MpkDecoder::load` 讀取 `mpk.json`。它只讀取一次資訊清單，以這些位元組建立語意 `MpkContract`，並解析每個階段的執行檔。絕對路徑名稱會原樣使用。相對路徑名稱對 MLA 執行檔依序嘗試 `share/`、`lib/`、套件根目錄，對 A65 模組依序嘗試 `lib/`、套件根目錄、`share/`，最後以相對於工作目錄的原始名稱嘗試。第一個存在的檔案勝出。相對路徑名稱可以包含 `..`，因此執行檔不受限於套件內。`ModelPack` 同樣會在不檢查的情況下，於 `simaai__params.model_path` 前加上 `<package>/share/`，於 `model_info.path` 前加上 `<package>/lib/`。執行接納流程與 PCIe 主機會以執行檔的 ELF 與 GraphExecutor 證據解碼同一份位元組，因此計畫與合約來自同一份位元組。
 
 ## 解壓縮安全規則
 

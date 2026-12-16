@@ -41,6 +41,8 @@ slug: /develop-apps/contribute/mpk_contract
 - 공유 객체(`*.so`) -> `lib/` 아래에 추출됨
 - ELF 바이너리(`*.elf`) -> `share/` 아래에 추출됨
 
+각 파일은 파일 이름만으로 추출되며, 아카이브 경로의 디렉터리 부분은 버려집니다. 두 항목의 대상이 같으면 `reject_destination_collisions`가 설정되지 않은 한(기본값 `false`) 나중 항목이 경고만 남기고 앞 항목을 덮어씁니다.
+
 기타 일반 파일: `ModelArchiveLoaderOptions::reject_unsupported_file_types`(기본값 `true`)는 이 파일을 `schema_error`로 거부합니다. `Model`은 이 값을 `false`로 설정하므로 `Model`은 이 파일을 추출하지 않고 건너뜁니다.
 
 필수 패키지 콘텐츠:
@@ -52,7 +54,7 @@ slug: /develop-apps/contribute/mpk_contract
 
 ## MPK 매니페스트 로드
 
-모델 로드, 준비된 런타임 빌드, PCIe 호스트는 `MpkDecoder::load`를 통해 `mpk.json`을 읽습니다. 매니페스트를 한 번 읽고, 그 바이트로 의미 기반 `MpkContract`를 만들며, 각 단계의 실행 파일을 패키지 안에서 해석합니다. MLA 실행 파일은 `share/`, `lib/`, 그다음 패키지 루트에서 찾고, A65 모듈은 `lib/`, 패키지 루트, 그다음 `share/`에서 찾습니다. 실행 허용 판정과 PCIe 호스트는 실행 파일의 ELF 및 GraphExecutor 증거로 같은 바이트를 디코딩하므로, 계획과 계약은 같은 바이트에서 만들어집니다.
+모델 로드, 준비된 런타임 빌드, PCIe 호스트는 `MpkDecoder::load`를 통해 `mpk.json`을 읽습니다. 매니페스트를 한 번 읽고, 그 바이트로 의미 기반 `MpkContract`를 만들며, 각 단계의 실행 파일을 해석합니다. 절대 경로 이름은 그대로 사용됩니다. 상대 경로 이름은 MLA 실행 파일의 경우 `share/`, `lib/`, 패키지 루트 순서로, A65 모듈의 경우 `lib/`, 패키지 루트, `share/` 순서로 시도한 다음, 작업 디렉터리 기준의 이름 그대로 시도합니다. 처음 존재하는 파일이 사용됩니다. 상대 경로 이름에 `..`가 포함될 수 있으므로 실행 파일은 패키지 안으로 제한되지 않습니다. `ModelPack`도 마찬가지로 `simaai__params.model_path` 앞에 `<package>/share/`를, `model_info.path` 앞에 `<package>/lib/`를 검사 없이 붙입니다. 실행 허용 판정과 PCIe 호스트는 실행 파일의 ELF 및 GraphExecutor 증거로 같은 바이트를 디코딩하므로, 계획과 계약은 같은 바이트에서 만들어집니다.
 
 ## 추출 안전 규칙
 

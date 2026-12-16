@@ -41,6 +41,8 @@ slug: /develop-apps/contribute/mpk_contract
 - 共有オブジェクト（`*.so`）-> `lib/`の下に抽出されます。
 - ELFバイナリ（`*.elf`）-> `share/`の下に抽出されます。
 
+各ファイルはファイル名だけで抽出され、アーカイブパスのディレクトリ部分は破棄されます。2つのエントリが同じ抽出先になる場合、`reject_destination_collisions`が設定されていない限り（デフォルトは`false`）、後のエントリが警告だけで前のエントリを上書きします。
+
 その他の通常ファイル：`ModelArchiveLoaderOptions::reject_unsupported_file_types`（デフォルトは`true`）は、これらを`schema_error`として拒否します。`Model`はこれを`false`に設定するため、`Model`はこれらを抽出せずにスキップします。
 
 必要なパッケージコンテンツ：
@@ -52,7 +54,7 @@ slug: /develop-apps/contribute/mpk_contract
 
 ## MPK マニフェストの読み込み
 
-モデルの読み込み、準備済みランタイムの構築、PCIe ホストは、`MpkDecoder::load` を通じて `mpk.json` を読み込みます。マニフェストを一度だけ読み込み、そのバイト列から意味的な `MpkContract` を構築し、各ステージの実行ファイルをパッケージ内で解決します。MLA の実行ファイルは `share/`、`lib/`、次にパッケージのルートから、A65 モジュールは `lib/`、パッケージのルート、次に `share/` から解決します。実行の受け入れ判定と PCIe ホストは、実行ファイルの ELF と GraphExecutor の根拠を使って同じバイト列をデコードするため、プランと契約は同じバイト列から作られます。
+モデルの読み込み、準備済みランタイムの構築、PCIe ホストは、`MpkDecoder::load` を通じて `mpk.json` を読み込みます。マニフェストを一度だけ読み込み、そのバイト列から意味的な `MpkContract` を構築し、各ステージの実行ファイルを解決します。絶対パスの名前はそのまま使われます。相対パスの名前は、MLA の実行ファイルでは `share/`、`lib/`、パッケージのルートの順に、A65 モジュールでは `lib/`、パッケージのルート、`share/` の順に試され、最後に作業ディレクトリからの相対パスとしてそのまま試されます。最初に存在したファイルが使われます。相対パスの名前は `..` を含むことができるため、実行ファイルはパッケージ内に限定されません。`ModelPack` も同様に、`simaai__params.model_path` の前に `<package>/share/` を、`model_info.path` の前に `<package>/lib/` をチェックなしで付加します。実行の受け入れ判定と PCIe ホストは、実行ファイルの ELF と GraphExecutor の根拠を使って同じバイト列をデコードするため、プランと契約は同じバイト列から作られます。
 
 ## 抽出の安全規則
 

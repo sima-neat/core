@@ -30,7 +30,7 @@ weights). Bundling them into one `.tar.gz` archive means:
 - **Versioning** — the MPK contract declares its schema version; incompatible contracts
   are rejected early.
 - **Provenance** — distributors can checksum or sign the archive before shipping it.
-  Core validates the archive contents and MPK contract; it does not verify a signature.
+  Neat checks the archive's structure and MPK contract; it does not verify a signature.
 - **Reproducibility** — given the same archive and MPK contract, the framework's planner
   makes the same routing decisions.
 
@@ -62,9 +62,10 @@ When `Model` unpacks a `.tar.gz` file, it refuses the archive with a `NeatError`
 
 | Case | Error code |
 | --- | --- |
-| The file does not exist. | `io.model_not_found` |
-| The file name does not end in `.tar.gz` (lowercase), or the file is not a valid gzip-compressed tar archive. | `io.parse` |
+| The `.tar.gz` file does not exist. | `io.model_not_found` |
+| The file name does not end in `.tar.gz` (lowercase), the path is not a regular file, or the file is not a valid gzip-compressed tar archive with at least one entry. | `io.parse` |
 | An entry path is absolute, contains `..`, or starts with a drive letter such as `C:`. | `io.parse` |
+| An entry path is not valid UTF-8, uses a look-alike slash or dot character, or repeats another entry. | `io.parse` |
 | An entry is a link, a device or another special file. | `io.parse` |
 | The archive has no MPK manifest (`mpk.json` or `*_mpk.json`), or the manifest is not valid JSON, repeats a key, or is nested more than 64 levels deep. | `io.parse` |
 | The archive has no model binary (`*.elf` or `*.so`). | `io.parse` |
@@ -87,9 +88,15 @@ For each error code, see the [error code catalog](/reference/error-codes/).
 - **What the programs in the archive do.** A model archive contains programs. MLA binaries run
   on the accelerator. Some models also contain modules that run on the Arm CPU, inside your
   application's process.
-- **Files outside the archive.** The MPK manifest can name an executable outside the archive by
-  an absolute path. The path checks above do not cover such a file. Deploy and authenticate it
-  the same way as the archive.
+- **Files outside the archive.** The MPK manifest names the executables that a model runs. Neat
+  can load such a file from outside the archive in three cases:
+  - The manifest gives an absolute path.
+  - The manifest gives a relative path that contains `..`.
+  - The archive does not contain the named file. Neat then looks for it in the application's
+    working directory.
+
+  The path checks above do not cover these files. Deploy and authenticate them the same way as
+  the archive.
 
 The checks above keep the files of an archive inside its directory. They do not make an
 untrusted archive safe to load.
@@ -115,7 +122,8 @@ untrusted archive safe to load.
 
 3. Give each archive a file name with a version, and never rewrite an archive in place. Only the
    account that deploys models should be able to write to the model directory.
-4. Run the application as a normal user, not as `root`.
+4. Run the application as a normal user, not as `root`. Start it from a working directory that
+   only the account that deploys models can write to.
 
 ### What belongs to the platform
 
