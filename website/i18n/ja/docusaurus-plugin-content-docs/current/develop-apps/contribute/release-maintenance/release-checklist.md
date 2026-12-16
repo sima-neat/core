@@ -45,13 +45,12 @@ slug: /develop-apps/contribute/release-checklist
 ## スケジュール実行のテストレーン
 
 これらのレーンはリリースをブロックしません。クラッシュ/正当性、ストレステスト、サニタイザー、ファズテストは毎晩実行されます。
-ソーク安定性テストと長時間テストは毎週実行されます。
+長時間テストは毎週実行されます。
 
 - `.github/workflows/test-crash-correctness-nightly.yml`
 - `.github/workflows/test-stress-nightly.yml`
 - `.github/workflows/sanitizers.yml`
 - `.github/workflows/vulcan-fuzz-nightly.yml`
-- `.github/workflows/test-soak-weekly.yml`
 - `.github/workflows/long-tests-weekly.yml`
 
 ## GitHub ブランチとタグの保護
