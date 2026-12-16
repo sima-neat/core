@@ -87,9 +87,10 @@ wait "$pid"
 ```
 
 The log is a time series without phase markers. Sampling can miss a short peak
-and does not identify allocation owners; use an allocation profiler for that. `SIMA_PERF_ITERS` and `SIMA_YOLOV8S_PERF_WARMUP`
-change the iteration and warmup counts for diagnosis only. Results with those
-changes do not qualify the baseline.
+and does not identify allocation owners; use an allocation profiler for that.
+`SIMA_PERF_ITERS` and `SIMA_YOLOV8S_PERF_WARMUP` change the iteration and warmup
+counts for diagnosis only. Results with those changes do not qualify the
+baseline.
 
 ## Retain the existing evidence
 
