@@ -2,9 +2,7 @@
   "scheduler": {
     "policy": "snap"
   },
-  "llima": {
-    "policy": "snap"
-  },
+  "llima": "feature/lfm3-audio:94ed97f47f4b",
   "sdk": {
     "channel": "develop"
   },
