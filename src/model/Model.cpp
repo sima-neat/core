@@ -1959,7 +1959,7 @@ simaai::neat::Sample make_bundle_from_tensors(const std::vector<Tensor>& inputs)
   return sample_from_tensors(inputs);
 }
 
-std::vector<internal::IngressTensorContract>
+const std::vector<internal::IngressTensorContract>&
 normalized_ingress_contracts(const internal::SessionRoutePlan& route) {
   return route.ingress_contracts;
 }

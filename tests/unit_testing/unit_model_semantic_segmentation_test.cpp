@@ -88,6 +88,13 @@ void frame_geometry() {
   }
   require(!window(0, 0) && !window(512, 512) && !window(1024, 1024) && !window(640, 639),
           "canvas or full fits must decode directly");
+  plan.resolved_plan.mla_contract = {};
+  auto& ingress = plan.session_route_plan.ingress_contracts.emplace_back();
+  ingress.valid = true;
+  ingress.width = 512;
+  ingress.height = 384;
+  check(1280, 720, 1280, 960, 120 * 1280);
+
   options.preprocess.resize.enable = AutoFlag::On;
   plan = planned();
   require(!window(640, 427), "enabled Stretch must not crop");
