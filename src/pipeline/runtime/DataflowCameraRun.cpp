@@ -425,8 +425,8 @@ dataflow_mipi_camera(const DataflowCameraConfig& camera, std::uint32_t stream,
 // Component `c` planned and started from its cameras' sessions (by camera; none: the camera is
 // late, `late[k]` without its planned description, which this makes from the answered cameras':
 // dataflow_late_description). At the build, and on a pending component's opener for the round in
-// which a camera answered. Throws the not-carried error for a late camera of a codec no answered
-// camera has, and as plan_camera_component throws.
+// which a camera answered. Throws, for a late camera of a codec no answered camera has, its own
+// error and why (throw_dataflow_camera_error's note), and as plan_camera_component throws.
 std::unique_ptr<DataflowCameraRun>
 plan_answered_component(const DataflowRunConfig& config, std::size_t c,
                         std::span<const std::uint32_t> streams,
@@ -453,17 +453,20 @@ plan_answered_component(const DataflowRunConfig& config, std::size_t c,
     std::optional<media::StreamDescription> planned = dataflow_late_description(camera, heard);
     if (!planned) {
       // No level to plan its decoder from (a guessed top level would hold the decoder's largest
-      // pool).
+      // pool): the camera's own error, as a lone camera's names it, and why it fails the build.
       const char* const codec = camera.codec == DataflowCameraConfig::Codec::H265   ? "H.265"
                                 : camera.codec == DataflowCameraConfig::Codec::Jpeg ? "Motion JPEG"
                                                                                     : "H.264";
-      pipeline_internal::throw_dataflow_not_carried(
-          config.where, {error_codes::kOptionOutOfRange,
-                         "the merge of " + std::to_string(chains.size()) + " cameras",
-                         "the camera of decoder '" + camera.stream_name +
-                             "' did not answer at the build, and no camera of the merge that "
-                             "answered is of its codec (" +
-                             codec + "), which its decoder is planned from"});
+      throw_dataflow_camera_error(
+          camera, late[k]->why,
+          std::string("This camera feeds a merge, and on the Dataflow backend a merge needs a "
+                      "camera of every codec in it to answer at the build: no camera of this "
+                      "one's codec (") +
+              codec +
+              ") answered, which its decoder is planned from. Make this camera answer at the "
+              "build, or use the GStreamer backend. " +
+              pipeline_internal::dataflow_backend_action(
+                  pipeline_internal::DataflowRemedy::Backend));
     }
     descriptions.push_back(dataflow_stream_description(*planned));
     late[k]->planned = std::move(*planned);

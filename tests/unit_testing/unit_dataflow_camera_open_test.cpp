@@ -121,7 +121,7 @@
 //                camera 0: the build returns, the merged pull(0) Timeout, Reconnecting, Recovered
 //                when its server comes; reconnect off: one Disconnected, no second attempt; another
 //                frame size: Disconnected, its own Output the size error; a late H.265 camera
-//                beside H.264 cameras: not carried, named by its decoder, no URL
+//                beside H.264 cameras: its own error and why (a merge needs every codec)
 //   merge all offline  no camera of a merge of three answers at the build (DECISIONS.md 130):
 //                the component is pending; reconnect on: three Reconnecting, the merged pull(0)
 //                Timeout, a camera whose server comes Recovered, the others late and still tried;
@@ -131,9 +131,9 @@
 //                and two Disconnected, no second event once it runs; a round ends 200 ms after
 //                its first answer (DECISIONS.md 134): one silent camera, Recovered within 2.5 s;
 //                two answering together, Recovered in one round; a cut last attempt is given
-//                back, its source Recovers it; a late camera of a codec nobody answered with: not
-//                carried; close() < 0.5 s, also in a round's grace; with a pushed Input: the
-//                build fails
+//                back, its source Recovers it; a late camera of a codec nobody answered with: its
+//                own error and why; close() < 0.5 s, also in a round's grace; with a pushed Input:
+//                the build fails
 //   cut          no interval and a camera that neither answers nor refuses (DECISIONS.md 133;
 //                reconnect_attempts has no effect without an interval): the build returns within
 //                3 s; a lone silent camera Disconnected about 20 s after the build began, its
@@ -200,6 +200,14 @@ using Codec = runtime::DataflowCameraConfig::Codec;
 constexpr Codec kH264 = Codec::H264;
 constexpr const char* kUser = "camuser";
 constexpr const char* kPassword = "s3cret";
+// The first sentence of the error of an H.265 camera of a merge that did not answer while no
+// H.265 camera did (a refused connection): the camera's own, and why it fails the build.
+constexpr const char* kLateOtherCodec =
+    "Neat could not connect to the RTSP source. This camera feeds a merge, and on the Dataflow "
+    "backend a merge needs a camera of every codec in it to answer at the build: no camera of "
+    "this one's codec (H.265) answered, which its decoder is planned from. Make this camera "
+    "answer at the build, or use the GStreamer backend. To run this program on the GStreamer "
+    "backend, call simaai::neat::set_backend(";
 
 std::string reply(const std::string& status, const std::string& headers = "",
                   const std::string& body = "") {
@@ -1192,7 +1200,9 @@ void merge_late_rows() {
   }
   {
     // A late H.265 camera beside two H.264 cameras that answered: no level of its codec to plan
-    // its decoder from: not carried, the camera named by its decoder, no URL.
+    // its decoder from: the build fails with the camera's own error, as a lone camera's names it
+    // (its stage, its URL without credentials), and says why: a merge needs a camera of every
+    // codec in it to answer at the build on this backend, or the GStreamer backend.
     t::ScriptServer cam0(played(kSdp, held));
     t::ScriptServer cam2(played(kSdp, held));
     LateCamera late(LateCamera::Mode::Refuse);
@@ -1208,12 +1218,12 @@ void merge_late_rows() {
       what = e.what();
       code = e.report().error_code;
     }
-    require(code == error_codes::kOptionOutOfRange &&
-                what.find("is not carried by the Dataflow backend: the camera of decoder '") !=
+    require(code == error_codes::kRtspConnectionFailed &&
+                what.find("[" + code + "] " + kLateOtherCodec) != std::string::npos &&
+                what.find("on the GStreamer backend, call simaai::neat::set_backend(") !=
                     std::string::npos &&
-                what.find("' did not answer at the build, and no camera of the merge that "
-                          "answered is of its codec (H.265)") != std::string::npos &&
-                what.find("rtsp://") == std::string::npos &&
+                what.find("\nStage: ") != std::string::npos &&
+                what.find("\nSource: rtsp://127.0.0.1:") != std::string::npos &&
                 what.find(kUser) == std::string::npos && what.find(kPassword) == std::string::npos,
             "merge late, other codec: " + code + " " + what);
     std::cout << "[OK] merge late, other codec\n";
@@ -1529,7 +1539,7 @@ void merge_all_offline_rows() {
   }
   {
     // The round's answered camera is H.264; camera 0, H.265, did not answer: no level to plan its
-    // decoder from: Failed, the merged Output answers the build's not-carried error.
+    // decoder from: Failed, the merged Output answers the camera's own error and why.
     Offline off(3, -1);
     off.options[0].codec = nodes::groups::RtspCodec::H265;
     Run run = merge_of(off.options, false).build();
@@ -1539,10 +1549,10 @@ void merge_all_offline_rows() {
     Sample sample;
     PullError err;
     const PullStatus status = run.pull("merged", 5000, sample, &err);
-    require(status == PullStatus::Error && err.code == error_codes::kOptionOutOfRange &&
-                err.message.find("answered is of its codec (H.265)") != std::string::npos &&
-                err.message.find("rtsp://") == std::string::npos &&
-                err.message.find(kUser) == std::string::npos,
+    require(status == PullStatus::Error && err.code == error_codes::kRtspConnectionFailed &&
+                err.message.find(kLateOtherCodec) != std::string::npos &&
+                err.message.find(kUser) == std::string::npos &&
+                err.message.find(kPassword) == std::string::npos,
             "merge all offline, other codec: " + std::to_string(static_cast<int>(status)) + " " +
                 err.code + " " + err.message);
     std::cout << "[OK] merge all offline, other codec\n";

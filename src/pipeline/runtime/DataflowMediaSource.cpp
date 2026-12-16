@@ -860,7 +860,21 @@ void throw_dataflow_camera_format(const DataflowCameraConfig& camera, const std:
 }
 
 void throw_dataflow_camera_error(const DataflowCameraConfig& camera,
-                                 const simaai::dataflow::Error& error) {
+                                 const simaai::dataflow::Error& error, const std::string& note) {
+  if (!note.empty()) {
+    // The camera's own error, its first sentence (the text before its first blank line) followed
+    // by `note`.
+    try {
+      throw_dataflow_camera_error(camera, error);
+    } catch (const NeatError& e) {
+      GraphReport report = e.report();
+      report.repro_note.insert(std::min(report.repro_note.find("\n\n"), report.repro_note.size()),
+                               " " + note);
+      std::string message =
+          pipeline_internal::error_util::decorate_error(report.error_code, report.repro_note);
+      throw NeatError(std::move(message), std::move(report));
+    }
+  }
   if (media::fault_of(error) == media::Fault::FormatNotCarried) {
     // The codec asked for, or a stream the decoder does not take (DECISIONS.md 114 (a)).
     using C = DataflowCameraConfig::Codec;

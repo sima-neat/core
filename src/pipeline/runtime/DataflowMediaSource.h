@@ -659,9 +659,12 @@ DataflowCameraConfig::Codec dataflow_camera_codec(std::span<const DataflowCamera
 
 // The build's error for a media Error of the camera (the table above; a format not carried
 // misconfig.media_format with the format expected and the runtime's text; a lost connection, a
-// silent camera and anything else the runtime says: io.rtsp_connection_failed). Throws.
+// silent camera and anything else the runtime says: io.rtsp_connection_failed). `note`, when not
+// empty, follows the error's first sentence (why the error fails the build: a camera of a merge).
+// Throws.
 [[noreturn]] void throw_dataflow_camera_error(const DataflowCameraConfig& camera,
-                                              const simaai::dataflow::Error& error);
+                                              const simaai::dataflow::Error& error,
+                                              const std::string& note = {});
 
 // What a local camera's failure becomes on Core's surface (build and pull alike), by the runtime's
 // CameraFault of it (media::camera_fault_of), never by its text, for MIPI and USB cameras alike.
