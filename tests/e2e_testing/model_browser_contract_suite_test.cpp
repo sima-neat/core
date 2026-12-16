@@ -556,11 +556,11 @@ const std::map<std::string, Contract>& contracts() {
         [](const TensorList& out, const std::string& image) {
           check_strongest_cell_class(out, image, 20, 16);
         },
-        // README step 6: YOLOX decode with NMS IoU 0.65. The outputs are grouped by role, so
-        // the class heads are inputs 6 to 8.
+        // README step 6: YOLOX decode with the Auto layout and NMS IoU 0.65. BoxDecode reads the
+        // heads interleaved per grid (box, objectness, classes), so the first class head is
+        // input 2.
         [](Model::Options& opt) {
           opt.decode_type = simaai::neat::BoxDecodeType::YoloX;
-          opt.decode_type_option = simaai::neat::BoxDecodeTypeOption::Split3Grouped;
           opt.nms_iou_threshold = 0.65f;
           opt.score_threshold = 0.25f;
           opt.top_k = 100;
@@ -678,8 +678,8 @@ int main(int argc, char** argv) {
                 (void)wrong.run(std::vector<cv::Mat>{images[0]}, timeout_ms);
               },
               "misconfig.pipeline_shape",
-              "input 6 requires " + std::to_string(classes) + " channels for num_classes=" +
-                  std::to_string(classes) + ". Input 6 has 80 channels");
+              "input 2 requires " + std::to_string(classes) + " channels for num_classes=" +
+                  std::to_string(classes) + ". Input 2 has 80 channels");
           check(true, name);
         } catch (const std::exception& e) {
           check(false, name, e.what());
