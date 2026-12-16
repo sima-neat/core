@@ -95,8 +95,8 @@ For each error code, see the [error code catalog](/reference/error-codes/).
   can load such a file from outside the archive in three cases:
   - The manifest gives an absolute path.
   - The manifest gives a relative path that contains `..`.
-  - No regular file exists at the named path inside the unpacked package. Neat then uses the path
-    relative to the application's working directory. This can happen even when the archive has
+  - No regular file exists at the named path inside the unpacked package. Neat then tries the path
+    relative to the application's working directory and uses a file it finds there. This can happen even when the archive has
     the file in a subdirectory, because Neat unpacks files without their directories.
 
   The path checks above do not cover these files. Deploy and authenticate them the same way as
