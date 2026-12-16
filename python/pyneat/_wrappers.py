@@ -248,8 +248,24 @@ def install_wrappers(core) -> None:
     arr = np.asarray(data, dtype=dtype)
     # Python int lists default to int64, which is not a supported device dtype; map to int32 so the
     # natural from_list([1, 2, 3]) call works. (float lists default to float64, which is supported.)
-    if dtype is None and arr.dtype == np.int64:
-      arr = arr.astype(np.int32)
+    integers = arr if dtype is None and arr.dtype == np.int64 else None
+    if dtype is None and arr.dtype == np.float64 and ((arr < -(2**31)) | (arr >= 2**31)).any():
+      # NumPy rounds a mix of int64 and uint64 values to float64, so check the original integers.
+      exact = np.asarray(data, dtype=object)
+      if all(isinstance(value, (int, np.integer)) for value in exact.flat):
+        integers = exact
+    if integers is not None:
+      limits = np.iinfo(np.int32)
+      outside = np.argwhere((integers < limits.min) | (integers > limits.max))
+      if len(outside):
+        index = tuple(outside[0])
+        where = "data" + "".join(f"[{i}]" for i in index)
+        raise ValueError(
+            f"Tensor.from_list: {where} = {integers[index]} does not fit Int32 ({limits.min} to "
+            f"{limits.max}). Int32 is the widest integer tensor dtype; pass "
+            'dtype="float64" if every value is within +/-2**53 (exact).'
+        )
+      arr = integers.astype(np.int32)
     if shape is not None:
       arr = arr.reshape(shape)
     return cls.from_numpy(
