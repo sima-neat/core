@@ -1161,7 +1161,7 @@ struct CapturedStderr {
   }
 };
 
-void require_close_interrupts_loan_wait(bool connected) {
+void require_close_interrupts_loan_wait(bool connected, bool release_held = false) {
   using namespace simaai::neat;
   auto core = std::make_shared<runtime::RunCore>();
   core->holder_loan_gate = std::make_shared<pipeline_internal::HolderLoanGate>(1);
@@ -1190,14 +1190,21 @@ void require_close_interrupts_loan_wait(bool connected) {
           "the held output must exhaust the only loan");
 
   static thread_local runtime::RunCore* waiting = nullptr;
+  static thread_local Sample* release = nullptr;
   waiting = core.get();
-  const run_internal::WaitInterruptScope interrupt([] { waiting->close(); });
+  release = release_held ? &held : nullptr;
+  const run_internal::WaitInterruptScope interrupt([] {
+    waiting->close();
+    if (release)
+      *release = Sample{};
+  });
   const auto status = core->pull(1500, blocked, &error);
   waiting = nullptr;
+  release = nullptr;
   require(core->closed.load() && status == PullStatus::Closed,
           "closing the run in an interrupt handler must end a stalled loan wait");
-  require(core->holder_loan_gate->inflight() == 1 && blocked.tensors.empty(),
-          "closing must preserve the held loan and publish no unloaned output");
+  require(core->holder_loan_gate->inflight() == (release_held ? 0 : 1) && blocked.tensors.empty(),
+          "closing must respect the held loan and publish no output");
 
   if (connected) {
     PullError failure;
@@ -1355,6 +1362,7 @@ RUN_TEST(
       require_dmabuf_loans_and_pressure_preserve_storage();
       require_close_interrupts_loan_wait(false);
       require_close_interrupts_loan_wait(true);
+      require_close_interrupts_loan_wait(false, true);
       require_loan_stall_warns_once_per_stall();
       require_graph_output_loan_stall_warns_once_per_stall();
       require_owned_sibling_bypasses_dsp_loan_gate();
@@ -1455,7 +1463,18 @@ RUN_TEST(
       require(blocked.tensors.empty() && !blocked.tensor.has_value(),
               "failed loan acquisition must not publish an unloaned sample");
 
-      first = simaai::neat::Sample{};
+      {
+        static thread_local simaai::neat::Sample* held = nullptr;
+        held = &first;
+        const simaai::neat::run_internal::WaitInterruptScope interrupt([] {
+          std::this_thread::sleep_for(std::chrono::milliseconds(250));
+          *held = simaai::neat::Sample{};
+        });
+        const auto late = loan_core->pull(350, blocked, &err);
+        held = nullptr;
+        require(late == simaai::neat::PullStatus::Timeout && blocked.tensors.empty(),
+                "a loan released after the deadline must not satisfy the expired pull");
+      }
       simaai::neat::Sample second;
       require(loan_core->pull(1000, second, &err) == simaai::neat::PullStatus::Ok,
               "retry after releasing the older output should recover the queued frame");

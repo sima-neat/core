@@ -687,12 +687,29 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
   const bool interruptible = run_internal::wait_interrupt_active();
   auto interrupt_check_at = pull_started_at + run_internal::kWaitInterruptSlice;
   std::unique_lock<std::mutex> lock(st->pipeline.out_mu);
-  const auto wait_for_output = [&](std::chrono::milliseconds slice) {
+  const auto wait_for_output =
+      [&](std::chrono::milliseconds slice,
+          const char* timeout_message =
+              "Run::pull: timeout waiting for output") -> std::optional<PullStatus> {
     st->pipeline.out_cv.wait_for(lock, slice);
     if (!interruptible || std::chrono::steady_clock::now() < interrupt_check_at)
-      return;
+      return std::nullopt;
     run_internal::check_wait_interrupt(lock);
-    interrupt_check_at = std::chrono::steady_clock::now() + run_internal::kWaitInterruptSlice;
+    const auto now = std::chrono::steady_clock::now();
+    interrupt_check_at = now + run_internal::kWaitInterruptSlice;
+
+    // A handler can release a loan or publish an output after the wait has expired.
+    const bool stopped = st->stop_started.load();
+    if (!stopped && (!deadline || now < *deadline))
+      return std::nullopt;
+    const bool empty = st->pipeline.out_queue.empty();
+    lock.unlock();
+    const auto msg = empty ? last_error() : error_before_queued_output();
+    if (!msg.empty())
+      return handle_stream_error(msg);
+    set_terminal_error(error_codes::kRuntimePull,
+                       stopped ? "Run::pull: stream closed" : timeout_message);
+    return stopped ? PullStatus::Closed : PullStatus::Timeout;
   };
   if (timeout_ms < 0) {
     while (!wait_ready()) {
@@ -701,7 +718,8 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
         lock.unlock();
         return handle_stream_error(loop_err);
       }
-      wait_for_output(kPullWaitPollQuantum);
+      if (auto status = wait_for_output(kPullWaitPollQuantum))
+        return *status;
     }
   } else {
     while (!wait_ready()) {
@@ -778,7 +796,8 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
         return PullStatus::Timeout;
       }
       const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(*deadline - now);
-      wait_for_output(std::min(kPullWaitPollQuantum, remaining));
+      if (auto status = wait_for_output(std::min(kPullWaitPollQuantum, remaining)))
+        return *status;
     }
   }
 
@@ -810,6 +829,7 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
         set_terminal_error(error_codes::kRuntimePull, message);
         return PullStatus::Timeout;
       }
+      auto slice = kPullWaitPollQuantum;
       if (timeout_ms > 0) {
         const auto now = std::chrono::steady_clock::now();
         if (now >= *deadline) {
@@ -819,10 +839,10 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
         }
         const auto remaining =
             std::chrono::duration_cast<std::chrono::milliseconds>(*deadline - now);
-        wait_for_output(std::min(kPullWaitPollQuantum, remaining));
-      } else {
-        wait_for_output(kPullWaitPollQuantum);
+        slice = std::min(slice, remaining);
       }
+      if (auto status = wait_for_output(slice, message.c_str()))
+        return *status;
       continue;
     }
     out = std::move(st->pipeline.out_queue.front());

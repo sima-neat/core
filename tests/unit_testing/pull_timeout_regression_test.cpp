@@ -1,6 +1,7 @@
 #include "nodes/common/Output.h"
 #include "nodes/common/Queue.h"
 #include "nodes/io/Input.h"
+#include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/graph/internal/GraphTestHooks.h"
 #include "pipeline/runtime/RunCore.h"
@@ -130,6 +131,42 @@ RUN_TEST("pull_timeout_regression_test", [] {
 
     require(outs.size() == 1, "run(TensorList) returned wrong tensor count");
     require(elapsed_ms(t0, t1) < 1000, "run(TensorList) exceeded timeout");
+  }
+
+  {
+    static thread_local runtime::RunCore* delayed = nullptr;
+    delayed = run_internal::core(run).get();
+    const run_internal::WaitInterruptScope interrupt([] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(250));
+      std::lock_guard lock(delayed->pipeline.out_mu);
+      delayed->pipeline.out_queue.emplace_back();
+    });
+    Sample sample;
+    PullError error;
+    const auto late = run.pull(350, sample, &error);
+    delayed = nullptr;
+    require(late == PullStatus::Timeout, "linear pull exceeded its deadline in a handler");
+    require(run.pull(0, sample, &error) == PullStatus::Ok,
+            "the next linear pull must recover the late output");
+  }
+
+  {
+    static thread_local runtime::RunCore* waiting = nullptr;
+    waiting = run_internal::core(run).get();
+    const run_internal::WaitInterruptScope interrupt([] {
+      PullError failure;
+      failure.code = error_codes::kUnexpectedEos;
+      failure.message = "unexpected end of stream";
+      failure.report.emplace();
+      waiting->set_terminal_error(std::move(failure));
+      waiting->close();
+    });
+    Sample sample;
+    PullError error;
+    const auto status = run.pull(1500, sample, &error);
+    waiting = nullptr;
+    require(status == PullStatus::Error && error.code == error_codes::kUnexpectedEos,
+            "a handler closing an empty pipeline must preserve unexpected EOS");
   }
 
   run.stop();
