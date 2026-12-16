@@ -10,6 +10,7 @@ import pytest
 import pyneat as pn
 
 _MAX_PUSHES = 20000
+_MAX_ATTEMPTS = 1000
 
 
 def _tensor(value=0.0):
@@ -129,16 +130,23 @@ def test_sample_list_is_admitted_before_its_drops_are_reported(named, policy):
 
   run = _build(named, policy, on_drop)
   try:
-    accepted = _push_until_dropped(run, drops, lambda i: run.try_push([_sample(i)]))
-    last = len(accepted) - 1
-    before = len(drops)
-    measurement.append(run.start_measurement())
-    result = run.try_push([_sample(1000), _sample(1001), _sample(1002)])
+    _push_until_dropped(run, drops, lambda i: run.try_push([_sample(i)]))
+    # The input worker can make room between calls, so a call may drop nothing; repeat the
+    # call with new IDs until one drops an input and its first callback closes the Run.
+    for attempt in range(_MAX_ATTEMPTS):
+      first = 1000 + 10 * attempt
+      before = len(drops)
+      measurement.append(run.start_measurement())
+      result = run.try_push([_sample(first), _sample(first + 1), _sample(first + 2)])
+      if at_first_report:
+        break
+      measurement.pop().stop()
   finally:
     run.close()
 
-  # The input worker keeps consuming, so how many items find room varies; the counters read in
-  # the first callback show that every admission of the call had already happened.
+  assert at_first_report, f"no 3-Sample call dropped an input in {_MAX_ATTEMPTS} attempts"
+  # How many items find room varies; the counters read in the first callback show that every
+  # admission of the call had already happened.
   reported = drops[before:]
   counters = at_first_report[0]
   if policy == pn.OverflowPolicy.KeepLatest:
@@ -147,14 +155,14 @@ def test_sample_list_is_admitted_before_its_drops_are_reported(named, policy):
     # stays queued.
     assert result
     assert counters.inputs_enqueued == 3 and counters.inputs_dropped == len(reported) >= 1
-    victims = reported[1:] if reported[0] == last else reported
-    assert victims == sorted(set(victims)) and set(victims) <= {1000, 1001}
+    victims = reported[1:] if reported[0] < first else reported
+    assert victims == sorted(set(victims)) and set(victims) <= {first, first + 1}
   else:
     # The call stopped at its first refused item: the items before it were admitted, and the
     # items after it were not attempted.
     assert not result
     assert counters.inputs_dropped == 1 and counters.inputs_enqueued <= 2
-    assert reported == [1000 + counters.inputs_enqueued]
+    assert reported == [first + counters.inputs_enqueued]
 
 
 class _Recorder:
