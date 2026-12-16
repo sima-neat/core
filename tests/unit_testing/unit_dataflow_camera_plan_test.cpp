@@ -69,6 +69,7 @@
 #include "nodes/rtp/RTPJpegDepacketize.h"
 #include "nodes/sima/H264Parse.h"
 #include "nodes/sima/H264DecodeSima.h"
+#include "nodes/sima/Preproc.h"
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
@@ -1295,7 +1296,8 @@ void model_rows(const std::string& archive) {
   // route is planned for the camera's YUYV frames, and the build goes on to look for the camera
   // (none is connected here: the probe's text). A Model of another format is refused with
   // misconfig.media_format before the camera is looked for.
-  const auto usb_yuyv_into = [](const Model& model) {
+  // `preproc`: the program's own preproc node in place of the Model's (a YUYV Model's colour).
+  const auto usb_yuyv_into = [](const Model& model, std::shared_ptr<Node> preproc = nullptr) {
     CameraInputOptions opt;
     opt.transport = CameraTransport::USB;
     opt.camera_name = "usb-0000:00:14.0-1";
@@ -1304,25 +1306,57 @@ void model_rows(const std::string& archive) {
     opt.format = "YUYV";
     Graph g;
     g.add(nodes::CameraInput(opt));
-    g.add(model.preprocess());
+    if (preproc) {
+      g.add(std::move(preproc));
+    } else {
+      g.add(model.preprocess());
+    }
     g.add(model.inference());
     g.add(model.postprocess());
     g.add(nodes::Output());
     return g;
   };
   const Model yuyv(archive, model_options(PreprocessColorFormat::YUYV));
-  for (const auto& [row, model] :
-       {std::pair<const char*, const Model*>{"model: a YUYV camera into an NV12 YOLOv8", &nv12},
-        {"model: a YUYV camera into an NV16 YOLOv8", &nv16},
-        {"model: a YUYV camera into a YUYV YOLOv8", &yuyv}}) {
+  // A YUYV Model's preproc takes its frames' colour from the program (PreprocOptions::input_color),
+  // on both backends: here BT.601 limited range, as a webcam states it.
+  const auto stating_colour = [](const Model& model) -> std::shared_ptr<Node> {
+    PreprocOptions o(model);
+    ImageColorOptions colour;
+    colour.matrix = ImageColorMatrix::Bt601;
+    colour.range = ImageYuvRange::Limited;
+    o.input_color = colour;
+    return nodes::Preproc(std::move(o));
+  };
+  for (const auto& [row, model, colour] :
+       {std::tuple<const char*, const Model*, bool>{"model: a YUYV camera into an NV12 YOLOv8",
+                                                    &nv12, false},
+        {"model: a YUYV camera into an NV16 YOLOv8", &nv16, false},
+        {"model: a YUYV camera into a YUYV YOLOv8 that states its input_color", &yuyv, true}}) {
     std::string text;
     try {
-      (void)usb_yuyv_into(*model).build(RunOptions{});
+      (void)usb_yuyv_into(*model, colour ? stating_colour(*model) : nullptr).build(RunOptions{});
     } catch (const std::exception& e) {
       text = e.what();
     }
-    require_contains(text, "CameraInput: no USB camera with ID 'usb-0000:00:14.0-1'", row);
+    require(text.find("CameraInput: no USB camera with ID 'usb-0000:00:14.0-1'") !=
+                std::string::npos,
+            std::string(row) + ": the build says: " + text);
     std::cout << "[OK] " << row << "\n";
+  }
+  {
+    // Without input_color a YUYV Model is refused before the camera is looked for, in the words
+    // the GStreamer backend uses too.
+    const char* const row = "model: a YUYV camera into a YUYV YOLOv8 without input_color";
+    std::string text;
+    try {
+      (void)usb_yuyv_into(yuyv).build(RunOptions{});
+    } catch (const std::exception& e) {
+      text = e.what();
+    }
+    require(text.find("YUYV requires explicit input color") != std::string::npos &&
+                text.find("no USB camera") == std::string::npos,
+            std::string(row) + ": the build says: " + text);
+    std::cout << "[OK] " << row << ": " << text.substr(0, text.find('\n')) << "\n";
   }
   {
     const char* const row = "model: a YUYV camera into a BGR YOLOv8";
