@@ -479,6 +479,9 @@ void request_pinned_ollama_weather_tool_call(int port) {
       const Json& arguments = call.at("function").at("arguments");
       require(arguments.is_object(),
               reply_label + ": tool call arguments should be a JSON object, got " + call.dump());
+      // "id" and "type" belong to the OpenAI form only.
+      require(!call.contains("id") && !call.contains("type"),
+              reply_label + ": tool call should carry no id or type, got " + call.dump());
       if (name != "get_weather" || !arguments.contains("city") ||
           !arguments.at("city").is_string()) {
         continue;

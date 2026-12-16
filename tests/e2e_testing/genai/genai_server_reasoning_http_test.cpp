@@ -269,6 +269,9 @@ void exercise_model(const std::filesystem::path& model_dir) {
           "Ollama tool-call arguments must be a JSON object, got " + ollama_tool_message.dump());
   require(ollama_function.at("arguments").value("city", "") == "Berlin",
           "unexpected Ollama tool arguments");
+  const auto& ollama_call = ollama_tool_message.at("tool_calls").at(0);
+  require(!ollama_call.contains("id") && !ollama_call.contains("type"),
+          "Ollama tool call must carry no id or type, got " + ollama_call.dump());
   require(ollama_tool_message.at("content") == "", "Ollama tool-call content must be empty");
   require_no_markers(ollama_tool_response.dump());
 
