@@ -1571,6 +1571,46 @@ def test_model_preproc_normalize_false_keeps_pack_quantizer_for_quantized_model_
   assert pre.q_zp == requirements.q_zp
 
 
+def test_model_image_normalize_auto_resolves_on_and_off_keeps_raw_pixels(tmp_path):
+  # Image input scales pixels by 1/255 unless normalization is Off; the stage keeps the
+  # pack's quantizer in every case.
+  resolved = {}
+  for flag in (pyneat.AutoFlag.Auto, pyneat.AutoFlag.On, pyneat.AutoFlag.Off):
+    opt = pyneat.ModelOptions()
+    opt.preprocess.kind = pyneat.InputKind.Image
+    opt.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.RGB
+    opt.preprocess.normalize.enable = flag
+    model = pyneat.Model(str(_strict_resnet50_model_path()), opt)
+    plan = model.resolved_preprocess_plan()
+    assert plan.requested.normalize.enable == flag
+    pre = pyneat.PreprocOptions(model)
+    requirements = model.preprocess_requirements()
+    assert pre.output_dtype == "INT8"
+    assert (pre.q_scale, pre.q_zp) == (requirements.q_scale, requirements.q_zp)
+    resolved[flag] = (plan.effective.normalize.enable, pre.normalize, list(pre.channel_mean),
+                      list(pre.channel_stddev), pre.rescale_factor)
+  normalized = (pyneat.AutoFlag.On, True, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0], None)
+  assert resolved[pyneat.AutoFlag.Auto] == normalized
+  assert resolved[pyneat.AutoFlag.On] == normalized
+  assert resolved[pyneat.AutoFlag.Off][:2] == (pyneat.AutoFlag.Off, False)
+
+
+def test_model_yuyv_preproc_normalizes_by_default(tmp_path):
+  opt = pyneat.ModelOptions()
+  opt.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.YUYV
+  opt.preprocess.input_max_width = 640
+  opt.preprocess.input_max_height = 480
+  model = pyneat.Model(str(_strict_resnet50_model_path()), opt)
+  pre = pyneat.PreprocOptions(model)
+  assert pre.normalize is True
+  assert pre.rescale_factor is None
+  color = pyneat.ImageColorOptions()
+  color.matrix = pyneat.ImageColorMatrix.Bt709
+  color.range = pyneat.ImageYuvRange.Limited
+  pre.input_color = color
+  assert pyneat.nodes.preproc(pre) is not None
+
+
 def test_sima_box_decode_without_runtime_dims_uses_model_pack_defaults(tmp_path):
   model = _yolo_model_with_boxdecode()
 

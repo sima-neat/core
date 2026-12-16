@@ -634,7 +634,8 @@ bool antialiased_preprocess_resize_requested(const PreprocessOptions& p) {
 }
 
 PreprocessPlannerResult plan_preprocess(const Model::Options& options,
-                                        const PreprocessCapabilities& capabilities) {
+                                        const PreprocessCapabilities& capabilities,
+                                        bool image_ingress) {
   PreprocessPlannerResult out;
   out.resolved_plan.requested = options.preprocess;
   PreprocessOptions effective = options.preprocess;
@@ -788,9 +789,6 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
                                              effective.preset == NormalizePreset::COCO_YOLO;
   bool normalize_enabled =
       resolve_step_enabled(effective.normalize.enable, normalize_requested_or_preset);
-  out.normalize_auto_without_config = effective.enable != AutoFlag::Off &&
-                                      effective.normalize.enable == AutoFlag::Auto &&
-                                      !normalize_requested_or_preset;
 
   InputKind kind = effective.kind;
   if (kind == InputKind::Auto) {
@@ -819,6 +817,17 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
 
   bool quant_enabled = resolve_step_enabled(effective.quantize.enable, tensor_auto_quant);
   bool tess_enabled = resolve_step_enabled(effective.tessellate.enable, tensor_auto_tess);
+
+  // Image ingress defaults to pixels/255 (mean 0, stddev 1); raw-pixel models set Off.
+  // Fixed arithmetic has no implied /255, so this default supplies a missing factor.
+  if (image_ingress && kind == InputKind::Image && effective.enable != AutoFlag::Off &&
+      effective.normalize.enable == AutoFlag::Auto && !normalize_requested_or_preset &&
+      !quant_enabled && !tess_enabled) {
+    normalize_enabled = true;
+    out.normalize_auto_without_config = true;
+    if (fixed_arithmetic && !effective.rescale_factor)
+      effective.rescale_factor = 1.0f / 255.0f;
+  }
 
   bool enabled = true;
   if (effective.enable == AutoFlag::Off) {

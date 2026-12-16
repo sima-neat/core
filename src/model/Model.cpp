@@ -4274,21 +4274,21 @@ internal::PreprocessPlannerResult build_preprocess_plan(const std::string& tar_g
   internal::ModelPack capability_pack(tar_gz);
   const internal::PreprocessCapabilities capabilities =
       internal::inspect_preprocess_capabilities(capability_pack);
-  internal::PreprocessPlannerResult plan = internal::plan_preprocess(options, capabilities);
-
-  const internal::RouteCapability capability =
-      internal::extract_route_capability(capability_pack, plan);
+  const internal::RouteCapability capability = internal::extract_route_capability(capability_pack);
   const internal::ModelSemantics model_semantics = internal::build_model_semantics(capability_pack);
+  // The route is planned from the requested options; its ingress decides the image defaults.
   internal::SessionRoutePlan session_route_plan =
       internal::build_route_plan(options, model_semantics, &capability, &capability_pack);
+  internal::PreprocessPlannerResult plan = internal::plan_preprocess(
+      options, capabilities, route_uses_image_ingress(session_route_plan));
   const internal::RouteSelection route = internal::plan_route_selection(options, plan, capability);
   if (route.ambiguous) {
     session_route_plan.diagnostics.push_back("route-ambiguous=" + route.ambiguity_reason);
   }
-  if (route_uses_image_ingress(session_route_plan) && plan.normalize_auto_without_config) {
-    plan.resolved_plan.warnings.push_back(
-        "preprocess.normalize=Auto resolved Off. If your model expects normalized input, set "
-        "preprocess.normalize.enable=On or choose a preprocess.preset.");
+  if (plan.normalize_auto_without_config) {
+    session_route_plan.diagnostics.push_back(
+        "preprocess.normalize=Auto resolved On for image input. For models trained on raw "
+        "[0,255] pixels, set preprocess.normalize.enable=Off.");
   }
   if (options.decode_type == BoxDecodeType::EdgeTamTrack && session_route_plan.boxdecode_selected) {
     // EdgeTAM tracking: the raw outputs are exactly what the same Model returns without BoxDecode.

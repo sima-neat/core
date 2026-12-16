@@ -95,7 +95,7 @@ struct PreprocessPlannerResult {
   int modelpack_max_width = 0;
   int modelpack_max_height = 0;
   int modelpack_max_depth = 0;
-  // Effective Auto intent, retained for diagnostics after image-route selection.
+  // Unconfigured normalize Auto resolved On for image ingress; reported by planner diagnostics.
   bool normalize_auto_without_config = false;
   bool normalize = false;
   std::vector<float> mean;
@@ -103,7 +103,9 @@ struct PreprocessPlannerResult {
 };
 
 PreprocessCapabilities inspect_preprocess_capabilities(const ModelPack& pack);
+// image_ingress: the selected route starts with Preproc, where normalize Auto resolves On.
 PreprocessPlannerResult plan_preprocess(const Model::Options& options,
-                                        const PreprocessCapabilities& capabilities);
+                                        const PreprocessCapabilities& capabilities,
+                                        bool image_ingress);
 
 } // namespace simaai::neat::internal

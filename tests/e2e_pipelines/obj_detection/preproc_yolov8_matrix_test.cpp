@@ -2,7 +2,9 @@
 #include "gst/GstInit.h"
 #include "model/Model.h"
 #include "model/internal/ModelInternal.h"
+#include "nodes/sima/Preproc.h"
 #include "pipeline/StageRun.h"
+#include "pipeline/TensorAdapters.h"
 #include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/RenderedMlaContractQuery.h"
 #include "pipeline/internal/TensorTransfer.h"
@@ -737,6 +739,39 @@ simaai::neat::PreprocessRuntimeMeta require_preprocess_meta(const simaai::neat::
 #endif
 }
 
+// A copy of the tensor whose preprocess metadata differs only in preproc_normalize=false. The
+// copy keeps the segmented memory that the standalone BoxDecode stage requires.
+simaai::neat::Tensor copy_with_normalize_cleared(const simaai::neat::Tensor& tensor,
+                                                 const std::string& label) {
+#if !SIMA_HAS_SIMAAI_POOL
+  (void)tensor;
+  skip_test_exception(label + ": simaai pool/meta unavailable");
+  return {};
+#else
+  const auto holder = simaai::neat::pipeline_internal::holder_from_tensor(tensor);
+  auto* sample = static_cast<GstSample*>(holder.get());
+  require(sample != nullptr && GST_IS_SAMPLE(sample), label + ": holder is not a GstSample");
+  GstBuffer* source = gst_sample_get_buffer(sample);
+  require(source != nullptr, label + ": sample has no GstBuffer");
+  auto meta = simaai::neat::read_simaai_preprocess_meta(source);
+  require(meta.has_value(), label + ": missing preprocess metadata");
+  GstBuffer* copied = gst_buffer_copy(source);
+  require(copied != nullptr, label + ": failed to copy the GstBuffer");
+  meta->normalize = false;
+  require(simaai::neat::write_simaai_preprocess_meta(copied, *meta),
+          label + ": failed to write preprocess metadata");
+  const GstStructure* info = gst_sample_get_info(sample);
+  GstSample* copied_sample =
+      gst_sample_new(copied, gst_sample_get_caps(sample), gst_sample_get_segment(sample),
+                     info ? gst_structure_copy(info) : nullptr);
+  gst_buffer_unref(copied);
+  require(copied_sample != nullptr, label + ": failed to build the copied GstSample");
+  auto out = simaai::neat::from_gst_sample(copied_sample);
+  gst_sample_unref(copied_sample);
+  return out;
+#endif
+}
+
 struct AccuracyResult {
   bool ok = false;
   std::string note;
@@ -767,73 +802,80 @@ simaai::neat::Tensor make_model_input_tensor(const cv::Mat& input_frame,
   return simaai::neat::tensor_from_cv_mat(input_frame, src_opt, where);
 }
 
-AccuracyResult run_boxdecode_accuracy(simaai::neat::Model& model, const cv::Mat& input_frame,
-                                      const simaai::neat::Model::Options& opt,
-                                      const std::string& model_id) {
+// Runs the Model with BoxDecode on one frame and returns the decoded boxes.
+std::vector<objdet::Box> run_boxdecode(simaai::neat::Model& model, const cv::Mat& input_frame,
+                                       const simaai::neat::Model::Options& opt,
+                                       const std::string& model_id) {
+  constexpr int kTopk = 100;
+  const simaai::neat::Tensor input_tensor =
+      make_model_input_tensor(input_frame, model, opt, "preproc_yolov8_matrix_test:accuracy");
+  simaai::neat::Model::Runner runner = model.build(simaai::neat::TensorList{input_tensor});
+  require(static_cast<bool>(runner), "runner build failed for " + model_id);
+  require(runner.push(simaai::neat::TensorList{input_tensor}),
+          "runner push failed for " + model_id);
+  simaai::neat::Sample outputs = runner.pull(120000);
+  require(outputs.size() == 1U, "runner output size mismatch for " + model_id);
+  simaai::neat::Sample result = outputs.front();
+
+  std::vector<uint8_t> payload;
+  std::string err;
+  if (!objdet::extract_bbox_payload(result, payload, err)) {
+    throw std::runtime_error("bbox_extract_failed model=" + model_id +
+                             " err=" + sima_yolov8_test::sanitize_note(err));
+  }
+  return objdet::parse_boxes_strict(payload, input_frame.cols, input_frame.rows, kTopk, false);
+}
+
+AccuracyResult match_people_boxes(const std::vector<objdet::Box>& boxes,
+                                  const std::string& model_id) {
   AccuracyResult out;
   constexpr float kMinScore = 0.52f;
   constexpr float kMinIou = 0.30f;
-  constexpr int kTopk = 100;
-
-  try {
-    const simaai::neat::Tensor input_tensor =
-        make_model_input_tensor(input_frame, model, opt, "preproc_yolov8_matrix_test:accuracy");
-    simaai::neat::Model::Runner runner = model.build(simaai::neat::TensorList{input_tensor});
-    require(static_cast<bool>(runner), "runner build failed for " + model_id);
-    require(runner.push(simaai::neat::TensorList{input_tensor}),
-            "runner push failed for " + model_id);
-    simaai::neat::Sample outputs = runner.pull(120000);
-    require(outputs.size() == 1U, "runner output size mismatch for " + model_id);
-    simaai::neat::Sample result = outputs.front();
-
-    std::vector<uint8_t> payload;
-    std::string err;
-    if (!objdet::extract_bbox_payload(result, payload, err)) {
-      out.note =
-          "bbox_extract_failed model=" + model_id + " err=" + sima_yolov8_test::sanitize_note(err);
-      return out;
-    }
-
-    const std::vector<objdet::Box> boxes =
-        objdet::parse_boxes_strict(payload, input_frame.cols, input_frame.rows, kTopk, false);
-    const std::vector<objdet::ExpectedBox> expected_boxes = objdet::expected_people_boxes();
-    const objdet::MatchResult match =
-        objdet::match_expected_boxes(boxes, expected_boxes, kMinScore, kMinIou);
-    if (!match.ok) {
-      float best_person_iou = 0.0f;
-      int person_candidates = 0;
-      for (const auto& box : boxes) {
-        if (box.class_id != 0 || box.score < kMinScore) {
+  const std::vector<objdet::ExpectedBox> expected_boxes = objdet::expected_people_boxes();
+  const objdet::MatchResult match =
+      objdet::match_expected_boxes(boxes, expected_boxes, kMinScore, kMinIou);
+  if (!match.ok) {
+    float best_person_iou = 0.0f;
+    int person_candidates = 0;
+    for (const auto& box : boxes) {
+      if (box.class_id != 0 || box.score < kMinScore) {
+        continue;
+      }
+      person_candidates += 1;
+      for (const auto& expected_box : expected_boxes) {
+        if (expected_box.class_id != 0) {
           continue;
         }
-        person_candidates += 1;
-        for (const auto& expected_box : expected_boxes) {
-          if (expected_box.class_id != 0) {
-            continue;
-          }
-          best_person_iou =
-              std::max(best_person_iou,
-                       objdet::box_iou_xyxy(expected_box.x1, expected_box.y1, expected_box.x2,
-                                            expected_box.y2, box.x1, box.y1, box.x2, box.y2));
-        }
+        best_person_iou = std::max(
+            best_person_iou, objdet::box_iou_xyxy(expected_box.x1, expected_box.y1, expected_box.x2,
+                                                  expected_box.y2, box.x1, box.y1, box.x2, box.y2));
       }
-      if (person_candidates > 0 && best_person_iou >= 0.25f) {
-        out.ok = true;
-        out.outputs = 1;
-        out.note = "coarse_ok best_person_iou=" + std::to_string(best_person_iou) +
-                   " strict=" + sima_yolov8_test::sanitize_note(match.note);
-        return out;
-      }
-      out.note =
-          "bbox_mismatch model=" + model_id + " " + sima_yolov8_test::sanitize_note(match.note);
+    }
+    if (person_candidates > 0 && best_person_iou >= 0.25f) {
+      out.ok = true;
+      out.outputs = 1;
+      out.note = "coarse_ok best_person_iou=" + std::to_string(best_person_iou) +
+                 " strict=" + sima_yolov8_test::sanitize_note(match.note);
       return out;
     }
-
-    out.ok = true;
-    out.outputs = 1;
-    out.note = "ok";
+    out.note =
+        "bbox_mismatch model=" + model_id + " " + sima_yolov8_test::sanitize_note(match.note);
     return out;
+  }
+
+  out.ok = true;
+  out.outputs = 1;
+  out.note = "ok";
+  return out;
+}
+
+AccuracyResult run_boxdecode_accuracy(simaai::neat::Model& model, const cv::Mat& input_frame,
+                                      const simaai::neat::Model::Options& opt,
+                                      const std::string& model_id) {
+  try {
+    return match_people_boxes(run_boxdecode(model, input_frame, opt, model_id), model_id);
   } catch (const std::exception& e) {
+    AccuracyResult out;
     out.note = "run_error model=" + model_id + " err=" + sima_yolov8_test::sanitize_note(e.what());
     return out;
   }
@@ -848,6 +890,92 @@ cv::Mat prepare_model_input_frame(const cv::Mat& frame_bgr,
     return frame_rgb;
   }
   return frame_bgr;
+}
+
+// Without a preset or statistics, normalize Auto must configure exactly what On configures:
+// the same Preproc stage and output, normalized metadata and, with accuracy, the same boxes.
+void run_unpreset_normalize_case(const fs::path& tar_path, const cv::Mat& model_input,
+                                 const simaai::neat::Model::Options& forced_opt,
+                                 bool accuracy_enabled, const std::string& model_id) {
+  using simaai::neat::AutoFlag;
+  struct Run {
+    simaai::neat::PreprocOptions stage;
+    bool tiled = false;
+    std::vector<uint8_t> output;
+    std::vector<objdet::Box> boxes;
+  };
+  const auto run = [&](AutoFlag normalize) {
+    simaai::neat::Model::Options opt = forced_opt;
+    opt.preprocess.preset = simaai::neat::NormalizePreset::None;
+    opt.preprocess.normalize = {};
+    opt.preprocess.normalize.enable = normalize;
+    const std::string label = model_id + " unpreset normalize=" + auto_flag_name(normalize);
+    simaai::neat::Model model(tar_path.string(), opt);
+    require(model.resolved_preprocess_plan().effective.normalize.enable == AutoFlag::On,
+            label + ": normalization must resolve On");
+    Run out{simaai::neat::PreprocOptions(model)};
+    const simaai::neat::TensorList pre =
+        simaai::neat::stages::Preproc(std::vector<cv::Mat>{model_input}, model);
+    require(pre.size() == 1U, label + ": Preproc should return exactly one tensor");
+    // Tiled payloads carry tile padding, which is not part of the logical output.
+    out.tiled = pre.front().has_tiled_storage();
+    if (!out.tiled)
+      out.output = pre.front().copy_dense_bytes_tight();
+    const simaai::neat::TensorList infer = simaai::neat::stages::Infer(pre, model);
+    require(infer.size() == 1U, label + ": Infer should return exactly one tensor");
+    require(require_preprocess_meta(infer.front(), label).normalize,
+            label + ": runtime normalize metadata must be set");
+    // The Model's BoxDecode expects normalized input: a copy whose metadata claims raw pixels
+    // is refused before decoding. The accuracy run below decodes the matching metadata.
+    simaai::neat::stages::BoxDecodeOptions box_opt(simaai::neat::BoxDecodeType::YoloV8);
+    box_opt.detection_threshold = 0.52;
+    box_opt.nms_iou_threshold = 0.5;
+    box_opt.top_k = 100;
+    const simaai::neat::Tensor raw_claim = copy_with_normalize_cleared(infer.front(), label);
+    bool refused = false;
+    try {
+      (void)simaai::neat::stages::BoxDecode(simaai::neat::Sample{simaai::neat::sample_from_tensors(
+                                                simaai::neat::TensorList{raw_claim})},
+                                            model, box_opt);
+    } catch (const std::exception& e) {
+      refused = true;
+      require_contains(e.what(), "preproc_normalize",
+                       label + ": the refusal must name preproc_normalize");
+    }
+    require(refused, label + ": BoxDecode must refuse metadata without normalization");
+    if (accuracy_enabled) {
+      out.boxes = run_boxdecode(model, model_input, opt, label);
+      const AccuracyResult acc = match_people_boxes(out.boxes, label);
+      require(acc.ok, "accuracy mismatch for " + label + ": " + acc.note);
+    }
+    return out;
+  };
+  const Run auto_run = run(AutoFlag::Auto);
+  const Run on_run = run(AutoFlag::On);
+  const auto& a = auto_run.stage;
+  const auto& b = on_run.stage;
+  require(a.normalize && b.normalize && a.channel_mean == b.channel_mean &&
+              a.channel_stddev == b.channel_stddev &&
+              a.channel_mean == std::vector<float>{0.0f, 0.0f, 0.0f} &&
+              a.channel_stddev == std::vector<float>{1.0f, 1.0f, 1.0f} &&
+              a.output_dtype == b.output_dtype && a.q_scale == b.q_scale && a.q_zp == b.q_zp &&
+              a.rescale_factor == b.rescale_factor && !a.rescale_factor.has_value(),
+          "normalize Auto and On must configure the same Preproc stage for " + model_id);
+  require(auto_run.tiled == on_run.tiled && auto_run.output == on_run.output,
+          "normalize Auto and On must produce the same Preproc output for " + model_id);
+  require(auto_run.boxes.size() == on_run.boxes.size(),
+          "normalize Auto and On must detect the same number of boxes for " + model_id);
+  for (std::size_t i = 0; i < auto_run.boxes.size(); ++i) {
+    const auto& x = auto_run.boxes[i];
+    const auto& y = on_run.boxes[i];
+    require(x.class_id == y.class_id && x.score == y.score && x.x1 == y.x1 && x.y1 == y.y1 &&
+                x.x2 == y.x2 && x.y2 == y.y2,
+            "normalize Auto and On must detect the same boxes for " + model_id + " at box " +
+                std::to_string(i));
+  }
+  std::cout << "PREPROC_MATRIX_UNPRESET model=" << model_id << " tiled=" << (auto_run.tiled ? 1 : 0)
+            << " compared_bytes=" << auto_run.output.size() << " boxes=" << auto_run.boxes.size()
+            << "\n";
 }
 
 void run_model_case(const fs::path& tar_path, const cv::Mat& frame_bgr, bool accuracy_enabled) {
@@ -936,6 +1064,7 @@ void run_model_case(const fs::path& tar_path, const cv::Mat& frame_bgr, bool acc
     acc = run_boxdecode_accuracy(*forced_model, model_input, forced_opt, model_id);
     require(acc.ok, "accuracy mismatch for " + model_id + ": " + acc.note);
   }
+  run_unpreset_normalize_case(tar_path, model_input, forced_opt, accuracy_enabled, model_id);
 
   std::cout << "PREPROC_MATRIX model=" << model_id << " inferred{family=" << expected.family
             << ",quant=" << (expected.quantize ? 1 : 0) << ",tess=" << (expected.tessellate ? 1 : 0)
