@@ -164,6 +164,22 @@ void require_upstream_caps_diagnostics() {
   const std::string jpeg_no_rate = caps_refusal_text("image/jpeg,width=64,height=64");
   require_contains(jpeg_no_rate, kAdvice, "encoded caps without a frame rate should be named");
 
+  // A long codec_data pushes the rate past the display limit; the decision uses the caps.
+  std::string codec_data;
+  for (int i = 0; i < 2200; ++i)
+    codec_data += "01";
+  const std::string long_caps =
+      "video/x-h264,stream-format=avc,alignment=au,width=64,height=64,codec_data=(buffer)" +
+      codec_data;
+  const std::string long_missing = caps_refusal_text(long_caps + ",framerate=0/1");
+  require_contains(long_missing, "<truncated>", "the long caps should be cut for display");
+  require(long_missing.find("framerate=") == std::string::npos,
+          "the rate should lie past the display limit in this check");
+  require_contains(long_missing, kAdvice, "a rate past the display limit should still be found");
+  const std::string long_present = caps_refusal_text(long_caps + ",framerate=30/1");
+  require(long_present.find(kAdvice) == std::string::npos,
+          "a rate past the display limit must not be mistaken for a missing one");
+
   const std::string other_reason = caps_refusal_text(std::string(kH264Caps) + ",framerate=30/1");
   require_contains(other_reason, "Upstream caps: video/x-h264",
                    "a refusal for another reason should still show the caps");
