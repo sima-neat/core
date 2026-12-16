@@ -214,7 +214,7 @@ Webカメラは、JPEGの終了マーカーの後にバイトを付け足すこ�
 | `sent no usable MJPEG frame` | NeatがデコードできないJPEG（4:4:4サンプリングなど）をカメラが送っているか、フレームがまったく届いていません。 |
 | `is no longer /dev/videoN` | グラフの作成後に、カメラが抜かれたか、移動されたか、番号が変わりました。`UsbCameraInput` をもう一度呼び出してください。 |
 | `is not at '/dev/videoN' as its UsbCameraInfo says` | `usb_camera_info` の呼び出し後に、カメラが抜かれたか、移動されたか、番号が変わったか、またはその情報が別のカメラのものです。`usb_camera_info` をもう一度呼び出し、新しい情報を渡してください。 |
-| `cannot decode the JPEG frames of UsbCameraInput '...'` | `SimaDecode` の `out_format` がカメラの JPEG のサンプリングと一致していません。`usb_camera_info().decoded_format` に設定し、`raw_output` はオンのままにして、モデルの `preprocess.color_convert.input_format` もそれに合わせてください。 |
+| `cannot decode the JPEG frames of UsbCameraInput '...'` | `SimaDecode` がカメラの JPEG をその出力にデコードできません。`raw_output` がオンのときは、`out_format` がカメラのサンプリングと一致している必要があります。`raw_output` がオフのときは、デコーダーがまず NV12 を書き出すため、I420 以外のすべての `out_format` に 4:2:0 の JPEG が必要です。`out_format` は `usb_camera_info().decoded_format` に設定し、`raw_output` はオンのままにして、モデルの `preprocess.color_convert.input_format` もそれに合わせてください。 |
 | `has no YUYV mode 640x480 at 30/1 fps; YUYV modes: ...` | 一覧にあるYUYVモードを選んでください。 |
 | `has no YUYV capture node` | カメラはYUYVを送りません。MJPEGをキャプチャーしてください。 |
 | `YUYV requires an even width` | 幅が偶数のYUYVモードを選んでください。 |
