@@ -1,9 +1,12 @@
 // In-place updates preserve the meta, structure and sequence number.
 // Shared direct writes fail without GLib criticals, and copies own independent structures.
+#include "gst/GstSampleAttributes.h"
 #include "nodes/io/Input.h"
 #include "pipeline/graph/internal/GraphBuildInternal.h"
 #include "pipeline/graph/internal/GraphTestHooks.h"
 #include "pipeline/internal/InputStreamUtil.h"
+#include "pipeline/internal/SampleUtil.h"
+#include "pipeline/internal/TensorUtil.h"
 #include "pipeline/internal/EnvUtil.h"
 #include "pipeline/internal/UxLogging.h"
 #include "model_archive_test_utils.h"
@@ -149,6 +152,28 @@ std::vector<Writer> writers() {
                      uint64_field(b, "timestamp") == 3000,
                  "update_simaai_meta_fields fields");
        }},
+      {"ensure_sima_meta_fields",
+       [](GstBuffer* b) {
+         Sample bundle;
+         bundle.frame_id = 0;
+         bundle.input_seq = 12;
+         bundle.stream_id = "cam2";
+         Sample field;
+         field.input_seq = 16;
+         field.orig_input_seq = 0;
+         return ensure_sima_meta_fields(b, bundle, &field, "boxes") != nullptr;
+       },
+       [](GstBuffer* b) {
+         require(int64_field(b, "frame-id") == 0 && int64_field(b, "input-seq") == 12 &&
+                     int64_field(b, "orig-input-seq") == 0 &&
+                     string_field(b, "stream-id") == "cam2" &&
+                     string_field(b, "orig-stream-id") == "cam2" &&
+                     string_field(b, "buffer-name") == "boxes" &&
+                     string_field(b, "origin_stage_id") == "boxes" &&
+                     int64_field(b, "buffer-id") == 0 && int64_field(b, "buffer-offset") == 32 &&
+                     uint64_field(b, "timestamp") == 1000,
+                 "bundle field identity or physical defaults");
+       }},
       {"write_simaai_preprocess_meta",
        [](GstBuffer* b) { return write_simaai_preprocess_meta(b, preprocess_meta()); },
        [](GstBuffer* b) {
@@ -187,6 +212,15 @@ guint meta_count(GstBuffer* buffer) {
   return count;
 }
 
+Sample tensor_field(GstBuffer* buffer) {
+  g_autoptr(GstSample) sample = gst_sample_new(buffer, nullptr, nullptr, nullptr);
+  Tensor tensor;
+  tensor.dtype = TensorDType::UInt8;
+  tensor.shape = {4, 4};
+  tensor.storage = pipeline_internal::make_gst_sample_storage(sample);
+  return sample_from_tensors({tensor});
+}
+
 // Before registration nothing is found or added; the accessor must not cache
 // that answer, so the same calls succeed once GstSimaMeta is registered.
 void unregistered_then_registered() {
@@ -201,7 +235,23 @@ void unregistered_then_registered() {
               header_times(buffer.get()) == HeaderTimes{2000, 1900, 33} &&
               meta_count(buffer.get()) == 0,
           "a writable header must still receive timing before GstSimaMeta is registered");
+  const gchar* tags[] = {nullptr};
+  require(gst_meta_register_custom("GstSimaSampleMeta", tags, nullptr, nullptr, nullptr),
+          "sample list registration");
+  auto source = plain_buffer();
+  const auto bundle = make_bundle_sample({tensor_field(source.get())});
+  const auto refs = GST_MINI_OBJECT_REFCOUNT_VALUE(source.get());
+  GLogCounter logs;
+  std::string err;
+  auto holder = pipeline_internal::make_sample_holder_from_bundle(bundle, &err);
+  require(!holder && err == "Sample outer metadata write failed",
+          "missing registration must refuse outer identity: " + err);
+  require(!pipeline_internal::make_sample_holder_from_bundle(bundle, nullptr) &&
+              GST_MINI_OBJECT_REFCOUNT_VALUE(source.get()) == refs && logs.count() == 0,
+          "refusal without diagnostics leaked or logged");
   register_sima_meta();
+  holder = pipeline_internal::make_sample_holder_from_bundle(bundle, &err);
+  require(holder != nullptr, "holder did not recover after registration: " + err);
   GstStructure* s = sima_meta_structure_for_write(buffer.get(), SimaMetaWrite::AddIfMissing);
   require(s != nullptr && sima_meta_find(buffer.get()) != nullptr,
           "registered GstSimaMeta not found after an unregistered lookup");
@@ -212,6 +262,8 @@ void writable_writes_in_place() {
     for (const auto& writer : writers()) {
       auto buffer = sima_meta_buffer(fields);
       const auto before = sima_meta_identity(buffer.get());
+      gst_structure_set(before.structure, "buffer-id", G_TYPE_INT64, gint64(77), "buffer-offset",
+                        G_TYPE_INT64, gint64(32), nullptr);
       require(gst_buffer_is_writable(buffer.get()), "fixture buffer not writable");
       require(writer.write(buffer.get()), std::string(writer.name) + " refused a writable buffer");
       require(sima_meta_identity(buffer.get()) == before && before.count == 1,
@@ -309,7 +361,130 @@ void copy_is_independent() {
           "copy shares its GstSimaMeta structure with the original");
 }
 
-// Legacy writers materialise the compact frame header first, unchanged by #1867.
+void bundle_holder_identity() {
+  GLogCounter logs;
+  auto original = sima_meta_buffer(20);
+  set_header_times(original.get(), kOriginalTimes);
+  require(gst_internal::write_attributes(original.get(), {{"old", "value"}}), "seed attributes");
+  const auto before = sima_meta_identity(original.get());
+  const auto text = sima_meta_string(original.get());
+  auto fresh = plain_buffer();
+  auto bundle = make_bundle_sample({tensor_field(original.get()), tensor_field(fresh.get())});
+  bundle.frame_id = 21;
+  bundle.stream_id = "cam3";
+  bundle.attributes = {{"scope", "outer"}};
+  bundle.fields[0].segment_name = "boxes";
+  bundle.fields[0].stream_label = "label";
+  bundle.fields[0].input_seq = 0;
+  bundle.fields[1].stream_label = "scores";
+  bundle.fields[1].input_seq = 9;
+  bundle.fields[1].orig_input_seq = 8;
+  bundle.fields[1].attributes = {{"scope", "inner"}};
+  const auto refs = GST_MINI_OBJECT_REFCOUNT_VALUE(original.get());
+  std::string err;
+  for (bool zero_copy : {true, false}) {
+    auto holder = pipeline_internal::make_sample_holder_from_bundle(bundle, &err, zero_copy);
+    require(holder != nullptr, "bundle holder: " + err);
+    auto* outer = gst_sample_get_buffer(static_cast<GstSample*>(holder.get()));
+    auto* meta = gst_buffer_get_custom_meta(outer, "GstSimaSampleMeta");
+    const auto* list =
+        meta ? gst_structure_get_value(gst_custom_meta_get_structure(meta), "fields") : nullptr;
+    require(list && GST_VALUE_HOLDS_LIST(list) && gst_value_list_get_size(list) == 2,
+            "bundle list");
+    auto child = [&](guint index) {
+      const auto* entry = gst_value_get_structure(gst_value_list_get_value(list, index));
+      const auto* value = gst_structure_get_value(entry, "buffer");
+      require(value && GST_VALUE_HOLDS_BUFFER(value), "missing child buffer");
+      return gst_value_get_buffer(value);
+    };
+    auto* first = child(0);
+    auto* second = child(1);
+    auto check = [&](GstBuffer* b, const Sample& sample, const char* name, gint64 seq,
+                     gint64 orig) {
+      gst_internal::GstSampleAttributes attrs;
+      gst_internal::read_attributes(b, &attrs);
+      require(sima_meta_identity(b).count == 1 && int64_field(b, "frame-id") == 21 &&
+                  string_field(b, "stream-id") == "cam3" &&
+                  string_field(b, "buffer-name") == name && int64_field(b, "input-seq") == seq &&
+                  int64_field(b, "orig-input-seq") == orig && attrs == sample.attributes,
+              std::string("identity or attributes: ") + name);
+    };
+    check(outer, bundle, "bundle", 21, 21);
+    check(first, bundle.fields[0], "boxes", 0, 0);
+    check(second, bundle.fields[1], "scores", 9, 8);
+    require(!gst_structure_has_field(sima_meta_identity(second).structure, "origin_stage_id"),
+            "invented origin on fresh field");
+    require(first != original.get() && sima_meta_identity(original.get()) == before &&
+                sima_meta_string(original.get()) == text && !sima_meta_find(fresh.get()),
+            "bundle changed its inputs");
+    if (zero_copy) {
+      auto* memory = gst_buffer_peek_memory(original.get(), 0);
+      require(string_field(first, "origin_stage_id") == "boxes" &&
+                  header_times(first) == kOriginalTimes &&
+                  gst_buffer_peek_memory(first, 0) == memory &&
+                  gst_buffer_peek_memory(outer, 0) == memory &&
+                  gst_buffer_get_n_meta(outer, GST_PARENT_BUFFER_META_API_TYPE) == 2,
+              "bundle lost field origin, timestamps, memory or parents");
+    }
+  }
+  {
+    auto tensor_set = bundle.fields[0];
+    tensor_set.frame_id = 42;
+    auto holder = pipeline_internal::make_sample_holder_from_bundle(tensor_set, &err);
+    require(holder != nullptr, "tensor-set holder: " + err);
+    auto* outer = gst_sample_get_buffer(static_cast<GstSample*>(holder.get()));
+    auto* parent = gst_buffer_get_parent_buffer_meta(outer);
+    require(parent && parent->buffer == original.get() &&
+                gst_buffer_peek_memory(outer, 0) == gst_buffer_peek_memory(original.get(), 0) &&
+                string_field(outer, "buffer-name") == "bundle" &&
+                int64_field(outer, "frame-id") == 42 && sima_meta_string(original.get()) == text,
+            "tensor set lost parent, memory or outer identity");
+  }
+  require(GST_MINI_OBJECT_REFCOUNT_VALUE(original.get()) == refs && logs.count() == 0,
+          "bundle leaked references or logged warnings");
+}
+
+void bundle_defaults() {
+  require(!ensure_sima_meta_fields(nullptr, {}, nullptr, "bundle"), "null identity target");
+  auto buffer = plain_buffer();
+  auto* b = buffer.get();
+  Sample field;
+  field.stream_id = "ignored";
+  auto* s = ensure_sima_meta_fields(b, {}, &field, "field");
+  require(s && s == sima_meta_identity(b).structure &&
+              !gst_structure_has_field(s, "origin_stage_id"),
+          "fresh field should have no origin");
+  const auto frame = int64_field(b, "frame-id");
+  require(frame >= 0 && int64_field(b, "input-seq") == frame &&
+              int64_field(b, "orig-input-seq") == frame && string_field(b, "stream-id") == "0" &&
+              string_field(b, "orig-stream-id") == "0" &&
+              string_field(b, "buffer-name") == "field" && int64_field(b, "buffer-id") == 0 &&
+              int64_field(b, "buffer-offset") == 0 && uint64_field(b, "timestamp") == 0,
+          "missing bundle defaults");
+
+  gst_structure_set(s, "stream-id", G_TYPE_STRING, "kept", "input-seq", G_TYPE_INT64, gint64(5),
+                    "orig-input-seq", G_TYPE_INT64, gint64(3), "origin_stage_id", G_TYPE_STRING,
+                    "source", "origin_output_slot", G_TYPE_INT, 4, nullptr);
+  gst_structure_remove_field(s, "orig-stream-id");
+  int slot = -1;
+  require(ensure_sima_meta_fields(b, {}, nullptr, "bundle") == s &&
+              int64_field(b, "frame-id") == frame && int64_field(b, "input-seq") == 5 &&
+              int64_field(b, "orig-input-seq") == 3 &&
+              string_field(b, "orig-stream-id") == "kept" &&
+              string_field(b, "origin_stage_id") == "source" &&
+              gst_structure_get_int(s, "origin_output_slot", &slot) && slot == 4,
+          "outer write changed existing identity");
+  Sample bundle;
+  bundle.orig_input_seq = 0;
+  field.input_seq = 8;
+  field.orig_input_seq = 6;
+  require(ensure_sima_meta_fields(b, bundle, &field, "field") == s &&
+              int64_field(b, "input-seq") == 8 && int64_field(b, "orig-input-seq") == 0 &&
+              gst_structure_get_int(s, "origin_output_slot", &slot) && slot == 4,
+          "field write ignored original sequence override or changed output slot");
+}
+
+// Legacy writers materialise the compact frame header first.
 void compact_header_path() {
   using namespace simaai::gst;
   std::string error;
@@ -331,10 +506,54 @@ void compact_header_path() {
               sima_meta_identity(writable.get()).count == 1,
           "materialised GstSimaMeta lost the compact frame facts");
 
+  GLogCounter logs;
+  Sample field;
+  field.frame_id = 999;
+  auto compact = make();
+  auto* s = ensure_sima_meta_fields(compact.get(), {}, &field, "field");
+  require(s && !tensor_buffer_frame_metadata(compact.get(), &error) && error.empty() &&
+              sima_meta_identity(compact.get()).count == 1 &&
+              int64_field(compact.get(), "frame-id") == 987 &&
+              string_field(compact.get(), "stream-id") == "cam0" &&
+              !gst_structure_has_field(s, "origin_stage_id"),
+          "compact field identity");
+
+  auto mixed = make();
+  require(gst_buffer_add_custom_meta(mixed.get(), "GstSimaMeta"), "mixed frame fixture");
+  const auto before = sima_meta_identity(mixed.get());
+  const auto text = sima_meta_string(mixed.get());
+  std::string detail;
+  try {
+    (void)ensure_sima_meta_fields(mixed.get(), {}, &field, "field");
+  } catch (const std::runtime_error& e) {
+    detail = e.what();
+  }
+  require(!detail.empty() && sima_meta_identity(mixed.get()) == before &&
+              sima_meta_string(mixed.get()) == text,
+          "mixed frame accepted or changed");
+
+  auto malformed = tensor_field(mixed.get());
+  const auto refs = GST_MINI_OBJECT_REFCOUNT_VALUE(mixed.get());
+  require(!ensure_sima_meta_fields(mixed.get(), {}, &field, "field"),
+          "a shared buffer must be refused before compact validation");
+  auto holder = pipeline_internal::make_sample_holder_from_bundle(malformed, &error);
+  require(!holder && error.find(detail) != std::string::npos &&
+              !pipeline_internal::make_sample_holder_from_bundle(malformed, nullptr) &&
+              GST_MINI_OBJECT_REFCOUNT_VALUE(mixed.get()) == refs,
+          "mixed outer: " + error);
+  error.clear();
+  auto bundle = make_bundle_sample({tensor_field(writable.get()), malformed});
+  holder = pipeline_internal::make_sample_holder_from_bundle(bundle, &error);
+  require(!holder && error.starts_with("Sample field metadata write failed: ") &&
+              error.find(detail) != std::string::npos,
+          "mixed second field: " + error);
+  error.clear();
+
   auto shared = make();
   set_header_times(shared.get(), kOriginalTimes);
   GstBufferPtr observer(gst_buffer_ref(shared.get()), gst_buffer_unref);
-  require(!write_sample_timing_to_gst_buffer(shared.get(), timing()) &&
+  require(!ensure_sima_meta_fields(shared.get(), {}, &field, "field") && logs.count() == 0 &&
+              !write_sample_timing_to_gst_buffer(shared.get(), timing()) &&
               write_sample_timing_to_gst_buffer(shared.get(), {}) &&
               !sima_meta_find(observer.get()),
           "legacy writer materialised or mishandled a shared compact buffer");
@@ -559,9 +778,11 @@ RUN_TEST("unit_sima_meta_in_place_test", ([] {
                    "could not isolate metadata-only GStreamer plugin discovery");
            gst_init(nullptr, nullptr);
            unregistered_then_registered();
-           writable_writes_in_place();
            shared_buffer_refused();
+           writable_writes_in_place();
            copy_is_independent();
+           bundle_holder_identity();
+           bundle_defaults();
            compact_header_path();
            source_probe_keeps_structure();
            shared_source_probe_keeps_observer();
