@@ -1025,6 +1025,7 @@ set(E2E_TESTS
   udp_output_loopback_integration_test
   multipart_header_capture_http_e2e_test
   multipart_header_capture_decode_e2e_test
+  video_input_source_fps_test
 )
 
 foreach(test ${E2E_TESTS})
@@ -3227,6 +3228,7 @@ set(SIMANEAT_DECODER_MEDIA_E2E_TESTS
   rtsp_encoded_boundary_caps_test
   rtsp_keyframe_frame_loss_test
   rtsp_pull_frame_test
+  video_input_source_fps_test
 )
 foreach(_simaneat_decoder_media_test IN LISTS SIMANEAT_DECODER_MEDIA_E2E_TESTS)
   if (TEST ${_simaneat_decoder_media_test})

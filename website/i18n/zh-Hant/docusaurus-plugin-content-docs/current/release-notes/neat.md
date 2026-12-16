@@ -17,6 +17,7 @@ SiMa.ai Neat Library 的版本資訊。
 - 若未明確指定 `dtype`，現在 `Tensor.from_list` 在整數轉換成 `Int32` 會溢位時，會引發 `ValueError`。請檢查顯示的索引並修正該值，或選擇能精確保留該值且受支援的資料類型。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions` 和 `Model::RouteOptions` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - 現在讀取 `Sample.tensor` 或 `Sample.tensors` 時，PyNeat 會複製張量的中繼資料。編輯中繼資料後，請將張量或清單指派回樣本的欄位。張量資料仍會共用。
+- `VideoInputGroupOptions` 在 ABI 8（`libsima_neat.so.8`）中新增了 `source_fps` 欄位；請使用相符的標頭重新建置 C++ 應用程式、外掛程式和 Python 繫結。若要開啟未宣告影格率的 MP4（`framerate=0/1`），請設定此欄位。caps 錯誤現在會顯示遭拒絕的 caps。
 
 ### 圖形輸出名稱 {#v070-graph-outputs}
 

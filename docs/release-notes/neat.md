@@ -17,6 +17,7 @@ Release notes for the SiMa.ai Neat Library.
 - Without an explicit `dtype`, `Tensor.from_list` now raises `ValueError` when an integer would overflow `Int32` during conversion. Check the reported index and correct the value or choose a supported data type that preserves it.
 - The Neat Library C++ ABI is now 8 (`libsima_neat.so.8`). `OutputOptions` and `Model::RouteOptions` gained fields. Rebuild C++ applications, plugins, and Python bindings with matching headers and runtime packages.
 - PyNeat now copies tensor metadata when you read `Sample.tensor` or `Sample.tensors`. After editing metadata, assign the tensor or list back to the sample. The tensor data remains shared.
+- `VideoInputGroupOptions` gained `source_fps` under ABI 8 (`libsima_neat.so.8`); rebuild C++ applications, plugins and Python bindings against matching headers. Set it to open an MP4 that declares no frame rate (`framerate=0/1`). A caps error now shows the caps that were refused.
 
 ### Graph output names {#v070-graph-outputs}
 

@@ -3,6 +3,7 @@
 #endif
 
 #include "gst/GstBusWatch.h"
+#include "gst/GstInit.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/gst/InputStreamInternal.h"
@@ -17,6 +18,8 @@
 #include <gst/gst.h>
 
 #include <chrono>
+#include <initializer_list>
+#include <memory>
 #include <string>
 #include <thread>
 #include <utility>
@@ -63,6 +66,173 @@ void require_drain_keeps_bus_error() {
   require(threw, "drain_bus discarded a bus ERROR before throw_if_bus_error");
 }
 
+struct PipelineDeleter {
+  void operator()(GstElement* pipeline) const {
+    gst_element_set_state(pipeline, GST_STATE_NULL);
+    gst_object_unref(pipeline);
+  }
+};
+using PipelinePtr = std::unique_ptr<GstElement, PipelineDeleter>;
+
+constexpr const char* kH264Caps =
+    "video/x-h264,stream-format=byte-stream,alignment=au,width=64,height=64";
+
+// Starts `launch`, pushes one buffer from each named appsrc and waits until the sinks have
+// prerolled, so every caps event has passed the element that will report the error.
+PipelinePtr run_until_prerolled(const std::string& launch,
+                                std::initializer_list<const char*> sources = {"src"}) {
+  GError* error = nullptr;
+  PipelinePtr pipeline(gst_parse_launch(launch.c_str(), &error));
+  const std::string parse_error = error ? error->message : "";
+  if (error)
+    g_error_free(error);
+  require(pipeline != nullptr && parse_error.empty(),
+          "could not create caps test pipeline: " + parse_error);
+  require(gst_element_set_state(pipeline.get(), GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "could not start caps test pipeline: " + launch);
+  for (const char* name : sources) {
+    GstElement* source = gst_bin_get_by_name(GST_BIN(pipeline.get()), name);
+    require(source != nullptr, std::string("missing appsrc ") + name);
+    GstBuffer* buffer = gst_buffer_new_allocate(nullptr, 16, nullptr);
+    GST_BUFFER_PTS(buffer) = 0;
+    GstFlowReturn ret = GST_FLOW_ERROR;
+    g_signal_emit_by_name(source, "push-buffer", buffer, &ret);
+    gst_buffer_unref(buffer);
+    gst_object_unref(source);
+    require(ret == GST_FLOW_OK, std::string("could not push a buffer from ") + name);
+  }
+  GstState state = GST_STATE_NULL;
+  require(gst_element_get_state(pipeline.get(), &state, nullptr, 30 * GST_SECOND) ==
+                  GST_STATE_CHANGE_SUCCESS &&
+              state == GST_STATE_PLAYING,
+          "caps test pipeline did not preroll: " + launch);
+  return pipeline;
+}
+
+// The error a decoder posts after it refused the caps offered on its sink pad.
+GstMessage* caps_refusal_from(GstElement* pipeline, const char* element,
+                              GstStructure* details = nullptr) {
+  GstElement* failing = gst_bin_get_by_name(GST_BIN(pipeline), element);
+  require(failing != nullptr, std::string("missing element ") + element);
+  GError* error =
+      g_error_new_literal(GST_STREAM_ERROR, GST_STREAM_ERROR_FORMAT, "Caps negotiation failed");
+  GstMessage* message =
+      details ? gst_message_new_error_with_details(GST_OBJECT(failing), error, "test", details)
+              : gst_message_new_error(GST_OBJECT(failing), error, "test");
+  g_error_free(error);
+  gst_object_unref(failing);
+  return message;
+}
+
+simaai::neat::pipeline_internal::RawGstError
+parse_caps_refusal(GstElement* pipeline, const char* element, GstStructure* details = nullptr) {
+  GstMessage* message = caps_refusal_from(pipeline, element, details);
+  auto raw = simaai::neat::pipeline_internal::parse_gst_error_message(message);
+  gst_message_unref(message);
+  return raw;
+}
+
+std::string caps_refusal_text(const std::string& upstream_caps) {
+  PipelinePtr pipeline = run_until_prerolled("appsrc name=src format=time caps=\"" + upstream_caps +
+                                             "\" ! identity name=dec ! fakesink");
+  auto diagnostic = simaai::neat::pipeline_internal::classify_gst_error(
+      parse_caps_refusal(pipeline.get(), "dec"));
+  require(diagnostic.error_code == simaai::neat::error_codes::kMediaCaps,
+          "a refused caps event must keep the media-caps code: " + diagnostic.error_code);
+  return simaai::neat::pipeline_internal::render_diagnostic_body(diagnostic, false);
+}
+
+// A caps error names the caps on the peer of the failing element's sink pad, and only an
+// encoded stream that declares no frame rate gets the source_fps advice.
+void require_upstream_caps_diagnostics() {
+  using namespace simaai::neat;
+  using namespace simaai::neat::pipeline_internal;
+  constexpr const char* kAdvice = "The stream declares no frame rate";
+
+  const std::string missing_rate = caps_refusal_text(std::string(kH264Caps) + ",framerate=0/1");
+  require_contains(missing_rate, "Upstream caps: video/x-h264",
+                   "a caps error should show the refused caps");
+  require_contains(missing_rate, "framerate=(fraction)0/1",
+                   "a caps error should show the refused frame rate");
+  require_contains(missing_rate, kAdvice, "a missing frame rate should be named");
+  require_contains(missing_rate, "source_fps", "a missing frame rate should name source_fps");
+  require(missing_rate.find("Upstream caps") < missing_rate.find(kAdvice) &&
+              missing_rate.find(kAdvice) <
+                  missing_rate.find("Configure both stages to use compatible formats"),
+          "the frame-rate advice should be the first action:\n" + missing_rate);
+
+  const std::string jpeg_no_rate = caps_refusal_text("image/jpeg,width=64,height=64");
+  require_contains(jpeg_no_rate, kAdvice, "encoded caps without a frame rate should be named");
+
+  const std::string other_reason = caps_refusal_text(std::string(kH264Caps) + ",framerate=30/1");
+  require_contains(other_reason, "Upstream caps: video/x-h264",
+                   "a refusal for another reason should still show the caps");
+  require(other_reason.find(kAdvice) == std::string::npos,
+          "caps with a frame rate must not get the frame-rate advice:\n" + other_reason);
+
+  const std::string raw_video =
+      caps_refusal_text("video/x-raw,format=NV12,width=64,height=64,framerate=0/1");
+  require_contains(raw_video, "Upstream caps: video/x-raw", "raw caps should still be shown");
+  require(raw_video.find(kAdvice) == std::string::npos,
+          "raw video must not get the encoded-stream advice:\n" + raw_video);
+
+  {
+    // The plugin's own caps detail wins over the caps read from the pad.
+    PipelinePtr pipeline =
+        run_until_prerolled("appsrc name=src format=time caps=\"" + std::string(kH264Caps) +
+                            ",framerate=0/1\" ! identity name=dec ! fakesink");
+    GstStructure* details = gst_structure_new("details", "upstream-caps", G_TYPE_STRING,
+                                              "video/x-h264, width=(int)8", nullptr);
+    const RawGstError raw = parse_caps_refusal(pipeline.get(), "dec", details);
+    require(raw.details.at("upstream-caps") == "video/x-h264, width=(int)8",
+            "the plugin's upstream-caps detail must be kept");
+  }
+
+  {
+    // An element with two sink pads has no single upstream: no caps and no advice.
+    PipelinePtr pipeline = run_until_prerolled(
+        "funnel name=dec ! fakesink appsrc name=a format=time caps=\"" + std::string(kH264Caps) +
+            ",framerate=0/1\" ! dec. appsrc name=b format=time caps=\"" + std::string(kH264Caps) +
+            ",framerate=0/1\" ! dec.",
+        {"a", "b"});
+    const NormalizedDiagnostic diagnostic =
+        classify_gst_error(parse_caps_refusal(pipeline.get(), "dec"));
+    const std::string text = render_diagnostic_body(diagnostic, false);
+    require(text.find("Upstream caps") == std::string::npos &&
+                text.find(kAdvice) == std::string::npos,
+            "an element with two sink pads must give neither caps nor advice:\n" + text);
+  }
+
+  {
+    // Graph::build and a later pull drain the bus with the same functions; both carry the fact.
+    PipelinePtr pipeline =
+        run_until_prerolled("appsrc name=src format=time caps=\"" + std::string(kH264Caps) +
+                            ",framerate=0/1\" ! identity name=dec ! appsink name=sink sync=false");
+    auto diag = std::make_shared<DiagCtx>();
+    GstElement* sink = gst_bin_get_by_name(GST_BIN(pipeline.get()), "sink");
+    require(sink != nullptr, "missing appsink");
+    auto first = try_pull_sample_sliced(pipeline.get(), sink, 0, diag, "caps_pull");
+    require(first.has_value() && *first != nullptr, "the prerolled sample should be pulled");
+    gst_sample_unref(*first);
+    for (const char* where : {"caps_build", "caps_pull"}) {
+      require(gst_element_post_message(pipeline.get(), caps_refusal_from(pipeline.get(), "dec")),
+              "posting the caps refusal failed");
+      std::string what;
+      try {
+        if (std::string(where) == "caps_build")
+          throw_if_bus_error(pipeline.get(), diag, where);
+        else
+          (void)try_pull_sample_sliced(pipeline.get(), sink, 0, diag, where);
+      } catch (const NeatError& e) {
+        what = e.what();
+      }
+      require_contains(what, "Upstream caps: video/x-h264", std::string(where) + " lost the caps");
+      require_contains(what, kAdvice, std::string(where) + " lost the frame-rate advice");
+    }
+    gst_object_unref(sink);
+  }
+}
+
 } // namespace
 
 RUN_TEST(
@@ -70,9 +240,11 @@ RUN_TEST(
       using namespace simaai::neat;
       using namespace simaai::neat::pipeline_internal;
 
-      gst_init(nullptr, nullptr);
+      // The caps checks below run real pipelines and need the plugin paths Neat sets up.
+      gst_init_once();
 
       require_drain_keeps_bus_error();
+      require_upstream_caps_diagnostics();
 
       // The plugin wire record and cold graph preparation use the same canonical
       // fields. Human prose must not affect classification or erase the cause.

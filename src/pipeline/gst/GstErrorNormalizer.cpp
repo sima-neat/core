@@ -586,6 +586,50 @@ std::string requested_src_caps(GstElement* element) {
   return out;
 }
 
+// Current caps of the pad that feeds `element`'s only sink pad: what the element was offered.
+std::string upstream_peer_caps(GstElement* element) {
+  GstPad* sink = nullptr;
+  GST_OBJECT_LOCK(element);
+  if (element->numsinkpads == 1)
+    sink = GST_PAD(gst_object_ref(element->sinkpads->data));
+  GST_OBJECT_UNLOCK(element);
+  if (!sink)
+    return {};
+  GstPad* peer = gst_pad_get_peer(sink);
+  gst_object_unref(sink);
+  if (!peer)
+    return {};
+  GstCaps* caps = gst_pad_get_current_caps(peer);
+  gst_object_unref(peer);
+  if (!caps)
+    return {};
+  gchar* text = gst_caps_to_string(caps);
+  std::string out = truncate(text ? text : "");
+  g_free(text);
+  gst_caps_unref(caps);
+  return out;
+}
+
+// Encoded caps whose frame rate is 0/1 or absent, as a variable-rate MP4 demuxes.
+bool encoded_caps_without_rate(const std::string& caps_text) {
+  GstCaps* caps = caps_text.empty() ? nullptr : gst_caps_from_string(caps_text.c_str());
+  if (!caps)
+    return false;
+  bool missing = false;
+  if (gst_caps_get_size(caps) == 1) {
+    const GstStructure* s = gst_caps_get_structure(caps, 0);
+    gint num = -1;
+    gint den = 0;
+    missing =
+        (gst_structure_has_name(s, "video/x-h264") || gst_structure_has_name(s, "video/x-h265") ||
+         gst_structure_has_name(s, "image/jpeg")) &&
+        (!gst_structure_has_field(s, "framerate") ||
+         (gst_structure_get_fraction(s, "framerate", &num, &den) && num == 0));
+  }
+  gst_caps_unref(caps);
+  return missing;
+}
+
 bool safe_production_reason(const std::string& reason) {
   if (reason.empty() || reason.size() > 240 || reason.find_first_of("\r\n=") != std::string::npos)
     return false;
@@ -1129,14 +1173,20 @@ NormalizedDiagnostic media_caps(RawGstError raw) {
   NormalizedDiagnostic out =
       base(std::move(raw), error_codes::kMediaCaps, "gstreamer.caps_incompatible",
            "Two connected pipeline stages require incompatible media caps.");
-  add_fact(out, "Upstream caps",
-           find_detail(out.raw, {"input-caps", "input_caps", "upstream-caps"}).value_or(""));
+  const std::string upstream =
+      find_detail(out.raw, {"input-caps", "input_caps", "upstream-caps"}).value_or("");
+  add_fact(out, "Upstream caps", upstream);
   add_fact(out, "Downstream caps",
            find_detail(out.raw, {"output-caps", "output_caps", "downstream-caps"}).value_or(""));
   out.actions = {
       "Configure both stages to use compatible formats, resolutions, and frame rates.",
       "Insert the appropriate video conversion, scaling, or rate-conversion stage.",
   };
+  if (encoded_caps_without_rate(upstream)) {
+    out.actions.insert(out.actions.begin(),
+                       "The stream declares no frame rate. Set source_fps on the input group, or "
+                       "add EncodedCapsFixup with fallback_fps in front of the decoder.");
+  }
   return out;
 }
 
@@ -1315,10 +1365,7 @@ RawGstError parse_gst_error_message(GstMessage* message) {
         !versioned_neat_details ||
         (gst_structure_get_uint(details, "neat-schema-version", &schema_version) &&
          schema_version == kSupportedNeatErrorSchemaVersion);
-    if (!supported_details)
-      return out;
-
-    const int fields = gst_structure_n_fields(details);
+    const int fields = supported_details ? gst_structure_n_fields(details) : 0;
     for (int i = 0; i < fields; ++i) {
       const char* name = gst_structure_nth_field_name(details, i);
       if (!name)
@@ -1329,6 +1376,15 @@ RawGstError parse_gst_error_message(GstMessage* message) {
               : truncate(value_to_string(gst_structure_get_value(details, name)));
       out.details.emplace(name, value);
     }
+  }
+
+  // After the plugin's details, so that caps it reported itself win. Read while the bus is
+  // drained: the pad still holds the caps that were offered to the failing element.
+  if (GST_MESSAGE_SRC(message) && GST_IS_ELEMENT(GST_MESSAGE_SRC(message)) &&
+      !find_detail(out, {"input-caps", "input_caps", "upstream-caps"}).has_value()) {
+    std::string caps = upstream_peer_caps(GST_ELEMENT(GST_MESSAGE_SRC(message)));
+    if (!caps.empty())
+      out.details.insert_or_assign("upstream-caps", std::move(caps));
   }
   return out;
 }
