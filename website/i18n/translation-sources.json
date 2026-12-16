@@ -44,7 +44,7 @@
     "docs/develop-apps/development-workflow/node.mdx": "ddfef51ff55bc9fb7240f631e13e8e43d88d46ab80c03a83a52e623a5ddfa9f5",
     "docs/develop-apps/development-workflow/overview.mdx": "520e53e333a75b2bae3de623b5d2bab3f43e753ebc801cd2db10563fd3b61a32",
     "docs/develop-apps/development-workflow/pcie-model.mdx": "e6b8d76b177d6588f6b2a5262076b33265b2bbdec2bc8c0d251481151d392fbf",
-    "docs/develop-apps/development-workflow/pipeline.mdx": "5ca266a28af20ce9e69cb05d3b4ddd9be5176d1642616ce50ad535927aea10c5",
+    "docs/develop-apps/development-workflow/pipeline.mdx": "7770ed521dff7e527ef2f4e418a9101f119e22f64719077af96681ef1288cb61",
     "docs/develop-apps/hello-neat/minimal.md": "25f067d30d1ac4a432604dbe7cdc2973d9b606f8fc67b91eb7c2fae972c61389",
     "docs/develop-apps/hello-neat/pcie.md": "39782f6f014168e361d661f39622a7b4d4b9ca6003e5e3166cb9e345366639a0",
     "docs/develop-apps/hello-neat/run_an_app.md": "4f8f19b18d33df6105e023db91d117d32cf923ad7188884245805fbd13be6742",
@@ -92,14 +92,14 @@
     "docs/release-notes/modelsdk.md": "f425cc317360d582c74c65a3d97d6f48cbcd78872a42bd325ba3c3c795a26e84",
     "docs/release-notes/neat-development-environment.md": "e6e6ab7d0bea426f68d8c21ea6378ef3835869962591d8a71e811e418dfc9981",
     "docs/release-notes/neat-examples.md": "2474b6e304a10690306d4bb7b68f0fb53c85316d333656b11f55018fa19d9c5e",
-    "docs/release-notes/neat.md": "68677a55b477498765cbd0638a0ba591360d87bc5fdfa812b2bc094959086747",
+    "docs/release-notes/neat.md": "ef66e8bad1cfa1b9d875e5dbe4a1e50bb13324f58874c1a5544c3bab2b3dfaca",
     "docs/release-notes/sima-cli.md": "0f0d9bbb29b472f85c9845f26858a91ffba35c12adc794170303d5eead050755",
     "docs/tools/index.md": "4a76b6773ebfb44abce3a9f071bf56b61f5218de8c87d187c50eefb7de3ab843",
     "docs/tools/model-compiler.md": "efe3cfcf3b8f2f4df4eb21a287e2cf29ea8c93330f388c94aea9aa23999543fc",
     "docs/tools/model-zoo.md": "27e099290917960f3b189964697e96d1b616d65ae5eaa6b92eab435a96d18626",
     "docs/getting-started/dev-environment/containerized-apps.md": "96e30ad8ef289cde179643d4b459d635ffce7a2e0f6007f765a378606d4ff467",
     "docs/reference/devkit-containers.md": "04626a6ce7940a98f978908199ced1202a8fd5a7f19797fe9f5efe69aecb9b34",
-    "docs/tools/model-browser.md": "c1379f8f3b89386e6ab51691de17a2bfdf13e2b93a36926db600f9a7807cf810"
+    "docs/tools/model-browser.md": "018edb20b079d628b18c3f327d10a55e0432264b1769f1a1cd4e297316c1477e"
   },
   "ko": {
     "docs/develop-apps/advanced-concepts/application-design/graphs.md": "d61bdbc89e046432d168a44ed003d5ab098310ec7cbfea99c0e33b12808db251",
@@ -146,7 +146,7 @@
     "docs/develop-apps/development-workflow/node.mdx": "ddfef51ff55bc9fb7240f631e13e8e43d88d46ab80c03a83a52e623a5ddfa9f5",
     "docs/develop-apps/development-workflow/overview.mdx": "520e53e333a75b2bae3de623b5d2bab3f43e753ebc801cd2db10563fd3b61a32",
     "docs/develop-apps/development-workflow/pcie-model.mdx": "e6b8d76b177d6588f6b2a5262076b33265b2bbdec2bc8c0d251481151d392fbf",
-    "docs/develop-apps/development-workflow/pipeline.mdx": "5ca266a28af20ce9e69cb05d3b4ddd9be5176d1642616ce50ad535927aea10c5",
+    "docs/develop-apps/development-workflow/pipeline.mdx": "7770ed521dff7e527ef2f4e418a9101f119e22f64719077af96681ef1288cb61",
     "docs/develop-apps/hello-neat/minimal.md": "25f067d30d1ac4a432604dbe7cdc2973d9b606f8fc67b91eb7c2fae972c61389",
     "docs/develop-apps/hello-neat/pcie.md": "39782f6f014168e361d661f39622a7b4d4b9ca6003e5e3166cb9e345366639a0",
     "docs/develop-apps/hello-neat/run_an_app.md": "4f8f19b18d33df6105e023db91d117d32cf923ad7188884245805fbd13be6742",
@@ -194,14 +194,14 @@
     "docs/release-notes/modelsdk.md": "f425cc317360d582c74c65a3d97d6f48cbcd78872a42bd325ba3c3c795a26e84",
     "docs/release-notes/neat-development-environment.md": "e6e6ab7d0bea426f68d8c21ea6378ef3835869962591d8a71e811e418dfc9981",
     "docs/release-notes/neat-examples.md": "2474b6e304a10690306d4bb7b68f0fb53c85316d333656b11f55018fa19d9c5e",
-    "docs/release-notes/neat.md": "68677a55b477498765cbd0638a0ba591360d87bc5fdfa812b2bc094959086747",
+    "docs/release-notes/neat.md": "ef66e8bad1cfa1b9d875e5dbe4a1e50bb13324f58874c1a5544c3bab2b3dfaca",
     "docs/release-notes/sima-cli.md": "0f0d9bbb29b472f85c9845f26858a91ffba35c12adc794170303d5eead050755",
     "docs/tools/index.md": "4a76b6773ebfb44abce3a9f071bf56b61f5218de8c87d187c50eefb7de3ab843",
     "docs/tools/model-compiler.md": "efe3cfcf3b8f2f4df4eb21a287e2cf29ea8c93330f388c94aea9aa23999543fc",
     "docs/tools/model-zoo.md": "27e099290917960f3b189964697e96d1b616d65ae5eaa6b92eab435a96d18626",
     "docs/getting-started/dev-environment/containerized-apps.md": "96e30ad8ef289cde179643d4b459d635ffce7a2e0f6007f765a378606d4ff467",
     "docs/reference/devkit-containers.md": "04626a6ce7940a98f978908199ced1202a8fd5a7f19797fe9f5efe69aecb9b34",
-    "docs/tools/model-browser.md": "c1379f8f3b89386e6ab51691de17a2bfdf13e2b93a36926db600f9a7807cf810"
+    "docs/tools/model-browser.md": "018edb20b079d628b18c3f327d10a55e0432264b1769f1a1cd4e297316c1477e"
   },
   "uk": {
     "docs/develop-apps/advanced-concepts/application-design/graphs.md": "d61bdbc89e046432d168a44ed003d5ab098310ec7cbfea99c0e33b12808db251",
@@ -248,7 +248,7 @@
     "docs/develop-apps/development-workflow/node.mdx": "ddfef51ff55bc9fb7240f631e13e8e43d88d46ab80c03a83a52e623a5ddfa9f5",
     "docs/develop-apps/development-workflow/overview.mdx": "520e53e333a75b2bae3de623b5d2bab3f43e753ebc801cd2db10563fd3b61a32",
     "docs/develop-apps/development-workflow/pcie-model.mdx": "e6b8d76b177d6588f6b2a5262076b33265b2bbdec2bc8c0d251481151d392fbf",
-    "docs/develop-apps/development-workflow/pipeline.mdx": "5ca266a28af20ce9e69cb05d3b4ddd9be5176d1642616ce50ad535927aea10c5",
+    "docs/develop-apps/development-workflow/pipeline.mdx": "7770ed521dff7e527ef2f4e418a9101f119e22f64719077af96681ef1288cb61",
     "docs/develop-apps/hello-neat/minimal.md": "25f067d30d1ac4a432604dbe7cdc2973d9b606f8fc67b91eb7c2fae972c61389",
     "docs/develop-apps/hello-neat/pcie.md": "39782f6f014168e361d661f39622a7b4d4b9ca6003e5e3166cb9e345366639a0",
     "docs/develop-apps/hello-neat/run_an_app.md": "4f8f19b18d33df6105e023db91d117d32cf923ad7188884245805fbd13be6742",
@@ -296,14 +296,14 @@
     "docs/release-notes/modelsdk.md": "f425cc317360d582c74c65a3d97d6f48cbcd78872a42bd325ba3c3c795a26e84",
     "docs/release-notes/neat-development-environment.md": "e6e6ab7d0bea426f68d8c21ea6378ef3835869962591d8a71e811e418dfc9981",
     "docs/release-notes/neat-examples.md": "2474b6e304a10690306d4bb7b68f0fb53c85316d333656b11f55018fa19d9c5e",
-    "docs/release-notes/neat.md": "68677a55b477498765cbd0638a0ba591360d87bc5fdfa812b2bc094959086747",
+    "docs/release-notes/neat.md": "ef66e8bad1cfa1b9d875e5dbe4a1e50bb13324f58874c1a5544c3bab2b3dfaca",
     "docs/release-notes/sima-cli.md": "0f0d9bbb29b472f85c9845f26858a91ffba35c12adc794170303d5eead050755",
     "docs/tools/index.md": "4a76b6773ebfb44abce3a9f071bf56b61f5218de8c87d187c50eefb7de3ab843",
     "docs/tools/model-compiler.md": "efe3cfcf3b8f2f4df4eb21a287e2cf29ea8c93330f388c94aea9aa23999543fc",
     "docs/tools/model-zoo.md": "27e099290917960f3b189964697e96d1b616d65ae5eaa6b92eab435a96d18626",
     "docs/getting-started/dev-environment/containerized-apps.md": "96e30ad8ef289cde179643d4b459d635ffce7a2e0f6007f765a378606d4ff467",
     "docs/reference/devkit-containers.md": "04626a6ce7940a98f978908199ced1202a8fd5a7f19797fe9f5efe69aecb9b34",
-    "docs/tools/model-browser.md": "c1379f8f3b89386e6ab51691de17a2bfdf13e2b93a36926db600f9a7807cf810"
+    "docs/tools/model-browser.md": "018edb20b079d628b18c3f327d10a55e0432264b1769f1a1cd4e297316c1477e"
   },
   "zh-Hant": {
     "docs/develop-apps/advanced-concepts/application-design/graphs.md": "d61bdbc89e046432d168a44ed003d5ab098310ec7cbfea99c0e33b12808db251",
@@ -350,7 +350,7 @@
     "docs/develop-apps/development-workflow/node.mdx": "ddfef51ff55bc9fb7240f631e13e8e43d88d46ab80c03a83a52e623a5ddfa9f5",
     "docs/develop-apps/development-workflow/overview.mdx": "520e53e333a75b2bae3de623b5d2bab3f43e753ebc801cd2db10563fd3b61a32",
     "docs/develop-apps/development-workflow/pcie-model.mdx": "e6b8d76b177d6588f6b2a5262076b33265b2bbdec2bc8c0d251481151d392fbf",
-    "docs/develop-apps/development-workflow/pipeline.mdx": "5ca266a28af20ce9e69cb05d3b4ddd9be5176d1642616ce50ad535927aea10c5",
+    "docs/develop-apps/development-workflow/pipeline.mdx": "7770ed521dff7e527ef2f4e418a9101f119e22f64719077af96681ef1288cb61",
     "docs/develop-apps/hello-neat/minimal.md": "25f067d30d1ac4a432604dbe7cdc2973d9b606f8fc67b91eb7c2fae972c61389",
     "docs/develop-apps/hello-neat/pcie.md": "39782f6f014168e361d661f39622a7b4d4b9ca6003e5e3166cb9e345366639a0",
     "docs/develop-apps/hello-neat/run_an_app.md": "4f8f19b18d33df6105e023db91d117d32cf923ad7188884245805fbd13be6742",
@@ -398,13 +398,13 @@
     "docs/release-notes/modelsdk.md": "f425cc317360d582c74c65a3d97d6f48cbcd78872a42bd325ba3c3c795a26e84",
     "docs/release-notes/neat-development-environment.md": "e6e6ab7d0bea426f68d8c21ea6378ef3835869962591d8a71e811e418dfc9981",
     "docs/release-notes/neat-examples.md": "2474b6e304a10690306d4bb7b68f0fb53c85316d333656b11f55018fa19d9c5e",
-    "docs/release-notes/neat.md": "68677a55b477498765cbd0638a0ba591360d87bc5fdfa812b2bc094959086747",
+    "docs/release-notes/neat.md": "ef66e8bad1cfa1b9d875e5dbe4a1e50bb13324f58874c1a5544c3bab2b3dfaca",
     "docs/release-notes/sima-cli.md": "0f0d9bbb29b472f85c9845f26858a91ffba35c12adc794170303d5eead050755",
     "docs/tools/index.md": "4a76b6773ebfb44abce3a9f071bf56b61f5218de8c87d187c50eefb7de3ab843",
     "docs/tools/model-compiler.md": "efe3cfcf3b8f2f4df4eb21a287e2cf29ea8c93330f388c94aea9aa23999543fc",
     "docs/tools/model-zoo.md": "27e099290917960f3b189964697e96d1b616d65ae5eaa6b92eab435a96d18626",
     "docs/getting-started/dev-environment/containerized-apps.md": "96e30ad8ef289cde179643d4b459d635ffce7a2e0f6007f765a378606d4ff467",
     "docs/reference/devkit-containers.md": "04626a6ce7940a98f978908199ced1202a8fd5a7f19797fe9f5efe69aecb9b34",
-    "docs/tools/model-browser.md": "c1379f8f3b89386e6ab51691de17a2bfdf13e2b93a36926db600f9a7807cf810"
+    "docs/tools/model-browser.md": "018edb20b079d628b18c3f327d10a55e0432264b1769f1a1cd4e297316c1477e"
   }
 }
