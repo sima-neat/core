@@ -53,11 +53,18 @@ std::string require_yolov8s_archive() {
 cv::Mat require_people_image() {
   const fs::path path = sima_test::test_shared_asset_path("tests/images/people.jpg");
   cv::Mat image;
+  std::string cause;
   if (sima_test::is_usable_regular_file(path)) {
-    image = cv::imread(path.string(), cv::IMREAD_COLOR);
+    // imread() returns an empty Mat for most bad files but throws for some, such as a header
+    // that claims more pixels than OpenCV accepts.
+    try {
+      image = cv::imread(path.string(), cv::IMREAD_COLOR);
+    } catch (const cv::Exception& error) {
+      cause = std::string(" (") + error.what() + ")";
+    }
   }
   if (image.empty()) {
-    throw std::runtime_error("cannot read " + path.string() +
+    throw std::runtime_error("cannot read " + path.string() + cause +
                              "; install the Core test extras that provide tests/images/people.jpg");
   }
   std::cerr << "YOLOv8s input: " << path.string() << " (" << image.cols << "x" << image.rows

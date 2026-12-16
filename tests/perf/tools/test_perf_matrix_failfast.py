@@ -81,10 +81,13 @@ def write_fake_perf(executable: Path, payload: dict[str, object]) -> None:
 
 
 def write_fake_exit(executable: Path, return_code: int) -> None:
+    # Also reports which extraction or registry overrides reach the scenario process.
     executable.parent.mkdir(parents=True, exist_ok=True)
     executable.write_text(
         "#!/usr/bin/env python3\n"
-        "import sys\n"
+        "import os, sys\n"
+        "print(sorted(k for k in ('SIMA_MPK_EXTRACT_ROOT', 'SIMA_GST_REGISTRY_DIR')"
+        " if k in os.environ), file=sys.stderr)\n"
         f"print('fake exit {return_code}', file=sys.stderr)\n"
         f"raise SystemExit({return_code})\n",
         encoding="utf-8",
@@ -310,19 +313,8 @@ class PerfMatrixFailfastTest(unittest.TestCase):
             with self.subTest(return_code=return_code), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 executable = root / "tests" / spec.target
-                executable.parent.mkdir(parents=True)
-                # Report which extraction or registry overrides reach the scenario process; the
-                # matrix must not add its own.
-                executable.write_text(
-                    "#!/usr/bin/env python3\n"
-                    "import os, sys\n"
-                    "print(sorted(k for k in ('SIMA_MPK_EXTRACT_ROOT', 'SIMA_GST_REGISTRY_DIR')"
-                    " if k in os.environ), file=sys.stderr)\n"
-                    f"print('fake exit {return_code}', file=sys.stderr)\n"
-                    f"raise SystemExit({return_code})\n",
-                    encoding="utf-8",
-                )
-                executable.chmod(0o755)
+                # The matrix must not add its own extraction or registry overrides.
+                write_fake_exit(executable, return_code)
                 with mock.patch.dict(os.environ, environment, clear=True):
                     result = run_perf_matrix.run_scenario(
                         repo_root=root,
