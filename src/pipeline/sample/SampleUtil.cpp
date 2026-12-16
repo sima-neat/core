@@ -1293,21 +1293,17 @@ GstBuffer* buffer_from_tensor_or_copy(const Sample& field, const SampleSpec& spe
   return buf;
 }
 
-bool add_field_to_list(GValue* list, const Sample& field, GstBuffer* buf, const char* buffer_name) {
+bool add_field_to_list(GValue* list, const Sample& field, GstBuffer* buf, const char* buffer_name,
+                       const char* caps) {
   if (!list || !buf)
     return false;
   const char* field_name =
       !field.stream_label.empty()
           ? field.stream_label.c_str()
           : (field.segment_name.empty() ? "field" : field.segment_name.c_str());
-  const char* caps = field.caps_string.empty() ? nullptr : field.caps_string.c_str();
-
-  GstStructure* entry =
-      gst_structure_new("simaai-sample-field", "name", G_TYPE_STRING, field_name, "buffer",
-                        GST_TYPE_BUFFER, buf, "buffer-name", G_TYPE_STRING, buffer_name, nullptr);
-  if (caps) {
-    gst_structure_set(entry, "caps", G_TYPE_STRING, caps, nullptr);
-  }
+  GstStructure* entry = gst_structure_new(
+      "simaai-sample-field", "name", G_TYPE_STRING, field_name, "buffer", GST_TYPE_BUFFER, buf,
+      "buffer-name", G_TYPE_STRING, buffer_name, "caps", G_TYPE_STRING, caps, nullptr);
   if (field.logical_output_index >= 0) {
     gst_structure_set(entry, "logical-output-index", G_TYPE_INT, field.logical_output_index,
                       nullptr);
@@ -3577,9 +3573,7 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
           return {};
         }
 
-        Sample field_with_caps = field;
-        field_with_caps.caps_string = spec.caps_string;
-        if (!add_field_to_list(&list, field_with_caps, buf, buffer_name)) {
+        if (!add_field_to_list(&list, field, buf, buffer_name, spec.caps_string.c_str())) {
           if (err)
             *err = "Sample meta field insert failed";
           return {};
