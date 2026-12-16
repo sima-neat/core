@@ -1,6 +1,10 @@
+import os
+import subprocess
+import sys
+import warnings
+
 import numpy as np
 import pytest
-import warnings
 
 import pyneat as pn
 
@@ -82,6 +86,208 @@ def test_run_chw_image_autoconverts_to_hwc_with_warning():
         "Auto-converting to HWC" in str(item.message) and "full memory copy" in str(item.message)
         for item in caught
     )
+
+
+def test_chw_image_warning_is_emitted_in_fresh_process():
+  code = """
+import warnings
+import numpy as np
+import pyneat as pn
+
+def make_run(fmt, width, height, depth, seed):
+  options = pn.InputOptions()
+  options.payload_type = pn.PayloadType.Image
+  options.format = fmt
+  options.width, options.height, options.depth = width, height, depth
+  graph = pn.Graph()
+  graph.add(pn.nodes.input(options))
+  graph.add(pn.nodes.output())
+  run_options = pn.RunOptions()
+  run_options.startup_preflight = False
+  return graph.build([seed], run_options)
+
+gray_run = make_run(pn.Format.GRAY8, 8, 6, 1, np.zeros((6, 8), dtype=np.uint8))
+try:
+  with warnings.catch_warnings(record=True) as gray_warnings:
+    warnings.simplefilter('always')
+    assert gray_run.push([np.zeros((1, 6, 8), dtype=np.uint8)],
+                         image_format=pn.PixelFormat.GRAY8)
+  assert not any('full memory copy' in str(item.message) for item in gray_warnings)
+  assert gray_run.pull(2000) is not None
+finally:
+  gray_run.close()
+
+rgb_run = make_run(pn.Format.RGB, 8, 8, 3, np.zeros((8, 8, 3), dtype=np.uint8))
+try:
+  with warnings.catch_warnings(record=True) as rgb_warnings:
+    warnings.simplefilter('always')
+    assert rgb_run.push([np.zeros((3, 8, 8), dtype=np.uint8)],
+                        image_format=pn.PixelFormat.RGB)
+  assert any('Auto-converting to HWC' in str(item.message) and
+             'full memory copy' in str(item.message) for item in rgb_warnings)
+  assert rgb_run.pull(2000) is not None
+finally:
+  rgb_run.close()
+"""
+  env = os.environ.copy()
+  env.pop("GST_PLUGIN_SYSTEM_PATH_1_0", None)
+  subprocess.run([sys.executable, "-c", code], check=True, env=env)
+
+
+def test_graph_build_leaves_raw_tensor_geometry_untagged():
+  options = pn.InputOptions()
+  options.payload_type = pn.PayloadType.Tensor
+  options.width, options.height, options.depth = 77, 1, 512
+  graph = pn.Graph()
+  graph.add(pn.nodes.input(options))
+  graph.add(pn.nodes.output())
+  array = np.zeros((1, 77, 512), dtype=np.float32)
+  run_options = pn.RunOptions()
+  run_options.startup_preflight = False
+  run = graph.build([array], run_options)
+  try:
+    run.push([array])
+    sample = run.pull(2000)
+    assert sample is not None
+    output = sample.tensor if sample.tensor is not None else sample.tensors[0]
+    assert list(output.shape) == [1, 77, 512]
+    array.fill(2)
+    outputs = run.run([array], timeout_ms=2000)
+    assert len(outputs) == 1
+    np.testing.assert_array_equal(outputs[0].to_numpy(copy=True), array)
+  finally:
+    run.close()
+
+
+@pytest.mark.parametrize("raw", [False, True])
+def test_single_channel_tensor_needs_explicit_chw(raw):
+  options = pn.InputOptions()
+  options.payload_type = pn.PayloadType.Tensor
+  options.width, options.height, options.depth = 8, 6, 1
+  graph = pn.Graph()
+  graph.add(pn.nodes.input(options))
+  graph.add(pn.nodes.output())
+  array = np.arange(48, dtype=np.float32).reshape(1, 6, 8)
+  run_options = pn.RunOptions()
+  run_options.startup_preflight = False
+  untagged = array if raw else pn.Tensor.from_numpy(array, memory=pn.TensorMemory.CPU)
+  tagged = array if raw else pn.Tensor.from_numpy(array, layout=pn.TensorLayout.CHW,
+                                                 memory=pn.TensorMemory.CPU)
+  run = graph.build([tagged], run_options, layout=pn.TensorLayout.CHW)
+  try:
+    with pytest.raises(pn.NeatError, match=r"layout=TensorLayout\.CHW") as error:
+      run.push([untagged])
+    assert error.value.error_code == "misconfig.input_capacity"
+    assert run.push([tagged], layout=pn.TensorLayout.CHW)
+    outputs = run.pull_tensors(2000)
+    assert len(outputs) == 1
+    np.testing.assert_array_equal(outputs[0].to_numpy(copy=True), array)
+  finally:
+    run.close()
+
+
+def test_graph_build_raw_single_channel_chw_hint_preserves_capacity_advice():
+  options = pn.InputOptions()
+  options.payload_type = pn.PayloadType.Tensor
+  options.width, options.height, options.depth = 8, 6, 1
+  graph = pn.Graph()
+  graph.add(pn.nodes.input(options))
+  graph.add(pn.nodes.output())
+  array = np.arange(48, dtype=np.float32).reshape(1, 6, 8)
+  run_options = pn.RunOptions()
+  run_options.startup_preflight = False
+  with pytest.raises(pn.NeatError) as error:
+    graph.run([array], run_options)
+  assert error.value.error_code == "misconfig.input_shape"
+  assert "layout=TensorLayout.CHW" in str(error.value)
+  assert "Increase max_depth" in str(error.value)
+
+  run = graph.build([array], run_options)
+  try:
+    with pytest.raises(pn.NeatError) as error:
+      run.push([array])
+    assert error.value.error_code == "misconfig.input_capacity"
+    assert "layout=TensorLayout.CHW" in str(error.value)
+    assert "Increase max_depth" in str(error.value)
+  finally:
+    run.close()
+
+
+def test_run_push_converts_single_channel_gray8_raw_array():
+  options = pn.InputOptions()
+  options.payload_type = pn.PayloadType.Image
+  options.format = pn.Format.GRAY8
+  options.width, options.height, options.depth = 8, 6, 1
+  graph = pn.Graph()
+  graph.add(pn.nodes.input(options))
+  graph.add(pn.nodes.output())
+  run_options = pn.RunOptions()
+  run_options.startup_preflight = False
+  run = graph.build([np.zeros((6, 8), dtype=np.uint8)], run_options)
+  array = np.arange(48, dtype=np.uint8).reshape(1, 6, 8)
+  try:
+    run.push([array], image_format=pn.PixelFormat.GRAY8)
+    sample = run.pull(2000)
+    assert sample is not None
+    output = sample.tensor if sample.tensor is not None else sample.tensors[0]
+    np.testing.assert_array_equal(output.to_numpy(copy=True).reshape(6, 8), array[0])
+  finally:
+    run.close()
+
+
+@pytest.mark.parametrize("pixel_stride", [1, 2])
+def test_run_build_and_push_preserve_strided_gray8_pixels(pixel_stride):
+  options = pn.InputOptions()
+  options.payload_type = pn.PayloadType.Image
+  options.format = pn.Format.GRAY8
+  options.width, options.height, options.depth = 8, 6, 1
+  graph = pn.Graph()
+  graph.add(pn.nodes.input(options))
+  graph.add(pn.nodes.output())
+  run_options = pn.RunOptions()
+  run_options.startup_preflight = False
+  source = np.arange(12 * 16, dtype=np.uint8).reshape(12, 16)
+  view = source[::2, :8 * pixel_stride:pixel_stride]
+  tensor = pn.Tensor.from_numpy(view[None, :, :], copy=False,
+                                image_format=pn.PixelFormat.GRAY8,
+                                memory=pn.TensorMemory.CPU)
+
+  run = graph.build([tensor], run_options)
+  try:
+    assert run.push([tensor])
+    sample = run.pull(2000)
+    assert sample is not None
+    output = sample.tensor if sample.tensor is not None else sample.tensors[0]
+    np.testing.assert_array_equal(output.to_numpy(copy=True).reshape(6, 8), view)
+  finally:
+    run.close()
+
+
+def test_run_push_bundle_preserves_strided_gray8_pixels():
+  source = np.arange(12 * 16, dtype=np.uint8).reshape(12, 16)
+  view = source[::2, :8]
+  tensor = pn.Tensor.from_numpy(view[None], copy=False, image_format=pn.PixelFormat.GRAY8,
+                                memory=pn.TensorMemory.CPU)
+  bundle = pn.Sample()
+  bundle.append(pn.make_tensor_sample("image", tensor))
+  bundle.append(pn.make_text_sample("metadata", "{}"))
+  graph = pn.Graph()
+  graph.add(pn.nodes.input(pn.InputOptions()))
+  graph.add(pn.nodes.output())
+  options = pn.RunOptions()
+  options.startup_preflight = False
+  run = graph.build([bundle], options)
+  try:
+    assert run.push([bundle])
+    sample = run.pull(2000)
+    assert sample is not None
+    image, metadata = sample.fields
+    assert image.port_name == "image"
+    np.testing.assert_array_equal(image.tensors[0].to_numpy(copy=True), view)
+    assert metadata.port_name == "metadata"
+    assert metadata.tensors[0].to_numpy(copy=True).tobytes() == b"{}"
+  finally:
+    run.close()
 
 
 @pytest.mark.parametrize("named", [False, True])

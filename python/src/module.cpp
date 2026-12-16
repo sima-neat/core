@@ -505,14 +505,11 @@ std::size_t int64_to_size_or_throw(int64_t value, const char* what) {
   return static_cast<std::size_t>(value);
 }
 
-Tensor maybe_convert_chw_image_to_hwc(Tensor in, bool* converted) {
+Tensor maybe_convert_chw_image_to_hwc(Tensor in, bool cpu_destination, bool* converted) {
   if (converted) {
     *converted = false;
   }
   if (in.layout != TensorLayout::CHW || !in.semantic.image.has_value()) {
-    return in;
-  }
-  if (!in.is_dense()) {
     return in;
   }
   if (in.shape.size() != 3 || in.strides_bytes.size() != 3) {
@@ -529,6 +526,10 @@ Tensor maybe_convert_chw_image_to_hwc(Tensor in, bool* converted) {
   }
 
   const int64_t c_i64 = in.shape[0];
+  const bool gray8 = c_i64 == 1 && fmt == ImageSpec::PixelFormat::GRAY8;
+  if (!gray8 && !in.is_dense()) {
+    return in;
+  }
   const int64_t h_i64 = in.shape[1];
   const int64_t w_i64 = in.shape[2];
   if (c_i64 <= 0 || h_i64 <= 0 || w_i64 <= 0) {
@@ -564,6 +565,15 @@ Tensor maybe_convert_chw_image_to_hwc(Tensor in, bool* converted) {
   std::size_t total_bytes = 0;
   if (!checked_mul(hwc, elem, &total_bytes)) {
     throw std::runtime_error("byte-size overflow during CHW->HWC conversion");
+  }
+
+  // Pack strided CPU images once at import. Device placement already packs valid views.
+  if (gray8 && ((sh == w && sw == 1) ||
+                (!cpu_destination && sh && sw && in.storage->size_bytes >= total_bytes))) {
+    in.layout = TensorLayout::HWC;
+    in.shape = {h_i64, w_i64, 1};
+    in.strides_bytes = {sh_i64, sw_i64, static_cast<int64_t>(elem)};
+    return in;
   }
 
   simaai::neat::Mapping src = in.map_read();
@@ -628,6 +638,10 @@ Tensor maybe_convert_chw_image_to_hwc(Tensor in, bool* converted) {
         throw std::runtime_error("destination row offset overflow during CHW->HWC conversion");
       }
       uint8_t* dst_row = dst_c + dst_row_off;
+      if (gray8 && sw == 1) {
+        std::memcpy(dst_row, src_bytes + src_row_off, w);
+        continue;
+      }
       for (std::size_t wi = 0; wi < w; ++wi) {
         std::size_t src_off = 0;
         if (!checked_mul(wi, sw, &term) || !checked_add(src_row_off, term, &src_off)) {
@@ -918,13 +932,12 @@ Tensor tensor_from_dlpack_capsule_obj(PyObject* capsule_obj, bool copy,
     out.layout = TensorLayout::Unknown;
   }
 
-  bool chw_to_hwc_converted = false;
-  out = maybe_convert_chw_image_to_hwc(std::move(out), &chw_to_hwc_converted);
-
   if (memory == TensorMemory::Auto) {
     memory = TensorMemory::DSP;
   }
   const bool cpu_destination = simaai::neat::pipeline_internal::tensor_memory_is_cpu(memory);
+  bool chw_to_hwc_converted = false;
+  out = maybe_convert_chw_image_to_hwc(std::move(out), cpu_destination, &chw_to_hwc_converted);
   if (copy && cpu_destination) {
     if (chw_to_hwc_converted) {
       out.read_only = false;
@@ -961,8 +974,9 @@ Tensor tensor_from_dlpack_capsule(const nb::capsule& capsule, bool copy,
                                         memory);
 }
 
-std::optional<TensorLayout> infer_layout_from_object(const nb::object& obj,
-                                                     const std::optional<TensorLayout>& layout) {
+std::optional<TensorLayout>
+infer_layout_from_object(const nb::object& obj, const std::optional<TensorLayout>& layout,
+                         const std::optional<ImageSpec::PixelFormat>& image_format) {
   if (layout.has_value()) {
     return layout;
   }
@@ -989,15 +1003,6 @@ std::optional<TensorLayout> infer_layout_from_object(const nb::object& obj,
     return TensorLayout::Unknown;
   }
 
-  bool prefer_chw = false;
-  const int has_device = PyObject_HasAttrString(obj.ptr(), "device");
-  if (has_device < 0) {
-    throw nb::python_error();
-  }
-  if (has_device > 0) {
-    prefer_chw = true;
-  }
-
   const int has_shape = PyObject_HasAttrString(obj.ptr(), "shape");
   if (has_shape < 0) {
     throw nb::python_error();
@@ -1005,54 +1010,17 @@ std::optional<TensorLayout> infer_layout_from_object(const nb::object& obj,
   if (has_shape > 0) {
     try {
       nb::object shape_obj = obj.attr("shape");
-      if (PyTuple_Check(shape_obj.ptr())) {
-        nb::tuple shape = nb::borrow<nb::tuple>(shape_obj);
-        if (shape.size() == 3) {
-          const int64_t c_first = nb::cast<int64_t>(shape[0]);
-          const int64_t c_last = nb::cast<int64_t>(shape[2]);
-          const bool first_channel_like = (c_first == 1 || c_first == 3 || c_first == 4);
-          const bool last_channel_like = (c_last == 1 || c_last == 3 || c_last == 4);
-
-          if (prefer_chw && first_channel_like && !last_channel_like) {
-            return TensorLayout::CHW;
-          }
-          if (last_channel_like && !first_channel_like) {
-            return TensorLayout::HWC;
-          }
-          if (first_channel_like && !last_channel_like) {
-            return TensorLayout::CHW;
-          }
-          if (first_channel_like && last_channel_like) {
-            return TensorLayout::Unknown;
-          }
-          if (!first_channel_like && !last_channel_like) {
-            return TensorLayout::Unknown;
-          }
+      if ((PyTuple_Check(shape_obj.ptr()) || PyList_Check(shape_obj.ptr())) &&
+          nb::len(shape_obj) == 3) {
+        const auto first = nb::cast<int64_t>(shape_obj[0]);
+        const auto last = nb::cast<int64_t>(shape_obj[2]);
+        const bool first_channel = first == 1 || first == 3 || first == 4;
+        const bool last_channel = last == 1 || last == 3 || last == 4;
+        // Leave [1, N, M] untagged so Core reads H=1, W=N, D=M as for Tensor::from_vector.
+        if (first_channel == last_channel || (first == 1 && !image_format)) {
+          return TensorLayout::Unknown;
         }
-      } else if (PyList_Check(shape_obj.ptr())) {
-        nb::list shape = nb::borrow<nb::list>(shape_obj);
-        if (shape.size() == 3) {
-          const int64_t c_first = nb::cast<int64_t>(shape[0]);
-          const int64_t c_last = nb::cast<int64_t>(shape[2]);
-          const bool first_channel_like = (c_first == 1 || c_first == 3 || c_first == 4);
-          const bool last_channel_like = (c_last == 1 || c_last == 3 || c_last == 4);
-
-          if (prefer_chw && first_channel_like && !last_channel_like) {
-            return TensorLayout::CHW;
-          }
-          if (last_channel_like && !first_channel_like) {
-            return TensorLayout::HWC;
-          }
-          if (first_channel_like && !last_channel_like) {
-            return TensorLayout::CHW;
-          }
-          if (first_channel_like && last_channel_like) {
-            return TensorLayout::Unknown;
-          }
-          if (!first_channel_like && !last_channel_like) {
-            return TensorLayout::Unknown;
-          }
-        }
+        return first_channel ? TensorLayout::CHW : TensorLayout::HWC;
       }
     } catch (...) {
       // Fall through to default behavior.
@@ -1130,11 +1098,11 @@ Tensor tensor_from_dlpack_like_object(const nb::object& input, bool copy,
   }
 
   nb::object capsule_obj = dlpack_capsule_from_object(source, copy);
-  return tensor_from_dlpack_capsule_obj(capsule_obj.ptr(), copy,
-                                        byte_format
-                                            ? std::optional<TensorLayout>(TensorLayout::Unknown)
-                                            : infer_layout_from_object(source, layout),
-                                        image_format, byte_format, memory);
+  return tensor_from_dlpack_capsule_obj(
+      capsule_obj.ptr(), copy,
+      byte_format ? std::optional<TensorLayout>(TensorLayout::Unknown)
+                  : infer_layout_from_object(source, layout, image_format),
+      image_format, byte_format, memory);
 }
 
 Tensor tensor_from_python_input(const nb::object& input, bool copy,
@@ -1251,6 +1219,12 @@ python_preproc_images_to_cv_mats(const nb::object& images, const simaai::neat::M
     if (tensor.shape.size() == 3) {
       channels = int_dim_or_throw(tensor.shape[2], "channel");
       if (channels != 1 && channels != 3) {
+        const auto leading = tensor.shape[0];
+        if (leading == 1 || leading == 3 || leading == 4) {
+          throw std::runtime_error(
+              "pyneat.stages.preproc: rank-3 images must be HWC. This shape may be CHW, "
+              "so convert it to HWC before preprocessing");
+        }
         throw std::runtime_error("pyneat.stages.preproc: rank-3 images must have 1 or 3 channels");
       }
     }

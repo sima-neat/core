@@ -46,6 +46,10 @@ Neat переміщує дані в середовищі виконання, в�
 
 Використовуйте `copy=True`, коли буфер джерела може бути звільнено до того, як Neat завершить його читання. Використовуйте `copy=False` лише тоді, коли час життя буфера контролює ваш застосунок. Жодних буферів невідомого походження.
 
+Якщо для масиву `[1, H, W]` не вказано ні `layout`, ні `image_format`, PyNeat залишає значення `TensorLayout.Unknown`. Якщо перша вісь відповідає одному каналу, під час створення тензора передайте `layout=pyneat.TensorLayout.CHW`. Для необроблених масивів `Graph.build` і `run.push` приймають те саме ключове слово `layout`. `Model.build` і `Model.run` не приймають іменований аргумент `layout`. Спочатку створіть тензор із заданим компонуванням за допомогою `Tensor.from_numpy(array, layout=pyneat.TensorLayout.CHW)`.
+
+Для зображення `GRAY8` у форматі CHW у пам’яті CPU PyNeat може використовувати неперервний масив без копіювання за умови `copy=False`. Якщо рядки мають відступи або пікселі розміщено з проміжками, PyNeat один раз копіює зображення в суцільний блок пам’яті під час імпорту навіть за умови `copy=False`.
+
 <CodeTabs>
 <CodeTab label="NumPy" lang="python">
 
@@ -172,10 +176,10 @@ run.push("image", std::vector<cv::Mat>{image});
 
 ```python
 for spec in model.input_specs():
-    print(spec.shape, spec.dtype, spec.layout)
+    print(spec.shape, spec.dtypes)
 
 for spec in model.output_specs():
-    print(spec.shape, spec.dtype, spec.layout)
+    print(spec.shape, spec.dtypes)
 ```
 
 Тензорний контракт може містити:

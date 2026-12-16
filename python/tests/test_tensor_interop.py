@@ -1,5 +1,6 @@
 import ctypes
 import gc
+import warnings
 import pytest
 import numpy as np
 
@@ -68,6 +69,91 @@ def test_tensor_from_dlpack_generic():
   tensor = pn.Tensor.from_dlpack(arr, copy=False, memory=pn.TensorMemory.CPU)
   out = tensor.to_numpy(copy=False)
   np.testing.assert_array_equal(out, arr)
+
+
+@pytest.mark.parametrize("factory", [pn.Tensor.from_numpy, pn.Tensor.from_dlpack])
+@pytest.mark.parametrize("shape,layout", [
+    ((1, 77, 512), pn.TensorLayout.Unknown),
+    ((1, 3584, 64), pn.TensorLayout.Unknown),
+    ((1, 16, 256), pn.TensorLayout.Unknown),
+    ((1, 77, 3), pn.TensorLayout.Unknown),
+    ((1, 77, 8), pn.TensorLayout.Unknown),
+    ((1, 77, 4), pn.TensorLayout.Unknown),
+    ((1, 3, 4), pn.TensorLayout.Unknown),
+    ((1, 1, 1), pn.TensorLayout.Unknown),
+    ((4, 8, 8), pn.TensorLayout.CHW),
+    ((8, 8, 1), pn.TensorLayout.HWC),
+    ((2, 8, 8), pn.TensorLayout.Unknown),
+    ((3, 8, 8), pn.TensorLayout.CHW),
+    ((8, 8, 3), pn.TensorLayout.HWC),
+    ((1, 7), pn.TensorLayout.HW),
+])
+def test_tensor_import_infers_layout(factory, shape, layout):
+  arr = np.arange(np.prod(shape), dtype=np.float32).reshape(shape)
+  tensor = factory(arr, copy=True, memory=pn.TensorMemory.CPU)
+  assert tensor.layout == layout
+  assert tuple(tensor.shape) == shape
+  np.testing.assert_array_equal(tensor.to_numpy(copy=True), arr)
+
+
+@pytest.mark.parametrize("factory", [pn.Tensor.from_numpy, pn.Tensor.from_dlpack])
+def test_tensor_import_preserves_explicit_single_channel_chw(factory):
+  arr = np.arange(48, dtype=np.float32).reshape(1, 6, 8)
+  tensor = factory(arr, copy=True, layout=pn.TensorLayout.CHW, memory=pn.TensorMemory.CPU)
+  assert tensor.layout == pn.TensorLayout.CHW
+  np.testing.assert_array_equal(tensor.to_numpy(copy=True), arr)
+
+
+def test_tensor_import_explicit_unknown_image_format_infers_chw():
+  arr = np.arange(48, dtype=np.uint8).reshape(1, 6, 8)
+  tensor = pn.Tensor.from_numpy(arr, image_format=pn.PixelFormat.UNKNOWN, copy=True,
+                                memory=pn.TensorMemory.CPU)
+  assert tensor.layout == pn.TensorLayout.CHW
+
+
+@pytest.mark.parametrize("factory", [pn.Tensor.from_numpy, pn.Tensor.from_dlpack])
+@pytest.mark.parametrize("copy", [False, True])
+def test_tensor_import_converts_single_channel_gray8_to_hwc(factory, copy):
+  arr = np.arange(64, dtype=np.uint8).reshape(1, 8, 8)
+  with warnings.catch_warnings():
+    warnings.filterwarnings("error", message=".*full memory copy.*")
+    tensor = factory(arr, copy=copy, image_format=pn.PixelFormat.GRAY8, memory=pn.TensorMemory.CPU)
+  assert np.shares_memory(tensor.to_numpy(copy=False), arr) == (not copy)
+  assert tensor.layout == pn.TensorLayout.HWC
+  np.testing.assert_array_equal(tensor.to_numpy(copy=True), arr.reshape(8, 8, 1))
+
+
+@pytest.mark.parametrize("factory", [pn.Tensor.from_numpy, pn.Tensor.from_dlpack])
+@pytest.mark.parametrize("pixel_stride", [1, 2])
+def test_tensor_import_gray8_packs_strided_rows(factory, pixel_stride):
+  source = np.arange(12 * 16, dtype=np.uint8).reshape(12, 16)
+  chw = source[::2, :8 * pixel_stride:pixel_stride][None]
+  tensor = factory(chw, copy=False, image_format=pn.PixelFormat.GRAY8,
+                   memory=pn.TensorMemory.CPU)
+  view = tensor.to_numpy(copy=False)
+  assert tensor.layout == pn.TensorLayout.HWC
+  assert not np.shares_memory(view, chw)
+  assert view.flags.c_contiguous
+  np.testing.assert_array_equal(view, chw.reshape(6, 8, 1))
+
+
+@pytest.mark.parametrize("strides", [(1, 1), (0, 8), (16, 0)])
+@pytest.mark.parametrize("copy", [False, True])
+def test_tensor_import_gray8_packs_overlapping_pixels(strides, copy):
+  source = np.arange(6 * 16, dtype=np.uint8)
+  chw = np.ndarray((1, 6, 8), dtype=np.uint8, buffer=source, strides=(0, *strides))
+  tensor = pn.Tensor.from_numpy(chw, copy=copy, image_format=pn.PixelFormat.GRAY8,
+                                memory=pn.TensorMemory.CPU)
+  pixels = tensor.to_numpy(copy=False)
+  assert tensor.layout == pn.TensorLayout.HWC
+  assert pixels.flags.c_contiguous
+  np.testing.assert_array_equal(pixels, chw[0, :, :, None])
+
+
+def test_tensor_from_list_leaves_leading_one_untagged():
+  tensor = pn.Tensor.from_list(list(range(48)), shape=(1, 6, 8), memory=pn.TensorMemory.CPU)
+  assert tensor.layout == pn.TensorLayout.Unknown
+  np.testing.assert_array_equal(tensor.to_numpy(), np.arange(48).reshape(1, 6, 8))
 
 
 @pytest.mark.parametrize("dtype", [np.int32, np.float32, np.float64])
