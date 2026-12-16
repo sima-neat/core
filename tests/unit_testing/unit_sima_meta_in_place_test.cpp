@@ -1,9 +1,12 @@
 // In-place updates preserve the meta, structure and sequence number.
 // Shared direct writes fail without GLib criticals, and copies own independent structures.
+#include "gst/SimaTensorSetMetaAbi.h"
 #include "nodes/io/Input.h"
 #include "pipeline/graph/internal/GraphBuildInternal.h"
 #include "pipeline/graph/internal/GraphTestHooks.h"
 #include "pipeline/internal/InputStreamUtil.h"
+#include "pipeline/internal/SampleUtil.h"
+#include "pipeline/internal/TensorUtil.h"
 #include "pipeline/internal/EnvUtil.h"
 #include "pipeline/internal/UxLogging.h"
 #include "model_archive_test_utils.h"
@@ -176,6 +179,20 @@ std::vector<Writer> writers() {
                      string_field(b, "stream-id") == "0",
                  "maybe_add_simaai_meta fields");
        }},
+      {"ensure_sima_meta_fields",
+       [](GstBuffer* b) {
+         return ensure_sima_meta_fields(b, 21, 22, 23, std::string("cam2"), std::string("field0"));
+       },
+       [](GstBuffer* b) {
+         require(
+             int64_field(b, "frame-id") == 21 && int64_field(b, "input-seq") == 22 &&
+                 int64_field(b, "orig-input-seq") == 23 && string_field(b, "stream-id") == "cam2" &&
+                 string_field(b, "orig-stream-id") == "cam2" &&
+                 string_field(b, "buffer-name") == "field0" && int64_field(b, "buffer-id") == 0 &&
+                 int64_field(b, "buffer-offset") == 0 && uint64_field(b, "timestamp") == 1000 &&
+                 string_field(b, "origin_stage_id") == "preproc_out",
+             "ensure_sima_meta_fields fields");
+       }},
   };
 }
 
@@ -342,6 +359,202 @@ void compact_header_path() {
   require(kept && error.empty() && kept->frame_id == 987 && kept->stream_id == "cam0" &&
               header_times(observer.get()) == kOriginalTimes,
           "shared compact header or transport timestamps changed");
+
+  auto ensured = make();
+  require(ensure_sima_meta_fields(ensured.get(), std::nullopt, std::nullopt, std::nullopt,
+                                  std::nullopt, std::string("field0")),
+          "ensure_sima_meta_fields refused a writable compact buffer");
+  require(!tensor_buffer_frame_metadata(ensured.get(), &error) && error.empty(),
+          "ensure_sima_meta_fields left a compact dynamic authority");
+  require(int64_field(ensured.get(), "frame-id") == 987 &&
+              string_field(ensured.get(), "stream-id") == "cam0" &&
+              string_field(ensured.get(), "buffer-name") == "field0" &&
+              sima_meta_identity(ensured.get()).count == 1,
+          "ensure_sima_meta_fields lost the compact frame facts");
+
+  {
+    GLogCounter logs;
+    auto shared_ensure = make();
+    GstBufferPtr ensure_observer(gst_buffer_ref(shared_ensure.get()), gst_buffer_unref);
+    require(!ensure_sima_meta_fields(shared_ensure.get(), std::nullopt, std::nullopt, std::nullopt,
+                                     std::nullopt, std::string("field0")) &&
+                !sima_meta_find(ensure_observer.get()),
+            "ensure_sima_meta_fields materialised a shared compact buffer");
+    const auto* header = tensor_buffer_frame_metadata(shared_ensure.get(), &error);
+    require(header && error.empty() && header->frame_id == 987 && header->stream_id == "cam0",
+            "ensure_sima_meta_fields changed a shared compact header");
+    require(logs.count() == 0, "ensure_sima_meta_fields on a shared compact buffer logged");
+  }
+
+  // A compact frame next to a GstSimaMeta is corrupt: ensure refuses it without throwing or
+  // changing either authority.
+  auto corrupt = make();
+  const auto* frame = tensor_buffer_frame_metadata(corrupt.get(), &error);
+  require(frame && error.empty() && frame->frame_id == 987 && frame->stream_id == "cam0",
+          "compact fixture frame unreadable");
+  const auto frame_id = frame->frame_id;
+  const auto stream_id = frame->stream_id;
+  const auto buffer_name = frame->buffer_name;
+  const auto buffer_id = frame->buffer_id;
+  const auto buffer_offset = frame->buffer_offset;
+  const auto timestamp = frame->timestamp;
+  auto* competing = gst_buffer_add_custom_meta(corrupt.get(), "GstSimaMeta");
+  require(competing != nullptr, "could not add a competing GstSimaMeta");
+  gst_structure_set(gst_custom_meta_get_structure(competing), "frame-id", G_TYPE_INT64, gint64(5),
+                    nullptr);
+  const auto competing_text = sima_meta_string(corrupt.get());
+  const auto competing_identity = sima_meta_identity(corrupt.get());
+  {
+    GLogCounter logs;
+    bool stamped = true;
+    try {
+      stamped = ensure_sima_meta_fields(corrupt.get(), std::nullopt, std::nullopt, std::nullopt,
+                                        std::nullopt, std::string("field0"));
+    } catch (const std::exception& e) {
+      require(false, std::string("ensure_sima_meta_fields threw on corrupt compact metadata: ") +
+                         e.what());
+    }
+    require(!stamped, "ensure_sima_meta_fields accepted corrupt compact metadata");
+    require(logs.count() == 0, "ensure_sima_meta_fields on corrupt compact metadata logged");
+  }
+  const bool corrupt_refused = !tensor_buffer_frame_metadata(corrupt.get(), &error);
+  require(corrupt_refused &&
+              error.find("competing compact and legacy frame metadata authorities") !=
+                  std::string::npos,
+          "corrupt compact buffer lost its diagnostic: " + error);
+  require(sima_meta_string(corrupt.get()) == competing_text &&
+              sima_meta_identity(corrupt.get()) == competing_identity,
+          "ensure_sima_meta_fields changed the competing GstSimaMeta");
+  require(gst_buffer_remove_meta(corrupt.get(), &competing->meta),
+          "could not remove the competing GstSimaMeta");
+  const auto* restored = tensor_buffer_frame_metadata(corrupt.get(), &error);
+  require(restored && error.empty() && restored->frame_id == frame_id &&
+              restored->stream_id == stream_id && restored->buffer_name == buffer_name &&
+              restored->buffer_id == buffer_id && restored->buffer_offset == buffer_offset &&
+              restored->timestamp == timestamp,
+          "ensure_sima_meta_fields changed a corrupt compact frame");
+}
+
+// With nothing given, ensure_sima_meta_fields adds GstSimaMeta with default identity, and a
+// second call keeps the frame-id the first one allocated.
+void ensure_fills_defaults() {
+  auto buffer = plain_buffer();
+  require(ensure_sima_meta_fields(buffer.get(), std::nullopt, std::nullopt, std::nullopt,
+                                  std::nullopt, std::nullopt),
+          "ensure_sima_meta_fields refused a writable plain buffer");
+  const gint64 frame_id = int64_field(buffer.get(), "frame-id");
+  require(frame_id >= 0 && int64_field(buffer.get(), "input-seq") == frame_id &&
+              int64_field(buffer.get(), "orig-input-seq") == frame_id &&
+              string_field(buffer.get(), "stream-id") == "0" &&
+              string_field(buffer.get(), "orig-stream-id") == "0" &&
+              int64_field(buffer.get(), "buffer-id") == 0 &&
+              int64_field(buffer.get(), "buffer-offset") == 0 &&
+              uint64_field(buffer.get(), "timestamp") == 0 &&
+              !gst_structure_has_field(sima_meta_identity(buffer.get()).structure, "buffer-name") &&
+              meta_count(buffer.get()) == 1,
+          "ensure_sima_meta_fields defaults");
+  require(ensure_sima_meta_fields(buffer.get(), std::nullopt, std::nullopt, std::nullopt,
+                                  std::nullopt, std::nullopt) &&
+              int64_field(buffer.get(), "frame-id") == frame_id,
+          "ensure_sima_meta_fields replaced an existing frame-id");
+}
+
+Sample bundle_of(std::vector<Sample> fields) {
+  Sample bundle;
+  bundle.kind = SampleKind::Bundle;
+  bundle.frame_id = 17;
+  bundle.input_seq = 18;
+  bundle.stream_id = "camera0";
+  bundle.fields = std::move(fields);
+  return bundle;
+}
+
+Sample named_field(Tensor tensor, const std::string& name) {
+  Sample field = sample_from_tensors(TensorList{std::move(tensor)});
+  field.stream_label = name;
+  field.segment_name = name;
+  return field;
+}
+
+// A 4x4 UInt8 field whose storage is a GstSample over `producer`.
+Sample producer_field(GstBuffer* producer, const std::string& name) {
+  GstSample* sample = gst_sample_new(producer, nullptr, nullptr, nullptr);
+  Tensor tensor;
+  tensor.storage = pipeline_internal::make_gst_sample_storage(sample);
+  gst_sample_unref(sample);
+  tensor.dtype = TensorDType::UInt8;
+  tensor.shape = {4, 4};
+  return named_field(std::move(tensor), name);
+}
+
+Sample cpu_field(const std::string& name) {
+  Tensor tensor;
+  tensor.dtype = TensorDType::UInt8;
+  tensor.shape = {2, 2};
+  tensor.storage = make_cpu_owned_storage(4);
+  return named_field(std::move(tensor), name);
+}
+
+// Every bundle field gets the bundle's identity, and a producer's GstSimaMeta keeps its
+// origin_stage_id.
+void bundle_holder_stamps_identity() {
+  const std::array<const char*, 2> names{"boxes", "scores"};
+  std::vector<GstBufferPtr> producers;
+  std::vector<Sample> fields;
+  for (const char* name : names) {
+    producers.push_back(sima_meta_buffer(20));
+    fields.push_back(producer_field(producers.back().get(), name));
+  }
+  std::vector<std::string> before;
+  for (const auto& producer : producers)
+    before.push_back(sima_meta_string(producer.get()));
+
+  std::string err;
+  auto holder =
+      pipeline_internal::make_sample_holder_from_bundle(bundle_of(std::move(fields)), &err, true);
+  require(holder != nullptr, "bundle holder failed: " + err);
+  GstBuffer* outer = gst_sample_get_buffer(static_cast<GstSample*>(holder.get()));
+  require(int64_field(outer, "frame-id") == 17 && string_field(outer, "stream-id") == "camera0" &&
+              string_field(outer, "buffer-name") == "bundle",
+          "bundle GstSimaMeta identity");
+  auto* sample_meta = gst_buffer_get_custom_meta(outer, "GstSimaSampleMeta");
+  const GValue* list =
+      sample_meta ? gst_structure_get_value(gst_custom_meta_get_structure(sample_meta), "fields")
+                  : nullptr;
+  require(list && GST_VALUE_HOLDS_LIST(list) && gst_value_list_get_size(list) == names.size(),
+          "bundle holder fields missing");
+  for (guint i = 0; i < names.size(); ++i) {
+    const GstStructure* entry = gst_value_get_structure(gst_value_list_get_value(list, i));
+    GstBuffer* field = gst_value_get_buffer(gst_structure_get_value(entry, "buffer"));
+    require(int64_field(field, "frame-id") == 17 && int64_field(field, "input-seq") == 18 &&
+                string_field(field, "buffer-name") == names[i],
+            std::string("field ") + names[i] + " identity");
+    const std::string origin = string_field(field, "origin_stage_id");
+    require(origin == "preproc_out",
+            "field origin_stage_id " + origin + " is not the producer's preproc_out");
+  }
+  for (std::size_t i = 0; i < producers.size(); ++i)
+    require(sima_meta_string(producers[i].get()) == before[i],
+            "bundle holder changed a producer's GstSimaMeta");
+}
+
+// GstSimaSampleMeta and the tensor-set meta exist but GstSimaMeta does not: the bundle identity
+// write fails after the GstSimaSampleMeta check, and the holder must report it.
+void holder_reports_outer_metadata_failure() {
+  static const gchar* tags[] = {GST_META_TAG_MEMORY_STR, nullptr};
+  for (const char* name : {"GstSimaSampleMeta", SIMA_TENSOR_SET_META_NAME})
+    require(gst_meta_register_custom(name, tags, nullptr, nullptr, nullptr) != nullptr,
+            std::string("could not register ") + name);
+  std::string err;
+  std::shared_ptr<void> holder;
+  {
+    GLogCounter logs;
+    holder = pipeline_internal::make_sample_holder_from_bundle(
+        bundle_of({cpu_field("boxes"), cpu_field("scores")}), &err, true);
+    require(logs.count() == 0, "outer metadata failure logged GLib warnings or criticals");
+  }
+  require(!holder, "holder built without GstSimaMeta");
+  require(err == "Sample outer metadata write failed", "unexpected outer metadata error: " + err);
 }
 
 struct ProbeBuffer {
@@ -558,11 +771,14 @@ RUN_TEST("unit_sima_meta_in_place_test", ([] {
                        g_setenv("GST_PLUGIN_SYSTEM_PATH_1_0", "", TRUE),
                    "could not isolate metadata-only GStreamer plugin discovery");
            gst_init(nullptr, nullptr);
+           holder_reports_outer_metadata_failure();
            unregistered_then_registered();
            writable_writes_in_place();
            shared_buffer_refused();
            copy_is_independent();
            compact_header_path();
+           ensure_fills_defaults();
+           bundle_holder_stamps_identity();
            source_probe_keeps_structure();
            shared_source_probe_keeps_observer();
            fused_timing_probe_keeps_observer();

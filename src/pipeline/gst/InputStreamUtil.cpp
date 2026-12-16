@@ -2935,6 +2935,73 @@ bool update_simaai_meta_fields(GstBuffer* buffer, const std::optional<int64_t>& 
 #endif
 }
 
+bool ensure_sima_meta_fields(GstBuffer* buffer, const std::optional<int64_t>& frame_id,
+                             const std::optional<int64_t>& input_seq,
+                             const std::optional<int64_t>& orig_input_seq,
+                             const std::optional<std::string>& stream_id,
+                             const std::optional<std::string>& buffer_name) {
+  GstStructure* s = nullptr;
+  try {
+    s = sima_meta_structure_for_legacy_write(buffer);
+  } catch (const std::runtime_error&) {
+    // Corrupt or unmaterialisable compact metadata: refuse, as for a shared buffer.
+    return false;
+  }
+  if (!s)
+    return false;
+
+  gint64 existing_frame_id = -1;
+  const bool has_frame_id = gst_structure_get_int64(s, "frame-id", &existing_frame_id);
+  const gint64 effective_frame_id =
+      frame_id.has_value()
+          ? static_cast<gint64>(*frame_id)
+          : ((has_frame_id && existing_frame_id >= 0) ? existing_frame_id
+                                                      : static_cast<gint64>(next_input_frame_id()));
+  if (frame_id.has_value() || !has_frame_id || existing_frame_id < 0) {
+    gst_structure_set(s, "frame-id", G_TYPE_INT64, effective_frame_id, nullptr);
+  }
+  if (input_seq.has_value()) {
+    gst_structure_set(s, "input-seq", G_TYPE_INT64, static_cast<gint64>(*input_seq), nullptr);
+  } else if (!gst_structure_has_field(s, "input-seq")) {
+    gst_structure_set(s, "input-seq", G_TYPE_INT64, effective_frame_id, nullptr);
+  }
+  if (orig_input_seq.has_value()) {
+    gst_structure_set(s, "orig-input-seq", G_TYPE_INT64, static_cast<gint64>(*orig_input_seq),
+                      nullptr);
+  } else if (input_seq.has_value()) {
+    gst_structure_set(s, "orig-input-seq", G_TYPE_INT64, static_cast<gint64>(*input_seq), nullptr);
+  } else if (!gst_structure_has_field(s, "orig-input-seq")) {
+    gst_structure_set(s, "orig-input-seq", G_TYPE_INT64, effective_frame_id, nullptr);
+  }
+  if (stream_id.has_value()) {
+    gst_structure_set(s, "stream-id", G_TYPE_STRING, stream_id->c_str(), nullptr);
+    gst_structure_set(s, "orig-stream-id", G_TYPE_STRING, stream_id->c_str(), nullptr);
+  } else {
+    const gchar* existing_stream_id = gst_structure_get_string(s, "stream-id");
+    if (!existing_stream_id || !*existing_stream_id) {
+      gst_structure_set(s, "stream-id", G_TYPE_STRING, "0", nullptr);
+      gst_structure_set(s, "orig-stream-id", G_TYPE_STRING, "0", nullptr);
+    } else if (!gst_structure_has_field(s, "orig-stream-id")) {
+      gst_structure_set(s, "orig-stream-id", G_TYPE_STRING, existing_stream_id, nullptr);
+    }
+  }
+  if (buffer_name.has_value()) {
+    gst_structure_set(s, "buffer-name", G_TYPE_STRING, buffer_name->c_str(), nullptr);
+  }
+  // Never propagate physical-address identities across the Core/Runtime boundary.
+  // The retained GstMemory carries the allocation and its checked DMA-BUF range.
+  gst_structure_set(s, "buffer-id", G_TYPE_INT64, static_cast<gint64>(0), nullptr);
+  gint64 existing_buffer_offset = 0;
+  if (!gst_structure_get_int64(s, "buffer-offset", &existing_buffer_offset)) {
+    gst_structure_set(s, "buffer-offset", G_TYPE_INT64, static_cast<gint64>(0), nullptr);
+  }
+  guint64 existing_timestamp = 0;
+  if (!gst_structure_get_uint64(s, "timestamp", &existing_timestamp)) {
+    gst_structure_set(s, "timestamp", G_TYPE_UINT64, static_cast<guint64>(0), nullptr);
+  }
+  return true;
+}
+
 SampleTimingOverrides sample_timing_overrides_from_sample(const Sample& sample) {
   SampleTimingOverrides out;
   if (sample.frame_id >= 0) {

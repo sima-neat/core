@@ -1311,79 +1311,6 @@ bool add_field_to_list(GValue* list, const Sample& field, GstBuffer* buf,
   return true;
 }
 
-bool ensure_sima_meta_fields(GstBuffer* buffer, const std::optional<int64_t>& frame_id,
-                             const std::optional<int64_t>& input_seq,
-                             const std::optional<int64_t>& orig_input_seq,
-                             const std::optional<std::string>& stream_id,
-                             const std::optional<std::string>& buffer_name) {
-  if (!buffer)
-    return false;
-  std::string compact_error;
-  if (simaai::gst::tensor_buffer_frame_metadata(buffer, &compact_error) &&
-      !simaai::gst::tensor_buffer_materialize_frame_metadata(buffer, &compact_error))
-    return false;
-  if (!compact_error.empty())
-    return false;
-  GstCustomMeta* meta = sima_meta_find(buffer);
-  if (!meta) {
-    meta = gst_buffer_add_custom_meta(buffer, "GstSimaMeta");
-  }
-  GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
-  if (!s)
-    return false;
-
-  gint64 existing_frame_id = -1;
-  const bool has_frame_id = gst_structure_get_int64(s, "frame-id", &existing_frame_id);
-  const gint64 effective_frame_id =
-      frame_id.has_value()
-          ? static_cast<gint64>(*frame_id)
-          : ((has_frame_id && existing_frame_id >= 0) ? existing_frame_id
-                                                      : static_cast<gint64>(next_input_frame_id()));
-  if (frame_id.has_value() || !has_frame_id || existing_frame_id < 0) {
-    gst_structure_set(s, "frame-id", G_TYPE_INT64, effective_frame_id, nullptr);
-  }
-  if (input_seq.has_value()) {
-    gst_structure_set(s, "input-seq", G_TYPE_INT64, static_cast<gint64>(*input_seq), nullptr);
-  } else if (!gst_structure_has_field(s, "input-seq")) {
-    gst_structure_set(s, "input-seq", G_TYPE_INT64, effective_frame_id, nullptr);
-  }
-  if (orig_input_seq.has_value()) {
-    gst_structure_set(s, "orig-input-seq", G_TYPE_INT64, static_cast<gint64>(*orig_input_seq),
-                      nullptr);
-  } else if (input_seq.has_value()) {
-    gst_structure_set(s, "orig-input-seq", G_TYPE_INT64, static_cast<gint64>(*input_seq), nullptr);
-  } else if (!gst_structure_has_field(s, "orig-input-seq")) {
-    gst_structure_set(s, "orig-input-seq", G_TYPE_INT64, effective_frame_id, nullptr);
-  }
-  if (stream_id.has_value()) {
-    gst_structure_set(s, "stream-id", G_TYPE_STRING, stream_id->c_str(), nullptr);
-    gst_structure_set(s, "orig-stream-id", G_TYPE_STRING, stream_id->c_str(), nullptr);
-  } else {
-    const gchar* existing_stream_id = gst_structure_get_string(s, "stream-id");
-    if (!existing_stream_id || !*existing_stream_id) {
-      gst_structure_set(s, "stream-id", G_TYPE_STRING, "0", nullptr);
-      gst_structure_set(s, "orig-stream-id", G_TYPE_STRING, "0", nullptr);
-    } else if (!gst_structure_has_field(s, "orig-stream-id")) {
-      gst_structure_set(s, "orig-stream-id", G_TYPE_STRING, existing_stream_id, nullptr);
-    }
-  }
-  if (buffer_name.has_value()) {
-    gst_structure_set(s, "buffer-name", G_TYPE_STRING, buffer_name->c_str(), nullptr);
-  }
-  // Never propagate physical-address identities across the Core/Runtime boundary.
-  // The retained GstMemory carries the allocation and its checked DMA-BUF range.
-  gst_structure_set(s, "buffer-id", G_TYPE_INT64, static_cast<gint64>(0), nullptr);
-  gint64 existing_buffer_offset = 0;
-  if (!gst_structure_get_int64(s, "buffer-offset", &existing_buffer_offset)) {
-    gst_structure_set(s, "buffer-offset", G_TYPE_INT64, static_cast<gint64>(0), nullptr);
-  }
-  guint64 existing_timestamp = 0;
-  if (!gst_structure_get_uint64(s, "timestamp", &existing_timestamp)) {
-    gst_structure_set(s, "timestamp", G_TYPE_UINT64, static_cast<guint64>(0), nullptr);
-  }
-  return true;
-}
-
 // Public input positions select logical views, not allocation ordinals. Build
 // descriptors against their source storage before remapping destination slots.
 bool attach_public_tensor_views(GstBuffer* buffer, const TensorList& tensors,
@@ -3611,11 +3538,20 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
       bundle.input_seq >= 0 ? std::optional<int64_t>(bundle.input_seq) : std::nullopt;
   const std::optional<int64_t> bundle_orig_input_seq =
       bundle.orig_input_seq >= 0 ? std::optional<int64_t>(bundle.orig_input_seq) : bundle_input_seq;
-  ensure_sima_meta_fields(
-      sample_buf, bundle.frame_id >= 0 ? std::optional<int64_t>(bundle.frame_id) : std::nullopt,
-      bundle_input_seq, bundle_orig_input_seq,
-      bundle.stream_id.empty() ? std::nullopt : std::optional<std::string>(bundle.stream_id),
-      std::optional<std::string>("bundle"));
+  if (!ensure_sima_meta_fields(
+          sample_buf, bundle.frame_id >= 0 ? std::optional<int64_t>(bundle.frame_id) : std::nullopt,
+          bundle_input_seq, bundle_orig_input_seq,
+          bundle.stream_id.empty() ? std::nullopt : std::optional<std::string>(bundle.stream_id),
+          std::optional<std::string>("bundle"))) {
+    gst_buffer_unref(sample_buf);
+    if (sample_caps) {
+      gst_caps_unref(sample_caps);
+    }
+    if (err) {
+      *err = "Sample outer metadata write failed";
+    }
+    return {};
+  }
   // Bundle policy: outer attributes live on GstSimaMeta, where every read path expects them;
   // child attributes remain on their own buffers. Writing unconditionally also clears stale
   // attributes on a reused destination.
@@ -3719,16 +3655,23 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
               ? std::optional<int64_t>(bundle.orig_input_seq)
               : (field.orig_input_seq >= 0 ? std::optional<int64_t>(field.orig_input_seq)
                                            : field_input_seq);
-      update_simaai_meta_fields(
-          buf, bundle.frame_id >= 0 ? std::optional<int64_t>(bundle.frame_id) : std::nullopt,
-          field_input_seq, field_orig_input_seq,
-          bundle.stream_id.empty() ? std::nullopt : std::optional<std::string>(bundle.stream_id),
-          buffer_name);
-      ensure_sima_meta_fields(
-          buf, bundle.frame_id >= 0 ? std::optional<int64_t>(bundle.frame_id) : std::nullopt,
-          field_input_seq, field_orig_input_seq,
-          bundle.stream_id.empty() ? std::nullopt : std::optional<std::string>(bundle.stream_id),
-          std::optional<std::string>(buffer_name));
+      if (!ensure_sima_meta_fields(
+              buf, bundle.frame_id >= 0 ? std::optional<int64_t>(bundle.frame_id) : std::nullopt,
+              field_input_seq, field_orig_input_seq,
+              bundle.stream_id.empty() ? std::nullopt
+                                       : std::optional<std::string>(bundle.stream_id),
+              std::optional<std::string>(buffer_name))) {
+        gst_buffer_unref(buf);
+        gst_buffer_unref(sample_buf);
+        if (sample_caps) {
+          gst_caps_unref(sample_caps);
+        }
+        g_value_unset(&list);
+        if (err) {
+          *err = "Sample field metadata write failed";
+        }
+        return {};
+      }
       if (!gst_internal::write_attributes(buf, field.attributes)) {
         gst_buffer_unref(buf);
         gst_buffer_unref(sample_buf);

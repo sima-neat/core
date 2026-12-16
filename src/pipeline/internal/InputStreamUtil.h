@@ -323,6 +323,15 @@ bool update_simaai_meta_fields(
     const std::optional<uint64_t>& timestamp_override = std::nullopt,
     const std::optional<std::string>& origin_stage_id_override = std::nullopt,
     const std::optional<int>& origin_output_slot_override = std::nullopt);
+// Stamps frame identity on a bundle or field holder: writes the given fields and fills missing
+// ones with defaults. Edits GstSimaMeta in place, materialising a compact frame header first.
+// Returns false, changing nothing, when the buffer is null or shared, GstSimaMeta is
+// unregistered, or the compact frame header is corrupt or cannot be materialised.
+bool ensure_sima_meta_fields(GstBuffer* buffer, const std::optional<int64_t>& frame_id,
+                             const std::optional<int64_t>& input_seq,
+                             const std::optional<int64_t>& orig_input_seq,
+                             const std::optional<std::string>& stream_id,
+                             const std::optional<std::string>& buffer_name);
 bool write_sample_timing_to_gst_buffer(GstBuffer* buffer, const SampleTimingOverrides& timing);
 void restore_sample_timing_from_gst_buffer(GstBuffer* buffer, Sample* out);
 bool write_simaai_preprocess_meta(GstBuffer* buffer, const PreprocessRuntimeMeta& meta);
