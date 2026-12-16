@@ -241,12 +241,8 @@ void public_model_rows() {
     require(name != "notes.txt" && name != "build.log",
             "SEC_CASE=public_skip_other_files: extracted " + it.path().string());
   }
-  const auto read_text = [](const fs::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-  };
-  require(read_text(package_root / "etc" / "labels.yaml") == "yaml: 1\n" &&
-              read_text(package_root / "etc" / "colors.yml") == "yml: 2\n",
+  require(read_file(package_root / "etc" / "labels.yaml") == "yaml: 1\n" &&
+              read_file(package_root / "etc" / "colors.yml") == "yml: 2\n",
           "SEC_CASE=public_extract_yaml: .yaml and .yml are extracted under etc/");
   bool private_root = false;
   for (fs::path dir = package_root; dir.has_relative_path(); dir = dir.parent_path()) {
