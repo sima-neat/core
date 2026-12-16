@@ -648,20 +648,24 @@ bool is_decoder(GstElementFactory* factory) {
   return klass && std::string_view(klass).find("Decoder") != std::string_view::npos;
 }
 
-// A video stream that needs a rate and declares none: H.264 or H.265 with framerate 0/1 or
-// none (a variable-rate MP4), or JPEG with framerate 0/1. A JPEG without the field may be a
-// single image, which a decoder takes without a rate.
-bool video_caps_without_rate(const GstCaps* caps) {
+// A video stream that declares no rate: H.264 or H.265 with framerate 0/1 (a variable-rate
+// MP4) or none, or JPEG with framerate 0/1. A JPEG without the field may be a single image.
+RawGstError::MissingRate video_caps_without_rate(const GstCaps* caps) {
+  using MissingRate = RawGstError::MissingRate;
   if (gst_caps_get_size(caps) != 1)
-    return false;
+    return MissingRate::none;
   const GstStructure* s = gst_caps_get_structure(caps, 0);
   gint num = -1;
   gint den = 0;
-  const bool zero_rate = gst_structure_get_fraction(s, "framerate", &num, &den) && num == 0;
-  if (gst_structure_has_name(s, "image/jpeg"))
-    return zero_rate;
+  if (gst_structure_get_fraction(s, "framerate", &num, &den) && num == 0)
+    return (gst_structure_has_name(s, "image/jpeg") || gst_structure_has_name(s, "video/x-h264") ||
+            gst_structure_has_name(s, "video/x-h265"))
+               ? MissingRate::zero
+               : MissingRate::none;
   return (gst_structure_has_name(s, "video/x-h264") || gst_structure_has_name(s, "video/x-h265")) &&
-         (zero_rate || !gst_structure_has_field(s, "framerate"));
+                 !gst_structure_has_field(s, "framerate")
+             ? MissingRate::absent
+             : MissingRate::none;
 }
 
 bool safe_production_reason(const std::string& reason) {
@@ -1215,10 +1219,15 @@ NormalizedDiagnostic media_caps(RawGstError raw) {
       "Configure both stages to use compatible formats, resolutions, and frame rates.",
       "Insert the appropriate video conversion, scaling, or rate-conversion stage.",
   };
-  if (out.raw.decoder_input_rate_missing) {
+  if (out.raw.decoder_input_rate_missing == RawGstError::MissingRate::zero) {
     out.actions.insert(out.actions.begin(),
                        "The stream declares no frame rate. Set source_fps on the input group, or "
                        "add EncodedCapsFixup with fallback_fps in front of the decoder.");
+  } else if (out.raw.decoder_input_rate_missing == RawGstError::MissingRate::absent) {
+    out.actions.insert(out.actions.begin(),
+                       "The stream declares no frame rate. If your decoder requires a frame rate, "
+                       "set source_fps on the input group, or add EncodedCapsFixup with "
+                       "fallback_fps in front of the decoder.");
   }
   return out;
 }
@@ -1417,8 +1426,8 @@ RawGstError parse_gst_error_message(GstMessage* message) {
       !find_detail(out, {"input-caps", "input_caps", "upstream-caps"}).has_value()) {
     GstElement* element = GST_ELEMENT(GST_MESSAGE_SRC(message));
     if (GstCaps* caps = upstream_peer_caps(element)) {
-      out.decoder_input_rate_missing =
-          is_decoder(gst_element_get_factory(element)) && video_caps_without_rate(caps);
+      if (is_decoder(gst_element_get_factory(element)))
+        out.decoder_input_rate_missing = video_caps_without_rate(caps);
       std::string summary = caps_summary(caps);
       if (!summary.empty())
         out.details.insert_or_assign("upstream-caps", std::move(summary));

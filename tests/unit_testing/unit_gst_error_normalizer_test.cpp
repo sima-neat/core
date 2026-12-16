@@ -206,6 +206,19 @@ void require_upstream_caps_diagnostics() {
                   missing_rate.find("Configure both stages to use compatible formats"),
           "the frame-rate advice should be the first action:\n" + missing_rate);
 
+  // A 0/1 rate gets the definite advice. Without the field, a decoder with its own configured
+  // rate may refuse the caps for another reason, so the advice is qualified.
+  constexpr const char* kQualified = "If your decoder requires a frame rate";
+  require(missing_rate.find(kQualified) == std::string::npos,
+          "a 0/1 rate should get the definite advice:\n" + missing_rate);
+  for (const std::string& absent :
+       {std::string(kH264Caps), std::string("video/x-h265,stream-format=byte-stream,"
+                                            "alignment=au,width=64,height=64")}) {
+    const std::string absent_rate = caps_refusal_text(absent);
+    require_contains(absent_rate, kQualified, "an absent rate should get the qualified advice");
+    require_contains(absent_rate, "source_fps", "an absent rate should still name source_fps");
+  }
+
   // A JPEG stream from a demuxer says 0/1; a JPEG without the field may be a single image,
   // which a decoder takes without a rate.
   const std::string jpeg_stream = caps_refusal_text("image/jpeg,width=64,height=64,framerate=0/1");
