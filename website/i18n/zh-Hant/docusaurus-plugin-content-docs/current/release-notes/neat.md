@@ -34,7 +34,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 ### 修正 {#v070-fixes}
 
-- PCIe `Model` 與 `GenAIModel` 對卡發出的 SSH 呼叫（包括 `close()` 所使用的呼叫），現在即使主機的 SSH 設定啟用了連線共用（`ControlMaster`），也會遵守其命令時間限制。Neat 本身的 `ssh` 與 `scp` 呼叫不再使用共用連線。
+- PCIe `Model` 與 `GenAIModel` 對卡發出的呼叫（包括 `close()` 發出的呼叫），現在即使主機的 SSH 設定啟用了連線共用（`ControlMaster`），也會在達到時間限制時停止。這些呼叫不再使用共用的 SSH 連線。
 
 ### 棄用項目 {#v070-deprecations}
 

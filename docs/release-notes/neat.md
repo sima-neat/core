@@ -34,7 +34,7 @@ Release notes for the SiMa.ai Neat Library.
 
 ### Fixes {#v070-fixes}
 
-- PCIe `Model` and `GenAIModel` SSH calls to the card, including those used by `close()`, now respect their command time limits when the host's SSH configuration enables connection sharing (`ControlMaster`). Neat's own `ssh` and `scp` calls no longer use shared connections.
+- PCIe `Model` and `GenAIModel` calls to the card, including those made by `close()`, now stop at their time limits when your host's SSH configuration enables connection sharing (`ControlMaster`). These calls no longer use shared SSH connections.
 
 ### Deprecations {#v070-deprecations}
 

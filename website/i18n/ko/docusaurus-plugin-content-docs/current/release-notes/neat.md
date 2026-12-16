@@ -34,7 +34,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 ### 수정 사항 {#v070-fixes}
 
-- PCIe `Model`과 `GenAIModel`이 카드로 보내는 SSH 호출(`close()`에서 사용하는 호출 포함)은 이제 호스트의 SSH 구성에서 연결 공유(`ControlMaster`)가 활성화되어 있어도 명령 시간 제한을 지킵니다. Neat 자체의 `ssh` 및 `scp` 호출은 더 이상 공유 연결을 사용하지 않습니다.
+- PCIe `Model`과 `GenAIModel`이 카드로 보내는 호출(`close()`에서 보내는 호출 포함)은 이제 호스트의 SSH 구성에서 연결 공유(`ControlMaster`)가 활성화되어 있어도 시간 제한에 도달하면 중지됩니다. 이 호출은 더 이상 공유 SSH 연결을 사용하지 않습니다.
 
 ### 사용 중단 예정 {#v070-deprecations}
 

@@ -34,7 +34,7 @@ SiMa.ai Neat Library のリリースノート。
 
 ### 修正 {#v070-fixes}
 
-- PCIe `Model` と `GenAIModel` がカードに対して行う SSH 呼び出し（`close()` が使うものを含む）は、ホストの SSH 設定で接続の共有（`ControlMaster`）が有効になっている場合でも、コマンドの制限時間を守るようになりました。Neat 自身の `ssh` と `scp` の呼び出しは、共有接続を使わなくなりました。
+- PCIe `Model` と `GenAIModel` がカードに対して行う呼び出し（`close()` が行うものを含む）は、ホストの SSH 設定で接続の共有（`ControlMaster`）が有効になっている場合でも、制限時間で停止するようになりました。これらの呼び出しは、共有された SSH 接続を使わなくなりました。
 
 ### 非推奨 {#v070-deprecations}
 
