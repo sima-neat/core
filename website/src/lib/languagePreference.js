@@ -62,9 +62,10 @@ if (typeof window !== 'undefined') {
     if ((event.key !== null && event.key !== STORAGE_KEY) || isSessionStorage(event.storageArea)) return;
     // The event can arrive after a newer choice here: follow storage, its value only if unreadable.
     const stored = readStored();
+    const value = stored === undefined ? normalizeLanguage(event.newValue) : stored;
     // A queued event must not undo a choice that could not be saved over this same value.
-    if (stored !== undefined && stored === unsavedOver) return;
+    if (unsavedOver !== undefined && value === unsavedOver) return;
     unsavedOver = undefined;
-    announce((stored === undefined ? normalizeLanguage(event.newValue) : stored) || 'cpp');
+    announce(value || 'cpp');
   });
 }

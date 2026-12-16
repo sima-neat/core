@@ -339,6 +339,14 @@ test('a late event from another tab does not undo a newer choice', () => {
   fullView.tabs.click(1);
   full.storageEvent(KEY, 'py');
   assert.deepEqual(fullView.shown(), everywhere('cpp'), 'a failed save keeps the local choice');
+  const later = page({stored: 'cpp'});
+  const laterView = later.everything();
+  later.storage.set(KEY, 'py');
+  later.access.full = true;
+  laterView.tabs.click(1);
+  later.access.blocked = true;
+  later.storageEvent(KEY, 'py');
+  assert.deepEqual(laterView.shown(), everywhere('cpp'), 'storage that becomes unreadable keeps it too');
   full.access.full = false;
   fullView.tabs.click(1);
   full.otherTab(KEY, 'py');
