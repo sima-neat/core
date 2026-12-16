@@ -1201,8 +1201,8 @@ void merge_late_rows() {
   {
     // A late H.265 camera beside two H.264 cameras that answered: no level of its codec to plan
     // its decoder from: the build fails with the camera's own error, as a lone camera's names it
-    // (its stage, its URL without credentials), and says why: a merge needs a camera of every
-    // codec in it to answer at the build on this backend, or the GStreamer backend.
+    // (its stage, its URL with the credentials redacted), and says why: a merge needs a camera of
+    // every codec in it to answer at the build on this backend, or the GStreamer backend.
     t::ScriptServer cam0(played(kSdp, held));
     t::ScriptServer cam2(played(kSdp, held));
     LateCamera late(LateCamera::Mode::Refuse);
@@ -1223,7 +1223,7 @@ void merge_late_rows() {
                 what.find("on the GStreamer backend, call simaai::neat::set_backend(") !=
                     std::string::npos &&
                 what.find("\nStage: ") != std::string::npos &&
-                what.find("\nSource: rtsp://127.0.0.1:") != std::string::npos &&
+                what.find("\nSource: rtsp://<redacted>@127.0.0.1:") != std::string::npos &&
                 what.find(kUser) == std::string::npos && what.find(kPassword) == std::string::npos,
             "merge late, other codec: " + code + " " + what);
     std::cout << "[OK] merge late, other codec\n";
