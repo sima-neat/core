@@ -300,13 +300,15 @@ SimaDecode(MJPEG)`를 사용합니다.
 | 필요 | 그룹 | 먼저 설정할 주요 필드 | 일반적인 후속 필드 |
 |---|---|---|---|
 | 정지 이미지 | `nodes::groups::ImageInputGroup(...)` / `pyneat.groups.image_input(...)` | `path` | `use_videorate` 및 `fps`, `imagefreeze_num_buffers`, `output_caps` |
-| 비디오 파일 | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`, `output_caps`, `sync_mode` |
+| 비디오 파일 | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`, `output_caps`, `sync_mode`, `source_fps` |
 | 라이브 MIPI/libcamera 카메라 | `nodes::CameraInput(...)` / `pyneat.nodes.camera_input(...)` | `width`, `height`, `framerate_num`, `format`; 선택 사항 `camera_name` | `allow_cpu_fallback`, 큐 필드, `buffer_name` |
 | 라이브 RTSP 인코딩된 H.264, H.265 또는 MJPEG 스트림 | `nodes::groups::RtspEncodedInput(...)` / `pyneat.groups.rtsp_encoded_input(...)` | `url`, H.264가 아닌 경우 `codec` | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, RTP 페이로드 유형 |
 | 라이브 RTSP 디코딩된 H.264, H.265 또는 MJPEG 스트림 | `nodes::groups::RtspDecodedInput(...)` / `pyneat.groups.rtsp_decoded_input(...)` | `url`, H.264가 아닌 경우 `codec` | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, 디코딩된 너비/높이, `out_format`, `output_caps` |
 | HTTP 멀티파트 MJPEG 스트림 | `nodes::groups::HttpMjpegDecodedInput(...)` / `pyneat.groups.http_mjpeg_decoded_input(...)` | `url`, `source_fps` | `out_format`, `decoder_next_element`, 디코딩된 너비/높이/FPS, `output_caps` |
 | 원시 또는 인코딩된 H.264/H.265/MJPEG 비디오 출력 | `nodes::groups::VideoSender(...)` / `pyneat.groups.video_sender(...)` | `VideoSenderOptions::FromRaw(encode_options)` 또는 `Passthrough(codec)` | `host`, `channel`, `video_port_base`, 인코더/RTP 옵션 |
 | RTP/H.264 over UDP 출력 | `nodes::groups::UdpH264OutputGroup(...)` / `pyneat.groups.udp_h264_output_group(...)` | 기본값이 올바르지 않은 경우 대상 호스트/포트 | `h264_caps`, `payload_type`, `config_interval` |
+
+가변 프레임 레이트 MP4는 프레임 레이트를 선언하지 않을 수 있으며(`framerate=0/1`), 디코더는 이를 거부합니다. `VideoInputGroupOptions`의 `source_fps`를 파일의 프레임 레이트로 설정하세요. 파일에 선언된 프레임 레이트가 우선하며, 프레임 타임스탬프는 그대로 유지됩니다.
 
 소스 소유 그래프는 앱에서 푸시하는 그래프와 다른 런타임 구조입니다.
 

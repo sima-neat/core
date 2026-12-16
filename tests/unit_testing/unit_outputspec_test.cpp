@@ -362,6 +362,25 @@ int main() {
     video_spec = simaai::neat::nodes::groups::VideoInputGroupOutputSpec(video);
     require(video_spec.memory == "SystemMemory" && video_spec.format == "RGB",
             "explicit non-native file output format must retain its adapter contract");
+    // A rate in the file wins over source_fps, so the spec must not claim it.
+    video = {};
+    video.output_caps.width = 640;
+    video.output_caps.height = 360;
+    const auto unknown_rate = simaai::neat::nodes::groups::VideoInputGroupOutputSpec(video);
+    video.source_fps = 10;
+    video_spec = simaai::neat::nodes::groups::VideoInputGroupOutputSpec(video);
+    require(video_spec.fps_num == unknown_rate.fps_num && video_spec.fps_num <= 0,
+            "source_fps must leave the file input's output rate unknown");
+    video.output_caps.fps = 30;
+    video_spec = simaai::neat::nodes::groups::VideoInputGroupOutputSpec(video);
+    require(video_spec.fps_num == 30 && video_spec.fps_den == 1,
+            "explicit tail fps must still constrain the file input's output rate");
+    for (const int bad : {0, -2}) {
+      video.source_fps = bad;
+      require_neat_error(
+          [&] { (void)simaai::neat::nodes::groups::VideoInputGroupOutputSpec(video); },
+          "misconfig.option_out_of_range", "VideoInputGroup: source_fps=" + std::to_string(bad));
+    }
 
     simaai::neat::nodes::groups::RtspDecodedInputOptions rtsp_decoded;
     rtsp_decoded.codec = simaai::neat::nodes::groups::RtspCodec::MJPEG;
