@@ -605,6 +605,10 @@ RUN_TEST("unit_graph_stage_emitter_test", [] {
     connect_runtime(graph, stage, "tokens", tokens, "in");
     connect_runtime(graph, stage, "done", done, "in");
 
+    const auto options = simaai::neat::Output(std::string("tokens")).options();
+    require(options.max_buffers == 4 && !options.drop,
+            "a named Output no longer holds four samples without dropping");
+
     simaai::neat::Run run = graph.build();
     simaai::neat::Sample sample;
     simaai::neat::PullError error;
