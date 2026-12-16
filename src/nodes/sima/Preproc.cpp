@@ -932,9 +932,8 @@ OutputSpec Preproc::output_spec(const OutputSpec& input) const {
   }
   OutputSpec out;
   const auto* image_policy = internal::ImageTransformAccess::policy(*this);
-  // Publish the BF16 tensor so builder-time caps and the derived input contract forwarded
-  // downstream size the buffer at two bytes per element. 8-bit output keeps its raw-video
-  // description.
+  // BF16 is published as a tensor so builder-time caps and the input contract forwarded
+  // downstream size the buffer at two bytes per element.
   const bool tensor_output =
       (image_policy && !image_policy->raw_output()) || standalone_bf16_output(opt_);
   out.media_type = tensor_output ? "application/vnd.simaai.tensor" : "video/x-raw";
