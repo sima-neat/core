@@ -77,7 +77,7 @@ opt.top_k = 100;
 
 Рядок рамок `i` і площина маски `i` описують те саме виявлення. За наявності метаданих попередньої обробки координати рамок подано в пікселях оригінального зображення. Маска YOLO — це сітка на все полотно моделі разом із полями, а не на рамку чи оригінальне зображення. Її значення — рівні вираженості переднього плану (0–255). Маски Segment Anything уже мають розмір оригінального зображення, і проєкція їм не потрібна.
 
-Щоб розмістити маску на оригінальному зображенні, використовуйте перетворення попередньої обробки того самого кадру. `Model` сегментації з одним виходом повертає його в `outputs[0].semantic.preprocess`; у графі читайте `semantic.preprocess` упакованого вихідного тензора, який декодуєте. Якщо виходів кілька, беріть тензор кожного результату. Він містить розмір джерела, розміщення на полотні моделі й афінне перетворення з координат моделі в координати оригіналу. Уздовж кожної осі полотно — це розміщений вміст разом із полями: `scaled_*` (або `resized_*`, якщо `scaled_*` дорівнює 0) плюс `pad_*`. Для Crop полотно — це `resized_*`. Якщо метаданих немає або вони неповні, використовуйте перетворення, збережене під час попередньої обробки цього кадру; не вгадуйте його лише за розмірами. Preproc публікує розміщення й афінне перетворення разом. Якщо джерело метаданих не записує полів `affine_*`, вони читаються як тотожне перетворення. Тотожне афінне перетворення вважається перетворенням лише тоді, коли його підтверджує розміщення: усе джерело без масштабування в початку координат полотна. Приклад відхиляє метадані, що порушують ці правила.
+Щоб розмістити маску на оригінальному зображенні, використовуйте перетворення попередньої обробки того самого кадру. `Model` сегментації з одним виходом повертає його в `outputs[0].semantic.preprocess`; у графі читайте `semantic.preprocess` упакованого вихідного тензора, який декодуєте. Якщо виходів кілька, беріть тензор кожного результату. Він містить розмір джерела, розміщення на полотні моделі й афінне перетворення з координат моделі в координати оригіналу. Уздовж кожної осі полотно — це розміщений вміст разом із полями: `scaled_*` (або `resized_*`, якщо `scaled_*` дорівнює 0) плюс `pad_*`. Для Crop полотно — це `resized_*`. Якщо метаданих немає або вони неповні, використовуйте перетворення, збережене під час попередньої обробки цього кадру; не вгадуйте його лише за розмірами. Preproc публікує розміщення й афінне перетворення разом. Якщо джерело метаданих не записує полів `affine_*`, вони читаються як тотожне перетворення. Тотожне афінне перетворення вважається перетворенням лише тоді, коли його підтверджує розміщення: джерело (вибрана ROI або весь кадр) лежить без масштабування в тій самій позиції на полотні. Crop, що обрізає не більше одного пікселя на кожній осі, зберігає тотожне перетворення. Приклад відхиляє метадані, що порушують ці правила.
 
 ```python
 import cv2
@@ -93,17 +93,18 @@ if n:
         raise ValueError("Use the preprocessing transform saved for this frame")
     content_w = p.scaled_width or p.resized_width
     content_h = p.scaled_height or p.resized_height
+    canvas_w = content_w + p.pad_left + p.pad_right
+    canvas_h = content_h + p.pad_top + p.pad_bottom
+    placed, tolerance = (p.pad_left, p.pad_top, content_w, content_h), 0
     if p.resize_mode.lower() == "crop":
         canvas_w, canvas_h = p.resized_width, p.resized_height
-    else:
-        canvas_w = content_w + p.pad_left + p.pad_right
-        canvas_h = content_h + p.pad_top + p.pad_bottom
-    affine = (p.affine_m00, p.affine_m01, p.affine_m02,
-              p.affine_m10, p.affine_m11, p.affine_m12)
-    whole_source_at_origin = (p.pad_left, p.pad_top, content_w, content_h) == (
-        0, 0, p.original_width, p.original_height)
-    if min(canvas_w, canvas_h, p.affine_m00, p.affine_m11) <= 0 or (
-            affine == (1, 0, 0, 0, 1, 0) and not whole_source_at_origin):
+        placed, tolerance = (0, 0, canvas_w, canvas_h), 1
+    rois = [(r.x, r.y, r.width, r.height) for r in p.rois]
+    source = rois[0] if len(rois) == 1 else (0, 0, p.original_width, p.original_height)
+    identity = (p.affine_m00, p.affine_m01, p.affine_m02,
+                p.affine_m10, p.affine_m11, p.affine_m12) == (1, 0, 0, 0, 1, 0)
+    if min(canvas_w, canvas_h, p.affine_m00, p.affine_m11) <= 0 or (identity and max(
+            abs(a - b) for a, b in zip(placed, source)) > tolerance):
         raise ValueError("Use the preprocessing transform saved for this frame")
     mask = seg.masks.to_numpy(copy=False)[0]
     sx = p.affine_m00 * canvas_w / cols

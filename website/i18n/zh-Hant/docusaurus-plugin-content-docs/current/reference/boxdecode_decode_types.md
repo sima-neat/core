@@ -87,7 +87,7 @@ opt.top_k = 100;
 
 邊界框第 `i` 列與遮罩平面 `i` 描述同一個偵測。有預處理中繼資料時，邊界框座標以原始影像像素為單位。YOLO 遮罩是涵蓋整個模型畫布（含填充區）的網格，而不是邊界框或原始影像。數值是前景強度（0–255）。Segment Anything 遮罩已是原始影像大小，不需要投影。
 
-要將遮罩放到原始影像上，請使用同一影格的預處理轉換。單一輸出的分割 `Model` 會在 `outputs[0].semantic.preprocess` 中傳回此轉換；在圖中，請讀取您要解碼的封裝輸出張量的 `semantic.preprocess`。有多個輸出時，請使用每個結果各自的張量。其中包含來源大小、在模型畫布上的放置位置，以及模型至原始影像的仿射轉換。每個軸上的畫布是放置的內容加上其填充區：`scaled_*`（若 `scaled_*` 為 0 則用 `resized_*`）加上 `pad_*`。Crop 的畫布是 `resized_*`。若中繼資料不存在或不完整，請使用預處理該影格時儲存的轉換，不要只根據尺寸推測。Preproc 會同時發布放置位置與仿射轉換。產生者未寫入 `affine_*` 欄位時，這些欄位會讀成恆等轉換。只有在放置位置能證實時，恆等仿射轉換才算是轉換：整個來源未經縮放，位於畫布原點。範例會拒絕不符合這些規則的中繼資料。
+要將遮罩放到原始影像上，請使用同一影格的預處理轉換。單一輸出的分割 `Model` 會在 `outputs[0].semantic.preprocess` 中傳回此轉換；在圖中，請讀取您要解碼的封裝輸出張量的 `semantic.preprocess`。有多個輸出時，請使用每個結果各自的張量。其中包含來源大小、在模型畫布上的放置位置，以及模型至原始影像的仿射轉換。每個軸上的畫布是放置的內容加上其填充區：`scaled_*`（若 `scaled_*` 為 0 則用 `resized_*`）加上 `pad_*`。Crop 的畫布是 `resized_*`。若中繼資料不存在或不完整，請使用預處理該影格時儲存的轉換，不要只根據尺寸推測。Preproc 會同時發布放置位置與仿射轉換。產生者未寫入 `affine_*` 欄位時，這些欄位會讀成恆等轉換。只有在放置位置能證實時，恆等仿射轉換才算是轉換：來源（所選的 ROI 或整個影格）未經縮放，位於畫布上的相同位置。每個軸最多只裁掉 1 個像素的 Crop 仍維持恆等轉換。範例會拒絕不符合這些規則的中繼資料。
 
 ```python
 import cv2
@@ -103,17 +103,18 @@ if n:
         raise ValueError("Use the preprocessing transform saved for this frame")
     content_w = p.scaled_width or p.resized_width
     content_h = p.scaled_height or p.resized_height
+    canvas_w = content_w + p.pad_left + p.pad_right
+    canvas_h = content_h + p.pad_top + p.pad_bottom
+    placed, tolerance = (p.pad_left, p.pad_top, content_w, content_h), 0
     if p.resize_mode.lower() == "crop":
         canvas_w, canvas_h = p.resized_width, p.resized_height
-    else:
-        canvas_w = content_w + p.pad_left + p.pad_right
-        canvas_h = content_h + p.pad_top + p.pad_bottom
-    affine = (p.affine_m00, p.affine_m01, p.affine_m02,
-              p.affine_m10, p.affine_m11, p.affine_m12)
-    whole_source_at_origin = (p.pad_left, p.pad_top, content_w, content_h) == (
-        0, 0, p.original_width, p.original_height)
-    if min(canvas_w, canvas_h, p.affine_m00, p.affine_m11) <= 0 or (
-            affine == (1, 0, 0, 0, 1, 0) and not whole_source_at_origin):
+        placed, tolerance = (0, 0, canvas_w, canvas_h), 1
+    rois = [(r.x, r.y, r.width, r.height) for r in p.rois]
+    source = rois[0] if len(rois) == 1 else (0, 0, p.original_width, p.original_height)
+    identity = (p.affine_m00, p.affine_m01, p.affine_m02,
+                p.affine_m10, p.affine_m11, p.affine_m12) == (1, 0, 0, 0, 1, 0)
+    if min(canvas_w, canvas_h, p.affine_m00, p.affine_m11) <= 0 or (identity and max(
+            abs(a - b) for a, b in zip(placed, source)) > tolerance):
         raise ValueError("Use the preprocessing transform saved for this frame")
     mask = seg.masks.to_numpy(copy=False)[0]
     sx = p.affine_m00 * canvas_w / cols

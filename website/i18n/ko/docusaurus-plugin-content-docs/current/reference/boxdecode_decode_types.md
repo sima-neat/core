@@ -89,7 +89,7 @@ opt.top_k = 100;
 
 박스 행 `i`와 마스크 평면 `i`는 같은 검출을 나타냅니다. 전처리 메타데이터가 있으면 박스 좌표는 원본 이미지의 픽셀 단위입니다. YOLO 마스크는 박스나 원본 이미지가 아니라 패딩을 포함한 모델 캔버스 전체를 덮는 격자입니다. 값은 전경 강도(0–255)입니다. Segment Anything 마스크는 이미 원본 이미지 크기이므로 변환이 필요하지 않습니다.
 
-마스크를 원본 이미지에 배치하려면 같은 프레임의 전처리 변환을 사용하십시오. 출력이 하나인 분할 `Model`은 이를 `outputs[0].semantic.preprocess`로 반환합니다. 그래프에서는 디코딩하는 패킹된 출력 텐서의 `semantic.preprocess`를 읽으십시오. 출력이 여러 개이면 각 결과에 해당하는 텐서를 사용하십시오. 여기에는 원본 크기, 모델 캔버스 위의 배치, 모델 좌표를 원본 좌표로 변환하는 아핀 변환이 들어 있습니다. 각 축에서 캔버스는 배치된 콘텐츠와 그 패딩을 합한 것입니다. `scaled_*`(`scaled_*`가 0이면 `resized_*`)에 `pad_*`를 더합니다. Crop에서는 캔버스가 `resized_*`입니다. 메타데이터가 없거나 불완전하면 해당 프레임을 전처리할 때 저장한 변환을 사용하고, 크기만으로 추측하지 마십시오. Preproc은 배치와 아핀 변환을 함께 게시합니다. 생성자가 `affine_*` 필드를 쓰지 않으면 이 필드는 항등 변환으로 읽힙니다. 항등 아핀 변환은 배치가 이를 뒷받침할 때, 즉 원본 전체가 크기 조정 없이 캔버스 원점에 있을 때만 변환으로 인정됩니다. 예제는 이 규칙에 맞지 않는 메타데이터를 거부합니다.
+마스크를 원본 이미지에 배치하려면 같은 프레임의 전처리 변환을 사용하십시오. 출력이 하나인 분할 `Model`은 이를 `outputs[0].semantic.preprocess`로 반환합니다. 그래프에서는 디코딩하는 패킹된 출력 텐서의 `semantic.preprocess`를 읽으십시오. 출력이 여러 개이면 각 결과에 해당하는 텐서를 사용하십시오. 여기에는 원본 크기, 모델 캔버스 위의 배치, 모델 좌표를 원본 좌표로 변환하는 아핀 변환이 들어 있습니다. 각 축에서 캔버스는 배치된 콘텐츠와 그 패딩을 합한 것입니다. `scaled_*`(`scaled_*`가 0이면 `resized_*`)에 `pad_*`를 더합니다. Crop에서는 캔버스가 `resized_*`입니다. 메타데이터가 없거나 불완전하면 해당 프레임을 전처리할 때 저장한 변환을 사용하고, 크기만으로 추측하지 마십시오. Preproc은 배치와 아핀 변환을 함께 게시합니다. 생성자가 `affine_*` 필드를 쓰지 않으면 이 필드는 항등 변환으로 읽힙니다. 항등 아핀 변환은 배치가 이를 뒷받침할 때, 즉 소스(선택한 ROI 또는 전체 프레임)가 크기 조정 없이 캔버스의 같은 위치에 있을 때만 변환으로 인정됩니다. 축마다 1픽셀 이하만 잘라 내는 Crop은 항등 변환을 유지합니다. 예제는 이 규칙에 맞지 않는 메타데이터를 거부합니다.
 
 ```python
 import cv2
@@ -105,17 +105,18 @@ if n:
         raise ValueError("Use the preprocessing transform saved for this frame")
     content_w = p.scaled_width or p.resized_width
     content_h = p.scaled_height or p.resized_height
+    canvas_w = content_w + p.pad_left + p.pad_right
+    canvas_h = content_h + p.pad_top + p.pad_bottom
+    placed, tolerance = (p.pad_left, p.pad_top, content_w, content_h), 0
     if p.resize_mode.lower() == "crop":
         canvas_w, canvas_h = p.resized_width, p.resized_height
-    else:
-        canvas_w = content_w + p.pad_left + p.pad_right
-        canvas_h = content_h + p.pad_top + p.pad_bottom
-    affine = (p.affine_m00, p.affine_m01, p.affine_m02,
-              p.affine_m10, p.affine_m11, p.affine_m12)
-    whole_source_at_origin = (p.pad_left, p.pad_top, content_w, content_h) == (
-        0, 0, p.original_width, p.original_height)
-    if min(canvas_w, canvas_h, p.affine_m00, p.affine_m11) <= 0 or (
-            affine == (1, 0, 0, 0, 1, 0) and not whole_source_at_origin):
+        placed, tolerance = (0, 0, canvas_w, canvas_h), 1
+    rois = [(r.x, r.y, r.width, r.height) for r in p.rois]
+    source = rois[0] if len(rois) == 1 else (0, 0, p.original_width, p.original_height)
+    identity = (p.affine_m00, p.affine_m01, p.affine_m02,
+                p.affine_m10, p.affine_m11, p.affine_m12) == (1, 0, 0, 0, 1, 0)
+    if min(canvas_w, canvas_h, p.affine_m00, p.affine_m11) <= 0 or (identity and max(
+            abs(a - b) for a, b in zip(placed, source)) > tolerance):
         raise ValueError("Use the preprocessing transform saved for this frame")
     mask = seg.masks.to_numpy(copy=False)[0]
     sx = p.affine_m00 * canvas_w / cols

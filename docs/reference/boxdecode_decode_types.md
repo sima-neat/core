@@ -103,8 +103,9 @@ the model-to-original affine. On each axis the canvas is the placed content plus
 preprocessed that frame; do not guess it from sizes alone. Preproc publishes the placement
 and the affine together. When a producer writes no `affine_*` fields, they read as the
 identity. An identity affine counts as a transform only when the placement confirms it: the
-whole source, unscaled, at the canvas origin. The example refuses metadata that breaks these
-rules.
+source (the selected ROI, or the whole frame) sits unscaled at the same position on the canvas.
+A Crop that removes at most one pixel per axis keeps an identity. The example refuses metadata
+that breaks these rules.
 
 ```python
 import cv2
@@ -120,17 +121,18 @@ if n:
         raise ValueError("Use the preprocessing transform saved for this frame")
     content_w = p.scaled_width or p.resized_width
     content_h = p.scaled_height or p.resized_height
+    canvas_w = content_w + p.pad_left + p.pad_right
+    canvas_h = content_h + p.pad_top + p.pad_bottom
+    placed, tolerance = (p.pad_left, p.pad_top, content_w, content_h), 0
     if p.resize_mode.lower() == "crop":
         canvas_w, canvas_h = p.resized_width, p.resized_height
-    else:
-        canvas_w = content_w + p.pad_left + p.pad_right
-        canvas_h = content_h + p.pad_top + p.pad_bottom
-    affine = (p.affine_m00, p.affine_m01, p.affine_m02,
-              p.affine_m10, p.affine_m11, p.affine_m12)
-    whole_source_at_origin = (p.pad_left, p.pad_top, content_w, content_h) == (
-        0, 0, p.original_width, p.original_height)
-    if min(canvas_w, canvas_h, p.affine_m00, p.affine_m11) <= 0 or (
-            affine == (1, 0, 0, 0, 1, 0) and not whole_source_at_origin):
+        placed, tolerance = (0, 0, canvas_w, canvas_h), 1
+    rois = [(r.x, r.y, r.width, r.height) for r in p.rois]
+    source = rois[0] if len(rois) == 1 else (0, 0, p.original_width, p.original_height)
+    identity = (p.affine_m00, p.affine_m01, p.affine_m02,
+                p.affine_m10, p.affine_m11, p.affine_m12) == (1, 0, 0, 0, 1, 0)
+    if min(canvas_w, canvas_h, p.affine_m00, p.affine_m11) <= 0 or (identity and max(
+            abs(a - b) for a, b in zip(placed, source)) > tolerance):
         raise ValueError("Use the preprocessing transform saved for this frame")
     mask = seg.masks.to_numpy(copy=False)[0]
     sx = p.affine_m00 * canvas_w / cols
