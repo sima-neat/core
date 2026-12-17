@@ -44,6 +44,11 @@ Neatは、`NeatError`と`PullError`を通じて、型エラーなどの問題を
 `report().error_code` を読み取ります。`std::invalid_argument` では捕捉できなくなりますが、
 `std::runtime_error` では引き続き捕捉できます。
 
+`Graph::load` は、保存されたモデルフラグメント内の一部の無効な前処理値を、`io.parse` ではなく
+`misconfig.option_out_of_range` として報告するようになりました。たとえば `quantization_step` が 0 の場合や、
+`layout_convert.perm` に重複した軸または負の軸が含まれる場合です。メッセージにはフラグメントのインデックスと
+ファイルが含まれます。無効な `resize` 設定など、保存ファイル内のその他のエラーは引き続き `io.parse` で報告されます。
+
 文字列リテラルを繰り返し使用する代わりに、C++またはPythonの定数を使用してください。常に、新しいバージョンのNeat Libraryで導入されたコードに対して、デフォルトのパスを保持するようにしてください。
 
 ## パブリック定数

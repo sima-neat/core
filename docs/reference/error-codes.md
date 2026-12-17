@@ -46,6 +46,12 @@ these submission and option errors with `except pyneat.NeatError` and branch on 
 C++, catch `NeatError` and read `report().error_code`; `std::invalid_argument` no longer catches
 these failures, but `std::runtime_error` still does.
 
+`Graph::load` now reports some invalid preprocessing values in a saved model fragment as
+`misconfig.option_out_of_range` instead of `io.parse`, for example a `quantization_step` of 0
+or a `layout_convert.perm` with a repeated or negative axis. The message names the fragment index
+and the file. Other errors in a saved file, such as an invalid `resize` setting, still report
+`io.parse`.
+
 Use the C++ or Python constants rather than repeating string literals. Always keep a default path
 for codes introduced by a newer Neat Library build.
 

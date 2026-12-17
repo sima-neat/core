@@ -40,6 +40,10 @@ Neat 透過 `NeatError` 和 `PullError` 呈現類型錯誤。 每次錯誤都會
 `NeatError` 並讀取 `report().error_code`；`std::invalid_argument` 不再捕捉這些錯誤，
 但 `std::runtime_error` 仍可捕捉。
 
+`Graph::load` 現在會將已儲存模型片段中某些無效的前處理值回報為 `misconfig.option_out_of_range`，
+而不是 `io.parse`，例如 `quantization_step` 為 0，或 `layout_convert.perm` 含有重複或負數的軸。
+訊息會指出片段索引與檔案。已儲存檔案中的其他錯誤（例如無效的 `resize` 設定）仍回報為 `io.parse`。
+
 請使用 C++ 或 Python 的常數，而不是重複使用字串字面量。務必保留一個預設路徑，以供較新版本的 Neat Library 提供的程式碼使用。
 
 ## 公開常數
