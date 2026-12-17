@@ -25,6 +25,7 @@
 #include "pipeline/FormatSpec.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/internal/BuildTiming.h"
+#include "pipeline/internal/JsonIndent.h"
 #include "pipeline/internal/GstDataAdapter.h"
 #include "pipeline/internal/contract/ContractApply.h"
 #include "pipeline/internal/contract/ContractCompiler.h"
@@ -1397,6 +1398,12 @@ RunOptions resolve_build_opt(RunMode mode, const RunOptions& opt) {
         error_codes::kOptionOutOfRange,
         "RunOptions.queue_depth must be -1 (preset default) or >= 0, got " +
             std::to_string(opt.queue_depth));
+  }
+  if (!opt.run_export.path.empty()) {
+    pipeline_internal::validate_json_indent(opt.run_export.indent, "RunOptions.run_export.indent");
+  } else if (!opt.graph_run_export.path.empty()) {
+    pipeline_internal::validate_json_indent(opt.graph_run_export.indent,
+                                            "RunOptions.graph_run_export.indent");
   }
   RunOptions out = opt;
   const RunOptions defaults{};
