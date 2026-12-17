@@ -1,8 +1,8 @@
 """An image-input YOLOv8 Model gives the same detections for an NV12 or I420 frame as for RGB.
 
-The NV12 route is built with a synthetic stacked NV12 seed and then receives the real frame, both
-imported with Tensor.from_numpy(stacked, image_format=NV12). Needs SIMA_YOLO_TAR and
-tests/images/people.jpg.
+Model.run takes NV12 and I420 tensors whose planes are described by hand. A second NV12 route is
+built with a synthetic stacked NV12 seed and then receives the real frame, both imported with
+Tensor.from_numpy(stacked, image_format=NV12). Needs SIMA_YOLO_TAR and tests/images/people.jpg.
 """
 import cv2
 import numpy as np
@@ -49,24 +49,32 @@ def _stacked_nv12(rgb):
   return np.concatenate([y, np.stack([u, v], axis=1).reshape(-1)]).reshape(-1, width)
 
 
-def _i420_tensor(rgb):
-  """A contiguous I420 frame of `rgb`, its three planes described by hand."""
+def _yuv_tensor(rgb, pixel_format):
+  """A contiguous NV12 or I420 frame of `rgb`, its planes described by hand."""
   height, width = rgb.shape[:2]
   luma = width * height
-  data = cv2.cvtColor(rgb, cv2.COLOR_RGB2YUV_I420).reshape(-1)
+  if pixel_format == pyneat.PixelFormat.NV12:
+    data = _stacked_nv12(rgb).reshape(-1)
+    planes = [
+        _plane(pyneat.PlaneRole.Y, height, width, 0),
+        _plane(pyneat.PlaneRole.UV, height // 2, width, luma),
+    ]
+  else:
+    data = cv2.cvtColor(rgb, cv2.COLOR_RGB2YUV_I420).reshape(-1)
+    planes = [
+        _plane(pyneat.PlaneRole.Y, height, width, 0),
+        _plane(pyneat.PlaneRole.U, height // 2, width // 2, luma),
+        _plane(pyneat.PlaneRole.V, height // 2, width // 2, luma + luma // 4),
+    ]
   # The planes are described after import, so the import stays on the CPU and the planar
   # tensor is then copied to DSP memory, which the Model's image route requires.
   tensor = pyneat.Tensor.from_numpy(
-      data.reshape(-1, width), copy=True, image_format=pyneat.PixelFormat.I420,
+      data.reshape(-1, width), copy=True, image_format=pixel_format,
       memory=pyneat.TensorMemory.CPU)
   tensor.shape = [height, width]
   tensor.strides_bytes = []
   tensor.layout = pyneat.TensorLayout.HW
-  tensor.planes = [
-      _plane(pyneat.PlaneRole.Y, height, width, 0),
-      _plane(pyneat.PlaneRole.U, height // 2, width // 2, luma),
-      _plane(pyneat.PlaneRole.V, height // 2, width // 2, luma + luma // 4),
-  ]
+  tensor.planes = planes
   return tensor.dsp()
 
 
@@ -94,23 +102,23 @@ def _seeded_nv12_rows(rgb):
     runner.close()
 
 
-@pytest.mark.parametrize("pixel_format", [pyneat.PixelFormat.NV12, pyneat.PixelFormat.I420],
-                         ids=["nv12", "i420"])
-def test_model_yuv_frame_matches_rgb_detections(pixel_format):
+@pytest.mark.parametrize("case", ["nv12-direct", "nv12-seeded", "i420-direct"])
+def test_model_yuv_frame_matches_rgb_detections(case):
   image = _decode_rgb_image(_required_fixture_image("tests/images/people.jpg"))
   rgb = cv2.resize(image, (FRAME_WIDTH, FRAME_HEIGHT), interpolation=cv2.INTER_AREA)
 
   expected = _rows(_rgb_tensor(rgb))
-  if pixel_format == pyneat.PixelFormat.NV12:
+  if case == "nv12-seeded":
     got = _seeded_nv12_rows(rgb)
   else:
-    got = _rows(_i420_tensor(rgb))
+    pixel_format = pyneat.PixelFormat.NV12 if case == "nv12-direct" else pyneat.PixelFormat.I420
+    got = _rows(_yuv_tensor(rgb, pixel_format))
 
   assert len(expected) > 0
-  assert len(got) == len(expected), f"RGB: {expected}\n{pixel_format}: {got}"
+  assert len(got) == len(expected), f"RGB: {expected}\n{case}: {got}"
   # Pair by geometry, since small score differences can reorder close scores.
   pairing = [int(np.argmin(np.abs(got[:, :4] - box).max(axis=1))) for box in expected[:, :4]]
-  assert sorted(pairing) == list(range(len(expected))), f"RGB: {expected}\n{pixel_format}: {got}"
+  assert sorted(pairing) == list(range(len(expected))), f"RGB: {expected}\n{case}: {got}"
   got = got[pairing]
   np.testing.assert_array_equal(got[:, 5], expected[:, 5])
   np.testing.assert_allclose(got[:, :4], expected[:, :4], rtol=0, atol=BOX_TOLERANCE_PX)
