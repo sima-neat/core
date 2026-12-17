@@ -166,11 +166,12 @@ if out="$("$1" "$2" 0 2>&1)"; then
   exit 1
 fi
 printf '%s\n' "${out}"
-if ! printf '%s\n' "${out}" | grep -qF -- "015_run_multiple_streams: $3" ||
-   ! printf '%s\n' "${out}" | grep -qF 'both must be positive'; then
-  echo "$4: expected the diagnostic for $3" >&2
-  exit 1
-fi
+for expected in "015_run_multiple_streams: $3" 'both must be positive'; do
+  if ! printf '%s\n' "${out}" | grep -qF -- "${expected}"; then
+    echo "$4: expected the diagnostic for $3" >&2
+    exit 1
+  fi
+done
 ]=] sh $<TARGET_FILE:tutorial_015_run_multiple_streams> "${option}" "${counts}" "${test_name}"
   )
   set_tests_properties(${test_name} PROPERTIES
