@@ -65,7 +65,6 @@ elif args == ['shared-helper', 'selected-sdk', 'configure']:
 elif args[0] == 'exec' and args[-3:-1] == ['bash', '-lc']:
     assert args[-4] == 'selected-sdk'
     assert './build.sh ${CORE_BUILD_ARGS}' in args[-1]
-    Path(os.environ['COMMANDS'] + '.idle').write_text(os.environ.get('SCCACHE_IDLE_TIMEOUT', 'unset'))
     sys.exit(int(os.environ['BUILD_STATUS']))
 else:
     raise AssertionError(args)
@@ -79,7 +78,8 @@ else:
                             env={'PATH': f'{tmp_path}:/usr/bin:/bin', 'HOME': str(tmp_path),
                                  'COMMANDS': str(commands), 'IMAGE_MATCHES': str(int(image_matches)),
                                  'CONFIGURE_STATUS': str(configure_status),
-                                 'SDK_PACKAGE_HELPER': str(helper), 'BUILD_STATUS': str(build_status)})
+                                 'SDK_PACKAGE_HELPER': str(helper), 'BUILD_STATUS': str(build_status),
+                                 'SCCACHE_IDLE_TIMEOUT': '120'})
     if mode == 'fuzz':
         assert result.returncode == 1
         assert "build_mode: unknown mode 'fuzz'; use standard, asan-ubsan or tsan." in result.stderr
@@ -98,9 +98,10 @@ else:
         sanitizer = '' if mode == 'standard' else f' --{mode}'
         assert f'CORE_BUILD_ARGS=--all --clean --no-doc --update-sysroot{sanitizer}' in calls[build[0]]
         assert f'CORE_BUILD_MODE={mode}' in calls[build[0]]
-        # Only sanitizer builds keep the compiler cache server through one very long compilation.
-        assert calls[build[0]][calls[build[0]].index('SCCACHE_S3_RW_MODE') + 2] == 'SCCACHE_IDLE_TIMEOUT'
-        assert Path(f'{commands}.idle').read_text() == ('unset' if mode == 'standard' else '0')
+        # Only sanitizer builds keep the compiler cache server through one very long compilation;
+        # a value already set on the runner must not reach a standard build.
+        idle = [arg for arg in calls[build[0]] if arg.startswith('SCCACHE_IDLE_TIMEOUT')]
+        assert idle == ([] if mode == 'standard' else ['SCCACHE_IDLE_TIMEOUT=0'])
     if configure_status and image_matches:
         assert 'fixture package configuration failed' in result.stderr
 

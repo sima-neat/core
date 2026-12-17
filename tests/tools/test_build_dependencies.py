@@ -557,8 +557,10 @@ select_and_normalize_local_artifact_paths
 class SanitizerLinkTest(unittest.TestCase):
     def test_sanitizer_programs_need_only_the_libraries_they_use(self):
         # Installed programs have no RUNPATH: a NEEDED library they never call can be unresolvable.
-        tools = [shutil.which(name) for name in ('cmake', 'c++', 'readelf')]
-        self.assertTrue(all(tools), 'CMake, a C++ compiler and readelf are test prerequisites')
+        # GCC-specific: Debian GCC drops --as-needed with -fsanitize and links its shared runtimes.
+        tools = [shutil.which(name) for name in ('cmake', 'g++', 'readelf')]
+        self.assertTrue(all(tools), 'CMake, native GCC (g++) with its sanitizer runtimes and readelf are '
+                        'test prerequisites')
         cmake, compiler, readelf = tools
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -484,12 +484,13 @@ jobs:
         neat_vulcan_env="${{ needs.resolve-vulcan-config.outputs.vulcan_env }}"
         echo "Resolved build mode: ${core_build_mode}"
 
+        sanitizer_env=()
         case "${core_build_mode}" in
           standard) CORE_BUILD_ARGS="--all --clean --no-doc --update-sysroot" ;;
           asan-ubsan | tsan)
             CORE_BUILD_ARGS="--all --clean --no-doc --update-sysroot --${core_build_mode}"
             # An instrumented PyNeat module compiles for longer than sccache's 600 s idle shutdown.
-            export SCCACHE_IDLE_TIMEOUT=0
+            sanitizer_env=(-e SCCACHE_IDLE_TIMEOUT=0)
             ;;
           *)
             echo "build_mode: unknown mode '${core_build_mode}'; use standard, asan-ubsan or tsan." >&2
@@ -522,7 +523,7 @@ jobs:
           -e SCCACHE_REGION \
           -e SCCACHE_S3_KEY_PREFIX \
           -e SCCACHE_S3_RW_MODE \
-          -e SCCACHE_IDLE_TIMEOUT \
+          "${sanitizer_env[@]}" \
           -e AWS_ACCESS_KEY_ID \
           -e AWS_SECRET_ACCESS_KEY \
           -e AWS_SESSION_TOKEN \
