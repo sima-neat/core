@@ -127,6 +127,18 @@ def _image_input_model(
   return pyneat.Model(str(model_tar), opt)
 
 
+def test_preprocess_source_window_is_not_a_crop_request():
+  meta = pyneat.PreprocessRuntimeMeta()
+  assert meta.affine_m00 == meta.affine_m11 == 0
+  assert meta.affine_scale_x == meta.affine_scale_y == 0
+  assert pyneat.PreprocessAffine().m00 == 1
+  meta.original_width, meta.original_height = 1920, 1080
+  meta.source_rect = [0, 0, 640, 640]
+  meta.affine_m00 = meta.affine_m11 = 1
+  assert tuple(meta.source_rect) == (0, 0, 640, 640)
+  assert not meta.roi_list_enabled and not meta.rois
+
+
 def test_standalone_preproc_matches_graph_and_preserves_batch_outputs():
   model = _image_input_model(_env_path("SIMA_YOLO_TAR"))
   rgb = cv2.resize(_decode_rgb_image(_fixture_image_path(Path("tests/images/people.jpg"))),
