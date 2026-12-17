@@ -87,7 +87,7 @@ opt.top_k = 100;
 
 邊界框第 `i` 列與遮罩平面 `i` 描述同一個偵測。有預處理中繼資料時，邊界框座標以原始影像像素為單位。YOLO 遮罩是涵蓋整個模型畫布（含填充區）的網格，而不是邊界框或原始影像。數值是前景強度（0–255）。Segment Anything 遮罩已是原始影像大小，不需要投影。
 
-要將遮罩放到原始影像上，請使用同一影格的預處理轉換。單一輸出的分割 `Model` 會在 `outputs[0].semantic.preprocess` 中傳回此轉換；在圖中，請讀取您要解碼的封裝輸出張量的 `semantic.preprocess`。有多個輸出時，請使用每個結果各自的張量。其中包含畫布大小（`resized_width` × `resized_height`）、來源大小，以及模型至原始影像的仿射轉換。若不存在或不完整，請使用預處理該影格時儲存的轉換，不要只根據尺寸推測。範例會拒絕只帶有來源大小的中繼資料。Preproc 會同時發布畫布與仿射轉換；自行撰寫這些欄位的元件也必須寫入 `affine_*` 欄位，否則矩陣會是恆等轉換。
+要將遮罩放到原始影像上，請使用同一影格的預處理轉換。單一輸出的分割 `Model` 會在 `outputs[0].semantic.preprocess` 中傳回此轉換；在圖中，請讀取您要解碼的封裝輸出張量的 `semantic.preprocess`。有多個輸出時，請使用每個結果各自的張量。其中包含來源大小、在模型畫布上的放置位置，以及模型至原始影像的仿射轉換。每個軸上的畫布是放置的內容加上其填充區：`scaled_*`（若 `scaled_*` 為 0 則用 `resized_*`）加上 `pad_*`。Crop 的畫布是 `resized_*`。若中繼資料不存在或不完整，請使用預處理該影格時儲存的轉換，不要只根據尺寸推測。Preproc 會同時發布放置位置與仿射轉換。產生者未寫入 `affine_*` 欄位時，這些欄位會讀成恆等轉換。只有在放置位置能證實時，恆等仿射轉換才算是轉換：整個來源未經縮放，位於畫布原點。範例會拒絕不符合這些規則的中繼資料。
 
 ```python
 import cv2
@@ -99,19 +99,33 @@ p = outputs[0].semantic.preprocess
 seg = pyneat.decode_segmentation(outputs)[0]
 n, rows, cols = seg.masks.shape
 if n:
-    if p is None or min(p.resized_width, p.resized_height, p.affine_m00, p.affine_m11) <= 0:
+    if p is None:
+        raise ValueError("Use the preprocessing transform saved for this frame")
+    content_w = p.scaled_width or p.resized_width
+    content_h = p.scaled_height or p.resized_height
+    if p.resize_mode.lower() == "crop":
+        canvas_w, canvas_h = p.resized_width, p.resized_height
+    else:
+        canvas_w = content_w + p.pad_left + p.pad_right
+        canvas_h = content_h + p.pad_top + p.pad_bottom
+    affine = (p.affine_m00, p.affine_m01, p.affine_m02,
+              p.affine_m10, p.affine_m11, p.affine_m12)
+    whole_source_at_origin = (p.pad_left, p.pad_top, content_w, content_h) == (
+        0, 0, p.original_width, p.original_height)
+    if min(canvas_w, canvas_h, p.affine_m00, p.affine_m11) <= 0 or (
+            affine == (1, 0, 0, 0, 1, 0) and not whole_source_at_origin):
         raise ValueError("Use the preprocessing transform saved for this frame")
     mask = seg.masks.to_numpy(copy=False)[0]
-    sx = p.affine_m00 * p.resized_width / cols
-    sy = p.affine_m11 * p.resized_height / rows
+    sx = p.affine_m00 * canvas_w / cols
+    sy = p.affine_m11 * canvas_h / rows
     matrix = np.float32([[sx, 0, p.affine_m02 + (sx - 1) / 2],
                          [0, sy, p.affine_m12 + (sy - 1) / 2]])
     on_frame = cv2.warpAffine(mask, matrix, (p.original_width, p.original_height))
 ```
 
-網格第 `j` 欄的中心位於畫布 x `(j + 0.5) * resized_width / cols`。仿射轉換將其映射到來源；OpenCV 以像素中心編號，因此再減去 0.5。列的計算方式相同。`matrix` 就是這個正向映射：請勿反轉，也不要再次移除填充區。在 C++ 中，從 `outputs.front().semantic.preprocess` 讀取相同欄位，並將相同的 2×3 矩陣傳給 `cv::warpAffine`。若要二元疊加，請對 `on_frame` 套用閾值，例如大於 127。
+網格第 `j` 欄的中心位於畫布 x `(j + 0.5) * canvas_w / cols`。仿射轉換將其映射到來源；OpenCV 以像素中心編號，因此再減去 0.5。列的計算方式相同。`matrix` 就是這個正向映射：請勿反轉，也不要再次移除填充區。在 C++ 中，從 `outputs.front().semantic.preprocess` 讀取相同欄位，並將相同的 2×3 矩陣傳給 `cv::warpAffine`。若要二元疊加，請對 `on_frame` 套用閾值，例如大於 127。
 
-相同的程式碼也適用於 `decode_segmentation_pose`。YOLOX 分割與姿態設定檔（`YoloXSegPose`）是唯一接受單一 ROI 的遮罩設定檔；使用它時，ROI 移動的是原始影像上的疊加位置，而不是傳回的平面。對於 ROI，請只在原始影像內的所選區域中繪製：也就是將內容矩形（`pad_left`、`pad_top`、`scaled_width` × `scaled_height`）經仿射轉換映射後的區域，即 ROI 本身。內插可能使遮罩超出該邊界最多半個網格儲存格。
+相同的程式碼也適用於 `decode_segmentation_pose`。YOLOX 分割與姿態設定檔（`YoloXSegPose`）是唯一接受單一 ROI 的遮罩設定檔；使用它時，ROI 移動的是原始影像上的疊加位置，而不是傳回的平面。對於 ROI，請只在原始影像內的所選區域中繪製：也就是將內容矩形（`pad_left`、`pad_top`、`content_w` × `content_h`）經仿射轉換映射後的區域，即 ROI 本身。內插可能使遮罩超出該邊界最多半個網格儲存格。
 
 例如，在置中的 640×640 信箱式畫布上，網格的步幅為 4 個模型像素。1280×720 來源佔據網格列 `[35, 125)`；720×1280 來源則佔據相同範圍的欄。640×427 來源上方有 106 列、下方有 107 列填充，因此佔據網格列 `[26.5, 133.25)`：以整列裁切網格會使遮罩偏移。
 

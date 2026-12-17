@@ -96,12 +96,15 @@ projection.
 To place a mask on the source image, use the preprocessing transform of the same frame. A
 single-output segmentation `Model` returns it in `outputs[0].semantic.preprocess`; in a graph,
 read `semantic.preprocess` of the packed output tensor you decode. With several outputs, use
-each result's own tensor. It holds the canvas size (`resized_width` × `resized_height`), the
-source size and the model-to-original affine. If it is absent or incomplete, use the
-transform you saved when you preprocessed that frame; do not guess it from sizes alone.
-The example refuses metadata that carries only the source size. Preproc publishes the canvas
-and the affine together; an element of your own that writes these fields must write the
-`affine_*` fields too, because without them the matrix is the identity.
+each result's own tensor. It holds the source size, the placement on the model canvas and
+the model-to-original affine. On each axis the canvas is the placed content plus its padding:
+`scaled_*` (or `resized_*` where `scaled_*` is 0) plus `pad_*`. For Crop, the canvas is
+`resized_*`. If the metadata is absent or incomplete, use the transform you saved when you
+preprocessed that frame; do not guess it from sizes alone. Preproc publishes the placement
+and the affine together. When a producer writes no `affine_*` fields, they read as the
+identity. An identity affine counts as a transform only when the placement confirms it: the
+whole source, unscaled, at the canvas origin. The example refuses metadata that breaks these
+rules.
 
 ```python
 import cv2
@@ -113,17 +116,31 @@ p = outputs[0].semantic.preprocess
 seg = pyneat.decode_segmentation(outputs)[0]
 n, rows, cols = seg.masks.shape
 if n:
-    if p is None or min(p.resized_width, p.resized_height, p.affine_m00, p.affine_m11) <= 0:
+    if p is None:
+        raise ValueError("Use the preprocessing transform saved for this frame")
+    content_w = p.scaled_width or p.resized_width
+    content_h = p.scaled_height or p.resized_height
+    if p.resize_mode.lower() == "crop":
+        canvas_w, canvas_h = p.resized_width, p.resized_height
+    else:
+        canvas_w = content_w + p.pad_left + p.pad_right
+        canvas_h = content_h + p.pad_top + p.pad_bottom
+    affine = (p.affine_m00, p.affine_m01, p.affine_m02,
+              p.affine_m10, p.affine_m11, p.affine_m12)
+    whole_source_at_origin = (p.pad_left, p.pad_top, content_w, content_h) == (
+        0, 0, p.original_width, p.original_height)
+    if min(canvas_w, canvas_h, p.affine_m00, p.affine_m11) <= 0 or (
+            affine == (1, 0, 0, 0, 1, 0) and not whole_source_at_origin):
         raise ValueError("Use the preprocessing transform saved for this frame")
     mask = seg.masks.to_numpy(copy=False)[0]
-    sx = p.affine_m00 * p.resized_width / cols
-    sy = p.affine_m11 * p.resized_height / rows
+    sx = p.affine_m00 * canvas_w / cols
+    sy = p.affine_m11 * canvas_h / rows
     matrix = np.float32([[sx, 0, p.affine_m02 + (sx - 1) / 2],
                          [0, sy, p.affine_m12 + (sy - 1) / 2]])
     on_frame = cv2.warpAffine(mask, matrix, (p.original_width, p.original_height))
 ```
 
-The center of grid column `j` is at canvas x `(j + 0.5) * resized_width / cols`. The affine
+The center of grid column `j` is at canvas x `(j + 0.5) * canvas_w / cols`. The affine
 maps it to the source; subtract 0.5 for OpenCV, which indexes pixels by their centers. Rows
 work the same way. `matrix` is this forward map: do not invert it and do not remove the
 padding again. In C++, read the same fields from `outputs.front().semantic.preprocess` and
@@ -134,7 +151,7 @@ The same lines serve `decode_segmentation_pose`. With the YOLOX segmentation and
 profile (`YoloXSegPose`), the only mask profile that takes a single ROI, the ROI moves the
 overlay on the source image, not the returned plane. For an ROI, draw only inside the
 selected region within the source image: the content rectangle (`pad_left`, `pad_top`,
-`scaled_width` × `scaled_height`) mapped through the affine, which is the ROI itself.
+`content_w` × `content_h`) mapped through the affine, which is the ROI itself.
 Interpolation can spread a mask up to half a grid cell past that edge.
 
 For example, on a centered 640×640 letterbox the grid has a stride of 4 model pixels. A

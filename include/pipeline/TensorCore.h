@@ -338,15 +338,22 @@ struct PreprocessAffine {
  * The `affine_*` fields encode the full 2×3 affine transform from model input coordinates
  * to original image coordinates, matching preprocess publication and ROI affine metadata.
  * For Crop and ROI inputs the affine is the mapping to use; the sizes and pads do not imply it.
+ *
+ * Sizes, per resize mode and publisher (the canvas is the model input, padding included):
+ * - Preproc, every mode: `resized_*` is the canvas, `scaled_*` the placed content, pads around it.
+ * - Older producers, Letterbox: `resized_*` is the content before padding and `scaled_*` is 0.
+ * - `InputOptions::preprocess_meta`, Crop: `scaled_*` is the source scaled to cover the canvas,
+ *   before the crop.
+ * On each axis the canvas is `(scaled > 0 ? scaled : resized) + pads`; for Crop it is `resized_*`.
  * @ingroup tensors
  */
 struct PreprocessRuntimeMeta {
   int original_width = 0;  ///< Width of the source frame in pixels before preprocess.
   int original_height = 0; ///< Height of the source frame in pixels before preprocess.
-  int resized_width = 0;   ///< Width of the model canvas, padding included.
-  int resized_height = 0;  ///< Height of the model canvas, padding included.
-  int scaled_width = 0;    ///< Width of the image content placed on the canvas, without padding.
-  int scaled_height = 0;   ///< Height of the image content placed on the canvas, without padding.
+  int resized_width = 0;   ///< Canvas width from Preproc; see the size rules above.
+  int resized_height = 0;  ///< Canvas height from Preproc; see the size rules above.
+  int scaled_width = 0;    ///< Placed content width from Preproc; see the size rules above.
+  int scaled_height = 0;   ///< Placed content height from Preproc; see the size rules above.
   int pad_left = 0;        ///< Letterbox padding added on the left edge, in pixels.
   int pad_right = 0;       ///< Letterbox padding added on the right edge, in pixels.
   int pad_top = 0;         ///< Letterbox padding added on the top edge, in pixels.

@@ -77,7 +77,7 @@ opt.top_k = 100;
 
 ボックスの行 `i` とマスク平面 `i` は同じ検出を表します。前処理メタデータがある場合、ボックス座標は元画像のピクセル単位です。YOLO のマスクは、ボックスや元画像ではなく、パディングを含むモデルキャンバス全体を覆うグリッドです。値は前景の強度 (0–255) です。Segment Anything のマスクは最初から元画像サイズなので、変換は不要です。
 
-マスクを元画像に重ねるには、同じフレームの前処理変換を使います。出力が 1 つのセグメンテーション `Model` では `outputs[0].semantic.preprocess` に入っています。グラフでは、デコードするパック済み出力テンソルの `semantic.preprocess` を読み取ります。出力が複数ある場合は、各結果に対応するテンソルを使います。ここにはキャンバスサイズ (`resized_width` × `resized_height`)、元画像サイズ、モデル座標から元画像座標へのアフィン変換が含まれます。存在しないか不完全な場合は、そのフレームを前処理したときに保存した変換を使い、サイズだけから推測しないでください。例では、元画像サイズだけを持つメタデータを拒否します。Preproc はキャンバスとアフィン変換を一緒に公開します。これらのフィールドを書き込む独自の要素は `affine_*` フィールドも書き込む必要があります。書き込まないと行列は恒等変換になります。
+マスクを元画像に重ねるには、同じフレームの前処理変換を使います。出力が 1 つのセグメンテーション `Model` では `outputs[0].semantic.preprocess` に入っています。グラフでは、デコードするパック済み出力テンソルの `semantic.preprocess` を読み取ります。出力が複数ある場合は、各結果に対応するテンソルを使います。ここには元画像サイズ、モデルキャンバス上の配置、モデル座標から元画像座標へのアフィン変換が含まれます。各軸のキャンバスは、配置されたコンテンツとそのパディングの合計です。`scaled_*`（`scaled_*` が 0 の場合は `resized_*`）に `pad_*` を加えます。Crop では、キャンバスは `resized_*` です。メタデータが存在しないか不完全な場合は、そのフレームを前処理したときに保存した変換を使い、サイズだけから推測しないでください。Preproc は配置とアフィン変換を一緒に公開します。`affine_*` フィールドを書き込まない生成元では、これらは恒等変換として読み取られます。恒等アフィン変換が変換として扱われるのは、配置がそれを裏付ける場合、つまり元画像全体が拡大縮小されずにキャンバスの原点にある場合だけです。例では、これらの規則に反するメタデータを拒否します。
 
 ```python
 import cv2
@@ -89,19 +89,33 @@ p = outputs[0].semantic.preprocess
 seg = pyneat.decode_segmentation(outputs)[0]
 n, rows, cols = seg.masks.shape
 if n:
-    if p is None or min(p.resized_width, p.resized_height, p.affine_m00, p.affine_m11) <= 0:
+    if p is None:
+        raise ValueError("Use the preprocessing transform saved for this frame")
+    content_w = p.scaled_width or p.resized_width
+    content_h = p.scaled_height or p.resized_height
+    if p.resize_mode.lower() == "crop":
+        canvas_w, canvas_h = p.resized_width, p.resized_height
+    else:
+        canvas_w = content_w + p.pad_left + p.pad_right
+        canvas_h = content_h + p.pad_top + p.pad_bottom
+    affine = (p.affine_m00, p.affine_m01, p.affine_m02,
+              p.affine_m10, p.affine_m11, p.affine_m12)
+    whole_source_at_origin = (p.pad_left, p.pad_top, content_w, content_h) == (
+        0, 0, p.original_width, p.original_height)
+    if min(canvas_w, canvas_h, p.affine_m00, p.affine_m11) <= 0 or (
+            affine == (1, 0, 0, 0, 1, 0) and not whole_source_at_origin):
         raise ValueError("Use the preprocessing transform saved for this frame")
     mask = seg.masks.to_numpy(copy=False)[0]
-    sx = p.affine_m00 * p.resized_width / cols
-    sy = p.affine_m11 * p.resized_height / rows
+    sx = p.affine_m00 * canvas_w / cols
+    sy = p.affine_m11 * canvas_h / rows
     matrix = np.float32([[sx, 0, p.affine_m02 + (sx - 1) / 2],
                          [0, sy, p.affine_m12 + (sy - 1) / 2]])
     on_frame = cv2.warpAffine(mask, matrix, (p.original_width, p.original_height))
 ```
 
-グリッド列 `j` の中心はキャンバス上の x `(j + 0.5) * resized_width / cols` にあります。アフィン変換でこれを元画像に写し、ピクセルを中心で数える OpenCV 用に 0.5 を引きます。行も同様です。`matrix` はこの順方向の写像です。逆行列にしたり、パディングを再度取り除いたりしないでください。C++ では、`outputs.front().semantic.preprocess` から同じフィールドを読み取り、同じ 2×3 行列を `cv::warpAffine` に渡します。二値で重ねるには、`on_frame` をたとえば 127 より大きいかで判定します。
+グリッド列 `j` の中心はキャンバス上の x `(j + 0.5) * canvas_w / cols` にあります。アフィン変換でこれを元画像に写し、ピクセルを中心で数える OpenCV 用に 0.5 を引きます。行も同様です。`matrix` はこの順方向の写像です。逆行列にしたり、パディングを再度取り除いたりしないでください。C++ では、`outputs.front().semantic.preprocess` から同じフィールドを読み取り、同じ 2×3 行列を `cv::warpAffine` に渡します。二値で重ねるには、`on_frame` をたとえば 127 より大きいかで判定します。
 
-同じコードは `decode_segmentation_pose` にも使えます。単一 ROI を受け付けるマスクプロファイルは YOLOX のセグメンテーションと姿勢のプロファイル (`YoloXSegPose`) だけです。このプロファイルで ROI によって動くのは元画像上の重ね合わせで、返されるマスク平面ではありません。ROI では、元画像内の選択領域の内側にだけ描画してください。これはコンテンツの矩形（`pad_left`、`pad_top`、`scaled_width` × `scaled_height`）をアフィン変換で写したもので、ROI そのものです。補間によって、マスクがその境界から最大でグリッドセルの半分まで広がることがあります。
+同じコードは `decode_segmentation_pose` にも使えます。単一 ROI を受け付けるマスクプロファイルは YOLOX のセグメンテーションと姿勢のプロファイル (`YoloXSegPose`) だけです。このプロファイルで ROI によって動くのは元画像上の重ね合わせで、返されるマスク平面ではありません。ROI では、元画像内の選択領域の内側にだけ描画してください。これはコンテンツの矩形（`pad_left`、`pad_top`、`content_w` × `content_h`）をアフィン変換で写したもので、ROI そのものです。補間によって、マスクがその境界から最大でグリッドセルの半分まで広がることがあります。
 
 たとえば中央配置の 640×640 レターボックスでは、グリッドのストライドはモデル上の 4 ピクセルです。1280×720 の元画像はグリッド行 `[35, 125)` を占め、720×1280 の元画像は同じ範囲の列を占めます。640×427 の元画像は上に 106 行、下に 107 行のパディングがあるため、グリッド行 `[26.5, 133.25)` を占めます。グリッド行を整数単位で切り取ると、マスクがずれます。
 

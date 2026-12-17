@@ -194,8 +194,8 @@ struct PoseDecodeTensors {
  * `masks` is dense CPU uint8, with one mask plane per box row. YOLO uses `[N, 160, 160]`
  * soft values (0–255) on the model canvas, including letterbox padding. To place a mask on
  * the source image, use `semantic.preprocess` of the corresponding packed tensor passed to
- * `decode_segmentation` when present: map cell centers to the `resized_width` ×
- * `resized_height` canvas, then apply that frame's model-to-original affine. Segment
+ * `decode_segmentation` when present: map cell centers to the model canvas (see the size
+ * rules of `PreprocessRuntimeMeta`), then apply that frame's model-to-original affine. Segment
  * Anything uses `SegmentationMasksHeaderV1` and source-size `[N, H, W]` binary values (0 or
  * 255).
  */
