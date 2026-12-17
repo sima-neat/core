@@ -19,12 +19,12 @@
 #include <gst/video/video.h>
 
 #include <algorithm>
-#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -104,12 +104,8 @@ std::unordered_map<const TensorBuffer*, TensorBufferRuntimeSidecar>& tensor_buff
 void prune_expired_tensor_buffer_sidecars_locked() {
   auto& sidecars = tensor_buffer_sidecars();
   for (auto it = sidecars.begin(); it != sidecars.end();) {
-    const auto owner = it->second.owner.lock();
-    if (!owner || owner.get() != it->first) {
-      it = sidecars.erase(it);
-    } else {
-      ++it;
-    }
+    // No lock(): a promoted owner could be the last one and run its destructor under the mutex.
+    it = it->second.owner.expired() ? sidecars.erase(it) : std::next(it);
   }
 }
 
@@ -137,12 +133,9 @@ tensor_buffer_sidecar_locked(const std::shared_ptr<TensorBuffer>& storage, bool 
   auto& sidecars = tensor_buffer_sidecars();
   const TensorBuffer* key = storage.get();
   auto it = sidecars.find(key);
-  if (it != sidecars.end()) {
-    const auto owner = it->second.owner.lock();
-    if (!owner || owner.get() != key) {
-      sidecars.erase(it);
-      it = sidecars.end();
-    }
+  if (it != sidecars.end() && it->second.owner.expired()) {
+    sidecars.erase(it);
+    it = sidecars.end();
   }
   if (it == sidecars.end()) {
     if (!create) {
@@ -221,22 +214,13 @@ struct ZeroCopyLoanToken {
   ZeroCopyLoanToken(HolderLoanGatePtr gate_in, std::shared_ptr<void> producer_lifetime_in)
       : gate(std::move(gate_in)), producer_lifetime(std::move(producer_lifetime_in)) {}
   ~ZeroCopyLoanToken() {
-    release_once();
-  }
-
-  void release_once() noexcept {
-    bool expected = false;
-    if (released.compare_exchange_strong(expected, true, std::memory_order_acq_rel,
-                                         std::memory_order_relaxed)) {
-      if (gate) {
-        gate->release();
-      }
+    if (gate) {
+      gate->release();
     }
   }
 
   HolderLoanGatePtr gate;
   std::shared_ptr<void> producer_lifetime;
-  std::atomic<bool> released{false};
 };
 
 struct GstBufferLoanKeepalive {
@@ -396,6 +380,11 @@ void collect_zero_copy_loans_from_sample(const Sample& sample,
       if (sidecar) {
         loan = sidecar->zero_copy_loan.lock();
       }
+    }
+    // A view projected from an exported tensor holds that export, and only it, through its holder.
+    const auto* exported = std::get_deleter<ExportedStorage>(tensor.storage->holder);
+    if (!loan && exported) {
+      loan = exported->loan;
     }
     if (!loan) {
       return;
@@ -2896,17 +2885,44 @@ bool attach_zero_copy_loan_to_sample(Sample& sample, const HolderLoanGatePtr& ga
     }
     return false;
   }
-  std::vector<Tensor*> tensors;
+  // One entry per TensorBuffer: one eligible tensor makes it eligible, and then every tensor of
+  // the sample that uses it gets the same alias.
+  struct Export {
+    std::shared_ptr<TensorBuffer> storage;
+    bool eligible = false;
+    const void* carried = nullptr; // the loan all its tensors already carry, if one
+    std::shared_ptr<void> loan;
+    std::shared_ptr<ZeroCopyLoanToken> fresh;
+    std::shared_ptr<TensorBuffer> alias;
+    TensorBufferRuntimeSidecar* sidecar = nullptr;
+  };
+  std::vector<Export> exports;
+  std::vector<std::pair<Tensor*, std::size_t>> tensors; // tensor, index into `exports`
+  auto add = [&](Tensor& tensor) {
+    if (!tensor.storage || tensor.storage->kind != StorageKind::GstSample) {
+      return;
+    }
+    const auto& shared = shared_storage_of(tensor.storage);
+    const auto* exported = std::get_deleter<ExportedStorage>(tensor.storage);
+    const void* carried = exported ? exported->loan.get() : nullptr;
+    auto it = std::find_if(exports.begin(), exports.end(),
+                           [&](const Export& e) { return e.storage == shared; });
+    if (it == exports.end()) {
+      it = exports.insert(exports.end(), Export{shared, false, carried});
+    } else if (it->carried != carried) {
+      it->carried = nullptr;
+    }
+    it->eligible = it->eligible || tensor_has_device_gstsample_holder_local(tensor);
+    tensors.emplace_back(&tensor, static_cast<std::size_t>(it - exports.begin()));
+  };
   auto walk = [&](auto&& self, Sample& s) -> void {
     if (sample_has_tensor_list(s)) {
       for (auto& tensor : s.tensors) {
-        if (tensor_has_device_gstsample_holder_local(tensor)) {
-          tensors.push_back(&tensor);
-        }
+        add(tensor);
       }
     }
-    if (s.tensor.has_value() && tensor_has_device_gstsample_holder_local(*s.tensor)) {
-      tensors.push_back(&*s.tensor);
+    if (s.tensor.has_value()) {
+      add(*s.tensor);
     }
     if (s.kind == SampleKind::Bundle) {
       for (auto& field : s.fields) {
@@ -2915,32 +2931,15 @@ bool attach_zero_copy_loan_to_sample(Sample& sample, const HolderLoanGatePtr& ga
     }
   };
   walk(walk, sample);
-
-  // One entry per shared TensorBuffer; its tensors (views, fields) all get the same alias.
-  struct Export {
-    std::shared_ptr<TensorBuffer> storage;
-    std::shared_ptr<void> loan;
-    std::shared_ptr<ZeroCopyLoanToken> fresh;
-    std::shared_ptr<TensorBuffer> alias;
-    TensorBufferRuntimeSidecar* sidecar = nullptr;
-  };
-  std::vector<Export> exports;
-  auto export_of = [&](const Tensor& tensor) {
-    const auto& shared = shared_storage_of(tensor.storage);
-    return std::find_if(exports.begin(), exports.end(),
-                        [&](const Export& e) { return e.storage == shared; });
-  };
-  for (const Tensor* tensor : tensors) {
-    if (export_of(*tensor) == exports.end()) {
-      exports.push_back(Export{shared_storage_of(tensor->storage)});
-    }
-  }
   {
     // One hold: reuse the frame's live loans, reserve all missing credits together, then publish.
     // Allocations come before the reservation; refused tokens are unarmed and die after the unlock.
     std::lock_guard<std::mutex> lock(tensor_buffer_sidecar_mutex());
     int missing = 0;
     for (auto& e : exports) {
+      if (!e.eligible) {
+        continue;
+      }
       e.sidecar = tensor_buffer_sidecar_locked(e.storage, /*create=*/true);
       if (!e.sidecar) {
         if (err) {
@@ -2958,11 +2957,7 @@ bool attach_zero_copy_loan_to_sample(Sample& sample, const HolderLoanGatePtr& ga
         ++missing;
       }
       // A re-exported Sample already carries this loan: do not nest aliases.
-      const bool carried = std::all_of(tensors.begin(), tensors.end(), [&](const Tensor* t) {
-        const auto* exported = std::get_deleter<ExportedStorage>(t->storage);
-        return shared_storage_of(t->storage) != e.storage || (exported && exported->loan == e.loan);
-      });
-      if (!carried) {
+      if (e.carried != e.loan.get()) {
         e.alias =
             std::shared_ptr<TensorBuffer>(e.storage.get(), ExportedStorage{e.storage, e.loan});
       }
@@ -2987,10 +2982,9 @@ bool attach_zero_copy_loan_to_sample(Sample& sample, const HolderLoanGatePtr& ga
       attach_zero_copy_loan_weak_to_gst_sample_local(gst_sample, e.loan);
     }
   }
-  for (Tensor* tensor : tensors) {
-    const auto& alias = export_of(*tensor)->alias;
-    if (alias) {
-      tensor->storage = alias;
+  for (const auto& [tensor, index] : tensors) {
+    if (exports[index].alias) {
+      tensor->storage = exports[index].alias;
     }
   }
   return true;
@@ -3181,11 +3175,7 @@ void attach_realtime_frame_credit_to_sample(const Sample& sample,
 }
 
 bool holder_has_zero_copy_loans(const std::shared_ptr<void>& holder) {
-  std::vector<std::shared_ptr<void>> loans;
-  if (GstSample* sample = gst_sample_from_holder(holder)) {
-    collect_zero_copy_loans_from_mini_object(GST_MINI_OBJECT(sample), &loans);
-  }
-  return !loans.empty();
+  return !zero_copy_loans_from_holder(holder).empty();
 }
 
 bool attach_zero_copy_loans_from_holder_to_gst_buffer(GstBuffer* buffer,
@@ -3193,10 +3183,7 @@ bool attach_zero_copy_loans_from_holder_to_gst_buffer(GstBuffer* buffer,
   if (!buffer) {
     return false;
   }
-  std::vector<std::shared_ptr<void>> loans;
-  if (GstSample* sample = gst_sample_from_holder(holder)) {
-    collect_zero_copy_loans_from_mini_object(GST_MINI_OBJECT(sample), &loans);
-  }
+  const auto loans = zero_copy_loans_from_holder(holder);
   if (loans.empty()) {
     return false;
   }

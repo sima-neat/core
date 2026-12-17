@@ -43,9 +43,8 @@ bool sample_has_certified_terminal_host_memory(const Sample& sample);
 bool sample_has_device_gstsample_holder(const Sample& sample);
 void mark_sample_producer_stream_lifetime(Sample& sample, std::shared_ptr<void> lifetime_token);
 
-// Deleter of the aliasing pointer an exported Sample gets to the TensorBuffer its branches share:
-// it owns that buffer and the output loan. The buffer itself is read without a lock and never
-// written.
+// Deleter of an exported Sample's alias of the TensorBuffer its branches share: it owns that
+// buffer and the output loan, so the buffer, read without a lock, is never written.
 struct ExportedStorage {
   std::shared_ptr<TensorBuffer> storage;
   std::shared_ptr<void> loan;
@@ -58,8 +57,8 @@ struct ExportedStorage {
 // The shared TensorBuffer behind `storage`, which is either that buffer or an export alias of it.
 const std::shared_ptr<TensorBuffer>&
 shared_storage_of(const std::shared_ptr<TensorBuffer>& storage);
-// Exports `sample`: every device GstSample tensor gets an alias that holds the frame's loan,
-// shared with any other branch already exported. On refusal the sample is unchanged.
+// Exports `sample`: one credit per distinct eligible storage, shared with exported branches, and
+// its alias for every tensor using that storage. On refusal the sample is unchanged.
 bool attach_zero_copy_loan_to_sample(Sample& sample, const HolderLoanGatePtr& gate,
                                      std::string* err = nullptr);
 bool sample_has_transferable_zero_copy_loan(const Sample& sample, std::string* reason = nullptr);

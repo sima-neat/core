@@ -773,8 +773,8 @@ void require_hand_built_holder_exports_without_write() {
 }
 
 // Stages and models may project a view from an exported tensor. The view keeps the export's credit
-// after the exported Sample is gone, and so does a Mapping that outlives the view.
-void require_view_of_exported_tensor_keeps_credit() {
+// after the exported Sample is gone, through a Mapping or a zero-copy envelope that outlives it.
+void require_view_of_exported_tensor_keeps_credit(bool through_envelope) {
   using namespace simaai::neat;
   gst_init(nullptr, nullptr);
   GstBuffer* buffer = gst_buffer_new_allocate(nullptr, 64, nullptr);
@@ -790,13 +790,54 @@ void require_view_of_exported_tensor_keeps_credit() {
       pipeline_internal::tensor_view_from_sample_memory(exported.tensors.front(), 0, true);
   exported = Sample{};
   require(gate->inflight() == 1, "a view of an exported tensor lost the export's credit");
-  Mapping mapping = view.map_read();
-  require(mapping.data != nullptr, "the view must map");
-  view = Tensor{};
-  require(gate->inflight() == 1, "a Mapping of the view lost the export's credit");
-  mapping = Mapping{};
+  if (through_envelope) {
+    std::shared_ptr<void> envelope = pipeline_internal::make_sample_holder_from_bundle(
+        sample_from_tensors(TensorList{view}), &error);
+    require(envelope != nullptr, "the view must repack into a zero-copy envelope: " + error);
+    view = Tensor{};
+    require(gate->inflight() == 1, "the zero-copy envelope of a view lost the export's credit");
+    envelope.reset();
+  } else {
+    Mapping mapping = view.map_read();
+    require(mapping.data != nullptr, "the view must map");
+    view = Tensor{};
+    require(gate->inflight() == 1, "a Mapping of the view lost the export's credit");
+  }
   require(gate->inflight() == 0 && gate->released() == 1U,
-          "releasing the last Mapping must return the credit once");
+          "releasing the last holder of the view must return the credit once");
+}
+
+// A stage may return two views of one mixed carrier with one TensorBuffer: memory 0 is DMA,
+// memory 1 is system memory. Keeping either exported view must keep that storage's credit.
+void require_every_tensor_of_an_exported_storage_keeps_credit() {
+  using namespace simaai::neat;
+  gst_init(nullptr, nullptr);
+  GstBuffer* buffer = sima_test::make_bookkeeping_dmabuf(64);
+  gst_buffer_append_memory(buffer, gst_allocator_alloc(nullptr, 64, nullptr));
+  Sample exported = sample_from_buffer(buffer);
+  gst_buffer_unref(buffer);
+  exported.tensors.front().shape = {64};
+  exported.tensors.push_back(exported.tensors.front());
+  exported.tensors[0].route.memory_index = 0;
+  exported.tensors[1].route.memory_index = 1;
+  require(pipeline_internal::sample_has_device_gstsample_holder(
+              sample_from_tensors(TensorList{exported.tensors[0]})) &&
+              !pipeline_internal::sample_has_device_gstsample_holder(
+                  sample_from_tensors(TensorList{exported.tensors[1]})),
+          "only the DMA view of the mixed carrier may be eligible on its own");
+  auto gate = std::make_shared<pipeline_internal::HolderLoanGate>(1);
+  std::string error;
+  require(pipeline_internal::attach_zero_copy_loan_to_sample(exported, gate, &error),
+          "export must take a loan: " + error);
+  require(exported.tensors[0].storage == exported.tensors[1].storage,
+          "both views must keep one storage after the export");
+  Tensor system_view = exported.tensors[1];
+  exported = Sample{};
+  require(gate->inflight() == 1,
+          "the system-memory view of an exported storage returned the credit it still pins");
+  system_view = Tensor{};
+  require(gate->inflight() == 0 && gate->released() == 1U,
+          "releasing the last view must return the credit once");
 }
 
 // Two application threads pull two branches of the same frame at once.
@@ -1545,7 +1586,9 @@ RUN_TEST(
       require_kept_projected_head_holds_only_its_credit();
       require_pre_export_holder_copy_holds_no_credit();
       require_hand_built_holder_exports_without_write();
-      require_view_of_exported_tensor_keeps_credit();
+      require_view_of_exported_tensor_keeps_credit(/*through_envelope=*/false);
+      require_view_of_exported_tensor_keeps_credit(/*through_envelope=*/true);
+      require_every_tensor_of_an_exported_storage_keeps_credit();
       require_simultaneous_branch_exports_take_one_credit();
       require_failed_admission_keeps_shared_credit();
       require_loan_stall_warns_once_per_stall();
