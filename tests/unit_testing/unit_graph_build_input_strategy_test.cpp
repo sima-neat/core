@@ -311,6 +311,29 @@ RUN_TEST(
                       memory.consumer == reads,
                   std::string(label) + ": wrong allocation or consumer memory");
         }
+        // A stage that only prefers device memory, or one behind an opaque fragment, is unknown.
+        const auto preference = std::make_shared<FakeDownstreamKindNode>(
+            "GenericDeviceConsumer", MemoryContract::PreferDeviceZeroCopy);
+        const auto preproc = std::make_shared<FakeDownstreamKindNode>("Preproc");
+        for (const auto& [label, options, chain, allocation, require_device] : {
+                 std::tuple{"Auto preference", automatic,
+                            std::vector<std::shared_ptr<Node>>{nodes::Input(automatic), preference},
+                            InputMemoryTarget::Cma, false},
+                 std::tuple{"explicit DMS0, preference", explicit_dms0,
+                            std::vector<std::shared_ptr<Node>>{nodes::Input(explicit_dms0),
+                                                               preference},
+                            InputMemoryTarget::Dms0, true},
+                 std::tuple{"explicit DMS0, opaque fragment before Preproc", explicit_dms0,
+                            std::vector<std::shared_ptr<Node>>{nodes::Input(explicit_dms0),
+                                                               nodes::Custom("queue"), preproc},
+                            InputMemoryTarget::Dms0, true},
+             }) {
+          const auto memory = session_test::resolve_input_memory_for_test(options, chain);
+          require(memory.allocation == allocation &&
+                      memory.require_device_visible_input == require_device &&
+                      memory.consumer == InputMemoryTarget::Unspecified,
+                  std::string(label) + ": the consumer memory must stay unknown");
+        }
       }
 
       // Allocation preferences must not become admission requirements. Keep explicit

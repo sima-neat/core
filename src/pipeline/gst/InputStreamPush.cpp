@@ -253,19 +253,28 @@ void append_device_visible_push_guidance(std::string& detail, const InputStreamO
   if (pipeline_internal::is_device_input_memory(target)) {
     detail += rejected_by_guard ? "CPU-backed Tensor pushed into a device-visible route. "
                                 : "CPU-backed Tensor present. ";
-    // EV74 stages read CMA only, so an explicit DMS0 input ahead of one still needs CMA tensors.
-    const bool ev74_consumer = options.consumer_memory_target == InputMemoryTarget::Cma;
-    if (target == InputMemoryTarget::Dms0 && !ev74_consumer) {
+    // EV74 stages read CMA only. An explicit DMS0 input ahead of one must go back to Auto: with
+    // copy_input the input copies even a DSP tensor into its DMS0 allocation.
+    const auto consumer = options.consumer_memory_target;
+    if (target != InputMemoryTarget::Dms0) {
+      detail += "This input uses DSP-accessible memory (CMA). Create the Tensor with "
+                "TensorMemory::DSP (Python: TensorMemory.DSP), or copy an existing one with "
+                "tensor.dsp(). ";
+    } else if (consumer == InputMemoryTarget::Dms0) {
       detail += "This input selects MLA memory (DMS0). Create the Tensor with TensorMemory::MLA "
                 "(Python: TensorMemory.MLA), or copy an existing one with tensor.mla() or "
                 "tensor.dsp(). ";
+    } else if (consumer == InputMemoryTarget::Cma) {
+      detail += "This input selects MLA memory (DMS0), but the stage after it reads "
+                "DSP-accessible memory (CMA). Set InputOptions::memory_policy to Auto and "
+                "rebuild, then create the Tensor with TensorMemory::DSP (Python: "
+                "TensorMemory.DSP) or copy an existing one with tensor.dsp(). ";
     } else {
-      detail += target == InputMemoryTarget::Dms0
-                    ? "This input selects MLA memory (DMS0), but the stage after it reads "
-                      "DSP-accessible memory (CMA). "
-                    : "This input uses DSP-accessible memory (CMA). ";
-      detail += "Create the Tensor with TensorMemory::DSP (Python: TensorMemory.DSP), or copy an "
-                "existing one with tensor.dsp(). ";
+      detail += "This input selects MLA memory (DMS0), and the stage after it could not be "
+                "identified. If that stage is a model, create the Tensor with TensorMemory::MLA "
+                "(Python: TensorMemory.MLA) or copy an existing one with tensor.mla(); if it is "
+                "an EV74 stage, set InputOptions::memory_policy to Auto and rebuild, then use "
+                "TensorMemory::DSP (Python: TensorMemory.DSP) or tensor.dsp(). ";
     }
   } else {
     detail += "CPU-backed Tensor present. If this input requires device-visible storage, copy the "
