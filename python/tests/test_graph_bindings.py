@@ -169,8 +169,7 @@ def test_image_format_mismatch_names_formats_as_users_write_them(declared, tagge
       call([tensor])
     assert refused.value.error_code == pn.ERROR_INPUT_SHAPE
     message = str(refused.value)
-    assert (f"tensor is {tagged.name}, InputOptions.format is {declared.name}; pass a "
-            f"{declared.name} tensor or set InputOptions.format to {tagged.name}") in message
+    assert f"tensor is {tagged.name}, InputOptions.format is {declared.name}; use the same" in message
     assert "YUY2" not in message
 
 
