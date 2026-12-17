@@ -1597,10 +1597,14 @@ InputGeometry describe_tensor_geometry_or_throw(const simaai::neat::Tensor& inpu
                                     "InputOptions.format");
       }
     } else if (!semantic_fmt.empty() && semantic_fmt != fmt) {
+      // Name the formats as users write them (YUYV, not the caps token YUY2).
+      const std::string tensor_fmt =
+          format_tag_name(format_tag_from_string(std::string(semantic_fmt)));
+      const std::string option_fmt = format_tag_name(format_tag_from_string(std::string(fmt)));
       throw std::invalid_argument(
           std::string(tag) + ": simaai::neat::Tensor image format mismatch: tensor is " +
-          std::string(semantic_fmt) + ", InputOptions.format is " + std::string(fmt) + "; pass a " +
-          std::string(fmt) + " tensor or set InputOptions.format to " + std::string(semantic_fmt));
+          tensor_fmt + ", InputOptions.format is " + option_fmt + "; pass a " + option_fmt +
+          " tensor or set InputOptions.format to " + tensor_fmt);
     }
 
     int packed_batch = 1;

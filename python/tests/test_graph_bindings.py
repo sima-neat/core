@@ -95,13 +95,13 @@ def test_graph_source_tensor_callback():
   assert "source callbacks complete" in child.stdout
 
 
-def _push_graph(*, resize=False, float_tensor=False, fragment=None):
+def _push_graph(*, resize=False, float_tensor=False, fragment=None, image_format=pn.Format.RGB):
   graph = pn.Graph("validation_input")
   config = pn.InputOptions()
   config.is_live = False
   config.width, config.height, config.depth = 32, 24, 1 if float_tensor else 3
   config.payload_type = pn.PayloadType.Tensor if float_tensor else pn.PayloadType.Image
-  config.format = pn.Format.FP32 if float_tensor else pn.Format.RGB
+  config.format = pn.Format.FP32 if float_tensor else image_format
   graph.add(pn.nodes.input("in", config))
   if resize:
     options = pn.ResizeOptions()
@@ -150,6 +150,28 @@ def test_graph_validate_checks_the_declared_image_format_like_run():
       call([tagged[pn.PixelFormat.BGR]])
     assert refused.value.error_code == pn.ERROR_INPUT_SHAPE
     assert "BGR" in str(refused.value) and "RGB" in str(refused.value)
+
+
+@pytest.mark.parametrize("declared, tagged, channels", [
+    (pn.Format.YUYV, pn.PixelFormat.RGB, 3),
+    (pn.Format.RGB, pn.PixelFormat.YUYV, 2),
+], ids=["rgb_tensor_yuyv_input", "yuyv_tensor_rgb_input"])
+def test_image_format_mismatch_names_formats_as_users_write_them(declared, tagged, channels):
+  graph = _push_graph(image_format=declared)
+  tensor = pn.Tensor.from_numpy(np.zeros((24, 32, channels), dtype=np.uint8), copy=True,
+                                memory=pn.TensorMemory.CPU, layout=pn.TensorLayout.HWC,
+                                image_format=tagged)
+  calls = [graph.run]
+  if channels == 3:  # validate takes one- or three-channel frames only
+    calls.append(lambda seed: graph.validate(pn.ValidateOptions(), seed))
+  for call in calls:
+    with pytest.raises(pn.NeatError, match="image format mismatch") as refused:
+      call([tensor])
+    assert refused.value.error_code == pn.ERROR_INPUT_SHAPE
+    message = str(refused.value)
+    assert (f"tensor is {tagged.name}, InputOptions.format is {declared.name}; pass a "
+            f"{declared.name} tensor or set InputOptions.format to {tagged.name}") in message
+    assert "YUY2" not in message
 
 
 def test_graph_validate_input_contract():
