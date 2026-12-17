@@ -1,6 +1,8 @@
 #include "graph_migration/common/phase3_graph_test_utils.h"
 #include "nodes/io/Input.h"
 #include "nodes/common/Output.h"
+#include "pipeline/ErrorCodes.h"
+#include "pipeline/ExecutionPlan.h"
 #include "pipeline/Graph.h"
 #include "pipeline/RunExport.h"
 #include "test_main.h"
@@ -8,11 +10,17 @@
 
 #include <nlohmann/json.hpp>
 
-#include <cstdlib>
+#include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
+#include <limits>
+#include <memory>
+#include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -302,6 +310,69 @@ RUN_TEST("graph_migration_phaseA4_run_export_test", [] {
             "measured export should nest plugin metrics with explicit runtime_node_id");
   }
 
+  require(measured_json.at("run").at("node_metrics").size() ==
+              json.at("run").at("node_metrics").size(),
+          "empty measured rows should preserve lifetime node metrics");
+  MeasureReport with_nodes;
+  with_nodes.node_metrics.emplace_back().node_id = "measured_node";
+  with_nodes.node_metrics.back().runtime_node_id = 7;
+  auto& measured_plugin = with_nodes.plugin_latency.emplace_back();
+  measured_plugin.runtime_node_id = 7;
+  measured_plugin.name = "A65:measured";
+  measured_plugin.calls = 1;
+  const auto standalone = nlohmann::json::parse(with_nodes.to_json());
+  require(standalone.at("node_metrics").at(0).at("plugins").size() == 1,
+          "standalone report should attribute the plugin once");
+  const auto with_nodes_json = nlohmann::json::parse(run_to_json(run, with_nodes, opt, &err));
+  const auto& rows = with_nodes_json.at("run").at("node_metrics");
+  require(rows.at(0).at("plugins").size() == 1,
+          "measured run should attribute the plugin once, got " +
+              std::to_string(rows.at(0).at("plugins").size()));
+  require(rows.size() == 1 && rows.at(0).at("node_id") == "measured_node" &&
+              rows.at(0).at("aggregation") == "measured_window",
+          "measured rows should replace lifetime node metrics");
+
+  RunExportOptions no_metrics = opt;
+  no_metrics.include_metrics = false;
+  const auto no_metrics_json = nlohmann::json::parse(run_to_json(run, measured, no_metrics, &err));
+  require(no_metrics_json.at("run").at("node_metrics") == nlohmann::json::array(),
+          "measured export without lifetime metrics should preserve an empty node array");
+  require(run_to_json(Run{}, measured, opt, &err).empty() &&
+              err == "run_to_json: Run has no runtime core",
+          "measured export should preserve the missing runtime error");
+
+  RunExportOptions wide = opt;
+  wide.indent = 1024;
+  err.clear();
+  const std::string wide_body = run_to_json(run, wide, &err);
+  require(err.empty() && !wide_body.empty(), "run_to_json with indent 1024 failed: " + err);
+  require(nlohmann::json::parse(wide_body).at("schema") == "sima.neat.graph_run",
+          "run_to_json with indent 1024 has the wrong schema");
+  const std::string wide_measured = run_to_json(run, measured, wide, &err);
+  require(err.empty() && nlohmann::json::parse(wide_measured).at("run").contains("measurement"),
+          "measured run_to_json with indent 1024 failed: " + err);
+  wide.indent = -1;
+  const std::string compact = run_to_json(run, wide, &err);
+  require(err.empty() && compact.find('\n') == std::string::npos &&
+              nlohmann::json::parse(compact).at("schema") == "sima.neat.graph_run",
+          "negative indent should export one line");
+  for (int indent : {1025, std::numeric_limits<int>::max()}) {
+    wide.indent = indent;
+    const std::string expected =
+        "[misconfig.option_out_of_range] RunExportOptions.indent " + std::to_string(indent);
+    err.clear();
+    require(run_to_json(run, wide, &err).empty(), "run_to_json accepted excessive indent");
+    require_contains(err, expected, "run_to_json indent error");
+    err.clear();
+    require(run_to_json(run, measured, wide, &err).empty(),
+            "measured run_to_json accepted excessive indent");
+    require_contains(err, expected, "measured run_to_json indent error");
+  }
+  require_neat_error([&] { (void)measured.to_json(1025); }, error_codes::kOptionOutOfRange,
+                     "MeasureReport::to_json indent 1025");
+  require_neat_error([] { (void)ExecutionPlan{}.to_json(1025); }, error_codes::kOptionOutOfRange,
+                     "ExecutionPlan::to_json indent 1025");
+
   const std::filesystem::path path = tmp_path("run_export.neat.graph_run.json");
   std::filesystem::remove(path);
   require(save_run_json(run, path.string(), opt, &err), "save_run_json failed: " + err);
@@ -341,4 +412,50 @@ RUN_TEST("graph_migration_phaseA4_run_export_test", [] {
                                "auto_classes"),
           "auto export should include public endpoint edge auto_image -> auto_classes");
   auto_run.close();
+
+  RunOptions no_export_opt;
+  no_export_opt.run_export.indent = 1025;
+  Run no_export_run = auto_app.build(no_export_opt);
+  no_export_run.close();
+
+  auto_in.close();
+  std::filesystem::remove(auto_path);
+  build_opt.run_export.indent = 1025;
+  require_neat_error([&] { (void)auto_app.build(build_opt); }, error_codes::kOptionOutOfRange,
+                     "RunOptions.run_export.indent 1025");
+  build_opt.graph_run_export = build_opt.run_export;
+  build_opt.run_export = {};
+  require_neat_error([&] { (void)auto_app.build(build_opt); }, error_codes::kOptionOutOfRange,
+                     "RunOptions.graph_run_export.indent 1025");
+  require(!std::filesystem::exists(auto_path), "invalid auto export created an output file");
+
+  struct LifetimeGuard {
+    std::promise<void> released;
+    ~LifetimeGuard() {
+      released.set_value();
+    }
+  };
+  auto guard = std::make_shared<LifetimeGuard>();
+  auto guard_released = guard->released.get_future();
+  {
+    Graph invalid_export("invalid_auto_export");
+    invalid_export.add(nodes::Input());
+    invalid_export.add(nodes::Output());
+    const TensorList inputs{graph_phase3_test::make_rgb_tensor(16, 16)};
+    require_neat_error([&] { (void)invalid_export.build(inputs, build_opt); },
+                       error_codes::kOptionOutOfRange, "RunOptions.graph_run_export.indent 1025");
+    invalid_export.set_guard(std::move(guard));
+    build_opt.run_export.path = (auto_path / "missing" / "run.json").string();
+    bool refused = false;
+    try {
+      (void)invalid_export.build(inputs, build_opt);
+    } catch (const std::runtime_error& error) {
+      require_contains(error.what(), "save_run_json: cannot open", "auto export path error");
+      refused = true;
+    }
+    require(refused, "Graph::build must reject an unwritable path");
+  }
+  require(!std::filesystem::exists(auto_path), "invalid auto export created an output file");
+  require(guard_released.wait_for(std::chrono::seconds(3)) == std::future_status::ready,
+          "failed auto export did not release its runtime guard");
 });

@@ -20,6 +20,7 @@ SiMa.ai Neat Library 的版本資訊。
 - 現在讀取 `Sample.tensor` 或 `Sample.tensors` 時，PyNeat 會複製張量的中繼資料。編輯中繼資料後，請將張量或清單指派回樣本的欄位。張量資料仍會共用。
 - `OutputMemory::Owned` 的 pull，其儲存與對應現在可能比產生端的緩衝區短（請參閱[擁有權輸出](#v070-owned-outputs)）。請透過張量檢視讀取，而不要依賴產生端的緩衝區大小。
 - `format` 指定資料型別（例如 `INT16`、`FP64` 或 `EVXX_BF16`）的張量 caps，現在會產生該型別的張量（例如 `from_gst_sample` 的結果），而非 `UInt8` 位元組；`data_type` 新增接受 `EVXX_BF16`、`EVXX_FP32`、`EVXX_FP64` 與 `EVXX_FLOAT64`，其他名稱的讀取方式不變。兩個欄位都設定時以 `data_type` 為準，未知名稱仍視為位元組。
+- 匯出 JSON 時，縮排超過 1024 現在會傳回 `misconfig.option_out_of_range`。先前這可能導致 JSON 損毀或程序當機。匯出 Run 的量測結果時，每個外掛程式現在只會在所屬節點下列出一次，因此這些列的總和可能會改變。
 
 ### 圖形輸出名稱 {#v070-graph-outputs}
 

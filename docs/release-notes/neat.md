@@ -20,6 +20,7 @@ Release notes for the SiMa.ai Neat Library.
 - PyNeat now copies tensor metadata when you read `Sample.tensor` or `Sample.tensors`. After editing metadata, assign the tensor or list back to the sample. The tensor data remains shared.
 - The storage and mapping of an `OutputMemory::Owned` pull can now be shorter than the producer's buffer (see [Owned outputs](#v070-owned-outputs)). Read through the tensor views rather than relying on the producer's buffer size.
 - Tensor caps whose `format` names a data type, such as `INT16`, `FP64` or `EVXX_BF16`, now give a tensor of that type, for example from `from_gst_sample`, instead of `UInt8` bytes; `data_type` newly accepts `EVXX_BF16`, `EVXX_FP32`, `EVXX_FP64` and `EVXX_FLOAT64` and reads its other names as before. When both fields are set, `data_type` wins, and unknown names still give bytes.
+- JSON exports now reject indentation above 1024 with `misconfig.option_out_of_range`. Larger values could previously corrupt the JSON or crash the process. A measured Run export now lists each plugin once under its node, so totals calculated from these rows can change.
 
 ### Graph output names {#v070-graph-outputs}
 
