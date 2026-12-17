@@ -3,7 +3,8 @@
 A default GraphReport serialises to the twelve top-level keys, with empty strings and lists,
 has_build_adaptation false and the build_adaptation defaults. A string with a quote, a backslash and
 control characters is written with JSON escapes and reads back unchanged. The user and password of
-an RTSP URL become "<redacted>" in the JSON.
+an RTSP URL in pipeline_string, and the user-pw property of an rtspsrc launch line in
+repro_gst_launch, become "<redacted>" in the JSON, which still parses.
 
 Needs no fixtures.
 """
@@ -66,6 +67,9 @@ def test_graph_report_json_escapes_quote_backslash_and_control_characters():
 def test_graph_report_json_redacts_rtsp_user_and_password():
   report = pn.GraphReport()
   report.pipeline_string = "rtsp://user:secret@cam.test/live"
+  report.repro_gst_launch = "rtspsrc location=rtsp://cam.test/live user-id=admin user-pw=secret"
   text = report.to_json()
   assert "secret" not in text
-  assert json.loads(text)["pipeline_string"] == "rtsp://<redacted>@cam.test/live"
+  parsed = json.loads(text)
+  assert parsed["pipeline_string"] == "rtsp://<redacted>@cam.test/live"
+  assert parsed["repro_gst_launch"].endswith(" user-pw=<redacted>")
