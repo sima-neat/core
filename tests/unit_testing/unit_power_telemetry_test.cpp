@@ -2,6 +2,7 @@
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 
 #include "pipeline/PowerTelemetry.h"
+#include "pipeline/ErrorCodes.h"
 #include "pipeline/internal/PowerTelemetryInternal.h"
 #include "test_main.h"
 #include "test_utils.h"
@@ -14,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -166,6 +168,22 @@ void summaries_format() {
   require(simaai::neat::board_power_monitor_options().enabled, "board power options enable it");
 }
 
+void json_indent_bounds() {
+  const PowerSummary summary;
+  const std::string max_indent = power_summary_to_json(summary, 1024);
+  require(max_indent.starts_with("{\n" + std::string(1026, ' ')),
+          "the maximum supported indent is accepted");
+
+  const std::string negative_indent = power_summary_to_json(summary, -1);
+  require(negative_indent.starts_with("{\n ") && negative_indent.ends_with("\n}"),
+          "negative indentation retains its existing formatting behavior");
+
+  for (const int indent : {1025, std::numeric_limits<int>::max()}) {
+    require_neat_error([&] { (void)power_summary_to_json(summary, indent); },
+                       simaai::neat::error_codes::kOptionOutOfRange, "use at most 1024");
+  }
+}
+
 } // namespace
 
 RUN_TEST("unit_power_telemetry_test", ([] {
@@ -174,4 +192,5 @@ RUN_TEST("unit_power_telemetry_test", ([] {
            missing_sentinel_collects_nothing();
            disabled_monitor_reads_nothing();
            summaries_format();
+           json_indent_bounds();
          }));
