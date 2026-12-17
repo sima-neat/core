@@ -13,10 +13,12 @@ Core public entry points:
 
 - `pipeline/Graph.h`
   - `Graph`: compose nodes/groups and run/validate/build.
-- `pipeline/PipelineRun.h`
-  - `PipelineRun`: push/pull runtime handle.
-- `pipeline/PipelineOptions.h`
-  - `Sample`, `PullStatus`, options structs.
+- `pipeline/Run.h`
+  - `Run`: runtime handle for request/response or separate push and pull; `RunOptions` configures the runner.
+- `pipeline/GraphOptions.h`
+  - `GraphOptions`, `Sample`, `PullStatus`, and `PullError`.
+- `pipeline/GraphReport.h`
+  - `GraphReport`: structured graph diagnostics.
 - `pipeline/Tensor.h`, `pipeline/TensorCore.h`
   - `Tensor` type and storage/device helpers.
 - `model/Model.h`
@@ -24,13 +26,9 @@ Core public entry points:
 
 Frequently used node headers:
 
-- Input: `nodes/io/InputAppSrc.h`, `nodes/io/AppSrcImage.h`, `nodes/io/RTSPInput.h`
-- Output: `nodes/common/AppSink.h`, `nodes/io/UdpSink.h`
+- Input: `nodes/io/Input.h` for application-supplied data, `nodes/groups/RtspDecodedInput.h` for decoded RTSP
+- Output: `nodes/common/Output.h` for application consumption, `nodes/io/UdpOutput.h` for UDP
 - Utility: `nodes/common/Caps.h`, `nodes/common/Queue.h`, `nodes/common/VideoConvert.h`, `nodes/common/VideoScale.h`
-
-Graph APIs (advanced):
-
-- `graph/*` and `graph/nodes/*` for stage-style orchestration (`StageNode`, `Map`, `FanOut`, `JoinBundle`, etc.).
 
 Compatibility rule:
 

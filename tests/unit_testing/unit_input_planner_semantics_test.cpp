@@ -1,10 +1,12 @@
 #include "model/Model.h"
 #include "model/internal/InputPlanner.h"
+#include "pipeline/ErrorCodes.h"
 #include "test_main.h"
 #include "test_utils.h"
 
 #include <array>
 #include <functional>
+#include <limits>
 #include <utility>
 #include <string>
 #include <vector>
@@ -70,11 +72,57 @@ void require_throws_contains(const std::function<void()>& fn, const std::string&
   throw std::runtime_error(msg + " (no exception)");
 }
 
+void invalid_preprocess_options(const PreprocessCapabilities& caps) {
+  using namespace simaai::neat;
+  const auto check = [&](const char* code, const char* reason, auto change) {
+    Model::Options opt;
+    change(opt.preprocess);
+    require_neat_error([&] { (void)plan_preprocess(opt, caps, kImageIngress); }, code, reason,
+                       reason);
+  };
+  const auto nan = std::numeric_limits<float>::quiet_NaN();
+  check(error_codes::kOptionOutOfRange, "preprocess.rescale_factor must be finite",
+        [=](auto& p) { p.rescale_factor = nan; });
+  for (float step : {nan, 0.f, -1.f}) {
+    check(error_codes::kOptionOutOfRange,
+          "preprocess.quantization_step must be finite and positive",
+          [=](auto& p) { p.quantization_step = step; });
+  }
+  check(error_codes::kPipelineShape, "preprocess.layout_convert.enable=On requires a non-empty",
+        [](auto& p) { p.layout_convert.enable = AutoFlag::On; });
+  check(error_codes::kOptionOutOfRange, "perm must contain only non-negative axis indices",
+        [](auto& p) { p.layout_convert.perm = {0, -1, 2}; });
+  check(error_codes::kOptionOutOfRange, "perm must not contain duplicate axis indices",
+        [](auto& p) { p.layout_convert.perm = {0, 1, 1}; });
+  check(error_codes::kOptionOutOfRange, "preprocess.normalize.stddev values must be > 0",
+        [](auto& p) {
+          p.normalize.enable = AutoFlag::On;
+          p.normalize.stddev = {1.f, 0.f, 1.f};
+        });
+  check(error_codes::kOptionOutOfRange, "requires finite means and nonzero finite divisors",
+        [](auto& p) {
+          p.rescale_factor = 1.f;
+          p.normalize.enable = AutoFlag::On;
+          p.normalize.stddev = {1.f, 0.f, 1.f};
+        });
+  check(error_codes::kOptionOutOfRange, "preprocess.resize.mode is invalid",
+        [](auto& p) { p.resize.mode = static_cast<ResizeMode>(999); });
+  check(error_codes::kOptionOutOfRange, "preprocess.color_conversion_placement is invalid",
+        [](auto& p) {
+          p.color_conversion_placement = static_cast<PreprocColorConversionPlacement>(999);
+        });
+  check(error_codes::kOptionOutOfRange, "preprocess.floating_conversion is invalid",
+        [](auto& p) { p.floating_conversion = static_cast<PreprocFloatingConversion>(999); });
+}
+
 } // namespace
 
 RUN_TEST(
     "unit_input_planner_semantics_test", ([] {
       PreprocessCapabilities caps = all_caps();
+      invalid_preprocess_options(caps);
+      using simaai::neat::error_codes::kOptionOutOfRange;
+      using simaai::neat::error_codes::kPipelineShape;
 
       // Model and standalone Resize share the same typed sampler. Resolve it
       // before intent detection, route selection, snapshots and stage projection.
@@ -116,13 +164,13 @@ RUN_TEST(
                         .resolved_plan.effective.resize.scaling_type == "NEAREST_NEIGHBOUR",
                 "legacy-only string behavior changed");
         legacy.preprocess.resize.interpolation = ResizeInterpolation::Bicubic;
-        require_throws_contains([&] { (void)plan_preprocess(legacy, caps, kImageIngress); },
-                                "conflicts",
-                                "conflicting nondefault legacy/typed samplers were accepted");
+        require_neat_error([&] { (void)plan_preprocess(legacy, caps, kImageIngress); },
+                           simaai::neat::error_codes::kPipelineShape,
+                           "preprocess.resize.interpolation conflicts with legacy scaling_type");
         legacy.preprocess.resize.interpolation = static_cast<ResizeInterpolation>(999);
-        require_throws_contains([&] { (void)plan_preprocess(legacy, caps, kImageIngress); },
-                                "interpolation is invalid",
-                                "invalid typed sampler silently fell back");
+        require_neat_error([&] { (void)plan_preprocess(legacy, caps, kImageIngress); },
+                           simaai::neat::error_codes::kOptionOutOfRange,
+                           "preprocess.resize.interpolation is invalid");
         Model::Options transformed;
         Transform resize_transform;
         resize_transform.type = TransformType::Resize;
@@ -144,11 +192,11 @@ RUN_TEST(
             typed.preprocess.resize.enable = AutoFlag::Off;
           if (fault == 3)
             typed.preprocess.quantize.enable = AutoFlag::On;
-          require_throws_contains([&] { (void)plan_preprocess(typed, caps, kImageIngress); },
-                                  fault == 2   ? "resize.enable=Off"
-                                  : fault == 3 ? "Preproc image route"
-                                               : "fixed image preprocessing",
-                                  "typed sampler was silently routed away");
+          require_neat_error([&] { (void)plan_preprocess(typed, caps, kImageIngress); },
+                             kPipelineShape,
+                             fault == 2   ? "resize.enable=Off"
+                             : fault == 3 ? "Preproc image route"
+                                          : "fixed image preprocessing");
         }
       }
 
@@ -171,8 +219,10 @@ RUN_TEST(
         }
         for (int fault = 0; fault < 7; ++fault) {
           auto bad = opt;
-          if (fault == 0)
+          if (fault == 0) {
             bad.preprocess.resize.mode = ResizeMode::Stretch;
+            bad.preprocess.resize.shorter_side = 0;
+          }
           if (fault == 1)
             bad.preprocess.resize.shorter_side = 0;
           if (fault == 2)
@@ -185,20 +235,21 @@ RUN_TEST(
             bad.preprocess.enable = AutoFlag::Off;
           if (fault == 6)
             bad.preprocess.quantize.enable = AutoFlag::On;
-          require_throws_contains([&] { (void)plan_preprocess(bad, caps, kImageIngress); },
-                                  fault < 3    ? "shorter_side"
-                                  : fault == 3 ? "resize.enable=Off"
-                                  : fault == 6 ? "Preproc image route"
-                                               : "fixed image preprocessing",
-                                  "incompatible Crop policy was silently accepted");
+          require_neat_error([&] { (void)plan_preprocess(bad, caps, kImageIngress); },
+                             fault == 1 || fault == 2 ? kOptionOutOfRange : kPipelineShape,
+                             fault < 3    ? "shorter_side requires Crop and a size in 1..4096"
+                             : fault == 3 ? "resize.enable=Off"
+                             : fault == 6 ? "Preproc image route"
+                                          : "fixed image preprocessing");
         }
         Model::Options transformed;
         Transform transform;
         transform.type = TransformType::Resize;
         transform.resize.mode = ResizeMode::Crop;
         transformed.preprocess.transforms.push_back(transform);
-        require_throws_contains([&] { (void)plan_preprocess(transformed, caps, kImageIngress); },
-                                "preprocess.transforms", "Crop bypassed canonical geometry policy");
+        require_neat_error([&] { (void)plan_preprocess(transformed, caps, kImageIngress); },
+                           kPipelineShape,
+                           "configure Crop and antialiased sampling through preprocess.resize");
       }
 
       // Ordinary fixed options are real image intent, even without an
@@ -224,9 +275,9 @@ RUN_TEST(
             bad.preprocess.transforms.push_back(Transform{});
           if (fault == 3)
             bad.preprocess.resize.enable = AutoFlag::Off;
-          require_throws_contains([&] { (void)plan_preprocess(bad, caps, kImageIngress); },
-                                  fault == 3 ? "resize.enable=Off" : "fixed image preprocessing",
-                                  "contradictory fixed intent was silently ignored");
+          require_neat_error([&] { (void)plan_preprocess(bad, caps, kImageIngress); },
+                             kPipelineShape,
+                             fault == 3 ? "resize.enable=Off" : "fixed image preprocessing");
         }
         // Quant/Tess families cannot carry source image arithmetic. With
         // resize disabled this used to pass without applying the new factor.
@@ -239,9 +290,8 @@ RUN_TEST(
             bad.preprocess.quantize.enable = AutoFlag::On;
           if (tensor_route != 0)
             bad.preprocess.tessellate.enable = AutoFlag::On;
-          require_throws_contains([&] { (void)plan_preprocess(bad, caps, kImageIngress); },
-                                  "Preproc image route",
-                                  "tensor route silently discarded source image arithmetic");
+          require_neat_error([&] { (void)plan_preprocess(bad, caps, kImageIngress); },
+                             kPipelineShape, "Preproc image route");
         }
         opt.preprocess.normalize.enable = AutoFlag::On;
         opt.preprocess.normalize.stddev = {1.f, -0.25f, 0.5f};
@@ -306,8 +356,8 @@ RUN_TEST(
             bad.preprocess.transforms = transformed.preprocess.transforms;
             bad.preprocess.transforms.front().resize.mode = ResizeMode::Stretch;
           }
-          require_throws_contains([&] { (void)plan_preprocess(bad, caps, kImageIngress); }, needle,
-                                  "invalid letterbox placement was silently ignored");
+          require_neat_error([&] { (void)plan_preprocess(bad, caps, kImageIngress); },
+                             fault == 2 ? kOptionOutOfRange : kPipelineShape, needle);
         }
         auto mixed = transformed;
         mixed.preprocess.resize.placement = LetterboxPlacement::TopLeft;
@@ -428,32 +478,36 @@ RUN_TEST(
                 "planner: tensor auto-family should preserve tensor ingress media type");
       }
 
-      // Capability gating: missing requested graph family => hard error.
+      // Capability gating: neither an absent family nor a missing op can fall back.
       {
         Model::Options opt;
         opt.preprocess.kind = InputKind::Tensor;
         opt.preprocess.quantize.enable = AutoFlag::On;
         opt.preprocess.tessellate.enable = AutoFlag::Off;
 
+        std::string failures;
+        const auto check = [&](const PreprocessCapabilities& candidate, const std::string& reason) {
+          try {
+            require_neat_error([&] { (void)plan_preprocess(opt, candidate, kTensorIngress); },
+                               kPipelineShape, "[misconfig.pipeline_shape] " + reason, reason);
+          } catch (const std::exception& e) {
+            failures += "\n" + std::string(e.what());
+          }
+        };
         PreprocessCapabilities missing_quant = caps;
         missing_quant.quant = all_ops_family(false);
-        require_throws_contains(
-            [&]() { (void)plan_preprocess(opt, missing_quant, kTensorIngress); }, "unavailable",
-            "planner: quant family unavailability should throw");
-      }
+        check(missing_quant, "preprocess planner: requested graph family 'Quant' is unavailable "
+                             "in this model pack (no fallback allowed). "
+                             "Available families: Preproc, Tess, QuantTess");
 
-      // Capability gating: op unsupported by selected family => hard error.
-      {
-        Model::Options opt;
-        opt.preprocess.kind = InputKind::Tensor;
-        opt.preprocess.quantize.enable = AutoFlag::On;
-        opt.preprocess.tessellate.enable = AutoFlag::Off;
         opt.preprocess.color_convert.enable = AutoFlag::On;
-
         PreprocessCapabilities limited = caps;
         limited.quant.supports_color_convert = false;
-        require_throws_contains([&]() { (void)plan_preprocess(opt, limited, kTensorIngress); },
-                                "color_convert", "planner: unsupported op should throw");
+        check(limited, "preprocess planner: graph family 'Quant' does not support requested op "
+                       "'color_convert' for this model (no fallback allowed). "
+                       "Supported ops for this family: resize, layout_convert, normalize, "
+                       "quantize, tessellate");
+        require(failures.empty(), "planner capability errors:" + failures);
       }
 
       // Meta contract fields should include conversion + normalize context.

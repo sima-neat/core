@@ -1,5 +1,6 @@
 #include "nodes/groups/HttpMjpegDecodedInput.h"
 
+#include "contracts/ConfigurationError.h"
 #include "nodes/common/Caps.h"
 #include "nodes/common/EncodedCapsFixup.h"
 #include "nodes/common/JpegParse.h"
@@ -13,7 +14,6 @@
 #include "pipeline/internal/SyncBuild.h"
 
 #include <memory>
-#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -27,20 +27,20 @@ bool caps_enabled(const HttpMjpegDecodedInputOptions::OutputCaps& c) {
 
 int resolve_source_fps(const HttpMjpegDecodedInputOptions& opt) {
   if (opt.source_fps > 0 && opt.dec_fps > 0 && opt.dec_fps != opt.source_fps) {
-    throw std::invalid_argument("HttpMjpegDecodedInput: source_fps conflicts with dec_fps");
+    contracts::throw_invalid_caps("HttpMjpegDecodedInput: source_fps conflicts with dec_fps");
   }
   return (opt.source_fps > 0) ? opt.source_fps : opt.dec_fps;
 }
 
 int resolve_video_rate_fps(const HttpMjpegDecodedInputOptions& opt, int source_fps) {
   if (opt.video_rate_fps > 0 && !opt.use_videorate) {
-    throw std::invalid_argument(
+    contracts::throw_invalid_caps(
         "HttpMjpegDecodedInput: video_rate_fps requires use_videorate=true");
   }
   if (!opt.use_videorate) {
     if (opt.source_fps > 0 && caps_enabled(opt.output_caps) && opt.output_caps.fps > 0 &&
         opt.output_caps.fps != source_fps) {
-      throw std::invalid_argument(
+      contracts::throw_invalid_caps(
           "HttpMjpegDecodedInput: output_caps.fps conflicts with source_fps; use video_rate_fps "
           "for rate conversion");
     }
@@ -49,11 +49,11 @@ int resolve_video_rate_fps(const HttpMjpegDecodedInputOptions& opt, int source_f
 
   const int fps = (opt.video_rate_fps > 0) ? opt.video_rate_fps : source_fps;
   if (fps <= 0) {
-    throw std::invalid_argument(
+    contracts::throw_invalid_caps(
         "HttpMjpegDecodedInput: use_videorate requires video_rate_fps or source_fps");
   }
   if (caps_enabled(opt.output_caps) && opt.output_caps.fps > 0 && opt.output_caps.fps != fps) {
-    throw std::invalid_argument(
+    contracts::throw_invalid_caps(
         "HttpMjpegDecodedInput: output_caps.fps conflicts with video_rate_fps");
   }
   return fps;
@@ -74,7 +74,7 @@ void reject_unsupported_capture_topology(const HttpMjpegDecodedInputOptions& opt
     unsupported = "extra_fragment";
   }
   if (unsupported) {
-    throw std::invalid_argument(
+    contracts::throw_invalid_pipeline_shape(
         std::string("HttpMjpegDecodedInput: header_capture does not support ") + unsupported +
         "; per-frame attributes are only guaranteed through the default decode path, "
         "Queue/Branch, and materialized Core boundaries");
@@ -88,16 +88,20 @@ simaai::neat::Graph HttpMjpegDecodedInput(const HttpMjpegDecodedInputOptions& op
   const int source_fps = resolve_source_fps(opt);
   const int video_rate_fps = resolve_video_rate_fps(opt, source_fps);
 
-  // Validates and normalizes the allowlist; throws on a malformed configuration.
-  const bool capture_enabled =
-      !simaai::neat::normalize_multipart_header_capture(opt.header_capture).empty();
+  // Built once here: its constructor validates the allowlist, and the same node joins the graph.
+  simaai::neat::MultipartJpegDemuxOptions demux_opt;
+  demux_opt.boundary = opt.multipart_boundary;
+  demux_opt.single_stream = opt.multipart_single_stream;
+  demux_opt.header_capture = opt.header_capture;
+  auto demux = std::make_shared<simaai::neat::MultipartJpegDemux>(std::move(demux_opt));
+  const bool capture_enabled = !demux->capture_headers().empty();
   if (capture_enabled) {
     reject_unsupported_capture_topology(opt);
   }
   // HTTP multipart MJPEG carries no frame rate, and the decoder refuses JPEG caps without one.
   // The header-capture element negotiates caps the decoder accepts without a declared rate.
   if (source_fps <= 0 && !capture_enabled) {
-    throw std::invalid_argument(
+    contracts::throw_invalid_caps(
         "HttpMjpegDecodedInput: source_fps is required; an HTTP multipart MJPEG stream carries no "
         "frame rate, so set source_fps (or dec_fps) to the stream's rate");
   }
@@ -121,11 +125,7 @@ simaai::neat::Graph HttpMjpegDecodedInput(const HttpMjpegDecodedInputOptions& op
   if (insert_queue)
     nodes.push_back(nodes::Queue());
 
-  simaai::neat::MultipartJpegDemuxOptions demux;
-  demux.boundary = opt.multipart_boundary;
-  demux.single_stream = opt.multipart_single_stream;
-  demux.header_capture = opt.header_capture;
-  nodes.push_back(nodes::MultipartJpegDemux(std::move(demux)));
+  nodes.push_back(std::move(demux));
 
   // The capture element already emits complete, parsed JPEG frames with negotiated caps.
   // Keeping `jpegparse` there would re-frame each buffer, and memory-tagged metadata is not
