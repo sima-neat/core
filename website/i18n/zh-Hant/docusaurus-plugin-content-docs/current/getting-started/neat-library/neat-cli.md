@@ -84,6 +84,9 @@ neat update
 `--channel` 指定的管道；未指定時則使用現有安裝的管道，若無法判定便使用 `main`，
 並顯示為 `channel=main (assumed)`。此預設值不會跟隨 Core 的管道。
 
+更新計畫會自行比較標籤。沒有標籤的 Core 或 Insight 安裝，即使狀態查詢
+未顯示可用更新，仍會更新為計畫中所示管道的最新組建。
+
 `--offline` 和 `--json` 僅供狀態查詢使用。`--yes`（或 `-y`）、
 `--channel`、`--tag` 和元件選擇選項僅供更新使用。`--core-only` 與
 `--insight-only` 最多只能指定一個。`--tag` 若指定 `latest` 以外的值，

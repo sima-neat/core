@@ -1964,6 +1964,13 @@ def test_insight_status_has_no_update_without_comparable_tag(tmp_path: Path, pro
     assert ("venv=" in line) == (found_venv is not None)
     assert "Update available:" not in text.stdout
 
+    if provider == "untagged":
+        # Explicit update planning keeps its own rule, as for an untagged Core.
+        plan = run_neat(tmp_path, ["update", "--insight-only", "--color=never"], env)
+        assert plan.returncode == 1
+        assert "refusing to update without confirmation" in plan.stderr
+        assert "neat-insight  1.0 -> 0.0.0+main.7654321 (" in plan.stdout
+
 
 @pytest.mark.parametrize("insight_outdated", [True, False], ids=["insight-update", "insight-current"])
 def test_untagged_core_is_not_reported_as_outdated(tmp_path: Path, insight_outdated: bool) -> None:

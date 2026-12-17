@@ -96,6 +96,10 @@ Insight uses `--channel` if supplied, its installed channel if known, or
 `main` otherwise, shown as `channel=main (assumed)`. This fallback does not
 follow the Core channel.
 
+The update plan compares tags on its own terms. It still updates a Core or
+Insight installation without a tag to the latest build of the channel it
+shows, even though status reports no update for that component.
+
 Use `--offline` and `--json` only with status. Use `--yes` (or `-y`),
 `--channel`, `--tag`, and component selectors only with update. Use at most
 one of `--core-only` and `--insight-only`. A `--tag` other than `latest`
