@@ -16,10 +16,8 @@ compile_boxdecode_kernel(const CompiledBoxDecodeContract&, const ContractCompile
                          BoxDecodeGeometryOptions,
                          std::optional<ResizeMode> resize_mode = std::nullopt);
 
-// True when a letterbox is not centered: published pads differ by more than the
-// one-pixel centering remainder, or, without published facts, the nearest
-// Preproc policy names a corner placement. Facts without a resize mode are read with
-// the decoder's. Other resize modes are never off-center.
+// True when a letterbox is not centered by its published pads (read with the decoder's mode when
+// the facts name none) or, without facts, by the nearest Preproc policy.
 bool boxdecode_letterbox_is_off_center(const PreprocessRuntimeMeta* observed,
                                        ResizeMode decoder_resize,
                                        const ProcessCvuStagePayload* upstream_preprocess);

@@ -125,10 +125,8 @@ struct Published {
   // ROI-list state: slot capacity and valid ROIs, when the frame is a list.
   std::optional<std::int64_t> capacity, valid_rois;
 };
-// One rule for absent, valid and malformed transforms. An all-zero matrix is the compact form of
-// "no affine published"; facts that carry only dimensions serialize a default identity instead.
-// Strict profiles and off-center letterboxes confirm an identity by its source rectangle
-// (boxdecode_identity_confirmed); other frames by the whole image at the origin.
+// An all-zero matrix is "no affine"; facts with only dimensions serialize a default identity.
+// Strict and off-center frames must confirm it; plain ones only where the affine is optional.
 enum class AffineState { Absent, Present, Malformed };
 // The published resize mode; without one, a strict profile reads the decoder's.
 bool crop_frame(const Geometry& geometry, const BoxDecodeGeometryOptions& options) {
@@ -414,9 +412,9 @@ void attach_boxdecode_geometry_resolver(KernelStageRecipe& recipe, std::size_t m
            const auto& base = preparer.base();
            if (!base || buffers.empty())
              return invalid("prepared operation and input buffers are required");
-           Geometry selected, authority;
+           Geometry selected, described;
            bool found = false, found_transform_authority = false, partial = false,
-                override_conflict = false;
+                override_conflict = false, affine_missing = false, heads_agree = true;
            for (auto* buffer : buffers) {
              auto parsed = read_geometry(buffer, options);
              if (const auto* error = std::get_if<rt::Error>(&parsed))
@@ -435,17 +433,21 @@ void attach_boxdecode_geometry_resolver(KernelStageRecipe& recipe, std::size_t m
                     geometry.model_height != options.model_height))
                  return invalid("preprocess destination dimensions differ from the checked model");
                if (geometry.transform || geometry.width || geometry.height) {
-                 // Strict: a head without an affine beside a whole-frame transform of the same
-                 // placement is one whole frame.
-                 const bool whole_pair =
-                     options.strict_identity && (!selected.transform || !geometry.transform) &&
-                     !authority.partial && !geometry.partial && authority.width == geometry.width &&
-                     authority.height == geometry.height && authority.placed == geometry.placed;
-                 if (found_transform_authority && selected.transform != geometry.transform &&
-                     !whole_pair)
-                   return invalid("input head carriers disagree on preprocessing transform");
-                 if (!found_transform_authority || geometry.transform)
-                   authority = geometry;
+                 if (found_transform_authority && selected.transform != geometry.transform) {
+                   if (!options.strict_identity || (selected.transform && geometry.transform))
+                     return invalid("input head carriers disagree on preprocessing transform");
+                   affine_missing = true;
+                 }
+                 // `described` keeps the first head's size and the first published placement.
+                 if (!found_transform_authority)
+                   described = geometry;
+                 heads_agree &=
+                     described.width == geometry.width && described.height == geometry.height;
+                 if (geometry.placed[2] > 0 && geometry.placed[3] > 0) {
+                   if (described.placed[2] <= 0 || described.placed[3] <= 0)
+                     described.placed = geometry.placed;
+                   heads_agree &= described.placed == geometry.placed;
+                 }
                  if (!selected.transform)
                    selected.transform = geometry.transform;
                  found_transform_authority = true;
@@ -473,6 +475,9 @@ void attach_boxdecode_geometry_resolver(KernelStageRecipe& recipe, std::size_t m
              selected.height = geometry.height;
              found = true;
            }
+           // Strict: heads may omit the affine of one whole frame whose other facts agree.
+           if (affine_missing && (partial || !heads_agree))
+             return invalid("input head carriers disagree on preprocessing transform");
            // A strict profile decodes in an explicit coordinate space through the same guard.
            if ((options.full_frame_only || (options.strict_identity && override_conflict)) &&
                partial)

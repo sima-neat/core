@@ -1001,9 +1001,8 @@ void roi_bookkeeping_carrier() {
   }
 }
 
-// Two pose heads of one centered frame, one with the whole-frame affine and one with the same
-// placement but no affine, decode the whole frame in either order. Conflicting
-// transforms and an ROI next to a whole frame stay refused.
+// Pose heads of one centered frame may omit the affine or the placement, in any order.
+// Conflicting transforms or placements and an ROI next to a whole frame stay refused.
 void roi_whole_frame_carriers() {
   auto run = admit_roi(known_point_heads(BoxDecodeType::YoloV26Pose), ResizeMode::Letterbox,
                        {640, 640, 0, 0, ResizeMode::Letterbox});
@@ -1032,6 +1031,40 @@ void roi_whole_frame_carriers() {
               (where + "conflicting transforms were accepted").c_str());
       require(is_error(pair(roi_letterbox(), missing, legacy, swap)),
               (where + "an ROI head was decoded next to a whole frame").c_str());
+    }
+  RoiFrame moved = missing;
+  moved.placed = {0, 100, 640, 360};
+  // Only GstSimaMeta can omit the placement.
+  const auto sized_meta = [] {
+    return sima_meta_carrier([](GstStructure* meta) {
+      gst_structure_set(meta, "preproc_original_width", G_TYPE_INT, 1280, "preproc_original_height",
+                        G_TYPE_INT, 720, "preproc_resize_mode", G_TYPE_STRING, "letterbox", nullptr);
+    });
+  };
+  for (const bool legacy : {false, true})
+    for (const bool conflict : {false, true}) {
+      const std::array<test::GstBufferOwner, 3> heads{
+          roi_carrier(full_letterbox(), legacy), legacy ? sized_meta() : roi_carrier(missing),
+          roi_carrier(conflict ? moved : missing, legacy)};
+      std::array<int, 3> order{0, 1, 2};
+      do {
+        const std::array<GstBuffer*, 3> carriers{heads[order[0]].get(), heads[order[1]].get(),
+                                                 heads[order[2]].get()};
+        const std::string where =
+            std::string(legacy ? "GstSimaMeta" : "compact") + ", head order " +
+            std::to_string(order[0]) + std::to_string(order[1]) + std::to_string(order[2]) + ": ";
+        auto selected = run->resolve(run->executor.preparer(), carriers);
+        require(is_error(selected) == conflict,
+                (where + (conflict ? "conflicting placements were accepted"
+                                   : "a head without a placement was refused"))
+                    .c_str());
+        if (!conflict)
+          expect_box(execute_roi(*run, std::get<c::PreparedSelection>(selected),
+                                 [](auto& inputs) {
+                                   fill_known_point(BoxDecodeType::YoloV26Pose, inputs);
+                                 }),
+                     {1, 632, 352, 32, 32}, where.c_str());
+      } while (std::next_permutation(order.begin(), order.end()));
     }
 }
 
