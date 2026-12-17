@@ -36,10 +36,6 @@ SiMa.ai Neat Library のリリースノート。
 
 - `UsbCameraInput` で非圧縮の YUYV モードをキャプチャできるようになりました。`UsbCameraInputOptions::format` を `UsbCameraFormat::YUYV` に設定すると、`usb_camera_info()` が正確なモードを確認し、カメラの色行列、レンジ、カラリメトリを返します。フレームでモデルを実行するにはそれらを `PreprocOptions::input_color` に、H.264 用に NV12 へ変換するには `ColorConvertOptions::input_colorimetry` に渡します。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` を指定すると、エンコーダーの前段での CPU 変換を拒否します。既定値は引き続き MJPEG です。[USBカメラを使う](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv) を参照してください。
 
-### BoxDecode の座標 {#v070-boxdecode}
-
-- 対応カーネルを使用すると、[BoxDecode](/reference/boxdecode_decode_types#crop-coordinate-mapping) は YOLO ポーズ、セグメンテーション、91 クラスのマルチクラス SSD（Stretch のみ）で単一 ROI の結果をソース画像のピクセル座標に変換します。YOLO マスクはモデルのグリッド上に残ります。修正点：フレームごとのジオメトリを読み取るプロファイル（Segment Anything と SuperPoint 以外のすべて）は、フレームに使用できるアフィン変換がない場合（寸法だけのメタデータの既定の単位行列を含む）や、デコーダーがそれを使用できない場合、ずれた結果を返す代わりに中央以外に配置されたレターボックスを拒否します。ポーズ、セグメンテーション、91 クラスの SSD では、選択した ROI または画像全体がモデルキャンバス上の同じ位置に拡大縮小なしで配置されている場合にのみ、恒等アフィン変換を使用します。それ以外の場合は無視します。中央に配置したフレーム全体はフレーム全体の対応付けのままで、その他のフレームは拒否します。すべての SSD プロファイルで、グラフのビルド時に `ResizeMode::Stretch` が必要になりました。
-
 ### 非推奨 {#v070-deprecations}
 
 - C++ と PyNeat の `RunAdvancedOptions::prepare_output_cpu_visible` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。出力テンソルのマッピング時に、Core が CPU からのアクセスに必要な同期を行います。

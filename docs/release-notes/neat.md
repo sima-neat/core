@@ -36,10 +36,6 @@ Release notes for the SiMa.ai Neat Library.
 
 - `UsbCameraInput` captures uncompressed YUYV modes. Set `UsbCameraInputOptions::format` to `UsbCameraFormat::YUYV`; `usb_camera_info()` checks the exact mode and returns the camera's color matrix, range and colorimetry. Pass them to `PreprocOptions::input_color` to run a model on the frames, and to `ColorConvertOptions::input_colorimetry` to convert them to NV12 for H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` refuses any CPU conversion in front of the encoder. MJPEG stays the default. See [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
 
-### BoxDecode coordinates {#v070-boxdecode}
-
-- [BoxDecode](/reference/boxdecode_decode_types#crop-coordinate-mapping) now maps a single ROI to source pixels for YOLO pose and segmentation and 91-class multiclass SSD (Stretch only) with a compatible kernel. YOLO masks stay on the model grid. Correction: profiles that read per-frame geometry (all but Segment Anything and SuperPoint) reject an off-center letterbox when the frame has no usable affine (dimension-only metadata with the default identity included) or the decoder cannot use one, instead of returning shifted results. For pose, segmentation and 91-class SSD, an identity affine is used only when the selected ROI or the whole image sits unscaled at the same position on the model canvas. Otherwise it is ignored: a whole, centered frame keeps the whole-frame mapping, and any other frame is rejected. Every SSD profile now requires `ResizeMode::Stretch` when the graph is built.
-
 ### Deprecations {#v070-deprecations}
 
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.

@@ -36,10 +36,6 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - `UsbCameraInput`이 압축되지 않은 YUYV 모드를 캡처합니다. `UsbCameraInputOptions::format`을 `UsbCameraFormat::YUYV`로 설정하면 `usb_camera_info()`가 정확한 모드를 확인하고 카메라의 색 행렬, 범위, 색도 정보를 반환합니다. 프레임으로 모델을 실행하려면 이를 `PreprocOptions::input_color`에, H.264용 NV12로 변환하려면 `ColorConvertOptions::input_colorimetry`에 전달하세요. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect`는 인코더 앞의 CPU 변환을 거부합니다. 기본값은 계속 MJPEG입니다. [USB 카메라 사용하기](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)를 참조하세요.
 
-### BoxDecode 좌표 {#v070-boxdecode}
-
-- 호환 커널을 사용하면 [BoxDecode](/reference/boxdecode_decode_types#crop-coordinate-mapping)가 YOLO 포즈와 세그멘테이션, 91클래스 다중 클래스 SSD(Stretch만 해당)에서 단일 ROI의 결과를 원본 픽셀 좌표로 변환합니다. YOLO 마스크는 모델 그리드에 남습니다. 수정 사항: 프레임별 기하 정보를 읽는 프로필(Segment Anything과 SuperPoint를 제외한 모든 프로필)은 프레임에 사용할 수 있는 아핀 변환이 없거나(크기 정보만 있는 메타데이터의 기본 항등 변환 포함) 디코더가 이를 사용할 수 없으면, 잘못 이동한 결과를 반환하지 않고 중앙이 아닌 레터박스를 거부합니다. 포즈, 세그멘테이션, 91클래스 SSD에서는 선택한 ROI나 전체 이미지가 모델 캔버스의 같은 위치에 크기 조정 없이 배치된 경우에만 항등 아핀 변환을 사용합니다. 그렇지 않으면 이를 무시합니다. 중앙에 배치된 전체 프레임은 전체 프레임 매핑을 유지하고, 그 밖의 프레임은 거부합니다. 이제 모든 SSD 프로필은 그래프를 빌드할 때 `ResizeMode::Stretch`가 필요합니다.
-
 ### 사용 중단 예정 {#v070-deprecations}
 
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.

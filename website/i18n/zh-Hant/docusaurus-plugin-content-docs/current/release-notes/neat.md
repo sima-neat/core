@@ -36,10 +36,6 @@ SiMa.ai Neat Library 的版本資訊。
 
 - `UsbCameraInput` 可擷取未壓縮的 YUYV 模式。將 `UsbCameraInputOptions::format` 設為 `UsbCameraFormat::YUYV`；`usb_camera_info()` 會檢查確切的模式，並傳回攝影機的色彩矩陣、範圍和色度資訊。將它們傳給 `PreprocOptions::input_color` 以對影格執行模型，並傳給 `ColorConvertOptions::input_colorimetry` 以轉換為 H.264 所需的 NV12。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` 會拒絕編碼器前的任何 CPU 轉換。預設格式仍為 MJPEG。請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)。
 
-### BoxDecode 座標 {#v070-boxdecode}
-
-- 搭配相容的核心時，[BoxDecode](/reference/boxdecode_decode_types#crop-coordinate-mapping) 現在可將 YOLO 姿態與分割及 91 類別多類別 SSD（僅限 Stretch）的單一 ROI 結果對應至來源影像的像素座標。YOLO 遮罩保留在模型網格上。修正：讀取逐影格幾何資訊的設定檔（Segment Anything 與 SuperPoint 以外的所有設定檔），在影格沒有可用的仿射轉換（包括僅含尺寸的中繼資料所帶的預設單位矩陣），或解碼器無法使用該轉換時，會拒絕未置中的信箱式調整，而不會傳回偏移的結果。對於姿態、分割和 91 類別 SSD，只有在所選 ROI 或整張影像以未縮放方式位於模型畫布上的相同位置時，才會使用恆等仿射轉換；否則會忽略它：置中的完整影格仍使用整張影格對應，其他影格則會被拒絕。現在所有 SSD 設定檔在建置圖時都需要 `ResizeMode::Stretch`。
-
 ### 棄用項目 {#v070-deprecations}
 
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。
