@@ -105,6 +105,9 @@ const char* dense_storage_bounds_error(const simaai::neat::Tensor& tensor) noexc
 // unchanged. Callers word the error and set the image semantic.
 const char* describe_stacked_nv12(simaai::neat::Tensor& tensor);
 
+// The metadata part of describe_stacked_nv12 (dtype, layout, shape, strides), without storage.
+const char* stacked_nv12_layout_error(const simaai::neat::Tensor& tensor);
+
 // Materialize public output storage once per carrier, retaining tensor views and
 // metadata but no producer buffer/pool loan. Auto may preserve actual DMA-BUFs
 // and certified framework terminal host carriers, selected per tensor span.

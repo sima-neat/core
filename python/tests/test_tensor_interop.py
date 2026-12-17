@@ -512,6 +512,45 @@ def test_stacked_nv12_import_refuses_other_arrays(array):
   assert "image_format=NV12" in str(error.value)
 
 
+def _skipped_byte_nv12(writeable):
+  """Every other byte of a stacked NV12 frame: chroma rows alternate U=11 and V=240."""
+  source = np.zeros((9, 32), np.uint8)
+  source[6:, 0::2] = 11
+  source[6:, 1::2] = 240
+  view = source[:, ::2]
+  view.flags.writeable = writeable
+  return view
+
+
+@pytest.mark.parametrize("writeable", [True, False], ids=["writeable", "read-only"])
+@pytest.mark.parametrize("entry", ["from_numpy", "from_dlpack", "graph.build"])
+def test_stacked_nv12_import_refuses_a_skipped_byte_view_before_copying(writeable, entry):
+  view = _skipped_byte_nv12(writeable)
+  with pytest.raises(pn.NeatError) as error:
+    if entry == "graph.build":
+      graph = pn.Graph()
+      graph.add(pn.nodes.input("in"))
+      graph.add(pn.nodes.output())
+      graph.build([view], copy=True, image_format=pn.PixelFormat.NV12).close()
+    else:
+      getattr(pn.Tensor, entry)(view, copy=True, image_format=pn.PixelFormat.NV12,
+                                memory=pn.TensorMemory.CPU)
+  assert error.value.error_code == pn.ERROR_INPUT_SHAPE
+  assert "image_format=NV12" in str(error.value)
+  assert "strides_bytes=[32, 2]" in str(error.value)
+
+
+def test_read_only_padded_nv12_crop_is_copied_with_its_rows():
+  parent = np.full((9, 24), 238, np.uint8)
+  view = parent[:, 8:]
+  view[:] = _stacked_nv12()
+  view.flags.writeable = False
+  tensor = pn.Tensor.from_numpy(view, copy=True, image_format=pn.PixelFormat.NV12,
+                                memory=pn.TensorMemory.CPU)
+  assert tensor.validate()[0] and tensor.is_nv12()
+  np.testing.assert_array_equal(_nv12_rows(tensor), _stacked_nv12())
+
+
 def test_flat_and_i420_imports_are_unchanged():
   stacked = _stacked_nv12()
   flat = pn.Tensor.from_numpy(stacked.reshape(-1), image_format=pn.PixelFormat.NV12,
