@@ -763,8 +763,8 @@ directory, not the saved graph's directory. The previous extraction directory is
 The saved `model_id` is informational.
 
 Loading rebuilds model nodes from the archive and saved model and route options. The loader
-checks the node count and the kind of each node in order. It keeps saved endpoint names and
-connections.
+checks the node count, the kind of each node in order and the connections between the model's
+nodes. It keeps saved endpoint names and connections.
 It ignores the saved copies of generated node options, labels and launch text. It does not
 verify that the archive is the original. If a different archive or Core release cannot reproduce
 the saved nodes, recreate the graph in code and save it again. A structured model error keeps

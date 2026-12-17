@@ -688,6 +688,13 @@ RUN_TEST(
         mutated = saved;
         mutated["edges"].push_back(mutated["edges"][0]);
         reject(mutated, "edge");
+        // Same edge count and valid vertices, but another connection inside the model.
+        mutated = saved;
+        require(saved["nodes"].size() >= 3 && saved["edges"].size() >= 2 &&
+                    saved["edges"][1] != saved["edges"][0],
+                "the saved route needs two different internal edges");
+        mutated["edges"][1] = mutated["edges"][0];
+        reject(mutated, "model_fragments[0]: the saved internal edges do not match the archive");
         mutated = saved;
         mutated["edges"][0]["link_queue_depth"] = "invalid";
         reject(mutated, "link_queue_depth");

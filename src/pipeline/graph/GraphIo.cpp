@@ -1636,7 +1636,7 @@ struct SavedModelFragment {
   std::optional<Model::Stage> stage;
   std::optional<std::size_t> instance;
   std::optional<Model> model;
-  std::size_t internal_edges = 0;
+  std::vector<std::array<std::size_t, 3>> internal_edges; // local from, local to, kind
   bool typed = false;
   bool is_route() const {
     return plan.provenance.model_stage_role == "route";
@@ -2437,8 +2437,11 @@ Graph Graph::load(const std::string& path) {
           edge.endpoint = EndpointEdgeMeta{.from_endpoint = str("from_endpoint"),
                                            .to_endpoint = str("to_endpoint")};
         }
-        if (strict && from == to)
-          ++fragments[from].internal_edges;
+        if (strict && from == to) {
+          const auto start = fragments[from].plan.graph_start;
+          fragments[from].internal_edges.push_back(
+              {edge.from - start, edge.to - start, static_cast<std::size_t>(edge.kind)});
+        }
         if (strict) {
           const bool implicit = edge.kind == CompositionEdgeKind::ImplicitLinear;
           const bool runtime = edge.kind == CompositionEdgeKind::RuntimePort;
@@ -2525,9 +2528,24 @@ Graph Graph::load(const std::string& path) {
         provenance.model_plan_source =
             std::move(generated_composition.fragments.front().provenance.model_plan_source);
 
-        if (generated_composition.edges.size() != fragment.internal_edges)
-          model_error(index, "expected " + std::to_string(generated_composition.edges.size()) +
-                                 " internal edges, got " + std::to_string(fragment.internal_edges));
+        std::vector<std::array<std::size_t, 3>> expected_edges;
+        for (const auto& edge : generated_composition.edges)
+          expected_edges.push_back({edge.from, edge.to, static_cast<std::size_t>(edge.kind)});
+        std::sort(expected_edges.begin(), expected_edges.end());
+        std::sort(fragment.internal_edges.begin(), fragment.internal_edges.end());
+        if (expected_edges != fragment.internal_edges) {
+          const auto list = [](const std::vector<std::array<std::size_t, 3>>& edges) {
+            std::string text;
+            constexpr std::array<const char*, 3> kinds{"implicit", "runtime_port",
+                                                       "public_endpoint"};
+            for (const auto& edge : edges)
+              text += (text.empty() ? "" : ", ") + std::to_string(edge[0]) + "->" +
+                      std::to_string(edge[1]) + " " + kinds.at(edge[2]);
+            return text.empty() ? std::string("none") : text;
+          };
+          model_error(index, "the saved internal edges do not match the archive: expected " +
+                                 list(expected_edges) + ", got " + list(fragment.internal_edges));
+        }
 
         for (std::size_t local = 0; local < generated_composition.vertices.size(); ++local) {
           const auto at = plan.graph_start + local;
