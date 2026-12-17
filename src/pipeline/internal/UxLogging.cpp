@@ -20,12 +20,25 @@ namespace simaai::neat::pipeline_internal::ux {
 namespace {
 
 thread_local const VerboseOptions* g_verbose_context = nullptr;
-std::mutex g_runtime_verbose_mu;
-std::uint64_t g_runtime_verbose_next_id = 1;
-std::unordered_map<std::uint64_t, VerboseOptions> g_runtime_verbose_leases;
-bool g_runtime_saved_env = false;
-std::optional<std::string> g_saved_verbose_level_env;
-std::optional<std::string> g_saved_verbose_topics_env;
+
+// Verbosity requested by running graphs (leases) and the environment values saved before the first
+// lease. Core's stdout/stderr filter threads (gst/GstInit.cpp) are detached and read this for every
+// line until the process ends, also while static objects are destroyed after main returns. So the
+// registry is created on first use and never destroyed; the static pointer keeps it reachable, so
+// leak checkers do not report it.
+struct RuntimeVerboseRegistry {
+  std::mutex mu;
+  std::uint64_t next_id = 1;
+  std::unordered_map<std::uint64_t, VerboseOptions> leases;
+  bool saved_env = false;
+  std::optional<std::string> saved_level_env;
+  std::optional<std::string> saved_topics_env;
+};
+
+RuntimeVerboseRegistry& runtime_verbose_registry() {
+  static auto* registry = new RuntimeVerboseRegistry();
+  return *registry;
+}
 
 const VerboseOptions& quiet_verbose_options() {
   static const VerboseOptions opt{
@@ -154,13 +167,13 @@ bool topic_enabled_from_env(const char* raw, std::string_view topic) {
          token_list_contains_ci(raw, topic);
 }
 
-VerboseOptions manual_verbose_options() {
-  const char* saved_topics = (g_saved_verbose_topics_env && !g_saved_verbose_topics_env->empty())
-                                 ? g_saved_verbose_topics_env->c_str()
+VerboseOptions manual_verbose_options(const RuntimeVerboseRegistry& registry) {
+  const char* saved_topics = (registry.saved_topics_env && !registry.saved_topics_env->empty())
+                                 ? registry.saved_topics_env->c_str()
                                  : nullptr;
   int level = 0;
-  if (g_saved_verbose_level_env && !g_saved_verbose_level_env->empty()) {
-    level = parse_verbose_level(g_saved_verbose_level_env->c_str(), 0);
+  if (registry.saved_level_env && !registry.saved_level_env->empty()) {
+    level = parse_verbose_level(registry.saved_level_env->c_str(), 0);
   } else if (saved_topics) {
     level = 2;
   }
@@ -263,35 +276,35 @@ int runtime_env_level(const VerboseOptions& opt) {
   return level;
 }
 
-VerboseOptions aggregate_runtime_verbose_options_locked() {
-  VerboseOptions merged = manual_verbose_options();
-  for (const auto& [_, opt] : g_runtime_verbose_leases) {
+VerboseOptions aggregate_runtime_verbose_options_locked(const RuntimeVerboseRegistry& registry) {
+  VerboseOptions merged = manual_verbose_options(registry);
+  for (const auto& [_, opt] : registry.leases) {
     merged = merge_verbose_options(merged, opt);
   }
   return merged;
 }
 
-void restore_saved_runtime_env_locked() {
-  if (!g_runtime_saved_env) {
+void restore_saved_runtime_env_locked(const RuntimeVerboseRegistry& registry) {
+  if (!registry.saved_env) {
     return;
   }
-  if (g_saved_verbose_level_env.has_value()) {
-    ::setenv("SIMA_NEAT_VERBOSE_LEVEL", g_saved_verbose_level_env->c_str(), 1);
+  if (registry.saved_level_env.has_value()) {
+    ::setenv("SIMA_NEAT_VERBOSE_LEVEL", registry.saved_level_env->c_str(), 1);
   } else {
     ::unsetenv("SIMA_NEAT_VERBOSE_LEVEL");
   }
-  if (g_saved_verbose_topics_env.has_value()) {
-    ::setenv("SIMA_NEAT_VERBOSE_TOPICS", g_saved_verbose_topics_env->c_str(), 1);
+  if (registry.saved_topics_env.has_value()) {
+    ::setenv("SIMA_NEAT_VERBOSE_TOPICS", registry.saved_topics_env->c_str(), 1);
   } else {
     ::unsetenv("SIMA_NEAT_VERBOSE_TOPICS");
   }
 }
 
-void sync_runtime_env_locked() {
-  if (g_runtime_verbose_leases.empty()) {
-    restore_saved_runtime_env_locked();
+void sync_runtime_env_locked(const RuntimeVerboseRegistry& registry) {
+  if (registry.leases.empty()) {
+    restore_saved_runtime_env_locked(registry);
   } else {
-    const VerboseOptions merged = aggregate_runtime_verbose_options_locked();
+    const VerboseOptions merged = aggregate_runtime_verbose_options_locked(registry);
     const int level = runtime_env_level(merged);
     const std::string level_text = std::to_string(level);
     ::setenv("SIMA_NEAT_VERBOSE_LEVEL", level_text.c_str(), 1);
@@ -310,13 +323,14 @@ class RuntimeVerboseLease {
 public:
   explicit RuntimeVerboseLease(std::uint64_t id) : id_(id) {}
   ~RuntimeVerboseLease() {
-    std::lock_guard<std::mutex> lock(g_runtime_verbose_mu);
-    g_runtime_verbose_leases.erase(id_);
-    sync_runtime_env_locked();
-    if (g_runtime_verbose_leases.empty()) {
-      g_runtime_saved_env = false;
-      g_saved_verbose_level_env.reset();
-      g_saved_verbose_topics_env.reset();
+    RuntimeVerboseRegistry& registry = runtime_verbose_registry();
+    std::lock_guard<std::mutex> lock(registry.mu);
+    registry.leases.erase(id_);
+    sync_runtime_env_locked(registry);
+    if (registry.leases.empty()) {
+      registry.saved_env = false;
+      registry.saved_level_env.reset();
+      registry.saved_topics_env.reset();
     }
   }
 
@@ -335,23 +349,24 @@ ScopedVerboseContext::~ScopedVerboseContext() {
 }
 
 std::shared_ptr<void> acquire_runtime_verbosity(const VerboseOptions& opt) {
-  std::lock_guard<std::mutex> lock(g_runtime_verbose_mu);
-  if (!g_runtime_saved_env) {
+  RuntimeVerboseRegistry& registry = runtime_verbose_registry();
+  std::lock_guard<std::mutex> lock(registry.mu);
+  if (!registry.saved_env) {
     if (const char* raw = std::getenv("SIMA_NEAT_VERBOSE_LEVEL"); raw && *raw) {
-      g_saved_verbose_level_env = std::string(raw);
+      registry.saved_level_env = std::string(raw);
     } else {
-      g_saved_verbose_level_env.reset();
+      registry.saved_level_env.reset();
     }
     if (const char* raw = std::getenv("SIMA_NEAT_VERBOSE_TOPICS"); raw && *raw) {
-      g_saved_verbose_topics_env = std::string(raw);
+      registry.saved_topics_env = std::string(raw);
     } else {
-      g_saved_verbose_topics_env.reset();
+      registry.saved_topics_env.reset();
     }
-    g_runtime_saved_env = true;
+    registry.saved_env = true;
   }
-  const std::uint64_t id = g_runtime_verbose_next_id++;
-  g_runtime_verbose_leases.emplace(id, opt);
-  sync_runtime_env_locked();
+  const std::uint64_t id = registry.next_id++;
+  registry.leases.emplace(id, opt);
+  sync_runtime_env_locked(registry);
   return std::static_pointer_cast<void>(std::make_shared<RuntimeVerboseLease>(id));
 }
 
@@ -363,8 +378,9 @@ VerboseOptions current_effective_verbose_options() {
   if (g_verbose_context) {
     return *g_verbose_context;
   }
-  std::lock_guard<std::mutex> lock(g_runtime_verbose_mu);
-  return aggregate_runtime_verbose_options_locked();
+  RuntimeVerboseRegistry& registry = runtime_verbose_registry();
+  std::lock_guard<std::mutex> lock(registry.mu);
+  return aggregate_runtime_verbose_options_locked(registry);
 }
 
 bool should_emit_progress(const VerboseOptions& opt) {
