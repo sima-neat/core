@@ -263,14 +263,23 @@ void closed_queue_restore_wakes_every_waiter() {
     const bool popped = queue.pop(item, -1);
     return std::pair{popped, item};
   };
-  auto first = std::async(std::launch::async, wait_for_item);
-  auto second = std::async(std::launch::async, wait_for_item);
-  // Closing again wakes a waiter left asleep, so a failed check cannot hang the test.
-  const ScopeExit wake{[&] { queue.close(); }};
+  std::future<std::pair<bool, int>> first;
+  std::future<std::pair<bool, int>> second;
+  // Runs before the futures join: an outstanding reservation keeps waiters of a closed queue
+  // asleep, so it is released before the queue is closed again.
+  bool restored = false;
+  const ScopeExit wake{[&] {
+    if (!restored) {
+      (void)queue.release_restore_reservation();
+    }
+    queue.close();
+  }};
+  first = std::async(std::launch::async, wait_for_item);
+  second = std::async(std::launch::async, wait_for_item);
   wait_for_queue([&] { return started.load() == 2; }, "The waiters never started");
   std::this_thread::sleep_for(20ms);
-  require(queue.restore_reserved_front(std::move(reserved)),
-          "A reserved item could not be put back after the queue closed");
+  restored = queue.restore_reserved_front(std::move(reserved));
+  require(restored, "A reserved item could not be put back after the queue closed");
   require(first.wait_for(10s) == std::future_status::ready &&
               second.wait_for(10s) == std::future_status::ready,
           "A waiter slept on after the last item of a closed queue was taken");
@@ -410,6 +419,53 @@ void close_keeps_reserved_frame_for_short_pull() {
       });
 }
 
+// A pull that can deliver its frame gives the reserved slot back before it takes the loan-stall
+// lock. With that lock held, a competing unbounded pull on the closed output still sees the end.
+void delivering_pull_frees_slot_before_stall_lock() {
+  const DirectSinkRun run;
+  run.enqueue(45);
+  run.sink->close();
+  std::unique_lock<std::mutex> stall(run.core->graph_loan_stall_mu);
+  const auto pull = [&] {
+    Sample sample;
+    PullError error;
+    const auto status = run.pull(-1, sample, error);
+    return std::pair{status, sample.frame_id};
+  };
+  std::future<std::pair<PullStatus, std::int64_t>> first;
+  std::future<std::pair<PullStatus, std::int64_t>> second;
+  // Runs before the futures join: the delivering pull finishes once the lock is free.
+  const ScopeExit unlock{[&] {
+    if (stall.owns_lock()) {
+      stall.unlock();
+    }
+  }};
+  first = std::async(std::launch::async, pull);
+  second = std::async(std::launch::async, pull);
+  const auto deadline = Clock::now() + 10s;
+  std::future<std::pair<PullStatus, std::int64_t>>* ended = nullptr;
+  std::future<std::pair<PullStatus, std::int64_t>>* delivering = nullptr;
+  while (ended == nullptr) {
+    require(Clock::now() < deadline,
+            "A competing pull slept on while the delivering pull waited for the stall lock");
+    if (first.wait_for(1ms) == std::future_status::ready) {
+      ended = &first;
+      delivering = &second;
+    } else if (second.wait_for(1ms) == std::future_status::ready) {
+      ended = &second;
+      delivering = &first;
+    }
+  }
+  const auto [ended_status, ended_frame] = ended->get();
+  require(ended_status == PullStatus::Closed,
+          "The pull that did not get the frame must see the end of the output");
+  stall.unlock();
+  const auto [status, frame_id] = delivering->get();
+  require(status == PullStatus::Ok && frame_id == 45,
+          "The other pull did not deliver the last frame");
+  run.require_closed();
+}
+
 } // namespace
 
 RUN_TEST("pull_timeout_regression_test", [] {
@@ -418,6 +474,7 @@ RUN_TEST("pull_timeout_regression_test", [] {
   close_after_miss_keeps_last_frame();
   close_keeps_reserved_frame();
   close_keeps_reserved_frame_for_short_pull();
+  delivering_pull_frees_slot_before_stall_lock();
   closed_queue_restore_wakes_every_waiter();
   remaining_budget_rounds_up();
   seedless_pull_respects_timeout();

@@ -392,11 +392,6 @@ public:
     core_ = nullptr;
   }
 
-  // The caller now holds the frame and settles it with its own guard.
-  void hand_over() noexcept {
-    core_ = nullptr;
-  }
-
   // Puts the frame back at the front of the sink; false if it held no reservation.
   bool restore(RuntimeSinkQueueMsg&& msg) {
     const bool restored = core_->graph_restore_reserved_sink_front(node_, std::move(msg));

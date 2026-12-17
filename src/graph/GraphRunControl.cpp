@@ -573,11 +573,10 @@ std::optional<Sample> GraphRun::Output::pull(int timeout_ms, GraphRunStats* stat
     if (!queued.has_value())
       return std::nullopt;
 
+    // Declared after `queued`, so an unwind releases the slot before the sample is dropped.
     simaai::neat::runtime::ReservedSinkFrame reserved(*state->core, node_);
-    Sample result = std::move(queued->sample);
     std::string loan_error;
-    if (!state->core->attach_public_output_loan(result, &loan_error)) {
-      queued->sample = std::move(result);
+    if (!state->core->attach_public_output_loan(queued->sample, &loan_error)) {
       if (!reserved.restore(std::move(*queued)) || state->core->graph_stop_requested())
         return std::nullopt;
       if (timeout_ms == 0 || !simaai::neat::runtime::pause_before_retry(deadline))
@@ -586,6 +585,7 @@ std::optional<Sample> GraphRun::Output::pull(int timeout_ms, GraphRunStats* stat
     }
 
     reserved.release();
+    Sample result = std::move(queued->sample);
 
     if (graph_debug_enabled()) {
       std::fprintf(stderr, "[GRAPH] output_pull node=%zu\n", static_cast<std::size_t>(node_));

@@ -184,9 +184,10 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
     // The queued sample keeps the producer buffer alive during an owned copy.
     if (delivery == runtime::GraphSinkQueue::Delivery::Owned ||
         attach_public_holder_loan_or_error(core, queued->sample, &loan_error)) {
+      // Nothing that can block runs while the slot is reserved: a competing pull waits on it.
+      reserved.release();
       clear_graph_output_loan_stall(core, node_id);
       out = std::move(queued->sample);
-      reserved.release();
       try {
         core.graph_finish_sink_pull(out, delivery);
       } catch (const std::exception& e) {
