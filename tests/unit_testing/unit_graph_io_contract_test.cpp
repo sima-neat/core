@@ -537,11 +537,11 @@ RUN_TEST(
           "layout_convert", {{"enable", 1}, {"perm", {0, 0, 1}}}, error_codes::kOptionOutOfRange,
           "Graph::load: model_fragments[0]: preprocess.layout_convert.perm must not contain "
           "duplicate axis indices");
-      require_saved_preprocess_error(
-          "layout_convert", {{"enable", 1}, {"perm", nlohmann::json::array()}},
-          error_codes::kIoParse,
-          "preprocess.layout_convert.enable=On requires a non-empty "
-          "preprocess.layout_convert.perm");
+      require_saved_preprocess_error("layout_convert",
+                                     {{"enable", 1}, {"perm", nlohmann::json::array()}},
+                                     error_codes::kIoParse,
+                                     "preprocess.layout_convert.enable=On requires a non-empty "
+                                     "preprocess.layout_convert.perm");
       for (const std::string key : {"floating_conversion", "color_conversion_placement"}) {
         for (const auto& invalid : {nlohmann::json(1.5), nlohmann::json(999)}) {
           auto malformed = typed_options;
