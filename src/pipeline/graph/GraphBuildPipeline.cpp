@@ -1272,6 +1272,7 @@ static int parse_sdp_fps_for_rtp_payload(const GstSDPMessage* sdp, int payload_t
 struct H264CapsFixupCtx {
   std::string element_name;
   std::string rtsp_element_name;
+  int rtp_payload_type = -1; // H264Depacketize's payload; -1 matches any H.264 media
   int fallback_fps = -1;
   int fallback_width = -1;
   int fallback_height = -1;
@@ -1861,8 +1862,8 @@ static void h264_caps_fixup_on_sdp(GstElement* /*src*/, GstSDPMessage* sdp, gpoi
     }
   }
 
-  // Only the H.264 media's rate: another stream of the same session may run at another rate.
-  const int fps = parse_sdp_fps_for_rtp_payload(sdp, -1, "H264");
+  // Only the selected H.264 media's rate: another stream of the session may run at another rate.
+  const int fps = parse_sdp_fps_for_rtp_payload(sdp, ctx->rtp_payload_type, "H264");
   if (fps <= 0)
     return;
   int expected = 0;
@@ -2208,11 +2209,22 @@ static int find_rtp_jpeg_payload_type_for_fixup(const std::vector<std::shared_pt
   return -1;
 }
 
+static int find_h264_payload_type_for_fixup(const std::vector<std::shared_ptr<Node>>& nodes,
+                                            size_t fixup_index) {
+  for (size_t i = fixup_index; i-- > 0;) {
+    if (const auto* depay = dynamic_cast<const H264Depacketize*>(nodes[i].get()))
+      return depay->payload_type();
+  }
+  return -1;
+}
+
 static H264CapsFixupCtxRef make_h264_caps_fixup_ctx(GstElement* pipeline, const H264CapsFixup& fix,
                                                     const std::string& element_name,
-                                                    const std::string& rtsp_element_name) {
+                                                    const std::string& rtsp_element_name,
+                                                    int rtp_payload_type) {
   auto ctx = std::make_shared<H264CapsFixupCtx>();
   ctx->element_name = element_name;
+  ctx->rtp_payload_type = rtp_payload_type;
   ctx->fallback_fps = fix.fallback_fps();
   ctx->fallback_width = fix.fallback_width();
   ctx->fallback_height = fix.fallback_height();
@@ -2577,7 +2589,9 @@ static void attach_h264_caps_fixups(GstElement* pipeline,
 
     const std::string rtsp_name =
         find_rtsp_input_name_for_fixup(nodes, i, name_transform, node_indices);
-    const H264CapsFixupCtxRef ctx = make_h264_caps_fixup_ctx(pipeline, *fix, names[0], rtsp_name);
+    const int payload_type = find_h264_payload_type_for_fixup(nodes, i);
+    const H264CapsFixupCtxRef ctx =
+        make_h264_caps_fixup_ctx(pipeline, *fix, names[0], rtsp_name, payload_type);
     // As for EncodedCapsFixup: CAPS is repaired before the src pad stores it.
     add_h264_caps_fixup_probe(sink, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, ctx);
     add_h264_caps_fixup_probe(src, GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM | GST_PAD_PROBE_TYPE_BUFFER,
@@ -2604,7 +2618,7 @@ static void attach_h264_caps_fixups(GstElement* pipeline,
 
     add_h264_caps_fixup_probe(
         upstream_src, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM | GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM,
-        make_h264_caps_fixup_ctx(pipeline, *fix, upstream_caps, rtsp_name));
+        make_h264_caps_fixup_ctx(pipeline, *fix, upstream_caps, rtsp_name, payload_type));
 
     gst_object_unref(upstream_src);
     gst_object_unref(upstream_elem);

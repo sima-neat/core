@@ -758,14 +758,15 @@ void check_sdp_handler_outlives_fixup() {
 // 30) and returns the caps of the last buffer that reaches the sink.
 std::string h264_fixup_last_caps(const std::string& upstream,
                                  const std::vector<std::shared_ptr<simaai::neat::Node>>& nodes,
-                                 const char* sdp = nullptr) {
+                                 const char* sdp = nullptr,
+                                 const std::string& fixup = "n1_h264_capsfix") {
   using namespace simaai::neat;
   gst_init_once();
   GError* error = nullptr;
   GstElement* pipeline = gst_parse_launch(
       ("appsrc name=src format=time caps=video/x-h264,stream-format=byte-stream,alignment=au,"
        "width=64,height=64,framerate=0/1 ! " +
-       upstream + "identity name=n1_h264_capsfix ! appsink name=sink sync=false" +
+       upstream + "identity name=" + fixup + " ! appsink name=sink sync=false" +
        (sdp ? " rtspsrc name=n0_rtspsrc location=rtsp://127.0.0.1:1/unused" : ""))
           .c_str(),
       &error);
@@ -840,6 +841,21 @@ void check_h264_sdp_rate_matches_encoding() {
                    "the H.264 media's SDP rate should win over the derived rate");
   require_contains(h264_fixup_last_caps("", nodes, head.c_str()), "framerate=(fraction)25/1",
                    "another media's SDP rate must not be taken for H.264");
+}
+
+// Behind H264Depacketize the SDP rate is the selected payload's: payload 97 at 15 fps listed
+// before payload 96 at 25 fps gives the default route (96) 25/1.
+void check_h264_sdp_rate_matches_payload() {
+  using namespace simaai::neat;
+  const char* sdp = "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=s\r\nt=0 0\r\n"
+                    "m=video 0 RTP/AVP 97\r\na=rtpmap:97 H264/90000\r\na=framerate:15\r\n"
+                    "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=framerate:25\r\n";
+  require_contains(
+      h264_fixup_last_caps("capsfilter name=n1_h264_caps ! ",
+                           {nodes::RTSPInput("rtsp://127.0.0.1:1/unused"), nodes::H264Depacketize(),
+                            nodes::H264CapsFixup(30, 64, 64)},
+                           sdp, "n2_h264_capsfix"),
+      "framerate=(fraction)25/1", "the selected payload's SDP rate should be used");
 }
 
 void check_mjpeg_sdp_fps_matches_selected_payload() {
@@ -1032,6 +1048,7 @@ int main() {
     check_h264_derived_rate_replaces_fallback();
     check_h264_depacketized_fallback_is_kept();
     check_h264_sdp_rate_matches_encoding();
+    check_h264_sdp_rate_matches_payload();
     check_payload_type_resolution_matrix();
     check_invalid_codec_errors();
     std::cout << "[OK] unit_rtsp_encoded_input_group_test passed\n";
