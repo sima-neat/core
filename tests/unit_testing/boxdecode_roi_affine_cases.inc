@@ -1002,7 +1002,7 @@ void roi_bookkeeping_carrier() {
 }
 
 // Two pose heads of one centered frame, one with the whole-frame affine and one with the same
-// placement but no affine, decode the whole frame in either order, as on develop. Conflicting
+// placement but no affine, decode the whole frame in either order. Conflicting
 // transforms and an ROI next to a whole frame stay refused.
 void roi_whole_frame_carriers() {
   auto run = admit_roi(known_point_heads(BoxDecodeType::YoloV26Pose), ResizeMode::Letterbox,
