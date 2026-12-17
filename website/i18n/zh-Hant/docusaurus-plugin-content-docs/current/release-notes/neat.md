@@ -108,6 +108,10 @@ SiMa.ai Neat Library 的版本資訊。
 - `nodes::groups::InferOptions` 的 `preproc_next_cpu`、`num_buffers_cvu`、`num_buffers_mla`、`queue_max_buffers`、`queue_max_time_ns`、`queue_leaky` 和 `sync_mode` 欄位已棄用，並將於 1.0 移除。由於模型路徑會自行決定緩衝區和佇列，這些欄位從未生效。`nodes::groups::preprocessing()` 和 `nodes::groups::infer()` 現在會輸出警告，列出您變更的欄位。請將這些欄位保留為預設值。
 - 已從環境變數參考中移除 `SIMA_MLA_NEXT_CPU`。此變數在任何已發行版本中都沒有作用。
 
+### 修正 {#v070-fixes}
+
+- 從多個執行緒拉取同一次執行的不同零複製輸出時，Core 提高自動借用額度上限不再產生競爭；這種競爭可能使上限過低，造成不必要的等待。
+
 ## 0.6.2 {#v062}
 
 ### 重大變更 {#v062-breaking}

@@ -108,6 +108,10 @@ Release notes for the SiMa.ai Neat Library.
 - The `nodes::groups::InferOptions` fields `preproc_next_cpu`, `num_buffers_cvu`, `num_buffers_mla`, `queue_max_buffers`, `queue_max_time_ns`, `queue_leaky` and `sync_mode` are deprecated and will be removed in 1.0. They never took effect, because the model route sizes its own buffers and queues. `nodes::groups::preprocessing()` and `nodes::groups::infer()` now print a warning that names the fields you changed. Leave them at their defaults.
 - `SIMA_MLA_NEXT_CPU` is removed from the environment variable reference. It had no effect in any released version.
 
+### Fixes {#v070-fixes}
+
+- Pulling different zero-copy outputs of one run from several threads no longer races while Core raises the automatic loan credit limit; the race could leave the limit too low and cause unnecessary waits.
+
 ## 0.6.2 {#v062}
 
 ### Breaking changes {#v062-breaking}

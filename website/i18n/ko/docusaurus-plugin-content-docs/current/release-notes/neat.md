@@ -108,6 +108,10 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - `nodes::groups::InferOptions`의 `preproc_next_cpu`, `num_buffers_cvu`, `num_buffers_mla`, `queue_max_buffers`, `queue_max_time_ns`, `queue_leaky`, `sync_mode` 필드는 사용이 권장되지 않으며 1.0에서 제거됩니다. 모델 경로가 자체 버퍼와 큐를 정하므로 이 필드들은 처음부터 효과가 없었습니다. 이제 `nodes::groups::preprocessing()`과 `nodes::groups::infer()`는 변경한 필드의 이름을 담은 경고를 출력합니다. 이 필드들은 기본값으로 두세요.
 - `SIMA_MLA_NEXT_CPU`를 환경 변수 참조에서 제거했습니다. 이 변수는 어떤 릴리스에서도 효과가 없었습니다.
 
+### 수정 사항 {#v070-fixes}
+
+- 한 실행의 서로 다른 제로 카피 출력을 여러 스레드에서 가져올 때 Core가 자동 대여 크레딧 한도를 올리는 과정에서 더 이상 경합이 발생하지 않습니다. 이 경합으로 한도가 너무 낮게 남아 불필요한 대기가 생길 수 있었습니다.
+
 ## 0.6.2 {#v062}
 
 ### 호환성에 영향을 주는 변경 {#v062-breaking}
