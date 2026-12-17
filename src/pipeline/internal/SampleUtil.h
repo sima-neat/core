@@ -43,8 +43,9 @@ bool sample_has_certified_terminal_host_memory(const Sample& sample);
 bool sample_has_device_gstsample_holder(const Sample& sample);
 void mark_sample_producer_stream_lifetime(Sample& sample, std::shared_ptr<void> lifetime_token);
 
-// Deleter of the aliasing pointer an exported Sample gets to the TensorBuffer its branches share: it
-// owns that buffer and the output loan. The buffer itself is read without a lock and never written.
+// Deleter of the aliasing pointer an exported Sample gets to the TensorBuffer its branches share:
+// it owns that buffer and the output loan. The buffer itself is read without a lock and never
+// written.
 struct ExportedStorage {
   std::shared_ptr<TensorBuffer> storage;
   std::shared_ptr<void> loan;
