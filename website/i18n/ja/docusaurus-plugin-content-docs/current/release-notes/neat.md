@@ -34,10 +34,9 @@ SiMa.ai Neat Library のリリースノート。
 
 ### 入力ドロップの通知 {#v070-input-drops}
 
-- `RunOptions::on_input_drop` は、入力キューが満杯のときに `try_push` が破棄した各入力を通知するようになりました。拒否した入力には `overflow_drop_incoming`、置き換えた古い入力には `overflow_keep_latest` を使います。レガシーな `GraphRun::push` が拒否したサンプルも `graph_push_rejected` として通知します。`MeasureCounters::inputs_dropped` は変わりません。これらのオーバーフローによる破棄と、従来どおりレガシーな `GraphRun::push` が拒否した各サンプルを数えます。Run の内部で失われた入力（内部パイプライン間や、ドロップする `Output` など）と、Run のシャットダウン中に解放された入力は通知されません。
-- 各通知には、Run がキューに入れたときの入力の種類（テンソルリストは `TensorSet`、1 つのパイプラインとして実行される Run での生の画像は `Tensor`、`push_holder` の入力は `Unknown`、プッシュしたサンプルは自身の種類）と、入力自身の `frame_id`、`stream_id`、`port_name` が含まれます。これらの破棄でストリームまたはポートがない場合は、サンプルをプッシュした先の入力名を通知します。`GraphRun::push` では `graph_input.n<node>`、ポートへのプッシュでは `graph_input.n<node>.p<port>` です。テンソルリストにはフレーム ID がないため、`-1` を通知します。破棄した各入力を特定するには、異なる `frame_id` を持つサンプルをプッシュします。入力形式の変更中に破棄した入力の通知（`pending_regime_cancelled`、`pending_regime_overwrite`）は、その入力自身のフィールドを含み（ない場合は空）、すべての入力を `TensorSet` と表示することはなくなりました。
-- コールバックは `Run` のロックを保持せずに実行されます。`try_push` では、呼び出しの最後の受け入れ処理の後に、プッシュしたスレッドで実行されます。呼び出しが拒否された入力で止まった場合や例外を投げた場合も同じです。コールバックの例外はログに記録され、Run を停止しなくなりました。PyNeat では `sys.unraisablehook` に渡されます。[スレッドモデル](/develop-apps/advanced-concepts/threading)を参照してください。
-- `MeasureReport.input.dropped_frames` の意味は変わりません。1 つのパイプラインとして実行される Run で入力形式の変更のために保留された入力の数であり、グラフとして実行される Run では 0 です。保留された入力は、後で置き換えられるか取り消されるか（どちらも `on_input_drop` が通知します）、Run を閉じるときに解放されます。
+- `RunOptions::on_input_drop` は、入力キューが満杯のときに `try_push` が破棄した入力も通知するようになりました。拒否した入力には `overflow_drop_incoming`、置き換えた古い入力には `overflow_keep_latest` を使います。レガシーな `GraphRun::push` が拒否したサンプルは `graph_push_rejected` として通知します。`MeasureCounters::inputs_dropped` は変わりません。
+- 各通知には、破棄した入力の種類、`frame_id`、`stream_id`、`port_name` が含まれます。入力形式の変更中に破棄した入力の通知で、すべての入力を `TensorSet` と表示することはなくなりました。テンソルリストにはフレーム ID がないため、`-1` を通知します。破棄した各入力を特定するには、異なる `frame_id` を持つサンプルをプッシュします。
+- コールバックの例外はログに記録され、Run を停止しなくなりました。PyNeat では `sys.unraisablehook` に渡されます。コールバックが実行されるスレッドについては、[スレッドモデル](/develop-apps/advanced-concepts/threading)を参照してください。
 
 ### 非推奨 {#v070-deprecations}
 

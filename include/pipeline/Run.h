@@ -257,19 +257,17 @@ struct RunOptions {
    * The overflow and `graph_push_rejected` drops are also counted in
    * `MeasureCounters::inputs_dropped`. A blocking `Run::push` never causes an overflow drop. A
    * `GraphRun::push` stops at its first refused sample, and the samples after it are neither
-   * pushed nor reported. Losses inside the Run (between internal pipelines, or at an `Output`
-   * that drops) and inputs discarded while the Run shuts down are not reported here.
+   * pushed nor reported. Drops inside the Run (between internal pipelines, or at an `Output`
+   * that drops) and inputs discarded while the Run shuts down are not reported.
    *
    * The callback runs synchronously, without any Run lock held:
-   * - For `try_push` and `GraphRun::push` drops, on the pushing thread, after the call's last
-   *   admission attempt, also when the call stopped at a refused input or threw: no input of a
-   *   multi-input call is admitted after the first callback starts. The callback may push to,
-   *   pull from, close or stop the Run; it must not drop inputs without bound by pushing again.
-   * - For format-change drops, on the thread that feeds the input pipeline. In an asynchronous
-   *   Run that is an input worker the Run owns; in a graph-backed Run, the worker of one of
-   *   its internal pipelines. There the callback must not push to the owning Run (not even
-   *   `try_push`, which would add a second producer), must not stop, close or destroy it, and
-   *   must not wait for work that needs that worker.
+   * - For `try_push` and `GraphRun::push` drops, on the pushing thread after the call has tried
+   *   its inputs, before the call returns or throws. The callback may push to, pull from, close
+   *   or stop the Run; it must not drop inputs without bound by pushing again.
+   * - For format-change drops, on the thread that feeds the Run's input; in an asynchronous Run,
+   *   a worker thread the Run owns. There the callback must not push to the Run (not even with
+   *   `try_push`), must not stop, close or destroy it, and must not wait for work that needs
+   *   that thread.
    *
    * Callbacks can run concurrently; synchronize shared state. A callback of another thread's
    * `try_push` can still be running when `close()` returns. An exception thrown by the callback
@@ -295,10 +293,8 @@ struct InputDropInfo {
   int width = -1;         ///< Frame width in pixels (-1 if not applicable).
   int height = -1;        ///< Frame height in pixels (-1 if not applicable).
   int depth = -1;         ///< Channel depth (-1 if not applicable).
-  /// The `Sample::frame_id` the dropped input carried; the callback never assigns one. A source
-  /// probe assigns a process-wide counter when needed; app-supplied samples without an ID, such
-  /// as a pushed `TensorList`, report -1. To tell dropped inputs apart, push Samples with
-  /// distinct `frame_id` values.
+  /// The `Sample::frame_id` the dropped input carried, or -1 when it has none, such as a pushed
+  /// `TensorList`. To tell dropped inputs apart, push Samples with distinct `frame_id` values.
   int64_t frame_id = -1;
   /// The input's `stream_id`. A `try_push` drop of an input without one reports the name of the
   /// input it was pushed to (`"default"` for an unnamed input), and a `GraphRun::push` drop
@@ -527,9 +523,8 @@ struct MeasureInputStats {
   std::uint64_t poll_count = 0;
   /// Inputs held back for an input-format change, when the Run executes directly as a single
   /// pipeline. Each is later replaced by a newer input or cancelled (both reported to
-  /// `RunOptions::on_input_drop`), or released when the Run closes. Graph-backed Runs report 0;
-  /// child stream statistics are not aggregated. Overflow drops are counted in
-  /// `MeasureCounters::inputs_dropped` instead.
+  /// `RunOptions::on_input_drop`), or released when the Run closes. Graph-backed Runs report 0.
+  /// Overflow drops are counted in `MeasureCounters::inputs_dropped` instead.
   std::uint64_t dropped_frames = 0;
   std::uint64_t renegotiations = 0;
   std::uint64_t alloc_grows = 0;

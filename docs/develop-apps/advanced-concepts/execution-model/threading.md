@@ -29,8 +29,8 @@ User code appears in these places:
 
 - **Direct API calls**: `build(...)`, `run(...)`, `push(...)`, `try_push(...)`, `pull(...)`, `close_input()`, `stop()`, and `close()` run on the application thread that invokes them.
 - **Drop callbacks**: `RunOptions.on_input_drop` runs without any `Run` lock held. Keep it short; count and return.
-  - For inputs that `try_push(...)` dropped, and for a sample a legacy `GraphRun::push(...)` refused, it runs on the pushing thread after the call's last admission attempt, also when the call stopped at a refused input or threw. It may push to, pull from, close or stop the `Run`. A callback of another thread's `try_push(...)` can still be running when `close()` returns.
-  - For inputs discarded during an input-format change, it runs on an input worker the `Run` owns; in a graph-backed `Run`, the worker of one of its internal pipelines. There it must not push to the owning `Run` (not even with `try_push(...)`), must not stop, close or destroy it, and must not wait for work that needs the worker. The same applies to a `ModelRunner` and its `Run`.
+  - For inputs that `try_push(...)` drops, and samples a legacy `GraphRun::push(...)` refuses, it runs on the pushing thread after the call has tried its inputs, before the call returns or throws. It may push to, pull from, close or stop the `Run`. A callback from another thread's `try_push(...)` can still be running when `close()` returns.
+  - For inputs discarded during an input-format change, it runs on a worker thread of the `Run`. There it must not push to the `Run` (not even with `try_push(...)`), stop, close or destroy it, or wait for work that needs that thread. The same applies to a `ModelRunner`.
   - Inputs lost inside the `Run`, such as at an `Output` that drops, and inputs released while the `Run` shuts down are not reported.
   - An exception from the callback is logged and does not change the push result. In Python it goes to `sys.unraisablehook`.
 - **Tensor callbacks**: `Graph::set_tensor_callback(...)` is C++ callback-style consumption. Keep callbacks short because long work backpressures the runtime path.
