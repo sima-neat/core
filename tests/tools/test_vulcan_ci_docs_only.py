@@ -255,6 +255,8 @@ class SanitizerLaneTests(unittest.TestCase):
                          "${{ (inputs.build_mode || 'standard') == 'standard' && '.' "
                          "|| format('core-{0}', inputs.build_mode) }}")
         sanitizer = yaml.safe_load(job_block("test-sanitizer"))
+        # A skipped check on a standard run must not show an unrendered expression.
+        self.assertEqual(sanitizer["name"], "Sanitizer gate")
         self.assertEqual(sanitizer["needs"],
                          ["resolve-vulcan-config", "resolve-test-runner", "publish-vulcan-artifacts"])
         self.assertEqual(sanitizer["runs-on"]["group"],

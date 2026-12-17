@@ -1903,7 +1903,7 @@ jobs:
 
   # Sanitizer builds: install this run's publication on a DevKit of its platform and run the gate.
   test-sanitizer:
-    name: Sanitizer gate ${{ inputs.build_mode }}
+    name: Sanitizer gate
     if: ${{ !cancelled() && (inputs.build_mode == 'asan-ubsan' || inputs.build_mode == 'tsan') && needs.publish-vulcan-artifacts.result == 'success' && needs.resolve-test-runner.result == 'success' }}
     needs:
       - resolve-vulcan-config
