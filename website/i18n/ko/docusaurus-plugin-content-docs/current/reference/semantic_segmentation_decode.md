@@ -52,7 +52,7 @@ model = pyneat.Model("segformer_b0_ade_512_w8a8_mpk.tar.gz", options)
 텐서 `[N,H,W]`이며, `model.info().selection.selected_post_kind`는 `"resize_argmax"`입니다.
 
 - 패딩을 포함한 모델 입력 캔버스를 사용하려면 `output_width`와 `output_height`를 모두 0으로 두세요. 캔버스 크기를 명시해도 같습니다.
-- 모델이 이미지를 전처리하는 경우 다른 양수 쌍은 **보내는 프레임의 크기**를 지정합니다. 크기가 달라지면 모델을 다시 빌드하세요. 프레임의 전처리 메타데이터가 다른 프레임 크기나 프레임 전체가 아닌 관심 영역을 나타내면, 잘리거나 어긋난 맵을 반환하는 대신 출력이 `std::runtime_error`(Python에서는 `RuntimeError`)로 실패합니다. 이 메타데이터가 없는 프레임은 지정한 크기로 간주합니다.
+- 모델이 이미지를 전처리하는 경우 다른 양수 쌍은 **보내는 프레임의 크기**를 지정합니다. 크기가 달라지면 모델을 다시 빌드하세요. `Letterbox`가 캔버스에 패딩을 추가하면 프레임마다 검사합니다. 프레임의 전처리 메타데이터가 다른 프레임 크기나 배치, 또는 프레임 전체가 아닌 관심 영역을 나타내면, 잘리거나 어긋난 맵을 반환하는 대신 출력이 오류 코드 `misconfig.input_shape`의 `NeatError`(Python에서는 `pyneat.NeatError`)로 실패합니다. 메타데이터에 없는 값은 비교하지 않으며, 이 메타데이터가 없는 프레임은 지정한 크기로 간주합니다. 지정한 크기가 캔버스를 채우거나 모드가 `Stretch`이면 프레임을 검사하지 않으므로, 다른 크기의 프레임에는 그 프레임과 맞지 않는 맵이 반환됩니다.
 - 관심 영역, 크기가 바뀌는 프레임 또는 외부 전처리에는 `output_width`와 `output_height`를 0으로 두고 각 출력의 전처리 메타데이터로 캔버스를 이미지 좌표로 변환하세요.
 - 기본값 `align_corners = false`는 PyTorch 및 Hugging Face와 같이 반 픽셀 중심을
   사용합니다. 모서리 정렬 보간으로 학습한 모델에서만 `true`로 설정하세요.
@@ -66,7 +66,7 @@ model = pyneat.Model("segformer_b0_ade_512_w8a8_mpk.tar.gz", options)
 
 1280×720 이미지는 512×512 캔버스에서 112행부터 512×288을 차지합니다. Core는 1280×1280을 디코딩하고(직접 크기 조정에 비해 픽셀 수와 클래스 맵 저장 공간 78% 증가) 280~999행을 반환합니다. 720×1280이면 280~999열을 반환합니다. 행 간격은 여전히 1280개 요소이고 배치 항목 사이에 간격이 있을 수 있으므로 텐서 스트라이드를 따르세요. 입력 높이가 1280픽셀이면 `preprocess.input_max_height`도 1280 이상으로 설정하세요.
 
-다음 연산 전에 `Output`을 통해 뷰를 가져오세요. 프레임 크기의 맵은 실제로 적용되는 크기 조정 모드가 `Stretch`일 때만 더 큰 디코딩을 피합니다. 모델이 허용하면 `resize.enable`을 `On`으로, `resize.mode`를 `Stretch`로 설정하고 `shorter_side`는 설정하지 마세요. 크기 조정이 활성화되지 않으면 모드만 설정해도 효과가 없고, `COCO_YOLO` 프리셋은 항상 `Letterbox`를 사용합니다.
+다음 연산 전에 `Output`을 통해 뷰를 가져오세요. 더 큰 디코딩은 패딩이 있는 `Letterbox`에서만 필요합니다. 캔버스를 채우는 프레임과 `Stretch`는 캔버스의 크기를 직접 조정합니다. 패딩이 생길 때 이를 피하려면, 모델이 허용하는 경우 `resize.enable`을 `On`으로, `resize.mode`를 `Stretch`로 설정하고 `shorter_side`는 설정하지 마세요. 크기 조정이 활성화되지 않으면 모드만 설정해도 효과가 없습니다. 이 옵션에서는 `COCO_YOLO` 프리셋이 `Letterbox`를 선택하지만, `preprocess.transforms`의 `Resize` 변환은 프리셋의 모드를 대체합니다.
 
 크기 조정을 활성화했지만 플래너가 지정되지 않은 크기를 추론할 수 없으면 프레임 윈도우를 검증하기 전에 `std::runtime_error`(Python에서는 `RuntimeError`)가 발생할 수 있습니다. 조정할 너비와 높이를 모두 명시하세요. `Crop`으로 픽셀이 손실되거나, `NO_SCALING`이 활성화되거나, 캔버스 크기를 알 수 없거나, `Letterbox` 윈도우가 유효하지 않으면 윈도우 검증 시 `std::invalid_argument`(Python에서는 `ValueError`)가 발생합니다. 대신 캔버스를 요청하세요.
 

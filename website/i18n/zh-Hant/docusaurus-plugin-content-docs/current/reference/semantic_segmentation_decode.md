@@ -50,7 +50,7 @@ model = pyneat.Model("segformer_b0_ade_512_w8a8_mpk.tar.gz", options)
 且 `model.info().selection.selected_post_kind` 為 `"resize_argmax"`。
 
 - 將 `output_width` 和 `output_height` 都保留為 0，即可取得包含填補區域的模型輸入畫布。明確指定畫布尺寸也有相同效果。
-- 若由模型管理影像前處理，其他正數組合代表**您傳送的影格尺寸**。尺寸改變時請重新建置模型。若影格的前處理中繼資料顯示其他影格尺寸，或不是整個影格的感興趣區域，輸出會以 `std::runtime_error`（Python 為 `RuntimeError`）失敗，而不會傳回被裁切或錯位的類別圖。沒有此中繼資料的影格會視為指定的尺寸。
+- 若由模型管理影像前處理，其他正數組合代表**您傳送的影格尺寸**。尺寸改變時請重新建置模型。若 `Letterbox` 在畫布上加入填補，會逐一檢查影格：若影格的前處理中繼資料顯示其他影格尺寸或位置，或不是整個影格的感興趣區域，輸出會以錯誤碼 `misconfig.input_shape` 的 `NeatError`（Python 為 `pyneat.NeatError`）失敗，而不會傳回被裁切或錯位的類別圖。中繼資料未提供的值不會比較，沒有此中繼資料的影格會視為指定的尺寸。若指定尺寸填滿畫布或模式為 `Stretch`，則不檢查影格，其他尺寸的影格會得到與其不對齊的類別圖。
 - 對於感興趣區域、尺寸會變動的影格或外部前處理，請將 `output_width` 和 `output_height` 保留為 0，並用每個輸出的前處理中繼資料將畫布轉換為影像座標。
 - 預設的 `align_corners = false` 與 PyTorch 及 Hugging Face 相同，使用半像素中心。
   只有在模型以角落對齊內插訓練時，才設為 `true`。
@@ -63,7 +63,7 @@ model = pyneat.Model("segformer_b0_ade_512_w8a8_mpk.tar.gz", options)
 
 將 1280×720 影像放入 512×512 畫布時，影像從第 112 列開始，占用 512×288。Core 會解碼 1280×1280（像素數和類別圖儲存空間比直接縮放多 78%），並傳回第 280 至 999 列。若影像為 720×1280，則傳回第 280 至 999 欄。請依張量步幅讀取：列間距仍為 1280 個元素，批次項目間也可能有空隙。 若輸入高度為 1280 像素，也請將 `preprocess.input_max_height` 設為至少 1280。
 
-執行下一個運算前，請透過 `Output` 取出檢視。只有實際生效的縮放模式為 `Stretch` 時，影格尺寸的類別圖才不需要解碼較大的網格。如果模型允許，請將 `resize.enable` 設為 `On`、`resize.mode` 設為 `Stretch`，且不要設定 `shorter_side`。未啟用縮放時只設定模式沒有作用，而 `COCO_YOLO` 預設組一律使用 `Letterbox`。
+執行下一個運算前，請透過 `Output` 取出檢視。只有需要填補的 `Letterbox` 才需要解碼較大的網格；填滿畫布的影格和 `Stretch` 會直接縮放畫布。若要在需要填補時避免較大的解碼，且模型允許，請將 `resize.enable` 設為 `On`、`resize.mode` 設為 `Stretch`，且不要設定 `shorter_side`。未啟用縮放時只設定模式沒有作用。使用這些選項時，`COCO_YOLO` 預設組會選擇 `Letterbox`；`preprocess.transforms` 中的 `Resize` 轉換會取代預設組的模式。
 
 如果您啟用縮放，但規劃器無法推算未指定的尺寸，則在驗證影格視窗之前就可能擲回 `std::runtime_error`（Python 為 `RuntimeError`）。請明確指定縮放後的寬度和高度。若 `Crop` 捨棄像素、已啟用 `NO_SCALING`、畫布大小不明，或 `Letterbox` 視窗無效，視窗驗證就會擲回 `std::invalid_argument`（Python 為 `ValueError`）。請改為要求畫布。
 

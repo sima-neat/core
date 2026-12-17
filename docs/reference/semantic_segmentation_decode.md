@@ -58,11 +58,14 @@ model output is a single class-map tensor, `[N,H,W]`, and
 - Leave `output_width` and `output_height` at 0 for the model input canvas, including
   padding. Explicit canvas dimensions also select the canvas.
 - With model-managed image preprocessing, any other positive pair is the **size of the
-  frames you send**. Rebuild the model for a different size. When a frame's preprocessing
-  metadata shows another frame size, or a region of interest that is not the whole frame,
-  the output fails with `std::runtime_error` (`RuntimeError` in Python) instead of
-  returning a cut or shifted map. Frames without that metadata are taken to have the
-  requested size.
+  frames you send**. Rebuild the model for a different size. When `Letterbox` pads the
+  canvas, each frame is checked: if its preprocessing metadata states another frame size
+  or placement, or a region of interest that is not the whole frame, the output fails with
+  `NeatError` (`pyneat.NeatError` in Python) and error code `misconfig.input_shape` instead
+  of returning a cut or shifted map. Values the metadata does not state are not compared,
+  and frames without that metadata are taken to have the requested size. When the
+  requested size fills the canvas or the mode is `Stretch`, frames are not checked, and a
+  frame of another size gets a map that does not line up with it.
 - For regions of interest, frames of varying size or external preprocessing, leave
   `output_width` and `output_height` at 0 and map the canvas to your image with the
   preprocessing metadata of each output.
@@ -89,11 +92,12 @@ For 1280×720 on a 512×512 canvas, the image occupies 512×288 at row 112. Core
 pitch is still 1280 elements, and batch items can have gaps. For a 1280-pixel-high input,
 also set `preprocess.input_max_height` to at least 1280.
 
-Pull the view through `Output` before another operation. A frame-sized map avoids the
-larger decode only when the effective resize mode is `Stretch`. If the model allows it, set
-`resize.enable` to `On` and `resize.mode` to `Stretch`, and leave `shorter_side` unset.
-The mode alone has no effect while resizing is not enabled, and the `COCO_YOLO` preset
-always uses `Letterbox`.
+Pull the view through `Output` before another operation. Only a padded `Letterbox` fit
+needs the larger decode; a frame that fills the canvas and `Stretch` resize the canvas
+directly. To avoid it for a padded fit, if the model allows it, set `resize.enable` to `On`
+and `resize.mode` to `Stretch`, and leave `shorter_side` unset. The mode alone has no
+effect while resizing is not enabled. With these options, the `COCO_YOLO` preset selects
+`Letterbox`; a `Resize` transform in `preprocess.transforms` replaces the preset's mode.
 
 If you enable resizing and the planner cannot infer missing dimensions, it can raise
 `std::runtime_error` (Python `RuntimeError`) before Core checks the frame window.

@@ -11,7 +11,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 ### 重大變更 {#v070-breaking}
 
-- 影格尺寸的 `semantic_segmentation` 類別圖現在會排除 `Letterbox` 填補區域。請固定影格尺寸、依張量步幅讀取，並在後續處理前透過 `Output` 取出類別圖。其他尺寸的影格或感興趣區域現在會失敗，而不會傳回錯位的類別圖。對於這類影格，請將兩個尺寸都設為 0 以要求畫布，或啟用 `Stretch`。ABI 8 下的 `ResizeArgMax` 私有配置已變更，請使用相符的標頭重新建置。
+- 影格尺寸的 `semantic_segmentation` 類別圖現在會排除 `Letterbox` 填補區域。請固定影格尺寸、依張量步幅讀取，並在後續處理前透過 `Output` 取出類別圖。當 `Letterbox` 在畫布上加入填補時，前處理顯示其他尺寸或感興趣區域的影格現在會以 `misconfig.input_shape` 失敗，而不會傳回錯位的類別圖。對於這類影格，請將兩個尺寸都設為 0 以要求畫布，或啟用 `Stretch`。ABI 8 下的 `ResizeArgMax` 私有配置已變更，請使用相符的標頭重新建置。
 - 現在，若在模型或圖形選項或 `SIMA_PROCESSCVU_RUN_TARGET` 中指定無法辨識的 ProcessCVU 目標，會引發 `misconfig.option_out_of_range` 錯誤。請將無效的值改為 `AUTO`、`CPU` 或 `DSP`。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`UsbCameraInputOptions`、`UsbCameraInfo`、`PreprocOptions`、`ColorConvertOptions` 和 `SimaEncodeOptions` 新增了欄位，且 `usb_camera_info()` 以傳值方式傳回變大的 `UsbCameraInfo`，因此只使用 MJPEG 攝影機的 C++ 應用程式也會受到影響。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式和 Python 繫結；原始碼不需要修改。請勿重複使用 ABI 7 的二進位檔（0.6.2），也不要新增相容性符號連結。
 - `SimaBEVPool` 一律輸出密集的 NHWC `[1,nX,nY,nZ*C]` 張量，BEV 模型可直接將其作為輸入。`SimaBEVPoolOptions::output_storage` 與 `pyneat.SimaBEVPoolOptions.output_storage` 已連同其所選的 NCHW 輸出一併移除；若需要 NCHW，請自行轉置 bev。請在軸 3 上縮減 bev 的通道，例如 `SimaArgMaxOptions::axis = 3`。`SimaBEVPoolOptions` 的佈局在 ABI 8（`libsima_neat.so.8`）中變更：請使用相符的標頭重新建置 C++ 應用程式、外掛程式與 Python 繫結。
