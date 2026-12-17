@@ -1561,11 +1561,19 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
     }
     return std::nullopt;
   }
+  // Until the caller holds the frame, a trace that throws must not leave its slot reserved.
+  std::optional<ReservedSinkFrame> reserved;
+  if (reserve_restore_slot) {
+    reserved.emplace(core, node_id);
+  }
   if (graph_message_trace_enabled(&execution) && queued.edge_index != invalid_edge_index()) {
     const TraceGraphMessageArgs args =
         make_trace_graph_message_args(&execution, queued.edge_index, queued.sample);
     trace_graph_message_event(TraceGraphMessageEventType::QueueOut, args);
     trace_graph_message_event(TraceGraphMessageEventType::EdgeSinkRecv, args);
+  }
+  if (reserved) {
+    reserved->hand_over();
   }
   return queued;
 }

@@ -573,19 +573,19 @@ std::optional<Sample> GraphRun::Output::pull(int timeout_ms, GraphRunStats* stat
     if (!queued.has_value())
       return std::nullopt;
 
+    simaai::neat::runtime::ReservedSinkFrame reserved(*state->core, node_);
     Sample result = std::move(queued->sample);
     std::string loan_error;
     if (!state->core->attach_public_output_loan(result, &loan_error)) {
       queued->sample = std::move(result);
-      if (!state->core->graph_restore_reserved_sink_front(node_, std::move(*queued)) ||
-          state->core->graph_stop_requested())
+      if (!reserved.restore(std::move(*queued)) || state->core->graph_stop_requested())
         return std::nullopt;
       if (timeout_ms == 0 || !simaai::neat::runtime::pause_before_retry(deadline))
         return std::nullopt;
       continue;
     }
 
-    (void)state->core->graph_release_sink_restore_reservation(node_);
+    reserved.release();
 
     if (graph_debug_enabled()) {
       std::fprintf(stderr, "[GRAPH] output_pull node=%zu\n", static_cast<std::size_t>(node_));

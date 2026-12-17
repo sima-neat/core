@@ -278,12 +278,19 @@ public:
     if (restore_reservations_ == 0) {
       return false;
     }
-    --restore_reservations_;
+    // Only a stored item ends the reservation; if storing it throws, the consumer still holds it.
     queue_.push_front(QueueEntry{std::move(item), timing
                                                       ? std::chrono::steady_clock::now()
                                                       : std::chrono::steady_clock::time_point{}});
+    --restore_reservations_;
     update_high_watermark_locked();
-    cv_not_empty_.notify_one();
+    // On a closed queue the item is the last one any waiter can get: wake them all, so the
+    // waiters that do not get it see the end.
+    if (closed_ && restore_reservations_ == 0) {
+      cv_not_empty_.notify_all();
+    } else {
+      cv_not_empty_.notify_one();
+    }
     return true;
   }
 

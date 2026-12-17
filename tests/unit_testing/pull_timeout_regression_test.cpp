@@ -249,6 +249,37 @@ template <class Cleanup> struct ScopeExit {
   }
 };
 
+// The last reserved item of a closed queue goes to one waiter; every other waiter sees the end.
+void closed_queue_restore_wakes_every_waiter() {
+  graph::runtime::BlockingQueue<int> queue;
+  require(queue.push(7, 0), "The queue rejected its item");
+  int reserved = 0;
+  require(queue.pop_with_restore_reservation(reserved, 0), "Could not reserve the item");
+  queue.close();
+  std::atomic<int> started{0};
+  const auto wait_for_item = [&] {
+    started.fetch_add(1);
+    int item = 0;
+    const bool popped = queue.pop(item, -1);
+    return std::pair{popped, item};
+  };
+  auto first = std::async(std::launch::async, wait_for_item);
+  auto second = std::async(std::launch::async, wait_for_item);
+  // Closing again wakes a waiter left asleep, so a failed check cannot hang the test.
+  const ScopeExit wake{[&] { queue.close(); }};
+  wait_for_queue([&] { return started.load() == 2; }, "The waiters never started");
+  std::this_thread::sleep_for(20ms);
+  require(queue.restore_reserved_front(std::move(reserved)),
+          "A reserved item could not be put back after the queue closed");
+  require(first.wait_for(10s) == std::future_status::ready &&
+              second.wait_for(10s) == std::future_status::ready,
+          "A waiter slept on after the last item of a closed queue was taken");
+  const auto [first_popped, first_item] = first.get();
+  const auto [second_popped, second_item] = second.get();
+  require(first_popped != second_popped && (first_popped ? first_item : second_item) == 7,
+          "One waiter must get the item and the other the end of the queue");
+}
+
 void close_after_miss_keeps_last_frame() {
   const DirectSinkRun run;
   // The pull checks for errors after an empty pop: holding that lock parks it right there.
@@ -387,6 +418,7 @@ RUN_TEST("pull_timeout_regression_test", [] {
   close_after_miss_keeps_last_frame();
   close_keeps_reserved_frame();
   close_keeps_reserved_frame_for_short_pull();
+  closed_queue_restore_wakes_every_waiter();
   remaining_budget_rounds_up();
   seedless_pull_respects_timeout();
   lazy_build_shares_pull_deadline();

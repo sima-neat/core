@@ -178,6 +178,7 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
       return PullStatus::Timeout;
     }
 
+    runtime::ReservedSinkFrame reserved(core, node_id);
     const auto delivery = core.graph_sink_delivery(node_id);
     std::string loan_error;
     // The queued sample keeps the producer buffer alive during an owned copy.
@@ -185,7 +186,7 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
         attach_public_holder_loan_or_error(core, queued->sample, &loan_error)) {
       clear_graph_output_loan_stall(core, node_id);
       out = std::move(queued->sample);
-      (void)core.graph_release_sink_restore_reservation(node_id);
+      reserved.release();
       try {
         core.graph_finish_sink_pull(out, delivery);
       } catch (const std::exception& e) {
@@ -201,7 +202,7 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
         label + ": " +
         (loan_error.empty() ? std::string("zero-copy output loan unavailable") : loan_error) +
         "; release older zero-copy outputs and retry";
-    if (!core.graph_restore_reserved_sink_front(node_id, std::move(*queued))) {
+    if (!reserved.restore(std::move(*queued))) {
       pipeline_internal::error_util::set_pull_error(
           err, error_codes::kRuntimePull, message + " (failed to restore graph output queue)");
       return PullStatus::Error;

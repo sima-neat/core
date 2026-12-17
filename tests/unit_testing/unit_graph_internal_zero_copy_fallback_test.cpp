@@ -42,6 +42,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
+#include <new>
 #include <cstring>
 #include <future>
 #include <initializer_list>
@@ -56,6 +57,38 @@
 #include <tuple>
 #include <utility>
 #include <vector>
+
+// Fails one chosen allocation of the thread that armed it; other threads are never affected.
+namespace {
+thread_local long allocations_before_failure = -1;
+thread_local bool allocation_failed = false;
+} // namespace
+
+void* operator new(std::size_t size) {
+  if (allocations_before_failure >= 0 && allocations_before_failure-- == 0) {
+    allocation_failed = true;
+    throw std::bad_alloc();
+  }
+  if (void* memory = std::malloc(size == 0 ? 1 : size)) {
+    return memory;
+  }
+  throw std::bad_alloc();
+}
+void* operator new[](std::size_t size) {
+  return ::operator new(size);
+}
+void operator delete(void* memory) noexcept {
+  std::free(memory);
+}
+void operator delete[](void* memory) noexcept {
+  std::free(memory);
+}
+void operator delete(void* memory, std::size_t) noexcept {
+  std::free(memory);
+}
+void operator delete[](void* memory, std::size_t) noexcept {
+  std::free(memory);
+}
 
 namespace {
 
@@ -1535,6 +1568,55 @@ void require_loan_freed_before_deadline_delivers() {
   throw std::runtime_error("no loan was freed before the pull's deadline");
 }
 
+// Fails the allocation numbered `index` (from 0) that this thread makes during `call`; true if
+// that allocation happened.
+template <class Call> bool fail_allocation_during(long index, Call&& call) {
+  allocation_failed = false;
+  allocations_before_failure = index;
+  try {
+    call();
+  } catch (const std::exception&) {
+  }
+  allocations_before_failure = -1;
+  return allocation_failed;
+}
+
+// A pull that fails to allocate while it holds a reserved frame must not leave the slot reserved:
+// a blocking pull on the closed output still ends. Each allocation of the pull fails in turn,
+// until a pull makes no more.
+void require_failed_allocation_releases_reserved_frame() {
+  using namespace simaai::neat;
+  for (long index = 0;; ++index) {
+    require(index < 1000, "a pull kept allocating");
+    StalledDspOutput run;
+    run.held.clear();
+    run.enqueue(31);
+    run.sink->close();
+    if (!fail_allocation_during(index, [&] {
+          Sample sample;
+          PullError error;
+          (void)run.pull(0, sample, error);
+        })) {
+      std::cout << "Run::pull allocations failed in turn: " << index << '\n';
+      return;
+    }
+    auto waiting = std::async(std::launch::async, [&] {
+      Sample sample;
+      PullError error;
+      return run.pull(-1, sample, error);
+    });
+    // Releasing a leaked slot wakes the blocked pull, so a failed check cannot hang the test.
+    const ScopeExit settle{[&] {
+      while (run.sink->release_restore_reservation()) {
+      }
+    }};
+    const auto status =
+        ready_within(waiting, "a failed allocation left the closed output's frame reserved");
+    require(status == PullStatus::Ok || status == PullStatus::Closed,
+            "a blocking pull after a failed allocation must deliver the frame or report Closed");
+  }
+}
+
 void require_stop_ends_loan_stalled_wait() {
   using namespace simaai::neat;
   for (const bool failed : {false, true}) {
@@ -1746,6 +1828,45 @@ void require_graph_run_pull_waits_for_reserved_frame() {
   }
 }
 
+// The same for GraphRun::Output::pull: each allocation of the pull fails in turn.
+void require_failed_allocation_releases_graph_run_frame() {
+  using namespace simaai::neat;
+  using graph::PortDesc;
+  for (long index = 0;; ++index) {
+    require(index < 1000, "a GraphRun pull kept allocating");
+    auto inputs = std::make_shared<std::atomic<int>>(0);
+    graph::Graph g;
+    const auto pass = g.add(std::make_shared<graph::nodes::StageNode>(
+        "PassThrough", [inputs] { return std::make_unique<PassThroughStage>(inputs); },
+        std::vector<PortDesc>{PortDesc{.name = "in", .spec = OutputSpec{}}},
+        std::vector<PortDesc>{PortDesc{.name = "out", .spec = OutputSpec{}}}, "pass"));
+    graph::GraphRunOptions options;
+    options.pipeline.queue_depth = 1;
+    options.pipeline.output_memory = OutputMemory::ZeroCopy;
+    graph::GraphRun run = graph::build(std::move(g), options);
+    auto out = run.output(pass);
+    const auto core = graph_run_core(run);
+    auto& sink = *core->graph_execution().sinks.at(pass);
+    require(run.push(pass, make_legacy_device_gst_sample(41)), "GraphRun rejected a device frame");
+    wait_for([&] { return sink.size() == 1U; }, "the frame never reached the GraphRun output");
+    sink.close();
+    if (!fail_allocation_during(index, [&] { (void)out.pull(0); })) {
+      std::cout << "GraphRun pull allocations failed in turn: " << index << '\n';
+      run.stop();
+      return;
+    }
+    auto waiting = std::async(std::launch::async, [&] { return out.pull(-1).has_value(); });
+    // Releasing a leaked slot wakes the blocked pull, so a failed check cannot hang the test.
+    const ScopeExit cleanup{[&] {
+      while (sink.release_restore_reservation()) {
+      }
+      run.stop();
+    }};
+    (void)ready_within(waiting,
+                       "a failed allocation left the closed GraphRun output's frame reserved");
+  }
+}
+
 // A graph that stops its child segment ends the transport's loan wait without failing, and
 // keeps a premature end of stream that the child recorded before the stop.
 void require_child_stop_ends_transport_loan_wait_quietly() {
@@ -1865,6 +1986,8 @@ RUN_TEST(
       require_stop_ends_loan_stalled_wait();
       require_graph_run_output_loan_stall_ends_on_stop();
       require_graph_run_pull_waits_for_reserved_frame();
+      require_failed_allocation_releases_reserved_frame();
+      require_failed_allocation_releases_graph_run_frame();
       require_linear_loan_wait_ends_on_stop_not_end_of_stream();
       require_child_stop_ends_transport_loan_wait_quietly();
       require_owned_internal_output_releases_producer_loans();

@@ -372,4 +372,41 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
 
 void initialize_run_identity(RunCore& core);
 
+// A frame a pull took from a graph sink with its slot reserved. The pull hands the frame on or puts
+// it back; if the pull unwinds first, the slot is released, so waiters on a closed sink still end.
+class ReservedSinkFrame {
+public:
+  ReservedSinkFrame(RunCore& core, simaai::neat::graph::NodeId node) noexcept
+      : core_(&core), node_(node) {}
+  ReservedSinkFrame(const ReservedSinkFrame&) = delete;
+  ReservedSinkFrame& operator=(const ReservedSinkFrame&) = delete;
+  ~ReservedSinkFrame() {
+    if (core_) {
+      (void)core_->graph_release_sink_restore_reservation(node_);
+    }
+  }
+
+  // The frame was handed on.
+  void release() {
+    (void)core_->graph_release_sink_restore_reservation(node_);
+    core_ = nullptr;
+  }
+
+  // The caller now holds the frame and settles it with its own guard.
+  void hand_over() noexcept {
+    core_ = nullptr;
+  }
+
+  // Puts the frame back at the front of the sink; false if it held no reservation.
+  bool restore(RuntimeSinkQueueMsg&& msg) {
+    const bool restored = core_->graph_restore_reserved_sink_front(node_, std::move(msg));
+    core_ = nullptr;
+    return restored;
+  }
+
+private:
+  RunCore* core_;
+  simaai::neat::graph::NodeId node_;
+};
+
 } // namespace simaai::neat::runtime
