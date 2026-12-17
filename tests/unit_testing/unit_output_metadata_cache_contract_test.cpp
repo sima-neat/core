@@ -671,7 +671,8 @@ void class_map_window_follows_frame_preprocessing() {
     refused(publish(std::nullopt, square, path), name + " cached square region");
     refused(publish(std::nullopt, taller, path), name + " cached taller frame");
     accepted(publish(std::nullopt, whole_source, path), name + " cached region of its source");
-    refused(publish(std::nullopt, part_of_source, path), name + " cached region of a larger source");
+    refused(publish(std::nullopt, part_of_source, path),
+            name + " cached region of a larger source");
     refused(publish(std::nullopt, rows_shifted, path), name + " cached row offset");
     refused(publish(std::nullopt, cols_shifted, path), name + " cached column offset");
     accepted(publish(fitted, square, path), name + " buffer metadata before the cache");
