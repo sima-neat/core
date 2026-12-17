@@ -51,6 +51,8 @@ static void require_camera_option_error(simaai::neat::CameraInputOptions opt,
                      "misconfig.option_out_of_range", fragment);
   require_neat_error([&] { (void)simaai::neat::nodes::CameraInputWithCaptureBuffers(opt, 0); },
                      "misconfig.option_out_of_range", fragment);
+  require_neat_error([&] { (void)simaai::neat::nodes::CameraInputWithCaptureBuffers(opt, 32); },
+                     "misconfig.option_out_of_range", fragment);
 }
 
 static void check_camera_controls() {
@@ -89,10 +91,10 @@ static void check_camera_controls() {
                    "CameraInput automatic modes switched off without manual values");
   simaai::neat::CameraInputOptions wb_only;
   wb_only.auto_white_balance = false;
-  wb_only.color_gains = std::pair<float, float>{0.0F, 1.5F};
+  wb_only.color_gains = std::pair<float, float>{256.0F, 384.0F};
   const std::string wb_fragment = simaai::neat::nodes::CameraInput(wb_only)->backend_fragment(0);
   require_contains(wb_fragment,
-                   "n0_camera_src awb-enable=false colour-gains=\"<(float)0,(float)1.5>\" ! ",
+                   "n0_camera_src awb-enable=false colour-gains=\"<(float)256,(float)384>\" ! ",
                    "CameraInput white balance alone");
   require(wb_fragment.find("ae-enable") == std::string::npos &&
               wb_fragment.find("exposure-time") == std::string::npos,
@@ -103,6 +105,22 @@ static void check_camera_controls() {
   require_contains(simaai::neat::nodes::CameraInput(exposure_only)->backend_fragment(0),
                    "n0_camera_src ae-enable=false exposure-time=33000 ! capsfilter",
                    "CameraInput exposure without gains");
+
+  // Lowest accepted values: 1 us, gains of 1 and colour gains of 0 pass through unchanged.
+  simaai::neat::CameraInputOptions lowest = manual;
+  lowest.exposure_time_us = 1;
+  lowest.analogue_gain = 1.0F;
+  lowest.digital_gain = 1.0F;
+  lowest.color_gains = std::pair<float, float>{0.0F, 0.0F};
+  require_contains(simaai::neat::nodes::CameraInput(lowest)->backend_fragment(0),
+                   "exposure-time=1 analogue-gain=1 digital-gain=1 "
+                   "colour-gains=\"<(float)0,(float)0>\" ! capsfilter",
+                   "CameraInput lowest accepted control values");
+  if (simaai::neat::element_property_exists("libcamerasrc", "buffer-count")) {
+    require_contains(
+        simaai::neat::nodes::CameraInputWithCaptureBuffers(manual, 32)->backend_fragment(4),
+        "buffer-count=32 ae-enable=false", "CameraInputWithCaptureBuffers controls with buffers");
+  }
 
   // A value without its automatic mode switched off, and values out of range, are refused.
   auto opt = manual;
@@ -123,11 +141,22 @@ static void check_camera_controls() {
   require_camera_option_error(
       opt, "CameraInput: color_gains=(256, 320.5) requires auto_white_balance=false (got unset)");
   opt = manual;
+  opt.auto_white_balance = true;
+  require_camera_option_error(
+      opt, "CameraInput: color_gains=(256, 320.5) requires auto_white_balance=false (got true)");
+  opt = manual;
   opt.exposure_time_us = 0;
   require_camera_option_error(opt, "CameraInput: exposure_time_us=0 is out of range");
+  opt.exposure_time_us = -1;
+  require_camera_option_error(opt, "CameraInput: exposure_time_us=-1 is out of range");
   opt = manual;
   opt.analogue_gain = 0.5F;
   require_camera_option_error(opt, "CameraInput: analogue_gain=0.5 is out of range");
+  opt.analogue_gain = std::nextafter(1.0F, 0.0F);
+  require_camera_option_error(opt, "CameraInput: analogue_gain=0.99999994 is out of range");
+  opt = manual;
+  opt.digital_gain = std::nextafter(1.0F, 0.0F);
+  require_camera_option_error(opt, "CameraInput: digital_gain=0.99999994 is out of range");
   opt = manual;
   opt.digital_gain = std::numeric_limits<float>::quiet_NaN();
   require_camera_option_error(opt, "CameraInput: digital_gain=nan is out of range");

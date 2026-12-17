@@ -168,6 +168,22 @@ def test_camera_input_controls_reach_libcamerasrc(tmp_path):
     opt.color_gains = (1.0,)
 
 
+def test_camera_input_controls_boundaries():
+  opt = _manual_camera_controls()
+  opt.color_gains = [256.0, 384.0]
+  assert opt.color_gains == (256.0, 384.0)
+  opt.exposure_time_us = 1
+  opt.analogue_gain = 1.0
+  opt.digital_gain = 1.0
+  graph = pyneat.Graph()
+  graph.add(pyneat.nodes.camera_input(opt, capture_buffer_count=0))
+  assert ("exposure-time=1 analogue-gain=1 digital-gain=1 "
+          'colour-gains="<(float)256,(float)384>"') in graph.describe_backend()
+  with pytest.raises(TypeError):
+    opt.exposure_time_us = 2**31
+  assert opt.exposure_time_us == 1
+
+
 @pytest.mark.parametrize(
     "field,value,fragment",
     [
