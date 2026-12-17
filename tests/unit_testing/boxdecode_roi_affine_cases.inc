@@ -1001,6 +1001,39 @@ void roi_bookkeeping_carrier() {
   }
 }
 
+// Two pose heads of one centered frame, one with the whole-frame affine and one with the same
+// placement but no affine, decode the whole frame in either order, as on develop. Conflicting
+// transforms and an ROI next to a whole frame stay refused.
+void roi_whole_frame_carriers() {
+  auto run = admit_roi(known_point_heads(BoxDecodeType::YoloV26Pose), ResizeMode::Letterbox,
+                       {640, 640, 0, 0, ResizeMode::Letterbox});
+  RoiFrame missing = full_letterbox(), shifted = full_letterbox();
+  missing.affine = {};
+  shifted.affine[2] = 8.;
+  const auto pair = [&](const RoiFrame& a, const RoiFrame& b, bool legacy, bool swap) {
+    auto first = roi_carrier(a, legacy), second = roi_carrier(b, legacy);
+    const std::array<GstBuffer*, 2> carriers{swap ? second.get() : first.get(),
+                                             swap ? first.get() : second.get()};
+    return run->resolve(run->executor.preparer(), carriers);
+  };
+  for (const bool legacy : {false, true})
+    for (const bool swap : {false, true}) {
+      const std::string where = std::string(legacy ? "GstSimaMeta" : "compact") +
+                                (swap ? ", no affine first: " : ", affine first: ");
+      auto selected = pair(full_letterbox(), missing, legacy, swap);
+      if (const auto* error = std::get_if<c::Error>(&selected))
+        throw std::runtime_error(where + "a whole frame was refused: " + error->message);
+      expect_box(execute_roi(*run, std::get<c::PreparedSelection>(selected),
+                             [](auto& inputs) {
+                               fill_known_point(BoxDecodeType::YoloV26Pose, inputs);
+                             }),
+                 {1, 632, 352, 32, 32}, where.c_str());
+      require(is_error(pair(full_letterbox(), shifted, legacy, swap), "disagree"),
+              (where + "conflicting transforms were accepted").c_str());
+      require(is_error(pair(roi_letterbox(), missing, legacy, swap)),
+              (where + "an ROI head was decoded next to a whole frame").c_str());
+    }
+}
 
 void roi_auxiliary_variants(CompiledBoxDecodeContract heads) {
   heads = roi_heads(std::move(heads));
@@ -1170,5 +1203,6 @@ void roi_affine_geometry() {
   roi_identity_table();
   roi_explicit_size_image_transform();
   roi_bookkeeping_carrier();
+  roi_whole_frame_carriers();
   roi_invalid_transform();
 }

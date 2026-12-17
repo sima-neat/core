@@ -406,7 +406,7 @@ void attach_boxdecode_geometry_resolver(KernelStageRecipe& recipe, std::size_t m
            const auto& base = preparer.base();
            if (!base || buffers.empty())
              return invalid("prepared operation and input buffers are required");
-           Geometry selected;
+           Geometry selected, authority;
            bool found = false, found_transform_authority = false, partial = false,
                 override_conflict = false;
            for (auto* buffer : buffers) {
@@ -427,9 +427,19 @@ void attach_boxdecode_geometry_resolver(KernelStageRecipe& recipe, std::size_t m
                     geometry.model_height != options.model_height))
                  return invalid("preprocess destination dimensions differ from the checked model");
                if (geometry.transform || geometry.width || geometry.height) {
-                 if (found_transform_authority && selected.transform != geometry.transform)
+                 // Strict: a head without an affine beside a whole-frame transform of the same
+                 // placement is one whole frame, as on develop.
+                 const bool whole_pair =
+                     options.strict_identity && (!selected.transform || !geometry.transform) &&
+                     !authority.partial && !geometry.partial && authority.width == geometry.width &&
+                     authority.height == geometry.height && authority.placed == geometry.placed;
+                 if (found_transform_authority && selected.transform != geometry.transform &&
+                     !whole_pair)
                    return invalid("input head carriers disagree on preprocessing transform");
-                 selected.transform = geometry.transform;
+                 if (!found_transform_authority || geometry.transform)
+                   authority = geometry;
+                 if (!selected.transform)
+                   selected.transform = geometry.transform;
                  found_transform_authority = true;
                }
                if (geometry.transform && !original_size_from_metadata &&
