@@ -110,7 +110,7 @@ tensor_rank=3
 - `queue_depth`：執行階段佇列深度。
 - `overflow_policy`：佇列溢出行為（`Block`、`KeepLatest`、`DropIncoming`）。
 - `output_memory`：輸出擁有權原則（`Auto`、`ZeroCopy`、`Owned`）。
-- `on_input_drop`：用於已捨棄輸入事件的回呼掛鉤。
+- `on_input_drop`：當輸入佇列已滿時 `try_push` 丟棄的輸入，或輸入格式變更期間丟棄的輸入的回呼。執行位置請參閱[執行緒模型](/develop-apps/advanced-concepts/threading)。
 
 對於負載下的佇列深度、溢出和測量，請參閱 [調整輸送量和佇列深度](/tutorials/tune-throughput-and-queues)。
 

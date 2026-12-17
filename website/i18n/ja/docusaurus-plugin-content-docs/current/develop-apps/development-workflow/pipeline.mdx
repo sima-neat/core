@@ -281,7 +281,7 @@ preview = run.pull("preview", timeout_ms=2000)
 | 初期ビルドで、最初のサンプルにおけるエラーを早期に検出できるようにする。 | `startup_preflight = true` | シードされたビルドの整合性を維持します。最初のサンプルでエラーが発生し、後で`pull(...)`または`last_error()`を通じてそのエラーが明らかになる可能性がある場合にのみ、機能を無効にしてください。 |
 | ソースバッファーの有効期間は短い。 | `advanced.copy_input = true` | `push(...)` の後に消える可能性がある入力メモリを保護します。 |
 | 入力サイズには、制限を設ける必要があります。 | `advanced.max_input_bytes` | グラフにデータが入力される前に、サイズが大きすぎる入力は拒否されます。 |
-| 入力のドロップを測定する | `inputs_dropped`、`on_input_drop` | カウンターはオーバーフローポリシーによるドロップ数を記録します。コールバックは入力形式の変更中に破棄したフレームを通知します。 |
+| 入力のドロップを測定する | `inputs_dropped`、`on_input_drop` | カウンターは、`try_push()` がオーバーフローポリシーによって破棄した入力と、レガシーな `GraphRun::push()` が拒否したサンプルの数を記録します。コールバックは、それらと、入力形式の変更中に破棄した入力を 1 件ずつ、理由と、破棄した入力の `frame_id`、`stream_id`、`port_name` とともに通知します。コールバックが実行されるスレッドについては、[スレッドモデル](/develop-apps/advanced-concepts/threading)を参照してください。 |
 | ビルド時に証拠が必要になります。 | `run_export` | 実行が完了した時点で、実行のスナップショットを作成します。 |
 
 ### DMA-BUF 出力の保持と解放
@@ -301,7 +301,7 @@ preview = run.pull("preview", timeout_ms=2000)
 simaai::neat::RunOptions options;
 options.preset = simaai::neat::RunPreset::Realtime;
 options.on_input_drop = [](const simaai::neat::InputDropInfo& drop) {
-  std::cerr << "dropped input from stream " << drop.stream_id
+  std::cerr << "dropped input " << drop.frame_id << " from stream " << drop.stream_id
             << ": " << drop.reason << "\n";
 };
 
@@ -316,7 +316,7 @@ options = pyneat.RunOptions()
 options.preset = pyneat.RunPreset.Realtime
 
 def on_drop(drop: pyneat.InputDropInfo) -> None:
-    print(f"dropped input from stream {drop.stream_id}: {drop.reason}")
+    print(f"dropped input {drop.frame_id} from stream {drop.stream_id}: {drop.reason}")
 
 
 options.on_input_drop = on_drop
@@ -326,6 +326,8 @@ run = graph.build(options)
 
 </CodeTab>
 </CodeTabs>
+
+破棄した入力を区別するには、[ストリームの識別情報を維持する](#preserve-stream-identity)のように、それぞれ自身の `frame_id` を持つサンプルをプッシュします。プッシュしたテンソルリストにはフレーム ID がないため、`-1` を通知します。
 
 すべてのつまみをただ存在するからという理由で調整しないでください。迷子になる最も簡単な方法は、基準となる設定をする前に調整することです。
 
@@ -471,7 +473,8 @@ run = graph.build([tensor])
 
 - `queue_depth` は、この既定値を使う各キューの容量です。複数のキューや処理ステージが同時にフレームを保持できます。既定値の `-1` では、同期実行時の深さは 1 です。非同期実行時は `Realtime` で 2、`Balanced` で 4、`Reliable` で 8 です。どちらのモードでも、4 などの深さを明示的に指定すると、その値が優先されます。
 - `push()` は空きを待ちます。入力キューが満杯の場合、`try_push()` は `overflow_policy` を適用します。
-- `inputs_enqueued` は受理したサンプル数、`inputs_dropped` はポリシーによる破棄数です。`Block` で再試行可能な場合、どちらのカウンターも増えません。
+- `inputs_enqueued` は受理したサンプル数、`inputs_dropped` はポリシーによる破棄数です。`on_input_drop` はその 1 件ごとに、拒否した入力には `overflow_drop_incoming`、置き換えた古い入力には `overflow_keep_latest` を通知します。`Block` で再試行可能な場合、どちらのカウンターも増えず、通知もありません。
+- `MeasureReport.input.dropped_frames` は別のカウンターです。入力形式の変更中に保留された入力の数を数えます。オーバーフローによる破棄は数えず、グラフとして実行される Run では 0 です。
 
 深さ `0` はキューを無制限にするため、メモリ使用量と遅延に上限がなくなります。`-1` 未満の値は `misconfig.option_out_of_range` で失敗します。
 
@@ -601,7 +604,7 @@ C++では、タイムアウト、ストリームの終端、およびエラー�
 
 スループットが急激に低下した場合、アプリケーションが出力サンプルを長期間保持していないか確認してください。ゼロコピーは高速ですが、ピン留めされたバッファーは依然としてピン留めされたバッファーです。
 
-## ストリームの識別情報を維持する
+## ストリームの識別情報を維持する {#preserve-stream-identity}
 
 マルチストリームグラフでは、調整を行う前に、各ストリームを識別する必要があります。`stream_id`と`frame_id`を保持することで、公平性を証明し、リソースの枯渇を検出し、パケットロスをカウントすることができます。
 

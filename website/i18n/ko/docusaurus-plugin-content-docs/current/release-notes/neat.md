@@ -32,6 +32,12 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - `UsbCameraInput`이 압축되지 않은 YUYV 모드를 캡처합니다. `UsbCameraInputOptions::format`을 `UsbCameraFormat::YUYV`로 설정하면 `usb_camera_info()`가 정확한 모드를 확인하고 카메라의 색 행렬, 범위, 색도 정보를 반환합니다. 프레임으로 모델을 실행하려면 이를 `PreprocOptions::input_color`에, H.264용 NV12로 변환하려면 `ColorConvertOptions::input_colorimetry`에 전달하세요. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect`는 인코더 앞의 CPU 변환을 거부합니다. 기본값은 계속 MJPEG입니다. [USB 카메라 사용하기](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)를 참조하세요.
 
+### 입력 드롭 보고 {#v070-input-drops}
+
+- 이제 `RunOptions::on_input_drop`은 입력 큐가 가득 찼을 때 `try_push`가 폐기한 입력도 보고합니다. 거부된 입력에는 `overflow_drop_incoming`, 교체된 이전 입력에는 `overflow_keep_latest`를 사용합니다. 레거시 `GraphRun::push`가 거부한 샘플은 `graph_push_rejected`로 보고합니다. `MeasureCounters::inputs_dropped`는 변경되지 않았습니다.
+- 각 보고에는 폐기된 입력의 종류, `frame_id`, `stream_id`, `port_name`이 포함됩니다. 입력 형식 변경 중 폐기된 입력에 대한 보고는 더 이상 모든 입력을 `TensorSet`으로 표시하지 않습니다. 텐서 목록에는 프레임 ID가 없으므로 `-1`을 보고합니다. 폐기된 각 입력을 식별하려면 서로 다른 `frame_id` 값을 가진 샘플을 푸시하십시오.
+- 콜백에서 발생한 예외는 로그에 기록되며 더 이상 Run을 중지하지 않습니다. PyNeat에서는 `sys.unraisablehook`으로 전달됩니다. 콜백이 실행되는 위치는 [스레드 모델](/develop-apps/advanced-concepts/threading)을 참조하십시오.
+
 ### 사용 중단 예정 {#v070-deprecations}
 
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.

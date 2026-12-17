@@ -1411,6 +1411,22 @@ Sample sample_batch_from_python_input(const nb::object& input) {
   throw std::runtime_error("expected list/tuple of Sample");
 }
 
+// RunOptions.on_input_drop holding a Python callable. Native code calls it on the thread that
+// dropped the input, with or without the GIL, and must not see its exceptions: it takes the GIL
+// and reports a Python exception through sys.unraisablehook. Like nanobind's own callable
+// wrapper, copying and destroying it take the GIL.
+struct PyInputDropCallback : nb::detail::pyfunc_wrapper {
+  using pyfunc_wrapper::pyfunc_wrapper;
+  void operator()(const simaai::neat::InputDropInfo& info) const {
+    nb::gil_scoped_acquire gil;
+    try {
+      nb::handle{f}(info);
+    } catch (nb::python_error& e) {
+      e.discard_as_unraisable(nb::handle(f));
+    }
+  }
+};
+
 void reject_single_tensor_or_sample(const nb::object& input, const char* where) {
   if (nb::isinstance<Sample>(input)) {
     throw std::runtime_error(std::string(where) +
@@ -2832,7 +2848,20 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("power_monitor", &RunOptions::power_monitor)
       .def_rw("run_export", &RunOptions::run_export)
       .def_rw("graph_run_export", &RunOptions::graph_run_export)
-      .def_rw("on_input_drop", &RunOptions::on_input_drop)
+      .def_prop_rw(
+          "on_input_drop",
+          [](const RunOptions& self) -> nb::object {
+            // Return the assigned callable itself, not a wrapper.
+            if (const auto* callback = self.on_input_drop.target<PyInputDropCallback>())
+              return nb::borrow(callback->f);
+            return nb::cast(self.on_input_drop);
+          },
+          [](RunOptions& self, std::optional<nb::callable> callback) {
+            self.on_input_drop = callback ? std::function<void(const simaai::neat::InputDropInfo&)>(
+                                                PyInputDropCallback(callback->ptr()))
+                                          : nullptr;
+          },
+          nb::for_setter(nb::arg("callback").none()))
       .def(
           "enable_board_power",
           [](RunOptions& self, int sample_interval_ms) -> RunOptions& {

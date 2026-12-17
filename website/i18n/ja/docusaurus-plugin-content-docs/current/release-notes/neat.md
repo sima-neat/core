@@ -32,6 +32,12 @@ SiMa.ai Neat Library のリリースノート。
 
 - `UsbCameraInput` で非圧縮の YUYV モードをキャプチャできるようになりました。`UsbCameraInputOptions::format` を `UsbCameraFormat::YUYV` に設定すると、`usb_camera_info()` が正確なモードを確認し、カメラの色行列、レンジ、カラリメトリを返します。フレームでモデルを実行するにはそれらを `PreprocOptions::input_color` に、H.264 用に NV12 へ変換するには `ColorConvertOptions::input_colorimetry` に渡します。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` を指定すると、エンコーダーの前段での CPU 変換を拒否します。既定値は引き続き MJPEG です。[USBカメラを使う](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv) を参照してください。
 
+### 入力ドロップの通知 {#v070-input-drops}
+
+- `RunOptions::on_input_drop` は、入力キューが満杯のときに `try_push` が破棄した入力も通知するようになりました。拒否した入力には `overflow_drop_incoming`、置き換えた古い入力には `overflow_keep_latest` を使います。レガシーな `GraphRun::push` が拒否したサンプルは `graph_push_rejected` として通知します。`MeasureCounters::inputs_dropped` は変わりません。
+- 各通知には、破棄した入力の種類、`frame_id`、`stream_id`、`port_name` が含まれます。入力形式の変更中に破棄した入力の通知で、すべての入力を `TensorSet` と表示することはなくなりました。テンソルリストにはフレーム ID がないため、`-1` を通知します。破棄した各入力を特定するには、異なる `frame_id` を持つサンプルをプッシュします。
+- コールバックの例外はログに記録され、Run を停止しなくなりました。PyNeat では `sys.unraisablehook` に渡されます。コールバックが実行されるスレッドについては、[スレッドモデル](/develop-apps/advanced-concepts/threading)を参照してください。
+
 ### 非推奨 {#v070-deprecations}
 
 - C++ と PyNeat の `RunAdvancedOptions::prepare_output_cpu_visible` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。出力テンソルのマッピング時に、Core が CPU からのアクセスに必要な同期を行います。

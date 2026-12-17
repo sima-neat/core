@@ -17,6 +17,7 @@ void release_input_stream_resources_once(InputStream::State& state) {
     release_input_buffer(state.pending_buffer, "InputStream::close:pending_buffer");
     state.pending_buffer = nullptr;
     state.pending_spec.reset();
+    state.pending_drop.reset();
     state.pending_alloc_ns = 0;
     state.pending_map_ns = 0;
     state.pending_copy_ns = 0;
