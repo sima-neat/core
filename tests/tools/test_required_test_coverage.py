@@ -695,7 +695,9 @@ def run_sanitizer_gate(tmp_path, mode, result, test_dir_argument=None, extras='e
         ['bash', str(tmp_path / 'scripts/ci/run_sanitizer_gate.sh'), '--mode', mode,
          '--test-dir', test_dir_argument or str(tests)],
         cwd=tmp_path, text=True, capture_output=True,
-        env={**{key: value for key, value in os.environ.items() if not key.endswith('SAN_OPTIONS')},
+        # A host may set the sanitizer options or Core's output filter; the gate sets its own.
+        env={**{key: value for key, value in os.environ.items()
+                if not key.endswith('SAN_OPTIONS') and key != 'SIMA_GST_SUPPRESS_DEVICE_LOGS'},
              'PATH': f'{tmp_path / "bin"}:{os.environ["PATH"]}', 'FIXTURE_RESULT': result,
              'FIXTURE_ENV_LOG': str(tmp_path / 'ctest-env.json')})
     # Installed tests run from the install, not from the producer's build tree.
