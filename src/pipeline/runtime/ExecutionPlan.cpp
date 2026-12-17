@@ -1,5 +1,6 @@
 #include "pipeline/runtime/ExecutionPlanAssembly.h"
 
+#include "pipeline/internal/JsonIndent.h"
 #include "pipeline/BoxDecodeType.h"
 #include "pipeline/internal/sima/InternalEdgeContractResolver.h"
 #include "pipeline/internal/sima/KernelStageRecipe.h"
@@ -370,6 +371,7 @@ int ExecutionPlan::schema_version() const {
 }
 
 std::string ExecutionPlan::to_json(int indent) const {
+  pipeline_internal::validate_json_indent(indent, "ExecutionPlan::to_json indent");
   if (!impl_ || impl_->document.is_null()) {
     return "{}";
   }
