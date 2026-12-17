@@ -1437,6 +1437,106 @@ def test_model_managed_preproc_requires_input_contract():
   assert error.value.error_code == "misconfig.option_out_of_range"
 
 
+def _assert_option_error(error, code, reason):
+  assert error.error_code == code
+  prefix = f"[{code}]"
+  assert str(error).startswith(f"{prefix} ")
+  assert str(error).count(prefix) == 1
+  assert reason in str(error)
+  assert reason in error.repro_note
+  report = json.loads(error.report_json)
+  assert report["error_code"] == code
+  assert report["repro_note"] == error.repro_note
+
+
+@pytest.mark.parametrize("settings,code,reason", [
+    ({"quantization_step": float("nan")}, "misconfig.option_out_of_range",
+     "preprocess.quantization_step must be finite and positive"),
+    ({"rescale_factor": float("nan")}, "misconfig.option_out_of_range",
+     "preprocess.rescale_factor must be finite"),
+    ({"normalize.enable": pyneat.AutoFlag.On, "normalize.stddev": [1.0, 0.0, 1.0]},
+     "misconfig.option_out_of_range", "preprocess.normalize.stddev values must be > 0"),
+    ({"resize.shorter_side": 256}, "misconfig.pipeline_shape",
+     "preprocess.resize.shorter_side requires Crop and a size in 1..4096"),
+    ({"resize.mode": pyneat.ResizeMode.Crop, "resize.shorter_side": 4097},
+     "misconfig.option_out_of_range",
+     "preprocess.resize.shorter_side requires Crop and a size in 1..4096"),
+    ({"layout_convert.perm": [0, -1, 2]}, "misconfig.option_out_of_range",
+     "preprocess.layout_convert.perm must contain only non-negative axis indices"),
+    ({"layout_convert.perm": [0, 1, 1]}, "misconfig.option_out_of_range",
+     "preprocess.layout_convert.perm must not contain duplicate axis indices"),
+    ({"resize.interpolation": pyneat.ResizeInterpolation.Bicubic,
+      "resize.scaling_type": "NEAREST"}, "misconfig.pipeline_shape",
+     "preprocess.resize.interpolation conflicts with legacy scaling_type"),
+])
+def test_model_option_errors(settings, code, reason):
+  path = str(_strict_yolo_model_path())
+  options = pyneat.ModelOptions()
+  options.preprocess.kind = pyneat.InputKind.Image
+  for field, value in settings.items():
+    owner = options.preprocess
+    parts = field.split(".")
+    if len(parts) == 2:
+      owner = getattr(owner, parts[0])
+    setattr(owner, parts[-1], value)
+  with pytest.raises(pyneat.NeatError) as failure:
+    pyneat.Model(path, options)
+  _assert_option_error(failure.value, code, reason)
+
+
+def _yolo_image():
+  return pyneat.Tensor.from_numpy(np.zeros((480, 640, 3), np.uint8), copy=True,
+                                  image_format=pyneat.PixelFormat.RGB,
+                                  memory=pyneat.TensorMemory.DSP)
+
+
+@pytest.mark.parametrize("field,value,reason", [
+    ("last_stage_index", 99, "index out of range: requested=99 infer_size="),
+    ("last_stage_name", "no_such_stage", "by name='no_such_stage' infer_stages=["),
+    ("last_plugin_id", "no_such_plugin", "by plugin='no_such_plugin' infer_stages=["),
+    ("last_processor", "GPU", "by processor='GPU' infer_stages=["),
+    ("last_stage_index", 0, None),
+])
+def test_model_terminal_selection_on_first_run(field, value, reason):
+  options = pyneat.ModelOptions()
+  options.preprocess.kind = pyneat.InputKind.Image
+  options.preprocess.preset = pyneat.NormalizePreset.COCO_YOLO
+  setattr(options.inference_terminal, field, value)
+  model = pyneat.Model(str(_strict_yolo_model_path()), options)
+  frame = _yolo_image()
+  if reason is None:
+    assert model.run([frame], timeout_ms=30000)
+  else:
+    with pytest.raises(pyneat.NeatError) as failure:
+      model.run([frame], timeout_ms=30000)
+    _assert_option_error(failure.value, "misconfig.pipeline_shape", reason)
+
+
+def test_preproc_unsupported_output_dtype_boundaries():
+  managed = pyneat.PreprocOptions(_resnet_model_with_preproc())
+  assert pyneat.nodes.preproc(managed) is not None
+  managed.output_dtype = "INT9"
+  with pytest.raises(pyneat.NeatError) as failure:
+    pyneat.nodes.preproc(managed)
+  _assert_option_error(failure.value, "misconfig.pipeline_shape",
+                       "Preproc: unsupported output_dtype token 'INT9'")
+
+  standalone = pyneat.PreprocOptions()
+  standalone.input_img_type = "RGB"
+  standalone.output_dtype = "INT9"
+  standalone.tessellate = False
+  standalone.input_shape, standalone.output_shape = [480, 640, 3], [640, 640, 3]
+  standalone.scaled_width = standalone.scaled_height = 640
+  graph = pyneat.Graph()
+  graph.add(pyneat.nodes.input("in"))
+  graph.add(pyneat.nodes.preproc(standalone))
+  graph.add(pyneat.nodes.output("out"))
+  with pytest.raises(pyneat.NeatError) as failure:
+    graph.build([_yolo_image()])
+  assert failure.value.error_code == "misconfig.pipeline_shape"
+  assert "INT9" in str(failure.value)
+
+
 def test_model_runner_pull_returns_none_without_output():
   options = pyneat.ModelOptions()
   options.preprocess.kind = pyneat.InputKind.Tensor
@@ -1449,7 +1549,18 @@ def test_model_runner_pull_returns_none_without_output():
     assert runner.pull(timeout_ms=500) is None
     assert runner.push([frame])
     assert runner.pull(timeout_ms=30000) is not None
+    with pytest.raises(pyneat.NeatError) as count_failure:
+      runner.run([frame, frame], timeout_ms=30000)
+    _assert_option_error(count_failure.value, "misconfig.input_shape",
+                         "Model::Runner::run: expected exactly 1 ingress tensor inputs")
+    assert "got 2" in count_failure.value.repro_note
+    assert runner.run([frame], timeout_ms=30000)
     runner.close_input()
+    with pytest.raises(pyneat.NeatError) as closed_input:
+      runner.run([frame], timeout_ms=30000)
+    _assert_option_error(closed_input.value, "runtime.push",
+                         "Run::run: push returned false: Run::push: input is closed")
+    assert "[runtime.pull]" not in str(closed_input.value)
     assert runner.pull(timeout_ms=1000) is None
   finally:
     runner.close()
@@ -1545,6 +1656,39 @@ def test_missing_explicit_rtsp_caps_has_error_code(decoded, raw):
   with pytest.raises(pyneat.NeatError) as error:
     factory(options)
   assert error.value.error_code == "misconfig.caps"
+
+
+@pytest.mark.parametrize("decoded,settings,output_fps,reason", [
+    (False, {"source_fps": 30, "h264_fps": 25}, None, "source_fps conflicts with h264_fps"),
+    (True, {"source_fps": 30, "h264_fps": 25}, None, "source_fps conflicts with h264_fps"),
+    (True, {"source_fps": 30, "video_rate_fps": 15}, None,
+     "video_rate_fps requires use_videorate=true"),
+    (True, {"use_videorate": True, "fallback_h264_fps": -1}, None,
+     "use_videorate requires video_rate_fps or source_fps"),
+    (True, {"source_fps": 30}, 25,
+     "output_caps.fps conflicts with source_fps; use video_rate_fps for rate conversion"),
+    (True, {"source_fps": 30, "use_videorate": True, "video_rate_fps": 15}, 25,
+     "output_caps.fps conflicts with video_rate_fps"),
+])
+def test_rtsp_fps_errors(decoded, settings, output_fps, reason):
+  if decoded:
+    options = pyneat.RtspDecodedInputOptions()
+    factory = pyneat.groups.rtsp_decoded_input
+    group = "RtspDecodedInput"
+  else:
+    options = pyneat.RtspEncodedInputOptions()
+    factory = pyneat.groups.rtsp_encoded_input
+    group = "RtspEncodedInput"
+  options.url = "rtsp://127.0.0.1:1/stream"
+  assert isinstance(factory(options), pyneat.Graph)
+  for field, value in settings.items():
+    setattr(options, field, value)
+  if output_fps is not None:
+    options.output_caps.enable = True
+    options.output_caps.fps = output_fps
+  with pytest.raises(pyneat.NeatError) as failure:
+    factory(options)
+  _assert_option_error(failure.value, "misconfig.caps", f"{group}: {reason}")
 
 
 def test_graph_describe_backend_includes_preproc_stage():
@@ -1815,6 +1959,7 @@ def test_error_code_constants_present():
     "ERROR_PLUGIN_MISSING": "build.plugin_missing",
     "ERROR_PROPERTY_INVALID": "build.property_invalid",
     "ERROR_RUNTIME_PULL": "runtime.pull",
+    "ERROR_RUNTIME_PUSH": "runtime.push",
     "ERROR_RUNTIME_ELEMENT_FAILED": "runtime.element_failed",
     "ERROR_OUTPUT_TIMEOUT": "runtime.output_timeout",
     "ERROR_UNEXPECTED_EOS": "runtime.unexpected_eos",
@@ -2407,11 +2552,15 @@ def test_sima_encode_and_sender_options(codec):
     assert sender.rtp.payload_type == 26
     assert 'enc-bitrate=' not in text
     encode.gop_length = 0
-    with pytest.raises(ValueError, match='MJPEG'):
+    with pytest.raises(pyneat.NeatError) as failure:
       pyneat.nodes.sima_encode(encode)
+    _assert_option_error(failure.value, "misconfig.option_out_of_range",
+                         "SimaEncode: MJPEG does not accept bitrate")
     sender.encoder.bitrate_kbps = 3000
-    with pytest.raises(ValueError, match='MJPEG'):
+    with pytest.raises(pyneat.NeatError) as failure:
       pyneat.groups.video_sender(sender)
+    _assert_option_error(failure.value, "misconfig.option_out_of_range",
+                         "VideoSender: MJPEG does not accept legacy video encoder overrides")
   else:
     changed = pyneat.VideoSenderEncoderOptions()
     changed.bitrate_kbps, changed.profile, changed.level = 3000, 'main', '4.1'
@@ -2420,8 +2569,79 @@ def test_sima_encode_and_sender_options(codec):
     assert 'enc-bitrate=3000' in text and 'enc-profile=main' in text
     assert 'enc-level=4.1' in text and text.count('neatencoderinput') == 1
     encode.quality = 80
-    with pytest.raises(ValueError, match='quality'):
+    with pytest.raises(pyneat.NeatError) as failure:
       pyneat.nodes.sima_encode(encode)
+    _assert_option_error(failure.value, "misconfig.option_out_of_range",
+                         "SimaEncode: quality applies only to MJPEG")
+
+
+def test_shared_encoder_option_errors():
+  encode = pyneat.SimaEncodeOptions()
+  encode.num_buffers = 21
+  for factory in (pyneat.nodes.sima_encode, pyneat.VideoSenderOptions.from_raw):
+    with pytest.raises(pyneat.NeatError) as failure:
+      factory(encode)
+    _assert_option_error(failure.value, "misconfig.option_out_of_range",
+                         "SimaEncode: num_buffers must be -1 or within 1..20")
+  encode.num_buffers = 20
+  sender = pyneat.VideoSenderOptions.from_raw(encode)
+  assert "num-output-buffers=20" in pyneat.groups.video_sender(sender).describe_backend()
+  sender.encoder.level = "3.1"
+  with pytest.raises(pyneat.NeatError) as failure:
+    pyneat.groups.video_sender(sender)
+  _assert_option_error(failure.value, "misconfig.option_out_of_range",
+                       "SimaEncode: H.264 level must be")
+
+
+def test_strict_encoder_input_requires_h264():
+  encode = pyneat.SimaEncodeOptions()
+  encode.type = pyneat.SimaEncodeType.H265
+  encode.input_policy = pyneat.EncoderInputPolicy.RequireDirect
+  with pytest.raises(pyneat.NeatError) as failure:
+    pyneat.nodes.sima_encode(encode)
+  _assert_option_error(failure.value, "misconfig.pipeline_shape",
+                       "Strict encoder color signaling currently supports H.264 only")
+  with pytest.raises(pyneat.NeatError) as failure:
+    pyneat.groups.video_sender(pyneat.VideoSenderOptions.from_raw(encode))
+  _assert_option_error(failure.value, "misconfig.pipeline_shape",
+                       "Strict VideoSender currently supports H.264 only")
+
+
+@pytest.mark.parametrize("payload_type", [-1, 128])
+def test_video_sender_rejects_rtp_payload_type(payload_type):
+  sender = pyneat.VideoSenderOptions.passthrough(pyneat.RtspCodec.H264)
+  sender.rtp.payload_type = payload_type
+  with pytest.raises(pyneat.NeatError) as failure:
+    pyneat.groups.video_sender(sender)
+  _assert_option_error(failure.value, "misconfig.option_out_of_range",
+                       "VideoSender: RTP payload_type must be within 0..127")
+
+
+@pytest.mark.parametrize("fields,code,reason", [
+    ({"source_fps": 25, "dec_fps": 30}, "misconfig.caps",
+     "HttpMjpegDecodedInput: source_fps conflicts with dec_fps"),
+    ({"source_fps": 25, "video_rate_fps": 15}, "misconfig.caps",
+     "HttpMjpegDecodedInput: video_rate_fps requires use_videorate=true"),
+    ({"source_fps": 25, "output_caps.enable": True, "output_caps.fps": 15}, "misconfig.caps",
+     "HttpMjpegDecodedInput: output_caps.fps conflicts with source_fps"),
+    ({"use_videorate": True}, "misconfig.caps",
+     "HttpMjpegDecodedInput: use_videorate requires video_rate_fps or source_fps"),
+    ({"source_fps": 25, "use_videorate": True, "video_rate_fps": 15, "output_caps.enable": True,
+      "output_caps.fps": 10}, "misconfig.caps",
+     "HttpMjpegDecodedInput: output_caps.fps conflicts with video_rate_fps"),
+    ({}, "misconfig.caps", "HttpMjpegDecodedInput: source_fps is required"),
+    ({"url": "", "source_fps": 25}, "misconfig.option_out_of_range",
+     "HttpSource: location must not be empty"),
+])
+def test_http_mjpeg_option_errors(fields, code, reason):
+  opt = pyneat.HttpMjpegDecodedInputOptions()
+  opt.url = "http://example.local/mjpeg"
+  for path, value in fields.items():
+    owner, _, name = path.rpartition(".")
+    setattr(getattr(opt, owner) if owner else opt, name, value)
+  with pytest.raises(pyneat.NeatError) as failure:
+    pyneat.groups.http_mjpeg_decoded_input(opt)
+  _assert_option_error(failure.value, code, reason)
 
 
 def test_sima_decode_rejects_unknown_decoder_tuning():
@@ -2443,9 +2663,13 @@ def test_rtsp_reconnect_configuration():
     options.reconnect_attempts = 3
     assert isinstance(factory(options), pyneat.Graph)
     options.reconnect_interval_sec = -1
-    with pytest.raises(ValueError, match="reconnect_interval_sec"):
+    with pytest.raises(pyneat.NeatError) as failure:
       factory(options)
+    _assert_option_error(failure.value, "misconfig.option_out_of_range",
+                         "RTSPInput: reconnect_interval_sec must be nonnegative")
   assert pyneat.nodes.rtsp_input("rtsp://example/camera", reconnect_interval_sec=10,
                                 reconnect_attempts=2) is not None
-  with pytest.raises(ValueError, match="reconnect_attempts"):
+  with pytest.raises(pyneat.NeatError) as failure:
     pyneat.nodes.rtsp_input("rtsp://example/camera", reconnect_attempts=-2)
+  _assert_option_error(failure.value, "misconfig.option_out_of_range",
+                       "RTSPInput: reconnect_attempts must be -1 or nonnegative")

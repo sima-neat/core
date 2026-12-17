@@ -2808,7 +2808,7 @@ static std::size_t resolve_terminal_index_or_throw(const std::vector<ExecutionSt
       std::ostringstream msg;
       msg << "Inference terminal policy index out of range: requested=" << idx
           << " infer_size=" << infer_seq.size();
-      throw std::runtime_error(msg.str());
+      pipeline_internal::error_util::throw_session_error(error_codes::kPipelineShape, msg.str());
     }
     return idx;
   }
@@ -2822,7 +2822,7 @@ static std::size_t resolve_terminal_index_or_throw(const std::vector<ExecutionSt
     std::ostringstream msg;
     msg << "Inference terminal policy could not resolve terminal stage by name='" << want
         << "' infer_stages=[" << infer_stage_summary(infer_seq) << "]";
-    throw std::runtime_error(msg.str());
+    pipeline_internal::error_util::throw_session_error(error_codes::kPipelineShape, msg.str());
   }
 
   if (policy.last_plugin_id.has_value()) {
@@ -2834,7 +2834,7 @@ static std::size_t resolve_terminal_index_or_throw(const std::vector<ExecutionSt
     std::ostringstream msg;
     msg << "Inference terminal policy could not resolve terminal stage by plugin='"
         << *policy.last_plugin_id << "' infer_stages=[" << infer_stage_summary(infer_seq) << "]";
-    throw std::runtime_error(msg.str());
+    pipeline_internal::error_util::throw_session_error(error_codes::kPipelineShape, msg.str());
   }
 
   if (policy.last_processor.has_value()) {
@@ -2848,7 +2848,7 @@ static std::size_t resolve_terminal_index_or_throw(const std::vector<ExecutionSt
     std::ostringstream msg;
     msg << "Inference terminal policy could not resolve terminal stage by processor='"
         << *policy.last_processor << "' infer_stages=[" << infer_stage_summary(infer_seq) << "]";
-    throw std::runtime_error(msg.str());
+    pipeline_internal::error_util::throw_session_error(error_codes::kPipelineShape, msg.str());
   }
 
   if (policy.mla_only) {
@@ -2859,7 +2859,7 @@ static std::size_t resolve_terminal_index_or_throw(const std::vector<ExecutionSt
     std::ostringstream msg;
     msg << "Inference terminal policy could not resolve last MLA stage" << " infer_stages=["
         << infer_stage_summary(infer_seq) << "]";
-    throw std::runtime_error(msg.str());
+    pipeline_internal::error_util::throw_session_error(error_codes::kPipelineShape, msg.str());
   }
 
   throw std::runtime_error(

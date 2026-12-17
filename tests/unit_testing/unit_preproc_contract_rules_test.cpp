@@ -5,9 +5,13 @@
 #include "model/internal/ModelInternal.h"
 #endif
 #include "model_archive_fixture_utils.h"
+#include "nodes/common/Output.h"
 #include "nodes/groups/ModelGroups.h"
+#include "nodes/io/Input.h"
 #include "nodes/sima/Preproc.h"
 #include "nodes/sima/Quant.h"
+#include "pipeline/ErrorCodes.h"
+#include "pipeline/Graph.h"
 #include "pipeline/internal/contract/ContractCompiler.h"
 #include "pipeline/internal/sima/CompiledProcessCvuContractQuery.h"
 #include "pipeline/internal/sima/ContractRender.h"
@@ -689,6 +693,37 @@ RUN_TEST(
                            "Quant(Model) should fail when route omits Quant stage");
         }
         require(threw, "Quant(Model) must hard fail when route has no Quant stage");
+      }
+
+      {
+        const auto fixture = make_preproc_fixture("preproc_unsupported_dtype");
+        Model::Options model_opt;
+        model_opt.preprocess.kind = InputKind::Image;
+        model_opt.preprocess.enable = AutoFlag::On;
+        model_opt.preprocess.color_convert.input_format = PreprocessColorFormat::RGB;
+        Model model(fixture.tar_path, model_opt);
+        PreprocOptions managed(model);
+        require(nodes::Preproc(managed) != nullptr, "model's output dtype must remain accepted");
+        managed.output_dtype = "INT9";
+        require_neat_error(
+            [&] { (void)nodes::Preproc(managed); }, error_codes::kPipelineShape,
+            "[misconfig.pipeline_shape] Preproc: unsupported output_dtype token 'INT9'",
+            "Preproc: unsupported output_dtype token 'INT9'");
+
+        PreprocOptions standalone;
+        standalone.input_img_type = "RGB";
+        standalone.output_dtype = "INT9";
+        standalone.tessellate = false;
+        standalone.set_input_shape({48, 64, 3});
+        standalone.set_output_shape({640, 640, 3});
+        standalone.scaled_width = standalone.scaled_height = 640;
+        Graph graph;
+        graph.add(nodes::Input("in"));
+        graph.add(nodes::Preproc(standalone));
+        graph.add(nodes::Output("out"));
+        cv::Mat image(48, 64, CV_8UC3, cv::Scalar(20, 40, 60));
+        require_neat_error([&] { (void)graph.build(std::vector<cv::Mat>{image}); },
+                           error_codes::kPipelineShape, "INT9");
       }
 
       {
