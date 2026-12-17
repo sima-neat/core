@@ -128,7 +128,7 @@ struct Published {
 // One rule for absent, valid and malformed transforms. An all-zero matrix is the compact form of
 // "no affine published"; facts that carry only dimensions serialize a default identity instead.
 // Strict profiles and off-center letterboxes confirm an identity by its source rectangle
-// (boxdecode_identity_confirmed); other frames, as on develop, by the whole image at the origin.
+// (boxdecode_identity_confirmed); other frames by the whole image at the origin.
 enum class AffineState { Absent, Present, Malformed };
 // The published resize mode; without one, a strict profile reads the decoder's.
 bool crop_frame(const Geometry& geometry, const BoxDecodeGeometryOptions& options) {
@@ -436,7 +436,7 @@ void attach_boxdecode_geometry_resolver(KernelStageRecipe& recipe, std::size_t m
                  return invalid("preprocess destination dimensions differ from the checked model");
                if (geometry.transform || geometry.width || geometry.height) {
                  // Strict: a head without an affine beside a whole-frame transform of the same
-                 // placement is one whole frame, as on develop.
+                 // placement is one whole frame.
                  const bool whole_pair =
                      options.strict_identity && (!selected.transform || !geometry.transform) &&
                      !authority.partial && !geometry.partial && authority.width == geometry.width &&
