@@ -770,6 +770,28 @@ class InputContracts(unittest.TestCase):
     for text in ("artifacts.neat.sima.ai", "daily-platform-images", "driver-installation"):
       self.assertNotIn(text, section)
 
+  def test_offline_docs_check_the_card_link_after_the_platform_package(self):
+    # The card link needs the Platform package's network driver and a power cycle,
+    # after which the host package is installed from a new PowerShell window.
+    pages = [ROOT / "docs/getting-started/neat-library/pcie-host.mdx", *sorted(
+        (ROOT / "website/i18n").glob(
+            "*/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx"))]
+    self.assertEqual(len(pages), 5)
+    for path in pages:
+      with self.subTest(page=path.relative_to(ROOT).as_posix()):
+        page = path.read_text(encoding="utf-8")
+        section = page[page.index("{#offline-installation-windows}"):]
+        section = section[:section.index("\n## ")]
+        step_3, step_4 = section.index("\n### 3."), section.index("\n### 4.")
+        order = [section.index(text, step_3) for text in (
+            "`install.bat`", "`N`", "Test-Connection -ComputerName 10.0.0.2 -Count 1")]
+        self.assertEqual(order, sorted(order))
+        self.assertLess(order[-1], step_4)
+        install = section[step_4:section.index("& $cli install -m .\\metadata.json")]
+        self.assertIn("Set-Location .\\neat-pcie-offline-installer-*\\neat-offline\n", install)
+        self.assertIn('$cli = "$env:USERPROFILE\\.sima-cli-env\\Scripts\\sima-cli.exe"\n',
+                      install)
+
   def test_install_guide_uses_the_bundle_paths(self):
     guide = (OFFLINE.OFFLINE / "WINDOWS_INSTALL.md").read_text(encoding="utf-8")
     for text in (r"--find-links .\sima-cli --require-hashes -r .\sima-cli\requirements.txt",

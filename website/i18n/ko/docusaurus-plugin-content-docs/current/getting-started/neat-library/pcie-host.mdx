@@ -361,7 +361,6 @@ Windows 패키지는 Windows 11 x64 호스트에 Neat PCIe 호스트 패키지�
 Neat를 설치하기 전에 다음 작업을 완료하세요:
 
 - 온라인 Windows 설치에서 설명한 대로 보안 부팅을 끄고 테스트 서명 모드를 켜세요. 2단계와 3단계에서 다운로드하여 설치하는 SiMa Platform 3.0 Windows 드라이버 패키지에는 테스트 서명된 네트워크 어댑터 드라이버 SiMaNetAdapter가 포함되어 있습니다. Windows는 이 설정에서만 이 드라이버를 로드합니다. 오프라인 패키지에는 Platform 패키지가 포함되어 있지 않습니다.
-- 호스트가 PCIe 네트워크 링크를 통해 각 카드에 연결되는지 확인하세요.
 - 각 카드의 `sima` 계정 암호를 준비하세요.
 
 ### 2. 패키지 다운로드
@@ -402,13 +401,21 @@ $cli = "$env:USERPROFILE\.sima-cli-env\Scripts\sima-cli.exe"
 
 `neat-offline` 폴더에는 이 단계와 PowerShell에서 `py`를 찾지 못할 때의 조치를 설명하는 `INSTALL.md`도 있습니다.
 
-마지막으로 Platform 패키지를 설치합니다. 복사한 `pcie-offline\platform` 폴더에서 관리자 권한으로 시작한 명령 프롬프트로 `install.bat`을 실행하세요.
+마지막으로 Platform 패키지를 설치합니다. 복사한 `pcie-offline\platform` 폴더에서 관리자 권한으로 시작한 명령 프롬프트로 `install.bat`을 실행하세요. 설치 프로그램이 다시 시작할지 물으면 `N`을 입력하세요. PC를 종료한 다음 전원을 켜세요.
+
+그런 다음 호스트가 PCIe 네트워크 링크를 통해 카드에 연결되는지 확인하세요. 다른 카드에는 해당 주소 `10.0.N.2`를 사용하세요:
+
+```powershell
+Test-Connection -ComputerName 10.0.0.2 -Count 1
+```
 
 ### 4. 설치 및 결과 확인
 
-같은 `neat-offline` 폴더에서 다음 명령을 실행하세요:
+복사한 `pcie-offline` 폴더에서 관리자가 아닌 평소 사용하는 사용자로 PowerShell을 여세요. `neat-offline` 폴더로 이동하고 `$cli`를 다시 설정한 다음 설치하세요:
 
 ```powershell
+Set-Location .\neat-pcie-offline-installer-*\neat-offline
+$cli = "$env:USERPROFILE\.sima-cli-env\Scripts\sima-cli.exe"
 & $cli install -m .\metadata.json
 ```
 

@@ -416,7 +416,6 @@ Complete these tasks before you install Neat:
   steps 2 and 3 download and install, contains a test-signed network adapter
   driver, SiMaNetAdapter. Windows loads it only with these settings. The
   offline package does not contain the Platform package.
-- Check that the host reaches each card over the PCIe network link.
 - Have the password of each card's `sima` account available.
 
 ### 2. Download the package
@@ -472,13 +471,25 @@ The `neat-offline` folder also holds `INSTALL.md`, which describes these steps
 and what to do if PowerShell does not find `py`.
 
 Last, install the Platform package: in the copied `pcie-offline\platform`
-folder, run `install.bat` from a Command Prompt started as administrator.
+folder, run `install.bat` from a Command Prompt started as administrator. When
+the installer asks to restart, answer `N`. Shut the PC down, then power it on.
+
+Then check that the host reaches the card over the PCIe network link. For
+another card, use its address, `10.0.N.2`:
+
+```powershell
+Test-Connection -ComputerName 10.0.0.2 -Count 1
+```
 
 ### 4. Install and check the results
 
-Run this command in the same `neat-offline` folder:
+Open PowerShell as your usual user, not as administrator, in the copied
+`pcie-offline` folder. Open the `neat-offline` folder, set `$cli` again, and
+install:
 
 ```powershell
+Set-Location .\neat-pcie-offline-installer-*\neat-offline
+$cli = "$env:USERPROFILE\.sima-cli-env\Scripts\sima-cli.exe"
 & $cli install -m .\metadata.json
 ```
 

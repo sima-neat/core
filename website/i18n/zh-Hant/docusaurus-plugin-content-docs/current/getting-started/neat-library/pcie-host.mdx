@@ -360,7 +360,6 @@ Windows 套件會在 Windows 11 x64 主機上安裝 Neat PCIe 主機套件。接
 安裝 Neat 之前，請完成下列工作：
 
 - 依照線上 Windows 安裝的說明，關閉安全開機並開啟測試簽章模式。步驟 2 和 3 下載並安裝的 SiMa Platform 3.0 Windows 驅動程式套件，包含經過測試簽章的網路介面卡驅動程式 SiMaNetAdapter。Windows 只有在這些設定下才會載入它。離線套件不包含 Platform 套件。
-- 確認主機可透過 PCIe 網路連結連上每張卡片。
 - 準備好每張卡片 `sima` 帳戶的密碼。
 
 ### 2. 下載套件
@@ -401,13 +400,21 @@ $cli = "$env:USERPROFILE\.sima-cli-env\Scripts\sima-cli.exe"
 
 `neat-offline` 資料夾中也有 `INSTALL.md`，其中說明這些步驟，以及 PowerShell 找不到 `py` 時的處理方式。
 
-最後安裝 Platform 套件：在複製的 `pcie-offline\platform` 資料夾中，從以系統管理員身分啟動的命令提示字元執行 `install.bat`。
+最後安裝 Platform 套件：在複製的 `pcie-offline\platform` 資料夾中，從以系統管理員身分啟動的命令提示字元執行 `install.bat`。當安裝程式詢問是否重新啟動時，請回答 `N`。將電腦關機，然後再開機。
+
+接著確認主機可透過 PCIe 網路連結連上卡片。若是其他卡片，請使用其位址 `10.0.N.2`：
+
+```powershell
+Test-Connection -ComputerName 10.0.0.2 -Count 1
+```
 
 ### 4. 安裝並檢查結果
 
-在同一個 `neat-offline` 資料夾中執行下列指令：
+請以平常使用的使用者身分（而非系統管理員）在複製的 `pcie-offline` 資料夾中開啟 PowerShell。開啟 `neat-offline` 資料夾，再次設定 `$cli`，然後安裝：
 
 ```powershell
+Set-Location .\neat-pcie-offline-installer-*\neat-offline
+$cli = "$env:USERPROFILE\.sima-cli-env\Scripts\sima-cli.exe"
 & $cli install -m .\metadata.json
 ```
 
