@@ -1035,6 +1035,35 @@ void roi_whole_frame_carriers() {
     }
 }
 
+// Pose with an explicit Crop and GstSimaMeta without a resize mode: the decoder's Crop still needs
+// the canvas to confirm an identity, and reads the canvas from resized_*.
+void roi_crop_without_mode() {
+  const auto pose = BoxDecodeType::YoloV26Pose;
+  auto run = admit_ingress(known_point_heads(pose), crop_seed(640, 640, 640, 640, 0.),
+                           {640, 640, 0, 0, ResizeMode::Crop}, ResizeMode::Crop);
+  const auto frame = [](int source, int scaled, bool canvas, double scale, double offset) {
+    return sima_meta_carrier([=](GstStructure* meta) {
+      gst_structure_set(meta, "preproc_original_width", G_TYPE_INT, source,
+                        "preproc_original_height", G_TYPE_INT, source, "preproc_scaled_width",
+                        G_TYPE_INT, scaled, "preproc_scaled_height", G_TYPE_INT, scaled, nullptr);
+      if (canvas)
+        gst_structure_set(meta, "preproc_resized_width", G_TYPE_INT, 640,
+                          "preproc_resized_height", G_TYPE_INT, 640, nullptr);
+      set_sima_affine(meta, scale, offset, offset);
+    });
+  };
+  require(is_error(select_frame(*run, frame(640, 640, false, 1., 0.).get())),
+          "a Crop identity without a canvas or resize mode was decoded");
+  // 2560x2560 resized to 1280x1280, then the centre 640x640 cropped: source = model * 2 + 640.
+  auto selected = select_frame(*run, frame(2560, 1280, true, 2., 640.).get());
+  if (const auto* error = std::get_if<c::Error>(&selected))
+    throw std::runtime_error("a Crop through a virtual resize without a mode was refused: " +
+                             error->message);
+  expect_box(execute_roi(*run, std::get<c::PreparedSelection>(selected),
+                         [pose](auto& inputs) { fill_known_point(pose, inputs); }),
+             {1, 1272, 1272, 32, 32}, "a Crop through a virtual resize without a mode");
+}
+
 void roi_auxiliary_variants(CompiledBoxDecodeContract heads) {
   heads = roi_heads(std::move(heads));
   const BoxDecodeGeometryOptions geometry{640, 640, 0, 0, ResizeMode::Letterbox};
@@ -1204,5 +1233,6 @@ void roi_affine_geometry() {
   roi_explicit_size_image_transform();
   roi_bookkeeping_carrier();
   roi_whole_frame_carriers();
+  roi_crop_without_mode();
   roi_invalid_transform();
 }

@@ -129,8 +129,13 @@ struct Published {
 // sits at the canvas origin (a 640x360 frame at (0, 0) on a 640x640 canvas). Strict profiles and
 // off-center letterboxes check every identity (boxdecode_identity_confirmed).
 enum class AffineState { Absent, Present, Malformed };
+// The published resize mode; without one, a strict profile reads the decoder's.
+bool crop_frame(const Geometry& geometry, const BoxDecodeGeometryOptions& options) {
+  return geometry.resize == "crop" ||
+         (options.strict_identity && geometry.resize.empty() && options.resize == ResizeMode::Crop);
+}
 AffineState classify_affine(const Published& frame, const Geometry& geometry, bool affine_optional,
-                            bool strict) {
+                            bool strict, bool crop = false) {
   constexpr std::array<double, 6> identity{1., 0., 0., 0., 1., 0.};
   if (frame.affine_error)
     return AffineState::Malformed;
@@ -141,7 +146,7 @@ AffineState classify_affine(const Published& frame, const Geometry& geometry, bo
   if (strict || geometry.off_center)
     return boxdecode_identity_confirmed({geometry.width, geometry.height, geometry.placed,
                                          geometry.model_width, geometry.model_height,
-                                         frame.source_rect, frame.roi, geometry.resize == "crop"},
+                                         frame.source_rect, frame.roi, crop},
                                         strict)
                ? AffineState::Present
                : AffineState::Absent;
@@ -169,8 +174,8 @@ std::optional<rt::Error> interpret(const Published& frame, Geometry& geometry,
   geometry.roi_ambiguous =
       geometry.roi_list && (!frame.capacity || *frame.capacity != 1 || !frame.valid_rois);
   geometry.roi_empty = geometry.roi_list && !geometry.roi_ambiguous && *frame.valid_rois != 1;
-  const auto state =
-      classify_affine(frame, geometry, options.frame_affine_optional, options.strict_identity);
+  const auto state = classify_affine(frame, geometry, options.frame_affine_optional,
+                                     options.strict_identity, crop_frame(geometry, options));
   geometry.affine = frame.matrix;
   // The full-frame guard reads dimensions-only metadata by the same rule, whatever the profile.
   if (options.full_frame_only || options.strict_identity)
@@ -353,7 +358,7 @@ rt::Result<Geometry> read_geometry(GstBuffer* buffer, const BoxDecodeGeometryOpt
     // PreprocessRuntimeMeta::resized_* is the size before padding (Core's own projection writes
     // the canvas there and the placed image in scaled_*). The model canvas is the placed image
     // plus its pads, as compile_boxdecode_kernel() computes it; a crop publishes its canvas.
-    const bool crop = geometry.resize == "crop";
+    const bool crop = crop_frame(geometry, options);
     geometry.model_width = crop ? resized_width : static_cast<int>(geometry.canvas_width);
     geometry.model_height = crop ? resized_height : static_cast<int>(geometry.canvas_height);
   }
