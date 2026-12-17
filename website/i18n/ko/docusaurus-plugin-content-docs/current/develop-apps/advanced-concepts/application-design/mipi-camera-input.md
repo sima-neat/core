@@ -81,7 +81,7 @@ gst-launch-1.0 -e libcamerasrc ! \
 cam -c "$CAMERA" --list-controls
 </ShellCommand>
 
-그런 다음 [CameraInput 카메라 제어](/reference/nodes/camera-input#camera-controls)에 설명된 대로 `CameraInputOptions`에서 설정하십시오. 이 페이지에는 두 카메라의 측정 결과도 나와 있습니다. 제어는 그래프가 시작될 때 적용되며, 그래프가 실행되는 동안 Neat는 이를 변경하거나 다시 읽을 수 없습니다. 시작 후 밝기가 안정될 때까지 약 2초를 기다리십시오.
+그런 다음 [CameraInput 카메라 제어](/reference/nodes/camera-input#camera-controls)에 설명된 대로 `CameraInputOptions`에서 설정하십시오. 이 페이지에는 두 카메라의 측정 결과도 나와 있습니다. 제어는 그래프가 시작될 때 적용되며, 그래프가 실행되는 동안 Neat는 이를 변경하거나 다시 읽을 수 없습니다. 자동 노출이 꺼져 있으면 처음 프레임은 값이 적용되기 전에 나올 수 있고, 그 뒤에도 밝기가 계속 바뀔 수 있습니다. 측정한 카메라에서는 밝기를 믿기 전에 시작 후 약 2초를 기다리십시오.
 
 ## 원시 MLA 연기 그래프를 생성합니다.
 

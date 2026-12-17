@@ -81,7 +81,7 @@ If you plan to fix exposure, gain or white balance, list the controls the camera
 cam -c "$CAMERA" --list-controls
 </ShellCommand>
 
-Then set them in `CameraInputOptions` as described in [CameraInput camera controls](/reference/nodes/camera-input#camera-controls), which also lists how two cameras responded. The controls apply when the graph starts; Neat cannot change them or read them back while the graph runs. Allow about two seconds after the start for the brightness to settle.
+Then set them in `CameraInputOptions` as described in [CameraInput camera controls](/reference/nodes/camera-input#camera-controls), which also lists how two cameras responded. The controls apply when the graph starts; Neat cannot change them or read them back while the graph runs. With automatic exposure off, the first frames can come before the values apply and the brightness can keep changing after that; on the measured cameras, allow about two seconds after the start before you rely on it.
 
 ## Build a raw MLA smoke graph
 

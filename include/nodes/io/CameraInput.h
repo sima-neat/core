@@ -62,16 +62,15 @@ struct CameraInputOptions {
   /// Exposure time in microseconds, positive (libcamerasrc `exposure-time`). Requires
   /// auto_exposure = false.
   std::optional<std::int32_t> exposure_time_us = std::nullopt;
-  /// Sensor gain as a multiplier (2 doubles the signal), at least 1 as libcamera's AnalogueGain
-  /// requires (libcamerasrc `analogue-gain`). Requires auto_exposure = false. A Modalix camera
-  /// limits it to the sensor's maximum and ignores values of 254 or more.
+  /// Analogue gain as a multiplier (2 requests twice the signal of 1), at least 1 as libcamera's
+  /// AnalogueGain requires (libcamerasrc `analogue-gain`). Requires auto_exposure = false. The
+  /// camera may round or limit it; the reference page lists measured limits.
   std::optional<float> analogue_gain = std::nullopt;
-  /// Sensor digital gain as a multiplier, at least 1, the minimum the Modalix camera reports
-  /// (libcamerasrc `digital-gain`). Requires auto_exposure = false. A sensor without digital gain
-  /// ignores it; a Modalix camera ignores values of 254 or more.
+  /// Digital gain, at least 1, the minimum the Modalix camera reports (libcamerasrc
+  /// `digital-gain`). Requires auto_exposure = false. A sensor without digital gain may ignore it.
   std::optional<float> digital_gain = std::nullopt;
-  /// Red (first) and blue (second) gains, nonnegative (libcamerasrc `colour-gains`); on a Modalix
-  /// camera 256 is a gain of 1 and 0 removes the channel. Requires auto_white_balance = false.
+  /// Red (first) and blue (second) gains, nonnegative (libcamerasrc `colour-gains`); a Modalix
+  /// camera reports 0 to 4095 with a default of 256. Requires auto_white_balance = false.
   std::optional<std::pair<float, float>> color_gains = std::nullopt;
 };
 

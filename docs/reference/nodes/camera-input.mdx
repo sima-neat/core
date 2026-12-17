@@ -118,9 +118,9 @@ node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)
 | `auto_exposure` | unset | `true` or `false` turns automatic exposure and gain on or off. Unset leaves libcamera's behavior. |
 | `auto_white_balance` | unset | `true` or `false` turns automatic white balance on or off. Unset leaves libcamera's behavior. |
 | `exposure_time_us` | unset | Exposure time in microseconds, greater than `0`. Requires `auto_exposure = false`. |
-| `analogue_gain` | unset | Sensor gain as a multiplier, at least `1`: `2` doubles the signal. Requires `auto_exposure = false`. |
-| `digital_gain` | unset | Sensor digital gain as a multiplier, at least `1`. A sensor without digital gain ignores it. Requires `auto_exposure = false`. |
-| `color_gains` | unset | Red and blue gains, in that order, `0` or more. On a Modalix camera `256` is a gain of 1. Requires `auto_white_balance = false`. |
+| `analogue_gain` | unset | Analogue gain as a multiplier, at least `1`, as libcamera defines it: `2` requests twice the signal of `1`. Requires `auto_exposure = false`. |
+| `digital_gain` | unset | Digital gain, at least `1`, the minimum the Modalix camera reports. Requires `auto_exposure = false`. |
+| `color_gains` | unset | Red and blue gains, in that order, `0` or more. A Modalix camera reports `0` to `4095` with a default of `256`. Requires `auto_white_balance = false`. |
 
 `capture_buffer_count` is an argument to `CameraInputWithCaptureBuffers`, not a
 `CameraInputOptions` field. It defaults to `0`, which preserves the camera
@@ -133,7 +133,7 @@ The six camera control fields are optional. With all six controls unset, Neat le
 
 A manual value needs its automatic mode switched off in the same options: `exposure_time_us`, `analogue_gain` and `digital_gain` require `auto_exposure = false`, and `color_gains` requires `auto_white_balance = false`. The Modalix camera reads these values only while their automatic mode is off, so Neat refuses a value whose automatic mode is unset or `true` instead of turning the mode off for you. The two families are independent: you can fix the white balance and keep automatic exposure.
 
-The controls apply when the graph starts. Neat cannot change them while the graph runs, and it cannot read back the exposure time or gains the camera uses. An unset field adds no setting. Switching `auto_exposure` off does not keep the values automatic exposure chose: an unset exposure time or gain takes a fixed value of the camera (on the cameras measured below, a gain of 1 and an exposure time of about 0.1 ms). For repeatable images, set every value you need. The first frames after the start come before the requested values apply, and the brightness keeps settling for about two seconds after that; skip those frames if they matter.
+The controls apply when the graph starts. Neat cannot change them while the graph runs, and it cannot read back the exposure time or gains the camera uses. An unset field adds no setting. Switching `auto_exposure` off does not keep the values automatic exposure chose: an unset exposure time or gain takes a fixed value of the camera (on the cameras measured below, a gain of 1 and an exposure time of about 0.1 ms). For repeatable images, set every value you need. The first frames after the start can come before the requested values apply, and with `auto_exposure = false` the brightness can keep changing after that: on the cameras measured below, allow about two seconds before you rely on it.
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -177,17 +177,20 @@ In Python, assign `None` to a field to unset it again.
 Neat passes each value unchanged to the `libcamerasrc` property of the same meaning (`ae-enable`, `awb-enable`, `exposure-time`, `analogue-gain`, `digital-gain` and `colour-gains`). Neat checks only that values are finite, that the exposure time is positive, that both gains are at least `1` and that colour gains are not negative. The analogue gain minimum is libcamera's definition of the control; the digital gain minimum is the one the Modalix camera reports. The values are requests to the camera, not guarantees:
 
 - Neat does not convert values. A Modalix camera reports analogue and digital gain from `1` to `1024` (default `1`) and red and blue gains from `0` to `4095` (default `256`). The example values lie inside these ranges and are not a recommendation.
-- The camera rounds a value to its own steps and limits it to what the sensor supports, without a warning.
+- A red or blue gain of `0` is passed on as is; it does not switch automatic white balance back on.
+- The camera can round a value to its own steps and limit it to what the sensor supports, without a warning.
 - A camera that does not support a control ignores it. `libcamerasrc` logs a warning that shows only with `GST_DEBUG=2` or higher, and Neat does not report it as an error: a graph that builds and runs does not show that the camera accepted the controls.
 
-Measured on a Platform 3.1.0 development build with an OmniVision OG05C10 and a Sony IMX568 camera, 1920x1080 NV12 at 30 fps:
+Measured on a Platform 3.1.0 development build (build 3120, libcamera 0.7.2) with an OmniVision OG05C10 and a Sony IMX568 camera, 1920x1080 NV12 requested at 30 fps:
 
-- Exposure time: the sensor signal is proportional to the time. The longest time applied was 7851 µs on the OG05C10 and 18161 µs on the IMX568; longer requests used that maximum.
-- Analogue and digital gain: `2` doubles the signal of `1`, and fractions such as `1.5` apply. Larger requests used the sensor's maximum: analogue gain 31.25 on the OG05C10, 15.5 for both gains on the IMX568. Values of `254` or more were ignored: the gain stayed at 1. The OG05C10 has no digital gain, so `digital_gain` had no effect on it.
-- Red and blue gains: `256` is a gain of 1, the camera's default; it is not a neutral white balance for every light. `512` raises the channel, `128` lowers it, and `0` removes it. Values on a 1.0 scale act as almost zero: `(1.5, 1.5)` gave a green image.
-- Exposure and gain showed from the third frame on the OG05C10 (red and blue gains from the first) and from the first non-black frame, about the thirteenth, on the IMX568. The image processing still adapts while automatic exposure is off, so the brightness settles over about two seconds and is not proportional to exposure time or gain.
-- After a stop and restart, the same settings gave the same brightness within 0.3 %.
-- No warning appeared at `GST_DEBUG=2` for any of the six controls, also not for values the camera limited or ignored.
+- Exposure time: the OG05C10 sensor signal was proportional to the time (250 µs to 7000 µs). Longer requests used the sensor's maximum: 7851 µs on the OG05C10, 18161 µs on the IMX568.
+- Analogue and digital gain: on the OG05C10 sensor signal, analogue gains of `1.5`, `2` and `4` gave 1.52, 2.00 and 3.99 times the signal of `1`; the IMX568 set both gain registers to 20·log10 of the request (`2` = 6 dB). Larger requests used the sensor's maximum: analogue gain 31.25 on the OG05C10, 15.5 for both gains on the IMX568. In processed frames, which `CameraInput` delivers, values of `254` or more were ignored and the gain stayed at 1; in the OG05C10's raw sensor stream they used the maximum instead. The OG05C10 has no digital gain, so `digital_gain` had no effect on it.
+- Red and blue gains, on the OG05C10: `256` is a gain of 1, the same image as automatic white balance off without gains, but not a neutral white balance for that light. `512` raised the channel, `128` lowered it, and `0` removed it while automatic white balance stayed off. Values on a 1.0 scale act as almost zero: `(1.5, 1.5)` gave a green image.
+- First frames: on the OG05C10 the reported gain changed from the second frame and the exposure time from the third, and red and blue gains acted from the first. The IMX568 delivered at least twelve black frames, and the first frame after them could be only partly exposed. With automatic exposure off the image processing still adapts, so the brightness took up to about two seconds to settle and was not proportional to exposure time or gain.
+- A new run with the same settings gave the same mean brightness on the OG05C10 within 0.3 %.
+- No warning that a control is unsupported or rejected appeared at `GST_DEBUG=2` for any of the six controls, also not for values the camera limited or ignored.
+
+Another sensor has other limits and steps, and another platform version can handle the values differently. The Platform 3.0.1 camera library drops the fractional part of the gains before it passes them to the camera, so fractional gains such as `1.5` may not apply there; these measurements do not cover Platform 3.0.1.
 
 Check what your camera supports on the DevKit, then try the settings outside Neat and look for warnings. `cam -l` lists the camera IDs; set `CAMERA` to the one you pass as `camera_name`:
 
