@@ -21,7 +21,6 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - 잘못된 추론 종료 단계 선택, 전처리 설정(모델 관리형 `Preproc`의 출력 데이터 유형 포함), 비디오 그룹 `RtspEncodedInput`, `RtspDecodedInput`, `HttpMjpegDecodedInput`, `VideoSender`와 팩터리 `SimaEncode`, `RTSPInput`, `HttpSource`, `MultipartJpegDemux`의 옵션은 이제 기존 검증 시점에 `NeatError`를 발생시킵니다. `normalize_multipart_header_capture()`는 여전히 `std::invalid_argument`를 발생시킵니다. `Graph::load`는 크기가 홀수인 저장된 `VideoSender`를 `io.parse`로 거부합니다. Python에서 `RuntimeError` 또는 `ValueError`만 잡는 코드를 `pyneat.NeatError`로 바꾸고 `error_code`에 따라 분기하십시오. C++에서는 이러한 오류를 `std::invalid_argument` 대신 `NeatError`로 잡고 `report().error_code`를 읽으십시오. [오류 코드 카탈로그](/reference/error-codes)를 참조하십시오.
 - C++ 및 Python의 `queue_depth` 기본값이 `-1`로 바뀌었습니다. 프리셋을 따르려면 설정하지 마세요. 4를 명시하면 `Realtime`의 2, `Reliable`의 8, 동기 실행의 1 대신 모두 4를 사용합니다. 깊이를 설정하지 않은 경우 분기 또는 이름이 지정된 입력이나 출력이 있는 비동기 그래프는 모든 출력이 공유하는 장치 기반 샘플 한도로 `Realtime` 4개(이전 6개), `Balanced` 6개, `Reliable` 10개(이전 6개)를 사용합니다. 이름 없는 단순 선형 그래프는 세그먼트별 한도를 유지합니다.
 - 이제 PyNeat에서 `Sample.tensor` 또는 `Sample.tensors`를 읽으면 텐서 메타데이터가 복사됩니다. 메타데이터를 수정한 후 텐서 또는 목록을 샘플에 다시 할당하세요. 텐서 데이터는 계속 공유됩니다.
-- `CameraInputOptions`에 카메라 제어 필드 6개가 추가되어 ABI 8(`libsima_neat.so.8`)에서 레이아웃이 바뀝니다. C++ 애플리케이션, 플러그인, Python 바인딩을 일치하는 헤더로 다시 빌드하세요. 필드를 이름으로 대입하거나 기존 필드만 초기화하는 코드는 그대로 컴파일됩니다.
 - JSON을 내보낼 때 들여쓰기가 1024를 초과하면 이제 `misconfig.option_out_of_range` 오류가 발생합니다. 이전에는 JSON이 손상되거나 프로세스가 중단될 수 있었습니다. 측정한 Run을 내보내면 각 플러그인이 해당 노드 아래에 한 번만 표시되므로 이 행들의 합계가 달라질 수 있습니다.
 
 ### 그래프 출력 이름 {#v070-graph-outputs}
@@ -32,10 +31,6 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 ### 출력 배치 {#v070-output-placement}
 
 - 텐서 출력을 DSP에서 접근할 수 있는 메모리(Modalix에서는 CMA)에 할당하려면 `OutputOptions::placement`를 `OutputPlacement::DSP`로 설정하세요. `Model::RouteOptions::output`으로 버퍼링, 프레임 삭제, 클록 동기화도 설정할 수 있습니다.
-
-### MIPI 카메라 {#v070-mipi-cameras}
-
-- 이제 `CameraInputOptions`와 `pyneat.CameraInputOptions`로 `CameraInput` 그래프가 시작될 때 MIPI 카메라에 노출, 게인, 화이트 밸런스 설정을 요청할 수 있습니다: `auto_exposure`, `auto_white_balance`, `exposure_time_us`, `analogue_gain`, `digital_gain`, `color_gains`(빨강, 파랑). 설정하지 않은 필드는 libcamera의 동작을 유지합니다. 그래프가 실행되는 동안에는 설정을 변경하거나 다시 읽을 수 없습니다. 수동 값을 쓰려면 해당 자동 모드를 `false`로 설정해야 하며, 그렇지 않으면 `misconfig.option_out_of_range`가 발생합니다. [카메라 제어](/reference/nodes/camera-input#camera-controls)를 참조하세요.
 
 ### USB 카메라 {#v070-usb-cameras}
 

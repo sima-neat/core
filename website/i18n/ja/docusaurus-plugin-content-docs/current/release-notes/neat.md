@@ -21,7 +21,6 @@ SiMa.ai Neat Library のリリースノート。
 - 無効な推論終了ステージの選択、前処理設定（モデル管理の `Preproc` の出力データ型を含む）、ビデオグループ `RtspEncodedInput`、`RtspDecodedInput`、`HttpMjpegDecodedInput`、`VideoSender` とファクトリー `SimaEncode`、`RTSPInput`、`HttpSource`、`MultipartJpegDemux` のオプションは、従来と同じ検証時点で `NeatError` を送出します。`normalize_multipart_header_capture()` は引き続き `std::invalid_argument` を送出します。`Graph::load` は、寸法が奇数の保存済み `VideoSender` を `io.parse` で拒否します。Python では `RuntimeError` や `ValueError` のみを捕捉する代わりに `pyneat.NeatError` を捕捉し、`error_code` で分岐してください。C++ ではこれらのエラーを `std::invalid_argument` ではなく `NeatError` で捕捉し、`report().error_code` を読み取ってください。[エラーコードカタログ](/reference/error-codes)を参照してください。
 - C++ と Python の `queue_depth` の既定値は `-1` になりました。プリセットに従う場合は未設定のままにします。4 を明示すると、以前の `Realtime` の 2、`Reliable` の 8、同期実行の 1 の代わりに、いずれも 4 になります。深さを設定しない場合、ブランチ、または名前付き入力／出力を持つ非同期グラフでは全出力が共有するデバイス上サンプル上限が `Realtime` で 4（以前は 6）、`Balanced` で 6、`Reliable` で 10（以前は 6）になります。名前のない単純な線形グラフはセグメント単位のウィンドウを維持します。
 - PyNeat で `Sample.tensor` または `Sample.tensors` を読み取ると、テンソルのメタデータがコピーされるようになりました。メタデータを編集したら、テンソルまたはリストをサンプルに代入し直してください。テンソルのデータは引き続き共有されます。
-- `CameraInputOptions` に 6 つのカメラ制御フィールドが追加され、ABI 8（`libsima_neat.so.8`）でレイアウトが変わります。C++ アプリケーション、プラグイン、Python バインディングを対応するヘッダーで再ビルドしてください。フィールドを名前で代入するコードや、既存のフィールドだけを初期化するコードは、そのままコンパイルできます。
 - JSON のエクスポートでは、1024 を超えるインデントを `misconfig.option_out_of_range` で拒否するようになりました。以前は JSON が壊れたり、プロセスがクラッシュしたりすることがありました。計測した Run のエクスポートでは、各プラグインが所属ノードの下に一度だけ表示されるため、これらの行から計算した合計が変わる場合があります。
 
 ### グラフの出力名 {#v070-graph-outputs}
@@ -32,10 +31,6 @@ SiMa.ai Neat Library のリリースノート。
 ### 出力の配置 {#v070-output-placement}
 
 - テンソル出力を DSP からアクセスできるメモリ（Modalix では CMA）に割り当てるには、`OutputOptions::placement` を `OutputPlacement::DSP` に設定します。`Model::RouteOptions::output` では、バッファリング、ドロップ、クロック同期も設定できます。
-
-### MIPI カメラ {#v070-mipi-cameras}
-
-- `CameraInputOptions` と `pyneat.CameraInputOptions` で、`CameraInput` のグラフの開始時に、MIPI カメラへ露出、ゲイン、ホワイトバランスの設定を要求できるようになりました。`auto_exposure`、`auto_white_balance`、`exposure_time_us`、`analogue_gain`、`digital_gain`、`color_gains`（赤、青）を使います。未設定のフィールドは libcamera の動作のままです。グラフの実行中に設定を変更したり読み戻したりすることはできません。手動の値には対応する自動モードを `false` に設定する必要があり、そうでない場合は `misconfig.option_out_of_range` が発生します。[カメラ制御](/reference/nodes/camera-input#camera-controls)を参照してください。
 
 ### USB カメラ {#v070-usb-cameras}
 

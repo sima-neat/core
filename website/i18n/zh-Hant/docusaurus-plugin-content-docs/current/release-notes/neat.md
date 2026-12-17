@@ -21,7 +21,6 @@ SiMa.ai Neat Library 的版本資訊。
 - 無效的推論終止階段選擇、前處理設定（包括由模型管理的 `Preproc` 輸出資料類型），以及視訊群組 `RtspEncodedInput`、`RtspDecodedInput`、`HttpMjpegDecodedInput`、`VideoSender` 與工廠函式 `SimaEncode`、`RTSPInput`、`HttpSource`、`MultipartJpegDemux` 的選項，現在都會在原有的驗證時點擲出 `NeatError`。`normalize_multipart_header_capture()` 仍會擲出 `std::invalid_argument`。`Graph::load` 會以 `io.parse` 拒絕尺寸為奇數的已儲存 `VideoSender`。在 Python 中，請將只捕捉 `RuntimeError` 或 `ValueError` 的處理改為捕捉 `pyneat.NeatError`，並依 `error_code` 分流。在 C++ 中，這些錯誤請改捕捉 `NeatError`，而非 `std::invalid_argument`，並讀取 `report().error_code`。請參閱[錯誤碼目錄](/reference/error-codes)。
 - C++ 和 Python 的 `queue_depth` 預設值現為 `-1`。若要沿用預設組態，請勿設定此值。明確指定 4 時，現在在 `Realtime` 下為 4（先前為 2）、在 `Reliable` 下為 4（先前為 8），同步執行也為 4（先前為 1）。未設定深度時，具有分支或具名輸入／輸出的非同步圖形會由所有輸出共用裝置記憶體樣本上限：`Realtime` 為 4 個（先前為 6 個）、`Balanced` 為 6 個、`Reliable` 為 10 個（先前為 6 個）。沒有名稱的簡單線性圖形維持區段本身的視窗。
 - 現在讀取 `Sample.tensor` 或 `Sample.tensors` 時，PyNeat 會複製張量的中繼資料。編輯中繼資料後，請將張量或清單指派回樣本的欄位。張量資料仍會共用。
-- `CameraInputOptions` 新增六個相機控制欄位，並在 ABI 8（`libsima_neat.so.8`）下改變記憶體配置。請以相符的標頭重新建置 C++ 應用程式、外掛程式與 Python 繫結；依名稱指派欄位或只初始化既有欄位的程式碼可以照常編譯。
 - 匯出 JSON 時，縮排超過 1024 現在會傳回 `misconfig.option_out_of_range`。先前這可能導致 JSON 損毀或程序當機。匯出 Run 的量測結果時，每個外掛程式現在只會在所屬節點下列出一次，因此這些列的總和可能會改變。
 
 ### 圖形輸出名稱 {#v070-graph-outputs}
@@ -32,10 +31,6 @@ SiMa.ai Neat Library 的版本資訊。
 ### 輸出配置 {#v070-output-placement}
 
 - 將 `OutputOptions::placement` 設為 `OutputPlacement::DSP`，即可在 DSP 可存取的記憶體（Modalix 上為 CMA）配置輸出張量。`Model::RouteOptions::output` 也可設定緩衝、丟棄與時脈同步。
-
-### MIPI 攝影機 {#v070-mipi-cameras}
-
-- 現在可以透過 `CameraInputOptions` 與 `pyneat.CameraInputOptions`，在 `CameraInput` 圖開始時，向 MIPI 攝影機要求曝光、增益與白平衡設定：`auto_exposure`、`auto_white_balance`、`exposure_time_us`、`analogue_gain`、`digital_gain` 與 `color_gains`（紅、藍）。未設定的欄位會維持 libcamera 的行為；圖執行期間無法變更或讀回這些設定。手動值需要將對應的自動模式設為 `false`，否則會引發 `misconfig.option_out_of_range`。請參閱[相機控制](/reference/nodes/camera-input#camera-controls)。
 
 ### USB 攝影機 {#v070-usb-cameras}
 
