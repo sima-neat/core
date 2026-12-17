@@ -502,6 +502,7 @@ set(UNIT_TESTS
   unit_graph_stamp_frame_id_test
   unit_graph_backpressure_timeout_test
   unit_graph_run_option_validation_test
+  unit_run_queue_depth_preset_test
   unit_graph_rtsp_port_range_test
   unit_fused_realtime_fast_path_options_test
   unit_owned_output_storage_test
@@ -542,6 +543,7 @@ set(UNIT_TESTS
   unit_preprocess_meta_template_dynamic_test
   unit_compact_core_decode_test
   unit_element_timing_metadata_test
+  unit_sima_meta_in_place_test
   unit_preproc_contract_rules_test
   unit_inputstream_stop_flush_test
   unit_inputstream_idle_resume_test
@@ -1591,6 +1593,7 @@ set(PERF_TARGETS
   perf_runtime_encoder_test
   perf_runtime_graph_sync_rgb_test
   perf_runtime_graph_async_rgb_test
+  perf_runtime_graph_realtime_gate_test
   perf_runtime_graph_fanout_test
   perf_runtime_graph_join_bundle_test
   perf_runtime_codec_mjpeg_decode_test
