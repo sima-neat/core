@@ -2071,9 +2071,7 @@ static GstPadProbeReturn h264_caps_fixup_cb(GstPad* pad, GstPadProbeInfo* info,
     }
 
     bool changed = false;
-    int log_fps = 0;
-    const char* log_source = nullptr;
-    if (!h264_caps_fixup_apply(pad, s, ctx, &changed, &log_fps, &log_source)) {
+    if (!h264_caps_fixup_apply(pad, s, ctx, &changed, nullptr, nullptr)) {
       gst_caps_unref(new_caps);
       return GST_PAD_PROBE_OK;
     }
@@ -2667,8 +2665,8 @@ static void encoded_caps_fixup_log_missing_once(EncodedCapsFixupCtx* ctx) {
                "[caps] %s: %s missing/invalid framerate; no fallback or RTSP SDP "
                "framerate available. Set an explicit FPS fallback, e.g. "
                "RtspEncodedInput/RtspDecodedInput/HttpMjpegDecodedInput/VideoInputGroup "
-               "source_fps; legacy "
-               "decoded-input dec_fps or output_caps.fps also works where supported\n",
+               "source_fps; for the decoded RTSP and HTTP inputs, legacy dec_fps or "
+               "output_caps.fps also works where supported\n",
                ctx->element_name.c_str(), ctx->media_type.c_str());
   ctx->missing_logged = true;
 }
