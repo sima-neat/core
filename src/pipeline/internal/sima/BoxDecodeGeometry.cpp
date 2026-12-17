@@ -1,4 +1,5 @@
 #include "pipeline/internal/sima/BoxDecodeGeometry.h"
+#include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/sima/KernelStageRecipe.h"
 #include <gstsimaaitensorbuffer_meta.h>
 #include <simaai/scheduler/client/kernel.h>
@@ -206,7 +207,7 @@ rt::Result<Geometry> read_geometry(GstBuffer* buffer, bool complete, bool unifor
       return *failure;
     return geometry;
   }
-  auto* custom = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
+  auto* custom = sima_meta_find(buffer);
   const auto* meta = custom ? gst_custom_meta_get_structure(custom) : nullptr;
   if (!meta)
     return Geometry{};
