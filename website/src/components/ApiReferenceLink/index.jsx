@@ -1,9 +1,9 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import useBaseUrl from '@docusaurus/useBaseUrl';
 import {trackDocsEvent} from '@site/src/lib/analytics';
+import {currentLanguage} from '@site/src/lib/languagePreference';
 import styles from './styles.module.css';
 
-const LANG_PREF_KEY = 'neat-docs-language';
 const PYTHON_SLUG_MAP = {
   'simaai-neat-tensor': 'Tensor',
   'simaai-neat-sample': 'Sample',
@@ -17,11 +17,6 @@ const PYTHON_SLUG_MAP = {
   'simaai-neat-inputoptions': 'InputOptions',
   'simaai-neat-outputoptions': 'OutputOptions',
 };
-
-function getPreferredLang() {
-  if (typeof window === 'undefined') return 'cpp';
-  return window.localStorage.getItem(LANG_PREF_KEY) || 'cpp';
-}
 
 function slugToPythonClass(slug) {
   if (PYTHON_SLUG_MAP[slug]) return PYTHON_SLUG_MAP[slug];
@@ -82,14 +77,10 @@ export default function ApiReferenceLink(props) {
   const [preferredLang, setPreferredLang] = useState('cpp');
 
   useEffect(() => {
-    const handler = () => setPreferredLang(getPreferredLang());
-    handler();
-    window.addEventListener('neat:langchange', handler);
-    window.addEventListener('storage', handler);
-    return () => {
-      window.removeEventListener('neat:langchange', handler);
-      window.removeEventListener('storage', handler);
-    };
+    const sync = (event) => setPreferredLang(event.detail.lang);
+    setPreferredLang(currentLanguage());
+    window.addEventListener('neat:langchange', sync);
+    return () => window.removeEventListener('neat:langchange', sync);
   }, []);
 
   const resolvedHref = useMemo(() => resolveApiHref(href, preferredLang), [href, preferredLang]);
