@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 EXAMPLES_DIR="${ROOT_DIR}/tests/docs"
+SKILL_TEMPLATES_DIR="${ROOT_DIR}/distribution/skills/sima-neat/templates"
 ENVIRONMENT=""
 EXAMPLE="all"
 BUILD_ROOT="${DOCS_EXAMPLE_BUILD_ROOT:-/tmp/sima-neat-doc-examples}"
@@ -14,12 +15,12 @@ usage() {
   cat <<EOF
 Usage: $(basename "$0") --environment sdk|devkit [options]
 
-Builds documentation C++ example fixtures with the same clean CMake pattern
-shown in the user docs.
+Builds documentation C++ examples and the two shipped skill graph starters
+against installed SimaNeat.
 
 Options:
   --environment sdk|devkit      Required. Select SDK/sysroot or native DevKit mode.
-  --example NAME|all            Example to build: hello-neat, run-an-app, or all.
+  --example NAME|all            hello-neat, run-an-app, graph-sync, graph-async, or all.
   --build-root DIR              Build output root. Default: ${BUILD_ROOT}
   --install-prefix DIR          Installed SimaNeat prefix to use before system paths.
   --install-from-build DIR      Install core/dev components from a core build tree first.
@@ -81,9 +82,9 @@ esac
 
 case "${EXAMPLE}" in
   all)
-    examples=(hello-neat run-an-app)
+    examples=(hello-neat run-an-app graph-sync graph-async)
     ;;
-  hello-neat|run-an-app)
+  hello-neat|run-an-app|graph-sync|graph-async)
     examples=("${EXAMPLE}")
     ;;
   *)
@@ -144,13 +145,27 @@ fi
 for example in "${examples[@]}"; do
   source_dir="${EXAMPLES_DIR}/${example}"
   build_dir="${BUILD_ROOT}/${ENVIRONMENT}/${example}"
+  rm -rf "${build_dir}"
+  case "${example}" in
+    graph-sync|graph-async)
+      starter="${SKILL_TEMPLATES_DIR}/${example//-/_}_main.cpp"
+      if [[ ! -f "${starter}" ]]; then
+        echo "Skill starter not found: ${starter}" >&2
+        exit 1
+      fi
+      # Use the shipped CMake project without maintaining a second copy of either starter.
+      source_dir="${build_dir}/source"
+      mkdir -p "${source_dir}"
+      ln -s "${SKILL_TEMPLATES_DIR}/CMakeLists.txt" "${source_dir}/CMakeLists.txt"
+      ln -s "${starter}" "${source_dir}/main.cpp"
+      ;;
+  esac
   if [[ ! -f "${source_dir}/CMakeLists.txt" ]]; then
     echo "Example fixture not found: ${source_dir}" >&2
     exit 1
   fi
 
   echo "[docs-examples] building ${example} (${ENVIRONMENT})"
-  rm -rf "${build_dir}"
   cmake_args=(
     -S "${source_dir}"
     -B "${build_dir}"

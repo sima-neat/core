@@ -91,12 +91,13 @@ sample.attributes = {"image-time": "..."}   # replaces the whole map
 | `kMultipartHeaderCaptureMaxBlockBytes` | 64 КіБ на блок заголовків частини |
 | Тіло JPEG у multipart | 64 МіБ на частину MIME |
 
-Некоректний список дозволених заголовків відхиляється під час створення винятком `std::invalid_argument`.
+`MultipartJpegDemux` і `HttpMjpegDecodedInput` відхиляють некоректний список дозволених заголовків під час створення винятком `NeatError` з кодом `misconfig.option_out_of_range`. Сама функція `normalize_multipart_header_capture()` і далі кидає `std::invalid_argument`.
 
 ## Непідтримувані шляхи {#unsupported-paths}
 
 Коли захоплення ввімкнено, `HttpMjpegDecodedInput` відмовляється будувати граф, що містить
-`use_videoconvert`, `use_videoscale`, `use_videorate` або `extra_fragment`. Збереження атрибутів
+`use_videoconvert`, `use_videoscale`, `use_videorate` або `extra_fragment`, з винятком `NeatError` і
+кодом `misconfig.pipeline_shape`. Збереження атрибутів
 під час проходження цих елементів не доведено, а зрозуміла помилка під час створення краща за
 метадані, які непомітно зникають посеред потоку.
 
