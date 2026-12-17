@@ -1,4 +1,5 @@
 #include "pipeline/internal/sima/BoxDecodeGeometry.h"
+#include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/sima/KernelStageRecipe.h"
 #include "nodes/sima/internal/CropGeometry.h"
 #include <gstsimaaitensorbuffer_meta.h>
@@ -284,7 +285,7 @@ rt::Result<Geometry> read_geometry(GstBuffer* buffer, const BoxDecodeGeometryOpt
       return *failure;
     return geometry;
   }
-  auto* custom = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
+  auto* custom = sima_meta_find(buffer);
   const auto* meta = custom ? gst_custom_meta_get_structure(custom) : nullptr;
   // Buffer and frame bookkeeping without preprocessing facts describes no image.
   if (!meta || !has_preprocess_fields(meta))
