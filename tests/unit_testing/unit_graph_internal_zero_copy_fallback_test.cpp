@@ -1617,6 +1617,43 @@ void require_failed_allocation_releases_reserved_frame() {
   }
 }
 
+// A put-back that fails to allocate leaves the frame with the pulling caller: nothing drops a
+// sample holder under the queue lock, and the guard settles the slot while the caller still holds
+// the frame. Each allocation of the put-back fails in turn.
+void require_failed_restore_keeps_frame_with_caller() {
+  using namespace simaai::neat;
+  constexpr graph::NodeId kSink = 3;
+  for (long index = 0;; ++index) {
+    require(index < 1000, "a put-back kept allocating");
+    const auto core = runtime::RunCore::create_graph_compat();
+    const auto sink = std::make_shared<runtime::GraphSinkQueue>();
+    core->graph_execution().sinks.emplace(kSink, sink);
+    require(sink->push(runtime::RuntimeSinkQueueMsg{make_legacy_device_gst_sample(51)}, 0),
+            "the output rejected its frame");
+    auto queued = core->graph_pull_msg_with_restore_reservation(kSink, 0);
+    require(queued.has_value(), "could not reserve the frame");
+    bool held_while_reserved = true;
+    const bool failed = fail_allocation_during(index, [&] {
+      runtime::ReservedSinkFrame reserved(*core, kSink);
+      try {
+        (void)reserved.restore(std::move(*queued));
+      } catch (const std::bad_alloc&) {
+        held_while_reserved = pipeline_internal::sample_has_device_gstsample_holder(queued->sample);
+        throw;
+      }
+    });
+    if (!failed) {
+      require(index > 0, "the put-back never allocated, so no failure was injected");
+      std::cout << "put-back allocations failed in turn: " << index << '\n';
+      return;
+    }
+    require(held_while_reserved, "a failed put-back dropped the frame under the queue lock");
+    require(!sink->release_restore_reservation() && sink->size() == 0U &&
+                pipeline_internal::sample_has_device_gstsample_holder(queued->sample),
+            "a failed put-back must leave the frame with the caller and its slot released");
+  }
+}
+
 void require_stop_ends_loan_stalled_wait() {
   using namespace simaai::neat;
   for (const bool failed : {false, true}) {
@@ -1987,6 +2024,7 @@ RUN_TEST(
       require_graph_run_output_loan_stall_ends_on_stop();
       require_graph_run_pull_waits_for_reserved_frame();
       require_failed_allocation_releases_reserved_frame();
+      require_failed_restore_keeps_frame_with_caller();
       require_failed_allocation_releases_graph_run_frame();
       require_linear_loan_wait_ends_on_stop_not_end_of_stream();
       require_child_stop_ends_transport_loan_wait_quietly();

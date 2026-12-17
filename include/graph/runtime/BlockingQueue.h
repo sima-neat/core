@@ -149,8 +149,8 @@ public:
       }
     }
     record_push_wait(t0, timing);
-    queue_.push_back(QueueEntry{std::move(item), timing ? std::chrono::steady_clock::now()
-                                                        : std::chrono::steady_clock::time_point{}});
+    queue_.emplace_back(std::move(item), timing ? std::chrono::steady_clock::now()
+                                                : std::chrono::steady_clock::time_point{});
     push_count_.fetch_add(1, std::memory_order_relaxed);
     update_high_watermark_locked();
     cv_not_empty_.notify_one();
@@ -218,8 +218,8 @@ public:
       cv_not_full_.wait_until(lock, wake_at, [&] { return closed_ || has_capacity_locked(); });
     }
     record_push_wait(t0, timing);
-    queue_.push_back(QueueEntry{std::move(item), timing ? std::chrono::steady_clock::now()
-                                                        : std::chrono::steady_clock::time_point{}});
+    queue_.emplace_back(std::move(item), timing ? std::chrono::steady_clock::now()
+                                                : std::chrono::steady_clock::time_point{});
     push_count_.fetch_add(1, std::memory_order_relaxed);
     update_high_watermark_locked();
     cv_not_empty_.notify_one();
@@ -254,9 +254,8 @@ public:
       push_timeout_count_.fetch_add(1, std::memory_order_relaxed);
       return false;
     }
-    queue_.push_front(QueueEntry{std::move(item), timing
-                                                      ? std::chrono::steady_clock::now()
-                                                      : std::chrono::steady_clock::time_point{}});
+    queue_.emplace_front(std::move(item), timing ? std::chrono::steady_clock::now()
+                                                 : std::chrono::steady_clock::time_point{});
     update_high_watermark_locked();
     cv_not_empty_.notify_one();
     return true;
@@ -278,10 +277,10 @@ public:
     if (restore_reservations_ == 0) {
       return false;
     }
-    // Only a stored item ends the reservation; if storing it throws, the consumer still holds it.
-    queue_.push_front(QueueEntry{std::move(item), timing
-                                                      ? std::chrono::steady_clock::now()
-                                                      : std::chrono::steady_clock::time_point{}});
+    // Only a stored item ends the reservation. Emplacing allocates before the item is moved, so if
+    // storing it throws, the consumer still holds it.
+    queue_.emplace_front(std::move(item), timing ? std::chrono::steady_clock::now()
+                                                 : std::chrono::steady_clock::time_point{});
     --restore_reservations_;
     update_high_watermark_locked();
     // On a closed queue the item is the last one any waiter can get: wake them all, so the
