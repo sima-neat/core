@@ -31,66 +31,21 @@ Core 擁有輸出線路格式；Kernels 擁有數值操作。Scheduler 透過 Ru
 
 ## 檢查工作負載與記憶體限制
 
-`yolov8s_boxdecode` 會解碼已安裝的 Core 測試 extras 影像
-`tests/images/people.jpg`（640x427 BGR）。當此影像或 `SIMA_YOLO_TAR` 模型封存檔
-不存在、為空或無法讀取時，情境會失敗，絕不略過。它不會下載任何內容。先前的每週
-結果使用執行時下載的影像（通常為 1280x720）；請勿將其與已安裝影像的結果比較。
+`yolov8s_boxdecode` 會讀取 Core 測試 extras 中的影像 `tests/images/people.jpg`（640x427）。若該影像或 `SIMA_YOLO_TAR` 模型封存檔不存在或無法讀取，情境會失敗，絕不會略過。它不會下載任何檔案。改用此影像之前的結果使用的是較大的下載影像，請勿與新結果比較。
 
-只有效能矩陣會將結果與已納入版本控制的基準比較。一般指標會套用基準的 10%
-退化容忍度，因此 270,000 KB 的峰值 RSS 值只有在超過 297,000 KB 時才會失敗。
-0.85 ms 的階段 p99 上限是絕對值。CTest 項目 `yolov8s_boxdecode_perf_smoke`
-會檢查執行、輸出與元件完整性，但不會與限制比較。
+只有效能矩陣會將結果與基準比較：
 
-`rss_peak_kb` 是程序存續期間的峰值（`ru_maxrss`），在量測迴圈之後讀取。它包含
-封存檔載入、影像解碼、圖建構、暖機、量測、延遲收集以及已對映的程式庫。它無法
-指出記憶體屬於哪個配置，也不包含未對映到程序中的加速器記憶體。
+- 峰值 RSS 等一般限制有 10% 容許範圍，因此 270,000 KB 的峰值 RSS 限制只有在超過 297,000 KB 時才會失敗。
+- 0.85 ms 的階段 p99 限制沒有容許範圍。
+- CTest 項目 `yolov8s_boxdecode_perf_smoke` 會檢查測試是否執行且輸出完整，不與任何限制比較。
 
-此情境在每週 long 套件中於所有標準情境之後執行，是 `--include-long` 所選的最後
-一個矩陣情境。
-CI 只透過效能矩陣執行此情境。CTest 項目帶有 `long` 標籤，而 CI 的效能 CTest
-步驟會排除該標籤，因此進行本機或已安裝環境的檢查時，請自行執行該項目。
-只比較進入點、Platform 組建、模型封存檔、影像、Core 執行階段與標頭，以及
-`SIMA_MPK_EXTRACT_ROOT` 與 `SIMA_GST_REGISTRY_DIR` 設定都相同的結果。測試執行檔會以建置時的標頭編譯 `RunOptions{}` 等預設選項，因此請勿以其他
-Core 執行階段執行它。在 CI 中，矩陣步驟不設定 `SIMA_MPK_EXTRACT_ROOT` 與
-`SIMA_GST_REGISTRY_DIR`，因此模型解壓縮使用預設儲存位置，GStreamer 登錄檔使用
-`/tmp`。該步驟的工作記錄會列出矩陣執行前後的預設解壓縮目錄與 `/tmp` 登錄檔快取，
-以及已安裝影像的 SHA-256。CI 的效能 CTest 步驟則將這兩個變數設為 `RUNNER_TEMP`
-下的目錄。下列命令與矩陣相同，直接執行該執行檔：若要與矩陣一致，請取消設定這兩個
-變數；若要與 CTest 步驟的儲存位置一致，請將兩者 export 為新的空目錄。
+`rss_peak_kb` 是整個程序的峰值記憶體，包含模型載入、圖準備、延遲收集與共用程式庫。它無法顯示是哪個配置使用了記憶體，也不包含加速器記憶體。
 
-使用 `--include-long` 時，矩陣依下列順序執行情境：
+此情境每週執行，作為 `--include-long` 矩陣的最後一個情境。CI 只透過矩陣執行它。CTest 項目帶有 `long` 標籤，因此 CI 效能步驟不會執行它；本機檢查時請自行執行。它沒有在每個 pull request 上執行，因為在測試用 DevKit 上，其階段 p99 在各次執行之間變動太大，無法與限制保持足夠距離。
 
-1. `runtime_session_sync_rgb`
-2. `runtime_session_async_rgb`
-3. `runtime_graph_realtime_gate`
-4. `runtime_graph_fanout`
-5. `runtime_graph_join_bundle`
-6. `runtime_codec_mjpeg_decode`
-7. `runtime_codec_h264_decode`
-8. `runtime_codec_h265_decode`
-9. `runtime_model_archive_load`
-10. `yolox_seg_pose_payload_decode_representative`
-11. `yolox_seg_pose_payload_decode_heavy`
-12. `yolov8s_boxdecode`
+只有在 Platform 建置、模型封存檔、影像、Core 建置與儲存設定都相同時，才比較結果。只在建置測試時使用的 Core 執行階段上執行測試。CI 矩陣不設定 `SIMA_MPK_EXTRACT_ROOT` 與 `SIMA_GST_REGISTRY_DIR`；CI 效能 CTest 步驟會將兩者設為新目錄。自行執行測試時，要與矩陣一致請取消設定兩者，要與 CTest 步驟一致請將兩者 export 為新的空目錄。矩陣工作日誌會列出預設的模型儲存目錄、`/tmp` 登錄快取，以及已安裝影像的 SHA-256。
 
-此情境維持每週執行，因為它未通過在每個 pull request 執行的規則。這些規則來自未變更的
-限制，而非量測值。在一台 Modalix DevKit（Platform 3.0.0 B2372、Model Browser
-yolov8s w8a8 封存檔、影像 SHA-256 `2f1bfa7634a64f7999ba5488ec904ad1f85bbc63d0fe4b9fe35f52abbf8c5f4f`）上，執行了 10 次認定與 10 次保留驗證的
-矩陣執行：
-
-| 規則 | 限制 | 量測值 | 結果 |
-|---|---|---|---|
-| 峰值 RSS，每次執行 | 282,150 KB（297,000 的 95%） | 246,316-247,304 KB | 通過 |
-| 階段 p99，每次保留驗證執行 | 0.765 ms（0.85 的 90%） | 0.704-0.859 ms；0.794 與 0.859 ms 超過 | 未通過 |
-| 20 次執行的最大值/最小值 | 1.10 | RSS 1.004；階段 p99 1.22 | 未通過 |
-| 效能通道增加的時間 | 27.6 s | 21.6 s，部分量測：只含 CTest 步驟與矩陣，不含編碼器矩陣與矩陣合約預檢 | 通過 |
-
-在每個 pull request 執行不需要額外準備固定資料：影像隨 Core 測試 extras 提供，且每次
-效能執行都已準備 YOLOv8s 封存檔。與這些規則無關，0.859 ms 的保留驗證執行也超過
-絕對的 0.85 ms 階段 p99 限制，因此該次執行未通過基準。
-
-若要記錄執行期間記憶體用量的變化，請在 DevKit 上執行已安裝的執行檔，並從程序
-外部取樣：
+若要查看執行期間記憶體使用量的變化，請在 DevKit 上執行已安裝的測試，並從程序外部取樣：
 
 ```bash
 : "${CORE_TESTS:?set the installed target test directory}"
@@ -106,9 +61,7 @@ done > boxdecode-memory.log 2> /dev/null
 wait "$pid"
 ```
 
-此記錄是不含階段標記的時間序列。取樣可能錯過短暫的峰值，也無法識別配置的擁有者；請改用配置分析工具。
-`SIMA_PERF_ITERS` 與 `SIMA_YOLOV8S_PERF_WARMUP` 僅供診斷時變更迭代與暖機次數。
-變更這些值的結果不能用來驗證基準。
+取樣可能錯過短暫的峰值，也無法顯示是哪個配置使用了記憶體；若需要，請使用配置分析工具。`SIMA_PERF_ITERS` 與 `SIMA_YOLOV8S_PERF_WARMUP` 僅供診斷時變更迭代次數與暖機次數；這類結果不用於與基準比較。
 
 ## 保留現有證據
 

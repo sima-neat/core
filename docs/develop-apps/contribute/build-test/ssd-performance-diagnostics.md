@@ -35,78 +35,41 @@ warmups, iterations and deadlines unchanged during diagnosis.
 
 ## Check the workload and memory limits
 
-`yolov8s_boxdecode` decodes the installed Core test extras image
-`tests/images/people.jpg` (640x427 BGR). The scenario fails, and never skips,
-when that image or the `SIMA_YOLO_TAR` model archive is missing, empty or
-unreadable. It downloads nothing. Earlier weekly results used an image
-downloaded at run time, normally 1280x720; do not compare them with results for
-the installed image.
+`yolov8s_boxdecode` reads the image `tests/images/people.jpg` (640x427) from the
+Core test extras. It fails, and never skips, when that image or the
+`SIMA_YOLO_TAR` model archive is missing or unreadable. It downloads nothing.
+Results from before this image was used came from a larger downloaded image;
+do not compare them with new results.
 
-Only the performance matrix compares results with the checked-in baseline.
-General metrics receive the baseline's 10% regression tolerance, so the
-270,000 KB peak RSS value fails only above 297,000 KB. The 0.85 ms stage p99
-limit is absolute. The CTest entry `yolov8s_boxdecode_perf_smoke` checks
-execution, output and component completeness but compares no limits.
+Only the performance matrix compares results with the baseline:
 
-`rss_peak_kb` is the process lifetime peak (`ru_maxrss`), read after the
-measured loop. It includes archive loading, image decoding, graph construction,
-warmup, measurement and latency collection, and mapped libraries. It does not
-identify which allocation owns the memory, and it does not include accelerator
-memory that is not mapped into the process.
+- Peak RSS and the other general limits get a 10% tolerance, so the
+  270,000 KB peak RSS limit fails only above 297,000 KB.
+- The 0.85 ms stage p99 limit has no tolerance.
+- The CTest entry `yolov8s_boxdecode_perf_smoke` checks that the test runs and
+  that its output is complete. It compares no limits.
 
-The scenario runs in the weekly long suite, after every standard scenario, as
-the last matrix scenario selected by `--include-long`. CI runs it only through
-the performance matrix. The CTest entry has the `long` label, which the CI
-performance CTest step excludes, so run that entry yourself for local or
-installed checks. Compare results only when they come from the same entry
-point, Platform build, model archive, image, Core runtime and headers, and
-`SIMA_MPK_EXTRACT_ROOT` and `SIMA_GST_REGISTRY_DIR` settings. The test
-executable compiles default options such as `RunOptions{}` from the headers it
-was built with, so do not run it against another Core runtime. The CI matrix
-step leaves `SIMA_MPK_EXTRACT_ROOT` and `SIMA_GST_REGISTRY_DIR` unset, so model
-extraction uses the default storage and the GStreamer registry uses `/tmp`. Its
-job log lists the default extraction directories and the `/tmp` registry caches
-before and after the matrix, and the SHA-256 of the installed image. The CI
-performance CTest step sets both variables to directories under `RUNNER_TEMP`.
-The commands below run the executable directly, as the matrix does: unset both
-variables to match the matrix, or export both to new, empty directories to match
-the CTest step's storage.
+`rss_peak_kb` is the peak memory of the whole process, including model loading,
+graph setup, latency collection and shared libraries. It does not show which
+allocation uses the memory, and it leaves out accelerator memory.
 
-With `--include-long`, the matrix runs these scenarios in this order:
+The scenario runs weekly, as the last scenario of the `--include-long` matrix.
+CI runs it only through the matrix. The CTest entry is labelled `long`, so the
+CI performance step leaves it out; run it yourself for local checks. It is not
+run on every pull request because, on a test DevKit, its stage p99 varied too
+much between runs to stay clear of the limit.
 
-1. `runtime_session_sync_rgb`
-2. `runtime_session_async_rgb`
-3. `runtime_graph_realtime_gate`
-4. `runtime_graph_fanout`
-5. `runtime_graph_join_bundle`
-6. `runtime_codec_mjpeg_decode`
-7. `runtime_codec_h264_decode`
-8. `runtime_codec_h265_decode`
-9. `runtime_model_archive_load`
-10. `yolox_seg_pose_payload_decode_representative`
-11. `yolox_seg_pose_payload_decode_heavy`
-12. `yolov8s_boxdecode`
+Compare results only when they use the same Platform build, model archive,
+image, Core build and storage settings. Run the test only against the Core
+runtime it was built with. The CI matrix leaves `SIMA_MPK_EXTRACT_ROOT` and
+`SIMA_GST_REGISTRY_DIR` unset; the CI performance CTest step sets both to new
+directories. When you run the test yourself, unset both to match the matrix,
+or export both to new, empty directories to match the CTest step. The matrix
+job log lists the default model storage directories, the `/tmp` registry
+caches and the SHA-256 of the installed image.
 
-The scenario stays weekly because it failed the rules for running on every pull
-request. Those rules come from the unchanged limits, not from measurements. One
-Modalix DevKit (Platform 3.0.0 B2372, Model Browser yolov8s w8a8 archive, image
-SHA-256 `2f1bfa7634a64f7999ba5488ec904ad1f85bbc63d0fe4b9fe35f52abbf8c5f4f`) ran
-10 qualification and 10 held-out matrix runs:
-
-| Rule | Limit | Measured | Result |
-|---|---|---|---|
-| Peak RSS, every run | 282,150 KB (95% of 297,000) | 246,316-247,304 KB | Pass |
-| Stage p99, every held-out run | 0.765 ms (90% of 0.85) | 0.704-0.859 ms; 0.794 and 0.859 ms over | Fail |
-| Maximum/minimum over the 20 runs | 1.10 | RSS 1.004; stage p99 1.22 | Fail |
-| Added performance-lane time | 27.6 s | 21.6 s, partial: CTest step and matrix only, without the encoder matrix or the matrix contract preflight | Pass |
-
-Running it on every pull request needs no extra fixture preparation: the image
-comes with the Core test extras, and every performance run already prepares the
-YOLOv8s archive. Separately from those rules, the 0.859 ms held-out run also
-exceeded the absolute 0.85 ms stage p99 limit, so that run failed the baseline.
-
-To record how memory use changes during a run, run the installed executable on
-the DevKit and sample it from outside the process:
+To see how memory use changes during a run, run the installed test on the
+DevKit and sample it from outside the process:
 
 ```bash
 : "${CORE_TESTS:?set the installed target test directory}"
@@ -122,11 +85,10 @@ done > boxdecode-memory.log 2> /dev/null
 wait "$pid"
 ```
 
-The log is a time series without phase markers. Sampling can miss a short peak
-and does not identify allocation owners; use an allocation profiler for that.
-`SIMA_PERF_ITERS` and `SIMA_YOLOV8S_PERF_WARMUP` change the iteration and warmup
-counts for diagnosis only. Results with those changes do not qualify the
-baseline.
+Sampling can miss a short peak and does not show which allocation uses the
+memory; use an allocation profiler for that. `SIMA_PERF_ITERS` and
+`SIMA_YOLOV8S_PERF_WARMUP` change the iteration and warmup counts for diagnosis
+only; such results do not count against the baseline.
 
 ## Retain the existing evidence
 
