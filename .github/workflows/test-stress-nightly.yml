@@ -172,7 +172,7 @@ jobs:
 
       - name: Check single-pass test registrations
         run: |
-          # Push CI runs these tests once by label; only this check notices when one drops out of the package.
+          # Push CI selects these tests by label and does not check all of their registrations by name.
           TEST_DIR="$(cat _work/test_dir.txt)"
           SINGLE_PASS_REGEX='^(unit_builder_test|unit_caps_bridge_test|unit_graph_compiler_topology_test|unit_graph_compiler_spec_validation_test|unit_graph_join_bundle_test|unit_graph_join_encoded_with_meta_test|unit_graph_stamp_frame_id_test|unit_graph_strict_sync_store_test|unit_contracts_test|unit_detection_types_bbox_test|unit_gst_data_adapter_edge_test|unit_nodes_test|unit_node_metadata_sender_test|unit_video_sender_test|unit_outputspec_test|unit_pipeline_internal_build_test|unit_graph_naming_transform_test|unit_model_metadata_test|unit_model_stage_fragments_test|unit_graph_io_contract_test|unit_simaai_guard_test|unit_stage_metadata_query_test|unit_tensor_conversion_policy_test|unit_tensor_image_mapping_test|output_appsink_policy_test|hybrid_graph_fanout_test|stress_pipeline_build_repeated_test|stress_model_lifecycle_test|stress_graph_lifecycle_test|stress_run_async_pressure_test|stress_graph_execution_test)$'
           python3 tools/ci/verify_ctest_exact_selection.py --test-dir "${TEST_DIR}" --regex "${SINGLE_PASS_REGEX}"
