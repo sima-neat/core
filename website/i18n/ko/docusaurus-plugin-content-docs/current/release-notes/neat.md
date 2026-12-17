@@ -21,13 +21,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - 잘못된 추론 종료 단계 선택, 전처리 설정(모델 관리형 `Preproc`의 출력 데이터 유형 포함), 비디오 그룹 `RtspEncodedInput`, `RtspDecodedInput`, `HttpMjpegDecodedInput`, `VideoSender`와 팩터리 `SimaEncode`, `RTSPInput`, `HttpSource`, `MultipartJpegDemux`의 옵션은 이제 기존 검증 시점에 `NeatError`를 발생시킵니다. `normalize_multipart_header_capture()`는 여전히 `std::invalid_argument`를 발생시킵니다. `Graph::load`는 크기가 홀수인 저장된 `VideoSender`를 `io.parse`로 거부합니다. Python에서 `RuntimeError` 또는 `ValueError`만 잡는 코드를 `pyneat.NeatError`로 바꾸고 `error_code`에 따라 분기하십시오. C++에서는 이러한 오류를 `std::invalid_argument` 대신 `NeatError`로 잡고 `report().error_code`를 읽으십시오. [오류 코드 카탈로그](/reference/error-codes)를 참조하십시오.
 - C++ 및 Python의 `queue_depth` 기본값이 `-1`로 바뀌었습니다. 프리셋을 따르려면 설정하지 마세요. 4를 명시하면 `Realtime`의 2, `Reliable`의 8, 동기 실행의 1 대신 모두 4를 사용합니다. 깊이를 설정하지 않은 경우 분기 또는 이름이 지정된 입력이나 출력이 있는 비동기 그래프는 모든 출력이 공유하는 장치 기반 샘플 한도로 `Realtime` 4개(이전 6개), `Balanced` 6개, `Reliable` 10개(이전 6개)를 사용합니다. 이름 없는 단순 선형 그래프는 세그먼트별 한도를 유지합니다.
 - 이제 PyNeat에서 `Sample.tensor` 또는 `Sample.tensors`를 읽으면 텐서 메타데이터가 복사됩니다. 메타데이터를 수정한 후 텐서 또는 목록을 샘플에 다시 할당하세요. 텐서 데이터는 계속 공유됩니다.
-- Neat CLI는 명령에 맞지 않는 옵션을 거부합니다. `--offline`과 `--json`은 상태 조회에만 사용하고, `--yes`(또는 `-y`), `--channel`, `--tag`, `--core-only`, `--insight-only`는 업데이트에만 사용하세요. 구성 요소 선택 옵션은 최대 하나만 지정하세요.
 - JSON을 내보낼 때 들여쓰기가 1024를 초과하면 이제 `misconfig.option_out_of_range` 오류가 발생합니다. 이전에는 JSON이 손상되거나 프로세스가 중단될 수 있었습니다. 측정한 Run을 내보내면 각 플러그인이 해당 노드 아래에 한 번만 표시되므로 이 행들의 합계가 달라질 수 있습니다.
-
-### Neat CLI 상태 {#v070-cli-status}
-
-- SDK와 DevKit의 상태 JSON에 PyNeat 및 Insight의 `versionState`가 추가됩니다. 이 필드로 `installed`, `missing`, `unknown`을 구분하세요. PyNeat 상태가 `importFailed` 또는 `importTimedOut`이면 `version`은 `null`로 유지하고, 알려진 패키지 버전은 `metadataVersion`에 표시합니다. `metadataOnly` 상태에서는 가져오기를 확인하지 않았습니다.
-- Core와 Insight에서 비교할 수 있는 태그가 없으면 `updateAvailable`이 `null`이고, 텍스트 상태 출력은 해당 구성 요소를 업데이트가 필요한 것으로 표시하지 않습니다. Insight는 디렉터리가 없으면 `venv`가 `null`입니다. Insight가 없으면 업데이트 계획에 신규 설치로 표시됩니다. 지정된 채널이나 알려진 채널이 없으면 기본적으로 `main`을 사용합니다.
 
 ### 그래프 출력 이름 {#v070-graph-outputs}
 
