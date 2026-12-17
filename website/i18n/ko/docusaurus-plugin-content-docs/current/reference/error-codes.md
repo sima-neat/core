@@ -44,7 +44,7 @@ C++에서는 `NeatError`를 잡아 `report().error_code`를 읽으십시오. 이
 이제 `Graph::load`는 저장된 모델 프래그먼트의 일부 잘못된 전처리 값을 `io.parse` 대신
 `misconfig.option_out_of_range`로 보고합니다. 예를 들어 `quantization_step`이 0이거나
 `layout_convert.perm`에 중복되거나 음수인 축이 있는 경우입니다. 메시지에는 프래그먼트 인덱스와 파일이 표시됩니다.
-잘못된 `resize` 설정 등 저장된 파일의 다른 오류는 계속 `io.parse`로 보고됩니다.
+저장된 파일의 잘못된 `resize` 설정은 계속 `io.parse`로 보고됩니다.
 
 문자열 리터럴을 반복해서 사용하는 대신 C++ 또는 Python 상수를 사용하세요. 최신 Neat Library 빌드에서 추가된 코드에 대해서는 항상 기본 경로를 유지하세요.
 

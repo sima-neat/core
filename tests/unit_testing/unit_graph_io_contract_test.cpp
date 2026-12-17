@@ -509,7 +509,7 @@ RUN_TEST(
       // loader adds the fragment index and the file. Other codes become io.parse.
       const auto require_saved_preprocess_error = [&](const char* key, nlohmann::json value,
                                                       const std::string& code,
-                                                      const std::string& reason) {
+                                                      const std::string& reason, bool indexed) {
         auto saved = typed_options;
         saved["model_fragments"][0]["model_options"]["preprocess"][key] = std::move(value);
         const auto path = tmp_json_path("graph_io_refused_preprocess_value.json");
@@ -522,26 +522,26 @@ RUN_TEST(
           require(error.report().error_code == code,
                   std::string("wrong saved ") + key + " error code: " + error.what());
           require(error.what() == "[" + code + "] " + note, "wrong saved preprocess message");
-          require_contains(note, "Graph::load: ", "missing Graph::load context");
+          require(note.starts_with(indexed ? "Graph::load: model_fragments[0]" : "Graph::load: "),
+                  std::string("missing Graph::load or fragment context: ") + note);
           require_contains(note, reason, "missing saved preprocess failure reason");
-          require_contains(note, "(path='" + path + "')", "missing saved file path");
+          require_contains(note, "(path='" + path + "'", "missing saved file path");
           rejected = true;
         }
         require(rejected, std::string("invalid saved ") + key + " must raise NeatError");
       };
-      require_saved_preprocess_error(
-          "quantization_step", 0, error_codes::kOptionOutOfRange,
-          "Graph::load: model_fragments[0]: preprocess.quantization_step must be finite and "
-          "positive");
+      require_saved_preprocess_error("quantization_step", 0, error_codes::kOptionOutOfRange,
+                                     "preprocess.quantization_step must be finite and positive",
+                                     true);
       require_saved_preprocess_error(
           "layout_convert", {{"enable", 1}, {"perm", {0, 0, 1}}}, error_codes::kOptionOutOfRange,
-          "Graph::load: model_fragments[0]: preprocess.layout_convert.perm must not contain "
-          "duplicate axis indices");
+          "preprocess.layout_convert.perm must not contain duplicate axis indices", true);
       require_saved_preprocess_error("layout_convert",
                                      {{"enable", 1}, {"perm", nlohmann::json::array()}},
                                      error_codes::kIoParse,
                                      "preprocess.layout_convert.enable=On requires a non-empty "
-                                     "preprocess.layout_convert.perm");
+                                     "preprocess.layout_convert.perm",
+                                     false);
       for (const std::string key : {"floating_conversion", "color_conversion_placement"}) {
         for (const auto& invalid : {nlohmann::json(1.5), nlohmann::json(999)}) {
           auto malformed = typed_options;
