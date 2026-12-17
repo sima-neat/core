@@ -1,10 +1,11 @@
 #pragma once
 
-// Public-API fixtures for the SimaVoxelize, SimaPillarScatter, SimaBEVPoolPlan and
-// SimaBEVPool hardware suites. Every graph is built and run through the public
+// Public-API fixtures for the SimaVoxelize, SimaPillarScatter, SimaBEVPoolPlan, SimaBEVPool and
+// SimaCenterHeadDecode hardware suites. Every graph is built and run through the public
 // Graph/Node/Run API; numerical truth comes from the independent oracles in
 // bevfusion_kernel_reference.h, never from a provider call.
 #include <neat.h>
+#include "support/legacy_input_memory_policy.h"
 
 #include "bevfusion_kernel_reference.h"
 
@@ -38,15 +39,15 @@ inline void require(bool condition, const std::string& message) {
 // executable without arguments, and every scenario is required.
 inline neat::SimaKernelTarget suite_target() {
 #if defined(SIMA_BEVFUSION_TARGET_EV74)
-  return neat::SimaKernelTarget::EV74;
+  return neat::SimaKernelTarget::DSP;
 #elif defined(SIMA_BEVFUSION_TARGET_A65)
-  return neat::SimaKernelTarget::A65;
+  return neat::SimaKernelTarget::CPU;
 #else
 #error "define SIMA_BEVFUSION_TARGET_EV74 or SIMA_BEVFUSION_TARGET_A65"
 #endif
 }
 inline bool on_ev74() {
-  return suite_target() == neat::SimaKernelTarget::EV74;
+  return suite_target() == neat::SimaKernelTarget::DSP;
 }
 inline std::string target_name() {
   return on_ev74() ? "EV74" : "A65";
@@ -112,7 +113,7 @@ inline void name(neat::Tensor& tensor, std::string_view value) {
 template <class T>
 neat::Tensor tensor(const std::vector<T>& values, std::vector<std::int64_t> shape,
                     std::string_view route) {
-  auto result = neat::Tensor::from_vector(values, std::move(shape), neat::TensorMemory::EV74);
+  auto result = neat::Tensor::from_vector(values, std::move(shape), neat::TensorMemory::DSP);
   name(result, route);
   return result;
 }
@@ -143,7 +144,7 @@ public:
   }
   void seal() {
     parent_ = neat::Tensor::from_vector(bytes_, {static_cast<std::int64_t>(bytes_.size())},
-                                        neat::TensorMemory::EV74);
+                                        neat::TensorMemory::DSP);
   }
   neat::Tensor view(std::size_t offset, neat::TensorDType dtype, std::vector<std::int64_t> shape,
                     std::string_view route) const {
@@ -172,7 +173,7 @@ private:
 inline neat::InputOptions input_options() {
   neat::InputOptions result;
   result.payload_type = neat::PayloadType::Tensor;
-  result.memory_policy = neat::InputMemoryPolicy::Ev74;
+  result.memory_policy = sima_test::legacy_input_policy::Cma;
   result.pool_min_buffers = result.pool_max_buffers = 4;
   result.caps_override = "application/vnd.simaai.tensor, representation=(string)tensor-set, "
                          "storage=(string)tensorbuffer";

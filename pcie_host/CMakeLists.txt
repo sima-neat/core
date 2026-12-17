@@ -329,6 +329,9 @@ if (SIMAPCIE_BUILD_TESTS)
   target_link_libraries(unit_pcie_host_genai_service_test PRIVATE
     sima_neat_pcie_host fake_genai_service)
   if(WIN32)
+    # Beside the fake SiMaPCIe.dll, as unit_pcie_host_genai_assets_test below.
+    set_target_properties(unit_pcie_host_genai_service_test PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/fake-genai-service)
     add_test(NAME unit_pcie_host_genai_service_test
       COMMAND ${CMAKE_COMMAND} -E env
         "SIMA_WINDOWS_PLATFORM_RUNTIME_DIR=$<TARGET_FILE_DIR:fake_genai_service>"

@@ -434,9 +434,12 @@ def test_automatic_develop_and_release_publication_gate(event, ref, mode, valida
     assert job['uses'] == './.github/workflows/pcie-offline.yml'
     assert job['with'] == {'source_run_id': "${{ format('{0}', github.run_id) }}",
                            'publish_branch': True, 'validation_only': False}
-    # Every standard job gates automatic publication, including optional hardware.
+    # Every standard job gates automatic publication, including optional hardware, except the
+    # Windows jobs: until the first Windows release they gate only the Windows release.
     standard_jobs = set(caller['jobs']) - {'validate-offline', 'publish-offline-develop', 'validation-complete'}
-    assert set(job['needs']) == standard_jobs
+    windows_jobs = {'build-pciehost-windows', 'publish-pciehost-windows',
+                    'build-pcie-card-offline-bundle', 'test-pciehost-windows'}
+    assert set(job['needs']) == standard_jobs - windows_jobs
 
 
 def test_completed_run_listener_does_not_duplicate_develop_publication():

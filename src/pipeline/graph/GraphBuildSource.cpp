@@ -6,6 +6,7 @@
 
 #include "GraphDetail.h"
 #include "internal/GraphBuildInternal.h"
+#include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/RtpJpegEndMarker.h"
 #include "pipeline/internal/TensorUtil.h"
 
@@ -18,6 +19,8 @@
 #include "model/internal/ModelPack.h"
 #include "nodes/common/Queue.h"
 #include "nodes/io/Input.h"
+#include "nodes/groups/internal/RtspSourceGroup.h"
+#include "pipeline/internal/RtspReconnect.h"
 #include "nodes/sima/PCIeSrc.h"
 #include "nodes/sima/Preproc.h"
 #include "nodes/sima/SimaEncode.h"
@@ -87,6 +90,13 @@ struct PreparedSourcePipeline {
   bool has_sink = false;
   NameTransform name_transform{};
 };
+
+void set_rtsp_monitor(pipeline_internal::RtspReconnectSource& source,
+                      const pipeline_internal::SourceMonitor& monitor, const std::string& label) {
+  source.events = monitor.events;
+  source.label =
+      label.empty() || label.find("://") != std::string::npos ? source.source_name : label;
+}
 
 InputContract input_contract_from_fused_ingress_spec(const OutputSpec& spec);
 
@@ -334,16 +344,16 @@ std::string source_meta_upper_copy(std::string value) {
 }
 
 bool source_meta_debug_enabled() {
-  static const bool enabled =
-      env_bool("SIMA_SOURCE_META_DEBUG", false) || env_bool("SIMA_INPUTSTREAM_META_DEBUG", false);
-  return enabled;
+  // No verbose topic controls SIMA_SOURCE_META_DEBUG; the inputstream flag follows the Graph.
+  static const bool source_only = env_bool("SIMA_SOURCE_META_DEBUG", false);
+  return source_only || pipeline_internal::inputstream_meta_debug_enabled();
 }
 
 int source_meta_channels_from_format(const std::string& format, int fallback = -1) {
   const std::string up = source_meta_upper_copy(format);
   if (up == "GRAY" || up == "GRAY8")
     return 1;
-  if (up == "RGB" || up == "BGR" || up == "NV12" || up == "I420" || up == "YUYV")
+  if (up == "RGB" || up == "BGR" || up == "NV12" || up == "I420" || up == "YUYV" || up == "YUY2")
     return 3;
   return fallback;
 }
@@ -408,8 +418,6 @@ InputOptions source_meta_input_options_for_node(const std::vector<std::shared_pt
                                                 const std::string& buffer_name) {
   InputOptions opt;
   opt.buffer_name = buffer_name;
-  opt.use_simaai_pool = true;
-  opt.memory_policy = InputMemoryPolicy::Ev74;
 
   const OutputSpec spec = source_meta_output_spec_for_node(nodes[node_index]);
   if (spec.media_type == "video/x-raw" ||
@@ -431,13 +439,8 @@ InputOptions source_meta_input_options_for_node(const std::vector<std::shared_pt
   return opt;
 }
 
-struct SourceSimaMetaProbeCtx {
-  InputOptions opt;
-  InputBufferPoolGuard guard;
-  std::string element_name;
-  std::string buffer_name;
-  std::atomic<bool> logged{false};
-};
+using graph_build_internal::source_sima_meta_probe_cb;
+using graph_build_internal::SourceSimaMetaProbeCtx;
 
 struct RawVideoCapsInfo {
   int width = -1;
@@ -502,62 +505,6 @@ void source_meta_maybe_apply_preprocess_template(GstPad* pad, GstBuffer* buffer,
   (void)apply_simaai_preprocess_meta_template(buffer, ctx->opt, width, height);
 }
 
-bool source_sima_meta_structure_mutable(GstStructure* s) {
-  if (!s) {
-    return false;
-  }
-#if defined(GST_STRUCTURE_IS_MUTABLE)
-  return GST_STRUCTURE_IS_MUTABLE(s);
-#elif defined(GST_STRUCTURE_IS_WRITABLE)
-  return GST_STRUCTURE_IS_WRITABLE(s);
-#else
-  return false;
-#endif
-}
-
-GstStructure* source_sima_meta_get_mutable_structure(GstBuffer* buffer) {
-  if (!buffer) {
-    return nullptr;
-  }
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
-  if (!meta) {
-    return nullptr;
-  }
-  GstStructure* s = gst_custom_meta_get_structure(meta);
-  if (!s) {
-    return nullptr;
-  }
-  if (source_sima_meta_structure_mutable(s)) {
-    return s;
-  }
-  if (!gst_buffer_is_writable(buffer)) {
-    return nullptr;
-  }
-
-  GstStructure* snapshot = gst_structure_copy(s);
-  gst_buffer_remove_meta(buffer, &meta->meta);
-  meta = gst_buffer_add_custom_meta(buffer, "GstSimaMeta");
-  s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
-  if (!s) {
-    if (snapshot) {
-      gst_structure_free(snapshot);
-    }
-    return nullptr;
-  }
-  if (snapshot) {
-    gst_structure_foreach(
-        snapshot,
-        +[](GQuark field_id, const GValue* value, gpointer user_data) -> gboolean {
-          auto* dst = static_cast<GstStructure*>(user_data);
-          gst_structure_set_value(dst, g_quark_to_string(field_id), value);
-          return TRUE;
-        },
-        s);
-    gst_structure_free(snapshot);
-  }
-  return s;
-}
-
 void source_sima_meta_set_int64_if_missing(GstStructure* s, const char* field, gint64 value) {
   gint64 existing = 0;
   if (!s || gst_structure_get_int64(s, field, &existing) == TRUE) {
@@ -594,15 +541,25 @@ void source_sima_meta_set_string_if_missing(GstStructure* s, const char* field,
   gst_structure_set(s, field, G_TYPE_STRING, value.c_str(), nullptr);
 }
 
-GstBuffer* source_sima_meta_preserve_existing(GstBuffer* buffer, SourceSimaMetaProbeCtx* ctx,
-                                              const SampleTimingOverrides& timing) {
-  GstBuffer* writable = gst_buffer_make_writable(buffer);
-  if (!writable) {
+GstBuffer* make_probe_buffer_writable(GstPadProbeInfo* info) {
+  if (!info || (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) == 0) {
     return nullptr;
   }
-  GstStructure* s = source_sima_meta_get_mutable_structure(writable);
+  GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+  if (!buffer || gst_buffer_is_writable(buffer)) {
+    return buffer;
+  }
+  // make_writable consumes the probe's reference. Replace the slot even on failure.
+  GstBuffer* writable = gst_buffer_make_writable(buffer);
+  GST_PAD_PROBE_INFO_DATA(info) = writable;
+  return writable;
+}
+
+void source_sima_meta_preserve_existing(GstBuffer* writable, SourceSimaMetaProbeCtx* ctx,
+                                        const SampleTimingOverrides& timing) {
+  GstStructure* s = sima_meta_structure_for_write(writable, SimaMetaWrite::Existing);
   if (!s) {
-    return writable;
+    return;
   }
 
   gint64 existing_frame = 0;
@@ -631,11 +588,13 @@ GstBuffer* source_sima_meta_preserve_existing(GstBuffer* buffer, SourceSimaMetaP
   source_sima_meta_set_int64_if_missing(s, "buffer-offset", 0);
   source_sima_meta_set_uint64_if_missing(
       s, "timestamp", static_cast<guint64>(timing.pts_ns.value_or(static_cast<std::uint64_t>(0))));
-  return writable;
 }
 
-GstPadProbeReturn source_sima_meta_probe_cb(GstPad* pad, GstPadProbeInfo* info,
-                                            gpointer user_data) {
+} // namespace
+
+GstPadProbeReturn graph_build_internal::source_sima_meta_probe_cb(GstPad* pad,
+                                                                  GstPadProbeInfo* info,
+                                                                  gpointer user_data) {
   auto* ctx = static_cast<SourceSimaMetaProbeCtx*>(user_data);
   if (!ctx || !info || (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) == 0)
     return GST_PAD_PROBE_OK;
@@ -657,10 +616,13 @@ GstPadProbeReturn source_sima_meta_probe_cb(GstPad* pad, GstPadProbeInfo* info,
     timing.duration_ns = static_cast<uint64_t>(GST_BUFFER_DURATION(buffer));
   }
 
-  const bool had_sima_meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta") != nullptr;
+  const bool had_sima_meta = sima_meta_find(buffer) != nullptr;
   GstBuffer* writable = nullptr;
   if (had_sima_meta) {
-    writable = source_sima_meta_preserve_existing(buffer, ctx, timing);
+    writable = make_probe_buffer_writable(info);
+    if (!writable)
+      return GST_PAD_PROBE_DROP;
+    source_sima_meta_preserve_existing(writable, ctx, timing);
   } else {
     // Source/decode metadata is stamped before this buffer crosses any graph edge.
     // Leave the stream id empty here: graph links and realtime routing own per-source
@@ -669,11 +631,10 @@ GstPadProbeReturn source_sima_meta_probe_cb(GstPad* pad, GstPadProbeInfo* info,
         buffer, ctx->opt, ctx->guard, ctx->element_name.c_str(), timing.frame_id,
         StreamIdOverride{std::optional<std::string>{std::string{}}},
         BufferNameOverride{std::optional<std::string>{ctx->buffer_name}});
-  }
-  if (!writable)
-    return GST_PAD_PROBE_OK;
+    GST_PAD_PROBE_INFO_DATA(info) = writable;
+    if (!writable)
+      return GST_PAD_PROBE_DROP;
 
-  if (!had_sima_meta) {
     const std::optional<int64_t> frame_opt = timing.frame_id;
     const std::optional<int64_t> input_seq = frame_opt;
     const std::optional<int64_t> orig_input_seq = input_seq;
@@ -685,8 +646,6 @@ GstPadProbeReturn source_sima_meta_probe_cb(GstPad* pad, GstPadProbeInfo* info,
   (void)write_sample_timing_to_gst_buffer(writable, timing);
   source_meta_maybe_apply_preprocess_template(pad, writable, ctx);
 
-  GST_PAD_PROBE_INFO_DATA(info) = writable;
-
   if (source_meta_debug_enabled() && !ctx->logged.exchange(true)) {
     std::fprintf(stderr,
                  "[source-meta] attached GstSimaMeta at %s buffer-name=%s preprocess_meta=%d "
@@ -697,6 +656,8 @@ GstPadProbeReturn source_sima_meta_probe_cb(GstPad* pad, GstPadProbeInfo* info,
   }
   return GST_PAD_PROBE_OK;
 }
+
+namespace {
 
 void source_sima_meta_probe_destroy(gpointer data) {
   delete static_cast<SourceSimaMetaProbeCtx*>(data);
@@ -791,7 +752,9 @@ void attach_source_sima_meta_probes(GstElement* pipeline,
 PreparedSourcePipeline prepare_source_pipeline_from_nodes(
     const std::vector<std::shared_ptr<Node>>& nodes, const GraphOptions& sess_opt, RunMode mode,
     const RunOptions& opt, bool require_sink, bool public_output_contract,
-    std::string& last_pipeline, const char* where, std::size_t internal_edge_queue = 0) {
+    std::string& last_pipeline, const char* where, std::size_t internal_edge_queue = 0,
+    const pipeline_internal::SourceMonitor& monitor = {},
+    std::span<const std::string> compatible_output_names = {}) {
   const pipeline_internal::ScopedBuildTiming timing(
       "prepare_source_pipeline_from_nodes",
       std::string("where=") + (where ? where : "Graph::build(source)") + " nodes=" +
@@ -821,7 +784,9 @@ PreparedSourcePipeline prepare_source_pipeline_from_nodes(
   // --- 3. option resolution ---------------------------------------------------------
   const RunOptions requested_opt = session_build_resolve_build_opt(mode, opt);
   RunOptions merged_opt = session_build_apply_run_defaults(requested_opt, sess_opt);
-  InputStreamOptions stream_opt = session_build_make_stream_options(merged_opt, mode);
+  InputStreamOptions stream_opt = session_build_make_stream_options(
+      merged_opt, mode,
+      graph_build_internal::terminal_output_placement(build_nodes, compatible_output_names));
   stream_opt.public_output_contract = public_output_contract;
   graph_build_internal::apply_explicit_public_output_options(stream_opt, build_nodes);
   // Source-mode pipelines own live/producers such as MIPI/libcamera, RTSP, and
@@ -837,11 +802,11 @@ PreparedSourcePipeline prepare_source_pipeline_from_nodes(
       should_insert_boundaries_for_mode("SIMA_GST_RUN_INSERT_BOUNDARIES", false);
   const NameTransform name_transform = make_name_transform(sess_opt);
   BuildResult br = build_pipeline_full(build_nodes, insert_boundaries, "mysink", insert_queue2,
-                                       name_transform, &sess_opt);
-  if (graph_build_internal::explicit_public_terminal_output(stream_opt, build_nodes)) {
-    br.terminal_host_endpoint = session_build_public_output_endpoint_selector(build_nodes);
-  }
+                                       name_transform, &sess_opt, &stream_opt);
+  session_build_configure_output_storage(br, build_nodes, stream_opt, compatible_output_names);
   maybe_compile_source_contracts(&br, build_nodes, sess_opt, where);
+  for (auto& source : br.rtsp_reconnect_sources)
+    set_rtsp_monitor(source, monitor, monitor.label);
   if (mode == RunMode::Sync) {
     session_build_clamp_sync_kernel_runner_capacity(br);
   }
@@ -876,12 +841,13 @@ PreparedSourcePipeline prepare_source_pipeline_from_nodes(
                                                       !public_output_contract);
   session_build_reserve_kernel_runner_outputs(br, stream_opt);
   pipeline_internal::GstPipelinePtr pipeline(session_build_parse_pipeline_or_throw(br, where));
-  session_build_dump_pipeline_element_properties(pipeline.get());
   if (env_bool("SIMA_GST_ENFORCE_NAMES", false)) {
     enforce_names_contract(pipeline.get(), br);
   }
   pipeline_internal::attach_rtp_jpeg_end_marker_probes(pipeline.get());
   attach_boundary_probes(pipeline.get(), br.diag);
+  pipeline_internal::attach_rtsp_reconnect(pipeline.get(), br.rtsp_reconnect_sources);
+  session_build_dump_pipeline_element_properties(pipeline.get());
   attach_stage_timing_probes(pipeline.get(), br.diag, stream_opt.enable_timings);
   attach_element_timing_probes(pipeline.get(), br.diag, stream_opt.enable_timings);
   attach_element_flow_probes(pipeline.get(), br.diag);
@@ -963,17 +929,17 @@ Graph::PreparedSource Graph::prepare_source_(RunMode mode, const RunOptions& opt
   };
 }
 
-SourceStreamBuildContext
-session_build_source_stream_internal(const std::vector<std::shared_ptr<Node>>& nodes,
-                                     const std::shared_ptr<void>& guard, std::string& last_pipeline,
-                                     const GraphOptions& sess_opt, const RunOptions& opt,
-                                     RunMode mode, bool require_sink, bool public_output_contract,
-                                     std::size_t internal_edge_queue, const char* where) {
+SourceStreamBuildContext session_build_source_stream_internal(
+    const std::vector<std::shared_ptr<Node>>& nodes, const std::shared_ptr<void>& guard,
+    std::string& last_pipeline, const GraphOptions& sess_opt, const RunOptions& opt, RunMode mode,
+    bool require_sink, bool public_output_contract, std::size_t internal_edge_queue,
+    const char* where, const pipeline_internal::SourceMonitor& monitor,
+    std::span<const std::string> compatible_output_names) {
   gst_init_once();
 
   PreparedSourcePipeline src = prepare_source_pipeline_from_nodes(
       nodes, sess_opt, mode, opt, require_sink, public_output_contract, last_pipeline, where,
-      internal_edge_queue);
+      internal_edge_queue, monitor, compatible_output_names);
 
   const int snapshot_wait_override_ms = public_output_contract ? -1 : 0;
   set_state_or_throw(src.pipeline.get(), GST_STATE_PLAYING, where, src.diag,
@@ -1004,7 +970,8 @@ fused_materialize_nodes(const std::vector<std::shared_ptr<Node>>& nodes) {
 void append_fused_node_fragment(BuildResult* br, std::ostringstream* pipeline,
                                 const std::shared_ptr<Node>& node, int actual_index,
                                 const NameTransform& name_transform, const GraphOptions* sess_opt,
-                                bool prepend_link, const char* extra_fragment_props = nullptr) {
+                                bool prepend_link, const char* extra_fragment_props = nullptr,
+                                const RtspSourceGroup& rtsp_group = RtspSourceGroup()) {
   if (!br || !br->diag || !pipeline || !node) {
     return;
   }
@@ -1037,7 +1004,7 @@ void append_fused_node_fragment(BuildResult* br, std::ostringstream* pipeline,
   }
   nr.elements = frag.element_names;
   br->diag->node_reports.push_back(nr);
-  (*pipeline) << nr.backend_fragment;
+  rtsp_group.render(*pipeline, *br, *node, nr);
 }
 
 std::string gst_double_quote(std::string value) {
@@ -1113,24 +1080,6 @@ int fused_max_inflight_total(const runtime::FusedRealtimeIngress& ingress,
     return std::max(0, env_limit);
   }
   return pipeline_internal::default_realtime_max_inflight_total(total_capacity);
-}
-
-GstBuffer* make_fused_terminal_probe_buffer_writable(GstPadProbeInfo* info) {
-  if (!info || (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) == 0) {
-    return nullptr;
-  }
-  GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
-  if (!buffer || gst_buffer_is_writable(buffer)) {
-    return buffer;
-  }
-
-  // Transfer the probe data slot's streaming reference directly through
-  // GStreamer's copy-on-write operation and replace the slot immediately.
-  // gst_buffer_make_writable() consumes exactly that reference, so no
-  // separate unref of the probe's original pointer is valid here.
-  GstBuffer* writable = gst_buffer_make_writable(buffer);
-  GST_PAD_PROBE_INFO_DATA(info) = writable;
-  return writable;
 }
 
 NameTransform fused_branch_name_transform(const NameTransform& base, std::size_t branch_index) {
@@ -1391,7 +1340,7 @@ GstPadProbeReturn fused_realtime_pad_probe_cb(GstPad* pad, GstPadProbeInfo* info
 
   std::string stream_id;
   gint64 frame_id = -1;
-  if (GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta")) {
+  if (GstCustomMeta* meta = sima_meta_find(buffer)) {
     if (GstStructure* s = gst_custom_meta_get_structure(meta)) {
       if (const char* stream = gst_structure_get_string(s, "orig-stream-id")) {
         stream_id = stream;
@@ -1456,7 +1405,7 @@ void attach_fused_realtime_pad_probes(GstElement* pipeline) {
     return;
   }
   GValue item = G_VALUE_INIT;
-  while (gst_iterator_next(it, &item) == GST_ITERATOR_OK) {
+  while (next_diagnostic_element(it, &item)) {
     GstElement* elem = GST_ELEMENT(g_value_get_object(&item));
     if (!elem) {
       g_value_reset(&item);
@@ -1608,7 +1557,7 @@ std::string fused_stage_counter_stream_id(GstBuffer* buffer) {
   if (!buffer) {
     return {};
   }
-  if (GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta")) {
+  if (GstCustomMeta* meta = sima_meta_find(buffer)) {
     if (GstStructure* s = gst_custom_meta_get_structure(meta)) {
       if (const char* stream = gst_structure_get_string(s, "orig-stream-id")) {
         return stream;
@@ -1946,7 +1895,9 @@ std::optional<std::size_t> parse_fused_branch_index_from_name(const std::string&
 struct FusedEncodedOutputProbeContext {
   runtime::FusedRealtimeIngressBranch::EncodedOutput output;
   runtime::FusedEncodedOutputDispatch dispatch;
-  bool copy_output = false;
+  bool copy_output;
+  std::shared_ptr<std::atomic_bool> interrupt{};
+  std::function<void(const PullError&)> on_closed{};
 };
 
 Sample make_fused_encoded_output_sample(GstBuffer* buffer, GstCaps* caps,
@@ -2062,10 +2013,17 @@ Sample make_fused_encoded_output_sample(GstBuffer* buffer, GstCaps* caps,
 
 GstPadProbeReturn fused_encoded_output_probe(GstPad* pad, GstPadProbeInfo* info,
                                              gpointer user_data) {
-  if ((GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) == 0) {
+  auto* context = static_cast<FusedEncodedOutputProbeContext*>(user_data);
+  if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM) {
+    if (GST_EVENT_TYPE(GST_PAD_PROBE_INFO_EVENT(info)) == GST_EVENT_EOS && context->on_closed) {
+      // A queue between the source and this tap can still hold frames when the source ends.
+      PullError ended;
+      ended.code = error_codes::kSourceEnded;
+      ended.message = "RTSP source reached end of stream";
+      context->on_closed(ended);
+    }
     return GST_PAD_PROBE_OK;
   }
-  auto* context = static_cast<FusedEncodedOutputProbeContext*>(user_data);
   GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
   GstCaps* caps = pad ? gst_pad_get_current_caps(pad) : nullptr;
   std::string error;
@@ -2077,7 +2035,8 @@ GstPadProbeReturn fused_encoded_output_probe(GstPad* pad, GstPadProbeInfo* info,
     }
     Sample sample = make_fused_encoded_output_sample(buffer, caps, context->output.stream_id,
                                                      context->copy_output);
-    dispatch_result = context->dispatch(context->output, std::move(sample), &error);
+    dispatch_result =
+        context->dispatch(context->output, std::move(sample), context->interrupt.get(), &error);
   } catch (const std::exception& ex) {
     error = ex.what();
   } catch (...) {
@@ -2108,11 +2067,11 @@ GstPadProbeReturn fused_encoded_output_probe(GstPad* pad, GstPadProbeInfo* info,
   return GST_PAD_PROBE_DROP;
 }
 
-std::size_t attach_fused_encoded_output_probes(GstElement* pipeline,
-                                               const runtime::FusedRealtimeIngress& ingress,
-                                               const runtime::FusedEncodedOutputDispatch& dispatch,
-                                               bool copy_output,
-                                               const NameTransform& name_transform) {
+std::size_t attach_fused_encoded_output_probes(
+    GstElement* pipeline, const runtime::FusedRealtimeIngress& ingress,
+    const runtime::FusedEncodedOutputDispatch& dispatch, bool copy_output,
+    const NameTransform& name_transform,
+    std::span<const pipeline_internal::RtspReconnectSource> rtsp_sources = {}) {
   if (!pipeline) {
     return 0U;
   }
@@ -2151,8 +2110,15 @@ std::size_t attach_fused_encoded_output_probes(GstElement* pipeline,
 
     auto* context =
         new FusedEncodedOutputProbeContext{*branch.encoded_output, dispatch, copy_output};
+    const auto source = std::ranges::find(rtsp_sources, branch_index,
+                                          &pipeline_internal::RtspReconnectSource::branch_index);
+    if (source != rtsp_sources.end()) {
+      context->interrupt = source->interrupt_encoded_push;
+      context->on_closed = source->on_closed;
+    }
+    const auto probe_types = GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM;
     const gulong probe = gst_pad_add_probe(
-        src, GST_PAD_PROBE_TYPE_BUFFER, fused_encoded_output_probe, context,
+        src, static_cast<GstPadProbeType>(probe_types), fused_encoded_output_probe, context,
         +[](gpointer data) { delete static_cast<FusedEncodedOutputProbeContext*>(data); });
     gst_object_unref(src);
     if (probe == 0) {
@@ -2258,16 +2224,10 @@ GstPadProbeReturn fused_decoder_timing_probe(GstPad*, GstPadProbeInfo* info, gpo
     timing = std::move(*it);
     ctx->branch->pending.erase(it);
   }
-  if (timing.pts_ns.has_value()) {
-    GST_BUFFER_PTS(buffer) = static_cast<GstClockTime>(*timing.pts_ns);
-  }
-  if (timing.dts_ns.has_value()) {
-    GST_BUFFER_DTS(buffer) = static_cast<GstClockTime>(*timing.dts_ns);
-  }
-  if (timing.duration_ns.has_value()) {
-    GST_BUFFER_DURATION(buffer) = static_cast<GstClockTime>(*timing.duration_ns);
-  }
-  (void)write_sample_timing_to_gst_buffer(buffer, timing);
+  auto* writable = make_probe_buffer_writable(info);
+  if (!writable)
+    return GST_PAD_PROBE_DROP;
+  (void)write_sample_timing_to_gst_buffer(writable, timing);
   return GST_PAD_PROBE_OK;
 }
 
@@ -2575,7 +2535,7 @@ void attach_fused_realtime_branch_counters(GstElement* pipeline, std::size_t bra
     GstIterator* queue_it = gst_bin_iterate_elements(GST_BIN(pipeline));
     if (queue_it) {
       GValue item = G_VALUE_INIT;
-      while (gst_iterator_next(queue_it, &item) == GST_ITERATOR_OK) {
+      while (next_diagnostic_element(queue_it, &item)) {
         GstElement* elem = GST_ELEMENT(g_value_get_object(&item));
         if (!elem) {
           g_value_reset(&item);
@@ -2610,7 +2570,7 @@ void attach_fused_realtime_branch_counters(GstElement* pipeline, std::size_t bra
     return;
   }
   GValue item = G_VALUE_INIT;
-  while (gst_iterator_next(it, &item) == GST_ITERATOR_OK) {
+  while (next_diagnostic_element(it, &item)) {
     GstElement* elem = GST_ELEMENT(g_value_get_object(&item));
     if (!elem) {
       g_value_reset(&item);
@@ -3145,12 +3105,16 @@ BuildResult build_fused_realtime_source_pipeline(
       first = false;
     }
     const std::size_t prefix_end = has_encoded_boundary ? encoded_split : nodes.size();
+    const RtspSourceGroup rtsp_group{std::span(nodes).first(prefix_end)};
     for (std::size_t node_index = 0; node_index < prefix_end; ++node_index) {
       const auto& node = nodes[node_index];
       append_fused_node_fragment(&br, &ss, node, branch_actual_indices[branch_index][node_index],
-                                 branch_transform, &sess_opt, /*prepend_link=*/!first);
+                                 branch_transform, &sess_opt, /*prepend_link=*/!first, nullptr,
+                                 rtsp_group);
       first = false;
     }
+    if (rtsp_group.source)
+      br.rtsp_reconnect_sources.back().branch_index = branch_index;
     if (has_encoded_output) {
       // This private identity is the public source fan-out boundary made
       // concrete inside the fused pipeline. A single graph-owned probe on its
@@ -3271,7 +3235,7 @@ std::size_t attach_fused_encoded_output_probe_for_test(
   runtime::FusedEncodedOutputDispatch dispatch;
   if (observe) {
     dispatch = [observe](const runtime::FusedRealtimeIngressBranch::EncodedOutput&, Sample&& sample,
-                         std::string*) {
+                         const std::atomic_bool*, std::string*) {
       observe(sample);
       return runtime::FusedEncodedOutputDispatchResult::Delivered;
     };
@@ -3298,6 +3262,21 @@ attach_fused_decoder_timing_probes_for_test(GstElement* pipeline,
   return attach_fused_decoder_timing_probes(pipeline, ingress);
 }
 
+GstPadProbeReturn
+run_fused_decoder_timing_probes_for_test(GstPadProbeInfo* input,
+                                         std::span<GstPadProbeInfo* const> outputs) {
+  auto branch = std::make_shared<FusedDecoderTimingBranch>();
+  FusedDecoderTimingProbeCtx input_ctx{branch, false};
+  FusedDecoderTimingProbeCtx output_ctx{branch, true};
+  auto result = fused_decoder_timing_probe(nullptr, input, &input_ctx);
+  for (auto* output : outputs) {
+    if (result != GST_PAD_PROBE_OK)
+      break;
+    result = fused_decoder_timing_probe(nullptr, output, &output_ctx);
+  }
+  return result;
+}
+
 std::optional<std::string>
 fused_raw_input_credit_boundary_for_test(const std::vector<std::shared_ptr<Node>>& consumer_nodes,
                                          const GraphOptions& options) {
@@ -3313,7 +3292,7 @@ std::size_t attach_fused_raw_input_credit_probe_for_test(
 }
 
 GstBuffer* make_fused_terminal_probe_buffer_writable_for_test(GstPadProbeInfo* info) {
-  return make_fused_terminal_probe_buffer_writable(info);
+  return make_probe_buffer_writable(info);
 }
 
 std::string render_fused_realtime_consumer_pipeline_for_test(
@@ -3402,7 +3381,10 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
     const std::vector<std::shared_ptr<Node>>& consumer_nodes, const std::shared_ptr<void>& guard,
     std::string& last_pipeline, const GraphOptions& sess_opt, const RunOptions& opt, RunMode mode,
     bool require_sink, bool public_output_contract, std::size_t internal_edge_queue,
-    const char* where, const runtime::FusedEncodedOutputDispatch& encoded_output_dispatch) {
+    const char* where, const runtime::FusedEncodedOutputDispatch& encoded_output_dispatch,
+    const runtime::FusedEncodedOutputCloseDispatch& encoded_output_close,
+    const pipeline_internal::SourceMonitor& monitor,
+    std::span<const std::string> compatible_output_names) {
   gst_init_once();
   const pipeline_internal::ScopedBuildTiming timing(
       "prepare_fused_realtime_source_pipeline",
@@ -3447,7 +3429,10 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
 
   const RunOptions requested_opt = session_build_resolve_build_opt(mode, opt);
   RunOptions merged_opt = session_build_apply_run_defaults(requested_opt, sess_opt);
-  InputStreamOptions stream_opt = session_build_make_stream_options(merged_opt, mode);
+  InputStreamOptions stream_opt =
+      session_build_make_stream_options(merged_opt, mode,
+                                        graph_build_internal::terminal_output_placement(
+                                            build_consumer_nodes, compatible_output_names));
   stream_opt.public_output_contract = public_output_contract;
   graph_build_internal::apply_explicit_public_output_options(stream_opt, build_consumer_nodes);
   stream_opt.teardown_policy = pipeline_internal::InputStreamTeardownPolicy::BoundedPreferred;
@@ -3478,6 +3463,25 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
                                                         build_branch_nodes, branch_actual_indices,
                                                         name_transform, "mysink", sess_opt,
                                                         /*enable_terminal_loans=*/has_sink);
+  if (stream_opt.output_placement == OutputPlacement::DSP)
+    session_build_configure_output_storage(br, build_consumer_nodes, stream_opt,
+                                           compatible_output_names);
+  for (auto& source : br.rtsp_reconnect_sources) {
+    const auto i = source.branch_index;
+    set_rtsp_monitor(source, monitor,
+                     i < monitor.branch_labels.size() ? monitor.branch_labels[i]
+                                                      : ingress.branches[i].stream_id);
+    const auto& output = ingress.branches[i].encoded_output;
+    if (!output)
+      continue;
+    if (!output->options.drop && output->options.max_buffers > 0) {
+      source.interrupt_encoded_push = std::make_shared<std::atomic_bool>(false);
+    }
+    if (encoded_output_close)
+      source.on_closed = [encoded_output_close, i](const PullError& error) {
+        encoded_output_close(i, error);
+      };
+  }
   maybe_compile_fused_realtime_contracts(&br, build_consumer_nodes, build_branch_nodes,
                                          branch_actual_indices, sess_opt, where,
                                          fused_ingress_spec);
@@ -3509,12 +3513,13 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
                                                       !public_output_contract);
   session_build_reserve_kernel_runner_outputs(br, stream_opt);
   pipeline_internal::GstPipelinePtr pipeline(session_build_parse_pipeline_or_throw(br, where));
-  session_build_dump_pipeline_element_properties(pipeline.get());
   if (env_bool("SIMA_GST_ENFORCE_NAMES", false)) {
     enforce_names_contract(pipeline.get(), br);
   }
   pipeline_internal::attach_rtp_jpeg_end_marker_probes(pipeline.get());
   attach_boundary_probes(pipeline.get(), br.diag);
+  pipeline_internal::attach_rtsp_reconnect(pipeline.get(), br.rtsp_reconnect_sources);
+  session_build_dump_pipeline_element_properties(pipeline.get());
   attach_stage_timing_probes(pipeline.get(), br.diag, stream_opt.enable_timings);
   attach_element_timing_probes(pipeline.get(), br.diag, stream_opt.enable_timings);
   attach_element_flow_probes(pipeline.get(), br.diag);
@@ -3522,7 +3527,8 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
   attach_fused_realtime_stage_counters(pipeline.get(), ingress);
   attach_fused_decoder_timing_probes(pipeline.get(), ingress);
   attach_fused_encoded_output_probes(pipeline.get(), ingress, encoded_output_dispatch,
-                                     stream_opt.copy_output, name_transform);
+                                     stream_opt.copy_output, name_transform,
+                                     br.rtsp_reconnect_sources);
 
   for (std::size_t branch_index = 0; branch_index < build_branch_nodes.size(); ++branch_index) {
     std::vector<std::shared_ptr<Node>> logical = build_branch_nodes[branch_index];
@@ -3623,12 +3629,8 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
               return GST_PAD_PROBE_OK;
             }
 
-            // The release helper restores the selected decoder timing on the
-            // terminal result before GstAppSink sees it. Pad probes may be
-            // handed a shared GstBuffer, so take GStreamer's copy-on-write
-            // path only when needed and replace the probe data with the
-            // writable buffer before mutating timestamps or custom metadata.
-            buffer = make_fused_terminal_probe_buffer_writable(info);
+            // The terminal result needs a writable envelope before restoring decoder timing.
+            buffer = make_probe_buffer_writable(info);
             if (!buffer) {
               return GST_PAD_PROBE_OK;
             }

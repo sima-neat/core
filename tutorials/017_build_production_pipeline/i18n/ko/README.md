@@ -35,7 +35,7 @@
 
 `ModelRouteOptions` (C++) `Model::RouteOptions`)는 경로에 포함될 경계선을 선택합니다. `include_input` 그리고 `include_output` 여기에서도 사실이고, 동일하게 적용됩니다. `_prod` 접미사를 추가하여 경로의 요소가 모델의 명명 규칙과 일치하도록 합니다. 그런 다음 다음을 호출합니다. `model.build(sample, route_options, run_options)`: 한 번의 통화로 연결되는 경로 `Model` 바로 실행 가능한 상태로 `Runner`경로와 실행 옵션을 모두 기본 파이프라인으로 전달합니다. 대표 샘플을 사용하면 빌드 프로세스가 협상된 형태를 고정할 수 있습니다.
 
-**C++:** 샘플은 `TensorList` 다음과 같이 제작됨 `Tensor::from_cv_mat(rgb, ..., TensorMemory::EV74)`입력을 장치에 적합한 메모리에 배치합니다.
+**C++:** 샘플은 `TensorList` 다음과 같이 제작됨 `Tensor::from_cv_mat(rgb, ..., TensorMemory::DSP)`입력을 장치에 적합한 메모리에 배치합니다.
 
 **Python:** 샘플은 하나의 요소를 포함하는 목록입니다. `Tensor` ~에서 `Tensor.from_numpy(...)`.
 

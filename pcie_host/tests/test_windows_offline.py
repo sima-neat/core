@@ -28,6 +28,7 @@ import windows_offline as OFFLINE  # noqa: E402
 import validate_windows_offline as GATE  # noqa: E402
 from create_windows_metadata import gstreamer_installer_url  # noqa: E402
 from qualify_windows_hardware import CARD_BUNDLE_ARTIFACT  # noqa: E402
+from test_windows_ci import evaluate_actions_expression as evaluate  # noqa: E402
 
 COMMIT = "c" * 40
 VERSION = "0.7.0"
@@ -93,7 +94,8 @@ class Fixture:
     self.metadata = {
         "name": "gh:sima-neat/core/pciehost/windows/amd64",
         "version": VERSION, "release": "v0.7.0",
-        "platforms": [{"type": "host", "os": ["windows"], "arch": ["amd64"]}],
+        "platforms": [{"type": "host", "os": ["windows"], "versions": {"windows": [">=11"]},
+                       "arch": ["amd64"]}],
         "resources": list(resources), "resources-checksum": resources,
         "selectable-resources": [],
         "installation": {
@@ -445,10 +447,12 @@ class GateContracts(unittest.TestCase):
     derived, removed = GATE.hosted_gate_metadata(original)
     self.assertEqual(removed, ["prerequisite SiMa Platform MLA driver",
                                "prerequisite SiMa Platform PCIe service",
-                               "verification", "setup"])
+                               "verification", "setup", "Windows version >=11"])
     self.assertEqual([item["type"] for item in derived["installation"]["prerequisites"]],
                      ["executable", "command-version"])
+    self.assertEqual(derived["platforms"], [{"type": "host", "os": ["windows"], "arch": ["amd64"]}])
     restored = copy.deepcopy(derived)
+    restored["platforms"] = original["platforms"]
     restored["installation"]["prerequisites"] = original["installation"]["prerequisites"]
     restored["installation"]["verification"] = original["installation"]["verification"]
     restored["installation"]["setup"] = original["installation"]["setup"]
@@ -671,8 +675,12 @@ class WorkflowContracts(unittest.TestCase):
     self.assertIn("    runs-on: windows-2025\n", job)
     self.assertIn(
         "    needs: [native, linux_release, card_candidate, resolve-vulcan-config]\n", job)
-    self.assertEqual(re.search(r"(?m)^    if: (.+)$", job)[1],
-                     re.search(r"(?m)^    if: (.+)$", workflow_job(self.windows, "hardware"))[1])
+    hardware = re.search(r"(?m)^    if: \$\{\{ !cancelled\(\) && (.+)$",
+                         workflow_job(self.windows, "hardware"))[1]
+    self.assertEqual(
+        re.search(r"(?m)^    if: (.+)$", job)[1],
+        "${{ !cancelled() && (inputs.linux_current_run != true || "
+        "inputs.offline_inputs_changed == true) && " + hardware)
     self.assertNotRegex(job, r"(?m)^    environment:")
     for text in ("windows_offline.py assemble", "validate_windows_offline.py",
                  "name: core-pciehost-windows-offline\n",
@@ -687,6 +695,22 @@ class WorkflowContracts(unittest.TestCase):
     self.assertIn("firewall-profiles.json", cleanup)
     self.assertIn('RULE = "neat-offline-gate"',
                   (SCRIPT_DIR / "validate_windows_offline.py").read_text(encoding="utf-8"))
+
+  def test_vulcan_ci_runs_the_offline_job_only_for_its_inputs(self):
+    # A develop push must not depend on python.org or a new runner image's firewall
+    # unless it changes the bundle; release tags and manual dispatches always run it.
+    condition = re.search(r"(?m)^    if: (.+)$", workflow_job(self.windows, "offline"))[1]
+    upstream = {"cancelled()": False, "needs.linux_release.result": "success",
+                "needs.card_candidate.result": "success",
+                "needs.resolve-vulcan-config.result": "success"}
+    for current_run, native, changed, runs in (
+        (True, "skipped", True, True), (True, "skipped", False, False),
+        (None, "success", None, True), (False, "success", False, True)):
+      with self.subTest(linux_current_run=current_run, offline_inputs_changed=changed):
+        self.assertEqual(evaluate(condition, {
+            **upstream, "inputs.linux_current_run": current_run,
+            "inputs.offline_inputs_changed": changed, "needs.native.result": native}), runs)
+    self.assertIn("      offline_inputs_changed:\n", self.windows.split("  workflow_dispatch:", 1)[0])
 
   def test_publish_offline_follows_publish_and_offline_only(self):
     job = workflow_job(self.windows, "publish-offline")

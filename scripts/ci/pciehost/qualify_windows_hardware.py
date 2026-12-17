@@ -33,6 +33,7 @@ import time
 import xml.etree.ElementTree as ET
 import zipfile
 
+from build_windows import MSI_INSTALLSTATE_DEFAULT, msi_product_code, msi_product_state
 from windows_candidate import (
     dependency_identity, installed_neat_status, msi_version, scheduler_platform_runtime, sha256,
     validate_candidate,
@@ -1555,21 +1556,25 @@ def sima_cli_wheel(directory: Path) -> Path:
   return wheels[0]
 
 
-def sima_cli_identity(wheel: Path, expected_commit: str) -> dict[str, str]:
-  packages = []
+def wheel_version(wheel: Path) -> str:
   with zipfile.ZipFile(wheel) as archive:
     bad = archive.testzip()
     if bad:
-      raise ValueError(f"sima-cli wheel member failed CRC validation: {bad}")
+      raise ValueError(f"{wheel.name} member failed CRC validation: {bad}")
     packages = [name for name in archive.namelist() if name.endswith(".dist-info/METADATA")]
     if len(packages) != 1:
-      raise ValueError("sima-cli wheel has no unique distribution metadata")
+      raise ValueError(f"{wheel.name} has no unique distribution metadata")
     metadata = archive.read(packages[0]).decode("utf-8", errors="strict")
   version = next(
       (line.removeprefix("Version: ").strip()
        for line in metadata.splitlines() if line.startswith("Version: ")), "")
   if not version:
-    raise ValueError("sima-cli wheel metadata has no version")
+    raise ValueError(f"{wheel.name} metadata has no version")
+  return version
+
+
+def sima_cli_identity(wheel: Path, expected_commit: str) -> dict[str, str]:
+  version = wheel_version(wheel)
   if expected_commit[:12] not in version:
     raise ValueError(
         f"sima-cli wheel version {version!r} is not tied to expected commit {expected_commit}")
@@ -1624,6 +1629,60 @@ def load_upgrade_base(candidate, directory: Path | None, expected_commit: str):
   if upgrade_base.resources == candidate.resources:
     raise ValueError("upgrade baseline and candidate contain identical package resources")
   return upgrade_base
+
+
+def require_installed_release(package, python: Path, replaced=None) -> dict[str, str]:
+  """Require the package's two MSIs and importable wheel, and none of replaced's MSIs."""
+  for msi in (package.scheduler_msi, package.core_msi):
+    if msi_product_state(msi_product_code(msi)) != MSI_INSTALLSTATE_DEFAULT:
+      raise RuntimeError(f"Windows Installer does not report {msi.name} as installed")
+  if replaced is not None:
+    current = {msi_product_code(msi) for msi in (package.scheduler_msi, package.core_msi)}
+    for msi in (replaced.scheduler_msi, replaced.core_msi):
+      product = msi_product_code(msi)
+      if product not in current and msi_product_state(product) == MSI_INSTALLSTATE_DEFAULT:
+        raise RuntimeError(f"the upgrade left {msi.name} installed")
+  expected = wheel_version(package.wheel)
+  result = subprocess.run(
+      [python, "-c",
+       "import importlib.metadata, pyneatpcie; print(importlib.metadata.version('pyneatpcie'))"],
+      capture_output=True, text=True, check=False)
+  found = result.stdout.strip() if result.returncode == 0 else None
+  if found != expected:
+    raise RuntimeError(f"{python} imports pyneatpcie {found}, expected {expected}")
+  return {"core_msi": package.core_msi.name, "scheduler_msi": package.scheduler_msi.name,
+          "wheel": expected}
+
+
+def upgrade_previous_release(upgrade_base, candidate, install, python: Path,
+                             install_root: Path, work: Path, evidence: Path) -> dict:
+  """Upgrade an intact previous release with one full sima-cli install, then remove it.
+
+  install(registry_url, download_root, log, install_target=...) runs the customer
+  command with a profile whose managed interpreter is python.
+  """
+  download_root = work / "upgrade downloads with spaces"
+  installed = {}
+  for label, package in (("baseline", upgrade_base), ("candidate", candidate)):
+    registry_root = work / f"upgrade {label} registry with spaces"
+    stage_local_registry(package, registry_root)
+    with local_registry(registry_root) as registry_url:
+      install(registry_url, download_root, f"sima-cli-upgrade-{label}-install.log",
+              install_target=customer_install_target(package))
+    installed[label] = require_installed_release(
+        package, python, upgrade_base if package is candidate else None)
+  for owner, msi in (("core", candidate.core_msi), ("scheduler", candidate.scheduler_msi)):
+    remove_msi(msi, evidence / f"upgrade-candidate-{owner}-msi-uninstall.log")
+  if install_root.exists():
+    raise RuntimeError(f"the upgraded cohort left files after removal: {install_root}")
+  return {
+      "baseline": installed["baseline"],
+      "baseline_commit": upgrade_base.core_commit,
+      "baseline_version": str(upgrade_base.metadata["version"]),
+      "candidate": installed["candidate"],
+      "candidate_version": str(candidate.metadata["version"]),
+      "status": "PASS",
+  }
 
 
 class _QuietRegistryHandler(SimpleHTTPRequestHandler):
@@ -2757,21 +2816,21 @@ def qualify(args: argparse.Namespace) -> None:
         target = customer_install_target(candidate)
 
         def sima_cli_install(registry_url, download_root, log, *options, run=run_logged,
-                             install_target=target):
+                             install_target=target, environment=cli_environment):
           return run(
               [cli, "neat", "--base-url", registry_url, "install", install_target,
                "--install-dir", download_root, *options],
-              evidence / log, env=cli_environment, cwd=work, timeout=1800)
+              evidence / log, env=environment, cwd=work, timeout=1800)
 
         if upgrade_base is not None:
-          upgrade_registry_root = work / "upgrade baseline registry with spaces"
-          stage_local_registry(upgrade_base, upgrade_registry_root)
-          with local_registry(upgrade_registry_root) as registry_url:
-            sima_cli_install(
-                registry_url, native_download_root, "sima-cli-upgrade-baseline-install.log",
-                install_target=customer_install_target(upgrade_base))
-          if not install_root.is_dir():
-            raise RuntimeError("sima-cli installed no native upgrade baseline")
+          # Its own customer profile, so the flows below start from a clean host.
+          upgrade_home = work / "upgrade customer home with spaces"
+          upgrade = upgrade_previous_release(
+              upgrade_base, candidate,
+              partial(sima_cli_install, environment=isolated_sima_cli_environment(
+                  upgrade_home, wheelhouse, work)),
+              upgrade_home / "pyneatpcie" / "Scripts" / "python.exe",
+              install_root, work, evidence)
 
         if args.release_qualification:
           # The partial and failing customer flows need a second, caller-owned Python.
@@ -2856,12 +2915,7 @@ def qualify(args: argparse.Namespace) -> None:
               "wheel_failure": {"exit_code": invalid_wheel_code, "status": "PASS"},
           })
         if upgrade_base is not None:
-          result["customer_install"]["upgrade"] = {
-              "baseline_commit": upgrade_base.core_commit,
-              "baseline_version": str(upgrade_base.metadata["version"]),
-              "candidate_version": str(candidate.metadata["version"]),
-              "status": "PASS",
-          }
+          result["customer_install"]["upgrade"] = upgrade
 
         if args.release_qualification:
           result["customer_install"]["repair"] = {

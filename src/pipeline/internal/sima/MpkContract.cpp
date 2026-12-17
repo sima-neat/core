@@ -1940,6 +1940,75 @@ bool resolve_contract_edges_strict(MpkContract* contract, std::string* error_mes
   return true;
 }
 
+void fill_tensor_type_from_boundary(MpkTensorContract& tensor, const MpkTensorContract& boundary,
+                                    const bool preserve_shape) {
+  if (preserve_shape && tensor.size_bytes == boundary.size_bytes && tensor.mpk_shape.empty()) {
+    tensor.mpk_shape = boundary.mpk_shape;
+    tensor.shape_semantics = boundary.shape_semantics;
+  }
+  if (!boundary.dtype.empty() &&
+      (tensor.dtype.empty() || tensor.dtype_source == DTypeSource::InferredFromSize)) {
+    tensor.dtype = boundary.dtype;
+    tensor.dtype_source = boundary.dtype_source;
+  }
+}
+
+void apply_public_tensor_types(MpkContract& contract,
+                               const std::vector<MpkTensorContract>& outputs) {
+  const auto is_typed_boundary = [](const MpkTensorContract& tensor) {
+    return !tensor.name.empty() && !tensor.mpk_shape.empty() && tensor.size_bytes > 0U &&
+           tensor.dtype_source == DTypeSource::ExplicitMpk;
+  };
+  for (auto& stage : contract.plugins) {
+    if (lower_copy_local(stage.processor) != "mla") {
+      continue;
+    }
+    for (auto& input : stage.input_tensors) {
+      const auto ingress = std::find_if(contract.ingress_tensors.begin(),
+                                        contract.ingress_tensors.end(), [&](const auto& tensor) {
+                                          return is_typed_boundary(tensor) &&
+                                                 tensor.name == input.name &&
+                                                 tensor.size_bytes == input.size_bytes;
+                                        });
+      if (ingress != contract.ingress_tensors.end()) {
+        fill_tensor_type_from_boundary(input, *ingress, true);
+      }
+    }
+  }
+
+  // Follow public outputs backwards through address-only transforms. Slices
+  // and reshapes carry dtype back to their input, but their shapes are local.
+  std::unordered_map<std::string_view, const MpkTensorContract*> type_by_name;
+  for (const auto& output : outputs) {
+    if (is_typed_boundary(output)) {
+      type_by_name.emplace(output.name, &output);
+    }
+  }
+  if (type_by_name.empty()) {
+    return;
+  }
+  const auto order = plugins_in_order_internal(contract);
+  for (auto it = order.rbegin(); it != order.rend(); ++it) {
+    auto& stage = contract.plugins[*it];
+    const bool is_passthrough = stage.kernel == "pass_through";
+    const bool is_view =
+        stage.kernel == "slice_transform" || stage.kernel == "batch_flatten_transform";
+    for (std::size_t index = 0; index < stage.output_tensors.size(); ++index) {
+      auto& output = stage.output_tensors[index];
+      const auto type = type_by_name.find(output.name);
+      if (type == type_by_name.end() || type->second->size_bytes != output.size_bytes) {
+        continue;
+      }
+      fill_tensor_type_from_boundary(output, *type->second, true);
+      if ((is_passthrough || is_view) && index < stage.input_tensors.size()) {
+        auto& input = stage.input_tensors[index];
+        fill_tensor_type_from_boundary(input, output, is_passthrough);
+        type_by_name.emplace(input.name, &input);
+      }
+    }
+  }
+}
+
 void derive_logical_output_contracts(MpkContract* contract) {
   if (!contract) {
     return;
@@ -5902,6 +5971,13 @@ std::optional<MpkContract> load_mpk_contract_from_json(std::string_view mpk_json
     }
     contract.plugins.push_back(std::move(stage));
   }
+
+  const auto public_outputs = root_json.find("output_nodes");
+  apply_public_tensor_types(
+      contract, public_outputs == root_json.end()
+                    ? std::vector<MpkTensorContract>{}
+                    : parse_tensor_nodes(*public_outputs, {}, {}, "", DTypeSource::Unknown,
+                                         DTypeSource::Unknown, MpkShapeSemantics::Unknown));
 
   try {
     graph_mpk_creation(&contract);

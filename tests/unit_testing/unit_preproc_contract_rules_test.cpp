@@ -1,4 +1,5 @@
 #include <simaai/scheduler/client/frame_layout.h>
+#include "builder/NextCpuPolicy.h"
 #include "model/Model.h"
 #ifdef SIMA_NEAT_INTERNAL
 #include "model/internal/ModelInternal.h"
@@ -356,6 +357,35 @@ std::vector<int> shape3(int h, int w, int c) {
 RUN_TEST(
     "unit_preproc_contract_rules_test", ([] {
       using namespace simaai::neat;
+
+      {
+        OutputSpec input;
+        input.media_type = "video/x-raw";
+        input.format = "RGB";
+        input.dtype = "UInt8";
+        input.width = 16;
+        input.height = 16;
+        input.depth = 3;
+        input.memory = "SimaAI";
+
+        const auto check_next_cpu = [&](const char* target, const char* wire, const char* memory) {
+          PreprocOptions opt;
+          opt.next_cpu = target;
+          opt.tessellate = false;
+          opt.output_dtype = "UINT8";
+          const Preproc node(opt);
+          const auto output = node.output_spec(input);
+          const auto* config = node.config_json();
+          const std::string label = std::string("Preproc next_cpu=") + target;
+          require(config && config->at("next_cpu") == wire, label + " changed wire spelling");
+          require(output.memory == memory, label + " changed output memory");
+        };
+        check_next_cpu("APU", "APU", "SystemMemory");
+        check_next_cpu(next_cpu_domain_name(next_cpu_domain_from_string("APU")), "APU",
+                       "SystemMemory");
+        check_next_cpu("CVU", "CVU", "SimaAI");
+        check_next_cpu(next_cpu_domain_name(next_cpu_domain_from_string("CVU")), "CVU", "SimaAI");
+      }
 
       // Calibration extrema never specify a normalization recipe. In particular,
       // [0.2, 0.8] may be observed after /255 without changing that preprocessing.

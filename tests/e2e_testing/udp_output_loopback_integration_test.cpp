@@ -3,6 +3,7 @@
 #include "pipeline/Graph.h"
 #include "test_main.h"
 #include "udp_test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <chrono>
 #include <string>
@@ -16,7 +17,7 @@ RUN_TEST("udp_output_loopback_integration_test", ([] {
            InputOptions src_opt;
            src_opt.payload_type = simaai::neat::PayloadType::Image;
            src_opt.format = simaai::neat::FormatTag::RGB;
-           src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+           src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
            src_opt.max_width = 32;
            src_opt.max_height = 24;
            src_opt.max_depth = 3;

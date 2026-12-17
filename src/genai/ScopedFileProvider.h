@@ -1,5 +1,5 @@
 #pragma once
-#include <sima_lmm/file_provider.hpp>
+#include <sima_lmm/FileProvider.hpp>
 #include <stdexcept>
 
 namespace simaai::neat::genai::internal {

@@ -4,7 +4,6 @@
 #include <opencv2/imgproc.hpp>
 #endif
 
-#include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <queue>
@@ -92,17 +91,10 @@ std::vector<Tensor>& ImageList::tensors() {
 }
 
 struct GenerationStream::Impl {
-  Impl(ProducerFn producer_in, CancelFn cancel_in)
-      : producer(std::move(producer_in)), cancel_callback(std::move(cancel_in)) {
-    worker = std::thread([this] { run_worker(); });
-  }
-
-  ~Impl() {
-    cancel();
-    if (worker.joinable()) {
-      worker.join();
-    }
-  }
+  explicit Impl(ProducerFn producer)
+      : worker([this, produce = std::move(producer)](std::stop_token stop) {
+          run_worker(produce, stop);
+        }) {}
 
   std::optional<TokenSample> next() {
     std::unique_lock<std::mutex> lock(queue_mutex);
@@ -118,26 +110,20 @@ struct GenerationStream::Impl {
     return std::nullopt;
   }
 
-  void cancel() {
-    cancelled = true;
-    if (cancel_callback) {
-      cancel_callback();
-    }
-  }
-
-  void run_worker() {
+  void run_worker(const ProducerFn& produce, std::stop_token stop) {
     try {
       Producer controller(*this);
-      producer(controller);
-      controller.finish(std::string{}, std::nullopt);
+      auto sample = produce(controller, stop);
+      sample.is_final = true;
+      std::lock_guard lock(queue_mutex);
+      samples.push(std::move(sample));
+      closed = true;
     } catch (...) {
-      {
-        std::lock_guard<std::mutex> lock(queue_mutex);
-        error = std::current_exception();
-        closed = true;
-      }
-      queue_cv.notify_all();
+      std::lock_guard lock(queue_mutex);
+      error = std::current_exception();
+      closed = true;
     }
+    queue_cv.notify_all();
   }
 
   void push_sample(TokenSample sample) {
@@ -151,21 +137,17 @@ struct GenerationStream::Impl {
     queue_cv.notify_one();
   }
 
-  ProducerFn producer;
-  CancelFn cancel_callback;
-  std::thread worker;
-  std::atomic<bool> cancelled = false;
-  std::atomic<bool> saw_stream_end = false;
-
   mutable std::mutex metrics_mutex;
   GenerationMetrics metrics;
-  std::string finish_reason;
 
   std::mutex queue_mutex;
   std::condition_variable queue_cv;
   std::queue<TokenSample> samples;
   bool closed = false;
   std::exception_ptr error;
+
+  // Join the worker before destroying the state it uses.
+  std::jthread worker;
 };
 
 GenerationStream::Producer::Producer(Impl& impl) : impl_(impl) {}
@@ -176,20 +158,15 @@ void GenerationStream::Producer::record_metric(const std::string& metric, double
     impl_.metrics.time_to_first_token_s = value;
   } else if (metric == "tps") {
     impl_.metrics.tokens_per_second = value;
-  } else if (metric == "FULL") {
-    impl_.finish_reason = "length";
   }
 }
 
-void GenerationStream::Producer::record_text(const std::string& text, bool stream_end) {
+void GenerationStream::Producer::record_text(const std::string& text) {
   if (!text.empty()) {
     TokenSample sample;
     sample.text = text;
     sample.metrics = current_metrics();
     push(std::move(sample));
-  }
-  if (stream_end) {
-    impl_.saw_stream_end = true;
   }
 }
 
@@ -197,54 +174,13 @@ void GenerationStream::Producer::push(TokenSample sample) {
   impl_.push_sample(std::move(sample));
 }
 
-void GenerationStream::Producer::finish(std::string finish_reason,
-                                        std::optional<std::uint32_t> generated_tokens,
-                                        std::string language, std::optional<float> no_speech_prob,
-                                        std::optional<float> avg_logprob) {
-  TokenSample sample;
-  {
-    std::lock_guard<std::mutex> lock(impl_.metrics_mutex);
-    if (generated_tokens.has_value()) {
-      impl_.metrics.generated_tokens = *generated_tokens;
-    }
-    if (!finish_reason.empty() && impl_.finish_reason != "length") {
-      impl_.finish_reason = std::move(finish_reason);
-    }
-    if (impl_.finish_reason.empty()) {
-      impl_.finish_reason = impl_.saw_stream_end ? "stop" : "interrupted";
-    }
-    sample.metrics = impl_.metrics;
-    sample.finish_reason = impl_.finish_reason;
-    sample.language = std::move(language);
-    sample.no_speech_prob = no_speech_prob;
-    sample.avg_logprob = avg_logprob;
-  }
-  sample.is_final = true;
-
-  {
-    std::lock_guard<std::mutex> lock(impl_.queue_mutex);
-    if (impl_.closed) {
-      return;
-    }
-    impl_.samples.push(std::move(sample));
-    impl_.closed = true;
-  }
-  impl_.queue_cv.notify_all();
-}
-
-bool GenerationStream::Producer::cancelled() const {
-  return impl_.cancelled.load();
-}
-
 GenerationMetrics GenerationStream::Producer::current_metrics() const {
   std::lock_guard<std::mutex> lock(impl_.metrics_mutex);
   return impl_.metrics;
 }
 
-GenerationStream::GenerationStream(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
-
-GenerationStream::GenerationStream(ProducerFn producer, CancelFn cancel)
-    : impl_(std::make_unique<Impl>(std::move(producer), std::move(cancel))) {}
+GenerationStream::GenerationStream(ProducerFn producer)
+    : impl_(std::make_unique<Impl>(std::move(producer))) {}
 
 GenerationStream::~GenerationStream() = default;
 
@@ -261,8 +197,12 @@ std::optional<TokenSample> GenerationStream::next() {
 
 void GenerationStream::cancel() {
   if (impl_) {
-    impl_->cancel();
+    impl_->worker.request_stop();
   }
+}
+
+std::stop_source GenerationStream::get_stop_source() const {
+  return impl_->worker.get_stop_source();
 }
 
 GenerationStream::iterator GenerationStream::begin() {

@@ -41,7 +41,7 @@ PLATFORM_PREREQUISITES = {"windows-pnp-driver", "windows-service"}
 
 
 def hosted_gate_metadata(metadata: dict) -> tuple[dict, list[str]]:
-  """The install-side metadata without the steps that need the Platform package."""
+  """The install-side metadata without the steps a hosted Windows Server runner cannot meet."""
   derived = copy.deepcopy(metadata)
   installation = derived["installation"]
   removed = [f"prerequisite {item['name']}" for item in installation["prerequisites"]
@@ -51,6 +51,10 @@ def hosted_gate_metadata(metadata: dict) -> tuple[dict, list[str]]:
   for step in ("verification", "setup"):
     if installation.pop(step, None) is not None:
       removed.append(step)
+  # A hosted runner is Windows Server, which the Windows 11 requirement rejects.
+  for platform in derived.get("platforms", []):
+    for requirement in platform.pop("versions", {}).get("windows", []):
+      removed.append(f"Windows version {requirement}")
   return derived, removed
 
 

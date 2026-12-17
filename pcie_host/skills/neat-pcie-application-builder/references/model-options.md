@@ -47,7 +47,7 @@ options.mla_only = true;
 The mode is all or nothing: each submitted tensor must match the dtype, shape and byte size of its
 `TensorInfo`, a payload of another dtype is rejected, and `mla_only` cannot be combined with
 `InputKind::Image` or box decode. The archive must be compiled for direct MLA input and output; the
-constructor rejects one that tessellates on the EV74 with
+constructor rejects one that tessellates on the DSP with
 `mla_only does not support stage '...' (tess)`. For INT8, quantize and dequantize with
 `x = (q - zero_point) * scale` and `q = clamp(round(x / scale) + zero_point, -128, 127)`, reading
 the parameters from `info()` and never from another build of the model.

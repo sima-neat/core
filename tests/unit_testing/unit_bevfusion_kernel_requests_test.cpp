@@ -1,11 +1,13 @@
 // The exact named kernels-library requests behind the SimaVoxelize, SimaPillarScatter,
-// SimaBEVPoolPlan, SimaBEVPool and ResizeArgMax Nodes, and the hand-computed known answers of
-// the independent references their numerical tests use. Pure: no Scheduler call, GStreamer or
-// device, so it runs on any host that has the Scheduler client value-type headers.
+// SimaBEVPoolPlan, SimaBEVPool, SimaCenterHeadDecode and ResizeArgMax Nodes, and the
+// hand-computed known answers of the independent references their numerical tests use. Pure:
+// no Scheduler call, GStreamer or device, so it runs on any host that has the Scheduler client
+// value-type headers.
 #include "nodes/sima/internal/LidarBevKernelRequests.h"
 
 #include "support/bevfusion_kernel_reference.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <functional>
@@ -69,6 +71,17 @@ std::vector<double> floats(const kr::KernelRequestPlan& plan, const std::string&
   return out;
 }
 
+// One field of one record of a records parameter, by name.
+template <class T>
+T record_field(const kr::KernelRequestPlan& plan, const std::string& name, std::size_t record,
+               const std::string& field) {
+  const auto& records = std::get<rt::ParameterRecords>(parameter(plan, name).value.value);
+  for (const auto& f : records.at(record))
+    if (f.name == field)
+      return std::get<T>(f.value.value);
+  throw std::runtime_error(plan.operation + " " + name + " record lacks field " + field);
+}
+
 // --------------------------------------------------------------------------
 // The exact named requests
 // --------------------------------------------------------------------------
@@ -100,7 +113,7 @@ void voxelize_request() {
   require(plan.published[0].name == "decorated" && plan.published[0].layout == "NHWC" &&
               plan.published[1].name == "coordinates" && plan.published[2].name == "count",
           "voxelize publication names");
-  opt.target = SimaKernelTarget::EV74;
+  opt.target = SimaKernelTarget::DSP;
   opt.quantization.rounding = SimaQuantRounding::TowardNegative;
   const auto ev = kr::voxelize_request(opt, facts);
   require(ev.target == rt::Target::EV74 &&
@@ -268,10 +281,12 @@ void bev_pool_request() {
   require(plan.inputs[1].shape == std::vector<std::int64_t>{2, 16, 2, 3} &&
               strides(plan.inputs[1]) == std::vector<std::int64_t>{96, 1, 48, 16},
           "bev_pool context is logical [N,C,fH,fW] with channels-last strides");
-  require(plan.outputs[0].shape == std::vector<std::int64_t>{1, 16, 4, 4} &&
-              strides(plan.outputs[0]) == std::vector<std::int64_t>{256, 1, 64, 16} &&
-              plan.published[0].stride_bytes == std::vector<std::int64_t>{256, 1, 64, 16},
-          "bev_pool bev is channels-last [1,nZ*C,nX,nY]");
+  require(plan.outputs[0].shape == std::vector<std::int64_t>{1, 4, 4, 16} &&
+              std::holds_alternative<rt::Contiguous>(plan.outputs[0].layout),
+          "bev_pool requests a Contiguous NHWC [1,nX,nY,nZ*C] bev");
+  require(plan.published[0].shape == plan.outputs[0].shape &&
+              plan.published[0].stride_bytes.empty() && plan.published[0].layout == "NHWC",
+          "bev_pool publishes its checked NHWC bev unchanged");
   require(scalar<std::int64_t>(plan, "depth_zero_point") == -128 &&
               scalar<std::int64_t>(plan, "context_zero_point") == -5 &&
               scalar<std::int64_t>(plan, "plan_format") == 1 &&
@@ -286,17 +301,19 @@ void bev_pool_request() {
   const auto same = kr::bev_pool_request(opt, strided);
   require(same.inputs == plan.inputs, "bev_pool accepts channels-last strided producers");
 
-  opt.input_storage = opt.output_storage = SimaBEVPoolStorage::Contiguous;
+  opt.input_storage = SimaBEVPoolStorage::Contiguous;
   const std::array nchw{fact({2, 2, 2, 3}, rt::DType::Int8), fact({2, 16, 2, 3}, rt::DType::Int8),
                         fact({228}, rt::DType::UInt8)};
   plan = kr::bev_pool_request(opt, nchw);
   require(std::holds_alternative<rt::Contiguous>(plan.inputs[0].layout) &&
               std::holds_alternative<rt::Contiguous>(plan.outputs[0].layout) &&
-              plan.published[0].stride_bytes.empty(),
-          "bev_pool contiguous storage");
+              plan.outputs[0].shape == std::vector<std::int64_t>{1, 4, 4, 16} &&
+              plan.published[0].shape == plan.outputs[0].shape &&
+              plan.published[0].stride_bytes.empty() && plan.published[0].layout == "NHWC",
+          "bev_pool contiguous inputs still produce the dense NHWC bev");
   opt.cells[2] = 2;
   plan = kr::bev_pool_request(opt, nchw);
-  require(plan.outputs[0].shape == std::vector<std::int64_t>{1, 32, 4, 4},
+  require(plan.outputs[0].shape == std::vector<std::int64_t>{1, 4, 4, 32},
           "bev_pool output channels are nZ * C");
   require_throws(
       [&] {
@@ -314,6 +331,104 @@ void bev_pool_request() {
         kr::bev_pool_request(opt, bad);
       },
       "neither dense channels-last", "bev_pool rejects padded depth");
+}
+
+void centerhead_decode_request() {
+  const auto opt = ref::centerhead_decode_case().options;
+  const std::array facts{fact({1, 8, 8, 3}, rt::DType::Float32),
+                         fact({1, 8, 8, 16}, rt::DType::Float32),
+                         fact({1, 8, 8, 4}, rt::DType::Float32)};
+  auto plan = kr::centerhead_decode_request(opt, facts);
+  require(plan.operation == "centerhead_decode" && plan.target == rt::Target::A65,
+          "centerhead_decode identity");
+  require(plan.inputs.size() == 3 &&
+              plan.inputs[1] == rt::TensorSpec{{1, 8, 8, 16}, rt::DType::Float32},
+          "centerhead_decode keeps dense heads as they are");
+  // K = tasks * post_max_per_task rows.
+  require(plan.outputs.size() == 4 &&
+              plan.outputs[0] == rt::TensorSpec{{4, 9}, rt::DType::Float32} &&
+              plan.outputs[1] == rt::TensorSpec{{4}, rt::DType::Float32} &&
+              plan.outputs[2] == rt::TensorSpec{{4}, rt::DType::Int32} &&
+              plan.outputs[3] == rt::TensorSpec{{1}, rt::DType::Int32},
+          "centerhead_decode outputs");
+  require(plan.published.size() == 4 && plan.published[0].name == "boxes" &&
+              plan.published[3].name == "count",
+          "centerhead_decode publishes boxes, scores, labels and count");
+  require(std::get<rt::ParameterRecords>(parameter(plan, "tasks").value.value).size() == 2 &&
+              record_field<std::int64_t>(plan, "tasks", 1, "classes") == 2 &&
+              record_field<std::string>(plan, "tasks", 1, "nms") == "circle" &&
+              record_field<double>(plan, "tasks", 1, "nms_radius") == double(0.85f) &&
+              record_field<double>(plan, "tasks", 1, "nms_iou_threshold") == 0.0,
+          "centerhead_decode task records");
+  require(scalar<std::int64_t>(plan, "out_size_factor") == 4 &&
+              scalar<std::int64_t>(plan, "top_k") == 6 &&
+              scalar<std::int64_t>(plan, "post_max_per_task") == 2 &&
+              scalar<double>(plan, "score_threshold") == 0.25 && scalar<bool>(plan, "velocity"),
+          "centerhead_decode scalars");
+  require(floats(plan, "voxel_size") == std::vector<double>{0.25, 0.5} &&
+              floats(plan, "range_min") == std::vector<double>{-8.0, -16.0} &&
+              floats(plan, "post_center_range") ==
+                  std::vector<double>{-8.0, -16.0, -2.0, -2.0, 0.0, 2.0},
+          "centerhead_decode geometry");
+  require(std::none_of(plan.parameters.begin(), plan.parameters.end(),
+                       [](const auto& p) { return p.name == "nms_size_scale"; }),
+          "centerhead_decode sends no empty nms_size_scale");
+  // Every head on a port of its own, no velocity, and rotate NMS on the first head task. The
+  // node tests admit this configuration to the kernel.
+  const std::array split{
+      fact({1, 8, 8, 4}, rt::DType::Float32), fact({1, 8, 8, 2}, rt::DType::Float32),
+      fact({1, 8, 8, 6}, rt::DType::Float32), fact({1, 8, 8, 4}, rt::DType::Float32),
+      fact({1, 8, 8, 3}, rt::DType::Float32)};
+  plan = kr::centerhead_decode_request(ref::centerhead_decode_split_options(), split);
+  require(plan.inputs.size() == 5 && scalar<std::int64_t>(plan, "reg_input") == 0 &&
+              scalar<std::int64_t>(plan, "height_input") == 1 &&
+              scalar<std::int64_t>(plan, "dim_input") == 2 &&
+              scalar<std::int64_t>(plan, "rot_input") == 3 &&
+              scalar<std::int64_t>(plan, "heatmap_input") == 4,
+          "centerhead_decode places each head");
+  require(plan.outputs[0].shape == std::vector<std::int64_t>{4, 7} &&
+              !scalar<bool>(plan, "velocity") &&
+              std::none_of(plan.parameters.begin(), plan.parameters.end(),
+                           [](const auto& p) { return p.name == "vel_input"; }),
+          "centerhead_decode without velocity");
+  require(record_field<std::string>(plan, "tasks", 0, "nms") == "rotate" &&
+              record_field<double>(plan, "tasks", 0, "nms_radius") == 0.0 &&
+              record_field<double>(plan, "tasks", 0, "nms_iou_threshold") == 0.375 &&
+              floats(plan, "nms_size_scale") == std::vector<double>{2.0, 1.0, 1.0},
+          "centerhead_decode rotate NMS");
+
+  // The MLA's BF16 head maps, padded to 16 channels per cell, keep their strides. A map of 16
+  // channels has the same strides and is dense.
+  auto padded = fact({1, 8, 8, 3}, rt::DType::BFloat16, {8 * 8 * 32, 8 * 32, 32, 2});
+  const auto full = fact({1, 8, 8, 16}, rt::DType::BFloat16, padded.stride_bytes);
+  plan = kr::centerhead_decode_request(ref::centerhead_decode_case().options,
+                                       std::array{padded, full, facts[2]});
+  const auto* strided = std::get_if<rt::Strided>(&plan.inputs[0].layout);
+  require(strided && strided->strides_bytes[0] == 8 * 8 * 32 &&
+              strided->strides_bytes[1] == 8 * 32 && strided->strides_bytes[2] == 32 &&
+              strided->strides_bytes[3] == 2,
+          "centerhead_decode passes a strided head with its strides");
+  require(std::holds_alternative<rt::Contiguous>(plan.inputs[1].layout),
+          "centerhead_decode keeps a head with dense strides contiguous");
+  padded.stride_bytes = {32, 2};
+  require_throws(
+      [&] {
+        kr::centerhead_decode_request(ref::centerhead_decode_case().options, std::array{padded});
+      },
+      "one byte stride for each of at most six axes", "centerhead_decode strides of another rank");
+  require_throws(
+      [&] {
+        kr::centerhead_decode_request(ref::centerhead_decode_case().options,
+                                      std::array{fact({1, 8, 8, 3}, rt::DType::Int8)});
+      },
+      "must be FP32 or BF16, got INT8", "centerhead_decode integer head");
+  auto chw = facts[0];
+  chw.layout = "CHW";
+  require_throws(
+      [&] {
+        kr::centerhead_decode_request(ref::centerhead_decode_case().options, std::array{chw});
+      },
+      "must be channels-last", "centerhead_decode channels-first head");
 }
 
 // Singleton dimensions cannot determine logical axis order from strides.
@@ -335,8 +450,11 @@ void bev_pool_logical_axes() {
     require(checked_chw.inputs[0].shape == logical.shape &&
                 checked_chw.inputs == checked_hwc.inputs,
             "tagged CHW and HWC must describe the same singleton geometry");
-    require(checked_chw.published[0].layout == "CHW",
-            "Pool output publishes logical CHW authority independently of storage");
+    require(checked_chw.published[0].layout == "NHWC" &&
+                checked_chw.published[0].shape ==
+                    std::vector<std::int64_t>{1, options.cells[0], options.cells[1],
+                                              options.cells[2] * channels},
+            "Pool output publishes NHWC whatever the input tags");
   }
   auto depth = fact({2, 1, 2, 3}, rt::DType::Int8);
   depth.layout = "CHW";
@@ -434,12 +552,9 @@ void checked_extent_boundaries() {
   }
 
   pool = ref::bev_pool_case().options;
-  for (const bool input : {false, true}) {
-    auto invalid = pool;
-    (input ? invalid.input_storage : invalid.output_storage) = static_cast<SimaBEVPoolStorage>(-1);
-    require_throws([&] { kr::validate(invalid); }, "must be Contiguous or ChannelsLast",
-                   "unknown storage is not silently interpreted as a supported layout");
-  }
+  pool.input_storage = static_cast<SimaBEVPoolStorage>(-1);
+  require_throws([&] { kr::validate(pool); }, "must be Contiguous or ChannelsLast",
+                 "unknown storage is not silently interpreted as a supported layout");
 }
 
 // --------------------------------------------------------------------------
@@ -553,15 +668,19 @@ void bf16_requests() {
               strides(plan.inputs[0]) == std::vector<std::int64_t>{24, 2, 12, 4} &&
               strides(plan.inputs[1]) == std::vector<std::int64_t>{192, 2, 96, 32} &&
               plan.outputs[0].dtype == rt::DType::BFloat16 &&
-              strides(plan.outputs[0]) == std::vector<std::int64_t>{512, 2, 128, 32} &&
-              plan.published[0].stride_bytes == std::vector<std::int64_t>{512, 2, 128, 32} &&
+              plan.outputs[0].shape == std::vector<std::int64_t>{1, 4, 4, 16} &&
+              std::holds_alternative<rt::Contiguous>(plan.outputs[0].layout) &&
+              plan.published[0].stride_bytes.empty() &&
+              plan.published[0].shape == plan.outputs[0].shape &&
+              plan.published[0].layout == "NHWC" &&
               scalar<std::int64_t>(plan, "depth_zero_point") == 0 &&
               scalar<double>(plan, "quantization_multiplier") == 1.0,
           "SimaBEVPool BF16 request");
   pool.output_dtype = TensorDType::Int8;
   plan = kr::bev_pool_request(pool, bf);
   require(plan.outputs[0].dtype == rt::DType::Int8 &&
-              strides(plan.outputs[0]) == std::vector<std::int64_t>{256, 1, 64, 16},
+              plan.outputs[0].shape == std::vector<std::int64_t>{1, 4, 4, 16} &&
+              std::holds_alternative<rt::Contiguous>(plan.outputs[0].layout),
           "SimaBEVPool BF16 inputs with an INT8 bev");
 }
 
@@ -812,6 +931,7 @@ int main() {
     pillar_scatter_request();
     bev_pool_plan_request();
     bev_pool_request();
+    centerhead_decode_request();
     bev_pool_logical_axes();
     checked_extent_boundaries();
     dtype_tokens();

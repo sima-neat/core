@@ -496,6 +496,70 @@ void test_loader_ignores_tar_in_current_directory() {
 #endif
 }
 
+#ifdef _WIN32
+constexpr wchar_t kConsolelessDirectory[] = L"SIMA_TEST_CONSOLELESS_MODEL_DIRECTORY";
+
+// Runs in the detached child below: extracts the model in the directory the parent named.
+int extract_without_console() {
+  if (GetConsoleWindow() != nullptr || GetStdHandle(STD_OUTPUT_HANDLE) != nullptr) {
+    return 2;
+  }
+  try {
+    const DWORD size = GetEnvironmentVariableW(kConsolelessDirectory, nullptr, 0);
+    std::wstring value(size, L'\0');
+    value.resize(GetEnvironmentVariableW(kConsolelessDirectory, value.data(), size));
+    const fs::path directory(value);
+    loader::ModelArchiveLoaderOptions options;
+    options.staging_base = pcie_internal::host_path_string(directory);
+    options.check_output_free_space = false;
+    loader::ModelArchiveLoader::extract(pcie_internal::host_path_string(directory / "model.tar.gz"),
+                                        pcie_internal::host_path_string(directory / "out"),
+                                        options);
+    return 0;
+  } catch (...) {
+    return 1;
+  }
+}
+#endif
+
+// pythonw.exe and desktop applications run without a console or standard handles. This test
+// starts itself that way and loads a model there.
+void test_loader_extracts_without_console() {
+#ifdef _WIN32
+  pcie_internal::ScopedTempDirectory temp("sima-neat-pcie-snapshot-test");
+  write_file(temp.path() / "model.tar.gz",
+             gzip(tar_member("etc/model_mpk.json", "{}") + tar_member("share/model.elf", "elf") +
+                  std::string(1024, '\0')));
+  std::wstring self(MAX_PATH, L'\0');
+  self.resize(GetModuleFileNameW(nullptr, self.data(), MAX_PATH));
+  std::wstring command = L"\"" + self + L"\" --extract-without-console";
+  require(SetEnvironmentVariableW(kConsolelessDirectory, temp.path().c_str()) != 0,
+          "failed to name the console-less model directory");
+  STARTUPINFOW startup{};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION process{};
+  const bool started = CreateProcessW(self.c_str(), command.data(), nullptr, nullptr, FALSE,
+                                      DETACHED_PROCESS, nullptr, nullptr, &startup, &process);
+  SetEnvironmentVariableW(kConsolelessDirectory, nullptr);
+  require(started, "failed to start the console-less loader");
+  CloseHandle(process.hThread);
+  const DWORD waited = WaitForSingleObject(process.hProcess, 60000);
+  DWORD exit_code = 1;
+  if (waited == WAIT_OBJECT_0) {
+    GetExitCodeProcess(process.hProcess, &exit_code);
+  } else {
+    TerminateProcess(process.hProcess, 1);
+    WaitForSingleObject(process.hProcess, INFINITE);
+  }
+  CloseHandle(process.hProcess);
+  require(waited == WAIT_OBJECT_0, "loading a model without a console did not finish in 60 s");
+  require(exit_code != 2, "the console-less loader had a console or standard handles");
+  require(exit_code == 0, "loading a model without a console failed");
+  require(read_file(temp.path() / "out" / "model" / "etc" / "model_mpk.json") == "{}",
+          "loading a model without a console did not extract the MPK manifest");
+#endif
+}
+
 void test_non_tar_gz_source_is_rejected_before_snapshot() {
 #ifdef _WIN32
   pcie_internal::ScopedTempDirectory temp("sima-neat-pcie-snapshot-test");
@@ -514,7 +578,15 @@ void test_non_tar_gz_source_is_rejected_before_snapshot() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+#ifdef _WIN32
+  if (argc == 2 && std::string(argv[1]) == "--extract-without-console") {
+    return extract_without_console();
+  }
+#else
+  (void)argc;
+  (void)argv;
+#endif
   try {
     test_replacing_source_does_not_change_snapshot();
     test_retargeting_symlink_does_not_change_snapshot();
@@ -522,6 +594,7 @@ int main() {
     test_non_tar_gz_source_is_rejected_before_snapshot();
     test_loader_extracts_under_unicode_directory();
     test_loader_ignores_tar_in_current_directory();
+    test_loader_extracts_without_console();
     test_model_facts_read_under_unicode_temp_directory();
     test_snapshots_of_ended_processes_are_removed();
     test_process_with_exited_main_thread_is_running();

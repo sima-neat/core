@@ -10,6 +10,7 @@
 #include "pipeline/internal/TensorUtil.h"
 #include "nodes/io/Input.h"
 #include "nodes/common/Output.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include "test_utils.h"
 
@@ -276,7 +277,7 @@ int main() {
       InputOptions src_opt;
       src_opt.payload_type = simaai::neat::PayloadType::Image;
       src_opt.format = simaai::neat::FormatTag::NV12;
-      src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+      src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
       p.add(nodes::Input(src_opt));
       p.add(nodes::Output(OutputOptions::Latest()));
 
@@ -316,7 +317,7 @@ int main() {
       InputOptions src_opt;
       src_opt.payload_type = simaai::neat::PayloadType::Image;
       src_opt.format = simaai::neat::FormatTag::I420;
-      src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+      src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
       p.add(nodes::Input(src_opt));
       p.add(nodes::Output(OutputOptions::Latest()));
 
@@ -367,7 +368,7 @@ int main() {
       InputOptions src_opt;
       src_opt.payload_type = PayloadType::Image;
       src_opt.format = FormatTag::NV12;
-      src_opt.memory_policy = InputMemoryPolicy::SystemMemory;
+      src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
       src_opt.max_width = w;
       src_opt.max_height = h;
       src_opt.max_depth = 3;
@@ -417,7 +418,7 @@ int main() {
       InputOptions src_opt;
       src_opt.payload_type = PayloadType::Image;
       src_opt.format = FormatTag::NV12;
-      src_opt.memory_policy = InputMemoryPolicy::SystemMemory;
+      src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
       src_opt.max_width = w;
       src_opt.max_height = h;
       src_opt.max_depth = 3;

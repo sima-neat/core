@@ -127,6 +127,12 @@ class WindowsMetadataTests(unittest.TestCase):
         self.assertIn("sima-cli install drivers/windows", driver["guidance"])
         self.assertNotIn("driver-installation", driver["guidance"])
         self.assertIn("test-signed virtual Ethernet driver (SiMaNetAdapter)", driver["guidance"])
+        # sima-cli names the problem code of a device that is present but not working.
+        self.assertIn("Problem code 52 means Windows blocked", driver["guidance"])
+        self.assertIn("run `bcdedit /set testsigning on`", driver["guidance"])
+        self.assertIn("with a signed SiMaNetAdapter driver", driver["guidance"])
+        self.assertIn("For another problem code, see the device in Device Manager",
+                      driver["guidance"])
         self.assertIn("has not detected the card", driver["guidance"])
         self.assertIn("Secure Boot off and test-signing on", driver["guidance"])
         self.assertIn("Confirm-SecureBootUEFI must print False", driver["guidance"])

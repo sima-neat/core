@@ -89,6 +89,65 @@ def job_condition(source, name):
   return re.search(r"(?m)^    if: (.+)$", workflow_job(source, name))[1]
 
 
+def windows_host_core_inputs():
+  """Core files outside pcie_host/ that the PCIe host build compiles, includes or installs."""
+  cmake = "".join(path.read_text(encoding="utf-8") for path in (
+      *(ROOT / "pcie_host").rglob("CMakeLists.txt"), *(ROOT / "pcie_host" / "cmake").glob("*.cmake")))
+  pending = [ROOT / name for name in re.findall(
+      r"\$\{SIMA_NEAT_CORE_ROOT\}/([\w./-]+\.(?:cpp|h|py))", cmake)]
+  pending += [path for path in (ROOT / "pcie_host").rglob("*") if path.suffix in (".cpp", ".h")]
+  directories = [ROOT, *(ROOT / name for name in (
+      "pcie_host/src", "pcie_host/include", "pcie_host/tests", "include", "src",
+      "shared/pcie_genai", "tools"))]
+  seen = set()
+  while pending:
+    path = pending.pop().resolve()
+    if path in seen or not path.is_file():
+      continue
+    seen.add(path)
+    if path.suffix == ".py":
+      continue
+    for name in re.findall(r'(?m)^\s*#\s*include\s*[<"]([^>"]+)[>"]',
+                           path.read_text(encoding="utf-8", errors="replace")):
+      for directory in (path.parent, *directories):
+        candidate = (directory / name).resolve()
+        if candidate.is_file() and ROOT in candidate.parents:
+          pending.append(candidate)
+          break
+  return sorted(path.relative_to(ROOT).as_posix() for path in seen
+                if not path.is_relative_to(ROOT / "pcie_host"))
+
+
+def run_detect_changes(event, ref_type, ref_name, paths, before="before"):
+  """detect-changes outputs, with git answering every diff with paths."""
+  detect = workflow_job(MAIN_WORKFLOW.read_text(encoding="utf-8"), "detect-changes")
+  script = textwrap.dedent(workflow_step(
+      detect, "Detect docs-only and Windows PCIe host changesets").split(
+          "        run: |\n", 1)[1])
+  with tempfile.TemporaryDirectory() as temporary:
+    root = Path(temporary)
+    git = root / "git"
+    git.write_text(
+        '#!/bin/sh\ncase "$1" in\n  merge-base) echo base ;;\n'
+        '  diff) cat "$CHANGED_FILES" ;;\n  cat-file) [ "$3" = "before^{commit}" ] ;;\nesac\n',
+        encoding="utf-8")
+    git.chmod(0o755)
+    (root / "changed").write_text("".join(f"{path}\n" for path in paths))
+    output = root / "github-output"
+    output.write_text("")
+    environment = os.environ.copy()
+    environment.update({
+        "PATH": f"{root}{os.pathsep}{environment['PATH']}",
+        "CHANGED_FILES": str(root / "changed"), "GITHUB_OUTPUT": str(output),
+        "GITHUB_EVENT_NAME": event, "GITHUB_REF_TYPE": ref_type,
+        "GITHUB_REF_NAME": ref_name, "PUSH_BEFORE": before})
+    result = subprocess.run([shutil.which("bash"), "-e", "-c", script], capture_output=True,
+                            text=True, check=False, env=environment)
+    if result.returncode:
+      raise AssertionError(result.stderr)
+    return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+
 def run_windows_preflight(**inputs):
   step = WORKFLOW.read_text(encoding="utf-8").split(
       "- name: Validate dependency and admission selectors\n", 1)[1]
@@ -1080,7 +1139,10 @@ class WindowsCiContracts(unittest.TestCase):
       leaks += [(index + 1, text.strip()) for text in body if "${{" in text]
     self.assertEqual(leaks, [])
 
-  def test_main_ci_requires_windows_acceptance_before_promotion_whenever_it_applies(self):
+  def test_windows_lane_runs_where_it_applies_and_does_not_hold_promotion(self):
+    # Until the first Windows release, a Windows failure must not hold latest promotion.
+    # Validation-only runs stay strict, and a Windows release admits only a fully
+    # successful run (verify_linux_release_run.py).
     source = MAIN_WORKFLOW.read_text(encoding="utf-8")
     job, condition = partial(workflow_job, source), partial(job_condition, source)
     self.assertIn("uses: ./.github/workflows/pcie-host-windows.yml", source)
@@ -1109,7 +1171,7 @@ class WindowsCiContracts(unittest.TestCase):
             }
             for upstream in (
                 "validate-windows-cohort-selectors", "build",
-                "build-pcie-card-offline-bundle", "build-pciehost-packages",
+                "build-pcie-card-offline-bundle", "build-pciehost-windows",
                 "test-devkit", "publish-pciehost-package"):
               context[f"needs.{upstream}.result"] = "success"
             self.assertEqual(evaluate_actions_expression(
@@ -1119,14 +1181,13 @@ class WindowsCiContracts(unittest.TestCase):
             # Independent of the Linux card result: both lanes run side by side.
             self.assertEqual(runs, variable == "true")
             context["needs.test-pciehost-windows.result"] = outcome if runs else "skipped"
-            self.assertEqual(
-                evaluate_actions_expression(condition("promote-latest-tag"), context),
-                outcome == "success" if runs else variable != "true")
+            self.assertTrue(
+                evaluate_actions_expression(condition("promote-latest-tag"), context))
 
             results = {name: {"result": "success"} for name in re.findall(
                 r"- ([\w-]+)", job("validation-complete").split("    steps:", 1)[0])}
             for name in ("publish-vulcan-artifacts", "publish-pciehost-package",
-                         "promote-latest-tag"):
+                         "publish-pciehost-windows", "promote-latest-tag"):
               results[name]["result"] = "skipped"
             results["test-pciehost-windows"]["result"] = context[
                 "needs.test-pciehost-windows.result"]
@@ -1156,9 +1217,6 @@ class WindowsCiContracts(unittest.TestCase):
     detect = workflow_job(source, "detect-changes")
     self.assertIn(
         "      windows_pcie: ${{ steps.detect.outputs.windows_pcie }}\n", detect)
-    script = textwrap.dedent(workflow_step(
-        detect, "Detect docs-only and Windows PCIe host changesets").split(
-            "        run: |\n", 1)[1])
     branch_change = lambda *paths: ("push", "branch", "feature/x", paths)
     cases = (
         (branch_change("pcie_host/src/host.cpp"), "false", "true"),
@@ -1167,39 +1225,55 @@ class WindowsCiContracts(unittest.TestCase):
         (branch_change("src/pipeline/Session.cpp", "deps/manifest.json"), "false", "true"),
         (branch_change("src/pipeline/Session.cpp", ".github/workflows/vulcan-ci.yml"),
          "false", "false"),
+        (branch_change("src/model/Model.cpp"), "false", "false"),
+        # The card end of the GenAI protocol that the Windows host speaks.
+        (branch_change("tools/pcie_genai_worker.cpp"), "false", "true"),
         (branch_change("docs/index.md"), "true", "false"),
         (("push", "branch", "develop", ("src/pipeline/Session.cpp",)), "false", "true"),
         (("push", "tag", "v0.7.0", ()), "false", "true"),
         (("workflow_dispatch", "branch", "feature/x", ("src/pipeline/Session.cpp",)),
          "false", "true"),
+        # So does every Core file the Windows host builds, as a pcie_host/ change does.
+        *((branch_change(path), "false", "true") for path in windows_host_core_inputs()),
     )
-    bash = shutil.which("bash")
-    self.assertIsNotNone(bash)
-    with tempfile.TemporaryDirectory() as temporary:
-      root = Path(temporary)
-      git = root / "git"
-      git.write_text(
-          '#!/bin/sh\ncase "$1" in\n  merge-base) echo base ;;\n'
-          '  diff) cat "$CHANGED_FILES" ;;\nesac\n', encoding="utf-8")
-      git.chmod(0o755)
-      for (event, ref_type, ref_name, paths), docs_only, windows_pcie in cases:
-        with self.subTest(event=event, ref=ref_name, paths=paths):
-          (root / "changed").write_text("".join(f"{path}\n" for path in paths))
-          output = root / "github-output"
-          output.write_text("")
-          environment = os.environ.copy()
-          environment.update({
-              "PATH": f"{root}{os.pathsep}{environment['PATH']}",
-              "CHANGED_FILES": str(root / "changed"), "GITHUB_OUTPUT": str(output),
-              "GITHUB_EVENT_NAME": event, "GITHUB_REF_TYPE": ref_type,
-              "GITHUB_REF_NAME": ref_name})
-          result = subprocess.run(
-              [bash, "-e", "-c", script], capture_output=True, text=True, check=False,
-              env=environment)
-          self.assertEqual(result.returncode, 0, result.stderr)
-          self.assertEqual(
-              dict(line.split("=", 1) for line in output.read_text().splitlines()),
-              {"docs_only": docs_only, "windows_pcie": windows_pcie})
+    for (event, ref_type, ref_name, paths), docs_only, windows_pcie in cases:
+      with self.subTest(event=event, ref=ref_name, paths=paths):
+        outputs = run_detect_changes(event, ref_type, ref_name, paths)
+        self.assertEqual((outputs["docs_only"], outputs["windows_pcie"]),
+                         (docs_only, windows_pcie))
+
+  @unittest.skipIf(os.name == "nt", WORKFLOW_BASH_SKIP)
+  def test_offline_bundle_runs_only_when_a_push_changes_its_inputs(self):
+    # The offline bundle is published only from release tags, so the Windows lane
+    # that Vulcan CI calls for a branch push assembles it only for its own inputs.
+    source = MAIN_WORKFLOW.read_text(encoding="utf-8")
+    self.assertIn("      windows_offline: ${{ steps.detect.outputs.windows_offline }}\n",
+                  workflow_job(source, "detect-changes"))
+    self.assertIn(
+        "      offline_inputs_changed: ${{ needs.detect-changes.outputs.windows_offline == 'true' }}\n",
+        workflow_job(source, "test-pciehost-windows"))
+    feature = lambda *paths: ("push", "branch", "feature/x", paths)
+    develop = lambda *paths: ("push", "branch", "develop", paths)
+    for (event, ref_type, ref_name, paths), before, expected in (
+        (feature("pcie_host/src/host.cpp"), "before", "false"),
+        (feature("src/model/ModelArchiveLoader.cpp"), "before", "false"),
+        (feature("scripts/ci/pciehost/windows_offline.py"), "before", "true"),
+        (feature("pcie_host/scripts/offline/assemble.py"), "before", "true"),
+        (feature("pcie_host/scripts/windows/pcie-setup.ps1"), "before", "true"),
+        (feature(".github/workflows/pcie-host-windows.yml"), "before", "true"),
+        (feature("src/pipeline/Session.cpp", "deps/manifest.json"), "before", "true"),
+        # A develop push compares with the previous head, as a push paths filter does.
+        (develop("src/pipeline/Session.cpp"), "before", "false"),
+        (develop("scripts/ci/pciehost/validate_windows_offline.py"), "before", "true"),
+        # Without that head (a new or rewritten branch) it cannot tell, so it runs.
+        (develop("src/pipeline/Session.cpp"), "0" * 40, "true"),
+        (("push", "tag", "v0.7.0", ()), "", "true"),
+        (("workflow_dispatch", "branch", "develop", ("src/pipeline/Session.cpp",)), "", "true"),
+    ):
+      with self.subTest(event=event, ref=ref_name, paths=paths, before=before):
+        self.assertEqual(
+            run_detect_changes(event, ref_type, ref_name, paths, before)["windows_offline"],
+            expected)
 
   def test_release_tags_build_the_card_bundle_and_other_tags_block_nothing(self):
     # The release dispatch downloads a release tag run's card bundle. A bundle
@@ -1229,7 +1303,7 @@ class WindowsCiContracts(unittest.TestCase):
                 "needs.detect-changes.outputs.docs_only": "false",
             }
             for upstream in (
-                "validate-windows-cohort-selectors", "build", "build-pciehost-packages",
+                "validate-windows-cohort-selectors", "build", "build-pciehost-windows",
                 "test-devkit", "test-pciehost-hardware", "publish-pciehost-package"):
               context[f"needs.{upstream}.result"] = "success"
             main = workflow_name == "Vulcan CI"
@@ -1242,17 +1316,16 @@ class WindowsCiContracts(unittest.TestCase):
                 "success" if bundle else "skipped")
             self.assertEqual(
                 evaluate_actions_expression(condition("test-pciehost-windows"), context), lane)
-            # A skipped lane blocks promotion only where the lane applies.
+            # Promotion does not wait for the lane.
             context["needs.test-pciehost-windows.result"] = "skipped"
-            self.assertEqual(
-                evaluate_actions_expression(condition("promote-latest-tag"), context), not lane)
+            self.assertTrue(evaluate_actions_expression(condition("promote-latest-tag"), context))
             for name, expected in (("WINDOWS_PCIE_CI", lane), ("CARD_BUNDLE", bundle)):
               self.assertEqual(evaluate_actions_expression(flag(name), context), expected)
 
             results = {name: {"result": "success"} for name in re.findall(
                 r"- ([\w-]+)", job("validation-complete").split("    steps:", 1)[0])}
             for name in ("publish-vulcan-artifacts", "publish-pciehost-package",
-                         "promote-latest-tag"):
+                         "publish-pciehost-windows", "promote-latest-tag"):
               results[name]["result"] = "skipped"
             results["test-pciehost-windows"]["result"] = "success" if lane else "skipped"
             results["build-pcie-card-offline-bundle"]["result"] = (
@@ -1262,9 +1335,8 @@ class WindowsCiContracts(unittest.TestCase):
                            "CARD_BUNDLE": str(bundle).lower()}
             with mock.patch.dict(os.environ, environment):
               exec(compile(gate, str(MAIN_WORKFLOW), "exec"), {})
-            # Release publication waits for the bundle only where it is built.
-            self.assertIn("      - build-pcie-card-offline-bundle\n",
-                          job("publish-offline-develop"))
+            # The Windows release dispatch needs the bundle; Linux offline publication does not.
+            self.assertNotIn("build-pcie-card-offline-bundle", job("publish-offline-develop"))
             self.assertIn("startsWith(github.ref, 'refs/tags/v')",
                           condition("publish-offline-develop"))
 
@@ -1339,15 +1411,14 @@ class WindowsCiContracts(unittest.TestCase):
         }
         for upstream in (
             "validate-windows-cohort-selectors", "build",
-            "build-pcie-card-offline-bundle", "build-pciehost-packages",
+            "build-pcie-card-offline-bundle", "build-pciehost-windows",
             "test-devkit", "test-pciehost-hardware", "publish-pciehost-package"):
           context[f"needs.{upstream}.result"] = "success"
         called = workflow_name != "Vulcan CI"
         for gated in ("build-pcie-card-offline-bundle", "test-pciehost-windows"):
           self.assertEqual(evaluate_actions_expression(condition(gated), context), not called)
         context["needs.test-pciehost-windows.result"] = "skipped"
-        self.assertEqual(
-            evaluate_actions_expression(condition("promote-latest-tag"), context), called)
+        self.assertTrue(evaluate_actions_expression(condition("promote-latest-tag"), context))
         self.assertEqual(evaluate_actions_expression(gate_flag, context), not called)
 
   def test_main_ci_exposes_and_forwards_exact_windows_dependency_selectors(self):
@@ -1628,6 +1699,7 @@ class WindowsCiContracts(unittest.TestCase):
             "github.event_name": event,
             "github.ref": ref,
             "inputs.validation_only": False,
+            "needs.detect-changes.outputs.windows_offline": "true",
         }
         environment = os.environ.copy()
         environment["GITHUB_WORKFLOW"] = "Vulcan CI"
@@ -1885,12 +1957,11 @@ class WindowsCiContracts(unittest.TestCase):
   @unittest.skipIf(os.name == "nt", WORKFLOW_BASH_SKIP)
   def test_branch_build_publishes_beside_the_branch_ubuntu_packages(self):
     main = MAIN_WORKFLOW.read_text(encoding="utf-8")
-    publish = workflow_job(main, "publish-pciehost-package")
+    publish = workflow_job(main, "publish-pciehost-windows")
     step = workflow_step(publish, "Publish Windows PCIe host packages")
-    self.assertIn("if: ${{ github.ref_type == 'branch' }}", step)
+    self.assertIn("github.ref_type == 'branch'", job_condition(main, "publish-pciehost-windows"))
     self.assertIn("REF_TYPE: branch", step)
-    self.assertIn("if: ${{ github.ref_type == 'branch' }}",
-                  workflow_step(publish, "Download this run's Windows PCIe host cohort"))
+    self.assertIn("      - build-pciehost-windows\n", publish)
     script = textwrap.dedent(step.split("        run: |\n", 1)[1])
     with tempfile.TemporaryDirectory() as directory:
       root = Path(directory)
@@ -3953,6 +4024,85 @@ class WindowsCiContracts(unittest.TestCase):
             ValueError, "newer than the baseline"):
           load_upgrade_base(candidate, published.root, baseline_commit)
 
+  def test_upgrade_installs_the_candidate_once_over_the_intact_previous_release(self):
+    source = (SCRIPT_DIR / "qualify_windows_hardware.py").read_text(encoding="utf-8")
+    qualify = source.split("\ndef qualify(", 1)[1].split("\ndef ", 1)[0]
+    # The native-only and wheel-failure flows start after the upgrade has been removed.
+    self.assertLess(qualify.index("upgrade_previous_release("),
+                    qualify.index('"--native-only")'))
+    self.assertIn('upgrade_home = work / "upgrade customer home with spaces"', qualify)
+
+    def scenario(keep_old_wheel=False, keep_old_core=False):
+      with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        packages = {}
+        for name, commit, version in (("baseline", "b" * 40, "0.6.2"),
+                                      ("candidate", "c" * 40, "0.6.3")):
+          (root / name).mkdir()
+          self.windows_candidate(root / name, commit=commit, version=version)
+          packages[name] = validate_candidate(root / name)
+        baseline, candidate = packages["baseline"], packages["candidate"]
+        work = root / "work"
+        evidence = root / "evidence"
+        work.mkdir()
+        evidence.mkdir()
+        install_root = root / "SimaPCIeHost"
+        python = root / "upgrade home" / "pyneatpcie" / "Scripts" / "python.exe"
+        versions = {baseline.wheel: "0.6.2", candidate.wheel: "0.6.3"}
+        # What Windows Installer and the managed environment report.
+        host = {"msis": set(), "wheel": None}
+        installs = []
+        removed = []
+
+        def install(registry_url, download_root, log, install_target):
+          package = baseline if install_target.endswith("@v0.6.2") else candidate
+          installs.append((log, install_target, sorted(host["msis"]), host["wheel"]))
+          old_core = {str(baseline.core_msi)} & host["msis"] if keep_old_core else set()
+          host["msis"] = {str(package.scheduler_msi), str(package.core_msi)} | old_core
+          if not (keep_old_wheel and host["wheel"]):
+            host["wheel"] = versions[package.wheel]
+          install_root.mkdir(exist_ok=True)
+
+        def remove_msi(msi, log):
+          removed.append(msi)
+          host["msis"].discard(str(msi))
+          if not host["msis"]:
+            install_root.rmdir()
+          return "PASS"
+
+        def run(command, **kwargs):
+          self.assertEqual(command[0], python)
+          return subprocess.CompletedProcess(command, 0, stdout=f"{host['wheel']}\n")
+
+        with mock.patch.object(HARDWARE, "msi_product_code", side_effect=str), \
+            mock.patch.object(HARDWARE, "msi_product_state",
+                              side_effect=lambda code: 5 if code in host["msis"] else -1), \
+            mock.patch.object(HARDWARE, "wheel_version", side_effect=versions.__getitem__), \
+            mock.patch.object(HARDWARE, "remove_msi", side_effect=remove_msi), \
+            mock.patch.object(HARDWARE.subprocess, "run", side_effect=run):
+          upgrade = HARDWARE.upgrade_previous_release(
+              baseline, candidate, install, python, install_root, work, evidence)
+        return baseline, candidate, installs, removed, upgrade, install_root
+
+    baseline, candidate, installs, removed, upgrade, install_root = scenario()
+    self.assertEqual(installs, [
+        ("sima-cli-upgrade-baseline-install.log", "core/pciehost/windows/amd64@v0.6.2",
+         [], None),
+        # The one candidate install starts from both previous MSIs and the previous wheel.
+        ("sima-cli-upgrade-candidate-install.log", "core/pciehost/windows/amd64@v0.6.3",
+         sorted([str(baseline.scheduler_msi), str(baseline.core_msi)]), "0.6.2"),
+    ])
+    self.assertEqual(upgrade["baseline"]["wheel"], "0.6.2")
+    self.assertEqual(upgrade["candidate"]["wheel"], "0.6.3")
+    self.assertEqual((upgrade["baseline_version"], upgrade["candidate_version"], upgrade["status"]),
+                     ("0.6.2", "0.6.3", "PASS"))
+    self.assertEqual(removed, [candidate.core_msi, candidate.scheduler_msi])
+    self.assertFalse(install_root.exists())
+    with self.assertRaisesRegex(RuntimeError, "imports pyneatpcie 0.6.2, expected 0.6.3"):
+      scenario(keep_old_wheel=True)
+    with self.assertRaisesRegex(RuntimeError, "the upgrade left core.msi installed"):
+      scenario(keep_old_core=True)
+
   def test_release_gate_rejects_a_different_card_pc_platform_runtime(self):
     self.assert_release_rejected(
         "different Platform runtime",
@@ -4505,14 +4655,13 @@ class WindowsCiContracts(unittest.TestCase):
     self.assertIn("& python @arguments\n", wrapper)
     main = MAIN_WORKFLOW.read_text(encoding="utf-8")
     self.assertIn('\non:\n  push:\n    branches:\n      - "**"\n', main.split("\njobs:\n", 1)[0])
-    build = workflow_job(main, "build-pciehost-packages")
+    build = workflow_job(main, "build-pciehost-windows")
     # Not the card lane's gates: this job runs for every non-docs change.
-    condition = job_condition(main, "build-pciehost-packages")
+    condition = job_condition(main, "build-pciehost-windows")
     for gate in ("windows_pcie", "refs/tags"):
       self.assertNotIn(gate, condition)
-    self.assertIn("          - distro: windows\n            deb_arch: amd64\n", build)
     step = workflow_step(build, "Build, test, package, install, and remove the Windows cohort")
-    self.assertIn("        if: ${{ matrix.distro == 'windows' }}\n", step)
+    self.assertNotIn("        if:", step)
     self.assertIn("& ./scripts/ci/pciehost/run_windows_build.ps1", step)
 
   def test_hardware_qualifier_requires_the_card_and_cohort_in_neat_status(self):
@@ -4569,11 +4718,8 @@ class HostedWindowsBuildContracts(unittest.TestCase):
   def setUp(self):
     self.windows = WORKFLOW.read_text(encoding="utf-8")
     self.main = MAIN_WORKFLOW.read_text(encoding="utf-8")
-    self.matrix = workflow_job(self.main, "build-pciehost-packages")
-
-  def matrix_steps(self):
-    steps = self.matrix.split("    steps:\n", 1)[1]
-    return re.split(r"(?m)^(?=      - )", steps)[1:]
+    self.ubuntu = workflow_job(self.main, "build-pciehost-packages")
+    self.build = workflow_job(self.main, "build-pciehost-windows")
 
   def test_build_jobs_run_on_hosted_windows_without_the_production_environment(self):
     for name in ("dependencies", "native"):
@@ -4583,11 +4729,9 @@ class HostedWindowsBuildContracts(unittest.TestCase):
         self.assertNotRegex(job, r"(?m)^    environment:")
         # Producer inputs come from pinned provisioning, not runner-specific variables.
         self.assertNotRegex(job, r"vars[.](GSTREAMER|SIMA_WINDOWS_(PLATFORM|CMAKE|DEPENDENCY|PYTHON))")
-    self.assertIn(
-        "    runs-on: ${{ matrix.distro == 'windows' && 'windows-2025' || fromJSON(", self.matrix)
-    self.assertIn("          - distro: windows\n            deb_arch: amd64\n", self.matrix)
-    self.assertIn("    container: ${{ matrix.distro != 'windows' && format(", self.matrix)
-    self.assertIn("matrix.deb_arch) || '' }}\n", self.matrix)
+    self.assertIn("    runs-on: windows-2025\n", self.build)
+    self.assertNotIn("container:", self.build)
+    self.assertNotIn("distro: windows", self.ubuntu)
     self.assertIn("    environment: ${{ needs.resolve-vulcan-config.outputs.vulcan_env }}\n",
                   workflow_job(self.windows, "publish"))
 
@@ -4611,29 +4755,16 @@ class HostedWindowsBuildContracts(unittest.TestCase):
     for name in ("Configure AWS credentials", "Publish PCIe host Debian packages",
                  "Retain this run's PCIe host candidate"):
       with self.subTest(step=name):
-        self.assertIn("matrix.distro != 'windows'", workflow_step(self.matrix, name))
-    windows_steps = [step for step in self.matrix_steps()
-                     if "matrix.distro == 'windows'" in step]
-    self.assertTrue(windows_steps)
-    for step in windows_steps:
-      self.assertNotIn("aws ", step)
-      self.assertNotIn("configure-aws-credentials", step)
+        workflow_step(self.ubuntu, name)
+    # The hosted Windows build has no publisher role; publish-pciehost-windows publishes.
+    self.assertNotIn("aws ", self.build)
+    self.assertNotIn("configure-aws-credentials", self.build)
 
-  def test_ubuntu_steps_exclude_only_the_windows_entry(self):
-    shared = ("Checkout code", "Mint read-only Scheduler run token")
-    for step in self.matrix_steps():
-      name = re.match(r"      - (?:name: (.+)|uses: (.+))\n", step)
-      label = name[1] or name[2]
-      condition = re.search(r"(?m)^        if: (.+)$", step)
-      condition = condition[1] if condition else ""
-      with self.subTest(step=label):
-        if label in shared:
-          self.assertNotIn("matrix.distro", condition)
-        elif "matrix.distro != 'windows'" in condition:
-          self.assertNotIn("matrix.distro == 'windows'", condition)
-        else:
-          self.assertIn("matrix.distro == 'windows'", condition)
-        self.assertNotIn("continue-on-error", step)
+  def test_ubuntu_and_windows_builds_are_separate_jobs(self):
+    for body in (self.ubuntu, self.build):
+      self.assertNotIn("matrix.distro == 'windows'", body)
+      self.assertNotIn("matrix.distro != 'windows'", body)
+      self.assertNotIn("continue-on-error", body)
 
   def test_every_pinned_input_is_hash_verified_before_use(self):
     manifest = json.loads(self.INPUTS.read_text(encoding="utf-8"))
@@ -4675,8 +4806,7 @@ class HostedWindowsBuildContracts(unittest.TestCase):
       self.assertNotIn(forbidden, script)
 
     hosted = [workflow_job(self.windows, "dependencies"), workflow_job(self.windows, "native"),
-              *(step for step in self.matrix_steps()
-                if "matrix.distro != 'windows'" not in step)]
+              self.build]
     for body in hosted:
       for forbidden in ("Invoke-WebRequest", "curl ", "install_sima_cli_main.sh"):
         self.assertNotIn(forbidden, body)
@@ -4701,7 +4831,7 @@ class HostedWindowsBuildContracts(unittest.TestCase):
     scripts = "".join((SCRIPT_DIR / name).read_text(encoding="utf-8") for name in (
         "provision_windows_build.ps1", "run_windows_build.ps1"))
     hosted = "".join((workflow_job(self.windows, "dependencies"),
-                      workflow_job(self.windows, "native"), self.matrix, scripts))
+                      workflow_job(self.windows, "native"), self.build, scripts))
     for forbidden in ("SIMA_WINDOWS_PLATFORM", "PLATFORM_SDK", "PLACEHOLDER"):
       self.assertNotIn(forbidden, hosted)
     for forbidden in ("PLATFORM_SDK", "PLACEHOLDER"):
@@ -4750,12 +4880,12 @@ class HostedWindowsBuildContracts(unittest.TestCase):
       with self.assertRaisesRegex(ValueError, "no Platform runtime DLLs"):
         HARDWARE.verify_platform_runtime(candidate, runtime)
 
-  def test_card_lane_reuses_the_matrix_cohort_from_vulcan_ci(self):
+  def test_card_lane_reuses_the_build_cohort_from_vulcan_ci(self):
     for name, path in (
         ("core-pciehost-windows-dependencies", "${{ runner.temp }}/core-windows-dependencies"),
         ("core-pciehost-windows-amd64", "${{ runner.temp }}/core-windows-dist/*")):
       with self.subTest(artifact=name):
-        self.assertIn(f"          name: {name}\n          path: {path}\n", self.matrix)
+        self.assertIn(f"          name: {name}\n          path: {path}\n", self.build)
         self.assertIn(f"          name: {name}\n", workflow_job(self.windows, "hardware"))
     self.assertIn("&& inputs.linux_current_run != true",
                   job_condition(self.windows, "dependencies"))
@@ -4770,12 +4900,11 @@ class HostedWindowsBuildContracts(unittest.TestCase):
         self.assertEqual(evaluate_actions_expression(condition, {
             **upstream, "inputs.linux_current_run": current_run,
             "needs.native.result": native}), runs)
-    # The matrix honours the same sima-cli selector the card lane would have.
-    resolve = workflow_step(self.matrix, "Resolve the Windows dependency cohort")
+    # The build honours the same sima-cli selector the card lane would have.
+    resolve = workflow_step(self.build, "Resolve the Windows dependency cohort")
     self.assertIn('"--sima-cli-candidate", "$env:RUNNER_TEMP\\sima-cli-override"', resolve)
     for name in ("Admit exact sima-cli candidate", "Download exact sima-cli candidate"):
-      self.assertIn("if: inputs.sima_cli_run_id != '' && matrix.distro == 'windows'",
-                    workflow_step(self.matrix, name))
+      self.assertIn("if: inputs.sima_cli_run_id != ''\n", workflow_step(self.build, name))
     # Without a selector, the card lane's customer CLI is the bootstrap's pinned
     # publication; a direct (release) dispatch keeps sima-cli main.
     self.assertIn('$arguments += @("--sima-cli-branch", $Matches[1], "--sima-cli-spec", $Matches[2])',
@@ -4802,7 +4931,7 @@ class HostedWindowsBuildContracts(unittest.TestCase):
     self.assertIn("SIMAPCIE_CARD_GST_DEBUG: ${{ vars.SIMAPCIE_PCIEHOST_CARD_GST_DEBUG }}", linux)
 
     # Inputs the build used travel as artifacts from either Windows producer.
-    for producer in (self.matrix, workflow_job(self.windows, "native")):
+    for producer in (self.build, workflow_job(self.windows, "native")):
       upload = workflow_step(producer, "Retain this run's Windows card inputs")
       self.assertIn("name: core-pciehost-windows-card-inputs", upload)
       self.assertIn("/windows-inputs/wheelhouse", upload)
@@ -4947,18 +5076,25 @@ class HostedWindowsBuildContracts(unittest.TestCase):
           "runner_image_version": "20261110.1"})
     self.assertIn("**toolchain_identity()", SCRIPT.read_text(encoding="utf-8"))
 
-  def test_windows_build_failure_fails_promotion_and_validation(self):
-    # A failed Windows entry fails the matrix job, which publication metadata,
-    # promotion, and the validation-only gate all require to succeed.
-    self.assertNotIn("continue-on-error", self.matrix)
-    self.assertIn("      - build-pciehost-packages\n", workflow_job(self.main, "publish-pciehost-package"))
-    self.assertIn("needs.publish-pciehost-package.result == 'success'",
-                  job_condition(self.main, "promote-latest-tag"))
+  def test_windows_jobs_hold_only_windows_until_the_first_windows_release(self):
+    # A Windows failure must not hold Ubuntu publication, the Linux card test, latest
+    # promotion or offline publication. It still fails the run, which a Windows
+    # release requires to be fully successful, and the validation-only gate.
+    windows = {"build-pciehost-windows", "publish-pciehost-windows",
+               "build-pcie-card-offline-bundle", "test-pciehost-windows"}
+    jobs = re.findall(r"(?m)^  ([\w-]+):\n", self.main.split("\njobs:\n", 1)[1])
+    self.assertTrue(windows <= set(jobs))
+    for name in sorted(set(jobs) - windows - {"validation-complete"}):
+      with self.subTest(job=name):
+        body = workflow_job(self.main, name)
+        needs = re.search(r"(?m)^    needs:\n((?:      - [\w-]+\n)+)", body)
+        self.assertFalse(set(re.findall(r"- ([\w-]+)", needs[1] if needs else "")) & windows)
+        self.assertNotRegex(body, r"needs\.(" + "|".join(sorted(windows)) + r")\.")
     validation = workflow_job(self.main, "validation-complete")
-    self.assertIn("      - build-pciehost-packages\n", validation)
+    self.assertIn("      - build-pciehost-windows\n", validation)
     skipped = re.findall(r"skipped(?: \|)?= \{([^}]*)\}", validation)
     self.assertTrue(skipped)
-    self.assertTrue(all("build-pciehost-packages" not in names for names in skipped))
+    self.assertTrue(all("build-pciehost-windows" not in names for names in skipped))
 
 
 if __name__ == "__main__":

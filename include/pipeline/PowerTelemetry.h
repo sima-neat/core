@@ -218,6 +218,8 @@ std::string format_power_summary(const PowerSummary& summary);
 
 /**
  * @brief Format power summary as a JSON object.
+ * @param indent Base indentation in spaces. Each line's padding is clamped at zero.
+ * @throws NeatError with misconfig.option_out_of_range when indent is above 1024.
  * @ingroup diagnostics
  */
 std::string power_summary_to_json(const PowerSummary& summary, int indent = 2);

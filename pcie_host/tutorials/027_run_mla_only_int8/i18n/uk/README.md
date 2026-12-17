@@ -60,7 +60,7 @@ Expand-Archive models\yolo26n\w8a8\yolo26n_w8a8_default.zip -DestinationPath mod
 Copy-Item models\yolo26n\w8a8\yolo26n_w8a8_mpk.tar.gz .
 ```
 
-Інші архіви теж підходять, якщо їх скомпільовано в Model SDK з параметром `tessellate_parameters` `enable_mla=True`, розкладкою DRAM `HWC` на кожному вході та `HWC16` на кожному виході. Архіви, які натомість виконують теселяцію на CVU, відхиляються, коли ввімкнено `mla_only`:
+Інші архіви теж підходять, якщо їх скомпільовано в Model SDK з параметром `tessellate_parameters` `enable_mla=True`, розкладкою DRAM `HWC` на кожному вході та `HWC16` на кожному виході. Архіви, які натомість виконують теселяцію на DSP, відхиляються, коли ввімкнено `mla_only`:
 
 ```text
 mla_only does not support stage 'tessellate_quantize_0_MLA_0/...' (tess)
@@ -87,17 +87,6 @@ python3 share/sima-pcie-host/tutorials/027_run_mla_only_int8/run_mla_only_int8.p
 ./build.sh --target tutorial_027_run_mla_only_int8
 ./build/tutorials-standalone/tutorial_027_run_mla_only_int8 \
   --model yolo26n_w8a8_mpk.tar.gz
-```
-
-У Windows зберіть програму за допомогою CMake з **x64 Native Tools Command Prompt** у своїй копії навчальних матеріалів. Замініть `C:\opencv\build` на теку `build` пакета OpenCV, описаного в розділі [Запуск застосунків у Windows](/getting-started/neat-library/pcie-host/#run-applications-on-windows):
-
-```bat
-call "%ProgramFiles%\SimaPCIeHost\bin\sima-pcie-host-env.cmd"
-set "OpenCV_DIR=C:\opencv\build"
-cmake -S share\sima-pcie-host\tutorials -B build
-cmake --build build --config Release --target tutorial_027_run_mla_only_int8
-set "PATH=%OpenCV_DIR%\x64\vc16\bin;%PATH%"
-build\Release\tutorial_027_run_mla_only_int8.exe --model yolo26n_w8a8_mpk.tar.gz
 ```
 
 Обидві версії виводять контракт і нульове відхилення для кожного виходу:

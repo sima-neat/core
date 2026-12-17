@@ -41,6 +41,28 @@ void require_code(const NormalizedDiagnostic& diagnostic, const std::string& exp
                                                  expected + " actual=" + diagnostic.error_code);
 }
 
+// drain_bus must keep ERROR messages: a drained error still has to surface through
+// throw_if_bus_error.
+void require_drain_keeps_bus_error() {
+  using namespace simaai::neat;
+  auto* pipeline = gst_pipeline_new("drain_error");
+  auto diag = std::make_shared<DiagCtx>();
+  GError* err = g_error_new_literal(GST_STREAM_ERROR, GST_STREAM_ERROR_FAILED, "drained failure");
+  require(
+      gst_element_post_message(pipeline, gst_message_new_error(GST_OBJECT(pipeline), err, "debug")),
+      "posting bus error failed");
+  g_error_free(err);
+  pipeline_internal::drain_bus(pipeline, diag);
+  bool threw = false;
+  try {
+    pipeline_internal::throw_if_bus_error(pipeline, diag, "drain_error_case");
+  } catch (const NeatError&) {
+    threw = true;
+  }
+  gst_object_unref(pipeline);
+  require(threw, "drain_bus discarded a bus ERROR before throw_if_bus_error");
+}
+
 } // namespace
 
 RUN_TEST(
@@ -49,6 +71,8 @@ RUN_TEST(
       using namespace simaai::neat::pipeline_internal;
 
       gst_init(nullptr, nullptr);
+
+      require_drain_keeps_bus_error();
 
       // The plugin wire record and cold graph preparation use the same canonical
       // fields. Human prose must not affect classification or erase the cause.
@@ -113,6 +137,21 @@ RUN_TEST(
                 "default kernel reasons must redact credentials without exposing debug details");
         require_contains(render_diagnostic_body(diagnostic, true), "private-debug-only-marker",
                          "verbose reports must retain the separate technical diagnostic");
+      }
+
+      {
+        auto raw = raw_error("neatkernelrunner", "gst-stream-error-quark", GST_STREAM_ERROR_FAILED,
+                             "storage.hardware: EV74 requires admitted CMA memory");
+        raw.details["neat-diagnostic-id"] = "neatkernelrunner.failure";
+        raw.details["runtime-category"] = "invalid_binding";
+        raw.details["runtime-field"] = "storage.hardware";
+        const auto diagnostic = classify_gst_error(std::move(raw));
+        require_code(diagnostic, error_codes::kKernelBinding);
+        const auto text = render_diagnostic_body(diagnostic, false);
+        require_contains(text, "tensor.dsp()", "missing explicit transfer guidance");
+        require_contains(text, "OutputOptions.placement to DSP",
+                         "missing producer allocation guidance");
+        require_contains(text, "Copy the input", "transfer guidance must disclose the copy");
       }
 
       {
@@ -422,6 +461,18 @@ RUN_TEST(
                       "Internal data stream error. streaming stopped, reason not-negotiated (-4)"));
         require(other.diagnostic_id == "gstreamer.caps_incompatible",
                 "non-camera negotiation failures should stay generic");
+      }
+
+      {
+        // pngparse ends a file with no PNG signature with WRONG_TYPE (ImageInputGroup ForcePng).
+        const NormalizedDiagnostic not_png = classify_gst_error(
+            raw_error("pngparse", "gst-stream-error-quark", GST_STREAM_ERROR_WRONG_TYPE,
+                      "No valid frames found before end of stream"));
+        require_code(not_png, error_codes::kDecodeFailed);
+        const NormalizedDiagnostic other_wrong_type = classify_gst_error(raw_error(
+            "typefind", "gst-stream-error-quark", GST_STREAM_ERROR_WRONG_TYPE, "wrong type"));
+        require(other_wrong_type.error_code != error_codes::kDecodeFailed,
+                "WRONG_TYPE from other elements should keep its existing classification");
       }
 
       {

@@ -50,8 +50,7 @@ bool attach_public_holder_loan_or_error(runtime::RunCore& core, Sample& sample,
   if (core.pipeline.stream_opt.holder_loan_credits_auto &&
       required > core.pipeline.stream_opt.holder_loan_per_sample_arity) {
     core.pipeline.stream_opt.holder_loan_per_sample_arity = required;
-    const int sample_window = std::max(1, core.pipeline.stream_opt.holder_loan_sample_window);
-    core.pipeline.stream_opt.holder_loan_credits = sample_window * required;
+    core.pipeline.stream_opt.update_holder_loan_credits();
     gate->configure(core.pipeline.stream_opt.holder_loan_credits);
   }
   std::string err;
@@ -88,8 +87,10 @@ void warn_if_loan_stalled(runtime::LoanStall& stall, std::chrono::steady_clock::
   stall.warned = true;
   std::cerr << "[WARN] " << message << " (no output delivered for "
             << std::chrono::duration_cast<std::chrono::milliseconds>(stalled_for).count()
-            << " ms). Unreleased outputs are queued downstream or held by the app; to hold "
-               "more, raise RunOptions.queue_depth or use OutputMemory::Owned.\n";
+            << " ms). Unreleased outputs are queued downstream or held by the app. "
+               "Raising RunOptions.queue_depth also "
+               "deepens input and edge queues. Use OutputMemory::Owned only when CPU copies "
+               "are acceptable and no output needs DSP placement.\n";
 }
 
 void warn_if_graph_output_loan_stalled(runtime::RunCore& core, simaai::neat::graph::NodeId node,
@@ -159,13 +160,16 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
       return PullStatus::Timeout;
     }
 
+    const auto delivery = core.graph_sink_delivery(node_id);
     std::string loan_error;
-    if (attach_public_holder_loan_or_error(core, queued->sample, &loan_error)) {
+    // The queued sample keeps the producer buffer alive during an owned copy.
+    if (delivery == runtime::GraphSinkQueue::Delivery::Owned ||
+        attach_public_holder_loan_or_error(core, queued->sample, &loan_error)) {
       clear_graph_output_loan_stall(core, node_id);
       out = std::move(queued->sample);
       (void)core.graph_release_sink_restore_reservation(node_id);
       try {
-        core.graph_finish_sink_pull(out);
+        core.graph_finish_sink_pull(out, delivery);
       } catch (const std::exception& e) {
         out = Sample{};
         pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull,
@@ -226,11 +230,11 @@ void validate_run_image_inputs(const std::vector<cv::Mat>& inputs, const char* w
   }
 }
 
-bool input_options_expect_tensor_media_local(const std::optional<InputOptions>& opt) {
+bool input_options_expect_tensor_media_local(const std::optional<runtime::PipelineIngress>& opt) {
   if (!opt.has_value()) {
     return false;
   }
-  const std::string media = pipeline_internal::lower_copy(resolve_input_media_type(*opt));
+  const std::string media = pipeline_internal::lower_copy(resolve_input_media_type(opt->options));
   return media == "application/vnd.simaai.tensor";
 }
 
@@ -491,6 +495,10 @@ std::string default_output_name(const runtime::RunCore& core) {
 
 } // namespace
 
+std::optional<SourceEvent> Run::poll_source_event() {
+  return core_ && core_->source_events ? core_->source_events->pop() : std::nullopt;
+}
+
 PullStatus Run::pull(int timeout_ms, Sample& out, PullError* err) {
   if (!core_) {
     pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull,
@@ -519,7 +527,7 @@ bool runtime::RunCore::attach_public_output_loan(Sample& sample, std::string* er
 }
 
 PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
-                                  bool acquire_output_loan) {
+                                  bool acquire_output_loan, bool defer_source_stop) {
   const auto pull_started_at = std::chrono::steady_clock::now();
   pipeline_internal::error_util::set_pull_error(err, "", "");
   const auto set_terminal_error = [&](const std::string& code, const std::string& message) {
@@ -782,6 +790,14 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
   }
 
   const bool is_done = done();
+  const bool source_eos =
+      is_done && !st->pipeline.supports_push && st->pipeline.stream.reached_eos();
+  auto& close_detail = st->pipeline.source_close_detail;
+  if (source_eos && !close_detail)
+    close_detail = st->pipeline.stream.source_close_detail();
+  const bool source_disconnected = close_detail.has_value();
+  if (source_disconnected && err)
+    *err = *close_detail;
   lock.unlock();
 
   const std::string late_err = last_error();
@@ -790,7 +806,11 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
   }
 
   if (is_done) {
-    if (!st->pipeline.supports_push && st->pipeline.stream.reached_eos()) {
+    if (source_disconnected) {
+      // A graph transport publishes this closure before stopping its child.
+      if (defer_source_stop)
+        return PullStatus::Closed;
+    } else if (source_eos) {
       set_terminal_error(error_codes::kSourceEnded,
                          "Run::pull: input source reached end of stream");
     } else {
@@ -1070,17 +1090,18 @@ void Run::enqueue_run_images(const std::vector<cv::Mat>& inputs) {
     st->pipeline.input_route_processor->validate_images(inputs, "Run::run");
   } else {
     for (const auto& input : inputs)
-      validate_public_input(input, *st->pipeline.tensor_input_opt_for_cv, st->pipeline.stream_opt,
-                            "Run::run");
+      validate_public_input(input, st->pipeline.tensor_input_opt_for_cv->options,
+                            st->pipeline.stream_opt, "Run::run");
   }
   TensorList tensors;
   tensors.reserve(inputs.size());
   for (const auto& input : inputs) {
-    tensors.emplace_back(
-        tensor_from_cv_mat(input, *st->pipeline.tensor_input_opt_for_cv, "Run::run(inputs)"));
+    tensors.emplace_back(tensor_from_cv_mat(input, st->pipeline.tensor_input_opt_for_cv->options,
+                                            "Run::run(inputs)",
+                                            st->pipeline.tensor_input_opt_for_cv->allocation));
   }
   if (!push_message_impl(pipeline_internal::sample_from_tensors_for_input(
-                             tensors, *st->pipeline.tensor_input_opt_for_cv),
+                             tensors, st->pipeline.tensor_input_opt_for_cv->options),
                          true)) {
     throw_push_returned_false("Run::run", last_error());
   }
@@ -1106,7 +1127,7 @@ void Run::enqueue_run_tensors(const TensorList& inputs) {
   }
   const Sample sample = (core_ && core_->pipeline.tensor_input_opt_for_cv.has_value())
                             ? pipeline_internal::sample_from_tensors_for_input(
-                                  inputs, *core_->pipeline.tensor_input_opt_for_cv)
+                                  inputs, core_->pipeline.tensor_input_opt_for_cv->options)
                             : sample_from_tensors(inputs);
   if (!push_message_impl(sample, true)) {
     throw_push_returned_false("Run::run", last_error());

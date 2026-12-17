@@ -125,6 +125,7 @@ def test_header_capture_configuration_round_trips():
 def test_capture_disabled_graph_keeps_existing_topology():
     opt = pyneat.HttpMjpegDecodedInputOptions()
     opt.url = "http://example.local/mjpeg"
+    opt.source_fps = 25
     graph = pyneat.groups.http_mjpeg_decoded_input(opt)
     described = graph.describe()
     assert "MultipartJpegDemux" in described
