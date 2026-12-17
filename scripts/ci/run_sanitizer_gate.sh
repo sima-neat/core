@@ -120,23 +120,23 @@ BUILD_DIR="${BUILD_DIR:-build-${MODE}-gate}"
 TEST_DIR=""
 PREFLIGHT_DIR=""
 
+# Each report also goes to its own file, report.<executable>.<pid>. Core passes stdout and stderr
+# through a filter thread, and a sanitizer that stops the process can leave its report in that pipe.
+REPORTS="${ROOT_DIR}/_work/sanitizer-${MODE}-reports"
+REPORT_OPTIONS="log_path=${REPORTS}/report:log_exe_name=1"
 if [[ "${MODE}" == "asan-ubsan" ]]; then
   TESTS=("${asan_ubsan_tests[@]}")
   # Disable default leak detection in this gate because third-party runtime
   # initialization can report non-actionable leaks and hide project findings.
-  export ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=0:abort_on_error=1:halt_on_error=1}"
-  export UBSAN_OPTIONS="${UBSAN_OPTIONS:-print_stacktrace=1:halt_on_error=1}"
+  export ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=0:abort_on_error=1:halt_on_error=1}:${REPORT_OPTIONS}"
+  export UBSAN_OPTIONS="${UBSAN_OPTIONS:-print_stacktrace=1:halt_on_error=1}:${REPORT_OPTIONS}"
 elif [[ "${MODE}" == "tsan" ]]; then
   TESTS=("${tsan_tests[@]}")
-  export TSAN_OPTIONS="${TSAN_OPTIONS:-halt_on_error=1:history_size=7}"
+  export TSAN_OPTIONS="${TSAN_OPTIONS:-halt_on_error=1:history_size=7}:${REPORT_OPTIONS}"
 else
   echo "ERROR: Unsupported SANITIZER_MODE='${MODE}'. Use asan-ubsan or tsan." >&2
   exit 1
 fi
-
-# Core sends stdout and stderr through a filter thread. A sanitizer that stops the process,
-# for example at exit, would leave its report unread in that pipe; keep the plain stderr.
-export SIMA_GST_SUPPRESS_DEVICE_LOGS=0
 
 echo "[sanitizer-gate] mode=${MODE} skip_build=${SKIP_BUILD}"
 
@@ -204,7 +204,8 @@ python3 tools/ci/verify_ctest_exact_selection.py --test-dir "${TEST_DIR}" --rege
 # CTest resolves a relative JUnit path against the test directory; keep one absolute file per mode.
 JUNIT="${ROOT_DIR}/_work/sanitizer-${MODE}.xml"
 mkdir -p "$(dirname "${JUNIT}")"
-rm -f "${JUNIT}"
+rm -rf "${JUNIT}" "${REPORTS}"
+mkdir -p "${REPORTS}"
 echo "[sanitizer-gate] running ${#TESTS[@]} tests; results in ${JUNIT}"
 ctest_rc=0
 ctest --test-dir "${TEST_DIR}" --output-on-failure --no-tests=error -R "${regex}" \
@@ -214,10 +215,17 @@ if [[ ! -s "${JUNIT}" ]]; then
   exit "$(( ctest_rc == 0 ? 1 : ctest_rc ))"
 fi
 
+for report in "${REPORTS}"/report.*; do
+  [[ -f "${report}" ]] || continue
+  echo "[sanitizer-gate] ${report##*/}:"
+  cat "${report}"
+done
+
 # Name each test that did not pass: sanitizer report, functional failure or not run.
-if ! python3 - "${JUNIT}" <<'PYCLASSIFY'
+if ! python3 - "${JUNIT}" "${REPORTS}" <<'PYCLASSIFY'
 import sys
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 markers = ('ERROR: AddressSanitizer', 'ERROR: LeakSanitizer', 'WARNING: ThreadSanitizer',
            'runtime error:')
@@ -226,7 +234,8 @@ for case in ET.parse(sys.argv[1]).getroot().iter('testcase'):
         continue
     if case.find('failure') is None:
         kind = 'not run'
-    elif any(marker in ''.join(case.itertext()) for marker in markers):
+    elif (any(Path(sys.argv[2]).glob(f"report.{case.get('name')}.*"))
+          or any(marker in ''.join(case.itertext()) for marker in markers)):
         kind = 'sanitizer report'
     else:
         kind = 'functional failure'

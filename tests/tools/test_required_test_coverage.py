@@ -657,18 +657,25 @@ with open(os.environ['FIXTURE_ENV_LOG'], 'w') as log:
         'ASAN_OPTIONS', 'UBSAN_OPTIONS', 'TSAN_OPTIONS', 'SIMA_GST_SUPPRESS_DEVICE_LOGS')}, log)
 if result == 'nojunit':
     raise SystemExit(8)
+options = os.environ.get('TSAN_OPTIONS') or os.environ.get('ASAN_OPTIONS') or ''
+log_path = dict(item.split('=', 1) for item in options.split(':') if '=' in item).get('log_path')
 cases = []
 for index, name in enumerate(names):
     if index or result == 'pass':
         cases.append(f'<testcase name="{name}" status="run"/>')
     elif result == 'skip':
         cases.append(f'<testcase name="{name}" status="notrun"><skipped/></testcase>')
+    elif result == 'filed':
+        # The runtime wrote its report to its own file; the test's output shows nothing.
+        with open(f'{log_path}.{name}.4242', 'w') as report:
+            report.write('WARNING: ThreadSanitizer: data race\\n')
+        cases.append(f'<testcase name="{name}" status="fail"><failure/></testcase>')
     else:
         text = 'WARNING: ThreadSanitizer: data race' if result == 'sanitizer' else 'expected 2, got 3'
         cases.append(f'<testcase name="{name}" status="fail"><failure/><system-out>{text}</system-out></testcase>')
 with open(args[args.index('--output-junit') + 1], 'w') as output:
     output.write('<testsuite>' + ''.join(cases) + ('' if result == 'malformed' else '</testsuite>'))
-raise SystemExit(8 if result in ('sanitizer', 'functional', 'malformed') else 0)
+raise SystemExit(8 if result in ('sanitizer', 'functional', 'malformed', 'filed') else 0)
 '''
 
 
@@ -721,15 +728,24 @@ def test_sanitizer_gate_environment_keeps_every_report(tmp_path, mode):
     completed, output = run_sanitizer_gate(tmp_path, mode, 'pass')
     assert completed.returncode == 0, output
     environment = json.loads((tmp_path / 'ctest-env.json').read_text())
-    # Core sends stdout and stderr through a filter thread; a sanitizer that stops the process
-    # loses its report in that pipe unless the filter is off.
-    assert environment.pop('SIMA_GST_SUPPRESS_DEVICE_LOGS') == '0'
+    # Reports go to files that no output filter can lose; Core's own output path stays as shipped.
+    assert environment.pop('SIMA_GST_SUPPRESS_DEVICE_LOGS') is None
+    reports = f'log_path={tmp_path.resolve()}/_work/sanitizer-{mode}-reports/report:log_exe_name=1'
     assert environment == ({
-        'ASAN_OPTIONS': 'detect_leaks=0:abort_on_error=1:halt_on_error=1',
-        'UBSAN_OPTIONS': 'print_stacktrace=1:halt_on_error=1', 'TSAN_OPTIONS': None,
+        'ASAN_OPTIONS': f'detect_leaks=0:abort_on_error=1:halt_on_error=1:{reports}',
+        'UBSAN_OPTIONS': f'print_stacktrace=1:halt_on_error=1:{reports}', 'TSAN_OPTIONS': None,
     } if mode == 'asan-ubsan' else {
-        'ASAN_OPTIONS': None, 'UBSAN_OPTIONS': None, 'TSAN_OPTIONS': 'halt_on_error=1:history_size=7',
+        'ASAN_OPTIONS': None, 'UBSAN_OPTIONS': None,
+        'TSAN_OPTIONS': f'halt_on_error=1:history_size=7:{reports}',
     })
+
+
+@pytest.mark.parametrize('mode', ['asan-ubsan', 'tsan'])
+def test_sanitizer_gate_names_a_report_that_only_reached_its_file(tmp_path, mode):
+    completed, output = run_sanitizer_gate(tmp_path, mode, 'filed')
+    assert completed.returncode == 8, output
+    assert '[sanitizer-gate] sanitizer report: unit_builder_test (status fail)' in output
+    assert 'report.unit_builder_test.4242' in output and 'WARNING: ThreadSanitizer: data race' in output
 
 
 @pytest.mark.parametrize('result', ['nojunit', 'malformed'])
