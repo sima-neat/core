@@ -522,22 +522,47 @@ def _skipped_byte_nv12(writeable):
   return view
 
 
+def _import_nv12(entry, array, copy):
+  if entry == "graph.build":
+    graph = pn.Graph()
+    graph.add(pn.nodes.input("in"))
+    graph.add(pn.nodes.output())
+    graph.build([array], copy=copy, image_format=pn.PixelFormat.NV12).close()
+    return None
+  return getattr(pn.Tensor, entry)(array, copy=copy, image_format=pn.PixelFormat.NV12,
+                                   memory=pn.TensorMemory.CPU)
+
+
+@pytest.mark.parametrize("copy", [True, False], ids=["copy", "no-copy"])
 @pytest.mark.parametrize("writeable", [True, False], ids=["writeable", "read-only"])
 @pytest.mark.parametrize("entry", ["from_numpy", "from_dlpack", "graph.build"])
-def test_stacked_nv12_import_refuses_a_skipped_byte_view_before_copying(writeable, entry):
+def test_stacked_nv12_import_refuses_a_skipped_byte_view_before_copying(writeable, entry, copy):
   view = _skipped_byte_nv12(writeable)
   with pytest.raises(pn.NeatError) as error:
-    if entry == "graph.build":
-      graph = pn.Graph()
-      graph.add(pn.nodes.input("in"))
-      graph.add(pn.nodes.output())
-      graph.build([view], copy=True, image_format=pn.PixelFormat.NV12).close()
-    else:
-      getattr(pn.Tensor, entry)(view, copy=True, image_format=pn.PixelFormat.NV12,
-                                memory=pn.TensorMemory.CPU)
+    _import_nv12(entry, view, copy)
   assert error.value.error_code == pn.ERROR_INPUT_SHAPE
   assert "image_format=NV12" in str(error.value)
   assert "strides_bytes=[32, 2]" in str(error.value)
+
+
+@pytest.mark.parametrize("writeable", [True, False], ids=["writeable", "read-only"])
+@pytest.mark.parametrize("entry", ["from_numpy", "from_dlpack"])
+def test_reversed_rows_of_a_stacked_nv12_frame_are_copied_in_order(writeable, entry):
+  view = _stacked_nv12()[::-1].copy()[::-1]
+  view.flags.writeable = writeable
+  assert view.strides == (-_NV12_WIDTH, 1)
+  tensor = _import_nv12(entry, view, copy=True)
+  assert tensor.validate()[0] and tensor.is_nv12()
+  np.testing.assert_array_equal(_nv12_rows(tensor), _stacked_nv12())
+
+
+@pytest.mark.parametrize("copy", [True, False], ids=["copy", "no-copy"])
+def test_reversed_skipped_byte_nv12_view_is_refused_for_its_skipped_bytes(copy):
+  view = _skipped_byte_nv12(True)[::-1]
+  with pytest.raises(pn.NeatError) as error:
+    _import_nv12("from_numpy", view, copy)
+  assert error.value.error_code == pn.ERROR_INPUT_SHAPE
+  assert "strides_bytes=[-32, 2]" in str(error.value)
 
 
 def test_read_only_padded_nv12_crop_is_copied_with_its_rows():

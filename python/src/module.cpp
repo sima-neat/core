@@ -111,6 +111,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <limits>
@@ -1112,25 +1113,28 @@ nb::object dlpack_capsule_from_object(nb::object source, bool copy,
           cause = "has a negative stride (a reversed view such as a[::-1])";
       }
     }
-    if (cause && !copy) {
-      simaai::neat::pipeline_internal::error_util::throw_session_error(
-          simaai::neat::error_codes::kInputShape,
-          std::string("Tensor import: the NumPy array ") + cause +
-              ", so it cannot be imported with copy=False.",
-          {}, "Pass copy=True.");
-    }
     if (cause && image_format == ImageSpec::PixelFormat::NV12 &&
         nb::cast<int64_t>(source.attr("ndim")) == 2 &&
         nb::cast<std::string>(source.attr("dtype").attr("str")) == "|u1") {
-      // The packed copy below would hide a skipped byte, so check the caller's layout first.
+      // The packed copy below would hide a skipped byte, so check the caller's layout first. The
+      // copy keeps the logical row order, so a reversed row pitch is checked by its magnitude.
       Tensor view;
       view.dtype = TensorDType::UInt8;
       for (nb::handle dim : nb::cast<nb::tuple>(source.attr("shape")))
         view.shape.push_back(nb::cast<int64_t>(dim));
       for (nb::handle stride : nb::cast<nb::tuple>(source.attr("strides")))
         view.strides_bytes.push_back(nb::cast<int64_t>(stride));
-      if (const char* reason = simaai::neat::pipeline_internal::stacked_nv12_layout_error(view))
+      Tensor rows = view;
+      rows.strides_bytes[0] = std::abs(rows.strides_bytes[0]);
+      if (const char* reason = simaai::neat::pipeline_internal::stacked_nv12_layout_error(rows))
         throw_stacked_nv12_refusal(view, reason);
+    }
+    if (cause && !copy) {
+      simaai::neat::pipeline_internal::error_util::throw_session_error(
+          simaai::neat::error_codes::kInputShape,
+          std::string("Tensor import: the NumPy array ") + cause +
+              ", so it cannot be imported with copy=False.",
+          {}, "Pass copy=True.");
     }
     if (cause)
       source = source.attr("copy")();
