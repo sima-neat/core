@@ -19,7 +19,7 @@
 
 ### 実行オプションを設定する {#step-configure-run-options}
 
-ランタイムの入力キューの深さを `queue_depth` で指定し、そのキューが満杯のときの `try_push(...)` の動作を `overflow_policy` で指定します。明示的に追加した `Output` ノードには、フレームを破棄しない容量制限付きのキューが別にあります。`output_memory = Owned` では、取り出したテンソルが自身のデータを所有します。`build()` を呼び出して非同期実行を開始します。
+ランタイムの各キューの深さを `queue_depth` で指定し、入力キューが満杯のときの `try_push(...)` の動作を `overflow_policy` で指定します。明示的に追加した `Output` ノードには、フレームを破棄しない容量制限付きのキューが別にあります。`output_memory = Owned` では、取り出したテンソルが自身のデータを所有します。`build()` を呼び出して非同期実行を開始します。
 
 **C++:** オーバーフローポリシーは、`--drop`から`simaai::neat::OverflowPolicy::{Block,KeepLatest,DropIncoming}`に解析されます。`graph.build(inputs, opt)`は、実行ハンドルを返します。
 

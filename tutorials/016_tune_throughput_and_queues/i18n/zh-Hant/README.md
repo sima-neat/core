@@ -19,7 +19,7 @@
 
 ### 設定執行選項 {#step-configure-run-options}
 
-使用 `queue_depth` 設定執行階段輸入佇列的深度，並使用 `overflow_policy` 設定該佇列已滿時 `try_push(...)` 的行為。明確加入的 `Output` 節點有獨立的佇列，容量有限且不會捨棄影格。使用 `output_memory = Owned` 時，取出的張量擁有自己的資料。呼叫 `build()` 即可開始非同步執行。
+使用 `queue_depth` 設定執行階段每個佇列的深度，並使用 `overflow_policy` 設定輸入佇列已滿時 `try_push(...)` 的行為。明確加入的 `Output` 節點有獨立的佇列，容量有限且不會捨棄影格。使用 `output_memory = Owned` 時，取出的張量擁有自己的資料。呼叫 `build()` 即可開始非同步執行。
 
 **C++:** 將 `--drop` 解析為 `simaai::neat::OverflowPolicy::{Block,KeepLatest,DropIncoming}`；`graph.build(inputs, opt)` 傳回執行控制代碼。
 

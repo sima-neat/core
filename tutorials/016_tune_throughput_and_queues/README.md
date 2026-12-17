@@ -19,7 +19,7 @@ Use this example once your pipeline is producing correct results. Submit a fixed
 
 ### Configure the run options {#step-configure-run-options}
 
-Set `queue_depth` for the runtime input queue and `overflow_policy` for `try_push(...)` when that queue is full. The explicit `Output` node has its own bounded queue that does not drop frames. With `output_memory = Owned`, pulled tensors own their data. Call `build()` to start the asynchronous run.
+Set `queue_depth` for each runtime queue and `overflow_policy` for `try_push(...)` when the input queue is full. The explicit `Output` node has its own bounded queue that does not drop frames. With `output_memory = Owned`, pulled tensors own their data. Call `build()` to start the asynchronous run.
 
 **C++:** The overflow policy is parsed from `--drop` into `simaai::neat::OverflowPolicy::{Block,KeepLatest,DropIncoming}`; `graph.build(inputs, opt)` returns the run handle.
 

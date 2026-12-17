@@ -19,7 +19,7 @@
 
 ### 실행 옵션 구성 {#step-configure-run-options}
 
-런타임 입력 큐의 깊이는 `queue_depth`로 설정하고, 입력 큐가 가득 찼을 때의 `try_push(...)` 동작은 `overflow_policy`로 설정합니다. 명시적으로 추가한 `Output` 노드에는 용량이 제한된 별도의 큐가 있으며, 이 큐는 프레임을 버리지 않습니다. `output_memory = Owned`에서는 꺼낸 텐서가 자체 데이터를 소유합니다. `build()`를 호출하여 비동기 실행을 시작합니다.
+런타임의 각 큐 깊이는 `queue_depth`로 설정하고, 입력 큐가 가득 찼을 때의 `try_push(...)` 동작은 `overflow_policy`로 설정합니다. 명시적으로 추가한 `Output` 노드에는 용량이 제한된 별도의 큐가 있으며, 이 큐는 프레임을 버리지 않습니다. `output_memory = Owned`에서는 꺼낸 텐서가 자체 데이터를 소유합니다. `build()`를 호출하여 비동기 실행을 시작합니다.
 
 **C++:** 오버플로 정책은 `--drop`에서 `simaai::neat::OverflowPolicy::{Block,KeepLatest,DropIncoming}`로 파싱됩니다. `graph.build(inputs, opt)`는 실행 핸들을 반환합니다.
 
