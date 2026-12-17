@@ -600,9 +600,9 @@ derived from the MPK tensor contract:
 | Any supported model | positive integer | same value | Use the configured class count. |
 | Model with an ambiguous class split | positive integer | unavailable | Use the configured class count. This is required when a split single-class head cannot be inferred reliably. |
 | YOLOv5 or YOLO26 | positive integer | different value | Fail before pipeline construction and report both values. These raw-head layouts derive their class count from tensor depth. |
-| YOLOv8 oriented boxes, YOLOX segmentation-pose or DETR | positive integer | different value | Fail before pipeline construction. These decoders require the class count the heads encode. |
+| YOLOv8 oriented boxes, YOLOX segmentation-pose or DETR | positive integer | different value | Fail before pipeline construction. Set the class count the heads encode. |
 | SSD | positive integer | different value | SSD300 selects the first `num_classes` classes; the other SSD profiles require the encoded count. See the SSD `num_classes` contract below. |
-| Another pre-YOLO26 non-pose YOLO family, EfficientDet or CenterNet | positive integer | different value | Use the configured class count. Every head must then have exactly the depth that count requires ([role depths](#role-depths)), or the build fails with `misconfig.pipeline_shape`. Decoded `Yolo` reads objectness from depth, so a count that fits another valid layout is accepted. `num_classes` is the number of classes the heads encode, not a selection: to keep some classes, filter the decoded boxes by `class_id`, and raise `top_k` if other classes fill the output. Pose decoders and SuperPoint retain their family-specific rules. |
+| Another pre-YOLO26 non-pose YOLO family, EfficientDet or CenterNet | positive integer | different value | Use the configured class count. Each head must have the channel count it implies ([role depths](#role-depths)), or the build fails with `misconfig.pipeline_shape`. `num_classes` does not select classes: to keep some classes, filter the decoded boxes by `class_id`, and raise `top_k` if other classes fill the output. Pose decoders and SuperPoint retain their family-specific rules. |
 
 `detection_threshold` is the name used by the BoxDecode node/stage
 constructors. `ModelOptions.score_threshold` is the model-route option that
@@ -731,8 +731,8 @@ Advanced tensor-contract rules:
   per class in floating point (SSDlite keeps up to 300 candidates per class before
   NMS). The output is the same BBOX payload. Other SSD profiles and class counts
   keep their existing behavior.
-- `Detr` takes the foreground class count from the score head: its depth minus the
-  final background channel.
+- `Detr` counts classes from the score head: its depth minus the final background
+  channel.
 - `EffDet` and `Centernet` use their model-family contracts; do
   not route them through a YOLO decode type.
 - `*-seg` decode types produce box-leading output plus task-specific mask data.
@@ -742,13 +742,12 @@ new explicitly supported profile rather than weakening the matcher.
 
 ### Role depths {#role-depths}
 
-Every head must have exactly the logical depth its role needs for `decode_type`,
-`decode_type_option` and `num_classes` (`N` below). Channel padding of a dense
-carrier and the tile of packed storage are storage, not role depth. A head with
-another depth fails when the pipeline is built. For most decode types the error is
-`misconfig.pipeline_shape` and the message names the decode type, the input and both
-depths; `Detr`, `DetrFocal`, `YoloXSegPose`, `YoloV8Obb` and `YoloV26Obb` name the
-head layout they require.
+Each head must have exactly the channel count its role needs for `decode_type`,
+`decode_type_option` and `num_classes` (`N` below). Padding or tiling in the
+compiled model does not count. Otherwise building the pipeline fails, usually with
+`misconfig.pipeline_shape` and a message that names the decode type, the input and
+both channel counts. `Detr`, `DetrFocal`, `YoloXSegPose`, `YoloV8Obb` and
+`YoloV26Obb` name the head layout they need instead.
 
 | Decode type | Role depths per feature level |
 | --- | --- |
@@ -770,20 +769,17 @@ head layout they require.
 | `Ssd` | Per level, localization `4 * priors` and confidence `classes * priors` of the selected profile |
 | `Yolo` | Boxes `4 * A` with `A` anchors (`1` or `3`); scores `A * N`, or `A * (N + 1)` with objectness. With a `Split3*` option, centers and extents of `2 * A` each |
 
-Decoded `Yolo` reads its layout from depth. A first head of `4` or `12` channels
-(`2` or `6` with split extents) holds the boxes, unless only the scores-first order
-fits `N`; any other first head holds the scores. A score head of `A * (N + 1)`
-channels carries objectness. Every level uses the anchors and objectness of the
-first level, so the first score head must have `A * N` or `A * (N + 1)` channels.
-Two cases follow:
+Decoded `Yolo` reads its layout from the channel counts:
 
-- Set `num_classes`. Left at `0`, the class count is guessed from head depth: a
-  one-anchor score head with objectness then decodes the objectness channel as one
-  more class, and three-anchor heads fail.
-- Declare boxes first. A set that fits only the scores-first order is decoded in
-  that order: with split extents and two classes, `[3, 2, 2]` is scores with
-  objectness, then boxes and extents. Channel padding does not change the order:
-  two `4`-channel heads with three classes are boxes, then scores with objectness.
+- Set `num_classes` to the trained class count. Left at `0`, the count is guessed:
+  a one-anchor score head with objectness then decodes objectness as one more
+  class, and three-anchor heads fail.
+- List the box head first. A first head of `4` or `12` channels (`2` or `6` with a
+  `Split3*` option) is read as boxes, unless only the scores-first order fits `N`.
+  Any other first head is read as scores. Padding does not change the order.
+- A score head of `A * (N + 1)` channels carries objectness. All levels use the
+  anchor count and objectness of the first level, so the first score head must
+  have `A * N` or `A * (N + 1)` channels.
 
 ## Python note
 
