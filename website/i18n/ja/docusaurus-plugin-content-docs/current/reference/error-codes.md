@@ -47,7 +47,7 @@ Neatは、`NeatError`と`PullError`を通じて、型エラーなどの問題を
 `Graph::load` は、保存されたモデルフラグメント内の一部の無効な前処理値を、`io.parse` ではなく
 `misconfig.option_out_of_range` として報告するようになりました。たとえば `quantization_step` が 0 の場合や、
 `layout_convert.perm` に重複した軸または負の軸が含まれる場合です。メッセージにはフラグメントのインデックスと
-ファイルが含まれます。保存ファイル内の無効な `resize` 設定は、引き続き `io.parse` で報告されます。
+ファイルが含まれます。ファイルの読み込み処理自体が拒否する `resize` 設定（未知の `interpolation` 値など）は、引き続き `io.parse` で報告されます。
 
 文字列リテラルを繰り返し使用する代わりに、C++またはPythonの定数を使用してください。常に、新しいバージョンのNeat Libraryで導入されたコードに対して、デフォルトのパスを保持するようにしてください。
 
