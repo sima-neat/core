@@ -2011,6 +2011,11 @@ void image_frontend_metadata_and_bounds() {
   require(bool(adapter->bind(input, Storage{}, ambiguous, published, false, &upstream)),
           "missing Letterbox padding was silently treated as Stretch");
   gst_structure_remove_fields(meta, "preproc_scaled_width", "preproc_scaled_height", nullptr);
+  gst_structure_set(meta, "preproc_original_height", G_TYPE_INT, 8, nullptr);
+  probe::Binding canvas;
+  require(bool(adapter->bind(input, Storage{}, canvas, published, false, &upstream)),
+          "Letterbox canvas dimensions were mistaken for unpadded content");
+  gst_structure_set(meta, "preproc_original_height", G_TYPE_INT, 16, nullptr);
   probe::Binding unpadded;
   okay(adapter->bind(input, Storage{}, unpadded, published, false, &upstream));
   facts = tr::tensor_buffer_preprocess_facts(upstream);

@@ -342,10 +342,21 @@ bool whole_frame_resize(std::string_view mode) {
   return mode == "stretch" || mode == "letterbox";
 }
 
+// Some producers report canvas dimensions instead of content dimensions.
+// Without a transform, only an aspect-preserving fit can prove zero padding.
+bool letterbox_fills_canvas(double source_w, double source_h, double w, double h) {
+  if (source_w <= 0 || source_h <= 0)
+    return false;
+  const double scale = std::min(w / source_w, h / source_h);
+  return std::round(source_w * scale) == w && std::round(source_h * scale) == h;
+}
+
 bool needs_mapping(const simaai::gst::TensorBufferPreprocessFacts& facts, std::int64_t width,
                    std::int64_t height) {
   return facts.has_roi || facts.roi_list || facts.resize_mode == "crop" ||
-         (facts.resize_mode == "letterbox" && facts.placed != Rectangle{0, 0, width, height}) ||
+         (facts.resize_mode == "letterbox" &&
+          (facts.placed != Rectangle{0, 0, width, height} ||
+           !letterbox_fills_canvas(facts.original_width, facts.original_height, width, height))) ||
          (facts.primary != Rectangle{} &&
           facts.primary != Rectangle{0, 0, facts.original_width, facts.original_height});
 }
@@ -1528,6 +1539,11 @@ PreprocFrameAdapter::bind(GstBuffer* buffer, BindingWriter& binding, GstStructur
       upstream_roi = compact->has_roi;
     } else {
       a = *upstream_matrix;
+      if (!gst_structure_get_int(source_meta, "preproc_original_width", &original_w) ||
+          !gst_structure_get_int(source_meta, "preproc_original_height", &original_h) ||
+          original_w <= 0 || original_h <= 0)
+        return invalid("input.preprocess",
+                       "upstream transform requires original source dimensions");
       if (a == std::array<double, 6>{} &&
           g_strcmp0(gst_structure_get_string(source_meta, "preproc_resize_mode"), "letterbox") ==
               0) {
@@ -1538,14 +1554,10 @@ PreprocFrameAdapter::bind(GstBuffer* buffer, BindingWriter& binding, GstStructur
           return size;
         };
         if (extent("preproc_scaled_width", "preproc_resized_width") != int(geometry.width) ||
-            extent("preproc_scaled_height", "preproc_resized_height") != int(geometry.height))
+            extent("preproc_scaled_height", "preproc_resized_height") != int(geometry.height) ||
+            !letterbox_fills_canvas(original_w, original_h, geometry.width, geometry.height))
           return invalid("input.preprocess", "upstream letterbox requires a spatial transform");
       }
-      if (!gst_structure_get_int(source_meta, "preproc_original_width", &original_w) ||
-          !gst_structure_get_int(source_meta, "preproc_original_height", &original_h) ||
-          original_w <= 0 || original_h <= 0)
-        return invalid("input.preprocess",
-                       "upstream transform requires original source dimensions");
       gst_structure_get_boolean(source_meta, "preproc_roi_enable", &upstream_roi);
       if (!read_preprocess_source_rect(source_meta, roi) ||
           (upstream_roi && roi == std::array<int, 4>{}))
