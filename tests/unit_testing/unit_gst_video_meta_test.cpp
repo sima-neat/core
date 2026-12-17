@@ -10,6 +10,7 @@
 #include "pipeline/internal/TensorUtil.h"
 #include "nodes/io/Input.h"
 #include "nodes/common/Output.h"
+#include "pipeline/runtime/RunCore.h"
 #include "support/legacy_input_memory_policy.h"
 
 #include "test_utils.h"
@@ -22,8 +23,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <mutex>
 #include <optional>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -120,31 +123,40 @@ simaai::neat::Tensor make_multimemory_nv12_holder_with_relative_offsets(int w, i
   return tensor;
 }
 
-// An application pushes the holder of an exported frame into another Run and releases the frame at
-// once. The push takes every loan of that frame (both heads here) along, until the downstream
-// output is released, or until the queued push is discarded when the Run closes.
-void test_push_holder_keeps_source_loans(bool pull_output) {
+template <class Predicate> bool wait_until(Predicate&& predicate) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (!predicate() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return predicate();
+}
+
+// A frame exported with two heads: distinct storages sharing one holder, one credit each.
+simaai::neat::Sample
+export_two_head_frame(int w, int h,
+                      const simaai::neat::pipeline_internal::HolderLoanGatePtr& gate) {
   using namespace simaai::neat;
   namespace internal = pipeline_internal;
-  const int w = 16;
-  const int h = 16;
   Tensor frame = make_shared_nv12_holder_without_meta(w, h);
-  frame.device.type = DeviceType::DSP;
-  frame.storage->device.type = DeviceType::DSP;
-  // Two output heads projected from the same buffer: distinct storages sharing one holder.
   TensorList heads{internal::tensor_view_from_sample_memory(frame, 0, true),
                    internal::tensor_view_from_sample_memory(frame, 0, true)};
-  frame = Tensor{};
   for (Tensor& head : heads) {
     head.device.type = DeviceType::DSP;
     head.storage->device.type = DeviceType::DSP;
   }
   Sample exported = sample_from_tensors(heads);
-  heads.clear();
-  auto gate = std::make_shared<internal::HolderLoanGate>(2);
   require(internal::attach_zero_copy_loan_to_sample(exported, gate) && gate->inflight() == 2,
           "two exported heads must hold two credits");
+  return exported;
+}
 
+// The application pushes the holder of an exported frame into another Run and drops the frame at
+// once. Each queued push keeps all of the frame's loans until attached downstream or discarded.
+void test_push_holder_keeps_source_loans() {
+  using namespace simaai::neat;
+  namespace internal = pipeline_internal;
+  const int w = 16;
+  const int h = 16;
   Graph graph;
   InputOptions src_opt;
   src_opt.payload_type = PayloadType::Image;
@@ -158,22 +170,75 @@ void test_push_holder_keeps_source_loans(bool pull_output) {
   RunOptions run_opt;
   run_opt.output_memory = OutputMemory::ZeroCopy;
   run_opt.advanced.copy_input = false;
+  run_opt.queue_depth = 1;
+  run_opt.overflow_policy = OverflowPolicy::Block;
   Run run = graph.build(TensorList{make_shared_nv12_holder_without_meta(w, h)}, run_opt);
-  require(run.push_holder(exported.tensors.front().storage->holder), "holder push failed");
-  exported = Sample{};
-  require(gate->inflight() == 2, "the holder push lost the source frame's loans");
-  if (pull_output) {
-    std::optional<Sample> output = run.pull(5000);
-    require(output.has_value(), "holder push output missing");
-    require(gate->inflight() == 2, "the downstream output lost the source frame's loans");
+  auto core = std::const_pointer_cast<runtime::RunCore>(run_internal::core(run));
+  const auto holder_of = [](const Sample& s) { return s.tensors.front().storage->holder; };
+  const auto queue_empty = [&] {
+    std::lock_guard<std::mutex> lock(core->pipeline.in_mu);
+    return core->pipeline.in_queue.empty();
+  };
+  // latency_mu holds the input thread after it dequeued a push and before stream.push().
+  const auto hold_worker_on = [&](const Sample& s, std::unique_lock<std::mutex>& hold) {
+    hold = std::unique_lock<std::mutex>(core->latency_mu);
+    require(run.push_holder(holder_of(s)), "holder push failed");
+    require(wait_until(queue_empty), "the input thread did not dequeue the holder push");
+  };
+
+  std::vector<internal::HolderLoanGatePtr> gates;
+  for (int i = 0; i < 5; ++i) {
+    gates.push_back(std::make_shared<internal::HolderLoanGate>(2));
   }
-  run.close();
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-  while (gate->inflight() != 0 && std::chrono::steady_clock::now() < deadline) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  Sample held = export_two_head_frame(w, h, gates[0]);
+  Sample queued = export_two_head_frame(w, h, gates[1]);
+  Sample refused = export_two_head_frame(w, h, gates[2]);
+  {
+    std::unique_lock<std::mutex> hold;
+    hold_worker_on(held, hold);
+    require(run.push_holder(holder_of(queued)), "queued holder push failed");
+    require(!run.try_push_holder(holder_of(refused)), "a full input queue must refuse try_push");
+    held = queued = refused = Sample{};
+    require(gates[0]->inflight() == 2 && gates[1]->inflight() == 2,
+            "a pushed holder lost its frame's loans before the push reached the stream");
+    require(gates[2]->inflight() == 0 && gates[2]->released() == 2U,
+            "a refused holder push kept its frame's loans");
   }
-  require(gate->inflight() == 0 && gate->released() == 2U,
-          "the source frame's loans must end with the downstream output or the discarded push");
+  // Taking the second push from the queue ends the input thread's item of the first one.
+  require(wait_until(queue_empty), "the input thread did not take the queued holder push");
+  require(gates[0]->inflight() == 2,
+          "the pushed frame's loans did not reach the downstream buffer");
+  require(run.pull(5000).has_value() && run.pull(5000).has_value(), "holder push outputs missing");
+  // The running pipeline may keep its last buffer; the first frame's loans end with its output.
+  require(wait_until([&] { return gates[0]->inflight() == 0; }),
+          "the first frame's loans must end with its released downstream output");
+
+  Sample in_thread = export_two_head_frame(w, h, gates[3]);
+  Sample discarded = export_two_head_frame(w, h, gates[4]);
+  bool discarded_at_close = false;
+  bool discard_returned_loans = false;
+  std::thread closer;
+  {
+    std::unique_lock<std::mutex> hold;
+    hold_worker_on(in_thread, hold);
+    require(run.push_holder(holder_of(discarded)), "holder push to discard failed");
+    in_thread = discarded = Sample{};
+    require(gates[4]->inflight() == 2, "a queued holder push lost its frame's loans");
+    closer = std::thread([&] { run.close(); });
+    // The input thread is held, so only close() can empty the queue.
+    discarded_at_close = wait_until([&] {
+      std::lock_guard<std::mutex> lock(core->pipeline.in_mu);
+      return core->pipeline.input_closed && core->pipeline.in_queue.empty();
+    });
+    discard_returned_loans = gates[4]->inflight() == 0 && gates[4]->released() == 2U;
+  }
+  closer.join();
+  require(discarded_at_close, "close did not discard the queued holder push");
+  require(discard_returned_loans, "a holder push discarded at close kept its frame's loans");
+  for (const auto& gate : gates) {
+    require(wait_until([&] { return gate->inflight() == 0; }) && gate->released() == 2U,
+            "every frame's loans must end once its outputs are released and the Run is closed");
+  }
 }
 
 void test_dmabuf_metadata_envelope_lifetime() {
@@ -512,8 +577,7 @@ int main() {
     }
 
     test_dmabuf_metadata_envelope_lifetime();
-    test_push_holder_keeps_source_loans(/*pull_output=*/true);
-    test_push_holder_keeps_source_loans(/*pull_output=*/false);
+    test_push_holder_keeps_source_loans();
     test_mixed_dmabuf_metadata_selected_memory();
 
     std::cout << "[OK] unit_gst_video_meta_test passed\n";
