@@ -36,10 +36,6 @@ sidebar_position: 3
 
 - `UsbCameraInput` захоплює нестиснені режими YUYV. Задайте `UsbCameraInputOptions::format` значення `UsbCameraFormat::YUYV`; `usb_camera_info()` перевіряє точний режим і повертає матрицю кольорів, діапазон і колориметрію камери. Передайте їх у `PreprocOptions::input_color`, щоб запускати модель на кадрах, і в `ColorConvertOptions::input_colorimetry`, щоб перетворювати їх на NV12 для H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` забороняє будь-яке перетворення на CPU перед кодувальником. Типовим форматом лишається MJPEG. Див. [Використання USB-камери](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
 
-### Декодування відео {#v070-video-decoding}
-
-- `SimaDecode` тепер декодує пакетизовані блоки доступу H.264 (`avc`, `avc3`) і H.265 (`hvc1`, `hev1`), які надходять до нього через `Input`, наприклад із джерела MP4, розгалуженого на декодер і `VideoSender`. Neat ставить `h264parse` або `h265parse` перед декодером. Раніше такі графи завершувалися помилкою `misconfig.media_caps`. Див. [Розгалуження файлу MP4](/develop-apps/advanced-concepts/video_sender#fan-out-an-mp4-file).
-
 ### Застарілі API {#v070-deprecations}
 
 - Поле `RunAdvancedOptions::prepare_output_cpu_visible` у C++ і PyNeat застаріло. Його вилучать у версії 1.0. Залишайте це поле без налаштування. Core забезпечує видимість даних для CPU під час відображення вихідних тензорів у пам’ять.

@@ -36,10 +36,6 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - `UsbCameraInput`이 압축되지 않은 YUYV 모드를 캡처합니다. `UsbCameraInputOptions::format`을 `UsbCameraFormat::YUYV`로 설정하면 `usb_camera_info()`가 정확한 모드를 확인하고 카메라의 색 행렬, 범위, 색도 정보를 반환합니다. 프레임으로 모델을 실행하려면 이를 `PreprocOptions::input_color`에, H.264용 NV12로 변환하려면 `ColorConvertOptions::input_colorimetry`에 전달하세요. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect`는 인코더 앞의 CPU 변환을 거부합니다. 기본값은 계속 MJPEG입니다. [USB 카메라 사용하기](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)를 참조하세요.
 
-### 비디오 디코딩 {#v070-video-decoding}
-
-- `SimaDecode`가 `Input`을 통해 들어오는 패킷화된 H.264(`avc`, `avc3`) 및 H.265(`hvc1`, `hev1`) 액세스 유닛을 디코딩합니다. 예를 들어 디코더와 `VideoSender`로 분기된 MP4 소스가 여기에 해당합니다. Neat가 디코더 앞에 `h264parse` 또는 `h265parse`를 넣습니다. 이전에는 이러한 그래프가 `misconfig.media_caps`로 실패했습니다. [MP4 파일 분기하기](/develop-apps/advanced-concepts/video_sender#fan-out-an-mp4-file)를 참조하세요.
-
 ### 사용 중단 예정 {#v070-deprecations}
 
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.
