@@ -206,6 +206,11 @@ def test_run_export_runtime_smoke(tmp_path):
         post_path = tmp_path / "post.graph_run.json"
         pyneat.save_run_json(run, str(post_path), export_opt)
         assert json.loads(post_path.read_text())["schema"] == "sima.neat.graph_run"
+
+        export_opt.indent = 1025
+        with pytest.raises(pyneat.NeatError) as exc:
+            run.json(export_opt)
+        assert exc.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
     finally:
         run.close()
 

@@ -18,6 +18,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `OutputOptions`와 `Model::RouteOptions`에 필드가 추가되었습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
 - C++ 및 Python의 `queue_depth` 기본값이 `-1`로 바뀌었습니다. 프리셋을 따르려면 설정하지 마세요. 4를 명시하면 `Realtime`의 2, `Reliable`의 8, 동기 실행의 1 대신 모두 4를 사용합니다. 깊이를 설정하지 않은 경우 분기 또는 이름이 지정된 입력이나 출력이 있는 비동기 그래프는 모든 출력이 공유하는 장치 기반 샘플 한도로 `Realtime` 4개(이전 6개), `Balanced` 6개, `Reliable` 10개(이전 6개)를 사용합니다. 이름 없는 단순 선형 그래프는 세그먼트별 한도를 유지합니다.
 - 이제 PyNeat에서 `Sample.tensor` 또는 `Sample.tensors`를 읽으면 텐서 메타데이터가 복사됩니다. 메타데이터를 수정한 후 텐서 또는 목록을 샘플에 다시 할당하세요. 텐서 데이터는 계속 공유됩니다.
+- JSON을 내보낼 때 들여쓰기가 1024를 초과하면 이제 `misconfig.option_out_of_range` 오류가 발생합니다. 이전에는 JSON이 손상되거나 프로세스가 중단될 수 있었습니다. 측정한 Run을 내보내면 각 플러그인이 해당 노드 아래에 한 번만 표시되므로 이 행들의 합계가 달라질 수 있습니다.
 
 - 이제 `DequantOptions(model)`로 모델의 컴파일된 스케일과 제로 포인트를 사용하는, 정상 동작하는 `Dequant` 노드를 만들 수 있습니다. C++에서는 `DequantOptions`에 출력 이름을 키로 하는 `q_scale_by_output`과 `q_zp_by_output`이 추가되었습니다. 서로 다른 이름의 출력이 여러 개인 모델은 이 필드에 기본값을 채우고, 출력이 하나인 모델은 `q_scale`과 `q_zp`에 기본값을 채웁니다. PyNeat에서는 `DequantOptions.q_scale`과 `DequantOptions.q_zp`에 숫자, 출력 이름을 키로 하는 딕셔너리, 또는 모델 값으로 되돌리는 `None`을 지정할 수 있습니다. 숫자를 지정하면 모든 출력에서 해당 파라미터가 변경되고, 이름별 값을 지정하면 해당 출력만 변경됩니다. 잘못된 값, 알 수 없는 출력 이름, 또는 같은 파라미터의 스칼라 값과 이름별 값에 서로 충돌하는 변경을 적용하면 코드가 `misconfig.option_out_of_range`인 `NeatError`가 발생합니다. 독립형 `Dequant`는 업스트림 양자화 메타데이터 대신 명시적으로 설정한 `q_scale`과 `q_zp` 쌍을 사용합니다. ABI 8 (`libsima_neat.so.8`)에서 C++ 레이아웃이 변경되므로 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인 및 Python 바인딩을 다시 빌드하세요.
 
