@@ -160,6 +160,16 @@ add_tutorial(tutorial_016_tune_throughput_and_queues
   LABELS fast
 )
 
+# The lossy policies have their own accounting checks.
+foreach(drop incoming latest)
+  simaneat_add_test(NAME tutorial_016_tune_throughput_and_queues_${drop}
+    COMMAND tutorial_016_tune_throughput_and_queues --drop ${drop})
+  set_tests_properties(tutorial_016_tune_throughput_and_queues_${drop} PROPERTIES
+    LABELS "tutorial;fast"
+    RESOURCE_LOCK "dispatcher"
+  )
+endforeach()
+
 add_tutorial(tutorial_017_build_production_pipeline
   017_build_production_pipeline/build_production_pipeline.cpp
   MODEL resnet_50

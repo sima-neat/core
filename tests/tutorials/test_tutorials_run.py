@@ -40,6 +40,10 @@ if not RTSP_URL:
 SMOKE_ARGS_BY_CHAPTER = {
     "003": ["--samples", "10"],
 }
+# Further runs of a chapter with other arguments; the lossy policies have their own checks.
+EXTRA_RUN_ARGS_BY_CHAPTER = {
+    "016": [["--drop", "incoming"], ["--drop", "latest"]],
+}
 EXTRA_RUNTIME_CHAPTERS = {"018"}
 
 
@@ -67,6 +71,16 @@ def _ctested_tutorial_py_files() -> list[tuple[str, Path]]:
       for folder, path in _tutorial_py_files()
       if _chapter_id(folder) in ctested_chapters or _chapter_id(folder) in EXTRA_RUNTIME_CHAPTERS
   ]
+
+
+def _ctested_tutorial_runs() -> list:
+  runs = []
+  for folder, py_path in _ctested_tutorial_py_files():
+    runs.append(pytest.param(folder, py_path, [], id=f"{folder}-{py_path.name}"))
+    for args in EXTRA_RUN_ARGS_BY_CHAPTER.get(_chapter_id(folder), []):
+      run_id = "-".join([folder, py_path.name, *(a.lstrip("-") for a in args)])
+      runs.append(pytest.param(folder, py_path, args, id=run_id))
+  return runs
 
 
 def _skip_or_fail(reason: str) -> None:
@@ -197,12 +211,8 @@ def test_ctested_python_usage_comments_use_current_script_names() -> None:
     )
 
 
-@pytest.mark.parametrize(
-    "folder,py_path",
-    _ctested_tutorial_py_files(),
-    ids=lambda v: v if isinstance(v, str) else v.name,
-)
-def test_tutorial_runs(folder: str, py_path: Path) -> None:
+@pytest.mark.parametrize("folder,py_path,extra_args", _ctested_tutorial_runs())
+def test_tutorial_runs(folder: str, py_path: Path, extra_args: list[str]) -> None:
   tid = _chapter_id(folder)
   model_name = _cmake_models().get(tid)
   needs_model = model_name is not None
@@ -222,7 +232,7 @@ def test_tutorial_runs(folder: str, py_path: Path) -> None:
     cmd += ["--model", model_path]
   if tid == "018":
     cmd += ["--url", RTSP_URL, "--frames", "10"]
-  cmd += SMOKE_ARGS_BY_CHAPTER.get(tid, [])
+  cmd += SMOKE_ARGS_BY_CHAPTER.get(tid, []) + extra_args
 
   r = subprocess.run(
       cmd,
