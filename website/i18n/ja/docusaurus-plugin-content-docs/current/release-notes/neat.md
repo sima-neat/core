@@ -35,7 +35,7 @@ SiMa.ai Neat Library のリリースノート。
 
 ### BoxDecode の座標 {#v070-boxdecode}
 
-- 対応カーネルを使用すると、[BoxDecode](/reference/boxdecode_decode_types#crop-coordinate-mapping) は YOLO ポーズ、セグメンテーション、91 クラスのマルチクラス SSD（Stretch のみ）で単一 ROI の結果をソース画像のピクセル座標に変換します。YOLO マスクはモデルのグリッド上に残ります。修正点：フレームに使用できるアフィン変換がない場合（寸法だけのメタデータの既定の単位行列を含む）や、デコーダーがそれを使用できない場合、BoxDecode はずれた結果を返す代わりに中央以外に配置されたレターボックスを拒否します。恒等アフィン変換を持ち、配置がそれと矛盾する ROI や Crop も拒否します。すべての SSD プロファイルで、グラフのビルド時に `ResizeMode::Stretch` が必要になりました。
+- 対応カーネルを使用すると、[BoxDecode](/reference/boxdecode_decode_types#crop-coordinate-mapping) は YOLO ポーズ、セグメンテーション、91 クラスのマルチクラス SSD（Stretch のみ）で単一 ROI の結果をソース画像のピクセル座標に変換します。YOLO マスクはモデルのグリッド上に残ります。修正点：フレームに使用できるアフィン変換がない場合（寸法だけのメタデータの既定の単位行列を含む）や、デコーダーがそれを使用できない場合、BoxDecode はずれた結果を返す代わりに中央以外に配置されたレターボックスを拒否します。ポーズ、セグメンテーション、91 クラスの SSD では、選択した ROI または画像全体がモデルキャンバス上の同じ位置に拡大縮小なしで配置されていない限り、恒等アフィン変換も拒否します。すべての SSD プロファイルで、グラフのビルド時に `ResizeMode::Stretch` が必要になりました。
 
 ### 非推奨 {#v070-deprecations}
 
