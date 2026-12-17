@@ -101,6 +101,8 @@ void frame_geometry() {
   }
   require(!window(0, 0) && !window(512, 512) && !window(1024, 1024) && !window(640, 639),
           "canvas or full fits must decode directly");
+  // 224x223 fits 512x510 at row 1, yet the nearest decode is 224x223 from row 0: no window.
+  require(!window(224, 223), "a padded fit that rounds to the frame must decode directly");
   plan.resolved_plan.mla_contract = {};
   auto& ingress = plan.session_route_plan.ingress_contracts.emplace_back();
   ingress.valid = true;

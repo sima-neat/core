@@ -92,6 +92,7 @@ private:
     int width, height;
     std::int64_t first_element;
     int placed_x, placed_y, placed_width, placed_height; ///< Frame on the model canvas.
+    int canvas_width, canvas_height;
   };
   ResizeArgMaxOptions opt_;
   std::optional<ClassMapWindow> window_;

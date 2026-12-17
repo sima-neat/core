@@ -8121,7 +8121,9 @@ semantic_segmentation_window(const Model::SemanticSegmentationOptions& seg,
                         pad_x,
                         pad_y,
                         static_cast<int>(fit_w),
-                        static_cast<int>(fit_h)};
+                        static_cast<int>(fit_h),
+                        canvas_w,
+                        canvas_h};
 }
 
 Tensor remap_tensor_to_consumer_identity(Tensor tensor,

@@ -330,9 +330,8 @@ neat::PreprocessRuntimeMeta fitted_4x2() {
   return fitted;
 }
 
-// A decode that throws, in pull() or in the worker, must still drop the pulled sample. A short
-// backing throws without any class-map window; a frame the window does not fit throws only
-// with it, with the input-shape code in both paths.
+// A decode that throws in pull() or the worker still drops the sample: a short backing without
+// a window, and a frame the window does not fit (input-shape code) with it.
 void refused_output_releases_buffer() {
   auto publication = contract();
   publication.logical_outputs.resize(1);
@@ -353,7 +352,7 @@ void refused_output_releases_buffer() {
     options.enable_timings = true;
     options.teardown_policy = internal::InputStreamTeardownPolicy::MustReachNull;
     if (!short_backing)
-      options.class_map_window = neat::internal::ClassMapWindow{4, 4, 4, 2, 4, 0, 1, 4, 2};
+      options.class_map_window = neat::internal::ClassMapWindow{4, 4, 4, 2, 4, 0, 1, 4, 2, 4, 4};
     for (const bool worker : {false, true}) {
       // The short frame follows a valid one, so the warm decode cache checks its extent.
       auto valid = frame(publication, {false}, 2);
@@ -522,9 +521,8 @@ void class_map_window() {
   }
 }
 
-// The fixed window is published only when this frame's Preproc placed the whole frame where
-// the window assumes. Only stated facts are compared, on the metadata the output publishes,
-// also when it comes from the push-side cache. Frames without Preproc metadata keep the window.
+// The window is published only when no stated fact of the frame's metadata, from the buffer or
+// the push-side cache, contradicts it. Frames without Preproc metadata keep the window.
 void class_map_window_follows_frame_preprocessing() {
   auto publication = contract();
   publication.physical_outputs.front().size_bytes = 160;
@@ -542,7 +540,7 @@ void class_map_window_follows_frame_preprocessing() {
     std::optional<Meta> published;
   };
   neat::InputStream::State cache;
-  cache.opt.class_map_window = neat::internal::ClassMapWindow{4, 4, 4, 2, 4, 0, 1, 4, 2};
+  cache.opt.class_map_window = neat::internal::ClassMapWindow{4, 4, 4, 2, 4, 0, 1, 4, 2, 4, 4};
   // `cached` is what the push side stored for this frame; the frame then carries only its key.
   const auto publish = [&](const std::optional<Meta>& meta, const std::optional<Meta>& cached = {},
                            Path path = Path::Publication) {
@@ -609,6 +607,12 @@ void class_map_window_follows_frame_preprocessing() {
   auto rows_unstated = fitted; // resized_height is the 4-row canvas, not the placement.
   rows_unstated.scaled_height = 0;
   accepted(publish(rows_unstated), "a frame without a placed height");
+  auto cols_unstated = fitted;
+  cols_unstated.scaled_width = 0;
+  accepted(publish(cols_unstated), "a frame without a placed width");
+  auto rows_unknown = rows_unstated; // A zero offset without its extent states nothing.
+  rows_unknown.pad_top = rows_unknown.pad_bottom = 0;
+  accepted(publish(rows_unknown), "a frame without a placed height or row offsets");
 
   auto square = fitted; // A square region fills the canvas without padding.
   square.scaled_height = 4;
@@ -621,17 +625,41 @@ void class_map_window_follows_frame_preprocessing() {
   shifted.pad_top = 0;
   auto part = whole; // A region with the frame's aspect is still not the frame.
   part.rois = {{0, 0, 0, 2, 1}};
+  auto moved = whole;
+  moved.rois.front().x = 1;
+  auto larger_source = whole; // The 4x2 region is a quarter of an 8x4 source.
+  larger_source.roi_source_width = 8;
+  larger_source.roi_source_height = 4;
+  // A nonzero offset is stated even without its axis's placed extent.
+  auto rows_shifted = rows_unstated;
+  rows_shifted.pad_top = 2;
+  auto rows_trailing = rows_unstated;
+  rows_trailing.pad_bottom = 2;
+  auto cols_shifted = cols_unstated;
+  cols_shifted.pad_left = 1;
+  auto cols_trailing = cols_unstated;
+  cols_trailing.pad_right = 1;
   for (const auto& [meta, name] :
        {std::pair{square, "square region"}, std::pair{taller, "taller frame"},
         std::pair{taller_only, "taller frame stating only its size"},
-        std::pair{shifted, "shifted frame"}, std::pair{part, "region"}})
+        std::pair{shifted, "shifted frame"}, std::pair{part, "region"},
+        std::pair{moved, "moved region"}, std::pair{larger_source, "region of a larger source"},
+        std::pair{rows_shifted, "row offset without a placed height"},
+        std::pair{rows_trailing, "bottom padding without a placed height"},
+        std::pair{cols_shifted, "column offset without a placed width"},
+        std::pair{cols_trailing, "right padding without a placed width"}})
     refused(publish(meta), name);
 
   // Without buffer metadata, both pull paths check and publish the cached metadata.
   Meta placed_only; // The cache can hold a placement without the frame size.
   placed_only.scaled_width = 4;
   placed_only.scaled_height = 2;
-  placed_only.pad_top = 1;
+  placed_only.pad_top = placed_only.pad_bottom = 1;
+  // Buffer metadata needs the frame size; only the cache holds a region without it.
+  auto whole_source = whole;
+  whole_source.original_width = whole_source.original_height = 0;
+  auto part_of_source = larger_source;
+  part_of_source.original_width = part_of_source.original_height = 0;
   for (const auto path : {Path::Pull, Path::Worker}) {
     const std::string name = path == Path::Pull ? "pull()" : "worker";
     const auto matching = publish(std::nullopt, fitted, path);
@@ -642,6 +670,10 @@ void class_map_window_follows_frame_preprocessing() {
     accepted(publish(std::nullopt, placed_only, path), name + " cached placement");
     refused(publish(std::nullopt, square, path), name + " cached square region");
     refused(publish(std::nullopt, taller, path), name + " cached taller frame");
+    accepted(publish(std::nullopt, whole_source, path), name + " cached region of its source");
+    refused(publish(std::nullopt, part_of_source, path), name + " cached region of a larger source");
+    refused(publish(std::nullopt, rows_shifted, path), name + " cached row offset");
+    refused(publish(std::nullopt, cols_shifted, path), name + " cached column offset");
     accepted(publish(fitted, square, path), name + " buffer metadata before the cache");
   }
 }

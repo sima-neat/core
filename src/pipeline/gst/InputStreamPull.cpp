@@ -999,49 +999,52 @@ static std::string class_map_rect(int x, int y, int width, int height) {
          std::to_string(y);
 }
 
-// The window assumes Preproc placed the whole frame of the requested size. Frames whose
-// metadata shows another size or a region would get a cut or shifted map. Compare only what
-// the metadata states: a size of 0 is not stated, and an axis's placement is stated by its
-// placed (scaled) extent. `resized_*` is the canvas, not the placement.
+// Each size, offset and region fact the metadata states must match the window. A size of 0 is
+// unstated, and so is a zero offset whose placed extent is unstated; `resized_*` is not compared.
 static void check_class_map_frame(const PreprocessRuntimeMeta& frame,
                                   const internal::ClassMapWindow& window) {
-  const auto stated = [](int value) { return value > 0; };
-  const PreprocessRoi* region =
-      frame.has_roi_list() && frame.rois.size() == 1 ? &frame.rois.front() : nullptr;
-  // A region at the origin that covers the stated frame is the frame.
-  const bool whole_frame =
-      !frame.has_roi_list() ||
-      (region && region->x == 0 && region->y == 0 &&
-       (!stated(frame.original_width) || region->width == frame.original_width) &&
-       (!stated(frame.original_height) || region->height == frame.original_height));
-  const auto fits = [&](int source, int placed, int pad, int width, int placed_width, int x) {
-    return (!stated(source) || source == width) &&
-           (!stated(placed) || (placed == placed_width && pad == x));
+  std::string wrong;
+  const auto expect = [&](const char* field, int value, bool stated, int needed) {
+    if (stated && value != needed)
+      wrong += std::string(wrong.empty() ? "" : ", ") + field + " " + std::to_string(value) +
+               " instead of " + std::to_string(needed);
   };
-  if (whole_frame &&
-      fits(region ? region->width : frame.original_width, frame.scaled_width, frame.pad_left,
-           window.width, window.placed_width, window.placed_x) &&
-      fits(region ? region->height : frame.original_height, frame.scaled_height, frame.pad_top,
-           window.height, window.placed_height, window.placed_y))
-    return;
-  const auto value = [](int v, bool known) { return known ? std::to_string(v) : std::string("?"); };
-  const bool placed_x = stated(frame.scaled_width);
-  const bool placed_y = stated(frame.scaled_height);
-  std::string source = value(frame.original_width, stated(frame.original_width)) + "x" +
-                       value(frame.original_height, stated(frame.original_height)) + " frame";
-  if (!whole_frame) {
-    const auto& roi = frame.rois.empty() ? PreprocessRoi{} : frame.rois.front();
-    source = "region " + class_map_rect(roi.x, roi.y, roi.width, roi.height) + " of a " + source;
+  const auto size = [&](const char* field, int value, int needed) {
+    expect(field, value, value > 0, needed);
+  };
+  const auto offset = [&](const char* field, int value, int extent, int needed) {
+    expect(field, value, value != 0 || extent > 0, needed);
+  };
+  size("original_width", frame.original_width, window.width);
+  size("original_height", frame.original_height, window.height);
+  size("roi_source_width", frame.roi_source_width, window.width);
+  size("roi_source_height", frame.roi_source_height, window.height);
+  expect("regions", static_cast<int>(frame.rois.size()), frame.has_roi_list(), 1);
+  for (const auto& roi : frame.rois) {
+    expect("region x", roi.x, true, 0);
+    expect("region y", roi.y, true, 0);
+    size("region width", roi.width, window.width);
+    size("region height", roi.height, window.height);
   }
+  const int right = window.canvas_width - window.placed_x - window.placed_width;
+  const int bottom = window.canvas_height - window.placed_y - window.placed_height;
+  size("scaled_width", frame.scaled_width, window.placed_width);
+  size("scaled_height", frame.scaled_height, window.placed_height);
+  offset("pad_left", frame.pad_left, frame.scaled_width, window.placed_x);
+  offset("pad_right", frame.pad_right, frame.scaled_width, right);
+  offset("pad_top", frame.pad_top, frame.scaled_height, window.placed_y);
+  offset("pad_bottom", frame.pad_bottom, frame.scaled_height, bottom);
+  if (wrong.empty())
+    return;
   pipeline_internal::error_util::throw_session_error(
       error_codes::kInputShape,
       "Model::Options::semantic_segmentation: the " + std::to_string(window.width) + "x" +
           std::to_string(window.height) + " class map needs that whole frame placed as " +
           class_map_rect(window.placed_x, window.placed_y, window.placed_width,
                          window.placed_height) +
-          " on the canvas, but Preproc placed a " + source + " as " +
-          value(frame.scaled_width, placed_x) + "x" + value(frame.scaled_height, placed_y) +
-          " at " + value(frame.pad_left, placed_x) + "," + value(frame.pad_top, placed_y),
+          " on the " + std::to_string(window.canvas_width) + "x" +
+          std::to_string(window.canvas_height) + " canvas, but the preprocessing metadata states " +
+          wrong,
       {},
       "leave output_width and output_height at 0 for a canvas map, or build the Model for this "
       "frame size");
