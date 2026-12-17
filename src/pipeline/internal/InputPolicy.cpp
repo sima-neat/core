@@ -27,10 +27,10 @@ resolve_memory_policy_from_first_downstream_node(const std::vector<std::shared_p
     }
     if (kind == "Preproc" || kind == "Quant" || kind == "Tess" || kind == "QuantTess" ||
         kind == "CastTess") {
-      return {InputMemoryTarget::Cma, true, InputMemoryTarget::Cma};
+      return {InputMemoryTarget::Cma, true};
     }
     if (kind == "ModelFragment") {
-      return {InputMemoryTarget::Dms0, true, InputMemoryTarget::Dms0};
+      return {InputMemoryTarget::Dms0, true};
     }
     if (node->memory_contract() == MemoryContract::PreferDeviceZeroCopy) {
       return {InputMemoryTarget::Cma, false};
@@ -58,10 +58,9 @@ InputMemoryResolution resolve_input_memory(const InputOptions& options,
                                            InputMemoryTarget planned) {
   const auto requested = legacy_input_memory_target(options);
   const auto target = requested == InputMemoryTarget::Unspecified ? planned : requested;
-  const auto downstream = resolve_memory_policy_from_first_downstream_node(nodes);
   if (target != InputMemoryTarget::Unspecified)
-    return {target, is_device_input_memory(target), downstream.consumer};
-  return downstream;
+    return {target, is_device_input_memory(target)};
+  return resolve_memory_policy_from_first_downstream_node(nodes);
 }
 
 InputOptions normalize_shape_bounds(const InputOptions& in) {

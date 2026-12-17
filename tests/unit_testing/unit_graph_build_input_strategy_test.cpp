@@ -21,7 +21,6 @@
 #include <cstdlib>
 #include <memory>
 #include <string>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -289,53 +288,6 @@ RUN_TEST(
         }
       }
 
-      // Refusals advise the memory the next stage reads, also under an explicit DMS0 policy.
-      {
-        InputOptions explicit_dms0;
-        explicit_dms0.memory_policy = sima_test::legacy_input_policy::Dms0;
-        explicit_dms0.use_simaai_pool = false;
-        const InputOptions automatic;
-        for (const auto& [label, options, consumer, allocation, reads] : {
-                 std::tuple{"explicit DMS0 before EV74", explicit_dms0, "Preproc",
-                            InputMemoryTarget::Dms0, InputMemoryTarget::Cma},
-                 std::tuple{"automatic preprocessing", automatic, "Preproc", InputMemoryTarget::Cma,
-                            InputMemoryTarget::Cma},
-                 std::tuple{"direct model route", automatic, "ModelFragment",
-                            InputMemoryTarget::Dms0, InputMemoryTarget::Dms0},
-                 std::tuple{"explicit DMS0, unknown stage", explicit_dms0, "Identity",
-                            InputMemoryTarget::Dms0, InputMemoryTarget::Unspecified},
-             }) {
-          const auto memory = session_test::resolve_input_memory_for_test(
-              options, {nodes::Input(options), std::make_shared<FakeDownstreamKindNode>(consumer)});
-          require(memory.allocation == allocation && memory.require_device_visible_input &&
-                      memory.consumer == reads,
-                  std::string(label) + ": wrong allocation or consumer memory");
-        }
-        // A stage that only prefers device memory, or one behind an opaque fragment, is unknown.
-        const auto preference = std::make_shared<FakeDownstreamKindNode>(
-            "GenericDeviceConsumer", MemoryContract::PreferDeviceZeroCopy);
-        const auto preproc = std::make_shared<FakeDownstreamKindNode>("Preproc");
-        for (const auto& [label, options, chain, allocation, require_device] : {
-                 std::tuple{"Auto preference", automatic,
-                            std::vector<std::shared_ptr<Node>>{nodes::Input(automatic), preference},
-                            InputMemoryTarget::Cma, false},
-                 std::tuple{
-                     "explicit DMS0, preference", explicit_dms0,
-                     std::vector<std::shared_ptr<Node>>{nodes::Input(explicit_dms0), preference},
-                     InputMemoryTarget::Dms0, true},
-                 std::tuple{"explicit DMS0, opaque fragment before Preproc", explicit_dms0,
-                            std::vector<std::shared_ptr<Node>>{nodes::Input(explicit_dms0),
-                                                               nodes::Custom("queue"), preproc},
-                            InputMemoryTarget::Dms0, true},
-             }) {
-          const auto memory = session_test::resolve_input_memory_for_test(options, chain);
-          require(memory.allocation == allocation &&
-                      memory.require_device_visible_input == require_device &&
-                      memory.consumer == InputMemoryTarget::Unspecified,
-                  std::string(label) + ": the consumer memory must stay unknown");
-        }
-      }
-
       // Allocation preferences must not become admission requirements. Keep explicit
       // policies and the legacy pool opt-out authoritative without starting device plugins.
       {
@@ -372,6 +324,9 @@ RUN_TEST(
             {"Explicit EV74", sima_test::legacy_input_policy::Cma, false, "Identity",
              MemoryContract::AllowEitherButReport, InputMemoryTarget::Cma, true},
             {"Explicit MLA", sima_test::legacy_input_policy::Dms0, false, "Identity",
+             MemoryContract::AllowEitherButReport, InputMemoryTarget::Dms0, true},
+            // Ahead of EV74 preprocessing too: its refusals then advise DSP memory first.
+            {"Explicit MLA before Preproc", sima_test::legacy_input_policy::Dms0, true, "Preproc",
              MemoryContract::AllowEitherButReport, InputMemoryTarget::Dms0, true},
         };
         for (const auto& test : cases) {

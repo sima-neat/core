@@ -253,29 +253,17 @@ void append_device_visible_push_guidance(std::string& detail, const InputStreamO
   if (pipeline_internal::is_device_input_memory(target)) {
     detail += rejected_by_guard ? "CPU-backed Tensor pushed into a device-visible route. "
                                 : "CPU-backed Tensor present. ";
-    // EV74 stages read CMA only. An explicit DMS0 input ahead of one must go back to Auto: with
-    // copy_input the input copies even a DSP tensor into its DMS0 allocation.
-    const auto consumer = options.consumer_memory_target;
-    if (target != InputMemoryTarget::Dms0) {
-      detail += "This input uses DSP-accessible memory (CMA). Create the Tensor with "
-                "TensorMemory::DSP (Python: TensorMemory.DSP), or copy an existing one with "
-                "tensor.dsp(). ";
-    } else if (consumer == InputMemoryTarget::Dms0) {
-      detail += "This input selects MLA memory (DMS0). Create the Tensor with TensorMemory::MLA "
-                "(Python: TensorMemory.MLA), or copy an existing one with tensor.mla() or "
-                "tensor.dsp(). ";
-    } else if (consumer == InputMemoryTarget::Cma) {
-      detail += "This input selects MLA memory (DMS0), but the stage after it reads "
-                "DSP-accessible memory (CMA). Set InputOptions::memory_policy to Auto and "
-                "rebuild, then create the Tensor with TensorMemory::DSP (Python: "
-                "TensorMemory.DSP) or copy an existing one with tensor.dsp(). ";
-    } else {
-      detail += "This input selects MLA memory (DMS0), and the stage after it could not be "
-                "identified. If that stage is a model, create the Tensor with TensorMemory::MLA "
-                "(Python: TensorMemory.MLA) or copy an existing one with tensor.mla(); if it is "
-                "an EV74 stage, set InputOptions::memory_policy to Auto and rebuild, then use "
-                "TensorMemory::DSP (Python: TensorMemory.DSP) or tensor.dsp(). ";
-    }
+    // The first stage is not inferred from node kinds. A DSP tensor reaches a model or an EV74
+    // stage without a copy; only with copy_input is it copied into the DMS0 allocation.
+    detail += target == InputMemoryTarget::Dms0
+                  ? "This input selects MLA memory (DMS0): create the Tensor with "
+                    "TensorMemory::DSP (Python: TensorMemory.DSP) or copy an existing one with "
+                    "tensor.dsp(). If the first stage is a model that reads MLA memory, "
+                    "TensorMemory::MLA (Python: TensorMemory.MLA) or tensor.mla() also works. If "
+                    "it runs on EV74, leave the InputOptions memory settings at their defaults. "
+                  : "This input uses DSP-accessible memory (CMA). Create the Tensor with "
+                    "TensorMemory::DSP (Python: TensorMemory.DSP), or copy an existing one with "
+                    "tensor.dsp(). ";
   } else {
     detail += "CPU-backed Tensor present. If this input requires device-visible storage, copy the "
               "input with tensor.dsp(). ";

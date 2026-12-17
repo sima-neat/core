@@ -1987,7 +1987,6 @@ InputStream run_input_stream_internal_typed(const std::vector<std::shared_ptr<No
   const auto planned = stream_opt.input_memory_target;
   const auto memory = pipeline_internal::resolve_input_memory(src_opt, build_nodes, planned);
   stream_opt.input_memory_target = memory.allocation;
-  stream_opt.consumer_memory_target = memory.consumer;
   if (src_opt.payload_type == PayloadType::Auto) {
     src_opt.payload_type = input_type_from_media_type(seed_spec.media_type);
   }

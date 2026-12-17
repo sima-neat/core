@@ -190,9 +190,7 @@ class StreamFixture {
 public:
   StreamFixture(const Sample& sample, bool require_device, bool device_allocator,
                 std::optional<PreprocessMetaTemplate> ingress_template = std::nullopt,
-                InputMemoryTarget input_memory_target = InputMemoryTarget::Unspecified,
-                InputMemoryTarget consumer_memory_target = InputMemoryTarget::Unspecified,
-                bool copy_input = false) {
+                InputMemoryTarget input_memory_target = InputMemoryTarget::Unspecified) {
     // Canonical CTest disables system-plugin discovery. Use the actual linked app
     // GTypes instead of depending on a cached registry containing the app plugin.
     GstElement* pipeline = gst_pipeline_new("raw-gst-copy");
@@ -216,10 +214,9 @@ public:
     input.do_timestamp = false;
     input.preprocess_meta = std::move(ingress_template);
     InputStreamOptions options;
-    options.copy_input = copy_input;
+    options.copy_input = false;
     options.require_device_visible_input = require_device;
     options.input_memory_target = input_memory_target;
-    options.consumer_memory_target = consumer_memory_target;
     options.teardown_policy = pipeline_internal::InputStreamTeardownPolicy::MustReachNull;
     stream = InputStream::create(pipeline, source, sink_, spec, input, options, {}, nullptr);
     require(gst_element_set_state(pipeline, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
@@ -330,9 +327,8 @@ void check_payload(GstSample* output, const Layout& layout, const std::vector<st
 void check_target_specific_refusals(const Layout& layout) {
   InputFrame frame = make_frame(layout, false);
   CopyPermission disabled(false);
-  auto refusal = [&](InputMemoryTarget target, InputMemoryTarget consumer,
-                     bool copy_input = false) {
-    StreamFixture fixture(frame.sample, true, false, std::nullopt, target, consumer, copy_input);
+  auto refusal = [&](InputMemoryTarget target) {
+    StreamFixture fixture(frame.sample, true, false, std::nullopt, target);
     std::string message;
     try {
       (void)fixture.stream.try_push_message(frame.sample);
@@ -345,53 +341,31 @@ void check_target_specific_refusals(const Layout& layout) {
     require_contains(message, "OutputOptions.placement to DSP", "refusal must advise producers");
     return message;
   };
-  // Automatic preprocessing (EV74 reads CMA) and the direct model route (the model reads DMS0).
-  const auto cma = refusal(InputMemoryTarget::Cma, InputMemoryTarget::Cma);
-  const auto dms0 = refusal(InputMemoryTarget::Dms0, InputMemoryTarget::Dms0);
-  // An explicit DMS0 policy ahead of EV74 preprocessing: the stage still needs CMA tensors.
-  const auto dms0_ev74 = refusal(InputMemoryTarget::Dms0, InputMemoryTarget::Cma);
-  // With copy_input, a DSP tensor is copied into the DMS0 allocation, so the override must go too.
-  const auto dms0_ev74_copy = refusal(InputMemoryTarget::Dms0, InputMemoryTarget::Cma, true);
-  // An opaque fragment or a preference-only stage leaves the stage's memory unknown.
-  const auto dms0_unknown = refusal(InputMemoryTarget::Dms0, InputMemoryTarget::Unspecified);
-  std::cout << "CMA refusal: " << cma << "\nDMS0 refusal: " << dms0
-            << "\nDMS0 before EV74 refusal: " << dms0_ev74
-            << "\nDMS0 before EV74 with copy_input refusal: " << dms0_ev74_copy
-            << "\nDMS0 before an unknown stage refusal: " << dms0_unknown << '\n';
+  const auto cma = refusal(InputMemoryTarget::Cma);
+  const auto dms0 = refusal(InputMemoryTarget::Dms0);
+  std::cout << "CMA refusal: " << cma << "\nDMS0 refusal: " << dms0 << '\n';
   require_contains(cma, "DSP-accessible memory (CMA)", "CMA refusal must name selected memory");
   require_contains(cma, "TensorMemory::DSP", "CMA refusal must explain how to create input");
   require_contains(cma, "TensorMemory.DSP", "CMA refusal must also guide Python callers");
   require(cma.find("DMS") == std::string::npos && cma.find("MLA") == std::string::npos &&
               cma.find("tensor.mla(") == std::string::npos,
           "CMA refusal must not name an unrelated target");
+  // The first stage is not inferred: an explicit DMS0 input ahead of EV74 preprocessing and the
+  // direct model route get this advice. DSP memory works for both, so it comes first.
   require_contains(dms0, "MLA memory (DMS0)", "DMS0 refusal must name selected memory");
-  require_contains(dms0, "TensorMemory::MLA", "DMS0 refusal must explain how to create input");
+  require_contains(dms0, "TensorMemory::DSP", "DMS0 refusal must advise DSP memory");
+  require_contains(dms0, "TensorMemory.DSP", "DMS0 refusal must also guide Python callers");
+  require(dms0.find("TensorMemory::DSP") < dms0.find("TensorMemory::MLA") &&
+              dms0.find("tensor.dsp()") < dms0.find("tensor.mla()"),
+          "DMS0 refusal must advise DSP memory before MLA memory");
+  require_contains(dms0, "If the first stage is a model that reads MLA memory, TensorMemory::MLA",
+                   "DMS0 refusal must keep MLA memory for a model");
   require_contains(dms0, "TensorMemory.MLA", "DMS0 refusal must also guide Python callers");
-  require_contains(dms0, "tensor.mla()", "DMS0 refusal must explain how to transfer input");
-  require_contains(dms0_ev74, "reads DSP-accessible memory (CMA)",
-                   "DMS0 before EV74 must name the memory the stage reads");
-  require_contains(dms0_ev74, "TensorMemory::DSP", "DMS0 before EV74 must advise DSP memory");
-  require_contains(dms0_ev74, "TensorMemory.DSP", "DMS0 before EV74 must also guide Python");
-  require(dms0_ev74.find("TensorMemory::MLA") == std::string::npos &&
-              dms0_ev74.find("TensorMemory.MLA") == std::string::npos &&
-              dms0_ev74.find("tensor.mla(") == std::string::npos,
-          "DMS0 before EV74 must not advise MLA memory");
-  require(dms0.find("memory_policy") == std::string::npos,
-          "the direct model route keeps its DMS0 allocation");
-  for (const auto& message : {dms0_ev74, dms0_ev74_copy}) {
-    require_contains(message, "Set InputOptions::memory_policy to Auto and rebuild",
-                     "DMS0 before EV74 must advise removing the DMS0 override");
-    require(message == dms0_ev74, "copy_input must not change the DMS0 before EV74 advice");
-  }
-  require_contains(dms0_unknown, "could not be identified",
-                   "an unknown stage must not be presented as an MLA reader");
-  require_contains(dms0_unknown,
-                   "If that stage is a model, create the Tensor with "
-                   "TensorMemory::MLA",
-                   "MLA advice must be qualified when the stage is unknown");
-  require_contains(dms0_unknown, "if it is an EV74 stage, set InputOptions::memory_policy to Auto",
-                   "an unknown stage may be EV74, which needs CMA");
-  require_contains(dms0_unknown, "TensorMemory::DSP", "an unknown stage may need DSP memory");
+  require_contains(dms0, "tensor.mla()", "the direct model route keeps both transfers");
+  require_contains(dms0,
+                   "If it runs on EV74, leave the InputOptions memory settings at their "
+                   "defaults.",
+                   "DMS0 refusal must tell EV74 users to drop the MLA override");
 }
 
 void check_envelope_failure_guidance() {
