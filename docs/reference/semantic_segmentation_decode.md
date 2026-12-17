@@ -57,10 +57,15 @@ model output is a single class-map tensor, `[N,H,W]`, and
 
 - Leave `output_width` and `output_height` at 0 for the model input canvas, including
   padding. Explicit canvas dimensions also select the canvas.
-- With model-managed image preprocessing, any other positive pair specifies the **fixed
-  source frame size**. Rebuild the model for a different size. Core does not check each
-  frame; a mismatch can misalign the map. For external preprocessing or regions of
-  interest, handle the coordinate conversion yourself.
+- With model-managed image preprocessing, any other positive pair is the **size of the
+  frames you send**. Rebuild the model for a different size. When a frame's preprocessing
+  metadata shows another frame size, or a region of interest that is not the whole frame,
+  the output fails with `std::runtime_error` (`RuntimeError` in Python) instead of
+  returning a cut or shifted map. Frames without that metadata are taken to have the
+  requested size.
+- For regions of interest, frames of varying size or external preprocessing, leave
+  `output_width` and `output_height` at 0 and map the canvas to your image with the
+  preprocessing metadata of each output.
 - `align_corners = false`, the default, uses half-pixel centers like PyTorch and
   Hugging Face. Set it to `true` only for a model trained with corner-aligned
   interpolation.
@@ -71,10 +76,12 @@ model output is a single class-map tensor, `[N,H,W]`, and
   any other model, add `nodes::ResizeArgMax(...)` after it in a `Graph`.
 
 With `Letterbox`, Core resizes the entire score grid so that the fitted image covers the
-frame, then returns a view without copying pixels. On each axis it multiplies the canvas
-size and the padding before the image by the frame size, divides by the fitted size and
-rounds each result to the nearest integer (ties up). The results are the full decode size
-and the start of the view. Both `align_corners` modes apply to that full grid.
+frame, then returns a view without copying pixels. On each axis it scales the canvas size
+and the padding before the image by the frame size divided by the fitted size. It rounds
+the two results to whole pixels together, keeping both frame edges as close as possible to
+where `Preproc` placed them. With the default half-pixel centers, the map is then less than
+half a frame pixel from the exact placement. The results are the full decode size and the
+start of the view. Both `align_corners` modes apply to that full grid.
 
 For 1280×720 on a 512×512 canvas, the image occupies 512×288 at row 112. Core decodes
 1280×1280 (78% more pixels and class-map storage than a direct resize) and returns rows
@@ -82,10 +89,11 @@ For 1280×720 on a 512×512 canvas, the image occupies 512×288 at row 112. Core
 pitch is still 1280 elements, and batch items can have gaps. For a 1280-pixel-high input,
 also set `preprocess.input_max_height` to at least 1280.
 
-Pull the view through `Output` before another operation. To avoid the larger decode when
-the model allows stretching, set `resize.enable` to `On` and `resize.mode` to `Stretch`.
-Setting just the mode with the ImageNet preset may leave the default centered letterbox in
-effect.
+Pull the view through `Output` before another operation. A frame-sized map avoids the
+larger decode only when the effective resize mode is `Stretch`. If the model allows it, set
+`resize.enable` to `On` and `resize.mode` to `Stretch`, and leave `shorter_side` unset.
+The mode alone has no effect while resizing is not enabled, and the `COCO_YOLO` preset
+always uses `Letterbox`.
 
 If you enable resizing and the planner cannot infer missing dimensions, it can raise
 `std::runtime_error` (Python `RuntimeError`) before Core checks the frame window.
@@ -93,9 +101,9 @@ Set both resize dimensions explicitly. Window validation raises `std::invalid_ar
 (Python `ValueError`) if `Crop` discards pixels, `NO_SCALING` is active, the canvas size
 is unknown or the `Letterbox` window is invalid. Request the canvas instead.
 
-For padded `Letterbox`, window validation limits each full decode dimension to 2²⁴ pixels.
-`Stretch` and an exact-fit `Letterbox` skip this check. The kernel can still reject an
-unsupported output size later.
+For padded `Letterbox`, window validation limits each full decode dimension to 2²⁴ pixels,
+the largest extent the EV74 decode accepts. `Stretch` and an exact-fit `Letterbox` skip
+this check. The kernel can still reject an unsupported output size later.
 
 ## Use the node in a graph
 

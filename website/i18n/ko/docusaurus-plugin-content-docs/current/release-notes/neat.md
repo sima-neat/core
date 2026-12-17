@@ -11,7 +11,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 ### 호환성에 영향을 주는 변경 {#v070-breaking}
 
-- 이제 프레임 크기의 `semantic_segmentation` 맵은 `Letterbox` 패딩을 제외합니다. 프레임 크기를 고정하고 텐서 스트라이드를 따르며 다음 처리 전에 `Output`을 통해 맵을 가져오세요. 지원되지 않는 크기나 배치라면 두 치수를 모두 0으로 설정해 캔버스를 요청하거나 `Stretch`를 활성화하세요. ABI 8에서 `ResizeArgMax`의 비공개 레이아웃이 변경되므로 일치하는 헤더로 다시 빌드하세요.
+- 이제 프레임 크기의 `semantic_segmentation` 맵은 `Letterbox` 패딩을 제외합니다. 프레임 크기를 고정하고 텐서 스트라이드를 따르며 다음 처리 전에 `Output`을 통해 맵을 가져오세요. 이제 다른 크기의 프레임이나 관심 영역은 어긋난 맵을 반환하는 대신 실패합니다. 이러한 프레임에는 두 치수를 모두 0으로 설정해 캔버스를 요청하거나 `Stretch`를 활성화하세요. ABI 8에서 `ResizeArgMax`의 비공개 레이아웃이 변경되므로 일치하는 헤더로 다시 빌드하세요.
 - 이제 모델 또는 그래프 옵션이나 `SIMA_PROCESSCVU_RUN_TARGET`에 인식할 수 없는 ProcessCVU 대상을 지정하면 `misconfig.option_out_of_range` 오류가 발생합니다. 잘못된 값을 `AUTO`, `CPU` 또는 `DSP`로 바꾸십시오.
 - Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `UsbCameraInputOptions`, `UsbCameraInfo`, `PreprocOptions`, `ColorConvertOptions`, `SimaEncodeOptions`에 필드가 추가되었습니다. `usb_camera_info()`가 더 커진 `UsbCameraInfo`를 값으로 반환하므로 MJPEG 카메라만 사용하는 C++ 애플리케이션도 영향을 받습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요. 소스 코드는 변경할 필요가 없습니다. ABI 7 바이너리(0.6.2)를 재사용하거나 호환용 심볼릭 링크를 추가하지 마세요.
 - `SimaBEVPool`은 항상 밀집 NHWC `[1,nX,nY,nZ*C]` 텐서를 출력하며, BEV 모델은 이를 입력으로 바로 받습니다. `SimaBEVPoolOptions::output_storage`와 `pyneat.SimaBEVPoolOptions.output_storage`는 이들이 선택하던 NCHW 출력과 함께 제거되었습니다. NCHW가 필요하면 bev를 직접 전치하세요. bev의 채널은 축 3에서 축소하세요(예: `SimaArgMaxOptions::axis = 3`). `SimaBEVPoolOptions`의 레이아웃은 ABI 8(`libsima_neat.so.8`)에서 변경됩니다. 일치하는 헤더로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
