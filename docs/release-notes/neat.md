@@ -34,7 +34,7 @@ Release notes for the SiMa.ai Neat Library.
 
 ### Python signals {#v070-python-signals}
 
-- In PyNeat, signal handlers now run while blocking push, pull and run calls wait for the runtime. With the default Python handler, Ctrl+C raises `KeyboardInterrupt` during the wait.
+- In PyNeat, signal handlers now run while blocking pull, run and single-pipeline push calls wait for the runtime. With the default Python handler, Ctrl+C raises `KeyboardInterrupt` during the wait. A connected graph's `push()` still waits until admission or its push timeout.
 
 ### Deprecations {#v070-deprecations}
 

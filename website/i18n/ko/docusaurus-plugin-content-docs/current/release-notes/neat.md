@@ -34,7 +34,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 ### Python 신호 {#v070-python-signals}
 
-- 이제 PyNeat에서 블로킹 push, pull, run 호출이 런타임을 기다리는 동안 신호 처리기가 실행됩니다. 기본 Python 처리기를 사용하는 경우 대기 중에 Ctrl+C를 누르면 `KeyboardInterrupt`가 발생합니다.
+- 이제 PyNeat에서 블로킹 pull, run 호출과 단일 파이프라인의 push 호출이 런타임을 기다리는 동안 신호 처리기가 실행됩니다. 기본 Python 처리기를 사용하는 경우 대기 중에 Ctrl+C를 누르면 `KeyboardInterrupt`가 발생합니다. 연결된 그래프의 `push()`는 여전히 입력이 수락되거나 푸시 시간이 초과될 때까지 기다립니다.
 
 ### 사용 중단 예정 {#v070-deprecations}
 

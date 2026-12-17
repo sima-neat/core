@@ -34,7 +34,7 @@ SiMa.ai Neat Library のリリースノート。
 
 ### Python のシグナル {#v070-python-signals}
 
-- PyNeat では、ブロッキングの push、pull、run 呼び出しがランタイムを待っている間にもシグナルハンドラーが実行されます。Python の既定のハンドラーでは、待機中に Ctrl+C を押すと `KeyboardInterrupt` が発生します。
+- PyNeat では、ブロッキングの pull、run、単一パイプラインの push 呼び出しがランタイムを待っている間にもシグナルハンドラーが実行されます。Python の既定のハンドラーでは、待機中に Ctrl+C を押すと `KeyboardInterrupt` が発生します。接続されたグラフの `push()` は、引き続き入力が受け入れられるかプッシュがタイムアウトするまで待機します。
 
 ### 非推奨 {#v070-deprecations}
 

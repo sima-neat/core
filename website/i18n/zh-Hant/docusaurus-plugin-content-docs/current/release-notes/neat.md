@@ -34,7 +34,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 ### Python 訊號 {#v070-python-signals}
 
-- 在 PyNeat 中，阻塞式 push、pull 和 run 呼叫等待執行階段時，訊號處理常式現在也會執行。使用 Python 預設處理常式時，在等待期間按 Ctrl+C 會引發 `KeyboardInterrupt`。
+- 在 PyNeat 中，阻塞式 pull、run 呼叫和單一管線的 push 呼叫等待執行階段時，訊號處理常式現在也會執行。使用 Python 預設處理常式時，在等待期間按 Ctrl+C 會引發 `KeyboardInterrupt`。已連接圖的 `push()` 仍會等到輸入獲得接受或推送逾時。
 
 ### 棄用項目 {#v070-deprecations}
 
