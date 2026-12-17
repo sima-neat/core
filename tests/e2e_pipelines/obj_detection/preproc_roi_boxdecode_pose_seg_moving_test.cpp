@@ -5,7 +5,8 @@
  * @example preproc_roi_boxdecode_pose_seg_moving_test.cpp
  * Stage Preproc selects the same patch at two offsets. Feed the resulting samples A, B, A
  * through one seeded Infer -> SimaBoxDecode run. Boxes and confident, unclamped keypoints
- * follow the patch; masks stay on the model grid.
+ * follow the patch; masks stay on the model grid. A is also checked against the patch decoded
+ * alone as a whole frame, shifted by its offset.
  */
 #include "model/Model.h"
 #include "nodes/groups/ModelGroups.h"
@@ -46,6 +47,8 @@ constexpr int kTimeoutMs = 30000;
 constexpr float kMinScore = 0.5f;
 // Coordinate rounding of two ROI placements and the decoder.
 constexpr float kTolerancePx = 3.0f;
+// The largest frame the seeded run's dynamic image capacity admits.
+constexpr int kMaxFrameWidth = 1920, kMaxFrameHeight = 1080;
 
 std::vector<float> floats(const simaai::neat::Tensor& tensor) {
   const auto bytes = tensor.copy_payload_bytes();
@@ -118,7 +121,8 @@ bool clamped(const float* k, const cv::Size& frame) {
 }
 
 void require_shifted(const Decoded& from, const Decoded& to, float dx, float dy,
-                     const cv::Size& frame, const std::string& label) {
+                     const cv::Size& from_frame, const cv::Size& to_frame,
+                     const std::string& label) {
   std::size_t compared = 0;
   require(from.count == to.count, label + ": detection count changed with the ROI");
   for (std::size_t i = 0; i < from.count; ++i) {
@@ -131,7 +135,8 @@ void require_shifted(const Decoded& from, const Decoded& to, float dx, float dy,
       for (std::size_t k = 0; k < 17; ++k) {
         const float* p = &from.keypoints[(i * 17 + k) * 3];
         const float* q = &to.keypoints[(i * 17 + k) * 3];
-        if (!(p[2] >= kMinScore && q[2] >= kMinScore) || clamped(p, frame) || clamped(q, frame))
+        if (!(p[2] >= kMinScore && q[2] >= kMinScore) || clamped(p, from_frame) ||
+            clamped(q, to_frame))
           continue;
         require(near(p[0], q[0], dx) && near(p[1], q[1], dy),
                 label + ": keypoint " + std::to_string(k) + " did not move by the ROI offset");
@@ -185,8 +190,8 @@ int main(int argc, char** argv) {
     // the model places just outside the patch are not clamped in one frame only.
     // With the default 1280x720 people image this leaves an 80 px margin on every side.
     constexpr int kShiftX = 400, kShiftY = 200;
-    const int margin =
-        std::min((1920 - kShiftX - patch.cols) / 2, (1080 - kShiftY - patch.rows) / 2);
+    const int margin = std::min((kMaxFrameWidth - kShiftX - patch.cols) / 2,
+                                (kMaxFrameHeight - kShiftY - patch.rows) / 2);
     require(margin >= 64, "the canvas leaves no margin within the default dynamic image capacity");
     const cv::Size canvas(kShiftX + patch.cols + 2 * margin, kShiftY + patch.rows + 2 * margin);
     cv::Mat frame(canvas, patch.type(), cv::Scalar(114, 114, 114));
@@ -213,10 +218,17 @@ int main(int argc, char** argv) {
 
     const auto at_first = decode(run, a, canvas, "first ROI");
     require(at_first.count > 0, "the first ROI produced no detections");
+    // An error common to every ROI frame would survive the A/B comparisons below.
+    const simaai::neat::TensorList alone =
+        simaai::neat::stages::Preproc(std::vector<cv::Mat>{patch}, model);
+    require(alone.size() == 1U, "Preproc must return one tensor");
+    const auto whole = decode(run, simaai::neat::sample_from_tensors(alone), patch.size(),
+                              "patch as a whole frame");
+    require_shifted(whole, at_first, margin, margin, patch.size(), canvas, "patch -> A");
     const auto at_second = decode(run, wire(moved_frame, second), canvas, "second ROI");
-    require_shifted(at_first, at_second, kShiftX, kShiftY, canvas, "A -> B");
+    require_shifted(at_first, at_second, kShiftX, kShiftY, canvas, canvas, "A -> B");
     const auto again = decode(run, a, canvas, "first ROI again");
-    require_shifted(at_second, again, -kShiftX, -kShiftY, canvas, "B -> A");
+    require_shifted(at_second, again, -kShiftX, -kShiftY, canvas, canvas, "B -> A");
     run.close_input();
     run.close();
     return 0;
