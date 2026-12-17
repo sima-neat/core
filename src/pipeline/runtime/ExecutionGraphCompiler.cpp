@@ -1685,11 +1685,8 @@ void validate_unique_source_buffer_names(
   }
 }
 
-// A JPEG SimaDecode fed by a source that knows its sampling, directly or through JpegParse
-// nodes only, must be configured for that sampling; the decoder would refuse the first frame at
-// run time. Sources that do not know their sampling, or other nodes in between, leave the check
-// to it. One walk per sampling marks each vertex once, so the check is O(V + E) and also ends on
-// a cycle, which is reported later.
+// Fails build when a JPEG SimaDecode, fed only through JpegParse by a source of known sampling,
+// would refuse its first frame. Each vertex is marked once per sampling, so cycles terminate.
 template <typename Edges>
 void validate_jpeg_decode_formats(std::span<const std::shared_ptr<simaai::neat::Node>> vertices,
                                   const Edges& edges) {

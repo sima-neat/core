@@ -743,9 +743,8 @@ void check_decode_format_check() {
                        "UsbCameraInput '" + other.camera_name + "'");
   }
 
-  // The walk ends on a JpegParse cycle that the camera reaches. With a matching decoder the
-  // compiler's DAG error follows; a mismatched one is reported first, as the source-name check
-  // before it does for its own error.
+  // The walk ends on a JpegParse cycle: a matching decoder gets the DAG error, a mismatched one
+  // its own error first.
   const auto parse_cycle = [&](FormatTag out) {
     const auto first_parse = simaai::neat::nodes::JpegParse();
     const auto second_parse = simaai::neat::nodes::JpegParse();

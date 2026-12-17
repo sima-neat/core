@@ -1,10 +1,9 @@
 // nodes::UsbCameraInput on a DevKit USB camera. Set SIMA_NEAT_TEST_USB_CAMERA to an ID
 // from usb_camera_ids(); the camera must offer MJPEG 1920x1080 at 30 fps. The camera's JPEGs
 // are pulled as they are, then fed to a VideoSender passthrough and a SimaDecode on one Graph;
-// that decoder reads each frame in place from the camera's CMA buffer. A SimaDecode set to the
-// other layout before a model fails at build. When the camera lists a YUYV mode with an even
-// width and an integer frame rate, its packed frames also feed a model's Preproc and, through
-// ColorConvert, a strict H.264 VideoSender.
+// that decoder reads each frame in place from the camera's CMA buffer. When the camera lists a
+// YUYV mode with an even width and an integer frame rate, its packed frames also feed a model's
+// Preproc and, through ColorConvert, a strict H.264 VideoSender.
 #include "asset_utils.h"
 #include "model/Model.h"
 #include "nodes/common/Output.h"

@@ -16,9 +16,8 @@ namespace simaai::neat::internal {
 // Throws std::invalid_argument if the data is not a JPEG or uses another sampling.
 FormatTag jpeg_output_format(std::span<const std::uint8_t> jpeg);
 
-// A source node that knows, when the Graph is built, the chroma sampling of the JPEG frames it
-// emits. The compiler queries it with dynamic_cast to check a following SimaDecode before any
-// pipeline is created.
+// A source node that knows its JPEG chroma sampling at build; the compiler finds it with
+// dynamic_cast to check a following SimaDecode.
 class JpegChromaSource {
 public:
   virtual ~JpegChromaSource() = default;
@@ -28,10 +27,8 @@ public:
   virtual std::optional<FormatTag> jpeg_decoded_format() const = 0;
 };
 
-// True when the decoder, configured as SimaDecode configures it for `opt` (a JPEG or MJPEG
-// type), refuses JPEG frames whose native output is `sampling` (NV12 for 4:2:0, NV16 for 4:2:2).
-// Zero-copy NV12 output needs 4:2:0 frames, and NV16 output needs 4:2:2 frames. False for a
-// raw_output format the decoder cannot write, which SimaDecode itself refuses.
+// True when a JPEG SimaDecode with `opt` refuses frames of `sampling` (NV12 = 4:2:0, NV16 =
+// 4:2:2). False for a raw_output format the decoder cannot write; SimaDecode refuses that itself.
 bool jpeg_decode_refuses(const SimaDecodeOptions& opt, FormatTag sampling);
 
 } // namespace simaai::neat::internal
