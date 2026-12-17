@@ -22,18 +22,22 @@ std::string_view boxdecode_resize_token(ResizeMode mode) {
   return mode == ResizeMode::Stretch ? "stretch" : mode == ResizeMode::Crop ? "crop" : "letterbox";
 }
 BoxDecodePlacement boxdecode_placement(const BoxDecodePublishedPlacement& published,
-                                       ResizeMode decoder) {
+                                       ResizeMode decoder, std::int64_t model_width,
+                                       std::int64_t model_height) {
   BoxDecodePlacement result;
   result.original_width = published.original_width;
   result.original_height = published.original_height;
   result.resize =
       published.resize_mode.empty() ? boxdecode_resize_token(decoder) : published.resize_mode;
   result.pads = {published.pad_left, published.pad_right, published.pad_top, published.pad_bottom};
-  result.source = published.roi.value_or(
-      std::array<std::int64_t, 4>{0, 0, published.original_width, published.original_height});
+  result.source =
+      published.roi_selected && published.rect[2] > 0 && published.rect[3] > 0
+          ? published.rect
+          : std::array<std::int64_t, 4>{0, 0, published.original_width, published.original_height};
   if (result.resize == "crop") {
-    result.canvas_width = published.resized_width;
-    result.canvas_height = published.resized_height;
+    const bool published_canvas = published.resized_width > 0 && published.resized_height > 0;
+    result.canvas_width = published_canvas ? published.resized_width : model_width;
+    result.canvas_height = published_canvas ? published.resized_height : model_height;
     result.placed = {0, 0, result.canvas_width, result.canvas_height};
     return result;
   }
@@ -54,21 +58,29 @@ bool whole_image(const BoxDecodePlacement& source) {
   return source.source ==
          std::array<std::int64_t, 4>{0, 0, source.original_width, source.original_height};
 }
-// The source sits unscaled at the same position on the canvas. A Crop leaves it unscaled only
-// when its resize window is the source itself (whatever shorter side was chosen), and then the
-// crop rule's centred offset must round to zero.
-bool identity_confirmed(const BoxDecodePlacement& source) {
-  if (source.resize != "crop")
-    return source.placed == source.source;
-  if (source.source[0] != 0 || source.source[1] != 0 || source.canvas_width < 1 ||
-      source.canvas_height < 1)
+// A Crop of `source` to width x height leaves it unscaled only when its resize window is the
+// source itself (whatever shorter side was chosen), and then the crop rule's centred offset must
+// round to zero.
+bool unscaled_crop(const std::array<std::int64_t, 4>& source, std::int64_t width,
+                   std::int64_t height) {
+  if (source[0] != 0 || source[1] != 0 || width < 1 || height < 1)
     return false;
   const auto geometry = ::simaai::neat::internal::checked_crop_geometry(
-      source.source[2], source.source[3], source.canvas_width, source.canvas_height,
+      source[2], source[3], width, height,
       // Beyond the crop limit (4096) the rule refuses; the bound keeps the cast in range.
-      static_cast<int>(std::min({source.source[2], source.source[3], std::int64_t{4097}})));
+      static_cast<int>(std::min({source[2], source[3], std::int64_t{4097}})));
   const auto* crop = std::get_if<::simaai::neat::internal::CropGeometry>(&geometry);
   return crop && crop->model_to_source == std::array<double, 6>{1., 0., 0., 0., 1., 0.};
+}
+// The source sits unscaled at the same position on the canvas, or is the window a Crop leaves
+// unscaled: the Crop's own canvas, or the extent a later stage that does not scale placed at the
+// origin (the facts then carry the Crop's identity and the original size).
+bool identity_confirmed(const BoxDecodePlacement& source) {
+  if (source.resize == "crop")
+    return unscaled_crop(source.source, source.canvas_width, source.canvas_height);
+  return source.placed == source.source ||
+         (source.placed[0] == 0 && source.placed[1] == 0 &&
+          unscaled_crop(source.source, source.placed[2], source.placed[3]));
 }
 } // namespace
 BoxDecodeMapping boxdecode_mapping(const std::array<double, 6>& matrix,
@@ -76,7 +88,8 @@ BoxDecodeMapping boxdecode_mapping(const std::array<double, 6>& matrix,
   const bool placed_known = source.placed[2] > 0 && source.placed[3] > 0;
   const bool unconfirmed_identity =
       matrix == std::array<double, 6>{1., 0., 0., 0., 1., 0.} && !identity_confirmed(source) &&
-      (placed_known || whole_frame_permitted || boxdecode_placement_off_center(source));
+      (placed_known || whole_frame_permitted || boxdecode_placement_off_center(source) ||
+       source.resize == "crop" || !whole_image(source));
   if (std::any_of(matrix.begin(), matrix.end(), [](double value) { return value != 0.; }) &&
       !unconfirmed_identity)
     return BoxDecodeMapping::Affine;
@@ -173,22 +186,20 @@ struct Published {
   std::optional<std::array<double, 6>> matrix;
   // A partial, mistyped or conflicting transform; reported only where a transform is needed.
   const char* affine_error = nullptr;
-  // The source rectangle Preproc published, when it published one.
-  std::optional<std::array<std::int64_t, 4>> source_rect;
-  // The placement fields as published; boxdecode_placement() normalises them.
+  // The placement fields and source rectangle as published; boxdecode_placement() normalises them.
   BoxDecodePublishedPlacement placement;
   // ROI-list state: slot capacity and valid ROIs, when the frame is a list.
   std::optional<std::int64_t> capacity, valid_rois;
 };
 // A frame preprocessed from an ROI list, a crop or a window of the source: its affine does not map
 // the scaled image onto the whole original image. Only profiles that cannot take the transform ask.
-bool partial_frame(const Published& frame, const Geometry& geometry, bool affine) {
+bool partial_frame(const Published& frame, const Geometry& geometry,
+                   const BoxDecodePlacement& placement, bool affine) {
   if (geometry.roi_ambiguous || geometry.resize == "crop")
     return true;
-  // The published rectangle is exact; the rounding tolerance serves frames only the affine
+  // The selected rectangle is exact; the rounding tolerance serves frames only the affine
   // describes.
-  if (frame.source_rect &&
-      *frame.source_rect != std::array<std::int64_t, 4>{0, 0, geometry.width, geometry.height})
+  if (!whole_image(placement))
     return true;
   return affine && geometry.width > 0 && geometry.height > 0 && geometry.placed[2] > 0 &&
          geometry.placed[3] > 0 &&
@@ -205,8 +216,8 @@ std::optional<rt::Error> interpret(const Published& frame, Geometry& geometry,
   published.original_width = geometry.width;
   published.original_height = geometry.height;
   published.resize_mode = geometry.resize;
-  published.roi = frame.source_rect;
-  const auto placement = boxdecode_placement(published, options.resize);
+  const auto placement =
+      boxdecode_placement(published, options.resize, options.model_width, options.model_height);
   geometry.canvas_width = placement.canvas_width;
   geometry.canvas_height = placement.canvas_height;
   geometry.placed = placement.placed;
@@ -215,7 +226,7 @@ std::optional<rt::Error> interpret(const Published& frame, Geometry& geometry,
   if (options.full_frame_only)
     geometry.partial =
         geometry.roi_empty || boxdecode_mapping({}, placement, true) == BoxDecodeMapping::Refused ||
-        partial_frame(frame, geometry,
+        partial_frame(frame, geometry, placement,
                       boxdecode_mapping(matrix, placement, true) == BoxDecodeMapping::Affine);
   // Contradicting affine fields are an error for every reader, not only for those that map boxes.
   if (frame.affine_error)
@@ -275,8 +286,8 @@ rt::Result<Geometry> read_geometry(GstBuffer* buffer, const BoxDecodeGeometryOpt
       placement.pad_right = facts->resized_width - facts->placed[0] - facts->placed[2];
       placement.pad_bottom = facts->resized_height - facts->placed[1] - facts->placed[3];
     }
-    if (facts->primary[2] > 0 && facts->primary[3] > 0)
-      published.source_rect = facts->primary;
+    placement.rect = facts->primary;
+    placement.roi_selected = facts->has_roi;
     if (facts->roi_list) {
       published.capacity = facts->capacity;
       published.valid_rois = std::int64_t(facts->counts[1]);
@@ -367,7 +378,8 @@ rt::Result<Geometry> read_geometry(GstBuffer* buffer, const BoxDecodeGeometryOpt
         gst_structure_get_int(meta, "preproc_roi_y", &y) &&
         gst_structure_get_int(meta, "preproc_roi_width", &w) &&
         gst_structure_get_int(meta, "preproc_roi_height", &h) && w > 0 && h > 0) {
-      published.source_rect = {x, y, w, h};
+      published.placement.rect = {x, y, w, h};
+      published.placement.roi_selected = true;
     } else if (const auto* rects = gst_structure_get_value(meta, "preproc_roi_rects");
                rects && GST_VALUE_HOLDS_LIST(rects) && gst_value_list_get_size(rects) >= 4) {
       std::array<std::int64_t, 4> rect{};
@@ -378,8 +390,10 @@ rt::Result<Geometry> read_geometry(GstBuffer* buffer, const BoxDecodeGeometryOpt
         if (typed)
           rect[i] = g_value_get_int(value);
       }
-      if (typed && rect[2] > 0 && rect[3] > 0)
-        published.source_rect = rect;
+      if (typed && rect[2] > 0 && rect[3] > 0) {
+        published.placement.rect = rect;
+        published.placement.roi_selected = true;
+      }
     }
   }
   if (auto failure = interpret(published, geometry, options))

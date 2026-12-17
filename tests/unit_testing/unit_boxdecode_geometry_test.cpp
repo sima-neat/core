@@ -882,6 +882,42 @@ void frame_metadata_formats() {
   require(std::holds_alternative<rt::Error>(
               same(guard, facts, "an empty ROI list decodes differently per format")),
           "a full-frame-only profile decoded an empty ROI list");
+  // A Crop of 641x640 into 640x640 (scale 1, offset 0), then a Normalization that does not scale:
+  // the composed facts keep the identity and the original size, and the later stage publishes its
+  // own 640x640 input as the source rectangle without selecting an ROI. That input is no ROI: both
+  // formats decode the identity where the transform is mandatory, and a full-frame-only profile
+  // takes a whole frame chained the same way.
+  {
+    core::BoxDecodeGeometryOptions mandatory{640, 640, 641, 640, simaai::neat::ResizeMode::Stretch};
+    mandatory.complete_geometry = mandatory.require_frame_transform = true;
+    auto [mandatory_recipe, mandatory_resolve] = resolver(mandatory);
+    simaai::gst::TensorBufferPreprocessFacts chained;
+    chained.original_width = 641;
+    chained.original_height = 640;
+    chained.resized_width = chained.resized_height = 640;
+    chained.primary = {0, 0, 640, 640};
+    chained.placed = {0, 0, 640, 640};
+    chained.affine = {1., 0., 0., 0., 1., 0.};
+    chained.source_stride = 1923;
+    chained.resize_mode = "stretch";
+    chained.color_in = chained.color_out = "RGB";
+    require(
+        std::holds_alternative<rt::PreparedSelection>(same(
+            mandatory_resolve, chained, "a chained Crop identity decodes differently per format")),
+        "a chained Crop identity was refused");
+    core::BoxDecodeGeometryOptions whole_only = guarded;
+    whole_only.resize = simaai::neat::ResizeMode::Stretch;
+    auto [whole_only_recipe, whole_only_resolve] = resolver(whole_only);
+    auto stretched = chained;
+    stretched.original_width = 1280;
+    stretched.original_height = 720;
+    stretched.affine = {2., 0., 0., 0., 1.125, 0.};
+    stretched.source_stride = 3840;
+    require(
+        std::holds_alternative<rt::PreparedSelection>(same(
+            whole_only_resolve, stretched, "a chained whole frame decodes differently per format")),
+        "a later stage's own input was taken for an ROI");
+  }
   // A whole frame, then a window the 1.5-pixel tolerance cannot tell from it: the published source
   // rectangle decides where Preproc supplies one.
   facts = {};

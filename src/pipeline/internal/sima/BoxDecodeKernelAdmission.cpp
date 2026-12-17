@@ -210,8 +210,9 @@ BoxDecodeGeometryOptions sam_boxdecode_geometry(BoxDecodeType type,
 }
 
 namespace {
-// The cold seed's placement, normalised as each frame's is.
-BoxDecodePlacement seed_placement(const PreprocessRuntimeMeta& seed, ResizeMode decoder_resize) {
+// The cold seed's placement, normalised as each frame's is. The model canvas is zero while unknown.
+BoxDecodePlacement seed_placement(const PreprocessRuntimeMeta& seed, ResizeMode decoder_resize,
+                                  int model_width = 0, int model_height = 0) {
   BoxDecodePublishedPlacement published;
   published.original_width = seed.original_width;
   published.original_height = seed.original_height;
@@ -224,10 +225,12 @@ BoxDecodePlacement seed_placement(const PreprocessRuntimeMeta& seed, ResizeMode 
   published.pad_right = seed.pad_right;
   published.pad_top = seed.pad_top;
   published.pad_bottom = seed.pad_bottom;
-  if (seed.has_roi_list() && !seed.rois.empty())
-    published.roi = {seed.rois.front().x, seed.rois.front().y, seed.rois.front().width,
-                     seed.rois.front().height};
-  return boxdecode_placement(published, decoder_resize);
+  if (seed.has_roi_list() && !seed.rois.empty()) {
+    published.rect = {seed.rois.front().x, seed.rois.front().y, seed.rois.front().width,
+                      seed.rois.front().height};
+    published.roi_selected = true;
+  }
+  return boxdecode_placement(published, decoder_resize, model_width, model_height);
 }
 } // namespace
 
@@ -587,9 +590,13 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
       throw std::invalid_argument("SimaBoxDecode: complete geometry requires one image "
                                   "transform, not an ROI list with several slots; preprocess one "
                                   "ROI per frame (ROI-list capacity 1)");
+    if (observed->has_roi_list() && observed->rois.size() != 1)
+      throw std::invalid_argument("SimaBoxDecode: an ROI-list seed without exactly one valid ROI "
+                                  "has no crop to decode; preprocess one valid ROI per frame");
     // The same rule as each frame's: the seed's affine, whole-frame mapping or a refusal. A Crop
     // without a transform is refused below.
-    const auto placement = seed_placement(*observed, geometry.resize);
+    const auto placement =
+        seed_placement(*observed, geometry.resize, geometry.model_width, geometry.model_height);
     const auto mapping = si::boxdecode_mapping(values, placement, geometry.frame_affine_optional);
     if (mapping == si::BoxDecodeMapping::Refused && placement.resize != "crop")
       throw std::invalid_argument(si::boxdecode_refusal(placement));

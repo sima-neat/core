@@ -886,9 +886,10 @@ void roi_identity_needs_placement() {
   }
 }
 
-// Published pads are a placement fact of their own: pads of 0 above and 280 below put the image at
-// the top even when no extents are published. With the default identity or no affine such a seed or
-// frame is refused, with or without a resize mode, under a Letterbox decoder.
+// Published pads are a placement fact of their own: no pad above and 280 pixels of bottom padding
+// put the image at the top even when no extents are published. Under a Letterbox decoder, with or
+// without a resize mode, such a seed with the default identity is refused, and so is such a frame
+// with the default identity or with no affine.
 void roi_incomplete_placement() {
   const auto pads_only = [](bool mode, bool identity) {
     return sima_meta_carrier([mode, identity](GstStructure* meta) {
@@ -912,14 +913,14 @@ void roi_incomplete_placement() {
         seed.resize_mode.clear();
       require(admission_refused(
                   [&] { (void)admit_ingress(heads, seed, explicit_size, ResizeMode::Letterbox); }),
-              (token + ": top padding without extents seeded a centred mapping").c_str());
+              (token + ": bottom padding without extents seeded a centred mapping").c_str());
     }
     auto centered = external_letterbox(1280, 720, 140, 1.);
     auto run = admit_ingress(heads, centered, explicit_size, ResizeMode::Letterbox);
     for (const bool mode : {true, false})
       for (const bool identity : {true, false})
         require(is_error(select_frame(*run, pads_only(mode, identity).get()), "off-center"),
-                (token + ": top padding without extents decoded as a centred frame").c_str());
+                (token + ": bottom padding without extents decoded as a centred frame").c_str());
   }
 }
 
@@ -959,6 +960,111 @@ void roi_bookkeeping_carrier() {
     auto other = bookkeeping();
     require(is_error(select_frame(*run, other.get())),
             (token + ": bookkeeping alone decoded a Crop without a transform").c_str());
+  }
+}
+
+// Without a published canvas a Crop's identity is checked against the decoder's 640x640 model
+// canvas: a 1280x640 source cropped there moves the window by 320, so its identity is refused at
+// admission and per frame, while its real affine and a 640x640 source's identity decode. An ROI
+// with no published placement cannot confirm an identity either, on a route that needs the affine.
+void roi_unknown_canvas() {
+  const auto crop_frame = [](int width, double offset_x) {
+    return sima_meta_carrier([width, offset_x](GstStructure* meta) {
+      gst_structure_set(meta, "preproc_original_width", G_TYPE_INT, width,
+                        "preproc_original_height", G_TYPE_INT, 640, "preproc_resize_mode",
+                        G_TYPE_STRING, "crop", nullptr);
+      set_sima_affine(meta, 1., offset_x, 0.);
+    });
+  };
+  const auto unplaced_seed = [](int width, double offset_x) {
+    auto seed = crop_seed(width, 640, 0, 0, offset_x);
+    seed.resized_width = seed.resized_height = 0;
+    return seed;
+  };
+  const auto roi_frame = [](double offset_x, double offset_y) {
+    return sima_meta_carrier([offset_x, offset_y](GstStructure* meta) {
+      gst_structure_set(meta, "preproc_original_width", G_TYPE_INT, 1280, "preproc_original_height",
+                        G_TYPE_INT, 720, "preproc_resize_mode", G_TYPE_STRING, "letterbox",
+                        "preproc_roi_enable", G_TYPE_BOOLEAN, TRUE, "preproc_roi_x", G_TYPE_INT,
+                        400, "preproc_roi_y", G_TYPE_INT, 200, "preproc_roi_width", G_TYPE_INT, 640,
+                        "preproc_roi_height", G_TYPE_INT, 360, nullptr);
+      set_sima_affine(meta, 1., offset_x, 0.);
+      gst_structure_set(meta, "preproc_affine_m12", G_TYPE_DOUBLE, offset_y, nullptr);
+    });
+  };
+  const BoxDecodeGeometryOptions crop_model{640, 640, 0, 0, ResizeMode::Crop};
+  for (const auto type : {BoxDecodeType::YoloV26Pose, BoxDecodeType::YoloV26}) {
+    const std::string token = box_decode_type_token(type);
+    const auto heads = known_point_heads(type);
+    require(
+        admission_refused([&] { (void)admit_ingress(heads, unplaced_seed(1280, 0.), crop_model); }),
+        (token + ": a default identity seeded a 1280x640 Crop without a canvas").c_str());
+    auto roi_seed = unplaced_seed(1280, 0.);
+    roi_seed.roi_list_enabled = true;
+    roi_seed.rois = {{0, 400, 0, 640, 640}};
+    roi_seed.roi_capacity = roi_seed.roi_valid_count = roi_seed.roi_input_count = 1;
+    roi_seed.roi_input_batch_size = 1;
+    roi_seed.roi_source_width = 1280;
+    roi_seed.roi_source_height = 640;
+    require(admission_refused([&] { (void)admit_ingress(heads, roi_seed, crop_model); }),
+            (token + ": a default identity seeded a moved ROI without a canvas").c_str());
+    (void)admit_ingress(heads, unplaced_seed(640, 0.), crop_model);
+    auto seeded = admit_ingress(heads, unplaced_seed(1280, 320.), crop_model);
+    auto run = admit_roi(heads, ResizeMode::Crop, {640, 640, 0, 0, ResizeMode::Letterbox});
+    for (RoiRun* each : {seeded.get(), run.get()}) {
+      require(is_error(select_frame(*each, crop_frame(1280, 0.).get())),
+              (token + ": a default identity decoded a 1280x640 Crop without a canvas").c_str());
+      for (const auto& [width, offset, x] :
+           {std::tuple{1280, 320., 636}, std::tuple{640, 0., 316}}) {
+        auto selected = select_frame(*each, crop_frame(width, offset).get());
+        if (const auto* error = std::get_if<c::Error>(&selected))
+          throw std::runtime_error(token +
+                                   ": a Crop without a canvas was refused: " + error->message);
+        expect_box(execute_roi(*each, std::get<c::PreparedSelection>(selected),
+                               [type](auto& inputs) { fill_known_point(type, inputs); }),
+                   {1, x, 316, 16, 16}, (token + ": Crop without a canvas").c_str());
+      }
+    }
+    // A top-left seed makes the affine mandatory for every later frame.
+    auto placed = admit_ingress(heads, external_letterbox(1280, 720, 0, 2.));
+    require(is_error(select_frame(*placed, roi_frame(0., 0.).get())),
+            (token + ": a default identity decoded an ROI without a placement").c_str());
+    auto selected = select_frame(*placed, roi_frame(400., 60.).get());
+    if (const auto* error = std::get_if<c::Error>(&selected))
+      throw std::runtime_error(token + ": an ROI with its affine was refused: " + error->message);
+    expect_box(execute_roi(*placed, std::get<c::PreparedSelection>(selected),
+                           [type](auto& inputs) { fill_known_point(type, inputs); }),
+               {1, 716, 376, 16, 16}, (token + ": ROI without a placement").c_str());
+  }
+}
+
+// A one-slot ROI list without a valid ROI has no crop to decode: refused at admission as it is
+// per frame.
+void roi_empty_list_seed() {
+  auto seed = external_letterbox(1280, 720, 140, 2.);
+  seed.roi_list_enabled = true;
+  seed.roi_capacity = seed.roi_input_batch_size = 1;
+  seed.roi_source_width = 1280;
+  seed.roi_source_height = 720;
+  const auto empty_frame = sima_meta_carrier([](GstStructure* meta) {
+    gst_structure_set(meta, "preproc_original_width", G_TYPE_INT, 1280, "preproc_original_height",
+                      G_TYPE_INT, 720, "preproc_resized_width", G_TYPE_INT, 640,
+                      "preproc_resized_height", G_TYPE_INT, 640, "preproc_scaled_width", G_TYPE_INT,
+                      640, "preproc_scaled_height", G_TYPE_INT, 360, "preproc_pad_top", G_TYPE_INT,
+                      140, "preproc_pad_bottom", G_TYPE_INT, 140, "preproc_resize_mode",
+                      G_TYPE_STRING, "letterbox", "preproc_roi_list_enable", G_TYPE_BOOLEAN, TRUE,
+                      "preproc_roi_capacity", G_TYPE_INT, 1, "preproc_roi_count", G_TYPE_INT, 0,
+                      nullptr);
+    set_sima_affine(meta, 2., 0., -280.);
+  });
+  for (const auto type : {BoxDecodeType::YoloV26Pose, BoxDecodeType::YoloV26}) {
+    const std::string token = box_decode_type_token(type);
+    const auto heads = known_point_heads(type);
+    require(admission_refused([&] { (void)admit_ingress(heads, seed); }),
+            (token + ": a one-slot ROI seed without an ROI was admitted").c_str());
+    auto run = admit_ingress(heads, external_letterbox(1280, 720, 140, 2.));
+    require(is_error(select_frame(*run, empty_frame.get()), "no crop to decode"),
+            (token + ": a one-slot ROI frame without an ROI decoded").c_str());
   }
 }
 
@@ -1134,5 +1240,7 @@ void roi_affine_geometry() {
   roi_identity_needs_placement();
   roi_incomplete_placement();
   roi_bookkeeping_carrier();
+  roi_unknown_canvas();
+  roi_empty_list_seed();
   roi_invalid_transform();
 }
