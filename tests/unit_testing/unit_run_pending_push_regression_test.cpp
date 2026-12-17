@@ -8,6 +8,7 @@
 #include "nodes/io/Input.h"
 #include "pipeline/Graph.h"
 #include "pipeline/TensorCore.h"
+#include "pipeline/runtime/ExecutionGraphRuntime.h"
 #include "pipeline/runtime/RunCore.h"
 #include "pipeline/runtime/RunInternal.h"
 #include "runtime_test_utils.h"
@@ -51,6 +52,14 @@ Tensor frame(uint8_t value) {
 // A Sample that carries the frame; a non-negative input_seq is a caller-supplied number.
 Sample frame_sample(uint8_t value, int64_t input_seq = -1) {
   Sample sample = sample_from_tensors(TensorList{frame(value)});
+  sample.input_seq = input_seq;
+  return sample;
+}
+
+// A 32x32 frame: pushed after frame(), it changes the input size.
+Sample small_sample(uint8_t value, int64_t input_seq = -1) {
+  Sample sample = sample_from_tensors(
+      TensorList{make_color_tensor(32, 32, ImageSpec::PixelFormat::RGB, value)});
   sample.input_seq = input_seq;
   return sample;
 }
@@ -522,7 +531,6 @@ void latest_output_drops(bool caller_numbered) {
     require(wait_for_stat(run, &RunStats::outputs_ready, base + i),
             label + ": output " + std::to_string(i) + " never reached the output queue");
   }
-  (void)wait_for_stat(run, &RunStats::outputs_dropped, kFrames - 1);
   const RunStats stats = run_internal::stats(run);
   require(stats.outputs_dropped == kFrames - 1,
           label + ": expected " + std::to_string(kFrames - 1) + " dropped outputs, got " +
@@ -576,6 +584,34 @@ void stale_round(Run& run, const std::string& label, Push push, Pull pull) {
   require_run_works(run, label);
 }
 
+runtime::ExecutionGraphRuntime& graph_runtime(Run& run, const std::string& label) {
+  const auto core = run_internal::core(run);
+  require(core && core->graph_execution_, label + ": not a graph Run");
+  return *core->graph_execution_;
+}
+
+// The pipeline segment of a graph Run that holds `node`.
+runtime::PipelineSegmentRuntime& segment_of(Run& run, graph::NodeId node,
+                                            const std::string& label) {
+  runtime::ExecutionGraphRuntime& execution = graph_runtime(run, label);
+  const auto it = execution.node_to_pipeline.find(node);
+  require(it != execution.node_to_pipeline.end(), label + ": the node has no pipeline segment");
+  return *execution.pipelines.at(it->second);
+}
+
+// The child core of the segment that holds `node` must settle its departures on the graph Run.
+void require_forward(Run& run, graph::NodeId node, const std::string& label) {
+  runtime::PipelineSegmentRuntime& pipe = segment_of(run, node, label);
+  std::shared_ptr<runtime::RunCore> child;
+  {
+    std::lock_guard<std::mutex> lock(pipe.transport.mu);
+    child = pipe.run_core;
+  }
+  require(child != nullptr, label + ": the segment has no child core");
+  require(child->default_output_owner.lock() == run_internal::core(run),
+          label + ": the child does not forward to the graph Run");
+}
+
 // A named Input -> identity -> Output graph runtime.
 Run make_named_identity_run(const std::string& props) {
   Graph graph;
@@ -601,6 +637,9 @@ void stale_named() {
   Run run = make_named_identity_run("sleep-time=100000");
   stale_round(run, "stale named", push_named_frame_sample,
               [](Run& r) { return pulled_named_or_none(r); });
+  const auto& output = graph_runtime(run, "stale named").plan.default_output;
+  require(output.has_value(), "stale named: no default output");
+  require_forward(run, output->node, "stale named default output");
 }
 
 // An unpulled caller-numbered push is reported as a refusal, not as an uncorrelated recovery.
@@ -833,6 +872,153 @@ void unnumbered_outputs() {
   require_text_run_works(run, "unnumbered");
 }
 
+// Pushes a 64x48 frame, then two 32x32 frames, caller-numbered. The input holds the first 32x32
+// frame until the second confirms the new size, then replaces it: that input has no output.
+template <class Push> void push_size_change(Run& run, const std::string& label, Push push) {
+  require(push(run, frame_sample(0x11, 1001)) && push(run, small_sample(0x12, 1002)) &&
+              push(run, small_sample(0x13, 1003)),
+          label + ": push was not accepted");
+}
+
+// Once every output is pulled, run() with a frame of the new size must return its own output.
+void require_small_run_works(Run& run, const std::string& label) {
+  try {
+    const Sample got = run.run(small_sample(0x33), kTimeoutMs);
+    require(first_byte(tensors_from_sample(got, true), label + ": run()") == 0x33,
+            label + ": run() returned another input's output");
+  } catch (const std::runtime_error& error) {
+    require(false, label + ": run() was refused: " + error.what());
+  }
+  require(run.last_error().empty(), label + ": the Run recorded an error");
+}
+
+// The app's on_input_drop calls; the callback runs on the Run's input thread.
+struct DropCalls {
+  std::mutex mu;
+  int count = 0;
+  InputDropInfo last;
+};
+
+void size_change_single() {
+  const std::string label = "size change single";
+  auto calls = std::make_shared<DropCalls>();
+  Graph graph;
+  graph.add(nodes::Input(rgb_input()));
+  graph.add(nodes::Output(OutputOptions::EveryFrame(128)));
+  RunOptions options;
+  options.queue_depth = 16;
+  options.overflow_policy = OverflowPolicy::Block;
+  options.on_input_drop = [calls](const InputDropInfo& info) {
+    std::lock_guard<std::mutex> lock(calls->mu);
+    ++calls->count;
+    calls->last = info;
+  };
+  Run run = graph.build(TensorList{frame(0x01)}, options);
+  push_size_change(run, label, [](Run& r, const Sample& s) { return r.push(s); });
+  require(pulled_or_none(run) == 0x11, label + ": the first output is missing");
+  require(pulled_or_none(run) == 0x13, label + ": the confirming frame's output is missing");
+  require(run.pull_tensors(0).empty(), label + ": the replaced frame produced an output");
+  {
+    std::lock_guard<std::mutex> lock(calls->mu);
+    require(calls->count == 1,
+            label + ": expected one on_input_drop call, got " + std::to_string(calls->count));
+    require(calls->last.reason == "pending_regime_overwrite",
+            label + ": unexpected drop reason " + calls->last.reason);
+    require(calls->last.width == 32 && calls->last.height == 32,
+            label + ": the drop does not describe the 32x32 frame");
+  }
+  require_small_run_works(run, label);
+}
+
+// The one segment takes the default input and ends at the default Output.
+void size_change_named() {
+  const std::string label = "size change named";
+  Run run = make_named_run();
+  push_size_change(run, label, [](Run& r, const Sample& s) { return r.push("image", s); });
+  require(pulled_named_or_none(run) == 0x11, label + ": the first output is missing");
+  require(pulled_named_or_none(run) == 0x13, label + ": the confirming frame's output is missing");
+  require(run.pull_tensors(0).empty(), label + ": the replaced frame produced an output");
+  require_small_run_works(run, label);
+}
+
+// Stage that forwards every sample unchanged.
+class PassStage final : public graph::StageExecutor {
+public:
+  void set_ports(const graph::StagePorts& ports) override {
+    out_ = ports.out_port("out");
+  }
+
+  void on_input(graph::StageMsg&& msg, std::vector<graph::StageOutMsg>& out) override {
+    out.push_back(graph::StageOutMsg{.out_port = out_, .sample = std::move(msg.sample)});
+  }
+
+private:
+  graph::PortId out_ = graph::kInvalidPort;
+};
+
+// Graph runtime: Input("in") -> identity -> PassStage -> Output("out"). The segment that takes the
+// default input has its own input stream and does not end at the default Output.
+Run make_pass_stage_run() {
+  using graph::PortDesc;
+  Graph graph;
+  const auto in = graph.append_pipeline_vertex_for_internal_graph_(
+      std::make_shared<Input>(std::string("in"), rgb_input()));
+  const auto identity = graph.append_pipeline_vertex_for_internal_graph_(nodes::Custom("identity"));
+  graph::nodes::StageNode::StageExecutorFactory factory = [] {
+    return std::make_unique<PassStage>();
+  };
+  const auto stage =
+      graph.append_runtime_vertex_for_internal_graph_(std::make_shared<graph::nodes::StageNode>(
+          "Pass", std::move(factory), std::vector<PortDesc>{PortDesc{.name = "in"}},
+          std::vector<PortDesc>{PortDesc{.name = "out"}}, "sink",
+          graph::nodes::StageNode::OutputSpecFn{}, graph::nodes::StageNodeOptions{}));
+  const auto out = graph.append_pipeline_vertex_for_internal_graph_(
+      std::make_shared<Output>(std::string("out"), OutputOptions::EveryFrame(128)));
+  graph.connect_runtime_port_for_internal_graph_(in, "out", identity, "in");
+  graph.connect_runtime_port_for_internal_graph_(identity, "out", stage, "in");
+  graph.connect_runtime_port_for_internal_graph_(stage, "out", out, "in");
+  return graph.build(TensorList{frame(0x01)});
+}
+
+// The size changes in the segment that takes the default input but does not end at the Output.
+void size_change_stage() {
+  const std::string label = "size change stage";
+  Run run = make_pass_stage_run();
+  push_size_change(run, label, [](Run& r, const Sample& s) { return r.push("in", s); });
+  require(pulled_or_none(run) == 0x11, label + ": the first output is missing");
+  const auto& input = graph_runtime(run, label).plan.default_input;
+  require(input.has_value(), label + ": no default input");
+  const runtime::PipelineSegmentRuntime& pipe = segment_of(run, input->node, label);
+  require(!pipe.seg.boundary.direct_graph_source,
+          label + ": fixture: the default input's segment has no input stream of its own");
+  require_forward(run, input->node, label + " default input");
+  require(pulled_or_none(run) == 0x13, label + ": the confirming frame's output is missing");
+  require(run.pull_tensors(0).empty(), label + ": the replaced frame produced an output");
+  require_small_run_works(run, label);
+}
+
+// Two instances make the Run count by output number: the output the Latest sink discards settles
+// its push by that number.
+void latest_sink_by_number() {
+  const std::string label = "latest sink by number";
+  auto gate = std::make_shared<DropGate>();
+  graph::nodes::StageNodeOptions stage_options;
+  stage_options.instances = 2;
+  Run run = make_gate_run(gate, OutputOptions::Latest(), stage_options);
+  require(run.push("in", text_sample("A")) && run.push("in", text_sample("B")),
+          label + ": push refused");
+  const auto core = run_internal::core(run);
+  require(bool(core), label + ": Run lost its Core owner");
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kGuardMs);
+  while (core->push_items_settled.load() < 1 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  require(core->push_items_settled.load() == 1,
+          label + ": the discarded output did not settle its push");
+  require(pulled_text(run) != "<none>", label + ": the newest output never arrived");
+  require_text_run_works(run, label);
+}
+
 } // namespace
 
 RUN_TEST("unit_run_pending_push_regression_test", ([] {
@@ -863,4 +1049,8 @@ RUN_TEST("unit_run_pending_push_regression_test", ([] {
            stage_instances_count_each_pull();
            failed_stage_reports_own_error();
            unnumbered_outputs();
+           size_change_single();
+           size_change_named();
+           size_change_stage();
+           latest_sink_by_number();
          }));

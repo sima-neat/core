@@ -197,8 +197,10 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   PullStatus pull_named_output(std::string_view output_name, int timeout_ms, Sample& out,
                                PullError* err = nullptr);
   // A default-route item left this Run without run() returning it: the app pulled its output
-  // (`pulled`), or Core dropped the input or its output. `item` is null for an input that has no
-  // number yet. Settles one push() or, for a pull, one output a timed-out run() owes (RunPull.cpp).
+  // (`pulled`), or Core dropped the input or its output. `item` is null when the departing input's
+  // number is not known (a queued input before numbering, or a frame InputStream discarded during
+  // a format change). Settles one push() or, for a pull, one output a timed-out run() owes
+  // (RunPull.cpp).
   // Drop sites must call it before the output that replaces the dropped one can be pulled.
   void settle_departed_item(const Sample* item, bool pulled);
   std::optional<Sample> pull_optional(int timeout_ms = -1);
@@ -345,10 +347,13 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   };
   RunMark last_run_mark; // Only the thread that calls run() reads or writes it.
   // Set by Run::Run: only a core behind a public Run settles pushes. Graph segment children and
-  // GraphRun cores never do; a child that ends at its graph's default Output forwards its
-  // output-queue drops to that graph's core.
+  // GraphRun cores never do; a child that takes its graph's default input or ends at its default
+  // Output forwards its input evictions, format-change discards and output-queue drops to that
+  // graph's core.
   std::atomic<bool> owned_by_run{false};
-  // Set by ensure_graph_pipeline_built on the new child before it is published.
+  // Set by ensure_graph_pipeline_built, before the child is published, on a child that takes the
+  // graph's default input or ends at its default Output: that child's input evictions,
+  // format-change discards and output-queue drops settle on the graph's core.
   std::weak_ptr<RunCore> default_output_owner;
   std::optional<PullError> terminal_error_detail;
   std::string diag_sysinfo;

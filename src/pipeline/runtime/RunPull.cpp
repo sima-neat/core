@@ -757,8 +757,8 @@ std::string default_output_name(const runtime::RunCore& core) {
 void runtime::RunCore::settle_departed_item(const Sample* item, bool pulled) {
   if (!owned_by_run.load(std::memory_order_relaxed)) {
     // No push tally on graph segment children and GraphRun cores. A pull still settles an owed
-    // run() output, as on every core; a drop goes to the graph whose default Output this
-    // segment ends at.
+    // run() output, as on every core; a drop goes to the graph Run when this segment takes its
+    // default input or ends at its default Output.
     if (pulled) {
       (void)settle_owed_run_output(*this);
     } else if (const auto owner = default_output_owner.lock()) {
