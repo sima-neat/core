@@ -24,6 +24,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <initializer_list>
 #include <memory>
 #include <string>
@@ -88,7 +89,7 @@ constexpr const char* kH264Caps =
 // prerolled, so every caps event has passed the element that will report the error.
 PipelinePtr run_until_prerolled(const std::string& launch,
                                 std::initializer_list<const char*> sources = {"src"},
-                                void (*before_start)(GstElement*) = nullptr) {
+                                const std::function<void(GstElement*)>& before_start = {}) {
   GError* error = nullptr;
   PipelinePtr pipeline(gst_parse_launch(launch.c_str(), &error));
   const std::string parse_error = error ? error->message : "";
@@ -206,11 +207,22 @@ void require_upstream_caps_diagnostics() {
                   missing_rate.find("Configure both stages to use compatible formats"),
           "the frame-rate advice should be the first action:\n" + missing_rate);
 
-  // A 0/1 rate gets the definite advice. Without the field, a decoder with its own configured
-  // rate may refuse the caps for another reason, so the advice is qualified.
+  // Only Neat's decoder is known to refuse 0/1, so only its refusal gets the definite advice.
+  // Another decoder, or a missing field, may be refused for another reason: qualified advice.
   constexpr const char* kQualified = "If your decoder requires a frame rate";
-  require(missing_rate.find(kQualified) == std::string::npos,
-          "a 0/1 rate should get the definite advice:\n" + missing_rate);
+  require_contains(missing_rate, kQualified,
+                   "another decoder refusing 0/1 should get the qualified advice");
+  {
+    PipelinePtr pipeline =
+        run_until_prerolled("appsrc name=src format=time caps=\"" + std::string(kH264Caps) +
+                            ",framerate=0/1\" ! " + kTestDecoder + " name=dec ! fakesink");
+    RawGstError raw = parse_caps_refusal(pipeline.get(), "dec");
+    raw.factory_name = "neatdecoder";
+    const std::string neat = render_diagnostic_body(classify_gst_error(raw), false);
+    require_contains(neat, kAdvice, "the Neat decoder refusing 0/1 should be told the rate");
+    require(neat.find(kQualified) == std::string::npos,
+            "the Neat decoder refusing 0/1 should get the definite advice:\n" + neat);
+  }
   for (const std::string& absent :
        {std::string(kH264Caps), std::string("video/x-h265,stream-format=byte-stream,"
                                             "alignment=au,width=64,height=64")}) {
@@ -311,6 +323,37 @@ void require_upstream_caps_diagnostics() {
   }
 
   {
+    // A decoder that reports the caps it refused is classified on those caps, given as caps
+    // or as caps text, not on the pad's.
+    PipelinePtr pipeline =
+        run_until_prerolled("appsrc name=src format=time caps=\"" + std::string(kH264Caps) +
+                            ",framerate=30/1\" ! " + kTestDecoder + " name=dec ! fakesink");
+    const std::string no_rate = std::string(kH264Caps) + ",framerate=0/1";
+    GstCaps* reported = gst_caps_from_string(no_rate.c_str());
+    for (GstStructure* details :
+         {gst_structure_new("details", "input-caps", G_TYPE_STRING, no_rate.c_str(), nullptr),
+          gst_structure_new("details", "upstream-caps", GST_TYPE_CAPS, reported, nullptr)}) {
+      const std::string text = render_diagnostic_body(
+          classify_gst_error(parse_caps_refusal(pipeline.get(), "dec", details)), false);
+      require_contains(text, kAdvice, "reported caps without a rate should get the advice");
+    }
+    gst_caps_unref(reported);
+  }
+  {
+    PipelinePtr pipeline =
+        run_until_prerolled("appsrc name=src format=time caps=\"" + std::string(kH264Caps) +
+                            ",framerate=0/1\" ! " + kTestDecoder + " name=dec ! fakesink");
+    const std::string with_rate = std::string(kH264Caps) + ",framerate=30/1";
+    const std::string text = render_diagnostic_body(
+        classify_gst_error(parse_caps_refusal(
+            pipeline.get(), "dec",
+            gst_structure_new("details", "input-caps", G_TYPE_STRING, with_rate.c_str(), nullptr))),
+        false);
+    require(text.find(kAdvice) == std::string::npos,
+            "reported caps with a rate must not get the advice:\n" + text);
+  }
+
+  {
     // An element with two sink pads has no single upstream: no caps and no advice.
     PipelinePtr pipeline = run_until_prerolled(
         "funnel name=dec ! fakesink appsrc name=a format=time caps=\"" + std::string(kH264Caps) +
@@ -379,16 +422,14 @@ void require_repaired_rate_gets_no_advice(const char* fixup_element,
                                           void (*attach_fixup)(GstElement*)) {
   using namespace simaai::neat::pipeline_internal;
   g_decoder_caps_events.store(0);
-  static void (*attach)(GstElement*) = nullptr;
-  attach = attach_fixup;
-  PipelinePtr pipeline = run_until_prerolled(
-      "appsrc name=src format=time caps=\"" + std::string(kH264Caps) +
-          ",framerate=0/1\" ! identity name=" + fixup_element + " ! " + kTestDecoder +
-          " name=dec ! fakesink",
-      {"src"}, +[](GstElement* p) {
-        attach(p);
-        count_decoder_caps_events(p);
-      });
+  PipelinePtr pipeline =
+      run_until_prerolled("appsrc name=src format=time caps=\"" + std::string(kH264Caps) +
+                              ",framerate=0/1\" ! identity name=" + fixup_element + " ! " +
+                              kTestDecoder + " name=dec ! fakesink",
+                          {"src"}, [attach_fixup](GstElement* p) {
+                            attach_fixup(p);
+                            count_decoder_caps_events(p);
+                          });
   require(g_decoder_caps_events.load() == 1,
           std::string(fixup_element) + ": the repaired caps should reach the decoder once, got " +
               std::to_string(g_decoder_caps_events.load()));

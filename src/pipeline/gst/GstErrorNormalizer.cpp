@@ -668,6 +668,19 @@ RawGstError::MissingRate video_caps_without_rate(const GstCaps* caps) {
              : MissingRate::none;
 }
 
+// The caps a plugin reported for the input it refused, as caps or caps text, read from its
+// structured details before any display truncation.
+GstCaps* reported_input_caps(const GstStructure* details) {
+  for (const char* name : {"input-caps", "input_caps", "upstream-caps"}) {
+    const GValue* value = details ? gst_structure_get_value(details, name) : nullptr;
+    if (value && GST_VALUE_HOLDS_CAPS(value) && gst_value_get_caps(value))
+      return gst_caps_copy(gst_value_get_caps(value));
+    if (value && G_VALUE_HOLDS_STRING(value) && g_value_get_string(value))
+      return gst_caps_from_string(g_value_get_string(value));
+  }
+  return nullptr;
+}
+
 bool safe_production_reason(const std::string& reason) {
   if (reason.empty() || reason.size() > 240 || reason.find_first_of("\r\n=") != std::string::npos)
     return false;
@@ -1219,11 +1232,13 @@ NormalizedDiagnostic media_caps(RawGstError raw) {
       "Configure both stages to use compatible formats, resolutions, and frame rates.",
       "Insert the appropriate video conversion, scaling, or rate-conversion stage.",
   };
-  if (out.raw.decoder_input_rate_missing == RawGstError::MissingRate::zero) {
+  // Only Neat's decoder is known to refuse 0/1; another decoder may refuse for another reason.
+  if (out.raw.decoder_input_rate_missing == RawGstError::MissingRate::zero &&
+      out.raw.factory_name == "neatdecoder") {
     out.actions.insert(out.actions.begin(),
                        "The stream declares no frame rate. Set source_fps on the input group, or "
                        "add EncodedCapsFixup with fallback_fps in front of the decoder.");
-  } else if (out.raw.decoder_input_rate_missing == RawGstError::MissingRate::absent) {
+  } else if (out.raw.decoder_input_rate_missing != RawGstError::MissingRate::none) {
     out.actions.insert(out.actions.begin(),
                        "The stream declares no frame rate. If your decoder requires a frame rate, "
                        "set source_fps on the input group, or add EncodedCapsFixup with "
@@ -1393,6 +1408,7 @@ RawGstError parse_gst_error_message(GstMessage* message) {
   g_free(debug);
 
   const GstStructure* details = nullptr;
+  const GstStructure* supported = nullptr;
   gst_message_parse_error_details(message, &details);
   if (details) {
     // The named Neat wire format is versioned. Unknown or unversioned payloads from that
@@ -1407,6 +1423,7 @@ RawGstError parse_gst_error_message(GstMessage* message) {
         !versioned_neat_details ||
         (gst_structure_get_uint(details, "neat-schema-version", &schema_version) &&
          schema_version == kSupportedNeatErrorSchemaVersion);
+    supported = supported_details ? details : nullptr;
     const int fields = supported_details ? gst_structure_n_fields(details) : 0;
     for (int i = 0; i < fields; ++i) {
       const char* name = gst_structure_nth_field_name(details, i);
@@ -1420,15 +1437,16 @@ RawGstError parse_gst_error_message(GstMessage* message) {
     }
   }
 
-  // After the plugin's details, so that caps it reported itself win. Read while the bus is
-  // drained: the pad still holds the caps that were offered to the failing element.
-  if (GST_MESSAGE_SRC(message) && GST_IS_ELEMENT(GST_MESSAGE_SRC(message)) &&
-      !find_detail(out, {"input-caps", "input_caps", "upstream-caps"}).has_value()) {
+  // Caps the plugin reported itself win. Otherwise read them while the bus is drained: the pad
+  // still holds the caps that were offered to the failing element.
+  if (GST_MESSAGE_SRC(message) && GST_IS_ELEMENT(GST_MESSAGE_SRC(message))) {
     GstElement* element = GST_ELEMENT(GST_MESSAGE_SRC(message));
-    if (GstCaps* caps = upstream_peer_caps(element)) {
+    const bool reported =
+        find_detail(out, {"input-caps", "input_caps", "upstream-caps"}).has_value();
+    if (GstCaps* caps = reported ? reported_input_caps(supported) : upstream_peer_caps(element)) {
       if (is_decoder(gst_element_get_factory(element)))
         out.decoder_input_rate_missing = video_caps_without_rate(caps);
-      std::string summary = caps_summary(caps);
+      std::string summary = reported ? std::string() : caps_summary(caps);
       if (!summary.empty())
         out.details.insert_or_assign("upstream-caps", std::move(summary));
       gst_caps_unref(caps);
