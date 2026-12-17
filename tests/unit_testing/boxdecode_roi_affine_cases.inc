@@ -35,11 +35,8 @@ RoiFrame full_stretch() {
   frame.affine = {2., 0., 0., 0., 1.125, 0.};
   return frame;
 }
-test::GstBufferOwner roi_carrier(const RoiFrame& frame) {
-  namespace tr = simaai::gst;
-  test::GstBufferOwner buffer(gst_buffer_new_allocate(nullptr, 4, nullptr));
-  simaai::neat::test_support::attach_compact_frame_carrier(buffer.get());
-  tr::TensorBufferPreprocessFacts facts;
+simaai::gst::TensorBufferPreprocessFacts roi_facts(const RoiFrame& frame) {
+  simaai::gst::TensorBufferPreprocessFacts facts;
   facts.original_width = frame.original_width;
   facts.original_height = frame.original_height;
   facts.resized_width = facts.resized_height = frame.canvas;
@@ -61,9 +58,28 @@ test::GstBufferOwner roi_carrier(const RoiFrame& frame) {
   }
   facts.resize_mode = frame.mode;
   facts.color_in = facts.color_out = "RGB";
+  return facts;
+}
+// Compact frame facts, or (legacy) the same facts as the GstSimaMeta serializer writes them.
+test::GstBufferOwner roi_carrier(const RoiFrame& frame, bool legacy = false) {
+  namespace tr = simaai::gst;
+  if (legacy) {
+    if (!gst_meta_get_info("GstSimaMeta")) {
+      const gchar* tags[] = {nullptr};
+      require(gst_meta_register_custom("GstSimaMeta", tags, nullptr, nullptr, nullptr),
+              "GstSimaMeta registration failed");
+    }
+    test::GstBufferOwner buffer(gst_buffer_new());
+    auto* meta =
+        gst_custom_meta_get_structure(gst_buffer_add_custom_meta(buffer.get(), "GstSimaMeta"));
+    tr::tensor_buffer_write_preprocess_facts(meta, roi_facts(frame), true);
+    return buffer;
+  }
+  test::GstBufferOwner buffer(gst_buffer_new_allocate(nullptr, 4, nullptr));
+  simaai::neat::test_support::attach_compact_frame_carrier(buffer.get());
   std::string error;
   tr::TensorBufferFrameMetadata metadata;
-  metadata.preprocess = tr::tensor_buffer_freeze_preprocess_facts(std::move(facts), &error);
+  metadata.preprocess = tr::tensor_buffer_freeze_preprocess_facts(roi_facts(frame), &error);
   require(bool(metadata.preprocess), error.c_str());
   require(tr::tensor_buffer_attach_frame_metadata(buffer.get(), std::move(metadata), &error),
           error.c_str());
@@ -143,12 +159,18 @@ bool is_error(const c::Result<c::PreparedSelection>& result, const char* fragmen
 }
 struct RoiBox {
   std::int32_t count = 0, x = 0, y = 0, w = 0, h = 0;
-  bool operator==(const RoiBox&) const = default;
+  // The first row's score and class, checked only where a test names them.
+  float score = 0.f;
+  std::int32_t label = -1;
+  bool operator==(const RoiBox& other) const {
+    return count == other.count && x == other.x && y == other.y && w == other.w && h == other.h;
+  }
 };
 // Runs the selected numerical operation on `fill`ed heads and reads the first published box.
+// `auxiliary` receives the numerical member's last output: masks or keypoints.
 RoiBox execute_roi(RoiRun& run, const c::PreparedSelection& selected,
                    const std::function<void(std::vector<std::shared_ptr<HostStorage>>&)>& fill,
-                   std::vector<std::uint8_t>* masks = nullptr) {
+                   std::vector<std::uint8_t>* auxiliary = nullptr) {
   const auto description = inspect(selected.executable());
   std::vector<std::shared_ptr<HostStorage>> inputs, outputs;
   std::vector<c::ConstBytes> in, publication_inputs;
@@ -168,9 +190,9 @@ RoiBox execute_roi(RoiRun& run, const c::PreparedSelection& selected,
   const auto& wire_operation = run.recipe->members.back().executable;
   // Direct masks (YOLO26) are not publication inputs.
   publication_inputs.resize(inspect(wire_operation).input_requirements().size());
-  if (masks) {
+  if (auxiliary) {
     const auto* raw = static_cast<const std::uint8_t*>(outputs.back()->memory.get());
-    masks->assign(raw, raw + outputs.back()->size);
+    auxiliary->assign(raw, raw + outputs.back()->size);
   }
   test::OperationProbe publisher;
   require(!publisher.prepare(wire_operation), "BoxDecode publication preparation failed");
@@ -187,6 +209,8 @@ RoiBox execute_roi(RoiRun& run, const c::PreparedSelection& selected,
     box.y = wire.read<std::int32_t>(8);
     box.w = wire.read<std::int32_t>(12);
     box.h = wire.read<std::int32_t>(16);
+    box.score = wire.read<float>(20);
+    box.label = wire.read<std::int32_t>(24);
   }
   return box;
 }
@@ -308,7 +332,7 @@ void roi_no_transform_profiles() {
   require(rejected, "RCNN: a requested Crop was not refused");
 }
 
-// A ROI frame whose model-to-source scale is not 1: ROI 100,50,320,180 letterboxed into 640x640
+// An ROI frame whose model-to-source scale is not 1: ROI 100,50,320,180 letterboxed into 640x640
 // (x2, pad top 140): source = model * 0.5 + (100, -20).
 RoiFrame roi_half_letterbox() {
   RoiFrame frame;
@@ -316,92 +340,283 @@ RoiFrame roi_half_letterbox() {
   frame.affine = {.5, 0., 100., 0., .5, -20.};
   return frame;
 }
-// Pose and segmentation (Kernels with the transform for them): the box moves with the ROI affine.
-// Oracle: the whole frame (scale 2, pad top 140) decodes the same model-space box, so its model
-// box is ((x), (y + 280)) / 2 and every ROI frame must report model * scale + offset. Masks stay in
-// model space: they are byte-identical for every frame.
-void roi_pose_seg_known_point() {
-  struct Case {
-    BoxDecodeType type;
-    CompiledBoxDecodeContract heads;
-    bool masks;
-  };
-  std::vector<Case> cases;
-  {
-    auto s = source(BoxDecodeType::YoloV26Pose, 1);
-    for (int n : {80, 40, 20}) {
-      input(s, n, n, 4, "FP32");
-      input(s, n, n, 1, "FP32");
-      input(s, n, n, 51, "FP32");
-    }
-    cases.push_back({BoxDecodeType::YoloV26Pose, roi_heads(std::move(s)), false});
-  }
-  {
-    auto s = source(BoxDecodeType::YoloV26Seg, 1);
+// Producer Crop of the whole 1280x720 source into 640x640: source = model * 1.125 + (280, 0).
+RoiFrame full_crop() {
+  RoiFrame frame = full_stretch();
+  frame.mode = "crop";
+  frame.affine = {1.125, 0., 280., 0., 1.125, 0.};
+  return frame;
+}
+// YOLO pose and segmentation heads with one detection on the first level (stride 8) at row 40,
+// column 40: the box spans model pixels 316..332 on both axes. YOLO26 regresses distances (1 = one
+// stride); YOLOv8 (DFL) puts each side's distribution on bin 1.
+CompiledBoxDecodeContract known_point_heads(BoxDecodeType type) {
+  const bool pose = type == BoxDecodeType::YoloV26Pose || type == BoxDecodeType::YoloV8Pose;
+  const bool seg = type == BoxDecodeType::YoloV26Seg || type == BoxDecodeType::YoloV8Seg;
+  const bool dfl = type == BoxDecodeType::YoloV8Pose || type == BoxDecodeType::YoloV8Seg;
+  auto s = source(type, 1);
+  if (seg)
     s.payload.nms_iou_threshold = 0.;
-    for (int n : {80, 40, 20}) {
-      input(s, n, n, 4, "FP32");
-      input(s, n, n, 1, "FP32");
-      input(s, n, n, 32, "FP32");
-    }
-    input(s, 160, 160, 32, "FP32");
-    cases.push_back({BoxDecodeType::YoloV26Seg, roi_heads(std::move(s)), true});
+  for (int n : {80, 40, 20}) {
+    input(s, n, n, dfl ? 64 : 4, "FP32");
+    input(s, n, n, 1, "FP32");
+    if (pose || seg)
+      input(s, n, n, pose ? 51 : 32, "FP32");
   }
-  const BoxDecodeGeometryOptions geometry{640, 640, 0, 0, ResizeMode::Letterbox};
-  for (auto& item : cases) {
-    const std::string token = box_decode_type_token(item.type);
-    const bool masks = item.masks;
-    auto run = admit_roi(item.heads, ResizeMode::Letterbox, geometry);
-    const auto fill = [masks](std::vector<std::shared_ptr<HostStorage>>& inputs) {
-      for (int port : {1, 4, 7})
-        for (std::size_t i = 0; i < inputs[port]->size / 4; ++i)
-          inputs[port]->set_float(i, -80.f);
-      // The first level's anchor at row 40, column 40 centers on model pixel (324, 324).
-      constexpr std::size_t anchor = 40 * 80 + 40;
-      for (int coordinate = 0; coordinate < 4; ++coordinate)
-        inputs[0]->set_float(anchor * 4 + coordinate, 1.f);
-      inputs[1]->set_float(anchor, 2.f);
-      if (masks) {
-        inputs[2]->set_float(anchor * 32, 1.f);
-        for (std::size_t pixel = 0; pixel < 160 * 160; ++pixel)
-          inputs.back()->set_float(pixel * 32, 1.f);
+  if (seg)
+    input(s, 160, 160, 32, "FP32");
+  return roi_heads(std::move(s));
+}
+// Model-space keypoints of the detection: two interior points and one beyond each source edge in
+// every frame below; the other slots repeat the first. Each slot has its own confidence.
+constexpr std::array<std::array<double, 2>, 6> kKeypoints{
+    {{320., 320.}, {336., 304.}, {-500., 320.}, {2500., 320.}, {320., -400.}, {320., 1600.}}};
+std::array<double, 2> known_keypoint(int slot) {
+  return kKeypoints[std::size_t(slot) < kKeypoints.size() ? std::size_t(slot) : 0];
+}
+float keypoint_confidence(int slot) {
+  return .05f + .05f * float(slot);
+}
+void fill_known_point(BoxDecodeType type, std::vector<std::shared_ptr<HostStorage>>& inputs) {
+  const bool pose = type == BoxDecodeType::YoloV26Pose || type == BoxDecodeType::YoloV8Pose;
+  const bool dfl = type == BoxDecodeType::YoloV8Pose || type == BoxDecodeType::YoloV8Seg;
+  const int ports = type == BoxDecodeType::YoloV26 ? 2 : 3;
+  for (int port : {1, 1 + ports, 1 + 2 * ports})
+    for (std::size_t i = 0; i < inputs[port]->size / 4; ++i)
+      inputs[port]->set_float(i, -80.f);
+  constexpr std::size_t anchor = 40 * 80 + 40;
+  if (dfl)
+    for (int bin = 0; bin < 64; ++bin)
+      inputs[0]->set_float(anchor * 64 + bin, bin % 16 == 1 ? 20.f : 0.f);
+  else
+    for (int side = 0; side < 4; ++side)
+      inputs[0]->set_float(anchor * 4 + side, 1.f);
+  inputs[1]->set_float(anchor, 2.f);
+  if (type == BoxDecodeType::YoloV26)
+    return;
+  if (pose) {
+    // YOLO26: model = (column + 0.5 + raw) * stride; YOLOv8: model = (column + 2 raw) * stride.
+    for (int slot = 0; slot < 17; ++slot) {
+      const auto point = known_keypoint(slot);
+      for (int axis = 0; axis < 2; ++axis) {
+        const double cells = point[axis] / 8.;
+        inputs[2]->set_float(anchor * 51 + slot * 3 + axis,
+                             float(dfl ? (cells - 40.) / 2. : cells - 40.5));
       }
-    };
-    std::vector<std::uint8_t> whole_masks, first_masks, second_masks;
-    const auto decode = [&](const RoiFrame& frame, std::vector<std::uint8_t>* out) {
+      const float confidence = keypoint_confidence(slot);
+      inputs[2]->set_float(anchor * 51 + slot * 3 + 2, std::log(confidence / (1.f - confidence)));
+    }
+    return;
+  }
+  // Mask coefficient 1 on prototype channel 0, which is foreground only left of grid column 81
+  // and above grid row 82: inside the box's cells 79..82 that leaves columns 79-80, rows 79-81.
+  inputs[2]->set_float(anchor * 32, 1.f);
+  for (std::size_t y = 0; y < 160; ++y)
+    for (std::size_t x = 0; x < 160; ++x)
+      inputs.back()->set_float((y * 160 + x) * 32, x < 81 && y < 82 ? 80.f : -80.f);
+}
+// Boxes and keypoints in source pixels: source = model * scale + offset, keypoints rounded and
+// clamped to the image, confidences unchanged. Masks stay on the model grid.
+void roi_pose_seg_known_point() {
+  for (const auto type : {BoxDecodeType::YoloV26Pose, BoxDecodeType::YoloV8Pose,
+                          BoxDecodeType::YoloV26Seg, BoxDecodeType::YoloV8Seg}) {
+    const std::string token = box_decode_type_token(type);
+    const bool pose = type == BoxDecodeType::YoloV26Pose || type == BoxDecodeType::YoloV8Pose;
+    const auto heads = known_point_heads(type);
+    const auto check_frame = [&](RoiRun& run, const RoiFrame& frame, const char* name) {
       auto carrier = roi_carrier(frame);
-      auto selected = select_frame(*run, carrier.get());
-      require(
-          std::holds_alternative<c::PreparedSelection>(selected),
-          (token + ": an ROI frame was refused although the kernel takes the transform").c_str());
-      return execute_roi(*run, std::get<c::PreparedSelection>(selected), fill, out);
-    };
-    const auto whole = decode(full_letterbox(), &whole_masks);
-    require(whole.count == 1 && whole.w > 0 && whole.h > 0,
-            (token + ": the whole frame did not decode one box").c_str());
-    const auto model = [&](int whole_value, int offset) { return (whole_value + offset) / 2.; };
-    const auto near = [&](const RoiBox& got, double sx, double sy, double ox, double oy) {
-      const double want[4] = {model(whole.x, 0) * sx + ox, model(whole.y, 280) * sy + oy,
-                              model(whole.w, 0) * sx, model(whole.h, 0) * sy};
-      const std::int32_t have[4] = {got.x, got.y, got.w, got.h};
+      auto selected = select_frame(run, carrier.get());
+      if (const auto* error = std::get_if<c::Error>(&selected))
+        throw std::runtime_error(token + " " + name + ": refused: " + error->message);
+      std::vector<std::uint8_t> auxiliary;
+      const auto box = execute_roi(
+          run, std::get<c::PreparedSelection>(selected),
+          [type](auto& inputs) { fill_known_point(type, inputs); }, &auxiliary);
+      const double sx = frame.affine[0], sy = frame.affine[4], ox = frame.affine[2],
+                   oy = frame.affine[5];
+      const std::string where = token + " " + name + ": ";
+      const double want[4] = {316. * sx + ox, 316. * sy + oy, 16. * sx, 16. * sy};
+      const std::int32_t have[4] = {box.x, box.y, box.w, box.h};
+      require(box.count == 1, (where + "expected one detection").c_str());
       for (int i = 0; i < 4; ++i)
-        if (got.count != 1 || std::abs(have[i] - want[i]) > 2.5)
-          throw std::runtime_error(token + ": ROI box " + std::to_string(i) + " is " +
+        if (std::abs(have[i] - want[i]) > 1.)
+          throw std::runtime_error(where + "box " + std::to_string(i) + " is " +
                                    std::to_string(have[i]) + ", expected " +
                                    std::to_string(want[i]));
+      if (pose) {
+        require(auxiliary.size() >= 51 * sizeof(float), (where + "no keypoints").c_str());
+        const double limit[2] = {double(frame.original_width), double(frame.original_height)};
+        for (int slot = 0; slot < 17; ++slot) {
+          float got[3];
+          std::memcpy(got, auxiliary.data() + slot * 3 * sizeof(float), sizeof(got));
+          const auto point = known_keypoint(slot);
+          for (int axis = 0; axis < 2; ++axis) {
+            const double mapped = point[axis] * (axis ? sy : sx) + (axis ? oy : ox);
+            const double expected = std::clamp(std::round(mapped), 0., limit[axis]);
+            if (got[axis] != float(expected))
+              throw std::runtime_error(where + "keypoint " + std::to_string(slot) + " axis " +
+                                       std::to_string(axis) + " is " + std::to_string(got[axis]) +
+                                       ", expected " + std::to_string(expected));
+          }
+          if (std::abs(got[2] - keypoint_confidence(slot)) > 1e-5f)
+            throw std::runtime_error(where + "keypoint " + std::to_string(slot) +
+                                     " confidence changed to " + std::to_string(got[2]));
+        }
+        return;
+      }
+      require(auxiliary.size() >= 160 * 160, (where + "no mask").c_str());
+      for (std::size_t y = 0; y < 160; ++y)
+        for (std::size_t x = 0; x < 160; ++x) {
+          const bool foreground = x >= 79 && x <= 80 && y >= 79 && y <= 81;
+          if (auxiliary[y * 160 + x] != (foreground ? 255 : 0))
+            throw std::runtime_error(where + "mask cell (" + std::to_string(x) + "," +
+                                     std::to_string(y) + ") is " +
+                                     std::to_string(auxiliary[y * 160 + x]));
+        }
     };
+    const BoxDecodeGeometryOptions letterbox{640, 640, 0, 0, ResizeMode::Letterbox};
+    auto run = admit_roi(heads, ResizeMode::Letterbox, letterbox);
     auto top_left = full_letterbox();
     top_left.placed[1] = 0;
     top_left.affine[5] = 0.;
-    near(decode(top_left, nullptr), 2., 2., 0., 0.);
-    near(decode(roi_letterbox(), &first_masks), 1., 1., 400., 60.);
-    near(decode(roi_half_letterbox(), &second_masks), .5, .5, 100., -20.);
-    if (masks) {
-      require(std::any_of(whole_masks.begin(), whole_masks.end(), [](auto v) { return v != 0; }),
-              (token + ": the mask fixture decoded an empty mask").c_str());
-      require(whole_masks == first_masks && whole_masks == second_masks,
-              (token + ": masks changed with the ROI; they stay in model space").c_str());
+    check_frame(*run, full_letterbox(), "whole frame");
+    check_frame(*run, top_left, "top-left letterbox");
+    check_frame(*run, roi_letterbox(), "ROI");
+    check_frame(*run, roi_half_letterbox(), "half-scale ROI");
+    check_frame(*run, full_letterbox(), "whole frame again");
+    check_frame(*admit_roi(heads, ResizeMode::Crop, letterbox), full_crop(), "whole-frame crop");
+    // These profiles decode a letterbox geometry: a requested Stretch fails at build, and a
+    // stretched frame behind a letterbox decoder fails instead of decoding.
+    bool refused = false;
+    try {
+      const BoxDecodeGeometryOptions stretch{640, 640, 0, 0, ResizeMode::Stretch};
+      (void)admit_roi(heads, ResizeMode::Stretch, stretch, ResizeMode::Stretch);
+    } catch (const std::invalid_argument&) {
+      refused = true;
     }
+    require(refused, (token + ": a requested Stretch was admitted").c_str());
+    require(is_error(select_frame(*run, roi_carrier(roi_stretch()).get()), "resize mode differs"),
+            (token + ": a stretched frame decoded as a letterbox").c_str());
+  }
+}
+
+// An external producer without a Core Preproc letterboxes into 640x640 and publishes dimensions
+// and pads; it may leave PreprocessRuntimeMeta's affine at its default identity.
+PreprocessRuntimeMeta external_letterbox(int width, int height, int top, double scale) {
+  PreprocessRuntimeMeta meta;
+  meta.original_width = width;
+  meta.original_height = height;
+  meta.resized_width = meta.scaled_width = 640;
+  meta.resized_height = meta.scaled_height = 360;
+  meta.pad_top = top;
+  meta.pad_bottom = 280 - top;
+  meta.resize_mode = "letterbox";
+  meta.color_in = meta.color_out = "RGB";
+  if (scale != 1.) {
+    meta.affine_m00 = meta.affine_m11 = meta.affine_scale_x = meta.affine_scale_y = scale;
+    meta.affine_m12 = meta.affine_offset_y = -top * scale;
+  }
+  return meta;
+}
+// Admission seeded only by graph ingress (no upstream Preproc contract).
+std::unique_ptr<RoiRun>
+admit_ingress(const CompiledBoxDecodeContract& heads, const PreprocessRuntimeMeta& seed,
+              const BoxDecodeGeometryOptions& geometry = {640, 640, 0, 0, ResizeMode::Letterbox}) {
+  auto producer = std::make_shared<CompiledNodeContract>();
+  producer->logical_stage_id = "roi_head_producer";
+  producer->kernel.emplace();
+  producer->kernel->runtime_contract.physical_outputs = heads.runtime_contract.physical_inputs;
+  ContractCompileInput context;
+  context.immediate_upstream = producer.get();
+  auto image = Tensor::from_vector(std::vector<std::uint8_t>(12), {2, 2, 3}, TensorMemory::CPU);
+  image.layout = TensorLayout::HWC;
+  image.semantic.preprocess = seed;
+  context.ingress.ingress_sample = sample_from_tensors({image});
+  auto admitted = compile_boxdecode_kernel(heads, context, geometry);
+  auto run = std::make_unique<RoiRun>();
+  run->recipe = admitted.recipe;
+  require(run->recipe->resolver_factories.size() == 1,
+          "an ingress-seeded BoxDecode must install its per-frame geometry resolver");
+  require(!run->executor.prepare(run->recipe->members[0].executable),
+          "cold BoxDecode preparation failed");
+  run->resolve = run->recipe->resolver_factories.front().instantiate();
+  return run;
+}
+// A default identity affine next to an off-center letterbox is no transform: decoding it would
+// report model pixels as source pixels. Refused at admission and per frame, in both metadata
+// formats; an explicit affine and a genuine unscaled source at the origin keep decoding.
+void roi_seeded_placement() {
+  RoiFrame centered_default = full_letterbox();
+  centered_default.affine = {1., 0., 0., 0., 1., 0.};
+  RoiFrame top_left = full_letterbox();
+  top_left.placed = {0, 0, 640, 360};
+  top_left.affine = {2., 0., 0., 0., 2., 0.};
+  RoiFrame top_left_default = top_left;
+  top_left_default.affine = centered_default.affine;
+  RoiFrame genuine = top_left_default;
+  genuine.original_width = 640;
+  genuine.original_height = 360;
+  genuine.primary = {0, 0, 640, 360};
+  for (const auto type : {BoxDecodeType::YoloV26Pose, BoxDecodeType::YoloV26}) {
+    const std::string token = box_decode_type_token(type);
+    const auto heads = known_point_heads(type);
+    bool refused = false;
+    try {
+      (void)admit_ingress(heads, external_letterbox(1280, 720, 0, 1.));
+    } catch (const std::invalid_argument& error) {
+      refused = std::string_view(error.what()).find("off-center letterbox") != std::string::npos;
+    }
+    require(refused, (token + ": a default identity seeded an off-center letterbox").c_str());
+    const std::array<std::pair<const char*, PreprocessRuntimeMeta>, 3> seeds{
+        {{"top-left seed", external_letterbox(1280, 720, 0, 2.)},
+         {"genuine identity seed", external_letterbox(640, 360, 0, 1.)},
+         {"centered seed", external_letterbox(1280, 720, 140, 1.)}}};
+    for (const auto& [seed_name, seed] : seeds) {
+      auto run = admit_ingress(heads, seed);
+      for (const bool legacy : {false, true}) {
+        const std::string where =
+            token + " " + seed_name + (legacy ? " (GstSimaMeta)" : " (compact)") + ": ";
+        const auto decode = [&](const RoiFrame& frame) {
+          auto selected = select_frame(*run, roi_carrier(frame, legacy).get());
+          if (const auto* error = std::get_if<c::Error>(&selected))
+            throw std::runtime_error(where + error->message);
+          return execute_roi(*run, std::get<c::PreparedSelection>(selected),
+                             [type](auto& inputs) { fill_known_point(type, inputs); });
+        };
+        expect_box(decode(full_letterbox()), {1, 632, 352, 32, 32},
+                   (where + "centered frame").c_str());
+        expect_box(decode(centered_default), {1, 632, 352, 32, 32},
+                   (where + "centered frame with the default identity").c_str());
+        require(is_error(select_frame(*run, roi_carrier(top_left_default, legacy).get()),
+                         "off-center letterbox"),
+                (where + "a default identity decoded a top-left letterbox").c_str());
+        expect_box(decode(top_left), {1, 632, 632, 32, 32}, (where + "top-left affine").c_str());
+        expect_box(decode(genuine), {1, 316, 316, 16, 16}, (where + "genuine identity").c_str());
+      }
+    }
+  }
+}
+
+// An ingress Crop seed only prepares the kernel. With explicit original dimensions, a later frame
+// without preprocess metadata must not decode with the seed's affine.
+void roi_seeded_crop_needs_frame_affine() {
+  for (const auto type : {BoxDecodeType::YoloV26Pose, BoxDecodeType::YoloV26}) {
+    const std::string token = box_decode_type_token(type);
+    PreprocessRuntimeMeta seed;
+    seed.original_width = 1280;
+    seed.original_height = 720;
+    seed.resized_width = seed.resized_height = seed.scaled_width = seed.scaled_height = 640;
+    seed.resize_mode = "crop";
+    seed.color_in = seed.color_out = "RGB";
+    seed.affine_m00 = seed.affine_m11 = seed.affine_scale_x = seed.affine_scale_y = 1.125;
+    seed.affine_m02 = seed.affine_offset_x = 280.;
+    auto run =
+        admit_ingress(known_point_heads(type), seed, {640, 640, 1280, 720, ResizeMode::Crop});
+    require(!is_error(select_frame(*run, roi_carrier(full_crop()).get())),
+            (token + ": a Crop frame with its affine was refused").c_str());
+    test::GstBufferOwner bare(gst_buffer_new());
+    require(is_error(select_frame(*run, bare.get())),
+            (token + ": a Crop frame without metadata reused the seed's affine").c_str());
   }
 }
 
@@ -419,9 +634,7 @@ void roi_auxiliary_variants(CompiledBoxDecodeContract heads) {
   require(select(roi_half_letterbox()) != first && select(roi_letterbox()) == first,
           "auxiliary profile lost its per-frame geometry");
   auto crop = admit_roi(heads, ResizeMode::Crop, geometry);
-  auto frame = full_stretch();
-  frame.mode = "crop";
-  frame.affine = {1.125, 0., 280., 0., 1.125, 0.};
+  auto frame = full_crop();
   require(!is_error(select_frame(*crop, roi_carrier(frame).get())), "producer Crop was refused");
   frame.affine = {};
   require(is_error(select_frame(*crop, roi_carrier(frame).get())), "Crop reused the cold seed");
@@ -454,8 +667,11 @@ void roi_ssd_variants(CompiledBoxDecodeContract heads, int side, int columns, in
     require(std::abs(first.x - 465) <= 2 && std::abs(first.y - 106) <= 2 &&
                 std::abs(first.w - 60) <= 2 && std::abs(first.h - 30) <= 2,
             "SSD-Mobile-300 lost the unequal Stretch scales");
-  expect_box(decode(500, 250), {1, first.x + 400, first.y + 200, first.w, first.h},
+  const auto moved = decode(500, 250);
+  expect_box(moved, {1, first.x + 400, first.y + 200, first.w, first.h},
              "SSD did not follow the stretched ROI");
+  require(moved.label == first.label && moved.score == first.score && first.score > 0.f,
+          "SSD class or score changed with the ROI");
   expect_box(decode(100, 50), first, "SSD kept the second ROI transform");
   geometry.model_to_original = std::array<float, 4>{2.f, 1.f, 100.f, 50.f};
   for (auto mode : {ResizeMode::Crop, ResizeMode::Letterbox}) {
@@ -464,7 +680,8 @@ void roi_ssd_variants(CompiledBoxDecodeContract heads, int side, int columns, in
       (void)prepare_boxdecode_kernel(heads, geometry);
       throw std::runtime_error("an affine bypassed the SSD Stretch requirement");
     } catch (const std::invalid_argument& error) {
-      require(std::string_view(error.what()).find("SSD requires Stretch") != std::string_view::npos,
+      require(std::string_view(error.what()).find("SSD requires ResizeMode::Stretch") !=
+                  std::string_view::npos,
               "SSD resize error did not name Stretch");
     }
   }
@@ -566,5 +783,7 @@ void roi_affine_geometry() {
   roi_detr_stretch();
   roi_no_transform_profiles();
   roi_pose_seg_known_point();
+  roi_seeded_placement();
+  roi_seeded_crop_needs_frame_affine();
   roi_invalid_transform();
 }

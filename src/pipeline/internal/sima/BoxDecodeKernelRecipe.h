@@ -41,6 +41,8 @@ struct BoxDecodeGeometryOptions {
 };
 // Axis-aligned profiles that can consume a producer affine, subject to numerical admission.
 bool boxdecode_supports_axis_aligned_transform(const BoxDecodeStagePayload&);
+// Pose, segmentation and 91-class multiclass SSD: whether the installed kernel takes the affine
+// is known only at admission, which retries a refused transform as a guarded whole-frame decode.
 bool boxdecode_transform_is_kernel_dependent(const BoxDecodeStagePayload&);
 // Segment Anything: the resize each model was trained on (MobileSAM a top-left
 // letterbox, the others a stretch).

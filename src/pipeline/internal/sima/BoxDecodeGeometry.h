@@ -21,6 +21,11 @@ struct BoxDecodeFixedImage {
 // A centered placement can round the odd pixel toward either edge.
 bool boxdecode_pads_off_center(std::int64_t left, std::int64_t right, std::int64_t top,
                                std::int64_t bottom);
+// A default identity affine is no transform unless the placement confirms it (the whole source
+// unscaled at the canvas origin); with no placement to check, only where a fallback is permitted.
+bool boxdecode_identity_absent(const std::array<double, 6>& model_to_original, int original_width,
+                               int original_height, const std::array<std::int64_t, 4>& placed,
+                               bool fallback_permitted);
 // Whether a model-to-original affine maps the scaled image's {x, y, width, height}
 // on the canvas onto the whole original image, to within half a canvas pixel (below
 // the resolution masks are decoded at): the one transform the Segment Anything mask

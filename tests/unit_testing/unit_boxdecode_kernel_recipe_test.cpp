@@ -1353,6 +1353,14 @@ void ssd_multiclass_transform() {
   require(near(wire.read<std::int32_t>(4), 282) && near(wire.read<std::int32_t>(8), 106) &&
               near(wire.read<std::int32_t>(12), 30) && near(wire.read<std::int32_t>(16), 30),
           "multiclass SSD box does not follow the model-to-original transform");
+  // The transform moves the box only: the same logits keep their class and score.
+  const auto plain = ssd_decode_wire(
+      stagesemantics::SsdRecipeId::SsdMobile300V1, {19, 10, 5, 3, 2, 1}, {3, 6, 6, 6, 6, 6},
+      {300, 300, 300, 300, ResizeMode::Stretch}, {{cell * anchors_19 * classes + 1, 5.f}});
+  require(plain.read<std::int32_t>(0) == 1 &&
+              plain.read<std::int32_t>(24) == wire.read<std::int32_t>(24) &&
+              plain.read<float>(20) == wire.read<float>(20),
+          "multiclass SSD class or score changed with the model-to-original transform");
 }
 void ssd_source_policy_execution() {
   using stagesemantics::SsdRecipeId;

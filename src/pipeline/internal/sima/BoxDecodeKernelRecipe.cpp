@@ -514,8 +514,10 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
       geometry.original_height <= 0)
     invalid("model and original image geometry must be resolved");
   if (box_decode_type_is_ssd_family(p.decode_type) && geometry.resize != ResizeMode::Stretch)
-    throw std::invalid_argument("SimaBoxDecode: SSD requires Stretch; resize the selected ROI "
-                                "with ResizeMode::Stretch");
+    throw std::invalid_argument(
+        std::string("SimaBoxDecode: SSD requires ResizeMode::Stretch, not ") +
+        (geometry.resize == ResizeMode::Crop ? "Crop" : "Letterbox") +
+        "; preprocess the whole frame or the selected ROI with ResizeMode::Stretch");
   if (geometry.resize == ResizeMode::Crop && p.decode_type != BoxDecodeType::SuperPoint &&
       !((p.decode_type == BoxDecodeType::YoloXSegPose ||
          box_decode_type_is_oriented(p.decode_type) ||
@@ -1102,7 +1104,8 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
       constexpr std::array<float, 4> identity{1.f, 1.f, 0.f, 0.f};
       bool identity_refused = *geometry.model_to_original == identity;
       if (!identity_refused) {
-        parameters[transform_index].value = k::ParameterArray{1.f, 1.f, 0.f, 0.f};
+        parameters[transform_index].value =
+            k::ParameterArray{identity[0], identity[1], identity[2], identity[3]};
         identity_refused = transform_refused(scheduler::check_kernel(request));
       }
       if (identity_refused) {

@@ -16,6 +16,14 @@ bool boxdecode_pads_off_center(std::int64_t left, std::int64_t right, std::int64
                                std::int64_t bottom) {
   return std::abs(left - right) > 1 || std::abs(top - bottom) > 1;
 }
+bool boxdecode_identity_absent(const std::array<double, 6>& matrix, int original_width,
+                               int original_height, const std::array<std::int64_t, 4>& placed,
+                               bool fallback_permitted) {
+  if (matrix != std::array<double, 6>{1., 0., 0., 0., 1., 0.} ||
+      placed == std::array<std::int64_t, 4>{0, 0, original_width, original_height})
+    return false;
+  return (placed[2] > 0 && placed[3] > 0) || fallback_permitted;
+}
 namespace {
 namespace rt = ::simaai::scheduler::client;
 namespace scheduler = ::simaai::scheduler::client;
@@ -102,20 +110,17 @@ struct Published {
   std::optional<std::int64_t> capacity, valid_rois;
 };
 // One rule for absent, valid and malformed transforms. An all-zero matrix is the compact form of
-// "no affine published"; facts that carry only dimensions serialize a default identity instead.
-// That identity is a real transform only when the placement confirms it: the whole source image
-// sits at the canvas origin (a 640x360 frame at (0, 0) on a 640x640 canvas).
+// "no affine published"; facts that carry only dimensions serialize a default identity instead,
+// which boxdecode_identity_absent() tells from a real one (a 640x360 frame at (0, 0) on 640x640).
 enum class AffineState { Absent, Present, Malformed };
 AffineState classify_affine(const Published& frame, const Geometry& geometry,
-                            bool affine_optional) {
-  constexpr std::array<double, 6> identity{1., 0., 0., 0., 1., 0.};
+                            bool fallback_permitted) {
   if (frame.affine_error)
     return AffineState::Malformed;
   if (!frame.matrix || !affine_published(*frame.matrix))
     return AffineState::Absent;
-  const bool confirmed =
-      geometry.placed == std::array<std::int64_t, 4>{0, 0, geometry.width, geometry.height};
-  if (affine_optional && frame.plain && *frame.matrix == identity && !confirmed)
+  if (frame.plain && boxdecode_identity_absent(*frame.matrix, geometry.width, geometry.height,
+                                               geometry.placed, fallback_permitted))
     return AffineState::Absent;
   return AffineState::Present;
 }
