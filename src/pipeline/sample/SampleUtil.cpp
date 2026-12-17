@@ -3432,8 +3432,13 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
         // One tensor-set header describes all outputs of a single stage.
         // Do not combine distinct images or ROI slots in a multi-input bundle.
         if (first->route.stage_key.empty() || first->route.stage_key != t.route.stage_key ||
-            first->semantic.image || t.semantic.image ||
-            first->semantic.preprocess->has_roi_list() || t.semantic.preprocess->has_roi_list())
+            first->semantic.image || t.semantic.image)
+          continue;
+        if (first->semantic.preprocess->has_roi_list() != t.semantic.preprocess->has_roi_list()) {
+          failure = "tensor heads disagree on ROI selection";
+          break;
+        }
+        if (t.semantic.preprocess->has_roi_list())
           continue;
         if (!joined)
           failure = heads.collect(joined, *first->semantic.preprocess);

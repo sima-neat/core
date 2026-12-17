@@ -119,6 +119,13 @@ void test_tensor_set_geometry() {
     require(result && result->affine_offset_y == -280. && result->pad_top == 140 &&
                 result->scaled_height == 360,
             "tensor set lost a head's placement or transform");
+    auto multiple = b;
+    multiple.semantic.preprocess->roi_list_enabled = true;
+    multiple.semantic.preprocess->roi_capacity = 2;
+    const auto mixed =
+        sample_from_tensors(reverse ? TensorList{multiple, a} : TensorList{a, multiple});
+    require(!pipeline_internal::make_sample_holder_from_bundle(mixed, &error),
+            "a whole-image head hid an incompatible ROI-list head");
     for (bool shifted : {false, true}) {
       auto invalid = b;
       auto& other = *invalid.semantic.preprocess;

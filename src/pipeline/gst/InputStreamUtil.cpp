@@ -3362,6 +3362,23 @@ const char* read_preprocess_affine(const GstStructure* fields,
   return normalize_affine(coefficients, alias, matrix);
 }
 
+namespace {
+// A malformed affine is still present. Never hide it by attaching a template.
+bool has_frame_geometry(const GstStructure* fields) {
+  if (!fields)
+    return false;
+  if (gst_structure_has_field(fields, "preproc_original_width") ||
+      gst_structure_has_field(fields, "preproc_original_height"))
+    return true;
+  for (int i = 0; i < gst_structure_n_fields(fields); ++i) {
+    const std::string_view field = gst_structure_nth_field_name(fields, i);
+    if (field.starts_with("preproc_affine_"))
+      return true;
+  }
+  return false;
+}
+} // namespace
+
 std::optional<PreprocessRuntimeMeta> read_simaai_preprocess_meta(GstBuffer* buffer) {
 #if SIMA_HAS_SIMAAI_POOL
   if (!buffer)
@@ -3377,17 +3394,14 @@ std::optional<PreprocessRuntimeMeta> read_simaai_preprocess_meta(GstBuffer* buff
   }
   GstCustomMeta* custom = sima_meta_find(buffer);
   GstStructure* s = custom ? gst_custom_meta_get_structure(custom) : nullptr;
-  if (!s)
+  if (!has_frame_geometry(s))
     return std::nullopt;
 
   PreprocessRuntimeMeta meta;
   if (!gst_structure_get_int(s, "preproc_original_width", &meta.original_width) ||
-      !gst_structure_get_int(s, "preproc_original_height", &meta.original_height)) {
-    return std::nullopt;
-  }
-  if (meta.original_width <= 0 || meta.original_height <= 0) {
-    return std::nullopt;
-  }
+      !gst_structure_get_int(s, "preproc_original_height", &meta.original_height) ||
+      meta.original_width <= 0 || meta.original_height <= 0)
+    throw std::runtime_error("preprocess geometry requires positive original dimensions");
 
   gst_structure_get_int(s, "preproc_resized_width", &meta.resized_width);
   gst_structure_get_int(s, "preproc_resized_height", &meta.resized_height);
@@ -3446,7 +3460,7 @@ std::optional<PreprocessRuntimeMeta> read_simaai_preprocess_meta(GstBuffer* buff
   }
   if (gst_structure_has_preprocess_roi_list_fields_local(s)) {
     if (!gst_structure_read_preprocess_roi_list_fields_local(s, &meta)) {
-      return std::nullopt;
+      throw std::runtime_error("invalid preprocess ROI list");
     }
   }
   if (!meta.roi_list_enabled && !gst_structure_read_legacy_preprocess_roi_fields_local(s, &meta)) {
@@ -3470,8 +3484,7 @@ bool has_simaai_preprocess_meta(GstBuffer* buffer) {
     return true;
   auto* custom = sima_meta_find(buffer);
   const auto* fields = custom ? gst_custom_meta_get_structure(custom) : nullptr;
-  return fields && (gst_structure_has_field(fields, "preproc_original_width") ||
-                    gst_structure_has_field(fields, "preproc_original_height"));
+  return has_frame_geometry(fields);
 #else
   (void)buffer;
   return false;

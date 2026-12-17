@@ -97,6 +97,14 @@ RUN_TEST("unit_preprocess_roi_meta_test", ([] {
                          parsed->affine_m12 == -280. && parsed->affine_offset_y == -280.,
                      "alias-only mapping was replaced by identity during copy");
              auto* both = sima_meta_structure(copy);
+             gst_structure_remove_fields(both, "preproc_original_width", "preproc_original_height",
+                                         nullptr);
+             require(simaai::neat::has_simaai_preprocess_meta(copy),
+                     "invalid metadata was treated as an invitation to apply the ingress template");
+             require(!simaai::neat::copy_simaai_preprocess_meta(source, copy),
+                     "mapping without original dimensions was accepted");
+             require(simaai::neat::copy_simaai_preprocess_meta(copy, source), "restore dimensions");
+             both = sima_meta_structure(copy);
              gst_structure_set(both, "preproc_affine_offset_y", G_TYPE_DOUBLE, -279., nullptr);
              bool rejected = false;
              try {

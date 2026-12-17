@@ -1970,6 +1970,27 @@ void image_frontend_metadata_and_bounds() {
   probe::Binding bad;
   require(adapter->bind(input, Storage{}, bad, published).has_value(),
           "malformed upstream transform accepted");
+  gst_structure_remove_all_fields(meta);
+  gst_structure_set(meta, "preproc_original_width", G_TYPE_INT, 16, "preproc_original_height",
+                    G_TYPE_INT, 24, "preproc_resize_mode", G_TYPE_STRING, "stretch",
+                    "preproc_resized_width", G_TYPE_INT, 8, "preproc_resized_height", G_TYPE_INT, 8,
+                    nullptr);
+  probe::Binding stretched;
+  tr::TensorBufferPreprocessFactsOwner upstream;
+  okay(adapter->bind(input, Storage{}, stretched, published, false, &upstream));
+  const auto* facts = tr::tensor_buffer_preprocess_facts(upstream);
+  require(facts && facts->original_width == 16 && facts->original_height == 24 &&
+              facts->affine == std::array<double, 6>{2., 0., 0., 0., 3., 0.},
+          "dimensions-only Stretch was silently reset at Normalization");
+  gst_structure_set(meta, "preproc_resize_mode", G_TYPE_STRING, "crop", "preproc_affine_scale_x",
+                    G_TYPE_DOUBLE, 1., "preproc_affine_scale_y", G_TYPE_DOUBLE, 1.,
+                    "preproc_affine_offset_x", G_TYPE_DOUBLE, 4., "preproc_affine_offset_y",
+                    G_TYPE_DOUBLE, 8., nullptr);
+  probe::Binding cropped;
+  okay(adapter->bind(input, Storage{}, cropped, published, false, &upstream));
+  facts = tr::tensor_buffer_preprocess_facts(upstream);
+  require(facts && !facts->has_roi && facts->primary == std::array<std::int64_t, 4>{4, 8, 8, 8},
+          "a known crop transform was described as whole-image content");
   gst_structure_free(published);
   gst_buffer_unref(input);
 }

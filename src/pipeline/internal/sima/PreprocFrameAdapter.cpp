@@ -369,11 +369,19 @@ compact_image_provenance(const simaai::gst::TensorBufferPreprocessFacts& facts) 
 } // namespace
 
 Result<PreprocFrameAdapter::Publication> PreprocFrameAdapter::compose_publication(
-    const Publication& local, const std::array<double, 6>& a, const std::array<int, 4>& roi,
+    const Publication& local, const std::array<double, 6>& upstream, const std::array<int, 4>& roi,
     int original_width, int original_height, bool has_roi, std::string_view color_in) {
   const auto* base = simaai::gst::tensor_buffer_preprocess_facts(local);
-  if (!base || original_width <= 0 || original_height <= 0 || a[0] <= 0 || a[4] <= 0 || a[1] != 0 ||
-      a[3] != 0 ||
+  if (!base || original_width <= 0 || original_height <= 0)
+    return invalid("input.preprocess", "invalid upstream source dimensions");
+  // A declared whole-frame Stretch needs no offsets. Use the actual input
+  // dimensions, not a requested canvas or an earlier frame.
+  const auto a =
+      upstream == std::array<double, 6>{}
+          ? std::array<double, 6>{double(original_width) / base->original_width,   0., 0., 0.,
+                                  double(original_height) / base->original_height, 0.}
+          : upstream;
+  if (a[0] <= 0 || a[4] <= 0 || a[1] != 0 || a[3] != 0 ||
       !std::all_of(a.begin(), a.end(), [](double value) { return std::isfinite(value); }))
     return invalid("input.preprocess", "invalid upstream spatial provenance");
   if ((has_roi || roi != std::array<int, 4>{}) &&
@@ -392,7 +400,8 @@ Result<PreprocFrameAdapter::Publication> PreprocFrameAdapter::compose_publicatio
   Rectangle content{0, 0, original_width, original_height};
   if (roi != std::array<int, 4>{})
     std::copy(roi.begin(), roi.end(), content.begin());
-  if (base->primary == Rectangle{0, 0, base->original_width, base->original_height}) {
+  if (roi != std::array<int, 4>{} &&
+      base->primary == Rectangle{0, 0, base->original_width, base->original_height}) {
     composed.primary = content;
     composed.has_roi = has_roi;
   } else {
@@ -425,7 +434,8 @@ PreprocFrameAdapter::checked_initial_preprocess_facts(
   if (upstream->affine == std::array<double, 6>{}) {
     if (needs_mapping(*upstream))
       return invalid("input.preprocess", "upstream selection requires a spatial transform");
-    return local;
+    if (upstream->resize_mode != "stretch")
+      return local;
   }
   const auto decoded = compact_image_provenance(*upstream);
   if (const auto* error = std::get_if<Error>(&decoded))
@@ -1292,7 +1302,8 @@ PreprocFrameAdapter::bind(GstBuffer* buffer, BindingWriter& binding, GstStructur
   if (compact && compact->affine == std::array<double, 6>{}) {
     if (needs_mapping(*compact))
       return invalid("input.preprocess", "upstream selection requires a spatial transform");
-    compact = nullptr;
+    if (compact->resize_mode != "stretch")
+      compact = nullptr;
   }
   const auto* meta = preserve_spatial_provenance ? nullptr : source_meta;
   std::optional<std::array<double, 6>> upstream_matrix;
@@ -1310,6 +1321,9 @@ PreprocFrameAdapter::bind(GstBuffer* buffer, BindingWriter& binding, GstStructur
            {"preproc_pad_left", "preproc_pad_right", "preproc_pad_top", "preproc_pad_bottom"})
         if (gst_structure_get_int(source_meta, name, &pad) && pad != 0)
           return invalid("input.preprocess", "upstream padding requires a spatial transform");
+      if (mode && std::string_view(mode) == "stretch" &&
+          gst_structure_has_field(source_meta, "preproc_original_width"))
+        upstream_matrix.emplace();
       if ((mode && std::string_view(mode) == "crop") ||
           (gst_structure_has_field(source_meta, "preproc_roi_enable") &&
            !whole_source_rect(source_meta)))
@@ -1317,7 +1331,7 @@ PreprocFrameAdapter::bind(GstBuffer* buffer, BindingWriter& binding, GstStructur
     }
     gboolean roi = FALSE;
     if (gst_structure_get_boolean(source_meta, "preproc_roi_enable", &roi) && roi &&
-        !upstream_matrix)
+        (!upstream_matrix || *upstream_matrix == std::array<double, 6>{}))
       return invalid("input.preprocess", "image frontends do not accept ROI crop requests; "
                                          "complete spatial provenance is required");
   }

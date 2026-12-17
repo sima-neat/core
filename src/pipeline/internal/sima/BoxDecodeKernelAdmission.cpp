@@ -404,6 +404,11 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
       if (!tensor.semantic.preprocess)
         continue;
       const auto& facts = *tensor.semantic.preprocess;
+      if (facts.has_roi_list() && (facts.roi_capacity != 1 || facts.rois.size() != 1))
+        throw std::invalid_argument("SimaBoxDecode: each ingress head requires exactly one valid "
+                                    "ROI (ROI-list capacity 1)");
+      if (observed && observed->has_roi_list() != facts.has_roi_list())
+        throw std::invalid_argument("SimaBoxDecode: ingress heads disagree on ROI selection");
       if (const char* error = heads.collect(observed, facts))
         throw std::invalid_argument(std::string("SimaBoxDecode: ") + error);
       if (box_decode_type_is_sam(compiled.payload.decode_type) &&
