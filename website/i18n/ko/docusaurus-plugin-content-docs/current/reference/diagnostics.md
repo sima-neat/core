@@ -24,16 +24,16 @@ sidebar_position: 9
 
 | 오류 코드 | 의미 | 일반적인 해결 방법 |
 | --- | --- | --- |
-| `misconfig.pipeline_shape` | 노드 순서/구조 계약 위반 | 푸시 파이프라인의 경우 `Input()`을 먼저, 풀 파이프라인의 경우 `Output()`을 마지막에 배치하여 파이프라인이 올바르게 구성되었는지 확인합니다. |
-| `misconfig.caps` | 프레임워크의 caps-override 또는 인접 노드 계약 불일치 | `caps_override`와 선언된 노드 계약을 일치시킵니다. |
-| `misconfig.input_shape` | 입력 텐서/프레임/샘플의 형태 또는 데이터 유형이 모델 요구 사항과 일치하지 않습니다. | 예상되는 형태와 데이터 유형을 제공하거나 모델 전처리 설정을 구성하십시오. |
+| `misconfig.pipeline_shape` | 잘못된 그래프 토폴로지, 입력 경계, 스테이지 선택 또는 옵션 조합 | 사용 가능한 입력이나 스테이지를 사용하고 노드 연결과 옵션을 점검하십시오. |
+| `misconfig.caps` | 프레임워크의 caps 재정의, 노드 계약 또는 소스 프레임 속도 불일치 | 선언된 caps와 프레임 속도를 맞추십시오. |
+| `misconfig.input_shape` | 누락된 입력, 잘못된 개수 또는 호환되지 않는 형태, 레이아웃이나 데이터 유형 | 예상 입력을 제공하거나 모델 전처리를 구성하십시오. |
 | `misconfig.runtime_abi_mismatch` | Neat과 런타임 플러그인이 호환되지 않는 ABI를 사용합니다. | 버전이 일치하는 Neat Library 및 런타임을 설치하십시오. |
 | `misconfig.graph_element_name` | 사용자 정의 요소에는 고정된 노드 이름을 할당할 수 없습니다. | 사용자 정의 요소에 고정적이고 고유한 이름을 지정하십시오. |
 | `misconfig.input_capacity` | 원본 이미지가 전처리 입력 용량을 초과했습니다. | `input_max_width` 또는 `input_max_height` 값을 늘리거나, 모델 단계 전에 크기를 조정하세요. |
 | `misconfig.media_caps` | 인접한 GStreamer 스테이지는 호환되지 않는 미디어 캡을 요구합니다. | 형식, 해상도 및 프레임 속도를 일치시키거나 변환 단계를 삽입하십시오. |
 | `misconfig.media_format` | 지원되지 않는 미디어 형식이 스테이지에 사용되었습니다. | 지원되는 형식으로 구성하거나 형식 변환을 추가하십시오. |
 | `misconfig.tensor_dtype_missing` | 텐서 계약에 dtype/형식 정보가 없습니다. | 상위 계약에서 지원되는 텐서 dtype을 선언하십시오. |
-| `misconfig.option_out_of_range` | 현재 텐서에 대해 선택한 스테이지 옵션이 유효하지 않습니다. | 진단 메시지에 표시된 범위 내의 값을 선택하십시오. |
+| `misconfig.option_out_of_range` | 모델, 전처리 또는 노드 옵션 값이 지원되지 않음 | 진단에서 안내하는 지원 값 또는 범위를 사용하십시오. |
 | `misconfig.kernel_request` | 커널 요청이 연산 계약을 충족하지 않습니다. | 스테이지를 준비하기 전에 진단에 표시된 텐서 사양이나 매개변수를 수정하세요. |
 | `misconfig.kernel_unsupported` | 커널 구현 또는 실행 대상이 요청을 지원하지 않습니다. | 서로 호환되는 런타임과 펌웨어에서 지원하는 구현, 대상, 형식을 선택하세요. |
 | `build.parse_launch` | `gst_parse_launch` 오류는 더 이상 구체적으로 분류되지 않습니다. | 파서 컨텍스트에 대한 자세한 내용은 첨부된 보고서를 참조하십시오. |
@@ -41,6 +41,7 @@ sidebar_position: 9
 | `build.plugin_missing` | 필요한 GStreamer 요소 또는 코덱 플러그인이 설치되지 않았습니다. | 해당 플러그인을 설치하거나 교체한 후 `gst-inspect-1.0`를 사용하여 확인하십시오. |
 | `build.property_invalid` | 요소 속성이 알 수 없거나 유효하지 않습니다. | 속성 이름과 값을 `gst-inspect-1.0`를 사용하여 확인하십시오. |
 | `runtime.pull` | 더 구체적인 근본 원인 없이 풀(pull) 작업이 실패했습니다. | 첨부된 보고서와 첫 번째 상위 오류를 검토하십시오. |
+| `runtime.push` | 더 구체적인 원인 없이 입력 제출이 거부되었습니다 | 실행과 입력이 열려 있는지 확인하거나, 동기 실행에는 `Run::run`을 호출하거나, 안전하게 전달할 수 있는 프레임을 제공하십시오. |
 | 런타임 요소가 실패했습니다. `runtime.element_failed` | 더 구체적인 매핑 없이 특정 단계가 실패했습니다. | 보고된 단계와 해당 단계의 상위 입력값을 수정하십시오. |
 | `runtime.output_timeout` | 관찰 제한 시간 내에 커널이 완료되지 않았습니다. | 완료되거나 장치 복구가 검증될 때까지 관련 버퍼를 유지하십시오. |
 | `runtime.unexpected_eos` | 파이프라인이 필요한 출력 전에 EOS에 도달했습니다. | 조기에 EOS에 도달한 소스를 확인하고 충분한 입력을 제공하십시오. |
@@ -69,6 +70,13 @@ sidebar_position: 9
 
 `PullError.code`는 동일한 분류 체계를 사용합니다(예외 경로뿐만 아니라).
 C++ 및 Python 상수 이름과 이전의 대략적인 코드와 일치하는 애플리케이션에 대한 마이그레이션 지침은 [오류 코드 목록](/reference/error-codes)를 참조하십시오.
+
+입력 제출 및 옵션 검증에서 발생하는 예외는 메시지 접두사와 비교하지 말고 `NeatError`를
+잡아 코드를 사용하십시오. `push` 또는 `try_push`가 false를 반환하는 경우는 여전히
+백프레셔나 입력 종료와 같은 일반적인 거부이며, 예외가 아닙니다.
+`Run::run` 또는 `Model::Runner::run`의 제출이 거부되면 `NeatError`가 발생하며, 종료 오류가 있으면
+그 코드를, 없으면 `runtime.push`를 사용합니다. 출력 대기는 바뀌지 않았습니다. 시간 초과나 스트림 종료는
+`std::runtime_error`(Python에서는 `RuntimeError`)를 발생시키고, 대기 중의 종료 오류는 자체 보고서를 유지합니다.
 
 프로덕션 메시지는 의도적으로 GStreamer 내부 정보를 생략합니다. 플러그인 디버그 상세 수준을 높이면 원시 GError 도메인/코드, 요소 팩토리, 메시지 및 구조화된 플러그인 세부 정보가 추가됩니다. URI 사용자 정보, `auth`, `playback-token`, `hdnts`, `stream-key` 및 `tkn`을 포함한 인식된 자격 증명 및 URL 비밀 매개변수는 두 가지 형식으로 저장되기 전에 삭제됩니다. 보고서에 표시되는 파이프라인 문자열, 노드 조각, 재현 명령 및 직렬화된 JSON은 내부적으로 유지되는 실행 가능한 파이프라인을 변경하지 않고 삭제됩니다.
 

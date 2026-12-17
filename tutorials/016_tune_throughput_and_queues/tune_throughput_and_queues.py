@@ -54,23 +54,59 @@ def main(argv: list[str]) -> int:
   opt.queue_depth = args.queue
   opt.overflow_policy = getattr(pyneat.OverflowPolicy, DROP_MODES[args.drop])
   opt.output_memory = pyneat.OutputMemory.Owned
-  run = graph.build([tensor], opt)
+  inputs = [tensor]
+  run = graph.build(inputs, opt)
   # END STEP
 
   # STEP push-workload
   measure = pyneat.MeasureOptions()
   measure.title = "tutorial 016 throughput"
   scope = run.start_measurement(measure)
-  for _ in range(args.iters):
-    run.try_push([tensor])
+  block = args.drop == "block"
+  pulled = 0
+  pull_timeout_ms = 10000
+  for i in range(1, args.iters + 1):
+    while not run.try_push(inputs):
+      if not block:
+        break
+      # Free downstream space so the input queue can make progress.
+      if run.pull(timeout_ms=pull_timeout_ms) is None:
+        raise RuntimeError(
+            f"tutorial 016: pull returned no output within {pull_timeout_ms} ms while "
+            f"retrying input {i} under Block; check for a stalled or closed pipeline."
+        )
+      pulled += 1
   run.close_input()
 
-  pulled = 0
-  while run.pull(timeout_ms=1000) is not None:
+  # With input closed, pull each remaining output until the output reports Closed.
+  while True:
+    status, _, error = run.pull_status(timeout_ms=pull_timeout_ms)
+    if status == pyneat.PullStatus.Closed:
+      break
+    if status == pyneat.PullStatus.Timeout:
+      raise RuntimeError(
+          f"tutorial 016: pull returned no output within {pull_timeout_ms} ms while draining; "
+          "check for a stalled pipeline."
+      )
+    if status != pyneat.PullStatus.Ok:
+      raise RuntimeError(error.message)
     pulled += 1
   measured = scope.stop()
   if measured.counters.inputs_enqueued <= 0 or pulled <= 0:
     raise RuntimeError("throughput run produced no measured inputs/outputs")
+  inputs_enqueued = measured.counters.inputs_enqueued
+  inputs_dropped = measured.counters.inputs_dropped
+  expected_enqueued = pulled if args.drop == "incoming" else args.iters
+  if (
+      pulled + inputs_dropped != args.iters
+      or inputs_enqueued != expected_enqueued
+      or (block and inputs_dropped != 0)
+  ):
+    raise RuntimeError(
+        f"tutorial 016: expected --iters={args.iters} frames to be accounted for, "
+        f"got inputs_enqueued={inputs_enqueued}, inputs_dropped={inputs_dropped}, "
+        f"outputs_pulled={pulled}; check try_push results and drain all outputs."
+    )
   # END STEP
   # END CORE LOGIC
   # STEP read-measurement

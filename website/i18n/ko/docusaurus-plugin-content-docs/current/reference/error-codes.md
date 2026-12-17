@@ -20,6 +20,32 @@ Neat는 `NeatError` 및 `PullError`를 통해 유형 오류를 표시합니다. 
 | 모든 `gst_parse_launch` 실패, 즉 `build.plugin_missing`, `build.property_invalid` 또는 `build.pipeline_syntax` 오류에 대해 `build.parse_launch`를 사용합니다. | 특정 빌드 코드를 처리합니다. 분류되지 않은 파서 오류의 경우 `build.parse_launch`를 기본값으로 사용합니다. | |
 | 전파된 버스 오류에 대한 `runtime.pull` | 근본 원인 코드(예: `misconfig.media_caps`, `io.rtsp_connection_failed` 또는 `resource.output_pool_exhausted`) | 근본 원인 코드를 처리하고 기본 분기를 유지합니다. `runtime.pull`은 특정 원인이 없는 로컬 풀 오류에 대한 대체 방법으로 유지됩니다. |
 
+`Run::push`와 `Run::try_push`에서 입력 제출을 명시적으로 거부하면 이제 `NeatError`가 발생합니다.
+입력이 없거나 개수가 잘못된 경우 `misconfig.input_shape`를, 입력 경계가 없거나 모호한 경우
+`misconfig.pipeline_shape`를 사용합니다. 실행이 닫혔거나 동기 모드이거나 제로 카피 프레임을
+안전하게 전달할 수 없는 경우에는 `runtime.push`를 사용합니다. 이전 `[runtime.pull]` 접두사와
+비교하지 마십시오. 백프레셔나 `close_input()` 이후 입력이 닫힌 상태에서 이전에 false를
+반환하던 경우에는 계속 false를 반환합니다. 더 구체적인 오류가 없으면 `Run::last_error()`는
+`[runtime.push]`로 이 입력 거부를 표시합니다.
+
+`Run::run`과 `Model::Runner::run`은 입력 검증과 제출에 같은 코드를 사용합니다.
+예를 들어 `close_input()` 이후에 제출하면, 더 구체적인 원인이 없을 때 `runtime.push` 코드의
+`NeatError`가 발생합니다. 시간 초과를 포함하여 출력을 기다리는 동안의 오류는 바뀌지 않습니다.
+
+잘못된 추론 종료 단계 및 전처리 설정은 이전과 같은 검증 시점에 `NeatError`를 발생시킵니다.
+비디오 그룹 `RtspEncodedInput`, `RtspDecodedInput`, `HttpMjpegDecodedInput`, `VideoSender`와
+팩터리 `SimaEncode`, `RTSPInput`(`pyneat.nodes.rtsp_input`), `HttpSource`(`pyneat.nodes.http_source`),
+`MultipartJpegDemux`(`pyneat.nodes.multipart_jpeg_demux`)의 잘못된 옵션도 마찬가지입니다.
+`normalize_multipart_header_capture()`는 여전히 `std::invalid_argument`를 발생시킵니다. Python에서 이 제출 및 설정 오류를 `RuntimeError` 또는 `ValueError`만
+잡아 처리했다면 `except pyneat.NeatError`로 바꾸고 `error_code`에 따라 분기하십시오.
+C++에서는 `NeatError`를 잡아 `report().error_code`를 읽으십시오. 이제
+`std::invalid_argument`로는 이 오류를 잡을 수 없지만 `std::runtime_error`로는 여전히 잡을 수 있습니다.
+
+이제 `Graph::load`는 저장된 모델 프래그먼트의 일부 잘못된 전처리 값을 `io.parse` 대신
+`misconfig.option_out_of_range`로 보고합니다. 예를 들어 `quantization_step`이 0이거나
+`layout_convert.perm`에 중복되거나 음수인 축이 있는 경우입니다. 메시지에는 프래그먼트 인덱스와 파일이 표시됩니다.
+파일을 읽는 단계에서 거부되는 `resize` 설정(예: 알 수 없는 `interpolation` 값)은 계속 `io.parse`로 보고됩니다.
+
 문자열 리터럴을 반복해서 사용하는 대신 C++ 또는 Python 상수를 사용하세요. 최신 Neat Library 빌드에서 추가된 코드에 대해서는 항상 기본 경로를 유지하세요.
 
 ## 공용 상수
@@ -46,6 +72,7 @@ Neat는 `NeatError` 및 `PullError`를 통해 유형 오류를 표시합니다. 
 | `build.plugin_missing` | `error_codes::kPluginMissing` | `pyneat.ERROR_PLUGIN_MISSING` |
 | `build.property_invalid` | `error_codes::kPropertyInvalid` | `pyneat.ERROR_PROPERTY_INVALID` |
 | `runtime.pull` | `error_codes::kRuntimePull` | `pyneat.ERROR_RUNTIME_PULL` |
+| `runtime.push` | `error_codes::kRuntimePush` | `pyneat.ERROR_RUNTIME_PUSH` |
 | `runtime.element_failed` | `error_codes::kRuntimeElementFailed` | `pyneat.ERROR_RUNTIME_ELEMENT_FAILED` |
 | `runtime.output_timeout` | `error_codes::kOutputTimeout` | `pyneat.ERROR_OUTPUT_TIMEOUT` |
 | `runtime.unexpected_eos` | `error_codes::kUnexpectedEos` | `pyneat.ERROR_UNEXPECTED_EOS` |
@@ -76,9 +103,9 @@ Neat는 `NeatError` 및 `PullError`를 통해 유형 오류를 표시합니다. 
 
 | 코드 | 발생 시점 | 해결 방법 |
 | --- | --- | --- |
-| `misconfig.pipeline_shape` | 그래프의 토폴로지가 유효하지 않거나 입력/출력 경계가 누락되었습니다. | 그래프 연결을 수정하고 필요한 `Input` 또는 `Output` 노드를 추가하십시오. |
-| `misconfig.caps` | 프레임워크 검증 중에 캡스 오버라이드 또는 인접 노드 계약이 호환되지 않습니다. | 선언된 형식, 크기, 비율 및 인접 노드 계약을 일치시키십시오. |
-| `misconfig.input_shape` | 입력 텐서가 예상되는 형태 또는 데이터 유형과 일치하지 않습니다. | 예상되는 입력을 제공하거나 모델 옵션을 통해 모델 전처리를 구성하십시오. |
+| `misconfig.pipeline_shape` | 그래프 토폴로지, 입력 경계 선택, 모델 스테이지 선택 또는 파이프라인 옵션 조합이 유효하지 않습니다. | 사용 가능한 입력 또는 스테이지 이름을 사용하거나 그래프 연결을 수정하거나 호환되는 옵션을 선택하십시오. |
+| `misconfig.caps` | caps 재정의, 인접 노드 계약 또는 RTSP 또는 HTTP MJPEG 프레임 속도 설정이 프레임워크 검증을 통과하지 못했습니다. | 선언된 형식, 크기 또는 속도를 맞추십시오. 속도를 변환하려면 `use_videorate`를 활성화하고 필요하면 `video_rate_fps`를 설정하십시오. |
+| `misconfig.input_shape` | 입력이 없거나 개수가 잘못되었거나 예상한 형태, 레이아웃 또는 데이터 유형과 일치하지 않습니다. | 예상한 형태, 레이아웃, 데이터 유형에 맞춰 필요한 입력을 제공하거나 모델 전처리를 구성하십시오. |
 | `misconfig.sample_attributes` | 샘플 속성의 키 또는 값에 NUL 바이트나 잘못된 UTF-8이 포함되어 있습니다. | 키와 값에는 NUL 바이트가 없는 유효한 UTF-8을 사용하세요. |
 | `misconfig.runtime_abi_mismatch` | Neat과 설치된 런타임 플러그인이 호환되지 않는 ABI를 사용합니다. | 호환되는 Neat Library 및 런타임 플러그인 버전을 설치하십시오. |
 | `misconfig.graph_element_name` | 사용자 정의 조각에 안정적인 노드 이름을 할당할 수 없는 요소가 포함되어 있습니다. | 사용자 정의 요소에 안정적이고 고유한 이름을 지정하십시오. |
@@ -86,7 +113,7 @@ Neat는 `NeatError` 및 `PullError`를 통해 유형 오류를 표시합니다. 
 | `misconfig.media_format` | 연결된 스테이지에서 호환되지 않는 미디어 형식이 필요합니다. | 공통 형식을 구성하거나 명시적인 형식 변환을 추가하십시오. |
 | `misconfig.input_capacity` | 원본 이미지가 구성된 전처리 입력 용량을 초과합니다. | `input_max_width` 및 `input_max_height` 값을 늘리거나, 모델 단계 전에 원본 이미지의 크기를 조정하십시오. |
 | `misconfig.tensor_dtype_missing` | 텐서 계약에서 데이터 유형 또는 형식이 누락되었습니다. | 상위 텐서 계약에서 지원되는 데이터 유형을 선언하십시오. |
-| `misconfig.option_out_of_range` | 현재 입력 계약에 대해 유효하지 않은 옵션입니다. | 진단에 표시된 범위 내의 값으로 옵션을 설정하십시오. |
+| `misconfig.option_out_of_range` | 모델, 전처리 또는 노드 옵션 값이 지원되지 않습니다. | 진단에서 안내하는 지원 값 또는 범위를 사용하십시오. |
 | `misconfig.kernel_request` | 커널 요청이 연산 계약을 충족하지 않습니다. | 스테이지를 준비하기 전에 진단에 표시된 텐서 사양이나 매개변수를 수정하세요. |
 | `misconfig.kernel_unsupported` | 커널 구현 또는 실행 대상이 요청을 지원하지 않습니다. | 서로 호환되는 런타임과 펌웨어에서 지원하는 구현, 대상, 형식을 선택하세요. |
 
@@ -104,6 +131,7 @@ Neat는 `NeatError` 및 `PullError`를 통해 유형 오류를 표시합니다. 
 | 코드 | 발생 시점 | 해결 방법 |
 | --- | --- | --- |
 | `runtime.pull` | 더 구체적인 오류 코드가 없으면 런타임 풀 작업이 실패합니다. | 첨부된 보고서와 첫 번째 상위 오류를 확인하십시오. |
+| `runtime.push` | 더 구체적인 원인 없이 입력 제출이 거부되었습니다. | 실행과 입력이 열려 있는지 확인하거나, 동기 실행에는 `Run::run`을 호출하거나, 안전하게 전달할 수 있는 프레임을 제공하십시오. |
 <<번역>>
 | `runtime.element_failed` | 파이프라인의 특정 단계가 더 자세한 분류 없이 중단되었습니다. | 보고된 단계 구성과 해당 단계의 상위 입력값을 수정하십시오. |
 | `runtime.output_timeout` | 관찰 제한 시간 내에 커널이 완료되지 않았습니다. | 완료되거나 장치 복구가 검증될 때까지 관련 버퍼를 유지하십시오. |
