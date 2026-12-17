@@ -282,7 +282,6 @@ void check_odd_caps_errors(ImageInputGroupOptions opt) {
   require_caps_error(
       "ImageInputGroup: YUYV requires an even output_caps.width, got 639x427; set an even width");
   opt.output_caps.width = 640;
-  (void)ImageInputGroup(opt); // 4:2:2 has full-height chroma, so an odd height is valid.
 
   opt.sima_decoder.enable = true;
   opt.output_caps.format = FormatTag::RGB;
@@ -439,6 +438,11 @@ int run_even_caps() {
   nv16_height.output_caps.height = 427;
   auto explicit_nv16 = ImageInputGroup(nv16_height);
   check_still(explicit_nv16, "NV16 explicit odd height", {PixelFormat::NV16}, 640, 427);
+  // Packed 4:2:2 keeps the odd height too; the YUYV option reaches GStreamer as YUY2.
+  auto yuyv_height = nv16_height;
+  yuyv_height.output_caps.format = FormatTag::YUYV;
+  auto explicit_yuyv = ImageInputGroup(yuyv_height);
+  check_still(explicit_yuyv, "YUYV explicit odd height", {PixelFormat::YUYV}, 640, 427);
 
   // A custom tail can take a format with alpha at the decoded size (regression).
   cv::Mat bgra;

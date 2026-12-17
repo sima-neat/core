@@ -212,7 +212,9 @@ simaai::neat::Graph ImageInputGroup(const ImageInputGroupOptions& opt) {
   }
 
   if (apply_output_caps) {
-    nodes.push_back(nodes::CapsRaw(caps.format, caps.width, caps.height, caps.fps, caps.memory));
+    nodes.push_back(
+        nodes::CapsRaw(normalize_caps_format_for_media("video/x-raw", caps.format.str()),
+                       caps.width, caps.height, caps.fps, caps.memory));
   }
 
   simaai::neat::Graph graph;
