@@ -369,6 +369,11 @@ void collect_zero_copy_loans_from_sample(const Sample& sample,
   if (!out) {
     return;
   }
+  auto add_loan = [&](const std::shared_ptr<void>& loan) {
+    if (loan && std::find(out->begin(), out->end(), loan) == out->end()) {
+      out->push_back(loan);
+    }
+  };
   auto add_tensor = [&](const Tensor& tensor) {
     if (!tensor.storage) {
       return;
@@ -381,19 +386,13 @@ void collect_zero_copy_loans_from_sample(const Sample& sample,
         loan = sidecar->zero_copy_loan.lock();
       }
     }
-    // A view projected from an exported tensor holds that export, and only it, through its holder.
-    const auto* exported = std::get_deleter<ExportedStorage>(tensor.storage->holder);
-    if (!loan && exported) {
-      loan = exported->loan;
-    }
-    if (!loan) {
-      return;
-    }
-    const auto found = std::find_if(out->begin(), out->end(), [&](const std::shared_ptr<void>& v) {
-      return v.get() == loan.get();
-    });
-    if (found == out->end()) {
-      out->push_back(loan);
+    add_loan(loan);
+    // A view projected from an exported tensor holds that export, and only it, through its holder;
+    // a view of an exported view holds each export of the chain.
+    const auto* source = std::get_deleter<ExportedStorage>(tensor.storage->holder);
+    while (source && source->storage) {
+      add_loan(source->loan);
+      source = std::get_deleter<ExportedStorage>(source->storage->holder);
     }
   };
   auto walk = [&](auto&& self, const Sample& s) -> void {

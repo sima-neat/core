@@ -807,6 +807,39 @@ void require_view_of_exported_tensor_keeps_credit(bool through_envelope) {
           "releasing the last holder of the view must return the credit once");
 }
 
+// A view exported by a second output carries its own credit and the first export's. An envelope
+// built from it must keep both until it is destroyed.
+void require_envelope_of_reexported_view_keeps_both_credits() {
+  using namespace simaai::neat;
+  GstBuffer* buffer = gst_buffer_new_allocate(nullptr, 64, nullptr);
+  Sample first = sample_from_buffer(buffer);
+  gst_buffer_unref(buffer);
+  first.tensors.front().device.type = DeviceType::DSP;
+  first.tensors.front().storage->device.type = DeviceType::DSP;
+  auto first_gate = std::make_shared<pipeline_internal::HolderLoanGate>(1);
+  auto second_gate = std::make_shared<pipeline_internal::HolderLoanGate>(1);
+  std::string error;
+  require(pipeline_internal::attach_zero_copy_loan_to_sample(first, first_gate, &error),
+          "the first export must take a loan: " + error);
+  Sample second = sample_from_tensors(TensorList{
+      pipeline_internal::tensor_view_from_sample_memory(first.tensors.front(), 0, true)});
+  second.tensors.front().device.type = DeviceType::DSP;
+  second.tensors.front().storage->device.type = DeviceType::DSP;
+  require(pipeline_internal::attach_zero_copy_loan_to_sample(second, second_gate, &error),
+          "the second export must take a loan: " + error);
+  std::shared_ptr<void> envelope =
+      pipeline_internal::make_sample_holder_from_bundle(second, &error);
+  require(envelope != nullptr, "the exported view must repack into an envelope: " + error);
+  first = Sample{};
+  second = Sample{};
+  require(first_gate->inflight() == 1, "the envelope lost the first export's credit");
+  require(second_gate->inflight() == 1, "the envelope lost the second export's credit");
+  envelope.reset();
+  require(first_gate->inflight() == 0 && first_gate->released() == 1U &&
+              second_gate->inflight() == 0 && second_gate->released() == 1U,
+          "destroying the envelope must return both credits once");
+}
+
 // A stage may return two views of one mixed carrier with one TensorBuffer: memory 0 is DMA,
 // memory 1 is system memory. Keeping either exported view must keep that storage's credit.
 void require_every_tensor_of_an_exported_storage_keeps_credit() {
@@ -1588,6 +1621,7 @@ RUN_TEST(
       require_hand_built_holder_exports_without_write();
       require_view_of_exported_tensor_keeps_credit(/*through_envelope=*/false);
       require_view_of_exported_tensor_keeps_credit(/*through_envelope=*/true);
+      require_envelope_of_reexported_view_keeps_both_credits();
       require_every_tensor_of_an_exported_storage_keeps_credit();
       require_simultaneous_branch_exports_take_one_credit();
       require_failed_admission_keeps_shared_credit();
