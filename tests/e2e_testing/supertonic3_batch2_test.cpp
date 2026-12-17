@@ -414,17 +414,19 @@ int main(int argc, char** argv) {
     }
     runner.close();
 
-    // A Runner built without seed inputs counts the same two inferences per batch.
-    {
-      auto unseeded = vector.build();
-      simaai::neat::MeasureScope scope = unseeded.start_measurement();
-      (void)unseeded.run(to_tensors(base), kTimeoutMs);
+    // A Runner built without seed inputs or from a Sample counts the same two inferences per batch.
+    for (const bool from_sample : {false, true}) {
+      auto other = from_sample ? vector.build(simaai::neat::sample_from_tensors(to_tensors(base)))
+                               : vector.build();
+      simaai::neat::MeasureScope scope = other.start_measurement();
+      (void)other.run(to_tensors(base), kTimeoutMs);
       const simaai::neat::MeasureReport r = scope.stop();
       check(r.options.logical_batch_size == kSlots && r.counters.outputs_pulled == 1,
-            "a Runner from build() without inputs counts 2 inferences per batch",
+            from_sample ? "a Runner from build(Sample) counts 2 inferences per batch"
+                        : "a Runner from build() without inputs counts 2 inferences per batch",
             "logical_batch_size=" + std::to_string(r.options.logical_batch_size) +
                 " outputs_pulled=" + std::to_string(r.counters.outputs_pulled));
-      unseeded.close();
+      other.close();
     }
 
     // num_samples counts inferences: 3 need two whole batches, which measure 4 inferences.
