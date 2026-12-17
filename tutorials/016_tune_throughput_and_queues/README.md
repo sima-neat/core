@@ -15,25 +15,25 @@ Tune the async pipeline knobs that control behavior under load — queue depth a
 
 ## Walkthrough
 
-Performance tuning only helps once your correctness baseline is stable; this chapter assumes it is, and turns to the knobs that decide how an async pipeline behaves when work arrives faster than it can be processed. You will set the queue depth, choose what happens when that queue fills, push a deterministic burst of frames non-blockingly, drain the results, and read the measurement report that tells you whether you dropped anything and how long each frame took.
-
-By the end you will have a working harness for measuring an async run under backpressure: enqueue counts, drop counts, outputs pulled, average latency, and push cost. The same loop is the basis for tuning a real pipeline against the heuristics in [In Practice](#in-practice).
+Use this example once your pipeline is producing correct results. Submit a fixed number of frames with nonblocking push attempts, pull the results, and check how the input queue depth and overflow policy affect the counts, latency, and push cost. Use the guidelines in [In Practice](#in-practice) to choose settings for your pipeline.
 
 ### Configure the run options {#step-configure-run-options}
 
-Set `queue_depth` for each runtime queue and `overflow_policy` for `try_push(...)` on a full input queue. With `output_memory = Owned`, pulled tensors own their data. Call `build()` to start the asynchronous run.
+Set `queue_depth` for each runtime queue and `overflow_policy` for `try_push(...)` when the input queue is full. The explicit `Output` node has its own bounded queue that does not drop frames. With `output_memory = Owned`, pulled tensors own their data. Call `build()` to start the asynchronous run.
 
-**C++:** The overflow policy is parsed from `--drop` into `simaai::neat::OverflowPolicy::{Block,KeepLatest,DropIncoming}`; `graph.build(input, opt)` returns the run handle.
+**C++:** The overflow policy is parsed from `--drop` into `simaai::neat::OverflowPolicy::{Block,KeepLatest,DropIncoming}`; `graph.build(inputs, opt)` returns the run handle.
 
-**Python:** The policy is resolved with `getattr(pyneat.OverflowPolicy, ...)`; `graph.build([tensor], opt)` returns the run handle.
+**Python:** The policy is resolved with `getattr(pyneat.OverflowPolicy, ...)`; `graph.build(inputs, opt)` returns the run handle.
 
 ### Push the workload and drain {#step-push-workload}
 
-Submit the burst with `try_push(...)`, call `close_input()`, then `pull(...)` until the output closes. With `KeepLatest`, a successful submission can replace an older pending sample.
+Reuse the same input container for each `try_push(...)` attempt. Under `Block`, if an attempt is refused, use `pull(...)` with a 10000 ms timeout to make room downstream, then retry the same frame. If the pull returns no output, fail rather than skip the frame. This works here because the graph produces one output per retained input; a graph that needs several inputs before producing output may need a different strategy.
+
+After the burst, call `close_input()` and keep pulling with the same 10000 ms timeout until the pull reports `Closed`: in C++ with `pull(timeout_ms, sample, &error)`, in Python with `pull_status(...)`. A timeout or an error fails the run instead of waiting forever. Then the program stops the measurement and checks the totals; the next step reads the results.
 
 ### Read the measurement report {#step-read-measurement}
 
-With the run drained, we stop the measurement scope. The report `counters` group gives runtime-side numbers — inputs enqueued, inputs dropped, outputs pulled — while `input` gives push-side numbers such as average push cost and input renegotiations. Together, these tell you whether your queue depth and overflow policy did what you intended: did frames drop, did latency climb, was the push path cheap.
+After draining, stop the measurement. Read `inputs_enqueued` and `inputs_dropped` from the report's `counters`. The example counts `outputs_pulled` itself, both during submission and during the drain. Every requested frame must be accounted for as either a pulled output or a policy drop. The report also shows average latency; `input` provides push cost and input renegotiation counts.
 
 ## Run
 
@@ -58,7 +58,7 @@ python3 share/sima-neat/tutorials/016_tune_throughput_and_queues/tune_throughput
   --iters 32 --queue 4 --drop block
 ```
 
-Expected output (exact counts and timings depend on the host and policy):
+A successful `block` run with these arguments must enqueue and pull all 32 frames with no drops. Timings can vary, as can counts for the lossy policies. Example output:
 
 ```text
 inputs_enqueued=32
@@ -87,9 +87,9 @@ Heuristics:
 
 ### Overflow policy (`RunOptions::overflow_policy`)
 
-- `Block` returns `false` when the queue is full. Retry to preserve the sample.
-- `DropIncoming`: keep queued work, drop incoming samples when saturated.
-- `KeepLatest`: prefer freshest frames, drop the oldest queued samples.
+- `Block`: on a full input queue, `try_push(...)` returns `false` without counting either an enqueue or a drop. Retry to preserve the frame.
+- `DropIncoming`: a full input queue keeps its queued frames. The incoming frame counts as a drop, not an enqueue; do not retry it.
+- `KeepLatest`: a new frame replaces the oldest frame in a full input queue. The new frame counts as an enqueue and the replaced frame counts as a drop.
 
 For live feeds, `KeepLatest` usually yields the lowest end-to-end latency.
 
