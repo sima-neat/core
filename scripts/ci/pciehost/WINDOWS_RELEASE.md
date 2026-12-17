@@ -8,9 +8,9 @@ a developer machine after a workflow starts.
 ## Runner setup
 
 The Windows build runs on GitHub-hosted `windows-2025` runners (Windows Server
-2025 x64; GitHub offers no x64 Windows 11 image): the `Build PCIe Host windows
-amd64` entry of Vulcan CI's PCIe host package matrix, and the `dependencies`
-and `native` jobs of `pcie-host-windows.yml`. The image supplies MSVC x64 and
+2025 x64; GitHub offers no x64 Windows 11 image): Vulcan CI's `Build PCIe Host
+windows amd64` job (`build-pciehost-windows`), and the `dependencies` and
+`native` jobs of `pcie-host-windows.yml`. The image supplies MSVC x64 and
 CMake/Ninja. `provision_windows_build.ps1` downloads every other input from the
 HTTPS URL pinned in `windows_build_inputs.json` and checks its SHA-256 with
 `Get-FileHash` before use: GStreamer 1.28.6 MSVC (runtime, development files,
@@ -191,9 +191,9 @@ revision. It publishes the Windows profile at
 branch `latest` tag only after the DevKit and every native profile pass.
 
 Vulcan CI builds, tests, and retains the Windows cohort on every standard
-build, in the `windows amd64` entry of its PCIe host package matrix, as the
-artifacts `core-pciehost-windows-amd64` and `core-pciehost-windows-dependencies`.
-For a branch push, `publish-pciehost-package` publishes that cohort beside the
+build, in `build-pciehost-windows`, as the artifacts
+`core-pciehost-windows-amd64` and `core-pciehost-windows-dependencies`.
+For a branch push, `publish-pciehost-windows` publishes that cohort beside the
 branch's Ubuntu packages, at `core/<branch>/<commit12>/pciehost/windows/amd64/`
 with `metadata.json` last, so after promotion
 `sima-cli neat install core/pciehost/windows/amd64@<branch>` resolves as it does
@@ -202,9 +202,17 @@ Windows runner has no Vulcan publisher role. A tag's Windows release is
 published only by the qualified release dispatch below, so the release path
 holds only bytes that passed the card. The build receipt records the Visual
 Studio, MSVC, Windows SDK, and runner image versions, which a hosted runner
-cannot pin as Linux pins its image digest. A failed Windows build fails the
-matrix, which blocks package metadata, branch `latest` promotion, and
-validation-only runs.
+cannot pin as Linux pins its image digest.
+
+Until the first Windows release, the Windows jobs (`build-pciehost-windows`,
+`publish-pciehost-windows`, `build-pcie-card-offline-bundle` and
+`test-pciehost-windows`) are separate from the Ubuntu jobs, and no other job
+needs them: a Windows failure fails the run but does not block Ubuntu package
+publication, the Linux card test, branch `latest` promotion or offline bundle
+publication. If the Windows publication fails, `@<branch>` names a commit
+without Windows packages. A validation-only run still requires every Windows job
+that applies, and a Windows release admits only a fully successful Vulcan CI
+run.
 
 Vulcan CI runs the self-hosted hardware lane automatically when Vulcan CI is
 the top-level workflow (not when another workflow calls it). The Linux card lane
@@ -213,9 +221,9 @@ and takes about 23 minutes, so it runs for every push to `develop`, every releas
 tag, every manual run, and a feature branch push only when the branch changes
 the Windows host's inputs relative to `develop`: `pcie_host/`,
 `scripts/ci/pciehost/`, `.github/workflows/pcie-host-windows.yml` or
-`deps/manifest.json` (the `windows_pcie` output of `detect-changes`). A run that
-includes the lane requires it to pass before branch `latest` promotion and in
-validation-only runs; a run that skips it accepts the skip. A run waits for the
+`deps/manifest.json` (the `windows_pcie` output of `detect-changes`). A
+validation-only run that includes the lane requires it to pass; a run
+that skips it accepts the skip. A run waits for the
 runner while it is busy; if the runner is offline, GitHub fails the job after
 24 hours in the queue.
 Without a `sima_cli_run_id` selector, the lane's customer-flow sima-cli is the
@@ -242,7 +250,7 @@ gh workflow run vulcan-ci.yml --repo sima-neat/core --ref <branch>
 The run is a normal Vulcan CI run of that branch with the card lane added. It
 builds the Windows cohort once in the PCIe host matrix, then the card lane tests
 those bytes on the self-hosted runner, beside the Linux DevKit and card tests. It publishes
-and promotes as a push would, and promotion fails if the card lane fails.
+and promotes as a push would; a card lane failure fails the run but not promotion.
 Add `-f validation_only=true` to test without publishing or promoting. A new
 push to the same branch cancels the run, as it does any branch run.
 
@@ -253,8 +261,8 @@ Linux builds succeed, beside its DevKit and PCIe-card tests. The Windows lane:
    profile through the pinned bootstrap `sima-cli`;
 2. resolves an immutable published sima-cli candidate for the customer-flow
    test and independently verifies both publication manifests and resources;
-3. reuses the PCIe host matrix's cohort and dependency selection from the same
-   run (a direct dispatch builds its own);
+3. reuses `build-pciehost-windows`'s cohort and dependency selection from the
+   same run (a direct dispatch builds its own);
 4. binds the same run's offline card bundle to its Linux payload, and requires
    the card's `/etc/buildinfo` `DISTRO_VERSION` to equal the `platform-version`
    in `deps/manifest.json` (the Linux card lane's `check_card_compatibility.sh`
@@ -427,9 +435,9 @@ Normal branch and release tag runs enter the Windows lane from Core's main CI
 with `validation_only=true` when the lane is enabled. Other tags skip the lane
 and the card bundle, whose metadata accepts only release tag versions. Like the Linux card job, every
 run prepares the GenAI models and runs the GenAI tests. They
-qualify the Windows cohort and gate branch `latest` promotion on that
-qualification. The card lane never publishes. Branch pushes publish their
-matrix build to the branch channel, as described above, but a push cannot
+qualify the Windows cohort; until the first Windows release they do not gate
+branch `latest` promotion. The card lane never publishes. Branch pushes publish
+their Windows build to the branch channel, as described above, but a push cannot
 supply the upgrade baseline or first-release exemption that release
 publication requires. Windows release packages are published only by a direct
 `pcie-host-windows.yml` dispatch from the Neat release tag `v<package-version>`
@@ -444,8 +452,8 @@ The dispatch downloads that run's `neat-core-dist` and
 bundle even when the Windows card lane is off, but Vulcan CI keeps
 `neat-core-dist` for only 3 days (`artifact_retention_days` of its `build` job),
 so dispatch the Windows release within 3 days of the tag's Vulcan CI run. The
-tag run's `publish-offline-develop` waits for the card bundle job: if that job
-fails, the release's offline bundles are not published until it is re-run.
+tag run's `publish-offline-develop` does not wait for the card bundle job: if
+that job fails, re-run it before the Windows release dispatch.
 Publication is rejected unless
 the Windows 11 customer-install, direct-card, complete GenAI, and cleanup evidence
 passes. Core publishes only the bytes that passed; it does not rebuild them.
@@ -470,7 +478,7 @@ the `develop` channel. Staging holds no Core or Scheduler publications to
 install from. A `develop` push publishes its Windows cohort with the same
 `publish_windows.sh` and layout as a release, at
 `core/develop/<commit12>/pciehost/windows/amd64/`, and promotes `develop`
-`latest` once its lanes pass. On a clean Windows 11 host, run the customer
+`latest` once its Linux lanes pass; check that the run's Windows jobs passed too. On a clean Windows 11 host, run the customer
 command and confirm that both MSIs and the wheel download and install:
 
 ```text

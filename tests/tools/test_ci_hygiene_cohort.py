@@ -86,7 +86,7 @@ def test_build_tooling_runs_alongside_compilation_and_gates_publication():
     assert 'Install native build-tooling prerequisites' not in job('resolve-compiler-cache')
     assert '-m pytest -q --durations=25' in job('build-tooling-tests')
     for name in ('publish-vulcan-artifacts', 'publish-pciehost-package',
-                 'publish-offline-develop', 'validation-complete'):
+                 'publish-pciehost-windows', 'publish-offline-develop', 'validation-complete'):
         assert 'build-tooling-tests' in needs(name)
     # PCIe metadata uses Actions' implicit success() dependency gate.
     assert 'always()' not in job('publish-pciehost-package')
@@ -116,7 +116,8 @@ def test_core_publication_requires_tooling_success_in_every_build_mode(mode, out
 @pytest.mark.parametrize('outcome', ['success', 'failure', 'cancelled', 'skipped'])
 def test_final_validation_requires_tooling_success(monkeypatch, outcome):
     results = {name: {'result': 'success'} for name in needs('validation-complete')}
-    for name in ('publish-vulcan-artifacts', 'publish-pciehost-package', 'promote-latest-tag'):
+    for name in ('publish-vulcan-artifacts', 'publish-pciehost-package', 'publish-pciehost-windows',
+                 'promote-latest-tag'):
         results[name]['result'] = 'skipped'
     results['build-tooling-tests']['result'] = outcome
     monkeypatch.setenv('RESULTS', json.dumps(results))
