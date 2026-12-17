@@ -308,7 +308,7 @@ SimaDecode(MJPEG)`를 사용합니다.
 | 원시 또는 인코딩된 H.264/H.265/MJPEG 비디오 출력 | `nodes::groups::VideoSender(...)` / `pyneat.groups.video_sender(...)` | `VideoSenderOptions::FromRaw(encode_options)` 또는 `Passthrough(codec)` | `host`, `channel`, `video_port_base`, 인코더/RTP 옵션 |
 | RTP/H.264 over UDP 출력 | `nodes::groups::UdpH264OutputGroup(...)` / `pyneat.groups.udp_h264_output_group(...)` | 기본값이 올바르지 않은 경우 대상 호스트/포트 | `h264_caps`, `payload_type`, `config_interval` |
 
-가변 프레임 레이트 MP4는 프레임 레이트를 선언하지 않을 수 있으며(`framerate=0/1`), 디코더는 이를 거부합니다. `VideoInputGroupOptions`의 `source_fps`를 파일의 명목 프레임 레이트로 설정하세요. 예를 들어 30 fps로 녹화한 파일이면 `30`입니다. 파일에 선언된 프레임 레이트가 우선하며, 프레임 타임스탬프는 그대로 유지됩니다. `output_caps.fps`는 여기서 도움이 되지 않습니다. 이 값은 디코더 뒤에서 적용되는데, 디코더는 이미 스트림을 거부했기 때문입니다. 저장된 그래프는 이 설정과 파일 소스 역할을 유지하지 않으므로, 불러온 뒤에는 RTSP 그룹과 마찬가지로 옵션에서 그룹을 다시 만드세요.
+MP4는 프레임 레이트를 선언하지 않을 수 있으며(`framerate=0/1`), 가변 프레임 레이트 녹화가 그 예입니다. 디코더는 이를 거부합니다. `VideoInputGroupOptions`의 `source_fps`를 파일의 명목 프레임 레이트로 설정하세요. 예를 들어 30 fps로 녹화한 파일이면 `30`입니다. 파일에 선언된 프레임 레이트가 우선하며, 프레임 타임스탬프는 그대로 유지됩니다. `output_caps.fps`는 여기서 도움이 되지 않습니다. 이 값은 디코더 뒤에서 적용되는데, 디코더는 이미 스트림을 거부했기 때문입니다. 저장된 그래프는 이 설정과 파일 소스 역할을 유지하지 않으므로, 불러온 뒤에는 RTSP 그룹과 마찬가지로 옵션에서 그룹을 다시 만드세요.
 
 소스 소유 그래프는 앱에서 푸시하는 그래프와 다른 런타임 구조입니다.
 

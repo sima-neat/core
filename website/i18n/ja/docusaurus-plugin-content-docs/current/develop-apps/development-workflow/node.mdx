@@ -308,7 +308,7 @@ SimaDecode(MJPEG)`を使用します。
 | 生入力またはエンコード済みの H.264/H.265/MJPEG ビデオ出力 | `nodes::groups::VideoSender(...)` / `pyneat.groups.video_sender(...)` | `VideoSenderOptions::FromRaw(encode_options)` または `Passthrough(codec)` | `host`、`channel`、`video_port_base`、エンコーダー／RTP オプション |
 | RTP/H.264 over UDP出力 | `nodes::groups::UdpH264OutputGroup(...)` / `pyneat.groups.udp_h264_output_group(...)` | デフォルトが適切でない場合の宛先ホスト/ポート | `h264_caps`、`payload_type`、`config_interval` |
 
-可変フレームレートのMP4はフレームレートを宣言しないことがあり（`framerate=0/1`）、デコーダーはこれを拒否します。`VideoInputGroupOptions`の`source_fps`にファイルの公称フレームレートを設定してください。たとえば30 fpsで録画したファイルなら`30`です。ファイルで宣言されたフレームレートが優先され、フレームのタイムスタンプは保持されます。`output_caps.fps`はここでは役に立ちません。デコーダーの後で適用されますが、その時点でデコーダーはすでにストリームを拒否しています。保存したグラフはこの設定もファイルのソースとしての役割も保持しないため、読み込んだ後はRTSPグループと同様にオプションからグループを作り直してください。
+MP4はフレームレートを宣言しないことがあり（`framerate=0/1`）、可変フレームレートの録画がその一例です。デコーダーはこれを拒否します。`VideoInputGroupOptions`の`source_fps`にファイルの公称フレームレートを設定してください。たとえば30 fpsで録画したファイルなら`30`です。ファイルで宣言されたフレームレートが優先され、フレームのタイムスタンプは保持されます。`output_caps.fps`はここでは役に立ちません。デコーダーの後で適用されますが、その時点でデコーダーはすでにストリームを拒否しています。保存したグラフはこの設定もファイルのソースとしての役割も保持しないため、読み込んだ後はRTSPグループと同様にオプションからグループを作り直してください。
 
 ソースが所有するグラフは、アプリケーションがプッシュするグラフとは異なるランタイム構造を持ちます。
 

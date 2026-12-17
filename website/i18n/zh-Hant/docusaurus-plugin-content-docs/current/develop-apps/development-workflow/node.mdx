@@ -319,7 +319,7 @@ SimaDecode(MJPEG)`，而不是 RTSP 解封包。
 | 原始或已編碼 H.264/H.265/MJPEG 視訊輸出 | `nodes::groups::VideoSender(...)` / `pyneat.groups.video_sender(...)` | `VideoSenderOptions::FromRaw(encode_options)` 或 `Passthrough(codec)` | `host`, `channel`, `video_port_base`, 編碼器／RTP 選項 |
 | 透過 UDP 輸出的 RTP/H.264 | `nodes::groups::UdpH264OutputGroup(...)` / `pyneat.groups.udp_h264_output_group(...)` | 當預設值不正確時，請指定目標主機/連接埠。 | `h264_caps`, `payload_type`, `config_interval` |
 
-可變影格率的 MP4 可能未宣告影格率（`framerate=0/1`），解碼器會拒絕這種串流。請將 `VideoInputGroupOptions` 的 `source_fps` 設為檔案的標稱影格率，例如以 30 fps 錄製的檔案就設為 `30`。檔案中宣告的影格率優先，且影格時間戳記保持不變。`output_caps.fps` 在此無效：它在解碼器之後才套用，而解碼器已經拒絕了串流。儲存的圖形不會保留此設定，也不會保留檔案來源的角色，因此載入後請如同 RTSP 群組一樣，從選項重新建立群組。
+MP4 可能未宣告影格率（`framerate=0/1`），例如可變影格率的錄影，解碼器會拒絕這種串流。請將 `VideoInputGroupOptions` 的 `source_fps` 設為檔案的標稱影格率，例如以 30 fps 錄製的檔案就設為 `30`。檔案中宣告的影格率優先，且影格時間戳記保持不變。`output_caps.fps` 在此無效：它在解碼器之後才套用，而解碼器已經拒絕了串流。儲存的圖形不會保留此設定，也不會保留檔案來源的角色，因此載入後請如同 RTSP 群組一樣，從選項重新建立群組。
 
 由來源擁有的圖與由應用程式推送的圖在執行階段的呈現方式不同：
 

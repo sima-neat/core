@@ -62,8 +62,10 @@ struct VideoInputGroupOptions {
   /// Optional raw GStreamer fragment inserted into the group (advanced use).
   std::string extra_fragment;
 
-  /// Frame rate to assume when the file declares none (a variable-rate MP4 reports 0/1);
-  /// -1 = not set. A rate in the file wins. It tells the decoder the rate; timestamps are kept.
+  /// Frame rate to assume when the file declares none (`framerate=0/1`, for example a
+  /// variable-rate recording): a positive integer, or -1 (default) to leave it unset; 0 and
+  /// values below -1 are refused. A rate in the file wins. It tells the decoder the rate;
+  /// timestamps are kept.
   int source_fps = -1;
 };
 
