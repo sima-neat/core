@@ -524,6 +524,8 @@ void materialize_stage_runtimes(const std::shared_ptr<RunCore>& core) {
     if (opt_node.instances < 1) {
       opt_node.instances = 1;
     }
+    if (opt_node.instances > 1)
+      execution.stage_may_reorder_outputs = true;
 
     const std::size_t group_index = execution.stage_groups.size();
     execution.stage_groups.emplace_back();
@@ -725,6 +727,17 @@ void build_adjacency_and_sinks(const std::shared_ptr<RunCore>& core) {
   if (loan_options.holder_loan_credits > 0) {
     core->holder_loan_gate =
         std::make_shared<pipeline_internal::HolderLoanGate>(loan_options.holder_loan_credits);
+  }
+  // Outputs the default Output's queue discards settle pushes; the queue reports each one before
+  // its replacement can be pulled. Set before any producer starts.
+  if (const auto& default_output = execution.plan.default_output; default_output.has_value()) {
+    const auto sink = execution.sinks.find(default_output->node);
+    if (sink != execution.sinks.end() && sink->second) {
+      sink->second->set_drop_observer([weak_core = std::weak_ptr<RunCore>(core)](const Sample& s) {
+        if (auto owner = weak_core.lock())
+          owner->settle_departed_item(&s, false);
+      });
+    }
   }
 }
 

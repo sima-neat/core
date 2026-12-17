@@ -445,6 +445,7 @@ bool admit_input_queue_locked(runtime::RunCore& core, runtime::PipelineSegmentRu
                                                  "async-input-drop-oldest");
       segment.in_queue.pop_front();
       core.inputs_dropped.fetch_add(1, std::memory_order_relaxed);
+      core.settle_departed_item(nullptr, false);
     }
   }
 

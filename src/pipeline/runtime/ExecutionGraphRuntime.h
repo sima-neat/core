@@ -96,6 +96,14 @@ public:
     }
   }
 
+  // Called with each output the queue discards under OutputOptions::drop (the oldest one it
+  // replaced, or an incoming one it refused). A replaced output is reported before its replacement
+  // is queued, so a pull of the newest output sees the settlement. Set before any producer starts;
+  // never changed after.
+  void set_drop_observer(std::function<void(const Sample&)> observer) {
+    drop_observer_ = std::move(observer);
+  }
+
 private:
   friend FusedEncodedOutputEnqueueResult
   enqueue_graph_sink_output(GraphSinkQueue&, const OutputOptions&, RuntimeSinkQueueMsg&&, int);
@@ -104,6 +112,7 @@ private:
   bool has_output_options_ = false;
   OutputOptions output_options_{};
   std::atomic<std::size_t> producers_remaining_{0};
+  std::function<void(const Sample&)> drop_observer_;
 };
 
 inline FusedEncodedOutputEnqueueResult enqueue_graph_sink_output(GraphSinkQueue& queue,
@@ -136,6 +145,9 @@ inline FusedEncodedOutputEnqueueResult enqueue_graph_sink_output(GraphSinkQueue&
   if (replaced) {
     pipeline_internal::release_realtime_frame_credits_for_sample(discarded.sample,
                                                                  "graph-sink-latest-replace");
+    // Report before the replacement is queued: run() may follow the pull of the newest output.
+    if (queue.drop_observer_)
+      queue.drop_observer_(discarded.sample);
   }
   if (queue.try_push(std::move(message))) {
     return replaced ? FusedEncodedOutputEnqueueResult::ReplacedOldest
@@ -144,6 +156,8 @@ inline FusedEncodedOutputEnqueueResult enqueue_graph_sink_output(GraphSinkQueue&
   if (!queue.closed()) {
     pipeline_internal::release_realtime_frame_credits_for_sample(message.sample,
                                                                  "graph-sink-latest-drop-incoming");
+    if (queue.drop_observer_)
+      queue.drop_observer_(message.sample);
     return FusedEncodedOutputEnqueueResult::DroppedIncoming;
   }
   return queue.closed() ? FusedEncodedOutputEnqueueResult::Closed
@@ -387,6 +401,9 @@ struct ExecutionGraphRuntime {
   std::vector<std::unique_ptr<PipelineSegmentRuntime>> pipelines;
   std::vector<std::unique_ptr<StageRuntime>> stages;
   std::vector<StageGroup> stage_groups;
+  // A stage group runs several instances, so default outputs may leave out of push order. Set in
+  // materialize_stage_runtimes, before any worker starts; read-only afterwards.
+  bool stage_may_reorder_outputs = false;
   std::vector<std::unique_ptr<RealtimeLatestLink>> realtime_links;
   // Detached workers still access graph-owned pipeline children after stop() returns.
   std::atomic<bool> has_detached_workers{false};

@@ -955,6 +955,13 @@ bool RunCore::ensure_graph_pipeline_built(std::size_t index, const Sample& sampl
     start_opt.push_sample_policy = PushSamplePolicy::PreserveSample;
     const auto segment_start = pipeline_internal::build_timing_now();
     auto run_core = RunCore::start_pipeline_segment(pipe.seg, std::move(start_opt));
+    // Drops in this segment's output queue are drops of the graph's default output; written before
+    // the child is published, so before any input can reach it.
+    const auto& default_output = execution.plan.default_output;
+    if (run_core && default_output.has_value() && !pipe.seg.node_ids.empty() &&
+        pipe.seg.node_ids.back() == default_output->node) {
+      run_core->default_output_owner = weak_from_this();
+    }
     const auto segment_us = pipeline_internal::build_timing_us(segment_start);
     tel.ensure_build_segment_ns.fetch_add(static_cast<std::uint64_t>(segment_us) * 1000ULL,
                                           std::memory_order_relaxed);
@@ -1036,6 +1043,7 @@ static bool enqueue_graph_input(RunCore& core, graph::runtime::BlockingQueue<Mes
   if (result == QueueOffer::ReplacedOldest) {
     pipeline_internal::release_realtime_frame_credits_for_sample(evicted->sample,
                                                                  "async-input-drop-oldest");
+    core.settle_departed_item(&evicted->sample, false);
   }
   if (result == QueueOffer::ReplacedOldest ||
       (result == QueueOffer::Full && policy == OverflowPolicy::DropIncoming)) {

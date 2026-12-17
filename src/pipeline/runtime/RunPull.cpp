@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -131,6 +132,28 @@ void drop_run_output(runtime::RunCore& core, const Sample& sample, bool release_
   }
 }
 
+// The Run's number of a sample on the default route, or -1. Graph segments renumber input_seq with
+// their own transport counter and keep orig_input_seq, so graph Runs read orig_input_seq first.
+std::int64_t run_sequence(const runtime::RunCore& core, const Sample& sample) {
+  return core.graph_execution_ && sample.orig_input_seq >= 0 ? sample.orig_input_seq
+                                                             : sample.input_seq;
+}
+
+// The number the Run gives its next public input. Single-pipeline inputs are numbered when the
+// input thread dequeues them, so inputs a KeepLatest queue evicted never take one.
+std::uint64_t next_input_number(const runtime::RunCore& core) {
+  std::uint64_t next = 0;
+  if (core.graph_execution_) {
+    next = core.next_public_graph_input_seq.load(std::memory_order_relaxed);
+  } else {
+    next = core.inputs_enqueued.load(std::memory_order_relaxed) + core.first_input_seq;
+    // KeepLatest evicts an accepted item before the InputStream assigns its sequence.
+    if (core.opt.overflow_policy == OverflowPolicy::KeepLatest)
+      next -= core.inputs_dropped.load(std::memory_order_relaxed);
+  }
+  return next;
+}
+
 // Release already queued outputs before a blocking retry can fill the input queue.
 void discard_ready_run_outputs(runtime::RunCore& core) {
   if (core.graph_execution_) {
@@ -141,8 +164,7 @@ void discard_ready_run_outputs(runtime::RunCore& core) {
       auto queued = core.graph_pull_msg_with_restore_reservation(endpoint->node, 0);
       if (!queued)
         break;
-      const auto seq = queued->sample.orig_input_seq >= 0 ? queued->sample.orig_input_seq
-                                                          : queued->sample.input_seq;
+      const auto seq = run_sequence(core, queued->sample);
       if (seq < 0 || core.caller_supplied_sequence.load(std::memory_order_relaxed)) {
         if (!core.graph_restore_reserved_sink_front(endpoint->node, std::move(*queued))) {
           (void)core.graph_release_sink_restore_reservation(endpoint->node);
@@ -162,7 +184,8 @@ void discard_ready_run_outputs(runtime::RunCore& core) {
       if (core.pipeline.out_queue.empty())
         break;
       auto& sample = core.pipeline.out_queue.front();
-      if (sample.input_seq < 0 || core.caller_supplied_sequence.load(std::memory_order_relaxed)) {
+      if (run_sequence(core, sample) < 0 ||
+          core.caller_supplied_sequence.load(std::memory_order_relaxed)) {
         throw_uncorrelated_run_recovery();
       }
       discarded = std::move(sample);
@@ -178,20 +201,11 @@ bool is_late_output(runtime::RunCore& core, const Sample& sample, std::uint64_t 
     return false;
 
   // A filter or KeepLatest queue may have dropped every earlier submission.
-  const auto seq = core.graph_execution_ && sample.orig_input_seq >= 0 ? sample.orig_input_seq
-                                                                       : sample.input_seq;
+  const auto seq = run_sequence(core, sample);
   if (seq < 0 || core.caller_supplied_sequence.load(std::memory_order_relaxed)) {
     throw_uncorrelated_run_recovery();
   }
-  std::uint64_t next = 0;
-  if (core.graph_execution_) {
-    next = core.next_public_graph_input_seq.load(std::memory_order_relaxed);
-  } else {
-    next = core.inputs_enqueued.load(std::memory_order_relaxed) + core.first_input_seq;
-    // KeepLatest evicts an accepted item before the InputStream assigns its sequence.
-    if (core.opt.overflow_policy == OverflowPolicy::KeepLatest)
-      next -= core.inputs_dropped.load(std::memory_order_relaxed);
-  }
+  const std::uint64_t next = next_input_number(core);
   // A buffering stage can return a retry before the timed-out input. Only
   // discarding or manually pulling the earlier output settles that submission.
   const auto current = static_cast<std::uint64_t>(seq);
@@ -400,52 +414,28 @@ bool input_options_expect_tensor_media_local(const std::optional<runtime::Pipeli
       code, with_hint(std::string(tag) + ": pull failed without details (status=Error)", hint)));
 }
 
-// The Run's number of a default output, or -1 when it carries none.
-std::int64_t pulled_output_number(const runtime::RunCore& core, const Sample& sample) {
-  return core.graph_execution_ ? sample.orig_input_seq : sample.input_seq;
-}
-
-// Inputs the public input queue replaced under KeepLatest.
-std::uint64_t keep_latest_evictions(const runtime::RunCore& core) {
-  const auto policy = core.graph_execution_ ? core.graph_options.pipeline.overflow_policy
-                                            : core.opt.overflow_policy;
-  return policy == OverflowPolicy::KeepLatest ? core.inputs_dropped.load(std::memory_order_relaxed)
-                                              : 0U;
-}
-
-// Records a pull from the default output; a manual pull also settles an output run() owes.
-void note_default_output_pulled(runtime::RunCore& core, const Sample& sample, bool manual) {
-  const auto seq = pulled_output_number(core, sample);
-  if (seq >= 0) {
-    auto highest = core.highest_pulled_seq.load(std::memory_order_relaxed);
-    while (highest < seq && !core.highest_pulled_seq.compare_exchange_weak(
-                                highest, seq, std::memory_order_relaxed)) {
-    }
-  } else {
-    core.unnumbered_output_pulled.store(true, std::memory_order_relaxed);
-  }
-  if (manual && !settle_owed_run_output(core))
-    core.push_outputs_pulled.fetch_add(1, std::memory_order_relaxed);
-}
-
 // Remembers what run() itself submitted, so those inputs never count as pushes.
 void mark_run_submissions(runtime::RunCore& core) {
   core.last_run_mark = {core.inputs_enqueued.load(std::memory_order_relaxed),
-                        core.push_outputs_pulled.load(std::memory_order_relaxed),
-                        keep_latest_evictions(core)};
+                        core.push_items_settled.load(std::memory_order_relaxed),
+                        core.core_drops.load(std::memory_order_relaxed)};
+  core.run_inputs_end.store(static_cast<std::int64_t>(next_input_number(core)),
+                            std::memory_order_relaxed);
 }
 
-// Numbers cannot be trusted: caller-set, missing from outputs, or a stage with several instances.
-bool counts_pulled_outputs(const runtime::RunCore& core) {
+// How pushed inputs settle. Comparing numbers needs Core numbers in push order; a stage with
+// several instances can reorder outputs, so there each item is counted by its number; without
+// trusted numbers, by position.
+enum class Settlement { HighestNumber, CountByNumber, CountByPosition };
+
+Settlement settlement(const runtime::RunCore& core) {
   if (core.caller_supplied_sequence.load(std::memory_order_relaxed) ||
       core.unnumbered_output_pulled.load(std::memory_order_relaxed)) {
-    return true;
+    return Settlement::CountByPosition;
   }
-  if (!core.graph_execution_)
-    return false;
-  const auto& groups = core.graph_execution_->stage_groups;
-  return std::any_of(groups.begin(), groups.end(),
-                     [](const auto& group) { return group.instances.size() > 1; });
+  if (core.graph_execution_ && core.graph_execution_->stage_may_reorder_outputs)
+    return Settlement::CountByNumber;
+  return Settlement::HighestNumber;
 }
 
 // run() would return the next output in order, so it refuses while a push() output is unpulled.
@@ -462,23 +452,20 @@ void throw_if_push_outputs_unpulled(const runtime::RunCore& core) {
   } else if (!core.pipeline.supports_push || !core.pipeline.supports_pull) {
     return;
   }
-  const bool counted = counts_pulled_outputs(core);
+  const bool counted = settlement(core) != Settlement::HighestNumber;
   if (counted) {
-    // One pulled output settles one pushed input. Evictions count only while no run() output is
-    // owed, because the evicted input may be that run()'s.
+    // One settled item settles one pushed input. Core drops count only while no run() output is
+    // owed, because the dropped item may be that run()'s.
     auto settled =
-        core.push_outputs_pulled.load(std::memory_order_relaxed) - core.last_run_mark.pulled;
+        core.push_items_settled.load(std::memory_order_relaxed) - core.last_run_mark.settled;
     if (!core.run_outputs_owed.load(std::memory_order_relaxed))
-      settled += keep_latest_evictions(core) - core.last_run_mark.evicted;
+      settled += core.core_drops.load(std::memory_order_relaxed) - core.last_run_mark.dropped;
     if (enqueued - core.last_run_mark.enqueued <= settled)
       return;
   } else {
-    // Same derivation as is_late_output: evicted inputs never get a number.
-    const std::int64_t newest =
-        core.graph_execution_
-            ? core.newest_push_seq.load(std::memory_order_relaxed)
-            : core.first_input_seq +
-                  static_cast<std::int64_t>(enqueued - keep_latest_evictions(core)) - 1;
+    const std::int64_t newest = core.graph_execution_
+                                    ? core.newest_push_seq.load(std::memory_order_relaxed)
+                                    : static_cast<std::int64_t>(next_input_number(core)) - 1;
     if (newest <= core.highest_pulled_seq.load(std::memory_order_relaxed))
       return;
   }
@@ -487,9 +474,10 @@ void throw_if_push_outputs_unpulled(const runtime::RunCore& core) {
       std::string("Run::run: outputs of earlier push() calls have not been pulled, and run() "
                   "returns the next output in order, so it would return one of them. Pull them "
                   "first, or push() this input and pull() its output.") +
-          (counted ? " This Run counts one pulled output per pushed input (input_seq set by the "
-                     "app, outputs without a sequence, or a stage with several instances), so if "
-                     "an input produced no output, rebuild the Run."
+          (counted ? " This Run counts one pulled or dropped output per pushed input, because the "
+                     "app set input_seq (on a graph, also orig_input_seq), an output had no "
+                     "sequence, or a stage runs several instances. If an input produced no "
+                     "output, rebuild the Run."
                    : " An input that produced no output stays unpulled until the output of a later "
                      "pushed input is pulled.")));
 }
@@ -542,6 +530,10 @@ std::uint64_t enqueue_run_inputs(runtime::RunCore* core, Enqueue&& enqueue) {
     discard_ready_run_outputs(*core);
   }
   const std::uint64_t before = core ? core->inputs_enqueued.load(std::memory_order_relaxed) : 0U;
+  if (core) {
+    // Until the submission is marked, whatever leaves the Run is run()'s own.
+    core->run_inputs_end.store(std::numeric_limits<std::int64_t>::max(), std::memory_order_relaxed);
+  }
   try {
     enqueue();
     if (core)
@@ -762,6 +754,45 @@ std::string default_output_name(const runtime::RunCore& core) {
 
 } // namespace
 
+void runtime::RunCore::settle_departed_item(const Sample* item, bool pulled) {
+  if (!owned_by_run.load(std::memory_order_relaxed)) {
+    // No push tally on graph segment children and GraphRun cores. A pull still settles an owed
+    // run() output, as on every core; a drop goes to the graph whose default Output this
+    // segment ends at.
+    if (pulled) {
+      (void)settle_owed_run_output(*this);
+    } else if (const auto owner = default_output_owner.lock()) {
+      owner->settle_departed_item(item, false);
+    }
+    return;
+  }
+  const std::int64_t seq = item ? run_sequence(*this, *item) : -1;
+  if (pulled) {
+    if (seq >= 0) {
+      auto highest = highest_pulled_seq.load(std::memory_order_relaxed);
+      while (highest < seq &&
+             !highest_pulled_seq.compare_exchange_weak(highest, seq, std::memory_order_relaxed)) {
+      }
+    } else {
+      unnumbered_output_pulled.store(true, std::memory_order_relaxed);
+    }
+  }
+  if (seq >= 0 && settlement(*this) == Settlement::CountByNumber) {
+    if (seq >= run_inputs_end.load(std::memory_order_relaxed)) {
+      push_items_settled.fetch_add(1, std::memory_order_relaxed); // a push after the last run()
+    } else if (pulled) {
+      (void)settle_owed_run_output(*this); // a timed-out run()'s late output
+    }
+  } else if (pulled) {
+    // An output a timed-out run() owes is settled first, as run()'s late-output recovery expects.
+    if (!settle_owed_run_output(*this))
+      push_items_settled.fetch_add(1, std::memory_order_relaxed);
+  } else {
+    // May be an owed run() output; the check credits it only while none is owed.
+    core_drops.fetch_add(1, std::memory_order_relaxed);
+  }
+}
+
 std::optional<SourceEvent> Run::poll_source_event() {
   return core_ && core_->source_events ? core_->source_events->pop() : std::nullopt;
 }
@@ -831,7 +862,8 @@ PullStatus runtime::RunCore::pull_impl(int timeout_ms, Sample& out, PullError* e
       st->outputs_pulled.fetch_add(1, std::memory_order_relaxed);
       // A matching run() result belongs to this call. Only a manual pull
       // can settle an earlier submission without discarding it.
-      note_default_output_pulled(*st, out, run_sequence_count == 0);
+      if (run_sequence_count == 0)
+        st->settle_departed_item(&out, true);
       std::lock_guard<std::mutex> timing_lock(st->latency_mu);
       if (!st->pull_timing_init) {
         st->first_pull_at = now;
@@ -1060,7 +1092,8 @@ PullStatus runtime::RunCore::pull_impl(int timeout_ms, Sample& out, PullError* e
     st->pipeline.out_queue.pop_front();
     st->pipeline.loan_stall = {};
     st->outputs_pulled.fetch_add(1, std::memory_order_relaxed);
-    note_default_output_pulled(*st, out, run_sequence_count == 0);
+    if (run_sequence_count == 0)
+      st->settle_departed_item(&out, true);
     {
       const auto now = std::chrono::steady_clock::now();
       std::lock_guard<std::mutex> timing_lock(st->latency_mu);
@@ -1151,7 +1184,7 @@ PullStatus runtime::RunCore::pull_named_output(std::string_view output_name, int
     outputs_pulled.fetch_add(1, std::memory_order_relaxed);
     const auto& default_output = graph_execution_->plan.default_output;
     if (default_output.has_value() && default_output->node == endpoint->node) {
-      note_default_output_pulled(*this, out, true);
+      settle_departed_item(&out, true);
     }
     std::lock_guard<std::mutex> timing_lock(latency_mu);
     if (!pull_timing_init) {

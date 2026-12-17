@@ -196,6 +196,11 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
                        bool defer_source_stop, std::uint64_t run_sequence_count);
   PullStatus pull_named_output(std::string_view output_name, int timeout_ms, Sample& out,
                                PullError* err = nullptr);
+  // A default-route item left this Run without run() returning it: the app pulled its output
+  // (`pulled`), or Core dropped the input or its output. `item` is null for an input that has no
+  // number yet. Settles one push() or, for a pull, one output a timed-out run() owes (RunPull.cpp).
+  // Drop sites must call it before the output that replaces the dropped one can be pulled.
+  void settle_departed_item(const Sample* item, bool pulled);
   std::optional<Sample> pull_optional(int timeout_ms = -1);
   bool attach_public_output_loan(Sample& sample, std::string* err = nullptr);
 
@@ -327,17 +332,24 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   std::string error;
   std::atomic<bool> push_refused_after_close{false};
   std::atomic<bool> caller_supplied_sequence{false};
-  // run() refuses while the newest push() number exceeds the highest pulled number (RunPull.cpp).
-  // Graph Runs store the newest number; single-pipeline Runs derive it.
-  std::atomic<std::int64_t> newest_push_seq{-1};
+  // run() refuses while outputs of push() calls are unpulled (RunPull.cpp). Every default-route
+  // item that leaves without run() returning it goes through settle_departed_item().
+  std::atomic<std::int64_t> newest_push_seq{-1}; // graph Runs; single-pipeline Runs derive it
   std::atomic<std::int64_t> highest_pulled_seq{-1};
-  // Where numbers cannot be trusted, one pulled output settles one pushed input instead.
-  std::atomic<std::uint64_t> push_outputs_pulled{0};
+  std::atomic<std::uint64_t> push_items_settled{0};
+  std::atomic<std::uint64_t> core_drops{0};    // Core drops settled by position, see the check
+  std::atomic<std::int64_t> run_inputs_end{0}; // numbers below it belong to run() calls
   std::atomic<bool> unnumbered_output_pulled{false};
   struct RunMark {
-    std::uint64_t enqueued = 0, pulled = 0, evicted = 0;
+    std::uint64_t enqueued = 0, settled = 0, dropped = 0;
   };
   RunMark last_run_mark; // Only the thread that calls run() reads or writes it.
+  // Set by Run::Run: only a core behind a public Run settles pushes. Graph segment children and
+  // GraphRun cores never do; a child that ends at its graph's default Output forwards its
+  // output-queue drops to that graph's core.
+  std::atomic<bool> owned_by_run{false};
+  // Set by ensure_graph_pipeline_built on the new child before it is published.
+  std::weak_ptr<RunCore> default_output_owner;
   std::optional<PullError> terminal_error_detail;
   std::string diag_sysinfo;
 #pragma GCC diagnostic push

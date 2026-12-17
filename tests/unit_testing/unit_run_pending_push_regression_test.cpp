@@ -219,15 +219,23 @@ int pull_until(Run& run, int last, const std::string& label) {
 }
 
 // KeepLatest evicts the oldest queued input; pulling every remaining output then clears all earlier
-// pushed inputs, evicted ones included. Caller-numbered inputs are counted, not compared.
-void run_works_after_input_evictions(bool caller_numbered) {
-  const std::string label = caller_numbered ? "caller input eviction" : "input eviction";
-  Run run = make_drop_run(depth_one_options(OverflowPolicy::KeepLatest));
+// pushed inputs, evicted ones included. Caller-numbered inputs are counted, not compared. `named`
+// evicts from the graph runtime's public input queue instead of the single-pipeline one.
+void run_works_after_input_evictions(bool caller_numbered, bool named) {
+  const std::string label =
+      std::string(caller_numbered ? "caller input eviction" : "input eviction") +
+      (named ? " named" : "");
+  const RunOptions options = depth_one_options(OverflowPolicy::KeepLatest);
+  Run run = named ? make_named_run(options) : make_drop_run(options);
   int last = 0;
   while (last < 250 && run_internal::stats(run).inputs_dropped == 0) {
     ++last;
-    const bool accepted = caller_numbered ? run.try_push(frame_sample(uint8_t(last), 1000 + last))
-                                          : run.try_push(TensorList{frame(uint8_t(last))});
+    const uint8_t value = uint8_t(last);
+    const bool accepted =
+        named ? (caller_numbered ? run.try_push("image", frame_sample(value, 1000 + last))
+                                 : run.try_push("image", TensorList{frame(value)}))
+              : (caller_numbered ? run.try_push(frame_sample(value, 1000 + last))
+                                 : run.try_push(TensorList{frame(value)}));
     require(accepted, label + ": push refused");
   }
   require(run_internal::stats(run).inputs_dropped > 0, label + ": no input was evicted");
@@ -412,6 +420,11 @@ struct DropGate {
     armed = count;
   }
 
+  int current(int DropGate::*counter) {
+    std::lock_guard<std::mutex> lock(mu);
+    return this->*counter;
+  }
+
   void wait_for_count(int DropGate::*counter, int target, const std::string& what) {
     std::unique_lock<std::mutex> lock(mu);
     require(cv.wait_for(lock, std::chrono::milliseconds(kGuardMs),
@@ -468,19 +481,55 @@ void install_gate(Run& run, DropGate& gate) {
   gst_object_unref(element);
 }
 
-// Output drops keep the newest output, so pulling it must clear every earlier pushed input.
-void latest_output_drops() {
-  auto gate = std::make_unique<DropGate>();
-  Run run = make_identity_run("", OutputOptions::Latest(), 4);
-  install_gate(run, *gate);
-  constexpr int kFrames = 32;
-  for (int i = 1; i <= kFrames; ++i) {
-    require(run.push(TensorList{frame(uint8_t(i))}), "latest output: push was not accepted");
+// Waits (bounded) until a Run counter reaches `target`.
+bool wait_for_stat(Run& run, std::uint64_t RunStats::*counter, std::uint64_t target) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kGuardMs);
+  while (run_internal::stats(run).*counter < target) {
+    if (std::chrono::steady_clock::now() >= deadline) {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
-  gate->wait_for_count(&DropGate::seen, kFrames, "latest output");
-  const int pulled_count = pull_until(run, kFrames, "latest output");
-  require(pulled_count < kFrames, "latest output: no output was dropped");
-  require_run_works(run, "latest output");
+  return true;
+}
+
+// Output drops keep the newest output, so pulling it must clear every earlier pushed input.
+// Caller-numbered pushes make the Run count instead: there each output that the Run's Latest
+// output queue drops settles the push it belonged to.
+void latest_output_drops(bool caller_numbered) {
+  constexpr int kFrames = 32;
+  if (!caller_numbered) {
+    auto gate = std::make_unique<DropGate>();
+    Run run = make_identity_run("", OutputOptions::Latest(), 4);
+    install_gate(run, *gate);
+    for (int i = 1; i <= kFrames; ++i) {
+      require(run.push(TensorList{frame(uint8_t(i))}), "latest output: push was not accepted");
+    }
+    gate->wait_for_count(&DropGate::seen, kFrames, "latest output");
+    const int pulled_count = pull_until(run, kFrames, "latest output");
+    require(pulled_count < kFrames, "latest output: no output was dropped");
+    require_run_works(run, "latest output");
+    return;
+  }
+
+  // Each push waits until its output is in the Run's output queue, so the appsink never holds two
+  // buffers and every drop happens in that queue (capacity 1): each output replaces the previous.
+  const std::string label = "caller latest output";
+  Run run = make_identity_run("", OutputOptions::Latest(), 16);
+  const std::uint64_t base = run_internal::stats(run).outputs_ready;
+  for (int i = 1; i <= kFrames; ++i) {
+    require(run.push(frame_sample(uint8_t(i), 1000 + i)), label + ": push was not accepted");
+    require(wait_for_stat(run, &RunStats::outputs_ready, base + i),
+            label + ": output " + std::to_string(i) + " never reached the output queue");
+  }
+  (void)wait_for_stat(run, &RunStats::outputs_dropped, kFrames - 1);
+  const RunStats stats = run_internal::stats(run);
+  require(stats.outputs_dropped == kFrames - 1,
+          label + ": expected " + std::to_string(kFrames - 1) + " dropped outputs, got " +
+              std::to_string(stats.outputs_dropped));
+  require(stats.inputs_dropped == 0, label + ": an input was dropped");
+  require(pulled_or_none(run) == kFrames, label + ": the newest output is missing");
+  require_run_works(run, label);
 }
 
 // An accepted input that produces no output keeps run() refused through an empty pull. A numbered
@@ -675,27 +724,32 @@ void require_text_run_works(Run& run, const std::string& label) {
   require(got == "run", label + ": run() returned another input's output");
 }
 
-// Latest sink: older outputs are discarded and pulling the newest one must clear the pushes.
-void stage_latest_sink() {
+// Latest sink: older outputs are discarded and pulling the newest one must clear the pushes. With
+// caller numbers the Run counts, and the outputs the Latest queue discarded count as settled.
+void stage_latest_sink(bool caller_numbered) {
+  const std::string label = caller_numbered ? "caller latest sink" : "latest sink";
   auto gate = std::make_shared<DropGate>();
   Run run = make_gate_run(gate, OutputOptions::Latest(), {});
   constexpr int kFrames = 16;
   for (int i = 0; i < kFrames; ++i) {
-    require(run.push("in", text_sample("f" + std::to_string(i))), "latest sink: push refused");
+    require(run.push("in", text_sample("f" + std::to_string(i), caller_numbered ? 1000 + i : -1)),
+            label + ": push refused");
   }
-  gate->wait_for_count(&DropGate::seen, kFrames, "latest sink");
+  gate->wait_for_count(&DropGate::seen, kFrames, label);
   int pulled_count = 0;
   for (std::string got; got != "f" + std::to_string(kFrames - 1);) {
     got = pulled_text(run);
-    require(got != "<none>", "latest sink: the newest output never arrived");
+    require(got != "<none>", label + ": the newest output never arrived");
     ++pulled_count;
   }
-  require(pulled_count < kFrames, "latest sink: no output was discarded");
-  require_text_run_works(run, "latest sink");
+  require(pulled_count < kFrames, label + ": no output was discarded");
+  require_text_run_works(run, label);
 }
 
-// With several instances outputs may arrive out of order, so one pull never settles two pushes:
-// B is pulled while A is still in its instance.
+// With several instances outputs may arrive out of order: B is pulled while A is still in its
+// instance. Each output settles the push, or the timed-out run(), that its number belongs to.
+// Round-robin dispatch is deterministic: A, B and the first run() go to instances 0, 1, 0, and
+// each later input goes to the other instance.
 void stage_instances_count_each_pull() {
   auto gate = std::make_shared<DropGate>();
   graph::nodes::StageNodeOptions stage_options;
@@ -710,15 +764,35 @@ void stage_instances_count_each_pull() {
   require(pulled_text(run) == "A", "instances: A is missing");
   require_text_run_works(run, "instances");
 
-  // A timed-out run() owes its output: the next pull settles that, not the push after it.
+  // D's output settles D, not the timed-out run(C). run() then goes to C's instance behind C, so
+  // it discards C as late and returns its own output.
   gate->hold("C");
-  require_timeout([&] { (void)run.run(text_sample("C"), 300); }, "instances");
+  require_timeout([&] { (void)run.run(text_sample("C"), 300); }, "instances C");
   require(run.push("in", text_sample("D")), "instances: push refused");
   require(pulled_text(run) == "D", "instances: D should overtake the held C");
-  require(text_run_is_refused(run), "instances: run() must be refused while D is unsettled");
+  const int seen = gate->current(&DropGate::seen);
   gate->hold("");
-  require(pulled_text(run) == "C", "instances: C is missing");
+  gate->wait_for_count(&DropGate::seen, seen + 1, "instances C");
   require_text_run_works(run, "instances after a timed-out run()");
+
+  // The late output of a timed-out run(E), pulled first, settles that run(), not the push of F.
+  gate->hold("E");
+  require_timeout([&] { (void)run.run(text_sample("E"), 300); }, "instances E");
+  gate->hold("F");
+  require(run.push("in", text_sample("F")), "instances: push refused");
+  require(pulled_text(run) == "E", "instances: the late E should arrive first");
+  require(text_run_is_refused(run), "instances: run() must be refused while F is unpulled");
+  gate->hold("");
+  require(pulled_text(run) == "F", "instances: F is missing");
+  require_text_run_works(run, "instances after a late output");
+
+  // The gate drops run(G)'s input; pulling the output of the later push H lets run() work.
+  gate->arm(1);
+  require_timeout([&] { (void)run.run(text_sample("G"), 300); }, "instances G");
+  gate->wait_for_count(&DropGate::dropped, 1, "instances G");
+  require(run.push("in", text_sample("H")), "instances: push refused");
+  require(pulled_text(run) == "H", "instances: H is missing");
+  require_text_run_works(run, "instances after a filtered run()");
 }
 
 // A Run that failed reports its own error from run(), not the refusal.
@@ -767,22 +841,25 @@ RUN_TEST("unit_run_pending_push_regression_test", ([] {
            run_refuses_after_unpulled_push(make_named_run(), "named graph");
            run_waits_for_every_push(sima_test::make_async_rgb_run(frame(0x01)), "single");
            run_waits_for_every_push(make_named_run(), "named");
-           run_works_after_input_evictions(false);
-           run_works_after_input_evictions(true);
+           run_works_after_input_evictions(false, false);
+           run_works_after_input_evictions(true, false);
+           run_works_after_input_evictions(true, true);
            run_works_after_rejected_pushes(false);
            run_works_after_rejected_pushes(true);
            recorded_error_wins_over_refusal();
            push_overloads();
            threads_single();
            threads_named();
-           latest_output_drops();
+           latest_output_drops(false);
+           latest_output_drops(true);
            filtered_input_heals(false);
            filtered_input_heals(true);
            stale_single();
            stale_named();
            refusal_wins_over_recovery();
            range_named();
-           stage_latest_sink();
+           stage_latest_sink(false);
+           stage_latest_sink(true);
            stage_instances_count_each_pull();
            failed_stage_reports_own_error();
            unnumbered_outputs();

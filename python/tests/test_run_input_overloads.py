@@ -254,6 +254,7 @@ def test_run_keyboard_interrupt_is_delivered_after_native_run_returns():
   finally:
     sender.cancel()
     sender.join()
+    run.close()
 
 
 def test_run_refuses_while_pushed_output_is_unpulled():
