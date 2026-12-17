@@ -1324,7 +1324,7 @@ bool ensure_sima_meta_fields(GstBuffer* buffer, const std::optional<int64_t>& fr
     return false;
   if (!compact_error.empty())
     return false;
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
+  GstCustomMeta* meta = sima_meta_find(buffer);
   if (!meta) {
     meta = gst_buffer_add_custom_meta(buffer, "GstSimaMeta");
   }
