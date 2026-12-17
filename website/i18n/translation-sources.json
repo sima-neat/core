@@ -92,13 +92,13 @@
     "docs/release-notes/modelsdk.md": "f425cc317360d582c74c65a3d97d6f48cbcd78872a42bd325ba3c3c795a26e84",
     "docs/release-notes/neat-development-environment.md": "e6e6ab7d0bea426f68d8c21ea6378ef3835869962591d8a71e811e418dfc9981",
     "docs/release-notes/neat-examples.md": "2474b6e304a10690306d4bb7b68f0fb53c85316d333656b11f55018fa19d9c5e",
-    "docs/release-notes/neat.md": "2b96073a33b0419bbc0c91cbac98462bc0cb98b25302f6fed595b54d87a4c491",
+    "docs/release-notes/neat.md": "d83ea5193340d7fee60c397a1310984123d024c97d490fca8e6f2aae064a1644",
     "docs/release-notes/sima-cli.md": "0f0d9bbb29b472f85c9845f26858a91ffba35c12adc794170303d5eead050755",
     "docs/tools/index.md": "4a76b6773ebfb44abce3a9f071bf56b61f5218de8c87d187c50eefb7de3ab843",
     "docs/tools/model-compiler.md": "efe3cfcf3b8f2f4df4eb21a287e2cf29ea8c93330f388c94aea9aa23999543fc",
     "docs/tools/model-zoo.md": "27e099290917960f3b189964697e96d1b616d65ae5eaa6b92eab435a96d18626",
     "docs/getting-started/dev-environment/containerized-apps.md": "96e30ad8ef289cde179643d4b459d635ffce7a2e0f6007f765a378606d4ff467",
-    "docs/reference/devkit-containers.md": "04626a6ce7940a98f978908199ced1202a8fd5a7f19797fe9f5efe69aecb9b34",
+    "docs/reference/devkit-containers.md": "1ddba24fa5bf19f2a945b817050a95fbf06d7324b6bf20f6ea42c709fac59052",
     "docs/tools/model-browser.md": "018edb20b079d628b18c3f327d10a55e0432264b1769f1a1cd4e297316c1477e"
   },
   "ko": {
@@ -194,13 +194,13 @@
     "docs/release-notes/modelsdk.md": "f425cc317360d582c74c65a3d97d6f48cbcd78872a42bd325ba3c3c795a26e84",
     "docs/release-notes/neat-development-environment.md": "e6e6ab7d0bea426f68d8c21ea6378ef3835869962591d8a71e811e418dfc9981",
     "docs/release-notes/neat-examples.md": "2474b6e304a10690306d4bb7b68f0fb53c85316d333656b11f55018fa19d9c5e",
-    "docs/release-notes/neat.md": "2b96073a33b0419bbc0c91cbac98462bc0cb98b25302f6fed595b54d87a4c491",
+    "docs/release-notes/neat.md": "d83ea5193340d7fee60c397a1310984123d024c97d490fca8e6f2aae064a1644",
     "docs/release-notes/sima-cli.md": "0f0d9bbb29b472f85c9845f26858a91ffba35c12adc794170303d5eead050755",
     "docs/tools/index.md": "4a76b6773ebfb44abce3a9f071bf56b61f5218de8c87d187c50eefb7de3ab843",
     "docs/tools/model-compiler.md": "efe3cfcf3b8f2f4df4eb21a287e2cf29ea8c93330f388c94aea9aa23999543fc",
     "docs/tools/model-zoo.md": "27e099290917960f3b189964697e96d1b616d65ae5eaa6b92eab435a96d18626",
     "docs/getting-started/dev-environment/containerized-apps.md": "96e30ad8ef289cde179643d4b459d635ffce7a2e0f6007f765a378606d4ff467",
-    "docs/reference/devkit-containers.md": "04626a6ce7940a98f978908199ced1202a8fd5a7f19797fe9f5efe69aecb9b34",
+    "docs/reference/devkit-containers.md": "1ddba24fa5bf19f2a945b817050a95fbf06d7324b6bf20f6ea42c709fac59052",
     "docs/tools/model-browser.md": "018edb20b079d628b18c3f327d10a55e0432264b1769f1a1cd4e297316c1477e"
   },
   "uk": {
@@ -296,13 +296,13 @@
     "docs/release-notes/modelsdk.md": "f425cc317360d582c74c65a3d97d6f48cbcd78872a42bd325ba3c3c795a26e84",
     "docs/release-notes/neat-development-environment.md": "e6e6ab7d0bea426f68d8c21ea6378ef3835869962591d8a71e811e418dfc9981",
     "docs/release-notes/neat-examples.md": "2474b6e304a10690306d4bb7b68f0fb53c85316d333656b11f55018fa19d9c5e",
-    "docs/release-notes/neat.md": "2b96073a33b0419bbc0c91cbac98462bc0cb98b25302f6fed595b54d87a4c491",
+    "docs/release-notes/neat.md": "d83ea5193340d7fee60c397a1310984123d024c97d490fca8e6f2aae064a1644",
     "docs/release-notes/sima-cli.md": "0f0d9bbb29b472f85c9845f26858a91ffba35c12adc794170303d5eead050755",
     "docs/tools/index.md": "4a76b6773ebfb44abce3a9f071bf56b61f5218de8c87d187c50eefb7de3ab843",
     "docs/tools/model-compiler.md": "efe3cfcf3b8f2f4df4eb21a287e2cf29ea8c93330f388c94aea9aa23999543fc",
     "docs/tools/model-zoo.md": "27e099290917960f3b189964697e96d1b616d65ae5eaa6b92eab435a96d18626",
     "docs/getting-started/dev-environment/containerized-apps.md": "96e30ad8ef289cde179643d4b459d635ffce7a2e0f6007f765a378606d4ff467",
-    "docs/reference/devkit-containers.md": "04626a6ce7940a98f978908199ced1202a8fd5a7f19797fe9f5efe69aecb9b34",
+    "docs/reference/devkit-containers.md": "1ddba24fa5bf19f2a945b817050a95fbf06d7324b6bf20f6ea42c709fac59052",
     "docs/tools/model-browser.md": "018edb20b079d628b18c3f327d10a55e0432264b1769f1a1cd4e297316c1477e"
   },
   "zh-Hant": {
@@ -398,13 +398,13 @@
     "docs/release-notes/modelsdk.md": "f425cc317360d582c74c65a3d97d6f48cbcd78872a42bd325ba3c3c795a26e84",
     "docs/release-notes/neat-development-environment.md": "e6e6ab7d0bea426f68d8c21ea6378ef3835869962591d8a71e811e418dfc9981",
     "docs/release-notes/neat-examples.md": "2474b6e304a10690306d4bb7b68f0fb53c85316d333656b11f55018fa19d9c5e",
-    "docs/release-notes/neat.md": "2b96073a33b0419bbc0c91cbac98462bc0cb98b25302f6fed595b54d87a4c491",
+    "docs/release-notes/neat.md": "d83ea5193340d7fee60c397a1310984123d024c97d490fca8e6f2aae064a1644",
     "docs/release-notes/sima-cli.md": "0f0d9bbb29b472f85c9845f26858a91ffba35c12adc794170303d5eead050755",
     "docs/tools/index.md": "4a76b6773ebfb44abce3a9f071bf56b61f5218de8c87d187c50eefb7de3ab843",
     "docs/tools/model-compiler.md": "efe3cfcf3b8f2f4df4eb21a287e2cf29ea8c93330f388c94aea9aa23999543fc",
     "docs/tools/model-zoo.md": "27e099290917960f3b189964697e96d1b616d65ae5eaa6b92eab435a96d18626",
     "docs/getting-started/dev-environment/containerized-apps.md": "96e30ad8ef289cde179643d4b459d635ffce7a2e0f6007f765a378606d4ff467",
-    "docs/reference/devkit-containers.md": "04626a6ce7940a98f978908199ced1202a8fd5a7f19797fe9f5efe69aecb9b34",
+    "docs/reference/devkit-containers.md": "1ddba24fa5bf19f2a945b817050a95fbf06d7324b6bf20f6ea42c709fac59052",
     "docs/tools/model-browser.md": "018edb20b079d628b18c3f327d10a55e0432264b1769f1a1cd4e297316c1477e"
   }
 }

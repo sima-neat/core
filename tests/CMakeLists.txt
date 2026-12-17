@@ -543,6 +543,7 @@ set(UNIT_TESTS
   unit_preprocess_meta_template_dynamic_test
   unit_compact_core_decode_test
   unit_element_timing_metadata_test
+  unit_sima_meta_in_place_test
   unit_preproc_contract_rules_test
   unit_inputstream_stop_flush_test
   unit_inputstream_idle_resume_test
