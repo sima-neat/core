@@ -557,6 +557,18 @@ def test_reversed_rows_of_a_stacked_nv12_frame_are_copied_in_order(writeable, en
 
 
 @pytest.mark.parametrize("copy", [True, False], ids=["copy", "no-copy"])
+def test_one_row_nv12_view_with_the_minimum_row_stride_is_refused(copy):
+  base = np.zeros((1, _NV12_WIDTH), np.uint8)
+  minimum = np.iinfo(np.int64).min
+  view = np.lib.stride_tricks.as_strided(base, shape=(1, _NV12_WIDTH), strides=(minimum, 1),
+                                         writeable=False)
+  with pytest.raises(pn.NeatError) as error:
+    _import_nv12("from_numpy", view, copy)
+  assert error.value.error_code == pn.ERROR_INPUT_SHAPE
+  assert f"strides_bytes=[{minimum}, 1]" in str(error.value)
+
+
+@pytest.mark.parametrize("copy", [True, False], ids=["copy", "no-copy"])
 def test_reversed_skipped_byte_nv12_view_is_refused_for_its_skipped_bytes(copy):
   view = _skipped_byte_nv12(True)[::-1]
   with pytest.raises(pn.NeatError) as error:

@@ -111,7 +111,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <limits>
@@ -1124,10 +1123,13 @@ nb::object dlpack_capsule_from_object(nb::object source, bool copy,
         view.shape.push_back(nb::cast<int64_t>(dim));
       for (nb::handle stride : nb::cast<nb::tuple>(source.attr("strides")))
         view.strides_bytes.push_back(nb::cast<int64_t>(stride));
-      Tensor rows = view;
-      rows.strides_bytes[0] = std::abs(rows.strides_bytes[0]);
-      if (const char* reason = simaai::neat::pipeline_internal::stacked_nv12_layout_error(rows))
+      const int64_t pitch = view.strides_bytes[0];
+      if (pitch < 0 && pitch != std::numeric_limits<int64_t>::min())
+        view.strides_bytes[0] = -pitch;
+      if (const char* reason = simaai::neat::pipeline_internal::stacked_nv12_layout_error(view)) {
+        view.strides_bytes[0] = pitch;
         throw_stacked_nv12_refusal(view, reason);
+      }
     }
     if (cause && !copy) {
       simaai::neat::pipeline_internal::error_util::throw_session_error(
