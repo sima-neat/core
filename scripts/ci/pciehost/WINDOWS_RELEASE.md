@@ -577,8 +577,14 @@ never bundled.
 
 Two jobs of `pcie-host-windows.yml` own it:
 
-- `offline` runs beside `hardware` on every run of the lane, on a hosted
-  `windows-2025` runner. `windows_offline.py assemble` builds the bundle from
+- `offline` runs beside `hardware` on a hosted `windows-2025` runner, on every
+  release tag and manual run of the lane. When Vulcan CI calls the lane for a
+  branch push, it runs only if the push changes the bundle's inputs:
+  `scripts/ci/pciehost/`, `pcie_host/scripts/offline/`,
+  `pcie_host/scripts/windows/`, `.github/workflows/pcie-host-windows.yml` or
+  `deps/manifest.json` (the `windows_offline` output of `detect-changes`; a
+  `develop` push compares with the previous `develop` head).
+  `windows_offline.py assemble` builds the bundle from
   this run's `core-pciehost-windows-amd64`, the build's wheelhouse in
   `core-pciehost-windows-card-inputs` and
   `core-pcie-card-qualification-candidate`. It refuses a file that is not

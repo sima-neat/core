@@ -53,6 +53,10 @@ on:
         description: Require Authenticode for Neat user-space packages (optional)
         type: boolean
         default: false
+      offline_inputs_changed:
+        description: The caller's changeset touches the offline bundle's inputs
+        type: boolean
+        default: true
   workflow_dispatch:
     inputs:
       scheduler_run_id:
@@ -907,8 +911,10 @@ jobs:
     name: Assemble and validate the Windows offline bundle
     # Beside the hardware job, with its condition: it needs the run's candidate,
     # card bundle and wheelhouse, and the release channel for an upgrade baseline.
+    # A Vulcan CI call runs it only when the changeset touches the bundle's inputs
+    # (detect-changes); release tags and manual runs always run it.
     needs: [native, linux_release, card_candidate, resolve-vulcan-config]
-    if: ${{ !cancelled() && (needs.native.result == 'success' || (inputs.linux_current_run == true && needs.native.result == 'skipped')) && needs.linux_release.result == 'success' && needs.card_candidate.result == 'success' && needs.resolve-vulcan-config.result == 'success' }}
+    if: ${{ !cancelled() && (inputs.linux_current_run != true || inputs.offline_inputs_changed == true) && (needs.native.result == 'success' || (inputs.linux_current_run == true && needs.native.result == 'skipped')) && needs.linux_release.result == 'success' && needs.card_candidate.result == 'success' && needs.resolve-vulcan-config.result == 'success' }}
     runs-on: windows-2025
     timeout-minutes: 60
     permissions:
