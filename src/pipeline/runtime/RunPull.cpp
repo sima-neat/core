@@ -107,6 +107,21 @@ void clear_graph_output_loan_stall(runtime::RunCore& core, simaai::neat::graph::
 constexpr auto kPullWaitPollQuantum = std::chrono::milliseconds(50);
 constexpr auto kPullErrorSettleTimeout = std::chrono::milliseconds(250);
 
+// Sleeps one retry quantum, cut to the time left; false once the deadline has passed.
+bool pause_before_retry(const std::optional<std::chrono::steady_clock::time_point>& deadline) {
+  if (!deadline.has_value()) {
+    std::this_thread::sleep_for(kPullWaitPollQuantum);
+    return true;
+  }
+  const auto now = std::chrono::steady_clock::now();
+  if (now >= *deadline) {
+    return false;
+  }
+  std::this_thread::sleep_for(
+      std::min<std::chrono::steady_clock::duration>(kPullWaitPollQuantum, *deadline - now));
+  return true;
+}
+
 PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
                                               simaai::neat::graph::NodeId node_id, int timeout_ms,
                                               std::string_view where, Sample& out, PullError* err) {
@@ -156,8 +171,8 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
         }
         return PullStatus::Closed;
       }
-      if (timeout_ms < 0) {
-        std::this_thread::sleep_for(kPullWaitPollQuantum);
+      // A closed sink may still get a reserved frame back; wait for that within the budget.
+      if (timeout_ms != 0 && pause_before_retry(deadline)) {
         continue;
       }
       pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull,
@@ -205,20 +220,9 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
       return PullStatus::Error;
     }
     warn_if_graph_output_loan_stalled(core, node_id, message);
-    if (timeout_ms == 0) {
+    if (timeout_ms == 0 || !pause_before_retry(deadline)) {
       pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull, message);
       return PullStatus::Timeout;
-    }
-    if (deadline.has_value()) {
-      const auto now = std::chrono::steady_clock::now();
-      if (now >= *deadline) {
-        pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull, message);
-        return PullStatus::Timeout;
-      }
-      const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(*deadline - now);
-      std::this_thread::sleep_for(std::min(kPullWaitPollQuantum, remaining));
-    } else {
-      std::this_thread::sleep_for(kPullWaitPollQuantum);
     }
   }
 }
