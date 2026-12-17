@@ -210,29 +210,37 @@ BoxDecodeGeometryOptions sam_boxdecode_geometry(BoxDecodeType type,
 }
 
 namespace {
-// The cold seed's placement, read as each frame's is: with its own resize mode, else the decoder's.
+// The cold seed's placement, normalised as each frame's is.
 BoxDecodePlacement seed_placement(const PreprocessRuntimeMeta& seed, ResizeMode decoder_resize) {
-  const std::int64_t width = seed.scaled_width > 0 ? seed.scaled_width : seed.resized_width;
-  const std::int64_t height = seed.scaled_height > 0 ? seed.scaled_height : seed.resized_height;
-  return {seed.original_width,
-          seed.original_height,
-          seed.resize_mode.empty() ? boxdecode_resize_token(decoder_resize)
-                                   : std::string_view(seed.resize_mode),
-          width + seed.pad_left + seed.pad_right,
-          height + seed.pad_top + seed.pad_bottom,
-          {seed.pad_left, seed.pad_top, width, height},
-          !seed.has_roi_list()};
+  BoxDecodePublishedPlacement published;
+  published.original_width = seed.original_width;
+  published.original_height = seed.original_height;
+  published.resize_mode = seed.resize_mode;
+  published.resized_width = seed.resized_width;
+  published.resized_height = seed.resized_height;
+  published.scaled_width = seed.scaled_width;
+  published.scaled_height = seed.scaled_height;
+  published.pad_left = seed.pad_left;
+  published.pad_right = seed.pad_right;
+  published.pad_top = seed.pad_top;
+  published.pad_bottom = seed.pad_bottom;
+  if (seed.has_roi_list() && !seed.rois.empty())
+    published.roi = {seed.rois.front().x, seed.rois.front().y, seed.rois.front().width,
+                     seed.rois.front().height};
+  return boxdecode_placement(published, decoder_resize);
 }
 } // namespace
 
 bool boxdecode_letterbox_is_off_center(const PreprocessRuntimeMeta* observed,
                                        ResizeMode decoder_resize,
                                        const ProcessCvuStagePayload* upstream_preprocess) {
-  if (observed) {
-    const auto placement = seed_placement(*observed, decoder_resize);
-    if (!observed->resize_mode.empty() || (placement.placed[2] > 0 && placement.placed[3] > 0))
-      return placement.resize == "letterbox" &&
-             boxdecode_mapping({}, placement, true) == BoxDecodeMapping::Refused;
+  // Published facts decide: a resize mode, a placed extent or pads (which place the image even
+  // without extents).
+  if (observed &&
+      (!observed->resize_mode.empty() || observed->scaled_width > 0 ||
+       observed->scaled_height > 0 || observed->resized_width > 0 || observed->resized_height > 0 ||
+       observed->pad_left || observed->pad_right || observed->pad_top || observed->pad_bottom)) {
+    return boxdecode_placement_off_center(seed_placement(*observed, decoder_resize));
   }
   if (!upstream_preprocess || upstream_preprocess->aspect_ratio != 1)
     return false;
@@ -524,18 +532,10 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
     geometry.frame_affine_optional = true;
   }
   if (observed && geometry.model_width <= 0 && geometry.model_height <= 0) {
-    const auto width =
-        observed->scaled_width > 0 ? observed->scaled_width : observed->resized_width;
-    const auto height =
-        observed->scaled_height > 0 ? observed->scaled_height : observed->resized_height;
-    const std::int64_t padded_width =
-        observed->resize_mode == "crop"
-            ? observed->resized_width
-            : std::int64_t(width) + observed->pad_left + observed->pad_right;
-    const std::int64_t padded_height =
-        observed->resize_mode == "crop"
-            ? observed->resized_height
-            : std::int64_t(height) + observed->pad_top + observed->pad_bottom;
+    const auto canvas = seed_placement(
+        *observed,
+        resize_mode.value_or(default_boxdecode_resize_mode(compiled.payload.decode_type)));
+    const auto padded_width = canvas.canvas_width, padded_height = canvas.canvas_height;
     if (padded_width < 1 || padded_width > 1048576 || padded_height < 1 || padded_height > 1048576)
       throw std::invalid_argument("SimaBoxDecode: ingress model geometry is invalid");
     geometry.model_width = static_cast<int>(padded_width);
@@ -592,8 +592,7 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
     const auto placement = seed_placement(*observed, geometry.resize);
     const auto mapping = si::boxdecode_mapping(values, placement, geometry.frame_affine_optional);
     if (mapping == si::BoxDecodeMapping::Refused && placement.resize != "crop")
-      throw std::invalid_argument("SimaBoxDecode: off-center letterbox has no model-to-original "
-                                  "transform; publish the frame affine or center the letterbox");
+      throw std::invalid_argument(si::boxdecode_refusal(placement));
     if (mapping == si::BoxDecodeMapping::Affine) {
       if (std::any_of(values.begin(), values.end(),
                       [](double v) {

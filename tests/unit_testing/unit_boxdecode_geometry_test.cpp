@@ -776,6 +776,12 @@ void frame_metadata_formats() {
   require(take(same(detect, attached, "an attached identity decodes differently per format")) ==
               dimensions_only,
           "the default identity of dimension-only facts was applied as a published transform");
+  // An ROI's identity is no transform unless the ROI sits unscaled at its own canvas position.
+  auto roi_identity = stretched_roi_facts();
+  roi_identity.affine = {1., 0., 0., 0., 1., 0.};
+  require(std::holds_alternative<rt::Error>(
+              same(detect, roi_identity, "a stretched ROI identity differs per format")),
+          "a default identity decoded a stretched ROI as model pixels");
   // A published partial ROI without a usable transform has nothing to fall back to.
   auto unusable = stretched_roi_facts();
   unusable.affine = {};
@@ -1028,6 +1034,17 @@ void full_frame_only_geometry() {
   require(take(resolve(executor.preparer(), one)) == base, "rounding of the placed extent refused");
   set_published_frame(meta, "letterbox", 0., 0., 0., 0., false);
   require(take(resolve(executor.preparer(), one)) == base, "dimensions-only ingress was refused");
+  // Published pads place the image even without extents.
+  for (const char* field : {"preproc_resized_width", "preproc_resized_height",
+                            "preproc_scaled_width", "preproc_scaled_height"})
+    gst_structure_remove_field(meta, field);
+  gst_structure_set(meta, "preproc_pad_bottom", G_TYPE_INT, 280, nullptr);
+  require(refused("off-center letterbox"), "top padding without extents used centered decoding");
+  // Bookkeeping without preprocessing facts describes no frame.
+  gst_structure_remove_all_fields(meta);
+  gst_structure_set(meta, "buffer-id", G_TYPE_INT64, gint64(0), "frame-id", G_TYPE_INT64, gint64(3),
+                    "stream-id", G_TYPE_STRING, "0", nullptr);
+  require(take(resolve(executor.preparer(), one)) == base, "bookkeeping was read as a frame");
   // Dimensions-only facts serialize a default identity affine; a whole 1280x720 frame resized into
   // the 640x640 canvas must still decode.
   set_published_frame(meta, "letterbox", 1., 1., 0., 0.);

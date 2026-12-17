@@ -1,5 +1,6 @@
 #include "pipeline/internal/sima/BoxDecodeGeometry.h"
 #include "pipeline/internal/sima/KernelStageRecipe.h"
+#include "nodes/sima/internal/CropGeometry.h"
 #include <gstsimaaitensorbuffer_meta.h>
 #include <simaai/scheduler/client/kernel.h>
 #include <array>
@@ -19,25 +20,76 @@ bool boxdecode_pads_off_center(std::int64_t left, std::int64_t right, std::int64
 std::string_view boxdecode_resize_token(ResizeMode mode) {
   return mode == ResizeMode::Stretch ? "stretch" : mode == ResizeMode::Crop ? "crop" : "letterbox";
 }
+BoxDecodePlacement boxdecode_placement(const BoxDecodePublishedPlacement& published,
+                                       ResizeMode decoder) {
+  BoxDecodePlacement result;
+  result.original_width = published.original_width;
+  result.original_height = published.original_height;
+  result.resize =
+      published.resize_mode.empty() ? boxdecode_resize_token(decoder) : published.resize_mode;
+  result.pads = {published.pad_left, published.pad_right, published.pad_top, published.pad_bottom};
+  result.source = published.roi.value_or(
+      std::array<std::int64_t, 4>{0, 0, published.original_width, published.original_height});
+  if (result.resize == "crop") {
+    result.canvas_width = published.resized_width;
+    result.canvas_height = published.resized_height;
+    result.placed = {0, 0, result.canvas_width, result.canvas_height};
+    return result;
+  }
+  const auto width = published.scaled_width > 0 ? published.scaled_width : published.resized_width;
+  const auto height =
+      published.scaled_height > 0 ? published.scaled_height : published.resized_height;
+  result.placed = {published.pad_left, published.pad_top, width, height};
+  result.canvas_width = width + published.pad_left + published.pad_right;
+  result.canvas_height = height + published.pad_top + published.pad_bottom;
+  return result;
+}
+bool boxdecode_placement_off_center(const BoxDecodePlacement& source) {
+  return source.resize == "letterbox" &&
+         boxdecode_pads_off_center(source.pads[0], source.pads[1], source.pads[2], source.pads[3]);
+}
+namespace {
+bool whole_image(const BoxDecodePlacement& source) {
+  return source.source ==
+         std::array<std::int64_t, 4>{0, 0, source.original_width, source.original_height};
+}
+// The source sits unscaled at the same position on the canvas. A Crop leaves it unscaled only
+// when its resize window is the source itself (whatever shorter side was chosen), and then the
+// crop rule's centred offset must round to zero.
+bool identity_confirmed(const BoxDecodePlacement& source) {
+  if (source.resize != "crop")
+    return source.placed == source.source;
+  if (source.source[0] != 0 || source.source[1] != 0 || source.canvas_width < 1 ||
+      source.canvas_height < 1)
+    return false;
+  const auto geometry = ::simaai::neat::internal::checked_crop_geometry(
+      source.source[2], source.source[3], source.canvas_width, source.canvas_height,
+      // Beyond the crop limit (4096) the rule refuses; the bound keeps the cast in range.
+      static_cast<int>(std::min({source.source[2], source.source[3], std::int64_t{4097}})));
+  const auto* crop = std::get_if<::simaai::neat::internal::CropGeometry>(&geometry);
+  return crop && crop->model_to_source == std::array<double, 6>{1., 0., 0., 0., 1., 0.};
+}
+} // namespace
 BoxDecodeMapping boxdecode_mapping(const std::array<double, 6>& matrix,
                                    const BoxDecodePlacement& source, bool whole_frame_permitted) {
-  const bool crop = source.resize == "crop";
-  const auto placed =
-      crop ? std::array<std::int64_t, 4>{0, 0, source.canvas_width, source.canvas_height}
-           : source.placed;
-  const bool placed_known = placed[2] > 0 && placed[3] > 0;
-  const bool contradicted_identity =
-      source.whole_source && matrix == std::array<double, 6>{1., 0., 0., 0., 1., 0.} &&
-      placed != std::array<std::int64_t, 4>{0, 0, source.original_width, source.original_height} &&
-      (placed_known || whole_frame_permitted);
+  const bool placed_known = source.placed[2] > 0 && source.placed[3] > 0;
+  const bool unconfirmed_identity =
+      matrix == std::array<double, 6>{1., 0., 0., 0., 1., 0.} && !identity_confirmed(source) &&
+      (placed_known || whole_frame_permitted || boxdecode_placement_off_center(source));
   if (std::any_of(matrix.begin(), matrix.end(), [](double value) { return value != 0.; }) &&
-      !contradicted_identity)
+      !unconfirmed_identity)
     return BoxDecodeMapping::Affine;
-  const bool off_center =
-      source.resize == "letterbox" && placed_known &&
-      boxdecode_pads_off_center(placed[0], source.canvas_width - placed[0] - placed[2], placed[1],
-                                source.canvas_height - placed[1] - placed[3]);
-  return crop || off_center ? BoxDecodeMapping::Refused : BoxDecodeMapping::WholeFrame;
+  return source.resize == "crop" || boxdecode_placement_off_center(source) || !whole_image(source)
+             ? BoxDecodeMapping::Refused
+             : BoxDecodeMapping::WholeFrame;
+}
+const char* boxdecode_refusal(const BoxDecodePlacement& source) {
+  if (source.resize == "crop")
+    return "SimaBoxDecode: crop decoding requires the actual model-to-original affine";
+  if (!whole_image(source))
+    return "SimaBoxDecode: an ROI frame published no usable model-to-original transform";
+  return "SimaBoxDecode: off-center letterbox has no model-to-original transform; publish the "
+         "frame affine or center the letterbox";
 }
 namespace {
 namespace rt = ::simaai::scheduler::client;
@@ -98,6 +150,12 @@ rt::Result<Transform> checked_transform(std::array<double, 6> matrix, bool unifo
     return invalid("preprocess affine scales underflow FP32");
   return result;
 }
+bool has_preprocess_fields(const GstStructure* meta) {
+  for (gint i = 0, n = gst_structure_n_fields(meta); i < n; ++i)
+    if (std::string_view(gst_structure_nth_field_name(meta, i)).starts_with("preproc_"))
+      return true;
+  return false;
+}
 rt::Error ambiguous_roi_list() {
   return invalid("one BoxDecode frame requires one unambiguous preprocessing transform: an "
                  "ROI-list frame with several slots carries one affine per slot; preprocess one "
@@ -114,10 +172,10 @@ struct Published {
   std::optional<std::array<double, 6>> matrix;
   // A partial, mistyped or conflicting transform; reported only where a transform is needed.
   const char* affine_error = nullptr;
-  // The frame has no ROI, list or window field, and its source rectangle (if any) is the image.
-  bool whole_source = false;
   // The source rectangle Preproc published, when it published one.
   std::optional<std::array<std::int64_t, 4>> source_rect;
+  // The placement fields as published; boxdecode_placement() normalises them.
+  BoxDecodePublishedPlacement placement;
   // ROI-list state: slot capacity and valid ROIs, when the frame is a list.
   std::optional<std::int64_t> capacity, valid_rois;
 };
@@ -142,14 +200,15 @@ std::optional<rt::Error> interpret(const Published& frame, Geometry& geometry,
       geometry.roi_list && (!frame.capacity || *frame.capacity != 1 || !frame.valid_rois);
   geometry.roi_empty = geometry.roi_list && !geometry.roi_ambiguous && *frame.valid_rois != 1;
   geometry.affine = frame.matrix;
-  const BoxDecodePlacement placement{
-      geometry.width,
-      geometry.height,
-      geometry.resize.empty() ? boxdecode_resize_token(options.resize) : geometry.resize,
-      geometry.canvas_width,
-      geometry.canvas_height,
-      geometry.placed,
-      frame.whole_source};
+  auto published = frame.placement;
+  published.original_width = geometry.width;
+  published.original_height = geometry.height;
+  published.resize_mode = geometry.resize;
+  published.roi = frame.source_rect;
+  const auto placement = boxdecode_placement(published, options.resize);
+  geometry.canvas_width = placement.canvas_width;
+  geometry.canvas_height = placement.canvas_height;
+  geometry.placed = placement.placed;
   const auto matrix = frame.matrix.value_or(std::array<double, 6>{});
   // A decoder without the transform maps every frame as a whole, centered one.
   if (options.full_frame_only)
@@ -168,15 +227,7 @@ std::optional<rt::Error> interpret(const Published& frame, Geometry& geometry,
     return empty_roi_list();
   const auto mapping = boxdecode_mapping(matrix, placement, options.frame_affine_optional);
   if (mapping == BoxDecodeMapping::Refused)
-    return invalid(placement.resize == "crop"
-                       ? "crop decoding requires the actual model-to-original affine"
-                       : "SimaBoxDecode: off-center letterbox has no model-to-original "
-                         "transform; publish the frame affine or center the letterbox");
-  // Only genuinely dimensions-only frames take the whole-frame mapping; a published partial ROI
-  // without a usable transform has none to fall back to.
-  if (mapping == BoxDecodeMapping::WholeFrame && frame.source_rect &&
-      *frame.source_rect != std::array<std::int64_t, 4>{0, 0, geometry.width, geometry.height})
-    return invalid("an ROI frame published no usable model-to-original transform");
+    return invalid(boxdecode_refusal(placement));
   if (mapping == BoxDecodeMapping::Affine) {
     auto transform = checked_transform(*frame.matrix, options.uniform_transform_required, geometry);
     if (const auto* error = std::get_if<rt::Error>(&transform))
@@ -205,29 +256,38 @@ rt::Result<Geometry> read_geometry(GstBuffer* buffer, const BoxDecodeGeometryOpt
                       static_cast<int>(facts->resized_height),
                       facts->resize_mode,
                       {},
-                      facts->resized_width,
-                      facts->resized_height,
-                      facts->placed,
+                      0,
+                      0,
+                      {},
                       facts->roi_list};
     Published published;
     published.matrix = facts->affine;
+    // The compact canvas is resized_*; pads are what the placed extent leaves of it.
+    auto& placement = published.placement;
+    placement.resized_width = facts->resized_width;
+    placement.resized_height = facts->resized_height;
+    if (facts->placed[2] > 0 && facts->placed[3] > 0) {
+      placement.scaled_width = facts->placed[2];
+      placement.scaled_height = facts->placed[3];
+      placement.pad_left = facts->placed[0];
+      placement.pad_top = facts->placed[1];
+      placement.pad_right = facts->resized_width - facts->placed[0] - facts->placed[2];
+      placement.pad_bottom = facts->resized_height - facts->placed[1] - facts->placed[3];
+    }
     if (facts->primary[2] > 0 && facts->primary[3] > 0)
       published.source_rect = facts->primary;
     if (facts->roi_list) {
       published.capacity = facts->capacity;
       published.valid_rois = std::int64_t(facts->counts[1]);
     }
-    published.whole_source = !facts->has_roi && !facts->roi_list &&
-                             (!published.source_rect ||
-                              *published.source_rect == std::array<std::int64_t, 4>{
-                                                            0, 0, geometry.width, geometry.height});
     if (auto failure = interpret(published, geometry, options))
       return *failure;
     return geometry;
   }
   auto* custom = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
   const auto* meta = custom ? gst_custom_meta_get_structure(custom) : nullptr;
-  if (!meta)
+  // Buffer and frame bookkeeping without preprocessing facts describes no image.
+  if (!meta || !has_preprocess_fields(meta))
     return Geometry{};
   Geometry geometry;
   Published published;
@@ -235,9 +295,8 @@ rt::Result<Geometry> read_geometry(GstBuffer* buffer, const BoxDecodeGeometryOpt
   gst_structure_get_int(meta, "preproc_original_height", &geometry.height);
   if (const auto* mode = gst_structure_get_string(meta, "preproc_resize_mode"))
     geometry.resize = mode;
-  int resized_width = 0, resized_height = 0;
   {
-    int scaled_width = 0, scaled_height = 0;
+    int resized_width = 0, resized_height = 0, scaled_width = 0, scaled_height = 0;
     int left = 0, right = 0, top = 0, bottom = 0;
     gst_structure_get_int(meta, "preproc_resized_width", &resized_width);
     gst_structure_get_int(meta, "preproc_resized_height", &resized_height);
@@ -247,6 +306,15 @@ rt::Result<Geometry> read_geometry(GstBuffer* buffer, const BoxDecodeGeometryOpt
     gst_structure_get_int(meta, "preproc_pad_right", &right);
     gst_structure_get_int(meta, "preproc_pad_top", &top);
     gst_structure_get_int(meta, "preproc_pad_bottom", &bottom);
+    auto& placement = published.placement;
+    placement.resized_width = resized_width;
+    placement.resized_height = resized_height;
+    placement.scaled_width = scaled_width;
+    placement.scaled_height = scaled_height;
+    placement.pad_left = left;
+    placement.pad_right = right;
+    placement.pad_top = top;
+    placement.pad_bottom = bottom;
     gboolean roi_list = FALSE;
     gst_structure_get_boolean(meta, "preproc_roi_list_enable", &roi_list);
     geometry.roi_list = roi_list;
@@ -258,11 +326,6 @@ rt::Result<Geometry> read_geometry(GstBuffer* buffer, const BoxDecodeGeometryOpt
       if (gst_structure_get_int(meta, "preproc_roi_count", &count))
         published.valid_rois = count;
     }
-    const std::int64_t width = scaled_width > 0 ? scaled_width : resized_width;
-    const std::int64_t height = scaled_height > 0 ? scaled_height : resized_height;
-    geometry.placed = {left, top, width, height};
-    geometry.canvas_width = width + left + right;
-    geometry.canvas_height = height + top + bottom;
   }
   {
     std::array<double, 6> matrix{};
@@ -298,9 +361,6 @@ rt::Result<Geometry> read_geometry(GstBuffer* buffer, const BoxDecodeGeometryOpt
   {
     gboolean roi = FALSE;
     gst_structure_get_boolean(meta, "preproc_roi_enable", &roi);
-    published.whole_source = !roi && !geometry.roi_list &&
-                             !gst_structure_has_field(meta, "preproc_roi_rects") &&
-                             !gst_structure_has_field(meta, "preproc_roi_count");
     int x = 0, y = 0, w = 0, h = 0;
     if (roi && gst_structure_get_int(meta, "preproc_roi_x", &x) &&
         gst_structure_get_int(meta, "preproc_roi_y", &y) &&
@@ -321,16 +381,13 @@ rt::Result<Geometry> read_geometry(GstBuffer* buffer, const BoxDecodeGeometryOpt
         published.source_rect = rect;
     }
   }
-  if (options.complete_geometry) {
-    // PreprocessRuntimeMeta::resized_* is the size before padding (Core's own projection writes
-    // the canvas there and the placed image in scaled_*). The model canvas is the placed image
-    // plus its pads, as compile_boxdecode_kernel() computes it; a crop publishes its canvas.
-    const bool crop = geometry.resize == "crop";
-    geometry.model_width = crop ? resized_width : static_cast<int>(geometry.canvas_width);
-    geometry.model_height = crop ? resized_height : static_cast<int>(geometry.canvas_height);
-  }
   if (auto failure = interpret(published, geometry, options))
     return *failure;
+  // The model canvas as boxdecode_placement() normalises it, which compile_boxdecode_kernel() uses.
+  if (options.complete_geometry) {
+    geometry.model_width = static_cast<int>(geometry.canvas_width);
+    geometry.model_height = static_cast<int>(geometry.canvas_height);
+  }
   return geometry;
 }
 struct Cache {

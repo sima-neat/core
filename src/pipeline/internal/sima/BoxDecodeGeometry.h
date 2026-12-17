@@ -24,25 +24,48 @@ bool boxdecode_pads_off_center(std::int64_t left, std::int64_t right, std::int64
                                std::int64_t bottom);
 // The metadata token of a decoder resize mode ("letterbox", "stretch" or "crop").
 std::string_view boxdecode_resize_token(ResizeMode);
-// Where a frame's preprocess metadata, or the cold seed's, puts the source on the model canvas.
+// Placement facts as a frame or the cold seed publishes them, in the GstSimaMeta field encoding
+// (compact facts convert with canvas = resized, scaled = placed extent and the remaining pads).
+struct BoxDecodePublishedPlacement {
+  std::int64_t original_width = 0, original_height = 0;
+  // Empty when the producer published no resize mode.
+  std::string_view resize_mode;
+  std::int64_t resized_width = 0, resized_height = 0, scaled_width = 0, scaled_height = 0;
+  std::int64_t pad_left = 0, pad_right = 0, pad_top = 0, pad_bottom = 0;
+  // The one selected source rectangle {x, y, width, height}, when the frame publishes an ROI.
+  std::optional<std::array<std::int64_t, 4>> roi;
+};
+// Where the source sits on the model canvas, normalised once for both metadata readers and the
+// cold seed.
 struct BoxDecodePlacement {
-  int original_width = 0, original_height = 0;
+  std::int64_t original_width = 0, original_height = 0;
   // The effective resize mode: the published one, else the decoder's.
   std::string_view resize;
+  // A Crop's canvas is resized_* (its scaled_* may be the window before the crop); otherwise the
+  // placed extent (scaled_*, else resized_*) plus the pads.
   std::int64_t canvas_width = 0, canvas_height = 0;
-  // The scaled image's {x, y, width, height} on the canvas. A Crop fills the canvas.
+  // {x, y, width, height} of the scaled source on the canvas. A Crop fills the canvas.
   std::array<std::int64_t, 4> placed{};
-  // No ROI, ROI list or source rectangle smaller than the image.
-  bool whole_source = false;
+  // The published pads: left, right, top, bottom.
+  std::array<std::int64_t, 4> pads{};
+  // The selected ROI, else the whole image.
+  std::array<std::int64_t, 4> source{};
 };
+BoxDecodePlacement boxdecode_placement(const BoxDecodePublishedPlacement&, ResizeMode decoder);
+// A letterbox whose published pads differ by more than the centring remainder, with or without
+// placed extents.
+bool boxdecode_placement_off_center(const BoxDecodePlacement&);
 enum class BoxDecodeMapping { WholeFrame, Affine, Refused };
 // One rule for the cold seed and every frame. A published affine (all zero is none) is the
-// transform, unless it is a default identity on a whole source that the placement contradicts:
-// it counts only for the whole image unscaled at the canvas origin, and with no placement to check
-// only where whole-frame mapping is not permitted. Without a transform, a Crop or an off-center
-// letterbox is refused; any other placement takes the whole-frame mapping.
+// transform. An identity counts as one only when the placement confirms it: the source sits
+// unscaled at the same position on the canvas (for a Crop, as CropGeometry.h crops it); with no
+// placed extent to check, it counts unless the pads are off-center or whole-frame mapping is
+// permitted. Without a transform, a Crop, an off-center letterbox and an ROI are refused; a whole
+// frame takes the whole-frame mapping.
 BoxDecodeMapping boxdecode_mapping(const std::array<double, 6>& model_to_original,
                                    const BoxDecodePlacement&, bool whole_frame_permitted);
+// Why boxdecode_mapping() refused this placement.
+const char* boxdecode_refusal(const BoxDecodePlacement&);
 // Whether a model-to-original affine maps the scaled image's {x, y, width, height}
 // on the canvas onto the whole original image, to within half a canvas pixel (below
 // the resolution masks are decoded at): the one transform the Segment Anything mask
