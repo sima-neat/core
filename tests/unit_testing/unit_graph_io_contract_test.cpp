@@ -879,11 +879,11 @@ RUN_TEST(
           require(rejected, "unrepresentable/malformed source coefficient must fail before cast");
         }
       }
-      // A value that parses but fails model validation keeps its option code; the
-      // loader adds the fragment index and the file. Other codes become io.parse.
+      // A value that parses but fails model validation keeps the model's error code; the
+      // loader adds the fragment index and the file.
       const auto require_saved_preprocess_error = [&](const char* key, nlohmann::json value,
                                                       const std::string& code,
-                                                      const std::string& reason, bool indexed) {
+                                                      const std::string& reason) {
         auto saved = typed_options;
         saved["model_fragments"][0]["model_options"]["preprocess"][key] = std::move(value);
         const auto path = tmp_json_path("graph_io_refused_preprocess_value.json");
@@ -896,7 +896,7 @@ RUN_TEST(
           require(error.report().error_code == code,
                   std::string("wrong saved ") + key + " error code: " + error.what());
           require(error.what() == "[" + code + "] " + note, "wrong saved preprocess message");
-          require(note.starts_with(indexed ? "Graph::load: model_fragments[0]" : "Graph::load: "),
+          require(note.starts_with("Graph::load: model_fragments[0]"),
                   std::string("missing Graph::load or fragment context: ") + note);
           require_contains(note, reason, "missing saved preprocess failure reason");
           require_contains(note, "(path='" + path + "'", "missing saved file path");
@@ -905,17 +905,15 @@ RUN_TEST(
         require(rejected, std::string("invalid saved ") + key + " must raise NeatError");
       };
       require_saved_preprocess_error("quantization_step", 0, error_codes::kOptionOutOfRange,
-                                     "preprocess.quantization_step must be finite and positive",
-                                     true);
+                                     "preprocess.quantization_step must be finite and positive");
       require_saved_preprocess_error(
           "layout_convert", {{"enable", 1}, {"perm", {0, 0, 1}}}, error_codes::kOptionOutOfRange,
-          "preprocess.layout_convert.perm must not contain duplicate axis indices", true);
+          "preprocess.layout_convert.perm must not contain duplicate axis indices");
       require_saved_preprocess_error("layout_convert",
                                      {{"enable", 1}, {"perm", nlohmann::json::array()}},
-                                     error_codes::kIoParse,
+                                     error_codes::kPipelineShape,
                                      "preprocess.layout_convert.enable=On requires a non-empty "
-                                     "preprocess.layout_convert.perm",
-                                     false);
+                                     "preprocess.layout_convert.perm");
       for (const std::string key : {"floating_conversion", "color_conversion_placement"}) {
         for (const auto& invalid : {nlohmann::json(1.5), nlohmann::json(999)}) {
           auto malformed = typed_options;
@@ -945,27 +943,17 @@ RUN_TEST(
           const auto& report = error.report();
           const auto& note = report.repro_note;
           require(report.error_code == error_codes::kIoParse, "wrong saved resize error code");
-          require(note.starts_with("Graph::load: "), "missing Graph::load context in report");
           require(error.what() == "[io.parse] " + note, "wrong saved resize error message");
-          // A loader that parses fragments before rehydration adds the fragment index instead.
-          const bool indexed = note.starts_with("Graph::load: model_fragments entry (index=");
-          if (!indexed)
-            require_contains(note, "failed to rehydrate model fragment from source_path",
-                             "missing model fragment context");
-          const bool unknown_enum = bad_sampler == 999;
-          const char* reason =
-              indexed ? (unknown_enum ? "interpolation has unknown enum value 999"
-                                      : "interpolation requires an integer in range")
-                      : (unknown_enum ? "preprocess.resize.interpolation is invalid"
-                                      : "interpolation requires an integer enum value");
-          require_contains(note, reason, "missing saved interpolation failure reason");
-          require_contains(
-              note,
-              indexed ? "Hint: Restore the original model archive, or rebuild the Graph "
-                        "from Model objects and save it again."
-                      : "Hint: Ensure the original model archive is still available, or "
-                        "rebuild the Graph from Model objects instead of loading this saved file.",
-              "missing saved interpolation recovery hint");
+          require(note.starts_with("Graph::load: model_fragments[0]"),
+                  "missing model fragment context: " + note);
+          require_contains(note,
+                           bad_sampler == 999 ? "interpolation has unknown enum value 999"
+                                              : "interpolation requires an integer in range",
+                           "missing saved interpolation failure reason");
+          require_contains(note,
+                           "Hint: Restore the original model archive, or rebuild the Graph "
+                           "from Model objects and save it again.",
+                           "missing saved interpolation recovery hint");
           rejected = true;
         }
         require(rejected, "invalid saved interpolation must raise NeatError");
