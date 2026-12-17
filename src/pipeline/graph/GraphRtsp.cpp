@@ -394,6 +394,21 @@ RtspServerHandle Graph::run_rtsp(const RtspServerOptions& opt) {
   if (opt.port < 0 || opt.port > 65535)
     pipeline_internal::error_util::throw_session_error(
         error_codes::kOptionOutOfRange, "RtspServerOptions.port must be in [0, 65535].");
+  // `rtp_port_base <= 0` with `rtp_port_count == 0` means no restriction. Any other pair must
+  // name a range in [1, 65535] that holds one RTP/RTCP pair: an even port and the port after it.
+  if (opt.rtp_port_base > 0 || opt.rtp_port_count != 0) {
+    const long long base = opt.rtp_port_base;
+    const long long last = base + opt.rtp_port_count - 1;
+    const long long first_even = base + (base % 2);
+    if (base < 1 || opt.rtp_port_count < 2 || last > 65535 || first_even + 1 > last) {
+      pipeline_internal::error_util::throw_session_error(
+          error_codes::kOptionOutOfRange,
+          "RtspServerOptions.rtp_port_base/rtp_port_count (" + std::to_string(opt.rtp_port_base) +
+              ", " + std::to_string(opt.rtp_port_count) +
+              ") must name a range in [1, 65535] that holds an even RTP port and the RTCP port "
+              "after it; leave them at -1 and 0 for no restriction.");
+    }
+  }
   gst_init_once();
 
   const auto nodes = linear_nodes_snapshot("Graph::run_rtsp");
@@ -473,24 +488,19 @@ RtspServerHandle Graph::run_rtsp(const RtspServerOptions& opt) {
   if (impl->rtp_port_base > 0 && impl->rtp_port_count > 0) {
     const int min_port = impl->rtp_port_base;
     const int max_port = impl->rtp_port_base + impl->rtp_port_count - 1;
-    if (min_port > 0 && max_port <= 65535 && min_port <= max_port) {
-      GstRTSPAddressPool* pool = gst_rtsp_address_pool_new();
-      const gboolean added = gst_rtsp_address_pool_add_range(pool, "0.0.0.0", "0.0.0.0",
-                                                             static_cast<guint16>(min_port),
-                                                             static_cast<guint16>(max_port), 0);
-      if (added) {
-        gst_rtsp_media_factory_set_address_pool(factory, pool);
-        if (rtsp_debug_enabled()) {
-          std::fprintf(stderr, "[rtsp] rtp-port-range=%d-%d\n", min_port, max_port);
-        }
-      } else if (rtsp_debug_enabled()) {
-        std::fprintf(stderr, "[rtsp] failed to set rtp-port-range=%d-%d\n", min_port, max_port);
+    GstRTSPAddressPool* pool = gst_rtsp_address_pool_new();
+    const gboolean added =
+        gst_rtsp_address_pool_add_range(pool, "0.0.0.0", "0.0.0.0", static_cast<guint16>(min_port),
+                                        static_cast<guint16>(max_port), 0);
+    if (added) {
+      gst_rtsp_media_factory_set_address_pool(factory, pool);
+      if (rtsp_debug_enabled()) {
+        std::fprintf(stderr, "[rtsp] rtp-port-range=%d-%d\n", min_port, max_port);
       }
-      g_object_unref(pool);
     } else if (rtsp_debug_enabled()) {
-      std::fprintf(stderr, "[rtsp] invalid rtp-port-range=%d+%d\n", impl->rtp_port_base,
-                   impl->rtp_port_count);
+      std::fprintf(stderr, "[rtsp] failed to set rtp-port-range=%d-%d\n", min_port, max_port);
     }
+    g_object_unref(pool);
   }
 
   g_signal_connect_data(

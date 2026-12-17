@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <memory>
 #include <iterator>
+#include <variant>
 
 #ifdef _WIN32
 namespace simaai::neat::pcie::internal {
@@ -14,6 +15,7 @@ std::filesystem::path host_common_application_data_directory();
 
 namespace simaai::neat::pcie::genai {
 using simaai::neat::genai::ASRTask;
+using simaai::neat::genai::EncodedAudio;
 using simaai::neat::genai::GenAITask;
 using simaai::neat::genai::GenerationMetrics;
 using simaai::neat::genai::GenerationResult;
@@ -38,6 +40,8 @@ struct ConnectionOptions {
   int request_timeout_ms = 900000;
 };
 
+using ChatContentPart = std::variant<std::string, Tensor, std::filesystem::path, EncodedAudio>;
+
 struct ChatMessage {
   std::string role;
   std::string content;
@@ -45,6 +49,9 @@ struct ChatMessage {
   Json tool_calls = Json::array();
   std::optional<std::string> tool_call_id;
   std::optional<std::string> name;
+  /// Ordered alternative to content and images. Use a path for an audio file, or a
+  /// Float32 mono tensor for PCM at GenerationRequest::sample_rate.
+  std::vector<ChatContentPart> parts;
 };
 
 struct GenerationRequest {

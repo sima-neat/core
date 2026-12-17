@@ -50,7 +50,7 @@ struct SimaVoxelizeOptions {
   /// Points-per-pillar capacity `T`. Points beyond it are dropped.
   int max_points_per_pillar = 0;
   /// Execution target; no fallback.
-  SimaKernelTarget target = SimaKernelTarget::A65;
+  SimaKernelTarget target = SimaKernelTarget::CPU;
 };
 
 /**

@@ -7,6 +7,37 @@ sidebar_position: 3
 
 SiMa.ai Neat Library のリリースノート。
 
+## 0.7.0 {#v070}
+
+### 互換性に影響する変更 {#v070-breaking}
+
+- モデルまたはグラフのオプションや `SIMA_PROCESSCVU_RUN_TARGET` で認識できない ProcessCVU ターゲットを指定すると、`misconfig.option_out_of_range` が発生するようになりました。無効な値を `AUTO`、`CPU`、または `DSP` に置き換えてください。
+- Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`UsbCameraInputOptions`、`UsbCameraInfo`、`PreprocOptions`、`ColorConvertOptions`、`SimaEncodeOptions` にフィールドが追加されました。`usb_camera_info()` は大きくなった `UsbCameraInfo` を値で返すため、MJPEG カメラだけを使う C++ アプリケーションも影響を受けます。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。ソースコードの変更は不要です。ABI 7 のバイナリ（0.6.2）を再利用したり、互換用のシンボリックリンクを追加したりしないでください。
+- `SimaBEVPool` は常に密な NHWC `[1,nX,nY,nZ*C]` テンソルを出力し、BEV モデルはこれをそのまま入力として受け取ります。`SimaBEVPoolOptions::output_storage` と `pyneat.SimaBEVPoolOptions.output_storage` は、それらが選択していた NCHW 出力とともに削除されました。NCHW が必要な場合は、bev を自分で転置してください。bev のチャネルは軸 3 で縮約してください（例: `SimaArgMaxOptions::axis = 3`）。`SimaBEVPoolOptions` のレイアウトは ABI 8（`libsima_neat.so.8`）で変更されます。対応するヘッダーで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
+- `dtype` を明示しない場合、`Tensor.from_list` は整数を `Int32` に変換するときにオーバーフローが生じると `ValueError` を返すようになりました。表示されたインデックスを確認して値を修正するか、値を正確に保持できるサポート対象のデータ型を選んでください。
+- Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`OutputOptions` と `Model::RouteOptions` にフィールドが追加されました。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
+- C++ と Python の `queue_depth` の既定値は `-1` になりました。プリセットに従う場合は未設定のままにします。4 を明示すると、以前の `Realtime` の 2、`Reliable` の 8、同期実行の 1 の代わりに、いずれも 4 になります。深さを設定しない場合、ブランチ、または名前付き入力／出力を持つ非同期グラフでは全出力が共有するデバイス上サンプル上限が `Realtime` で 4（以前は 6）、`Balanced` で 6、`Reliable` で 10（以前は 6）になります。名前のない単純な線形グラフはセグメント単位のウィンドウを維持します。
+- PyNeat で `Sample.tensor` または `Sample.tensors` を読み取ると、テンソルのメタデータがコピーされるようになりました。メタデータを編集したら、テンソルまたはリストをサンプルに代入し直してください。テンソルのデータは引き続き共有されます。
+- JSON のエクスポートでは、1024 を超えるインデントを `misconfig.option_out_of_range` で拒否するようになりました。以前は JSON が壊れたり、プロセスがクラッシュしたりすることがありました。計測した Run のエクスポートでは、各プラグインが所属ノードの下に一度だけ表示されるため、これらの行から計算した合計が変わる場合があります。
+
+### グラフの出力名 {#v070-graph-outputs}
+
+- ファンアウトの各分岐でデータを取り出し続けるには、`Run::output_names()` にあるすべての名前からデータを取得してください。入力より先に名前のない出力を接続すると、`output` が以前とは別の分岐を指す場合があります。ルーティングを固定するには、分岐ごとに異なる `Output("name")` を使用してください。下流から先に分岐を接続した場合でも、明示的な名前が重複するとビルドに失敗するようになりました。
+- 接続されたグラフを保存すると、自動生成された出力名は明示的な名前として記録されます。読み込み後、`Graph::outputs()` はこれらの名前をノード順に列挙します。組み合わせる予定のフラグメントを保存する前に、重複しない名前を指定してください。
+
+### 出力の配置 {#v070-output-placement}
+
+- テンソル出力を DSP からアクセスできるメモリ（Modalix では CMA）に割り当てるには、`OutputOptions::placement` を `OutputPlacement::DSP` に設定します。`Model::RouteOptions::output` では、バッファリング、ドロップ、クロック同期も設定できます。
+
+### USB カメラ {#v070-usb-cameras}
+
+- `UsbCameraInput` で非圧縮の YUYV モードをキャプチャできるようになりました。`UsbCameraInputOptions::format` を `UsbCameraFormat::YUYV` に設定すると、`usb_camera_info()` が正確なモードを確認し、カメラの色行列、レンジ、カラリメトリを返します。フレームでモデルを実行するにはそれらを `PreprocOptions::input_color` に、H.264 用に NV12 へ変換するには `ColorConvertOptions::input_colorimetry` に渡します。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` を指定すると、エンコーダーの前段での CPU 変換を拒否します。既定値は引き続き MJPEG です。[USBカメラを使う](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv) を参照してください。
+
+### 非推奨 {#v070-deprecations}
+
+- C++ と PyNeat の `RunAdvancedOptions::prepare_output_cpu_visible` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。出力テンソルのマッピング時に、Core が CPU からのアクセスに必要な同期を行います。
+- `InputOptions::memory_policy` と `InputMemoryPolicy` は C++ と PyNeat で非推奨になり、将来のリリースで削除されます。新しいグラフの入力メモリ割り当ては Core に任せてください。既存の明示的な設定と保存済みグラフは移行期間中もサポートされます。
+
 ## 0.6.2 {#v062}
 
 ### 互換性に影響する変更 {#v062-breaking}
@@ -93,7 +124,7 @@ SiMa.ai Neat Library のリリースノート。
 
 | リリース | C++ ABI | 互換性のある Palette SDK | 備考 |
 |---|---|---|---|
-| 0.7.0 | — | — | 開発中。 |
+| 0.7.0 | 8 | — | 開発中。 |
 | 0.6.2 | 7 | 3.0.0.2 | [Neat Library 0.6.2](https://github.com/sima-neat/core/releases/tag/v0.6.2) |
 | 0.6.1 | 6 | 3.0.0.1 | [Neat Library 0.6.1](https://github.com/sima-neat/core/releases/tag/v0.6.1) |
 | 0.6.0 | 6 | 3.0.0.0 | [Neat Library 0.6.0](https://github.com/sima-neat/core/releases/tag/v0.6.0) |

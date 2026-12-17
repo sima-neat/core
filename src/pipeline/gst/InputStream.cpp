@@ -84,7 +84,6 @@ struct InputStreamDebugFlags {
   bool eos_debug = pipeline_internal::env_bool("SIMA_INPUTSTREAM_EOS_DEBUG", false);
   bool appsink_cb_debug = pipeline_internal::env_bool("SIMA_APPSINK_CB_DEBUG", false);
   bool appsink_drop_last_debug = pipeline_internal::env_bool("SIMA_APPSINK_DROP_LAST_DEBUG", false);
-  bool inputstream_meta_debug = pipeline_internal::env_bool("SIMA_INPUTSTREAM_META_DEBUG", false);
   bool inputstream_pool_debug = pipeline_internal::env_bool("SIMA_INPUTSTREAM_POOL_DEBUG", false);
   bool use_appsink_callbacks =
       pipeline_internal::env_bool("SIMA_INPUTSTREAM_USE_APPSINK_CALLBACKS", false);
@@ -167,10 +166,6 @@ bool appsink_cb_debug_enabled() {
 
 bool appsink_drop_last_debug_enabled() {
   return inputstream_debug_flags().appsink_drop_last_debug;
-}
-
-bool inputstream_meta_debug_enabled() {
-  return inputstream_debug_flags().inputstream_meta_debug;
 }
 
 bool inputstream_pool_debug_enabled() {
@@ -694,12 +689,14 @@ BuiltBuffer build_buffer_with_fill(
         st.reusable_buffer = nullptr;
         st.reusable_bytes = 0;
       }
-      st.reusable_buffer = allocate_input_buffer(st.alloc_bytes, st.src_opt, st.pool_guard);
+      st.reusable_buffer = allocate_input_buffer(st.alloc_bytes, st.src_opt, st.pool_guard,
+                                                 st.opt.input_memory_target);
       st.reusable_bytes = st.alloc_bytes;
     }
     buf = st.reusable_buffer;
   } else {
-    buf = allocate_input_buffer(st.alloc_bytes, st.src_opt, st.pool_guard);
+    buf = allocate_input_buffer(st.alloc_bytes, st.src_opt, st.pool_guard,
+                                st.opt.input_memory_target);
   }
   std::chrono::steady_clock::time_point t_alloc_end{};
   if (record_timings)
@@ -857,7 +854,7 @@ BuiltBuffer build_buffer_with_fill(
   if (!has_simaai_preprocess_meta(buf) && input_width > 0 && input_height > 0) {
     (void)apply_simaai_preprocess_meta_template(buf, st.src_opt, input_width, input_height);
   }
-  if (inputstream_meta_debug_enabled()) {
+  if (pipeline_internal::inputstream_meta_debug_enabled()) {
     dump_sima_meta(buf, "copy_path_meta");
     dump_sima_meta_full(buf, "copy_path_meta_full");
     dump_buffer_memories(buf, "copy_path_meta");

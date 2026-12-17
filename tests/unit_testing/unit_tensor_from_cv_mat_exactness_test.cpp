@@ -2,6 +2,7 @@
 #include "pipeline/internal/InputStreamUtil.h"
 #include "nodes/io/Input.h"
 #include "pipeline/internal/GstDataAdapter.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <gst/allocators/gstdmabuf.h>
 
@@ -25,7 +26,7 @@ RUN_TEST(
 
       // Exercise the common converter used by connected graph build and push.
       // Check real transport backing, not only the Tensor's device label.
-      for (const auto policy : {InputMemoryPolicy::Auto, InputMemoryPolicy::Ev74}) {
+      for (const auto policy : {InputMemoryPolicy::Auto, sima_test::legacy_input_policy::Cma}) {
         for (const int type : {CV_8UC3, CV_8UC1, CV_32FC3}) {
           cv::Mat parent(5, 7, type);
           cv::randu(parent, cv::Scalar::all(0), cv::Scalar::all(100));
@@ -36,7 +37,7 @@ RUN_TEST(
           Tensor owned = tensor_from_cv_mat(roi, options, "owning Mat ingress");
           require(owned.storage && owned.storage->kind == StorageKind::GstSample,
                   "default/EV74 Mat ingress must retain device-backed storage");
-          require(owned.device.type == DeviceType::SIMA_CVU && owned.is_contiguous(),
+          require(owned.device.type == DeviceType::DSP && owned.is_contiguous(),
                   "owning Mat ingress must publish a dense EV74-addressable tensor");
           require(owned.shape == (roi.channels() == 1 ? std::vector<int64_t>{3, 4}
                                                       : std::vector<int64_t>{3, 4, 3}),
@@ -65,8 +66,8 @@ RUN_TEST(
       for (const bool explicit_policy : {true, false}) {
         for (const int type : {CV_8UC3, CV_32FC3}) {
           InputOptions options;
-          options.memory_policy =
-              explicit_policy ? InputMemoryPolicy::SystemMemory : InputMemoryPolicy::Auto;
+          options.memory_policy = explicit_policy ? sima_test::legacy_input_policy::SystemMemory
+                                                  : InputMemoryPolicy::Auto;
           options.use_simaai_pool = explicit_policy;
           cv::Mat parent(5, 7, type, cv::Scalar::all(1));
           cv::Mat roi = parent(cv::Rect(1, 1, 4, 3));

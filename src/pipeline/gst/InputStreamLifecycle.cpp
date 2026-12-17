@@ -1,3 +1,4 @@
+#include "pipeline/internal/RtspReconnect.h"
 #include "InputStreamInternal.h"
 
 #include "pipeline/ErrorCodes.h"
@@ -138,6 +139,14 @@ bool InputStream::running() const {
 bool InputStream::reached_eos() const {
   const auto state = std::atomic_load_explicit(&state_, std::memory_order_acquire);
   return state && state->eos_seen.load();
+}
+
+std::optional<PullError> InputStream::source_close_detail() const {
+  GstElement* pipeline = acquire_pipeline_ref();
+  auto detail = pipeline_internal::rtsp_reconnect_close_detail(pipeline);
+  if (pipeline)
+    gst_object_unref(pipeline);
+  return detail;
 }
 
 std::string InputStream::last_error() const {
@@ -357,6 +366,12 @@ void InputStream::start(std::function<void(Sample)> on_output,
             sink_eos = gst_app_sink_is_eos(GST_APP_SINK(st->appsink));
           }
           if (eos_seen || sink_eos) {
+            // A queue posts its flow ERROR before forwarding a queued EOS, so one may still be
+            // pending after the bus check above; surface it rather than end as a clean EOS.
+            if (!st->teardown_started.load() && st->pipeline) {
+              GstCallGuard guard(*st);
+              pipeline_internal::throw_if_bus_error(st->pipeline, st->diag, "InputStream::start");
+            }
             if (on_downstream_eos && st->appsrc && !st->eos_sent.load() &&
                 !st->stop_requested.load() && !st->teardown_started.load()) {
               on_downstream_eos();
@@ -539,6 +554,10 @@ void InputStream::stop() {
   }
   state_->stop_started.store(true);
   state_->stop_requested.store(true);
+  if (GstElement* pipeline = acquire_pipeline_ref()) {
+    pipeline_internal::stop_rtsp_reconnect(pipeline);
+    gst_object_unref(pipeline);
+  }
   state_->teardown_on_exit.store(false);
   state_->running.store(false);
   GstElement* pipeline_ref = nullptr;
@@ -787,6 +806,7 @@ void InputStream::drain_before_teardown(int timeout_ms) {
   if (timeout_ms <= 0)
     return;
 
+  pipeline_internal::stop_rtsp_reconnect(state_->pipeline);
   // Best-effort EOS to let downstream elements flush gracefully.
   if (state_->appsrc) {
     try {

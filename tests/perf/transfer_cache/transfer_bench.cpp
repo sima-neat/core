@@ -33,10 +33,10 @@ int main(int argc, char** argv) {
     }
     std::vector<Tensor> held;
     for (int i = 0; i < held_count; ++i)
-      held.push_back(source.cvu());
+      held.push_back(source.dsp());
     for (int i = 0; i < 12; ++i) {
       source.shape = {static_cast<int64_t>((bytes + (i % cycle_sizes) * 4096U) / sizeof(float))};
-      auto result = source.cvu();
+      auto result = source.dsp();
     }
     rusage before{}, after{};
     getrusage(RUSAGE_SELF, &before);
@@ -45,13 +45,13 @@ int main(int argc, char** argv) {
     for (int i = 0; i < iterations; ++i) {
       source.shape = {static_cast<int64_t>((bytes + (i % cycle_sizes) * 4096U) / sizeof(float))};
       const auto start = std::chrono::steady_clock::now();
-      { auto result = source.cvu(); }
+      { auto result = source.dsp(); }
       const auto end = std::chrono::steady_clock::now();
       ms.push_back(std::chrono::duration<double, std::milli>(end - start).count());
     }
     getrusage(RUSAGE_SELF, &after);
     {
-      auto result = source.cvu();
+      auto result = source.dsp();
       auto map = result.map_read();
       auto* p = static_cast<const uint8_t*>(map.data);
       for (std::size_t i = 0; i < bytes; ++i)

@@ -21,13 +21,13 @@
 
 ### 디코드 구성 {#step-configure-decode}
 
-이러한 옵션은 입력 계약과 후처리 동작을 모두 설정합니다. `decode_type` (`YoloV8` 사용)는 모델 패밀리 디코드 경로를 선택합니다. 신뢰도 임계값은 NMS 전에 약한 후보를 제거합니다. NMS IoU 임계값은 겹치는 바운딩 박스가 얼마나 적극적으로 병합되는지를 제어합니다. `top_k`은 결정론적 다운스트림 비용을 위해 최종 수를 제한하고, `boxdecode_original_width`/`boxdecode_original_height`은 디코드된 좌표를 소스 이미지 픽셀로 다시 매핑합니다. 이러한 각 값에 대한 조정 지침은 아래의 "실제 적용"에서 확인할 수 있습니다.
+이러한 옵션은 입력 계약과 후처리 동작을 모두 설정합니다. `decode_type` (`YoloV8` 사용)는 모델 패밀리 디코드 경로를 선택합니다. 신뢰도 임계값은 NMS 전에 약한 후보를 제거합니다. NMS IoU 임계값은 겹치는 바운딩 박스가 얼마나 적극적으로 병합되는지를 제어합니다. `top_k`은 결정론적 다운스트림 비용을 위해 최종 수를 제한합니다. 디코더는 전처리가 각 프레임과 함께 기록하는 프레임 크기와 리사이즈 정보를 사용해 박스를 소스 이미지 픽셀로 다시 매핑합니다. 이러한 각 값에 대한 조정 지침은 아래의 "실제 적용"에서 확인할 수 있습니다.
 
 이 YOLO 모델은 `[0,1]` 범위의 RGB 값을 기대하므로, 이 예제는 `normalize.enable = On`을 설정합니다.
 
 **C++:** `decode_type`은 `BoxDecodeType::YoloV8` 열거형을 사용합니다. 임계값/NMS/`top_k` 값은 `Model::Options`가 아닌 `stages::BoxDecodeOptions`를 통해 나중에 전달됩니다.
 
-**Python:** `decode_type`은 `pyneat.BoxDecodeType.YoloV8` 열거형을 사용하며, `score_threshold`, `nms_iou_threshold`, `top_k` 및 `boxdecode_original_width`/`boxdecode_original_height`은 `ModelOptions`에 직접 설정됩니다. (`score_threshold`와 C++의 `detection_threshold`는 동일한 컨트롤을 나타냅니다. 자세한 내용은 "실제 적용"의 명명 참고 사항을 참조하십시오.)
+**Python:** `decode_type`은 `pyneat.BoxDecodeType.YoloV8` 열거형을 사용하며, `score_threshold`, `nms_iou_threshold` 및 `top_k`은 `ModelOptions`에 직접 설정됩니다. (`score_threshold`와 C++의 `detection_threshold`는 동일한 컨트롤을 나타냅니다. 자세한 내용은 "실제 적용"의 명명 참고 사항을 참조하십시오.)
 
 ### 모델 구축 {#step-load-model}
 
@@ -105,11 +105,11 @@ struct Box {
 
 ### 좌표 공간
 
-`BBOX`에서 디코딩된 좌표는 **원본 이미지 픽셀** 단위이며, 이는 `original_width` / `original_height`로 전달된 것과 동일한 좌표계입니다 (또는 모델 아카이브가 패키징된 좌표계). 좌표는 `[0, 1]`로 정규화되지 않으며, 모델의 내부 레터박스 입력 공간으로 표현되지도 않습니다. 파서는 `(x1, y1, x2, y2)`를 `[0, original_width]` / `[0, original_height]`로 제한하므로 호출 코드는 이를 소스 프레임에 직접 그릴 수 있습니다.
+`BBOX`에서 디코딩된 좌표는 **소스 프레임 픽셀** 단위입니다. 전처리는 각 프레임의 크기와 리사이즈 정보를 기록하고, 디코더는 이를 사용해 리사이즈를 되돌립니다. 좌표는 `[0, 1]`로 정규화되지 않으며, 모델의 내부 레터박스 입력 공간으로 표현되지도 않습니다. 파서는 `(x1, y1, x2, y2)`를 소스 프레임 범위로 제한하므로 호출 코드는 이를 소스 프레임에 직접 그릴 수 있습니다.
 
 ### 예제
 
-튜토리얼의 런타임 구성(`original_width = 640`, `original_height = 640`, `top_k = 100`) 및 표준 YOLOv8 패키지(`buffers.input[0].size = 20160`는 박스 디코딩 구성에 있음)를 사용하면 단일 디코딩된 프레임에서 다음이 생성됩니다.
+튜토리얼의 런타임 구성(`top_k = 100`) 및 표준 YOLOv8 패키지(`buffers.input[0].size = 20160`는 박스 디코딩 구성에 있음)를 사용하면 단일 디코딩된 프레임에서 다음이 생성됩니다.
 
 - `out.kind == SampleKind.Tensor`
 - `out.payload_tag == "BBOX"`
@@ -149,7 +149,7 @@ SimaBoxDecode(const Model& model,
 |---|---|---|
 | `decode_type` | `""` (빈 값) | 모델 아카이브 / 모델 경로 추론 보존 |
 | `decode_type` | 빈 값이 아닌 문자열 | 이번 실행에 대한 모델 아카이브 값 재정의 |
-| `original_width` / `original_height` | `0` | 모델 아카이브에 패키징된 차원 보존 |
+| `original_width` / `original_height` | `0` | 전처리 메타데이터에서 소스 크기를 가져옴 |
 | `original_width` / `original_height` | 양의 정수 | 유효한 구성에서 `original_width` / `original_height` 재작성 |
 | `detection_threshold` | `0.0` | 모델 아카이브에 패키징된 임계값 보존 |
 | `detection_threshold` | `> 0.0` | 재정의 (YOLOv8 경고도 트리거됨) |
@@ -160,12 +160,12 @@ SimaBoxDecode(const Model& model,
 
 규칙은 각 필드에 엄격하게 적용됩니다.
 
-- **Python 경로** — 튜토리얼은 모든 필드를 재정의합니다. 왜냐하면 `ModelOptions`가 양수 값을 설정하기 때문입니다.
-- **C++ 경로** — `read_detection_boxes.cpp`는 `0.55f, 0.5f, 100`를 전달합니다 (따라서 `detection_threshold`, `nms_iou_threshold` 및 `top_k`가 재정의됨) 그리고 `bgr.cols, bgr.rows`를 양수로 전달합니다 (따라서 `original_width` / `original_height`도 재정의됨).
+- **Python 경로** — 튜토리얼은 `decode_type`, `detection_threshold`, `nms_iou_threshold` 및 `top_k`를 재정의하고, `original_width` / `original_height`는 `0`으로 둡니다.
+- **C++ 경로** — `read_detection_boxes.cpp`는 `0.55f, 0.5f, 100`를 전달합니다 (따라서 `detection_threshold`, `nms_iou_threshold` 및 `top_k`가 재정의됨) `original_width` / `original_height`는 `0`으로 둡니다.
 
 실질적인 결과:
 
-- 모델 아카이브가 소스 프레임과 다른 해상도로 패키징된 경우, `original_width` 및 `original_height`를 명시적으로 전달하여 좌표가 소스 픽셀에 위치하도록 합니다.
+- `original_width` 및 `original_height`는 `0`으로 두십시오. 그러면 디코더가 전처리 메타데이터에서 각 프레임의 크기를 읽으므로, 프레임 크기와 관계없이 좌표가 소스 픽셀에 위치합니다. 양수 값을 지정하면 프레임 크기와 관계없이 모든 박스가 그 고정된 좌표 공간으로 매핑됩니다.
 - `detection_threshold` 및 `nms_iou_threshold`를 `0.0`으로 유지하는 것이 모델 아카이브의 검증된 기본값을 얻는 가장 안전한 방법입니다. 의도적으로 재조정할 때만 재정의하십시오.
 - 낮은 `detection_threshold`를 신중하게 사용하십시오. 값이 낮을수록 임계값을 통과하는 후보 박스의 수가 많아지고, NMS 비용은 생존 박스 수의 제곱에 따라 증가하므로 매우 낮은 임계값은 후처리 계산 및 지연 시간을 크게 증가시킬 수 있습니다. 약한 감지를 감지해야 하는 만큼만 낮추고, `top_k`와 함께 사용하여 최악의 경우를 제한하십시오.
 

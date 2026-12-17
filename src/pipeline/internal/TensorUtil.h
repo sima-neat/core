@@ -18,6 +18,14 @@ struct Sample;
 
 namespace simaai::neat::pipeline_internal {
 
+// Preserve the ordinals used by existing C++ callers and Python enum pickles.
+inline constexpr auto kLegacyA65TensorMemory = static_cast<TensorMemory>(3);
+inline constexpr auto kLegacyApuDeviceType = static_cast<DeviceType>(1);
+
+inline constexpr bool tensor_memory_is_cpu(TensorMemory memory) {
+  return memory == TensorMemory::CPU || memory == kLegacyA65TensorMemory;
+}
+
 struct TensorIoStats {
   std::uint64_t tensor_copy_count = 0;
   std::uint64_t tensor_copy_bytes = 0;

@@ -189,6 +189,38 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      # Compares the branch with its merge base on the protected branch it
+      # came from, so other people's merges never make a branch fail here.
+      # See the script for the I18n-Unchanged commit-message line. The branch
+      # condition lives in the script: this job must have no step or job conditions
+      # (tests/tools/test_vulcan_ci_docs_only.py).
+      - name: Check translations follow English changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" != "push" || "${GITHUB_REF_TYPE}" != "branch" \
+                || "${GITHUB_REF_NAME}" == "develop" || "${GITHUB_REF_NAME}" == "main" ]]; then
+            echo "Not a feature-branch push; translation drift is reported on develop instead."
+            exit 0
+          fi
+          mapfile -t bases < <(git for-each-ref --format='%(refname)' \
+              refs/remotes/origin/develop refs/remotes/origin/main 'refs/remotes/origin/release*' \
+            | grep -vxF "refs/remotes/origin/${GITHUB_REF_NAME}")
+          python3 scripts/ci/check_translation_freshness.py pr --base "${bases[@]}"
+
+      - name: Test localization tooling
+        shell: bash
+        run: |
+          set -euo pipefail
+          test_venv="${RUNNER_TEMP}/localization-tests"
+          python3 -m venv "${test_venv}"
+          "${test_venv}/bin/python" -m pip install --disable-pip-version-check pytest
+          "${test_venv}/bin/python" -m pytest -q \
+            tests/test_check_translation_freshness.py \
+            tests/test_generate_tutorial_docs.py
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -272,6 +304,8 @@ jobs:
           python3 -m venv "${test_venv}"
           "${test_venv}/bin/python" -m pip install --disable-pip-version-check pytest packaging PyYAML
           "${test_venv}/bin/python" scripts/ci/check_contributor_skills.py
+          # The unquoted glob runs every tests/tools/test_*.py. Do not pass the folder instead: pytest
+          # then drops check_kernel_runner_default.py, which its file-name rule does not collect.
           "${test_venv}/bin/python" -m pytest -q --durations=25 \
             python/tests/test_neat_cli.py \
             python/tests/test_neat_pcie_status.py \
@@ -279,42 +313,8 @@ jobs:
             tests/test_prepare_model_browser_fixture.py \
             tests/test_build_pyneat_wheel.py \
             tests/test_resolve_compiler_cache.py \
-            tests/tools/test_internals_package_boundary.py \
-            tests/tools/check_kernel_runner_default.py \
-            tests/tools/test_build_dependencies.py \
-            tests/tools/test_install_neat_framework_native_restore.py \
-            tests/tools/test_cleanup_devkit_storage.py \
-            tests/tools/test_neat_model_compiler_discovery.py \
-            tests/tools/test_core_dist_contract.py \
-            tests/tools/test_tutorial_model_wrapper.py \
-            tests/tools/test_package_buildinfo.py \
-            tests/tools/test_build_install_sanity.py \
-            tests/tools/test_core_inventory_soname.py \
-            tests/tools/test_native_platform_baseline.py \
-            tests/tools/test_offline_core.py \
-            tests/tools/test_offline_pcie_discovery.py \
-            tests/tools/test_offline_pcie_assembly.py \
-            tests/tools/test_offline_release_identity.py \
-            tests/tools/test_offline_pcie_ci.py \
-            tests/tools/test_offline_pcie_install.py \
-            tests/tools/test_offline_pcie_host_process.py \
-            tests/tools/test_offline_pcie_deploy.py \
-            tests/tools/test_pcie_local_candidate.py \
-            tests/tools/test_pcie_build_options.py \
-            tests/tools/test_required_test_coverage.py \
-            tests/tools/test_ci_weekly_preparation.py \
-            tests/tools/test_devkit_sharding.py \
-            tests/tools/test_install_test_dependencies.py \
-            tests/tools/test_docs_native_prerequisites.py \
-            tests/tools/test_ci_hygiene_cohort.py \
-            tests/tools/test_published_artifact.py \
-            tests/tools/test_ci_dependency_setup.py \
-            tests/tools/test_scheduler_sdk_policy.py \
-            tests/tools/test_guarded_ctest_configuration.py \
-            tests/tools/test_codec_stream_registration.py \
-            tests/tools/test_vulcan_ci_docs_only.py \
-            tests/tools/test_cpp_tidy_scope.py \
-            tests/tools/test_vulcan_ci_notification.py
+            tests/tools/test_*.py \
+            tests/tools/check_kernel_runner_default.py
 
   detect-changes:
     if: ${{ !inputs.offline_source_run_id }}
@@ -361,19 +361,46 @@ jobs:
             windows_pcie=false
             for path in "${changed_files[@]}"; do
               case "${path}" in
-                pcie_host/*|scripts/ci/pciehost/*|.github/workflows/pcie-host-windows.yml|deps/manifest.json)
-                  windows_pcie=true
-                  break
-                  ;;
+                pcie_host/*|scripts/ci/pciehost/*|.github/workflows/pcie-host-windows.yml|deps/manifest.json) ;;
+                # Core files the Windows host builds (pcie_host/CMakeLists.txt and the
+                # headers they include), and the card end of the GenAI protocol it speaks.
+                shared/pcie_genai/*|tools/pcie_genai_worker.cpp|tools/pcie_pipeline_lifecycle.h) ;;
+                tests/unit_testing/unit_pcie_pipeline_lifecycle_test.cpp|scripts/neat_pcie_status.py) ;;
+                include/genai/GenAIValueTypes.h|include/gst/SimaTensorSetMetaAbi.h) ;;
+                include/pipeline/DetectionTypes.h|include/pipeline/Tensor.h) ;;
+                include/pipeline/TensorCore.h|include/pipeline/TensorSpec.h|include/pipeline/TensorTypes.h) ;;
+                src/genai/ModelDirectory.*|src/genai/internal/Base64Media.h|src/genai/internal/PcmWav.h) ;;
+                src/model/ModelArchiveLoader.cpp|src/model/internal/ModelArchiveLoader.h) ;;
+                src/pipeline/internal/EnvUtil.h|src/pipeline/internal/TensorMath.h) ;;
+                src/pipeline/internal/Utf8Path.h|src/pipeline/internal/sima/DTypeSource.h) ;;
+                src/pipeline/internal/sima/MlaElfIoTopology.*|src/pipeline/internal/sima/MpkContract.*) ;;
+                src/pipeline/internal/sima/static_contract/AfePublicationLedger.*) ;;
+                src/pipeline/internal/sima/static_contract/generated/AfePublicationLedger.inc) ;;
+                src/pipeline/internal/sima/static_contract/KernelRegistry.*) ;;
+                src/pipeline/internal/sima/static_contract/ModelExecutionPlan.*) ;;
+                src/pipeline/internal/sima/static_contract/MpkDecoder.*) ;;
+                src/pipeline/internal/sima/static_contract/TvmHostModuleGraph.*) ;;
+                *) continue ;;
               esac
+              windows_pcie=true
+              break
             done
             if [[ "${#changed_files[@]}" -gt 0 ]]; then
               docs_only=true
+              # Tutorial translations and i18n catalogs/manifests are validated by
+              # the documentation-localization job. English tutorial READMEs are
+              # not listed: tests/tutorials checks them against the sources on DevKit.
               for path in "${changed_files[@]}"; do
-                if [[ "${path}" != docs/* && "${path}" != website/* ]]; then
-                  docs_only=false
-                  break
-                fi
+                case "${path}" in
+                  docs/* | website/*) ;;
+                  tutorials/i18n/*) ;;
+                  tutorials/[0-9][0-9][0-9]_*/i18n/*) ;;
+                  pcie_host/tutorials/[0-9][0-9][0-9]_*/i18n/*) ;;
+                  *)
+                    docs_only=false
+                    break
+                    ;;
+                esac
               done
             fi
           else
@@ -506,7 +533,13 @@ jobs:
         env:
           SIMANEAT_STRICT_WARNINGS: "ON"
           TIDY_INSTALL_DEPS: "1"
+        shell: bash
         run: |
+          set -euo pipefail
+          # Pushes carry no PR base; check every commit of a topic branch against develop.
+          if [[ "$GITHUB_REF_TYPE" == branch && ! "$GITHUB_REF_NAME" =~ ^(develop|main|release-.*)$ ]]; then
+            export HYGIENE_BASE_REF=origin/develop
+          fi
           ./scripts/ci/run_code_hygiene.sh --changed-only --format-verbose
 
       - name: Test sccache configuration
@@ -781,13 +814,11 @@ jobs:
       - detect-changes
       - resolve-vulcan-config
     environment: ${{ needs.resolve-vulcan-config.outputs.vulcan_env }}
-    # Ubuntu packages build on Vulcan runners in their media image; the Windows
-    # MSI cohort builds on a GitHub-hosted image, without a container.
-    runs-on: ${{ matrix.distro == 'windows' && 'windows-2025' || fromJSON(format('["self-hosted","linux","{0}","vulcan-{1}","ubuntu","default"]', matrix.deb_arch, needs.resolve-vulcan-config.outputs.vulcan_env)) }}
-    timeout-minutes: ${{ matrix.distro == 'windows' && 90 || 40 }}
-    # Dockerfile SHA-256 from Vulcan; publish all four images before enabling.
-    # An empty container string runs the Windows entry directly on its runner.
-    container: ${{ matrix.distro != 'windows' && format('069171140053.dkr.ecr.us-west-2.amazonaws.com/vulcan/ubuntu-build:{0}-{1}-media-463e7eb999e953b18069904b81b378ebd6d6b1a7bc4a5641a12c279d72e711b0', matrix.distro, matrix.deb_arch) || '' }}
+    runs-on: [self-hosted, linux, "${{ matrix.deb_arch }}", "vulcan-${{ needs.resolve-vulcan-config.outputs.vulcan_env }}", ubuntu, default]
+    timeout-minutes: 40
+    container:
+      # Dockerfile SHA-256 from Vulcan; publish all four images before enabling.
+      image: 069171140053.dkr.ecr.us-west-2.amazonaws.com/vulcan/ubuntu-build:${{ matrix.distro }}-${{ matrix.deb_arch }}-media-463e7eb999e953b18069904b81b378ebd6d6b1a7bc4a5641a12c279d72e711b0
     strategy:
       fail-fast: false
       matrix:
@@ -804,8 +835,6 @@ jobs:
           - distro: ubuntu24
             deb_arch: arm64
             ubuntu_version: "24.04"
-          - distro: windows
-            deb_arch: amd64
 
     steps:
       - name: Checkout code
@@ -815,7 +844,6 @@ jobs:
           fetch-depth: 0
 
       - name: Verify native dependency image
-        if: ${{ matrix.distro != 'windows' }}
         shell: bash
         env:
           EXPECTED_UBUNTU: ${{ matrix.ubuntu_version }}
@@ -830,7 +858,6 @@ jobs:
           ./pcie_host/build.sh --all --skip-deps --install-deps-only
 
       - name: Install sima-cli
-        if: ${{ matrix.distro != 'windows' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -851,7 +878,7 @@ jobs:
           permission-contents: read
 
       - name: Admit exact native Scheduler candidate
-        if: inputs.scheduler_run_id != '' && matrix.distro != 'windows'
+        if: inputs.scheduler_run_id != ''
         id: scheduler-admission
         env:
           GITHUB_TOKEN: ${{ steps.scheduler-token.outputs.token }}
@@ -875,7 +902,7 @@ jobs:
           echo "artifact_id=${artifact_id}" >> "${GITHUB_OUTPUT}"
 
       - name: Download exact native Scheduler candidate
-        if: inputs.scheduler_run_id != '' && matrix.distro != 'windows'
+        if: inputs.scheduler_run_id != ''
         uses: actions/download-artifact@v4
         with:
           # The admitted ID, not the name: a Scheduler re-run cannot substitute other bytes.
@@ -887,7 +914,6 @@ jobs:
           github-token: ${{ steps.scheduler-token.outputs.token }}
 
       - name: Build PCIe host Debian packages
-        if: ${{ matrix.distro != 'windows' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -910,14 +936,12 @@ jobs:
           NEAT_VULCAN_ENV: ${{ needs.resolve-vulcan-config.outputs.vulcan_env }}
 
       - name: Run PCIe host unit tests
-        if: ${{ matrix.distro != 'windows' }}
         shell: bash
         run: |
           set -euo pipefail
           ctest --test-dir pcie_host/build --output-on-failure --no-tests=error
 
       - name: Verify PCIe host Debian packages
-        if: ${{ matrix.distro != 'windows' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -976,7 +1000,6 @@ jobs:
           DEB_ARCH: ${{ matrix.deb_arch }}
 
       - name: Smoke test staged PCIe host packages and wheel
-        if: ${{ matrix.distro != 'windows' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1021,7 +1044,7 @@ jobs:
           PY
 
       - name: Retain this run's PCIe host candidate
-        if: ${{ inputs.validation_only && matrix.distro != 'windows' }}
+        if: ${{ inputs.validation_only }}
         uses: actions/upload-artifact@v6
         with:
           name: core-pciehost-${{ matrix.distro }}-${{ matrix.deb_arch }}
@@ -1029,197 +1052,8 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-      # Windows: publish-pciehost-package publishes branch builds from this run's
-      # artifact; tags are published only by the qualified release dispatch.
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        if: ${{ matrix.distro == 'windows' }}
-        with:
-          python-version: 3.14.7
-
-      - name: Provision pinned Windows producer inputs
-        if: ${{ matrix.distro == 'windows' }}
-        shell: pwsh
-        run: |
-          & ./scripts/ci/pciehost/provision_windows_build.ps1 -Component build, sima-cli -Root "$env:RUNNER_TEMP\windows-inputs"
-
-      - name: Admit exact Windows Scheduler candidate
-        if: inputs.scheduler_run_id != '' && matrix.distro == 'windows'
-        id: windows-scheduler-admission
-        env:
-          GITHUB_TOKEN: ${{ steps.scheduler-token.outputs.token }}
-          SCHEDULER_RUN_ID: ${{ inputs.scheduler_run_id }}
-          SCHEDULER_COMMIT: ${{ inputs.scheduler_commit }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          python scripts/ci/pciehost/verify_linux_release_run.py \
-            --repository "sima-neat/scheduler" \
-            --run-id "${SCHEDULER_RUN_ID}" \
-            --expected-commit "${SCHEDULER_COMMIT}" \
-            --workflow-path ".github/workflows/ci.yml" \
-            --required-reusable-workflow "sima-neat/scheduler/.github/workflows/pcie-host-windows.yml" \
-            --required-job "Build, test, and publish native Windows PCIe profile / contracts" \
-            --required-job "Build, test, and publish native Windows PCIe profile / Native Windows amd64" \
-            --required-job "Verify Scheduler build and Vulcan publication" \
-            --required-artifact "scheduler-native-windows-amd64" \
-            --output "${RUNNER_TEMP}/scheduler-windows-admission.json"
-          artifact_id=$(python -c 'import json, sys; print(json.load(open(sys.argv[1]))["artifact"]["id"])' \
-            "${RUNNER_TEMP}/scheduler-windows-admission.json")
-          echo "artifact_id=${artifact_id}" >> "${GITHUB_OUTPUT}"
-
-      - name: Download exact Windows Scheduler candidate
-        if: inputs.scheduler_run_id != '' && matrix.distro == 'windows'
-        uses: actions/download-artifact@v4
-        with:
-          # The admitted ID, not the name: a Scheduler re-run cannot substitute other bytes.
-          artifact-ids: ${{ steps.windows-scheduler-admission.outputs.artifact_id }}
-          merge-multiple: true
-          path: ${{ runner.temp }}/scheduler-windows-candidate
-          repository: sima-neat/scheduler
-          run-id: ${{ inputs.scheduler_run_id }}
-          github-token: ${{ steps.scheduler-token.outputs.token }}
-
-      - name: Mint read-only sima-cli run token
-        if: inputs.sima_cli_run_id != '' && matrix.distro == 'windows'
-        id: windows-sima-cli-token
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ secrets.NEAT_RELEASES_APP_ID }}
-          private-key: ${{ secrets.NEAT_RELEASES_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: sima-cli
-          permission-actions: read
-          permission-contents: read
-
-      # The hardware lane tests this cohort, including its sima-cli candidate.
-      - name: Admit exact sima-cli candidate
-        if: inputs.sima_cli_run_id != '' && matrix.distro == 'windows'
-        env:
-          GITHUB_TOKEN: ${{ steps.windows-sima-cli-token.outputs.token }}
-          SIMA_CLI_RUN_ID: ${{ inputs.sima_cli_run_id }}
-          SIMA_CLI_COMMIT: ${{ inputs.sima_cli_commit }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          python scripts/ci/pciehost/verify_linux_release_run.py \
-            --repository "sima-neat/sima-cli" \
-            --run-id "${SIMA_CLI_RUN_ID}" \
-            --expected-commit "${SIMA_CLI_COMMIT}" \
-            --output "${RUNNER_TEMP}/sima-cli-admission.json"
-
-      - name: Download exact sima-cli candidate
-        if: inputs.sima_cli_run_id != '' && matrix.distro == 'windows'
-        uses: actions/download-artifact@v4
-        with:
-          name: sima-cli-dist
-          path: ${{ runner.temp }}/sima-cli-override
-          repository: sima-neat/sima-cli
-          run-id: ${{ inputs.sima_cli_run_id }}
-          github-token: ${{ steps.windows-sima-cli-token.outputs.token }}
-
-      - name: Resolve the Windows dependency cohort
-        if: ${{ matrix.distro == 'windows' }}
-        shell: powershell
-        env:
-          SOURCE_BRANCH: ${{ github.head_ref || github.ref_name }}
-          SIMA_CLI_CHECK_FOR_UPDATE: "0"
-          SCHEDULER_COMMIT: ${{ inputs.scheduler_commit || '' }}
-          SIMA_CLI_COMMIT: ${{ inputs.sima_cli_commit || '' }}
-          NEAT_VULCAN_ENV: ${{ needs.resolve-vulcan-config.outputs.vulcan_env }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          $arguments = @(
-            "scripts/ci/pciehost/acquire_windows_dependencies.py",
-            "--cli", $env:SIMA_CLI,
-            "--branch", $env:SOURCE_BRANCH,
-            "--environment", $env:NEAT_VULCAN_ENV,
-            "--output", "$env:RUNNER_TEMP\core-windows-dependencies"
-          )
-          if (Test-Path -LiteralPath "$env:RUNNER_TEMP\scheduler-windows-candidate") {
-            $arguments += @(
-              "--scheduler-candidate", "$env:RUNNER_TEMP\scheduler-windows-candidate",
-              "--scheduler-commit", "$env:SCHEDULER_COMMIT"
-            )
-          }
-          if (Test-Path -LiteralPath "$env:RUNNER_TEMP\sima-cli-override") {
-            $arguments += @(
-              "--sima-cli-candidate", "$env:RUNNER_TEMP\sima-cli-override",
-              "--sima-cli-commit", "$env:SIMA_CLI_COMMIT"
-            )
-          } else {
-            # The card lane's customer CLI is the bootstrap's pinned publication: no
-            # released sima-cli reads MSI-style metadata yet. Releases keep main.
-            $pins = Get-Content -Raw scripts/ci/pciehost/windows_build_inputs.json | ConvertFrom-Json
-            if ($pins.sima_cli_publication -notmatch '^sima-cli@(.+):([0-9a-f]{12,40})$') {
-              throw "windows_build_inputs.json has no exact sima_cli_publication"
-            }
-            $arguments += @("--sima-cli-branch", $Matches[1], "--sima-cli-spec", $Matches[2])
-          }
-          & python @arguments
-          if ($LASTEXITCODE -ne 0) { throw "Windows dependency resolution failed: $LASTEXITCODE" }
-
-      - name: Build, test, package, install, and remove the Windows cohort
-        if: ${{ matrix.distro == 'windows' }}
-        shell: powershell
-        env:
-          SOURCE_BRANCH: ${{ github.head_ref || github.ref_name }}
-          REQUIRE_SIGNATURES: "false"
-          PCIE_HOST_BUILD_JOBS: ${{ vars.PCIE_HOST_BUILD_JOBS }}
-          SIMA_WINDOWS_SHORT_WORK_ROOT: C:\nr\c-${{ github.run_id }}-${{ github.run_attempt }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          & ./scripts/ci/pciehost/run_windows_build.ps1 `
-            -Dependencies "$env:RUNNER_TEMP\core-windows-dependencies" `
-            -Output "$env:RUNNER_TEMP\core-windows-dist"
-
-      # Same names as pcie-host-windows.yml's producer: publication and the
-      # hardware lane of this run consume these bytes instead of rebuilding.
-      - name: Retain this run's Windows dependency cohort
-        if: ${{ matrix.distro == 'windows' }}
-        uses: actions/upload-artifact@v6
-        with:
-          name: core-pciehost-windows-dependencies
-          path: ${{ runner.temp }}/core-windows-dependencies
-          if-no-files-found: error
-          retention-days: 7
-
-      # The card lane's wheelhouse and OpenCV runtime, the bytes this build used.
-      - name: Retain this run's Windows card inputs
-        if: ${{ matrix.distro == 'windows' }}
-        uses: actions/upload-artifact@v6
-        with:
-          name: core-pciehost-windows-card-inputs
-          path: |
-            ${{ runner.temp }}/windows-inputs/wheelhouse
-            ${{ runner.temp }}/windows-inputs/opencv/opencv/build/x64/vc16/bin/*.dll
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Retain this run's Windows PCIe host cohort
-        if: ${{ always() && matrix.distro == 'windows' }}
-        uses: actions/upload-artifact@v6
-        with:
-          name: core-pciehost-windows-amd64
-          path: ${{ runner.temp }}/core-windows-dist/*
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Remove short Windows producer work root
-        if: ${{ always() && matrix.distro == 'windows' }}
-        shell: powershell
-        env:
-          SIMA_WINDOWS_SHORT_WORK_ROOT: C:\nr\c-${{ github.run_id }}-${{ github.run_attempt }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          if (-not $env:SIMA_WINDOWS_SHORT_WORK_ROOT.StartsWith("C:\nr\c-")) {
-            throw "Refusing to remove an unexpected Windows producer work root"
-          }
-          if (Test-Path -LiteralPath $env:SIMA_WINDOWS_SHORT_WORK_ROOT) {
-            Remove-Item -LiteralPath $env:SIMA_WINDOWS_SHORT_WORK_ROOT -Recurse -Force
-          }
-
       - name: Configure AWS credentials
-        if: ${{ !inputs.validation_only && matrix.distro != 'windows' }}
+        if: ${{ !inputs.validation_only }}
         uses: aws-actions/configure-aws-credentials@v6
         with:
           aws-region: ${{ needs.resolve-vulcan-config.outputs.aws_region }}
@@ -1227,7 +1061,7 @@ jobs:
           role-session-name: pciehost-${{ matrix.distro }}-${{ matrix.deb_arch }}-${{ github.run_id }}
 
       - name: Publish PCIe host Debian packages
-        if: ${{ !inputs.validation_only && matrix.distro != 'windows' }}
+        if: ${{ !inputs.validation_only }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1280,6 +1114,224 @@ jobs:
           DISTRO: ${{ matrix.distro }}
           REF_NAME: ${{ github.ref_name }}
           SSE_KMS_KEY_ID: ${{ needs.resolve-vulcan-config.outputs.artifact_kms_key_id }}
+
+  build-pciehost-windows:
+    name: Build PCIe Host windows amd64
+    # Its own job, outside the Ubuntu matrix, and nothing needs it until the first
+    # Windows release: a Windows failure must not hold Ubuntu publication, the Linux
+    # card test or latest promotion. A Windows release still requires this run to
+    # be fully successful (pcie-host-windows.yml admits only such a run).
+    if: ${{ needs.validate-windows-cohort-selectors.result == 'success' && (inputs.build_mode || 'standard') == 'standard' && needs.detect-changes.outputs.docs_only != 'true' }}
+    needs:
+      - validate-windows-cohort-selectors
+      - detect-changes
+      - resolve-vulcan-config
+    environment: ${{ needs.resolve-vulcan-config.outputs.vulcan_env }}
+    # A GitHub-hosted image, without a container.
+    runs-on: windows-2025
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          clean: true
+          fetch-depth: 0
+
+      - name: Mint read-only Scheduler run token
+        if: inputs.scheduler_run_id != ''
+        id: scheduler-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.NEAT_RELEASES_APP_ID }}
+          private-key: ${{ secrets.NEAT_RELEASES_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: scheduler
+          permission-actions: read
+          permission-contents: read
+
+      # publish-pciehost-windows publishes branch builds from this run's artifact;
+      # tags are published only by the qualified release dispatch.
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: 3.14.7
+
+      - name: Provision pinned Windows producer inputs
+        shell: pwsh
+        run: |
+          & ./scripts/ci/pciehost/provision_windows_build.ps1 -Component build, sima-cli -Root "$env:RUNNER_TEMP\windows-inputs"
+
+      - name: Admit exact Windows Scheduler candidate
+        if: inputs.scheduler_run_id != ''
+        id: windows-scheduler-admission
+        env:
+          GITHUB_TOKEN: ${{ steps.scheduler-token.outputs.token }}
+          SCHEDULER_RUN_ID: ${{ inputs.scheduler_run_id }}
+          SCHEDULER_COMMIT: ${{ inputs.scheduler_commit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/ci/pciehost/verify_linux_release_run.py \
+            --repository "sima-neat/scheduler" \
+            --run-id "${SCHEDULER_RUN_ID}" \
+            --expected-commit "${SCHEDULER_COMMIT}" \
+            --workflow-path ".github/workflows/ci.yml" \
+            --required-reusable-workflow "sima-neat/scheduler/.github/workflows/pcie-host-windows.yml" \
+            --required-job "Build, test, and publish native Windows PCIe profile / contracts" \
+            --required-job "Build, test, and publish native Windows PCIe profile / Native Windows amd64" \
+            --required-job "Verify Scheduler build and Vulcan publication" \
+            --required-artifact "scheduler-native-windows-amd64" \
+            --output "${RUNNER_TEMP}/scheduler-windows-admission.json"
+          artifact_id=$(python -c 'import json, sys; print(json.load(open(sys.argv[1]))["artifact"]["id"])' \
+            "${RUNNER_TEMP}/scheduler-windows-admission.json")
+          echo "artifact_id=${artifact_id}" >> "${GITHUB_OUTPUT}"
+
+      - name: Download exact Windows Scheduler candidate
+        if: inputs.scheduler_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          # The admitted ID, not the name: a Scheduler re-run cannot substitute other bytes.
+          artifact-ids: ${{ steps.windows-scheduler-admission.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/scheduler-windows-candidate
+          repository: sima-neat/scheduler
+          run-id: ${{ inputs.scheduler_run_id }}
+          github-token: ${{ steps.scheduler-token.outputs.token }}
+
+      - name: Mint read-only sima-cli run token
+        if: inputs.sima_cli_run_id != ''
+        id: windows-sima-cli-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.NEAT_RELEASES_APP_ID }}
+          private-key: ${{ secrets.NEAT_RELEASES_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: sima-cli
+          permission-actions: read
+          permission-contents: read
+
+      # The hardware lane tests this cohort, including its sima-cli candidate.
+      - name: Admit exact sima-cli candidate
+        if: inputs.sima_cli_run_id != ''
+        env:
+          GITHUB_TOKEN: ${{ steps.windows-sima-cli-token.outputs.token }}
+          SIMA_CLI_RUN_ID: ${{ inputs.sima_cli_run_id }}
+          SIMA_CLI_COMMIT: ${{ inputs.sima_cli_commit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/ci/pciehost/verify_linux_release_run.py \
+            --repository "sima-neat/sima-cli" \
+            --run-id "${SIMA_CLI_RUN_ID}" \
+            --expected-commit "${SIMA_CLI_COMMIT}" \
+            --output "${RUNNER_TEMP}/sima-cli-admission.json"
+
+      - name: Download exact sima-cli candidate
+        if: inputs.sima_cli_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: sima-cli-dist
+          path: ${{ runner.temp }}/sima-cli-override
+          repository: sima-neat/sima-cli
+          run-id: ${{ inputs.sima_cli_run_id }}
+          github-token: ${{ steps.windows-sima-cli-token.outputs.token }}
+
+      - name: Resolve the Windows dependency cohort
+        shell: powershell
+        env:
+          SOURCE_BRANCH: ${{ github.head_ref || github.ref_name }}
+          SIMA_CLI_CHECK_FOR_UPDATE: "0"
+          SCHEDULER_COMMIT: ${{ inputs.scheduler_commit || '' }}
+          SIMA_CLI_COMMIT: ${{ inputs.sima_cli_commit || '' }}
+          NEAT_VULCAN_ENV: ${{ needs.resolve-vulcan-config.outputs.vulcan_env }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $arguments = @(
+            "scripts/ci/pciehost/acquire_windows_dependencies.py",
+            "--cli", $env:SIMA_CLI,
+            "--branch", $env:SOURCE_BRANCH,
+            "--environment", $env:NEAT_VULCAN_ENV,
+            "--output", "$env:RUNNER_TEMP\core-windows-dependencies"
+          )
+          if (Test-Path -LiteralPath "$env:RUNNER_TEMP\scheduler-windows-candidate") {
+            $arguments += @(
+              "--scheduler-candidate", "$env:RUNNER_TEMP\scheduler-windows-candidate",
+              "--scheduler-commit", "$env:SCHEDULER_COMMIT"
+            )
+          }
+          if (Test-Path -LiteralPath "$env:RUNNER_TEMP\sima-cli-override") {
+            $arguments += @(
+              "--sima-cli-candidate", "$env:RUNNER_TEMP\sima-cli-override",
+              "--sima-cli-commit", "$env:SIMA_CLI_COMMIT"
+            )
+          } else {
+            # The card lane's customer CLI is the bootstrap's pinned publication: no
+            # released sima-cli reads MSI-style metadata yet. Releases keep main.
+            $pins = Get-Content -Raw scripts/ci/pciehost/windows_build_inputs.json | ConvertFrom-Json
+            if ($pins.sima_cli_publication -notmatch '^sima-cli@(.+):([0-9a-f]{12,40})$') {
+              throw "windows_build_inputs.json has no exact sima_cli_publication"
+            }
+            $arguments += @("--sima-cli-branch", $Matches[1], "--sima-cli-spec", $Matches[2])
+          }
+          & python @arguments
+          if ($LASTEXITCODE -ne 0) { throw "Windows dependency resolution failed: $LASTEXITCODE" }
+
+      - name: Build, test, package, install, and remove the Windows cohort
+        shell: powershell
+        env:
+          SOURCE_BRANCH: ${{ github.head_ref || github.ref_name }}
+          REQUIRE_SIGNATURES: "false"
+          PCIE_HOST_BUILD_JOBS: ${{ vars.PCIE_HOST_BUILD_JOBS }}
+          SIMA_WINDOWS_SHORT_WORK_ROOT: C:\nr\c-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          & ./scripts/ci/pciehost/run_windows_build.ps1 `
+            -Dependencies "$env:RUNNER_TEMP\core-windows-dependencies" `
+            -Output "$env:RUNNER_TEMP\core-windows-dist"
+
+      # Same names as pcie-host-windows.yml's producer: publication and the
+      # hardware lane of this run consume these bytes instead of rebuilding.
+      - name: Retain this run's Windows dependency cohort
+        uses: actions/upload-artifact@v6
+        with:
+          name: core-pciehost-windows-dependencies
+          path: ${{ runner.temp }}/core-windows-dependencies
+          if-no-files-found: error
+          retention-days: 7
+
+      # The card lane's wheelhouse and OpenCV runtime, the bytes this build used.
+      - name: Retain this run's Windows card inputs
+        uses: actions/upload-artifact@v6
+        with:
+          name: core-pciehost-windows-card-inputs
+          path: |
+            ${{ runner.temp }}/windows-inputs/wheelhouse
+            ${{ runner.temp }}/windows-inputs/opencv/opencv/build/x64/vc16/bin/*.dll
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Retain this run's Windows PCIe host cohort
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: core-pciehost-windows-amd64
+          path: ${{ runner.temp }}/core-windows-dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Remove short Windows producer work root
+        if: ${{ always() }}
+        shell: powershell
+        env:
+          SIMA_WINDOWS_SHORT_WORK_ROOT: C:\nr\c-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not $env:SIMA_WINDOWS_SHORT_WORK_ROOT.StartsWith("C:\nr\c-")) {
+            throw "Refusing to remove an unexpected Windows producer work root"
+          }
+          if (Test-Path -LiteralPath $env:SIMA_WINDOWS_SHORT_WORK_ROOT) {
+            Remove-Item -LiteralPath $env:SIMA_WINDOWS_SHORT_WORK_ROOT -Recurse -Force
+          }
 
   publish-pciehost-package:
     name: Publish PCIe Host Package Metadata
@@ -1345,18 +1397,42 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           SSE_KMS_KEY_ID: ${{ needs.resolve-vulcan-config.outputs.artifact_kms_key_id }}
 
-      # The GitHub-hosted Windows entry has no Vulcan publisher role; publish its
-      # artifact here. A tag's Windows release is published only after hardware
-      # qualification, by pcie-host-windows.yml.
+  publish-pciehost-windows:
+    name: Publish Windows PCIe Host Packages
+    # The GitHub-hosted Windows build has no Vulcan publisher role; publish its
+    # artifact here, for branch pushes only. A tag's Windows release is published
+    # only after hardware qualification, by pcie-host-windows.yml. Nothing needs
+    # this job until the first Windows release.
+    if: ${{ needs.validate-windows-cohort-selectors.result == 'success' && !inputs.validation_only && (inputs.build_mode || 'standard') == 'standard' && github.ref_type == 'branch' }}
+    needs:
+      - validate-windows-cohort-selectors
+      - build-tooling-tests
+      - resolve-vulcan-config
+      - build-pciehost-windows
+    environment: ${{ needs.resolve-vulcan-config.outputs.vulcan_env }}
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          clean: true
+          fetch-depth: 0
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-region: ${{ needs.resolve-vulcan-config.outputs.aws_region }}
+          role-to-assume: ${{ needs.resolve-vulcan-config.outputs.artifact_publisher_role_arn }}
+          role-session-name: pciehost-windows-${{ github.run_id }}
+
       - name: Download this run's Windows PCIe host cohort
-        if: ${{ github.ref_type == 'branch' }}
         uses: actions/download-artifact@v4
         with:
           name: core-pciehost-windows-amd64
           path: ${{ runner.temp }}/core-windows-candidate
 
       - name: Publish Windows PCIe host packages
-        if: ${{ github.ref_type == 'branch' }}
         shell: bash
         env:
           ARTIFACT_BUCKET: ${{ needs.resolve-vulcan-config.outputs.artifact_bucket }}
@@ -1691,6 +1767,8 @@ jobs:
 
       - name: Prepare GenAI models
         if: ${{ contains(fromJSON(matrix.tasks), 'genai') || contains(fromJSON(matrix.tasks), 'genai-python') }}
+        env:
+          HAS_GENAI: ${{ contains(fromJSON(matrix.tasks), 'genai') }}
         run: |
           set -euo pipefail
           EXTRAS_PREFIX="$(cat _work/extras_prefix.txt)"
@@ -1714,7 +1792,7 @@ jobs:
           export SIMA_TEST_LLIMA_VLM_MODEL="${SIMA_TEST_LLIMA_VLM_MODEL:-LFM2.5-VL-450M-Autoround-a16w4}"
           export SIMA_TEST_LLIMA_ASR_MODEL="${SIMA_TEST_LLIMA_ASR_MODEL:-whisper-small-a16w8}"
           export SIMA_TEST_LLIMA_REASONING_QWEN_MODEL="${SIMA_TEST_LLIMA_REASONING_QWEN_MODEL:-Qwen3-0.6B-Autoround-a16w4}"
-          export SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL="${SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL:-Gemma-4-E2B-it-TextOnly-GPTQ-a16w4}"
+          export SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL="${SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL:-Gemma-4-E2B-it-GPTQ-Multimodal-a16w4}"
 
           prepare_models_lock="${LLIMA_MODELS_PATH}/.prepare-models.lock"
           if [[ "${LLIMA_MODELS_PATH}" == /media/nvme/llima/models ]]; then
@@ -1740,6 +1818,13 @@ jobs:
             printf 'SIMA_TEST_LLIMA_REASONING_QWEN_MODEL=%s\n' "${SIMA_TEST_LLIMA_REASONING_QWEN_MODEL}"
             printf 'SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL=%s\n' "${SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL}"
           } >> "${GITHUB_ENV}"
+
+          # genai_mla_coexist_* run YOLOv8s beside the LLM; a preset SIMA_YOLO_TAR keeps priority.
+          if [[ "${HAS_GENAI}" == true && -z "${SIMA_YOLO_TAR:-}" ]]; then
+            YOLO_MPK="$(timeout 900 python3 scripts/ci/prepare_model_browser_fixture.py --id yolov8s \
+              --variant w8a8 --output "$(mktemp -d "${RUNNER_TEMP:-/tmp}/model-browser.XXXXXX")")"
+            printf 'SIMA_YOLO_TAR=%s\n' "${YOLO_MPK}" >> "${GITHUB_ENV}"
+          fi
 
       - name: Build docs C++ examples from DevKit-installed package
         if: ${{ contains(fromJSON(matrix.tasks), 'fast') }}
@@ -1809,6 +1894,30 @@ jobs:
               --id yolov8s --variant w8a8 --output "${MODEL_DIR}")"
             printf 'SIMA_NEAT_TUTORIAL_MODEL_YOLO=%s\n' "${YOLO_MPK}" >> "${GITHUB_ENV}"
           fi
+          # The Python bindings pytest also runs DETR ResNet-50 and RF-DETR Small.
+          if [[ "${HAS_TUTORIALS}" == true ]]; then
+            if [[ -z "${SIMA_DETR_RESNET50_TAR:-}" ]]; then
+              DETR_MPK="$(python3 scripts/ci/prepare_model_browser_fixture.py \
+                --id detr_resnet_50 --variant w8a8_mixed --output "${MODEL_DIR}")"
+              printf 'SIMA_DETR_RESNET50_TAR=%s\n' "${DETR_MPK}" >> "${GITHUB_ENV}"
+            fi
+            if [[ -z "${SIMA_RF_DETR_BACKBONE_TAR:-}" || -z "${SIMA_RF_DETR_DECODER_TAR:-}" ]]; then
+              RF_DETR_OUT="$(python3 scripts/ci/prepare_model_browser_fixture.py \
+                --id rf_detr_small --variant w8a16_w16a16 \
+                --component backbone --component decoder --output "${MODEL_DIR}")"
+              mapfile -t RF_DETR_MPKS <<< "${RF_DETR_OUT}"
+              {
+                printf 'SIMA_RF_DETR_BACKBONE_TAR=%s\n' "${SIMA_RF_DETR_BACKBONE_TAR:-${RF_DETR_MPKS[0]}}"
+                printf 'SIMA_RF_DETR_DECODER_TAR=%s\n' "${SIMA_RF_DETR_DECODER_TAR:-${RF_DETR_MPKS[1]}}"
+              } >> "${GITHUB_ENV}"
+            fi
+            # The CLIP NumPy and DLPack test is marked long and runs only in the weekly run.
+            if [[ "${{ inputs.run_long_tests }}" == "true" && -z "${SIMA_CLIP_IMAGE_ENCODER_TAR:-}" ]]; then
+              CLIP_MPK="$(python3 scripts/ci/prepare_model_browser_fixture.py \
+                --id clip_vit_b_16 --variant w16a16 --component image_encoder --output "${MODEL_DIR}")"
+              printf 'SIMA_CLIP_IMAGE_ENCODER_TAR=%s\n' "${CLIP_MPK}" >> "${GITHUB_ENV}"
+            fi
+          fi
 
       - name: Run Fast Non-E2E Tests (Parallel)
         if: ${{ contains(fromJSON(matrix.tasks), 'fast') }}
@@ -1859,17 +1968,15 @@ jobs:
           echo "SIMA_CTEST_TAIL_ONLY=${SIMA_CTEST_TAIL_ONLY:-<unset>}"
           echo "SIMA_CTEST_E2E_JOBS=${SIMA_CTEST_E2E_JOBS:-<unset>}"
 
-          TAIL_REGEX='^(sync_yolov8_test|sync_yolov8_test_detessdequant|yolov8_variant_route_matrix_test|boxdecode_yolo_layout_matrix_e2e_test|preproc_yolov8_matrix_test|graphpipes_yolo_metadata_sender_16stream_test)$'
+          TAIL_REGEX='^(sync_yolov8_test|yolov8_variant_route_matrix_test|boxdecode_yolo_layout_matrix_e2e_test|preproc_yolov8_matrix_test|graphpipes_yolo_metadata_sender_16stream_test)$'
           # Temporary external RTSP exclusions; remove under core#890.
           EXTERNAL_RTSP_TESTS='rtsp_encoded_boundary_caps_test|decoder_multirun_admission_boundary_test|h265_rtsp_resnet50_e2e_test'
-          # Needs a model with a DetessDequant stage; remove under core#1454.
-          TESS_FIXTURE_TESTS='|sync_yolov8_test_detessdequant'
           USB_CAMERA_TESTS=''
           if [[ -z "${SIMA_NEAT_TEST_USB_CAMERA}" ]]; then
             USB_CAMERA_TESTS='|usb_camera_input_e2e_test'
             echo 'EXCLUDED profile: USB camera hardware; set vars.SIMA_NEAT_TEST_USB_CAMERA to a camera ID.'
           fi
-          SKIP_REGEX="^(unit_dispatcher_watchdog_test|${EXTERNAL_RTSP_TESTS}${TESS_FIXTURE_TESTS}${USB_CAMERA_TESTS})$"
+          SKIP_REGEX="^(unit_dispatcher_watchdog_test|${EXTERNAL_RTSP_TESTS}${USB_CAMERA_TESTS})$"
           E2E_LABEL_EXCLUDE='perf|llima|codec_stream|codec_aggregate'
           if [[ "${{ inputs.run_long_tests }}" != "true" ]]; then
             E2E_LABEL_EXCLUDE+='|long'
@@ -1912,17 +2019,15 @@ jobs:
           echo "SIMA_CTEST_TAIL_ONLY=${SIMA_CTEST_TAIL_ONLY:-<unset>}"
           echo "SIMA_CTEST_E2E_JOBS=${SIMA_CTEST_E2E_JOBS:-<unset>}"
 
-          TAIL_REGEX='^(sync_yolov8_test|sync_yolov8_test_detessdequant|yolov8_variant_route_matrix_test|boxdecode_yolo_layout_matrix_e2e_test|preproc_yolov8_matrix_test|graphpipes_yolo_metadata_sender_16stream_test)$'
+          TAIL_REGEX='^(sync_yolov8_test|yolov8_variant_route_matrix_test|boxdecode_yolo_layout_matrix_e2e_test|preproc_yolov8_matrix_test|graphpipes_yolo_metadata_sender_16stream_test)$'
           # Temporary external RTSP exclusions; remove under core#890.
           EXTERNAL_RTSP_TESTS='rtsp_encoded_boundary_caps_test|decoder_multirun_admission_boundary_test|h265_rtsp_resnet50_e2e_test'
-          # Needs a model with a DetessDequant stage; remove under core#1454.
-          TESS_FIXTURE_TESTS='|sync_yolov8_test_detessdequant'
           USB_CAMERA_TESTS=''
           if [[ -z "${SIMA_NEAT_TEST_USB_CAMERA}" ]]; then
             USB_CAMERA_TESTS='|usb_camera_input_e2e_test'
             echo 'EXCLUDED profile: USB camera hardware; set vars.SIMA_NEAT_TEST_USB_CAMERA to a camera ID.'
           fi
-          SKIP_REGEX="^(unit_dispatcher_watchdog_test|${EXTERNAL_RTSP_TESTS}${TESS_FIXTURE_TESTS}${USB_CAMERA_TESTS})$"
+          SKIP_REGEX="^(unit_dispatcher_watchdog_test|${EXTERNAL_RTSP_TESTS}${USB_CAMERA_TESTS})$"
           E2E_LABEL_EXCLUDE='perf|llima|codec_stream|codec_aggregate'
           if [[ "${{ inputs.run_long_tests }}" != "true" ]]; then
             E2E_LABEL_EXCLUDE+='|long'
@@ -2055,8 +2160,7 @@ jobs:
         if: ${{ always() && contains(fromJSON(matrix.tasks), 'performance') }}
         uses: actions/upload-artifact@v6
         with:
-          name: modalix-performance-results-${{ matrix.plan_id }}-${{ matrix.shard }}-${{ github.run_id }}
-          overwrite: true
+          name: modalix-performance-results-${{ matrix.plan_id }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: _work/perf-results/
           if-no-files-found: error
           retention-days: 30
@@ -2136,10 +2240,10 @@ jobs:
           test -s "${SIMA_RESNET50_TAR}"
           export SIMA_YOLO_TAR="${SIMA_YOLO_TAR:-${SIMA_NEAT_TUTORIAL_MODEL_YOLO:?Model Browser YOLOv8s preparation required}}"
           test -s "${SIMA_YOLO_TAR}"
-          PYTHON_MARKS=()
+          MARK_EXPR=''
           case "${NEAT_CI_PYTHON_PROFILE}" in
             runtime)
-              PYTHON_MARKS=(-m 'not torch_interop')
+              MARK_EXPR='not torch_interop'
               echo 'EXCLUDED profile: optional Torch interop (not a pass).'
               ;;
             torch)
@@ -2150,6 +2254,15 @@ jobs:
               ;;
             *) echo "Unknown Python capability profile: ${NEAT_CI_PYTHON_PROFILE}" >&2; exit 1;;
           esac
+          # pytest keeps only the last -m. Both exclusions share one expression.
+          if [[ "${{ inputs.run_long_tests }}" != "true" ]]; then
+            MARK_EXPR="${MARK_EXPR:+${MARK_EXPR} and }not long"
+            echo 'EXCLUDED profile: long tests run only in the weekly run (not a pass).'
+          fi
+          PYTHON_MARKS=()
+          if [[ -n "${MARK_EXPR}" ]]; then
+            PYTHON_MARKS=(-m "${MARK_EXPR}")
+          fi
           CAMERA_MARKS=()
           if [[ "${SIMA_NEAT_TEST_MIPI_CAMERA}" != 1 ]]; then
             CAMERA_MARKS=(-m 'not mipi_camera')
@@ -2553,13 +2666,15 @@ jobs:
     # Callers of Vulcan CI cannot use same-run Linux admission (pcie-host-windows.yml).
     # Runs beside the Linux card and DevKit tests: this call is validation-only, and a
     # Windows release is admitted only from a fully successful prior run (linux_run_id).
-    if: ${{ always() && needs.detect-changes.outputs.windows_pcie == 'true' && github.workflow == 'Vulcan CI' && needs.validate-windows-cohort-selectors.result == 'success' && !inputs.offline_source_run_id && (inputs.build_mode || 'standard') == 'standard' && needs.detect-changes.outputs.docs_only != 'true' && needs.build.result == 'success' && needs.build-pcie-card-offline-bundle.result == 'success' && needs.build-pciehost-packages.result == 'success' }}
+    # Nothing needs it until the first Windows release: latest promotion and offline
+    # publication do not wait for it.
+    if: ${{ always() && needs.detect-changes.outputs.windows_pcie == 'true' && github.workflow == 'Vulcan CI' && needs.validate-windows-cohort-selectors.result == 'success' && !inputs.offline_source_run_id && (inputs.build_mode || 'standard') == 'standard' && needs.detect-changes.outputs.docs_only != 'true' && needs.build.result == 'success' && needs.build-pcie-card-offline-bundle.result == 'success' && needs.build-pciehost-windows.result == 'success' }}
     needs:
       - validate-windows-cohort-selectors
       - detect-changes
       - build
       - build-pcie-card-offline-bundle
-      - build-pciehost-packages
+      - build-pciehost-windows
     permissions:
       actions: write
       contents: read
@@ -2579,7 +2694,7 @@ jobs:
 
   promote-latest-tag:
     name: Promote Latest Tag
-    if: ${{ always() && needs.validate-windows-cohort-selectors.result == 'success' && !inputs.validation_only && (github.ref_type == 'branch' || github.ref_type == 'tag') && (inputs.build_mode || 'standard') == 'standard' && needs.detect-changes.outputs.docs_only != 'true' && needs.test-devkit.result == 'success' && needs.publish-pciehost-package.result == 'success' && (needs.test-pciehost-hardware.result == 'success' || needs.test-pciehost-hardware.result == 'skipped') && (needs.test-pciehost-windows.result == 'success' || (needs.test-pciehost-windows.result == 'skipped' && (needs.detect-changes.outputs.windows_pcie != 'true' || github.workflow != 'Vulcan CI' || (github.ref_type == 'tag' && !startsWith(github.ref, 'refs/tags/v'))))) }}
+    if: ${{ always() && needs.validate-windows-cohort-selectors.result == 'success' && !inputs.validation_only && (github.ref_type == 'branch' || github.ref_type == 'tag') && (inputs.build_mode || 'standard') == 'standard' && needs.detect-changes.outputs.docs_only != 'true' && needs.test-devkit.result == 'success' && needs.publish-pciehost-package.result == 'success' && (needs.test-pciehost-hardware.result == 'success' || needs.test-pciehost-hardware.result == 'skipped') }}
     needs:
       - validate-windows-cohort-selectors
       - detect-changes
@@ -2587,7 +2702,6 @@ jobs:
       - publish-pciehost-package
       - test-devkit
       - test-pciehost-hardware
-      - test-pciehost-windows
     uses: sima-neat/.github/.github/workflows/vulcan-update-latest-artifacts.yml@main
     with:
       aws_region: ${{ needs.resolve-vulcan-config.outputs.aws_region }}
@@ -2611,7 +2725,6 @@ jobs:
       - code-hygiene
       - resolve-test-runner
       - build
-      - build-pcie-card-offline-bundle
       - build-pciehost-packages
       - publish-vulcan-artifacts
       - publish-pciehost-package
@@ -2619,7 +2732,6 @@ jobs:
       - test-devkit-shard
       - test-devkit
       - test-pciehost-hardware
-      - test-pciehost-windows
       - promote-latest-tag
     uses: ./.github/workflows/pcie-offline.yml
     with:
@@ -2643,8 +2755,10 @@ jobs:
       - build
       - build-pcie-card-offline-bundle
       - build-pciehost-packages
+      - build-pciehost-windows
       - publish-vulcan-artifacts
       - publish-pciehost-package
+      - publish-pciehost-windows
       - plan-devkit-tests
       - test-devkit-shard
       - test-devkit
@@ -2666,7 +2780,8 @@ jobs:
           if os.environ['BUILD_MODE'] != 'standard':
               raise SystemExit('Validation-only Core runs require standard build mode')
           results = json.loads(os.environ['RESULTS'])
-          skipped = {'publish-vulcan-artifacts', 'publish-pciehost-package', 'promote-latest-tag'}
+          skipped = {'publish-vulcan-artifacts', 'publish-pciehost-package', 'publish-pciehost-windows',
+                     'promote-latest-tag'}
           if os.environ['WINDOWS_PCIE_CI'] != 'true':
               skipped |= {'test-pciehost-windows'}
           if os.environ['CARD_BUNDLE'] != 'true':

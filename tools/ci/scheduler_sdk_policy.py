@@ -10,6 +10,7 @@ import tempfile
 from published_artifact import acquire, digest
 
 ROOT = Path(__file__).resolve().parents[2]
+LOCK = 'resolved-dependencies.lock.json'
 
 
 def validate(policy, core):
@@ -35,7 +36,7 @@ def validate(policy, core):
     return policy
 
 
-def check_llima(policy, directory):
+def check_llima(policy, directory, runner_version=None):
     directory = Path(directory)
     manifest_path = directory / 'llima-package-manifest.json'
     # A local publication may be rebuilt in place; its metadata takes precedence.
@@ -59,6 +60,20 @@ def check_llima(policy, directory):
             or (sdk.get('sysroot-version') is not None
                 and sdk['sysroot-version'] != policy['sysroot-version'])):
         raise ValueError('LLiMa sdk differs from selected Scheduler policy; rebuild matching LLiMa')
+    # LLiMa builds that pin simaai-runner publish the Runner build they used.
+    if LOCK in checksums:
+        lock_path = directory / LOCK
+        if not lock_path.is_file() or checksums[LOCK] != digest(lock_path):
+            raise ValueError('LLiMa Runner lock differs from its publication')
+        if runner_version is not None:
+            built_on = json.loads(lock_path.read_text())['packages']['simaai-runner']['version']
+            if built_on != runner_version:
+                raise ValueError(
+                    f'LLiMa was built on simaai-runner {built_on}, but the selected Scheduler set '
+                    f'provides simaai-runner {runner_version}; sima-lmm-core and simaai-scheduler '
+                    'cannot be installed together. Rebuild LLiMa and Scheduler on the same Runner '
+                    'build, pass matching --llima and --scheduler folders, or build without LLiMa '
+                    'using --no-llima')
     # Preserve root metadata beside download-only/cached DEBs for repeat admission.
     if metadata_path.name != 'llima-policy-metadata.json':
         shutil.copy2(metadata_path, directory / 'llima-policy-metadata.json')
@@ -100,8 +115,12 @@ def main():
     parser.add_argument('--llima-selector')
     parser.add_argument('--environment')
     parser.add_argument('--cli', default='sima-cli')
+    parser.add_argument('--cohort-receipt', type=Path)
     args = parser.parse_args()
     policy = validate(json.loads(args.policy_json), json.loads(args.core_manifest.read_text()))
+    runner_version = None
+    if args.cohort_receipt:
+        runner_version = json.loads(args.cohort_receipt.read_text()).get('runner', {}).get('debian_version')
     if args.check_release_sdk:
         check_release_sdk(policy['sysroot-version'], policy['elxr_version'], args.sdk_release, args.sysroot)
     if args.llima_selector:
@@ -116,8 +135,13 @@ def main():
                     resource_pattern=r'llima-package-manifest\.json')
             shutil.copy2(target / 'llima-package-manifest.json', args.llima_dir)
             shutil.copy2(target / 'metadata.json', args.llima_dir / 'llima-policy-metadata.json')
+            if LOCK in json.loads((target / 'metadata.json').read_text()).get('resources-checksum', {}):
+                lock = Path(temporary) / 'lock'
+                acquire(args.cli, 'llima', branch, commit, args.environment, lock,
+                        resource_pattern=re.escape(LOCK))
+                shutil.copy2(lock / LOCK, args.llima_dir)
     if args.llima_dir:
-        check_llima(policy, args.llima_dir)
+        check_llima(policy, args.llima_dir, runner_version)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(policy, indent=2) + '\n')

@@ -129,7 +129,7 @@ Tensor make_synthetic_benchmark_tensor(const TensorSpec& spec, std::size_t input
       tensor.axis_semantics = {TensorAxisSemantic::H, TensorAxisSemantic::W, TensorAxisSemantic::C};
     }
   }
-  return tensor.cvu();
+  return tensor.dsp();
 }
 
 struct BenchmarkInputGeometry {
@@ -387,7 +387,7 @@ TensorList prepare_provided_benchmark_inputs(const Model& model, const Benchmark
   inputs.reserve(options.inputs.size());
   for (const Tensor& tensor : options.inputs) {
     internal::require_provided_source_geometry(tensor, plan, options);
-    inputs.push_back(tensor.cvu());
+    inputs.push_back(tensor.dsp());
   }
   attach_benchmark_preprocess_meta_for_boxdecode(model, plan, inputs, options);
   return inputs;

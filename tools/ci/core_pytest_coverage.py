@@ -17,6 +17,7 @@ def pytest_addoption(parser):
 def pytest_configure(config):
     config.addinivalue_line('markers', 'torch_interop: optional pinned Torch integration profile')
     config.addinivalue_line('markers', 'mipi_camera: requires real camera/model fixtures')
+    config.addinivalue_line('markers', 'long: runs only in the weekly DevKit run')
     path = config.getoption('--core-coverage-dir')
     if not path:
         raise pytest.UsageError('core_pytest_coverage requires --core-coverage-dir')

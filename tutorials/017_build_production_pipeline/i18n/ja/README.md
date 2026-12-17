@@ -35,7 +35,7 @@
 
 `ModelRouteOptions` (C++ `Model::RouteOptions`) は、ルートに含める境界を決定します。ここでは、`include_input` と `include_output` の両方が true に設定されており、ルートの要素がモデルの命名規則と一致するように、同じ `_prod` サフィックスが使用されます。次に、`model.build(sample, route_options, run_options)` を呼び出します。これは、`Model` を直接実行可能な `Runner` に接続し、ルートと実行オプションを基盤となるパイプラインに転送する、単一の呼び出しパスです。この代表的なサンプルにより、ビルドプロセスでネゴシエートされた形状を固定できます。
 
-**C++:** サンプルは、`Tensor::from_cv_mat(rgb, ..., TensorMemory::EV74)` を使用して構築された `TensorList` であり、入力データをデバイスに適したメモリに配置します。
+**C++:** サンプルは、`Tensor::from_cv_mat(rgb, ..., TensorMemory::DSP)` を使用して構築された `TensorList` であり、入力データをデバイスに適したメモリに配置します。
 
 **Python:** サンプルは、`Tensor.from_numpy(...)` から作成された 1 つの `Tensor` を含むリストです。
 

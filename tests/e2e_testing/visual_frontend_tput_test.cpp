@@ -4,6 +4,7 @@
 #include "gst/GstHelpers.h"
 #include "pipeline/ErrorCodes.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <neat.h>
 #include <algorithm>
@@ -142,7 +143,7 @@ simaai::neat::Tensor make_u8_batch_tensor(int width, int height, int batch_size,
   // Native visual EV kernels consume the same contiguous bytes as packed batches, but Neat
   // exposes batch as a first-class leading dimension for user-facing tensor shapes.
   auto tensor = simaai::neat::Tensor::from_vector(data, {batch_size, height, width},
-                                                  simaai::neat::TensorMemory::EV74);
+                                                  simaai::neat::TensorMemory::DSP);
   tensor.layout = simaai::neat::TensorLayout::HW;
   tensor.axis_semantics = {simaai::neat::TensorAxisSemantic::N, simaai::neat::TensorAxisSemantic::H,
                            simaai::neat::TensorAxisSemantic::W};
@@ -159,7 +160,7 @@ simaai::neat::Tensor make_u8_batch_tensor_from_data(int width, int height, int b
                              static_cast<std::size_t>(batch_size),
           name + ": u8 batch tensor data size mismatch");
   auto tensor = simaai::neat::Tensor::from_vector(data, {batch_size, height, width},
-                                                  simaai::neat::TensorMemory::EV74);
+                                                  simaai::neat::TensorMemory::DSP);
   tensor.layout = simaai::neat::TensorLayout::HW;
   tensor.axis_semantics = {simaai::neat::TensorAxisSemantic::N, simaai::neat::TensorAxisSemantic::H,
                            simaai::neat::TensorAxisSemantic::W};
@@ -253,7 +254,7 @@ simaai::neat::Tensor make_i32_points_batch_tensor(int width, int height, int bat
     }
   }
   auto tensor = simaai::neat::Tensor::from_vector(data, {batch_size, num_points, 2},
-                                                  simaai::neat::TensorMemory::EV74);
+                                                  simaai::neat::TensorMemory::DSP);
   tensor.layout = simaai::neat::TensorLayout::HW;
   tensor.axis_semantics = {simaai::neat::TensorAxisSemantic::N, simaai::neat::TensorAxisSemantic::H,
                            simaai::neat::TensorAxisSemantic::W};
@@ -1661,7 +1662,7 @@ bool run_case(const BenchCase& c, int warmup, int iterations, int timeout_ms, in
   src_opt.block = true;
   src_opt.pool_min_buffers = std::max(2, env_int_local("SIMA_VISUAL_TPUT_NUM_BUFFERS", 4));
   src_opt.pool_max_buffers = src_opt.pool_min_buffers;
-  src_opt.memory_policy = simaai::neat::InputMemoryPolicy::Ev74;
+  src_opt.memory_policy = sima_test::legacy_input_policy::Cma;
   src_opt.buffer_name = c.input_names.empty() ? "input_tensor" : c.input_names.front();
   src_opt.max_bytes = 0;
   if (c.inputs.size() > 1U) {

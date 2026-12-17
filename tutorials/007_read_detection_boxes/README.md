@@ -21,13 +21,13 @@ This chapter configures that decode — picking the model family with `decode_ty
 
 ### Configure the decode {#step-configure-decode}
 
-These options set both the input contract and the postprocessing behavior. `decode_type` (`YoloV8` here) selects the model-family decode path. The confidence threshold drops weak candidates before NMS; the NMS IoU threshold controls how aggressively overlapping boxes are merged; `top_k` caps the final count for deterministic downstream cost; and `boxdecode_original_width`/`boxdecode_original_height` map decoded coordinates back into source-image pixels. Tuning guidance for each of these is in In Practice below.
+These options set both the input contract and the postprocessing behavior. `decode_type` (`YoloV8` here) selects the model-family decode path. The confidence threshold drops weak candidates before NMS; the NMS IoU threshold controls how aggressively overlapping boxes are merged; and `top_k` caps the final count for deterministic downstream cost. The decoder maps boxes back into source-image pixels using the frame size and resize that preprocess records with each frame. Tuning guidance for each of these is in In Practice below.
 
 This YOLO model expects RGB values in `[0,1]`, so the example sets `normalize.enable = On`.
 
 **C++:** `decode_type` takes the `BoxDecodeType::YoloV8` enum. The threshold/NMS/`top_k` values are passed later through `stages::BoxDecodeOptions`, not on `Model::Options`.
 
-**Python:** `decode_type` takes the `pyneat.BoxDecodeType.YoloV8` enum, and `score_threshold`, `nms_iou_threshold`, `top_k`, and `boxdecode_original_width`/`boxdecode_original_height` are set directly on `ModelOptions`. (`score_threshold` and the C++ `detection_threshold` name the same control — see the naming note in In Practice.)
+**Python:** `decode_type` takes the `pyneat.BoxDecodeType.YoloV8` enum, and `score_threshold`, `nms_iou_threshold`, and `top_k` are set directly on `ModelOptions`. (`score_threshold` and the C++ `detection_threshold` name the same control — see the naming note in In Practice.)
 
 ### Build the model {#step-load-model}
 
@@ -117,17 +117,16 @@ struct Box {
 
 ### Coordinate space
 
-Coordinates decoded from `BBOX` are in **original-image pixels**, the same
-coordinate system you passed as `original_width` / `original_height` (or that
-the model archive was packaged with). They are **not** normalized to `[0, 1]`, and they
-are **not** expressed in the model's internal letterboxed input space. The
-parser clamps `(x1, y1, x2, y2)` to `[0, original_width]` / `[0, original_height]`
-so caller code can draw them directly on the source frame.
+Coordinates decoded from `BBOX` are in **source-frame pixels**. Preprocess
+records each frame's size and resize, and the decoder uses them to undo the
+resize. They are **not** normalized to `[0, 1]`, and they are **not** expressed
+in the model's internal letterboxed input space. The parser clamps
+`(x1, y1, x2, y2)` to the source frame so caller code can draw them directly on
+it.
 
 ### Worked example
 
-With the tutorial's runtime configuration (`original_width = 640`,
-`original_height = 640`, `top_k = 100`) and the stock YOLOv8 pack
+With the tutorial's runtime configuration (`top_k = 100`) and the stock YOLOv8 pack
 (`buffers.input[0].size = 20160` in the boxdecode config), a single decoded
 frame yields:
 
@@ -183,7 +182,7 @@ and its Python twin `pyneat.nodes.sima_box_decode(model, ...)` use a simple
 | --- | --- | --- |
 | `decode_type` | `""` (empty) | preserve model archive / model-path inference |
 | `decode_type` | non-empty string | override the model archive value for this run |
-| `original_width` / `original_height` | `0` | preserve model archive packaged dimension |
+| `original_width` / `original_height` | `0` | take the source size from preprocess metadata |
 | `original_width` / `original_height` | positive int | rewrite `original_width` / `original_height` in the effective config |
 | `detection_threshold` | `0.0` | preserve model archive packaged threshold |
 | `detection_threshold` | `> 0.0` | override (also triggers the YOLOv8 cliff-warning below) |
@@ -194,18 +193,19 @@ and its Python twin `pyneat.nodes.sima_box_decode(model, ...)` use a simple
 
 The rule is strictly per-field:
 
-- **Python path** — the tutorial overrides every field because
-  `ModelOptions` sets positive values.
+- **Python path** — the tutorial overrides `decode_type`,
+  `detection_threshold`, `nms_iou_threshold`, and `top_k`, and leaves
+  `original_width` / `original_height` at `0`.
 - **C++ path** — `read_detection_boxes.cpp` passes `0.55f, 0.5f, 100` (so
   `detection_threshold`, `nms_iou_threshold`, and `top_k` are overridden)
-  plus `bgr.cols, bgr.rows` positively (so `original_width` /
-  `original_height` are overridden too).
+  and leaves `original_width` / `original_height` at `0`.
 
 Practical consequences:
 
-- If your model archive was packed for a different resolution than your source frames,
-  pass `original_width` and `original_height` explicitly so coordinates land
-  in source pixels.
+- Leave `original_width` and `original_height` at `0`. The decoder then
+  reads each frame's size from preprocess metadata, so coordinates land in
+  source pixels for any frame size. A positive value maps every box into that
+  fixed coordinate space instead, whatever the frame size.
 - Leaving `detection_threshold` and `nms_iou_threshold` at `0.0` is the
   safest way to get the model archive's validated defaults; only override when you are
   deliberately retuning.

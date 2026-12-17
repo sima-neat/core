@@ -136,7 +136,7 @@ Set detection decode options when the route should return decoded boxes, pose re
 | `decode_type_option` | The detection head tensor ordering needs a specific variant. | `Auto`; let the model contract and route planner decide. |
 | `score_threshold` | You want to drop low-confidence candidates during decode. | `0`; keep candidates before later filtering. |
 | `nms_iou_threshold` | The decode path should apply non-max suppression. | `0`; keep the model's packaged value. When none is packaged, YOLO26 skips NMS and other decoders suppress every overlapping box. |
-| `top_k` | You want a hard cap on detections per output. | `0`; no top-K cap. |
+| `top_k` | Bounding-box decode types need a positive output capacity, fixed when the model is built. `100` suits an ordinary YOLO detector; other families have their own limits, see [BoxDecode decode types](/reference/boxdecode_decode_types). The result readers' own `top_k` is separate and only limits the rows read from an output. | `0`; unset, which bounding-box decoding refuses. SuperPoint uses its profile default. |
 | `num_classes` | The class-head depth cannot be inferred reliably, such as a single-class YOLO split head. | `0`; use MPK metadata or legacy inference. |
 | `multimask_output` | A Segment Anything prompt decoder should return the single-mask answer, as for a box or several points. Only the Segment Anything decode types accept `false`. | `true`; keep the candidate mask with the best predicted IoU, as for one click. See [Segment Anything masks](/reference/boxdecode_decode_types#segment-anything-masks). |
 
@@ -572,8 +572,8 @@ Most models should run with default execution settings first. Once you have a co
 
 | Need | Field | Notes |
 | --- | --- | --- |
-| Choose where model-managed preprocessing runs | `advanced_execution.preprocess_target` | Use target tokens such as `"AUTO"`, `"A65"`, or `"EV74"` only when you are proving placement. |
-| Choose where model-managed postprocessing runs | `advanced_execution.postprocess_target` | Use this for postprocess stages that can run on more than one target. |
+| Choose where model-managed preprocessing runs | `advanced_execution.preprocess_target` | Use `AUTO`, `CPU`, or `DSP`. Unknown targets raise `misconfig.option_out_of_range`. |
+| Choose where model-managed postprocessing runs | `advanced_execution.postprocess_target` | Use this for postprocess stages that can run on more than one target. Use `AUTO`, `CPU`, or `DSP`. Unknown targets raise `misconfig.option_out_of_range`. |
 | Allow preprocessing to run asynchronously | `advanced_execution.preprocess_async` | Measure latency and throughput before and after enabling it. |
 | Allow MLA inference to run asynchronously | `advanced_execution.inference_async` | Useful for streaming workloads that keep work in flight. |
 | Adjust inference output buffering | `advanced_execution.inference_output_buffers` | Increase only when measurement shows output buffering is the bottleneck. |
@@ -802,7 +802,7 @@ cv::cvtColor(cv::imread("bus.jpg"), image, cv::COLOR_BGR2RGB);  // the format in
 simaai::neat::BenchmarkOptions options;
 options.inputs = simaai::neat::TensorList{
     simaai::neat::Tensor::from_cv_mat(image, simaai::neat::ImageSpec::PixelFormat::RGB,
-                                      simaai::neat::TensorMemory::EV74)};
+                                      simaai::neat::TensorMemory::DSP)};
 
 simaai::neat::BenchmarkReport report = model.benchmark(options);
 std::cout << "input=" << report.input << " fps=" << report.fps << "\n";  // input=provided

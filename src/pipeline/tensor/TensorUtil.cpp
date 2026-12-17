@@ -259,7 +259,7 @@ std::size_t resolve_buffer_offset(GstBuffer* buffer) {
     if (mem_offset > 0)
       return static_cast<std::size_t>(mem_offset);
   }
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
+  GstCustomMeta* meta = sima_meta_find(buffer);
   GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
   if (s) {
     gint64 buffer_offset = 0;
@@ -495,15 +495,15 @@ SimaaiMemoryInfo infer_simaai_memory_info(GstBuffer* buffer) {
   }
 
   if (info.target_flags & GST_SIMAAI_MEMORY_TARGET_EV74) {
-    info.device = {simaai::neat::DeviceType::SIMA_CVU, 0};
+    info.device = {simaai::neat::DeviceType::DSP, 0};
   } else if (info.target_flags & GST_SIMAAI_MEMORY_TARGET_DMS0) {
-    info.device = {simaai::neat::DeviceType::SIMA_MLA, 0};
+    info.device = {simaai::neat::DeviceType::MLA, 0};
   } else if (info.target_flags & GST_SIMAAI_MEMORY_TARGET_DMS1) {
-    info.device = {simaai::neat::DeviceType::SIMA_MLA, 1};
+    info.device = {simaai::neat::DeviceType::MLA, 1};
   } else if (info.target_flags & GST_SIMAAI_MEMORY_TARGET_DMS2) {
-    info.device = {simaai::neat::DeviceType::SIMA_MLA, 2};
+    info.device = {simaai::neat::DeviceType::MLA, 2};
   } else if (info.target_flags & GST_SIMAAI_MEMORY_TARGET_DMS3) {
-    info.device = {simaai::neat::DeviceType::SIMA_MLA, 3};
+    info.device = {simaai::neat::DeviceType::MLA, 3};
   }
 
   return info;

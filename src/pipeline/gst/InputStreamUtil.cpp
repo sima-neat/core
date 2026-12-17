@@ -19,6 +19,7 @@
 #include <glib.h>
 #include <gst/allocators/gstdmabuf.h>
 #include <gst/gst.h>
+#include <gst/video/video.h>
 
 #include <nlohmann/json.hpp>
 #include <opencv2/core/mat.hpp>
@@ -43,24 +44,12 @@
 #include <vector>
 
 namespace simaai::neat {
+using pipeline_internal::InputMemoryTarget;
+using pipeline_internal::legacy_input_memory_target;
 using pipeline_internal::upper_copy;
 namespace {
 
 size_t tensor_dense_bytes_tight(const simaai::neat::Tensor& input);
-
-const char* input_memory_policy_name(InputMemoryPolicy policy) {
-  switch (policy) {
-  case InputMemoryPolicy::Auto:
-    return "auto";
-  case InputMemoryPolicy::Ev74:
-    return "ev74";
-  case InputMemoryPolicy::Dms0:
-    return "dms0";
-  case InputMemoryPolicy::SystemMemory:
-    return "system";
-  }
-  return "auto";
-}
 
 size_t dtype_bytes(TensorDType dtype) {
   switch (dtype) {
@@ -517,84 +506,28 @@ bool gst_structure_read_legacy_preprocess_roi_fields_local(const GstStructure* s
   return !validate_preprocess_roi_list_local(*meta).has_value();
 }
 
-bool ensure_custom_meta_structure_mutable(GstBuffer* buffer, const char* meta_name,
-                                          GstCustomMeta** meta_out, GstStructure** structure_out) {
-  if (!buffer || !meta_name || !meta_out || !structure_out) {
-    return false;
+// Legacy GstSimaMeta writers: materialise the compact frame header first, then
+// edit the GstSimaMeta structure in place (added when missing).
+GstStructure* sima_meta_structure_for_legacy_write(GstBuffer* buffer) {
+  if (!buffer) {
+    return nullptr;
   }
   // A legacy writer is an explicit representation boundary. Never add a
   // second current-frame authority alongside the compact immutable header.
-  if (std::strcmp(meta_name, "GstSimaMeta") == 0) {
-    std::string error;
-    const auto* frame = simaai::gst::tensor_buffer_frame_metadata(buffer, &error);
-    if (!error.empty()) {
+  std::string error;
+  const auto* frame = simaai::gst::tensor_buffer_frame_metadata(buffer, &error);
+  if (!error.empty()) {
+    throw std::runtime_error(error);
+  }
+  if (frame) {
+    if (!gst_buffer_is_writable(buffer)) {
+      return nullptr;
+    }
+    if (!simaai::gst::tensor_buffer_materialize_frame_metadata(buffer, &error)) {
       throw std::runtime_error(error);
     }
-    if (frame) {
-      if (!gst_buffer_is_writable(buffer)) {
-        return false;
-      }
-      if (!simaai::gst::tensor_buffer_materialize_frame_metadata(buffer, &error)) {
-        throw std::runtime_error(error);
-      }
-    }
   }
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, meta_name);
-  bool added_meta = false;
-  if (!meta) {
-    if (!gst_buffer_is_writable(buffer)) {
-      return false;
-    }
-    meta = gst_buffer_add_custom_meta(buffer, meta_name);
-    added_meta = true;
-  }
-  if (!meta) {
-    return false;
-  }
-  GstStructure* s = gst_custom_meta_get_structure(meta);
-  if (!s) {
-    return false;
-  }
-
-  bool structure_mutable = added_meta;
-#if defined(GST_STRUCTURE_IS_MUTABLE)
-  structure_mutable = GST_STRUCTURE_IS_MUTABLE(s);
-#elif defined(GST_STRUCTURE_IS_WRITABLE)
-  structure_mutable = GST_STRUCTURE_IS_WRITABLE(s);
-#endif
-  if (!structure_mutable) {
-    if (!gst_buffer_is_writable(buffer)) {
-      return false;
-    }
-    GstStructure* snapshot = gst_structure_copy(s);
-    gst_buffer_remove_meta(buffer, &meta->meta);
-    meta = gst_buffer_add_custom_meta(buffer, meta_name);
-    s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
-    if (!s) {
-      if (snapshot) {
-        gst_structure_free(snapshot);
-      }
-      return false;
-    }
-    if (snapshot) {
-      const gint n_fields = gst_structure_n_fields(snapshot);
-      for (gint i = 0; i < n_fields; ++i) {
-        const char* fname = gst_structure_nth_field_name(snapshot, i);
-        if (!fname) {
-          continue;
-        }
-        const GValue* val = gst_structure_get_value(snapshot, fname);
-        if (val) {
-          gst_structure_set_value(s, fname, val);
-        }
-      }
-      gst_structure_free(snapshot);
-    }
-  }
-
-  *meta_out = meta;
-  *structure_out = s;
-  return true;
+  return sima_meta_structure_for_write(buffer, SimaMetaWrite::AddIfMissing);
 }
 
 std::optional<std::string> validate_axis_perm_vector_local(const std::vector<int>& perm,
@@ -777,6 +710,8 @@ SampleSpec tensor_envelope_spec_from_sample_or_throw(const Sample& sample, const
     first_tensor_opt.format = sample.format;
   } else if (tensors.front().semantic.byte_stream.has_value()) {
     first_tensor_opt.format = FormatTag::ByteStream;
+  } else if (tensors.size() == 1U && tensors.front().semantic.detection) {
+    first_tensor_opt.format = tensors.front().semantic.detection->format;
   }
 
   SampleSpec spec = describe_tensor_spec_or_throw(tensors.front(), first_tensor_opt, tag.c_str());
@@ -865,6 +800,8 @@ const char* fmt_from_tensor_image(const simaai::neat::Tensor& input) {
     return "GRAY8";
   case simaai::neat::ImageSpec::PixelFormat::NV12:
     return "NV12";
+  case simaai::neat::ImageSpec::PixelFormat::YUYV:
+    return "YUY2";
   case simaai::neat::ImageSpec::PixelFormat::NV16:
     return "NV16";
   case simaai::neat::ImageSpec::PixelFormat::I420:
@@ -1017,18 +954,15 @@ void debug_pool_log(const char* msg) {
 }
 
 void debug_pool_log_alloc_policy(const InputOptions& opt, bool tensor_media,
-                                 GstMemoryFlags target_flag, const char* source,
-                                 bool use_simaai_memory) {
+                                 const ResolvedInputMemoryPolicy& resolved) {
   if (!pipeline_internal::env_bool("SIMA_DEBUG_INPUT_POOL", false) &&
       !pipeline_internal::env_bool("SIMA_INPUTSTREAM_ALLOC_DEBUG", false)) {
     return;
   }
   std::fprintf(stderr,
-               "[DBG] input_alloc_policy policy=%s use_simaai_memory=%d media=%s "
-               "format=%s target=0x%x source=%s buffer_name=%s\n",
-               input_memory_policy_name(opt.memory_policy), use_simaai_memory ? 1 : 0,
-               tensor_media ? "tensor" : "other", opt.format.str().c_str(),
-               static_cast<unsigned>(target_flag), source ? source : "unknown",
+               "[DBG] input_alloc_policy target=%s media=%s format=%s source=%s buffer_name=%s\n",
+               pipeline_internal::input_memory_target_name(resolved.allocation),
+               tensor_media ? "tensor" : "other", opt.format.str().c_str(), resolved.target_source,
                opt.buffer_name.empty() ? "<default>" : opt.buffer_name.c_str());
 }
 
@@ -1036,15 +970,8 @@ void warn_deprecated_use_simaai_pool_once() {
   static std::once_flag warned;
   std::call_once(warned, []() {
     std::fprintf(stderr, "[WARN] InputOptions::use_simaai_pool is deprecated. "
-                         "Set InputOptions::memory_policy instead.\n");
+                         "Leave input allocation to Core in new graphs.\n");
   });
-}
-
-InputMemoryPolicy effective_input_memory_policy(const InputOptions& opt) {
-  if (!opt.use_simaai_pool && opt.memory_policy == InputMemoryPolicy::Auto) {
-    return InputMemoryPolicy::SystemMemory;
-  }
-  return opt.memory_policy;
 }
 
 bool pool_stats_enabled() {
@@ -1100,12 +1027,23 @@ void log_pool_stats(const char* stage, GstBufferPool* pool, const PoolStats& sta
 
 } // namespace
 
-ResolvedInputMemoryPolicy resolve_input_memory_policy(const InputOptions& opt) {
-  ResolvedInputMemoryPolicy resolved;
+ResolvedInputMemoryPolicy resolve_input_memory_policy(const InputOptions& opt,
+                                                      InputMemoryTarget target) {
   if (!opt.use_simaai_pool) {
     warn_deprecated_use_simaai_pool_once();
   }
-  const InputMemoryPolicy memory_policy = effective_input_memory_policy(opt);
+  if (target == InputMemoryTarget::Unspecified)
+    target = legacy_input_memory_target(opt);
+  if (target != InputMemoryTarget::Unspecified)
+    return {target, "policy"};
+
+  const std::string target_override =
+      upper_copy(pipeline_internal::env_str("SIMA_INPUTSTREAM_TENSOR_TARGET", ""));
+  if (target_override == "EV74")
+    return {InputMemoryTarget::Cma, "env"};
+  if (target_override == "DMS0")
+    return {InputMemoryTarget::Dms0, "env"};
+
   const std::string media_type_up = upper_copy(resolve_input_media_type(opt));
   const std::string format_up = upper_copy(opt.format.str());
   const bool tensor_media = (media_type_up == "APPLICATION/VND.SIMAAI.TENSOR");
@@ -1113,40 +1051,8 @@ ResolvedInputMemoryPolicy resolve_input_memory_policy(const InputOptions& opt) {
                                             format_up.find("BFLOAT16") != std::string::npos);
   const bool ifm0_hint = upper_copy(opt.buffer_name) == "IFM0";
 
-  resolved.use_simaai_memory = true;
-  resolved.target_flag = static_cast<std::uint64_t>(GST_SIMAAI_MEMORY_TARGET_EV74);
-
-  switch (memory_policy) {
-  case InputMemoryPolicy::Ev74:
-    resolved.target_flag = static_cast<std::uint64_t>(GST_SIMAAI_MEMORY_TARGET_EV74);
-    resolved.target_source = "policy";
-    break;
-  case InputMemoryPolicy::Dms0:
-    resolved.target_flag = static_cast<std::uint64_t>(GST_SIMAAI_MEMORY_TARGET_DMS0);
-    resolved.target_source = "policy";
-    break;
-  case InputMemoryPolicy::SystemMemory:
-    resolved.use_simaai_memory = false;
-    resolved.target_source = "policy";
-    break;
-  case InputMemoryPolicy::Auto: {
-    const std::string target_override =
-        upper_copy(pipeline_internal::env_str("SIMA_INPUTSTREAM_TENSOR_TARGET", ""));
-    if (target_override == "EV74") {
-      resolved.target_flag = static_cast<std::uint64_t>(GST_SIMAAI_MEMORY_TARGET_EV74);
-      resolved.target_source = "env";
-    } else if (target_override == "DMS0") {
-      resolved.target_flag = static_cast<std::uint64_t>(GST_SIMAAI_MEMORY_TARGET_DMS0);
-      resolved.target_source = "env";
-    } else {
-      resolved.target_flag =
-          static_cast<std::uint64_t>((bf16_tensor || ifm0_hint) ? GST_SIMAAI_MEMORY_TARGET_DMS0
-                                                                : GST_SIMAAI_MEMORY_TARGET_EV74);
-      resolved.target_source = "heuristic";
-    }
-  } break;
-  }
-  return resolved;
+  return {(bf16_tensor || ifm0_hint) ? InputMemoryTarget::Dms0 : InputMemoryTarget::Cma,
+          "heuristic"};
 }
 
 std::vector<int64_t> tensor_shape_from_compat_dims(int width, int height, int depth,
@@ -1305,6 +1211,23 @@ CapKey capkey_from_spec(const SampleSpec& spec) {
     key.height = spec.height;
     key.fps_n = spec.fps_n;
     key.fps_d = spec.fps_d;
+    if (spec.video) {
+      key.video = spec.video;
+      // GStreamer defines omitted interlace mode and pixel aspect ratio as
+      // progressive and 1/1. Explicitly spelling those defaults is not a caps
+      // change. Color and chroma siting remain unspecified until supplied.
+      if (key.video->interlace_mode.empty())
+        key.video->interlace_mode = "progressive";
+      if (key.video->par_n == 0) {
+        key.video->par_n = 1;
+        key.video->par_d = 1;
+      }
+      // A key that only spells those defaults equals one with no interpretation.
+      if (key.video->colorimetry.empty() && key.video->chroma_site.empty() &&
+          key.video->interlace_mode == "progressive" && key.video->par_n == 1 &&
+          key.video->par_d == 1)
+        key.video.reset();
+    }
   } else if (spec.kind == SampleMediaKind::Tensor) {
     key.dtype = spec.dtype;
     key.layout = spec.layout;
@@ -1315,6 +1238,57 @@ CapKey capkey_from_spec(const SampleSpec& spec) {
   }
   return key;
 }
+
+namespace {
+void apply_video_interpretation(GstCaps* caps, const RawVideoInterpretation& video) {
+  if (!video.colorimetry.empty())
+    gst_caps_set_simple(caps, "colorimetry", G_TYPE_STRING, video.colorimetry.c_str(), nullptr);
+  if (!video.chroma_site.empty())
+    gst_caps_set_simple(caps, "chroma-site", G_TYPE_STRING, video.chroma_site.c_str(), nullptr);
+  if (!video.interlace_mode.empty())
+    gst_caps_set_simple(caps, "interlace-mode", G_TYPE_STRING, video.interlace_mode.c_str(),
+                        nullptr);
+  if (video.par_n > 0 && video.par_d > 0)
+    gst_caps_set_simple(caps, "pixel-aspect-ratio", GST_TYPE_FRACTION, video.par_n, video.par_d,
+                        nullptr);
+}
+void read_video_interpretation(SampleSpec& spec, const GstCaps* caps) {
+  if (!caps || !gst_caps_is_fixed(caps))
+    throw std::invalid_argument("Raw video interpretation requires fixed caps");
+  const auto* structure = gst_caps_get_structure(caps, 0);
+  if (!gst_structure_has_name(structure, "video/x-raw"))
+    throw std::invalid_argument("Raw video interpretation requires video/x-raw caps");
+  const auto read = [&](const char* field, std::string& value) {
+    if (!gst_structure_has_field(structure, field))
+      return;
+    const auto* text = gst_structure_get_string(structure, field);
+    if (!text || !*text)
+      throw std::invalid_argument(std::string("Invalid raw video ") + field);
+    value = text;
+  };
+  auto& video = spec.video ? *spec.video : spec.video.emplace();
+  read("colorimetry", video.colorimetry);
+  read("chroma-site", video.chroma_site);
+  read("interlace-mode", video.interlace_mode);
+  if (gst_structure_has_field(structure, "pixel-aspect-ratio") &&
+      (!gst_structure_get_fraction(structure, "pixel-aspect-ratio", &video.par_n, &video.par_d) ||
+       video.par_n <= 0 || video.par_d <= 0))
+    throw std::invalid_argument("Invalid raw video pixel-aspect-ratio");
+}
+void read_tensor_video_interpretation(SampleSpec& spec, const Tensor& input) {
+  if (spec.kind != SampleMediaKind::RawVideo)
+    return;
+  GstVideoColorimetry colorimetry{};
+  if (input.semantic.image && !input.semantic.image->color_space.empty() &&
+      gst_video_colorimetry_from_string(&colorimetry, input.semantic.image->color_space.c_str()))
+    spec.video.emplace().colorimetry = input.semantic.image->color_space;
+  if (input.storage && input.storage->kind == StorageKind::GstSample && input.storage->holder) {
+    auto* sample = static_cast<GstSample*>(input.storage->holder.get());
+    if (const auto* caps = gst_sample_get_caps(sample))
+      read_video_interpretation(spec, caps);
+  }
+}
+} // namespace
 
 std::string caps_string_from_spec(const SampleSpec& spec) {
   if (spec.kind == SampleMediaKind::Encoded) {
@@ -1337,6 +1311,26 @@ std::string caps_string_from_spec(const SampleSpec& spec) {
       }
       oss << ",framerate=" << spec.fps_n << "/" << spec.fps_d;
     }
+    if (!spec.video)
+      return oss.str();
+    const auto append = [&](const char* field, const std::string& value) {
+      if (value.empty())
+        return;
+      // Use GStreamer's string escaping without constructing/parsing a caps
+      // object on every frame. The object cache uses the same interpretation.
+      GValue text = G_VALUE_INIT;
+      g_value_init(&text, G_TYPE_STRING);
+      g_value_set_static_string(&text, value.c_str());
+      gchar* escaped = gst_value_serialize(&text);
+      oss << ',' << field << "=(string)" << escaped;
+      g_free(escaped);
+      g_value_unset(&text);
+    };
+    append("colorimetry", spec.video->colorimetry);
+    append("chroma-site", spec.video->chroma_site);
+    append("interlace-mode", spec.video->interlace_mode);
+    if (spec.video->par_n > 0 && spec.video->par_d > 0)
+      oss << ",pixel-aspect-ratio=" << spec.video->par_n << '/' << spec.video->par_d;
     return oss.str();
   }
 
@@ -1408,6 +1402,13 @@ std::size_t CapKeyHash::operator()(const CapKey& key) const {
     seed = hash_combine(seed, std::hash<int>{}(key.height));
     seed = hash_combine(seed, std::hash<int>{}(key.fps_n));
     seed = hash_combine(seed, std::hash<int>{}(key.fps_d));
+    if (!key.video)
+      break;
+    seed = hash_combine(seed, hash_string(key.video->colorimetry));
+    seed = hash_combine(seed, hash_string(key.video->chroma_site));
+    seed = hash_combine(seed, hash_string(key.video->interlace_mode));
+    seed = hash_combine(seed, std::hash<int>{}(key.video->par_n));
+    seed = hash_combine(seed, std::hash<int>{}(key.video->par_d));
     break;
   case SampleMediaKind::Tensor:
     seed = hash_combine(seed, std::hash<int>{}(static_cast<int>(key.dtype)));
@@ -1518,12 +1519,14 @@ InputGeometry describe_tensor_geometry_or_throw(const simaai::neat::Tensor& inpu
       fmt = semantic_fmt;
     if (fmt == "GRAY")
       fmt = "GRAY8";
+    if (fmt == "YUYV")
+      fmt = "YUY2";
     if (fmt.empty()) {
       throw std::invalid_argument(std::string(tag) +
                                   ": simaai::neat::Tensor video input missing format");
     }
     if (fmt != "RGB" && fmt != "BGR" && fmt != "GRAY8" && fmt != "NV12" && fmt != "NV16" &&
-        fmt != "I420") {
+        fmt != "I420" && fmt != "YUY2") {
       throw std::invalid_argument(std::string(tag) +
                                   ": unsupported video format: " + std::string(fmt));
     }
@@ -1571,7 +1574,33 @@ InputGeometry describe_tensor_geometry_or_throw(const simaai::neat::Tensor& inpu
     int h = shape_dim(input.shape, static_cast<size_t>(packed_h_index));
     int w = shape_dim(input.shape, static_cast<size_t>(packed_w_index));
 
-    if (fmt == "NV12" || fmt == "NV16" || fmt == "I420") {
+    if (fmt == "YUY2") {
+      if (input.is_composite() || input.layout != TensorLayout::HWC || input.shape.size() != 3 ||
+          input.shape[2] != 2 || h <= 0 || w <= 0 || (w & 1))
+        throw std::invalid_argument(std::string(tag) + ": YUYV requires even-width packed HWC2");
+      const std::size_t row = std::size_t(w) * 2;
+      const auto stride = input.strides_bytes.empty() ? std::int64_t(row) : input.strides_bytes[0];
+      if (stride < std::int64_t(row) || stride > std::numeric_limits<gint>::max() ||
+          (!input.strides_bytes.empty() &&
+           (input.strides_bytes.size() != 3 || input.strides_bytes[1] != 2 ||
+            input.strides_bytes[2] != 1)))
+        throw std::invalid_argument(std::string(tag) + ": invalid YUYV packed strides");
+      std::size_t span = 0, end = 0;
+      if (!pipeline_internal::safe_mul(std::size_t(stride), std::size_t(h - 1), &span) ||
+          !pipeline_internal::safe_add(span, row, &span) ||
+          !pipeline_internal::safe_add(std::size_t(input.byte_offset), span, &end) ||
+          (input.storage && input.storage->size_bytes && end > input.storage->size_bytes))
+        throw std::invalid_argument(std::string(tag) + ": YUYV active extent exceeds storage");
+      spec.width = w;
+      spec.height = h;
+      spec.depth = 2;
+      spec.planes.push_back({PlaneRole::Unknown, w, h, stride, input.byte_offset, span});
+      // Retain the original GstBuffer view, including its allocation tail. A
+      // frame need not contain the last row's inactive padding.
+      spec.required_bytes_actual = input.storage && input.storage->kind == StorageKind::GstSample
+                                       ? input.storage->size_bytes
+                                       : end;
+    } else if (fmt == "NV12" || fmt == "NV16" || fmt == "I420") {
       if (input.byte_offset != 0) {
         throw std::invalid_argument(std::string(tag) +
                                     ": composite tensor must have byte_offset == 0");
@@ -1741,7 +1770,7 @@ InputGeometry describe_tensor_geometry_or_throw(const simaai::neat::Tensor& inpu
       spec.required_bytes_actual = bytes;
     }
 
-    if (input.storage && input.storage->size_bytes > 0) {
+    if (fmt != "YUY2" && input.storage && input.storage->size_bytes > 0) {
       if (static_cast<size_t>(input.byte_offset) > input.storage->size_bytes ||
           spec.required_bytes_actual >
               input.storage->size_bytes - static_cast<size_t>(input.byte_offset)) {
@@ -1812,18 +1841,14 @@ InputGeometry describe_tensor_geometry_or_throw(const simaai::neat::Tensor& inpu
           opt.format.tag == FormatTag::INT8 || opt.format.tag == FormatTag::EVXX_INT8;
       const bool fmt_is_tess_bf16 =
           opt.format.tag == FormatTag::BF16 || opt.format.tag == FormatTag::EVXX_BFLOAT16;
-      if (fmt_is_dtype && fmt != dtype_fmt) {
-        throw std::invalid_argument(std::string(tag) + ": tensor format does not match dtype");
-      }
-      if (fmt_is_mla && input.dtype != TensorDType::Int8 && input.dtype != TensorDType::UInt8 &&
-          input.dtype != TensorDType::BFloat16) {
-        throw std::invalid_argument(std::string(tag) + ": tensor format does not match dtype");
-      }
-      if (fmt_is_tess_i8 && input.dtype != TensorDType::Int8 && input.dtype != TensorDType::UInt8) {
-        throw std::invalid_argument(std::string(tag) + ": tensor format does not match dtype");
-      }
-      if (fmt_is_tess_bf16 && input.dtype != TensorDType::BFloat16) {
-        throw std::invalid_argument(std::string(tag) + ": tensor format does not match dtype");
+      if ((fmt_is_dtype && fmt != dtype_fmt) ||
+          (fmt_is_mla && input.dtype != TensorDType::Int8 && input.dtype != TensorDType::UInt8 &&
+           input.dtype != TensorDType::BFloat16) ||
+          (fmt_is_tess_i8 && input.dtype != TensorDType::Int8 &&
+           input.dtype != TensorDType::UInt8) ||
+          (fmt_is_tess_bf16 && input.dtype != TensorDType::BFloat16)) {
+        throw std::invalid_argument(std::string(tag) + ": tensor format " + std::string(fmt) +
+                                    " does not match dtype " + std::string(dtype_fmt));
       }
     }
     if (input.semantic.byte_stream.has_value()) {
@@ -1888,6 +1913,7 @@ SampleSpec describe_tensor_spec_or_throw(const Tensor& input, const InputOptions
   spec.required_bytes_actual = geometry.required_bytes_actual;
   spec.fps_n = opt.fps_n;
   spec.fps_d = opt.fps_d;
+  read_tensor_video_interpretation(spec, input);
   spec.caps_key = capkey_from_spec(spec);
   spec.caps_string = caps_string_from_spec(spec);
   return spec;
@@ -2030,17 +2056,15 @@ SampleSpec derive_mat_spec_or_throw(const cv::Mat& input, const InputOptions& op
 }
 
 simaai::neat::Tensor tensor_from_cv_mat(const cv::Mat& mat, const InputOptions& opt,
-                                        const char* where) {
+                                        const char* where, InputMemoryTarget target) {
   const auto geometry = describe_mat_geometry_or_throw(mat, opt, where);
   const std::string tag = where ? where : "tensor_from_cv_mat";
 
-  // Owning cv::Mat ingress follows Tensor creators' EV74 default. Keep an
-  // explicit host request (including the compatibility pool opt-out) borrowed;
-  // it must not be silently promoted to device storage.
-  const auto memory_policy =
-      opt.memory_policy == InputMemoryPolicy::Auto
-          ? (opt.use_simaai_pool ? InputMemoryPolicy::Ev74 : InputMemoryPolicy::SystemMemory)
-          : opt.memory_policy;
+  // An unspecified cv::Mat input follows the Tensor creators' CMA default.
+  if (target == InputMemoryTarget::Unspecified)
+    target = legacy_input_memory_target(opt);
+  if (target == InputMemoryTarget::Unspecified)
+    target = InputMemoryTarget::Cma;
 
   if (geometry.kind == SampleMediaKind::RawVideo) {
     const auto& fmt = geometry.format;
@@ -2049,10 +2073,10 @@ simaai::neat::Tensor tensor_from_cv_mat(const cv::Mat& mat, const InputOptions& 
       pf = simaai::neat::ImageSpec::PixelFormat::RGB;
     if (fmt == "GRAY8")
       pf = simaai::neat::ImageSpec::PixelFormat::GRAY8;
-    if (memory_policy == InputMemoryPolicy::Ev74) {
-      return simaai::neat::from_cv_mat(mat, pf, simaai::neat::TensorMemory::EV74);
+    if (target == InputMemoryTarget::Cma) {
+      return simaai::neat::from_cv_mat(mat, pf, simaai::neat::TensorMemory::DSP);
     }
-    if (memory_policy == InputMemoryPolicy::Dms0) {
+    if (target == InputMemoryTarget::Dms0) {
       return simaai::neat::from_cv_mat(mat, pf, simaai::neat::TensorMemory::MLA);
     }
     return simaai::neat::from_cv_mat_view(mat, pf, /*read_only=*/true);
@@ -2083,16 +2107,15 @@ simaai::neat::Tensor tensor_from_cv_mat(const cv::Mat& mat, const InputOptions& 
                            static_cast<int64_t>(holder->elemSize()),
                            static_cast<int64_t>(holder->elemSize1())};
     }
-    if (memory_policy == InputMemoryPolicy::Ev74 || memory_policy == InputMemoryPolicy::Dms0) {
-      const Device target = memory_policy == InputMemoryPolicy::Ev74
-                                ? Device{DeviceType::SIMA_CVU, 0}
-                                : Device{DeviceType::SIMA_MLA, 0};
+    if (pipeline_internal::is_device_input_memory(target)) {
+      const Device device = target == InputMemoryTarget::Cma ? Device{DeviceType::DSP, 0}
+                                                             : Device{DeviceType::MLA, 0};
       const std::size_t device_bytes = out.dense_bytes_tight();
       if (device_bytes == 0U) {
         throw std::runtime_error(tag + ": unable to determine dense byte size for device tensor");
       }
       std::vector<Segment> segments{{"ifm0", device_bytes}};
-      return pipeline_internal::transfer_to_device(out, target, &segments);
+      return pipeline_internal::transfer_to_device(out, device, &segments);
     }
     return out;
   }
@@ -2231,7 +2254,29 @@ void validate_public_input(const Sample& input, const InputOptions& opt,
   visit(visit, input);
 }
 
-SampleSpec derive_sample_spec_or_throw(const Sample& sample) {
+namespace {
+SampleSpec sample_tensor_spec(const Sample& sample, const Tensor& tensor, const InputOptions& opt) {
+  auto spec = derive_tensor_spec_or_throw(tensor, opt, "SampleSpec");
+  // GstSample caps are authoritative when retained. Public CPU-backed samples
+  // may instead carry it in a fixed video/x-raw Sample::caps_string; any other
+  // caps_string is ignored.
+  if (spec.kind == SampleMediaKind::RawVideo && !sample.caps_string.empty() &&
+      (!tensor.storage || tensor.storage->kind != StorageKind::GstSample ||
+       !tensor.storage->holder)) {
+    auto caps = std::unique_ptr<GstCaps, decltype(&gst_caps_unref)>(
+        gst_caps_from_string(sample.caps_string.c_str()), gst_caps_unref);
+    if (caps && gst_caps_is_fixed(caps.get()) &&
+        gst_structure_has_name(gst_caps_get_structure(caps.get(), 0), "video/x-raw")) {
+      read_video_interpretation(spec, caps.get());
+      spec.caps_key = capkey_from_spec(spec);
+      spec.caps_string = caps_string_from_spec(spec);
+    }
+  }
+  return spec;
+}
+} // namespace
+
+SampleSpec derive_sample_spec_or_throw(const Sample& sample, int fps_n, int fps_d) {
   if (sample.kind == SampleKind::Tensor && sample.tensor.has_value()) {
     if (sample_uses_single_tensor_envelope_transport(sample)) {
       return tensor_envelope_spec_from_sample_or_throw(sample, "SampleSpec");
@@ -2291,7 +2336,9 @@ SampleSpec derive_sample_spec_or_throw(const Sample& sample) {
     } else if (!sample.format.empty()) {
       opt.format = sample.format;
     }
-    return derive_tensor_spec_or_throw(input, opt, "SampleSpec");
+    opt.fps_n = fps_n;
+    opt.fps_d = fps_d;
+    return sample_tensor_spec(sample, input, opt);
   }
 
   if (sample_has_tensor_list(sample)) {
@@ -2417,7 +2464,9 @@ SampleSpec derive_sample_spec_or_throw(const Sample& sample) {
     } else if (!sample.format.empty()) {
       opt.format = sample.format;
     }
-    return derive_tensor_spec_or_throw(input, opt, "SampleSpec");
+    opt.fps_n = fps_n;
+    opt.fps_d = fps_d;
+    return sample_tensor_spec(sample, input, opt);
   }
   if (sample.kind == SampleKind::Bundle) {
     if (sample.fields.empty()) {
@@ -2480,6 +2529,8 @@ GstCaps* caps_from_spec(const SampleSpec& spec) {
       }
       gst_caps_set_simple(caps, "framerate", GST_TYPE_FRACTION, spec.fps_n, spec.fps_d, nullptr);
     }
+    if (spec.video)
+      apply_video_interpretation(caps, *spec.video);
   } else if (spec.media_type == "application/vnd.simaai.tensor") {
     const std::vector<int64_t>& tensor_shape = spec.shape;
     if (spec.format.empty() || tensor_shape.empty()) {
@@ -2524,17 +2575,14 @@ GstCaps* caps_from_spec(const SampleSpec& spec) {
   return caps;
 }
 
-GstBuffer* allocate_input_buffer(size_t bytes, const InputOptions& opt,
-                                 InputBufferPoolGuard& guard) {
+GstBuffer* allocate_input_buffer(size_t bytes, const InputOptions& opt, InputBufferPoolGuard& guard,
+                                 InputMemoryTarget target) {
   const std::string media_type_up = upper_copy(resolve_input_media_type(opt));
   const bool tensor_media = (media_type_up == "APPLICATION/VND.SIMAAI.TENSOR");
-  const ResolvedInputMemoryPolicy resolved = resolve_input_memory_policy(opt);
-  const auto target_flag = static_cast<GstMemoryFlags>(resolved.target_flag);
+  const ResolvedInputMemoryPolicy resolved = resolve_input_memory_policy(opt, target);
+  debug_pool_log_alloc_policy(opt, tensor_media, resolved);
 
-  debug_pool_log_alloc_policy(opt, tensor_media, target_flag, resolved.target_source,
-                              resolved.use_simaai_memory);
-
-  if (resolved.use_simaai_memory) {
+  if (pipeline_internal::is_device_input_memory(resolved.allocation)) {
     if (opt.pool_min_buffers <= 0)
       pipeline_internal::error_util::throw_session_error(
           error_codes::kOptionOutOfRange,
@@ -2546,7 +2594,7 @@ GstBuffer* allocate_input_buffer(size_t bytes, const InputOptions& opt,
     if (!pool) {
       const auto t_create_start = std::chrono::steady_clock::now();
       ::simaai::scheduler::client::dma::Error error;
-      const auto heap = target_flag == GST_SIMAAI_MEMORY_TARGET_DMS0
+      const auto heap = resolved.allocation == InputMemoryTarget::Dms0
                             ? ::simaai::scheduler::client::dma::HeapKind::MlaDms
                             : ::simaai::scheduler::client::dma::HeapKind::Cma;
       GstBufferPool* new_pool = ::simaai::scheduler::client::dma::createDmaBufPool(
@@ -2598,39 +2646,54 @@ int64_t next_input_frame_id() {
   return simaai::runtime::gstreamer::next_input_frame_id();
 }
 
+namespace {
+// Scheduler can register GstSimaMeta after gst_init(); look it up lazily.
+// Cache only a valid custom registration so an early miss cannot hide it.
+const GstMetaInfo* sima_meta_info() {
+  static std::atomic<const GstMetaInfo*> cached{nullptr};
+  const GstMetaInfo* info = cached.load(std::memory_order_acquire);
+  if (info) {
+    return info;
+  }
+  info = gst_meta_get_info("GstSimaMeta");
+  if (!info || !gst_meta_info_is_custom(info)) {
+    return nullptr;
+  }
+  cached.store(info, std::memory_order_release);
+  return info;
+}
+} // namespace
+
+GstCustomMeta* sima_meta_find(GstBuffer* buffer) {
+  const GstMetaInfo* info = buffer ? sima_meta_info() : nullptr;
+  return info ? reinterpret_cast<GstCustomMeta*>(gst_buffer_get_meta(buffer, info->api)) : nullptr;
+}
+
+GstStructure* sima_meta_structure_for_write(GstBuffer* buffer, SimaMetaWrite mode) {
+  if (!buffer || !gst_buffer_is_writable(buffer)) {
+    return nullptr;
+  }
+  const GstMetaInfo* info = sima_meta_info();
+  if (!info) {
+    return nullptr;
+  }
+  auto* meta = reinterpret_cast<GstCustomMeta*>(gst_buffer_get_meta(buffer, info->api));
+  if (!meta && mode == SimaMetaWrite::AddIfMissing) {
+    meta = reinterpret_cast<GstCustomMeta*>(gst_buffer_add_meta(buffer, info, nullptr));
+  }
+  return meta ? gst_custom_meta_get_structure(meta) : nullptr;
+}
+
 bool maybe_add_simaai_meta(GstBuffer* buffer, int64_t frame_id, const InputOptions& opt) {
 #if SIMA_HAS_SIMAAI_POOL
-  if (!buffer || !resolve_input_memory_policy(opt).use_simaai_memory)
+  if (!buffer)
     return false;
   dump_sima_meta(buffer, "maybe_add_simaai_meta(before)");
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
-  if (meta) {
-    GstStructure* s = gst_custom_meta_get_structure(meta);
-#if defined(GST_STRUCTURE_IS_WRITABLE)
-    if (!s || !GST_STRUCTURE_IS_WRITABLE(s)) {
-      gst_buffer_remove_meta(buffer, &meta->meta);
-      meta = nullptr;
-    }
-#else
-    if (!s)
-      meta = nullptr;
-#endif
-  }
-  if (!meta) {
-    meta = gst_buffer_add_custom_meta(buffer, "GstSimaMeta");
-  }
-  if (!meta) {
-    if (pipeline_internal::env_bool("SIMA_INPUTSTREAM_META_DEBUG", false)) {
-      std::fprintf(stderr, "[DBG] GstSimaMeta add failed (buffer=%p)\n",
-                   static_cast<void*>(buffer));
-    }
-    return false;
-  }
-  GstStructure* s = gst_custom_meta_get_structure(meta);
+  GstStructure* s = sima_meta_structure_for_write(buffer, SimaMetaWrite::AddIfMissing);
   if (!s) {
-    if (pipeline_internal::env_bool("SIMA_INPUTSTREAM_META_DEBUG", false)) {
-      std::fprintf(stderr, "[DBG] GstSimaMeta missing structure (buffer=%p)\n",
-                   static_cast<void*>(buffer));
+    if (pipeline_internal::inputstream_meta_debug_enabled()) {
+      std::fprintf(stderr, "[DBG] GstSimaMeta not writable (buffer=%p writable=%d)\n",
+                   static_cast<void*>(buffer), gst_buffer_is_writable(buffer) ? 1 : 0);
     }
     return false;
   }
@@ -2643,7 +2706,7 @@ bool maybe_add_simaai_meta(GstBuffer* buffer, int64_t frame_id, const InputOptio
                     G_TYPE_STRING, "0", "origin_stage_id", G_TYPE_STRING, name.c_str(),
                     "origin_output_slot", G_TYPE_INT, 0, "timestamp", G_TYPE_UINT64,
                     static_cast<guint64>(0), nullptr);
-  if (pipeline_internal::env_bool("SIMA_INPUTSTREAM_META_DEBUG", false)) {
+  if (pipeline_internal::inputstream_meta_debug_enabled()) {
     std::fprintf(stderr, "[DBG] GstSimaMeta set name=%s frame=%lld\n", name.c_str(),
                  static_cast<long long>(frame_id));
   }
@@ -2657,32 +2720,8 @@ bool maybe_add_simaai_meta(GstBuffer* buffer, int64_t frame_id, const InputOptio
 #endif
 }
 
-void maybe_update_simaai_meta_name(GstBuffer* buffer, const std::string& name) {
-#if SIMA_HAS_SIMAAI_POOL
-  if (!buffer || name.empty())
-    return;
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
-  if (!meta)
-    return;
-  GstStructure* s = gst_custom_meta_get_structure(meta);
-  if (!s)
-    return;
-#if defined(GST_STRUCTURE_IS_WRITABLE)
-  if (!GST_STRUCTURE_IS_WRITABLE(s))
-    return;
-#else
-  return;
-#endif
-  gst_structure_set(s, "buffer-name", G_TYPE_STRING, name.c_str(), "origin_stage_id", G_TYPE_STRING,
-                    name.c_str(), nullptr);
-#else
-  (void)buffer;
-  (void)name;
-#endif
-}
-
 void dump_buffer_memories(GstBuffer* buffer, const char* label) {
-  if (!pipeline_internal::env_bool("SIMA_INPUTSTREAM_META_DEBUG", false))
+  if (!pipeline_internal::inputstream_meta_debug_enabled())
     return;
   const char* tag = label ? label : "buffer";
   if (!buffer) {
@@ -2707,7 +2746,7 @@ void dump_buffer_memories(GstBuffer* buffer, const char* label) {
 }
 
 void dump_sima_meta(GstBuffer* buffer, const char* label) {
-  if (!pipeline_internal::env_bool("SIMA_INPUTSTREAM_META_DEBUG", false))
+  if (!pipeline_internal::inputstream_meta_debug_enabled())
     return;
 #if SIMA_HAS_SIMAAI_POOL
   const char* tag = label ? label : "buffer";
@@ -2715,7 +2754,7 @@ void dump_sima_meta(GstBuffer* buffer, const char* label) {
     std::fprintf(stderr, "[DBG] %s GstSimaMeta=missing (null buffer)\n", tag);
     return;
   }
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
+  GstCustomMeta* meta = sima_meta_find(buffer);
   if (!meta) {
     std::fprintf(stderr, "[DBG] %s GstSimaMeta=missing\n", tag);
     return;
@@ -2725,10 +2764,8 @@ void dump_sima_meta(GstBuffer* buffer, const char* label) {
     std::fprintf(stderr, "[DBG] %s GstSimaMeta=missing-structure\n", tag);
     return;
   }
-  bool writable = true;
-#if defined(GST_STRUCTURE_IS_WRITABLE)
-  writable = GST_STRUCTURE_IS_WRITABLE(s);
-#endif
+  // GstCustomMeta structures are writable exactly when their buffer is.
+  const bool writable = gst_buffer_is_writable(buffer);
   const char* name = gst_structure_get_string(s, "buffer-name");
   gint64 frame_id = 0;
   gint64 phys_addr = 0;
@@ -2744,7 +2781,7 @@ void dump_sima_meta(GstBuffer* buffer, const char* label) {
 }
 
 void dump_sima_meta_full(GstBuffer* buffer, const char* label) {
-  if (!pipeline_internal::env_bool("SIMA_INPUTSTREAM_META_DEBUG", false))
+  if (!pipeline_internal::inputstream_meta_debug_enabled())
     return;
 #if SIMA_HAS_SIMAAI_POOL
   const char* tag = label ? label : "buffer";
@@ -2752,7 +2789,7 @@ void dump_sima_meta_full(GstBuffer* buffer, const char* label) {
     std::fprintf(stderr, "[DBG] %s GstSimaMeta=missing (null buffer)\n", tag);
     return;
   }
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
+  GstCustomMeta* meta = sima_meta_find(buffer);
   if (!meta) {
     std::fprintf(stderr, "[DBG] %s GstSimaMeta=missing\n", tag);
     return;
@@ -2762,10 +2799,8 @@ void dump_sima_meta_full(GstBuffer* buffer, const char* label) {
     std::fprintf(stderr, "[DBG] %s GstSimaMeta=missing-structure\n", tag);
     return;
   }
-  bool writable = true;
-#if defined(GST_STRUCTURE_IS_WRITABLE)
-  writable = GST_STRUCTURE_IS_WRITABLE(s);
-#endif
+  // GstCustomMeta structures are writable exactly when their buffer is.
+  const bool writable = gst_buffer_is_writable(buffer);
   const char* name = gst_structure_get_string(s, "buffer-name");
   const char* stream_id = gst_structure_get_string(s, "stream-id");
   gint64 frame_id = 0;
@@ -2811,7 +2846,7 @@ void debug_input_buffer_release(GstBuffer* buffer, const char* where) {
     return;
   if (!pipeline_internal::env_bool("SIMA_DEBUG_INPUT_POOL", false) &&
       !pipeline_internal::env_bool("SIMA_INPUTSTREAM_ALLOC_DEBUG", false) &&
-      !pipeline_internal::env_bool("SIMA_INPUTSTREAM_META_DEBUG", false)) {
+      !pipeline_internal::inputstream_meta_debug_enabled()) {
     return;
   }
   GstMemory* mem0 = gst_buffer_peek_memory(buffer, 0);
@@ -2837,48 +2872,9 @@ bool update_simaai_meta_fields(GstBuffer* buffer, const std::optional<int64_t>& 
 #if SIMA_HAS_SIMAAI_POOL
   if (!buffer)
     return false;
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
-  if (!meta)
-    return false;
-  GstStructure* s = gst_custom_meta_get_structure(meta);
+  GstStructure* s = sima_meta_structure_for_write(buffer, SimaMetaWrite::Existing);
   if (!s)
     return false;
-  bool structure_mutable = true;
-#if defined(GST_STRUCTURE_IS_MUTABLE)
-  structure_mutable = GST_STRUCTURE_IS_MUTABLE(s);
-#elif defined(GST_STRUCTURE_IS_WRITABLE)
-  structure_mutable = GST_STRUCTURE_IS_WRITABLE(s);
-#else
-  structure_mutable = false;
-#endif
-  GstStructure* snapshot = nullptr;
-  if (!structure_mutable) {
-    if (!gst_buffer_is_writable(buffer)) {
-      return false;
-    }
-    snapshot = gst_structure_copy(s);
-    gst_buffer_remove_meta(buffer, &meta->meta);
-    meta = gst_buffer_add_custom_meta(buffer, "GstSimaMeta");
-    s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
-    if (!s) {
-      if (snapshot)
-        gst_structure_free(snapshot);
-      return false;
-    }
-    if (snapshot) {
-      const gint n_fields = gst_structure_n_fields(snapshot);
-      for (gint i = 0; i < n_fields; ++i) {
-        const char* fname = gst_structure_nth_field_name(snapshot, i);
-        if (!fname)
-          continue;
-        const GValue* val = gst_structure_get_value(snapshot, fname);
-        if (!val)
-          continue;
-        gst_structure_set_value(s, fname, val);
-      }
-      gst_structure_free(snapshot);
-    }
-  }
   if (frame_id_override.has_value()) {
     gst_structure_set(s, "frame-id", G_TYPE_INT64, static_cast<gint64>(*frame_id_override),
                       nullptr);
@@ -2957,24 +2953,26 @@ SampleTimingOverrides sample_timing_overrides_from_sample(const Sample& sample) 
 }
 
 bool write_sample_timing_to_gst_buffer(GstBuffer* buffer, const SampleTimingOverrides& timing) {
-  if (!pipeline_internal::sample_timing_gst_detail::apply_to_buffer_header(buffer, timing)) {
+  if (!buffer) {
     return false;
   }
 
 #if SIMA_HAS_SIMAAI_POOL
-  GstCustomMeta* custom = nullptr;
-  GstStructure* s = nullptr;
-  if (!ensure_custom_meta_structure_mutable(buffer, "GstSimaMeta", &custom, &s)) {
-    return timing.empty();
-  }
-  (void)pipeline_internal::sample_timing_gst_detail::write_to_structure(s, timing);
-  (void)custom;
-#else
-  if (!timing.empty()) {
-    return true;
+  if (auto* s = sima_meta_structure_for_legacy_write(buffer)) {
+    (void)pipeline_internal::sample_timing_gst_detail::apply_to_buffer_header(buffer, timing);
+    return pipeline_internal::sample_timing_gst_detail::write_to_structure(s, timing);
   }
 #endif
+  if (!gst_buffer_is_writable(buffer)) {
+    return timing.empty();
+  }
+  // Keep the writable header-only behavior when GstSimaMeta is not registered.
+  (void)pipeline_internal::sample_timing_gst_detail::apply_to_buffer_header(buffer, timing);
+#if SIMA_HAS_SIMAAI_POOL
+  return timing.empty();
+#else
   return true;
+#endif
 }
 
 void restore_sample_timing_from_gst_buffer(GstBuffer* buffer, Sample* out) {
@@ -3060,15 +3058,14 @@ bool write_simaai_preprocess_meta(GstBuffer* buffer, const PreprocessRuntimeMeta
     }
     return false;
   }
-  GstCustomMeta* custom = nullptr;
-  GstStructure* s = nullptr;
-  if (!ensure_custom_meta_structure_mutable(buffer, "GstSimaMeta", &custom, &s)) {
+  GstStructure* s = sima_meta_structure_for_legacy_write(buffer);
+  if (!s) {
     if (trace) {
       std::fprintf(stderr,
                    "[PREPROC_META_TRACE] write failed: GstSimaMeta is not mutable "
                    "buffer=%p writable=%d has_meta=%d\n",
                    static_cast<void*>(buffer), gst_buffer_is_writable(buffer) ? 1 : 0,
-                   gst_buffer_get_custom_meta(buffer, "GstSimaMeta") ? 1 : 0);
+                   sima_meta_find(buffer) ? 1 : 0);
     }
     return false;
   }
@@ -3122,9 +3119,8 @@ bool merge_simaai_preprocess_axis_perm(GstBuffer* buffer, const std::vector<int>
       perm_error.has_value()) {
     return false;
   }
-  GstCustomMeta* custom = nullptr;
-  GstStructure* s = nullptr;
-  if (!ensure_custom_meta_structure_mutable(buffer, "GstSimaMeta", &custom, &s)) {
+  GstStructure* s = sima_meta_structure_for_legacy_write(buffer);
+  if (!s) {
     return false;
   }
   return gst_structure_set_int_vector_field_local(s, "preproc_axis_perm", axis_perm);
@@ -3225,7 +3221,7 @@ std::optional<PreprocessRuntimeMeta> read_simaai_preprocess_meta(GstBuffer* buff
     return facts ? std::optional<PreprocessRuntimeMeta>(preprocess_from_compact_facts(*facts))
                  : std::nullopt;
   }
-  GstCustomMeta* custom = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
+  GstCustomMeta* custom = sima_meta_find(buffer);
   GstStructure* s = custom ? gst_custom_meta_get_structure(custom) : nullptr;
   if (!s)
     return std::nullopt;
@@ -3325,7 +3321,7 @@ bool copy_simaai_preprocess_meta(GstBuffer* dst, GstBuffer* src, std::string* er
     return false;
   }
   // Snapshot origin before writing: source and destination may be the same envelope.
-  auto* source = gst_buffer_get_custom_meta(src, "GstSimaMeta");
+  auto* source = sima_meta_find(src);
   gboolean prospective = FALSE;
   if (source)
     gst_structure_get_boolean(gst_custom_meta_get_structure(source), "preproc_ingress_template",
@@ -3337,7 +3333,7 @@ bool copy_simaai_preprocess_meta(GstBuffer* dst, GstBuffer* src, std::string* er
   }
   // Copying metadata does not execute its prospective preprocessing policy.
   if (prospective) {
-    auto* target = gst_buffer_get_custom_meta(dst, "GstSimaMeta");
+    auto* target = sima_meta_find(dst);
     gst_structure_set(gst_custom_meta_get_structure(target), "preproc_ingress_template",
                       G_TYPE_BOOLEAN, TRUE, nullptr);
   }
@@ -3359,7 +3355,7 @@ validate_simaai_preprocess_meta_required_fields(GstBuffer* buffer,
   if (!buffer) {
     return std::string("missing GstBuffer while reading preprocess metadata");
   }
-  GstCustomMeta* custom = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
+  GstCustomMeta* custom = sima_meta_find(buffer);
   GstStructure* s = custom ? gst_custom_meta_get_structure(custom) : nullptr;
   if (!s) {
     return std::string("missing GstSimaMeta on input buffer");
@@ -3613,7 +3609,7 @@ bool apply_simaai_preprocess_meta_template(GstBuffer* buffer, const InputOptions
     return false;
   if (!write_simaai_preprocess_meta(buffer, *meta))
     return false;
-  auto* custom = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
+  auto* custom = sima_meta_find(buffer);
   if (!custom)
     return false;
   // Model/Stage ingress templates describe work still to execute, not spatial
@@ -3637,15 +3633,10 @@ GstBuffer* attach_simaai_meta_inplace(GstBuffer* buffer, const InputOptions& opt
   const std::string name = buffer_name_override.value.value_or(opt.buffer_name);
   dump_sima_meta(buffer, label);
 
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
-  GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
   // GstCustomMeta ties structure writability to its containing GstBuffer.
   // make_writable above already copies a shared envelope; retain its metadata
   // here instead of snapshotting and copying every field a second time.
-  if (!meta) {
-    meta = gst_buffer_add_custom_meta(buffer, "GstSimaMeta");
-    s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
-  }
+  GstStructure* s = sima_meta_structure_for_write(buffer, SimaMetaWrite::AddIfMissing);
   if (!s) {
     std::fprintf(stderr, "[DBG] %s GstSimaMeta add failed\n", label ? label : "buffer");
     return buffer;

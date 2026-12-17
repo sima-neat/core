@@ -145,6 +145,8 @@ struct PipelineSegmentRuntime {
     bool building = false;
     bool has_input = false;
     bool has_output = false;
+    // Kernel segment: a joined Bundle input is pushed as one tensor set (EdgeRouter).
+    bool flattens_bundle_input = false;
     std::vector<std::string> expected_buffer_names;
 
     std::shared_ptr<simaai::neat::graph::runtime::BlockingQueue<RuntimePipelineQueueMsg>>
@@ -155,6 +157,7 @@ struct PipelineSegmentRuntime {
     std::atomic<bool> pull_done{false};
     std::atomic<std::size_t> producers_remaining{0};
     std::atomic<bool> completion_started{false};
+    std::vector<std::size_t> closed_encoded_branches; // Guarded by mu.
     std::atomic<bool> completion_forwarded{false};
 
     std::mutex stream_mu;
@@ -203,7 +206,7 @@ struct PipelineSegmentRuntime {
   std::optional<pipeline_internal::OrderedPublicInputContract> public_input_contract;
   InputStream stream;
   InputStreamOptions stream_opt;
-  std::optional<InputOptions> tensor_input_opt_for_cv;
+  std::optional<PipelineIngress> tensor_input_opt_for_cv;
   pipeline_internal::InputRouteProcessorPtr input_route_processor;
 
   std::mutex in_mu;
@@ -212,6 +215,7 @@ struct PipelineSegmentRuntime {
   std::condition_variable out_cv;
   std::deque<InputItem> in_queue;
   std::deque<Sample> out_queue;
+  std::optional<PullError> source_close_detail; // Guarded by out_mu; survives stream teardown.
   std::deque<std::chrono::steady_clock::time_point> pending_times;
   // Guarded by out_mu.
   LoanStall loan_stall;

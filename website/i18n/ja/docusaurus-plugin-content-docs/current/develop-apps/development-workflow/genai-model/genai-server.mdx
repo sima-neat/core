@@ -21,9 +21,12 @@ slug: /develop-apps/development-workflow/genai-model/genai-server
 
 int main() {
   simaai::neat::genai::GenAIServer server;
+  simaai::neat::genai::GenAIModelOptions llm_options;
+  llm_options.max_cache_slots = 4;
   server.add_model(
       "/media/nvme/llima/models/Qwen3-4B-Instruct-2507-GPTQ-a16w4",
-      "llm");
+      "llm",
+      llm_options);
   server.add_model(
       "/media/nvme/llima/models/Qwen3-VL-4B-Instruct-GPTQ-a16w4",
       "vlm");
@@ -38,9 +41,12 @@ int main() {
 import pyneat as neat
 
 server = neat.genai.GenAIServer()
+llm_options = neat.genai.GenAIModelOptions()
+llm_options.max_cache_slots = 4
 server.add_model(
     "/media/nvme/llima/models/Qwen3-4B-Instruct-2507-GPTQ-a16w4",
     "llm",
+    llm_options,
 )
 server.add_model(
     "/media/nvme/llima/models/Qwen3-VL-4B-Instruct-GPTQ-a16w4",
@@ -97,6 +103,8 @@ curl http://<modalix-ip>:9998/v1/models
 | `POST` | `/stop` | 1つのモデルまたはすべてのモデルの、アクティブなストリームをキャンセル。 |
 | `POST` | `/set_lora` | 動的なLoRAアダプターをアクティブにするか、置き換える。 |
 | `POST` | `/unset_lora` | 動的に適応されたモデルを、元のベースラインの重みに戻す。 |
+| `POST` | `/remove_cache` | キャッシュ管理が有効な場合にキャッシュ ID を 1 件解放します。 |
+| `POST` | `/clear_caches` | キャッシュ管理が有効な場合にモデルのすべてのキャッシュ ID を解放します。 |
 
 互換性のあるエイリアス`/audio/transcriptions`と`/audio/translations`も受け入れられます。新しいクライアントでは、`/v1/audio/...`ルートを使用することを推奨します。
 
@@ -129,7 +137,22 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
 VLMリクエストの場合、OpenAIチャット `image_url` コンテンツの一部には、base64でエンコードされたデータURI（例：）が含まれている必要があります。 `data:image/jpeg;base64,...`画像デコードには、 Neat
 OpenCVに対応した状態でビルドします。
 
-コンパイル済みコンテキストに応答用の空きがないプロンプトには、`context_length_exceeded` を返します（HTTP 400、ストリーミング開始後は SSE エラー）。コンテキストまたは出力トークン数の上限に達した場合は `finish_reason: "length"`、正常に完了した場合は `"stop"` を返します。会話履歴は保持されます。
+応答用の空きがないプロンプトには `context_length_exceeded` を返します（HTTP 400、ストリーミング開始後は SSE エラー）。生成がコンテキストまたは出力トークン数の上限に達すると `finish_reason: "length"` を返します。正常に完了した場合は `"stop"` を返します。チャットリクエストごとにメッセージ履歴全体を送信してください。
+
+## プロンプトコンテキストを再利用する
+
+OpenAI または Ollama 互換の生成リクエストで、`"cache_id": "navigation"` を `model` と同じ階層に追加します。同じコンテキストには同じ ID を使用します。`cache_id` を省略するか `null` を指定すると、名前なしのコンテキストを使用します。これは既定値が 1 のモデルの `max_cache_slots` 上限に含まれます。サーバーは解放されるまで ID の割り当てを保持します。
+
+非ストリーミングの生成応答には `cache_created` が含まれます。OpenAI の応答には `usage.cached_prompt_tokens`、Ollama の応答には最上位の `cached_prompt_tokens` が含まれます。どちらの形式でもストリームの最後のチャンクの最上位に `cache_created` と `cached_prompt_tokens` が含まれます。
+
+`GenAIServerOptions.enable_cache_management` を設定して次のルートを有効にします。
+
+| ルート | 必須 JSON フィールド | 操作 |
+| --- | --- | --- |
+| `POST /remove_cache` | `model`、`cache_id` | ID を 1 件解放します。 |
+| `POST /clear_caches` | `model` | モデルのすべての ID を解放します。 |
+
+アプリケーションからも `server.remove_cache(served_name, cache_id)`、`server.clear_caches(served_name)`、`server.cache_count(served_name)` を使用できます。同じ `GenAIModel` の別名はスロットを共有し、起動時のウォームアップは既存の割り当てを保持します。
 
 ## Ollama互換のリクエスト
 
@@ -222,6 +245,8 @@ curl http://<modalix-ip>:9998/stop \
 
 `model` を省略すると、すべての実行中のストリームがキャンセルされます。この HTTP ルートは、実行中のストリーミング生成をキャンセルしますが、同期リクエストをキャンセルしたり、サーバープロセスを停止したりすることはありません。`server.start()` で起動したサーバーを停止するには、所有アプリケーションから `server.stop()` を呼び出します。
 
+OpenAI 互換のチャットまたはテキスト補完ストリームをキャンセルすると、`request_cancelled` エラーイベントの後に `[DONE]` が送信されます。
+
 ## LoRA アダプターの切り替え
 
 LLiMa の `LORA_BRANCH` モードでコンパイルされたモデルの場合、モデルの `npy_files/<adapter-name>` ディレクトリからアダプターをアクティブにします。
@@ -244,9 +269,13 @@ curl http://<modalix-ip>:9998/unset_lora \
 
 ## エラー
 
-明示的なエンドポイントの検証に失敗した場合、HTTP 400が返されます。これには、`model`の欠落、無効なツール構成、互換性のないモデルの機能、またはmultipartオーディオ`file`の欠落が含まれます。提供されているモデルが不明な場合、HTTP 404が返されます。レスポンスストリームが確立される前に、リクエストの解析中またはモデルの実行中に発生した例外は、HTTP 500を返します。
+- `model` や音声の `file` がないなど、入力が無効な場合は HTTP 400 を返します。生成リクエストの `cache_id` は空でない文字列または `null` を指定します。
+- 提供されていないモデルには HTTP 404 を返します。
+- モデルが使用中にキャッシュ管理を要求すると HTTP 409 を返します。
+- すべてのスロットが割り当て済みのときに非ストリーミングで新しいキャッシュ ID を要求すると、HTTP 429 とエラー型 `cache_capacity_error` を返します。
+- ストリーミング開始前のその他の解析エラーや実行エラーには HTTP 500 を返します。
 
-ストリーミングが開始される前に、エラーはJSONエンベロープ`{"error":{"message":"...","type":"invalid_request_error"}}`を使用します。ストリーミングレスポンスが開始された後は、HTTPステータスを変更する代わりに、エンドポイントのSSEまたはNDJSONストリームでエラーが送信されます。
+ストリーミング開始前のエラーは、たとえば `{"error":{"message":"...","type":"invalid_request_error"}}` のような JSON 形式で返します。開始後はエンドポイントの SSE または NDJSON ストリームでエラーを送信します。キャッシュが満杯の場合、OpenAI 互換ストリームは `cache_capacity_error` 型の SSE エラーを送り、`[DONE]` で終了します。Ollama 互換ストリームは `code` を `cache_capacity_error` に設定して終了します。
 
 ## 次のステップ
 

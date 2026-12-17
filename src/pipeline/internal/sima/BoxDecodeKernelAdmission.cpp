@@ -85,7 +85,7 @@ CompiledKernelContract compile_sam_kernel(const CompiledBoxDecodeContract& admit
     throw std::invalid_argument(
         "SimaBoxDecode: " + family +
         " requires semantic.preprocess geometry on its input tensors, so its Model builds only "
-        "from inputs: pass the encoder output tensors (for example through .cvu()) to run(), "
+        "from inputs: pass the encoder output tensors (for example through .dsp()) to run(), "
         "build(inputs) or execution_plan(inputs) so the image's preprocess facts reach the "
         "decoder");
   geometry = sam_boxdecode_geometry(admitted.payload.decode_type, *observed, geometry);
@@ -486,6 +486,12 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
     meta.original_height = facts->original_height;
     meta.resized_width = facts->resized_width;
     meta.resized_height = facts->resized_height;
+    meta.scaled_width = facts->placed[2];
+    meta.scaled_height = facts->placed[3];
+    meta.pad_left = facts->placed[0];
+    meta.pad_top = facts->placed[1];
+    meta.pad_right = facts->resized_width - facts->placed[0] - facts->placed[2];
+    meta.pad_bottom = facts->resized_height - facts->placed[1] - facts->placed[3];
     meta.resize_mode = facts->resize_mode;
     meta.affine_m00 = facts->affine[0];
     meta.affine_m01 = facts->affine[1];
@@ -558,7 +564,7 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
   if (geometry.complete_geometry && observed) {
     // Both compact preprocess facts and the public metadata projection carry
     // model-to-original coefficients. Do not invert them a second time.
-    const auto values = affine(*observed);
+    auto values = affine(*observed);
     // An ROI-list buffer with several slots carries one affine per slot; one slot is one frame.
     if ((observed->roi_list_enabled || observed->has_roi_list()) && observed->roi_capacity != 1)
       throw std::invalid_argument("SimaBoxDecode: complete geometry requires one image "
@@ -576,9 +582,17 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
       throw std::invalid_argument("SimaBoxDecode: model-to-original affine must be finite, "
                                   "axis-aligned and have positive scales");
     if (!unpublished) {
-      if (geometry.uniform_transform_required && values[0] != values[4])
-        throw std::invalid_argument(
-            "SimaBoxDecode: oriented boxes require equal authoritative affine scales");
+      if (geometry.uniform_transform_required) {
+        const auto uniform = si::boxdecode_uniform_affine(
+            values, observed->original_width, observed->original_height,
+            {observed->pad_left, observed->pad_top,
+             observed->scaled_width > 0 ? observed->scaled_width : observed->resized_width,
+             observed->scaled_height > 0 ? observed->scaled_height : observed->resized_height});
+        if (!uniform)
+          throw std::invalid_argument(
+              "SimaBoxDecode: oriented boxes require equal authoritative affine scales");
+        values = *uniform;
+      }
       geometry.model_to_original =
           std::array<float, 4>{static_cast<float>(values[0]), static_cast<float>(values[4]),
                                static_cast<float>(values[2]), static_cast<float>(values[5])};
