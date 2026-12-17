@@ -211,9 +211,12 @@ BoxDecodeGeometryOptions sam_boxdecode_geometry(BoxDecodeType type,
 
 namespace {
 // The cold seed's placement, normalised as each frame's is. The model canvas is zero while unknown.
+// `rect` is the rectangle the upstream Preproc's own facts place, which `seed` cannot carry.
 BoxDecodePlacement seed_placement(const PreprocessRuntimeMeta& seed, ResizeMode decoder_resize,
-                                  int model_width = 0, int model_height = 0) {
+                                  int model_width = 0, int model_height = 0,
+                                  const std::array<std::int64_t, 4>& rect = {}) {
   BoxDecodePublishedPlacement published;
+  published.rect = rect;
   published.original_width = seed.original_width;
   published.original_height = seed.original_height;
   published.resize_mode = seed.resize_mode;
@@ -413,6 +416,7 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
                                  meta.affine_m10, meta.affine_m11, meta.affine_m12};
   };
   std::optional<PreprocessRuntimeMeta> observed;
+  std::array<std::int64_t, 4> observed_rect{};
   if (input.ingress.ingress_sample) {
     for (const auto& tensor : tensors_from_sample(*input.ingress.ingress_sample, true)) {
       if (!tensor.semantic.preprocess)
@@ -528,6 +532,7 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
     meta.affine_m11 = facts->affine[4];
     meta.affine_m12 = facts->affine[5];
     observed = std::move(meta);
+    observed_rect = facts->primary;
     geometry.require_frame_transform = true;
   }
   if (frame_geometry_source && axis_aligned_transform && !geometry.complete_geometry) {
@@ -595,8 +600,8 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
                                   "has no crop to decode; preprocess one valid ROI per frame");
     // The same rule as each frame's: the seed's affine, whole-frame mapping or a refusal. A Crop
     // without a transform is refused below.
-    const auto placement =
-        seed_placement(*observed, geometry.resize, geometry.model_width, geometry.model_height);
+    const auto placement = seed_placement(*observed, geometry.resize, geometry.model_width,
+                                          geometry.model_height, observed_rect);
     const auto mapping = si::boxdecode_mapping(values, placement, geometry.frame_affine_optional);
     if (mapping == si::BoxDecodeMapping::Refused && placement.resize != "crop")
       throw std::invalid_argument(si::boxdecode_refusal(placement));

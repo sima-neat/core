@@ -34,7 +34,7 @@ struct BoxDecodePublishedPlacement {
   std::int64_t pad_left = 0, pad_right = 0, pad_top = 0, pad_bottom = 0;
   // A published source rectangle {x, y, width, height} and whether the producer selected it as the
   // ROI (compact has_roi, GstSimaMeta preproc_roi_enable or an ROI list). Only a selected one is
-  // the source: a later stage that does not select an ROI publishes its own input there.
+  // the source: a stage that selects no ROI publishes there the part of its own input it placed.
   std::array<std::int64_t, 4> rect{};
   bool roi_selected = false;
 };
@@ -54,6 +54,9 @@ struct BoxDecodePlacement {
   std::array<std::int64_t, 4> pads{};
   // The selected ROI, else the whole image.
   std::array<std::int64_t, 4> source{};
+  // The rectangle the producer placed, when it published one: the ROI, or the window a Preproc that
+  // does not scale keeps of a larger source.
+  std::optional<std::array<std::int64_t, 4>> rect;
 };
 // `model_width` and `model_height` are the decoder's model canvas, zero when it is not known yet.
 BoxDecodePlacement boxdecode_placement(const BoxDecodePublishedPlacement&, ResizeMode decoder,
@@ -63,12 +66,13 @@ BoxDecodePlacement boxdecode_placement(const BoxDecodePublishedPlacement&, Resiz
 bool boxdecode_placement_off_center(const BoxDecodePlacement&);
 enum class BoxDecodeMapping { WholeFrame, Affine, Refused };
 // One rule for the cold seed and every frame. A published affine (all zero is none) is the
-// transform. An identity counts as one only when the placement confirms it: the source sits
-// unscaled at the same position on the canvas, or is the unscaled window a Crop cuts from it
-// (CropGeometry.h) on the canvas or, after a later stage that does not scale, as the placed extent.
-// A Crop or an ROI must confirm it; a whole frame with no placed extent to check counts unless the
-// pads are off-center or whole-frame mapping is permitted. Without a transform, a Crop, an
-// off-center letterbox and an ROI are refused; a whole frame takes the whole-frame mapping.
+// transform. An identity counts as one only when the placement confirms it: the source, or the
+// rectangle its producer placed, sits unscaled at the same position on the canvas, or a Crop
+// (CropGeometry.h) cuts the source unscaled to the canvas or, after a later stage that does not
+// scale, to the placed extent. A Crop or an ROI must confirm it; a whole frame with no placed
+// extent to check counts unless the pads are off-center or whole-frame mapping is permitted.
+// Without a transform, a Crop, an off-center letterbox and an ROI are refused; a whole frame takes
+// the whole-frame mapping.
 BoxDecodeMapping boxdecode_mapping(const std::array<double, 6>& model_to_original,
                                    const BoxDecodePlacement&, bool whole_frame_permitted);
 // Why boxdecode_mapping() refused this placement.

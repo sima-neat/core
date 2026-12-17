@@ -3156,16 +3156,19 @@ void oriented_letterbox_rounding(BoxDecodeType type) {
     published.affine = {x, 0., -double(placed[0]) * x, 0., y, -double(placed[1]) * y};
     return roi_carrier(published);
   };
-  // The cold seed is the nearest Preproc's own geometry: an exact letterbox, a rounded one, or a
-  // later image stage that only sees the finished 64x64 canvas.
+  // The cold seed is the nearest Preproc's own geometry: an exact letterbox, a rounded one, the
+  // top-left window of a Preproc that does not scale, or a later image stage that only sees the
+  // finished 64x64 canvas.
   struct Seed {
     int width, height;
     ResizeMode mode;
+    const char* scaling = "BILINEAR";
   };
   for (const Seed seed :
        {Seed{128, 64, ResizeMode::Letterbox}, Seed{128, 85, ResizeMode::Letterbox},
-        Seed{64, 64, ResizeMode::Stretch}}) {
+        Seed{128, 64, ResizeMode::Letterbox, "NO_SCALING"}, Seed{64, 64, ResizeMode::Stretch}}) {
     PreprocOptions options;
+    options.scaling_type = seed.scaling;
     options.set_input_shape({seed.height, seed.width, 3});
     options.input_img_type = options.output_img_type = "RGB";
     options.set_output_shape({64, 64, 3});
@@ -3207,6 +3210,14 @@ void oriented_letterbox_rounding(BoxDecodeType type) {
               "a stretch behind another image stage decoded as oriented boxes");
       continue;
     }
+    RoiFrame window;
+    window.original_width = 128;
+    window.original_height = 64;
+    window.canvas = 64;
+    window.window = true;
+    window.primary = window.placed = {0, 0, 64, 64};
+    window.affine = {1., 0., 0., 0., 1., 0.};
+    require(decodes(roi_carrier(window)), "the identity of an unscaled window was refused");
     require(decodes(frame(128, 64, {0, 16, 64, 32})), "an exact letterbox was refused");
     require(decodes(frame(128, 85, {0, 10, 64, 43})),
             "a centered letterbox rounded up to whole pixels was refused");

@@ -917,6 +917,17 @@ void frame_metadata_formats() {
         std::holds_alternative<rt::PreparedSelection>(same(
             whole_only_resolve, stretched, "a chained whole frame decodes differently per format")),
         "a later stage's own input was taken for an ROI");
+    // The same rectangles from a Preproc that keeps the top-left window without scaling: the
+    // identity is its transform, and the whole-frame mapping does not describe it.
+    auto window = stretched;
+    window.affine = {1., 0., 0., 0., 1., 0.};
+    auto carrier = compact_buffer(window);
+    const std::array<GstBuffer*, 1> carriers{carrier.get()};
+    require(std::holds_alternative<rt::PreparedSelection>(
+                mandatory_resolve(executor.preparer(), carriers)),
+            "the identity of an unscaled window was refused");
+    require(std::holds_alternative<rt::Error>(whole_only_resolve(executor.preparer(), carriers)),
+            "a full-frame-only profile decoded an unscaled window as the whole frame");
   }
   // A whole frame, then a window the 1.5-pixel tolerance cannot tell from it: the published source
   // rectangle decides where Preproc supplies one.

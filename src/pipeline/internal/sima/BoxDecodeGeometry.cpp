@@ -30,9 +30,11 @@ BoxDecodePlacement boxdecode_placement(const BoxDecodePublishedPlacement& publis
   result.resize =
       published.resize_mode.empty() ? boxdecode_resize_token(decoder) : published.resize_mode;
   result.pads = {published.pad_left, published.pad_right, published.pad_top, published.pad_bottom};
+  if (published.rect[2] > 0 && published.rect[3] > 0)
+    result.rect = published.rect;
   result.source =
-      published.roi_selected && published.rect[2] > 0 && published.rect[3] > 0
-          ? published.rect
+      published.roi_selected && result.rect
+          ? *result.rect
           : std::array<std::int64_t, 4>{0, 0, published.original_width, published.original_height};
   if (result.resize == "crop") {
     const bool published_canvas = published.resized_width > 0 && published.resized_height > 0;
@@ -72,13 +74,14 @@ bool unscaled_crop(const std::array<std::int64_t, 4>& source, std::int64_t width
   const auto* crop = std::get_if<::simaai::neat::internal::CropGeometry>(&geometry);
   return crop && crop->model_to_source == std::array<double, 6>{1., 0., 0., 0., 1., 0.};
 }
-// The source sits unscaled at the same position on the canvas, or is the window a Crop leaves
-// unscaled: the Crop's own canvas, or the extent a later stage that does not scale placed at the
-// origin (the facts then carry the Crop's identity and the original size).
+// The source, or the rectangle the stage itself published, sits unscaled at the same position on
+// the canvas, or the source is the window a Crop leaves unscaled: the Crop's own canvas, or the
+// extent a later stage that does not scale placed at the origin (the facts then carry the Crop's
+// identity and the original size).
 bool identity_confirmed(const BoxDecodePlacement& source) {
   if (source.resize == "crop")
     return unscaled_crop(source.source, source.canvas_width, source.canvas_height);
-  return source.placed == source.source ||
+  return source.placed == source.source || source.placed == source.rect ||
          (source.placed[0] == 0 && source.placed[1] == 0 &&
           unscaled_crop(source.source, source.placed[2], source.placed[3]));
 }

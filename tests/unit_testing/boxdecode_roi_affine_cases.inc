@@ -7,6 +7,8 @@ struct RoiFrame {
   const char* mode = "letterbox";
   bool roi_list = false;
   std::int64_t capacity = 1;
+  // `primary` is the top-left window a Preproc without scaling keeps, not a selected ROI.
+  bool window = false;
 };
 // 1280x720 full frame, centered letterbox into 640x640: scale 2, pad top 140.
 RoiFrame full_letterbox() {
@@ -47,9 +49,10 @@ simaai::gst::TensorBufferPreprocessFacts roi_facts(const RoiFrame& frame) {
   facts.roi_list = frame.roi_list;
   facts.capacity = frame.capacity;
   // Preproc publishes the selected ROI whenever the source rectangle is not the whole image.
-  facts.has_roi =
-      frame.roi_list || frame.primary != std::array<std::int64_t, 4>{0, 0, frame.original_width,
-                                                                     frame.original_height};
+  facts.has_roi = !frame.window &&
+                  (frame.roi_list || frame.primary != std::array<std::int64_t, 4>{
+                                                          0, 0, frame.original_width,
+                                                          frame.original_height});
   if (frame.roi_list) {
     // One ROI per slot, each with its own affine; every slot repeats this frame's ROI here.
     facts.counts = {std::uint64_t(frame.capacity), std::uint64_t(frame.capacity), 0, 0};
@@ -886,6 +889,39 @@ void roi_identity_needs_placement() {
   }
 }
 
+// A Preproc that does not scale keeps the top-left 640x640 window of a 1280x720 source. Compact
+// facts name that window as the rectangle the affine maps, unscaled at the same position on the
+// canvas, so its identity is the transform, also after a seed that makes the affine mandatory. A
+// letterboxed whole frame with the default identity still takes the whole-frame mapping.
+void roi_unscaled_window() {
+  RoiFrame window;
+  window.window = true;
+  window.primary = window.placed = {0, 0, 640, 640};
+  window.affine = {1., 0., 0., 0., 1., 0.};
+  RoiFrame whole = full_letterbox();
+  whole.affine = window.affine;
+  for (const auto type : {BoxDecodeType::YoloV26Pose, BoxDecodeType::YoloV26}) {
+    const std::string token = box_decode_type_token(type);
+    const auto heads = known_point_heads(type);
+    auto optional = admit_roi(heads, ResizeMode::Letterbox, {640, 640, 0, 0, ResizeMode::Letterbox});
+    auto mandatory = admit_ingress(heads, external_letterbox(1280, 720, 0, 2.));
+    for (const auto& [name, run] :
+         {std::pair{"fallback", optional.get()}, std::pair{"mandatory", mandatory.get()}}) {
+      const std::string where = token + " (" + name + "): ";
+      const auto decode = [&](const RoiFrame& frame) {
+        auto selected = select_frame(*run, roi_carrier(frame).get());
+        if (const auto* error = std::get_if<c::Error>(&selected))
+          throw std::runtime_error(where + "refused: " + error->message);
+        return execute_roi(*run, std::get<c::PreparedSelection>(selected),
+                           [type](auto& inputs) { fill_known_point(type, inputs); });
+      };
+      expect_box(decode(window), {1, 316, 316, 16, 16}, (where + "unscaled window").c_str());
+      expect_box(decode(whole), {1, 632, 352, 32, 32},
+                 (where + "default identity of a letterboxed frame").c_str());
+    }
+  }
+}
+
 // Published pads are a placement fact of their own: no pad above and 280 pixels of bottom padding
 // put the image at the top even when no extents are published. Under a Letterbox decoder, with or
 // without a resize mode, such a seed with the default identity is refused, and so is such a frame
@@ -1238,6 +1274,7 @@ void roi_affine_geometry() {
   roi_crop_unscaled_identity();
   roi_crop_template_canvas();
   roi_identity_needs_placement();
+  roi_unscaled_window();
   roi_incomplete_placement();
   roi_bookkeeping_carrier();
   roi_unknown_canvas();
