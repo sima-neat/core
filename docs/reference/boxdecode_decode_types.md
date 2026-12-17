@@ -600,7 +600,9 @@ derived from the MPK tensor contract:
 | Any supported model | positive integer | same value | Use the configured class count. |
 | Model with an ambiguous class split | positive integer | unavailable | Use the configured class count. This is required when a split single-class head cannot be inferred reliably. |
 | YOLOv5 or YOLO26 | positive integer | different value | Fail before pipeline construction and report both values. These raw-head layouts derive their class count from tensor depth. |
-| SSD or another pre-YOLO26 non-pose YOLO family | positive integer | different value | Apply the existing family-specific explicit-override behavior. Pose decoders and SuperPoint retain their family-specific rules. |
+| YOLOv8 oriented boxes, YOLOX segmentation-pose or DETR | positive integer | different value | Fail before pipeline construction. Set the class count the heads encode. |
+| SSD | positive integer | different value | SSD300 selects the first `num_classes` classes; the other SSD profiles require the encoded count. See the SSD `num_classes` contract below. |
+| Another pre-YOLO26 non-pose YOLO family, EfficientDet or CenterNet | positive integer | different value | Use the configured class count. Each head must have the channel count it implies ([role depths](#role-depths)), or the build fails with `misconfig.pipeline_shape`. `num_classes` does not select classes: to keep some classes, filter the decoded boxes by `class_id`, and raise `top_k` if other classes fill the output. Pose decoders and SuperPoint retain their family-specific rules. |
 
 `detection_threshold` is the name used by the BoxDecode node/stage
 constructors. `ModelOptions.score_threshold` is the model-route option that
@@ -729,14 +731,55 @@ Advanced tensor-contract rules:
   per class in floating point (SSDlite keeps up to 300 candidates per class before
   NMS). The output is the same BBOX payload. Other SSD profiles and class counts
   keep their existing behavior.
-- `Detr` infers class channels from the maximum head depth and requires a valid
-  class dimension.
+- `Detr` counts classes from the score head: its depth minus the final background
+  channel.
 - `EffDet` and `Centernet` use their model-family contracts; do
   not route them through a YOLO decode type.
 - `*-seg` decode types produce box-leading output plus task-specific mask data.
 
 If a custom model pack does not match either complete ordered signature, prepare a
 new explicitly supported profile rather than weakening the matcher.
+
+### Role depths {#role-depths}
+
+Each head must have exactly the channel count its role needs for `decode_type`,
+`decode_type_option` and `num_classes` (`N` below). Padding or tiling in the
+compiled model does not count. Otherwise building the pipeline fails, usually with
+`misconfig.pipeline_shape` and a message that names the decode type, the input and
+both channel counts. `Detr`, `DetrFocal`, `YoloXSegPose`, `YoloV8Obb` and
+`YoloV26Obb` name the head layout they need instead.
+
+| Decode type | Role depths per feature level |
+| --- | --- |
+| `YoloV5`, `YoloV7` | One combined head: `3 * (N + 5)` |
+| `YoloV5Seg`, `YoloV7Seg` | Combined head `3 * (N + 5)`, mask coefficients `96`; one prototype of `32` |
+| `YoloV6`, `YoloV26` | Boxes `4`, classes `N` |
+| `YoloV8`, `YoloV9`, `YoloV10` | Boxes `64`, classes `N` |
+| `YoloV8Seg`, `YoloV9Seg`, `YoloV10Seg` | Boxes `64`, classes `N`, mask coefficients `32`; one prototype of `32` |
+| `YoloV26Seg` | Boxes `4`, classes `N`, mask coefficients `32`; one prototype of `32` |
+| `YoloV8Pose`, `YoloV26Pose` | Boxes `64` or `4`, one class, keypoints `51` |
+| `YoloV8Obb`, `YoloV26Obb` | Boxes `64` or `4`, classes `N`, angle `1` |
+| `YoloX` | Boxes `4`, objectness `1`, classes `N` |
+| `YoloXSegPose` | Boxes `4`, objectness and classes `N + 1`, mask coefficients `32`, keypoints in triplets (`3` to `51`); one prototype of `32` |
+| `EffDet` | Boxes `36`, classes `9 * N` (nine anchors) |
+| `RcnnStage1` | Boxes `12`, scores `3` (three anchors, one class) |
+| `Centernet` | Classes `N`, then two heads of `2` |
+| `Detr` | Boxes `4`, classes `N + 1` (background included) |
+| `DetrFocal` | Boxes `4`, classes `N` |
+| `Ssd` | Per level, localization `4 * priors` and confidence `classes * priors` of the selected profile |
+| `Yolo` | Boxes `4 * A` with `A` anchors (`1` or `3`); scores `A * N`, or `A * (N + 1)` with objectness. With a `Split3*` option, centers and extents of `2 * A` each |
+
+Decoded `Yolo` reads its layout from the channel counts:
+
+- Set `num_classes` to the trained class count. Left at `0`, the count is guessed:
+  a one-anchor score head with objectness then decodes objectness as one more
+  class, and three-anchor heads fail.
+- List the box head first. A first head of `4` or `12` channels (`2` or `6` with a
+  `Split3*` option) is read as boxes, unless only the scores-first order fits `N`.
+  Any other first head is read as scores. Padding does not change the order.
+- A score head of `A * (N + 1)` channels carries objectness. All levels use the
+  anchor count and objectness of the first level, so the first score head must
+  have `A * N` or `A * (N + 1)` channels.
 
 ## Python note
 

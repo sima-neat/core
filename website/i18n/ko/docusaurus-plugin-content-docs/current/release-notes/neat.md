@@ -18,6 +18,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `OutputOptions`와 `Model::RouteOptions`에 필드가 추가되었습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
 - C++ 및 Python의 `queue_depth` 기본값이 `-1`로 바뀌었습니다. 프리셋을 따르려면 설정하지 마세요. 4를 명시하면 `Realtime`의 2, `Reliable`의 8, 동기 실행의 1 대신 모두 4를 사용합니다. 깊이를 설정하지 않은 경우 분기 또는 이름이 지정된 입력이나 출력이 있는 비동기 그래프는 모든 출력이 공유하는 장치 기반 샘플 한도로 `Realtime` 4개(이전 6개), `Balanced` 6개, `Reliable` 10개(이전 6개)를 사용합니다. 이름 없는 단순 선형 그래프는 세그먼트별 한도를 유지합니다.
 - 이제 PyNeat에서 `Sample.tensor` 또는 `Sample.tensors`를 읽으면 텐서 메타데이터가 복사됩니다. 메타데이터를 수정한 후 텐서 또는 목록을 샘플에 다시 할당하세요. 텐서 데이터는 계속 공유됩니다.
+- 이제 BoxDecode 헤드는 `decode_type`, `decode_type_option`, `num_classes`에 대해 해당 역할이 요구하는 채널 수와 정확히 같아야 합니다. 그렇지 않으면 파이프라인을 빌드할 때 `misconfig.pipeline_shape`가 발생합니다. YOLOv6, YOLOX, CenterNet, YOLOv8/9/10(분할 포함)에서 학습된 클래스 수보다 작은 `num_classes`로 처음 클래스만 유지하는 동작은 더 이상 지원되지 않습니다. `num_classes`를 0으로 두거나 학습된 클래스 수로 설정한 다음 디코딩된 박스를 `class_id`로 필터링하세요. 다른 클래스가 출력을 채우면 `top_k`를 늘리세요. SSD300은 계속 처음 `num_classes`개 클래스를 유지합니다. 디코딩된 `Yolo` 헤드에는 `num_classes`를 학습된 클래스 수로 설정하고 박스 헤드를 먼저 나열하세요. [역할 깊이](/reference/boxdecode_decode_types#role-depths)를 참고하세요.
 
 ### 그래프 출력 이름 {#v070-graph-outputs}
 

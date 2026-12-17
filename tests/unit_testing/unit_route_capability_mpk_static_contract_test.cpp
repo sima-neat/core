@@ -8,9 +8,12 @@
 #include "model_archive_fixture_utils.h"
 #include "test_main.h"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <string>
 
 RUN_TEST(
     "unit_route_capability_mpk_static_contract_test", ([] {
@@ -76,6 +79,41 @@ RUN_TEST(
         require(compiled.payload.num_classes == 80,
                 "explicit BoxDecode should derive YOLOv8 class count from MPK facts when "
                 "num_classes is unset");
+      }
+
+      {
+        // Synthetic variant of the same package: its three class heads get 16-channel
+        // detessellation tiles, the tile depth its box heads already use. Packed tiles are
+        // storage, so the class count stays the 80-channel head depth.
+        const std::string narrowed_tiles =
+            sima_test::resolve_yolov8_variant_fixture("yolov8n_A_W_BF16_mpk", [](std::string&
+                                                                                     text) {
+              auto manifest = nlohmann::json::parse(text);
+              int narrowed = 0;
+              for (auto& plugin : manifest.at("plugins")) {
+                const auto params = nlohmann::json::json_pointer("/config_params/params");
+                if (!plugin.contains(params))
+                  continue;
+                auto& p = plugin.at(params);
+                if (p.contains("slice_shape") && p.contains("frame_shape") &&
+                    p.at("frame_shape").back() == 80) {
+                  p.at("slice_shape").back() = 16;
+                  ++narrowed;
+                }
+              }
+              require(narrowed == 3, "expected three 80-class detessellation tiles");
+              text = manifest.dump(4);
+            }).tar_path;
+        for (int classes : {0, 80}) {
+          Model::Options options;
+          options.decode_type = BoxDecodeType::YoloV8;
+          options.decode_type_option = BoxDecodeTypeOption::GroupedByRoleProbability;
+          options.num_classes = classes;
+          Model model(narrowed_tiles, options);
+          const auto compiled = ModelAccess::build_boxdecode_stage_contract(model, false);
+          require(compiled.payload.num_classes == 80,
+                  "a 16-channel class tile must not change the YOLOv8 class count");
+        }
       }
 
       if (const char* apps48_yolo26 = std::getenv("SIMANEAT_APPS48_YOLO26_PACKAGE");
