@@ -170,12 +170,14 @@ VLM приймають текст і одне або кілька зображе
 
 Зображення, що передаються як значення `Tensor`, повинні бути `uint8` тензорами HWC RGB. Вхідні дані OpenCV `cv::Mat` відповідають конвенції Neat/OpenCV: триканальні матриці розглядаються як BGR і перетворюються на RGB перед збереженням у запиті.
 
+Для Qwen2.5-VL і Qwen3-VL задайте `GenAIModelOptions.image_token_merge` під час завантаження моделі, щоб скоротити запити із зображеннями. У цьому прикладі після кодування частка токенів кожного зображення, які об’єднуються, становить `0.25`. Типове значення — `0` (вимкнено), максимальне — `0.5`. Об’єднання може змінити відповідь і несумісне зі спекулятивним декодуванням.
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
 ```cpp
 simaai::neat::genai::VisionLanguageModel model(
-    "/media/nvme/llima/models/Qwen3-VL-4B-Instruct-GPTQ-a16w4");
+    "/media/nvme/llima/models/Qwen3-VL-4B-Instruct-GPTQ-a16w4", {.image_token_merge = 0.25});
 
 cv::Mat image = cv::imread("scene.jpg");
 
@@ -192,8 +194,10 @@ std::cout << result.text << "\n";
 <CodeTab label="Python" lang="python">
 
 ```python
+options = neat.genai.GenAIModelOptions()
+options.image_token_merge = 0.25
 model = neat.genai.VisionLanguageModel(
-    "/media/nvme/llima/models/Qwen3-VL-4B-Instruct-GPTQ-a16w4"
+    "/media/nvme/llima/models/Qwen3-VL-4B-Instruct-GPTQ-a16w4", options
 )
 
 request = neat.genai.GenerationRequest()

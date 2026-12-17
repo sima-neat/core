@@ -170,12 +170,14 @@ VLMs 接受文字以及一張或多張圖片。圖片會透過 `GenerationReques
 
 作為 `Tensor` 值傳遞的圖片應為 `uint8` HWC RGB 張量。OpenCV `cv::Mat` 輸入遵循 Neat/OpenCV 慣例：三通道矩陣被視為 BGR，並在儲存到請求之前轉換為 RGB。
 
+使用 Qwen2.5-VL 和 Qwen3-VL 時，可在載入模型時設定 `GenAIModelOptions.image_token_merge`，以縮短包含圖片的提示詞。此範例在編碼後以 `0.25` 的比例合併每張圖片的權杖。預設值為 `0`（停用），最大值為 `0.5`。合併可能會改變回答，且無法與推測解碼併用。
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
 ```cpp
 simaai::neat::genai::VisionLanguageModel model(
-    "/media/nvme/llima/models/Qwen3-VL-4B-Instruct-GPTQ-a16w4");
+    "/media/nvme/llima/models/Qwen3-VL-4B-Instruct-GPTQ-a16w4", {.image_token_merge = 0.25});
 
 cv::Mat image = cv::imread("scene.jpg");
 
@@ -192,8 +194,10 @@ std::cout << result.text << "\n";
 <CodeTab label="Python" lang="python">
 
 ```python
+options = neat.genai.GenAIModelOptions()
+options.image_token_merge = 0.25
 model = neat.genai.VisionLanguageModel(
-    "/media/nvme/llima/models/Qwen3-VL-4B-Instruct-GPTQ-a16w4"
+    "/media/nvme/llima/models/Qwen3-VL-4B-Instruct-GPTQ-a16w4", options
 )
 
 request = neat.genai.GenerationRequest()

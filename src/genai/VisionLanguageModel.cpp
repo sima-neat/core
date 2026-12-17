@@ -165,6 +165,8 @@ struct VisionLanguageModel::Impl {
       llima::VisionLanguageModel draft(*info.draft_root, {.files = std::move(context.draft_files)});
       runtime->set_draft_vlm(&draft);
     }
+    if (context.options.image_token_merge != 0.0)
+      runtime->set_image_token_merge(context.options.image_token_merge);
     tool_call_format = runtime->get_tool_call_format();
     reasoning_format = llima::get_reasoning_format_for_model(runtime->get_model_type());
   }

@@ -199,12 +199,17 @@ Images passed as `Tensor` values should be `uint8` HWC RGB tensors. OpenCV
 `cv::Mat` inputs follow the Neat/OpenCV convention: three-channel matrices are
 treated as BGR and converted to RGB before they are stored in the request.
 
+For Qwen2.5-VL and Qwen3-VL, set `GenAIModelOptions.image_token_merge` when
+loading the model to shorten image prompts. The example merges `0.25` of each
+image's tokens after encoding. The default is `0` (off) and the maximum is `0.5`.
+Merging can change the answer and is incompatible with speculative decoding.
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
 ```cpp
 simaai::neat::genai::VisionLanguageModel model(
-    "/media/nvme/llima/models/Qwen3-VL-4B-Instruct-GPTQ-a16w4");
+    "/media/nvme/llima/models/Qwen3-VL-4B-Instruct-GPTQ-a16w4", {.image_token_merge = 0.25});
 
 cv::Mat image = cv::imread("scene.jpg");
 
@@ -221,8 +226,10 @@ std::cout << result.text << "\n";
 <CodeTab label="Python" lang="python">
 
 ```python
+options = neat.genai.GenAIModelOptions()
+options.image_token_merge = 0.25
 model = neat.genai.VisionLanguageModel(
-    "/media/nvme/llima/models/Qwen3-VL-4B-Instruct-GPTQ-a16w4"
+    "/media/nvme/llima/models/Qwen3-VL-4B-Instruct-GPTQ-a16w4", options
 )
 
 request = neat.genai.GenerationRequest()

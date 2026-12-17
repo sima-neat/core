@@ -41,6 +41,9 @@ class VisionLanguageModel;
 struct GenAIModelOptions {
   /// Maximum number of reusable generation contexts, including the unnamed context when used.
   std::size_t max_cache_slots = 1;
+  /// Fraction of each image's tokens to merge after encoding, from 0 (off) to 0.5.
+  /// Requires Qwen2.5-VL or Qwen3-VL without speculative decoding.
+  double image_token_merge = 0.0;
 };
 
 /// A new context was requested while every cache slot was assigned.

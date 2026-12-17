@@ -446,8 +446,11 @@ def test_genai_top_level_and_namespace_aliases_exist():
 
   model_options = pyneat.GenAIModelOptions()
   assert model_options.max_cache_slots == 1
+  assert model_options.image_token_merge == 0.0
+  model_options.image_token_merge = 0.25
   model_options.max_cache_slots = 3
   assert model_options.max_cache_slots == 3
+  assert model_options.image_token_merge == 0.25
 
   options = pyneat.genai.VisionLanguageOptions()
   options.system_prompt = "Answer exactly."
@@ -586,9 +589,32 @@ def test_genai_direct_text_generation_and_streaming():
     raise
 
 
+def test_genai_image_token_merge_rejects_text_model():
+  options = pyneat.genai.GenAIModelOptions()
+  options.image_token_merge = 0.25
+  with pytest.raises(ValueError, match="Qwen"):
+    pyneat.GenAIModel(_text_model_dir(), options)
+
+
+def test_genai_image_token_merge_rejects_invalid_options():
+  options = pyneat.genai.GenAIModelOptions()
+  options.image_token_merge = 0.25
+  with pytest.raises(ValueError, match="ASR"):
+    pyneat.GenAIModel(_asr_model_dir(), options)
+
+  for fraction in (-0.1, 0.51, float("nan")):
+    options.image_token_merge = fraction
+    with pytest.raises(ValueError, match="merge fraction"):
+      pyneat.VisionLanguageModel(_vlm_model_dir(), options)
+
+
 def test_genai_direct_vlm_generation_and_cached_image():
   try:
-    model = pyneat.VisionLanguageModel(_vlm_model_dir())
+    model_dir = _vlm_model_dir()
+    options = pyneat.GenAIModelOptions()
+    if Path(model_dir).name.startswith(("Qwen2.5-VL-", "Qwen3-VL-")):
+      options.image_token_merge = 0.25
+    model = pyneat.VisionLanguageModel(model_dir, options)
     assert model.accepts_image()
 
     image = _people_rgb_image()
@@ -654,7 +680,7 @@ def test_genai_direct_vlm_generation_and_cached_image():
 
     del model
 
-    generic = pyneat.GenAIModel(_vlm_model_dir())
+    generic = pyneat.GenAIModel(model_dir)
     assert generic.task() == pyneat.GenAITask.VisionLanguage
     assert generic.accepts_text()
     assert generic.accepts_image()

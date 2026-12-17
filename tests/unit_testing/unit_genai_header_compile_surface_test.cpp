@@ -52,6 +52,11 @@ RUN_TEST("unit_genai_header_compile_surface_test", ([] {
            SpeechTranscriberOptions speech_transcriber_options;
            require(model_options.max_cache_slots == 1U,
                    "GenAIModelOptions should default to one KV cache slot");
+           require(model_options.image_token_merge == 0.0 &&
+                       GenAIModelOptions{2}.image_token_merge == 0.0,
+                   "Existing model options should leave image token merging disabled");
+           constexpr GenAIModelOptions merged{.image_token_merge = 0.25};
+           static_assert(merged.max_cache_slots == 1 && merged.image_token_merge == 0.25);
            require(request.cache_id == "session-a", "GenerationRequest cache ID mismatch");
            require(request.language == "auto",
                    "GenerationRequest should default to automatic language detection");
@@ -118,6 +123,9 @@ RUN_TEST("unit_genai_header_compile_surface_test", ([] {
            static_assert(requires(GenAIServer& server, const std::filesystem::path& path) {
              server.add_model(path, {});
              server.add_model(path, "llm", GenAIModelOptions{});
+             server.add_model(path, "vlm", merged);
+             VisionLanguageModel(path, merged);
+             GenAIModel(path, merged);
            });
 
            auto vlm = static_cast<VisionLanguageModel*>(nullptr);

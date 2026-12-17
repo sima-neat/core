@@ -24,6 +24,8 @@ struct GenAIModel::Impl {
     case GenAITask::ASR:
       if (context.options.max_cache_slots != 1)
         throw std::invalid_argument("Multiple KV caches are not supported for ASR models");
+      if (context.options.image_token_merge != 0.0)
+        throw std::invalid_argument("Image token merging is not supported for ASR models");
       return internal::ModelAccess::asr(std::move(context));
     }
     throw std::runtime_error("Unsupported GenAI task");
