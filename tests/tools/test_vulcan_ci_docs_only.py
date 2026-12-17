@@ -168,7 +168,11 @@ class VulcanCiDocsOnlyTests(unittest.TestCase):
             'echo "Protected branch push; treating changeset as code-impacting."',
             detect,
         )
-        self.assertNotIn("github.event.before", detect)
+        # Only the Windows offline bundle, never published from a branch, compares a
+        # protected branch push with its previous head.
+        docs_only = detect.split("        run: |\n", 1)[1].split("          windows_offline=true\n", 1)[0]
+        self.assertNotIn("github.event.before", docs_only)
+        self.assertNotIn("PUSH_BEFORE", docs_only)
 
     def test_core_build_skips_docs_only_changes(self) -> None:
         build = job_block("build")

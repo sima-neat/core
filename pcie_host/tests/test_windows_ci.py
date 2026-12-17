@@ -118,6 +118,36 @@ def windows_host_core_inputs():
                 if not path.is_relative_to(ROOT / "pcie_host"))
 
 
+def run_detect_changes(event, ref_type, ref_name, paths, before="before"):
+  """detect-changes outputs, with git answering every diff with paths."""
+  detect = workflow_job(MAIN_WORKFLOW.read_text(encoding="utf-8"), "detect-changes")
+  script = textwrap.dedent(workflow_step(
+      detect, "Detect docs-only and Windows PCIe host changesets").split(
+          "        run: |\n", 1)[1])
+  with tempfile.TemporaryDirectory() as temporary:
+    root = Path(temporary)
+    git = root / "git"
+    git.write_text(
+        '#!/bin/sh\ncase "$1" in\n  merge-base) echo base ;;\n'
+        '  diff) cat "$CHANGED_FILES" ;;\n  cat-file) [ "$3" = "before^{commit}" ] ;;\nesac\n',
+        encoding="utf-8")
+    git.chmod(0o755)
+    (root / "changed").write_text("".join(f"{path}\n" for path in paths))
+    output = root / "github-output"
+    output.write_text("")
+    environment = os.environ.copy()
+    environment.update({
+        "PATH": f"{root}{os.pathsep}{environment['PATH']}",
+        "CHANGED_FILES": str(root / "changed"), "GITHUB_OUTPUT": str(output),
+        "GITHUB_EVENT_NAME": event, "GITHUB_REF_TYPE": ref_type,
+        "GITHUB_REF_NAME": ref_name, "PUSH_BEFORE": before})
+    result = subprocess.run([shutil.which("bash"), "-e", "-c", script], capture_output=True,
+                            text=True, check=False, env=environment)
+    if result.returncode:
+      raise AssertionError(result.stderr)
+    return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+
 def run_windows_preflight(**inputs):
   step = WORKFLOW.read_text(encoding="utf-8").split(
       "- name: Validate dependency and admission selectors\n", 1)[1]
@@ -1053,7 +1083,7 @@ class WindowsCiContracts(unittest.TestCase):
         ),
         2,
     )
-    self.assertEqual(workflow.count("shell: powershell"), 12)
+    self.assertEqual(workflow.count("shell: powershell"), 16)
     hardware_job = workflow.split("  hardware:\n", 1)[1].split("  publish:\n", 1)[0]
     # Self-hosted Windows keeps the default Restricted script policy, as customer PCs do;
     # run every step like pcie-setup.cmd does instead of provisioning the host.
@@ -1187,9 +1217,6 @@ class WindowsCiContracts(unittest.TestCase):
     detect = workflow_job(source, "detect-changes")
     self.assertIn(
         "      windows_pcie: ${{ steps.detect.outputs.windows_pcie }}\n", detect)
-    script = textwrap.dedent(workflow_step(
-        detect, "Detect docs-only and Windows PCIe host changesets").split(
-            "        run: |\n", 1)[1])
     branch_change = lambda *paths: ("push", "branch", "feature/x", paths)
     cases = (
         (branch_change("pcie_host/src/host.cpp"), "false", "true"),
@@ -1209,33 +1236,44 @@ class WindowsCiContracts(unittest.TestCase):
         # So does every Core file the Windows host builds, as a pcie_host/ change does.
         *((branch_change(path), "false", "true") for path in windows_host_core_inputs()),
     )
-    bash = shutil.which("bash")
-    self.assertIsNotNone(bash)
-    with tempfile.TemporaryDirectory() as temporary:
-      root = Path(temporary)
-      git = root / "git"
-      git.write_text(
-          '#!/bin/sh\ncase "$1" in\n  merge-base) echo base ;;\n'
-          '  diff) cat "$CHANGED_FILES" ;;\nesac\n', encoding="utf-8")
-      git.chmod(0o755)
-      for (event, ref_type, ref_name, paths), docs_only, windows_pcie in cases:
-        with self.subTest(event=event, ref=ref_name, paths=paths):
-          (root / "changed").write_text("".join(f"{path}\n" for path in paths))
-          output = root / "github-output"
-          output.write_text("")
-          environment = os.environ.copy()
-          environment.update({
-              "PATH": f"{root}{os.pathsep}{environment['PATH']}",
-              "CHANGED_FILES": str(root / "changed"), "GITHUB_OUTPUT": str(output),
-              "GITHUB_EVENT_NAME": event, "GITHUB_REF_TYPE": ref_type,
-              "GITHUB_REF_NAME": ref_name})
-          result = subprocess.run(
-              [bash, "-e", "-c", script], capture_output=True, text=True, check=False,
-              env=environment)
-          self.assertEqual(result.returncode, 0, result.stderr)
-          self.assertEqual(
-              dict(line.split("=", 1) for line in output.read_text().splitlines()),
-              {"docs_only": docs_only, "windows_pcie": windows_pcie})
+    for (event, ref_type, ref_name, paths), docs_only, windows_pcie in cases:
+      with self.subTest(event=event, ref=ref_name, paths=paths):
+        outputs = run_detect_changes(event, ref_type, ref_name, paths)
+        self.assertEqual((outputs["docs_only"], outputs["windows_pcie"]),
+                         (docs_only, windows_pcie))
+
+  @unittest.skipIf(os.name == "nt", WORKFLOW_BASH_SKIP)
+  def test_offline_bundle_runs_only_when_a_push_changes_its_inputs(self):
+    # The offline bundle is published only from release tags, so the Windows lane
+    # that Vulcan CI calls for a branch push assembles it only for its own inputs.
+    source = MAIN_WORKFLOW.read_text(encoding="utf-8")
+    self.assertIn("      windows_offline: ${{ steps.detect.outputs.windows_offline }}\n",
+                  workflow_job(source, "detect-changes"))
+    self.assertIn(
+        "      offline_inputs_changed: ${{ needs.detect-changes.outputs.windows_offline == 'true' }}\n",
+        workflow_job(source, "test-pciehost-windows"))
+    feature = lambda *paths: ("push", "branch", "feature/x", paths)
+    develop = lambda *paths: ("push", "branch", "develop", paths)
+    for (event, ref_type, ref_name, paths), before, expected in (
+        (feature("pcie_host/src/host.cpp"), "before", "false"),
+        (feature("src/model/ModelArchiveLoader.cpp"), "before", "false"),
+        (feature("scripts/ci/pciehost/windows_offline.py"), "before", "true"),
+        (feature("pcie_host/scripts/offline/assemble.py"), "before", "true"),
+        (feature("pcie_host/scripts/windows/pcie-setup.ps1"), "before", "true"),
+        (feature(".github/workflows/pcie-host-windows.yml"), "before", "true"),
+        (feature("src/pipeline/Session.cpp", "deps/manifest.json"), "before", "true"),
+        # A develop push compares with the previous head, as a push paths filter does.
+        (develop("src/pipeline/Session.cpp"), "before", "false"),
+        (develop("scripts/ci/pciehost/validate_windows_offline.py"), "before", "true"),
+        # Without that head (a new or rewritten branch) it cannot tell, so it runs.
+        (develop("src/pipeline/Session.cpp"), "0" * 40, "true"),
+        (("push", "tag", "v0.7.0", ()), "", "true"),
+        (("workflow_dispatch", "branch", "develop", ("src/pipeline/Session.cpp",)), "", "true"),
+    ):
+      with self.subTest(event=event, ref=ref_name, paths=paths, before=before):
+        self.assertEqual(
+            run_detect_changes(event, ref_type, ref_name, paths, before)["windows_offline"],
+            expected)
 
   def test_release_tags_build_the_card_bundle_and_other_tags_block_nothing(self):
     # The release dispatch downloads a release tag run's card bundle. A bundle
@@ -1661,6 +1699,7 @@ class WindowsCiContracts(unittest.TestCase):
             "github.event_name": event,
             "github.ref": ref,
             "inputs.validation_only": False,
+            "needs.detect-changes.outputs.windows_offline": "true",
         }
         environment = os.environ.copy()
         environment["GITHUB_WORKFLOW"] = "Vulcan CI"
@@ -4733,7 +4772,8 @@ class HostedWindowsBuildContracts(unittest.TestCase):
     self.assertEqual(len(names), len(set(names)))
     self.assertEqual(
         {entry["use"] for entry in manifest["files"]},
-        {"gstreamer", "opencv", "nlohmann-json", "wix", "wheelhouse", "sima-cli"})
+        {"gstreamer", "opencv", "nlohmann-json", "wix", "wheelhouse", "sima-cli",
+         "python-installer"})
     for entry in manifest["files"]:
       with self.subTest(input=entry["name"]):
         self.assertRegex(entry["url"], r"^https://[^\s?#]+$")
@@ -4874,7 +4914,7 @@ class HostedWindowsBuildContracts(unittest.TestCase):
         (SCRIPT_DIR / "windows_build_inputs.json").read_text(encoding="utf-8"))[
             "sima_cli_publication"]
     self.assertEqual(re.fullmatch(pattern, publication).groups(),
-                     ("codex/1074-windows-msi-install", "91d5420c7db9"))
+                     ("feat/windows-offline-install", "fa289d46d9c7"))
     self.assertNotIn("--sima-cli-branch", workflow_job(self.windows, "dependencies"))
     self.assertIn('parser.add_argument("--sima-cli-spec", default="latest")',
                   (SCRIPT_DIR / "acquire_windows_dependencies.py").read_text(encoding="utf-8"))

@@ -1,13 +1,21 @@
 {
   "schema_version": 1,
-  "sima_cli_version": "2.1.23+codex.1074.windows.msi.install.91d5420c7db9",
-  "sima_cli_publication": "sima-cli@codex/1074-windows-msi-install:91d5420c7db9",
+  "sima_cli_version": "2.1.23+feat.windows.offline.install.fa289d46d9c7",
+  "sima_cli_publication": "sima-cli@feat/windows-offline-install:fa289d46d9c7",
   "files": [
     {
       "use": "gstreamer",
       "name": "gstreamer-1.0-msvc-x86_64-1.28.6.exe",
       "url": "https://gstreamer.freedesktop.org/data/pkg/windows/1.28.6/msvc/gstreamer-1.0-msvc-x86_64-1.28.6.exe",
-      "sha256": "059251444d1267b486eba390b18d25fed87e10315e72f757ec6c7e912fa746b5"
+      "sha256": "059251444d1267b486eba390b18d25fed87e10315e72f757ec6c7e912fa746b5",
+      "size": 528572178
+    },
+    {
+      "use": "python-installer",
+      "name": "python-3.14.7-amd64.exe",
+      "url": "https://www.python.org/ftp/python/3.14.7/python-3.14.7-amd64.exe",
+      "sha256": "9d9eb2709ef81bf5cd30db3c2096bdbc4ea10087c22e62f27d356b36f6ae9649",
+      "size": 33258168
     },
     {
       "use": "opencv",
@@ -257,9 +265,9 @@
     },
     {
       "use": "sima-cli",
-      "name": "sima_cli-2.1.23+codex.1074.windows.msi.install.91d5420c7db9-py3-none-any.whl",
-      "url": "https://artifacts.neat.sima.ai/sima-cli/codex%252F1074-windows-msi-install/91d5420c7db9/sima_cli-2.1.23%2Bcodex.1074.windows.msi.install.91d5420c7db9-py3-none-any.whl",
-      "sha256": "7a060121fbcf355582de3c652826e3773d40b643d10c15fc7f3493e2a56ed712"
+      "name": "sima_cli-2.1.23+feat.windows.offline.install.fa289d46d9c7-py3-none-any.whl",
+      "url": "https://artifacts.neat.sima.ai/sima-cli/feat%252Fwindows-offline-install/fa289d46d9c7/sima_cli-2.1.23%2Bfeat.windows.offline.install.fa289d46d9c7-py3-none-any.whl",
+      "sha256": "0d39e36cef224fc282b05f159304686b5c57e5dad76b3d9fdd68f3a490cce76d"
     },
     {
       "use": "sima-cli",

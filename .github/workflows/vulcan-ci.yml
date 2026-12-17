@@ -323,6 +323,7 @@ jobs:
     outputs:
       docs_only: ${{ steps.detect.outputs.docs_only }}
       windows_pcie: ${{ steps.detect.outputs.windows_pcie }}
+      windows_offline: ${{ steps.detect.outputs.windows_offline }}
 
     steps:
       - name: Checkout code
@@ -334,6 +335,8 @@ jobs:
       - name: Detect docs-only and Windows PCIe host changesets
         id: detect
         shell: bash
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
 
@@ -407,8 +410,31 @@ jobs:
             echo "No reliable compare base found; treating changeset as code-impacting."
           fi
 
+          # The Windows offline bundle is published only from release tags. A branch push
+          # assembles it only when it changes the bundle's inputs; a develop push compares
+          # with the previous head, as GitHub's push paths filter does.
+          windows_offline=true
+          offline_base="${compare_base}"
+          if [[ -z "${offline_base}" && "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF_TYPE}" == "branch" ]] \
+              && git cat-file -e "${PUSH_BEFORE:-0}^{commit}" 2>/dev/null; then
+            offline_base="${PUSH_BEFORE}"
+          fi
+          if [[ -n "${offline_base}" ]]; then
+            windows_offline=false
+            while IFS= read -r path; do
+              case "${path}" in
+                scripts/ci/pciehost/*|pcie_host/scripts/offline/*|pcie_host/scripts/windows/*) ;;
+                .github/workflows/pcie-host-windows.yml|deps/manifest.json) ;;
+                *) continue ;;
+              esac
+              windows_offline=true
+              break
+            done < <(git diff --name-only "${offline_base}" HEAD)
+          fi
+
           echo "docs_only=${docs_only}" | tee -a "${GITHUB_OUTPUT}"
           echo "windows_pcie=${windows_pcie}" | tee -a "${GITHUB_OUTPUT}"
+          echo "windows_offline=${windows_offline}" | tee -a "${GITHUB_OUTPUT}"
 
   code-hygiene:
     name: Code Hygiene
@@ -2686,6 +2712,7 @@ jobs:
       sima_cli_run_id: ${{ inputs.sima_cli_run_id || '' }}
       sima_cli_commit: ${{ inputs.sima_cli_commit || '' }}
       linux_current_run: true
+      offline_inputs_changed: ${{ needs.detect-changes.outputs.windows_offline == 'true' }}
       # A push cannot supply the upgrade baseline or first-release exemption that
       # Windows publication requires; publish through a direct Windows dispatch.
       validation_only: true
