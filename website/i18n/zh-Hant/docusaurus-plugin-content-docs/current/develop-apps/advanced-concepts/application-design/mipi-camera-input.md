@@ -81,7 +81,7 @@ gst-launch-1.0 -e libcamerasrc ! \
 cam -c "$CAMERA" --list-controls
 </ShellCommand>
 
-接著依照 [CameraInput 相機控制](/reference/nodes/camera-input#camera-controls)的說明，在 `CameraInputOptions` 中設定。這些控制會在圖開始時套用；圖執行期間，Neat 無法變更或讀回它們。
+接著依照 [CameraInput 相機控制](/reference/nodes/camera-input#camera-controls)的說明，在 `CameraInputOptions` 中設定；該頁也列出兩部相機的量測結果。這些控制會在圖開始時套用；圖執行期間，Neat 無法變更或讀回它們。啟動後請等待約兩秒，讓亮度穩定。
 
 ## 建立原始的 MLA 煙霧圖
 

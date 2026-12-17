@@ -81,7 +81,7 @@ gst-launch-1.0 -e libcamerasrc ! \
 cam -c "$CAMERA" --list-controls
 </ShellCommand>
 
-次に、[CameraInput のカメラ制御](/reference/nodes/camera-input#camera-controls)の説明に従って `CameraInputOptions` で設定します。制御はグラフの開始時に適用され、グラフの実行中に Neat が変更したり読み戻したりすることはできません。
+次に、[CameraInput のカメラ制御](/reference/nodes/camera-input#camera-controls)の説明に従って `CameraInputOptions` で設定します。このページには 2 台のカメラでの測定結果も記載されています。制御はグラフの開始時に適用され、グラフの実行中に Neat が変更したり読み戻したりすることはできません。開始後、明るさが落ち着くまで約 2 秒待ってください。
 
 ## 生のMLA煙のグラフを作成する。
 
