@@ -46,15 +46,6 @@ on:
         required: false
         default: ""
         type: string
-      build_mode:
-        description: "Build mode: standard, asan-ubsan or tsan"
-        required: false
-        default: "standard"
-        type: choice
-        options:
-          - standard
-          - asan-ubsan
-          - tsan
       run_long_tests:
         description: "Run weekly-only long tests on the Modalix runner"
         required: false

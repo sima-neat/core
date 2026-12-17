@@ -286,6 +286,10 @@ class SanitizerLaneTests(unittest.TestCase):
         # A called workflow cannot gain permissions that its caller does not grant.
         self.assertEqual(caller["permissions"], yaml.safe_load(WORKFLOW.read_text())["permissions"])
         self.assertFalse((ROOT / ".github/workflows/vulcan-fuzz-nightly.yml").exists())
+        # Only sanitizers.yml starts sanitizer builds, so two runs of one mode cannot share a folder.
+        triggers = yaml.safe_load(WORKFLOW.read_text())[True]
+        self.assertIn("build_mode", triggers["workflow_call"]["inputs"])
+        self.assertNotIn("build_mode", triggers["workflow_dispatch"]["inputs"])
 
     def test_sanitizer_gate_runs_only_for_a_published_sanitizer_package(self) -> None:
         condition = yaml.safe_load(job_block("test-sanitizer"))["if"]
