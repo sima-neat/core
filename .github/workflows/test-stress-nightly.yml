@@ -14,9 +14,11 @@ on:
 permissions:
   contents: read
 
-# One repeat run at a time: a manual run waits for the nightly instead of taking a second DevKit.
+# One run at a time on any branch, so a manual run never takes a second DevKit during the nightly.
+# GitHub keeps one waiting run per group: a newer one cancels it. The scheduled run on the default
+# branch holds the group only while it dispatches; the develop run it starts waits for it to finish.
 concurrency:
-  group: stress-nightly-${{ github.ref }}
+  group: stress-nightly
 
 jobs:
   # A scheduled run always uses the default branch. The test names below must
