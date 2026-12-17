@@ -2324,10 +2324,10 @@ void validate_built_tensor_input(const Sample& input, const SampleSpec& built,
   const Tensor* first = sample_has_tensor_list(field) ? &field.tensors.front()
                         : field.tensor                ? &*field.tensor
                                                       : nullptr;
+  const bool queue_copies =
+      copy_input && first && first->storage && first->storage->kind == StorageKind::GstSample;
   // An explicit queue copy of a GstSample loses axis tags.
-  const bool drop_axes = copy_input && first && first->storage &&
-                         first->storage->kind == StorageKind::GstSample &&
-                         !first->axis_semantics.empty();
+  const bool drop_axes = queue_copies && !first->axis_semantics.empty();
   if (first && input.fields.empty() && sample_payload_type(field) == PayloadType::Tensor &&
       built.tensor_envelope_transport && built.media_type == "application/vnd.simaai.tensor" &&
       (input.media_type.empty() || input.media_type == built.media_type) &&
@@ -2352,12 +2352,28 @@ void validate_built_tensor_input(const Sample& input, const SampleSpec& built,
     if (sample_has_tensor_list(copied))
       copied.tensors.front().axis_semantics.clear();
   }
+  std::string context = where;
+  if (!input_name.empty())
+    context += " input '" + std::string(input_name) + "'";
+  const char* fix =
+      "Match the build input's dtype, shape and transport format, or rebuild the Run.";
+  // The worker derives the same spec and stops the Run when that fails. A queue copy of a
+  // GstSample tensor can make it derivable, so leave that case to the worker.
   auto derived = derive_sample_spec_or_error(transport);
-  if (!derived || derived.value().kind != SampleMediaKind::Tensor)
-    return;
+  if (!derived) {
+    if (queue_copies)
+      return;
+    std::string_view reason = derived.error().message;
+    if (reason.starts_with("SampleSpec: "))
+      reason.remove_prefix(std::string_view("SampleSpec: ").size());
+    pipeline_internal::error_util::throw_session_error(
+        error_codes::kInputShape, context + ": " + std::string(reason), {}, fix);
+  }
   auto& received = derived.value();
   project_model_input_spec(received, model_input_shape);
-  if (tensor_spec_matches(built, received) && built.caps_key == received.caps_key)
+  // A stream built for tensor input refuses every other media kind.
+  const bool tensor = received.kind == SampleMediaKind::Tensor;
+  if (tensor && tensor_spec_matches(built, received) && built.caps_key == received.caps_key)
     return;
 
   std::vector<std::string> differences;
@@ -2368,15 +2384,18 @@ void validate_built_tensor_input(const Sample& input, const SampleSpec& built,
                                received + ")");
   };
   add_difference("media type", built.media_type, received.media_type);
-  add_difference("format", normalize_caps_format_for_media(built.media_type, built.format),
-                 normalize_caps_format_for_media(received.media_type, received.format));
-  add_difference("dtype", fmt_from_dtype(built.dtype), fmt_from_dtype(received.dtype));
-  add_difference("shape", tensor_shape_csv_local(built.shape),
-                 tensor_shape_csv_local(received.shape));
-  if (built.tensor_envelope_transport != received.tensor_envelope_transport)
-    differences.emplace_back(std::string("tensor data (expected ") +
-                             (built.tensor_envelope_transport ? "wrapped" : "raw") + ", received " +
-                             (received.tensor_envelope_transport ? "wrapped" : "raw") + ")");
+  if (tensor) {
+    add_difference("format", normalize_caps_format_for_media(built.media_type, built.format),
+                   normalize_caps_format_for_media(received.media_type, received.format));
+    add_difference("dtype", fmt_from_dtype(built.dtype), fmt_from_dtype(received.dtype));
+    add_difference("shape", tensor_shape_csv_local(built.shape),
+                   tensor_shape_csv_local(received.shape));
+    if (built.tensor_envelope_transport != received.tensor_envelope_transport)
+      differences.emplace_back(std::string("tensor data (expected ") +
+                               (built.tensor_envelope_transport ? "wrapped" : "raw") +
+                               ", received " +
+                               (received.tensor_envelope_transport ? "wrapped" : "raw") + ")");
+  }
   if (differences.empty())
     differences.emplace_back("tensor caps");
   std::string diff_summary;
@@ -2386,14 +2405,13 @@ void validate_built_tensor_input(const Sample& input, const SampleSpec& built,
     diff_summary += difference;
   }
 
-  std::string context = where;
-  if (!input_name.empty())
-    context += " input '" + std::string(input_name) + "'";
-  if (first && first->shape != received.shape)
+  if (tensor && first && first->shape != received.shape)
     context += " (supplied shape=[" + tensor_shape_csv_local(first->shape) + "])";
   pipeline_internal::error_util::throw_session_error(
       error_codes::kInputShape, context + ": tensor input differs in " + diff_summary, {},
-      "Match the build input's dtype, shape and transport format, or rebuild the Run.");
+      tensor ? fix
+             : "This input was built for tensors. Push a tensor that matches the build input, "
+               "or rebuild the Run for this input type.");
 }
 
 namespace {

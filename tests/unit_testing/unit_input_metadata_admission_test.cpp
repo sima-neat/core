@@ -3,6 +3,7 @@
 #endif
 #include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/InputStream.h"
+#include "pipeline/gst/InputStreamInternal.h"
 #include "model/Model.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/ErrorCodes.h"
@@ -343,7 +344,11 @@ void projected_tensor_admission() {
   batch.strides_bytes.clear();
   batch.layout = TensorLayout::Unknown;
   validate(sample_from_tensors({batch}));
-  validate(sample_from_tensors({make_color_tensor(12, 8, ImageSpec::PixelFormat::RGB)}));
+  require_neat_error(
+      [&] {
+        validate(sample_from_tensors({make_color_tensor(12, 8, ImageSpec::PixelFormat::RGB)}));
+      },
+      error_codes::kInputShape, "received video/x-raw");
   const auto wrong =
       Tensor::from_vector(std::vector<std::int8_t>(8 * 12 * 3), shape, TensorMemory::CPU);
   require_neat_error([&] { validate(sample_from_tensors({wrong})); }, error_codes::kInputShape,
@@ -377,12 +382,27 @@ void compare_tensor_admission_with_worker() {
       }
     }
   }
+  const auto jpeg =
+      make_encoded_sample({0xff, 0xd8, 0xff, 0xd9}, "image/jpeg,width=(int)16,height=(int)16");
+  const auto image = sample_from_tensors({make_color_tensor(12, 8, ImageSpec::PixelFormat::RGB)});
   for (const auto& model : {std::vector<std::int64_t>{}, projected}) {
     const auto worker = [&](const Sample& sample) {
       auto spec = derive_sample_spec_or_throw(
           pipeline_internal::canonicalize_tensor_transport_sample(sample));
       project_model_input_spec(spec, model);
       return spec;
+    };
+    // The input thread derives the spec and applies the stream's caps rule to it.
+    const auto worker_accepts = [&](const SampleSpec& built, const Sample& sample) {
+      InputStream::State stream;
+      stream.current_key = built.caps_key;
+      stream.current_tensor_spec = built;
+      try {
+        maybe_update_caps_for_spec(stream, worker(sample), "InputStream::try_push_message");
+      } catch (const std::exception&) {
+        return false;
+      }
+      return true;
     };
     for (const auto& seed : samples) {
       const auto built = worker(seed);
@@ -392,11 +412,11 @@ void compare_tensor_admission_with_worker() {
         auto tagged = formatted;
         tagged.format = "INT8";
         tagged.payload_tag = built.format;
-        for (const auto* candidate : {&input, static_cast<const Sample*>(&formatted),
-                                      static_cast<const Sample*>(&tagged)}) {
-          const auto received = worker(*candidate);
-          const bool matches =
-              tensor_spec_matches(built, received) && built.caps_key == received.caps_key;
+        auto mistagged = input;
+        mistagged.format = mistagged.payload_tag = "INT8";
+        for (const auto* candidate :
+             {&input, static_cast<const Sample*>(&formatted), static_cast<const Sample*>(&tagged),
+              static_cast<const Sample*>(&mistagged), &jpeg, &image}) {
           bool accepted = true;
           try {
             validate_built_tensor_input(*candidate, built, model, "Run::push");
@@ -404,11 +424,119 @@ void compare_tensor_admission_with_worker() {
             require(e.report().error_code == error_codes::kInputShape, "wrong admission error");
             accepted = false;
           }
-          require(matches == accepted, "tensor admission and worker disagree");
+          require(worker_accepts(built, *candidate) == accepted,
+                  "tensor admission and worker disagree");
         }
       }
     }
   }
+}
+
+void unreadable_or_non_tensor_sample() {
+  InputOptions options;
+  options.payload_type = PayloadType::Tensor;
+  options.format = FormatTag::FP32;
+  options.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+  options.max_width = 64;
+  options.max_height = 48;
+  options.max_depth = 3;
+  Graph graph;
+  graph.add(nodes::Input(options));
+  graph.add(nodes::Output(OutputOptions::EveryFrame(8)));
+  RunOptions run_options;
+  run_options.queue_depth = 1;
+  run_options.overflow_policy = OverflowPolicy::KeepLatest;
+  const Tensor seed = make_float_tensor({1, 48, 64, 3}, 0.5f);
+  const Sample good = sample_from_tensors({seed});
+  auto mistagged = good;
+  mistagged.payload_tag = mistagged.format = "INT8";
+  const auto jpeg =
+      make_encoded_sample({0xff, 0xd8, 0xff, 0xd9}, "image/jpeg,width=(int)16,height=(int)16");
+  const std::pair<const Sample*, const char*> refused[] = {
+      {&mistagged, "tensor format INT8 does not match dtype FP32"},
+      {&jpeg, "media type (expected application/vnd.simaai.tensor, received image/jpeg)"}};
+  Run run = graph.build(TensorList{seed}, run_options);
+  require(!run.run(good, 2000).empty(), "warm input did not run");
+  auto core = std::const_pointer_cast<runtime::RunCore>(run_internal::core(run));
+  std::unique_lock gate(core->latency_mu);
+  require(run.try_push(good), "gate input refused");
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  bool parked = false;
+  while (!parked && std::chrono::steady_clock::now() < deadline) {
+    {
+      std::lock_guard lock(core->pipeline.in_mu);
+      parked = core->pipeline.in_queue.empty();
+    }
+    if (!parked)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  require(parked, "worker did not reach gate");
+  require(run.try_push(good), "pending input refused");
+  const auto enqueued = core->inputs_enqueued.load();
+  const auto dropped = core->inputs_dropped.load();
+  for (const auto& [bad, reason] : refused) {
+    Sample batch;
+    batch.push_back(good);
+    batch.push_back(*bad);
+    require_neat_error([&] { run.try_push(*bad); }, error_codes::kInputShape, reason);
+    require_neat_error([&] { run.try_push(batch); }, error_codes::kInputShape, reason);
+    // The queue is full, so an admitted blocking push would wait for the worker.
+    require_neat_error([&] { run.push(*bad); }, error_codes::kInputShape, reason);
+    require_neat_error([&] { run.push(batch); }, error_codes::kInputShape, reason);
+  }
+  require(core->inputs_enqueued.load() == enqueued && core->inputs_dropped.load() == dropped,
+          "a refused sample was queued or evicted a queued sample");
+  {
+    std::lock_guard lock(core->pipeline.in_mu);
+    require(core->pipeline.in_queue.size() == 1, "pending work lost");
+  }
+  gate.unlock();
+  require(!run.pull_tensors(2000).empty(), "gate output missing after refusal");
+  require(!run.pull_tensors(2000).empty(), "pending output missing after refusal");
+  for (const auto& [bad, reason] : refused) {
+    Sample batch;
+    batch.push_back(good);
+    batch.push_back(*bad);
+    require_neat_error([&] { run.run(*bad, 2000); }, error_codes::kInputShape, reason);
+    require_neat_error([&] { run.run(batch, 2000); }, error_codes::kInputShape, reason);
+  }
+  require(core->inputs_enqueued.load() == enqueued && !core->stop_requested.load(),
+          "a refused run() queued its input or stopped the Run");
+  require(!run.run(good, 2000).empty(), "same Run did not run a valid sample after refusal");
+  require(run.push(good) && !run.pull_tensors(2000).empty(),
+          "same Run did not accept a valid push after refusal");
+  run.stop();
+}
+
+void encoded_input_beside_tensor_input() {
+  InputOptions tensor_options;
+  tensor_options.payload_type = PayloadType::Tensor;
+  tensor_options.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+  InputOptions jpeg_options;
+  jpeg_options.payload_type = PayloadType::Encoded;
+  jpeg_options.format = FormatTag::ENCODED;
+  jpeg_options.caps_override = "image/jpeg,width=(int)16,height=(int)16,framerate=(fraction)30/1";
+  jpeg_options.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+  Graph app("encoded_input_beside_tensor_input");
+  app.connect(nodes::Input("tensor", tensor_options), nodes::Output("tensor_out"));
+  app.connect(nodes::Input("jpeg", jpeg_options), nodes::Output("jpeg_out"));
+  Run run = app.build(RunOptions{});
+  const auto tensor = TensorList{make_float_tensor({8, 12, 3}, 0.25f)};
+  const auto jpeg = make_encoded_sample({0xff, 0xd8, 0xff, 0xd9}, jpeg_options.caps_override);
+  Sample output;
+  require(run.push("tensor", tensor), "tensor input refused its first tensor");
+  require(run.pull("tensor_out", 2000, output) == PullStatus::Ok, "missing tensor output");
+  require_neat_error([&] { run.push("tensor", jpeg); }, error_codes::kInputShape,
+                     "Run::push input 'tensor': tensor input differs in media type",
+                     "This input was built for tensors.");
+  for (int i = 0; i < 2; ++i) {
+    require(run.push("jpeg", jpeg), "encoded input refused a JPEG beside a tensor input");
+    require(run.pull("jpeg_out", 2000, output) == PullStatus::Ok, "missing JPEG output");
+  }
+  require(run.push("tensor", tensor), "tensor input refused a valid tensor after a JPEG");
+  require(run.pull("tensor_out", 2000, output) == PullStatus::Ok,
+          "missing tensor output after a refused JPEG");
+  run.stop();
 }
 
 void runner_tensor_shape() {
@@ -629,6 +757,8 @@ RUN_TEST("unit_input_metadata_admission_test", ([] {
            tensor_format_aliases();
            projected_tensor_admission();
            compare_tensor_admission_with_worker();
+           unreadable_or_non_tensor_sample();
+           encoded_input_beside_tensor_input();
            runner_tensor_shape();
            named_input_tensor_shape();
            named_multi_input_tensor_shapes();
