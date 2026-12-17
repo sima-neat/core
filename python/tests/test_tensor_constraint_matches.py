@@ -2,7 +2,8 @@
 
 A HW uint8 GRAY8 tensor of shape (4, 6) in CPU memory is matched against constraints with one
 field set at a time: rank, shape with -1 as a wildcard, dtypes, device, allowed_devices,
-image_format and allow_composite. A tensor with one plane record is composite and does not
+image_format and allow_composite. A device of the tensor's own type with another id does not
+match device or allowed_devices. A tensor with one plane record is composite and does not
 match allow_composite=False. A tensor without an image format does not match an image_format
 constraint. Every shape here has the tensor's own rank.
 
@@ -37,6 +38,7 @@ def test_tensor_constraint_checks_each_field():
   assert gray.device.type == pn.DeviceType.CPU and not gray.is_composite()
   cpu = _device(pn.DeviceType.CPU, gray.device.id)
   dsp = _device(pn.DeviceType.DSP, gray.device.id)
+  other_cpu = _device(pn.DeviceType.CPU, gray.device.id + 1)
   cases = [
       ({}, True),
       ({"rank": 2}, True),
@@ -51,8 +53,10 @@ def test_tensor_constraint_checks_each_field():
       ({"dtypes": [pn.TensorDType.Float32, pn.TensorDType.Int8]}, False),
       ({"device": cpu}, True),
       ({"device": dsp}, False),
+      ({"device": other_cpu}, False),
       ({"allowed_devices": [dsp, cpu]}, True),
       ({"allowed_devices": [dsp]}, False),
+      ({"allowed_devices": [other_cpu]}, False),
       ({"image_format": pn.PixelFormat.GRAY8}, True),
       ({"image_format": pn.PixelFormat.RGB}, False),
       ({"allow_composite": False}, True),
