@@ -1064,6 +1064,34 @@ void roi_crop_without_mode() {
              {1, 1272, 1272, 32, 32}, "a Crop through a virtual resize without a mode");
 }
 
+// Pose with legacy GstSimaMeta that selects an ROI (scalar or one-slot list) but publishes no
+// usable rectangle: refused, not decoded with the whole-frame mapping.
+void roi_selected_without_rectangle() {
+  auto run = admit_roi(known_point_heads(BoxDecodeType::YoloV26Pose), ResizeMode::Letterbox,
+                       {640, 640, 0, 0, ResizeMode::Letterbox});
+  for (const bool list : {false, true}) {
+    auto frame = sima_meta_carrier([list](GstStructure* meta) {
+      gst_structure_set(meta, "preproc_original_width", G_TYPE_INT, 1280, "preproc_original_height",
+                        G_TYPE_INT, 720, "preproc_resized_width", G_TYPE_INT, 640,
+                        "preproc_resized_height", G_TYPE_INT, 640, "preproc_scaled_width",
+                        G_TYPE_INT, 640, "preproc_scaled_height", G_TYPE_INT, 360,
+                        "preproc_pad_top", G_TYPE_INT, 140, "preproc_pad_bottom", G_TYPE_INT, 140,
+                        "preproc_resize_mode", G_TYPE_STRING, "letterbox", nullptr);
+      if (list)
+        gst_structure_set(meta, "preproc_roi_list_enable", G_TYPE_BOOLEAN, TRUE,
+                          "preproc_roi_capacity", G_TYPE_INT, 1, "preproc_roi_count", G_TYPE_INT,
+                          1, nullptr);
+      else
+        gst_structure_set(meta, "preproc_roi_enable", G_TYPE_BOOLEAN, TRUE, nullptr);
+      set_sima_affine(meta, 1., 0., 0.);
+    });
+    require(is_error(select_frame(*run, frame.get())),
+            list ? "a one-slot ROI list without a rectangle was decoded as the whole frame"
+                 : "an enabled ROI without a rectangle was decoded as the whole frame");
+  }
+}
+
+
 void roi_auxiliary_variants(CompiledBoxDecodeContract heads) {
   heads = roi_heads(std::move(heads));
   const BoxDecodeGeometryOptions geometry{640, 640, 0, 0, ResizeMode::Letterbox};
@@ -1234,5 +1262,6 @@ void roi_affine_geometry() {
   roi_bookkeeping_carrier();
   roi_whole_frame_carriers();
   roi_crop_without_mode();
+  roi_selected_without_rectangle();
   roi_invalid_transform();
 }

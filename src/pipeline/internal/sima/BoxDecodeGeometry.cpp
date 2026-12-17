@@ -23,6 +23,8 @@ bool boxdecode_identity_confirmed(const BoxDecodeIdentityFacts& facts, bool stri
   const std::array<std::int64_t, 4> whole{0, 0, facts.width, facts.height};
   if (!strict)
     return facts.placed == whole || facts.placed == facts.rect;
+  if (facts.roi && !facts.rect)
+    return false;
   const auto source = facts.roi && facts.rect ? *facts.rect : whole;
   return facts.placed == source &&
          (!facts.crop || (facts.canvas_width == source[2] && facts.canvas_height == source[3]));
@@ -192,9 +194,11 @@ std::optional<rt::Error> interpret(const Published& frame, Geometry& geometry,
   if (geometry.roi_empty)
     return empty_roi_list();
   // Only genuinely dimensions-only frames take the recipe's fallback; a published partial ROI
-  // without a usable transform has none to fall back to.
-  if (state == AffineState::Absent && frame.source_rect &&
-      *frame.source_rect != std::array<std::int64_t, 4>{0, 0, geometry.width, geometry.height})
+  // without a usable transform has none, nor (strict) an ROI selected without its rectangle.
+  if (state == AffineState::Absent &&
+      (frame.source_rect ? *frame.source_rect !=
+                               std::array<std::int64_t, 4>{0, 0, geometry.width, geometry.height}
+                         : options.strict_identity && frame.roi))
     return invalid("an ROI frame published no usable model-to-original transform");
   if (state == AffineState::Absent && geometry.off_center)
     return invalid("SimaBoxDecode: off-center letterbox has no model-to-original transform; "
@@ -352,7 +356,7 @@ rt::Result<Geometry> read_geometry(GstBuffer* buffer, const BoxDecodeGeometryOpt
       if (typed && rect[2] > 0 && rect[3] > 0)
         published.source_rect = rect;
     }
-    published.roi = published.source_rect.has_value();
+    published.roi = roi || geometry.roi_list || published.source_rect.has_value();
   }
   if (options.complete_geometry) {
     // PreprocessRuntimeMeta::resized_* is the size before padding (Core's own projection writes
