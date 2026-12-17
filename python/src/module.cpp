@@ -6134,6 +6134,7 @@ NB_MODULE(_pyneat_core, m) {
   m.attr("ERROR_PLUGIN_MISSING") = simaai::neat::error_codes::kPluginMissing;
   m.attr("ERROR_PROPERTY_INVALID") = simaai::neat::error_codes::kPropertyInvalid;
   m.attr("ERROR_RUNTIME_PULL") = simaai::neat::error_codes::kRuntimePull;
+  m.attr("ERROR_RUNTIME_PUSH") = simaai::neat::error_codes::kRuntimePush;
   m.attr("ERROR_RUNTIME_ELEMENT_FAILED") = simaai::neat::error_codes::kRuntimeElementFailed;
   m.attr("ERROR_OUTPUT_TIMEOUT") = simaai::neat::error_codes::kOutputTimeout;
   m.attr("ERROR_UNEXPECTED_EOS") = simaai::neat::error_codes::kUnexpectedEos;

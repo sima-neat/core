@@ -20,11 +20,14 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace {
 
 using namespace simaai::neat;
+using pipeline_internal::InputMemoryTarget;
 constexpr const char* kCopyEnv = "SIMA_ALLOW_INPUTSTREAM_CPU_TO_EV74_COPY";
 constexpr int kWidth = 8;
 constexpr int kHeight = 4;
@@ -187,7 +190,9 @@ InputFrame make_frame(const Layout& layout, bool source_roi, bool with_preproces
 class StreamFixture {
 public:
   StreamFixture(const Sample& sample, bool require_device, bool device_allocator,
-                std::optional<PreprocessMetaTemplate> ingress_template = std::nullopt) {
+                std::optional<PreprocessMetaTemplate> ingress_template = std::nullopt,
+                InputMemoryTarget input_memory_target = InputMemoryTarget::Unspecified,
+                bool copy_input = false) {
     // Canonical CTest disables system-plugin discovery. Use the actual linked app
     // GTypes instead of depending on a cached registry containing the app plugin.
     GstElement* pipeline = gst_pipeline_new("raw-gst-copy");
@@ -211,8 +216,9 @@ public:
     input.do_timestamp = false;
     input.preprocess_meta = std::move(ingress_template);
     InputStreamOptions options;
-    options.copy_input = false;
+    options.copy_input = copy_input;
     options.require_device_visible_input = require_device;
+    options.input_memory_target = input_memory_target;
     options.teardown_policy = pipeline_internal::InputStreamTeardownPolicy::MustReachNull;
     stream = InputStream::create(pipeline, source, sink_, spec, input, options, {}, nullptr);
     require(gst_element_set_state(pipeline, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
@@ -328,13 +334,112 @@ void check_payload(GstSample* output, const Layout& layout, const std::vector<st
           "payload, zeroed row padding or zeroed inter-plane gap differs");
 }
 
+constexpr const char* kCopyInputAdvice = "RunOptions.advanced.copy_input is on: turn it off, or "
+                                         "the input copies this Tensor instead of passing it on.";
+
+void check_target_specific_refusals(const Layout& layout) {
+  InputFrame frame = make_frame(layout, false);
+  CopyPermission disabled(false);
+  auto refusal = [&](InputMemoryTarget target, bool copy_input = false) {
+    StreamFixture fixture(frame.sample, true, false, std::nullopt, target, copy_input);
+    std::string message;
+    try {
+      (void)fixture.stream.try_push_message(frame.sample);
+    } catch (const std::runtime_error& error) {
+      message = error.what();
+    }
+    require(!fixture.pull(0), "rejected CPU input must not reach appsink");
+    require_contains(message, "CPU-backed Tensor", "flag-off device ingress must reject CPU");
+    require_contains(message, "tensor.dsp()", "refusal must explain how to transfer input");
+    require_contains(message, "OutputOptions.placement to DSP", "refusal must advise producers");
+    return message;
+  };
+  const auto cma = refusal(InputMemoryTarget::Cma);
+  const auto dms0 = refusal(InputMemoryTarget::Dms0);
+  std::cout << "CMA refusal: " << cma << "\nDMS0 refusal: " << dms0 << '\n';
+  require_contains(cma, "DSP-accessible memory (CMA)", "CMA refusal must name selected memory");
+  require_contains(cma, "TensorMemory::DSP", "CMA refusal must explain how to create input");
+  require_contains(cma, "TensorMemory.DSP", "CMA refusal must also guide Python callers");
+  require(cma.find("DMS") == std::string::npos && cma.find("MLA") == std::string::npos &&
+              cma.find("tensor.mla(") == std::string::npos,
+          "CMA refusal must not name an unrelated target");
+  // The first stage is not inferred: an explicit DMS0 input ahead of EV74 preprocessing and the
+  // direct model route get this advice. DSP memory works for both, so it comes first.
+  require_contains(dms0, "MLA memory (DMS0)", "DMS0 refusal must name selected memory");
+  require_contains(dms0, "TensorMemory::DSP", "DMS0 refusal must advise DSP memory");
+  require_contains(dms0, "TensorMemory.DSP", "DMS0 refusal must also guide Python callers");
+  require(dms0.find("TensorMemory::DSP") < dms0.find("TensorMemory::MLA") &&
+              dms0.find("tensor.dsp()") < dms0.find("tensor.mla()"),
+          "DMS0 refusal must advise DSP memory before MLA memory");
+  require_contains(dms0, "If the first stage is a model that reads MLA memory, TensorMemory::MLA",
+                   "DMS0 refusal must keep MLA memory for a model");
+  require_contains(dms0, "TensorMemory.MLA", "DMS0 refusal must also guide Python callers");
+  require_contains(dms0, "tensor.mla()", "the direct model route keeps both transfers");
+  require_contains(dms0,
+                   "If it runs on EV74, leave the InputOptions memory settings at their "
+                   "defaults.",
+                   "DMS0 refusal must tell EV74 users to drop the MLA override");
+  // A forced copy does not pass a device Tensor on; only then does the advice say so.
+  for (const auto& [target, plain] :
+       {std::pair{InputMemoryTarget::Cma, cma}, std::pair{InputMemoryTarget::Dms0, dms0}}) {
+    const auto forced = refusal(target, true);
+    require_contains(forced, kCopyInputAdvice, "a forced copy must be named in the advice");
+    require(plain.find("copy_input") == std::string::npos,
+            "the advice must not name copy_input when it is off");
+  }
+}
+
+void check_envelope_failure_guidance() {
+  const auto cpu = Tensor::from_vector(std::vector<float>{1.0F, 2.0F}, {2}, TensorMemory::CPU);
+  auto missing = cpu;
+  missing.storage.reset();
+  const auto envelope = sample_from_tensors({cpu, missing});
+  const std::tuple<bool, InputMemoryTarget, bool> cases[] = {
+      {false, InputMemoryTarget::Cma, false}, {true, InputMemoryTarget::Cma, false},
+      {true, InputMemoryTarget::Dms0, false}, {false, InputMemoryTarget::Cma, true},
+      {true, InputMemoryTarget::Cma, true},   {true, InputMemoryTarget::Dms0, true}};
+  for (const auto& [require_device, target, copy_input] : cases) {
+    // Exercise envelope conversion, not the guard, when compatibility copies are allowed.
+    CopyPermission permission(require_device);
+    StreamFixture fixture(envelope, require_device, false, std::nullopt, target, copy_input);
+    std::string message;
+    try {
+      (void)fixture.stream.try_push_message(envelope);
+    } catch (const std::runtime_error& error) {
+      message = error.what();
+    }
+    require_contains(message, "tensor transport copy: dense strided logical copy failed",
+                     "envelope must retain the original conversion error");
+    require_contains(message, "CPU-backed Tensor present.", "envelope guidance must be neutral");
+    require(message.find("pushed into a device-visible route") == std::string::npos,
+            "envelope failure must not be reported as a residency refusal");
+    require_contains(message, "tensor.dsp()", "envelope guidance must explain transfer");
+    require_contains(message, "OutputOptions.placement to DSP", "envelope must advise producers");
+    if (require_device && target == InputMemoryTarget::Dms0) {
+      require_contains(message, "MLA memory (DMS0)", "required memory must be named");
+      require_contains(message, "tensor.mla()", "DMS0 envelope guidance must explain transfer");
+    } else if (require_device) {
+      require_contains(message, "DSP-accessible memory (CMA)", "required memory must be named");
+    } else {
+      require_contains(message, "If this input requires device-visible storage",
+                       "a placement preference does not require device storage");
+      require(message.find("CMA") == std::string::npos, "preference must not assert an allocation");
+    }
+    require((message.find(kCopyInputAdvice) != std::string::npos) == (require_device && copy_input),
+            "envelope guidance must name copy_input exactly when it is on for device memory");
+    require(!fixture.pull(0), "failed envelope must not reach appsink");
+  }
+}
+
 void run_case(const Layout& layout, bool device_allocator, bool require_device,
-              PreprocessCase preprocess) {
+              PreprocessCase preprocess,
+              InputMemoryTarget input_memory_target = InputMemoryTarget::Unspecified) {
   std::cout << "case=" << layout.name << " require_device=" << require_device
             << " preprocess=" << static_cast<int>(preprocess) << '\n';
   InputFrame frame = make_frame(layout, preprocess == PreprocessCase::EmptyRoiOverride);
   apply_override(frame.sample, preprocess, layout);
-  StreamFixture fixture(frame.sample, require_device, device_allocator);
+  StreamFixture fixture(frame.sample, require_device, device_allocator, std::nullopt,
+                        input_memory_target);
   if (require_device) {
     CopyPermission disabled(false);
     bool rejected = false;
@@ -433,6 +538,9 @@ int main(int argc, char** argv) {
                       : "HOST dispatch only: explicit synthetic SystemMemory destination\n");
     const Layout bgr{"BGR-tight", GST_VIDEO_FORMAT_BGR, 24, 0, false, false};
     const Layout nv12{"NV12-tight", GST_VIDEO_FORMAT_NV12, 8, 32, false, false};
+    check_target_specific_refusals(bgr);
+    check_envelope_failure_guidance();
+    run_case(bgr, false, false, PreprocessCase::Source, InputMemoryTarget::Cma);
     for (const auto& layout : {bgr, nv12}) {
       run_case(layout, device_allocator, true, PreprocessCase::Source);
       run_case(layout, device_allocator, false, PreprocessCase::Source);
