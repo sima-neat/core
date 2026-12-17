@@ -259,6 +259,7 @@ import numpy as np
 import pyneat
 
 options = pyneat.InputOptions()
+options.payload_type = pyneat.PayloadType.Image
 options.format = pyneat.Format.RGB
 options.width, options.height, options.depth = 32, 24, 3
 options.is_live = False
@@ -272,7 +273,7 @@ report = graph.validate(pyneat.ValidateOptions(), [frame])
 print(report.to_json())
 ```
 
-Use packed HW or HWC (no row padding): a one- or three-channel `uint8` image, or a `float32` tensor. If a raw shape is ambiguous, pass a `Tensor` with explicit layout; validation does not transpose CHW. A `Tensor` that declares an image format must match `InputOptions.format`, as in `run()`; a mismatch raises `NeatError`. The binding can view compatible CPU storage without copying the payload, but native validation may stage the input for preroll. With `parse_launch=False`, the report describes structural checks only, not input acceptance.
+Use packed HW or HWC (no row padding): a one- or three-channel `uint8` image, or a `float32` tensor. If a raw shape is ambiguous, pass a `Tensor` with explicit layout; validation does not transpose CHW. Set `payload_type` to `Image` for image input, as above: with `Auto`, an array without an image format is read as a tensor. For image input with an explicit `InputOptions.format`, a `Tensor` that declares an image format must match it, as in `run()`; a mismatch raises `NeatError`. The binding can view compatible CPU storage without copying the payload, but native validation may stage the input for preroll. With `parse_launch=False`, the report describes structural checks only, not input acceptance.
 
 ## Composing graphs
 

@@ -228,6 +228,7 @@ import numpy as np
 import pyneat
 
 options = pyneat.InputOptions()
+options.payload_type = pyneat.PayloadType.Image
 options.format = pyneat.Format.RGB
 options.width, options.height, options.depth = 32, 24, 3
 options.is_live = False
@@ -241,7 +242,7 @@ report = graph.validate(pyneat.ValidateOptions(), [frame])
 print(report.to_json())
 ```
 
-行にパディングのない密な HW または HWC を使います。1 チャネルまたは 3 チャネルの `uint8` 画像か、`float32` テンソルを渡してください。元の配列形状だけではレイアウトが決まらない場合は、レイアウトを指定した `Tensor` を渡してください。検証で CHW を転置することはありません。画像形式を宣言した `Tensor` は、`run()` と同じく `InputOptions.format` と一致している必要があり、一致しない場合は `NeatError` になります。互換性のある CPU ストレージをバインディングでコピーせず参照できますが、ネイティブの検証ではプリロール用に入力を一時領域へ移す場合があります。`parse_launch=False` のレポートは構造の検査結果のみを示し、実際に入力を受け入れられることは確認しません。
+行にパディングのない密な HW または HWC を使います。1 チャネルまたは 3 チャネルの `uint8` 画像か、`float32` テンソルを渡してください。元の配列形状だけではレイアウトが決まらない場合は、レイアウトを指定した `Tensor` を渡してください。検証で CHW を転置することはありません。画像入力では、上の例のように `payload_type` を `Image` に設定してください。`Auto` のままだと、画像形式を持たない配列はテンソルとして読み込まれます。`InputOptions.format` を明示した画像入力では、画像形式を宣言した `Tensor` は `run()` と同じくその形式と一致している必要があり、一致しない場合は `NeatError` になります。互換性のある CPU ストレージをバインディングでコピーせず参照できますが、ネイティブの検証ではプリロール用に入力を一時領域へ移す場合があります。`parse_launch=False` のレポートは構造の検査結果のみを示し、実際に入力を受け入れられることは確認しません。
 
 ## グラフの作成
 
