@@ -458,7 +458,7 @@ void roi_pose_seg_known_point() {
                                        std::to_string(axis) + " is " + std::to_string(got[axis]) +
                                        ", expected " + std::to_string(expected));
           }
-          if (std::abs(got[2] - keypoint_confidence(slot)) > 1e-5f)
+          if (!std::isfinite(got[2]) || std::abs(got[2] - keypoint_confidence(slot)) > 1e-5f)
             throw std::runtime_error(where + "keypoint " + std::to_string(slot) +
                                      " confidence changed to " + std::to_string(got[2]));
         }
