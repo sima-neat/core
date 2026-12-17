@@ -150,21 +150,45 @@ auto dequant_parameter_getter(std::optional<Value> DequantOptions::*scalar,
   };
 }
 
+// A Python value that does not fit the C++ type is an option error, like a value out of range.
 template <typename Value>
-auto dequant_parameter_setter(std::optional<Value> DequantOptions::*scalar,
+Value dequant_parameter_value(const char* parameter, nb::handle item, const std::string* output) {
+  Value value{};
+  if (nb::try_cast(nb::borrow(item), value)) {
+    return value;
+  }
+  const char* expected = std::is_same_v<Value, double>
+                             ? "a number usable in FP32; supply a finite positive multiplier"
+                             : "an integer in [-128, 127]; supply an INT8 zero point";
+  simaai::neat::pipeline_internal::error_util::throw_session_error(
+      simaai::neat::error_codes::kOptionOutOfRange,
+      std::string("Dequant: ") + parameter + " value " + nb::repr(item).c_str() +
+          (output ? " for output '" + *output + "'" : std::string()) + " is not " + expected +
+          ".");
+}
+
+template <typename Value>
+auto dequant_parameter_setter(const char* parameter, std::optional<Value> DequantOptions::*scalar,
                               std::map<std::string, Value> DequantOptions::*named) {
-  return [scalar, named](DequantOptions& options, nb::object value) {
+  return [parameter, scalar, named](DequantOptions& options, nb::object value) {
     using Map = std::map<std::string, Value>;
     std::optional<Value> number;
     Map entries;
     if (nb::isinstance<nb::dict>(value)) {
       for (auto [key, item] : nb::borrow<nb::dict>(value)) {
-        entries.emplace(nb::cast<std::string>(key), nb::cast<Value>(item));
+        std::string name;
+        if (!nb::try_cast(nb::borrow(key), name)) {
+          simaai::neat::pipeline_internal::error_util::throw_session_error(
+              simaai::neat::error_codes::kOptionOutOfRange,
+              std::string("Dequant: ") + parameter + " output name " + nb::repr(key).c_str() +
+                  " is not a string; use the tensor's route.name.");
+        }
+        entries.emplace(name, dequant_parameter_value<Value>(parameter, item, &name));
       }
     } else if (nb::isinstance<Map>(value)) {
       entries = nb::cast<const Map&>(value);
     } else if (!value.is_none()) {
-      number = nb::cast<Value>(value);
+      number = dequant_parameter_value<Value>(parameter, value, nullptr);
     }
     options.*scalar = number;
     options.*named = std::move(entries);
@@ -4501,7 +4525,7 @@ NB_MODULE(_pyneat_core, m) {
               "q_scale",
               dequant_parameter_getter(&DequantOptions::q_scale,
                                        &DequantOptions::q_scale_by_output),
-              dequant_parameter_setter(&DequantOptions::q_scale,
+              dequant_parameter_setter("q_scale", &DequantOptions::q_scale,
                                        &DequantOptions::q_scale_by_output),
               nb::for_setter("value"_a.none()),
               "Positive multiplier: (input - q_zp) / q_scale. For a model-bound node, "
@@ -4510,7 +4534,8 @@ NB_MODULE(_pyneat_core, m) {
           .def_prop_rw(
               "q_zp",
               dequant_parameter_getter(&DequantOptions::q_zp, &DequantOptions::q_zp_by_output),
-              dequant_parameter_setter(&DequantOptions::q_zp, &DequantOptions::q_zp_by_output),
+              dequant_parameter_setter("q_zp", &DequantOptions::q_zp,
+                                       &DequantOptions::q_zp_by_output),
               nb::for_setter("value"_a.none()),
               "INT8 zero point. For a model-bound node, use an integer for every output, "
               "a mapping by tensor route name, or None to use the model's values; None reads "

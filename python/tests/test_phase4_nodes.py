@@ -265,6 +265,27 @@ def test_dequant_options_from_model():
   assert error.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
 
 
+def test_dequant_option_values_that_do_not_convert():
+  import pytest
+
+  opt = pyneat.DequantOptions()
+  opt.q_scale = {"out": 0.25}
+  opt.q_zp = 3
+  for parameter, value, expected in (
+      ("q_zp", 2**70, "q_zp value 1180591620717411303424 is not"),
+      ("q_zp", {"out": 2**70}, "q_zp value 1180591620717411303424 for output 'out' is not"),
+      ("q_zp", "x", "q_zp value 'x' is not"),
+      ("q_zp", {3: 0}, "q_zp output name 3 is not a string"),
+      ("q_scale", {"out": "x"}, "q_scale value 'x' for output 'out' is not"),
+  ):
+    with pytest.raises(pyneat.NeatError) as error:
+      setattr(opt, parameter, value)
+    assert error.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
+    assert expected in str(error.value)
+    # A refused edit keeps the previous value.
+    assert len(opt.q_scale) == 1 and opt.q_scale["out"] == 0.25 and opt.q_zp == 3
+
+
 def test_cvu_atom_from_model_constructors_registered():
   # The optional atoms may be absent from this model's route. When admitted, the model supplies
   # the options needed for the node factory.
