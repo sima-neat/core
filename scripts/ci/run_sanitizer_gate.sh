@@ -157,9 +157,11 @@ if [[ "${SKIP_BUILD}" == "1" ]]; then
       echo "[sanitizer-gate] setup failure: no CTestTestfile.cmake under ${EXTRAS_LIB_DIR}." >&2
       exit 1
     fi
+    # Escape the replacement, so an install path may contain & or |.
+    sed_escape() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
     sed -E -i \
-      -e "s|/[^\"[:space:]]*/build/tests/|${TEST_DIR}/|g" \
-      -e "s|/[^\"[:space:]]*/build/tutorials/|${EXTRAS_LIB_DIR}/tutorials/|g" \
+      -e "s|/[^\"[:space:]]*/build/tests/|$(sed_escape "${TEST_DIR}")/|g" \
+      -e "s|/[^\"[:space:]]*/build/tutorials/|$(sed_escape "${EXTRAS_LIB_DIR}")/tutorials/|g" \
       "${REBASE_FILES[@]}"
     if grep -nE '/build/(tests|tutorials)/' "${REBASE_FILES[@]}" >&2; then
       echo "[sanitizer-gate] setup failure: build-tree paths remain in the installed CTest files above." >&2
@@ -205,11 +207,11 @@ ctest --test-dir "${TEST_DIR}" --output-on-failure --no-tests=error -R "${regex}
   --output-junit "${JUNIT}" || ctest_rc=$?
 if [[ ! -s "${JUNIT}" ]]; then
   echo "[sanitizer-gate] setup failure: CTest exited ${ctest_rc} without writing ${JUNIT}." >&2
-  exit 1
+  exit "$(( ctest_rc == 0 ? 1 : ctest_rc ))"
 fi
 
 # Name each test that did not pass: sanitizer report, functional failure or not run.
-python3 - "${JUNIT}" <<'PYCLASSIFY'
+if ! python3 - "${JUNIT}" <<'PYCLASSIFY'
 import sys
 import xml.etree.ElementTree as ET
 
@@ -226,6 +228,10 @@ for case in ET.parse(sys.argv[1]).getroot().iter('testcase'):
         kind = 'functional failure'
     print(f"[sanitizer-gate] {kind}: {case.get('name')} (status {case.get('status')})")
 PYCLASSIFY
+then
+  echo "[sanitizer-gate] setup failure: ${JUNIT} is not readable JUnit." >&2
+  # The result check below refuses it when CTest itself exited 0.
+fi
 
 if [[ "${ctest_rc}" -ne 0 ]]; then
   echo "[sanitizer-gate] ${MODE}: CTest exited ${ctest_rc}." >&2

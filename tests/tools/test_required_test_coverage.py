@@ -652,6 +652,8 @@ if '--show-only=json-v1' in args:
     print(json.dumps({'tests': [{'name': name} for name in names]}))
     raise SystemExit(0)
 result = os.environ['FIXTURE_RESULT']
+if result == 'nojunit':
+    raise SystemExit(8)
 cases = []
 for index, name in enumerate(names):
     if index or result == 'pass':
@@ -662,12 +664,12 @@ for index, name in enumerate(names):
         text = 'WARNING: ThreadSanitizer: data race' if result == 'sanitizer' else 'expected 2, got 3'
         cases.append(f'<testcase name="{name}" status="fail"><failure/><system-out>{text}</system-out></testcase>')
 with open(args[args.index('--output-junit') + 1], 'w') as output:
-    output.write('<testsuite>' + ''.join(cases) + '</testsuite>')
-raise SystemExit(8 if result in ('sanitizer', 'functional') else 0)
+    output.write('<testsuite>' + ''.join(cases) + ('' if result == 'malformed' else '</testsuite>'))
+raise SystemExit(8 if result in ('sanitizer', 'functional', 'malformed') else 0)
 '''
 
 
-def run_sanitizer_gate(tmp_path, mode, result, test_dir_argument=None):
+def run_sanitizer_gate(tmp_path, mode, result, test_dir_argument=None, extras='extras'):
     # A copy of the gate and its verifier, so the per-mode JUnit file lands in tmp_path.
     for relative in ('scripts/ci/run_sanitizer_gate.sh', 'tools/ci/verify_ctest_exact_selection.py',
                      'tools/ci/check_test_coverage.py'):
@@ -676,7 +678,7 @@ def run_sanitizer_gate(tmp_path, mode, result, test_dir_argument=None):
     (tmp_path / 'bin').mkdir()
     (tmp_path / 'bin/ctest').write_text(f'#!{sys.executable}\n' + FAKE_CTEST)
     (tmp_path / 'bin/ctest').chmod(0o755)
-    tests = tmp_path.resolve() / 'extras/lib/sima-neat/tests'
+    tests = tmp_path.resolve() / extras / 'lib/sima-neat/tests'
     tests.mkdir(parents=True)
     (tests / 'CTestTestfile.cmake').write_text('add_test(t "/runner/core/build/tests/unit_builder_test")\n')
     completed = subprocess.run(
@@ -707,6 +709,22 @@ def test_sanitizer_gate_accepts_only_every_selected_test_passed(tmp_path, mode, 
         kind = 'sanitizer report' if result == 'sanitizer' else 'functional failure'
         assert f'[sanitizer-gate] {kind}: ' in output
         assert f'[sanitizer-gate] {mode}: CTest exited 8.' in output
+
+
+@pytest.mark.parametrize('result', ['nojunit', 'malformed'])
+def test_sanitizer_gate_returns_ctest_status_without_readable_results(tmp_path, result):
+    completed, output = run_sanitizer_gate(tmp_path, 'tsan', result)
+    assert completed.returncode == 8, output
+    if result == 'nojunit':
+        assert 'setup failure: CTest exited 8 without writing' in output
+    else:
+        assert 'is not readable JUnit' in output
+        assert '[sanitizer-gate] tsan: CTest exited 8.' in output
+
+
+def test_sanitizer_gate_rebases_an_install_path_with_sed_metacharacters(tmp_path):
+    completed, output = run_sanitizer_gate(tmp_path, 'tsan', 'pass', extras='a&b|c')
+    assert completed.returncode == 0, output
 
 
 @pytest.mark.parametrize('test_dir', ['extras/lib/sima-neat/tests', 'extras/lib/sima-neat/tests/'])
