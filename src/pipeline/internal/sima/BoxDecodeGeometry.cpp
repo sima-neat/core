@@ -16,13 +16,28 @@ bool boxdecode_pads_off_center(std::int64_t left, std::int64_t right, std::int64
                                std::int64_t bottom) {
   return std::abs(left - right) > 1 || std::abs(top - bottom) > 1;
 }
-bool boxdecode_identity_absent(const std::array<double, 6>& matrix, int original_width,
-                               int original_height, const std::array<std::int64_t, 4>& placed,
-                               bool fallback_permitted) {
-  if (matrix != std::array<double, 6>{1., 0., 0., 0., 1., 0.} ||
-      placed == std::array<std::int64_t, 4>{0, 0, original_width, original_height})
-    return false;
-  return (placed[2] > 0 && placed[3] > 0) || fallback_permitted;
+std::string_view boxdecode_resize_token(ResizeMode mode) {
+  return mode == ResizeMode::Stretch ? "stretch" : mode == ResizeMode::Crop ? "crop" : "letterbox";
+}
+BoxDecodeMapping boxdecode_mapping(const std::array<double, 6>& matrix,
+                                   const BoxDecodePlacement& source, bool whole_frame_permitted) {
+  const bool crop = source.resize == "crop";
+  const auto placed =
+      crop ? std::array<std::int64_t, 4>{0, 0, source.canvas_width, source.canvas_height}
+           : source.placed;
+  const bool placed_known = placed[2] > 0 && placed[3] > 0;
+  const bool contradicted_identity =
+      source.whole_source && matrix == std::array<double, 6>{1., 0., 0., 0., 1., 0.} &&
+      placed != std::array<std::int64_t, 4>{0, 0, source.original_width, source.original_height} &&
+      (placed_known || whole_frame_permitted);
+  if (std::any_of(matrix.begin(), matrix.end(), [](double value) { return value != 0.; }) &&
+      !contradicted_identity)
+    return BoxDecodeMapping::Affine;
+  const bool off_center =
+      source.resize == "letterbox" && placed_known &&
+      boxdecode_pads_off_center(placed[0], source.canvas_width - placed[0] - placed[2], placed[1],
+                                source.canvas_height - placed[1] - placed[3]);
+  return crop || off_center ? BoxDecodeMapping::Refused : BoxDecodeMapping::WholeFrame;
 }
 namespace {
 namespace rt = ::simaai::scheduler::client;
@@ -50,9 +65,6 @@ struct Geometry {
 // A published affine differing from the whole-image mapping by up to this many model
 // pixels still describes a full frame (preprocess rounds the placed extent).
 constexpr double kFullFrameTolerance = 1.5;
-bool affine_published(const std::array<double, 6>& matrix) {
-  return std::any_of(matrix.begin(), matrix.end(), [](double value) { return value != 0.; });
-}
 constexpr std::array affine_matrix_names{"preproc_affine_m00", "preproc_affine_m01",
                                          "preproc_affine_m02", "preproc_affine_m10",
                                          "preproc_affine_m11", "preproc_affine_m12"};
@@ -102,31 +114,16 @@ struct Published {
   std::optional<std::array<double, 6>> matrix;
   // A partial, mistyped or conflicting transform; reported only where a transform is needed.
   const char* affine_error = nullptr;
-  // The frame has no ROI, list, crop or window field: a default identity affine then names no crop.
-  bool plain = false;
+  // The frame has no ROI, list or window field, and its source rectangle (if any) is the image.
+  bool whole_source = false;
   // The source rectangle Preproc published, when it published one.
   std::optional<std::array<std::int64_t, 4>> source_rect;
   // ROI-list state: slot capacity and valid ROIs, when the frame is a list.
   std::optional<std::int64_t> capacity, valid_rois;
 };
-// One rule for absent, valid and malformed transforms. An all-zero matrix is the compact form of
-// "no affine published"; facts that carry only dimensions serialize a default identity instead,
-// which boxdecode_identity_absent() tells from a real one (a 640x360 frame at (0, 0) on 640x640).
-enum class AffineState { Absent, Present, Malformed };
-AffineState classify_affine(const Published& frame, const Geometry& geometry,
-                            bool fallback_permitted) {
-  if (frame.affine_error)
-    return AffineState::Malformed;
-  if (!frame.matrix || !affine_published(*frame.matrix))
-    return AffineState::Absent;
-  if (frame.plain && boxdecode_identity_absent(*frame.matrix, geometry.width, geometry.height,
-                                               geometry.placed, fallback_permitted))
-    return AffineState::Absent;
-  return AffineState::Present;
-}
 // A frame preprocessed from an ROI list, a crop or a window of the source: its affine does not map
 // the scaled image onto the whole original image. Only profiles that cannot take the transform ask.
-bool partial_frame(const Published& frame, const Geometry& geometry, AffineState state) {
+bool partial_frame(const Published& frame, const Geometry& geometry, bool affine) {
   if (geometry.roi_ambiguous || geometry.resize == "crop")
     return true;
   // The published rectangle is exact; the rounding tolerance serves frames only the affine
@@ -134,8 +131,8 @@ bool partial_frame(const Published& frame, const Geometry& geometry, AffineState
   if (frame.source_rect &&
       *frame.source_rect != std::array<std::int64_t, 4>{0, 0, geometry.width, geometry.height})
     return true;
-  return state == AffineState::Present && geometry.width > 0 && geometry.height > 0 &&
-         geometry.placed[2] > 0 && geometry.placed[3] > 0 &&
+  return affine && geometry.width > 0 && geometry.height > 0 && geometry.placed[2] > 0 &&
+         geometry.placed[3] > 0 &&
          !boxdecode_affine_covers_image(*frame.matrix, geometry.width, geometry.height,
                                         geometry.placed, kFullFrameTolerance);
 }
@@ -144,22 +141,24 @@ std::optional<rt::Error> interpret(const Published& frame, Geometry& geometry,
   geometry.roi_ambiguous =
       geometry.roi_list && (!frame.capacity || *frame.capacity != 1 || !frame.valid_rois);
   geometry.roi_empty = geometry.roi_list && !geometry.roi_ambiguous && *frame.valid_rois != 1;
-  const auto state = classify_affine(frame, geometry, options.frame_affine_optional);
   geometry.affine = frame.matrix;
-  // A top-left letterbox can cover the entire image but still need a different translation.
-  const auto& placed = geometry.placed;
-  const bool off_center =
-      (options.full_frame_only || state == AffineState::Absent) &&
-      (geometry.resize.empty() ? options.resize == ResizeMode::Letterbox
-                               : geometry.resize == "letterbox") &&
-      placed[2] > 0 && placed[3] > 0 &&
-      boxdecode_pads_off_center(placed[0], geometry.canvas_width - placed[0] - placed[2], placed[1],
-                                geometry.canvas_height - placed[1] - placed[3]);
+  const BoxDecodePlacement placement{
+      geometry.width,
+      geometry.height,
+      geometry.resize.empty() ? boxdecode_resize_token(options.resize) : geometry.resize,
+      geometry.canvas_width,
+      geometry.canvas_height,
+      geometry.placed,
+      frame.whole_source};
+  const auto matrix = frame.matrix.value_or(std::array<double, 6>{});
+  // A decoder without the transform maps every frame as a whole, centered one.
   if (options.full_frame_only)
-    geometry.partial = off_center || geometry.roi_empty ||
-                       partial_frame(frame, geometry, classify_affine(frame, geometry, true));
+    geometry.partial =
+        geometry.roi_empty || boxdecode_mapping({}, placement, true) == BoxDecodeMapping::Refused ||
+        partial_frame(frame, geometry,
+                      boxdecode_mapping(matrix, placement, true) == BoxDecodeMapping::Affine);
   // Contradicting affine fields are an error for every reader, not only for those that map boxes.
-  if (state == AffineState::Malformed)
+  if (frame.affine_error)
     return invalid(frame.affine_error);
   if (!options.complete_geometry)
     return std::nullopt;
@@ -167,15 +166,18 @@ std::optional<rt::Error> interpret(const Published& frame, Geometry& geometry,
     return ambiguous_roi_list();
   if (geometry.roi_empty)
     return empty_roi_list();
-  // Only genuinely dimensions-only frames take the recipe's fallback; a published partial ROI
+  const auto mapping = boxdecode_mapping(matrix, placement, options.frame_affine_optional);
+  if (mapping == BoxDecodeMapping::Refused)
+    return invalid(placement.resize == "crop"
+                       ? "crop decoding requires the actual model-to-original affine"
+                       : "SimaBoxDecode: off-center letterbox has no model-to-original "
+                         "transform; publish the frame affine or center the letterbox");
+  // Only genuinely dimensions-only frames take the whole-frame mapping; a published partial ROI
   // without a usable transform has none to fall back to.
-  if (off_center && state == AffineState::Absent)
-    return invalid("SimaBoxDecode: off-center letterbox has no model-to-original transform; "
-                   "publish the frame affine or center the letterbox");
-  if (state == AffineState::Absent && frame.source_rect &&
+  if (mapping == BoxDecodeMapping::WholeFrame && frame.source_rect &&
       *frame.source_rect != std::array<std::int64_t, 4>{0, 0, geometry.width, geometry.height})
     return invalid("an ROI frame published no usable model-to-original transform");
-  if (state == AffineState::Present) {
+  if (mapping == BoxDecodeMapping::Affine) {
     auto transform = checked_transform(*frame.matrix, options.uniform_transform_required, geometry);
     if (const auto* error = std::get_if<rt::Error>(&transform))
       return *error;
@@ -215,10 +217,10 @@ rt::Result<Geometry> read_geometry(GstBuffer* buffer, const BoxDecodeGeometryOpt
       published.capacity = facts->capacity;
       published.valid_rois = std::int64_t(facts->counts[1]);
     }
-    published.plain = !facts->has_roi && !facts->roi_list && facts->resize_mode != "crop" &&
-                      (!published.source_rect ||
-                       *published.source_rect ==
-                           std::array<std::int64_t, 4>{0, 0, geometry.width, geometry.height});
+    published.whole_source = !facts->has_roi && !facts->roi_list &&
+                             (!published.source_rect ||
+                              *published.source_rect == std::array<std::int64_t, 4>{
+                                                            0, 0, geometry.width, geometry.height});
     if (auto failure = interpret(published, geometry, options))
       return *failure;
     return geometry;
@@ -296,9 +298,9 @@ rt::Result<Geometry> read_geometry(GstBuffer* buffer, const BoxDecodeGeometryOpt
   {
     gboolean roi = FALSE;
     gst_structure_get_boolean(meta, "preproc_roi_enable", &roi);
-    published.plain =
-        !roi && !geometry.roi_list && !gst_structure_has_field(meta, "preproc_roi_rects") &&
-        !gst_structure_has_field(meta, "preproc_roi_count") && geometry.resize != "crop";
+    published.whole_source = !roi && !geometry.roi_list &&
+                             !gst_structure_has_field(meta, "preproc_roi_rects") &&
+                             !gst_structure_has_field(meta, "preproc_roi_count");
     int x = 0, y = 0, w = 0, h = 0;
     if (roi && gst_structure_get_int(meta, "preproc_roi_x", &x) &&
         gst_structure_get_int(meta, "preproc_roi_y", &y) &&
@@ -432,10 +434,7 @@ void attach_boxdecode_geometry_resolver(KernelStageRecipe& recipe, std::size_t m
                   "letterbox without a model-to-original transform; preprocess the whole "
                   "frame with centered placement")
                      .c_str());
-           const std::string_view expected_resize =
-               options.resize == ResizeMode::Stretch ? "stretch"
-               : options.resize == ResizeMode::Crop  ? "crop"
-                                                     : "letterbox";
+           const auto expected_resize = boxdecode_resize_token(options.resize);
            if (require_resize_metadata && selected.resize.empty())
              return invalid("required resize-mode metadata is missing");
            if (!selected.resize.empty() && selected.resize != expected_resize)
@@ -453,9 +452,8 @@ void attach_boxdecode_geometry_resolver(KernelStageRecipe& recipe, std::size_t m
                  (!found_transform_authority || !selected.transform))
                return invalid(
                    "source-driven complete geometry requires per-frame preprocess affine");
-             if (!found_transform_authority)
-               selected.transform =
-                   options.frame_affine_optional ? std::nullopt : options.model_to_original;
+             // The cold seed only prepared the kernel: a frame without geometry of its own takes
+             // the whole-frame mapping (or is refused below), never the seed's affine.
              if (override_conflict)
                selected.transform = std::nullopt;
              if (options.uniform_transform_required &&

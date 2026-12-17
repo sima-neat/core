@@ -264,6 +264,7 @@ void geometry(bool crop = false) {
 // Placement is derived from published pads (or the Preproc policy before the
 // first frame), never from tensor shapes. One odd pixel is centering remainder.
 void letterbox_placement() {
+  constexpr auto Letterbox = simaai::neat::ResizeMode::Letterbox;
   simaai::neat::PreprocessRuntimeMeta facts;
   facts.resize_mode = "letterbox";
   facts.original_width = 1280;
@@ -271,43 +272,51 @@ void letterbox_placement() {
   facts.scaled_width = 1024;
   facts.scaled_height = 576;
   facts.pad_top = facts.pad_bottom = 224;
-  require(!core::boxdecode_letterbox_is_off_center(&facts, nullptr),
+  require(!core::boxdecode_letterbox_is_off_center(&facts, Letterbox, nullptr),
           "centered letterbox reported as off-center");
   facts.pad_top = 0;
   facts.pad_bottom = 448;
-  require(core::boxdecode_letterbox_is_off_center(&facts, nullptr),
+  require(core::boxdecode_letterbox_is_off_center(&facts, Letterbox, nullptr),
           "SAM top-left letterbox (pad_bottom 448) was not detected");
   facts.pad_top = 1;
   facts.pad_bottom = 0;
-  require(!core::boxdecode_letterbox_is_off_center(&facts, nullptr),
+  require(!core::boxdecode_letterbox_is_off_center(&facts, Letterbox, nullptr),
           "one-pixel centering remainder must stay centered");
   facts.pad_top = facts.pad_bottom = 0;
   facts.pad_left = 0;
   facts.pad_right = 2;
-  require(core::boxdecode_letterbox_is_off_center(&facts, nullptr),
+  require(core::boxdecode_letterbox_is_off_center(&facts, Letterbox, nullptr),
           "horizontal off-center placement was not detected");
+  // Pads without a resize mode are read with the decoder's.
+  facts.resize_mode.clear();
+  require(core::boxdecode_letterbox_is_off_center(&facts, Letterbox, nullptr),
+          "off-center pads without a resize mode under a Letterbox decoder were not detected");
+  require(
+      !core::boxdecode_letterbox_is_off_center(&facts, simaai::neat::ResizeMode::Stretch, nullptr),
+      "pads without a resize mode under a Stretch decoder reported as off-center");
   facts.resize_mode = "stretch";
-  require(!core::boxdecode_letterbox_is_off_center(&facts, nullptr), "stretch has no placement");
+  require(!core::boxdecode_letterbox_is_off_center(&facts, Letterbox, nullptr),
+          "stretch has no placement");
   core::ProcessCvuStagePayload policy;
   policy.aspect_ratio = 1;
   for (const char* padding : {"TOPLEFT", "topleft", "TopRight", "BOTTOMLEFT", "bottomright"}) {
     policy.padding_type = padding;
-    require(core::boxdecode_letterbox_is_off_center(nullptr, &policy),
+    require(core::boxdecode_letterbox_is_off_center(nullptr, Letterbox, &policy),
             "Preproc corner placement was not detected");
   }
   for (const char* padding : {"CENTER", "NONE", ""}) {
     policy.padding_type = padding;
-    require(!core::boxdecode_letterbox_is_off_center(nullptr, &policy),
+    require(!core::boxdecode_letterbox_is_off_center(nullptr, Letterbox, &policy),
             "centered or crop Preproc policy reported as off-center");
   }
   policy.padding_type = "TOPLEFT";
   policy.aspect_ratio = 0;
-  require(!core::boxdecode_letterbox_is_off_center(nullptr, &policy),
+  require(!core::boxdecode_letterbox_is_off_center(nullptr, Letterbox, &policy),
           "a stretch Preproc policy has no placement");
   policy.aspect_ratio = 1;
   facts.resize_mode = "letterbox";
   facts.pad_left = facts.pad_right = 0;
-  require(!core::boxdecode_letterbox_is_off_center(&facts, &policy),
+  require(!core::boxdecode_letterbox_is_off_center(&facts, Letterbox, &policy),
           "published facts must take precedence over the Preproc policy");
 }
 // Segment Anything geometry comes only from published preprocess facts: a
