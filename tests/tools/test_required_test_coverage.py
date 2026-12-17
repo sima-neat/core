@@ -492,7 +492,7 @@ def exact_lane_regexes():
     source = (ROOT / '.github/workflows/test-stress-nightly.yml').read_text()
     for variable, regex in re.findall(r"(?m)^\s*([A-Z_]*REGEX)='([^'\n]*)'$", source):
         lanes['test-stress-nightly:' + variable] = regex
-    assert len(lanes) == 3
+    assert len(lanes) == 4
     return lanes
 
 
@@ -562,6 +562,42 @@ def test_exact_lane_gate_precedes_each_execution_and_preserves_scope():
     assert 'exit 0' not in run
     text = (ROOT / '.github/workflows/test-stress-nightly.yml').read_text()
     assert 'STRESS_REGEX' not in text and 'stress_iters' not in text
+
+
+def stress_gate_lists():
+    import re
+    steps = yaml.safe_load((ROOT / '.github/workflows/test-stress-nightly.yml').read_text())['jobs']['stress-gate']['steps']
+    job = '\n'.join(step.get('run', '') for step in steps)
+    lists = dict(re.findall(r"(?m)^\s*([A-Z_]+_REGEX)='([^'\n]*)'$", job))
+    return job, {name: exact_selection.expected_ids(lists[name]) for name in ('SINGLE_PASS_REGEX', 'REPEAT_REGEX')}
+
+
+def cmake_registered_test_ids():
+    import re
+    cmake = (ROOT / 'tests/CMakeLists.txt').read_text()
+    names = set(re.findall(r'simaneat_add_test\(NAME\s+([A-Za-z0-9_]+)', cmake))
+    for block in re.findall(r'(?ms)^set\([A-Z0-9_]+_TESTS\n(.*?)^\)', cmake):
+        names.update(block.split())
+    return names
+
+
+def test_single_pass_and_repeat_ids_are_disjoint_and_registered():
+    # Push CI selects by label, so only this job notices when a registration drops out of the package.
+    _, lists = stress_gate_lists()
+    single, repeat = lists['SINGLE_PASS_REGEX'], lists['REPEAT_REGEX']
+    assert sorted(set(single) & set(repeat)) == []
+    registered = cmake_registered_test_ids()
+    assert [name for name in single + repeat if name not in registered] == []
+
+
+def test_single_pass_registration_check_runs_once_before_the_repeat():
+    job, _ = stress_gate_lists()
+    check = 'python3 tools/ci/verify_ctest_exact_selection.py --test-dir "${TEST_DIR}" --regex "${SINGLE_PASS_REGEX}"'
+    repeat = 'ctest --test-dir "${TEST_DIR}" --output-on-failure --repeat'
+    assert job.count(check) == 1 and job.count(repeat) == 1
+    # Collection only: the single-pass IDs are never handed to ctest.
+    assert check + ' --junit' not in job and '-R "${SINGLE_PASS_REGEX}"' not in job
+    assert job.index(check) < job.index(repeat)
 
 
 def repeat_step_run():
