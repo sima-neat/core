@@ -675,9 +675,11 @@ public:
   /**
    * @brief Push a batch of samples with their metadata.
    *
-   * A Bundle passed directly supplies its fields as separate batch entries. To send a
-   * Bundle as one event to a compatible ingress, use `Sample batch; batch.push_back(bundle);`
-   * and push `batch`. `Sample{bundle}` copies the Bundle; it does not wrap it.
+   * A Bundle passed directly supplies its fields as batch entries. An ordinary input receives
+   * them separately; a multi-input model can consume them together, in `input_specs()` order,
+   * for one inference. To send a Bundle as one event to a compatible ingress, use
+   * `Sample batch; batch.push_back(bundle);` and push `batch`. `Sample{bundle}` copies the
+   * Bundle; it does not wrap it.
    *
    * A batch can be partially accepted. Submit one entry per call to retry individual inputs,
    * and account for the input overflow policy when using `try_push()`.

@@ -263,7 +263,7 @@ For a `TensorSet`, read the list once with `tensors = sample.tensors`. Edit the 
 
 Use `TensorSet` when downstream code should treat the tensors as one result. Use `Bundle` when downstream code should route or inspect fields separately. If you mix those up, the bytes may still move, but the meaning gets mugged in an alley.
 
-For a named asynchronous input that accepts bundles, put the `Bundle` in a batch of one. Passing it directly in C++ submits each field separately. Set `stream_id` and `frame_id` on the inner bundle so the IDs and named fields are submitted together. If `push` returns `false`, do not wait for a result from that submission.
+For a named asynchronous input that accepts bundles, put the `Bundle` in a batch of one. Passing it directly in C++ exposes its fields as batch entries. An ordinary input receives those entries separately. A multi-input model can consume them together in `input_specs()` order for one inference. Set `stream_id` and `frame_id` on the inner bundle so the IDs and named fields are submitted together. If `push` returns `false`, do not wait for a result from that submission.
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
