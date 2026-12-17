@@ -107,8 +107,10 @@ void clear_graph_output_loan_stall(runtime::RunCore& core, simaai::neat::graph::
 constexpr auto kPullWaitPollQuantum = std::chrono::milliseconds(50);
 constexpr auto kPullErrorSettleTimeout = std::chrono::milliseconds(250);
 
-// Sleeps one retry quantum, cut to the time left; false once the deadline has passed.
-bool pause_before_retry(const std::optional<std::chrono::steady_clock::time_point>& deadline) {
+} // namespace
+
+bool runtime::pause_before_retry(
+    const std::optional<std::chrono::steady_clock::time_point>& deadline) {
   if (!deadline.has_value()) {
     std::this_thread::sleep_for(kPullWaitPollQuantum);
     return true;
@@ -122,6 +124,8 @@ bool pause_before_retry(const std::optional<std::chrono::steady_clock::time_poin
   return true;
 }
 
+namespace {
+
 PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
                                               simaai::neat::graph::NodeId node_id, int timeout_ms,
                                               std::string_view where, Sample& out, PullError* err) {
@@ -132,17 +136,11 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
   }
 
   for (;;) {
-    int wait_ms = timeout_ms;
-    if (deadline.has_value()) {
-      const auto now = std::chrono::steady_clock::now();
-      if (now >= *deadline) {
-        pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull,
-                                                      label + ": timeout waiting for graph output");
-        return PullStatus::Timeout;
-      }
-      wait_ms = runtime::timeout_ms_until(*deadline, now);
-    }
-
+    // Once the deadline has passed, one more look without waiting: a loan freed during the last
+    // pause still delivers the frame.
+    const int wait_ms = deadline.has_value()
+                            ? runtime::timeout_ms_until(*deadline, std::chrono::steady_clock::now())
+                            : timeout_ms;
     auto queued = core.graph_pull_msg_with_restore_reservation(node_id, wait_ms);
     if (!queued.has_value()) {
       if (const std::optional<PullError> typed = core.graph_last_error_detail();
@@ -170,8 +168,9 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
         }
         return PullStatus::Closed;
       }
-      // A closed sink may still get a reserved frame back; wait for that within the budget.
-      if (timeout_ms != 0 && pause_before_retry(deadline)) {
+      // The queue waits for a reserved frame itself; this retries a wait that ended early, such
+      // as one for an output that is not built yet.
+      if (timeout_ms != 0 && runtime::pause_before_retry(deadline)) {
         continue;
       }
       pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull,
@@ -219,7 +218,7 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
       return PullStatus::Error;
     }
     warn_if_graph_output_loan_stalled(core, node_id, message);
-    if (timeout_ms == 0 || !pause_before_retry(deadline)) {
+    if (timeout_ms == 0 || !runtime::pause_before_retry(deadline)) {
       pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull, message);
       return PullStatus::Timeout;
     }

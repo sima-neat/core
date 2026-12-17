@@ -298,9 +298,11 @@ void close_keeps_reserved_frame() {
   auto reserved = run.core->graph_pull_msg_with_restore_reservation(kDirectSink, 0);
   require(reserved.has_value(), "Could not reserve the queued frame");
   run.sink->close();
+  std::atomic<bool> started{false};
   auto waiting = std::async(std::launch::async, [&] {
     Sample sample;
     PullError error;
+    started = true;
     const auto status = run.pull(-1, sample, error);
     return std::pair{status, sample.frame_id};
   });
@@ -310,9 +312,9 @@ void close_keeps_reserved_frame() {
       (void)run.core->graph_release_sink_restore_reservation(kDirectSink);
     }
   }};
-  // A second empty pop of the closed queue shows the pull waited while the frame was reserved.
-  wait_for_queue([&] { return run.sink->stats().pop_closed_empty_count >= 2U; },
-                 "The unbounded pull did not wait for the reserved frame");
+  // A pull that started before the frame was put back must still deliver it.
+  wait_for_queue([&] { return started.load(); }, "The unbounded pull never started");
+  std::this_thread::sleep_for(20ms);
   settled = run.core->graph_restore_reserved_sink_front(kDirectSink, std::move(*reserved));
   require(settled, "A reserved frame could not be put back after the output closed");
   const auto [status, frame_id] = waiting.get();
@@ -321,35 +323,60 @@ void close_keeps_reserved_frame() {
   run.require_closed();
 }
 
-// A finite pull waits for a reserved frame too while its budget lasts; the budget is wide.
-void close_keeps_reserved_frame_for_finite_pull() {
-  const DirectSinkRun run;
-  run.enqueue(44);
-  auto reserved = run.core->graph_pull_msg_with_restore_reservation(kDirectSink, 0);
-  require(reserved.has_value(), "Could not reserve the queued frame");
-  run.sink->close();
-  auto waiting = std::async(std::launch::async, [&] {
-    Sample sample;
-    PullError error;
-    const auto status = run.pull(10000, sample, error);
-    return std::pair{status, sample.frame_id};
-  });
-  bool settled = false;
-  const ScopeExit settle{[&] {
-    if (!settled) {
-      (void)run.core->graph_release_sink_restore_reservation(kDirectSink);
+// A finite pull on a closed output waits for a frame that another pull has reserved. The budget
+// is shorter than one retry pause, and the reservation is settled while the pull waits. A board
+// under load can settle it after the deadline, which proves nothing, so that attempt is repeated.
+template <class Settle, class Check>
+void settle_reservation_during_short_pull(Settle&& settle, Check&& check) {
+  constexpr auto kBudget = 45ms;
+  for (int attempt = 0; attempt < 20; ++attempt) {
+    const DirectSinkRun run;
+    run.enqueue(44);
+    auto reserved = run.core->graph_pull_msg_with_restore_reservation(kDirectSink, 0);
+    require(reserved.has_value(), "Could not reserve the queued frame");
+    run.sink->close();
+    std::promise<Clock::time_point> started;
+    auto pull_started = started.get_future();
+    auto waiting = std::async(std::launch::async, [&] {
+      Sample sample;
+      PullError error;
+      started.set_value(Clock::now());
+      const auto status = run.pull(static_cast<int>(kBudget.count()), sample, error);
+      return std::pair{status, sample.frame_id};
+    });
+    const auto deadline = pull_started.get() + kBudget;
+    std::this_thread::sleep_for(10ms);
+    settle(run, std::move(*reserved));
+    const bool before_deadline = Clock::now() < deadline;
+    const auto [status, frame_id] = waiting.get();
+    if (before_deadline) {
+      check(run, status, frame_id);
+      return;
     }
-  }};
-  const auto returned = [&] { return waiting.wait_for(0s) == std::future_status::ready; };
-  wait_for_queue([&] { return run.sink->stats().pop_closed_empty_count >= 2U || returned(); },
-                 "The finite pull neither waited nor returned");
-  require(!returned(), "A finite pull returned while a reserved frame could still come back");
-  settled = run.core->graph_restore_reserved_sink_front(kDirectSink, std::move(*reserved));
-  require(settled, "A reserved frame could not be put back after the output closed");
-  const auto [status, frame_id] = waiting.get();
-  require(status == PullStatus::Ok && frame_id == 44,
-          "A finite pull did not deliver the reserved frame restored before its deadline");
-  run.require_closed();
+  }
+  throw std::runtime_error("The reservation was never settled before the pull's deadline");
+}
+
+void close_keeps_reserved_frame_for_short_pull() {
+  settle_reservation_during_short_pull(
+      [](const DirectSinkRun& run, runtime::RuntimeSinkQueueMsg&& reserved) {
+        require(run.core->graph_restore_reserved_sink_front(kDirectSink, std::move(reserved)),
+                "A reserved frame could not be put back after the output closed");
+      },
+      [](const DirectSinkRun& run, PullStatus status, std::int64_t frame_id) {
+        require(status == PullStatus::Ok && frame_id == 44,
+                "A finite pull missed a frame put back before its deadline");
+        run.require_closed();
+      });
+  settle_reservation_during_short_pull(
+      [](const DirectSinkRun& run, runtime::RuntimeSinkQueueMsg&&) {
+        require(run.core->graph_release_sink_restore_reservation(kDirectSink),
+                "The reservation could not be released");
+      },
+      [](const DirectSinkRun&, PullStatus status, std::int64_t) {
+        require(status == PullStatus::Closed,
+                "A finite pull missed the end of an output released before its deadline");
+      });
 }
 
 } // namespace
@@ -359,7 +386,7 @@ RUN_TEST("pull_timeout_regression_test", [] {
 
   close_after_miss_keeps_last_frame();
   close_keeps_reserved_frame();
-  close_keeps_reserved_frame_for_finite_pull();
+  close_keeps_reserved_frame_for_short_pull();
   remaining_budget_rounds_up();
   seedless_pull_respects_timeout();
   lazy_build_shares_pull_deadline();

@@ -1494,6 +1494,47 @@ void require_loan_stalled_wait_survives_close() {
           "the frame must be delivered exactly once before Closed");
 }
 
+// A loan freed during the pause before the deadline still delivers the frame. The budget is
+// shorter than one retry pause. A loan freed after the deadline on a loaded board proves
+// nothing, so that attempt is repeated.
+void require_loan_freed_before_deadline_delivers() {
+  using namespace simaai::neat;
+  constexpr auto kBudget = std::chrono::milliseconds(45);
+  for (int attempt = 0; attempt < 20; ++attempt) {
+    StalledDspOutput run;
+    run.enqueue(14);
+    std::promise<std::chrono::steady_clock::time_point> started;
+    auto pull_started = started.get_future();
+    auto waiting = std::async(std::launch::async, [&] {
+      Sample sample;
+      PullError error;
+      started.set_value(std::chrono::steady_clock::now());
+      const auto status = run.pull(static_cast<int>(kBudget.count()), sample, error);
+      return std::pair{status, sample.frame_id};
+    });
+    const ScopeExit cleanup{[&] {
+      run.held.clear();
+      run.core->graph_signal_stop();
+    }};
+    const auto deadline = pull_started.get() + kBudget;
+    wait_for(
+        [&] {
+          std::lock_guard lock(run.core->graph_loan_stall_mu);
+          return !run.core->graph_loan_stalls.empty();
+        },
+        "the pull never waited for a loan");
+    run.held.back() = {};
+    const bool before_deadline = std::chrono::steady_clock::now() < deadline;
+    const auto [status, frame_id] = ready_within(waiting, "a finite loan wait did not return");
+    if (before_deadline) {
+      require(status == PullStatus::Ok && frame_id == 14,
+              "a loan freed before the deadline must deliver the stalled frame");
+      return;
+    }
+  }
+  throw std::runtime_error("no loan was freed before the pull's deadline");
+}
+
 void require_stop_ends_loan_stalled_wait() {
   using namespace simaai::neat;
   for (const bool failed : {false, true}) {
@@ -1595,8 +1636,25 @@ void require_graph_run_output_loan_stall_ends_on_stop() {
           "a loan-stalled GraphRun poll must return no sample");
   // Releasing one output proves the loans held the frame back; holding the frame stalls again.
   const auto stalled_id = static_cast<int>(held.size()) + 1;
+  // A loan freed before the deadline of a pull shorter than one retry pause still delivers.
+  constexpr auto kBudget = std::chrono::milliseconds(45);
+  std::promise<std::chrono::steady_clock::time_point> started;
+  auto pull_started = started.get_future();
+  auto short_pull = std::async(std::launch::async, [&] {
+    started.set_value(std::chrono::steady_clock::now());
+    return out.pull(static_cast<int>(kBudget.count()));
+  });
+  const auto deadline = pull_started.get() + kBudget;
+  std::this_thread::sleep_for(std::chrono::milliseconds(10));
   held.back() = {};
-  auto recovered = out.pull(2000);
+  const bool before_deadline = std::chrono::steady_clock::now() < deadline;
+  auto recovered = ready_within(short_pull, "a short GraphRun pull did not return");
+  require(
+      recovered.has_value() || !before_deadline,
+      "a GraphRun pull must deliver the stalled frame once a loan is freed before its deadline");
+  if (!recovered) {
+    recovered = out.pull(2000);
+  }
   require(recovered.has_value() && recovered->frame_id == stalled_id,
           "a GraphRun pull must deliver the stalled frame once a loan is free");
   held.back() = std::move(*recovered);
@@ -1617,6 +1675,75 @@ void require_graph_run_output_loan_stall_ends_on_stop() {
   require(after_stop.has_value() && after_stop->frame_id == stalled_id + 1,
           "the stalled frame must stay queued across stop and arrive once a loan is free");
   require(!out.pull(0).has_value(), "the stalled frame must be delivered exactly once");
+}
+
+std::shared_ptr<simaai::neat::runtime::RunCore>
+graph_run_core(const simaai::neat::graph::GraphRun& run);
+
+// GraphRun keeps its runtime private. An explicit instantiation may name a private member, so
+// the test reaches the output queue without a hook in the library.
+template <auto StateMember> struct GraphRunCoreAccess {
+  friend std::shared_ptr<simaai::neat::runtime::RunCore>
+  graph_run_core(const simaai::neat::graph::GraphRun& run) {
+    return (run.*StateMember)->core;
+  }
+};
+template struct GraphRunCoreAccess<&simaai::neat::graph::GraphRun::state_>;
+
+// With the output closed, a GraphRun pull waits while another pull holds the last frame. It gets
+// the frame if that pull puts it back, and sees the end if that pull keeps it.
+void require_graph_run_pull_waits_for_reserved_frame() {
+  using namespace simaai::neat;
+  using graph::PortDesc;
+  for (const bool restore : {true, false}) {
+    auto inputs = std::make_shared<std::atomic<int>>(0);
+    graph::Graph g;
+    const auto pass = g.add(std::make_shared<graph::nodes::StageNode>(
+        "PassThrough", [inputs] { return std::make_unique<PassThroughStage>(inputs); },
+        std::vector<PortDesc>{PortDesc{.name = "in", .spec = OutputSpec{}}},
+        std::vector<PortDesc>{PortDesc{.name = "out", .spec = OutputSpec{}}}, "pass"));
+    graph::GraphRunOptions options;
+    options.pipeline.queue_depth = 1;
+    options.pipeline.output_memory = OutputMemory::ZeroCopy;
+    graph::GraphRun run = graph::build(std::move(g), options);
+    auto out = run.output(pass);
+    const auto core = graph_run_core(run);
+    auto& sink = *core->graph_execution().sinks.at(pass);
+    require(run.push(pass, make_legacy_device_gst_sample(21)), "GraphRun rejected a device frame");
+    wait_for([&] { return sink.size() == 1U; }, "the frame never reached the GraphRun output");
+    auto reserved = core->graph_pull_msg_with_restore_reservation(pass, 0);
+    require(reserved.has_value(), "could not reserve the queued frame");
+    sink.close();
+    std::atomic<bool> started{false};
+    auto waiting = std::async(std::launch::async, [&] {
+      started = true;
+      return out.pull(-1);
+    });
+    const ScopeExit cleanup{[&] {
+      if (reserved) {
+        (void)core->graph_release_sink_restore_reservation(pass);
+      }
+      run.stop();
+    }};
+    wait_for([&] { return started.load(); }, "the GraphRun pull never started");
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    if (restore) {
+      require(core->graph_restore_reserved_sink_front(pass, std::move(*reserved)),
+              "a reserved frame could not be put back after the output closed");
+      reserved.reset();
+      auto pulled = ready_within(waiting, "a GraphRun pull did not take the frame put back");
+      require(pulled.has_value() && pulled->frame_id == 21,
+              "a GraphRun pull gave up while another pull could still put the frame back");
+      pulled.reset();
+      require(!out.pull(-1).has_value(), "a drained GraphRun output must return no sample");
+    } else {
+      require(core->graph_release_sink_restore_reservation(pass),
+              "the reservation could not be released");
+      reserved.reset();
+      require(!ready_within(waiting, "a GraphRun pull did not see the end").has_value(),
+              "a GraphRun pull must see the end once the last frame is taken");
+    }
+  }
 }
 
 // A graph that stops its child segment ends the transport's loan wait without failing, and
@@ -1734,8 +1861,10 @@ RUN_TEST(
       require_owned_sibling_bypasses_dsp_loan_gate(4, 6);
       require_loan_stalled_poll_keeps_frame_across_close();
       require_loan_stalled_wait_survives_close();
+      require_loan_freed_before_deadline_delivers();
       require_stop_ends_loan_stalled_wait();
       require_graph_run_output_loan_stall_ends_on_stop();
+      require_graph_run_pull_waits_for_reserved_frame();
       require_linear_loan_wait_ends_on_stop_not_end_of_stream();
       require_child_stop_ends_transport_loan_wait_quietly();
       require_owned_internal_output_releases_producer_loans();

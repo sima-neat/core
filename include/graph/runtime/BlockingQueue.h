@@ -296,11 +296,14 @@ public:
     }
     --restore_reservations_;
     cv_not_full_.notify_one();
+    if (closed_ && restore_reservations_ == 0) {
+      cv_not_empty_.notify_all();
+    }
     return true;
   }
 
-  /// Pop the next item into `out`. Blocks up to `timeout_ms` (or forever if -1). Returns false if
-  /// closed and empty (or on timeout).
+  /// Pop the next item into `out`. Blocks up to `timeout_ms` (or forever if -1). Returns false on
+  /// timeout, or once the queue is closed, empty and has no reserved item that could come back.
   bool pop(T& out, int timeout_ms = -1) {
     return pop_impl(out, timeout_ms, false);
   }
@@ -418,11 +421,12 @@ private:
     const auto t0 =
         timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     std::unique_lock<std::mutex> lock(mu_);
+    // A closed queue still waits for a reserved item, which its consumer may put back.
+    const auto ready = [&] { return !queue_.empty() || (closed_ && restore_reservations_ == 0); };
     if (timeout_ms < 0) {
-      cv_not_empty_.wait(lock, [&] { return closed_ || !queue_.empty(); });
+      cv_not_empty_.wait(lock, ready);
     } else {
-      cv_not_empty_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
-                             [&] { return closed_ || !queue_.empty(); });
+      cv_not_empty_.wait_for(lock, std::chrono::milliseconds(timeout_ms), ready);
     }
     record_pop_wait(t0, timing);
     if (queue_.empty()) {

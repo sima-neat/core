@@ -86,6 +86,9 @@ inline int timeout_ms_until(std::chrono::steady_clock::time_point deadline,
                         : 0;
 }
 
+// Sleeps one pull retry pause, cut to the time left before `deadline`; false once it has passed.
+bool pause_before_retry(const std::optional<std::chrono::steady_clock::time_point>& deadline);
+
 inline OverflowPolicy resolve_overflow_policy(const RunOptions& options) {
   if (options.overflow_policy != OverflowPolicy::Auto)
     return options.overflow_policy;

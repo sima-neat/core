@@ -558,20 +558,17 @@ std::optional<Sample> GraphRun::Output::pull(int timeout_ms, GraphRunStats* stat
     record_stats = state->core->graph_stats.get();
   }
 
-  const bool has_deadline = timeout_ms > 0;
-  const auto deadline =
-      has_deadline ? (std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms))
-                   : std::chrono::steady_clock::time_point{};
+  std::optional<std::chrono::steady_clock::time_point> deadline;
+  if (timeout_ms > 0) {
+    deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  }
 
   while (true) {
-    int wait_ms = timeout_ms;
-    if (has_deadline) {
-      const auto now = std::chrono::steady_clock::now();
-      if (now >= deadline)
-        return std::nullopt;
-      wait_ms = simaai::neat::runtime::timeout_ms_until(deadline, now);
-    }
-
+    // As in Run::pull: one last look without waiting once the deadline has passed.
+    const int wait_ms =
+        deadline.has_value()
+            ? simaai::neat::runtime::timeout_ms_until(*deadline, std::chrono::steady_clock::now())
+            : timeout_ms;
     auto queued = state->core->graph_pull_msg_with_restore_reservation(node_, wait_ms);
     if (!queued.has_value())
       return std::nullopt;
@@ -583,18 +580,8 @@ std::optional<Sample> GraphRun::Output::pull(int timeout_ms, GraphRunStats* stat
       if (!state->core->graph_restore_reserved_sink_front(node_, std::move(*queued)) ||
           state->core->graph_stop_requested())
         return std::nullopt;
-      if (timeout_ms == 0)
+      if (timeout_ms == 0 || !simaai::neat::runtime::pause_before_retry(deadline))
         return std::nullopt;
-      if (has_deadline) {
-        const auto now = std::chrono::steady_clock::now();
-        if (now >= deadline)
-          return std::nullopt;
-        const auto remaining =
-            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
-        std::this_thread::sleep_for(std::min(std::chrono::milliseconds(50), remaining));
-      } else {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-      }
       continue;
     }
 
