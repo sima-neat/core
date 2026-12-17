@@ -40,9 +40,6 @@ SiMa.ai Neat Library のリリースノート。
 
 - C++ と PyNeat の `RunAdvancedOptions::prepare_output_cpu_visible` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。出力テンソルのマッピング時に、Core が CPU からのアクセスに必要な同期を行います。
 - `InputOptions::memory_policy` と `InputMemoryPolicy` は C++ と PyNeat で非推奨になり、将来のリリースで削除されます。新しいグラフの入力メモリ割り当ては Core に任せてください。既存の明示的な設定と保存済みグラフは移行期間中もサポートされます。
-- C++ と PyNeat の `PreprocOptions::next_cpu` は非推奨になり、`builder/NextCpuPolicy.h` の C++ ヘルパーとともに 1.0 で削除されます。このフィールドのデフォルトは空になりました。このフィールドは設定しないでください。Core が接続されたノードに基づいて出力メモリを決定します。設定した値は従来の効果を保ちます。Core はプロセスごとに一度だけ警告を出力し、PyNeat は空でない値を代入するたびに `DeprecationWarning` を発生させます。`"APU"` または `"CPU"` の設定を外すと、単独の `Preproc` は `SystemMemory` ではなく入力のメモリを報告し、入力にメモリの情報がない場合は `SimaAI` を報告します。CPU で出力を読む動作は従来どおりです。複数の `Preproc` ブランチが同じ入力につながる場合、それらが報告するメモリが一致しないと、入力メモリの不一致でグラフのビルドが失敗します。それらのブランチの入力が異なるメモリにある場合は、代替手段ができるまで、すべてのブランチで `"APU"` または `"CPU"` を設定したままにしてください。そうでない場合は、すべてのブランチからまとめて外してください。
-- `nodes::groups::InferOptions` の `preproc_next_cpu`、`num_buffers_cvu`、`num_buffers_mla`、`queue_max_buffers`、`queue_max_time_ns`、`queue_leaky`、`sync_mode` フィールドは非推奨になり、1.0 で削除されます。モデルのルートが自身でバッファーとキューを決めるため、これらのフィールドはもともと効果がありませんでした。`nodes::groups::preprocessing()` と `nodes::groups::infer()` は、変更したフィールドの名前を示す警告を出力するようになりました。これらのフィールドはデフォルトのままにしてください。
-- `SIMA_MLA_NEXT_CPU` を環境変数のリファレンスから削除しました。この変数はどのリリースでも効果がありませんでした。
 
 ## 0.6.2 {#v062}
 
