@@ -6,7 +6,6 @@ import json
 import os
 import platform
 from pathlib import Path
-import re
 import shlex
 import shutil
 import subprocess
@@ -496,11 +495,12 @@ select_and_normalize_local_artifact_paths
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), ['-O2 -isystem /sdk/usr/include/simaai'] * 3)
 
-    def test_cmake_always_receives_the_selected_docs_only_mode(self):
+    def configure_cmake_arguments(self, setup, *arguments):
+        # Runs build.sh's configure_cmake after `setup` and returns the arguments it passes to CMake.
         values = {name: 'OFF' for name in (
             'BUILD_TESTS', 'BUILD_TUTORIALS', 'BUILD_PYTHON', 'STRICT_WARNINGS',
             'SIMA_ENABLE_ASAN', 'SIMA_ENABLE_UBSAN', 'SIMA_ENABLE_TSAN',
-            'BUILD_FUZZ',
+            'BUILD_FUZZ', 'DOCS_ONLY',
             'SKIP_NEAT_LLIMA', 'ELXR_SDK', 'SIMANEAT_SCCACHE_ACTIVE')}
         values.update(BUILD_DIR=str(self.root / 'reused-build'), BUILD_TYPE='Release',
                       BUILD_DOCS='ON', NEAT_PACKAGE_BUILDINFO_JSON='',
@@ -510,14 +510,16 @@ select_and_normalize_local_artifact_paths
         # Capture the real wrapper's argv; actual CMake reused-tree behavior is
         # covered in test_vulcan_ci_docs_only.py without provider stubs.
         script += '\ncmake() { printf "%s\\n" "$@"; }\n'
-        script += 'DOCS_ONLY="$1"\nconfigure_cmake\n'
+        script += setup + '\nconfigure_cmake\n'
+        result = subprocess.run(['bash', '-c', script, 'cmake-arguments-test', *arguments],
+                                text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.splitlines()
+
+    def test_cmake_always_receives_the_selected_docs_only_mode(self):
         for mode in ('ON', 'OFF'):
             with self.subTest(mode=mode):
-                result = subprocess.run(
-                    ['bash', '-c', script, 'cmake-arguments-test', mode],
-                    text=True, capture_output=True)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                arguments = result.stdout.splitlines()
+                arguments = self.configure_cmake_arguments('DOCS_ONLY="$1"', mode)
                 selected = [arg for arg in arguments
                             if arg.startswith('-DSIMANEAT_DOCS_ONLY_CONFIGURE=')]
                 self.assertEqual(selected, [f'-DSIMANEAT_DOCS_ONLY_CONFIGURE={mode}'])
@@ -541,18 +543,16 @@ select_and_normalize_local_artifact_paths
 
     def test_sanitizer_packages_keep_tutorials_in_either_argument_order(self):
         # Only the tutorial tree installs the root build.sh and the tutorial CTest file a package needs.
-        script = (shell_function('parse_args') + '\nBUILD_TUTORIALS=OFF\nBUILD_SANITIZER_MODE=""\n'
-                  'parse_args "$@"\nprintf "%s %s\\n" "$BUILD_TUTORIALS" "$BUILD_SANITIZER_MODE"\n')
-        for mode in ('asan-ubsan', 'tsan'):
+        setup = shell_function('parse_args') + '\nBUILD_SANITIZER_MODE=""\nparse_args "$@"'
+        for mode, sanitizers in (('asan-ubsan', ('ASAN', 'UBSAN')), ('tsan', ('TSAN',))):
             for args in (['--all', f'--{mode}'], [f'--{mode}', '--all']):
                 with self.subTest(args=args):
-                    result = subprocess.run(['bash', '-c', script, 'build.sh', *args],
-                                            text=True, capture_output=True)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(result.stdout.strip(), f'ON {mode}')
-        self.assertEqual(re.findall(r'^\s*BUILD_TUTORIALS=OFF$', (ROOT / 'build.sh').read_text(), re.M),
-                         ['BUILD_TUTORIALS=OFF'])
-
+                    arguments = self.configure_cmake_arguments(setup, *args)
+                    selected = [arg for arg in arguments if arg.startswith(
+                        ('-DSIMANEAT_BUILD_TUTORIALS=', '-DSIMA_ENABLE_'))]
+                    self.assertEqual(selected, ['-DSIMANEAT_BUILD_TUTORIALS=ON'] + [
+                        f'-DSIMA_ENABLE_{name}={"ON" if name in sanitizers else "OFF"}'
+                        for name in ('ASAN', 'UBSAN', 'TSAN')])
 
 class SanitizerLinkTest(unittest.TestCase):
     def test_sanitizer_programs_need_only_the_libraries_they_use(self):
