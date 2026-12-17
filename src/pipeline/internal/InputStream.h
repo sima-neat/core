@@ -1,8 +1,11 @@
 #pragma once
+
 #ifndef SIMA_NEAT_INTERNAL
 #error "Internal header. Not part of the public API."
 #endif
 
+#include "nodes/common/Output.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "pipeline/internal/InputStreamStats.h"
 #include "pipeline/internal/InputStreamTeardownPolicy.h"
 #include "pipeline/Tensor.h"
@@ -12,6 +15,8 @@
 
 #include <gst/gst.h>
 
+#include <algorithm>
+#include <climits>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -101,14 +106,23 @@ struct InputStreamOptions {
   bool holder_loan_credits_auto = false;
   int holder_loan_sample_window = 1;
   int holder_loan_per_sample_arity = 1;
+  void update_holder_loan_credits() {
+    const int arity = std::max(1, holder_loan_per_sample_arity);
+    holder_loan_credits = std::clamp(holder_loan_sample_window, 1, INT_MAX / arity) * arity;
+  }
+
   // Device-first routes reject CPU-backed inputs before any copy fallback.
   // Explicit software conversion boundaries accept their real source domain.
   bool require_device_visible_input = false;
+  pipeline_internal::InputMemoryTarget input_memory_target =
+      pipeline_internal::InputMemoryTarget::Unspecified;
   bool reuse_input_buffer = false;
   // True for user-visible Output/appsink endpoints.  False for graph-internal
   // transport appsinks, where downstream edge/view contracts must be preserved
   // instead of being rewritten as public terminal outputs.
   bool public_output_contract = true;
+  OutputPlacement output_placement = OutputPlacement::Auto;
+  std::vector<std::string> compatible_output_names;
   // True only when a terminal public Output Node supplied max_buffers/drop/sync.
   // Its queue policy owns every handoff after appsink; RunOptions remains the
   // input/general scheduling policy and must not replace this contract.

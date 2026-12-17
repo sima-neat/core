@@ -1,7 +1,12 @@
 #include "genai/GenAIServer.h"
 
 #include "genai/GenAIInternal.h"
+#include "genai/internal/Base64Media.h"
 #include "genai/GenAIModel.h"
+
+extern "C" {
+#include <libavformat/avformat.h>
+}
 
 #include <httplib.h>
 #include <nlohmann/json.hpp>
@@ -98,9 +103,11 @@ std::string ollama_stream_error(const std::exception& error) {
 
 void set_error(httplib::Response& res, const std::exception& error) {
   set_json(res, generation_error(error),
-           dynamic_cast<const CacheCapacityError*>(&error)  ? 429
-           : dynamic_cast<const std::length_error*>(&error) ? 400
-                                                            : 500);
+           dynamic_cast<const CacheCapacityError*>(&error) ? 429
+           : (dynamic_cast<const std::length_error*>(&error) ||
+              dynamic_cast<const std::invalid_argument*>(&error))
+               ? 400
+               : 500);
 }
 
 std::optional<std::string> apply_cache_id(const nlohmann::json& body, GenerationRequest& request) {
@@ -559,101 +566,70 @@ std::string ollama_generate_line(const std::string& model_name, const std::strin
   return body.dump() + "\n";
 }
 
-std::vector<std::uint8_t> decode_base64(std::string_view input) {
-  static constexpr unsigned char kInvalid = 255;
-  std::array<unsigned char, 256> table{};
-  table.fill(kInvalid);
-  const std::string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  for (std::size_t i = 0; i < alphabet.size(); ++i) {
-    table[static_cast<unsigned char>(alphabet[i])] = static_cast<unsigned char>(i);
-  }
-
-  std::vector<std::uint8_t> out;
-  int value = 0;
-  int bits = -8;
-  for (unsigned char ch : input) {
-    if (std::isspace(ch)) {
-      continue;
-    }
-    if (ch == '=') {
-      break;
-    }
-    const unsigned char decoded = table[ch];
-    if (decoded == kInvalid) {
-      throw std::runtime_error("Invalid base64 image data");
-    }
-    value = (value << 6) + decoded;
-    bits += 6;
-    if (bits >= 0) {
-      out.push_back(static_cast<std::uint8_t>((value >> bits) & 0xFF));
-      bits -= 8;
-    }
-  }
-  return out;
-}
-
+Tensor decode_chat_image(const std::vector<std::uint8_t>& bytes) {
 #if defined(SIMA_WITH_OPENCV)
-Tensor tensor_from_data_uri(const std::string& uri) {
-  const auto comma = uri.find(',');
-  if (comma == std::string::npos || uri.rfind("data:image/", 0) != 0 ||
-      uri.find(";base64", 0) == std::string::npos) {
-    throw std::runtime_error("OpenAI image_url must be a data:image/...;base64 URI");
-  }
-  const auto bytes = decode_base64(std::string_view(uri).substr(comma + 1));
-  const cv::Mat raw(1, static_cast<int>(bytes.size()), CV_8UC1,
-                    const_cast<std::uint8_t*>(bytes.data()));
-  const cv::Mat bgr = cv::imdecode(raw, cv::IMREAD_COLOR);
-  if (bgr.empty()) {
-    throw std::runtime_error("Failed to decode OpenAI image_url image data");
-  }
-  ImageList image_list{bgr};
-  return image_list.tensors().front();
-}
-
-void append_data_uri_image(ChatMessage& message, const std::string& uri) {
-  message.images.tensors().push_back(tensor_from_data_uri(uri));
-}
+  const cv::Mat bgr = cv::imdecode(bytes, cv::IMREAD_COLOR);
+  if (bgr.empty())
+    throw std::invalid_argument("Failed to decode chat image data");
+  return ImageList{bgr}.tensors().front();
 #else
-void append_data_uri_image(ChatMessage&, const std::string&) {
-  throw std::runtime_error("OpenAI image input requires SIMA_WITH_OPENCV");
-}
+  throw std::runtime_error("Chat image input requires SIMA_WITH_OPENCV");
 #endif
-
-void append_content_text(std::string& content, const std::string& text) {
-  if (!content.empty() && !text.empty()) {
-    content.push_back(' ');
-  }
-  content += text;
 }
 
 void append_openai_content_part(ChatMessage& message, const nlohmann::json& part) {
   const std::string type = part.value("type", std::string{});
   if (type == "text") {
-    append_content_text(message.content, part.value("text", std::string{}));
-    return;
-  }
-
-  if (type == "image_url") {
-    const auto& image_url = part.at("image_url");
-    const std::string url = image_url.is_string() ? image_url.get<std::string>()
-                                                  : image_url.value("url", std::string{});
-    append_data_uri_image(message, url);
-    return;
-  }
-
-  if (type == "image" && part.contains("image")) {
-    append_data_uri_image(message, part.at("image").get<std::string>());
+    message.parts.emplace_back(part.value("text", std::string{}));
+  } else if (type == "input_audio") {
+    const auto audio = part.find("input_audio");
+    if (audio == part.end() || !audio->is_object() || !audio->contains("data") ||
+        !audio->at("data").is_string() || !audio->contains("format") ||
+        (audio->at("format") != "wav" && audio->at("format") != "mp3"))
+      throw std::invalid_argument("input_audio requires base64 data and format wav or mp3");
+    auto encoded = internal::normalize_base64_media(audio->at("data").get<std::string>());
+    message.parts.emplace_back(
+        EncodedAudio{std::move(encoded), audio->at("format").get<std::string>()});
+  } else if (type == "image_url" || type == "image") {
+    const auto& image = part.at(type);
+    const auto url =
+        image.is_string() ? image.get<std::string>() : image.value("url", std::string{});
+    const auto comma = url.find(',');
+    if (comma == url.npos || !url.starts_with("data:image/") ||
+        !std::string_view(url).substr(0, comma).ends_with(";base64"))
+      throw std::invalid_argument("Chat image must be a base64 image data URI");
+    message.parts.emplace_back(decode_chat_image(
+        internal::decode_base64(internal::normalize_base64_media(url.substr(comma + 1)))));
   }
 }
 
-void append_ollama_images(ChatMessage& message, const nlohmann::json& images) {
-  if (!images.is_array()) {
+void append_ollama_media(ChatMessage& message, const nlohmann::json& attachments) {
+  if (attachments.is_null())
     return;
-  }
-  for (const auto& image : images) {
-    if (image.is_string()) {
-      append_data_uri_image(message, "data:image/jpeg;base64," + image.get<std::string>());
+  if (!attachments.is_array())
+    throw std::invalid_argument("images must be an array of base64 media");
+  for (const auto& attachment : attachments) {
+    if (!attachment.is_string())
+      throw std::invalid_argument("images must contain base64 strings");
+    auto encoded = internal::normalize_base64_media(attachment.get<std::string>());
+    auto bytes = internal::decode_base64(encoded);
+    if (bytes.size() > INT_MAX - AVPROBE_PADDING_SIZE)
+      throw std::invalid_argument("Media attachment is too large");
+    const auto size = static_cast<int>(bytes.size());
+    bytes.resize(size + AVPROBE_PADDING_SIZE);
+    AVProbeData probe{.filename = "", .buf = bytes.data(), .buf_size = size};
+    const auto* format = av_probe_input_format(&probe, 1);
+    if (format &&
+        (std::string_view(format->name) == "wav" || std::string_view(format->name) == "mp3")) {
+      message.parts.emplace_back(EncodedAudio{std::move(encoded), format->name});
+    } else {
+      bytes.resize(size);
+      message.parts.emplace_back(decode_chat_image(bytes));
     }
+  }
+  if (!message.content.empty() && !message.parts.empty()) {
+    message.parts.emplace_back(std::move(message.content));
+    message.content.clear();
   }
 }
 
@@ -679,7 +655,7 @@ Tensor make_warmup_audio() {
 GenerationRequest make_warmup_request(const GenAIModel& model) {
   GenerationRequest request;
   request.max_new_tokens = 1;
-  if (model.accepts_audio()) {
+  if (model.task() == GenAITask::ASR) {
     request.audio = make_warmup_audio();
     request.language = "en";
     return request;
@@ -717,7 +693,7 @@ std::vector<ChatMessage> parse_chat_messages(const nlohmann::json& body) {
     }
 
     if (item.contains("images")) {
-      append_ollama_images(message, item.at("images"));
+      append_ollama_media(message, item.at("images"));
     }
 
     if (item.contains("tool_calls") && item.at("tool_calls").is_array()) {
@@ -735,8 +711,8 @@ std::vector<ChatMessage> parse_chat_messages(const nlohmann::json& body) {
       message.name = item.at("name").get<std::string>();
     }
 
-    if (message.content.empty() && message.images.empty() && message.tool_calls.empty() &&
-        !message.tool_call_id.has_value()) {
+    if (message.content.empty() && message.images.empty() && message.parts.empty() &&
+        message.tool_calls.empty() && !message.tool_call_id.has_value()) {
       continue;
     }
     messages.push_back(std::move(message));
@@ -1073,12 +1049,6 @@ struct GenAIServer::Impl {
     return model.empty() ? std::nullopt : std::optional<std::string>{model};
   }
 
-  static bool messages_use_images(const std::vector<ChatMessage>& messages) {
-    return std::any_of(messages.begin(), messages.end(), [](const ChatMessage& message) {
-      return !message.images.empty() || message.use_cached_images;
-    });
-  }
-
   static std::string completion_prompt(const nlohmann::json& body) {
     if (!body.contains("prompt")) {
       throw std::runtime_error("OpenAI completion request requires prompt");
@@ -1129,18 +1099,8 @@ struct GenAIServer::Impl {
 
   bool require_text_or_vision_model(const GenAIModel& model, const std::string& model_name,
                                     httplib::Response& res) const {
-    if (model.accepts_audio()) {
+    if (model.task() == GenAITask::ASR) {
       set_error(res, "Model is not a text or vision-language model: " + model_name, 400);
-      return false;
-    }
-    return true;
-  }
-
-  bool require_image_capability(const GenAIModel& model, const std::string& model_name,
-                                const GenerationRequest& request, httplib::Response& res) const {
-    if ((!request.images.empty() || messages_use_images(request.messages)) &&
-        !model.accepts_image()) {
-      set_error(res, "Model does not accept image input: " + model_name, 400);
       return false;
     }
     return true;
@@ -1195,7 +1155,7 @@ struct GenAIServer::Impl {
     } else {
       std::lock_guard<std::mutex> lock(registry_mutex);
       for (const auto& [name, entry] : registry) {
-        if (entry.model->accepts_audio()) {
+        if (entry.model->task() == GenAITask::ASR) {
           continue;
         }
         if (!model_name.empty()) {
@@ -1341,9 +1301,7 @@ struct GenAIServer::Impl {
         set_error(res, *error, 400);
         return;
       }
-      if (!require_image_capability(*model, model_name, request, res)) {
-        return;
-      }
+      internal::validate_chat_media(request, model->accepts_image(), model->accepts_audio());
       if (const auto max_tokens = json_u32(body, {"max_tokens", "max_completion_tokens"})) {
         request.max_new_tokens = *max_tokens;
       }
@@ -1463,9 +1421,7 @@ struct GenAIServer::Impl {
         set_error(res, *error, 400);
         return;
       }
-      if (!require_image_capability(*model, model_name, request, res)) {
-        return;
-      }
+      internal::validate_chat_media(request, model->accepts_image(), model->accepts_audio());
       if (const auto max_tokens = ollama_max_tokens(body)) {
         request.max_new_tokens = *max_tokens;
       }
@@ -1508,7 +1464,7 @@ struct GenAIServer::Impl {
       message.role = "user";
       message.content = body.at("prompt").get<std::string>();
       if (body.contains("images")) {
-        append_ollama_images(message, body.at("images"));
+        append_ollama_media(message, body.at("images"));
       }
 
       GenerationRequest request;
@@ -1524,9 +1480,7 @@ struct GenAIServer::Impl {
         return;
       }
       request.messages.push_back(std::move(message));
-      if (!require_image_capability(*model, model_name, request, res)) {
-        return;
-      }
+      internal::validate_chat_media(request, model->accepts_image(), model->accepts_audio());
       if (const auto max_tokens = ollama_max_tokens(body)) {
         request.max_new_tokens = *max_tokens;
       }
@@ -1768,7 +1722,7 @@ struct GenAIServer::Impl {
         set_error(res, "Unknown model: " + model_name, 404);
         return;
       }
-      if (!model->accepts_audio()) {
+      if (model->task() != GenAITask::ASR) {
         set_error(res, "Model is not an ASR model: " + model_name, 400);
         return;
       }

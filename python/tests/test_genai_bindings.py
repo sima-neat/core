@@ -551,6 +551,17 @@ def test_genai_direct_text_generation_and_streaming():
     assert model.remove_cache("session-a") is True
     assert model.cache_count() == 0
 
+    system = pyneat.ChatMessage()
+    system.role = "system"
+    system.parts = ["You are concise."]
+    plain = pyneat.ChatMessage()
+    plain.role = "user"
+    plain.parts = ["What is the capital", "of Germany?"]
+    history = pyneat.GenerationRequest()
+    history.messages = [system, plain]
+    history.max_new_tokens = 24
+    assert _trim_text(model.run(history).text) == _EXPECTED_TEXT
+
     generic = pyneat.GenAIModel(_text_model_dir())
     assert generic.task() == pyneat.GenAITask.VisionLanguage
     assert generic.accepts_text()
@@ -844,6 +855,77 @@ def test_genai_vision_language_graph_node_generation_and_errors():
     raise
 
 
+def _gemma_audio_dir():
+  name = _model_name("SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL", "Gemma-4-E2B-it-GPTQ-Multimodal-a16w4")
+  return _llima_models_path() / name
+
+
+def test_gemma_audio_generation():
+  model = pyneat.GenAIModel(_gemma_audio_dir())
+  assert model.task() == pyneat.GenAITask.VisionLanguage
+  assert model.accepts_audio() and model.accepts_image()
+  request = pyneat.GenerationRequest()
+  request.prompt = "Transcribe the audio exactly. Output only the spoken words."
+  request.audio_file = _audio_fixture_path()
+  request.max_new_tokens = 32
+  assert _normalize_transcript(model.run(request).text) == _EXPECTED_ASR_TEXT
+
+  request.audio_file = None
+  request.audio = _audio_pcm_tensor()
+  text = "".join(sample.text for sample in model.stream(request) if not sample.is_final)
+  assert _normalize_transcript(text) == _EXPECTED_ASR_TEXT
+
+  turn = pyneat.ChatMessage()
+  turn.role = "user"
+  red = np.full((128, 128, 3), [255, 0, 0], dtype=np.uint8)
+  image = pyneat.Tensor.from_numpy(red, copy=True, image_format=pyneat.PixelFormat.RGB)
+  turn.parts = [
+      _audio_fixture_path(), image,
+      "Two items are attached: an audio recording and a picture. "
+      "Transcribe the audio recording verbatim. Then name the color of the picture.",
+  ]
+  mixed = pyneat.GenerationRequest()
+  mixed.messages = [turn]
+  mixed.max_new_tokens = 64
+  answer = _normalize_transcript(model.run(mixed).text)
+  assert "red" in answer and _EXPECTED_ASR_TEXT in answer, answer
+
+
+def test_gemma_audio_chat_endpoints():
+  options = pyneat.GenAIServerOptions()
+  options.host = "127.0.0.1"
+  options.port = _free_local_port()
+  server = pyneat.GenAIServer(options)
+  server.add_model(str(_gemma_audio_dir()), "gemma")
+  server.start()
+  try:
+    _wait_for_server(options.port)
+    def post(route, **payload):
+      return _requests().post(_server_url(options.port, route),
+                              json={"model": "gemma", "stream": False, **payload}, timeout=120)
+
+    prompt = "Transcribe the audio exactly. Output only the spoken words."
+    data = base64.b64encode(_audio_fixture_path().read_bytes()).decode("ascii")
+    audio = {"type": "input_audio", "input_audio": {"data": data, "format": "wav"}}
+    content = [audio, {"type": "text", "text": prompt}]
+    response = post("/v1/chat/completions", messages=[{"role": "user", "content": content}])
+    assert _normalize_transcript(_json_response(response)["choices"][0]["message"]["content"]) == _EXPECTED_ASR_TEXT
+    response = post("/api/chat", messages=[{"role": "user", "content": prompt, "images": [data]}])
+    assert _normalize_transcript(_json_response(response)["message"]["content"]) == _EXPECTED_ASR_TEXT
+    response = post("/api/generate", prompt=prompt, images=[data])
+    assert _normalize_transcript(_json_response(response)["response"]) == _EXPECTED_ASR_TEXT
+    audio["input_audio"] = {"data": "??", "format": "wav"}
+    assert post("/v1/chat/completions", messages=[{"role": "user", "content": content}]).status_code == 400
+    question = "What is two plus three? Answer with a digit."
+    response = post("/api/chat", messages=[{"role": "user", "content": question, "images": None}])
+    assert "5" in _json_response(response)["message"]["content"]
+    response = post("/api/generate", prompt=question, images=None)
+    assert "5" in _json_response(response)["response"]
+    assert post("/api/generate", prompt=question, images="invalid").status_code == 400
+  finally:
+    server.stop()
+
+
 def test_genai_direct_asr_generation_and_streaming():
   try:
     model = pyneat.ASRModel(_asr_model_dir())
@@ -1087,6 +1169,13 @@ def test_genai_server_http_text_image_and_audio_requests():
     models = _json_response(http.get(_server_url(port, "/v1/models"), timeout=30))
     served_names = {item["id"] for item in models["data"]}
     assert {"llm", "vlm", "asr"}.issubset(served_names)
+
+    rejected = http.post(_server_url(port, "/v1/chat/completions"),
+                         json={"model": "llm", "messages": [{"role": "user", "content": [
+                             {"type": "input_audio", "input_audio": {"format": "wav", "data": "AAAA"}}
+                         ]}]}, timeout=10)
+    assert rejected.status_code == 400
+    assert "does not accept audio" in rejected.text
 
     text_body = _json_response(
         http.post(

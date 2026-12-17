@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <limits>
 #include <new>
+#include "support/legacy_input_memory_policy.h"
 
 namespace {
 std::atomic<bool> count_allocations{false};
@@ -66,7 +67,7 @@ void mat_conversion_contract() {
     const cv::Mat roi = parent(cv::Rect(1, 1, 4, 3));
     InputOptions options;
     options.format = format;
-    options.memory_policy = InputMemoryPolicy::SystemMemory;
+    options.memory_policy = sima_test::legacy_input_policy::SystemMemory;
     const auto geometry = describe_mat_geometry_or_throw(roi, options, "Mat normalization");
     const auto converted = tensor_from_cv_mat(roi, options, "Mat construction");
     require(converted.dtype == geometry.dtype && converted.layout == geometry.layout &&
@@ -83,7 +84,7 @@ void mat_conversion_contract() {
   }
   InputOptions mismatch;
   mismatch.format = FormatTag::RGB;
-  mismatch.memory_policy = InputMemoryPolicy::SystemMemory;
+  mismatch.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   const cv::Mat gray(3, 4, CV_8UC1);
   std::string validation_error, conversion_error;
   try {

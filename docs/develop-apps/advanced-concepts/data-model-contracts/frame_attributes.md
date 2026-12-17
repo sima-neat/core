@@ -103,7 +103,7 @@ Parsing fails rather than truncating when any of these is exceeded:
 
 A malformed allowlist is rejected at construction with `std::invalid_argument`.
 
-## Unsupported paths
+## Unsupported paths {#unsupported-paths}
 
 While capture is enabled, `HttpMjpegDecodedInput` refuses to build a graph containing
 `use_videoconvert`, `use_videoscale`, `use_videorate`, or `extra_fragment`. Preservation

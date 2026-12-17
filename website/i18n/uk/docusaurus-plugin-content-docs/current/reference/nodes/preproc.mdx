@@ -191,10 +191,10 @@ pyneat.stages.preproc(
 | --- | --- |
 | `opt.preprocess.resize.enable` | `Auto`, `On` або `Off`. `Auto` дозволяє планувальнику визначати, чи потрібне змінення розміру. |
 | `opt.preprocess.resize.width` / `height` | – цільовий розмір вхідних даних для моделі. `0` означає, що, якщо можливо, розмір визначається на основі специфікацій моделі. |
-| `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`, або `ResizeMode::Crop`. |
-| `opt.preprocess.resize.pad_value` | Значення для заповнення при додаванні полів навколо зображення. `114` є стандартним значенням за замовчуванням для YOLO. |
+| `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`, або `ResizeMode::Crop`. За замовчуванням: `ResizeMode::Letterbox`. |
+| `opt.preprocess.resize.pad_value` | Значення для заповнення полів навколо зображення. За замовчуванням — `114` для моделі та `0` для окремого `PreprocOptions`. Для моделі, каліброваної з чорними полями, не задавайте пресет і задайте `pad_value = 0`. Пресет `COCO_YOLO` завжди встановлює `114`. |
 | `opt.preprocess.resize.placement` | Розміщення зображення з полями: `LetterboxPlacement::Center` (за замовчуванням) або `LetterboxPlacement::TopLeft`. Дійсне лише з `ResizeMode::Letterbox`. |
-| `opt.preprocess.resize.scaling_type` | Токен інтерполяції. Підтримувані токени включають `BILINEAR`, `NEAREST_NEIGHBOUR`, `BICUBIC`, `INTERAREA` та `NO_SCALING`. `NEAREST_NEIGHBOR` і `INTER_AREA` є допустимими альтернативними назвами. |
+| `opt.preprocess.resize.scaling_type` | Токен інтерполяції. Підтримувані токени включають `BILINEAR`, `NEAREST_NEIGHBOUR`, `BICUBIC`, `INTERAREA` та `NO_SCALING`. `NEAREST_NEIGHBOR` і `INTER_AREA` є допустимими альтернативними назвами. За замовчуванням: `BILINEAR`. |
 
 `ResizeMode::Letterbox` зберігає пропорції, масштабуючи зображення або область інтересу, щоб воно відповідало заданим розмірам, і заповнює решту області. `ResizeMode::Stretch` масштабує ширину та висоту незалежно одна від одної. `ResizeMode::Crop` виконує центральне кадрування після ізотропного масштабування.
 
@@ -212,7 +212,7 @@ opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 
 | Параметр | Значення |
 | --- | --- |
-| `opt.preprocess.color_convert.input_format` | Підказка щодо формату вхідного зображення: `RGB`, `BGR`, `GRAY8`, `NV12`, `NV16`, `I420` або `Auto`. |
+| `opt.preprocess.color_convert.input_format` | Підказка щодо формату вхідного зображення: `RGB`, `BGR`, `GRAY8`, `NV12`, `NV16`, `I420`, `YUYV` або `Auto`. Кадрам `YUYV` потрібен колір камери в `PreprocOptions::input_color`; див. [Використання USB-камери](/develop-apps/advanced-concepts/usb-camera-input#run-a-model-on-yuyv-frames). |
 | `opt.preprocess.color_convert.output_format` | Колірний простір вхідних даних моделі, зазвичай `RGB`, `BGR` або `GRAY8`. |
 | `opt.preprocess.normalize.enable` | Увімкнути або вимкнути нормалізацію середнього значення/стандартного відхилення. `Auto` вмикає нормалізацію, якщо вибрано пресет нормалізації або `normalize.has_explicit_stats` дорівнює true. Якщо нормалізація `Off`, керований моделлю етап зображення INT8 усе одно застосовує квантувальник пакета. |
 | `opt.preprocess.normalize.mean` | Середнє значення для кожного каналу. Відповідає попередній обробці, що використовувалася під час навчання моделі. |

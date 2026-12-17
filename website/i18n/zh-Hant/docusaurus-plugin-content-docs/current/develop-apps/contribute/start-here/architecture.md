@@ -183,7 +183,7 @@ Core 在每次建置中使用單一規劃流程：
 4. 選擇記憶體堆積，依共用實體 DAG 生命週期證據配置。
 5. 確定各階段的 `FrameLayout` 與發布資訊，只呈現一次，不再修補放置。
 
-任何 EV74 存取都需要 CMA；自有且僅供 MLA／A65 使用的載體使用 DMS。符合條件的新 A65 公開終端可使用 HostCpu。匯入儲存空間、位移、幾何與產生端借用維持固定。分支納入所有使用端，檢視共用根載體。
+任何 EV74 存取或明確的 `OutputOptions::placement = OutputPlacement::DSP` 匯出都需要 CMA；自有且僅供 MLA／A65 使用的載體使用 DMS。符合條件的新 A65 公開終端可使用 HostCpu。匯入儲存空間、位移、幾何與產生端借用維持固定。分支納入所有使用端，檢視共用根載體。
 
 `AllocationPolicy::PreferDmsThenCma` 明確允許符合條件的自有 DMS 配置在容量不足時退回 CMA，不會選擇一般 Linux 記憶體。緩衝池邊界、Queue 邊界、獨立呼叫與保留的輸出限制生命週期重用。
 
@@ -450,7 +450,7 @@ Scheduler 在準備階段依此關係檢查每個輸出綁定，包括 dtype、�
 `FrameSpan` 位移屬於個別配置與緩衝群組，不是整張圖的全域位址。不同群組中的相同位移不會重疊。BoxDecode 和 ArgMax 將輸出頭相對張量位移與儲存位移分開。直接記憶體輸入與執行階段實體繫結輸入維持原有定址方式。
 
 Core 將 Preproc、轉換與視覺階段，包括 ArgMax、BoxDecode、SuperPoint 與 LiDAR/BEV 核心節點（SimaVoxelize、SimaPillarScatter、
-SimaBEVPoolPlan 與 SimaBEVPool）與 ResizeArgMax，降階為
+SimaBEVPoolPlan、SimaBEVPool 與 SimaCenterHeadDecode）與 ResizeArgMax，降階為
 標準要求與明確張量埠對應。Scheduler 的一般化張量階段引擎擁有 GStreamer 綁定與
 發布；Runner 擁有相依、非同步執行與執行期間緩衝區生命週期。
 Core 從上游分配契約或輸入儲存空間匯入載體容量，絕不只根據邏輯形狀推斷。
@@ -800,9 +800,9 @@ YOLOv5 偵測是採用標準錨點的固定設定檔。Core 需要正好三個�
 
 INT8 頭需要正且有限的逐張量量化中繼資料與 INT8 零點。BF16 和 FP32 頭不使用整數量化中繼資料。 Core 保留已驗證的原生 dtype 與位元組步幅。對於 INT8，它會將 FP32 倒數 `1.0F / float(divisor)` 與零點傳給 Kernels。它不會將完整頭實體化為 FP32 張量；必要的 MLA 去平鋪轉換仍會明確執行並保留 dtype。
 
-幾何資料需要明確且有限的模型座標到原圖座標轉換，X/Y 縮放係數須為正且相等，且不得包含剪切；模型尺寸的圖塊也必須明確提供恆等轉換。Core 在將中繼資料縮窄為 FP32 前，會檢查權威縮放係數是否相等。逐影格變更會選取不可變且資源相容的 `image_geometry` 變體；若缺少轉換或轉換為非等向性，則會失敗，而不是近似旋轉矩形。
+幾何資料需要明確且有限的模型座標到原圖座標轉換，兩軸須共用一個正的縮放係數，且不得包含剪切；模型尺寸的圖塊也必須明確提供恆等轉換。Core 在將中繼資料縮窄為 FP32 前，會檢查權威縮放係數。若縮放係數的差異僅來自將縮放後影像取整為整數像素（在整個影像上小於一個模型像素），則會統一為其中一個係數，並保持該影像中心的位置，因此 Kernels 收到的縮放係數一律相等。逐影格變更會選取不可變且資源相容的 `image_geometry` 變體；若缺少轉換或縮放係數差異更大，則會失敗，而不是近似旋轉矩形。
 
-在來源驅動的圖中，Core 會從已驗證的上游 Preproc 契約推導初始準備用的幾何資訊。這只是準備用的初始值：每個影格仍須提供有限、正值且等比例的仿射轉換，以及與模型相符的畫布尺寸。缺少影格轉換時會回報錯誤，不會退回恆等轉換。
+在來源驅動的圖中，Core 會從已驗證的上游 Preproc 契約推導初始準備用的幾何資訊。這只是準備用的初始值：每個影格仍須提供有限、正值且符合相同縮放規則的仿射轉換，以及與模型相符的畫布尺寸。缺少影格轉換時會回報錯誤，不會退回恆等轉換。
 
 數值輸出是私用的 FP32 `[K,5]` 幾何資料、FP32 `[K]` 分數、INT32 `[K]` 類別 ID，以及 INT32 `[1]` 計數。相依序列化器會發布 `BBOX_OBB_V1`：32 位元組標頭與 `K` 筆 32 位元組記錄，未使用記錄填零。幾何資料維持 `cx, cy, width, height, angle_radians`，保留帶正負號的有限尺寸且不裁切。提供自身儲存空間的 `decode_obb_tensor` 與 `decode_obb` 輔助函式會驗證版本化載體，並傳回分開的具型別張量。舊版 BBOX 解析器與軸對齊繪製器會拒絕此格式。圖塊還原與跨圖塊多邊形抑制仍由應用程式負責。設定與 Python 用法請參閱 [YOLO26 旋轉框](../../../reference/boxdecode_decode_types.md#yolo26-oriented-boxes)。
 
@@ -1704,6 +1704,9 @@ PyNeat 和 PyNeatPCIe 狀態會列出每個偵測到的安裝版本及其虛擬�
 
 JSON 中的每個 Python 項目會新增 `installations` 陣列。每筆記錄包含 `version`、`environment` 和 `path`（套件目錄）。在虛擬環境以外，`environment` 為 `null`。若安裝版本不同，摘要的 `version` 為 `null`；僅有多個安裝不會設定 `error`。指向同一安裝的符號連結路徑只會列出一次。
 
+### 明確選擇原始 USB 擷取
+
+`UsbCameraFormat::YUYV` 使用 V4L2 來源的獨立原始擷取路徑，不會執行解碼器。圖會將 YUY2 影格以封裝的 UInt8 HWC2 張量傳遞，並保留其版面配置與色彩中繼資料，因此 Model Preproc 和 H.264 檢視器會收到攝影機協商的色彩。設定與限制請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input)。
 
 ## 裁切幾何的權責 {#crop-geometry-ownership}
 

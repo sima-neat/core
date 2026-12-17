@@ -255,10 +255,11 @@ record_update_failure() {
 record_empty_update_response() {
   local label="$1"
   local url="$2"
+  local what="${3:-an empty response}"
   if [[ -n "${UPDATE_FAILURES}" ]]; then
     UPDATE_FAILURES+=$'\n'
   fi
-  UPDATE_FAILURES+="${label}: ${url} returned an empty response"
+  UPDATE_FAILURES+="${label}: ${url} returned ${what}"
 }
 
 record_update_config_failure() {
@@ -296,12 +297,12 @@ download_text_or_record() {
   local rc=0
 
   stderr_file="$(mktemp /tmp/neat-update-check.XXXXXX.err)"
-  if output="$(download_text "${url}" 2>"${stderr_file}")"; then
+  output="$(download_text "${url}" 2>"${stderr_file}")" || rc=$?
+  if [[ "${rc}" -eq 0 ]]; then
     rm -f "${stderr_file}"
     printf -v "${output_var}" '%s' "${output}"
     return 0
   fi
-  rc=$?
   record_update_failure "${label}" "${url}" "${rc}" "$(cat "${stderr_file}" 2>/dev/null || true)"
   rm -f "${stderr_file}"
   printf -v "${output_var}" '%s' ""
@@ -310,7 +311,8 @@ download_text_or_record() {
 
 json_field() {
   local field="$1"
-  python3 -c 'import json,sys; data=json.load(sys.stdin); print(data.get(sys.argv[1], ""))' "${field}" 2>/dev/null || true
+  # Print only a nonblank string; null, numbers and objects are not versions.
+  python3 -c 'import json,sys; v=json.load(sys.stdin).get(sys.argv[1]); print(v if isinstance(v, str) and v.strip() else "")' "${field}" 2>/dev/null || true
 }
 
 json_file_field() {
@@ -906,8 +908,15 @@ resolve_core_latest() {
     return 1
   fi
   CORE_METADATA_URL="${CORE_BASE_URL}/${channel_key}/${CORE_LATEST_TAG}/metadata-minimal.json"
-  if download_text_or_record "Neat core metadata" "${CORE_METADATA_URL}" metadata && [[ -n "${metadata}" ]]; then
+  if ! download_text_or_record "Neat core metadata" "${CORE_METADATA_URL}" metadata; then
+    # An explicit --tag must name a published artifact.
+    [[ "${TAG_INPUT}" == "latest" ]] || return 1
+  elif [[ -n "${metadata}" ]]; then
     CORE_LATEST_VERSION="$(printf '%s' "${metadata}" | json_field version)"
+  fi
+  if [[ "${TAG_INPUT}" != "latest" && -z "${CORE_LATEST_VERSION}" ]]; then
+    record_empty_update_response "Neat core metadata" "${CORE_METADATA_URL}" "no version"
+    return 1
   fi
 }
 
@@ -932,7 +941,9 @@ resolve_insight_latest() {
     return 1
   fi
   INSIGHT_METADATA_URL="${INSIGHT_BASE_URL}/${channel_key}/${INSIGHT_LATEST_TAG}/metadata.json"
-  if download_text_or_record "neat-insight metadata" "${INSIGHT_METADATA_URL}" metadata && [[ -n "${metadata}" ]]; then
+  if ! download_text_or_record "neat-insight metadata" "${INSIGHT_METADATA_URL}" metadata; then
+    [[ "${TAG_INPUT}" == "latest" ]] || return 1
+  elif [[ -n "${metadata}" ]]; then
     INSIGHT_LATEST_VERSION="$(printf '%s' "${metadata}" | json_field version)"
     if [[ -z "${INSIGHT_LATEST_VERSION}" ]]; then
       INSIGHT_LATEST_VERSION="$(printf '%s' "${metadata}" | json_field short_sha)"
@@ -940,6 +951,10 @@ resolve_insight_latest() {
         INSIGHT_LATEST_VERSION="0.0.0+${channel}.${INSIGHT_LATEST_VERSION}"
       fi
     fi
+  fi
+  if [[ "${TAG_INPUT}" != "latest" && -z "${INSIGHT_LATEST_VERSION}" ]]; then
+    record_empty_update_response "neat-insight metadata" "${INSIGHT_METADATA_URL}" "no version"
+    return 1
   fi
 }
 
@@ -1712,11 +1727,17 @@ run_update() {
   STATUS_OFFLINE=0
   discover_all "${UPDATE_INSIGHT}"
   reset_update_failures
+  local core_target="latest Neat core artifact"
+  local insight_target="latest neat-insight artifact"
+  if [[ "${TAG_INPUT}" != "latest" ]]; then
+    core_target="Neat core artifact for tag ${TAG_INPUT}"
+    insight_target="neat-insight artifact for tag ${TAG_INPUT}"
+  fi
   if [[ "${UPDATE_CORE}" -eq 1 ]] && ! resolve_core_latest; then
-    die "unable to resolve latest Neat core artifact$(update_failure_suffix)"
+    die "unable to resolve ${core_target}$(update_failure_suffix)"
   fi
   if [[ "${UPDATE_INSIGHT}" -eq 1 ]] && ! resolve_insight_latest; then
-    die "unable to resolve latest neat-insight artifact$(update_failure_suffix)"
+    die "unable to resolve ${insight_target}$(update_failure_suffix)"
   fi
   local core_needed=0
   local insight_needed=0
@@ -1824,6 +1845,10 @@ main() {
 
   if [[ "${command}" == "update" && "${OUTPUT_JSON}" -eq 1 ]]; then
     die "--json is only supported with status"
+  fi
+  # Core and Insight tags name different builds.
+  if [[ "${command}" == "update" && "${TAG_INPUT}" != "latest" && "${UPDATE_CORE}" -eq "${UPDATE_INSIGHT}" ]]; then
+    die "--tag requires --core-only or --insight-only"
   fi
 
   setup_color

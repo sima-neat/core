@@ -32,7 +32,7 @@ struct EdgeRouterCallbacks {
       dispatch_to_stage_group;
   std::function<bool(std::size_t, const Sample&, std::string*)> ensure_pipeline_built;
   std::function<void(std::size_t, Sample&)> sanitize_pipeline_input;
-  std::function<void(simaai::neat::graph::NodeId, Sample&, std::size_t, std::size_t)>
+  std::function<void(GraphSinkQueue::Delivery, Sample&, std::size_t, std::size_t)>
       prepare_sink_sample;
   std::function<void(const std::string&)> request_stop;
   std::function<bool()> stop_requested;

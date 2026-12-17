@@ -1,5 +1,6 @@
 
 import importlib
+import json
 import socket
 import warnings
 
@@ -342,6 +343,7 @@ def test_run_export_api_surface():
   auto_opt.indent = 2
 
   run_opt = pyneat.RunOptions()
+  assert run_opt.queue_depth == -1
   run_opt.run_export = auto_opt
   with pytest.warns(DeprecationWarning, match="enable_board_power.* use pyneat.TelemetryMonitor"):
     run_opt.enable_board_power()
@@ -376,12 +378,68 @@ def test_run_export_api_surface():
   assert measure_report.plugin_latency[0].runtime_node_id == 0
   assert hasattr(measure_report, "to_json")
   assert "sima.neat.measure_report" in measure_report.to_json(0)
+  assert json.loads(measure_report.to_json(1024))["schema"] == "sima.neat.measure_report"
+  with pytest.raises(pyneat.NeatError) as exc:
+    measure_report.to_json(1025)
+  assert exc.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
 
   run = pyneat.Run()
   with pytest.raises(Exception, match="Run has no runtime core"):
     pyneat.run_to_json(run, export_opt)
   with pytest.raises(Exception, match="Run has no runtime core"):
     pyneat.run_to_json(run, measure_report, export_opt)
+
+
+def test_run_export_invalid_indent_raises_structured_error(tmp_path):
+  run = pyneat.Run()
+  report = pyneat.MeasureReport()
+  options = pyneat.RunExportOptions()
+  options.indent = 1025
+  path = tmp_path / "invalid-indent.json"
+
+  exports = (
+      lambda: pyneat.run_to_json(run, options),
+      lambda: pyneat.run_to_json(run, report, options),
+      lambda: pyneat.save_run_json(run, str(path), options),
+      lambda: pyneat.save_run_json(run, report, str(path), options),
+      lambda: run.json(options),
+      lambda: run.json(report, options),
+      lambda: run.save_json(str(path), options),
+      lambda: run.save_json(report, str(path), options),
+      lambda: pyneat.graph_run_to_json(run, options),
+      lambda: pyneat.graph_run_to_json(run, report, options),
+      lambda: pyneat.save_graph_run_json(run, str(path), options),
+      lambda: pyneat.save_graph_run_json(run, report, str(path), options),
+      lambda: run.graph_run_json(options),
+      lambda: run.graph_run_json(report, options),
+      lambda: run.save_graph_run_json(str(path), options),
+      lambda: run.save_graph_run_json(report, str(path), options),
+  )
+
+  for export in exports:
+    with pytest.raises(pyneat.NeatError) as exc:
+      export()
+    assert exc.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
+
+  assert not path.exists()
+
+  valid_options = pyneat.RunExportOptions()
+  with pytest.raises(RuntimeError, match="Run has no runtime core"):
+    pyneat.run_to_json(run, valid_options)
+  with pytest.raises(RuntimeError, match="Run has no runtime core"):
+    run.json(valid_options)
+  with pytest.raises(RuntimeError):
+    pyneat.save_run_json(run, str(path), valid_options)
+  with pytest.raises(RuntimeError):
+    run.save_json(str(path), valid_options)
+  with pytest.raises(RuntimeError, match="Run has no runtime core"):
+    pyneat.graph_run_to_json(run, pyneat.GraphRunExportOptions())
+  with pytest.raises(RuntimeError, match="Run has no runtime core"):
+    run.graph_run_json(pyneat.GraphRunExportOptions())
+  with pytest.raises(RuntimeError):
+    pyneat.save_graph_run_json(run, str(path), pyneat.GraphRunExportOptions())
+  with pytest.raises(RuntimeError):
+    run.save_graph_run_json(str(path), pyneat.GraphRunExportOptions())
 
 
 def test_execution_plan_api_surface():
@@ -392,6 +450,10 @@ def test_execution_plan_api_surface():
   plan = pyneat.ExecutionPlan()
   assert plan.schema_version == 1
   assert plan.to_json(-1) == "{}"
+  assert json.loads(plan.to_json(1024)) == {}
+  with pytest.raises(pyneat.NeatError) as exc:
+    plan.to_json(1025)
+  assert exc.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
 
 
 def test_public_graph_connect_no_runtime_port_overload():
@@ -1428,6 +1490,23 @@ def test_incompatible_decoder_is_rejected_at_model_load():
   assert error.value.error_code == "misconfig.pipeline_shape"
 
 
+@pytest.mark.parametrize("decode_type",
+                         [pyneat.BoxDecodeType.YoloV26, pyneat.BoxDecodeType.YoloV6])
+def test_distance_decoder_is_rejected_on_dfl_box_heads(decode_type):
+  options = pyneat.ModelOptions()
+  options.decode_type = decode_type
+  options.top_k = 100
+  options.preprocess.kind = pyneat.InputKind.Image
+  options.preprocess.enable = pyneat.AutoFlag.On
+  options.preprocess.resize.enable = pyneat.AutoFlag.On
+  options.preprocess.normalize.enable = pyneat.AutoFlag.On
+  frame = pyneat.Tensor.from_numpy(np.zeros((640, 640, 3), dtype=np.uint8), copy=True,
+                                   image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.DSP)
+  with pytest.raises(pyneat.NeatError, match=r"4 l/t/r/b distance channels.*Input \d+ has 64.*YoloV8") as error:
+    pyneat.Model(str(_strict_yolo_model_path()), options).run([frame], timeout_ms=10000)
+  assert error.value.error_code == "misconfig.pipeline_shape"
+
+
 def test_model_bound_node_rejects_incompatible_decoder():
   model = _yolo_model_with_boxdecode()
   with pytest.raises(pyneat.NeatError, match="does not match") as error:
@@ -2017,7 +2096,6 @@ def test_graph_video_push_uses_input_format_without_image_semantic():
   opt = pyneat.InputOptions()
   opt.payload_type = pyneat.PayloadType.Image
   opt.format = pyneat.Format.RGB
-  opt.memory_policy = pyneat.InputMemoryPolicy.SystemMemory
   graph.add(pyneat.nodes.input(opt))
   graph.add(pyneat.nodes.output())
 
@@ -2065,6 +2143,29 @@ def test_input_options_use_simaai_pool_is_deprecated_compatibility_property():
   assert any("use_simaai_pool is deprecated" in str(w.message) for w in caught)
 
 
+def test_input_options_automatic_memory_policy_is_quiet():
+  with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    options = pyneat.InputOptions()
+    assert options.memory_policy == pyneat.InputMemoryPolicy.Auto
+    options.memory_policy = pyneat.InputMemoryPolicy.Auto
+    pyneat.nodes.input(options)
+  assert not caught
+
+
+@pytest.mark.parametrize("policy", [
+    pyneat.InputMemoryPolicy.Ev74,
+    pyneat.InputMemoryPolicy.Dms0,
+    pyneat.InputMemoryPolicy.SystemMemory,
+])
+def test_input_options_explicit_memory_policy_warns_and_is_retained(policy):
+  options = pyneat.InputOptions()
+  with pytest.warns(DeprecationWarning, match=r"InputOptions\.memory_policy is deprecated in 0\.7"):
+    options.memory_policy = policy
+  assert options.memory_policy == policy
+  pyneat.nodes.input("in", options)
+
+
 def test_preproc_next_cpu_assignments_warn():
   with warnings.catch_warnings():
     warnings.simplefilter("error", DeprecationWarning)
@@ -2103,7 +2204,7 @@ def test_run_and_output_queue_limits():
   graph.add(pyneat.nodes.output("out", out))
   frame = pyneat.Tensor.from_numpy(np.zeros((4, 4), dtype=np.uint8), copy=True)
   options = pyneat.RunOptions()
-  options.queue_depth = -1
+  options.queue_depth = -2
   with pytest.raises(pyneat.NeatError, match="queue_depth"):
     graph.build([frame], options)
   options.queue_depth = 0

@@ -9,8 +9,8 @@
 
 namespace simaai::neat::pcie::genai::wire {
 using Json = simaai::neat::genai::Json;
-// Revision 3 carries reasoning_effort; older workers must not silently ignore it.
-inline constexpr int version = 3;
+// Revision 4 preserves ordered chat parts. Older workers would silently drop them.
+inline constexpr int version = 4;
 inline constexpr std::size_t event_window = 32;
 // Unacknowledged events the worker keeps outstanding. Each one is a SoC notification, a
 // free-running frame in the management queue's output buffers with no flow control of its own.

@@ -17,10 +17,13 @@
 #include "nodes/rtp/H265Depacketize.h"
 #include "nodes/sima/PCIeSrc.h"
 #include "nodes/sima/SimaDecode.h"
+#include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
+#include "pipeline/graph/GraphDetail.h"
 #include "pipeline/internal/BuildTiming.h"
 #include "pipeline/internal/CapsStringUtil.h"
 #include "pipeline/internal/EnvUtil.h"
+#include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/InputSpecCapabilities.h"
 #include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/InputPolicy.h"
@@ -43,6 +46,18 @@
 #include <vector>
 
 namespace simaai::neat::runtime {
+
+bool stage_forwards_payload(const ExecutionGraphPlan& plan, graph::NodeId node_id) {
+  for (const auto& stage : plan.stage_nodes) {
+    if (stage.node_id != node_id || !stage.node) {
+      continue;
+    }
+    const std::string kind = stage.node->kind();
+    return kind == "FanOut" || kind == "StreamScheduler";
+  }
+  return false;
+}
+
 namespace {
 
 std::string graph_node_label(const graph::Graph& graph, graph::NodeId id) {
@@ -222,6 +237,8 @@ struct NormalizedCompositionEdge {
   GraphLinkOptions link_options;
   std::string stream_id;
   CombinePolicy combine_policy = CombinePolicy::None;
+  // Original vertex of the graphs::Combine Output this edge crossed, if any.
+  std::size_t combine_boundary = static_cast<std::size_t>(-1);
 };
 
 struct NormalizedPublicView {
@@ -233,6 +250,8 @@ struct NormalizedPublicView {
   std::vector<FragmentPlan> fragments;
   std::vector<std::size_t> original_for_vertex;
   std::vector<std::size_t> vertex_for_original;
+  // Input names of each ByFrame/ByPts Combine Output, in the order graphs::Combine declared them.
+  std::unordered_map<std::size_t, std::vector<std::string>> combine_declared_inputs;
 };
 
 std::string normalized_edge_stream_id(const NormalizedCompositionEdge& edge);
@@ -246,11 +265,21 @@ struct LoweredExplicitEdge {
   std::string stream_id;
 };
 
+constexpr const char* kCombineWithAnotherProducer =
+    "it joins a graphs::Combine with another producer";
+
+struct CombineKernelResolution {
+  std::optional<CombineKernelInputs> inputs;
+  std::string refusal; // set when inputs is nullopt
+};
+
 struct PublicGraphLowering {
   graph::Graph graph;
   std::unordered_map<graph::NodeId, std::pair<std::size_t, std::size_t>> graph_range_by_node;
   std::vector<graph::NodeId> runtime_node_for_vertex;
   std::vector<LoweredExplicitEdge> lowered_edges;
+  // Per JoinBundle node: where a kernel finds each declared Combine input, or why it can't.
+  std::unordered_map<graph::NodeId, CombineKernelResolution> combine_inputs_by_join;
 };
 
 bool realtime_latest_link(const GraphLinkOptions& opt) {
@@ -463,6 +492,23 @@ NormalizedPublicView normalize_public_boundaries_for_execution(const View& view)
     }
   }
 
+  // graphs::Combine connects its Inputs to the Output in the declared order.
+  for (std::size_t edge_index = 0; edge_index < view.edges.size(); ++edge_index) {
+    const auto& edge = view.edges[edge_index];
+    if (!elide[edge.to] || !vertex_is_output(view.vertices, edge.to) ||
+        !vertex_is_input(view.vertices, edge.from)) {
+      continue;
+    }
+    const CombinePolicy policy = output_combine_policy(view.vertices[edge.to]);
+    if (policy != CombinePolicy::ByFrame && policy != CombinePolicy::ByPts) {
+      continue;
+    }
+    out.combine_declared_inputs[edge.to].push_back(
+        edge.endpoint.has_value() && !edge.endpoint->from_endpoint.empty()
+            ? edge.endpoint->from_endpoint
+            : endpoint_name_for_vertex(view.vertices, edge.from, {}));
+  }
+
   out.vertices.reserve(n);
   out.runtime_vertices.reserve(n);
   out.original_for_vertex.reserve(n);
@@ -481,7 +527,8 @@ NormalizedPublicView normalize_public_boundaries_for_execution(const View& view)
   const auto add_edge = [&](std::size_t from, std::size_t to, NormalizedCompositionEdgeKind kind,
                             std::string from_port, std::string to_port, std::string from_endpoint,
                             std::string to_endpoint, GraphLinkOptions link_options,
-                            std::string stream_id, CombinePolicy combine_policy) {
+                            std::string stream_id, CombinePolicy combine_policy,
+                            std::size_t combine_boundary) {
     if (from == NormalizedPublicView::kInvalid || to == NormalizedPublicView::kInvalid) {
       return;
     }
@@ -505,16 +552,18 @@ NormalizedPublicView normalize_public_boundaries_for_execution(const View& view)
                                                   .to_endpoint = std::move(to_endpoint),
                                                   .link_options = link_options,
                                                   .stream_id = std::move(stream_id),
-                                                  .combine_policy = combine_policy});
+                                                  .combine_policy = combine_policy,
+                                                  .combine_boundary = combine_boundary});
   };
 
   std::function<void(std::size_t, std::size_t, std::string, std::string, std::string, bool,
-                     GraphLinkOptions, std::string, CombinePolicy, std::vector<bool>&)>
+                     GraphLinkOptions, std::string, CombinePolicy, std::size_t, std::vector<bool>&)>
       follow_edge;
   follow_edge = [&](std::size_t start_norm, std::size_t edge_index, std::string from_port,
                     std::string from_endpoint, std::string to_endpoint, bool bypassed_boundary,
                     GraphLinkOptions link_options, std::string stream_id,
-                    CombinePolicy combine_policy, std::vector<bool>& visiting) {
+                    CombinePolicy combine_policy, std::size_t combine_boundary,
+                    std::vector<bool>& visiting) {
     const auto& edge = view.edges[edge_index];
     link_options = merge_link_options(link_options, edge.link_options);
     if (!edge.stream_id.empty()) {
@@ -553,6 +602,7 @@ NormalizedPublicView normalize_public_boundaries_for_execution(const View& view)
               "boundary");
         }
         combine_policy = boundary_policy;
+        combine_boundary = to_original;
       }
     }
     if (!elide[to_original]) {
@@ -577,7 +627,7 @@ NormalizedPublicView normalize_public_boundaries_for_execution(const View& view)
       }
       add_edge(start_norm, to_norm, kind, std::move(from_port), std::move(to_port),
                std::move(from_endpoint), std::move(to_endpoint), link_options, std::move(stream_id),
-               combine_policy);
+               combine_policy, combine_boundary);
       return;
     }
 
@@ -593,7 +643,7 @@ NormalizedPublicView normalize_public_boundaries_for_execution(const View& view)
     }
     for (const std::size_t next_edge : outgoing[to_original]) {
       follow_edge(start_norm, next_edge, from_port, from_endpoint, to_endpoint, true, link_options,
-                  stream_id, combine_policy, visiting);
+                  stream_id, combine_policy, combine_boundary, visiting);
     }
     visiting[to_original] = false;
   };
@@ -606,7 +656,7 @@ NormalizedPublicView normalize_public_boundaries_for_execution(const View& view)
     const std::size_t from_norm = out.vertex_for_original[edge.from];
     std::vector<bool> visiting(n, false);
     follow_edge(from_norm, edge_index, edge.from_port, {}, {}, false, {}, {}, CombinePolicy::None,
-                visiting);
+                NormalizedPublicView::kInvalid, visiting);
   }
 
   // Pipeline-quality pass: if public composition produced a simple one-to-one connection,
@@ -1027,6 +1077,43 @@ build_runtime_graph_from_connected_public_view(const View& view,
       });
       combine_handled_edges.insert(ordered_incoming_edges[i]);
     }
+    if (!model_ingress_combine) {
+      // JoinBundle emits every field, in input_names order. A kernel reads the declared order, so
+      // record once where each declared input sits; the Bundle keeps its order for other readers.
+      const std::size_t boundary = view.edges[ordered_incoming_edges.front()].combine_boundary;
+      const bool one_boundary =
+          std::all_of(ordered_incoming_edges.begin(), ordered_incoming_edges.end(),
+                      [&](std::size_t edge_index) {
+                        return view.edges[edge_index].combine_boundary == boundary;
+                      });
+      const auto declared = view.combine_declared_inputs.find(boundary);
+      CombineKernelResolution resolution;
+      if (!one_boundary) {
+        const bool plain_producer = std::any_of(
+            ordered_incoming_edges.begin(), ordered_incoming_edges.end(),
+            [&](std::size_t edge_index) {
+              return view.edges[edge_index].combine_boundary == NormalizedPublicView::kInvalid;
+            });
+        resolution.refusal = plain_producer ? kCombineWithAnotherProducer
+                                            : "it is fed by more than one graphs::Combine";
+      } else if (declared == view.combine_declared_inputs.end()) {
+        resolution.refusal = "its inputs were not joined by graphs::Combine, so their order is "
+                             "unknown";
+      } else if (!std::is_permutation(declared->second.begin(), declared->second.end(),
+                                      input_names.begin(), input_names.end())) {
+        resolution.refusal = "a graphs::Combine of a graphs::Combine is not supported";
+      } else {
+        CombineKernelInputs resolved;
+        resolved.names = declared->second;
+        resolved.field_for_input.reserve(resolved.names.size());
+        for (const auto& name : resolved.names) {
+          resolved.field_for_input.push_back(static_cast<std::size_t>(
+              std::find(input_names.begin(), input_names.end(), name) - input_names.begin()));
+        }
+        resolution.inputs = std::move(resolved);
+      }
+      out.combine_inputs_by_join.emplace(join_node, std::move(resolution));
+    }
 
     const graph::NodeId to = runtime_node_for_vertex[target_vertex];
     if (to == graph::kInvalidNode) {
@@ -1102,16 +1189,10 @@ OutputSpec input_options_to_output_spec(const InputOptions& opt) {
   if (spec.depth <= 0 && opt.max_depth > 0) {
     spec.depth = opt.max_depth;
   }
-  if (opt.memory_policy == InputMemoryPolicy::SystemMemory ||
-      (!opt.use_simaai_pool && opt.memory_policy == InputMemoryPolicy::Auto)) {
-    spec.memory = "SystemMemory";
-  } else if (opt.memory_policy == InputMemoryPolicy::Ev74 ||
-             opt.memory_policy == InputMemoryPolicy::Dms0 ||
-             opt.memory_policy == InputMemoryPolicy::Auto) {
-    // Match Input::output_spec(): Auto with the default SiMa pool is a stable
-    // SimaAI memory contract; the legacy false flag was handled above.
-    spec.memory = "SimaAI";
-  }
+  spec.memory = pipeline_internal::legacy_input_memory_target(opt) ==
+                        pipeline_internal::InputMemoryTarget::SystemMemory
+                    ? "SystemMemory"
+                    : "SimaAI";
   spec.certainty = SpecCertainty::Authoritative;
   spec.note = "Explicit fragment input options";
   return spec;
@@ -1956,7 +2037,8 @@ std::optional<SimaDecodeType> encoded_source_codec(const PipelineSegmentPlan& so
   }
   // A USB camera's JPEG capture. Other MJPEG sources (HTTP, files) stay segmented.
   if (!source.nodes.empty() && source.nodes.back() &&
-      source.nodes.back()->kind() == "UsbCameraInput") {
+      source.nodes.back()->kind() == "UsbCameraInput" &&
+      derive_output_spec(source.nodes).media_type == "image/jpeg") {
     return SimaDecodeType::MJPEG;
   }
   return std::nullopt;
@@ -2407,6 +2489,14 @@ void fuse_realtime_fan_in_segments(const graph::Graph& graph, ExecutionGraphPlan
       branch.link_options = edge.link_options;
       branch.nodes = std::move(candidate.nodes);
       branch.encoded_output = std::move(candidate.encoded_output);
+      if (branch.encoded_output &&
+          branch.encoded_output->options.placement == OutputPlacement::DSP) {
+        const auto output_segment = segment_by_node.at(branch.encoded_output->sink_node);
+        const auto& output = plan->pipeline_segments[output_segment].nodes.back();
+        throw std::runtime_error("Output '" + output->user_label() +
+                                 "': DSP placement is unsupported for a fused H.264 tap. "
+                                 "Use OutputPlacement::Auto for the encoded output.");
+      }
       branch.encoded_sink_nodes = std::move(candidate.encoded_sink_nodes);
       branch.encoded_sink_link_options = candidate.encoded_sink_link_options;
       branch.encoded_split_node_index = candidate.encoded_split_node_index;
@@ -2768,13 +2858,13 @@ void map_named_public_endpoints(
     const std::unordered_map<graph::NodeId, std::pair<std::size_t, std::size_t>>&
         graph_range_by_node,
     std::span<const std::shared_ptr<simaai::neat::Node>> vertices, const NamedFragments& fragments,
+    const std::vector<std::pair<std::string, std::size_t>>& output_names,
     ExecutionGraphPlan* plan) {
   if (!plan) {
     return;
   }
 
   std::unordered_set<std::string> used_inputs;
-  std::unordered_set<std::string> used_outputs;
   const auto add_pass = [&](bool user_named_pass) {
     for (const auto& fragment : fragments) {
       if (fragment.user_named != user_named_pass || fragment.name.empty() ||
@@ -2800,29 +2890,42 @@ void map_named_public_endpoints(
       }
       add_fragment_named_candidates(&plan->named_inputs, &used_inputs, input_candidates, vertices,
                                     fragment.name, fragment.user_named, "input");
-
-      std::vector<NamedEndpointCandidate> output_candidates;
-      for (const auto& endpoint : plan->output_endpoints) {
-        auto range = graph_range_by_node.find(endpoint.node);
-        if (range == graph_range_by_node.end() || range->second.second <= fragment.start ||
-            range->second.second > fragment.end) {
-          continue;
-        }
-        const std::size_t vertex = range->second.second - 1U;
-        output_candidates.push_back(NamedEndpointCandidate{
-            .endpoint = endpoint,
-            .vertex = vertex,
-            .explicit_name = vertex < vertices.size()
-                                 ? explicit_public_endpoint_name(vertices[vertex])
-                                 : std::string{},
-        });
-      }
-      add_fragment_named_candidates(&plan->named_outputs, &used_outputs, output_candidates,
-                                    vertices, fragment.name, fragment.user_named, "output");
     }
   };
   add_pass(true);
   add_pass(false);
+
+  std::unordered_map<graph::NodeId, const Endpoint*> by_node;
+  for (const auto& endpoint : plan->output_endpoints) {
+    by_node.emplace(endpoint.node, &endpoint);
+  }
+  std::unordered_map<std::string, std::size_t> owners;
+  for (const auto& [name, vertex] : output_names) {
+    if (vertex == std::numeric_limits<std::size_t>::max()) {
+      continue; // Model egress names have no Output vertex.
+    }
+    const auto id = vertex < runtime_node_for_vertex.size() ? runtime_node_for_vertex[vertex]
+                                                            : graph::kInvalidNode;
+    const auto endpoint = by_node.find(id);
+    if (endpoint == by_node.end()) {
+      pipeline_internal::error_util::throw_session_error(
+          error_codes::kPipelineShape, "Graph::build could not bind output '" + name +
+                                           "' at vertex " + std::to_string(vertex) +
+                                           " to a runtime endpoint");
+    }
+    const auto [it, inserted] = owners.emplace(name, vertex);
+    if (!inserted && it->second != vertex) {
+      const auto describe = [&](std::size_t index) {
+        return "Output[" + std::to_string(index) + "] '" +
+               public_node_label(vertices[index], index) + "'";
+      };
+      pipeline_internal::error_util::throw_session_error(
+          error_codes::kPipelineShape,
+          "Graph endpoint name '" + name + "' is used by more than one output (" +
+              describe(it->second) + " and " + describe(vertex) + "). Choose unique Output names.");
+    }
+    plan->named_outputs.emplace(name, *endpoint->second);
+  }
 }
 
 void add_named_endpoint_if_absent(std::unordered_map<std::string, Endpoint>* map, std::string name,
@@ -2857,13 +2960,42 @@ void map_explicit_public_vertex_endpoints(
         }
       }
     }
-    if (dynamic_cast<const simaai::neat::Output*>(vertices[vertex].get()) != nullptr) {
-      for (const auto& endpoint : plan->output_endpoints) {
-        if (endpoint.node == runtime_node) {
-          add_named_endpoint_if_absent(&plan->named_outputs, name, endpoint);
-          break;
-        }
+  }
+}
+
+// A kernel segment fed by a Combine reads it through that Combine's field positions. Each kernel
+// target has one JoinBundle; a second input edge (a realtime producer) is refused.
+void attach_combine_kernel_inputs(
+    const std::unordered_map<graph::NodeId, CombineKernelResolution>& inputs_by_join,
+    ExecutionGraphPlan* plan) {
+  for (auto& segment : plan->pipeline_segments) {
+    if (!segment_reads_one_kernel_tensor_set(segment)) {
+      continue;
+    }
+    for (const std::size_t edge_index : segment.input_edges) {
+      if (edge_index >= plan->edges.size()) {
+        continue;
       }
+      const EdgePlan& edge = plan->edges[edge_index];
+      const auto resolution = inputs_by_join.find(edge.from);
+      if (resolution == inputs_by_join.end()) {
+        continue;
+      }
+      const auto refuse = [&](const std::string& reason) {
+        const std::string kernel =
+            edge.to < plan->node_labels.size() ? plan->node_labels[edge.to] : "<unknown>";
+        throw std::runtime_error(
+            "compile_public_graph: graphs::Combine output can't feed a kernel Node: kernel '" +
+            kernel + "': " + reason + "; join all of its inputs in one graphs::Combine");
+      };
+      if (!resolution->second.inputs) {
+        refuse(resolution->second.refusal);
+      }
+      if (segment.input_edges.size() > 1U) {
+        refuse(kCombineWithAnotherProducer);
+      }
+      segment.combine_kernel_inputs = resolution->second.inputs;
+      break;
     }
   }
 }
@@ -2952,6 +3084,7 @@ void apply_public_fragment_metadata(
     if (ingress_fragment) {
       const auto& ingress_hints = *ingress_fragment->boundary_hints;
       hints.ingress_inputs = ingress_hints.ingress_inputs;
+      hints.ingress_allocation = ingress_hints.ingress_allocation;
       hints.ingress_endpoint_names = ingress_hints.ingress_endpoint_names;
       hints.input_route_processor = ingress_hints.input_route_processor;
       hints.tensor_mode = ingress_hints.tensor_mode;
@@ -2962,6 +3095,7 @@ void apply_public_fragment_metadata(
             hints.input_route_processor->model_input_shape(view.vertices[ingress_vertex]);
     } else {
       hints.ingress_inputs.clear();
+      hints.ingress_allocation = pipeline_internal::InputMemoryTarget::Unspecified;
       hints.ingress_endpoint_names.clear();
       hints.input_route_processor.reset();
       hints.tensor_mode = false;
@@ -2987,6 +3121,18 @@ bool plan_has_input_spec_specializer(const ExecutionGraphPlan& plan) {
       });
 }
 
+using InputAllocations = std::unordered_map<const Node*, pipeline_internal::InputMemoryTarget>;
+
+void attach_input_allocations(ExecutionGraphPlan& plan, const InputAllocations& allocations) {
+  for (auto& segment : plan.pipeline_segments) {
+    if (segment.nodes.empty())
+      continue;
+    const auto allocation = allocations.find(segment.nodes.front().get());
+    if (allocation != allocations.end())
+      segment.stream_options.input_memory_target = allocation->second;
+  }
+}
+
 void resolve_pipeline_input_memory(ExecutionGraphPlan& plan) {
   for (auto& segment : plan.pipeline_segments) {
     if (segment.nodes.empty()) {
@@ -2996,8 +3142,10 @@ void resolve_pipeline_input_memory(ExecutionGraphPlan& plan) {
     if (!input) {
       continue;
     }
-    segment.resolved_input_memory_policy =
-        pipeline_internal::resolve_input_memory(input->options(), segment.nodes).allocation;
+    segment.input_allocation =
+        pipeline_internal::resolve_input_memory(input->options(), segment.nodes,
+                                                segment.stream_options.input_memory_target)
+            .allocation;
   }
 }
 
@@ -3073,17 +3221,6 @@ const InputOptions* ingress_options_for_segment_edge(const ExecutionGraphPlan& p
   return nullptr;
 }
 
-bool is_shape_passthrough_stage(const ExecutionGraphPlan& plan, graph::NodeId node_id) {
-  for (const auto& stage : plan.stage_nodes) {
-    if (stage.node_id != node_id || !stage.node) {
-      continue;
-    }
-    const std::string kind = stage.node->kind();
-    return kind == "FanOut" || kind == "StreamScheduler";
-  }
-  return false;
-}
-
 void collect_static_ingress_specs(const ExecutionGraphPlan& plan, std::size_t edge_index,
                                   std::unordered_set<std::size_t>* visited,
                                   std::vector<const OutputSpec*>* specs) {
@@ -3092,7 +3229,7 @@ void collect_static_ingress_specs(const ExecutionGraphPlan& plan, std::size_t ed
     return;
   }
   const EdgePlan& edge = plan.edges[edge_index];
-  if (is_shape_passthrough_stage(plan, edge.from)) {
+  if (stage_forwards_payload(plan, edge.from)) {
     for (std::size_t i = 0; i < plan.edges.size(); ++i) {
       if (plan.edges[i].to == edge.from) {
         collect_static_ingress_specs(plan, i, visited, specs);
@@ -3265,6 +3402,7 @@ ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
                                         const RunOptions& opt, std::optional<Sample> seed) {
   const auto total_start = pipeline_internal::build_timing_now();
   auto view = public_graph.composition_view_for_internal_compile();
+  InputAllocations input_allocations;
   for (std::size_t vertex = 0; vertex < view.vertices.size(); ++vertex) {
     const auto* input = dynamic_cast<const simaai::neat::Input*>(view.vertices[vertex].get());
     if (!input) {
@@ -3272,6 +3410,9 @@ ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
     }
     auto resolved = std::make_shared<simaai::neat::Input>(
         input->endpoint_name(), pipeline_internal::public_input_options(view, vertex));
+    const auto allocation = public_graph.composition_->vertices[vertex].input_allocation;
+    if (allocation != pipeline_internal::InputMemoryTarget::Unspecified)
+      input_allocations.emplace(resolved.get(), allocation);
     for (auto& node : view.linear_nodes) {
       if (node.get() == input) {
         node = resolved;
@@ -3342,12 +3483,16 @@ ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
       project_model_input_spec(*seed_spec, model_input_shapes.front().second);
   }
 
+  const auto output_names = public_graph.output_names_();
   auto prune_to_public_interface = [&](ExecutionGraphPlan* plan) {
     if (!plan) {
       return;
     }
-    auto prune = [](auto& named, const std::vector<std::string>& keep_names) {
-      const std::unordered_set<std::string> keep(keep_names.begin(), keep_names.end());
+    auto prune = [](auto& named, const auto& keep_names) {
+      std::unordered_set<std::string> keep;
+      for (const auto& name : keep_names) {
+        keep.insert(name);
+      }
       for (auto it = named.begin(); it != named.end();) {
         if (keep.find(it->first) == keep.end()) {
           it = named.erase(it);
@@ -3357,7 +3502,7 @@ ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
       }
     };
     prune(plan->named_inputs, public_graph.inputs());
-    prune(plan->named_outputs, public_graph.outputs());
+    prune(plan->named_outputs, output_names | std::views::keys);
   };
 
   if (!view.linear) {
@@ -3377,6 +3522,7 @@ ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
 
     const auto compile_start = pipeline_internal::build_timing_now();
     ExecutionGraphPlan plan = compile_runtime_graph(lowering.graph, compile_opt);
+    attach_combine_kernel_inputs(lowering.combine_inputs_by_join, &plan);
     const auto compile_us = pipeline_internal::build_timing_us(compile_start);
 
     const auto metadata_start = pipeline_internal::build_timing_now();
@@ -3388,6 +3534,7 @@ ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
     apply_lowered_link_policies(lowering.lowered_edges, &plan);
     apply_normalized_link_policies(normalized, lowering.runtime_node_for_vertex, &plan);
     apply_public_fragment_metadata(view, graph_range_by_node, &plan);
+    attach_input_allocations(plan, input_allocations);
     specialize_pipeline_segments_with_discovered_context(&plan);
     validate_static_connected_input_capacities(plan);
     normalize_public_graph_boundaries(lowering.graph, &plan);
@@ -3397,7 +3544,7 @@ ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
     fuse_encoded_video_sender_fanouts(lowering.graph, &plan);
     validate_routable_pcie_source_outputs(plan);
     map_named_public_endpoints(runtime_node_for_vertex, graph_range_by_node, view.vertices,
-                               view.named_fragments, &plan);
+                               view.named_fragments, output_names, &plan);
     map_explicit_public_vertex_endpoints(runtime_node_for_vertex, view.vertices, &plan);
     prune_to_public_interface(&plan);
     attach_public_graph_view(view, runtime_node_for_vertex, &plan);
@@ -3440,6 +3587,7 @@ ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
   graph_range_by_node[runtime_id] = {0U, view.vertices.size()};
   std::vector<graph::NodeId> runtime_node_for_vertex(view.vertices.size(), runtime_id);
   apply_public_fragment_metadata(view, graph_range_by_node, &plan);
+  attach_input_allocations(plan, input_allocations);
   specialize_pipeline_segments_with_discovered_context(&plan);
   resolve_single_pipeline_endpoints(&plan);
   if (plan.default_input.has_value() && !view.vertices.empty()) {
