@@ -184,6 +184,28 @@ void expect_no_output(Run& run) {
   require(!run.pull(0).has_value(), "A late output was left queued");
 }
 
+void expect_caller_sequence_refused_before_submit(Run& run, const Sample& retry) {
+  auto core = run_internal::core(run);
+  const auto enqueued = core->inputs_enqueued.load();
+  const auto require_counters = [&](std::uint64_t submitted, std::uint64_t owed,
+                                    const std::string& what) {
+    require(core->inputs_enqueued.load() - enqueued == submitted &&
+                core->run_outputs_owed.load() == owed,
+            what);
+  };
+  expect_run_timeout(run, 0x40);
+  require_counters(1, 1, "the timed-out input must be owed");
+  expect_run_failure(run, retry, "cannot correlate", 500);
+  require_counters(1, 1, "a refused retry must not submit its input");
+  const auto late = run.pull(kLongTimeoutMs);
+  require(late.has_value(), "pull() failed to drain the timed-out input");
+  expect_payload(tensors_from_sample(*late), 0x40, "pull()");
+  require_counters(1, 0, "draining the late output must settle it");
+  expect_payload(tensors_from_sample(run.run(retry, kLongTimeoutMs)), 0x80, "retry after drain");
+  require_counters(2, 0, "the retry must be submitted once");
+  expect_no_output(run);
+}
+
 } // namespace
 
 RUN_TEST("unit_run_timeout_recovery_test", [] {
@@ -463,6 +485,19 @@ RUN_TEST("unit_run_timeout_recovery_test", [] {
     retry.input_seq = 2;
     expect_payload(tensors_from_sample(run.run(retry, kLongTimeoutMs)), 0x80, "retry after drain");
     expect_no_output(run);
+  }
+  {
+    std::cerr << "case: a caller-sequence retry is refused before it submits\n";
+    auto retry = sample_from_tensors(TensorList{input(0x80)});
+    retry.input_seq = 7;
+    Run run = build_test_run();
+    expect_caller_sequence_refused_before_submit(run, retry);
+    Run graph = build_named_graph("identity sleep-time=500000");
+    expect_caller_sequence_refused_before_submit(graph, retry);
+    retry.input_seq = -1;
+    retry.orig_input_seq = 7;
+    Run origin = build_named_graph("identity sleep-time=500000");
+    expect_caller_sequence_refused_before_submit(origin, retry);
   }
   {
     std::cerr << "case: consecutive timeouts\n";
