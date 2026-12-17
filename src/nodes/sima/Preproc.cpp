@@ -189,8 +189,9 @@ void warn_preproc_option(const std::string& msg) {
 void warn_deprecated_next_cpu_once() {
   static std::once_flag warned;
   std::call_once(warned, []() {
-    std::fprintf(stderr, "[WARN] PreprocOptions::next_cpu is deprecated. "
-                         "Leave it unset; Core plans the output memory.\n");
+    std::fprintf(stderr, "[WARN] PreprocOptions::next_cpu is deprecated and planned for removal "
+                         "in 1.0. Leave it unset, except on Preproc branches whose inputs are in "
+                         "different memory and feed one input (see the Preproc reference).\n");
   });
 }
 

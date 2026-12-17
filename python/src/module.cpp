@@ -5850,14 +5850,17 @@ NB_MODULE(_pyneat_core, m) {
             if (!value.empty() &&
                 PyErr_WarnEx(PyExc_DeprecationWarning,
                              "PreprocOptions.next_cpu is deprecated in 0.7 and planned for "
-                             "removal in 1.0. Leave it unset to let Core plan output memory.",
+                             "removal in 1.0. Leave it unset, except on Preproc branches whose "
+                             "inputs are in different memory and feed one input (see the "
+                             "Preproc reference).",
                              1) < 0) {
               throw nb::python_error();
             }
             opt.next_cpu = std::move(value);
           },
-          "Deprecated in 0.7, planned for removal in 1.0. Leave it unset; Core plans the output "
-          "memory.")
+          "Deprecated in 0.7, planned for removal in 1.0. Leave it unset, except on Preproc "
+          "branches whose inputs are in different memory and feed one input (see the Preproc "
+          "reference).")
       .def_rw("debug", &simaai::neat::PreprocOptions::debug)
       .def_rw("upstream_name", &simaai::neat::PreprocOptions::upstream_name)
       .def_rw("graph_input_name", &simaai::neat::PreprocOptions::graph_input_name)

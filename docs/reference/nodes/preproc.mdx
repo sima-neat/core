@@ -292,7 +292,11 @@ Use these only for manual node construction. Model-managed construction populate
 | Runtime wiring | `graph_name`, `node_name`, `element_name`, `cpu`, `upstream_name`, `graph_input_name` |
 | Advanced buffer controls | `single_output_handoff`, `num_buffers`, `num_buffers_model`, `num_buffers_locked`, `model_managed_contract` |
 
-`PreprocOptions.next_cpu` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset: Core plans the output memory from the nodes connected to `Preproc`. Only `"APU"` and `"CPU"` still have an effect: a standalone `Preproc` then reports `SystemMemory`. `"CVU"` and `"DSP"` behave like unset. In C++, the first `Preproc` built with the field set prints a warning once per process. In PyNeat, each assignment of a non-empty value also raises a `DeprecationWarning`, which Python's warning filters may show or hide.
+`PreprocOptions.next_cpu` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset: Core plans the output memory from the nodes connected to `Preproc`. Only `"APU"` and `"CPU"`, in any case, still have an effect: a standalone `Preproc` then reports `SystemMemory`. Any other value behaves like unset: `Preproc` reports the memory of its input, or `SimaAI` when the input does not say.
+
+Several `Preproc` branches that feed one input must report the same memory, or the graph fails to build with `input spec mismatch for port '...' (memory)`. If the inputs of those branches are in different memory, keep `"APU"` or `"CPU"` on every one of them until a replacement exists.
+
+In C++, the first `Preproc` built with the field set prints a warning once per process. In PyNeat, each assignment of a non-empty value also raises a `DeprecationWarning`, which Python's warning filters may show or hide.
 
 ## Metadata and BoxDecode
 

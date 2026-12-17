@@ -292,7 +292,11 @@ roi_tensors = pyneat.stages.preproc(
 | 執行階段設定 | `graph_name`、`node_name`、`element_name`、`cpu`、`upstream_name`、`graph_input_name` |
 | 進階緩衝區控制 | `single_output_handoff`、`num_buffers`、`num_buffers_model`、`num_buffers_locked`、`model_managed_contract` |
 
-C++ 和 PyNeat 的 `PreprocOptions.next_cpu` 已棄用，並將於 1.0 移除。請勿設定此欄位：Core 會依據連接到 `Preproc` 的節點規劃輸出記憶體。仍有作用的值只有 `"APU"` 和 `"CPU"`：此時獨立的 `Preproc` 會回報 `SystemMemory`。`"CVU"` 和 `"DSP"` 的行為與未設定相同。在 C++ 中，第一個設定了此欄位的 `Preproc` 建立時，每個程序只會輸出一次警告。在 PyNeat 中，每次指派非空值時也會引發 `DeprecationWarning`，是否顯示取決於 Python 的警告篩選器。
+C++ 和 PyNeat 的 `PreprocOptions.next_cpu` 已棄用，並將於 1.0 移除。請勿設定此欄位：Core 會依據連接到 `Preproc` 的節點規劃輸出記憶體。仍有作用的值只有 `"APU"` 和 `"CPU"`（不分大小寫）：此時獨立的 `Preproc` 會回報 `SystemMemory`。其他任何值的行為都與未設定相同：`Preproc` 會回報其輸入的記憶體，輸入未指明記憶體時則回報 `SimaAI`。
+
+饋入同一個輸入的多個 `Preproc` 分支必須回報相同的記憶體，否則圖會以 `input spec mismatch for port '...' (memory)` 建置失敗。若這些分支的輸入位於不同的記憶體，在有替代方案之前，請在每個分支上保留 `"APU"` 或 `"CPU"`。
+
+在 C++ 中，第一個設定了此欄位的 `Preproc` 建立時，每個程序只會輸出一次警告。在 PyNeat 中，每次指派非空值時也會引發 `DeprecationWarning`，是否顯示取決於 Python 的警告篩選器。
 
 ## 元資料與 BoxDecode
 

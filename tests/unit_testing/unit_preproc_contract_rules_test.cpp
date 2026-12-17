@@ -17,6 +17,9 @@
 #include "pipeline/internal/sima/PreprocFrameAdapter.h"
 #include <gstsimaaitensorbuffer_meta.h>
 #endif
+#include "graph/Compiler.h"
+#include "graph/nodes/PipelineNode.h"
+#include "graph_test_utils.h"
 #include "gst/GstInit.h"
 #include "gst/SimaPluginStaticManifestAbi.h"
 #include "test_main.h"
@@ -401,6 +404,33 @@ std::vector<int> shape3(int h, int w, int c) {
   return out;
 }
 
+// Two Preproc branches, one with its input in SystemMemory and one in SimaAI, into one input.
+void compile_shared_input(const char* next_cpu) {
+  using namespace simaai::neat;
+  graph::Graph g;
+  const auto merge = g.add(sima_test::make_stage_passthrough("merge", 0));
+  for (const char* memory : {"SystemMemory", "SimaAI"}) {
+    const auto src = g.add(sima_test::make_stage_source(std::string("src_") + memory,
+                                                        OutputSpec{.media_type = "video/x-raw",
+                                                                   .format = "RGB",
+                                                                   .width = 16,
+                                                                   .height = 16,
+                                                                   .depth = 3,
+                                                                   .memory = memory,
+                                                                   .dtype = "UInt8"}));
+    PreprocOptions opt;
+    if (next_cpu)
+      opt.next_cpu = next_cpu;
+    opt.tessellate = false;
+    opt.output_dtype = "UINT8";
+    const auto branch =
+        g.add(std::make_shared<graph::nodes::PipelineNode>(std::make_shared<Preproc>(opt)));
+    g.connect(src, branch, "out", "in");
+    g.connect(branch, merge, "out", "in");
+  }
+  (void)graph::Compiler{}.compile(g);
+}
+
 } // namespace
 
 RUN_TEST(
@@ -451,6 +481,11 @@ RUN_TEST(
         const PreprocOptions model_options(Model(fixture.tar_path, image));
         require(model_options.next_cpu.empty(), "a model route must leave next_cpu unset");
         const Preproc model_node(model_options);
+        // Unset, branches whose inputs are in different memory report different memory, so
+        // they cannot share an input; "APU" on every branch is what the docs advise.
+        require(sima_test::throws_with([] { compile_shared_input(nullptr); },
+                                       "input spec mismatch for port 'in' (memory)"),
+                "unset next_cpu must keep reporting each branch's input memory");
         require(count_occurrences(capture.text(), warning) == 0, "unset next_cpu must not warn");
 
         for (const auto& memory : input_memories) {
@@ -462,6 +497,7 @@ RUN_TEST(
           check_next_cpu(next_cpu_domain_name(next_cpu_domain_from_string("CVU")), "CVU", memory,
                          inherited);
         }
+        compile_shared_input("APU");
         require(count_occurrences(capture.text(), warning) == 1,
                 "a set next_cpu must warn exactly once per process");
       }
