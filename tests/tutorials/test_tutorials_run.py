@@ -248,7 +248,10 @@ def test_tutorial_runs(folder: str, py_path: Path) -> None:
         f"--- STDOUT ---\n{r.stdout}\n"
         f"--- STDERR ---\n{r.stderr}"
     )
-  if tid == "012":
+  if tid == "007":
+    # The fallback for raw heads also exits 0; the smoke model must reach the BBOX count check.
+    assert re.search(r"^detections=\d+$", r.stdout, re.MULTILINE), r.stdout
+  elif tid == "012":
     lines = r.stdout.splitlines()
     assert not any(line.startswith("validate_error_code=") for line in lines), r.stdout
     assert "inputs_enqueued=1 outputs_pulled=1" in lines, r.stdout
@@ -338,4 +341,12 @@ def test_015_rejects_wrong_bundle_field(
   )
   with pytest.raises(RuntimeError, match=re.escape(diagnostic)):
     tutorial.main([str(script), "--streams", "1", "--frames", "1"])
+  assert "[OK]" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("option", ["--streams", "--frames"])
+def test_015_rejects_non_positive_counts(option: str, capsys: pytest.CaptureFixture[str]) -> None:
+  script, tutorial = _load_tutorial_015()
+  with pytest.raises(RuntimeError, match="both must be positive"):
+    tutorial.main([str(script), option, "0"])
   assert "[OK]" not in capsys.readouterr().out
