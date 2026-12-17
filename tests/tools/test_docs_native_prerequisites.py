@@ -36,8 +36,9 @@ def invoke(tmp_path, environment, *, fail=False):
 
 def assert_skill_starter_builds(calls):
     templates = ROOT / "distribution/skills/sima-neat/templates"
+    assert len(calls) == 4
     for example, configure, build in zip(
-        ("graph-sync", "graph-async"), calls[::2], calls[1::2], strict=True
+        ("graph-sync", "graph-async"), calls[::2], calls[1::2]
     ):
         assert configure[0] == "-S"
         source_dir = Path(configure[1])
