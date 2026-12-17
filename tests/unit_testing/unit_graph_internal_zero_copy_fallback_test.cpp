@@ -1308,8 +1308,9 @@ simaai::neat::Sample make_device_sample_with_holders(int holders, int id) {
   return sample;
 }
 
-// Two threads loan samples with 2 and 3 device holders at the same moment. Growing the automatic
-// limit must not lose the larger arity, so every round ends at window * 3.
+// Two threads loan samples with 2 and 3 device holders at the same moment. Each pull raises an
+// insufficient automatic limit and never lowers it, so every round ends at window * 3 with all five
+// credits taken, and the build-time options stay as built (pulls of other threads read them).
 void require_concurrent_loans_grow_limit_to_largest_arity() {
   using namespace simaai::neat;
   constexpr int kWindow = 4;
@@ -1334,16 +1335,20 @@ void require_concurrent_loans_grow_limit_to_largest_arity() {
     start.arrive_and_wait();
     const bool loaned_three = core->attach_public_output_loan(three);
     other.join();
-    require(loaned_two && loaned_three, "both concurrent loans must fit the grown limit");
+    require(loaned_two && loaned_three && core->holder_loan_gate->inflight() == 5,
+            "both concurrent loans must fit the raised limit and hold one credit per holder");
+    require(stream_opt.holder_loan_per_sample_arity == 1 &&
+                stream_opt.holder_loan_credits == kWindow,
+            "a pull must not write the run's build-time loan options");
     require(core->holder_loan_gate->credit_limit() == kWindow * 3,
-            "concurrent growth must end at the limit of the largest arity (round " +
+            "concurrent growth must end at the limit the larger sample needs (round " +
                 std::to_string(round) + ", limit " +
                 std::to_string(core->holder_loan_gate->credit_limit()) + ")");
   }
 }
 
-// The same through the public pull of a started run: two threads pull two zero-copy outputs whose
-// samples carry 2 and 3 device holders.
+// The same through the public pull of a started run: two threads pull two already queued
+// zero-copy outputs whose samples carry 2 and 3 device holders.
 void require_concurrent_output_pulls_grow_limit_to_largest_arity() {
   using namespace simaai::neat;
   constexpr int kRounds = 50;
@@ -1368,6 +1373,7 @@ void require_concurrent_output_pulls_grow_limit_to_largest_arity() {
     require(core->holder_loan_gate && core->pipeline.stream_opt.holder_loan_credits_auto,
             "DSP outputs must start with automatic loan credits");
     const int arity_one_limit = core->holder_loan_gate->credit_limit();
+    const InputStreamOptions built = core->pipeline.stream_opt;
     require(
         core->graph_execution().sinks.at(0)->try_push({make_device_sample_with_holders(2, 1)}) &&
             core->graph_execution().sinks.at(1)->try_push({make_device_sample_with_holders(3, 2)}),
@@ -1379,16 +1385,21 @@ void require_concurrent_output_pulls_grow_limit_to_largest_arity() {
     std::thread other([&] {
       PullError error;
       start.arrive_and_wait();
-      two_status = core->pull_named_output("two", 1000, two, &error);
+      two_status = core->pull_named_output("two", 0, two, &error);
     });
     PullError error;
     start.arrive_and_wait();
-    const PullStatus three_status = core->pull_named_output("three", 1000, three, &error);
+    const PullStatus three_status = core->pull_named_output("three", 0, three, &error);
     other.join();
-    require(two_status == PullStatus::Ok && three_status == PullStatus::Ok,
-            "both concurrent pulls must deliver their output");
+    require(two_status == PullStatus::Ok && three_status == PullStatus::Ok &&
+                core->holder_loan_gate->inflight() == 5,
+            "both concurrent pulls must deliver their output and hold one credit per holder");
+    require(core->pipeline.stream_opt.holder_loan_per_sample_arity ==
+                    built.holder_loan_per_sample_arity &&
+                core->pipeline.stream_opt.holder_loan_credits == built.holder_loan_credits,
+            "a pull must not write the run's build-time loan options");
     require(core->holder_loan_gate->credit_limit() == arity_one_limit * 3,
-            "concurrent pulls must end at the limit of the largest arity (round " +
+            "concurrent pulls must end at the limit the larger sample needs (round " +
                 std::to_string(round) + ")");
     two = {};
     three = {};
