@@ -90,8 +90,8 @@ int main(int argc, char** argv) {
         // Free downstream space so the input queue can make progress.
         if (!run.pull(kPullTimeoutMs).has_value()) {
           throw std::runtime_error("tutorial 016: pull returned no output within " +
-                                   std::to_string(kPullTimeoutMs) +
-                                   " ms while retrying input " + std::to_string(i + 1) +
+                                   std::to_string(kPullTimeoutMs) + " ms while retrying input " +
+                                   std::to_string(i + 1) +
                                    " under Block; check for a stalled or closed pipeline.");
         }
         ++pulled;
