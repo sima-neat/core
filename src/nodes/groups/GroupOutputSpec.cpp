@@ -1,10 +1,9 @@
 #include "nodes/groups/GroupOutputSpec.h"
 
+#include "contracts/ConfigurationError.h"
 #include "nodes/groups/internal/RtspCodecMapping.h"
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/PayloadType.h"
-
-#include <stdexcept>
 
 namespace simaai::neat::nodes::groups {
 namespace {
@@ -225,7 +224,7 @@ OutputSpec RtspEncodedInputOutputSpec(const RtspEncodedInputOptions& opt) {
     break;
   }
   if (out.media_type.empty()) {
-    throw std::invalid_argument("RtspEncodedInputOutputSpec: unsupported codec");
+    contracts::throw_invalid_option("RtspEncodedInputOutputSpec: unsupported codec");
   }
   out.certainty = SpecCertainty::Hint;
   return out;
