@@ -87,7 +87,7 @@ opt.top_k = 100;
 
 ## 레터박스 배치 {#letterbox-placement}
 
-레터박스를 `LetterboxPlacement::TopLeft`처럼 중앙이 아닌 곳에 배치하면([Preproc 크기 조정](/reference/nodes/preproc#resize-and-aspect-ratio) 참조) 프레임마다 모델 좌표를 원본 좌표로 바꾸는 아핀 변환이 필요합니다. YOLO 검출, 디코딩된 YOLO, EfficientDet, DETR, DetrFocal, CenterNet 및 [아래 YOLO 포즈와 세그멘테이션 프로필](#crop-coordinate-mapping)이 이를 지원합니다. SSD에는 `ResizeMode::Stretch`가 필요합니다. [Segment Anything 규칙](#segment-anything-rules)은 별도로 적용됩니다.
+레터박스를 `LetterboxPlacement::TopLeft`처럼 중앙이 아닌 곳에 배치하면([Preproc 크기 조정](/reference/nodes/preproc#resize-and-aspect-ratio) 참조) 프레임마다 모델 좌표를 원본 좌표로 바꾸는 아핀 변환이 필요합니다. YOLO 검출, 디코딩된 YOLO, EfficientDet, CenterNet 및 [아래 YOLO 포즈와 세그멘테이션 프로필](#crop-coordinate-mapping)이 이를 지원합니다. DETR, DetrFocal, SSD에는 Letterbox를 사용하지 마세요. 이들 커널은 Stretch 지오메트리만 디코딩하며, BoxDecode는 아핀 변환이 있어도 Letterbox를 레터박스 그대로 커널에 전달합니다. Crop은 다릅니다. BoxDecode는 Crop을 프레임의 아핀 변환만으로 대응시키고 커널에는 프로필 고유의 지오메트리를 전달하므로, DETR과 DetrFocal은 Crop을 받아들입니다. SSD에는 `ResizeMode::Stretch`가 필요합니다. [Segment Anything 규칙](#segment-anything-rules)은 별도로 적용됩니다.
 
 ## 기존 DETR {#classic-detr}
 
@@ -630,6 +630,6 @@ masks = seg.masks.to_numpy()
 | [회전 박스](#yolo26-oriented-boxes) | 양축에 같은 배율을 사용하며 정수 픽셀 반올림 허용. 이미지 경계에 맞게 자르지 않습니다. |
 | RCNN 제안, Segment Anything | 전체 이미지만 |
 
-YOLO 마스크는 모델 그리드에 남습니다. 마스크를 겹쳐 표시하려면 먼저 그리드 셀을 모델 캔버스에 대응시키세요. 640×640 캔버스에 대한 160×160 그리드에서 셀 `i`는 각 축에서 모델 픽셀 `4*i`부터 `4*i + 4`까지를 덮습니다. 그런 다음 해당 프레임의 모델 좌표를 원본 좌표로 바꾸는 아핀 변환을 적용하세요. 그리드 인덱스에 직접 적용하지 마세요.
+YOLO 마스크는 모델 그리드에 남습니다. 마스크를 겹쳐 표시하려면 먼저 그리드 셀을 모델 캔버스에 대응시키세요. 640×640 캔버스에 대한 160×160 그리드에서 셀 `i`는 각 축에서 모델 픽셀 `4*i`부터 `4*i + 3`까지를 덮습니다. 그런 다음 해당 프레임의 모델 좌표를 원본 좌표로 바꾸는 아핀 변환을 적용하세요. 그리드 인덱스에 직접 적용하지 마세요.
 
-크기 정보만 있으면 전체 프레임으로 간주합니다. 포즈, 세그멘테이션 및 91클래스 다중 클래스 SSD에서는 이 릴리스와 함께 설치되는 커널 패키지가 변환을 적용합니다. 이전 커널 패키지를 사용하면 BoxDecode는 잘못 이동한 결과를 반환하지 않고 ROI, Crop, 중앙이 아닌 패딩, 그리고 BoxDecode 앞에 이미지 전처리 단계가 있는 그래프를 거부합니다. 같은 릴리스의 패키지를 함께 설치하세요.
+크기 정보만 있으면 전체 프레임으로 간주합니다. 포즈, 세그멘테이션 및 91클래스 다중 클래스 SSD에서는 이 릴리스와 함께 설치되는 커널 패키지가 변환을 적용합니다. 변환을 지원하지 않는 커널에서도 BoxDecode는 중앙에 배치된 전체 프레임(예: 일반 `Preproc`의 출력)을 디코딩합니다. ROI, Crop, 중앙이 아닌 패딩, 그리고 `Resize`, `ColorConvert` 또는 `Normalization`으로 준비한 입력은 잘못 이동한 결과를 반환하지 않고 거부합니다. 같은 릴리스의 패키지를 함께 설치하세요.

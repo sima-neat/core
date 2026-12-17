@@ -85,7 +85,7 @@ opt.top_k = 100;
 
 ## 信箱式放置位置 {#letterbox-placement}
 
-若信箱式調整未置中，例如 `LetterboxPlacement::TopLeft`（請參閱 [Preproc 調整大小](/reference/nodes/preproc#resize-and-aspect-ratio)），解碼器需要每個影格從模型座標到原始影像座標的仿射轉換。YOLO 偵測、已解碼的 YOLO、EfficientDet、DETR、DetrFocal、CenterNet 及[下列 YOLO 姿態與分割設定檔](#crop-coordinate-mapping)均支援此轉換。SSD 需要 `ResizeMode::Stretch`。另請參閱 [Segment Anything 規則](#segment-anything-rules)。
+若信箱式調整未置中，例如 `LetterboxPlacement::TopLeft`（請參閱 [Preproc 調整大小](/reference/nodes/preproc#resize-and-aspect-ratio)），解碼器需要每個影格從模型座標到原始影像座標的仿射轉換。YOLO 偵測、已解碼的 YOLO、EfficientDet、CenterNet 及[下列 YOLO 姿態與分割設定檔](#crop-coordinate-mapping)均支援此轉換。DETR、DetrFocal 和 SSD 請勿使用 Letterbox：它們的核心只解碼 Stretch 幾何，而即使有仿射轉換，BoxDecode 仍會將 Letterbox 以信箱式調整傳給核心。Crop 則不同：BoxDecode 僅透過影格的仿射轉換對應 Crop，並將設定檔本身的幾何傳給核心，因此 DETR 和 DetrFocal 接受 Crop。SSD 需要 `ResizeMode::Stretch`。另請參閱 [Segment Anything 規則](#segment-anything-rules)。
 
 ## 傳統 DETR {#classic-detr}
 
@@ -619,6 +619,6 @@ Core 保留這些逐埠資訊供 Kernels 准入使用，而不會將第一個輸
 | [旋轉邊界框](#yolo26-oriented-boxes) | 兩軸使用相同比例，允許取整至整數像素，不依影像邊界裁切 |
 | RCNN 候選區域、Segment Anything | 僅限完整影像 |
 
-YOLO 遮罩保留在模型網格上。若要疊加遮罩，請先將網格單元格對應至模型畫布：在對應 640×640 畫布的 160×160 網格中，單元格 `i` 在每個軸上涵蓋模型像素 `4*i` 至 `4*i + 4`，再套用該影格從模型座標到原始影像座標的仿射轉換。請勿直接對網格索引套用此轉換。
+YOLO 遮罩保留在模型網格上。若要疊加遮罩，請先將網格單元格對應至模型畫布：在對應 640×640 畫布的 160×160 網格中，單元格 `i` 在每個軸上涵蓋模型像素 `4*i` 至 `4*i + 3`，再套用該影格從模型座標到原始影像座標的仿射轉換。請勿直接對網格索引套用此轉換。
 
-僅提供尺寸時，表示使用完整影格。對於姿態、分割和 91 類別多類別 SSD，隨此版本安裝的核心套件會套用轉換。使用較舊的核心套件時，BoxDecode 會拒絕 ROI、Crop、未置中的填充，以及在 BoxDecode 之前有影像預處理階段的圖，而不會傳回偏移的結果。請一併安裝同一版本的套件。
+僅提供尺寸時，表示使用完整影格。對於姿態、分割和 91 類別多類別 SSD，隨此版本安裝的核心套件會套用轉換。使用不支援轉換的核心時，BoxDecode 仍會解碼置中放置的完整影格，例如來自一般 `Preproc` 的輸出。對於 ROI、Crop、未置中的填充，以及由 `Resize`、`ColorConvert` 或 `Normalization` 準備的輸入，BoxDecode 會拒絕處理，而不會傳回偏移的結果。請一併安裝同一版本的套件。

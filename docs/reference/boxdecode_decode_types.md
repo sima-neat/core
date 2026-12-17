@@ -87,7 +87,7 @@ Axis-aligned detection-display graphs can feed the result to `SimaRender`. Use `
 
 ## Letterbox placement {#letterbox-placement}
 
-For a non-centered letterbox such as `LetterboxPlacement::TopLeft` (see [Preproc resize](/reference/nodes/preproc#resize-and-aspect-ratio)), the decoder needs the frame's model-to-original affine. This works for YOLO detection, decoded YOLO, EfficientDet, DETR, DetrFocal, CenterNet and the [YOLO pose and segmentation profiles below](#crop-coordinate-mapping). SSD requires `ResizeMode::Stretch`. See the separate [Segment Anything rules](#segment-anything-rules).
+For a non-centered letterbox such as `LetterboxPlacement::TopLeft` (see [Preproc resize](/reference/nodes/preproc#resize-and-aspect-ratio)), the decoder needs the frame's model-to-original affine. This works for YOLO detection, decoded YOLO, EfficientDet, CenterNet and the [YOLO pose and segmentation profiles below](#crop-coordinate-mapping). Do not use Letterbox for DETR, DetrFocal or SSD: their kernels decode only Stretch geometry, and BoxDecode passes a Letterbox to the kernel as a letterbox, even with an affine. Crop is different: BoxDecode maps a Crop through the frame's affine alone and passes the profile's own geometry to the kernel, so DETR and DetrFocal accept Crop. SSD requires `ResizeMode::Stretch`. See the separate [Segment Anything rules](#segment-anything-rules).
 
 ## Classic DETR {#classic-detr}
 
@@ -806,6 +806,6 @@ Box selection and NMS (when applicable) use model coordinates. The decoder maps 
 | [Oriented boxes](#yolo26-oriented-boxes) | One scale for both axes, allowing whole-pixel rounding; no clipping to image bounds |
 | RCNN proposals, Segment Anything | Whole image only |
 
-YOLO masks stay on the model grid. To overlay a mask, first map grid cells to the model canvas: on a 160×160 grid for a 640×640 canvas, cell `i` covers model pixels `4*i` to `4*i + 4` on each axis. Then apply that frame's model-to-original affine. Do not apply it directly to grid indices.
+YOLO masks stay on the model grid. To overlay a mask, first map grid cells to the model canvas: on a 160×160 grid for a 640×640 canvas, cell `i` covers model pixels `4*i` through `4*i + 3` on each axis. Then apply that frame's model-to-original affine. Do not apply it directly to grid indices.
 
-Dimensions alone describe a whole frame. For pose, segmentation and 91-class multiclass SSD, the kernel package installed with this release applies the transform. With an older kernel package, BoxDecode rejects ROIs, Crop, off-center padding and graphs with an image preprocessing stage before BoxDecode, rather than shifting results. Install the packages of one release together.
+Dimensions alone describe a whole frame. For pose, segmentation and 91-class multiclass SSD, the kernel package installed with this release applies the transform. With a kernel lacking transform support, BoxDecode still decodes whole frames with centered placement, for example from an ordinary `Preproc`. It rejects ROIs, Crop, off-center padding and input prepared by `Resize`, `ColorConvert` or `Normalization`, rather than shifting results. Install the packages of one release together.

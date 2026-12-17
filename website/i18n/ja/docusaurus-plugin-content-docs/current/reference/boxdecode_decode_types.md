@@ -75,7 +75,7 @@ opt.top_k = 100;
 
 ## レターボックスの配置 {#letterbox-placement}
 
-中央以外に配置するレターボックス（例：`LetterboxPlacement::TopLeft`、[Preproc のサイズ変更](/reference/nodes/preproc#resize-and-aspect-ratio)を参照）では、フレームごとにモデル座標から元画像座標へのアフィン変換が必要です。YOLO 検出、デコード済み YOLO、EfficientDet、DETR、DetrFocal、CenterNet と[下記の YOLO ポーズおよびセグメンテーションプロファイル](#crop-coordinate-mapping)が対応しています。SSD には `ResizeMode::Stretch` が必要です。[Segment Anything の規則](#segment-anything-rules)は別に定められています。
+中央以外に配置するレターボックス（例：`LetterboxPlacement::TopLeft`、[Preproc のサイズ変更](/reference/nodes/preproc#resize-and-aspect-ratio)を参照）では、フレームごとにモデル座標から元画像座標へのアフィン変換が必要です。YOLO 検出、デコード済み YOLO、EfficientDet、CenterNet と[下記の YOLO ポーズおよびセグメンテーションプロファイル](#crop-coordinate-mapping)が対応しています。DETR、DetrFocal、SSD では Letterbox を使用しないでください。これらのカーネルは Stretch のジオメトリだけをデコードし、BoxDecode はアフィン変換があっても Letterbox をレターボックスとしてカーネルに渡します。Crop は異なります。BoxDecode は Crop をフレームのアフィン変換だけで対応付け、カーネルにはプロファイル本来のジオメトリを渡すため、DETR と DetrFocal は Crop を受け付けます。SSD には `ResizeMode::Stretch` が必要です。[Segment Anything の規則](#segment-anything-rules)は別に定められています。
 
 ## 従来の DETR {#classic-detr}
 
@@ -589,6 +589,6 @@ masks = seg.masks.to_numpy()
 | [回転ボックス](#yolo26-oriented-boxes) | 両軸で共通のスケールを使用し、整数ピクセルへの丸めを許容。画像の範囲内にクリップしません |
 | RCNN 提案、Segment Anything | 画像全体のみ |
 
-YOLO マスクはモデルのグリッド上に残ります。重ね合わせるには、まずグリッドのセルをモデルキャンバスに対応付けます。640×640 のキャンバスに対する 160×160 のグリッドでは、セル `i` は各軸でモデルのピクセル `4*i` から `4*i + 4` までを覆います。次に、そのフレームのモデル座標から元画像座標へのアフィン変換を適用します。グリッドのインデックスに直接適用しないでください。
+YOLO マスクはモデルのグリッド上に残ります。重ね合わせるには、まずグリッドのセルをモデルキャンバスに対応付けます。640×640 のキャンバスに対する 160×160 のグリッドでは、セル `i` は各軸でモデルのピクセル `4*i` から `4*i + 3` までを覆います。次に、そのフレームのモデル座標から元画像座標へのアフィン変換を適用します。グリッドのインデックスに直接適用しないでください。
 
-寸法だけの場合はフレーム全体を表します。ポーズ、セグメンテーション、91 クラスのマルチクラス SSD では、このリリースと一緒にインストールされるカーネルパッケージが変換を適用します。それより古いカーネルパッケージでは、BoxDecode はずれた結果を返す代わりに、ROI、Crop、中央以外のパディング、および BoxDecode の前に画像の前処理ステージがあるグラフを拒否します。同じリリースのパッケージをまとめてインストールしてください。
+寸法だけの場合はフレーム全体を表します。ポーズ、セグメンテーション、91 クラスのマルチクラス SSD では、このリリースと一緒にインストールされるカーネルパッケージが変換を適用します。変換に対応していないカーネルでも、BoxDecode は中央に配置したフレーム全体（例：通常の `Preproc` の出力）をデコードします。ROI、Crop、中央以外のパディング、および `Resize`、`ColorConvert`、`Normalization` で準備した入力は、ずれた結果を返す代わりに拒否します。同じリリースのパッケージをまとめてインストールしてください。
