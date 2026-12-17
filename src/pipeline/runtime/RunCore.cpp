@@ -1534,9 +1534,7 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
       }
       lock.unlock();
       if (wait_ms > 0) {
-        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
-            deadline - std::chrono::steady_clock::now());
-        wait_ms = static_cast<int>(std::max(remaining, std::chrono::milliseconds::zero()).count());
+        wait_ms = timeout_ms_until(deadline, std::chrono::steady_clock::now());
       }
     }
   }

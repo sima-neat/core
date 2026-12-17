@@ -140,8 +140,7 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
                                                       label + ": timeout waiting for graph output");
         return PullStatus::Timeout;
       }
-      wait_ms = static_cast<int>(
-          std::chrono::duration_cast<std::chrono::milliseconds>(*deadline - now).count());
+      wait_ms = runtime::timeout_ms_until(*deadline, now);
     }
 
     auto queued = core.graph_pull_msg_with_restore_reservation(node_id, wait_ms);

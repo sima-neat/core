@@ -569,8 +569,7 @@ std::optional<Sample> GraphRun::Output::pull(int timeout_ms, GraphRunStats* stat
       const auto now = std::chrono::steady_clock::now();
       if (now >= deadline)
         return std::nullopt;
-      wait_ms = static_cast<int>(
-          std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
+      wait_ms = simaai::neat::runtime::timeout_ms_until(deadline, now);
     }
 
     auto queued = state->core->graph_pull_msg_with_restore_reservation(node_, wait_ms);

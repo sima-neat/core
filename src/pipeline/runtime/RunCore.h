@@ -78,6 +78,14 @@ struct GraphSampleTimingEvent {
   double timestamp_s = 0.0;
 };
 
+// Milliseconds left before `deadline`, rounded up: a positive remainder never becomes a poll.
+inline int timeout_ms_until(std::chrono::steady_clock::time_point deadline,
+                            std::chrono::steady_clock::time_point now) {
+  return now < deadline ? static_cast<int>(
+                              std::chrono::ceil<std::chrono::milliseconds>(deadline - now).count())
+                        : 0;
+}
+
 inline OverflowPolicy resolve_overflow_policy(const RunOptions& options) {
   if (options.overflow_policy != OverflowPolicy::Auto)
     return options.overflow_policy;

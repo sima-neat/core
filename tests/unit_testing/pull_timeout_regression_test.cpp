@@ -106,6 +106,30 @@ void require_next_frame(Run& run, const Tensor& expected, int timeout_ms) {
           "Pull did not return the original input bytes");
 }
 
+// The remaining budget is below 1 ms by the first wait; it is rounded up, not turned into a poll.
+void expect_short_pull_waits(Run& run, const char* phase) {
+  Sample sample;
+  PullError error;
+  const auto start = Clock::now();
+  const auto status = run.pull("out", 1, sample, &error);
+  const auto elapsed = Clock::now() - start;
+  std::cout << phase << " request_ms=1 elapsed_us="
+            << std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count() << '\n';
+  require_graph_timeout(run, true, status, sample, error);
+  require(elapsed >= 1ms, std::string(phase) + ": a 1 ms pull returned before its deadline");
+}
+
+void remaining_budget_rounds_up() {
+  const auto now = Clock::now();
+  require(runtime::timeout_ms_until(now + 1ns, now) == 1 &&
+              runtime::timeout_ms_until(now + 2ms, now) == 2 &&
+              runtime::timeout_ms_until(now + 2ms + 1ns, now) == 3,
+          "A positive remainder must round up to whole milliseconds");
+  require(runtime::timeout_ms_until(now, now) == 0 &&
+              runtime::timeout_ms_until(now - 1ms, now) == 0,
+          "A reached deadline must leave no wait");
+}
+
 void seedless_pull_respects_timeout() {
   Graph graph;
   auto run = build_seedless(graph, false);
@@ -117,6 +141,7 @@ void seedless_pull_respects_timeout() {
     expect_empty_pull(run, phase, true, 100);
     expect_empty_pull(run, phase, false, 0);
     expect_empty_pull(run, phase, false, 50);
+    expect_short_pull_waits(run, phase);
   };
   check_empty("cold");
   check_empty("cold repeat");
@@ -335,6 +360,7 @@ RUN_TEST("pull_timeout_regression_test", [] {
   close_after_miss_keeps_last_frame();
   close_keeps_reserved_frame();
   close_keeps_reserved_frame_for_finite_pull();
+  remaining_budget_rounds_up();
   seedless_pull_respects_timeout();
   lazy_build_shares_pull_deadline();
 
