@@ -84,7 +84,7 @@ void maybe_restore_cached_preprocess_meta(InputStream::State& st, GstSample* sam
     merge_simaai_preprocess_axis_perm(buffer, st.src_opt.preprocess_meta->axis_perm);
   }
 
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
+  GstCustomMeta* meta = sima_meta_find(buffer);
   GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
   if (!s) {
     if (debug) {
@@ -778,7 +778,7 @@ static void fill_output_meta_from_sample(GstSample* sample, Sample* out) {
     restore_sample_timing_from_gst_buffer(buffer, out);
     return;
   }
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
+  GstCustomMeta* meta = sima_meta_find(buffer);
   GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
   if (!s) {
     restore_sample_timing_from_gst_buffer(buffer, out);

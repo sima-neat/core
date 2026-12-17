@@ -778,7 +778,7 @@ void apply_holder_spec_and_meta_or_throw(
     }
   }
 
-  if (!gst_buffer_get_custom_meta(*buffer, "GstSimaMeta")) {
+  if (!sima_meta_find(*buffer)) {
     ensure_holder_metadata_writable_or_throw(buffer, &spec, where, "attach GstSimaMeta");
     *buffer = attach_simaai_meta_inplace(*buffer, src_opt, guard, where, meta.frame_id,
                                          StreamIdOverride{meta.stream_id},
@@ -1133,7 +1133,7 @@ bool sima_meta_fields_need_update(GstBuffer* buffer,
                                   const std::optional<std::string>& stream_id_override,
                                   const std::optional<std::string>& buffer_name_override,
                                   const SampleTimingOverrides& timing_override) {
-  GstCustomMeta* meta = buffer ? gst_buffer_get_custom_meta(buffer, "GstSimaMeta") : nullptr;
+  GstCustomMeta* meta = buffer ? sima_meta_find(buffer) : nullptr;
   GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
   if (!s)
     return true;
@@ -1361,14 +1361,14 @@ bool push_holder_transport(
     std::fprintf(stderr,
                  "[PREPROC_META_TRACE] holder before meta where=%s has_sima_meta=%d has_preproc=%d "
                  "key_in=%lld key_orig=%lld mems=%u size=%zu\n",
-                 where ? where : "<null>", gst_buffer_get_custom_meta(buf, "GstSimaMeta") ? 1 : 0,
+                 where ? where : "<null>", sima_meta_find(buf) ? 1 : 0,
                  has_simaai_preprocess_meta(buf) ? 1 : 0,
                  static_cast<long long>(input_seq_override.value_or(-1)),
                  static_cast<long long>(orig_input_seq_override.value_or(-1)),
                  static_cast<unsigned>(gst_buffer_n_memory(buf)),
                  static_cast<std::size_t>(gst_buffer_get_size(buf)));
   }
-  if (!gst_buffer_get_custom_meta(buf, "GstSimaMeta")) {
+  if (!sima_meta_find(buf)) {
     ensure_holder_metadata_writable_or_throw(&buf, metadata_spec, where, "attach GstSimaMeta");
     buf = attach_simaai_meta_inplace(buf, st.src_opt, st.pool_guard, where, frame_id_override,
                                      StreamIdOverride{stream_id_override},
@@ -1404,7 +1404,7 @@ bool push_holder_transport(
     }
   }
   if (preproc_trace) {
-    GstCustomMeta* meta = gst_buffer_get_custom_meta(buf, "GstSimaMeta");
+    GstCustomMeta* meta = sima_meta_find(buf);
     GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
     gint64 input_seq = -1;
     gint64 orig_input_seq = -1;
@@ -1440,7 +1440,7 @@ bool push_holder_transport(
   }
   if (jpeg_zc_trace_enabled()) {
     GstVideoMeta* vmeta = gst_buffer_get_video_meta(buf);
-    GstCustomMeta* smeta = gst_buffer_get_custom_meta(buf, "GstSimaMeta");
+    GstCustomMeta* smeta = sima_meta_find(buf);
     GstStructure* ss = smeta ? gst_custom_meta_get_structure(smeta) : nullptr;
     const char* bname = ss ? gst_structure_get_string(ss, "buffer-name") : nullptr;
     gint64 bid = -1;
@@ -1767,7 +1767,7 @@ HolderFastPathResult try_push_message_holder_fastpath(
     if (holder_buf) {
       if (jpeg_zc_trace_enabled()) {
         GstVideoMeta* vmeta = gst_buffer_get_video_meta(holder_buf);
-        GstCustomMeta* smeta = gst_buffer_get_custom_meta(holder_buf, "GstSimaMeta");
+        GstCustomMeta* smeta = sima_meta_find(holder_buf);
         GstStructure* ss = smeta ? gst_custom_meta_get_structure(smeta) : nullptr;
         const char* bname = ss ? gst_structure_get_string(ss, "buffer-name") : nullptr;
         gint64 bid = -1;

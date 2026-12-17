@@ -373,7 +373,7 @@ bool extract_element_timing_key(GstBuffer* buf, pipeline_internal::ElementTiming
     // are not: never guess a correlation key from one of the two headers.
     if (!error.empty())
       return false;
-    GstCustomMeta* meta = gst_buffer_get_custom_meta(buf, "GstSimaMeta");
+    GstCustomMeta* meta = sima_meta_find(buf);
     GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
     if (!s)
       return false;
@@ -1352,9 +1352,7 @@ static GstPadProbeReturn debug_buffer_probe_cb(GstPad* pad, GstPadProbeInfo* inf
     std::cerr << " caps=" << caps_str;
   }
   std::cerr << "\n";
-  if (pipeline_internal::env_bool("SIMA_INPUTSTREAM_META_DEBUG", false)) {
-    dump_sima_meta_full(buf, label.c_str());
-  }
+  dump_sima_meta_full(buf, label.c_str());
   if (env_bool("SIMA_GST_BUFFER_MEMFLAGS_DEBUG", false)) {
     log_buffer_memory_flags(*ctx, buf);
   }
