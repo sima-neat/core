@@ -1,4 +1,5 @@
 #include "model/internal/InputPlanner.h"
+#include "contracts/ConfigurationError.h"
 #include "nodes/sima/internal/ResizeInterpolation.h"
 
 #include "pipeline/internal/EnvUtil.h"
@@ -35,18 +36,18 @@ bool layout_convert_explicit(const LayoutConvertSpec& spec) {
 
 void validate_layout_convert_spec(const LayoutConvertSpec& spec) {
   if (spec.enable == AutoFlag::On && spec.perm.empty()) {
-    throw std::invalid_argument(
+    contracts::throw_invalid_pipeline_shape(
         "preprocess.layout_convert.enable=On requires a non-empty preprocess.layout_convert.perm");
   }
   for (std::size_t i = 0; i < spec.perm.size(); ++i) {
     const int axis = spec.perm[i];
     if (axis < 0) {
-      throw std::invalid_argument(
+      contracts::throw_invalid_option(
           "preprocess.layout_convert.perm must contain only non-negative axis indices");
     }
     for (std::size_t j = 0; j < i; ++j) {
       if (spec.perm[j] == axis) {
-        throw std::invalid_argument(
+        contracts::throw_invalid_option(
             "preprocess.layout_convert.perm must not contain duplicate axis indices");
       }
     }
@@ -205,13 +206,13 @@ void enforce_normalize_stats(const NormalizeSpec& spec, bool fixed_arithmetic) {
   if (fixed_arithmetic) {
     for (std::size_t i = 0; i < 3; ++i)
       if (!std::isfinite(spec.mean[i]) || !std::isfinite(spec.stddev[i]) || spec.stddev[i] == 0)
-        throw std::invalid_argument(
+        contracts::throw_invalid_option(
             "fixed preprocess normalization requires finite means and nonzero finite divisors");
     return;
   }
   auto positive = [](float v) { return v > 0.0f; };
   if (!positive(spec.stddev[0]) || !positive(spec.stddev[1]) || !positive(spec.stddev[2])) {
-    throw std::invalid_argument("preprocess.normalize.stddev values must be > 0");
+    contracts::throw_invalid_option("preprocess.normalize.stddev values must be > 0");
   }
 }
 
@@ -263,11 +264,11 @@ void ensure_family_available(const PreprocessCapabilities& caps, PreprocessGraph
     }
     if (available_families.empty())
       available_families = "(none)";
-    throw std::invalid_argument("preprocess planner: requested graph family '" +
-                                family_name(family) +
-                                "' is unavailable in this model pack (no fallback allowed)."
-                                " Available families: " +
-                                available_families);
+    contracts::throw_invalid_pipeline_shape(
+        "preprocess planner: requested graph family '" + family_name(family) +
+        "' is unavailable in this model pack (no fallback allowed)."
+        " Available families: " +
+        available_families);
   }
 }
 
@@ -308,11 +309,11 @@ void ensure_supported(const GraphFamilyCapabilities& fam, bool resize_enabled, b
     }
     if (supported.empty())
       supported = "(none)";
-    throw std::invalid_argument("preprocess planner: graph family '" + family +
-                                "' does not support requested op '" + op +
-                                "' for this model (no fallback allowed)."
-                                " Supported ops for this family: " +
-                                supported);
+    contracts::throw_invalid_pipeline_shape("preprocess planner: graph family '" + family +
+                                            "' does not support requested op '" + op +
+                                            "' for this model (no fallback allowed)."
+                                            " Supported ops for this family: " +
+                                            supported);
   };
   if (resize_enabled && !fam.supports_resize)
     fail("resize");
@@ -609,14 +610,14 @@ std::string resolve_resize_scaling_type(const ResizeSpec& spec) {
     return spec.scaling_type;
   const auto* token = resize_interpolation_token(*spec.interpolation);
   if (!token)
-    throw std::invalid_argument("preprocess.resize.interpolation is invalid");
+    contracts::throw_invalid_option("preprocess.resize.interpolation is invalid");
   auto legacy = pipeline_internal::upper_copy(spec.scaling_type);
   if (legacy == "NEAREST_NEIGHBOUR")
     legacy = "NEAREST";
   // The historical default is not evidence of an authored conflicting choice.
   // Keep its public value unchanged while allowing a typed-only assignment.
   if (legacy != "BILINEAR" && legacy != token)
-    throw std::invalid_argument(
+    contracts::throw_invalid_pipeline_shape(
         "preprocess.resize.interpolation conflicts with legacy scaling_type; use the typed "
         "option alone or matching values");
   return token;
@@ -643,39 +644,42 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
   const bool crop = effective.resize.mode == ResizeMode::Crop || effective.resize.shorter_side;
   if (effective.resize.mode != ResizeMode::Stretch &&
       effective.resize.mode != ResizeMode::Letterbox && effective.resize.mode != ResizeMode::Crop)
-    throw std::invalid_argument("preprocess.resize.mode is invalid");
-  if (effective.resize.shorter_side &&
-      (effective.resize.mode != ResizeMode::Crop || *effective.resize.shorter_side <= 0 ||
-       *effective.resize.shorter_side > 4096))
-    throw std::invalid_argument(
-        "preprocess.resize.shorter_side requires Crop and a size in 1..4096");
+    contracts::throw_invalid_option("preprocess.resize.mode is invalid");
+  if (const auto shorter_side = effective.resize.shorter_side) {
+    constexpr auto message = "preprocess.resize.shorter_side requires Crop and a size in 1..4096";
+    if (effective.resize.mode != ResizeMode::Crop)
+      contracts::throw_invalid_pipeline_shape(message);
+    if (*shorter_side <= 0 || *shorter_side > 4096)
+      contracts::throw_invalid_option(message);
+  }
   const bool fixed_arithmetic = fixed_preprocess_arithmetic_requested(effective);
   const bool antialiased_resize = antialiased_preprocess_resize_requested(effective);
   if (effective.color_conversion_placement != PreprocColorConversionPlacement::AfterResize &&
       effective.color_conversion_placement != PreprocColorConversionPlacement::BeforeResize)
-    throw std::invalid_argument("preprocess.color_conversion_placement is invalid");
+    contracts::throw_invalid_option("preprocess.color_conversion_placement is invalid");
   if (effective.floating_conversion != PreprocFloatingConversion::Legacy &&
       effective.floating_conversion != PreprocFloatingConversion::NearestEven)
-    throw std::invalid_argument("preprocess.floating_conversion is invalid");
+    contracts::throw_invalid_option("preprocess.floating_conversion is invalid");
   if (effective.rescale_factor && !std::isfinite(*effective.rescale_factor))
-    throw std::invalid_argument("preprocess.rescale_factor must be finite");
+    contracts::throw_invalid_option("preprocess.rescale_factor must be finite");
   if (effective.quantization_step &&
       (!std::isfinite(*effective.quantization_step) || *effective.quantization_step <= 0))
-    throw std::invalid_argument("preprocess.quantization_step must be finite and positive");
+    contracts::throw_invalid_option("preprocess.quantization_step must be finite and positive");
   if ((crop || typed_resize || fixed_arithmetic || antialiased_resize) &&
       (effective.enable == AutoFlag::Off || effective.kind == InputKind::Tensor ||
        !effective.transforms.empty()))
-    throw std::invalid_argument(
+    contracts::throw_invalid_pipeline_shape(
         "fixed image preprocessing requires image input and preprocessing enabled, without a "
         "preprocess.transforms override");
   if ((crop || typed_resize || antialiased_resize) && effective.resize.enable == AutoFlag::Off)
-    throw std::invalid_argument("resize policy conflicts with preprocess.resize.enable=Off");
+    contracts::throw_invalid_pipeline_shape(
+        "resize policy conflicts with preprocess.resize.enable=Off");
   for (const auto& transform : effective.transforms)
     if (transform.type == TransformType::Resize &&
         (transform.resize.mode == ResizeMode::Crop || transform.resize.shorter_side ||
          upper_copy(resolve_resize_scaling_type(transform.resize)) == "BILINEAR_ANTIALIASED"))
-      throw std::invalid_argument("configure Crop and antialiased sampling through "
-                                  "preprocess.resize, not preprocess.transforms");
+      contracts::throw_invalid_pipeline_shape("configure Crop and antialiased sampling through "
+                                              "preprocess.resize, not preprocess.transforms");
   PreprocessExplicitKnobs explicit_knobs;
   explicit_knobs.resize =
       options.preprocess.resize.enable != AutoFlag::Auto || options.preprocess.resize.width > 0 ||
@@ -755,10 +759,10 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
   // Only a letterbox has padding to place; a Resize transform carries the same spec.
   if (effective.resize.placement != LetterboxPlacement::Center &&
       effective.resize.placement != LetterboxPlacement::TopLeft)
-    throw std::invalid_argument("preprocess.resize.placement is invalid");
+    contracts::throw_invalid_option("preprocess.resize.placement is invalid");
   if (effective.resize.placement != LetterboxPlacement::Center &&
       effective.resize.mode != ResizeMode::Letterbox)
-    throw std::invalid_argument(
+    contracts::throw_invalid_pipeline_shape(
         "preprocess.resize.placement TopLeft requires ResizeMode.Letterbox");
 
   // MPK input_range contains observed calibration extrema, not a preprocessing
@@ -837,8 +841,9 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
     tess_enabled = false;
   }
   if (effective.resize.placement != LetterboxPlacement::Center && !resize_enabled)
-    throw std::invalid_argument("preprocess.resize.placement TopLeft requires an enabled "
-                                "letterbox resize (preprocess.resize.enable=On or a target size)");
+    contracts::throw_invalid_pipeline_shape(
+        "preprocess.resize.placement TopLeft requires an enabled "
+        "letterbox resize (preprocess.resize.enable=On or a target size)");
 
   if (normalize_enabled) {
     enforce_normalize_stats(effective.normalize, fixed_arithmetic);
@@ -865,7 +870,7 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
   if (enabled &&
       (crop || fixed_arithmetic || antialiased_resize || effective.resize.interpolation) &&
       (quant_enabled || tess_enabled)) {
-    throw std::invalid_argument(
+    contracts::throw_invalid_pipeline_shape(
         "fixed image preprocessing requires the Preproc image route; leave "
         "preprocess.quantize.enable and preprocess.tessellate.enable as Auto instead of "
         "selecting a tensor route");
