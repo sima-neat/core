@@ -264,6 +264,10 @@ void append_device_visible_push_guidance(std::string& detail, const InputStreamO
                   : "This input uses DSP-accessible memory (CMA). Create the Tensor with "
                     "TensorMemory::DSP (Python: TensorMemory.DSP), or copy an existing one with "
                     "tensor.dsp(). ";
+    // Forced copies take the input's own buffer (raw images) or system memory (envelopes).
+    if (options.copy_input)
+      detail += "RunOptions.advanced.copy_input is on: turn it off, or the input copies this "
+                "Tensor instead of passing it on. ";
   } else {
     detail += "CPU-backed Tensor present. If this input requires device-visible storage, copy the "
               "input with tensor.dsp(). ";

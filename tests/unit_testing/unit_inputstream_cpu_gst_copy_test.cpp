@@ -20,6 +20,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -190,7 +191,8 @@ class StreamFixture {
 public:
   StreamFixture(const Sample& sample, bool require_device, bool device_allocator,
                 std::optional<PreprocessMetaTemplate> ingress_template = std::nullopt,
-                InputMemoryTarget input_memory_target = InputMemoryTarget::Unspecified) {
+                InputMemoryTarget input_memory_target = InputMemoryTarget::Unspecified,
+                bool copy_input = false) {
     // Canonical CTest disables system-plugin discovery. Use the actual linked app
     // GTypes instead of depending on a cached registry containing the app plugin.
     GstElement* pipeline = gst_pipeline_new("raw-gst-copy");
@@ -214,7 +216,7 @@ public:
     input.do_timestamp = false;
     input.preprocess_meta = std::move(ingress_template);
     InputStreamOptions options;
-    options.copy_input = false;
+    options.copy_input = copy_input;
     options.require_device_visible_input = require_device;
     options.input_memory_target = input_memory_target;
     options.teardown_policy = pipeline_internal::InputStreamTeardownPolicy::MustReachNull;
@@ -324,11 +326,14 @@ void check_payload(GstSample* output, const Layout& layout, const std::vector<st
           "payload, row padding or inter-plane gap differs");
 }
 
+constexpr const char* kCopyInputAdvice = "RunOptions.advanced.copy_input is on: turn it off, or "
+                                         "the input copies this Tensor instead of passing it on.";
+
 void check_target_specific_refusals(const Layout& layout) {
   InputFrame frame = make_frame(layout, false);
   CopyPermission disabled(false);
-  auto refusal = [&](InputMemoryTarget target) {
-    StreamFixture fixture(frame.sample, true, false, std::nullopt, target);
+  auto refusal = [&](InputMemoryTarget target, bool copy_input = false) {
+    StreamFixture fixture(frame.sample, true, false, std::nullopt, target, copy_input);
     std::string message;
     try {
       (void)fixture.stream.try_push_message(frame.sample);
@@ -366,6 +371,14 @@ void check_target_specific_refusals(const Layout& layout) {
                    "If it runs on EV74, leave the InputOptions memory settings at their "
                    "defaults.",
                    "DMS0 refusal must tell EV74 users to drop the MLA override");
+  // A forced copy does not pass a device Tensor on; only then does the advice say so.
+  for (const auto& [target, plain] :
+       {std::pair{InputMemoryTarget::Cma, cma}, std::pair{InputMemoryTarget::Dms0, dms0}}) {
+    const auto forced = refusal(target, true);
+    require_contains(forced, kCopyInputAdvice, "a forced copy must be named in the advice");
+    require(plain.find("copy_input") == std::string::npos,
+            "the advice must not name copy_input when it is off");
+  }
 }
 
 void check_envelope_failure_guidance() {
@@ -373,13 +386,14 @@ void check_envelope_failure_guidance() {
   auto missing = cpu;
   missing.storage.reset();
   const auto envelope = sample_from_tensors({cpu, missing});
-  const std::pair<bool, InputMemoryTarget> cases[] = {{false, InputMemoryTarget::Cma},
-                                                      {true, InputMemoryTarget::Cma},
-                                                      {true, InputMemoryTarget::Dms0}};
-  for (const auto& [require_device, target] : cases) {
+  const std::tuple<bool, InputMemoryTarget, bool> cases[] = {
+      {false, InputMemoryTarget::Cma, false}, {true, InputMemoryTarget::Cma, false},
+      {true, InputMemoryTarget::Dms0, false}, {false, InputMemoryTarget::Cma, true},
+      {true, InputMemoryTarget::Cma, true},   {true, InputMemoryTarget::Dms0, true}};
+  for (const auto& [require_device, target, copy_input] : cases) {
     // Exercise envelope conversion, not the guard, when compatibility copies are allowed.
     CopyPermission permission(require_device);
-    StreamFixture fixture(envelope, require_device, false, std::nullopt, target);
+    StreamFixture fixture(envelope, require_device, false, std::nullopt, target, copy_input);
     std::string message;
     try {
       (void)fixture.stream.try_push_message(envelope);
@@ -403,6 +417,8 @@ void check_envelope_failure_guidance() {
                        "a placement preference does not require device storage");
       require(message.find("CMA") == std::string::npos, "preference must not assert an allocation");
     }
+    require((message.find(kCopyInputAdvice) != std::string::npos) == (require_device && copy_input),
+            "envelope guidance must name copy_input exactly when it is on for device memory");
     require(!fixture.pull(0), "failed envelope must not reach appsink");
   }
 }
