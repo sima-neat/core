@@ -263,8 +263,9 @@ model_options.preprocess.color_convert.input_format = (
 </CodeTab>
 </CodeTabs>
 
-For HTTP and RTSP MJPEG, with `decoder_raw_output` enabled (the default), set `out_format` to
-`NV12` (default) for 4:2:0 or `NV16` for 4:2:2. `I420` uses conversion and works with either.
+For `HttpMjpegDecodedInput(...)` and `RtspDecodedInput(...)` with MJPEG, keep
+`decoder_raw_output` enabled (the default). Set `out_format` to `NV12` (default) for 4:2:0
+or `NV16` for 4:2:2. `I420` uses conversion and works with either.
 For 4:2:2, both `NV16` and `I420` require the sampling factors Y=2x1, Cb=1x1 and Cr=1x1.
 The native decoder does not support other 4:2:2 layouts or 4:4:4; configure the source to send
 4:2:0, or 4:2:2 with those factors.
