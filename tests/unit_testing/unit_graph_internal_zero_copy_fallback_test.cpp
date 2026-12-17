@@ -786,7 +786,8 @@ void require_view_of_exported_tensor_keeps_credit() {
   std::string error;
   require(pipeline_internal::attach_zero_copy_loan_to_sample(exported, gate, &error),
           "export must take a loan: " + error);
-  Tensor view = pipeline_internal::tensor_view_from_sample_memory(exported.tensors.front(), 0, true);
+  Tensor view =
+      pipeline_internal::tensor_view_from_sample_memory(exported.tensors.front(), 0, true);
   exported = Sample{};
   require(gate->inflight() == 1, "a view of an exported tensor lost the export's credit");
   Mapping mapping = view.map_read();

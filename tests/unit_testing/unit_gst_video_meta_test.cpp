@@ -121,8 +121,8 @@ simaai::neat::Tensor make_multimemory_nv12_holder_with_relative_offsets(int w, i
 }
 
 // An application pushes the holder of an exported frame into another Run and releases the frame at
-// once. The push takes every loan of that frame (both heads here) along, until the downstream output
-// is released, or until the queued push is discarded when the Run closes.
+// once. The push takes every loan of that frame (both heads here) along, until the downstream
+// output is released, or until the queued push is discarded when the Run closes.
 void test_push_holder_keeps_source_loans(bool pull_output) {
   using namespace simaai::neat;
   namespace internal = pipeline_internal;

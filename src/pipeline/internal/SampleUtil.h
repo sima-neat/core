@@ -58,7 +58,8 @@ struct ExportedStorage {
   }
 };
 // The shared TensorBuffer behind `storage`, which is either that buffer or an export alias of it.
-const std::shared_ptr<TensorBuffer>& shared_storage_of(const std::shared_ptr<TensorBuffer>& storage);
+const std::shared_ptr<TensorBuffer>&
+shared_storage_of(const std::shared_ptr<TensorBuffer>& storage);
 // Exports `sample`: every device GstSample tensor gets an alias that holds the frame's loan,
 // shared with any other branch already exported. On refusal the sample is unchanged.
 bool attach_zero_copy_loan_to_sample(Sample& sample, const HolderLoanGatePtr& gate,

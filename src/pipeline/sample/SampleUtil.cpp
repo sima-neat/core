@@ -39,7 +39,8 @@ namespace simaai::neat::pipeline_internal {
 
 const char* storage_kind_name(simaai::neat::StorageKind kind);
 
-const std::shared_ptr<TensorBuffer>& shared_storage_of(const std::shared_ptr<TensorBuffer>& storage) {
+const std::shared_ptr<TensorBuffer>&
+shared_storage_of(const std::shared_ptr<TensorBuffer>& storage) {
   const auto* exported = std::get_deleter<ExportedStorage>(storage);
   return exported && exported->storage ? exported->storage : storage;
 }
@@ -2964,7 +2965,8 @@ bool attach_zero_copy_loan_to_sample(Sample& sample, const HolderLoanGatePtr& ga
         return shared_storage_of(t->storage) != e.storage || (exported && exported->loan == e.loan);
       });
       if (!carried) {
-        e.alias = std::shared_ptr<TensorBuffer>(e.storage.get(), ExportedStorage{e.storage, e.loan});
+        e.alias =
+            std::shared_ptr<TensorBuffer>(e.storage.get(), ExportedStorage{e.storage, e.loan});
       }
     }
     if (missing > 0 && !gate->try_acquire(missing)) {
@@ -2996,7 +2998,8 @@ bool attach_zero_copy_loan_to_sample(Sample& sample, const HolderLoanGatePtr& ga
   return true;
 }
 
-std::vector<std::shared_ptr<void>> zero_copy_loans_from_holder(const std::shared_ptr<void>& holder) {
+std::vector<std::shared_ptr<void>>
+zero_copy_loans_from_holder(const std::shared_ptr<void>& holder) {
   std::vector<std::shared_ptr<void>> loans;
   if (GstSample* sample = gst_sample_from_holder(holder)) {
     collect_zero_copy_loans_from_mini_object(GST_MINI_OBJECT(sample), &loans);
