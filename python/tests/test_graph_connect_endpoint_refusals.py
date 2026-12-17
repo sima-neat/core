@@ -1,10 +1,12 @@
-"""Graph.connect refuses endpoints it cannot resolve, names what it has, and keeps the Graph.
+"""Graph.connect refuses endpoints it cannot resolve and names the endpoints it has.
 
 On a Graph with Input "in" and Output "out", an unknown source or destination name raises
 RuntimeError naming the missing endpoint and listing the available inputs and outputs. A blank
 name raises "endpoint name must not be empty", connecting names in an empty Graph raises "cannot
 resolve endpoints in an empty Graph", and an empty source fragment raises "cannot connect empty
-Graph fragments". After each refusal the Graph still lists input "in" and output "out".
+Graph fragments". Each refusal comes before connect adds a vertex or an edge. The Graph with "in"
+and "out" still lists both after every case run on it. Rollback after a fragment import is not
+covered.
 
 Needs no fixtures; nothing is built.
 """
