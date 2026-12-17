@@ -1666,6 +1666,14 @@ std::shared_ptr<RunCore> RunCore::start_pipeline_segment(const PipelineSegmentPl
     opt.tensor_input_opt_for_cv = pipeline_segment_ingress_input(segment);
   }
 
+  // Graph-internal outputs lend at least the edge queue. Graph start raises this floor for
+  // outputs that reach RealtimeLatestByStream links. 0 keeps the unbounded edge-queue convention.
+  const std::size_t internal_edge_window =
+      opt.graph_options.edge_queue == 0
+          ? 0
+          : std::max<std::size_t>(opt.graph_options.edge_queue,
+                                  std::max(1, segment.stream_options.holder_loan_sample_window));
+
   const auto public_contract = opt.input_route_processor
                                    ? std::optional<pipeline_internal::OrderedPublicInputContract>{}
                                    : segment.public_input_contract;
@@ -1695,12 +1703,12 @@ std::shared_ptr<RunCore> RunCore::start_pipeline_segment(const PipelineSegmentPl
             ? session_build_fused_realtime_source_stream_internal(
                   *segment.fused_realtime_ingress, nodes, opt.guard, last_pipeline, route_options,
                   opt.run_options, opt.mode, opt.require_sink, public_output_contract,
-                  opt.graph_options.edge_queue, "RunCore::start(plan/fused-realtime)",
+                  internal_edge_window, "RunCore::start(plan/fused-realtime)",
                   opt.fused_encoded_output_dispatch, opt.fused_encoded_output_close,
                   opt.source_monitor, segment.stream_options.compatible_output_names)
             : session_build_source_stream_internal(
                   nodes, opt.guard, last_pipeline, route_options, opt.run_options, opt.mode,
-                  opt.require_sink, public_output_contract, opt.graph_options.edge_queue,
+                  opt.require_sink, public_output_contract, internal_edge_window,
                   "RunCore::start(plan/source)", opt.source_monitor,
                   segment.stream_options.compatible_output_names);
     const auto source_us = pipeline_internal::build_timing_us(source_start);
@@ -1740,8 +1748,8 @@ std::shared_ptr<RunCore> RunCore::start_pipeline_segment(const PipelineSegmentPl
   build_stream_opt.allow_graph_internal_zero_copy_input =
       segment.boundary.needs_input && !segment.input_edges.empty();
   build_stream_opt.copy_encoded_input = segment_copies_encoded_input(segment);
-  session_build_tune_internal_zero_copy_holder_window(
-      build_stream_opt, opt.graph_options.edge_queue, segment.boundary.graph_internal_output);
+  session_build_tune_internal_zero_copy_holder_window(build_stream_opt, internal_edge_window,
+                                                      segment.boundary.graph_internal_output);
   InputStream stream;
   const auto input_stream_start = pipeline_internal::build_timing_now();
   if (opt.image_seed) {

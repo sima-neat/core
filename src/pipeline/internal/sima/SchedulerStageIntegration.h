@@ -14,6 +14,10 @@ namespace simaai::neat::pipeline_internal::sima {
 
 struct StageStaticSpec;
 
+// Runtime output-carrier and Core execution-slot limits of a kernel-runner stage.
+inline constexpr std::size_t kKernelRunnerMaxOutputCarriers = 4097;
+inline constexpr std::size_t kKernelRunnerMaxExecutionCapacity = 64;
+
 // Output ownership is independent of execution slots. Reserve one carrier for
 // appsink's cached current sample, plus the graph's permitted retained samples.
 // Count physical frame carriers, not the number of logical tensor views.
