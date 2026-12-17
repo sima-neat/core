@@ -2,6 +2,7 @@
 #include "nodes/sima/internal/CropGeometry.h"
 #include "nodes/sima/internal/LetterboxGeometry.h"
 #include "pipeline/internal/sima/PreprocGeometryContract.h"
+#include "pipeline/internal/InputStreamUtil.h"
 #include <simaai/scheduler/client/diagnostics.h>
 #include <algorithm>
 #include <cmath>
@@ -1226,7 +1227,7 @@ PreprocFrameAdapter::bind(GstBuffer* buffer, BindingWriter& binding, GstStructur
       frame ? simaai::gst::tensor_buffer_preprocess_facts(frame->preprocess) : nullptr;
   // A compact frame is authoritative even when it has no preprocessing facts.
   // Never let a stale legacy mirror replace that authority.
-  auto* custom = frame ? nullptr : gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
+  auto* custom = frame ? nullptr : sima_meta_find(buffer);
   const auto* source_meta = custom ? gst_custom_meta_get_structure(custom) : nullptr;
   gboolean ingress_template = FALSE;
   if (source_meta)
