@@ -591,11 +591,15 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
         (geometry.strict_identity || off_center_letterbox) && !geometry.require_frame_transform &&
         values == std::array<double, 6>{1., 0., 0., 0., 1., 0.} &&
         !si::boxdecode_identity_confirmed(
-            {observed->original_width, observed->original_height,
+            {observed->original_width,
+             observed->original_height,
              {observed->pad_left, observed->pad_top,
               observed->scaled_width > 0 ? observed->scaled_width : observed->resized_width,
               observed->scaled_height > 0 ? observed->scaled_height : observed->resized_height},
-             observed->resized_width, observed->resized_height, roi, roi.has_value(),
+             observed->resized_width,
+             observed->resized_height,
+             roi,
+             roi.has_value(),
              observed->resize_mode == "crop"},
             geometry.strict_identity);
     if (unconfirmed && (!geometry.frame_affine_optional || (roi && *roi != whole)))
@@ -605,10 +609,9 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
                 "the frame affine or center the letterbox"
               : "SimaBoxDecode: the ingress identity affine does not match its placement; publish "
                 "the actual model-to-original affine");
-    const bool unpublished =
-        unconfirmed ||
-        (geometry.frame_affine_optional &&
-         std::all_of(values.begin(), values.end(), [](double v) { return v == 0.; }));
+    const bool unpublished = unconfirmed || (geometry.frame_affine_optional &&
+                                             std::all_of(values.begin(), values.end(),
+                                                         [](double v) { return v == 0.; }));
     if (!unpublished && (std::any_of(values.begin(), values.end(),
                                      [](double v) {
                                        return !std::isfinite(v) ||

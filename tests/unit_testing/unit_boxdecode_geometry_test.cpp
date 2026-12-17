@@ -877,7 +877,8 @@ void frame_metadata_formats() {
               same(guard, facts, "an empty ROI list decodes differently per format")),
           "a full-frame-only profile decoded an empty ROI list");
   // A 641x640 Crop then a stage that does not scale: compact primary is that stage's own input.
-  // Detection decodes the identity in both formats; the full-frame guard reads them as develop does.
+  // Detection decodes the identity in both formats; the full-frame guard reads them as develop
+  // does.
   {
     core::BoxDecodeGeometryOptions mandatory{640, 640, 641, 640, simaai::neat::ResizeMode::Stretch};
     mandatory.complete_geometry = mandatory.require_frame_transform = true;
@@ -906,8 +907,9 @@ void frame_metadata_formats() {
     stretched.source_stride = 3840;
     auto compact = compact_buffer(stretched), legacy = serialized_buffer(stretched);
     const std::array<GstBuffer*, 1> from_compact{compact.get()}, from_legacy{legacy.get()};
-    require(std::holds_alternative<rt::Error>(whole_only_resolve(executor.preparer(), from_compact)),
-            "compact facts of a chained frame lost their exact source rectangle");
+    require(
+        std::holds_alternative<rt::Error>(whole_only_resolve(executor.preparer(), from_compact)),
+        "compact facts of a chained frame lost their exact source rectangle");
     require(std::holds_alternative<rt::PreparedSelection>(
                 whole_only_resolve(executor.preparer(), from_legacy)),
             "GstSimaMeta of a chained whole frame was refused");

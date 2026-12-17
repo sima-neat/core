@@ -15,7 +15,8 @@
 namespace simaai::neat::pipeline_internal::sima {
 bool boxdecode_pads_off_center(std::string_view resize_mode, ResizeMode decoder, std::int64_t left,
                                std::int64_t right, std::int64_t top, std::int64_t bottom) {
-  return (resize_mode == "letterbox" || (resize_mode.empty() && decoder == ResizeMode::Letterbox)) &&
+  return (resize_mode == "letterbox" ||
+          (resize_mode.empty() && decoder == ResizeMode::Letterbox)) &&
          (std::abs(left - right) > 1 || std::abs(top - bottom) > 1);
 }
 bool boxdecode_identity_confirmed(const BoxDecodeIdentityFacts& facts, bool strict) {
@@ -231,11 +232,11 @@ rt::Result<Geometry> read_geometry(GstBuffer* buffer, const BoxDecodeGeometryOpt
       published.source_rect = facts->primary;
     published.roi = facts->has_roi || facts->roi_list;
     const auto& placed = facts->placed;
-    geometry.off_center = placed[2] > 0 && placed[3] > 0 &&
-                          boxdecode_pads_off_center(facts->resize_mode, options.resize, placed[0],
-                                                    facts->resized_width - placed[0] - placed[2],
-                                                    placed[1],
-                                                    facts->resized_height - placed[1] - placed[3]);
+    geometry.off_center =
+        placed[2] > 0 && placed[3] > 0 &&
+        boxdecode_pads_off_center(facts->resize_mode, options.resize, placed[0],
+                                  facts->resized_width - placed[0] - placed[2], placed[1],
+                                  facts->resized_height - placed[1] - placed[3]);
     if (facts->roi_list) {
       published.capacity = facts->capacity;
       published.valid_rois = std::int64_t(facts->counts[1]);
