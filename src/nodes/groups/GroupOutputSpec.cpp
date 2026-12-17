@@ -1,5 +1,6 @@
 #include "nodes/groups/GroupOutputSpec.h"
 
+#include "nodes/groups/internal/ProducibleOutputCaps.h"
 #include "nodes/groups/internal/RtspCodecMapping.h"
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/PayloadType.h"
@@ -124,7 +125,8 @@ int http_mjpeg_tail_fps(const HttpMjpegDecodedInputOptions& opt, int source_fps)
   return (opt.video_rate_fps > 0) ? opt.video_rate_fps : source_fps;
 }
 
-OutputSpec http_mjpeg_decoder_spec(const HttpMjpegDecodedInputOptions& opt, int source_fps) {
+simaai::neat::SimaDecodeOptions http_mjpeg_decoder_options(const HttpMjpegDecodedInputOptions& opt,
+                                                           int source_fps) {
   simaai::neat::SimaDecodeOptions dec;
   dec.type = simaai::neat::SimaDecodeType::MJPEG;
   dec.sima_allocator_type = opt.sima_allocator_type;
@@ -136,13 +138,18 @@ OutputSpec http_mjpeg_decoder_spec(const HttpMjpegDecodedInputOptions& opt, int 
   dec.dec_height = opt.dec_height;
   dec.dec_fps = source_fps;
   dec.num_buffers = opt.num_buffers;
+  return dec;
+}
+
+OutputSpec http_mjpeg_decoder_spec(const simaai::neat::SimaDecodeOptions& dec) {
   simaai::neat::SimaDecode decoder(dec);
   OutputSpec out = decoder.output_spec({});
   out.note = "HttpMjpegDecodedInput (hint)";
   return out;
 }
 
-OutputSpec rtsp_decoder_spec(const RtspDecodedInputOptions& opt, int source_fps) {
+simaai::neat::SimaDecodeOptions rtsp_decoder_options(const RtspDecodedInputOptions& opt,
+                                                     int source_fps) {
   simaai::neat::SimaDecodeOptions dec;
   dec.type = sima_decode_type(opt.codec, "RtspDecodedInputOutputSpec");
   dec.sima_allocator_type = opt.sima_allocator_type;
@@ -158,6 +165,11 @@ OutputSpec rtsp_decoder_spec(const RtspDecodedInputOptions& opt, int source_fps)
                        : ((opt.codec == RtspCodec::H265) ? opt.dec_height : mjpeg_dec_height(opt));
   dec.dec_fps = source_fps;
   dec.num_buffers = opt.num_buffers;
+  return dec;
+}
+
+OutputSpec rtsp_decoder_spec(const RtspDecodedInputOptions& opt,
+                             const simaai::neat::SimaDecodeOptions& dec, int source_fps) {
   simaai::neat::SimaDecode decoder(dec);
   OutputSpec out = decoder.output_spec(
       RtspEncodedInputOutputSpec(encoded_options_from_decoded(opt, source_fps)));
@@ -170,8 +182,10 @@ OutputSpec rtsp_decoder_spec(const RtspDecodedInputOptions& opt, int source_fps)
 OutputSpec HttpMjpegDecodedInputOutputSpec(const HttpMjpegDecodedInputOptions& opt) {
   const auto& c = opt.output_caps;
   const int source_fps = http_mjpeg_dec_fps(opt);
-  OutputSpec out = http_mjpeg_decoder_spec(opt, source_fps);
+  const simaai::neat::SimaDecodeOptions dec = http_mjpeg_decoder_options(opt, source_fps);
+  OutputSpec out = http_mjpeg_decoder_spec(dec);
   if (c.enable) {
+    require_producible_output_caps(opt, dec);
     const int fps = http_mjpeg_tail_fps(opt, source_fps);
     return apply_raw_caps(out, c.format, c.width, c.height, fps, c.memory,
                           "HttpMjpegDecodedInput output_caps");
@@ -237,8 +251,10 @@ OutputSpec RtspDecodedInputOutputSpec(const RtspDecodedInputOptions& opt) {
       (opt.codec == RtspCodec::H264)
           ? h264_dec_fps(opt)
           : ((opt.codec == RtspCodec::H265) ? h265_dec_fps(opt) : mjpeg_dec_fps(opt));
-  OutputSpec out = rtsp_decoder_spec(opt, source_fps);
+  const simaai::neat::SimaDecodeOptions dec = rtsp_decoder_options(opt, source_fps);
+  OutputSpec out = rtsp_decoder_spec(opt, dec, source_fps);
   if (c.enable) {
+    require_producible_output_caps(opt, dec);
     const int fps = decoded_tail_fps(opt, source_fps);
     return apply_raw_caps(out, c.format, c.width, c.height, fps, c.memory,
                           "RtspDecodedInput output_caps");
@@ -265,6 +281,7 @@ OutputSpec VideoInputGroupOutputSpec(const VideoInputGroupOptions& opt) {
   const auto& c = opt.output_caps;
   const bool has_caps = c.enable || c.width > 0 || c.height > 0 || c.fps > 0;
   if (has_caps) {
+    require_producible_output_caps(opt);
     return apply_raw_caps(out, c.format, c.width, c.height, c.fps, c.memory,
                           "VideoInputGroup output_caps");
   }

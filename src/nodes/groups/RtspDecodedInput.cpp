@@ -5,6 +5,7 @@
 #include "nodes/common/VideoConvert.h"
 #include "nodes/common/VideoRate.h"
 #include "nodes/common/VideoScale.h"
+#include "nodes/groups/internal/ProducibleOutputCaps.h"
 #include "nodes/groups/internal/RtspCodecMapping.h"
 #include "nodes/sima/SimaDecode.h"
 
@@ -155,6 +156,8 @@ simaai::neat::Graph RtspDecodedInput(const RtspDecodedInputOptions& opt) {
     graph.add(nodes::VideoScale());
 
   const bool tail_caps = tail_caps_enabled(opt.output_caps);
+  if (tail_caps)
+    require_producible_output_caps(opt, dec);
   if (tail_caps || opt.use_videorate) {
     const auto& c = opt.output_caps;
     const auto memory = tail_caps ? c.memory : simaai::neat::CapsMemory::Any;
