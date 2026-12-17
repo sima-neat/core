@@ -1043,6 +1043,20 @@ RUN_TEST(
           single_options.q_zp.reset();
           check(*make_node(single_options), scale, zero);
           check(*original, scale, zero);
+          // One output starts with empty maps: a named value is an edit even at the compiled value.
+          const auto& single_name = single_exposed.front().logical_name;
+          single_options.q_scale = scale * 2;
+          single_options.q_scale_by_output = {{single_name, scale}};
+          reject(single_options, "conflicting scalar and named q_scale");
+          single_options.q_scale_by_output = {{single_name, scale * 2}};
+          check(*make_node(single_options), scale * 2, zero);
+          single_options.q_scale.reset();
+          single_options.q_scale_by_output.clear();
+          single_options.q_zp = zero == 3 ? 4 : 3;
+          single_options.q_zp_by_output = {{single_name, zero}};
+          reject(single_options, "conflicting scalar and named q_zp");
+          single_options.q_zp.reset();
+          single_options.q_zp_by_output.clear();
         }
 
         std::string override_error;

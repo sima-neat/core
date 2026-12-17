@@ -110,7 +110,8 @@ resolve_model_dequant_parameter(std::string_view parameter, const std::vector<St
                                       std::string(parameter) + "; use one of " + valid + ".");
     }
     const auto index = member->second;
-    if (value == defaults[index]) {
+    // Only several outputs start with filled maps; a single output's named entry is an edit.
+    if (defaults.size() != 1 && value == defaults[index]) {
       continue;
     }
     validate(value);
