@@ -1161,6 +1161,61 @@ struct CapturedStderr {
   }
 };
 
+void require_close_interrupts_loan_wait(bool connected, bool release_held = false) {
+  using namespace simaai::neat;
+  auto core = std::make_shared<runtime::RunCore>();
+  core->holder_loan_gate = std::make_shared<pipeline_internal::HolderLoanGate>(1);
+  core->pipeline.stream_opt.copy_output = false;
+  if (connected) {
+    core->graph_execution_ = std::make_unique<runtime::ExecutionGraphRuntime>();
+    runtime::Endpoint endpoint;
+    endpoint.kind = runtime::Endpoint::Kind::GraphSink;
+    endpoint.node = 7;
+    core->graph_execution_->plan.default_output = endpoint;
+    auto sink = std::make_shared<runtime::GraphSinkQueue>();
+    core->graph_execution_->sinks[endpoint.node] = sink;
+    for (const int id : {1, 2})
+      sink->push(runtime::RuntimeSinkQueueMsg{make_legacy_device_gst_sample(id)});
+  } else {
+    core->pipeline.supports_pull = true;
+    for (const int id : {1, 2})
+      core->pipeline.out_queue.push_back(make_legacy_device_gst_sample(id));
+  }
+
+  Sample held;
+  Sample blocked;
+  PullError error;
+  require(core->pull(0, held, &error) == PullStatus::Ok &&
+              core->pull(0, blocked, &error) == PullStatus::Timeout,
+          "the held output must exhaust the only loan");
+
+  static thread_local runtime::RunCore* waiting = nullptr;
+  static thread_local Sample* release = nullptr;
+  waiting = core.get();
+  release = release_held ? &held : nullptr;
+  const run_internal::WaitInterruptScope interrupt([] {
+    waiting->close();
+    if (release)
+      *release = Sample{};
+  });
+  const auto status = core->pull(1500, blocked, &error);
+  waiting = nullptr;
+  release = nullptr;
+  require(core->closed.load() && status == PullStatus::Closed,
+          "closing the run in an interrupt handler must end a stalled loan wait");
+  require(core->holder_loan_gate->inflight() == (release_held ? 0 : 1) && blocked.tensors.empty(),
+          "closing must respect the held loan and publish no output");
+
+  if (connected) {
+    PullError failure;
+    failure.code = error_codes::kRuntimeElementFailed;
+    failure.message = "producer failed";
+    core->graph_request_stop(failure);
+    require(core->pull(0, blocked, &error) == PullStatus::Error && error.code == failure.code,
+            "a stopped graph must preserve the producer error during a loan stall");
+  }
+}
+
 void require_loan_stall_warns_once_per_stall() {
   using namespace simaai::neat;
   const std::string warning =
@@ -1193,6 +1248,8 @@ void require_loan_stall_warns_once_per_stall() {
   require(captured.count(warning) == 1, "a loan stall past the threshold must warn once");
   require(captured.count(limits) == 1 && captured.count(remedy) == 1,
           "the loan-stall warning must report the gate's limits and how to raise them");
+  // Linear EOS sets stop_requested, but the queued outputs must still drain.
+  core->stop_requested.store(true);
   require(core->pull(300, blocked, &error) == PullStatus::Timeout && captured.count(warning) == 1,
           "a continuing loan stall must not warn again");
 
@@ -1306,6 +1363,9 @@ RUN_TEST(
       require_shared_arena_budget();
       require_output_policy_matrix();
       require_dmabuf_loans_and_pressure_preserve_storage();
+      require_close_interrupts_loan_wait(false);
+      require_close_interrupts_loan_wait(true);
+      require_close_interrupts_loan_wait(false, true);
       require_loan_stall_warns_once_per_stall();
       require_graph_output_loan_stall_warns_once_per_stall();
       require_owned_sibling_bypasses_dsp_loan_gate(-1, 4);
@@ -1409,12 +1469,34 @@ RUN_TEST(
       require(blocked.tensors.empty() && !blocked.tensor.has_value(),
               "failed loan acquisition must not publish an unloaned sample");
 
-      first = simaai::neat::Sample{};
+      {
+        static thread_local simaai::neat::Sample* held = nullptr;
+        held = &first;
+        const simaai::neat::run_internal::WaitInterruptScope interrupt([] {
+          std::this_thread::sleep_for(std::chrono::milliseconds(250));
+          *held = simaai::neat::Sample{};
+        });
+        const auto late = loan_core->pull(350, blocked, &err);
+        held = nullptr;
+        require(late == simaai::neat::PullStatus::Timeout && blocked.tensors.empty(),
+                "a loan released after the deadline must not satisfy the expired pull");
+      }
       simaai::neat::Sample second;
       require(loan_core->pull(1000, second, &err) == simaai::neat::PullStatus::Ok,
               "retry after releasing the older output should recover the queued frame");
       require(loan_core->pipeline.out_queue.empty(),
               "successful retry should consume the preserved queued output");
+
+      {
+        simaai::neat::graph::runtime::BlockingQueue<int> nonblocking_queue(1);
+        int unavailable = 0;
+        require(!nonblocking_queue.pop(unavailable, 0),
+                "empty zero-timeout pop should return without waiting for an item");
+        require(nonblocking_queue.try_push(1),
+                "zero-timeout probe should leave capacity available to a producer");
+        require(nonblocking_queue.pop(unavailable, 0) && unavailable == 1,
+                "zero-timeout pop should still consume an immediately available item");
+      }
 
       {
         simaai::neat::graph::runtime::BlockingQueue<int> bounded_queue(1);
