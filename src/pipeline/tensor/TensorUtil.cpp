@@ -259,7 +259,7 @@ std::size_t resolve_buffer_offset(GstBuffer* buffer) {
     if (mem_offset > 0)
       return static_cast<std::size_t>(mem_offset);
   }
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
+  GstCustomMeta* meta = sima_meta_find(buffer);
   GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
   if (s) {
     gint64 buffer_offset = 0;
