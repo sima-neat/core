@@ -1,16 +1,16 @@
 #include "model/internal/ModelArchiveLoader.h"
+#include "pipeline/internal/Utf8Path.h"
 
 #include <nlohmann/json.hpp>
 
 #include <zlib.h>
-
-#include <unistd.h> // mkdtemp
 
 #include <algorithm>
 #include <atomic>
 #include <array>
 #include <cerrno>
 #include <cctype>
+#include <cstddef>
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
@@ -18,7 +18,9 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <optional>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -27,6 +29,18 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <fcntl.h>
+#include <io.h>
+#include <process.h>
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace simaai::neat::internal {
 namespace fs = std::filesystem;
@@ -49,6 +63,165 @@ struct ArchiveContents {
   ModelArchiveManifest manifest;
 };
 
+[[noreturn]] void throw_archive(ModelArchiveErrorClass code, const std::string& message);
+
+// Paths cross this loader's interface as UTF-8.
+using pipeline_internal::utf8_path;
+using pipeline_internal::utf8_string;
+
+// Standard output of a tar process that reads one archive.
+struct TarPipe {
+  FILE* file = nullptr;
+#ifdef _WIN32
+  HANDLE process = nullptr;
+#endif
+};
+
+#ifdef _WIN32
+struct HandleCloser {
+  void operator()(HANDLE handle) const {
+    ::CloseHandle(handle);
+  }
+};
+using UniqueHandle = std::unique_ptr<void, HandleCloser>;
+
+UniqueHandle checked_handle(HANDLE handle) {
+  return UniqueHandle(handle == INVALID_HANDLE_VALUE ? nullptr : handle);
+}
+
+std::wstring wide_argument(const std::string& value) {
+  const int size = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(),
+                                         static_cast<int>(value.size()), nullptr, 0);
+  if (!value.empty() && size <= 0) {
+    throw_archive(ModelArchiveErrorClass::InvalidArchive,
+                  "invalid_archive: tar argument is not valid UTF-8");
+  }
+  std::wstring wide(static_cast<std::size_t>(size), L'\0');
+  ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(), static_cast<int>(value.size()),
+                        wide.data(), size);
+  return wide;
+}
+
+// Quotes one argument for the command-line parser of the C runtime.
+std::wstring quote_argument(const std::wstring& value) {
+  if (!value.empty() && value.find_first_of(L" \t\n\v\"") == std::wstring::npos) {
+    return value;
+  }
+  std::wstring out = L"\"";
+  std::size_t backslashes = 0;
+  for (const wchar_t ch : value) {
+    if (ch == L'\\') {
+      ++backslashes;
+      continue;
+    }
+    out.append(ch == L'"' ? backslashes * 2 + 1 : backslashes, L'\\');
+    out.push_back(ch);
+    backslashes = 0;
+  }
+  out.append(backslashes * 2, L'\\');
+  out.push_back(L'"');
+  return out;
+}
+
+// Starts the tar.exe Windows ships in System32 without a shell or a console window, so that
+// programs without a console (pythonw.exe, desktop applications) can load models. The child
+// inherits only its three standard handles. Windows tar reads its arguments in the ANSI code
+// page, so the archive is its standard input and tar never sees the path.
+TarPipe open_tar_pipe(const std::vector<std::string>& options, const std::string& tar_path,
+                      const std::vector<std::string>& members) {
+  wchar_t directory[MAX_PATH];
+  const UINT length = ::GetSystemDirectoryW(directory, MAX_PATH);
+  if (length == 0 || length >= MAX_PATH) {
+    return {};
+  }
+  const std::wstring program = std::wstring(directory, length) + L"\\tar.exe";
+  std::wstring command_line = quote_argument(program);
+  std::vector<std::string> args = options;
+  args.emplace_back("-");
+  if (!members.empty()) {
+    args.emplace_back("--");
+    args.insert(args.end(), members.begin(), members.end());
+  }
+  for (const auto& arg : args) {
+    command_line += L' ' + quote_argument(wide_argument(arg));
+  }
+
+  SECURITY_ATTRIBUTES inheritable{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+  const UniqueHandle archive =
+      checked_handle(::CreateFileW(utf8_path(tar_path).c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                   &inheritable, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+  const UniqueHandle discard_errors =
+      checked_handle(::CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                   &inheritable, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+  HANDLE read_raw = nullptr;
+  HANDLE write_raw = nullptr;
+  if (!archive || !discard_errors || !::CreatePipe(&read_raw, &write_raw, &inheritable, 0)) {
+    return {};
+  }
+  UniqueHandle read_end(read_raw);
+  const UniqueHandle write_end(write_raw);
+  if (!::SetHandleInformation(read_end.get(), HANDLE_FLAG_INHERIT, 0)) {
+    return {};
+  }
+
+  HANDLE inherited[] = {archive.get(), write_end.get(), discard_errors.get()};
+  SIZE_T attribute_bytes = 0;
+  ::InitializeProcThreadAttributeList(nullptr, 1, 0, &attribute_bytes);
+  std::vector<std::byte> attribute_storage(attribute_bytes);
+  auto* attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attribute_storage.data());
+  if (attribute_bytes == 0 ||
+      !::InitializeProcThreadAttributeList(attributes, 1, 0, &attribute_bytes)) {
+    return {};
+  }
+  STARTUPINFOEXW startup{};
+  startup.StartupInfo.cb = sizeof(startup);
+  startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+  startup.StartupInfo.hStdInput = archive.get();
+  startup.StartupInfo.hStdOutput = write_end.get();
+  startup.StartupInfo.hStdError = discard_errors.get();
+  startup.lpAttributeList = attributes;
+  PROCESS_INFORMATION process{};
+  const bool started =
+      ::UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited,
+                                  sizeof(inherited), nullptr, nullptr) &&
+      ::CreateProcessW(program.c_str(), command_line.data(), nullptr, nullptr, TRUE,
+                       CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
+                       &startup.StartupInfo, &process);
+  ::DeleteProcThreadAttributeList(attributes);
+  if (!started) {
+    return {};
+  }
+  ::CloseHandle(process.hThread);
+
+  const int fd = ::_open_osfhandle(reinterpret_cast<intptr_t>(read_end.get()), _O_RDONLY);
+  FILE* file = fd == -1 ? nullptr : ::_fdopen(fd, "rb");
+  if (fd != -1) {
+    read_end.release(); // owned by fd, then by file
+  }
+  if (!file) {
+    if (fd != -1) {
+      ::_close(fd);
+    }
+    ::TerminateProcess(process.hProcess, 1);
+    ::WaitForSingleObject(process.hProcess, INFINITE);
+    ::CloseHandle(process.hProcess);
+    return {};
+  }
+  return {file, process.hProcess};
+}
+
+// Returns tar's exit status after it has written everything or seen its output closed.
+int close_tar_pipe(TarPipe& pipe) {
+  ::fclose(pipe.file);
+  DWORD exit_code = 1;
+  if (::WaitForSingleObject(pipe.process, INFINITE) != WAIT_OBJECT_0 ||
+      !::GetExitCodeProcess(pipe.process, &exit_code)) {
+    exit_code = 1;
+  }
+  ::CloseHandle(pipe.process);
+  return static_cast<int>(exit_code);
+}
+#else
 std::string shell_quote(const std::string& value) {
   std::string out = "'";
   for (char c : value) {
@@ -60,6 +233,36 @@ std::string shell_quote(const std::string& value) {
   }
   out += "'";
   return out;
+}
+
+TarPipe open_tar_pipe(const std::vector<std::string>& options, const std::string& tar_path,
+                      const std::vector<std::string>& members) {
+  std::string command = "tar";
+  for (const auto& option : options) {
+    command += ' ' + option;
+  }
+  command += ' ' + shell_quote(tar_path);
+  if (!members.empty()) {
+    command += " --";
+    for (const auto& member : members) {
+      command += ' ' + shell_quote(member);
+    }
+  }
+  command += " 2>/dev/null";
+  return {::popen(command.c_str(), "r")};
+}
+
+int close_tar_pipe(TarPipe& pipe) {
+  return ::pclose(pipe.file);
+}
+#endif
+
+FILE* open_archive_file(const std::string& path) {
+#ifdef _WIN32
+  return ::_wfopen(utf8_path(path).wstring().c_str(), L"rb");
+#else
+  return ::fopen(path.c_str(), "rb");
+#endif
 }
 
 bool parse_uint64(const std::string& s, std::uint64_t* out) {
@@ -89,7 +292,7 @@ std::string strip_suffix(std::string value, const std::string& suffix) {
 }
 
 std::string package_name_from_archive(const fs::path& archive_path) {
-  std::string name = archive_path.filename().string();
+  std::string name = utf8_string(archive_path.filename());
   name = strip_suffix(name, ".tar.gz");
   if (name.empty()) {
     name = "package";
@@ -154,22 +357,27 @@ bool checked_add_u64(std::uint64_t a, std::uint64_t b, std::uint64_t* out) {
 }
 
 std::vector<std::string> tar_list_verbose(const std::string& tar_path) {
-  const std::string cmd =
-      std::string("tar --numeric-owner --full-time -tvf ") + shell_quote(tar_path) + " 2>/dev/null";
-
-  FILE* pipe = ::popen(cmd.c_str(), "r");
-  if (!pipe) {
+#ifdef _WIN32
+  // Windows ships libarchive's bsdtar, whose verbose listing does not support
+  // GNU tar's --full-time option and includes separate link-count/owner/group
+  // fields. Keep numeric owners for deterministic parsing across localized
+  // account names.
+  TarPipe pipe = open_tar_pipe({"--numeric-owner", "-tvf"}, tar_path, {});
+#else
+  TarPipe pipe = open_tar_pipe({"--numeric-owner", "--full-time", "-tvf"}, tar_path, {});
+#endif
+  if (!pipe.file) {
     throw_archive(ModelArchiveErrorClass::InvalidArchive,
                   "invalid_archive: failed to open tar listing pipe");
   }
 
   std::vector<std::string> lines;
   char buffer[4096];
-  while (::fgets(buffer, sizeof(buffer), pipe) != nullptr) {
+  while (::fgets(buffer, sizeof(buffer), pipe.file) != nullptr) {
     lines.emplace_back(buffer);
   }
 
-  const int rc = ::pclose(pipe);
+  const int rc = close_tar_pipe(pipe);
   if (rc != 0) {
     throw_archive(ModelArchiveErrorClass::InvalidArchive,
                   "invalid_archive: tar listing failed for " + tar_path);
@@ -392,7 +600,15 @@ TarEntry parse_tar_line(const std::string& line, const ModelArchiveLoaderOptions
   std::string date_token;
   std::string time_token;
 
+#ifdef _WIN32
+  std::string link_count;
+  std::string group;
+  std::string time_or_year_token;
+  if (!(iss >> perms >> link_count >> owner >> group >> size_token >> date_token >> time_token >>
+        time_or_year_token)) {
+#else
   if (!(iss >> perms >> owner >> size_token >> date_token >> time_token)) {
+#endif
     throw_archive(ModelArchiveErrorClass::InvalidArchive,
                   "invalid_archive: malformed tar listing line: " + line);
   }
@@ -550,11 +766,8 @@ json parse_json_entry_strict(const std::vector<std::uint8_t>& bytes, const std::
 
 std::vector<std::uint8_t> read_tar_entry(const std::string& tar_path,
                                          const std::string& raw_entry_path, std::size_t max_bytes) {
-  const std::string cmd = std::string("tar -xOf ") + shell_quote(tar_path) + " -- " +
-                          shell_quote(raw_entry_path) + " 2>/dev/null";
-
-  FILE* pipe = ::popen(cmd.c_str(), "r");
-  if (!pipe) {
+  TarPipe pipe = open_tar_pipe({"-xOf"}, tar_path, {raw_entry_path});
+  if (!pipe.file) {
     throw_archive(ModelArchiveErrorClass::InvalidArchive,
                   "invalid_archive: failed to read tar entry stream");
   }
@@ -563,10 +776,10 @@ std::vector<std::uint8_t> read_tar_entry(const std::string& tar_path,
   std::array<std::uint8_t, 8192> buf{};
 
   while (true) {
-    const std::size_t n = ::fread(buf.data(), 1, buf.size(), pipe);
+    const std::size_t n = ::fread(buf.data(), 1, buf.size(), pipe.file);
     if (n > 0) {
       if (out.size() + n > max_bytes) {
-        ::pclose(pipe);
+        close_tar_pipe(pipe);
         throw_archive(ModelArchiveErrorClass::SizeLimitExceeded,
                       "size_limit_exceeded: tar entry exceeds maximum allowed bytes");
       }
@@ -574,17 +787,17 @@ std::vector<std::uint8_t> read_tar_entry(const std::string& tar_path,
     }
 
     if (n < buf.size()) {
-      if (::feof(pipe))
+      if (::feof(pipe.file))
         break;
-      if (::ferror(pipe)) {
-        ::pclose(pipe);
+      if (::ferror(pipe.file)) {
+        close_tar_pipe(pipe);
         throw_archive(ModelArchiveErrorClass::InvalidArchive,
                       "invalid_archive: failed reading tar entry bytes");
       }
     }
   }
 
-  const int rc = ::pclose(pipe);
+  const int rc = close_tar_pipe(pipe);
   if (rc != 0) {
     throw_archive(ModelArchiveErrorClass::InvalidArchive,
                   "invalid_archive: tar entry extraction failed for " + raw_entry_path);
@@ -624,8 +837,8 @@ void require_output_space(const fs::path& root, std::uint64_t extracted_bytes,
   const auto space = fs::space(root, ec);
   if (ec) {
     throw_archive(ModelArchiveErrorClass::OutputStorageUnavailable,
-                  "unable to determine free space for extraction root: " + root.string() + " (" +
-                      ec.message() + ")");
+                  "unable to determine free space for extraction root: " + utf8_string(root) +
+                      " (" + ec.message() + ")");
   }
 
   const std::uint64_t available =
@@ -634,7 +847,7 @@ void require_output_space(const fs::path& root, std::uint64_t extracted_bytes,
           : static_cast<std::uint64_t>(space.available);
   if (available < required) {
     std::ostringstream oss;
-    oss << "insufficient free space extracting model archive" << " path=" << root.string()
+    oss << "insufficient free space extracting model archive" << " path=" << utf8_string(root)
         << " extracted=" << format_bytes(extracted_bytes)
         << " reserve=" << format_bytes(opt.min_output_free_bytes)
         << " required=" << format_bytes(required) << " available=" << format_bytes(available)
@@ -645,7 +858,11 @@ void require_output_space(const fs::path& root, std::uint64_t extracted_bytes,
 }
 
 ModelArchiveErrorClass write_error_class_for_path(int saved_errno, const fs::path& path) {
-  if (saved_errno == ENOSPC || saved_errno == EDQUOT) {
+  if (saved_errno == ENOSPC
+#ifndef _WIN32
+      || saved_errno == EDQUOT
+#endif
+  ) {
     return ModelArchiveErrorClass::OutputStorageUnavailable;
   }
   if (saved_errno == 0) {
@@ -659,14 +876,14 @@ ModelArchiveErrorClass write_error_class_for_path(int saved_errno, const fs::pat
   return ModelArchiveErrorClass::InvalidArchive;
 }
 
-// mkdtemp, not create_directories: it creates the directory atomically at 0700 and fails on an
-// existing name, so a pre-created symlink on a shared /tmp cannot capture the staging path.
+// Create the directory atomically and fail on an existing name, so a
+// pre-created path on a shared temporary directory cannot capture staging.
 fs::path make_staging_dir(const std::string& configured_base) {
   std::error_code ec;
   // No fallback to /tmp: an unusable staging base is a deliberate choice of filesystem that
   // failed, and quietly staging on the rootfs instead could fill it.
   const fs::path configured =
-      configured_base.empty() ? fs::temp_directory_path(ec) : fs::path(configured_base);
+      configured_base.empty() ? fs::temp_directory_path(ec) : utf8_path(configured_base);
   if (ec) {
     throw_archive(ModelArchiveErrorClass::OutputStorageUnavailable,
                   "TMPDIR is unusable for archive staging (" + ec.message() + ")");
@@ -681,8 +898,28 @@ fs::path make_staging_dir(const std::string& configured_base) {
                       ec.message() + ")");
   }
 
+#ifdef _WIN32
+  static std::atomic<std::uint64_t> sequence{0};
+  std::random_device random;
+  for (unsigned attempt = 0; attempt < 128; ++attempt) {
+    std::ostringstream leaf;
+    leaf << ".sima_mpk_stage_" << std::hex << random() << random() << '_'
+         << static_cast<unsigned long long>(::_getpid()) << '_'
+         << sequence.fetch_add(1, std::memory_order_relaxed);
+    const auto candidate = staging_base / leaf.str();
+    if (::CreateDirectoryW(candidate.c_str(), nullptr))
+      return candidate;
+    const DWORD error = ::GetLastError();
+    if (error != ERROR_ALREADY_EXISTS) {
+      throw_archive(ModelArchiveErrorClass::OutputStorageUnavailable,
+                    "failed to create archive staging directory at " + utf8_string(candidate) +
+                        " (Windows error " + std::to_string(error) + ")");
+    }
+  }
+  throw_archive(ModelArchiveErrorClass::OutputStorageUnavailable,
+                "failed to allocate a unique archive staging directory");
+#else
   const std::string templ = (staging_base / ".sima_mpk_stage_XXXXXX").string();
-
   std::vector<char> buf(templ.begin(), templ.end());
   buf.push_back('\0');
   errno = 0;
@@ -692,6 +929,7 @@ fs::path make_staging_dir(const std::string& configured_base) {
                       std::string(std::strerror(errno)) + ")");
   }
   return fs::path(buf.data());
+#endif
 }
 
 // Both inflate buffers. Sized by measurement; bounded by uInt, the limit on one inflate call.
@@ -705,7 +943,7 @@ static_assert(kInflateBufferBytes <= std::numeric_limits<uInt>::max(),
 // error, as gzip reports with exit 2.
 class GzipInflater {
 public:
-  explicit GzipInflater(const std::string& path) : in_(::fopen(path.c_str(), "rb")) {
+  explicit GzipInflater(const std::string& path) : in_(open_archive_file(path)) {
     if (in_ != nullptr && ::inflateInit2(&zs_, 16 + MAX_WBITS) == Z_OK) {
       stream_open_ = true;
     }
@@ -842,7 +1080,8 @@ void inflate_archive_to_file(const std::string& archive_path, const fs::path& ou
     const auto room = room_before_reserve();
     if (!room) {
       throw_archive(ModelArchiveErrorClass::OutputStorageUnavailable,
-                    "unable to determine free space for archive staging: " + staging_dir.string());
+                    "unable to determine free space for archive staging: " +
+                        utf8_string(staging_dir));
     }
     budget = *room;
   }
@@ -858,7 +1097,7 @@ void inflate_archive_to_file(const std::string& archive_path, const fs::path& ou
   std::ofstream out(out_path, std::ios::binary | std::ios::trunc);
   if (!out.is_open()) {
     const int saved_errno = errno;
-    std::string msg = "failed to open archive staging file: " + out_path.string();
+    std::string msg = "failed to open archive staging file: " + utf8_string(out_path);
     if (saved_errno != 0) {
       msg += " (" + std::string(std::strerror(saved_errno)) + ")";
     }
@@ -890,14 +1129,14 @@ void inflate_archive_to_file(const std::string& archive_path, const fs::path& ou
         if (!room) {
           throw_archive(ModelArchiveErrorClass::OutputStorageUnavailable,
                         "unable to determine free space for archive staging: " +
-                            staging_dir.string());
+                            utf8_string(staging_dir));
         }
         budget = *room;
       }
       if (n > budget) {
         std::ostringstream oss;
-        oss << "insufficient free space inflating model archive" << " path=" << staging_dir.string()
-            << " inflated=" << format_bytes(total - n)
+        oss << "insufficient free space inflating model archive"
+            << " path=" << utf8_string(staging_dir) << " inflated=" << format_bytes(total - n)
             << " reserve=" << format_bytes(opt.min_output_free_bytes) << " writable="
             << format_bytes(budget)
             // Model loading stages under the extraction base, so naming TMPDIR would send the
@@ -915,7 +1154,7 @@ void inflate_archive_to_file(const std::string& archive_path, const fs::path& ou
         if (!room) {
           throw_archive(ModelArchiveErrorClass::OutputStorageUnavailable,
                         "unable to determine free space for archive staging: " +
-                            staging_dir.string());
+                            utf8_string(staging_dir));
         }
         budget = std::min(budget, *room);
         since_refresh = 0;
@@ -926,7 +1165,7 @@ void inflate_archive_to_file(const std::string& archive_path, const fs::path& ou
     out.write(buf.data(), static_cast<std::streamsize>(n));
     if (!out.good()) {
       const int saved_errno = errno;
-      std::string msg = "failed writing archive staging file: " + out_path.string();
+      std::string msg = "failed writing archive staging file: " + utf8_string(out_path);
       if (saved_errno != 0) {
         msg += " (" + std::string(std::strerror(saved_errno)) + ")";
       }
@@ -945,7 +1184,7 @@ void inflate_archive_to_file(const std::string& archive_path, const fs::path& ou
   if (!out.good()) {
     const int saved_errno = errno;
     throw_archive(write_error_class_for_path(saved_errno, out_path),
-                  "failed to flush archive staging file: " + out_path.string());
+                  "failed to flush archive staging file: " + utf8_string(out_path));
   }
 
   if (total == 0) {
@@ -984,8 +1223,8 @@ private:
 ArchiveSnapshot::ArchiveSnapshot(const std::string& archive_path,
                                  const ModelArchiveLoaderOptions& opt)
     : source_path_(archive_path) {
-  const fs::path archive_fs_path(archive_path);
-  if (!has_canonical_archive_extension(archive_fs_path.filename().string())) {
+  const fs::path archive_fs_path = utf8_path(archive_path);
+  if (!has_canonical_archive_extension(utf8_string(archive_fs_path.filename()))) {
     throw_archive(ModelArchiveErrorClass::UnsupportedExtension,
                   "model archive must use .tar.gz: " + archive_path);
   }
@@ -1012,12 +1251,13 @@ ArchiveSnapshot::ArchiveSnapshot(const std::string& archive_path,
   }
 
   dir_ = make_staging_dir(opt.staging_base);
-  tar_path_ = (dir_ / "archive.tar").string();
+  const fs::path tar_fs_path = dir_ / "archive.tar";
+  tar_path_ = utf8_string(tar_fs_path);
 
   // The compressed size is not a lower bound for the inflated size, so there is nothing to
   // pre-check: inflate_archive_to_file enforces the reserve per chunk.
   try {
-    inflate_archive_to_file(archive_path, tar_path_, opt);
+    inflate_archive_to_file(archive_path, tar_fs_path, opt);
   } catch (...) {
     fs::remove_all(dir_, ec);
     throw;
@@ -1032,11 +1272,8 @@ ArchiveSnapshot::~ArchiveSnapshot() {
 std::uint64_t stream_tar_entry_to_file(const std::string& tar_path,
                                        const std::string& raw_entry_path, const fs::path& out_path,
                                        std::size_t max_bytes) {
-  const std::string cmd = std::string("tar -xOf ") + shell_quote(tar_path) + " -- " +
-                          shell_quote(raw_entry_path) + " 2>/dev/null";
-
-  FILE* pipe = ::popen(cmd.c_str(), "r");
-  if (!pipe) {
+  TarPipe pipe = open_tar_pipe({"-xOf"}, tar_path, {raw_entry_path});
+  if (!pipe.file) {
     throw_archive(ModelArchiveErrorClass::InvalidArchive,
                   "invalid_archive: failed to read tar entry stream");
   }
@@ -1045,8 +1282,8 @@ std::uint64_t stream_tar_entry_to_file(const std::string& tar_path,
   std::ofstream out(out_path, std::ios::binary | std::ios::trunc);
   if (!out.is_open()) {
     const int saved_errno = errno;
-    ::pclose(pipe);
-    std::string msg = "failed to open extraction output file: " + out_path.string();
+    close_tar_pipe(pipe);
+    std::string msg = "failed to open extraction output file: " + utf8_string(out_path);
     if (saved_errno != 0) {
       msg += " (" + std::string(std::strerror(saved_errno)) + ")";
     }
@@ -1057,11 +1294,11 @@ std::uint64_t stream_tar_entry_to_file(const std::string& tar_path,
   std::uint64_t total = 0;
 
   while (true) {
-    const std::size_t n = ::fread(buf.data(), 1, buf.size(), pipe);
+    const std::size_t n = ::fread(buf.data(), 1, buf.size(), pipe.file);
     if (n > 0) {
       total += static_cast<std::uint64_t>(n);
       if (total > max_bytes) {
-        ::pclose(pipe);
+        close_tar_pipe(pipe);
         throw_archive(ModelArchiveErrorClass::SizeLimitExceeded,
                       "size_limit_exceeded: extracted entry exceeds per-entry size limit");
       }
@@ -1069,8 +1306,8 @@ std::uint64_t stream_tar_entry_to_file(const std::string& tar_path,
       out.write(buf.data(), static_cast<std::streamsize>(n));
       if (!out.good()) {
         const int saved_errno = errno;
-        ::pclose(pipe);
-        std::string msg = "failed writing extracted entry: " + out_path.string();
+        close_tar_pipe(pipe);
+        std::string msg = "failed writing extracted entry: " + utf8_string(out_path);
         if (saved_errno != 0) {
           msg += " (" + std::string(std::strerror(saved_errno)) + ")";
         }
@@ -1079,17 +1316,17 @@ std::uint64_t stream_tar_entry_to_file(const std::string& tar_path,
     }
 
     if (n < buf.size()) {
-      if (::feof(pipe))
+      if (::feof(pipe.file))
         break;
-      if (::ferror(pipe)) {
-        ::pclose(pipe);
+      if (::ferror(pipe.file)) {
+        close_tar_pipe(pipe);
         throw_archive(ModelArchiveErrorClass::InvalidArchive,
                       "invalid_archive: failed reading tar entry bytes");
       }
     }
   }
 
-  const int rc = ::pclose(pipe);
+  const int rc = close_tar_pipe(pipe);
   if (rc != 0) {
     throw_archive(ModelArchiveErrorClass::InvalidArchive,
                   "invalid_archive: tar entry extraction failed for " + raw_entry_path);
@@ -1123,7 +1360,7 @@ ArchiveContents validate_archive(const ArchiveSnapshot& snapshot,
 
   out.manifest.archive_path = snapshot.source_path();
   out.manifest.archive_size_bytes = snapshot.source_size_bytes();
-  out.manifest.package_name = package_name_from_archive(fs::path(snapshot.source_path()));
+  out.manifest.package_name = package_name_from_archive(utf8_path(snapshot.source_path()));
 
   std::vector<std::string> listing = tar_list_verbose(snapshot.tar_path());
   if (listing.empty()) {
@@ -1278,7 +1515,7 @@ ModelArchiveLoader::extract(const std::string& archive_path,
   // Absolute because the returned paths get baked into extracted JSON configs. Not normalized:
   // collapsing ".." lexically would disagree with how the caller resolved the same path.
   std::error_code ec;
-  const fs::path root = fs::absolute(fs::path(choose_output_root(validated.manifest)), ec);
+  const fs::path root = fs::absolute(utf8_path(choose_output_root(validated.manifest)), ec);
   if (ec) {
     throw_archive(ModelArchiveErrorClass::OutputStorageUnavailable,
                   "failed to resolve extraction root to an absolute path (" + ec.message() + ")");
@@ -1286,15 +1523,15 @@ ModelArchiveLoader::extract(const std::string& archive_path,
   fs::create_directories(root, ec);
   if (ec) {
     throw_archive(ModelArchiveErrorClass::InvalidArchive,
-                  "invalid_archive: failed to create output root: " + root.string());
+                  "invalid_archive: failed to create output root: " + utf8_string(root));
   }
 
-  const fs::path package_root = root / physical_package_leaf(validated.manifest, opt);
+  const fs::path package_root = root / utf8_path(physical_package_leaf(validated.manifest, opt));
   fs::remove_all(package_root, ec);
   if (ec) {
     throw_archive(ModelArchiveErrorClass::InvalidArchive,
                   "invalid_archive: failed to remove previous extraction output: " +
-                      package_root.string());
+                      utf8_string(package_root));
   }
   ec.clear();
   // The snapshot is already written, so on a shared filesystem this covers both coexisting.
@@ -1333,10 +1570,10 @@ ModelArchiveLoader::extract(const std::string& archive_path,
   }
 
   ModelArchiveExtractResult out;
-  out.package_root = package_root.string();
-  out.etc_dir = (package_root / "etc").string();
-  out.lib_dir = (package_root / "lib").string();
-  out.share_dir = (package_root / "share").string();
+  out.package_root = utf8_string(package_root);
+  out.etc_dir = utf8_string(package_root / "etc");
+  out.lib_dir = utf8_string(package_root / "lib");
+  out.share_dir = utf8_string(package_root / "share");
   out.manifest = std::move(validated.manifest);
   return out;
 }

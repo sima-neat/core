@@ -4,7 +4,7 @@ description: "Встановлення середовища виконання �
 sidebar_position: 3
 ---
 
-На цій сторінці описано, як установити пакет Neat для PCIe-хоста на Linux-машину, під’єднану до
+На цій сторінці описано, як установити пакет Neat для PCIe-хоста на підтримувану Linux- або Windows-машину, під’єднану до
 карти Modalix PCIe.
 
 Пакет Neat для PCIe-хоста надає API співобробки, які дають змогу надсилати вхідні дані з
@@ -15,8 +15,9 @@ sidebar_position: 3
 :::
 
 :::tip Коли використовувати офлайн-встановлення
-Якщо цільова система не може завантажувати пакети зі служб SiMa.ai, скористайтеся [офлайн-встановленням](#offline-installation).
-Завантажте пакет на комп’ютері з доступом до інтернету.
+Якщо цільова система Ubuntu не може завантажувати пакети зі служб SiMa.ai, скористайтеся [офлайн-встановленням](#offline-installation).
+Завантажте пакет на комп’ютері з доступом до інтернету. Офлайн-встановлення
+поки що недоступне для хостів Windows.
 :::
 
 ## Підтримувані операційні системи хоста
@@ -27,10 +28,26 @@ sidebar_position: 3
 | --- | --- | --- |
 | Ubuntu 22.04 | x86_64 | Підтримується |
 | Ubuntu 24.04 | x86_64 | Підтримується |
+| Windows 11 Home або Pro, збірка 26300 | x86_64 | Попередня версія |
 
-Збірки для хостів Arm64 ще не перевірено. Windows 11 не підтримується.
+Збірки для хостів Arm64 ще не перевірено.
+
+Перш ніж вибрати Windows, ознайомтеся з обмеженнями попередньої версії:
+
+- **Secure Boot має бути вимкнено.** Мережевий драйвер попередньої версії ще не
+  має робочого (production) підпису.
+- **Вимикайте комп’ютер, а не перезапускайте.** Після перезапуску Windows карта
+  може не з’явитися знову. Сон, глибокий сон і швидкий запуск (Fast Startup) не перевірялися.
+- **Не чіпайте карту в диспетчері пристроїв.** Якщо вимкнути або перезапустити
+  її, поки Windows працює, може статися збій комп’ютера.
+- **Політики безпеки можуть блокувати пакети.** Smart App Control і AppLocker
+  можуть відхиляти їх, бо вони ще не мають цифрового підпису коду.
+- **Деякі функції ще не підтримуються:** моделі GenAI, більше ніж одна карта та
+  [офлайн-встановлення](#offline-installation).
 
 ## Передумови встановлення через інтернет
+
+Для Windows перейдіть до розділу [Встановлення у Windows 11](#install-on-windows).
 
 Перед встановленням пакета:
 
@@ -40,8 +57,8 @@ sidebar_position: 3
   [посібника зі встановлення драйвера PCIe](https://developer.sima.ai/hardware/getting-started/pcie-mode/driver-installation).
 - Під’єднайте та налаштуйте карту Modalix PCIe так, щоб її інтерфейс керування був
   доступний із хоста. Адреса для карти 0 за замовчуванням — `10.0.0.2`.
-- Встановіть на карту сумісну версію Neat Library. Пакети для хоста й
-  карти мають походити із сумісних випусків.
+- Після пакета хоста заплануйте [встановлення Neat на карту](#install-neat-on-the-card)
+  з того самого випуску.
 
 Автентифікуйте PCIe-хост, щоб він міг завантажувати артефакти SiMa.ai:
 
@@ -81,21 +98,184 @@ python3 -c "import pyneatpcie; print('pyneatpcie ready')"
 gst-inspect-1.0 neatpciehost
 </ShellCommand>
 
-## Усунення несправностей
+Потім [установіть Neat на карту](#install-neat-on-the-card).
 
-Якщо налаштування SSH не може автоматично виявити карту, спочатку перевірте, чи доступна з хоста її адреса керування:
+## Встановлення у Windows 11 (попередня версія) {#install-on-windows}
+
+### 1. Вимкніть Secure Boot
+
+Вимкніть Secure Boot у налаштуваннях мікропрограми (UEFI) комп’ютера. Як це зробити, Microsoft пояснює в статті
+[Вимкнення Secure Boot](https://learn.microsoft.com/windows-hardware/manufacture/desktop/disabling-secure-boot).
+
+:::caution BitLocker
+Якщо диск зашифровано, спочатку призупиніть BitLocker і збережіть ключ відновлення.
+Інакше Windows може запитати цей ключ під час наступного запуску.
+:::
+
+### 2. Установіть потрібні програми
+
+1. Установіть 64-розрядний [Python 3.14](https://www.python.org/downloads/windows/).
+2. Установіть [sima-cli](/tools/sima-cli/), а потім увійдіть за допомогою `sima-cli login`.
+3. Установіть
+   [GStreamer 1.28.6](https://gstreamer.freedesktop.org/data/pkg/windows/1.28.6/msvc/gstreamer-1.0-msvc-x86_64-1.28.6.exe).
+   Інші версії не працюють. Щоб збирати застосунки C++, додайте також файли для
+   розроблення.
+4. Запустіть PowerShell від імені адміністратора й установіть пакет драйверів SiMa.ai:
+
+   ```powershell
+   New-Item -ItemType Directory -Force "$HOME\sima-platform" | Out-Null
+   Set-Location "$HOME\sima-platform"
+   sima-cli install drivers/windows
+   ```
+
+5. Коли програма встановлення запропонує перезапуск, дайте відповідь `N`. Вимкніть
+   комп’ютер, а потім увімкніть його.
+
+### 3. Установіть пакет для PCIe-хоста
+
+Відкрийте PowerShell від імені свого звичайного користувача, а не адміністратора:
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\neat-pcie" | Out-Null
+Set-Location "$HOME\neat-pcie"
+```
 
 <ShellCommand prompt="pcie-host">
-ping -c 1 10.0.0.2
+sima-cli neat install core/pciehost/windows/amd64@v%%release.core%%
 </ShellCommand>
 
-Потім запустіть встановлену утиліту налаштування, явно вказавши адресу:
+Підтвердьте запит адміністратора Windows. Якщо з’явиться запит, введіть пароль облікового запису `sima` на карті. У випусках Neat, що вийшли до попередньої версії для Windows, цього пакета немає.
+
+Програма встановлення створює середовище Python у `%USERPROFILE%\pyneatpcie`. Якщо потрібен лише C++, додайте `--native-only`.
+
+Щоб відновити або оновити встановлення, закрийте застосунки PCIe та знову виконайте команду встановлення.
+
+### 4. Перевірте встановлення
+
+```powershell
+& "$env:ProgramFiles\SimaPCIeHost\bin\sima-pcie-host-doctor.cmd"
+& "$env:USERPROFILE\pyneatpcie\Scripts\python.exe" -c "import pyneatpcie; print('pyneatpcie ready')"
+```
+
+Потім [установіть Neat на карту](#install-neat-on-the-card).
+
+### Запуск застосунків у Windows {#run-applications-on-windows}
+
+**Python:** використовуйте середовище Python, створене програмою встановлення:
+
+```powershell
+& "$env:USERPROFILE\pyneatpcie\Scripts\python.exe" pcie_host.py
+```
+
+Рядки на кшталт `Opening simaai_mla_c0` у виводі — це нормально.
+
+**C++:** установіть Visual Studio 2022 (17.14 або новішу) чи Visual Studio 2026 із робочим навантаженням **Desktop development with C++**. Прикладам, що використовують OpenCV, також потрібен [OpenCV 5.0.0](https://opencv.org/releases/). Замініть `C:\opencv\build` на розташування вашого OpenCV і виконайте ці команди в **x64 Native Tools Command Prompt**:
+
+```bat
+call "%ProgramFiles%\SimaPCIeHost\bin\sima-pcie-host-env.cmd"
+set "OpenCV_DIR=C:\opencv\build"
+cmake -S . -B build
+cmake --build build --config Release
+set "PATH=%OpenCV_DIR%\x64\vc16\bin;%PATH%"
+build\Release\pcie_host.exe
+```
+
+Збірки Debug не підтримуються. Для налагодження використовуйте `--config RelWithDebInfo`.
+
+**Навчальні матеріали:** вони входять до пакета хоста. Скопіюйте їх до власної теки:
+
+```powershell
+$root = "$env:ProgramFiles\SimaPCIeHost"
+New-Item -ItemType Directory -Force pcie-tutorials\share\sima-pcie-host | Out-Null
+Copy-Item -Recurse "$root\share\sima-pcie-host\tutorials" pcie-tutorials\share\sima-pcie-host\
+Set-Location pcie-tutorials
+```
+
+[Завантажте моделі](/tutorials/before-you-run) до цієї теки. Потім запустіть навчальний приклад на Python або C++:
+
+```powershell
+& "$env:USERPROFILE\pyneatpcie\Scripts\python.exe" share\sima-pcie-host\tutorials\024_run_your_first_model_over_pcie\run_tensor_mode.py
+& "$root\bin\sima-pcie-host-run.cmd" "$root\lib\sima-pcie-host\tutorials\tutorial_024_run_tensor_mode.exe"
+```
+
+Щоб перезібрати навчальні приклади C++, використовуйте наведені вище команди C++ із `cmake -S share\sima-pcie-host\tutorials -B build`.
+
+### Видалення у Windows
+
+Закрийте застосунки PCIe, а потім виконайте ці команди. Використовуйте версію, яку показує `packages list`.
+
+```powershell
+sima-cli packages list
+sima-cli packages remove gh:sima-neat/core/pciehost/windows/amd64 --version <version> --yes
+& "$env:USERPROFILE\pyneatpcie\Scripts\python.exe" -m pip uninstall -y pyneatpcie
+sima-cli playbooks remove neat-pcie-application-builder --yes
+```
+
+Якщо пакета немає у списку, видаліть `sima-pcie-host`, а потім `simaai-scheduler-pcie-host` у розділі **Settings > Apps > Installed apps**.
+
+## Встановлення Neat на карту {#install-neat-on-the-card}
+
+Хосту й карті потрібен той самий випуск Neat. Під час оновлення спочатку оновіть хост, а потім кожну карту.
+
+Виконайте ці команди в порожній теці на хості. Коли з’явиться запит, введіть пароль облікового запису `sima` на карті. Для іншої карти замініть `10.0.0.2` на її адресу.
+
+В Ubuntu:
 
 <ShellCommand prompt="pcie-host">
-pcie-setup.sh --hosts "10.0.0.2"
+sima-cli neat install core/offline@v%%release.core%% -t minimal --download-only
+scp -i ~/.ssh/sima_neat_pcie_ed25519 neat-core-offline-installer*.tar.gz sima@10.0.0.2:/var/tmp/neat-core-offline-installer.tar.gz
+ssh -t -i ~/.ssh/sima_neat_pcie_ed25519 sima@10.0.0.2 "cd /var/tmp && rm -rf neat-core-offline && tar -xzf neat-core-offline-installer.tar.gz && cd neat-core-offline && ./install.sh && ./install.sh --verify && cd /var/tmp && rm -rf neat-core-offline neat-core-offline-installer.tar.gz"
 </ShellCommand>
 
-Якщо встановлення пакета або запуск середовища виконання завершується помилкою, переконайтеся, що пакет для PCIe-хоста й Neat Library, встановлена на карті, походять із сумісних випусків.
+У Windows, у PowerShell:
+
+```powershell
+sima-cli neat install core/offline@v%%release.core%% -t minimal --download-only
+$bundle = (Get-Item neat-core-offline-installer*.tar.gz).FullName
+scp -i "$env:USERPROFILE\.ssh\sima_neat_pcie_ed25519" $bundle sima@10.0.0.2:/var/tmp/neat-core-offline-installer.tar.gz
+ssh -t -i "$env:USERPROFILE\.ssh\sima_neat_pcie_ed25519" sima@10.0.0.2 "cd /var/tmp && rm -rf neat-core-offline && tar -xzf neat-core-offline-installer.tar.gz && cd neat-core-offline && ./install.sh && ./install.sh --verify && cd /var/tmp && rm -rf neat-core-offline neat-core-offline-installer.tar.gz"
+```
+
+Щоб порівняти версії на хості й карті, виконайте `neat` в Ubuntu або `& "$env:ProgramFiles\SimaPCIeHost\bin\neat.cmd"` у Windows.
+
+## Усунення несправностей {#troubleshooting}
+
+Для деяких виправлень потрібна програма налаштування. В Ubuntu це `pcie-setup.sh`, а у Windows — `& "$env:ProgramFiles\SimaPCIeHost\bin\pcie-setup.cmd"`.
+
+| Проблема | Що робити |
+| --- | --- |
+| Програма встановлення не знаходить карту | Перевірте за допомогою `ping 10.0.0.2`, що карта доступна з хоста. Потім запустіть програму налаштування з `--hosts 10.0.0.2` в Ubuntu або з `-Hosts 10.0.0.2` у Windows. |
+| `REMOTE HOST IDENTIFICATION HAS CHANGED` або `Host key verification failed` | Якщо ви перепрошили або замінили карту, виконайте `ssh-keygen -R 10.0.0.2`, а потім запустіть програму налаштування. |
+| `Permission denied (publickey)` | Запустіть програму налаштування та введіть пароль `sima` карти. |
+| `missing_builder` | [Установіть Neat на карту](#install-neat-on-the-card). |
+| `queue_busy` | Чергу використовує інший застосунок. Якщо такого немає, зупиніть залишений робочий процес, як показано нижче. |
+| Модель не запускається або перевищує час очікування після оновлення | Установіть той самий випуск Neat на хості й карті. |
+
+Щоб зупинити залишений робочий процес, замініть `0` у `--queue 0` на чергу з повідомлення про помилку.
+
+В Ubuntu:
+
+<ShellCommand prompt="pcie-host">
+ssh -i ~/.ssh/sima_neat_pcie_ed25519 sima@10.0.0.2 "pkill -f '[p]cie-pipeline-builder.*--queue 0( |$)'"
+</ShellCommand>
+
+У Windows:
+
+```powershell
+ssh -i "$env:USERPROFILE\.ssh\sima_neat_pcie_ed25519" sima@10.0.0.2 "pkill -f '[p]cie-pipeline-builder.*--queue 0( |$)'"
+```
+
+У Windows також перевірте:
+
+| Проблема | Що робити |
+| --- | --- |
+| Пристрій SiMa.ai відсутній або показаний із попередженням | Перевірте, що Secure Boot вимкнено. У PowerShell, запущеному від імені адміністратора, виконайте `bcdedit /set testsigning on`. Потім вимкніть комп’ютер і знову ввімкніть його. Якщо це не допоможе, перевстановіть пакет драйверів. |
+| Карта зникає після перезапуску | Вимкніть комп’ютер і знову ввімкніть його. |
+| Помилка 1450 під час запуску моделі | Комп’ютеру бракує пам’яті. Відкривайте менше моделей або закрийте інші застосунки. |
+| `Missing 'script' in 'installation'` | Оновіть `sima-cli`, знову запустивши його програму встановлення. |
+| Встановлення зупиняється з кодом 1625 | Політика безпеки блокує пакети. Зверніться до адміністратора. |
+| Встановлення старішого випуску зупиняється з кодом 1603 | Спочатку видаліть поточний випуск. |
+| Запит адміністратора не з’являється | Запустіть PowerShell від імені адміністратора й виконайте там команду встановлення. |
 
 ## Офлайн-встановлення {#offline-installation}
 

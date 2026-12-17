@@ -41,11 +41,13 @@ PCIe 主機 API 接受模型準備好的張量或已解碼的圖像像素。
 如 [教學設定](/tutorials/before-you-run) 中所述，安裝 PCIe 主機套件並下載教學捆綁包。從提取的 PCIe 附加檔案根目錄執行以下命令：
 
 ```bash
-sima-cli models download --id yolov8s --variant w8a8
+sima-cli models download --id yolov8s --variant w8a8 --force
 unzip -p models/yolov8s/w8a8/yolov8s_w8a8_default.zip yolov8s_w8a8_mpk.tar.gz > yolo_v8s_mpk.tar.gz
 ```
 
 這些程式需要此目錄中的 `yolo_v8s_mpk.tar.gz`。第二個命令會從下載的 ZIP 中解壓縮該檔案。
+
+在 Windows 上，請依照[在 Windows 上執行應用程式](/getting-started/neat-library/pcie-host/#run-applications-on-windows)的說明設定教學課程並執行程式。
 
 **Python:**
 

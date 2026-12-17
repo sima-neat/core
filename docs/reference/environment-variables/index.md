@@ -224,4 +224,13 @@ for installed-package profiles.
 
 ## PCIe host and card status
 
-`NEAT_PCIE_SSH_USER` selects the card SSH user (default `sima`). `NEAT_PCIE_SSH_KEY` selects a private key (default `~/.ssh/sima_neat_pcie_ed25519`); existing SSH configuration and agent authentication remain available. `--offline` skips Internet update checks but still reads attached cards over local SSH. PCIe host status skips artifact update checks; use `sima-cli neat install core/pciehost/<distro>/<arch>@<ref>` to update the host package. `neat update` does not update PCIe cards.
+`NEAT_PCIE_SSH_USER` selects the card SSH user (default `sima`). `NEAT_PCIE_SSH_KEY` selects a private key (default `~/.ssh/sima_neat_pcie_ed25519`). On Ubuntu, existing SSH configuration and agent authentication remain available. `--offline` skips Internet update checks but still reads attached cards over local SSH. PCIe host status skips artifact update checks; use `sima-cli neat install core/pciehost/<distro>/<arch>@<ref>` to update the host package. `neat update` does not update PCIe cards.
+
+## Windows PCIe host runtime
+
+Set these only when the software is not in its default location:
+
+- `GSTREAMER_ROOT_X86_64`: the GStreamer folder to use.
+- `SIMA_WINDOWS_PLATFORM_RUNTIME_DIR`: the folder that contains `SiMaPCIe.dll`.
+- `SIMA_PCIE_HOST_LIBRARY_PATH`: extra folders that contain PCIe host or
+  GStreamer DLLs, separated by `;`.
