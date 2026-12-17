@@ -226,7 +226,6 @@ class VulcanCiDocsOnlyTests(unittest.TestCase):
                             and step.get("if") == "${{ always() }}" for step in hardware["steps"]))
 
 
-
 def sanitizer_step(name: str) -> dict:
     steps = yaml.safe_load(job_block("test-sanitizer"))["steps"]
     [step] = [step for step in steps if step.get("name") == name]
@@ -258,7 +257,6 @@ class SanitizerLaneTests(unittest.TestCase):
         sanitizer = yaml.safe_load(job_block("test-sanitizer"))
         self.assertEqual(sanitizer["needs"],
                          ["resolve-vulcan-config", "resolve-test-runner", "publish-vulcan-artifacts"])
-        self.assertIn("(inputs.build_mode == 'asan-ubsan' || inputs.build_mode == 'tsan')", sanitizer["if"])
         self.assertEqual(sanitizer["runs-on"]["group"],
                          "${{ needs.resolve-test-runner.outputs.modalix_runner_group }}")
         # The same firmware guard, storage cleanup and environment as the standard DevKit shards.
@@ -280,10 +278,33 @@ class SanitizerLaneTests(unittest.TestCase):
         self.assertEqual(matrix["strategy"], {"fail-fast": False, "max-parallel": 1,
                                               "matrix": {"build_mode": ["asan-ubsan", "tsan"]}})
         self.assertEqual(matrix["uses"], "./.github/workflows/vulcan-ci.yml")
+        # Without the mode each leg would build, publish and promote a standard package.
+        self.assertEqual(matrix["with"], {"build_mode": "${{ matrix.build_mode }}"})
         self.assertEqual(matrix["secrets"], "inherit")
         # A called workflow cannot gain permissions that its caller does not grant.
         self.assertEqual(caller["permissions"], yaml.safe_load(WORKFLOW.read_text())["permissions"])
         self.assertFalse((ROOT / ".github/workflows/vulcan-fuzz-nightly.yml").exists())
+
+    def test_sanitizer_gate_runs_only_for_a_published_sanitizer_package(self) -> None:
+        condition = yaml.safe_load(job_block("test-sanitizer"))["if"]
+        expression = re.fullmatch(r"\$\{\{ (.*) \}\}", condition)[1]
+        self.assertNotIn("!=", expression)
+        for mode in ("asan-ubsan", "tsan", "standard", ""):
+            for publish in ("success", "failure", "skipped"):
+                for resolve in ("success", "failure", "skipped"):
+                    for cancelled in (False, True):
+                        values = {"cancelled()": cancelled, "inputs.build_mode": mode,
+                                  "needs.publish-vulcan-artifacts.result": publish,
+                                  "needs.resolve-test-runner.result": resolve}
+                        python = expression
+                        for key, value in values.items():
+                            python = python.replace(key, repr(value))
+                        python = python.replace("&&", " and ").replace("||", " or ").replace("!", " not ")
+                        runs = eval(python, {"__builtins__": {}}, {"true": True, "false": False})
+                        with self.subTest(mode=mode, publish=publish, resolve=resolve,
+                                          cancelled=cancelled):
+                            self.assertIs(bool(runs), mode in ("asan-ubsan", "tsan") and not cancelled
+                                          and publish == "success" and resolve == "success")
 
     def test_install_reads_only_this_runs_publication(self) -> None:
         step = sanitizer_step("Install this run's sanitizer publication")
