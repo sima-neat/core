@@ -385,8 +385,9 @@ void check_target_specific_refusals(const Layout& layout) {
   }
   require_contains(dms0_unknown, "could not be identified",
                    "an unknown stage must not be presented as an MLA reader");
-  require_contains(dms0_unknown, "If that stage is a model, create the Tensor with "
-                                 "TensorMemory::MLA",
+  require_contains(dms0_unknown,
+                   "If that stage is a model, create the Tensor with "
+                   "TensorMemory::MLA",
                    "MLA advice must be qualified when the stage is unknown");
   require_contains(dms0_unknown, "if it is an EV74 stage, set InputOptions::memory_policy to Auto",
                    "an unknown stage may be EV74, which needs CMA");
