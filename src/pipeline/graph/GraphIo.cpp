@@ -1253,7 +1253,8 @@ void write_processmla_options_json(std::ostream& oss, const ProcessMlaOptions& o
 ProcessMlaOptions parse_processmla_options_json(const JsonValue::JsonObject& obj) {
   ProcessMlaOptions opt;
   opt.async = scalar_field(obj, "async", opt.async);
-  opt.output_pool_buffers = size_field(obj, "output_pool_buffers", opt.output_pool_buffers);
+  // Any value <= 0 selects the runtime default, as documented for the option.
+  opt.output_pool_buffers = scalar_field(obj, "output_pool_buffers", opt.output_pool_buffers);
   opt.defer_output_invalidate =
       scalar_field(obj, "defer_output_invalidate", opt.defer_output_invalidate);
   return opt;
@@ -1347,8 +1348,7 @@ AdvancedExecutionOptions parse_execution_json(const JsonValue::JsonObject& obj) 
   opt.postprocess_target = optional_field<std::string>(obj, "postprocess_target");
   opt.preprocess_async = optional_field<bool>(obj, "preprocess_async");
   opt.inference_async = optional_field<bool>(obj, "inference_async");
-  if (object_field(obj, "inference_output_buffers"))
-    opt.inference_output_buffers = size_field(obj, "inference_output_buffers", 0);
+  opt.inference_output_buffers = optional_field<int>(obj, "inference_output_buffers");
   opt.defer_output_cache_sync = optional_field<bool>(obj, "defer_output_cache_sync");
   if (const auto* runner = optional_object(obj, "prepared_runner"))
     opt.prepared_runner = parse_prepared_runner_options_json(*runner);

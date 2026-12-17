@@ -525,6 +525,7 @@ RUN_TEST(
         base.advanced_execution.inference_output_buffers = 3;
         base.advanced_execution.inference_async = true;
         base.advanced_execution.internal_queue_depth = 4;
+        base.processmla.output_pool_buffers = -1;
         Model model(fixture.tar_path, base);
         Model::RouteOptions route;
         route.include_input = true;
@@ -552,22 +553,32 @@ RUN_TEST(
         const auto wrapped = nlohmann::json::parse(read_text(path));
         require(!wrapped.contains("model_execution"),
                 "a default wrapper must not inherit the child execution settings");
-        for (const int buffers : {0, 5}) {
+        // A pool size <= 0 selects the runtime default; an older file has no model_instance.
+        const auto older_path = tmp_json_path("graph_io_route_without_instance.json");
+        for (const int buffers : {-1, 0, 5}) {
           route.advanced_execution.inference_output_buffers = buffers;
+          route.processmla.output_pool_buffers = buffers;
           model.graph(route).save(path);
-          Graph::load(path).save(path);
-          const auto restored = nlohmann::json::parse(read_text(path));
-          const auto& fragment = restored["model_fragments"][0];
-          require(
-              fragment["model_options"]["advanced_execution"]["inference_output_buffers"] == 3 &&
-                  fragment["route_options"]["advanced_execution"]["inference_output_buffers"] ==
-                      buffers &&
-                  fragment["route_options"]["advanced_execution"]["inference_async"] == false &&
-                  fragment["route_options"]["advanced_execution"]["preprocess_target"] == "" &&
-                  fragment["route_options"]["advanced_execution"]["internal_queue_depth"] == 0 &&
-                  restored["model_execution"]["inference_output_buffers"] == buffers,
-              "model, route or owner overrides were merged or lost for output buffer count " +
-                  std::to_string(buffers));
+          auto older = nlohmann::json::parse(read_text(path));
+          older["model_fragments"][0].erase("model_instance");
+          write_text(older_path, older.dump());
+          for (const auto& source : {path, older_path}) {
+            Graph::load(source).save(path);
+            const auto restored = nlohmann::json::parse(read_text(path));
+            const auto& fragment = restored["model_fragments"][0];
+            require(
+                fragment["model_options"]["advanced_execution"]["inference_output_buffers"] == 3 &&
+                    fragment["model_options"]["processmla"]["output_pool_buffers"] == -1 &&
+                    fragment["route_options"]["advanced_execution"]["inference_output_buffers"] ==
+                        buffers &&
+                    fragment["route_options"]["processmla"]["output_pool_buffers"] == buffers &&
+                    fragment["route_options"]["advanced_execution"]["inference_async"] == false &&
+                    fragment["route_options"]["advanced_execution"]["preprocess_target"] == "" &&
+                    fragment["route_options"]["advanced_execution"]["internal_queue_depth"] == 0 &&
+                    restored["model_execution"]["inference_output_buffers"] == buffers,
+                "model, route or owner overrides were merged or lost for output buffer count " +
+                    std::to_string(buffers) + " loading " + source);
+          }
         }
 
         using Json = nlohmann::json;
