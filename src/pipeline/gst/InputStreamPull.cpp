@@ -1161,14 +1161,13 @@ static std::optional<Sample> bundle_from_sample_meta(GstSample* sample, const ch
       continue;
     }
 
-    GstSample* field_sample = gst_sample_new(field_buf, field_caps, nullptr, nullptr);
+    g_autoptr(GstSample) field_sample = gst_sample_new(field_buf, field_caps, nullptr, nullptr);
     gst_caps_unref(field_caps);
     if (!field_sample)
       continue;
 
     Sample field_out = output_from_sample_stream_inner(field_sample, where, copy_output, false,
                                                        preserve_framework_output);
-    gst_sample_unref(field_sample);
 
     if (field_name && *field_name) {
       field_out.stream_label = field_name;

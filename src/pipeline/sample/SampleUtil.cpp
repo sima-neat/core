@@ -3447,7 +3447,7 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
         if (failure)
           break;
       }
-      if (!failure && !heads.consistent(false))
+      if (!failure && ((heads.partial && heads.missing) || !heads.consistent(false)))
         failure = "a partial frame needs matching geometry on all tensor heads";
       if (first && !failure) {
         const auto& meta = joined ? *joined : *first->semantic.preprocess;

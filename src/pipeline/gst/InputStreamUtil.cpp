@@ -3579,6 +3579,15 @@ const char* PreprocessHeads::collect(std::optional<PreprocessRuntimeMeta>& merge
     image.resized_height = head.resized_height;
     image.scaled_width = head.scaled_width;
     image.scaled_height = head.scaled_height;
+  }
+  // A head may publish padding without scaled dimensions. Do not let an
+  // otherwise empty head clear that evidence when packing the tensor set.
+  const auto padding = [](const PreprocessRuntimeMeta& m) {
+    return std::array{m.pad_left, m.pad_top, m.pad_right, m.pad_bottom};
+  };
+  if (padding(head) != std::array<int, 4>{}) {
+    if (padding(image) != std::array<int, 4>{} && padding(image) != padding(head))
+      return "tensor heads disagree on padding";
     image.pad_left = head.pad_left;
     image.pad_top = head.pad_top;
     image.pad_right = head.pad_right;

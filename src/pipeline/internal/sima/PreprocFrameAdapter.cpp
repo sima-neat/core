@@ -342,10 +342,10 @@ bool whole_frame_resize(std::string_view mode) {
   return mode == "stretch" || mode == "letterbox";
 }
 
-bool needs_mapping(const simaai::gst::TensorBufferPreprocessFacts& facts) {
+bool needs_mapping(const simaai::gst::TensorBufferPreprocessFacts& facts, std::int64_t width,
+                   std::int64_t height) {
   return facts.has_roi || facts.roi_list || facts.resize_mode == "crop" ||
-         (facts.resize_mode == "letterbox" &&
-          facts.placed != Rectangle{0, 0, facts.resized_width, facts.resized_height}) ||
+         (facts.resize_mode == "letterbox" && facts.placed != Rectangle{0, 0, width, height}) ||
          (facts.primary != Rectangle{} &&
           facts.primary != Rectangle{0, 0, facts.original_width, facts.original_height});
 }
@@ -439,7 +439,7 @@ PreprocFrameAdapter::checked_initial_preprocess_facts(
   if (std::holds_alternative<Error>(local) || !upstream)
     return local;
   if (upstream->affine == std::array<double, 6>{}) {
-    if (needs_mapping(*upstream))
+    if (needs_mapping(*upstream, adapter.default_geometry_.width, adapter.default_geometry_.height))
       return invalid("input.preprocess", "upstream selection requires a spatial transform");
     if (!whole_frame_resize(upstream->resize_mode))
       return local;
@@ -1306,12 +1306,6 @@ PreprocFrameAdapter::bind(GstBuffer* buffer, BindingWriter& binding, GstStructur
     gst_structure_get_boolean(source_meta, "preproc_ingress_template", &ingress_template);
   if (compact && compact->roi_list)
     return invalid("input.preprocess", "one image requires one upstream spatial transform");
-  if (compact && compact->affine == std::array<double, 6>{}) {
-    if (needs_mapping(*compact))
-      return invalid("input.preprocess", "upstream selection requires a spatial transform");
-    if (!whole_frame_resize(compact->resize_mode))
-      compact = nullptr;
-  }
   const auto* meta = preserve_spatial_provenance ? nullptr : source_meta;
   std::optional<std::array<double, 6>> upstream_matrix;
   if (preserve_spatial_provenance && source_meta) {
@@ -1509,6 +1503,14 @@ PreprocFrameAdapter::bind(GstBuffer* buffer, BindingWriter& binding, GstStructur
     publication = std::get<Publication>(std::move(facts));
   }
   auto facts = prepared_now ? publication : variants_[selected].publication;
+  // Only the actual input extent proves that an untransformed Letterbox
+  // fills the canvas. Missing padding fields alone do not prove placement.
+  if (compact && compact->affine == std::array<double, 6>{}) {
+    if (needs_mapping(*compact, geometry.width, geometry.height))
+      return invalid("input.preprocess", "upstream selection requires a spatial transform");
+    if (!whole_frame_resize(compact->resize_mode))
+      compact = nullptr;
+  }
   if (compact || upstream_matrix) {
     std::array<double, 6> a{};
     int original_w = 0, original_h = 0;
@@ -1526,6 +1528,19 @@ PreprocFrameAdapter::bind(GstBuffer* buffer, BindingWriter& binding, GstStructur
       upstream_roi = compact->has_roi;
     } else {
       a = *upstream_matrix;
+      if (a == std::array<double, 6>{} &&
+          g_strcmp0(gst_structure_get_string(source_meta, "preproc_resize_mode"), "letterbox") ==
+              0) {
+        const auto extent = [&](const char* scaled, const char* resized) {
+          int size = 0;
+          if (!gst_structure_get_int(source_meta, scaled, &size) || !size)
+            gst_structure_get_int(source_meta, resized, &size);
+          return size;
+        };
+        if (extent("preproc_scaled_width", "preproc_resized_width") != int(geometry.width) ||
+            extent("preproc_scaled_height", "preproc_resized_height") != int(geometry.height))
+          return invalid("input.preprocess", "upstream letterbox requires a spatial transform");
+      }
       if (!gst_structure_get_int(source_meta, "preproc_original_width", &original_w) ||
           !gst_structure_get_int(source_meta, "preproc_original_height", &original_h) ||
           original_w <= 0 || original_h <= 0)

@@ -119,6 +119,16 @@ void test_tensor_set_geometry() {
     require(result && result->affine_offset_y == -280. && result->pad_top == 140 &&
                 result->scaled_height == 360,
             "tensor set lost a head's placement or transform");
+    auto offset = a, bare = b;
+    auto& padding = *offset.semantic.preprocess;
+    padding.scaled_width = padding.scaled_height = padding.pad_top = 0;
+    padding.pad_bottom = 280;
+    bare.semantic.preprocess = padding;
+    bare.semantic.preprocess->pad_bottom = 0;
+    const auto ambiguous =
+        sample_from_tensors(reverse ? TensorList{bare, offset} : TensorList{offset, bare});
+    require(!pipeline_internal::make_sample_holder_from_bundle(ambiguous, &error),
+            "a dimensions-only head hid off-center padding");
     auto multiple = b;
     multiple.semantic.preprocess->roi_list_enabled = true;
     multiple.semantic.preprocess->roi_capacity = 2;

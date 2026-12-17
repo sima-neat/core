@@ -2005,6 +2005,12 @@ void image_frontend_metadata_and_bounds() {
           "dimensions-only Stretch was silently reset at Normalization");
   gst_structure_set(meta, "preproc_resize_mode", G_TYPE_STRING, "letterbox",
                     "preproc_original_height", G_TYPE_INT, 16, nullptr);
+  gst_structure_set(meta, "preproc_scaled_width", G_TYPE_INT, 8, "preproc_scaled_height",
+                    G_TYPE_INT, 4, nullptr);
+  probe::Binding ambiguous;
+  require(bool(adapter->bind(input, Storage{}, ambiguous, published, false, &upstream)),
+          "missing Letterbox padding was silently treated as Stretch");
+  gst_structure_remove_fields(meta, "preproc_scaled_width", "preproc_scaled_height", nullptr);
   probe::Binding unpadded;
   okay(adapter->bind(input, Storage{}, unpadded, published, false, &upstream));
   facts = tr::tensor_buffer_preprocess_facts(upstream);
