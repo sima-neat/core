@@ -21,11 +21,8 @@ namespace {
 
 thread_local const VerboseOptions* g_verbose_context = nullptr;
 
-// Verbosity requested by running graphs (leases) and the environment values saved before the first
-// lease. Core's stdout/stderr filter threads (gst/GstInit.cpp) are detached and read this for every
-// line until the process ends, also while static objects are destroyed after main returns. So the
-// registry is created on first use and never destroyed; the static pointer keeps it reachable, so
-// leak checkers do not report it.
+// The detached output filter threads (gst/GstInit.cpp) can read this during static destruction, so
+// it is never destroyed.
 struct RuntimeVerboseRegistry {
   std::mutex mu;
   std::uint64_t next_id = 1;
