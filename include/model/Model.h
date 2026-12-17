@@ -125,11 +125,12 @@ struct BenchmarkReport {
   double latency_p99_ms = 0.0;
   double fps = 0.0;
   double avg_power_watts = 0.0; ///< Estimated mean SoM power over the throughput window.
-  /// Estimated energy to process `num_samples` inferences: `avg_power_watts` multiplied by
-  /// `num_samples` and divided by `fps`.
+  /// Estimated energy of `num_samples` inferences at the measured rate: `avg_power_watts`
+  /// multiplied by `num_samples` and divided by `fps`. It is not rounded up to whole batches.
   double energy_joules = 0.0;
-  double peak_power_watts = 0.0;       ///< Estimated highest SoM power sample in the window.
-  int throughput_samples = 0;          ///< Inferences measured by the throughput pass.
+  double peak_power_watts = 0.0; ///< Estimated highest SoM power sample in the window.
+  /// Inferences measured by the throughput pass. A window too long for an `int` stops at INT_MAX.
+  int throughput_samples = 0;
   double throughput_duration_ms = 0.0; ///< Length of the throughput window.
   Telemetry telemetry;                 ///< Board telemetry for the throughput window.
   MlaLayerStats mla_layer_stats;       ///< Per-layer MLA latency, when requested.
@@ -713,7 +714,8 @@ public:
     /// Start observing caller-owned push/pull code without consuming outputs. On a Runner from
     /// `Model::build()`, a default measurement counts each pulled output as
     /// `compiled_batch_size()` inferences; a Runner made from a `Run` counts 1. A positive
-    /// `MeasureOptions::logical_batch_size` wins; 0 selects this automatic value, a negative one 1.
+    /// `MeasureOptions::logical_batch_size` wins; 0 selects this automatic value, and a negative
+    /// value selects 1.
     simaai::neat::MeasureScope start_measurement(const simaai::neat::MeasureOptions& opt = {});
     /// Deprecated: use `start_measurement()`. True also collects plugin latency.
     [[deprecated("Plugin latency is deprecated and will be removed")]]

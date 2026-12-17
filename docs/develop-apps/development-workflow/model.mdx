@@ -837,16 +837,17 @@ single inferences, as `fps` does. One inference is one batch slot, not one input
 compiled at batch 2 (`compiled_batch_size()`) runs two inferences each time it receives one complete
 set of inputs, however many inputs it has. Each pass submits complete input sets until both
 conditions hold: it has measured at least `num_samples` inferences, and `min_duration_ms` has
-elapsed (10 s by default). Both passes stop by the same rule, and the throughput pass's power and
-temperature readings cover several telemetry samples rather than a short burst. `latency_ms` is the mean latency of the
-latency pass, and `latency_p50_ms`, `latency_p95_ms`, and `latency_p99_ms` are its percentiles.
-Latency is the time of one submission, which carries a whole batch. `throughput_samples` is the
-number of inferences the throughput pass measured and `throughput_duration_ms` is its length. For
-example, a batch-2 model with `num_samples = 3` and `min_duration_ms = 0` submits two batches in
-each pass, so `throughput_samples` is 4. If the pass collected SoM power samples, `energy_joules`
-covers 3 inferences; a pass that short usually ends before the first sample, and the power fields
-stay zero. For a quick smoke check, set `min_duration_ms` to 0 to stop each pass after the first
-whole batches that cover `num_samples` inferences:
+elapsed (10 s by default). Both passes stop by the same rule, and the throughput pass's power
+and temperature readings cover several telemetry samples rather than a short burst. `latency_ms`
+is the mean latency of the latency pass, and `latency_p50_ms`, `latency_p95_ms`, and
+`latency_p99_ms` are its percentiles. Latency is the time of one submission, which carries a whole
+batch. `throughput_samples` is the number of inferences the throughput pass measured and
+`throughput_duration_ms` is its length. For example, a batch-2 model with `num_samples = 3` and
+`min_duration_ms = 0` submits two batches in each pass, so `throughput_samples` is 4. If the pass
+collected SoM power samples, `energy_joules` is the energy of 3 inferences at the measured rate,
+less than the two batches the board ran; a pass that short usually ends before the first sample,
+and the power fields stay zero. For a quick smoke check, set `min_duration_ms` to 0 to stop each
+pass after the first whole batches that cover `num_samples` inferences:
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -883,7 +884,7 @@ summarizes them:
 | Field | Meaning |
 | --- | --- |
 | `avg_power_watts`, `peak_power_watts` | Estimated mean and highest SoM power during the throughput pass. |
-| `energy_joules` | Energy to process `num_samples` inferences: average power multiplied by `num_samples` and divided by `fps`. A longer pass does not increase it. |
+| `energy_joules` | Energy of `num_samples` inferences at the measured rate: average power multiplied by `num_samples` and divided by `fps`. It is not rounded up to whole batches, and a longer pass does not increase it. |
 | `telemetry.power_mla_watts`, `telemetry.power_rails_watts` | MLA rail power, and every rail the board reports. Boards without an MLA rail report it with `samples == 0`. |
 | `telemetry.die_temperatures_c`, `telemetry.die_temperature_max_c` | On-die sensors at the MLA, APU, CVU, and TOP sites, and the hottest of them in each sample. |
 | `telemetry.board_temperatures_c` | SoM top-side and bottom-side sensors. |
@@ -939,13 +940,15 @@ runner.close()
 </CodeTab>
 </CodeTabs>
 
-Each pulled output is one batch. `report.throughput_batches_per_s` counts outputs per second, and
-`report.throughput_inferences_per_s` multiplies it by `report.options.logical_batch_size`. On a
-runner from `model.build(...)` that is the model's `compiled_batch_size()`, so a batch-2 model reports
-twice its batch rate. Set `MeasureOptions::logical_batch_size` to count another number of
-inferences per output, for example 1 to count batches. A graph you build yourself counts one
-inference per output, because it can hold several models; set `logical_batch_size` there when its
-outputs carry batches.
+On a runner from `model.build(...)`, each pulled output is one batch.
+`report.throughput_batches_per_s` counts pulled outputs per second, and
+`report.throughput_inferences_per_s` multiplies it by `report.options.logical_batch_size`, the value
+the measurement used. `MeasureOptions::logical_batch_size` defaults to 0, which means automatic: the
+model's `compiled_batch_size()` on a runner from `model.build(...)`, so a batch-2 model reports twice
+its batch rate, and 1 on any other run. A positive value is used as given, for example 1 to count
+batches; a negative value counts as 1. A graph you build yourself counts each pull as one
+inference, because it can hold several models; set `logical_batch_size` there when its outputs
+carry batches.
 
 Do not compare a one-shot smoke test against a warmed reusable runner. Those answer different questions.
 
