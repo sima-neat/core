@@ -122,22 +122,24 @@ PipelinePtr run_until_prerolled(const std::string& launch,
 
 // The error a decoder posts after it refused the caps offered on its sink pad.
 GstMessage* caps_refusal_from(GstElement* pipeline, const char* element,
-                              GstStructure* details = nullptr) {
+                              GstStructure* details = nullptr, const char* debug = "test") {
   GstElement* failing = gst_bin_get_by_name(GST_BIN(pipeline), element);
   require(failing != nullptr, std::string("missing element ") + element);
   GError* error =
       g_error_new_literal(GST_STREAM_ERROR, GST_STREAM_ERROR_FORMAT, "Caps negotiation failed");
   GstMessage* message =
-      details ? gst_message_new_error_with_details(GST_OBJECT(failing), error, "test", details)
-              : gst_message_new_error(GST_OBJECT(failing), error, "test");
+      details ? gst_message_new_error_with_details(GST_OBJECT(failing), error, debug, details)
+              : gst_message_new_error(GST_OBJECT(failing), error, debug);
   g_error_free(error);
   gst_object_unref(failing);
   return message;
 }
 
-simaai::neat::pipeline_internal::RawGstError
-parse_caps_refusal(GstElement* pipeline, const char* element, GstStructure* details = nullptr) {
-  GstMessage* message = caps_refusal_from(pipeline, element, details);
+simaai::neat::pipeline_internal::RawGstError parse_caps_refusal(GstElement* pipeline,
+                                                                const char* element,
+                                                                GstStructure* details = nullptr,
+                                                                const char* debug = "test") {
+  GstMessage* message = caps_refusal_from(pipeline, element, details, debug);
   auto raw = simaai::neat::pipeline_internal::parse_gst_error_message(message);
   gst_message_unref(message);
   return raw;
@@ -351,6 +353,16 @@ void require_upstream_caps_diagnostics() {
         false);
     require(text.find(kAdvice) == std::string::npos,
             "reported caps with a rate must not get the advice:\n" + text);
+
+    // Caps named only in the debug text come after the pad: a stale 30/1 there must not hide
+    // the 0/1 the pad offers.
+    const std::string debug = "input_caps='" + with_rate + "'";
+    const std::string from_debug = render_diagnostic_body(
+        classify_gst_error(parse_caps_refusal(pipeline.get(), "dec", nullptr, debug.c_str())),
+        false);
+    require_contains(from_debug, "framerate=(fraction)0/1",
+                     "the pad's caps should be shown over caps in the debug text");
+    require_contains(from_debug, kAdvice, "the pad's 0/1 should decide over the debug text");
   }
 
   {

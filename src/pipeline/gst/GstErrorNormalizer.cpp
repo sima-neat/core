@@ -1437,18 +1437,24 @@ RawGstError parse_gst_error_message(GstMessage* message) {
     }
   }
 
-  // Caps the plugin reported itself win. Otherwise read them while the bus is drained: the pad
-  // still holds the caps that were offered to the failing element.
+  // The refused caps, in this order: the plugin's structured details, the pad that feeds the
+  // element (read while the bus is drained), caps named in the plugin's debug text.
   if (GST_MESSAGE_SRC(message) && GST_IS_ELEMENT(GST_MESSAGE_SRC(message))) {
     GstElement* element = GST_ELEMENT(GST_MESSAGE_SRC(message));
-    const bool reported =
-        find_detail(out, {"input-caps", "input_caps", "upstream-caps"}).has_value();
-    if (GstCaps* caps = reported ? reported_input_caps(supported) : upstream_peer_caps(element)) {
-      if (is_decoder(gst_element_get_factory(element)))
-        out.decoder_input_rate_missing = video_caps_without_rate(caps);
-      std::string summary = reported ? std::string() : caps_summary(caps);
+    GstCaps* caps = reported_input_caps(supported);
+    if (!caps && (caps = upstream_peer_caps(element)) &&
+        !find_structured_detail(out, {"input-caps", "input_caps", "upstream-caps"})) {
+      std::string summary = caps_summary(caps);
       if (!summary.empty())
         out.details.insert_or_assign("upstream-caps", std::move(summary));
+    }
+    if (!caps) {
+      if (const auto text = find_detail(out, {"input-caps", "input_caps", "upstream-caps"}))
+        caps = gst_caps_from_string(text->c_str());
+    }
+    if (caps) {
+      if (is_decoder(gst_element_get_factory(element)))
+        out.decoder_input_rate_missing = video_caps_without_rate(caps);
       gst_caps_unref(caps);
     }
   }
