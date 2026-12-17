@@ -42,7 +42,7 @@ struct GenAIModelOptions {
   /// Maximum number of reusable generation contexts, including the unnamed context when used.
   std::size_t max_cache_slots = 1;
   /// Fraction of each image's tokens to merge after encoding, from 0 (off) to 0.5.
-  /// Requires Qwen2.5-VL or Qwen3-VL without speculative decoding.
+  /// Supports Qwen2.5-VL, Qwen3-VL and multimodal Qwen3.5. Only Qwen3.5 supports merging with DFlash.
   double image_token_merge = 0.0;
 };
 

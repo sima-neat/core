@@ -199,10 +199,11 @@ Images passed as `Tensor` values should be `uint8` HWC RGB tensors. OpenCV
 `cv::Mat` inputs follow the Neat/OpenCV convention: three-channel matrices are
 treated as BGR and converted to RGB before they are stored in the request.
 
-For Qwen2.5-VL and Qwen3-VL, set `GenAIModelOptions.image_token_merge` when
+For Qwen2.5-VL, Qwen3-VL and multimodal Qwen3.5, set `GenAIModelOptions.image_token_merge` when
 loading the model to shorten image prompts. The example merges `0.25` of each
 image's tokens after encoding. The default is `0` (off) and the maximum is `0.5`.
-Merging can change the answer and is incompatible with speculative decoding.
+Merging can change the answer. For speculative decoding, only Qwen3.5 DFlash
+supports merging. Pass the bundle directory containing both the target and draft.
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">

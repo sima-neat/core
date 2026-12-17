@@ -84,12 +84,13 @@ def _text_model_dir():
 
 
 def _vlm_model_dir():
-  return _model_dir(
-      _VLM_MODEL_ENV,
-      _DEFAULT_VLM_MODEL,
-      Path("devkit/vlm_config.json"),
-      "LLiMa VLM",
-  )
+  model_dir = _llima_models_path() / _model_name(_VLM_MODEL_ENV, _DEFAULT_VLM_MODEL)
+  # A speculative bundle keeps the target and draft configs in separate subdirectories.
+  if not (model_dir / "devkit/vlm_config.json").is_file() and len(
+      list(model_dir.glob("*/devkit/vlm_config.json"))
+  ) != 2:
+    pytest.skip(f"{model_dir} is not a LLiMa VLM model directory")
+  return str(model_dir)
 
 
 def _asr_model_dir():
@@ -612,7 +613,7 @@ def test_genai_direct_vlm_generation_and_cached_image():
   try:
     model_dir = _vlm_model_dir()
     options = pyneat.GenAIModelOptions()
-    if Path(model_dir).name.startswith(("Qwen2.5-VL-", "Qwen3-VL-")):
+    if Path(model_dir).name.startswith(("Qwen2.5-VL-", "Qwen3-VL-", "Qwen3.5-")):
       options.image_token_merge = 0.25
     model = pyneat.VisionLanguageModel(model_dir, options)
     assert model.accepts_image()
@@ -673,8 +674,10 @@ def test_genai_direct_vlm_generation_and_cached_image():
       assert _trim_text(cached_result.text), "expected non-empty cached VLM text"
       _assert_finish_reason(cached_result.finish_reason)
       assert cached_result.metrics.generated_tokens > 0
+      if options.image_token_merge:
+        assert cached_result.text == result.text
     except RuntimeError as exc:
-      if "cached reuse is not supported" not in str(exc):
+      if options.image_token_merge or "cached reuse is not supported" not in str(exc):
         raise
       print(f"GENAI_PY_VLM_CACHED skipped: {exc}")
 
