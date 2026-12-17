@@ -49,8 +49,8 @@ struct Geometry {
   bool roi_ambiguous = false;
   // A single-slot ROI list that holds no valid ROI has no crop to decode.
   bool roi_empty = false;
-  // The frame was preprocessed from an ROI list, a crop or a window of the source; set only
-  // when the caller asks (profiles that accept no transform).
+  // The frame was preprocessed from an ROI list, a crop or a window of the source; set for the
+  // full-frame guard and the strict profiles.
   bool partial = false;
   // A letterbox placed off-center: its pads alone show that the whole-frame mapping is wrong.
   bool off_center = false;
@@ -120,16 +120,15 @@ struct Published {
   bool plain = false;
   // The source rectangle Preproc published, when it published one.
   std::optional<std::array<std::int64_t, 4>> source_rect;
-  // The producer selected `source_rect` as the ROI (compact has_roi or a list; GstSimaMeta always).
+  // The producer selected an ROI (compact has_roi or a list; GstSimaMeta: enabled, list or rect).
   bool roi = false;
   // ROI-list state: slot capacity and valid ROIs, when the frame is a list.
   std::optional<std::int64_t> capacity, valid_rois;
 };
 // One rule for absent, valid and malformed transforms. An all-zero matrix is the compact form of
 // "no affine published"; facts that carry only dimensions serialize a default identity instead.
-// That identity is a real transform only when the placement confirms it: the whole source image
-// sits at the canvas origin (a 640x360 frame at (0, 0) on a 640x640 canvas). Strict profiles and
-// off-center letterboxes check every identity (boxdecode_identity_confirmed).
+// Strict profiles and off-center letterboxes confirm an identity by its source rectangle
+// (boxdecode_identity_confirmed); other frames, as on develop, by the whole image at the origin.
 enum class AffineState { Absent, Present, Malformed };
 // The published resize mode; without one, a strict profile reads the decoder's.
 bool crop_frame(const Geometry& geometry, const BoxDecodeGeometryOptions& options) {
@@ -157,7 +156,7 @@ AffineState classify_affine(const Published& frame, const Geometry& geometry, bo
   return affine_optional && frame.plain && !confirmed ? AffineState::Absent : AffineState::Present;
 }
 // A frame preprocessed from an ROI list, a crop or a window of the source: its affine does not map
-// the scaled image onto the whole original image. Only profiles that cannot take the transform ask.
+// the scaled image onto the whole original image. The full-frame guard and strict profiles ask.
 bool partial_frame(const Published& frame, const Geometry& geometry, AffineState state) {
   if (geometry.roi_ambiguous || geometry.resize == "crop")
     return true;

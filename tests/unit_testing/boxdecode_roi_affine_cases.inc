@@ -724,8 +724,8 @@ test::GstBufferOwner crop_meta(int width, int scaled, double offset_x, bool canv
   });
 }
 
-// The differential table of #1571 (IMPL.md, "Final scope"): YOLO26 detection gives develop's result
-// except for off-center letterboxes; YOLO26 pose (strict) never decodes an unconfirmed identity.
+// The differential table of #1571: YOLO26 detection gives develop's result except for off-center
+// letterboxes and the empty one-slot list seed; YOLO26 pose decodes no unconfirmed identity.
 void roi_identity_table() {
   enum class Route { Preproc, TopLeftSeed, Crop };
   using Want = std::optional<RoiBox>;
