@@ -6,8 +6,10 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include "pipeline/DetectionTypes.h"
 #include "pipeline/FeatureTypes.h"
 #include "pipeline/internal/sima/KernelStageRecipe.h"
@@ -288,7 +290,9 @@ void shrink_backing(Frame& second) {
   require(bool(second.sample), "short legacy fixture sample recreation");
 }
 
-void refused_window_releases_buffer() {
+// A decode that throws, in pull() or in the worker, must still drop the pulled sample. A short
+// backing throws without any class-map window; a window that does not fit throws only with it.
+void refused_output_releases_buffer() {
   auto publication = contract();
   publication.logical_outputs.resize(1);
   auto& head = publication.logical_outputs.front();
@@ -301,57 +305,78 @@ void refused_window_releases_buffer() {
   spec.dtype = neat::TensorDType::UInt8;
   spec.shape = head.shape;
   spec.caps_key = neat::capkey_from_spec(spec);
-  neat::InputStreamOptions options;
-  options.enable_timings = true;
-  options.teardown_policy = internal::InputStreamTeardownPolicy::MustReachNull;
-  options.class_map_window = neat::internal::ClassMapWindow{5, 4, 3, 4, 1};
 
   std::string leaked;
-  for (const bool worker : {false, true}) {
-    auto input = frame(publication, {false}, 3);
-    auto* pipeline = gst_pipeline_new(nullptr);
-    auto* src = GST_ELEMENT(g_object_new(GST_TYPE_APP_SRC, nullptr));
-    auto* sink = GST_ELEMENT(g_object_new(GST_TYPE_APP_SINK, "sync", FALSE, nullptr));
-    gst_bin_add_many(GST_BIN(pipeline), src, sink, nullptr);
-    auto stream =
-        neat::InputStream::create(pipeline, GST_ELEMENT(gst_object_ref(src)),
-                                  GST_ELEMENT(gst_object_ref(sink)), spec, {}, options, {}, {});
-    require(gst_element_link(src, sink), "link class-map pipeline");
-    gst_app_src_set_caps(GST_APP_SRC(src), gst_sample_get_caps(input.sample.get()));
-    require(gst_element_set_state(pipeline, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
-            "start class-map pipeline");
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    if (worker) {
-      stream.start([](neat::Sample) {});
-      // The first poll, unlike running(), follows appsink callback installation.
-      while (stream.stats().poll_count == 0 && std::chrono::steady_clock::now() < deadline)
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-      require(stream.stats().poll_count > 0, "class-map worker did not complete its first poll");
-    }
-
-    // Transfer the only buffer reference so the fixture's weak notify tracks the actual carrier.
-    auto* buffer = gst_buffer_ref(input.buffer.get());
-    input.sample.reset();
-    input.buffer.reset();
-    require(gst_app_src_push_buffer(GST_APP_SRC(src), buffer) == GST_FLOW_OK, "push class map");
-    std::string failure;
-    if (worker) {
-      while (stream.running() && std::chrono::steady_clock::now() < deadline)
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-      failure = stream.last_error();
-    } else {
-      try {
-        (void)stream.pull(10000);
-      } catch (const std::runtime_error& error) {
-        failure = error.what();
+  for (const bool short_backing : {false, true}) {
+    neat::InputStreamOptions options;
+    options.enable_timings = true;
+    options.teardown_policy = internal::InputStreamTeardownPolicy::MustReachNull;
+    if (!short_backing)
+      options.class_map_window = neat::internal::ClassMapWindow{5, 4, 3, 4, 1};
+    for (const bool worker : {false, true}) {
+      // The short frame follows a valid one, so the warm decode cache checks its extent.
+      auto valid = frame(publication, {false}, 2);
+      auto input = frame(publication, {false}, 3);
+      if (short_backing)
+        shrink_backing(input);
+      auto* pipeline = gst_pipeline_new(nullptr);
+      auto* src = GST_ELEMENT(g_object_new(GST_TYPE_APP_SRC, nullptr));
+      auto* sink = GST_ELEMENT(g_object_new(GST_TYPE_APP_SINK, "sync", FALSE, nullptr));
+      gst_bin_add_many(GST_BIN(pipeline), src, sink, nullptr);
+      auto stream =
+          neat::InputStream::create(pipeline, GST_ELEMENT(gst_object_ref(src)),
+                                    GST_ELEMENT(gst_object_ref(sink)), spec, {}, options, {}, {});
+      require(gst_element_link(src, sink), "link refusal pipeline");
+      gst_app_src_set_caps(GST_APP_SRC(src), gst_sample_get_caps(input.sample.get()));
+      require(gst_element_set_state(pipeline, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+              "start refusal pipeline");
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+      std::atomic<int> delivered{0};
+      if (worker) {
+        stream.start([&delivered](neat::Sample) { ++delivered; });
+        // The first poll, unlike running(), follows appsink callback installation.
+        while (stream.stats().poll_count == 0 && std::chrono::steady_clock::now() < deadline)
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        require(stream.stats().poll_count > 0, "refusal worker did not complete its first poll");
       }
+
+      // Transfer the only buffer references so the weak notify tracks the actual carrier.
+      const auto push = [&](Frame& source) {
+        auto* buffer = gst_buffer_ref(source.buffer.get());
+        source.sample.reset();
+        source.buffer.reset();
+        require(gst_app_src_push_buffer(GST_APP_SRC(src), buffer) == GST_FLOW_OK,
+                "push refusal frame");
+      };
+      std::string failure;
+      if (short_backing) {
+        push(valid);
+        if (!worker)
+          (void)stream.pull(10000);
+      }
+      push(input);
+      if (worker) {
+        while (stream.running() && std::chrono::steady_clock::now() < deadline)
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        failure = stream.last_error();
+        require(delivered.load() == (short_backing ? 1 : 0), "worker delivered a refused frame");
+      } else {
+        try {
+          (void)stream.pull(10000);
+        } catch (const std::runtime_error& error) {
+          failure = error.what();
+        }
+      }
+      require(!failure.empty(), "expected a decode refusal");
+      if (!short_backing)
+        require_contains(failure, "class-map window", "expected window refusal: " + failure);
+      stream.close();
+      if (!input.released->load())
+        leaked += std::string(short_backing ? " short-backing" : " window") +
+                  (worker ? "-worker" : "-direct");
     }
-    require_contains(failure, "class-map window", "expected window refusal: " + failure);
-    stream.close();
-    if (!input.released->load())
-      leaked += worker ? " worker" : " direct";
   }
-  require(leaked.empty(), "window refusal retained producer buffer:" + leaked);
+  require(leaked.empty(), "decode refusal retained producer buffer:" + leaked);
 }
 
 void class_map_window() {
@@ -437,6 +462,79 @@ void class_map_window() {
         require(refused, "class-map window must check the full execution shape");
       }
     }
+  }
+}
+
+// The fixed window is published only when this frame's Preproc placed the whole frame where
+// the window assumes. Frames without Preproc metadata keep the window.
+void class_map_window_follows_frame_preprocessing() {
+  auto publication = contract();
+  publication.physical_outputs.front().size_bytes = 160;
+  publication.logical_outputs.resize(1);
+  auto& head = publication.logical_outputs.front();
+  head.byte_offset = 16;
+  head.size_bytes = 16;
+  head.dtype = SIMA_TENSOR_SET_DTYPE_UINT8_V1;
+  head.quant.reset();
+  head.stride_bytes.clear();
+  // A 4x2 frame fitted at row 1 of a 4x4 canvas: decode 4x4, publish rows 1..2.
+  neat::InputStream::State cache;
+  cache.opt.class_map_window = neat::internal::ClassMapWindow{4, 4, 4, 2, 4, 0, 1, 4, 2};
+  const auto publish = [&](const std::optional<neat::PreprocessRuntimeMeta>& meta) {
+    auto source = frame(publication, {false}, 3, false, 160);
+    if (meta) {
+      std::shared_ptr<GstCaps> caps(gst_caps_ref(gst_sample_get_caps(source.sample.get())),
+                                    gst_caps_unref);
+      source.sample.reset();
+      require(neat::write_simaai_preprocess_meta(source.buffer.get(), *meta),
+              "preprocess metadata fixture");
+      source.sample = {gst_sample_new(source.buffer.get(), caps.get(), nullptr, nullptr),
+                       gst_sample_unref};
+    }
+    try {
+      const auto sample = neat::output_from_sample_stream(source.sample.get(), "frame geometry",
+                                                          false, nullptr, &cache);
+      require(sample.tensors.at(0).shape.back() == 4 &&
+                  sample.tensors.front().shape[sample.tensors.front().shape.size() - 2] == 2,
+              "accepted frame must publish the window");
+      return std::string{};
+    } catch (const std::runtime_error& error) {
+      return std::string(error.what());
+    }
+  };
+  neat::PreprocessRuntimeMeta fitted;
+  fitted.original_width = 4;
+  fitted.original_height = 2;
+  fitted.resized_width = fitted.resized_height = 4;
+  fitted.scaled_width = 4;
+  fitted.scaled_height = 2;
+  fitted.pad_top = fitted.pad_bottom = 1;
+  fitted.resize_mode = "letterbox";
+  for (int warm = 0; warm < 2; ++warm) {
+    require(publish(std::nullopt).empty(), "a frame without Preproc metadata keeps the window");
+    require(publish(fitted).empty(), "a frame placed as the window assumes is published");
+  }
+  auto whole = fitted;
+  whole.roi_list_enabled = true;
+  whole.rois = {{0, 0, 0, 4, 2}};
+  whole.roi_capacity = whole.roi_valid_count = whole.roi_input_count = 1;
+  whole.roi_input_batch_size = 1;
+  whole.roi_source_width = 4;
+  whole.roi_source_height = 2;
+  require(publish(whole).empty(), "a region covering the whole frame is the frame");
+
+  auto square = fitted; // A square region fills the canvas without padding.
+  square.scaled_height = 4;
+  square.pad_top = square.pad_bottom = 0;
+  auto taller = fitted; // Another frame size on the same Model.
+  taller.original_height = 3;
+  auto part = whole; // A region with the frame's aspect is still not the frame.
+  part.rois = {{0, 0, 0, 2, 1}};
+  for (const auto& [meta, name] : {std::pair{square, "square region"},
+                                   std::pair{taller, "taller frame"}, std::pair{part, "region"}}) {
+    const auto error = publish(meta);
+    require_contains(error, "output_width and output_height at 0",
+                     std::string(name) + " must be refused: " + error);
   }
 }
 
@@ -1029,7 +1127,8 @@ int main(int argc, char** argv) {
       model_tensor_publication_caps_match_dense_and_packed_consumers();
       producer_wire_publication_survives_conversion();
       class_map_window();
-      refused_window_releases_buffer();
+      refused_output_releases_buffer();
+      class_map_window_follows_frame_preprocessing();
     } else if (selected == "bounds") {
       warm_storage_extent_is_checked();
     } else if (selected == "table") {

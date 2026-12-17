@@ -9,6 +9,7 @@
 #include "test_main.h"
 #include "test_utils.h"
 
+#include <array>
 #include <functional>
 #include <stdexcept>
 #include <string>
@@ -79,9 +80,21 @@ void frame_geometry() {
             "wrong Letterbox view for " + std::to_string(w) + "x" + std::to_string(h));
   };
 
+  const auto placed = [&](int w, int h, std::array<int, 4> rect) {
+    const auto view = window(w, h);
+    require(view && std::array{view->placed_x, view->placed_y, view->placed_width,
+                               view->placed_height} == rect,
+            "wrong canvas rectangle for " + std::to_string(w) + "x" + std::to_string(h));
+  };
+
   // ImageNet runs Preproc but doesn't enable the Stretch override.
   check(1280, 720, 1280, 1280, 280 * 1280);
+  placed(1280, 720, {0, 112, 512, 288});
   check(720, 1280, 1280, 1280, 280);
+  placed(720, 1280, {112, 0, 288, 512});
+  // Rounding the extent and the offset separately would decode 622 rows and put the last
+  // frame row 0.77 pixels into the padding; choosing them together keeps it within 0.27.
+  check(624, 400, 624, 623, 111 * 624);
   for (const bool corners : {false, true}) {
     seg.align_corners = corners;
     check(640, 427, 640, 639, 106 * 640);
@@ -108,6 +121,7 @@ void frame_geometry() {
   options.preprocess.transforms = {resize};
   plan = planned();
   check(640, 639, 640, 640, 0);
+  placed(640, 639, {0, 0, 512, 511});
   expect_rejected([&] { window(4096, 1); }, "fit", "zero rounded extent");
   auto& spec = plan.resolved_plan.effective.resize;
   spec.placement = LetterboxPlacement::Center;

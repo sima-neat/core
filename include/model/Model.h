@@ -316,15 +316,13 @@ public:
    */
   struct SemanticSegmentationOptions {
     bool enable = false; ///< Replace the dequantize/cast postprocess with the class-map decode.
-    /// Leave both dimensions at 0 or specify the model input size for a canvas map with padding.
-    /// With model-managed image preprocessing, other sizes assume a fixed source frame size.
-    /// A different incoming size can misalign the map; Core does not check it per frame.
-    /// Padded Letterbox returns a possibly strided window of a larger decode, with size and origin
-    /// rounded to whole pixels. Pull through Output before another operation.
-    /// Window validation throws `std::invalid_argument` for lossy Crop, NO_SCALING, an unknown
-    /// canvas or an invalid Letterbox window. An unresolved explicit resize can fail earlier
-    /// in the planner with `std::runtime_error`. Stretch and exact-fit Letterbox skip the
-    /// 2^24-pixel limit per enlarged raster dimension; kernel limits still apply.
+    /// Leave both at 0 (or the model input size) for a canvas map with padding; use that for
+    /// regions of interest, varying frame sizes and external preprocessing. Other sizes are the
+    /// size of the frames you send; with Letterbox the map is a possibly strided view of a
+    /// larger decode. Pull it through Output before another operation. A frame whose
+    /// preprocessing metadata shows another size or a region throws `std::runtime_error`.
+    /// Construction throws `std::invalid_argument` when no aligned window exists, for example
+    /// with lossy Crop or NO_SCALING, or when a padded decode dimension would exceed 2^24.
     int output_width = 0;
     int output_height = 0; ///< Class-map height; see `output_width`.
     /// False (default): half-pixel centers, as PyTorch and Hugging Face `interpolate` use.

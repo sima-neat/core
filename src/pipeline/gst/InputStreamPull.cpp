@@ -992,13 +992,61 @@ static Sample output_from_sample_stream_inner(GstSample* sample, const char* whe
   return enc;
 }
 
+static std::string class_map_rect(int x, int y, int width, int height) {
+  return std::to_string(width) + "x" + std::to_string(height) + " at " + std::to_string(x) + "," +
+         std::to_string(y);
+}
+
+// The window assumes Preproc placed the whole frame of the requested size. Frames whose
+// metadata shows another size or a region would get a cut or shifted map.
+static void check_class_map_frame(const PreprocessRuntimeMeta& frame,
+                                  const internal::ClassMapWindow& window) {
+  const int placed_w = frame.scaled_width > 0 ? frame.scaled_width : frame.resized_width;
+  const int placed_h = frame.scaled_height > 0 ? frame.scaled_height : frame.resized_height;
+  const bool whole_frame = !frame.has_roi_list() ||
+                           (frame.rois.size() == 1 && frame.rois[0].x == 0 &&
+                            frame.rois[0].y == 0 && frame.rois[0].width == frame.original_width &&
+                            frame.rois[0].height == frame.original_height);
+  if (whole_frame && frame.original_width == window.width &&
+      frame.original_height == window.height && frame.pad_left == window.placed_x &&
+      frame.pad_top == window.placed_y && placed_w == window.placed_width &&
+      placed_h == window.placed_height)
+    return;
+  std::string source =
+      std::to_string(frame.original_width) + "x" + std::to_string(frame.original_height) + " frame";
+  if (!whole_frame) {
+    const auto& roi = frame.rois.empty() ? PreprocessRoi{} : frame.rois.front();
+    source = "region " + class_map_rect(roi.x, roi.y, roi.width, roi.height) + " of a " + source;
+  }
+  throw std::runtime_error(
+      "Model::Options::semantic_segmentation: the " + std::to_string(window.width) + "x" +
+      std::to_string(window.height) + " class map needs that whole frame placed as " +
+      class_map_rect(window.placed_x, window.placed_y, window.placed_width, window.placed_height) +
+      " on the canvas, but Preproc placed a " + source + " as " +
+      class_map_rect(frame.pad_left, frame.pad_top, placed_w, placed_h) +
+      "; leave output_width and output_height at 0 for a canvas map, or build the Model for "
+      "this frame size");
+}
+
 // Scheduler publishes the full decode. Only change this frame's public view, not
 // the cached template or the carrier shared with the producer.
 static void apply_class_map_window(Sample& out, const internal::ClassMapWindow& window) {
-  constexpr const char* mismatch =
-      "ResizeArgMax: class-map window does not match the admitted output";
+  const auto mismatch = [&] {
+    std::string got = "no single tensor";
+    if (sample_has_tensor_list(out) && out.tensors.size() == 1) {
+      got = "[";
+      for (const auto dim : out.tensors.front().shape)
+        got += (got.size() > 1 ? "," : "") + std::to_string(dim);
+      got += "]";
+    }
+    return std::runtime_error(
+        "ResizeArgMax: class-map window does not match the admitted output: expected one dense "
+        "UINT8 or INT32 map ending in [" +
+        std::to_string(window.full_height) + "," + std::to_string(window.full_width) + "], got " +
+        got);
+  };
   if (!sample_has_tensor_list(out) || out.tensors.size() != 1)
-    throw std::runtime_error(mismatch);
+    throw mismatch();
   auto& map = out.tensors.front();
   auto& shape = map.shape;
   const auto rank = shape.size();
@@ -1007,7 +1055,9 @@ static void apply_class_map_window(Sample& out, const internal::ClassMapWindow& 
       (rank != 2 && rank != 3) || shape.front() <= 0 || shape[rank - 2] != window.full_height ||
       shape.back() != window.full_width || pipeline_internal::dense_storage_bounds_error(map) ||
       !map.is_contiguous())
-    throw std::runtime_error(mismatch);
+    throw mismatch();
+  if (map.semantic.preprocess)
+    check_class_map_frame(*map.semantic.preprocess, window);
 
   const std::int64_t elem = pipeline_internal::dtype_bytes(map.dtype);
   auto& strides = map.strides_bytes;
@@ -1024,7 +1074,7 @@ static void apply_class_map_window(Sample& out, const internal::ClassMapWindow& 
   const auto limit = std::numeric_limits<std::int64_t>::max() - offset;
   if (map.byte_offset > limit || map.route.physical_byte_offset < 0 ||
       map.route.physical_byte_offset > limit)
-    throw std::runtime_error(mismatch);
+    throw mismatch();
   map.byte_offset += offset;
   map.route.physical_byte_offset += offset;
   shape[rank - 2] = window.height;

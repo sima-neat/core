@@ -20,6 +20,7 @@
 #if defined(SIMA_WITH_OPENCV)
 #include <opencv2/core.hpp>
 #include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
 #endif
 
 #include <algorithm>
@@ -32,6 +33,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -621,6 +623,57 @@ void check_letterbox(const std::string& archive, Model::Options opt, const cv::M
   check(report.error_code == error_codes::kPipelineShape &&
             report.repro_note.find("Stretch") != std::string::npos,
         "refuse an opaque consumer before Output", report.repro_note);
+
+  // Cropping the 512x342 content of the canvas map and resizing it to the frame by hand gives
+  // the same classes at 99.4% of the pixels on a Modalix DevKit; edges differ by interpolation.
+  auto canvas_opt = opt;
+  canvas_opt.semantic_segmentation.output_width = canvas_opt.semantic_segmentation.output_height =
+      0;
+  auto canvas_map = bytes_of(Model(archive, canvas_opt).run(inputs, timeout_ms).at(0));
+  canvas_map.resize(512 * 512);
+  cv::Mat by_hand;
+  cv::resize(cv::Mat(512, 512, CV_8UC1, canvas_map.data()).rowRange(85, 85 + 342), by_hand,
+             cv::Size(640, 427), 0, 0, cv::INTER_NEAREST);
+  const bool comparable = by_hand.isContinuous() && by_hand.total() == bytes.size();
+  const auto agree = comparable
+                         ? std::inner_product(bytes.begin(), bytes.end(), by_hand.data,
+                                              std::size_t{0}, std::plus<>(), std::equal_to<>())
+                         : 0;
+  check(comparable && agree >= 0.98 * bytes.size(),
+        "frame map agrees with the hand-cropped canvas on at least 98% of pixels",
+        std::to_string(double(agree) / double(bytes.size())));
+
+  // align_corners reaches the enlarged decode.
+  auto corners_opt = opt;
+  corners_opt.semantic_segmentation.align_corners = true;
+  Model corners(archive, corners_opt);
+  const auto corner_bytes = bytes_of(corners.run(inputs, timeout_ms).at(0));
+  Graph corner_reference;
+  corner_reference.add(nodes::Input(model.input_appsrc_options(false)));
+  corner_reference.add(model.preprocess());
+  corner_reference.add(model.inference());
+  corner_reference.add(
+      nodes::ResizeArgMax({.output_width = 640, .output_height = 639, .align_corners = true}));
+  corner_reference.add(nodes::Output());
+  const auto corner_grid = bytes_of(corner_reference.build(inputs).run(inputs, timeout_ms).at(0));
+  check(corner_bytes.size() == bytes.size() && corner_bytes != bytes &&
+            corner_grid.size() == 640 * 639 &&
+            std::equal(corner_bytes.begin(), corner_bytes.end(), corner_grid.begin() + 640 * 106),
+        "align_corners selects rows 106..532 of the corner-aligned decode");
+
+  // The window assumes the whole 640x427 frame. A frame of another size is refused, not cut.
+  cv::Mat taller;
+  cv::resize(image, taller, cv::Size(640, 480));
+  std::string refusal;
+  try {
+    (void)model.run(std::vector<cv::Mat>{taller}, timeout_ms);
+  } catch (const std::exception& e) {
+    refusal = e.what();
+  }
+  check(refusal.find("output_width and output_height at 0") != std::string::npos,
+        "a 640x480 frame on a 640x427 model is refused with the canvas fix", refusal);
+  check(bytes_of(model.run(inputs, timeout_ms).at(0)) == bytes,
+        "the model still serves frames of its size after a refusal");
 }
 #endif
 
