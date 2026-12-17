@@ -169,7 +169,7 @@ curl http://<modalix-ip>:9998/api/generate \
 
 Ollama 相容的端點預設會串流傳輸以換行符分隔的 JSON。將 `stream` 設定為 `false`，以取得一個完整的 JSON 回應。`/api/chat` 也接受 `tools` 和 `tool_choice`。對於 VLM 請求，請將原始的 base64 圖像字串放入每個 `/api/chat` 訊息的 `images` 陣列中，或放入頂層的 `images` 陣列中，以用於 `/api/generate`。
 
-當模型呼叫工具時，無論是否使用串流，`/api/chat` 都會在 `message.tool_calls` 中回傳呼叫，每個呼叫的 `function.arguments` 是 JSON 物件，`message.content` 是空字串。`/v1/chat/completions` 則以 JSON 字串回傳 `function.arguments`。
+當模型呼叫工具時，無論是否使用串流，`/api/chat` 都會在 `message.tool_calls` 中回傳呼叫，並讓 `message.content` 保持空白。每個呼叫的 `function.arguments` 是 JSON 物件。`/v1/chat/completions` 則以 JSON 字串回傳 `function.arguments`。
 
 ## 推論模型
 

@@ -171,7 +171,7 @@ curl http://<modalix-ip>:9998/api/generate \
 
 Ollama互換のエンドポイントは、デフォルトで改行で区切られたJSONをストリーム形式で送信します。1つの完全なJSONレスポンスが必要な場合は、`stream` を `false` に設定してください。`/api/chat` は、`tools` と `tool_choice` も受け入れます。VLMリクエストの場合、各`/api/chat`メッセージの`images`配列、または最上位レベルの`images`配列に、生のBase64画像文字列を配置してください。これは、`/api/generate`で使用されます。
 
-モデルがツールを呼び出すと、`/api/chat` はストリーミングの有無にかかわらず、`message.tool_calls` に呼び出しを返します。各呼び出しの `function.arguments` は JSON オブジェクト、`message.content` は空文字列です。`/v1/chat/completions` は `function.arguments` を JSON 文字列として返します。
+モデルがツールを呼び出すと、`/api/chat` はストリーミングの有無にかかわらず、`message.tool_calls` に呼び出しを返し、`message.content` を空にします。各呼び出しの `function.arguments` は JSON オブジェクトです。`/v1/chat/completions` は `function.arguments` を JSON 文字列として返します。
 
 ## 推論モデル
 

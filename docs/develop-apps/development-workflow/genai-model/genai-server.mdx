@@ -217,9 +217,9 @@ each `/api/chat` message's `images` array or in the top-level `images` array
 for `/api/generate`.
 
 When the model calls a tool, `/api/chat` returns the calls in
-`message.tool_calls` with each call's `function.arguments` as a JSON object and
-`message.content` as an empty string, with and without streaming.
-`/v1/chat/completions` returns `function.arguments` as a JSON string.
+`message.tool_calls` and an empty `message.content`, with or without streaming.
+Each call's `function.arguments` is a JSON object. `/v1/chat/completions`
+returns `function.arguments` as a JSON string.
 
 ## Reasoning models
 
