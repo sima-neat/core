@@ -75,13 +75,13 @@ gst-launch-1.0 -e libcamerasrc ! \
 
 `videoconvert`と`jpegenc`は、今回の単発のデバッグチェックには問題ありません。ただし、処理速度が重要な場合は、これらの処理をモデルのパイプラインから除外してください。
 
-露出、ゲイン、ホワイトバランスを固定する場合は、カメラがサポートする制御とその範囲を一覧表示します。
+露出、ゲイン、ホワイトバランスを固定する場合は、カメラがサポートする制御とその範囲を一覧表示します。`CAMERA` には、`cam -l` で表示されるカメラ ID のうち `camera_name` に渡すものを設定します。
 
 <ShellCommand prompt="devkit">
-cam -c 1 --list-controls
+cam -c "$CAMERA" --list-controls
 </ShellCommand>
 
-次に、[CameraInput のカメラ制御](/reference/nodes/camera-input#camera-controls)の説明に従って `CameraInputOptions` で設定します。未設定のフィールドは何も設定しません。その制御の動作は、選択した自動モードとカメラによって決まります。
+次に、[CameraInput のカメラ制御](/reference/nodes/camera-input#camera-controls)の説明に従って `CameraInputOptions` で設定します。制御はグラフの開始時に適用され、グラフの実行中に Neat が変更したり読み戻したりすることはできません。
 
 ## 生のMLA煙のグラフを作成する。
 

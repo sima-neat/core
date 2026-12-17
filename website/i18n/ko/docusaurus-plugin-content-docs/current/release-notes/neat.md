@@ -18,7 +18,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `OutputOptions`와 `Model::RouteOptions`에 필드가 추가되었습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
 - C++ 및 Python의 `queue_depth` 기본값이 `-1`로 바뀌었습니다. 프리셋을 따르려면 설정하지 마세요. 4를 명시하면 `Realtime`의 2, `Reliable`의 8, 동기 실행의 1 대신 모두 4를 사용합니다. 깊이를 설정하지 않은 경우 분기 또는 이름이 지정된 입력이나 출력이 있는 비동기 그래프는 모든 출력이 공유하는 장치 기반 샘플 한도로 `Realtime` 4개(이전 6개), `Balanced` 6개, `Reliable` 10개(이전 6개)를 사용합니다. 이름 없는 단순 선형 그래프는 세그먼트별 한도를 유지합니다.
 - 이제 PyNeat에서 `Sample.tensor` 또는 `Sample.tensors`를 읽으면 텐서 메타데이터가 복사됩니다. 메타데이터를 수정한 후 텐서 또는 목록을 샘플에 다시 할당하세요. 텐서 데이터는 계속 공유됩니다.
-- `CameraInputOptions`에 카메라 제어 필드 6개가 추가되어 ABI 8(`libsima_neat.so.8`)에서 레이아웃이 바뀝니다. C++ 애플리케이션, 플러그인, Python 바인딩을 일치하는 헤더로 다시 빌드하세요. 소스 코드는 변경할 필요가 없습니다.
+- `CameraInputOptions`에 카메라 제어 필드 6개가 추가되어 ABI 8(`libsima_neat.so.8`)에서 레이아웃이 바뀝니다. C++ 애플리케이션, 플러그인, Python 바인딩을 일치하는 헤더로 다시 빌드하세요. 필드를 이름으로 대입하거나 기존 필드만 초기화하는 코드는 그대로 컴파일됩니다.
 
 ### 그래프 출력 이름 {#v070-graph-outputs}
 
@@ -31,7 +31,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 ### MIPI 카메라 {#v070-mipi-cameras}
 
-- 이제 `CameraInputOptions`와 `pyneat.CameraInputOptions`로 `CameraInput`을 통해 MIPI 카메라의 노출, 게인, 화이트 밸런스를 고정할 수 있습니다: `auto_exposure`, `auto_white_balance`, `exposure_time_us`, `analogue_gain`, `digital_gain`, `color_gains`(빨강, 파랑). 설정하지 않은 필드는 libcamera의 동작을 유지합니다. 수동 값을 쓰려면 해당 자동 모드를 `false`로 설정해야 하며, 그렇지 않으면 `misconfig.option_out_of_range`가 발생합니다. [카메라 제어](/reference/nodes/camera-input#camera-controls)를 참조하세요.
+- 이제 `CameraInputOptions`와 `pyneat.CameraInputOptions`로 `CameraInput` 그래프가 시작될 때 MIPI 카메라에 노출, 게인, 화이트 밸런스 설정을 요청할 수 있습니다: `auto_exposure`, `auto_white_balance`, `exposure_time_us`, `analogue_gain`, `digital_gain`, `color_gains`(빨강, 파랑). 설정하지 않은 필드는 libcamera의 동작을 유지합니다. 그래프가 실행되는 동안에는 설정을 변경하거나 다시 읽을 수 없습니다. 수동 값을 쓰려면 해당 자동 모드를 `false`로 설정해야 하며, 그렇지 않으면 `misconfig.option_out_of_range`가 발생합니다. [카메라 제어](/reference/nodes/camera-input#camera-controls)를 참조하세요.
 
 ### USB 카메라 {#v070-usb-cameras}
 

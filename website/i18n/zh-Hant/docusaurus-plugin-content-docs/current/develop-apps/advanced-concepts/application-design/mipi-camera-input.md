@@ -75,13 +75,13 @@ gst-launch-1.0 -e libcamerasrc ! \
 
 `videoconvert` 和 `jpegenc` 對於這次的單次除錯檢查來說，效果還不錯。當吞吐量很重要時，請將它們排除在模型管線之外。
 
-若您打算固定曝光、增益或白平衡，請列出相機支援的控制及其範圍：
+若您打算固定曝光、增益或白平衡，請列出相機支援的控制及其範圍。請將 `CAMERA` 設為 `cam -l` 列出的相機 ID，也就是您傳給 `camera_name` 的那一個：
 
 <ShellCommand prompt="devkit">
-cam -c 1 --list-controls
+cam -c "$CAMERA" --list-controls
 </ShellCommand>
 
-接著依照 [CameraInput 相機控制](/reference/nodes/camera-input#camera-controls)的說明，在 `CameraInputOptions` 中設定。未設定的欄位不會加入任何設定；該控制的行為由您選擇的自動模式與相機決定。
+接著依照 [CameraInput 相機控制](/reference/nodes/camera-input#camera-controls)的說明，在 `CameraInputOptions` 中設定。這些控制會在圖開始時套用；圖執行期間，Neat 無法變更或讀回它們。
 
 ## 建立原始的 MLA 煙霧圖
 

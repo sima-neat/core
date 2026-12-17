@@ -119,9 +119,9 @@ node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)
 | `auto_exposure` | 설정 해제 | `true` 또는 `false`로 자동 노출과 자동 게인을 켜거나 끕니다. 설정하지 않으면 libcamera의 동작을 그대로 유지합니다. |
 | `auto_white_balance` | 설정 해제 | `true` 또는 `false`로 자동 화이트 밸런스를 켜거나 끕니다. 설정하지 않으면 libcamera의 동작을 그대로 유지합니다. |
 | `exposure_time_us` | 설정 해제 | 마이크로초 단위의 노출 시간으로, `0`보다 커야 합니다. `auto_exposure = false`가 필요합니다. |
-| `analogue_gain` | 설정 해제 | 카메라 고유 단위의 센서 게인으로, `1` 이상이어야 합니다. `auto_exposure = false`가 필요합니다. |
-| `digital_gain` | 설정 해제 | 센서 이후에 적용되는 게인으로, 카메라 고유 단위로 `1` 이상이어야 합니다. `auto_exposure = false`가 필요합니다. |
-| `color_gains` | 설정 해제 | 빨간색과 파란색 게인을 이 순서대로, 카메라 고유 단위로 `0` 이상 지정합니다. `auto_white_balance = false`가 필요합니다. |
+| `analogue_gain` | 설정 해제 | 카메라 고유 스케일의 센서 게인으로, `1` 이상이어야 합니다. `auto_exposure = false`가 필요합니다. |
+| `digital_gain` | 설정 해제 | 센서 이후에 적용되는 게인으로, 카메라 고유 스케일로 `1` 이상이어야 합니다. `auto_exposure = false`가 필요합니다. |
+| `color_gains` | 설정 해제 | 빨간색과 파란색 게인을 이 순서대로, 카메라 고유 스케일로 `0` 이상 지정합니다. `auto_white_balance = false`가 필요합니다. |
 
 `capture_buffer_count`는 `CameraInputOptions` 필드가 아닌, `CameraInputWithCaptureBuffers`에 전달되는 인자입니다. 기본값은 `0`이며, 이는 카메라 파이프라인 자체의 기본값을 유지합니다. 카메라 파이프라인은 자체 제한을 검증하며, Neat의 공급자는 최대 `128`까지 지원합니다.
 
@@ -129,9 +129,9 @@ node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)
 
 여섯 개의 카메라 제어 필드는 모두 선택 사항입니다. 여섯 개를 모두 설정하지 않으면 Neat는 카메라 제어를 libcamera에 맡깁니다. 조명이 바뀌어도 이미지를 안정적으로 유지하거나 스티칭을 위해 여러 카메라를 맞추려면 필드를 설정하여 고정 값을 요청하십시오.
 
-수동 값을 사용하려면 같은 옵션에서 해당 자동 모드를 꺼야 합니다. `exposure_time_us`, `analogue_gain`, `digital_gain`에는 `auto_exposure = false`가 필요하고, `color_gains`에는 `auto_white_balance = false`가 필요합니다. 자동 모드가 설정되지 않았거나 `true`이면 Neat는 모드를 대신 끄지 않고 해당 값을 거부합니다. 두 그룹은 서로 독립적이므로 자동 노출을 유지한 채 화이트 밸런스만 고정할 수 있습니다.
+수동 값을 사용하려면 같은 옵션에서 해당 자동 모드를 꺼야 합니다. `exposure_time_us`, `analogue_gain`, `digital_gain`에는 `auto_exposure = false`가 필요하고, `color_gains`에는 `auto_white_balance = false`가 필요합니다. Modalix 카메라는 해당 자동 모드가 꺼져 있을 때만 이 값을 읽습니다. 자동 모드가 설정되지 않았거나 `true`이면 Neat는 모드를 대신 끄지 않고 해당 값을 거부합니다. 두 그룹은 서로 독립적이므로 자동 노출을 유지한 채 화이트 밸런스만 고정할 수 있습니다.
 
-설정하지 않은 필드는 아무 설정도 추가하지 않습니다. 그 값은 선택한 자동 모드와 카메라가 결정합니다. 예를 들어 `auto_exposure = false`로 두고 `exposure_time_us`만 설정하면 게인도 더 이상 자동으로 조정되지 않습니다.
+제어는 그래프가 시작될 때 적용됩니다. 그래프가 실행되는 동안 Neat는 제어를 변경할 수 없으며, 카메라가 사용하는 노출 시간이나 게인을 다시 읽을 수도 없습니다. 설정되지 않은 필드는 아무 설정도 추가하지 않습니다. `auto_exposure`를 꺼도 자동 노출이 선택한 값이 유지되지는 않습니다. `auto_exposure = false`이고 `exposure_time_us`만 설정하면 게인은 더 이상 자동으로 조정되지 않으며 그 값은 카메라가 결정합니다. 반복 가능한 이미지를 얻으려면 필요한 값을 모두 설정하십시오. 시작 직후의 처음 몇 프레임은 카메라가 요청한 값을 적용하기 전에 캡처될 수 있습니다. 첫 프레임이 중요하다면 몇 프레임을 건너뛰십시오.
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -172,18 +172,19 @@ graph.add(pyneat.nodes.output("frames"))
 
 Python에서는 필드에 `None`을 할당하면 다시 설정 해제됩니다.
 
-Neat는 각 값을 변경하지 않고 같은 의미의 `libcamerasrc` 속성(`ae-enable`, `awb-enable`, `exposure-time`, `analogue-gain`, `digital-gain`, `colour-gains`)에 전달합니다. 이 값들은 카메라에 대한 요청이며 보장되지 않습니다.
+Neat는 각 값을 변경하지 않고 같은 의미의 `libcamerasrc` 속성(`ae-enable`, `awb-enable`, `exposure-time`, `analogue-gain`, `digital-gain`, `colour-gains`)에 전달합니다. Neat는 값이 유한한지, 노출 시간이 양수인지, 두 게인이 `1` 이상인지, 색상 게인이 음수가 아닌지만 확인합니다. 아날로그 게인의 최솟값은 libcamera의 제어 정의를, 디지털 게인의 최솟값은 Modalix 카메라가 보고하는 값을 따릅니다. 이 값들은 카메라에 대한 요청이며 보장되지 않습니다.
 
-- 게인은 카메라 고유 단위이며 카메라마다 다릅니다. 예시 값은 권장 값이 아닙니다. 값을 고르기 전에 카메라가 보고하는 범위를 확인하십시오.
+- Neat는 게인을 변환하지 않으며, 스케일은 카메라가 정합니다. Modalix 카메라는 아날로그 게인과 디지털 게인의 범위를 `1`부터 `1024`까지(기본값 `1`), 빨간색과 파란색 게인의 범위를 `0`부터 `4095`까지(기본값 `256`)로 보고하며, 각 게인의 정수 부분만 사용합니다. 게인 `0`은 그대로 전달되며 자동 화이트 밸런스를 다시 켜지 않습니다. 예시 값은 이 범위 안에 있지만 권장 값은 아닙니다.
 - 카메라는 값을 자체 단계로 반올림할 수 있으며, 노출 시간은 프레임 속도에 의해 제한될 수 있습니다.
-- 제어를 지원하지 않는 카메라는 해당 제어를 무시하고 libcamera가 경고를 기록합니다. Neat는 이를 오류로 보고하지 않습니다.
+- 제어를 지원하지 않는 카메라는 해당 제어를 무시합니다. `libcamerasrc`는 경고를 기록하지만 `GST_DEBUG=2` 이상에서만 표시되며, Neat는 이를 오류로 보고하지 않습니다. 그래프가 빌드되고 실행된다고 해서 카메라가 제어를 받아들였다는 뜻은 아닙니다.
 
-DevKit에서 카메라가 지원하는 항목을 확인한 다음, Neat 밖에서 설정을 시험하고 경고가 있는지 확인하십시오.
+DevKit에서 카메라가 지원하는 항목을 확인한 다음, Neat 밖에서 설정을 시험하고 경고가 있는지 확인하십시오. `cam -l`은 카메라 ID를 나열합니다. `camera_name`에 전달하는 ID를 `CAMERA`에 설정하십시오.
 
 <ShellCommand prompt="devkit">
+cam -l
+cam -c "$CAMERA" --list-controls
 gst-inspect-1.0 libcamerasrc
-cam -c 1 --list-controls
-GST_DEBUG=2 gst-launch-1.0 -e libcamerasrc ae-enable=false exposure-time=5000 ! \
+GST_DEBUG=2 gst-launch-1.0 -e libcamerasrc camera-name="$CAMERA" ae-enable=false exposure-time=5000 ! \
   'video/x-raw,format=NV12,width=1920,height=1080,framerate=30/1' ! \
   identity eos-after=30 ! fakesink
 </ShellCommand>

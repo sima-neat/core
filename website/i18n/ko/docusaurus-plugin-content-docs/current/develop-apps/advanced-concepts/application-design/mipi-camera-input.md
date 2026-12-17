@@ -75,13 +75,13 @@ gst-launch-1.0 -e libcamerasrc ! \
 
 `videoconvert`와 `jpegenc`은 일회성 디버그 검사에 적합합니다. 처리량이 중요한 경우 모델 파이프라인에서 제외하십시오.
 
-노출, 게인 또는 화이트 밸런스를 고정하려면 카메라가 지원하는 제어와 그 범위를 나열하십시오.
+노출, 게인 또는 화이트 밸런스를 고정하려면 카메라가 지원하는 제어와 그 범위를 나열하십시오. `CAMERA`에는 `cam -l`이 보여 주는 카메라 ID 중 `camera_name`에 전달하는 ID를 설정합니다.
 
 <ShellCommand prompt="devkit">
-cam -c 1 --list-controls
+cam -c "$CAMERA" --list-controls
 </ShellCommand>
 
-그런 다음 [CameraInput 카메라 제어](/reference/nodes/camera-input#camera-controls)에 설명된 대로 `CameraInputOptions`에서 설정하십시오. 설정하지 않은 필드는 아무 설정도 추가하지 않으며, 해당 제어의 동작은 선택한 자동 모드와 카메라가 결정합니다.
+그런 다음 [CameraInput 카메라 제어](/reference/nodes/camera-input#camera-controls)에 설명된 대로 `CameraInputOptions`에서 설정하십시오. 제어는 그래프가 시작될 때 적용되며, 그래프가 실행되는 동안 Neat는 이를 변경하거나 다시 읽을 수 없습니다.
 
 ## 원시 MLA 연기 그래프를 생성합니다.
 

@@ -75,13 +75,13 @@ gst-launch-1.0 -e libcamerasrc ! \
 
 `videoconvert` and `jpegenc` are fine for this one-off debug check. Keep them out of the model pipeline when throughput matters.
 
-If you plan to fix exposure, gain or white balance, list the controls the camera supports and their ranges:
+If you plan to fix exposure, gain or white balance, list the controls the camera supports and their ranges. Set `CAMERA` to the camera ID from `cam -l`, the same one you pass as `camera_name`:
 
 <ShellCommand prompt="devkit">
-cam -c 1 --list-controls
+cam -c "$CAMERA" --list-controls
 </ShellCommand>
 
-Then set them in `CameraInputOptions` as described in [CameraInput camera controls](/reference/nodes/camera-input#camera-controls). An unset field adds no setting; the automatic modes you select and the camera decide how that control behaves.
+Then set them in `CameraInputOptions` as described in [CameraInput camera controls](/reference/nodes/camera-input#camera-controls). The controls apply when the graph starts; Neat cannot change them or read them back while the graph runs.
 
 ## Build a raw MLA smoke graph
 
