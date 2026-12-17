@@ -19,7 +19,7 @@ Before debugging individual elements, check the same minimal Input → Output gr
 
 ### Check the graph with an input {#step-validate-graph}
 
-This linear graph starts with an application-fed `Input()` node, so the check needs a representative frame. Use validation without an input for a source graph that supplies its own frames.
+This linear graph starts with an application-fed `Input()` node, so the check needs a representative frame. Use validation without an input for a source that can preroll while paused. For a live source, call `build()` and check for a frame with a bounded `pull()` instead.
 
 **C++:** Before building the run, call `graph.validate(ValidateOptions{}, rgb)`. Validation with a frame checks caps and preroll only for a non-live input, so the example sets `is_live = false`. With the default live input it times out with `runtime.pull`, even for a working graph. An empty `error_code` means validation succeeded. If the code is nonempty, the example prints the report's `repro_note` and exits before building or measuring the run.
 
@@ -115,7 +115,7 @@ the migration from the previous coarse runtime and build codes.
 #include "pipeline/NeatError.h"
 
 try {
-  auto run = graph.build(input);  // checks the graph with input; keeps no output
+  auto run = graph.build(input);  // may check the graph with input; keeps no output
   if (!run.push(input)) {
     // Not accepted: report run.last_error() and stop.
     return;

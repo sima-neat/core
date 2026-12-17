@@ -19,7 +19,7 @@
 
 ### 入力を使ってグラフを確認する {#step-validate-graph}
 
-この直線型のグラフは、アプリケーションからデータを受け取る `Input()` ノードで始まるため、確認には代表的なフレームが必要です。入力を渡さない検証は、ソースがフレームを供給するグラフに使います。
+この直線型のグラフは、アプリケーションからデータを受け取る `Input()` ノードで始まるため、確認には代表的なフレームが必要です。入力を渡さない検証は、一時停止中にプリロールできるソースに使います。ライブソースの場合は、代わりに `build()` を呼び出し、待ち時間を区切った `pull()` でフレームが届くことを確認します。
 
 **C++:** 実行ハンドルを作成する前に、`graph.validate(ValidateOptions{}, rgb)` を呼び出します。フレームを渡す検証で caps とプリロールを確認できるのは非ライブ入力の場合だけなので、例では `is_live = false` を設定します。既定のライブ入力では、正常なグラフでも `runtime.pull` でタイムアウトします。`error_code` が空なら検証は成功です。空でなければ、レポートの `repro_note` を出力し、実行ハンドルの作成や計測を行わずに終了します。
 
@@ -114,7 +114,7 @@ measure_text_size=...
 #include "pipeline/NeatError.h"
 
 try {
-  auto run = graph.build(input);  // checks the graph with input; keeps no output
+  auto run = graph.build(input);  // may check the graph with input; keeps no output
   if (!run.push(input)) {
     // Not accepted: report run.last_error() and stop.
     return;

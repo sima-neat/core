@@ -19,7 +19,7 @@
 
 ### 使用輸入檢查圖 {#step-validate-graph}
 
-這個線性圖以 `Input()` 節點接收應用程式提供的資料，因此檢查時需要一個具代表性的影格。不帶輸入的驗證適用於由來源自行提供影格的圖。
+這個線性圖以 `Input()` 節點接收應用程式提供的資料，因此檢查時需要一個具代表性的影格。不帶輸入的驗證適用於能在暫停狀態下完成預滾（preroll）的來源。若是即時來源，請改為呼叫 `build()`，並以設有逾時的 `pull()` 確認是否收到影格。
 
 **C++:** 建立執行物件前，先呼叫 `graph.validate(ValidateOptions{}, rgb)`。傳入影格的驗證只會對非即時輸入檢查 caps 與預滾（preroll），因此範例設定 `is_live = false`。若使用預設的即時輸入，即使圖正常也會以 `runtime.pull` 逾時。`error_code` 為空表示驗證成功。如果錯誤代碼不為空，範例會輸出報告中的 `repro_note` 並結束，不會建立執行物件或進行量測。
 
@@ -115,7 +115,7 @@ measure_text_size=...
 #include "pipeline/NeatError.h"
 
 try {
-  auto run = graph.build(input);  // checks the graph with input; keeps no output
+  auto run = graph.build(input);  // may check the graph with input; keeps no output
   if (!run.push(input)) {
     // Not accepted: report run.last_error() and stop.
     return;

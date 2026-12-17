@@ -19,7 +19,7 @@
 
 ### 입력으로 그래프 확인하기 {#step-validate-graph}
 
-이 선형 그래프는 애플리케이션이 데이터를 공급하는 `Input()` 노드로 시작하므로, 확인하려면 대표 프레임이 필요합니다. 입력을 전달하지 않는 검증은 소스가 자체적으로 프레임을 공급하는 그래프에 사용합니다.
+이 선형 그래프는 애플리케이션이 데이터를 공급하는 `Input()` 노드로 시작하므로, 확인하려면 대표 프레임이 필요합니다. 입력을 전달하지 않는 검증은 일시 정지 상태에서 프리롤할 수 있는 소스에 사용합니다. 라이브 소스라면 대신 `build()`를 호출하고, 대기 시간을 제한한 `pull()`로 프레임이 도착하는지 확인합니다.
 
 **C++:** 실행 핸들을 만들기 전에 `graph.validate(ValidateOptions{}, rgb)`를 호출합니다. 프레임을 전달하는 검증은 라이브가 아닌 입력에서만 캡스(caps)와 프리롤을 확인하므로, 예제는 `is_live = false`를 설정합니다. 기본값인 라이브 입력에서는 정상적인 그래프도 `runtime.pull`로 시간 초과됩니다. `error_code`가 비어 있으면 검증에 성공한 것입니다. 비어 있지 않으면 보고서의 `repro_note`를 출력하고, 실행 핸들을 만들거나 측정하지 않고 종료합니다.
 
@@ -114,7 +114,7 @@ measure_text_size=...
 #include "pipeline/NeatError.h"
 
 try {
-  auto run = graph.build(input);  // checks the graph with input; keeps no output
+  auto run = graph.build(input);  // may check the graph with input; keeps no output
   if (!run.push(input)) {
     // Not accepted: report run.last_error() and stop.
     return;
