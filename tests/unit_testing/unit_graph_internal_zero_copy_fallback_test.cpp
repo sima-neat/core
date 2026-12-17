@@ -34,12 +34,12 @@
 #include <simaai/scheduler/client/frame_layout.h>
 
 #include <algorithm>
-#include <barrier>
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <latch>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -1325,7 +1325,7 @@ void require_concurrent_loans_grow_limit_to_largest_arity() {
         std::make_shared<pipeline_internal::HolderLoanGate>(stream_opt.holder_loan_credits);
     Sample two = make_device_sample_with_holders(2, 1);
     Sample three = make_device_sample_with_holders(3, 2);
-    std::barrier start(2);
+    std::latch start(2);
     bool loaned_two = false;
     std::thread other([&] {
       start.arrive_and_wait();
@@ -1372,7 +1372,7 @@ void require_concurrent_output_pulls_grow_limit_to_largest_arity() {
         core->graph_execution().sinks.at(0)->try_push({make_device_sample_with_holders(2, 1)}) &&
             core->graph_execution().sinks.at(1)->try_push({make_device_sample_with_holders(3, 2)}),
         "fixture could not queue the samples");
-    std::barrier start(2);
+    std::latch start(2);
     Sample two;
     Sample three;
     PullStatus two_status = PullStatus::Error;
