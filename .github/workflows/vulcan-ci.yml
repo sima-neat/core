@@ -2014,21 +2014,27 @@ jobs:
           TEST_DIR="$(dirname "${CTEST_FILES[0]}")"
           echo "Using test directory: ${TEST_DIR}"
           printf '%s\n' "${TEST_DIR}" > _work/test_dir.txt
-          LIBRARY="$(ldd "${TEST_DIR}/unit_builder_test" | awk '/libsima_neat/ {print $3}')"
+          # unit_builder_test uses Core headers only and does not link the library; ask a test that does.
+          PROBE="${TEST_DIR}/graph_validate_report_regression_test"
+          RESOLVED="$({ ldd "${PROBE}" 2>&1 || true; } | awk '$1 ~ /^libsima_neat\.so/')"
+          LIBRARY="$(awk '{print $3}' <<<"${RESOLVED}")"
           if [[ ! -f "${LIBRARY}" ]]; then
-            echo "unit_builder_test does not resolve an installed libsima_neat.so; check the installation above." >&2
+            echo "ldd ${PROBE} gives no installed libsima_neat.so (${RESOLVED:-no libsima_neat line}); check the installation above." >&2
             exit 1
           fi
+          echo "Installed library: ${RESOLVED}"
           case "${BUILD_MODE}" in
             asan-ubsan) present=(__asan_init __ubsan_handle_) absent=(__tsan_init) ;;
             tsan) present=(__tsan_init) absent=(__asan_init __ubsan_handle_) ;;
           esac
-          for file in "${LIBRARY}" "${TEST_DIR}/unit_builder_test" "${TEST_DIR}/graph_validate_report_regression_test"; do
+          for file in "${LIBRARY}" "${TEST_DIR}/unit_builder_test" "${PROBE}"; do
+            # Sanitizer entry points the file imports or defines (dynamic symbols, not any byte string).
+            symbols="$(readelf --dyn-syms -W "${file}" | awk '{print $8}')"
             for symbol in "${present[@]}"; do
-              grep -qa "${symbol}" "${file}" || { echo "${file}: no ${symbol}; this is not a ${BUILD_MODE} build." >&2; exit 1; }
+              grep -q "^${symbol}" <<<"${symbols}" || { echo "${file}: no ${symbol}; this is not a ${BUILD_MODE} build." >&2; exit 1; }
             done
             for symbol in "${absent[@]}"; do
-              ! grep -qa "${symbol}" "${file}" || { echo "${file}: carries ${symbol}; this is not a ${BUILD_MODE} build." >&2; exit 1; }
+              ! grep -q "^${symbol}" <<<"${symbols}" || { echo "${file}: carries ${symbol}; this is not a ${BUILD_MODE} build." >&2; exit 1; }
             done
             echo "${file}: ${BUILD_MODE} instrumentation present"
           done

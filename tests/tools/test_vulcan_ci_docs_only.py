@@ -334,9 +334,11 @@ class SanitizerLaneTests(unittest.TestCase):
         step = sanitizer_step("Locate installed tests and check instrumentation")
         markers = {"asan-ubsan": "__asan_init __ubsan_handle_add_overflow", "tsan": "__tsan_init"}
         for mode in ("asan-ubsan", "tsan"):
-            for built, accepted in (("asan-ubsan", mode == "asan-ubsan"), ("tsan", mode == "tsan"),
-                                    ("asan-only", False)):
-                with self.subTest(mode=mode, built=built), tempfile.TemporaryDirectory() as temporary:
+            for built, linked, accepted in (("asan-ubsan", True, mode == "asan-ubsan"),
+                                            ("tsan", True, mode == "tsan"),
+                                            ("asan-only", True, False), (mode, False, False)):
+                with self.subTest(mode=mode, built=built, linked=linked), \
+                        tempfile.TemporaryDirectory() as temporary:
                     root = Path(temporary)
                     tests = root / "sima-neat-extras/lib/sima-neat/tests"
                     tests.mkdir(parents=True)
@@ -346,15 +348,26 @@ class SanitizerLaneTests(unittest.TestCase):
                     library.parent.mkdir(parents=True)
                     for path in (library, tests / "unit_builder_test",
                                  tests / "graph_validate_report_regression_test"):
-                        path.write_text(f"ELF {content}\n")
-                    stub(root / "bin/ldd", f'echo "libsima_neat.so.8 => {library} (0x0)"\n')
+                        path.write_text(f"{content}\n")
+                    # As in the real packages: unit_builder_test uses Core headers only and does not
+                    # link libsima_neat; the regression test does.
+                    resolved = f"{library} (0x0)" if linked else "not found"
+                    stub(root / "bin/ldd", 'echo "\tlibc.so.6 => /lib/libc.so.6 (0x0)"\n'
+                         f'[[ "$1" != */graph_validate_report_regression_test ]] || '
+                         f'echo "\tlibsima_neat.so.8 => {resolved}"\n')
+                    # readelf --dyn-syms -W: the symbol name is the eighth field.
+                    stub(root / "bin/readelf", 'for s in $(cat "${@: -1}"); do '
+                         'echo "  1: 0 0 NOTYPE GLOBAL DEFAULT UND $s"; done\n')
                     (root / "_work").mkdir()
                     result = run_step(step, root, {"BUILD_MODE": mode, "GITHUB_WORKSPACE": str(root)})
                     self.assertEqual(result.returncode == 0, accepted, result.stdout + result.stderr)
                     if accepted:
                         self.assertEqual((root / "_work/test_dir.txt").read_text().strip(), str(tests))
-                    else:
+                    elif linked:
                         self.assertIn(f"this is not a {mode} build", result.stderr)
+                    else:
+                        self.assertIn(f"{tests}/graph_validate_report_regression_test", result.stderr)
+                        self.assertIn("libsima_neat.so.8 => not found", result.stderr)
 
 
 if __name__ == "__main__":
