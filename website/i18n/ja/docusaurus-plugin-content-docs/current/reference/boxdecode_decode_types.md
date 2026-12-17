@@ -77,7 +77,7 @@ opt.top_k = 100;
 
 ボックスの行 `i` とマスク平面 `i` は同じ検出を表します。前処理メタデータがある場合、ボックス座標は元画像のピクセル単位です。YOLO のマスクは、ボックスや元画像ではなく、パディングを含むモデルキャンバス全体を覆うグリッドです。値は前景の強度 (0–255) です。Segment Anything のマスクは最初から元画像サイズなので、変換は不要です。
 
-マスクを元画像に重ねるには、同じフレームの前処理変換を使います。出力が 1 つのセグメンテーション `Model` では `outputs[0].semantic.preprocess` に入っています。グラフでは、デコードするパック済み出力テンソルの `semantic.preprocess` を読み取ります。出力が複数ある場合は、各結果に対応するテンソルを使います。ここには元画像サイズ、モデルキャンバス上の配置、モデル座標から元画像座標へのアフィン変換が含まれます。各軸のキャンバスは、配置されたコンテンツとそのパディングの合計です。`scaled_*`（`scaled_*` が 0 の場合は `resized_*`）に `pad_*` を加えます。Crop では、キャンバスは `resized_*` です。メタデータが存在しないか不完全な場合は、そのフレームを前処理したときに保存した変換を使い、サイズだけから推測しないでください。Preproc は配置とアフィン変換を一緒に公開します。`affine_*` フィールドを書き込まない生成元では、これらは恒等変換として読み取られます。恒等アフィン変換が変換として扱われるのは、配置がそれを裏付ける場合、つまりソース（選択した ROI、またはフレーム全体）が拡大縮小されずにキャンバス上の同じ位置にある場合だけです。各軸で切り取るのが 1 ピクセル以下の Crop では、恒等変換のままです。例では、これらの規則に反するメタデータを拒否します。
+マスクを元画像に重ねるには、同じフレームの前処理変換を使います。出力が 1 つのセグメンテーション `Model` では `outputs[0].semantic.preprocess` に入っています。グラフでは、デコードするパック済み出力テンソルの `semantic.preprocess` を読み取ります。出力が複数ある場合は、各結果に対応するテンソルを使います。ここには元画像サイズ、モデルキャンバス上の配置、モデル座標から元画像座標へのアフィン変換が含まれます。各軸のキャンバスは、配置されたコンテンツとそのパディングの合計です。`scaled_*`（`scaled_*` が 0 の場合は `resized_*`）に `pad_*` を加えます。Crop では、キャンバスは `resized_*` です。メタデータが存在しないか不完全な場合は、そのフレームを前処理したときに保存した変換を使い、サイズだけから推測しないでください。Preproc は配置とアフィン変換を一緒に公開します。`affine_*` フィールドを書き込まない生成元では、これらは恒等変換として読み取られます。恒等アフィン変換が変換として扱われるのは、配置がそれを裏付ける場合、つまりソース（選択した ROI、またはフレーム全体）が拡大縮小されずにキャンバス上の同じ位置にある場合だけです。各軸で切り取るのが 1 ピクセル以下の Crop では、恒等変換のままです。例では、これらの規則に反するメタデータを拒否します。この 1 ピクセルの Crop も拒否するため、その場合は保存した変換を使ってください。
 
 ```python
 import cv2
@@ -95,16 +95,16 @@ if n:
     content_h = p.scaled_height or p.resized_height
     canvas_w = content_w + p.pad_left + p.pad_right
     canvas_h = content_h + p.pad_top + p.pad_bottom
-    placed, tolerance = (p.pad_left, p.pad_top, content_w, content_h), 0
+    placed = (p.pad_left, p.pad_top, content_w, content_h)
     if p.resize_mode.lower() == "crop":
         canvas_w, canvas_h = p.resized_width, p.resized_height
-        placed, tolerance = (0, 0, canvas_w, canvas_h), 1
+        placed = (0, 0, canvas_w, canvas_h)
     rois = [(r.x, r.y, r.width, r.height) for r in p.rois]
     source = rois[0] if len(rois) == 1 else (0, 0, p.original_width, p.original_height)
     identity = (p.affine_m00, p.affine_m01, p.affine_m02,
                 p.affine_m10, p.affine_m11, p.affine_m12) == (1, 0, 0, 0, 1, 0)
-    if min(canvas_w, canvas_h, p.affine_m00, p.affine_m11) <= 0 or (identity and max(
-            abs(a - b) for a, b in zip(placed, source)) > tolerance):
+    if min(canvas_w, canvas_h, p.affine_m00, p.affine_m11) <= 0 or (
+            identity and placed != source):
         raise ValueError("Use the preprocessing transform saved for this frame")
     mask = seg.masks.to_numpy(copy=False)[0]
     sx = p.affine_m00 * canvas_w / cols
