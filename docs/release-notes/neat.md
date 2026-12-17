@@ -21,8 +21,6 @@ Release notes for the SiMa.ai Neat Library.
 - Invalid inference terminal selectors, preprocessing settings (including model-managed `Preproc` output dtype), and options of the video groups `RtspEncodedInput`, `RtspDecodedInput`, `HttpMjpegDecodedInput` and `VideoSender` and of the factories `SimaEncode`, `RTSPInput`, `HttpSource` and `MultipartJpegDemux` now raise `NeatError` at the original validation points. `normalize_multipart_header_capture()` still throws `std::invalid_argument`. `Graph::load` refuses a saved `VideoSender` with odd dimensions with `io.parse`. Replace Python `RuntimeError`-only and `ValueError`-only catches with `pyneat.NeatError` and branch on `error_code`. In C++, catch `NeatError` rather than `std::invalid_argument` for these failures and read `report().error_code`. See the [Error code catalog](/reference/error-codes).
 - The C++ and Python default for `queue_depth` is now `-1`. Leave it unset for preset behavior. An explicit 4 now gives 4 instead of 2 for `Realtime`, 8 for `Reliable` or 1 for synchronous runs. With the depth unset, asynchronous graphs with branches or named inputs or outputs use a shared limit on device-backed samples held across all outputs of 4 for `Realtime` (was 6), 6 for `Balanced` and 10 for `Reliable` (was 6). Simple unnamed linear graphs keep their segment-local window.
 - PyNeat now copies tensor metadata when you read `Sample.tensor` or `Sample.tensors`. After editing metadata, assign the tensor or list back to the sample. The tensor data remains shared.
-- The storage and mapping of an `OutputMemory::Owned` pull can now be shorter than the producer's buffer (see [Owned outputs](#v070-owned-outputs)). Read through the tensor views rather than relying on the producer's buffer size.
-- Tensor caps whose `format` names a data type, such as `INT16`, `FP64` or `EVXX_BF16`, now give a tensor of that type, for example from `from_gst_sample`, instead of `UInt8` bytes; `data_type` newly accepts `EVXX_BF16`, `EVXX_FP32`, `EVXX_FP64` and `EVXX_FLOAT64` and reads its other names as before. When both fields are set, `data_type` wins, and unknown names still give bytes.
 - JSON exports now reject indentation above 1024 with `misconfig.option_out_of_range`. Larger values could previously corrupt the JSON or crash the process. A measured Run export now lists each plugin once under its node, so totals calculated from these rows can change.
 
 ### Graph output names {#v070-graph-outputs}
@@ -33,10 +31,6 @@ Release notes for the SiMa.ai Neat Library.
 ### Output placement {#v070-output-placement}
 
 - Set `OutputOptions::placement` to `OutputPlacement::DSP` to allocate a tensor output in DSP-accessible memory (CMA on Modalix). `Model::RouteOptions::output` also configures buffering, dropping, and clock sync.
-
-### Owned outputs {#v070-owned-outputs}
-
-- An `OutputMemory::Owned` pull copies the byte range of each numerical tensor view instead of the producer's whole buffer. Offsets and the padding inside a strided view are kept, and the gaps between merged view ranges are zero. Images, encoded data, byte streams, tiled or opaque layouts and other non-numerical outputs still keep every byte.
 
 ### USB cameras {#v070-usb-cameras}
 

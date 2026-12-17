@@ -21,8 +21,6 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - 잘못된 추론 종료 단계 선택, 전처리 설정(모델 관리형 `Preproc`의 출력 데이터 유형 포함), 비디오 그룹 `RtspEncodedInput`, `RtspDecodedInput`, `HttpMjpegDecodedInput`, `VideoSender`와 팩터리 `SimaEncode`, `RTSPInput`, `HttpSource`, `MultipartJpegDemux`의 옵션은 이제 기존 검증 시점에 `NeatError`를 발생시킵니다. `normalize_multipart_header_capture()`는 여전히 `std::invalid_argument`를 발생시킵니다. `Graph::load`는 크기가 홀수인 저장된 `VideoSender`를 `io.parse`로 거부합니다. Python에서 `RuntimeError` 또는 `ValueError`만 잡는 코드를 `pyneat.NeatError`로 바꾸고 `error_code`에 따라 분기하십시오. C++에서는 이러한 오류를 `std::invalid_argument` 대신 `NeatError`로 잡고 `report().error_code`를 읽으십시오. [오류 코드 카탈로그](/reference/error-codes)를 참조하십시오.
 - C++ 및 Python의 `queue_depth` 기본값이 `-1`로 바뀌었습니다. 프리셋을 따르려면 설정하지 마세요. 4를 명시하면 `Realtime`의 2, `Reliable`의 8, 동기 실행의 1 대신 모두 4를 사용합니다. 깊이를 설정하지 않은 경우 분기 또는 이름이 지정된 입력이나 출력이 있는 비동기 그래프는 모든 출력이 공유하는 장치 기반 샘플 한도로 `Realtime` 4개(이전 6개), `Balanced` 6개, `Reliable` 10개(이전 6개)를 사용합니다. 이름 없는 단순 선형 그래프는 세그먼트별 한도를 유지합니다.
 - 이제 PyNeat에서 `Sample.tensor` 또는 `Sample.tensors`를 읽으면 텐서 메타데이터가 복사됩니다. 메타데이터를 수정한 후 텐서 또는 목록을 샘플에 다시 할당하세요. 텐서 데이터는 계속 공유됩니다.
-- 이제 `OutputMemory::Owned` pull의 스토리지와 매핑이 생산자 버퍼보다 짧을 수 있습니다([소유 출력](#v070-owned-outputs) 참조). 생산자 버퍼 크기에 의존하지 말고 텐서 뷰를 통해 읽으세요.
-- `format`이 `INT16`, `FP64`, `EVXX_BF16`처럼 데이터 타입을 지정하는 텐서 caps는 이제 `UInt8` 바이트 대신 해당 타입의 텐서를 만듭니다(예: `from_gst_sample`의 결과). `data_type`은 이제 `EVXX_BF16`, `EVXX_FP32`, `EVXX_FP64`, `EVXX_FLOAT64`도 받으며 그 밖의 이름은 이전과 같이 읽습니다. 두 필드가 모두 있으면 `data_type`이 우선하고, 알 수 없는 이름은 계속 바이트로 읽습니다.
 - JSON을 내보낼 때 들여쓰기가 1024를 초과하면 이제 `misconfig.option_out_of_range` 오류가 발생합니다. 이전에는 JSON이 손상되거나 프로세스가 중단될 수 있었습니다. 측정한 Run을 내보내면 각 플러그인이 해당 노드 아래에 한 번만 표시되므로 이 행들의 합계가 달라질 수 있습니다.
 
 ### 그래프 출력 이름 {#v070-graph-outputs}
@@ -33,10 +31,6 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 ### 출력 배치 {#v070-output-placement}
 
 - 텐서 출력을 DSP에서 접근할 수 있는 메모리(Modalix에서는 CMA)에 할당하려면 `OutputOptions::placement`를 `OutputPlacement::DSP`로 설정하세요. `Model::RouteOptions::output`으로 버퍼링, 프레임 삭제, 클록 동기화도 설정할 수 있습니다.
-
-### 소유 출력 {#v070-owned-outputs}
-
-- `OutputMemory::Owned` pull은 생산자 버퍼 전체 대신 각 수치 텐서 뷰의 바이트 범위를 복사합니다. 오프셋과 스트라이드 뷰 내부의 패딩은 유지되며, 병합된 뷰 범위 사이의 빈 공간은 0으로 채워집니다. 이미지, 인코딩된 데이터, 바이트 스트림, 타일 또는 불투명 레이아웃 및 기타 비수치 출력은 계속 모든 바이트를 유지합니다.
 
 ### USB 카메라 {#v070-usb-cameras}
 
