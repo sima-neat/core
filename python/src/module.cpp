@@ -97,6 +97,7 @@
 #include "pipeline/Tensor.h"
 #include "pipeline/TensorCore.h"
 #include "pipeline/internal/ErrorUtil.h"
+#include "pipeline/internal/JsonIndent.h"
 #include "pipeline/internal/TensorMath.h"
 #include "pipeline/internal/TensorUtil.h"
 #include "pipeline/FormatSpec.h"
@@ -1499,6 +1500,10 @@ template <typename... Args> nb::tuple pull_status(Run& run, Args... args) {
 
 constexpr char pull_status_doc[] =
     "Return (PullStatus, Sample, PullError); the sample is populated on Ok.";
+
+void validate_run_export_options(const RunExportOptions& options) {
+  simaai::neat::pipeline_internal::validate_json_indent(options.indent, "RunExportOptions.indent");
+}
 
 } // namespace
 
@@ -3189,6 +3194,7 @@ NB_MODULE(_pyneat_core, m) {
       .def(
           "json",
           [](const Run& run, const RunExportOptions& options) {
+            validate_run_export_options(options);
             std::string err;
             const std::string body = simaai::neat::run_to_json(run, options, &err);
             if (body.empty()) {
@@ -3200,6 +3206,7 @@ NB_MODULE(_pyneat_core, m) {
       .def(
           "json",
           [](const Run& run, const MeasureReport& report, const RunExportOptions& options) {
+            validate_run_export_options(options);
             std::string err;
             const std::string body = simaai::neat::run_to_json(run, report, options, &err);
             if (body.empty()) {
@@ -3211,6 +3218,7 @@ NB_MODULE(_pyneat_core, m) {
       .def(
           "save_json",
           [](const Run& run, const std::string& path, const RunExportOptions& options) {
+            validate_run_export_options(options);
             std::string err;
             if (!simaai::neat::save_run_json(run, path, options, &err)) {
               throw std::runtime_error(err.empty() ? "save_run_json failed" : err);
@@ -3221,6 +3229,7 @@ NB_MODULE(_pyneat_core, m) {
           "save_json",
           [](const Run& run, const MeasureReport& report, const std::string& path,
              const RunExportOptions& options) {
+            validate_run_export_options(options);
             std::string err;
             if (!simaai::neat::save_run_json(run, report, path, options, &err)) {
               throw std::runtime_error(err.empty() ? "save_run_json failed" : err);
@@ -3230,6 +3239,7 @@ NB_MODULE(_pyneat_core, m) {
       .def(
           "graph_run_json",
           [](const Run& run, const GraphRunExportOptions& options) {
+            validate_run_export_options(options);
             std::string err;
             const std::string body = simaai::neat::graph_run_to_json(run, options, &err);
             if (body.empty()) {
@@ -3241,6 +3251,7 @@ NB_MODULE(_pyneat_core, m) {
       .def(
           "graph_run_json",
           [](const Run& run, const MeasureReport& report, const GraphRunExportOptions& options) {
+            validate_run_export_options(options);
             std::string err;
             const std::string body = simaai::neat::graph_run_to_json(run, report, options, &err);
             if (body.empty()) {
@@ -3252,6 +3263,7 @@ NB_MODULE(_pyneat_core, m) {
       .def(
           "save_graph_run_json",
           [](const Run& run, const std::string& path, const GraphRunExportOptions& options) {
+            validate_run_export_options(options);
             std::string err;
             if (!simaai::neat::save_graph_run_json(run, path, options, &err)) {
               throw std::runtime_error(err.empty() ? "save_graph_run_json failed" : err);
@@ -3262,6 +3274,7 @@ NB_MODULE(_pyneat_core, m) {
           "save_graph_run_json",
           [](const Run& run, const MeasureReport& report, const std::string& path,
              const GraphRunExportOptions& options) {
+            validate_run_export_options(options);
             std::string err;
             if (!simaai::neat::save_graph_run_json(run, report, path, options, &err)) {
               throw std::runtime_error(err.empty() ? "save_graph_run_json failed" : err);
@@ -3274,6 +3287,7 @@ NB_MODULE(_pyneat_core, m) {
   m.def(
       "run_to_json",
       [](const Run& run, const RunExportOptions& options) {
+        validate_run_export_options(options);
         std::string err;
         const std::string body = simaai::neat::run_to_json(run, options, &err);
         if (body.empty()) {
@@ -3286,6 +3300,7 @@ NB_MODULE(_pyneat_core, m) {
   m.def(
       "run_to_json",
       [](const Run& run, const MeasureReport& report, const RunExportOptions& options) {
+        validate_run_export_options(options);
         std::string err;
         const std::string body = simaai::neat::run_to_json(run, report, options, &err);
         if (body.empty()) {
@@ -3298,6 +3313,7 @@ NB_MODULE(_pyneat_core, m) {
   m.def(
       "save_run_json",
       [](const Run& run, const std::string& path, const RunExportOptions& options) {
+        validate_run_export_options(options);
         std::string err;
         if (!simaai::neat::save_run_json(run, path, options, &err)) {
           throw std::runtime_error(err.empty() ? "save_run_json failed" : err);
@@ -3309,6 +3325,7 @@ NB_MODULE(_pyneat_core, m) {
       "save_run_json",
       [](const Run& run, const MeasureReport& report, const std::string& path,
          const RunExportOptions& options) {
+        validate_run_export_options(options);
         std::string err;
         if (!simaai::neat::save_run_json(run, report, path, options, &err)) {
           throw std::runtime_error(err.empty() ? "save_run_json failed" : err);
@@ -3319,6 +3336,7 @@ NB_MODULE(_pyneat_core, m) {
   m.def(
       "graph_run_to_json",
       [](const Run& run, const GraphRunExportOptions& options) {
+        validate_run_export_options(options);
         std::string err;
         const std::string body = simaai::neat::graph_run_to_json(run, options, &err);
         if (body.empty()) {
@@ -3331,6 +3349,7 @@ NB_MODULE(_pyneat_core, m) {
   m.def(
       "graph_run_to_json",
       [](const Run& run, const MeasureReport& report, const GraphRunExportOptions& options) {
+        validate_run_export_options(options);
         std::string err;
         const std::string body = simaai::neat::graph_run_to_json(run, report, options, &err);
         if (body.empty()) {
@@ -3343,6 +3362,7 @@ NB_MODULE(_pyneat_core, m) {
   m.def(
       "save_graph_run_json",
       [](const Run& run, const std::string& path, const GraphRunExportOptions& options) {
+        validate_run_export_options(options);
         std::string err;
         if (!simaai::neat::save_graph_run_json(run, path, options, &err)) {
           throw std::runtime_error(err.empty() ? "save_graph_run_json failed" : err);
@@ -3354,6 +3374,7 @@ NB_MODULE(_pyneat_core, m) {
       "save_graph_run_json",
       [](const Run& run, const MeasureReport& report, const std::string& path,
          const GraphRunExportOptions& options) {
+        validate_run_export_options(options);
         std::string err;
         if (!simaai::neat::save_graph_run_json(run, report, path, options, &err)) {
           throw std::runtime_error(err.empty() ? "save_graph_run_json failed" : err);

@@ -1,4 +1,5 @@
 #include "pipeline/internal/UxLogging.h"
+#include "pipeline/internal/EnvUtil.h"
 
 #include <algorithm>
 #include <cctype>
@@ -289,20 +290,20 @@ void restore_saved_runtime_env_locked() {
 void sync_runtime_env_locked() {
   if (g_runtime_verbose_leases.empty()) {
     restore_saved_runtime_env_locked();
-    return;
-  }
-
-  const VerboseOptions merged = aggregate_runtime_verbose_options_locked();
-  const int level = runtime_env_level(merged);
-  const std::string level_text = std::to_string(level);
-  ::setenv("SIMA_NEAT_VERBOSE_LEVEL", level_text.c_str(), 1);
-
-  const std::string topics_csv = join_topics_csv(verbose_topics(merged));
-  if (topics_csv.empty()) {
-    ::unsetenv("SIMA_NEAT_VERBOSE_TOPICS");
   } else {
-    ::setenv("SIMA_NEAT_VERBOSE_TOPICS", topics_csv.c_str(), 1);
+    const VerboseOptions merged = aggregate_runtime_verbose_options_locked();
+    const int level = runtime_env_level(merged);
+    const std::string level_text = std::to_string(level);
+    ::setenv("SIMA_NEAT_VERBOSE_LEVEL", level_text.c_str(), 1);
+
+    const std::string topics_csv = join_topics_csv(verbose_topics(merged));
+    if (topics_csv.empty()) {
+      ::unsetenv("SIMA_NEAT_VERBOSE_TOPICS");
+    } else {
+      ::setenv("SIMA_NEAT_VERBOSE_TOPICS", topics_csv.c_str(), 1);
+    }
   }
+  pipeline_internal::refresh_inputstream_meta_debug();
 }
 
 class RuntimeVerboseLease {
