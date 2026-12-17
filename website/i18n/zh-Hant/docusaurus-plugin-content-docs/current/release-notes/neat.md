@@ -34,7 +34,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 ### BoxDecode 座標 {#v070-boxdecode}
 
-- 搭配相容的核心時，[BoxDecode](/reference/boxdecode_decode_types#crop-coordinate-mapping) 現在可將 YOLO 姿態與分割及 91 類別多類別 SSD（僅限 Stretch）的單一 ROI 結果對應至來源影像的像素座標。YOLO 遮罩保留在模型網格上。修正：當影格沒有可用的仿射轉換（包括僅含尺寸的中繼資料所帶的預設單位矩陣），或解碼器無法使用該轉換時，BoxDecode 會拒絕未置中的信箱式調整，而不會傳回偏移的結果。現在所有 SSD 設定檔在建置圖時都需要 `ResizeMode::Stretch`。
+- 搭配相容的核心時，[BoxDecode](/reference/boxdecode_decode_types#crop-coordinate-mapping) 現在可將 YOLO 姿態與分割及 91 類別多類別 SSD（僅限 Stretch）的單一 ROI 結果對應至來源影像的像素座標。YOLO 遮罩保留在模型網格上。修正：當影格沒有可用的仿射轉換（包括僅含尺寸的中繼資料所帶的預設單位矩陣），或解碼器無法使用該轉換時，BoxDecode 會拒絕未置中的信箱式調整，而不會傳回偏移的結果。若 ROI 或 Crop 帶有恆等仿射轉換，但其放置位置與之矛盾，也會遭到拒絕。現在所有 SSD 設定檔在建置圖時都需要 `ResizeMode::Stretch`。
 
 ### 棄用項目 {#v070-deprecations}
 
