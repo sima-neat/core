@@ -14,6 +14,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -681,6 +682,16 @@ void check_request_validation(int port) {
         bad_message({{"content", nullptr}}, "messages");
         bad_message({{"content", ""}}, "messages");
         bad_message({{"content", Json::array({{{"type", "text"}, {"text", ""}}})}}, "messages");
+        // An empty final user turn is refused instead of answering the turn before it.
+        for (const Json& empty : {Json(""), Json::array({{{"type", "text"}, {"text", ""}}})}) {
+          const Json empty_turn = {{"role", "user"}, {"content", empty}};
+          auto final_empty = valid;
+          final_empty["messages"].push_back(empty_turn);
+          reject(final_empty.dump(), "empty user message");
+          auto earlier_empty = valid;
+          earlier_empty["messages"].insert(earlier_empty["messages"].begin(), empty_turn);
+          require_text_success(client, route, earlier_empty);
+        }
         bad_message({{"content", 42}}, "content");
         auto bad_part = [&](const Json& part, const char* field) {
           bad_message({{"content", Json::array({part})}}, field);
@@ -1216,6 +1227,12 @@ void check_asr_stream(int port, const fs::path& audio_path) {
       wav + "\r\n--" + boundary + "--\r\n";
   const auto before = audio_uploads();
   const auto content_type = "multipart/form-data; boundary=" + boundary;
+  const auto require_upload_removed = [&] {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (audio_uploads() != before && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    require(audio_uploads() == before, "ASR provider retained the uploaded file");
+  };
   for (const bool reset : {false, true}) {
     const auto capture =
         simaai::neat::test::read_text_stream(port, route, body, [] {}, reset, content_type);
@@ -1227,10 +1244,43 @@ void check_asr_stream(int port, const fs::path& audio_path) {
       require_contains(capture.body, "\"object\":\"audio.transcription.done\"",
                        "ASR stream omitted its terminal object");
     }
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-    while (audio_uploads() != before && std::chrono::steady_clock::now() < deadline)
-      std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    require(audio_uploads() == before, "ASR provider retained the uploaded file");
+    require_upload_removed();
+  }
+
+  // A /stop while the client stays connected ends the stream with one interrupted done object.
+  for (const std::string result : {"transcription", "translation"}) {
+    const std::string stop_route = "/v1/audio/" + result + "s?model=asr&stream=true";
+    std::promise<void> first;
+    auto ready = first.get_future();
+    auto reader = std::async(std::launch::async, [&] {
+      return simaai::neat::test::read_text_stream(
+          port, stop_route, body, [&] { first.set_value(); }, false, content_type);
+    });
+    require(ready.wait_for(simaai::neat::test::kFirstChunkDeadline) == std::future_status::ready,
+            stop_route + ": no audio text before /stop");
+    auto client = make_client(port);
+    const auto stopped =
+        parse_response(client.Post("/stop", R"({"model":"asr"})", "application/json"), "/stop");
+    require(stopped.at("cancelled_streams") == 1, stop_route + ": /stop found no active stream");
+    const auto capture = reader.get();
+    std::vector<Json> events;
+    for (std::size_t start = 0, end = 0;
+         (end = capture.body.find('\n', start)) != std::string::npos; start = end + 1) {
+      const std::string_view line(capture.body.data() + start, end - start);
+      if (line.starts_with("data: {"))
+        events.push_back(Json::parse(line.substr(6)));
+    }
+    const std::string done_object = "audio." + result + ".done";
+    const auto is_done = [&](const Json& event) {
+      return event.value("object", "") == done_object;
+    };
+    require(std::count_if(events.begin(), events.end(), is_done) == 1 && is_done(events.back()) &&
+                events.back().value("finish_reason", "") == "interrupted" &&
+                capture.body.ends_with("data: [DONE]\n\n") &&
+                capture.body.find("data: [DONE]") == capture.body.rfind("data: [DONE]"),
+            stop_route + ": /stop must end the stream with one interrupted " + done_object +
+                " and one [DONE]: " + capture.body);
+    require_upload_removed();
   }
 }
 

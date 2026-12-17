@@ -34,7 +34,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 ### GenAI 伺服器 {#v070-genai-server}
 
-- 伺服器現在會在任何串流開始前檢查要求，並對格式錯誤的 JSON、主體中的原始 NUL 位元組、不是 JSON 物件的主體、不是字串的 `model`、無法使用的 `messages` 或 `prompt`，以及不是 0 到 65535 之間整數的詞元上限傳回 HTTP 400（`null` 上限視為省略）。先前，文字路由與 `/stop` 上格式錯誤的 JSON 會傳回 HTTP 500，在有效主體後含有原始 NUL 的快取要求會照常執行，而 `-5` 或 `"64"` 等上限則會被接受。在 Ollama 相容路由上，`options.num_predict` 的 `-1` 與 `-2`，以及 `"options": null` 仍會被接受，且不會自行設定上限。
+- 伺服器現在會在任何串流開始前檢查要求，並對格式錯誤的 JSON、主體中的原始 NUL 位元組、不是 JSON 物件的主體、不是字串的 `model`、無法使用的 `messages` 或 `prompt`，以及不是 0 到 65535 之間整數的詞元上限傳回 HTTP 400（`null` 上限視為省略）。先前，文字路由與 `/stop` 上格式錯誤的 JSON 會傳回 HTTP 500，在有效主體後含有原始 NUL 的快取要求會照常執行，`-5` 或 `"64"` 等上限會被接受，而以空白使用者訊息結尾的聊天要求仍會得到回答。在 Ollama 相容路由上，`options.num_predict` 的 `-1` 與 `-2`，以及 `"options": null` 仍會被接受，且不會自行設定上限。
 - 用戶端已中斷連線的串流會在下一次寫入失敗時取消，因此下一個要求不再需要等待已遭放棄的回覆。
 - `GenAIServer::stop()` 現在會取消進行中的串流，而不是等待完整回覆。聊天與文字補全串流會以 `request_cancelled` 錯誤事件和 `[DONE]` 結束。音訊串流會以含 `finish_reason: "interrupted"` 的 `audio.transcription.done` 或 `audio.translation.done` 事件和 `[DONE]` 結束；Ollama 相容的 `/api/*` 串流則以含 `"done": true` 與 `"done_reason": "interrupted"` 的最後一行結束。若在暖機期間呼叫 `stop()`，`start()` 會擲回例外，`serve()` 則會在未開始接聽的情況下返回。
 - 若提示未留下回覆空間，Ollama 相容串流會以含 `"done": true` 與 `"code": "context_length_exceeded"` 的最後一行結束。

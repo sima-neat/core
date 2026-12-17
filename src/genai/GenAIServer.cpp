@@ -799,6 +799,11 @@ std::vector<ChatMessage> parse_chat_messages(const nlohmann::json& body) {
 
     if (message.content.empty() && message.images.empty() && message.parts.empty() &&
         message.tool_calls.empty() && !message.tool_call_id.has_value()) {
+      // Dropping an empty final user turn would answer the turn before it instead.
+      if (message.role == "user" && &item == &body.at("messages").back()) {
+        throw std::invalid_argument("Chat request: messages ends with an empty user message; send "
+                                    "text, an image or audio in it");
+      }
       continue;
     }
     messages.push_back(std::move(message));
