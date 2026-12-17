@@ -33,6 +33,7 @@ SiMa.ai Neat Library のリリースノート。
 - Neat CLI はコマンドに対応していないオプションを拒否します。`--offline` と `--json` はステータス確認にのみ使用し、`--yes`（または `-y`）、`--channel`、`--tag`、`--core-only`、`--insight-only` は更新にのみ使用してください。コンポーネント選択オプションは 1 つまで指定できます。
 - JSON のエクスポートでは、1024 を超えるインデントを `misconfig.option_out_of_range` で拒否するようになりました。以前は JSON が壊れたり、プロセスがクラッシュしたりすることがありました。計測した Run のエクスポートでは、各プラグインが所属ノードの下に一度だけ表示されるため、これらの行から計算した合計が変わる場合があります。
 - `DequantOptions(model)` で、モデルのコンパイル済みスケールとゼロポイントを使用する、動作する `Dequant` ノードを構築できるようになりました。C++ では、`DequantOptions` に出力名をキーとする `q_scale_by_output` と `q_zp_by_output` が追加されました。互いに異なる名前の出力を複数持つモデルではこれらに既定値が設定され、出力が 1 つのモデルでは `q_scale` と `q_zp` に既定値が設定されます。PyNeat では、`DequantOptions.q_scale` と `DequantOptions.q_zp` に、数値、出力名をキーとする辞書、またはモデルの値に戻すための `None` を指定できます。数値を指定するとそのパラメーターが全出力で変わり、名前付きの値を指定するとその出力だけが変わります。無効な値、不明な出力名、または同じパラメーターのスカラー値と名前付きの値に矛盾する変更を加えた場合は、コード `misconfig.option_out_of_range` の `NeatError` が発生します。単独の `Dequant` は、上流の量子化メタデータではなく、明示した `q_scale` と `q_zp` の組を使用します。ABI 8 (`libsima_neat.so.8`) で C++ のレイアウトが変わるため、対応するヘッダーとランタイムパッケージを使って C++ アプリケーション、プラグイン、Python バインディングをリビルドしてください。
+- `CameraInputOptions` に 6 つのカメラ制御フィールドが追加され、ABI 8（`libsima_neat.so.8`）でレイアウトが変わります。C++ アプリケーション、プラグイン、Python バインディングを対応するヘッダーで再ビルドしてください。フィールドを名前で代入するコードや、既存のフィールドだけを初期化するコードは、そのままコンパイルできます。
 
 ### Neat CLI のステータス {#v070-cli-status}
 
@@ -64,6 +65,10 @@ SiMa.ai Neat Library のリリースノート。
 ### 所有出力 {#v070-owned-outputs}
 
 - `OutputMemory::Owned` の pull は、生成側のバッファ全体ではなく、各数値テンソルビューのバイト範囲をコピーします。オフセットとストライド付きビュー内部のパディングは保持され、結合されたビュー範囲の間の隙間はゼロになります。画像、エンコード済みデータ、バイトストリーム、タイル化または不透明なレイアウト、その他の数値以外の出力は、引き続きすべてのバイトを保持します。
+
+### MIPI カメラ {#v070-mipi-cameras}
+
+- `CameraInputOptions` と `pyneat.CameraInputOptions` で、`CameraInput` のグラフの開始時に、MIPI カメラへ露出、ゲイン、ホワイトバランスの設定を要求できるようになりました。`auto_exposure`、`auto_white_balance`、`exposure_time_us`、`analogue_gain`、`digital_gain`、`color_gains`（赤、青）を使います。未設定のフィールドは libcamera の動作のままです。グラフの実行中に設定を変更したり読み戻したりすることはできません。手動の値には対応する自動モードを `false` に設定する必要があり、そうでない場合は `misconfig.option_out_of_range` が発生します。[カメラ制御](/reference/nodes/camera-input#camera-controls)を参照してください。
 
 ### USB カメラ {#v070-usb-cameras}
 

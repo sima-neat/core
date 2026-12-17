@@ -33,6 +33,7 @@ SiMa.ai Neat Library 的版本資訊。
 - Neat CLI 會拒絕不適用於該命令的選項。`--offline` 和 `--json` 僅供狀態查詢使用；`--yes`（或 `-y`）、`--channel`、`--tag`、`--core-only` 和 `--insight-only` 僅供更新使用。元件選擇選項最多只能指定一個。
 - 匯出 JSON 時，縮排超過 1024 現在會傳回 `misconfig.option_out_of_range`。先前這可能導致 JSON 損毀或程序當機。匯出 Run 的量測結果時，每個外掛程式現在只會在所屬節點下列出一次，因此這些列的總和可能會改變。
 - `DequantOptions(model)` 現在可建立可正常運作的 `Dequant` 節點，並使用模型已編譯的縮放值與零點。在 C++ 中，`DequantOptions` 新增以輸出名稱為鍵的 `q_scale_by_output` 與 `q_zp_by_output`：具有多個不同名稱輸出的模型會在其中填入預設值，只有一個輸出的模型則會填入 `q_scale` 與 `q_zp`。在 PyNeat 中，`DequantOptions.q_scale` 與 `DequantOptions.q_zp` 可接受數值、以輸出名稱為鍵的字典，或用來還原模型值的 `None`。指定數值會變更所有輸出的對應參數；指定具名值則只會變更該輸出。若值無效、輸出名稱不明，或同一參數的純量與具名值有互相衝突的修改，會引發代碼為 `misconfig.option_out_of_range` 的 `NeatError`。獨立的 `Dequant` 會使用明確設定的 `q_scale` 與 `q_zp`，而非上游的量化中繼資料。ABI 8 (`libsima_neat.so.8`) 的 C++ 配置已變更：請使用相符的標頭與執行階段套件重新建置 C++ 應用程式、外掛程式與 Python 繫結。
+- `CameraInputOptions` 新增六個相機控制欄位，並在 ABI 8（`libsima_neat.so.8`）下改變記憶體配置。請以相符的標頭重新建置 C++ 應用程式、外掛程式與 Python 繫結；依名稱指派欄位或只初始化既有欄位的程式碼可以照常編譯。
 
 ### Neat CLI 狀態 {#v070-cli-status}
 
@@ -64,6 +65,10 @@ SiMa.ai Neat Library 的版本資訊。
 ### 擁有權輸出 {#v070-owned-outputs}
 
 - `OutputMemory::Owned` 的 pull 會複製每個數值張量檢視的位元組範圍，而非產生端的整個緩衝區。偏移量與跨步檢視內部的填補會保留，合併後的檢視範圍之間的間隙為零。影像、編碼資料、位元組串流、分塊或不透明配置及其他非數值輸出仍保留所有位元組。
+
+### MIPI 攝影機 {#v070-mipi-cameras}
+
+- 現在可以透過 `CameraInputOptions` 與 `pyneat.CameraInputOptions`，在 `CameraInput` 圖開始時，向 MIPI 攝影機要求曝光、增益與白平衡設定：`auto_exposure`、`auto_white_balance`、`exposure_time_us`、`analogue_gain`、`digital_gain` 與 `color_gains`（紅、藍）。未設定的欄位會維持 libcamera 的行為；圖執行期間無法變更或讀回這些設定。手動值需要將對應的自動模式設為 `false`，否則會引發 `misconfig.option_out_of_range`。請參閱[相機控制](/reference/nodes/camera-input#camera-controls)。
 
 ### USB 攝影機 {#v070-usb-cameras}
 

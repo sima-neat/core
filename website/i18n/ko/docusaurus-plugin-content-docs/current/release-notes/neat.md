@@ -33,6 +33,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - Neat CLI는 명령에 맞지 않는 옵션을 거부합니다. `--offline`과 `--json`은 상태 조회에만 사용하고, `--yes`(또는 `-y`), `--channel`, `--tag`, `--core-only`, `--insight-only`는 업데이트에만 사용하세요. 구성 요소 선택 옵션은 최대 하나만 지정하세요.
 - JSON을 내보낼 때 들여쓰기가 1024를 초과하면 이제 `misconfig.option_out_of_range` 오류가 발생합니다. 이전에는 JSON이 손상되거나 프로세스가 중단될 수 있었습니다. 측정한 Run을 내보내면 각 플러그인이 해당 노드 아래에 한 번만 표시되므로 이 행들의 합계가 달라질 수 있습니다.
 - 이제 `DequantOptions(model)`로 모델의 컴파일된 스케일과 제로 포인트를 사용하는, 정상 동작하는 `Dequant` 노드를 만들 수 있습니다. C++에서는 `DequantOptions`에 출력 이름을 키로 하는 `q_scale_by_output`과 `q_zp_by_output`이 추가되었습니다. 서로 다른 이름의 출력이 여러 개인 모델은 이 필드에 기본값을 채우고, 출력이 하나인 모델은 `q_scale`과 `q_zp`에 기본값을 채웁니다. PyNeat에서는 `DequantOptions.q_scale`과 `DequantOptions.q_zp`에 숫자, 출력 이름을 키로 하는 딕셔너리, 또는 모델 값으로 되돌리는 `None`을 지정할 수 있습니다. 숫자를 지정하면 모든 출력에서 해당 파라미터가 변경되고, 이름별 값을 지정하면 해당 출력만 변경됩니다. 잘못된 값, 알 수 없는 출력 이름, 또는 같은 파라미터의 스칼라 값과 이름별 값에 서로 충돌하는 변경을 적용하면 코드가 `misconfig.option_out_of_range`인 `NeatError`가 발생합니다. 독립형 `Dequant`는 업스트림 양자화 메타데이터 대신 명시적으로 설정한 `q_scale`과 `q_zp` 쌍을 사용합니다. ABI 8 (`libsima_neat.so.8`)에서 C++ 레이아웃이 변경되므로 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인 및 Python 바인딩을 다시 빌드하세요.
+- `CameraInputOptions`에 카메라 제어 필드 6개가 추가되어 ABI 8(`libsima_neat.so.8`)에서 레이아웃이 바뀝니다. C++ 애플리케이션, 플러그인, Python 바인딩을 일치하는 헤더로 다시 빌드하세요. 필드를 이름으로 대입하거나 기존 필드만 초기화하는 코드는 그대로 컴파일됩니다.
 
 ### Neat CLI 상태 {#v070-cli-status}
 
@@ -64,6 +65,10 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 ### 소유 출력 {#v070-owned-outputs}
 
 - `OutputMemory::Owned` pull은 생산자 버퍼 전체 대신 각 수치 텐서 뷰의 바이트 범위를 복사합니다. 오프셋과 스트라이드 뷰 내부의 패딩은 유지되며, 병합된 뷰 범위 사이의 빈 공간은 0으로 채워집니다. 이미지, 인코딩된 데이터, 바이트 스트림, 타일 또는 불투명 레이아웃 및 기타 비수치 출력은 계속 모든 바이트를 유지합니다.
+
+### MIPI 카메라 {#v070-mipi-cameras}
+
+- 이제 `CameraInputOptions`와 `pyneat.CameraInputOptions`로 `CameraInput` 그래프가 시작될 때 MIPI 카메라에 노출, 게인, 화이트 밸런스 설정을 요청할 수 있습니다: `auto_exposure`, `auto_white_balance`, `exposure_time_us`, `analogue_gain`, `digital_gain`, `color_gains`(빨강, 파랑). 설정하지 않은 필드는 libcamera의 동작을 유지합니다. 그래프가 실행되는 동안에는 설정을 변경하거나 다시 읽을 수 없습니다. 수동 값을 쓰려면 해당 자동 모드를 `false`로 설정해야 하며, 그렇지 않으면 `misconfig.option_out_of_range`가 발생합니다. [카메라 제어](/reference/nodes/camera-input#camera-controls)를 참조하세요.
 
 ### USB 카메라 {#v070-usb-cameras}
 

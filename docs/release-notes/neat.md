@@ -33,6 +33,7 @@ Release notes for the SiMa.ai Neat Library.
 - The Neat CLI rejects options for the wrong command. Use `--offline` and `--json` only with status, and `--yes` (or `-y`), `--channel`, `--tag`, `--core-only`, and `--insight-only` only with update. Use at most one component selector.
 - JSON exports now reject indentation above 1024 with `misconfig.option_out_of_range`. Larger values could previously corrupt the JSON or crash the process. A measured Run export now lists each plugin once under its node, so totals calculated from these rows can change.
 - `DequantOptions(model)` now builds a working `Dequant` node that uses the model's compiled scale and zero point. In C++, `DequantOptions` gains `q_scale_by_output` and `q_zp_by_output`, keyed by output name: a model with several distinctly named outputs fills them with its defaults, and a model with one output fills `q_scale` and `q_zp`. In PyNeat, `DequantOptions.q_scale` and `DequantOptions.q_zp` each take a number, a dictionary keyed by output name, or `None` to restore the model values. A number changes that parameter for every output; a named value changes only that output. An invalid value, an unknown output name, or conflicting scalar and named edits to the same parameter raise `NeatError` with code `misconfig.option_out_of_range`. Standalone `Dequant` uses the explicit `q_scale` and `q_zp` pair instead of upstream quantization metadata. The C++ layout changes under ABI 8 (`libsima_neat.so.8`): rebuild C++ applications, plugins, and Python bindings with matching headers and runtime packages.
+- `CameraInputOptions` gained six camera control fields and changes layout under ABI 8 (`libsima_neat.so.8`). Rebuild C++ applications, plugins and Python bindings with matching headers. Code that assigns fields by name or initializes only the existing fields compiles unchanged.
 
 ### Neat CLI status {#v070-cli-status}
 
@@ -64,6 +65,10 @@ Release notes for the SiMa.ai Neat Library.
 ### Owned outputs {#v070-owned-outputs}
 
 - An `OutputMemory::Owned` pull copies the byte range of each numerical tensor view instead of the producer's whole buffer. Offsets and the padding inside a strided view are kept, and the gaps between merged view ranges are zero. Images, encoded data, byte streams, tiled or opaque layouts and other non-numerical outputs still keep every byte.
+
+### MIPI cameras {#v070-mipi-cameras}
+
+- `CameraInputOptions` and `pyneat.CameraInputOptions` can request exposure, gain and white balance settings from a MIPI camera when a `CameraInput` graph starts: `auto_exposure`, `auto_white_balance`, `exposure_time_us`, `analogue_gain`, `digital_gain` and `color_gains` (red, blue). Unset fields keep libcamera's behavior; the settings cannot be changed or read back while the graph runs. A manual value requires its automatic mode set to `false`, otherwise `misconfig.option_out_of_range` is raised. See [Camera controls](/reference/nodes/camera-input#camera-controls).
 
 ### USB cameras {#v070-usb-cameras}
 
