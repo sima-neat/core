@@ -129,6 +129,8 @@ For `InputKind::Image` (`pyneat.InputKind.Image`), use `graph.add(model)` betwee
 graph's public input and output. The model supplies the route selected for its archive
 and options. A classifier's Preproc → MLA → DetessDequant chain is not a template for
 every image model. If you compose stages explicitly, check the resolved route first.
+Image input does not forbid explicit stages: the Preproc, MLA and DetessDequant stages of
+the same `Model` also build when its route has them.
 See **Inspect the route plan** and **Use a model in a Graph** below.
 :::
 
