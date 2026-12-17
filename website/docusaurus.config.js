@@ -322,6 +322,10 @@ const config = {
   ],
   themes: ["docusaurus-theme-openapi-docs"],
   themeConfig: {
+    // ApiItem wraps every docs page and reads sessionStorage unguarded: persist no request state.
+    api: {
+      authPersistence: false,
+    },
     docs: {
       sidebar: {
         autoCollapseCategories: true,
@@ -342,7 +346,7 @@ const config = {
       ],
     },
     colorMode: {
-      disableSwitch: true,
+      disableSwitch: false,
     },
     footer: {
       style: "dark",
