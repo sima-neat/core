@@ -36,13 +36,6 @@ SiMa.ai Neat Library のリリースノート。
 
 - `UsbCameraInput` で非圧縮の YUYV モードをキャプチャできるようになりました。`UsbCameraInputOptions::format` を `UsbCameraFormat::YUYV` に設定すると、`usb_camera_info()` が正確なモードを確認し、カメラの色行列、レンジ、カラリメトリを返します。フレームでモデルを実行するにはそれらを `PreprocOptions::input_color` に、H.264 用に NV12 へ変換するには `ColorConvertOptions::input_colorimetry` に渡します。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` を指定すると、エンコーダーの前段での CPU 変換を拒否します。既定値は引き続き MJPEG です。[USBカメラを使う](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv) を参照してください。
 
-### GenAI サーバー {#v070-genai-server}
-
-- サーバーはストリームの開始前にリクエストを検証し、不正な JSON、本文に含まれる生の NUL バイト、JSON オブジェクトではない本文、文字列ではない `model`、使用できない `messages` または `prompt`、0 ～ 65535 の整数ではないトークン数上限に対して HTTP 400 を返すようになりました（`null` の上限は省略として扱われます）。以前は、テキスト用ルートと `/stop` での不正な JSON には HTTP 500 が返され、有効な本文の後に生の NUL を含むキャッシュリクエストはそのまま実行され、`-5` や `"64"` などの上限は受け付けられ、空のユーザーメッセージで終わるチャットリクエストにもそのまま応答が返されていました。Ollama 互換ルートの `options.num_predict` の `-1` と `-2`、および `"options": null` は引き続き受け付けられ、独自の上限は設定しません。
-- クライアントが切断されたストリームは次の書き込みが失敗した時点でキャンセルされるため、次のリクエストが放棄された応答を待つことはなくなりました。
-- `GenAIServer::stop()` は応答の完了を待たずに、実行中のストリームをキャンセルするようになりました。チャットとテキスト補完のストリームは `request_cancelled` エラーイベントと `[DONE]` で終了します。音声ストリームは `finish_reason: "interrupted"` を含む `audio.transcription.done` または `audio.translation.done` イベントと `[DONE]` で終了し、Ollama 互換の `/api/*` ストリームは `"done": true` と `"done_reason": "interrupted"` を含む最後の行で終了します。ウォームアップ中に `stop()` を呼び出すと、`start()` は例外をスローし、`serve()` はリッスンせずに戻ります。
-- プロンプトに応答用の空きがない場合、Ollama 互換のストリームは `"done": true` と `"code": "context_length_exceeded"` を含む最後の行で終了します。
-
 ### 非推奨 {#v070-deprecations}
 
 - C++ と PyNeat の `RunAdvancedOptions::prepare_output_cpu_visible` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。出力テンソルのマッピング時に、Core が CPU からのアクセスに必要な同期を行います。

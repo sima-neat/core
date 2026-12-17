@@ -36,13 +36,6 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - `UsbCameraInput`이 압축되지 않은 YUYV 모드를 캡처합니다. `UsbCameraInputOptions::format`을 `UsbCameraFormat::YUYV`로 설정하면 `usb_camera_info()`가 정확한 모드를 확인하고 카메라의 색 행렬, 범위, 색도 정보를 반환합니다. 프레임으로 모델을 실행하려면 이를 `PreprocOptions::input_color`에, H.264용 NV12로 변환하려면 `ColorConvertOptions::input_colorimetry`에 전달하세요. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect`는 인코더 앞의 CPU 변환을 거부합니다. 기본값은 계속 MJPEG입니다. [USB 카메라 사용하기](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)를 참조하세요.
 
-### GenAI 서버 {#v070-genai-server}
-
-- 이제 서버는 스트림이 시작되기 전에 요청을 검사하여 잘못된 JSON, 본문의 원시 NUL 바이트, JSON 객체가 아닌 본문, 문자열이 아닌 `model`, 사용할 수 없는 `messages` 또는 `prompt`, 0~65535 범위의 정수가 아닌 토큰 한도에 대해 HTTP 400을 반환합니다(`null` 한도는 생략한 것으로 간주합니다). 이전에는 텍스트 경로와 `/stop`의 잘못된 JSON에 HTTP 500이 반환되었고, 유효한 본문 뒤에 원시 NUL이 있는 캐시 요청이 그대로 실행되었으며, `-5`나 `"64"` 같은 한도가 허용되었고, 빈 사용자 메시지로 끝나는 채팅 요청에도 그대로 답변이 반환되었습니다. Ollama 호환 경로에서 `options.num_predict`의 `-1`과 `-2`, 그리고 `"options": null`은 계속 허용되며 자체 한도를 설정하지 않습니다.
-- 클라이언트 연결이 끊긴 스트림은 다음 쓰기가 실패할 때 취소되므로, 다음 요청이 더 이상 버려진 응답을 기다리지 않습니다.
-- 이제 `GenAIServer::stop()`은 전체 응답을 기다리지 않고 활성 스트림을 취소합니다. 채팅 및 텍스트 완성 스트림은 `request_cancelled` 오류 이벤트와 `[DONE]`으로 끝납니다. 오디오 스트림은 `finish_reason: "interrupted"`가 있는 `audio.transcription.done` 또는 `audio.translation.done` 이벤트와 `[DONE]`으로 끝나고, Ollama 호환 `/api/*` 스트림은 `"done": true`와 `"done_reason": "interrupted"`가 있는 마지막 줄로 끝납니다. 워밍업 중에 `stop()`을 호출하면 `start()`는 예외를 발생시키고 `serve()`는 수신 대기하지 않고 반환됩니다.
-- 프롬프트가 응답 공간을 남기지 않으면 Ollama 호환 스트림은 `"done": true`와 `"code": "context_length_exceeded"`가 있는 마지막 줄로 끝납니다.
-
 ### 사용 중단 예정 {#v070-deprecations}
 
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.

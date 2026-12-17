@@ -36,13 +36,6 @@ Release notes for the SiMa.ai Neat Library.
 
 - `UsbCameraInput` captures uncompressed YUYV modes. Set `UsbCameraInputOptions::format` to `UsbCameraFormat::YUYV`; `usb_camera_info()` checks the exact mode and returns the camera's color matrix, range and colorimetry. Pass them to `PreprocOptions::input_color` to run a model on the frames, and to `ColorConvertOptions::input_colorimetry` to convert them to NV12 for H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` refuses any CPU conversion in front of the encoder. MJPEG stays the default. See [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
 
-### GenAI server {#v070-genai-server}
-
-- The server now checks requests before any stream starts and answers HTTP 400 for malformed JSON, a raw NUL byte in the body, a body that is not a JSON object, a `model` that is not a string, unusable `messages` or `prompt`, and token limits that are not integers from 0 to 65535 (a `null` limit counts as omitted). Before, malformed JSON on the text routes and `/stop` got HTTP 500, a cache request with a raw NUL after a valid body was carried out, limits such as `-5` or `"64"` were accepted, and a chat request ending with an empty user message was answered anyway. On Ollama-compatible routes, `options.num_predict` values `-1` and `-2` and `"options": null` are still accepted and set no limit of their own.
-- A stream whose client has disconnected is cancelled at the next failed write, so the next request no longer waits for the abandoned reply.
-- `GenAIServer::stop()` now cancels active streams instead of waiting for the full reply. Chat and text completion streams end with a `request_cancelled` error event and `[DONE]`. Audio streams end with an `audio.transcription.done` or `audio.translation.done` event with `finish_reason: "interrupted"` and `[DONE]`, and Ollama-compatible `/api/*` streams with a final line with `"done": true` and `"done_reason": "interrupted"`. A `stop()` during warm-up makes `start()` throw and `serve()` return without listening.
-- When a prompt leaves no room for a reply, Ollama-compatible streams end with a final line that carries `"done": true` and `"code": "context_length_exceeded"`.
-
 ### Deprecations {#v070-deprecations}
 
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.
