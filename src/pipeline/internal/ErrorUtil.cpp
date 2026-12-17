@@ -39,6 +39,7 @@ bool is_framework_error_code(std::string_view code) {
       error_codes::kPluginMissing,
       error_codes::kPropertyInvalid,
       error_codes::kRuntimePull,
+      error_codes::kRuntimePush,
       error_codes::kRuntimeElementFailed,
       error_codes::kOutputTimeout,
       error_codes::kUnexpectedEos,
@@ -150,6 +151,10 @@ namespace simaai::neat::contracts {
 
 void throw_invalid_option(std::string_view message) {
   pipeline_internal::error_util::throw_session_error(error_codes::kOptionOutOfRange, message);
+}
+
+void throw_invalid_pipeline_shape(std::string_view message) {
+  pipeline_internal::error_util::throw_session_error(error_codes::kPipelineShape, message);
 }
 
 void throw_invalid_caps(std::string_view message) {
