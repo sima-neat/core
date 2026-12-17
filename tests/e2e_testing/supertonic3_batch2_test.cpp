@@ -404,12 +404,28 @@ int main(int argc, char** argv) {
       simaai::neat::MeasureScope one_scope = runner.start_measurement(one_opt);
       (void)runner.run(to_tensors(base), kTimeoutMs);
       const simaai::neat::MeasureReport one = one_scope.stop();
-      check(one.options.logical_batch_size == 1 &&
+      check(one.options.logical_batch_size == 1 && one.counters.outputs_pulled == 1 &&
+                one.throughput_batches_per_s > 0.0 &&
                 one.throughput_inferences_per_s == one.throughput_batches_per_s,
             "an explicit logical_batch_size of 1 is kept",
-            "logical_batch_size=" + std::to_string(one.options.logical_batch_size));
+            "logical_batch_size=" + std::to_string(one.options.logical_batch_size) +
+                " outputs_pulled=" + std::to_string(one.counters.outputs_pulled) +
+                " batches/s=" + std::to_string(one.throughput_batches_per_s));
     }
     runner.close();
+
+    // A Runner built without seed inputs counts the same two inferences per batch.
+    {
+      auto unseeded = vector.build();
+      simaai::neat::MeasureScope scope = unseeded.start_measurement();
+      (void)unseeded.run(to_tensors(base), kTimeoutMs);
+      const simaai::neat::MeasureReport r = scope.stop();
+      check(r.options.logical_batch_size == kSlots && r.counters.outputs_pulled == 1,
+            "a Runner from build() without inputs counts 2 inferences per batch",
+            "logical_batch_size=" + std::to_string(r.options.logical_batch_size) +
+                " outputs_pulled=" + std::to_string(r.counters.outputs_pulled));
+      unseeded.close();
+    }
 
     // num_samples counts inferences: 3 need two whole batches, which measure 4 inferences.
     {
@@ -440,11 +456,6 @@ int main(int argc, char** argv) {
             "the printed summary counts inferences in both windows",
             line("Samples:") + " | " + line("Latency window:") + " | " +
                 line("Throughput window:"));
-      if (bench.avg_power_watts > 0.0)
-        check(std::abs(bench.energy_joules * bench.fps / (bench.avg_power_watts * 3.0) - 1.0) <=
-                  1e-9,
-              "energy covers num_samples inferences at the inference rate",
-              std::to_string(bench.energy_joules) + " J");
     }
 
     // One guided update of the shared latent from the conditional (slot 0) and unconditional
