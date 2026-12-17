@@ -220,9 +220,12 @@ runs for every non-docs push on two runners; the Windows lane has one card runne
 and takes about 23 minutes, so it runs for every push to `develop`, every release
 tag, every manual run, and a feature branch push only when the branch changes
 the Windows host's inputs relative to `develop`: `pcie_host/`,
-`scripts/ci/pciehost/`, `.github/workflows/pcie-host-windows.yml` or
-`deps/manifest.json` (the `windows_pcie` output of `detect-changes`). A
-validation-only run that includes the lane requires it to pass; a run
+`scripts/ci/pciehost/`, `.github/workflows/pcie-host-windows.yml`,
+`deps/manifest.json`, the Core files the Windows host builds (the sources
+`pcie_host/CMakeLists.txt` names and the headers they include) and the card's
+GenAI worker (the `windows_pcie` output of `detect-changes`;
+`test_windows_ci.py` fails when a file the host builds is missing from that
+list). A validation-only run that includes the lane requires it to pass; a run
 that skips it accepts the skip. A run waits for the
 runner while it is busy; if the runner is offline, GitHub fails the job after
 24 hours in the queue.

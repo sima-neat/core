@@ -89,6 +89,35 @@ def job_condition(source, name):
   return re.search(r"(?m)^    if: (.+)$", workflow_job(source, name))[1]
 
 
+def windows_host_core_inputs():
+  """Core files outside pcie_host/ that the PCIe host build compiles, includes or installs."""
+  cmake = "".join(path.read_text(encoding="utf-8") for path in (
+      *(ROOT / "pcie_host").rglob("CMakeLists.txt"), *(ROOT / "pcie_host" / "cmake").glob("*.cmake")))
+  pending = [ROOT / name for name in re.findall(
+      r"\$\{SIMA_NEAT_CORE_ROOT\}/([\w./-]+\.(?:cpp|h|py))", cmake)]
+  pending += [path for path in (ROOT / "pcie_host").rglob("*") if path.suffix in (".cpp", ".h")]
+  directories = [ROOT, *(ROOT / name for name in (
+      "pcie_host/src", "pcie_host/include", "pcie_host/tests", "include", "src",
+      "shared/pcie_genai", "tools"))]
+  seen = set()
+  while pending:
+    path = pending.pop().resolve()
+    if path in seen or not path.is_file():
+      continue
+    seen.add(path)
+    if path.suffix == ".py":
+      continue
+    for name in re.findall(r'(?m)^\s*#\s*include\s*[<"]([^>"]+)[>"]',
+                           path.read_text(encoding="utf-8", errors="replace")):
+      for directory in (path.parent, *directories):
+        candidate = (directory / name).resolve()
+        if candidate.is_file() and ROOT in candidate.parents:
+          pending.append(candidate)
+          break
+  return sorted(path.relative_to(ROOT).as_posix() for path in seen
+                if not path.is_relative_to(ROOT / "pcie_host"))
+
+
 def run_windows_preflight(**inputs):
   step = WORKFLOW.read_text(encoding="utf-8").split(
       "- name: Validate dependency and admission selectors\n", 1)[1]
@@ -1169,11 +1198,16 @@ class WindowsCiContracts(unittest.TestCase):
         (branch_change("src/pipeline/Session.cpp", "deps/manifest.json"), "false", "true"),
         (branch_change("src/pipeline/Session.cpp", ".github/workflows/vulcan-ci.yml"),
          "false", "false"),
+        (branch_change("src/model/Model.cpp"), "false", "false"),
+        # The card end of the GenAI protocol that the Windows host speaks.
+        (branch_change("tools/pcie_genai_worker.cpp"), "false", "true"),
         (branch_change("docs/index.md"), "true", "false"),
         (("push", "branch", "develop", ("src/pipeline/Session.cpp",)), "false", "true"),
         (("push", "tag", "v0.7.0", ()), "false", "true"),
         (("workflow_dispatch", "branch", "feature/x", ("src/pipeline/Session.cpp",)),
          "false", "true"),
+        # So does every Core file the Windows host builds, as a pcie_host/ change does.
+        *((branch_change(path), "false", "true") for path in windows_host_core_inputs()),
     )
     bash = shutil.which("bash")
     self.assertIsNotNone(bash)

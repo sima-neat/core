@@ -361,11 +361,29 @@ jobs:
             windows_pcie=false
             for path in "${changed_files[@]}"; do
               case "${path}" in
-                pcie_host/*|scripts/ci/pciehost/*|.github/workflows/pcie-host-windows.yml|deps/manifest.json)
-                  windows_pcie=true
-                  break
-                  ;;
+                pcie_host/*|scripts/ci/pciehost/*|.github/workflows/pcie-host-windows.yml|deps/manifest.json) ;;
+                # Core files the Windows host builds (pcie_host/CMakeLists.txt and the
+                # headers they include), and the card end of the GenAI protocol it speaks.
+                shared/pcie_genai/*|tools/pcie_genai_worker.cpp|tools/pcie_pipeline_lifecycle.h) ;;
+                tests/unit_testing/unit_pcie_pipeline_lifecycle_test.cpp|scripts/neat_pcie_status.py) ;;
+                include/genai/GenAIValueTypes.h|include/gst/SimaTensorSetMetaAbi.h) ;;
+                include/pipeline/DetectionTypes.h|include/pipeline/Tensor.h) ;;
+                include/pipeline/TensorCore.h|include/pipeline/TensorSpec.h|include/pipeline/TensorTypes.h) ;;
+                src/genai/ModelDirectory.*|src/genai/internal/Base64Media.h|src/genai/internal/PcmWav.h) ;;
+                src/model/ModelArchiveLoader.cpp|src/model/internal/ModelArchiveLoader.h) ;;
+                src/pipeline/internal/EnvUtil.h|src/pipeline/internal/TensorMath.h) ;;
+                src/pipeline/internal/Utf8Path.h|src/pipeline/internal/sima/DTypeSource.h) ;;
+                src/pipeline/internal/sima/MlaElfIoTopology.*|src/pipeline/internal/sima/MpkContract.*) ;;
+                src/pipeline/internal/sima/static_contract/AfePublicationLedger.*) ;;
+                src/pipeline/internal/sima/static_contract/generated/AfePublicationLedger.inc) ;;
+                src/pipeline/internal/sima/static_contract/KernelRegistry.*) ;;
+                src/pipeline/internal/sima/static_contract/ModelExecutionPlan.*) ;;
+                src/pipeline/internal/sima/static_contract/MpkDecoder.*) ;;
+                src/pipeline/internal/sima/static_contract/TvmHostModuleGraph.*) ;;
+                *) continue ;;
               esac
+              windows_pcie=true
+              break
             done
             if [[ "${#changed_files[@]}" -gt 0 ]]; then
               docs_only=true
