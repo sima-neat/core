@@ -105,7 +105,9 @@ FIXTURES = (
       'text_encoder': 'SIMA_CLIP_TEXT_ENCODER_TAR',
       'text_encoder/token_embeddings.npy': 'SIMA_CLIP_TOKEN_EMBEDDINGS'},
      'clip_vit_b_16', 'w16a16', {'clip_zero_shot_test'}),
-    ('SIMA_YOLO26N_POSE_TAR', 'yolo26n_pose', 'w16a16', {'async_yolo26n_pose_w16a16_tput_test'}),
+    ('SIMA_YOLO26N_POSE_TAR', 'yolo26n_pose', 'w16a16',
+     {'async_yolo26n_pose_w16a16_tput_test', 'preproc_roi_boxdecode_pose_moving_test'}),
+    ('SIMA_SEG_TAR', 'yolo26n_seg', 'w8a8', {'preproc_roi_boxdecode_seg_moving_test'}),
 )
 
 

@@ -1,5 +1,6 @@
 import base64
 import errno
+import json
 import os
 import socket
 import time
@@ -661,6 +662,53 @@ def test_genai_server_start_reports_port_in_use():
     server = pyneat.GenAIServer(options)
     with pytest.raises(RuntimeError, match="failed to listen"):
       server.start()
+    server.stop()
+
+
+def test_genai_background_stop_cancels_live_stream():
+  import requests
+
+  options = pyneat.GenAIServerOptions()
+  options.host = "127.0.0.1"
+  options.port = _free_local_port()
+  server = pyneat.GenAIServer(options)
+  try:
+    model_dir = _text_model_dir()
+  except pytest.skip.Exception as exc:
+    pytest.fail(str(exc))
+  server.add_model(model_dir, "llm")
+  server.start()
+  try:
+    with requests.post(
+        _server_url(options.port, "/v1/completions"),
+        json={
+            "model": "llm",
+            "stream": True,
+            "max_tokens": 1024,
+            "prompt": "Write the numbers from 1 to 2000 separated by commas. Do not stop early.",
+        },
+        stream=True,
+        timeout=(5, 90),
+    ) as response:
+      assert response.status_code == 200
+      lines = response.iter_lines(chunk_size=1, decode_unicode=True)
+      assert any(
+          line.startswith("data: ") and line != "data: [DONE]"
+          and json.loads(line[6:]).get("choices", [{}])[0].get("text")
+          for line in lines
+      ), "no generated text before stop"
+      server.stop()
+      terminal = [line for line in lines if line.startswith("data: ")]
+      assert terminal[-1:] == ["data: [DONE]"]
+      assert terminal.count("data: [DONE]") == 1
+      errors = [json.loads(line[6:]).get("error", {}) for line in terminal[:-1]]
+      assert any(error.get("type") == "request_cancelled" for error in errors)
+      assert not any(
+          choice.get("finish_reason") in ("stop", "length")
+          for line in terminal[:-1]
+          for choice in json.loads(line[6:]).get("choices", [])
+      )
+  finally:
     server.stop()
 
 

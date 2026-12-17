@@ -1,10 +1,12 @@
 #include "gst/GstInit.h"
 #include "gst/SimaTensorSetMetaAbi.h"
+#include "pipeline/ErrorCodes.h"
 #include "pipeline/internal/OutputTensorOverride.h"
 #include "pipeline/internal/SampleUtil.h"
 #include "pipeline/internal/TensorBufferEnvelope.h"
 #include "pipeline/internal/TensorUtil.h"
 
+#include "support/SimaMetaFixture.h"
 #include "test_utils.h"
 
 #include <gst/gst.h>
@@ -113,11 +115,74 @@ simaai::neat::Tensor make_test_tensor(std::vector<int64_t> shape, std::size_t by
 }
 
 simaai::neat::Sample make_named_tensor_field(const std::string& name) {
-  simaai::neat::Sample field =
-      simaai::neat::sample_from_tensors(simaai::neat::TensorList{make_test_tensor({2, 2}, 4)});
+  auto tensor = make_test_tensor({4, 4}, 16);
+  std::memset(tensor.storage->data, 0, 16);
+  auto field = simaai::neat::sample_from_tensors({tensor});
   field.stream_label = name;
   field.segment_name = name;
   return field;
+}
+
+void check_invalid_second_field_releases_first() {
+  using namespace simaai::neat;
+  const auto bundle = make_bundle_sample({make_named_tensor_field("boxes"), Sample{}});
+  const auto& owner = bundle.fields.front().tensors.front().storage->holder;
+  const auto refs = owner.use_count();
+  std::string err;
+  require(!pipeline_internal::make_sample_holder_from_bundle(bundle, &err),
+          "missing second tensor must refuse the holder");
+  require(err == "field spec: missing tensor", "unexpected field error: " + err);
+  require(owner.use_count() == refs, "invalid second field leaked the first field's storage");
+}
+
+void check_invalid_attributes_release_bundle() {
+  using namespace simaai::neat;
+  test_support::GLogCounter logs;
+  for (bool outer : {true, false}) {
+    auto bundle =
+        make_bundle_sample({make_named_tensor_field("boxes"), make_named_tensor_field("scores")});
+    (outer ? bundle : bundle.fields[1]).attributes["key"] = std::string("a\0b", 3);
+    const auto& first = bundle.fields[0].tensors.front().storage->holder;
+    const auto& second = bundle.fields[1].tensors.front().storage->holder;
+    const auto first_refs = first.use_count();
+    const auto second_refs = second.use_count();
+    std::string err;
+    require(!pipeline_internal::make_sample_holder_from_bundle(bundle, &err),
+            "embedded NUL must refuse the holder");
+    require(err == (outer ? "Sample outer attributes attach failed"
+                          : "Sample field attributes attach failed"),
+            "unexpected attribute error: " + err);
+    require(first.use_count() == first_refs && second.use_count() == second_refs &&
+                logs.count() == 0,
+            "invalid attributes leaked field storage or logged warnings");
+  }
+}
+
+void check_mapper_errors() {
+  using namespace simaai::neat;
+  auto field = make_named_tensor_field("boxes");
+  auto& mapper = field.tensors.front().storage->map_fn;
+  mapper = [](MapMode) -> Mapping {
+    GraphReport report;
+    report.error_code = error_codes::kRuntimeElementFailed;
+    report.repro_note = "mapping boxes";
+    throw NeatError("source map failed", std::move(report));
+  };
+  std::string err;
+  const auto assemble = [&](const Sample& sample) {
+    return pipeline_internal::make_sample_holder_from_bundle(sample, &err,
+                                                             /*allow_zero_copy=*/false);
+  };
+  require_neat_error([&] { assemble(field); }, error_codes::kRuntimeElementFailed,
+                     "source map failed", "mapping boxes");
+
+  mapper = [](MapMode) -> Mapping { throw std::runtime_error("source map failed"); };
+  auto holder = assemble(make_bundle_sample({field}));
+  require(!holder && err == "Sample field assembly failed: source map failed",
+          "unexpected field mapping error: " + err);
+  holder = assemble(field);
+  require(!holder && err == "Sample outer assembly failed: source map failed",
+          "unexpected outer mapping error: " + err);
 }
 
 void check_bundle_output_override_preserves_bundle_kind() {
@@ -330,6 +395,9 @@ int main() {
   try {
     simaai::neat::gst_init_once();
 
+    check_invalid_second_field_releases_first();
+    check_invalid_attributes_release_bundle();
+    check_mapper_errors();
     check_bundle_output_override_preserves_bundle_kind();
     check_many_shared_views_use_unique_memory_slots(simaai::neat::TensorDType::UInt8);
     check_many_shared_views_use_unique_memory_slots(simaai::neat::TensorDType::BFloat16);
