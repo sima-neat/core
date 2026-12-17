@@ -15,7 +15,7 @@ Bundle several named tensors into one `Sample` and push it as a single inference
 
 ## Walkthrough
 
-Many real applications carry more than one input per inference event. Neat represents this as a **bundle sample**: a single `Sample` whose `fields` list holds multiple tensor payloads, each labeled with a `port_name`. The runtime keeps the fields together as one logical event, so `left` and `right` (or image and metadata) stay aligned through the pipeline. A model takes the fields in order, not by name; see [In Practice](#in-practice).
+Many real applications carry more than one input per inference event. Neat represents this as a **bundle sample**: a single `Sample` whose `fields` list holds multiple tensor payloads, each labeled with a `port_name`. The runtime keeps the fields together as one logical event, so `left` and `right` (or image and metadata) stay aligned through the pipeline. A model takes the fields in order, not by name.
 
 This chapter builds a tensor-in/tensor-out graph, bundles two named float tensors, pushes the bundle through, and reads the named fields back out. By the end you will have constructed a multi-field sample and confirmed both fields survived the round trip with their port names intact.
 
