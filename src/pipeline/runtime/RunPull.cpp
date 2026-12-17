@@ -49,11 +49,11 @@ bool attach_public_holder_loan_or_error(runtime::RunCore& core, Sample& sample,
     return true;
   }
   const int required = pipeline_internal::count_distinct_device_gstsample_holders(sample);
-  if (core.pipeline.stream_opt.holder_loan_credits_auto &&
-      required > core.pipeline.stream_opt.holder_loan_per_sample_arity) {
-    core.pipeline.stream_opt.holder_loan_per_sample_arity = required;
-    core.pipeline.stream_opt.update_holder_loan_credits();
-    gate->configure(core.pipeline.stream_opt.holder_loan_credits);
+  // Outputs of one run may be pulled from several threads, so the run's options stay read-only
+  // here: a sample with more device holders than any before only raises the shared gate's limit,
+  // atomically, before this pull takes its loan.
+  if (core.pipeline.stream_opt.holder_loan_credits_auto) {
+    gate->raise_credit_limit(core.pipeline.stream_opt.holder_loan_credits_for(required));
   }
   std::string err;
   if (!pipeline_internal::attach_zero_copy_loan_to_sample(sample, gate, &err)) {
