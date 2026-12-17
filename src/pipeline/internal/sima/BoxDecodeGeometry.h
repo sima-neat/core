@@ -33,9 +33,8 @@ struct BoxDecodeIdentityFacts {
   std::optional<std::array<std::int64_t, 4>> rect;
   bool roi = false, crop = false;
 };
-// Pose, segmentation and 91-class SSD (`strict`): the source (the selected ROI, else the whole
-// image) sits unscaled at the same position; a Crop's canvas is that source. Otherwise (an
-// off-center letterbox): the whole image or the published rectangle does.
+// Strict: the selected ROI, else the whole image, sits unscaled at the same position (a Crop's
+// canvas is that source). Off-center letterbox: the whole image or the published rectangle does.
 bool boxdecode_identity_confirmed(const BoxDecodeIdentityFacts&, bool strict);
 // Whether a model-to-original affine maps the scaled image's {x, y, width, height}
 // on the canvas onto the whole original image, to within half a canvas pixel (below

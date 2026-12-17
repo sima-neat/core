@@ -212,9 +212,8 @@ BoxDecodeGeometryOptions sam_boxdecode_geometry(BoxDecodeType type,
 bool boxdecode_letterbox_is_off_center(const PreprocessRuntimeMeta* observed,
                                        ResizeMode decoder_resize,
                                        const ProcessCvuStagePayload* upstream_preprocess) {
-  // Published facts decide: a resize mode, a placed extent or pads (which place the image even
-  // without extents). The adapter centers with floor((canvas - scaled) / 2); producers may round
-  // the odd pixel either way, so only a larger imbalance is a placement.
+  // Published facts decide, pads even without extents; producers may round the centered odd
+  // pixel either way, so only a larger imbalance is a placement.
   if (observed &&
       (!observed->resize_mode.empty() || observed->scaled_width > 0 ||
        observed->scaled_height > 0 || observed->resized_width > 0 || observed->resized_height > 0 ||
