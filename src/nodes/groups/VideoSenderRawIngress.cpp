@@ -2,6 +2,7 @@
 
 #include "builder/internal/ElementNames.h"
 #include "builder/internal/InputSpecSpecialization.h"
+#include "contracts/ConfigurationError.h"
 
 #include <memory>
 #include <sstream>
@@ -30,12 +31,9 @@ public:
   explicit VideoSenderRawIngressNode(VideoSenderRawIngressConfig config,
                                      IngressVariant variant = IngressVariant::ConvertToNv12)
       : config_(std::move(config)), variant_(variant) {
-    const bool automatic = config_.width == 0 && config_.height == 0;
-    const bool fixed = config_.width > 0 && config_.width % 2 == 0 && config_.height > 0 &&
-                       config_.height % 2 == 0;
-    if ((!automatic && !fixed) || config_.fps <= 0) {
-      throw std::invalid_argument("Encoder input requires automatic dimensions or even dimensions "
-                                  "and positive fps");
+    if (!valid_raw_ingress_geometry(config_.width, config_.height) || config_.fps <= 0) {
+      contracts::throw_invalid_option("Encoder input requires automatic dimensions or even "
+                                      "dimensions and positive fps");
     }
     if (!config_.fallback_element_names.empty() && config_.fallback_element_names.size() != 3U) {
       throw std::invalid_argument(
@@ -121,13 +119,13 @@ public:
     const bool layout_aware = context.capability(kNeatEncoderInputLayoutAwareCapability);
     const bool direct = can_encode_nv12_direct(input, layout_aware);
     if (config_.require_direct && input.media_type == "video/x-raw" && input.format != "NV12")
-      throw std::invalid_argument(
+      contracts::throw_invalid_caps(
           "Strict encoder ingress requires EncoderNv12 output from ColorConvert");
     if (config_.require_direct && input.fps_num > 0 &&
         (input.fps_den <= 0 ||
          std::int64_t(input.fps_num) != std::int64_t(config_.fps) * input.fps_den))
-      throw std::invalid_argument("Strict encoder ingress requires an exact integer frame rate; "
-                                  "fractional viewing is not supported");
+      contracts::throw_invalid_caps("Strict encoder ingress requires an exact integer frame rate; "
+                                    "fractional viewing is not supported");
     auto node = std::make_shared<VideoSenderRawIngressNode>(*this);
     node->variant_ = direct ? IngressVariant::DirectNv12 : IngressVariant::ConvertToNv12;
     return node;
