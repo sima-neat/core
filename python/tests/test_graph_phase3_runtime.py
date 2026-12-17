@@ -484,13 +484,16 @@ def test_model_bound_dequant_placement():
     reference, = model.run([tensor], 10000)
     (_, raw), = _model_outputs(model, tensor)
 
-    def run_graph(nodes, frame):
+    def make_graph(nodes):
         graph = pyneat.Graph()
         graph.add(pyneat.nodes.input("in"))
         for node in nodes:
             graph.add(node)
         graph.add(pyneat.nodes.output("out"))
-        run = graph.build([frame])
+        return graph
+
+    def run_graph(nodes, frame):
+        run = make_graph(nodes).build([frame])
         try:
             assert run.push([frame])
             result, = run.pull_tensors(10000)
@@ -508,8 +511,10 @@ def test_model_bound_dequant_placement():
 
     # INT8 tensors pushed from a graph input are refused when the graph is built.
     int8 = pyneat.Tensor.from_numpy(raw, copy=True, memory=pyneat.TensorMemory.DSP)
-    with pytest.raises(pyneat.NeatError):
-        run_graph([pyneat.nodes.dequant(pyneat.DequantOptions(model))], int8)
+    graph = make_graph([pyneat.nodes.dequant(pyneat.DequantOptions(model))])
+    with pytest.raises(pyneat.NeatError) as error:
+        graph.build([int8])
+    assert error.value.error_code == pyneat.ERROR_PIPELINE_SHAPE
 
 
 def test_standalone_dequant_rejects_int16():
