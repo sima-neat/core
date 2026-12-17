@@ -43,11 +43,8 @@ bool sample_has_certified_terminal_host_memory(const Sample& sample);
 bool sample_has_device_gstsample_holder(const Sample& sample);
 void mark_sample_producer_stream_lifetime(Sample& sample, std::shared_ptr<void> lifetime_token);
 
-// Owner of an exported tensor's storage pointer. A fan-out shares one TensorBuffer between branches
-// that read it without a lock, so an export never writes it: each exported Sample gets an aliasing
-// pointer (same address, so sidecar, DMA exclusion and storage equality are unchanged) whose
-// control block also holds the output loan. A credit therefore counts frames the application holds
-// through an exported Sample or anything derived from its tensors.
+// Deleter of the aliasing pointer an exported Sample gets to the TensorBuffer its branches share: it
+// owns that buffer and the output loan. The buffer itself is read without a lock and never written.
 struct ExportedStorage {
   std::shared_ptr<TensorBuffer> storage;
   std::shared_ptr<void> loan;

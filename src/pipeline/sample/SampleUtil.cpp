@@ -2936,10 +2936,8 @@ bool attach_zero_copy_loan_to_sample(Sample& sample, const HolderLoanGatePtr& ga
     }
   }
   {
-    // One hold: find the loans other branches of the frame already hold, reserve every missing
-    // credit together, then publish. A concurrent export sees no loan or a fully admitted one,
-    // and a refusal never touches a loan in use. Everything that allocates happens before the
-    // reservation; refused tokens are unarmed and, like all temporaries, die after the unlock.
+    // One hold: reuse the frame's live loans, reserve all missing credits together, then publish.
+    // Allocations come before the reservation; refused tokens are unarmed and die after the unlock.
     std::lock_guard<std::mutex> lock(tensor_buffer_sidecar_mutex());
     int missing = 0;
     for (auto& e : exports) {
