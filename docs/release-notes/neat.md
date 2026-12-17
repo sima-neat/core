@@ -34,7 +34,7 @@ Release notes for the SiMa.ai Neat Library.
 
 ### BoxDecode coordinates {#v070-boxdecode}
 
-- [BoxDecode](/reference/boxdecode_decode_types#crop-coordinate-mapping) now maps a single ROI to source pixels for YOLO pose and segmentation and 91-class multiclass SSD (Stretch only) with a compatible kernel. YOLO masks stay on the model grid. Correction: whole-frame decoders now reject an off-center letterbox even if earlier frames were centered, instead of returning shifted boxes.
+- [BoxDecode](/reference/boxdecode_decode_types#crop-coordinate-mapping) now maps a single ROI to source pixels for YOLO pose and segmentation and 91-class multiclass SSD (Stretch only) with a compatible kernel. YOLO masks stay on the model grid. Correction: BoxDecode rejects an off-center letterbox when the frame has no usable affine (dimension-only metadata with the default identity included) or the decoder cannot use one, instead of returning shifted results. Every SSD profile now requires `ResizeMode::Stretch` when the graph is built.
 
 ### Deprecations {#v070-deprecations}
 

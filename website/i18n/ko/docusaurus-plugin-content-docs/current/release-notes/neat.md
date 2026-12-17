@@ -34,7 +34,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 ### BoxDecode 좌표 {#v070-boxdecode}
 
-- 호환 커널을 사용하면 [BoxDecode](/reference/boxdecode_decode_types#crop-coordinate-mapping)가 YOLO 포즈와 세그멘테이션, 91클래스 다중 클래스 SSD(Stretch만 해당)에서 단일 ROI의 결과를 원본 픽셀 좌표로 변환합니다. YOLO 마스크는 모델 그리드에 남습니다. 수정 사항: 전체 프레임 전용 디코더는 이전 프레임이 중앙에 배치되었더라도 잘못 이동한 박스를 반환하지 않고 중앙이 아닌 레터박스를 거부합니다.
+- 호환 커널을 사용하면 [BoxDecode](/reference/boxdecode_decode_types#crop-coordinate-mapping)가 YOLO 포즈와 세그멘테이션, 91클래스 다중 클래스 SSD(Stretch만 해당)에서 단일 ROI의 결과를 원본 픽셀 좌표로 변환합니다. YOLO 마스크는 모델 그리드에 남습니다. 수정 사항: 프레임에 사용할 수 있는 아핀 변환이 없거나(크기 정보만 있는 메타데이터의 기본 항등 변환 포함) 디코더가 이를 사용할 수 없으면, BoxDecode는 잘못 이동한 결과를 반환하지 않고 중앙이 아닌 레터박스를 거부합니다. 이제 모든 SSD 프로필은 그래프를 빌드할 때 `ResizeMode::Stretch`가 필요합니다.
 
 ### 사용 중단 예정 {#v070-deprecations}
 

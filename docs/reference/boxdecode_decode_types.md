@@ -87,7 +87,7 @@ Axis-aligned detection-display graphs can feed the result to `SimaRender`. Use `
 
 ## Letterbox placement {#letterbox-placement}
 
-For a non-centered letterbox such as `LetterboxPlacement::TopLeft` (see [Preproc resize](/reference/nodes/preproc#resize-and-aspect-ratio)), the decoder needs the frame's model-to-original affine. This works for YOLO detection, decoded YOLO, EfficientDet, CenterNet and the [YOLO pose and segmentation profiles below](#crop-coordinate-mapping). Do not use Letterbox for DETR, DetrFocal or SSD. See the separate [Segment Anything rules](#segment-anything-rules).
+For a non-centered letterbox such as `LetterboxPlacement::TopLeft` (see [Preproc resize](/reference/nodes/preproc#resize-and-aspect-ratio)), the decoder needs the frame's model-to-original affine. This works for YOLO detection, decoded YOLO, EfficientDet, DETR, DetrFocal, CenterNet and the [YOLO pose and segmentation profiles below](#crop-coordinate-mapping). SSD requires `ResizeMode::Stretch`. See the separate [Segment Anything rules](#segment-anything-rules).
 
 ## Classic DETR {#classic-detr}
 
@@ -794,18 +794,18 @@ fewer than 17 keypoints still publishes the fixed
 
 If you select a region of interest (ROI), pass one valid ROI per BoxDecode call. For an ROI list, use capacity 1. Preproc applies Crop to the whole source and cannot combine it with an ROI. Keep the current frame's Preproc metadata with the model outputs. Leave the original dimensions unset or match the full source frame, not the ROI.
 
-Box selection and NMS (when applicable) use model coordinates. The decoder maps accepted boxes to source pixels and clips axis-aligned boxes to the image bounds. Missing or conflicting transforms for Crop are errors.
+Box selection and NMS (when applicable) use model coordinates. The decoder maps accepted boxes and pose keypoints to source pixels and clips axis-aligned boxes and keypoints to the image bounds. Missing or conflicting transforms for Crop are errors.
 
 | Profile | Mapping to source pixels |
 | --- | --- |
 | YOLO detection (including YOLOX), decoded YOLO, EfficientDet, CenterNet, DETR, DetrFocal | Boxes follow the frame's affine, including for Crop. |
-| YOLO26 and YOLOv8 (DFL) pose | Letterbox (whole frame or ROI) or Crop (whole frame only): boxes and keypoints |
-| YOLO26, YOLOv5, v7, v8, v9 and v10 segmentation | Letterbox (whole frame or ROI) or Crop (whole frame only): boxes only |
+| YOLO26 and YOLOv8 (DFL) pose | Letterbox (whole frame or ROI) or Crop (whole frame only), not Stretch: boxes and keypoints |
+| YOLO26, YOLOv5, v7, v8, v9 and v10 segmentation | Letterbox (whole frame or ROI) or Crop (whole frame only), not Stretch: boxes only |
 | SSD, including 91-class SSD-Mobile-300-v1 and SSDlite-Mobile-320-v1 | Select the ROI, then use `ResizeMode::Stretch` only. Crop and Letterbox are not supported. |
 | Combined YOLOX segmentation and pose | Boxes and keypoints |
 | [Oriented boxes](#yolo26-oriented-boxes) | One scale for both axes, allowing whole-pixel rounding; no clipping to image bounds |
 | RCNN proposals, Segment Anything | Whole image only |
 
-YOLO masks stay on the model grid. To overlay a mask, first scale the mask cell coordinates from the grid to the model canvas (for example, by 4 on each axis for 160×160 to 640×640). Then apply that frame's model-to-original affine. Do not apply it directly to grid indices.
+YOLO masks stay on the model grid. To overlay a mask, first map grid cells to the model canvas: on a 160×160 grid for a 640×640 canvas, cell `i` covers model pixels `4*i` to `4*i + 4` on each axis. Then apply that frame's model-to-original affine. Do not apply it directly to grid indices.
 
 Dimensions alone describe a whole frame. If the installed kernel cannot use the transform for pose, segmentation or 91-class multiclass SSD, BoxDecode rejects ROIs, Crop and off-center padding rather than shifting results. Use whole-frame preprocessing with centered padding where applicable, or install a package that supports the transform.

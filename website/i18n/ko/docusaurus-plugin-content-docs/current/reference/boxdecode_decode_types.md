@@ -87,7 +87,7 @@ opt.top_k = 100;
 
 ## 레터박스 배치 {#letterbox-placement}
 
-레터박스를 `LetterboxPlacement::TopLeft`처럼 중앙이 아닌 곳에 배치하면([Preproc 크기 조정](/reference/nodes/preproc#resize-and-aspect-ratio) 참조) 프레임마다 모델 좌표를 원본 좌표로 바꾸는 아핀 변환이 필요합니다. YOLO 검출, 디코딩된 YOLO, EfficientDet, CenterNet 및 [아래 YOLO 포즈와 세그멘테이션 프로필](#crop-coordinate-mapping)이 이를 지원합니다. DETR, DetrFocal, SSD에는 Letterbox를 사용하지 마세요. [Segment Anything 규칙](#segment-anything-rules)은 별도로 적용됩니다.
+레터박스를 `LetterboxPlacement::TopLeft`처럼 중앙이 아닌 곳에 배치하면([Preproc 크기 조정](/reference/nodes/preproc#resize-and-aspect-ratio) 참조) 프레임마다 모델 좌표를 원본 좌표로 바꾸는 아핀 변환이 필요합니다. YOLO 검출, 디코딩된 YOLO, EfficientDet, DETR, DetrFocal, CenterNet 및 [아래 YOLO 포즈와 세그멘테이션 프로필](#crop-coordinate-mapping)이 이를 지원합니다. SSD에는 `ResizeMode::Stretch`가 필요합니다. [Segment Anything 규칙](#segment-anything-rules)은 별도로 적용됩니다.
 
 ## 기존 DETR {#classic-detr}
 
@@ -618,18 +618,18 @@ masks = seg.masks.to_numpy()
 
 관심 영역(ROI)을 지정할 경우 BoxDecode를 호출할 때마다 유효한 ROI 하나만 전달하세요. ROI 목록의 용량은 1로 설정하세요. Preproc은 전체 소스 이미지에 Crop을 적용하므로 ROI와 함께 사용할 수 없습니다. 현재 프레임의 Preproc 메타데이터를 모델 출력과 함께 유지하세요. 원본 크기는 지정하지 않거나 ROI가 아닌 전체 소스 프레임의 크기로 설정하세요.
 
-박스 선택은 모델 좌표에서 수행하며, NMS를 사용하는 경우에도 모델 좌표를 사용합니다. 디코더는 선택된 박스를 원본 픽셀 좌표로 변환하고 좌표축에 평행한 박스를 이미지 경계에 맞게 자릅니다. Crop에 필요한 변환이 없거나 서로 충돌하면 오류가 발생합니다.
+박스 선택은 모델 좌표에서 수행하며, NMS를 사용하는 경우에도 모델 좌표를 사용합니다. 디코더는 선택된 박스와 포즈 키포인트를 원본 픽셀 좌표로 변환하고 좌표축에 평행한 박스와 키포인트를 이미지 경계에 맞게 자릅니다. Crop에 필요한 변환이 없거나 서로 충돌하면 오류가 발생합니다.
 
 | 프로필 | 원본 픽셀 좌표로 매핑 |
 | --- | --- |
 | YOLO 검출(YOLOX 포함), 디코딩된 YOLO, EfficientDet, CenterNet, DETR, DetrFocal | Crop을 포함하여 프레임의 아핀 변환으로 박스를 매핑합니다. |
-| YOLO26 및 YOLOv8(DFL) 포즈 | Letterbox(전체 프레임 또는 ROI) 또는 Crop(전체 프레임만): 박스와 키포인트 |
-| YOLO26, YOLOv5, v7, v8, v9, v10 세그멘테이션 | Letterbox(전체 프레임 또는 ROI) 또는 Crop(전체 프레임만): 박스만 |
+| YOLO26 및 YOLOv8(DFL) 포즈 | Letterbox(전체 프레임 또는 ROI) 또는 Crop(전체 프레임만), Stretch 제외: 박스와 키포인트 |
+| YOLO26, YOLOv5, v7, v8, v9, v10 세그멘테이션 | Letterbox(전체 프레임 또는 ROI) 또는 Crop(전체 프레임만), Stretch 제외: 박스만 |
 | SSD(91클래스 SSD-Mobile-300-v1 및 SSDlite-Mobile-320-v1 포함) | ROI를 선택한 다음 `ResizeMode::Stretch`만 사용하세요. Crop과 Letterbox는 지원하지 않습니다. |
 | YOLOX 세그멘테이션과 포즈 결합 | 박스와 키포인트 |
 | [회전 박스](#yolo26-oriented-boxes) | 양축에 같은 배율을 사용하며 정수 픽셀 반올림 허용. 이미지 경계에 맞게 자르지 않습니다. |
 | RCNN 제안, Segment Anything | 전체 이미지만 |
 
-YOLO 마스크는 모델 그리드에 남습니다. 마스크를 겹쳐 표시하려면 먼저 마스크 셀 좌표를 그리드에서 모델 캔버스 크기로 변환하세요(예: 160×160에서 640×640으로 변환할 때 양축 모두 4배). 그런 다음 해당 프레임의 모델 좌표를 원본 좌표로 바꾸는 아핀 변환을 적용하세요. 그리드 인덱스에 직접 적용하지 마세요.
+YOLO 마스크는 모델 그리드에 남습니다. 마스크를 겹쳐 표시하려면 먼저 그리드 셀을 모델 캔버스에 대응시키세요. 640×640 캔버스에 대한 160×160 그리드에서 셀 `i`는 각 축에서 모델 픽셀 `4*i`부터 `4*i + 4`까지를 덮습니다. 그런 다음 해당 프레임의 모델 좌표를 원본 좌표로 바꾸는 아핀 변환을 적용하세요. 그리드 인덱스에 직접 적용하지 마세요.
 
 크기 정보만 있으면 전체 프레임으로 간주합니다. 설치된 커널이 포즈, 세그멘테이션 또는 91클래스 다중 클래스 SSD에서 변환을 지원하지 않으면 BoxDecode는 잘못 이동한 결과를 반환하지 않고 ROI, Crop 및 중앙이 아닌 배치를 거부합니다. 전체 프레임을 전처리하고 패딩이 필요하면 중앙에 배치하거나, 변환을 지원하는 패키지를 설치하세요.

@@ -75,7 +75,7 @@ opt.top_k = 100;
 
 ## レターボックスの配置 {#letterbox-placement}
 
-中央以外に配置するレターボックス（例：`LetterboxPlacement::TopLeft`、[Preproc のサイズ変更](/reference/nodes/preproc#resize-and-aspect-ratio)を参照）では、フレームごとにモデル座標から元画像座標へのアフィン変換が必要です。YOLO 検出、デコード済み YOLO、EfficientDet、CenterNet と[下記の YOLO ポーズおよびセグメンテーションプロファイル](#crop-coordinate-mapping)が対応しています。DETR、DetrFocal、SSD では Letterbox を使用しないでください。[Segment Anything の規則](#segment-anything-rules)は別に定められています。
+中央以外に配置するレターボックス（例：`LetterboxPlacement::TopLeft`、[Preproc のサイズ変更](/reference/nodes/preproc#resize-and-aspect-ratio)を参照）では、フレームごとにモデル座標から元画像座標へのアフィン変換が必要です。YOLO 検出、デコード済み YOLO、EfficientDet、DETR、DetrFocal、CenterNet と[下記の YOLO ポーズおよびセグメンテーションプロファイル](#crop-coordinate-mapping)が対応しています。SSD には `ResizeMode::Stretch` が必要です。[Segment Anything の規則](#segment-anything-rules)は別に定められています。
 
 ## 従来の DETR {#classic-detr}
 
@@ -577,18 +577,18 @@ masks = seg.masks.to_numpy()
 
 関心領域 (ROI) を指定する場合は、BoxDecode の呼び出しごとに有効な ROI を 1 つ渡します。ROI リストは容量を 1 にします。Preproc はソース画像全体に Crop を適用するため、ROI と併用できません。モデル出力と一緒に現在のフレームの Preproc メタデータを保持してください。元画像の寸法は未指定にするか、ROI ではなくソースフレーム全体に合わせます。
 
-ボックスの選択はモデル座標で行います。NMS を使う場合も同様です。デコーダーは採用されたボックスをソース画像のピクセル座標に変換し、座標軸に平行なボックスを画像の範囲内にクリップします。Crop の変換が不明または矛盾している場合はエラーになります。
+ボックスの選択はモデル座標で行います。NMS を使う場合も同様です。デコーダーは採用されたボックスとポーズのキーポイントをソース画像のピクセル座標に変換し、座標軸に平行なボックスとキーポイントを画像の範囲内にクリップします。Crop の変換が不明または矛盾している場合はエラーになります。
 
 | プロファイル | ソース画像のピクセル座標への変換 |
 | --- | --- |
 | YOLO 検出（YOLOX を含む）、デコード済み YOLO、EfficientDet、CenterNet、DETR、DetrFocal | Crop の場合もフレームのアフィン変換でボックスを変換 |
-| YOLO26、YOLOv8 (DFL) のポーズ | Letterbox（フレーム全体または ROI）または Crop（フレーム全体のみ）：ボックスとキーポイント |
-| YOLO26、YOLOv5、v7、v8、v9、v10 のセグメンテーション | Letterbox（フレーム全体または ROI）または Crop（フレーム全体のみ）：ボックスのみ |
+| YOLO26、YOLOv8 (DFL) のポーズ | Letterbox（フレーム全体または ROI）または Crop（フレーム全体のみ）。Stretch は非対応：ボックスとキーポイント |
+| YOLO26、YOLOv5、v7、v8、v9、v10 のセグメンテーション | Letterbox（フレーム全体または ROI）または Crop（フレーム全体のみ）。Stretch は非対応：ボックスのみ |
 | SSD（91 クラスの SSD-Mobile-300-v1、SSDlite-Mobile-320-v1 を含む） | ROI を選択してから `ResizeMode::Stretch` のみを使用します。Crop と Letterbox は非対応です。 |
 | YOLOX セグメンテーションとポーズの組み合わせ | ボックスとキーポイント |
 | [回転ボックス](#yolo26-oriented-boxes) | 両軸で共通のスケールを使用し、整数ピクセルへの丸めを許容。画像の範囲内にクリップしません |
 | RCNN 提案、Segment Anything | 画像全体のみ |
 
-YOLO マスクはモデルのグリッド上に残ります。重ね合わせるには、まずマスクのセル座標をグリッドからモデルキャンバスへ拡大します（160×160 から 640×640 なら両軸とも 4 倍）。次に、そのフレームのモデル座標から元画像座標へのアフィン変換を適用します。グリッドのインデックスに直接適用しないでください。
+YOLO マスクはモデルのグリッド上に残ります。重ね合わせるには、まずグリッドのセルをモデルキャンバスに対応付けます。640×640 のキャンバスに対する 160×160 のグリッドでは、セル `i` は各軸でモデルのピクセル `4*i` から `4*i + 4` までを覆います。次に、そのフレームのモデル座標から元画像座標へのアフィン変換を適用します。グリッドのインデックスに直接適用しないでください。
 
 寸法だけの場合はフレーム全体を表します。インストール済みのカーネルがポーズ、セグメンテーション、91 クラスのマルチクラス SSD で変換を使用できない場合、BoxDecode はずれた結果を返す代わりに ROI、Crop、中央以外の配置を拒否します。フレーム全体を前処理し、パディングが必要なら中央に配置するか、変換に対応するパッケージをインストールしてください。
