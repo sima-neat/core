@@ -7480,7 +7480,7 @@ Model::Runner::operator bool() const noexcept {
 #if defined(SIMA_WITH_OPENCV)
 bool Model::Runner::push(const std::vector<cv::Mat>& inputs) {
   if (inputs.empty()) {
-    throw std::runtime_error("Model::Runner::push: empty image list");
+    throw_model_error(error_codes::kInputShape, "Model::Runner::push: empty image list");
   }
   if (tensor_input_opt_for_cv_.has_value()) {
     if (inputs.size() != ingress_names_.size()) {
@@ -7553,7 +7553,7 @@ simaai::neat::Sample Model::Runner::pull(int timeout_ms) {
 #if defined(SIMA_WITH_OPENCV)
 simaai::neat::TensorList Model::Runner::run(const std::vector<cv::Mat>& inputs, int timeout_ms) {
   if (inputs.empty()) {
-    throw std::runtime_error("Model::Runner::run: empty image list");
+    throw_model_error(error_codes::kInputShape, "Model::Runner::run: empty image list");
   }
   if (tensor_input_opt_for_cv_.has_value()) {
     if (inputs.size() != ingress_names_.size()) {
