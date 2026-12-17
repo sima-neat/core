@@ -796,6 +796,8 @@ If you select a region of interest (ROI), pass one valid ROI per BoxDecode call.
 
 Box selection and NMS (when applicable) use model coordinates. The decoder maps accepted boxes and pose keypoints to source pixels and clips axis-aligned boxes and keypoints to the image bounds. Missing or conflicting transforms for Crop are errors.
 
+For pose, segmentation and 91-class SSD, an identity affine is used only when the metadata proves it: the selected ROI, or else the whole image, sits unscaled at the same position on the model canvas, and for Crop the canvas is that source. Otherwise the identity is ignored. A whole frame with centered placement then gets the whole-frame mapping, and any other frame is rejected. This also rejects some real identities. For example, a 641×640 source cropped to 640×640 keeps scale 1, but its canvas is one column narrower than the source, so the metadata does not prove it. Use Letterbox for such a source.
+
 | Profile | Mapping to source pixels |
 | --- | --- |
 | YOLO detection (including YOLOX), decoded YOLO, EfficientDet, CenterNet, DETR, DetrFocal | Boxes follow the frame's affine, including for Crop. |
@@ -808,4 +810,4 @@ Box selection and NMS (when applicable) use model coordinates. The decoder maps 
 
 YOLO masks stay on the model grid. To overlay a mask, first map grid cells to the model canvas: on a 160×160 grid for a 640×640 canvas, cell `i` covers model pixels `4*i` through `4*i + 3` on each axis. Then apply that frame's model-to-original affine. Do not apply it directly to grid indices.
 
-Dimensions alone describe a whole frame. For pose, segmentation and 91-class multiclass SSD, the kernel package installed with this release applies the transform. With a kernel lacking transform support, BoxDecode still decodes whole frames with centered placement, for example from an ordinary `Preproc`. It rejects ROIs, Crop, off-center padding and any other frame that the whole-frame mapping does not describe, rather than shifting results. Install the packages of one release together.
+Dimensions alone describe a whole frame, which gets the whole-frame mapping where the profile permits it; Crop and oriented boxes need the affine. For pose, segmentation and 91-class multiclass SSD, the kernel package installed with this release applies the transform. With a kernel lacking transform support, BoxDecode still decodes whole frames with centered placement, for example from an ordinary `Preproc`. It rejects ROIs, Crop, off-center padding and any other frame that the whole-frame mapping does not describe, rather than shifting results. Install the packages of one release together.
