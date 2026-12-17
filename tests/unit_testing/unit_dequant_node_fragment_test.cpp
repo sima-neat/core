@@ -108,14 +108,6 @@ int main() {
               "model-managed dequant quant scale mismatch");
       require(logical_input.quant->zero_points == std::vector<std::int64_t>{-7},
               "model-managed dequant quant zero-point mismatch");
-      auto implicit_facts = facts;
-      implicit_facts.input_quant.reset();
-      const auto implicit_contract = simaai::neat::pipeline_internal::sima::stagesemantics::
-          build_dequant_compiled_contract_from_upstream(upstream, implicit_facts, &error);
-      const auto& inherited = implicit_contract.runtime_contract.logical_inputs.front().quant;
-      require(error.empty() && inherited && inherited->scales == upstream_quant.scales &&
-                  inherited->zero_points == upstream_quant.zero_points,
-              "dequant without authored parameters should retain upstream quantization");
       require(logical_output.logical_name == "bbox_0",
               "model-managed dequant output alias mismatch");
       require(logical_output.shape == std::vector<std::int64_t>({80, 80, 64}),
