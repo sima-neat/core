@@ -519,15 +519,28 @@ PullStatus pull_run_output(runtime::RunCore* core, int timeout_ms, std::size_t o
   return status;
 }
 
+// The push keeps a sequence the caller already set, so its output cannot be told from a late one.
+bool carries_caller_sequence(const runtime::RunCore& core, const Sample& inputs) {
+  for (const auto& msg : inputs) {
+    if (msg.input_seq >= 0 || (core.graph_execution_ && msg.orig_input_seq >= 0))
+      return true;
+  }
+  return false;
+}
+
 // A route can fold several input fields into one submission. Count the items actually queued.
 template <typename Enqueue>
-std::uint64_t enqueue_run_inputs(runtime::RunCore* core, Enqueue&& enqueue) {
+std::uint64_t enqueue_run_inputs(runtime::RunCore* core, Enqueue&& enqueue,
+                                 const Sample* inputs = nullptr) {
   if (core)
     throw_if_push_outputs_unpulled(*core);
   if (core && core->run_outputs_owed.load(std::memory_order_relaxed)) {
     if (core->caller_supplied_sequence.load(std::memory_order_relaxed))
       throw_uncorrelated_run_recovery();
     discard_ready_run_outputs(*core);
+    if (inputs && core->run_outputs_owed.load(std::memory_order_relaxed) &&
+        carries_caller_sequence(*core, *inputs))
+      throw_uncorrelated_run_recovery();
   }
   const std::uint64_t before = core ? core->inputs_enqueued.load(std::memory_order_relaxed) : 0U;
   if (core) {
@@ -1499,7 +1512,7 @@ TensorList Run::run(const TensorList& inputs, int timeout_ms) {
 
 Sample Run::run(const Sample& inputs, int timeout_ms) {
   const auto core = core_;
-  const auto queued = enqueue_run_inputs(core.get(), [&] { enqueue_run_samples(inputs); });
+  const auto queued = enqueue_run_inputs(core.get(), [&] { enqueue_run_samples(inputs); }, &inputs);
   if (queued <= 1U) {
     return pull_samples_strict(timeout_ms);
   }
