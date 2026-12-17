@@ -139,12 +139,19 @@ struct Decoded {
   std::string caps;
 };
 
+std::string describe(const VideoInputGroupOptions& opt) {
+  return "source_fps=" + std::to_string(opt.source_fps) +
+         " insert_queue=" + std::to_string(opt.insert_queue) +
+         " parse_enforce_au=" + std::to_string(opt.parse_enforce_au);
+}
+
 Decoded decode(const VideoInputGroupOptions& opt) {
   simaai::neat::Graph graph;
   graph.add(simaai::neat::nodes::groups::VideoInputGroup(opt));
   graph.add(simaai::neat::nodes::Output(simaai::neat::OutputOptions::EveryFrame()));
   simaai::neat::Run run = graph.build(simaai::neat::RunOptions{});
   Decoded out;
+  bool closed = false;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kBoundMs);
   while (std::chrono::steady_clock::now() < deadline) {
     simaai::neat::Sample sample;
@@ -152,21 +159,19 @@ Decoded decode(const VideoInputGroupOptions& opt) {
     const auto status = run.pull(1000, sample, &error);
     if (status == simaai::neat::PullStatus::Timeout)
       continue;
-    if (status == simaai::neat::PullStatus::Closed)
+    if (status == simaai::neat::PullStatus::Closed) {
+      closed = true;
       break;
+    }
     require(status == simaai::neat::PullStatus::Ok, "pull failed: " + error.message);
     if (out.caps.empty())
       out.caps = sample.caps_string;
     out.pts.push_back(sample.pts_ns);
   }
   run.stop();
+  require(closed, describe(opt) + ": the run did not close within the bound after " +
+                      std::to_string(out.pts.size()) + " frames");
   return out;
-}
-
-std::string describe(const VideoInputGroupOptions& opt) {
-  return "source_fps=" + std::to_string(opt.source_fps) +
-         " insert_queue=" + std::to_string(opt.insert_queue) +
-         " parse_enforce_au=" + std::to_string(opt.parse_enforce_au);
 }
 
 } // namespace
