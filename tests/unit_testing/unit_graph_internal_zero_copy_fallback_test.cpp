@@ -1308,9 +1308,8 @@ simaai::neat::Sample make_device_sample_with_holders(int holders, int id) {
   return sample;
 }
 
-// Two threads loan samples with 2 and 3 device holders at the same moment. Each pull raises an
-// insufficient automatic limit and never lowers it, so every round ends at window * 3 with all five
-// credits taken, and the build-time options stay as built (pulls of other threads read them).
+// Concurrent loans must retain the larger limit and all five credits without changing the run's
+// build-time options.
 void require_concurrent_loans_grow_limit_to_largest_arity() {
   using namespace simaai::neat;
   constexpr int kWindow = 4;
