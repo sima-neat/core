@@ -46,9 +46,12 @@ simaai::gst::TensorBufferPreprocessFacts roi_facts(const RoiFrame& frame) {
   facts.source_stride = std::int64_t(frame.original_width) * 3;
   facts.roi_list = frame.roi_list;
   facts.capacity = frame.capacity;
+  // Preproc publishes the selected ROI whenever the source rectangle is not the whole image.
+  facts.has_roi =
+      frame.roi_list || frame.primary != std::array<std::int64_t, 4>{0, 0, frame.original_width,
+                                                                     frame.original_height};
   if (frame.roi_list) {
     // One ROI per slot, each with its own affine; every slot repeats this frame's ROI here.
-    facts.has_roi = true;
     facts.counts = {std::uint64_t(frame.capacity), std::uint64_t(frame.capacity), 0, 0};
     for (std::int64_t slot = 0; slot < frame.capacity; ++slot) {
       facts.roi_batch_indices.push_back(0);
