@@ -1545,10 +1545,10 @@ InputGeometry describe_tensor_geometry_or_throw(const simaai::neat::Tensor& inpu
       const std::string tensor_fmt =
           format_tag_name(format_tag_from_string(std::string(semantic_fmt)));
       const std::string option_fmt = format_tag_name(format_tag_from_string(std::string(fmt)));
-      throw std::invalid_argument(
-          std::string(tag) + ": simaai::neat::Tensor image format mismatch: tensor is " +
-          tensor_fmt + ", InputOptions.format is " + option_fmt +
-          "; use the same format for the tensor and InputOptions.format");
+      throw std::invalid_argument(std::string(tag) +
+                                  ": simaai::neat::Tensor image format mismatch: tensor is " +
+                                  tensor_fmt + ", InputOptions.format is " + option_fmt +
+                                  "; use the same format for the tensor and InputOptions.format");
     }
 
     int packed_batch = 1;
