@@ -2341,9 +2341,10 @@ NB_MODULE(_pyneat_core, m) {
   nb::class_<simaai::neat::genai::GenAIModelOptions>(m, "GenAIModelOptions")
       .def(nb::init<>())
       .def_rw("max_cache_slots", &simaai::neat::genai::GenAIModelOptions::max_cache_slots)
-      .def_rw("image_token_merge", &simaai::neat::genai::GenAIModelOptions::image_token_merge,
-              "Fraction of image tokens to merge, from 0 (off) to 0.5. Supports Qwen2.5-VL, Qwen3-VL "
-              "and multimodal Qwen3.5, including Qwen3.5 DFlash.");
+      .def_rw(
+          "image_token_merge", &simaai::neat::genai::GenAIModelOptions::image_token_merge,
+          "Fraction of image tokens to merge, from 0 (off) to 0.5. Supports Qwen2.5-VL, Qwen3-VL "
+          "and multimodal Qwen3.5, including Qwen3.5 DFlash.");
 
   nb::class_<simaai::neat::genai::ImageList>(m, "ImageList")
       .def(nb::init<>())
