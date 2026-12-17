@@ -155,6 +155,38 @@ add_tutorial(tutorial_015_run_multiple_streams
   LABELS fast
 )
 
+# A count of 0 must fail with a diagnostic that names both counts.
+function(add_tutorial_015_count_guard_test test_name option counts)
+  simaneat_add_test(
+    NAME ${test_name} NATIVE_COMMAND
+    COMMAND /bin/sh -c [=[
+if out="$("$1" "$2" 0 2>&1)"; then
+  printf '%s\n' "${out}"
+  echo "$4: $2 0 was accepted" >&2
+  exit 1
+fi
+printf '%s\n' "${out}"
+for expected in "015_run_multiple_streams: $3" 'both must be positive'; do
+  if ! printf '%s\n' "${out}" | grep -qF -- "${expected}"; then
+    echo "$4: expected the diagnostic for $3" >&2
+    exit 1
+  fi
+done
+]=] sh $<TARGET_FILE:tutorial_015_run_multiple_streams> "${option}" "${counts}" "${test_name}"
+  )
+  set_tests_properties(${test_name} PROPERTIES
+    LABELS "tutorial;fast"
+    RESOURCE_LOCK "dispatcher"
+  )
+endfunction()
+
+add_tutorial_015_count_guard_test(tutorial_015_rejects_zero_streams
+  --streams "--streams=0 --frames=4"
+)
+add_tutorial_015_count_guard_test(tutorial_015_rejects_zero_frames
+  --frames "--streams=8 --frames=0"
+)
+
 add_tutorial(tutorial_016_tune_throughput_and_queues
   016_tune_throughput_and_queues/tune_throughput_and_queues.cpp
   LABELS fast
