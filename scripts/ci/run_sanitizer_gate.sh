@@ -134,6 +134,10 @@ else
   exit 1
 fi
 
+# Core sends stdout and stderr through a filter thread. A sanitizer that stops the process,
+# for example at exit, would leave its report unread in that pipe; keep the plain stderr.
+export SIMA_GST_SUPPRESS_DEVICE_LOGS=0
+
 echo "[sanitizer-gate] mode=${MODE} skip_build=${SKIP_BUILD}"
 
 if [[ "${SKIP_BUILD}" == "1" ]]; then

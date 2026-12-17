@@ -652,6 +652,9 @@ if '--show-only=json-v1' in args:
     print(json.dumps({'tests': [{'name': name} for name in names]}))
     raise SystemExit(0)
 result = os.environ['FIXTURE_RESULT']
+with open(os.environ['FIXTURE_ENV_LOG'], 'w') as log:
+    json.dump({key: os.environ.get(key) for key in (
+        'ASAN_OPTIONS', 'UBSAN_OPTIONS', 'TSAN_OPTIONS', 'SIMA_GST_SUPPRESS_DEVICE_LOGS')}, log)
 if result == 'nojunit':
     raise SystemExit(8)
 cases = []
@@ -685,7 +688,9 @@ def run_sanitizer_gate(tmp_path, mode, result, test_dir_argument=None, extras='e
         ['bash', str(tmp_path / 'scripts/ci/run_sanitizer_gate.sh'), '--mode', mode,
          '--test-dir', test_dir_argument or str(tests)],
         cwd=tmp_path, text=True, capture_output=True,
-        env={**os.environ, 'PATH': f'{tmp_path / "bin"}:{os.environ["PATH"]}', 'FIXTURE_RESULT': result})
+        env={**{key: value for key, value in os.environ.items() if not key.endswith('SAN_OPTIONS')},
+             'PATH': f'{tmp_path / "bin"}:{os.environ["PATH"]}', 'FIXTURE_RESULT': result,
+             'FIXTURE_ENV_LOG': str(tmp_path / 'ctest-env.json')})
     # Installed tests run from the install, not from the producer's build tree.
     assert (tests / 'CTestTestfile.cmake').read_text() == f'add_test(t "{tests}/unit_builder_test")\n'
     return completed, completed.stdout + completed.stderr
@@ -709,6 +714,22 @@ def test_sanitizer_gate_accepts_only_every_selected_test_passed(tmp_path, mode, 
         kind = 'sanitizer report' if result == 'sanitizer' else 'functional failure'
         assert f'[sanitizer-gate] {kind}: ' in output
         assert f'[sanitizer-gate] {mode}: CTest exited 8.' in output
+
+
+@pytest.mark.parametrize('mode', ['asan-ubsan', 'tsan'])
+def test_sanitizer_gate_environment_keeps_every_report(tmp_path, mode):
+    completed, output = run_sanitizer_gate(tmp_path, mode, 'pass')
+    assert completed.returncode == 0, output
+    environment = json.loads((tmp_path / 'ctest-env.json').read_text())
+    # Core sends stdout and stderr through a filter thread; a sanitizer that stops the process
+    # loses its report in that pipe unless the filter is off.
+    assert environment.pop('SIMA_GST_SUPPRESS_DEVICE_LOGS') == '0'
+    assert environment == ({
+        'ASAN_OPTIONS': 'detect_leaks=0:abort_on_error=1:halt_on_error=1',
+        'UBSAN_OPTIONS': 'print_stacktrace=1:halt_on_error=1', 'TSAN_OPTIONS': None,
+    } if mode == 'asan-ubsan' else {
+        'ASAN_OPTIONS': None, 'UBSAN_OPTIONS': None, 'TSAN_OPTIONS': 'halt_on_error=1:history_size=7',
+    })
 
 
 @pytest.mark.parametrize('result', ['nojunit', 'malformed'])
