@@ -23,8 +23,6 @@ SiMa.ai Neat Library 的版本資訊。
 - 現在讀取 `Sample.tensor` 或 `Sample.tensors` 時，PyNeat 會複製張量的中繼資料。編輯中繼資料後，請將張量或清單指派回樣本的欄位。張量資料仍會共用。
 - 匯出 JSON 時，縮排超過 1024 現在會傳回 `misconfig.option_out_of_range`。先前這可能導致 JSON 損毀或程序當機。匯出 Run 的量測結果時，每個外掛程式現在只會在所屬節點下列出一次，因此這些列的總和可能會改變。
 
-- `DequantOptions(model)` 現在可建立可正常運作的 `Dequant` 節點，並使用模型已編譯的縮放值與零點。在 C++ 中，`DequantOptions` 新增以輸出名稱為鍵的 `q_scale_by_output` 與 `q_zp_by_output`：具有多個不同名稱輸出的模型會在其中填入預設值，只有一個輸出的模型則會填入 `q_scale` 與 `q_zp`。在 PyNeat 中，`DequantOptions.q_scale` 與 `DequantOptions.q_zp` 可接受數值、以輸出名稱為鍵的字典，或用來還原模型值的 `None`。指定數值會變更所有輸出的對應參數；指定具名值則只會變更該輸出。若值無效、輸出名稱不明，或同一參數的純量與具名值有互相衝突的修改，會引發代碼為 `misconfig.option_out_of_range` 的 `NeatError`。獨立的 `Dequant` 會使用明確設定的 `q_scale` 與 `q_zp`，而非上游的量化中繼資料。ABI 8 (`libsima_neat.so.8`) 的 C++ 配置已變更：請使用相符的標頭與執行階段套件重新建置 C++ 應用程式、外掛程式與 Python 繫結。
-
 ### 圖形輸出名稱 {#v070-graph-outputs}
 
 - 請從 `Run::output_names()` 列出的每個名稱擷取輸出，讓扇出的各分支持續排出資料。如果先連接未命名的輸出，再連接其輸入，`output` 現在可能會指向與以往不同的分支。若要維持固定的路由，請在各分支使用不同的 `Output("name")`。現在即使先從下游連接分支，明確指定的名稱重複時也會導致建置失敗。
