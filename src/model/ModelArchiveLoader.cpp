@@ -10,6 +10,7 @@
 #include <array>
 #include <cerrno>
 #include <cctype>
+#include <cstddef>
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
@@ -17,6 +18,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <random>
 #include <sstream>
@@ -32,6 +34,8 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include <fcntl.h>
+#include <io.h>
 #include <process.h>
 #include <windows.h>
 #else
@@ -65,14 +69,160 @@ struct ArchiveContents {
 using pipeline_internal::utf8_path;
 using pipeline_internal::utf8_string;
 
-std::string shell_quote(const std::string& value) {
+// Standard output of a tar process that reads one archive.
+struct TarPipe {
+  FILE* file = nullptr;
 #ifdef _WIN32
-  if (value.find('"') != std::string::npos || value.find('%') != std::string::npos) {
-    throw_archive(ModelArchiveErrorClass::InvalidArchive,
-                  "invalid_archive: Windows tar path contains an unsupported character");
+  HANDLE process = nullptr;
+#endif
+};
+
+#ifdef _WIN32
+struct HandleCloser {
+  void operator()(HANDLE handle) const {
+    ::CloseHandle(handle);
   }
-  return '"' + value + '"';
+};
+using UniqueHandle = std::unique_ptr<void, HandleCloser>;
+
+UniqueHandle checked_handle(HANDLE handle) {
+  return UniqueHandle(handle == INVALID_HANDLE_VALUE ? nullptr : handle);
+}
+
+std::wstring wide_argument(const std::string& value) {
+  const int size = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(),
+                                         static_cast<int>(value.size()), nullptr, 0);
+  if (!value.empty() && size <= 0) {
+    throw_archive(ModelArchiveErrorClass::InvalidArchive,
+                  "invalid_archive: tar argument is not valid UTF-8");
+  }
+  std::wstring wide(static_cast<std::size_t>(size), L'\0');
+  ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(), static_cast<int>(value.size()),
+                        wide.data(), size);
+  return wide;
+}
+
+// Quotes one argument for the command-line parser of the C runtime.
+std::wstring quote_argument(const std::wstring& value) {
+  if (!value.empty() && value.find_first_of(L" \t\n\v\"") == std::wstring::npos) {
+    return value;
+  }
+  std::wstring out = L"\"";
+  std::size_t backslashes = 0;
+  for (const wchar_t ch : value) {
+    if (ch == L'\\') {
+      ++backslashes;
+      continue;
+    }
+    out.append(ch == L'"' ? backslashes * 2 + 1 : backslashes, L'\\');
+    out.push_back(ch);
+    backslashes = 0;
+  }
+  out.append(backslashes * 2, L'\\');
+  out.push_back(L'"');
+  return out;
+}
+
+// Starts the tar.exe Windows ships in System32 without a shell or a console window, so that
+// programs without a console (pythonw.exe, desktop applications) can load models. The child
+// inherits only its three standard handles. Windows tar reads its arguments in the ANSI code
+// page, so the archive is its standard input and tar never sees the path.
+TarPipe open_tar_pipe(const std::vector<std::string>& options, const std::string& tar_path,
+                      const std::vector<std::string>& members) {
+  wchar_t directory[MAX_PATH];
+  const UINT length = ::GetSystemDirectoryW(directory, MAX_PATH);
+  if (length == 0 || length >= MAX_PATH) {
+    return {};
+  }
+  const std::wstring program = std::wstring(directory, length) + L"\\tar.exe";
+  std::wstring command_line = quote_argument(program);
+  std::vector<std::string> args = options;
+  args.emplace_back("-");
+  if (!members.empty()) {
+    args.emplace_back("--");
+    args.insert(args.end(), members.begin(), members.end());
+  }
+  for (const auto& arg : args) {
+    command_line += L' ' + quote_argument(wide_argument(arg));
+  }
+
+  SECURITY_ATTRIBUTES inheritable{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+  const UniqueHandle archive =
+      checked_handle(::CreateFileW(utf8_path(tar_path).c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                   &inheritable, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+  const UniqueHandle discard_errors =
+      checked_handle(::CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                   &inheritable, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+  HANDLE read_raw = nullptr;
+  HANDLE write_raw = nullptr;
+  if (!archive || !discard_errors || !::CreatePipe(&read_raw, &write_raw, &inheritable, 0)) {
+    return {};
+  }
+  UniqueHandle read_end(read_raw);
+  const UniqueHandle write_end(write_raw);
+  if (!::SetHandleInformation(read_end.get(), HANDLE_FLAG_INHERIT, 0)) {
+    return {};
+  }
+
+  HANDLE inherited[] = {archive.get(), write_end.get(), discard_errors.get()};
+  SIZE_T attribute_bytes = 0;
+  ::InitializeProcThreadAttributeList(nullptr, 1, 0, &attribute_bytes);
+  std::vector<std::byte> attribute_storage(attribute_bytes);
+  auto* attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attribute_storage.data());
+  if (attribute_bytes == 0 ||
+      !::InitializeProcThreadAttributeList(attributes, 1, 0, &attribute_bytes)) {
+    return {};
+  }
+  STARTUPINFOEXW startup{};
+  startup.StartupInfo.cb = sizeof(startup);
+  startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+  startup.StartupInfo.hStdInput = archive.get();
+  startup.StartupInfo.hStdOutput = write_end.get();
+  startup.StartupInfo.hStdError = discard_errors.get();
+  startup.lpAttributeList = attributes;
+  PROCESS_INFORMATION process{};
+  const bool started =
+      ::UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited,
+                                  sizeof(inherited), nullptr, nullptr) &&
+      ::CreateProcessW(program.c_str(), command_line.data(), nullptr, nullptr, TRUE,
+                       CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
+                       &startup.StartupInfo, &process);
+  ::DeleteProcThreadAttributeList(attributes);
+  if (!started) {
+    return {};
+  }
+  ::CloseHandle(process.hThread);
+
+  const int fd = ::_open_osfhandle(reinterpret_cast<intptr_t>(read_end.get()), _O_RDONLY);
+  FILE* file = fd == -1 ? nullptr : ::_fdopen(fd, "rb");
+  if (fd != -1) {
+    read_end.release(); // owned by fd, then by file
+  }
+  if (!file) {
+    if (fd != -1) {
+      ::_close(fd);
+    }
+    ::TerminateProcess(process.hProcess, 1);
+    ::WaitForSingleObject(process.hProcess, INFINITE);
+    ::CloseHandle(process.hProcess);
+    return {};
+  }
+  return {file, process.hProcess};
+}
+
+// Returns tar's exit status after it has written everything or seen its output closed.
+int close_tar_pipe(TarPipe& pipe) {
+  ::fclose(pipe.file);
+  DWORD exit_code = 1;
+  if (::WaitForSingleObject(pipe.process, INFINITE) != WAIT_OBJECT_0 ||
+      !::GetExitCodeProcess(pipe.process, &exit_code)) {
+    exit_code = 1;
+  }
+  ::CloseHandle(pipe.process);
+  return static_cast<int>(exit_code);
+}
 #else
+std::string shell_quote(const std::string& value) {
   std::string out = "'";
   for (char c : value) {
     if (c == '\'') {
@@ -83,70 +233,29 @@ std::string shell_quote(const std::string& value) {
   }
   out += "'";
   return out;
-#endif
 }
 
-const char* null_redirect() {
-#ifdef _WIN32
-  return " 2>NUL";
-#else
-  return " 2>/dev/null";
-#endif
-}
-
-// cmd.exe runs a bare "tar" from the current directory before PATH. Name the bsdtar Windows
-// ships in System32 when its path needs no quoting for cmd.exe; otherwise use PATH.
-std::string tar_program() {
-#ifdef _WIN32
-  wchar_t directory[MAX_PATH];
-  const UINT length = ::GetSystemDirectoryW(directory, MAX_PATH);
-  if (length > 0 && length < MAX_PATH) {
-    const fs::path candidate = fs::path(directory) / L"tar.exe";
-    const std::u8string text = candidate.u8string();
-    std::error_code ec;
-    if (fs::is_regular_file(candidate, ec) &&
-        text.find_first_of(u8" \t\"%&()[]{}^=;!'+,`~<>|") == std::u8string::npos) {
-      return {text.begin(), text.end()};
+TarPipe open_tar_pipe(const std::vector<std::string>& options, const std::string& tar_path,
+                      const std::vector<std::string>& members) {
+  std::string command = "tar";
+  for (const auto& option : options) {
+    command += ' ' + option;
+  }
+  command += ' ' + shell_quote(tar_path);
+  if (!members.empty()) {
+    command += " --";
+    for (const auto& member : members) {
+      command += ' ' + shell_quote(member);
     }
   }
-#endif
-  return "tar";
+  command += " 2>/dev/null";
+  return {::popen(command.c_str(), "r")};
 }
 
-// Windows tar reads its arguments in the ANSI code page, so cmd.exe opens the archive as
-// standard input and tar never sees the path.
-std::string tar_archive_operand(const std::string& tar_path) {
-#ifdef _WIN32
-  return "- <" + shell_quote(tar_path);
-#else
-  return shell_quote(tar_path);
-#endif
+int close_tar_pipe(TarPipe& pipe) {
+  return ::pclose(pipe.file);
 }
-
-FILE* open_read_pipe(const std::string& command) {
-#ifdef _WIN32
-  const int size = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, command.data(),
-                                         static_cast<int>(command.size()), nullptr, 0);
-  if (size <= 0) {
-    throw_archive(ModelArchiveErrorClass::InvalidArchive,
-                  "invalid_archive: tar command is not valid UTF-8");
-  }
-  std::wstring wide(static_cast<std::size_t>(size), L'\0');
-  ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, command.data(),
-                        static_cast<int>(command.size()), wide.data(), size);
-  return ::_wpopen(wide.c_str(), L"rb");
-#else
-  return ::popen(command.c_str(), "r");
 #endif
-}
-
-int close_read_pipe(FILE* pipe) {
-#ifdef _WIN32
-  return ::_pclose(pipe);
-#else
-  return ::pclose(pipe);
-#endif
-}
 
 FILE* open_archive_file(const std::string& path) {
 #ifdef _WIN32
@@ -253,26 +362,22 @@ std::vector<std::string> tar_list_verbose(const std::string& tar_path) {
   // GNU tar's --full-time option and includes separate link-count/owner/group
   // fields. Keep numeric owners for deterministic parsing across localized
   // account names.
-  const std::string cmd =
-      tar_program() + " --numeric-owner -tvf " + tar_archive_operand(tar_path) + null_redirect();
+  TarPipe pipe = open_tar_pipe({"--numeric-owner", "-tvf"}, tar_path, {});
 #else
-  const std::string cmd = std::string("tar --numeric-owner --full-time -tvf ") +
-                          tar_archive_operand(tar_path) + null_redirect();
+  TarPipe pipe = open_tar_pipe({"--numeric-owner", "--full-time", "-tvf"}, tar_path, {});
 #endif
-
-  FILE* pipe = open_read_pipe(cmd);
-  if (!pipe) {
+  if (!pipe.file) {
     throw_archive(ModelArchiveErrorClass::InvalidArchive,
                   "invalid_archive: failed to open tar listing pipe");
   }
 
   std::vector<std::string> lines;
   char buffer[4096];
-  while (::fgets(buffer, sizeof(buffer), pipe) != nullptr) {
+  while (::fgets(buffer, sizeof(buffer), pipe.file) != nullptr) {
     lines.emplace_back(buffer);
   }
 
-  const int rc = close_read_pipe(pipe);
+  const int rc = close_tar_pipe(pipe);
   if (rc != 0) {
     throw_archive(ModelArchiveErrorClass::InvalidArchive,
                   "invalid_archive: tar listing failed for " + tar_path);
@@ -661,11 +766,8 @@ json parse_json_entry_strict(const std::vector<std::uint8_t>& bytes, const std::
 
 std::vector<std::uint8_t> read_tar_entry(const std::string& tar_path,
                                          const std::string& raw_entry_path, std::size_t max_bytes) {
-  const std::string cmd = tar_program() + " -xOf " + tar_archive_operand(tar_path) + " -- " +
-                          shell_quote(raw_entry_path) + null_redirect();
-
-  FILE* pipe = open_read_pipe(cmd);
-  if (!pipe) {
+  TarPipe pipe = open_tar_pipe({"-xOf"}, tar_path, {raw_entry_path});
+  if (!pipe.file) {
     throw_archive(ModelArchiveErrorClass::InvalidArchive,
                   "invalid_archive: failed to read tar entry stream");
   }
@@ -674,10 +776,10 @@ std::vector<std::uint8_t> read_tar_entry(const std::string& tar_path,
   std::array<std::uint8_t, 8192> buf{};
 
   while (true) {
-    const std::size_t n = ::fread(buf.data(), 1, buf.size(), pipe);
+    const std::size_t n = ::fread(buf.data(), 1, buf.size(), pipe.file);
     if (n > 0) {
       if (out.size() + n > max_bytes) {
-        close_read_pipe(pipe);
+        close_tar_pipe(pipe);
         throw_archive(ModelArchiveErrorClass::SizeLimitExceeded,
                       "size_limit_exceeded: tar entry exceeds maximum allowed bytes");
       }
@@ -685,17 +787,17 @@ std::vector<std::uint8_t> read_tar_entry(const std::string& tar_path,
     }
 
     if (n < buf.size()) {
-      if (::feof(pipe))
+      if (::feof(pipe.file))
         break;
-      if (::ferror(pipe)) {
-        close_read_pipe(pipe);
+      if (::ferror(pipe.file)) {
+        close_tar_pipe(pipe);
         throw_archive(ModelArchiveErrorClass::InvalidArchive,
                       "invalid_archive: failed reading tar entry bytes");
       }
     }
   }
 
-  const int rc = close_read_pipe(pipe);
+  const int rc = close_tar_pipe(pipe);
   if (rc != 0) {
     throw_archive(ModelArchiveErrorClass::InvalidArchive,
                   "invalid_archive: tar entry extraction failed for " + raw_entry_path);
@@ -1170,11 +1272,8 @@ ArchiveSnapshot::~ArchiveSnapshot() {
 std::uint64_t stream_tar_entry_to_file(const std::string& tar_path,
                                        const std::string& raw_entry_path, const fs::path& out_path,
                                        std::size_t max_bytes) {
-  const std::string cmd = tar_program() + " -xOf " + tar_archive_operand(tar_path) + " -- " +
-                          shell_quote(raw_entry_path) + null_redirect();
-
-  FILE* pipe = open_read_pipe(cmd);
-  if (!pipe) {
+  TarPipe pipe = open_tar_pipe({"-xOf"}, tar_path, {raw_entry_path});
+  if (!pipe.file) {
     throw_archive(ModelArchiveErrorClass::InvalidArchive,
                   "invalid_archive: failed to read tar entry stream");
   }
@@ -1183,7 +1282,7 @@ std::uint64_t stream_tar_entry_to_file(const std::string& tar_path,
   std::ofstream out(out_path, std::ios::binary | std::ios::trunc);
   if (!out.is_open()) {
     const int saved_errno = errno;
-    close_read_pipe(pipe);
+    close_tar_pipe(pipe);
     std::string msg = "failed to open extraction output file: " + utf8_string(out_path);
     if (saved_errno != 0) {
       msg += " (" + std::string(std::strerror(saved_errno)) + ")";
@@ -1195,11 +1294,11 @@ std::uint64_t stream_tar_entry_to_file(const std::string& tar_path,
   std::uint64_t total = 0;
 
   while (true) {
-    const std::size_t n = ::fread(buf.data(), 1, buf.size(), pipe);
+    const std::size_t n = ::fread(buf.data(), 1, buf.size(), pipe.file);
     if (n > 0) {
       total += static_cast<std::uint64_t>(n);
       if (total > max_bytes) {
-        close_read_pipe(pipe);
+        close_tar_pipe(pipe);
         throw_archive(ModelArchiveErrorClass::SizeLimitExceeded,
                       "size_limit_exceeded: extracted entry exceeds per-entry size limit");
       }
@@ -1207,7 +1306,7 @@ std::uint64_t stream_tar_entry_to_file(const std::string& tar_path,
       out.write(buf.data(), static_cast<std::streamsize>(n));
       if (!out.good()) {
         const int saved_errno = errno;
-        close_read_pipe(pipe);
+        close_tar_pipe(pipe);
         std::string msg = "failed writing extracted entry: " + utf8_string(out_path);
         if (saved_errno != 0) {
           msg += " (" + std::string(std::strerror(saved_errno)) + ")";
@@ -1217,17 +1316,17 @@ std::uint64_t stream_tar_entry_to_file(const std::string& tar_path,
     }
 
     if (n < buf.size()) {
-      if (::feof(pipe))
+      if (::feof(pipe.file))
         break;
-      if (::ferror(pipe)) {
-        close_read_pipe(pipe);
+      if (::ferror(pipe.file)) {
+        close_tar_pipe(pipe);
         throw_archive(ModelArchiveErrorClass::InvalidArchive,
                       "invalid_archive: failed reading tar entry bytes");
       }
     }
   }
 
-  const int rc = close_read_pipe(pipe);
+  const int rc = close_tar_pipe(pipe);
   if (rc != 0) {
     throw_archive(ModelArchiveErrorClass::InvalidArchive,
                   "invalid_archive: tar entry extraction failed for " + raw_entry_path);
