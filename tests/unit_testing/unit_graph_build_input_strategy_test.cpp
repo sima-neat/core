@@ -21,6 +21,7 @@
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -285,6 +286,30 @@ RUN_TEST(
           require(opaque.allocation == InputMemoryTarget::SystemMemory &&
                       !opaque.require_device_visible_input,
                   "An opaque fragment must stop input memory inference");
+        }
+      }
+
+      // Refusals advise the memory the next stage reads, also under an explicit DMS0 policy.
+      {
+        InputOptions explicit_dms0;
+        explicit_dms0.memory_policy = sima_test::legacy_input_policy::Dms0;
+        explicit_dms0.use_simaai_pool = false;
+        const InputOptions automatic;
+        for (const auto& [label, options, consumer, allocation, reads] : {
+                 std::tuple{"explicit DMS0 before EV74", explicit_dms0, "Preproc",
+                            InputMemoryTarget::Dms0, InputMemoryTarget::Cma},
+                 std::tuple{"automatic preprocessing", automatic, "Preproc", InputMemoryTarget::Cma,
+                            InputMemoryTarget::Cma},
+                 std::tuple{"direct model route", automatic, "ModelFragment",
+                            InputMemoryTarget::Dms0, InputMemoryTarget::Dms0},
+                 std::tuple{"explicit DMS0, unknown stage", explicit_dms0, "Identity",
+                            InputMemoryTarget::Dms0, InputMemoryTarget::Unspecified},
+             }) {
+          const auto memory = session_test::resolve_input_memory_for_test(
+              options, {nodes::Input(options), std::make_shared<FakeDownstreamKindNode>(consumer)});
+          require(memory.allocation == allocation && memory.require_device_visible_input &&
+                      memory.consumer == reads,
+                  std::string(label) + ": wrong allocation or consumer memory");
         }
       }
 

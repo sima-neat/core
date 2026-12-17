@@ -51,6 +51,8 @@ using ResolvedLimits = InputStreamOptions::ResolvedShapeLimits;
 struct InputMemoryResolution {
   InputMemoryTarget allocation = InputMemoryTarget::SystemMemory;
   bool require_device_visible_input = false;
+  // What the first stage after the input reads, when known: CMA for EV74 stages, DMS0 for a model.
+  InputMemoryTarget consumer = InputMemoryTarget::Unspecified;
 };
 
 // Resolve from the executable source route without changing the Input declaration.

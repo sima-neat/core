@@ -253,13 +253,20 @@ void append_device_visible_push_guidance(std::string& detail, const InputStreamO
   if (pipeline_internal::is_device_input_memory(target)) {
     detail += rejected_by_guard ? "CPU-backed Tensor pushed into a device-visible route. "
                                 : "CPU-backed Tensor present. ";
-    detail += target == InputMemoryTarget::Dms0
-                  ? "This input selects MLA memory (DMS0). Create the Tensor with "
-                    "TensorMemory::MLA (Python: TensorMemory.MLA), or copy an existing one with "
-                    "tensor.mla() or tensor.dsp(). "
-                  : "This input uses DSP-accessible memory (CMA). Create the Tensor with "
-                    "TensorMemory::DSP (Python: TensorMemory.DSP), or copy an existing one with "
-                    "tensor.dsp(). ";
+    // EV74 stages read CMA only, so an explicit DMS0 input ahead of one still needs CMA tensors.
+    const bool ev74_consumer = options.consumer_memory_target == InputMemoryTarget::Cma;
+    if (target == InputMemoryTarget::Dms0 && !ev74_consumer) {
+      detail += "This input selects MLA memory (DMS0). Create the Tensor with TensorMemory::MLA "
+                "(Python: TensorMemory.MLA), or copy an existing one with tensor.mla() or "
+                "tensor.dsp(). ";
+    } else {
+      detail += target == InputMemoryTarget::Dms0
+                    ? "This input selects MLA memory (DMS0), but the stage after it reads "
+                      "DSP-accessible memory (CMA). "
+                    : "This input uses DSP-accessible memory (CMA). ";
+      detail += "Create the Tensor with TensorMemory::DSP (Python: TensorMemory.DSP), or copy an "
+                "existing one with tensor.dsp(). ";
+    }
   } else {
     detail += "CPU-backed Tensor present. If this input requires device-visible storage, copy the "
               "input with tensor.dsp(). ";

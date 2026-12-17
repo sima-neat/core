@@ -190,7 +190,8 @@ class StreamFixture {
 public:
   StreamFixture(const Sample& sample, bool require_device, bool device_allocator,
                 std::optional<PreprocessMetaTemplate> ingress_template = std::nullopt,
-                InputMemoryTarget input_memory_target = InputMemoryTarget::Unspecified) {
+                InputMemoryTarget input_memory_target = InputMemoryTarget::Unspecified,
+                InputMemoryTarget consumer_memory_target = InputMemoryTarget::Unspecified) {
     // Canonical CTest disables system-plugin discovery. Use the actual linked app
     // GTypes instead of depending on a cached registry containing the app plugin.
     GstElement* pipeline = gst_pipeline_new("raw-gst-copy");
@@ -217,6 +218,7 @@ public:
     options.copy_input = false;
     options.require_device_visible_input = require_device;
     options.input_memory_target = input_memory_target;
+    options.consumer_memory_target = consumer_memory_target;
     options.teardown_policy = pipeline_internal::InputStreamTeardownPolicy::MustReachNull;
     stream = InputStream::create(pipeline, source, sink_, spec, input, options, {}, nullptr);
     require(gst_element_set_state(pipeline, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
@@ -327,8 +329,8 @@ void check_payload(GstSample* output, const Layout& layout, const std::vector<st
 void check_target_specific_refusals(const Layout& layout) {
   InputFrame frame = make_frame(layout, false);
   CopyPermission disabled(false);
-  auto refusal = [&](InputMemoryTarget target) {
-    StreamFixture fixture(frame.sample, true, false, std::nullopt, target);
+  auto refusal = [&](InputMemoryTarget target, InputMemoryTarget consumer) {
+    StreamFixture fixture(frame.sample, true, false, std::nullopt, target, consumer);
     std::string message;
     try {
       (void)fixture.stream.try_push_message(frame.sample);
@@ -341,9 +343,13 @@ void check_target_specific_refusals(const Layout& layout) {
     require_contains(message, "OutputOptions.placement to DSP", "refusal must advise producers");
     return message;
   };
-  const auto cma = refusal(InputMemoryTarget::Cma);
-  const auto dms0 = refusal(InputMemoryTarget::Dms0);
-  std::cout << "CMA refusal: " << cma << "\nDMS0 refusal: " << dms0 << '\n';
+  // Automatic preprocessing (EV74 reads CMA) and the direct model route (the model reads DMS0).
+  const auto cma = refusal(InputMemoryTarget::Cma, InputMemoryTarget::Cma);
+  const auto dms0 = refusal(InputMemoryTarget::Dms0, InputMemoryTarget::Dms0);
+  // An explicit DMS0 policy ahead of EV74 preprocessing: the stage still needs CMA tensors.
+  const auto dms0_ev74 = refusal(InputMemoryTarget::Dms0, InputMemoryTarget::Cma);
+  std::cout << "CMA refusal: " << cma << "\nDMS0 refusal: " << dms0
+            << "\nDMS0 before EV74 refusal: " << dms0_ev74 << '\n';
   require_contains(cma, "DSP-accessible memory (CMA)", "CMA refusal must name selected memory");
   require_contains(cma, "TensorMemory::DSP", "CMA refusal must explain how to create input");
   require_contains(cma, "TensorMemory.DSP", "CMA refusal must also guide Python callers");
@@ -354,6 +360,14 @@ void check_target_specific_refusals(const Layout& layout) {
   require_contains(dms0, "TensorMemory::MLA", "DMS0 refusal must explain how to create input");
   require_contains(dms0, "TensorMemory.MLA", "DMS0 refusal must also guide Python callers");
   require_contains(dms0, "tensor.mla()", "DMS0 refusal must explain how to transfer input");
+  require_contains(dms0_ev74, "reads DSP-accessible memory (CMA)",
+                   "DMS0 before EV74 must name the memory the stage reads");
+  require_contains(dms0_ev74, "TensorMemory::DSP", "DMS0 before EV74 must advise DSP memory");
+  require_contains(dms0_ev74, "TensorMemory.DSP", "DMS0 before EV74 must also guide Python");
+  require(dms0_ev74.find("TensorMemory::MLA") == std::string::npos &&
+              dms0_ev74.find("TensorMemory.MLA") == std::string::npos &&
+              dms0_ev74.find("tensor.mla(") == std::string::npos,
+          "DMS0 before EV74 must not advise MLA memory");
 }
 
 void check_envelope_failure_guidance() {

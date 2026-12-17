@@ -109,6 +109,9 @@ struct InputStreamOptions {
   bool require_device_visible_input = false;
   pipeline_internal::InputMemoryTarget input_memory_target =
       pipeline_internal::InputMemoryTarget::Unspecified;
+  // What the first stage after the input reads, when known; refusals advise this memory.
+  pipeline_internal::InputMemoryTarget consumer_memory_target =
+      pipeline_internal::InputMemoryTarget::Unspecified;
   bool reuse_input_buffer = false;
   // True for user-visible Output/appsink endpoints.  False for graph-internal
   // transport appsinks, where downstream edge/view contracts must be preserved

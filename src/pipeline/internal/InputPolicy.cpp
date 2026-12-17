@@ -58,9 +58,12 @@ InputMemoryResolution resolve_input_memory(const InputOptions& options,
                                            InputMemoryTarget planned) {
   const auto requested = legacy_input_memory_target(options);
   const auto target = requested == InputMemoryTarget::Unspecified ? planned : requested;
+  auto downstream = resolve_memory_policy_from_first_downstream_node(nodes);
+  if (is_device_input_memory(downstream.allocation))
+    downstream.consumer = downstream.allocation;
   if (target != InputMemoryTarget::Unspecified)
-    return {target, is_device_input_memory(target)};
-  return resolve_memory_policy_from_first_downstream_node(nodes);
+    return {target, is_device_input_memory(target), downstream.consumer};
+  return downstream;
 }
 
 InputOptions normalize_shape_bounds(const InputOptions& in) {
