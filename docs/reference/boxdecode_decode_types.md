@@ -808,4 +808,4 @@ Box selection and NMS (when applicable) use model coordinates. The decoder maps 
 
 YOLO masks stay on the model grid. To overlay a mask, first map grid cells to the model canvas: on a 160×160 grid for a 640×640 canvas, cell `i` covers model pixels `4*i` to `4*i + 4` on each axis. Then apply that frame's model-to-original affine. Do not apply it directly to grid indices.
 
-Dimensions alone describe a whole frame. If the installed kernel cannot use the transform for pose, segmentation or 91-class multiclass SSD, BoxDecode rejects ROIs, Crop and off-center padding rather than shifting results. Use whole-frame preprocessing with centered padding where applicable, or install a package that supports the transform.
+Dimensions alone describe a whole frame. For pose, segmentation and 91-class multiclass SSD, the kernel package installed with this release applies the transform. With an older kernel package, BoxDecode rejects ROIs, Crop, off-center padding and graphs with an image preprocessing stage before BoxDecode, rather than shifting results. Install the packages of one release together.
