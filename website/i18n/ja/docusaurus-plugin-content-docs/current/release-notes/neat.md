@@ -96,6 +96,10 @@ SiMa.ai Neat Library のリリースノート。
 
 - `SimaDecode` は、`Input` を通じて届くパケット化された H.264（`avc`、`avc3`）および H.265（`hvc1`、`hev1`）のアクセスユニットをデコードできるようになりました。たとえば、デコーダーと `VideoSender` に分散した MP4 ソースです。Neat はデコーダーの前に `h264parse` または `h265parse` を挿入します。これまでこれらのグラフは `misconfig.media_caps` で失敗していました。[MP4 ファイルを分散する](/develop-apps/advanced-concepts/video_sender#fan-out-an-mp4-file) を参照してください。
 
+### BoxDecode の座標 {#v070-boxdecode}
+
+- 対応カーネルを使用すると、[BoxDecode](/reference/boxdecode_decode_types#crop-coordinate-mapping) は YOLO ポーズ、セグメンテーション、91 クラスのマルチクラス SSD（Stretch のみ）で単一 ROI の結果をソース画像のピクセル座標に変換します。YOLO マスクはモデルのグリッド上に残ります。修正点：フレームごとのジオメトリを読み取るプロファイル（Segment Anything と SuperPoint 以外のすべて）は、フレームに使用できるアフィン変換がない場合（寸法だけのメタデータの既定の単位行列を含む）や、デコーダーがそれを使用できない場合、ずれた結果を返す代わりに中央以外に配置されたレターボックスを拒否します。ポーズ、セグメンテーション、91 クラスの SSD では、選択した ROI または画像全体がモデルキャンバス上の同じ位置に拡大縮小なしで配置されている場合にのみ、恒等アフィン変換を使用します。それ以外の場合は無視します。中央に配置したフレーム全体はフレーム全体の対応付けのままで、その他のフレームは拒否します。すべての SSD プロファイルで、グラフのビルド時に `ResizeMode::Stretch` が必要になりました。
+
 ### 非推奨 {#v070-deprecations}
 
 - C++ と PyNeat の `RunAdvancedOptions::prepare_output_cpu_visible` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。出力テンソルのマッピング時に、Core が CPU からのアクセスに必要な同期を行います。

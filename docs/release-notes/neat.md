@@ -96,6 +96,10 @@ Release notes for the SiMa.ai Neat Library.
 
 - `SimaDecode` now decodes packetized H.264 (`avc`, `avc3`) and H.265 (`hvc1`, `hev1`) access units that reach it through an `Input`, for example an MP4 source fanned out to a decoder and a `VideoSender`. Neat puts `h264parse` or `h265parse` in front of the decoder. These graphs failed with `misconfig.media_caps` before. See [Fan out an MP4 file](/develop-apps/advanced-concepts/video_sender#fan-out-an-mp4-file).
 
+### BoxDecode coordinates {#v070-boxdecode}
+
+- [BoxDecode](/reference/boxdecode_decode_types#crop-coordinate-mapping) now maps a single ROI to source pixels for YOLO pose and segmentation and 91-class multiclass SSD (Stretch only) with a compatible kernel. YOLO masks stay on the model grid. Correction: profiles that read per-frame geometry (all but Segment Anything and SuperPoint) reject an off-center letterbox when the frame has no usable affine (dimension-only metadata with the default identity included) or the decoder cannot use one, instead of returning shifted results. For pose, segmentation and 91-class SSD, an identity affine is used only when the selected ROI or the whole image sits unscaled at the same position on the model canvas. Otherwise it is ignored: a whole, centered frame keeps the whole-frame mapping, and any other frame is rejected. Every SSD profile now requires `ResizeMode::Stretch` when the graph is built.
+
 ### Deprecations {#v070-deprecations}
 
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.

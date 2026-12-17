@@ -96,6 +96,10 @@ SiMa.ai Neat Library 的版本資訊。
 
 - `SimaDecode` 現在可以解碼透過 `Input` 送達的封包化 H.264（`avc`、`avc3`）與 H.265（`hvc1`、`hev1`）存取單元，例如分流到解碼器與 `VideoSender` 的 MP4 來源。Neat 會在解碼器之前放入 `h264parse` 或 `h265parse`。這類圖過去會以 `misconfig.media_caps` 失敗。請參閱[分流 MP4 檔案](/develop-apps/advanced-concepts/video_sender#fan-out-an-mp4-file)。
 
+### BoxDecode 座標 {#v070-boxdecode}
+
+- 搭配相容的核心時，[BoxDecode](/reference/boxdecode_decode_types#crop-coordinate-mapping) 現在可將 YOLO 姿態與分割及 91 類別多類別 SSD（僅限 Stretch）的單一 ROI 結果對應至來源影像的像素座標。YOLO 遮罩保留在模型網格上。修正：讀取逐影格幾何資訊的設定檔（Segment Anything 與 SuperPoint 以外的所有設定檔），在影格沒有可用的仿射轉換（包括僅含尺寸的中繼資料所帶的預設單位矩陣），或解碼器無法使用該轉換時，會拒絕未置中的信箱式調整，而不會傳回偏移的結果。對於姿態、分割和 91 類別 SSD，只有在所選 ROI 或整張影像以未縮放方式位於模型畫布上的相同位置時，才會使用恆等仿射轉換；否則會忽略它：置中的完整影格仍使用整張影格對應，其他影格則會被拒絕。現在所有 SSD 設定檔在建置圖時都需要 `ResizeMode::Stretch`。
+
 ### 棄用項目 {#v070-deprecations}
 
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。
