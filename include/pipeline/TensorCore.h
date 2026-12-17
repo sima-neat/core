@@ -522,7 +522,9 @@ struct TensorBuffer {
   Device device{};                         ///< Where the buffer is accessible.
   std::size_t size_bytes = 0;              ///< Total backing-memory size in bytes.
   std::shared_ptr<void>
-      holder; ///< Lifetime guard (shared_ptr that owns/refcounts the underlying memory).
+      holder; ///< Lifetime guard (shared_ptr that owns/refcounts the underlying memory). A copy
+              ///< keeps only the memory, which still occupies the producer's buffer pool; to
+              ///< keep a zero-copy output's loan credit, keep the Tensor.
   void* data =
       nullptr; ///< Optional direct pointer (some storage kinds set this; others rely on `map_fn`).
   std::function<Mapping(MapMode)>
@@ -538,7 +540,8 @@ struct TensorBuffer {
    *
    * If the storage has a custom `map_fn`, calls it. Otherwise, returns a Mapping wrapping
    * the bare `data` pointer. Always sets `keepalive` to the buffer's `holder` so the
-   * Mapping safely outlives buffer destruction.
+   * Mapping safely outlives buffer destruction. It keeps only the memory; use `Tensor::map`
+   * to also keep a zero-copy output's loan credit while the Mapping lives.
    */
   Mapping map(MapMode mode) const {
     Mapping mapping;

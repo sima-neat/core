@@ -120,6 +120,62 @@ simaai::neat::Tensor make_multimemory_nv12_holder_with_relative_offsets(int w, i
   return tensor;
 }
 
+// An application pushes the holder of an exported frame into another Run and releases the frame at
+// once. The push takes every loan of that frame (both heads here) along, until the downstream output
+// is released, or until the queued push is discarded when the Run closes.
+void test_push_holder_keeps_source_loans(bool pull_output) {
+  using namespace simaai::neat;
+  namespace internal = pipeline_internal;
+  const int w = 16;
+  const int h = 16;
+  Tensor frame = make_shared_nv12_holder_without_meta(w, h);
+  frame.device.type = DeviceType::DSP;
+  frame.storage->device.type = DeviceType::DSP;
+  // Two output heads projected from the same buffer: distinct storages sharing one holder.
+  TensorList heads{internal::tensor_view_from_sample_memory(frame, 0, true),
+                   internal::tensor_view_from_sample_memory(frame, 0, true)};
+  frame = Tensor{};
+  for (Tensor& head : heads) {
+    head.device.type = DeviceType::DSP;
+    head.storage->device.type = DeviceType::DSP;
+  }
+  Sample exported = sample_from_tensors(heads);
+  heads.clear();
+  auto gate = std::make_shared<internal::HolderLoanGate>(2);
+  require(internal::attach_zero_copy_loan_to_sample(exported, gate) && gate->inflight() == 2,
+          "two exported heads must hold two credits");
+
+  Graph graph;
+  InputOptions src_opt;
+  src_opt.payload_type = PayloadType::Image;
+  src_opt.format = FormatTag::NV12;
+  src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+  src_opt.max_width = w;
+  src_opt.max_height = h;
+  src_opt.max_depth = 3;
+  graph.add(nodes::Input(src_opt));
+  graph.add(nodes::Output(OutputOptions::EveryFrame(4)));
+  RunOptions run_opt;
+  run_opt.output_memory = OutputMemory::ZeroCopy;
+  run_opt.advanced.copy_input = false;
+  Run run = graph.build(TensorList{make_shared_nv12_holder_without_meta(w, h)}, run_opt);
+  require(run.push_holder(exported.tensors.front().storage->holder), "holder push failed");
+  exported = Sample{};
+  require(gate->inflight() == 2, "the holder push lost the source frame's loans");
+  if (pull_output) {
+    std::optional<Sample> output = run.pull(5000);
+    require(output.has_value(), "holder push output missing");
+    require(gate->inflight() == 2, "the downstream output lost the source frame's loans");
+  }
+  run.close();
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (gate->inflight() != 0 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  require(gate->inflight() == 0 && gate->released() == 2U,
+          "the source frame's loans must end with the downstream output or the discarded push");
+}
+
 void test_dmabuf_metadata_envelope_lifetime() {
   using namespace simaai::neat;
   namespace internal = pipeline_internal;
@@ -456,6 +512,8 @@ int main() {
     }
 
     test_dmabuf_metadata_envelope_lifetime();
+    test_push_holder_keeps_source_loans(/*pull_output=*/true);
+    test_push_holder_keeps_source_loans(/*pull_output=*/false);
     test_mixed_dmabuf_metadata_selected_memory();
 
     std::cout << "[OK] unit_gst_video_meta_test passed\n";

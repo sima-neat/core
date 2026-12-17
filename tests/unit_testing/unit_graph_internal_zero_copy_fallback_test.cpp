@@ -34,6 +34,7 @@
 #include <simaai/scheduler/client/frame_layout.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
@@ -634,6 +635,239 @@ void require_cpu_admissible_input_preserves_dmabuf_images() {
     require(after.tensor_copy_count == before.tensor_copy_count &&
                 after.gst_memory_map_calls == before.gst_memory_map_calls,
             "DMA image compatibility admission must not map or copy its payload");
+  }
+}
+
+// The export loan tests below keep only weak snapshots of storage and holders, so the test itself
+// never pins a credit or makes a descriptor look shared.
+bool same_holder_object(const std::weak_ptr<void>& before, const std::shared_ptr<void>& now) {
+  return !before.owner_before(now) && !now.owner_before(before) && !before.expired();
+}
+
+simaai::neat::Sample sample_from_bookkeeping_dmabuf(std::size_t size) {
+  GstBuffer* buffer = sima_test::make_bookkeeping_dmabuf(size);
+  auto sample = sample_from_buffer(buffer);
+  gst_buffer_unref(buffer);
+  return sample;
+}
+
+// A fan-out hands copies of one Sample to several branches. They share one TensorBuffer, which
+// the other branches' threads read without a lock, so exporting one branch must not write it.
+void require_fanout_export_writes_no_shared_storage() {
+  using namespace simaai::neat;
+  gst_init(nullptr, nullptr);
+  Sample left = sample_from_bookkeeping_dmabuf(128);
+  Sample right = left;
+  const std::weak_ptr<Storage> shared = right.tensors.front().storage;
+  const std::weak_ptr<void> shared_holder = right.tensors.front().storage->holder;
+
+  auto gate = std::make_shared<pipeline_internal::HolderLoanGate>(1);
+  std::string error;
+  require(pipeline_internal::attach_zero_copy_loan_to_sample(left, gate, &error),
+          "first fan-out branch must take a loan: " + error);
+  require(gate->inflight() == 1, "first fan-out branch must take one loan credit");
+  require(right.tensors.front().storage == shared.lock() &&
+              same_holder_object(shared_holder, right.tensors.front().storage->holder),
+          "exporting one fan-out branch rewrote the storage another branch still reads");
+  require(left.tensors.front().storage.get() == right.tensors.front().storage.get(),
+          "the exported branch must keep the same storage descriptor");
+
+  require(pipeline_internal::attach_zero_copy_loan_to_sample(right, gate, &error),
+          "second fan-out branch must share the first branch's loan: " + error);
+  require(gate->inflight() == 1, "fan-out branches of one frame consumed more than one credit");
+  left = Sample{};
+  require(gate->inflight() == 1, "the loan ended while another exported branch holds the frame");
+  right = Sample{};
+  require(gate->inflight() == 0 && gate->released() == 1U && shared.expired(),
+          "the last exported branch must return the shared credit exactly once");
+}
+
+// Two output heads projected from one buffer share its holder. An application that keeps one head
+// of each frame must hold one credit per kept head, not both heads' credits.
+void require_kept_projected_head_holds_only_its_credit() {
+  using namespace simaai::neat;
+  gst_init(nullptr, nullptr);
+  constexpr int kWindow = 3;
+  constexpr int kHeads = 2;
+  auto gate = std::make_shared<pipeline_internal::HolderLoanGate>(kWindow * kHeads);
+  auto make_frame = [] {
+    GstBuffer* buffer = sima_test::make_bookkeeping_dmabuf(64);
+    GstBuffer* second = sima_test::make_bookkeeping_dmabuf(64);
+    gst_buffer_append_memory(buffer, gst_memory_ref(gst_buffer_peek_memory(second, 0)));
+    gst_buffer_unref(second);
+    Sample base = sample_from_buffer(buffer);
+    gst_buffer_unref(buffer);
+    Sample frame = base;
+    frame.tensors.clear();
+    for (int head = 0; head < kHeads; ++head) {
+      frame.tensors.push_back(
+          pipeline_internal::tensor_view_from_sample_memory(base.tensors.front(), head, true));
+    }
+    require(frame.tensors[0].storage != frame.tensors[1].storage &&
+                frame.tensors[0].storage->holder == frame.tensors[1].storage->holder,
+            "projected heads must be distinct storages sharing one holder");
+    return frame;
+  };
+  std::vector<Tensor> kept;
+  std::string error;
+  for (int frame_index = 0; frame_index <= kWindow; ++frame_index) {
+    Sample frame = make_frame();
+    require(pipeline_internal::attach_zero_copy_loan_to_sample(frame, gate, &error),
+            "frame " + std::to_string(frame_index) + " must get its credits: " + error);
+    kept.push_back(frame.tensors.front());
+    frame = Sample{};
+    require(gate->inflight() == frame_index + 1,
+            "a kept head must hold its own credit only, not its sibling's");
+  }
+  kept.clear();
+  require(gate->inflight() == 0, "releasing the kept heads must return every credit");
+}
+
+// A stage may keep the backing holder of a frame it saw before the export. That copy must not
+// hold the exported frame's credit once the application released the exported Sample.
+void require_pre_export_holder_copy_holds_no_credit() {
+  using namespace simaai::neat;
+  gst_init(nullptr, nullptr);
+  auto gate = std::make_shared<pipeline_internal::HolderLoanGate>(1);
+  Sample exported = sample_from_bookkeeping_dmabuf(64);
+  std::shared_ptr<void> stage_copy = exported.tensors.front().storage->holder;
+  std::string error;
+  require(pipeline_internal::attach_zero_copy_loan_to_sample(exported, gate, &error),
+          "export must take a loan: " + error);
+  exported = Sample{};
+  require(gate->inflight() == 0,
+          "a holder copied before the export kept the credit after the Sample was released");
+  stage_copy.reset();
+}
+
+// Application code may fill a GstSample TensorBuffer by hand with its own holder.
+void require_hand_built_holder_exports_without_write() {
+  using namespace simaai::neat;
+  gst_init(nullptr, nullptr);
+  GstBuffer* buffer = sima_test::make_bookkeeping_dmabuf(64);
+  GstSample* gst_sample = gst_sample_new(buffer, nullptr, nullptr, nullptr);
+  gst_buffer_unref(buffer);
+  auto storage = std::make_shared<Storage>();
+  storage->kind = StorageKind::GstSample;
+  storage->device = {DeviceType::DSP, 0};
+  storage->size_bytes = 64;
+  storage->holder = std::shared_ptr<void>(
+      gst_sample, [](void* p) { gst_sample_unref(static_cast<GstSample*>(p)); });
+  Tensor tensor;
+  tensor.storage = std::move(storage);
+  tensor.device = {DeviceType::DSP, 0};
+  tensor.dtype = TensorDType::UInt8;
+  tensor.shape = {64};
+  Sample exported = sample_from_tensors(TensorList{std::move(tensor)});
+  const Sample branch = exported;
+  const std::weak_ptr<void> holder = branch.tensors.front().storage->holder;
+  auto gate = std::make_shared<pipeline_internal::HolderLoanGate>(1);
+  std::string error;
+  require(pipeline_internal::attach_zero_copy_loan_to_sample(exported, gate, &error),
+          "a hand-built device holder must export: " + error);
+  require(gate->inflight() == 1 &&
+              same_holder_object(holder, branch.tensors.front().storage->holder),
+          "exporting a hand-built holder rewrote the shared storage");
+  exported = Sample{};
+  require(gate->inflight() == 0, "the hand-built export must return its credit");
+}
+
+// Stages and models may project a view from an exported tensor. The view keeps the export's credit
+// after the exported Sample is gone, and so does a Mapping that outlives the view.
+void require_view_of_exported_tensor_keeps_credit() {
+  using namespace simaai::neat;
+  gst_init(nullptr, nullptr);
+  GstBuffer* buffer = gst_buffer_new_allocate(nullptr, 64, nullptr);
+  Sample exported = sample_from_buffer(buffer);
+  gst_buffer_unref(buffer);
+  exported.tensors.front().device.type = DeviceType::DSP;
+  exported.tensors.front().storage->device.type = DeviceType::DSP;
+  auto gate = std::make_shared<pipeline_internal::HolderLoanGate>(1);
+  std::string error;
+  require(pipeline_internal::attach_zero_copy_loan_to_sample(exported, gate, &error),
+          "export must take a loan: " + error);
+  Tensor view = pipeline_internal::tensor_view_from_sample_memory(exported.tensors.front(), 0, true);
+  exported = Sample{};
+  require(gate->inflight() == 1, "a view of an exported tensor lost the export's credit");
+  Mapping mapping = view.map_read();
+  require(mapping.data != nullptr, "the view must map");
+  view = Tensor{};
+  require(gate->inflight() == 1, "a Mapping of the view lost the export's credit");
+  mapping = Mapping{};
+  require(gate->inflight() == 0 && gate->released() == 1U,
+          "releasing the last Mapping must return the credit once");
+}
+
+// Two application threads pull two branches of the same frame at once.
+void require_simultaneous_branch_exports_take_one_credit() {
+  using namespace simaai::neat;
+  gst_init(nullptr, nullptr);
+  auto gate = std::make_shared<pipeline_internal::HolderLoanGate>(2);
+  for (int frame_index = 0; frame_index < 200; ++frame_index) {
+    Sample left = sample_from_bookkeeping_dmabuf(64);
+    Sample right = left;
+    std::atomic<int> arrived{0};
+    bool left_ok = false;
+    bool right_ok = false;
+    auto export_branch = [&](Sample& branch, bool& ok) {
+      arrived.fetch_add(1);
+      while (arrived.load() < 2) {
+        std::this_thread::yield();
+      }
+      ok = pipeline_internal::attach_zero_copy_loan_to_sample(branch, gate);
+    };
+    std::thread other(export_branch, std::ref(right), std::ref(right_ok));
+    export_branch(left, left_ok);
+    other.join();
+    require(left_ok && right_ok, "both branches of one frame must export");
+    require(gate->inflight() == 1, "two branches exported at once took two credits for one frame");
+    left = Sample{};
+    right = Sample{};
+    require(gate->inflight() == 0, "both branches released must return the frame's credit");
+  }
+}
+
+// A sample [S, T] is refused on T while another branch exports S at the same time. The refusal
+// must leave the sample unchanged and must not release the credit the other branch now holds.
+void require_failed_admission_keeps_shared_credit() {
+  using namespace simaai::neat;
+  gst_init(nullptr, nullptr);
+  for (int frame_index = 0; frame_index < 200; ++frame_index) {
+    auto gate = std::make_shared<pipeline_internal::HolderLoanGate>(1);
+    Sample branch = sample_from_bookkeeping_dmabuf(64);
+    Sample refused = branch;
+    refused.tensors.push_back(sample_from_bookkeeping_dmabuf(64).tensors.front());
+    const std::weak_ptr<Storage> first = refused.tensors[0].storage;
+    const std::weak_ptr<Storage> second = refused.tensors[1].storage;
+    std::atomic<int> arrived{0};
+    bool branch_ok = false;
+    bool refused_ok = true;
+    auto wait_both = [&] {
+      arrived.fetch_add(1);
+      while (arrived.load() < 2) {
+        std::this_thread::yield();
+      }
+    };
+    std::thread other([&] {
+      wait_both();
+      refused_ok = pipeline_internal::attach_zero_copy_loan_to_sample(refused, gate);
+    });
+    wait_both();
+    branch_ok = pipeline_internal::attach_zero_copy_loan_to_sample(branch, gate);
+    other.join();
+    require(branch_ok, "the branch must export: it can always share or take the frame's credit");
+    require(!refused_ok, "a sample needing two credits must be refused with one");
+    for (std::size_t i = 0; i < refused.tensors.size(); ++i) {
+      const auto& storage = refused.tensors[i].storage;
+      const std::weak_ptr<Storage>& before = i == 0 ? first : second;
+      require(!before.owner_before(storage) && !storage.owner_before(before) &&
+                  std::get_deleter<pipeline_internal::ExportedStorage>(storage) == nullptr,
+              "a refused export must leave the sample's storage and its owner unchanged");
+    }
+    require(gate->inflight() == 1, "a refused export released the credit another branch holds");
+    branch = Sample{};
+    refused = Sample{};
+    require(gate->inflight() == 0, "all credits must return once both samples are released");
   }
 }
 
@@ -1306,6 +1540,13 @@ RUN_TEST(
       require_shared_arena_budget();
       require_output_policy_matrix();
       require_dmabuf_loans_and_pressure_preserve_storage();
+      require_fanout_export_writes_no_shared_storage();
+      require_kept_projected_head_holds_only_its_credit();
+      require_pre_export_holder_copy_holds_no_credit();
+      require_hand_built_holder_exports_without_write();
+      require_view_of_exported_tensor_keeps_credit();
+      require_simultaneous_branch_exports_take_one_credit();
+      require_failed_admission_keeps_shared_credit();
       require_loan_stall_warns_once_per_stall();
       require_graph_output_loan_stall_warns_once_per_stall();
       require_owned_sibling_bypasses_dsp_loan_gate(-1, 4);

@@ -79,8 +79,6 @@ struct InputStreamDebugFlags {
       pipeline_internal::env_bool("SIMA_INPUTSTREAM_UNREF_ON_PUSH_FAIL", false);
   bool push_fail_debug = pipeline_internal::env_bool("SIMA_INPUTSTREAM_PUSH_FAIL_DEBUG", false);
   bool push_fail_detail = pipeline_internal::env_bool("SIMA_INPUTSTREAM_PUSH_FAIL_DETAIL", false);
-  bool drop_holder_after_push =
-      pipeline_internal::env_bool("SIMA_INPUTSTREAM_DROP_HOLDER_AFTER_PUSH", true);
   bool eos_debug = pipeline_internal::env_bool("SIMA_INPUTSTREAM_EOS_DEBUG", false);
   bool appsink_cb_debug = pipeline_internal::env_bool("SIMA_APPSINK_CB_DEBUG", false);
   bool appsink_drop_last_debug = pipeline_internal::env_bool("SIMA_APPSINK_DROP_LAST_DEBUG", false);
@@ -146,10 +144,6 @@ bool push_fail_debug_enabled() {
 
 bool push_fail_detail_enabled() {
   return inputstream_debug_flags().push_fail_detail;
-}
-
-bool drop_holder_after_push_enabled() {
-  return inputstream_debug_flags().drop_holder_after_push;
 }
 
 bool inputstream_push_timing_enabled() {
@@ -305,16 +299,6 @@ std::string push_fail_context(const char* where, const Sample& msg, const Sample
       << " format=" << (spec.format.empty() ? "<none>" : spec.format) << " w=" << spec.width
       << " h=" << spec.height << " depth=" << spec.depth;
   return oss.str();
-}
-
-void maybe_drop_holder_after_push(const simaai::neat::Tensor& tensor, const char* where) {
-  if (!drop_holder_after_push_enabled())
-    return;
-  if (pipeline_internal::drop_tensor_holder(tensor)) {
-    if (holder_debug_enabled()) {
-      std::fprintf(stderr, "[HOLDER] drop after push where=%s\n", where ? where : "push");
-    }
-  }
 }
 
 void apply_default_port_name(Sample& out, const InputOptions& opt) {

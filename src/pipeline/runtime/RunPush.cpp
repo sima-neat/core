@@ -692,6 +692,10 @@ bool Run::push_holder_impl(const std::shared_ptr<void>& holder, bool block) {
         decorate_with_error_code(error_codes::kRuntimePull, "Run::push_holder: missing holder"));
   }
   auto st = core_;
+  // A bare holder carries no loan of its own, so the caller may release its exported Sample right
+  // after this call. Keep every live loan of the frame until the push has attached them downstream:
+  // a whole-holder transfer, so a frame's other exported heads stay counted until then too.
+  std::vector<std::shared_ptr<void>> loans = pipeline_internal::zero_copy_loans_from_holder(holder);
   {
     std::unique_lock<std::mutex> lock(st->pipeline.in_mu);
     if (!admit_input_queue_locked(*st, st->pipeline, lock, block))
@@ -700,6 +704,7 @@ bool Run::push_holder_impl(const std::shared_ptr<void>& holder, bool block) {
     InputItem item;
     item.kind = QueuedInputKind::Holder;
     item.holder = holder;
+    item.holder_loans = std::move(loans);
     st->pipeline.in_queue.push_back(std::move(item));
     st->inputs_enqueued.fetch_add(1, std::memory_order_relaxed);
   }

@@ -67,10 +67,6 @@ const char* storage_kind_name(simaai::neat::StorageKind kind);
 // The returned buffer must be unref'd if it is not pushed into appsrc.
 GstBuffer* buffer_from_tensor_holder(const std::shared_ptr<void>& holder);
 
-// Drop GstSample holder references (including map_fn) to allow buffers to return to pools.
-// Returns true if a holder or map_fn was cleared.
-bool drop_tensor_holder(const simaai::neat::Tensor& tensor);
-
 // Map tensor payload for CPU access. Uses device-aware mapping for GstSample-backed
 // tensors when available, and falls back to the storage mapping for other cases.
 simaai::neat::Mapping map_tensor_view(const simaai::neat::Tensor& tensor,
