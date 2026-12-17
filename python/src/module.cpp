@@ -163,8 +163,7 @@ Value dequant_parameter_value(const char* parameter, nb::handle item, const std:
   simaai::neat::pipeline_internal::error_util::throw_session_error(
       simaai::neat::error_codes::kOptionOutOfRange,
       std::string("Dequant: ") + parameter + " value " + nb::repr(item).c_str() +
-          (output ? " for output '" + *output + "'" : std::string()) + " is not " + expected +
-          ".");
+          (output ? " for output '" + *output + "'" : std::string()) + " is not " + expected + ".");
 }
 
 template <typename Value>
