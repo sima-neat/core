@@ -1934,6 +1934,8 @@ def test_model_unseeded_build_forwards_options(form):
     for bare in (tensor, sample):
       with pytest.raises(RuntimeError, match="expects"):
         model.build(bare)
+    with pytest.raises(TypeError, match=r"build_with_route_options\(route\)"):
+      model.build(route)
     with pytest.raises((RuntimeError, pyneat.NeatError), match="empty tensor list"):
       model.build([])
 

@@ -258,7 +258,7 @@ report = graph.validate(pyneat.ValidateOptions(), [frame])
 print(report.to_json())
 ```
 
-請使用緊密排列、列尾沒有填補位元組的 HW 或 HWC 資料：一或三通道的 `uint8` 影像，或 `float32` 張量。如果原始陣列的形狀無法確定配置，請傳入明確指定配置的 `Tensor`。驗證不會轉置 CHW。繫結可直接檢視相容的 CPU 儲存空間而無須複製資料，但原生驗證仍可能為預滾準備輸入。使用 `parse_launch=False` 時，報告只反映結構檢查，不代表圖已確認能接受該輸入。
+請使用緊密排列、列尾沒有填補位元組的 HW 或 HWC 資料：一或三通道的 `uint8` 影像，或 `float32` 張量。如果原始陣列的形狀無法確定配置，請傳入明確指定配置的 `Tensor`。驗證不會轉置 CHW。宣告了影像格式的 `Tensor` 必須與 `InputOptions.format` 相符，與 `run()` 相同；不相符時會引發 `NeatError`。繫結可直接檢視相容的 CPU 儲存空間而無須複製資料，但原生驗證仍可能為預滾準備輸入。使用 `parse_launch=False` 時，報告只反映結構檢查，不代表圖已確認能接受該輸入。
 
 ## 組合圖
 

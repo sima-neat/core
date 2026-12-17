@@ -1235,7 +1235,10 @@ void set_python_tensor_callback(Graph& graph, nb::object callback) {
     nb::gil_scoped_acquire acquire;
     auto result = callable(nb::cast(Tensor(tensor), nb::rv_policy::move));
     if (!PyBool_Check(result.ptr())) {
-      throw nb::type_error("Graph.set_tensor_callback: callback must return bool");
+      throw nb::type_error(
+          (std::string("Graph.set_tensor_callback: callback must return bool, got ") +
+           Py_TYPE(result.ptr())->tp_name + "; return True or False, e.g. bool(value)")
+              .c_str());
     }
     return result.ptr() == Py_True;
   });
@@ -1346,7 +1349,8 @@ GraphReport validate_python_input(const Graph& graph, const ValidateOptions& opt
                    reason);
   }
   nb::gil_scoped_release release;
-  return graph.validate(options, view->mat);
+  // The tensor, with its declared image format, sets the input caps as Graph.run does.
+  return graph.validate_internal(options, view->mat, &tensor);
 }
 #endif
 
@@ -6011,6 +6015,10 @@ NB_MODULE(_pyneat_core, m) {
           [](simaai::neat::Model& model, nb::object input,
              const simaai::neat::Model::RouteOptions& route_options, const RunOptions& run_options,
              bool copy) {
+            if (nb::isinstance<simaai::neat::Model::RouteOptions>(input)) {
+              throw nb::type_error("Model.build: route options need run options; call "
+                                   "build_with_route_options(route) or build(route, run_options)");
+            }
             reject_single_tensor_or_sample(input, "Model.build");
             if (python_sequence_all_samples(input)) {
               return model.build(sample_batch_from_python_input(input), route_options, run_options);

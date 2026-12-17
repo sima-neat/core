@@ -329,6 +329,12 @@ public:
    * Useful in CI to catch shape mismatches before deploying.
    */
   GraphReport validate(const ValidateOptions& opt, const cv::Mat& input) const;
+#ifdef SIMA_NEAT_INTERNAL
+  /// Internal body of `validate(opt, input)`. With `source`, `input` is a packed view of that
+  /// Tensor and the input caps follow the rules of `run(TensorList)`.
+  GraphReport validate_internal(const ValidateOptions& opt, const cv::Mat& input,
+                                const simaai::neat::Tensor* source) const;
+#endif
 
   // ── Server-style run ────────────────────────────────────────────────────────────────────
   /**

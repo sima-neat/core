@@ -1597,8 +1597,10 @@ InputGeometry describe_tensor_geometry_or_throw(const simaai::neat::Tensor& inpu
                                     "InputOptions.format");
       }
     } else if (!semantic_fmt.empty() && semantic_fmt != fmt) {
-      throw std::invalid_argument(std::string(tag) +
-                                  ": simaai::neat::Tensor image format mismatch");
+      throw std::invalid_argument(
+          std::string(tag) + ": simaai::neat::Tensor image format mismatch: tensor is " +
+          std::string(semantic_fmt) + ", InputOptions.format is " + std::string(fmt) + "; pass a " +
+          std::string(fmt) + " tensor or set InputOptions.format to " + std::string(semantic_fmt));
     }
 
     int packed_batch = 1;

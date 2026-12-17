@@ -272,7 +272,7 @@ report = graph.validate(pyneat.ValidateOptions(), [frame])
 print(report.to_json())
 ```
 
-Use packed HW or HWC (no row padding): a one- or three-channel `uint8` image, or a `float32` tensor. If a raw shape is ambiguous, pass a `Tensor` with explicit layout; validation does not transpose CHW. The binding can view compatible CPU storage without copying the payload, but native validation may stage the input for preroll. With `parse_launch=False`, the report describes structural checks only, not input acceptance.
+Use packed HW or HWC (no row padding): a one- or three-channel `uint8` image, or a `float32` tensor. If a raw shape is ambiguous, pass a `Tensor` with explicit layout; validation does not transpose CHW. A `Tensor` that declares an image format must match `InputOptions.format`, as in `run()`; a mismatch raises `NeatError`. The binding can view compatible CPU storage without copying the payload, but native validation may stage the input for preroll. With `parse_launch=False`, the report describes structural checks only, not input acceptance.
 
 ## Composing graphs
 

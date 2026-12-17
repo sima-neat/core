@@ -61,9 +61,10 @@ def _exercise_source_callbacks():
   assert len(retained) == 6
   with pytest.raises(TypeError, match="expected a callable or None"):
     graph.set_tensor_callback(7)
-  graph.set_tensor_callback(lambda frame: 1)
-  with pytest.raises(TypeError, match="callback must return bool"):
-    graph.run_source()
+  for not_bool, name in ((1, "int"), (np.True_, "numpy.bool")):
+    graph.set_tensor_callback(lambda frame, value=not_bool: value)
+    with pytest.raises(TypeError, match=f"callback must return bool, got {name}"):
+      graph.run_source()
 
   original = ValueError("source callback test")
 
@@ -132,6 +133,23 @@ def test_graph_validate_with_input():
     report = graph.validate(pn.ValidateOptions(), seed)
     assert report.error_code == ""
     assert report.repro_note == "validate(input): preroll OK (PAUSED)."
+
+
+def test_graph_validate_checks_the_declared_image_format_like_run():
+  rgb = np.zeros((24, 32, 3), dtype=np.uint8)
+  graph = _push_graph()
+  tagged = {fmt: pn.Tensor.from_numpy(rgb, copy=True, memory=pn.TensorMemory.CPU,
+                                      layout=pn.TensorLayout.HWC, image_format=fmt)
+            for fmt in (pn.PixelFormat.RGB, pn.PixelFormat.BGR)}
+  for accepted in ([rgb], [tagged[pn.PixelFormat.RGB]]):
+    report = graph.validate(pn.ValidateOptions(), accepted)
+    assert report.error_code == "", report.repro_note
+    assert [out.to_numpy().shape for out in graph.run(accepted)] == [(24, 32, 3)]
+  for call in (lambda seed: graph.validate(pn.ValidateOptions(), seed), graph.run):
+    with pytest.raises(pn.NeatError, match="image format mismatch") as refused:
+      call([tagged[pn.PixelFormat.BGR]])
+    assert refused.value.error_code == pn.ERROR_INPUT_SHAPE
+    assert "BGR" in str(refused.value) and "RGB" in str(refused.value)
 
 
 def test_graph_validate_input_contract():
