@@ -306,13 +306,50 @@ std::string choice_finish_reason(const std::string& finish_reason) {
   return finish_reason.empty() ? "stop" : finish_reason;
 }
 
+nlohmann::json openai_tool_calls_to_ollama(const Json& tool_calls) {
+  nlohmann::json out = nlohmann::json::array();
+  for (const auto& tool_call : tool_calls) {
+    if (!tool_call.contains("function") || !tool_call.at("function").is_object()) {
+      continue;
+    }
+    const auto& fn = tool_call.at("function");
+    nlohmann::json args = nlohmann::json::object();
+    if (fn.contains("arguments")) {
+      const auto& value = fn.at("arguments");
+      if (value.is_object()) {
+        args = value;
+      } else if (value.is_string()) {
+        try {
+          args = nlohmann::json::parse(value.get_ref<const std::string&>());
+        } catch (const nlohmann::json::exception&) {
+          args = nlohmann::json::object();
+        }
+      }
+    }
+    out.push_back({{"function",
+                    {{"name", fn.value("name", std::string{})}, {"arguments", std::move(args)}}}});
+  }
+  return out;
+}
+
+// The assistant message of an /api/chat reply that calls tools, in Ollama's form: "content"
+// is an empty string and each call's "arguments" is a JSON object. The streaming and the
+// non-streaming reply both build the message here, so their tool calls and content cannot
+// differ. The non-streaming reply also carries "thinking"; the streaming one sends it earlier.
+nlohmann::json ollama_tool_call_message(const Json& tool_calls) {
+  nlohmann::json message = {{"role", "assistant"}, {"content", ""}};
+  message["tool_calls"] = openai_tool_calls_to_ollama(tool_calls);
+  return message;
+}
+
 nlohmann::json chat_message_response(const GenerationResult& result, bool ollama = false) {
-  nlohmann::json message = {{"role", "assistant"}};
-  if (!result.tool_calls.empty()) {
-    message["content"] = nullptr;
-    message["tool_calls"] = result.tool_calls;
+  nlohmann::json message;
+  if (result.tool_calls.empty()) {
+    message = {{"role", "assistant"}, {"content", result.text}};
+  } else if (ollama) {
+    message = ollama_tool_call_message(result.tool_calls);
   } else {
-    message["content"] = result.text;
+    message = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", result.tool_calls}};
   }
   if (!result.reasoning.empty()) {
     message[ollama ? "thinking" : "reasoning_content"] = result.reasoning;
@@ -401,31 +438,6 @@ std::string chat_tool_call_chunk(const std::string& model_name, const std::strin
   chunk["choices"] = nlohmann::json::array(
       {{{"index", 0}, {"delta", {{"tool_calls", delta_tool_calls}}}, {"finish_reason", nullptr}}});
   return "data: " + chunk.dump() + "\n\n";
-}
-
-Json openai_tool_calls_to_ollama(const Json& tool_calls) {
-  Json out = Json::array();
-  for (const auto& tool_call : tool_calls) {
-    if (!tool_call.contains("function") || !tool_call.at("function").is_object()) {
-      continue;
-    }
-    const auto& fn = tool_call.at("function");
-    Json args = Json::object();
-    if (fn.contains("arguments")) {
-      const auto& value = fn.at("arguments");
-      if (value.is_object()) {
-        args = value;
-      } else if (value.is_string()) {
-        try {
-          args = nlohmann::json::parse(value.get<std::string>());
-        } catch (const nlohmann::json::exception&) {
-          args = Json::object();
-        }
-      }
-    }
-    out.push_back({{"function", {{"name", fn.value("name", std::string{})}, {"arguments", args}}}});
-  }
-  return out;
 }
 
 std::string completion_chunk(const std::string& model_name, const std::string& completion_id,
@@ -1624,10 +1636,7 @@ struct GenAIServer::Impl {
                 if (!pending_tool_calls.is_null()) {
                   nlohmann::json body;
                   body["model"] = model_name;
-                  body["message"] = {
-                      {"role", "assistant"},
-                      {"content", ""},
-                      {"tool_calls", openai_tool_calls_to_ollama(pending_tool_calls)}};
+                  body["message"] = ollama_tool_call_message(pending_tool_calls);
                   body["done"] = true;
                   body["done_reason"] = choice_finish_reason(sample->finish_reason);
                   add_cache_metrics(body, sample->metrics);
@@ -1651,7 +1660,7 @@ struct GenAIServer::Impl {
                 return true;
               }
               if (!sample->tool_calls.empty()) {
-                pending_tool_calls = sample->tool_calls;
+                pending_tool_calls = std::move(sample->tool_calls);
                 continue;
               }
               const bool reasoning = !sample->reasoning.empty();
