@@ -36,11 +36,6 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - `UsbCameraInput`이 압축되지 않은 YUYV 모드를 캡처합니다. `UsbCameraInputOptions::format`을 `UsbCameraFormat::YUYV`로 설정하면 `usb_camera_info()`가 정확한 모드를 확인하고 카메라의 색 행렬, 범위, 색도 정보를 반환합니다. 프레임으로 모델을 실행하려면 이를 `PreprocOptions::input_color`에, H.264용 NV12로 변환하려면 `ColorConvertOptions::input_colorimetry`에 전달하세요. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect`는 인코더 앞의 CPU 변환을 거부합니다. 기본값은 계속 MJPEG입니다. [USB 카메라 사용하기](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)를 참조하세요.
 
-### PyNeat 바인딩 {#v070-pyneat-request-lists}
-
-- 이제 PyNeat는 `GenerationRequest`와 `ChatMessage`의 리스트에 추가한 항목도 제출합니다. 이전에 반영되지 않던 편집이 결과를 바꾸거나 검증 오류를 일으킬 수 있습니다. 요청의 항목 구성을 변경하지 않고 편집하려면 `list(request.images)`로 별도 리스트를 만드세요.
-- 이제 PyNeat에서 `Graph.set_tensor_callback`, `Graph.validate(options, [frame])`, 시드 없는 `Model.build(run_options=...)`, 그리고 4개의 `ERROR_KERNEL_*` 상수를 사용할 수 있습니다.
-
 ### 사용 중단 예정 {#v070-deprecations}
 
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.
