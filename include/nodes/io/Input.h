@@ -106,8 +106,9 @@ struct InputOptions {
 
   bool is_live = true; ///< Mark the source as live (`appsrc` `is-live`).
   /// Enable source timestamping. Only a frame with neither PTS nor DTS gets both set to pipeline
-  /// running time: at submission if available, otherwise (non-live input) when it leaves the
-  /// input queue if available by then.
+  /// running time: when the input hands the frame to `appsrc` if available, otherwise (non-live
+  /// input) when it leaves the `appsrc` queue if available by then. With asynchronous input that
+  /// can be later than `Run::push`; pass `pts_ns` for the capture time.
   bool do_timestamp = true;
   bool block = true;           ///< Block on pool exhaustion instead of dropping.
   int stream_type = 0;         ///< `GST_APP_STREAM_TYPE_STREAM` by default.
