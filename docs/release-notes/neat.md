@@ -27,14 +27,6 @@ Release notes for the SiMa.ai Neat Library.
 
 - Pull from every name in `Run::output_names()` to keep fan-out branches draining. Connecting an unnamed output before its input can now make `output` refer to a different branch. Use a distinct `Output("name")` on each branch for stable routing. Duplicate explicit names now fail at build even when a branch was connected downstream first.
 - Saving a connected graph records generated output names as explicit names. After loading, `Graph::outputs()` lists these names in node order. Choose unique names before saving fragments that you plan to combine.
-- An open aggregate model output now defaults to the top-level `name` in the MPK manifest, or the archive basename if that field is missing or empty. `Model::Options::name_suffix` still distinguishes instances that use the default, and `Model::RouteOptions::buffer_name` still overrides it. Individually exposed outputs and `tensor.route.name` are unchanged.
-- `Graph::inputs()` and `Graph::outputs()` no longer list a model port hint on a side the route already covers with an input or output node. Saving retains resolved input names supplied by wrappers. Older saved connections to a single aggregate model output without an explicit name override can still load.
-
-### Saved graphs with models {#v070-saved-model-graphs}
-
-- `Graph::load()` rebuilds model nodes from the archive at `source_path` and the saved options. It ignores the saved copies of generated node options, labels and launch text. Keep the original archive: the loader does not verify its identity. A structured model error keeps its diagnostic and recovery advice and identifies the failed fragment. If Core cannot reproduce the saved nodes, recreate and save the graph again. Standalone nodes that need typed configuration may still need to be recreated in code.
-- Graphs with a `Model` fragment now save the owning graph's nondefault `kernel_runner_a65_workers` value; when absent, it defaults to `2`. Graphs without a model fragment do not save this setting.
-- Files saved before 0.7.0 can omit the model options `num_classes`, `decode_type_option`, `semantic_segmentation` and `advanced_execution`, the route option `advanced_execution`, and the owning graph's execution settings. Omitted settings load with their defaults; if your graph sets any of them, recreate it in code once and save it again.
 
 ### Output placement {#v070-output-placement}
 
