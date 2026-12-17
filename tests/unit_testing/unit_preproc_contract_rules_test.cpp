@@ -404,6 +404,14 @@ std::vector<int> shape3(int h, int w, int c) {
   return out;
 }
 
+// The only use of the deprecated helpers: their names must still select the legacy values.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+std::string legacy_next_cpu_name(const char* value) {
+  return simaai::neat::next_cpu_domain_name(simaai::neat::next_cpu_domain_from_string(value));
+}
+#pragma GCC diagnostic pop
+
 // Two Preproc branches, one with its input in SystemMemory and one in SimaAI, into one input.
 void compile_shared_input(const char* next_cpu) {
   using namespace simaai::neat;
@@ -491,11 +499,9 @@ RUN_TEST(
         for (const auto& memory : input_memories) {
           const char* inherited = memory.empty() ? "SimaAI" : memory.c_str();
           check_next_cpu("APU", "APU", memory, "SystemMemory");
-          check_next_cpu(next_cpu_domain_name(next_cpu_domain_from_string("APU")), "APU", memory,
-                         "SystemMemory");
+          check_next_cpu(legacy_next_cpu_name("APU").c_str(), "APU", memory, "SystemMemory");
           check_next_cpu("CVU", "CVU", memory, inherited);
-          check_next_cpu(next_cpu_domain_name(next_cpu_domain_from_string("CVU")), "CVU", memory,
-                         inherited);
+          check_next_cpu(legacy_next_cpu_name("CVU").c_str(), "CVU", memory, inherited);
         }
         compile_shared_input("APU");
         require(count_occurrences(capture.text(), warning) == 1,

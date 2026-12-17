@@ -10,6 +10,8 @@
  */
 #pragma once
 
+#include "builder/Deprecated.h"
+
 #include <nlohmann/json.hpp>
 
 #include <string>
@@ -42,15 +44,19 @@ struct NextCpuValue {
 };
 
 /// @brief Convert a `NextCpuDomain` to its integer/string `NextCpuValue` pair.
+SIMA_DEPRECATED("next_cpu is deprecated and planned for removal in 1.0")
 NextCpuValue next_cpu_value(NextCpuDomain domain);
 
 /// @brief Canonical string label for a `NextCpuDomain`.
+SIMA_DEPRECATED("next_cpu is deprecated and planned for removal in 1.0")
 const char* next_cpu_domain_name(NextCpuDomain domain);
 
 /// @brief Parse a `NextCpuDomain` from its string label; unknown labels return `Unknown`.
+SIMA_DEPRECATED("next_cpu is deprecated and planned for removal in 1.0")
 NextCpuDomain next_cpu_domain_from_string(const std::string& value);
 
 /// @brief Infer `NextCpuDomain` from a backend plugin id (e.g., `"sima_mla"` -> `MLA`).
+SIMA_DEPRECATED("next_cpu is deprecated and planned for removal in 1.0")
 NextCpuDomain next_cpu_domain_from_plugin_id(const std::string& plugin_id);
 
 /**
@@ -67,6 +73,7 @@ NextCpuDomain next_cpu_domain_from_plugin_id(const std::string& plugin_id);
  * @param force_memory  Overwrite `memory.next_cpu` if present (default false).
  * @return True if any field was changed.
  */
+SIMA_DEPRECATED("next_cpu is deprecated and planned for removal in 1.0")
 bool apply_next_cpu_json(nlohmann::json& j, NextCpuDomain domain, bool force_root = true,
                          bool force_params = true, bool force_memory = false);
 

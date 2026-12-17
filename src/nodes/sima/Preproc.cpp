@@ -4,7 +4,6 @@
 #include "nodes/sima/internal/ResizeInterpolation.h"
 
 #include "builder/InputContractConfigurable.h"
-#include "builder/NextCpuPolicy.h"
 #include "model/internal/ModelInternal.h"
 #include "model/internal/ModelRouteRetarget.h"
 #include "model/internal/ModelManagedPreprocEnvelope.h"
@@ -75,11 +74,11 @@ std::string processcvu_image_type_token(const std::string& fmt) {
 
 std::string preproc_next_cpu_wire_name(std::string target) {
   target = upper_copy(std::move(target));
-  // The backend next_cpu field uses APU and CVU.
+  // Legacy JSON uses APU and CVU.
   if (target == "CPU")
-    return next_cpu_value(NextCpuDomain::CPU).cpu_str;
+    return "APU";
   if (target == "DSP")
-    return next_cpu_value(NextCpuDomain::DSP).cpu_str;
+    return "CVU";
   return target;
 }
 
