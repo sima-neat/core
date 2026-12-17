@@ -133,6 +133,16 @@ jobs:
             | grep -vxF "refs/remotes/origin/${GITHUB_REF_NAME}")
           python3 scripts/ci/check_translation_freshness.py pr --base "${bases[@]}"
 
+      # The docs site build treats every Doxygen warning as an error; run it
+      # here so incomplete API comments fail the branch instead of develop.
+      - name: Build Doxygen API reference
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends doxygen graphviz
+          doxygen docs/doxygen/Doxyfile
+
       - name: Test localization tooling
         shell: bash
         run: |
