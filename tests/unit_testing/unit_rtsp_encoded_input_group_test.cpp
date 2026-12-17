@@ -741,30 +741,36 @@ void check_sdp_handler_outlives_fixup() {
 
   // Release the fixup with its probes; the kept source must not reach freed state.
   gst_element_set_state(pipeline, GST_STATE_NULL);
-  gst_bin_remove(GST_BIN(pipeline), fixup);
+  require(gst_bin_remove(GST_BIN(pipeline), fixup), "could not remove the fixup");
+  bool finalized = false;
+  g_object_weak_ref(
+      G_OBJECT(fixup), +[](gpointer done, GObject*) { *static_cast<bool*>(done) = true; },
+      &finalized);
   gst_object_unref(fixup);
+  require(finalized, "the removed fixup should be finalized with its probes");
   emit_sdp(rtspsrc, "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=s\r\nt=0 0\r\n"
                     "m=video 0 RTP/AVP 26\r\na=rtpmap:26 JPEG/90000\r\na=framerate:20\r\n");
   gst_object_unref(rtspsrc);
   gst_object_unref(pipeline);
 }
 
-// A rate derived from buffer timestamps replaces the fallback the fixup guessed: upstream
-// 0/1, fallback 30, buffers 40 ms apart -> 25/1 reaches downstream.
-void check_h264_derived_rate_replaces_fallback() {
+// Pushes 0/1 H.264 buffers 40 ms apart through `upstream` ! the H264CapsFixup identity (fallback
+// 30) and returns the caps of the last buffer that reaches the sink.
+std::string h264_fixup_last_caps(const std::string& upstream,
+                                 const std::vector<std::shared_ptr<simaai::neat::Node>>& nodes) {
   using namespace simaai::neat;
   gst_init_once();
   GError* error = nullptr;
   GstElement* pipeline = gst_parse_launch(
-      "appsrc name=src format=time caps=video/x-h264,stream-format=byte-stream,alignment=au,"
-      "width=64,height=64,framerate=0/1 ! identity name=n1_h264_capsfix ! appsink name=sink "
-      "sync=false",
+      ("appsrc name=src format=time caps=video/x-h264,stream-format=byte-stream,alignment=au,"
+       "width=64,height=64,framerate=0/1 ! " +
+       upstream + "identity name=n1_h264_capsfix ! appsink name=sink sync=false")
+          .c_str(),
       &error);
   if (error)
     g_error_free(error);
   require(pipeline != nullptr, "could not create the derived-rate pipeline");
-  session_build_attach_h264_caps_fixups(pipeline,
-                                        {nodes::Queue(), nodes::H264CapsFixup(30, 64, 64)}, {});
+  session_build_attach_h264_caps_fixups(pipeline, nodes, {});
   require(gst_element_set_state(pipeline, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
           "could not start the derived-rate pipeline");
   GstElement* source = gst_bin_get_by_name(GST_BIN(pipeline), "src");
@@ -789,8 +795,26 @@ void check_h264_derived_rate_replaces_fallback() {
   gst_object_unref(sink);
   gst_element_set_state(pipeline, GST_STATE_NULL);
   gst_object_unref(pipeline);
-  require_contains(last_caps, "framerate=(fraction)25/1",
+  return last_caps;
+}
+
+// Without H264Depacketize in front, a rate derived from buffer timestamps (40 ms -> 25/1)
+// replaces the fallback the fixup guessed.
+void check_h264_derived_rate_replaces_fallback() {
+  using namespace simaai::neat;
+  require_contains(h264_fixup_last_caps("", {nodes::Queue(), nodes::H264CapsFixup(30, 64, 64)}),
+                   "framerate=(fraction)25/1",
                    "the rate derived from buffer timestamps should replace the fallback");
+}
+
+// As RtspEncodedInput builds it, H264Depacketize's capsfilter fills the fallback before the
+// fixup sees the caps, so the fallback is kept and no derived rate replaces it.
+void check_h264_depacketized_fallback_is_kept() {
+  using namespace simaai::neat;
+  require_contains(
+      h264_fixup_last_caps("capsfilter name=n0_h264_caps ! ",
+                           {nodes::H264Depacketize(), nodes::H264CapsFixup(30, 64, 64)}),
+      "framerate=(fraction)30/1", "after H264Depacketize the fallback should reach downstream");
 }
 
 void check_mjpeg_sdp_fps_matches_selected_payload() {
@@ -981,6 +1005,7 @@ int main() {
     check_mjpeg_sdp_fps_matches_selected_payload();
     check_sdp_handler_outlives_fixup();
     check_h264_derived_rate_replaces_fallback();
+    check_h264_depacketized_fallback_is_kept();
     check_payload_type_resolution_matrix();
     check_invalid_codec_errors();
     std::cout << "[OK] unit_rtsp_encoded_input_group_test passed\n";
