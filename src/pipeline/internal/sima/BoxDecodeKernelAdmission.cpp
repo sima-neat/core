@@ -209,45 +209,18 @@ BoxDecodeGeometryOptions sam_boxdecode_geometry(BoxDecodeType type,
   return geometry;
 }
 
-namespace {
-// The cold seed's placement, normalised as each frame's is. The model canvas is zero while unknown.
-// `rect` is the rectangle the upstream Preproc's own facts place, which `seed` cannot carry.
-BoxDecodePlacement seed_placement(const PreprocessRuntimeMeta& seed, ResizeMode decoder_resize,
-                                  int model_width = 0, int model_height = 0,
-                                  const std::array<std::int64_t, 4>& rect = {}) {
-  BoxDecodePublishedPlacement published;
-  published.rect = rect;
-  published.original_width = seed.original_width;
-  published.original_height = seed.original_height;
-  published.resize_mode = seed.resize_mode;
-  published.resized_width = seed.resized_width;
-  published.resized_height = seed.resized_height;
-  published.scaled_width = seed.scaled_width;
-  published.scaled_height = seed.scaled_height;
-  published.pad_left = seed.pad_left;
-  published.pad_right = seed.pad_right;
-  published.pad_top = seed.pad_top;
-  published.pad_bottom = seed.pad_bottom;
-  if (seed.has_roi_list() && !seed.rois.empty()) {
-    published.rect = {seed.rois.front().x, seed.rois.front().y, seed.rois.front().width,
-                      seed.rois.front().height};
-    published.roi_selected = true;
-  }
-  return boxdecode_placement(published, decoder_resize, model_width, model_height);
-}
-} // namespace
-
 bool boxdecode_letterbox_is_off_center(const PreprocessRuntimeMeta* observed,
                                        ResizeMode decoder_resize,
                                        const ProcessCvuStagePayload* upstream_preprocess) {
   // Published facts decide: a resize mode, a placed extent or pads (which place the image even
-  // without extents).
+  // without extents). The adapter centers with floor((canvas - scaled) / 2); producers may round
+  // the odd pixel either way, so only a larger imbalance is a placement.
   if (observed &&
       (!observed->resize_mode.empty() || observed->scaled_width > 0 ||
        observed->scaled_height > 0 || observed->resized_width > 0 || observed->resized_height > 0 ||
-       observed->pad_left || observed->pad_right || observed->pad_top || observed->pad_bottom)) {
-    return boxdecode_placement_off_center(seed_placement(*observed, decoder_resize));
-  }
+       observed->pad_left || observed->pad_right || observed->pad_top || observed->pad_bottom))
+    return boxdecode_pads_off_center(observed->resize_mode, decoder_resize, observed->pad_left,
+                                     observed->pad_right, observed->pad_top, observed->pad_bottom);
   if (!upstream_preprocess || upstream_preprocess->aspect_ratio != 1)
     return false;
   std::string padding = upstream_preprocess->padding_type;
@@ -404,19 +377,22 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
   const bool upstream_image_transform =
       input.upstream_preprocess && input.upstream_preprocess->payload.image_transform;
   const bool crop_requested = resize_mode == ResizeMode::Crop || upstream_crop;
+  // Pose, segmentation and 91-class SSD take the transform too, under the strict identity rule;
+  // an upstream image transform does not make it mandatory for them (explicit sizes keep working).
+  geometry.strict_identity = boxdecode_transform_is_kernel_dependent(compiled.payload);
   const bool axis_aligned_transform = boxdecode_supports_axis_aligned_transform(compiled.payload);
+  const bool detection_transform = axis_aligned_transform && !geometry.strict_identity;
   geometry.uniform_transform_required = box_decode_type_is_oriented(compiled.payload.decode_type);
   geometry.complete_geometry =
       compiled.payload.decode_type == BoxDecodeType::YoloXSegPose ||
       geometry.uniform_transform_required ||
-      (axis_aligned_transform &&
-       (crop_requested || upstream_image_transform || geometry.model_to_original.has_value()));
+      (axis_aligned_transform && (crop_requested || geometry.model_to_original.has_value())) ||
+      (detection_transform && upstream_image_transform);
   const auto affine = [](const PreprocessRuntimeMeta& meta) {
     return std::array<double, 6>{meta.affine_m00, meta.affine_m01, meta.affine_m02,
                                  meta.affine_m10, meta.affine_m11, meta.affine_m12};
   };
   std::optional<PreprocessRuntimeMeta> observed;
-  std::array<std::int64_t, 4> observed_rect{};
   if (input.ingress.ingress_sample) {
     for (const auto& tensor : tensors_from_sample(*input.ingress.ingress_sample, true)) {
       if (!tensor.semantic.preprocess)
@@ -438,7 +414,6 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
     return compile_sam_kernel(
         admitted, observed,
         input.upstream_preprocess ? &input.upstream_preprocess->payload : nullptr, geometry);
-  // An ingress Crop seed prepares the kernel; each frame must still carry its own affine.
   if (observed && observed->resize_mode == "crop" && axis_aligned_transform)
     geometry.complete_geometry = true;
   // Keep fixed-size decoding static when there is no source of per-frame geometry.
@@ -470,7 +445,7 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
     geometry.complete_geometry = true;
   }
   if (input.upstream_preprocess &&
-      (upstream_crop || (axis_aligned_transform && upstream_image_transform) ||
+      (upstream_crop || (detection_transform && upstream_image_transform) ||
        (!observed &&
         (crop_requested || ((geometry.uniform_transform_required || off_center_letterbox) &&
                             !geometry.model_to_original))))) {
@@ -532,7 +507,6 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
     meta.affine_m11 = facts->affine[4];
     meta.affine_m12 = facts->affine[5];
     observed = std::move(meta);
-    observed_rect = facts->primary;
     geometry.require_frame_transform = true;
   }
   if (frame_geometry_source && axis_aligned_transform && !geometry.complete_geometry) {
@@ -540,10 +514,18 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
     geometry.frame_affine_optional = true;
   }
   if (observed && geometry.model_width <= 0 && geometry.model_height <= 0) {
-    const auto canvas = seed_placement(
-        *observed,
-        resize_mode.value_or(default_boxdecode_resize_mode(compiled.payload.decode_type)));
-    const auto padded_width = canvas.canvas_width, padded_height = canvas.canvas_height;
+    const auto width =
+        observed->scaled_width > 0 ? observed->scaled_width : observed->resized_width;
+    const auto height =
+        observed->scaled_height > 0 ? observed->scaled_height : observed->resized_height;
+    const std::int64_t padded_width =
+        observed->resize_mode == "crop"
+            ? observed->resized_width
+            : std::int64_t(width) + observed->pad_left + observed->pad_right;
+    const std::int64_t padded_height =
+        observed->resize_mode == "crop"
+            ? observed->resized_height
+            : std::int64_t(height) + observed->pad_top + observed->pad_bottom;
     if (padded_width < 1 || padded_width > 1048576 || padded_height < 1 || padded_height > 1048576)
       throw std::invalid_argument("SimaBoxDecode: ingress model geometry is invalid");
     geometry.model_width = static_cast<int>(padded_width);
@@ -598,24 +580,50 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
     if (observed->has_roi_list() && observed->rois.size() != 1)
       throw std::invalid_argument("SimaBoxDecode: an ROI-list seed without exactly one valid ROI "
                                   "has no crop to decode; preprocess one valid ROI per frame");
-    // The same rule as each frame's: the seed's affine, whole-frame mapping or a refusal. A Crop
-    // without a transform is refused below.
-    const auto placement = seed_placement(*observed, geometry.resize, geometry.model_width,
-                                          geometry.model_height, observed_rect);
-    const auto mapping = si::boxdecode_mapping(values, placement, geometry.frame_affine_optional);
-    if (mapping == si::BoxDecodeMapping::Refused && placement.resize != "crop")
-      throw std::invalid_argument(si::boxdecode_refusal(placement));
-    if (mapping == si::BoxDecodeMapping::Affine) {
-      if (std::any_of(values.begin(), values.end(),
-                      [](double v) {
-                        return !std::isfinite(v) || std::abs(v) > std::numeric_limits<float>::max();
-                      }) ||
-          values[1] != 0 || values[3] != 0 || values[0] <= 0 || values[4] <= 0)
-        throw std::invalid_argument("SimaBoxDecode: model-to-original affine must be finite, "
-                                    "axis-aligned and have positive scales");
+    // The frames' identity rule; a seed from the upstream Preproc's own policy is Core's affine.
+    std::optional<std::array<std::int64_t, 4>> roi;
+    if (observed->has_roi_list())
+      roi = std::array<std::int64_t, 4>{observed->rois[0].x, observed->rois[0].y,
+                                        observed->rois[0].width, observed->rois[0].height};
+    const std::array<std::int64_t, 4> whole{0, 0, observed->original_width,
+                                            observed->original_height};
+    const bool unconfirmed =
+        (geometry.strict_identity || off_center_letterbox) && !geometry.require_frame_transform &&
+        values == std::array<double, 6>{1., 0., 0., 0., 1., 0.} &&
+        !si::boxdecode_identity_confirmed(
+            {observed->original_width, observed->original_height,
+             {observed->pad_left, observed->pad_top,
+              observed->scaled_width > 0 ? observed->scaled_width : observed->resized_width,
+              observed->scaled_height > 0 ? observed->scaled_height : observed->resized_height},
+             observed->resized_width, observed->resized_height, roi, roi.has_value(),
+             observed->resize_mode == "crop"},
+            geometry.strict_identity);
+    if (unconfirmed && (!geometry.frame_affine_optional || (roi && *roi != whole)))
+      throw std::invalid_argument(
+          off_center_letterbox
+              ? "SimaBoxDecode: off-center letterbox has no model-to-original transform; publish "
+                "the frame affine or center the letterbox"
+              : "SimaBoxDecode: the ingress identity affine does not match its placement; publish "
+                "the actual model-to-original affine");
+    const bool unpublished =
+        unconfirmed ||
+        (geometry.frame_affine_optional &&
+         std::all_of(values.begin(), values.end(), [](double v) { return v == 0.; }));
+    if (!unpublished && (std::any_of(values.begin(), values.end(),
+                                     [](double v) {
+                                       return !std::isfinite(v) ||
+                                              std::abs(v) > std::numeric_limits<float>::max();
+                                     }) ||
+                         values[1] != 0 || values[3] != 0 || values[0] <= 0 || values[4] <= 0))
+      throw std::invalid_argument("SimaBoxDecode: model-to-original affine must be finite, "
+                                  "axis-aligned and have positive scales");
+    if (!unpublished) {
       if (geometry.uniform_transform_required) {
         const auto uniform = si::boxdecode_uniform_affine(
-            values, observed->original_width, observed->original_height, placement.placed);
+            values, observed->original_width, observed->original_height,
+            {observed->pad_left, observed->pad_top,
+             observed->scaled_width > 0 ? observed->scaled_width : observed->resized_width,
+             observed->scaled_height > 0 ? observed->scaled_height : observed->resized_height});
         if (!uniform)
           throw std::invalid_argument(
               "SimaBoxDecode: oriented boxes require equal authoritative affine scales");

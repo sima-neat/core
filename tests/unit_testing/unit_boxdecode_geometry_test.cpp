@@ -776,12 +776,6 @@ void frame_metadata_formats() {
   require(take(same(detect, attached, "an attached identity decodes differently per format")) ==
               dimensions_only,
           "the default identity of dimension-only facts was applied as a published transform");
-  // An ROI's identity is no transform unless the ROI sits unscaled at its own canvas position.
-  auto roi_identity = stretched_roi_facts();
-  roi_identity.affine = {1., 0., 0., 0., 1., 0.};
-  require(std::holds_alternative<rt::Error>(
-              same(detect, roi_identity, "a stretched ROI identity differs per format")),
-          "a default identity decoded a stretched ROI as model pixels");
   // A published partial ROI without a usable transform has nothing to fall back to.
   auto unusable = stretched_roi_facts();
   unusable.affine = {};
@@ -882,11 +876,8 @@ void frame_metadata_formats() {
   require(std::holds_alternative<rt::Error>(
               same(guard, facts, "an empty ROI list decodes differently per format")),
           "a full-frame-only profile decoded an empty ROI list");
-  // A Crop of 641x640 into 640x640 (scale 1, offset 0), then a Normalization that does not scale:
-  // the composed facts keep the identity and the original size, and the later stage publishes its
-  // own 640x640 input as the source rectangle without selecting an ROI. That input is no ROI: both
-  // formats decode the identity where the transform is mandatory, and a full-frame-only profile
-  // takes a whole frame chained the same way.
+  // A 641x640 Crop then a stage that does not scale: compact primary is that stage's own input.
+  // Detection decodes the identity in both formats; the full-frame guard reads them as develop does.
   {
     core::BoxDecodeGeometryOptions mandatory{640, 640, 641, 640, simaai::neat::ResizeMode::Stretch};
     mandatory.complete_geometry = mandatory.require_frame_transform = true;
@@ -913,12 +904,14 @@ void frame_metadata_formats() {
     stretched.original_height = 720;
     stretched.affine = {2., 0., 0., 0., 1.125, 0.};
     stretched.source_stride = 3840;
-    require(
-        std::holds_alternative<rt::PreparedSelection>(same(
-            whole_only_resolve, stretched, "a chained whole frame decodes differently per format")),
-        "a later stage's own input was taken for an ROI");
-    // The same rectangles from a Preproc that keeps the top-left window without scaling: the
-    // identity is its transform, and the whole-frame mapping does not describe it.
+    auto compact = compact_buffer(stretched), legacy = serialized_buffer(stretched);
+    const std::array<GstBuffer*, 1> from_compact{compact.get()}, from_legacy{legacy.get()};
+    require(std::holds_alternative<rt::Error>(whole_only_resolve(executor.preparer(), from_compact)),
+            "compact facts of a chained frame lost their exact source rectangle");
+    require(std::holds_alternative<rt::PreparedSelection>(
+                whole_only_resolve(executor.preparer(), from_legacy)),
+            "GstSimaMeta of a chained whole frame was refused");
+    // The same rectangles from a Preproc that keeps the top-left window without scaling.
     auto window = stretched;
     window.affine = {1., 0., 0., 0., 1., 0.};
     auto carrier = compact_buffer(window);
