@@ -111,6 +111,7 @@ Release notes for the SiMa.ai Neat Library.
 ### Fixes {#v070-fixes}
 
 - Pulling different zero-copy outputs of one run from several threads no longer races while Core raises the automatic loan credit limit; the race could leave the limit too low and cause unnecessary waits.
+- Pulling one branch of a graph fan-out no longer rewrites tensor storage that another branch is still reading. Each pulled zero-copy Sample now holds its output loan in its own tensors: one credit per distinct zero-copy buffer it uses, not one per frame, shared by the branches that pull the same buffer. Keep the `Tensor`, or map it with `Tensor::map`, to keep the credit. A copy of `TensorBuffer::holder` or a mapping from `TensorBuffer::map` does not guarantee the credit, while its memory still occupies the producer's buffer pool. `SIMA_INPUTSTREAM_DROP_HOLDER_AFTER_PUSH` is removed.
 
 ## 0.6.2 {#v062}
 

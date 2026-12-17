@@ -111,6 +111,7 @@ SiMa.ai Neat Library 的版本資訊。
 ### 修正 {#v070-fixes}
 
 - 從多個執行緒拉取同一次執行的不同零複製輸出時，Core 提高自動借用額度上限不再產生競爭；這種競爭可能使上限過低，造成不必要的等待。
+- 在圖形扇出中 pull 其中一個分支時，不再改寫另一個分支仍在讀取的張量儲存。每個 pull 到的零複製 Sample 現在由其自身的張量持有輸出借用（loan）：每個使用到的不同零複製緩衝區各占一個額度（而非每個影格一個），pull 同一緩衝區的分支共用該額度。若要保留額度，請保留 `Tensor`，或使用 `Tensor::map` 進行對應。`TensorBuffer::holder` 的複本或 `TensorBuffer::map` 產生的對應不保證保留額度，但其記憶體仍會占用生產者的緩衝區池。`SIMA_INPUTSTREAM_DROP_HOLDER_AFTER_PUSH` 已移除。
 
 ## 0.6.2 {#v062}
 
