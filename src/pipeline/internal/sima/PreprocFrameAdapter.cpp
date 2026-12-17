@@ -337,6 +337,11 @@ bool whole_source_rect(const GstStructure* fields) {
            rect == std::array<int, 4>{0, 0, w, h}));
 }
 
+// After excluding selections and padding, either mode covers the full image.
+bool whole_frame_resize(std::string_view mode) {
+  return mode == "stretch" || mode == "letterbox";
+}
+
 bool needs_mapping(const simaai::gst::TensorBufferPreprocessFacts& facts) {
   return facts.has_roi || facts.roi_list || facts.resize_mode == "crop" ||
          (facts.resize_mode == "letterbox" &&
@@ -374,7 +379,7 @@ Result<PreprocFrameAdapter::Publication> PreprocFrameAdapter::compose_publicatio
   const auto* base = simaai::gst::tensor_buffer_preprocess_facts(local);
   if (!base || original_width <= 0 || original_height <= 0)
     return invalid("input.preprocess", "invalid upstream source dimensions");
-  // A declared whole-frame Stretch needs no offsets. Use the actual input
+  // A declared whole-frame resize needs no offsets. Use the actual input
   // dimensions, not a requested canvas or an earlier frame.
   const auto a =
       upstream == std::array<double, 6>{}
@@ -400,7 +405,9 @@ Result<PreprocFrameAdapter::Publication> PreprocFrameAdapter::compose_publicatio
   Rectangle content{0, 0, original_width, original_height};
   if (roi != std::array<int, 4>{})
     std::copy(roi.begin(), roi.end(), content.begin());
-  if (roi != std::array<int, 4>{} &&
+  // A fractional Crop can round outward to the entire intermediate image.
+  // Round its edges only after composing the two transforms.
+  if (base->resize_mode != "crop" && roi != std::array<int, 4>{} &&
       base->primary == Rectangle{0, 0, base->original_width, base->original_height}) {
     composed.primary = content;
     composed.has_roi = has_roi;
@@ -434,7 +441,7 @@ PreprocFrameAdapter::checked_initial_preprocess_facts(
   if (upstream->affine == std::array<double, 6>{}) {
     if (needs_mapping(*upstream))
       return invalid("input.preprocess", "upstream selection requires a spatial transform");
-    if (upstream->resize_mode != "stretch")
+    if (!whole_frame_resize(upstream->resize_mode))
       return local;
   }
   const auto decoded = compact_image_provenance(*upstream);
@@ -1302,7 +1309,7 @@ PreprocFrameAdapter::bind(GstBuffer* buffer, BindingWriter& binding, GstStructur
   if (compact && compact->affine == std::array<double, 6>{}) {
     if (needs_mapping(*compact))
       return invalid("input.preprocess", "upstream selection requires a spatial transform");
-    if (compact->resize_mode != "stretch")
+    if (!whole_frame_resize(compact->resize_mode))
       compact = nullptr;
   }
   const auto* meta = preserve_spatial_provenance ? nullptr : source_meta;
@@ -1321,7 +1328,7 @@ PreprocFrameAdapter::bind(GstBuffer* buffer, BindingWriter& binding, GstStructur
            {"preproc_pad_left", "preproc_pad_right", "preproc_pad_top", "preproc_pad_bottom"})
         if (gst_structure_get_int(source_meta, name, &pad) && pad != 0)
           return invalid("input.preprocess", "upstream padding requires a spatial transform");
-      if (mode && std::string_view(mode) == "stretch" &&
+      if (mode && whole_frame_resize(mode) &&
           gst_structure_has_field(source_meta, "preproc_original_width"))
         upstream_matrix.emplace();
       if ((mode && std::string_view(mode) == "crop") ||

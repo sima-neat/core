@@ -1577,6 +1577,27 @@ void crop_geometry_dynamic_cache() {
   require(simaai::gst::tensor_buffer_preprocess_facts(integral)->primary ==
               std::array<std::int64_t, 4>{0, 0, 8, 8},
           "one-column Crop reported the full input width");
+  // Cover scales the 5x4 intermediate to 10x8 and removes one column
+  // on each side. Rounding the half-column edges before composition loses both.
+  shape.shape.sizes[0] = 4;
+  shape.shape.sizes[1] = 5;
+  integral_config = std::make_shared<core::ProcessCvuStagePayload>(*integral_config);
+  integral_config->input_tensors[0] = integral_config->input_tensors[0].with_geometry(shape);
+  const auto cover = take(PreprocProbe::check_policy(integral_config));
+  simaai::gst::TensorBufferPreprocessFacts scaled;
+  scaled.resize_mode = "letterbox";
+  scaled.original_width = 10;
+  scaled.original_height = 8;
+  scaled.resized_width = 5;
+  scaled.resized_height = 4;
+  scaled.primary = {0, 0, 10, 8};
+  scaled.placed = {0, 0, 5, 4};
+  const auto narrow =
+      take(lower::PreprocFrameAdapter::checked_initial_preprocess_facts(cover, &scaled));
+  const auto* window = simaai::gst::tensor_buffer_preprocess_facts(narrow);
+  require(window && window->primary == std::array<std::int64_t, 4>{1, 0, 8, 8} &&
+              window->affine == std::array<double, 6>{1., 0., 1., 0., 1., 0.},
+          "unpadded Letterbox followed by Cover lost the source window");
   auto square = bind();
   check_packet(square, {10, 10, 1, 1});
   require(std::string_view(gst_structure_get_string(published, "preproc_resize_mode")) == "crop" &&
@@ -1982,6 +2003,14 @@ void image_frontend_metadata_and_bounds() {
   require(facts && facts->original_width == 16 && facts->original_height == 24 &&
               facts->affine == std::array<double, 6>{2., 0., 0., 0., 3., 0.},
           "dimensions-only Stretch was silently reset at Normalization");
+  gst_structure_set(meta, "preproc_resize_mode", G_TYPE_STRING, "letterbox",
+                    "preproc_original_height", G_TYPE_INT, 16, nullptr);
+  probe::Binding unpadded;
+  okay(adapter->bind(input, Storage{}, unpadded, published, false, &upstream));
+  facts = tr::tensor_buffer_preprocess_facts(upstream);
+  require(facts && facts->original_width == 16 && facts->original_height == 16 &&
+              facts->affine == std::array<double, 6>{2., 0., 0., 0., 2., 0.},
+          "unpadded Letterbox was silently reset at Normalization");
   gst_structure_set(meta, "preproc_resize_mode", G_TYPE_STRING, "crop", "preproc_affine_scale_x",
                     G_TYPE_DOUBLE, 1., "preproc_affine_scale_y", G_TYPE_DOUBLE, 1.,
                     "preproc_affine_offset_x", G_TYPE_DOUBLE, 4., "preproc_affine_offset_y",
