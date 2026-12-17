@@ -1035,12 +1035,24 @@ void roi_whole_frame_carriers() {
   RoiFrame moved = missing;
   moved.placed = {0, 100, 640, 360};
   // Only GstSimaMeta can omit the placement.
-  const auto sized_meta = [] {
-    return sima_meta_carrier([](GstStructure* meta) {
+  const auto sized_meta = [](bool roi_affine = false) {
+    return sima_meta_carrier([roi_affine](GstStructure* meta) {
       gst_structure_set(meta, "preproc_original_width", G_TYPE_INT, 1280, "preproc_original_height",
                         G_TYPE_INT, 720, "preproc_resize_mode", G_TYPE_STRING, "letterbox", nullptr);
+      if (roi_affine) {
+        set_sima_affine(meta, 1., 400., 0.);
+        gst_structure_set(meta, "preproc_affine_m12", G_TYPE_DOUBLE, 60., nullptr);
+      }
     });
   };
+  // An ROI's affine without its placement shows only beside a head that publishes the placement.
+  for (const bool swap : {false, true}) {
+    auto roi = sized_meta(true), whole = roi_carrier(missing, true);
+    const std::array<GstBuffer*, 2> carriers{swap ? whole.get() : roi.get(),
+                                             swap ? roi.get() : whole.get()};
+    require(is_error(run->resolve(run->executor.preparer(), carriers), "disagree"),
+            "an ROI affine was decoded with another head's whole-frame placement");
+  }
   for (const bool legacy : {false, true})
     for (const bool conflict : {false, true}) {
       const std::array<test::GstBufferOwner, 3> heads{

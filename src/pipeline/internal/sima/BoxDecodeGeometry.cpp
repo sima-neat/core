@@ -438,7 +438,7 @@ void attach_boxdecode_geometry_resolver(KernelStageRecipe& recipe, std::size_t m
                      return invalid("input head carriers disagree on preprocessing transform");
                    affine_missing = true;
                  }
-                 // `described` keeps the first head's size and the first published placement.
+                 // `described` keeps the first size, placement and affine that the heads publish.
                  if (!found_transform_authority)
                    described = geometry;
                  heads_agree &=
@@ -448,8 +448,10 @@ void attach_boxdecode_geometry_resolver(KernelStageRecipe& recipe, std::size_t m
                      described.placed = geometry.placed;
                    heads_agree &= described.placed == geometry.placed;
                  }
-                 if (!selected.transform)
+                 if (!selected.transform && geometry.transform) {
                    selected.transform = geometry.transform;
+                   described.affine = geometry.affine;
+                 }
                  found_transform_authority = true;
                }
                if (geometry.transform && !original_size_from_metadata &&
@@ -476,7 +478,11 @@ void attach_boxdecode_geometry_resolver(KernelStageRecipe& recipe, std::size_t m
              found = true;
            }
            // Strict: heads may omit the affine of one whole frame whose other facts agree.
-           if (affine_missing && (partial || !heads_agree))
+           if (affine_missing && (partial || !heads_agree ||
+                                  (described.placed[2] > 0 && described.placed[3] > 0 &&
+                                   !boxdecode_affine_covers_image(
+                                       *described.affine, described.width, described.height,
+                                       described.placed, kFullFrameTolerance))))
              return invalid("input head carriers disagree on preprocessing transform");
            // A strict profile decodes in an explicit coordinate space through the same guard.
            if ((options.full_frame_only || (options.strict_identity && override_conflict)) &&
