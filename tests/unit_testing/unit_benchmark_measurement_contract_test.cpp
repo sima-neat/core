@@ -1353,17 +1353,23 @@ void graph_replaces_measurement_observers(bool successor_edges) {
           "stale stop must be cached");
 }
 
-void submit_linear_frame(simaai::neat::Run& run, int frame) {
+simaai::neat::Sample submit_keyed_linear_frame(simaai::neat::Run& run, int frame) {
   using namespace simaai::neat;
   const auto core = run_internal::core(run);
   const auto before = core->inputs_pushed.load();
   require(run.push(TensorList{make_rgb_input(frame)}), "linear measurement push failed");
-  require_measured_output(run.pull(kTimeoutMs), "linear measurement pull");
+  auto output = run.pull(kTimeoutMs);
+  require_measured_output(output, "linear measurement pull");
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kTimeoutMs);
   while (core->inputs_pushed.load() == before) {
     require(std::chrono::steady_clock::now() < deadline, "linear push accounting did not complete");
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
+  return std::move(*output);
+}
+
+void submit_linear_frame(simaai::neat::Run& run, int frame) {
+  (void)submit_keyed_linear_frame(run, frame);
 }
 
 void linear_replaces_measurement_observers() {
@@ -1557,6 +1563,57 @@ trace_fixture::ProbeState& add_trace_probe(const simaai::neat::Run& run) {
       g_object_new(trace_fixture::trace_probe_get_type(), "name", "probe", nullptr));
   require(gst_bin_add(GST_BIN(pipeline), GST_ELEMENT(probe)), "could not install trace probe");
   return *probe->state;
+}
+
+// A frame published while trace identities are switched off is outside the window: its
+// plugin span must not be selected for the linear measurement.
+void linear_trace_teardown_excludes_late_frame() {
+  using namespace simaai::neat;
+  PrivateTraceCommands fixture;
+  auto run = make_benchmark_style_rgb_run(make_rgb_input(0));
+  const auto core = run_internal::core(run);
+  require(core && !core->graph_execution_, "fixture must use the linear runtime");
+  auto* element = reinterpret_cast<trace_fixture::TraceProbe*>(
+      g_object_new(trace_fixture::trace_probe_get_type(), "name", "probe", nullptr));
+  require(gst_bin_add(GST_BIN(core->pipeline.stream.pipeline_handle()), GST_ELEMENT(element)),
+          "could not install trace probe");
+  auto& probe = *element->state;
+  auto options = make_fast_measure_options();
+  options.include_plugin_latency = true;
+  auto scope = run.start_measurement(options);
+  require(probe.enabled && !probe.committed.empty(), "trace identity was not applied");
+  const auto identity = probe.committed.back();
+  const auto measured = submit_keyed_linear_frame(run, 1);
+  const auto span = [&](std::ostream& out, const Sample& sample, int type, int at_ms) {
+    out << "[1." << (100 + at_ms) << "] sima_neat_plugin:plugin_span: { event_type = " << type
+        << ", run_id_hash = " << identity.run << ", graph_id_hash = " << identity.graph
+        << ", stream_id = \"" << sample.stream_id
+        << "\", orig_input_seq = " << sample.orig_input_seq << ", input_seq = " << sample.input_seq
+        << ", frame_id = " << sample.frame_id << ", pipeline_segment_id = " << identity.segment
+        << ", runtime_node_id = 0, plugin_instance_id = \"" << identity.instance << "\" }\n";
+  };
+  // Publish while tracing is switched off, then record complete spans for both frames.
+  probe.on_disable = std::packaged_task<void()>([&] {
+    const auto late = submit_keyed_linear_frame(run, 2);
+    std::ofstream events(fixture.directory() / "events");
+    span(events, measured, 0, 1);
+    span(events, measured, 1, 2);
+    span(events, late, 0, 3);
+    span(events, late, 1, 4);
+  });
+  auto teardown = probe.on_disable.get_future();
+  const auto report = scope.stop();
+  run.close();
+  require(teardown.wait_for(std::chrono::seconds(0)) == std::future_status::ready,
+          "trace teardown did not publish the late frame");
+  teardown.get();
+  std::uint64_t calls = 0;
+  for (const auto* rows : {&report.plugin_latency, &report.plugin_latency_unattributed}) {
+    for (const auto& row : *rows)
+      calls += row.calls;
+  }
+  require(calls == 1, "linear plugin selection must keep only the in-window frame: calls=" +
+                          std::to_string(calls) + " status=" + report.plugin_latency_status);
 }
 
 void graph_message_trace_window() {
@@ -2133,6 +2190,7 @@ RUN_TEST(
       };
 
       run_case("linear_trace_start", [] { exclude_trace_startup(false); });
+      run_case("linear_trace_teardown", linear_trace_teardown_excludes_late_frame);
       run_case("graph_trace_start", [] { exclude_trace_startup(true); });
       run_case("message_window", graph_message_trace_window);
       for (bool refuse : {false, true}) {

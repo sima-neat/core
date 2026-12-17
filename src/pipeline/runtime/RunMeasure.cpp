@@ -460,6 +460,11 @@ MeasureReport MeasureScope::stop() {
     if (owns_window) {
       if (observers)
         observers->disarm_window(*core);
+      // Freeze linear admissions at the boundary; trace teardown below can still publish.
+      if (observers && observers->linear_input_measurement) {
+        linear_input_snapshot = observers->linear_input_measurement->stop(impl_->measurement_epoch);
+        observers->linear_input_measurement.reset();
+      }
       core->measurement_active = false;
       core->measurement_output_timing_init = false;
       latency_samples.swap(core->measurement_latencies_ms);
@@ -481,13 +486,8 @@ MeasureReport MeasureScope::stop() {
       }
     }
   }
-  if (owns_window) {
+  if (owns_window)
     disable_lttng_trace_identity_noexcept(impl_.get());
-    if (observers && observers->linear_input_measurement) {
-      linear_input_snapshot = observers->linear_input_measurement->stop(impl_->measurement_epoch);
-      observers->linear_input_measurement.reset();
-    }
-  }
 
   MeasureReport report;
   report.options = impl_->options;

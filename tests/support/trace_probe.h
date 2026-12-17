@@ -21,6 +21,7 @@ struct Snapshot {
 struct ProbeState {
   bool enabled = false;
   std::packaged_task<void()> on_enable;
+  std::packaged_task<void()> on_disable; // Runs when an enabled session is switched off.
   Snapshot current;
   std::vector<Snapshot> committed;
   std::vector<std::string> writes;
@@ -40,16 +41,20 @@ void set_property(GObject* object, guint id, const GValue* value, GParamSpec* sp
   auto& s = *reinterpret_cast<TraceProbe*>(object)->state;
   s.writes.emplace_back(spec->name);
   switch (id) {
-  case Enabled:
-    s.enabled = g_value_get_boolean(value);
+  case Enabled: {
+    const bool was_enabled = std::exchange(s.enabled, g_value_get_boolean(value) != FALSE);
     if (s.enabled) {
       s.committed.push_back(s.current);
       if (s.on_enable.valid()) {
         auto task = std::move(s.on_enable);
         task();
       }
+    } else if (was_enabled && s.on_disable.valid()) {
+      auto task = std::move(s.on_disable);
+      task();
     }
     break;
+  }
   case Run:
     s.current.run = g_value_get_uint64(value);
     break;
