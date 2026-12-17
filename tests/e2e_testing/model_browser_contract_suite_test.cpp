@@ -665,13 +665,19 @@ void check_letterbox(const std::string& archive, Model::Options opt, const cv::M
   cv::Mat taller;
   cv::resize(image, taller, cv::Size(640, 480));
   std::string refusal;
+  std::string code;
   try {
     (void)model.run(std::vector<cv::Mat>{taller}, timeout_ms);
+  } catch (const simaai::neat::NeatError& e) {
+    refusal = e.what();
+    code = e.report().error_code;
   } catch (const std::exception& e) {
     refusal = e.what();
   }
   check(refusal.find("output_width and output_height at 0") != std::string::npos,
         "a 640x480 frame on a 640x427 model is refused with the canvas fix", refusal);
+  check(code == simaai::neat::error_codes::kInputShape,
+        "the frame-size refusal is a NeatError with the input-shape code", code);
   check(bytes_of(model.run(inputs, timeout_ms).at(0)) == bytes,
         "the model still serves frames of its size after a refusal");
 }

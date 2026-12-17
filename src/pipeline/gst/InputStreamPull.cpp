@@ -6,7 +6,9 @@
 #include "pipeline/DetectionTypes.h"
 #include "pipeline/EncodedSampleUtil.h"
 #include "pipeline/TensorAdapters.h"
+#include "pipeline/ErrorCodes.h"
 #include "pipeline/internal/CapsBridge.h"
+#include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/TensorTessellationMetadata.h"
 
 #include <cstring>
@@ -998,34 +1000,51 @@ static std::string class_map_rect(int x, int y, int width, int height) {
 }
 
 // The window assumes Preproc placed the whole frame of the requested size. Frames whose
-// metadata shows another size or a region would get a cut or shifted map.
+// metadata shows another size or a region would get a cut or shifted map. Compare only what
+// the metadata states: a size of 0 is not stated, and an axis's placement is stated by its
+// placed (scaled) extent. `resized_*` is the canvas, not the placement.
 static void check_class_map_frame(const PreprocessRuntimeMeta& frame,
                                   const internal::ClassMapWindow& window) {
-  const int placed_w = frame.scaled_width > 0 ? frame.scaled_width : frame.resized_width;
-  const int placed_h = frame.scaled_height > 0 ? frame.scaled_height : frame.resized_height;
-  const bool whole_frame = !frame.has_roi_list() ||
-                           (frame.rois.size() == 1 && frame.rois[0].x == 0 &&
-                            frame.rois[0].y == 0 && frame.rois[0].width == frame.original_width &&
-                            frame.rois[0].height == frame.original_height);
-  if (whole_frame && frame.original_width == window.width &&
-      frame.original_height == window.height && frame.pad_left == window.placed_x &&
-      frame.pad_top == window.placed_y && placed_w == window.placed_width &&
-      placed_h == window.placed_height)
+  const auto stated = [](int value) { return value > 0; };
+  const PreprocessRoi* region =
+      frame.has_roi_list() && frame.rois.size() == 1 ? &frame.rois.front() : nullptr;
+  // A region at the origin that covers the stated frame is the frame.
+  const bool whole_frame =
+      !frame.has_roi_list() ||
+      (region && region->x == 0 && region->y == 0 &&
+       (!stated(frame.original_width) || region->width == frame.original_width) &&
+       (!stated(frame.original_height) || region->height == frame.original_height));
+  const auto fits = [&](int source, int placed, int pad, int width, int placed_width, int x) {
+    return (!stated(source) || source == width) &&
+           (!stated(placed) || (placed == placed_width && pad == x));
+  };
+  if (whole_frame &&
+      fits(region ? region->width : frame.original_width, frame.scaled_width, frame.pad_left,
+           window.width, window.placed_width, window.placed_x) &&
+      fits(region ? region->height : frame.original_height, frame.scaled_height, frame.pad_top,
+           window.height, window.placed_height, window.placed_y))
     return;
-  std::string source =
-      std::to_string(frame.original_width) + "x" + std::to_string(frame.original_height) + " frame";
+  const auto value = [](int v, bool known) { return known ? std::to_string(v) : std::string("?"); };
+  const bool placed_x = stated(frame.scaled_width);
+  const bool placed_y = stated(frame.scaled_height);
+  std::string source = value(frame.original_width, stated(frame.original_width)) + "x" +
+                       value(frame.original_height, stated(frame.original_height)) + " frame";
   if (!whole_frame) {
     const auto& roi = frame.rois.empty() ? PreprocessRoi{} : frame.rois.front();
     source = "region " + class_map_rect(roi.x, roi.y, roi.width, roi.height) + " of a " + source;
   }
-  throw std::runtime_error(
+  pipeline_internal::error_util::throw_session_error(
+      error_codes::kInputShape,
       "Model::Options::semantic_segmentation: the " + std::to_string(window.width) + "x" +
-      std::to_string(window.height) + " class map needs that whole frame placed as " +
-      class_map_rect(window.placed_x, window.placed_y, window.placed_width, window.placed_height) +
-      " on the canvas, but Preproc placed a " + source + " as " +
-      class_map_rect(frame.pad_left, frame.pad_top, placed_w, placed_h) +
-      "; leave output_width and output_height at 0 for a canvas map, or build the Model for "
-      "this frame size");
+          std::to_string(window.height) + " class map needs that whole frame placed as " +
+          class_map_rect(window.placed_x, window.placed_y, window.placed_width,
+                         window.placed_height) +
+          " on the canvas, but Preproc placed a " + source + " as " +
+          value(frame.scaled_width, placed_x) + "x" + value(frame.scaled_height, placed_y) +
+          " at " + value(frame.pad_left, placed_x) + "," + value(frame.pad_top, placed_y),
+      {},
+      "leave output_width and output_height at 0 for a canvas map, or build the Model for this "
+      "frame size");
 }
 
 // Scheduler publishes the full decode. Only change this frame's public view, not
@@ -1092,8 +1111,12 @@ Sample output_from_sample_stream(GstSample* sample, const char* where, bool copy
     // Project producer-authored wire semantics before publishing raw Samples.
     // Both raw pull and TensorList convenience APIs must expose the same typed
     // tensors; an owning copy below preserves this metadata with its storage.
-    if (st && st->opt.class_map_window)
+    if (st && st->opt.class_map_window) {
+      // Check the metadata this output publishes, including a copy restored from the push-side
+      // cache; the pull paths then skip their own sample-level restore.
+      maybe_restore_cached_preprocess_meta_on_sample(*st, &out);
       apply_class_map_window(out, *st->opt.class_map_window);
+    }
     tag_detection_format_in_sample(out);
     // Only retained source storage belongs to the producer. Mark it before an
     // owning copy replaces its storage; that copy can outlive the producer Run.
@@ -2112,7 +2135,8 @@ Sample decode_sample_from_inputstream_state(InputStream::State& st, GstSample* s
   }
 
   const auto restore_sample_meta_start = InputStreamDecodeProfileClock::now();
-  maybe_restore_cached_preprocess_meta_on_sample(st, &out);
+  if (!st.opt.class_map_window) // Already restored before the class-map window check.
+    maybe_restore_cached_preprocess_meta_on_sample(st, &out);
   if (g_inputstream_decode_profile) {
     g_inputstream_decode_profile->restore_sample_meta_ms += inputstream_decode_profile_ms(
         InputStreamDecodeProfileClock::now() - restore_sample_meta_start);
@@ -2183,7 +2207,8 @@ Sample InputStream::pull(int timeout_ms) {
         inputstream_decode_profile_ms(InputStreamDecodeProfileClock::now() - envelope_start);
   }
   const auto restore_sample_meta_start = InputStreamDecodeProfileClock::now();
-  maybe_restore_cached_preprocess_meta_on_sample(*state_, &out);
+  if (!state_->opt.class_map_window) // Already restored before the class-map window check.
+    maybe_restore_cached_preprocess_meta_on_sample(*state_, &out);
   if (g_inputstream_decode_profile) {
     g_inputstream_decode_profile->restore_sample_meta_ms += inputstream_decode_profile_ms(
         InputStreamDecodeProfileClock::now() - restore_sample_meta_start);

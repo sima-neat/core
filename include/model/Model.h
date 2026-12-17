@@ -319,8 +319,9 @@ public:
     /// Leave both at 0 (or the model input size) for a canvas map with padding; use that for
     /// regions of interest, varying frame sizes and external preprocessing. Other sizes are the
     /// size of the frames you send; with Letterbox the map is a possibly strided view of a
-    /// larger decode. Pull it through Output before another operation. A frame whose
-    /// preprocessing metadata shows another size or a region throws `std::runtime_error`.
+    /// larger decode. Pull it through Output before another operation. When Letterbox pads
+    /// the canvas, a frame whose preprocessing metadata shows another size, placement or a
+    /// region throws `NeatError` (`misconfig.input_shape`); other maps are not checked per frame.
     /// Construction throws `std::invalid_argument` when no aligned window exists, for example
     /// with lossy Crop or NO_SCALING, or when a padded decode dimension would exceed 2^24.
     int output_width = 0;
