@@ -2112,10 +2112,14 @@ def test_preproc_next_cpu_assignments_warn():
     assert options.next_cpu == ""
     options.next_cpu = ""
     assert options.next_cpu == ""
+    with pytest.raises(DeprecationWarning):
+      options.next_cpu = "APU"
+    assert options.next_cpu == ""
 
   for target in ("APU", "CVU", "apu", "cvu", "CPU", "DSP"):
     with pytest.warns(DeprecationWarning, match=r"PreprocOptions\.next_cpu.*Leave it unset") as seen:
       options.next_cpu = target
+    assert len(seen) == 1
     assert seen[0].filename == __file__
     assert options.next_cpu == target
 

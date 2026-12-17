@@ -16,8 +16,6 @@
 namespace simaai::neat::nodes::groups {
 namespace {
 
-// The model route sizes its own buffer pools and places its own queues, so these fields
-// have no effect; name the ones a caller changed.
 void warn_ignored_infer_options(const InferOptions& opt, const char* where) {
   const InferOptions defaults;
   std::string names;

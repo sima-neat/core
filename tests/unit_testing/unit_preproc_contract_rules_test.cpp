@@ -76,6 +76,7 @@ public:
     while ((count = ::pread(::fileno(file_), chunk, sizeof(chunk), off_t(out.size()))) > 0) {
       out.append(chunk, std::size_t(count));
     }
+    require(count == 0, "could not read the stderr capture file");
     return out;
   }
 
@@ -496,12 +497,17 @@ RUN_TEST(
                 "unset next_cpu must keep reporting each branch's input memory");
         require(count_occurrences(capture.text(), warning) == 0, "unset next_cpu must not warn");
 
+        check_next_cpu("CVU", "CVU", "SimaAI", "SimaAI");
+        require(count_occurrences(capture.text(), warning) == 1,
+                "any set next_cpu, not only APU, must warn");
         for (const auto& memory : input_memories) {
           const char* inherited = memory.empty() ? "SimaAI" : memory.c_str();
           check_next_cpu("APU", "APU", memory, "SystemMemory");
           check_next_cpu(legacy_next_cpu_name("APU").c_str(), "APU", memory, "SystemMemory");
+          check_next_cpu("apu", "APU", memory, "SystemMemory");
           check_next_cpu("CVU", "CVU", memory, inherited);
           check_next_cpu(legacy_next_cpu_name("CVU").c_str(), "CVU", memory, inherited);
+          check_next_cpu("MLA", "MLA", memory, inherited);
         }
         compile_shared_input("APU");
         require(count_occurrences(capture.text(), warning) == 1,
@@ -520,6 +526,23 @@ RUN_TEST(
           require(count_occurrences(capture.text(), warning) == 0,
                   "default InferOptions must not warn");
         }
+        const char* const fields[] = {"preproc_next_cpu",  "num_buffers_cvu",   "num_buffers_mla",
+                                      "queue_max_buffers", "queue_max_time_ns", "queue_leaky",
+                                      "sync_mode"};
+        {
+          nodes::groups::InferOptions one;
+          one.queue_max_buffers = 3;
+          StderrCapture capture;
+          (void)nodes::groups::infer(fixture.tar_path, one);
+          const std::string log = capture.text();
+          require(count_occurrences(log, warning) == 1, "one changed field must warn:\n" + log);
+          for (const char* field : fields) {
+            const std::size_t expected = std::strcmp(field, "queue_max_buffers") == 0 ? 1U : 0U;
+            require(count_occurrences(log, field) == expected,
+                    std::string("the warning must name only the changed field, not ") + field +
+                        ":\n" + log);
+          }
+        }
         nodes::groups::InferOptions ignored;
         ignored.preproc_next_cpu = "APU";
         ignored.num_buffers_cvu = 2;
@@ -534,19 +557,14 @@ RUN_TEST(
         const std::string log = capture.text();
         require(count_occurrences(log, warning) == 2,
                 "each InferOptions call with ignored fields must warn once:\n" + log);
-        for (const char* field :
-             {"preproc_next_cpu", "num_buffers_cvu", "num_buffers_mla", "queue_max_buffers",
-              "queue_max_time_ns", "queue_leaky", "sync_mode"}) {
+        for (const char* field : fields) {
           require(count_occurrences(log, field) == 2,
                   std::string("the InferOptions warning must name ") + field + ":\n" + log);
         }
-        require_contains(log, "nodes::groups::preprocessing", "the warning must name its API");
-        require_contains(log,
-                         "[WARN] nodes::groups::infer: ignores deprecated InferOptions fields: "
-                         "preproc_next_cpu, num_buffers_cvu, num_buffers_mla, queue_max_buffers, "
-                         "queue_max_time_ns, queue_leaky, sync_mode. Leave them at their "
-                         "defaults.\n",
-                         "the warning must name its API and every ignored field");
+        require_contains(log, "[WARN] nodes::groups::preprocessing: " + warning,
+                         "the warning must name its API");
+        require_contains(log, "[WARN] nodes::groups::infer: " + warning,
+                         "the warning must name its API");
       }
 
       // Calibration extrema never specify a normalization recipe. In particular,
