@@ -796,7 +796,9 @@ If you select a region of interest (ROI), pass one valid ROI per BoxDecode call.
 
 Box selection and NMS (when applicable) use model coordinates. The decoder maps accepted boxes and pose keypoints to source pixels and clips axis-aligned boxes and keypoints to the image bounds. Missing or conflicting transforms for Crop are errors.
 
-For pose, segmentation and 91-class SSD, an identity affine is used only when the metadata proves it: the selected ROI, or else the whole image, sits unscaled at the same position on the model canvas, and for Crop the canvas is that source. Otherwise the identity is ignored. A whole frame with centered placement then gets the whole-frame mapping, and any other frame is rejected. This also rejects some real identities. For example, a 641×640 source cropped to 640×640 keeps scale 1, but its canvas is one column narrower than the source, so the metadata does not prove it. Use Letterbox for such a source.
+For source-space results, draw on the image you passed to `model.run([image])`. Core tracks the actual crop, resize and padding. For example, take a 1280×720 crop at (320, 180) in a 1920×1080 image, halve it and add 140 pixels above and below. Model point (100, 190) maps to (520, 280). If you crop outside Core and pass the crop as a new image, the same point maps to (200, 100). Core cannot infer the external crop origin.
+
+**Custom metadata in 0.7:** Rebuild C++ producers and consumers, including earlier 0.7 builds. In `PreprocessRuntimeMeta`, an all-zero matrix or scale/offset group means absent. Set `affine_m00 = affine_m11 = 1` for explicit identity. Supply either group or two matching groups. An old serialized identity is treated as explicit. Without a mapping, only profiles supporting centered whole-frame preprocessing can use that fallback. For Crop, partial windows or off-center padding, provide the actual mapping on each frame or BoxDecode reports a geometry error. `source_rect` records a non-ROI source window in pixels (x, y, width, height); it never requests a crop.
 
 | Profile | Mapping to source pixels |
 | --- | --- |

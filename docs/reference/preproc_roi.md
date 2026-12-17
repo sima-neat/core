@@ -167,7 +167,7 @@ The in-frame region is copied and the out-of-frame region is padded using the Pr
 
 For `ResizeMode::Letterbox`, Preproc computes letterbox scale and padding per ROI. A tall ROI and a wide ROI may therefore produce different `scaled_width`, `scaled_height`, `pad_left`, and `pad_top` metadata even when they share the same target size.
 
-Downstream code should read the metadata rather than recomputing padding from assumptions.
+Use the metadata on each output. For example, a 640×320 ROI placed at the top of a 640×640 canvas has 320 pixels of padding below it and none above. Assuming centered padding would shift the result by 160 pixels. When using a supported BoxDecode profile, do not add the ROI origin again: the decoded coordinates already refer to the image you supplied.
 
 ## Validation checklist
 
