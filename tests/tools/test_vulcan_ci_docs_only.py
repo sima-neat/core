@@ -285,6 +285,8 @@ class SanitizerLaneTests(unittest.TestCase):
         self.assertEqual(matrix["secrets"], "inherit")
         # A called workflow cannot gain permissions that its caller does not grant.
         self.assertEqual(caller["permissions"], yaml.safe_load(WORKFLOW.read_text())["permissions"])
+        # The scheduled dispatcher only starts a workflow run.
+        self.assertEqual(caller["jobs"]["dispatch-develop"]["permissions"], {"actions": "write"})
         self.assertFalse((ROOT / ".github/workflows/vulcan-fuzz-nightly.yml").exists())
         # Only sanitizers.yml starts sanitizer builds, so two runs of one mode cannot share a folder.
         triggers = yaml.safe_load(WORKFLOW.read_text())[True]

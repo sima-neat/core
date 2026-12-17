@@ -19,6 +19,8 @@ jobs:
     name: Dispatch sanitizer run on develop
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
+    permissions:
+      actions: write
     steps:
       - name: Dispatch on develop
         env:
