@@ -64,23 +64,32 @@ def main(argv: list[str]) -> int:
   scope = run.start_measurement(measure)
   block = args.drop == "block"
   pulled = 0
-  retry_pull_timeout_ms = 10000
+  pull_timeout_ms = 10000
   for i in range(1, args.iters + 1):
     while not run.try_push(inputs):
       if not block:
         break
       # Free downstream space so the input queue can make progress.
-      if run.pull(timeout_ms=retry_pull_timeout_ms) is None:
+      if run.pull(timeout_ms=pull_timeout_ms) is None:
         raise RuntimeError(
-            f"tutorial 016: pull returned no output within {retry_pull_timeout_ms} ms while "
+            f"tutorial 016: pull returned no output within {pull_timeout_ms} ms while "
             f"retrying input {i} under Block; check for a stalled or closed pipeline."
         )
       pulled += 1
   run.close_input()
 
-  # With input closed, pull(-1) waits for each remaining output and returns None once the
-  # output closes; errors raise.
-  while run.pull(timeout_ms=-1) is not None:
+  # With input closed, pull each remaining output until the output reports Closed.
+  while True:
+    status, _, error = run.pull_status(timeout_ms=pull_timeout_ms)
+    if status == pyneat.PullStatus.Closed:
+      break
+    if status == pyneat.PullStatus.Timeout:
+      raise RuntimeError(
+          f"tutorial 016: pull returned no output within {pull_timeout_ms} ms while draining; "
+          "check for a stalled pipeline."
+      )
+    if status != pyneat.PullStatus.Ok:
+      raise RuntimeError(error.message)
     pulled += 1
   measured = scope.stop()
   if measured.counters.inputs_enqueued <= 0 or pulled <= 0:
