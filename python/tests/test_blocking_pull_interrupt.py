@@ -157,14 +157,12 @@ def _exercise(case: str) -> None:
     if graph_run:
       return graph.run([tensor], options)
     if call == "pull_finite_deadline":
-      # Keep startup shorter than the next 200 ms signal-check boundary.
-      with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("SIMA_GRAPH_BUILD_TIMEOUT_MS", "625")
-        started = time.monotonic()
-        result = run.pull("output", 625)
-        duration = time.monotonic() - started
-        assert 0.59 <= duration < 0.79, f"startup wait took {duration:.3f} s"
-        return result
+      # The timeout covers lazy startup and ends before the next 200 ms signal-check boundary.
+      started = time.monotonic()
+      result = run.pull("output", 625)
+      duration = time.monotonic() - started
+      assert 0.59 <= duration < 0.79, f"startup wait took {duration:.3f} s"
+      return result
     return {**_PULLS, **_NAMED_PULLS}.get(call, _PULLS["pull"])(run)
 
   watchdog = threading.Timer(_WATCHDOG_S, os._exit, (_WATCHDOG_EXIT_CODE,))

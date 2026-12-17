@@ -1497,6 +1497,9 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
                                                        int timeout_ms, bool reserve_restore_slot) {
   ExecutionGraphRuntime& execution = core.graph_execution();
   const bool has_timeout = (timeout_ms >= 0);
+  int wait_ms = has_timeout ? timeout_ms : -1;
+  // Lazy startup and the output wait share one finite deadline.
+  std::optional<std::chrono::steady_clock::time_point> deadline;
   const bool direct_sink =
       execution.direct_sink_nodes.find(node_id) != execution.direct_sink_nodes.end();
   auto it_pipe = execution.node_to_pipeline.find(node_id);
@@ -1507,10 +1510,8 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
         std::fprintf(stderr, "[GRAPH] pull_wait_for_build seg=%zu\n",
                      static_cast<std::size_t>(pipe.seg.id));
       }
-      const auto deadline =
-          std::chrono::steady_clock::now() +
-          std::chrono::milliseconds(std::max(
-              timeout_ms, pipeline_internal::env_int("SIMA_GRAPH_BUILD_TIMEOUT_MS", 5000)));
+      if (has_timeout)
+        deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
       const auto ready = [&] {
         return pipe.transport.built.load(std::memory_order_acquire) ||
                pipe.transport.completion_forwarded.load(std::memory_order_acquire) ||
@@ -1518,21 +1519,21 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
       };
       std::unique_lock<std::mutex> lock(pipe.transport.mu);
       if (!run_internal::wait_interrupt_active()) {
-        if (has_timeout)
-          pipe.transport.cv.wait_until(lock, deadline, ready);
+        if (deadline)
+          pipe.transport.cv.wait_until(lock, *deadline, ready);
         else
           pipe.transport.cv.wait(lock, ready);
       } else {
         for (;;) {
           const auto check_at =
               std::chrono::steady_clock::now() + run_internal::kWaitInterruptSlice;
-          const auto wake_at = has_timeout ? std::min(deadline, check_at) : check_at;
+          const auto wake_at = deadline ? std::min(*deadline, check_at) : check_at;
           if (pipe.transport.cv.wait_until(lock, wake_at, ready) ||
-              (has_timeout && std::chrono::steady_clock::now() >= deadline))
+              (deadline && std::chrono::steady_clock::now() >= *deadline))
             break;
           run_internal::check_wait_interrupt(lock);
           if (core.stop_started.load() ||
-              (has_timeout && std::chrono::steady_clock::now() >= deadline))
+              (deadline && std::chrono::steady_clock::now() >= *deadline))
             return std::nullopt;
         }
       }
@@ -1542,6 +1543,11 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
                        static_cast<std::size_t>(pipe.seg.id));
         }
         return std::nullopt;
+      }
+      if (deadline) {
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+            *deadline - std::chrono::steady_clock::now());
+        wait_ms = static_cast<int>(std::max<std::chrono::milliseconds::rep>(0, left.count()));
       }
     }
   }
@@ -1554,7 +1560,6 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
   }
 
   RuntimeSinkQueueMsg queued;
-  const int wait_ms = has_timeout ? timeout_ms : -1;
   const auto pop = [&](int pop_timeout_ms) {
     return reserve_restore_slot ? it->second->pop_with_restore_reservation(queued, pop_timeout_ms)
                                 : it->second->pop(queued, pop_timeout_ms);
@@ -1563,8 +1568,7 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
   if (wait_ms == 0 || !run_internal::wait_interrupt_active()) {
     popped = pop(wait_ms);
   } else {
-    std::optional<std::chrono::steady_clock::time_point> deadline;
-    if (has_timeout)
+    if (has_timeout && !deadline)
       deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms);
     bool first_slice = true;
     for (;;) {

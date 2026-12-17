@@ -248,20 +248,58 @@ RUN_TEST("pull_timeout_regression_test", [] {
   }
 
   {
-    sima_test::ScopedEnvVar build_timeout("SIMA_GRAPH_BUILD_TIMEOUT_MS", "350");
-    auto core = std::make_shared<runtime::RunCore>();
-    core->graph_execution_ = std::make_unique<runtime::ExecutionGraphRuntime>();
-    auto& execution = core->graph_execution();
-    runtime::Endpoint output;
-    output.kind = runtime::Endpoint::Kind::GraphSink;
-    output.node = 0;
-    execution.plan.default_output = output;
-    execution.node_to_pipeline[output.node] = 0;
-    execution.pipelines.emplace_back(std::make_unique<runtime::PipelineSegmentRuntime>());
-    auto sink = std::make_shared<runtime::GraphSinkQueue>(1, nullptr,
-                                                          runtime::GraphSinkQueue::Delivery::Owned);
-    execution.sinks[output.node] = sink;
+    const auto make_lazy_graph = [] {
+      auto core = std::make_shared<runtime::RunCore>();
+      core->graph_execution_ = std::make_unique<runtime::ExecutionGraphRuntime>();
+      auto& execution = core->graph_execution();
+      runtime::Endpoint output;
+      output.kind = runtime::Endpoint::Kind::GraphSink;
+      output.node = 0;
+      execution.plan.default_output = output;
+      execution.node_to_pipeline[output.node] = 0;
+      execution.pipelines.emplace_back(std::make_unique<runtime::PipelineSegmentRuntime>());
+      execution.sinks[output.node] = std::make_shared<runtime::GraphSinkQueue>(
+          1, nullptr, runtime::GraphSinkQueue::Delivery::Owned);
+      return core;
+    };
+    // Startup and the output wait share one deadline: startup ends at 250 ms and the output
+    // arrives at 450 ms, after a 350 ms pull has expired.
+    const auto require_one_deadline = [&](const char* name) {
+      auto lazy = make_lazy_graph();
+      Sample sample;
+      PullError error;
+      const auto start = std::chrono::steady_clock::now();
+      require(lazy->pull(0, sample, &error) == PullStatus::Timeout &&
+                  std::chrono::steady_clock::now() - start < std::chrono::milliseconds(100),
+              std::string(name) + ": pull(0) waited for lazy startup");
+      require_contains(error.message, "timeout waiting for graph output",
+                       std::string(name) + ": unexpected startup timeout");
+      std::thread producer([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        auto& transport = lazy->graph_execution().pipelines.front()->transport;
+        {
+          std::lock_guard<std::mutex> lock(transport.mu);
+          transport.built.store(true);
+        }
+        transport.cv.notify_all();
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        lazy->graph_execution().sinks.at(0)->push(runtime::RuntimeSinkQueueMsg{});
+      });
+      const auto late = lazy->pull(350, sample, &error);
+      producer.join();
+      require(late == PullStatus::Timeout,
+              std::string(name) + ": lazy startup restarted the pull timeout");
+      require(lazy->pull(0, sample, &error) == PullStatus::Ok,
+              std::string(name) + ": an expired pull must leave the output for the next pull");
+    };
+    require_one_deadline("without an interrupt check");
+    {
+      const run_internal::WaitInterruptScope interrupt([] {});
+      require_one_deadline("with a returning interrupt check");
+    }
 
+    auto core = make_lazy_graph();
+    auto sink = core->graph_execution().sinks.at(0);
     static thread_local runtime::RunCore* waiting = nullptr;
     waiting = core.get();
     Sample sample;
