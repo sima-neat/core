@@ -1861,7 +1861,8 @@ static void h264_caps_fixup_on_sdp(GstElement* /*src*/, GstSDPMessage* sdp, gpoi
     }
   }
 
-  const int fps = parse_sdp_fps(sdp);
+  // Only the H.264 media's rate: another stream of the same session may run at another rate.
+  const int fps = parse_sdp_fps_for_rtp_payload(sdp, -1, "H264");
   if (fps <= 0)
     return;
   int expected = 0;
@@ -2665,8 +2666,7 @@ static void encoded_caps_fixup_log_missing_once(EncodedCapsFixupCtx* ctx) {
                "[caps] %s: %s missing/invalid framerate; no fallback or RTSP SDP "
                "framerate available. Set an explicit FPS fallback, e.g. "
                "RtspEncodedInput/RtspDecodedInput/HttpMjpegDecodedInput/VideoInputGroup "
-               "source_fps; for the decoded RTSP and HTTP inputs, legacy dec_fps or "
-               "output_caps.fps also works where supported\n",
+               "source_fps\n",
                ctx->element_name.c_str(), ctx->media_type.c_str());
   ctx->missing_logged = true;
 }
