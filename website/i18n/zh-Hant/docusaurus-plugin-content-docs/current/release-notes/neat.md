@@ -36,12 +36,6 @@ SiMa.ai Neat Library 的版本資訊。
 
 - `UsbCameraInput` 可擷取未壓縮的 YUYV 模式。將 `UsbCameraInputOptions::format` 設為 `UsbCameraFormat::YUYV`；`usb_camera_info()` 會檢查確切的模式，並傳回攝影機的色彩矩陣、範圍和色度資訊。將它們傳給 `PreprocOptions::input_color` 以對影格執行模型，並傳給 `ColorConvertOptions::input_colorimetry` 以轉換為 H.264 所需的 NV12。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` 會拒絕編碼器前的任何 CPU 轉換。預設格式仍為 MJPEG。請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)。
 
-### NV12 影像輸入 {#v070-nv12-image-inputs}
-
-- `Tensor::from_cv_mat` 現在接受堆疊成 `CV_8UC1` 矩陣的 NV12 影像，`pyneat.Tensor.from_numpy` 也接受相同版面配置的二維 `uint8` 陣列。傳入 `ImageSpec::PixelFormat::NV12` 或 `image_format=pyneat.PixelFormat.NV12`，再以該張量作為種子建置，無須啟動解碼器。請參閱[為 NV12 影像輸入提供種子](/develop-apps/development-workflow/graph#seed-nv12-without-a-decoder)。
-- 具有列填補的影像檢視（例如較寬 `cv::Mat` 中的一個區域）現在也能作為種子或推送的影格。建置和推送只會複製可見的位元組。過去這類檢視會因 `storage too small for video input` 而遭拒絕。NV12 區域必須保留所有已儲存的列，且寬度為偶數並從偶數欄開始。其他 NV12 區域可能遭拒絕，或在沒有錯誤的情況下產生不正確的顏色。
-- 在 PyNeat 中，以 `image_format=pyneat.PixelFormat.NV12` 匯入的二維陣列，現在的形狀是具有 Y 平面和 UV 平面的 `[H, W]`，而不是沒有平面的 `[H*3/2, W]`。這類張量沒有 `to_numpy()` 或 DLPack 匯出；請以 `copy_payload_bytes()` 搭配平面的位移和步幅讀取。過去的張量無法建置或執行。
-
 ### 棄用項目 {#v070-deprecations}
 
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。

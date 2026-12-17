@@ -36,12 +36,6 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - `UsbCameraInput`이 압축되지 않은 YUYV 모드를 캡처합니다. `UsbCameraInputOptions::format`을 `UsbCameraFormat::YUYV`로 설정하면 `usb_camera_info()`가 정확한 모드를 확인하고 카메라의 색 행렬, 범위, 색도 정보를 반환합니다. 프레임으로 모델을 실행하려면 이를 `PreprocOptions::input_color`에, H.264용 NV12로 변환하려면 `ColorConvertOptions::input_colorimetry`에 전달하세요. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect`는 인코더 앞의 CPU 변환을 거부합니다. 기본값은 계속 MJPEG입니다. [USB 카메라 사용하기](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)를 참조하세요.
 
-### NV12 이미지 입력 {#v070-nv12-image-inputs}
-
-- `Tensor::from_cv_mat`는 이제 행을 쌓은 `CV_8UC1` NV12 이미지를 받고, `pyneat.Tensor.from_numpy`는 같은 레이아웃의 2차원 `uint8` 배열을 받습니다. `ImageSpec::PixelFormat::NV12` 또는 `image_format=pyneat.PixelFormat.NV12`를 전달하고 이 텐서를 시드로 빌드하면 디코더를 시작할 필요가 없습니다. [NV12 이미지 입력에 시드 제공하기](/develop-apps/development-workflow/graph#seed-nv12-without-a-decoder)를 참조하세요.
-- 더 넓은 `cv::Mat`의 한 영역처럼 행 패딩이 있는 이미지의 뷰도 이제 시드나 푸시할 프레임으로 사용할 수 있습니다. 빌드와 푸시는 보이는 바이트만 복사합니다. 이전에는 이런 뷰가 `storage too small for video input` 오류로 거부되었습니다. NV12 영역은 저장된 모든 행을 포함하고, 짝수 열에서 시작하는 짝수 너비여야 합니다. 그 밖의 NV12 영역은 거부되거나 오류 없이 잘못된 색을 만들 수 있습니다.
-- PyNeat에서 `image_format=pyneat.PixelFormat.NV12`로 가져온 2차원 배열은 이제 평면이 없는 `[H*3/2, W]` 대신 Y 평면과 UV 평면을 가진 `[H, W]` 형태입니다. 이런 텐서는 `to_numpy()`나 DLPack 내보내기를 지원하지 않으므로 `copy_payload_bytes()`와 평면의 오프셋 및 스트라이드로 읽으세요. 이전의 텐서는 빌드하거나 실행할 수 없었습니다.
-
 ### 사용 중단 예정 {#v070-deprecations}
 
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.
