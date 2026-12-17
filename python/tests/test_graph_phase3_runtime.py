@@ -474,6 +474,44 @@ def test_model_bound_dequant_changes_only_the_named_output():
             np.testing.assert_array_equal(after, before)
 
 
+def test_model_bound_dequant_placement():
+    _require_phase3_runtime()
+    path = str(model_fixtures.strict_model_tar_path("SIMA_RESNET50_TAR"))
+    model = pyneat.Model(path)
+    shape = model.input_specs()[0].shape
+    values = np.random.default_rng(0).normal(size=shape).astype(np.float32)
+    tensor = pyneat.Tensor.from_numpy(values, copy=True)
+    reference, = model.run([tensor], 10000)
+    (_, raw), = _model_outputs(model, tensor)
+
+    def run_graph(nodes, frame):
+        graph = pyneat.Graph()
+        graph.add(pyneat.nodes.input("in"))
+        for node in nodes:
+            graph.add(node)
+        graph.add(pyneat.nodes.output("out"))
+        run = graph.build([frame])
+        try:
+            assert run.push([frame])
+            result, = run.pull_tensors(10000)
+            return result.to_numpy(copy=True)
+        finally:
+            run.close()
+
+    # After the model's inference with a pass-through node between, or with options taken
+    # from another Model of the same archive, the node still gives the model's result.
+    for options, between in ((pyneat.DequantOptions(model), [pyneat.nodes.queue()]),
+                             (pyneat.DequantOptions(pyneat.Model(path)), [])):
+        nodes = [model.preprocess(), model.inference(), *between, pyneat.nodes.dequant(options)]
+        np.testing.assert_allclose(run_graph(nodes, tensor), reference.to_numpy(copy=True),
+                                   rtol=1e-6, atol=1e-6)
+
+    # INT8 tensors pushed from a graph input are refused when the graph is built.
+    int8 = pyneat.Tensor.from_numpy(raw, copy=True, memory=pyneat.TensorMemory.DSP)
+    with pytest.raises(pyneat.NeatError):
+        run_graph([pyneat.nodes.dequant(pyneat.DequantOptions(model))], int8)
+
+
 def test_standalone_dequant_rejects_int16():
     _require_phase3_runtime()
     tensor = pyneat.Tensor.from_numpy(np.ones((1, 8, 8, 4), dtype=np.int16), copy=True,

@@ -31,11 +31,13 @@ Neat 使用 DSP（EV74）核心進行影像前處理，以及 MLA 推論前後�
 
 ### 繫結模型的反量化 {#model-bound-dequantization}
 
-若模型路由包含未融合的 `Dequant` 階段，`DequantOptions(model)` 會使用已編譯的參數。FP32 結果為 `(input - q_zp) / q_scale`。乘數必須是有限的正數，零點必須在 `[-128, 127]` 範圍內。
+若模型路由包含未融合的 `Dequant` 階段，`DequantOptions(model)` 會使用已編譯的參數。FP32 結果為 `(input - q_zp) / q_scale`。乘數在 FP32 中必須是有限的正數，其倒數在 FP32 中也必須是有限值。零點必須在 `[-128, 127]` 範圍內。
 
 在 C++ 中，請用 `q_scale` 或 `q_zp` 為所有輸出設定相同的值，或用 `q_scale_by_output` 和 `q_zp_by_output` 按名稱設定。若同一參數的純量與具名值改成不同的值，系統會拒絕這組設定。在 Python 中，可將數值或字典指派給 `q_scale` 或 `q_zp`；欄位傳回對應表時，可直接在其中修改項目。
 
 請以輸出張量公開的 `tensor.route.name` 為索引鍵，而非輸出位置或圖形端點名稱。若未覆寫純量，未列出的名稱會保留編譯時的值。乘數與零點彼此獨立：移除具名項目、將 C++ 純量設為 `std::nullopt`，或將 Python 欄位設為 `None`，即可還原該參數的模型值，之後該欄位會讀回 `None`。覆寫只套用至你建立的 `Dequant` 節點，不會變更模型。
+
+請將節點放在模型推論之後：緊接在 `model.inference()` 之後、在佇列等直通節點之後，或使用從同一封存檔載入的另一個 `Model` 的選項皆可。若圖將其輸入的 INT8 張量送入繫結模型的節點，會在建置時遭拒絕；這類張量請使用指定 `q_scale` 與 `q_zp` 的 `DequantOptions()`。
 
 ### 融合式核心
 
