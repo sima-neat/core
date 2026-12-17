@@ -27,6 +27,7 @@
 
 #include "pipeline/TensorTypes.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -336,6 +337,8 @@ struct PreprocessAffine {
  *
  * The `affine_*` fields encode the full 2×3 affine transform from model input coordinates
  * to original image coordinates, matching preprocess publication and ROI affine metadata.
+ * An all-zero matrix or alias group is absent. Set both scales to one for identity.
+ * When both groups are supplied they must describe the same mapping.
  * @ingroup tensors
  */
 struct PreprocessRuntimeMeta {
@@ -360,14 +363,14 @@ struct PreprocessRuntimeMeta {
   bool quantize = false;   ///< True if an INT8/INT16 quantize step was applied.
   bool tessellate = false; ///< True if a tessellate step (tile-block layout) was applied.
 
-  double affine_m00 = 1.0;      ///< 2×3 affine matrix element (row 0, col 0): x scale.
+  double affine_m00 = 0.0;      ///< 2×3 affine matrix element (row 0, col 0): x scale.
   double affine_m01 = 0.0;      ///< 2×3 affine matrix element (row 0, col 1): x shear.
   double affine_m02 = 0.0;      ///< 2×3 affine matrix element (row 0, col 2): x translation.
   double affine_m10 = 0.0;      ///< 2×3 affine matrix element (row 1, col 0): y shear.
-  double affine_m11 = 1.0;      ///< 2×3 affine matrix element (row 1, col 1): y scale.
+  double affine_m11 = 0.0;      ///< 2×3 affine matrix element (row 1, col 1): y scale.
   double affine_m12 = 0.0;      ///< 2×3 affine matrix element (row 1, col 2): y translation.
-  double affine_scale_x = 1.0;  ///< Scalar X scale factor from model to original coordinates.
-  double affine_scale_y = 1.0;  ///< Scalar Y scale factor from model to original coordinates.
+  double affine_scale_x = 0.0;  ///< Scalar X scale factor from model to original coordinates.
+  double affine_scale_y = 0.0;  ///< Scalar Y scale factor from model to original coordinates.
   double affine_offset_x = 0.0; ///< Scalar X offset in original-image coordinates.
   double affine_offset_y = 0.0; ///< Scalar Y offset in original-image coordinates.
 
@@ -385,6 +388,10 @@ struct PreprocessRuntimeMeta {
   int roi_dropped_overflow = 0;    ///< ROIs dropped because they exceeded output capacity.
   std::vector<PreprocessAffine>
       roi_affines; ///< Per-valid-ROI affines in output-slot order, when available.
+
+  /// Observed non-ROI source window {x, y, width, height} in pixels.
+  /// All zeros means unspecified. Unlike rois, this never requests a crop.
+  std::array<int, 4> source_rect{};
 
   /// True iff `axis_perm` is non-empty (a layout permutation was recorded).
   bool has_axis_perm() const noexcept {

@@ -37,9 +37,9 @@ struct BoxDecodeGeometryOptions {
   bool frame_affine_optional = false;
   // Reject frames that cover only part of the source image.
   bool full_frame_only = false;
-  // Pose, segmentation and 91-class SSD: an identity affine counts only where the placement
-  // confirms it, and a decode in explicit coordinates passes the full-frame guard.
-  bool strict_identity = false;
+  // Explicit dimensions cannot discard a partial-frame transform on these kernels.
+  bool guard_explicit_size = false;
+  bool off_center_seed = false;
   std::string profile;
 };
 // Axis-aligned profiles that can consume a producer affine, subject to numerical admission.

@@ -306,6 +306,45 @@ const auto& owned_publication_keys() {
   return owned;
 }
 
+// Scheduler needs a positive pixel rectangle. Bound the sampled area by
+// its outer pixel edges; only the affine carries subpixel coordinates.
+Rectangle source_window(const std::array<double, 6>& affine, const Rectangle& placed,
+                        const Rectangle& content) {
+  const auto edge = [](double v) { return std::abs(v - std::round(v)) < 1e-9 ? std::round(v) : v; };
+  Rectangle result{};
+  for (int axis = 0; axis < 2; ++axis) {
+    const double start = affine[axis * 3 + 2] + placed[axis] * affine[axis * 4];
+    // A later crop can include earlier padding. Those pixels have a
+    // coordinate transform, but are outside the sampled source window.
+    const double left = std::max(double(content[axis]), std::floor(edge(start)));
+    const double right = std::min(double(content[axis] + content[axis + 2]),
+                                  std::ceil(edge(start + placed[axis + 2] * affine[axis * 4])));
+    if (!(left >= G_MININT && right <= G_MAXINT && right > left && right - left <= G_MAXINT))
+      return {};
+    result[axis] = static_cast<int>(left);
+    result[axis + 2] = static_cast<int>(right - left);
+  }
+  return result;
+}
+
+bool whole_source_rect(const GstStructure* fields) {
+  int w = 0, h = 0;
+  std::array<int, 4> rect{};
+  return read_preprocess_source_rect(fields, rect) &&
+         (rect == std::array<int, 4>{} ||
+          (gst_structure_get_int(fields, "preproc_original_width", &w) &&
+           gst_structure_get_int(fields, "preproc_original_height", &h) &&
+           rect == std::array<int, 4>{0, 0, w, h}));
+}
+
+bool needs_mapping(const simaai::gst::TensorBufferPreprocessFacts& facts) {
+  return facts.has_roi || facts.roi_list || facts.resize_mode == "crop" ||
+         (facts.resize_mode == "letterbox" &&
+          facts.placed != Rectangle{0, 0, facts.resized_width, facts.resized_height}) ||
+         (facts.primary != Rectangle{} &&
+          facts.primary != Rectangle{0, 0, facts.original_width, facts.original_height});
+}
+
 struct CompactImageProvenance {
   int width, height;
   std::array<int, 4> roi{};
@@ -317,7 +356,7 @@ compact_image_provenance(const simaai::gst::TensorBufferPreprocessFacts& facts) 
     return invalid("input.preprocess", "compact provenance requires one valid upstream image");
   CompactImageProvenance result{static_cast<int>(facts.original_width),
                                 static_cast<int>(facts.original_height)};
-  if (facts.has_roi) {
+  if (facts.has_roi || facts.primary != std::array<std::int64_t, 4>{}) {
     for (std::size_t i = 0; i < result.roi.size(); ++i) {
       if (facts.primary[i] < 0 || facts.primary[i] > G_MAXINT || (i >= 2 && facts.primary[i] == 0))
         return invalid("input.preprocess", "malformed compact upstream ROI provenance");
@@ -333,10 +372,12 @@ Result<PreprocFrameAdapter::Publication> PreprocFrameAdapter::compose_publicatio
     const Publication& local, const std::array<double, 6>& a, const std::array<int, 4>& roi,
     int original_width, int original_height, bool has_roi, std::string_view color_in) {
   const auto* base = simaai::gst::tensor_buffer_preprocess_facts(local);
-  if (!base || original_width <= 0 || original_height <= 0 ||
+  if (!base || original_width <= 0 || original_height <= 0 || a[0] <= 0 || a[4] <= 0 || a[1] != 0 ||
+      a[3] != 0 ||
       !std::all_of(a.begin(), a.end(), [](double value) { return std::isfinite(value); }))
     return invalid("input.preprocess", "invalid upstream spatial provenance");
-  if (has_roi && (roi[0] < 0 || roi[1] < 0 || roi[2] <= 0 || roi[3] <= 0))
+  if ((has_roi || roi != std::array<int, 4>{}) &&
+      (roi[0] < 0 || roi[1] < 0 || roi[2] <= 0 || roi[3] <= 0))
     return invalid("input.preprocess", "malformed upstream ROI provenance");
   auto composed = *base;
   const auto& b = base->affine;
@@ -346,9 +387,18 @@ Result<PreprocFrameAdapter::Publication> PreprocFrameAdapter::compose_publicatio
   if (!std::all_of(composed.affine.begin(), composed.affine.end(),
                    [](double value) { return std::isfinite(value); }))
     return invalid("input.preprocess", "composed upstream spatial transform is nonfinite");
-  if (has_roi) {
-    std::copy(roi.begin(), roi.end(), composed.primary.begin());
-    composed.has_roi = true;
+  // The local full-frame rectangle belongs to the intermediate image, not
+  // to the source. Keep upstream selection separate from ROI activation.
+  Rectangle content{0, 0, original_width, original_height};
+  if (roi != std::array<int, 4>{})
+    std::copy(roi.begin(), roi.end(), content.begin());
+  if (base->primary == Rectangle{0, 0, base->original_width, base->original_height}) {
+    composed.primary = content;
+    composed.has_roi = has_roi;
+  } else {
+    composed.primary = source_window(composed.affine, composed.placed, content);
+    if (composed.primary == Rectangle{})
+      return invalid("input.preprocess", "crop does not intersect the source image");
   }
   composed.original_width = original_width;
   composed.original_height = original_height;
@@ -372,6 +422,11 @@ PreprocFrameAdapter::checked_initial_preprocess_facts(
                                            adapter.policy_->initial_executable, nullptr);
   if (std::holds_alternative<Error>(local) || !upstream)
     return local;
+  if (upstream->affine == std::array<double, 6>{}) {
+    if (needs_mapping(*upstream))
+      return invalid("input.preprocess", "upstream selection requires a spatial transform");
+    return local;
+  }
   const auto decoded = compact_image_provenance(*upstream);
   if (const auto* error = std::get_if<Error>(&decoded))
     return *error;
@@ -1234,13 +1289,35 @@ PreprocFrameAdapter::bind(GstBuffer* buffer, BindingWriter& binding, GstStructur
     gst_structure_get_boolean(source_meta, "preproc_ingress_template", &ingress_template);
   if (compact && compact->roi_list)
     return invalid("input.preprocess", "one image requires one upstream spatial transform");
+  if (compact && compact->affine == std::array<double, 6>{}) {
+    if (needs_mapping(*compact))
+      return invalid("input.preprocess", "upstream selection requires a spatial transform");
+    compact = nullptr;
+  }
   const auto* meta = preserve_spatial_provenance ? nullptr : source_meta;
+  std::optional<std::array<double, 6>> upstream_matrix;
   if (preserve_spatial_provenance && source_meta) {
     if (roi_list_enabled(source_meta))
       return invalid("input.preprocess", "image frontends require one frame, not an ROI list");
+    if (!ingress_template) {
+      if (const char* error = read_preprocess_affine(source_meta, upstream_matrix))
+        return invalid("input.preprocess", error);
+    }
+    if (!ingress_template && !upstream_matrix) {
+      const auto* mode = gst_structure_get_string(source_meta, "preproc_resize_mode");
+      int pad = 0;
+      for (const char* name :
+           {"preproc_pad_left", "preproc_pad_right", "preproc_pad_top", "preproc_pad_bottom"})
+        if (gst_structure_get_int(source_meta, name, &pad) && pad != 0)
+          return invalid("input.preprocess", "upstream padding requires a spatial transform");
+      if ((mode && std::string_view(mode) == "crop") ||
+          (gst_structure_has_field(source_meta, "preproc_roi_enable") &&
+           !whole_source_rect(source_meta)))
+        return invalid("input.preprocess", "upstream selection requires a spatial transform");
+    }
     gboolean roi = FALSE;
     if (gst_structure_get_boolean(source_meta, "preproc_roi_enable", &roi) && roi &&
-        !gst_structure_has_field(source_meta, "preproc_affine_m00"))
+        !upstream_matrix)
       return invalid("input.preprocess", "image frontends do not accept ROI crop requests; "
                                          "complete spatial provenance is required");
   }
@@ -1411,71 +1488,54 @@ PreprocFrameAdapter::bind(GstBuffer* buffer, BindingWriter& binding, GstStructur
     publication = std::get<Publication>(std::move(facts));
   }
   auto facts = prepared_now ? publication : variants_[selected].publication;
-  if (preserve_spatial_provenance && (compact || (source_meta && !ingress_template))) {
-    constexpr std::array names{"preproc_affine_m00", "preproc_affine_m01", "preproc_affine_m02",
-                               "preproc_affine_m10", "preproc_affine_m11", "preproc_affine_m12"};
-    const bool transformed =
-        compact || std::any_of(names.begin(), names.end(), [&](const char* name) {
-          return gst_structure_has_field(source_meta, name);
-        });
-    if (transformed) {
-      std::array<double, 6> a{};
-      int original_w = 0, original_h = 0;
-      gboolean upstream_roi = FALSE;
-      std::array<int, 4> roi{};
-      if (compact) {
-        const auto decoded = compact_image_provenance(*compact);
-        if (const auto* error = std::get_if<Error>(&decoded))
-          return *error;
-        const auto& provenance = std::get<CompactImageProvenance>(decoded);
-        original_w = provenance.width;
-        original_h = provenance.height;
-        roi = provenance.roi;
-        a = compact->affine;
-        upstream_roi = compact->has_roi;
-      } else {
-        for (std::size_t i = 0; i < a.size(); ++i)
-          if (!gst_structure_get_double(source_meta, names[i], &a[i]))
-            return invalid("input.preprocess", "incomplete upstream spatial transform");
-        if (!gst_structure_get_int(source_meta, "preproc_original_width", &original_w) ||
-            !gst_structure_get_int(source_meta, "preproc_original_height", &original_h) ||
-            original_w <= 0 || original_h <= 0)
-          return invalid("input.preprocess",
-                         "upstream transform requires original source dimensions");
-        gst_structure_get_boolean(source_meta, "preproc_roi_enable", &upstream_roi);
-        if (upstream_roi) {
-          constexpr std::array roi_names{"preproc_roi_x", "preproc_roi_y", "preproc_roi_width",
-                                         "preproc_roi_height"};
-          for (std::size_t i = 0; i < roi.size(); ++i) {
-            if (!gst_structure_get_int(source_meta, roi_names[i], &roi[i]))
-              return invalid("input.preprocess", "incomplete upstream ROI provenance");
-            if (roi[i] < 0 || (i >= 2 && roi[i] == 0))
-              return invalid("input.preprocess", "malformed upstream ROI provenance");
-          }
-        }
-      }
-      if (!std::all_of(a.begin(), a.end(), [](double v) { return std::isfinite(v); }))
-        return invalid("input.preprocess", "nonfinite upstream spatial transform");
-      const auto* color_value =
-          source_meta ? gst_structure_get_string(source_meta, "preproc_color_in") : nullptr;
-      const std::string_view color = compact       ? std::string_view(compact->color_in)
-                                     : color_value ? color_value
-                                                   : "";
-      auto& cache = composed_[selected];
-      if (cache.base == facts && cache.upstream == a && cache.original_width == original_w &&
-          cache.original_height == original_h && cache.has_roi == bool(upstream_roi) &&
-          cache.roi == roi && cache.color_in == color) {
-        facts = cache.result;
-      } else {
-        auto composed =
-            compose_publication(facts, a, roi, original_w, original_h, bool(upstream_roi), color);
-        if (const auto* error = std::get_if<Error>(&composed))
-          return *error;
-        auto frozen = std::get<Publication>(std::move(composed));
-        cache = {
-            facts, frozen, a, roi, original_w, original_h, bool(upstream_roi), std::string(color)};
-        facts = std::move(frozen);
-      }
+  if (compact || upstream_matrix) {
+    std::array<double, 6> a{};
+    int original_w = 0, original_h = 0;
+    gboolean upstream_roi = FALSE;
+    std::array<int, 4> roi{};
+    if (compact) {
+      const auto decoded = compact_image_provenance(*compact);
+      if (const auto* error = std::get_if<Error>(&decoded))
+        return *error;
+      const auto& provenance = std::get<CompactImageProvenance>(decoded);
+      original_w = provenance.width;
+      original_h = provenance.height;
+      roi = provenance.roi;
+      a = compact->affine;
+      upstream_roi = compact->has_roi;
+    } else {
+      a = *upstream_matrix;
+      if (!gst_structure_get_int(source_meta, "preproc_original_width", &original_w) ||
+          !gst_structure_get_int(source_meta, "preproc_original_height", &original_h) ||
+          original_w <= 0 || original_h <= 0)
+        return invalid("input.preprocess",
+                       "upstream transform requires original source dimensions");
+      gst_structure_get_boolean(source_meta, "preproc_roi_enable", &upstream_roi);
+      if (!read_preprocess_source_rect(source_meta, roi) ||
+          (upstream_roi && roi == std::array<int, 4>{}))
+        return invalid("input.preprocess", "incomplete upstream ROI provenance");
+    }
+    if (!std::all_of(a.begin(), a.end(), [](double v) { return std::isfinite(v); }))
+      return invalid("input.preprocess", "nonfinite upstream spatial transform");
+    const auto* color_value =
+        source_meta ? gst_structure_get_string(source_meta, "preproc_color_in") : nullptr;
+    const std::string_view color = compact       ? std::string_view(compact->color_in)
+                                   : color_value ? color_value
+                                                 : "";
+    auto& cache = composed_[selected];
+    if (cache.base == facts && cache.upstream == a && cache.original_width == original_w &&
+        cache.original_height == original_h && cache.has_roi == bool(upstream_roi) &&
+        cache.roi == roi && cache.color_in == color) {
+      facts = cache.result;
+    } else {
+      auto composed =
+          compose_publication(facts, a, roi, original_w, original_h, bool(upstream_roi), color);
+      if (const auto* error = std::get_if<Error>(&composed))
+        return *error;
+      auto frozen = std::get<Publication>(std::move(composed));
+      cache = {
+          facts, frozen, a, roi, original_w, original_h, bool(upstream_roi), std::string(color)};
+      facts = std::move(frozen);
     }
   }
   if (compact_facts)
@@ -1621,6 +1681,7 @@ PreprocFrameAdapter::prepare_publication(const Geometry& geometry,
     if (const auto* error = std::get_if<const char*>(&checked))
       return invalid("resize_window", *error);
     publication.affine = std::get<internal::CropGeometry>(checked).model_to_source;
+    publication.primary = source_window(publication.affine, publication.placed, primary);
   }
   publication.counts = counts;
   publication.has_roi = !indices.empty();

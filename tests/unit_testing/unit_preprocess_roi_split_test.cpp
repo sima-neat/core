@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -69,9 +70,9 @@ RUN_TEST(
       meta.roi_source_height = 720;
       meta.roi_source_stride_bytes = 1280 * 3;
       meta.roi_affines = {
-          {1.0, 0.0, 10.0, 0.0, 1.0, 20.0},
-          {2.0, 0.0, 50.0, 0.0, 2.0, 60.0},
-          {3.0, 0.0, 90.0, 0.0, 3.0, 100.0},
+          {30.0 / 640, 0., 10., 0., 40.0 / 640, 20.},
+          {70.0 / 640, 0., 50., 0., 80.0 / 640, 60.},
+          {110.0 / 640, 0., 90., 0., 120.0 / 640, 100.},
       };
 
       simaai::neat::stages::PreprocOutputInfo info;
@@ -101,6 +102,71 @@ RUN_TEST(
                 "ROI split: per-slot ROI x mismatch");
         require(pre.affine_m02 == meta.roi_affines[static_cast<std::size_t>(i)].m02,
                 "ROI split: per-slot affine mismatch");
+      }
+
+      {
+        // The list's placement describes only the first slot. The producer can place
+        // the other slots at different offsets, even when their aspect ratios match.
+        auto list = meta;
+        list.resize_mode = "letterbox";
+        list.rois = {{0, 0, 0, 640, 320}, {0, 400, 200, 320, 160}, {0, 5, 8, 862, 160}};
+        list.scaled_height = 320;
+        list.pad_bottom = 320;
+        list.roi_affines = {{1., 0., 0., 0., 1., 0.},
+                            {0.5, 0., 400., 0., 0.5, 40.},
+                            {862. / 640, 0., 5., 0., 160. / 119, 8.}};
+        auto input = batched;
+        input.semantic.preprocess = list;
+        const auto views = simaai::neat::stages::internal::split_preproc_roi_output_for_stage(
+            input, list, kCapacity, info);
+        const auto& first = *views.at(0).semantic.preprocess;
+        const auto& second = *views.at(1).semantic.preprocess;
+        const auto& third = *views.at(2).semantic.preprocess;
+        require(first.pad_top == 0 && first.pad_bottom == 320 && first.scaled_height == 320,
+                "ROI split: identity at the origin was recentered");
+        require(second.pad_top == 320 && second.pad_bottom == 0 &&
+                    second.affine_scale_y * second.pad_top + second.affine_offset_y == 200.,
+                "ROI split: bottom-aligned member lost its placement");
+        require(third.scaled_height == 119 && third.pad_bottom == 521 && third.pad_top == 0,
+                "ROI split: fractional inverse scale lost a pixel");
+        require(input.semantic.preprocess->rois.size() == 3 && views[1].storage == input.storage &&
+                    second.roi_affines.size() == 1 && second.rois.size() == 1,
+                "ROI split: preserve input metadata and share storage");
+
+        auto missing = list;
+        missing.roi_affines.pop_back();
+        bool refused = false;
+        try {
+          (void)simaai::neat::stages::internal::split_preproc_roi_output_for_stage(input, missing,
+                                                                                   kCapacity, info);
+        } catch (const std::runtime_error& e) {
+          refused = std::string(e.what()).find("missing slot affine") != std::string::npos;
+        }
+        require(refused, "ROI split: must not invent placement for a missing slot");
+
+        auto fractional = list;
+        fractional.roi_affines.front().m02 = 0.4;
+        bool rejected_fraction = false;
+        try {
+          (void)simaai::neat::stages::internal::split_preproc_roi_output_for_stage(
+              input, fractional, kCapacity, info);
+        } catch (const std::runtime_error&) {
+          rejected_fraction = true;
+        }
+        require(rejected_fraction, "ROI split: fractional placement rounded to the canvas");
+        for (double scale : {0., -1., std::numeric_limits<double>::infinity(),
+                             std::numeric_limits<double>::quiet_NaN(), 1e-300, 0.125}) {
+          auto invalid = list;
+          invalid.roi_affines[1].m00 = scale;
+          bool rejected = false;
+          try {
+            (void)simaai::neat::stages::internal::split_preproc_roi_output_for_stage(
+                input, invalid, kCapacity, info);
+          } catch (const std::runtime_error& e) {
+            rejected = std::string(e.what()).find("slot affine") != std::string::npos;
+          }
+          require(rejected, "ROI split: invalid slot scale must fail before conversion");
+        }
       }
 
       {

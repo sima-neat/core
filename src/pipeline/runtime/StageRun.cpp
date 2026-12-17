@@ -33,6 +33,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <cstdio>
 #include <cstdint>
@@ -46,6 +47,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace simaai::neat::stages {
@@ -406,31 +408,15 @@ void propagate_preprocess_meta_to_sample_if_missing(const simaai::neat::Tensor& 
   std::optional<PreprocessRuntimeMeta> source_meta_from_buffer;
   const PreprocessRuntimeMeta* source_meta =
       source.semantic.preprocess.has_value() ? &source.semantic.preprocess.value() : nullptr;
-  GstBuffer* source_buf = tensor_holder_buffer(source);
-  if (!source_buf && !source_meta) {
-    return;
-  }
+  std::unique_ptr<GstBuffer, decltype(&gst_buffer_unref)> source_buf(tensor_holder_buffer(source),
+                                                                     gst_buffer_unref);
   if (source_buf && !source_meta) {
-    source_meta_from_buffer = read_simaai_preprocess_meta(source_buf);
-    if (source_meta_from_buffer.has_value()) {
-      source_meta = &source_meta_from_buffer.value();
-    }
+    source_meta_from_buffer = read_simaai_preprocess_meta(source_buf.get());
+    if (source_meta_from_buffer)
+      source_meta = &*source_meta_from_buffer;
   }
-  if (!source_meta) {
-    if (source_buf) {
-      gst_buffer_unref(source_buf);
-    }
-    return;
-  }
-  if (source_buf && !has_simaai_preprocess_meta(source_buf) &&
-      !source.semantic.preprocess.has_value()) {
-    gst_buffer_unref(source_buf);
-    return;
-  }
-  propagate_preprocess_meta_to_sample_tree_if_missing(source_buf, source_meta, sample);
-  if (source_buf) {
-    gst_buffer_unref(source_buf);
-  }
+  if (source_meta)
+    propagate_preprocess_meta_to_sample_tree_if_missing(source_buf.get(), source_meta, sample);
 }
 
 bool sample_requires_message_path(const Sample& sample) {
@@ -1391,9 +1377,8 @@ preprocess_meta_from_tensor_or_holder(const simaai::neat::Tensor& tensor) {
   if (!buf) {
     return std::nullopt;
   }
-  auto meta = read_simaai_preprocess_meta(buf);
-  gst_buffer_unref(buf);
-  return meta;
+  std::unique_ptr<GstBuffer, decltype(&gst_buffer_unref)> ref(buf, gst_buffer_unref);
+  return read_simaai_preprocess_meta(ref.get());
 }
 
 PreprocessMetaTemplate make_stage_preprocess_meta_template(const Model& model,
@@ -2183,76 +2168,39 @@ std::shared_ptr<Run> get_or_build(const StageKey& key, const std::function<Run()
   return g_cache.get_or_build(key, [&] { return std::make_shared<Run>(builder()); });
 }
 
-PreprocessAffine compute_roi_affine_and_geometry(PreprocessRuntimeMeta* meta,
-                                                 const PreprocessRoi& roi) {
-  PreprocessAffine affine;
-  if (!meta) {
-    affine.m02 = static_cast<double>(roi.x);
-    affine.m12 = static_cast<double>(roi.y);
-    return affine;
-  }
+// Preproc publishes the exact model-to-source mapping for each slot, but the
+// list's padding describes only slot zero. Invert each axis to recover the
+// integer destination; re-running letterbox here would silently recenter it.
+void set_roi_placement(PreprocessRuntimeMeta& meta, const PreprocessRoi& roi,
+                       const PreprocessAffine& affine) {
+  const auto place = [](int origin, int extent, double scale, double offset, int canvas,
+                        int& before, int& size, int& after) {
+    if (!(scale > 0.) || !std::isfinite(scale) || !std::isfinite(offset) || extent <= 0 ||
+        canvas <= 0)
+      return false;
+    const double position = (origin - offset) / scale;
+    const double start = std::round(position);
+    const double length = std::round(extent / scale);
+    if (std::abs(position - start) > 1e-6 || start < 0 || length < 1 || start + length > canvas)
+      return false;
+    before = static_cast<int>(start);
+    size = static_cast<int>(length);
+    after = canvas - before - size;
+    return true;
+  };
+  if (affine.m01 != 0. || affine.m10 != 0. ||
+      !place(roi.x, roi.width, affine.m00, affine.m02, meta.resized_width, meta.pad_left,
+             meta.scaled_width, meta.pad_right) ||
+      !place(roi.y, roi.height, affine.m11, affine.m12, meta.resized_height, meta.pad_top,
+             meta.scaled_height, meta.pad_bottom))
+    throw std::runtime_error("Preproc ROI-list: slot affine does not place the ROI on its canvas");
 
-  const int target_w = meta->resized_width > 0 ? meta->resized_width : meta->scaled_width;
-  const int target_h = meta->resized_height > 0 ? meta->resized_height : meta->scaled_height;
-  int scaled_w = target_w;
-  int scaled_h = target_h;
-  int pad_left = 0;
-  int pad_right = 0;
-  int pad_top = 0;
-  int pad_bottom = 0;
-  if (meta->resize_mode == "letterbox" && roi.width > 0 && roi.height > 0 && target_w > 0 &&
-      target_h > 0) {
-    const auto ceil_div_pos = [](int64_t n, int64_t d) -> int {
-      if (n <= 0 || d <= 0) {
-        return 0;
-      }
-      return static_cast<int>((n + d - 1) / d);
-    };
-    const int64_t d =
-        static_cast<int64_t>(roi.height) * target_w - static_cast<int64_t>(roi.width) * target_h;
-    if (d < 0) {
-      scaled_w = target_w;
-      scaled_h = ceil_div_pos(static_cast<int64_t>(roi.height) * target_w, roi.width);
-    } else {
-      scaled_w = ceil_div_pos(static_cast<int64_t>(roi.width) * target_h, roi.height);
-      scaled_h = target_h;
-    }
-    const int remain_w = std::max(0, target_w - scaled_w);
-    const int remain_h = std::max(0, target_h - scaled_h);
-    pad_left = remain_w / 2;
-    pad_top = remain_h / 2;
-    pad_right = remain_w - pad_left;
-    pad_bottom = remain_h - pad_top;
-  } else {
-    if (scaled_w <= 0)
-      scaled_w = meta->scaled_width;
-    if (scaled_h <= 0)
-      scaled_h = meta->scaled_height;
-    pad_left = meta->pad_left;
-    pad_right = meta->pad_right;
-    pad_top = meta->pad_top;
-    pad_bottom = meta->pad_bottom;
-  }
-  if (scaled_w <= 0)
-    scaled_w = target_w;
-  if (scaled_h <= 0)
-    scaled_h = target_h;
-  meta->scaled_width = scaled_w;
-  meta->scaled_height = scaled_h;
-  meta->pad_left = pad_left;
-  meta->pad_right = pad_right;
-  meta->pad_top = pad_top;
-  meta->pad_bottom = pad_bottom;
-
-  const double inv_x =
-      (roi.width > 0 && scaled_w > 0) ? static_cast<double>(roi.width) / scaled_w : 1.0;
-  const double inv_y =
-      (roi.height > 0 && scaled_h > 0) ? static_cast<double>(roi.height) / scaled_h : 1.0;
-  affine.m00 = inv_x;
-  affine.m02 = static_cast<double>(roi.x) - static_cast<double>(pad_left) * inv_x;
-  affine.m11 = inv_y;
-  affine.m12 = static_cast<double>(roi.y) - static_cast<double>(pad_top) * inv_y;
-  return affine;
+  meta.affine_m00 = meta.affine_scale_x = affine.m00;
+  meta.affine_m01 = affine.m01;
+  meta.affine_m02 = meta.affine_offset_x = affine.m02;
+  meta.affine_m10 = affine.m10;
+  meta.affine_m11 = meta.affine_scale_y = affine.m11;
+  meta.affine_m12 = meta.affine_offset_y = affine.m12;
 }
 
 int64_t preproc_roi_slot_bytes(const PreprocOutputInfo& info) {
@@ -2263,45 +2211,8 @@ int64_t preproc_roi_slot_bytes(const PreprocOutputInfo& info) {
   return static_cast<int64_t>(info.roi_slot_bytes);
 }
 
-PreprocessRuntimeMeta scalar_preprocess_meta_for_roi(const PreprocessRuntimeMeta& list_meta,
-                                                     std::size_t index) {
-  PreprocessRuntimeMeta scalar = list_meta;
-  scalar.roi_list_enabled = true;
-  scalar.rois.clear();
-  scalar.roi_affines.clear();
-  scalar.roi_capacity = 1;
-  scalar.roi_valid_count = 1;
-  scalar.roi_input_count = 1;
-  scalar.roi_dropped_invalid = 0;
-  scalar.roi_dropped_overflow = 0;
-
-  if (index >= list_meta.rois.size()) {
-    return scalar;
-  }
-  const PreprocessRoi roi = list_meta.rois[index];
-  scalar.rois = {roi};
-
-  PreprocessAffine affine = compute_roi_affine_and_geometry(&scalar, roi);
-  if (index < list_meta.roi_affines.size()) {
-    affine = list_meta.roi_affines[index];
-  }
-  scalar.roi_affines = {affine};
-  scalar.affine_m00 = affine.m00;
-  scalar.affine_m01 = affine.m01;
-  scalar.affine_m02 = affine.m02;
-  scalar.affine_m10 = affine.m10;
-  scalar.affine_m11 = affine.m11;
-  scalar.affine_m12 = affine.m12;
-  scalar.affine_scale_x = affine.m00;
-  scalar.affine_scale_y = affine.m11;
-  scalar.affine_offset_x = affine.m02;
-  scalar.affine_offset_y = affine.m12;
-  return scalar;
-}
-
-TensorList split_preproc_roi_output_impl(const simaai::neat::Tensor& batched,
-                                         const PreprocessRuntimeMeta& meta, int roi_capacity,
-                                         const PreprocOutputInfo& info) {
+TensorList split_preproc_roi_output_impl(Tensor batched, PreprocessRuntimeMeta meta,
+                                         int roi_capacity, const PreprocOutputInfo& info) {
   TensorList out;
   if (roi_capacity <= 0) {
     throw std::invalid_argument("Preproc ROI-list: output ROI capacity must be positive");
@@ -2334,41 +2245,71 @@ TensorList split_preproc_roi_output_impl(const simaai::neat::Tensor& batched,
     throw std::runtime_error("Preproc ROI-list: exact output slots exceed the selected storage");
   }
 
+  if (meta.roi_affines.size() < static_cast<std::size_t>(valid_count))
+    throw std::runtime_error("Preproc ROI-list: missing slot affine for a valid ROI");
+
+  if (!valid_count)
+    return out;
+
+  // Shape, layout and storage are common to every slot. Prepare the view
+  // once, without copying either batch-sized list into its siblings.
+  batched.semantic.preprocess.reset();
+  if (info.transport_kind == PreprocOutputTransportKind::Dense) {
+    apply_preproc_output_override(batched, info);
+  } else {
+    if (info.roi_member_shape.empty() ||
+        (!info.roi_member_strides_bytes.empty() &&
+         info.roi_member_strides_bytes.size() != info.roi_member_shape.size())) {
+      throw std::runtime_error("Preproc ROI-list: missing coherent output member shape");
+    }
+    batched.shape = info.roi_member_shape;
+    if (batched.has_tiled_storage()) {
+      // This view describes one compiled ROI slot, not the full batch extent.
+      batched.semantic.tess->storage_bytes = static_cast<std::size_t>(slot_bytes);
+      batched.strides_bytes.clear();
+    } else {
+      batched.strides_bytes = info.roi_member_strides_bytes;
+    }
+  }
+  // The public view is one member, even when the producer published R members.
+  sima_ev_shape_desc member_shape{};
+  std::string shape_error;
+  if (!pipeline_internal::sima::tensorsemantics::fill_shape_desc(
+          batched.shape, batched.layout == TensorLayout::CHW ? "CHW" : "HWC", &member_shape,
+          &shape_error, "missing member shape", "invalid member rank", "invalid member shape")) {
+    throw std::runtime_error("Preproc ROI-list: " + shape_error);
+  }
+  batched.axis_semantics =
+      pipeline_internal::sima::tensorsemantics::host_axis_semantics_from_ev(member_shape);
+
+  meta.roi_list_enabled = true;
+  meta.roi_capacity = meta.roi_valid_count = meta.roi_input_count = 1;
+  meta.roi_dropped_invalid = meta.roi_dropped_overflow = 0;
+
+  // A single output already owns both lists. Reuse them instead of allocating
+  // a new pair of one-element vectors for the same data.
+  if (valid_count == 1) {
+    meta.rois.resize(1);
+    meta.roi_affines.resize(1);
+    set_roi_placement(meta, meta.rois.front(), meta.roi_affines.front());
+    batched.semantic.preprocess.emplace(std::move(meta));
+    out.emplace_back(std::move(batched));
+    return out;
+  }
+
+  const auto rois = std::exchange(meta.rois, {});
+  const auto affines = std::exchange(meta.roi_affines, {});
   out.reserve(static_cast<std::size_t>(valid_count));
   for (int i = 0; i < valid_count; ++i) {
-    simaai::neat::Tensor view = batched;
+    auto& view =
+        i + 1 == valid_count ? out.emplace_back(std::move(batched)) : out.emplace_back(batched);
     const int64_t slot_offset = static_cast<int64_t>(i) * slot_bytes;
     view.byte_offset += slot_offset;
     view.route.physical_byte_offset += slot_offset;
-    if (info.transport_kind == PreprocOutputTransportKind::Dense) {
-      apply_preproc_output_override(view, info);
-    } else {
-      if (info.roi_member_shape.empty() ||
-          (!info.roi_member_strides_bytes.empty() &&
-           info.roi_member_strides_bytes.size() != info.roi_member_shape.size())) {
-        throw std::runtime_error("Preproc ROI-list: missing coherent output member shape");
-      }
-      view.shape = info.roi_member_shape;
-      if (view.has_tiled_storage()) {
-        // This view describes one compiled ROI slot, not the full batch extent.
-        view.semantic.tess->storage_bytes = static_cast<std::size_t>(slot_bytes);
-        view.strides_bytes.clear();
-      } else {
-        view.strides_bytes = info.roi_member_strides_bytes;
-      }
-    }
-    // The public view is one member, even when the producer published R members.
-    sima_ev_shape_desc member_shape{};
-    std::string shape_error;
-    if (!pipeline_internal::sima::tensorsemantics::fill_shape_desc(
-            view.shape, view.layout == TensorLayout::CHW ? "CHW" : "HWC", &member_shape,
-            &shape_error, "missing member shape", "invalid member rank", "invalid member shape")) {
-      throw std::runtime_error("Preproc ROI-list: " + shape_error);
-    }
-    view.axis_semantics =
-        pipeline_internal::sima::tensorsemantics::host_axis_semantics_from_ev(member_shape);
-    view.semantic.preprocess = scalar_preprocess_meta_for_roi(meta, static_cast<std::size_t>(i));
-    out.push_back(std::move(view));
+    auto& slot = view.semantic.preprocess.emplace(meta);
+    slot.rois.push_back(rois[i]);
+    slot.roi_affines.push_back(affines[i]);
+    set_roi_placement(slot, rois[i], affines[i]);
   }
   return out;
 }
@@ -2459,7 +2400,8 @@ Tensor internal::preproc_tensor(const cv::Mat& input, const Model& model, Prepro
     if (out_holder) {
       GstBuffer* out_buf = pipeline_internal::buffer_from_tensor_holder(out_holder);
       if (out_buf) {
-        const auto meta = read_simaai_preprocess_meta(out_buf);
+        std::unique_ptr<GstBuffer, decltype(&gst_buffer_unref)> ref(out_buf, gst_buffer_unref);
+        const auto meta = read_simaai_preprocess_meta(ref.get());
         if (meta.has_value()) {
           std::fprintf(
               stderr,
@@ -2469,7 +2411,6 @@ Tensor internal::preproc_tensor(const cv::Mat& input, const Model& model, Prepro
         } else {
           std::fprintf(stderr, "[stage][holder] Preproc output meta missing\n");
         }
-        gst_buffer_unref(out_buf);
       }
     }
   }
@@ -2568,9 +2509,11 @@ TensorList PreprocRoiList(const std::vector<cv::Mat>& inputs, const simaai::neat
   batched = resolve_preproc_selected_tensor(raw_out, preproc_info);
   log_stage_tensor_holder_state("Preproc ROI-list: selected logical view", batched);
 
-  std::optional<PreprocessRuntimeMeta> output_meta = preprocess_meta_from_tensor_or_holder(batched);
+  auto output_meta = batched.semantic.preprocess ? std::move(batched.semantic.preprocess)
+                                                 : preprocess_meta_from_tensor_or_holder(batched);
   if (!output_meta.has_value()) {
-    output_meta = runtime_meta;
+    // A request template knows the input frame, not where each accepted ROI landed.
+    throw std::runtime_error("Preproc ROI-list: missing output placement metadata");
   }
   if (output_meta->roi_capacity <= 0) {
     output_meta->roi_capacity = roi_capacity;
@@ -2585,8 +2528,8 @@ TensorList PreprocRoiList(const std::vector<cv::Mat>& inputs, const simaai::neat
   apply_preproc_output_override(batched, preproc_info);
   batched = require_supported_tessellated_dtype(std::move(batched), "Preproc ROI-list");
 
-  TensorList split =
-      split_preproc_roi_output_impl(batched, *output_meta, roi_capacity, preproc_info);
+  TensorList split = split_preproc_roi_output_impl(std::move(batched), std::move(*output_meta),
+                                                   roi_capacity, preproc_info);
   for (auto& tensor : split) {
     tensor = own_preproc_output(tensor);
   }

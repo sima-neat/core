@@ -1565,6 +1565,18 @@ void crop_geometry_dynamic_cache() {
     require(gst_structure_get_double(published, name, &v), "missing crop affine");
     return v;
   };
+  // An unscaled crop excludes the extra column, even with identity affine.
+  auto integral_config = std::make_shared<core::ProcessCvuStagePayload>(*cfg);
+  integral_config->shorter_side.reset();
+  auto shape = integral_config->input_tensors[0].descriptor();
+  shape.shape.sizes[1] = 9;
+  integral_config->input_tensors[0] = integral_config->input_tensors[0].with_geometry(shape);
+  auto integral_policy = take(PreprocProbe::check_policy(integral_config));
+  auto integral =
+      take(lower::PreprocFrameAdapter::checked_initial_preprocess_facts(integral_policy, nullptr));
+  require(simaai::gst::tensor_buffer_preprocess_facts(integral)->primary ==
+              std::array<std::int64_t, 4>{0, 0, 8, 8},
+          "one-column Crop reported the full input width");
   auto square = bind();
   check_packet(square, {10, 10, 1, 1});
   require(std::string_view(gst_structure_get_string(published, "preproc_resize_mode")) == "crop" &&
@@ -1652,6 +1664,17 @@ void crop_geometry_dynamic_cache() {
   gst_structure_remove_field(meta, "preproc_affine_m11");
   require(bool(adapter->bind(input, Storage{}, rejected, published)),
           "incomplete upstream provenance was silently accepted");
+  gst_structure_remove_fields(meta, "preproc_affine_m00", "preproc_affine_m01",
+                              "preproc_affine_m02", "preproc_affine_m10", "preproc_affine_m12",
+                              nullptr);
+  gst_structure_set(meta, "preproc_affine_scale_x", G_TYPE_DOUBLE, 2.0, "preproc_affine_scale_y",
+                    G_TYPE_DOUBLE, 2.0, "preproc_affine_offset_x", G_TYPE_DOUBLE, 3.0,
+                    "preproc_affine_offset_y", G_TYPE_DOUBLE, 5.0, nullptr);
+  bind();
+  require(integer(published, "preproc_original_width") == 80 &&
+              std::abs(value("preproc_affine_m02") - 7.8) < 1e-12 &&
+              std::abs(value("preproc_affine_m12") - 5.8) < 1e-12,
+          "Crop must compose scale/offset aliases exactly like the upstream matrix");
   // Canonical compact facts are the sole authority, including absent facts.
   // A second legacy authority must fail closed, never fill or override them.
   for (bool with_facts : {false, true}) {
@@ -1691,6 +1714,21 @@ void crop_geometry_dynamic_cache() {
                 "cold composition reused old producer mode/affine instead of current Crop");
       }
       auto invalid = upstream;
+      invalid.resize_mode = "stretch";
+      invalid.affine = {};
+      invalid.primary = {0, 0, 8, 4};
+      require(
+          std::holds_alternative<rt::Error>(
+              lower::PreprocFrameAdapter::checked_initial_preprocess_facts(cold_policy, &invalid)),
+          "partial source window without a mapping was mistaken for fresh input");
+      invalid.primary = upstream.primary;
+      invalid.resize_mode = "letterbox";
+      invalid.placed = {0, 0, 8, 2};
+      require(
+          std::holds_alternative<rt::Error>(
+              lower::PreprocFrameAdapter::checked_initial_preprocess_facts(cold_policy, &invalid)),
+          "upstream padding without a mapping was discarded");
+      invalid = upstream;
       invalid.roi_list = true;
       require(
           std::holds_alternative<rt::Error>(
@@ -2008,7 +2046,11 @@ void image_frontend_input_rejections() {
                     0, "preproc_roi_y", G_TYPE_INT, 0, "preproc_roi_width", G_TYPE_INT, 8,
                     "preproc_roi_height", G_TYPE_INT, 8, nullptr);
   rejects_binding("input.preprocess");
-  gst_structure_remove_field(meta, "preproc_roi_enable");
+  gst_structure_set(meta, "preproc_roi_enable", G_TYPE_BOOLEAN, FALSE, "preproc_original_width",
+                    G_TYPE_INT, 16, "preproc_original_height", G_TYPE_INT, 8, nullptr);
+  rejects_binding("input.preprocess");
+  gst_structure_remove_fields(meta, "preproc_roi_enable", "preproc_original_width",
+                              "preproc_original_height", nullptr);
   probe::Binding valid;
   okay(adapter->bind(input.get(), Storage{}, valid, published.get()));
   std::cout << "Image frontend explicit color, interlace and ROI rejection PASS\n";

@@ -132,6 +132,7 @@ Json preprocess_json(const PreprocessRuntimeMeta& meta, StageInputCacheGeometryP
               {"affine_scale_y", meta.affine_scale_y},
               {"affine_offset_x", meta.affine_offset_x},
               {"affine_offset_y", meta.affine_offset_y},
+              {"source_rect", meta.source_rect},
               {"roi_list_enabled", meta.roi_list_enabled},
               {"rois", std::move(rois)},
               {"roi_input_batch_size", meta.roi_input_batch_size},

@@ -370,9 +370,10 @@ void cache_preprocess_meta(InputStream::State& st, const Sample& msg,
     }
     return;
   }
-  auto meta = read_simaai_preprocess_meta(buffer);
+  std::unique_ptr<GstBuffer, decltype(&gst_buffer_unref)> ref(buffer, gst_buffer_unref);
+  auto meta = read_simaai_preprocess_meta(ref.get());
   const bool buffer_meta = meta.has_value();
-  gst_buffer_unref(buffer);
+  ref.reset();
   if (!meta.has_value() && tensor->semantic.preprocess.has_value()) {
     meta = tensor->semantic.preprocess;
   }

@@ -1,5 +1,6 @@
 #include "pipeline/Tensor.h"
 #include "pipeline/internal/SampleUtil.h"
+#include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/TensorBufferEnvelope.h"
 #include "gst/SimaTensorSetMetaAbi.h"
 #include "test_main.h"
@@ -92,6 +93,49 @@ std::vector<std::uint8_t> read_gst_buffer_bytes(GstBuffer* buffer) {
   return out;
 }
 
+void test_tensor_set_geometry() {
+  ensure_gst_ready();
+  const gchar* tags[] = {nullptr};
+  if (!gst_meta_get_info("GstSimaMeta"))
+    gst_meta_register_custom("GstSimaMeta", tags, nullptr, nullptr, nullptr);
+  auto a = make_padded_tensor(0, 16, 24, "a"), b = make_padded_tensor(1, 8, 8, "b");
+  auto& placed = a.semantic.preprocess.emplace();
+  placed.original_width = 1280;
+  placed.original_height = 720;
+  placed.resize_mode = "letterbox";
+  auto& mapped = b.semantic.preprocess.emplace(placed);
+  placed.scaled_width = 640;
+  placed.scaled_height = 360;
+  placed.pad_top = placed.pad_bottom = 140;
+  mapped.affine_m00 = mapped.affine_m11 = 2.;
+  mapped.affine_m12 = -280.;
+  for (bool reverse : {false, true}) {
+    const auto sample = sample_from_tensors(reverse ? TensorList{b, a} : TensorList{a, b});
+    std::string error;
+    auto holder = pipeline_internal::make_sample_holder_from_bundle(sample, &error);
+    require(bool(holder), "tensor set failed to materialize: " + error);
+    const auto result =
+        read_simaai_preprocess_meta(gst_sample_get_buffer(static_cast<GstSample*>(holder.get())));
+    require(result && result->affine_offset_y == -280. && result->pad_top == 140 &&
+                result->scaled_height == 360,
+            "tensor set lost a head's placement or transform");
+    for (bool shifted : {false, true}) {
+      auto invalid = b;
+      auto& other = *invalid.semantic.preprocess;
+      if (shifted)
+        other.affine_m02 = 400.;
+      else {
+        other.scaled_width = 640;
+        other.scaled_height = 320;
+      }
+      const auto conflicting =
+          sample_from_tensors(reverse ? TensorList{invalid, a} : TensorList{a, invalid});
+      require(!pipeline_internal::make_sample_holder_from_bundle(conflicting, &error),
+              "tensor set hid inconsistent frame geometry");
+    }
+  }
+}
+
 void test_alignment_padding_offsets() {
   ensure_gst_ready();
 
@@ -171,8 +215,10 @@ void test_strided_dense_payload_compaction() {
 
 int main() {
   int failures = 0;
-  failures += sima_test::run_test("unit_sample_packed_parent_alignment_padding_test",
-                                  [] { test_alignment_padding_offsets(); });
+  failures += sima_test::run_test("unit_sample_packed_parent_alignment_padding_test", [] {
+    test_alignment_padding_offsets();
+    test_tensor_set_geometry();
+  });
   failures += sima_test::run_test("unit_sample_packed_parent_strided_dense_payload_test",
                                   [] { test_strided_dense_payload_compaction(); });
   return failures == 0 ? 0 : 1;
