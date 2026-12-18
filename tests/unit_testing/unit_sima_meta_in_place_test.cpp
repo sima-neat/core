@@ -76,7 +76,7 @@ PreprocessRuntimeMeta preprocess_meta() {
   meta.color_out = "rgb";
   meta.normalize = true;
   meta.affine_m00 = meta.affine_m11 = meta.affine_scale_x = meta.affine_scale_y = 3.0;
-  meta.affine_offset_y = -420.0;
+  meta.affine_m12 = meta.affine_offset_y = -420.0;
   return meta;
 }
 

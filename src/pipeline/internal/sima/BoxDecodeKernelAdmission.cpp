@@ -1,3 +1,4 @@
+#include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/sima/BoxDecodeKernelAdmission.h"
 #include "pipeline/internal/sima/BoxDecodeGeometry.h"
 #include "pipeline/internal/sima/PreprocFrameAdapter.h"
@@ -186,10 +187,13 @@ BoxDecodeGeometryOptions sam_boxdecode_geometry(BoxDecodeType type,
              ? ". Letterbox it with resize.placement=TopLeft on the Model that preprocesses it, "
                "which rounds as Segment Anything does"
              : ""));
-  if (!boxdecode_affine_covers_image({facts.affine_m00, facts.affine_m01, facts.affine_m02,
-                                      facts.affine_m10, facts.affine_m11, facts.affine_m12},
-                                     facts.original_width, facts.original_height,
-                                     {facts.pad_left, facts.pad_top, width, height}))
+  std::optional<std::array<double, 6>> matrix;
+  if (read_preprocess_affine(facts, matrix) || !matrix ||
+      (facts.source_rect != std::array<int, 4>{} &&
+       facts.source_rect !=
+           std::array<int, 4>{0, 0, facts.original_width, facts.original_height}) ||
+      !preprocess_affine_covers_image(*matrix, facts.original_width, facts.original_height,
+                                      {facts.pad_left, facts.pad_top, width, height}))
     throw std::invalid_argument(
         "SimaBoxDecode: " + family +
         " masks cover the whole image resized once, so the preprocess affine must map the " +
@@ -376,11 +380,11 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
   const bool upstream_image_transform =
       input.upstream_preprocess && input.upstream_preprocess->payload.image_transform;
   const bool crop_requested = resize_mode == ResizeMode::Crop || upstream_crop;
-  // Pose, segmentation and 91-class SSD take the transform too, under the strict identity rule;
+  // Pose, segmentation and 91-class SSD take the transform too, with an explicit-size guard;
   // an upstream image transform does not make it mandatory for them (explicit sizes keep working).
-  geometry.strict_identity = boxdecode_transform_is_kernel_dependent(compiled.payload);
+  geometry.guard_explicit_size = boxdecode_transform_is_kernel_dependent(compiled.payload);
   const bool axis_aligned_transform = boxdecode_supports_axis_aligned_transform(compiled.payload);
-  const bool detection_transform = axis_aligned_transform && !geometry.strict_identity;
+  const bool detection_transform = axis_aligned_transform && !geometry.guard_explicit_size;
   geometry.uniform_transform_required = box_decode_type_is_oriented(compiled.payload.decode_type);
   geometry.complete_geometry =
       compiled.payload.decode_type == BoxDecodeType::YoloXSegPose ||
@@ -388,26 +392,38 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
       (axis_aligned_transform && (crop_requested || geometry.model_to_original.has_value())) ||
       (detection_transform && upstream_image_transform);
   const auto affine = [](const PreprocessRuntimeMeta& meta) {
-    return std::array<double, 6>{meta.affine_m00, meta.affine_m01, meta.affine_m02,
-                                 meta.affine_m10, meta.affine_m11, meta.affine_m12};
+    std::optional<std::array<double, 6>> matrix;
+    if (const char* error = read_preprocess_affine(meta, matrix))
+      throw std::invalid_argument(std::string("SimaBoxDecode: ") + error);
+    return matrix.value_or(std::array<double, 6>{});
   };
   std::optional<PreprocessRuntimeMeta> observed;
+  PreprocessHeads heads;
   if (input.ingress.ingress_sample) {
     for (const auto& tensor : tensors_from_sample(*input.ingress.ingress_sample, true)) {
       if (!tensor.semantic.preprocess)
         continue;
       const auto& facts = *tensor.semantic.preprocess;
-      if (observed && (observed->original_width != facts.original_width ||
-                       observed->original_height != facts.original_height))
-        throw std::invalid_argument("SimaBoxDecode: ingress tensors disagree on image geometry");
-      if (observed &&
-          (geometry.complete_geometry || observed->resize_mode == "crop" ||
-           facts.resize_mode == "crop") &&
-          (affine(*observed) != affine(facts) || observed->resize_mode != facts.resize_mode ||
-           observed->roi_list_enabled != facts.roi_list_enabled))
-        throw std::invalid_argument("SimaBoxDecode: ingress tensors disagree on affine geometry");
-      observed = facts;
+      if (facts.has_roi_list() && (facts.roi_capacity != 1 || facts.rois.size() != 1))
+        throw std::invalid_argument("SimaBoxDecode: each ingress head requires exactly one valid "
+                                    "ROI (ROI-list capacity 1)");
+      if (observed && observed->has_roi_list() != facts.has_roi_list())
+        throw std::invalid_argument("SimaBoxDecode: ingress heads disagree on ROI selection");
+      if (const char* error = heads.collect(observed, facts))
+        throw std::invalid_argument(std::string("SimaBoxDecode: ") + error);
+      if (box_decode_type_is_sam(compiled.payload.decode_type) &&
+          (heads.missing || facts.has_roi_list()))
+        throw std::invalid_argument(
+            "SimaBoxDecode: Segment Anything requires a whole-image affine");
+      if (facts.resize_mode.empty())
+        heads.partial |= boxdecode_letterbox_is_off_center(
+            &facts,
+            resize_mode.value_or(default_boxdecode_resize_mode(compiled.payload.decode_type)),
+            nullptr);
     }
+    if (!heads.consistent(geometry.uniform_transform_required || crop_requested ||
+                          (detection_transform && upstream_image_transform)))
+      throw std::invalid_argument("SimaBoxDecode: ingress tensors disagree on affine geometry");
   }
   if (box_decode_type_is_sam(compiled.payload.decode_type))
     return compile_sam_kernel(
@@ -434,6 +450,7 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
       observed ? &*observed : nullptr,
       resize_mode.value_or(default_boxdecode_resize_mode(compiled.payload.decode_type)),
       input.upstream_preprocess ? &input.upstream_preprocess->payload : nullptr);
+  geometry.off_center_seed = off_center_letterbox;
   if (off_center_letterbox && !geometry.complete_geometry &&
       compiled.payload.decode_type != BoxDecodeType::SuperPoint) {
     if (!axis_aligned_transform)
@@ -470,7 +487,10 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
       ingress_provenance.emplace();
       ingress_provenance->original_width = observed->original_width;
       ingress_provenance->original_height = observed->original_height;
+      std::copy(observed->source_rect.begin(), observed->source_rect.end(),
+                ingress_provenance->primary.begin());
       ingress_provenance->affine = affine(*observed);
+      ingress_provenance->resize_mode = observed->resize_mode;
       ingress_provenance->color_in = observed->color_in;
       ingress_provenance->roi_list = observed->has_roi_list();
     }
@@ -579,38 +599,23 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
     if (observed->has_roi_list() && observed->rois.size() != 1)
       throw std::invalid_argument("SimaBoxDecode: an ROI-list seed without exactly one valid ROI "
                                   "has no crop to decode; preprocess one valid ROI per frame");
-    // The frames' identity rule; a seed from the upstream Preproc's own policy is Core's affine.
     std::optional<std::array<std::int64_t, 4>> roi;
+    if (observed->source_rect != std::array<int, 4>{})
+      roi = {observed->source_rect[0], observed->source_rect[1], observed->source_rect[2],
+             observed->source_rect[3]};
     if (observed->has_roi_list())
       roi = std::array<std::int64_t, 4>{observed->rois[0].x, observed->rois[0].y,
                                         observed->rois[0].width, observed->rois[0].height};
-    const std::array<std::int64_t, 4> whole{0, 0, observed->original_width,
-                                            observed->original_height};
-    const bool unconfirmed =
-        (geometry.strict_identity || off_center_letterbox) && !geometry.require_frame_transform &&
-        values == std::array<double, 6>{1., 0., 0., 0., 1., 0.} &&
-        !si::boxdecode_identity_confirmed(
-            {observed->original_width,
-             observed->original_height,
-             {observed->pad_left, observed->pad_top,
-              observed->scaled_width > 0 ? observed->scaled_width : observed->resized_width,
-              observed->scaled_height > 0 ? observed->scaled_height : observed->resized_height},
-             observed->resized_width,
-             observed->resized_height,
-             roi,
-             roi.has_value(),
-             observed->resize_mode == "crop"},
-            geometry.strict_identity);
-    if (unconfirmed && (!geometry.frame_affine_optional || (roi && *roi != whole)))
+    const bool unpublished = values == std::array<double, 6>{};
+    if (unpublished &&
+        (off_center_letterbox || geometry.resize == ResizeMode::Crop ||
+         si::boxdecode_partial_source(observed->original_width, observed->original_height,
+                                      observed->has_roi_list(), roi)))
       throw std::invalid_argument(
           off_center_letterbox
               ? "SimaBoxDecode: off-center letterbox has no model-to-original transform; publish "
                 "the frame affine or center the letterbox"
-              : "SimaBoxDecode: the ingress identity affine does not match its placement; publish "
-                "the actual model-to-original affine");
-    const bool unpublished = unconfirmed || (geometry.frame_affine_optional &&
-                                             std::all_of(values.begin(), values.end(),
-                                                         [](double v) { return v == 0.; }));
+              : "SimaBoxDecode: crop or ROI requires the actual model-to-original affine");
     if (!unpublished && (std::any_of(values.begin(), values.end(),
                                      [](double v) {
                                        return !std::isfinite(v) ||

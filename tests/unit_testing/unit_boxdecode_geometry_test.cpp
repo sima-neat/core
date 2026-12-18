@@ -1,3 +1,4 @@
+#include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/sima/BoxDecodeGeometry.h"
 #include "pipeline/internal/sima/BoxDecodeKernelAdmission.h"
 #include "pipeline/internal/sima/KernelStageRecipe.h"
@@ -248,6 +249,14 @@ void geometry(bool crop = false) {
   require(simaai::gst::tensor_buffer_attach_frame_metadata(compact.get(), std::move(frame), &error),
           "compact facts attach failed");
   const std::array<GstBuffer*, 2> mixed{first.get(), compact.get()};
+  if (!crop) {
+    require(std::holds_alternative<rt::Error>(resolve(executor.preparer(), mixed)),
+            "conflicting placements were accepted");
+    for (auto* fields : {a, b})
+      gst_structure_set(fields, "preproc_scaled_width", G_TYPE_INT, 320, "preproc_scaled_height",
+                        G_TYPE_INT, 213, "preproc_pad_right", G_TYPE_INT, 320, "preproc_pad_bottom",
+                        G_TYPE_INT, 427, nullptr);
+  }
   require(take(resolve(executor.preparer(), mixed)) == take(resolve(executor.preparer(), buffers)),
           "compact and legacy affine authorities differ");
   // Explicit extent does not suppress dynamic affine updates.
@@ -514,8 +523,8 @@ void sam_fixed_image() {
   };
   set("letterbox", 1280, 720, 1024, 1024, 576, 0);
   const std::array<GstBuffer*, 2> with_prompt{prompt.get(), legacy.get()};
-  require(take(resolve(executor.preparer(), with_prompt)) == base,
-          "the admitted frame and a prompt without facts must keep the prepared plan");
+  require(rejects(legacy.get(), "does not map the scaled image"),
+          "an image without an affine must not reuse the prepared plan");
   // A later run whose inputs all lack facts must not reuse the previous image's geometry.
   require(rejects(prompt.get(), "semantic.preprocess facts on its inputs on every run"),
           "a run without any image facts must be rejected");
@@ -770,12 +779,12 @@ void frame_metadata_formats() {
               same(detect, facts, "a dimensions-only frame decodes differently per format")),
           "a dimensions-only frame was rejected");
   const auto dimensions_only = take(same(detect, facts, "dimensions-only repeat"));
-  // Facts attached with dimensions only serialize a default identity: still no transform.
+  // An explicit identity is distinct from dimensions alone.
   auto attached = facts;
   attached.affine = {1., 0., 0., 0., 1., 0.};
-  require(take(same(detect, attached, "an attached identity decodes differently per format")) ==
+  require(take(same(detect, attached, "an attached identity decodes differently per format")) !=
               dimensions_only,
-          "the default identity of dimension-only facts was applied as a published transform");
+          "explicit identity was discarded as absent");
   // A published partial ROI without a usable transform has nothing to fall back to.
   auto unusable = stretched_roi_facts();
   unusable.affine = {};
@@ -910,13 +919,33 @@ void frame_metadata_formats() {
     require(
         std::holds_alternative<rt::Error>(whole_only_resolve(executor.preparer(), from_compact)),
         "compact facts of a chained frame lost their exact source rectangle");
-    require(std::holds_alternative<rt::PreparedSelection>(
-                whole_only_resolve(executor.preparer(), from_legacy)),
-            "GstSimaMeta of a chained whole frame was refused");
+    require(std::holds_alternative<rt::Error>(whole_only_resolve(executor.preparer(), from_legacy)),
+            "GstSimaMeta discarded the exact source rectangle");
     // The same rectangles from a Preproc that keeps the top-left window without scaling.
     auto window = stretched;
     window.affine = {1., 0., 0., 0., 1., 0.};
     auto carrier = compact_buffer(window);
+    for (const bool mapped : {false, true}) {
+      auto source = window;
+      if (!mapped)
+        source.affine = {};
+      auto compact_window = compact_buffer(source);
+      Buffer projected(gst_buffer_new());
+      require(simaai::neat::copy_simaai_preprocess_meta(projected.get(), compact_window.get()),
+              "copy non-ROI window through Tensor metadata");
+      auto* fields =
+          gst_custom_meta_get_structure(gst_buffer_get_custom_meta(projected.get(), "GstSimaMeta"));
+      gst_structure_set(fields, "preproc_roi_list_enable", G_TYPE_BOOLEAN, FALSE, nullptr);
+      const auto round_trip = simaai::neat::read_simaai_preprocess_meta(projected.get());
+      require(round_trip && !round_trip->has_roi_list() &&
+                  round_trip->source_rect == std::array<int, 4>{0, 0, 640, 640} &&
+                  round_trip->affine_m00 == (mapped ? 1. : 0.),
+              "source window lost, promoted to crop request, or given a synthetic transform");
+      const std::array<GstBuffer*, 1> round_trip_head{projected.get()};
+      require(std::holds_alternative<rt::Error>(
+                  whole_only_resolve(executor.preparer(), round_trip_head)),
+              "projected partial frame was accepted as whole");
+    }
     const std::array<GstBuffer*, 1> carriers{carrier.get()};
     require(std::holds_alternative<rt::PreparedSelection>(
                 mandatory_resolve(executor.preparer(), carriers)),
@@ -1087,11 +1116,11 @@ void full_frame_only_geometry() {
   gst_structure_set(meta, "buffer-id", G_TYPE_INT64, gint64(0), "frame-id", G_TYPE_INT64, gint64(3),
                     "stream-id", G_TYPE_STRING, "0", nullptr);
   require(take(resolve(executor.preparer(), one)) == base, "bookkeeping was read as a frame");
-  // Dimensions-only facts serialize a default identity affine; a whole 1280x720 frame resized into
+  // Dimensions-only facts have no affine; a whole 1280x720 frame resized into
   // the 640x640 canvas must still decode.
-  set_published_frame(meta, "letterbox", 1., 1., 0., 0.);
+  set_published_frame(meta, "letterbox", 0., 0., 0., 0.);
   require(take(resolve(executor.preparer(), one)) == base,
-          "dimensions-only metadata with the default identity affine was refused as an ROI");
+          "dimensions-only metadata was refused as an ROI");
   // An ROI, a crop and an ROI list decoded in full-frame coordinates would be wrong.
   set_published_frame(meta, "letterbox", 1., .5625, 400., 200.);
   require(refused("ROI, a crop or a window"), "an ROI frame decoded in full-frame coordinates");

@@ -88,6 +88,15 @@ RUN_TEST("unit_preprocess_meta_validation_test", ([] {
            require(parsed.axis_perm == std::vector<int>({2, 0, 1}),
                    "meta validation: parsed axis_perm mismatch");
 
+           auto* fields =
+               gst_custom_meta_get_structure(gst_buffer_get_custom_meta(buffer, "GstSimaMeta"));
+           gst_structure_remove_fields(fields, "preproc_affine_m00", "preproc_affine_m01",
+                                       "preproc_affine_m02", "preproc_affine_m10",
+                                       "preproc_affine_m11", "preproc_affine_m12", nullptr);
+           require(!simaai::neat::validate_simaai_preprocess_meta_required_fields(buffer, req,
+                                                                                  &parsed) &&
+                       parsed.affine_m12 == -280.,
+                   "standalone validation requires both affine encodings");
            // Missing required field should fail with explicit field name.
            {
              GstCustomMeta* custom = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");

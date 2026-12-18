@@ -1565,6 +1565,39 @@ void crop_geometry_dynamic_cache() {
     require(gst_structure_get_double(published, name, &v), "missing crop affine");
     return v;
   };
+  // An unscaled crop excludes the extra column, even with identity affine.
+  auto integral_config = std::make_shared<core::ProcessCvuStagePayload>(*cfg);
+  integral_config->shorter_side.reset();
+  auto shape = integral_config->input_tensors[0].descriptor();
+  shape.shape.sizes[1] = 9;
+  integral_config->input_tensors[0] = integral_config->input_tensors[0].with_geometry(shape);
+  auto integral_policy = take(PreprocProbe::check_policy(integral_config));
+  auto integral =
+      take(lower::PreprocFrameAdapter::checked_initial_preprocess_facts(integral_policy, nullptr));
+  require(simaai::gst::tensor_buffer_preprocess_facts(integral)->primary ==
+              std::array<std::int64_t, 4>{0, 0, 8, 8},
+          "one-column Crop reported the full input width");
+  // Cover scales the 5x4 intermediate to 10x8 and removes one column
+  // on each side. Rounding the half-column edges before composition loses both.
+  shape.shape.sizes[0] = 4;
+  shape.shape.sizes[1] = 5;
+  integral_config = std::make_shared<core::ProcessCvuStagePayload>(*integral_config);
+  integral_config->input_tensors[0] = integral_config->input_tensors[0].with_geometry(shape);
+  const auto cover = take(PreprocProbe::check_policy(integral_config));
+  simaai::gst::TensorBufferPreprocessFacts scaled;
+  scaled.resize_mode = "letterbox";
+  scaled.original_width = 10;
+  scaled.original_height = 8;
+  scaled.resized_width = 5;
+  scaled.resized_height = 4;
+  scaled.primary = {0, 0, 10, 8};
+  scaled.placed = {0, 0, 5, 4};
+  const auto narrow =
+      take(lower::PreprocFrameAdapter::checked_initial_preprocess_facts(cover, &scaled));
+  const auto* window = simaai::gst::tensor_buffer_preprocess_facts(narrow);
+  require(window && window->primary == std::array<std::int64_t, 4>{1, 0, 8, 8} &&
+              window->affine == std::array<double, 6>{1., 0., 1., 0., 1., 0.},
+          "unpadded Letterbox followed by Cover lost the source window");
   auto square = bind();
   check_packet(square, {10, 10, 1, 1});
   require(std::string_view(gst_structure_get_string(published, "preproc_resize_mode")) == "crop" &&
@@ -1652,6 +1685,17 @@ void crop_geometry_dynamic_cache() {
   gst_structure_remove_field(meta, "preproc_affine_m11");
   require(bool(adapter->bind(input, Storage{}, rejected, published)),
           "incomplete upstream provenance was silently accepted");
+  gst_structure_remove_fields(meta, "preproc_affine_m00", "preproc_affine_m01",
+                              "preproc_affine_m02", "preproc_affine_m10", "preproc_affine_m12",
+                              nullptr);
+  gst_structure_set(meta, "preproc_affine_scale_x", G_TYPE_DOUBLE, 2.0, "preproc_affine_scale_y",
+                    G_TYPE_DOUBLE, 2.0, "preproc_affine_offset_x", G_TYPE_DOUBLE, 3.0,
+                    "preproc_affine_offset_y", G_TYPE_DOUBLE, 5.0, nullptr);
+  bind();
+  require(integer(published, "preproc_original_width") == 80 &&
+              std::abs(value("preproc_affine_m02") - 7.8) < 1e-12 &&
+              std::abs(value("preproc_affine_m12") - 5.8) < 1e-12,
+          "Crop must compose scale/offset aliases exactly like the upstream matrix");
   // Canonical compact facts are the sole authority, including absent facts.
   // A second legacy authority must fail closed, never fill or override them.
   for (bool with_facts : {false, true}) {
@@ -1691,6 +1735,21 @@ void crop_geometry_dynamic_cache() {
                 "cold composition reused old producer mode/affine instead of current Crop");
       }
       auto invalid = upstream;
+      invalid.resize_mode = "stretch";
+      invalid.affine = {};
+      invalid.primary = {0, 0, 8, 4};
+      require(
+          std::holds_alternative<rt::Error>(
+              lower::PreprocFrameAdapter::checked_initial_preprocess_facts(cold_policy, &invalid)),
+          "partial source window without a mapping was mistaken for fresh input");
+      invalid.primary = upstream.primary;
+      invalid.resize_mode = "letterbox";
+      invalid.placed = {0, 0, 8, 2};
+      require(
+          std::holds_alternative<rt::Error>(
+              lower::PreprocFrameAdapter::checked_initial_preprocess_facts(cold_policy, &invalid)),
+          "upstream padding without a mapping was discarded");
+      invalid = upstream;
       invalid.roi_list = true;
       require(
           std::holds_alternative<rt::Error>(
@@ -1932,6 +1991,46 @@ void image_frontend_metadata_and_bounds() {
   probe::Binding bad;
   require(adapter->bind(input, Storage{}, bad, published).has_value(),
           "malformed upstream transform accepted");
+  gst_structure_remove_all_fields(meta);
+  gst_structure_set(meta, "preproc_original_width", G_TYPE_INT, 16, "preproc_original_height",
+                    G_TYPE_INT, 24, "preproc_resize_mode", G_TYPE_STRING, "stretch",
+                    "preproc_resized_width", G_TYPE_INT, 8, "preproc_resized_height", G_TYPE_INT, 8,
+                    nullptr);
+  probe::Binding stretched;
+  tr::TensorBufferPreprocessFactsOwner upstream;
+  okay(adapter->bind(input, Storage{}, stretched, published, false, &upstream));
+  const auto* facts = tr::tensor_buffer_preprocess_facts(upstream);
+  require(facts && facts->original_width == 16 && facts->original_height == 24 &&
+              facts->affine == std::array<double, 6>{2., 0., 0., 0., 3., 0.},
+          "dimensions-only Stretch was silently reset at Normalization");
+  gst_structure_set(meta, "preproc_resize_mode", G_TYPE_STRING, "letterbox",
+                    "preproc_original_height", G_TYPE_INT, 16, nullptr);
+  gst_structure_set(meta, "preproc_scaled_width", G_TYPE_INT, 8, "preproc_scaled_height",
+                    G_TYPE_INT, 4, nullptr);
+  probe::Binding ambiguous;
+  require(bool(adapter->bind(input, Storage{}, ambiguous, published, false, &upstream)),
+          "missing Letterbox padding was silently treated as Stretch");
+  gst_structure_remove_fields(meta, "preproc_scaled_width", "preproc_scaled_height", nullptr);
+  gst_structure_set(meta, "preproc_original_height", G_TYPE_INT, 8, nullptr);
+  probe::Binding canvas;
+  require(bool(adapter->bind(input, Storage{}, canvas, published, false, &upstream)),
+          "Letterbox canvas dimensions were mistaken for unpadded content");
+  gst_structure_set(meta, "preproc_original_height", G_TYPE_INT, 16, nullptr);
+  probe::Binding unpadded;
+  okay(adapter->bind(input, Storage{}, unpadded, published, false, &upstream));
+  facts = tr::tensor_buffer_preprocess_facts(upstream);
+  require(facts && facts->original_width == 16 && facts->original_height == 16 &&
+              facts->affine == std::array<double, 6>{2., 0., 0., 0., 2., 0.},
+          "unpadded Letterbox was silently reset at Normalization");
+  gst_structure_set(meta, "preproc_resize_mode", G_TYPE_STRING, "crop", "preproc_affine_scale_x",
+                    G_TYPE_DOUBLE, 1., "preproc_affine_scale_y", G_TYPE_DOUBLE, 1.,
+                    "preproc_affine_offset_x", G_TYPE_DOUBLE, 4., "preproc_affine_offset_y",
+                    G_TYPE_DOUBLE, 8., nullptr);
+  probe::Binding cropped;
+  okay(adapter->bind(input, Storage{}, cropped, published, false, &upstream));
+  facts = tr::tensor_buffer_preprocess_facts(upstream);
+  require(facts && !facts->has_roi && facts->primary == std::array<std::int64_t, 4>{4, 8, 8, 8},
+          "a known crop transform was described as whole-image content");
   gst_structure_free(published);
   gst_buffer_unref(input);
 }
@@ -2008,7 +2107,11 @@ void image_frontend_input_rejections() {
                     0, "preproc_roi_y", G_TYPE_INT, 0, "preproc_roi_width", G_TYPE_INT, 8,
                     "preproc_roi_height", G_TYPE_INT, 8, nullptr);
   rejects_binding("input.preprocess");
-  gst_structure_remove_field(meta, "preproc_roi_enable");
+  gst_structure_set(meta, "preproc_roi_enable", G_TYPE_BOOLEAN, FALSE, "preproc_original_width",
+                    G_TYPE_INT, 16, "preproc_original_height", G_TYPE_INT, 8, nullptr);
+  rejects_binding("input.preprocess");
+  gst_structure_remove_fields(meta, "preproc_roi_enable", "preproc_original_width",
+                              "preproc_original_height", nullptr);
   probe::Binding valid;
   okay(adapter->bind(input.get(), Storage{}, valid, published.get()));
   std::cout << "Image frontend explicit color, interlace and ROI rejection PASS\n";

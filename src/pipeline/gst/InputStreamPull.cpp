@@ -1161,14 +1161,13 @@ static std::optional<Sample> bundle_from_sample_meta(GstSample* sample, const ch
       continue;
     }
 
-    GstSample* field_sample = gst_sample_new(field_buf, field_caps, nullptr, nullptr);
+    g_autoptr(GstSample) field_sample = gst_sample_new(field_buf, field_caps, nullptr, nullptr);
     gst_caps_unref(field_caps);
     if (!field_sample)
       continue;
 
     Sample field_out = output_from_sample_stream_inner(field_sample, where, copy_output, false,
                                                        preserve_framework_output);
-    gst_sample_unref(field_sample);
 
     if (field_name && *field_name) {
       field_out.stream_label = field_name;
@@ -2062,7 +2061,11 @@ Sample InputStream::pull(int timeout_ms) {
     }
     throw std::runtime_error("InputStream::pull: timeout waiting for output");
   }
-  GstSample* sample = sample_opt.value();
+  // Metadata validation can fail while decoding. Release the output loan
+  // on that path too, before the next pull.
+  std::unique_ptr<GstSample, decltype(&gst_sample_unref)> pulled(sample_opt.value(),
+                                                                 gst_sample_unref);
+  GstSample* sample = pulled.get();
   const std::int64_t inflight = state_->inflight.load(std::memory_order_relaxed);
   if (inflight > 0) {
     state_->inflight.fetch_sub(1, std::memory_order_relaxed);
@@ -2171,7 +2174,7 @@ Sample InputStream::pull(int timeout_ms) {
                  buf ? static_cast<void*>(buf->pool) : nullptr, buf_writable ? "true" : "false");
   }
 
-  gst_sample_unref(sample);
+  pulled.reset();
   if (decode_profile_enabled) {
     log_inputstream_decode_profile(decode_profile);
   }

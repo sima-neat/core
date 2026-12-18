@@ -1783,7 +1783,8 @@ NB_MODULE(_pyneat_core, m) {
   nb::class_<simaai::neat::PreprocessRuntimeMeta>(
       m, "PreprocessRuntimeMeta",
       "Per-tensor preprocess metadata: resize/letterbox geometry, transform flags, "
-      "and ROI-list breadcrumbs.")
+      "and ROI-list breadcrumbs. All-zero affine fields mean absent; set affine_m00 and affine_m11 "
+      "to one for identity.")
       .def(nb::init<>())
       .def_rw("original_width", &simaai::neat::PreprocessRuntimeMeta::original_width)
       .def_rw("original_height", &simaai::neat::PreprocessRuntimeMeta::original_height)
@@ -1802,6 +1803,9 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("normalize", &simaai::neat::PreprocessRuntimeMeta::normalize)
       .def_rw("quantize", &simaai::neat::PreprocessRuntimeMeta::quantize)
       .def_rw("tessellate", &simaai::neat::PreprocessRuntimeMeta::tessellate)
+      .def_rw(
+          "source_rect", &simaai::neat::PreprocessRuntimeMeta::source_rect,
+          "Observed source window (x, y, width, height), not a crop request. Zeros mean absent.")
       .def_rw("affine_m00", &simaai::neat::PreprocessRuntimeMeta::affine_m00)
       .def_rw("affine_m01", &simaai::neat::PreprocessRuntimeMeta::affine_m01)
       .def_rw("affine_m02", &simaai::neat::PreprocessRuntimeMeta::affine_m02)

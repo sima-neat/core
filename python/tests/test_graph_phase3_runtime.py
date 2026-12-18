@@ -302,6 +302,58 @@ def _rgb_tensor(width, height):
                                     image_format=pyneat.PixelFormat.RGB)
 
 
+@pytest.mark.parametrize("pad_first", [False, True])
+def test_source_coordinates_survive_crop_resize_and_normalization(tmp_path, pad_first):
+    _require_phase3_runtime()
+    graph = pyneat.Graph("source_coordinates")
+    graph.add(pyneat.nodes.input("in"))
+    cover, contain = pyneat.ResizeFit.Cover, pyneat.ResizeFit.Contain
+    if pad_first:
+        # The crop includes padding above and below the actual image.
+        steps = [(640, 640, contain), (320, 640, cover)]
+        source_rect = (160, 0, 320, 480)
+    else:
+        steps = [(480, 480, cover), (320, 256, contain)]
+        source_rect = (80, 0, 480, 480)
+    for width, height, fit in steps:
+        resize = pyneat.ResizeOptions()
+        resize.width, resize.height, resize.fit = width, height, fit
+        graph.add(pyneat.nodes.resize(resize))
+    norm = pyneat.NormalizationOptions()
+    norm.mean = norm.stddev = [0.5] * 3
+    graph.add(pyneat.nodes.normalization(norm))
+    graph.add(pyneat.nodes.output())
+    image = _rgb_tensor(640, 480)
+    run = graph.build([image])
+    try:
+        output, = run.run([image], timeout_ms=10000)
+    finally:
+        run.close()
+
+    def check(output):
+        facts = output.semantic.preprocess
+        assert (facts.original_width, facts.original_height) == (640, 480)
+        assert tuple(facts.source_rect) == source_rect
+        # The center of the padded canvas is the center of the supplied image.
+        assert facts.affine_m00 * 160 + facts.affine_m02 == pytest.approx(320)
+        assert facts.affine_m11 * (steps[-1][1] / 2) + facts.affine_m12 == pytest.approx(240)
+
+    check(output)
+    # A saved downstream graph carries the current input's facts, not a
+    # transform serialized from the frame used to prepare a runner.
+    downstream = pyneat.Graph("keep_coordinates")
+    downstream.add(pyneat.nodes.input("in"))
+    downstream.add(pyneat.nodes.output())
+    path = str(tmp_path / "keep_coordinates.neat.json")
+    downstream.save(path)
+    run = pyneat.Graph.load(path).build([output])
+    try:
+        forwarded, = run.run([output], timeout_ms=10000)
+        check(forwarded)
+    finally:
+        run.close()
+
+
 def _resize_capacity_run(input_max, resize_max):
     resize = pyneat.ResizeOptions()
     resize.width, resize.height = 32, 24

@@ -3418,16 +3418,49 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
     }
 
     if (sample_has_tensor_list(bundle) && !bundle.tensors.empty()) {
+      const Tensor* first = nullptr;
+      PreprocessHeads heads;
+      std::optional<PreprocessRuntimeMeta> joined;
+      const char* failure = nullptr;
       for (const Tensor& t : bundle.tensors) {
-        if (t.semantic.preprocess.has_value()) {
-          if (!has_simaai_preprocess_meta(sample_buf)) {
-            (void)write_simaai_preprocess_meta(sample_buf, *t.semantic.preprocess);
-          }
-          if (t.semantic.preprocess->has_axis_perm()) {
-            (void)merge_simaai_preprocess_axis_perm(sample_buf, t.semantic.preprocess->axis_perm);
-          }
+        if (!t.semantic.preprocess)
+          continue;
+        if (!first) {
+          first = &t;
+          continue;
+        }
+        // One tensor-set header describes all outputs of a single stage.
+        // Do not combine distinct images or ROI slots in a multi-input bundle.
+        if (first->route.stage_key.empty() || first->route.stage_key != t.route.stage_key ||
+            first->semantic.image || t.semantic.image)
+          continue;
+        if (first->semantic.preprocess->has_roi_list() != t.semantic.preprocess->has_roi_list()) {
+          failure = "tensor heads disagree on ROI selection";
           break;
         }
+        if (t.semantic.preprocess->has_roi_list())
+          continue;
+        if (!joined)
+          failure = heads.collect(joined, *first->semantic.preprocess);
+        if (!failure)
+          failure = heads.collect(joined, *t.semantic.preprocess);
+        if (failure)
+          break;
+      }
+      if (!failure && ((heads.partial && heads.missing) || !heads.consistent(false)))
+        failure = "a partial frame needs matching geometry on all tensor heads";
+      if (first && !failure) {
+        const auto& meta = joined ? *joined : *first->semantic.preprocess;
+        if ((joined || !has_simaai_preprocess_meta(sample_buf)) &&
+            !write_simaai_preprocess_meta(sample_buf, meta))
+          failure = "could not publish tensor-set preprocess geometry";
+        if (!failure && meta.has_axis_perm())
+          (void)merge_simaai_preprocess_axis_perm(sample_buf, meta.axis_perm);
+      }
+      if (failure) {
+        if (err)
+          *err = failure;
+        return {};
       }
     }
 

@@ -402,6 +402,8 @@ void InputStream::start(std::function<void(Sample)> on_output,
         std::chrono::steady_clock::time_point t_decode_start{};
         if (timings)
           t_decode_start = std::chrono::steady_clock::now();
+        // Release the queue's reference even if output metadata is malformed.
+        std::unique_ptr<GstSample, decltype(&gst_sample_unref)> pulled(sample, gst_sample_unref);
         Sample out = decode_sample_from_inputstream_state(*st, sample, "InputStream::start");
         if (pipeline_or_graph_debug_enabled()) {
           const char* kind = "Unknown";
@@ -452,7 +454,7 @@ void InputStream::start(std::function<void(Sample)> on_output,
           std::fprintf(stderr, "[INPUTSTREAM] before sample_unref buffer=%p refcnt=%u pool=%p\n",
                        static_cast<void*>(buf), before,
                        buf ? static_cast<void*>(buf->pool) : nullptr);
-          gst_sample_unref(sample);
+          pulled.reset();
           if (buf_ref) {
             const guint after = GST_MINI_OBJECT_REFCOUNT_VALUE(buf_ref);
             std::fprintf(stderr, "[INPUTSTREAM] after sample_unref buffer=%p refcnt=%u pool=%p\n",
@@ -461,7 +463,7 @@ void InputStream::start(std::function<void(Sample)> on_output,
             gst_buffer_unref(buf_ref);
           }
         } else {
-          gst_sample_unref(sample);
+          pulled.reset();
         }
         if (st->stop_requested.load()) {
           break;

@@ -352,11 +352,16 @@ RUN_TEST(
 
       const auto frame_policy = pipeline_internal::StageInputCacheGeometryPolicy::FramePassthrough;
       const auto frame_key = identity(geometry, frame_policy);
+      Sample window = geometry;
+      window.tensors[0].semantic.preprocess->source_rect = {0, 0, 320, 320};
+      require(identity(window) != identity(geometry) && identity(window, frame_policy) == frame_key,
+              "only geometry-sensitive cache keys must distinguish source windows");
       for (int x = 0; x < 64; ++x) {
         Sample moving = geometry;
         auto& meta = *moving.tensors[0].semantic.preprocess;
         meta.roi_list_enabled = true;
         meta.rois = {{0, x, 0, 320, 320}};
+        meta.affine_m00 = meta.affine_m11 = meta.affine_scale_x = meta.affine_scale_y = 1.;
         meta.affine_m02 = meta.affine_offset_x = x;
         PreprocessAffine affine;
         affine.m02 = x;
@@ -567,7 +572,9 @@ RUN_TEST(
       auto* holder_buffer = gst_sample_get_buffer(holder_sample);
       PreprocessRuntimeMeta holder_meta;
       holder_meta.original_width = holder_meta.original_height = 640;
-      holder_meta.affine_m02 = 17;
+      holder_meta.affine_m00 = holder_meta.affine_m11 = 1.;
+      holder_meta.affine_scale_x = holder_meta.affine_scale_y = 1.;
+      holder_meta.affine_m02 = holder_meta.affine_offset_x = 17;
       require(simaai::neat::write_simaai_preprocess_meta(holder_buffer, holder_meta),
               "could not author holder-side frame geometry");
       require(identity(holder_geometry) != before_geometry &&

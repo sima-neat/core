@@ -312,6 +312,11 @@ bool write_preprocess_roi_list_fields_local(GstStructure* s, const PreprocessRun
   const bool has_roi_list = meta.has_roi_list();
   if (!has_roi_list) {
     gst_structure_remove_preprocess_roi_fields_local(s);
+    const auto& r = meta.source_rect;
+    if (r != std::array<int, 4>{})
+      gst_structure_set(s, "preproc_roi_enable", G_TYPE_BOOLEAN, FALSE, "preproc_roi_x", G_TYPE_INT,
+                        r[0], "preproc_roi_y", G_TYPE_INT, r[1], "preproc_roi_width", G_TYPE_INT,
+                        r[2], "preproc_roi_height", G_TYPE_INT, r[3], nullptr);
     return true;
   }
   if (validate_preprocess_roi_list_local(meta).has_value()) {
@@ -475,21 +480,18 @@ bool gst_structure_read_preprocess_roi_list_fields_local(const GstStructure* s,
 
 bool gst_structure_read_legacy_preprocess_roi_fields_local(const GstStructure* s,
                                                            PreprocessRuntimeMeta* meta) {
-  if (!s || !meta || !gst_structure_has_field(s, "preproc_roi_enable")) {
-    return true;
-  }
   gboolean enabled = FALSE;
-  if (gst_structure_get_boolean(s, "preproc_roi_enable", &enabled) != TRUE || enabled == FALSE) {
+  if (gst_structure_has_field(s, "preproc_roi_enable") &&
+      !gst_structure_get_boolean(s, "preproc_roi_enable", &enabled))
+    return false;
+  std::array<int, 4> rect{};
+  if (!read_preprocess_source_rect(s, rect))
+    return false;
+  if (!enabled) {
+    meta->source_rect = rect;
     return true;
   }
-
-  PreprocessRoi roi;
-  if (!gst_structure_get_int(s, "preproc_roi_x", &roi.x) ||
-      !gst_structure_get_int(s, "preproc_roi_y", &roi.y) ||
-      !gst_structure_get_int(s, "preproc_roi_width", &roi.width) ||
-      !gst_structure_get_int(s, "preproc_roi_height", &roi.height)) {
-    return false;
-  }
+  PreprocessRoi roi{0, rect[0], rect[1], rect[2], rect[3]};
   (void)gst_structure_get_int(s, "preproc_roi_batch_index", &roi.batch_index);
   meta->roi_list_enabled = true;
   meta->rois = {roi};
@@ -3099,6 +3101,56 @@ void restore_sample_timing_from_gst_buffer(GstBuffer* buffer, Sample* out) {
   }
 }
 
+namespace {
+// An unused encoding is zero-filled, not an implicit identity. Never combine
+// coefficients from different encodings to repair a partial transform.
+const char* normalize_affine(const std::array<double, 6>& coefficients,
+                             const std::array<double, 4>& alias,
+                             std::optional<std::array<double, 6>>& matrix) {
+  matrix.reset();
+  if (coefficients != std::array<double, 6>{})
+    matrix = coefficients;
+  if (alias != std::array<double, 4>{}) {
+    const std::array<double, 6> expanded{alias[0], 0., alias[2], 0., alias[1], alias[3]};
+    if (matrix && *matrix != expanded)
+      return "preprocess affine matrix and aliases disagree";
+    matrix = expanded;
+  }
+  if (matrix &&
+      (!std::all_of(matrix->begin(), matrix->end(), [](double v) { return std::isfinite(v); }) ||
+       (*matrix)[0] <= 0 || (*matrix)[4] <= 0 || (*matrix)[1] != 0 || (*matrix)[3] != 0))
+    return "preprocess affine requires finite positive axis-aligned scales without shear";
+  return nullptr;
+}
+} // namespace
+
+bool read_preprocess_source_rect(const GstStructure* fields, std::array<int, 4>& rect) {
+  constexpr std::array names{"preproc_roi_x", "preproc_roi_y", "preproc_roi_width",
+                             "preproc_roi_height"};
+  int count = 0;
+  rect = {};
+  for (size_t i = 0; i < names.size(); ++i) {
+    const auto* value = gst_structure_get_value(fields, names[i]);
+    if (!value)
+      continue;
+    if (!G_VALUE_HOLDS_INT(value))
+      return false;
+    rect[i] = g_value_get_int(value);
+    ++count;
+  }
+  return count == 0 ||
+         (count == 4 && (rect == std::array<int, 4>{} || (rect[2] > 0 && rect[3] > 0)));
+}
+
+const char* read_preprocess_affine(const PreprocessRuntimeMeta& meta,
+                                   std::optional<std::array<double, 6>>& matrix) {
+  return normalize_affine(
+      {meta.affine_m00, meta.affine_m01, meta.affine_m02, meta.affine_m10, meta.affine_m11,
+       meta.affine_m12},
+      {meta.affine_scale_x, meta.affine_scale_y, meta.affine_offset_x, meta.affine_offset_y},
+      matrix);
+}
+
 bool write_simaai_preprocess_meta(GstBuffer* buffer, const PreprocessRuntimeMeta& meta) {
 #if SIMA_HAS_SIMAAI_POOL
   const bool trace = pipeline_internal::preproc_meta_trace_enabled();
@@ -3117,6 +3169,13 @@ bool write_simaai_preprocess_meta(GstBuffer* buffer, const PreprocessRuntimeMeta
     }
     return false;
   }
+  std::optional<std::array<double, 6>> matrix;
+  if (meta.source_rect != std::array<int, 4>{} &&
+      (meta.has_roi_list() || meta.source_rect[2] <= 0 || meta.source_rect[3] <= 0))
+    return false;
+  if (read_preprocess_affine(meta, matrix))
+    return false;
+  const auto affine = matrix.value_or(std::array<double, 6>{});
   GstStructure* s = sima_meta_structure_for_legacy_write(buffer);
   if (!s) {
     if (trace) {
@@ -3142,14 +3201,13 @@ bool write_simaai_preprocess_meta(GstBuffer* buffer, const PreprocessRuntimeMeta
       "preproc_color_in", G_TYPE_STRING, meta.color_in.c_str(), "preproc_color_out", G_TYPE_STRING,
       meta.color_out.c_str(), "preproc_normalize", G_TYPE_BOOLEAN, meta.normalize,
       "preproc_quantize", G_TYPE_BOOLEAN, meta.quantize, "preproc_tessellate", G_TYPE_BOOLEAN,
-      meta.tessellate, "preproc_affine_m00", G_TYPE_DOUBLE, meta.affine_m00, "preproc_affine_m01",
-      G_TYPE_DOUBLE, meta.affine_m01, "preproc_affine_m02", G_TYPE_DOUBLE, meta.affine_m02,
-      "preproc_affine_m10", G_TYPE_DOUBLE, meta.affine_m10, "preproc_affine_m11", G_TYPE_DOUBLE,
-      meta.affine_m11, "preproc_affine_m12", G_TYPE_DOUBLE, meta.affine_m12,
-      "preproc_affine_scale_x", G_TYPE_DOUBLE, meta.affine_scale_x, "preproc_affine_scale_y",
-      G_TYPE_DOUBLE, meta.affine_scale_y, "preproc_affine_offset_x", G_TYPE_DOUBLE,
-      meta.affine_offset_x, "preproc_affine_offset_y", G_TYPE_DOUBLE, meta.affine_offset_y,
-      nullptr);
+      meta.tessellate, "preproc_affine_m00", G_TYPE_DOUBLE, affine[0], "preproc_affine_m01",
+      G_TYPE_DOUBLE, affine[1], "preproc_affine_m02", G_TYPE_DOUBLE, affine[2],
+      "preproc_affine_m10", G_TYPE_DOUBLE, affine[3], "preproc_affine_m11", G_TYPE_DOUBLE,
+      affine[4], "preproc_affine_m12", G_TYPE_DOUBLE, affine[5], "preproc_affine_scale_x",
+      G_TYPE_DOUBLE, affine[0], "preproc_affine_scale_y", G_TYPE_DOUBLE, affine[4],
+      "preproc_affine_offset_x", G_TYPE_DOUBLE, affine[2], "preproc_affine_offset_y", G_TYPE_DOUBLE,
+      affine[5], nullptr);
   if (!gst_structure_set_int_vector_field_local(s, "preproc_axis_perm", meta.axis_perm)) {
     if (trace) {
       std::fprintf(stderr, "[PREPROC_META_TRACE] write failed: axis_perm vector write failed\n");
@@ -3257,6 +3315,8 @@ preprocess_from_compact_facts(const simaai::gst::TensorBufferPreprocessFacts& fa
     meta.roi_capacity = meta.roi_valid_count = meta.roi_input_count = 1;
     meta.roi_input_batch_size = integer(facts.source_index + 1);
   }
+  if (!facts.roi_list && !facts.has_roi)
+    std::transform(facts.primary.begin(), facts.primary.end(), meta.source_rect.begin(), integer);
   if (facts.roi_list || facts.has_roi) {
     meta.roi_source_width = meta.original_width;
     meta.roi_source_height = meta.original_height;
@@ -3264,6 +3324,58 @@ preprocess_from_compact_facts(const simaai::gst::TensorBufferPreprocessFacts& fa
       throw std::runtime_error("compact preprocess ROI facts: " + *error);
   }
   return meta;
+}
+} // namespace
+
+const char* read_preprocess_affine(const GstStructure* fields,
+                                   std::optional<std::array<double, 6>>& matrix) {
+  constexpr std::array affine_matrix_names{"preproc_affine_m00", "preproc_affine_m01",
+                                           "preproc_affine_m02", "preproc_affine_m10",
+                                           "preproc_affine_m11", "preproc_affine_m12"};
+  constexpr std::array affine_alias_names{"preproc_affine_scale_x", "preproc_affine_scale_y",
+                                          "preproc_affine_offset_x", "preproc_affine_offset_y"};
+  // Some producers only provide scale and offset. Read each field once and
+  // accept either complete encoding, never a mixture of values and defaults.
+  const auto read = [&](const auto& names, auto& values, bool& present) {
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < names.size(); ++i) {
+      const auto* field = gst_structure_get_value(fields, names[i]);
+      if (!field)
+        continue;
+      if (!G_VALUE_HOLDS_DOUBLE(field))
+        return false;
+      values[i] = g_value_get_double(field);
+      ++count;
+    }
+    present = count != 0;
+    return !present || count == names.size();
+  };
+
+  matrix.reset();
+  std::array<double, 6> coefficients{};
+  std::array<double, 4> alias{};
+  bool has_matrix = false, has_alias = false;
+  if (!read(affine_matrix_names, coefficients, has_matrix))
+    return "preprocess affine matrix is partial or has invalid field types";
+  if (!read(affine_alias_names, alias, has_alias))
+    return "preprocess affine aliases are partial or have invalid field types";
+  return normalize_affine(coefficients, alias, matrix);
+}
+
+namespace {
+// A malformed affine is still present. Never hide it by attaching a template.
+bool has_frame_geometry(const GstStructure* fields) {
+  if (!fields)
+    return false;
+  if (gst_structure_has_field(fields, "preproc_original_width") ||
+      gst_structure_has_field(fields, "preproc_original_height"))
+    return true;
+  for (int i = 0; i < gst_structure_n_fields(fields); ++i) {
+    const std::string_view field = gst_structure_nth_field_name(fields, i);
+    if (field.starts_with("preproc_affine_"))
+      return true;
+  }
+  return false;
 }
 } // namespace
 
@@ -3282,17 +3394,14 @@ std::optional<PreprocessRuntimeMeta> read_simaai_preprocess_meta(GstBuffer* buff
   }
   GstCustomMeta* custom = sima_meta_find(buffer);
   GstStructure* s = custom ? gst_custom_meta_get_structure(custom) : nullptr;
-  if (!s)
+  if (!has_frame_geometry(s))
     return std::nullopt;
 
   PreprocessRuntimeMeta meta;
   if (!gst_structure_get_int(s, "preproc_original_width", &meta.original_width) ||
-      !gst_structure_get_int(s, "preproc_original_height", &meta.original_height)) {
-    return std::nullopt;
-  }
-  if (meta.original_width <= 0 || meta.original_height <= 0) {
-    return std::nullopt;
-  }
+      !gst_structure_get_int(s, "preproc_original_height", &meta.original_height) ||
+      meta.original_width <= 0 || meta.original_height <= 0)
+    throw std::runtime_error("preprocess geometry requires positive original dimensions");
 
   gst_structure_get_int(s, "preproc_resized_width", &meta.resized_width);
   gst_structure_get_int(s, "preproc_resized_height", &meta.resized_height);
@@ -3338,22 +3447,24 @@ std::optional<PreprocessRuntimeMeta> read_simaai_preprocess_meta(GstBuffer* buff
     meta.tessellate = tessellate == TRUE;
   }
 
-  gst_structure_get_double(s, "preproc_affine_m00", &meta.affine_m00);
-  gst_structure_get_double(s, "preproc_affine_m01", &meta.affine_m01);
-  gst_structure_get_double(s, "preproc_affine_m02", &meta.affine_m02);
-  gst_structure_get_double(s, "preproc_affine_m10", &meta.affine_m10);
-  gst_structure_get_double(s, "preproc_affine_m11", &meta.affine_m11);
-  gst_structure_get_double(s, "preproc_affine_m12", &meta.affine_m12);
-  gst_structure_get_double(s, "preproc_affine_scale_x", &meta.affine_scale_x);
-  gst_structure_get_double(s, "preproc_affine_scale_y", &meta.affine_scale_y);
-  gst_structure_get_double(s, "preproc_affine_offset_x", &meta.affine_offset_x);
-  gst_structure_get_double(s, "preproc_affine_offset_y", &meta.affine_offset_y);
+  std::optional<std::array<double, 6>> matrix;
+  if (const char* error = read_preprocess_affine(s, matrix))
+    throw std::runtime_error(error);
+  if (matrix) {
+    meta.affine_m00 = meta.affine_scale_x = (*matrix)[0];
+    meta.affine_m01 = (*matrix)[1];
+    meta.affine_m02 = meta.affine_offset_x = (*matrix)[2];
+    meta.affine_m10 = (*matrix)[3];
+    meta.affine_m11 = meta.affine_scale_y = (*matrix)[4];
+    meta.affine_m12 = meta.affine_offset_y = (*matrix)[5];
+  }
   if (gst_structure_has_preprocess_roi_list_fields_local(s)) {
     if (!gst_structure_read_preprocess_roi_list_fields_local(s, &meta)) {
-      return std::nullopt;
+      throw std::runtime_error("invalid preprocess ROI list");
     }
-  } else if (!gst_structure_read_legacy_preprocess_roi_fields_local(s, &meta)) {
-    return std::nullopt;
+  }
+  if (!meta.roi_list_enabled && !gst_structure_read_legacy_preprocess_roi_fields_local(s, &meta)) {
+    throw std::runtime_error("invalid preprocess source rectangle");
   }
   return meta;
 #else
@@ -3363,7 +3474,126 @@ std::optional<PreprocessRuntimeMeta> read_simaai_preprocess_meta(GstBuffer* buff
 }
 
 bool has_simaai_preprocess_meta(GstBuffer* buffer) {
-  return read_simaai_preprocess_meta(buffer).has_value();
+#if SIMA_HAS_SIMAAI_POOL
+  if (!buffer)
+    return false;
+  std::string error;
+  if (const auto* frame = simaai::gst::tensor_buffer_frame_metadata(buffer, &error))
+    return simaai::gst::tensor_buffer_preprocess_facts(frame->preprocess) != nullptr;
+  if (!error.empty())
+    return true;
+  auto* custom = sima_meta_find(buffer);
+  const auto* fields = custom ? gst_custom_meta_get_structure(custom) : nullptr;
+  return has_frame_geometry(fields);
+#else
+  (void)buffer;
+  return false;
+#endif
+}
+
+bool preprocess_affine_covers_image(const std::array<double, 6>& a, int original_width,
+                                    int original_height, const std::array<std::int64_t, 4>& placed,
+                                    double tolerance) {
+  if (!std::all_of(a.begin(), a.end(), [](double value) { return std::isfinite(value); }) ||
+      a[1] != 0. || a[3] != 0. || a[0] <= 0. || a[4] <= 0. || placed[2] < 1 || placed[3] < 1)
+    return false;
+  // Where an original image edge lands on the canvas, against the placed rectangle's edge.
+  const auto lands = [tolerance](double scale, double offset, double edge, std::int64_t expected) {
+    return std::abs((edge - offset) / scale - double(expected)) <= tolerance + 1e-6;
+  };
+  return lands(a[0], a[2], 0., placed[0]) &&
+         lands(a[0], a[2], original_width, placed[0] + placed[2]) &&
+         lands(a[4], a[5], 0., placed[1]) &&
+         lands(a[4], a[5], original_height, placed[1] + placed[3]);
+}
+bool PreprocessHeads::add(int w, int h, const std::array<std::int64_t, 4>& placement,
+                          const std::optional<std::array<double, 6>>& affine, bool is_partial) {
+  if (width && (width != w || height != h))
+    return false;
+  width = w;
+  height = h;
+  if (placement[2] > 0 && placement[3] > 0) {
+    if (placed[2] && placed != placement)
+      return false;
+    placed = placement;
+  }
+  if (matrix && affine && matrix != affine)
+    return false;
+  if (affine)
+    matrix = affine;
+  else
+    missing = true;
+  partial |= is_partial;
+  return true;
+}
+
+bool PreprocessHeads::consistent(bool requires_affine) const {
+  if (!missing || !matrix)
+    return true;
+  // Placement and affine can come from different heads. Check coverage only
+  // after merging, so no permutation of three or more heads hides a crop.
+  return !requires_affine && !partial &&
+         (!placed[2] || preprocess_affine_covers_image(*matrix, width, height, placed, 1.5));
+}
+
+const char* PreprocessHeads::collect(std::optional<PreprocessRuntimeMeta>& merged,
+                                     const PreprocessRuntimeMeta& head) {
+  std::optional<std::array<double, 6>> mapping;
+  if (const char* error = read_preprocess_affine(head, mapping))
+    return error;
+  const bool window =
+      head.source_rect != std::array<int, 4>{} &&
+      head.source_rect != std::array<int, 4>{0, 0, head.original_width, head.original_height};
+  const bool off_center = head.resize_mode == "letterbox" &&
+                          (std::abs(std::int64_t(head.pad_left) - head.pad_right) > 1 ||
+                           std::abs(std::int64_t(head.pad_top) - head.pad_bottom) > 1);
+  const bool had_mapping = matrix.has_value();
+  if (!add(head.original_width, head.original_height,
+           {head.pad_left, head.pad_top,
+            head.scaled_width > 0 ? head.scaled_width : head.resized_width,
+            head.scaled_height > 0 ? head.scaled_height : head.resized_height},
+           mapping, window || head.has_roi_list() || head.resize_mode == "crop" || off_center))
+    return "tensor heads disagree on preprocess geometry";
+  if (!merged) {
+    merged = head;
+    return nullptr;
+  }
+  auto& image = *merged;
+  if (!image.resize_mode.empty() && !head.resize_mode.empty() &&
+      image.resize_mode != head.resize_mode)
+    return "tensor heads disagree on resize mode";
+  if (!had_mapping && mapping) {
+    image.affine_m00 = image.affine_scale_x = (*mapping)[0];
+    image.affine_m02 = image.affine_offset_x = (*mapping)[2];
+    image.affine_m11 = image.affine_scale_y = (*mapping)[4];
+    image.affine_m12 = image.affine_offset_y = (*mapping)[5];
+  }
+  if (image.resize_mode.empty())
+    image.resize_mode = head.resize_mode;
+  if (image.source_rect == std::array<int, 4>{})
+    image.source_rect = head.source_rect;
+  if (head.source_rect != std::array<int, 4>{} && image.source_rect != head.source_rect)
+    return "tensor heads disagree on source rectangle";
+  if (!image.scaled_width && !image.resized_width) {
+    image.resized_width = head.resized_width;
+    image.resized_height = head.resized_height;
+    image.scaled_width = head.scaled_width;
+    image.scaled_height = head.scaled_height;
+  }
+  // A head may publish padding without scaled dimensions. Do not let an
+  // otherwise empty head clear that evidence when packing the tensor set.
+  const auto padding = [](const PreprocessRuntimeMeta& m) {
+    return std::array{m.pad_left, m.pad_top, m.pad_right, m.pad_bottom};
+  };
+  if (padding(head) != std::array<int, 4>{}) {
+    if (padding(image) != std::array<int, 4>{} && padding(image) != padding(head))
+      return "tensor heads disagree on padding";
+    image.pad_left = head.pad_left;
+    image.pad_top = head.pad_top;
+    image.pad_right = head.pad_right;
+    image.pad_bottom = head.pad_bottom;
+  }
+  return nullptr;
 }
 
 bool copy_simaai_preprocess_meta(GstBuffer* dst, GstBuffer* src, std::string* err) {
@@ -3373,7 +3603,14 @@ bool copy_simaai_preprocess_meta(GstBuffer* dst, GstBuffer* src, std::string* er
       *err = "copy preprocess metadata: missing source/destination buffer";
     return false;
   }
-  const auto meta = read_simaai_preprocess_meta(src);
+  std::optional<PreprocessRuntimeMeta> meta;
+  try {
+    meta = read_simaai_preprocess_meta(src);
+  } catch (const std::runtime_error& error) {
+    if (err)
+      *err = error.what();
+    return false;
+  }
   if (!meta.has_value()) {
     if (err)
       *err = "copy preprocess metadata: source buffer has no valid preprocess metadata";
@@ -3437,13 +3674,6 @@ validate_simaai_preprocess_meta_required_fields(GstBuffer* buffer,
     }
     return std::nullopt;
   };
-  auto require_double = [&](const char* field) -> std::optional<std::string> {
-    double value = 0.0;
-    if (!gst_structure_get_double(s, field, &value)) {
-      return std::string("missing or invalid double preprocess metadata field '") + field + "'";
-    }
-    return std::nullopt;
-  };
   auto require_string = [&](const char* field) -> std::optional<std::string> {
     const char* value = gst_structure_get_string(s, field);
     if (!value) {
@@ -3470,7 +3700,19 @@ validate_simaai_preprocess_meta_required_fields(GstBuffer* buffer,
     return std::nullopt;
   };
 
+  bool affine_checked = false;
   for (const auto& field : required_fields) {
+    if (field.starts_with("preproc_affine_")) {
+      if (!affine_checked) {
+        std::optional<std::array<double, 6>> matrix;
+        if (const char* error = read_preprocess_affine(s, matrix))
+          return error;
+        if (!matrix)
+          return "missing required preprocess affine";
+        affine_checked = true;
+      }
+      continue;
+    }
     if (field.empty())
       continue;
     if (!gst_structure_has_field(s, field.c_str())) {
@@ -3493,12 +3735,6 @@ validate_simaai_preprocess_meta_required_fields(GstBuffer* buffer,
     } else if (field == "preproc_normalize" || field == "preproc_quantize" ||
                field == "preproc_tessellate") {
       err = require_bool(field.c_str());
-    } else if (field == "preproc_affine_m00" || field == "preproc_affine_m01" ||
-               field == "preproc_affine_m02" || field == "preproc_affine_m10" ||
-               field == "preproc_affine_m11" || field == "preproc_affine_m12" ||
-               field == "preproc_affine_scale_x" || field == "preproc_affine_scale_y" ||
-               field == "preproc_affine_offset_x" || field == "preproc_affine_offset_y") {
-      err = require_double(field.c_str());
     } else if (field == "preproc_roi_list_enable" || field == "preproc_roi_enable") {
       err = require_bool(field.c_str());
     } else if (field == "preproc_roi_batch_indices" || field == "preproc_roi_rects") {
@@ -3525,7 +3761,12 @@ validate_simaai_preprocess_meta_required_fields(GstBuffer* buffer,
     }
   }
 
-  const auto parsed = read_simaai_preprocess_meta(buffer);
+  std::optional<PreprocessRuntimeMeta> parsed;
+  try {
+    parsed = read_simaai_preprocess_meta(buffer);
+  } catch (const std::runtime_error& error) {
+    return error.what();
+  }
   if (!parsed.has_value()) {
     return std::string("preprocess metadata exists but failed semantic validation");
   }

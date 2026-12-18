@@ -67,6 +67,58 @@ RUN_TEST("unit_preprocess_roi_meta_test", ([] {
 #else
            gst_init(nullptr, nullptr);
            ensure_sima_meta_registered();
+           {
+             auto* buffer = gst_buffer_new();
+             auto meta = base_meta();
+             meta.affine_scale_x = meta.affine_scale_y = meta.affine_offset_y = 0.;
+             require(simaai::neat::write_simaai_preprocess_meta(buffer, meta), "matrix-only write");
+             const auto result = simaai::neat::read_simaai_preprocess_meta(buffer);
+             require(result && result->affine_scale_x == 2. && result->affine_offset_y == -280.,
+                     "matrix-only producer did not populate aliases");
+             meta.affine_scale_x = meta.affine_scale_y = 1.;
+             require(!simaai::neat::write_simaai_preprocess_meta(buffer, meta),
+                     "conflicting encodings published");
+             gst_buffer_unref(buffer);
+           }
+
+           {
+             auto* source = gst_buffer_new();
+             auto* copy = gst_buffer_new();
+             require(simaai::neat::write_simaai_preprocess_meta(source, base_meta()),
+                     "publish letterbox metadata");
+             auto* fields = sima_meta_structure(source);
+             gst_structure_remove_fields(fields, "preproc_affine_m00", "preproc_affine_m01",
+                                         "preproc_affine_m02", "preproc_affine_m10",
+                                         "preproc_affine_m11", "preproc_affine_m12", nullptr);
+             require(simaai::neat::copy_simaai_preprocess_meta(copy, source),
+                     "copy aliases without a matrix");
+             const auto parsed = simaai::neat::read_simaai_preprocess_meta(copy);
+             require(parsed && parsed->affine_m00 == 2. && parsed->affine_m11 == 2. &&
+                         parsed->affine_m12 == -280. && parsed->affine_offset_y == -280.,
+                     "alias-only mapping was replaced by identity during copy");
+             auto* both = sima_meta_structure(copy);
+             gst_structure_remove_fields(both, "preproc_original_width", "preproc_original_height",
+                                         nullptr);
+             require(simaai::neat::has_simaai_preprocess_meta(copy),
+                     "invalid metadata was treated as an invitation to apply the ingress template");
+             require(!simaai::neat::copy_simaai_preprocess_meta(source, copy),
+                     "mapping without original dimensions was accepted");
+             require(simaai::neat::copy_simaai_preprocess_meta(copy, source), "restore dimensions");
+             both = sima_meta_structure(copy);
+             gst_structure_set(both, "preproc_affine_offset_y", G_TYPE_DOUBLE, -279., nullptr);
+             bool rejected = false;
+             try {
+               (void)simaai::neat::read_simaai_preprocess_meta(copy);
+             } catch (const std::runtime_error&) {
+               rejected = true;
+             }
+             require(rejected, "disagreeing aliases and matrix must not select different origins");
+             gst_structure_remove_field(fields, "preproc_affine_scale_y");
+             require(!simaai::neat::copy_simaai_preprocess_meta(copy, source),
+                     "incomplete aliases must not produce a default transform");
+             gst_buffer_unref(source);
+             gst_buffer_unref(copy);
+           }
 
            {
              GstBuffer* buffer = gst_buffer_new();

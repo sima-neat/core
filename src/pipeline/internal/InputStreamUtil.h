@@ -337,8 +337,40 @@ bool write_simaai_preprocess_meta(GstBuffer* buffer, const PreprocessRuntimeMeta
 // the buffer's existing meta at handoff time without overwriting any
 // plugin-authored geometry/affine/flag fields.
 bool merge_simaai_preprocess_axis_perm(GstBuffer* buffer, const std::vector<int>& axis_perm);
+// Read the observed window independently of the ROI request flag.
+bool read_preprocess_source_rect(const GstStructure* fields, std::array<int, 4>& rect);
+// A missing transform is not an error. A partial or contradictory one is.
+const char* read_preprocess_affine(const PreprocessRuntimeMeta& meta,
+                                   std::optional<std::array<double, 6>>& matrix);
+const char* read_preprocess_affine(const GstStructure* fields,
+                                   std::optional<std::array<double, 6>>& matrix);
 std::optional<PreprocessRuntimeMeta> read_simaai_preprocess_meta(GstBuffer* buffer);
+// Presence, not validation: probes must never replace malformed facts with a template.
 bool has_simaai_preprocess_meta(GstBuffer* buffer);
+// Collect evidence for one image only. A head may omit the mapping of a
+// whole frame, but cannot contradict another head's source or placement.
+struct PreprocessHeads {
+  int width = 0, height = 0;
+  std::array<std::int64_t, 4> placed{};
+  std::optional<std::array<double, 6>> matrix;
+  bool missing = false;
+  bool partial = false;
+
+  bool add(int w, int h, const std::array<std::int64_t, 4>& placement,
+           const std::optional<std::array<double, 6>>& affine, bool is_partial);
+  bool consistent(bool requires_affine) const;
+  const char* collect(std::optional<PreprocessRuntimeMeta>& image,
+                      const PreprocessRuntimeMeta& head);
+};
+// Whether a model-to-original affine maps the scaled image's {x, y, width, height}
+// on the canvas onto the whole original image, to within half a canvas pixel (below
+// the resolution masks are decoded at): the one transform the Segment Anything mask
+// kernel reproduces. A crop or ROI composed before the resize maps it onto part of
+// the image instead.
+bool preprocess_affine_covers_image(const std::array<double, 6>& model_to_original,
+                                    int original_width, int original_height,
+                                    const std::array<std::int64_t, 4>& placed,
+                                    double tolerance = 0.5);
 bool copy_simaai_preprocess_meta(GstBuffer* dst, GstBuffer* src, std::string* err = nullptr);
 std::optional<std::string>
 validate_simaai_preprocess_meta_required_fields(GstBuffer* buffer,
