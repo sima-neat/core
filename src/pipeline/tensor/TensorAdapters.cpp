@@ -10,9 +10,10 @@
  *
  *  2) video/x-raw (and compatible raw video caps parsed by gst_video_info_from_caps)
  *     - Wraps the GstSample in StorageKind::GstSample (read-only)
- *     - Supports RGB/BGR/GRAY8/NV12/I420
- *     - For packed RGB/BGR/GRAY8: produces dense HWC (or HW for GRAY8) with row stride
- *     - For NV12/I420: produces a composite tensor with planes (Y/UV or Y/U/V)
+ *     - Supports RGB/BGR/GRAY8/YUY2/NV12/NV16/I420
+ *     - For packed RGB/BGR/GRAY8/YUY2: produces dense HWC (or HW for GRAY8) with row stride
+ *     - For NV12/NV16/I420: produces a composite tensor with planes (Y/UV or Y/U/V) that cover
+ *       every stored chroma sample
  *
  *  3) encoded media caps recognized by caps_to_codec()
  *     - Wraps the GstSample in StorageKind::GstSample (read-only)
@@ -31,6 +32,8 @@
 #include "pipeline/TensorAdapters.h"
 
 #include "pipeline/EncodedSampleUtil.h"
+#include "pipeline/ErrorCodes.h"
+#include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/GstDiagnosticsUtil.h"
 #include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/TensorUtil.h" // make_gst_sample_storage()
@@ -384,7 +387,7 @@ Tensor from_gst_tensor_sample(GstSample* sample, const GstStructure* st, GstBuff
 
 /**
  * Build a Tensor wrapping a GstSample that contains raw video.
- * Supports: RGB, BGR, GRAY8, NV12, I420.
+ * Supports: RGB, BGR, GRAY8, YUY2, NV12, NV16, I420.
  */
 Tensor from_gst_video_sample(GstSample* sample, GstCaps* caps) {
   GstBuffer* buffer = gst_sample_get_buffer(sample);
@@ -428,51 +431,53 @@ Tensor from_gst_video_sample(GstSample* sample, GstCaps* caps) {
     out.semantic.preprocess = *preprocess;
   }
 
-  // Planar YUV formats: represent as composite tensor with planes.
-  if (fmt == GST_VIDEO_FORMAT_NV12 || fmt == GST_VIDEO_FORMAT_NV16) {
-    // A convenient top-level (H,W) shape for dimensions; actual data accessed via planes.
+  // Planar YUV formats: a composite tensor with one plane per stored plane.
+  if (fmt == GST_VIDEO_FORMAT_NV12 || fmt == GST_VIDEO_FORMAT_NV16 ||
+      fmt == GST_VIDEO_FORMAT_I420) {
     out.shape = {h, w};
     out.layout = simaai::neat::TensorLayout::HW;
-    const int64_t y_stride = vmeta ? static_cast<int64_t>(vmeta->stride[0])
-                                   : static_cast<int64_t>(GST_VIDEO_INFO_PLANE_STRIDE(&info, 0));
-    out.strides_bytes = {y_stride, 1};
+    const auto stride = [&](int p) -> int64_t {
+      return vmeta ? vmeta->stride[p] : GST_VIDEO_INFO_PLANE_STRIDE(&info, p);
+    };
+    const auto offset = [&](int p) -> int64_t {
+      return vmeta ? static_cast<int64_t>(vmeta->offset[p])
+                   : static_cast<int64_t>(GST_VIDEO_INFO_PLANE_OFFSET(&info, p));
+    };
+    out.strides_bytes = {stride(0), 1};
+    out.planes.push_back(make_plane(PlaneRole::Y, h, w, stride(0), offset(0), 1));
 
-    const int64_t elem = 1;
-    const int64_t uv_stride = vmeta ? static_cast<int64_t>(vmeta->stride[1])
-                                    : static_cast<int64_t>(GST_VIDEO_INFO_PLANE_STRIDE(&info, 1));
-    const int64_t y_offset = vmeta ? static_cast<int64_t>(vmeta->offset[0])
-                                   : static_cast<int64_t>(GST_VIDEO_INFO_PLANE_OFFSET(&info, 0));
-    const int64_t uv_offset = vmeta ? static_cast<int64_t>(vmeta->offset[1])
-                                    : static_cast<int64_t>(GST_VIDEO_INFO_PLANE_OFFSET(&info, 1));
+    // GStreamer rounds chroma up, so an odd axis keeps its last sample (both bytes of a UV pair).
+    const GstVideoFormatInfo* finfo = gst_video_format_get_info(fmt);
+    const int64_t chroma_w = GST_VIDEO_FORMAT_INFO_SCALE_WIDTH(finfo, 1, w);
+    const int64_t chroma_h = GST_VIDEO_FORMAT_INFO_SCALE_HEIGHT(finfo, 1, h);
+    if (fmt == GST_VIDEO_FORMAT_I420) {
+      out.planes.push_back(make_plane(PlaneRole::U, chroma_h, chroma_w, stride(1), offset(1), 1));
+      out.planes.push_back(make_plane(PlaneRole::V, chroma_h, chroma_w, stride(2), offset(2), 1));
+    } else {
+      out.planes.push_back(make_plane(PlaneRole::UV, chroma_h,
+                                      chroma_w * GST_VIDEO_FORMAT_INFO_PSTRIDE(finfo, 1), stride(1),
+                                      offset(1), 1));
+    }
 
-    out.planes.push_back(make_plane(PlaneRole::Y, h, w, y_stride, y_offset, elem));
-    out.planes.push_back(make_plane(PlaneRole::UV, fmt == GST_VIDEO_FORMAT_NV16 ? h : h / 2, w,
-                                    uv_stride, uv_offset, elem));
-    return out;
-  }
-
-  if (fmt == GST_VIDEO_FORMAT_I420) {
-    out.shape = {h, w};
-    out.layout = simaai::neat::TensorLayout::HW;
-    const int64_t y_stride = vmeta ? static_cast<int64_t>(vmeta->stride[0])
-                                   : static_cast<int64_t>(GST_VIDEO_INFO_PLANE_STRIDE(&info, 0));
-    out.strides_bytes = {y_stride, 1};
-
-    const int64_t elem = 1;
-    const int64_t u_stride = vmeta ? static_cast<int64_t>(vmeta->stride[1])
-                                   : static_cast<int64_t>(GST_VIDEO_INFO_PLANE_STRIDE(&info, 1));
-    const int64_t v_stride = vmeta ? static_cast<int64_t>(vmeta->stride[2])
-                                   : static_cast<int64_t>(GST_VIDEO_INFO_PLANE_STRIDE(&info, 2));
-    const int64_t y_offset = vmeta ? static_cast<int64_t>(vmeta->offset[0])
-                                   : static_cast<int64_t>(GST_VIDEO_INFO_PLANE_OFFSET(&info, 0));
-    const int64_t u_offset = vmeta ? static_cast<int64_t>(vmeta->offset[1])
-                                   : static_cast<int64_t>(GST_VIDEO_INFO_PLANE_OFFSET(&info, 1));
-    const int64_t v_offset = vmeta ? static_cast<int64_t>(vmeta->offset[2])
-                                   : static_cast<int64_t>(GST_VIDEO_INFO_PLANE_OFFSET(&info, 2));
-
-    out.planes.push_back(make_plane(PlaneRole::Y, h, w, y_stride, y_offset, elem));
-    out.planes.push_back(make_plane(PlaneRole::U, h / 2, w / 2, u_stride, u_offset, elem));
-    out.planes.push_back(make_plane(PlaneRole::V, h / 2, w / 2, v_stride, v_offset, elem));
+    // Only odd frames gain a chroma row or column, so only they can outgrow their storage.
+    if ((w | h) & 1) {
+      bool fits =
+          w > 0 && h > 0 && (!vmeta || vmeta->n_planes == GST_VIDEO_FORMAT_INFO_N_PLANES(finfo));
+      for (const auto& plane : out.planes) {
+        const auto span =
+            pipeline_internal::plane_span_bytes_checked(plane.shape, plane.strides_bytes, 1);
+        fits = fits && span > 0 && plane.byte_offset >= 0 &&
+               static_cast<std::size_t>(plane.byte_offset) <= out.storage->size_bytes &&
+               span <= out.storage->size_bytes - static_cast<std::size_t>(plane.byte_offset);
+      }
+      if (!fits) {
+        pipeline_internal::error_util::throw_session_error(
+            error_codes::kInputShape,
+            "from_gst_sample: invalid " + std::string(gst_video_format_to_string(fmt)) +
+                " plane layout for " + std::to_string(w) + "x" + std::to_string(h) +
+                "; check the plane count, offsets, strides and buffer size");
+      }
+    }
     return out;
   }
 
