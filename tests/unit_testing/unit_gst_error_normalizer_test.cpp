@@ -3,8 +3,12 @@
 #endif
 
 #include "gst/GstBusWatch.h"
+#include "gst/GstInit.h"
+#include "nodes/common/FileInput.h"
+#include "nodes/common/VideoTrackSelect.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/NeatError.h"
+#include "pipeline/graph/GraphDetail.h"
 #include "pipeline/gst/InputStreamInternal.h"
 #include "pipeline/internal/Diagnostics.h"
 #include "pipeline/internal/ErrorUtil.h"
@@ -14,11 +18,15 @@
 #include "test_main.h"
 #include "test_utils.h"
 
+#include <gst/app/gstappsrc.h>
 #include <gst/gst.h>
 
 #include <chrono>
+#include <filesystem>
 #include <string>
+#include <system_error>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 namespace {
@@ -63,6 +71,152 @@ void require_drain_keeps_bus_error() {
   require(threw, "drain_bus discarded a bus ERROR before throw_if_bus_error");
 }
 
+// #1561: the report a Graph keeps for a VideoTrackSelect, as throw_if_bus_error reads it.
+auto demux_diag(int video_pad_index, simaai::neat::NodeFragment& demux) {
+  using namespace simaai::neat;
+  const auto select = nodes::VideoTrackSelect(video_pad_index);
+  demux = make_node_fragment(select, 1, {"", "_seg"});
+  auto diag = std::make_shared<DiagCtx>();
+  NodeReport node;
+  node.kind = select->kind();
+  node.backend_fragment = demux.fragment;
+  node.elements = demux.element_names;
+  diag->node_reports.push_back(node);
+  return diag;
+}
+
+// The text throw_if_bus_error raises for `pipeline`, which is then released.
+std::string bus_error_text(GstElement* pipeline,
+                           const std::shared_ptr<simaai::neat::DiagCtx>& diag) {
+  using namespace simaai::neat;
+  std::string text;
+  try {
+    pipeline_internal::throw_if_bus_error(pipeline, diag, "demux_pads_case");
+  } catch (const NeatError& e) {
+    text = e.what();
+  }
+  gst_element_set_state(pipeline, GST_STATE_NULL);
+  gst_object_unref(pipeline);
+  return text;
+}
+
+GstElement* parse_fixture(const std::string& launch) {
+  GError* error = nullptr;
+  GstElement* pipeline = gst_parse_launch(launch.c_str(), &error);
+  const std::string reason = error ? error->message : "no pipeline";
+  g_clear_error(&error);
+  require(pipeline && reason == "no pipeline", "demuxer fixture failed to parse: " + reason);
+  return pipeline;
+}
+
+// A QuickTime file with one video track and one subtitle track, written by qtmux.
+void write_video_and_subtitle_file(const std::filesystem::path& file) {
+  GstElement* pipeline = parse_fixture(
+      "qtmux name=mux ! filesink location=\"" + file.string() +
+      "\" fakesrc num-buffers=2 sizetype=fixed sizemax=768 filltype=zero format=time "
+      "datarate=768 ! video/x-raw,format=RGB,width=16,height=16,framerate=1/1 ! mux.video_0 "
+      "appsrc name=text format=time caps=text/x-raw,format=utf8 ! mux.subtitle_0");
+  GstElement* text = gst_bin_get_by_name(GST_BIN(pipeline), "text");
+  GstBuffer* cue = gst_buffer_new_wrapped(g_strdup("cue"), 3);
+  GST_BUFFER_PTS(cue) = 0;
+  GST_BUFFER_DURATION(cue) = GST_SECOND;
+  gst_element_set_state(pipeline, GST_STATE_PLAYING);
+  gst_app_src_push_buffer(GST_APP_SRC(text), cue);
+  gst_app_src_end_of_stream(GST_APP_SRC(text));
+  gst_object_unref(text);
+  GstBus* bus = gst_element_get_bus(pipeline);
+  GstMessage* done = gst_bus_timed_pop_filtered(
+      bus, 10 * GST_SECOND, static_cast<GstMessageType>(GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
+  const bool written = done && GST_MESSAGE_TYPE(done) == GST_MESSAGE_EOS;
+  if (done)
+    gst_message_unref(done);
+  gst_object_unref(bus);
+  gst_element_set_state(pipeline, GST_STATE_NULL);
+  gst_object_unref(pipeline);
+  require(written, "qtmux did not write the video-and-subtitle fixture");
+}
+
+// The file source, queue and VideoTrackSelect fragments of a Graph, run on the real demuxer.
+std::string demux_failure_text(const std::filesystem::path& file, int video_pad_index) {
+  using namespace simaai::neat;
+  NodeFragment demux;
+  const auto diag = demux_diag(video_pad_index, demux);
+  const NodeFragment source = make_node_fragment(nodes::FileInput(file.string()), 0, {"", "_seg"});
+  GstElement* pipeline =
+      parse_fixture(source.fragment + " ! queue ! " + demux.fragment + " ! queue ! fakesink");
+  gst_element_set_state(pipeline, GST_STATE_PAUSED);
+  GstBus* bus = gst_element_get_bus(pipeline);
+  GstMessage* msg = gst_bus_timed_pop_filtered(
+      bus, 10 * GST_SECOND,
+      static_cast<GstMessageType>(GST_MESSAGE_ASYNC_DONE | GST_MESSAGE_ERROR));
+  const bool prerolled = msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ASYNC_DONE;
+  // The pop takes the ERROR off the bus; hand it back for throw_if_bus_error.
+  if (msg && !prerolled)
+    gst_bus_post(bus, msg);
+  else if (msg)
+    gst_message_unref(msg);
+  gst_object_unref(bus);
+  const std::string text = bus_error_text(pipeline, diag);
+  return prerolled && text.empty() ? "prerolled" : text;
+}
+
+// A stand-in demuxer with only a subtitle pad, for the states a file cannot be held in.
+std::string stand_in_failure_text(bool tracks_reported, GstState target, GstFlowReturn flow) {
+  using namespace simaai::neat;
+  NodeFragment demux;
+  const auto diag = demux_diag(0, demux);
+  auto* pipeline = gst_pipeline_new("demux_pads");
+  auto* stand_in = gst_bin_new(demux.element_names.front().c_str());
+  gst_bin_add(GST_BIN(pipeline), stand_in);
+  if (tracks_reported)
+    gst_element_add_pad(stand_in, gst_pad_new("subtitle_0", GST_PAD_SRC));
+  gst_element_set_state(pipeline, target);
+  GError* err =
+      g_error_new_literal(GST_STREAM_ERROR, GST_STREAM_ERROR_FAILED, "Internal data stream error.");
+  GstStructure* details =
+      gst_structure_new("details", "flow-return", G_TYPE_INT, static_cast<gint>(flow), nullptr);
+  require(gst_element_post_message(pipeline, gst_message_new_error_with_details(
+                                                 GST_OBJECT(pipeline), err, nullptr, details)),
+          "posting bus error failed");
+  g_error_free(err);
+  return bus_error_text(pipeline, diag);
+}
+
+void require_missing_demux_video_pad_is_named() {
+  using namespace simaai::neat;
+  const std::filesystem::path file =
+      std::filesystem::temp_directory_path() /
+      ("unit_gst_error_normalizer_" + std::to_string(g_get_monotonic_time()) + ".mov");
+  write_video_and_subtitle_file(file);
+  const std::string selected = demux_failure_text(file, 0);
+  const std::string missing = demux_failure_text(file, 1);
+  std::error_code ec;
+  std::filesystem::remove(file, ec);
+  require(selected == "prerolled",
+          "video pad 0 of a video-and-subtitle file must link and preroll: " + selected);
+  require_contains(missing, error_codes::kOptionOutOfRange,
+                   "a video pad the demuxer lacks must be an option error");
+  require_contains(missing, "`video_1`", "the missing demuxer pad must be named");
+  require_contains(missing, "demux_video_pad_index: 1", "the selected index must be named");
+  require_contains(missing, "Video tracks in the file: 1",
+                   "the subtitle track must not count as a video track");
+
+  const std::string no_video = stand_in_failure_text(true, GST_STATE_PAUSED, GST_FLOW_NOT_LINKED);
+  require_contains(no_video, "Video tracks in the file: 0", "a subtitle pad is not a video track");
+  require_contains(no_video, "Use a file that has a video track",
+                   "a file without video must not be told to pick another index");
+  for (const auto& [tracks_reported, target, flow, why] :
+       {std::tuple{false, GST_STATE_PAUSED, GST_FLOW_NOT_LINKED,
+                   "a demuxer that has not reported its tracks must not be judged"},
+        std::tuple{true, GST_STATE_NULL, GST_FLOW_NOT_LINKED,
+                   "a pipeline being torn down must not be judged by the pads it has left"},
+        std::tuple{true, GST_STATE_PAUSED, GST_FLOW_ERROR,
+                   "an error read while the demuxer adds pads must keep its own code"}}) {
+    require_contains(stand_in_failure_text(tracks_reported, target, flow),
+                     error_codes::kRuntimeElementFailed, why);
+  }
+}
+
 } // namespace
 
 RUN_TEST(
@@ -70,9 +224,10 @@ RUN_TEST(
       using namespace simaai::neat;
       using namespace simaai::neat::pipeline_internal;
 
-      gst_init(nullptr, nullptr);
+      gst_init_once();
 
       require_drain_keeps_bus_error();
+      require_missing_demux_video_pad_is_named();
 
       // The plugin wire record and cold graph preparation use the same canonical
       // fields. Human prose must not affect classification or erase the cause.

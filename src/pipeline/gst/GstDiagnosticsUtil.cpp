@@ -735,6 +735,70 @@ GstMessage* pop_error_for_parked_queue_flow(GstElement* pipeline, GstBus* bus) {
   return msg;
 }
 
+// #1561: a VideoTrackSelect whose demuxer exposed its pads without the selected `video_<n>` can
+// never link; name the index instead of the stage that ran into the unlinked pad.
+std::optional<NormalizedDiagnostic> missing_demux_video_pad(GstElement* pipeline,
+                                                            const std::shared_ptr<DiagCtx>& diag,
+                                                            const RawGstError& failure) {
+  // Teardown removes the demuxer's pads one by one, so only a pipeline still asked to run counts.
+  if (!diag || !GST_IS_BIN(pipeline) || !pipeline_target_at_least_paused(pipeline))
+    return std::nullopt;
+  // Only a not-linked flow says every exposed pad was tried; any other error may be read while
+  // the demuxer is still adding pads.
+  const auto flow = failure.details.find("flow-return");
+  if (flow == failure.details.end() || flow->second != std::to_string(GST_FLOW_NOT_LINKED))
+    return std::nullopt;
+
+  struct Pads {
+    std::string selected;
+    int total = 0;
+    int video = 0;
+    bool found = false;
+  };
+  for (const NodeReport& node : diag->node_reports) {
+    if (node.kind != "VideoTrackSelect" || node.elements.empty())
+      continue;
+    const std::string& name = node.elements.front();
+    const std::string pad_prefix = name + ".video_";
+    const std::size_t ref = node.backend_fragment.rfind(pad_prefix);
+    g_autoptr(GstElement) demux = gst_bin_get_by_name(GST_BIN(pipeline), name.c_str());
+    if (ref == std::string::npos || !demux)
+      continue;
+
+    const int index = std::atoi(node.backend_fragment.c_str() + ref + pad_prefix.size());
+    Pads pads{"video_" + std::to_string(index)};
+    gst_element_foreach_src_pad(
+        demux,
+        [](GstElement*, GstPad* pad, gpointer data) -> gboolean {
+          auto* seen = static_cast<Pads*>(data);
+          g_autofree gchar* pad_name = gst_pad_get_name(pad);
+          ++seen->total;
+          seen->video += g_str_has_prefix(pad_name, "video_") ? 1 : 0;
+          seen->found = seen->found || seen->selected == pad_name;
+          return TRUE;
+        },
+        &pads);
+    // No pads: the demuxer has not reported the file's tracks, so it cannot be judged.
+    if (pads.found || pads.total == 0)
+      continue;
+
+    NormalizedDiagnostic out;
+    out.error_code = error_codes::kOptionOutOfRange;
+    out.diagnostic_id = "videotrackselect.video_pad_missing";
+    out.title = "The demuxer found no `" + pads.selected +
+                "` pad: the file does not have the selected video track.";
+    out.stage = name;
+    out.facts = {{"demux_video_pad_index", std::to_string(index)},
+                 {"Video tracks in the file", std::to_string(pads.video)}};
+    out.actions = {pads.video == 0
+                       ? "Use a file that has a video track."
+                       : "Set `demux_video_pad_index` (the `VideoTrackSelect` index) to a video "
+                         "track the file has, counted from 0."};
+    return out;
+  }
+  return std::nullopt;
+}
+
 } // namespace
 
 void throw_if_bus_error(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag,
@@ -786,6 +850,11 @@ void throw_if_bus_error(GstElement* pipeline, const std::shared_ptr<DiagCtx>& di
   maybe_dump_dot(pipeline, std::string(where) + "_error");
 
   NormalizedDiagnostic diagnostic = std::move(*primary);
+  if (std::optional<NormalizedDiagnostic> missing_pad =
+          missing_demux_video_pad(pipeline, diag, diagnostic.raw)) {
+    missing_pad->raw = std::move(diagnostic.raw);
+    diagnostic = std::move(*missing_pad);
+  }
   GraphReport rep = diag ? diag->snapshot_basic() : GraphReport{};
   rep.error_code = diagnostic.error_code;
   rep.repro_note =

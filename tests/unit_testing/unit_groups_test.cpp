@@ -14,15 +14,22 @@
 #include "nodes/io/RTSPInput.h"
 #include "nodes/rtp/H264Depacketize.h"
 #include "nodes/sima/H264DecodeSima.h"
+#include "nodes/common/internal/IsoBmffVideoTracks.h"
 #include "nodes/sima/H264Parse.h"
 #include "nodes/sima/SimaDecode.h"
+#include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
+#include "pipeline/NeatError.h"
 
 #include "test_utils.h"
 
+#include <chrono>
+#include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -59,6 +66,50 @@ void compare_graph_fragments(const Graph& actual, const Graph& expected) {
   const std::string expected_text = expected.describe();
   require(actual_text == expected_text,
           "Graph fragment mismatch\nactual:\n" + actual_text + "\nexpected:\n" + expected_text);
+}
+
+// Minimal ISO BMFF writer: enough of ftyp / mdat / moov / trak / mdia / hdlr for the video track
+// count VideoInputGroup reads, with mdat ahead of moov as recorders write it.
+std::string be32(std::uint32_t v) {
+  return {static_cast<char>(v >> 24), static_cast<char>(v >> 16), static_cast<char>(v >> 8),
+          static_cast<char>(v)};
+}
+
+std::string iso_box(const std::string& type, const std::string& payload) {
+  return be32(static_cast<std::uint32_t>(8 + payload.size())) + type + payload;
+}
+
+std::string iso_track(const std::string& handler_type) {
+  const std::string hdlr = iso_box("hdlr", std::string(4, '\0') /* version, flags */ +
+                                               std::string(4, '\0') /* pre_defined */ +
+                                               handler_type + std::string(13, '\0'));
+  return iso_box("trak", iso_box("tkhd", std::string(84, '\0')) +
+                             iso_box("mdia", iso_box("mdhd", std::string(24, '\0')) + hdlr +
+                                                 iso_box("minf", "")));
+}
+
+std::string iso_file(const std::vector<std::string>& handler_types) {
+  std::string moov = iso_box("mvhd", std::string(100, '\0'));
+  for (const auto& handler_type : handler_types) {
+    moov += iso_track(handler_type);
+  }
+  return iso_box("ftyp", "isom" + std::string(4, '\0') + "isom") +
+         iso_box("mdat", std::string(32, '\x7f')) + iso_box("moov", moov);
+}
+
+std::filesystem::path write_file(const std::filesystem::path& path, const std::string& bytes) {
+  std::ofstream out(path, std::ios::binary);
+  out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+  require(static_cast<bool>(out), "cannot write " + path.string());
+  return path;
+}
+
+simaai::neat::nodes::groups::VideoInputGroupOptions video_options(const std::filesystem::path& path,
+                                                                  int demux_video_pad_index) {
+  simaai::neat::nodes::groups::VideoInputGroupOptions vo;
+  vo.path = path.string();
+  vo.demux_video_pad_index = demux_video_pad_index;
+  return vo;
 }
 
 } // namespace
@@ -207,6 +258,106 @@ int main(int argc, char** argv) {
     manual_rtsp.push_back(simaai::neat::nodes::SimaDecode(rtsp_dec));
 
     compare_graph_fragments(group_rtsp, graph_from_nodes(std::move(manual_rtsp)));
+
+    // ----------------------------
+    // Video group: demux_video_pad_index the file cannot satisfy (#1561)
+    // ----------------------------
+    {
+      namespace fs = std::filesystem;
+      using simaai::neat::error_codes::kOptionOutOfRange;
+      using simaai::neat::nodes::groups::VideoInputGroup;
+
+      const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+      const fs::path dir =
+          fs::temp_directory_path() / ("unit_groups_test_" + std::to_string(stamp));
+      fs::create_directories(dir);
+      struct Cleanup {
+        fs::path dir;
+        ~Cleanup() {
+          std::error_code ec;
+          fs::remove_all(dir, ec);
+        }
+      } cleanup{dir};
+
+      const fs::path one_video = write_file(dir / "one_video.mp4", iso_file({"vide"}));
+      const fs::path two_videos =
+          write_file(dir / "two_videos.mp4", iso_file({"vide", "soun", "vide"}));
+      const fs::path audio_only = write_file(dir / "audio_only.mp4", iso_file({"soun"}));
+      const fs::path not_a_container =
+          write_file(dir / "frames.h264", std::string("\0\0\0\x01\x67 not an mp4", 16));
+      const fs::path missing = dir / "missing.mp4";
+
+      // Negative: refused on the option alone, whatever the path.
+      for (const fs::path& path : {one_video, missing}) {
+        require_neat_error([&] { (void)VideoInputGroup(video_options(path, -1)); },
+                           kOptionOutOfRange, "demux_video_pad_index=-1");
+      }
+
+      // Past the file's video tracks: refused with the count the file has.
+      require_neat_error([&] { (void)VideoInputGroup(video_options(one_video, 1)); },
+                         kOptionOutOfRange, "1 video track (index 0)");
+      require_neat_error([&] { (void)VideoInputGroup(video_options(one_video, 1048576)); },
+                         kOptionOutOfRange, "demux_video_pad_index=1048576");
+      require_neat_error([&] { (void)VideoInputGroup(video_options(two_videos, 2)); },
+                         kOptionOutOfRange, "2 video tracks (indices 0..1)");
+      require_neat_error([&] { (void)VideoInputGroup(video_options(audio_only, 0)); },
+                         kOptionOutOfRange, "no video track");
+
+      // Tracks the file has: the group builds and asks the demuxer for that pad.
+      require_contains(VideoInputGroup(video_options(one_video, 0)).describe_backend(), ".video_0",
+                       "pad 0 of a one-track file must be accepted");
+      require_contains(VideoInputGroup(video_options(two_videos, 1)).describe_backend(), ".video_1",
+                       "pad 1 of a two-track file must be accepted");
+
+      // A track with another handler may still be exposed as video by qtdemux, so the count
+      // is unknown and pad 1 is the demuxer's to accept.
+      const fs::path auxiliary =
+          write_file(dir / "auxiliary_video.mp4", iso_file({"vide", "auxv"}));
+      require_contains(VideoInputGroup(video_options(auxiliary, 1)).describe_backend(), ".video_1",
+                       "a non-vide visual track must not make the count refuse a pad");
+
+      // A QuickTime compressed movie header hides the traks from this scan, and qtdemux still
+      // expands and plays it, so the count stays unknown and the index is left to the demuxer.
+      const fs::path compressed = write_file(
+          dir / "compressed_header.mov",
+          iso_box("ftyp", "qt  " + std::string(4, '\0') + "qt  ") +
+              iso_box("moov", iso_box("mvhd", std::string(100, '\0')) +
+                                  iso_box("cmov", iso_box("dcom", "zlib") +
+                                                      iso_box("cmvd", std::string(16, '\x78')))));
+      require_contains(VideoInputGroup(video_options(compressed, 3)).describe_backend(), ".video_3",
+                       "a compressed MOV header must not be judged by the container check");
+
+      // A walk that stops early may have missed tracks, so its partial count must not refuse a
+      // pad: an invalid length on the second track, then a short read at that track's header.
+      const std::string two_tracks = iso_file({"vide", "vide"});
+      const std::size_t second_trak = two_tracks.find("trak", two_tracks.find("trak") + 4);
+      for (const std::uint32_t length : {1U, 4U, 7U, 0xFFFFFFFFU}) {
+        std::string damaged = two_tracks;
+        damaged.replace(second_trak - 4, 4, be32(length));
+        const fs::path bad_length = write_file(dir / "bad_length.mp4", damaged);
+        require_contains(VideoInputGroup(video_options(bad_length, 1)).describe_backend(),
+                         ".video_1", "an invalid track length must leave the count unknown");
+      }
+      std::istringstream short_read(two_tracks.substr(0, second_trak));
+      require(!simaai::neat::nodes::internal::count_iso_bmff_video_tracks(short_read,
+                                                                          two_tracks.size()),
+              "a short read at a track header must leave the count unknown");
+
+      // A 64-bit `mdat` length, which recordings above 4 GB use, is skipped like a 32-bit one.
+      std::string large_mdat = two_tracks;
+      large_mdat.replace(large_mdat.find("mdat") - 4, 8,
+                         be32(1) + "mdat" + std::string(4, '\0') + be32(16 + 32));
+      const fs::path large_mdat_file = write_file(dir / "large_mdat.mp4", large_mdat);
+      require_neat_error([&] { (void)VideoInputGroup(video_options(large_mdat_file, 2)); },
+                         kOptionOutOfRange, "2 video tracks (indices 0..1)");
+
+      // Not a container this check reads, or no file yet: left to the pipeline as before
+      // (the demuxer, or io.file_not_found at build()).
+      require_contains(VideoInputGroup(video_options(not_a_container, 3)).describe_backend(),
+                       ".video_3", "a non-MP4 file must not be judged by the container check");
+      require_contains(VideoInputGroup(video_options(missing, 3)).describe_backend(), ".video_3",
+                       "a missing file must stay with the pipeline's io.file_not_found");
+    }
 
     std::cout << "[OK] unit_groups_test passed\n";
     return 0;
