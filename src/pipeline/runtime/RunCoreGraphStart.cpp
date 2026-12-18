@@ -735,7 +735,7 @@ void build_adjacency_and_sinks(const std::shared_ptr<RunCore>& core) {
     if (sink != execution.sinks.end() && sink->second) {
       sink->second->set_drop_observer([weak_core = std::weak_ptr<RunCore>(core)](const Sample& s) {
         if (auto owner = weak_core.lock())
-          owner->settle_departed_item(&s, false);
+          owner->settle_dropped_output(s);
       });
     }
   }

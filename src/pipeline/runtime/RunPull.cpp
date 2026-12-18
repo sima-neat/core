@@ -139,6 +139,13 @@ std::int64_t run_sequence(const runtime::RunCore& core, const Sample& sample) {
                                                              : sample.input_seq;
 }
 
+// Raises value to seq if seq is higher (relaxed; lock-free).
+void raise_to(std::atomic<std::int64_t>& value, std::int64_t seq) {
+  auto current = value.load(std::memory_order_relaxed);
+  while (current < seq && !value.compare_exchange_weak(current, seq, std::memory_order_relaxed)) {
+  }
+}
+
 // The number the Run gives its next public input. Single-pipeline inputs are numbered when the
 // input thread dequeues them, so inputs a KeepLatest queue evicted never take one.
 std::uint64_t next_input_number(const runtime::RunCore& core) {
@@ -438,6 +445,19 @@ Settlement settlement(const runtime::RunCore& core) {
   return Settlement::HighestNumber;
 }
 
+// True when the queue run() pulls the default output from holds no output, counting one that a
+// pull took but can still put back.
+bool default_output_queue_empty(const runtime::RunCore& core) {
+  if (core.graph_execution_) {
+    const auto& sinks = core.graph_execution_->sinks;
+    const auto sink = sinks.find(core.graph_execution_->plan.default_output->node);
+    // current_size, not size(): it also counts a slot a pull holds and may still restore.
+    return sink != sinks.end() && sink->second && sink->second->stats().current_size == 0;
+  }
+  std::lock_guard<std::mutex> lock(core.pipeline.out_mu);
+  return core.pipeline.out_queue.empty();
+}
+
 // run() would return the next output in order, so it refuses while a push() output is unpulled.
 void throw_if_push_outputs_unpulled(const runtime::RunCore& core) {
   const auto enqueued = core.inputs_enqueued.load(std::memory_order_relaxed);
@@ -467,6 +487,11 @@ void throw_if_push_outputs_unpulled(const runtime::RunCore& core) {
                                     ? core.newest_push_seq.load(std::memory_order_relaxed)
                                     : static_cast<std::int64_t>(next_input_number(core)) - 1;
     if (newest <= core.highest_pulled_seq.load(std::memory_order_relaxed))
+      return;
+    // Outputs arrive in order: once that queue dropped the newest and is empty, nothing is left.
+    // Load the drop before locking the queue; the other order can miss an output a pull holds.
+    if (newest <= core.highest_dropped_seq.load(std::memory_order_relaxed) &&
+        default_output_queue_empty(core))
       return;
   }
   throw std::runtime_error(decorate_with_error_code(
@@ -782,10 +807,7 @@ void runtime::RunCore::settle_departed_item(const Sample* item, bool pulled) {
   const std::int64_t seq = item ? run_sequence(*this, *item) : -1;
   if (pulled) {
     if (seq >= 0) {
-      auto highest = highest_pulled_seq.load(std::memory_order_relaxed);
-      while (highest < seq &&
-             !highest_pulled_seq.compare_exchange_weak(highest, seq, std::memory_order_relaxed)) {
-      }
+      raise_to(highest_pulled_seq, seq);
     } else {
       unnumbered_output_pulled.store(true, std::memory_order_relaxed);
     }
@@ -804,6 +826,13 @@ void runtime::RunCore::settle_departed_item(const Sample* item, bool pulled) {
     // May be an owed run() output; the check credits it only while none is owed.
     core_drops.fetch_add(1, std::memory_order_relaxed);
   }
+}
+
+void runtime::RunCore::settle_dropped_output(const Sample& output) {
+  // A graph child core's queue sits before the Output: it records nothing and only forwards.
+  if (owned_by_run.load(std::memory_order_relaxed))
+    raise_to(highest_dropped_seq, run_sequence(*this, output));
+  settle_departed_item(&output, false);
 }
 
 std::optional<SourceEvent> Run::poll_source_event() {

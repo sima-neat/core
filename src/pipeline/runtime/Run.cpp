@@ -462,7 +462,7 @@ std::shared_ptr<runtime::RunCore> runtime::RunCore::start_single_pipeline(
           if (output_drop == OverflowPolicy::DropIncoming) {
             st->outputs_dropped.fetch_add(1, std::memory_order_relaxed);
             // Settled under out_mu, so before any later output is queued for pull.
-            st->settle_departed_item(&out, false);
+            st->settle_dropped_output(out);
             if (pipeline_internal::env_bool("SIMA_PIPELINE_DEBUG", false) ||
                 pipeline_internal::env_bool("SIMA_GRAPH_DEBUG", false)) {
               const char* kind = "Unknown";
@@ -484,7 +484,7 @@ std::shared_ptr<runtime::RunCore> runtime::RunCore::start_single_pipeline(
             st->outputs_dropped.fetch_add(1, std::memory_order_relaxed);
             // Settle before the replacement is queued: run() may follow the pull of the newest
             // output.
-            st->settle_departed_item(&dropped, false);
+            st->settle_dropped_output(dropped);
           }
         }
       }

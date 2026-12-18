@@ -1019,6 +1019,50 @@ void latest_sink_by_number() {
   require_text_run_works(run, label);
 }
 
+// A pull that holds a Latest sink's only slot makes it drop newer outputs as they arrive. The
+// test holds that slot itself, as a pull does until its loan is attached, so both drops happen.
+void latest_sink_drops_newest() {
+  const std::string label = "dropped newest";
+  auto gate = std::make_shared<DropGate>();
+  Run run = make_gate_run(gate, OutputOptions::Latest(), {});
+  const auto core = run_internal::core(run);
+  require(bool(core), label + ": Run lost its Core owner");
+  runtime::ExecutionGraphRuntime& execution = graph_runtime(run, label);
+  require(execution.plan.default_output.has_value(), label + ": no default output");
+  const graph::NodeId out = execution.plan.default_output->node;
+  require(execution.direct_sink_nodes.count(out) == 1,
+          label + ": fixture: the Output is not a direct graph sink");
+  // The numbered tail: this Run compares output numbers.
+  const auto refused = [&] {
+    return is_refusal([&] { (void)run.run(text_sample("x"), kTimeoutMs); }, "later pushed input");
+  };
+
+  require(run.push("in", text_sample("A")), label + ": push refused");
+  auto held = core->graph_pull_msg_with_restore_reservation(out, kTimeoutMs);
+  require(held.has_value() && sample_text(held->sample) == "A", label + ": A was not held");
+  const std::uint64_t drops = core->core_drops.load();
+  require(run.push("in", text_sample("B")) && run.push("in", text_sample("C")),
+          label + ": push refused");
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kGuardMs);
+  while (core->core_drops.load() < drops + 2 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  require(core->core_drops.load() >= drops + 2, label + ": B and C were not dropped as incoming");
+
+  // While a pull holds A, or after it puts A back, run() would return A.
+  require(refused(), label + ": run() must be refused while A is held");
+  require(core->graph_restore_reserved_sink_front(out, std::move(*held)),
+          label + ": A could not be put back");
+  require(refused(), label + ": run() must be refused while A is queued");
+
+  require(pulled_text(run) == "A", label + ": A is missing");
+  Sample rest;
+  PullError error;
+  require(run.pull("out", 0, rest, &error) != PullStatus::Ok,
+          label + ": B or C left an output behind");
+  require_text_run_works(run, label);
+}
+
 } // namespace
 
 RUN_TEST("unit_run_pending_push_regression_test", ([] {
@@ -1053,4 +1097,5 @@ RUN_TEST("unit_run_pending_push_regression_test", ([] {
            size_change_named();
            size_change_stage();
            latest_sink_by_number();
+           latest_sink_drops_newest();
          }));

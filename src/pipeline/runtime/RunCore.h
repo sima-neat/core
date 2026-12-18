@@ -203,6 +203,9 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   // (RunPull.cpp).
   // Drop sites must call it before the output that replaces the dropped one can be pulled.
   void settle_departed_item(const Sample* item, bool pulled);
+  // An output queue dropped `output`. Behind a public Run that is the queue run() pulls from, so
+  // the number is kept for run()'s check; it then settles like any other drop.
+  void settle_dropped_output(const Sample& output);
   std::optional<Sample> pull_optional(int timeout_ms = -1);
   bool attach_public_output_loan(Sample& sample, std::string* err = nullptr);
 
@@ -338,6 +341,8 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   // item that leaves without run() returning it goes through settle_departed_item().
   std::atomic<std::int64_t> newest_push_seq{-1}; // graph Runs; single-pipeline Runs derive it
   std::atomic<std::int64_t> highest_pulled_seq{-1};
+  // Highest number dropped by the queue run() pulls from (settle_dropped_output).
+  std::atomic<std::int64_t> highest_dropped_seq{-1};
   std::atomic<std::uint64_t> push_items_settled{0};
   std::atomic<std::uint64_t> core_drops{0};    // Core drops settled by position, see the check
   std::atomic<std::int64_t> run_inputs_end{0}; // numbers below it belong to run() calls
