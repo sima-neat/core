@@ -367,7 +367,7 @@ Use source-owned groups when the graph should read media by itself. Build those 
 | Need | Group | Key fields to set first | Common follow-up fields |
 | --- | --- | --- | --- |
 | Still image fixture | `nodes::groups::ImageInputGroup(...)` / `pyneat.groups.image_input(...)` | `path` | `use_videorate` with `fps`, `imagefreeze_num_buffers`, `output_caps` |
-| Video file | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`, `output_caps`, `sync_mode` |
+| Video file | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`, `output_caps`, `sync_mode`, `source_fps` |
 | Live MIPI/libcamera camera | `nodes::CameraInput(...)` / `pyneat.nodes.camera_input(...)` | `width`, `height`, `framerate_num`, `format`; optional `camera_name` | `allow_cpu_fallback`, queue fields, `buffer_name` |
 | Live RTSP encoded H.264, H.265, or MJPEG stream | `nodes::groups::RtspEncodedInput(...)` / `pyneat.groups.rtsp_encoded_input(...)` | `url`, `codec` when not H.264 | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, RTP payload type |
 | Live RTSP decoded H.264, H.265, or MJPEG stream | `nodes::groups::RtspDecodedInput(...)` / `pyneat.groups.rtsp_decoded_input(...)` | `url`, `codec` when not H.264 | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, decoded width/height, `out_format`, `output_caps` |
@@ -378,6 +378,8 @@ Use source-owned groups when the graph should read media by itself. Build those 
 :::note
 A still image keeps the chroma grid of its output format: NV12 and I420 need an even width and height, NV16 and YUYV an even width, and RGB, BGR and GRAY8 keep any size. When `output_caps` leaves a needed dimension unset, sets the format to `Auto` or is off, `ImageInputGroup` resizes the decoded image once, before repeating it, so a 640x427 photo can arrive as 640x426. Use the size of the delivered frame for coordinates and saved frames. A positive odd `output_caps.width` or `output_caps.height` that the format does not allow raises `misconfig.caps` when the group is built. When `use_videoconvert` is on and no format is fixed, the group delivers only NV12, I420, NV16, YUYV, RGB, BGR or GRAY8. For another format, such as RGBA from a PNG, set `use_videoconvert` to `false` and convert after the group, for example with `videoconvert` in a custom node.
 :::
+
+An MP4 can declare no frame rate (`framerate=0/1`), for example a variable-rate recording, and the decoder refuses it. Set `source_fps` on `VideoInputGroupOptions` to the file's nominal rate, for example `30` for a recording made at 30 fps. A rate declared in the file wins, and frame timestamps are kept. `output_caps.fps` does not help here: it applies after the decoder, which has already refused the stream. A saved graph keeps neither this setting nor the file source role, so after loading, rebuild the group from its options, as for the RTSP groups.
 
 A source-owned graph is a different runtime shape than an app-pushed graph:
 

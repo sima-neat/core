@@ -1310,6 +1310,20 @@ def test_rtsp_encoded_and_decoded_groups_are_exposed():
   assert decoded_spec.memory == "SimaAI"
 
 
+def test_video_input_group_source_fps_is_exposed():
+  opt = pyneat.VideoInputGroupOptions()
+  assert opt.source_fps == -1
+  opt.path = "video.mp4"
+  opt.source_fps = 30
+  assert "EncodedCapsFixup" in pyneat.groups.video_input(opt).describe()
+  for bad in (0, -2):
+    opt.source_fps = bad
+    for build in (pyneat.groups.video_input, pyneat.groups.video_input_output_spec):
+      with pytest.raises(pyneat.NeatError, match=f"source_fps={bad}") as error:
+        build(opt)
+      assert error.value.error_code == "misconfig.option_out_of_range"
+
+
 def test_http_mjpeg_decoded_input_group_is_exposed():
   opt = pyneat.HttpMjpegDecodedInputOptions()
   assert opt.url == ""
