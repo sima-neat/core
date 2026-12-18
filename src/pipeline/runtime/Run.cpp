@@ -227,6 +227,7 @@ Run::Run(std::shared_ptr<runtime::RunCore> core) : core_(std::move(core)) {
     return;
   }
 
+  RunCoreStartupGuard startup_guard(core_);
   RunExportOptions opt;
   opt.label = export_options.label;
   opt.include_metrics = export_options.include_metrics;
@@ -240,6 +241,7 @@ Run::Run(std::shared_ptr<runtime::RunCore> core) : core_(std::move(core)) {
   if (!save_run_json(*this, export_options.path, opt, &err)) {
     throw std::runtime_error(err.empty() ? "Run graph export failed" : err);
   }
+  startup_guard.commit();
 }
 
 std::shared_ptr<runtime::RunCore> run_internal::release_core(Run& run) {
@@ -812,8 +814,8 @@ std::string Run::last_error() const {
     return {};
   auto error = core_->last_error();
   if (error.empty() && core_->push_refused_after_close)
-    return pipeline_internal::error_util::decorate_error(error_codes::kRuntimePull,
-                                                         "Run::push: input is closed");
+    return pipeline_internal::error_util::decorate_error(error_codes::kRuntimePush,
+                                                         run_internal::kInputClosedMessage);
   return error;
 }
 
