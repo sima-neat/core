@@ -47,6 +47,40 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#include <iostream>
+#include <new>
+
+// Fails one chosen allocation of the thread that armed it; other threads are never affected.
+namespace {
+thread_local long allocations_before_failure = -1;
+thread_local bool allocation_failed = false;
+} // namespace
+
+void* operator new(std::size_t size) {
+  if (allocations_before_failure >= 0 && allocations_before_failure-- == 0) {
+    allocation_failed = true;
+    throw std::bad_alloc();
+  }
+  if (void* memory = std::malloc(size == 0 ? 1 : size)) {
+    return memory;
+  }
+  throw std::bad_alloc();
+}
+void* operator new[](std::size_t size) {
+  return ::operator new(size);
+}
+void operator delete(void* memory) noexcept {
+  std::free(memory);
+}
+void operator delete[](void* memory) noexcept {
+  std::free(memory);
+}
+void operator delete(void* memory, std::size_t) noexcept {
+  std::free(memory);
+}
+void operator delete[](void* memory, std::size_t) noexcept {
+  std::free(memory);
+}
 
 namespace {
 
@@ -1700,6 +1734,61 @@ void blocked_trace_offer(bool during_setup, bool accept) {
   run.close();
 }
 
+// Two pulls hold reserved frames of one output. The first hands its frame on while a trace is
+// active, and each allocation of that hand-off fails in turn: the slot is settled before the
+// trace, so the failure cannot release the second pull's slot or lose its frame.
+void commit_trace_failure_keeps_other_reservation() {
+  using namespace simaai::neat;
+  using namespace simaai::neat::runtime;
+  using Clock = std::chrono::steady_clock;
+  constexpr graph::NodeId kSink = 3;
+  for (long index = 0;; ++index) {
+    require(index < 1000, "a hand-off kept allocating");
+    const auto core = RunCore::create_graph_compat();
+    const auto sink = std::make_shared<GraphSinkQueue>(0, nullptr, GraphSinkQueue::Delivery::Owned);
+    auto& execution = core->graph_execution();
+    execution.sinks.emplace(kSink, sink);
+    for (const std::int64_t frame_id : {1, 2}) {
+      RuntimeSinkQueueMsg message;
+      message.sample.frame_id = frame_id;
+      message.sample.stream_id = std::string(128, 's'); // longer than any small-string buffer
+      message.edge_index = 0;
+      require(sink->push(std::move(message), 0), "the output rejected a frame");
+    }
+    Clock::time_point first_stamp;
+    Clock::time_point second_stamp;
+    auto first = core->graph_pull_msg(kSink, 0, &first_stamp);
+    auto second = core->graph_pull_msg(kSink, 0, &second_stamp);
+    require(first.has_value() && second.has_value(), "could not reserve both frames");
+    execution.message_trace_epoch.store(1);
+    last_edge_event = UINT32_MAX;
+    allocation_failed = false;
+    {
+      ReservedSinkFrame reserved(*core, kSink, first_stamp);
+      allocations_before_failure = index;
+      try {
+        reserved.commit(*first);
+      } catch (const std::bad_alloc&) {
+      }
+      allocations_before_failure = -1;
+    }
+    execution.message_trace_epoch.store(0);
+    require(core->graph_restore_reserved_sink_front(kSink, std::move(*second), second_stamp),
+            "a failed hand-off released the other pull's reservation");
+    RuntimeSinkQueueMsg back;
+    require(sink->pop(back, 0) && back.sample.frame_id == 2 && sink->size() == 0U,
+            "the other pull's frame was lost");
+    if (!allocation_failed) {
+      // The last hand-off ran the traced path of this binary's adapter to its end.
+      require(index > 0 && last_edge_event ==
+                               static_cast<unsigned>(TraceGraphMessageEventType::EdgeSinkRecv),
+              "the hand-off was not traced, so no trace allocation was failed");
+      std::cout << "hand-off allocations failed in turn: " << index << '\n';
+      return;
+    }
+  }
+}
+
 void trace_stream_after_offer(const std::string& id, bool refuse) {
   using namespace simaai::neat;
   using namespace simaai::neat::runtime;
@@ -2233,6 +2322,8 @@ RUN_TEST(
       run_case("graph_measurement_boundaries", graph_measurement_boundaries);
       run_case("edge_latency_window_math", edge_latency_window_math);
       run_case("overlapping_reservations", queue_overlapping_reservations);
+      run_case("commit_trace_failure_keeps_other_reservation",
+               commit_trace_failure_keeps_other_reservation);
       run_case("queue_timing_window_transitions", queue_timing_window_transitions);
       run_case("graph_measurement_window_isolation", graph_measurement_window_isolation);
       run_case("graph_edge_to_default_replacement",
