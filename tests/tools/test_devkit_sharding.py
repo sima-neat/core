@@ -244,8 +244,8 @@ def test_model_browser_suite_prepares_only_selected_packages(tmp_path, monkeypat
                         lambda model_id, variant, output: calls.append((model_id, variant, output)))
     env = {}
     partitioner.prepare_model_browser_suite({'model_browser_contract_yolox_s', 'other'}, env, tmp_path)
-    assert calls == [('yolox_s', 'w8a8', tmp_path / 'model-browser-suite')]
-    assert env['SIMA_MODEL_BROWSER_DIR'] == str(tmp_path / 'model-browser-suite')
+    assert calls == [('yolox_s', 'w8a8', tmp_path)]
+    assert env['SIMA_MODEL_BROWSER_DIR'] == str(tmp_path)
 
     calls.clear()
     preset = {'SIMA_MODEL_BROWSER_DIR': '/preset'}
@@ -255,6 +255,40 @@ def test_model_browser_suite_prepares_only_selected_packages(tmp_path, monkeypat
     empty = {}
     partitioner.prepare_model_browser_suite({'other'}, empty, tmp_path)
     assert calls == [] and empty == {}
+
+
+def test_shared_package_is_prepared_once_per_shard(tmp_path, monkeypatch):
+    # The YOLO26n-seg contract row and the moving-ROI seg test read the same package.
+    calls = []
+
+    def fake_prepare(model_id, variant, output, components=()):
+        calls.append((model_id, variant))
+        path = Path(output, f'{model_id}_{variant}_mpk.tar.gz')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'mpk')
+        return str(path)
+
+    monkeypatch.setattr(partitioner, 'prepare_fixture', fake_prepare)
+    selected = {'model_browser_contract_yolo26n_seg', 'preproc_roi_boxdecode_seg_moving_test'}
+
+    def prepare(env, tmp):
+        partitioner.prepare_selected_fixtures(selected, env, tmp)
+        partitioner.prepare_model_browser_suite(selected, env, tmp)
+        return env
+
+    env = prepare({}, tmp_path / 'fresh')
+    assert calls == [('yolo26n_seg', 'w8a8')]
+    assert env['SIMA_SEG_TAR'] == str(Path(env['SIMA_MODEL_BROWSER_DIR'], 'yolo26n_seg_w8a8_mpk.tar.gz'))
+
+    calls.clear()
+    env = prepare({'SIMA_SEG_TAR': '/preset.tar.gz'}, tmp_path / 'seg-preset')
+    assert calls == [('yolo26n_seg', 'w8a8')] and env['SIMA_SEG_TAR'] == '/preset.tar.gz'
+    assert Path(env['SIMA_MODEL_BROWSER_DIR'], 'yolo26n_seg_w8a8_mpk.tar.gz').is_file()
+
+    calls.clear()
+    env = prepare({'SIMA_MODEL_BROWSER_DIR': '/preset'}, tmp_path / 'dir-preset')
+    assert calls == [('yolo26n_seg', 'w8a8')] and env['SIMA_MODEL_BROWSER_DIR'] == '/preset'
+    assert Path(env['SIMA_SEG_TAR']).is_file()
 
 
 def test_model_browser_suite_rows_run_on_every_push():
