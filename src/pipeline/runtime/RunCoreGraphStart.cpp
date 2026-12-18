@@ -3,6 +3,9 @@
 
 #include "ExecutionGraphPlan.h"
 #include "builder/OutputSpec.h"
+#include "graph/nodes/FanOut.h"
+#include "graph/nodes/JoinBundle.h"
+#include "graph/nodes/StreamScheduler.h"
 #include "gst/GstInit.h"
 #include "nodes/common/Output.h"
 #include "nodes/common/Queue.h"
@@ -512,6 +515,14 @@ void materialize_pipeline_runtimes(const std::shared_ptr<RunCore>& core) {
   }
 }
 
+// Core's routing stages emit each input in the call that receives it, or (JoinBundle) when its
+// key completes, which on FIFO inputs is push order. Other executors may hold and reorder samples.
+bool keeps_push_order(const simaai::neat::graph::StageExecutor* exec) {
+  return dynamic_cast<const simaai::neat::graph::nodes::FanOut*>(exec) != nullptr ||
+         dynamic_cast<const simaai::neat::graph::nodes::JoinBundle*>(exec) != nullptr ||
+         dynamic_cast<const simaai::neat::graph::nodes::StreamScheduler*>(exec) != nullptr;
+}
+
 void materialize_stage_runtimes(const std::shared_ptr<RunCore>& core) {
   ExecutionGraphRuntime& execution = core->graph_execution();
   execution.stage_groups.reserve(execution.plan.stage_nodes.size());
@@ -524,8 +535,6 @@ void materialize_stage_runtimes(const std::shared_ptr<RunCore>& core) {
     if (opt_node.instances < 1) {
       opt_node.instances = 1;
     }
-    if (opt_node.instances > 1)
-      execution.stage_may_reorder_outputs = true;
 
     const std::size_t group_index = execution.stage_groups.size();
     execution.stage_groups.emplace_back();
@@ -573,6 +582,10 @@ void materialize_stage_runtimes(const std::shared_ptr<RunCore>& core) {
       group.instances.push_back(execution.stages.size());
       execution.stages.push_back(std::move(rt));
     }
+    // Push order holds only through one instance of a Core routing stage; others count by number.
+    if (opt_node.instances > 1 ||
+        !keeps_push_order(execution.stages[group.instances.front()]->exec.get()))
+      execution.stage_may_reorder_outputs = true;
 
     execution.node_to_stage_group[st.node_id] = group_index;
   }

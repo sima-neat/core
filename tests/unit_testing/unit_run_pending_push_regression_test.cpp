@@ -2,7 +2,11 @@
 #define SIMA_NEAT_INTERNAL 1
 #endif
 #include "graph/StageExecutor.h"
+#include "graph/nodes/FanOut.h"
+#include "graph/nodes/JoinBundle.h"
 #include "graph/nodes/StageNode.h"
+#include "graph/nodes/StreamScheduler.h"
+#include "graphs/Fragments.h"
 #include "nodes/common/Caps.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
@@ -396,6 +400,7 @@ struct DropGate {
   std::string held;    // text of the message that waits in the stage until hold("")
   std::string fail_on; // set before the Run is built: this text makes the stage throw
   bool strip = false;  // set before the Run is built: outputs leave without a number
+  std::string defer;   // set before the Run is built: this message is emitted after the next one
 
   // Blocks (bounded) while `text` is the held message.
   void hold_if_held(const std::string& text) {
@@ -701,6 +706,10 @@ public:
     if (text == gate_->fail_on) {
       throw std::runtime_error("gate stage failed");
     }
+    if (text == gate_->defer) {
+      deferred_ = std::move(msg.sample);
+      return;
+    }
     gate_->hold_if_held(text);
     if (gate_->strip) {
       msg.sample.input_seq = -1;
@@ -709,10 +718,15 @@ public:
     if (!gate_->take()) {
       out.push_back(graph::StageOutMsg{.out_port = out_, .sample = std::move(msg.sample)});
     }
+    if (deferred_) {
+      out.push_back(graph::StageOutMsg{.out_port = out_, .sample = std::move(*deferred_)});
+      deferred_.reset();
+    }
   }
 
 private:
   std::shared_ptr<DropGate> gate_;
+  std::optional<Sample> deferred_;
   graph::PortId out_ = graph::kInvalidPort;
 };
 
@@ -740,6 +754,44 @@ Run make_gate_run(const std::shared_ptr<DropGate>& gate, const OutputOptions& ou
   return graph.build();
 }
 
+enum class CoreRoute { Pass, RoundRobin, Join };
+
+// Graph runtime made only of Core's routing stages: Input("in") -> FanOut -> Output("out"), or
+// Input("in") -> FanOut{a,b} -> StreamScheduler or JoinBundle{a,b} -> Output("out").
+Run make_core_stage_run(CoreRoute route, const OutputOptions& output) {
+  Graph graph;
+  InputOptions input;
+  input.payload_type = PayloadType::Tensor;
+  const auto in = graph.append_pipeline_vertex_for_internal_graph_(
+      std::make_shared<Input>(std::string("in"), std::move(input)));
+  const bool pass = route == CoreRoute::Pass;
+  const auto fan = graph.append_runtime_vertex_for_internal_graph_(graph::nodes::FanOutNode(
+      pass ? std::vector<std::string>{"out"} : std::vector<std::string>{"a", "b"}, "fan"));
+  graph.connect_runtime_port_for_internal_graph_(in, "out", fan, "in");
+  auto last = fan;
+  if (!pass) {
+    std::shared_ptr<graph::Node> combine;
+    if (route == CoreRoute::RoundRobin) {
+      graph::nodes::StreamSchedulerOptions scheduler;
+      scheduler.max_batch = 1;
+      scheduler.inputs = {"a", "b"};
+      combine = graph::nodes::StreamSchedulerNode(scheduler, "combine", "in", "out");
+    } else {
+      graph::nodes::JoinBundleOptions join;
+      join.include_stream_id_in_key = false;
+      join.allow_key_fallback = false;
+      combine = graph::nodes::JoinBundleNode({"a", "b"}, "combine", "out", join);
+    }
+    last = graph.append_runtime_vertex_for_internal_graph_(std::move(combine));
+    graph.connect_runtime_port_for_internal_graph_(fan, "a", last, "a");
+    graph.connect_runtime_port_for_internal_graph_(fan, "b", last, "b");
+  }
+  const auto out = graph.append_pipeline_vertex_for_internal_graph_(
+      std::make_shared<Output>(std::string("out"), output));
+  graph.connect_runtime_port_for_internal_graph_(last, "out", out, "in");
+  return graph.build();
+}
+
 std::string pulled_text(Run& run) {
   Sample sample;
   PullError error;
@@ -763,8 +815,8 @@ void require_text_run_works(Run& run, const std::string& label) {
   require(got == "run", label + ": run() returned another input's output");
 }
 
-// Latest sink: older outputs are discarded and pulling the newest one must clear the pushes. With
-// caller numbers the Run counts, and the outputs the Latest queue discarded count as settled.
+// Latest sink: older outputs are discarded and pulling the newest one must clear the pushes. Each
+// discarded output settles its push, by number, or by position with caller numbers.
 void stage_latest_sink(bool caller_numbered) {
   const std::string label = caller_numbered ? "caller latest sink" : "latest sink";
   auto gate = std::make_shared<DropGate>();
@@ -1023,8 +1075,7 @@ void latest_sink_by_number() {
 // test holds that slot itself, as a pull does until its loan is attached, so both drops happen.
 void latest_sink_drops_newest() {
   const std::string label = "dropped newest";
-  auto gate = std::make_shared<DropGate>();
-  Run run = make_gate_run(gate, OutputOptions::Latest(), {});
+  Run run = make_core_stage_run(CoreRoute::Pass, OutputOptions::Latest());
   const auto core = run_internal::core(run);
   require(bool(core), label + ": Run lost its Core owner");
   runtime::ExecutionGraphRuntime& execution = graph_runtime(run, label);
@@ -1032,7 +1083,7 @@ void latest_sink_drops_newest() {
   const graph::NodeId out = execution.plan.default_output->node;
   require(execution.direct_sink_nodes.count(out) == 1,
           label + ": fixture: the Output is not a direct graph sink");
-  // The numbered tail: this Run compares output numbers.
+  // Core's FanOut keeps push order, so this Run compares output numbers.
   const auto refused = [&] {
     return is_refusal([&] { (void)run.run(text_sample("x"), kTimeoutMs); }, "later pushed input");
   };
@@ -1060,6 +1111,65 @@ void latest_sink_drops_newest() {
   PullError error;
   require(run.pull("out", 0, rest, &error) != PullStatus::Ok,
           label + ": B or C left an output behind");
+  require_text_run_works(run, label);
+}
+
+// Core's fan-out and combine stages keep push order, so the Run compares numbers: pulling all of
+// A's outputs must not let run() pass while B's are unpulled.
+void core_stages_compare_numbers(CoreRoute route) {
+  const std::string label = route == CoreRoute::RoundRobin ? "core round robin" : "core join";
+  Run run = make_core_stage_run(route, OutputOptions::EveryFrame(128));
+  require(!graph_runtime(run, label).stage_groups.empty(), label + ": fixture: no stage runs");
+  for (const auto& [text, frame_id] : {std::pair{"A", 1}, std::pair{"B", 2}}) {
+    Sample sample = text_sample(text);
+    sample.frame_id = frame_id;
+    require(run.push("in", sample), label + ": push refused");
+  }
+  if (route == CoreRoute::RoundRobin) {
+    require(pulled_text(run) == "A" && pulled_text(run) == "A",
+            label + ": A's outputs are missing");
+  } else {
+    Sample bundle;
+    PullError error;
+    require(run.pull("out", kTimeoutMs, bundle, &error) == PullStatus::Ok,
+            label + ": A's bundle is missing");
+    require(bundle.kind == SampleKind::Bundle && bundle.fields.size() == 2U &&
+                sample_text(bundle.fields[0]) == "A",
+            label + ": the first bundle is not A's");
+  }
+  require(is_refusal([&] { (void)run.run(text_sample("x"), kTimeoutMs); }, "later pushed input"),
+          label + ": run() must be refused while B is unpulled");
+}
+
+// Public Branch and Combine graphs lower to one instance of Core's routing stages, so their Runs
+// keep comparing numbers.
+void public_routes_compare_numbers() {
+  const auto require_numbers = [](Graph graph, const std::string& label) {
+    Run run = graph.build();
+    const runtime::ExecutionGraphRuntime& execution = graph_runtime(run, label);
+    require(!execution.stage_groups.empty(), label + ": fixture: no stage runs");
+    require(!execution.stage_may_reorder_outputs, label + ": the Run must compare numbers");
+  };
+  require_numbers(graphs::Branch("in", {"a", "b"}), "public branch");
+  require_numbers(graphs::Combine({"a", "b"}, "out", CombinePolicy::RoundRobin), "public rr");
+  require_numbers(graphs::Combine({"a", "b"}, "out", CombinePolicy::ByFrame), "public join");
+}
+
+// One stage instance can hold an input and emit a later one first. Pulling the later output must
+// not let run() pass while the held one is unpulled, or run() returns it.
+void single_stage_reorders() {
+  const std::string label = "single stage reorder";
+  auto gate = std::make_shared<DropGate>();
+  gate->defer = "A";
+  Run run = make_gate_run(gate, OutputOptions::EveryFrame(128), {});
+  require(run.push("in", text_sample("A")) && run.push("in", text_sample("B")),
+          label + ": push refused");
+  require(pulled_text(run) == "B", label + ": B should overtake the held A");
+  std::string got;
+  const bool refused = is_refusal([&] { got = sample_text(run.run(text_sample("C"), kTimeoutMs)); },
+                                  "rebuild the Run");
+  require(refused, label + ": run(C) must be refused while A is unpulled; it returned " + got);
+  require(pulled_text(run) == "A", label + ": A is missing");
   require_text_run_works(run, label);
 }
 
@@ -1098,4 +1208,8 @@ RUN_TEST("unit_run_pending_push_regression_test", ([] {
            size_change_stage();
            latest_sink_by_number();
            latest_sink_drops_newest();
+           core_stages_compare_numbers(CoreRoute::RoundRobin);
+           core_stages_compare_numbers(CoreRoute::Join);
+           public_routes_compare_numbers();
+           single_stage_reorders();
          }));

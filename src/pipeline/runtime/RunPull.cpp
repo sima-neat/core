@@ -449,9 +449,8 @@ void mark_run_submissions(runtime::RunCore& core) {
                             std::memory_order_relaxed);
 }
 
-// How pushed inputs settle. Comparing numbers needs Core numbers in push order; a stage with
-// several instances can reorder outputs, so there each item is counted by its number; without
-// trusted numbers, by position.
+// How pushed inputs settle: by comparing numbers where outputs keep push order, by each item's
+// number when a stage may reorder them, and by position when numbers cannot be trusted.
 enum class Settlement { HighestNumber, CountByNumber, CountByPosition };
 
 Settlement settlement(const runtime::RunCore& core) {
@@ -520,8 +519,9 @@ void throw_if_push_outputs_unpulled(const runtime::RunCore& core) {
                   "first, or push() this input and pull() its output.") +
           (counted ? " This Run counts one pulled or dropped output per pushed input, because the "
                      "app set input_seq (on a graph, also orig_input_seq), an output had no "
-                     "sequence, or a stage runs several instances. If an input produced no "
-                     "output, rebuild the Run."
+                     "sequence, or a graph stage can reorder outputs (it runs several instances, "
+                     "or it is not one of Core's fan-out and combine stages). If an input "
+                     "produced no output, rebuild the Run."
                    : " An input that produced no output stays unpulled until the output of a later "
                      "pushed input is pulled.")));
 }

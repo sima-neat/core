@@ -401,8 +401,8 @@ struct ExecutionGraphRuntime {
   std::vector<std::unique_ptr<PipelineSegmentRuntime>> pipelines;
   std::vector<std::unique_ptr<StageRuntime>> stages;
   std::vector<StageGroup> stage_groups;
-  // A stage group runs several instances, so default outputs may leave out of push order. Set in
-  // materialize_stage_runtimes, before any worker starts; read-only afterwards.
+  // A stage may emit default outputs out of push order: it runs several instances, or it is not
+  // one of Core's order-keeping routing stages. Set before any worker starts; read-only afterwards.
   bool stage_may_reorder_outputs = false;
   std::vector<std::unique_ptr<RealtimeLatestLink>> realtime_links;
   // Detached workers still access graph-owned pipeline children after stop() returns.
