@@ -3806,7 +3806,19 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("insert_queue", &simaai::neat::CameraInputOptions::insert_queue)
       .def_rw("leaky_queue", &simaai::neat::CameraInputOptions::leaky_queue)
       .def_rw("queue_depth", &simaai::neat::CameraInputOptions::queue_depth)
-      .def_rw("allow_cpu_fallback", &simaai::neat::CameraInputOptions::allow_cpu_fallback);
+      .def_rw("allow_cpu_fallback", &simaai::neat::CameraInputOptions::allow_cpu_fallback)
+      .def_rw("auto_exposure", &simaai::neat::CameraInputOptions::auto_exposure,
+              nb::for_setter(nb::arg("auto_exposure").none()))
+      .def_rw("auto_white_balance", &simaai::neat::CameraInputOptions::auto_white_balance,
+              nb::for_setter(nb::arg("auto_white_balance").none()))
+      .def_rw("exposure_time_us", &simaai::neat::CameraInputOptions::exposure_time_us,
+              nb::for_setter(nb::arg("exposure_time_us").none()))
+      .def_rw("analogue_gain", &simaai::neat::CameraInputOptions::analogue_gain,
+              nb::for_setter(nb::arg("analogue_gain").none()))
+      .def_rw("digital_gain", &simaai::neat::CameraInputOptions::digital_gain,
+              nb::for_setter(nb::arg("digital_gain").none()))
+      .def_rw("color_gains", &simaai::neat::CameraInputOptions::color_gains,
+              nb::for_setter(nb::arg("color_gains").none()));
 
   nb::enum_<simaai::neat::UsbCameraFormat>(m, "UsbCameraFormat")
       .value("MJPEG", simaai::neat::UsbCameraFormat::MJPEG)

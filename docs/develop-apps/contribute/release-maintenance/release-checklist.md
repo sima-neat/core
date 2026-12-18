@@ -52,14 +52,12 @@ No "known crashers" list is allowed in release flow. Any crash regression blocks
 
 ## Scheduled Test Lanes
 
-These lanes are not release-blocking. Crash correctness, stress, sanitizers and fuzz run nightly.
-Soak and long tests run weekly.
+These lanes are not release-blocking. The repeated stress and crash tests, sanitizers and fuzz run
+nightly. Long tests run weekly.
 
-- `.github/workflows/test-crash-correctness-nightly.yml`
 - `.github/workflows/test-stress-nightly.yml`
 - `.github/workflows/sanitizers.yml`
 - `.github/workflows/vulcan-fuzz-nightly.yml`
-- `.github/workflows/test-soak-weekly.yml`
 - `.github/workflows/long-tests-weekly.yml`
 
 ## GitHub Branch and Tag Protection
