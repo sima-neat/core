@@ -55,7 +55,7 @@ std::string collection_status(const char* stats_name, const std::function<void()
   }
 }
 
-Tensor make_synthetic_benchmark_tensor(const TensorSpec& spec, std::size_t input_index) {
+std::size_t synthetic_benchmark_input_bytes(const TensorSpec& spec) {
   if (spec.shape.empty()) {
     throw std::runtime_error("Model::benchmark: input_specs() entry has empty shape");
   }
@@ -72,21 +72,18 @@ Tensor make_synthetic_benchmark_tensor(const TensorSpec& spec, std::size_t input
     throw std::runtime_error("Model::benchmark: unsupported input dtype");
   }
 
-  std::vector<int64_t> shape;
-  shape.reserve(spec.shape.size());
   for (const int64_t dim : spec.shape) {
     if (dim <= 0) {
       throw std::runtime_error(
           "Model::benchmark: input_specs() must provide concrete dimensions for synthetic model "
           "benchmark input");
     }
-    shape.push_back(dim);
   }
 
   internal::validate_synthetic_benchmark_image_format(spec);
 
   std::uint64_t element_count = 1;
-  for (const int64_t dim : shape) {
+  for (const int64_t dim : spec.shape) {
     const auto udim = static_cast<std::uint64_t>(dim);
     if (element_count > std::numeric_limits<std::uint64_t>::max() / udim) {
       throw std::runtime_error("Model::benchmark: synthetic input shape is too large");
@@ -100,25 +97,15 @@ Tensor make_synthetic_benchmark_tensor(const TensorSpec& spec, std::size_t input
   if (bytes64 > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
     throw std::runtime_error("Model::benchmark: synthetic input byte size is too large");
   }
-  const std::size_t bytes = static_cast<std::size_t>(bytes64);
+  return static_cast<std::size_t>(bytes64);
+}
 
-  auto storage = make_cpu_owned_storage(bytes);
-  auto map = storage->map(MapMode::Write);
-  if (!map.data && bytes != 0U) {
-    throw std::runtime_error("Model::benchmark: failed to map synthetic input storage");
-  }
-  auto* out = static_cast<std::uint8_t*>(map.data);
-  for (std::size_t i = 0; i < bytes; ++i) {
-    out[i] = static_cast<std::uint8_t>((i + input_index * 17U) & 0xffU);
-  }
-
+Tensor synthetic_benchmark_tensor_metadata(const TensorSpec& spec) {
   Tensor tensor;
-  tensor.storage = std::move(storage);
-  tensor.dtype = dtype;
-  tensor.shape = std::move(shape);
-  tensor.strides_bytes = pipeline_internal::contiguous_strides_bytes(tensor.shape, elem);
-  tensor.device = {DeviceType::CPU, 0};
-  tensor.read_only = true;
+  tensor.dtype = spec.dtypes.front();
+  tensor.shape = spec.shape;
+  tensor.strides_bytes = pipeline_internal::contiguous_strides_bytes(
+      tensor.shape, pipeline_internal::dtype_bytes(tensor.dtype));
   if (spec.image_format.has_value()) {
     tensor.semantic.image = ImageSpec{*spec.image_format, ""};
     if (tensor.shape.size() == 2U) {
@@ -129,7 +116,99 @@ Tensor make_synthetic_benchmark_tensor(const TensorSpec& spec, std::size_t input
       tensor.axis_semantics = {TensorAxisSemantic::H, TensorAxisSemantic::W, TensorAxisSemantic::C};
     }
   }
+  return tensor;
+}
+
+void fill_synthetic_benchmark_bytes(std::uint8_t* out, std::size_t bytes, std::size_t input_index) {
+  for (std::size_t i = 0; i < bytes; ++i) {
+    out[i] = static_cast<std::uint8_t>((i + input_index * 17U) & 0xffU);
+  }
+}
+
+Tensor make_synthetic_benchmark_tensor(const TensorSpec& spec, std::size_t input_index) {
+  const std::size_t bytes = synthetic_benchmark_input_bytes(spec);
+
+  auto storage = make_cpu_owned_storage(bytes);
+  auto map = storage->map(MapMode::Write);
+  if (!map.data && bytes != 0U) {
+    throw std::runtime_error("Model::benchmark: failed to map synthetic input storage");
+  }
+  fill_synthetic_benchmark_bytes(static_cast<std::uint8_t*>(map.data), bytes, input_index);
+
+  Tensor tensor = synthetic_benchmark_tensor_metadata(spec);
+  tensor.storage = std::move(storage);
+  tensor.device = {DeviceType::CPU, 0};
+  tensor.read_only = true;
   return tensor.dsp();
+}
+
+// Each input owns whole pages of the shared allocation, as it would in an allocation of its own,
+// so a consumer that rounds an input's extent up to a page stays inside that input's slot.
+constexpr std::size_t kSyntheticBenchmarkSlotAlignment = 4096U;
+
+TensorList make_shared_synthetic_benchmark_tensors(const std::vector<TensorSpec>& specs) {
+  std::vector<std::size_t> sizes;
+  sizes.reserve(specs.size());
+  for (const TensorSpec& spec : specs) {
+    sizes.push_back(synthetic_benchmark_input_bytes(spec));
+  }
+
+  // Offsets and the total must be representable as both std::size_t and std::int64_t.
+  const std::uint64_t max_size = std::numeric_limits<std::size_t>::max();
+  const std::uint64_t max_signed = static_cast<std::uint64_t>(std::numeric_limits<int64_t>::max());
+  const auto max_total = static_cast<std::size_t>(std::min(max_size, max_signed));
+  const auto next_slot = [max_total](std::size_t end) {
+    if (end > max_total - (kSyntheticBenchmarkSlotAlignment - 1U)) {
+      throw std::runtime_error("Model::benchmark: synthetic input byte size is too large");
+    }
+    return (end + (kSyntheticBenchmarkSlotAlignment - 1U)) / kSyntheticBenchmarkSlotAlignment *
+           kSyntheticBenchmarkSlotAlignment;
+  };
+  std::vector<std::size_t> offsets(specs.size(), 0U);
+  std::size_t end = 0;
+  for (std::size_t i = 0; i < sizes.size(); ++i) {
+    const std::size_t offset = next_slot(end);
+    if (sizes[i] > max_total - offset) {
+      throw std::runtime_error("Model::benchmark: synthetic input byte size is too large");
+    }
+    offsets[i] = offset;
+    end = offset + sizes[i];
+  }
+  const std::size_t total = next_slot(end);
+
+  auto storage = make_cpu_owned_storage(total);
+  auto map = storage->map(MapMode::Write);
+  if (!map.data && total != 0U) {
+    throw std::runtime_error("Model::benchmark: failed to map synthetic input storage");
+  }
+  auto* out = static_cast<std::uint8_t*>(map.data);
+  std::fill_n(out, total, static_cast<std::uint8_t>(0));
+  for (std::size_t i = 0; i < specs.size(); ++i) {
+    fill_synthetic_benchmark_bytes(out + offsets[i], sizes[i], i);
+  }
+
+  Tensor staging;
+  staging.storage = std::move(storage);
+  staging.dtype = TensorDType::UInt8;
+  staging.shape = {static_cast<int64_t>(total)};
+  staging.strides_bytes = {1};
+  staging.device = {DeviceType::CPU, 0};
+  staging.read_only = true;
+  const Tensor placed = staging.dsp();
+
+  TensorList views;
+  views.reserve(specs.size());
+  for (std::size_t i = 0; i < specs.size(); ++i) {
+    Tensor view = synthetic_benchmark_tensor_metadata(specs[i]);
+    view.storage = placed.storage;
+    view.device = placed.device;
+    view.read_only = placed.read_only;
+    view.byte_offset = static_cast<int64_t>(offsets[i]);
+    view.route.memory_index = 0;
+    view.route.physical_byte_offset = view.byte_offset;
+    views.push_back(std::move(view));
+  }
+  return views;
 }
 
 struct BenchmarkInputGeometry {
@@ -367,13 +446,13 @@ TensorList make_synthetic_benchmark_inputs(const Model& model, const BenchmarkOp
   if (specs.empty()) {
     throw std::runtime_error("Model::benchmark: input_specs() returned no inputs");
   }
-  TensorList inputs;
-  inputs.reserve(specs.size());
   const ResolvedPreprocessPlan plan = model.resolved_preprocess_plan();
-  for (std::size_t i = 0; i < specs.size(); ++i) {
-    inputs.push_back(make_synthetic_benchmark_tensor(
-        internal::resolve_benchmark_input_spec(specs[i], plan, options), i));
+  std::vector<TensorSpec> resolved_specs;
+  resolved_specs.reserve(specs.size());
+  for (const TensorSpec& spec : specs) {
+    resolved_specs.push_back(internal::resolve_benchmark_input_spec(spec, plan, options));
   }
+  TensorList inputs = internal::make_synthetic_benchmark_tensors(resolved_specs);
   attach_benchmark_preprocess_meta_for_boxdecode(model, plan, inputs, options);
   return inputs;
 }
@@ -428,6 +507,20 @@ void validate_synthetic_benchmark_image_format(const TensorSpec& spec) {
     throw std::runtime_error(
         "Model::benchmark: planar image input specs are not supported by the synthetic benchmark");
   }
+}
+
+TensorList make_synthetic_benchmark_tensors(const std::vector<TensorSpec>& resolved_specs) {
+  // GStreamer limits how many memories one buffer carries, so inputs beyond that limit share
+  // one device allocation at page-aligned offsets.
+  if (resolved_specs.size() > static_cast<std::size_t>(gst_buffer_get_max_memory())) {
+    return make_shared_synthetic_benchmark_tensors(resolved_specs);
+  }
+  TensorList inputs;
+  inputs.reserve(resolved_specs.size());
+  for (std::size_t i = 0; i < resolved_specs.size(); ++i) {
+    inputs.push_back(make_synthetic_benchmark_tensor(resolved_specs[i], i));
+  }
+  return inputs;
 }
 
 void require_provided_source_geometry(const Tensor& tensor, const ResolvedPreprocessPlan& plan,
