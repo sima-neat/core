@@ -48,6 +48,10 @@ def hardware_runner():
 STANDARD_SCENARIOS: tuple[ScenarioSpec, ...] = (
     ScenarioSpec("runtime_session_sync_rgb", "perf_runtime_graph_sync_rgb_test"),
     ScenarioSpec("runtime_session_async_rgb", "perf_runtime_graph_async_rgb_test"),
+    ScenarioSpec("runtime_tensor_push_tensor_list", "perf_runtime_tensor_push_test",
+                 args=("--api", "tensor-list")),
+    ScenarioSpec("runtime_tensor_push_sample", "perf_runtime_tensor_push_test",
+                 args=("--api", "sample")),
     ScenarioSpec("runtime_graph_realtime_gate", "perf_runtime_graph_realtime_gate_test"),
     ScenarioSpec("runtime_graph_fanout", "perf_runtime_graph_fanout_test"),
     ScenarioSpec("runtime_graph_join_bundle", "perf_runtime_graph_join_bundle_test"),

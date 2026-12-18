@@ -10,7 +10,10 @@
 #include "pipeline/NeatError.h"
 #include "pipeline/Graph.h"
 #include "pipeline/ErrorCodes.h"
+#include "pipeline/runtime/RunInternal.h"
 #include "nodes/sima/VisualFrontend.h"
+#include "nodes/common/Output.h"
+#include "nodes/io/Input.h"
 #include "test_main.h"
 #include "test_utils.h"
 #include "support/legacy_input_memory_policy.h"
@@ -164,6 +167,47 @@ void queue_contract() {
               queued.tensors.front().byte_offset == valid.tensors.front().byte_offset,
           "current generation owner/offset was not retained");
   core->close();
+}
+
+void batch_preflight_contract() {
+  InputOptions options;
+  options.payload_type = PayloadType::Tensor;
+  options.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+  Graph graph;
+  graph.add(nodes::Input(options));
+  graph.add(nodes::Output());
+  RunOptions run_options;
+  run_options.startup_preflight = false;
+  const Sample valid = input();
+  Run run = graph.build(TensorList{valid.tensors.front()}, run_options);
+  auto core = run_internal::core(run);
+  require(core && !core->graph_execution_ && core->pipeline.built_tensor_input,
+          "batch preflight test requires a built linear tensor Run");
+  core->pipeline.public_input_contract = contract();
+
+  Sample swapped = input(1);
+  std::swap(swapped.tensors[0], swapped.tensors[1]);
+  const Sample batch = make_bundle_sample({valid, swapped});
+  require(run.running(), "batch preflight Run must start before submission");
+  const auto expect_refusal = [&](const char* path, auto&& submit) {
+    const auto enqueued = core->inputs_enqueued.load();
+    const auto dropped = core->inputs_dropped.load();
+    const bool was_running = run.running();
+    rejects([&] { submit(run, batch); }, "slot 0");
+    std::size_t queued = 0;
+    {
+      std::lock_guard lock(core->pipeline.in_mu);
+      queued = core->pipeline.in_queue.size();
+    }
+    require(core->inputs_enqueued.load() == enqueued && core->inputs_dropped.load() == dropped &&
+                queued == 0 && !core->stop_requested.load() && run.running() == was_running,
+            std::string(path) + " admitted part of an invalid ordered batch or changed Run state");
+  };
+  expect_refusal("try_push",
+                 [](Run& target, const Sample& sample) { (void)target.try_push(sample); });
+  expect_refusal("push", [](Run& target, const Sample& sample) { (void)target.push(sample); });
+  expect_refusal("run", [](Run& target, const Sample& sample) { (void)target.run(sample, 1000); });
+  run.stop();
 }
 
 // A custom context-dependent author must not receive a speculative empty
@@ -530,6 +574,7 @@ void physical_authority_contract() {
 RUN_TEST("unit_ordered_public_input_contract_test", ([] {
            metadata_contract();
            queue_contract();
+           batch_preflight_contract();
            boundary_policy_contract();
            physical_authority_contract();
          }));

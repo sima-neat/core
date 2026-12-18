@@ -206,6 +206,8 @@ struct PipelineSegmentRuntime {
   std::optional<pipeline_internal::OrderedPublicInputContract> public_input_contract;
   InputStream stream;
   InputStreamOptions stream_opt;
+  // The tensor input the stream was built with, or null. Written once, then only read.
+  std::shared_ptr<const SampleSpec> built_tensor_input;
   std::optional<PipelineIngress> tensor_input_opt_for_cv;
   pipeline_internal::InputRouteProcessorPtr input_route_processor;
 

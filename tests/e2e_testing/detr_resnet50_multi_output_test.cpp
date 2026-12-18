@@ -384,16 +384,14 @@ int main(int argc, char** argv) {
     runner.close();
 
     // Each malformed input gets its own Runner, so a check cannot pass on an earlier error.
-    // A refused shape currently stops the Runner (core#1566); only the valid run after a
-    // wrong shape tolerates that error.
     auto check_rejected = [&](const std::string& name, const simaai::neat::TensorList& bad,
-                              bool stops_runner_1566 = false, const char* expected_reason = nullptr,
-                              bool sample_seed = false) {
+                              const char* expected_reason = nullptr, bool sample_seed = false,
+                              const char* expected_code = nullptr) {
       auto fresh = sample_seed ? model.build(simaai::neat::sample_from_tensors({people.tensor}))
                                : model.build(simaai::neat::TensorList{people.tensor});
       std::string what;
       const bool rejected = throws([&] { (void)fresh.run(bad, kTimeoutMs); }, &what);
-      check(rejected &&
+      check(rejected && (!expected_code || what.find(expected_code) != std::string::npos) &&
                 (expected_reason == nullptr || what.find(expected_reason) != std::string::npos),
             name + " is rejected" +
                 (expected_reason ? std::string(" for '") + expected_reason + "'" : ""),
@@ -404,12 +402,7 @@ int main(int argc, char** argv) {
                        max_abs_diff(again.boxes, people_ref.boxes)) <= kAsyncTolerance,
               "valid run after " + name + " matches the first run");
       } catch (const std::exception& e) {
-        const std::string msg = e.what();
-        if (stops_runner_1566 && msg.find("push returned false") != std::string::npos &&
-            msg.find("tensor changes are not supported") != std::string::npos)
-          std::cout << "[KNOWN] core#1566: valid run after " << name << " failed: " << msg << "\n";
-        else
-          check(false, "valid run after " + name + " matches the first run", msg);
+        check(false, "valid run after " + name + " matches the first run", e.what());
       }
       fresh.close();
     };
@@ -417,15 +410,15 @@ int main(int argc, char** argv) {
     check_rejected("wrong input shape",
                    {simaai::neat::Tensor::from_vector(small, {1, 320, 320, 3},
                                                       simaai::neat::TensorMemory::DSP)},
-                   true);
+                   "tensor input differs in shape", false, "misconfig.input_shape");
     std::vector<uint8_t> bytes(static_cast<std::size_t>(kInputSize) * kInputSize * 3, 0);
     check_rejected("wrong input dtype",
                    {simaai::neat::Tensor::from_vector(bytes, {1, kInputSize, kInputSize, 3},
                                                       simaai::neat::TensorMemory::DSP)},
-                   false, "does not match dtype UINT8");
-    check_rejected("extra input", {people.tensor, labrador.tensor}, false,
+                   "does not match dtype UINT8");
+    check_rejected("extra input", {people.tensor, labrador.tensor},
                    "expected exactly 1 ingress tensor inputs");
-    check_rejected("extra input to a Sample-seeded Runner", {people.tensor, labrador.tensor}, false,
+    check_rejected("extra input to a Sample-seeded Runner", {people.tensor, labrador.tensor},
                    "expected exactly 1 ingress tensor inputs", true);
 
     if (failures > 0) {

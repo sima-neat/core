@@ -20,6 +20,15 @@ using HolderLoanGatePtr = std::shared_ptr<HolderLoanGate>;
 std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::string* err,
                                                      bool allow_zero_copy = true);
 Sample canonicalize_tensor_transport_sample(const Sample& sample);
+
+// A validated Bundle derives its tensor envelope from the first leaf.
+inline auto& representative_tensor_field(auto& sample) {
+  auto* field = &sample;
+  while (field->kind == SampleKind::Bundle && !field->fields.empty())
+    field = &field->fields.front();
+  return *field;
+}
+
 Sample sample_from_tensors_for_input(const TensorList& tensors, const InputOptions& opt);
 Sample collapse_single_tensor_sample(Sample sample);
 bool attach_tensor_set_meta_from_tensors(GstBuffer* buffer, const TensorList& tensors,

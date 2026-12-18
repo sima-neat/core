@@ -187,6 +187,7 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   void close();
 
   bool push_samples(const Sample& msgs, bool block = true);
+  bool push_samples(const Sample& msgs, bool block, const char* where);
   // Graph edges carry one sample, including a joined multi-input bundle.
   bool push_pipeline_sample(const Sample& sample, bool block = true);
   bool push_named_samples(std::string_view input_name, const Sample& msgs, bool block = true);
