@@ -648,6 +648,7 @@ set(UNIT_TESTS
   unit_sima_decode_test
   unit_usb_camera_input_test
   unit_yuyv_copy_test
+  unit_video_payload_copy_test
   unit_yuyv_transport_test
   unit_decoder_admission_test
   unit_kernel200_envelope_guard_test
@@ -692,7 +693,7 @@ if (SimaLMM_FOUND)
 endif()
 
 if (SIMA_WITH_OPENCV AND OPENCV_FOUND)
-  list(APPEND UNIT_TESTS unit_tensor_from_cv_mat_exactness_test)
+  list(APPEND UNIT_TESTS unit_tensor_from_cv_mat_exactness_test unit_tensor_from_cv_mat_nv12_test)
 endif()
 if (SimaLMM_FOUND)
   list(APPEND UNIT_TESTS
@@ -939,6 +940,12 @@ if (NOT unit_image_group_runtime_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
     COMMAND unit_image_group_runtime_test ${CMAKE_SOURCE_DIR}/test.jpg --force-png)
   simaneat_append_ctest_env(image_group_force_png_runtime_test)
   set_tests_properties(image_group_force_png_runtime_test PROPERTIES
+    LABELS "strict;unit;codec;regression"
+    TIMEOUT 60)
+  simaneat_add_test(NAME image_group_even_caps_runtime_test
+    COMMAND unit_image_group_runtime_test --even-caps)
+  simaneat_append_ctest_env(image_group_even_caps_runtime_test)
+  set_tests_properties(image_group_even_caps_runtime_test PROPERTIES
     LABELS "strict;unit;codec;regression"
     TIMEOUT 60)
 endif()
@@ -1379,12 +1386,18 @@ if (NOT model_browser_contract_suite_test IN_LIST PIPELINESESSION_TEST_BLACKLIST
       COMMAND model_browser_contract_suite_test --id ${_mb_id} --variant ${_mb_variant}
     )
     simaneat_append_ctest_env(model_browser_contract_${_mb_id})
-    set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
-      LABELS "strict;e2e;long;modalix-only")
+    # SegFormer (about 7 s, 6.6 MB package) also guards the class-map window on every push.
+    if (_mb_id STREQUAL "segformer_b0_ade_512")
+      set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
+        LABELS "strict;e2e;modalix-only")
+    else()
+      set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
+        LABELS "strict;e2e;long;modalix-only")
+      set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
+        ENVIRONMENT "SIMA_TEST_IS_LONG=1")
+    endif()
     set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
       RESOURCE_LOCK "accelerator-device")
-    set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
-      ENVIRONMENT "SIMA_TEST_IS_LONG=1")
   endforeach()
 endif()
 
@@ -2417,6 +2430,21 @@ add_pipeline_test(
 
 if (NOT sync_yolov8_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   set_property(TEST sync_yolov8_test APPEND PROPERTY LABELS "e2e;obj_detection")
+endif()
+
+# A stacked NV12 seed from OpenCV builds an image-input Model route (issues #1003, #1009).
+if (SIMA_WITH_OPENCV AND OPENCV_FOUND)
+  add_pipeline_test(
+    yolov8_nv12_seed_test
+    e2e_pipelines/obj_detection/yolov8_nv12_seed_test.cpp
+    e2e_pipelines/e2e_utils.cpp
+    LOCK_ACCELERATOR
+    ARGS ${CMAKE_SOURCE_DIR}
+  )
+
+  if (NOT yolov8_nv12_seed_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+    set_property(TEST yolov8_nv12_seed_test APPEND PROPERTY LABELS "e2e;obj_detection")
+  endif()
 endif()
 
 # Real Core detections enter the public SimaRender fragment without repacking.
