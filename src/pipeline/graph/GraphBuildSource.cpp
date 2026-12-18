@@ -590,6 +590,35 @@ void source_sima_meta_preserve_existing(GstBuffer* writable, SourceSimaMetaProbe
       s, "timestamp", static_cast<guint64>(timing.pts_ns.value_or(static_cast<std::uint64_t>(0))));
 }
 
+// Match output timing precedence. A false validity flag rules out even a valid stage ID.
+int64_t source_sima_meta_frame_id(GstCustomMeta* meta) {
+  const auto* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
+  if (!s)
+    return next_input_frame_id();
+
+#if GST_CHECK_VERSION(1, 26, 0)
+  const auto field = [](const char* name) {
+    GstIdStr id{};
+    gst_id_str_set_static_str(&id, name);
+    return id;
+  };
+  const auto read = [s](const GstIdStr& id) { return gst_structure_id_str_get_value(s, &id); };
+#else
+  const auto field = g_quark_from_static_string;
+  const auto read = [s](GQuark id) { return gst_structure_id_get_value(s, id); };
+#endif
+  static const auto valid_key = field("sample-frame-id-valid");
+  static const auto sample_key = field("sample-frame-id");
+  static const auto stage_key = field("frame-id");
+  const GValue* valid = read(valid_key);
+  const bool has_flag = valid && G_VALUE_HOLDS_BOOLEAN(valid);
+  if (has_flag && !g_value_get_boolean(valid))
+    return next_input_frame_id();
+  const GValue* value = read(has_flag ? sample_key : stage_key);
+  const auto id = value && G_VALUE_HOLDS_INT64(value) ? g_value_get_int64(value) : -1;
+  return id >= 0 ? id : next_input_frame_id();
+}
+
 } // namespace
 
 GstPadProbeReturn graph_build_internal::source_sima_meta_probe_cb(GstPad* pad,
@@ -603,9 +632,9 @@ GstPadProbeReturn graph_build_internal::source_sima_meta_probe_cb(GstPad* pad,
   if (!buffer)
     return GST_PAD_PROBE_OK;
 
-  const int64_t frame_id = next_input_frame_id();
+  GstCustomMeta* meta = sima_meta_find(buffer);
   SampleTimingOverrides timing;
-  timing.frame_id = frame_id;
+  timing.frame_id = source_sima_meta_frame_id(meta);
   if (GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(buffer))) {
     timing.pts_ns = static_cast<uint64_t>(GST_BUFFER_PTS(buffer));
   }
@@ -616,7 +645,7 @@ GstPadProbeReturn graph_build_internal::source_sima_meta_probe_cb(GstPad* pad,
     timing.duration_ns = static_cast<uint64_t>(GST_BUFFER_DURATION(buffer));
   }
 
-  const bool had_sima_meta = sima_meta_find(buffer) != nullptr;
+  const bool had_sima_meta = meta != nullptr;
   GstBuffer* writable = nullptr;
   if (had_sima_meta) {
     writable = make_probe_buffer_writable(info);

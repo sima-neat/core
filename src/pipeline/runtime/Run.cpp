@@ -274,7 +274,8 @@ std::shared_ptr<runtime::RunCore> runtime::RunCore::start_single_pipeline(
     InputStream stream, const RunOptions& opt, const InputStreamOptions& stream_opt, RunMode mode,
     const std::optional<PipelineIngress>& tensor_input_opt_for_cv,
     pipeline_internal::InputRouteProcessorPtr input_route_processor,
-    std::function<void()> after_pipeline_start_for_test) {
+    std::function<void()> after_pipeline_start_for_test,
+    std::function<bool(Sample&)> restore_graph_output) {
   auto st = std::make_shared<runtime::RunCore>();
   runtime::initialize_run_identity(*st);
   RunCoreStartupGuard startup_guard(st);
@@ -320,8 +321,13 @@ std::shared_ptr<runtime::RunCore> runtime::RunCore::start_single_pipeline(
     st->power_monitor->start();
   }
 
-  auto on_output = [st](Sample out) {
-    const auto realtime_credits = pipeline_internal::realtime_frame_credits_for_sample(out);
+  auto on_output = [st, restore = std::move(restore_graph_output)](Sample out) {
+    // A child queue may discard an output before the graph pulls it. Recover
+    // producer identity first, including for a dropped or replaced sample.
+    if (restore && !restore(out)) {
+      return;
+    }
+    auto realtime_credits = pipeline_internal::realtime_frame_credits_for_sample(out);
     bool realtime_credits_released = false;
     const auto release_incoming_realtime_credits = [&](const char* mode) {
       if (realtime_credits_released) {
@@ -430,8 +436,22 @@ std::shared_ptr<runtime::RunCore> runtime::RunCore::start_single_pipeline(
           pipeline_internal::materialize_owned_output(
               out, st->pipeline.stream_opt.preserve_framework_output);
         }
-        if (out.owned)
+        if (out.owned && restore) {
+          // Copying ends a producer buffer loan, but a graph credit belongs to
+          // the logical frame until its last branch is consumed or dropped.
+          std::vector<pipeline_internal::RealtimeFrameCredit> copied_loans;
+          std::erase_if(realtime_credits, [&](const auto& credit) {
+            if (credit.graph_private) {
+              pipeline_internal::attach_realtime_frame_credit_to_sample(out, credit);
+              return false;
+            }
+            copied_loans.push_back(credit);
+            return true;
+          });
+          pipeline_internal::release_realtime_frame_credits(copied_loans, "async-output-copy");
+        } else if (out.owned) {
           release_incoming_realtime_credits("async-output-copy");
+        }
       }
       if (max > 0) {
         OverflowPolicy output_drop =

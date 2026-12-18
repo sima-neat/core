@@ -874,7 +874,8 @@ void RealtimeLatestLink::run_() {
           companions.push_back(global_credit_lane);
         }
         credit_registered = pipeline_internal::register_realtime_frame_credit(
-            credit.namespace_id, credit.stream_id, credit.frame_id, primary_lane, companions);
+            credit_namespace_, credit.stream_id, credit.frame_id, primary_lane, companions,
+            &credit.namespace_id);
         if (credit_registered) {
           pipeline_internal::attach_realtime_frame_credit_to_sample(sample, credit);
           if (!pipeline_internal::sample_has_attached_realtime_frame_credit(sample)) {
@@ -1031,7 +1032,9 @@ bool EdgeRouter::push_to_sink(simaai::neat::graph::NodeId sink_node, Sample&& sa
   bool dropped_incoming = false;
   const OutputOptions* output_options = sink_it->second->output_options();
   if (output_options) {
-    RuntimeSinkQueueMsg message{std::move(sample), edge_index};
+    // An unread dropping output must not hold the last admission needed
+    // to replace its own frame. EveryFrame retains its credit until pull.
+    RuntimeSinkQueueMsg message{std::move(sample), edge_index, !output_options->drop};
     FusedEncodedOutputEnqueueResult result = FusedEncodedOutputEnqueueResult::Overflow;
     if (!output_options->drop && options.request_stop_on_backpressure) {
       // EveryFrame applies lossless backpressure, but graph stop and concurrent close_input()
@@ -1049,6 +1052,9 @@ bool EdgeRouter::push_to_sink(simaai::neat::graph::NodeId sink_node, Sample&& sa
     dropped_incoming = result == FusedEncodedOutputEnqueueResult::DroppedIncoming;
     enqueued = result == FusedEncodedOutputEnqueueResult::Enqueued ||
                result == FusedEncodedOutputEnqueueResult::ReplacedOldest || dropped_incoming;
+    if (output_options->drop && enqueued && !dropped_incoming) {
+      pipeline_internal::release_realtime_frame_credits(realtime_credits, "graph-sink-latest");
+    }
   } else {
     enqueued = sink_it->second->push(RuntimeSinkQueueMsg{std::move(sample), edge_index},
                                      options.push_timeout_ms);
