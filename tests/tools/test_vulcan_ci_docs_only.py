@@ -234,6 +234,10 @@ def sanitizer_step(name: str) -> dict:
 
 
 def run_step(step: dict, cwd: Path, env: dict) -> subprocess.CompletedProcess:
+    if "retry_artifact_install.sh" in step["run"]:
+        target = cwd / "scripts/ci/retry_artifact_install.sh"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / "scripts/ci/retry_artifact_install.sh", target)
     # The shell GitHub uses for a run step on Linux.
     return subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
                           cwd=cwd, env={"PATH": f"{cwd / 'bin'}:/usr/bin:/bin", **env},
@@ -281,6 +285,8 @@ class SanitizerLaneTests(unittest.TestCase):
         self.assertEqual(matrix["strategy"], {"fail-fast": False, "max-parallel": 1,
                                               "matrix": {"build_mode": ["asan-ubsan", "tsan"]}})
         self.assertEqual(matrix["uses"], "./.github/workflows/vulcan-ci.yml")
+        promote = yaml.safe_load(job_block("promote-latest-tag"))
+        self.assertIn("(inputs.build_mode || 'standard') == 'standard'", promote["if"])
         # Without the mode each leg would build, publish and promote a standard package.
         self.assertEqual(matrix["with"], {"build_mode": "${{ matrix.build_mode }}"})
         self.assertEqual(matrix["secrets"], "inherit")
@@ -315,13 +321,66 @@ class SanitizerLaneTests(unittest.TestCase):
                             self.assertIs(bool(runs), mode in ("asan-ubsan", "tsan") and not cancelled
                                           and publish == "success" and resolve == "success")
 
+    def test_standard_restore_is_staged_before_install_and_runs_even_after_failure(self) -> None:
+        steps = yaml.safe_load(job_block("test-sanitizer"))["steps"]
+        stage = sanitizer_step("Stage standard Core for restoration")
+        install = sanitizer_step("Install this run's sanitizer publication")
+        restore = sanitizer_step("Restore standard Core")
+        cleanup = sanitizer_step("Clean staged Core packages")
+        self.assertLess(steps.index(stage), steps.index(install))
+        self.assertEqual(steps[-3:], [sanitizer_step("Run sanitizer gate"), restore, cleanup])
+        self.assertEqual(restore["if"], "${{ always() && steps.instrument.outputs.restore == 'true' }}")
+        self.assertEqual(install["id"], "instrument")
+        self.assertEqual(restore["env"]["DEVKIT_PASSWORD"], "${{ secrets.DEVKIT_PASSWORD }}")
+        self.assertEqual(cleanup["if"], "${{ always() && steps.stage.outcome != 'skipped' }}")
+        self.assertEqual(stage["id"], "stage")
+        for failure in ("stage", "install", "verify", "retry", "none"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                env = {"VULCAN_ENV": "staging", "GITHUB_HEAD_REF": "feature/x",
+                       "GITHUB_SHA": "a" * 40, "FAIL": failure}
+                (root / "_work").mkdir()
+                stub(root / "bin/python3", """
+echo "$*" >> calls
+if [[ "$1" == tools/ci/acquire_core_qualification.py ]]; then
+  mkdir _work/standard
+  [[ $FAIL != stage ]]
+else
+  [[ $FAIL != verify ]]
+fi
+""")
+                stub(root / "bin/sleep", "exit 0")
+                result = run_step(stage, root, env)
+                self.assertEqual(result.returncode == 0, failure != "stage", result.stderr)
+                log = (root / "calls").read_text()
+                self.assertIn("--branch feature/x --commit " + env["GITHUB_SHA"], log)
+                self.assertIn("--environment staging --output _work/standard --require-source-commit", log)
+                self.assertIn("--write-package-inventory _work/standard.json", log)
+                if failure != "stage":
+                    stub(root / "_work/standard/install_neat_framework.sh", """
+echo "local $*" >> ../../calls
+[[ $FAIL != install ]] && [[ $FAIL != retry || -f retried ]] && exit 0
+touch retried
+exit 1
+""")
+                    result = run_step(restore, root, env)
+                    self.assertEqual(result.returncode == 0, failure in ("none", "retry"), result.stderr)
+                    log = (root / "calls").read_text()
+                    self.assertEqual(log.count("local --local"), {"install": 4, "retry": 2}.get(failure, 1))
+                    if failure != "install":
+                        self.assertIn("--read-package-inventory _work/standard.json --verify-installed", log)
+                (root / "_work/producer").mkdir()
+                self.assertEqual(run_step(cleanup, root, env).returncode, 0)
+                self.assertFalse((root / "_work/standard").exists())
+                self.assertFalse((root / "_work/producer").exists())
+
     def test_install_reads_only_this_runs_publication(self) -> None:
         step = sanitizer_step("Install this run's sanitizer publication")
         # The installer needs the DevKit's sudo password, as in the standard install.
         self.assertEqual(step["env"]["DEVKIT_PASSWORD"], "${{ secrets.DEVKIT_PASSWORD }}")
         for mode in ("asan-ubsan", "tsan"):
             for published, curl_status, failed_installs, installed in (
-                    ("this run", 0, 0, True), ("this run", 0, 1, True), ("older build", 0, 0, False),
+                    ("this run", 0, 4, False), ("this run", 0, 0, True), ("this run", 0, 1, True), ("older build", 0, 0, False),
                     ("", 22, 0, False)):
                 with self.subTest(mode=mode, published=published, curl_status=curl_status,
                                   failed_installs=failed_installs), \
@@ -336,13 +395,16 @@ class SanitizerLaneTests(unittest.TestCase):
                          'if [[ "${@: -1}" == --json ]]; then\n'
                          '  printf \'Environment: board\\n{"metadata_url": "https://artifacts.example/%s/m.json"}\\n\' "$5"\n'
                          '  exit 0\nfi\n'
+                         f'[[ "$(cat "$GITHUB_OUTPUT")" == restore=true ]] || echo "not armed" >> {calls}\n'
                          f'[[ ! -e _work/producer ]] || echo "producer copy kept" >> {calls}\n'
                          f'echo x >> {root}/installs\n'
                          f'(( $(wc -l < {root}/installs) > {failed_installs} ))\n')
                     stub(root / "bin/sleep", f'echo "sleep $*" >> {calls}\n')
                     (root / "_work/producer").mkdir(parents=True)
                     (root / "_work/producer/metadata-all.json").write_text("this run")
-                    result = run_step(step, root, {"BUILD_MODE": mode, "VULCAN_ENV": "staging",
+                    output = root / "output"
+                    result = run_step(step, root, {"GITHUB_OUTPUT": str(output),
+                                                   "BUILD_MODE": mode, "VULCAN_ENV": "staging",
                                                    "GITHUB_REF_NAME": "feature/x",
                                                    "GITHUB_SHA": "0123456789ab" + "c" * 28})
                     spec = f"core/core-{mode}@feature/x:0123456789ab"
@@ -352,9 +414,13 @@ class SanitizerLaneTests(unittest.TestCase):
                     self.assertIn(f"curl -fsSL https://artifacts.example/{spec}/m.json "
                                   "-o _work/published-metadata-all.json", log)
                     self.assertEqual(result.returncode == 0, installed, result.stderr)
-                    self.assertEqual(log.count(f"{install}\n"), failed_installs + 1 if installed else 0)
+                    attempts = min(4, failed_installs + 1) if published == "this run" else 0
+                    self.assertEqual(log.count(f"{install}\n"), attempts)
+                    self.assertEqual(output.read_text().strip() if output.exists() else "",
+                                     "restore=true" if published == "this run" else "")
                     self.assertEqual("sleep 10" in log, failed_installs > 0)
                     # Only the metadata comparison needs the producer copy; it must not use DevKit disk.
+                    self.assertNotIn("not armed", log)
                     self.assertNotIn("producer copy kept", log)
                     self.assertFalse((root / "_work/producer").exists())
                     if published == "older build":

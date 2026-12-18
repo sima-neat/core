@@ -1881,7 +1881,7 @@ jobs:
     runs-on:
       group: ${{ needs.resolve-test-runner.outputs.modalix_runner_group }}
       labels: ${{ fromJSON(needs.resolve-test-runner.outputs.runner_labels) }}
-    timeout-minutes: 90
+    timeout-minutes: 150
     env:
       BUILD_MODE: ${{ inputs.build_mode }}
       SIMA_CLI_CHECK_FOR_UPDATE: "0"
@@ -1931,6 +1931,19 @@ jobs:
         run: |
           ./scripts/cleanup_devkit_storage.sh
 
+      # Cache the exact standard publication before touching installed packages.
+      # Do not resolve or download Core again during restoration.
+      - name: Stage standard Core for restoration
+        id: stage
+        timeout-minutes: 15
+        run: |
+          python3 tools/ci/acquire_core_qualification.py \
+            --branch "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}" \
+            --commit "${GITHUB_SHA}" --environment "${VULCAN_ENV}" \
+            --output _work/standard --require-source-commit \
+            --package-profile core-codecs-llima \
+            --write-package-inventory _work/standard.json
+
       - name: Download this run's sanitizer package
         uses: actions/download-artifact@v4
         with:
@@ -1938,6 +1951,8 @@ jobs:
           path: _work/producer
 
       - name: Install this run's sanitizer publication
+        id: instrument
+        timeout-minutes: 20
         env:
           DEVKIT_PASSWORD: ${{ secrets.DEVKIT_PASSWORD }}
         run: |
@@ -1960,18 +1975,10 @@ jobs:
           fi
           # The shared build uploads one whole artifact; drop it before installing a second copy.
           rm -rf _work/producer
-          for attempt in 1 2 3 4; do
-            if sima-cli install --neat --env "${VULCAN_ENV}" "${PACKAGE_SPEC}" -t all; then
-              break
-            fi
-            if [[ "${attempt}" -eq 4 ]]; then
-              echo "Artifact installation failed after ${attempt} attempts." >&2
-              exit 1
-            fi
-            delay=$((attempt * 10))
-            echo "Artifact installation attempt ${attempt} failed; retrying in ${delay}s." >&2
-            sleep "${delay}"
-          done
+          # A failed first attempt may already have replaced the shared library.
+          echo "restore=true" >> "${GITHUB_OUTPUT}"
+          bash scripts/ci/retry_artifact_install.sh \
+            sima-cli install --neat --env "${VULCAN_ENV}" "${PACKAGE_SPEC}" -t all
 
       - name: Locate installed tests and check instrumentation
         run: |
@@ -2027,7 +2034,25 @@ jobs:
           printf 'SIMA_RESNET50_TAR=%s\n' "${RESNET_MPK}" >> "${GITHUB_ENV}"
 
       - name: Run sanitizer gate
+        timeout-minutes: 60
         run: bash scripts/ci/run_sanitizer_gate.sh --mode "${BUILD_MODE}" --test-dir "$(cat _work/test_dir.txt)"
+
+      - name: Restore standard Core
+        if: ${{ always() && steps.instrument.outputs.restore == 'true' }}
+        timeout-minutes: 20
+        env:
+          DEVKIT_PASSWORD: ${{ secrets.DEVKIT_PASSWORD }}
+        run: |
+          (
+            cd _work/standard || exit 1
+            bash ../../scripts/ci/retry_artifact_install.sh bash ./install_neat_framework.sh --local
+          ) || { echo "::error::Standard Core restoration failed on ${RUNNER_NAME}"; exit 1; }
+          # Both modes share a package version; check the actual installed bytes.
+          python3 tools/ci/verify_core_dist.py --read-package-inventory _work/standard.json --verify-installed
+
+      - name: Clean staged Core packages
+        if: ${{ always() && steps.stage.outcome != 'skipped' }}
+        run: rm -rf _work/standard _work/standard.json _work/producer _work/published-metadata-all.json
 
   test-pciehost-hardware:
     name: Test PCIe Host Hardware
