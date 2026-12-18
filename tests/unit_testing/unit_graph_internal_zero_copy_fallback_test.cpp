@@ -6,8 +6,9 @@
 #include "pipeline/internal/sima/InternalEdgeContractResolver.h"
 #include "pipeline/graph/internal/GraphBuildInternal.h"
 #include "pipeline/runtime/RunInternal.h"
-#include "graph/internal/GraphRunState.h"
 #include "graph/GraphBuild.h"
+#include "graph/internal/GraphRunState.h"
+#include "graph/nodes/FanOut.h"
 #include "graph/StageExecutor.h"
 #include "graph/nodes/StageNode.h"
 #include "graph/nodes/JoinBundle.h"
@@ -1271,6 +1272,10 @@ void require_graph_output_loan_stall_warns_once_per_stall() {
   // ZeroCopy output: the app keeps the loaned sample instead of an owned copy.
   core->pipeline.stream_opt.copy_output = false;
   core->holder_loan_gate = std::make_shared<pipeline_internal::HolderLoanGate>(1);
+  core->graph_execution_->plan.named_outputs.emplace("out", endpoint);
+  MeasureOptions options;
+  options.include_edge_latency = true;
+  auto window = run_internal::start_measurement_on_core(core, options);
   for (const int id : {1, 2, 3}) {
     sink->push(runtime::RuntimeSinkQueueMsg{make_legacy_device_gst_sample(id)});
   }
@@ -1288,10 +1293,49 @@ void require_graph_output_loan_stall_warns_once_per_stall() {
           "a continuing graph output loan stall must not warn again");
 
   held = Sample{};
-  require(core->pull(1000, held, &error) == PullStatus::Ok,
+  require(core->pull_named_output("out", 5000, held, &error) == PullStatus::Ok,
           "releasing the held graph output must let the stalled pull recover");
+  const auto report = window.stop();
+  const auto row =
+      std::find_if(report.edge_latency.begin(), report.edge_latency.end(),
+                   [](const auto& e) { return e.attribution_source == "graph_sink_queue"; });
+  require(row != report.edge_latency.end(), "missing loan queue measurement");
+  require(row->samples == 2 && row->max_ms >= 500 && report.outputs == 2 &&
+              report.counters.outputs_ready == 3 && report.frame_gap.count == 1,
+          "loan retries must span the wait but count once, got " + std::to_string(row->samples));
   require(core->pull(300, blocked, &error) == PullStatus::Timeout && captured.count(warning) == 2,
           "a new graph output loan stall after recovery must warn again");
+}
+
+void require_internal_loan_retry_counts_once() {
+  using namespace simaai::neat;
+  graph::Graph g;
+  const auto node = g.add(graph::nodes::FanOutNode({"out"}));
+  graph::GraphRunOptions opt;
+  opt.pipeline.queue_depth = 1;
+  opt.pipeline.output_memory = OutputMemory::ZeroCopy;
+  auto run = graph::build(std::move(g), opt);
+  const auto output = run.output(node);
+  MeasureOptions measure;
+  measure.include_edge_latency = true;
+  auto scope = run.start_measurement(measure);
+  std::vector<Sample> held;
+  for (int id = 1; id <= 3; ++id) {
+    require(run.push(node, make_legacy_device_gst_sample(id)), "internal loan input");
+    held.push_back(output.pull_or_throw(5000));
+  }
+  require(run.push(node, make_legacy_device_gst_sample(4)), "internal stalled input");
+  require(!output.pull(200) && !output.pull(200), "three held loans must stall the next pull");
+  held.clear();
+  require(output.pull_or_throw(5000).frame_id == 4, "internal retry lost its frame");
+  const auto report = scope.stop();
+  run.stop();
+  const auto sink =
+      std::find_if(report.edge_latency.begin(), report.edge_latency.end(),
+                   [](const auto& e) { return e.attribution_source == "graph_sink_queue"; });
+  require(sink != report.edge_latency.end() && sink->samples == 4 && report.outputs == 4 &&
+              report.counters.outputs_ready == 4 && report.frame_gap.count == 3,
+          "internal loan retries must not duplicate sink handoffs");
 }
 
 void require_owned_sibling_bypasses_dsp_loan_gate(int depth, int expected) {
@@ -1608,7 +1652,7 @@ void require_failed_allocation_releases_reserved_frame() {
     });
     // Releasing a leaked slot wakes the blocked pull, so a failed check cannot hang the test.
     const ScopeExit settle{[&] {
-      while (run.sink->release_restore_reservation()) {
+      while (run.sink->release_restore_reservation(std::chrono::steady_clock::time_point{})) {
       }
     }};
     const auto status =
@@ -1631,11 +1675,12 @@ void require_failed_restore_keeps_frame_with_caller() {
     core->graph_execution().sinks.emplace(kSink, sink);
     require(sink->push(runtime::RuntimeSinkQueueMsg{make_legacy_device_gst_sample(51)}, 0),
             "the output rejected its frame");
-    auto queued = core->graph_pull_msg_with_restore_reservation(kSink, 0);
+    std::chrono::steady_clock::time_point stamp;
+    auto queued = core->graph_pull_msg(kSink, 0, &stamp);
     require(queued.has_value(), "could not reserve the frame");
     bool held_while_reserved = true;
     const bool failed = fail_allocation_during(index, [&] {
-      runtime::ReservedSinkFrame reserved(*core, kSink);
+      runtime::ReservedSinkFrame reserved(*core, kSink, stamp);
       try {
         (void)reserved.restore(std::move(*queued));
       } catch (const std::bad_alloc&) {
@@ -1649,7 +1694,7 @@ void require_failed_restore_keeps_frame_with_caller() {
       return;
     }
     require(held_while_reserved, "a failed put-back dropped the frame under the queue lock");
-    require(!sink->release_restore_reservation() && sink->size() == 0U &&
+    require(!sink->release_restore_reservation(stamp) && sink->size() == 0U &&
                 pipeline_internal::sample_has_device_gstsample_holder(queued->sample),
             "a failed put-back must leave the frame with the caller and its slot released");
   }
@@ -1831,7 +1876,8 @@ void require_graph_run_pull_waits_for_reserved_frame() {
     auto& sink = *core->graph_execution().sinks.at(pass);
     require(run.push(pass, make_legacy_device_gst_sample(21)), "GraphRun rejected a device frame");
     wait_for([&] { return sink.size() == 1U; }, "the frame never reached the GraphRun output");
-    auto reserved = core->graph_pull_msg_with_restore_reservation(pass, 0);
+    std::chrono::steady_clock::time_point stamp;
+    auto reserved = core->graph_pull_msg(pass, 0, &stamp);
     require(reserved.has_value(), "could not reserve the queued frame");
     sink.close();
     std::atomic<bool> started{false};
@@ -1841,14 +1887,14 @@ void require_graph_run_pull_waits_for_reserved_frame() {
     });
     const ScopeExit cleanup{[&] {
       if (reserved) {
-        (void)core->graph_release_sink_restore_reservation(pass);
+        (void)sink.release_restore_reservation(stamp);
       }
       run.stop();
     }};
     wait_for([&] { return started.load(); }, "the GraphRun pull never started");
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     if (restore) {
-      require(core->graph_restore_reserved_sink_front(pass, std::move(*reserved)),
+      require(core->graph_restore_reserved_sink_front(pass, std::move(*reserved), stamp),
               "a reserved frame could not be put back after the output closed");
       reserved.reset();
       auto pulled = ready_within(waiting, "a GraphRun pull did not take the frame put back");
@@ -1857,8 +1903,7 @@ void require_graph_run_pull_waits_for_reserved_frame() {
       pulled.reset();
       require(!out.pull(-1).has_value(), "a drained GraphRun output must return no sample");
     } else {
-      require(core->graph_release_sink_restore_reservation(pass),
-              "the reservation could not be released");
+      require(sink.release_restore_reservation(stamp), "the reservation could not be released");
       reserved.reset();
       require(!ready_within(waiting, "a GraphRun pull did not see the end").has_value(),
               "a GraphRun pull must see the end once the last frame is taken");
@@ -1896,7 +1941,7 @@ void require_failed_allocation_releases_graph_run_frame() {
     auto waiting = std::async(std::launch::async, [&] { return out.pull(-1).has_value(); });
     // Releasing a leaked slot wakes the blocked pull, so a failed check cannot hang the test.
     const ScopeExit cleanup{[&] {
-      while (sink.release_restore_reservation()) {
+      while (sink.release_restore_reservation(std::chrono::steady_clock::time_point{})) {
       }
       run.stop();
     }};
@@ -2123,6 +2168,7 @@ RUN_TEST(
       require_output_policy_matrix();
       require_dmabuf_loans_and_pressure_preserve_storage();
       require_loan_stall_warns_once_per_stall();
+      require_internal_loan_retry_counts_once();
       require_graph_output_loan_stall_warns_once_per_stall();
       require_concurrent_loans_grow_limit_to_largest_arity();
       require_concurrent_output_pulls_grow_limit_to_largest_arity();
@@ -2248,13 +2294,16 @@ RUN_TEST(
       {
         simaai::neat::graph::runtime::BlockingQueue<int> bounded_queue(1);
         require(bounded_queue.try_push(1), "bounded queue should accept first item");
+        std::chrono::steady_clock::time_point stamp = std::chrono::steady_clock::now();
         int restored_candidate = 0;
-        require(bounded_queue.pop_with_restore_reservation(restored_candidate, 0),
+        require(bounded_queue.pop_with_restore_reservation(restored_candidate, stamp, 0),
                 "reserved pop should return the first bounded queue item");
+        require(stamp == std::chrono::steady_clock::time_point{},
+                "untimed item must return a zero stamp");
         require(restored_candidate == 1, "reserved pop should return the first item");
         require(!bounded_queue.try_push(2),
                 "producer must not see a free capacity slot while restore is reserved");
-        require(bounded_queue.restore_reserved_front(std::move(restored_candidate)),
+        require(bounded_queue.restore_reserved_front(std::move(restored_candidate), stamp),
                 "reserved restore must put back the popped item even for capacity-one queues");
         require(bounded_queue.size() == 1U,
                 "reserved restore must leave bounded queue at capacity, not above it");
@@ -2269,11 +2318,11 @@ RUN_TEST(
 
         require(bounded_queue.try_push(3), "bounded queue should accept another item");
         int consumed = 0;
-        require(bounded_queue.pop_with_restore_reservation(consumed, 0),
+        require(bounded_queue.pop_with_restore_reservation(consumed, stamp, 0),
                 "reserved pop should be available for successful-consume path");
         require(!bounded_queue.try_push(4),
                 "reserved consume path should also keep capacity hidden until released");
-        require(bounded_queue.release_restore_reservation(),
+        require(bounded_queue.release_restore_reservation(stamp),
                 "successful consume path should release the reserved bounded slot");
         require(bounded_queue.try_push(4),
                 "producer should see capacity only after reserved slot release");
