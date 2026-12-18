@@ -281,6 +281,8 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   RunMode mode = RunMode::Async;
   pipeline_internal::InputMemoryTarget model_input_allocation =
       pipeline_internal::InputMemoryTarget::Unspecified;
+  // Inferences per pulled output: the compiled batch of the Model that built this run, else 1.
+  int model_batch_size = 1;
 
   // Phase 3B: the existing linear Run path is represented as one default
   // pipeline segment. Later Phase 3 slices will generalize this to a vector of
