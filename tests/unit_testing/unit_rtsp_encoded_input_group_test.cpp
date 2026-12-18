@@ -5,6 +5,7 @@
 
 #include "nodes/common/EncodedCapsFixup.h"
 #include "gst/GstHelpers.h"
+#include "gst/GstInit.h"
 #include "nodes/common/JpegParse.h"
 #include "nodes/common/Queue.h"
 #include "nodes/common/VideoRate.h"
@@ -16,10 +17,14 @@
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/Graph.h"
 #include "pipeline/PayloadType.h"
+#include "pipeline/graph/internal/GraphBuildInternal.h"
 #include "pipeline/graph/internal/GraphTestHooks.h"
 
 #include "pipeline/ErrorCodes.h"
 #include "test_utils.h"
+
+#include <gst/gst.h>
+#include <gst/sdp/sdp.h>
 
 #include <functional>
 #include <iostream>
@@ -685,6 +690,181 @@ void check_decoded_mjpeg_output_caps_decoder_fallback() {
   }
 }
 
+void emit_sdp(GstElement* rtspsrc, const char* text) {
+  GstSDPMessage* sdp = nullptr;
+  require(gst_sdp_message_new_from_text(text, &sdp) == GST_SDP_OK, "could not parse test SDP");
+  g_signal_emit_by_name(rtspsrc, "on-sdp", sdp);
+  gst_sdp_message_free(sdp);
+}
+
+// The SDP rate reaches the fixup through the source's on-sdp handler, and the handler stays
+// valid when the fixup element is released while the source is kept.
+void check_sdp_handler_outlives_fixup() {
+  using namespace simaai::neat;
+  gst_init_once();
+  GError* error = nullptr;
+  GstElement* pipeline = gst_parse_launch(
+      "rtspsrc name=n0_rtspsrc location=rtsp://127.0.0.1:1/unused appsrc name=src format=time "
+      "caps=image/jpeg,width=64,height=64 ! identity name=n1_encoded_capsfix ! appsink "
+      "name=sink sync=false",
+      &error);
+  if (error)
+    g_error_free(error);
+  require(pipeline != nullptr, "could not create the SDP handler pipeline");
+  GstElement* rtspsrc = gst_bin_get_by_name(GST_BIN(pipeline), "n0_rtspsrc");
+  GstElement* fixup = gst_bin_get_by_name(GST_BIN(pipeline), "n1_encoded_capsfix");
+  gst_element_set_locked_state(rtspsrc, TRUE);
+  EncodedCapsFixupOptions fix{"image/jpeg", -1};
+  fix.use_rtsp_sdp_fps = true;
+  session_build_attach_encoded_caps_fixups(
+      pipeline, {nodes::RTSPInput("rtsp://127.0.0.1:1/unused"), nodes::EncodedCapsFixup(fix)}, {});
+  emit_sdp(rtspsrc, "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=s\r\nt=0 0\r\n"
+                    "m=video 0 RTP/AVP 26\r\na=rtpmap:26 JPEG/90000\r\na=framerate:15\r\n");
+
+  require(gst_element_set_state(pipeline, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "could not start the SDP handler pipeline");
+  GstElement* source = gst_bin_get_by_name(GST_BIN(pipeline), "src");
+  GstBuffer* buffer = gst_buffer_new_allocate(nullptr, 16, nullptr);
+  GstFlowReturn ret = GST_FLOW_ERROR;
+  g_signal_emit_by_name(source, "push-buffer", buffer, &ret);
+  gst_buffer_unref(buffer);
+  gst_object_unref(source);
+  GstState state = GST_STATE_NULL;
+  require(ret == GST_FLOW_OK && gst_element_get_state(pipeline, &state, nullptr, 30 * GST_SECOND) ==
+                                    GST_STATE_CHANGE_SUCCESS,
+          "the SDP handler pipeline did not preroll");
+  GstElement* sink = gst_bin_get_by_name(GST_BIN(pipeline), "sink");
+  GstPad* sink_pad = gst_element_get_static_pad(sink, "sink");
+  GstCaps* caps = gst_pad_get_current_caps(sink_pad);
+  gchar* text = caps ? gst_caps_to_string(caps) : nullptr;
+  const std::string negotiated = text ? text : "";
+  g_free(text);
+  if (caps)
+    gst_caps_unref(caps);
+  gst_object_unref(sink_pad);
+  gst_object_unref(sink);
+  require_contains(negotiated, "framerate=(fraction)15/1",
+                   "the SDP rate should reach the stream through the fixup");
+
+  // Release the fixup with its probes; the kept source must not reach freed state.
+  gst_element_set_state(pipeline, GST_STATE_NULL);
+  require(gst_bin_remove(GST_BIN(pipeline), fixup), "could not remove the fixup");
+  bool finalized = false;
+  g_object_weak_ref(
+      G_OBJECT(fixup), +[](gpointer done, GObject*) { *static_cast<bool*>(done) = true; },
+      &finalized);
+  gst_object_unref(fixup);
+  require(finalized, "the removed fixup should be finalized with its probes");
+  emit_sdp(rtspsrc, "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=s\r\nt=0 0\r\n"
+                    "m=video 0 RTP/AVP 26\r\na=rtpmap:26 JPEG/90000\r\na=framerate:20\r\n");
+  gst_object_unref(rtspsrc);
+  gst_object_unref(pipeline);
+}
+
+// Pushes 0/1 H.264 buffers 40 ms apart through `upstream` ! the H264CapsFixup identity (fallback
+// 30) and returns the caps of the last buffer that reaches the sink.
+std::string h264_fixup_last_caps(const std::string& upstream,
+                                 const std::vector<std::shared_ptr<simaai::neat::Node>>& nodes,
+                                 const char* sdp = nullptr,
+                                 const std::string& fixup = "n1_h264_capsfix") {
+  using namespace simaai::neat;
+  gst_init_once();
+  GError* error = nullptr;
+  GstElement* pipeline = gst_parse_launch(
+      ("appsrc name=src format=time caps=video/x-h264,stream-format=byte-stream,alignment=au,"
+       "width=64,height=64,framerate=0/1 ! " +
+       upstream + "identity name=" + fixup + " ! appsink name=sink sync=false" +
+       (sdp ? " rtspsrc name=n0_rtspsrc location=rtsp://127.0.0.1:1/unused" : ""))
+          .c_str(),
+      &error);
+  if (error)
+    g_error_free(error);
+  require(pipeline != nullptr, "could not create the derived-rate pipeline");
+  GstElement* rtspsrc = sdp ? gst_bin_get_by_name(GST_BIN(pipeline), "n0_rtspsrc") : nullptr;
+  if (rtspsrc)
+    gst_element_set_locked_state(rtspsrc, TRUE);
+  session_build_attach_h264_caps_fixups(pipeline, nodes, {});
+  if (rtspsrc) {
+    emit_sdp(rtspsrc, sdp);
+    gst_object_unref(rtspsrc);
+  }
+  require(gst_element_set_state(pipeline, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "could not start the derived-rate pipeline");
+  GstElement* source = gst_bin_get_by_name(GST_BIN(pipeline), "src");
+  GstElement* sink = gst_bin_get_by_name(GST_BIN(pipeline), "sink");
+  std::string last_caps;
+  for (int i = 0; i < 6; ++i) {
+    GstBuffer* buffer = gst_buffer_new_allocate(nullptr, 16, nullptr);
+    GST_BUFFER_PTS(buffer) = static_cast<GstClockTime>(i) * 40 * GST_MSECOND;
+    GstFlowReturn ret = GST_FLOW_ERROR;
+    g_signal_emit_by_name(source, "push-buffer", buffer, &ret);
+    gst_buffer_unref(buffer);
+    require(ret == GST_FLOW_OK, "could not push H.264 buffer " + std::to_string(i));
+    GstSample* sample = nullptr;
+    g_signal_emit_by_name(sink, "try-pull-sample", static_cast<guint64>(30 * GST_SECOND), &sample);
+    require(sample != nullptr, "missing H.264 buffer " + std::to_string(i));
+    gchar* text = gst_caps_to_string(gst_sample_get_caps(sample));
+    last_caps = text ? text : "";
+    g_free(text);
+    gst_sample_unref(sample);
+  }
+  gst_object_unref(source);
+  gst_object_unref(sink);
+  gst_element_set_state(pipeline, GST_STATE_NULL);
+  gst_object_unref(pipeline);
+  return last_caps;
+}
+
+// Without H264Depacketize in front, a rate derived from buffer timestamps (40 ms -> 25/1)
+// replaces the fallback the fixup guessed.
+void check_h264_derived_rate_replaces_fallback() {
+  using namespace simaai::neat;
+  require_contains(h264_fixup_last_caps("", {nodes::Queue(), nodes::H264CapsFixup(30, 64, 64)}),
+                   "framerate=(fraction)25/1",
+                   "the rate derived from buffer timestamps should replace the fallback");
+}
+
+// As RtspEncodedInput builds it, H264Depacketize's capsfilter fills the fallback before the
+// fixup sees the caps, so the fallback is kept and no derived rate replaces it.
+void check_h264_depacketized_fallback_is_kept() {
+  using namespace simaai::neat;
+  require_contains(
+      h264_fixup_last_caps("capsfilter name=n0_h264_caps ! ",
+                           {nodes::H264Depacketize(), nodes::H264CapsFixup(30, 64, 64)}),
+      "framerate=(fraction)30/1", "after H264Depacketize the fallback should reach downstream");
+}
+
+// The SDP rate of the H.264 media wins over a derived rate; a rate of another media in the same
+// SDP is not taken for it, so the rate derived from 40 ms buffers (25/1) replaces the fallback.
+void check_h264_sdp_rate_matches_encoding() {
+  using namespace simaai::neat;
+  const std::string head = "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=s\r\nt=0 0\r\n"
+                           "m=video 0 RTP/AVP 26\r\na=rtpmap:26 JPEG/90000\r\na=framerate:15\r\n"
+                           "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n";
+  const auto nodes = std::vector<std::shared_ptr<Node>>{
+      nodes::RTSPInput("rtsp://127.0.0.1:1/unused"), nodes::H264CapsFixup(30, 64, 64)};
+  const std::string matching = head + "a=framerate:20\r\n";
+  require_contains(h264_fixup_last_caps("", nodes, matching.c_str()), "framerate=(fraction)20/1",
+                   "the H.264 media's SDP rate should win over the derived rate");
+  require_contains(h264_fixup_last_caps("", nodes, head.c_str()), "framerate=(fraction)25/1",
+                   "another media's SDP rate must not be taken for H.264");
+}
+
+// Behind H264Depacketize the SDP rate is the selected payload's: payload 97 at 15 fps listed
+// before payload 96 at 25 fps gives the default route (96) 25/1.
+void check_h264_sdp_rate_matches_payload() {
+  using namespace simaai::neat;
+  const char* sdp = "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=s\r\nt=0 0\r\n"
+                    "m=video 0 RTP/AVP 97\r\na=rtpmap:97 H264/90000\r\na=framerate:15\r\n"
+                    "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=framerate:25\r\n";
+  require_contains(
+      h264_fixup_last_caps("capsfilter name=n1_h264_caps ! ",
+                           {nodes::RTSPInput("rtsp://127.0.0.1:1/unused"), nodes::H264Depacketize(),
+                            nodes::H264CapsFixup(30, 64, 64)},
+                           sdp, "n2_h264_capsfix"),
+      "framerate=(fraction)25/1", "the selected payload's SDP rate should be used");
+}
+
 void check_mjpeg_sdp_fps_matches_selected_payload() {
   constexpr const char* kMixedSdp = "v=0\r\n"
                                     "o=- 0 0 IN IP4 127.0.0.1\r\n"
@@ -872,6 +1052,11 @@ int main() {
     check_decoded_source_fps_and_videorate();
     check_decoded_mjpeg_output_caps_decoder_fallback();
     check_mjpeg_sdp_fps_matches_selected_payload();
+    check_sdp_handler_outlives_fixup();
+    check_h264_derived_rate_replaces_fallback();
+    check_h264_depacketized_fallback_is_kept();
+    check_h264_sdp_rate_matches_encoding();
+    check_h264_sdp_rate_matches_payload();
     check_payload_type_resolution_matrix();
     check_invalid_codec_errors();
     std::cout << "[OK] unit_rtsp_encoded_input_group_test passed\n";
