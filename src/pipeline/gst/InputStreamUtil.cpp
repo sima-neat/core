@@ -592,61 +592,20 @@ bool sample_uses_single_tensor_envelope_transport(const Sample& sample) {
     return tensor->storage->size_bytes > 0U && tensor->storage->size_bytes != tensor_bytes;
   };
 
-  const auto is_plain_dtype_format = [](const std::string& fmt) {
-    return fmt == "UINT8" || fmt == "INT8" || fmt == "UINT16" || fmt == "INT16" || fmt == "BF16" ||
-           fmt == "BFLOAT16" || fmt == "FP32" || fmt == "FLOAT32" || fmt == "FP64" ||
-           fmt == "FLOAT64" || fmt == "INT32" || fmt == "UINT32";
-  };
-  const auto packed_transport_format = [](const std::string& fmt) {
-    const std::string up = upper_copy(fmt);
-    return up == "BYTESTREAM" || up == "BYTE_STREAM" || up == "BYTE-STREAM" || up == "RAW_BYTES" ||
-           up == "RAW-BYTES" || up == "OPAQUE_BYTES" || up == "OPAQUE-BYTES" || up == "MLA" ||
-           up.find("TESS") != std::string::npos;
-  };
-  const auto caps_transport_format = [&sample]() -> std::string {
-    if (sample.caps_string.empty()) {
-      return {};
-    }
-    GstCaps* caps = gst_caps_from_string(sample.caps_string.c_str());
-    if (!caps) {
-      return {};
-    }
-    const GstStructure* s = gst_caps_get_structure(caps, 0);
-    const char* caps_fmt = s ? gst_structure_get_string(s, "format") : nullptr;
-    const std::string out = caps_fmt ? upper_copy(std::string_view(caps_fmt)) : std::string{};
-    gst_caps_unref(caps);
-    return out;
-  };
-
-  std::string fmt = !sample.payload_tag.empty() ? sample.payload_tag : sample.format;
-  fmt = upper_copy(fmt);
-  if (fmt.empty() && tensor->semantic.tess.has_value()) {
-    fmt = upper_copy(tensor->semantic.tess->format);
-  }
-  const std::string caps_fmt = caps_transport_format();
-  const bool raw_video_sample = sample_payload_type(sample) == PayloadType::Image;
-  if (raw_video_sample && !tensor->semantic.tess.has_value()) {
+  if (sample_payload_type(sample) == PayloadType::Image && !tensor->semantic.tess.has_value()) {
     return false;
   }
-  if (tensor->semantic.byte_stream.has_value()) {
+  if (tensor->semantic.byte_stream.has_value() || tensor->semantic.tess.has_value() ||
+      runtime_view_requires_envelope_transport()) {
     return true;
   }
-  if ((fmt.empty() || is_plain_dtype_format(fmt)) && packed_transport_format(caps_fmt)) {
-    fmt = caps_fmt;
-  }
-  if (tensor->semantic.tess.has_value()) {
+  // Packed caps always need the carrier; a packed tag needs it only on runtime backing.
+  const std::string_view tag = !sample.payload_tag.empty() ? sample.payload_tag : sample.format;
+  if (runtime_tensor_backing && is_packed_transport_format(tag)) {
     return true;
   }
-  if (runtime_view_requires_envelope_transport()) {
-    return true;
-  }
-  if (fmt.empty()) {
-    return false;
-  }
-  if (!packed_transport_format(fmt) && !packed_transport_format(caps_fmt)) {
-    return false;
-  }
-  return runtime_tensor_backing || packed_transport_format(caps_fmt);
+  return caps_may_name_packed_transport(sample.caps_string) &&
+         is_packed_transport_format(caps_format_field(sample.caps_string));
 }
 
 bool sample_uses_joined_tensor_envelope_transport(const Sample& sample) {
@@ -1288,7 +1247,66 @@ void read_tensor_video_interpretation(SampleSpec& spec, const Tensor& input) {
       read_video_interpretation(spec, caps);
   }
 }
+
+// Exact packed transport names; any format that contains "TESS" is tessellated as well.
+constexpr std::string_view kPackedTransportNames[] = {"BYTESTREAM",   "BYTE_STREAM", "BYTE-STREAM",
+                                                      "RAW_BYTES",    "RAW-BYTES",   "OPAQUE_BYTES",
+                                                      "OPAQUE-BYTES", "MLA"};
 } // namespace
+
+bool is_packed_transport_format(std::string_view format) noexcept {
+  for (const auto name : kPackedTransportNames) {
+    if (name.size() == format.size() &&
+        g_ascii_strncasecmp(name.data(), format.data(), name.size()) == 0) {
+      return true;
+    }
+  }
+  constexpr std::string_view kTess = "TESS";
+  return std::search(format.begin(), format.end(), kTess.begin(), kTess.end(), [](char c, char t) {
+           return (c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c) == t;
+         }) != format.end();
+}
+
+bool caps_may_name_packed_transport(std::string_view caps_string) noexcept {
+  constexpr std::string_view kField = "format";
+  constexpr std::string_view kStringType = "(string)";
+  const std::size_t at = caps_string.find(kField);
+  if (at == std::string_view::npos) {
+    return false;
+  }
+  if (caps_string.find(kField, at + 1) != std::string_view::npos) {
+    return true;
+  }
+  std::string_view value = caps_string.substr(at + kField.size());
+  value = value.substr(0, value.find_first_of(",;"));
+  if (!value.starts_with('=')) {
+    return true;
+  }
+  value.remove_prefix(1);
+  if (value.starts_with(kStringType)) {
+    value.remove_prefix(kStringType.size());
+  }
+  // Spaces, quotes or another type need the real parser.
+  const bool plain_word = !value.empty() && std::all_of(value.begin(), value.end(), [](char c) {
+    return g_ascii_isalnum(c) || c == '_';
+  });
+  return !plain_word || is_packed_transport_format(value);
+}
+
+std::string caps_format_field(const std::string& caps_string) {
+  if (caps_string.find("format") == std::string::npos) {
+    return {};
+  }
+  GstCaps* caps = gst_caps_from_string(caps_string.c_str());
+  if (!caps) {
+    return {};
+  }
+  const GstStructure* s = gst_caps_get_structure(caps, 0);
+  const char* caps_fmt = s ? gst_structure_get_string(s, "format") : nullptr;
+  std::string out = caps_fmt ? upper_copy(std::string_view(caps_fmt)) : std::string{};
+  gst_caps_unref(caps);
+  return out;
+}
 
 std::string caps_string_from_spec(const SampleSpec& spec) {
   if (spec.kind == SampleMediaKind::Encoded) {
