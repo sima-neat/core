@@ -1,4 +1,5 @@
 #include "gst/GstInit.h"
+#include "pipeline/TensorAdapters.h"
 #include "pipeline/internal/GstDataAdapter.h"
 #include "pipeline/internal/InputStreamUtil.h"
 #include "test_main.h"
@@ -7,6 +8,8 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 RUN_TEST(
@@ -56,6 +59,50 @@ RUN_TEST(
             "envelope tensor caps lost tensorbuffer storage");
         gst_caps_unref(plain_gst_caps);
         gst_caps_unref(envelope_gst_caps);
+      }
+
+      // Names the adapter read as bytes before it shared the owned-output table: the first four
+      // in both fields, the rest in the format field.
+      for (const auto& [name, dtype, element] :
+           {std::tuple{"EVXX_BF16", TensorDType::BFloat16, 2},
+            std::tuple{"EVXX_FP32", TensorDType::Float32, 4},
+            std::tuple{"EVXX_FP64", TensorDType::Float64, 8},
+            std::tuple{"evxx_float64", TensorDType::Float64, 8},
+            std::tuple{"EVXX_INT16", TensorDType::Int16, 2},
+            std::tuple{"UINT16", TensorDType::UInt16, 2},
+            std::tuple{"EVXX_INT32", TensorDType::Int32, 4},
+            std::tuple{"FLOAT64", TensorDType::Float64, 8}}) {
+        for (const char* field : {"format", "data_type"}) {
+          GstCaps* caps =
+              gst_caps_new_simple("application/vnd.simaai.tensor", "rank", G_TYPE_INT, 2, "dim0",
+                                  G_TYPE_INT, 2, "dim1", G_TYPE_INT, 3, nullptr);
+          gst_caps_set_simple(caps, field, G_TYPE_STRING, name, nullptr);
+          GstBuffer* buffer = gst_buffer_new_allocate(nullptr, 6U * element, nullptr);
+          GstSample* sample = gst_sample_new(buffer, caps, nullptr, nullptr);
+          gst_buffer_unref(buffer);
+          gst_caps_unref(caps);
+          const Tensor tensor = from_gst_sample(sample);
+          gst_sample_unref(sample);
+          const std::string context = std::string(field) + "=" + name;
+          require(tensor.dtype == dtype, context + ": wrong data type");
+          require(tensor.shape == std::vector<int64_t>{2, 3} &&
+                      tensor.strides_bytes == std::vector<int64_t>{3 * element, element},
+                  context + ": wrong shape or stride");
+        }
+      }
+      // Transport formats keep the adapter's own reading; anything unknown stays bytes.
+      for (const auto& [name, dtype] :
+           {std::pair{"MLA", TensorDType::Int8}, std::pair{"DETESS", TensorDType::UInt16},
+            std::pair{"VENDOR_OPAQUE", TensorDType::UInt8}}) {
+        GstCaps* caps = gst_caps_new_simple("application/vnd.simaai.tensor", "format",
+                                            G_TYPE_STRING, name, nullptr);
+        GstBuffer* buffer = gst_buffer_new_allocate(nullptr, 8U, nullptr);
+        GstSample* sample = gst_sample_new(buffer, caps, nullptr, nullptr);
+        gst_buffer_unref(buffer);
+        gst_caps_unref(caps);
+        const Tensor tensor = from_gst_sample(sample);
+        gst_sample_unref(sample);
+        require(tensor.dtype == dtype, std::string("format=") + name + ": wrong data type");
       }
 
       const Tensor rgb = make_color_tensor(4, 2, ImageSpec::PixelFormat::RGB, 0x12);
