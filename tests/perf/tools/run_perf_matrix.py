@@ -67,9 +67,9 @@ STANDARD_SCENARIOS: tuple[ScenarioSpec, ...] = (
 
 ENCODER_SCENARIOS: tuple[ScenarioSpec, ...] = tuple(
     ScenarioSpec(scenario_id, "perf_runtime_encoder_test", args=(
-        "--path", path, "--codec", codec, "--input", memory,
+        "--path", path, "--codec", codec, "--input", memory, "--input-fps", rate,
     ))
-    for scenario_id, (path, codec, memory) in zip(schema.ENCODER_SCENARIO_IDS, schema.ENCODER_CASES)
+    for scenario_id, (path, codec, memory, rate) in zip(schema.ENCODER_SCENARIO_IDS, schema.ENCODER_CASES)
 )
 
 LONG_SCENARIOS: tuple[ScenarioSpec, ...] = (
@@ -272,6 +272,10 @@ def validate_encoder_payload(
     require(metrics["input_drop_count"] == metrics["output_drop_count"] == 0, "Core dropped frames", drops)
     reference = {key: payload[key] for key in ("workload", "native_encoder_settings")}
     require(reference == baseline.encoder_reference, "workload/settings differ from saved Core reference")
+    if baseline.metrics_thresholds.first_au_ms_max is not None:
+        first_au = payload.get("first_au_ms")
+        require(type(first_au) in (int, float) and math.isfinite(first_au) and first_au > 0,
+                "invalid first access unit timing")
     require(payload["workload"]["warmup_frames"] == 200, "warmup must be 200 frames")
     counts = payload["counts"]
     require(all(type(counts[key]) is int and counts[key] >= 0 for key in (
@@ -438,6 +442,14 @@ def run_encoder_scenario(
         ]
         return finish(component_failures[0].failure_class, component_failures[0].reason_code)
     regressions = schema.compare_metrics(metrics, baseline)
+    first_au_limit = baseline.metrics_thresholds.first_au_ms_max
+    if first_au_limit is not None:
+        # Startup is independent of sustained FPS. Compare the median of the three cold starts.
+        first_au = sorted(row["first_au_ms"] for row in unpaced)[1]
+        metadata["median_first_au_ms"] = first_au
+        metadata["first_au_ms_max"] = first_au_limit
+        if first_au > first_au_limit:
+            regressions.append(schema.ReasonCode.REGRESSION_STARTUP)
     if not encoder_qualification():
         latency = (schema.ReasonCode.REGRESSION_P50, schema.ReasonCode.REGRESSION_P95)
         metadata["warnings"] = [reason.value for reason in regressions if reason in latency]

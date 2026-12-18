@@ -374,6 +374,8 @@ void check_yuyv_pipeline() {
       "YUYV selection must reject decoded MJPEG capture info");
   opt.width = 642;
   opt.height = 481;
+  opt.framerate_num = 2997;
+  opt.framerate_den = 100;
   uvc::ResolvedCamera camera{"/dev/video9", FormatTag::YUYV};
   camera.format = simaai::neat::UsbCameraFormat::YUYV;
   camera.row_stride = 1344;
@@ -390,6 +392,7 @@ void check_yuyv_pipeline() {
   const auto text = node->backend_fragment(1);
   require_contains(text, "video/x-raw,format=YUY2,interlace-mode=progressive,width=642,height=481",
                    "packed YUYV caps");
+  require_contains(text, "framerate=2997/100", "YUYV mode preserves the exact camera rate");
   require_contains(text, "colorimetry=bt709,chroma-site=jpeg", "negotiated interpretation");
   require_contains(text, "io-mode=dmabuf-import", "same import pool");
   require_not_contains(text, "image/jpeg", "raw does not use JPEG caps");
@@ -399,6 +402,7 @@ void check_yuyv_pipeline() {
   require(spec.payload_type == simaai::neat::PayloadType::Image && spec.format == "YUY2" &&
               spec.depth == 2 && spec.memory == "SimaAI" && spec.byte_size == camera.storage_bytes,
           "raw source preserves storage contract");
+  require(spec.fps_num == 2997 && spec.fps_den == 100, "YUYV rate for the encoder");
   opt.width = 641;
   require_throws<std::invalid_argument>([&] { (void)simaai::neat::usb_camera_info(opt); },
                                         "even width", "odd widths reject before device access");
