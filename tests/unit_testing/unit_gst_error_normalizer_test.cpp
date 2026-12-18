@@ -63,6 +63,61 @@ void require_drain_keeps_bus_error() {
   require(threw, "drain_bus discarded a bus ERROR before throw_if_bus_error");
 }
 
+// #1561: the demuxer's own pads decide a VideoTrackSelect index the file lacks. The stand-in
+// demuxer has the pads qtdemux exposes for one video track and one subtitle track.
+std::string demux_failure_text(int video_pad_index, bool tracks_reported,
+                               GstState target = GST_STATE_PAUSED) {
+  using namespace simaai::neat;
+  auto* pipeline = gst_pipeline_new("demux_pads");
+  auto* demux = gst_bin_new("n1_demux");
+  gst_bin_add(GST_BIN(pipeline), demux);
+  if (tracks_reported) {
+    gst_element_add_pad(demux, gst_pad_new("video_0", GST_PAD_SRC));
+    gst_element_add_pad(demux, gst_pad_new("subtitle_0", GST_PAD_SRC));
+  }
+  gst_element_set_state(pipeline, target);
+  auto diag = std::make_shared<DiagCtx>();
+  NodeReport node;
+  node.kind = "VideoTrackSelect";
+  node.backend_fragment = "qtdemux name=n1_demux n1_demux.video_" + std::to_string(video_pad_index);
+  node.elements = {"n1_demux"};
+  diag->node_reports.push_back(node);
+  // What the stage ahead of the demuxer posts when no demuxer pad is linked.
+  GError* err =
+      g_error_new_literal(GST_STREAM_ERROR, GST_STREAM_ERROR_FAILED, "Internal data stream error.");
+  require(gst_element_post_message(
+              pipeline, gst_message_new_error(GST_OBJECT(pipeline), err,
+                                              "streaming stopped, reason not-linked (-1)")),
+          "posting bus error failed");
+  g_error_free(err);
+  std::string text;
+  try {
+    pipeline_internal::throw_if_bus_error(pipeline, diag, "demux_pads_case");
+  } catch (const NeatError& e) {
+    text = e.what();
+  }
+  gst_element_set_state(pipeline, GST_STATE_NULL);
+  gst_object_unref(pipeline);
+  return text;
+}
+
+void require_missing_demux_video_pad_is_named() {
+  using namespace simaai::neat;
+  const std::string missing = demux_failure_text(1, true);
+  require_contains(missing, error_codes::kOptionOutOfRange,
+                   "a video pad the demuxer lacks must be an option error");
+  require_contains(missing, "`video_1`", "the missing demuxer pad must be named");
+  require_contains(missing, "demux_video_pad_index: 1", "the selected index must be named");
+  require_contains(missing, "Video tracks in the file: 1",
+                   "the subtitle track must not count as a video track");
+  require_contains(demux_failure_text(0, true), error_codes::kRuntimeElementFailed,
+                   "a video pad the demuxer has must keep the stage's own error");
+  require_contains(demux_failure_text(1, false), error_codes::kRuntimeElementFailed,
+                   "a demuxer that has not reported its tracks must not be judged");
+  require_contains(demux_failure_text(1, true, GST_STATE_NULL), error_codes::kRuntimeElementFailed,
+                   "a pipeline being torn down must not be judged by the pads it has left");
+}
+
 } // namespace
 
 RUN_TEST(
@@ -73,6 +128,7 @@ RUN_TEST(
       gst_init(nullptr, nullptr);
 
       require_drain_keeps_bus_error();
+      require_missing_demux_video_pad_is_named();
 
       // The plugin wire record and cold graph preparation use the same canonical
       // fields. Human prose must not affect classification or erase the cause.

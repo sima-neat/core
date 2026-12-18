@@ -38,7 +38,7 @@ Release notes for the SiMa.ai Neat Library.
 
 ### Video input {#v070-video-input}
 
-- `VideoInputGroup` / `groups.video_input` now refuse a `demux_video_pad_index` the file cannot satisfy when the group is constructed, with `misconfig.option_out_of_range` and a message that names the option: a negative index, or an index past the video tracks of an MP4/MOV file (the message says how many video tracks the file has). Previously the pipeline failed at `build()` with `runtime.element_failed` naming an internal queue. A missing file is still reported at `build()` as `io.file_not_found`. An index past the tracks is refused only when the file's track list can be read in full; otherwise it is left to the pipeline at `build()`, as before.
+- `VideoInputGroup` / `groups.video_input` now refuse a `demux_video_pad_index` the file cannot satisfy when the group is constructed, with `misconfig.option_out_of_range` and a message that names the option: a negative index, or an index past the video tracks of an MP4/MOV file (the message says how many video tracks the file has). Previously the pipeline failed at `build()` with `runtime.element_failed` naming an internal queue. A missing file is still reported at `build()` as `io.file_not_found`. An index past the tracks is refused at construction only when the file's track list can be read in full; otherwise (a file with a subtitle track, for one) `build()` refuses it with the same code once the pipeline has found the file's video tracks.
 
 ### Deprecations {#v070-deprecations}
 

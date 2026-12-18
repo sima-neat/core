@@ -38,7 +38,7 @@ SiMa.ai Neat Library のリリースノート。
 
 ### 動画入力 {#v070-video-input}
 
-- `VideoInputGroup` / `groups.video_input` は、ファイルが満たせない `demux_video_pad_index` をグループの構築時に `misconfig.option_out_of_range` で拒否し、メッセージにオプション名を示すようになりました。対象は負のインデックス、または MP4/MOV ファイルの動画トラック数を超えるインデックスで、メッセージにはファイルの動画トラック数が示されます。以前はパイプラインが `build()` で内部の queue を指す `runtime.element_failed` で失敗していました。ファイルが存在しない場合は、これまでどおり `build()` で `io.file_not_found` として報告されます。トラック数を超えるインデックスが構築時に拒否されるのは、ファイルのトラック一覧を最後まで読み取れた場合だけです。読み取れなかった場合は、これまでどおり `build()` でパイプラインに委ねられます。
+- `VideoInputGroup` / `groups.video_input` は、ファイルが満たせない `demux_video_pad_index` をグループの構築時に `misconfig.option_out_of_range` で拒否し、メッセージにオプション名を示すようになりました。対象は負のインデックス、または MP4/MOV ファイルの動画トラック数を超えるインデックスで、メッセージにはファイルの動画トラック数が示されます。以前はパイプラインが `build()` で内部の queue を指す `runtime.element_failed` で失敗していました。ファイルが存在しない場合は、これまでどおり `build()` で `io.file_not_found` として報告されます。トラック数を超えるインデックスが構築時に拒否されるのは、ファイルのトラック一覧を最後まで読み取れた場合だけです。読み取れなかった場合（字幕トラックを含むファイルなど）は、パイプラインがファイルの動画トラックを検出した後、`build()` が同じコードで拒否します。
 
 ### 非推奨 {#v070-deprecations}
 
