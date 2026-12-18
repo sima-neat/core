@@ -38,7 +38,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 ### 影片輸入 {#v070-video-input}
 
-- `VideoInputGroup` / `groups.video_input` 現在會在建立群組時，以 `misconfig.option_out_of_range` 拒絕檔案無法滿足的 `demux_video_pad_index`，並在訊息中指出該選項：包括負的索引，或超出 MP4/MOV 檔案影片軌數的索引（訊息會說明檔案有幾個影片軌）。先前管線會在 `build()` 時以指向內部 queue 的 `runtime.element_failed` 失敗。檔案不存在的情況仍會在 `build()` 時回報為 `io.file_not_found`。只有在能完整讀取檔案的軌道清單時，才會在建立時拒絕超出軌數的索引；否則（例如含有字幕軌的檔案）會在管線找出檔案的影片軌後，由 `build()` 以相同的錯誤碼拒絕。
+- `VideoInputGroup` / `groups.video_input` 現在會在建立群組時，以 `misconfig.option_out_of_range` 拒絕檔案無法滿足的 `demux_video_pad_index`，並在訊息中指出該選項：包括負的索引，或超出 MP4/MOV 檔案影片軌數的索引（訊息會說明檔案有幾個影片軌）。先前管線會在 `build()` 時以指向內部 queue 的 `runtime.element_failed` 失敗。檔案不存在的情況仍會在 `build()` 時回報為 `io.file_not_found`。只有在能完整讀取檔案的軌道清單時，才會在建立時拒絕超出軌數的索引；否則（例如含有字幕軌的檔案）會在解多工器找出檔案的軌道後，於 `build()` 或執行期間回報相同的錯誤碼。
 
 ### 棄用項目 {#v070-deprecations}
 
