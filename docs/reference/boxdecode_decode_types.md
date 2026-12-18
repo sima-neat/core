@@ -107,8 +107,8 @@ identity as a transform only when the placement confirms it: the source (the sel
 the whole frame) sits unscaled at the same position on the canvas. Otherwise it refuses the
 metadata. This is the example's own check: which frames BoxDecode decodes depends on the
 profile, as [Crop coordinate mapping](#crop-coordinate-mapping) describes. An unscaled Crop that
-removes at most one pixel per axis has a real identity that the placement cannot confirm, so
-the example refuses it. YOLO segmentation refuses such a frame in BoxDecode already, so there
+removes exactly one row, one column or both has a real identity that the placement cannot
+confirm, so the example refuses it. YOLO segmentation refuses such a frame in BoxDecode already, so there
 is no mask to place.
 
 ```python

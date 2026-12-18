@@ -341,9 +341,9 @@ struct PreprocessAffine {
  * Unwritten `affine_*` fields read as the identity, so an identity can also mean that no
  * transform was published. Code that must tell the two apart can treat an identity as a transform
  * only when the placement confirms it: the source (the selected ROI, or the whole frame) sits
- * unscaled at the same position on the canvas. An unscaled Crop that removes at most one pixel per
- * axis has a real identity that this check cannot confirm. BoxDecode applies its own rule per
- * decode profile.
+ * unscaled at the same position on the canvas. An unscaled Crop that removes exactly one row, one
+ * column or both has a real identity that this check cannot confirm. BoxDecode applies its own
+ * rule per decode profile.
  *
  * Sizes, per resize mode and publisher (the canvas is the model input, padding included):
  * - Preproc, every mode: `resized_*` is the canvas, `scaled_*` the placed content, pads around it.
