@@ -1264,7 +1264,9 @@ void start_pipeline_pull_thread(const std::shared_ptr<RunCore>& core, std::size_
           pipe.transport.telemetry.pull_thread_pull_miss.fetch_add(1, std::memory_order_relaxed);
           emit_diag(pull_status == PullStatus::Timeout ? "empty" : "closed");
           if (pull_status == PullStatus::Error) {
-            core->graph_request_stop(std::move(pull_error));
+            // Stopping the child ends its loan wait with an error that is no stage failure.
+            if (!pipe.run_core->stop_started.load() || !pipe.run_core->last_error().empty())
+              core->graph_request_stop(std::move(pull_error));
             return;
           }
           if (pull_status == PullStatus::Closed) {

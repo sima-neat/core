@@ -216,7 +216,7 @@ model_options.preprocess.color_convert.input_format = (
 </CodeTab>
 </CodeTabs>
 
-`HttpMjpegDecodedInput(...)`와 `RtspDecodedInput(...)`는 여전히 디코더에 NV12를 요청하므로 4:2:0 MJPEG 스트림만 지원합니다.
+MJPEG와 함께 `HttpMjpegDecodedInput(...)` 및 `RtspDecodedInput(...)`을 사용할 때는 `decoder_raw_output`을 활성화된 상태(기본값)로 유지하세요. 4:2:0이면 `out_format`을 `NV12`(기본값)로, 4:2:2이면 `NV16`으로 설정하세요. `I420`은 변환을 사용하므로 두 경우 모두 동작합니다. 4:2:2의 경우 `NV16`과 `I420` 모두 샘플링 계수 Y=2x1, Cb=1x1, Cr=1x1이 필요합니다. 네이티브 디코더는 다른 4:2:2 레이아웃과 4:4:4를 지원하지 않으므로 소스가 4:2:0 또는 이 계수의 4:2:2를 보내도록 설정하세요.
 
 ### RTSP 입력을 인코딩된 상태로 유지
 
@@ -300,13 +300,19 @@ SimaDecode(MJPEG)`를 사용합니다.
 | 필요 | 그룹 | 먼저 설정할 주요 필드 | 일반적인 후속 필드 |
 |---|---|---|---|
 | 정지 이미지 | `nodes::groups::ImageInputGroup(...)` / `pyneat.groups.image_input(...)` | `path` | `use_videorate` 및 `fps`, `imagefreeze_num_buffers`, `output_caps` |
-| 비디오 파일 | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`, `output_caps`, `sync_mode` |
+| 비디오 파일 | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`, `output_caps`, `sync_mode`, `source_fps` |
 | 라이브 MIPI/libcamera 카메라 | `nodes::CameraInput(...)` / `pyneat.nodes.camera_input(...)` | `width`, `height`, `framerate_num`, `format`; 선택 사항 `camera_name` | `allow_cpu_fallback`, 큐 필드, `buffer_name` |
 | 라이브 RTSP 인코딩된 H.264, H.265 또는 MJPEG 스트림 | `nodes::groups::RtspEncodedInput(...)` / `pyneat.groups.rtsp_encoded_input(...)` | `url`, H.264가 아닌 경우 `codec` | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, RTP 페이로드 유형 |
 | 라이브 RTSP 디코딩된 H.264, H.265 또는 MJPEG 스트림 | `nodes::groups::RtspDecodedInput(...)` / `pyneat.groups.rtsp_decoded_input(...)` | `url`, H.264가 아닌 경우 `codec` | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, 디코딩된 너비/높이, `out_format`, `output_caps` |
 | HTTP 멀티파트 MJPEG 스트림 | `nodes::groups::HttpMjpegDecodedInput(...)` / `pyneat.groups.http_mjpeg_decoded_input(...)` | `url`, `source_fps` | `out_format`, `decoder_next_element`, 디코딩된 너비/높이/FPS, `output_caps` |
 | 원시 또는 인코딩된 H.264/H.265/MJPEG 비디오 출력 | `nodes::groups::VideoSender(...)` / `pyneat.groups.video_sender(...)` | `VideoSenderOptions::FromRaw(encode_options)` 또는 `Passthrough(codec)` | `host`, `channel`, `video_port_base`, 인코더/RTP 옵션 |
 | RTP/H.264 over UDP 출력 | `nodes::groups::UdpH264OutputGroup(...)` / `pyneat.groups.udp_h264_output_group(...)` | 기본값이 올바르지 않은 경우 대상 호스트/포트 | `h264_caps`, `payload_type`, `config_interval` |
+
+:::note
+정지 이미지는 출력 형식의 크로마 그리드를 유지합니다. NV12와 I420은 너비와 높이가 짝수여야 하고, NV16과 YUYV는 너비가 짝수여야 하며, RGB, BGR, GRAY8은 어떤 크기든 그대로 유지합니다. `output_caps`에서 필요한 치수를 지정하지 않았거나, 형식을 `Auto`로 설정했거나, 꺼져 있으면 `ImageInputGroup`은 디코딩된 이미지를 반복하기 전에 한 번만 크기를 조정하므로 640x427 사진이 640x426으로 전달될 수 있습니다. 좌표와 저장하는 프레임에는 전달된 프레임의 크기를 사용하세요. 형식이 허용하지 않는 양의 홀수를 `output_caps.width` 또는 `output_caps.height`에 지정하면 그룹을 생성할 때 `misconfig.caps` 오류가 발생합니다. `use_videoconvert`가 켜져 있고 형식이 고정되지 않으면 그룹은 NV12, I420, NV16, YUYV, RGB, BGR, GRAY8만 출력합니다. PNG의 RGBA 같은 다른 형식이 필요하면 `use_videoconvert`를 `false`로 설정하고 그룹 뒤에서 변환하세요(예: 사용자 지정 노드의 `videoconvert`).
+:::
+
+MP4는 프레임 레이트를 선언하지 않을 수 있으며(`framerate=0/1`), 가변 프레임 레이트 녹화가 그 예입니다. 디코더는 이를 거부합니다. `VideoInputGroupOptions`의 `source_fps`를 파일의 명목 프레임 레이트로 설정하세요. 예를 들어 30 fps로 녹화한 파일이면 `30`입니다. 파일에 선언된 프레임 레이트가 우선하며, 프레임 타임스탬프는 그대로 유지됩니다. `output_caps.fps`는 여기서 도움이 되지 않습니다. 이 값은 디코더 뒤에서 적용되는데, 디코더는 이미 스트림을 거부했기 때문입니다. 저장된 그래프는 이 설정과 파일 소스 역할을 유지하지 않으므로, 불러온 뒤에는 RTSP 그룹과 마찬가지로 옵션에서 그룹을 다시 만드세요.
 
 소스 소유 그래프는 앱에서 푸시하는 그래프와 다른 런타임 구조입니다.
 

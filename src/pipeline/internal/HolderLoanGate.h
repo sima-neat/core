@@ -17,6 +17,15 @@ public:
     credit_limit_.store(credit_limit, std::memory_order_relaxed);
   }
 
+  // Raises the limit to `credit_limit` and never lowers it, so pulls that grow the limit from
+  // several threads at once all end at the largest value any of them needed.
+  void raise_credit_limit(int credit_limit) noexcept {
+    int cur = credit_limit_.load(std::memory_order_relaxed);
+    while (cur < credit_limit &&
+           !credit_limit_.compare_exchange_weak(cur, credit_limit, std::memory_order_relaxed)) {
+    }
+  }
+
   bool enabled() const noexcept {
     return credit_limit_.load(std::memory_order_relaxed) > 0;
   }

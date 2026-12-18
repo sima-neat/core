@@ -29,6 +29,8 @@ sidebar_position: 1
 
 このページの例では、`model_path` が Model Compiler から生成されたコンパイル済みのモデルアーカイブを指し、通常は Neat を実行するマシンにコピーされた `.tar.gz` であると想定しています。 まずはデフォルトのオプションを使用し、契約または入力ソースで必要な場合にのみ、`ModelOptions` を追加してください。
 
+信頼できるモデルアーカイブだけをロードしてください。Neat が確認することと、自分で確認する必要があることについては、[モデルアーカイブで Neat が確認すること](/develop-apps/advanced-concepts/mpk_contract#archive-trust)を参照してください。
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
@@ -290,7 +292,7 @@ OpenCVサポートを使用してC++でビルドする場合、`model.run(std::v
 モデルは、複数の入力ポート、コンパイルされたバッチサイズ、またはその両方を持ち得ます。これらの概念を混同しないでください。
 
 - **複数の入力**とは、モデルへの入力ごとに1つのテンソルを意味します。想定される順序と形式については、`model.input_specs()` を参照してください。
-- **バッチ**とは、モデルが一度の推論で複数の論理的なサンプルを処理するようにコンパイルされたことを意味します。`model.compiled_batch_size()` を確認してください。
+- **バッチ**とは、モデルが 1 回の投入で複数の推論（バッチスロットごとに 1 つ）を実行するようにコンパイルされたことを意味します。`model.compiled_batch_size()` を確認してください。
 - **Pythonの入力リスト**では、バッチ次元ではなく、入力リストを選択します。`model.run([tensor])`は、入力の1つです。これは、`tensor`をバッチサイズ1に変換するものではありません。
 
 <CodeTabs>
@@ -762,7 +764,7 @@ report = model.benchmark(options)
 </CodeTab>
 </CodeTabs>
 
-`original_width`と`original_height`を組み合わせて設定します。ベンチマークは引き続き、モデルの形状を持つ合成テンソルを生成します。これらのフィールドは、BoxDecodeメタデータに必要なソースジオメトリとリサイズ変換を提供します。これらを省略すると、ベンチマークは解決された前処理とモデル入力コントラクトからジオメトリを推測します。これらの実行ごとの値は、`ModelOptions`内の非推奨のBoxDecodeジオメトリヒントよりも優先されます。既存の`benchmark(num_samples)`の呼び出しは、同じ動作を維持します。
+`original_width`と`original_height`を組み合わせて設定します。ベンチマークは引き続き、モデルの形状を持つ合成テンソルを生成します。これらのフィールドは、BoxDecodeメタデータに必要なソースジオメトリとリサイズ変換を提供します。これらを省略すると、ベンチマークは解決された前処理とモデル入力コントラクトからジオメトリを推測します。これらの実行ごとの値は、`ModelOptions`内の非推奨のBoxDecodeジオメトリヒントよりも優先されます。既存の`benchmark(num_samples)`の呼び出しは、同じジオメトリを維持します。
 
 MLA のレイヤーごと、またはステージごとの時間も計測するには、`include_mla_layer_stats` または `include_mla_stage_stats` を設定します。結果を残すには、`report.save(path)` でレポートを YAML として書き出します。パスが `.json` で終わる場合は JSON として書き出します。両方の例は[モデルをベンチマークする](/tutorials/benchmark-your-model)を参照してください。
 
@@ -806,7 +808,7 @@ print("input=", report.input, "fps=", report.fps)  # input= provided
 
 ### 実行時間
 
-ベンチマークは、入力を 1 つずつ実行してレイテンシーを測定し、その後、別のスループット測定パスを実行します。各パスは、少なくとも `num_samples` 個の入力を測定し、かつ `min_duration_ms`（デフォルトは 10 秒）が経過するまで続きます。そのため、両方のパスは同じ規則で停止し、スループット測定パスの電力と温度の値は短時間のバーストではなく、複数のテレメトリサンプルにわたって取得されます。`latency_ms` はレイテンシー測定パスの平均レイテンシーで、`latency_p50_ms`、`latency_p95_ms`、`latency_p99_ms` はそのパーセンタイルです。`throughput_samples` と `throughput_duration_ms` は、スループット測定パスで測定した内容を示します。簡単なスモークテストでは、`min_duration_ms` を 0 に設定すると、各パスが `num_samples` 個の入力の後で停止します。
+ベンチマークは、入力を 1 つずつ実行してレイテンシーを測定し、その後、別のスループット測定パスを実行します。どちらのパスも `fps` と同様に個々の推論を数えます。1 推論はバッチの 1 スロットであり、入力テンソル 1 つではありません。バッチ 2 でコンパイルされたモデル（`compiled_batch_size()`）は、入力の完全なセットを 1 つ受け取るたびに、入力の数にかかわらず 2 推論を実行します。各パスは、少なくとも `num_samples` 個の推論を測定したことと、`min_duration_ms`（デフォルトは 10 秒）が経過したことの両方の条件を満たすまで、入力の完全なセットを投入し続けます。両方のパスは同じ規則で停止し、スループット測定パスの電力と温度の値は短時間のバーストではなく、複数のテレメトリサンプルにわたって取得されます。`latency_ms` はレイテンシー測定パスの平均レイテンシーで、`latency_p50_ms`、`latency_p95_ms`、`latency_p99_ms` はそのパーセンタイルです。レイテンシーは 1 回の投入にかかる時間で、1 回の投入にはバッチ全体が含まれます。`throughput_samples` はスループット測定パスで測定した推論の数、`throughput_duration_ms` はその長さです。たとえば、`num_samples = 3`、`min_duration_ms = 0` のバッチ 2 のモデルは各パスで 2 バッチを投入するため、`throughput_samples` は 4 になります。パスで SoM の電力サンプルが取得された場合、`energy_joules` は測定したレートでの 3 推論分のエネルギーで、ボードが実行した 2 バッチ分より小さくなります。このように短いパスは通常、最初のサンプルより前に終わり、電力のフィールドは 0 のままです。簡単なスモークテストでは、`min_duration_ms` を 0 に設定すると、各パスは `num_samples` 個の推論を満たす最初の完全なバッチの後で停止します。
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -836,7 +838,7 @@ report = model.benchmark(options)
 | フィールド | 意味 |
 | --- | --- |
 | `avg_power_watts`, `peak_power_watts` | スループット測定パス中の SoM 電力の推定平均値と推定最大値です。 |
-| `energy_joules` | `num_samples` 個の入力の処理に必要なエネルギーです。平均電力に、測定したスループットで `num_samples` 個の入力を処理するのに必要な時間を掛けた値です。パスが長くなっても増加しません。 |
+| `energy_joules` | 測定したレートでの `num_samples` 個の推論のエネルギーです。平均電力に `num_samples` を掛け、`fps` で割った値です。完全なバッチ単位には切り上げられず、パスが長くなっても増加しません。 |
 | `telemetry.power_mla_watts`, `telemetry.power_rails_watts` | MLA レールの電力と、ボードが報告するすべてのレールの電力です。MLA レールのないボードでは、`samples == 0` として報告されます。 |
 | `telemetry.die_temperatures_c`, `telemetry.die_temperature_max_c` | MLA、APU、CVU、TOP の各サイトにあるオンダイセンサーの温度と、各サンプルにおけるそれらの最高温度です。 |
 | `telemetry.board_temperatures_c` | SoM の表面側と裏面側のセンサーの温度です。 |
@@ -885,6 +887,8 @@ runner.close()
 
 </CodeTab>
 </CodeTabs>
+
+`model.build(...)` で作成したランナーでは、取得した出力 1 つが 1 バッチです。`report.throughput_batches_per_s` は 1 秒あたりに取得した出力の数を数え、`report.throughput_inferences_per_s` はそれに測定で使われた値 `report.options.logical_batch_size` を掛けた値です。`MeasureOptions::logical_batch_size` の既定値は 0 で、自動を意味します。`model.build(...)` で作成したランナーではモデルの `compiled_batch_size()` になるため、バッチ 2 のモデルはバッチレートの 2 倍を報告します。それ以外の実行では 1 になります。正の値は指定したとおりに使われます。たとえば 1 にするとバッチを数えます。負の値は 1 として扱われます。自分で構築したグラフは複数のモデルを含むことがあるため、取得 1 回を 1 推論として数えます。その出力にバッチが含まれる場合は、そこで `logical_batch_size` を設定してください。
 
 一度限りのスモークテストと、事前に起動させて再利用するテスト環境を比較しないでください。それらは異なる目的のために行われます。
 
