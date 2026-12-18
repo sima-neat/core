@@ -51,45 +51,6 @@
 
 namespace {
 
-// Redirects stderr to a file so a test can count one-time warnings, and replays it on exit.
-class StderrCapture {
-public:
-  StderrCapture() : file_(std::tmpfile()) {
-    require(file_ != nullptr, "could not open a stderr capture file");
-    std::fflush(stderr);
-    saved_ = ::dup(STDERR_FILENO);
-    require(saved_ >= 0 && ::dup2(::fileno(file_), STDERR_FILENO) >= 0, "could not capture stderr");
-  }
-  ~StderrCapture() {
-    const std::string log = text();
-    if (saved_ >= 0) {
-      (void)::dup2(saved_, STDERR_FILENO);
-      ::close(saved_);
-    }
-    std::fputs(log.c_str(), stderr);
-    std::fclose(file_);
-  }
-  StderrCapture(const StderrCapture&) = delete;
-  StderrCapture& operator=(const StderrCapture&) = delete;
-
-  // pread keeps the offset that stderr shares with the file, so later writes still append.
-  std::string text() const {
-    std::fflush(stderr);
-    std::string out;
-    char chunk[4096];
-    ssize_t count = 0;
-    while ((count = ::pread(::fileno(file_), chunk, sizeof(chunk), off_t(out.size()))) > 0) {
-      out.append(chunk, std::size_t(count));
-    }
-    require(count == 0, "could not read the stderr capture file");
-    return out;
-  }
-
-private:
-  FILE* file_ = nullptr;
-  int saved_ = -1;
-};
-
 std::size_t count_occurrences(const std::string& text, const std::string& needle) {
   std::size_t count = 0;
   for (auto at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1)) {
@@ -119,7 +80,7 @@ void set_model_managed_preproc_max_input_shape(simaai::neat::PreprocOptions* opt
 #endif
 }
 
-// Redirects stderr to a temporary file until finish(); the destructor restores it on failure.
+// Redirects stderr to a temporary file until finish() or the end of the scope.
 class StderrCapture {
 public:
   StderrCapture() {
@@ -139,6 +100,18 @@ public:
     }
     if (stream_)
       std::fclose(stream_);
+  }
+  // What has arrived so far; the capture goes on. pread keeps the offset that stderr shares with
+  // the file, so later writes still append.
+  std::string text() const {
+    std::fflush(stderr);
+    std::string log;
+    char chunk[4096];
+    ssize_t count = 0;
+    while ((count = pread(fileno(stream_), chunk, sizeof(chunk), off_t(log.size()))) > 0)
+      log.append(chunk, std::size_t(count));
+    require(count == 0, "could not read the stderr capture");
+    return log;
   }
   std::string finish() {
     std::fflush(stderr);
