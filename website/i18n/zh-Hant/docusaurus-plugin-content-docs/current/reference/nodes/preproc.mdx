@@ -206,7 +206,7 @@ opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 ```
 
-無論採用哪種放置方式，輸出張量的 `semantic.preprocess` 中繼資料都會記錄實際的填充，以及從模型座標到原始影像座標的仿射轉換。偵測用的 BoxDecode 設定檔會在信箱式影像未置中時使用此仿射轉換；請參閱 [BoxDecode Decode Types](/reference/boxdecode_decode_types#letterbox-placement)。
+輸出張量的 `semantic.preprocess` 會記錄實際填充及從模型座標到原始影像座標的仿射轉換。若未置中，請確認哪些 [BoxDecode 設定檔](/reference/boxdecode_decode_types#letterbox-placement)支援此轉換。
 
 ### 色彩、正規化、量化和鑲嵌
 
@@ -300,7 +300,9 @@ C++ 和 PyNeat 的 `PreprocOptions.next_cpu` 已棄用，並將於 1.0 移除。
 
 ## 元資料與 BoxDecode
 
-`Preproc` 會寫入預處理的元資料，以便後續節點能夠正確地反轉影像轉換。對於[支援的設定檔](/reference/boxdecode_decode_types#crop-coordinate-mapping)，`SimaBoxDecode` 會以完整來源影格座標回報 ROI 偵測結果。
+使用 YOLO 姿態估計和分割時，每次呼叫 `SimaBoxDecode` 請用 Letterbox 調整一個有效 ROI 的大小。若要使用 Crop，請傳入完整來源影像，不要指定 ROI。使用 SSD 時，只能用 `ResizeMode::Stretch` 調整 ROI 大小。
+
+[支援的設定檔](/reference/boxdecode_decode_types#crop-coordinate-mapping)會以完整來源影格的像素座標表示邊界框和姿態關鍵點。YOLO 遮罩保留在模型網格上。
 
 重要的元資料欄位包括：
 
