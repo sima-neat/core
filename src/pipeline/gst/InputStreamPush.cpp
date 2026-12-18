@@ -726,6 +726,17 @@ bool sima_meta_fields_need_update(GstBuffer* buffer,
                                   const SampleTimingOverrides& timing_override);
 void ensure_holder_metadata_writable_or_throw(GstBuffer** buffer, const SampleSpec* spec,
                                               const char* where, const char* action);
+// Do not snapshot fields here. Scheduler projects them only on a metadata
+// copy, after the final sequence, timing and attributes have been written.
+void enable_frame_identity(GstBuffer** buffer, const SampleSpec& spec, const char* where) {
+  if (gst_buffer_get_custom_meta(*buffer, simaai::gst::kFrameIdentityMeta))
+    return;
+  ensure_holder_metadata_writable_or_throw(buffer, &spec, where, "preserve frame identity");
+  if (!gst_buffer_add_custom_meta(*buffer, simaai::gst::kFrameIdentityMeta))
+    throw std::runtime_error(std::string(where ? where : "InputStream") +
+                             ": parsed video requires Scheduler with GstSimaFrameIdentity support");
+}
+
 void update_holder_sima_meta_if_needed_or_throw(
     GstBuffer** buffer, const SampleSpec* spec, bool need_meta_update,
     const std::optional<int64_t>& frame_id_override,
@@ -1411,6 +1422,9 @@ bool push_holder_transport(
       fail_msg ? &fail_msg->attributes : nullptr);
   write_holder_timing_if_needed_or_throw(&buf, metadata_spec, timing_override,
                                          need_timing_meta_update, where);
+  if (st.preserve_frame_identity && metadata_spec &&
+      metadata_spec->kind == SampleMediaKind::Encoded)
+    enable_frame_identity(&buf, *metadata_spec, where);
   if (metadata_spec) {
     ensure_raw_preprocess_meta_for_spec(&buf, *metadata_spec, st.src_opt, where);
   }
@@ -1641,6 +1655,11 @@ bool try_push_message_encoded(InputStream::State& st, const Sample& msg,
   std::chrono::steady_clock::time_point t_push_start{};
   if (timings)
     t_push_start = std::chrono::steady_clock::now();
+  if (st.preserve_frame_identity) {
+    BufferUnrefGuard publication_guard(&buf, "InputStream::encoded_publication_unref");
+    enable_frame_identity(&buf, spec, "InputStream::try_push_message(encoded)");
+    publication_guard.release();
+  }
   log_push_refcount("InputStream::try_push_message(encoded)", buf);
   auto observed = st.input_publication_measurement.observe(buf);
   GstFlowReturn ret = gst_app_src_push_buffer(GST_APP_SRC(st.appsrc), buf);

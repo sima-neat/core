@@ -1,5 +1,6 @@
 #include "asset_utils.h"
 #include "gst/GstInit.h"
+#include "model_archive_test_utils.h"
 #include "nodes/common/FileInput.h"
 #include "nodes/sima/H264Parse.h"
 #include "nodes/common/Output.h"
@@ -53,18 +54,35 @@ void add_parser(Graph& graph, SimaDecodeType codec) {
     options.stream_format = H264ParseOptions::StreamFormat::ByteStream;
     graph.add(nodes::H264Parse(options));
   } else if (codec == SimaDecodeType::H265) {
-    graph.custom("h265parse disable-passthrough=true config-interval=-1 ! "
+    graph.custom("h265parse name=byte_stream_parse disable-passthrough=true config-interval=-1 ! "
                  "video/x-h265,parsed=true,stream-format=byte-stream,alignment=au");
   }
 }
 
-std::vector<Sample> load_access_units(const fs::path& path, SimaDecodeType codec, bool reordered) {
-  Graph graph("accuracy-access-units");
-  graph.add(nodes::FileInput(path.string()));
-  if (reordered) {
-    graph.add(nodes::VideoTrackSelect());
+void add_mp4_source(Graph& source, const fs::path& path, SimaDecodeType codec, bool packetized) {
+  source.add(nodes::FileInput(path.string()));
+  source.add(nodes::VideoTrackSelect(0));
+  if (!packetized) {
+    add_parser(source, codec);
+  } else if (codec == SimaDecodeType::H264) {
+    source.add(nodes::H264Parse(1));
+  } else {
+    source.custom("h265parse name=hvc1_parse config-interval=1 ! capsfilter name=hvc1_caps "
+                  "caps=\"video/x-h265,stream-format=hvc1,alignment=au\"");
   }
-  add_parser(graph, codec);
+}
+
+enum class Fixture { Elementary, Mp4ByteStream, Mp4Packetized };
+
+std::vector<Sample> load_access_units(const fs::path& path, SimaDecodeType codec, Fixture fixture) {
+  Graph graph("accuracy-access-units");
+  const bool reordered = fixture != Fixture::Elementary;
+  if (reordered) {
+    add_mp4_source(graph, path, codec, fixture == Fixture::Mp4Packetized);
+  } else {
+    graph.add(nodes::FileInput(path.string()));
+    add_parser(graph, codec);
+  }
   graph.add(nodes::Output(OutputOptions::EveryFrame(16)));
   RunOptions options;
   options.output_memory = OutputMemory::Owned;
@@ -109,6 +127,45 @@ std::vector<std::uint8_t> visible_pixels(const Sample& sample, bool i420, int wi
   return bytes;
 }
 
+void set_identity(std::vector<Sample>& frames, const std::string& name) {
+  for (std::size_t i = 0; i < frames.size(); ++i) {
+    // Source identity is not decode/presentation order; zero is an explicit valid ID.
+    frames[i].frame_id = i == 0 ? 0 : 1009 + static_cast<int64_t>(i) * 37;
+    frames[i].stream_id = name;
+    frames[i].attributes["fixture-frame"] = std::to_string(i);
+  }
+}
+
+std::vector<std::size_t> presentation_order(const std::vector<Sample>& frames) {
+  std::vector<std::size_t> presentation(frames.size());
+  std::iota(presentation.begin(), presentation.end(), 0);
+  std::sort(presentation.begin(), presentation.end(),
+            [&](auto a, auto b) { return frames[a].pts_ns < frames[b].pts_ns; });
+  return presentation;
+}
+
+void add_encoded_input(Graph& graph, const Sample& first) {
+  InputOptions input;
+  input.payload_type = PayloadType::Encoded;
+  input.caps_override = first.caps_string;
+  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+  input.block = true;
+  input.pool_max_buffers = 4;
+  graph.add(nodes::Input(input));
+}
+
+void check_picture_metadata(const Sample& out, const Sample& expected, bool check_identity,
+                            const std::string& context) {
+  require(out.pts_ns == expected.pts_ns, context + ": presentation timestamp/order changed");
+  require(out.dts_ns == expected.dts_ns, context + ": decode timestamp changed");
+  require(out.duration_ns == expected.duration_ns, context + ": duration changed");
+  if (check_identity) {
+    require(out.stream_id == expected.stream_id, context + ": stream identity changed");
+    require(out.frame_id == expected.frame_id, context + ": decoder source frame identity changed");
+    require(out.attributes == expected.attributes, context + ": frame attributes shifted");
+  }
+}
+
 void run_case(const std::string& name, std::vector<Sample> frames,
               const std::vector<std::uint8_t>& reference, SimaDecodeOptions decode,
               OutputMemory memory, int width, int height, int fps,
@@ -116,25 +173,11 @@ void run_case(const std::string& name, std::vector<Sample> frames,
   const bool i420 = decode.out_format == FormatTag::I420;
   const std::size_t frame_bytes = static_cast<std::size_t>(width * height * 3 / 2);
   require(reference.size() >= frames.size() * frame_bytes, "short software reference");
-  for (std::size_t i = 0; i < frames.size(); ++i) {
-    // Source identity is not decode/presentation order; zero is an explicit valid ID.
-    frames[i].frame_id = i == 0 ? 0 : 1009 + static_cast<int64_t>(i) * 37;
-    frames[i].stream_id = name;
-    frames[i].attributes["fixture-frame"] = std::to_string(i);
-  }
-  std::vector<std::size_t> presentation(frames.size());
-  std::iota(presentation.begin(), presentation.end(), 0);
-  std::sort(presentation.begin(), presentation.end(),
-            [&](auto a, auto b) { return frames[a].pts_ns < frames[b].pts_ns; });
+  set_identity(frames, name);
+  const auto presentation = presentation_order(frames);
 
   Graph graph(name);
-  InputOptions input;
-  input.payload_type = PayloadType::Encoded;
-  input.caps_override = frames.front().caps_string;
-  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
-  input.block = true;
-  input.pool_max_buffers = 4;
-  graph.add(nodes::Input(input));
+  add_encoded_input(graph, frames.front());
   decode.dec_width = width;
   decode.dec_height = height;
   decode.dec_fps = fps;
@@ -163,12 +206,7 @@ void run_case(const std::string& name, std::vector<Sample> frames,
       auto out = pull_frame(run);
       const auto& expected = frames[presentation[i]];
       require(out.owned == (memory == OutputMemory::Owned), "output ownership mode changed");
-      require(out.pts_ns == expected.pts_ns, "presentation timestamp/order changed");
-      require(out.dts_ns == expected.dts_ns && out.duration_ns == expected.duration_ns,
-              "frame timing changed");
-      require(out.stream_id == expected.stream_id, "stream identity changed");
-      require(out.frame_id == expected.frame_id, "decoder source frame identity changed");
-      require(out.attributes == expected.attributes, "frame attributes shifted");
+      check_picture_metadata(out, expected, true, name + ": picture " + std::to_string(i));
       auto pixels = visible_pixels(out, i420, width, height);
       int max_error = 0;
       for (std::size_t byte = 0; byte < pixels.size(); ++byte) {
@@ -220,28 +258,36 @@ std::vector<std::string> rendered_segments(const Run& run) {
   return segments;
 }
 
-// An MP4 track fanned out to SimaDecode and a passthrough VideoSender. The decoder leg receives
-// the demuxer's packetized (avc, hvc1) access units through its own Input.
-void run_encoded_fanout(SimaDecodeType stream, SimaDecodeType decode, const fs::path& root) {
+enum class DecoderPath { Direct, Auto, Explicit };
+enum class Source { MP4, Application };
+
+void run_encoded_fanout(SimaDecodeType stream, SimaDecodeType decode, const fs::path& root,
+                        Source input, DecoderPath route, std::vector<Sample> frames) {
   const bool h264 = stream == SimaDecodeType::H264;
+  const bool application = input == Source::Application;
+  const bool packetized = route != DecoderPath::Direct;
   const std::string stem = h264 ? "h264" : "h265";
-  const std::string name = stem + (stream == decode ? "-fanout" : "-fanout-codec-mismatch");
+  const std::string variant = route == DecoderPath::Direct ? "direct"
+                              : route == DecoderPath::Auto ? "auto"
+                                                           : "explicit";
+  const std::string name = stem + (application ? "-app" : "-mp4") + "-fanout-" +
+                           (stream == decode ? variant : "codec-mismatch");
+  const auto path = root / (stem + "_ipb.mp4");
+  const auto presentation = presentation_order(frames);
   constexpr int kWidth = 160;
   constexpr int kHeight = 96;
-  constexpr std::size_t kPictures = 12;
+  const auto pictures = frames.size();
   constexpr std::size_t kFrameBytes = kWidth * kHeight * 3 / 2;
   const auto reference = read_bytes(root / (stem + "_ipb.nv12"));
-  require(reference.size() >= kPictures * kFrameBytes, name + ": short software reference");
+  require(reference.size() >= pictures * kFrameBytes, name + ": short software reference");
   sima_test::UdpReceiver udp;
 
   Graph source(name + "-source");
-  source.add(nodes::FileInput((root / (stem + "_ipb.mp4")).string()));
-  source.add(nodes::VideoTrackSelect(0));
-  if (h264) {
-    source.add(nodes::H264Parse(1));
+  if (application) {
+    set_identity(frames, name);
+    add_encoded_input(source, frames.front());
   } else {
-    source.custom("h265parse name=hvc1_parse config-interval=1 ! capsfilter name=hvc1_caps "
-                  "caps=\"video/x-h265,stream-format=hvc1,alignment=au\"");
+    add_mp4_source(source, path, stream, packetized);
   }
   SimaDecodeOptions options;
   options.type = decode;
@@ -249,6 +295,9 @@ void run_encoded_fanout(SimaDecodeType stream, SimaDecodeType decode, const fs::
   options.dec_height = kHeight;
   options.dec_fps = 10;
   Graph decoder(name + "-decoder");
+  if (route == DecoderPath::Explicit) {
+    add_parser(decoder, stream);
+  }
   decoder.add(nodes::SimaDecode(options));
   decoder.add(nodes::Output(OutputOptions::EveryFrame(16)));
   auto sender = nodes::groups::VideoSenderOptions::Passthrough(
@@ -260,7 +309,11 @@ void run_encoded_fanout(SimaDecodeType stream, SimaDecodeType decode, const fs::
   Graph graph(name);
   graph.connect(source, decoder);
   graph.connect(source, nodes::groups::VideoSender(sender));
-  auto run = graph.build();
+  RunOptions run_options;
+  run_options.queue_depth = 16;
+  run_options.overflow_policy = OverflowPolicy::Block;
+  run_options.startup_preflight = false;
+  auto run = application ? graph.build(Sample{frames.front()}, run_options) : graph.build();
   const std::string parser = h264 ? "h264parse name=" : "h265parse name=";
   std::size_t marked = 0;
   try {
@@ -287,10 +340,18 @@ void run_encoded_fanout(SimaDecodeType stream, SimaDecodeType decode, const fs::
       std::cout << "[OK] " << name << " refused: " << error.message << "\n";
       return;
     }
-    // Pixels only: across a branch boundary the decoder currently pairs B-frame pictures with
-    // the timestamps of the access units in decode order.
-    for (std::size_t i = 0; i < kPictures; ++i) {
-      const auto pixels = visible_pixels(pull_frame(run), false, kWidth, kHeight);
+    if (application) {
+      // Both queues hold the entire fixture. EOS releases the last reordered pictures.
+      for (const auto& frame : frames) {
+        require(run.push(Sample{frame}), name + ": encoded input was rejected");
+      }
+      run.close_input();
+    }
+    for (std::size_t i = 0; i < pictures; ++i) {
+      const auto out = pull_frame(run);
+      check_picture_metadata(out, frames[presentation[i]], application,
+                             name + ": picture " + std::to_string(i));
+      const auto pixels = visible_pixels(out, false, kWidth, kHeight);
       require(std::equal(pixels.begin(), pixels.end(), reference.begin() + i * kFrameBytes),
               name + ": picture " + std::to_string(i) + " differs from the software reference");
     }
@@ -302,7 +363,7 @@ void run_encoded_fanout(SimaDecodeType stream, SimaDecodeType decode, const fs::
     const auto payload_type = static_cast<unsigned>(sender.rtp.payload_type);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     std::string packet;
-    while (marked < kPictures) {
+    while (marked < pictures) {
       const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
           deadline - std::chrono::steady_clock::now());
       if (left.count() <= 0 || !udp.recv_one(&packet, static_cast<int>(left.count()))) {
@@ -315,9 +376,10 @@ void run_encoded_fanout(SimaDecodeType stream, SimaDecodeType decode, const fs::
                   std::to_string(byte(0)) + "," + std::to_string(byte(1)));
       marked += (byte(1) & 0x80U) != 0 ? 1 : 0;
     }
-    // The decoder leg parses its own copy; the sender leg keeps the packetized caps.
-    const std::string packetized =
-        h264 ? "stream-format=(string)avc," : "stream-format=(string)hvc1,";
+    // The sender must still receive the original access-unit format.
+    const std::string format = !packetized ? "stream-format=(string)byte-stream"
+                               : h264      ? "stream-format=(string)avc,"
+                                           : "stream-format=(string)hvc1,";
     std::size_t decoders = 0;
     std::size_t senders = 0;
     for (const auto& segment : rendered_segments(run)) {
@@ -328,15 +390,15 @@ void run_encoded_fanout(SimaDecodeType stream, SimaDecodeType decode, const fs::
               : std::string();
       if (segment.find("neatdecoder") != std::string::npos) {
         ++decoders;
-        require(count_occurrences(segment, "parse name=") == 1 &&
-                    segment.find(parser) != std::string::npos,
-                name + ": the decoder leg needs exactly one " + parser + ": " + segment);
+        require(count_occurrences(segment, "parse name=") == (packetized ? 1U : 0U) &&
+                    (!packetized || segment.find(parser) != std::string::npos),
+                name + ": unexpected decoder parser path: " + segment);
       } else if (segment.find("udpsink") != std::string::npos) {
         ++senders;
-        require(input_caps.find(packetized) != std::string::npos &&
-                    input_caps.find("codec_data=(buffer)") != std::string::npos &&
+        require(input_caps.find(format) != std::string::npos &&
+                    (!packetized || input_caps.find("codec_data=(buffer)") != std::string::npos) &&
                     segment.find("_decoder_parse") == std::string::npos,
-                name + ": the sender leg lost its packetized caps: " + segment);
+                name + ": the sender leg lost its input caps: " + segment);
       }
     }
     require(decoders == 1 && senders == 1,
@@ -347,9 +409,9 @@ void run_encoded_fanout(SimaDecodeType stream, SimaDecodeType decode, const fs::
     throw;
   }
   run.stop();
-  require(marked == kPictures,
-          name + ": the sender completed " + std::to_string(marked) + " of 12 pictures");
-  std::cout << "[OK] " << name << " pictures=" << kPictures << "\n";
+  require(marked == pictures, name + ": the sender completed " + std::to_string(marked) + " of " +
+                                  std::to_string(pictures) + " pictures");
+  std::cout << "[OK] " << name << " pictures=" << pictures << "\n";
 }
 } // namespace
 
@@ -357,23 +419,37 @@ int main() {
   try {
     gst_init_once();
     const auto root = sima_test::test_codec_perf_h264_fixture_path().parent_path();
-    run_encoded_fanout(SimaDecodeType::H264, SimaDecodeType::H264, root);
-    run_encoded_fanout(SimaDecodeType::H265, SimaDecodeType::H265, root);
-    run_encoded_fanout(SimaDecodeType::H264, SimaDecodeType::H265, root);
     for (auto codec : {SimaDecodeType::H264, SimaDecodeType::H265}) {
       const std::string name = codec == SimaDecodeType::H264 ? "h264" : "h265";
+      const auto path = root / (name + "_ipb.mp4");
+      const auto direct = load_access_units(path, codec, Fixture::Mp4ByteStream);
+      const auto packetized = load_access_units(path, codec, Fixture::Mp4Packetized);
+      if (codec == SimaDecodeType::H264) {
+        run_encoded_fanout(codec, SimaDecodeType::H265, root, Source::MP4, DecoderPath::Auto,
+                           packetized);
+      }
+      for (auto route : {DecoderPath::Direct, DecoderPath::Auto, DecoderPath::Explicit}) {
+        const auto& frames = route == DecoderPath::Direct ? direct : packetized;
+        run_encoded_fanout(codec, codec, root, Source::MP4, route, frames);
+        run_encoded_fanout(codec, codec, root, Source::Application, route, frames);
+      }
+      {
+        // Reordering outlives a single pending record even without a parser.
+        sima_test::ScopedEnvVar capacity("SIMA_GRAPH_IDENTITY_MAP_CAPACITY", "1");
+        std::cout << "[RUN] " << name << " application fanout with identity capacity 1\n";
+        run_encoded_fanout(codec, codec, root, Source::Application, DecoderPath::Direct, direct);
+        run_encoded_fanout(codec, codec, root, Source::Application, DecoderPath::Auto, packetized);
+      }
       SimaDecodeOptions options;
       options.type = codec;
       options.decoder_tuning = "default";
-      run_case(name + "-ipb-auto", load_access_units(root / (name + "_ipb.mp4"), codec, true),
-               read_bytes(root / (name + "_ipb.nv12")), options,
+      run_case(name + "-ipb-auto", direct, read_bytes(root / (name + "_ipb.nv12")), options,
                codec == SimaDecodeType::H264 ? OutputMemory::ZeroCopy : OutputMemory::Owned, 160,
                96, 10);
       if (codec == SimaDecodeType::H264) {
         for (const auto* decoder : {"neatdecoder", "neatdecoder dec-type=\"H264\""}) {
-          run_case(decoder, load_access_units(root / "h264_ipb.mp4", codec, true),
-                   read_bytes(root / "h264_ipb.nv12"), options, OutputMemory::Owned, 160, 96, 10,
-                   decoder);
+          run_case(decoder, direct, read_bytes(root / "h264_ipb.nv12"), options,
+                   OutputMemory::Owned, 160, 96, 10, decoder);
         }
       }
       const auto no_b = codec == SimaDecodeType::H264
@@ -382,7 +458,7 @@ int main() {
       options.decoder_tuning = "throughput-low-latency";
       options.input_buffers = 2;
       options.num_buffers = 4;
-      run_case(name + "-no-b-overrides", load_access_units(no_b, codec, false),
+      run_case(name + "-no-b-overrides", load_access_units(no_b, codec, Fixture::Elementary),
                read_bytes(root / (name + "_no_b.nv12")), options,
                codec == SimaDecodeType::H264 ? OutputMemory::Owned : OutputMemory::ZeroCopy, 1280,
                720, 30);

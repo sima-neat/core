@@ -1296,7 +1296,12 @@ void RunCore::graph_sanitize_pipeline_input(std::size_t index, Sample& sample) {
         const auto drop = std::move(pipe.transport.input_seq_order.front());
         pipe.transport.input_seq_order.pop_front();
         for (const auto& key : drop) {
-          pipe.transport.identity_by_input_seq.erase(key);
+          // The first key is the segment-local sequence. A reused original
+          // sequence may already belong to a newer input.
+          auto& records = pipe.transport.identity_by_input_seq;
+          const auto it = records.find(key);
+          if (it != records.end() && it->second.input_seq == drop.front().value)
+            records.erase(it);
         }
       }
     }
@@ -1426,8 +1431,12 @@ void RunCore::graph_restore_stream_id_if_needed(std::size_t index, Sample& sampl
     }
     return false;
   };
-  if (try_identity_seq(
-          IdentitySeqKey{IdentitySeqKey::Kind::Input, sample.input_seq, std::string{}})) {
+  // A reordered output can outlive its segment-local sequence record.
+  // Original sequences and frame IDs can repeat; FIFO cannot identify it either.
+  if (sample.input_seq >= 0) {
+    if (!try_identity_seq(
+            IdentitySeqKey{IdentitySeqKey::Kind::Input, sample.input_seq, std::string{}}))
+      finalize_identity_diag();
     return;
   }
   if (sample.orig_input_seq != sample.input_seq &&

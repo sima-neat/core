@@ -208,6 +208,4 @@ parse.stream_format = pyneat.H264ParseStreamFormat.ByteStream
 encoded_source.add(pyneat.nodes.h264_parse(parse))
 ```
 
-:::caution
-With B-frames, pictures decoded behind a parser in the decoder branch come out in presentation order but carry the timestamps of the access units in decode order, for example 66, 166, 100 and 133 ms instead of 66, 100, 133 and 166 ms. This applies to the parser that Neat adds and to one that you add yourself. If your application uses picture timestamps, replace the source's `H264Parse(1)` with the byte-stream parser above. Do not add another parser to the decoder branch: the timestamps are right only when no parser runs there.
-:::
+For streams with B-frames, the decoder outputs pictures in presentation order. Each picture retains its input access unit’s PTS, DTS, and duration, along with any frame ID, stream ID, and attributes supplied by the application. This holds whether Neat inserts `h264parse` or `h265parse` automatically or you add the parser explicitly. `FileInput` does not generate these application labels.
