@@ -1039,7 +1039,7 @@ def test_genai_asr_prompt():
     request.prompt = "hey there how are you doing today"
     prompted = model.run(request)
     print(f"GENAI_PY_ASR_PROMPT plain={plain.text} prompted={prompted.text}")
-    if _asr_model_dir().name == _DEFAULT_ASR_MODEL:
+    if Path(_asr_model_dir()).name == _DEFAULT_ASR_MODEL:
       assert prompted.text != plain.text
       assert _normalize_transcript(prompted.text) == "why is the sky blue"
     else:
