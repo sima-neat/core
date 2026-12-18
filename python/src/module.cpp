@@ -4029,7 +4029,8 @@ NB_MODULE(_pyneat_core, m) {
               &simaai::neat::nodes::groups::VideoInputGroupOptions::use_videoscale)
       .def_rw("output_caps", &simaai::neat::nodes::groups::VideoInputGroupOptions::output_caps)
       .def_rw("extra_fragment",
-              &simaai::neat::nodes::groups::VideoInputGroupOptions::extra_fragment);
+              &simaai::neat::nodes::groups::VideoInputGroupOptions::extra_fragment)
+      .def_rw("source_fps", &simaai::neat::nodes::groups::VideoInputGroupOptions::source_fps);
 
   nb::enum_<simaai::neat::nodes::groups::RtspCodec>(m, "RtspCodec")
       .value("H264", simaai::neat::nodes::groups::RtspCodec::H264)

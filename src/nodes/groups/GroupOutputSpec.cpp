@@ -3,6 +3,7 @@
 #include "contracts/ConfigurationError.h"
 #include "nodes/groups/internal/ImageInputGroupFormat.h"
 #include "nodes/groups/internal/RtspCodecMapping.h"
+#include "nodes/groups/internal/VideoInputSourceFps.h"
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/PayloadType.h"
 
@@ -257,6 +258,8 @@ OutputSpec RtspDecodedInputOutputSpec(const RtspDecodedInputOptions& opt) {
 }
 
 OutputSpec VideoInputGroupOutputSpec(const VideoInputGroupOptions& opt) {
+  // source_fps is not part of the spec: a rate declared by the file wins over it.
+  internal::require_valid_source_fps(opt);
   SimaDecodeOptions dec;
   dec.out_format = opt.out_format;
   dec.raw_output = opt.out_format.empty() || opt.out_format.tag == FormatTag::NV12 ||

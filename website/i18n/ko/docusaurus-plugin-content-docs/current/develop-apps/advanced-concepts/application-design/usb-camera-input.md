@@ -311,6 +311,25 @@ graph.add(pyneat.nodes.output())
 </CodeTab>
 </CodeTabs>
 
+모델은 다른 이미지 입력과 마찬가지로 YUYV 프레임을 정규화합니다. 픽셀을 255로 나눈 다음 `preprocess.normalize.mean`과 `preprocess.normalize.stddev`를 적용하며, 사용자나 프리셋이 설정하지 않으면 이 값은 0과 1입니다. 원시 `[0, 255]` 픽셀로 학습한 모델이라면 모델을 만들기 전에 정규화를 `Off`로 설정하세요.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+options.preprocess.normalize.enable = neat::AutoFlag::Off;
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options.preprocess.normalize.enable = pyneat.AutoFlag.Off
+```
+
+</CodeTab>
+</CodeTabs>
+
 YUYV 프레임에 대한 모델 전처리는 다음을 지원하지 않습니다.
 
 - 안티에일리어싱 크기 조정 샘플링(`ResizeInterpolation::BilinearAntialiased`)
@@ -318,7 +337,7 @@ YUYV 프레임에 대한 모델 전처리는 다음을 지원하지 않습니다
 - `ResizeMode::Crop`
 - 런타임 ROI 목록
 
-전처리에 이 중 하나가 필요한 모델은 그래프를 빌드할 때 실패합니다. 대신 MJPEG를 캡처하거나, 먼저 `ColorConvert`로 프레임을 `ImageFormat::RGB`로 변환하고(`color`를 `info.color`로, `input_colorimetry`를 `info.colorimetry`로 설정) 모델의 입력 형식을 `PreprocessColorFormat::RGB`로 설정하세요.
+기본값을 포함한 일반 정규화는 고정 소스 연산이 아니므로 YUYV 프레임에서 동작합니다. 전처리에 이 중 하나가 필요한 모델은 그래프를 빌드할 때 실패합니다. 대신 MJPEG를 캡처하거나, 먼저 `ColorConvert`로 프레임을 `ImageFormat::RGB`로 변환하고(`color`를 `info.color`로, `input_colorimetry`를 `info.colorimetry`로 설정) 모델의 입력 형식을 `PreprocessColorFormat::RGB`로 설정하세요.
 
 ### YUYV 프레임을 H.264로 보기 {#view-yuyv-frames-as-h264}
 

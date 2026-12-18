@@ -1034,6 +1034,7 @@ set(E2E_TESTS
   udp_output_loopback_integration_test
   multipart_header_capture_http_e2e_test
   multipart_header_capture_decode_e2e_test
+  video_input_source_fps_test
 )
 
 foreach(test ${E2E_TESTS})
@@ -1386,16 +1387,8 @@ if (NOT model_browser_contract_suite_test IN_LIST PIPELINESESSION_TEST_BLACKLIST
       COMMAND model_browser_contract_suite_test --id ${_mb_id} --variant ${_mb_variant}
     )
     simaneat_append_ctest_env(model_browser_contract_${_mb_id})
-    # SegFormer (about 7 s, 6.6 MB package) also guards the class-map window on every push.
-    if (_mb_id STREQUAL "segformer_b0_ade_512")
-      set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
-        LABELS "strict;e2e;modalix-only")
-    else()
-      set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
-        LABELS "strict;e2e;long;modalix-only")
-      set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
-        ENVIRONMENT "SIMA_TEST_IS_LONG=1")
-    endif()
+    set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
+      LABELS "strict;e2e;modalix-only")
     set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
       RESOURCE_LOCK "accelerator-device")
   endforeach()
@@ -1633,7 +1626,6 @@ foreach(target ${PERF_TARGETS})
   if (target STREQUAL "perf_yolov8s_boxdecode_test")
     target_sources(${target}
       PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/e2e_pipelines/e2e_utils.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/e2e_pipelines/obj_detection/obj_detection_utils.cpp
     )
   endif()
@@ -1648,13 +1640,12 @@ endforeach()
 if (NOT perf_yolov8s_boxdecode_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   simaneat_add_test(
     NAME yolov8s_boxdecode_perf_smoke
-    COMMAND perf_yolov8s_boxdecode_test ${CMAKE_SOURCE_DIR}
+    COMMAND perf_yolov8s_boxdecode_test
   )
   simaneat_append_ctest_env(yolov8s_boxdecode_perf_smoke)
   set_tests_properties(yolov8s_boxdecode_perf_smoke PROPERTIES
     LABELS "perf;yolov8;boxdecode;metrics;long;modalix-only"
     RESOURCE_LOCK "perf-device;accelerator-device"
-    SKIP_RETURN_CODE 77
   )
   set_property(TEST yolov8s_boxdecode_perf_smoke
     APPEND PROPERTY ENVIRONMENT "SIMA_TEST_IS_LONG=1")
@@ -3279,6 +3270,7 @@ set(SIMANEAT_DECODER_MEDIA_E2E_TESTS
   rtsp_encoded_boundary_caps_test
   rtsp_keyframe_frame_loss_test
   rtsp_pull_frame_test
+  video_input_source_fps_test
 )
 foreach(_simaneat_decoder_media_test IN LISTS SIMANEAT_DECODER_MEDIA_E2E_TESTS)
   if (TEST ${_simaneat_decoder_media_test})
