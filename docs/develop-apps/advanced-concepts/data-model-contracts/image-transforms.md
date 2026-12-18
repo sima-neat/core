@@ -45,8 +45,11 @@ Python exposes the same option types and `pyneat.nodes.resize`,
 
 GRAY8 output currently requires GRAY8 input; RGB/YUV-to-luma conversion is not
 provided. Convert YUV to RGB or BGR before normalization. NV12 and I420 require even
-width and height; NV16 requires even width and has full-height chroma. YUV
-letterbox placement must meet the same chroma grid. Explicit source colorimetry
+width and height; NV16 requires even width and has full-height chroma, in a YUV source and
+in the output. YUV
+letterbox placement must meet the same chroma grid. A decoder can output an odd width
+(see [Decode MJPEG cameras](/develop-apps/development-workflow/node#decode-mjpeg-cameras));
+crop or convert such a frame first. An odd size is outside the decoder IP specification (multiples of 8) and not a hardware guarantee. Explicit source colorimetry
 and chroma siting must agree with the authored policy. Interlaced and DV/alternate-line chroma are rejected. These
 frontends process one frame per invocation, not ROI lists or frame batches.
 Upstream scalar ROI results with complete affine provenance are not a new crop
