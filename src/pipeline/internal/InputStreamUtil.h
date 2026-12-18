@@ -300,6 +300,10 @@ enum class SimaMetaWrite {
 // Edit in place only: the structure shares the buffer's refcount, so shared writes are refused.
 // Returns nullptr when shared, unregistered, or missing in Existing mode.
 GstStructure* sima_meta_structure_for_write(GstBuffer* buffer, SimaMetaWrite mode);
+// Borrowed identity structure (null field means outer); null on a shared or unavailable target.
+// Throws std::runtime_error on malformed compact metadata or failed materialisation.
+GstStructure* ensure_sima_meta_fields(GstBuffer* buffer, const Sample& bundle, const Sample* field,
+                                      const char* buffer_name);
 bool maybe_add_simaai_meta(GstBuffer* buffer, int64_t frame_id, const InputOptions& opt);
 void dump_buffer_memories(GstBuffer* buffer, const char* label);
 void dump_sima_meta(GstBuffer* buffer, const char* label);

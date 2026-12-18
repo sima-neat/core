@@ -206,7 +206,7 @@ opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 ```
 
-出力テンソルの `semantic.preprocess` メタデータには、どちらの配置でも実際のパディングとモデル座標から元画像座標へのアフィン変換が記録されます。検出用の BoxDecode プロファイルは、中央以外に配置されたレターボックスでこのアフィン変換を使用します。[BoxDecode Decode Types](/reference/boxdecode_decode_types#letterbox-placement) を参照してください。
+出力テンソルの `semantic.preprocess` には実際のパディングとモデル座標から元画像座標へのアフィン変換が記録されます。中央以外に配置する場合は、変換に対応する [BoxDecode プロファイル](/reference/boxdecode_decode_types#letterbox-placement)を確認してください。
 
 ### 色、正規化、量子化、およびテッセレーション
 
@@ -296,7 +296,9 @@ PyNeat での `PreprocOptions.next_cpu` の設定は 0.7 で非推奨になり�
 
 ## メタデータとBoxDecode
 
-`Preproc` は、後続のノードが画像変換を正しく逆変換できるように、前処理メタデータを書き込みます。[対応するプロファイル](/reference/boxdecode_decode_types#crop-coordinate-mapping)では、`SimaBoxDecode` は ROI の検出結果をソースフレーム全体の座標で報告します。
+YOLO のポーズ推定とセグメンテーションでは、`SimaBoxDecode` の呼び出しごとに有効な ROI を 1 つ指定し、Letterbox でリサイズします。Crop を使う場合は ROI を指定せず、ソース画像全体を渡してください。SSD で ROI をリサイズする場合は `ResizeMode::Stretch` のみを使用します。
+
+[対応プロファイル](/reference/boxdecode_decode_types#crop-coordinate-mapping)ではボックスとポーズのキーポイントはソースフレーム全体のピクセル座標で表されます。YOLO マスクはモデルのグリッド上に残ります。
 
 重要なメタデータフィールドには、以下のようなものがあります。
 
