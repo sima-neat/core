@@ -91,7 +91,7 @@ void check_zero_copy_policy_is_producer_owned() {
   options.raw_output = true;
   require_neat_error([&] { (void)simaai::neat::SimaDecode(options); },
                      "misconfig.option_out_of_range",
-                     "raw_output supports only NV12 or I420 (or NV16 for JPEG/MJPEG), got RGB");
+                     "raw_output supports only NV12 or I420 (or NV16 for JPEG/MJPEG)");
 }
 
 void check_output_pool_and_tuning_options() {
