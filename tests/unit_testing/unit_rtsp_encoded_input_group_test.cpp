@@ -18,6 +18,7 @@
 #include "pipeline/PayloadType.h"
 #include "pipeline/graph/internal/GraphTestHooks.h"
 
+#include "pipeline/ErrorCodes.h"
 #include "test_utils.h"
 
 #include <functional>
@@ -69,17 +70,6 @@ void require_not_contains(const std::string& haystack, const std::string& needle
   if (haystack.find(needle) != std::string::npos) {
     throw std::runtime_error(msg + " (unexpected: " + needle + ")");
   }
-}
-
-void require_throws_with(const std::function<void()>& fn, const std::string& needle,
-                         const std::string& label) {
-  try {
-    fn();
-  } catch (const std::exception& e) {
-    require_contains(e.what(), needle, label);
-    return;
-  }
-  throw std::runtime_error(label + ": expected exception");
 }
 
 std::optional<std::string> describe_backend_if_available(const Graph& graph,
@@ -285,9 +275,9 @@ void check_h264_explicit_fallback_caps_without_probe() {
           "H264 explicit fallback output spec fps mismatch");
 
   opt.fallback_h264_height = -1;
-  require_throws_with([&]() { (void)simaai::neat::nodes::groups::RtspEncodedInput(opt); },
-                      "H.264 explicit caps require width, height, and fps",
-                      "H264 explicit fallback should reject incomplete caps");
+  require_neat_error([&]() { (void)simaai::neat::nodes::groups::RtspEncodedInput(opt); },
+                     simaai::neat::error_codes::kCaps,
+                     "H.264 explicit caps require width, height, and fps");
 }
 
 void check_mjpeg_encoded_group() {
@@ -361,9 +351,9 @@ void check_source_fps_forwarding() {
   auto bad = make_h264_encoded_options();
   bad.source_fps = 60;
   bad.h264_fps = 30;
-  require_throws_with([&]() { (void)simaai::neat::nodes::groups::RtspEncodedInput(bad); },
-                      "source_fps conflicts with h264_fps",
-                      "conflicting H264 encoded FPS declarations");
+  require_neat_error([&]() { (void)simaai::neat::nodes::groups::RtspEncodedInput(bad); },
+                     simaai::neat::error_codes::kCaps,
+                     "RtspEncodedInput: source_fps conflicts with h264_fps");
 }
 
 void check_no_queue_mode() {
@@ -460,9 +450,9 @@ void check_decoded_h265_group() {
 
   auto conflicting = opt;
   conflicting.dec_fps = 25;
-  require_throws_with([&]() { (void)simaai::neat::nodes::groups::RtspDecodedInput(conflicting); },
-                      "source_fps conflicts with dec_fps",
-                      "conflicting H265 source and decoder FPS declarations");
+  require_neat_error([&]() { (void)simaai::neat::nodes::groups::RtspDecodedInput(conflicting); },
+                     simaai::neat::error_codes::kCaps,
+                     "RtspDecodedInput: source_fps conflicts with dec_fps");
 }
 
 void check_decoded_mjpeg_group() {
@@ -598,25 +588,42 @@ void check_decoded_source_fps_and_videorate() {
 
   auto bad_decoder = mjpeg;
   bad_decoder.dec_fps = 60;
-  require_throws_with([&]() { (void)simaai::neat::nodes::groups::RtspDecodedInput(bad_decoder); },
-                      "source_fps conflicts with dec_fps",
-                      "conflicting decoded source and decoder FPS");
+  require_neat_error([&]() { (void)simaai::neat::nodes::groups::RtspDecodedInput(bad_decoder); },
+                     simaai::neat::error_codes::kCaps,
+                     "RtspDecodedInput: source_fps conflicts with dec_fps");
 
   auto bad_tail = mjpeg;
   bad_tail.use_videorate = false;
   bad_tail.video_rate_fps = -1;
   bad_tail.output_caps.fps = 30;
-  require_throws_with([&]() { (void)simaai::neat::nodes::groups::RtspDecodedInput(bad_tail); },
-                      "output_caps.fps conflicts with source_fps",
-                      "conflicting decoded source and output caps FPS without videorate");
+  require_neat_error([&]() { (void)simaai::neat::nodes::groups::RtspDecodedInput(bad_tail); },
+                     simaai::neat::error_codes::kCaps,
+                     "RtspDecodedInput: output_caps.fps conflicts with source_fps");
 
   auto bad_videorate = mjpeg;
   bad_videorate.use_videorate = false;
   bad_videorate.video_rate_fps = 30;
   bad_videorate.output_caps.fps = -1;
-  require_throws_with([&]() { (void)simaai::neat::nodes::groups::RtspDecodedInput(bad_videorate); },
-                      "video_rate_fps requires use_videorate=true",
-                      "video_rate_fps without videorate");
+  require_neat_error([&]() { (void)simaai::neat::nodes::groups::RtspDecodedInput(bad_videorate); },
+                     simaai::neat::error_codes::kCaps,
+                     "RtspDecodedInput: video_rate_fps requires use_videorate=true");
+
+  auto missing_rate = h264;
+  missing_rate.source_fps = missing_rate.h264_fps = missing_rate.dec_fps = -1;
+  missing_rate.fallback_h264_fps = -1;
+  missing_rate.use_videorate = true;
+  require_neat_error([&] { (void)simaai::neat::nodes::groups::RtspDecodedInput(missing_rate); },
+                     simaai::neat::error_codes::kCaps,
+                     "RtspDecodedInput: use_videorate requires video_rate_fps or source_fps");
+
+  auto conflicting_rate = h264;
+  conflicting_rate.use_videorate = true;
+  conflicting_rate.video_rate_fps = 30;
+  conflicting_rate.output_caps.enable = true;
+  conflicting_rate.output_caps.fps = 25;
+  require_neat_error([&] { (void)simaai::neat::nodes::groups::RtspDecodedInput(conflicting_rate); },
+                     simaai::neat::error_codes::kCaps,
+                     "RtspDecodedInput: output_caps.fps conflicts with video_rate_fps");
 }
 
 void check_decoded_mjpeg_output_caps_decoder_fallback() {
@@ -829,20 +836,21 @@ void check_payload_type_resolution_matrix() {
 void check_invalid_codec_errors() {
   auto encoded = make_h264_encoded_options();
   encoded.codec = static_cast<simaai::neat::nodes::groups::RtspCodec>(999);
-  require_throws_with([&]() { (void)simaai::neat::nodes::groups::RtspEncodedInput(encoded); },
-                      "unsupported codec", "encoded group invalid codec");
-  require_throws_with(
-      [&]() { (void)simaai::neat::nodes::groups::RtspEncodedInputOutputSpec(encoded); },
-      "unsupported codec", "encoded output spec invalid codec");
+  const std::string invalid = simaai::neat::error_codes::kOptionOutOfRange;
+  require_neat_error([&]() { (void)simaai::neat::nodes::groups::RtspEncodedInput(encoded); },
+                     invalid, "RtspEncodedInput: unsupported codec");
+  require_neat_error(
+      [&]() { (void)simaai::neat::nodes::groups::RtspEncodedInputOutputSpec(encoded); }, invalid,
+      "RtspEncodedInputOutputSpec: unsupported codec");
 
   simaai::neat::nodes::groups::RtspDecodedInputOptions decoded;
   decoded.url = "rtsp://example.local/invalid";
   decoded.codec = static_cast<simaai::neat::nodes::groups::RtspCodec>(999);
-  require_throws_with([&]() { (void)simaai::neat::nodes::groups::RtspDecodedInput(decoded); },
-                      "unsupported codec", "decoded group invalid codec");
-  require_throws_with(
-      [&]() { (void)simaai::neat::nodes::groups::RtspDecodedInputOutputSpec(decoded); },
-      "unsupported codec", "decoded output spec invalid codec");
+  require_neat_error([&]() { (void)simaai::neat::nodes::groups::RtspDecodedInput(decoded); },
+                     invalid, "unsupported codec");
+  require_neat_error(
+      [&]() { (void)simaai::neat::nodes::groups::RtspDecodedInputOutputSpec(decoded); }, invalid,
+      "unsupported codec");
 }
 
 } // namespace

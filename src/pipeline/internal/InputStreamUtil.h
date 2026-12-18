@@ -294,8 +294,21 @@ GstBuffer* allocate_input_buffer(size_t bytes, const InputOptions& opt, InputBuf
                                  pipeline_internal::InputMemoryTarget target =
                                      pipeline_internal::InputMemoryTarget::Unspecified);
 int64_t next_input_frame_id();
+// GstSimaMeta of `buffer`, found through its registered API type; nullptr when
+// absent or not registered yet.
+GstCustomMeta* sima_meta_find(GstBuffer* buffer);
+enum class SimaMetaWrite {
+  Existing,     ///< Write only a GstSimaMeta the buffer already carries.
+  AddIfMissing, ///< Add an empty GstSimaMeta when the buffer has none.
+};
+// Edit in place only: the structure shares the buffer's refcount, so shared writes are refused.
+// Returns nullptr when shared, unregistered, or missing in Existing mode.
+GstStructure* sima_meta_structure_for_write(GstBuffer* buffer, SimaMetaWrite mode);
+// Borrowed identity structure (null field means outer); null on a shared or unavailable target.
+// Throws std::runtime_error on malformed compact metadata or failed materialisation.
+GstStructure* ensure_sima_meta_fields(GstBuffer* buffer, const Sample& bundle, const Sample* field,
+                                      const char* buffer_name);
 bool maybe_add_simaai_meta(GstBuffer* buffer, int64_t frame_id, const InputOptions& opt);
-void maybe_update_simaai_meta_name(GstBuffer* buffer, const std::string& name);
 void dump_buffer_memories(GstBuffer* buffer, const char* label);
 void dump_sima_meta(GstBuffer* buffer, const char* label);
 void dump_sima_meta_full(GstBuffer* buffer, const char* label);
