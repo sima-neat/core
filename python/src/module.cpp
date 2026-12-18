@@ -6024,15 +6024,21 @@ NB_MODULE(_pyneat_core, m) {
       .def_prop_rw(
           "next_cpu", [](const simaai::neat::PreprocOptions& opt) { return opt.next_cpu; },
           [](simaai::neat::PreprocOptions& opt, std::string value) {
-            if (PyErr_WarnEx(PyExc_DeprecationWarning,
-                             "PreprocOptions.next_cpu is deprecated in 0.7. Leave it unset to "
-                             "let Core plan output memory. It will be removed in a future release.",
+            // An empty string is the unset default, not a use of the hint.
+            if (!value.empty() &&
+                PyErr_WarnEx(PyExc_DeprecationWarning,
+                             "PreprocOptions.next_cpu is deprecated in 0.7 and planned for "
+                             "removal in 1.0. Leave it unset, except on Preproc branches whose "
+                             "inputs are in different memory and feed one input (see the "
+                             "Preproc reference).",
                              1) < 0) {
               throw nb::python_error();
             }
             opt.next_cpu = std::move(value);
           },
-          "Legacy downstream processor hint. Setting this field is deprecated in 0.7.")
+          "Deprecated in 0.7, planned for removal in 1.0. Leave it unset, except on Preproc "
+          "branches whose inputs are in different memory and feed one input (see the Preproc "
+          "reference).")
       .def_rw("debug", &simaai::neat::PreprocOptions::debug)
       .def_rw("upstream_name", &simaai::neat::PreprocOptions::upstream_name)
       .def_rw("graph_input_name", &simaai::neat::PreprocOptions::graph_input_name)
