@@ -209,6 +209,22 @@ class PerfSchemaTest(unittest.TestCase):
             with self.assertRaises(schema.SchemaError):
                 schema.validate_baseline_directory(root)
 
+    def test_saved_skip_results_still_parse(self) -> None:
+        # The matrix no longer produces SKIP, but results saved by older runs remain readable.
+        payload = {
+            "scenario_id": "yolov8s_boxdecode",
+            "modalix_profile_id": "modalix_default",
+            "status": "SKIP",
+            "failure_class": None,
+            "reason_code": None,
+            "metrics": dict(schema.DEFAULT_EMPTY_METRICS),
+            "run_meta": {"phase": "skip", "exit_code": 77},
+            "timestamp": "2026-12-01T00:00:00+00:00",
+        }
+        self.assertEqual(schema.parse_perf_result(payload).status, schema.ResultStatus.SKIP)
+        with self.assertRaises(schema.SchemaError):
+            schema.parse_perf_result({**payload, "failure_class": "ENV_BROKEN"})
+
 
 if __name__ == "__main__":
     unittest.main()

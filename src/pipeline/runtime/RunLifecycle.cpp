@@ -269,7 +269,8 @@ void runtime::RunCore::close() {
   }
   const int drain_ms = pipeline_internal::env_int("SIMA_PIPELINE_DRAIN_BEFORE_TEARDOWN_MS", 1500);
   const int drain_min_outputs = pipeline_internal::env_int("SIMA_PIPELINE_DRAIN_MIN_OUTPUTS", 1);
-  if (drain_ms > 0 && st->pipeline.supports_pull && !st->pipeline.stream.can_push() &&
+  if (drain_ms > 0 && !st->stop_started && st->pipeline.supports_pull &&
+      !st->pipeline.supports_push &&
       st->outputs_pulled.load(std::memory_order_relaxed) <= drain_min_outputs) {
     // EOS must reach stateful decoder/encoder elements while the pipeline is
     // still running.  Stopping first destroys their channels and turns the

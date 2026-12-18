@@ -153,7 +153,8 @@ def install_wrappers(core) -> None:
       cls, obj, copy: bool = False, layout=None, image_format=None, memory=None, byte_format=None
   ):
     if hasattr(obj, "__dlpack__"):
-      capsule = cls._dlpack_capsule_from_object(obj, copy)
+      capsule = cls._dlpack_capsule_from_object(
+          obj, copy, image_format if byte_format is None else None)
     else:
       capsule = obj
 
@@ -182,7 +183,7 @@ def install_wrappers(core) -> None:
     elif layout is None:
       layout = _infer_layout(core, arr, prefer_chw=False)
     return cls._from_dlpack_capsule(
-        cls._dlpack_capsule_from_object(arr, copy),
+        cls._dlpack_capsule_from_object(arr, copy, image_format if byte_format is None else None),
         copy=copy,
         layout=layout,
         image_format=image_format,

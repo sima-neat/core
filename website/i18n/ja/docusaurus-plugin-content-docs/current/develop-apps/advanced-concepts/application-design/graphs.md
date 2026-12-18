@@ -140,11 +140,11 @@ neat::Sample sample_out = run.pull_samples("classes", 1000);
 
 タイムアウトまたは接続が閉じられた場合に空の `std::optional` を返す必要がある場合は、`pull(...)` を使用します。タイムアウトまたはエラー時に例外をスローする、型付きの便利なヘルパーが必要な場合は、`pull_tensors(...)` または `pull_samples(...)` を使用します。
 
-有限のアプリプッシュストリームの場合、最終的なメトリックを収集する前に、入力ストリームを閉じて、バッファを空にします。
+アプリケーションが有限の入力を送る単一出力のストリームでは、最終的なメトリクスを収集する前に入力を閉じ、残りの出力を読み取ります。`-1` を指定した取得処理で結果が空なら、出力は閉じています。エラーが発生すると例外が送出されます。
 
 ```cpp
 run.close_input();
-while (auto out = run.pull("classes", 1000)) {
+while (auto out = run.pull("classes", -1)) {
   // Drain remaining output.
 }
 run.stop();

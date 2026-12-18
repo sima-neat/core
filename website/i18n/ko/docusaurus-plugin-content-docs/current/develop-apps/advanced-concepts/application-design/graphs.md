@@ -140,11 +140,11 @@ neat::Sample sample_out = run.pull_samples("classes", 1000);
 
 타임아웃/종료 시 빈 `std::optional`을 반환해야 하는 경우 `pull(...)`을 사용합니다. 타임아웃/오류 발생 시 예외를 발생시키는 형식화된 편리한 도우미 함수가 필요한 경우 `pull_tensors(...)` 또는 `pull_samples(...)`를 사용합니다.
 
-유한한 앱 푸시 스트림의 경우, 최종 메트릭을 수집하기 전에 입력을 닫고 데이터를 비웁니다.
+애플리케이션이 입력을 공급하는 유한한 단일 출력 스트림에서는 최종 메트릭을 수집하기 전에 입력을 닫고 남은 출력을 가져옵니다. `-1`을 지정한 호출에서 빈 결과가 나오면 출력이 닫힌 것입니다. 오류는 예외로 전달됩니다.
 
 ```cpp
 run.close_input();
-while (auto out = run.pull("classes", 1000)) {
+while (auto out = run.pull("classes", -1)) {
   // Drain remaining output.
 }
 run.stop();

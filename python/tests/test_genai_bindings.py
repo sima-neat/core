@@ -1,8 +1,10 @@
 import base64
 import errno
+import json
 import os
 import socket
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -269,11 +271,10 @@ def _pull_public_language_outputs(run, stop_on_error=False):
     sample = run.pull("done", 10)
     if sample is not None:
       done = sample
-      if token_samples == 0:
-        trailing_token = run.pull("tokens", 500)
-        if trailing_token is not None:
-          tokens.append(trailing_token.to_text())
-          token_samples += 1
+      # Every token of a request is queued before its done; read the ones still queued.
+      while (sample := run.pull("tokens", 0)) is not None:
+        tokens.append(sample.to_text())
+        token_samples += 1
       break
     sample = run.pull("error", 10)
     if sample is not None:
@@ -281,7 +282,47 @@ def _pull_public_language_outputs(run, stop_on_error=False):
       if stop_on_error:
         break
 
-  return "".join(tokens), done, error, token_samples
+  text = "".join(tokens)
+  if done is not None:
+    assert text == _bundle_field_text(done, "text")
+  return text, done, error, token_samples
+
+
+class _ScriptedLanguageRun:
+  # The answer lands right after a timed tokens wait ends: its last tokens and done are queued
+  # together before the helper reads done.
+  def __init__(self, earlier, late, done):
+    self._queues = {"tokens": deque(earlier), "done": deque(), "error": deque()}
+    self._late = late
+    self._done = done
+
+  def pull(self, name, timeout_ms):
+    queue = self._queues[name]
+    if name == "tokens" and timeout_ms > 0 and not queue and self._done is not None:
+      queue.extend(self._late)
+      self._queues["done"].append(self._done)
+      self._done = None
+      return None
+    return queue.popleft() if queue else None
+
+
+@pytest.mark.parametrize("earlier", [[], ["A"]], ids=["no_earlier_token", "earlier_token"])
+def test_pull_public_language_outputs_reads_tokens_queued_with_done(earlier):
+  done = pyneat.Sample()
+  done.kind = pyneat.SampleKind.Bundle
+  done.fields = [pyneat.make_text_sample("text", "".join(earlier) + "BC")]
+  run = _ScriptedLanguageRun(
+      [pyneat.make_text_sample("tokens", text) for text in earlier],
+      [pyneat.make_text_sample("tokens", text) for text in ("B", "C")],
+      done,
+  )
+
+  text, pulled_done, error, token_samples = _pull_public_language_outputs(run)
+
+  assert text == "".join(earlier) + "BC"
+  assert token_samples == len(earlier) + 2
+  assert pulled_done is done
+  assert error is None
 
 
 def _pull_public_encoded(run):
@@ -510,6 +551,53 @@ def test_genai_server_start_reports_port_in_use():
     server = pyneat.GenAIServer(options)
     with pytest.raises(RuntimeError, match="failed to listen"):
       server.start()
+    server.stop()
+
+
+def test_genai_background_stop_cancels_live_stream():
+  import requests
+
+  options = pyneat.GenAIServerOptions()
+  options.host = "127.0.0.1"
+  options.port = _free_local_port()
+  server = pyneat.GenAIServer(options)
+  try:
+    model_dir = _text_model_dir()
+  except pytest.skip.Exception as exc:
+    pytest.fail(str(exc))
+  server.add_model(model_dir, "llm")
+  server.start()
+  try:
+    with requests.post(
+        _server_url(options.port, "/v1/completions"),
+        json={
+            "model": "llm",
+            "stream": True,
+            "max_tokens": 1024,
+            "prompt": "Write the numbers from 1 to 2000 separated by commas. Do not stop early.",
+        },
+        stream=True,
+        timeout=(5, 90),
+    ) as response:
+      assert response.status_code == 200
+      lines = response.iter_lines(chunk_size=1, decode_unicode=True)
+      assert any(
+          line.startswith("data: ") and line != "data: [DONE]"
+          and json.loads(line[6:]).get("choices", [{}])[0].get("text")
+          for line in lines
+      ), "no generated text before stop"
+      server.stop()
+      terminal = [line for line in lines if line.startswith("data: ")]
+      assert terminal[-1:] == ["data: [DONE]"]
+      assert terminal.count("data: [DONE]") == 1
+      errors = [json.loads(line[6:]).get("error", {}) for line in terminal[:-1]]
+      assert any(error.get("type") == "request_cancelled" for error in errors)
+      assert not any(
+          choice.get("finish_reason") in ("stop", "length")
+          for line in terminal[:-1]
+          for choice in json.loads(line[6:]).get("choices", [])
+      )
+  finally:
     server.stop()
 
 

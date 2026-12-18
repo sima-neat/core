@@ -51,6 +51,13 @@ docker run --rm \
   neat-app:latest
 </ShellCommand>
 
+For **rootless Docker**, keep `--user` and add both options before the image name:
+
+- `--mount type=bind,src=/sys,dst=/sys,readonly` gives Neat read-only access to
+  CPU and platform information that `--network host` can hide.
+- `--group-add 0` grants access to devices owned by the DevKit user's primary
+  group, which maps to group 0 inside the container.
+
 The device mappings provide the MLA (`/dev/mla`) and its heap
 (`/dev/dma_heap/simaai,dms`), the CVU (`/dev/cvu`) and CMA heap
 (`/dev/dma_heap/linux,cma`), and the video decoder (`/dev/allegroDecodeIP`) and
@@ -61,8 +68,8 @@ Neat unpacks model archives in `/tmp`, so it must be writable.
 gives the application a writable home directory. Files in this temporary storage
 are removed with the container.
 
-With an up-to-date platform and Docker access configured, the workload runs as
-the DevKit user's UID and GID. Application `sudo`, `--privileged`, and unconfined
+Inside the container, the workload runs with the DevKit user's numeric UID and
+GID. Application `sudo`, `--privileged`, and unconfined
 security overrides are not needed for this example. Administrator access for
 installing Docker and configuring the host is separate from application device
 permissions.

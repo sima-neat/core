@@ -1,10 +1,11 @@
 #include "nodes/groups/GroupOutputSpec.h"
 
+#include "contracts/ConfigurationError.h"
+#include "nodes/groups/internal/ImageInputGroupFormat.h"
 #include "nodes/groups/internal/RtspCodecMapping.h"
+#include "nodes/groups/internal/VideoInputSourceFps.h"
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/PayloadType.h"
-
-#include <stdexcept>
 
 namespace simaai::neat::nodes::groups {
 namespace {
@@ -187,13 +188,19 @@ OutputSpec HttpMjpegDecodedInputOutputSpec(const HttpMjpegDecodedInputOptions& o
 OutputSpec ImageInputGroupOutputSpec(const ImageInputGroupOptions& opt) {
   const auto& c = opt.output_caps;
   const bool has_caps = c.enable || c.width > 0 || c.height > 0 || c.fps > 0;
+  // The SiMa decoder fixes the format; otherwise only applied caps do (a positive frame rate
+  // applies them too), and without them the decoder or downstream chooses it.
+  std::string format = opt.sima_decoder.enable ? sima_decoder_format(opt) : c.format.str();
+  const bool rate_caps = opt.use_videorate && opt.fps > 0;
+  if (!opt.sima_decoder.enable && (c.format.empty() || !(has_caps || rate_caps)))
+    format.clear();
   if (has_caps) {
-    return from_caps(c.format.empty() ? "NV12" : c.format, c.width, c.height, c.fps, c.memory,
-                     "ImageInputGroup output_caps", SpecCertainty::Derived);
+    return from_caps(format, c.width, c.height, c.fps, c.memory, "ImageInputGroup output_caps",
+                     SpecCertainty::Derived);
   }
 
-  return from_caps(c.format.empty() ? "NV12" : c.format, -1, -1, opt.fps, c.memory,
-                   "ImageInputGroup (hint)", SpecCertainty::Hint);
+  return from_caps(format, -1, -1, opt.fps, c.memory, "ImageInputGroup (hint)",
+                   SpecCertainty::Hint);
 }
 
 OutputSpec RtspEncodedInputOutputSpec(const RtspEncodedInputOptions& opt) {
@@ -225,7 +232,7 @@ OutputSpec RtspEncodedInputOutputSpec(const RtspEncodedInputOptions& opt) {
     break;
   }
   if (out.media_type.empty()) {
-    throw std::invalid_argument("RtspEncodedInputOutputSpec: unsupported codec");
+    contracts::throw_invalid_option("RtspEncodedInputOutputSpec: unsupported codec");
   }
   out.certainty = SpecCertainty::Hint;
   return out;
@@ -251,6 +258,8 @@ OutputSpec RtspDecodedInputOutputSpec(const RtspDecodedInputOptions& opt) {
 }
 
 OutputSpec VideoInputGroupOutputSpec(const VideoInputGroupOptions& opt) {
+  // source_fps is not part of the spec: a rate declared by the file wins over it.
+  internal::require_valid_source_fps(opt);
   SimaDecodeOptions dec;
   dec.out_format = opt.out_format;
   dec.raw_output = opt.out_format.empty() || opt.out_format.tag == FormatTag::NV12 ||

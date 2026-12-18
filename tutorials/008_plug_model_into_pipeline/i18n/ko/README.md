@@ -17,7 +17,7 @@
 
 3장에서는 그래프를 노드 단위로 구축했습니다. 이것이 가장 명확한 방법이지만, 일단 그래프를 구축하면 `Model`내부 배선을 직접 하려는 경우는 거의 없을 것입니다. `model.graph(...)` 모델의 파이프라인을 그룹으로 묶어 제공하여 사용자가 원하는 곳에 배치할 수 있도록 합니다. `Graph` 하나와 함께 `add(...)`흥미로운 질문은 그 집단이 가져오는 경계의 *얼마나 많은 부분*인가 하는 것이며, 그것이 바로 핵심입니다. `ModelRouteOptions` 컨트롤.
 
-이 장에서는 동일한 모델을 기준으로 두 가지 경로 구성을 비교합니다. 하나는 자체적인 공개 입력/출력 경계를 포함하는 독립적인 실행 가능한 그래프이고, 다른 하나는 입력을 생략하여 상위 소스(예: 카메라)에 명시적인 이름으로 연결할 수 있는 연결된 그래프입니다. 마지막에는 두 가지를 모두 구성하고 각 그래프의 백엔드를 출력할 수 있습니다. GStreamer 문자열이므로 배선 방식이 어떻게 다른지 정확히 확인할 수 있습니다.
+C++과 Python 예제는 모두 같은 모델에 대해 두 가지 경로를 구성합니다. 하나는 자체 공개 입력과 출력을 갖춘 실행 가능한 그래프이고, 다른 하나는 이름으로 지정한 업스트림 소스(예: 카메라)에 연결하는 그래프입니다. 두 예제 모두 독립 실행 경로의 GStreamer 설명을 출력합니다. 연결 경로의 GStreamer 설명도 출력하는 것은 C++뿐입니다.
 
 ### 실행 가능한 모델 그래프를 구성합니다. {#step-model-graph}
 
@@ -35,9 +35,9 @@
 
 해당 옵션을 설정하면, `graph.add(model.graph(opts))` 동일한 모델 그룹을 주입하며, 이제는 자체 소스를 전달하는 대신 지정된 상위 시스템에 연결되도록 구성됩니다. 이는 동일한 것입니다. `add` 첫 번째 패턴으로 호출합니다. 변경된 것은 경로 옵션뿐이며, 중요한 점은 다음과 같습니다. 구성은 하나의 작업이며, `ModelRouteOptions` 그룹이 가져오는 경계는 무엇인지 결정하는 다이얼입니다.
 
-**C++:** 각 변형은 다음을 출력합니다. `describe_backend()` 따라서 두 개의 백엔드 문자열을 비교할 수 있습니다. 그런 다음 파일은 직접 연결된 회로를 구축하고 실행합니다. `Input -> Output` 그래프를 통해 전체 경로를 확인하고, 출력합니다. `direct_rank=`.
+**C++:** 유효한 모델 아카이브를 사용하면 두 모델 경로 모두에 대해 `describe_backend()` 결과를 출력합니다. 그런 다음 별도의 `Input -> Output` 그래프를 실행하여 `direct_rank=3`을 출력합니다.
 
-**Python:** 첨부된 변형은 다음을 출력합니다. `attached_graph_built=True` 구성 성공 여부를 확인합니다.
+**Python:** 별도의 `Input -> Output` 그래프를 먼저 실행합니다. 업스트림에 연결할 모델 그룹을 `add(...)`로 추가한 뒤 `attached_graph_built=True`를 출력합니다. 출력 이름과 달리 이 값은 그래프 구성에 성공했다는 뜻일 뿐입니다. 예제는 연결 경로의 그래프에서 `build()`를 호출하거나 해당 그래프의 백엔드 설명을 출력하지 않습니다.
 
 ## Run
 
@@ -62,7 +62,7 @@ python3 share/sima-neat/tutorials/008_plug_model_into_pipeline/plug_model_into_p
   --model /tmp/yolo_v8s.tar.gz
 ```
 
-예상 출력(C++ 빌드에서는 각 백엔드 그래프 문자열을 출력한 다음 직접 그래프의 순위를 출력합니다):
+유효한 모델 아카이브를 사용한 경우의 C++ 예상 출력:
 
 ```text
 model_graph_backend=
@@ -73,7 +73,16 @@ direct_rank=3
 [OK] 008_plug_model_into_pipeline
 ```
 
-(Python 빌드에서는 다음이 출력됩니다.) `direct_graph_backend=` 백엔드 문자열이 뒤따르고, 그 다음에는 `attached_graph_built=True`.) 이 장의 C++ 소스 코드를 사용자 지정 방식으로 자신의 프로젝트에 통합하려면 `CMakeLists.txt` (추가 폴더는 필요하지 않음), 랜딩 페이지의 [튜토리얼 실행 방법](/tutorials#compile-a-copy-yourself)을 참조하십시오.
+Python 예상 출력:
+
+```text
+direct_rank=3
+direct_graph_backend=
+...
+attached_graph_built=True
+```
+
+이 장의 C++ 소스 코드를 사용자 지정 `CMakeLists.txt`로 자체 프로젝트에 통합하려면(추가 폴더가 필요하지 않음) 랜딩 페이지의 [튜토리얼 실행 방법](/tutorials#compile-a-copy-yourself)을 참조하십시오.
 
 ## 소스 파일
 - C++: `tutorials/008_plug_model_into_pipeline/plug_model_into_pipeline.cpp`

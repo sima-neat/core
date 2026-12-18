@@ -26,8 +26,9 @@ def test_explicit_encoder_policy_and_input_format():
     assert neat.nodes.sima_encode(neat.SimaEncodeOptions()) is not None
 
     options.type = neat.SimaEncodeType.H265
-    with pytest.raises(ValueError, match="H.264"):
+    with pytest.raises(neat.NeatError, match="H.264") as exc:
         neat.nodes.sima_encode(options)
+    assert exc.value.error_code == neat.ERROR_PIPELINE_SHAPE
 
 
 def test_explicit_color_options():
@@ -59,8 +60,9 @@ def test_strict_video_sender_options():
     assert neat.groups.video_sender(raw) is not None
     encode.type = neat.SimaEncodeType.MJPEG
     mjpeg = neat.VideoSenderOptions.from_raw(encode)
-    with pytest.raises(ValueError, match="H.264 only"):
+    with pytest.raises(neat.NeatError, match="H.264 only") as exc:
         neat.groups.video_sender(mjpeg)
+    assert exc.value.error_code == neat.ERROR_PIPELINE_SHAPE
 
 
 def test_capture_info_fields():

@@ -6,7 +6,7 @@ Preferred debugging sequence:
 2. Call `Graph::validate(...)` before runtime when possible.
 3. For runtime issues, inspect:
    - `Run::last_error()`
-   - `Run::start_measurement()` / `MeasureReport::to_text()`
+   - `Run::start_measurement()` to start a measurement scope, then `scope.stop().to_text()` to format the report
    - `NeatError::report()` when an operation throws a structured runtime error
 
 Common failure classes:
@@ -20,4 +20,4 @@ Recommended generated error-handling pattern:
 
 - Fail fast with explicit message on `PullStatus::Error`.
 - Handle `PullStatus::Timeout` and `PullStatus::Closed` separately.
-- Preserve and log `PipelineReport` context when available.
+- Preserve and log the `GraphReport` from `NeatError::report()` or `PullError::report` when available.
