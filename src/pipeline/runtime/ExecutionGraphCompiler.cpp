@@ -3424,8 +3424,10 @@ ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
   }
   (void)view.groups;
   validate_unique_source_buffer_names(view.vertices, view.edges);
-  {
+  // Only a graph with BEVPool Nodes pays for the plan checks and their edge list.
+  if (pipeline_internal::sima::has_bev_pool_nodes(view.vertices)) {
     std::vector<std::pair<std::size_t, std::size_t>> edges;
+    edges.reserve(view.edges.size());
     for (const auto& edge : view.edges)
       edges.emplace_back(edge.from, edge.to);
     pipeline_internal::sima::require_bev_pool_plan_request_options(view.vertices);

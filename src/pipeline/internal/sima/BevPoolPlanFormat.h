@@ -42,4 +42,8 @@ void resolve_connected_bev_pool_plan_formats(
 /// whose segments are prepared at their first push still fails at Graph::build.
 void require_bev_pool_plan_request_options(const std::vector<std::shared_ptr<Node>>& vertices);
 
+/// Whether any vertex is a SimaBEVPool or SimaBEVPoolPlan, so a graph without one skips both
+/// passes above.
+bool has_bev_pool_nodes(const std::vector<std::shared_ptr<Node>>& vertices);
+
 } // namespace simaai::neat::pipeline_internal::sima

@@ -28,7 +28,9 @@ std::optional<SimaBEVPoolPlanFormat> ingress_bev_pool_plan_format(const Sample& 
     return std::nullopt;
   Tensor prefix = tensors[2];
   constexpr std::int64_t header_bytes = 8;
-  if (prefix.shape.size() != 1 || prefix.shape[0] < header_bytes)
+  // A plan is UInt8 bytes; any other tensor is left to the kernel's contract, never mapped here.
+  if (prefix.dtype != TensorDType::UInt8 || prefix.shape.size() != 1 ||
+      prefix.shape[0] < header_bytes)
     return std::nullopt;
   prefix.shape = {header_bytes};
   std::array<std::uint8_t, header_bytes> bytes{};
@@ -189,6 +191,13 @@ void resolve_connected_bev_pool_plan_formats(
     }
     vertices[vertex] = std::move(resolved);
   }
+}
+
+bool has_bev_pool_nodes(const std::vector<std::shared_ptr<Node>>& vertices) {
+  return std::any_of(vertices.begin(), vertices.end(), [](const std::shared_ptr<Node>& node) {
+    return dynamic_cast<const SimaBEVPool*>(node.get()) ||
+           dynamic_cast<const SimaBEVPoolPlan*>(node.get());
+  });
 }
 
 void require_bev_pool_plan_request_options(const std::vector<std::shared_ptr<Node>>& vertices) {

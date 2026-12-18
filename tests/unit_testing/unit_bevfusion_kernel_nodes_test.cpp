@@ -986,6 +986,14 @@ void plan_format_contracts() {
   pool.plan_format = v1;
   require(prepared(std::vector<std::uint8_t>(228, 0)) == v1 && prepared(with_version(3)) == v1,
           "a plan without a recognised header is left to the kernel");
+  {
+    // Only a UInt8 plan is read as a header; the same bytes in another dtype are not mapped.
+    auto tensors = tensors_from_sample(sample(fixture.plan));
+    tensors[2].dtype = TensorDType::Int8;
+    require(si::ingress_bev_pool_plan_format(sample(fixture.plan)) == v1 &&
+                !si::ingress_bev_pool_plan_format(sample_from_tensors(tensors)),
+            "the plan format probe reads a UInt8 plan only");
+  }
   const auto compiles = [&](SimaBEVPoolPlanFormat declared, const std::vector<std::uint8_t>& plan,
                             std::string* error) {
     pool.plan_format = declared;
@@ -1253,6 +1261,14 @@ void build_input_plan_formats() {
     si::resolve_connected_bev_pool_plan_formats(view.vertices, view.linear, view.edges, false,
                                                 build_input);
   };
+  // Graph compile runs these passes only for a graph with a pool or a plan Node.
+  auto plan_options = ref::bev_pool_plan_case().options;
+  plan_options.context_channels = 16;
+  require(si::has_bev_pool_nodes(tapped(automatic).vertices) &&
+              si::has_bev_pool_nodes({nodes::Input("in"), nodes::SimaBEVPoolPlan(plan_options),
+                                      nodes::Output("plan")}) &&
+              !si::has_bev_pool_nodes({nodes::Input("in"), nodes::Queue(), nodes::Output("out")}),
+          "has_bev_pool_nodes finds SimaBEVPool and SimaBEVPoolPlan only");
   {
     auto view = tapped(automatic);
     const auto original = view.vertices[1];
