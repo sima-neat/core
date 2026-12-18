@@ -198,7 +198,7 @@ public:
       }
     }
     record_push_wait(t0, timing);
-    queue_.push_back(QueueEntry{std::move(item), enqueue_stamp_locked()});
+    queue_.emplace_back(std::move(item), enqueue_stamp_locked());
     push_count_.fetch_add(1, std::memory_order_relaxed);
     update_high_watermark_locked();
     cv_not_empty_.notify_one();
@@ -266,7 +266,7 @@ public:
       cv_not_full_.wait_until(lock, wake_at, [&] { return closed_ || has_capacity_locked(); });
     }
     record_push_wait(t0, timing);
-    queue_.push_back(QueueEntry{std::move(item), enqueue_stamp_locked()});
+    queue_.emplace_back(std::move(item), enqueue_stamp_locked());
     push_count_.fetch_add(1, std::memory_order_relaxed);
     update_high_watermark_locked();
     cv_not_empty_.notify_one();
@@ -299,10 +299,18 @@ public:
     std::lock_guard<std::mutex> lock(mu_);
     if (restore_reservations_ == 0)
       return false;
-    queue_.push_front(QueueEntry{std::move(item), enqueue_time});
+    // Emplacing allocates before the item is moved: if storing it throws, the consumer still holds
+    // it.
+    queue_.emplace_front(std::move(item), enqueue_time);
     update_high_watermark_locked();
     --restore_reservations_;
-    cv_not_empty_.notify_one();
+    // On a closed queue the item is the last one any waiter can get: wake them all, so the
+    // waiters that do not get it see the end.
+    if (closed_ && restore_reservations_ == 0) {
+      cv_not_empty_.notify_all();
+    } else {
+      cv_not_empty_.notify_one();
+    }
     return true;
   }
 
@@ -314,11 +322,14 @@ public:
     --restore_reservations_;
     record_residence_locked(enqueue_time);
     cv_not_full_.notify_one();
+    if (closed_ && restore_reservations_ == 0) {
+      cv_not_empty_.notify_all();
+    }
     return true;
   }
 
-  /// Pop the next item into `out`. Blocks up to `timeout_ms` (or forever if -1). Returns false if
-  /// closed and empty (or on timeout).
+  /// Pop the next item into `out`. Blocks up to `timeout_ms` (or forever if -1). Returns false on
+  /// timeout, or once the queue is closed, empty and has no reserved item that could come back.
   bool pop(T& out, int timeout_ms = -1) {
     return pop_impl(out, timeout_ms, nullptr);
   }
@@ -437,11 +448,12 @@ private:
     const auto t0 =
         timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     std::unique_lock<std::mutex> lock(mu_);
+    // A closed queue still waits for a reserved item, which its consumer may put back.
+    const auto ready = [&] { return !queue_.empty() || (closed_ && restore_reservations_ == 0); };
     if (timeout_ms < 0) {
-      cv_not_empty_.wait(lock, [&] { return closed_ || !queue_.empty(); });
+      cv_not_empty_.wait(lock, ready);
     } else {
-      cv_not_empty_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
-                             [&] { return closed_ || !queue_.empty(); });
+      cv_not_empty_.wait_for(lock, std::chrono::milliseconds(timeout_ms), ready);
     }
     record_pop_wait(t0, timing);
     if (queue_.empty()) {
