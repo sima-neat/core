@@ -781,6 +781,8 @@ GstMessage* pop_error_for_decoder_pool_shortfall(GstElement* pipeline) {
         const std::chrono::milliseconds stalled((now - since) / 1000);
         if (stalled >= decoder_pool_stall_window() && claim_failure_report(pipeline))
           stall = make_decoder_pool_shortfall_error_message(decoder, *shortfall, stalled);
+      } else {
+        shortfall->stalled_since_us.store(0); // a flush or restart reset the count
       }
     }
     g_value_reset(&item);

@@ -38,7 +38,7 @@ Release notes for the SiMa.ai Neat Library.
 
 ### Video decode {#v070-decode}
 
-- A `num_buffers` below what an H.264 stream's level needs no longer stalls silently. The decoder keeps the count you set and warns once; Core now prints that warning, and when the decoder has taken in as many frames as `num_buffers` but delivered none for 3 seconds the run fails with `misconfig.option_out_of_range` naming `num_buffers`, the value set, the stream size and the count the stream needs, so `pull` reports the error instead of timing out with an empty `last_error()`. Leave `num_buffers` at `-1` to size the pool from the stream.
+- A `num_buffers` below what an H.264 stream's level needs no longer stalls silently before the first frame. The decoder keeps the count you set and warns once; Core now prints that warning, and when the decoder has taken in as many frames as `num_buffers` but delivered none for 3 seconds the run fails with `misconfig.option_out_of_range` naming `num_buffers`, the value set, the stream size and the count the stream needs, so `pull` reports the error instead of timing out with an empty `last_error()`. Leave `num_buffers` at `-1` to size the pool from the stream.
 
 ### Deprecations {#v070-deprecations}
 

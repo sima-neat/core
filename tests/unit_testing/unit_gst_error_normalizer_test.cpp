@@ -315,7 +315,7 @@ void require_decoder_pool_shortfall_escalation() {
     spec.caps_key = capkey_from_spec(spec);
     InputStreamOptions options;
     options.timeout_ms = 500;
-    options.worker_poll_ms = 5;
+    options.worker_poll_ms = 500; // frames arrive first, so delivery raises the stall
     options.appsink_drop = true;
     options.appsink_max_buffers = 1;
     options.copy_output = false;
