@@ -58,7 +58,7 @@ struct StageOutMsg {
  * before `on_input()` returns.
  *
  * The pointer supplied through `StageExecutor::set_emitter()` is owned by the graph runtime
- * and remains valid until the executor is stopped.
+ * and remains valid until `StageExecutor::stop()` returns.
  * @ingroup graph
  */
 class StageEmitter {
@@ -70,6 +70,10 @@ public:
 
   /// True once the graph runtime has begun stopping.
   virtual bool stop_requested() const = 0;
+
+  /// Report samples this stage discarded without emitting them. The graph runtime adds them to
+  /// the run's dropped-input count. Default: no-op.
+  virtual void report_dropped_inputs(std::uint64_t /*count*/) {}
 };
 
 /**
@@ -140,7 +144,8 @@ public:
   /// Ask an active stage to cancel long-running work. Optional — default is a no-op.
   virtual void request_stop() {}
 
-  /// Tear down. Called once after the last `on_input`/`on_tick`.
+  /// Tear down. Called once on the stage's worker thread after its last `on_input` and, when
+  /// its input drained, before downstream sees the stage complete.
   virtual void stop() {}
 
   /**

@@ -465,6 +465,8 @@ In Python, use `pyneat.OutputOptions.every_frame(...)`.
 - Python spelling: `pyneat.CombinePolicy.None_`, `ByFrame`, or `ByPts`.
 
 There is no hidden fallback. With `ByFrame`, missing frame IDs are an error. With `ByPts`, missing timestamps are an error. This prevents Neat from silently combining the wrong samples.
+
+A sample whose partner has not arrived waits in the combine and keeps its memory. Once more than 4,096 keys are waiting, the oldest are discarded; the rest are discarded when all of the combine's inputs have ended. Each discarded sample adds to `inputs_dropped`, which is final once the output reaches end of stream.
 :::
 
 ### Complete branching and merging example

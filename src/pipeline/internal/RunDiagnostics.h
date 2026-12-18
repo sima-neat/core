@@ -14,7 +14,7 @@ namespace simaai::neat {
 
 struct RunStats {
   std::uint64_t inputs_enqueued = 0; ///< Inputs that were accepted into the input queue.
-  std::uint64_t inputs_dropped = 0;  ///< Inputs rejected by OverflowPolicy.
+  std::uint64_t inputs_dropped = 0;  ///< Inputs dropped by OverflowPolicy or by a combine.
   std::uint64_t inputs_pushed = 0;   ///< Inputs successfully pushed into the pipeline.
   std::uint64_t outputs_ready =
       0; ///< Outputs the pipeline produced (may exceed pulls if backlogged).

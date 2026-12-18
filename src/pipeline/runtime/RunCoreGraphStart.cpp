@@ -564,6 +564,11 @@ void materialize_stage_runtimes(const std::shared_ptr<RunCore>& core) {
           }
           return route_stage_output(locked, *stage_runtime, std::move(msg));
         };
+        rt->emitter.dropped_inputs_fn = [weak_core](std::uint64_t count) {
+          if (auto locked = weak_core.lock()) {
+            locked->inputs_dropped.fetch_add(count, std::memory_order_relaxed);
+          }
+        };
         rt->exec->set_ports(rt->ports);
         rt->exec->set_emitter(&rt->emitter);
       }
@@ -995,6 +1000,17 @@ void start_stage_workers(const std::shared_ptr<RunCore>& core) {
                          elapsed_ns_since(route_start));
           if (!routed) {
             break;
+          }
+        }
+      }
+      // The stage releases what it still holds before downstream sees completion.
+      if (st.exec) {
+        try {
+          st.exec->stop();
+        } catch (const std::exception& e) {
+          if (simaai::neat::graph::graph_debug_enabled()) {
+            std::fprintf(stderr, "[GRAPH] stage_stop_error node=%zu err=%s\n",
+                         static_cast<std::size_t>(st.node_id), e.what());
           }
         }
       }
