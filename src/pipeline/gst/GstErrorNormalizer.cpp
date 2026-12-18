@@ -1136,7 +1136,7 @@ NormalizedDiagnostic decoder_output_pool_below_recommendation(RawGstError raw) {
       "To cap memory, set `num_buffers` to at least " +
           (needed.empty() ? std::string("the count above") : needed) +
           ": the H.264 level's decoded picture buffer plus the pictures the decoder keeps in "
-          "flight. `decoder_tuning=low-memory` lowers that count but does not remove it.",
+          "flight.",
   };
   return out;
 }

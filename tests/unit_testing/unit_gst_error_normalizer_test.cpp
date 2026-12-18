@@ -405,7 +405,6 @@ RUN_TEST(
         require_contains(text, "num_buffers", "shortfall diagnostic must name the Neat option");
         require_contains(text, "22", "shortfall diagnostic must carry the needed count");
         require_contains(text, "1280x720", "shortfall diagnostic must carry the stream size");
-        require_contains(text, "low-memory", "shortfall diagnostic must mention the tuning");
       }
 
       // The plugin wire record and cold graph preparation use the same canonical
