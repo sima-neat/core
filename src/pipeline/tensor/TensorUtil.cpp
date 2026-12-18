@@ -1213,6 +1213,46 @@ simaai::neat::Mapping map_tensor_view(const simaai::neat::Tensor& tensor,
   return map_tensor_view_impl(tensor, mode, 0U);
 }
 
+const char* stacked_nv12_layout_error(const simaai::neat::Tensor& tensor) {
+  if (tensor.is_composite() || tensor.has_tiled_storage())
+    return "expected a dense tensor without planes";
+  if (tensor.dtype != TensorDType::UInt8)
+    return "NV12 needs UInt8 data";
+  if (tensor.layout != TensorLayout::Unknown && tensor.layout != TensorLayout::HW)
+    return "NV12 needs the HW layout";
+  if (tensor.shape.size() != 2 || tensor.shape[0] <= 0 || tensor.shape[1] <= 0 ||
+      tensor.shape[0] % 3 != 0 || tensor.shape[1] % 2 != 0)
+    return "NV12 needs H*3/2 rows by W columns with even H and W";
+  const auto& strides = tensor.strides_bytes;
+  // Empty strides mean contiguous rows; a column step other than one byte is not NV12.
+  if (!strides.empty() && (strides.size() != 2 || strides[1] != 1 || strides[0] < tensor.shape[1]))
+    return "NV12 rows must be contiguous bytes at a row stride of at least the width";
+  return nullptr;
+}
+
+const char* describe_stacked_nv12(simaai::neat::Tensor& tensor) {
+  if (const char* error = stacked_nv12_layout_error(tensor))
+    return error;
+  const int64_t width = tensor.shape[1];
+  const int64_t stride = tensor.strides_bytes.empty() ? width : tensor.strides_bytes[0];
+  if (!tensor.storage)
+    return "the tensor has no storage";
+  if (const char* error = dense_storage_bounds_error(tensor))
+    return error;
+  // The checked extent ends after the last UV row, so these offsets cannot overflow.
+  const int64_t height = tensor.shape[0] / 3 * 2;
+  const int64_t y_offset = tensor.byte_offset;
+  tensor.shape = {height, width};
+  tensor.strides_bytes = {stride, 1};
+  tensor.layout = TensorLayout::HW;
+  tensor.byte_offset = 0;
+  tensor.planes.reserve(2);
+  tensor.planes.push_back({PlaneRole::Y, {height, width}, {stride, 1}, y_offset});
+  tensor.planes.push_back(
+      {PlaneRole::UV, {height / 2, width}, {stride, 1}, y_offset + height * stride});
+  return nullptr;
+}
+
 // Internal shape-bounded consumers request an exact READ without changing the
 // public map/view contract. Capability affects maintenance cost, never the
 // observable logical extent. No geometry is cached across mutable Tensor views.

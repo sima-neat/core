@@ -871,6 +871,31 @@ PyObject* tensor_to_dlpack_capsule(const Tensor& input) {
   return capsule;
 }
 
+std::string int64_list_text(const std::vector<int64_t>& values) {
+  std::string out = "[";
+  for (std::size_t i = 0; i < values.size(); ++i)
+    out += (i ? ", " : "") + std::to_string(values[i]);
+  return out + "]";
+}
+
+// Stacked NV12 is H rows of Y, then H/2 rows of interleaved UV. A refused tensor is
+// unchanged, so its shape and strides are formatted only on failure.
+void throw_stacked_nv12_refusal(const Tensor& tensor, const char* reason) {
+  simaai::neat::pipeline_internal::error_util::throw_session_error(
+      simaai::neat::error_codes::kInputShape,
+      std::string("Tensor import: image_format=NV12 cannot use this array; ") + reason +
+          "; got shape=" + int64_list_text(tensor.shape) +
+          ", strides_bytes=" + int64_list_text(tensor.strides_bytes),
+      {},
+      "Pass a uint8 array of H*3/2 rows by W columns (H rows of Y, then H/2 rows of "
+      "interleaved UV) with even H and W, and rows of contiguous bytes.");
+}
+
+void describe_stacked_nv12_or_throw(Tensor& tensor) {
+  if (const char* reason = simaai::neat::pipeline_internal::describe_stacked_nv12(tensor))
+    throw_stacked_nv12_refusal(tensor, reason);
+}
+
 Tensor tensor_from_dlpack_capsule_obj(PyObject* capsule_obj, bool copy,
                                       const std::optional<TensorLayout>& layout,
                                       const std::optional<ImageSpec::PixelFormat>& image_format,
@@ -952,6 +977,12 @@ Tensor tensor_from_dlpack_capsule_obj(PyObject* capsule_obj, bool copy,
   auto* base = static_cast<uint8_t*>(managed->dl_tensor.data);
   auto* data_ptr = base + byte_offset;
 
+  // An empty NV12 array gets the NV12 refusal before span_bytes refuses its dimensions.
+  if (image_format == ImageSpec::PixelFormat::NV12 && ndim == 2 && !byte_format.has_value() &&
+      (out.shape[0] <= 0 || out.shape[1] <= 0)) {
+    describe_stacked_nv12_or_throw(out);
+  }
+
   std::size_t span = 0;
   if (ndim == 0) {
     span = elem;
@@ -980,6 +1011,9 @@ Tensor tensor_from_dlpack_capsule_obj(PyObject* capsule_obj, bool copy,
     spec.format = *byte_format;
     out.semantic.byte_stream = spec;
     out.layout = TensorLayout::Unknown;
+  }
+  if (image_format == ImageSpec::PixelFormat::NV12 && ndim == 2) {
+    describe_stacked_nv12_or_throw(out);
   }
 
   bool chw_to_hwc_converted = false;
@@ -1130,7 +1164,8 @@ std::optional<TensorLayout> infer_layout_from_object(const nb::object& obj,
 // negative stride. Import a NumPy copy of such an array, if the caller allows a copy. A
 // C-contiguous array is importable whatever its strides: a negative one can only be on a size-1
 // axis.
-nb::object dlpack_capsule_from_object(nb::object source, bool copy) {
+nb::object dlpack_capsule_from_object(nb::object source, bool copy,
+                                      const std::optional<ImageSpec::PixelFormat>& image_format) {
   if (nb::isinstance(source, nb::module_::import_("numpy").attr("ndarray"))) {
     const char* cause = nullptr;
     if (!nb::cast<bool>(source.attr("flags").attr("writeable"))) {
@@ -1139,6 +1174,25 @@ nb::object dlpack_capsule_from_object(nb::object source, bool copy) {
       for (nb::handle stride : nb::cast<nb::tuple>(source.attr("strides"))) {
         if (nb::cast<int64_t>(stride) < 0)
           cause = "has a negative stride (a reversed view such as a[::-1])";
+      }
+    }
+    if (cause && image_format == ImageSpec::PixelFormat::NV12 &&
+        nb::cast<int64_t>(source.attr("ndim")) == 2 &&
+        nb::cast<std::string>(source.attr("dtype").attr("str")) == "|u1") {
+      // The packed copy below would hide a skipped byte, so check the caller's layout first. The
+      // copy keeps the logical row order, so a reversed row pitch is checked by its magnitude.
+      Tensor view;
+      view.dtype = TensorDType::UInt8;
+      for (nb::handle dim : nb::cast<nb::tuple>(source.attr("shape")))
+        view.shape.push_back(nb::cast<int64_t>(dim));
+      for (nb::handle stride : nb::cast<nb::tuple>(source.attr("strides")))
+        view.strides_bytes.push_back(nb::cast<int64_t>(stride));
+      const int64_t pitch = view.strides_bytes[0];
+      if (pitch < 0 && pitch != std::numeric_limits<int64_t>::min())
+        view.strides_bytes[0] = -pitch;
+      if (const char* reason = simaai::neat::pipeline_internal::stacked_nv12_layout_error(view)) {
+        view.strides_bytes[0] = pitch;
+        throw_stacked_nv12_refusal(view, reason);
       }
     }
     if (cause && !copy) {
@@ -1193,7 +1247,8 @@ Tensor tensor_from_dlpack_like_object(const nb::object& input, bool copy,
         "expected Tensor, NumPy/Torch tensor, or any object implementing __dlpack__()");
   }
 
-  nb::object capsule_obj = dlpack_capsule_from_object(source, copy);
+  nb::object capsule_obj =
+      dlpack_capsule_from_object(source, copy, byte_format ? std::nullopt : image_format);
   return tensor_from_dlpack_capsule_obj(capsule_obj.ptr(), copy,
                                         byte_format
                                             ? std::optional<TensorLayout>(TensorLayout::Unknown)
@@ -1209,6 +1264,10 @@ Tensor tensor_from_python_input(const nb::object& input, bool copy,
   if (nb::isinstance<Tensor>(input)) {
     Tensor tensor = nb::cast<Tensor>(input);
     if (image_format.has_value() && !tensor.semantic.image.has_value()) {
+      if (image_format == ImageSpec::PixelFormat::NV12 && tensor.is_dense() &&
+          tensor.shape.size() == 2 && !byte_format.has_value()) {
+        describe_stacked_nv12_or_throw(tensor);
+      }
       tensor.semantic.image = ImageSpec{*image_format, ""};
     }
     if (byte_format.has_value()) {
@@ -1997,7 +2056,8 @@ NB_MODULE(_pyneat_core, m) {
       .def_static(
           "from_text",
           [](const std::string& text) { return simaai::neat::Tensor::from_text(text); }, "text"_a)
-      .def_static("_dlpack_capsule_from_object", &dlpack_capsule_from_object, "source"_a, "copy"_a)
+      .def_static("_dlpack_capsule_from_object", &dlpack_capsule_from_object, "source"_a, "copy"_a,
+                  "image_format"_a = nb::none())
       .def_static(
           "_from_dlpack_capsule",
           [](const nb::capsule& capsule, bool copy, std::optional<TensorLayout> layout,
