@@ -7,7 +7,7 @@ slug: /develop-apps/advanced-concepts/usb-camera-input
 
 # Use a USB Camera
 
-`nodes::UsbCameraInput` reads USB (UVC) webcams. By default it captures MJPEG and outputs the camera's JPEG frames; setting `format` to `UsbCameraFormat::YUYV` captures uncompressed YUYV frames instead, as described in [Capture YUYV](#capture-yuyv). Pass the camera's stable ID. `UsbCameraInputOptions` uses the field names and defaults of `CameraInputOptions` (a [MIPI camera](./mipi-camera-input.md)), except that `camera_name` is required and `format` is a `UsbCameraFormat`, `MJPEG` by default.
+`nodes::UsbCameraInput` reads USB (UVC) webcams. By default it captures MJPEG and outputs the camera's JPEG frames; setting `format` to `UsbCameraFormat::YUYV` captures uncompressed YUYV frames instead, as described in [Capture YUYV](#capture-yuyv). Pass the camera's stable ID. `UsbCameraInputOptions` uses the frame and queue field names and defaults of `CameraInputOptions` (a [MIPI camera](./mipi-camera-input.md)), except that `camera_name` is required and `format` is a `UsbCameraFormat`, `MJPEG` by default. It has no camera control fields.
 
 ```text
 USB camera -> UsbCameraInput (JPEG) -+-> VideoSender passthrough (MJPEG)

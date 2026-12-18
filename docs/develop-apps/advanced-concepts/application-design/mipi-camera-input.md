@@ -75,6 +75,14 @@ gst-launch-1.0 -e libcamerasrc ! \
 
 `videoconvert` and `jpegenc` are fine for this one-off debug check. Keep them out of the model pipeline when throughput matters.
 
+If you plan to fix exposure, gain or white balance, list the controls the camera supports and their ranges. Set `CAMERA` to the camera ID from `cam -l`, the same one you pass as `camera_name`:
+
+<ShellCommand prompt="devkit">
+cam -c "$CAMERA" --list-controls
+</ShellCommand>
+
+Then set them in `CameraInputOptions` as described in [CameraInput camera controls](/reference/nodes/camera-input#camera-controls), which also lists how two cameras responded. The controls apply when the graph starts; Neat cannot change them or read them back while the graph runs. With automatic exposure off, the first frames can come before the values apply and the brightness can keep changing after that; on the measured cameras, allow about two seconds after the start before you rely on it.
+
 ## Build a raw MLA smoke graph
 
 Start with a raw MLA route. It proves that camera frames reach CVU preprocessing and MLA inference before you add model-specific postprocessing.

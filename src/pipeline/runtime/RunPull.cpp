@@ -21,6 +21,7 @@
 #include <atomic>
 #include <chrono>
 #include <cctype>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -46,15 +47,17 @@ namespace {
 bool attach_public_holder_loan_or_error(runtime::RunCore& core, Sample& sample,
                                         std::string* message) {
   auto gate = core.holder_loan_gate;
-  if (!gate || !gate->enabled() || !pipeline_internal::sample_has_device_gstsample_holder(sample)) {
+  const int limit = gate ? gate->credit_limit() : 0;
+  if (limit <= 0 || !pipeline_internal::sample_has_device_gstsample_holder(sample)) {
     return true;
   }
   const int required = pipeline_internal::count_distinct_device_gstsample_holders(sample);
-  if (core.pipeline.stream_opt.holder_loan_credits_auto &&
-      required > core.pipeline.stream_opt.holder_loan_per_sample_arity) {
-    core.pipeline.stream_opt.holder_loan_per_sample_arity = required;
-    core.pipeline.stream_opt.update_holder_loan_credits();
-    gate->configure(core.pipeline.stream_opt.holder_loan_credits);
+  // Several threads may pull outputs of one run: the options stay read-only, and a sample that
+  // needs more credits than the automatic limit allows raises the gate's limit before its loan.
+  const auto& opt = core.pipeline.stream_opt;
+  if (opt.holder_loan_credits_auto &&
+      std::int64_t{opt.holder_loan_sample_window} * required > limit) {
+    gate->raise_credit_limit(opt.holder_loan_credits_for(required));
   }
   std::string err;
   if (!pipeline_internal::attach_zero_copy_loan_to_sample(sample, gate, &err)) {
