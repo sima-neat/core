@@ -9,7 +9,8 @@ Palette SDK — це набір інструментів SiMa.ai для розр
 
 Скористайтеся цим оглядом, щоб зрозуміти основні частини Palette SDK і вибрати відповідний шлях налаштування, підготовки моделі або розробки застосунку.
 
-![Програмний стек Palette SDK: середовище розробки, Neat Library, Model Compiler, LLiMa та Modalix DevKit](@site/../docs/images/neat-software-stack-animated.svg)
+![Програмний стек Palette: середовище розробки, Library, Model Compiler, LLiMa та Modalix DevKit](@site/../docs/images/neat-software-stack-animated.svg#gh-light-mode-only)
+![Програмний стек Palette: середовище розробки, Library, Model Compiler, LLiMa та Modalix DevKit](@site/../docs/images/neat-software-stack-animated-dark.svg#gh-dark-mode-only)
 
 <div class="overview-section-label">Шлях розробника</div>
 
