@@ -150,17 +150,19 @@ std::optional<PullError> InputStream::source_close_detail() const {
 }
 
 std::string InputStream::last_error() const {
-  if (!state_)
+  const auto state = std::atomic_load_explicit(&state_, std::memory_order_acquire);
+  if (!state)
     return {};
-  std::lock_guard<std::mutex> lock(state_->error_mu);
-  return state_->terminal_error.has_value() ? state_->terminal_error->message : std::string{};
+  std::lock_guard<std::mutex> lock(state->error_mu);
+  return state->terminal_error.has_value() ? state->terminal_error->message : std::string{};
 }
 
 std::optional<PullError> InputStream::last_error_detail() const {
-  if (!state_)
+  const auto state = std::atomic_load_explicit(&state_, std::memory_order_acquire);
+  if (!state)
     return std::nullopt;
-  std::lock_guard<std::mutex> lock(state_->error_mu);
-  return state_->terminal_error;
+  std::lock_guard<std::mutex> lock(state->error_mu);
+  return state->terminal_error;
 }
 
 std::int64_t InputStream::next_input_sequence() const {
@@ -197,23 +199,24 @@ InputStreamStats InputStream::stats() const {
 }
 
 std::string InputStream::diagnostics_summary() const {
-  if (!state_ || !state_->diag)
+  const auto diag = diag_ctx();
+  if (!diag)
     return {};
   std::ostringstream oss;
-  if (!state_->diag->pipeline_string.empty()) {
-    oss << "Pipeline:\n" << state_->diag->redacted_pipeline_string() << "\n";
+  if (!diag->pipeline_string.empty()) {
+    oss << "Pipeline:\n" << diag->redacted_pipeline_string() << "\n";
   }
-  const std::string boundary = pipeline_internal::boundary_summary(state_->diag);
+  const std::string boundary = pipeline_internal::boundary_summary(diag);
   if (!boundary.empty())
     oss << boundary;
-  const std::string stages = pipeline_internal::stage_timing_summary(state_->diag);
+  const std::string stages = pipeline_internal::stage_timing_summary(diag);
   if (!stages.empty())
     oss << stages;
-  const std::string elements = pipeline_internal::element_timing_summary(state_->diag);
+  const std::string elements = pipeline_internal::element_timing_summary(diag);
   if (!elements.empty())
     oss << elements;
   if (inputstream_debug_enabled()) {
-    GraphReport rep = state_->diag->snapshot_basic();
+    GraphReport rep = diag->snapshot_basic();
     if (!rep.bus.empty()) {
       oss << "Bus:\n";
       const size_t max_lines = std::min<size_t>(rep.bus.size(), 10);

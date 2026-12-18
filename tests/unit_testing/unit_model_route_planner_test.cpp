@@ -628,10 +628,8 @@ RoutePlannerFixtureResult route_plan_for_fixture(const sima_test::ModelArchiveFi
   }
 
   const auto& pack = ModelAccess::pack(model);
-  const PreprocessCapabilities capabilities = inspect_preprocess_capabilities(pack);
-  const PreprocessPlannerResult preprocess_plan = plan_preprocess(opt, capabilities);
   RoutePlannerFixtureResult out;
-  out.capability = extract_route_capability(pack, preprocess_plan);
+  out.capability = extract_route_capability(pack);
   const ModelSemantics semantics = build_model_semantics(pack);
   out.route_plan = build_route_plan(opt, semantics, &out.capability, &pack);
   return out;
@@ -1214,9 +1212,7 @@ RUN_TEST(
         }
 
         const auto& pack = ModelAccess::pack(model);
-        const PreprocessCapabilities capabilities = inspect_preprocess_capabilities(pack);
-        const PreprocessPlannerResult preprocess_plan = plan_preprocess(opt, capabilities);
-        const RouteCapability capability = extract_route_capability(pack, preprocess_plan);
+        const RouteCapability capability = extract_route_capability(pack);
         const ModelSemantics semantics = build_model_semantics(pack);
         const SessionRoutePlan route_plan = build_route_plan(opt, semantics, &capability, &pack);
 
@@ -1389,9 +1385,7 @@ RUN_TEST(
             Model model(model_path.string(), opt);
 
             const auto& pack = ModelAccess::pack(model);
-            const PreprocessCapabilities capabilities = inspect_preprocess_capabilities(pack);
-            const PreprocessPlannerResult preprocess_plan = plan_preprocess(opt, capabilities);
-            const RouteCapability capability = extract_route_capability(pack, preprocess_plan);
+            const RouteCapability capability = extract_route_capability(pack);
             const ModelSemantics semantics = build_model_semantics(pack);
             const SessionRoutePlan route_plan =
                 build_route_plan(opt, semantics, &capability, &pack);
@@ -1463,9 +1457,7 @@ RUN_TEST(
         Model model(evo_bf16_mlatess_model_path().string(), opt);
 
         const auto& pack = ModelAccess::pack(model);
-        const PreprocessCapabilities capabilities = inspect_preprocess_capabilities(pack);
-        const PreprocessPlannerResult preprocess_plan = plan_preprocess(opt, capabilities);
-        const RouteCapability capability = extract_route_capability(pack, preprocess_plan);
+        const RouteCapability capability = extract_route_capability(pack);
         const ModelSemantics semantics = build_model_semantics(pack);
         const SessionRoutePlan route_plan = build_route_plan(opt, semantics, &capability, &pack);
 
@@ -1512,9 +1504,7 @@ RUN_TEST(
         Model model(evo_int8_ev74tess_model_path().string(), opt);
 
         const auto& pack = ModelAccess::pack(model);
-        const PreprocessCapabilities capabilities = inspect_preprocess_capabilities(pack);
-        const PreprocessPlannerResult preprocess_plan = plan_preprocess(opt, capabilities);
-        const RouteCapability capability = extract_route_capability(pack, preprocess_plan);
+        const RouteCapability capability = extract_route_capability(pack);
         const ModelSemantics semantics = build_model_semantics(pack);
         const SessionRoutePlan route_plan = build_route_plan(opt, semantics, &capability, &pack);
 

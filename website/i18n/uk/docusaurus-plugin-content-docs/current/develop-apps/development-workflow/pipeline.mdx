@@ -39,21 +39,25 @@ sidebar_label: "Запуск графа"
 
 ## Запуск графа з власним джерелом
 
-Якщо граф містить власний вузол-джерело, зберіть або запустіть його без вхідних даних від застосунку. Не надсилайте дані в граф, який уже має власне джерело. Отримуйте іменовані виходи, коли граф їх надає; якщо граф закінчується вузлом-приймачем (sink), дозвольте приймачам обробляти вихід.
+Якщо граф містить власний вузол-джерело, зберіть або запустіть його без вхідних даних від застосунку. Не надсилайте дані в граф, який уже має власне джерело. Зчитуйте іменовані виходи через pull, якщо граф їх надає. Якщо граф закінчується вузлом-приймачем (sink), доручіть йому обробляти вихідні дані.
 
-Використовуйте `graph.run()` для завдання «від джерела до приймача», коли граф сам володіє і входом, і виходом. Використовуйте `graph.build()`, коли вашому застосунку потрібно отримувати результати, вимірювати запуск або свідомо його зупиняти.
+Використовуйте `graph.run()` для завдання «від джерела до приймача», коли граф керує і входом, і виходом. Використовуйте `graph.build()`, коли застосунку потрібно зчитувати результати через pull, вимірювати виконання або зупиняти його за потреби.
+
+У графі з кількома сегментами конвеєра перша операція pull може чекати на побудову наступних сегментів. Цей час входить у `timeout_ms`. Виберіть тайм-аут для першого кадру з урахуванням часу запуску. У прикладах нижче на кожну спробу до отримання першого кадру на виході за замовчуванням `detections` відведено 5 секунд, а на подальші операції pull — 1 секунду.
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
 ```cpp
 auto run = graph.build();
+int timeout_ms = 5000;
 
 while (running && run.can_pull()) {
-  auto sample = run.pull("detections", /*timeout_ms=*/1000);
+  auto sample = run.pull("detections", timeout_ms);
   if (!sample) {
     continue;
   }
+  timeout_ms = 1000;
   handle(*sample);
 }
 
@@ -65,12 +69,14 @@ run.close();
 
 ```python
 run = graph.build()
+timeout_ms = 5000
 
 try:
     while running and run.can_pull():
-        sample = run.pull("detections", timeout_ms=1000)
+        sample = run.pull("detections", timeout_ms=timeout_ms)
         if sample is None:
             continue
+        timeout_ms = 1000
         handle(sample)
 finally:
     run.close()
@@ -79,7 +85,7 @@ finally:
 </CodeTab>
 </CodeTabs>
 
-Для джерел, які працюють тривалий час, налаштуйте свій застосунок таким чином, щоб він визначав, коли потрібно вийти з циклу, і викликав `close()`. Тайм-аут означає, що протягом цього проміжку часу не було отримано жодних даних; це не завжди означає, що джерело завершило роботу.
+Порожній результат може означати тайм-аут або кінець потоку. Повторюйте спробу, доки застосунку потрібні вихідні дані й `run.can_pull()` повертає істинне значення. Після виходу з циклу викличте `close()`.
 
 ## Одноразовий запуск
 
@@ -125,10 +131,13 @@ outputs = graph.run([tensor])
 auto run = graph.build();
 
 run.push("image", std::vector<cv::Mat>{frame});
-simaai::neat::TensorList outputs = run.pull_tensors("classes", /*timeout_ms=*/2000);
+{
+  simaai::neat::TensorList outputs = run.pull_tensors("classes", /*timeout_ms=*/2000);
+  // Process outputs before leaving this scope.
+}
 
 run.close_input();
-while (auto sample = run.pull(/*timeout_ms=*/100)) {
+while (auto sample = run.pull(/*timeout_ms=*/-1)) {
   // Drain remaining output after end-of-input.
 }
 run.close();
@@ -142,19 +151,22 @@ run = graph.build()
 
 run.push("image", [tensor])
 outputs = run.pull_tensors("classes", timeout_ms=2000)
+# Process outputs before releasing them.
+del outputs
 
 run.close_input()
 while True:
-    sample = run.pull(timeout_ms=100)
+    sample = run.pull(timeout_ms=-1)
     if sample is None:
         break
+    del sample
 run.close()
 ```
 
 </CodeTab>
 </CodeTabs>
 
-Використовуйте `close_input()`, коли завершите надсилання даних і захочете, щоб поточна робота завершилася. Використовуйте `close()`, коли захочете зупинити виконання; у C++ також передбачено `stop()` як команду для негайної зупинки.
+Використовуйте `close_input()`, коли застосунок завершив надсилання даних і вже прийняту роботу потрібно завершити. У цих прикладах зі скінченним вхідним потоком та одним виходом `pull(-1)` після закриття входу чекає без обмеження часу. Порожній результат (`None` у Python) означає закриття виходу; у разі помилки виникає виняток. Звільняйте позичені вихідні дані перед наступним блокувальним викликом. Для завершення роботи й звільнення ресурсів викличте `close()`; у C++ для негайного скасування також є `stop()`.
 
 ## Використання багаторазового Run для схеми «запит — відповідь»
 
@@ -536,10 +548,9 @@ std::thread producer([&] {
 });
 
 std::thread consumer([&] {
-  simaai::neat::Sample output;
-  simaai::neat::PullError error;
-
   while (true) {
+    simaai::neat::Sample output;  // Released before the next wait.
+    simaai::neat::PullError error;
     switch (run.pull("detections", /*timeout_ms=*/100, output, &error)) {
     case simaai::neat::PullStatus::Ok:
       handle_output(output);
@@ -567,7 +578,6 @@ run.close();
 import threading
 
 run = graph.build(options)
-producer_done = threading.Event()
 
 def producer() -> None:
     try:
@@ -578,18 +588,18 @@ def producer() -> None:
             if not run.try_push("image", [sample]):
                 count_local_drop(sample.stream_id)
     finally:
-        producer_done.set()
         run.close_input()
 
 def consumer() -> None:
     while True:
-        timeout_ms = -1 if producer_done.is_set() else 100
-        output = run.pull("detections", timeout_ms=timeout_ms)
-        if output is None:
-            if producer_done.is_set():
-                break
-            continue
-        handle_output(output)
+        status, output, error = run.pull_status("detections", 100)
+        if status == pyneat.PullStatus.Ok:
+            handle_output(output)
+        elif status == pyneat.PullStatus.Closed:
+            break
+        elif status == pyneat.PullStatus.Error:
+            raise RuntimeError(error.message)
+        del output  # On Timeout, pull again; release each output before the next wait.
 
 producer_thread = threading.Thread(target=producer)
 consumer_thread = threading.Thread(target=consumer)
@@ -603,7 +613,7 @@ run.close()
 </CodeTab>
 </CodeTabs>
 
-У C++ використовуйте перевантажену версію `pull(...)`, яка враховує стан, коли час очікування, кінець потоку та помилки мають оброблятися по-різному. У Python функція `pull(...)` повертає `None`, якщо під час виклику не повертається жоден зразок, тому поєднуйте її зі своїм власним станом виробника/завершення.
+Обидва споживачі використовують отримання зі станом: `run.pull(name, timeout_ms, sample, &error)` у C++ і `run.pull_status(name, timeout_ms)` у Python. Зі станом `Ok` обробіть зразок, з `Timeout` повторіть отримання, з `Closed` зупиніться, а `Error` обробіть. У Python `pull(...)` повертає `None` і після спливання часу очікування, і в кінці потоку, тож сам по собі не може завершити цей цикл.
 
 ## Свідоме закриття, спорожнення або зупинка
 
@@ -616,6 +626,8 @@ run.close()
 | Звільніть ресурси середовища виконання | `close()` | Викличте після спорожнення або скасування, або дайте об’єкту `Run` вийти з області видимості. |
 
 Для пакетної обробки закрийте вхід, спорожніть вихід, а потім закрийте Run. Для обробки в реальному часі спочатку зупиніть виробників, а потім зупиніть або закрийте Run. Жодних виробників-зомбі, жодних черг-привидів.
+
+Якщо застосунок має перевіряти запит на скасування між викликами отримання, задайте скінченний час очікування у `run.pull(timeout_ms, sample, &error)` для C++ або `run.pull_status(timeout_ms)` для Python. За потреби передайте ім’я виходу першим аргументом. Обробляйте зразок лише зі станом `Ok`. Для `Timeout` перевірте, чи не надійшов запит на скасування, і повторіть виклик; `Closed` означає, що всі вихідні дані отримано, а `Error` потрібно обробити явно. Час очікування обмежує один виклик, а не весь процес отримання решти даних. Скасування не означає кінець потоку. Виклик отримання з `-1` повертається лише зі зразком, станом `Closed`, помилкою або після `stop()`. Поки застосунок утримує попередні виходи без копіювання, зокрема `Sample`, який передається у виклик, він чекає на їх звільнення, тож звільніть їх перед блокувальним викликом.
 
 ## Вибір моделі володіння виходами
 
@@ -733,7 +745,7 @@ while (running) {
 }
 
 run.close_input();
-while (auto output = run.pull("detections", /*timeout_ms=*/1000)) {
+while (auto output = run.pull("detections", /*timeout_ms=*/-1)) {
   count_output_by_stream(output->stream_id);
 }
 run.close();
@@ -770,10 +782,11 @@ while running:
 
 run.close_input()
 while True:
-    output = run.pull("detections", timeout_ms=1000)
+    output = run.pull("detections", timeout_ms=-1)
     if output is None:
         break
     count_output_by_stream(output.stream_id)
+    del output
 run.close()
 ```
 
@@ -979,8 +992,10 @@ graph = pyneat.Graph("detector", graph_options)
 auto run = graph.build(options);
 
 for (int i = 0; i < warmup_frames; ++i) {
-  run.push(next_inputs());
-  (void)run.pull(/*timeout_ms=*/5000);
+  // A late warm-up output would be counted in the measurement.
+  if (!run.push(next_inputs()) || !run.pull(/*timeout_ms=*/5000)) {
+    throw std::runtime_error("warm-up output missing; not starting the measurement");
+  }
 }
 
 auto measurement = run.start_measurement();
@@ -1011,7 +1026,7 @@ while (has_input() || in_flight > 0) {
 }
 
 run.close_input();
-while (auto output = run.pull(/*timeout_ms=*/1000)) {
+while (auto output = run.pull(/*timeout_ms=*/-1)) {
   ++outputs_seen;
 }
 
@@ -1027,8 +1042,9 @@ run.close();
 run = graph.build(options)
 
 for _ in range(warmup_frames):
-    run.push(next_inputs())
-    run.pull(timeout_ms=5000)
+    # A late warm-up output would be counted in the measurement.
+    if not run.push(next_inputs()) or run.pull(timeout_ms=5000) is None:
+        raise RuntimeError("warm-up output missing; not starting the measurement")
 
 measurement = run.start_measurement()
 
@@ -1053,10 +1069,11 @@ while has_input() or in_flight > 0:
 
 run.close_input()
 while True:
-    output = run.pull(timeout_ms=1000)
+    output = run.pull(timeout_ms=-1)
     if output is None:
         break
     outputs_seen += 1
+    del output
 
 report = measurement.stop()
 run.save_json(report, "run_after_measurement.json")

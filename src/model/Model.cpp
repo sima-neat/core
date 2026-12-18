@@ -568,11 +568,11 @@ bool route_uses_model_managed_graph200(const internal::PreprocessPlannerResult& 
 }
 
 internal::PreprocessContractFlags
-resolve_preprocess_contract_flags(const internal::PreprocessPlannerResult& plan) {
+resolve_preprocess_contract_flags(const internal::SessionRoutePlan& route) {
   internal::PreprocessContractFlags flags;
-  flags.quant_needed = plan.session_route_plan.preproc_context.pre_quant_needed;
-  flags.tess_needed = plan.session_route_plan.preproc_context.pre_tess_needed;
-  for (const auto stage : plan.session_route_plan.pre_chain) {
+  flags.quant_needed = route.preproc_context.pre_quant_needed;
+  flags.tess_needed = route.preproc_context.pre_tess_needed;
+  for (const auto stage : route.pre_chain) {
     switch (stage) {
     case internal::SessionPreStageOp::Quant:
     case internal::SessionPreStageOp::QuantTess:
@@ -588,6 +588,11 @@ resolve_preprocess_contract_flags(const internal::PreprocessPlannerResult& plan)
     }
   }
   return flags;
+}
+
+internal::PreprocessContractFlags
+resolve_preprocess_contract_flags(const internal::PreprocessPlannerResult& plan) {
+  return resolve_preprocess_contract_flags(plan.session_route_plan);
 }
 
 std::string normalize_processcvu_dtype_token(std::string raw, const std::string& fallback) {
@@ -4277,23 +4282,37 @@ internal::PreprocessPlannerResult build_preprocess_plan(const std::string& tar_g
                                                         const Model::Options& options) {
   // Build capabilities from the extracted MPK graph templates first, then plan.
   internal::ModelPack capability_pack(tar_gz);
-  const internal::PreprocessCapabilities capabilities =
+  internal::PreprocessCapabilities capabilities =
       internal::inspect_preprocess_capabilities(capability_pack);
-  internal::PreprocessPlannerResult plan = internal::plan_preprocess(options, capabilities);
-
-  const internal::RouteCapability capability =
-      internal::extract_route_capability(capability_pack, plan);
+  const internal::RouteCapability capability = internal::extract_route_capability(capability_pack);
   const internal::ModelSemantics model_semantics = internal::build_model_semantics(capability_pack);
+  // The route is planned from the requested options; its ingress decides the image defaults.
   internal::SessionRoutePlan session_route_plan =
       internal::build_route_plan(options, model_semantics, &capability, &capability_pack);
+  const bool image_ingress = route_uses_image_ingress(session_route_plan);
+  if (image_ingress) {
+    // Image input enters the route's Preproc stage: it quantizes/tessellates as the route does.
+    const auto fused = resolve_preprocess_contract_flags(session_route_plan);
+    capabilities.preproc.supports_quantize = fused.quant_needed;
+    capabilities.preproc.supports_tessellate = fused.tess_needed;
+  }
+  internal::PreprocessPlannerResult plan =
+      internal::plan_preprocess(options, capabilities, image_ingress);
   const internal::RouteSelection route = internal::plan_route_selection(options, plan, capability);
   if (route.ambiguous) {
     session_route_plan.diagnostics.push_back("route-ambiguous=" + route.ambiguity_reason);
   }
-  if (route_uses_image_ingress(session_route_plan) && plan.normalize_auto_without_config) {
-    plan.resolved_plan.warnings.push_back(
-        "preprocess.normalize=Auto resolved Off. If your model expects normalized input, set "
-        "preprocess.normalize.enable=On or choose a preprocess.preset.");
+  if (plan.normalize_auto_without_config) {
+    // Name the setting that changes the scale: transforms replace the simple settings.
+    const auto& rp = plan.resolved_plan;
+    session_route_plan.diagnostics.push_back(
+        std::string("preprocess.normalize=Auto resolved On for image input. ") +
+        (rp.requested.rescale_factor
+             ? "The authored preprocess.rescale_factor sets the pixel scale."
+         : rp.transforms_override
+             ? "For models trained on raw [0,255] pixels, set enable=Off on a Normalize transform "
+               "in preprocess.transforms."
+             : "For models trained on raw [0,255] pixels, set preprocess.normalize.enable=Off."));
   }
   if (options.decode_type == BoxDecodeType::EdgeTamTrack && session_route_plan.boxdecode_selected) {
     // EdgeTAM tracking: the raw outputs are exactly what the same Model returns without BoxDecode.
