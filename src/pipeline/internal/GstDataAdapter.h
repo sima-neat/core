@@ -41,6 +41,7 @@ bool copy_tensor_payload_to(const simaai::neat::Tensor& tensor,
 
 // Raw video retains carrier-relative plane offsets in GstVideoMeta. A packed
 // Tensor mapping already starts at byte_offset; preserve that placement in dst.
+// Reads only visible rows and writes zero elsewhere; YUY2 copies its view as it lies.
 bool copy_video_payload_to(const Tensor& tensor, const Mapping& mapping, uint8_t* dst,
                            std::size_t dst_bytes, std::string* err);
 
