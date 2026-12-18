@@ -118,9 +118,9 @@ node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)
 | `auto_exposure` | 未設定 | `true` または `false` で自動露出と自動ゲインをオンまたはオフにします。未設定の場合は libcamera の動作のままです。|
 | `auto_white_balance` | 未設定 | `true` または `false` で自動ホワイトバランスをオンまたはオフにします。未設定の場合は libcamera の動作のままです。|
 | `exposure_time_us` | 未設定 | マイクロ秒単位の露出時間で、`0` より大きい値です。`auto_exposure = false` が必要です。|
-| `analogue_gain` | 未設定 | 倍率で指定するアナログゲインで、libcamera の定義どおり `1` 以上です。`2` は `1` の 2 倍の信号を要求します。`auto_exposure = false` が必要です。|
-| `digital_gain` | 未設定 | デジタルゲインで、Modalix カメラが報告する最小値の `1` 以上です。`auto_exposure = false` が必要です。|
-| `color_gains` | 未設定 | 赤と青のゲインをこの順に `0` 以上で指定します。Modalix カメラは `0` から `4095`、デフォルト `256` と報告します。`auto_white_balance = false` が必要です。|
+| `analogue_gain` | 未設定 | アナログゲインの要求値は `1` 以上です。`auto_exposure = false` が必要です。ゲインの効果は Platform 3.1.0 でのみ測定しており、Platform 3.0.1 では未検証です。 |
+| `digital_gain` | 未設定 | デジタルゲインで、Modalix カメラが報告する最小値の `1` 以上です。`auto_exposure = false` が必要です。ゲインの効果は Platform 3.1.0 でのみ測定しており、Platform 3.0.1 では未検証です。 |
+| `color_gains` | 未設定 | 赤と青のゲインをこの順に `0` 以上で指定します。Modalix カメラは `0` から `4095`、デフォルト `256` と報告します。`auto_white_balance = false` が必要です。ゲインの効果は Platform 3.1.0 でのみ測定しており、Platform 3.0.1 では未検証です。 |
 
 `capture_buffer_count` は、`CameraInputOptions` のフィールドではなく、`CameraInputWithCaptureBuffers` への引数です。デフォルト値は `0` であり、これによりカメラのパイプライン自身のデフォルトが維持されます。カメラのパイプラインは、その制限を検証します。Neat のプロバイダーは、最大 `128` までをサポートします。
 

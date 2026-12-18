@@ -118,9 +118,9 @@ node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)
 | `auto_exposure` | 未設定 | 以 `true` 或 `false` 開啟或關閉自動曝光與自動增益。未設定時維持 libcamera 的行為。|
 | `auto_white_balance` | 未設定 | 以 `true` 或 `false` 開啟或關閉自動白平衡。未設定時維持 libcamera 的行為。|
 | `exposure_time_us` | 未設定 | 以微秒為單位的曝光時間，須大於 `0`。需要 `auto_exposure = false`。|
-| `analogue_gain` | 未設定 | 以倍數表示的類比增益，依 libcamera 的定義至少為 `1`：`2` 要求兩倍於 `1` 的訊號。需要 `auto_exposure = false`。 |
-| `digital_gain` | 未設定 | 數位增益，至少為 Modalix 相機回報的最小值 `1`。需要 `auto_exposure = false`。 |
-| `color_gains` | 未設定 | 紅色與藍色增益，依此順序，`0` 或以上。Modalix 相機回報的範圍為 `0` 到 `4095`，預設 `256`。需要 `auto_white_balance = false`。 |
+| `analogue_gain` | 未設定 | 要求的類比增益至少為 `1`。需要 `auto_exposure = false`。增益效果僅在 Platform 3.1.0 上量測過，尚未在 Platform 3.0.1 上驗證。 |
+| `digital_gain` | 未設定 | 數位增益，至少為 Modalix 相機回報的最小值 `1`。需要 `auto_exposure = false`。增益效果僅在 Platform 3.1.0 上量測過，尚未在 Platform 3.0.1 上驗證。 |
+| `color_gains` | 未設定 | 紅色與藍色增益，依此順序，`0` 或以上。Modalix 相機回報的範圍為 `0` 到 `4095`，預設 `256`。需要 `auto_white_balance = false`。增益效果僅在 Platform 3.1.0 上量測過，尚未在 Platform 3.0.1 上驗證。 |
 
 `capture_buffer_count` 是 `CameraInputWithCaptureBuffers` 的一個參數，而不是
 `CameraInputOptions` 欄位。其預設值為 `0`，這可保留相機

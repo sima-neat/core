@@ -118,9 +118,9 @@ node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)
 | `auto_exposure` | unset | `true` or `false` turns automatic exposure and gain on or off. Unset leaves libcamera's behavior. |
 | `auto_white_balance` | unset | `true` or `false` turns automatic white balance on or off. Unset leaves libcamera's behavior. |
 | `exposure_time_us` | unset | Exposure time in microseconds, greater than `0`. Requires `auto_exposure = false`. |
-| `analogue_gain` | unset | Analogue gain as a multiplier, at least `1`, as libcamera defines it: `2` requests twice the signal of `1`. Requires `auto_exposure = false`. |
-| `digital_gain` | unset | Digital gain, at least `1`, the minimum the Modalix camera reports. Requires `auto_exposure = false`. |
-| `color_gains` | unset | Red and blue gains, in that order, `0` or more. A Modalix camera reports `0` to `4095` with a default of `256`. Requires `auto_white_balance = false`. |
+| `analogue_gain` | unset | Analogue gain request, at least `1`. Requires `auto_exposure = false`. Measured only on Platform 3.1.0; the effect on Platform 3.0.1 is unverified. |
+| `digital_gain` | unset | Digital gain, at least `1`, the minimum the Modalix camera reports. Requires `auto_exposure = false`. Measured only on Platform 3.1.0; the effect on Platform 3.0.1 is unverified. |
+| `color_gains` | unset | Red and blue gains, in that order, `0` or more. A Modalix camera reports `0` to `4095` with a default of `256`. Requires `auto_white_balance = false`. Measured only on Platform 3.1.0; the effect on Platform 3.0.1 is unverified. |
 
 `capture_buffer_count` is an argument to `CameraInputWithCaptureBuffers`, not a
 `CameraInputOptions` field. It defaults to `0`, which preserves the camera
