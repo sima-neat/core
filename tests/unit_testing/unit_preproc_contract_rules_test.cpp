@@ -529,6 +529,10 @@ RUN_TEST(
             [&] { (void)nodes::Preproc(managed); }, error_codes::kPipelineShape,
             "[misconfig.pipeline_shape] Preproc: unsupported output_dtype token 'INT9'",
             "Preproc: unsupported output_dtype token 'INT9'");
+        // Only a standalone node falls back to BF16 for an unset dtype.
+        managed.output_dtype = "";
+        require_neat_error([&] { (void)nodes::Preproc(managed); }, error_codes::kOptionOutOfRange,
+                           "requires explicit output_dtype");
 
         PreprocOptions standalone;
         standalone.input_img_type = "RGB";
@@ -1118,15 +1122,27 @@ RUN_TEST(
         const auto described = node.contract_definition().outputs.front();
         require(described.media_type == out.media_type && described.format == out.format,
                 "contract_definition() must describe the same output as output_spec()");
+        // An unset dtype is described the same way whichever query comes first.
         opt.output_dtype = "";
-        Preproc unset(opt);
-        const OutputSpec unset_out = unset.output_spec(make_rgb_input_spec(1280, 720));
-        require(unset_out.dtype == "BFloat16" && unset.options().output_dtype == "EVXX_BFLOAT16",
-                "an empty output dtype must resolve to the BF16 kernel token");
-        const auto unset_described = unset.contract_definition().outputs.front();
-        require(unset_described.media_type == unset_out.media_type &&
-                    unset_described.format == unset_out.format,
-                "an empty output dtype must be described the same way by both");
+        for (const bool definition_first : {false, true}) {
+          Preproc unset(opt);
+          if (definition_first) {
+            const auto early = unset.contract_definition().outputs.front();
+            require(early.media_type == "application/vnd.simaai.tensor" && early.format == "BF16" &&
+                        early.dtype == "EVXX_BFLOAT16",
+                    "an empty output dtype must be described as BF16 before output_spec()");
+          }
+          const OutputSpec unset_out = unset.output_spec(make_rgb_input_spec(1280, 720));
+          require(unset_out.dtype == "BFloat16" && unset.options().output_dtype == "EVXX_BFLOAT16",
+                  "an empty output dtype must resolve to the BF16 kernel token");
+          require(unset_out.byte_size == std::size_t{1280} * 720 * 3 * 2,
+                  "an empty output dtype must count two bytes per element");
+          const auto unset_described = unset.contract_definition().outputs.front();
+          require(unset_described.media_type == unset_out.media_type &&
+                      unset_described.format == unset_out.format &&
+                      unset_described.dtype == "EVXX_BFLOAT16",
+                  "an empty output dtype must be described the same way by both");
+        }
       }
 
       {

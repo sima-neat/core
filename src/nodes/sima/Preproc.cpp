@@ -246,16 +246,8 @@ std::string layout_from_format(const std::string& fmt, int channels) {
   return resolved_channels <= 1 ? "HW" : "HWC";
 }
 
-// A standalone Preproc writing BF16 (the default) emits a tensor, not 8-bit raw video.
-// output_spec() and contract_definition() both describe the node from this one decision.
-bool standalone_bf16_output(const PreprocOptions& opt) {
-  const std::string token = upper_copy(opt.output_dtype);
-  return !opt.model_managed_contract &&
-         (token == "EVXX_BFLOAT16" || token == "BFLOAT16" || token == "BF16");
-}
-
-std::string canonical_preproc_output_dtype_or_throw(const std::string& raw_token,
-                                                    bool model_managed) {
+// Empty when the token names no supported dtype; an unset token is the BF16 default.
+std::string canonical_preproc_output_dtype(const std::string& raw_token) {
   const std::string token = upper_copy(raw_token);
   if (token.empty()) {
     return "EVXX_BFLOAT16";
@@ -272,6 +264,21 @@ std::string canonical_preproc_output_dtype_or_throw(const std::string& raw_token
   if (token == "FP16" || token == "FLOAT16" || token == "EVXX_FLOAT16") {
     return "FP16";
   }
+  return {};
+}
+
+// A standalone Preproc writing BF16 (the default) emits a tensor, not 8-bit raw video.
+// output_spec() and contract_definition() both describe the node from this one decision.
+bool standalone_bf16_output(const PreprocOptions& opt) {
+  return !opt.model_managed_contract &&
+         canonical_preproc_output_dtype(opt.output_dtype) == "EVXX_BFLOAT16";
+}
+
+std::string canonical_preproc_output_dtype_or_throw(const std::string& raw_token,
+                                                    bool model_managed) {
+  const std::string canonical = canonical_preproc_output_dtype(raw_token);
+  if (!canonical.empty())
+    return canonical;
   const std::string reason = "Preproc: unsupported output_dtype token '" + raw_token + "'";
   // Standalone specialization supplies the build error code.
   if (model_managed)
@@ -786,7 +793,9 @@ NodeContractDefinition Preproc::contract_definition() const {
                           ? "application/vnd.simaai.tensor"
                           : "video/x-raw";
   output.format = output.media_type == "video/x-raw" ? upper_copy(opt_.output_img_type) : "BF16";
-  output.dtype = upper_copy(opt_.output_dtype);
+  // The resolved token, so the dtype reads the same before and after materialization.
+  const std::string dtype = canonical_preproc_output_dtype(opt_.output_dtype);
+  output.dtype = dtype.empty() ? upper_copy(opt_.output_dtype) : dtype;
   output.layout = layout_from_format(opt_.output_img_type, opt_.output_channels());
   def.outputs.push_back(std::move(output));
 

@@ -1457,7 +1457,7 @@ def test_default_preproc_options_run_a_frame():
   assert options.tessellate is False
   assert options.output_dtype == "BF16"
   frame = pyneat.Tensor.from_numpy(np.zeros((480, 640, 3), dtype=np.uint8), copy=True,
-                                   image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.EV74)
+                                   image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.DSP)
   graph = pyneat.Graph()
   graph.add(pyneat.nodes.input("in"))
   graph.add(pyneat.nodes.preproc(options))
