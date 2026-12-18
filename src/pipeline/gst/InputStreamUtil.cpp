@@ -2684,6 +2684,65 @@ GstStructure* sima_meta_structure_for_write(GstBuffer* buffer, SimaMetaWrite mod
   return meta ? gst_custom_meta_get_structure(meta) : nullptr;
 }
 
+GstStructure* ensure_sima_meta_fields(GstBuffer* buffer, const Sample& bundle, const Sample* field,
+                                      const char* buffer_name) {
+  if (!buffer || !gst_buffer_is_writable(buffer)) {
+    return nullptr;
+  }
+  // Only a field that already had legacy metadata inherits its name as stage origin.
+  const bool update_origin = field && sima_meta_find(buffer);
+  GstStructure* s = sima_meta_structure_for_legacy_write(buffer);
+  if (!s) {
+    return nullptr;
+  }
+
+  gint64 frame = bundle.frame_id;
+  if (frame >= 0) {
+    gst_structure_set(s, "frame-id", G_TYPE_INT64, frame, nullptr);
+  } else if (!gst_structure_get_int64(s, "frame-id", &frame) || frame < 0) {
+    frame = next_input_frame_id();
+    gst_structure_set(s, "frame-id", G_TYPE_INT64, frame, nullptr);
+  }
+  const gint64 input_seq = field && bundle.input_seq < 0 ? field->input_seq : bundle.input_seq;
+  gint64 orig_input_seq =
+      field && bundle.orig_input_seq < 0 ? field->orig_input_seq : bundle.orig_input_seq;
+  if (orig_input_seq < 0) {
+    orig_input_seq = input_seq;
+  }
+  if (input_seq >= 0 || !gst_structure_has_field(s, "input-seq")) {
+    gst_structure_set(s, "input-seq", G_TYPE_INT64, input_seq >= 0 ? input_seq : frame, nullptr);
+  }
+  if (orig_input_seq >= 0 || !gst_structure_has_field(s, "orig-input-seq")) {
+    gst_structure_set(s, "orig-input-seq", G_TYPE_INT64,
+                      orig_input_seq >= 0 ? orig_input_seq : frame, nullptr);
+  }
+  if (!bundle.stream_id.empty()) {
+    gst_structure_set(s, "stream-id", G_TYPE_STRING, bundle.stream_id.c_str(), "orig-stream-id",
+                      G_TYPE_STRING, bundle.stream_id.c_str(), nullptr);
+  } else {
+    const gchar* stream = gst_structure_get_string(s, "stream-id");
+    if (!stream || !*stream) {
+      gst_structure_set(s, "stream-id", G_TYPE_STRING, "0", "orig-stream-id", G_TYPE_STRING, "0",
+                        nullptr);
+    } else if (!gst_structure_has_field(s, "orig-stream-id")) {
+      gst_structure_set(s, "orig-stream-id", G_TYPE_STRING, stream, nullptr);
+    }
+  }
+  if (update_origin) {
+    gst_structure_set(s, "origin_stage_id", G_TYPE_STRING, buffer_name, nullptr);
+  }
+  // The retained GstMemory, not a physical address, identifies the allocation.
+  gst_structure_set(s, "buffer-name", G_TYPE_STRING, buffer_name, "buffer-id", G_TYPE_INT64,
+                    gint64(0), nullptr);
+  if (!gst_structure_has_field_typed(s, "buffer-offset", G_TYPE_INT64)) {
+    gst_structure_set(s, "buffer-offset", G_TYPE_INT64, gint64(0), nullptr);
+  }
+  if (!gst_structure_has_field_typed(s, "timestamp", G_TYPE_UINT64)) {
+    gst_structure_set(s, "timestamp", G_TYPE_UINT64, guint64(0), nullptr);
+  }
+  return s;
+}
+
 bool maybe_add_simaai_meta(GstBuffer* buffer, int64_t frame_id, const InputOptions& opt) {
 #if SIMA_HAS_SIMAAI_POOL
   if (!buffer)

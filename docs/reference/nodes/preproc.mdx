@@ -206,7 +206,7 @@ opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 ```
 
-The output tensor's `semantic.preprocess` metadata records the actual pads and the model-to-original affine for either placement. For detection profiles that support a non-centered letterbox, BoxDecode uses that affine to map boxes; see [BoxDecode Decode Types](/reference/boxdecode_decode_types#letterbox-placement).
+The output tensor's `semantic.preprocess` records the actual padding and model-to-original affine. For off-center placement, check which [BoxDecode profiles](/reference/boxdecode_decode_types#letterbox-placement) can use that transform.
 
 ### Color, normalization, quantization, and tessellation
 
@@ -296,7 +296,9 @@ Setting `PreprocOptions.next_cpu` in PyNeat is deprecated in 0.7. Leave it unset
 
 ## Metadata and BoxDecode
 
-`Preproc` writes preprocessing metadata so downstream nodes can invert the image transform correctly. For [supported profiles](/reference/boxdecode_decode_types#crop-coordinate-mapping), `SimaBoxDecode` reports ROI detections in full source-frame coordinates.
+For YOLO pose and segmentation, use Letterbox to resize one valid ROI per `SimaBoxDecode` call. To use Crop, pass the whole source without an ROI. For SSD, resize the ROI with `ResizeMode::Stretch` only.
+
+For [supported profiles](/reference/boxdecode_decode_types#crop-coordinate-mapping), boxes and pose keypoints use full source-frame pixels. YOLO masks stay on the model grid.
 
 Important metadata fields include:
 

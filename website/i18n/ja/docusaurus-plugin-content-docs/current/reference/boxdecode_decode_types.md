@@ -122,7 +122,7 @@ if n:
 
 ## レターボックスの配置 {#letterbox-placement}
 
-`LetterboxPlacement::TopLeft` など中央以外のレターボックス配置（[Preproc のサイズ変更](/reference/nodes/preproc#resize-and-aspect-ratio)を参照）に対応するのは、[YOLO 検出プロファイル](#crop-coordinate-mapping)、デコード済み YOLO、EfficientDet、CenterNet です。これらは各フレームのモデル座標から元画像座標へのアフィン変換でボックスを写します。前処理のアフィン変換はピクセルの出どころを表すもので、未対応のリサイズを使用可能にするものではありません。フレーム全体を直接リサイズする場合、`Detr`、`DetrFocal`、SSD では、どちらの Letterbox 配置でもなく Stretch を使用してください。Letterbox を使う場合、YOLO のポーズとセグメンテーションのプロファイルと RCNN 提案には中央の配置が必要です。デコーダーのセットアップ時に中央以外の配置が見つかると、Core はプロファイル名を示して拒否します。[クロップ座標のマッピング](#crop-coordinate-mapping)を参照してください。Segment Anything には別の要件があります。[Segment Anything の規則](#segment-anything-rules)を参照してください。
+中央以外に配置するレターボックス（例：`LetterboxPlacement::TopLeft`、[Preproc のサイズ変更](/reference/nodes/preproc#resize-and-aspect-ratio)を参照）では、フレームごとにモデル座標から元画像座標へのアフィン変換が必要です。YOLO 検出、デコード済み YOLO、EfficientDet、CenterNet と[下記の YOLO ポーズおよびセグメンテーションプロファイル](#crop-coordinate-mapping)が対応しています。DETR、DetrFocal、SSD では Letterbox を使用しないでください。これらのカーネルは Stretch のジオメトリだけをデコードし、BoxDecode はアフィン変換があっても Letterbox をレターボックスとしてカーネルに渡します。Crop は異なります。BoxDecode は Crop をフレームのアフィン変換だけで対応付け、カーネルにはプロファイル本来のジオメトリを渡すため、DETR と DetrFocal は Crop を受け付けます。SSD には `ResizeMode::Stretch` が必要です。RCNN 提案には中央に配置したレターボックスが必要です。デコーダーのセットアップ時に中央以外の配置が見つかると、Core はプロファイル名を示して拒否します。[Segment Anything の規則](#segment-anything-rules)は別に定められています。
 
 ## 従来の DETR {#classic-detr}
 
@@ -621,16 +621,22 @@ seg = pyneat.decode_segmentation(outputs)[0]  # segmentation model: seg.boxes, s
 
 ## クロップ座標のマッピング {#crop-coordinate-mapping}
 
-モデル管理の Crop は、従来の DETR、DetrFocal、通常の YOLO 検出などの対応プロファイルへ実際の画像逆変換を渡します。DETR は、その変換とともにプロファイルの数値計算用の Stretch フォールバックを使用します。Crop によって Letterbox が使えるようになるわけではありません。選択と NMS はモデル座標で行い、採用されたボックスを元画像へ変換してクリップします。変換メタデータの不足や矛盾は明示的に失敗します。
+関心領域 (ROI) を指定する場合は、BoxDecode の呼び出しごとに有効な ROI を 1 つ渡します。ROI リストは容量を 1 にします。Preproc はソース画像全体に Crop を適用するため、ROI と併用できません。モデル出力と一緒に現在のフレームの Preproc メタデータを保持してください。元画像の寸法は未指定にするか、ROI ではなくソースフレーム全体に合わせます。ROI の場合、Preproc はモデル座標から切り出し前のソースフレーム全体へのアフィン変換を公開します。
 
-関心領域 (ROI) を切り出してモデルキャンバスに合わせる Preproc は、モデル座標から切り出し前のソースフレーム全体へのアフィン変換を公開します。画像寸法だけを公開しアフィン変換を公開しない入力は、フレーム全体のマッピングを維持します。YOLO のポーズとセグメンテーションのプロファイル、SSD-Mobile-300-v1、SSDlite-Mobile-320-v1、RCNN 提案は、フレーム全体でボックスを写します。フレーム全体を前処理してください。SSD には Stretch を使用し、YOLO のポーズ、YOLO のセグメンテーション、RCNN 提案では Letterbox を中央に配置してください。Core は ROI のフレームと Crop リサイズをプロファイル名を示して拒否し、デコーダーのセットアップ時に見つかった中央以外のレターボックスも拒否します。
+ボックスの選択はモデル座標で行います。NMS を使う場合も同様です。デコーダーは採用されたボックスとポーズのキーポイントをソース画像のピクセル座標に変換し、座標軸に平行なボックスとキーポイントを画像の範囲内にクリップします。Crop の変換が不明または矛盾している場合はエラーになります。
 
-BoxDecode の呼び出しごとに ROI を 1 つ渡してください。ROI リストバッファには容量 1 を使用してください。
+ポーズ、セグメンテーション、91 クラスの SSD では、メタデータで確認できる場合にのみ恒等アフィン変換を使用します。つまり、選択した ROI（なければ画像全体）がモデルキャンバス上の同じ位置に拡大縮小なしで配置され、Crop ではキャンバスがそのソースと一致する場合です。それ以外の場合、恒等変換は無視されます。中央に配置したフレーム全体にはフレーム全体の対応付けを使い、その他のフレームは拒否します。このため、実際に恒等変換であっても拒否される場合があります。たとえば 641×640 のソースを 640×640 に Crop すると倍率は 1 のままですが、キャンバスがソースより 1 列狭いため、メタデータでは確認できません。このようなソースには Letterbox を使用してください。
 
-| プロファイル | プロファイルのリサイズ規則内での単一 ROI または Crop |
+| プロファイル | ソース画像のピクセル座標への変換 |
 | --- | --- |
-| YOLO26、YOLOv5、YOLOv6、YOLOv7、YOLOv8 (YOLO11 モデルも含む)、YOLOv9、YOLOv10、YOLOX、デコード済み YOLO、EfficientDet、CenterNet、DETR、DetrFocal、SSD (Stretch での ROI のみ、Crop は不可。SSD-Mobile-300-v1 と SSDlite-Mobile-320-v1 を除く) | ソースフレームのピクセル単位のボックス |
-| YOLOX のセグメンテーションと姿勢 | ソースフレームのピクセル単位のボックスとキーポイント。マスクはモデルグリッドのまま |
-| 回転ボックス | ソースフレームのピクセル単位のボックス。両軸に共通する [1 つのスケール](#yolo26-oriented-boxes)が必要ですが、リサイズ時の整数ピクセルへの丸めは許容されます |
-| YOLOv8 と YOLO26 の姿勢、YOLOv5、YOLOv7、YOLOv8、YOLOv9、YOLOv10、YOLO26 のセグメンテーション、91 クラスの SSD-Mobile-300-v1 と SSDlite-Mobile-320-v1、RCNN 提案 | プロファイル名を示して失敗します。フレーム全体を前処理してください |
-| Segment Anything | 画像全体を一度だけリサイズ |
+| YOLO 検出（YOLOX を含む）、デコード済み YOLO、EfficientDet、CenterNet、DETR、DetrFocal | Crop の場合もフレームのアフィン変換でボックスを変換 |
+| YOLO26、YOLOv8 (DFL) のポーズ | Letterbox（フレーム全体または ROI）または Crop（フレーム全体のみ）。Stretch は非対応：ボックスとキーポイント |
+| YOLO26、YOLOv5、v7、v8、v9、v10 のセグメンテーション | Letterbox（フレーム全体または ROI）または Crop（フレーム全体のみ）。Stretch は非対応：ボックスのみ |
+| SSD（91 クラスの SSD-Mobile-300-v1、SSDlite-Mobile-320-v1 を含む） | ROI を選択してから `ResizeMode::Stretch` のみを使用します。Crop と Letterbox は非対応です。 |
+| YOLOX セグメンテーションとポーズの組み合わせ | ボックスとキーポイント |
+| [回転ボックス](#yolo26-oriented-boxes) | 両軸で共通のスケールを使用し、整数ピクセルへの丸めを許容。画像の範囲内にクリップしません |
+| RCNN 提案、Segment Anything | 画像全体のみ |
+
+YOLO マスクはモデルのグリッド上に残ります。重ね合わせるには、まずグリッドのセルをモデルキャンバスに対応付けます。次に、そのフレームのモデル座標から元画像座標へのアフィン変換を適用します。グリッドのインデックスに直接適用しないでください。[YOLO マスクを重ね合わせる](#overlay-yolo-masks)を参照してください。
+
+寸法だけの場合はフレーム全体を表し、プロファイルが許可する場合はフレーム全体の対応付けを使います。Crop と回転ボックスにはアフィン変換が必要です。ポーズ、セグメンテーション、91 クラスのマルチクラス SSD では、このリリースと一緒にインストールされるカーネルパッケージが変換を適用します。変換に対応していないカーネルでも、BoxDecode は中央に配置したフレーム全体（例：通常の `Preproc` の出力）をデコードします。ROI、Crop、中央以外のパディング、およびフレーム全体の対応付けで表せないその他のフレームは、ずれた結果を返す代わりに拒否します。同じリリースのパッケージをまとめてインストールしてください。

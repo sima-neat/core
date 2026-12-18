@@ -132,7 +132,7 @@ if n:
 
 ## 信箱式放置位置 {#letterbox-placement}
 
-[YOLO 偵測設定檔](#crop-coordinate-mapping)、已解碼的 YOLO、EfficientDet 與 CenterNet 支援未置中的信箱式調整，例如 `LetterboxPlacement::TopLeft`（請參閱 [Preproc 調整大小](/reference/nodes/preproc#resize-and-aspect-ratio)）。它們透過每個影格的模型至原始影像仿射轉換來映射邊界框。預處理仿射轉換描述的是像素的來源位置，並不會讓不支援的調整大小方式變為有效。要直接調整整個影格的大小時，`Detr`、`DetrFocal` 與 SSD 請使用 Stretch，而不是任何一種 Letterbox 放置方式。使用 Letterbox 時，YOLO 姿態與分割設定檔及 RCNN 提案需要置中放置。若在設定解碼器時發現未置中的放置方式，Core 會拒絕並指出設定檔名稱；請參閱[裁切座標映射](#crop-coordinate-mapping)。Segment Anything 有自己的要求；請參閱 [Segment Anything 規則](#segment-anything-rules)。
+若信箱式調整未置中，例如 `LetterboxPlacement::TopLeft`（請參閱 [Preproc 調整大小](/reference/nodes/preproc#resize-and-aspect-ratio)），解碼器需要每個影格從模型座標到原始影像座標的仿射轉換。YOLO 偵測、已解碼的 YOLO、EfficientDet、CenterNet 及[下列 YOLO 姿態與分割設定檔](#crop-coordinate-mapping)均支援此轉換。DETR、DetrFocal 和 SSD 請勿使用 Letterbox：它們的核心只解碼 Stretch 幾何，而即使有仿射轉換，BoxDecode 仍會將 Letterbox 以信箱式調整傳給核心。Crop 則不同：BoxDecode 僅透過影格的仿射轉換對應 Crop，並將設定檔本身的幾何傳給核心，因此 DETR 和 DetrFocal 接受 Crop。SSD 需要 `ResizeMode::Stretch`。RCNN 提案需要置中的信箱式調整：若在設定解碼器時發現未置中的放置方式，Core 會拒絕並指出設定檔名稱。另請參閱 [Segment Anything 規則](#segment-anything-rules)。
 
 ## 傳統 DETR {#classic-detr}
 
@@ -651,16 +651,22 @@ Core 保留這些逐埠資訊供 Kernels 准入使用，而不會將第一個輸
 
 ## 裁切座標映射 {#crop-coordinate-mapping}
 
-模型管理的 Crop 將實際的影像反向轉換提供給支援的偵測設定檔，包括傳統 DETR、DetrFocal 與一般 YOLO 偵測。DETR 會使用該設定檔的 Stretch 數值備援以及此轉換；Crop 不會使 Letterbox 受到支援。選取與 NMS 在模型座標中進行，再將保留的邊界框映射並裁切至原始影像。缺少轉換中繼資料或資料互相衝突時會明確失敗。
+若要選取感興趣區域 (ROI)，每次呼叫 BoxDecode 時請只傳入一個有效的 ROI。若使用 ROI 清單，請將容量設為 1。Preproc 會對完整來源影像套用 Crop，不能同時指定 ROI。請將目前影格的 Preproc 中繼資料與模型輸出一起保留。原始尺寸可留空，或設為完整來源影格的尺寸，而非 ROI 的尺寸。對於 ROI，Preproc 會發布從模型座標到未裁切的完整來源影格的仿射轉換。
 
-裁切感興趣區域（ROI）並將其調整至模型畫布的 Preproc，會發布從模型座標到未裁切的完整來源影格的仿射轉換。只發布影像尺寸而沒有仿射轉換的輸入，會保留整個影格的映射。YOLO 姿態與分割設定檔、SSD-Mobile-300-v1、SSDlite-Mobile-320-v1 與 RCNN 提案會以整個影格映射邊界框。請預處理整個影格。SSD 請使用 Stretch；YOLO 姿態、YOLO 分割與 RCNN 提案請讓 Letterbox 保持置中。Core 會拒絕 ROI 影格與 Crop 調整大小並指出設定檔名稱，也會拒絕在設定解碼器時發現的未置中信箱式調整。
+篩選是在模型座標中進行的，使用 NMS 時也一樣。解碼器會將選取的邊界框與姿態關鍵點對應至來源影像的像素座標，並依影像邊界裁切與座標軸平行的邊界框及關鍵點。若 Crop 所需的轉換遺失或相互衝突，則會發生錯誤。
 
-每次 BoxDecode 呼叫請傳入一個 ROI。ROI 清單緩衝區請使用容量 1。
+對於姿態、分割和 91 類別 SSD，只有在中繼資料能證實時才會使用恆等仿射轉換：所選 ROI（若無則為整張影像）以未縮放方式位於模型畫布上的相同位置，且使用 Crop 時畫布即為該來源。否則會忽略此恆等轉換。此時置中放置的完整影格會使用整張影格對應，其他影格則會被拒絕。因此，部分真實的恆等轉換也會被拒絕。例如，將 641×640 的來源以 Crop 裁切為 640×640 時縮放比例仍為 1，但畫布比來源窄一欄，中繼資料無法證實這一點。這類來源請使用 Letterbox。
 
-| 設定檔 | 在設定檔的調整大小規則內的單一 ROI 或 Crop |
+| 設定檔 | 對應至來源影像的像素座標 |
 | --- | --- |
-| YOLO26、YOLOv5、YOLOv6、YOLOv7、YOLOv8（也包括 YOLO11 模型）、YOLOv9、YOLOv10、YOLOX、已解碼的 YOLO、EfficientDet、CenterNet、DETR、DetrFocal、SSD（僅限使用 Stretch 的 ROI，不支援 Crop；不含 SSD-Mobile-300-v1 與 SSDlite-Mobile-320-v1） | 以來源影格像素表示的邊界框 |
-| YOLOX 分割與姿態 | 以來源影格像素表示的邊界框與關鍵點；遮罩維持模型網格 |
-| 旋轉框 | 以來源影格像素表示的邊界框；兩軸須共用[一個縮放係數](#yolo26-oriented-boxes)，但接受縮放時取整為整數像素所造成的差異 |
-| YOLOv8 與 YOLO26 姿態；YOLOv5、YOLOv7、YOLOv8、YOLOv9、YOLOv10 與 YOLO26 分割；91 類別的 SSD-Mobile-300-v1 與 SSDlite-Mobile-320-v1；RCNN 提案 | 失敗並指出設定檔名稱；請預處理整個影格 |
-| Segment Anything | 整張影像只調整大小一次 |
+| YOLO 偵測（含 YOLOX）、已解碼的 YOLO、EfficientDet、CenterNet、DETR、DetrFocal | 邊界框會套用該影格的仿射轉換，使用 Crop 時亦然。 |
+| YOLO26 和 YOLOv8 (DFL) 姿態 | Letterbox（完整影格或 ROI）或 Crop（僅限完整影格），不支援 Stretch：邊界框與關鍵點 |
+| YOLO26、YOLOv5、v7、v8、v9 和 v10 分割 | Letterbox（完整影格或 ROI）或 Crop（僅限完整影格），不支援 Stretch：僅邊界框 |
+| SSD，含 91 類別的 SSD-Mobile-300-v1 和 SSDlite-Mobile-320-v1 | 選取 ROI 後只能使用 `ResizeMode::Stretch`。不支援 Crop 和 Letterbox。 |
+| YOLOX 分割與姿態組合 | 邊界框與關鍵點 |
+| [旋轉邊界框](#yolo26-oriented-boxes) | 兩軸使用相同比例，允許取整至整數像素，不依影像邊界裁切 |
+| RCNN 候選區域、Segment Anything | 僅限完整影像 |
+
+YOLO 遮罩保留在模型網格上。若要疊加遮罩，請先將網格單元格對應至模型畫布，再套用該影格從模型座標到原始影像座標的仿射轉換。請勿直接對網格索引套用此轉換。請參閱[疊加 YOLO 遮罩](#overlay-yolo-masks)。
+
+僅提供尺寸時，表示使用完整影格；在設定檔允許時會使用整張影格對應，Crop 與旋轉邊界框則需要仿射轉換。對於姿態、分割和 91 類別多類別 SSD，隨此版本安裝的核心套件會套用轉換。使用不支援轉換的核心時，BoxDecode 仍會解碼置中放置的完整影格，例如來自一般 `Preproc` 的輸出。對於 ROI、Crop、未置中的填充，以及整張影格對應無法描述的其他影格，BoxDecode 會拒絕處理，而不會傳回偏移的結果。請一併安裝同一版本的套件。
