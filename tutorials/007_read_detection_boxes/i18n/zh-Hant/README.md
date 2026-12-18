@@ -25,9 +25,9 @@
 
 此 YOLO 模型預期 `[0,1]` 範圍的 RGB 值，因此範例設定 `normalize.enable = On`。
 
-**C++：** `decode_type` 採用 `BoxDecodeType::YoloV8` 列舉。閾值/NMS/`top_k` 值稍後通過 `stages::BoxDecodeOptions` 傳遞，而不是通過 `Model::Options`。
+**C++:** `decode_type` 採用 `BoxDecodeType::YoloV8` 列舉。閾值/NMS/`top_k` 值稍後通過 `stages::BoxDecodeOptions` 傳遞，而不是通過 `Model::Options`。
 
-**Python：** `decode_type` 採用 `pyneat.BoxDecodeType.YoloV8` 列舉，並且 `score_threshold`、`nms_iou_threshold` 和 `top_k` 直接設定在 `ModelOptions` 上。（`score_threshold` 和 C++ 中的 `detection_threshold` 名稱相同，控制相同的內容——請參閱「實務參考」中的命名說明。）
+**Python:** `decode_type` 採用 `pyneat.BoxDecodeType.YoloV8` 列舉，並且 `score_threshold`、`nms_iou_threshold` 和 `top_k` 直接設定在 `ModelOptions` 上。（`score_threshold` 和 C++ 的 `detection_threshold` 名稱不同，但設定的是同一個偵測分數閾值。請參閱「實務參考」中的命名說明。）
 
 ### 建置模型 {#step-load-model}
 
@@ -37,21 +37,21 @@
 
 此時，一個幀將通過預處理、MLA 推理和框解碼器，以產生檢測輸出。
 
-**C++：**路徑以分階段的方式明確定義：`stages::Preproc` 產生輸入張量，`stages::Infer` 執行模型，以及一個 `stages::BoxDecodeOptions`（包含 `detection_threshold = 0.55`、`nms_iou_threshold = 0.5`、`top_k = 100`）設定了解碼，然後執行。
+**C++:**路徑以分階段的方式明確定義：`stages::Preproc` 產生輸入張量，`stages::Infer` 執行模型，以及一個 `stages::BoxDecodeOptions`（包含 `detection_threshold = 0.55`、`nms_iou_threshold = 0.5`、`top_k = 100`）設定了解碼，然後執行。
 
-**Python：**`model.run([tensor])` 在單次呼叫中執行整個已設定的路徑，並傳回一個 `TensorList`。當 BoxDecode 連接到模型路徑時，第一個張量是封裝後的 `BBOX` 輸出。
+**Python:**`model.run([tensor])` 在單次呼叫中執行整個已設定的路徑，並傳回一個 `TensorList`。當 BoxDecode 連接到模型路徑時，第一個張量是封裝後的 `BBOX` 輸出。
 
 ### 讀取框 {#step-read-boxes}
 
 最後，將解碼輸出轉換為您可以使用的內容。
 
-**C++：**`stages::BoxDecodeResults(...)` 傳回一個 `BoxDecodeResultList`；前一個結果的 `boxes` 向量已經解析為 `{x1, y1, x2, y2, score, class_id}`，並限制到來源像素，因此 `decoded.boxes.size()` 是檢測計數。
+**C++:**`stages::BoxDecodeResults(...)` 傳回一個 `BoxDecodeResultList`；前一個結果的 `boxes` 向量已經解析為 `{x1, y1, x2, y2, score, class_id}`，並限制到來源像素，因此 `decoded.boxes.size()` 是檢測計數。
 
-**Python：**結果是一個單一的 `BBOX` `uint8` 張量，位於 `outputs[0]` 中。前四個小端字節是檢測計數（`struct.unpack_from("<I", buf, 0)`）；完整的記錄佈局在「實際操作」中記錄。如果執行階段未將 BoxDecode 連接到 `model.run`，則傳回的 `TensorList` 包含原始的特徵圖標頭。
+**Python:**如果 `model.run` 的路由包含 BoxDecode，`outputs[0]` 就是 `BBOX` 張量，資料型別為 `UInt8`。從前四個位元組以小端序讀取偵測數量。如果路由不含 BoxDecode，傳回的 `TensorList` 就會包含原始特徵圖輸出。
 
 ## In Practice
 
-`SimaBoxDecode` 輸出一個帶有標籤 `BBOX` 的單一輸出張量。該張量攜帶一個封裝的字節緩衝區，執行階段解析器將其解釋為浮點檢測。理解這兩個層級的協定（線路緩衝區與解析後的 `Box` 記錄）是從 Python 或 C++ 讀取輸出的關鍵。
+對於一般的 YOLOv8 邊界框偵測，`SimaBoxDecode` 會輸出單一 `BBOX` 張量。執行階段的解析器會將其中的封裝位元組讀成 `Box` 記錄。
 
 ### BBOX 張量
 
@@ -61,9 +61,9 @@
 | --- | --- |
 | `semantic.detection.format` | `"BBOX"` |
 | `dtype` | `UInt8` |
-| `shape` | rank-1：`[N_bytes]`，其中 `N_bytes` 是模型封存檔封裝的緩衝區容量（例如，標準 YOLOv8 封裝中的 `[20160]`） |
+| `shape` | 一維：`[N_bytes]`，其中 `N_bytes = 4 + 24 * K`，`K` 是實際可容納的邊界框數量 |
 
-張量形狀是一個**字節計數**，而不是檢測計數。封裝的字節包含一個小標頭和一個連續的固定大小框記錄陣列。`N_bytes` 由模型封存檔的 `buffers.input[0].size` 欄位確定（位於框解碼階段的設定 JSON 中），並且限制了解碼器在單個幀中可以輸出的最大檢測數量（有關執行階段維度如何與封裝值交互，請參閱下面的「覆寫協定」）。
+張量形狀表示的是**位元組數**，不是偵測數量。前四個位元組保留給計數欄位，其後保留 `K` 筆邊界框記錄的空間，每筆 24 個位元組。請讀取標頭中的計數，確認這個影格有幾筆有效記錄。這個容量公式只適用於此處的一般 YOLOv8 `BBOX` 格式，不適用於其他解碼格式。
 
 ### 封裝的線路格式
 
@@ -114,52 +114,56 @@ struct Box {
 
 ### 實際範例
 
-使用教學的執行階段設定（`top_k = 100`）以及預設的 YOLOv8 模型套件`buffers.input[0].size = 20160` 在「boxdecode config」中，單一解碼後的影格會產生：
+使用本教學的 YOLOv8s 模型封存檔並設定 `top_k = 100` 時，緩衝區可容納 100 個邊界框。若要在 Python 中檢查緩衝區，先取 `first = outputs[0]`。`first.semantic.detection.format` 是 `"BBOX"`，`first.dtype` 是 `UInt8`，`first.shape` 是 `[2404]`。教學程式會印出偵測數量，不會印出張量形狀。
 
-- `out.kind == SampleKind.Tensor`
-- `out.payload_tag == "BBOX"`
-- `out.tensor.dtype == UInt8`, `out.tensor.shape == [20160]`
-- 位元組 `[0:4]` 給 `N` 以小端格式； `0 <= N <= 100` 因為
-  `top_k = 100`。 `N` 的 `0` 表示「此影格中沒有超過閾值的檢測結果」——迴圈執行零次，不產生任何輸出。
-- 位元組 `[4 : 4 + 24 * N]` 保留有效的檢測結果；之後的所有內容
-  偏移量為零/填充，必須忽略。
-
-在 Python 中讀取一個框，這是一個 `struct.unpack_from`:
+確認格式為 `BBOX` 後，在 NumPy 檢視上呼叫 `struct.unpack_from`。只讀取位元組範圍 `[4 : 4 + 24 * N]` 內的前 `N` 筆記錄；此範例中 `0 <= N <= 100`。計數為零表示這個影格沒有偵測結果。忽略最後一筆有效記錄之後的所有位元組。
 
 ```python
 import struct
-payload = out.tensor.copy_payload_bytes()
+
+first = outputs[0]
+payload = first.to_numpy(copy=False)
+if payload.nbytes < 4:
+    raise RuntimeError(f"BBOX output has {payload.nbytes} bytes; expected a 4-byte count")
 count = struct.unpack_from("<I", payload, 0)[0]
+if 4 + 24 * count > payload.nbytes:
+    raise RuntimeError(f"BBOX count {count} exceeds the {payload.nbytes}-byte output")
 for i in range(count):
     x, y, w, h, score, cls = struct.unpack_from("<iiiifi", payload, 4 + 24 * i)
     # (x, y, w, h) in source pixels; x2 = x + w, y2 = y + h
 ```
 
-在 C++ 中，`stages::BoxDecode` 輔助函式會傳回一個 `BoxDecodeResult`，它已經為您完成了這個解包操作：`result.boxes[i]` 是一個 `Box`，其中 `(x1, y1, x2, y2)` 已經從 `(x, y, x+w, y+h)` 取得，並且已限制在圖像範圍內。
+在 C++ 中，`stages::BoxDecodeResults` 會傳回 `BoxDecodeResultList`。教學程式會確認清單不為空，再讀取第一筆結果。結果中每個已解析的 `Box` 的 `(x1, y1, x2, y2)` 都取自 `(x, y, x+w, y+h)`，且座標會限制在影像範圍內。
 
-### 覆寫合約：執行階段尺寸與封裝模型封存檔的預設值
+### 模型繫結解碼的覆寫規則
 
-`SimaBoxDecode` 是從一個經過訓練的模型封存檔建構而成，該模型封存檔包含 `decode_type`、`detection_threshold`、`nms_iou_threshold`、`top_k`、`original_width` 和 `original_height` 的封裝預設值。 公開建構函式為：
+在 C++ 中，建立模型時請先設定 `Model::Options::decode_type`，再將相符的
+`stages::BoxDecodeOptions` 傳給 `stages::BoxDecodeResults`。這些選項只設定當次呼叫，
+不會變更模型的路由。教學範例的設定如下：
 
 ```cpp
-SimaBoxDecode(const Model& model,
-              const std::string& decode_type = "",
-              int original_width = 0, int original_height = 0,
-              double detection_threshold = 0.0,
-              double nms_iou_threshold = 0.0,
-              int top_k = 0);
+simaai::neat::stages::BoxDecodeOptions box(simaai::neat::BoxDecodeType::YoloV8);
+box.detection_threshold = 0.55;
+box.nms_iou_threshold = 0.5;
+box.top_k = 100;
 ```
 
-以及其 Python 版本 `pyneat.nodes.sima_box_decode(model, ...)`，每個欄位都使用一個簡單的「正值覆寫，零/空值保留」規則。
+Python 教學程式在建立模型前，會先在 `ModelOptions` 設定 `decode_type`、`score_threshold`、
+`nms_iou_threshold` 和 `top_k`。
 
-> **命名注意事項。** `detection_threshold` 是 `SimaBoxDecode` 建構函式使用的名稱。`ModelOptions.score_threshold`（用於 Python 教程中）會傳遞到同一個參數。這兩個名稱指的是相同的底層控制項。
+> **命名說明。** C++ 階段選項中的 `detection_threshold` 與 Python 教學中的
+> `ModelOptions.score_threshold` 都用來設定偵測分數閾值。
+
+兩個範例都從預處理中繼資料讀取來源尺寸。下表的尺寸引數適用於直接建立繫結模型的節點，
+例如 C++ 的 `nodes::SimaBoxDecode(...)` 或 Python 的 `pyneat.nodes.sima_box_decode(model, ...)`，
+並不是階段選項。解碼器與模型繫結時，正值的閾值和上限會覆寫模型已解析的設定值；零則保留該值。
+下表假設模型使用封存檔中的數值預設設定。
 
 | 執行階段參數 | 傳遞的值 | 行為 |
 |---|---|---|
-| `decode_type` | `""`（空） | 保留模型封存檔 / 模型路徑推論 |
-| `decode_type` | 非空字串 | 覆寫此執行次數的模型封存檔值 |
-| `original_width` / `original_height` | `0` | 從預處理中繼資料取得來源尺寸 |
-| `original_width` / `original_height` | 正整數 | 覆寫有效設定中的 `original_width` / `original_height` |
+| `decode_type` | 明確指定 `BoxDecodeType` 列舉值 | 選擇與已設定模型相容的解碼類型 |
+| `original_width` / `original_height` | 兩者都是 `0` | 從預處理中繼資料取得來源尺寸 |
+| `original_width` / `original_height` | 兩者都是正整數 | 為直接建立的節點設定原始影格的寬度和高度 |
 | `detection_threshold` | `0.0` | 保留模型封存檔封裝的閾值 |
 | `detection_threshold` | `> 0.0` | 覆寫 |
 | `nms_iou_threshold` | `0.0` | 保留模型封存檔封裝的 NMS IoU |
@@ -167,67 +171,24 @@ SimaBoxDecode(const Model& model,
 | `top_k` | `0` | 保留模型封存檔封裝的 top-K |
 | `top_k` | `> 0` | 覆寫 |
 
-該規則嚴格適用於每個欄位：
-
-- **Python 路徑** — 教程覆寫了 `decode_type`、`detection_threshold`、`nms_iou_threshold` 和 `top_k`，並將 `original_width` / `original_height` 保持為 `0`。
-- **C++ 路徑** — `read_detection_boxes.cpp` 傳遞了 `0.55f, 0.5f, 100`（因此 `detection_threshold`、`nms_iou_threshold` 和 `top_k` 均被覆寫），並將 `original_width` / `original_height` 保持為 `0`。
-
 實際影響：
 
-- 將 `original_width` 和 `original_height` 保持為 `0`。解碼器便會從預處理中繼資料讀取每一幀的尺寸，因此無論幀尺寸為何，坐標都會定位在原始像素中。若設定為正值，則無論幀尺寸為何，每個框都會改為映射到該固定的座標空間。
 - 將 `detection_threshold` 和 `nms_iou_threshold` 保持在 `0.0` 是獲得模型封存檔驗證的預設值的最安全方法；只有在您有意重新調整時才覆寫。
 - 明智地使用較低的 `detection_threshold`。 閾值越低，通過閾值處理的候選框越多，NMS 的成本隨著存活框的數量呈平方增長——因此，非常低的閾值會顯著增加後處理計算量和延遲。 僅將其降低到您需要檢測到弱檢測的程度；將其與 `top_k` 搭配使用，以限制最壞情況。
 
-### 解碼類型和張量合約
+### 解碼類型
 
-`BoxDecodeType` 是一種類型化的 API（`simaai::neat::BoxDecodeType` / `neat.BoxDecodeType`），並且在解碼階段應始終明確設定。以下執行階段合約來自 `internals/gst_plugins/neatobjectdecode/gstneatboxdecode.cpp`（`infer_num_classes`、`infer_yolo_decoupled_classes`、`infer_yolo_packed_classes`、`compute_required_output_size`）。
-
-核心張量合約規則：
-- 除了 `yolov5` 偵測以外的 YOLO 系列解碼類型（`yolo`、`yolov5-seg`、`yolov7*`、`yolov8*`、`yolov9*`、`yolov10*`）：
-  - 分離式標頭：類別標頭的深度必須可重複，且為 `> 4`。
-  - 封裝式標頭：每個標頭的深度都必須滿足 `depth = 3 * (num_classes + 5)`，並且在所有標頭中保持一致。
-- `yolov5` 偵測：必須正好有三個尚未解碼的 P3/P4/P5 封裝式標頭，幾何 stride 為 8/16/32，深度為 `3 * (num_classes + 5)`。
-- `yolo26`：具有 4 個通道的原始 l/t/r/b 邊界框張量和可重複的類別標頭深度的分離式分組標頭，深度為 `> 4`。
-- `detr`：類別通道是從所有標頭中的最大深度推斷得出，並且必須為 `> 4`。
-- 其他非 YOLO 解碼類型（`effdet`、`rcnn-stage1`、`centernet`）：回退類別推斷使用最大深度，並且需要 `> 4`。
-- 分段解碼標記（`*-seg`）可在 v2 中啟用類似分段的輸出大小調整（為每個檢測添加遮罩有效載荷）。
-
-| API 列舉 | 後端權杖 | 預期合約 |
-| --- | --- | --- |
-| `BoxDecodeType::Yolo` | `yolo` | YOLO 解耦或打包的深度卷積 |
-| `BoxDecodeType::YoloV5` | `yolov5` | 三個尚未解碼的 P3/P4/P5 封裝式標頭 |
-| `BoxDecodeType::YoloV5Seg` | `yolov5-seg` | YOLO 深度卷積 + 分割路徑 |
-| `BoxDecodeType::YoloV7` | `yolov7` | YOLO 解耦或打包的深度卷積 |
-| `BoxDecodeType::YoloV7Seg` | `yolov7-seg` | YOLO 深度卷積 + 分割路徑 |
-| `BoxDecodeType::YoloV8` | `yolov8` | YOLO 解耦或打包的深度卷積 |
-| `BoxDecodeType::YoloV8Seg` | `yolov8-seg` | YOLO 深度卷積 + 分割路徑 |
-| `BoxDecodeType::YoloV8Pose` | `yolov8-pose` | YOLO 解耦或打包的深度卷積 |
-| `BoxDecodeType::YoloV9` | `yolov9` | YOLO 解耦或打包的深度卷積 |
-| `BoxDecodeType::YoloV9Seg` | `yolov9-seg` | YOLO 深度卷積 + 分割路徑 |
-| `BoxDecodeType::YoloV10` | `yolov10` | YOLO 解耦或打包的深度卷積 |
-| `BoxDecodeType::YoloV10Seg` | `yolov10-seg` | YOLO 深度卷積 + 分割路徑 |
-| `BoxDecodeType::YoloV26` | `yolo26` | YOLO26 分組的原始長寬高/上下左右邊界框預測結果 + 類別分數預測結果 |
-| `BoxDecodeType::Detr` | `detr` | `num_classes = max(depth)` （必須是 `> 4`) |
-| `BoxDecodeType::EffDet` | `effdet` | 備援最大深度推論`> 4`) |
-| `BoxDecodeType::RcnnStage1` | `rcnn-stage1` | 備援最大深度推論`> 4`) |
-| `BoxDecodeType::Centernet` | `centernet` | 備援最大深度推論`> 4`) |
+請一律明確設定 `BoxDecodeType`，並選擇與模型輸出頭相符的類型。各類型及其預期的張量列於 [BoxDecode 解碼類型](/reference/boxdecode_decode_types)。
 
 快速失敗機制：
 - `stages::BoxDecodeOptions` 需要以解碼類型明確建構。
-- `stages::BoxDecode(...)` 和 `nodes::SimaBoxDecode(...)` 遇到 `BoxDecodeType::Unspecified` 時會快速失敗。
+- `stages::BoxDecode(...)` 不接受 `BoxDecodeType::Unspecified`。
 
-明確設定解碼類型：
-
-```cpp
-simaai::neat::stages::BoxDecodeOptions opt(simaai::neat::BoxDecodeType::YoloV8);
-opt.detection_threshold = 0.25;
-opt.nms_iou_threshold = 0.5;
-opt.top_k = 100;
-```
+在 Python 中，請在模型選項中選擇解碼類型：
 
 ```python
-opt = neat.ModelOptions()
-opt.decode_type = neat.BoxDecodeType.YoloV8
+opt = pyneat.ModelOptions()
+opt.decode_type = pyneat.BoxDecodeType.YoloV8
 ```
 
 ## Run
@@ -253,14 +214,16 @@ python3 share/sima-neat/tutorials/007_read_detection_boxes/read_detection_boxes.
   --model /tmp/yolo_v8s.tar.gz --image /path/to/frame.jpg
 ```
 
-預期輸出（方塊數量取決於框架；合成框架會產生零個方塊）：
+C++ 輸出範例（邊界框數量取決於輸入影格）：
 
 ```text
 boxes=0
 [OK] 007_read_detection_boxes
 ```
 
-（Python 建構會輸出 `detections=...`，或者在執行階段如果沒有將 BoxDecode 連接到 `model.run`，則輸出 `raw_output_heads=...`。）若要將本章的 C++ 原始碼整合到您自己的專案中，並使用自訂的 `CMakeLists.txt`（無需額外的資料夾），請參閱登陸頁面上的 [如何執行教學](/tutorials#compile-a-copy-yourself)。
+Python 會印出 `detections=...`；如果路由不含 BoxDecode，則會印出 `raw_output_heads=...`。兩種版本都不會印出封裝張量的形狀。
+
+若要將本章的 C++ 原始碼整合到您自己的專案中，並使用自訂的 `CMakeLists.txt`（無需額外的資料夾），請參閱登陸頁面上的 [如何執行教學](/tutorials#compile-a-copy-yourself)。
 
 ## 原始程式碼檔案
 - C++：`tutorials/007_read_detection_boxes/read_detection_boxes.cpp`

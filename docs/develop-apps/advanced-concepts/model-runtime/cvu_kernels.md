@@ -29,6 +29,16 @@ Bridge FP32 / BF16 / INT8 across the MLA boundary:
 - **Cast** — FP32 ↔ BF16 (no scale / zero-point).
 - **Tess** / **Detess** — layout shuffle into / out of MLA tile geometry. Same bytes, different order.
 
+### Model-bound dequantization {#model-bound-dequantization}
+
+`DequantOptions(model)` uses the compiled parameters when the model route includes an unfused `Dequant` stage. The FP32 result is `(input - q_zp) / q_scale`. The multiplier must be finite and positive in FP32, and its reciprocal must also be finite in FP32. The zero point must be in `[-128, 127]`.
+
+In C++, use `q_scale` or `q_zp` to set one value for every output, or `q_scale_by_output` and `q_zp_by_output` to set values by name. Conflicting edits to the scalar and a named value for the same parameter are rejected. In Python, assign a number or a dictionary to `q_scale` or `q_zp`; when a field returns a mapping, you can edit it in place. Assigning a number or a dictionary checks each value, and one that does not convert raises `NeatError` with `misconfig.option_out_of_range`; an entry set in place or with `update` that does not convert raises Python's own `TypeError`.
+
+Use the published `tensor.route.name` as the key, not its position or the graph endpoint name. With no scalar override, names you omit keep their compiled values. Scale and zero point are independent: erase a named entry or clear a C++ scalar with `std::nullopt`, or assign `None` to the Python field to restore the model values for that parameter; the field then reads `None`. The override affects only the `Dequant` node you create; it does not change the model.
+
+Place the node after the model's inference: directly after `model.inference()`, after pass-through nodes such as a queue, or with options from another `Model` loaded from the same archive. A graph that feeds INT8 tensors from its input to a model-bound node is refused when it is built; for those tensors, use `DequantOptions()` with `q_scale` and `q_zp`.
+
 ### Fused kernels
 
 Combinations the planner picks when a model's contract demands the boundary kernels but doesn't include them in the MLA stage:

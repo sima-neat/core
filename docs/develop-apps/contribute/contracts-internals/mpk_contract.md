@@ -32,26 +32,42 @@ Archive requirements:
 
 ## Allowed Layout
 
-Only regular files are accepted for extraction. Directory entries are allowed but ignored.
+Only regular files are extracted. Directory entries are allowed but ignored. Link entries and
+other entry types are rejected (see below).
 
-Allowed extracted file classes:
+Extracted file classes:
 
 - JSON config files (`*.json`) -> extracted under `etc/`
+- YAML files (`*.yaml`, `*.yml`) -> extracted under `etc/`
 - Shared objects (`*.so`) -> extracted under `lib/`
 - ELF binaries (`*.elf`) -> extracted under `share/`
+
+Each file is extracted under its file name only; the directories of its archive path are dropped.
+When two entries get the same destination, the later one overwrites the earlier one with only a
+warning, unless `reject_destination_collisions` is set (default `false`).
+
+Other regular files: `ModelArchiveLoaderOptions::reject_unsupported_file_types` (default `true`)
+rejects them as `schema_error`. `Model` sets it to `false`, so `Model` skips them without
+extracting them.
 
 Required package content:
 
 - The MPK inference contract (`mpk.json` or `*_mpk.json`)
-- Loader-side stage/config JSON needed by the runtime
 - At least one model binary artifact (`*.elf` or `*.so`)
+
+Other JSON, for example `pipeline_sequence.json` or `metadata.json`, is optional and is not
+validated when the archive is loaded.
 
 ## MPK Manifest Loading
 
 Model loading, prepared-runtime builds, and the PCIe host read `mpk.json` through
 `MpkDecoder::load`. It reads the manifest once, builds the semantic `MpkContract` from those bytes,
-and resolves each stage executable inside the package: MLA executables from `share/`, `lib/`,
-then the package root; A65 modules from `lib/`, the package root, then `share/`. Execution
+and resolves each stage executable. An absolute name is used unchanged. A relative name is tried
+under `share/`, `lib/`, then the package root for MLA executables, and under `lib/`, the package
+root, then `share/` for A65 modules; then as given, relative to the working directory. The first
+existing file wins. A relative name may contain `..`, so executables are not confined to the
+package. `ModelPack` likewise prefixes `simaai__params.model_path` with `<package>/share/` and
+`model_info.path` with `<package>/lib/` without a check. Execution
 admission and the PCIe host decode the same bytes with the executables' ELF and GraphExecutor
 evidence, so the plan and the contract come from the same bytes.
 
@@ -62,12 +78,12 @@ Extraction must be fail-closed.
 Rejected path forms:
 
 - Absolute paths (for example `/etc/passwd`)
-- Traversal segments (`..`)
+- Path components equal to `..` (a name such as `v1..2.json` is allowed)
 - Windows drive prefixes (`C:`)
 - Mixed separator traversal forms (`..\\`, `..//`)
 - Invalid UTF-8 path bytes
-- Unicode slash/backslash confusables (for example `U+FF0F`, `U+2215`, `U+FF3C`)
-- Unicode dot confusables used in traversal-like paths (for example `U+FF0E`, `U+2024`, `U+FE52`)
+- Any of these six Unicode characters anywhere in the path: `U+FF0F`, `U+2215`, `U+FF3C`, `U+FF0E`, `U+2024`, `U+FE52`. Other look-alikes, for
+  example `U+2044`, are not rejected.
 
 Rejected entry types:
 
@@ -85,38 +101,36 @@ Extraction behavior:
 - Duplicate normalized tar paths are rejected as `invalid_archive`.
 - Tar header/checksum corruption is rejected as `invalid_archive`.
 
-## JSON and Sequence Validation
+## JSON Validation
 
-`pipeline_sequence.json` must satisfy:
+Only MPK manifests (`mpk.json` and `*_mpk.json`) are parsed when the archive is validated:
 
-- JSON object with non-empty `pipelines` array.
-- First pipeline object must contain non-empty `sequence` array.
-- Each stage entry must include:
-  - `sequence_id` (integer)
-  - `name` (non-empty string)
-  - `pluginId` (non-empty string)
-  - `configPath` (non-empty string)
-  - `processor` (non-empty string)
-  - `kernel` (non-empty string)
-- Duplicate stage names are rejected.
-- Duplicate JSON keys are rejected.
+- Invalid JSON is rejected.
+- Duplicate JSON keys at any depth are rejected.
 - JSON nesting deeper than loader `max_json_depth` is rejected.
-- Unsupported `kernel` values are rejected.
-- Stage dependencies in `input` must only reference:
-  - `decoder`, or
-  - earlier stage names after stable ordering.
+
+These failures are `schema_error`. Other JSON entries only count towards
+`max_total_json_bytes`.
 
 ## Error Taxonomy
 
-All model-archive or MPK-contract ingestion failures must map to one of the following classes:
+Every `ModelArchiveLoader` failure (`ModelArchiveError`) maps to one of the following classes:
 
 - `invalid_archive`
 - `path_traversal`
 - `schema_error`
 - `unsupported_version`
 - `size_limit_exceeded`
+- `unsupported_extension`
+- `output_storage_unavailable`
+- `not_found`
 
 Public error messages must include the taxonomy key so tests can assert deterministic classification.
+`Model` reports these loader errors: `not_found` as `io.model_not_found`, `size_limit_exceeded` and
+`output_storage_unavailable` as `io.open`, and every other class as `io.parse`. Failures outside the
+loader, for example when `ModelPack` cannot create the extraction root, are not mapped and can
+reach the caller without a code. The customer-facing
+summary is [What Neat checks in a model archive](/develop-apps/advanced-concepts/mpk_contract#archive-trust).
 
 ## Determinism Requirements
 

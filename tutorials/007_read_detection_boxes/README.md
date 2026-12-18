@@ -47,14 +47,13 @@ Finally, turn the decode output into something you can use.
 
 **C++:** `stages::BoxDecodeResults(...)` returns a `BoxDecodeResultList`; the front result's `boxes` vector is already parsed into `{x1, y1, x2, y2, score, class_id}` clamped to source pixels, so `decoded.boxes.size()` is the detection count.
 
-**Python:** The result is a single `BBOX` `uint8` tensor in `outputs[0]`. The first four little-endian bytes are the detection count (`struct.unpack_from("<I", buf, 0)`); the full record layout is documented in In Practice. If a runtime doesn't wire BoxDecode into `model.run`, the returned `TensorList` contains the raw feature-map heads instead.
+**Python:** When BoxDecode is wired into `model.run`, `outputs[0]` is a `BBOX` tensor with dtype `UInt8`. Read the detection count from its first four little-endian bytes. If the route does not include BoxDecode, the returned `TensorList` contains the raw feature-map heads instead.
 
 ## In Practice
 
-`SimaBoxDecode` emits a single output tensor tagged `BBOX`. The tensor carries a
-packed byte buffer that the runtime parser interprets into floating-point
-detections. Understanding that two-level contract (wire buffer vs. parsed
-`Box` records) is the key to reading the output from either Python or C++.
+For ordinary YOLOv8 box detection, `SimaBoxDecode` emits a single `BBOX`
+tensor. It holds the packed bytes that the runtime parser reads into `Box`
+records.
 
 ### BBOX tensor
 
@@ -64,14 +63,13 @@ The decode stage produces one `BBOX` tensor per input frame with:
 | --- | --- |
 | `semantic.detection.format` | `"BBOX"` |
 | `dtype` | `UInt8` |
-| `shape` | rank-1: `[N_bytes]`, where `N_bytes` is the model archive-packed buffer capacity (for example `[20160]` on the stock YOLOv8 pack) |
+| `shape` | rank-1: `[N_bytes]`, where `N_bytes = 4 + 24 * K` for effective box capacity `K` |
 
-The tensor shape is a **byte count**, not a detection count. The packed bytes
-hold both a small header and a contiguous array of fixed-size box records.
-`N_bytes` is determined by the model archive's `buffers.input[0].size` field (inside
-the boxdecode stage's config JSON) and bounds the maximum number of
-detections the decoder can emit in a single frame (see "Override contract"
-below for how runtime dims interact with packaged values).
+The tensor shape is a **byte count**, not a detection count. It reserves four
+bytes for the count and 24 bytes for each of the `K` possible box records.
+Read the count in the header to find out how many records are valid for this
+frame. This capacity formula applies to the ordinary YOLOv8 `BBOX` format
+shown here, not to other decode formats.
 
 ### Packed wire format
 
@@ -126,64 +124,68 @@ it.
 
 ### Worked example
 
-With the tutorial's runtime configuration (`top_k = 100`) and the stock YOLOv8 pack
-(`buffers.input[0].size = 20160` in the boxdecode config), a single decoded
-frame yields:
+With the tutorial's YOLOv8s archive and `top_k = 100`, the effective capacity is
+100 boxes. To inspect the buffer in Python, take `first = outputs[0]`.
+`first.semantic.detection.format` is `"BBOX"`, `first.dtype` is `UInt8`, and
+`first.shape` is `[2404]`. The tutorial prints the count, not the shape.
 
-- `out.kind == SampleKind.Tensor`
-- `out.payload_tag == "BBOX"`
-- `out.tensor.dtype == UInt8`, `out.tensor.shape == [20160]`
-- Bytes `[0:4]` give `N` in little-endian; `0 <= N <= 100` because
-  `top_k = 100`. An `N` of `0` means "no detections above threshold this
-  frame" — iterate zero times and emit nothing.
-- Bytes `[4 : 4 + 24 * N]` hold the valid detections; everything after that
-  offset is zero/padding and must be ignored.
-
-Reading a box in Python is a `struct.unpack_from`:
+After confirming the format is `BBOX`, use `struct.unpack_from` on the NumPy
+view. Read only the first `N` records, at bytes `[4 : 4 + 24 * N]`, where
+`0 <= N <= 100` for this example. A count of zero means no detections for this
+frame. Ignore all bytes after the last valid record.
 
 ```python
 import struct
-payload = out.tensor.copy_payload_bytes()
+
+first = outputs[0]
+payload = first.to_numpy(copy=False)
+if payload.nbytes < 4:
+    raise RuntimeError(f"BBOX output has {payload.nbytes} bytes; expected a 4-byte count")
 count = struct.unpack_from("<I", payload, 0)[0]
+if 4 + 24 * count > payload.nbytes:
+    raise RuntimeError(f"BBOX count {count} exceeds the {payload.nbytes}-byte output")
 for i in range(count):
     x, y, w, h, score, cls = struct.unpack_from("<iiiifi", payload, 4 + 24 * i)
     # (x, y, w, h) in source pixels; x2 = x + w, y2 = y + h
 ```
 
-In C++ the `stages::BoxDecode` helper returns a `BoxDecodeResult` that has
-already done this unpack for you: `result.boxes[i]` is a `Box` with
-`(x1, y1, x2, y2)` already populated from `(x, y, x+w, y+h)` and clamped to
-the image.
+In C++, `stages::BoxDecodeResults` returns a `BoxDecodeResultList`. The tutorial
+checks that the list is nonempty and reads its front result. Each parsed
+`Box` in that result has `(x1, y1, x2, y2)` populated from `(x, y, x+w, y+h)`
+and clamped to the image.
 
-### Override contract: runtime dims vs. packaged model archive defaults
+### Override contract for model-bound decoding
 
-`SimaBoxDecode` is constructed from a trained model archive that ships with packaged
-defaults for `decode_type`, `detection_threshold`, `nms_iou_threshold`,
-`top_k`, `original_width`, and `original_height`. The public constructor
+In C++, set `Model::Options::decode_type` when constructing the model. Pass
+matching `stages::BoxDecodeOptions` to `stages::BoxDecodeResults`: the options
+configure that call without changing the model's route. The tutorial uses:
 
 ```cpp
-SimaBoxDecode(const Model& model,
-              const std::string& decode_type = "",
-              int original_width = 0, int original_height = 0,
-              double detection_threshold = 0.0,
-              double nms_iou_threshold = 0.0,
-              int top_k = 0);
+simaai::neat::stages::BoxDecodeOptions box(simaai::neat::BoxDecodeType::YoloV8);
+box.detection_threshold = 0.55;
+box.nms_iou_threshold = 0.5;
+box.top_k = 100;
 ```
 
-and its Python twin `pyneat.nodes.sima_box_decode(model, ...)` use a simple
-"positive overrides, zero/empty preserves" rule per field.
+In Python, the tutorial sets `decode_type`, `score_threshold`,
+`nms_iou_threshold`, and `top_k` on `ModelOptions` before constructing the model.
 
-> **Naming note.** `detection_threshold` is the name used by
-> `SimaBoxDecode`'s constructor. `ModelOptions.score_threshold` (used in the
-> Python tutorial) is plumbed into that same argument. The two names refer
-> to the same underlying control.
+> **Naming note.** `detection_threshold` in the C++ stage options and
+> `ModelOptions.score_threshold` in the Python tutorial both set the detection
+> score threshold.
+
+Both tutorial paths read the source dimensions from preprocess metadata. The
+dimension arguments below are for direct model-bound nodes, such as
+`nodes::SimaBoxDecode(...)` in C++ and `pyneat.nodes.sima_box_decode(model, ...)`
+in Python, not for the stage options. For model-bound decoding, positive
+thresholds and caps override the resolved model values; zero keeps them. The
+table assumes the model uses its packaged numeric defaults.
 
 | Runtime argument | Value passed | Behavior |
 | --- | --- | --- |
-| `decode_type` | `""` (empty) | preserve model archive / model-path inference |
-| `decode_type` | non-empty string | override the model archive value for this run |
-| `original_width` / `original_height` | `0` | take the source size from preprocess metadata |
-| `original_width` / `original_height` | positive int | rewrite `original_width` / `original_height` in the effective config |
+| `decode_type` | explicit `BoxDecodeType` enum | select a decode family compatible with the configured model |
+| `original_width` / `original_height` | both `0` | take the source size from preprocess metadata |
+| `original_width` / `original_height` | two positive integers | set the original frame width and height for the direct node |
 | `detection_threshold` | `0.0` | preserve model archive packaged threshold |
 | `detection_threshold` | `> 0.0` | override |
 | `nms_iou_threshold` | `0.0` | preserve model archive packaged NMS IoU |
@@ -191,21 +193,8 @@ and its Python twin `pyneat.nodes.sima_box_decode(model, ...)` use a simple
 | `top_k` | `0` | preserve model archive packaged top-K |
 | `top_k` | `> 0` | override |
 
-The rule is strictly per-field:
-
-- **Python path** — the tutorial overrides `decode_type`,
-  `detection_threshold`, `nms_iou_threshold`, and `top_k`, and leaves
-  `original_width` / `original_height` at `0`.
-- **C++ path** — `read_detection_boxes.cpp` passes `0.55f, 0.5f, 100` (so
-  `detection_threshold`, `nms_iou_threshold`, and `top_k` are overridden)
-  and leaves `original_width` / `original_height` at `0`.
-
 Practical consequences:
 
-- Leave `original_width` and `original_height` at `0`. The decoder then
-  reads each frame's size from preprocess metadata, so coordinates land in
-  source pixels for any frame size. A positive value maps every box into that
-  fixed coordinate space instead, whatever the frame size.
 - Leaving `detection_threshold` and `nms_iou_threshold` at `0.0` is the
   safest way to get the model archive's validated defaults; only override when you are
   deliberately retuning.
@@ -215,58 +204,19 @@ Practical consequences:
   postprocess compute and latency. Lower it only as far as you need to catch
   weak detections; pair it with `top_k` to cap the worst case.
 
-### Decode types and tensor contracts
+### Decode types
 
-`BoxDecodeType` is a typed API (`simaai::neat::BoxDecodeType` / `neat.BoxDecodeType`) and should always be set explicitly for decode stages. The runtime contract below comes from `internals/gst_plugins/neatobjectdecode/gstneatboxdecode.cpp` (`infer_num_classes`, `infer_yolo_decoupled_classes`, `infer_yolo_packed_classes`, `compute_required_output_size`).
-
-Core tensor contract rules:
-- YOLO-family decode types other than `yolov5` detection (`yolo`, `yolov5-seg`,
-  `yolov7*`, `yolov8*`, `yolov9*`, `yolov10*`):
-  - Decoupled heads: class-head depths must be repeatable and `> 4`.
-  - Packed heads: each head depth must satisfy `depth = 3 * (num_classes + 5)` and be consistent across heads.
-- `yolov5` detection: exactly three undecoded packed P3/P4/P5 heads with
-  stride-8/16/32 geometry and depth `3 * (num_classes + 5)`.
-- `yolo26`: decoupled grouped heads with 4-channel raw l/t/r/b bbox tensors and repeatable class-head depths `> 4`.
-- `detr`: class channels are inferred from the maximum depth across heads, and must be `> 4`.
-- Other non-YOLO decode types (`effdet`, `rcnn-stage1`, `centernet`): fallback class inference uses max depth and requires `> 4`.
-- Segmentation decode tokens (`*-seg`) enable segmentation-like output sizing in v2 (adds mask payload per detection).
-
-| API enum | Backend token | Expected contract |
-| --- | --- | --- |
-| `BoxDecodeType::Yolo` | `yolo` | YOLO decoupled or packed depth contract |
-| `BoxDecodeType::YoloV5` | `yolov5` | Three undecoded packed P3/P4/P5 heads |
-| `BoxDecodeType::YoloV5Seg` | `yolov5-seg` | YOLO depth contract + segmentation path |
-| `BoxDecodeType::YoloV7` | `yolov7` | YOLO decoupled or packed depth contract |
-| `BoxDecodeType::YoloV7Seg` | `yolov7-seg` | YOLO depth contract + segmentation path |
-| `BoxDecodeType::YoloV8` | `yolov8` | YOLO decoupled or packed depth contract |
-| `BoxDecodeType::YoloV8Seg` | `yolov8-seg` | YOLO depth contract + segmentation path |
-| `BoxDecodeType::YoloV8Pose` | `yolov8-pose` | YOLO decoupled or packed depth contract |
-| `BoxDecodeType::YoloV9` | `yolov9` | YOLO decoupled or packed depth contract |
-| `BoxDecodeType::YoloV9Seg` | `yolov9-seg` | YOLO depth contract + segmentation path |
-| `BoxDecodeType::YoloV10` | `yolov10` | YOLO decoupled or packed depth contract |
-| `BoxDecodeType::YoloV10Seg` | `yolov10-seg` | YOLO depth contract + segmentation path |
-| `BoxDecodeType::YoloV26` | `yolo26` | YOLO26 grouped raw l/t/r/b bbox heads + class-score heads |
-| `BoxDecodeType::Detr` | `detr` | `num_classes = max(depth)` (must be `> 4`) |
-| `BoxDecodeType::EffDet` | `effdet` | fallback max-depth inference (`> 4`) |
-| `BoxDecodeType::RcnnStage1` | `rcnn-stage1` | fallback max-depth inference (`> 4`) |
-| `BoxDecodeType::Centernet` | `centernet` | fallback max-depth inference (`> 4`) |
+Always set `BoxDecodeType` explicitly, and choose the type that matches the model's output heads. [BoxDecode Decode Types](/reference/boxdecode_decode_types) lists each type and the tensors it expects.
 
 Fail-fast behavior:
 - `stages::BoxDecodeOptions` requires explicit construction with a decode type.
-- `stages::BoxDecode(...)` and `nodes::SimaBoxDecode(...)` fail fast on `BoxDecodeType::Unspecified`.
+- `stages::BoxDecode(...)` rejects `BoxDecodeType::Unspecified`.
 
-Setting the decode type explicitly:
-
-```cpp
-simaai::neat::stages::BoxDecodeOptions opt(simaai::neat::BoxDecodeType::YoloV8);
-opt.detection_threshold = 0.25;
-opt.nms_iou_threshold = 0.5;
-opt.top_k = 100;
-```
+Select the decode type on the Python model:
 
 ```python
-opt = neat.ModelOptions()
-opt.decode_type = neat.BoxDecodeType.YoloV8
+opt = pyneat.ModelOptions()
+opt.decode_type = pyneat.BoxDecodeType.YoloV8
 ```
 
 ## Run
@@ -292,14 +242,16 @@ python3 share/sima-neat/tutorials/007_read_detection_boxes/read_detection_boxes.
   --model /tmp/yolo_v8s.tar.gz --image /path/to/frame.jpg
 ```
 
-Expected output (the box count depends on the frame; a synthetic frame yields zero):
+Example C++ output (the box count depends on the input frame):
 
 ```text
 boxes=0
 [OK] 007_read_detection_boxes
 ```
 
-(The Python build prints `detections=...`, or `raw_output_heads=...` if the runtime does not wire BoxDecode into `model.run`.) To integrate this chapter's C++ source into your own project with a custom `CMakeLists.txt` (no extras folder required), see [How to Run Tutorials](/tutorials#compile-a-copy-yourself) on the landing page.
+Python prints `detections=...`, or `raw_output_heads=...` if the route does not include BoxDecode. Neither version prints the packed tensor shape.
+
+To integrate this chapter's C++ source into your own project with a custom `CMakeLists.txt` (no extras folder required), see [How to Run Tutorials](/tutorials#compile-a-copy-yourself) on the landing page.
 
 ## Source Files
 - C++: `tutorials/007_read_detection_boxes/read_detection_boxes.cpp`

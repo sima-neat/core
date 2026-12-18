@@ -303,13 +303,20 @@ public:
    * @param opt    Runtime options (queue depth, overflow policy).
    * @throws NeatError on validation or build failure.
    *
+   * For image inputs, this overload expects packed pixels. For stacked NV12, use
+   * `Tensor::from_cv_mat` with `ImageSpec::PixelFormat::NV12` and pass the tensor in a
+   * `TensorList`.
+   *
    * `build(...)` always returns a reusable push/pull runner. Use `run(...)` for one-shot
    * synchronous execution.
    */
   Run build(const std::vector<cv::Mat>& inputs, const RunOptions& opt = {});
-  /// Build variant seeded with `Tensor` inputs.
+  /// Build with representative `Tensor` inputs that match the ingress.
+  /// For NV12, an owned tensor from `Tensor::from_cv_mat` is sufficient for a compatible
+  /// app-pushed graph; the seed does not have to come from a decoder.
   Run build(const TensorList& inputs, const RunOptions& opt = {});
-  /// Build variant seeded with full `Sample` inputs (with per-buffer metadata).
+  /// Build with representative `Sample` inputs that match the ingress, including per-buffer
+  /// metadata. An NV12 image seed does not have to come from a decoder.
   Run build(const Sample& inputs, const RunOptions& opt = {});
 #ifdef SIMA_NEAT_INTERNAL
   /// Internal seeded build entry point; may create sync-mode Runs for runtime-owned caches.
@@ -395,7 +402,7 @@ public:
    *
    * Use this for source pipelines (Graphs whose first Node is a producer like `RTSPInput`
    * or `StillImageInput` — no `push()` from user code needed). Push pipelines should prefer
-   * `build(inputs, ...)` so caps can be derived from the actual input.
+   * `build(inputs, ...)` so caps can be derived from representative input matching the ingress.
    * Final launch-name integrity is always checked. Input-dependent connected segments may be
    * materialized later, so their structured build error can surface on the first `push()` or
    * `pull()` instead of this call.

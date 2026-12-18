@@ -60,6 +60,14 @@ def test_measure_options_trace_fields():
   assert opt.metrics_trace_dir == "/tmp/traces"
 
 
+def test_measure_options_logical_batch_size_defaults_to_automatic():
+  opt = pyneat.MeasureOptions()
+  assert opt.logical_batch_size == 0
+  opt.logical_batch_size = 1
+  assert opt.logical_batch_size == 1
+  assert pyneat.MeasureReport().options.logical_batch_size == 1
+
+
 def test_measure_plugin_latency_attribution_fields():
   row = pyneat.MeasurePluginLatency()
   for field in ("stream_id", "plugin_instance_id", "source", "attribution_source",
