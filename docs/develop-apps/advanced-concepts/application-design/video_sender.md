@@ -188,7 +188,7 @@ encoded_source.add(pyneat.nodes.video_track_select(0))
 encoded_source.add(pyneat.nodes.h264_parse(1))
 ```
 
-An MP4 file stores packetized access units: `stream-format=avc` or `avc3` for H.264, `hvc1` or `hev1` for H.265. Each branch receives them unchanged, including `codec_data`. The sender parses them itself. `SimaDecode` reads byte-stream access units only, so when a decoder branch receives packetized access units, Neat puts `h264parse` or `h265parse` in front of `SimaDecode`. The pipeline lists it with the decoder as `n<index>_decoder_parse`. An RTSP source already delivers byte-stream access units and needs no parser.
+An MP4 file stores packetized access units: `stream-format=avc` or `avc3` for H.264, `hvc1` or `hev1` for H.265. Each branch receives them unchanged, including `codec_data`. The sender parses them itself. `SimaDecode` reads byte-stream access units only, so when a decoder branch receives packetized access units, Neat puts `h264parse` or `h265parse` in front of `SimaDecode`. The pipeline lists it with the decoder, under the decoder's name followed by `_parse` (`n<index>_decoder_parse` by default). An RTSP source already delivers byte-stream access units and needs no parser.
 
 The parser in the decoder branch reads and rewrites the compressed data a second time. When every consumer of the source accepts byte-stream access units, replace the source's `H264Parse(1)` with a parser that produces them, and Neat adds no parser:
 

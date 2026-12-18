@@ -3156,6 +3156,21 @@ static const char* decoder_input_parser(const std::vector<std::shared_ptr<Node>>
   return nullptr;
 }
 
+// The parser takes the decoder's rendered name plus "_parse", so the two never share a name, also
+// when the name suffix is "_parse" or the decoder is named like a default parser name.
+static std::string decoder_parser_name(const std::string& decoder_fragment, std::size_t index,
+                                       const NameTransform& name_transform) {
+  const auto analysis = gst::launch::analyze(decoder_fragment);
+  const std::size_t first_link =
+      analysis.links.empty() ? decoder_fragment.size() : analysis.links.front().begin;
+  for (const auto* binding : gst::launch::explicit_name_bindings(analysis)) {
+    if (binding->token_span.begin < first_link) {
+      return binding->canonical_value + "_parse";
+    }
+  }
+  return apply_name_transform(name_transform, "n" + std::to_string(index) + "_decoder") + "_parse";
+}
+
 BuildResult build_pipeline_full(const std::vector<std::shared_ptr<Node>>& nodes,
                                 bool insert_boundaries, const std::string& appsink_name,
                                 bool insert_queue2, const NameTransform& name_transform,
@@ -3221,8 +3236,7 @@ BuildResult build_pipeline_full(const std::vector<std::shared_ptr<Node>>& nodes,
     nr.user_label = nodes[i]->user_label();
     NodeFragment frag = make_node_fragment(nodes[i], static_cast<int>(i), name_transform);
     if (const char* parser = decoder_input_parser(nodes, i, frag.fragment)) {
-      const std::string name =
-          apply_name_transform(name_transform, "n" + std::to_string(i) + "_decoder_parse");
+      const std::string name = decoder_parser_name(frag.fragment, i, name_transform);
       frag.fragment = std::string(parser) + " name=" + name + " ! " + frag.fragment;
       frag.element_names.insert(frag.element_names.begin(), name);
     }

@@ -163,7 +163,7 @@ encoded_source.add(pyneat.nodes.video_track_select(0))
 encoded_source.add(pyneat.nodes.h264_parse(1))
 ```
 
-MP4 檔案儲存的是封包化的存取單元：H.264 為 `stream-format=avc` 或 `avc3`，H.265 為 `hvc1` 或 `hev1`。每個分支都會原封不動地收到這些資料，包括 `codec_data`。傳送端會自行剖析。`SimaDecode` 只能讀取位元組串流格式的存取單元，因此當解碼器分支收到封包化的存取單元時，Neat 會在 `SimaDecode` 之前放入 `h264parse` 或 `h265parse`。管線會將它與解碼器一起列為 `n<index>_decoder_parse`。RTSP 來源本身就提供位元組串流格式的存取單元，不需要剖析器。
+MP4 檔案儲存的是封包化的存取單元：H.264 為 `stream-format=avc` 或 `avc3`，H.265 為 `hvc1` 或 `hev1`。每個分支都會原封不動地收到這些資料，包括 `codec_data`。傳送端會自行剖析。`SimaDecode` 只能讀取位元組串流格式的存取單元，因此當解碼器分支收到封包化的存取單元時，Neat 會在 `SimaDecode` 之前放入 `h264parse` 或 `h265parse`。管線會將它與解碼器一起列出，名稱為解碼器名稱加上 `_parse`（預設為 `n<index>_decoder_parse`）。RTSP 來源本身就提供位元組串流格式的存取單元，不需要剖析器。
 
 解碼器分支中的剖析器會再讀取並改寫一次壓縮資料。如果來源的所有使用端都接受位元組串流格式的存取單元，請將來源的 `H264Parse(1)` 換成產生這種格式的剖析器，Neat 就不會加入剖析器：
 

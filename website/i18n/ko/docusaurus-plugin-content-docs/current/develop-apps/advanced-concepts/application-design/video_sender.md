@@ -158,7 +158,7 @@ encoded_source.add(pyneat.nodes.video_track_select(0))
 encoded_source.add(pyneat.nodes.h264_parse(1))
 ```
 
-MP4 파일은 패킷화된 액세스 유닛을 저장합니다. H.264는 `stream-format=avc` 또는 `avc3`, H.265는 `hvc1` 또는 `hev1`입니다. 각 브랜치는 `codec_data`를 포함해 이를 그대로 받습니다. 송신기는 이를 직접 파싱합니다. `SimaDecode`는 바이트 스트림 액세스 유닛만 읽으므로, 디코더 브랜치가 패킷화된 액세스 유닛을 받으면 Neat가 `SimaDecode` 앞에 `h264parse` 또는 `h265parse`를 넣습니다. 파이프라인에는 디코더와 함께 `n<index>_decoder_parse`로 표시됩니다. RTSP 소스는 이미 바이트 스트림 액세스 유닛을 전달하므로 파서가 필요하지 않습니다.
+MP4 파일은 패킷화된 액세스 유닛을 저장합니다. H.264는 `stream-format=avc` 또는 `avc3`, H.265는 `hvc1` 또는 `hev1`입니다. 각 브랜치는 `codec_data`를 포함해 이를 그대로 받습니다. 송신기는 이를 직접 파싱합니다. `SimaDecode`는 바이트 스트림 액세스 유닛만 읽으므로, 디코더 브랜치가 패킷화된 액세스 유닛을 받으면 Neat가 `SimaDecode` 앞에 `h264parse` 또는 `h265parse`를 넣습니다. 파이프라인에는 디코더와 함께, 디코더 이름 뒤에 `_parse`를 붙인 이름(기본값은 `n<index>_decoder_parse`)으로 표시됩니다. RTSP 소스는 이미 바이트 스트림 액세스 유닛을 전달하므로 파서가 필요하지 않습니다.
 
 디코더 브랜치의 파서는 압축 데이터를 한 번 더 읽고 다시 씁니다. 소스의 모든 소비자가 바이트 스트림 액세스 유닛을 받을 수 있다면, 소스의 `H264Parse(1)`을 그 형식을 만드는 파서로 바꾸세요. 그러면 Neat는 파서를 추가하지 않습니다.
 

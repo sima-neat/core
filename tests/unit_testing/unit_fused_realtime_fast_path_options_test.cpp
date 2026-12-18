@@ -295,9 +295,9 @@ void decoder_input_parser() {
   const auto require_parser = [](const BuildResult& build, std::size_t node,
                                  const std::string& expected, const std::string& what) {
     const auto& elements = build.diag->node_reports.at(node).elements;
-    const auto parser = elements.front();
-    require(elements.size() >= 2 && parser.find("_decoder_parse") != std::string::npos,
-            what + ": no parser in front of the decoder: " + build.pipeline_string);
+    require(elements.size() >= 2 && elements[0] == elements[1] + "_parse",
+            what + ": no parser named after the decoder: " + build.pipeline_string);
+    const auto& parser = elements[0];
     require_contains(build.pipeline_string,
                      expected + " name=" + parser + " ! neatdecoder name=" + elements[1] + " ",
                      what + ": parser not directly before the decoder");
@@ -323,7 +323,7 @@ void decoder_input_parser() {
     const auto require_one_parser = [&](const std::string& pipeline, const std::string& when) {
       require_contains(pipeline,
                        std::string(is_h264 ? "h264parse" : "h265parse") +
-                           " name=cam_n1_decoder_parse_3 ! neatdecoder name=cam_n1_decoder_3 ",
+                           " name=cam_n1_decoder_3_parse ! neatdecoder name=cam_n1_decoder_3 ",
                        what + " " + when + ": transformed parser and decoder names");
       require(count_occurrences(pipeline, "parse name=") == 1,
               what + " " + when + ": not exactly one parser: " + pipeline);
@@ -349,12 +349,38 @@ void decoder_input_parser() {
              NameTransform{"cam_", "_3"});
   require_parser(transformed, 1, "h264parse", "avc3 with queues and a name transform");
   require(transformed.diag->node_reports[1].elements ==
-              std::vector<std::string>{"cam_n1_decoder_parse_3", "cam_n1_decoder_3"},
+              std::vector<std::string>{"cam_n1_decoder_3_parse", "cam_n1_decoder_3"},
           "avc3 with queues and a name transform: parser or decoder name not transformed");
   require_contains(
       render(h264(avc), {nodes::Queue(), decoder(SimaDecodeType::H264, "front")}).pipeline_string,
-      "h264parse name=n2_decoder_parse ! neatdecoder name=front ",
-      "explicit Queue and decoder name");
+      "h264parse name=front_parse ! neatdecoder name=front ", "explicit Queue and decoder name");
+  // The name transform keeps a suffix that is already there, and a decoder may be named like the
+  // default parser name: the parser still gets a name of its own, and the graph builds.
+  const auto require_distinct = [&](const BuildResult& build, const std::string& decoder_name,
+                                    const std::string& what) {
+    require_parser(build, 1, "h264parse", what);
+    require(build.diag->node_reports[1].elements.at(1) == decoder_name,
+            what + ": decoder renamed: " + build.pipeline_string);
+    session_build_validate_explicit_launch_names_or_throw(build.pipeline_string, what.c_str());
+  };
+  require_distinct(render(h264(avc), {decoder(SimaDecodeType::H264)}, false,
+                          NameTransform{"", "_parse"}),
+                   "n1_decoder_parse", "name suffix _parse");
+  require_distinct(render(h264(avc), {decoder(SimaDecodeType::H264, "n1_decoder_parse")}),
+                   "n1_decoder_parse", "decoder named n1_decoder_parse");
+  // Another element that already has the parser's name is refused like any duplicate name.
+  bool refused = false;
+  try {
+    session_build_validate_explicit_launch_names_or_throw(
+        render(h264(avc), {decoder(SimaDecodeType::H264, "front"),
+                           nodes::Custom("identity name=front_parse")})
+            .pipeline_string,
+        "parser name taken");
+  } catch (const NeatError& error) {
+    refused = error.report().error_code == error_codes::kPipelineShape &&
+              std::string(error.what()).find("'front_parse'") != std::string::npos;
+  }
+  require(refused, "a second element named like the parser was not refused by name");
   require_parser(render(h265(",stream-format=hvc1,alignment=au"), {decoder(SimaDecodeType::H265)}),
                  1, "h265parse", "hvc1");
   require_parser(render(h265(",stream-format=hev1,alignment=au"), {decoder(SimaDecodeType::HEVC)}),
