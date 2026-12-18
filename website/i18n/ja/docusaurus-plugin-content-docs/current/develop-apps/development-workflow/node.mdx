@@ -300,13 +300,19 @@ SimaDecode(MJPEG)`を使用します。
 | 必要性 | グループ | 最初に設定する主要なフィールド | 一般的な後続フィールド |
 |---|---|---|---|
 | 静止画像 | `nodes::groups::ImageInputGroup(...)` / `pyneat.groups.image_input(...)` | `path` | `use_videorate`と`fps`、`imagefreeze_num_buffers`、`output_caps` |
-| ビデオファイル | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`、`output_caps`、`sync_mode` |
+| ビデオファイル | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`、`output_caps`、`sync_mode`、`source_fps` |
 | ライブMIPI/libcameraカメラ | `nodes::CameraInput(...)` / `pyneat.nodes.camera_input(...)` | `width`、`height`、`framerate_num`、`format`; オプションで`camera_name` | `allow_cpu_fallback`、キューフィールド、`buffer_name` |
 | ライブRTSPエンコードされたH.264、H.265、またはMJPEGストリーム | `nodes::groups::RtspEncodedInput(...)` / `pyneat.groups.rtsp_encoded_input(...)` | `url`、H.264でない場合は`codec` | `source_fps`、`latency_ms`、`tcp`、`drop_on_latency`、`buffer_mode`、RTPペイロードタイプ |
 | ライブRTSPデコードされたH.264、H.265、またはMJPEGストリーム | `nodes::groups::RtspDecodedInput(...)` / `pyneat.groups.rtsp_decoded_input(...)` | `url`、H.264でない場合は`codec` | `source_fps`、`latency_ms`、`tcp`、`drop_on_latency`、`buffer_mode`、デコードされた幅/高さ、`out_format`、`output_caps` |
 | HTTP multipart MJPEGストリーム | `nodes::groups::HttpMjpegDecodedInput(...)` / `pyneat.groups.http_mjpeg_decoded_input(...)` | `url`、`source_fps` | `out_format`、`decoder_next_element`、デコードされた幅/高さ/FPS、`output_caps` |
 | 生入力またはエンコード済みの H.264/H.265/MJPEG ビデオ出力 | `nodes::groups::VideoSender(...)` / `pyneat.groups.video_sender(...)` | `VideoSenderOptions::FromRaw(encode_options)` または `Passthrough(codec)` | `host`、`channel`、`video_port_base`、エンコーダー／RTP オプション |
 | RTP/H.264 over UDP出力 | `nodes::groups::UdpH264OutputGroup(...)` / `pyneat.groups.udp_h264_output_group(...)` | デフォルトが適切でない場合の宛先ホスト/ポート | `h264_caps`、`payload_type`、`config_interval` |
+
+:::note
+静止画像は出力形式のクロマグリッドに従います。NV12 と I420 は幅と高さが偶数、NV16 と YUYV は幅が偶数である必要があり、RGB、BGR、GRAY8 は任意のサイズのままです。`output_caps` で必要な寸法が未指定の場合、形式が `Auto` の場合、または無効になっている場合、`ImageInputGroup` はデコードした画像を繰り返す前に一度だけリサイズするため、640x427 の写真が 640x426 で届くことがあります。座標や保存するフレームには、届いたフレームのサイズを使用してください。形式で許可されない正の奇数を `output_caps.width` または `output_caps.height` に指定すると、グループ作成時に `misconfig.caps` が発生します。`use_videoconvert` が有効で形式が固定されていない場合、グループが出力するのは NV12、I420、NV16、YUYV、RGB、BGR、GRAY8 のみです。PNG の RGBA などほかの形式が必要な場合は、`use_videoconvert` を `false` にし、グループの後で変換してください（たとえばカスタムノード内の `videoconvert`）。
+:::
+
+MP4はフレームレートを宣言しないことがあり（`framerate=0/1`）、可変フレームレートの録画がその一例です。デコーダーはこれを拒否します。`VideoInputGroupOptions`の`source_fps`にファイルの公称フレームレートを設定してください。たとえば30 fpsで録画したファイルなら`30`です。ファイルで宣言されたフレームレートが優先され、フレームのタイムスタンプは保持されます。`output_caps.fps`はここでは役に立ちません。デコーダーの後で適用されますが、その時点でデコーダーはすでにストリームを拒否しています。保存したグラフはこの設定もファイルのソースとしての役割も保持しないため、読み込んだ後はRTSPグループと同様にオプションからグループを作り直してください。
 
 ソースが所有するグラフは、アプリケーションがプッシュするグラフとは異なるランタイム構造を持ちます。
 

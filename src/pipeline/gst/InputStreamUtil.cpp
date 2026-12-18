@@ -592,61 +592,20 @@ bool sample_uses_single_tensor_envelope_transport(const Sample& sample) {
     return tensor->storage->size_bytes > 0U && tensor->storage->size_bytes != tensor_bytes;
   };
 
-  const auto is_plain_dtype_format = [](const std::string& fmt) {
-    return fmt == "UINT8" || fmt == "INT8" || fmt == "UINT16" || fmt == "INT16" || fmt == "BF16" ||
-           fmt == "BFLOAT16" || fmt == "FP32" || fmt == "FLOAT32" || fmt == "FP64" ||
-           fmt == "FLOAT64" || fmt == "INT32" || fmt == "UINT32";
-  };
-  const auto packed_transport_format = [](const std::string& fmt) {
-    const std::string up = upper_copy(fmt);
-    return up == "BYTESTREAM" || up == "BYTE_STREAM" || up == "BYTE-STREAM" || up == "RAW_BYTES" ||
-           up == "RAW-BYTES" || up == "OPAQUE_BYTES" || up == "OPAQUE-BYTES" || up == "MLA" ||
-           up.find("TESS") != std::string::npos;
-  };
-  const auto caps_transport_format = [&sample]() -> std::string {
-    if (sample.caps_string.empty()) {
-      return {};
-    }
-    GstCaps* caps = gst_caps_from_string(sample.caps_string.c_str());
-    if (!caps) {
-      return {};
-    }
-    const GstStructure* s = gst_caps_get_structure(caps, 0);
-    const char* caps_fmt = s ? gst_structure_get_string(s, "format") : nullptr;
-    const std::string out = caps_fmt ? upper_copy(std::string_view(caps_fmt)) : std::string{};
-    gst_caps_unref(caps);
-    return out;
-  };
-
-  std::string fmt = !sample.payload_tag.empty() ? sample.payload_tag : sample.format;
-  fmt = upper_copy(fmt);
-  if (fmt.empty() && tensor->semantic.tess.has_value()) {
-    fmt = upper_copy(tensor->semantic.tess->format);
-  }
-  const std::string caps_fmt = caps_transport_format();
-  const bool raw_video_sample = sample_payload_type(sample) == PayloadType::Image;
-  if (raw_video_sample && !tensor->semantic.tess.has_value()) {
+  if (sample_payload_type(sample) == PayloadType::Image && !tensor->semantic.tess.has_value()) {
     return false;
   }
-  if (tensor->semantic.byte_stream.has_value()) {
+  if (tensor->semantic.byte_stream.has_value() || tensor->semantic.tess.has_value() ||
+      runtime_view_requires_envelope_transport()) {
     return true;
   }
-  if ((fmt.empty() || is_plain_dtype_format(fmt)) && packed_transport_format(caps_fmt)) {
-    fmt = caps_fmt;
-  }
-  if (tensor->semantic.tess.has_value()) {
+  // Packed caps always need the carrier; a packed tag needs it only on runtime backing.
+  const std::string_view tag = !sample.payload_tag.empty() ? sample.payload_tag : sample.format;
+  if (runtime_tensor_backing && is_packed_transport_format(tag)) {
     return true;
   }
-  if (runtime_view_requires_envelope_transport()) {
-    return true;
-  }
-  if (fmt.empty()) {
-    return false;
-  }
-  if (!packed_transport_format(fmt) && !packed_transport_format(caps_fmt)) {
-    return false;
-  }
-  return runtime_tensor_backing || packed_transport_format(caps_fmt);
+  return caps_may_name_packed_transport(sample.caps_string) &&
+         is_packed_transport_format(caps_format_field(sample.caps_string));
 }
 
 bool sample_uses_joined_tensor_envelope_transport(const Sample& sample) {
@@ -1288,7 +1247,66 @@ void read_tensor_video_interpretation(SampleSpec& spec, const Tensor& input) {
       read_video_interpretation(spec, caps);
   }
 }
+
+// Exact packed transport names; any format that contains "TESS" is tessellated as well.
+constexpr std::string_view kPackedTransportNames[] = {"BYTESTREAM",   "BYTE_STREAM", "BYTE-STREAM",
+                                                      "RAW_BYTES",    "RAW-BYTES",   "OPAQUE_BYTES",
+                                                      "OPAQUE-BYTES", "MLA"};
 } // namespace
+
+bool is_packed_transport_format(std::string_view format) noexcept {
+  for (const auto name : kPackedTransportNames) {
+    if (name.size() == format.size() &&
+        g_ascii_strncasecmp(name.data(), format.data(), name.size()) == 0) {
+      return true;
+    }
+  }
+  constexpr std::string_view kTess = "TESS";
+  return std::search(format.begin(), format.end(), kTess.begin(), kTess.end(), [](char c, char t) {
+           return (c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c) == t;
+         }) != format.end();
+}
+
+bool caps_may_name_packed_transport(std::string_view caps_string) noexcept {
+  constexpr std::string_view kField = "format";
+  constexpr std::string_view kStringType = "(string)";
+  const std::size_t at = caps_string.find(kField);
+  if (at == std::string_view::npos) {
+    return false;
+  }
+  if (caps_string.find(kField, at + 1) != std::string_view::npos) {
+    return true;
+  }
+  std::string_view value = caps_string.substr(at + kField.size());
+  value = value.substr(0, value.find_first_of(",;"));
+  if (!value.starts_with('=')) {
+    return true;
+  }
+  value.remove_prefix(1);
+  if (value.starts_with(kStringType)) {
+    value.remove_prefix(kStringType.size());
+  }
+  // Spaces, quotes or another type need the real parser.
+  const bool plain_word = !value.empty() && std::all_of(value.begin(), value.end(), [](char c) {
+    return g_ascii_isalnum(c) || c == '_';
+  });
+  return !plain_word || is_packed_transport_format(value);
+}
+
+std::string caps_format_field(const std::string& caps_string) {
+  if (caps_string.find("format") == std::string::npos) {
+    return {};
+  }
+  GstCaps* caps = gst_caps_from_string(caps_string.c_str());
+  if (!caps) {
+    return {};
+  }
+  const GstStructure* s = gst_caps_get_structure(caps, 0);
+  const char* caps_fmt = s ? gst_structure_get_string(s, "format") : nullptr;
+  std::string out = caps_fmt ? upper_copy(std::string_view(caps_fmt)) : std::string{};
+  gst_caps_unref(caps);
+  return out;
+}
 
 std::string caps_string_from_spec(const SampleSpec& spec) {
   if (spec.kind == SampleMediaKind::Encoded) {
@@ -1646,6 +1664,13 @@ InputGeometry describe_tensor_geometry_or_throw(const simaai::neat::Tensor& inpu
           throw std::invalid_argument(std::string(tag) + ": " + std::string(label) +
                                       " plane has invalid size");
         }
+        if (info.stride_bytes > std::numeric_limits<gint>::max()) {
+          throw std::invalid_argument(std::string(tag) + ": " + std::string(label) +
+                                      " plane row stride " + std::to_string(info.stride_bytes) +
+                                      " exceeds the video limit of " +
+                                      std::to_string(std::numeric_limits<gint>::max()) +
+                                      " bytes; pass an image with a smaller row stride");
+        }
         spec.planes.push_back(info);
         size_t end = 0;
         if (!pipeline_internal::safe_add(static_cast<size_t>(info.offset_bytes), info.size_bytes,
@@ -1734,9 +1759,25 @@ InputGeometry describe_tensor_geometry_or_throw(const simaai::neat::Tensor& inpu
       if (stride < expected_stride) {
         throw std::invalid_argument(std::string(tag) + ": packed video stride too small");
       }
+      if (stride > std::numeric_limits<gint>::max()) {
+        throw std::invalid_argument(std::string(tag) + ": packed video row stride " +
+                                    std::to_string(stride) + " exceeds the video limit of " +
+                                    std::to_string(std::numeric_limits<gint>::max()) +
+                                    " bytes; pass an image with a smaller row stride");
+      }
       if (input.strides_bytes.size() > 1 &&
           input.strides_bytes.back() != static_cast<int64_t>(dtype_bytes(input.dtype))) {
         throw std::invalid_argument(std::string(tag) + ": packed video element stride mismatch");
+      }
+      // A column slice ([S, 2*C, 1]) keeps the element stride but skips pixels. With one pixel per
+      // row the column stride is never used.
+      if (w > 1 && input.strides_bytes.size() > static_cast<size_t>(packed_w_index) + 1 &&
+          input.strides_bytes[static_cast<size_t>(packed_w_index)] != expected_depth) {
+        throw std::invalid_argument(
+            std::string(tag) + ": packed video pixel stride " +
+            std::to_string(input.strides_bytes[static_cast<size_t>(packed_w_index)]) +
+            " does not match " + std::to_string(expected_depth) +
+            " bytes per pixel; pass rows of packed pixels, for example a copy of the view");
       }
       if (packed_video_has_batch) {
         const int64_t expected_frame_stride = expected_stride * static_cast<int64_t>(h);
@@ -1770,7 +1811,10 @@ InputGeometry describe_tensor_geometry_or_throw(const simaai::neat::Tensor& inpu
       spec.required_bytes_actual = bytes;
     }
 
-    if (fmt != "YUY2" && input.storage && input.storage->size_bytes > 0) {
+    // CPU views end at their last visible byte, which validate_declared_tensor_storage checked;
+    // the copy reads only visible rows. A GstSample is handed on whole, so it must hold it all.
+    if (fmt != "YUY2" && input.storage && input.storage->kind == StorageKind::GstSample &&
+        input.storage->size_bytes > 0) {
       if (static_cast<size_t>(input.byte_offset) > input.storage->size_bytes ||
           spec.required_bytes_actual >
               input.storage->size_bytes - static_cast<size_t>(input.byte_offset)) {
@@ -2007,6 +2051,9 @@ InputGeometry describe_mat_geometry_or_throw(const cv::Mat& input, const InputOp
     auto format = opt.format.tag;
     if (format == FormatTag::Auto)
       format = input.channels() == 1 ? FormatTag::GRAY8 : FormatTag::BGR;
+    if (format == FormatTag::NV12)
+      fail("video format does not match matrix channels; planar input requires Tensor planes; "
+           "for NV12 pass Tensor::from_cv_mat(mat, ImageSpec::PixelFormat::NV12)");
     if ((format != FormatTag::RGB && format != FormatTag::BGR && format != FormatTag::GRAY8) ||
         (format == FormatTag::GRAY8 ? input.channels() != 1 : input.channels() != 3))
       fail("video format does not match matrix channels; planar input requires Tensor planes");
@@ -2682,6 +2729,65 @@ GstStructure* sima_meta_structure_for_write(GstBuffer* buffer, SimaMetaWrite mod
     meta = reinterpret_cast<GstCustomMeta*>(gst_buffer_add_meta(buffer, info, nullptr));
   }
   return meta ? gst_custom_meta_get_structure(meta) : nullptr;
+}
+
+GstStructure* ensure_sima_meta_fields(GstBuffer* buffer, const Sample& bundle, const Sample* field,
+                                      const char* buffer_name) {
+  if (!buffer || !gst_buffer_is_writable(buffer)) {
+    return nullptr;
+  }
+  // Only a field that already had legacy metadata inherits its name as stage origin.
+  const bool update_origin = field && sima_meta_find(buffer);
+  GstStructure* s = sima_meta_structure_for_legacy_write(buffer);
+  if (!s) {
+    return nullptr;
+  }
+
+  gint64 frame = bundle.frame_id;
+  if (frame >= 0) {
+    gst_structure_set(s, "frame-id", G_TYPE_INT64, frame, nullptr);
+  } else if (!gst_structure_get_int64(s, "frame-id", &frame) || frame < 0) {
+    frame = next_input_frame_id();
+    gst_structure_set(s, "frame-id", G_TYPE_INT64, frame, nullptr);
+  }
+  const gint64 input_seq = field && bundle.input_seq < 0 ? field->input_seq : bundle.input_seq;
+  gint64 orig_input_seq =
+      field && bundle.orig_input_seq < 0 ? field->orig_input_seq : bundle.orig_input_seq;
+  if (orig_input_seq < 0) {
+    orig_input_seq = input_seq;
+  }
+  if (input_seq >= 0 || !gst_structure_has_field(s, "input-seq")) {
+    gst_structure_set(s, "input-seq", G_TYPE_INT64, input_seq >= 0 ? input_seq : frame, nullptr);
+  }
+  if (orig_input_seq >= 0 || !gst_structure_has_field(s, "orig-input-seq")) {
+    gst_structure_set(s, "orig-input-seq", G_TYPE_INT64,
+                      orig_input_seq >= 0 ? orig_input_seq : frame, nullptr);
+  }
+  if (!bundle.stream_id.empty()) {
+    gst_structure_set(s, "stream-id", G_TYPE_STRING, bundle.stream_id.c_str(), "orig-stream-id",
+                      G_TYPE_STRING, bundle.stream_id.c_str(), nullptr);
+  } else {
+    const gchar* stream = gst_structure_get_string(s, "stream-id");
+    if (!stream || !*stream) {
+      gst_structure_set(s, "stream-id", G_TYPE_STRING, "0", "orig-stream-id", G_TYPE_STRING, "0",
+                        nullptr);
+    } else if (!gst_structure_has_field(s, "orig-stream-id")) {
+      gst_structure_set(s, "orig-stream-id", G_TYPE_STRING, stream, nullptr);
+    }
+  }
+  if (update_origin) {
+    gst_structure_set(s, "origin_stage_id", G_TYPE_STRING, buffer_name, nullptr);
+  }
+  // The retained GstMemory, not a physical address, identifies the allocation.
+  gst_structure_set(s, "buffer-name", G_TYPE_STRING, buffer_name, "buffer-id", G_TYPE_INT64,
+                    gint64(0), nullptr);
+  if (!gst_structure_has_field_typed(s, "buffer-offset", G_TYPE_INT64)) {
+    gst_structure_set(s, "buffer-offset", G_TYPE_INT64, gint64(0), nullptr);
+  }
+  if (!gst_structure_has_field_typed(s, "timestamp", G_TYPE_UINT64)) {
+    gst_structure_set(s, "timestamp", G_TYPE_UINT64, guint64(0), nullptr);
+  }
+  return s;
 }
 
 bool maybe_add_simaai_meta(GstBuffer* buffer, int64_t frame_id, const InputOptions& opt) {

@@ -61,6 +61,17 @@ QUANT_TESS_OPTION_FIELDS = (
     "num_buffers_locked",
 )
 
+DEQUANT_OPTION_FIELDS = (
+    "element_name",
+    "stage_id",
+    "model_managed",
+    "q_scale",
+    "q_zp",
+    "num_buffers",
+    "num_buffers_model",
+    "num_buffers_locked",
+)
+
 DETESS_DEQUANT_OPTION_FIELDS = (
     "config_path",
     "config_json",
@@ -141,6 +152,12 @@ CAMERA_INPUT_OPTION_FIELDS = (
     "leaky_queue",
     "queue_depth",
     "allow_cpu_fallback",
+    "auto_exposure",
+    "auto_white_balance",
+    "exposure_time_us",
+    "analogue_gain",
+    "digital_gain",
+    "color_gains",
 )
 
 
@@ -618,8 +635,11 @@ def test_input_stage_option_structs_expose_expected_fields():
 
 
 def test_postprocess_stage_option_structs_expose_expected_fields():
+  dequant = pyneat.DequantOptions()
   detess = pyneat.DetessDequantOptions()
 
+  for field in DEQUANT_OPTION_FIELDS:
+    assert hasattr(dequant, field), field
   for field in DETESS_DEQUANT_OPTION_FIELDS:
     assert hasattr(detess, field), field
 
@@ -757,6 +777,8 @@ def test_input_stage_option_struct_constructors_accept_expected_args():
   _assert_not_type_error(lambda: pyneat.PreprocOptions(model))
   _assert_not_type_error(lambda: pyneat.QuantTessOptions())
   _assert_not_type_error(lambda: pyneat.QuantTessOptions(model))
+  _assert_not_type_error(lambda: pyneat.DequantOptions())
+  _assert_not_type_error(lambda: pyneat.DequantOptions(model))
 
 
 def test_postprocess_stage_option_struct_constructors_accept_expected_args(tmp_path):
@@ -1288,6 +1310,20 @@ def test_rtsp_encoded_and_decoded_groups_are_exposed():
   assert decoded_spec.memory == "SimaAI"
 
 
+def test_video_input_group_source_fps_is_exposed():
+  opt = pyneat.VideoInputGroupOptions()
+  assert opt.source_fps == -1
+  opt.path = "video.mp4"
+  opt.source_fps = 30
+  assert "EncodedCapsFixup" in pyneat.groups.video_input(opt).describe()
+  for bad in (0, -2):
+    opt.source_fps = bad
+    for build in (pyneat.groups.video_input, pyneat.groups.video_input_output_spec):
+      with pytest.raises(pyneat.NeatError, match=f"source_fps={bad}") as error:
+        build(opt)
+      assert error.value.error_code == "misconfig.option_out_of_range"
+
+
 def test_http_mjpeg_decoded_input_group_is_exposed():
   opt = pyneat.HttpMjpegDecodedInputOptions()
   assert opt.url == ""
@@ -1774,6 +1810,46 @@ def test_model_preproc_normalize_false_keeps_pack_quantizer_for_quantized_model_
   assert pre.output_dtype == "INT8"
   assert pre.q_scale == requirements.q_scale
   assert pre.q_zp == requirements.q_zp
+
+
+def test_model_image_normalize_auto_resolves_on_and_off_keeps_raw_pixels(tmp_path):
+  # Image input scales pixels by 1/255 unless normalization is Off; the stage keeps the
+  # pack's quantizer in every case.
+  resolved = {}
+  for flag in (pyneat.AutoFlag.Auto, pyneat.AutoFlag.On, pyneat.AutoFlag.Off):
+    opt = pyneat.ModelOptions()
+    opt.preprocess.kind = pyneat.InputKind.Image
+    opt.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.RGB
+    opt.preprocess.normalize.enable = flag
+    model = pyneat.Model(str(_strict_resnet50_model_path()), opt)
+    plan = model.resolved_preprocess_plan()
+    assert plan.requested.normalize.enable == flag
+    pre = pyneat.PreprocOptions(model)
+    requirements = model.preprocess_requirements()
+    assert pre.output_dtype == "INT8"
+    assert (pre.q_scale, pre.q_zp) == (requirements.q_scale, requirements.q_zp)
+    resolved[flag] = (plan.effective.normalize.enable, pre.normalize, list(pre.channel_mean),
+                      list(pre.channel_stddev), pre.rescale_factor)
+  normalized = (pyneat.AutoFlag.On, True, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0], None)
+  assert resolved[pyneat.AutoFlag.Auto] == normalized
+  assert resolved[pyneat.AutoFlag.On] == normalized
+  assert resolved[pyneat.AutoFlag.Off][:2] == (pyneat.AutoFlag.Off, False)
+
+
+def test_model_yuyv_preproc_normalizes_by_default(tmp_path):
+  opt = pyneat.ModelOptions()
+  opt.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.YUYV
+  opt.preprocess.input_max_width = 640
+  opt.preprocess.input_max_height = 480
+  model = pyneat.Model(str(_strict_resnet50_model_path()), opt)
+  pre = pyneat.PreprocOptions(model)
+  assert pre.normalize is True
+  assert pre.rescale_factor is None
+  color = pyneat.ImageColorOptions()
+  color.matrix = pyneat.ImageColorMatrix.Bt709
+  color.range = pyneat.ImageYuvRange.Limited
+  pre.input_color = color
+  assert pyneat.nodes.preproc(pre) is not None
 
 
 def test_sima_box_decode_without_runtime_dims_uses_model_pack_defaults(tmp_path):

@@ -734,6 +734,9 @@ MeasureScope run_internal::start_measurement_on_core(std::shared_ptr<runtime::Ru
   auto impl = std::unique_ptr<MeasureScope::Impl>(new MeasureScope::Impl());
   impl->core = std::move(core);
   impl->options = opt;
+  // 0 asks for the inferences each output carries; only a Model-built run knows more than 1.
+  if (impl->options.logical_batch_size == 0)
+    impl->options.logical_batch_size = impl->core->model_batch_size;
   impl->before = impl->core->stats();
   impl->before_input = impl->core->input_stats();
   impl->before_diag = impl->core->diag_snapshot();
@@ -859,7 +862,7 @@ std::string MeasureReport::to_text() const {
   if (!options.model.empty())
     os << "Model                 : " << options.model << "\n";
   if (options.logical_batch_size > 0) {
-    os << "Compiled batch size   : " << options.logical_batch_size << "\n";
+    os << "Logical batch size    : " << options.logical_batch_size << "\n";
   }
   if (!options.input.empty())
     os << "Input                 : " << options.input << "\n";

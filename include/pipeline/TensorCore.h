@@ -870,17 +870,25 @@ struct Tensor {
   std::string to_text() const;
 
 #if defined(SIMA_WITH_OPENCV)
-  /// Construct a Tensor wrapping a `cv::Mat` as CPU-backed storage.
+  /// Wrap `cv::Mat` as a borrowed CPU view. `read_only` controls write access, not ownership.
+  /// The same layout and lifetime rules as `from_cv_mat_view` apply.
   /// @deprecated Use the TensorMemory overload. The two-argument overload uses DSP placement.
   ///             Pass TensorMemory::CPU explicitly for CPU placement.
   [[deprecated("Use Tensor::from_cv_mat(mat, fmt, TensorMemory::DSP/CPU/MLA); "
                "Tensor::from_cv_mat(mat, fmt) defaults to DSP placement.")]] static Tensor
   from_cv_mat(const cv::Mat& mat, ImageSpec::PixelFormat fmt, bool read_only);
   /// Construct a Tensor wrapping a `cv::Mat` as a zero-copy CPU view.
+  /// For explicit NV12, pass a 2D `CV_8UC1` Mat with even width: H rows of Y followed by
+  /// H/2 rows of interleaved UV at the same byte stride, with even H. The Tensor shape is
+  /// `{H, W}` and the planes preserve the Mat row stride. No color conversion is performed.
+  /// The view retains the refcounted Mat allocation. Caller-owned external bytes must outlive
+  /// the view and any outstanding consumers.
   static Tensor from_cv_mat_view(const cv::Mat& mat,
                                  ImageSpec::PixelFormat fmt = ImageSpec::PixelFormat::BGR,
                                  bool read_only = true);
-  /// Construct a Tensor from a `cv::Mat` in the requested memory placement.
+  /// Copy `cv::Mat` into an owned Tensor in the requested memory placement (DSP by default).
+  /// Explicit NV12 uses the stacked input described by `from_cv_mat_view` and packs both planes
+  /// without row padding. Pass `TensorMemory::CPU` for an owned host copy.
   static Tensor from_cv_mat(const cv::Mat& mat,
                             ImageSpec::PixelFormat fmt = ImageSpec::PixelFormat::BGR,
                             TensorMemory memory = TensorMemory::DSP);
