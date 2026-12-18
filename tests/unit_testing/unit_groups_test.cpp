@@ -93,13 +93,14 @@ int main(int argc, char** argv) {
     std::vector<std::shared_ptr<simaai::neat::Node>> manual_img;
     manual_img.push_back(simaai::neat::nodes::FileInput(io.path));
     manual_img.push_back(simaai::neat::nodes::ImageDecode());
-    manual_img.push_back(simaai::neat::nodes::ImageFreeze(io.imagefreeze_num_buffers));
-    if (io.use_videorate)
-      manual_img.push_back(simaai::neat::nodes::VideoRate());
+    // Convert and scale the decoded still once, before it is repeated.
     if (io.use_videoconvert)
       manual_img.push_back(simaai::neat::nodes::VideoConvert());
     if (io.use_videoscale)
       manual_img.push_back(simaai::neat::nodes::VideoScale());
+    manual_img.push_back(simaai::neat::nodes::ImageFreeze(io.imagefreeze_num_buffers));
+    if (io.use_videorate)
+      manual_img.push_back(simaai::neat::nodes::VideoRate());
     int img_fps = io.output_caps.fps > 0 ? io.output_caps.fps : io.fps;
     manual_img.push_back(simaai::neat::nodes::CapsRaw(io.output_caps.format, io.output_caps.width,
                                                       io.output_caps.height, img_fps,

@@ -330,6 +330,34 @@ int main() {
     require(img_spec.format == "NV12", "image group spec format mismatch");
     require(img_spec.width == 32 && img_spec.height == 16, "image group spec shape mismatch");
     require(img_spec.byte_size == 32 * 16 * 3 / 2, "image group spec byte size mismatch");
+    // Without a fixed format the decoder chooses one, so the spec must not promise NV12.
+    img_opt.output_caps.format = simaai::neat::FormatTag::Auto;
+    const auto auto_spec = simaai::neat::nodes::groups::ImageInputGroupOutputSpec(img_opt);
+    require(auto_spec.format.empty() && auto_spec.layout.empty() && auto_spec.byte_size == 0 &&
+                auto_spec.width == 32 && auto_spec.height == 16,
+            "image group spec with Auto format must leave the format unknown");
+    simaai::neat::nodes::groups::ImageInputGroupOptions inactive_opt;
+    inactive_opt.output_caps.enable = false;
+    const auto inactive_spec = simaai::neat::nodes::groups::ImageInputGroupOutputSpec(inactive_opt);
+    require(inactive_spec.format.empty() && inactive_spec.byte_size == 0,
+            "image group spec without output caps must leave the format unknown");
+    inactive_opt.use_videorate = true;
+    inactive_opt.fps = 0;
+    require(simaai::neat::nodes::groups::ImageInputGroupOutputSpec(inactive_opt).format.empty(),
+            "image group spec with videorate but no frame rate applies no caps");
+    inactive_opt.fps = 30;
+    require(simaai::neat::nodes::groups::ImageInputGroupOutputSpec(inactive_opt).format == "NV12",
+            "image group spec with a resolved frame rate applies the NV12 caps");
+    // With Auto the SiMa decoder gives NV12 only as raw output; otherwise it converts to RGB.
+    auto sima_opt = img_opt;
+    sima_opt.sima_decoder.enable = true;
+    for (const bool raw : {false, true}) {
+      sima_opt.sima_decoder.raw_output = raw;
+      const auto sima_spec = simaai::neat::nodes::groups::ImageInputGroupOutputSpec(sima_opt);
+      require(sima_spec.format == (raw ? "NV12" : "RGB") && sima_spec.width == 32 &&
+                  sima_spec.height == 16,
+              "image group spec with the SiMa decoder and Auto must report the decoded format");
+    }
 
     simaai::neat::nodes::groups::RtspEncodedInputOptions rtsp_encoded;
     rtsp_encoded.codec = simaai::neat::nodes::groups::RtspCodec::MJPEG;
