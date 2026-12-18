@@ -19,9 +19,11 @@ struct VideoSenderRtpOptions {
   int config_interval = 1;
 };
 
+/// Bitrate, profile and level overrides for raw H.264/H.265 senders. A raw MJPEG sender must
+/// leave all three at these defaults; any other value is refused.
 struct VideoSenderEncoderOptions {
   int bitrate_kbps = 4000;
-  std::string profile = "baseline";
+  std::string profile = "main";
   std::string level = "4.0";
 };
 

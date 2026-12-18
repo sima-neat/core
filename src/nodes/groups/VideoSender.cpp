@@ -143,7 +143,7 @@ VideoSenderOptions VideoSenderOptions::FromRaw(SimaEncodeOptions encode) {
   opt.fps_ = encode.fps;
   if (codec != RtspCodec::MJPEG) {
     opt.encoder.bitrate_kbps = encode.bitrate_kbps.value_or(4000);
-    opt.encoder.profile = encode.profile.value_or(codec == RtspCodec::H265 ? "main" : "baseline");
+    opt.encoder.profile = encode.profile.value_or("main");
     opt.encoder.level = encode.level.value_or("4.0");
   }
   opt.rate_control_ = std::move(encode.rate_control);
