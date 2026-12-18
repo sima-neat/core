@@ -9,13 +9,17 @@
 #include <nlohmann/json.hpp>
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
+#include <csignal>
 #include <chrono>
 #include <cmath>
 #include <cctype>
@@ -1207,6 +1211,193 @@ void request_audio(int port, const fs::path& audio_path, const std::string& endp
           "server audio avg_logprob should be finite");
 }
 
+// Sends a transcription with optional form fields and returns the text, or the joined chunks
+// when streaming.
+std::string transcribe_with_fields(int port, const fs::path& audio_path,
+                                   const httplib::MultipartFormDataItems& fields, bool stream,
+                                   const std::string& label) {
+  auto client = make_client(port);
+  httplib::MultipartFormDataItems items = {
+      {"model", "asr", "", ""},
+      {"file", read_file(audio_path), audio_path.filename().string(), "audio/wav"},
+  };
+  items.insert(items.end(), fields.begin(), fields.end());
+  if (stream) {
+    items.push_back({"stream", "true", "", ""});
+  }
+  const auto result = client.Post("/v1/audio/transcriptions", items);
+  if (!stream) {
+    return parse_response(result, label).at("text").get<std::string>();
+  }
+  require(result && result->status == 200,
+          label + ": expected HTTP 200, got " +
+              (result ? std::to_string(result->status) + ": " + result->body
+                      : httplib::to_string(result.error())));
+  std::string text;
+  std::istringstream lines(result->body);
+  for (std::string line; std::getline(lines, line);) {
+    if (line.rfind("data:", 0) != 0 || trim_text(line.substr(5)) == "[DONE]") {
+      continue;
+    }
+    const Json chunk = Json::parse(line.substr(5));
+    require(!chunk.contains("error"), label + ": stream reported " + chunk.dump());
+    text += chunk.at("text").get<std::string>();
+  }
+  return text;
+}
+
+// The prompt changes the default model's transcript of this recording from
+// " Why is the sky blue?" to " why is the sky blue".
+void request_audio_prompt(int port, const fs::path& audio_path, bool default_asr_model) {
+  const std::string style_prompt = "hey there how are you doing today";
+  const std::string plain = transcribe_with_fields(port, audio_path, {}, false, "no prompt");
+  const std::string prompted =
+      transcribe_with_fields(port, audio_path, {{"prompt", style_prompt, "", ""}}, false, "prompt");
+  std::cout << "GENAI_SERVER_ASR_PROMPT plain=" << plain << " prompted=" << prompted << "\n";
+  require(transcribe_with_fields(port, audio_path, {{"initial_prompt", style_prompt, "", ""}},
+                                 false, "initial_prompt") == prompted,
+          "initial_prompt should match prompt");
+  require(trim_text(transcribe_with_fields(port, audio_path, {{"prompt", style_prompt, "", ""}},
+                                           true, "streamed prompt")) == trim_text(prompted),
+          "streamed prompted transcript should match the non-streamed one");
+  if (default_asr_model) {
+    require(prompted != plain, "prompt should change the transcript");
+    require_contains(normalize_transcript(prompted), "why is the sky blue",
+                     "prompted transcript should keep the speech");
+  }
+
+  auto client = make_client(port);
+  for (const bool stream : {false, true}) {
+    for (const auto& fields : std::vector<httplib::MultipartFormDataItems>{
+             {{"prompt", "sky", "", ""}, {"initial_prompt", "sky", "", ""}},
+             {{"prompt", "<|en|> sky", "", ""}}}) {
+      httplib::MultipartFormDataItems items = {
+          {"model", "asr", "", ""},
+          {"file", read_file(audio_path), audio_path.filename().string(), "audio/wav"},
+          {"stream", stream ? "true" : "false", "", ""},
+      };
+      items.insert(items.end(), fields.begin(), fields.end());
+      (void)parse_error_response(client.Post("/v1/audio/transcriptions", items), 400,
+                                 "invalid prompt fields, stream=" + std::to_string(stream));
+    }
+  }
+  require(transcribe_with_fields(port, audio_path, {}, false, "no prompt after errors") == plain,
+          "a later request without a prompt should be unchanged");
+}
+
+// /stop must cancel a streamed transcription that has started but not yet delivered text. A
+// direct stream on the same model reads a FIFO, which keeps the HTTP stream queued until the test
+// writes the audio. /stop only reaches HTTP streams, so the direct stream is not cancelled.
+void stop_queued_audio_stream(int port, simaai::neat::genai::GenAIModel& model,
+                              const fs::path& audio_path, bool default_asr_model) {
+  // A reader that stops early makes the FIFO write fail with EPIPE instead of killing the test.
+  std::signal(SIGPIPE, SIG_IGN);
+  const fs::path pipe =
+      fs::temp_directory_path() / ("genai_server_stop_" + std::to_string(::getpid()) + ".wav");
+  fs::remove(pipe);
+  require(::mkfifo(pipe.c_str(), 0600) == 0, std::string{"mkfifo failed: "} + std::strerror(errno));
+  struct PipeGuard {
+    fs::path path;
+    ~PipeGuard() {
+      std::error_code ec;
+      fs::remove(path, ec);
+    }
+  } pipe_guard{pipe};
+
+  // Destroyed in reverse order: the writer releases the direct stream, the HTTP request then
+  // finishes, and the direct stream ends last.
+  simaai::neat::genai::GenerationRequest hold;
+  hold.audio_file = pipe;
+  auto active = model.stream(hold);
+  httplib::Result streamed;
+  std::jthread client_thread;
+  struct Writer {
+    int fd = -1;
+    std::string audio;
+    void release() {
+      if (fd < 0)
+        return;
+      for (std::size_t offset = 0; offset < audio.size();) {
+        const auto written = ::write(fd, audio.data() + offset, audio.size() - offset);
+        if (written <= 0)
+          break;
+        offset += static_cast<std::size_t>(written);
+      }
+      ::close(fd);
+      fd = -1;
+    }
+    ~Writer() {
+      release();
+    }
+  } writer{-1, read_file(audio_path)};
+
+  // Opening the writer confirms that the direct stream holds the model and waits for audio.
+  const auto open_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while ((writer.fd = ::open(pipe.c_str(), O_WRONLY | O_NONBLOCK)) < 0) {
+    require(errno == ENXIO && std::chrono::steady_clock::now() < open_deadline,
+            "direct ASR stream did not open the audio FIFO");
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  ::fcntl(writer.fd, F_SETFL, ::fcntl(writer.fd, F_GETFL) & ~O_NONBLOCK);
+
+  const httplib::MultipartFormDataItems items = {
+      {"model", "asr", "", ""},
+      {"file", read_file(audio_path), audio_path.filename().string(), "audio/wav"},
+      {"stream", "true", "", ""},
+  };
+  client_thread = std::jthread([&] {
+    auto client = make_client(port);
+    streamed = client.Post("/v1/audio/transcriptions", items);
+  });
+
+  std::size_t cancelled = 0;
+  const auto stop_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (cancelled == 0 && std::chrono::steady_clock::now() < stop_deadline) {
+    auto client = make_client(port);
+    const Json body = parse_response(
+        client.Post("/stop", Json{{"model", "asr"}}.dump(), "application/json"), "POST /stop");
+    cancelled = body.at("cancelled_streams").get<std::size_t>();
+    if (cancelled == 0)
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  require(cancelled == 1, "/stop should cancel the queued streamed transcription");
+
+  writer.release();
+  client_thread.join();
+  require(streamed && streamed->status == 200,
+          "stopped stream: expected HTTP 200, got " +
+              (streamed ? std::to_string(streamed->status) + ": " + streamed->body
+                        : httplib::to_string(streamed.error())));
+  std::string text;
+  Json final_chunk;
+  std::istringstream lines(streamed->body);
+  for (std::string line; std::getline(lines, line);) {
+    if (line.rfind("data:", 0) != 0 || trim_text(line.substr(5)) == "[DONE]") {
+      continue;
+    }
+    final_chunk = Json::parse(line.substr(5));
+    require(!final_chunk.contains("error"), "stopped stream reported " + final_chunk.dump());
+    text += final_chunk.at("text").get<std::string>();
+  }
+  std::cout << "GENAI_SERVER_ASR_STOP final=" << final_chunk.dump() << "\n";
+  require(final_chunk.value("finish_reason", std::string{}) == "interrupted",
+          "stopped stream should finish as interrupted");
+  require(trim_text(text).empty(), "stopped stream should not deliver text");
+
+  std::string active_text;
+  std::string active_finish;
+  for (auto sample = active.next(); sample.has_value(); sample = active.next()) {
+    active_text += sample->text;
+    if (sample->is_final)
+      active_finish = sample->finish_reason;
+  }
+  require(active_finish == "stop", "/stop should not cancel the direct ASR stream");
+  if (default_asr_model) {
+    require(normalize_transcript(active_text) == kExpectedAsrText,
+            "direct ASR stream returned unexpected text");
+  }
+}
+
 std::set<fs::path> audio_uploads() {
   std::set<fs::path> uploads;
   for (const auto& entry : fs::directory_iterator(fs::temp_directory_path())) {
@@ -1393,6 +1584,8 @@ int main(int argc, char** argv) {
     const fs::path image_path = fixture_path(argv[1], "tests/images/people.jpg");
     const fs::path audio_path = fixture_path(argv[1], "tests/assets/genai/audio.wav");
     const fs::path german_audio_path = fixture_path(argv[1], "tests/assets/genai/audio_de.wav");
+    const fs::path sky_audio_path =
+        fixture_path(argv[1], "tests/assets/genai/why_is_the_sky_blue.wav");
     const int port = choose_free_port();
 
     std::cout << "GENAI_SERVER text_model_dir=" << text_model_dir << "\n";
@@ -1410,7 +1603,8 @@ int main(int argc, char** argv) {
     text_model_options.max_cache_slots = 2;
     server.add_model(text_model_dir, "llm", text_model_options);
     server.add_model(vlm_model_dir, "vlm");
-    server.add_model(asr_model_dir, "asr");
+    auto asr_model = std::make_shared<simaai::neat::genai::GenAIModel>(asr_model_dir);
+    server.add_model("asr", asr_model);
     server.start();
     wait_for_server(port);
 
@@ -1446,6 +1640,8 @@ int main(int argc, char** argv) {
                   "en", default_asr_model);
     request_audio(port, german_audio_path, "/v1/audio/translations", "translate",
                   kExpectedTranslation, "de", default_asr_model);
+    request_audio_prompt(port, sky_audio_path, default_asr_model);
+    stop_queued_audio_stream(port, *asr_model, audio_path, default_asr_model);
 
     std::vector<std::string> failures;
     auto regression = [&](const char* name, auto run) {

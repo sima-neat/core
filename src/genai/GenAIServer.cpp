@@ -192,6 +192,15 @@ std::optional<std::string> apply_tool_options(const nlohmann::json& body,
   return std::nullopt;
 }
 
+// Reads a multipart or query field.
+std::optional<std::string> form_field(const httplib::Request& req, const std::string& name) {
+  if (req.has_param(name))
+    return req.get_param_value(name);
+  if (req.has_file(name))
+    return req.get_file_value(name).content;
+  return std::nullopt;
+}
+
 bool parse_bool_string(const std::string& value) {
   return value == "true" || value == "1" || value == "True" || value == "TRUE";
 }
@@ -842,6 +851,16 @@ struct GenAIServer::Impl {
 
   struct Entry {
     std::shared_ptr<GenAIModel> model;
+  };
+
+  // A streamed transcription and the uploaded file it reads. Members are destroyed in reverse
+  // order: the stream stops, then /stop stops seeing it, then the file is removed.
+  struct AudioUploadStream {
+    explicit AudioUploadStream(const httplib::MultipartFormData& file) : upload(file) {}
+
+    internal::TempFileGuard upload;
+    std::optional<internal::ActiveStreams::Registration> registration;
+    std::optional<GenerationStream> stream;
   };
 
   void configure_routes() {
@@ -1667,12 +1686,7 @@ struct GenAIServer::Impl {
   void handle_audio(const httplib::Request& req, httplib::Response& res, ASRTask task) {
     set_cors(res);
     try {
-      std::string model_name;
-      if (req.has_param("model")) {
-        model_name = req.get_param_value("model");
-      } else if (req.has_file("model")) {
-        model_name = req.get_file_value("model").content;
-      }
+      std::string model_name = form_field(req, "model").value_or("");
       if (model_name.empty()) {
         set_error(res,
                   std::string{"OpenAI audio "} + asr_result_name(task) + " request requires model",
@@ -1695,29 +1709,35 @@ struct GenAIServer::Impl {
         return;
       }
 
-      std::string language = "auto";
-      if (req.has_param("language")) {
-        language = req.get_param_value("language");
-      } else if (req.has_file("language")) {
-        language = req.get_file_value("language").content;
+      const std::string language = form_field(req, "language").value_or("auto");
+      const auto stream_field = form_field(req, "stream");
+      const bool stream = stream_field && parse_bool_string(*stream_field);
+
+      // initial_prompt is the openai-whisper name for prompt.
+      auto prompt = form_field(req, "prompt");
+      auto initial_prompt = form_field(req, "initial_prompt");
+      if (prompt && initial_prompt) {
+        set_error(res, "Use either prompt or initial_prompt, not both", 400);
+        return;
       }
 
-      bool stream = false;
-      if (req.has_param("stream")) {
-        stream = parse_bool_string(req.get_param_value("stream"));
-      } else if (req.has_file("stream")) {
-        stream = parse_bool_string(req.get_file_value("stream").content);
-      }
-
+      GenerationRequest request;
+      request.language = language;
+      request.asr_task = task;
+      request.prompt = prompt ? std::move(prompt) : std::move(initial_prompt);
       if (stream) {
-        auto upload = std::make_shared<internal::TempFileGuard>(req.get_file_value("file"));
-        handle_audio_stream(res, model_name, std::move(model), std::move(upload), language, task);
+        auto audio = std::make_shared<AudioUploadStream>(req.get_file_value("file"));
+        request.audio_file = audio->upload.path();
+        // Register before the stream starts so that /stop also reaches it before the response
+        // begins. Starting the stream here validates the request.
+        audio->registration.emplace(active_streams, model_name);
+        if (*audio->registration)
+          audio->registration->attach(
+              audio->stream.emplace(model->stream(request)).get_stop_source());
+        handle_audio_stream(res, std::move(audio), task);
       } else {
         const internal::TempFileGuard upload{req.get_file_value("file")};
-        GenerationRequest request;
         request.audio_file = upload.path();
-        request.language = language;
-        request.asr_task = task;
         const auto result = model->run(request);
         nlohmann::json body = {{"text", result.text},
                                {"model", model_name},
@@ -1733,59 +1753,48 @@ struct GenAIServer::Impl {
         set_json(res, std::move(body));
       }
     } catch (const std::exception& e) {
-      set_error(res, e.what(), 500);
+      set_error(res, e);
     }
   }
 
-  void handle_audio_stream(httplib::Response& res, std::string model_name,
-                           std::shared_ptr<GenAIModel> model,
-                           std::shared_ptr<internal::TempFileGuard> upload, std::string language,
+  void handle_audio_stream(httplib::Response& res, std::shared_ptr<AudioUploadStream> audio,
                            ASRTask task) {
     res.set_header("Cache-Control", "no-cache");
     res.set_header("Connection", "keep-alive");
-    internal::set_audio_content_provider(
-        res, std::move(upload),
-        [this, model_name = std::move(model_name), model = std::move(model),
-         language = std::move(language),
-         task](const std::string& audio_path, httplib::DataSink& sink) {
-          try {
-            GenerationRequest request;
-            request.audio_file = audio_path;
-            request.language = language;
-            request.asr_task = task;
-            internal::ActiveStreams::Registration active_stream{active_streams, model_name};
-            if (!active_stream) {
-              return finish_sink(sink,
-                                 audio_chunk(task, "", true, "interrupted") + "data: [DONE]\n\n");
-            }
-            auto stream = model->stream(request);
-            active_stream.attach(stream.get_stop_source());
-            bool ttft_sent = false;
-            for (auto sample = stream.next(); sample.has_value(); sample = stream.next()) {
-              const auto metrics = metrics_with_ttft_once(sample->metrics, ttft_sent);
-              if (sample->is_final) {
-                const auto final_chunk =
-                    audio_chunk(task, "", true, choice_finish_reason(sample->finish_reason),
-                                metrics, sample->language, sample->no_speech_prob,
-                                sample->avg_logprob) +
-                    "data: [DONE]\n\n";
-                return finish_sink(sink, final_chunk);
-              }
-              const auto chunk = audio_chunk(task, sample->text, false, std::nullopt, metrics);
-              if (!write_sink(sink, chunk))
-                return false;
-            }
-            const auto done = audio_chunk(task, "", true, "stop") + "data: [DONE]\n\n";
-            return finish_sink(sink, done);
-          } catch (const std::exception& e) {
-            const nlohmann::json error = {
-                {"object", std::string{"audio."} + asr_result_name(task) + ".error"},
-                {"task", asr_task_name(task)},
-                {"error", e.what()}};
-            const std::string chunk = "data: " + error.dump() + "\n\ndata: [DONE]\n\n";
-            return finish_sink(sink, chunk);
+    // The response can be released without ever calling the provider.
+    res.set_chunked_content_provider("text/event-stream", [audio = std::move(audio),
+                                                           task](std::size_t,
+                                                                 httplib::DataSink& sink) {
+      try {
+        // The server was stopping when the request was registered.
+        if (!audio->stream)
+          return finish_sink(sink, audio_chunk(task, "", true, "interrupted") + "data: [DONE]\n\n");
+        auto& stream = *audio->stream;
+        bool ttft_sent = false;
+        for (auto sample = stream.next(); sample.has_value(); sample = stream.next()) {
+          const auto metrics = metrics_with_ttft_once(sample->metrics, ttft_sent);
+          if (sample->is_final) {
+            const auto final_chunk =
+                audio_chunk(task, "", true, choice_finish_reason(sample->finish_reason), metrics,
+                            sample->language, sample->no_speech_prob, sample->avg_logprob) +
+                "data: [DONE]\n\n";
+            return finish_sink(sink, final_chunk);
           }
-        });
+          const auto chunk = audio_chunk(task, sample->text, false, std::nullopt, metrics);
+          if (!write_sink(sink, chunk))
+            return false;
+        }
+        const auto done = audio_chunk(task, "", true, "stop") + "data: [DONE]\n\n";
+        return finish_sink(sink, done);
+      } catch (const std::exception& e) {
+        const nlohmann::json error = {
+            {"object", std::string{"audio."} + asr_result_name(task) + ".error"},
+            {"task", asr_task_name(task)},
+            {"error", e.what()}};
+        const std::string chunk = "data: " + error.dump() + "\n\ndata: [DONE]\n\n";
+        return finish_sink(sink, chunk);
+      }
+    });
   }
 
   void warmup_models_once() {

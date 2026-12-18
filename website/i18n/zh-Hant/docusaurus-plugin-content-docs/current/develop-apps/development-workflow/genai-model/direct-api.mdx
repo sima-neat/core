@@ -272,6 +272,8 @@ print(f"language={result.language}")
 </CodeTab>
 </CodeTabs>
 
+將 `request.prompt` 設定為前置上下文文字（例如專業術語），即可如同 OpenAI 的 `prompt` 引導 Whisper 的拼寫與詞彙。含有 Whisper 特殊詞彙單元（例如 `<|en|>`）或無效 UTF-8 的提示詞，在 C++ 中會擲回 `std::invalid_argument`，在 Python 中會引發 `ValueError`。
+
 預設語言為 `auto`，因此多語言 Whisper 模型會偵測來源語言。當已知來源語言時，請將 `request.language` 設定為支援的語言代碼或名稱。此外，如果已載入的 Whisper 成品提供這些指標，結果也會顯示 `no_speech_prob` 和 `avg_logprob`。較高的 `no_speech_prob` 表示輸入資料更有可能不包含語音。較高的（較不負數的）`avg_logprob` 表示 Whisper 為產生的詞彙指定了更高的平均機率。
 
 若要將語音翻譯成英文，請選擇翻譯任務：

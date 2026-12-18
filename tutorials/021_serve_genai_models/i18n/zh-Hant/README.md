@@ -189,6 +189,18 @@ python3 share/sima-neat/tutorials/021_serve_genai_models/request_audio_transcrip
 `no_speech_prob` 表示 Whisper 認為輸入不太可能
 包含語音。`avg_logprob` 是生成詞彙單元的平均對數機率，其中較高的（不太負）值表示更可靠的解碼。
 
+若要引導拼寫與詞彙（例如產品名稱或專業術語），請加入 `--prompt`。用戶端會將它作為 `prompt` 表單欄位傳送，其作用與 OpenAI 的 `prompt` 相同。伺服器也接受 openai-whisper 的 `initial_prompt` 名稱，但不能同時使用這兩個欄位：
+
+```bash
+python3 share/sima-neat/tutorials/021_serve_genai_models/request_audio_transcription.py \
+  --server-ip <modalix-ip> \
+  --model asr \
+  --prompt "Modalix, LLiMa, DevKit" \
+  speech.wav
+```
+
+使用 C++ 或 Python API 時，請在 ASR 請求上設定 `GenerationRequest.prompt`。提示詞不得包含 Whisper 特殊詞彙單元，例如 `<|en|>`；伺服器會以 HTTP 400 拒絕這類提示詞。過長或重複的提示詞可能導致 Whisper 重複提示詞內容或略過語音。
+
 ## In Practice
 
 對於一般應用程式，請執行一個 `GenAIServer` 進程，並使用多個已部署的模型名稱。如果 DevKit 具有足夠的記憶體，則多個伺服器進程可以綁定不同的端口，但它們會載入自己的模型實例，並且仍然共享相同的 MLA 硬體閘道器，因此不應將其視為一種增加硬體吞吐量的方法。

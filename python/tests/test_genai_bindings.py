@@ -145,6 +145,15 @@ def _german_audio_fixture_path():
   pytest.skip(f"missing German audio fixture: {rel}")
 
 
+def _sky_audio_fixture_path():
+  rel = Path("tests/assets/genai/why_is_the_sky_blue.wav")
+  for root in _candidate_roots():
+    candidate = root / rel
+    if candidate.is_file():
+      return candidate
+  pytest.skip(f"missing prompted ASR audio fixture: {rel}")
+
+
 def _audio_pcm_fixture_path():
   rel = Path("tests/assets/genai/audio_16k_mono_f32le.raw")
   for root in _candidate_roots():
@@ -1061,6 +1070,35 @@ def test_genai_direct_asr_generation_and_streaming():
     _assert_asr_metadata(generic_final_sample)
     assert _normalize_transcript(generic_stream_text) == _EXPECTED_ASR_TEXT
     print(f"GENAI_PY_MODEL_ASR_STREAM text={generic_stream_text}")
+  except Exception as exc:
+    _skip_if_dispatcher_unavailable(exc)
+    raise
+
+
+def test_genai_asr_prompt():
+  try:
+    model = pyneat.ASRModel(_asr_model_dir())
+    request = pyneat.GenerationRequest()
+    request.audio_file = str(_sky_audio_fixture_path())
+    plain = model.run(request)
+
+    # The prompt changes this recording's transcript from " Why is the sky blue?" to
+    # " why is the sky blue".
+    request.prompt = "hey there how are you doing today"
+    prompted = model.run(request)
+    print(f"GENAI_PY_ASR_PROMPT plain={plain.text} prompted={prompted.text}")
+    if Path(_asr_model_dir()).name == _DEFAULT_ASR_MODEL:
+      assert prompted.text != plain.text
+      assert _normalize_transcript(prompted.text) == "why is the sky blue"
+    else:
+      assert _trim_text(prompted.text)
+    assert prompted.finish_reason == "stop"
+
+    request.prompt = "<|en|> sky"
+    with pytest.raises(ValueError):
+      model.run(request)
+    with pytest.raises(ValueError):
+      model.stream(request)
   except Exception as exc:
     _skip_if_dispatcher_unavailable(exc)
     raise

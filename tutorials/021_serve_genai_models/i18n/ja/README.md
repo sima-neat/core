@@ -175,6 +175,18 @@ python3 share/sima-neat/tutorials/021_serve_genai_models/request_audio_transcrip
 
 転写には、`POST /v1/audio/transcriptions` を使用します。両方のルートは `stream=true` をサポートします。提供されたクライアントは、テキストをストリーミングし、検出されたソース言語、`no_speech_prob`、および最終イベントからの `avg_logprob` を出力します。`no_speech_prob` が高いほど、Whisper は入力に音声が含まれていない可能性が高いと判断します。`avg_logprob` は、生成されたトークンの平均ログ確率であり、値が高い（絶対値が小さい）ほど、より確信を持ってデコードされたことを示します。
 
+製品名や専門用語などの綴りや語彙を誘導するには、`--prompt` を追加します。クライアントはこれを `prompt` フォームフィールドとして送信します。これは OpenAI の `prompt` と同様に機能します。サーバーは openai-whisper の `initial_prompt` という名前も受け付けますが、両方のフィールドを同時に指定することはできません。
+
+```bash
+python3 share/sima-neat/tutorials/021_serve_genai_models/request_audio_transcription.py \
+  --server-ip <modalix-ip> \
+  --model asr \
+  --prompt "Modalix, LLiMa, DevKit" \
+  speech.wav
+```
+
+C++ または Python API では、ASR リクエストに `GenerationRequest.prompt` を設定します。プロンプトに `<|en|>` などの Whisper 特殊トークンを含めることはできません。サーバーはそれらを HTTP 400 で拒否します。長いプロンプトや繰り返しの多いプロンプトを使用すると、Whisper がそれを繰り返したり、音声を読み飛ばしたりすることがあります。
+
 ## In Practice
 
 通常のアプリケーションでは、複数のモデル名を登録して、1つの`GenAIServer`プロセスを実行します。DevKitに十分なメモリがある場合、複数のサーバープロセスは異なるポートにバインドできますが、それぞれが独自のモデルインスタンスをロードし、同じMLAハードウェアゲートキーパーを共有するため、ハードウェアのスループットを増やす方法として扱うべきではありません。

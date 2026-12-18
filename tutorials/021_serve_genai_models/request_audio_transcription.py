@@ -63,6 +63,9 @@ def main() -> int:
     parser.add_argument(
         "--translate", action="store_true", help="Translate speech into English"
     )
+    parser.add_argument(
+        "--prompt", help="Preceding-context text, such as domain terms, to guide spelling"
+    )
     args = parser.parse_args()
 
     operation = "translations" if args.translate else "transcriptions"
@@ -71,7 +74,12 @@ def main() -> int:
     with args.audio_file.open("rb") as audio:
         response = requests.post(
             url,
-            data={"model": args.model, "language": args.language, "stream": "true"},
+            data={
+                "model": args.model,
+                "language": args.language,
+                "stream": "true",
+                **({"prompt": args.prompt} if args.prompt is not None else {}),
+            },
             files={"file": (args.audio_file.name, audio, "audio/wav")},
             timeout=120,
             stream=True,

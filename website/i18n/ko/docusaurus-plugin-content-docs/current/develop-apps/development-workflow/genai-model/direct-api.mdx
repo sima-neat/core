@@ -272,6 +272,8 @@ print(f"language={result.language}")
 </CodeTab>
 </CodeTabs>
 
+`request.prompt`에 전문 용어 같은 앞선 컨텍스트 텍스트를 설정하면 OpenAI의 `prompt`처럼 Whisper의 철자와 어휘를 유도할 수 있습니다. `<|en|>` 같은 Whisper 특수 토큰이나 잘못된 UTF-8이 포함된 프롬프트는 C++에서 `std::invalid_argument`, Python에서 `ValueError`를 발생시킵니다.
+
 기본 언어는 `auto`이므로, 다국어 Whisper 모델은 원본 언어를 감지합니다. 원본 언어를 알고 있을 때는 `request.language`를 지원되는 언어 코드 또는 이름으로 설정합니다. 또한, 로드된 Whisper 아티팩트가 해당 정보를 제공하는 경우 결과에는 `no_speech_prob` 및 `avg_logprob`가 표시됩니다. `no_speech_prob` 값이 높을수록 입력에 음성이 포함될 가능성이 낮습니다. `avg_logprob` 값이 높을수록(음수가 적을수록) Whisper가 생성된 토큰에 더 높은 평균 확률을 할당했음을 의미합니다.
 
 음성을 영어로 번역하려면 번역 작업을 선택하세요.

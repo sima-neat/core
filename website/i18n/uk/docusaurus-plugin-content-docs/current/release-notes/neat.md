@@ -36,6 +36,11 @@ sidebar_position: 3
 
 - `UsbCameraInput` захоплює нестиснені режими YUYV. Задайте `UsbCameraInputOptions::format` значення `UsbCameraFormat::YUYV`; `usb_camera_info()` перевіряє точний режим і повертає матрицю кольорів, діапазон і колориметрію камери. Передайте їх у `PreprocOptions::input_color`, щоб запускати модель на кадрах, і в `ColorConvertOptions::input_colorimetry`, щоб перетворювати їх на NV12 для H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` забороняє будь-яке перетворення на CPU перед кодувальником. Типовим форматом лишається MJPEG. Див. [Використання USB-камери](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
 
+### Підказки для розпізнавання мовлення {#v070-asr-prompt}
+
+- Запити ASR приймають `GenerationRequest.prompt` у C++ і PyNeat, щоб передати Whisper попередній контекст, наприклад предметні терміни. Аудіоендпоінти сервера GenAI приймають поле форми `prompt` або `initial_prompt` з openai-whisper. Недійсна підказка викидає `std::invalid_argument` (`ValueError` у PyNeat). Потрібна LLiMa з підтримкою підказок Whisper. Див. [Сервер GenAI](/develop-apps/development-workflow/genai-model/genai-server).
+- Аудіоендпоінти повертають HTTP 400 замість 500, коли модель відхиляє аргумент, наприклад недійсну підказку. З `stream=true`, якщо потік не вдається запустити, повертається помилка HTTP замість відповіді 200 з подією помилки.
+
 ### Застарілі API {#v070-deprecations}
 
 - Поле `RunAdvancedOptions::prepare_output_cpu_visible` у C++ і PyNeat застаріло. Його вилучать у версії 1.0. Залишайте це поле без налаштування. Core забезпечує видимість даних для CPU під час відображення вихідних тензорів у пам’ять.

@@ -100,6 +100,7 @@ struct ChatMessage {
 };
 
 struct GenerationRequest {
+  /// Text prompt. For ASR, preceding-context text such as domain terms, as in OpenAI's `prompt`.
   std::optional<std::string> prompt;
   std::optional<std::string> system_prompt;
   std::vector<ChatMessage> messages;

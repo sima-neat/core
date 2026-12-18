@@ -231,6 +231,8 @@ curl http://<modalix-ip>:9998/v1/audio/transcriptions \
 
 同じ形式のフィールドを使用して、`/v1/audio/translations` を利用して、音声を英語に翻訳します。両方の方法で、`stream=true` がサポートされます。結果には、生成されたテキスト、検出された言語、およびモデルが提供する場合の ASR の信頼度が含まれます。
 
+製品名や専門用語などの綴りや語彙を誘導するには、OpenAI の API と同様に `prompt` フィールドを追加します。openai-whisper の名前である `initial_prompt` も受け付けますが、両方を送信すると HTTP 400 が返されます。`<|en|>` などの Whisper 特殊トークンや無効な UTF-8 を含むプロンプトも HTTP 400 を返します。
+
 ## ストリーミングとキャンセル
 
 OpenAI 互換のチャット、補完、およびオーディオストリームは、`text/event-stream` を使用し、`data:` イベントを発行し、`data: [DONE]` で終了します。Ollama 互換のストリームは、`application/x-ndjson` を使用します。ストリーミング応答には、利用可能な場合に `ttft` と `tps` が含まれます。生成されたトークンの数は、OpenAI 互換のストリームでは `generated_tokens` を、Ollama 互換のストリームでは `eval_count` を使用します。

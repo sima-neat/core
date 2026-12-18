@@ -11,6 +11,7 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <stdexcept>
 #include <system_error>
 #include <vector>
 
@@ -49,6 +50,15 @@ fs::path german_audio_fixture(const char* repo_root_arg) {
   std::error_code ec;
   if (!fs::is_regular_file(path, ec)) {
     throw std::runtime_error("missing German ASR audio fixture: " + path.string());
+  }
+  return path;
+}
+
+fs::path sky_audio_fixture(const char* repo_root_arg) {
+  fs::path path = fs::path(repo_root_arg) / "tests/assets/genai/why_is_the_sky_blue.wav";
+  std::error_code ec;
+  if (!fs::is_regular_file(path, ec)) {
+    throw std::runtime_error("missing prompted ASR audio fixture: " + path.string());
   }
   return path;
 }
@@ -276,6 +286,44 @@ int main(int argc, char** argv) {
             "ASR request callbacks leaked after a completed or failed stream");
     require_asr_metadata(recovered, "ASR run after streams");
 
+    // The prompt changes the default model's transcript of this recording from
+    // " Why is the sky blue?" to " why is the sky blue".
+    simaai::neat::genai::GenerationRequest sky_request;
+    sky_request.audio_file = sky_audio_fixture(argv[1]);
+    const auto sky_plain = model.run(sky_request);
+    auto sky_prompted_request = sky_request;
+    sky_prompted_request.prompt = std::string{"hey there how are you doing today"};
+    const auto sky_prompted = model.run(sky_prompted_request);
+    std::cout << "GENAI_ASR_PROMPT plain=" << sky_plain.text << " prompted=" << sky_prompted.text
+              << "\n";
+    require(sky_prompted.text != sky_plain.text, "ASR prompt should change the transcript");
+    require(normalize_transcript(sky_prompted.text) == "why is the sky blue",
+            "ASR prompted transcript mismatch: " + trim_text(sky_prompted.text));
+    auto sky_stream = model.stream(sky_prompted_request);
+    const StreamResult sky_stream_result = consume_stream(sky_stream, "GENAI_ASR_PROMPT_STREAM");
+    require(trim_text(sky_stream_result.text) == trim_text(sky_prompted.text),
+            "ASR prompted stream should match the prompted run");
+
+    auto special_prompt_request = sky_request;
+    special_prompt_request.prompt = std::string{"<|en|> sky"};
+    bool rejected_run_prompt = false;
+    try {
+      (void)model.run(special_prompt_request);
+    } catch (const std::invalid_argument&) {
+      rejected_run_prompt = true;
+    }
+    require(rejected_run_prompt, "ASR run should reject a prompt with special tokens");
+    bool rejected_stream_prompt = false;
+    try {
+      (void)model.stream(special_prompt_request);
+    } catch (const std::invalid_argument&) {
+      rejected_stream_prompt = true;
+    }
+    require(rejected_stream_prompt,
+            "ASR stream() should reject an invalid prompt before streaming");
+    require(model.run(sky_request).text == sky_plain.text,
+            "ASR transcript without a prompt changed after prompted requests");
+
     simaai::neat::genai::GenAIModel generic_model(model_dir);
     require(generic_model.task() == simaai::neat::genai::GenAITask::ASR,
             "GenAIModel ASR task mismatch");
@@ -297,15 +345,15 @@ int main(int argc, char** argv) {
             "GenAIModel ASR stream transcript mismatch: " + trim_text(generic_stream_result.text));
     require_asr_metadata(generic_stream_result.final_sample, "GenAIModel ASR stream final sample");
 
-    simaai::neat::genai::GenerationRequest bad_text_request;
-    bad_text_request.prompt = std::string{"What is this audio?"};
+    auto bad_text_request = file_request;
+    bad_text_request.system_prompt = std::string{"You are a helpful assistant."};
     bool rejected_text = false;
     try {
       (void)generic_model.run(bad_text_request);
     } catch (const std::exception&) {
       rejected_text = true;
     }
-    require(rejected_text, "GenAIModel ASR should reject text requests");
+    require(rejected_text, "GenAIModel ASR should reject chat fields");
 
     simaai::neat::genai::GenerationRequest bad_image_request;
     bad_image_request.images = {simaai::neat::Tensor::from_text("not-an-image")};

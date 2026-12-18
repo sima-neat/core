@@ -307,6 +307,11 @@ print(f"language={result.language}")
 </CodeTab>
 </CodeTabs>
 
+Set `request.prompt` to preceding-context text, such as domain terms, to guide
+Whisper's spelling and vocabulary, as with OpenAI's `prompt`. A prompt with
+Whisper special tokens such as `<|en|>` or invalid UTF-8 raises
+`std::invalid_argument` in C++ and `ValueError` in Python.
+
 The default language is `auto`, so multilingual Whisper models detect the
 source language. Set `request.language` to a supported language code or name
 when the source language is known. Results also expose `no_speech_prob` and

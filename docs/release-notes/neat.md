@@ -36,6 +36,11 @@ Release notes for the SiMa.ai Neat Library.
 
 - `UsbCameraInput` captures uncompressed YUYV modes. Set `UsbCameraInputOptions::format` to `UsbCameraFormat::YUYV`; `usb_camera_info()` checks the exact mode and returns the camera's color matrix, range and colorimetry. Pass them to `PreprocOptions::input_color` to run a model on the frames, and to `ColorConvertOptions::input_colorimetry` to convert them to NV12 for H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` refuses any CPU conversion in front of the encoder. MJPEG stays the default. See [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
 
+### Speech recognition prompts {#v070-asr-prompt}
+
+- ASR requests accept `GenerationRequest.prompt` in C++ and PyNeat to pass preceding-context text, such as domain terms, to Whisper. The GenAI server audio endpoints accept the `prompt` form field or openai-whisper's `initial_prompt`. An invalid prompt raises `std::invalid_argument` (`ValueError` in PyNeat). Requires LLiMa with Whisper prompt support. See [GenAI Server](/develop-apps/development-workflow/genai-model/genai-server).
+- The audio endpoints return HTTP 400 instead of 500 when the model rejects an argument, such as an invalid prompt. With `stream=true`, a stream that cannot start returns an HTTP error instead of a 200 response with an error event.
+
 ### Deprecations {#v070-deprecations}
 
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.
