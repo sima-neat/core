@@ -10,6 +10,7 @@
 #include "model/Model.h"
 #include "model/internal/RoutePlanner.h"
 #include "nodes/io/Input.h"
+#include "nodes/sima/internal/ResizeArgMax.h"
 
 #include <memory>
 #include <optional>
@@ -29,6 +30,7 @@ struct CastTessOptions;
 struct DetessOptions;
 struct DetessCastOptions;
 struct DetessDequantOptions;
+struct DequantOptions;
 } // namespace simaai::neat
 
 namespace simaai::neat::runtime {
@@ -69,6 +71,7 @@ enum class StageNodeKind {
 };
 
 struct ModelAccess {
+  static const std::optional<ClassMapWindow>& class_map_window(const Model& model);
   // Exercise the same synthetic input construction used by seedless builds.
   static Tensor make_dummy_input(const InputOptions& options,
                                  const IngressTensorContract* contract = nullptr);
@@ -112,6 +115,7 @@ struct ModelAccess {
   static DetessOptions build_detess_stage_options(const Model& model, bool sync);
   static DetessCastOptions build_detesscast_stage_options(const Model& model, bool sync);
   static DetessDequantOptions build_detessdequant_stage_options(const Model& model, bool sync);
+  static DequantOptions build_dequant_stage_options(const Model& model, bool sync);
   static void validate_requested_boxdecode_contract_type(BoxDecodeType contract_type,
                                                          BoxDecodeType requested_type,
                                                          std::string_view context);
@@ -160,6 +164,10 @@ void validate_synthetic_benchmark_image_format(const TensorSpec& spec);
 // it, decode_type must be unset, and the output size must be set in full or left at 0.
 void validate_semantic_segmentation(const Model::Options& options, const SessionRoutePlan& route,
                                     bool stops_before_postprocess);
+
+std::optional<ClassMapWindow>
+semantic_segmentation_window(const Model::SemanticSegmentationOptions& seg,
+                             const PreprocessPlannerResult& plan);
 
 /// Project the latency window (`latency_samples` inputs), the throughput window
 /// (`throughput_samples` inputs), and Sentinel telemetry into the public benchmark report.
