@@ -16,9 +16,15 @@ Use this reference when the user asks for Python application code with Neat.
 ## Preferred generation patterns
 
 - Start with public `pyneat` only.
-- For minimal validation, import `pyneat` and construct `Graph`, `Model`, or `Tensor` directly.
-- For image/model flows, use `pyneat.ModelOptions()`, `pyneat.Tensor.from_numpy(...)`, and explicit `PixelFormat`.
-- For run loops, build `Graph`, set `RunOptions`, and choose output/overflow policy explicitly.
+- For an import smoke test, see [pyneat_hello.py](../templates/pyneat_hello.py).
+- For image/model flows, use `pyneat.ModelOptions()` and
+  `pyneat.Tensor.from_numpy(..., image_format=pyneat.PixelFormat.RGB)` for RGB arrays.
+- For graphs fed by the application, add `pyneat.nodes.input(input_options)` and
+  `pyneat.nodes.output()` around any processing nodes. Call `graph.build([tensor])`
+  and submit tensors or samples in a list, even for a single input. For source
+  graphs, call `graph.build()` and pull without pushing.
+- Pass `pyneat.RunOptions()` to `graph.build(...)` when you need to configure
+  output memory or the overflow policy for `try_push()`.
 
 ## Runtime assumptions
 

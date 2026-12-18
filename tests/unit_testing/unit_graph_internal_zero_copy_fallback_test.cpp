@@ -1167,8 +1167,10 @@ void require_loan_stall_warns_once_per_stall() {
       "[WARN] Run::pull (graph segment 3): zero-copy output loan credits exhausted";
   const std::string limits = "(sample_requires=1 holder, credit_limit=1, in_flight=1, "
                              "output_window=1); release older zero-copy outputs and retry";
-  const std::string remedy = "to hold more, raise RunOptions.queue_depth or use "
-                             "OutputMemory::Owned.";
+  const std::string remedy =
+      "Raising RunOptions.queue_depth also "
+      "deepens input and edge queues. Use OutputMemory::Owned only when CPU copies are "
+      "acceptable and no output needs DSP placement.";
 
   auto core = std::make_shared<runtime::RunCore>();
   core->pipeline.supports_pull = true;
@@ -1241,7 +1243,7 @@ void require_graph_output_loan_stall_warns_once_per_stall() {
           "a new graph output loan stall after recovery must warn again");
 }
 
-void require_owned_sibling_bypasses_dsp_loan_gate() {
+void require_owned_sibling_bypasses_dsp_loan_gate(int depth, int expected) {
   using namespace simaai::neat;
   ScopedEnv output_default("SIMA_OUTPUT_MEMORY_DEFAULT", "owned");
   runtime::ExecutionGraphPlan plan;
@@ -1258,7 +1260,8 @@ void require_owned_sibling_bypasses_dsp_loan_gate() {
     plan.named_outputs.emplace(name, runtime::Endpoint{runtime::Endpoint::Kind::GraphSink, id});
   }
   runtime::RunCoreStartOptions start;
-  start.run_options.queue_depth = 1;
+  start.run_options.preset = RunPreset::Realtime;
+  start.run_options.queue_depth = depth;
   start.graph_options = runtime::graph_runtime_options_from_run_options(start.run_options);
   auto core = runtime::RunCore::start(std::move(plan), std::move(start));
   const auto enqueue = [&](graph::NodeId sink, int frame_id) {
@@ -1267,16 +1270,16 @@ void require_owned_sibling_bypasses_dsp_loan_gate() {
         "fixture could not queue a distinct device holder");
   };
 
-  require(core->holder_loan_gate && core->holder_loan_gate->credit_limit() == 3,
-          "DSP output must reserve three loans with queue_depth=1");
+  require(core->holder_loan_gate && core->holder_loan_gate->credit_limit() == expected,
+          "unexpected shared loan window on Realtime");
   PullError error;
-  std::vector<Sample> held(3);
+  std::vector<Sample> held(expected);
   for (auto& sample : held) {
     enqueue(0, 1);
     require(core->pull_named_output("dsp", 0, sample, &error) == PullStatus::Ok,
             "DSP output should take an available loan");
   }
-  require(core->holder_loan_gate->inflight() == 3, "DSP outputs must exhaust the loan gate");
+  require(core->holder_loan_gate->inflight() == expected, "DSP outputs must exhaust the loan gate");
   enqueue(0, 2);
   enqueue(1, 3);
   Sample owned;
@@ -1305,7 +1308,10 @@ RUN_TEST(
       require_dmabuf_loans_and_pressure_preserve_storage();
       require_loan_stall_warns_once_per_stall();
       require_graph_output_loan_stall_warns_once_per_stall();
-      require_owned_sibling_bypasses_dsp_loan_gate();
+      require_owned_sibling_bypasses_dsp_loan_gate(-1, 4);
+      require_owned_sibling_bypasses_dsp_loan_gate(0, 3);
+      require_owned_sibling_bypasses_dsp_loan_gate(1, 3);
+      require_owned_sibling_bypasses_dsp_loan_gate(4, 6);
       require_owned_internal_output_releases_producer_loans();
       require_owned_pull_copies_every_borrowed_tensor();
       require_owned_pull_copies_app_wrapped_storage();
@@ -1459,6 +1465,17 @@ RUN_TEST(
       auto terminal_lifetime = std::make_shared<int>(0);
       simaai::neat::pipeline_internal::mark_sample_producer_stream_lifetime(terminal_first,
                                                                             terminal_lifetime);
+
+      {
+        ScopedEnv no_bypass("SIMA_ALLOW_CROSS_RUN_GSTSAMPLE_PUSH", nullptr);
+        const simaai::neat::Sample unloaned{terminal_first};
+        require(!simaai::neat::pipeline_internal::sample_has_transferable_zero_copy_loan(unloaned),
+                "test needs a producer-backed sample without a loan");
+        simaai::neat::Run closed;
+        require_neat_error([&] { closed.try_push(unloaned); }, "runtime.push",
+                           "Run::push: Cannot pass this zero-copy frame into another running graph",
+                           "must carry a live zero-copy loan");
+      }
 
       constexpr simaai::neat::graph::NodeId kSinkNode = 7;
       auto graph_core = std::make_shared<simaai::neat::runtime::RunCore>();

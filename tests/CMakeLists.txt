@@ -502,6 +502,7 @@ set(UNIT_TESTS
   unit_graph_stamp_frame_id_test
   unit_graph_backpressure_timeout_test
   unit_graph_run_option_validation_test
+  unit_run_queue_depth_preset_test
   unit_graph_rtsp_port_range_test
   unit_fused_realtime_fast_path_options_test
   unit_owned_output_storage_test
@@ -542,6 +543,7 @@ set(UNIT_TESTS
   unit_preprocess_meta_template_dynamic_test
   unit_compact_core_decode_test
   unit_element_timing_metadata_test
+  unit_sima_meta_in_place_test
   unit_preproc_contract_rules_test
   unit_inputstream_stop_flush_test
   unit_inputstream_idle_resume_test
@@ -646,6 +648,7 @@ set(UNIT_TESTS
   unit_sima_decode_test
   unit_usb_camera_input_test
   unit_yuyv_copy_test
+  unit_video_payload_copy_test
   unit_yuyv_transport_test
   unit_decoder_admission_test
   unit_kernel200_envelope_guard_test
@@ -690,7 +693,7 @@ if (SimaLMM_FOUND)
 endif()
 
 if (SIMA_WITH_OPENCV AND OPENCV_FOUND)
-  list(APPEND UNIT_TESTS unit_tensor_from_cv_mat_exactness_test)
+  list(APPEND UNIT_TESTS unit_tensor_from_cv_mat_exactness_test unit_tensor_from_cv_mat_nv12_test)
 endif()
 if (SimaLMM_FOUND)
   list(APPEND UNIT_TESTS
@@ -937,6 +940,12 @@ if (NOT unit_image_group_runtime_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
     COMMAND unit_image_group_runtime_test ${CMAKE_SOURCE_DIR}/test.jpg --force-png)
   simaneat_append_ctest_env(image_group_force_png_runtime_test)
   set_tests_properties(image_group_force_png_runtime_test PROPERTIES
+    LABELS "strict;unit;codec;regression"
+    TIMEOUT 60)
+  simaneat_add_test(NAME image_group_even_caps_runtime_test
+    COMMAND unit_image_group_runtime_test --even-caps)
+  simaneat_append_ctest_env(image_group_even_caps_runtime_test)
+  set_tests_properties(image_group_even_caps_runtime_test PROPERTIES
     LABELS "strict;unit;codec;regression"
     TIMEOUT 60)
 endif()
@@ -1589,6 +1598,7 @@ set(PERF_TARGETS
   perf_runtime_encoder_test
   perf_runtime_graph_sync_rgb_test
   perf_runtime_graph_async_rgb_test
+  perf_runtime_graph_realtime_gate_test
   perf_runtime_graph_fanout_test
   perf_runtime_graph_join_bundle_test
   perf_runtime_codec_mjpeg_decode_test
@@ -2414,6 +2424,21 @@ if (NOT sync_yolov8_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   set_property(TEST sync_yolov8_test APPEND PROPERTY LABELS "e2e;obj_detection")
 endif()
 
+# A stacked NV12 seed from OpenCV builds an image-input Model route (issues #1003, #1009).
+if (SIMA_WITH_OPENCV AND OPENCV_FOUND)
+  add_pipeline_test(
+    yolov8_nv12_seed_test
+    e2e_pipelines/obj_detection/yolov8_nv12_seed_test.cpp
+    e2e_pipelines/e2e_utils.cpp
+    LOCK_ACCELERATOR
+    ARGS ${CMAKE_SOURCE_DIR}
+  )
+
+  if (NOT yolov8_nv12_seed_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+    set_property(TEST yolov8_nv12_seed_test APPEND PROPERTY LABELS "e2e;obj_detection")
+  endif()
+endif()
+
 # Real Core detections enter the public SimaRender fragment without repacking.
 # The two-input Gst harness does not qualify monolithic Graph render topology.
 add_pipeline_test(
@@ -2546,6 +2571,27 @@ if (NOT preproc_roi_boxdecode_moving_test IN_LIST PIPELINESESSION_TEST_BLACKLIST
     LABELS "e2e;obj_detection;preproc;roi;boxdecode")
   set_tests_properties(preproc_roi_boxdecode_moving_test PROPERTIES TIMEOUT 120)
 endif()
+
+# One seeded Infer -> BoxDecode run per Model Browser fixture.
+foreach (_roi_kind pose seg)
+  set(_roi_test preproc_roi_boxdecode_${_roi_kind}_moving_test)
+  add_pipeline_test(
+    ${_roi_test}
+    e2e_pipelines/obj_detection/preproc_roi_boxdecode_pose_seg_moving_test.cpp
+    e2e_pipelines/e2e_utils.cpp
+    e2e_pipelines/obj_detection/obj_detection_utils.cpp
+    ARGS ${CMAKE_SOURCE_DIR}
+    LOCK_ACCELERATOR
+  )
+  if (NOT ${_roi_test} IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+    if (_roi_kind STREQUAL "pose")
+      target_compile_definitions(${_roi_test} PRIVATE SIMA_ROI_TEST_POSE=1)
+    endif()
+    set_property(TEST ${_roi_test} APPEND PROPERTY
+      LABELS "e2e;obj_detection;preproc;roi;boxdecode;modalix-only")
+    set_tests_properties(${_roi_test} PROPERTIES TIMEOUT 120)
+  endif()
+endforeach()
 
 add_pipeline_test(
   yolov8_variant_route_matrix_test
