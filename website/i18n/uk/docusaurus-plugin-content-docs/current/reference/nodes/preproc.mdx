@@ -208,7 +208,7 @@ opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 ```
 
-Метадані `semantic.preprocess` вихідного тензора фіксують фактичні поля та афінне перетворення з координат моделі в координати оригіналу для будь-якого розміщення. Профілі BoxDecode для виявлення використовують це перетворення, якщо зображення розміщене не по центру; див. [BoxDecode Decode Types](/reference/boxdecode_decode_types#letterbox-placement).
+Метадані `semantic.preprocess` вихідного тензора містять фактичні поля та афінне перетворення з координат моделі в координати оригіналу. Для нецентрованого розміщення перевірте, які [профілі BoxDecode](/reference/boxdecode_decode_types#letterbox-placement) підтримують це перетворення.
 
 ### Колір, нормалізація, квантування та теселяція.
 
@@ -298,7 +298,9 @@ roi_tensors = pyneat.stages.preproc(
 
 ## Метадані та декодування даних у контейнері.
 
-`Preproc` записує метадані попередньої обробки, щоб наступні вузли могли правильно відновити трансформацію зображення. Для [підтримуваних профілів](/reference/boxdecode_decode_types#crop-coordinate-mapping) `SimaBoxDecode` повідомляє виявлення з ROI в координатах повного вихідного кадру.
+Для оцінки пози й сегментації YOLO змінюйте розмір однієї дійсної ROI на виклик `SimaBoxDecode` у режимі Letterbox. Щоб застосувати Crop, передайте весь початковий кадр без ROI. Для SSD змінюйте розмір ROI лише за допомогою `ResizeMode::Stretch`.
+
+Для [підтримуваних профілів](/reference/boxdecode_decode_types#crop-coordinate-mapping) координати рамок і ключових точок пози подано в пікселях повного початкового кадру. Маски YOLO залишаються на сітці моделі.
 
 Важливі поля метаданих включають:
 

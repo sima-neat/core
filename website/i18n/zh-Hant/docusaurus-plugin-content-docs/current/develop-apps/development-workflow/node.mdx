@@ -226,7 +226,7 @@ model_options.preprocess.color_convert.input_format = (
 </CodeTab>
 </CodeTabs>
 
-`HttpMjpegDecodedInput(...)` 與 `RtspDecodedInput(...)` 仍會向解碼器要求 NV12，因此只支援 4:2:0 MJPEG 串流。
+對於搭配 MJPEG 的 `HttpMjpegDecodedInput(...)` 與 `RtspDecodedInput(...)`，請保持啟用 `decoder_raw_output`（預設）。4:2:0 請將 `out_format` 設為 `NV12`（預設），4:2:2 則設為 `NV16`。`I420` 會使用轉換，兩者皆可運作。對於 4:2:2，`NV16` 與 `I420` 都需要取樣係數 Y=2x1、Cb=1x1、Cr=1x1。原生解碼器不支援其他 4:2:2 排列與 4:4:4；請將來源設定為傳送 4:2:0，或採用上述係數的 4:2:2。
 
 ### 保留 RTSP 輸入的編碼格式
 
@@ -318,6 +318,10 @@ SimaDecode(MJPEG)`，而不是 RTSP 解封包。
 | HTTP 多部分 MJPEG 串流 | `nodes::groups::HttpMjpegDecodedInput(...)` / `pyneat.groups.http_mjpeg_decoded_input(...)` | `url`、`source_fps` | `out_format`，`decoder_next_element`，已解碼的寬度/高度/每秒影格數，`output_caps`。 |
 | 原始或已編碼 H.264/H.265/MJPEG 視訊輸出 | `nodes::groups::VideoSender(...)` / `pyneat.groups.video_sender(...)` | `VideoSenderOptions::FromRaw(encode_options)` 或 `Passthrough(codec)` | `host`, `channel`, `video_port_base`, 編碼器／RTP 選項 |
 | 透過 UDP 輸出的 RTP/H.264 | `nodes::groups::UdpH264OutputGroup(...)` / `pyneat.groups.udp_h264_output_group(...)` | 當預設值不正確時，請指定目標主機/連接埠。 | `h264_caps`, `payload_type`, `config_interval` |
+
+:::note
+靜態影像會維持其輸出格式的色度網格：NV12 和 I420 需要偶數的寬度與高度，NV16 和 YUYV 需要偶數寬度，RGB、BGR 和 GRAY8 則可保留任何尺寸。若 `output_caps` 未設定所需的尺寸、將格式設為 `Auto`，或已停用，`ImageInputGroup` 會在重複輸出前，對解碼後的影像調整一次大小，因此 640x427 的相片可能以 640x426 送達。座標與儲存的影格請使用送達影格的尺寸。若將 `output_caps.width` 或 `output_caps.height` 設為該格式不允許的正奇數，建立群組時會發生 `misconfig.caps`。當 `use_videoconvert` 啟用且未固定格式時，群組只會輸出 NV12、I420、NV16、YUYV、RGB、BGR 或 GRAY8。若需要其他格式（例如 PNG 的 RGBA），請將 `use_videoconvert` 設為 `false`，並在群組之後轉換，例如在自訂節點中使用 `videoconvert`。
+:::
 
 由來源擁有的圖與由應用程式推送的圖在執行階段的呈現方式不同：
 

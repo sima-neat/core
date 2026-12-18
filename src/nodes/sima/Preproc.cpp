@@ -254,7 +254,8 @@ bool standalone_bf16_output(const PreprocOptions& opt) {
          (token == "EVXX_BFLOAT16" || token == "BFLOAT16" || token == "BF16");
 }
 
-std::string canonical_preproc_output_dtype_or_throw(const std::string& raw_token) {
+std::string canonical_preproc_output_dtype_or_throw(const std::string& raw_token,
+                                                    bool model_managed) {
   const std::string token = upper_copy(raw_token);
   if (token.empty()) {
     return "EVXX_BFLOAT16";
@@ -271,12 +272,11 @@ std::string canonical_preproc_output_dtype_or_throw(const std::string& raw_token
   if (token == "FP16" || token == "FLOAT16" || token == "EVXX_FLOAT16") {
     return "FP16";
   }
-  throw std::runtime_error("Preproc: unsupported output_dtype token '" + raw_token + "'");
-}
-
-std::string resolve_preproc_output_dtype_policy(const std::string& requested_token) {
-  const std::string canonical = canonical_preproc_output_dtype_or_throw(requested_token);
-  return canonical;
+  const std::string reason = "Preproc: unsupported output_dtype token '" + raw_token + "'";
+  // Standalone specialization supplies the build error code.
+  if (model_managed)
+    contracts::throw_invalid_pipeline_shape(reason);
+  throw std::runtime_error(reason);
 }
 
 void enforce_preproc_output_dtype_policy(PreprocOptions* opt, json* cfg) {
@@ -293,7 +293,8 @@ void enforce_preproc_output_dtype_policy(PreprocOptions* opt, json* cfg) {
     requested = v.get<std::string>();
   }
 
-  const std::string effective = resolve_preproc_output_dtype_policy(requested);
+  const std::string effective =
+      canonical_preproc_output_dtype_or_throw(requested, opt->model_managed_contract);
   opt->output_dtype = effective;
   if (cfg && cfg->is_object()) {
     (*cfg)["output_dtype"] = effective;
