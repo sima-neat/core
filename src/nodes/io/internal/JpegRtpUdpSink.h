@@ -3,6 +3,7 @@
 #include "builder/Node.h"
 #include "builder/OutputSpec.h"
 #include "builder/internal/InputSpecSpecialization.h"
+#include "nodes/io/internal/JpegRtpUdpSinkFactory.h"
 
 #include <memory>
 #include <string>
@@ -10,9 +11,6 @@
 #include <vector>
 
 namespace simaai::neat::internal {
-
-/// Scheduler element that packetizes JPEG frames as RTP/JPEG and sends them over UDP.
-inline constexpr const char* kJpegRtpUdpSinkFactory = "neatjpegudpsink";
 
 struct JpegRtpUdpSinkOptions {
   std::string host = "127.0.0.1";
