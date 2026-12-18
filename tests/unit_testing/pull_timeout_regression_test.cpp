@@ -110,14 +110,14 @@ RUN_TEST("pull_timeout_regression_test", [] {
 
   // Multi-buffer prefill can return A after earlier waits timed out. Its cache must be gone
   // before B is submitted, whereas a prefill with no timeout must retain its runner.
-  auto prefill = delayed.build(TensorList{seed}, delayed_opt);
+  auto prefill = delayed.build_seeded_internal(TensorList{seed}, RunMode::Sync, delayed_opt);
   const auto output = session_test::run_sync_prefill_for_test(prefill, seed, 100, 2);
   require(!prefill.running(), "Successful prefill retained unresolved submissions");
   const auto tensors = tensors_from_sample(output);
   require(tensors.size() == 1 && tensors.front().copy_payload_bytes() == seed.copy_payload_bytes(),
           "Successful prefill returned the wrong input");
   const auto next = make_color_tensor(64, 48, ImageSpec::PixelFormat::RGB, 0x80);
-  prefill = delayed.build(TensorList{next}, delayed_opt);
+  prefill = delayed.build_seeded_internal(TensorList{next}, RunMode::Sync, delayed_opt);
   const auto recovered = session_test::run_sync_prefill_for_test(prefill, next, 1000, 2);
   require(prefill.running(), "Prefill without timeouts discarded its runner");
   const auto recovered_tensors = tensors_from_sample(recovered);

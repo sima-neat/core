@@ -278,6 +278,8 @@ std::shared_ptr<runtime::RunCore> runtime::RunCore::start_single_pipeline(
   auto st = std::make_shared<runtime::RunCore>();
   runtime::initialize_run_identity(*st);
   RunCoreStartupGuard startup_guard(st);
+  // A seeded build can consume a sequence number before public submissions begin.
+  st->first_input_seq = stream.next_input_sequence();
   st->pipeline.stream = std::move(stream);
   st->opt = opt;
   // Direct starts can bypass graph option resolution. Only an explicit zero is unbounded.
