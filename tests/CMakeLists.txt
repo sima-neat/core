@@ -1386,16 +1386,8 @@ if (NOT model_browser_contract_suite_test IN_LIST PIPELINESESSION_TEST_BLACKLIST
       COMMAND model_browser_contract_suite_test --id ${_mb_id} --variant ${_mb_variant}
     )
     simaneat_append_ctest_env(model_browser_contract_${_mb_id})
-    # SegFormer (about 7 s, 6.6 MB package) also guards the class-map window on every push.
-    if (_mb_id STREQUAL "segformer_b0_ade_512")
-      set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
-        LABELS "strict;e2e;modalix-only")
-    else()
-      set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
-        LABELS "strict;e2e;long;modalix-only")
-      set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
-        ENVIRONMENT "SIMA_TEST_IS_LONG=1")
-    endif()
+    set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
+      LABELS "strict;e2e;modalix-only")
     set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
       RESOURCE_LOCK "accelerator-device")
   endforeach()
