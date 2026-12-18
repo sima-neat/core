@@ -178,6 +178,29 @@ def test_fixtures_are_prepared_only_for_selected_tests(monkeypatch):
     assert preset['SIMA_RF_DETR_DECODER_TAR'] == '/d.tar.gz'
 
 
+@pytest.mark.parametrize('kind, variable, variant', [
+    ('pose', 'SIMA_YOLO26N_POSE_TAR', 'w16a16'),
+    ('seg', 'SIMA_SEG_TAR', 'w8a8'),
+])
+def test_moving_roi_fixture_only_for_its_shard(monkeypatch, kind, variable, variant):
+    calls = []
+
+    def prepare(model_id, precision, output):
+        calls.append((model_id, precision))
+        return '/fixture.tar.gz'
+
+    monkeypatch.setattr(partitioner, 'prepare_fixture', prepare)
+    selected = [f'preproc_roi_boxdecode_{kind}_moving_test']
+    env = {}
+    partitioner.prepare_selected_fixtures(selected, env, '/tmp')
+    assert calls == [(f'yolo26n_{kind}', variant)]
+    assert env == {variable: '/fixture.tar.gz'}
+    env[variable] = '/preset.tar.gz'
+    partitioner.prepare_selected_fixtures(selected, env, '/tmp')
+    assert len(calls) == 1
+    assert env[variable] == '/preset.tar.gz'
+
+
 def test_supertonic_fixture_prepares_both_components(monkeypatch):
     calls = []
 
@@ -278,6 +301,9 @@ def test_workflow_guards_and_reruns():
     upload = steps['Upload selected coverage and outcomes']['with']
     assert upload['overwrite'] is True and 'github.run_attempt' not in upload['name']
     assert '${{ matrix.plan_id }}' in upload['name']
+    # A failed-job re-run keeps plan_id, so only run_attempt keeps both perf uploads.
+    perf = steps['Upload Modalix Performance Results']['with']
+    assert '${{ github.run_attempt }}' in perf['name'] and 'overwrite' not in perf
     download = next(s for s in jobs['test-devkit']['steps'] if 'pattern' in s.get('with', {}))['with']
     assert download['pattern'] == 'core-selected-coverage-${{ needs.plan-devkit-tests.outputs.plan_id }}-*'
 

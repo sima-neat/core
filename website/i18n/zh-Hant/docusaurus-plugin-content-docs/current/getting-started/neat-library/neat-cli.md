@@ -8,9 +8,15 @@ sidebar_position: 5
 
 在 SDK 中，狀態輸出還包含來自 `$HOME/.insight-config/neat-port-map.json` 的 Insight 主機與埠的對應關係。
 
-缺少 PyNeat 或 Insight 安裝不會妨礙狀態回報。若版本探查失敗，元件會顯示
-`unknown`，且 `neat` 會將提供者的診斷寫入標準錯誤。
-JSON 輸出保持現有結構描述，並將無法取得的版本回報為 `null`。
+未安裝 PyNeat 或 Insight 不影響狀態回報。在 DevKit 上，狀態查詢會檢查
+是否能在選定的 Python 環境中匯入 PyNeat。每次檢查匯入的狀態查詢都會啟動 Python
+並匯入 PyNeat，因此請勿以密集迴圈輪詢 `neat` 或 `neat --json`。
+若能讀取套件中繼資料，即使匯入失敗
+（顯示 `import failed` 及簡短原因）或超過 15 秒的檢查時限（顯示 `import timed out`），
+文字輸出仍會顯示套件版本。
+SDK 快取的 wheel 檔案或僅透過 pip 查詢 PyNeat 時，可以回報版本而不驗證匯入。
+Insight 和 PCIe 的狀態查詢會讀取套件中繼資料，不會匯入原生模組。
+Python 套件版本查詢失敗時，會將診斷訊息寫入標準錯誤。
 
 拆分安裝會顯示 `simaai-runner` 與 `simaai-scheduler`。DevKit 從已安裝套件資料庫讀取版本；SDK 從快取 DEB 的控制中繼資料讀取版本。當舊版 `neat-runtime` 與 `neat-gst-plugins` 套件存在，或未偵測到拆分元件時，仍顯示其列。JSON 新增 `components.runner` 與 `components.scheduler`，並保留舊版 `runtime`、`gstPlugins` 鍵；不存在的版本仍為 `null`。
 
@@ -28,7 +34,7 @@ Neat Environment
 
 Components
   Neat core              %%release.core%% channel=release latest=%%release.core%%
-  PyNeat                 %%release.core%%
+  PyNeat                 %%release.core%% import not verified
   neat-runtime           %%release.core%%
   neat-gst-plugins       %%release.core%%
   neat-insight           %%release.insight%% channel=release status=Running venv=/opt/neat-insight/venv
@@ -56,13 +62,36 @@ Exposed Ports
 neat --json
 </ShellCommand>
 
+結構描述識別碼 `sima.neat.status.v1` 維持不變。在 SDK 和 DevKit 的狀態輸出中，
+`components.pyneat` 與 `components.insight` 的
+`versionState` 會區分 `installed`、`missing` 和 `unknown`（無法讀取版本）。
+PyNeat 狀態為 `importFailed` 或 `importTimedOut` 時，`version` 維持 `null`，
+套件版本則另列於 `metadataVersion`。此欄位不代表安裝可用。狀態為 `metadataOnly`
+時，`version` 來自套件中繼資料，且未檢查匯入。請依據 `versionState` 判斷匯入是否成功。
+無法取得的版本會回報為 `null`。對於 Core 與 Insight，任一標籤無法取得時，
+`updateAvailable` 為 `null`。對於 Insight，目錄不存在時，`venv` 為 `null`。
+
 ## 更新已安裝的元件
 
-若要更新偵測到的管道中的 Neat Library 執行階段、`neat-insight`，以及已安裝的 `sima-cli` 劇本，請執行：
+若要更新 Neat Library 執行階段、`neat-insight`，以及已安裝的 `sima-cli` 劇本，
+請執行：
 
 <ShellCommand prompt="sdk|devkit">
 neat update
 </ShellCommand>
+
+如果未安裝 Insight，計畫會顯示安裝目標及其管道。Insight 優先使用
+`--channel` 指定的管道；未指定時則使用現有安裝的管道，若無法判定便使用 `main`，
+並顯示為 `channel=main (assumed)`。此預設值不會跟隨 Core 的管道。
+
+更新計畫會自行比較標籤。對於沒有標籤的 Core 或 Insight 安裝，即使狀態查詢
+未顯示可用更新，計畫仍會提供所示管道的最新組建；若以 `--tag` 指定其他組建，
+則改為提供該組建。只有在您確認或傳入 `--yes` 後才會執行更新。
+
+`--offline` 和 `--json` 僅供狀態查詢使用。`--yes`（或 `-y`）、
+`--channel`、`--tag` 和元件選擇選項僅供更新使用。`--core-only` 與
+`--insight-only` 最多只能指定一個。`--tag` 若指定 `latest` 以外的值，
+必須搭配其中一個選項。
 
 若只要更新 Neat Library 執行階段，不檢查或更新 Insight 與操作手冊，請執行：
 

@@ -19,15 +19,183 @@
 #include "nodes/sima/H264Packetize.h"
 #include "nodes/sima/PCIeSrc.h"
 #include "gst/GstHelpers.h"
+#include "gst/internal/GstParseLaunch.h"
 
 #include "test_utils.h"
 
+#include <gst/gst.h>
+
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+static simaai::neat::CameraInputOptions manual_camera_controls() {
+  simaai::neat::CameraInputOptions opt;
+  opt.auto_exposure = false;
+  opt.exposure_time_us = 5000;
+  opt.analogue_gain = 2.0F;
+  opt.digital_gain = 1.25F;
+  opt.auto_white_balance = false;
+  opt.color_gains = std::pair<float, float>{256.0F, 320.5F};
+  return opt;
+}
+
+static void require_camera_option_error(simaai::neat::CameraInputOptions opt,
+                                        const std::string& fragment) {
+  require_neat_error([&] { (void)simaai::neat::nodes::CameraInput(opt); },
+                     "misconfig.option_out_of_range", fragment);
+  require_neat_error([&] { (void)simaai::neat::nodes::CameraInputWithCaptureBuffers(opt, 0); },
+                     "misconfig.option_out_of_range", fragment);
+  require_neat_error([&] { (void)simaai::neat::nodes::CameraInputWithCaptureBuffers(opt, 32); },
+                     "misconfig.option_out_of_range", fragment);
+}
+
+static void check_camera_controls() {
+  constexpr const char* kControlProperties[] = {"ae-enable",     "awb-enable",   "exposure-time",
+                                                "analogue-gain", "digital-gain", "colour-gains"};
+  const std::string plain = simaai::neat::nodes::CameraInput()->backend_fragment(0);
+  for (const char* property : kControlProperties) {
+    require(plain.find(property) == std::string::npos,
+            std::string("CameraInput must leave unset camera controls to libcamera: ") + property);
+  }
+
+  // Every requested control reaches libcamerasrc, in a fixed order, before the capsfilter.
+  const auto manual = manual_camera_controls();
+  const std::string expected = "libcamerasrc name=n4_camera_src ae-enable=false awb-enable=false "
+                               "exposure-time=5000 analogue-gain=2 digital-gain=1.25 "
+                               "colour-gains=\"<(float)256,(float)320.5>\" ! capsfilter";
+  require_contains(simaai::neat::nodes::CameraInput(manual)->backend_fragment(4), expected,
+                   "CameraInput manual controls fragment");
+  require_contains(
+      simaai::neat::nodes::CameraInputWithCaptureBuffers(manual, 0)->backend_fragment(4), expected,
+      "CameraInputWithCaptureBuffers manual controls fragment");
+
+  // Automatic modes alone, true and false, and one family without the other.
+  simaai::neat::CameraInputOptions auto_only;
+  auto_only.auto_exposure = true;
+  auto_only.auto_white_balance = true;
+  const std::string auto_fragment =
+      simaai::neat::nodes::CameraInput(auto_only)->backend_fragment(0);
+  require_contains(auto_fragment, "n0_camera_src ae-enable=true awb-enable=true ! capsfilter",
+                   "CameraInput explicit automatic modes");
+  simaai::neat::CameraInputOptions disable_only;
+  disable_only.auto_exposure = false;
+  disable_only.auto_white_balance = false;
+  require_contains(simaai::neat::nodes::CameraInput(disable_only)->backend_fragment(0),
+                   "n0_camera_src ae-enable=false awb-enable=false ! capsfilter",
+                   "CameraInput automatic modes switched off without manual values");
+  simaai::neat::CameraInputOptions wb_only;
+  wb_only.auto_white_balance = false;
+  wb_only.color_gains = std::pair<float, float>{256.0F, 384.0F};
+  const std::string wb_fragment = simaai::neat::nodes::CameraInput(wb_only)->backend_fragment(0);
+  require_contains(wb_fragment,
+                   "n0_camera_src awb-enable=false colour-gains=\"<(float)256,(float)384>\" ! ",
+                   "CameraInput white balance alone");
+  require(wb_fragment.find("ae-enable") == std::string::npos &&
+              wb_fragment.find("exposure-time") == std::string::npos,
+          "CameraInput must not set exposure controls the application left unset");
+  simaai::neat::CameraInputOptions exposure_only;
+  exposure_only.auto_exposure = false;
+  exposure_only.exposure_time_us = 33000;
+  require_contains(simaai::neat::nodes::CameraInput(exposure_only)->backend_fragment(0),
+                   "n0_camera_src ae-enable=false exposure-time=33000 ! capsfilter",
+                   "CameraInput exposure without gains");
+
+  // Lowest accepted values: 1 us, gains of 1 and colour gains of 0 pass through unchanged.
+  simaai::neat::CameraInputOptions lowest = manual;
+  lowest.exposure_time_us = 1;
+  lowest.analogue_gain = 1.0F;
+  lowest.digital_gain = 1.0F;
+  lowest.color_gains = std::pair<float, float>{0.0F, 0.0F};
+  require_contains(simaai::neat::nodes::CameraInput(lowest)->backend_fragment(0),
+                   "exposure-time=1 analogue-gain=1 digital-gain=1 "
+                   "colour-gains=\"<(float)0,(float)0>\" ! capsfilter",
+                   "CameraInput lowest accepted control values");
+  if (simaai::neat::element_property_exists("libcamerasrc", "buffer-count")) {
+    require_contains(
+        simaai::neat::nodes::CameraInputWithCaptureBuffers(manual, 32)->backend_fragment(4),
+        "buffer-count=32 ae-enable=false", "CameraInputWithCaptureBuffers controls with buffers");
+  }
+
+  // A value without its automatic mode switched off, and values out of range, are refused.
+  auto opt = manual;
+  opt.auto_exposure.reset();
+  require_camera_option_error(
+      opt, "CameraInput: exposure_time_us=5000 requires auto_exposure=false (got unset)");
+  opt.auto_exposure = true;
+  require_camera_option_error(
+      opt, "CameraInput: exposure_time_us=5000 requires auto_exposure=false (got true)");
+  opt.exposure_time_us.reset();
+  require_camera_option_error(
+      opt, "CameraInput: analogue_gain=2 requires auto_exposure=false (got true)");
+  opt.analogue_gain.reset();
+  require_camera_option_error(
+      opt, "CameraInput: digital_gain=1.25 requires auto_exposure=false (got true)");
+  opt = manual;
+  opt.auto_white_balance.reset();
+  require_camera_option_error(
+      opt, "CameraInput: color_gains=(256, 320.5) requires auto_white_balance=false (got unset)");
+  opt = manual;
+  opt.auto_white_balance = true;
+  require_camera_option_error(
+      opt, "CameraInput: color_gains=(256, 320.5) requires auto_white_balance=false (got true)");
+  opt = manual;
+  opt.exposure_time_us = 0;
+  require_camera_option_error(opt, "CameraInput: exposure_time_us=0 is out of range");
+  opt.exposure_time_us = -1;
+  require_camera_option_error(opt, "CameraInput: exposure_time_us=-1 is out of range");
+  opt = manual;
+  opt.analogue_gain = 0.5F;
+  require_camera_option_error(opt, "CameraInput: analogue_gain=0.5 is out of range");
+  opt.analogue_gain = std::nextafter(1.0F, 0.0F);
+  require_camera_option_error(opt, "CameraInput: analogue_gain=0.99999994 is out of range");
+  opt = manual;
+  opt.digital_gain = std::nextafter(1.0F, 0.0F);
+  require_camera_option_error(opt, "CameraInput: digital_gain=0.99999994 is out of range");
+  opt = manual;
+  opt.digital_gain = std::numeric_limits<float>::quiet_NaN();
+  require_camera_option_error(opt, "CameraInput: digital_gain=nan is out of range");
+  opt = manual;
+  opt.color_gains = std::pair<float, float>{256.0F, -1.0F};
+  require_camera_option_error(opt, "CameraInput: color_gains=(256, -1) is out of range");
+  opt.color_gains = std::pair<float, float>{std::numeric_limits<float>::infinity(), 1.0F};
+  require_camera_option_error(opt, "CameraInput: color_gains=(inf, 1) is out of range");
+
+  // The rendered fragment parses, and libcamerasrc holds each typed value before start.
+  require(simaai::neat::element_exists("libcamerasrc"), "libcamerasrc factory not registered");
+  auto parsed = simaai::neat::gst::parse_launch(
+      simaai::neat::nodes::CameraInput(manual)->backend_fragment(4) + " ! fakesink");
+  require(!parsed.had_error() && parsed.get() != nullptr,
+          "CameraInput controls fragment did not parse: " + std::string(parsed.error_message()));
+  GstElement* src = gst_bin_get_by_name(GST_BIN(parsed.get()), "n4_camera_src");
+  require(src != nullptr, "libcamerasrc missing from the parsed camera fragment");
+  gboolean ae = TRUE;
+  gboolean awb = TRUE;
+  gint exposure = 0;
+  gfloat analogue = 0.0F;
+  gfloat digital = 0.0F;
+  g_object_get(src, "ae-enable", &ae, "awb-enable", &awb, "exposure-time", &exposure,
+               "analogue-gain", &analogue, "digital-gain", &digital, nullptr);
+  GValue gains = G_VALUE_INIT;
+  g_value_init(&gains, GST_TYPE_ARRAY);
+  g_object_get_property(G_OBJECT(src), "colour-gains", &gains);
+  const bool gains_ok = gst_value_array_get_size(&gains) == 2 &&
+                        G_VALUE_HOLDS_FLOAT(gst_value_array_get_value(&gains, 0)) &&
+                        G_VALUE_HOLDS_FLOAT(gst_value_array_get_value(&gains, 1)) &&
+                        g_value_get_float(gst_value_array_get_value(&gains, 0)) == 256.0F &&
+                        g_value_get_float(gst_value_array_get_value(&gains, 1)) == 320.5F;
+  g_value_unset(&gains);
+  gst_object_unref(src);
+  require(!ae && !awb, "libcamerasrc did not receive the automatic modes");
+  require(exposure == 5000, "libcamerasrc did not receive exposure-time");
+  require(analogue == 2.0F && digital == 1.25F, "libcamerasrc did not receive the gains");
+  require(gains_ok, "libcamerasrc did not receive colour-gains as two floats, red then blue");
+}
 
 static const char* decoder_element_name() {
   return "neatdecoder";
@@ -180,6 +348,7 @@ int main() {
     if (!simaai::neat::element_exists("neatcamerabridge")) {
       throw std::runtime_error("private neatcamerabridge factory not registered");
     }
+    check_camera_controls();
 
     auto depay = simaai::neat::nodes::H264Depacketize(97);
     require_contains(depay->backend_fragment(2), "rtph264depay name=n2_depay",

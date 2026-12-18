@@ -5,6 +5,7 @@
 #include "nodes/sima/SimaDecode.h"
 #include "perf/codec_perf_common.h"
 #include "pipeline/Graph.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include "asset_utils.h"
 #include "dmabuf_test_utils.h"
@@ -59,7 +60,7 @@ simaai::neat::Graph make_graph(const simaai::neat::Sample& seed, const std::stri
   input.caps_override = seed.caps_string;
   input.block = true;
   input.pool_max_buffers = kQueueDepth;
-  input.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   graph.add(simaai::neat::nodes::Input(input));
   graph.add(simaai::neat::nodes::Custom(sima_codec_perf::h265_parser_fragment()));
 
@@ -425,6 +426,8 @@ void run_owned_sync(const std::string& model_path,
       auto sample = output.front();
       const std::string context = "explicit Owned sync frame " + std::to_string(frame);
       sima_test::require_valid_owned_resnet50_output(sample, context);
+      sima_test::require_owned_carrier_extent(
+          simaai::neat::tensors_from_sample(sample, true).front(), 1000U * sizeof(float), context);
       ownership.verify(sample, context);
       scores.push_back(
           simaai::neat::tensors_from_sample(sample, true).front().copy_payload_bytes());

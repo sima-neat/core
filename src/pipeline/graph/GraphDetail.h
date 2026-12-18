@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include "nodes/sima/internal/ResizeArgMax.h"
 #include "pipeline/Graph.h"
 
 #include "internal/InputStreamUtil.h"
@@ -139,6 +140,8 @@ struct Graph::CompositionGraph {
     Kind kind = Kind::PipelineNode;
     NodePtr pipeline_node;
     RuntimeNodePtr runtime_node;
+    pipeline_internal::InputMemoryTarget input_allocation =
+        pipeline_internal::InputMemoryTarget::Unspecified;
 
     CompositionVertex() = default;
     CompositionVertex(NodePtr node) : kind(Kind::PipelineNode), pipeline_node(std::move(node)) {}
@@ -370,6 +373,7 @@ std::string boundary_summary_local(const std::shared_ptr<DiagCtx>& diag);
  * This remains an implementation detail (not part of the public Graph API).
  */
 struct BuildResult {
+  std::optional<internal::ClassMapWindow> class_map_window;
   std::vector<pipeline_internal::RtspReconnectSource> rtsp_reconnect_sources;
   std::string pipeline_string;
   std::shared_ptr<DiagCtx> diag;
@@ -377,7 +381,10 @@ struct BuildResult {
   bool kernel_runner_compact = false;
   // Typed public endpoint authority, never populated for internal segment sinks.
   std::optional<pipeline_internal::terminal_output_contract::PublicOutputEndpointSelector>
-      terminal_host_endpoint;
+      public_output_endpoint;
+  OutputPlacement output_placement = OutputPlacement::Auto;
+  std::string public_output_name;
+  std::vector<std::string> compatible_output_names;
   std::size_t kernel_runner_capacity = 1;
   std::size_t kernel_runner_a65_workers = 2;
   std::size_t kernel_runner_output_pool_capacity = 0;
@@ -444,7 +451,9 @@ void set_state_or_throw(GstElement* pipeline, GstState target, const char* where
  * Infer a SampleSpec for a cv::Mat input.
  *
  */
-SampleSpec infer_input_spec(const InputOptions& opt, const cv::Mat& input, const char* where);
+SampleSpec infer_input_spec(const InputOptions& opt, const cv::Mat& input, const char* where,
+                            pipeline_internal::InputMemoryTarget allocation =
+                                pipeline_internal::InputMemoryTarget::Unspecified);
 
 /**
  * Infer a SampleSpec for a simaai::neat::Tensor input.

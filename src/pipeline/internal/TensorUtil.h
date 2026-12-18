@@ -7,7 +7,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
 
 typedef struct _GstSample GstSample;
 typedef struct _GstBuffer GstBuffer;
@@ -63,6 +65,10 @@ void record_tensor_packed_view_reuse(std::size_t logical_output_count,
                                      std::size_t unique_memory_count, bool materialize_output);
 const char* storage_kind_name(simaai::neat::StorageKind kind);
 
+// Data type names in tensor caps and tags (`FP32`, `EVXX_BF16`, ...) for Owned-output trimming
+// and the tensor caps adapter; exact, case-insensitive, no allocation. `MLA` is a transport.
+std::optional<simaai::neat::TensorDType> parse_dtype_token(std::string_view token) noexcept;
+
 // Get a ref-counted GstBuffer from a tensor holder (e.g. GstSample holder).
 // The returned buffer must be unref'd if it is not pushed into appsrc.
 GstBuffer* buffer_from_tensor_holder(const std::shared_ptr<void>& holder);
@@ -98,6 +104,15 @@ simaai::neat::Mapping map_dense_tensor_read(const simaai::neat::Tensor& tensor);
 // storage, so a mapper wider than the tensor's segment cannot widen the view. Returns
 // nullptr when the view is in bounds or the rule does not apply.
 const char* dense_storage_bounds_error(const simaai::neat::Tensor& tensor) noexcept;
+
+// Turn a dense 2-D UInt8 view of a stacked NV12 frame (H rows of Y, then H/2 rows of interleaved
+// UV, both at the view's row stride) into a composite tensor with Y and UV planes. Validates the
+// real strides and the extent; returns nullptr on success, else the reason, leaving the tensor
+// unchanged. Callers word the error and set the image semantic.
+const char* describe_stacked_nv12(simaai::neat::Tensor& tensor);
+
+// The metadata part of describe_stacked_nv12 (dtype, layout, shape, strides), without storage.
+const char* stacked_nv12_layout_error(const simaai::neat::Tensor& tensor);
 
 // Materialize public output storage once per carrier, retaining tensor views and
 // metadata but no producer buffer/pool loan. Auto may preserve actual DMA-BUFs

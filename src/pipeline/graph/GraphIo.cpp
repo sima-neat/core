@@ -38,6 +38,7 @@
 #include "pipeline/TensorAdapters.h"
 #include "nodes/groups/internal/VideoSenderRawIngress.h"
 #include "nodes/io/RTSPInput.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "nodes/rtp/H264CapsFixup.h"
 #include "nodes/sima/Cast.h"
 #include "nodes/sima/CastTess.h"
@@ -588,11 +589,10 @@ parse_video_sender_raw_ingress_json(const JsonValue::JsonObject& node, const std
       .fallback_element_names = {},
       .require_direct = bool_field(*value->obj, "require_direct", false),
   };
-  const bool valid_geometry =
-      (config.width == 0 && config.height == 0) || (config.width > 0 && config.height > 0);
-  if (!valid_geometry || config.fps <= 0) {
+  if (!nodes::groups::internal::valid_raw_ingress_geometry(config.width, config.height) ||
+      config.fps <= 0) {
     throw_io_error(error_codes::kIoParse, "Graph::load", path,
-                   "video_sender_raw_ingress requires paired zero or positive dimensions and "
+                   "video_sender_raw_ingress requires paired zero or positive even dimensions and "
                    "positive fps (node_index=" +
                        std::to_string(node_index) + ")");
   }
@@ -632,13 +632,14 @@ void warn_deprecated_use_simaai_pool_json_once() {
   static std::once_flag warned;
   std::call_once(warned, []() {
     std::fprintf(stderr, "[WARN] Graph JSON field 'use_simaai_pool' is deprecated. "
-                         "Use 'memory_policy' instead.\n");
+                         "Leave input allocation to Core in new graphs.\n");
   });
 }
 
 InputMemoryPolicy effective_input_memory_policy(const InputOptions& opt) {
   if (!opt.use_simaai_pool && opt.memory_policy == InputMemoryPolicy::Auto) {
-    return InputMemoryPolicy::SystemMemory;
+    return pipeline_internal::legacy_input_memory_policy(
+        pipeline_internal::InputMemoryTarget::SystemMemory);
   }
   return opt.memory_policy;
 }
@@ -810,7 +811,12 @@ PreprocessMetaTemplate parse_preprocess_meta(const JsonValue::JsonObject& obj) {
   return meta;
 }
 
-void write_input_options_json(std::ostream& oss, const InputOptions& opt) {
+void write_input_options_json(std::ostream& oss, const InputOptions& opt,
+                              pipeline_internal::InputMemoryTarget allocation) {
+  const auto requested = effective_input_memory_policy(opt);
+  const auto saved_policy = requested == InputMemoryPolicy::Auto
+                                ? pipeline_internal::legacy_input_memory_policy(allocation)
+                                : requested;
   oss << "{\"payload_type\":" << static_cast<int>(opt.payload_type) << "," << "\"format\":\""
       << json_escape(opt.format.str()) << "\"," << "\"width\":" << opt.width << ","
       << "\"height\":" << opt.height << "," << "\"depth\":" << opt.depth << ","
@@ -822,7 +828,7 @@ void write_input_options_json(std::ostream& oss, const InputOptions& opt) {
       << "\"do_timestamp\":" << (opt.do_timestamp ? "true" : "false") << ","
       << "\"block\":" << (opt.block ? "true" : "false") << ","
       << "\"stream_type\":" << opt.stream_type << "," << "\"max_bytes\":" << opt.max_bytes << ","
-      << "\"memory_policy\":" << static_cast<int>(effective_input_memory_policy(opt)) << ","
+      << "\"memory_policy\":" << static_cast<int>(saved_policy) << ","
       << "\"pool_min_buffers\":" << opt.pool_min_buffers << ","
       << "\"pool_max_buffers\":" << opt.pool_max_buffers << "," << "\"buffer_name\":\""
       << json_escape(opt.buffer_name) << '"';
@@ -876,7 +882,8 @@ InputOptions parse_input_options(const JsonValue::JsonObject& obj) {
     if (deprecated_pool->type == JsonValue::Type::Bool) {
       opt.use_simaai_pool = deprecated_pool->b;
       if (!opt.use_simaai_pool && !memory_policy_value) {
-        opt.memory_policy = InputMemoryPolicy::SystemMemory;
+        opt.memory_policy = pipeline_internal::legacy_input_memory_policy(
+            pipeline_internal::InputMemoryTarget::SystemMemory);
       }
     }
   }
@@ -893,7 +900,8 @@ void write_output_options_json(std::ostream& oss, const OutputOptions& opt) {
   oss << "{\"max_buffers\":" << opt.max_buffers << ","
       << "\"drop\":" << (opt.drop ? "true" : "false") << ","
       << "\"sync\":" << (opt.sync ? "true" : "false") << "," << "\"combine_policy\":\""
-      << combine_policy_name(opt.combine_policy) << "\"}";
+      << combine_policy_name(opt.combine_policy)
+      << "\",\"placement\":" << static_cast<int>(opt.placement) << "}";
 }
 
 OutputOptions parse_output_options(const JsonValue::JsonObject& obj) {
@@ -901,6 +909,13 @@ OutputOptions parse_output_options(const JsonValue::JsonObject& obj) {
   opt.max_buffers = int_field(obj, "max_buffers", opt.max_buffers);
   opt.drop = bool_field(obj, "drop", opt.drop);
   opt.sync = bool_field(obj, "sync", opt.sync);
+  if (const auto* placement = object_field(obj, "placement")) {
+    if (placement->type != JsonValue::Type::Number ||
+        (placement->num != static_cast<int>(OutputPlacement::Auto) &&
+         placement->num != static_cast<int>(OutputPlacement::DSP)))
+      throw_io_error(error_codes::kIoParse, "Graph::load", "", "unknown Output placement");
+    opt.placement = static_cast<OutputPlacement>(static_cast<int>(placement->num));
+  }
   opt.combine_policy = parse_combine_policy(
       string_field(obj, "combine_policy", combine_policy_name(opt.combine_policy)));
   return opt;
@@ -947,7 +962,12 @@ ResizeSpec parse_resize_json(const JsonValue::JsonObject& obj) {
       value && value->type != JsonValue::Type::Null) {
     spec.interpolation =
         static_cast<ResizeInterpolation>(strict_enum_field(obj, "interpolation", 0));
-    (void)internal::resolve_resize_scaling_type(spec);
+    try {
+      (void)internal::resolve_resize_scaling_type(spec);
+    } catch (const NeatError& e) {
+      // The file boundary supplies the save/load error code, not the planner.
+      throw std::invalid_argument(e.report().repro_note);
+    }
   }
   if (const auto* value = object_field(obj, "shorter_side");
       value && value->type != JsonValue::Type::Null) {
@@ -1238,7 +1258,10 @@ void write_model_route_options_json(std::ostream& oss,
   oss << ",\"prepared_runner\":";
   write_prepared_runner_options_json(oss, opt.prepared_runner);
   oss << ",\"async_queue_depth\":" << opt.async_queue_depth
-      << ",\"expose_all_outputs\":" << (opt.expose_all_outputs ? "true" : "false") << "}";
+      << ",\"expose_all_outputs\":" << (opt.expose_all_outputs ? "true" : "false")
+      << ",\"output\":";
+  write_output_options_json(oss, opt.output);
+  oss << "}";
 }
 
 Model::RouteOptions parse_model_route_options_json(const JsonValue::JsonObject& obj) {
@@ -1262,6 +1285,9 @@ Model::RouteOptions parse_model_route_options_json(const JsonValue::JsonObject& 
   }
   opt.async_queue_depth = int_field(obj, "async_queue_depth", opt.async_queue_depth);
   opt.expose_all_outputs = bool_field(obj, "expose_all_outputs", opt.expose_all_outputs);
+  if (const auto* output = object_field(obj, "output");
+      output && output->type == JsonValue::Type::Object && output->obj)
+    opt.output = parse_output_options(*output->obj);
   return opt;
 }
 
@@ -1668,6 +1694,16 @@ void Graph::save(const std::string& path) const {
                      "The manual model route changes the number of serialized nodes.",
                      "Use a Model fragment to preserve its route and endpoints.");
     }
+    // The saved topology omits fragment labels. Preserve the resolved endpoint on each Output
+    // so a reload cannot silently route a name to another branch.
+    std::unordered_map<std::size_t, std::string> output_names;
+    if (composition_->endpoint_mode) {
+      for (auto& [name, vertex] : output_names_()) {
+        if (vertex != CompositionGraph::kInvalid) {
+          output_names.emplace(vertex, std::move(name));
+        }
+      }
+    }
     const NameTransform name_transform = make_name_transform(opt_);
     for (std::size_t i = 0; i < composition_->vertices.size(); ++i) {
       const auto& n = plan_linear ? planned[i] : composition_->vertices[i].pipeline_node;
@@ -1683,11 +1719,13 @@ void Graph::save(const std::string& path) const {
       if (const auto* input = dynamic_cast<const Input*>(n.get())) {
         oss << "\"endpoint\":\"" << json_escape(input->endpoint_name()) << "\",";
         oss << "\"input_options\":";
-        write_input_options_json(oss, input->options());
+        write_input_options_json(oss, input->options(), composition_->vertices[i].input_allocation);
         oss << ",";
       }
       if (const auto* output = dynamic_cast<const Output*>(n.get())) {
-        oss << "\"endpoint\":\"" << json_escape(output->endpoint_name()) << "\",";
+        const auto name = output_names.find(i);
+        const auto& endpoint = name == output_names.end() ? output->endpoint_name() : name->second;
+        oss << "\"endpoint\":\"" << json_escape(endpoint) << "\",";
         oss << "\"output_options\":";
         write_output_options_json(oss, output->options());
         oss << ",";
@@ -2051,6 +2089,12 @@ Graph Graph::load(const std::string& path) {
             (void)internal::ModelAccess::build_graph_fragment(model, route_options, &hints);
           }
         } catch (const std::exception& e) {
+          if (const auto* error = dynamic_cast<const NeatError*>(&e);
+              error && error->report().error_code == error_codes::kOptionOutOfRange) {
+            throw_io_error(error_codes::kOptionOutOfRange, "Graph::load", path,
+                           "model_fragments[" + std::to_string(midx) +
+                               "]: " + error->report().repro_note);
+          }
           throw_io_error(error_codes::kIoParse, "Graph::load", path,
                          "failed to rehydrate model fragment from source_path '" + source_path +
                              "': " + e.what(),
@@ -2074,6 +2118,7 @@ Graph Graph::load(const std::string& path) {
           provenance.model_route.prepared_runner = route_options.prepared_runner;
           provenance.model_route.async_queue_depth = route_options.async_queue_depth;
           provenance.model_route.expose_all_outputs = route_options.expose_all_outputs;
+          provenance.model_route.output = route_options.output;
         }
 
         graph.attach_fragment_boundary_hints_(static_cast<std::size_t>(start_i),

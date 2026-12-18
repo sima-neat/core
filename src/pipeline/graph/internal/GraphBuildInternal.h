@@ -8,6 +8,7 @@
 #include "pipeline/internal/contract/ContractFacts.h"
 #include "pipeline/internal/TerminalOutputContractQuery.h"
 
+#include <atomic>
 #include <cstddef>
 #include <memory>
 #include <span>
@@ -17,6 +18,16 @@
 namespace simaai::neat {
 
 namespace graph_build_internal {
+
+struct SourceSimaMetaProbeCtx {
+  InputOptions opt;
+  InputBufferPoolGuard guard;
+  std::string element_name;
+  std::string buffer_name;
+  std::atomic<bool> logged{false};
+};
+
+GstPadProbeReturn source_sima_meta_probe_cb(GstPad* pad, GstPadProbeInfo* info, gpointer user_data);
 
 // Output renders its queue contract into the pipeline string.  The parsed
 // appsink is configured once more when InputStream takes ownership, so carry
@@ -46,6 +57,15 @@ apply_explicit_public_output_options(InputStreamOptions& stream_opt,
   stream_opt.appsink_sync = options.sync;
   stream_opt.explicit_public_output_options = true;
   return true;
+}
+
+static inline OutputPlacement
+terminal_output_placement(const std::vector<std::shared_ptr<Node>>& nodes,
+                          std::span<const std::string> compatible_output_names = {}) noexcept {
+  if (!compatible_output_names.empty())
+    return OutputPlacement::DSP;
+  const auto* output = nodes.empty() ? nullptr : dynamic_cast<const Output*>(nodes.back().get());
+  return output ? output->options().placement : OutputPlacement::Auto;
 }
 
 } // namespace graph_build_internal
@@ -82,7 +102,10 @@ std::string session_build_apply_fast_path_options_to_fragment(std::string fragme
 // consumer. Both endpoints declare `num-buffers`; memory visibility is not
 // selected here and no consumer factory/plugin name is encoded.
 std::string session_build_propagate_terminal_consumer_lane_window(std::string pipeline);
-InputStreamOptions session_build_make_stream_options(const RunOptions& opt, RunMode mode);
+InputStreamOptions
+session_build_make_stream_options(const RunOptions& opt, RunMode mode,
+                                  OutputPlacement placement = OutputPlacement::Auto,
+                                  const std::string& output_name = {});
 void session_build_finalize_public_zero_copy_holder_loan_credits(InputStreamOptions& stream_opt);
 void session_build_tune_internal_zero_copy_holder_window(InputStreamOptions& stream_opt,
                                                          std::size_t edge_queue,
@@ -96,6 +119,10 @@ void session_build_maybe_enable_rtsp_appsink_drop(
     const std::vector<std::vector<std::shared_ptr<Node>>>& branch_nodes);
 pipeline_internal::terminal_output_contract::PublicOutputEndpointSelector
 session_build_public_output_endpoint_selector(const std::vector<std::shared_ptr<Node>>& nodes);
+void session_build_configure_output_storage(BuildResult& build,
+                                            const std::vector<std::shared_ptr<Node>>& nodes,
+                                            const InputStreamOptions& stream_opt,
+                                            std::span<const std::string> compatible_output_names);
 std::optional<OutputTensorOverride> build_public_terminal_output_override_with_fallback(
     const pipeline_internal::sima::SimaPluginStaticManifest& manifest,
     const pipeline_internal::terminal_output_contract::PublicOutputEndpointSelector& endpoint,
@@ -178,7 +205,8 @@ SourceStreamBuildContext session_build_source_stream_internal(
     const std::vector<std::shared_ptr<Node>>& nodes, const std::shared_ptr<void>& guard,
     std::string& last_pipeline, const GraphOptions& sess_opt, const RunOptions& opt, RunMode mode,
     bool require_sink, bool public_output_contract, std::size_t internal_edge_queue,
-    const char* where, const pipeline_internal::SourceMonitor& monitor = {});
+    const char* where, const pipeline_internal::SourceMonitor& monitor = {},
+    std::span<const std::string> compatible_output_names = {});
 
 SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
     const runtime::FusedRealtimeIngress& ingress,
@@ -187,7 +215,8 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
     bool require_sink, bool public_output_contract, std::size_t internal_edge_queue,
     const char* where, const runtime::FusedEncodedOutputDispatch& encoded_output_dispatch = {},
     const runtime::FusedEncodedOutputCloseDispatch& encoded_output_close = {},
-    const pipeline_internal::SourceMonitor& monitor = {});
+    const pipeline_internal::SourceMonitor& monitor = {},
+    std::span<const std::string> compatible_output_names = {});
 
 void session_build_compile_contracts(BuildResult* build_result,
                                      const std::vector<std::shared_ptr<Node>>& source_nodes,

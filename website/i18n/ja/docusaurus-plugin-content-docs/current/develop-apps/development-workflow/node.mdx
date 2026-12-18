@@ -103,6 +103,7 @@ graph.add(pyneat.groups.video_input(vopt))
 | LiDAR スイープをピラーにボクセル化する | `nodes::SimaVoxelize(SimaVoxelizeOptions{...})` | `pyneat.nodes.sima_voxelize(options)` |
 | ピラー特徴量を BEV キャンバスに散布する | `nodes::SimaPillarScatter(SimaPillarScatterOptions{...})` | `pyneat.nodes.sima_pillar_scatter(options)` |
 | カメラ特徴量を BEV グリッドにプーリングする | `nodes::SimaBEVPoolPlan(...)` と `nodes::SimaBEVPool(...)` | `pyneat.nodes.sima_bev_pool_plan(options)` と `pyneat.nodes.sima_bev_pool(options)` |
+| CenterHead 出力を 3D ボックスにデコードする | `nodes::SimaCenterHeadDecode(SimaCenterHeadDecodeOptions{...})` | `pyneat.nodes.sima_centerhead_decode(options)` |
 
 テスト済みのフラグメントが必要な場合はグループを使用し、明示的なトポロジーが必要な場合は個々のノードを使用します。`Graph`の`graphs::Branch(...)`や`graphs::Combine(...)`などのヘルパーを使用して、重複した出力でトポロジーを隠すのではなく、ファンアウトとファンインを行います。
 
@@ -215,7 +216,7 @@ model_options.preprocess.color_convert.input_format = (
 </CodeTab>
 </CodeTabs>
 
-`HttpMjpegDecodedInput(...)` と `RtspDecodedInput(...)` は引き続きデコーダーに NV12 を要求するため、4:2:0 の MJPEG ストリームのみをサポートします。
+MJPEG を `HttpMjpegDecodedInput(...)` または `RtspDecodedInput(...)` で使う場合は、`decoder_raw_output` を有効（デフォルト）のままにしてください。4:2:0 なら `out_format` を `NV12`（デフォルト）に、4:2:2 なら `NV16` に設定します。`I420` は変換を使用するため、どちらでも動作します。4:2:2 の場合、`NV16` と `I420` のどちらもサンプリング係数 Y=2x1、Cb=1x1、Cr=1x1 が必要です。ネイティブデコーダーは、それ以外の 4:2:2 レイアウトと 4:4:4 をサポートしません。ソースが 4:2:0、またはこの係数の 4:2:2 を送信するように設定してください。
 
 ### RTSP 入力をエンコードされたままにする
 
@@ -298,7 +299,7 @@ SimaDecode(MJPEG)`を使用します。
 
 | 必要性 | グループ | 最初に設定する主要なフィールド | 一般的な後続フィールド |
 |---|---|---|---|
-| 静止画像 | `nodes::groups::ImageInputGroup(...)` / `pyneat.groups.image_input(...)` | `path` | `fps`、`imagefreeze_num_buffers`、`output_caps` |
+| 静止画像 | `nodes::groups::ImageInputGroup(...)` / `pyneat.groups.image_input(...)` | `path` | `use_videorate`と`fps`、`imagefreeze_num_buffers`、`output_caps` |
 | ビデオファイル | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`、`output_caps`、`sync_mode` |
 | ライブMIPI/libcameraカメラ | `nodes::CameraInput(...)` / `pyneat.nodes.camera_input(...)` | `width`、`height`、`framerate_num`、`format`; オプションで`camera_name` | `allow_cpu_fallback`、キューフィールド、`buffer_name` |
 | ライブRTSPエンコードされたH.264、H.265、またはMJPEGストリーム | `nodes::groups::RtspEncodedInput(...)` / `pyneat.groups.rtsp_encoded_input(...)` | `url`、H.264でない場合は`codec` | `source_fps`、`latency_ms`、`tcp`、`drop_on_latency`、`buffer_mode`、RTPペイロードタイプ |
@@ -306,6 +307,10 @@ SimaDecode(MJPEG)`を使用します。
 | HTTP multipart MJPEGストリーム | `nodes::groups::HttpMjpegDecodedInput(...)` / `pyneat.groups.http_mjpeg_decoded_input(...)` | `url`、`source_fps` | `out_format`、`decoder_next_element`、デコードされた幅/高さ/FPS、`output_caps` |
 | 生入力またはエンコード済みの H.264/H.265/MJPEG ビデオ出力 | `nodes::groups::VideoSender(...)` / `pyneat.groups.video_sender(...)` | `VideoSenderOptions::FromRaw(encode_options)` または `Passthrough(codec)` | `host`、`channel`、`video_port_base`、エンコーダー／RTP オプション |
 | RTP/H.264 over UDP出力 | `nodes::groups::UdpH264OutputGroup(...)` / `pyneat.groups.udp_h264_output_group(...)` | デフォルトが適切でない場合の宛先ホスト/ポート | `h264_caps`、`payload_type`、`config_interval` |
+
+:::note
+静止画像は出力形式のクロマグリッドに従います。NV12 と I420 は幅と高さが偶数、NV16 と YUYV は幅が偶数である必要があり、RGB、BGR、GRAY8 は任意のサイズのままです。`output_caps` で必要な寸法が未指定の場合、形式が `Auto` の場合、または無効になっている場合、`ImageInputGroup` はデコードした画像を繰り返す前に一度だけリサイズするため、640x427 の写真が 640x426 で届くことがあります。座標や保存するフレームには、届いたフレームのサイズを使用してください。形式で許可されない正の奇数を `output_caps.width` または `output_caps.height` に指定すると、グループ作成時に `misconfig.caps` が発生します。`use_videoconvert` が有効で形式が固定されていない場合、グループが出力するのは NV12、I420、NV16、YUYV、RGB、BGR、GRAY8 のみです。PNG の RGBA などほかの形式が必要な場合は、`use_videoconvert` を `false` にし、グループの後で変換してください（たとえばカスタムノード内の `videoconvert`）。
+:::
 
 ソースが所有するグラフは、アプリケーションがプッシュするグラフとは異なるランタイム構造を持ちます。
 
@@ -431,7 +436,7 @@ camera -> model -> telemetry
 
 アプリケーションがすでにフレームまたはテンソルを持っており、それを Neat にプッシュしたい場合は、`nodes::Input` を使用します。
 
-境界に明示的なペイロード、形式、サイズ、タイミング、または割り当て契約が必要な場合は、`InputOptions` を使用します。
+入力境界のペイロード、形式、サイズ、タイミングを明示する場合は、`InputOptions` を使用します。
 
 | 必要事項 | フィールド |
 |---|---|
@@ -441,16 +446,10 @@ camera -> model -> telemetry
 | 動的な入力制限 | `max_width`、`max_height`、`max_depth`、`max_bytes` |
 | タイミングと制限 | `fps_n`、`fps_d`、`caps_override` |
 | ライブソースの動作 | `is_live`、`do_timestamp`、`block`、`stream_type` |
-| 割り当て | `memory_policy`、`pool_min_buffers`、`pool_max_buffers` |
+| バッファプール | `pool_min_buffers`, `pool_max_buffers` |
 | 高度なメタデータ | `buffer_name`、`preprocess_meta` |
 
-`use_simaai_pool` は非推奨です。新しいコードでは、`memory_policy` を使用してください。
-
-- 既存のコードで `use_simaai_pool=false` を使用していた場合は、`memory_policy=SystemMemory` を使用します。
-- デフォルトの SiMa 割り当て動作を使用する場合は、`memory_policy=Auto` を使用します。
-- 入力境界に特定のターゲットが必要な場合は、`Ev74` または `Dms0` のみを使用します。
-- 既存のコードと古い Graph JSON で `use_simaai_pool` を使用している場合でも、互換性のために受け入れられます。
-- 新しく保存された Graph JSON では、`use_simaai_pool` ではなく、`memory_policy` が書き込まれます。
+新しいグラフの入力メモリ割り当ては Core に任せてください。`InputOptions::memory_policy` と `InputMemoryPolicy` は 0.7 で非推奨になり、将来のリリースで削除されます。非推奨の `use_simaai_pool` を含む既存の明示的な設定は、移行期間中も使用できます。
 
 グラフ境界に契約が必要な場合に限り、フィールドを未設定のままにします。制限値を推測すると、問題が発生する可能性があります。
 

@@ -1,25 +1,15 @@
 #include "nodes/groups/VideoSender.h"
 #include "jpeg_rtp_udp_sink_fixture.h"
+#include "pipeline/ErrorCodes.h"
 #include "test_main.h"
+#include "test_utils.h"
 
-#include <functional>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace {
-
-void require_invalid_argument(const std::function<void()>& fn, const std::string& msg) {
-  try {
-    fn();
-  } catch (const std::invalid_argument&) {
-    return;
-  } catch (const std::exception& ex) {
-    throw std::runtime_error(msg + " (unexpected exception: " + ex.what() + ")");
-  }
-  throw std::runtime_error(msg + " (no exception)");
-}
 
 void require_in_order(const std::string& text, const std::vector<std::string>& needles,
                       const std::string& msg) {
@@ -98,13 +88,15 @@ RUN_TEST(
 
         simaai::neat::SimaEncodeOptions encode;
         encode.level = "3.1";
-        require_invalid_argument([&] { (void)VideoSenderOptions::FromRaw(encode); },
-                                 "new sender factory must still validate encoder levels");
+        require_neat_error([&] { (void)VideoSenderOptions::FromRaw(encode); },
+                           simaai::neat::error_codes::kOptionOutOfRange,
+                           "SimaEncode: H.264 level must be");
         encode.level = "4.0";
         auto sender = VideoSenderOptions::FromRaw(encode);
         sender.encoder.level = "3.1";
-        require_invalid_argument([&] { (void)VideoSender(sender); },
-                                 "new sender must validate overrides at graph construction");
+        require_neat_error([&] { (void)VideoSender(sender); },
+                           simaai::neat::error_codes::kOptionOutOfRange,
+                           "SimaEncode: H.264 level must be");
       }
 
       {
@@ -329,8 +321,9 @@ RUN_TEST(
           require_contains(changed, "enc-level=4.1", "legacy level override lost");
         } else {
           sender.encoder.bitrate_kbps = 3000;
-          require_invalid_argument([&] { (void)VideoSender(sender); },
-                                   "JPEG must reject video-only overrides");
+          require_neat_error([&] { (void)VideoSender(sender); },
+                             simaai::neat::error_codes::kOptionOutOfRange,
+                             "VideoSender: MJPEG does not accept legacy video encoder overrides");
         }
       }
       {
@@ -338,27 +331,54 @@ RUN_TEST(
         for (int buffers : {0, -2, 21}) {
           auto invalid = base;
           invalid.num_buffers = buffers;
-          require_invalid_argument([&] { (void)simaai::neat::SimaEncode(invalid); },
-                                   "invalid output count accepted");
+          require_neat_error([&] { (void)simaai::neat::SimaEncode(invalid); },
+                             simaai::neat::error_codes::kOptionOutOfRange,
+                             "SimaEncode: num_buffers must be -1 or within 1..20");
         }
+        auto too_many = base;
+        too_many.num_buffers = 21;
+        require_neat_error([&] { (void)VideoSenderOptions::FromRaw(too_many); },
+                           simaai::neat::error_codes::kOptionOutOfRange,
+                           "SimaEncode: num_buffers must be -1 or within 1..20");
         auto invalid = base;
         invalid.fps = 0;
-        require_invalid_argument([&] { (void)simaai::neat::SimaEncode(invalid); },
-                                 "invalid encoder fps accepted");
+        require_neat_error([&] { (void)simaai::neat::SimaEncode(invalid); },
+                           simaai::neat::error_codes::kOptionOutOfRange,
+                           "SimaEncode: fps must be positive");
         invalid = base;
         invalid.quality = 80;
-        require_invalid_argument([&] { (void)simaai::neat::SimaEncode(invalid); },
-                                 "video codec accepted JPEG quality");
+        require_neat_error([&] { (void)simaai::neat::SimaEncode(invalid); },
+                           simaai::neat::error_codes::kOptionOutOfRange,
+                           "SimaEncode: quality applies only to MJPEG");
         invalid = base;
         invalid.type = simaai::neat::SimaEncodeType::MJPEG;
         invalid.gop_length = 0;
-        require_invalid_argument([&] { (void)VideoSenderOptions::FromRaw(invalid); },
-                                 "JPEG accepted explicitly supplied GOP zero");
+        require_neat_error([&] { (void)VideoSenderOptions::FromRaw(invalid); },
+                           simaai::neat::error_codes::kOptionOutOfRange,
+                           "SimaEncode: MJPEG does not accept bitrate");
         invalid = base;
         invalid.type = simaai::neat::SimaEncodeType::H265;
         invalid.profile = "baseline";
-        require_invalid_argument([&] { (void)simaai::neat::SimaEncode(invalid); },
-                                 "H265 accepted H264-only profile");
+        require_neat_error([&] { (void)simaai::neat::SimaEncode(invalid); },
+                           simaai::neat::error_codes::kOptionOutOfRange,
+                           "SimaEncode: profile is unsupported for the selected codec");
+        // Strict ingress is H.264 only: refused on the node and on the sender.
+        invalid = base;
+        invalid.type = simaai::neat::SimaEncodeType::H265;
+        invalid.input_policy = simaai::neat::EncoderInputPolicy::RequireDirect;
+        require_neat_error([&] { (void)simaai::neat::SimaEncode(invalid); },
+                           simaai::neat::error_codes::kPipelineShape,
+                           "Strict encoder color signaling currently supports H.264 only");
+        require_neat_error([&] { (void)VideoSender(VideoSenderOptions::FromRaw(invalid)); },
+                           simaai::neat::error_codes::kPipelineShape,
+                           "Strict VideoSender currently supports H.264 only");
+      }
+      for (int payload_type : {-1, 128}) {
+        auto sender = VideoSenderOptions::Passthrough(RtspCodec::H264);
+        sender.rtp.payload_type = payload_type;
+        require_neat_error([&] { (void)VideoSender(sender); },
+                           simaai::neat::error_codes::kOptionOutOfRange,
+                           "VideoSender: RTP payload_type must be within 0..127");
       }
       for (const auto& size : {std::pair{4032, 3040}, std::pair{3842, 720}, std::pair{640, 2162}}) {
         const auto backend =
@@ -369,20 +389,20 @@ RUN_TEST(
                              ",height=" + std::to_string(size.second) + ",framerate=30/1",
                          "sender must preserve camera dimensions above 3840x2160");
       }
+      const std::string invalid = simaai::neat::error_codes::kOptionOutOfRange;
       for (const auto& size : {std::pair{641, 360}, std::pair{640, 361}}) {
-        require_invalid_argument(
+        require_neat_error(
             [&] {
               (void)VideoSender(VideoSenderOptions::H264RtpUdpFromRaw(size.first, size.second, 30));
             },
-            "legacy sender must retain its fixed geometry validation");
+            invalid, "Encoder input requires automatic dimensions or even dimensions");
       }
-      require_invalid_argument([] { (void)VideoSenderOptions::H264RtpUdpFromRaw(0, 720, 30); },
-                               "VideoSender should reject invalid raw width");
-      require_invalid_argument([] { (void)VideoSenderOptions::H264RtpUdpFromRaw(1280, 0, 30); },
-                               "VideoSender should reject invalid raw height");
-      require_invalid_argument([] { (void)VideoSenderOptions::H264RtpUdpFromRaw(1280, 720, 0); },
-                               "VideoSender should reject invalid raw fps");
-      require_invalid_argument(
-          [] { (void)VideoSenderOptions::Passthrough(static_cast<RtspCodec>(-1)); },
-          "VideoSender should reject an unsupported codec");
+      require_neat_error([] { (void)VideoSenderOptions::H264RtpUdpFromRaw(0, 720, 30); }, invalid,
+                         "VideoSenderOptions: width must be > 0");
+      require_neat_error([] { (void)VideoSenderOptions::H264RtpUdpFromRaw(1280, 0, 30); }, invalid,
+                         "VideoSenderOptions: height must be > 0");
+      require_neat_error([] { (void)VideoSenderOptions::H264RtpUdpFromRaw(1280, 720, 0); }, invalid,
+                         "VideoSenderOptions: fps must be > 0");
+      require_neat_error([] { (void)VideoSenderOptions::Passthrough(static_cast<RtspCodec>(-1)); },
+                         invalid, "VideoSenderOptions: codec not supported by Passthrough");
     }));

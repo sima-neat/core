@@ -1,6 +1,7 @@
 // Synthetic public Graph qualification. No camera, model, provider headers or
 // production numerical helpers. The scalar oracle runs only after EV completion.
 #include <neat.h>
+#include "support/legacy_input_memory_policy.h"
 
 #include <algorithm>
 #include <array>
@@ -180,7 +181,7 @@ void run_scenario(const std::array<Frame, 3>& data, const std::array<n::TensorLi
   const auto width = data.front().width, height = data.front().height;
   n::InputOptions source;
   source.payload_type = n::PayloadType::Tensor;
-  source.memory_policy = n::InputMemoryPolicy::Ev74;
+  source.memory_policy = sima_test::legacy_input_policy::Cma;
   source.buffer_name = "y_src";
   source.width = source.max_width = width;
   source.height = source.max_height = height;

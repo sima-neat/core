@@ -147,6 +147,9 @@ VisionLanguageModel::VisionLanguageModel(std::filesystem::path, GenAIModelOption
 VisionLanguageModel::~VisionLanguageModel() = default;
 VisionLanguageModel::VisionLanguageModel(VisionLanguageModel&&) noexcept = default;
 VisionLanguageModel& VisionLanguageModel::operator=(VisionLanguageModel&&) noexcept = default;
+bool VisionLanguageModel::accepts_audio() const {
+  throw_genai_unavailable();
+}
 bool VisionLanguageModel::accepts_image() const {
   throw_genai_unavailable();
 }

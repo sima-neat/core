@@ -111,6 +111,48 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      # Compares the branch with its merge base on the protected branch it
+      # came from, so other people's merges never make a branch fail here.
+      # See the script for the I18n-Unchanged commit-message line. The branch
+      # condition lives in the script: this job must have no step or job conditions
+      # (tests/tools/test_vulcan_ci_docs_only.py).
+      - name: Check translations follow English changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" != "push" || "${GITHUB_REF_TYPE}" != "branch" \
+                || "${GITHUB_REF_NAME}" == "develop" || "${GITHUB_REF_NAME}" == "main" ]]; then
+            echo "Not a feature-branch push; translation drift is reported on develop instead."
+            exit 0
+          fi
+          mapfile -t bases < <(git for-each-ref --format='%(refname)' \
+              refs/remotes/origin/develop refs/remotes/origin/main 'refs/remotes/origin/release*' \
+            | grep -vxF "refs/remotes/origin/${GITHUB_REF_NAME}")
+          python3 scripts/ci/check_translation_freshness.py pr --base "${bases[@]}"
+
+      # The docs site build treats every Doxygen warning as an error; run it
+      # here so incomplete API comments fail the branch instead of develop.
+      - name: Build Doxygen API reference
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends doxygen graphviz
+          doxygen docs/doxygen/Doxyfile
+
+      - name: Test localization tooling
+        shell: bash
+        run: |
+          set -euo pipefail
+          test_venv="${RUNNER_TEMP}/localization-tests"
+          python3 -m venv "${test_venv}"
+          "${test_venv}/bin/python" -m pip install --disable-pip-version-check pytest
+          "${test_venv}/bin/python" -m pytest -q \
+            tests/test_check_translation_freshness.py \
+            tests/test_generate_tutorial_docs.py
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -194,6 +236,8 @@ jobs:
           python3 -m venv "${test_venv}"
           "${test_venv}/bin/python" -m pip install --disable-pip-version-check pytest packaging PyYAML
           "${test_venv}/bin/python" scripts/ci/check_contributor_skills.py
+          # The unquoted glob runs every tests/tools/test_*.py. Do not pass the folder instead: pytest
+          # then drops check_kernel_runner_default.py, which its file-name rule does not collect.
           "${test_venv}/bin/python" -m pytest -q --durations=25 \
             python/tests/test_neat_cli.py \
             python/tests/test_neat_pcie_status.py \
@@ -201,42 +245,8 @@ jobs:
             tests/test_prepare_model_browser_fixture.py \
             tests/test_build_pyneat_wheel.py \
             tests/test_resolve_compiler_cache.py \
-            tests/tools/test_internals_package_boundary.py \
-            tests/tools/check_kernel_runner_default.py \
-            tests/tools/test_build_dependencies.py \
-            tests/tools/test_install_neat_framework_native_restore.py \
-            tests/tools/test_cleanup_devkit_storage.py \
-            tests/tools/test_neat_model_compiler_discovery.py \
-            tests/tools/test_core_dist_contract.py \
-            tests/tools/test_tutorial_model_wrapper.py \
-            tests/tools/test_package_buildinfo.py \
-            tests/tools/test_build_install_sanity.py \
-            tests/tools/test_core_inventory_soname.py \
-            tests/tools/test_native_platform_baseline.py \
-            tests/tools/test_offline_core.py \
-            tests/tools/test_offline_pcie_discovery.py \
-            tests/tools/test_offline_pcie_assembly.py \
-            tests/tools/test_offline_release_identity.py \
-            tests/tools/test_offline_pcie_ci.py \
-            tests/tools/test_offline_pcie_install.py \
-            tests/tools/test_offline_pcie_host_process.py \
-            tests/tools/test_offline_pcie_deploy.py \
-            tests/tools/test_pcie_local_candidate.py \
-            tests/tools/test_pcie_build_options.py \
-            tests/tools/test_required_test_coverage.py \
-            tests/tools/test_ci_weekly_preparation.py \
-            tests/tools/test_devkit_sharding.py \
-            tests/tools/test_install_test_dependencies.py \
-            tests/tools/test_docs_native_prerequisites.py \
-            tests/tools/test_ci_hygiene_cohort.py \
-            tests/tools/test_published_artifact.py \
-            tests/tools/test_ci_dependency_setup.py \
-            tests/tools/test_scheduler_sdk_policy.py \
-            tests/tools/test_guarded_ctest_configuration.py \
-            tests/tools/test_codec_stream_registration.py \
-            tests/tools/test_vulcan_ci_docs_only.py \
-            tests/tools/test_cpp_tidy_scope.py \
-            tests/tools/test_vulcan_ci_notification.py
+            tests/tools/test_*.py \
+            tests/tools/check_kernel_runner_default.py
 
   detect-changes:
     if: ${{ !inputs.offline_source_run_id }}
@@ -278,11 +288,20 @@ jobs:
             printf '  %s\n' "${changed_files[@]}"
             if [[ "${#changed_files[@]}" -gt 0 ]]; then
               docs_only=true
+              # Tutorial translations and i18n catalogs/manifests are validated by
+              # the documentation-localization job. English tutorial READMEs are
+              # not listed: tests/tutorials checks them against the sources on DevKit.
               for path in "${changed_files[@]}"; do
-                if [[ "${path}" != docs/* && "${path}" != website/* ]]; then
-                  docs_only=false
-                  break
-                fi
+                case "${path}" in
+                  docs/* | website/*) ;;
+                  tutorials/i18n/*) ;;
+                  tutorials/[0-9][0-9][0-9]_*/i18n/*) ;;
+                  pcie_host/tutorials/[0-9][0-9][0-9]_*/i18n/*) ;;
+                  *)
+                    docs_only=false
+                    break
+                    ;;
+                esac
               done
             fi
           else
@@ -355,7 +374,13 @@ jobs:
         env:
           SIMANEAT_STRICT_WARNINGS: "ON"
           TIDY_INSTALL_DEPS: "1"
+        shell: bash
         run: |
+          set -euo pipefail
+          # Pushes carry no PR base; check every commit of a topic branch against develop.
+          if [[ "$GITHUB_REF_TYPE" == branch && ! "$GITHUB_REF_NAME" =~ ^(develop|main|release-.*)$ ]]; then
+            export HYGIENE_BASE_REF=origin/develop
+          fi
           ./scripts/ci/run_code_hygiene.sh --changed-only --format-verbose
 
       - name: Test sccache configuration
@@ -1179,6 +1204,8 @@ jobs:
 
       - name: Prepare GenAI models
         if: ${{ contains(fromJSON(matrix.tasks), 'genai') || contains(fromJSON(matrix.tasks), 'genai-python') }}
+        env:
+          HAS_GENAI: ${{ contains(fromJSON(matrix.tasks), 'genai') }}
         run: |
           set -euo pipefail
           EXTRAS_PREFIX="$(cat _work/extras_prefix.txt)"
@@ -1202,7 +1229,7 @@ jobs:
           export SIMA_TEST_LLIMA_VLM_MODEL="${SIMA_TEST_LLIMA_VLM_MODEL:-LFM2.5-VL-450M-Autoround-a16w4}"
           export SIMA_TEST_LLIMA_ASR_MODEL="${SIMA_TEST_LLIMA_ASR_MODEL:-whisper-small-a16w8}"
           export SIMA_TEST_LLIMA_REASONING_QWEN_MODEL="${SIMA_TEST_LLIMA_REASONING_QWEN_MODEL:-Qwen3-0.6B-Autoround-a16w4}"
-          export SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL="${SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL:-Gemma-4-E2B-it-TextOnly-GPTQ-a16w4}"
+          export SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL="${SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL:-Gemma-4-E2B-it-GPTQ-Multimodal-a16w4}"
 
           prepare_models_lock="${LLIMA_MODELS_PATH}/.prepare-models.lock"
           if [[ "${LLIMA_MODELS_PATH}" == /media/nvme/llima/models ]]; then
@@ -1228,6 +1255,13 @@ jobs:
             printf 'SIMA_TEST_LLIMA_REASONING_QWEN_MODEL=%s\n' "${SIMA_TEST_LLIMA_REASONING_QWEN_MODEL}"
             printf 'SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL=%s\n' "${SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL}"
           } >> "${GITHUB_ENV}"
+
+          # genai_mla_coexist_* run YOLOv8s beside the LLM; a preset SIMA_YOLO_TAR keeps priority.
+          if [[ "${HAS_GENAI}" == true && -z "${SIMA_YOLO_TAR:-}" ]]; then
+            YOLO_MPK="$(timeout 900 python3 scripts/ci/prepare_model_browser_fixture.py --id yolov8s \
+              --variant w8a8 --output "$(mktemp -d "${RUNNER_TEMP:-/tmp}/model-browser.XXXXXX")")"
+            printf 'SIMA_YOLO_TAR=%s\n' "${YOLO_MPK}" >> "${GITHUB_ENV}"
+          fi
 
       - name: Build docs C++ examples from DevKit-installed package
         if: ${{ contains(fromJSON(matrix.tasks), 'fast') }}
@@ -1563,8 +1597,7 @@ jobs:
         if: ${{ always() && contains(fromJSON(matrix.tasks), 'performance') }}
         uses: actions/upload-artifact@v6
         with:
-          name: modalix-performance-results-${{ matrix.plan_id }}-${{ matrix.shard }}-${{ github.run_id }}
-          overwrite: true
+          name: modalix-performance-results-${{ matrix.plan_id }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: _work/perf-results/
           if-no-files-found: error
           retention-days: 30

@@ -19,6 +19,7 @@
 #pragma once
 
 #include "model/PreprocessPlan.h"
+#include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "pipeline/BoxDecodeType.h"
 #include "pipeline/ExecutionPlan.h"
@@ -303,7 +304,7 @@ public:
    *
    * When enabled, a `ResizeArgMax` Node on the EV74 replaces the model's dequantize or cast
    * postprocess. It reads the MLA class scores in place, including channel padding that the
-   * MPK's slice stage drops, resizes them bilinearly to the output size and returns the first
+   * MPK's slice stage drops, resizes them bilinearly and returns the first
    * class with the largest score at each pixel. The model then outputs one `[N, H, W]` class
    * map: UINT8 for at most 256 classes, otherwise INT32.
    *
@@ -315,8 +316,15 @@ public:
    */
   struct SemanticSegmentationOptions {
     bool enable = false; ///< Replace the dequantize/cast postprocess with the class-map decode.
-    /// Class-map width. Leave `output_width` and `output_height` both `0` for the model input
-    /// size, or set both to the camera frame size to label every source pixel.
+    /// Leave both at 0 (or the model input size) for a canvas map with padding; use that for
+    /// regions of interest, varying frame sizes and external preprocessing. Other sizes are the
+    /// size of the frames you send; with Letterbox the map is a possibly strided view of a
+    /// larger decode. Pull it through Output before another operation. When the map needs a
+    /// window, which a padded Letterbox normally does, a frame whose preprocessing metadata
+    /// states another size, placement or a region other than the whole frame throws `NeatError`
+    /// (`misconfig.input_shape`); other maps are not checked per frame.
+    /// Construction throws `std::invalid_argument` when no aligned window exists, for example
+    /// with lossy Crop or NO_SCALING, or when a padded decode dimension would exceed 2^24.
     int output_width = 0;
     int output_height = 0; ///< Class-map height; see `output_width`.
     /// False (default): half-pixel centers, as PyTorch and Hugging Face `interpolate` use.
@@ -445,6 +453,7 @@ public:
     /// Simple placement for model-managed `processcvu` stages.
     /// Example: `processcvu.pre_run_target = "DSP";`
     /// and `processcvu.post_run_target = "CPU";`.
+    /// Use `"AUTO"`, `"DSP"` or `"CPU"`, in any case; unknown values are refused.
     ProcessCvuOptions processcvu;
 
     /// MLA stage execution options.
@@ -533,6 +542,8 @@ public:
     /// Preferred jargon-free execution surface; overlaid over Model::Options.advanced_execution
     /// (route wins) and folded into the legacy fields at Graph build time. No-op when unset.
     AdvancedExecutionOptions advanced_execution;
+
+    OutputOptions output; ///< Options for the generated public Output node, when included.
   };
 
   /**
@@ -715,6 +726,7 @@ public:
     simaai::neat::Run run_{};
     std::optional<simaai::neat::InputOptions> tensor_input_opt_for_cv_{};
     std::vector<std::string> ingress_names_;
+    bool tensor_count_checked_ = false;
   };
 
 private:

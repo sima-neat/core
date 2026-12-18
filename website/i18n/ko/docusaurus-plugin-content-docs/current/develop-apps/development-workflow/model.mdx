@@ -29,6 +29,8 @@ sidebar_position: 1
 
 이 페이지의 예제에서는 `model_path`가 Model Compiler에서 컴파일된 모델 아카이브를 가리키고, 일반적으로 Neat을 실행하는 시스템에 복사된 `.tar.gz` 파일을 사용한다고 가정합니다. 먼저 기본 옵션을 사용하고, 계약 또는 입력 소스에서 필요한 경우에만 `ModelOptions`를 추가합니다.
 
+신뢰할 수 있는 모델 아카이브만 로드하십시오. Neat이 확인하는 항목과 직접 확인해야 하는 항목은 [Neat이 모델 아카이브에서 확인하는 항목](/develop-apps/advanced-concepts/mpk_contract#archive-trust)을 참조하십시오.
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
@@ -136,7 +138,7 @@ model = pyneat.Model(model_path, options)
 | `decode_type_option` | 객체 감지 헤드 텐서 순서에 특정 변형이 필요합니다. | `Auto`; 모델 계약 및 경로 계획자가 결정하도록 합니다. |
 | `score_threshold` | 디코딩 중에 낮은 신뢰도의 후보를 제거하려는 경우. | `0`; 이후 필터링 전에 후보를 유지합니다. |
 | `nms_iou_threshold` | 디코딩 경로에 비최대값 억제(NMS)를 적용해야 합니다. | `0`; 모델에 패키징된 값을 유지합니다. 패키징된 값이 없으면 YOLO26은 NMS를 건너뛰고, 다른 디코더는 겹치는 모든 박스를 억제합니다. |
-| `top_k` | 출력당 감지 횟수에 제한을 두려는 경우. | `0`; 상위 K 제한이 없습니다. |
+| `top_k` | 바운딩 박스 디코드 유형은 모델을 빌드할 때 정해지는 양수 출력 용량이 필요합니다. 일반적인 YOLO 감지기에는 `100`이 적합하며, 다른 계열에는 각자의 한도가 있습니다. [BoxDecode 디코딩 유형](/reference/boxdecode_decode_types)을 참조하세요. 결과 리더의 `top_k`는 별개이며 출력에서 읽는 행 수만 제한합니다. | `0`; 설정되지 않음. 바운딩 박스 디코딩은 이 값을 거부합니다. SuperPoint는 프로파일 기본값을 사용합니다. |
 | `num_classes` | 클래스 헤드 깊이를 안정적으로 추론할 수 없는 경우(예: 단일 클래스 YOLO 분할 헤드). | `0`; MPK 메타데이터 또는 이전 추론을 사용합니다. |
 | `multimask_output` | Segment Anything 프롬프트 디코더가 박스나 여러 점의 경우처럼 단일 마스크 답을 반환해야 하는 경우. `false`는 Segment Anything 디코드 타입만 허용합니다. | `true`; 클릭 한 번의 경우처럼 예측 IoU가 가장 높은 후보 마스크를 남깁니다. [Segment Anything 마스크](/reference/boxdecode_decode_types#segment-anything-masks)를 참조하세요. |
 
@@ -567,8 +569,8 @@ postprocess = model.fragment(pyneat.ModelStage.Postprocess)
 
 | 필요 | 필드 | 참고 사항 |
 |---|---|---|
-| 모델에서 관리하는 전처리 실행 위치 선택 | `advanced_execution.preprocess_target` | `"AUTO"`, `"CPU"` 또는 `"DSP"`와 같은 대상 토큰은 위치를 증명할 때만 사용하십시오. |
-| 모델에서 관리하는 후처리 실행 위치 선택 | `advanced_execution.postprocess_target` | 하나 이상의 대상에서 실행할 수 있는 후처리 단계에 사용합니다. |
+| 모델에서 관리하는 전처리 실행 위치 선택 | `advanced_execution.preprocess_target` | `AUTO`, `CPU` 또는 `DSP`를 사용하십시오. 인식할 수 없는 대상을 지정하면 `misconfig.option_out_of_range` 오류가 발생합니다. |
+| 모델에서 관리하는 후처리 실행 위치 선택 | `advanced_execution.postprocess_target` | 하나 이상의 대상에서 실행할 수 있는 후처리 단계에 사용합니다. `AUTO`, `CPU` 또는 `DSP`를 사용하십시오. 인식할 수 없는 대상을 지정하면 `misconfig.option_out_of_range` 오류가 발생합니다. |
 | 전처리를 비동기적으로 실행하도록 허용 | `advanced_execution.preprocess_async` | 활성화하기 전후에 지연 시간과 처리량을 측정합니다. |
 | MLA 추론을 비동기적으로 실행하도록 허용 | `advanced_execution.inference_async` | 작업을 계속 진행하는 스트리밍 워크로드에 유용합니다. |
 | 추론 출력 버퍼링 조정 | `advanced_execution.inference_output_buffers` | 측정 결과 출력 버퍼링이 병목 현상인 경우에만 늘립니다. |

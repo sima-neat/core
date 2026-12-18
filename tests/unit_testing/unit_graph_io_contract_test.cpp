@@ -2,11 +2,13 @@
 #include "sam_decoder_fixtures.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "nodes/common/Output.h"
 #include "nodes/groups/internal/VideoSenderRawIngress.h"
 #include "nodes/io/Input.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <cstdlib>
 #include <bit>
@@ -81,15 +83,39 @@ RUN_TEST(
             io_case("strict_ingress_roundtrip", "strict encoder ingress must survive save/load"));
       }
 
+      // Core 0.5.0 saved odd encoder dimensions; both load paths must refuse them as io.parse.
+      for (const bool with_endpoint : {false, true}) {
+        Graph ingress_graph;
+        if (with_endpoint)
+          ingress_graph.add(nodes::Input("frame"));
+        ingress_graph.add(nodes::groups::internal::VideoSenderRawIngress(64, 64, 30));
+        const std::string ingress_path = tmp_json_path("graph_io_odd_ingress.json");
+        ingress_graph.save(ingress_path);
+        const auto saved = nlohmann::json::parse(read_text(ingress_path));
+        require(saved.at("version") == (with_endpoint ? 2 : 1), "odd ingress load path");
+        const std::size_t index = with_endpoint ? 1 : 0;
+        for (const char* key : {"width", "height"}) {
+          auto odd = saved;
+          odd["nodes"][index]["video_sender_raw_ingress"][key] = 65;
+          write_text(ingress_path, odd.dump());
+          require_neat_error([&] { (void)Graph::load(ingress_path); }, error_codes::kIoParse,
+                             "video_sender_raw_ingress requires paired zero or positive even "
+                             "dimensions and positive fps (node_index=" +
+                                 std::to_string(index) + ") (path='" + ingress_path + "')");
+        }
+      }
+
       Graph input_graph;
       InputOptions input_opt;
       input_opt.payload_type = PayloadType::Image;
       input_opt.format = FormatTag::RGB;
       input_opt.width = 16;
       input_opt.height = 16;
-      input_opt.memory_policy = InputMemoryPolicy::Ev74;
+      input_opt.memory_policy = sima_test::legacy_input_policy::Cma;
       const auto input_node = nodes::Input(input_opt);
-      const auto output_a = nodes::Output("out_a");
+      OutputOptions output_options = OutputOptions::Latest();
+      output_options.placement = OutputPlacement::DSP;
+      const auto output_a = nodes::Output("out_a", output_options);
       const auto output_b = nodes::Output("out_b");
       input_graph.connect(input_node, output_a);
       input_graph.connect(input_node, output_b);
@@ -103,6 +129,8 @@ RUN_TEST(
               io_case("deprecated_simaai_pool_omitted",
                       "deprecated input pool flag should not be serialized"));
 
+      require_contains(saved_memory_policy_json, "\"placement\":1",
+                       "explicit output placement must be serialized");
       const Graph loaded_input = Graph::load(memory_policy_path);
       const std::string memory_policy_roundtrip_path =
           tmp_json_path("graph_io_memory_policy_roundtrip.json");
@@ -110,6 +138,43 @@ RUN_TEST(
       require_contains(
           read_text(memory_policy_roundtrip_path), "\"memory_policy\":1",
           io_case("memory_policy_roundtrip", "input memory policy should survive save/load"));
+
+      require_contains(read_text(memory_policy_roundtrip_path), "\"placement\":1",
+                       "explicit output placement must survive graph save/load");
+      require_contains(read_text(memory_policy_roundtrip_path), "\"placement\":0",
+                       "another output must keep its independent Auto placement");
+
+      const auto reject_bad_placement = [&](const std::string& json) {
+        for (const std::string placement :
+             {"-1", "2", "1.9", "-0.9", "1e30", "true", "null", "\"1\""}) {
+          auto invalid = json;
+          const std::string key = "\"placement\":1";
+          invalid.replace(invalid.find(key), key.size(), "\"placement\":" + placement);
+          const auto path = tmp_json_path("invalid_output_placement.json");
+          write_text(path, invalid);
+          require_neat_error([&]() { (void)Graph::load(path); }, error_codes::kIoParse,
+                             "unknown Output placement", "unknown Output placement");
+        }
+      };
+      reject_bad_placement(saved_memory_policy_json);
+      auto missing_placement = saved_memory_policy_json;
+      const std::string placement_field = ",\"placement\":1";
+      missing_placement.erase(missing_placement.find(placement_field), placement_field.size());
+      const auto missing_path = tmp_json_path("graph_io_missing_placement.json");
+      write_text(missing_path, missing_placement);
+      Graph::load(missing_path).save(memory_policy_roundtrip_path);
+      require(read_text(memory_policy_roundtrip_path).find("\"placement\":1") == std::string::npos,
+              "missing placement must retain Auto");
+
+      Graph planned_input;
+      input_opt.memory_policy = InputMemoryPolicy::Auto;
+      planned_input.add_node_for_internal_graph_(nodes::Input(input_opt),
+                                                 pipeline_internal::InputMemoryTarget::Dms0);
+      planned_input.add(nodes::Output());
+      const auto planned_input_path = tmp_json_path("planned_input.json");
+      planned_input.save(planned_input_path);
+      require_contains(read_text(planned_input_path), "\"memory_policy\":2",
+                       "saved planned input must retain the legacy DMS0 value");
 
       std::string legacy_memory_policy_json = saved_memory_policy_json;
       const std::string memory_policy_key = "\"memory_policy\":1";
@@ -323,6 +388,24 @@ RUN_TEST(
       const std::string superpoint_options_path = tmp_json_path("graph_io_superpoint_options.json");
       write_text(superpoint_options_path, superpoint_options_json);
 
+      for (const char* target : {"pre_run_target", "post_run_target"}) {
+        auto saved = nlohmann::json::parse(superpoint_options_json);
+        auto& value = saved["model_fragments"][0]["model_options"]["processcvu"][target];
+        const auto path = tmp_json_path("graph_io_bad_processcvu.json");
+        value = "EV47";
+        write_text(path, saved.dump());
+        require_neat_error([&] { (void)Graph::load(path); }, error_codes::kOptionOutOfRange,
+                           std::string(target) + ") 'EV47'", "model_fragments[0]");
+        value = "AUTO";
+        write_text(path, saved.dump());
+        (void)Graph::load(path);
+      }
+
+      auto nested_placement = superpoint_options_json;
+      nested_placement.insert(nested_placement.find("\"stage_role\""),
+                              "\"route_options\":{\"output\":{\"placement\":1}},");
+      reject_bad_placement(nested_placement);
+
       // Serialized class IDs cannot be silently dropped or truncated into another gate.
       for (const std::string bad_gate :
            {"[0,0.5]", "[0,\"five\"]", "[0,-1]", "[0,2147483648]", "5"}) {
@@ -422,6 +505,43 @@ RUN_TEST(
           require(rejected, "unrepresentable/malformed source coefficient must fail before cast");
         }
       }
+      // A value that parses but fails model validation keeps its option code; the
+      // loader adds the fragment index and the file. Other codes become io.parse.
+      const auto require_saved_preprocess_error = [&](const char* key, nlohmann::json value,
+                                                      const std::string& code,
+                                                      const std::string& reason, bool indexed) {
+        auto saved = typed_options;
+        saved["model_fragments"][0]["model_options"]["preprocess"][key] = std::move(value);
+        const auto path = tmp_json_path("graph_io_refused_preprocess_value.json");
+        write_text(path, saved.dump());
+        bool rejected = false;
+        try {
+          (void)Graph::load(path);
+        } catch (const NeatError& error) {
+          const auto& note = error.report().repro_note;
+          require(error.report().error_code == code,
+                  std::string("wrong saved ") + key + " error code: " + error.what());
+          require(error.what() == "[" + code + "] " + note, "wrong saved preprocess message");
+          require(note.starts_with(indexed ? "Graph::load: model_fragments[0]" : "Graph::load: "),
+                  std::string("missing Graph::load or fragment context: ") + note);
+          require_contains(note, reason, "missing saved preprocess failure reason");
+          require_contains(note, "(path='" + path + "'", "missing saved file path");
+          rejected = true;
+        }
+        require(rejected, std::string("invalid saved ") + key + " must raise NeatError");
+      };
+      require_saved_preprocess_error("quantization_step", 0, error_codes::kOptionOutOfRange,
+                                     "preprocess.quantization_step must be finite and positive",
+                                     true);
+      require_saved_preprocess_error(
+          "layout_convert", {{"enable", 1}, {"perm", {0, 0, 1}}}, error_codes::kOptionOutOfRange,
+          "preprocess.layout_convert.perm must not contain duplicate axis indices", true);
+      require_saved_preprocess_error("layout_convert",
+                                     {{"enable", 1}, {"perm", nlohmann::json::array()}},
+                                     error_codes::kIoParse,
+                                     "preprocess.layout_convert.enable=On requires a non-empty "
+                                     "preprocess.layout_convert.perm",
+                                     false);
       for (const std::string key : {"floating_conversion", "color_conversion_placement"}) {
         for (const auto& invalid : {nlohmann::json(1.5), nlohmann::json(999)}) {
           auto malformed = typed_options;
@@ -447,10 +567,34 @@ RUN_TEST(
         bool rejected = false;
         try {
           (void)Graph::load(path);
-        } catch (const std::exception& error) {
-          rejected = std::string(error.what()).find("interpolation") != std::string::npos;
+        } catch (const NeatError& error) {
+          const auto& report = error.report();
+          const auto& note = report.repro_note;
+          require(report.error_code == error_codes::kIoParse, "wrong saved resize error code");
+          require(note.starts_with("Graph::load: "), "missing Graph::load context in report");
+          require(error.what() == "[io.parse] " + note, "wrong saved resize error message");
+          // A loader that parses fragments before rehydration adds the fragment index instead.
+          const bool indexed = note.starts_with("Graph::load: model_fragments entry (index=");
+          if (!indexed)
+            require_contains(note, "failed to rehydrate model fragment from source_path",
+                             "missing model fragment context");
+          const bool unknown_enum = bad_sampler == 999;
+          const char* reason =
+              indexed ? (unknown_enum ? "interpolation has unknown enum value 999"
+                                      : "interpolation requires an integer in range")
+                      : (unknown_enum ? "preprocess.resize.interpolation is invalid"
+                                      : "interpolation requires an integer enum value");
+          require_contains(note, reason, "missing saved interpolation failure reason");
+          require_contains(
+              note,
+              indexed ? "Hint: Restore the original model archive, or rebuild the Graph "
+                        "from Model objects and save it again."
+                      : "Hint: Ensure the original model archive is still available, or "
+                        "rebuild the Graph from Model objects instead of loading this saved file.",
+              "missing saved interpolation recovery hint");
+          rejected = true;
         }
-        require(rejected, "invalid serialized typed sampler silently changed its meaning");
+        require(rejected, "invalid saved interpolation must raise NeatError");
       }
       // Letterbox placement survives save/load; the default Center stays implicit.
       for (int placement : {0, 1}) {
