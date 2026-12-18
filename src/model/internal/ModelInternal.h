@@ -29,6 +29,7 @@ struct CastTessOptions;
 struct DetessOptions;
 struct DetessCastOptions;
 struct DetessDequantOptions;
+struct DequantOptions;
 } // namespace simaai::neat
 
 namespace simaai::neat::runtime {
@@ -112,6 +113,7 @@ struct ModelAccess {
   static DetessOptions build_detess_stage_options(const Model& model, bool sync);
   static DetessCastOptions build_detesscast_stage_options(const Model& model, bool sync);
   static DetessDequantOptions build_detessdequant_stage_options(const Model& model, bool sync);
+  static DequantOptions build_dequant_stage_options(const Model& model, bool sync);
   static void validate_requested_boxdecode_contract_type(BoxDecodeType contract_type,
                                                          BoxDecodeType requested_type,
                                                          std::string_view context);

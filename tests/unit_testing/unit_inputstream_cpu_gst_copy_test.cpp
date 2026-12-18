@@ -319,11 +319,19 @@ void check_payload(GstSample* output, const Layout& layout, const std::vector<st
   const Mapping mapping = tensor.storage->map(MapMode::Read);
   require(mapping.data && mapping.size_bytes >= layout.bytes(), "destination span is too small");
   auto expected = bytes;
-  if (copied && layout.nv12()) {
-    std::fill(expected.begin() + layout.stride * kHeight, expected.begin() + layout.uv_offset, 0);
+  if (copied) {
+    // A copy reads only the visible rows: row padding and the gap between planes become zero.
+    const std::size_t row_bytes = layout.nv12() ? kWidth : kWidth * 3;
+    const std::size_t stride = layout.stride;
+    for (std::size_t at = 0; at < expected.size(); ++at) {
+      const bool uv = layout.nv12() && at >= layout.uv_offset;
+      const std::size_t start = uv ? layout.uv_offset : 0;
+      if ((!uv && at >= stride * kHeight) || (at - start) % stride >= row_bytes)
+        expected[at] = 0;
+    }
   }
   require(std::memcmp(mapping.data, expected.data(), expected.size()) == 0,
-          "payload, row padding or inter-plane gap differs");
+          "payload, zeroed row padding or zeroed inter-plane gap differs");
 }
 
 constexpr const char* kCopyInputAdvice = "RunOptions.advanced.copy_input is on: turn it off, or "
