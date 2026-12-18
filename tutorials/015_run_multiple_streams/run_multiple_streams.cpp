@@ -42,7 +42,7 @@ std::vector<int64_t> contiguous_strides_bytes(const std::vector<int64_t>& shape,
   return strides;
 }
 
-simaai::neat::Sample make_rgb_sample(const std::string& stream_id, int frame_id) {
+simaai::neat::Sample make_rgb_sample(const std::string& stream_id, std::int64_t frame_id) {
   const int w = 8;
   const int h = 6;
   const int c = 3;
@@ -73,12 +73,25 @@ simaai::neat::Sample make_rgb_sample(const std::string& stream_id, int frame_id)
   return sample;
 }
 
+void check_identity(const char* where, const simaai::neat::Sample& sample,
+                    const std::string& stream_id, std::int64_t frame_id) {
+  if (sample.stream_id != stream_id || sample.frame_id != frame_id) {
+    throw std::runtime_error(std::string(where) + ": expected stream_id=" + stream_id +
+                             " frame_id=" + std::to_string(frame_id) + ", got stream_id=" +
+                             sample.stream_id + " frame_id=" + std::to_string(sample.frame_id));
+  }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
   try {
     const int streams = parse_int_arg(argc, argv, "--streams", 8);
     const int frames = parse_int_arg(argc, argv, "--frames", 4);
+    if (streams <= 0 || frames <= 0) {
+      throw std::runtime_error("015_run_multiple_streams: --streams=" + std::to_string(streams) +
+                               " --frames=" + std::to_string(frames) + "; both must be positive");
+    }
 
     // CORE LOGIC
     // `graphs::Combine` is a normal public Graph fragment. It declares two
@@ -91,21 +104,22 @@ int main(int argc, char** argv) {
 
     std::cout << graph.describe() << "\n";
 
-    const int expected = streams * frames;
     simaai::neat::Run run = graph.build();
     // END STEP
 
-    int received = 0;
-    int first_fields = -1;
+    std::int64_t received = 0;
+    std::size_t first_fields = 0;
     for (int frame = 0; frame < frames; ++frame) {
       for (int sid = 0; sid < streams; ++sid) {
-        const int logical_frame = frame * streams + sid;
+        // ByFrame needs a frame ID that is unique across all streams in this workload.
+        const std::int64_t logical_frame = static_cast<std::int64_t>(frame) * streams + sid;
+        const std::string stream_id = std::to_string(sid);
 
         // STEP push-streams
-        if (!run.push("left", make_rgb_sample(std::to_string(sid), logical_frame))) {
+        if (!run.push("left", make_rgb_sample(stream_id, logical_frame))) {
           throw std::runtime_error("left push failed: " + run.last_error());
         }
-        if (!run.push("right", make_rgb_sample(std::to_string(sid), logical_frame))) {
+        if (!run.push("right", make_rgb_sample(stream_id, logical_frame))) {
           throw std::runtime_error("right push failed: " + run.last_error());
         }
         // END STEP
@@ -116,10 +130,14 @@ int main(int argc, char** argv) {
           throw std::runtime_error("timed out waiting for combined output: " + run.last_error());
         }
         const auto& bundle = *maybe_bundle;
-        const int fields = static_cast<int>(bundle.fields.size());
-        if (fields != 2)
+        const auto fields = bundle.fields.size();
+        if (bundle.kind != simaai::neat::SampleKind::Bundle || fields != 2)
           throw std::runtime_error("joined bundle should contain two fields");
-        if (first_fields < 0)
+        // The header comes from one input, so check both fields as well.
+        check_identity("combined", bundle, stream_id, logical_frame);
+        check_identity("combined.fields[0]", bundle.fields[0], stream_id, logical_frame);
+        check_identity("combined.fields[1]", bundle.fields[1], stream_id, logical_frame);
+        if (received == 0)
           first_fields = fields;
         ++received;
         if (received <= 4) {
@@ -131,12 +149,6 @@ int main(int argc, char** argv) {
 
     run.close();
     // END CORE LOGIC
-
-    if (received != expected)
-      throw std::runtime_error("expected=" + std::to_string(expected) +
-                               " received=" + std::to_string(received));
-    if (first_fields != 2)
-      throw std::runtime_error("join should emit a two-field bundle");
 
     std::cout << "received=" << received << " fields=" << first_fields << "\n";
     std::cout << "[OK] 015_run_multiple_streams\n";

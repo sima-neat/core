@@ -16,6 +16,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <variant>
 
 namespace simaai::neat::pipeline_internal::sima {
 namespace {
@@ -429,10 +430,22 @@ bool uses_source_multiclass_ssd_policy(const BoxDecodeStagePayload& payload) {
          (payload.ssd_recipe_id == SsdRecipeId::SsdMobile300V1 ||
           payload.ssd_recipe_id == SsdRecipeId::SsdLiteMobile320V1);
 }
+
+bool transform_refused(const rt::Result<rt::KernelExecutable>& result) {
+  const auto* error = std::get_if<rt::Error>(&result);
+  return error && error->field == "model_to_original" &&
+         error->kernel_code == rt::ProviderErrorCode::InvalidParameter;
+}
 } // namespace
 
-bool boxdecode_supports_detection_transform(BoxDecodeType type) {
-  switch (type) {
+bool boxdecode_transform_is_kernel_dependent(const BoxDecodeStagePayload& payload) {
+  const auto selected = task(payload.decode_type);
+  return selected == "pose" || selected == "segmentation" ||
+         uses_source_multiclass_ssd_policy(payload);
+}
+
+bool boxdecode_supports_axis_aligned_transform(const BoxDecodeStagePayload& payload) {
+  switch (payload.decode_type) {
   case BoxDecodeType::YoloV26:
   case BoxDecodeType::YoloV5:
   case BoxDecodeType::YoloV7:
@@ -449,13 +462,8 @@ bool boxdecode_supports_detection_transform(BoxDecodeType type) {
   case BoxDecodeType::Ssd:
     return true;
   default:
-    return false;
+    return boxdecode_transform_is_kernel_dependent(payload);
   }
-}
-
-bool boxdecode_payload_supports_detection_transform(const BoxDecodeStagePayload& payload) {
-  return boxdecode_supports_detection_transform(payload.decode_type) &&
-         !uses_source_multiclass_ssd_policy(payload);
 }
 
 ResizeMode sam_required_resize(BoxDecodeType type) {
@@ -505,15 +513,22 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
   if (geometry.model_width <= 0 || geometry.model_height <= 0 || geometry.original_width <= 0 ||
       geometry.original_height <= 0)
     invalid("model and original image geometry must be resolved");
+  if (box_decode_type_is_ssd_family(p.decode_type) && geometry.resize != ResizeMode::Stretch)
+    throw std::invalid_argument(
+        std::string("SimaBoxDecode: SSD requires ResizeMode::Stretch, not ") +
+        (geometry.resize == ResizeMode::Crop ? "Crop" : "Letterbox") +
+        "; preprocess the whole frame or the selected ROI with ResizeMode::Stretch");
   if (geometry.resize == ResizeMode::Crop && p.decode_type != BoxDecodeType::SuperPoint &&
       !((p.decode_type == BoxDecodeType::YoloXSegPose ||
          box_decode_type_is_oriented(p.decode_type) ||
-         boxdecode_payload_supports_detection_transform(p)) &&
+         boxdecode_supports_axis_aligned_transform(p)) &&
         geometry.model_to_original))
     invalid("crop geometry is not supported by the numerical recipe");
   if (p.topk == 0)
-    invalid("top_k is unresolved: set a positive output capacity for standalone bounding-box "
-            "decoding, or inherit a positive Model capacity with a model-bound node");
+    invalid(
+        "top_k is unresolved: set top_k on Model::Options (C++) or ModelOptions (Python), "
+        "or on the standalone SimaBoxDecode, to a positive output capacity, for example 100 for a "
+        "YOLO detector");
   if (p.topk < 0 || p.topk > 65536)
     invalid("top_k output capacity must be 1..65536");
   const int max_classes = p.decode_type == BoxDecodeType::DetrFocal ? 1024 : 336;
@@ -534,6 +549,7 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
   std::vector<Input> inputs;
   std::vector<k::TensorSpec> outputs;
   k::KernelExecutable numerical;
+  bool whole_frame_fallback = false;
   BoxDecodeWireFormat wire = BoxDecodeWireFormat::Boxes;
   if (p.decode_type == BoxDecodeType::SuperPoint) {
     if (count != 2 || p.tensor_roles.size() != 2)
@@ -920,6 +936,24 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
           (count != 2 || logical_depth(boxes) != 4 || logical_depth(scores) != p.num_classes))
         invalid(
             "focal queries require exactly [normalized cxcywh, class logits] without background");
+      if (selected_profile == "yolo26_v1" || selected_profile == "yolov6_v1" ||
+          selected_profile == "yolo_dfl_v1") {
+        const auto depth = logical_depth(boxes);
+        if (depth != (dfl ? 64 : 4)) {
+          const char* expected =
+              dfl ? "64 DFL channels (4 x 16 bins)" : "4 l/t/r/b distance channels";
+          const char* hint = "check decode_type and decode_type_option against the exported heads";
+          if (depth == 64)
+            hint = "for 4 x 16 DFL bins, use YoloV8, YoloV8Seg or YoloV8Pose";
+          else if (depth == 4)
+            hint = "for l/t/r/b distances, select the matching YoloV26 or YoloV6 decoder";
+          else if (dfl && depth > 64)
+            hint = "check decode_type_option and export 16 DFL bins per side";
+          invalid(std::string(box_decode_type_token(p.decode_type)) + " box heads require " +
+                  expected + ". Input " + std::to_string(boxes) + " has " + std::to_string(depth) +
+                  " channels. " + hint);
+        }
+      }
       channels[boxes] = combined ? 3 * (p.num_classes + 5)
                         : center ? 2
                         : dfl    ? 64
@@ -1021,7 +1055,7 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
     for (const auto& in : inputs)
       tensors.push_back(in.tensor);
     // An explicit affine is authoritative. Crop is metadata policy, not a new
-    // numerical recipe's legacy fallback mapping (DETR/SSD require Stretch).
+    // numerical recipe's legacy fallback mapping (DETR requires Stretch).
     const auto numerical_resize = geometry.resize == ResizeMode::Crop
                                       ? default_boxdecode_resize_mode(p.decode_type)
                                       : geometry.resize;
@@ -1054,14 +1088,42 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
         pose_classes.emplace_back(value);
       parameters.push_back({"pose_classes", std::move(pose_classes)});
     }
+    const auto transform_index = parameters.size();
     if (geometry.model_to_original) {
-      if (!seg_pose && !oriented && !boxdecode_payload_supports_detection_transform(p))
+      if (!seg_pose && !oriented && !boxdecode_supports_axis_aligned_transform(p))
         invalid("explicit affine is unsupported by this BoxDecode profile/task");
       const auto& t = *geometry.model_to_original;
       parameters.push_back({"model_to_original", k::ParameterArray{t[0], t[1], t[2], t[3]}});
     }
-    numerical = checked(
-        scheduler::check_kernel({"boxdecode", k::Target::A65, tensors, outputs, parameters}));
+    k::KernelRequest request{"boxdecode", k::Target::A65, tensors, outputs, parameters};
+    auto admission = scheduler::check_kernel(request);
+    if (geometry.model_to_original && transform_refused(admission) &&
+        boxdecode_transform_is_kernel_dependent(p)) {
+      // Unsupported and invalid transforms share a parameter error. Only a refusal of
+      // known-good identity followed by success without the parameter proves a capability gap.
+      constexpr std::array<float, 4> identity{1.f, 1.f, 0.f, 0.f};
+      bool identity_refused = *geometry.model_to_original == identity;
+      if (!identity_refused) {
+        parameters[transform_index].value =
+            k::ParameterArray{identity[0], identity[1], identity[2], identity[3]};
+        identity_refused = transform_refused(scheduler::check_kernel(request));
+      }
+      if (identity_refused) {
+        request.parameters = request.parameters.first(transform_index);
+        auto fallback = scheduler::check_kernel(request);
+        if (std::holds_alternative<rt::KernelExecutable>(fallback)) {
+          if (!geometry.frame_affine_optional || geometry.require_frame_transform ||
+              geometry.resize == ResizeMode::Crop)
+            throw std::invalid_argument(
+                std::string("SimaBoxDecode: ") + box_decode_type_token(p.decode_type) +
+                " requires model_to_original for this geometry; use whole-frame preprocessing "
+                "or install a kernel supporting the transform");
+          admission = std::move(fallback);
+          whole_frame_fallback = true;
+        }
+      }
+    }
+    numerical = checked(std::move(admission));
   }
   gs::TensorStageMember decode;
   decode.executable = std::move(numerical);
@@ -1210,6 +1272,6 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
       p.decode_type, p.num_classes, p.detection_threshold, p.nms_iou_threshold, p.topk};
   build.recipe->output_format = contracts::boxdecode_output_format(wire);
   build.compiled.recipe = std::move(build.recipe);
-  return {std::move(build.compiled), decode_member};
+  return {std::move(build.compiled), decode_member, whole_frame_fallback};
 }
 } // namespace simaai::neat::pipeline_internal::sima

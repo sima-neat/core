@@ -2527,10 +2527,14 @@ TensorStaticSpec synthesize_single_io_input_tensor(const ProcessCvuStagePayload&
   std::string layout = payload_input_layout_token_local(payload);
   std::vector<std::int64_t> shape;
   if (!payload.input_tensors.empty()) {
-    shape.assign(payload.input_tensors.front().descriptor().shape.sizes,
-                 payload.input_tensors.front().descriptor().shape.sizes +
-                     std::min<std::uint32_t>(payload.input_tensors.front().descriptor().shape.rank,
-                                             static_cast<std::uint32_t>(SIMA_EV_MAX_RANK)));
+    // Packed descriptor: copy the sizes by index, never through a decayed int64_t pointer.
+    const sima_ev_shape_desc& input_shape = payload.input_tensors.front().descriptor().shape;
+    const std::uint32_t rank =
+        std::min<std::uint32_t>(input_shape.rank, static_cast<std::uint32_t>(SIMA_EV_MAX_RANK));
+    shape.reserve(rank);
+    for (std::uint32_t i = 0; i < rank; ++i) {
+      shape.push_back(input_shape.sizes[i]);
+    }
   } else if (!payload.input_shapes.empty()) {
     shape.assign(payload.input_shapes.front().begin(), payload.input_shapes.front().end());
   }

@@ -40,11 +40,16 @@ docker run --rm \
   neat-app:latest
 </ShellCommand>
 
+**루트리스 Docker**에서는 `--user`를 유지하고 이미지 이름 앞에 다음 두 옵션을 모두 추가합니다.
+
+- `--mount type=bind,src=/sys,dst=/sys,readonly`를 지정하면 Neat가 `--network host`로 인해 보이지 않을 수 있는 CPU 및 플랫폼 정보에 읽기 전용으로 액세스할 수 있습니다.
+- `--group-add 0`을 지정하면 DevKit 사용자의 기본 그룹이 소유한 장치에 액세스할 수 있습니다. 이 그룹은 컨테이너 안에서 그룹 0에 매핑됩니다.
+
 장치 매핑은 MLA(`/dev/mla`) 및 해당 힙(`/dev/dma_heap/simaai,dms`), CVU(`/dev/cvu`) 및 CMA 힙(`/dev/dma_heap/linux,cma`), 비디오 디코더(`/dev/allegroDecodeIP`) 및 인코더(`/dev/allegroIP`)를 제공합니다. 워크로드에 필요한 장치를 선택하십시오.
 
 Neat는 `/tmp`에 모델 아카이브를 풀기 때문에 해당 경로에 쓸 수 있어야 합니다. `--tmpfs /tmp:mode=1777`은 쓰기 가능한 임시 스토리지를 제공하고 `--env HOME=/tmp`는 애플리케이션에 쓰기 가능한 홈 디렉터리를 제공합니다. 이 임시 스토리지의 파일은 컨테이너와 함께 제거됩니다.
 
-최신 플랫폼에서 Docker 액세스를 설정하면 워크로드는 DevKit 사용자의 UID 및 GID로 실행됩니다. 이 예제에는 애플리케이션의 `sudo`, `--privileged` 또는 보안 제한을 해제하는 옵션이 필요하지 않습니다. Docker 설치 및 호스트 설정을 위한 관리자 액세스는 애플리케이션의 장치 권한과 별개입니다.
+컨테이너 안에서 워크로드는 DevKit 사용자의 UID 및 GID로 실행됩니다. 이 예제에는 애플리케이션의 `sudo`, `--privileged` 또는 보안 제한을 해제하는 옵션이 필요하지 않습니다. Docker 설치 및 호스트 설정을 위한 관리자 액세스는 애플리케이션의 장치 권한과 별개입니다.
 
 DSP 워크로드도 해당 장치 매핑과 호환 런타임 라이브러리가 필요합니다. 컨테이너화 자체가 가속기 사용 가능 여부를 결정하지 않으며, 필요한 설정은 워크로드와 플랫폼 런타임에 따라 달라집니다. 선택한 플랫폼 및 Neat Library 버전에 대한 예제의 사전 요구 사항을 따르십시오.
 

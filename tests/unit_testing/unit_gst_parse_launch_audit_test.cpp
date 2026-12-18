@@ -1,3 +1,4 @@
+#include "gst/GstHelpers.h"
 #include "gst/GstInit.h"
 #include "gst/internal/GstParseLaunch.h"
 #include "pipeline/ErrorCodes.h"
@@ -168,6 +169,23 @@ RUN_TEST(
                   "a missing factory should retain the normalized plugin-missing error");
         }
         require(threw, "a missing factory must fail through native parsing");
+      }
+
+      {
+        // A camera control the installed libcamerasrc lacks fails the build with a coded error.
+        require(element_exists("libcamerasrc"), "libcamerasrc factory not registered");
+        bool threw = false;
+        try {
+          GstElement* pipeline = parse("libcamerasrc nonexistent-camera-control=1 ! fakesink");
+          if (pipeline) {
+            gst_object_unref(pipeline);
+          }
+        } catch (const NeatError& error) {
+          threw = true;
+          require(error.report().error_code == error_codes::kPropertyInvalid,
+                  "an unknown libcamerasrc property should be a property-invalid error");
+        }
+        require(threw, "an unknown libcamerasrc property must fail through native parsing");
       }
 
       {

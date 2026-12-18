@@ -589,11 +589,10 @@ parse_video_sender_raw_ingress_json(const JsonValue::JsonObject& node, const std
       .fallback_element_names = {},
       .require_direct = bool_field(*value->obj, "require_direct", false),
   };
-  const bool valid_geometry =
-      (config.width == 0 && config.height == 0) || (config.width > 0 && config.height > 0);
-  if (!valid_geometry || config.fps <= 0) {
+  if (!nodes::groups::internal::valid_raw_ingress_geometry(config.width, config.height) ||
+      config.fps <= 0) {
     throw_io_error(error_codes::kIoParse, "Graph::load", path,
-                   "video_sender_raw_ingress requires paired zero or positive dimensions and "
+                   "video_sender_raw_ingress requires paired zero or positive even dimensions and "
                    "positive fps (node_index=" +
                        std::to_string(node_index) + ")");
   }
@@ -963,7 +962,12 @@ ResizeSpec parse_resize_json(const JsonValue::JsonObject& obj) {
       value && value->type != JsonValue::Type::Null) {
     spec.interpolation =
         static_cast<ResizeInterpolation>(strict_enum_field(obj, "interpolation", 0));
-    (void)internal::resolve_resize_scaling_type(spec);
+    try {
+      (void)internal::resolve_resize_scaling_type(spec);
+    } catch (const NeatError& e) {
+      // The file boundary supplies the save/load error code, not the planner.
+      throw std::invalid_argument(e.report().repro_note);
+    }
   }
   if (const auto* value = object_field(obj, "shorter_side");
       value && value->type != JsonValue::Type::Null) {
@@ -1690,6 +1694,16 @@ void Graph::save(const std::string& path) const {
                      "The manual model route changes the number of serialized nodes.",
                      "Use a Model fragment to preserve its route and endpoints.");
     }
+    // The saved topology omits fragment labels. Preserve the resolved endpoint on each Output
+    // so a reload cannot silently route a name to another branch.
+    std::unordered_map<std::size_t, std::string> output_names;
+    if (composition_->endpoint_mode) {
+      for (auto& [name, vertex] : output_names_()) {
+        if (vertex != CompositionGraph::kInvalid) {
+          output_names.emplace(vertex, std::move(name));
+        }
+      }
+    }
     const NameTransform name_transform = make_name_transform(opt_);
     for (std::size_t i = 0; i < composition_->vertices.size(); ++i) {
       const auto& n = plan_linear ? planned[i] : composition_->vertices[i].pipeline_node;
@@ -1709,7 +1723,9 @@ void Graph::save(const std::string& path) const {
         oss << ",";
       }
       if (const auto* output = dynamic_cast<const Output*>(n.get())) {
-        oss << "\"endpoint\":\"" << json_escape(output->endpoint_name()) << "\",";
+        const auto name = output_names.find(i);
+        const auto& endpoint = name == output_names.end() ? output->endpoint_name() : name->second;
+        oss << "\"endpoint\":\"" << json_escape(endpoint) << "\",";
         oss << "\"output_options\":";
         write_output_options_json(oss, output->options());
         oss << ",";
@@ -2073,6 +2089,12 @@ Graph Graph::load(const std::string& path) {
             (void)internal::ModelAccess::build_graph_fragment(model, route_options, &hints);
           }
         } catch (const std::exception& e) {
+          if (const auto* error = dynamic_cast<const NeatError*>(&e);
+              error && error->report().error_code == error_codes::kOptionOutOfRange) {
+            throw_io_error(error_codes::kOptionOutOfRange, "Graph::load", path,
+                           "model_fragments[" + std::to_string(midx) +
+                               "]: " + error->report().repro_note);
+          }
           throw_io_error(error_codes::kIoParse, "Graph::load", path,
                          "failed to rehydrate model fragment from source_path '" + source_path +
                              "': " + e.what(),

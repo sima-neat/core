@@ -51,7 +51,7 @@
     <rect x="84" y="214" width="388" height="454" rx="30" fill="url(#panel)" filter="url(#cardShadow)"/>
     <rect x="112" y="242" width="128" height="42" rx="21" fill="url(#accent)"/>
     <text x="145" y="270" class="sans step">Step 1</text>
-    <text x="112" y="330" class="sans cardTitle">Load a `Model`</text>
+    <text x="112" y="330" class="sans cardTitle">Load a Model</text>
     <text x="112" y="366" class="sans cardBody">Start with a compiled model archive</text>
     <text x="112" y="390" class="sans cardBody">and let Neat expose it as a reusable</text>
     <text x="112" y="414" class="sans cardBody">application building block.</text>
@@ -59,13 +59,19 @@
     <rect x="106" y="452" width="344" height="178" rx="20" fill="#17212D"/>
     <rect x="106" y="452" width="34" height="178" rx="20" fill="#101821"/>
     <rect x="132" y="452" width="318" height="178" rx="20" fill="#17212D"/>
-    <text x="123" y="514" class="mono codeLineNo">1</text>
-    <text x="123" y="542" class="mono codeLineNo">2</text>
-    <text x="123" y="576" class="mono codeLineNo">3</text>
-    <text x="150" y="512" class="mono code">
-      <tspan x="150" y="512">model = pyneat.Model(</tspan>
-      <tspan x="150" y="540">  "resnet_50.tar.gz")</tspan>
-      <tspan x="150" y="574">result = model.run([rgb])</tspan>
+    <text x="123" y="488" class="mono codeLineNo">1</text>
+    <text x="123" y="512" class="mono codeLineNo">2</text>
+    <text x="123" y="536" class="mono codeLineNo">3</text>
+    <text x="123" y="560" class="mono codeLineNo">4</text>
+    <text x="123" y="584" class="mono codeLineNo">5</text>
+    <text x="123" y="608" class="mono codeLineNo">6</text>
+    <text x="150" y="486" class="mono code">
+      <tspan x="150" y="486">import pyneat</tspan>
+      <tspan x="150" y="510">model = pyneat.Model(</tspan>
+      <tspan x="168" y="534">"resnet_50.tar.gz")</tspan>
+      <tspan x="150" y="558">inputs = [tensor]</tspan>
+      <tspan x="150" y="582">result = model.run(</tspan>
+      <tspan x="168" y="606">inputs, timeout_ms=5000)</tspan>
     </text>
 
     <rect x="106" y="646" width="344" height="16" rx="8" fill="#223547"/>
@@ -79,7 +85,7 @@
     <rect x="526" y="214" width="388" height="454" rx="30" fill="url(#panel)" filter="url(#cardShadow)"/>
     <rect x="554" y="242" width="128" height="42" rx="21" fill="url(#accent)"/>
     <text x="587" y="270" class="sans step">Step 2</text>
-    <text x="554" y="330" class="sans cardTitle">Compose a `Graph`</text>
+    <text x="554" y="330" class="sans cardTitle">Compose a Graph</text>
     <text x="554" y="366" class="sans cardBody">Assemble model stages, inputs, outputs,</text>
     <text x="554" y="390" class="sans cardBody">and application logic into one coherent</text>
     <text x="554" y="414" class="sans cardBody">AI application workflow.</text>
@@ -87,15 +93,19 @@
     <rect x="548" y="452" width="344" height="178" rx="20" fill="#17212D"/>
     <rect x="548" y="452" width="34" height="178" rx="20" fill="#101821"/>
     <rect x="574" y="452" width="318" height="178" rx="20" fill="#17212D"/>
-    <text x="565" y="506" class="mono codeLineNo">1</text>
-    <text x="565" y="540" class="mono codeLineNo">2</text>
-    <text x="565" y="574" class="mono codeLineNo">3</text>
-    <text x="565" y="608" class="mono codeLineNo">4</text>
-    <text x="592" y="504" class="mono code">
-      <tspan x="592" y="504">graph = pyneat.Graph()</tspan>
-      <tspan x="592" y="538">graph.add(pyneat.nodes.input("image"))</tspan>
-      <tspan x="592" y="572">graph.add(model)</tspan>
-      <tspan x="592" y="606">graph.add(pyneat.nodes.output("result"))</tspan>
+    <text x="565" y="488" class="mono codeLineNo">1</text>
+    <text x="565" y="512" class="mono codeLineNo">2</text>
+    <text x="565" y="536" class="mono codeLineNo">3</text>
+    <text x="565" y="560" class="mono codeLineNo">4</text>
+    <text x="565" y="584" class="mono codeLineNo">5</text>
+    <text x="565" y="608" class="mono codeLineNo">6</text>
+    <text x="592" y="486" class="mono code">
+      <tspan x="592" y="486">graph = pyneat.Graph()</tspan>
+      <tspan x="592" y="510">graph.add(pyneat.nodes.input(</tspan>
+      <tspan x="610" y="534">"image"))</tspan>
+      <tspan x="592" y="558">graph.add(model)</tspan>
+      <tspan x="592" y="582">graph.add(pyneat.nodes.output(</tspan>
+      <tspan x="610" y="606">"result"))</tspan>
     </text>
 
     <rect x="548" y="646" width="344" height="16" rx="8" fill="#223547"/>
@@ -109,7 +119,7 @@
     <rect x="968" y="214" width="388" height="454" rx="30" fill="url(#panel)" filter="url(#cardShadow)"/>
     <rect x="996" y="242" width="128" height="42" rx="21" fill="url(#accent)"/>
     <text x="1029" y="270" class="sans step">Step 3</text>
-    <text x="996" y="330" class="sans cardTitle">Build and `Run`</text>
+    <text x="996" y="330" class="sans cardTitle">Build and Run</text>
     <text x="996" y="366" class="sans cardBody">Execute the composed application with</text>
     <text x="996" y="390" class="sans cardBody">Neat runtime controls so it performs</text>
     <text x="996" y="414" class="sans cardBody">efficiently on the SiMa SoC.</text>
@@ -123,9 +133,9 @@
     <text x="1007" y="602" class="mono codeLineNo">4</text>
     <text x="1034" y="504" class="mono code">
       <tspan x="1034" y="504">run = graph.build(</tspan>
-      <tspan x="1034" y="532">  input_tensor)</tspan>
-      <tspan x="1034" y="572">out = run.push_and_pull(</tspan>
-      <tspan x="1034" y="600">  input_tensor)</tspan>
+      <tspan x="1052" y="532">inputs)</tspan>
+      <tspan x="1034" y="572">out = run.run(</tspan>
+      <tspan x="1052" y="600">inputs, timeout_ms=5000)</tspan>
     </text>
 
     <rect x="990" y="646" width="344" height="16" rx="8" fill="#223547"/>

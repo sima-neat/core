@@ -24,6 +24,8 @@
 #include "nodes/sima/ResizeArgMax.h"
 #include "nodes/sima/SimaBoxDecode.h"
 #include "nodes/sima/Tess.h"
+#include "nodes/sima/internal/CropGeometry.h"
+#include "nodes/sima/internal/LetterboxGeometry.h"
 #include "pipeline/Graph.h"
 #include "pipeline/internal/Diagnostics.h"
 #include "pipeline/internal/EnvUtil.h"
@@ -47,6 +49,7 @@
 #include "pipeline/internal/sima/BoxDecodeTypeUtils.h"
 #include "pipeline/internal/sima/MlaStaticContractExtractor.h"
 #include "pipeline/internal/sima/stagesemantics/BoxDecodeStageSemantics.h"
+#include "pipeline/internal/sima/stagesemantics/DequantStageSemantics.h"
 #include "pipeline/internal/sima/stagesemantics/ProcessCvuStageSemantics.h"
 #include "pipeline/internal/TensorMath.h"
 #include "pipeline/ErrorCodes.h"
@@ -79,6 +82,7 @@
 #include <stdexcept>
 #include <type_traits>
 #include <string_view>
+#include <tuple>
 #include <unordered_set>
 #include <utility>
 
@@ -1020,10 +1024,12 @@ GraphOptions route_options_from_model_route_options(const Model::RouteOptions& o
 
 InputMemoryTarget resolve_model_input_allocation(const internal::PreprocessPlannerResult& plan,
                                                  GraphOptions execution) {
+  execution.resolve_advanced_execution();
+  pipeline_internal::sima::validate_processcvu_run_targets(
+      execution.processcvu, execution.processcvu_requested_run_target);
   if (!plan.session_route_plan.include_pre_stage || plan.session_route_plan.pre_chain.empty()) {
     return InputMemoryTarget::Dms0;
   }
-  execution.resolve_advanced_execution();
   ContractCompileInput input;
   input.processcvu = execution.processcvu;
   input.processcvu_requested_run_target = execution.processcvu_requested_run_target;
@@ -1955,7 +1961,7 @@ simaai::neat::Sample make_bundle_from_tensors(const std::vector<Tensor>& inputs)
   return sample_from_tensors(inputs);
 }
 
-std::vector<internal::IngressTensorContract>
+const std::vector<internal::IngressTensorContract>&
 normalized_ingress_contracts(const internal::SessionRoutePlan& route) {
   return route.ingress_contracts;
 }
@@ -3460,25 +3466,29 @@ public:
     // The user-facing Preproc source contract, not the MLA resize output, owns
     // these limits. Check every member before the caller converts even the first.
     for (std::size_t i = 0; i < inputs.size(); ++i) {
-      validate_public_input(inputs[i], source_options_.at(i), InputStreamOptions{}, where);
-      validate_branch_geometry(describe_mat_geometry_or_throw(inputs[i], source_options_[i], where),
-                               i, where);
+      const std::string at = input_where(where, i);
+      validate_public_input(inputs[i], source_options_.at(i), InputStreamOptions{}, at.c_str());
+      validate_branch_geometry(
+          describe_mat_geometry_or_throw(inputs[i], source_options_[i], at.c_str()), i, at.c_str());
     }
   }
 
   void validate_tensors(const TensorList& inputs, const char* where) const {
     require_exact_ingress_count(inputs.size(), ingress_contracts_, where, "tensor inputs");
     for (std::size_t i = 0; i < inputs.size(); ++i) {
-      validate_public_input(inputs[i], source_options_.at(i), InputStreamOptions{}, where);
+      const std::string at = input_where(where, i);
+      validate_public_input(inputs[i], source_options_.at(i), InputStreamOptions{}, at.c_str());
       validate_branch_geometry(
-          describe_tensor_geometry_or_throw(inputs[i], source_options_[i], where), i, where);
+          describe_tensor_geometry_or_throw(inputs[i], source_options_[i], at.c_str()), i,
+          at.c_str());
     }
   }
 
   void validate_samples(const Sample& inputs, const char* where) const {
     require_exact_ingress_count(inputs.size(), ingress_contracts_, where, "sample inputs");
     for (std::size_t i = 0; i < inputs.size(); ++i) {
-      validate_public_input(inputs[i], source_options_.at(i), InputStreamOptions{}, where);
+      const std::string at = input_where(where, i);
+      validate_public_input(inputs[i], source_options_.at(i), InputStreamOptions{}, at.c_str());
       // Branch ingress is one logical tensor per input; inspect the retained
       // value directly rather than copying or mapping tensors_from_sample().
       const auto& sample = inputs[i];
@@ -3488,12 +3498,12 @@ public:
                                  : nullptr;
       if (!uses_direct_tensor_set_route() && !tensor)
         throw_model_error(error_codes::kInputShape,
-                          std::string(where) +
-                              ": branch ingress requires one tensor per logical input",
+                          at + ": branch ingress requires one tensor per logical input",
                           "Pass inputs in declared order.");
       if (tensor)
         validate_branch_geometry(
-            describe_tensor_geometry_or_throw(*tensor, source_options_[i], where), i, where);
+            describe_tensor_geometry_or_throw(*tensor, source_options_[i], at.c_str()), i,
+            at.c_str());
     }
   }
 
@@ -3644,6 +3654,14 @@ public:
   }
 
 private:
+  // Names the ingress tensor in per-input refusals, as require_exact_ingress_count does.
+  std::string input_where(const char* where, std::size_t i) const {
+    const std::string name =
+        i < ingress_contracts_.size() ? ingress_contracts_[i].source_tensor_name : std::string();
+    return std::string(where) + " input '" + (name.empty() ? "ifm" + std::to_string(i) : name) +
+           "'";
+  }
+
   void validate_branch_geometry(const InputGeometry& geometry, std::size_t i,
                                 const char* where) const {
     // Image/Preproc source dimensions are dynamic and constrained by the
@@ -3660,12 +3678,26 @@ private:
                               ? TensorLayout::CHW
                           : expected.layout == "HW" ? TensorLayout::HW
                                                     : TensorLayout::Unknown;
-      if (!input_geometry_matches_logical_shape(geometry, expected.logical_shape, layout))
+      if (!input_geometry_matches_logical_shape(geometry, expected.logical_shape, layout)) {
+        auto dims = [](auto shape) {
+          std::string out = "[";
+          for (std::size_t k = 0; k < shape.size(); ++k)
+            out += (k ? "," : "") + std::to_string(shape[k]);
+          return out + "]";
+        };
+        // A Mat carries no shape span: print the HW or HWC dimensions the matcher compared.
+        const std::array<std::int64_t, 3> mat{geometry.height, geometry.width, geometry.depth};
+        const auto got = geometry.shape.empty()
+                             ? std::span<const std::int64_t>(
+                                   mat.data(), geometry.layout == TensorLayout::HW ? 2U : 3U)
+                             : geometry.shape;
         throw_model_error(
             error_codes::kInputShape,
             std::string(where) + ": ingress[" + std::to_string(i) +
-                "] does not match canonical logical_shape",
+                "] does not match canonical logical_shape " + dims(expected.logical_shape) +
+                ", got " + dims(got),
             "Pass every logical axis, including non-unit batch, as declared by the model.");
+      }
       return;
     }
     const auto dims = geometry.shape.empty()
@@ -3673,11 +3705,18 @@ private:
                           : tensor_compat_dims_from_shape(geometry.shape, geometry.layout);
     if ((expected.width > 0 && dims.width != expected.width) ||
         (expected.height > 0 && dims.height != expected.height) ||
-        (expected.depth > 0 && dims.depth != expected.depth))
+        (expected.depth > 0 && dims.depth != expected.depth)) {
+      auto whd = [](auto w, auto h, auto d) {
+        return "width=" + std::to_string(w) + " height=" + std::to_string(h) +
+               " depth=" + std::to_string(d);
+      };
       throw_model_error(error_codes::kInputShape,
                         std::string(where) + ": ingress[" + std::to_string(i) +
-                            "] shape does not match the declared logical input",
+                            "] shape does not match the declared logical input: expected " +
+                            whd(expected.width, expected.height, expected.depth) + ", got " +
+                            whd(dims.width, dims.height, dims.depth),
                         "Pass inputs with their declared shapes before branch preprocessing.");
+    }
   }
 
   bool uses_direct_tensor_set_route() const {
@@ -4506,6 +4545,7 @@ struct Model::Impl {
   std::string source_path;
   Options options;
   internal::PreprocessPlannerResult preprocess_plan;
+  std::optional<internal::ClassMapWindow> class_map_window;
   internal::ModelPack pack;
   mutable std::optional<internal::ModelPack> sync_pack;
   std::string model_id;
@@ -4647,6 +4687,9 @@ struct Model::Impl {
       }
       rp.warnings.push_back("preprocess.resize width/height inferred from MLA input contract.");
     }
+
+    class_map_window =
+        internal::semantic_segmentation_window(options.semantic_segmentation, preprocess_plan);
 
     auto emit_requirement_warning = [&](internal::RequiredPreprocessOp op,
                                         internal::RequirementSource source, const char* code,
@@ -5695,16 +5738,11 @@ DetessDequantOptions make_detessdequant_options_from_typed_adapter(const Model& 
 
 DequantOptions make_dequant_options_from_typed_adapter(const Model& model,
                                                        const std::string& element_name, bool sync) {
-  const auto& pack =
-      sync ? internal::ModelAccess::pack_for_sync(model) : internal::ModelAccess::pack(model);
-  DequantOptions opt(model);
+  auto opt = internal::ModelAccess::build_dequant_stage_options(model, sync);
   if (!element_name.empty()) {
     opt.element_name = element_name;
     opt.stage_id = element_name;
   }
-  opt.processcvu_compiled_contract = std::make_shared<const CompiledProcessCvuContract>(
-      require_model_managed_postprocess_contract(pack, internal::ExecutionStageKind::Dequant));
-  lock_buffers_for_sync(&opt, sync);
   if (env_bool("SIMA_TYPED_ADAPTER_DEBUG", false)) {
     std::fprintf(stderr, "[typed-adapter] post kind=dequant include_post=1\n");
   }
@@ -6174,6 +6212,8 @@ std::shared_ptr<Node> build_semantic_segmentation_node(const Model& model,
                                                        const Model::Options& opt,
                                                        const internal::SessionRoutePlan& route) {
   internal::validate_semantic_segmentation(opt, route, pack.has_terminal_policy());
+  if (const auto& window = internal::ModelAccess::class_map_window(model))
+    return internal::ResizeArgMaxAccess::windowed(*window, opt.semantic_segmentation.align_corners);
   ResizeArgMaxOptions decode;
   const auto [width, height] = semantic_segmentation_size(model, opt);
   decode.output_width = width;
@@ -7436,7 +7476,7 @@ Model::Runner::operator bool() const noexcept {
 #if defined(SIMA_WITH_OPENCV)
 bool Model::Runner::push(const std::vector<cv::Mat>& inputs) {
   if (inputs.empty()) {
-    throw std::runtime_error("Model::Runner::push: empty image list");
+    throw_model_error(error_codes::kInputShape, "Model::Runner::push: empty image list");
   }
   if (tensor_input_opt_for_cv_.has_value()) {
     if (inputs.size() != ingress_names_.size()) {
@@ -7509,7 +7549,7 @@ simaai::neat::Sample Model::Runner::pull(int timeout_ms) {
 #if defined(SIMA_WITH_OPENCV)
 simaai::neat::TensorList Model::Runner::run(const std::vector<cv::Mat>& inputs, int timeout_ms) {
   if (inputs.empty()) {
-    throw std::runtime_error("Model::Runner::run: empty image list");
+    throw_model_error(error_codes::kInputShape, "Model::Runner::run: empty image list");
   }
   if (tensor_input_opt_for_cv_.has_value()) {
     if (inputs.size() != ingress_names_.size()) {
@@ -7983,6 +8023,105 @@ void validate_semantic_segmentation(const Model::Options& options, const Session
   }
 }
 
+std::optional<ClassMapWindow>
+semantic_segmentation_window(const Model::SemanticSegmentationOptions& seg,
+                             const PreprocessPlannerResult& plan) {
+  const auto& route = plan.session_route_plan;
+  const int width = seg.output_width;
+  const int height = seg.output_height;
+  if (!seg.enable || width == 0 || !route.include_pre_stage ||
+      std::none_of(route.pre_regions.begin(), route.pre_regions.end(), [](const auto& region) {
+        return region.op_kind == pipeline_internal::sima::RouteGraphKernelKind::Preproc;
+      }))
+    return std::nullopt;
+
+  const int canvas_w = resolve_preproc_output_width(plan, 0);
+  const int canvas_h = resolve_preproc_output_height(plan, 0);
+  if (width == canvas_w && height == canvas_h)
+    return std::nullopt;
+  const auto invalid = [&](const char* reason) {
+    return std::invalid_argument(
+        "Model::Options::semantic_segmentation: cannot align a " + std::to_string(width) + "x" +
+        std::to_string(height) + " class map with the frame: " + reason + " (model canvas " +
+        std::to_string(canvas_w) + "x" + std::to_string(canvas_h) +
+        "); enable Stretch with bilinear resizing, or leave output_width and output_height at 0 "
+        "for a canvas map");
+  };
+  if (canvas_w <= 0 || canvas_h <= 0)
+    throw invalid("unresolved preprocessing dimensions");
+
+  // Without an enabled override, managed Preproc still uses centered Letterbox.
+  const auto& resize = plan.resolved_plan.effective.resize;
+  const bool enabled = resize.enable == AutoFlag::On;
+  if (enabled) {
+    if (upper_copy(resolve_resize_scaling_type(resize)) == "NO_SCALING")
+      throw invalid("NO_SCALING does not resize the frame");
+    if (resize.mode == ResizeMode::Stretch)
+      return std::nullopt;
+    if (resize.mode == ResizeMode::Crop) {
+      const auto crop =
+          checked_crop_geometry(width, height, canvas_w, canvas_h, resize.shorter_side);
+      if (const auto* error = std::get_if<const char*>(&crop))
+        throw invalid(*error);
+      const auto& extent = std::get<CropGeometry>(crop).window;
+      if (extent[0] != canvas_w || extent[1] != canvas_h)
+        throw invalid("Crop discards pixels");
+      return std::nullopt;
+    }
+  }
+
+  const bool top_left = enabled && resize.placement == LetterboxPlacement::TopLeft;
+  const auto [fit_w, fit_h] = letterbox_scaled_size(width, height, canvas_w, canvas_h, top_left);
+  if (fit_w == canvas_w && fit_h == canvas_h)
+    return std::nullopt;
+
+  // The kernels-library resize_argmax accepts extents up to 2^24 (FP32 coordinates).
+  constexpr std::int64_t kMaxDecodeExtent = std::int64_t{1} << 24;
+  // Scale the canvas and its leading pad by frame/fit. Products of positive int dimensions
+  // (plus half a fitted extent) fit in int64_t before rounding.
+  const auto axis = [&](std::int64_t canvas, std::int64_t frame, std::int64_t fit) {
+    if (fit < 1 || fit > canvas)
+      throw invalid("Letterbox cannot fit the image on the canvas");
+    const auto scale = [&](std::int64_t value) { return (value * frame + fit / 2) / fit; };
+    const auto pad = top_left ? 0 : (canvas - fit) / 2;
+    // Round extent and offset together: keep both frame edges nearest to where Preproc put them.
+    const auto edge_error = [&](std::int64_t full, std::int64_t start) {
+      const double to_canvas = double(canvas) / double(full);
+      return std::max(std::abs(double(start) * to_canvas - double(pad)),
+                      std::abs(double(start + frame) * to_canvas - double(pad + fit)));
+    };
+    auto full = scale(canvas);
+    auto start = scale(pad);
+    const auto nearest_full = full, nearest_start = start;
+    for (const auto f : {nearest_full - 1, nearest_full + 1, nearest_full})
+      for (const auto s : {nearest_start - 1, nearest_start + 1, nearest_start}) {
+        if ((top_left && s != 0) || s < 0 || f > kMaxDecodeExtent || s > f - frame ||
+            (start <= full - frame && edge_error(f, s) >= edge_error(full, start)))
+          continue;
+        full = f;
+        start = s;
+      }
+    if (frame < 1 || full > kMaxDecodeExtent || start < 0 || start > full - frame)
+      throw invalid("Letterbox decode extent or offset is out of range");
+    return std::tuple{static_cast<int>(full), start, static_cast<int>(pad)};
+  };
+  const auto [full_w, x, pad_x] = axis(canvas_w, width, fit_w);
+  const auto [full_h, y, pad_y] = axis(canvas_h, height, fit_h);
+  if (full_w == width && full_h == height)
+    return std::nullopt;
+  return ClassMapWindow{full_w,
+                        full_h,
+                        width,
+                        height,
+                        y * full_w + x,
+                        pad_x,
+                        pad_y,
+                        static_cast<int>(fit_w),
+                        static_cast<int>(fit_h),
+                        canvas_w,
+                        canvas_h};
+}
+
 Tensor remap_tensor_to_consumer_identity(Tensor tensor,
                                          const IngressConsumerTensorIdentity& identity) {
   if (identity.logical_index >= 0) {
@@ -8128,6 +8267,10 @@ void ModelAccess::prepare_for_execution(const Model& model, bool sync) {
 
 std::string ModelAccess::model_id(const Model& model) {
   return model.impl_->model_id;
+}
+
+const std::optional<ClassMapWindow>& ModelAccess::class_map_window(const Model& model) {
+  return model.impl_->class_map_window;
 }
 
 const std::string& ModelAccess::stage_cache_identity(const Model& model) {
@@ -8410,6 +8553,19 @@ DetessDequantOptions ModelAccess::build_detessdequant_stage_options(const Model&
       break;
     }
   }
+  return opt;
+}
+
+DequantOptions ModelAccess::build_dequant_stage_options(const Model& model, bool sync) {
+  require_model_managed_stage(model, StageNodeKind::Dequant, "DequantOptions(Model)");
+  const auto& pack = sync ? model.impl_->pack_for_sync() : model.impl_->pack;
+  DequantOptions opt;
+  opt.model_managed = true;
+  opt.num_buffers = opt.num_buffers_model = pack.num_buffers_cvu();
+  opt.num_buffers_locked = true;
+  opt.processcvu_compiled_contract = std::make_shared<const CompiledProcessCvuContract>(
+      require_model_managed_postprocess_contract(pack, internal::ExecutionStageKind::Dequant));
+  pipeline_internal::sima::stagesemantics::initialize_model_dequant_options(opt);
   return opt;
 }
 

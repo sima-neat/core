@@ -23,15 +23,58 @@
 #include <cstring>
 #include <atomic>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <memory>
+#include <optional>
+#include <span>
 #include <stdexcept>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
 namespace simaai::neat::pipeline_internal {
 namespace memory_client = ::simaai::scheduler::client;
 namespace dma_client = ::simaai::scheduler::client::dma;
+
+std::optional<TensorDType> parse_dtype_token(std::string_view token) noexcept {
+  struct Name {
+    std::string_view name;
+    TensorDType dtype;
+  };
+  static constexpr Name kNames[] = {
+      {"U8", TensorDType::UInt8},
+      {"UINT8", TensorDType::UInt8},
+      {"EVXX_UINT8", TensorDType::UInt8},
+      {"INT8", TensorDType::Int8},
+      {"EVXX_INT8", TensorDType::Int8},
+      {"UINT16", TensorDType::UInt16},
+      {"EVXX_UINT16", TensorDType::UInt16},
+      {"INT16", TensorDType::Int16},
+      {"EVXX_INT16", TensorDType::Int16},
+      {"INT32", TensorDType::Int32},
+      {"EVXX_INT32", TensorDType::Int32},
+      {"BF16", TensorDType::BFloat16},
+      {"BFLOAT16", TensorDType::BFloat16},
+      {"EVXX_BF16", TensorDType::BFloat16},
+      {"EVXX_BFLOAT16", TensorDType::BFloat16},
+      {"FP32", TensorDType::Float32},
+      {"FLOAT32", TensorDType::Float32},
+      {"EVXX_FP32", TensorDType::Float32},
+      {"EVXX_FLOAT32", TensorDType::Float32},
+      {"FP64", TensorDType::Float64},
+      {"FLOAT64", TensorDType::Float64},
+      {"EVXX_FP64", TensorDType::Float64},
+      {"EVXX_FLOAT64", TensorDType::Float64},
+  };
+  for (const auto& entry : kNames) {
+    if (entry.name.size() == token.size() &&
+        g_ascii_strncasecmp(entry.name.data(), token.data(), token.size()) == 0) {
+      return entry.dtype;
+    }
+  }
+  return std::nullopt;
+}
 
 namespace {
 
@@ -259,7 +302,7 @@ std::size_t resolve_buffer_offset(GstBuffer* buffer) {
     if (mem_offset > 0)
       return static_cast<std::size_t>(mem_offset);
   }
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
+  GstCustomMeta* meta = sima_meta_find(buffer);
   GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
   if (s) {
     gint64 buffer_offset = 0;
@@ -1213,6 +1256,46 @@ simaai::neat::Mapping map_tensor_view(const simaai::neat::Tensor& tensor,
   return map_tensor_view_impl(tensor, mode, 0U);
 }
 
+const char* stacked_nv12_layout_error(const simaai::neat::Tensor& tensor) {
+  if (tensor.is_composite() || tensor.has_tiled_storage())
+    return "expected a dense tensor without planes";
+  if (tensor.dtype != TensorDType::UInt8)
+    return "NV12 needs UInt8 data";
+  if (tensor.layout != TensorLayout::Unknown && tensor.layout != TensorLayout::HW)
+    return "NV12 needs the HW layout";
+  if (tensor.shape.size() != 2 || tensor.shape[0] <= 0 || tensor.shape[1] <= 0 ||
+      tensor.shape[0] % 3 != 0 || tensor.shape[1] % 2 != 0)
+    return "NV12 needs H*3/2 rows by W columns with even H and W";
+  const auto& strides = tensor.strides_bytes;
+  // Empty strides mean contiguous rows; a column step other than one byte is not NV12.
+  if (!strides.empty() && (strides.size() != 2 || strides[1] != 1 || strides[0] < tensor.shape[1]))
+    return "NV12 rows must be contiguous bytes at a row stride of at least the width";
+  return nullptr;
+}
+
+const char* describe_stacked_nv12(simaai::neat::Tensor& tensor) {
+  if (const char* error = stacked_nv12_layout_error(tensor))
+    return error;
+  const int64_t width = tensor.shape[1];
+  const int64_t stride = tensor.strides_bytes.empty() ? width : tensor.strides_bytes[0];
+  if (!tensor.storage)
+    return "the tensor has no storage";
+  if (const char* error = dense_storage_bounds_error(tensor))
+    return error;
+  // The checked extent ends after the last UV row, so these offsets cannot overflow.
+  const int64_t height = tensor.shape[0] / 3 * 2;
+  const int64_t y_offset = tensor.byte_offset;
+  tensor.shape = {height, width};
+  tensor.strides_bytes = {stride, 1};
+  tensor.layout = TensorLayout::HW;
+  tensor.byte_offset = 0;
+  tensor.planes.reserve(2);
+  tensor.planes.push_back({PlaneRole::Y, {height, width}, {stride, 1}, y_offset});
+  tensor.planes.push_back(
+      {PlaneRole::UV, {height / 2, width}, {stride, 1}, y_offset + height * stride});
+  return nullptr;
+}
+
 // Internal shape-bounded consumers request an exact READ without changing the
 // public map/view contract. Capability affects maintenance cost, never the
 // observable logical extent. No geometry is cached across mutable Tensor views.
@@ -1325,49 +1408,32 @@ void release_owned_copy_holder(gpointer holder) {
   delete static_cast<std::shared_ptr<void>*>(holder);
 }
 
-OwnedCopy copy_output_storage(const std::shared_ptr<Storage>& source,
-                              GstSample* whole_sample = nullptr) {
-  // Throws std::bad_alloc on failure, which the pull reports as an error.
-  auto backing = make_cpu_owned_storage(source->size_bytes);
-  auto* data = static_cast<std::uint8_t*>(backing->data);
-  // A zero-length logical tensor still needs a valid transport allocation.
-  const gsize wrapped_size = std::max<std::size_t>(source->size_bytes, 1U);
-  auto holder = std::make_unique<std::shared_ptr<void>>(backing->holder);
-  OwnedCopy copy{
-      OwnedMemory(gst_memory_new_wrapped(static_cast<GstMemoryFlags>(0), data, wrapped_size, 0,
-                                         wrapped_size, holder.get(), release_owned_copy_holder)),
-      data};
-  if (!copy.memory) {
-    throw std::runtime_error("Owned output: cannot wrap system memory");
+bool layout_requires_whole_carrier(const Tensor& tensor, const Sample& sample) {
+  const auto& tess = tensor.semantic.tess;
+  // Layout-bearing tags can require backing beyond the checked view itself.
+  if (tess && (tensor.has_tiled_storage() || !tess->slice_shape.empty() || !tess->axes.empty() ||
+               tensor.shape.empty() || parse_dtype_token(tess->format) != tensor.dtype)) {
+    return true;
   }
-  holder.release();
-  // A whole-buffer view (for example a fragmented encoded access unit) needs
-  // contiguous owned storage. Copy fragments directly, without GstBuffer's
-  // implicit merge/staging allocation.
-  auto* buffer = whole_sample ? gst_sample_get_buffer(whole_sample) : nullptr;
-  const guint count = buffer ? gst_buffer_n_memory(buffer) : 1U;
-  std::size_t offset = 0;
-  for (guint i = 0; i < count; ++i) {
-    auto part = buffer ? make_gst_sample_memory_storage(whole_sample, i, i) : source;
-    if (!part || offset > source->size_bytes) {
-      throw std::runtime_error("Owned output: invalid source carrier extent");
-    }
-    auto input = part->map(MapMode::Read);
-    if (part->size_bytes > input.size_bytes || part->size_bytes > source->size_bytes - offset ||
-        (part->size_bytes && !input.data)) {
-      throw std::runtime_error("Owned output: cannot map complete source storage");
-    }
-    if (part->size_bytes) {
-      std::memcpy(data + offset, input.data, part->size_bytes);
-    }
-    offset += part->size_bytes;
+  // A Sample's tag describes its lone tensor; each tensor of a set carries its own tag.
+  const bool lone = (sample.tensor ? 1U : 0U) + sample.tensors.size() == 1U;
+  if (!tess && !lone) {
+    return false;
   }
-  if (offset != source->size_bytes) {
-    throw std::runtime_error("Owned output: inconsistent source extent");
+  const std::string_view tag = sample.payload_tag.empty() ? sample.format : sample.payload_tag;
+  // A per-view dtype cannot override an opaque or conflicting payload tag.
+  if (!tag.empty() && parse_dtype_token(tag) != tensor.dtype) {
+    return true;
   }
-  ++g_tensor_copy_count;
-  g_tensor_copy_bytes.fetch_add(source->size_bytes, std::memory_order_relaxed);
-  return copy;
+  // Re-entry pushes a lone tensor's whole carrier when its caps name a packed transport, even
+  // under a matching tag; an untagged tensor's caps also name its data type.
+  const bool untagged = !tess && tag.empty();
+  if (!lone || (!untagged && !caps_may_name_packed_transport(sample.caps_string))) {
+    return false;
+  }
+  const std::string caps_format = caps_format_field(sample.caps_string);
+  return is_packed_transport_format(caps_format) ||
+         (untagged && !caps_format.empty() && parse_dtype_token(caps_format) != tensor.dtype);
 }
 
 // A plan belongs to one output operation. It retains source authority until all
@@ -1381,8 +1447,22 @@ public:
 
   void apply(Sample& sample) {
     plan(sample);
-    for (auto& carrier : carriers_) {
-      carrier.destination = copy_output_storage(carrier.source, carrier.whole_sample);
+    const auto by_carrier_and_start = [](const Binding& a, const Binding& b) {
+      return a.carrier != b.carrier ? a.carrier < b.carrier : a.begin < b.begin;
+    };
+    if (!std::is_sorted(bindings_.begin(), bindings_.end(), by_carrier_and_start)) {
+      std::sort(bindings_.begin(), bindings_.end(), by_carrier_and_start);
+    }
+    const std::span<const Binding> bindings(bindings_);
+    for (std::size_t first = 0; first < bindings.size();) {
+      const std::size_t carrier_index = bindings[first].carrier;
+      std::size_t last = first + 1;
+      while (last < bindings.size() && bindings[last].carrier == carrier_index) {
+        ++last;
+      }
+      auto& carrier = carriers_[carrier_index];
+      carrier.destination = copy_output_storage(carrier, bindings.subspan(first, last - first));
+      first = last;
     }
     for (auto& envelope : envelopes_) {
       build_envelope(envelope);
@@ -1414,13 +1494,15 @@ private:
     std::vector<SpanKey> spans;
     std::shared_ptr<Storage> source;
     GstSample* whole_sample = nullptr;
+    std::size_t extent = 0;
+    std::size_t read_end = 0;
     OwnedCopy destination;
   };
 
   struct EnvelopeSlot {
     std::size_t source_order;
     std::size_t carrier;
-    Segment segment;
+    std::string name;
   };
 
   struct Envelope {
@@ -1436,6 +1518,9 @@ private:
     Tensor* tensor;
     std::size_t envelope;
     std::size_t source_order;
+    std::size_t carrier;
+    std::size_t begin;
+    std::size_t end;
   };
 
   struct Selection {
@@ -1445,9 +1530,115 @@ private:
     memory_client::SelectedMemory runtime_segment;
     std::shared_ptr<Storage> source;
     std::size_t source_order = 0;
+    std::size_t span = 0;
     bool whole_buffer = false;
     bool dmabuf = false;
   };
+
+  static std::size_t copy_whole_buffer(GstSample* sample, std::size_t size, std::uint8_t* data) {
+    // Read each selected fragment directly, without GstBuffer's implicit merge.
+    auto* buffer = gst_sample_get_buffer(sample);
+    const guint count = gst_buffer_n_memory(buffer);
+    std::size_t offset = 0;
+    for (guint i = 0; i < count; ++i) {
+      auto part = make_gst_sample_memory_storage(sample, i, i);
+      if (!part || offset > size) {
+        throw std::runtime_error("Owned output: invalid source carrier extent");
+      }
+      if (part->size_bytes != 0U) {
+        auto input = part->map(MapMode::Read);
+        if (!input.data || input.size_bytes < part->size_bytes ||
+            part->size_bytes > size - offset) {
+          throw std::runtime_error("Owned output: cannot map complete source storage");
+        }
+        std::memcpy(data + offset, input.data, part->size_bytes);
+        offset += part->size_bytes;
+      }
+    }
+    if (offset != size) {
+      throw std::runtime_error("Owned output: inconsistent source extent");
+    }
+    return offset;
+  }
+
+  static std::size_t copy_bound_intervals(const Carrier& carrier, std::span<const Binding> bindings,
+                                          std::uint8_t* data, std::size_t capacity) {
+    const auto first = std::find_if(bindings.begin(), bindings.end(),
+                                    [](const Binding& b) { return b.begin != b.end; });
+    if (first == bindings.end()) {
+      std::memset(data, 0, capacity);
+      return 0;
+    }
+
+    const auto& source = *carrier.source;
+    std::size_t base = 0U;
+    std::size_t length = source.size_bytes;
+    Mapping input;
+    if (const auto* mapper = source.map_fn.target<DmaBufStorageMapper>()) {
+      base = first->begin;
+      length = carrier.read_end - base;
+      input = mapper->map_range(MapMode::Read, base, length);
+    } else {
+      input = source.map(MapMode::Read);
+    }
+    if (!input.data || input.size_bytes < length) {
+      throw std::runtime_error("Owned output: cannot map complete source storage");
+    }
+    const auto* bytes = static_cast<const std::uint8_t*>(input.data);
+    std::size_t written_end = 0;
+    std::size_t copied = 0;
+    const auto write_range = [&](std::size_t begin, std::size_t end) {
+      if (begin > written_end) {
+        std::memset(data + written_end, 0, begin - written_end);
+      }
+      std::memcpy(data + begin, bytes + (begin - base), end - begin);
+      copied += end - begin;
+      written_end = end;
+    };
+    std::size_t begin = first->begin;
+    std::size_t end = first->end;
+    for (auto it = std::next(first); it != bindings.end(); ++it) {
+      if (it->begin == it->end) {
+        continue;
+      }
+      if (it->begin > end) {
+        write_range(begin, end);
+        begin = it->begin;
+      }
+      end = std::max(end, it->end);
+    }
+    write_range(begin, end);
+    if (written_end < capacity) {
+      std::memset(data + written_end, 0, capacity - written_end);
+    }
+    return copied;
+  }
+
+  static OwnedCopy copy_output_storage(const Carrier& carrier, std::span<const Binding> bindings) {
+    // An empty view still needs a transport allocation with initialized bytes.
+    const std::size_t capacity = std::max<std::size_t>(carrier.extent, 1U);
+    auto backing = make_cpu_owned_storage(capacity);
+    auto* data = static_cast<std::uint8_t*>(backing->data);
+    auto holder = std::make_unique<std::shared_ptr<void>>(backing->holder);
+    OwnedCopy copy{
+        OwnedMemory(gst_memory_new_wrapped(static_cast<GstMemoryFlags>(0), data, capacity, 0,
+                                           capacity, holder.get(), release_owned_copy_holder)),
+        data};
+    if (!copy.memory) {
+      throw std::runtime_error("Owned output: cannot wrap system memory");
+    }
+    holder.release();
+    const std::size_t copied =
+        carrier.whole_sample
+            ? copy_whole_buffer(carrier.whole_sample, carrier.source->size_bytes, data)
+            : copy_bound_intervals(carrier, bindings, data, capacity);
+    if (carrier.whole_sample && copied == 0U) {
+      data[0] = 0;
+    }
+    ++g_tensor_copy_count;
+    g_tensor_copy_bytes.fetch_add(copied, std::memory_order_relaxed);
+    return copy;
+  }
 
   static std::size_t checked_span(const Tensor& tensor, std::size_t element) {
     if (tensor.has_tiled_storage())
@@ -1493,7 +1684,7 @@ private:
     return span;
   }
 
-  static void validate_binding(const Tensor& tensor, std::size_t size) {
+  static std::size_t validate_binding(const Tensor& tensor, std::size_t size) {
     auto check = [size](int64_t offset, std::size_t span) {
       if (offset < 0 || static_cast<std::size_t>(offset) > size ||
           span > size - static_cast<std::size_t>(offset)) {
@@ -1502,20 +1693,21 @@ private:
     };
     const std::size_t element = tensor_dtype_bytes(tensor.dtype);
     if (tensor.is_dense()) {
-      check(tensor.byte_offset, checked_span(tensor, element));
-    } else {
-      if (tensor.byte_offset != 0) {
-        throw std::runtime_error("Owned output: composite tensor has nonzero byte offset");
-      }
-      for (const auto& plane : tensor.planes) {
-        const std::size_t span =
-            plane_span_bytes_checked(plane.shape, plane.strides_bytes, element);
-        if (span == 0U) {
-          throw std::runtime_error("Owned output: plane bytes could not be computed");
-        }
-        check(plane.byte_offset, span);
-      }
+      const std::size_t span = checked_span(tensor, element);
+      check(tensor.byte_offset, span);
+      return span;
     }
+    if (tensor.byte_offset != 0) {
+      throw std::runtime_error("Owned output: composite tensor has nonzero byte offset");
+    }
+    for (const auto& plane : tensor.planes) {
+      const std::size_t span = plane_span_bytes_checked(plane.shape, plane.strides_bytes, element);
+      if (span == 0U) {
+        throw std::runtime_error("Owned output: plane bytes could not be computed");
+      }
+      check(plane.byte_offset, span);
+    }
+    return size;
   }
 
   static Selection resolve(const Tensor& tensor, bool preserve_framework) {
@@ -1532,7 +1724,7 @@ private:
         throw std::runtime_error("Owned output: missing GstSample authority");
       }
       selected.source = tensor.storage;
-      validate_binding(tensor, selected.source->size_bytes);
+      selected.span = validate_binding(tensor, selected.source->size_bytes);
       return selected;
     }
     selected.buffer = gst_sample_get_buffer(selected.sample);
@@ -1576,7 +1768,7 @@ private:
           throw std::runtime_error("Owned output: inconsistent packed Runtime whole authority");
         }
       }
-      validate_binding(tensor, selected.source->size_bytes);
+      selected.span = validate_binding(tensor, selected.source->size_bytes);
       return selected;
     }
 
@@ -1615,14 +1807,15 @@ private:
       selected.source = tensor.storage;
       gsize offset = 0;
       gsize maximum = 0;
-      validate_binding(tensor, gst_memory_get_sizes(selected.memory, &offset, &maximum));
+      selected.span =
+          validate_binding(tensor, gst_memory_get_sizes(selected.memory, &offset, &maximum));
     } else {
       selected.source = make_gst_sample_memory_storage(selected.sample, memory_index, index,
                                                        tensor.storage->holder, segment_name);
       if (!selected.source) {
         throw std::runtime_error("Owned output: missing selected memory storage");
       }
-      validate_binding(tensor, selected.source->size_bytes);
+      selected.span = validate_binding(tensor, selected.source->size_bytes);
     }
     return selected;
   }
@@ -1643,7 +1836,7 @@ private:
     return {nullptr, identity, view->offset(), view->length()};
   }
 
-  void plan(Tensor& tensor) {
+  void plan(Tensor& tensor, const Sample& sample) {
     const Selection selected = resolve(tensor, preserve_framework_);
     // Retention is per selected payload, not memory zero or its siblings. This
     // path performs no allocation, CPU map, synchronization or identity import.
@@ -1677,13 +1870,35 @@ private:
                                 [&](const Carrier& entry) { return entry.spans == spans; });
     if (carrier == carriers_.end()) {
       carriers_.push_back(
-          {std::move(spans),
-           selected.source,
-           selected.whole_buffer && !selected.runtime_segment ? selected.sample : nullptr,
-           {}});
+          {std::move(spans), selected.source,
+           selected.whole_buffer && !selected.runtime_segment ? selected.sample : nullptr});
       carrier = std::prev(carriers_.end());
     }
     const std::size_t carrier_index = static_cast<std::size_t>(carrier - carriers_.begin());
+    const auto offset = static_cast<std::size_t>(tensor.byte_offset);
+    const auto& semantic = tensor.semantic;
+    const auto payload = sample.payload_type != PayloadType::Auto
+                             ? sample.payload_type
+                             : payload_type_from_media_type(sample.media_type);
+    const bool whole = selected.whole_buffer || !tensor.is_dense() ||
+                       payload == PayloadType::Image || payload == PayloadType::Encoded ||
+                       semantic.image || semantic.encoded || semantic.byte_stream ||
+                       semantic.text || semantic.detection || semantic.feature ||
+                       layout_requires_whole_carrier(tensor, sample);
+    const std::size_t begin = whole ? 0 : offset;
+    const std::size_t end = whole ? selected.source->size_bytes : offset + selected.span;
+    carrier->extent = std::max(carrier->extent, end);
+    if (begin != end) {
+      carrier->read_end = std::max(carrier->read_end, end);
+    }
+    if (!whole && carrier->extent < selected.source->size_bytes && selected.span != 0U &&
+        !tensor.has_tiled_storage() && !tensor.strides_bytes.empty()) {
+      // Re-entry descriptors can require more capacity than a broadcast reads.
+      const std::size_t tight = tensor.dense_bytes_tight();
+      if (tight > selected.span && tight <= selected.source->size_bytes - offset) {
+        carrier->extent = std::max(carrier->extent, offset + tight);
+      }
+    }
     const void* identity = selected.sample ? static_cast<void*>(selected.sample)
                                            : static_cast<void*>(selected.source.get());
     auto envelope = std::find_if(envelopes_.begin(), envelopes_.end(), [&](const Envelope& entry) {
@@ -1699,29 +1914,29 @@ private:
         envelope->slots.begin(), envelope->slots.end(),
         [&](const EnvelopeSlot& entry) { return entry.source_order == selected.source_order; });
     if (slot == envelope->slots.end()) {
-      Segment segment{tensor.route.segment_name, selected.source->size_bytes};
+      std::string name = tensor.route.segment_name;
       const auto& segments =
           selected.runtime_segment ? selected.source->sima_segments : tensor.storage->sima_segments;
       if (!selected.whole_buffer && selected.source_order < segments.size()) {
-        segment.name = segments[selected.source_order].name;
+        name = segments[selected.source_order].name;
       }
-      if (segment.name.empty()) {
-        segment.name = "memory" + std::to_string(selected.source_order);
+      if (name.empty()) {
+        name = "memory" + std::to_string(selected.source_order);
       }
-      envelope->slots.push_back({selected.source_order, carrier_index, std::move(segment)});
+      envelope->slots.push_back({selected.source_order, carrier_index, std::move(name)});
     } else if (slot->carrier != carrier_index) {
       throw std::runtime_error("Owned output: inconsistent selected source slot authority");
     }
-    bindings_.push_back(
-        {&tensor, static_cast<std::size_t>(envelope - envelopes_.begin()), selected.source_order});
+    bindings_.push_back({&tensor, static_cast<std::size_t>(envelope - envelopes_.begin()),
+                         selected.source_order, carrier_index, begin, end});
   }
 
   void plan(Sample& sample) {
     if (sample.tensor) {
-      plan(*sample.tensor);
+      plan(*sample.tensor, sample);
     }
     for (auto& tensor : sample.tensors) {
-      plan(tensor);
+      plan(tensor, sample);
     }
     for (auto& field : sample.fields) {
       plan(field);
@@ -1754,9 +1969,9 @@ private:
       throw std::bad_alloc();
     }
     for (const auto& slot : envelope.slots) {
-      gst_buffer_append_memory(destination.get(),
-                               gst_memory_ref(carriers_[slot.carrier].destination.memory.get()));
-      envelope.segments.push_back(slot.segment);
+      auto* memory = carriers_[slot.carrier].destination.memory.get();
+      gst_buffer_append_memory(destination.get(), gst_memory_ref(memory));
+      envelope.segments.push_back({slot.name, gst_memory_get_sizes(memory, nullptr, nullptr)});
     }
     auto* source = envelope.source_sample ? gst_sample_get_buffer(envelope.source_sample) : nullptr;
     if (source) {

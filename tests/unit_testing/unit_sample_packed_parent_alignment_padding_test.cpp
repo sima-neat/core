@@ -36,6 +36,9 @@ void ensure_gst_ready() {
   if (gst_meta_get_info("GstSimaSampleMeta") == nullptr) {
     (void)gst_meta_register_custom("GstSimaSampleMeta", tags, nullptr, nullptr, nullptr);
   }
+  if (gst_meta_get_info("GstSimaMeta") == nullptr) {
+    (void)gst_meta_register_custom("GstSimaMeta", tags, nullptr, nullptr, nullptr);
+  }
   if (gst_meta_get_info(SIMA_TENSOR_SET_META_NAME) == nullptr) {
     (void)gst_meta_register_custom(SIMA_TENSOR_SET_META_NAME, tags, nullptr, nullptr, nullptr);
   }
