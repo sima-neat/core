@@ -153,6 +153,13 @@ void project_model_input_spec(SampleSpec& spec, std::span<const std::int64_t> mo
 
 CapKey capkey_from_spec(const SampleSpec& spec);
 std::string caps_string_from_spec(const SampleSpec& spec);
+// Upper-case `format` field of a caps string, or empty; parses only strings that mention it.
+std::string caps_format_field(const std::string& caps_string);
+// Whether a format names a packed transport (byte stream, MLA or tessellated), ignoring case.
+bool is_packed_transport_format(std::string_view format) noexcept;
+// False (skip the caps parse) when the text "format" is absent, or occurs once as `=WORD` or
+// `=(string)WORD` with a word that names no packed transport; otherwise the caller must parse.
+bool caps_may_name_packed_transport(std::string_view caps_string) noexcept;
 
 struct SampleSpec {
   SampleMediaKind kind = SampleMediaKind::Tensor;
@@ -300,6 +307,10 @@ enum class SimaMetaWrite {
 // Edit in place only: the structure shares the buffer's refcount, so shared writes are refused.
 // Returns nullptr when shared, unregistered, or missing in Existing mode.
 GstStructure* sima_meta_structure_for_write(GstBuffer* buffer, SimaMetaWrite mode);
+// Borrowed identity structure (null field means outer); null on a shared or unavailable target.
+// Throws std::runtime_error on malformed compact metadata or failed materialisation.
+GstStructure* ensure_sima_meta_fields(GstBuffer* buffer, const Sample& bundle, const Sample* field,
+                                      const char* buffer_name);
 bool maybe_add_simaai_meta(GstBuffer* buffer, int64_t frame_id, const InputOptions& opt);
 void dump_buffer_memories(GstBuffer* buffer, const char* label);
 void dump_sima_meta(GstBuffer* buffer, const char* label);

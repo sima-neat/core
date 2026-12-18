@@ -61,6 +61,17 @@ QUANT_TESS_OPTION_FIELDS = (
     "num_buffers_locked",
 )
 
+DEQUANT_OPTION_FIELDS = (
+    "element_name",
+    "stage_id",
+    "model_managed",
+    "q_scale",
+    "q_zp",
+    "num_buffers",
+    "num_buffers_model",
+    "num_buffers_locked",
+)
+
 DETESS_DEQUANT_OPTION_FIELDS = (
     "config_path",
     "config_json",
@@ -141,6 +152,12 @@ CAMERA_INPUT_OPTION_FIELDS = (
     "leaky_queue",
     "queue_depth",
     "allow_cpu_fallback",
+    "auto_exposure",
+    "auto_white_balance",
+    "exposure_time_us",
+    "analogue_gain",
+    "digital_gain",
+    "color_gains",
 )
 
 
@@ -618,8 +635,11 @@ def test_input_stage_option_structs_expose_expected_fields():
 
 
 def test_postprocess_stage_option_structs_expose_expected_fields():
+  dequant = pyneat.DequantOptions()
   detess = pyneat.DetessDequantOptions()
 
+  for field in DEQUANT_OPTION_FIELDS:
+    assert hasattr(dequant, field), field
   for field in DETESS_DEQUANT_OPTION_FIELDS:
     assert hasattr(detess, field), field
 
@@ -757,6 +777,8 @@ def test_input_stage_option_struct_constructors_accept_expected_args():
   _assert_not_type_error(lambda: pyneat.PreprocOptions(model))
   _assert_not_type_error(lambda: pyneat.QuantTessOptions())
   _assert_not_type_error(lambda: pyneat.QuantTessOptions(model))
+  _assert_not_type_error(lambda: pyneat.DequantOptions())
+  _assert_not_type_error(lambda: pyneat.DequantOptions(model))
 
 
 def test_postprocess_stage_option_struct_constructors_accept_expected_args(tmp_path):

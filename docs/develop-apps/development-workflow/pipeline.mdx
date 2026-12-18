@@ -335,6 +335,12 @@ an independent copy. Explicit software conversion and `advanced.copy_input` rema
 boundaries. `SIMA_OUTPUT_MEMORY_DEFAULT=owned` deliberately selects owned output
 for `Auto`; it does not override an explicit per-run choice.
 
+When a pull copies numerical tensor views, their storage, segment and mapping
+lengths may be shorter than the producer's. Read through the published tensor
+views rather than using the producer's backing size as the payload size. Shared
+views and layout-required padding are preserved. Unused gaps in the copy are
+zero-filled.
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 

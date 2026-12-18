@@ -320,6 +320,10 @@ preview = run.pull("preview", timeout_ms=2000)
 `SIMA_OUTPUT_MEMORY_DEFAULT=owned` 會刻意替 `Auto` 選擇自有輸出；
 它不會覆寫每次執行的明確選擇。
 
+拉取時若複製數值張量檢視，儲存空間、區段和映射的長度可能比產生端的短。
+請透過提供的張量檢視讀取資料，不要將產生端的儲存空間大小當成承載資料的大小。
+檢視之間的共用關係與版面配置所需的填補會保留。副本中未使用的空隙會填入零值。
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
