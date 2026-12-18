@@ -102,10 +102,14 @@ the model-to-original affine. On each axis the canvas is the placed content plus
 `resized_*`. If the metadata is absent or incomplete, use the transform you saved when you
 preprocessed that frame; do not guess it from sizes alone. Preproc publishes the placement
 and the affine together. When a producer writes no `affine_*` fields, they read as the
-identity. An identity affine counts as a transform only when the placement confirms it: the
-source (the selected ROI, or the whole frame) sits unscaled at the same position on the canvas.
-A Crop that removes at most one pixel per axis keeps an identity. The example refuses metadata
-that breaks these rules; it also refuses that one-pixel Crop, so use your saved transform there.
+identity, so an identity can also mean that no transform was published. The example treats an
+identity as a transform only when the placement confirms it: the source (the selected ROI, or
+the whole frame) sits unscaled at the same position on the canvas. Otherwise it refuses the
+metadata. This is the example's own check: which frames BoxDecode decodes depends on the
+profile, as [Crop coordinate mapping](#crop-coordinate-mapping) describes. An unscaled Crop that
+removes at most one pixel per axis has a real identity that the placement cannot confirm, so
+the example refuses it. YOLO segmentation refuses such a frame in BoxDecode already, so there
+is no mask to place.
 
 ```python
 import cv2
@@ -151,9 +155,8 @@ example above 127.
 
 The same lines serve `decode_segmentation_pose`. With a single ROI, the ROI moves the
 overlay on the source image, not the returned plane. For an ROI, draw only inside the
-selected region within the source image: the content rectangle (`pad_left`, `pad_top`,
-`content_w` × `content_h`) mapped through the affine, which is the ROI itself.
-Interpolation can spread a mask up to half a grid cell past that edge.
+selected ROI (`source` in the example), intersected with the source image. Interpolation can
+spread a mask up to half a grid cell past that edge.
 
 For example, on a centered 640×640 letterbox the grid has a stride of 4 model pixels. A
 1280×720 source fills grid rows `[35, 125)`; a 720×1280 source fills those columns. A 640×427

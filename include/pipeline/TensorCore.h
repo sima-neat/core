@@ -338,10 +338,12 @@ struct PreprocessAffine {
  * The `affine_*` fields encode the full 2×3 affine transform from model input coordinates
  * to original image coordinates, matching preprocess publication and ROI affine metadata.
  * For Crop and ROI inputs the affine is the mapping to use; the sizes and pads do not imply it.
- * Unwritten `affine_*` fields read as the identity. An identity affine counts as a transform only
- * when the placement confirms it: the source (the selected ROI, or the whole frame) sits unscaled
- * at the same position on the canvas. A Crop that removes at most one pixel per axis keeps an
- * identity.
+ * Unwritten `affine_*` fields read as the identity, so an identity can also mean that no
+ * transform was published. Code that must tell the two apart can treat an identity as a transform
+ * only when the placement confirms it: the source (the selected ROI, or the whole frame) sits
+ * unscaled at the same position on the canvas. An unscaled Crop that removes at most one pixel per
+ * axis has a real identity that this check cannot confirm. BoxDecode applies its own rule per
+ * decode profile.
  *
  * Sizes, per resize mode and publisher (the canvas is the model input, padding included):
  * - Preproc, every mode: `resized_*` is the canvas, `scaled_*` the placed content, pads around it.
