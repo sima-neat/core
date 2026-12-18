@@ -126,11 +126,74 @@
 #include <vector>
 
 NB_MAKE_OPAQUE(simaai::neat::SampleAttributes);
+NB_MAKE_OPAQUE(simaai::neat::DequantOptions::ScaleByOutput);
+NB_MAKE_OPAQUE(simaai::neat::DequantOptions::ZeroPointByOutput);
 
 namespace nb = nanobind;
 using namespace nb::literals;
 
 namespace {
+
+using simaai::neat::DequantOptions;
+
+template <typename Value>
+auto dequant_parameter_getter(std::optional<Value> DequantOptions::*scalar,
+                              std::map<std::string, Value> DequantOptions::*named) {
+  return [scalar, named](DequantOptions& options) -> nb::object {
+    if (options.*scalar) {
+      return nb::cast(*(options.*scalar));
+    }
+    // An empty map reads as None, the model's own values, exactly as a None assignment stores it.
+    if (!(options.*named).empty()) {
+      return nb::cast(options.*named, nb::rv_policy::reference_internal, nb::find(options));
+    }
+    return nb::none();
+  };
+}
+
+// A Python value that does not fit the C++ type is an option error, like a value out of range.
+template <typename Value>
+Value dequant_parameter_value(const char* parameter, nb::handle item, const std::string* output) {
+  Value value{};
+  if (nb::try_cast(nb::borrow(item), value)) {
+    return value;
+  }
+  const char* expected = std::is_same_v<Value, double>
+                             ? "a number usable in FP32; supply a finite positive multiplier"
+                             : "an integer in [-128, 127]; supply an INT8 zero point";
+  simaai::neat::pipeline_internal::error_util::throw_session_error(
+      simaai::neat::error_codes::kOptionOutOfRange,
+      std::string("Dequant: ") + parameter + " value " + nb::repr(item).c_str() +
+          (output ? " for output '" + *output + "'" : std::string()) + " is not " + expected + ".");
+}
+
+template <typename Value>
+auto dequant_parameter_setter(const char* parameter, std::optional<Value> DequantOptions::*scalar,
+                              std::map<std::string, Value> DequantOptions::*named) {
+  return [parameter, scalar, named](DequantOptions& options, nb::object value) {
+    using Map = std::map<std::string, Value>;
+    std::optional<Value> number;
+    Map entries;
+    if (nb::isinstance<nb::dict>(value)) {
+      for (auto [key, item] : nb::borrow<nb::dict>(value)) {
+        std::string name;
+        if (!nb::try_cast(nb::borrow(key), name)) {
+          simaai::neat::pipeline_internal::error_util::throw_session_error(
+              simaai::neat::error_codes::kOptionOutOfRange,
+              std::string("Dequant: ") + parameter + " output name " + nb::repr(key).c_str() +
+                  " is not a string; use the tensor's route.name.");
+        }
+        entries.emplace(name, dequant_parameter_value<Value>(parameter, item, &name));
+      }
+    } else if (nb::isinstance<Map>(value)) {
+      entries = nb::cast<const Map&>(value);
+    } else if (!value.is_none()) {
+      number = dequant_parameter_value<Value>(parameter, value, nullptr);
+    }
+    options.*scalar = number;
+    options.*named = std::move(entries);
+  };
+}
 
 using simaai::neat::ByteFormat;
 using simaai::neat::ByteStreamSpec;
@@ -4470,15 +4533,33 @@ NB_MODULE(_pyneat_core, m) {
           .def_rw("num_buffers", &simaai::neat::CastTessOptions::num_buffers)
           .def_rw("num_buffers_model", &simaai::neat::CastTessOptions::num_buffers_model)
           .def_rw("num_buffers_locked", &simaai::neat::CastTessOptions::num_buffers_locked);
+  nb::bind_map<DequantOptions::ScaleByOutput>(m, "_DequantScaleByOutput");
+  nb::bind_map<DequantOptions::ZeroPointByOutput>(m, "_DequantZeroPointByOutput");
   auto dequant_opts_cls =
-      nb::class_<simaai::neat::DequantOptions>(m, "DequantOptions")
+      nb::class_<DequantOptions>(m, "DequantOptions")
           .def(nb::init<>())
           .def_rw("element_name", &simaai::neat::DequantOptions::element_name)
           .def_rw("stage_id", &simaai::neat::DequantOptions::stage_id)
           .def_rw("model_managed", &simaai::neat::DequantOptions::model_managed)
-          .def_rw("q_scale", &simaai::neat::DequantOptions::q_scale,
-                  "Positive quantization multiplier. FP32 output is (INT8 input - q_zp) / q_scale.")
-          .def_rw("q_zp", &simaai::neat::DequantOptions::q_zp)
+          .def_prop_rw(
+              "q_scale",
+              dequant_parameter_getter(&DequantOptions::q_scale,
+                                       &DequantOptions::q_scale_by_output),
+              dequant_parameter_setter("q_scale", &DequantOptions::q_scale,
+                                       &DequantOptions::q_scale_by_output),
+              nb::for_setter("value"_a.none()),
+              "Positive multiplier: (input - q_zp) / q_scale. For a model-bound node, "
+              "use a number for every output, a mapping by tensor route name, or None to use "
+              "the model's values; None reads back as None.")
+          .def_prop_rw(
+              "q_zp",
+              dequant_parameter_getter(&DequantOptions::q_zp, &DequantOptions::q_zp_by_output),
+              dequant_parameter_setter("q_zp", &DequantOptions::q_zp,
+                                       &DequantOptions::q_zp_by_output),
+              nb::for_setter("value"_a.none()),
+              "INT8 zero point. For a model-bound node, use an integer for every output, "
+              "a mapping by tensor route name, or None to use the model's values; None reads "
+              "back as None.")
           .def_rw("num_buffers", &simaai::neat::DequantOptions::num_buffers)
           .def_rw("num_buffers_model", &simaai::neat::DequantOptions::num_buffers_model)
           .def_rw("num_buffers_locked", &simaai::neat::DequantOptions::num_buffers_locked);
