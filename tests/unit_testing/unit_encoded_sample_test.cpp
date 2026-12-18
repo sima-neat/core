@@ -1,6 +1,7 @@
 #include "pipeline/EncodedSampleUtil.h"
 #include "pipeline/Graph.h"
 #include "pipeline/TensorAdapters.h"
+#include "pipeline/internal/CapsStringUtil.h"
 #include "pipeline/internal/HolderLoanGate.h"
 #include "pipeline/internal/InputStream.h"
 #include "pipeline/internal/InputStreamUtil.h"
@@ -103,17 +104,32 @@ int main() {
             "encoded Sample timestamps mismatch");
 
     // #1940: gst_caps_to_string() writes the field type, `encoding-name=(string)H264`.
-    for (const auto& [name, codec] : {std::pair{"H264", EncodedSpec::Codec::RTP_H264},
-                                      std::pair{"H265", EncodedSpec::Codec::RTP_H265}}) {
-      const std::string plain = std::string("application/x-rtp,media=video,encoding-name=") + name;
+    // Another field or a longer value does not name the codec.
+    for (const auto& [fields, codec] :
+         {std::pair{"encoding-name=H264", EncodedSpec::Codec::RTP_H264},
+          std::pair{"encoding-name=H265", EncodedSpec::Codec::RTP_H265},
+          std::pair{"encoding-name=VP8,x-encoding-name=H264", EncodedSpec::Codec::UNKNOWN},
+          std::pair{"encoding-name=H265,x-encoding-name=H264", EncodedSpec::Codec::RTP_H265},
+          std::pair{"encoding-name=H264-SVC", EncodedSpec::Codec::UNKNOWN}}) {
+      const std::string plain = std::string("application/x-rtp,media=video,") + fields;
       GstCaps* rtp_caps = gst_caps_from_string(plain.c_str());
       require(rtp_caps != nullptr, "failed to parse RTP caps");
       gchar* serialized = gst_caps_to_string(rtp_caps);
       const std::string typed = serialized;
       g_free(serialized);
+      const EncodedSpec::Codec from_caps = pipeline_internal::codec_from_gst_caps(rtp_caps);
       gst_caps_unref(rtp_caps);
+      require(from_caps == codec, "RTP GstCaps codec mismatch: " + plain);
       require(caps_to_codec(plain) == codec, "RTP caps codec mismatch: " + plain);
       require(caps_to_codec(typed) == codec, "serialized RTP caps codec mismatch: " + typed);
+      if (codec != EncodedSpec::Codec::UNKNOWN) {
+        // The pull conversion reads the codec from the GstSample's caps.
+        GstSamplePtr rtp_gst = make_gst_encoded_sample(plain, {0x80, 0x60});
+        const Tensor rtp_tensor = from_gst_sample(rtp_gst.get());
+        require(rtp_tensor.semantic.encoded.has_value() &&
+                    rtp_tensor.semantic.encoded->codec == codec,
+                "RTP GstSample codec mismatch: " + plain);
+      }
     }
 
     const std::string h264_caps = "video/x-h264,stream-format=(string)byte-stream,"

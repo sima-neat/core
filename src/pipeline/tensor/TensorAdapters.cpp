@@ -14,7 +14,7 @@
  *     - For packed RGB/BGR/GRAY8: produces dense HWC (or HW for GRAY8) with row stride
  *     - For NV12/I420: produces a composite tensor with planes (Y/UV or Y/U/V)
  *
- *  3) encoded media caps recognized by caps_to_codec()
+ *  3) encoded media caps recognized by codec_from_gst_caps()
  *     - Wraps the GstSample in StorageKind::GstSample (read-only)
  *     - Represents the payload as a dense UInt8 byte vector view
  *
@@ -30,7 +30,7 @@
 
 #include "pipeline/TensorAdapters.h"
 
-#include "pipeline/EncodedSampleUtil.h"
+#include "pipeline/internal/CapsStringUtil.h"
 #include "pipeline/internal/GstDiagnosticsUtil.h"
 #include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/TensorUtil.h" // make_gst_sample_storage()
@@ -512,8 +512,6 @@ Tensor from_gst_encoded_sample(GstSample* sample, GstCaps* caps, GstBuffer* buff
     throw std::runtime_error("from_gst_sample: missing encoded storage");
   }
 
-  const std::string caps_string = pipeline_internal::gst_caps_to_string_safe(caps);
-
   Tensor out;
   out.storage = std::move(storage);
   out.dtype = simaai::neat::TensorDType::UInt8;
@@ -523,7 +521,7 @@ Tensor from_gst_encoded_sample(GstSample* sample, GstCaps* caps, GstBuffer* buff
   out.shape = {static_cast<int64_t>(gst_buffer_get_size(buffer))};
   out.strides_bytes = {1};
   out.semantic.encoded = simaai::neat::EncodedSpec{};
-  out.semantic.encoded->codec = caps_to_codec(caps_string);
+  out.semantic.encoded->codec = pipeline_internal::codec_from_gst_caps(caps);
   if (const auto preprocess = read_simaai_preprocess_meta(buffer); preprocess.has_value()) {
     out.semantic.preprocess = *preprocess;
   }
@@ -549,7 +547,6 @@ Tensor from_gst_sample(GstSample* sample) {
 
   const GstStructure* st = gst_caps_get_structure(caps, 0);
   const char* media = st ? gst_structure_get_name(st) : nullptr;
-  const std::string caps_string = pipeline_internal::gst_caps_to_string_safe(caps);
 
   // Tensor sample path.
   if (media && std::string(media) == "application/vnd.simaai.tensor") {
@@ -560,7 +557,7 @@ Tensor from_gst_sample(GstSample* sample) {
     return from_gst_tensor_sample(sample, st, buffer);
   }
 
-  if (caps_to_codec(caps_string) != simaai::neat::EncodedSpec::Codec::UNKNOWN) {
+  if (pipeline_internal::codec_from_gst_caps(caps) != simaai::neat::EncodedSpec::Codec::UNKNOWN) {
     GstBuffer* buffer = gst_sample_get_buffer(sample);
     if (!buffer) {
       throw std::runtime_error("from_gst_sample: missing buffer");

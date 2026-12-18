@@ -25,11 +25,11 @@
 #include "nodes/sima/Preproc.h"
 #include "nodes/sima/SimaEncode.h"
 
-#include "pipeline/EncodedSampleUtil.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/GraphReport.h"
 #include "pipeline/internal/BuildTiming.h"
+#include "pipeline/internal/CapsStringUtil.h"
 #include "pipeline/internal/EnvUtil.h"
 #include "pipeline/internal/RealtimeLinkOptions.h"
 #include "pipeline/internal/sima/InternalEdgeContractResolver.h"
@@ -1964,7 +1964,7 @@ Sample make_fused_encoded_output_sample(GstBuffer* buffer, GstCaps* caps,
     }
     const std::string caps_string(caps_text);
     g_free(caps_text);
-    const EncodedSpec::Codec codec = caps_to_codec(caps_string);
+    const EncodedSpec::Codec codec = pipeline_internal::codec_from_gst_caps(caps);
     if (codec == EncodedSpec::Codec::UNKNOWN) {
       throw std::runtime_error("encoded Output caps do not identify a supported codec");
     }
