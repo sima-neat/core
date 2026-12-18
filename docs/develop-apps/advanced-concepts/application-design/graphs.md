@@ -145,11 +145,11 @@ neat::Sample sample_out = run.pull_samples("classes", 1000);
 Use `pull(...)` when timeout/closed should return an empty `std::optional`. Use `pull_tensors(...)`
 or `pull_samples(...)` when you want a typed convenience helper that throws on timeout/error.
 
-For finite app-pushed streams, close input and drain before collecting final metrics:
+For a finite, application-fed stream with one output, close input and drain before collecting final metrics. With `-1`, an empty result means the output has closed; errors propagate:
 
 ```cpp
 run.close_input();
-while (auto out = run.pull("classes", 1000)) {
+while (auto out = run.pull("classes", -1)) {
   // Drain remaining output.
 }
 run.stop();

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import model_fixture_helpers as model_fixtures
 import pyneat
+import pytest
 
 
 NEW_FACTORIES = (
@@ -103,6 +104,100 @@ def test_camera_input_options_roundtrip():
   opt.camera_name = None
   assert opt.camera_name is None
   assert isinstance(pyneat.nodes.camera_input(opt, capture_buffer_count=32), pyneat.Node)
+
+
+CAMERA_CONTROL_FIELDS = (
+    "auto_exposure",
+    "auto_white_balance",
+    "exposure_time_us",
+    "analogue_gain",
+    "digital_gain",
+    "color_gains",
+)
+
+
+def _manual_camera_controls():
+  opt = pyneat.CameraInputOptions()
+  opt.auto_exposure = False
+  opt.exposure_time_us = 5000
+  opt.analogue_gain = 2.0
+  opt.digital_gain = 1.25
+  opt.auto_white_balance = False
+  opt.color_gains = (256.0, 320.5)
+  return opt
+
+
+def test_camera_input_controls_reach_libcamerasrc(tmp_path):
+  opt = pyneat.CameraInputOptions()
+  for field in CAMERA_CONTROL_FIELDS:
+    assert getattr(opt, field) is None, field
+  plain = pyneat.Graph()
+  plain.add(pyneat.nodes.camera_input(opt))
+  for prop in ("ae-enable", "awb-enable", "exposure-time", "gain"):
+    assert prop not in plain.describe_backend()
+
+  opt = _manual_camera_controls()
+  assert opt.auto_exposure is False
+  assert opt.auto_white_balance is False
+  assert opt.exposure_time_us == 5000
+  assert opt.analogue_gain == 2.0
+  assert opt.digital_gain == 1.25
+  assert opt.color_gains == (256.0, 320.5)
+  expected = ("ae-enable=false awb-enable=false exposure-time=5000 analogue-gain=2 "
+              'digital-gain=1.25 colour-gains="<(float)256,(float)320.5>" ! capsfilter')
+  graph = pyneat.Graph()
+  graph.add(pyneat.nodes.camera_input(opt))
+  assert expected in graph.describe_backend()
+  graph.add(pyneat.nodes.output())
+  path = tmp_path / "camera.json"
+  graph.save(str(path))
+  saved = path.read_text()
+  assert "ae-enable=false" in saved
+  assert "(float)320.5" in saved
+
+  for field in CAMERA_CONTROL_FIELDS:
+    setattr(opt, field, None)
+    assert getattr(opt, field) is None, field
+  with pytest.raises(TypeError):
+    opt.color_gains = (1.0,)
+
+
+def test_camera_input_controls_boundaries():
+  opt = _manual_camera_controls()
+  opt.color_gains = [256.0, 384.0]
+  assert opt.color_gains == (256.0, 384.0)
+  opt.exposure_time_us = 1
+  opt.analogue_gain = 1.0
+  opt.digital_gain = 1.0
+  graph = pyneat.Graph()
+  graph.add(pyneat.nodes.camera_input(opt, capture_buffer_count=0))
+  assert ("exposure-time=1 analogue-gain=1 digital-gain=1 "
+          'colour-gains="<(float)256,(float)384>"') in graph.describe_backend()
+  with pytest.raises(TypeError):
+    opt.exposure_time_us = 2**31
+  assert opt.exposure_time_us == 1
+
+
+@pytest.mark.parametrize(
+    "field,value,fragment",
+    [
+        ("auto_exposure", None, "exposure_time_us=5000 requires auto_exposure=false (got unset)"),
+        ("auto_exposure", True, "exposure_time_us=5000 requires auto_exposure=false (got true)"),
+        ("auto_white_balance", None,
+         "color_gains=(256, 320.5) requires auto_white_balance=false (got unset)"),
+        ("exposure_time_us", 0, "exposure_time_us=0 is out of range"),
+        ("analogue_gain", 0.5, "analogue_gain=0.5 is out of range"),
+        ("digital_gain", float("nan"), "digital_gain=nan is out of range"),
+        ("color_gains", (256.0, -1.0), "color_gains=(256, -1) is out of range"),
+    ],
+)
+def test_camera_input_controls_refuse_invalid_requests(field, value, fragment):
+  opt = _manual_camera_controls()
+  setattr(opt, field, value)
+  with pytest.raises(pyneat.NeatError) as failure:
+    pyneat.nodes.camera_input(opt)
+  assert failure.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
+  assert "CameraInput: " + fragment in str(failure.value)
 
 
 def test_format_filter_accepts_memory_enum():

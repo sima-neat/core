@@ -2200,9 +2200,13 @@ void validate_boxdecode_contract_subset(const BoxDecodeContractSubset& subset,
     require_non_empty_value(binding.source_segment_name, "boxdecode",
                             PluginContractFieldKey::InputBindings, stage_name);
     const auto& slice_shape = subset.slice_shapes[i];
-    if (slice_shape.rank == 0U || slice_shape.rank > static_cast<uint32_t>(SIMA_EV_MAX_RANK) ||
-        std::any_of(slice_shape.sizes, slice_shape.sizes + slice_shape.rank,
-                    [](int64_t d) { return d <= 0; })) {
+    bool slice_geometry_valid =
+        slice_shape.rank != 0U && slice_shape.rank <= static_cast<uint32_t>(SIMA_EV_MAX_RANK);
+    // Packed descriptor: read sizes by index; a decayed int64_t pointer may be loaded as aligned.
+    for (uint32_t d = 0; slice_geometry_valid && d < slice_shape.rank; ++d) {
+      slice_geometry_valid = slice_shape.sizes[d] > 0;
+    }
+    if (!slice_geometry_valid) {
       throw std::invalid_argument(
           "plugin contract subset 'boxdecode' missing required field '" +
           std::string(plugin_contract_field_key_name(PluginContractFieldKey::SliceGeometry)) +

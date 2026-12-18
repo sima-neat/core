@@ -864,6 +864,38 @@ RUN_TEST(
           require(read_text(path) == has_original, "failed save truncated the existing definition");
         }
       }
+      // Saved graphs keep the requested normalize flag, also inside a transform; a missing
+      // flag loads as Auto. Only a Model resolves Auto, when it is built.
+      for (const int enable : {-1, 0, 2}) {
+        auto requested = typed_options;
+        auto& preprocess = requested["model_fragments"][0]["model_options"]["preprocess"];
+        if (enable >= 0)
+          preprocess["normalize"]["enable"] = enable;
+        const auto round_trip = [&](const nlohmann::json& graph_json) {
+          const auto path = tmp_json_path("graph_io_normalize_enable.json");
+          write_text(path, graph_json.dump());
+          const auto roundtrip_path = tmp_json_path("graph_io_normalize_enable_roundtrip.json");
+          Graph::load(path).save(roundtrip_path);
+          return nlohmann::json::parse(
+              read_text(roundtrip_path))["model_fragments"][0]["model_options"]["preprocess"];
+        };
+        const int expected = enable < 0 ? 0 : enable;
+        const auto restored = round_trip(requested);
+        require(restored["normalize"]["enable"] == expected &&
+                    restored["rescale_factor"].get<float>() == source_factor,
+                "graph save/load changed the requested normalize flag or fixed factor");
+        auto transformed = requested;
+        auto& transformed_preprocess =
+            transformed["model_fragments"][0]["model_options"]["preprocess"];
+        // Fixed image arithmetic cannot be combined with a transforms override.
+        for (const char* fixed : {"resize", "rescale_factor", "quantization_step",
+                                  "color_conversion_placement", "floating_conversion"})
+          transformed_preprocess.erase(fixed);
+        transformed_preprocess["transforms"] =
+            nlohmann::json::array({{{"type", 3}, {"normalize", preprocess["normalize"]}}});
+        require(round_trip(transformed)["transforms"][0]["normalize"]["enable"] == expected,
+                "graph save/load changed the requested normalize flag of a transform");
+      }
       for (const std::string key : {"rescale_factor", "quantization_step"}) {
         for (const auto& invalid : {nlohmann::json(1e300), nlohmann::json("not-a-number")}) {
           auto malformed = typed_options;

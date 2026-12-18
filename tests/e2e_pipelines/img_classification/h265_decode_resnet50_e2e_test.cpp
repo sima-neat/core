@@ -426,6 +426,8 @@ void run_owned_sync(const std::string& model_path,
       auto sample = output.front();
       const std::string context = "explicit Owned sync frame " + std::to_string(frame);
       sima_test::require_valid_owned_resnet50_output(sample, context);
+      sima_test::require_owned_carrier_extent(
+          simaai::neat::tensors_from_sample(sample, true).front(), 1000U * sizeof(float), context);
       ownership.verify(sample, context);
       scores.push_back(
           simaai::neat::tensors_from_sample(sample, true).front().copy_payload_bytes());
