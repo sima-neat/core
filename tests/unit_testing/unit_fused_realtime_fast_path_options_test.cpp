@@ -4,6 +4,7 @@
 
 #include "builder/Node.h"
 #include "gst/GstInit.h"
+#include "gst/internal/GstLaunchBindings.h"
 #include "graphs/Fragments.h"
 #include "nodes/common/Caps.h"
 #include "nodes/common/JpegParse.h"
@@ -368,6 +369,39 @@ void decoder_input_parser() {
       "n1_decoder_parse", "name suffix _parse");
   require_distinct(render(h264(avc), {decoder(SimaDecodeType::H264, "n1_decoder_parse")}),
                    "n1_decoder_parse", "decoder named n1_decoder_parse");
+  // A decoder name that needs launch escaping or quoting: GStreamer must parse both elements under
+  // their exact names, the parser being the decoder's name plus "_parse".
+  for (const char* written : {R"(front\ cam)", R"("front cam")"}) {
+    const auto build = render(h264(avc), {decoder(SimaDecodeType::H264, written)});
+    const std::string what = std::string("decoder named ") + written;
+    require(build.diag->node_reports[1].elements.front() == "front cam_parse",
+            what + ": parser not reported under its name: " + build.pipeline_string);
+    std::set<std::string> names;
+    for (const auto* binding :
+         gst::launch::explicit_name_bindings(gst::launch::analyze(build.pipeline_string))) {
+      names.insert(binding->canonical_value);
+    }
+    require(names.count("front cam") == 1 && names.count("front cam_parse") == 1,
+            what + ": launch names split: " + build.pipeline_string);
+    GError* error = nullptr;
+    GstElement* pipeline = gst_parse_launch(build.pipeline_string.c_str(), &error);
+    const std::string message = error ? error->message : "";
+    g_clear_error(&error);
+    require(pipeline != nullptr, what + ": pipeline does not parse: " + message);
+    GstElement* parser = gst_bin_get_by_name(GST_BIN(pipeline), "front cam_parse");
+    GstElement* decoder_element = gst_bin_get_by_name(GST_BIN(pipeline), "front cam");
+    const auto factory = [](GstElement* element) {
+      GstElementFactory* f = element ? gst_element_get_factory(element) : nullptr;
+      return std::string(f ? gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(f)) : "");
+    };
+    const bool parsed = factory(parser) == "h264parse" && factory(decoder_element) == "neatdecoder";
+    if (parser)
+      gst_object_unref(parser);
+    if (decoder_element)
+      gst_object_unref(decoder_element);
+    gst_object_unref(pipeline);
+    require(parsed, what + ": parsed element names differ: " + build.pipeline_string);
+  }
   // Another element that already has the parser's name is refused like any duplicate name.
   bool refused = false;
   try {
