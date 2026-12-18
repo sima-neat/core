@@ -361,11 +361,11 @@ Pass one or the other, not both.
 ### 23. An image-input Model on a quantized INT8 model returns few, no, or low-quality detections
 
 :::info Cause
-Normalization is Off. Either it was set explicitly to `Off` (no warning), or it was left at `Auto` with no preset and no explicit stats, in which case the planner warns `preprocess.normalize=Auto resolved Off`. With normalization Off, the stage quantizes the raw 0–255 pixel values.
+The normalization does not match the model's training. With `preprocess.normalize.enable` at `Auto`, image input is divided by 255 and then uses `normalize.mean` and `normalize.stddev` (0 and 1 unless you or a preset set them). With `Off`, the stage quantizes the raw 0–255 pixel values. With fixed source arithmetic, `preprocess.rescale_factor` sets the pixel scale in both cases.
 :::
 
 :::tip Fix
-For a detector trained on `[0,1]` input, enable normalization. For a model trained on raw `0–255` pixels, leave normalization off.
+Read `resolved_preprocess_plan().effective.normalize` and compare it with the model's training preprocessing. For a model trained on raw `0–255` pixels, set `preprocess.normalize.enable` to `Off`, or `enable` to `Off` on the `Normalize` transform if you use `preprocess.transforms`; with fixed source arithmetic, set `preprocess.rescale_factor` to `1`. For other statistics, set `normalize.mean` and `normalize.stddev` or a preset.
 :::
 
 ## Coming from another stack
@@ -438,7 +438,7 @@ read the message for specifics.
 | `misconfig.pipeline_shape` | Pipeline geometry or final name integrity is wrong — for example, a bad sink count, cycle, missing terminal `Output`, or duplicate element name. |
 | `misconfig.caps` | A caps override or adjacent Node contract failed framework validation before streaming. |
 | `misconfig.media_caps` | Runtime GStreamer negotiation failed between adjacent media stages. |
-| `misconfig.input_shape` | Input tensor violates the model's contract (rank, spatial dims, channel count). |
+| `misconfig.input_shape` | An input is missing, the input count is wrong, or an input has an incompatible shape, layout, or data type. |
 | `misconfig.runtime_abi_mismatch` | Framework/runtime plugin ABI mismatch — usually mixed `pyneat` and runtime artifacts. |
 | `build.plugin_missing` | A required GStreamer element or codec plugin is unavailable. |
 | `build.property_invalid` | A GStreamer element property name or value is invalid. |
