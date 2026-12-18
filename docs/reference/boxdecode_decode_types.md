@@ -149,8 +149,7 @@ padding again. In C++, read the same fields from `outputs.front().semantic.prepr
 pass the same 2×3 matrix to `cv::warpAffine`. For a binary overlay, threshold `on_frame`, for
 example above 127.
 
-The same lines serve `decode_segmentation_pose`. With the YOLOX segmentation and pose
-profile (`YoloXSegPose`), the only mask profile that takes a single ROI, the ROI moves the
+The same lines serve `decode_segmentation_pose`. With a single ROI, the ROI moves the
 overlay on the source image, not the returned plane. For an ROI, draw only inside the
 selected region within the source image: the content rectangle (`pad_left`, `pad_top`,
 `content_w` × `content_h`) mapped through the affine, which is the ROI itself.
