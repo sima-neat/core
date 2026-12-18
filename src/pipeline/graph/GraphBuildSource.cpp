@@ -821,6 +821,7 @@ PreparedSourcePipeline prepare_source_pipeline_from_nodes(
   // pipeline ownership is taken by the RAII handle immediately so any throw below
   // tears the bin down via stack unwinding (no manual cleanup blocks needed).
   session_build_prepare_stage_contracts(br, where);
+  stream_opt.class_map_window = br.class_map_window;
   if (has_sink && stream_opt.public_output_contract && br.prepared_manifest.has_value()) {
     auto endpoint = session_build_public_output_endpoint_selector(build_nodes);
     if (!endpoint.terminal_stage_key.empty())
@@ -1259,6 +1260,7 @@ void maybe_compile_fused_realtime_contracts(
   maybe_compile_source_contracts(&consumer_result, consumer_nodes, sess_opt, where,
                                  &fused_ingress_spec);
   merge_fused_contract_build_result(br, consumer_result, NameTransform{});
+  br->class_map_window = consumer_result.class_map_window;
 
   for (std::size_t branch_index = 0; branch_index < branch_nodes.size(); ++branch_index) {
     const auto& nodes = branch_nodes[branch_index];
@@ -1273,6 +1275,10 @@ void maybe_compile_fused_realtime_contracts(
     BuildResult branch_result;
     maybe_compile_source_contracts(&branch_result, nodes, sess_opt, where,
                                    /*ingress_spec=*/nullptr, node_indices);
+    if (branch_result.class_map_window)
+      br->manifest_diagnostics.errors.emplace_back(
+          "Model::Options::semantic_segmentation: a fused input cannot consume a Letterbox "
+          "class-map window; pull the map through Output first or use Stretch");
     merge_fused_contract_build_result(br, branch_result,
                                       fused_branch_local_name_transform(branch_index));
   }
@@ -3498,6 +3504,7 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
   session_build_maybe_dump_pipeline_string(last_pipeline, where);
 
   session_build_prepare_stage_contracts(br, where);
+  stream_opt.class_map_window = br.class_map_window;
   if (has_sink && stream_opt.public_output_contract && br.prepared_manifest.has_value()) {
     auto endpoint = session_build_public_output_endpoint_selector(build_consumer_nodes);
     if (!endpoint.terminal_stage_key.empty())
