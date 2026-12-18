@@ -363,17 +363,17 @@ void decoder_input_parser() {
             what + ": decoder renamed: " + build.pipeline_string);
     session_build_validate_explicit_launch_names_or_throw(build.pipeline_string, what.c_str());
   };
-  require_distinct(render(h264(avc), {decoder(SimaDecodeType::H264)}, false,
-                          NameTransform{"", "_parse"}),
-                   "n1_decoder_parse", "name suffix _parse");
+  require_distinct(
+      render(h264(avc), {decoder(SimaDecodeType::H264)}, false, NameTransform{"", "_parse"}),
+      "n1_decoder_parse", "name suffix _parse");
   require_distinct(render(h264(avc), {decoder(SimaDecodeType::H264, "n1_decoder_parse")}),
                    "n1_decoder_parse", "decoder named n1_decoder_parse");
   // Another element that already has the parser's name is refused like any duplicate name.
   bool refused = false;
   try {
     session_build_validate_explicit_launch_names_or_throw(
-        render(h264(avc), {decoder(SimaDecodeType::H264, "front"),
-                           nodes::Custom("identity name=front_parse")})
+        render(h264(avc),
+               {decoder(SimaDecodeType::H264, "front"), nodes::Custom("identity name=front_parse")})
             .pipeline_string,
         "parser name taken");
   } catch (const NeatError& error) {
