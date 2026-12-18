@@ -90,11 +90,11 @@ Python에서는 `in`으로, C++에서는 `count()`로 키가 있는지 확인합
 | `kMultipartHeaderCaptureMaxBlockBytes` | 파트 헤더 블록당 64KiB |
 | 멀티파트 JPEG 본문 | MIME 파트당 64MiB |
 
-잘못 구성된 허용 목록은 `std::invalid_argument`를 사용하여 생성 시 거부됩니다.
+`MultipartJpegDemux`와 `HttpMjpegDecodedInput`은 잘못 구성된 허용 목록을 생성 시 `NeatError`와 `misconfig.option_out_of_range`로 거부합니다. `normalize_multipart_header_capture()` 자체는 여전히 `std::invalid_argument`를 발생시킵니다.
 
-## 지원되지 않는 경로
+## 지원되지 않는 경로 {#unsupported-paths}
 
-캡처가 활성화된 동안 `HttpMjpegDecodedInput`은 `use_videoconvert`, `use_videoscale`, `use_videorate` 또는 `extra_fragment`을 포함하는 그래프를 생성하지 않습니다. 이러한 요소들을 통해 보존되는 것이 입증되지 않았으며, 명확한 구성 오류가 조용히 사라지는 메타데이터보다 낫습니다.
+캡처가 활성화된 동안 `HttpMjpegDecodedInput`은 `use_videoconvert`, `use_videoscale`, `use_videorate` 또는 `extra_fragment`을 포함하는 그래프를 생성하지 않고 `misconfig.pipeline_shape` 코드의 `NeatError`를 발생시킵니다. 이러한 요소들을 통해 보존되는 것이 입증되지 않았으며, 명확한 구성 오류가 조용히 사라지는 메타데이터보다 낫습니다.
 
 또한 여러 입력에서 새 논리적 샘플을 생성하는 노드에 대해서는 속성이 정의되지 않습니다. 이러한 노드는 속성을 병합하지 않습니다.
 

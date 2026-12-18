@@ -101,14 +101,16 @@ Parsing fails rather than truncating when any of these is exceeded:
 | `kMultipartHeaderCaptureMaxBlockBytes` | 64 KiB per part header block |
 | Multipart JPEG body | 64 MiB per MIME part |
 
-A malformed allowlist is rejected at construction with `std::invalid_argument`.
+`MultipartJpegDemux` and `HttpMjpegDecodedInput` reject a malformed allowlist at construction
+with `NeatError` and `misconfig.option_out_of_range`. `normalize_multipart_header_capture()`
+itself still throws `std::invalid_argument`.
 
-## Unsupported paths
+## Unsupported paths {#unsupported-paths}
 
 While capture is enabled, `HttpMjpegDecodedInput` refuses to build a graph containing
-`use_videoconvert`, `use_videoscale`, `use_videorate`, or `extra_fragment`. Preservation
-through those elements has not been proven, and a clear construction error is better than
-metadata that quietly disappears mid-stream.
+`use_videoconvert`, `use_videoscale`, `use_videorate`, or `extra_fragment`, with `NeatError`
+and `misconfig.pipeline_shape`. Preservation through those elements has not been proven, and a
+clear construction error is better than metadata that quietly disappears mid-stream.
 
 Attributes are also not defined for nodes that create a new logical Sample from several
 inputs — models, joins, aggregators. Those nodes do not merge attributes.

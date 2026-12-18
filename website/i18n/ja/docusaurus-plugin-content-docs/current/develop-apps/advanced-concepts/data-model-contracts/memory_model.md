@@ -19,6 +19,21 @@ Core がストレージを計画し、Scheduler が Runner を通じてプール
 
 ## 配置
 
+`TensorMemory`（`Memory`）はテンソルの作成時にストレージを指定します。たとえば `Memory::Auto` を使用できます。既存のテンソルの配置は `tensor.device.type` で取得でき、値の型は `DeviceType` です。
+
+以下の名前は 0.7 で非推奨になり、将来のリリースで削除されます。
+
+| 非推奨の名前 | 代わりに使用する名前 |
+| --- | --- |
+| `TensorMemory::EV74` | `TensorMemory::DSP` |
+| `TensorMemory::A65` | `TensorMemory::CPU` |
+| `DeviceType::SIMA_CVU` | `DeviceType::DSP` |
+| `DeviceType::SIMA_MLA` | `DeviceType::MLA` |
+| `DeviceType::SIMA_APU` | `DeviceType::CPU` |
+| `tensor.cvu()` | `tensor.dsp()` |
+| `SimaKernelTarget::A65` | `SimaKernelTarget::CPU` |
+| `SimaKernelTarget::EV74` | `SimaKernelTarget::DSP` |
+
 Core は経路と実行先を決定し、検証済みレシピ、キャリア、所有権を解決して、アクセスと寿命の根拠に基づき配置します。ステージのレイアウトと公開情報は一度だけ確定します。
 
 - EV74 がアクセスする場合は CMA が必須です。

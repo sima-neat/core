@@ -1,3 +1,4 @@
+#include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "model/Model.h"
 #include "nodes/groups/ImageInputGroup.h"
@@ -224,11 +225,9 @@ const char* device_type_name(simaai::neat::DeviceType type) {
   switch (type) {
   case simaai::neat::DeviceType::CPU:
     return "CPU";
-  case simaai::neat::DeviceType::SIMA_APU:
-    return "APU";
-  case simaai::neat::DeviceType::SIMA_CVU:
-    return "CVU";
-  case simaai::neat::DeviceType::SIMA_MLA:
+  case simaai::neat::DeviceType::DSP:
+    return "DSP";
+  case simaai::neat::DeviceType::MLA:
     return "MLA";
   case simaai::neat::DeviceType::UNKNOWN:
   default:
@@ -450,7 +449,7 @@ static simaai::neat::Tensor measure_direct_infer(const simaai::neat::Model& mode
   // not cv::Mat conversion, image decode, numerical scans or graph compilation.
   Sample input;
   input.kind = SampleKind::TensorSet;
-  input.tensors = {Tensor::from_cv_mat(rgb, ImageSpec::PixelFormat::RGB, TensorMemory::EV74)};
+  input.tensors = {Tensor::from_cv_mat(rgb, ImageSpec::PixelFormat::RGB, TensorMemory::DSP)};
   const auto build_begin = Clock::now();
   auto run = graph.build(input, settings);
   const auto built = Clock::now();
@@ -974,18 +973,14 @@ int main(int argc, char** argv) {
       bad_opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::RGB;
       bad_opt.preprocess.preset = simaai::neat::NormalizePreset::ImageNet;
       bad_opt.inference_terminal.last_stage_name = "__definitely_missing_terminal_stage__";
-      bool threw = false;
-      try {
-        simaai::neat::Model bad_model(tar_gz, bad_opt);
-        (void)bad_model.graph();
-      } catch (const std::exception& ex) {
-        const std::string msg = ex.what();
-        if (msg.find("terminal stage") != std::string::npos ||
-            msg.find("infer_stages=[") != std::string::npos) {
-          threw = true;
-        }
-      }
-      require(threw, "Expected unresolved terminal policy to throw explicit error");
+      simaai::neat::Model bad_model(tar_gz, bad_opt);
+      require_neat_error([&] { (void)bad_model.graph(); },
+                         simaai::neat::error_codes::kPipelineShape,
+                         "by name='__definitely_missing_terminal_stage__' infer_stages=[");
+      bad_opt.preprocess.quantization_step = std::numeric_limits<float>::quiet_NaN();
+      require_neat_error([&] { (void)simaai::neat::Model(tar_gz, bad_opt); },
+                         simaai::neat::error_codes::kOptionOutOfRange,
+                         "preprocess.quantization_step must be finite and positive");
     }
     {
       // Precedence check: index wins over invalid name.
@@ -1043,6 +1038,23 @@ int main(int argc, char** argv) {
                 "model.graph({false,false}) should omit appsink");
       }
       cv::Mat rgb = load_rgb_resized(image_path, kInferWidth, kInferHeight);
+      {
+        using namespace simaai::neat;
+        const std::vector<cv::Mat> frames{rgb};
+        Model::Options terminal;
+        terminal.preprocess.kind = InputKind::Image;
+        terminal.preprocess.enable = AutoFlag::On;
+        terminal.preprocess.color_convert.input_format = PreprocessColorFormat::RGB;
+        terminal.preprocess.preset = NormalizePreset::ImageNet;
+        terminal.inference_terminal.last_stage_index = 99;
+        Model invalid(tar_gz, terminal);
+        require_neat_error(
+            [&] { (void)invalid.run(frames, 30000); }, error_codes::kPipelineShape,
+            "Inference terminal policy index out of range: requested=99 infer_size=");
+        terminal.inference_terminal.last_stage_index = 0;
+        Model selected(tar_gz, terminal);
+        require(!selected.run(frames, 30000).empty(), "valid terminal must execute on first run");
+      }
       const bool check_memory_policy = sima_test::has_flag(argc, argv, "--memory-policy");
       simaai::neat::GraphOptions options;
       if (check_memory_policy) {

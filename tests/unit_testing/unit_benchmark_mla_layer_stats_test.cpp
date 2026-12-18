@@ -3,7 +3,9 @@
 #endif
 #include "model/internal/MlaLayerStats.h"
 #include "model/internal/ModelPack.h"
+#include "pipeline/ErrorCodes.h"
 #include "test_main.h"
+#include "test_utils.h"
 
 #include <glib.h>
 
@@ -170,7 +172,7 @@ void terminal_route_preserves_mpk_identity() {
   stages[3].stage_name = "tail";
   const std::vector<std::size_t> first{8}, both{8, 2};
   require(select_mla_profile_plugins(stages, {}) == both, "default route includes both MLA stages");
-  for (int selector = 0; selector < 4; ++selector) {
+  for (int selector = 0; selector < 5; ++selector) {
     InferenceTerminalPolicy policy;
     if (selector == 0)
       policy.last_stage_index = 1;
@@ -180,14 +182,42 @@ void terminal_route_preserves_mpk_identity() {
       policy.last_plugin_id = "PROCESSCVU";
     if (selector == 3)
       policy.last_processor = "a65";
+    if (selector == 4)
+      policy.last_processor = "CPU";
     require(select_mla_profile_plugins(stages, policy) == first,
             "same physical terminal selector excludes later MLA and preserves MPK index");
   }
+  stages[1].processor = "EV74";
+  InferenceTerminalPolicy dsp_terminal;
+  dsp_terminal.last_processor = "DSP";
+  require(select_mla_profile_plugins(stages, dsp_terminal) == first,
+          "DSP should select the existing EV74 terminal");
   InferenceTerminalPolicy policy;
   policy.mla_only = true;
   require(select_mla_profile_plugins(stages, policy) == both, "mla_only ends at last MLA");
-  policy.last_stage_index = 9;
-  fails([&] { select_mla_profile_plugins(stages, policy); }, "index out of range");
+  policy.last_stage_index = 99;
+  require_neat_error([&] { select_mla_profile_plugins(stages, policy); },
+                     error_codes::kPipelineShape,
+                     "Inference terminal policy index out of range: requested=99 infer_size=4");
+  policy = {};
+  policy.last_stage_name = "no_such_stage";
+  require_neat_error([&] { select_mla_profile_plugins(stages, policy); },
+                     error_codes::kPipelineShape,
+                     "by name='no_such_stage' infer_stages=[#0{name=first");
+  policy = {};
+  policy.last_plugin_id = "no_such_plugin";
+  require_neat_error([&] { select_mla_profile_plugins(stages, policy); },
+                     error_codes::kPipelineShape,
+                     "by plugin='no_such_plugin' infer_stages=[#0{name=first");
+  policy = {};
+  policy.last_processor = "GPU";
+  require_neat_error([&] { select_mla_profile_plugins(stages, policy); },
+                     error_codes::kPipelineShape, "by processor='GPU' infer_stages=[#0{name=first");
+  policy = {};
+  policy.mla_only = true;
+  require_neat_error([&] { select_mla_profile_plugins({stages[1]}, policy); },
+                     error_codes::kPipelineShape,
+                     "could not resolve last MLA stage infer_stages=[#0{name=physical-cvu-cohort");
   stages[2].mpk_plugin_index.reset();
   fails([&] { select_mla_profile_plugins(stages, {}); }, "exact MPK stage identity");
   policy.last_stage_index = 0;

@@ -9,6 +9,7 @@
 #include "pipeline/internal/sima/StaticSpecBuilders.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <gst/app/gstappsrc.h>
 #include <gst/gst.h>
@@ -74,7 +75,7 @@ void assert_closed() {
 void check_invalid_dma_pool_releases_validation_pipeline(int minimum, int maximum) {
   reset_observation();
   InputOptions options;
-  options.memory_policy = InputMemoryPolicy::Ev74;
+  options.memory_policy = sima_test::legacy_input_policy::Cma;
   options.pool_min_buffers = minimum;
   options.pool_max_buffers = maximum;
   Graph graph;
@@ -91,7 +92,7 @@ void check_invalid_dma_pool_releases_validation_pipeline(int minimum, int maximu
 
 void check_rejected_validation_push() {
   InputOptions options;
-  options.memory_policy = InputMemoryPolicy::SystemMemory;
+  options.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   Graph graph;
   graph.add(nodes::Input(options));
   graph.custom("appsink name=mysink");

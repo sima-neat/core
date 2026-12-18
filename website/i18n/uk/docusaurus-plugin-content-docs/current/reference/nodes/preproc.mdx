@@ -29,9 +29,6 @@ opt.preprocess.resize.pad_value = 114;
 opt.preprocess.resize.scaling_type = "BILINEAR";
 opt.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
 opt.preprocess.color_convert.output_format = PreprocessColorFormat::RGB;
-opt.preprocess.normalize.enable = AutoFlag::On;
-opt.preprocess.normalize.mean = {0.0f, 0.0f, 0.0f};
-opt.preprocess.normalize.stddev = {1.0f, 1.0f, 1.0f};
 
 Model model("/path/to/model.tar.gz", opt);
 
@@ -54,9 +51,6 @@ opt.preprocess.resize.pad_value = 114
 opt.preprocess.resize.scaling_type = "BILINEAR"
 opt.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.BGR
 opt.preprocess.color_convert.output_format = pyneat.PreprocessColorFormat.RGB
-opt.preprocess.normalize.enable = pyneat.AutoFlag.On
-opt.preprocess.normalize.mean = [0.0, 0.0, 0.0]
-opt.preprocess.normalize.stddev = [1.0, 1.0, 1.0]
 
 model = pyneat.Model("/path/to/model.tar.gz", opt)
 
@@ -67,6 +61,24 @@ tensors = pyneat.stages.preproc(
     image_format=pyneat.PixelFormat.BGR,
 )
 ```
+
+## Нормалізація {#normalization}
+
+Model типово нормалізує вхідні зображення: якщо залишити `preprocess.normalize.enable` у значенні `Auto`, пікселі діляться на 255, а далі використовуються `normalize.mean` і `normalize.stddev`, які дорівнюють 0 і 1, якщо їх не задати, тож вхід лежить у `[0, 1]`. Наведені вище приклади покладаються на це. Задані вами `normalize.mean` і `normalize.stddev` застосовуються. Пресет, наприклад `NormalizePreset::ImageNet`, задає власні статистики, якщо не задати `normalize.has_explicit_stats`, який зберігає ваші. Тензорний вхід не нормалізується. Neat не зчитує нормалізацію з пакета моделі. З [фіксованою арифметикою джерела](#fixed-source-arithmetic) замість ділення на 255 діє `rescale_factor`.
+
+Для моделі, навченої на сирих пікселях `[0, 255]`, вимкніть нормалізацію перед створенням Model:
+
+```cpp
+opt.preprocess.normalize.enable = AutoFlag::Off;
+```
+
+```python
+opt.preprocess.normalize.enable = pyneat.AutoFlag.Off
+```
+
+Якщо задано `preprocess.transforms`, перетворення замінюють ці параметри: натомість задайте `enable` як `Off` у перетворенні `Normalize`, а якщо його немає в списку, додайте його.
+
+Щоб побачити, як Model розв'язала параметр, прочитайте `resolved_preprocess_plan().effective.normalize`. Якщо задати `Model::Options::verbose.planner` або докладний вивід, планувальник також повідомить, коли застосовує це типове значення (`Auto` для вхідного зображення без `has_explicit_stats` чи пресета). Він назве параметр, який вимикає нормалізацію, або, якщо задано `rescale_factor`, повідомить, що цей коефіцієнт визначає масштаб пікселів.
 
 ## Фіксована арифметика джерела {#fixed-source-arithmetic}
 
@@ -95,7 +107,7 @@ p.floating_conversion = pyneat.PreprocFloatingConversion.NearestEven
 model = pyneat.Model("/path/to/bf16_model.tar.gz", options)
 ```
 
-Для RGB/Gray `rescale_factor` множить пікселі до зміни розміру; увімкнена нормалізація потім віднімає `normalize.mean` і ділить на `normalize.stddev`. Цей шлях не додає неявне `/255`. Для немасштабованих пікселів задайте коефіцієнт `1`. Зберігайте початкові коефіцієнти FP32, не перетворюючи їх на старі афінні параметри. Фіксована арифметика підтримує `NO_SCALING`, `NEAREST` і `BILINEAR_ANTIALIASED`, але не звичайну bilinear чи bicubic.
+Для RGB/Gray `rescale_factor` множить пікселі до зміни розміру; увімкнена нормалізація потім віднімає `normalize.mean` і ділить на `normalize.stddev`. Цей шлях не додає неявне `/255`. Коефіцієнт діє незалежно від того, увімкнено нормалізацію чи ні, тож саме він задає масштаб пікселів: з коефіцієнтом `1` `Auto` не ділить на 255, а з `1/255` `Off` не повертає сирі пікселі. Для немасштабованих пікселів задайте коефіцієнт `1`. Лише якщо `rescale_factor` не задано, а `normalize.enable` залишено в `Auto` без `has_explicit_stats` чи пресета, Model використовує `1/255`, зокрема й тоді, коли `normalize.mean` і `normalize.stddev` задано без `has_explicit_stats`. В інших випадках увімкнена нормалізація потребує коефіцієнта від вас. Зберігайте початкові коефіцієнти FP32, не перетворюючи їх на старі афінні параметри. Фіксована арифметика підтримує `NO_SCALING`, `NEAREST` і `BILINEAR_ANTIALIASED`, але не звичайну bilinear чи bicubic.
 
 BF16 за замовчуванням і далі використовує відсікання. Лише явне `PreprocFloatingConversion.NearestEven` обирає округлення до найближчого парного. Окремий `PreprocOptions.output_dtype="FP16"` обирає binary16, який завжди використовує таке округлення. Окремий `PreprocOptions` має ті самі фіксовані параметри. `NormalizationOptions` також приймає `rescale_factor` і `floating_conversion`, а `ResizeInterpolation.BilinearAntialiased` обирає інтерполяцію для `nodes.resize`.
 
@@ -103,7 +115,7 @@ BF16 за замовчуванням і далі використовує від
 
 Для YUV-to-RGB типовим `color_conversion_placement` є `PreprocColorConversionPlacement.AfterResize`: спочатку змінюється розмір компонентів, потім проходиться межа декодування UInt8 RGB і виконуються масштабування та нормалізація. `BeforeResize` переносить цю межу перед масштабуванням і вибіркою RGB. Інші колірні шляхи відхиляють таке перевизначення. Не припускайте еквівалентність Pillow/torchvision: перевіряйте порядок і проміжний dtype.
 
-Використовуйте вхід зображення без перевизначення `transforms`. Несумісні прапорці вимкнення й непідтримувані поєднання спричиняють помилку, а не приховану зміну запиту. Форму виходу, dtype, квантування та фізичний макет і далі визначає MPK; місткість джерела не залежить від розмірів моделі. Без нових параметрів стара арифметика зберігається. Додаткові поля змінюють структуру об’єктів C++, тому ця версія використовує ABI 7 (`libsima_neat.so.7`). Перезберіть застосунки, плагіни й прив’язки Python з відповідними заголовками та бібліотеками; не завантажуйте бінарні файли ABI 5 або 6 через посилання для сумісності.
+Використовуйте вхід зображення без перевизначення `transforms`. Несумісні прапорці вимкнення й непідтримувані поєднання спричиняють помилку, а не приховану зміну запиту. Форму виходу, dtype, квантування та фізичний макет і далі визначає MPK; місткість джерела не залежить від розмірів моделі. Без нових параметрів стара арифметика зберігається. Ці додаткові поля змінили структуру об’єктів C++ в ABI 7; ця версія використовує ABI 8 (`libsima_neat.so.8`). Перезберіть застосунки, плагіни й прив’язки Python з відповідними заголовками та бібліотеками; не завантажуйте бінарні файли ABI 5, 6 або 7 через посилання для сумісності.
 
 
 
@@ -191,10 +203,10 @@ pyneat.stages.preproc(
 | --- | --- |
 | `opt.preprocess.resize.enable` | `Auto`, `On` або `Off`. `Auto` дозволяє планувальнику визначати, чи потрібне змінення розміру. |
 | `opt.preprocess.resize.width` / `height` | – цільовий розмір вхідних даних для моделі. `0` означає, що, якщо можливо, розмір визначається на основі специфікацій моделі. |
-| `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`, або `ResizeMode::Crop`. |
-| `opt.preprocess.resize.pad_value` | Значення для заповнення при додаванні полів навколо зображення. `114` є стандартним значенням за замовчуванням для YOLO. |
+| `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`, або `ResizeMode::Crop`. За замовчуванням: `ResizeMode::Letterbox`. |
+| `opt.preprocess.resize.pad_value` | Значення для заповнення полів навколо зображення. За замовчуванням — `114` для моделі та `0` для окремого `PreprocOptions`. Для моделі, каліброваної з чорними полями, не задавайте пресет і задайте `pad_value = 0`. Пресет `COCO_YOLO` завжди встановлює `114`. |
 | `opt.preprocess.resize.placement` | Розміщення зображення з полями: `LetterboxPlacement::Center` (за замовчуванням) або `LetterboxPlacement::TopLeft`. Дійсне лише з `ResizeMode::Letterbox`. |
-| `opt.preprocess.resize.scaling_type` | Токен інтерполяції. Підтримувані токени включають `BILINEAR`, `NEAREST_NEIGHBOUR`, `BICUBIC`, `INTERAREA` та `NO_SCALING`. `NEAREST_NEIGHBOR` і `INTER_AREA` є допустимими альтернативними назвами. |
+| `opt.preprocess.resize.scaling_type` | Токен інтерполяції. Підтримувані токени включають `BILINEAR`, `NEAREST_NEIGHBOUR`, `BICUBIC`, `INTERAREA` та `NO_SCALING`. `NEAREST_NEIGHBOR` і `INTER_AREA` є допустимими альтернативними назвами. За замовчуванням: `BILINEAR`. |
 
 `ResizeMode::Letterbox` зберігає пропорції, масштабуючи зображення або область інтересу, щоб воно відповідало заданим розмірам, і заповнює решту області. `ResizeMode::Stretch` масштабує ширину та висоту незалежно одна від одної. `ResizeMode::Crop` виконує центральне кадрування після ізотропного масштабування.
 
@@ -206,15 +218,15 @@ opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 ```
 
-Метадані `semantic.preprocess` вихідного тензора фіксують фактичні поля та афінне перетворення з координат моделі в координати оригіналу для будь-якого розміщення. Профілі BoxDecode для виявлення використовують це перетворення, якщо зображення розміщене не по центру; див. [BoxDecode Decode Types](/reference/boxdecode_decode_types#letterbox-placement).
+Метадані `semantic.preprocess` вихідного тензора містять фактичні поля та афінне перетворення з координат моделі в координати оригіналу. Для нецентрованого розміщення перевірте, які [профілі BoxDecode](/reference/boxdecode_decode_types#letterbox-placement) підтримують це перетворення.
 
 ### Колір, нормалізація, квантування та теселяція.
 
 | Параметр | Значення |
 | --- | --- |
-| `opt.preprocess.color_convert.input_format` | Підказка щодо формату вхідного зображення: `RGB`, `BGR`, `GRAY8`, `NV12`, `NV16`, `I420` або `Auto`. |
+| `opt.preprocess.color_convert.input_format` | Підказка щодо формату вхідного зображення: `RGB`, `BGR`, `GRAY8`, `NV12`, `NV16`, `I420`, `YUYV` або `Auto`. Кадрам `YUYV` потрібен колір камери в `PreprocOptions::input_color`; див. [Використання USB-камери](/develop-apps/advanced-concepts/usb-camera-input#run-a-model-on-yuyv-frames). |
 | `opt.preprocess.color_convert.output_format` | Колірний простір вхідних даних моделі, зазвичай `RGB`, `BGR` або `GRAY8`. |
-| `opt.preprocess.normalize.enable` | Увімкнути або вимкнути нормалізацію середнього значення/стандартного відхилення. `Auto` вмикає нормалізацію, якщо вибрано пресет нормалізації або `normalize.has_explicit_stats` дорівнює true. Якщо нормалізація `Off`, керований моделлю етап зображення INT8 усе одно застосовує квантувальник пакета. |
+| `opt.preprocess.normalize.enable` | Увімкнути або вимкнути нормалізацію середнього значення/стандартного відхилення. Для вхідних зображень `Auto` вмикає її: пікселі діляться на 255, далі застосовуються `normalize.mean` і `normalize.stddev` (0 і 1, якщо їх не задали ви або пресет). Фіксована арифметика джерела замість ділення використовує `rescale_factor`. Тензорний вхід не нормалізується. Для моделей, навчених на сирих пікселях `[0, 255]`, задайте `Off`; керований моделлю етап зображення INT8 усе одно застосовує квантувальник пакета. |
 | `opt.preprocess.normalize.mean` | Середнє значення для кожного каналу. Відповідає попередній обробці, що використовувалася під час навчання моделі. |
 | `opt.preprocess.normalize.stddev` | Дільник для кожного каналу. Використовуйте ті самі нормалізовані статистичні дані каналів, які використовувалися під час навчання моделі, наприклад, значення в стилі ImageNet, близькі до `{0.229,0.224,0.225}`. |
 | `opt.preprocess.quantize.enable` | Планувальник/інструмент керування для користувача, що дозволяє отримати квантований вихід, коли модель цього потребує. |
@@ -289,12 +301,16 @@ roi_tensors = pyneat.stages.preproc(
 | Керування трансформаціями | `normalize`, `aspect_ratio`, `tessellate`, `dynamic_input_dims`, `channel_mean`, `channel_stddev`. |
 | Формати | `input_img_type`, `output_img_type`, `output_dtype`, `scaling_type`, `padding_type`, `pad_value` |
 | Квантування | `q_zp`, `q_scale` |
-| З’єднання в середовищі виконання | для графа `graph_name`, вузла `node_name`, елемента `element_name`, ЦП `cpu`, наступного ЦП `next_cpu`, вищого рівня `upstream_name`, вхідних даних графа `graph_input_name`. |
+| З’єднання в середовищі виконання | для графа `graph_name`, вузла `node_name`, елемента `element_name`, ЦП `cpu`, вищого рівня `upstream_name`, вхідних даних графа `graph_input_name`. |
 | Розширені налаштування буферів | `single_output_handoff`, `num_buffers`, `num_buffers_model`, `num_buffers_locked`, `model_managed_contract` |
+
+У PyNeat налаштування `PreprocOptions.next_cpu` застаріло у версії 0.7. Залиште це поле без налаштування, щоб Core вибрав пам’ять для виходу.
 
 ## Метадані та декодування даних у контейнері.
 
-`Preproc` записує метадані попередньої обробки, щоб наступні вузли могли правильно відновити трансформацію зображення. Для [підтримуваних профілів](/reference/boxdecode_decode_types#crop-coordinate-mapping) `SimaBoxDecode` повідомляє виявлення з ROI в координатах повного вихідного кадру.
+Для оцінки пози й сегментації YOLO змінюйте розмір однієї дійсної ROI на виклик `SimaBoxDecode` у режимі Letterbox. Щоб застосувати Crop, передайте весь початковий кадр без ROI. Для SSD змінюйте розмір ROI лише за допомогою `ResizeMode::Stretch`.
+
+Для [підтримуваних профілів](/reference/boxdecode_decode_types#crop-coordinate-mapping) координати рамок і ключових точок пози подано в пікселях повного початкового кадру. Маски YOLO залишаються на сітці моделі.
 
 Важливі поля метаданих включають:
 

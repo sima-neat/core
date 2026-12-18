@@ -442,6 +442,7 @@ set(UNIT_TESTS
   unit_builder_test
   unit_caps_bridge_test
   unit_codec_fixture_diagnostics_test
+  unit_gst_stdio_filter_app_output_regression_test
   unit_contract_compiler_boxdecode_test
   unit_contract_compiler_mla_test
   unit_contract_compiler_processcvu_test
@@ -474,6 +475,7 @@ set(UNIT_TESTS
   unit_gst_sample_concurrent_map_test
   unit_encoded_egress_copy_test
   unit_edge_router_fanout_test
+  unit_edge_router_kernel_bundle_test
   unit_genai_prompt_builder_test
   unit_genai_model_operations_test
   unit_genai_image_types_test
@@ -500,6 +502,7 @@ set(UNIT_TESTS
   unit_graph_stamp_frame_id_test
   unit_graph_backpressure_timeout_test
   unit_graph_run_option_validation_test
+  unit_run_queue_depth_preset_test
   unit_graph_rtsp_port_range_test
   unit_fused_realtime_fast_path_options_test
   unit_owned_output_storage_test
@@ -540,6 +543,7 @@ set(UNIT_TESTS
   unit_preprocess_meta_template_dynamic_test
   unit_compact_core_decode_test
   unit_element_timing_metadata_test
+  unit_sima_meta_in_place_test
   unit_preproc_contract_rules_test
   unit_inputstream_stop_flush_test
   unit_inputstream_idle_resume_test
@@ -643,6 +647,9 @@ set(UNIT_TESTS
   unit_sima_boxdecode_node_fragment_test
   unit_sima_decode_test
   unit_usb_camera_input_test
+  unit_yuyv_copy_test
+  unit_video_payload_copy_test
+  unit_yuyv_transport_test
   unit_decoder_admission_test
   unit_kernel200_envelope_guard_test
   unit_processcvu_binding_table_uses_runtime_outputs_test
@@ -686,7 +693,7 @@ if (SimaLMM_FOUND)
 endif()
 
 if (SIMA_WITH_OPENCV AND OPENCV_FOUND)
-  list(APPEND UNIT_TESTS unit_tensor_from_cv_mat_exactness_test)
+  list(APPEND UNIT_TESTS unit_tensor_from_cv_mat_exactness_test unit_tensor_from_cv_mat_nv12_test)
 endif()
 if (SimaLMM_FOUND)
   list(APPEND UNIT_TESTS
@@ -929,6 +936,18 @@ if (NOT unit_image_group_runtime_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
     LABELS "strict;e2e;codec;encoder"
     RESOURCE_LOCK "accelerator-device"
     TIMEOUT 60)
+  simaneat_add_test(NAME image_group_force_png_runtime_test
+    COMMAND unit_image_group_runtime_test ${CMAKE_SOURCE_DIR}/test.jpg --force-png)
+  simaneat_append_ctest_env(image_group_force_png_runtime_test)
+  set_tests_properties(image_group_force_png_runtime_test PROPERTIES
+    LABELS "strict;unit;codec;regression"
+    TIMEOUT 60)
+  simaneat_add_test(NAME image_group_even_caps_runtime_test
+    COMMAND unit_image_group_runtime_test --even-caps)
+  simaneat_append_ctest_env(image_group_even_caps_runtime_test)
+  set_tests_properties(image_group_even_caps_runtime_test PROPERTIES
+    LABELS "strict;unit;codec;regression"
+    TIMEOUT 60)
 endif()
 
 add_pipeline_test(
@@ -1015,6 +1034,7 @@ set(E2E_TESTS
   udp_output_loopback_integration_test
   multipart_header_capture_http_e2e_test
   multipart_header_capture_decode_e2e_test
+  video_input_source_fps_test
 )
 
 foreach(test ${E2E_TESTS})
@@ -1099,9 +1119,11 @@ endforeach()
 
 # Public BEVFusion/PointPillars kernel correctness: one complete scenario matrix
 # per kernel and target. A suite source is built once per target it runs on;
-# SimaBEVPoolPlan exists on A65 only. Byte-exact references need no FMA contraction.
+# SimaBEVPoolPlan and SimaCenterHeadDecode exist on A65 only. Byte-exact references need no FMA
+# contraction.
 foreach(bevfusion_suite sima_voxelize:ev74 sima_voxelize:a65 sima_pillar_scatter:ev74
-    sima_pillar_scatter:a65 sima_bev_pool_plan:a65 sima_bev_pool:ev74 sima_bev_pool:a65)
+    sima_pillar_scatter:a65 sima_bev_pool_plan:a65 sima_bev_pool:ev74 sima_bev_pool:a65
+    sima_centerhead_decode:a65)
   string(REPLACE ":" ";" bevfusion_parts "${bevfusion_suite}")
   list(GET bevfusion_parts 0 bevfusion_kernel)
   list(GET bevfusion_parts 1 bevfusion_target)
@@ -1122,6 +1144,18 @@ foreach(bevfusion_suite sima_voxelize:ev74 sima_voxelize:a65 sima_pillar_scatter
     set_tests_properties(${bevfusion_test} PROPERTIES TIMEOUT 180)
   endif()
 endforeach()
+
+# A kernel Node fed by graphs::Combine: the joined Bundle reaches the kernel
+# segment as one tensor set. A65 SimaVoxelize is the smallest such graph.
+add_pipeline_test(combine_kernel_input_a65_test
+  SOURCES e2e_testing/combine_kernel_input_test.cpp LOCK_ACCELERATOR)
+if (NOT combine_kernel_input_a65_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  target_compile_definitions(combine_kernel_input_a65_test PRIVATE SIMA_BEVFUSION_TARGET_A65=1)
+  target_compile_options(combine_kernel_input_a65_test PRIVATE -ffp-contract=off)
+  set_property(TEST combine_kernel_input_a65_test APPEND PROPERTY LABELS
+    "e2e;bevfusion;a65;customer_api;kernel-runner;modalix-only")
+  set_tests_properties(combine_kernel_input_a65_test PROPERTIES TIMEOUT 180)
+endif()
 
 # Public ResizeArgMax correctness. The operation runs on the EV74 only; the
 # byte-exact reference needs no FMA contraction.
@@ -1344,7 +1378,7 @@ if (NOT model_browser_contract_suite_test IN_LIST PIPELINESESSION_TEST_BLACKLIST
       ${CMAKE_CURRENT_SOURCE_DIR}/e2e_pipelines/obj_detection
   )
   list(APPEND PIPELINESESSION_TEST_TARGETS model_browser_contract_suite_test)
-  foreach(_mb inception_v3:w8a8 yolox_s:w8a8)
+  foreach(_mb dinov3_vit_s_16:w16a16 inception_v3:w8a8 segformer_b0_ade_512:w8a8 yolo26n_seg:w8a8 yolox_s:w8a8)
     string(REPLACE ":" ";" _mb_parts "${_mb}")
     list(GET _mb_parts 0 _mb_id)
     list(GET _mb_parts 1 _mb_variant)
@@ -1354,11 +1388,9 @@ if (NOT model_browser_contract_suite_test IN_LIST PIPELINESESSION_TEST_BLACKLIST
     )
     simaneat_append_ctest_env(model_browser_contract_${_mb_id})
     set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
-      LABELS "strict;e2e;long;modalix-only")
+      LABELS "strict;e2e;modalix-only")
     set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
       RESOURCE_LOCK "accelerator-device")
-    set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
-      ENVIRONMENT "SIMA_TEST_IS_LONG=1")
   endforeach()
 endif()
 
@@ -1474,6 +1506,28 @@ if (SimaLMM_FOUND)
       LABELS "e2e;genai;llima;server;reasoning;long")
     set_property(TEST genai_server_reasoning_http_test APPEND PROPERTY RESOURCE_LOCK "accelerator-device")
   endif()
+
+  add_pipeline_test_long(
+    genai_mla_coexist_llm_first_test
+    SOURCES e2e_testing/genai/genai_mla_coexist_test.cpp
+    ARGS llm-first
+  )
+
+  if (NOT genai_mla_coexist_llm_first_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+    set_property(TEST genai_mla_coexist_llm_first_test APPEND PROPERTY LABELS "e2e;genai;llima;long")
+    set_property(TEST genai_mla_coexist_llm_first_test APPEND PROPERTY RESOURCE_LOCK "accelerator-device")
+  endif()
+
+  add_pipeline_test_long(
+    genai_mla_coexist_model_first_test
+    SOURCES e2e_testing/genai/genai_mla_coexist_test.cpp
+    ARGS model-first
+  )
+
+  if (NOT genai_mla_coexist_model_first_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+    set_property(TEST genai_mla_coexist_model_first_test APPEND PROPERTY LABELS "e2e;genai;llima;long")
+    set_property(TEST genai_mla_coexist_model_first_test APPEND PROPERTY RESOURCE_LOCK "accelerator-device")
+  endif()
 endif()
 
 if (NOT decoder_quality_compare_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
@@ -1545,6 +1599,7 @@ set(PERF_TARGETS
   perf_runtime_encoder_test
   perf_runtime_graph_sync_rgb_test
   perf_runtime_graph_async_rgb_test
+  perf_runtime_graph_realtime_gate_test
   perf_runtime_graph_fanout_test
   perf_runtime_graph_join_bundle_test
   perf_runtime_codec_mjpeg_decode_test
@@ -1571,7 +1626,6 @@ foreach(target ${PERF_TARGETS})
   if (target STREQUAL "perf_yolov8s_boxdecode_test")
     target_sources(${target}
       PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/e2e_pipelines/e2e_utils.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/e2e_pipelines/obj_detection/obj_detection_utils.cpp
     )
   endif()
@@ -1586,13 +1640,12 @@ endforeach()
 if (NOT perf_yolov8s_boxdecode_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   simaneat_add_test(
     NAME yolov8s_boxdecode_perf_smoke
-    COMMAND perf_yolov8s_boxdecode_test ${CMAKE_SOURCE_DIR}
+    COMMAND perf_yolov8s_boxdecode_test
   )
   simaneat_append_ctest_env(yolov8s_boxdecode_perf_smoke)
   set_tests_properties(yolov8s_boxdecode_perf_smoke PROPERTIES
     LABELS "perf;yolov8;boxdecode;metrics;long;modalix-only"
     RESOURCE_LOCK "perf-device;accelerator-device"
-    SKIP_RETURN_CODE 77
   )
   set_property(TEST yolov8s_boxdecode_perf_smoke
     APPEND PROPERTY ENVIRONMENT "SIMA_TEST_IS_LONG=1")
@@ -2370,6 +2423,21 @@ if (NOT sync_yolov8_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   set_property(TEST sync_yolov8_test APPEND PROPERTY LABELS "e2e;obj_detection")
 endif()
 
+# A stacked NV12 seed from OpenCV builds an image-input Model route (issues #1003, #1009).
+if (SIMA_WITH_OPENCV AND OPENCV_FOUND)
+  add_pipeline_test(
+    yolov8_nv12_seed_test
+    e2e_pipelines/obj_detection/yolov8_nv12_seed_test.cpp
+    e2e_pipelines/e2e_utils.cpp
+    LOCK_ACCELERATOR
+    ARGS ${CMAKE_SOURCE_DIR}
+  )
+
+  if (NOT yolov8_nv12_seed_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+    set_property(TEST yolov8_nv12_seed_test APPEND PROPERTY LABELS "e2e;obj_detection")
+  endif()
+endif()
+
 # Real Core detections enter the public SimaRender fragment without repacking.
 # The two-input Gst harness does not qualify monolithic Graph render topology.
 add_pipeline_test(
@@ -2502,6 +2570,27 @@ if (NOT preproc_roi_boxdecode_moving_test IN_LIST PIPELINESESSION_TEST_BLACKLIST
     LABELS "e2e;obj_detection;preproc;roi;boxdecode")
   set_tests_properties(preproc_roi_boxdecode_moving_test PROPERTIES TIMEOUT 120)
 endif()
+
+# One seeded Infer -> BoxDecode run per Model Browser fixture.
+foreach (_roi_kind pose seg)
+  set(_roi_test preproc_roi_boxdecode_${_roi_kind}_moving_test)
+  add_pipeline_test(
+    ${_roi_test}
+    e2e_pipelines/obj_detection/preproc_roi_boxdecode_pose_seg_moving_test.cpp
+    e2e_pipelines/e2e_utils.cpp
+    e2e_pipelines/obj_detection/obj_detection_utils.cpp
+    ARGS ${CMAKE_SOURCE_DIR}
+    LOCK_ACCELERATOR
+  )
+  if (NOT ${_roi_test} IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+    if (_roi_kind STREQUAL "pose")
+      target_compile_definitions(${_roi_test} PRIVATE SIMA_ROI_TEST_POSE=1)
+    endif()
+    set_property(TEST ${_roi_test} APPEND PROPERTY
+      LABELS "e2e;obj_detection;preproc;roi;boxdecode;modalix-only")
+    set_tests_properties(${_roi_test} PROPERTIES TIMEOUT 120)
+  endif()
+endforeach()
 
 add_pipeline_test(
   yolov8_variant_route_matrix_test
@@ -2645,6 +2734,12 @@ add_pipeline_test(
 if (NOT rtsp_pull_frame_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   set_property(TEST rtsp_pull_frame_test APPEND PROPERTY LABELS "e2e;img_classification")
   set_property(TEST rtsp_pull_frame_test APPEND PROPERTY RESOURCE_LOCK "rtsp")
+endif()
+
+add_pipeline_test(rtsp_reconnect_test e2e_testing/rtsp_reconnect_test.cpp)
+if (TARGET rtsp_reconnect_test)
+  set_tests_properties(rtsp_reconnect_test PROPERTIES TIMEOUT 90 RESOURCE_LOCK rtsp)
+  set_property(TEST rtsp_reconnect_test APPEND PROPERTY LABELS "e2e;rtsp;regression;lifecycle")
 endif()
 
 add_pipeline_test(
@@ -2963,7 +3058,10 @@ foreach(test
     graph_migration_legacy_preproc_yolov8_matrix_test
     graph_migration_unified_preproc_yolov8_matrix_test
     preproc_yolov8_matrix_test
+    model_browser_contract_dinov3_vit_s_16
     model_browser_contract_inception_v3
+    model_browser_contract_segformer_b0_ade_512
+    model_browser_contract_yolo26n_seg
     model_browser_contract_yolox_s
     unit_yolov8_contract_subset_test)
   set_pipeline_test_cost(${test} 90)
@@ -3172,6 +3270,7 @@ set(SIMANEAT_DECODER_MEDIA_E2E_TESTS
   rtsp_encoded_boundary_caps_test
   rtsp_keyframe_frame_loss_test
   rtsp_pull_frame_test
+  video_input_source_fps_test
 )
 foreach(_simaneat_decoder_media_test IN LISTS SIMANEAT_DECODER_MEDIA_E2E_TESTS)
   if (TEST ${_simaneat_decoder_media_test})

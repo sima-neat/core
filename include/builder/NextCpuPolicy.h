@@ -21,10 +21,14 @@ namespace simaai::neat {
  * @ingroup builder
  */
 enum class NextCpuDomain {
-  APU,    ///< Application processor (general-purpose CPU).
-  CVU,    ///< Computer-Vision Unit (EV74 vector cores).
-  MLA,    ///< Machine-Learning Accelerator.
-  Unknown ///< Domain could not be determined.
+  CPU,     ///< Application processor (general-purpose CPU).
+  DSP,     ///< DSP (EV74).
+  MLA,     ///< Machine-Learning Accelerator.
+  Unknown, ///< Domain could not be determined.
+  APU [[deprecated("Use NextCpuDomain::CPU. This name will be removed in a future release.")]] =
+      CPU,
+  CVU [[deprecated("Use NextCpuDomain::DSP. This name will be removed in a future release.")]] =
+      DSP,
 };
 
 /**
@@ -43,7 +47,7 @@ struct NextCpuValue {
 /// @brief Convert a `NextCpuDomain` to its integer/string `NextCpuValue` pair.
 NextCpuValue next_cpu_value(NextCpuDomain domain);
 
-/// @brief Stable string label for a `NextCpuDomain` (e.g., for diagnostics).
+/// @brief Canonical string label for a `NextCpuDomain`.
 const char* next_cpu_domain_name(NextCpuDomain domain);
 
 /// @brief Parse a `NextCpuDomain` from its string label; unknown labels return `Unknown`.

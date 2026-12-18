@@ -36,8 +36,8 @@ public:
   H264RtpUdpFromEncoded();
 
   /// Forward already-encoded frames of `codec` as RTP over UDP without
-  /// re-encoding. Throws `std::invalid_argument` for codecs the sender cannot
-  /// packetize.
+  /// re-encoding. Throws `NeatError` (`misconfig.option_out_of_range`) for codecs
+  /// the sender cannot packetize.
   static VideoSenderOptions Passthrough(RtspCodec codec);
 
   bool is_raw_input() const {
@@ -88,6 +88,7 @@ private:
   std::optional<int> idr_interval_;
   std::optional<int> quality_;
   int num_buffers_ = -1;
+  EncoderInputPolicy input_policy_ = EncoderInputPolicy::Compatible;
 
   friend simaai::neat::Graph VideoSender(const VideoSenderOptions& opt);
 };

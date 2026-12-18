@@ -6,6 +6,23 @@ import numpy as np
 import pyneat as pn
 
 
+def test_output_placement_options():
+  options = pn.OutputOptions.latest()
+  assert options.placement == pn.OutputPlacement.Auto
+  options.placement = pn.OutputPlacement.DSP
+  route = pn.ModelRouteOptions()
+  assert route.output.placement == pn.OutputPlacement.Auto
+  route.output = options
+  assert route.output.placement == pn.OutputPlacement.DSP
+  assert route.output.max_buffers == 1 and route.output.drop
+  route.output.max_buffers = 7
+  route.output.placement = pn.OutputPlacement.Auto
+  assert route.output.max_buffers == 7
+  assert route.output.placement == pn.OutputPlacement.Auto
+  assert options.max_buffers == 1
+  assert options.placement == pn.OutputPlacement.DSP
+
+
 def test_tensor_from_numpy_cpu_zero_copy_roundtrip():
   arr = np.arange(12, dtype=np.float32).reshape(3, 4)
   tensor = pn.Tensor.from_numpy(arr, copy=False, memory=pn.TensorMemory.CPU)
@@ -39,7 +56,7 @@ def test_tensor_from_numpy_copy_isolation():
   arr = np.arange(6, dtype=np.int32).reshape(2, 3)
   tensor = pn.Tensor.from_numpy(arr, copy=True)
 
-  assert tensor.device.type == pn.DeviceType.SIMA_CVU
+  assert tensor.device.type == pn.DeviceType.DSP
 
   arr[0, 0] = -999
   out = tensor.to_numpy(copy=False)
@@ -74,8 +91,8 @@ def test_rank_zero_dlpack_copy_and_lifetime(dtype, copy):
   assert exported.item() == 37
 
 
-@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory.A65,
-                                   pn.TensorMemory.EV74, pn.TensorMemory.MLA])
+@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory["A65"],
+                                   pn.TensorMemory.DSP, pn.TensorMemory.MLA])
 def test_tensor_copy_placement_isolates_strided_source(memory):
   source = np.arange(120, dtype=np.float32).reshape(10, 12)
   view = source[1:9:2, 2:12:2]
@@ -88,7 +105,33 @@ def test_tensor_copy_placement_isolates_strided_source(memory):
   assert not tensor.read_only
 
 
-@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory.EV74])
+def test_dsp_transfer_and_deprecated_cvu_reuse_storage():
+  source = np.arange(8, dtype=np.uint8).reshape(2, 4)
+  cpu = pn.Tensor.from_numpy(source, copy=True, memory="cpu")
+  dsp = cpu.dsp()
+  assert dsp.device.type == pn.DeviceType.DSP
+  np.testing.assert_array_equal(dsp.to_numpy(copy=True), source)
+  with pytest.warns(DeprecationWarning, match=r"Use Tensor\.dsp\(\)"):
+    legacy = dsp.cvu()
+  assert legacy.storage is dsp.storage
+  assert dsp.dsp().storage is dsp.storage
+
+
+@pytest.mark.parametrize("old,new,device", [
+    ("a65", "cpu", pn.DeviceType.CPU),
+    ("ev74", "dsp", pn.DeviceType.DSP),
+    ("cvu", "dsp", pn.DeviceType.DSP),
+])
+def test_deprecated_tensor_memory_strings(old, new, device):
+  data = np.arange(4, dtype=np.int32)
+  with pytest.warns(DeprecationWarning, match=f"Use '{new}'"):
+    legacy = pn.Tensor.from_numpy(data, copy=True, memory=old)
+  canonical = pn.Tensor.from_numpy(data, copy=True, memory=new)
+  assert canonical.device.type == legacy.device.type == device
+  np.testing.assert_array_equal(legacy.to_numpy(copy=True), canonical.to_numpy(copy=True))
+
+
+@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory.DSP])
 def test_tensor_from_numpy_accepts_zero_stride_on_added_axis(memory):
   source = np.arange(96, dtype=np.float32).reshape(4, 4, 6)
   view = source[:, :, ::2][None]
@@ -97,6 +140,86 @@ def test_tensor_from_numpy_accepts_zero_stride_on_added_axis(memory):
   tensor = pn.Tensor.from_numpy(view, copy=True, memory=memory)
   assert list(tensor.shape) == [1, 4, 4, 3]
   np.testing.assert_array_equal(tensor.to_numpy(copy=True), expected)
+
+
+def _read_only_frame():
+  frame = np.arange(8 * 8 * 3, dtype=np.uint8).reshape(8, 8, 3)
+  frame.flags.writeable = False
+  return frame
+
+
+def _read_only_bytes():
+  return np.frombuffer(bytes(range(64)), dtype=np.uint8)
+
+
+_REVERSED_VIEWS = {
+    "channels": lambda image: image[..., ::-1],
+    "columns": lambda image: image[:, ::-1],
+    "rows": lambda image: image[::-1],
+}
+
+
+@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory.DSP])
+@pytest.mark.parametrize("make_source", [_read_only_frame, _read_only_bytes])
+def test_tensor_from_numpy_copies_read_only_array(make_source, memory):
+  source = make_source()
+  tensor = pn.Tensor.from_numpy(source, copy=True, memory=memory)
+  assert not tensor.read_only
+  np.testing.assert_array_equal(tensor.to_numpy(copy=True), source)
+
+
+@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory.DSP])
+@pytest.mark.parametrize("dtype", [np.uint8, np.float32])
+@pytest.mark.parametrize("view", sorted(_REVERSED_VIEWS))
+def test_tensor_from_numpy_copies_reversed_view(view, dtype, memory):
+  source = np.arange(4 * 6 * 3, dtype=dtype).reshape(4, 6, 3)
+  reversed_view = _REVERSED_VIEWS[view](source)
+  expected = reversed_view.copy()
+  tensor = pn.Tensor.from_numpy(reversed_view, copy=True, memory=memory,
+                                image_format=pn.PixelFormat.RGB)
+  source.fill(0)
+  assert list(tensor.shape) == [4, 6, 3]
+  assert not tensor.read_only
+  np.testing.assert_array_equal(tensor.to_numpy(copy=True), expected)
+
+
+@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory.DSP])
+def test_import_without_copy_refuses_read_only_and_reversed_arrays(memory):
+  image = np.zeros((4, 6, 3), dtype=np.uint8)
+  cases = [(_read_only_frame(), "read-only"), (_read_only_bytes(), "read-only"),
+           *((view(image), "negative stride") for view in _REVERSED_VIEWS.values())]
+  for source, cause in cases:
+    for call in (lambda: pn.Tensor.from_numpy(source, copy=False, memory=memory),
+                 lambda: pn.Tensor.from_dlpack(source, copy=False, memory=memory),
+                 lambda: pn.Run().push([source], copy=False)):
+      with pytest.raises(pn.NeatError, match=cause) as error:
+        call()
+      assert "copy=True" in str(error.value)
+      assert error.value.error_code == pn.ERROR_INPUT_SHAPE
+
+
+@pytest.mark.parametrize("shape, axis", [((4, 6, 1), 2), ((1, 6, 3), 0)])
+def test_import_without_copy_accepts_reversed_size_one_axis(shape, axis):
+  view = np.flip(np.zeros(shape, dtype=np.uint8), axis)
+  assert view.strides[axis] < 0
+  tensor = pn.Tensor.from_numpy(view, copy=False, memory=pn.TensorMemory.CPU)
+  view.fill(7)
+  np.testing.assert_array_equal(tensor.to_numpy(copy=True), view)
+
+
+def test_run_push_copies_read_only_and_reversed_arrays():
+  image = np.arange(8 * 8 * 3, dtype=np.uint8).reshape(8, 8, 3)
+  graph = pn.Graph()
+  graph.add(pn.nodes.input("in"))
+  graph.add(pn.nodes.output())
+  run = graph.build([pn.Tensor.from_numpy(image, copy=True, image_format=pn.PixelFormat.RGB)])
+  try:
+    for source in (_read_only_frame(), *(view(image) for view in _REVERSED_VIEWS.values())):
+      assert run.push([source], copy=True, image_format=pn.PixelFormat.RGB)
+      result, = run.pull_tensors(5000)
+      np.testing.assert_array_equal(result.to_numpy(copy=True), source)
+  finally:
+    run.close()
 
 
 class _DLDevice(ctypes.Structure):
@@ -152,7 +275,7 @@ def test_tensor_from_dlpack_accepts_huge_overlapping_view():
   assert list(tensor.shape) == [size, size, size]
 
 
-@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory.EV74,
+@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory.DSP,
                                    pn.TensorMemory.MLA])
 def test_numpy_export_outlives_tensor_and_source(memory):
   source = np.arange(64, dtype=np.float32).reshape(8, 8)
@@ -171,7 +294,7 @@ def test_concurrent_device_import_and_export_keep_owners():
     for offset in range(16):
       source = np.arange(2048, dtype=np.float32) + seed + offset
       expected = source.copy()
-      tensor = pn.Tensor.from_numpy(source, copy=True, memory=pn.TensorMemory.EV74)
+      tensor = pn.Tensor.from_numpy(source, copy=True, memory=pn.TensorMemory.DSP)
       source.fill(-1)
       exported = tensor.to_numpy(copy=False)
       del tensor, source
@@ -311,3 +434,190 @@ def test_rank_zero_scalar_validates_and_exports():
   ok, message = tensor.validate()
   assert ok, message
   assert tensor.to_numpy(copy=False).item() == backing.view(np.int32)[1]
+
+
+# A stacked NV12 frame: H rows of Y, then H/2 rows of interleaved UV, as OpenCV and cameras give it.
+_NV12_HEIGHT, _NV12_WIDTH = 6, 16
+
+
+def _stacked_nv12(base=0):
+  rows = _NV12_HEIGHT * 3 // 2
+  return ((np.arange(rows * _NV12_WIDTH) + base) % 251).astype(np.uint8).reshape(rows, _NV12_WIDTH)
+
+
+def _nv12_rows(tensor):
+  """The visible Y and UV rows of an NV12 tensor, read with its plane offsets and strides."""
+  data = np.frombuffer(tensor.copy_payload_bytes(), np.uint8)
+  rows = []
+  for plane in tensor.planes:
+    height, width = plane.shape
+    for row in range(height):
+      start = plane.byte_offset + row * plane.strides_bytes[0]
+      rows.append(data[start:start + width])
+  return np.stack(rows)
+
+
+@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory.DSP, pn.TensorMemory.MLA])
+@pytest.mark.parametrize("copy", [False, True])
+def test_stacked_nv12_import_describes_y_and_uv_planes(memory, copy):
+  stacked = _stacked_nv12()
+  tensor = pn.Tensor.from_numpy(stacked, copy=copy, image_format=pn.PixelFormat.NV12,
+                                memory=memory)
+  assert tensor.validate()[0]
+  assert tensor.is_nv12()
+  assert list(tensor.shape) == [_NV12_HEIGHT, _NV12_WIDTH]
+  assert [p.role for p in tensor.planes] == [pn.PlaneRole.Y, pn.PlaneRole.UV]
+  assert [list(p.shape) for p in tensor.planes] == [[6, 16], [3, 16]]
+  assert tensor.planes[1].byte_offset == _NV12_HEIGHT * tensor.planes[1].strides_bytes[0]
+  np.testing.assert_array_equal(_nv12_rows(tensor), stacked)
+
+
+def test_borrowed_padded_nv12_view_keeps_its_owner_and_aliases_it():
+  parent = np.full((9, 24), 238, np.uint8)
+  view = parent[:, 8:]
+  view[:] = _stacked_nv12()
+  tensor = pn.Tensor.from_numpy(view, copy=False, image_format=pn.PixelFormat.NV12,
+                                memory=pn.TensorMemory.CPU)
+  assert [list(p.strides_bytes) for p in tensor.planes] == [[24, 1], [24, 1]]
+  assert tensor.planes[1].byte_offset == _NV12_HEIGHT * 24
+  view[6, 0] = 7
+  expected = view.copy()
+  del parent, view
+  gc.collect()
+  np.testing.assert_array_equal(_nv12_rows(tensor), expected)
+
+
+def test_nv12_cpu_copy_is_independent_of_its_source():
+  stacked = _stacked_nv12()
+  tensor = pn.Tensor.from_numpy(stacked, copy=True, image_format=pn.PixelFormat.NV12,
+                                memory=pn.TensorMemory.CPU)
+  expected = stacked.copy()
+  stacked[:] = 0
+  np.testing.assert_array_equal(_nv12_rows(tensor), expected)
+
+
+@pytest.mark.parametrize("array", [
+    np.zeros((9, 32), np.uint8)[:, ::2],  # skips every other byte
+    np.zeros((9, 16), np.float32),
+    np.zeros((8, 16), np.uint8),  # rows not divisible by 3
+    np.zeros((9, 15), np.uint8),  # odd width
+    np.zeros((0, 16), np.uint8),  # no rows
+    np.zeros((9, 0), np.uint8),  # no columns
+], ids=["column-stride", "float32", "rows", "odd-width", "zero-rows", "zero-columns"])
+def test_stacked_nv12_import_refuses_other_arrays(array):
+  with pytest.raises(pn.NeatError) as error:
+    pn.Tensor.from_numpy(array, copy=False, image_format=pn.PixelFormat.NV12,
+                         memory=pn.TensorMemory.CPU)
+  assert error.value.error_code == pn.ERROR_INPUT_SHAPE
+  assert "image_format=NV12" in str(error.value)
+
+
+def _skipped_byte_nv12(writeable):
+  """Every other byte of a stacked NV12 frame: chroma rows alternate U=11 and V=240."""
+  source = np.zeros((9, 32), np.uint8)
+  source[6:, 0::2] = 11
+  source[6:, 1::2] = 240
+  view = source[:, ::2]
+  view.flags.writeable = writeable
+  return view
+
+
+def _import_nv12(entry, array, copy):
+  if entry == "graph.build":
+    graph = pn.Graph()
+    graph.add(pn.nodes.input("in"))
+    graph.add(pn.nodes.output())
+    graph.build([array], copy=copy, image_format=pn.PixelFormat.NV12).close()
+    return None
+  return getattr(pn.Tensor, entry)(array, copy=copy, image_format=pn.PixelFormat.NV12,
+                                   memory=pn.TensorMemory.CPU)
+
+
+@pytest.mark.parametrize("copy", [True, False], ids=["copy", "no-copy"])
+@pytest.mark.parametrize("writeable", [True, False], ids=["writeable", "read-only"])
+@pytest.mark.parametrize("entry", ["from_numpy", "from_dlpack", "graph.build"])
+def test_stacked_nv12_import_refuses_a_skipped_byte_view_before_copying(writeable, entry, copy):
+  view = _skipped_byte_nv12(writeable)
+  with pytest.raises(pn.NeatError) as error:
+    _import_nv12(entry, view, copy)
+  assert error.value.error_code == pn.ERROR_INPUT_SHAPE
+  assert "image_format=NV12" in str(error.value)
+  assert "strides_bytes=[32, 2]" in str(error.value)
+
+
+@pytest.mark.parametrize("writeable", [True, False], ids=["writeable", "read-only"])
+@pytest.mark.parametrize("entry", ["from_numpy", "from_dlpack"])
+def test_reversed_rows_of_a_stacked_nv12_frame_are_copied_in_order(writeable, entry):
+  view = _stacked_nv12()[::-1].copy()[::-1]
+  view.flags.writeable = writeable
+  assert view.strides == (-_NV12_WIDTH, 1)
+  tensor = _import_nv12(entry, view, copy=True)
+  assert tensor.validate()[0] and tensor.is_nv12()
+  np.testing.assert_array_equal(_nv12_rows(tensor), _stacked_nv12())
+
+
+@pytest.mark.parametrize("copy", [True, False], ids=["copy", "no-copy"])
+def test_one_row_nv12_view_with_the_minimum_row_stride_is_refused(copy):
+  base = np.zeros((1, _NV12_WIDTH), np.uint8)
+  minimum = np.iinfo(np.int64).min
+  view = np.lib.stride_tricks.as_strided(base, shape=(1, _NV12_WIDTH), strides=(minimum, 1),
+                                         writeable=False)
+  with pytest.raises(pn.NeatError) as error:
+    _import_nv12("from_numpy", view, copy)
+  assert error.value.error_code == pn.ERROR_INPUT_SHAPE
+  assert f"strides_bytes=[{minimum}, 1]" in str(error.value)
+
+
+@pytest.mark.parametrize("copy", [True, False], ids=["copy", "no-copy"])
+def test_reversed_skipped_byte_nv12_view_is_refused_for_its_skipped_bytes(copy):
+  view = _skipped_byte_nv12(True)[::-1]
+  with pytest.raises(pn.NeatError) as error:
+    _import_nv12("from_numpy", view, copy)
+  assert error.value.error_code == pn.ERROR_INPUT_SHAPE
+  assert "strides_bytes=[-32, 2]" in str(error.value)
+
+
+def test_read_only_padded_nv12_crop_is_copied_with_its_rows():
+  parent = np.full((9, 24), 238, np.uint8)
+  view = parent[:, 8:]
+  view[:] = _stacked_nv12()
+  view.flags.writeable = False
+  tensor = pn.Tensor.from_numpy(view, copy=True, image_format=pn.PixelFormat.NV12,
+                                memory=pn.TensorMemory.CPU)
+  assert tensor.validate()[0] and tensor.is_nv12()
+  np.testing.assert_array_equal(_nv12_rows(tensor), _stacked_nv12())
+
+
+def test_flat_and_i420_imports_are_unchanged():
+  stacked = _stacked_nv12()
+  flat = pn.Tensor.from_numpy(stacked.reshape(-1), image_format=pn.PixelFormat.NV12,
+                              memory=pn.TensorMemory.CPU)
+  assert list(flat.shape) == [stacked.size] and not flat.planes
+  i420 = pn.Tensor.from_numpy(stacked, image_format=pn.PixelFormat.I420,
+                              memory=pn.TensorMemory.CPU)
+  assert list(i420.shape) == list(stacked.shape) and not i420.planes
+
+
+@pytest.mark.parametrize("seed_kind", ["array", "tensor"])
+def test_graph_builds_and_pushes_stacked_nv12_arrays_and_tensors(seed_kind):
+  graph = pn.Graph()
+  options = pn.InputOptions()
+  options.payload_type = pn.PayloadType.Image
+  options.format = pn.Format.NV12
+  graph.add(pn.nodes.input("in", options))
+  graph.add(pn.nodes.output())
+  # Arrays and existing dense tensors take the NV12 meaning from image_format.
+  seed = _stacked_nv12(base=3)
+  if seed_kind == "tensor":
+    seed = pn.Tensor.from_numpy(seed)
+  run = graph.build([seed], image_format=pn.PixelFormat.NV12)
+  try:
+    frames = [(_stacked_nv12(base=11), 11), (pn.Tensor.from_numpy(_stacked_nv12(base=29)), 29)]
+    for frame, base in frames:
+      expected = _stacked_nv12(base=base)
+      assert run.push([frame], image_format=pn.PixelFormat.NV12)
+      result, = run.pull_tensors(10000)
+      assert result.is_nv12()
+      np.testing.assert_array_equal(_nv12_rows(result), expected)
+  finally:
+    run.close()

@@ -6,7 +6,9 @@
 #include "pipeline/DetectionTypes.h"
 #include "pipeline/EncodedSampleUtil.h"
 #include "pipeline/TensorAdapters.h"
+#include "pipeline/ErrorCodes.h"
 #include "pipeline/internal/CapsBridge.h"
+#include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/TensorTessellationMetadata.h"
 
 #include <cstring>
@@ -27,6 +29,8 @@ static std::string image_format_name(simaai::neat::ImageSpec::PixelFormat fmt) {
     return "GRAY8";
   case simaai::neat::ImageSpec::PixelFormat::NV12:
     return "NV12";
+  case simaai::neat::ImageSpec::PixelFormat::YUYV:
+    return "YUY2";
   case simaai::neat::ImageSpec::PixelFormat::NV16:
     return "NV16";
   case simaai::neat::ImageSpec::PixelFormat::I420:
@@ -80,7 +84,7 @@ void maybe_restore_cached_preprocess_meta(InputStream::State& st, GstSample* sam
     merge_simaai_preprocess_axis_perm(buffer, st.src_opt.preprocess_meta->axis_perm);
   }
 
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
+  GstCustomMeta* meta = sima_meta_find(buffer);
   GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
   if (!s) {
     if (debug) {
@@ -774,7 +778,7 @@ static void fill_output_meta_from_sample(GstSample* sample, Sample* out) {
     restore_sample_timing_from_gst_buffer(buffer, out);
     return;
   }
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
+  GstCustomMeta* meta = sima_meta_find(buffer);
   GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
   if (!s) {
     restore_sample_timing_from_gst_buffer(buffer, out);
@@ -990,6 +994,118 @@ static Sample output_from_sample_stream_inner(GstSample* sample, const char* whe
   return enc;
 }
 
+static std::string class_map_rect(int x, int y, int width, int height) {
+  return std::to_string(width) + "x" + std::to_string(height) + " at " + std::to_string(x) + "," +
+         std::to_string(y);
+}
+
+// Each size, offset and region fact the metadata states must match the window. A size of 0 is
+// unstated, and so is a zero offset whose placed extent is unstated; `resized_*` is not compared.
+static void check_class_map_frame(const PreprocessRuntimeMeta& frame,
+                                  const internal::ClassMapWindow& window) {
+  std::string wrong;
+  const auto expect = [&](const char* field, int value, bool stated, int needed) {
+    if (stated && value != needed)
+      wrong += std::string(wrong.empty() ? "" : ", ") + field + " " + std::to_string(value) +
+               " instead of " + std::to_string(needed);
+  };
+  const auto size = [&](const char* field, int value, int needed) {
+    expect(field, value, value > 0, needed);
+  };
+  const auto offset = [&](const char* field, int value, int extent, int needed) {
+    expect(field, value, value != 0 || extent > 0, needed);
+  };
+  size("original_width", frame.original_width, window.width);
+  size("original_height", frame.original_height, window.height);
+  size("roi_source_width", frame.roi_source_width, window.width);
+  size("roi_source_height", frame.roi_source_height, window.height);
+  expect("regions", static_cast<int>(frame.rois.size()), frame.has_roi_list(), 1);
+  for (const auto& roi : frame.rois) {
+    expect("region x", roi.x, true, 0);
+    expect("region y", roi.y, true, 0);
+    size("region width", roi.width, window.width);
+    size("region height", roi.height, window.height);
+  }
+  const int right = window.canvas_width - window.placed_x - window.placed_width;
+  const int bottom = window.canvas_height - window.placed_y - window.placed_height;
+  size("scaled_width", frame.scaled_width, window.placed_width);
+  size("scaled_height", frame.scaled_height, window.placed_height);
+  offset("pad_left", frame.pad_left, frame.scaled_width, window.placed_x);
+  offset("pad_right", frame.pad_right, frame.scaled_width, right);
+  offset("pad_top", frame.pad_top, frame.scaled_height, window.placed_y);
+  offset("pad_bottom", frame.pad_bottom, frame.scaled_height, bottom);
+  if (wrong.empty())
+    return;
+  pipeline_internal::error_util::throw_session_error(
+      error_codes::kInputShape,
+      "Model::Options::semantic_segmentation: the " + std::to_string(window.width) + "x" +
+          std::to_string(window.height) + " class map needs that whole frame placed as " +
+          class_map_rect(window.placed_x, window.placed_y, window.placed_width,
+                         window.placed_height) +
+          " on the " + std::to_string(window.canvas_width) + "x" +
+          std::to_string(window.canvas_height) + " canvas, but the preprocessing metadata states " +
+          wrong,
+      {},
+      "leave output_width and output_height at 0 for a canvas map, or build the Model for this "
+      "frame size");
+}
+
+// Scheduler publishes the full decode. Only change this frame's public view, not
+// the cached template or the carrier shared with the producer.
+static void apply_class_map_window(Sample& out, const internal::ClassMapWindow& window) {
+  const auto mismatch = [&] {
+    std::string got = "no single tensor";
+    if (sample_has_tensor_list(out) && out.tensors.size() == 1) {
+      got = "[";
+      for (const auto dim : out.tensors.front().shape)
+        got += (got.size() > 1 ? "," : "") + std::to_string(dim);
+      got += "]";
+    }
+    return std::runtime_error(
+        "ResizeArgMax: class-map window does not match the admitted output: expected one dense "
+        "UINT8 or INT32 map ending in [" +
+        std::to_string(window.full_height) + "," + std::to_string(window.full_width) + "], got " +
+        got);
+  };
+  if (!sample_has_tensor_list(out) || out.tensors.size() != 1)
+    throw mismatch();
+  auto& map = out.tensors.front();
+  auto& shape = map.shape;
+  const auto rank = shape.size();
+  if (!map.storage || !map.is_dense() || map.has_tiled_storage() ||
+      (map.dtype != TensorDType::UInt8 && map.dtype != TensorDType::Int32) ||
+      (rank != 2 && rank != 3) || shape.front() <= 0 || shape[rank - 2] != window.full_height ||
+      shape.back() != window.full_width || pipeline_internal::dense_storage_bounds_error(map) ||
+      !map.is_contiguous())
+    throw mismatch();
+  if (map.semantic.preprocess)
+    check_class_map_frame(*map.semantic.preprocess, window);
+
+  const std::int64_t elem = pipeline_internal::dtype_bytes(map.dtype);
+  auto& strides = map.strides_bytes;
+  const bool batched = rank == 3 && shape.front() > 1;
+  if (strides.empty() && (batched || window.width != window.full_width)) {
+    const auto row = window.full_width * elem;
+    if (rank == 3)
+      strides = {row * window.full_height, row, elem};
+    else
+      strides = {row, elem};
+  }
+
+  const auto offset = window.first_element * elem;
+  const auto limit = std::numeric_limits<std::int64_t>::max() - offset;
+  if (map.byte_offset > limit || map.route.physical_byte_offset < 0 ||
+      map.route.physical_byte_offset > limit)
+    throw mismatch();
+  map.byte_offset += offset;
+  map.route.physical_byte_offset += offset;
+  shape[rank - 2] = window.height;
+  shape.back() = window.width;
+  // Keep whole rows contiguous without shortening the pitch between real batches.
+  if (rank == 3 && !batched && !strides.empty())
+    strides.front() = strides[1] * window.height;
+}
+
 Sample output_from_sample_stream(GstSample* sample, const char* where, bool copy_output,
                                  const std::optional<OutputTensorOverride>* override_opt,
                                  InputStream::State* st) {
@@ -998,6 +1114,12 @@ Sample output_from_sample_stream(GstSample* sample, const char* where, bool copy
     // Project producer-authored wire semantics before publishing raw Samples.
     // Both raw pull and TensorList convenience APIs must expose the same typed
     // tensors; an owning copy below preserves this metadata with its storage.
+    if (st && st->opt.class_map_window) {
+      // Check the metadata this output publishes, including a copy restored from the push-side
+      // cache; the pull paths then skip their own sample-level restore.
+      maybe_restore_cached_preprocess_meta_on_sample(*st, &out);
+      apply_class_map_window(out, *st->opt.class_map_window);
+    }
     tag_detection_format_in_sample(out);
     // Only retained source storage belongs to the producer. Mark it before an
     // owning copy replaces its storage; that copy can outlive the producer Run.
@@ -2016,7 +2138,8 @@ Sample decode_sample_from_inputstream_state(InputStream::State& st, GstSample* s
   }
 
   const auto restore_sample_meta_start = InputStreamDecodeProfileClock::now();
-  maybe_restore_cached_preprocess_meta_on_sample(st, &out);
+  if (!st.opt.class_map_window) // Already restored before the class-map window check.
+    maybe_restore_cached_preprocess_meta_on_sample(st, &out);
   if (g_inputstream_decode_profile) {
     g_inputstream_decode_profile->restore_sample_meta_ms += inputstream_decode_profile_ms(
         InputStreamDecodeProfileClock::now() - restore_sample_meta_start);
@@ -2060,7 +2183,8 @@ Sample InputStream::pull(int timeout_ms) {
     }
     throw std::runtime_error("InputStream::pull: timeout waiting for output");
   }
-  GstSample* sample = sample_opt.value();
+  std::unique_ptr<GstSample, decltype(&gst_sample_unref)> sample(sample_opt.value(),
+                                                                 gst_sample_unref);
   const std::int64_t inflight = state_->inflight.load(std::memory_order_relaxed);
   if (inflight > 0) {
     state_->inflight.fetch_sub(1, std::memory_order_relaxed);
@@ -2073,20 +2197,21 @@ Sample InputStream::pull(int timeout_ms) {
   InputStreamDecodeProfileScope decode_profile_scope(decode_profile_enabled ? &decode_profile
                                                                             : nullptr);
   const auto restore_buffer_meta_start = InputStreamDecodeProfileClock::now();
-  maybe_restore_cached_preprocess_meta(*state_, sample);
+  maybe_restore_cached_preprocess_meta(*state_, sample.get());
   if (g_inputstream_decode_profile) {
     g_inputstream_decode_profile->restore_buffer_meta_ms += inputstream_decode_profile_ms(
         InputStreamDecodeProfileClock::now() - restore_buffer_meta_start);
   }
   const auto envelope_start = InputStreamDecodeProfileClock::now();
-  Sample out = sample_from_gst_envelope(sample, "InputStream::pull", state_->opt.copy_output,
+  Sample out = sample_from_gst_envelope(sample.get(), "InputStream::pull", state_->opt.copy_output,
                                         &state_->opt.output_override, state_.get());
   if (g_inputstream_decode_profile) {
     g_inputstream_decode_profile->envelope_ms +=
         inputstream_decode_profile_ms(InputStreamDecodeProfileClock::now() - envelope_start);
   }
   const auto restore_sample_meta_start = InputStreamDecodeProfileClock::now();
-  maybe_restore_cached_preprocess_meta_on_sample(*state_, &out);
+  if (!state_->opt.class_map_window) // Already restored before the class-map window check.
+    maybe_restore_cached_preprocess_meta_on_sample(*state_, &out);
   if (g_inputstream_decode_profile) {
     g_inputstream_decode_profile->restore_sample_meta_ms += inputstream_decode_profile_ms(
         InputStreamDecodeProfileClock::now() - restore_sample_meta_start);
@@ -2147,14 +2272,14 @@ Sample InputStream::pull(int timeout_ms) {
         inputstream_decode_profile_ms(t_decode_end - t_decode_start);
   }
   const bool pool_dbg = pipeline_internal::env_bool("SIMA_INPUTSTREAM_POOL_DEBUG", false);
-  GstBuffer* buf = gst_sample_get_buffer(sample);
-  const guint sample_ref = GST_MINI_OBJECT_REFCOUNT_VALUE(sample);
+  GstBuffer* buf = gst_sample_get_buffer(sample.get());
+  const guint sample_ref = GST_MINI_OBJECT_REFCOUNT_VALUE(sample.get());
   const guint buf_ref = buf ? GST_MINI_OBJECT_REFCOUNT_VALUE(buf) : 0u;
   const gboolean buf_writable = buf ? gst_buffer_is_writable(buf) : FALSE;
   const bool weak_dbg = pipeline_internal::env_bool("SIMA_INPUTSTREAM_WEAKREF_DEBUG", false);
   if (weak_dbg) {
     auto* sample_tag = new WeakRefTag{next_weak_id(), "sample"};
-    gst_mini_object_weak_ref(GST_MINI_OBJECT(sample), mini_object_weak_notify, sample_tag);
+    gst_mini_object_weak_ref(GST_MINI_OBJECT(sample.get()), mini_object_weak_notify, sample_tag);
     if (buf) {
       auto* buf_tag = new WeakRefTag{next_weak_id(), "buffer"};
       gst_mini_object_weak_ref(GST_MINI_OBJECT(buf), mini_object_weak_notify, buf_tag);
@@ -2169,7 +2294,7 @@ Sample InputStream::pull(int timeout_ms) {
                  buf ? static_cast<void*>(buf->pool) : nullptr, buf_writable ? "true" : "false");
   }
 
-  gst_sample_unref(sample);
+  sample.reset();
   if (decode_profile_enabled) {
     log_inputstream_decode_profile(decode_profile);
   }

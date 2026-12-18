@@ -22,6 +22,7 @@
 #include "pipeline/internal/Diagnostics.h"
 #include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/GstDiagnosticsUtil.h"
+#include "pipeline/internal/GstErrorNormalizer.h"
 #include "pipeline/internal/SimaaiGuard.h"
 #include "pipeline/internal/SyncBuild.h"
 #include "pipeline/internal/TensorUtil.h"
@@ -38,14 +39,10 @@
 #include "pipeline/TensorAdapters.h"
 #include "nodes/groups/internal/VideoSenderRawIngress.h"
 #include "nodes/io/RTSPInput.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "nodes/rtp/H264CapsFixup.h"
-#include "nodes/sima/Cast.h"
-#include "nodes/sima/CastTess.h"
 #include "nodes/sima/Preproc.h"
-#include "nodes/sima/Quant.h"
-#include "nodes/sima/QuantTess.h"
-#include "nodes/sima/SimaBoxDecode.h"
-#include "nodes/sima/Tess.h"
+#include "nodes/sima/internal/ImageTransformPolicy.h"
 #include "model/internal/ModelRouteRetarget.h"
 
 #include <gst/gst.h>
@@ -64,6 +61,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <locale>
 #include <cstddef>
 #include <cstdint>
 #include <cctype>
@@ -74,6 +72,7 @@
 #include <fstream>
 #include <iterator>
 #include <iomanip>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -82,6 +81,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <unordered_set>
 #include <unordered_map>
 #include <utility>
@@ -113,6 +113,19 @@ namespace {
   const std::string message =
       pipeline_internal::error_util::decorate_error(rep.error_code, rep.repro_note);
   throw NeatError(message, std::move(rep));
+}
+
+[[noreturn]] void rethrow_load_error(const NeatError& error, const std::string& context) {
+  GraphReport report = error.report();
+  if (report.error_code.empty())
+    report.error_code = error_codes::kIoParse;
+  if (report.repro_note.empty())
+    report.repro_note = "could not restore the saved graph";
+  report.repro_note.insert(
+      0, pipeline_internal::redact_gst_credentials("Graph::load: " + context + ": "));
+  const std::string message =
+      pipeline_internal::error_util::decorate_error(report.error_code, report.repro_note);
+  throw NeatError(message, std::move(report));
 }
 
 struct JsonValue {
@@ -371,11 +384,10 @@ private:
       }
     }
     v.str = s_.substr(start, pos_ - start);
-    try {
-      v.num = std::stod(v.str);
-    } catch (const std::exception&) {
+    const char* end = v.str.data() + v.str.size();
+    const auto [ptr, ec] = std::from_chars(v.str.data(), end, v.num);
+    if (ec != std::errc{} || ptr != end)
       fail_at(start, "invalid numeric token '" + v.str + "'");
-    }
     return v;
   }
 
@@ -520,25 +532,22 @@ std::uint64_t uint64_field(const JsonValue::JsonObject& obj, const char* key,
   return value;
 }
 
-int strict_enum_field(const JsonValue::JsonObject& obj, const char* key, int fallback) {
-  const auto* value = object_field(obj, key);
-  if (!value || value->type == JsonValue::Type::Null)
-    return fallback;
-  if (value->type != JsonValue::Type::Number || !std::isfinite(value->num) ||
-      std::trunc(value->num) != value->num || value->num < std::numeric_limits<int>::min() ||
-      value->num > std::numeric_limits<int>::max())
-    throw std::invalid_argument(std::string(key) + " requires an integer enum value");
-  return static_cast<int>(value->num);
-}
-
-double double_field(const JsonValue::JsonObject& obj, const char* key, double fallback = 0.0) {
-  const JsonValue* value = object_field(obj, key);
-  return value && value->type == JsonValue::Type::Number ? value->num : fallback;
-}
-
 bool bool_field(const JsonValue::JsonObject& obj, const char* key, bool fallback = false) {
   const JsonValue* value = object_field(obj, key);
   return value && value->type == JsonValue::Type::Bool ? value->b : fallback;
+}
+
+// Graph JSON has no field for an explicit YUYV color interpretation; refuse to drop it.
+void reject_unsaved_source_color(const std::shared_ptr<Node>& node, const std::string& path) {
+  const auto* pre = dynamic_cast<const Preproc*>(node.get());
+  if (!pre)
+    return;
+  const auto* policy = internal::ImageTransformAccess::policy(*pre);
+  if (pre->options().input_color || (policy && !policy->colorimetry.empty()))
+    throw_io_error(error_codes::kPipelineShape, "Graph::save", path,
+                   "Graph JSON does not store PreprocOptions::input_color or "
+                   "ColorConvertOptions::input_colorimetry.",
+                   "Build this Graph in code from usb_camera_info(...) instead of saving it.");
 }
 
 void write_video_sender_raw_ingress_json(std::ostream& out, const Node* node) {
@@ -550,7 +559,8 @@ void write_video_sender_raw_ingress_json(std::ostream& out, const Node* node) {
     return;
   }
   out << "\"video_sender_raw_ingress\":{\"width\":" << config->width
-      << ",\"height\":" << config->height << ",\"fps\":" << config->fps << "},";
+      << ",\"height\":" << config->height << ",\"fps\":" << config->fps
+      << ",\"require_direct\":" << (config->require_direct ? "true" : "false") << "},";
 }
 
 std::optional<nodes::groups::internal::VideoSenderRawIngressConfig>
@@ -571,12 +581,12 @@ parse_video_sender_raw_ingress_json(const JsonValue::JsonObject& node, const std
       .height = int_field(*value->obj, "height", -1),
       .fps = int_field(*value->obj, "fps", -1),
       .fallback_element_names = {},
+      .require_direct = bool_field(*value->obj, "require_direct", false),
   };
-  const bool valid_geometry =
-      (config.width == 0 && config.height == 0) || (config.width > 0 && config.height > 0);
-  if (!valid_geometry || config.fps <= 0) {
+  if (!nodes::groups::internal::valid_raw_ingress_geometry(config.width, config.height) ||
+      config.fps <= 0) {
     throw_io_error(error_codes::kIoParse, "Graph::load", path,
-                   "video_sender_raw_ingress requires paired zero or positive dimensions and "
+                   "video_sender_raw_ingress requires paired zero or positive even dimensions and "
                    "positive fps (node_index=" +
                        std::to_string(node_index) + ")");
   }
@@ -616,45 +626,16 @@ void warn_deprecated_use_simaai_pool_json_once() {
   static std::once_flag warned;
   std::call_once(warned, []() {
     std::fprintf(stderr, "[WARN] Graph JSON field 'use_simaai_pool' is deprecated. "
-                         "Use 'memory_policy' instead.\n");
+                         "Leave input allocation to Core in new graphs.\n");
   });
 }
 
 InputMemoryPolicy effective_input_memory_policy(const InputOptions& opt) {
   if (!opt.use_simaai_pool && opt.memory_policy == InputMemoryPolicy::Auto) {
-    return InputMemoryPolicy::SystemMemory;
+    return pipeline_internal::legacy_input_memory_policy(
+        pipeline_internal::InputMemoryTarget::SystemMemory);
   }
   return opt.memory_policy;
-}
-
-std::vector<int> int_array_field(const JsonValue::JsonObject& obj, const char* key) {
-  std::vector<int> out;
-  const JsonValue* value = object_field(obj, key);
-  if (!value || value->type != JsonValue::Type::Array || !value->arr) {
-    return out;
-  }
-  out.reserve(value->arr->size());
-  for (const auto& item : *value->arr) {
-    if (item.type == JsonValue::Type::Number) {
-      out.push_back(static_cast<int>(item.num));
-    }
-  }
-  return out;
-}
-
-std::array<float, 3> float3_field(const JsonValue::JsonObject& obj, const char* key,
-                                  std::array<float, 3> fallback) {
-  const JsonValue* value = object_field(obj, key);
-  if (!value || value->type != JsonValue::Type::Array || !value->arr) {
-    return fallback;
-  }
-  for (std::size_t i = 0; i < fallback.size() && i < value->arr->size(); ++i) {
-    const JsonValue& item = (*value->arr)[i];
-    if (item.type == JsonValue::Type::Number) {
-      fallback[i] = static_cast<float>(item.num);
-    }
-  }
-  return fallback;
 }
 
 const char* combine_policy_name(CombinePolicy policy) {
@@ -722,13 +703,117 @@ void write_preprocess_meta_json(std::ostream& oss, const PreprocessMetaTemplate&
   oss << "]}";
 }
 
-int checked_json_integer(const JsonValue& v, const std::string& field) {
-  int result = 0;
+template <typename Int = int>
+Int checked_json_integer(const JsonValue& v, const std::string& field) {
+  Int result = 0;
   const char* end = v.str.data() + v.str.size();
   const auto [ptr, ec] = std::from_chars(v.str.data(), end, result);
   if (v.type != JsonValue::Type::Number || ec != std::errc{} || ptr != end)
-    throw std::invalid_argument(field + " requires an integer");
+    throw std::invalid_argument(field + " requires an integer in range");
   return result;
+}
+
+template <typename T> T checked_scalar(const JsonValue& v, const std::string& field) {
+  if constexpr (std::is_same_v<T, std::string>) {
+    if (v.type != JsonValue::Type::String)
+      throw std::invalid_argument(field + " requires a string");
+    return v.str;
+  } else if constexpr (std::is_same_v<T, bool>) {
+    if (v.type != JsonValue::Type::Bool)
+      throw std::invalid_argument(field + " requires a boolean");
+    return v.b;
+  } else if constexpr (std::is_enum_v<T>) {
+    return static_cast<T>(checked_json_integer<std::underlying_type_t<T>>(v, field));
+  } else if constexpr (std::is_integral_v<T>) {
+    return checked_json_integer<T>(v, field);
+  } else {
+    static_assert(std::is_floating_point_v<T>);
+    if (v.type != JsonValue::Type::Number || !std::isfinite(v.num) ||
+        std::abs(v.num) > std::numeric_limits<T>::max())
+      throw std::invalid_argument(field + " requires a finite number in range");
+    const T result = static_cast<T>(v.num);
+    if (result == 0 && v.num != 0)
+      throw std::invalid_argument(field + " is too small to represent");
+    return result;
+  }
+}
+
+template <typename T>
+T scalar_field(const JsonValue::JsonObject& obj, const char* key, T fallback) {
+  if (const auto* value = object_field(obj, key))
+    return checked_scalar<T>(*value, key);
+  return fallback;
+}
+
+template <typename T>
+std::optional<T> optional_field(const JsonValue::JsonObject& obj, const char* key,
+                                bool nullable = false) {
+  const auto* value = object_field(obj, key);
+  if (!value || (nullable && value->type == JsonValue::Type::Null))
+    return std::nullopt;
+  return checked_scalar<T>(*value, key);
+}
+
+int size_field(const JsonValue::JsonObject& obj, const char* key, int fallback) {
+  const int size = scalar_field(obj, key, fallback);
+  if (size < 0)
+    throw std::invalid_argument(std::string(key) + " cannot be negative");
+  return size;
+}
+
+template <typename Enum>
+Enum enum_field(const JsonValue::JsonObject& obj, const char* key, Enum fallback, Enum last,
+                Enum first = static_cast<Enum>(0)) {
+  const int value = scalar_field(obj, key, static_cast<int>(fallback));
+  if (value < static_cast<int>(first) || value > static_cast<int>(last))
+    throw std::invalid_argument(std::string(key) + " has unknown enum value " +
+                                std::to_string(value));
+  return static_cast<Enum>(value);
+}
+
+const JsonValue::JsonObject& checked_object(const JsonValue& v, const char* field) {
+  if (!v.obj)
+    throw std::invalid_argument(std::string(field) + " requires an object");
+  return *v.obj;
+}
+
+const JsonValue::JsonObject* optional_object(const JsonValue::JsonObject& obj, const char* key) {
+  const auto* value = object_field(obj, key);
+  return value ? &checked_object(*value, key) : nullptr;
+}
+
+const JsonValue::JsonArray* optional_array(const JsonValue::JsonObject& obj, const char* key) {
+  const auto* value = object_field(obj, key);
+  if (!value)
+    return nullptr;
+  if (!value->arr)
+    throw std::invalid_argument(std::string(key) + " requires an array");
+  return value->arr.get();
+}
+
+std::vector<int> int_array_field(const JsonValue::JsonObject& obj, const char* key) {
+  std::vector<int> out;
+  if (const auto* array = optional_array(obj, key)) {
+    out.reserve(array->size());
+    for (const auto& item : *array) {
+      const auto value = checked_json_integer(item, key);
+      if (value < 0)
+        throw std::invalid_argument(std::string(key) + " requires non-negative integers");
+      out.push_back(value);
+    }
+  }
+  return out;
+}
+
+std::array<float, 3> float3_field(const JsonValue::JsonObject& obj, const char* key,
+                                  std::array<float, 3> fallback) {
+  if (const auto* array = optional_array(obj, key)) {
+    if (array->size() != fallback.size())
+      throw std::invalid_argument(std::string(key) + " requires three values");
+    for (std::size_t i = 0; i < fallback.size(); ++i)
+      fallback[i] = checked_scalar<float>((*array)[i], key);
+  }
+  return fallback;
 }
 
 PreprocessMetaTemplate parse_preprocess_meta(const JsonValue::JsonObject& obj) {
@@ -794,7 +879,12 @@ PreprocessMetaTemplate parse_preprocess_meta(const JsonValue::JsonObject& obj) {
   return meta;
 }
 
-void write_input_options_json(std::ostream& oss, const InputOptions& opt) {
+void write_input_options_json(std::ostream& oss, const InputOptions& opt,
+                              pipeline_internal::InputMemoryTarget allocation) {
+  const auto requested = effective_input_memory_policy(opt);
+  const auto saved_policy = requested == InputMemoryPolicy::Auto
+                                ? pipeline_internal::legacy_input_memory_policy(allocation)
+                                : requested;
   oss << "{\"payload_type\":" << static_cast<int>(opt.payload_type) << "," << "\"format\":\""
       << json_escape(opt.format.str()) << "\"," << "\"width\":" << opt.width << ","
       << "\"height\":" << opt.height << "," << "\"depth\":" << opt.depth << ","
@@ -806,7 +896,7 @@ void write_input_options_json(std::ostream& oss, const InputOptions& opt) {
       << "\"do_timestamp\":" << (opt.do_timestamp ? "true" : "false") << ","
       << "\"block\":" << (opt.block ? "true" : "false") << ","
       << "\"stream_type\":" << opt.stream_type << "," << "\"max_bytes\":" << opt.max_bytes << ","
-      << "\"memory_policy\":" << static_cast<int>(effective_input_memory_policy(opt)) << ","
+      << "\"memory_policy\":" << static_cast<int>(saved_policy) << ","
       << "\"pool_min_buffers\":" << opt.pool_min_buffers << ","
       << "\"pool_max_buffers\":" << opt.pool_max_buffers << "," << "\"buffer_name\":\""
       << json_escape(opt.buffer_name) << '"';
@@ -860,7 +950,8 @@ InputOptions parse_input_options(const JsonValue::JsonObject& obj) {
     if (deprecated_pool->type == JsonValue::Type::Bool) {
       opt.use_simaai_pool = deprecated_pool->b;
       if (!opt.use_simaai_pool && !memory_policy_value) {
-        opt.memory_policy = InputMemoryPolicy::SystemMemory;
+        opt.memory_policy = pipeline_internal::legacy_input_memory_policy(
+            pipeline_internal::InputMemoryTarget::SystemMemory);
       }
     }
   }
@@ -877,16 +968,34 @@ void write_output_options_json(std::ostream& oss, const OutputOptions& opt) {
   oss << "{\"max_buffers\":" << opt.max_buffers << ","
       << "\"drop\":" << (opt.drop ? "true" : "false") << ","
       << "\"sync\":" << (opt.sync ? "true" : "false") << "," << "\"combine_policy\":\""
-      << combine_policy_name(opt.combine_policy) << "\"}";
+      << combine_policy_name(opt.combine_policy)
+      << "\",\"placement\":" << static_cast<int>(opt.placement) << "}";
 }
 
-OutputOptions parse_output_options(const JsonValue::JsonObject& obj) {
+OutputOptions parse_output_options(const JsonValue::JsonObject& obj, bool strict = false) {
   OutputOptions opt;
-  opt.max_buffers = int_field(obj, "max_buffers", opt.max_buffers);
-  opt.drop = bool_field(obj, "drop", opt.drop);
-  opt.sync = bool_field(obj, "sync", opt.sync);
-  opt.combine_policy = parse_combine_policy(
-      string_field(obj, "combine_policy", combine_policy_name(opt.combine_policy)));
+  opt.max_buffers = strict ? size_field(obj, "max_buffers", opt.max_buffers)
+                           : int_field(obj, "max_buffers", opt.max_buffers);
+  opt.drop = strict ? scalar_field(obj, "drop", opt.drop) : bool_field(obj, "drop", opt.drop);
+  opt.sync = strict ? scalar_field(obj, "sync", opt.sync) : bool_field(obj, "sync", opt.sync);
+  if (const auto* placement = object_field(obj, "placement")) {
+    if (placement->type != JsonValue::Type::Number ||
+        (placement->num != static_cast<int>(OutputPlacement::Auto) &&
+         placement->num != static_cast<int>(OutputPlacement::DSP))) {
+      if (strict)
+        throw std::invalid_argument("unknown Output placement");
+      throw_io_error(error_codes::kIoParse, "Graph::load", "", "unknown Output placement");
+    }
+    if (strict)
+      (void)checked_json_integer(*placement, "Output placement");
+    opt.placement = static_cast<OutputPlacement>(static_cast<int>(placement->num));
+  }
+  const std::string fallback = combine_policy_name(opt.combine_policy);
+  const std::string policy = strict ? scalar_field(obj, "combine_policy", fallback)
+                                    : string_field(obj, "combine_policy", fallback);
+  opt.combine_policy = parse_combine_policy(policy);
+  if (strict && policy != combine_policy_name(opt.combine_policy))
+    throw std::invalid_argument("unknown combine_policy '" + policy + "'");
   return opt;
 }
 
@@ -894,8 +1003,22 @@ template <typename EnumT> int enum_int(EnumT value) {
   return static_cast<int>(value);
 }
 
+template <typename Real> void write_model_number(std::ostream& oss, Real value) {
+  // Provenance can be captured before save; validation at save names the offending option.
+  if (!std::isfinite(value))
+    oss << "\"non-finite\"";
+  else
+    oss << value;
+}
+
 void write_float3_json(std::ostream& oss, const std::array<float, 3>& values) {
-  oss << "[" << values[0] << "," << values[1] << "," << values[2] << "]";
+  oss << '[';
+  write_model_number(oss, values[0]);
+  oss << ',';
+  write_model_number(oss, values[1]);
+  oss << ',';
+  write_model_number(oss, values[2]);
+  oss << ']';
 }
 
 void write_resize_json(std::ostream& oss, const ResizeSpec& spec) {
@@ -914,32 +1037,25 @@ void write_resize_json(std::ostream& oss, const ResizeSpec& spec) {
 
 ResizeSpec parse_resize_json(const JsonValue::JsonObject& obj) {
   ResizeSpec spec;
-  spec.enable = static_cast<AutoFlag>(int_field(obj, "enable", enum_int(spec.enable)));
-  spec.width = int_field(obj, "width", spec.width);
-  spec.height = int_field(obj, "height", spec.height);
-  spec.mode = static_cast<ResizeMode>(strict_enum_field(obj, "mode", enum_int(spec.mode)));
-  if (spec.mode != ResizeMode::Stretch && spec.mode != ResizeMode::Letterbox &&
-      spec.mode != ResizeMode::Crop)
-    throw std::invalid_argument("preprocess.resize.mode is invalid");
-  spec.pad_value = int_field(obj, "pad_value", spec.pad_value);
-  spec.scaling_type = string_field(obj, "scaling_type", spec.scaling_type);
-  spec.placement = static_cast<LetterboxPlacement>(
-      strict_enum_field(obj, "placement", enum_int(spec.placement)));
-  if (spec.placement != LetterboxPlacement::Center && spec.placement != LetterboxPlacement::TopLeft)
-    throw std::invalid_argument("preprocess.resize.placement is invalid");
+  spec.enable = enum_field(obj, "enable", spec.enable, AutoFlag::Off);
+  spec.width = size_field(obj, "width", spec.width);
+  spec.height = size_field(obj, "height", spec.height);
+  spec.mode = enum_field(obj, "mode", spec.mode, ResizeMode::Crop);
+  spec.pad_value = scalar_field(obj, "pad_value", spec.pad_value);
+  spec.scaling_type = scalar_field(obj, "scaling_type", spec.scaling_type);
+  spec.placement = scalar_field(obj, "placement", spec.placement);
   if (const auto* value = object_field(obj, "interpolation");
       value && value->type != JsonValue::Type::Null) {
-    spec.interpolation =
-        static_cast<ResizeInterpolation>(strict_enum_field(obj, "interpolation", 0));
-    (void)internal::resolve_resize_scaling_type(spec);
+    spec.interpolation = enum_field(obj, "interpolation", ResizeInterpolation::Nearest,
+                                    ResizeInterpolation::BilinearAntialiased);
+    try {
+      (void)internal::resolve_resize_scaling_type(spec);
+    } catch (const NeatError& e) {
+      // The file boundary supplies the save/load error code, not the planner.
+      throw std::invalid_argument(e.report().repro_note);
+    }
   }
-  if (const auto* value = object_field(obj, "shorter_side");
-      value && value->type != JsonValue::Type::Null) {
-    spec.shorter_side = strict_enum_field(obj, "shorter_side", 0);
-    if (*spec.shorter_side <= 0 || *spec.shorter_side > 4096 || spec.mode != ResizeMode::Crop)
-      throw std::invalid_argument(
-          "preprocess.resize.shorter_side requires Crop and a size in 1..4096");
-  }
+  spec.shorter_side = optional_field<int>(obj, "shorter_side", true);
   return spec;
 }
 
@@ -951,11 +1067,11 @@ void write_color_convert_json(std::ostream& oss, const ColorConvertSpec& spec) {
 
 ColorConvertSpec parse_color_convert_json(const JsonValue::JsonObject& obj) {
   ColorConvertSpec spec;
-  spec.enable = static_cast<AutoFlag>(int_field(obj, "enable", enum_int(spec.enable)));
-  spec.input_format = static_cast<PreprocessColorFormat>(
-      int_field(obj, "input_format", enum_int(spec.input_format)));
-  spec.output_format = static_cast<PreprocessColorFormat>(
-      int_field(obj, "output_format", enum_int(spec.output_format)));
+  spec.enable = enum_field(obj, "enable", spec.enable, AutoFlag::Off);
+  spec.input_format =
+      enum_field(obj, "input_format", spec.input_format, PreprocessColorFormat::YUYV);
+  spec.output_format =
+      enum_field(obj, "output_format", spec.output_format, PreprocessColorFormat::YUYV);
   return spec;
 }
 
@@ -967,7 +1083,7 @@ void write_layout_convert_json(std::ostream& oss, const LayoutConvertSpec& spec)
 
 LayoutConvertSpec parse_layout_convert_json(const JsonValue::JsonObject& obj) {
   LayoutConvertSpec spec;
-  spec.enable = static_cast<AutoFlag>(int_field(obj, "enable", enum_int(spec.enable)));
+  spec.enable = enum_field(obj, "enable", spec.enable, AutoFlag::Off);
   spec.perm = int_array_field(obj, "perm");
   return spec;
 }
@@ -982,25 +1098,26 @@ void write_normalize_json(std::ostream& oss, const NormalizeSpec& spec) {
 
 NormalizeSpec parse_normalize_json(const JsonValue::JsonObject& obj) {
   NormalizeSpec spec;
-  spec.enable = static_cast<AutoFlag>(int_field(obj, "enable", enum_int(spec.enable)));
+  spec.enable = enum_field(obj, "enable", spec.enable, AutoFlag::Off);
   spec.mean = float3_field(obj, "mean", spec.mean);
   spec.stddev = float3_field(obj, "stddev", spec.stddev);
-  spec.has_explicit_stats = bool_field(obj, "has_explicit_stats", spec.has_explicit_stats);
+  spec.has_explicit_stats = scalar_field(obj, "has_explicit_stats", spec.has_explicit_stats);
   return spec;
 }
 
 void write_quantize_json(std::ostream& oss, const QuantizeSpec& spec) {
   oss << "{\"enable\":" << enum_int(spec.enable) << "," << "\"zero_point\":" << spec.zero_point
-      << "," << "\"scale\":" << spec.scale << "," << "\"output_dtype\":\""
-      << json_escape(spec.output_dtype) << "\"}";
+      << ",\"scale\":";
+  write_model_number(oss, spec.scale);
+  oss << ",\"output_dtype\":\"" << json_escape(spec.output_dtype) << "\"}";
 }
 
 QuantizeSpec parse_quantize_json(const JsonValue::JsonObject& obj) {
   QuantizeSpec spec;
-  spec.enable = static_cast<AutoFlag>(int_field(obj, "enable", enum_int(spec.enable)));
-  spec.zero_point = int_field(obj, "zero_point", spec.zero_point);
-  spec.scale = double_field(obj, "scale", spec.scale);
-  spec.output_dtype = string_field(obj, "output_dtype", spec.output_dtype);
+  spec.enable = enum_field(obj, "enable", spec.enable, AutoFlag::Off);
+  spec.zero_point = scalar_field(obj, "zero_point", spec.zero_point);
+  spec.scale = scalar_field(obj, "scale", spec.scale);
+  spec.output_dtype = scalar_field(obj, "output_dtype", spec.output_dtype);
   return spec;
 }
 
@@ -1012,7 +1129,7 @@ void write_tessellate_json(std::ostream& oss, const TessellateSpec& spec) {
 
 TessellateSpec parse_tessellate_json(const JsonValue::JsonObject& obj) {
   TessellateSpec spec;
-  spec.enable = static_cast<AutoFlag>(int_field(obj, "enable", enum_int(spec.enable)));
+  spec.enable = enum_field(obj, "enable", spec.enable, AutoFlag::Off);
   spec.slice_shape = int_array_field(obj, "slice_shape");
   return spec;
 }
@@ -1033,42 +1150,22 @@ void write_transform_json(std::ostream& oss, const Transform& transform) {
   oss << "}";
 }
 
-Transform parse_transform_json(const JsonValue::JsonObject& obj) {
-  Transform transform;
-  transform.type = static_cast<TransformType>(int_field(obj, "type", enum_int(transform.type)));
-  if (const JsonValue* v = object_field(obj, "resize");
-      v && v->type == JsonValue::Type::Object && v->obj) {
-    transform.resize = parse_resize_json(*v->obj);
-  }
-  if (const JsonValue* v = object_field(obj, "color_convert");
-      v && v->type == JsonValue::Type::Object && v->obj) {
-    transform.color_convert = parse_color_convert_json(*v->obj);
-  }
-  if (const JsonValue* v = object_field(obj, "layout_convert");
-      v && v->type == JsonValue::Type::Object && v->obj) {
-    transform.layout_convert = parse_layout_convert_json(*v->obj);
-  }
-  if (const JsonValue* v = object_field(obj, "normalize");
-      v && v->type == JsonValue::Type::Object && v->obj) {
-    transform.normalize = parse_normalize_json(*v->obj);
-  }
-  if (const JsonValue* v = object_field(obj, "quantize");
-      v && v->type == JsonValue::Type::Object && v->obj) {
-    transform.quantize = parse_quantize_json(*v->obj);
-  }
-  if (const JsonValue* v = object_field(obj, "tessellate");
-      v && v->type == JsonValue::Type::Object && v->obj) {
-    transform.tessellate = parse_tessellate_json(*v->obj);
-  }
-  return transform;
+void parse_preprocess_specs(const JsonValue::JsonObject& obj, auto& opt) {
+  if (const auto* v = optional_object(obj, "resize"))
+    opt.resize = parse_resize_json(*v);
+  if (const auto* v = optional_object(obj, "color_convert"))
+    opt.color_convert = parse_color_convert_json(*v);
+  if (const auto* v = optional_object(obj, "layout_convert"))
+    opt.layout_convert = parse_layout_convert_json(*v);
+  if (const auto* v = optional_object(obj, "normalize"))
+    opt.normalize = parse_normalize_json(*v);
+  if (const auto* v = optional_object(obj, "quantize"))
+    opt.quantize = parse_quantize_json(*v);
+  if (const auto* v = optional_object(obj, "tessellate"))
+    opt.tessellate = parse_tessellate_json(*v);
 }
 
 void write_preprocess_options_json(std::ostream& oss, const PreprocessOptions& opt) {
-  const auto previous_precision = oss.precision();
-  if (opt.rescale_factor || opt.quantization_step ||
-      opt.color_conversion_placement != PreprocColorConversionPlacement::AfterResize ||
-      opt.floating_conversion != PreprocFloatingConversion::Legacy)
-    oss << std::setprecision(std::numeric_limits<float>::max_digits10);
   oss << "{\"kind\":" << enum_int(opt.kind) << "," << "\"enable\":" << enum_int(opt.enable) << ","
       << "\"input_max_width\":" << opt.input_max_width << ","
       << "\"input_max_height\":" << opt.input_max_height << ","
@@ -1092,77 +1189,43 @@ void write_preprocess_options_json(std::ostream& oss, const PreprocessOptions& o
     write_transform_json(oss, opt.transforms[i]);
   }
   oss << "],\"preset\":" << enum_int(opt.preset);
-  if (opt.rescale_factor)
-    oss << ",\"rescale_factor\":" << *opt.rescale_factor;
-  if (opt.quantization_step)
-    oss << ",\"quantization_step\":" << *opt.quantization_step;
+  if (opt.rescale_factor) {
+    oss << ",\"rescale_factor\":";
+    write_model_number(oss, *opt.rescale_factor);
+  }
+  if (opt.quantization_step) {
+    oss << ",\"quantization_step\":";
+    write_model_number(oss, *opt.quantization_step);
+  }
   if (opt.color_conversion_placement != PreprocColorConversionPlacement::AfterResize)
     oss << ",\"color_conversion_placement\":" << enum_int(opt.color_conversion_placement);
   if (opt.floating_conversion != PreprocFloatingConversion::Legacy)
     oss << ",\"floating_conversion\":" << enum_int(opt.floating_conversion);
   oss << "}";
-  oss.precision(previous_precision);
 }
 
 PreprocessOptions parse_preprocess_options_json(const JsonValue::JsonObject& obj) {
   PreprocessOptions opt;
-  opt.kind = static_cast<InputKind>(int_field(obj, "kind", enum_int(opt.kind)));
-  opt.enable = static_cast<AutoFlag>(int_field(obj, "enable", enum_int(opt.enable)));
-  opt.input_max_width = int_field(obj, "input_max_width", opt.input_max_width);
-  opt.input_max_height = int_field(obj, "input_max_height", opt.input_max_height);
-  opt.input_max_depth = int_field(obj, "input_max_depth", opt.input_max_depth);
-  if (const JsonValue* v = object_field(obj, "resize");
-      v && v->type == JsonValue::Type::Object && v->obj) {
-    opt.resize = parse_resize_json(*v->obj);
-  }
-  if (const JsonValue* v = object_field(obj, "color_convert");
-      v && v->type == JsonValue::Type::Object && v->obj) {
-    opt.color_convert = parse_color_convert_json(*v->obj);
-  }
-  if (const JsonValue* v = object_field(obj, "layout_convert");
-      v && v->type == JsonValue::Type::Object && v->obj) {
-    opt.layout_convert = parse_layout_convert_json(*v->obj);
-  }
-  if (const JsonValue* v = object_field(obj, "normalize");
-      v && v->type == JsonValue::Type::Object && v->obj) {
-    opt.normalize = parse_normalize_json(*v->obj);
-  }
-  if (const JsonValue* v = object_field(obj, "quantize");
-      v && v->type == JsonValue::Type::Object && v->obj) {
-    opt.quantize = parse_quantize_json(*v->obj);
-  }
-  if (const JsonValue* v = object_field(obj, "tessellate");
-      v && v->type == JsonValue::Type::Object && v->obj) {
-    opt.tessellate = parse_tessellate_json(*v->obj);
-  }
-  opt.transforms.clear();
-  if (const JsonValue* v = object_field(obj, "transforms");
-      v && v->type == JsonValue::Type::Array && v->arr) {
-    for (const auto& item : *v->arr) {
-      if (item.type == JsonValue::Type::Object && item.obj) {
-        opt.transforms.push_back(parse_transform_json(*item.obj));
-      }
+  opt.kind = enum_field(obj, "kind", opt.kind, InputKind::Tensor);
+  opt.enable = enum_field(obj, "enable", opt.enable, AutoFlag::Off);
+  opt.input_max_width = size_field(obj, "input_max_width", opt.input_max_width);
+  opt.input_max_height = size_field(obj, "input_max_height", opt.input_max_height);
+  opt.input_max_depth = size_field(obj, "input_max_depth", opt.input_max_depth);
+  parse_preprocess_specs(obj, opt);
+  if (const auto* transforms = optional_array(obj, "transforms")) {
+    for (const auto& item : *transforms) {
+      const auto& fields = checked_object(item, "transforms entry");
+      auto& transform = opt.transforms.emplace_back();
+      transform.type = enum_field(fields, "type", transform.type, TransformType::Tessellate);
+      parse_preprocess_specs(fields, transform);
     }
   }
-  opt.preset = static_cast<NormalizePreset>(int_field(obj, "preset", enum_int(opt.preset)));
-  const auto source_float = [&](const char* key) -> std::optional<float> {
-    const auto* value = object_field(obj, key);
-    if (!value || value->type == JsonValue::Type::Null)
-      return std::nullopt;
-    if (value->type != JsonValue::Type::Number || !std::isfinite(value->num) ||
-        std::abs(value->num) > std::numeric_limits<float>::max())
-      throw std::invalid_argument(std::string(key) + " requires a finite FP32 coefficient");
-    return static_cast<float>(value->num);
-  };
-  opt.rescale_factor = source_float("rescale_factor");
-  opt.quantization_step = source_float("quantization_step");
-  const int placement = strict_enum_field(obj, "color_conversion_placement", 0);
-  const int conversion = strict_enum_field(obj, "floating_conversion", 0);
-  if (placement < 0 || placement > 1 || conversion < 0 || conversion > 1)
-    throw std::invalid_argument(
-        "invalid preprocessing color_conversion_placement or floating_conversion");
-  opt.color_conversion_placement = static_cast<PreprocColorConversionPlacement>(placement);
-  opt.floating_conversion = static_cast<PreprocFloatingConversion>(conversion);
+  opt.preset = enum_field(obj, "preset", opt.preset, NormalizePreset::COCO_YOLO);
+  opt.rescale_factor = optional_field<float>(obj, "rescale_factor", true);
+  opt.quantization_step = optional_field<float>(obj, "quantization_step", true);
+  opt.color_conversion_placement =
+      scalar_field(obj, "color_conversion_placement", opt.color_conversion_placement);
+  opt.floating_conversion = scalar_field(obj, "floating_conversion", opt.floating_conversion);
   return opt;
 }
 
@@ -1174,9 +1237,9 @@ void write_processcvu_options_json(std::ostream& oss, const ProcessCvuOptions& o
 
 ProcessCvuOptions parse_processcvu_options_json(const JsonValue::JsonObject& obj) {
   ProcessCvuOptions opt;
-  opt.pre_run_target = string_field(obj, "pre_run_target", opt.pre_run_target);
-  opt.post_run_target = string_field(obj, "post_run_target", opt.post_run_target);
-  opt.async = bool_field(obj, "async", opt.async);
+  opt.pre_run_target = scalar_field(obj, "pre_run_target", opt.pre_run_target);
+  opt.post_run_target = scalar_field(obj, "post_run_target", opt.post_run_target);
+  opt.async = scalar_field(obj, "async", opt.async);
   return opt;
 }
 
@@ -1188,10 +1251,11 @@ void write_processmla_options_json(std::ostream& oss, const ProcessMlaOptions& o
 
 ProcessMlaOptions parse_processmla_options_json(const JsonValue::JsonObject& obj) {
   ProcessMlaOptions opt;
-  opt.async = bool_field(obj, "async", opt.async);
-  opt.output_pool_buffers = int_field(obj, "output_pool_buffers", opt.output_pool_buffers);
+  opt.async = scalar_field(obj, "async", opt.async);
+  // Any value <= 0 selects the runtime default, as documented for the option.
+  opt.output_pool_buffers = scalar_field(obj, "output_pool_buffers", opt.output_pool_buffers);
   opt.defer_output_invalidate =
-      bool_field(obj, "defer_output_invalidate", opt.defer_output_invalidate);
+      scalar_field(obj, "defer_output_invalidate", opt.defer_output_invalidate);
   return opt;
 }
 
@@ -1203,11 +1267,127 @@ void write_prepared_runner_options_json(std::ostream& oss, const PreparedRunnerO
 
 PreparedRunnerOptions parse_prepared_runner_options_json(const JsonValue::JsonObject& obj) {
   PreparedRunnerOptions opt;
-  opt.mode = string_field(obj, "mode", opt.mode);
-  opt.ring_depth = int_field(obj, "ring_depth", opt.ring_depth);
-  opt.profile = bool_field(obj, "profile", opt.profile);
-  opt.dequant_flags = string_field(obj, "dequant_flags", opt.dequant_flags);
+  opt.mode = scalar_field(obj, "mode", opt.mode);
+  opt.ring_depth = size_field(obj, "ring_depth", opt.ring_depth);
+  opt.profile = scalar_field(obj, "profile", opt.profile);
+  opt.dequant_flags = scalar_field(obj, "dequant_flags", opt.dequant_flags);
   return opt;
+}
+
+constexpr const char* kA65WorkersField = "kernel_runner_a65_workers";
+
+int checked_a65_workers(int workers) {
+  if (workers < 1 || workers > 64)
+    throw std::invalid_argument(std::string(kA65WorkersField) + " must be between 1 and 64, got " +
+                                std::to_string(workers));
+  return workers;
+}
+
+void write_execution_json(std::ostream& oss, const AdvancedExecutionOptions& opt,
+                          const std::string& coarse_target = "AUTO",
+                          std::optional<int> a65_workers = std::nullopt) {
+  const char* separator = "";
+  const auto key = [&](const char* name) {
+    oss << separator << '"' << name << "\":";
+    separator = ",";
+  };
+  oss << '{';
+  if (coarse_target != "AUTO") {
+    key("processcvu_requested_run_target");
+    oss << '"' << json_escape(coarse_target) << '"';
+  }
+  if (opt.preprocess_target) {
+    key("preprocess_target");
+    oss << '"' << json_escape(*opt.preprocess_target) << '"';
+  }
+  if (opt.postprocess_target) {
+    key("postprocess_target");
+    oss << '"' << json_escape(*opt.postprocess_target) << '"';
+  }
+  if (opt.preprocess_async) {
+    key("preprocess_async");
+    oss << (*opt.preprocess_async ? "true" : "false");
+  }
+  if (opt.inference_async) {
+    key("inference_async");
+    oss << (*opt.inference_async ? "true" : "false");
+  }
+  if (opt.inference_output_buffers) {
+    key("inference_output_buffers");
+    oss << *opt.inference_output_buffers;
+  }
+  if (opt.defer_output_cache_sync) {
+    key("defer_output_cache_sync");
+    oss << (*opt.defer_output_cache_sync ? "true" : "false");
+  }
+  if (opt.prepared_runner) {
+    key("prepared_runner");
+    write_prepared_runner_options_json(oss, *opt.prepared_runner);
+  }
+  if (opt.internal_queue_depth) {
+    key("internal_queue_depth");
+    oss << *opt.internal_queue_depth;
+  }
+  if (a65_workers) {
+    key(kA65WorkersField);
+    oss << *a65_workers;
+  }
+  oss << '}';
+}
+
+bool has_execution_options(const AdvancedExecutionOptions& opt) {
+  return opt.preprocess_target || opt.postprocess_target || opt.preprocess_async ||
+         opt.inference_async || opt.inference_output_buffers || opt.defer_output_cache_sync ||
+         opt.prepared_runner || opt.internal_queue_depth;
+}
+
+AdvancedExecutionOptions parse_execution_json(const JsonValue::JsonObject& obj) {
+  AdvancedExecutionOptions opt;
+  opt.preprocess_target = optional_field<std::string>(obj, "preprocess_target");
+  opt.postprocess_target = optional_field<std::string>(obj, "postprocess_target");
+  opt.preprocess_async = optional_field<bool>(obj, "preprocess_async");
+  opt.inference_async = optional_field<bool>(obj, "inference_async");
+  opt.inference_output_buffers = optional_field<int>(obj, "inference_output_buffers");
+  opt.defer_output_cache_sync = optional_field<bool>(obj, "defer_output_cache_sync");
+  if (const auto* runner = optional_object(obj, "prepared_runner"))
+    opt.prepared_runner = parse_prepared_runner_options_json(*runner);
+  if (object_field(obj, "internal_queue_depth"))
+    opt.internal_queue_depth = size_field(obj, "internal_queue_depth", 0);
+  return opt;
+}
+
+// A wrapper's settings are independent of any fragment it imports.
+std::string graph_execution_json(const GraphOptions& opt) {
+  AdvancedExecutionOptions execution = opt.advanced_execution;
+  const GraphOptions defaults;
+  const int workers = checked_a65_workers(opt.kernel_runner_a65_workers);
+  const bool has_worker_override = workers != defaults.kernel_runner_a65_workers;
+  if (opt.processcvu.pre_run_target != defaults.processcvu.pre_run_target)
+    execution.preprocess_target = opt.processcvu.pre_run_target;
+  if (opt.processcvu.post_run_target != defaults.processcvu.post_run_target)
+    execution.postprocess_target = opt.processcvu.post_run_target;
+  if (opt.processcvu.async != defaults.processcvu.async)
+    execution.preprocess_async = opt.processcvu.async;
+  if (opt.processmla.async != defaults.processmla.async)
+    execution.inference_async = opt.processmla.async;
+  if (opt.processmla.output_pool_buffers != defaults.processmla.output_pool_buffers)
+    execution.inference_output_buffers = opt.processmla.output_pool_buffers;
+  if (opt.processmla.defer_output_invalidate != defaults.processmla.defer_output_invalidate)
+    execution.defer_output_cache_sync = opt.processmla.defer_output_invalidate;
+  if (!opt.prepared_runner.mode.empty() || opt.prepared_runner.ring_depth ||
+      opt.prepared_runner.profile || !opt.prepared_runner.dequant_flags.empty())
+    execution.prepared_runner = opt.prepared_runner;
+  if (opt.async_queue_depth != defaults.async_queue_depth)
+    execution.internal_queue_depth = opt.async_queue_depth;
+  if (!has_worker_override && !has_execution_options(execution) &&
+      opt.processcvu_requested_run_target == defaults.processcvu_requested_run_target)
+    return {};
+  std::ostringstream oss;
+  oss.imbue(std::locale::classic());
+  write_execution_json(oss, execution, opt.processcvu_requested_run_target,
+                       has_worker_override ? std::optional{workers} : std::nullopt);
+  (void)parse_execution_json(*JsonParser(oss.str()).parse().obj);
+  return oss.str();
 }
 
 void write_model_route_options_json(std::ostream& oss,
@@ -1222,40 +1402,64 @@ void write_model_route_options_json(std::ostream& oss,
   oss << ",\"prepared_runner\":";
   write_prepared_runner_options_json(oss, opt.prepared_runner);
   oss << ",\"async_queue_depth\":" << opt.async_queue_depth
-      << ",\"expose_all_outputs\":" << (opt.expose_all_outputs ? "true" : "false") << "}";
+      << ",\"expose_all_outputs\":" << (opt.expose_all_outputs ? "true" : "false")
+      << ",\"output\":";
+  write_output_options_json(oss, opt.output);
+  if (has_execution_options(opt.advanced_execution)) {
+    oss << ",\"advanced_execution\":";
+    write_execution_json(oss, opt.advanced_execution);
+  }
+  oss << "}";
+}
+
+std::string model_route_options_json_string(const runtime::ModelRouteOptionsProvenance& opt) {
+  std::ostringstream oss;
+  oss.imbue(std::locale::classic());
+  write_model_route_options_json(oss, opt);
+  return oss.str();
 }
 
 Model::RouteOptions parse_model_route_options_json(const JsonValue::JsonObject& obj) {
   Model::RouteOptions opt;
-  opt.upstream_name = string_field(obj, "upstream_name", opt.upstream_name);
-  opt.name_suffix = string_field(obj, "name_suffix", opt.name_suffix);
-  opt.buffer_name = string_field(obj, "buffer_name", opt.buffer_name);
+  opt.upstream_name = scalar_field(obj, "upstream_name", opt.upstream_name);
+  opt.name_suffix = scalar_field(obj, "name_suffix", opt.name_suffix);
+  opt.buffer_name = scalar_field(obj, "buffer_name", opt.buffer_name);
   opt.processcvu_requested_run_target =
-      string_field(obj, "processcvu_requested_run_target", opt.processcvu_requested_run_target);
-  if (const JsonValue* v = object_field(obj, "processcvu");
-      v && v->type == JsonValue::Type::Object && v->obj) {
-    opt.processcvu = parse_processcvu_options_json(*v->obj);
-  }
-  if (const JsonValue* v = object_field(obj, "processmla");
-      v && v->type == JsonValue::Type::Object && v->obj) {
-    opt.processmla = parse_processmla_options_json(*v->obj);
-  }
-  if (const JsonValue* v = object_field(obj, "prepared_runner");
-      v && v->type == JsonValue::Type::Object && v->obj) {
-    opt.prepared_runner = parse_prepared_runner_options_json(*v->obj);
-  }
-  opt.async_queue_depth = int_field(obj, "async_queue_depth", opt.async_queue_depth);
-  opt.expose_all_outputs = bool_field(obj, "expose_all_outputs", opt.expose_all_outputs);
+      scalar_field(obj, "processcvu_requested_run_target", opt.processcvu_requested_run_target);
+  if (const auto* v = optional_object(obj, "processcvu"))
+    opt.processcvu = parse_processcvu_options_json(*v);
+  if (const auto* v = optional_object(obj, "processmla"))
+    opt.processmla = parse_processmla_options_json(*v);
+  if (const auto* v = optional_object(obj, "prepared_runner"))
+    opt.prepared_runner = parse_prepared_runner_options_json(*v);
+  opt.async_queue_depth = size_field(obj, "async_queue_depth", opt.async_queue_depth);
+  opt.expose_all_outputs = scalar_field(obj, "expose_all_outputs", opt.expose_all_outputs);
+  if (const auto* output = optional_object(obj, "output"))
+    opt.output = parse_output_options(*output, true);
+  if (const auto* execution = optional_object(obj, "advanced_execution"))
+    opt.advanced_execution = parse_execution_json(*execution);
   return opt;
 }
 
 void write_model_options_json(std::ostream& oss, const Model::Options& opt) {
   oss << "{\"preprocess\":";
   write_preprocess_options_json(oss, opt.preprocess);
-  oss << ",\"decode_type\":" << enum_int(opt.decode_type) << ","
-      << "\"score_threshold\":" << opt.score_threshold << ","
-      << "\"nms_iou_threshold\":" << opt.nms_iou_threshold << "," << "\"top_k\":" << opt.top_k
-      << ",\"superpoint\":{" << "\"profile\":" << enum_int(opt.superpoint.profile) << ","
+  oss << ",\"decode_type\":" << enum_int(opt.decode_type);
+  if (opt.decode_type_option != BoxDecodeTypeOption::Auto)
+    oss << ",\"decode_type_option\":" << enum_int(opt.decode_type_option);
+  if (opt.num_classes != 0)
+    oss << ",\"num_classes\":" << opt.num_classes;
+  const auto& seg = opt.semantic_segmentation;
+  if (seg.enable || seg.output_width || seg.output_height || seg.align_corners)
+    oss << ",\"semantic_segmentation\":{\"enable\":" << (seg.enable ? "true" : "false")
+        << ",\"output_width\":" << seg.output_width << ",\"output_height\":" << seg.output_height
+        << ",\"align_corners\":" << (seg.align_corners ? "true" : "false") << '}';
+  oss << ",\"score_threshold\":";
+  write_model_number(oss, opt.score_threshold);
+  oss << ",\"nms_iou_threshold\":";
+  write_model_number(oss, opt.nms_iou_threshold);
+  oss << ",\"top_k\":" << opt.top_k << ",\"superpoint\":{"
+      << "\"profile\":" << enum_int(opt.superpoint.profile) << ","
       << "\"nms_radius\":" << opt.superpoint.nms_radius << ","
       << "\"border_margin\":" << opt.superpoint.border_margin << ","
       << "\"descriptor_output_dtype\":" << enum_int(opt.superpoint.descriptor_output_dtype)
@@ -1298,6 +1502,10 @@ void write_model_options_json(std::ostream& oss, const Model::Options& opt) {
   oss << ",\"prepared_runner\":";
   write_prepared_runner_options_json(oss, opt.prepared_runner);
   oss << ",\"async_queue_depth\":" << opt.async_queue_depth;
+  if (has_execution_options(opt.advanced_execution)) {
+    oss << ",\"advanced_execution\":";
+    write_execution_json(oss, opt.advanced_execution);
+  }
   // Written only when set, so existing graphs keep their established text.
   if (!opt.multimask_output)
     oss << ",\"multimask_output\":false";
@@ -1306,142 +1514,84 @@ void write_model_options_json(std::ostream& oss, const Model::Options& opt) {
 
 std::string model_options_json_string(const Model::Options& opt) {
   std::ostringstream oss;
+  oss.imbue(std::locale::classic());
+  oss << std::setprecision(std::numeric_limits<double>::max_digits10);
   write_model_options_json(oss, opt);
   return oss.str();
 }
 
 Model::Options parse_model_options_json(const JsonValue::JsonObject& obj) {
   Model::Options opt;
-  if (const JsonValue* v = object_field(obj, "preprocess");
-      v && v->type == JsonValue::Type::Object && v->obj) {
-    opt.preprocess = parse_preprocess_options_json(*v->obj);
+  if (const auto* v = optional_object(obj, "preprocess"))
+    opt.preprocess = parse_preprocess_options_json(*v);
+  opt.decode_type = enum_field(obj, "decode_type", opt.decode_type, BoxDecodeType::EdgeTamTrack);
+  opt.decode_type_option = enum_field(obj, "decode_type_option", opt.decode_type_option,
+                                      BoxDecodeTypeOption::GroupedByRoleLogit);
+  opt.score_threshold = scalar_field(obj, "score_threshold", opt.score_threshold);
+  opt.nms_iou_threshold = scalar_field(obj, "nms_iou_threshold", opt.nms_iou_threshold);
+  opt.top_k = size_field(obj, "top_k", opt.top_k);
+  opt.num_classes = size_field(obj, "num_classes", opt.num_classes);
+  if (const auto* v = optional_object(obj, "semantic_segmentation")) {
+    auto& seg = opt.semantic_segmentation;
+    seg.enable = scalar_field(*v, "enable", seg.enable);
+    seg.output_width = scalar_field(*v, "output_width", seg.output_width);
+    seg.output_height = scalar_field(*v, "output_height", seg.output_height);
+    seg.align_corners = scalar_field(*v, "align_corners", seg.align_corners);
   }
-  opt.decode_type =
-      static_cast<BoxDecodeType>(int_field(obj, "decode_type", enum_int(opt.decode_type)));
-  opt.score_threshold =
-      static_cast<float>(double_field(obj, "score_threshold", opt.score_threshold));
-  opt.nms_iou_threshold =
-      static_cast<float>(double_field(obj, "nms_iou_threshold", opt.nms_iou_threshold));
-  opt.top_k = int_field(obj, "top_k", opt.top_k);
-  if (const JsonValue* v = object_field(obj, "superpoint");
-      v && v->type == JsonValue::Type::Object && v->obj) {
-    opt.superpoint.profile = static_cast<SuperPointProfile>(
-        int_field(*v->obj, "profile", enum_int(opt.superpoint.profile)));
-    opt.superpoint.nms_radius = int_field(*v->obj, "nms_radius", opt.superpoint.nms_radius);
-    opt.superpoint.border_margin =
-        int_field(*v->obj, "border_margin", opt.superpoint.border_margin);
-    opt.superpoint.descriptor_output_dtype = static_cast<TensorDType>(int_field(
-        *v->obj, "descriptor_output_dtype", enum_int(opt.superpoint.descriptor_output_dtype)));
-    opt.superpoint.output_format = static_cast<SuperPointOutputFormat>(
-        int_field(*v->obj, "output_format", enum_int(opt.superpoint.output_format)));
+  if (const auto* v = optional_object(obj, "superpoint")) {
+    auto& sp = opt.superpoint;
+    sp.profile = enum_field(*v, "profile", sp.profile, SuperPointProfile::A65V1);
+    sp.nms_radius = scalar_field(*v, "nms_radius", sp.nms_radius);
+    sp.border_margin = scalar_field(*v, "border_margin", sp.border_margin);
+    sp.descriptor_output_dtype =
+        enum_field(*v, "descriptor_output_dtype", sp.descriptor_output_dtype, TensorDType::Float64);
+    sp.output_format = enum_field(*v, "output_format", sp.output_format,
+                                  SuperPointOutputFormat::LegacyA65InterleavedV0,
+                                  SuperPointOutputFormat::FeaturePointsV1);
   }
-  const JsonValue* pose_classes = object_field(obj, "pose_classes");
-  if (const JsonValue* nested = object_field(obj, "yolox_seg_pose")) {
-    if (nested->type != JsonValue::Type::Object || !nested->obj)
-      throw std::invalid_argument("model_options.yolox_seg_pose must be an object");
-    pose_classes = object_field(*nested->obj, "pose_classes");
-  }
-  if (const JsonValue* v = pose_classes) {
-    if (v->type != JsonValue::Type::Array || !v->arr)
-      throw std::invalid_argument("model_options.yolox_seg_pose.pose_classes must be an array");
-    opt.yolox_seg_pose.pose_classes.reserve(v->arr->size());
-    for (const JsonValue& entry : *v->arr) {
-      if (entry.type != JsonValue::Type::Number || !std::isfinite(entry.num) ||
-          entry.num != std::trunc(entry.num) || entry.num < 0 ||
-          entry.num > std::numeric_limits<int>::max())
-        throw std::invalid_argument("model_options.yolox_seg_pose.pose_classes requires "
-                                    "non-negative integer class IDs");
-      opt.yolox_seg_pose.pose_classes.push_back(static_cast<int>(entry.num));
-    }
-  }
+  const auto* pose = optional_object(obj, "yolox_seg_pose");
+  opt.yolox_seg_pose.pose_classes = int_array_field(pose ? *pose : obj, "pose_classes");
+  if (pose && object_field(obj, "pose_classes") &&
+      int_array_field(obj, "pose_classes") != opt.yolox_seg_pose.pose_classes)
+    throw std::invalid_argument("conflicting pose_classes and yolox_seg_pose.pose_classes");
   opt.boxdecode_original_width =
-      int_field(obj, "boxdecode_original_width", opt.boxdecode_original_width);
+      size_field(obj, "boxdecode_original_width", opt.boxdecode_original_width);
   opt.boxdecode_original_height =
-      int_field(obj, "boxdecode_original_height", opt.boxdecode_original_height);
-  if (const JsonValue* v = object_field(obj, "boxdecode_resize_mode");
-      v && v->type == JsonValue::Type::Number) {
-    opt.boxdecode_resize_mode = static_cast<ResizeMode>(static_cast<int>(v->num));
-  }
-  if (const JsonValue* v = object_field(obj, "multimask_output")) {
-    if (v->type != JsonValue::Type::Bool)
-      throw std::invalid_argument("model_options.multimask_output must be a boolean");
-    opt.multimask_output = v->b;
-  }
-  opt.upstream_name = string_field(obj, "upstream_name", opt.upstream_name);
-  opt.name_suffix = string_field(obj, "name_suffix", opt.name_suffix);
+      size_field(obj, "boxdecode_original_height", opt.boxdecode_original_height);
+  if (const auto* v = object_field(obj, "boxdecode_resize_mode");
+      v && v->type != JsonValue::Type::Null)
+    opt.boxdecode_resize_mode =
+        enum_field(obj, "boxdecode_resize_mode", ResizeMode::Stretch, ResizeMode::Crop);
+  opt.multimask_output = scalar_field(obj, "multimask_output", opt.multimask_output);
+  opt.upstream_name = scalar_field(obj, "upstream_name", opt.upstream_name);
+  opt.name_suffix = scalar_field(obj, "name_suffix", opt.name_suffix);
   opt.cleanup_extracted_model_data =
-      bool_field(obj, "cleanup_extracted_model_data", opt.cleanup_extracted_model_data);
-  if (const JsonValue* v = object_field(obj, "inference_terminal");
-      v && v->type == JsonValue::Type::Object && v->obj) {
-    opt.inference_terminal.mla_only =
-        bool_field(*v->obj, "mla_only", opt.inference_terminal.mla_only);
-    if (const JsonValue* stage = object_field(*v->obj, "last_stage_index");
-        stage && stage->type == JsonValue::Type::Number) {
-      opt.inference_terminal.last_stage_index = static_cast<std::size_t>(stage->num);
-    }
-    if (const std::string s = string_field(*v->obj, "last_stage_name"); !s.empty()) {
-      opt.inference_terminal.last_stage_name = s;
-    }
-    if (const std::string s = string_field(*v->obj, "last_plugin_id"); !s.empty()) {
-      opt.inference_terminal.last_plugin_id = s;
-    }
-    if (const std::string s = string_field(*v->obj, "last_processor"); !s.empty()) {
-      opt.inference_terminal.last_processor = s;
-    }
+      scalar_field(obj, "cleanup_extracted_model_data", opt.cleanup_extracted_model_data);
+  if (const auto* v = optional_object(obj, "inference_terminal")) {
+    auto& terminal = opt.inference_terminal;
+    terminal.mla_only = scalar_field(*v, "mla_only", terminal.mla_only);
+    terminal.last_stage_index = optional_field<std::size_t>(*v, "last_stage_index", true);
+    terminal.last_stage_name = optional_field<std::string>(*v, "last_stage_name", true);
+    terminal.last_plugin_id = optional_field<std::string>(*v, "last_plugin_id", true);
+    terminal.last_processor = optional_field<std::string>(*v, "last_processor", true);
   }
-  if (const JsonValue* v = object_field(obj, "processcvu");
-      v && v->type == JsonValue::Type::Object && v->obj) {
-    opt.processcvu = parse_processcvu_options_json(*v->obj);
-  }
-  if (const JsonValue* v = object_field(obj, "processmla");
-      v && v->type == JsonValue::Type::Object && v->obj) {
-    opt.processmla = parse_processmla_options_json(*v->obj);
-  }
-  if (const JsonValue* v = object_field(obj, "prepared_runner");
-      v && v->type == JsonValue::Type::Object && v->obj) {
-    opt.prepared_runner = parse_prepared_runner_options_json(*v->obj);
-  }
-  opt.async_queue_depth = int_field(obj, "async_queue_depth", opt.async_queue_depth);
+  if (const auto* v = optional_object(obj, "processcvu"))
+    opt.processcvu = parse_processcvu_options_json(*v);
+  if (const auto* v = optional_object(obj, "processmla"))
+    opt.processmla = parse_processmla_options_json(*v);
+  if (const auto* v = optional_object(obj, "prepared_runner"))
+    opt.prepared_runner = parse_prepared_runner_options_json(*v);
+  opt.async_queue_depth = size_field(obj, "async_queue_depth", opt.async_queue_depth);
+  if (const auto* execution = optional_object(obj, "advanced_execution"))
+    opt.advanced_execution = parse_execution_json(*execution);
   return opt;
-}
-
-const internal::ModelLineageBinding*
-node_model_lineage_binding_for_io(const std::shared_ptr<Node>& node) {
-  if (!node) {
-    return nullptr;
-  }
-  if (auto* pre = dynamic_cast<Preproc*>(node.get())) {
-    return pre->options().model_lineage.get();
-  }
-  if (auto* quant = dynamic_cast<Quant*>(node.get())) {
-    return quant->options().model_lineage.get();
-  }
-  if (auto* tess = dynamic_cast<Tess*>(node.get())) {
-    return tess->options().model_lineage.get();
-  }
-  if (auto* quanttess = dynamic_cast<QuantTess*>(node.get())) {
-    return quanttess->options().model_lineage.get();
-  }
-  if (auto* cast = dynamic_cast<Cast*>(node.get())) {
-    return cast->options().model_lineage.get();
-  }
-  if (auto* casttess = dynamic_cast<CastTess*>(node.get())) {
-    return casttess->options().model_lineage.get();
-  }
-  if (auto* box = dynamic_cast<SimaBoxDecode*>(node.get())) {
-    return box->model_lineage_binding_internal().get();
-  }
-  if (auto* provider = dynamic_cast<const internal::ModelLineageProvider*>(node.get())) {
-    return provider->model_lineage_binding();
-  }
-  return nullptr;
 }
 
 template <typename Vertices>
 const internal::ModelLineageBinding*
 lineage_for_fragment_range(const Vertices& vertices, const runtime::FragmentPlan& fragment) {
   for (std::size_t i = fragment.graph_start; i < fragment.graph_end && i < vertices.size(); ++i) {
-    if (const auto* binding = node_model_lineage_binding_for_io(vertices[i])) {
+    if (const auto* binding = internal::node_model_lineage_binding(vertices[i])) {
       return binding;
     }
   }
@@ -1456,11 +1606,154 @@ bool has_any_model_fragment_provenance(const std::vector<runtime::FragmentPlan>&
   return std::any_of(fragments.begin(), fragments.end(), has_model_fragment_provenance);
 }
 
+std::optional<Model::Stage> saved_model_stage(std::string_view role) {
+  if (role == "preprocess")
+    return Model::Stage::Preprocess;
+  if (role == "inference")
+    return Model::Stage::Inference;
+  if (role == "postprocess")
+    return Model::Stage::Postprocess;
+  if (role == "full")
+    return Model::Stage::Full;
+  return std::nullopt;
+}
+
+bool model_stage_kind(std::string_view kind) {
+  return kind == "Input" || kind == "Output" || kind == "ModelFragment" || kind == "Preproc" ||
+         kind == "Quant" || kind == "Tess" || kind == "QuantTess" || kind == "Cast" ||
+         kind == "CastTess" || kind == "Detess" || kind == "DetessCast" || kind == "Dequant" ||
+         kind == "DetessDequant" || kind == "SimaBoxDecode" || kind == "ResizeArgMax";
+}
+
+constexpr const char* kModelLoadHint = "Restore the original model archive, or rebuild the Graph "
+                                       "from Model objects and save it again.";
+
+struct SavedModelFragment {
+  runtime::FragmentPlan plan;
+  Model::Options model_options;
+  Model::RouteOptions route_options;
+  std::optional<Model::Stage> stage;
+  std::optional<std::size_t> instance;
+  std::optional<Model> model;
+  std::vector<std::array<std::size_t, 3>> internal_edges; // local from, local to, kind
+  bool typed = false;
+  bool is_route() const {
+    return plan.provenance.model_stage_role == "route";
+  }
+};
+
+runtime::ModelRouteOptionsProvenance route_provenance(const Model::RouteOptions& opt) {
+  return {
+      .present = true,
+      .upstream_name = opt.upstream_name,
+      .name_suffix = opt.name_suffix,
+      .buffer_name = opt.buffer_name,
+      .processcvu_requested_run_target = opt.processcvu_requested_run_target,
+      .processcvu = opt.processcvu,
+      .processmla = opt.processmla,
+      .prepared_runner = opt.prepared_runner,
+      .async_queue_depth = opt.async_queue_depth,
+      .expose_all_outputs = opt.expose_all_outputs,
+      .output = opt.output,
+      .advanced_execution = opt.advanced_execution,
+  };
+}
+
+std::pair<std::size_t, std::size_t> saved_model_range(const JsonValue::JsonObject& obj,
+                                                      std::size_t node_count) {
+  std::size_t start, end;
+  try {
+    start = scalar_field(obj, "start", node_count);
+    end = scalar_field(obj, "end", node_count);
+  } catch (const std::invalid_argument& e) {
+    throw std::invalid_argument(std::string("model_fragments entry has invalid range: ") +
+                                e.what());
+  }
+  if (!object_field(obj, "end") || start >= end || end > node_count)
+    throw std::invalid_argument("model_fragments entry has invalid range (start/end)");
+  return {start, end};
+}
+
+bool claims_typed_model(const JsonValue::JsonObject& obj, const JsonValue::JsonArray& nodes,
+                        std::size_t start, std::size_t end) {
+  if (object_field(obj, "model_instance"))
+    return true;
+  for (std::size_t i = start; i < end; ++i) {
+    const auto& node = checked_object(nodes[i], "model node");
+    if (model_stage_kind(scalar_field(node, "kind", std::string("Gst"))))
+      return true;
+  }
+  return false;
+}
+
+SavedModelFragment parse_saved_model_fragment(const JsonValue& item,
+                                              const JsonValue::JsonArray& nodes) {
+  const auto& obj = checked_object(item, "model_fragments entry");
+  SavedModelFragment fragment;
+  auto& plan = fragment.plan;
+  auto& provenance = plan.provenance;
+  const auto [start, end] = saved_model_range(obj, nodes.size());
+  plan.graph_start = start;
+  plan.graph_end = end;
+  provenance.model_source_path = scalar_field(obj, "source_path", std::string{});
+  if (provenance.model_source_path.empty())
+    throw std::invalid_argument("model_fragments entry is missing source_path");
+  provenance.model_id = scalar_field(obj, "model_id", std::string{});
+  // Older files use an absent or empty role for a route, not Model::Stage::Full.
+  provenance.model_stage_role = scalar_field(obj, "stage_role", std::string{});
+  if (provenance.model_stage_role.empty())
+    provenance.model_stage_role = "route";
+  fragment.instance = optional_field<std::size_t>(obj, "model_instance");
+  fragment.typed = claims_typed_model(obj, nodes, start, end);
+  fragment.stage = saved_model_stage(provenance.model_stage_role);
+  if (!fragment.is_route() && !fragment.stage &&
+      (fragment.typed || provenance.model_stage_role != "infer"))
+    throw std::invalid_argument("unknown stage_role '" + provenance.model_stage_role + "'");
+
+  if (const auto* options = optional_object(obj, "model_options"))
+    fragment.model_options = parse_model_options_json(*options);
+  provenance.model_options_json = model_options_json_string(fragment.model_options);
+  if (const auto* options = optional_object(obj, "route_options")) {
+    fragment.route_options = parse_model_route_options_json(*options);
+    provenance.model_route = route_provenance(fragment.route_options);
+    // The old loader could re-save a Full stage with default route_options.
+    if (fragment.typed && !fragment.is_route() &&
+        (fragment.stage != Model::Stage::Full ||
+         model_route_options_json_string(provenance.model_route) !=
+             model_route_options_json_string(route_provenance({}))))
+      throw std::invalid_argument("route_options cannot be used with this stage_role");
+  }
+  if ((fragment.is_route() || (!fragment.typed && fragment.stage == Model::Stage::Full)) &&
+      !provenance.model_route.present)
+    provenance.model_route = route_provenance(fragment.route_options);
+  return fragment;
+}
+
+void restore_model_endpoint(const JsonValue::JsonObject& saved, std::shared_ptr<Node>& node) {
+  const auto kind = scalar_field(saved, "kind", std::string{});
+  if (kind != node->kind())
+    throw std::invalid_argument("the archive does not produce the saved nodes: expected kind '" +
+                                kind + "', got '" + node->kind() + "'");
+  const auto name = scalar_field(saved, "endpoint", std::string{});
+  if (name.empty())
+    return;
+  if (const auto* input = dynamic_cast<const Input*>(node.get())) {
+    if (name != input->endpoint_name())
+      node = nodes::Input(name, input->options());
+  } else if (const auto* output = dynamic_cast<const Output*>(node.get())) {
+    if (name != output->endpoint_name())
+      node = nodes::Output(name, output->options());
+  } else {
+    throw std::invalid_argument("unexpected endpoint '" + name + "' on " + kind);
+  }
+}
+
 template <typename Vertices>
 void write_model_fragments_json(std::ostream& oss,
                                 const std::vector<runtime::FragmentPlan>& fragments,
                                 const Vertices& vertices) {
   oss << "  \"model_fragments\": [\n";
+  std::unordered_map<const internal::ModelFragmentPlanSource*, std::size_t> instances;
   bool first = true;
   for (const auto& fragment : fragments) {
     if (!has_model_fragment_provenance(fragment)) {
@@ -1474,15 +1767,25 @@ void write_model_fragments_json(std::ostream& oss,
         << "," << "\"model_id\":\"" << json_escape(fragment.provenance.model_id) << "\","
         << "\"source_path\":\"" << json_escape(fragment.provenance.model_source_path) << "\","
         << "\"stage_role\":\"" << json_escape(fragment.provenance.model_stage_role) << "\"";
-    if (const auto* binding = lineage_for_fragment_range(vertices, fragment)) {
-      oss << ",\"model_options\":";
-      write_model_options_json(oss, binding->base_options);
-    } else if (!fragment.provenance.model_options_json.empty()) {
-      oss << ",\"model_options\":" << fragment.provenance.model_options_json;
+    const auto* binding = lineage_for_fragment_range(vertices, fragment);
+    const auto options = binding ? model_options_json_string(binding->base_options)
+                                 : fragment.provenance.model_options_json;
+    if (!options.empty()) {
+      (void)parse_model_options_json(*JsonParser(options).parse().obj);
+      oss << ",\"model_options\":" << options;
+    }
+    if (const auto& source = fragment.provenance.model_plan_source) {
+      const auto it = instances.try_emplace(source.get(), instances.size()).first;
+      oss << ",\"model_instance\":" << it->second;
     }
     if (fragment.provenance.model_route.present) {
-      oss << ",\"route_options\":";
-      write_model_route_options_json(oss, fragment.provenance.model_route);
+      const auto& route = fragment.provenance.model_route;
+      if (route.output.combine_policy !=
+          parse_combine_policy(combine_policy_name(route.output.combine_policy)))
+        throw std::invalid_argument("route_options.output.combine_policy is invalid");
+      const auto route_json = model_route_options_json_string(route);
+      (void)parse_model_route_options_json(*JsonParser(route_json).parse().obj);
+      oss << ",\"route_options\":" << route_json;
     }
     oss << "}";
   }
@@ -1520,7 +1823,72 @@ private:
   std::vector<std::string> elements_;
 };
 
+std::shared_ptr<Node> load_unowned_node(const JsonValue::JsonObject& nobj, const std::string& path,
+                                        std::size_t idx, const NameTransform& transform) {
+  const std::string kind = string_field(nobj, "kind", "Gst");
+  const std::string label = string_field(nobj, "label");
+  const std::string endpoint = string_field(nobj, "endpoint");
+  const std::string fragment = string_field(nobj, "fragment");
+
+  std::shared_ptr<Node> node;
+  if (const auto raw_ingress = parse_video_sender_raw_ingress_json(nobj, path, idx);
+      raw_ingress.has_value()) {
+    node = nodes::groups::internal::VideoSenderRawIngress(*raw_ingress);
+  } else if (kind == "Input") {
+    InputOptions opt;
+    if (const JsonValue* input_opt = object_field(nobj, "input_options");
+        input_opt && input_opt->type == JsonValue::Type::Object && input_opt->obj) {
+      try {
+        opt = parse_input_options(*input_opt->obj);
+      } catch (const std::invalid_argument& error) {
+        throw_io_error(error_codes::kIoParse, "Graph::load", path, error.what());
+      }
+    }
+    node = endpoint.empty() ? simaai::neat::nodes::Input(std::move(opt))
+                            : simaai::neat::nodes::Input(endpoint, std::move(opt));
+  } else if (kind == "Output") {
+    OutputOptions opt;
+    if (const JsonValue* output_opt = object_field(nobj, "output_options");
+        output_opt && output_opt->type == JsonValue::Type::Object && output_opt->obj) {
+      opt = parse_output_options(*output_opt->obj);
+    }
+    node = endpoint.empty() ? simaai::neat::nodes::Output(std::move(opt))
+                            : simaai::neat::nodes::Output(endpoint, std::move(opt));
+  } else {
+    std::vector<std::string> elements;
+    if (const JsonValue* elems_value = object_field(nobj, "elements");
+        elems_value && elems_value->type == JsonValue::Type::Array && elems_value->arr) {
+      for (std::size_t eidx = 0; eidx < elems_value->arr->size(); ++eidx) {
+        const auto& e = (*elems_value->arr)[eidx];
+        if (e.type != JsonValue::Type::String) {
+          throw_io_error(error_codes::kIoParse, "Graph::load", path,
+                         "node 'elements' entry must be string (node_index=" + std::to_string(idx) +
+                             ", element_index=" + std::to_string(eidx) + ")");
+        }
+        elements.push_back(e.str);
+      }
+    }
+    if (fragment.empty()) {
+      throw_io_error(error_codes::kIoParse, "Graph::load", path,
+                     "node fragment is empty (node_index=" + std::to_string(idx) + ", kind='" +
+                         kind + "')",
+                     "Only built-in Input/Output endpoint nodes can omit generic fragments.");
+    }
+    node = std::make_shared<ConfiguredNode>(kind, label, fragment, std::move(elements));
+  }
+
+  if (auto* saved = dynamic_cast<SerializedElementNames*>(node.get());
+      saved && object_field(nobj, "elements")) {
+    saved->applied_name_transform = transform;
+  }
+  return node;
+}
+
 } // namespace
+
+std::string internal::model_options_json_for_graph_io(const Model::Options& options) {
+  return model_options_json_string(options);
+}
 
 std::string Graph::describe(const GraphPrinter::Options& opt) const {
   if (composition_ && !composition_->is_linear()) {
@@ -1619,8 +1987,14 @@ std::string Graph::describe(const GraphPrinter::Options& opt) const {
 }
 
 void Graph::save(const std::string& path) const {
+  const bool model_bearing =
+      composition_ && has_any_model_fragment_provenance(composition_->fragments);
+  if (composition_) {
+    for (const auto& vertex : composition_->vertices)
+      reject_unsaved_source_color(vertex.pipeline_node, path);
+  }
   if (composition_ &&
-      (!composition_->is_linear() || has_any_model_fragment_provenance(composition_->fragments) ||
+      (!composition_->is_linear() || model_bearing ||
        std::any_of(composition_->vertices.begin(), composition_->vertices.end(), [](const auto& n) {
          return dynamic_cast<const Input*>(n.get()) || dynamic_cast<const Output*>(n.get());
        }))) {
@@ -1632,14 +2006,59 @@ void Graph::save(const std::string& path) const {
     }
 
     std::ostringstream oss;
+    if (model_bearing)
+      oss.imbue(std::locale::classic());
     oss << "{\n  \"version\": 2,\n";
     oss << "  \"graph_name\":\"" << json_escape(endpoint_name_) << "\",\n";
     oss << "  \"element_name_prefix\":\"" << json_escape(opt_.element_name_prefix) << "\",\n";
     oss << "  \"element_name_suffix\":\"" << json_escape(opt_.element_name_suffix) << "\",\n";
+    if (model_bearing) {
+      try {
+        const auto execution = graph_execution_json(opt_);
+        if (!execution.empty())
+          oss << "  \"model_execution\":" << execution << ",\n";
+      } catch (const std::invalid_argument& e) {
+        throw_io_error(error_codes::kPipelineShape, "Graph::save", path, e.what(),
+                       "Use representable Graph execution settings or rebuild the Graph in code.");
+      }
+    }
+    // Keep wrapper order and precedence instead of promoting fallback names to explicit aliases.
+    std::vector<const NamedFragment*> input_wrappers;
+    bool has_input_fallback = false;
+    for (const auto& named : composition_->named_fragments) {
+      if (named.name.empty() || !composition_->is_input_only_range(named.start, named.end))
+        continue;
+      input_wrappers.push_back(&named);
+      if (!has_input_fallback) {
+        for (auto vertex = named.start; vertex < named.end; ++vertex) {
+          const auto* input = static_cast<const Input*>(composition_->vertices[vertex].get());
+          if (input->endpoint_name().empty() &&
+              std::none_of(composition_->edges.begin(), composition_->edges.end(),
+                           [vertex](const auto& edge) {
+                             return edge.kind == CompositionEdgeKind::PublicEndpoint &&
+                                    edge.to == vertex;
+                           })) {
+            has_input_fallback = true;
+            break;
+          }
+        }
+      }
+    }
+    if (has_input_fallback) {
+      oss << "  \"input_wrappers\":[";
+      for (std::size_t i = 0; i < input_wrappers.size(); ++i) {
+        const auto& named = *input_wrappers[i];
+        if (i)
+          oss << ",";
+        oss << "{\"start\":" << named.start << ",\"end\":" << named.end << ",\"name\":\""
+            << json_escape(named.name)
+            << "\",\"user_named\":" << (named.user_named ? "true" : "false") << "}";
+      }
+      oss << "],\n";
+    }
     oss << "  \"nodes\": [\n";
 
-    const bool plan_linear =
-        composition_->is_linear() && !has_any_model_fragment_provenance(composition_->fragments);
+    const bool plan_linear = composition_->is_linear() && !model_bearing;
     const auto planned = plan_linear ? session_build_materialize_model_bound_nodes(
                                            linear_nodes_snapshot("Graph::save"), false)
                                      : std::vector<std::shared_ptr<Node>>{};
@@ -1647,6 +2066,16 @@ void Graph::save(const std::string& path) const {
       throw_io_error(error_codes::kPipelineShape, "Graph::save", path,
                      "The manual model route changes the number of serialized nodes.",
                      "Use a Model fragment to preserve its route and endpoints.");
+    }
+    // The saved topology omits fragment labels. Preserve the resolved endpoint on each Output
+    // so a reload cannot silently route a name to another branch.
+    std::unordered_map<std::size_t, std::string> output_names;
+    if (composition_->endpoint_mode) {
+      for (auto& [name, vertex] : output_names_()) {
+        if (vertex != CompositionGraph::kInvalid) {
+          output_names.emplace(vertex, std::move(name));
+        }
+      }
     }
     const NameTransform name_transform = make_name_transform(opt_);
     for (std::size_t i = 0; i < composition_->vertices.size(); ++i) {
@@ -1663,11 +2092,13 @@ void Graph::save(const std::string& path) const {
       if (const auto* input = dynamic_cast<const Input*>(n.get())) {
         oss << "\"endpoint\":\"" << json_escape(input->endpoint_name()) << "\",";
         oss << "\"input_options\":";
-        write_input_options_json(oss, input->options());
+        write_input_options_json(oss, input->options(), composition_->vertices[i].input_allocation);
         oss << ",";
       }
       if (const auto* output = dynamic_cast<const Output*>(n.get())) {
-        oss << "\"endpoint\":\"" << json_escape(output->endpoint_name()) << "\",";
+        const auto name = output_names.find(i);
+        const auto& endpoint = name == output_names.end() ? output->endpoint_name() : name->second;
+        oss << "\"endpoint\":\"" << json_escape(endpoint) << "\",";
         oss << "\"output_options\":";
         write_output_options_json(oss, output->options());
         oss << ",";
@@ -1733,7 +2164,13 @@ void Graph::save(const std::string& path) const {
       oss << "}";
     }
     oss << "\n  ],\n";
-    write_model_fragments_json(oss, composition_->fragments, composition_->vertices);
+    try {
+      write_model_fragments_json(oss, composition_->fragments, composition_->vertices);
+    } catch (const std::exception& e) {
+      throw_io_error(error_codes::kPipelineShape, "Graph::save", path,
+                     std::string("cannot serialize model options: ") + e.what(),
+                     "Use representable options or rebuild the Graph in code.");
+    }
     oss << "\n}\n";
 
     std::ofstream out(path, std::ios::binary);
@@ -1835,85 +2272,341 @@ Graph Graph::load(const std::string& path) {
     throw_io_error(error_codes::kIoParse, "Graph::load", path, "missing required 'nodes' array");
   }
 
-  auto it_edges = root.obj->find("edges");
+  const auto model_error = [&](std::size_t fragment, const std::string& reason) {
+    throw_io_error(error_codes::kIoParse, "Graph::load", path,
+                   "model_fragments[" + std::to_string(fragment) + "]: " + reason, kModelLoadHint);
+  };
+  const auto it_edges = root.obj->find("edges");
+  const bool has_input_wrappers = object_field(*root.obj, "input_wrappers") != nullptr;
+  if (has_input_wrappers && it_edges == root.obj->end()) {
+    throw_io_error(error_codes::kIoParse, "Graph::load", path,
+                   "'input_wrappers' requires connected Graph schema v2");
+  }
   if (it_edges != root.obj->end()) {
     if (it_edges->second.type != JsonValue::Type::Array || !it_edges->second.arr) {
       throw_io_error(error_codes::kIoParse, "Graph::load", path,
                      "'edges' must be an array for connected Graph schema");
     }
 
-    Graph graph(string_field(*root.obj, "graph_name"));
-    graph.opt_.element_name_prefix = string_field(*root.obj, "element_name_prefix");
-    graph.opt_.element_name_suffix = string_field(*root.obj, "element_name_suffix");
-
     const auto& nodes = *it_nodes->second.arr;
+    if (nodes.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+      throw_io_error(error_codes::kIoParse, "Graph::load", path, "too many graph vertices");
+    for (std::size_t i = 0; i < nodes.size(); ++i)
+      if (!nodes[i].obj)
+        throw_io_error(error_codes::kIoParse, "Graph::load", path,
+                       "node entry must be object (node_index=" + std::to_string(i) + ")");
+
+    const auto input_wrapper_error = [&](std::size_t index, const std::string& reason) {
+      throw_io_error(error_codes::kIoParse, "Graph::load", path,
+                     "input_wrappers entry (index=" + std::to_string(index) + "): " + reason);
+    };
+    std::vector<NamedFragment> input_wrappers;
+    if (has_input_wrappers) {
+      try {
+        if (scalar_field(*root.obj, "version", 0) != 2)
+          throw std::invalid_argument("'input_wrappers' requires connected Graph schema v2");
+        const auto& saved = *optional_array(*root.obj, "input_wrappers");
+        input_wrappers.reserve(saved.size());
+        for (const auto& entry : saved) {
+          const auto& obj = checked_object(entry, "input_wrappers entry");
+          const auto start = scalar_field(obj, "start", nodes.size());
+          const auto end = scalar_field(obj, "end", std::size_t{0});
+          auto name = scalar_field(obj, "name", std::string{});
+          const auto user_named = optional_field<bool>(obj, "user_named");
+          if (start >= end || end > nodes.size())
+            throw std::invalid_argument("invalid input wrapper range (start/end)");
+          if (std::ranges::all_of(name, [](unsigned char c) { return std::isspace(c) != 0; }))
+            throw std::invalid_argument("name requires a nonblank string");
+          if (!user_named.has_value())
+            throw std::invalid_argument("user_named requires a boolean");
+          input_wrappers.push_back({start, end, std::move(name), *user_named});
+        }
+      } catch (const std::invalid_argument& e) {
+        input_wrapper_error(input_wrappers.size(), e.what());
+      }
+    }
+
+    std::vector<SavedModelFragment> fragments;
+    std::vector<std::size_t> owner(nodes.size(), CompositionGraph::kInvalid);
+    try {
+      if (const auto* saved = optional_array(*root.obj, "model_fragments")) {
+        fragments.reserve(saved->size());
+        for (const auto& item : *saved) {
+          auto fragment = parse_saved_model_fragment(item, nodes);
+          for (std::size_t i = fragment.plan.graph_start; i < fragment.plan.graph_end; ++i) {
+            if (owner[i] != CompositionGraph::kInvalid)
+              throw std::invalid_argument("model fragment ranges overlap at node_index=" +
+                                          std::to_string(i));
+            owner[i] = fragments.size();
+          }
+          fragments.push_back(std::move(fragment));
+        }
+      }
+    } catch (const std::invalid_argument& e) {
+      model_error(fragments.size(), e.what());
+    }
+    const auto typed_owner = [&](std::size_t vertex) {
+      const auto index = owner[vertex];
+      return index != CompositionGraph::kInvalid && fragments[index].typed
+                 ? index
+                 : CompositionGraph::kInvalid;
+    };
+
+    GraphOptions graph_options;
+    try {
+      if (!fragments.empty()) {
+        if (const auto* execution = optional_object(*root.obj, "model_execution")) {
+          graph_options.advanced_execution = parse_execution_json(*execution);
+          graph_options.processcvu_requested_run_target =
+              scalar_field(*execution, "processcvu_requested_run_target",
+                           graph_options.processcvu_requested_run_target);
+          graph_options.kernel_runner_a65_workers = checked_a65_workers(
+              scalar_field(*execution, kA65WorkersField, graph_options.kernel_runner_a65_workers));
+        }
+        graph_options.element_name_prefix =
+            scalar_field(*root.obj, "element_name_prefix", std::string{});
+        graph_options.element_name_suffix =
+            scalar_field(*root.obj, "element_name_suffix", std::string{});
+        (void)optional_field<std::string>(*root.obj, "graph_name");
+      } else {
+        graph_options.element_name_prefix = string_field(*root.obj, "element_name_prefix");
+        graph_options.element_name_suffix = string_field(*root.obj, "element_name_suffix");
+      }
+    } catch (const std::invalid_argument& e) {
+      throw_io_error(error_codes::kIoParse, "Graph::load", path,
+                     std::string("invalid graph options: ") + e.what(), kModelLoadHint);
+    }
+    Graph graph = [&] {
+      try {
+        return Graph(string_field(*root.obj, "graph_name"), graph_options);
+      } catch (const NeatError& e) {
+        rethrow_load_error(e, "graph options (path='" + path + "')");
+      }
+    }();
+    graph.opt_.element_name_suffix = graph_options.element_name_suffix;
+    const NameTransform transform = make_name_transform(graph.opt_);
+
+    std::vector<CompositionEdge> parsed_edges;
+    const auto& edges = *it_edges->second.arr;
+    parsed_edges.reserve(edges.size());
+    for (std::size_t i = 0; i < edges.size(); ++i) {
+      auto fragment_index = CompositionGraph::kInvalid;
+      try {
+        const auto& obj = checked_object(edges[i], "edge entry");
+        CompositionEdge edge;
+        edge.from = scalar_field(obj, "from", nodes.size());
+        edge.to = scalar_field(obj, "to", nodes.size());
+        if (edge.from >= nodes.size() || edge.to >= nodes.size())
+          throw std::invalid_argument("edge references invalid vertex");
+        const auto from = typed_owner(edge.from);
+        const auto to = typed_owner(edge.to);
+        fragment_index = from != CompositionGraph::kInvalid ? from : to;
+        const bool strict = fragment_index != CompositionGraph::kInvalid;
+        const auto str = [&](const char* field, const std::string& fallback = {}) {
+          return strict ? scalar_field(obj, field, fallback) : string_field(obj, field, fallback);
+        };
+        const auto integer = [&](const char* field, int fallback) {
+          return strict ? scalar_field(obj, field, fallback) : int_field(obj, field, fallback);
+        };
+        const auto kind = str("kind", "implicit");
+        if (kind == "runtime_port")
+          edge.kind = CompositionEdgeKind::RuntimePort;
+        else if (kind == "public_endpoint")
+          edge.kind = CompositionEdgeKind::PublicEndpoint;
+        else if (strict && kind != "implicit")
+          throw std::invalid_argument("unsupported edge kind '" + kind + "'");
+        edge.from_port = str("from_port");
+        edge.to_port = str("to_port");
+        const auto link_policy = str("link_policy", "default");
+        if (link_policy == "realtime_latest_by_stream") {
+          edge.link_options.policy = GraphLinkPolicy::RealtimeLatestByStream;
+          edge.link_options.queue_depth =
+              strict ? size_field(obj, "link_queue_depth", edge.link_options.queue_depth)
+                     : integer("link_queue_depth", edge.link_options.queue_depth);
+        } else if (!link_policy.empty() && link_policy != "default") {
+          throw std::invalid_argument("unsupported edge link_policy '" + link_policy + "'");
+        } else if (strict && object_field(obj, "link_queue_depth")) {
+          throw std::invalid_argument("link_queue_depth requires realtime_latest_by_stream");
+        }
+        edge.link_options.max_inflight_per_stream = integer("link_max_inflight_per_stream", -1);
+        edge.link_options.max_inflight_total = integer("link_max_inflight_total", -1);
+        edge.stream_id = str("link_stream_id");
+        edge.link_options.stream_id = edge.stream_id;
+        if (edge.kind == CompositionEdgeKind::PublicEndpoint) {
+          edge.endpoint = EndpointEdgeMeta{.from_endpoint = str("from_endpoint"),
+                                           .to_endpoint = str("to_endpoint")};
+        }
+        if (strict && from == to) {
+          const auto start = fragments[from].plan.graph_start;
+          fragments[from].internal_edges.push_back(
+              {edge.from - start, edge.to - start, static_cast<std::size_t>(edge.kind)});
+        }
+        if (strict) {
+          const bool implicit = edge.kind == CompositionEdgeKind::ImplicitLinear;
+          const bool runtime = edge.kind == CompositionEdgeKind::RuntimePort;
+          if ((runtime && (edge.from_port.empty() || edge.to_port.empty())) ||
+              (!runtime && (!edge.from_port.empty() || !edge.to_port.empty())) ||
+              (edge.endpoint &&
+               (edge.endpoint->from_endpoint.empty() || edge.endpoint->to_endpoint.empty())) ||
+              (!edge.endpoint && (!str("from_endpoint").empty() || !str("to_endpoint").empty())))
+            throw std::invalid_argument("edge has incompatible ports or endpoint names");
+          if ((implicit && (link_policy == "realtime_latest_by_stream" || !edge.stream_id.empty() ||
+                            edge.link_options.max_inflight_per_stream != -1 ||
+                            edge.link_options.max_inflight_total != -1)) ||
+              edge.link_options.max_inflight_per_stream < -1 ||
+              edge.link_options.max_inflight_total < -1)
+            throw std::invalid_argument("edge has incompatible link settings");
+        }
+        parsed_edges.push_back(std::move(edge));
+      } catch (const std::invalid_argument& e) {
+        const std::string reason = "edge_index=" + std::to_string(i) + ": " + e.what();
+        if (fragment_index != CompositionGraph::kInvalid)
+          model_error(fragment_index, reason);
+        throw_io_error(error_codes::kIoParse, "Graph::load", path, reason, kModelLoadHint);
+      }
+    }
+
+    std::vector<CompositionGraph::CompositionVertex> typed_vertices(nodes.size());
+    if (!fragments.empty()) {
+      std::unordered_map<std::size_t, std::size_t> instances;
+      std::map<std::pair<std::string_view, std::string_view>, std::size_t> legacy;
+      for (std::size_t index = 0; index < fragments.size(); ++index) {
+        auto& fragment = fragments[index];
+        auto& plan = fragment.plan;
+        auto& provenance = plan.provenance;
+        const auto& source = provenance.model_source_path;
+        const auto& options = provenance.model_options_json;
+        // Older writers did not distinguish separate instances of the same recipe.
+        const auto first = fragment.instance
+                               ? instances.try_emplace(*fragment.instance, index).first->second
+                               : legacy.try_emplace({source, options}, index).first->second;
+        const auto& original = fragments[first].plan.provenance;
+        if (source != original.model_source_path || options != original.model_options_json) {
+          const char* field =
+              source != original.model_source_path ? "source_path" : "model_options";
+          model_error(index, "model_instance " + std::to_string(*fragment.instance) + ": " + field +
+                                 " differs from model_fragments[" + std::to_string(first) + "]");
+        }
+        auto& model = fragments[first].model;
+        auto& route = fragment.route_options;
+        if (fragment.typed && fragment.is_route()) {
+          route.include_input = string_field(*nodes[plan.graph_start].obj, "kind") == "Input";
+          route.include_output = string_field(*nodes[plan.graph_end - 1].obj, "kind") == "Output";
+        }
+        std::optional<Graph> generated;
+        try {
+          if (!model)
+            model.emplace(source, fragment.model_options);
+          // Opaque legacy ranges still require the archive, but not executable stages.
+          if (!fragment.typed) {
+            plan.boundary_hints.emplace();
+            if (!fragment.is_route() && fragment.stage != Model::Stage::Full)
+              continue;
+          }
+          generated =
+              fragment.is_route() || !fragment.typed
+                  ? internal::ModelAccess::build_graph_fragment(*model, route)
+                  : internal::ModelAccess::build_stage_graph_fragment(*model, *fragment.stage);
+        } catch (const NeatError& e) {
+          rethrow_load_error(e, "model_fragments[" + std::to_string(index) + "] (path='" + path +
+                                    "', source_path='" + source + "')");
+        } catch (const std::exception& e) {
+          model_error(index, "cannot rebuild from source_path '" + source + "': " + e.what());
+        }
+        auto& generated_composition = *generated->composition_;
+        if (!generated_composition.fragments.empty())
+          plan.boundary_hints = std::move(generated_composition.fragments.front().boundary_hints);
+        if (!fragment.typed)
+          continue;
+
+        if (generated_composition.vertices.size() != plan.graph_end - plan.graph_start)
+          model_error(index, "the archive does not produce the saved nodes: expected " +
+                                 std::to_string(plan.graph_end - plan.graph_start) +
+                                 " for stage_role '" + provenance.model_stage_role + "', got " +
+                                 std::to_string(generated_composition.vertices.size()));
+        provenance.model_plan_source =
+            std::move(generated_composition.fragments.front().provenance.model_plan_source);
+
+        std::vector<std::array<std::size_t, 3>> expected_edges;
+        for (const auto& edge : generated_composition.edges)
+          expected_edges.push_back({edge.from, edge.to, static_cast<std::size_t>(edge.kind)});
+        std::sort(expected_edges.begin(), expected_edges.end());
+        std::sort(fragment.internal_edges.begin(), fragment.internal_edges.end());
+        if (expected_edges != fragment.internal_edges) {
+          const auto list = [](const std::vector<std::array<std::size_t, 3>>& edges) {
+            std::string text;
+            constexpr std::array<const char*, 3> kinds{"implicit", "runtime_port",
+                                                       "public_endpoint"};
+            for (const auto& edge : edges)
+              text += (text.empty() ? "" : ", ") + std::to_string(edge[0]) + "->" +
+                      std::to_string(edge[1]) + " " + kinds.at(edge[2]);
+            return text.empty() ? std::string("none") : text;
+          };
+          model_error(index, "the saved internal edges do not match the archive: expected " +
+                                 list(expected_edges) + ", got " + list(fragment.internal_edges));
+        }
+
+        for (std::size_t local = 0; local < generated_composition.vertices.size(); ++local) {
+          const auto at = plan.graph_start + local;
+          auto vertex = std::move(generated_composition.vertices[local]);
+          try {
+            restore_model_endpoint(*nodes[at].obj, vertex.pipeline_node);
+          } catch (const std::exception& e) {
+            model_error(index, "node_index=" + std::to_string(at) + ": " + e.what());
+          }
+          typed_vertices[at] = std::move(vertex);
+        }
+      }
+
+      for (std::size_t i = 0; i < parsed_edges.size(); ++i) {
+        const auto& edge = parsed_edges[i];
+        const auto from = typed_owner(edge.from);
+        const auto to = typed_owner(edge.to);
+        if (from == to)
+          continue;
+        if (from != CompositionGraph::kInvalid && edge.from != fragments[from].plan.graph_end - 1)
+          model_error(from,
+                      "edge_index=" + std::to_string(i) + " leaves a non-boundary model node");
+        if (to != CompositionGraph::kInvalid && edge.to != fragments[to].plan.graph_start)
+          model_error(to, "edge_index=" + std::to_string(i) + " enters a non-boundary model node");
+        const auto check_endpoint = [&](std::size_t fragment_index, bool output) {
+          if (fragment_index == CompositionGraph::kInvalid)
+            return;
+          const auto& fragment = fragments[fragment_index];
+          if (edge.kind == CompositionEdgeKind::RuntimePort) {
+            if ((output && edge.from_port != "out") || (!output && edge.to_port != "in"))
+              model_error(fragment_index,
+                          "invalid model runtime port on edge_index=" + std::to_string(i));
+            return;
+          }
+          if (!edge.endpoint)
+            return;
+          const auto& name = output ? edge.endpoint->from_endpoint : edge.endpoint->to_endpoint;
+          const auto& hints = *fragment.plan.boundary_hints;
+          const auto& names = output ? hints.egress_endpoint_names : hints.ingress_endpoint_names;
+          // An aggregate output without an explicit pool name may have had an older generated name.
+          if (names.empty() ||
+              (output && names.size() == 1 && fragment.route_options.buffer_name.empty()))
+            return;
+          const auto vertex = output ? edge.from : edge.to;
+          const auto declared = string_field(*nodes[vertex].obj, "endpoint");
+          if (name != declared && std::find(names.begin(), names.end(), name) == names.end())
+            model_error(fragment_index, "edge_index=" + std::to_string(i) +
+                                            " refers to unknown model endpoint '" + name + "'");
+        };
+        check_endpoint(from, true);
+        check_endpoint(to, false);
+      }
+    }
+
     graph.composition_->vertices.reserve(nodes.size());
     graph.composition_->pipeline_vertex_by_identity.reserve(nodes.size());
     for (std::size_t idx = 0; idx < nodes.size(); ++idx) {
-      const auto& n = nodes[idx];
-      if (n.type != JsonValue::Type::Object || !n.obj) {
-        throw_io_error(error_codes::kIoParse, "Graph::load", path,
-                       "node entry must be object (node_index=" + std::to_string(idx) + ")");
-      }
-      const auto& nobj = *n.obj;
-      const std::string kind = string_field(nobj, "kind", "Gst");
-      const std::string label = string_field(nobj, "label");
-      const std::string endpoint = string_field(nobj, "endpoint");
-      const std::string fragment = string_field(nobj, "fragment");
-
-      std::shared_ptr<Node> node;
-      if (const auto raw_ingress = parse_video_sender_raw_ingress_json(nobj, path, idx);
-          raw_ingress.has_value()) {
-        node = nodes::groups::internal::VideoSenderRawIngress(*raw_ingress);
-      } else if (kind == "Input") {
-        InputOptions opt;
-        if (const JsonValue* input_opt = object_field(nobj, "input_options");
-            input_opt && input_opt->type == JsonValue::Type::Object && input_opt->obj) {
-          try {
-            opt = parse_input_options(*input_opt->obj);
-          } catch (const std::invalid_argument& error) {
-            throw_io_error(error_codes::kIoParse, "Graph::load", path, error.what());
-          }
-        }
-        node = endpoint.empty() ? simaai::neat::nodes::Input(std::move(opt))
-                                : simaai::neat::nodes::Input(endpoint, std::move(opt));
-      } else if (kind == "Output") {
-        OutputOptions opt;
-        if (const JsonValue* output_opt = object_field(nobj, "output_options");
-            output_opt && output_opt->type == JsonValue::Type::Object && output_opt->obj) {
-          opt = parse_output_options(*output_opt->obj);
-        }
-        node = endpoint.empty() ? simaai::neat::nodes::Output(std::move(opt))
-                                : simaai::neat::nodes::Output(endpoint, std::move(opt));
-      } else {
-        std::vector<std::string> elements;
-        if (const JsonValue* elems_value = object_field(nobj, "elements");
-            elems_value && elems_value->type == JsonValue::Type::Array && elems_value->arr) {
-          for (std::size_t eidx = 0; eidx < elems_value->arr->size(); ++eidx) {
-            const auto& e = (*elems_value->arr)[eidx];
-            if (e.type != JsonValue::Type::String) {
-              throw_io_error(
-                  error_codes::kIoParse, "Graph::load", path,
-                  "node 'elements' entry must be string (node_index=" + std::to_string(idx) +
-                      ", element_index=" + std::to_string(eidx) + ")");
-            }
-            elements.push_back(e.str);
-          }
-        }
-        if (fragment.empty()) {
-          throw_io_error(error_codes::kIoParse, "Graph::load", path,
-                         "node fragment is empty (node_index=" + std::to_string(idx) + ", kind='" +
-                             kind + "')",
-                         "Only built-in Input/Output endpoint nodes can omit generic fragments.");
-        }
-        node = std::make_shared<ConfiguredNode>(kind, label, fragment, std::move(elements));
-      }
-
-      if (auto* saved = dynamic_cast<SerializedElementNames*>(node.get());
-          saved && object_field(nobj, "elements")) {
-        saved->applied_name_transform = make_name_transform(graph.opt_);
-      }
+      auto node = std::move(typed_vertices[idx].pipeline_node);
+      if (!node)
+        node = load_unowned_node(*nodes[idx].obj, path, idx, transform);
       graph.composition_->append_unlinked_pipeline_vertex(node, "Graph::load");
+      graph.composition_->vertices.back().input_allocation = typed_vertices[idx].input_allocation;
       graph.groups_.push_back(Graph::GroupMeta{
           .start = idx,
           .end = idx + 1U,
@@ -1922,147 +2615,31 @@ Graph Graph::load(const std::string& path) {
       });
     }
 
-    auto parse_kind = [](const std::string& value) {
-      if (value == "runtime_port") {
-        return CompositionEdgeKind::RuntimePort;
-      }
-      if (value == "public_endpoint") {
-        return CompositionEdgeKind::PublicEndpoint;
-      }
-      return CompositionEdgeKind::ImplicitLinear;
-    };
-
-    const auto& edges = *it_edges->second.arr;
-    graph.composition_->edges.reserve(edges.size());
-    for (std::size_t idx = 0; idx < edges.size(); ++idx) {
-      const auto& e = edges[idx];
-      if (e.type != JsonValue::Type::Object || !e.obj) {
-        throw_io_error(error_codes::kIoParse, "Graph::load", path,
-                       "edge entry must be object (edge_index=" + std::to_string(idx) + ")");
-      }
-      const auto& eobj = *e.obj;
-      const int from_i = int_field(eobj, "from", -1);
-      const int to_i = int_field(eobj, "to", -1);
-      if (from_i < 0 || to_i < 0 ||
-          static_cast<std::size_t>(from_i) >= graph.composition_->vertices.size() ||
-          static_cast<std::size_t>(to_i) >= graph.composition_->vertices.size()) {
-        throw_io_error(error_codes::kIoParse, "Graph::load", path,
-                       "edge references invalid vertex (edge_index=" + std::to_string(idx) + ")");
-      }
-      CompositionEdge edge;
-      edge.from = static_cast<std::size_t>(from_i);
-      edge.to = static_cast<std::size_t>(to_i);
-      edge.kind = parse_kind(string_field(eobj, "kind", "implicit"));
-      edge.from_port = string_field(eobj, "from_port");
-      edge.to_port = string_field(eobj, "to_port");
-      const std::string link_policy = string_field(eobj, "link_policy", "default");
-      if (link_policy == "realtime_latest_by_stream") {
-        edge.link_options.policy = GraphLinkPolicy::RealtimeLatestByStream;
-        edge.link_options.queue_depth = int_field(eobj, "link_queue_depth", 16);
-      } else if (!link_policy.empty() && link_policy != "default") {
-        throw_io_error(error_codes::kIoParse, "Graph::load", path,
-                       "unsupported edge link_policy '" + link_policy + "'");
-      }
-      edge.link_options.max_inflight_per_stream =
-          int_field(eobj, "link_max_inflight_per_stream", -1);
-      edge.link_options.max_inflight_total = int_field(eobj, "link_max_inflight_total", -1);
-      edge.stream_id = string_field(eobj, "link_stream_id", "");
-      edge.link_options.stream_id = edge.stream_id;
-      if (edge.kind == CompositionEdgeKind::PublicEndpoint) {
-        edge.endpoint = EndpointEdgeMeta{
-            .from_endpoint = string_field(eobj, "from_endpoint"),
-            .to_endpoint = string_field(eobj, "to_endpoint"),
-        };
-        graph.composition_->endpoint_mode = true;
-      }
-      graph.composition_->edges.push_back(std::move(edge));
-    }
-
-    if (const auto it_model_fragments = root.obj->find("model_fragments");
-        it_model_fragments != root.obj->end()) {
-      if (it_model_fragments->second.type != JsonValue::Type::Array ||
-          !it_model_fragments->second.arr) {
-        throw_io_error(error_codes::kIoParse, "Graph::load", path,
-                       "'model_fragments' must be an array");
-      }
-      for (std::size_t midx = 0; midx < it_model_fragments->second.arr->size(); ++midx) {
-        const auto& item = (*it_model_fragments->second.arr)[midx];
-        if (item.type != JsonValue::Type::Object || !item.obj) {
-          throw_io_error(error_codes::kIoParse, "Graph::load", path,
-                         "model_fragments entry must be object (index=" + std::to_string(midx) +
-                             ")");
-        }
-        const auto& mobj = *item.obj;
-        const int start_i = int_field(mobj, "start", -1);
-        const int end_i = int_field(mobj, "end", -1);
-        const std::string source_path = string_field(mobj, "source_path");
-        if (start_i < 0 || end_i <= start_i ||
-            static_cast<std::size_t>(end_i) > graph.composition_->vertices.size()) {
-          throw_io_error(error_codes::kIoParse, "Graph::load", path,
-                         "model_fragments entry has invalid range (index=" + std::to_string(midx) +
-                             ")");
-        }
-        if (source_path.empty()) {
-          throw_io_error(
-              error_codes::kIoParse, "Graph::load", path,
-              "model_fragments entry is missing source_path (index=" + std::to_string(midx) + ")");
-        }
-
-        runtime::FragmentBoundaryHints hints;
-        runtime::Provenance provenance;
-        Model::RouteOptions route_options;
-        Model::Options model_options;
-        const std::string stage_role = string_field(mobj, "stage_role", "route");
-        const bool route_like_fragment =
-            stage_role.empty() || stage_role == "route" || stage_role == "full";
-        bool has_route_options = false;
-        try {
-          if (const JsonValue* opt_value = object_field(mobj, "model_options");
-              opt_value && opt_value->type == JsonValue::Type::Object && opt_value->obj) {
-            model_options = parse_model_options_json(*opt_value->obj);
-          }
-          if (const JsonValue* route_value = object_field(mobj, "route_options");
-              route_value && route_value->type == JsonValue::Type::Object && route_value->obj) {
-            route_options = parse_model_route_options_json(*route_value->obj);
-            has_route_options = true;
-          }
-          const Model model(source_path, model_options);
-          if (route_like_fragment) {
-            (void)internal::ModelAccess::build_graph_fragment(model, route_options, &hints);
-          }
-        } catch (const std::exception& e) {
-          throw_io_error(error_codes::kIoParse, "Graph::load", path,
-                         "failed to rehydrate model fragment from source_path '" + source_path +
-                             "': " + e.what(),
-                         "Ensure the original model archive is still available, or rebuild the "
-                         "Graph from Model objects instead of loading this saved file.");
-        }
-
-        provenance.model_id = string_field(mobj, "model_id");
-        provenance.model_source_path = source_path;
-        provenance.model_stage_role = stage_role;
-        provenance.model_options_json = model_options_json_string(model_options);
-        if (route_like_fragment || has_route_options) {
-          provenance.model_route.present = true;
-          provenance.model_route.upstream_name = route_options.upstream_name;
-          provenance.model_route.name_suffix = route_options.name_suffix;
-          provenance.model_route.buffer_name = route_options.buffer_name;
-          provenance.model_route.processcvu_requested_run_target =
-              route_options.processcvu_requested_run_target;
-          provenance.model_route.processcvu = route_options.processcvu;
-          provenance.model_route.processmla = route_options.processmla;
-          provenance.model_route.prepared_runner = route_options.prepared_runner;
-          provenance.model_route.async_queue_depth = route_options.async_queue_depth;
-          provenance.model_route.expose_all_outputs = route_options.expose_all_outputs;
-        }
-
-        graph.attach_fragment_boundary_hints_(static_cast<std::size_t>(start_i),
-                                              static_cast<std::size_t>(end_i), std::move(hints),
-                                              std::move(provenance));
+    graph.composition_->endpoint_mode =
+        std::any_of(parsed_edges.begin(), parsed_edges.end(), [](const auto& edge) {
+          return edge.kind == CompositionEdgeKind::PublicEndpoint;
+        });
+    graph.composition_->edges = std::move(parsed_edges);
+    for (std::size_t i = 0; i < fragments.size(); ++i) {
+      auto& fragment = fragments[i].plan;
+      try {
+        graph.attach_fragment_boundary_hints_(fragment.graph_start, fragment.graph_end,
+                                              std::move(*fragment.boundary_hints),
+                                              std::move(fragment.provenance));
+      } catch (const std::exception& e) {
+        model_error(i, e.what());
       }
     }
 
-    if (!graph.endpoint_name_.empty() && !graph.composition_->vertices.empty()) {
+    if (has_input_wrappers) {
+      for (std::size_t i = 0; i < input_wrappers.size(); ++i) {
+        const auto& wrapper = input_wrappers[i];
+        if (!graph.composition_->is_input_only_range(wrapper.start, wrapper.end)) {
+          input_wrapper_error(i, "range must contain only Input vertices");
+        }
+      }
+      graph.composition_->named_fragments = std::move(input_wrappers);
+    } else if (!graph.endpoint_name_.empty() && !graph.composition_->vertices.empty()) {
       graph.composition_->named_fragments.push_back(NamedFragment{
           .start = 0,
           .end = graph.composition_->vertices.size(),
@@ -2073,6 +2650,25 @@ Graph Graph::load(const std::string& path) {
     graph.composition_->recompute_unique_tail();
     graph.mark_composition_changed();
     return graph;
+  }
+
+  const auto* version = object_field(*root.obj, "version");
+  if (version && version->type == JsonValue::Type::Number && version->num == 2) {
+    std::size_t index = 0;
+    try {
+      if (const auto* fragments = optional_array(*root.obj, "model_fragments")) {
+        const auto& nodes = *it_nodes->second.arr;
+        for (const auto& fragment : *fragments) {
+          const auto& obj = checked_object(fragment, "model_fragments entry");
+          const auto [start, end] = saved_model_range(obj, nodes.size());
+          if (claims_typed_model(obj, nodes, start, end))
+            throw std::invalid_argument("typed model definition requires an 'edges' array");
+          ++index;
+        }
+      }
+    } catch (const std::invalid_argument& e) {
+      model_error(index, e.what());
+    }
   }
 
   Graph sess;

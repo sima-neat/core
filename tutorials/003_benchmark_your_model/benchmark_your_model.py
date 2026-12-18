@@ -24,7 +24,7 @@ except ImportError:
 def main(argv: list[str]) -> int:
   ap = argparse.ArgumentParser(description=__doc__)
   ap.add_argument("--model", type=Path, required=True)
-  ap.add_argument("--samples", type=int, default=100, help="number of measured synthetic samples")
+  ap.add_argument("--samples", type=int, default=100, help="minimum number of measured inferences")
   ap.add_argument("--report", type=Path, help="destination report file (.json selects JSON; otherwise YAML)")
   ap.add_argument("--include-mla-layer-stats", action="store_true",
                   help="advanced: measure each MLA layer's latency with mla-rt (requires an idle devkit)")

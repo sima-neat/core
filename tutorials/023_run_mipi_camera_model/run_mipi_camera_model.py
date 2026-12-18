@@ -52,12 +52,12 @@ def model_options_for_camera(camera: pyneat.CameraInputOptions, decode_type) -> 
   options.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
   options.preprocess.resize.pad_value = 114
   options.preprocess.preset = pyneat.NormalizePreset.COCO_YOLO
-  options.advanced_execution.preprocess_target = "EV74"
+  options.advanced_execution.preprocess_target = "DSP"
   options.decode_type = decode_type
   if decode_type == pyneat.BoxDecodeType.Unspecified:
     options.inference_terminal.mla_only = True
   else:
-    options.advanced_execution.postprocess_target = "EV74"
+    options.advanced_execution.postprocess_target = "DSP"
     options.score_threshold = 0.25
     options.nms_iou_threshold = 0.45
     options.top_k = 100
@@ -109,9 +109,9 @@ def main(argv: list[str]) -> int:
   route.upstream_name = camera.buffer_name
   route.buffer_name = camera.buffer_name
   route.name_suffix = "_camera0"
-  route.advanced_execution.preprocess_target = "EV74"
+  route.advanced_execution.preprocess_target = "DSP"
   if decode_type != pyneat.BoxDecodeType.Unspecified:
-    route.advanced_execution.postprocess_target = "EV74"
+    route.advanced_execution.postprocess_target = "DSP"
   # END STEP
 
   # STEP compose-graph

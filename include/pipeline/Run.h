@@ -59,6 +59,7 @@ class RunCore;
 #ifdef SIMA_NEAT_INTERNAL
 namespace run_internal {
 std::shared_ptr<runtime::RunCore> release_core(Run& run);
+std::shared_ptr<runtime::RunCore> core(Run& run);
 std::shared_ptr<const runtime::RunCore> core(const Run& run);
 MeasureScope start_measurement_on_core(std::shared_ptr<runtime::RunCore> core,
                                        const MeasureOptions& opt);
@@ -90,8 +91,8 @@ enum class RunPreset {
  * Retained tensors and their mappings hold producer-buffer loans; release them
  * to allow the pool to progress. `Owned` explicitly copies into independent
  * framework-owned system memory, without retaining the producer pool loan or
- * using device (CMA) memory. Explicit CPU conversion remains available through
- * Tensor::cpu().
+ * using device (CMA) memory. It is not supported for outputs that require DSP
+ * placement. Explicit CPU conversion remains available through `Tensor::cpu()`.
  * An explicit owned environment override also applies
  * to `Auto`, but never overrides an explicit per-run choice.
  * @ingroup pipeline
@@ -132,6 +133,7 @@ struct RunAutoExportOptions {
   bool include_node_metrics = true;       ///< Include node-level latency rows.
   bool include_plugin_metrics = true;     ///< Include plugin/kernel latency rows when available.
   bool include_empty_node_metrics = true; ///< Keep attributed node rows even before samples arrive.
+  /// Negative values emit one line. Values above 1024 fail the build when export is enabled.
   int indent = 2;
 };
 
@@ -154,8 +156,13 @@ struct RunOptions {
    * Framework-created output queues also use this default. A public `Output` node owns its
    * terminal queue contract through `OutputOptions::max_buffers`, which takes precedence over this
    * value.
+   *
+   * With the default `-1`, synchronous runs use depth 1 and asynchronous runs use 2 for
+   * `Realtime`, 4 for `Balanced` and 8 for `Reliable`. An explicit depth overrides the default
+   * in either mode. Zero removes the queue limit, so latency and memory use can grow without
+   * bound. Values below -1 fail at build with `misconfig.option_out_of_range`.
    */
-  int queue_depth = 4;
+  int queue_depth = -1;
   /**
    * @brief Admission policy for `try_push()` on a full input queue.
    *
@@ -313,7 +320,12 @@ struct MeasureOptions {
   std::string model;
   std::string input;
   std::string placement;
-  int logical_batch_size = 1;
+  /// Inferences each pulled output carries: `throughput_inferences_per_s` is
+  /// `throughput_batches_per_s` multiplied by it. 0 (default) means automatic: the compiled batch
+  /// size of the model a `Model::Runner` was built from by `Model::build()`, and 1 for any other
+  /// run. A positive value is used as given and a negative one as 1; the report holds the value
+  /// used.
+  int logical_batch_size = 0;
 };
 
 /**
@@ -496,7 +508,12 @@ struct MeasureInputStats {
  * @brief Framework-owned report returned by `MeasureScope::stop()`.
  */
 struct MeasureReport {
-  MeasureOptions options;
+  /// Measurement options with the `logical_batch_size` used (1 when default-constructed).
+  MeasureOptions options = [] {
+    MeasureOptions used;
+    used.logical_batch_size = 1;
+    return used;
+  }();
   std::size_t warmup_iterations = 0;
   std::size_t outputs = 0;
   double elapsed_s = 0.0;
@@ -536,7 +553,8 @@ struct MeasureReport {
 
   /// Render a compact customer-facing terminal report.
   std::string to_text() const;
-  /// Render the same measured-window report as JSON.
+  /// Render the same measured-window report as JSON. Negative indents emit one line.
+  /// Values above 1024 throw `NeatError` (`misconfig.option_out_of_range`).
   std::string to_json(int indent = 2) const;
 };
 
@@ -684,6 +702,10 @@ public:
   /// Send EOS into the pipeline. Drain remaining outputs by continuing to pull until
   /// `PullStatus::Closed`.
   void close_input();
+  /// Return the next RTSP source transition, or no value when none is pending.
+  /// Retains the most recent 256 transitions across all sources.
+  std::optional<SourceEvent> poll_source_event();
+
   /**
    * @brief Pull the next output sample with a structured status return.
    * @param timeout_ms Wait up to this many ms; `-1` waits forever; `0` is non-blocking.
@@ -737,6 +759,7 @@ private:
   friend class MeasureScope;
 #ifdef SIMA_NEAT_INTERNAL
   friend std::shared_ptr<runtime::RunCore> run_internal::release_core(Run& run);
+  friend std::shared_ptr<runtime::RunCore> run_internal::core(Run& run);
   friend std::shared_ptr<const runtime::RunCore> run_internal::core(const Run& run);
 #endif
   std::shared_ptr<runtime::RunCore> core_;

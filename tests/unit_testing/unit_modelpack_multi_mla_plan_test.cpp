@@ -1128,8 +1128,8 @@ RUN_TEST(
       ModelPack singleton_model(singleton_package.string());
       require(singleton_model.infer_output_name() == "APU_1",
               "default inference naming must retain the terminal A65 stage before admission");
-      const auto singleton_capability = simaai::neat::internal::extract_route_capability(
-          singleton_model, simaai::neat::internal::PreprocessPlannerResult{});
+      const auto singleton_capability =
+          simaai::neat::internal::extract_route_capability(singleton_model);
       require(singleton_capability.ordered_post_ops.empty() &&
                   !singleton_capability.has_external_post &&
                   singleton_capability.egress_contracts.size() == 1U &&
@@ -1444,8 +1444,7 @@ RUN_TEST(
                   join_plan.infer[3].kind == ExecutionStageKind::Cast &&
                   join_plan.infer[4].kind == ExecutionStageKind::Mla,
               "synthetic A65 join lost its rendered CPU/device order");
-      const auto join_capability = simaai::neat::internal::extract_route_capability(
-          join_model, simaai::neat::internal::PreprocessPlannerResult{});
+      const auto join_capability = simaai::neat::internal::extract_route_capability(join_model);
       const auto join_semantics = simaai::neat::internal::build_model_semantics(join_model);
       const auto join_route = simaai::neat::internal::build_route_plan(
           simaai::neat::Model::Options{}, join_semantics, &join_capability, &join_model);

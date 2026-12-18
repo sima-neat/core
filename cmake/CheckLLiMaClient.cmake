@@ -28,6 +28,7 @@ int main(int argc, char** argv) {
     simaai::llima::GenerationOptions options;
     options.cache_id = "probe";
     auto result = model.generate(chat, options);
+    if (model.supports_audio()) chat.add_audio("probe.wav");
     model.remove_cache("probe");
     model.clear_caches();
     auto& whisper = *reinterpret_cast<simaai::llima::WhisperModel*>(argv[0]);
@@ -47,7 +48,7 @@ int main(int argc, char** argv) {
   if(NOT SIMANEAT_LLIMA_CLIENT_LINKS)
     message(FATAL_ERROR
       "LLiMa client header/link check failed. Use the JSON development package "
-      "matching the selected LLiMa C++ ABI. Select LLiMa with named KV cache support "
+      "matching the selected LLiMa C++ ABI. Select LLiMa with multimodal audio, named KV cache support "
       "and request-scoped Whisper transcription. Check its runtime dependencies and "
       "see CMakeConfigureLog.yaml for details.")
   endif()

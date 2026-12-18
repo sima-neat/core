@@ -35,8 +35,13 @@ struct ImageInputGroupOptions {
   /// Number of buffers `imagefreeze` should produce (-1 = unlimited).
   /// Positive finite counts are honored exactly; use a dedicated decoder stress test for bursts.
   int imagefreeze_num_buffers = -1;
-  int fps = 30;           ///< Output frame rate produced by `imagefreeze`.
-  bool sync_mode = false; ///< If true, sink elements run in sync (real-time) mode.
+  /// Output frame rate when `use_videorate` or `sima_decoder` is set and `output_caps.fps` is not.
+  /// Otherwise, `imagefreeze` negotiates the frame rate with downstream elements. The
+  /// unconstrained default is 25 fps.
+  int fps = 30;
+  /// Not used by this group; it does not pace output. To consume frames at the stream rate, use
+  /// `OutputOptions::Clocked()` on the output.
+  bool sync_mode = false;
 
   bool use_videorate = false;   ///< Insert `videorate` to enforce `fps` exactly.
   bool use_videoconvert = true; ///< Insert `videoconvert` for format adaptation.
@@ -44,10 +49,11 @@ struct ImageInputGroupOptions {
 
   /// Optional explicit output caps applied at the group's tail.
   struct OutputCaps {
-    bool enable = true;                  ///< If false, no caps filter is inserted.
+    /// Apply output caps even if no positive size or frame rate is set or inferred.
+    bool enable = true;
     FormatSpec format = FormatTag::NV12; ///< Pixel format the group should advertise.
-    int width = -1;                      ///< Output width (-1 = leave unspecified).
-    int height = -1;                     ///< Output height (-1 = leave unspecified).
+    int width = -1;                      ///< Output width (nonpositive = unspecified).
+    int height = -1;                     ///< Output height (nonpositive = unspecified).
     int fps = -1;                        ///< Output frame rate (-1 = leave unspecified).
     simaai::neat::CapsMemory memory =
         simaai::neat::CapsMemory::SystemMemory; ///< Buffer memory domain.
@@ -57,7 +63,7 @@ struct ImageInputGroupOptions {
   enum class Decoder {
     Auto = 0,  ///< `decodebin` — auto-detect JPEG/PNG.
     ForceJpeg, ///< Force `jpegdec`.
-    ForcePng,  ///< Force `pngdec`.
+    ForcePng,  ///< Force `pngparse ! pngdec`; a non-PNG file fails with `codec.decode_failed`.
     Custom,    ///< Use `custom_decoder_fragment` verbatim.
   };
 
@@ -70,7 +76,7 @@ struct ImageInputGroupOptions {
     int sima_allocator_type = 2;          ///< SiMa allocator type for decoder output buffers.
     std::string decoder_name = "decoder"; ///< Element instance name for the decoder.
     bool raw_output = false;              ///< Request raw (non-encoded) output from the decoder.
-    /// Optional: select output buffer target ("CVU" or "APU") for `neatdecoder`.
+    /// Optional output consumer ("DSP" or "CPU") for `neatdecoder`.
     std::string next_element;
     bool use_sw_encoder = false; ///< Insert software H264 encoder before the SiMa decoder.
     int sw_bitrate_kbps = 4000;  ///< Bitrate for the optional software H264 encoder.
@@ -84,13 +90,20 @@ struct ImageInputGroupOptions {
 /**
  * @brief Build an image-input Graph: file source, decoder, and `imagefreeze` to a video stream.
  *
- * Typical chain: `FileInput` -> image decoder (`decodebin` / `jpegdec` / `pngdec` /
- * SiMa decoder) -> optional `videoconvert`/`videorate`/`videoscale` -> `imagefreeze`
- * with the configured output caps. Use this when a Graph should be driven by a
- * single still image rather than a live or file-based video source.
+ * The group decodes the still, converts and scales it once, repeats it with `imagefreeze`,
+ * and applies the configured frame rate, format, and size. The still stays on the chroma grid
+ * of its output format: NV12 and I420 need an even width and height, NV16 and YUYV an even
+ * width, other formats any size. When the format is fixed but a needed dimension is not, or
+ * the format is `Auto` or the output caps are off, the group negotiates the nearest valid size
+ * before `imagefreeze`; resizing may change the pixel aspect ratio. With `use_videoconvert` and
+ * no fixed format, the group offers only NV12, I420, NV16, YUYV, RGB, BGR and GRAY8; for another
+ * format (such as RGBA from a PNG), disable `use_videoconvert` and convert downstream.
  *
  * @param opt Configuration controlling source path, decoder backend, and output caps.
  * @return The configured `Graph` ready to be `add()`ed to a Graph.
+ * @throws NeatError with `misconfig.caps` for a positive odd output width or height that the
+ * output format does not allow, including the NV12 the SiMa decoder path needs, and when the
+ * SiMa decoder path has no output size or frame rate.
  *
  * @see VideoInputGroup
  * @see RtspDecodedInput

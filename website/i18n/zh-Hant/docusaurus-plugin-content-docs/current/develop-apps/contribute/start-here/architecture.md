@@ -183,7 +183,7 @@ Core 在每次建置中使用單一規劃流程：
 4. 選擇記憶體堆積，依共用實體 DAG 生命週期證據配置。
 5. 確定各階段的 `FrameLayout` 與發布資訊，只呈現一次，不再修補放置。
 
-任何 EV74 存取都需要 CMA；自有且僅供 MLA／A65 使用的載體使用 DMS。符合條件的新 A65 公開終端可使用 HostCpu。匯入儲存空間、位移、幾何與產生端借用維持固定。分支納入所有使用端，檢視共用根載體。
+任何 EV74 存取或明確的 `OutputOptions::placement = OutputPlacement::DSP` 匯出都需要 CMA；自有且僅供 MLA／A65 使用的載體使用 DMS。符合條件的新 A65 公開終端可使用 HostCpu。匯入儲存空間、位移、幾何與產生端借用維持固定。分支納入所有使用端，檢視共用根載體。
 
 `AllocationPolicy::PreferDmsThenCma` 明確允許符合條件的自有 DMS 配置在容量不足時退回 CMA，不會選擇一般 Linux 記憶體。緩衝池邊界、Queue 邊界、獨立呼叫與保留的輸出限制生命週期重用。
 
@@ -241,6 +241,7 @@ Runner 保留記憶體擁有權與同步權威。Core 不新增編碼器執行�
 - **解碼/導入：** 檔案或 RTSP -> 拆分/多工/解析 -> 解碼 -> 轉換/caps -> appsink -> C++ 消費者
 - **驗證：** 建置 + 解析 + 預滾動（暫停）以儘早捕獲協商問題
 - **提供 RTSP：** 使用 `appsrc` 將合成幀推送到 RTSP 伺服器管線
+- Core 會個別監控每個 RTSP 來源。重試結束時，只會關閉離線攝影機的輸出。復原期間，Core 會重新啟動該攝影機的 RTSP 傳輸、解封包與解析階段，解碼器、共用階段與其他來源會繼續執行。
 - **影像/影片張量適配器：** 影像/影片/RTSP -> 解碼 -> 轉換/縮放 -> `add_output_tensor(...)` -> `Run::pull_tensors()`
 - **教學：** 從 [教學指南](/tutorials) 開始，以獲得可執行的、有序的學習路徑
 
@@ -379,6 +380,8 @@ MPK 資訊清單使用 `MpkDecoder`。`MpkDecoder::load` 是唯一的資訊清�
 歧義、缺少槽位或證據衝突都是模型載入錯誤；附屬 JSON、子字串比對、
 環境狀態與執行階段緩衝區都不是證據。
 
+當 AFE 提供頂層輸入與輸出張量型別時，Core 會使用這些資訊描述公開值。末端 Slice 會將純量型別傳回其輸入，並保留填補後的 MLA 形狀與 ELF 緩衝區範圍。未提供公開張量型別的套件使用各階段的宣告。
+
 當對應關係沒有歧義時，Core 可以核對不同的輸入與輸出緩衝區順序，包括批次輸入與輸出。
 應用程式保留模型的公開張量名稱、順序與樣本順序。
 
@@ -447,7 +450,7 @@ Scheduler 在準備階段依此關係檢查每個輸出綁定，包括 dtype、�
 `FrameSpan` 位移屬於個別配置與緩衝群組，不是整張圖的全域位址。不同群組中的相同位移不會重疊。BoxDecode 和 ArgMax 將輸出頭相對張量位移與儲存位移分開。直接記憶體輸入與執行階段實體繫結輸入維持原有定址方式。
 
 Core 將 Preproc、轉換與視覺階段，包括 ArgMax、BoxDecode、SuperPoint 與 LiDAR/BEV 核心節點（SimaVoxelize、SimaPillarScatter、
-SimaBEVPoolPlan 與 SimaBEVPool）與 ResizeArgMax，降階為
+SimaBEVPoolPlan、SimaBEVPool 與 SimaCenterHeadDecode）與 ResizeArgMax，降階為
 標準要求與明確張量埠對應。Scheduler 的一般化張量階段引擎擁有 GStreamer 綁定與
 發布；Runner 擁有相依、非同步執行與執行期間緩衝區生命週期。
 Core 從上游分配契約或輸入儲存空間匯入載體容量，絕不只根據邏輯形狀推斷。
@@ -466,7 +469,7 @@ Core 不得載入已淘汰的 objectdecode 外掛程式作為備援。
 
 A65 是執行目標，不是 GStreamer 記憶體域。外掛程式仍匯入 DMA-BUF 載體。
 直接張量輸入使用共用 CMA 分配，例如
-`Tensor::from_vector(values, shape, TensorMemory::EV74)`；所選執行物件仍在 A65 執行。
+`Tensor::from_vector(values, shape, TensorMemory::DSP)`；所選執行物件仍在 A65 執行。
 
 ---
 
@@ -797,9 +800,9 @@ YOLOv5 偵測是採用標準錨點的固定設定檔。Core 需要正好三個�
 
 INT8 頭需要正且有限的逐張量量化中繼資料與 INT8 零點。BF16 和 FP32 頭不使用整數量化中繼資料。 Core 保留已驗證的原生 dtype 與位元組步幅。對於 INT8，它會將 FP32 倒數 `1.0F / float(divisor)` 與零點傳給 Kernels。它不會將完整頭實體化為 FP32 張量；必要的 MLA 去平鋪轉換仍會明確執行並保留 dtype。
 
-幾何資料需要明確且有限的模型座標到原圖座標轉換，X/Y 縮放係數須為正且相等，且不得包含剪切；模型尺寸的圖塊也必須明確提供恆等轉換。Core 在將中繼資料縮窄為 FP32 前，會檢查權威縮放係數是否相等。逐影格變更會選取不可變且資源相容的 `image_geometry` 變體；若缺少轉換或轉換為非等向性，則會失敗，而不是近似旋轉矩形。
+幾何資料需要明確且有限的模型座標到原圖座標轉換，兩軸須共用一個正的縮放係數，且不得包含剪切；模型尺寸的圖塊也必須明確提供恆等轉換。Core 在將中繼資料縮窄為 FP32 前，會檢查權威縮放係數。若縮放係數的差異僅來自將縮放後影像取整為整數像素（在整個影像上小於一個模型像素），則會統一為其中一個係數，並保持該影像中心的位置，因此 Kernels 收到的縮放係數一律相等。逐影格變更會選取不可變且資源相容的 `image_geometry` 變體；若缺少轉換或縮放係數差異更大，則會失敗，而不是近似旋轉矩形。
 
-在來源驅動的圖中，Core 會從已驗證的上游 Preproc 契約推導初始準備用的幾何資訊。這只是準備用的初始值：每個影格仍須提供有限、正值且等比例的仿射轉換，以及與模型相符的畫布尺寸。缺少影格轉換時會回報錯誤，不會退回恆等轉換。
+在來源驅動的圖中，Core 會從已驗證的上游 Preproc 契約推導初始準備用的幾何資訊。這只是準備用的初始值：每個影格仍須提供有限、正值且符合相同縮放規則的仿射轉換，以及與模型相符的畫布尺寸。缺少影格轉換時會回報錯誤，不會退回恆等轉換。
 
 數值輸出是私用的 FP32 `[K,5]` 幾何資料、FP32 `[K]` 分數、INT32 `[K]` 類別 ID，以及 INT32 `[1]` 計數。相依序列化器會發布 `BBOX_OBB_V1`：32 位元組標頭與 `K` 筆 32 位元組記錄，未使用記錄填零。幾何資料維持 `cx, cy, width, height, angle_radians`，保留帶正負號的有限尺寸且不裁切。提供自身儲存空間的 `decode_obb_tensor` 與 `decode_obb` 輔助函式會驗證版本化載體，並傳回分開的具型別張量。舊版 BBOX 解析器與軸對齊繪製器會拒絕此格式。圖塊還原與跨圖塊多邊形抑制仍由應用程式負責。設定與 Python 用法請參閱 [YOLO26 旋轉框](../../../reference/boxdecode_decode_types.md#yolo26-oriented-boxes)。
 
@@ -1442,10 +1445,9 @@ BoxDecode 提供兩個版本化的 A65 實際時間元件：
 
 管線可以儲存並還原為 JSON 格式：
 
-* `Graph::save(path)` 會寫入包含節點類型/標籤/片段/元素的版本化 JSON
-* `Graph::load(path)` 會透過 `ConfiguredNode` 封裝來重新建立節點
-
-目前的結構設計是簡潔且可重現的，並且可以演進到更豐富的節點設定。這也可用於未來綁定和工具的橋樑。
+* `Graph::save(path)` 會寫入含有節點類型、標籤、啟動片段和元素名稱的版本化 JSON。含模型的定義還會記錄模型來源，以及模型、路由與所屬圖形各自的執行設定。
+* `Graph::load(path)` 會從 `source_path` 重建具型別的模型階段，檢查節點數量、依序排列的各節點類型與連線，並保留儲存的端點名稱。對於舊檔案省略的設定，會使用預設值。
+* 對於不解析內部內容的已儲存節點，仍使用 `ConfiguredNode`。啟動文字和僅含來源資訊的項目不提供具型別的執行合約。
 
 ---
 
@@ -1701,6 +1703,9 @@ PyNeat 和 PyNeatPCIe 狀態會列出每個偵測到的安裝版本及其虛擬�
 
 JSON 中的每個 Python 項目會新增 `installations` 陣列。每筆記錄包含 `version`、`environment` 和 `path`（套件目錄）。在虛擬環境以外，`environment` 為 `null`。若安裝版本不同，摘要的 `version` 為 `null`；僅有多個安裝不會設定 `error`。指向同一安裝的符號連結路徑只會列出一次。
 
+### 明確選擇原始 USB 擷取
+
+`UsbCameraFormat::YUYV` 使用 V4L2 來源的獨立原始擷取路徑，不會執行解碼器。圖會將 YUY2 影格以封裝的 UInt8 HWC2 張量傳遞，並保留其版面配置與色彩中繼資料，因此 Model Preproc 和 H.264 檢視器會收到攝影機協商的色彩。設定與限制請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input)。
 
 ## 裁切幾何的權責 {#crop-geometry-ownership}
 

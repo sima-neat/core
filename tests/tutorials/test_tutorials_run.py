@@ -40,6 +40,10 @@ if not RTSP_URL:
 SMOKE_ARGS_BY_CHAPTER = {
     "003": ["--samples", "10"],
 }
+# Further runs of a chapter with other arguments; the lossy policies have their own checks.
+EXTRA_RUN_ARGS_BY_CHAPTER = {
+    "016": [["--drop", "incoming"], ["--drop", "latest"]],
+}
 EXTRA_RUNTIME_CHAPTERS = {"018"}
 
 
@@ -67,6 +71,16 @@ def _ctested_tutorial_py_files() -> list[tuple[str, Path]]:
       for folder, path in _tutorial_py_files()
       if _chapter_id(folder) in ctested_chapters or _chapter_id(folder) in EXTRA_RUNTIME_CHAPTERS
   ]
+
+
+def _ctested_tutorial_runs() -> list:
+  runs = []
+  for folder, py_path in _ctested_tutorial_py_files():
+    runs.append(pytest.param(folder, py_path, [], id=f"{folder}-{py_path.name}"))
+    for args in EXTRA_RUN_ARGS_BY_CHAPTER.get(_chapter_id(folder), []):
+      run_id = "-".join([folder, py_path.name, *(a.lstrip("-") for a in args)])
+      runs.append(pytest.param(folder, py_path, args, id=run_id))
+  return runs
 
 
 def _skip_or_fail(reason: str) -> None:
@@ -185,6 +199,28 @@ def test_walkthrough_segments_pair_across_languages() -> None:
       )
 
 
+def test_walkthrough_002_python_pull_reads_tensor_set() -> None:
+  """Tutorial 002 pulls a tensor set, whose `sample.tensor` is None, so the
+  Python pull-results prose must use `sample.tensors[0]` like the script's
+  `first_tensor` (core#1859). The tutorial generator keeps the translations'
+  code spans identical to these."""
+  folder = TUTORIALS_ROOT / "002_run_inference_async"
+  assert "return sample.tensors[0]" in _tutorial_script_path(folder).read_text()
+
+  readme_text = (folder / "README.md").read_text()
+  step = re.search(
+      r"\{#step-pull-results\}(.*?)(?=^#{2,3} )", readme_text, re.DOTALL | re.MULTILINE
+  )
+  assert step, "002 README has no {#step-pull-results} section"
+  python = re.search(
+      r"^\*\*Python:\*\*(.*?)(?=\n\s*\n|\Z)", step.group(1), re.DOTALL | re.MULTILINE
+  )
+  assert python, "002 pull-results step has no **Python:** paragraph"
+  paragraph = python.group(1)
+  assert not re.search(r"\bsample\.tensor\.", paragraph), paragraph
+  assert "sample.tensors[0].to_numpy()" in re.findall(r"`([^`]+)`", paragraph), paragraph
+
+
 def test_ctested_python_usage_comments_use_current_script_names() -> None:
   ctested_chapters = _ctested_chapters()
   for _, py_path in _tutorial_py_files():
@@ -197,12 +233,8 @@ def test_ctested_python_usage_comments_use_current_script_names() -> None:
     )
 
 
-@pytest.mark.parametrize(
-    "folder,py_path",
-    _ctested_tutorial_py_files(),
-    ids=lambda v: v if isinstance(v, str) else v.name,
-)
-def test_tutorial_runs(folder: str, py_path: Path) -> None:
+@pytest.mark.parametrize("folder,py_path,extra_args", _ctested_tutorial_runs())
+def test_tutorial_runs(folder: str, py_path: Path, extra_args: list[str]) -> None:
   tid = _chapter_id(folder)
   model_name = _cmake_models().get(tid)
   needs_model = model_name is not None
@@ -222,7 +254,7 @@ def test_tutorial_runs(folder: str, py_path: Path) -> None:
     cmd += ["--model", model_path]
   if tid == "018":
     cmd += ["--url", RTSP_URL, "--frames", "10"]
-  cmd += SMOKE_ARGS_BY_CHAPTER.get(tid, [])
+  cmd += SMOKE_ARGS_BY_CHAPTER.get(tid, []) + extra_args
 
   r = subprocess.run(
       cmd,
@@ -248,3 +280,105 @@ def test_tutorial_runs(folder: str, py_path: Path) -> None:
         f"--- STDOUT ---\n{r.stdout}\n"
         f"--- STDERR ---\n{r.stderr}"
     )
+  if tid == "007":
+    # The fallback for raw heads also exits 0; the smoke model must reach the BBOX count check.
+    assert re.search(r"^detections=\d+$", r.stdout, re.MULTILINE), r.stdout
+  elif tid == "012":
+    lines = r.stdout.splitlines()
+    assert not any(line.startswith("validate_error_code=") for line in lines), r.stdout
+    assert "inputs_enqueued=1 outputs_pulled=1" in lines, r.stdout
+    assert any(re.fullmatch(r"measure_text_size=[1-9][0-9]*", line) for line in lines), r.stdout
+  elif tid == "015":
+    lines = r.stdout.splitlines()
+    assert "received=32 fields=2" in lines, r.stdout
+    assert "[OK] 015_run_multiple_streams" in lines, r.stdout
+
+
+def _load_tutorial_015():
+  if not PYNEAT_AVAILABLE:
+    _skip_or_fail("pyneat is not importable in this Python environment")
+  script = _tutorial_script_path(TUTORIALS_ROOT / "015_run_multiple_streams")
+  spec = importlib.util.spec_from_file_location("tutorial_015_run_multiple_streams", script)
+  assert spec is not None and spec.loader is not None
+  tutorial = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(tutorial)
+  return script, tutorial
+
+
+@pytest.mark.parametrize(
+    "stream_id,frame_id",
+    [("0", 1), ("wrong-stream", 0)],
+    ids=["frame", "stream"],
+)
+def test_015_rejects_wrong_identity(
+    stream_id: str,
+    frame_id: int,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+  script, tutorial = _load_tutorial_015()
+  make_rgb_sample = tutorial.make_rgb_sample
+
+  # Misstamp both inputs so the join still succeeds and the tutorial must reject the result.
+  def make_wrong_sample(_stream_id: str, _frame_id: int):
+    return make_rgb_sample(stream_id, frame_id)
+
+  monkeypatch.setattr(tutorial, "make_rgb_sample", make_wrong_sample)
+  diagnostic = (
+      "combined: expected stream_id=0 frame_id=0, "
+      f"got stream_id={stream_id} frame_id={frame_id}"
+  )
+  with pytest.raises(RuntimeError, match=re.escape(diagnostic)):
+    tutorial.main([str(script), "--streams", "1", "--frames", "1"])
+  assert "[OK]" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("field", [0, 1])
+def test_015_rejects_wrong_bundle_field(
+    field: int,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+  script, tutorial = _load_tutorial_015()
+  combine = tutorial.pyneat.graphs.combine
+
+  # Keep the bundle header right and restamp one field, so only that field's check can fail.
+  class WrongFieldRun:
+    def __init__(self, run) -> None:
+      self._run = run
+
+    def __getattr__(self, name: str):
+      return getattr(self._run, name)
+
+    def pull(self, *args):
+      bundle = self._run.pull(*args)
+      fields = bundle.fields
+      fields[field].stream_id = "wrong-stream"
+      bundle.fields = fields
+      return bundle
+
+  class WrongFieldGraph:
+    def __init__(self, graph) -> None:
+      self._graph = graph
+
+    def build(self):
+      return WrongFieldRun(self._graph.build())
+
+  monkeypatch.setattr(
+      tutorial.pyneat.graphs, "combine", lambda *args: WrongFieldGraph(combine(*args))
+  )
+  diagnostic = (
+      f"combined.fields[{field}]: expected stream_id=0 frame_id=0, "
+      "got stream_id=wrong-stream frame_id=0"
+  )
+  with pytest.raises(RuntimeError, match=re.escape(diagnostic)):
+    tutorial.main([str(script), "--streams", "1", "--frames", "1"])
+  assert "[OK]" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("option", ["--streams", "--frames"])
+def test_015_rejects_non_positive_counts(option: str, capsys: pytest.CaptureFixture[str]) -> None:
+  script, tutorial = _load_tutorial_015()
+  with pytest.raises(RuntimeError, match="both must be positive"):
+    tutorial.main([str(script), option, "0"])
+  assert "[OK]" not in capsys.readouterr().out

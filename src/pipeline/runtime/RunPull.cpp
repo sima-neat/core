@@ -8,6 +8,7 @@
 #include "pipeline/internal/EnvUtil.h"
 #include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/GstDiagnosticsUtil.h"
+#include "pipeline/internal/GstErrorNormalizer.h"
 #include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/RealtimeFrameCredit.h"
 #include "pipeline/internal/SampleUtil.h"
@@ -20,6 +21,7 @@
 #include <atomic>
 #include <chrono>
 #include <cctype>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -37,22 +39,24 @@ namespace simaai::neat {
 using pipeline_internal::env_bool;
 using pipeline_internal::lower_copy;
 using pipeline_internal::trim_copy;
+using pipeline_internal::error_util::throw_session_error;
 
 namespace {
 
 bool attach_public_holder_loan_or_error(runtime::RunCore& core, Sample& sample,
                                         std::string* message) {
   auto gate = core.holder_loan_gate;
-  if (!gate || !gate->enabled() || !pipeline_internal::sample_has_device_gstsample_holder(sample)) {
+  const int limit = gate ? gate->credit_limit() : 0;
+  if (limit <= 0 || !pipeline_internal::sample_has_device_gstsample_holder(sample)) {
     return true;
   }
   const int required = pipeline_internal::count_distinct_device_gstsample_holders(sample);
-  if (core.pipeline.stream_opt.holder_loan_credits_auto &&
-      required > core.pipeline.stream_opt.holder_loan_per_sample_arity) {
-    core.pipeline.stream_opt.holder_loan_per_sample_arity = required;
-    const int sample_window = std::max(1, core.pipeline.stream_opt.holder_loan_sample_window);
-    core.pipeline.stream_opt.holder_loan_credits = sample_window * required;
-    gate->configure(core.pipeline.stream_opt.holder_loan_credits);
+  // Several threads may pull outputs of one run: the options stay read-only, and a sample that
+  // needs more credits than the automatic limit allows raises the gate's limit before its loan.
+  const auto& opt = core.pipeline.stream_opt;
+  if (opt.holder_loan_credits_auto &&
+      std::int64_t{opt.holder_loan_sample_window} * required > limit) {
+    gate->raise_credit_limit(opt.holder_loan_credits_for(required));
   }
   std::string err;
   if (!pipeline_internal::attach_zero_copy_loan_to_sample(sample, gate, &err)) {
@@ -88,8 +92,10 @@ void warn_if_loan_stalled(runtime::LoanStall& stall, std::chrono::steady_clock::
   stall.warned = true;
   std::cerr << "[WARN] " << message << " (no output delivered for "
             << std::chrono::duration_cast<std::chrono::milliseconds>(stalled_for).count()
-            << " ms). Unreleased outputs are queued downstream or held by the app; to hold "
-               "more, raise RunOptions.queue_depth or use OutputMemory::Owned.\n";
+            << " ms). Unreleased outputs are queued downstream or held by the app. "
+               "Raising RunOptions.queue_depth also "
+               "deepens input and edge queues. Use OutputMemory::Owned only when CPU copies "
+               "are acceptable and no output needs DSP placement.\n";
 }
 
 void warn_if_graph_output_loan_stalled(runtime::RunCore& core, simaai::neat::graph::NodeId node,
@@ -106,6 +112,25 @@ void clear_graph_output_loan_stall(runtime::RunCore& core, simaai::neat::graph::
 constexpr auto kPullWaitPollQuantum = std::chrono::milliseconds(50);
 constexpr auto kPullErrorSettleTimeout = std::chrono::milliseconds(250);
 
+} // namespace
+
+bool runtime::pause_before_retry(
+    const std::optional<std::chrono::steady_clock::time_point>& deadline) {
+  if (!deadline.has_value()) {
+    std::this_thread::sleep_for(kPullWaitPollQuantum);
+    return true;
+  }
+  const auto now = std::chrono::steady_clock::now();
+  if (now >= *deadline) {
+    return false;
+  }
+  std::this_thread::sleep_for(
+      std::min<std::chrono::steady_clock::duration>(kPullWaitPollQuantum, *deadline - now));
+  return true;
+}
+
+namespace {
+
 PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
                                               simaai::neat::graph::NodeId node_id, int timeout_ms,
                                               std::string_view where, Sample& out, PullError* err) {
@@ -116,18 +141,11 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
   }
 
   for (;;) {
-    int wait_ms = timeout_ms;
-    if (deadline.has_value()) {
-      const auto now = std::chrono::steady_clock::now();
-      if (now >= *deadline) {
-        pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull,
-                                                      label + ": timeout waiting for graph output");
-        return PullStatus::Timeout;
-      }
-      wait_ms = static_cast<int>(
-          std::chrono::duration_cast<std::chrono::milliseconds>(*deadline - now).count());
-    }
-
+    // Once the deadline has passed, one more look without waiting: a loan freed during the last
+    // pause still delivers the frame.
+    const int wait_ms = deadline.has_value()
+                            ? runtime::timeout_ms_until(*deadline, std::chrono::steady_clock::now())
+                            : timeout_ms;
     auto queued = core.graph_pull_msg_with_restore_reservation(node_id, wait_ms);
     if (!queued.has_value()) {
       if (const std::optional<PullError> typed = core.graph_last_error_detail();
@@ -142,7 +160,8 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
         pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull, graph_err);
         return PullStatus::Error;
       }
-      if (core.graph_sink_closed(node_id)) {
+      // The last sample can be queued or restored after the miss; only a drained sink is closed.
+      if (core.graph_sink_drained(node_id)) {
         if (const std::optional<PullError> closed = core.graph_close_detail(node_id);
             closed.has_value()) {
           if (err) {
@@ -154,18 +173,28 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
         }
         return PullStatus::Closed;
       }
+      // The queue waits for a reserved frame itself; this retries a wait that ended early, such
+      // as one for an output that is not built yet.
+      if (timeout_ms != 0 && runtime::pause_before_retry(deadline)) {
+        continue;
+      }
       pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull,
                                                     label + ": timeout waiting for graph output");
       return PullStatus::Timeout;
     }
 
+    runtime::ReservedSinkFrame reserved(core, node_id);
+    const auto delivery = core.graph_sink_delivery(node_id);
     std::string loan_error;
-    if (attach_public_holder_loan_or_error(core, queued->sample, &loan_error)) {
+    // The queued sample keeps the producer buffer alive during an owned copy.
+    if (delivery == runtime::GraphSinkQueue::Delivery::Owned ||
+        attach_public_holder_loan_or_error(core, queued->sample, &loan_error)) {
+      // Nothing that can block runs while the slot is reserved: a competing pull waits on it.
+      reserved.release();
       clear_graph_output_loan_stall(core, node_id);
       out = std::move(queued->sample);
-      (void)core.graph_release_sink_restore_reservation(node_id);
       try {
-        core.graph_finish_sink_pull(out);
+        core.graph_finish_sink_pull(out, delivery);
       } catch (const std::exception& e) {
         out = Sample{};
         pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull,
@@ -179,26 +208,26 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
         label + ": " +
         (loan_error.empty() ? std::string("zero-copy output loan unavailable") : loan_error) +
         "; release older zero-copy outputs and retry";
-    if (!core.graph_restore_reserved_sink_front(node_id, std::move(*queued))) {
+    if (!reserved.restore(std::move(*queued))) {
       pipeline_internal::error_util::set_pull_error(
           err, error_codes::kRuntimePull, message + " (failed to restore graph output queue)");
       return PullStatus::Error;
     }
+    // The frame stays queued; a stop ends the wait for a loan that may never be released.
+    if (core.graph_stop_requested()) {
+      if (std::optional<PullError> typed = core.graph_last_error_detail(); typed.has_value()) {
+        if (err) {
+          *err = std::move(*typed);
+        }
+      } else {
+        pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull, message);
+      }
+      return PullStatus::Error;
+    }
     warn_if_graph_output_loan_stalled(core, node_id, message);
-    if (timeout_ms == 0) {
+    if (timeout_ms == 0 || !runtime::pause_before_retry(deadline)) {
       pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull, message);
       return PullStatus::Timeout;
-    }
-    if (deadline.has_value()) {
-      const auto now = std::chrono::steady_clock::now();
-      if (now >= *deadline) {
-        pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull, message);
-        return PullStatus::Timeout;
-      }
-      const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(*deadline - now);
-      std::this_thread::sleep_for(std::min(kPullWaitPollQuantum, remaining));
-    } else {
-      std::this_thread::sleep_for(kPullWaitPollQuantum);
     }
   }
 }
@@ -211,39 +240,53 @@ std::string with_hint(const std::string& message, const std::string& hint) {
   return pipeline_internal::error_util::append_hint(message, hint);
 }
 
-void validate_run_image_inputs(const std::vector<cv::Mat>& inputs, const char* where) {
-  const char* tag = where ? where : "Run::run";
-  if (inputs.empty()) {
-    throw std::runtime_error(decorate_with_error_code(error_codes::kRuntimePull,
-                                                      std::string(tag) + ": empty image list"));
-  }
-  for (std::size_t i = 0; i < inputs.size(); ++i) {
-    if (inputs[i].empty()) {
-      throw std::runtime_error(decorate_with_error_code(
-          error_codes::kRuntimePull,
-          std::string(tag) + ": empty image input at index " + std::to_string(i)));
-    }
-  }
-}
-
-bool input_options_expect_tensor_media_local(const std::optional<InputOptions>& opt) {
+bool input_options_expect_tensor_media_local(const std::optional<runtime::PipelineIngress>& opt) {
   if (!opt.has_value()) {
     return false;
   }
-  const std::string media = pipeline_internal::lower_copy(resolve_input_media_type(*opt));
+  const std::string media = pipeline_internal::lower_copy(resolve_input_media_type(opt->options));
   return media == "application/vnd.simaai.tensor";
 }
 
-[[noreturn]] void throw_push_returned_false(const char* where, const std::string& last_err) {
-  const char* tag = where ? where : "Run";
-  const std::string code = error_codes::kRuntimePull;
-  const std::string hint = "queue may be full, input is closed, or stream is stopping.";
-  if (!last_err.empty()) {
-    throw std::runtime_error(decorate_with_error_code(
-        code, with_hint(std::string(tag) + ": push returned false: " + last_err, hint)));
+[[noreturn]] void throw_push_returned_false(const runtime::RunCore& core) {
+  constexpr auto hint = "queue may be full, input is closed, or stream is stopping.";
+  const auto summary = [](std::string_view reason) {
+    std::string text = "Run::run: push returned false";
+    if (!reason.empty())
+      text.append(": ").append(reason);
+    return text;
+  };
+
+  const auto last_error = core.last_error();
+  if (auto detail = core.last_error_detail()) {
+    // The terminal diagnostic owns the code; remove only its own display prefix.
+    const std::string prefix = detail->code.empty() ? "" : "[" + detail->code + "] ";
+    const auto without_prefix = [&](std::string_view text) {
+      if (text.starts_with(prefix))
+        text.remove_prefix(prefix.size());
+      return text;
+    };
+    const auto reason = summary(without_prefix(detail->message));
+    const auto code = detail->code.empty() ? error_codes::kRuntimePush : detail->code;
+    if (detail->report) {
+      auto& report = *detail->report;
+      if (report.error_code.empty())
+        report.error_code = code;
+      const auto note = pipeline_internal::redact_gst_credentials(with_hint(reason, hint));
+      if (report.repro_note.empty())
+        report.repro_note = note;
+      else
+        report.repro_note = std::string(without_prefix(report.repro_note));
+      const auto message = decorate_with_error_code(report.error_code, note);
+      throw NeatError(message, std::move(report));
+    }
+    throw_session_error(code, reason, {}, hint);
   }
-  throw std::runtime_error(
-      decorate_with_error_code(code, with_hint(std::string(tag) + ": push returned false", hint)));
+
+  const auto reason = last_error.empty() && core.push_refused_after_close
+                          ? run_internal::kInputClosedMessage
+                          : std::string_view(last_error);
+  throw_session_error(error_codes::kRuntimePush, summary(reason), {}, hint);
 }
 
 [[noreturn]] void throw_pull_failure_with_context(const char* where, PullStatus status,
@@ -491,6 +534,10 @@ std::string default_output_name(const runtime::RunCore& core) {
 
 } // namespace
 
+std::optional<SourceEvent> Run::poll_source_event() {
+  return core_ && core_->source_events ? core_->source_events->pop() : std::nullopt;
+}
+
 PullStatus Run::pull(int timeout_ms, Sample& out, PullError* err) {
   if (!core_) {
     pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull,
@@ -519,7 +566,7 @@ bool runtime::RunCore::attach_public_output_loan(Sample& sample, std::string* er
 }
 
 PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
-                                  bool acquire_output_loan) {
+                                  bool acquire_output_loan, bool defer_source_stop) {
   const auto pull_started_at = std::chrono::steady_clock::now();
   pipeline_internal::error_util::set_pull_error(err, "", "");
   const auto set_terminal_error = [&](const std::string& code, const std::string& message) {
@@ -739,6 +786,17 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
         lock.unlock();
         return handle_stream_error(loop_err);
       }
+      // The frame stays queued; stop() ends a wait for a loan that may never be released and
+      // reports a recorded error, also a held-back end of stream, before the loan message.
+      if (st->stop_started.load()) {
+        const std::string stop_err = last_error();
+        lock.unlock();
+        if (!stop_err.empty()) {
+          return handle_stream_error(stop_err);
+        }
+        set_terminal_error(error_codes::kRuntimePull, message);
+        return PullStatus::Error;
+      }
 
       if (timeout_ms == 0) {
         lock.unlock();
@@ -782,6 +840,14 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
   }
 
   const bool is_done = done();
+  const bool source_eos =
+      is_done && !st->pipeline.supports_push && st->pipeline.stream.reached_eos();
+  auto& close_detail = st->pipeline.source_close_detail;
+  if (source_eos && !close_detail)
+    close_detail = st->pipeline.stream.source_close_detail();
+  const bool source_disconnected = close_detail.has_value();
+  if (source_disconnected && err)
+    *err = *close_detail;
   lock.unlock();
 
   const std::string late_err = last_error();
@@ -790,7 +856,11 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
   }
 
   if (is_done) {
-    if (!st->pipeline.supports_push && st->pipeline.stream.reached_eos()) {
+    if (source_disconnected) {
+      // A graph transport publishes this closure before stopping its child.
+      if (defer_source_stop)
+        return PullStatus::Closed;
+    } else if (source_eos) {
       set_terminal_error(error_codes::kSourceEnded,
                          "Run::pull: input source reached end of stream");
     } else {
@@ -1040,29 +1110,28 @@ Sample Run::pull_samples_strict(int timeout_ms) {
 
 void Run::enqueue_run_images(const std::vector<cv::Mat>& inputs) {
   auto st = core_;
-  validate_run_image_inputs(inputs, "Run::run");
+  run_internal::validate_image_inputs(inputs, "Run::run");
   if (!st) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::run: stream is closed"));
+    throw_session_error(error_codes::kRuntimePush, "Run::run: stream is closed");
   }
   if (st->graph_execution_) {
     if (!push(inputs)) {
-      throw_push_returned_false("Run::run", last_error());
+      throw_push_returned_false(*st);
     }
     return;
   }
   if (!st->pipeline.supports_push) {
-    throw std::runtime_error(decorate_with_error_code(
-        error_codes::kRuntimePull, "Run::run: pipeline has no Input (push not supported)"));
+    throw_session_error(error_codes::kPipelineShape,
+                        "Run::run: pipeline has no Input (push not supported)");
   }
   if (!input_options_expect_tensor_media_local(st->pipeline.tensor_input_opt_for_cv)) {
     if (inputs.size() != 1U) {
-      throw std::runtime_error(decorate_with_error_code(
-          error_codes::kRuntimePull,
-          "Run::run: raw-image ingress supports exactly one cv::Mat per inference item"));
+      throw_session_error(
+          error_codes::kInputShape,
+          "Run::run: raw-image ingress supports exactly one cv::Mat per inference item");
     }
     if (!push_impl(inputs.front(), true)) {
-      throw_push_returned_false("Run::run", last_error());
+      throw_push_returned_false(*st);
     }
     return;
   }
@@ -1070,70 +1139,69 @@ void Run::enqueue_run_images(const std::vector<cv::Mat>& inputs) {
     st->pipeline.input_route_processor->validate_images(inputs, "Run::run");
   } else {
     for (const auto& input : inputs)
-      validate_public_input(input, *st->pipeline.tensor_input_opt_for_cv, st->pipeline.stream_opt,
-                            "Run::run");
+      validate_public_input(input, st->pipeline.tensor_input_opt_for_cv->options,
+                            st->pipeline.stream_opt, "Run::run");
   }
   TensorList tensors;
   tensors.reserve(inputs.size());
   for (const auto& input : inputs) {
-    tensors.emplace_back(
-        tensor_from_cv_mat(input, *st->pipeline.tensor_input_opt_for_cv, "Run::run(inputs)"));
+    tensors.emplace_back(tensor_from_cv_mat(input, st->pipeline.tensor_input_opt_for_cv->options,
+                                            "Run::run(inputs)",
+                                            st->pipeline.tensor_input_opt_for_cv->allocation));
   }
   if (!push_message_impl(pipeline_internal::sample_from_tensors_for_input(
-                             tensors, *st->pipeline.tensor_input_opt_for_cv),
+                             tensors, st->pipeline.tensor_input_opt_for_cv->options),
                          true)) {
-    throw_push_returned_false("Run::run", last_error());
+    throw_push_returned_false(*st);
   }
 }
 
 void Run::enqueue_run_tensors(const TensorList& inputs) {
   if (inputs.empty()) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::run: empty tensor list"));
+    throw_session_error(error_codes::kInputShape, "Run::run: empty tensor list");
   }
   if (core_ && core_->graph_execution_) {
     if (!push(inputs)) {
-      throw_push_returned_false("Run::run", last_error());
+      throw_push_returned_false(*core_);
     }
     return;
   }
   if (core_ && core_->pipeline.input_route_processor) {
     if (!push_message_impl(
             core_->pipeline.input_route_processor->process_tensors(inputs, "Run::run"), true)) {
-      throw_push_returned_false("Run::run", last_error());
+      throw_push_returned_false(*core_);
     }
     return;
   }
   const Sample sample = (core_ && core_->pipeline.tensor_input_opt_for_cv.has_value())
                             ? pipeline_internal::sample_from_tensors_for_input(
-                                  inputs, *core_->pipeline.tensor_input_opt_for_cv)
+                                  inputs, core_->pipeline.tensor_input_opt_for_cv->options)
                             : sample_from_tensors(inputs);
   if (!push_message_impl(sample, true)) {
-    throw_push_returned_false("Run::run", last_error());
+    throw_push_returned_false(*core_);
   }
 }
 
 void Run::enqueue_run_samples(const Sample& inputs) {
   if (inputs.empty()) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::run: empty sample list"));
+    throw_session_error(error_codes::kInputShape, "Run::run: empty sample list");
   }
   if (core_ && core_->graph_execution_) {
     if (!push(inputs)) {
-      throw_push_returned_false("Run::run", last_error());
+      throw_push_returned_false(*core_);
     }
     return;
   }
   if (core_ && core_->pipeline.input_route_processor) {
     if (!push_message_impl(
             core_->pipeline.input_route_processor->process_samples(inputs, "Run::run"), true)) {
-      throw_push_returned_false("Run::run", last_error());
+      throw_push_returned_false(*core_);
     }
     return;
   }
   for (const auto& msg : inputs) {
     if (!push_sample_impl(msg, true)) {
-      throw_push_returned_false("Run::run", last_error());
+      throw_push_returned_false(*core_);
     }
   }
 }

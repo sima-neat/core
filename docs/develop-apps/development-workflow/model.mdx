@@ -29,6 +29,8 @@ Reference:
 
 The examples on this page assume `model_path` points to a compiled model archive from the Model Compiler, usually a `.tar.gz` copied to the machine that runs Neat. Use default options first; add `ModelOptions` only when the contract or input source requires them.
 
+Load only model archives that you trust. [What Neat checks in a model archive](/develop-apps/advanced-concepts/mpk_contract#archive-trust) lists what Neat checks and what you must check yourself.
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
@@ -136,7 +138,7 @@ Set detection decode options when the route should return decoded boxes, pose re
 | `decode_type_option` | The detection head tensor ordering needs a specific variant. | `Auto`; let the model contract and route planner decide. |
 | `score_threshold` | You want to drop low-confidence candidates during decode. | `0`; keep candidates before later filtering. |
 | `nms_iou_threshold` | The decode path should apply non-max suppression. | `0`; keep the model's packaged value. When none is packaged, YOLO26 skips NMS and other decoders suppress every overlapping box. |
-| `top_k` | You want a hard cap on detections per output. | `0`; no top-K cap. |
+| `top_k` | Bounding-box decode types need a positive output capacity, fixed when the model is built. `100` suits an ordinary YOLO detector; other families have their own limits, see [BoxDecode decode types](/reference/boxdecode_decode_types). The result readers' own `top_k` is separate and only limits the rows read from an output. | `0`; unset, which bounding-box decoding refuses. SuperPoint uses its profile default. |
 | `num_classes` | The class-head depth cannot be inferred reliably, such as a single-class YOLO split head. | `0`; use MPK metadata or legacy inference. |
 | `multimask_output` | A Segment Anything prompt decoder should return the single-mask answer, as for a box or several points. Only the Segment Anything decode types accept `false`. | `true`; keep the candidate mask with the best predicted IoU, as for one click. See [Segment Anything masks](/reference/boxdecode_decode_types#segment-anything-masks). |
 
@@ -290,7 +292,7 @@ C++ builds with OpenCV support also expose `model.run(std::vector<cv::Mat>{frame
 A model can have multiple input ports, a compiled batch size, or both. Do not mix those concepts:
 
 - **Multiple inputs** means one tensor per model ingress. Inspect `model.input_specs()` for the expected order and contracts.
-- **Batch** means the model was compiled to process several logical samples per inference. Inspect `model.compiled_batch_size()`.
+- **Batch** means the model was compiled to run several inferences per submission, one per batch slot. Inspect `model.compiled_batch_size()`.
 - **Python input lists** choose the ingress list, not the batch dimension. `model.run([tensor])` is one ingress. It does not turn `tensor` into batch size 1.
 
 <CodeTabs>
@@ -572,8 +574,8 @@ Most models should run with default execution settings first. Once you have a co
 
 | Need | Field | Notes |
 | --- | --- | --- |
-| Choose where model-managed preprocessing runs | `advanced_execution.preprocess_target` | Use target tokens such as `"AUTO"`, `"A65"`, or `"EV74"` only when you are proving placement. |
-| Choose where model-managed postprocessing runs | `advanced_execution.postprocess_target` | Use this for postprocess stages that can run on more than one target. |
+| Choose where model-managed preprocessing runs | `advanced_execution.preprocess_target` | Use `AUTO`, `CPU`, or `DSP`. Unknown targets raise `misconfig.option_out_of_range`. |
+| Choose where model-managed postprocessing runs | `advanced_execution.postprocess_target` | Use this for postprocess stages that can run on more than one target. Use `AUTO`, `CPU`, or `DSP`. Unknown targets raise `misconfig.option_out_of_range`. |
 | Allow preprocessing to run asynchronously | `advanced_execution.preprocess_async` | Measure latency and throughput before and after enabling it. |
 | Allow MLA inference to run asynchronously | `advanced_execution.inference_async` | Useful for streaming workloads that keep work in flight. |
 | Adjust inference output buffering | `advanced_execution.inference_output_buffers` | Increase only when measurement shows output buffering is the bottleneck. |
@@ -779,7 +781,7 @@ Set `original_width` and `original_height` together. The benchmark still generat
 synthetic tensor; these fields supply the source geometry and resize transform required by
 BoxDecode metadata. If you omit them, the benchmark infers geometry from the resolved preprocess
 and model input contracts. These per-run values take precedence over deprecated BoxDecode geometry
-hints in `ModelOptions`. Existing `benchmark(num_samples)` calls keep the same behavior.
+hints in `ModelOptions`. Existing `benchmark(num_samples)` calls keep the same geometry.
 
 To also time each MLA layer or stage, set `include_mla_layer_stats` or `include_mla_stage_stats`.
 To keep the results, `report.save(path)` writes the report as YAML, or as JSON for a `.json`
@@ -802,7 +804,7 @@ cv::cvtColor(cv::imread("bus.jpg"), image, cv::COLOR_BGR2RGB);  // the format in
 simaai::neat::BenchmarkOptions options;
 options.inputs = simaai::neat::TensorList{
     simaai::neat::Tensor::from_cv_mat(image, simaai::neat::ImageSpec::PixelFormat::RGB,
-                                      simaai::neat::TensorMemory::EV74)};
+                                      simaai::neat::TensorMemory::DSP)};
 
 simaai::neat::BenchmarkReport report = model.benchmark(options);
 std::cout << "input=" << report.input << " fps=" << report.fps << "\n";  // input=provided
@@ -832,14 +834,22 @@ reports.
 
 ### Run length
 
-The benchmark measures single-flight latency, then runs a separate throughput pass. Each pass
-continues until it has measured at least `num_samples` inputs and `min_duration_ms` has elapsed
-(10 s by default), so both passes stop by the same rule and the throughput pass's power and
-temperature readings cover several telemetry samples rather than a short burst. `latency_ms` is the
-mean latency of the latency pass, and `latency_p50_ms`, `latency_p95_ms`, and `latency_p99_ms` are
-its percentiles. `throughput_samples` and `throughput_duration_ms` report what the throughput pass
-measured. For a quick smoke check, set `min_duration_ms` to 0 to stop each pass after `num_samples`
-inputs:
+The benchmark measures single-flight latency, then runs a separate throughput pass. Both count
+single inferences, as `fps` does. One inference is one batch slot, not one input tensor: a model
+compiled at batch 2 (`compiled_batch_size()`) runs two inferences each time it receives one complete
+set of inputs, however many inputs it has. Each pass submits complete input sets until both
+conditions hold: it has measured at least `num_samples` inferences, and `min_duration_ms` has
+elapsed (10 s by default). Both passes stop by the same rule, and the throughput pass's power
+and temperature readings cover several telemetry samples rather than a short burst. `latency_ms`
+is the mean latency of the latency pass, and `latency_p50_ms`, `latency_p95_ms`, and
+`latency_p99_ms` are its percentiles. Latency is the time of one submission, which carries a whole
+batch. `throughput_samples` is the number of inferences the throughput pass measured and
+`throughput_duration_ms` is its length. For example, a batch-2 model with `num_samples = 3` and
+`min_duration_ms = 0` submits two batches in each pass, so `throughput_samples` is 4. If the pass
+collected SoM power samples, `energy_joules` is the energy of 3 inferences at the measured rate,
+less than the two batches the board ran; a pass that short usually ends before the first sample,
+and the power fields stay zero. For a quick smoke check, set `min_duration_ms` to 0 to stop each
+pass after the first whole batches that cover `num_samples` inferences:
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -876,7 +886,7 @@ summarizes them:
 | Field | Meaning |
 | --- | --- |
 | `avg_power_watts`, `peak_power_watts` | Estimated mean and highest SoM power during the throughput pass. |
-| `energy_joules` | Energy to process `num_samples` inputs: average power multiplied by the time the measured throughput needs for `num_samples` inputs. A longer pass does not increase it. |
+| `energy_joules` | Energy of `num_samples` inferences at the measured rate: average power multiplied by `num_samples` and divided by `fps`. It is not rounded up to whole batches, and a longer pass does not increase it. |
 | `telemetry.power_mla_watts`, `telemetry.power_rails_watts` | MLA rail power, and every rail the board reports. Boards without an MLA rail report it with `samples == 0`. |
 | `telemetry.die_temperatures_c`, `telemetry.die_temperature_max_c` | On-die sensors at the MLA, APU, CVU, and TOP sites, and the hottest of them in each sample. |
 | `telemetry.board_temperatures_c` | SoM top-side and bottom-side sensors. |
@@ -931,6 +941,16 @@ runner.close()
 
 </CodeTab>
 </CodeTabs>
+
+On a runner from `model.build(...)`, each pulled output is one batch.
+`report.throughput_batches_per_s` counts pulled outputs per second, and
+`report.throughput_inferences_per_s` multiplies it by `report.options.logical_batch_size`, the value
+the measurement used. `MeasureOptions::logical_batch_size` defaults to 0, which means automatic: the
+model's `compiled_batch_size()` on a runner from `model.build(...)`, so a batch-2 model reports twice
+its batch rate, and 1 on any other run. A positive value is used as given, for example 1 to count
+batches; a negative value counts as 1. A graph you build yourself counts each pull as one
+inference, because it can hold several models; set `logical_batch_size` there when its outputs
+carry batches.
 
 Do not compare a one-shot smoke test against a warmed reusable runner. Those answer different questions.
 
