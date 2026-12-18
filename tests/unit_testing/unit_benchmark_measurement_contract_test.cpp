@@ -2134,9 +2134,10 @@ void graph_unmatched_pulls_keep_cadence() {
 void model_benchmark_projection_uses_same_window_reports() {
   using namespace simaai::neat;
 
-  // Both windows ran past num_samples to satisfy the minimum duration.
-  constexpr int kLatencySamples = 2 * kSamples;
-  MeasureReport latency = make_complete_measure_report(kLatencySamples, /*logical_batch_size=*/4);
+  // Both windows ran past num_samples to satisfy the minimum duration. Each output is one batch
+  // of four inferences.
+  constexpr int kLatencyBatches = 2 * kSamples;
+  MeasureReport latency = make_complete_measure_report(kLatencyBatches, /*logical_batch_size=*/4);
   latency.end_to_end.avg_ms = 7.5;
   latency.end_to_end.p50_ms = 7.0;
   latency.end_to_end.p95_ms = 9.0;
@@ -2144,9 +2145,9 @@ void model_benchmark_projection_uses_same_window_reports() {
   latency.throughput_batches_per_s = 1.0;
   latency.throughput_inferences_per_s = 4.0;
 
-  constexpr int kThroughputSamples = 3 * kSamples;
+  constexpr int kThroughputBatches = 3 * kSamples;
   MeasureReport throughput =
-      make_complete_measure_report(kThroughputSamples, /*logical_batch_size=*/4);
+      make_complete_measure_report(kThroughputBatches, /*logical_batch_size=*/4);
   throughput.elapsed_s = 31.5;
   throughput.throughput_batches_per_s = 12.5;
   throughput.throughput_inferences_per_s = 50.0;
@@ -2160,7 +2161,7 @@ void model_benchmark_projection_uses_same_window_reports() {
   telemetry.power_som_watts.maximum = 9.5;
 
   const BenchmarkReport report = internal::build_benchmark_report_from_measurements(
-      latency, throughput, kSamples, kLatencySamples, kThroughputSamples, telemetry);
+      latency, throughput, kSamples, kLatencyBatches, kThroughputBatches, telemetry);
 
   require(report.latency_ms == 7.5,
           "Model::benchmark projection must publish latency from latency measurement window");
@@ -2169,23 +2170,59 @@ void model_benchmark_projection_uses_same_window_reports() {
           "Model::benchmark projection must publish latency percentiles from the same window");
   require(report.fps == 50.0,
           "Model::benchmark projection must publish logical inferences/s from throughput window");
-  require(report.throughput_samples == kThroughputSamples,
-          "Model::benchmark projection must publish the measured throughput input count");
+  require(report.throughput_samples == 4 * kThroughputBatches,
+          "Model::benchmark projection must publish the measured throughput inference count; "
+          "got " +
+              std::to_string(report.throughput_samples));
   require_near(report.throughput_duration_ms, 31500.0, "throughput window length");
   require(report.avg_power_watts == 8.25 && report.peak_power_watts == 9.5,
           "Model::benchmark projection must publish Sentinel SoM power mean and peak");
-  // Energy covers num_samples batches at the measured batch rate, not logical inferences/s
-  // and not the longer window: 8.25 W * 4 batches / 12.5 batches/s.
-  require_near(report.energy_joules, 2.64, "energy for num_samples inputs");
+  // Energy covers num_samples inferences at the measured inference rate, not the longer
+  // window: 8.25 W * 4 inferences / 50 inferences/s.
+  require_near(report.energy_joules, 0.66, "energy for num_samples inferences");
   require(report.telemetry.status == "ok" && report.telemetry.samples == 3,
           "Model::benchmark projection must carry the Sentinel telemetry");
 
-  require(throws_benchmark_projection_error(latency, throughput, kSamples, kThroughputSamples,
+  require(throws_benchmark_projection_error(latency, throughput, kSamples, kThroughputBatches,
                                             "latency measured output count"),
           "Model::benchmark projection must check the latency window against its own count");
-  require(throws_benchmark_projection_error(latency, throughput, kLatencySamples, kSamples,
+  require(throws_benchmark_projection_error(latency, throughput, kLatencyBatches, kSamples,
                                             "throughput measured output count"),
           "Model::benchmark projection must check the throughput window against its own count");
+}
+
+void model_benchmark_projection_counts_inferences_for_odd_num_samples() {
+  using namespace simaai::neat;
+
+  // num_samples=3 at batch 2 needs two whole batches; the throughput window ran on to seven.
+  constexpr int kNumSamples = 3;
+  const MeasureReport latency = make_complete_measure_report(2, /*logical_batch_size=*/2);
+  const MeasureReport throughput = make_complete_measure_report(7, /*logical_batch_size=*/2);
+  Telemetry telemetry;
+  telemetry.status = "ok";
+  telemetry.power_som_watts.samples = 2;
+  telemetry.power_som_watts.mean = 6.0;
+  telemetry.power_som_watts.maximum = 6.5;
+
+  const BenchmarkReport report = internal::build_benchmark_report_from_measurements(
+      latency, throughput, kNumSamples, 2, 7, telemetry);
+  require(report.fps == 20.0, "batch-2 FPS must be twice the batch rate");
+  require(report.throughput_samples == 14,
+          "batch-2 throughput_samples must count inferences; got " +
+              std::to_string(report.throughput_samples));
+  // 6 W * 3 inferences / 20 inferences/s.
+  require_near(report.energy_joules, 0.9, "batch-2 energy for num_samples inferences");
+  require_near(report.energy_joules * report.fps / (report.avg_power_watts * kNumSamples), 1.0,
+               "batch-2 energy and FPS must use the same unit");
+
+  const MeasureReport one = make_complete_measure_report(kSamples, /*logical_batch_size=*/1);
+  telemetry.power_som_watts.mean = 5.0;
+  const BenchmarkReport batch_one = internal::build_benchmark_report_from_measurements(
+      one, one, kSamples, kSamples, kSamples, telemetry);
+  require(batch_one.throughput_samples == kSamples && batch_one.fps == 10.0,
+          "batch-1 counts and FPS must not change");
+  // 5 W * 4 inferences / 10 inferences/s.
+  require_near(batch_one.energy_joules, 2.0, "batch-1 energy for num_samples inferences");
 }
 
 void model_benchmark_projection_without_power_keeps_kpis() {
@@ -2244,6 +2281,9 @@ void measurement_boolean_flags_make_profiling_explicit() {
           "default MeasureOptions must not enable message tracing");
   require(!default_opt.include_power,
           "default MeasureOptions must not start measurement-local power monitoring");
+  require(default_opt.logical_batch_size == 0,
+          "default MeasureOptions must request the automatic logical batch size (0); got " +
+              std::to_string(default_opt.logical_batch_size));
 
   const Tensor seed = make_rgb_input(0);
   Run run = make_benchmark_style_rgb_run(seed);
@@ -2258,6 +2298,9 @@ void measurement_boolean_flags_make_profiling_explicit() {
           "e2e-only measurement must not collect plugin latency rows");
   require(report.message_latency_status == "off" && report.message_latency_source == "none",
           "e2e-only measurement must report message tracing off/none");
+  require(report.options.logical_batch_size == 1 &&
+              report.throughput_inferences_per_s == report.throughput_batches_per_s,
+          "a Run built without a model must count one inference per output by default");
 
   MeasureOptions plugin_opt;
   plugin_opt.include_plugin_latency = true;
@@ -2335,6 +2378,8 @@ RUN_TEST(
       run_case("graph_message_only_wait", graph_message_only_keeps_queue_wait_without_rows);
       run_case("graph_unmatched_pulls_keep_cadence", graph_unmatched_pulls_keep_cadence);
       run_case("model_benchmark_projection", model_benchmark_projection_uses_same_window_reports);
+      run_case("model_benchmark_projection_counts_inferences_for_odd_num_samples",
+               model_benchmark_projection_counts_inferences_for_odd_num_samples);
       run_case("model_benchmark_projection_without_power",
                model_benchmark_projection_without_power_keeps_kpis);
       run_case("model_benchmark_projection_rejects_unreliable_correlation",

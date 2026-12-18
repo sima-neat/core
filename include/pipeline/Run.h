@@ -320,7 +320,12 @@ struct MeasureOptions {
   std::string model;
   std::string input;
   std::string placement;
-  int logical_batch_size = 1;
+  /// Inferences each pulled output carries: `throughput_inferences_per_s` is
+  /// `throughput_batches_per_s` multiplied by it. 0 (default) means automatic: the compiled batch
+  /// size of the model a `Model::Runner` was built from by `Model::build()`, and 1 for any other
+  /// run. A positive value is used as given and a negative one as 1; the report holds the value
+  /// used.
+  int logical_batch_size = 0;
 };
 
 /**
@@ -504,7 +509,12 @@ struct MeasureInputStats {
  * @brief Framework-owned report returned by `MeasureScope::stop()`.
  */
 struct MeasureReport {
-  MeasureOptions options;
+  /// Measurement options with the `logical_batch_size` used (1 when default-constructed).
+  MeasureOptions options = [] {
+    MeasureOptions used;
+    used.logical_batch_size = 1;
+    return used;
+  }();
   std::size_t warmup_iterations = 0;
   std::size_t outputs = 0;
   double elapsed_s = 0.0;

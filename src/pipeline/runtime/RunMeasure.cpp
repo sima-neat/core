@@ -743,6 +743,9 @@ MeasureScope run_internal::start_measurement_on_core(std::shared_ptr<runtime::Ru
   // Release the control lock before the abandoned Impl cleans up a failed start.
   std::lock_guard control(impl->core->measurement_control_mu);
   impl->options = opt;
+  // 0 asks for the inferences each output carries; only a Model-built run knows more than 1.
+  if (impl->options.logical_batch_size == 0)
+    impl->options.logical_batch_size = impl->core->model_batch_size;
   impl->measurement_epoch = next_measurement_epoch.fetch_add(1, std::memory_order_relaxed);
   const bool graph = impl->core->graph_execution_ != nullptr;
   const auto plugin_source =
@@ -888,7 +891,7 @@ std::string MeasureReport::to_text() const {
   if (!options.model.empty())
     os << "Model                 : " << options.model << "\n";
   if (options.logical_batch_size > 0) {
-    os << "Compiled batch size   : " << options.logical_batch_size << "\n";
+    os << "Logical batch size    : " << options.logical_batch_size << "\n";
   }
   if (!options.input.empty())
     os << "Input                 : " << options.input << "\n";

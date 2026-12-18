@@ -3045,7 +3045,10 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("model", &MeasureOptions::model)
       .def_rw("input", &MeasureOptions::input)
       .def_rw("placement", &MeasureOptions::placement)
-      .def_rw("logical_batch_size", &MeasureOptions::logical_batch_size);
+      .def_rw("logical_batch_size", &MeasureOptions::logical_batch_size,
+              "Inferences each pulled output counts as. 0 (default) is automatic: "
+              "`compiled_batch_size()` on a Runner from `Model.build()`, 1 on any other run. "
+              "A positive value is used as given; a negative value counts as 1.");
 
   nb::class_<MeasureLatencyStats>(m, "MeasureLatencyStats")
       .def(nb::init<>())
@@ -4026,7 +4029,8 @@ NB_MODULE(_pyneat_core, m) {
               &simaai::neat::nodes::groups::VideoInputGroupOptions::use_videoscale)
       .def_rw("output_caps", &simaai::neat::nodes::groups::VideoInputGroupOptions::output_caps)
       .def_rw("extra_fragment",
-              &simaai::neat::nodes::groups::VideoInputGroupOptions::extra_fragment);
+              &simaai::neat::nodes::groups::VideoInputGroupOptions::extra_fragment)
+      .def_rw("source_fps", &simaai::neat::nodes::groups::VideoInputGroupOptions::source_fps);
 
   nb::enum_<simaai::neat::nodes::groups::RtspCodec>(m, "RtspCodec")
       .value("H264", simaai::neat::nodes::groups::RtspCodec::H264)
