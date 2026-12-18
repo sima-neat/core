@@ -210,7 +210,7 @@ run.close()
 </CodeTab>
 </CodeTabs>
 
-Move from `run.run(...)` to explicit `push(...)` / `pull(...)` when you need in-flight work, producer/consumer threads, non-blocking push, named output polling, or drain control.
+Move from `run.run(...)` to explicit `push(...)` / `pull(...)` when you need in-flight work, producer/consumer threads, non-blocking push, named output polling, or drain control. On one `Run`, pull the outputs of earlier `push(...)` calls before the next `run.run(...)`; `run` refuses while any are unpulled.
 
 ## Inspect runtime endpoints
 

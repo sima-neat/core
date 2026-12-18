@@ -616,12 +616,14 @@ set(UNIT_TESTS
   unit_rtp_jpeg_end_marker_test
   unit_multipart_header_capture_test
   pull_timeout_regression_test
+  unit_run_timeout_recovery_test
   property_config_json_test
   property_pipeline_string_test
   unit_pipeline_internal_build_test
   unit_power_telemetry_test
   unit_policy_defaults_test
   unit_run_api_matrix_test
+  unit_run_pending_push_regression_test
   unit_run_lifecycle_teardown_test
   unit_run_overflow_policy_parity_test
   unit_samplespec_test
@@ -712,6 +714,11 @@ foreach(test ${UNIT_TESTS})
     set_property(TEST ${test} APPEND PROPERTY LABELS "unit")
   endif()
 endforeach()
+
+# Bound the default-timeout retry regression if it waits for an extra output.
+if (TARGET unit_run_timeout_recovery_test)
+  set_tests_properties(unit_run_timeout_recovery_test PROPERTIES TIMEOUT 90)
+endif()
 
 # The delivery-mode flag is cached; exercise the same contract in separate processes.
 if (TARGET unit_inputstream_idle_resume_test)
@@ -1599,6 +1606,8 @@ set(PERF_TARGETS
   perf_runtime_encoder_test
   perf_runtime_graph_sync_rgb_test
   perf_runtime_graph_async_rgb_test
+  perf_runtime_async_run_test
+  perf_runtime_async_run_timeout_recovery_test
   perf_runtime_graph_realtime_gate_test
   perf_runtime_graph_fanout_test
   perf_runtime_graph_join_bundle_test

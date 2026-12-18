@@ -268,6 +268,8 @@ Sample stamp_public_graph_ingress_sample(runtime::RunCore& core, const Sample& i
   // Prefer a run-local public-ingress sequence over frame_id fallback whenever sequence fields are
   // absent. frame_id can repeat across looping sources, reconnects, generated tests, and fanout
   // reuse; orig_input_seq/input_seq are the stable correlation key for this Run's measurements.
+  if (out.orig_input_seq >= 0 || out.input_seq >= 0)
+    core.caller_supplied_sequence.store(true, std::memory_order_relaxed);
   if (out.orig_input_seq < 0 && out.input_seq < 0) {
     const auto seq = core.next_public_graph_input_seq.fetch_add(1, std::memory_order_relaxed);
     out.orig_input_seq = seq;
@@ -347,6 +349,7 @@ bool push_graph_samples_to_endpoint(runtime::RunCore& core, const runtime::Endpo
       return false;
     }
     core.inputs_enqueued.fetch_add(1, std::memory_order_relaxed);
+    core.newest_push_seq.store(stamped.orig_input_seq, std::memory_order_relaxed);
     core.record_graph_sample_entry(endpoint_name, stamped, entry_at);
     core.inputs_pushed.fetch_add(1, std::memory_order_relaxed);
   }
@@ -438,6 +441,7 @@ bool admit_input_queue_locked(runtime::RunCore& core, runtime::PipelineSegmentRu
                                                  "async-input-drop-oldest");
       segment.in_queue.pop_front();
       core.inputs_dropped.fetch_add(1, std::memory_order_relaxed);
+      core.settle_departed_item(nullptr, false);
     }
   }
 
@@ -530,6 +534,8 @@ bool push_message_to_core(runtime::RunCore& core, const Sample& msg, bool block)
           copy, qsize, "queue_depth",
           pipeline_internal::env_bool("SIMA_GRAPH_ZERO_COPY_DEBUG", false));
     }
+    if (copy.input_seq >= 0)
+      st->caller_supplied_sequence.store(true, std::memory_order_relaxed);
     item.msg = std::move(copy);
     if (timing) {
       t_copy = std::chrono::steady_clock::now();

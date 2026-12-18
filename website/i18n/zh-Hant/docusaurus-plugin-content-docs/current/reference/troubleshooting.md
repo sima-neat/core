@@ -365,6 +365,18 @@ case simaai::neat::PullStatus::Error:
 請讀取 `resolved_preprocess_plan().effective.normalize`，並與模型訓練時的預處理比較。若模型以原始 `0–255` 像素訓練，請將 `preprocess.normalize.enable` 設為 `Off`；若使用 `preprocess.transforms`，請將 `Normalize` 轉換的 `enable` 設為 `Off`；使用固定來源運算時，請將 `preprocess.rescale_factor` 設為 `1`。若需要其他統計值，請設定 `normalize.mean` 與 `normalize.stddev`，或選用預設。
 :::
 
+### 24. `Run::run: outputs of earlier push() calls have not been pulled`
+
+:::info 原因
+`run(...)` 會推送一個輸入，並依序傳回下一個輸出。同一個 `Run` 或執行器上先前的 `push(...)` 仍有尚未取回的輸出，因此 `run(...)` 會傳回該輸出，而不是它自己的輸出。所以它會在提交任何內容之前拒絕執行。
+:::
+
+:::tip 修復
+請先取回待處理的輸出，再呼叫一次 `run(...)`。或者使用 `push(...)` 提交輸入，並自行以 `pull(...)` 取回其輸出。
+
+沒有產生輸出的輸入 (例如被過濾節點捨棄的輸入) 會讓 `run(...)` 持續拒絕，直到您取回之後推送的輸入的輸出為止。如果推送的 Sample 帶有自己的 `input_seq` (在圖形上也包括 `orig_input_seq`)、輸出不帶輸入序號，或圖形階段以多個執行個體執行，`Run` 會改為計算推送的輸入。每個輸入會在您取回其輸出時，或在 `Run` 從自己的佇列捨棄該輸入或其輸出時 (例如 `KeepLatest` 輸入佇列或 `Latest()` 輸出佇列) 視為已結算。管線元素內部的捨棄 (例如 `Latest()` 輸出的 appsink) 以及 `RealtimeLatestByStream` 連結上的取代不會被偵測到：發生這些情況之後，或在沒有產生輸出的輸入之後，請重新建構 `Run`。對於從另一個 `Run` 轉送的 Sample，請在第一次推送之前清除 `input_seq` 和 `orig_input_seq`，以避免計數。
+:::
+
 ## 來自另一個堆疊。
 
 - **「我的 `.engine` / `.blob` / `.dlc` / `.hef` 呢？」**— Neat 會載入一個 `.tar.gz` 模型封存檔；這相當於編譯後的成品。

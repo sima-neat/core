@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -112,6 +113,117 @@ void clear_graph_output_loan_stall(runtime::RunCore& core, simaai::neat::graph::
 constexpr auto kPullWaitPollQuantum = std::chrono::milliseconds(50);
 constexpr auto kPullErrorSettleTimeout = std::chrono::milliseconds(250);
 
+// A pulled default output settles one output owed by a timed-out run(), if any.
+bool settle_owed_run_output(runtime::RunCore& core) {
+  std::uint64_t owed = core.run_outputs_owed.load(std::memory_order_relaxed);
+  while (owed > 0 &&
+         !core.run_outputs_owed.compare_exchange_weak(owed, owed - 1, std::memory_order_relaxed)) {
+  }
+  return owed > 0;
+}
+
+[[noreturn]] void throw_uncorrelated_run_recovery() {
+  throw std::runtime_error(pipeline_internal::error_util::decorate_error(
+      error_codes::kRuntimePull,
+      "Run::run: cannot correlate a late output with its input sequence. Drain outstanding "
+      "outputs with pull() before retrying, or rebuild the Run if they never arrive."));
+}
+
+void drop_run_output(runtime::RunCore& core, const Sample& sample, bool release_credits = true) {
+  settle_owed_run_output(core);
+  core.outputs_dropped.fetch_add(1, std::memory_order_relaxed);
+  if (release_credits) {
+    pipeline_internal::release_realtime_frame_credits_for_sample(sample, "run-late-output");
+  }
+}
+
+// The Run's number of a sample on the default route, or -1. Graph segments renumber input_seq with
+// their own transport counter and keep orig_input_seq, so graph Runs read orig_input_seq first.
+std::int64_t run_sequence(const runtime::RunCore& core, const Sample& sample) {
+  return core.graph_execution_ && sample.orig_input_seq >= 0 ? sample.orig_input_seq
+                                                             : sample.input_seq;
+}
+
+// Raises value to seq if seq is higher (relaxed; lock-free).
+void raise_to(std::atomic<std::int64_t>& value, std::int64_t seq) {
+  auto current = value.load(std::memory_order_relaxed);
+  while (current < seq && !value.compare_exchange_weak(current, seq, std::memory_order_relaxed)) {
+  }
+}
+
+// The number the Run gives its next public input. Single-pipeline inputs are numbered when the
+// input thread dequeues them, so inputs a KeepLatest queue evicted never take one.
+std::uint64_t next_input_number(const runtime::RunCore& core) {
+  std::uint64_t next = 0;
+  if (core.graph_execution_) {
+    next = core.next_public_graph_input_seq.load(std::memory_order_relaxed);
+  } else {
+    next = core.inputs_enqueued.load(std::memory_order_relaxed) + core.first_input_seq;
+    // KeepLatest evicts an accepted item before the InputStream assigns its sequence.
+    if (core.opt.overflow_policy == OverflowPolicy::KeepLatest)
+      next -= core.inputs_dropped.load(std::memory_order_relaxed);
+  }
+  return next;
+}
+
+// Release already queued outputs before a blocking retry can fill the input queue.
+void discard_ready_run_outputs(runtime::RunCore& core) {
+  if (core.graph_execution_) {
+    const auto& endpoint = core.graph_execution_->plan.default_output;
+    if (!endpoint)
+      return;
+    while (core.run_outputs_owed.load(std::memory_order_relaxed)) {
+      auto queued = core.graph_pull_msg_with_restore_reservation(endpoint->node, 0);
+      if (!queued)
+        break;
+      const auto seq = run_sequence(core, queued->sample);
+      if (seq < 0 || core.caller_supplied_sequence.load(std::memory_order_relaxed)) {
+        if (!core.graph_restore_reserved_sink_front(endpoint->node, std::move(*queued))) {
+          (void)core.graph_release_sink_restore_reservation(endpoint->node);
+          drop_run_output(core, queued->sample, queued->release_credits_on_pull);
+        }
+        throw_uncorrelated_run_recovery();
+      }
+      (void)core.graph_release_sink_restore_reservation(endpoint->node);
+      drop_run_output(core, queued->sample, queued->release_credits_on_pull);
+    }
+    return;
+  }
+  while (core.run_outputs_owed.load(std::memory_order_relaxed)) {
+    Sample discarded;
+    {
+      std::lock_guard<std::mutex> lock(core.pipeline.out_mu);
+      if (core.pipeline.out_queue.empty())
+        break;
+      auto& sample = core.pipeline.out_queue.front();
+      if (run_sequence(core, sample) < 0 ||
+          core.caller_supplied_sequence.load(std::memory_order_relaxed)) {
+        throw_uncorrelated_run_recovery();
+      }
+      discarded = std::move(sample);
+      core.pipeline.out_queue.pop_front();
+      core.pipeline.out_cv.notify_one();
+    }
+    drop_run_output(core, discarded);
+  }
+}
+
+bool is_late_output(runtime::RunCore& core, const Sample& sample, std::uint64_t sequence_count) {
+  if (!sequence_count || !core.run_outputs_owed.load(std::memory_order_relaxed))
+    return false;
+
+  // A filter or KeepLatest queue may have dropped every earlier submission.
+  const auto seq = run_sequence(core, sample);
+  if (seq < 0 || core.caller_supplied_sequence.load(std::memory_order_relaxed)) {
+    throw_uncorrelated_run_recovery();
+  }
+  const std::uint64_t next = next_input_number(core);
+  // A buffering stage can return a retry before the timed-out input. Only
+  // discarding or manually pulling the earlier output settles that submission.
+  const auto current = static_cast<std::uint64_t>(seq);
+  return current >= next || next - current > sequence_count;
+}
+
 } // namespace
 
 bool runtime::pause_before_retry(
@@ -133,7 +245,9 @@ namespace {
 
 PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
                                               simaai::neat::graph::NodeId node_id, int timeout_ms,
-                                              std::string_view where, Sample& out, PullError* err) {
+                                              std::string_view where, Sample& out, PullError* err,
+                                              bool acquire_output_loan = true,
+                                              std::uint64_t run_sequence_count = 0) {
   const std::string label(where.empty() ? "Run::pull" : where);
   std::optional<std::chrono::steady_clock::time_point> deadline;
   if (timeout_ms > 0) {
@@ -183,11 +297,26 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
       return PullStatus::Timeout;
     }
 
+    bool late_output = false;
+    try {
+      late_output = is_late_output(core, queued->sample, run_sequence_count);
+    } catch (...) {
+      if (!core.graph_restore_reserved_sink_front(node_id, std::move(*queued))) {
+        (void)core.graph_release_sink_restore_reservation(node_id);
+        drop_run_output(core, queued->sample, queued->release_credits_on_pull);
+      }
+      throw;
+    }
+    if (late_output) {
+      (void)core.graph_release_sink_restore_reservation(node_id);
+      drop_run_output(core, queued->sample, queued->release_credits_on_pull);
+      continue;
+    }
     runtime::ReservedSinkFrame reserved(core, node_id);
     const auto delivery = core.graph_sink_delivery(node_id);
     std::string loan_error;
     // The queued sample keeps the producer buffer alive during an owned copy.
-    if (delivery == runtime::GraphSinkQueue::Delivery::Owned ||
+    if (!acquire_output_loan || delivery == runtime::GraphSinkQueue::Delivery::Owned ||
         attach_public_holder_loan_or_error(core, queued->sample, &loan_error)) {
       // Nothing that can block runs while the slot is reserved: a competing pull waits on it.
       reserved.release();
@@ -329,6 +458,174 @@ bool input_options_expect_tensor_media_local(const std::optional<runtime::Pipeli
   }
   throw std::runtime_error(decorate_with_error_code(
       code, with_hint(std::string(tag) + ": pull failed without details (status=Error)", hint)));
+}
+
+// Remembers what run() itself submitted, so those inputs never count as pushes.
+void mark_run_submissions(runtime::RunCore& core) {
+  core.last_run_mark = {core.inputs_enqueued.load(std::memory_order_relaxed),
+                        core.push_items_settled.load(std::memory_order_relaxed),
+                        core.core_drops.load(std::memory_order_relaxed)};
+  core.run_inputs_end.store(static_cast<std::int64_t>(next_input_number(core)),
+                            std::memory_order_relaxed);
+}
+
+// How pushed inputs settle: by comparing numbers where outputs keep push order, by each item's
+// number when a stage may reorder them, and by position when numbers cannot be trusted.
+enum class Settlement { HighestNumber, CountByNumber, CountByPosition };
+
+Settlement settlement(const runtime::RunCore& core) {
+  if (core.caller_supplied_sequence.load(std::memory_order_relaxed) ||
+      core.unnumbered_output_pulled.load(std::memory_order_relaxed)) {
+    return Settlement::CountByPosition;
+  }
+  if (core.graph_execution_ && core.graph_execution_->stage_may_reorder_outputs)
+    return Settlement::CountByNumber;
+  return Settlement::HighestNumber;
+}
+
+// True when the queue run() pulls the default output from holds no output, counting one that a
+// pull took but can still put back.
+bool default_output_queue_empty(const runtime::RunCore& core) {
+  if (core.graph_execution_) {
+    const auto& sinks = core.graph_execution_->sinks;
+    const auto sink = sinks.find(core.graph_execution_->plan.default_output->node);
+    // current_size, not size(): it also counts a slot a pull holds and may still restore.
+    return sink != sinks.end() && sink->second && sink->second->stats().current_size == 0;
+  }
+  std::lock_guard<std::mutex> lock(core.pipeline.out_mu);
+  return core.pipeline.out_queue.empty();
+}
+
+// run() would return the next output in order, so it refuses while a push() output is unpulled.
+void throw_if_push_outputs_unpulled(const runtime::RunCore& core) {
+  const auto enqueued = core.inputs_enqueued.load(std::memory_order_relaxed);
+  // A failed Run (including a push after close_input) reports its own error from run().
+  if (enqueued == core.last_run_mark.enqueued || !core.last_error().empty() ||
+      core.push_refused_after_close.load(std::memory_order_relaxed))
+    return;
+  if (core.graph_execution_) {
+    const auto& plan = core.graph_execution_->plan;
+    if (!plan.default_input || !plan.default_output)
+      return;
+  } else if (!core.pipeline.supports_push || !core.pipeline.supports_pull) {
+    return;
+  }
+  const bool counted = settlement(core) != Settlement::HighestNumber;
+  if (counted) {
+    // One settled item settles one pushed input. Core drops count only while no run() output is
+    // owed, because the dropped item may be that run()'s.
+    auto settled =
+        core.push_items_settled.load(std::memory_order_relaxed) - core.last_run_mark.settled;
+    if (!core.run_outputs_owed.load(std::memory_order_relaxed))
+      settled += core.core_drops.load(std::memory_order_relaxed) - core.last_run_mark.dropped;
+    if (enqueued - core.last_run_mark.enqueued <= settled)
+      return;
+  } else {
+    const std::int64_t newest = core.graph_execution_
+                                    ? core.newest_push_seq.load(std::memory_order_relaxed)
+                                    : static_cast<std::int64_t>(next_input_number(core)) - 1;
+    if (newest <= core.highest_pulled_seq.load(std::memory_order_relaxed))
+      return;
+    // Outputs arrive in order: once that queue dropped the newest and is empty, nothing is left.
+    // Load the drop before locking the queue; the other order can miss an output a pull holds.
+    if (newest <= core.highest_dropped_seq.load(std::memory_order_relaxed) &&
+        default_output_queue_empty(core))
+      return;
+  }
+  throw std::runtime_error(decorate_with_error_code(
+      error_codes::kRuntimePull,
+      std::string("Run::run: outputs of earlier push() calls have not been pulled, and run() "
+                  "returns the next output in order, so it would return one of them. Pull them "
+                  "first, or push() this input and pull() its output.") +
+          (counted ? " This Run counts one pulled or dropped output per pushed input, because the "
+                     "app set input_seq (on a graph, also orig_input_seq), an output had no "
+                     "sequence, or a graph stage can reorder outputs (it runs several instances, "
+                     "or it is not one of Core's fan-out and combine stages). If an input "
+                     "produced no output, rebuild the Run."
+                   : " An input that produced no output stays unpulled until the output of a later "
+                     "pushed input is pulled.")));
+}
+
+// A timeout or interrupted wait leaves the remaining Async submissions in flight.
+PullStatus pull_run_output(runtime::RunCore* core, int timeout_ms, std::size_t outputs_due,
+                           Sample& out, PullError* err, std::uint64_t batch_size = 1) {
+  if (!core) {
+    pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull,
+                                                  "Run::pull: stream is closed");
+    return PullStatus::Closed;
+  }
+  PullStatus status;
+  try {
+    status = core->pull_impl(timeout_ms, out, err, true, false, batch_size);
+  } catch (...) {
+    if (core->mode == RunMode::Async)
+      core->run_outputs_owed.fetch_add(outputs_due, std::memory_order_relaxed);
+    throw;
+  }
+  if (status == PullStatus::Timeout && core->mode == RunMode::Async) {
+    const auto earlier = core->run_outputs_owed.fetch_add(outputs_due, std::memory_order_relaxed);
+    if (core->caller_supplied_sequence.load(std::memory_order_relaxed)) {
+      throw std::runtime_error(decorate_with_error_code(
+          error_codes::kRuntimePull,
+          "Run::run: timeout with caller-supplied input sequences (status=Timeout). A later output "
+          "cannot be correlated safely. Drain outstanding outputs with pull() before retrying, "
+          "or rebuild the Run if they never arrive."));
+    }
+    if (earlier) {
+      throw std::runtime_error(decorate_with_error_code(
+          error_codes::kRuntimePull,
+          "Run::run: timeout waiting for output (status=Timeout). This call submitted its input. " +
+              std::to_string(earlier) +
+              " earlier output(s) remain unaccounted for. Please retry with a longer timeout "
+              "or close and rebuild the Run or ModelRunner if outputs are dropped."));
+    }
+  }
+  return status;
+}
+
+// The push keeps a sequence the caller already set, so its output cannot be told from a late one.
+bool carries_caller_sequence(const runtime::RunCore& core, const Sample& inputs) {
+  for (const auto& msg : inputs) {
+    if (msg.input_seq >= 0 || (core.graph_execution_ && msg.orig_input_seq >= 0))
+      return true;
+  }
+  return false;
+}
+
+// A route can fold several input fields into one submission. Count the items actually queued.
+template <typename Enqueue>
+std::uint64_t enqueue_run_inputs(runtime::RunCore* core, Enqueue&& enqueue,
+                                 const Sample* inputs = nullptr) {
+  if (core)
+    throw_if_push_outputs_unpulled(*core);
+  if (core && core->run_outputs_owed.load(std::memory_order_relaxed)) {
+    if (core->caller_supplied_sequence.load(std::memory_order_relaxed))
+      throw_uncorrelated_run_recovery();
+    discard_ready_run_outputs(*core);
+    if (inputs && core->run_outputs_owed.load(std::memory_order_relaxed) &&
+        carries_caller_sequence(*core, *inputs))
+      throw_uncorrelated_run_recovery();
+  }
+  const std::uint64_t before = core ? core->inputs_enqueued.load(std::memory_order_relaxed) : 0U;
+  if (core) {
+    // Until the submission is marked, whatever leaves the Run is run()'s own.
+    core->run_inputs_end.store(std::numeric_limits<std::int64_t>::max(), std::memory_order_relaxed);
+  }
+  try {
+    enqueue();
+    if (core)
+      mark_run_submissions(*core);
+  } catch (...) {
+    if (core)
+      mark_run_submissions(*core);
+    if (core && core->mode == RunMode::Async) {
+      core->run_outputs_owed.fetch_add(core->inputs_enqueued.load(std::memory_order_relaxed) -
+                                           before,
+                                       std::memory_order_relaxed);
+    }
+    throw;
+  }
+  return core ? core->inputs_enqueued.load(std::memory_order_relaxed) - before : 0U;
 }
 
 struct SegmentInfo {
@@ -534,6 +831,49 @@ std::string default_output_name(const runtime::RunCore& core) {
 
 } // namespace
 
+void runtime::RunCore::settle_departed_item(const Sample* item, bool pulled) {
+  if (!owned_by_run.load(std::memory_order_relaxed)) {
+    // No push tally on graph segment children and GraphRun cores. A pull still settles an owed
+    // run() output, as on every core; a drop goes to the graph Run when this segment takes its
+    // default input or ends at its default Output.
+    if (pulled) {
+      (void)settle_owed_run_output(*this);
+    } else if (const auto owner = default_output_owner.lock()) {
+      owner->settle_departed_item(item, false);
+    }
+    return;
+  }
+  const std::int64_t seq = item ? run_sequence(*this, *item) : -1;
+  if (pulled) {
+    if (seq >= 0) {
+      raise_to(highest_pulled_seq, seq);
+    } else {
+      unnumbered_output_pulled.store(true, std::memory_order_relaxed);
+    }
+  }
+  if (seq >= 0 && settlement(*this) == Settlement::CountByNumber) {
+    if (seq >= run_inputs_end.load(std::memory_order_relaxed)) {
+      push_items_settled.fetch_add(1, std::memory_order_relaxed); // a push after the last run()
+    } else if (pulled) {
+      (void)settle_owed_run_output(*this); // a timed-out run()'s late output
+    }
+  } else if (pulled) {
+    // An output a timed-out run() owes is settled first, as run()'s late-output recovery expects.
+    if (!settle_owed_run_output(*this))
+      push_items_settled.fetch_add(1, std::memory_order_relaxed);
+  } else {
+    // May be an owed run() output; the check credits it only while none is owed.
+    core_drops.fetch_add(1, std::memory_order_relaxed);
+  }
+}
+
+void runtime::RunCore::settle_dropped_output(const Sample& output) {
+  // A graph child core's queue sits before the Output: it records nothing and only forwards.
+  if (owned_by_run.load(std::memory_order_relaxed))
+    raise_to(highest_dropped_seq, run_sequence(*this, output));
+  settle_departed_item(&output, false);
+}
+
 std::optional<SourceEvent> Run::poll_source_event() {
   return core_ && core_->source_events ? core_->source_events->pop() : std::nullopt;
 }
@@ -567,6 +907,12 @@ bool runtime::RunCore::attach_public_output_loan(Sample& sample, std::string* er
 
 PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
                                   bool acquire_output_loan, bool defer_source_stop) {
+  return pull_impl(timeout_ms, out, err, acquire_output_loan, defer_source_stop, 0);
+}
+
+PullStatus runtime::RunCore::pull_impl(int timeout_ms, Sample& out, PullError* err,
+                                       bool acquire_output_loan, bool defer_source_stop,
+                                       std::uint64_t run_sequence_count) {
   const auto pull_started_at = std::chrono::steady_clock::now();
   pipeline_internal::error_util::set_pull_error(err, "", "");
   const auto set_terminal_error = [&](const std::string& code, const std::string& message) {
@@ -584,8 +930,9 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
       return PullStatus::Error;
     }
     Sample value;
-    const PullStatus graph_status = pull_graph_output_with_public_loan(
-        *st, endpoint->node, timeout_ms, "Run::pull", value, err);
+    const PullStatus graph_status =
+        pull_graph_output_with_public_loan(*st, endpoint->node, timeout_ms, "Run::pull", value, err,
+                                           acquire_output_loan, run_sequence_count);
     if (graph_status == PullStatus::Ok) {
       const auto now = std::chrono::steady_clock::now();
       st->record_graph_sample_output(default_output_name(*st), value, now);
@@ -594,6 +941,10 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
                                          value, default_output_name(*st));
       out = std::move(value);
       st->outputs_pulled.fetch_add(1, std::memory_order_relaxed);
+      // A matching run() result belongs to this call. Only a manual pull
+      // can settle an earlier submission without discarding it.
+      if (run_sequence_count == 0)
+        st->settle_departed_item(&out, true);
       std::lock_guard<std::mutex> timing_lock(st->latency_mu);
       if (!st->pull_timing_init) {
         st->first_pull_at = now;
@@ -671,7 +1022,18 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
     return (st->stop_requested.load() || !st->pipeline.stream.running()) &&
            st->pipeline.out_queue.empty();
   };
-  const auto wait_ready = [&]() {
+  const auto wait_ready = [&](std::unique_lock<std::mutex>& lock) {
+    while (!st->pipeline.out_queue.empty() &&
+           is_late_output(*st, st->pipeline.out_queue.front(), run_sequence_count)) {
+      {
+        Sample discarded = std::move(st->pipeline.out_queue.front());
+        st->pipeline.out_queue.pop_front();
+        st->pipeline.out_cv.notify_one();
+        lock.unlock();
+        drop_run_output(*st, discarded);
+      }
+      lock.lock();
+    }
     return st->stop_requested.load() || !st->pipeline.out_queue.empty() || done() ||
            (st->pipeline.supports_push && !st->pipeline.stream.running());
   };
@@ -683,7 +1045,7 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
 
   std::unique_lock<std::mutex> lock(st->pipeline.out_mu);
   if (timeout_ms < 0) {
-    while (!wait_ready()) {
+    while (!wait_ready(lock)) {
       const std::string loop_err = last_error();
       if (!loop_err.empty()) {
         lock.unlock();
@@ -692,7 +1054,7 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
       st->pipeline.out_cv.wait_for(lock, kPullWaitPollQuantum);
     }
   } else {
-    while (!wait_ready()) {
+    while (!wait_ready(lock)) {
       const std::string loop_err = last_error();
       if (!loop_err.empty()) {
         lock.unlock();
@@ -822,6 +1184,8 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
     st->pipeline.out_queue.pop_front();
     st->pipeline.loan_stall = {};
     st->outputs_pulled.fetch_add(1, std::memory_order_relaxed);
+    if (run_sequence_count == 0)
+      st->settle_departed_item(&out, true);
     {
       const auto now = std::chrono::steady_clock::now();
       std::lock_guard<std::mutex> timing_lock(st->latency_mu);
@@ -910,6 +1274,10 @@ PullStatus runtime::RunCore::pull_named_output(std::string_view output_name, int
                                        output_name);
     out = std::move(value);
     outputs_pulled.fetch_add(1, std::memory_order_relaxed);
+    const auto& default_output = graph_execution_->plan.default_output;
+    if (default_output.has_value() && default_output->node == endpoint->node) {
+      settle_departed_item(&out, true);
+    }
     std::lock_guard<std::mutex> timing_lock(latency_mu);
     if (!pull_timing_init) {
       first_pull_at = now;
@@ -1084,7 +1452,7 @@ Sample Run::pull_samples(std::string_view output_name, int timeout_ms) {
 TensorList Run::pull_tensors_strict(int timeout_ms) {
   Sample out;
   PullError err;
-  const PullStatus status = pull(timeout_ms, out, &err);
+  const PullStatus status = pull_run_output(core_.get(), timeout_ms, 1U, out, &err);
   if (status == PullStatus::Ok) {
     // Normalise detection-stage output tags before unwrapping to TensorList so the
     // type-honest DetectionSpec slot is the source of truth even when the producing
@@ -1099,7 +1467,7 @@ TensorList Run::pull_tensors_strict(int timeout_ms) {
 Sample Run::pull_samples_strict(int timeout_ms) {
   Sample sample;
   PullError err;
-  const PullStatus status = pull(timeout_ms, sample, &err);
+  const PullStatus status = pull_run_output(core_.get(), timeout_ms, 1U, sample, &err);
   if (status == PullStatus::Ok) {
     tag_detection_format_in_sample(sample);
     tag_feature_format_in_sample(sample);
@@ -1207,27 +1575,35 @@ void Run::enqueue_run_samples(const Sample& inputs) {
 }
 
 TensorList Run::run(const std::vector<cv::Mat>& inputs, int timeout_ms) {
-  enqueue_run_images(inputs);
+  const auto core = core_;
+  enqueue_run_inputs(core.get(), [&] { enqueue_run_images(inputs); });
   return pull_tensors_strict(timeout_ms);
 }
 
 TensorList Run::run(const TensorList& inputs, int timeout_ms) {
-  enqueue_run_tensors(inputs);
+  const auto core = core_;
+  enqueue_run_inputs(core.get(), [&] { enqueue_run_tensors(inputs); });
   return pull_tensors_strict(timeout_ms);
 }
 
 Sample Run::run(const Sample& inputs, int timeout_ms) {
-  enqueue_run_samples(inputs);
-  if (core_ && core_->pipeline.input_route_processor) {
-    return pull_samples_strict(timeout_ms);
-  }
-  if (inputs.size() <= 1U) {
+  const auto core = core_;
+  const auto queued = enqueue_run_inputs(core.get(), [&] { enqueue_run_samples(inputs); }, &inputs);
+  if (queued <= 1U) {
     return pull_samples_strict(timeout_ms);
   }
   Sample out;
-  out.reserve(inputs.size());
-  for (std::size_t i = 0; i < inputs.size(); ++i) {
-    Sample batch = pull_samples_strict(timeout_ms);
+  out.reserve(queued);
+  for (std::uint64_t i = 0; i < queued; ++i) {
+    Sample batch;
+    PullError err;
+    const PullStatus status =
+        pull_run_output(core.get(), timeout_ms, queued - i, batch, &err, queued);
+    if (status != PullStatus::Ok) {
+      throw_pull_failure_with_context("Run::run", status, std::move(err), last_error());
+    }
+    tag_detection_format_in_sample(batch);
+    tag_feature_format_in_sample(batch);
     if (batch.kind == SampleKind::Bundle) {
       for (auto& field : batch.fields) {
         out.push_back(std::move(field));

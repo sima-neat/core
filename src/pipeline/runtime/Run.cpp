@@ -112,9 +112,10 @@ void release_realtime_output_credits(const Sample& sample, const char* mode) {
   pipeline_internal::release_realtime_frame_credits_for_sample(sample, mode);
 }
 
-void drop_one_keep_latest_output(std::deque<Sample>& queue, const Sample& incoming) {
+// Removes one queued output to make room for `incoming` and returns it (empty if none).
+Sample drop_one_keep_latest_output(std::deque<Sample>& queue, const Sample& incoming) {
   if (queue.empty()) {
-    return;
+    return Sample{};
   }
 
   const auto release_drop_credit = [](const Sample& sample) {
@@ -127,8 +128,9 @@ void drop_one_keep_latest_output(std::deque<Sample>& queue, const Sample& incomi
     });
     if (same_stream != queue.end()) {
       release_drop_credit(*same_stream);
+      Sample dropped = std::move(*same_stream);
       queue.erase(same_stream);
-      return;
+      return dropped;
     }
 
     std::unordered_map<std::string, std::size_t> queued_by_stream;
@@ -148,13 +150,16 @@ void drop_one_keep_latest_output(std::deque<Sample>& queue, const Sample& incomi
         });
     if (duplicate_stream != queue.end()) {
       release_drop_credit(*duplicate_stream);
+      Sample dropped = std::move(*duplicate_stream);
       queue.erase(duplicate_stream);
-      return;
+      return dropped;
     }
   }
 
   release_drop_credit(queue.front());
+  Sample dropped = std::move(queue.front());
   queue.pop_front();
+  return dropped;
 }
 
 bool contains_case_insensitive(const std::string& haystack, const std::string& needle) {
@@ -221,6 +226,8 @@ Run::Run(std::shared_ptr<runtime::RunCore> core) : core_(std::move(core)) {
   if (!core_) {
     return;
   }
+  // Only cores behind a public Run settle pushes.
+  core_->owned_by_run.store(true, std::memory_order_relaxed);
   const RunAutoExportOptions& export_options =
       !core_->opt.run_export.path.empty() ? core_->opt.run_export : core_->opt.graph_run_export;
   if (export_options.path.empty()) {
@@ -278,6 +285,8 @@ std::shared_ptr<runtime::RunCore> runtime::RunCore::start_single_pipeline(
   auto st = std::make_shared<runtime::RunCore>();
   runtime::initialize_run_identity(*st);
   RunCoreStartupGuard startup_guard(st);
+  // A seeded build can consume a sequence number before public submissions begin.
+  st->first_input_seq = stream.next_input_sequence();
   st->pipeline.stream = std::move(stream);
   st->opt = opt;
   // Direct starts can bypass graph option resolution. Only an explicit zero is unbounded.
@@ -452,6 +461,8 @@ std::shared_ptr<runtime::RunCore> runtime::RunCore::start_single_pipeline(
         } else if (queue_full(st->pipeline.out_queue, max)) {
           if (output_drop == OverflowPolicy::DropIncoming) {
             st->outputs_dropped.fetch_add(1, std::memory_order_relaxed);
+            // Settled under out_mu, so before any later output is queued for pull.
+            st->settle_dropped_output(out);
             if (pipeline_internal::env_bool("SIMA_PIPELINE_DEBUG", false) ||
                 pipeline_internal::env_bool("SIMA_GRAPH_DEBUG", false)) {
               const char* kind = "Unknown";
@@ -469,8 +480,11 @@ std::shared_ptr<runtime::RunCore> runtime::RunCore::start_single_pipeline(
           }
           // Drop oldest to make room for the new output.
           if (!st->pipeline.out_queue.empty()) {
-            drop_one_keep_latest_output(st->pipeline.out_queue, out);
+            const Sample dropped = drop_one_keep_latest_output(st->pipeline.out_queue, out);
             st->outputs_dropped.fetch_add(1, std::memory_order_relaxed);
+            // Settle before the replacement is queued: run() may follow the pull of the newest
+            // output.
+            st->settle_dropped_output(dropped);
           }
         }
       }

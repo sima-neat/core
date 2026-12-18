@@ -1272,7 +1272,10 @@ void require_graph_output_loan_stall_warns_once_per_stall() {
   core->pipeline.stream_opt.copy_output = false;
   core->holder_loan_gate = std::make_shared<pipeline_internal::HolderLoanGate>(1);
   for (const int id : {1, 2, 3}) {
-    sink->push(runtime::RuntimeSinkQueueMsg{make_legacy_device_gst_sample(id)});
+    auto sample = make_legacy_device_gst_sample(id);
+    sample.input_seq = id;
+    sample.orig_input_seq = id;
+    sink->push(runtime::RuntimeSinkQueueMsg{std::move(sample)});
   }
   CapturedStderr captured;
   PullError error;
@@ -1292,6 +1295,63 @@ void require_graph_output_loan_stall_warns_once_per_stall() {
           "releasing the held graph output must let the stalled pull recover");
   require(core->pull(300, blocked, &error) == PullStatus::Timeout && captured.count(warning) == 2,
           "a new graph output loan stall after recovery must warn again");
+
+  auto& plan = core->graph_execution_->plan;
+  plan.named_outputs["default"] = endpoint;
+  runtime::Endpoint other = endpoint;
+  other.node = kSinkNode + 1;
+  plan.named_outputs["other"] = other;
+  auto other_sink = std::make_shared<runtime::GraphSinkQueue>();
+  core->graph_execution_->sinks[other.node] = other_sink;
+  other_sink->push(runtime::RuntimeSinkQueueMsg{Sample{}});
+  core->run_outputs_owed = 1;
+  Sample other_output;
+  require(core->pull_named_output("other", 0, other_output, &error) == PullStatus::Ok &&
+              core->run_outputs_owed == 1,
+          "another named output must not settle a late default output");
+  Sample late;
+  core->next_public_graph_input_seq = 5;
+  require(core->pull_impl(0, late, &error, true, false, 1U) == PullStatus::Timeout &&
+              sink->size() == 0U && core->run_outputs_owed == 0U && core->outputs_dropped == 1U &&
+              core->holder_loan_gate->inflight() == 1,
+          "discarding a late graph output must not need the loan the app still holds");
+  sink->push(runtime::RuntimeSinkQueueMsg{Sample{}});
+  core->run_outputs_owed = 1;
+  require(core->pull_named_output("default", 0, late, &error) == PullStatus::Ok &&
+              core->run_outputs_owed == 0,
+          "pulling the default output by name must settle a late output");
+}
+
+void require_uncorrelated_graph_output_restores_sink_reservation() {
+  using namespace simaai::neat;
+  constexpr graph::NodeId kSinkNode = 17;
+  auto core = std::make_shared<runtime::RunCore>();
+  core->graph_execution_ = std::make_unique<runtime::ExecutionGraphRuntime>();
+  runtime::Endpoint endpoint;
+  endpoint.kind = runtime::Endpoint::Kind::GraphSink;
+  endpoint.node = kSinkNode;
+  core->graph_execution_->plan.default_output = endpoint;
+  auto sink = std::make_shared<runtime::GraphSinkQueue>(1);
+  core->graph_execution_->sinks[kSinkNode] = sink;
+  require(sink->push(runtime::RuntimeSinkQueueMsg{Sample{}}, 0),
+          "fixture could not queue an uncorrelated sample");
+  core->run_outputs_owed = 1;
+
+  Sample out;
+  PullError error;
+  bool rejected = false;
+  try {
+    (void)core->pull_impl(0, out, &error, true, false, 1U);
+  } catch (const std::runtime_error& e) {
+    rejected = std::string(e.what()).find("cannot correlate") != std::string::npos;
+  }
+  require(rejected && sink->size() == 1U && core->run_outputs_owed == 1U,
+          "uncorrelated output must fail while restoring the reserved sink item");
+  require(core->pull_impl(0, out, &error, true, false, 0U) == PullStatus::Ok &&
+              sink->size() == 0U && core->run_outputs_owed == 0U,
+          "pulling the restored sink item must settle the late output");
+  require(sink->try_push(runtime::RuntimeSinkQueueMsg{Sample{}}),
+          "a full-capacity sink must accept another item after the restored sample is pulled");
 }
 
 void require_owned_sibling_bypasses_dsp_loan_gate(int depth, int expected) {
@@ -2124,6 +2184,7 @@ RUN_TEST(
       require_dmabuf_loans_and_pressure_preserve_storage();
       require_loan_stall_warns_once_per_stall();
       require_graph_output_loan_stall_warns_once_per_stall();
+      require_uncorrelated_graph_output_restores_sink_reservation();
       require_concurrent_loans_grow_limit_to_largest_arity();
       require_concurrent_output_pulls_grow_limit_to_largest_arity();
       require_owned_sibling_bypasses_dsp_loan_gate(-1, 4);

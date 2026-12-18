@@ -365,6 +365,18 @@ case simaai::neat::PullStatus::Error:
 `resolved_preprocess_plan().effective.normalize` を読み、モデルの学習時の前処理と比較してください。`0–255` の生のピクセルで学習したモデルでは、`preprocess.normalize.enable` を `Off` にします。`preprocess.transforms` を使う場合は `Normalize` 変換の `enable` を `Off` にし、固定のソース演算では `preprocess.rescale_factor` を `1` にします。別の統計値を使う場合は、`normalize.mean` と `normalize.stddev`、またはプリセットを設定してください。
 :::
 
+### 24. `Run::run: outputs of earlier push() calls have not been pulled`
+
+:::info 原因
+`run(...)` は入力を 1 つプッシュし、順番で次の出力を返します。同じ `Run` またはランナーに対する以前の `push(...)` の出力がまだプルされていないため、`run(...)` は自身の出力ではなくその出力を返してしまいます。そのため、何も送信せずに拒否します。
+:::
+
+:::tip 修正
+保留中の出力をプルしてから、もう一度 `run(...)` を呼び出します。または、入力を `push(...)` で送信し、その出力を自分で `pull(...)` します。
+
+出力を生成しなかった入力 (フィルタリングノードが破棄した入力など) は、それより後にプッシュした入力の出力をプルするまで、`run(...)` を拒否させ続けます。プッシュする Sample が独自の `input_seq` (グラフでは `orig_input_seq` も) を持つ場合、出力に入力シーケンスがない場合、またはグラフのステージが複数のインスタンスで動作する場合、`Run` は代わりにプッシュした入力を数えます。各入力は、その出力をプルしたとき、または `Run` が自身のキューからその入力または出力を破棄したとき (例: `KeepLatest` の入力キューや `Latest()` の出力キュー) に処理済みになります。パイプライン要素内部での破棄 (`Latest()` 出力の appsink など) や、`RealtimeLatestByStream` リンクでの置き換えは検知されません。これらの後、または出力を生成しなかった入力の後は、`Run` を再構築してください。別の `Run` から転送する Sample では、カウントを避けるために、最初のプッシュの前に `input_seq` と `orig_input_seq` をクリアしてください。
+:::
+
 ## 別のスタックから来た
 
 - **「私の`.engine` / `.blob` / `.dlc` / `.hef`はどこにあるの？」** — Neatは、`.tar.gz`形式のモデルアーカイブを読み込みます。これは、コンパイルされたアーティファクトに相当します。
