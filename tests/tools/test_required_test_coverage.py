@@ -492,7 +492,7 @@ def exact_lane_regexes():
     source = (ROOT / '.github/workflows/test-stress-nightly.yml').read_text()
     for variable, regex in re.findall(r"(?m)^\s*([A-Z_]*REGEX)='([^'\n]*)'$", source):
         lanes['test-stress-nightly:' + variable] = regex
-    assert len(lanes) == 3
+    assert len(lanes) == 4
     return lanes
 
 
@@ -562,6 +562,64 @@ def test_exact_lane_gate_precedes_each_execution_and_preserves_scope():
     assert 'exit 0' not in run
     text = (ROOT / '.github/workflows/test-stress-nightly.yml').read_text()
     assert 'STRESS_REGEX' not in text and 'stress_iters' not in text
+
+
+def active_lines(run):
+    return [line.strip() for line in run.splitlines() if line.strip() and not line.strip().startswith('#')]
+
+
+def stress_gate_steps():
+    return yaml.safe_load((ROOT / '.github/workflows/test-stress-nightly.yml').read_text())['jobs']['stress-gate']['steps']
+
+
+def step_defining(steps, variable):
+    [index] = [index for index, step in enumerate(steps)
+               if any(line.startswith(variable + "='") for line in active_lines(step.get('run', '')))]
+    return index
+
+
+def stress_gate_lists():
+    steps, lists = stress_gate_steps(), {}
+    for variable in ('SINGLE_PASS_REGEX', 'REPEAT_REGEX'):
+        [value] = [line[len(variable) + 1:].strip("'") for line in active_lines(steps[step_defining(steps, variable)]['run'])
+                   if line.startswith(variable + "='")]
+        lists[variable] = exact_selection.expected_ids(value)
+    return lists
+
+
+def cmake_registered_test_ids():
+    import re
+    cmake = re.sub(r'#[^\n]*', '', (ROOT / 'tests/CMakeLists.txt').read_text())
+    names = set(re.findall(r'simaneat_add_test\(NAME\s+([A-Za-z0-9_]+)', cmake))
+    for block in re.findall(r'(?ms)^set\([A-Z0-9_]+_TESTS\n(.*?)^\)', cmake):
+        names.update(block.split())
+    return names
+
+
+def test_single_pass_and_repeat_ids_are_disjoint_and_registered():
+    # Push CI selects these tests by label and does not check all of their registrations by name.
+    lists = stress_gate_lists()
+    single, repeat = lists['SINGLE_PASS_REGEX'], lists['REPEAT_REGEX']
+    assert sorted(set(single) & set(repeat)) == []
+    registered = cmake_registered_test_ids()
+    assert [name for name in single + repeat if name not in registered] == []
+
+
+def test_single_pass_registration_check_runs_once_before_the_repeat():
+    import re
+    steps = stress_gate_steps()
+    single, repeat = step_defining(steps, 'SINGLE_PASS_REGEX'), step_defining(steps, 'REPEAT_REGEX')
+    step = steps[single]
+    # An unconditional, collection-only command of its own: a missing ID fails the job before the repeat.
+    lines = active_lines(step['run'])
+    assert [line.split('=', 1)[0] for line in lines[:-1]] == ['TEST_DIR', 'SINGLE_PASS_REGEX']
+    assert lines[-1] == ('python3 tools/ci/verify_ctest_exact_selection.py --test-dir "${TEST_DIR}" '
+                         '--regex "${SINGLE_PASS_REGEX}"')
+    assert 'if' not in step and not step.get('continue-on-error', False)
+    assert single < repeat
+    # No command of the job hands the single-pass IDs to CTest, in any quoting.
+    assert [line for job_step in steps for line in active_lines(job_step.get('run', ''))
+            if re.search(r'\bctest\b', line) and 'SINGLE_PASS_REGEX' in line] == []
 
 
 def repeat_step_run():
