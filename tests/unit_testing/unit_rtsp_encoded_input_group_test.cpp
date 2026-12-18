@@ -396,9 +396,9 @@ void check_decoded_output_spec_validates_decoder_options() {
   tuning.decoder_tuning = "bogus";
   auto sched = opt;
   sched.decoder_sched = "bogus";
-  for (const auto& [bad, needle] :
-       {std::pair{dpb, "dpb_mode 'bogus'"}, std::pair{tuning, "decoder_tuning 'bogus'"},
-        std::pair{sched, "sched 'bogus'"}}) {
+  for (const auto& [bad, needle] : {std::pair{dpb, "dpb_mode is not supported"},
+                                    std::pair{tuning, "decoder_tuning is not supported"},
+                                    std::pair{sched, "sched is not supported"}}) {
     require_throws_with([&]() { (void)simaai::neat::nodes::groups::RtspDecodedInput(bad); }, needle,
                         "decoded group refuses the option");
     require_throws_with(

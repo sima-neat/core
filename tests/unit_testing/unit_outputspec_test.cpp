@@ -416,7 +416,7 @@ int main() {
     require_neat_error(
         [&] { (void)simaai::neat::nodes::groups::RtspDecodedInputOutputSpec(raw_rgb); },
         "misconfig.option_out_of_range",
-        "SimaDecode: raw_output supports only NV12 or I420 (or NV16 for JPEG/MJPEG), got RGB");
+        "SimaDecode: raw_output supports only NV12 or I420 (or NV16 for JPEG/MJPEG)");
 
     rtsp_decoded.use_videorate = true;
     rtsp_decoded.video_rate_fps = 30;

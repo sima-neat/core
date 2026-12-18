@@ -295,9 +295,7 @@ void check_h264_decode_raw_formats() {
   for (const auto& [format, caps_format] : converted) {
     require_neat_error([&] { simaai::neat::H264Decode decode(2, format, "", true); },
                        "misconfig.option_out_of_range",
-                       std::string("H264Decode: raw_output supports only NV12 or I420 (or YUV420, "
-                                   "YUV420P), got ") +
-                           format);
+                       "H264Decode: raw_output supports only NV12 or I420 (or YUV420, YUV420P)");
     const std::string converted_legacy =
         simaai::neat::H264Decode(2, format, "", false).backend_fragment(1);
     require_contains(converted_legacy, "format=" + caps_format + "\"",
@@ -328,14 +326,85 @@ void check_unknown_decoder_tuning_is_refused() {
     require(e.report().error_code == "misconfig.option_out_of_range",
             "unknown decoder_tuning must report misconfig.option_out_of_range");
     const std::string what = e.what();
-    for (const auto* needle : {"decoder_tuning", "'bogus_value'", "auto", "default", "low-memory",
-                               "throughput-low-latency"}) {
-      require_contains(what, needle,
-                       "decoder_tuning refusal must name the field, value and presets");
+    for (const auto* needle :
+         {"decoder_tuning", "auto", "default", "low-memory", "throughput-low-latency"}) {
+      require_contains(what, needle, "decoder_tuning refusal must name the field and presets");
     }
+    require_not_contains(what, "bogus_value", "decoder_tuning refusal must not echo the value");
     return;
   }
   throw std::runtime_error("unknown decoder_tuning must be refused at construction");
+}
+
+// A refused option reaches the user through the shared contracts path, without the caller's value.
+void check_refusals_do_not_echo_values() {
+  const std::string secret = "rtsp://user:s3cr3t@host/stream";
+  const std::string marker = "zz-marker-q7";
+  const auto check = [&](const std::function<void()>& refuse, const std::string& label,
+                         const std::string& value = "s3cr3t") {
+    try {
+      refuse();
+    } catch (const simaai::neat::NeatError& e) {
+      const std::string what = e.what();
+      const std::string& note = e.report().repro_note;
+      require(e.report().error_code == "misconfig.option_out_of_range",
+              label + ": error_code must be misconfig.option_out_of_range");
+      require(what == "[misconfig.option_out_of_range] " + note,
+              label + ": what() must be the code followed by repro_note");
+      for (const std::string* text : {&what, &note}) {
+        require_not_contains(*text, value, label + ": must not echo the value");
+        require_not_contains(*text, "s3cr3t", label + ": must not carry the credential");
+      }
+      return;
+    }
+    throw std::runtime_error(label + ": must be refused at construction");
+  };
+  check([&] { simaai::neat::H264Decode decode(2, secret, "", true); }, "H264Decode out_format",
+        "rtsp://");
+  check([&] { simaai::neat::H264Decode decode(2, marker, "", true); }, "H264Decode marker", marker);
+  for (const int count : {101, 777, 1000, 4242}) {
+    simaai::neat::SimaDecodeOptions num;
+    num.num_buffers = count;
+    check([&] { simaai::neat::SimaDecode decode(num); }, "SimaDecode num_buffers",
+          std::to_string(count));
+    simaai::neat::SimaDecodeOptions input;
+    input.input_buffers = count;
+    check([&] { simaai::neat::SimaDecode decode(input); }, "SimaDecode input_buffers",
+          std::to_string(count));
+    check([&] { simaai::neat::H264Decode decode(2, "NV12", "", true, "", -1, -1, -1, count); },
+          "H264Decode num_buffers", std::to_string(count));
+  }
+  const std::string range = " must be in 2..100 or <= 0 (element default)";
+  const auto refused_text = [&](const std::function<void()>& refuse, const std::string& expected) {
+    try {
+      refuse();
+    } catch (const simaai::neat::NeatError& e) {
+      require(std::string(e.what()) == "[misconfig.option_out_of_range] " + expected,
+              "count 1 refusal text: " + std::string(e.what()));
+      require(e.report().repro_note == expected, "count 1 refusal repro_note must be the text");
+      return;
+    }
+    throw std::runtime_error("count 1 must be refused at construction");
+  };
+  simaai::neat::SimaDecodeOptions one_num;
+  one_num.num_buffers = 1;
+  refused_text([&] { simaai::neat::SimaDecode decode(one_num); },
+               "SimaDecode: num_buffers" + range);
+  simaai::neat::SimaDecodeOptions one_input;
+  one_input.input_buffers = 1;
+  refused_text([&] { simaai::neat::SimaDecode decode(one_input); },
+               "SimaDecode: input_buffers" + range);
+  refused_text([&] { simaai::neat::H264Decode decode(2, "NV12", "", true, "", -1, -1, -1, 1); },
+               "H264Decode: num_buffers" + range);
+  simaai::neat::SimaDecodeOptions tuning;
+  tuning.decoder_tuning = marker;
+  check([&] { simaai::neat::SimaDecode decode(tuning); }, "SimaDecode decoder_tuning", marker);
+  simaai::neat::SimaDecodeOptions dpb;
+  dpb.dpb_mode = marker;
+  check([&] { simaai::neat::SimaDecode decode(dpb); }, "SimaDecode dpb_mode", marker);
+  simaai::neat::SimaDecodeOptions sched;
+  sched.sched = marker;
+  check([&] { simaai::neat::SimaDecode decode(sched); }, "SimaDecode sched", marker);
 }
 
 void check_dpb_mode_option() {
@@ -362,7 +431,8 @@ void check_dpb_mode_option() {
               "unknown dpb_mode must report misconfig.option_out_of_range");
       const std::string what = e.what();
       require_contains(what, "dpb_mode", "dpb_mode refusal must name the field");
-      require_contains(what, std::string("'") + bad + "'", "dpb_mode refusal must name the value");
+      require_not_contains(what, std::string("'") + bad + "'",
+                           "dpb_mode refusal must not echo the value");
       continue;
     }
     throw std::runtime_error(std::string("unknown dpb_mode must be refused: '") + bad + "'");
@@ -432,7 +502,8 @@ void check_sched_option() {
               "unknown sched must report misconfig.option_out_of_range");
       const std::string what = e.what();
       require_contains(what, "sched", "sched refusal must name the field");
-      require_contains(what, std::string("'") + bad + "'", "sched refusal must name the value");
+      require_not_contains(what, std::string("'") + bad + "'",
+                           "sched refusal must not echo the value");
       continue;
     }
     throw std::runtime_error(std::string("unknown sched must be refused: '") + bad + "'");
@@ -457,9 +528,7 @@ void check_invalid_options() {
     require_neat_error(
         [&] { simaai::neat::SimaDecode decode(unsupported_raw_format); },
         "misconfig.option_out_of_range",
-        std::string("SimaDecode: raw_output supports only NV12 or I420 (or NV16 for JPEG/MJPEG), "
-                    "got ") +
-            simaai::neat::format_tag_name(format));
+        "SimaDecode: raw_output supports only NV12 or I420 (or NV16 for JPEG/MJPEG)");
   }
 
   unsupported_raw_format.out_format = simaai::neat::FormatTag::RGB;
@@ -595,6 +664,7 @@ int main() {
     check_dpb_mode_option();
     check_decoder_tuning_maps_to_dpb_mode();
     check_sched_option();
+    check_refusals_do_not_echo_values();
     check_invalid_options();
     check_mjpeg_native_nv16();
     check_h264_decode_wrapper_compatibility();
