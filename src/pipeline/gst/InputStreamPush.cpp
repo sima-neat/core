@@ -850,9 +850,8 @@ void apply_holder_spec_and_meta_or_throw(
 }
 
 bool push_holder_buffer_with_appsrc(InputStream::State& st, GstBuffer* buffer, const char* where,
-                                    const char* push_fail_unref_tag, bool record_timings,
-                                    bool log_refcount_on_push, const Sample* fail_msg,
-                                    const SampleSpec* fail_spec,
+                                    bool record_timings, bool log_refcount_on_push,
+                                    const Sample* fail_msg, const SampleSpec* fail_spec,
                                     const std::optional<int64_t>& input_seq_override,
                                     const std::optional<int64_t>& orig_input_seq_override) {
   // This function consumes buffer. Protect it if validation/conversion throws.
@@ -861,8 +860,12 @@ bool push_holder_buffer_with_appsrc(InputStream::State& st, GstBuffer* buffer, c
     gst_buffer_unref(buffer);
     buffer = gst_buffer_ref(legacy.get());
   }
+  if (!apply_input_timestamp_fallback(st, &buffer)) {
+    throw std::runtime_error("InputStream: failed to prepare holder buffer timestamps");
+  }
+  const bool push_timing = inputstream_push_timing_enabled();
   std::chrono::steady_clock::time_point t_push_start{};
-  if (record_timings || inputstream_push_timing_enabled()) {
+  if (record_timings || push_timing) {
     t_push_start = std::chrono::steady_clock::now();
   }
   if (log_refcount_on_push) {
@@ -880,7 +883,9 @@ bool push_holder_buffer_with_appsrc(InputStream::State& st, GstBuffer* buffer, c
                  static_cast<std::size_t>(gst_buffer_get_size(buffer)), gst_buffer_n_memory(buffer),
                  has_tensor_set ? 1 : 0);
   }
+  const auto bytes = push_timing ? gst_buffer_get_size(buffer) : 0U;
   auto observed = st.input_publication_measurement.observe(buffer);
+  // appsrc consumes the buffer even when the push fails.
   publication_guard.release();
   GstFlowReturn ret = gst_app_src_push_buffer(GST_APP_SRC(st.appsrc), buffer);
   observed.finish(ret);
@@ -898,19 +903,17 @@ bool push_holder_buffer_with_appsrc(InputStream::State& st, GstBuffer* buffer, c
                 .count()),
         std::memory_order_relaxed);
   }
-  if (inputstream_push_timing_enabled()) {
+  if (push_timing) {
     const auto push_ns =
         std::chrono::duration_cast<std::chrono::nanoseconds>(t_push_end - t_push_start).count();
     std::fprintf(
         stderr,
         "[INPUTSTREAM_PUSH_TIMING] %s holder_push_buffer_ns=%lld bytes=%zu ret=%d record=%d\n",
         where ? where : "InputStream::push_holder_buffer_with_appsrc",
-        static_cast<long long>(push_ns),
-        static_cast<std::size_t>(buffer ? gst_buffer_get_size(buffer) : 0U), static_cast<int>(ret),
+        static_cast<long long>(push_ns), static_cast<std::size_t>(bytes), static_cast<int>(ret),
         record_timings ? 1 : 0);
   }
   if (ret != GST_FLOW_OK) {
-    release_input_buffer_on_push_fail(buffer, push_fail_unref_tag);
     if (record_timings) {
       st.push_failures.fetch_add(1, std::memory_order_relaxed);
     }
@@ -1488,7 +1491,6 @@ bool push_holder_transport(
   validate_holder_video_meta_or_throw(st, buf);
   (void)prepare_holder_buffer_for_zero_copy_transfer(
       &buf, fail_msg, holder, where ? where : "InputStream::push_holder_transport");
-
   if (GstSample* sample = holder_as_gstsample(holder)) {
     const bool has_tensor_set = buf && simaai::gst::tensor_buffer_has_canonical_meta(buf);
     if (has_tensor_set) {
@@ -1502,31 +1504,31 @@ bool push_holder_transport(
       }
       holder_guard.release();
       return push_holder_buffer_with_appsrc(
-          st, buf, where ? where : "InputStream::push_holder_transport",
-          "InputStream::push_holder_transport:push_fail", record_timings,
+          st, buf, where ? where : "InputStream::push_holder_transport", record_timings,
           /*log_refcount_on_push=*/false, fail_msg, fail_spec, input_seq_override,
           orig_input_seq_override);
     }
-    GstSample* sample_to_push = sample;
-    GstSample* writable_sample = nullptr;
+    if (!apply_input_timestamp_fallback(st, &buf)) {
+      throw std::runtime_error("InputStream: failed to prepare holder sample timestamps");
+    }
+    std::unique_ptr<GstSample, decltype(&gst_sample_unref)> replacement(nullptr, gst_sample_unref);
     if (gst_sample_get_buffer(sample) != buf) {
-      writable_sample =
-          gst_sample_new(buf, gst_sample_get_caps(sample), gst_sample_get_segment(sample), nullptr);
-      sample_to_push = writable_sample ? writable_sample : sample;
+      const GstStructure* info = gst_sample_get_info(sample);
+      replacement.reset(gst_sample_new(buf, gst_sample_get_caps(sample),
+                                       gst_sample_get_segment(sample),
+                                       info ? gst_structure_copy(info) : nullptr));
+      if (!replacement) {
+        throw std::runtime_error("InputStream: failed to prepare replacement holder sample");
+      }
+      sample = replacement.get();
     }
-    const bool pushed =
-        push_holder_sample_with_appsrc(st, sample_to_push, buf, where, record_timings, fail_msg,
-                                       fail_spec, input_seq_override, orig_input_seq_override);
-    if (writable_sample) {
-      gst_sample_unref(writable_sample);
-    }
-    return pushed;
+    return push_holder_sample_with_appsrc(st, sample, buf, where, record_timings, fail_msg,
+                                          fail_spec, input_seq_override, orig_input_seq_override);
   }
 
   holder_guard.release();
   return push_holder_buffer_with_appsrc(
-      st, buf, where ? where : "InputStream::push_holder_transport",
-      "InputStream::push_holder_transport:push_fail", record_timings,
+      st, buf, where ? where : "InputStream::push_holder_transport", record_timings,
       /*log_refcount_on_push=*/false, fail_msg, fail_spec, input_seq_override,
       orig_input_seq_override);
 }
@@ -1637,6 +1639,9 @@ bool try_push_message_encoded(InputStream::State& st, const Sample& msg,
     throw std::runtime_error(
         "InputStream::try_push_message(encoded): failed to write sample timing metadata");
   }
+  if (!apply_input_timestamp_fallback(st, &buf)) {
+    throw std::runtime_error("InputStream: failed to prepare encoded buffer timestamps");
+  }
 
   std::chrono::steady_clock::time_point t_push_start{};
   if (timings)
@@ -1670,7 +1675,6 @@ bool try_push_message_encoded(InputStream::State& st, const Sample& msg,
         std::memory_order_relaxed);
   }
   if (ret != GST_FLOW_OK) {
-    release_input_buffer_on_push_fail(buf, "InputStream::try_push_message:encoded_push_fail");
     if (timings) {
       st.push_failures.fetch_add(1, std::memory_order_relaxed);
     }
@@ -1823,7 +1827,7 @@ HolderFastPathResult try_push_message_holder_fastpath(
       holder_guard.release();
       out.handled = push_holder_buffer_with_appsrc(
           st, holder_buf, "InputStream::try_push_message(holder)",
-          "InputStream::try_push_message:holder_push_fail", /*record_timings=*/false,
+          /*record_timings=*/false,
           /*log_refcount_on_push=*/true, &msg, &spec, input_seq_override, orig_input_seq_override);
       if (out.handled.value_or(false)) {
         maybe_drop_holder_after_push(input, "InputStream::try_push_message(holder)");
@@ -1907,7 +1911,6 @@ CpuZeroCopyFastPathResult try_push_message_cpu_owned_zero_copy_fastpath(
   guard.release();
   const bool pushed = push_holder_buffer_with_appsrc(
       st, buf, "InputStream::try_push_message(cpu_zc)",
-      "InputStream::try_push_message:cpu_zc_push_fail",
       /*record_timings=*/st.timing_enabled, /*log_refcount_on_push=*/false, &msg, &spec,
       input_seq_override, orig_input_seq_override);
   const auto t_end =

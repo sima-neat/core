@@ -29,6 +29,8 @@ sidebar_position: 1
 
 本頁面上的範例假設 `model_path` 指向來自 Model Compiler 的已編譯模型封存檔，通常是一個 `.tar.gz` 檔案，已複製到執行 Neat 的機器上。首先使用預設選項；只有在合約或輸入來源需要時，才新增 `ModelOptions`。
 
+只載入您信任的模型封存檔。Neat 檢查的項目以及您必須自行檢查的項目，請參閱 [Neat 在模型封存檔中檢查的項目](/develop-apps/advanced-concepts/mpk_contract#archive-trust)。
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
@@ -290,7 +292,7 @@ result = model.run([tensor], timeout_ms=2000)
 一個模型可以有多個輸入端口、已編譯的批次大小，或兩者兼具。請勿混淆這些概念：
 
 - **多個輸入**表示每個模型輸入一個張量。請檢查 `model.input_specs()` 以了解預期的順序和合約。
-- **批次**表示模型已編譯以處理每個推論中的多個邏輯樣本。請檢查 `model.compiled_batch_size()`。
+- **批次**表示模型已編譯為每次提交執行多次推論，每個批次槽位一次。請檢查 `model.compiled_batch_size()`。
 - **Python 輸入列表**選擇輸入列表，而不是批次維度。`model.run([tensor])` 是一個輸入。它不會將 `tensor` 轉換為批次大小 1。
 
 <CodeTabs>
@@ -789,7 +791,7 @@ report = model.benchmark(options)
 </CodeTab>
 </CodeTabs>
 
-將 `original_width` 和 `original_height` 組合在一起。基準測試仍然會產生一個模型形狀的合成張量；這些欄位提供 BoxDecode 中繼資料所需的來源幾何形狀和調整大小的轉換。如果您省略它們，基準測試將從解析後的預處理和模型輸入合約中推斷幾何形狀。這些每次執行的值優先於 `ModelOptions` 中已棄用的 BoxDecode 幾何形狀提示。現有的 `benchmark(num_samples)` 呼叫會保持相同的行為。
+將 `original_width` 和 `original_height` 組合在一起。基準測試仍然會產生一個模型形狀的合成張量；這些欄位提供 BoxDecode 中繼資料所需的來源幾何形狀和調整大小的轉換。如果您省略它們，基準測試將從解析後的預處理和模型輸入合約中推斷幾何形狀。這些每次執行的值優先於 `ModelOptions` 中已棄用的 BoxDecode 幾何形狀提示。現有的 `benchmark(num_samples)` 呼叫會保持相同的幾何形狀。
 
 若也要量測每個 MLA 層或每個階段的時間，請設定 `include_mla_layer_stats` 或 `include_mla_stage_stats`。若要保留結果，`report.save(path)` 會將報告寫成 YAML；路徑以 `.json` 結尾時則寫成 JSON。兩者的範例請參閱[為您的模型進行基準測試](/tutorials/benchmark-your-model)。
 
@@ -833,7 +835,7 @@ print("input=", report.input, "fps=", report.fps)  # input= provided
 
 ### 執行長度
 
-基準測試會測量單次執行（single-flight）延遲，然後執行另一個獨立的吞吐量階段。每個階段都會持續執行，直到至少測量了 `num_samples` 個輸入且已經過 `min_duration_ms`（預設為 10 秒），因此兩個階段依相同規則停止，吞吐量階段的功耗和溫度讀數也會涵蓋多個遙測樣本，而不只是短暫的爆發。`latency_ms` 是延遲階段的平均延遲，`latency_p50_ms`、`latency_p95_ms` 和 `latency_p99_ms` 則是其百分位數。`throughput_samples` 和 `throughput_duration_ms` 會回報吞吐量階段實際測量的內容。若要進行快速的初步檢查，請將 `min_duration_ms` 設為 0，讓每個階段在測量 `num_samples` 個輸入後即停止：
+基準測試會測量單次執行（single-flight）延遲，然後執行另一個獨立的吞吐量階段。兩個階段都與 `fps` 一樣計算單次推論。一次推論是一個批次槽位，而不是一個輸入張量：以批次 2 編譯的模型（`compiled_batch_size()`）每收到一組完整的輸入就執行兩次推論，不論它有多少個輸入。每個階段都會持續提交完整的輸入組，直到兩個條件都成立：至少測量了 `num_samples` 次推論，且已經過 `min_duration_ms`（預設為 10 秒）。兩個階段依相同規則停止，吞吐量階段的功耗和溫度讀數也會涵蓋多個遙測樣本，而不只是短暫的爆發。`latency_ms` 是延遲階段的平均延遲，`latency_p50_ms`、`latency_p95_ms` 和 `latency_p99_ms` 則是其百分位數。延遲是一次提交的時間，而一次提交包含整個批次。`throughput_samples` 是吞吐量階段測量的推論次數，`throughput_duration_ms` 是其長度。例如，`num_samples = 3` 且 `min_duration_ms = 0` 的批次 2 模型在每個階段提交兩個批次，因此 `throughput_samples` 為 4。若該階段收集到 SoM 功耗樣本，`energy_joules` 是以測得速率計算的 3 次推論能量，少於開發板實際執行的兩個批次；這麼短的階段通常在第一個樣本之前就結束，功耗欄位會維持為零。若要進行快速的初步檢查，請將 `min_duration_ms` 設為 0，讓每個階段在涵蓋 `num_samples` 次推論的第一批完整批次後即停止：
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -869,7 +871,7 @@ Sentinel 讀取都不會延長計時工作負載。無效樣本時間戳記或�
 | 欄位 | 意義 |
 | --- | --- |
 | `avg_power_watts`, `peak_power_watts` | 吞吐量階段期間 SoM 功耗的估計平均值與估計最高值。 |
-| `energy_joules` | 處理 `num_samples` 個輸入所需的能量：平均功耗乘以依測得的吞吐量處理 `num_samples` 個輸入所需的時間。較長的階段不會使其增加。 |
+| `energy_joules` | 以測得速率計算的 `num_samples` 次推論能量：平均功耗乘以 `num_samples` 再除以 `fps`。不會進位到完整批次，較長的階段也不會使其增加。 |
 | `telemetry.power_mla_watts`, `telemetry.power_rails_watts` | MLA 電源軌功耗，以及板子回報的每一個電源軌。沒有 MLA 電源軌的板子會以 `samples == 0` 回報該項。 |
 | `telemetry.die_temperatures_c`, `telemetry.die_temperature_max_c` | MLA、APU、CVU 與 TOP 位置的晶粒內感測器，以及每個樣本中其中最高的溫度。 |
 | `telemetry.board_temperatures_c` | SoM 頂面與底面感測器。 |
@@ -918,6 +920,8 @@ runner.close()
 
 </CodeTab>
 </CodeTabs>
+
+對於以 `model.build(...)` 建立的執行器，每個取出的輸出是一個批次。`report.throughput_batches_per_s` 計算每秒取出的輸出數，`report.throughput_inferences_per_s` 則將其乘以本次測量使用的值 `report.options.logical_batch_size`。`MeasureOptions::logical_batch_size` 預設為 0，表示自動：對於以 `model.build(...)` 建立的執行器，這個值是模型的 `compiled_batch_size()`，因此批次 2 的模型會回報兩倍的批次速率；其他執行則為 1。正值會照原樣使用，例如設為 1 即計算批次；負值視為 1。您自行建構的圖可能包含多個模型，因此每次取出計為一次推論；若其輸出包含批次，請在該處設定 `logical_batch_size`。
 
 不要將一次性的煙霧測試與經過預熱的可重複使用的執行器進行比較。這兩者回答的是不同的問題。
 
