@@ -6,6 +6,7 @@
 
 #include "nodes/common/Output.h"
 #include "nodes/io/internal/InputMemoryTarget.h"
+#include "nodes/sima/internal/ResizeArgMax.h"
 #include "pipeline/internal/InputStreamStats.h"
 #include "pipeline/internal/InputStreamTeardownPolicy.h"
 #include "pipeline/Tensor.h"
@@ -144,6 +145,7 @@ struct InputStreamOptions {
   // Canonical wire shape selected by a directly bound Model tensor ingress.
   std::vector<std::int64_t> model_input_shape;
   std::optional<OutputTensorOverride> output_override;
+  std::optional<internal::ClassMapWindow> class_map_window;
   std::function<void(const InputDropInfo&)> on_input_drop;
 };
 
