@@ -151,7 +151,7 @@ std::uint64_t edge_port_key(NodeId id, PortId port) {
 
 bool is_simple_linear_plan(const ExecutionGraphPlan& plan) {
   return plan.linear_compat && plan.pipeline_segments.size() == 1U && plan.stage_nodes.empty() &&
-         plan.edges.empty() && plan.named_inputs.empty() && plan.named_outputs.empty();
+         plan.edges.empty();
 }
 
 std::size_t runtime_node_count(const ExecutionGraphPlan& plan) {
@@ -1248,7 +1248,9 @@ void start_pipeline_pull_thread(const std::shared_ptr<RunCore>& core, std::size_
           pipe.transport.telemetry.pull_thread_pull_miss.fetch_add(1, std::memory_order_relaxed);
           emit_diag(pull_status == PullStatus::Timeout ? "empty" : "closed");
           if (pull_status == PullStatus::Error) {
-            core->graph_request_stop(std::move(pull_error));
+            // Stopping the child ends its loan wait with an error that is no stage failure.
+            if (!pipe.run_core->stop_started.load() || !pipe.run_core->last_error().empty())
+              core->graph_request_stop(std::move(pull_error));
             return;
           }
           if (pull_status == PullStatus::Closed) {
@@ -1744,7 +1746,10 @@ GraphRuntimeOptions graph_runtime_options_from_run_options(const RunOptions& opt
 std::shared_ptr<RunCore> RunCore::start(ExecutionGraphPlan plan, RunCoreStartOptions opt) {
   gst_init_once();
 
-  if (is_simple_linear_plan(plan)) {
+  // Run::run feeds a graph-backed Run through push(), which a sync Run refuses, so a sync
+  // single-segment plan starts as a pipeline segment even when its endpoints are named.
+  const bool named = !plan.named_inputs.empty() || !plan.named_outputs.empty();
+  if (is_simple_linear_plan(plan) && (opt.mode == RunMode::Sync || !named)) {
     if (!plan.node_labels.empty())
       opt.source_monitor.label = plan.node_labels.front();
     auto export_plan = std::make_unique<ExecutionGraphPlan>(plan);

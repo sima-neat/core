@@ -30,53 +30,69 @@ def make_rgb_sample(stream_id: str, frame_id: int):
   return sample
 
 
+def check_identity(where: str, sample: pyneat.Sample, stream_id: str, frame_id: int) -> None:
+  if sample.stream_id != stream_id or sample.frame_id != frame_id:
+    raise RuntimeError(
+        f"{where}: expected stream_id={stream_id} frame_id={frame_id}, "
+        f"got stream_id={sample.stream_id} frame_id={sample.frame_id}"
+    )
+
+
 def main(argv: list[str]) -> int:
   ap = argparse.ArgumentParser(description=__doc__)
   ap.add_argument("--streams", type=int, default=8)
   ap.add_argument("--frames", type=int, default=4)
   args = ap.parse_args(argv[1:])
+  if args.streams <= 0 or args.frames <= 0:
+    raise RuntimeError(
+        f"015_run_multiple_streams: --streams={args.streams} --frames={args.frames}; "
+        "both must be positive"
+    )
 
   # CORE LOGIC
   # STEP build-combine-graph
   graph = pyneat.graphs.combine(["left", "right"], "combined", pyneat.CombinePolicy.ByFrame)
-  expected = args.streams * args.frames
   run = graph.build()
   # END STEP
   # END CORE LOGIC
 
-  received = 0
-  first_fields = -1
-  for frame in range(args.frames):
-    for sid in range(args.streams):
-      logical_frame = frame * args.streams + sid
+  try:
+    received = 0
+    first_fields = 0
+    for frame in range(args.frames):
+      for sid in range(args.streams):
+        # ByFrame needs a frame ID that is unique across all streams in this workload.
+        logical_frame = frame * args.streams + sid
+        stream_id = str(sid)
 
-      # STEP push-streams
-      if not run.push("left", [make_rgb_sample(str(sid), logical_frame)]):
-        raise RuntimeError(f"left push failed: {run.last_error()}")
-      if not run.push("right", [make_rgb_sample(str(sid), logical_frame)]):
-        raise RuntimeError(f"right push failed: {run.last_error()}")
-      # END STEP
+        # STEP push-streams
+        if not run.push("left", [make_rgb_sample(stream_id, logical_frame)]):
+          raise RuntimeError(f"left push failed: {run.last_error()}")
+        if not run.push("right", [make_rgb_sample(stream_id, logical_frame)]):
+          raise RuntimeError(f"right push failed: {run.last_error()}")
+        # END STEP
 
-      # STEP pull-bundles
-      bundle = run.pull("combined", 2000)
-      if bundle is None:
-        raise RuntimeError(f"timed out waiting for combined output: {run.last_error()}")
-      fields = len(bundle.fields)
-      if fields != 2:
-        raise RuntimeError("joined bundle should contain two fields")
-      if first_fields < 0:
-        first_fields = fields
-      received += 1
-      if received <= 4:
-        print(f"bundle stream={bundle.stream_id} fields={fields}")
-      # END STEP
+        # STEP pull-bundles
+        bundle = run.pull("combined", 2000)
+        if bundle is None:
+          raise RuntimeError(f"timed out waiting for combined output: {run.last_error()}")
+        fields = bundle.fields
+        field_count = len(fields)
+        if bundle.kind != pyneat.SampleKind.Bundle or field_count != 2:
+          raise RuntimeError("joined bundle should contain two fields")
+        # The header comes from one input, so check both fields as well.
+        check_identity("combined", bundle, stream_id, logical_frame)
+        check_identity("combined.fields[0]", fields[0], stream_id, logical_frame)
+        check_identity("combined.fields[1]", fields[1], stream_id, logical_frame)
+        if received == 0:
+          first_fields = field_count
+        received += 1
+        if received <= 4:
+          print(f"bundle stream={bundle.stream_id} fields={field_count}")
+        # END STEP
+  finally:
+    run.close()
 
-  run.close()
-
-  if received != expected:
-    raise RuntimeError(f"expected={expected} received={received}")
-  if first_fields != 2:
-    raise RuntimeError("join should emit a two-field bundle")
   print(f"received={received} fields={first_fields}")
   print("[OK] 015_run_multiple_streams")
   return 0

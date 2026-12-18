@@ -29,9 +29,6 @@ opt.preprocess.resize.pad_value = 114;
 opt.preprocess.resize.scaling_type = "BILINEAR";
 opt.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
 opt.preprocess.color_convert.output_format = PreprocessColorFormat::RGB;
-opt.preprocess.normalize.enable = AutoFlag::On;
-opt.preprocess.normalize.mean = {0.0f, 0.0f, 0.0f};
-opt.preprocess.normalize.stddev = {1.0f, 1.0f, 1.0f};
 
 Model model("/path/to/model.tar.gz", opt);
 
@@ -54,9 +51,6 @@ opt.preprocess.resize.pad_value = 114
 opt.preprocess.resize.scaling_type = "BILINEAR"
 opt.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.BGR
 opt.preprocess.color_convert.output_format = pyneat.PreprocessColorFormat.RGB
-opt.preprocess.normalize.enable = pyneat.AutoFlag.On
-opt.preprocess.normalize.mean = [0.0, 0.0, 0.0]
-opt.preprocess.normalize.stddev = [1.0, 1.0, 1.0]
 
 model = pyneat.Model("/path/to/model.tar.gz", opt)
 
@@ -67,6 +61,24 @@ tensors = pyneat.stages.preproc(
     image_format=pyneat.PixelFormat.BGR,
 )
 ```
+
+## Normalization {#normalization}
+
+A Model normalizes image input by default: with `preprocess.normalize.enable` left at `Auto`, pixels are divided by 255 and then use `normalize.mean` and `normalize.stddev`, which are 0 and 1 unless you set them, so the input is in `[0, 1]`. The examples above rely on this. Any `normalize.mean` and `normalize.stddev` you set are applied. A preset such as `NormalizePreset::ImageNet` supplies its own statistics unless you set `normalize.has_explicit_stats`, which keeps yours. Tensor input is not normalized. Neat does not read normalization from the model package. With [fixed source arithmetic](#fixed-source-arithmetic), `rescale_factor` takes the place of the division by 255.
+
+For a model trained on raw `[0, 255]` pixels, turn normalization off before you create the Model:
+
+```cpp
+opt.preprocess.normalize.enable = AutoFlag::Off;
+```
+
+```python
+opt.preprocess.normalize.enable = pyneat.AutoFlag.Off
+```
+
+If you set `preprocess.transforms`, the transforms replace these settings: set `enable` to `Off` on the `Normalize` transform instead, and add one if the list has none.
+
+To see what a Model resolved, read `resolved_preprocess_plan().effective.normalize`. With `Model::Options::verbose.planner` or verbose output set, the planner also reports when it applies this default (`Auto` on image input without `has_explicit_stats` or a preset). It names the setting that turns normalization off or, with an authored `rescale_factor`, says that this factor sets the pixel scale.
 
 ## Fixed source arithmetic {#fixed-source-arithmetic}
 
@@ -95,7 +107,7 @@ p.floating_conversion = pyneat.PreprocFloatingConversion.NearestEven
 model = pyneat.Model("/path/to/bf16_model.tar.gz", options)
 ```
 
-For RGB/Gray, `rescale_factor` multiplies source pixels before resizing; enabled normalization then subtracts `normalize.mean` and divides by `normalize.stddev` after resizing. No implicit `/255` is added on this route. Set the factor to `1` for unscaled input. Preserve the original FP32 coefficients rather than converting them to legacy affine parameters. The fixed arithmetic supports `NO_SCALING`, `NEAREST` and `BILINEAR_ANTIALIASED`, not ordinary bilinear or bicubic.
+For RGB/Gray, `rescale_factor` multiplies source pixels before resizing; enabled normalization then subtracts `normalize.mean` and divides by `normalize.stddev` after resizing. No implicit `/255` is added on this route. The factor applies whether normalization is on or off, so it sets the pixel scale: with a factor of `1`, `Auto` does not divide by 255, and with `1/255`, `Off` does not restore raw pixels. Set the factor to `1` for unscaled input. Only when you set no `rescale_factor` and leave `normalize.enable` at `Auto` without `has_explicit_stats` or a preset does a Model use `1/255`, also when you set `normalize.mean` and `normalize.stddev` without `has_explicit_stats`. Otherwise, enabled normalization needs the factor from you. Preserve the original FP32 coefficients rather than converting them to legacy affine parameters. The fixed arithmetic supports `NO_SCALING`, `NEAREST` and `BILINEAR_ANTIALIASED`, not ordinary bilinear or bicubic.
 
 BF16 still truncates by default; only explicit `PreprocFloatingConversion.NearestEven` selects nearest-even. Standalone `PreprocOptions.output_dtype="FP16"` selects binary16, which always rounds nearest-even. The same fixed options are available on standalone `PreprocOptions`; `NormalizationOptions` also accepts `rescale_factor` and `floating_conversion`, and `ResizeInterpolation.BilinearAntialiased` selects the sampler on `nodes.resize`.
 
@@ -191,10 +203,10 @@ These are the user-facing options to prefer in application code.
 | --- | --- |
 | `opt.preprocess.resize.enable` | `Auto`, `On`, or `Off`. `Auto` lets the planner infer whether resize is needed. |
 | `opt.preprocess.resize.width` / `height` | Target model-input size. `0` means infer from the model contract when possible. |
-| `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`, or `ResizeMode::Crop`. |
-| `opt.preprocess.resize.pad_value` | Fill value for letterbox padding. `114` is the common YOLO default. |
+| `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`, or `ResizeMode::Crop`. Default: `ResizeMode::Letterbox`. |
+| `opt.preprocess.resize.pad_value` | Letterbox fill value. Defaults to `114` for a model and `0` for standalone `PreprocOptions`. For a model calibrated with black padding, leave the preset unset and set `pad_value = 0`. The `COCO_YOLO` preset forces `114`. |
 | `opt.preprocess.resize.placement` | Letterbox placement: `LetterboxPlacement::Center` (default) or `LetterboxPlacement::TopLeft`. Valid only with `ResizeMode::Letterbox`. |
-| `opt.preprocess.resize.scaling_type` | Interpolation token. Supported tokens include `BILINEAR`, `NEAREST_NEIGHBOUR`, `BICUBIC`, `INTERAREA`, and `NO_SCALING`. `NEAREST_NEIGHBOR` and `INTER_AREA` are accepted aliases. |
+| `opt.preprocess.resize.scaling_type` | Interpolation token. Supported tokens include `BILINEAR`, `NEAREST_NEIGHBOUR`, `BICUBIC`, `INTERAREA`, and `NO_SCALING`. `NEAREST_NEIGHBOR` and `INTER_AREA` are accepted aliases. Default: `BILINEAR`. |
 
 `ResizeMode::Letterbox` preserves aspect ratio by scaling the image or ROI to fit the target and padding the remaining area. `ResizeMode::Stretch` scales width and height independently. `ResizeMode::Crop` center-crops after isotropic scaling.
 
@@ -206,7 +218,7 @@ opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 ```
 
-The output tensor's `semantic.preprocess` metadata records the actual pads and the model-to-original affine for either placement. Detection BoxDecode profiles use that affine for a non-centered letterbox; see [BoxDecode Decode Types](/reference/boxdecode_decode_types#letterbox-placement).
+The output tensor's `semantic.preprocess` records the actual padding and model-to-original affine. For off-center placement, check which [BoxDecode profiles](/reference/boxdecode_decode_types#letterbox-placement) can use that transform.
 
 ### Color, normalization, quantization, and tessellation
 
@@ -214,7 +226,7 @@ The output tensor's `semantic.preprocess` metadata records the actual pads and t
 | --- | --- |
 | `opt.preprocess.color_convert.input_format` | Source format hint: `RGB`, `BGR`, `GRAY8`, `NV12`, `NV16`, `I420`, `YUYV`, or `Auto`. `YUYV` frames need the camera's color in `PreprocOptions::input_color`; see [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input#run-a-model-on-yuyv-frames). |
 | `opt.preprocess.color_convert.output_format` | Model input color space, commonly `RGB`, `BGR`, or `GRAY8`. |
-| `opt.preprocess.normalize.enable` | Enable or disable mean/stddev normalization. `Auto` enables normalization when a normalization preset is selected or `normalize.has_explicit_stats` is true. With normalization `Off`, a model-managed INT8 image stage still applies the pack's quantizer. |
+| `opt.preprocess.normalize.enable` | Enable or disable mean/stddev normalization. On image input `Auto` enables it: pixels are divided by 255, then `normalize.mean` and `normalize.stddev` apply (0 and 1 unless you or a preset set them). Fixed source arithmetic uses `rescale_factor` instead of the division. Tensor input stays unnormalized. Set `Off` for models trained on raw `[0, 255]` pixels; a model-managed INT8 image stage still applies the pack's quantizer. |
 | `opt.preprocess.normalize.mean` | Per-channel mean. Match the model's training preprocessing. |
 | `opt.preprocess.normalize.stddev` | Per-channel divisor. Use the same normalized channel statistics used during model training, for example ImageNet-style values near `{0.229,0.224,0.225}`. |
 | `opt.preprocess.quantize.enable` | Planner/user control for quantized output when the model expects it. |
@@ -296,7 +308,9 @@ Setting `PreprocOptions.next_cpu` in PyNeat is deprecated in 0.7. Leave it unset
 
 ## Metadata and BoxDecode
 
-`Preproc` writes preprocessing metadata so downstream nodes can invert the image transform correctly. For [supported profiles](/reference/boxdecode_decode_types#crop-coordinate-mapping), `SimaBoxDecode` reports ROI detections in full source-frame coordinates.
+For YOLO pose and segmentation, use Letterbox to resize one valid ROI per `SimaBoxDecode` call. To use Crop, pass the whole source without an ROI. For SSD, resize the ROI with `ResizeMode::Stretch` only.
+
+For [supported profiles](/reference/boxdecode_decode_types#crop-coordinate-mapping), boxes and pose keypoints use full source-frame pixels. YOLO masks stay on the model grid.
 
 Important metadata fields include:
 

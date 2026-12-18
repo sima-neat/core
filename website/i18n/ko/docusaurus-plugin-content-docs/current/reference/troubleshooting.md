@@ -359,11 +359,11 @@ case simaai::neat::PullStatus::Error:
 ### 23. 양자화된 INT8 모델의 이미지 입력 Model이 감지 결과를 적게 반환하거나, 전혀 반환하지 않거나, 품질이 낮음
 
 :::info 원인
-정규화가 Off입니다. 명시적으로 `Off`로 설정했거나(경고 없음), 프리셋과 명시적 통계 없이 `Auto`로 둔 경우이며, 후자에서는 플래너가 `preprocess.normalize=Auto resolved Off` 경고를 표시합니다. 정규화가 Off이면 스테이지는 0–255 원시 픽셀 값을 양자화합니다.
+정규화가 모델 학습 시의 전처리와 일치하지 않습니다. `preprocess.normalize.enable`이 `Auto`이면 이미지 입력을 255로 나눈 다음 `normalize.mean`과 `normalize.stddev`(사용자나 프리셋이 설정하지 않으면 0과 1)를 사용합니다. `Off`이면 스테이지는 0–255 원시 픽셀 값을 양자화합니다. 고정 소스 연산에서는 두 경우 모두 `preprocess.rescale_factor`가 픽셀 스케일을 결정합니다.
 :::
 
 :::tip 해결
-`[0,1]` 입력으로 학습된 감지기에서는 정규화를 활성화하십시오. `0–255` 원시 픽셀로 학습된 모델에서는 정규화를 꺼 두십시오.
+`resolved_preprocess_plan().effective.normalize`를 읽고 모델 학습 시의 전처리와 비교하십시오. `0–255` 원시 픽셀로 학습된 모델에서는 `preprocess.normalize.enable`을 `Off`로 설정하십시오. `preprocess.transforms`를 사용하면 `Normalize` 변환의 `enable`을 `Off`로 설정하고, 고정 소스 연산에서는 `preprocess.rescale_factor`를 `1`로 설정하십시오. 다른 통계값이 필요하면 `normalize.mean`과 `normalize.stddev` 또는 프리셋을 설정하십시오.
 :::
 
 ## 다른 스택에서 왔습니다.
@@ -372,7 +372,7 @@ case simaai::neat::PullStatus::Error:
 - **"CUDA 스트림/OpenCL 큐에 작업을 고정하려면 어떻게 해야 하나요?"** — 그렇게 할 필요가 없습니다. 비동기 `push`/`pull`을 사용하여 생산자와 소비자를 분리하고 대신 `RunOptions`를 조정하세요.
 - **"왜 처리량은 명시된 TOPS 값보다 낮을까요?"** — 일반적으로 호스트 오버헤드, 큐의 자원 부족, 출력 역압력 또는 드롭 정책이 원인이며, 가속기의 문제는 아닙니다. [그래프 실행](/develop-apps/development-workflow/pipeline)를 참조하십시오.
 
-## 문제가 발생했을 때: 문제 해결 방법
+## 문제가 발생했을 때: 문제 해결 방법 {#when-youre-stuck-diagnostics}
 
 섣불리 추측하기 전에 다음 사항을 확인하세요.
 
@@ -425,16 +425,16 @@ export SIMA_GST_DOT_DIR=/tmp     # writes .dot graphs on build/failure; default:
 
 ## 오류 코드
 
-`NeatError` (및 `GraphReport::error_code` / `PullError::code`)는 `domain.reason` 코드를 보고합니다. 프레임워크는 정확히 이 코드를 정의하므로, 해당 코드를 활성화하고 메시지를 읽어 자세한 내용을 확인하십시오.
+`NeatError` (및 `GraphReport::error_code` / `PullError::code`)는 `domain.reason` 코드를 보고합니다. 아래 표는 주요 코드를 나열합니다. 코드에 따라 분기하고 메시지를 읽어 자세한 내용을 확인하십시오.
 
 | 코드 | 발생 조건 |
 |---|---|
-| `io.open` | 파일을 열거나 장치 경로에 접근할 수 없습니다. 파일이 없거나, 권한이 없거나, 커널 장치가 누락된 경우입니다(예: `/dev/rpmsg*`). |
+| `io.open` | Neat가 파일, 장치 또는 원격 리소스를 열 수 없습니다. 예를 들어 커널 장치가 없는 경우입니다(예: `/dev/rpmsg*`). 일부 파일 누락 및 권한 실패는 대신 `io.file_not_found` 또는 `io.permission_denied`를 보고합니다. |
 | `io.parse` | JSON/구성 파일 파싱 오류입니다. 일반적으로 잘못된 MPK 계약 또는 단계별 구성 파일이 원인입니다. |
 | `misconfig.pipeline_shape` | 파이프라인의 기하학적 구조 또는 최종 이름의 무결성에 문제가 있습니다. 예를 들어, 잘못된 싱크 개수, 순환 구조, 누락된 최종 `Output` 또는 중복된 요소 이름 등이 있습니다. |
 | `misconfig.caps` | 스트리밍 전에 캡스 오버라이드 또는 인접 노드 계약이 프레임워크 검증에 실패했습니다. |
 | `misconfig.media_caps` | 인접한 미디어 스테이지 간의 런타임 GStreamer 협상이 실패했습니다. |
-| `misconfig.input_shape` | 입력 텐서가 모델의 요구 사항(랭크, 공간 차원, 채널 수)을 위반합니다. |
+| `misconfig.input_shape` | 입력이 없거나, 입력 개수가 잘못되었거나, 입력의 형태, 레이아웃 또는 데이터 유형이 호환되지 않습니다. |
 | `misconfig.runtime_abi_mismatch` | 프레임워크/런타임 플러그인 ABI 불일치 — 일반적으로 `pyneat` 및 런타임 아티팩트가 혼합되어 발생합니다. |
 | `build.plugin_missing` | 필요한 GStreamer 요소 또는 코덱 플러그인을 사용할 수 없습니다. |
 | `build.property_invalid` | A GStreamer 요소 속성 이름 또는 값이 유효하지 않습니다. |

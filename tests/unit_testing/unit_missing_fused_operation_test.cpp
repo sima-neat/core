@@ -1,4 +1,5 @@
 #define SIMA_NEAT_INTERNAL 1
+#include "contracts/ConfigurationError.h"
 #include "pipeline/internal/sima/ProcessCvuRunTargetPolicy.h"
 #include "pipeline/internal/sima/static_contract/PhysicalExecutionPlan.h"
 #include <simaai/scheduler/client/kernel.h>
@@ -24,6 +25,11 @@ const KernelOperationInfo* find_kernel_operation(std::string_view name) {
   return nullptr;
 }
 } // namespace simaai::scheduler::client
+
+// This standalone fixture supplies only valid targets. Any option error must fail the test.
+void simaai::neat::contracts::throw_invalid_option(std::string_view message) {
+  throw std::runtime_error(std::string(message));
+}
 
 namespace sc = simaai::neat::pipeline_internal::sima::static_contract;
 namespace sima = simaai::neat::pipeline_internal::sima;

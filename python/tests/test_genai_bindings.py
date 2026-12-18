@@ -1,8 +1,10 @@
 import base64
 import errno
+import json
 import os
 import socket
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -269,11 +271,10 @@ def _pull_public_language_outputs(run, stop_on_error=False):
     sample = run.pull("done", 10)
     if sample is not None:
       done = sample
-      if token_samples == 0:
-        trailing_token = run.pull("tokens", 500)
-        if trailing_token is not None:
-          tokens.append(trailing_token.to_text())
-          token_samples += 1
+      # Every token of a request is queued before its done; read the ones still queued.
+      while (sample := run.pull("tokens", 0)) is not None:
+        tokens.append(sample.to_text())
+        token_samples += 1
       break
     sample = run.pull("error", 10)
     if sample is not None:
@@ -281,7 +282,47 @@ def _pull_public_language_outputs(run, stop_on_error=False):
       if stop_on_error:
         break
 
-  return "".join(tokens), done, error, token_samples
+  text = "".join(tokens)
+  if done is not None:
+    assert text == _bundle_field_text(done, "text")
+  return text, done, error, token_samples
+
+
+class _ScriptedLanguageRun:
+  # The answer lands right after a timed tokens wait ends: its last tokens and done are queued
+  # together before the helper reads done.
+  def __init__(self, earlier, late, done):
+    self._queues = {"tokens": deque(earlier), "done": deque(), "error": deque()}
+    self._late = late
+    self._done = done
+
+  def pull(self, name, timeout_ms):
+    queue = self._queues[name]
+    if name == "tokens" and timeout_ms > 0 and not queue and self._done is not None:
+      queue.extend(self._late)
+      self._queues["done"].append(self._done)
+      self._done = None
+      return None
+    return queue.popleft() if queue else None
+
+
+@pytest.mark.parametrize("earlier", [[], ["A"]], ids=["no_earlier_token", "earlier_token"])
+def test_pull_public_language_outputs_reads_tokens_queued_with_done(earlier):
+  done = pyneat.Sample()
+  done.kind = pyneat.SampleKind.Bundle
+  done.fields = [pyneat.make_text_sample("text", "".join(earlier) + "BC")]
+  run = _ScriptedLanguageRun(
+      [pyneat.make_text_sample("tokens", text) for text in earlier],
+      [pyneat.make_text_sample("tokens", text) for text in ("B", "C")],
+      done,
+  )
+
+  text, pulled_done, error, token_samples = _pull_public_language_outputs(run)
+
+  assert text == "".join(earlier) + "BC"
+  assert token_samples == len(earlier) + 2
+  assert pulled_done is done
+  assert error is None
 
 
 def _pull_public_encoded(run):
@@ -513,6 +554,53 @@ def test_genai_server_start_reports_port_in_use():
     server.stop()
 
 
+def test_genai_background_stop_cancels_live_stream():
+  import requests
+
+  options = pyneat.GenAIServerOptions()
+  options.host = "127.0.0.1"
+  options.port = _free_local_port()
+  server = pyneat.GenAIServer(options)
+  try:
+    model_dir = _text_model_dir()
+  except pytest.skip.Exception as exc:
+    pytest.fail(str(exc))
+  server.add_model(model_dir, "llm")
+  server.start()
+  try:
+    with requests.post(
+        _server_url(options.port, "/v1/completions"),
+        json={
+            "model": "llm",
+            "stream": True,
+            "max_tokens": 1024,
+            "prompt": "Write the numbers from 1 to 2000 separated by commas. Do not stop early.",
+        },
+        stream=True,
+        timeout=(5, 90),
+    ) as response:
+      assert response.status_code == 200
+      lines = response.iter_lines(chunk_size=1, decode_unicode=True)
+      assert any(
+          line.startswith("data: ") and line != "data: [DONE]"
+          and json.loads(line[6:]).get("choices", [{}])[0].get("text")
+          for line in lines
+      ), "no generated text before stop"
+      server.stop()
+      terminal = [line for line in lines if line.startswith("data: ")]
+      assert terminal[-1:] == ["data: [DONE]"]
+      assert terminal.count("data: [DONE]") == 1
+      errors = [json.loads(line[6:]).get("error", {}) for line in terminal[:-1]]
+      assert any(error.get("type") == "request_cancelled" for error in errors)
+      assert not any(
+          choice.get("finish_reason") in ("stop", "length")
+          for line in terminal[:-1]
+          for choice in json.loads(line[6:]).get("choices", [])
+      )
+  finally:
+    server.stop()
+
+
 def test_genai_direct_text_generation_and_streaming():
   try:
     model_options = pyneat.GenAIModelOptions()
@@ -550,6 +638,17 @@ def test_genai_direct_text_generation_and_streaming():
     assert model.cache_bytes_per_slot() > 0
     assert model.remove_cache("session-a") is True
     assert model.cache_count() == 0
+
+    system = pyneat.ChatMessage()
+    system.role = "system"
+    system.parts = ["You are concise."]
+    plain = pyneat.ChatMessage()
+    plain.role = "user"
+    plain.parts = ["What is the capital", "of Germany?"]
+    history = pyneat.GenerationRequest()
+    history.messages = [system, plain]
+    history.max_new_tokens = 24
+    assert _trim_text(model.run(history).text) == _EXPECTED_TEXT
 
     generic = pyneat.GenAIModel(_text_model_dir())
     assert generic.task() == pyneat.GenAITask.VisionLanguage
@@ -844,6 +943,77 @@ def test_genai_vision_language_graph_node_generation_and_errors():
     raise
 
 
+def _gemma_audio_dir():
+  name = _model_name("SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL", "Gemma-4-E2B-it-GPTQ-Multimodal-a16w4")
+  return _llima_models_path() / name
+
+
+def test_gemma_audio_generation():
+  model = pyneat.GenAIModel(_gemma_audio_dir())
+  assert model.task() == pyneat.GenAITask.VisionLanguage
+  assert model.accepts_audio() and model.accepts_image()
+  request = pyneat.GenerationRequest()
+  request.prompt = "Transcribe the audio exactly. Output only the spoken words."
+  request.audio_file = _audio_fixture_path()
+  request.max_new_tokens = 32
+  assert _normalize_transcript(model.run(request).text) == _EXPECTED_ASR_TEXT
+
+  request.audio_file = None
+  request.audio = _audio_pcm_tensor()
+  text = "".join(sample.text for sample in model.stream(request) if not sample.is_final)
+  assert _normalize_transcript(text) == _EXPECTED_ASR_TEXT
+
+  turn = pyneat.ChatMessage()
+  turn.role = "user"
+  red = np.full((128, 128, 3), [255, 0, 0], dtype=np.uint8)
+  image = pyneat.Tensor.from_numpy(red, copy=True, image_format=pyneat.PixelFormat.RGB)
+  turn.parts = [
+      _audio_fixture_path(), image,
+      "Two items are attached: an audio recording and a picture. "
+      "Transcribe the audio recording verbatim. Then name the color of the picture.",
+  ]
+  mixed = pyneat.GenerationRequest()
+  mixed.messages = [turn]
+  mixed.max_new_tokens = 64
+  answer = _normalize_transcript(model.run(mixed).text)
+  assert "red" in answer and _EXPECTED_ASR_TEXT in answer, answer
+
+
+def test_gemma_audio_chat_endpoints():
+  options = pyneat.GenAIServerOptions()
+  options.host = "127.0.0.1"
+  options.port = _free_local_port()
+  server = pyneat.GenAIServer(options)
+  server.add_model(str(_gemma_audio_dir()), "gemma")
+  server.start()
+  try:
+    _wait_for_server(options.port)
+    def post(route, **payload):
+      return _requests().post(_server_url(options.port, route),
+                              json={"model": "gemma", "stream": False, **payload}, timeout=120)
+
+    prompt = "Transcribe the audio exactly. Output only the spoken words."
+    data = base64.b64encode(_audio_fixture_path().read_bytes()).decode("ascii")
+    audio = {"type": "input_audio", "input_audio": {"data": data, "format": "wav"}}
+    content = [audio, {"type": "text", "text": prompt}]
+    response = post("/v1/chat/completions", messages=[{"role": "user", "content": content}])
+    assert _normalize_transcript(_json_response(response)["choices"][0]["message"]["content"]) == _EXPECTED_ASR_TEXT
+    response = post("/api/chat", messages=[{"role": "user", "content": prompt, "images": [data]}])
+    assert _normalize_transcript(_json_response(response)["message"]["content"]) == _EXPECTED_ASR_TEXT
+    response = post("/api/generate", prompt=prompt, images=[data])
+    assert _normalize_transcript(_json_response(response)["response"]) == _EXPECTED_ASR_TEXT
+    audio["input_audio"] = {"data": "??", "format": "wav"}
+    assert post("/v1/chat/completions", messages=[{"role": "user", "content": content}]).status_code == 400
+    question = "What is two plus three? Answer with a digit."
+    response = post("/api/chat", messages=[{"role": "user", "content": question, "images": None}])
+    assert "5" in _json_response(response)["message"]["content"]
+    response = post("/api/generate", prompt=question, images=None)
+    assert "5" in _json_response(response)["response"]
+    assert post("/api/generate", prompt=question, images="invalid").status_code == 400
+  finally:
+    server.stop()
+
+
 def test_genai_direct_asr_generation_and_streaming():
   try:
     model = pyneat.ASRModel(_asr_model_dir())
@@ -1087,6 +1257,13 @@ def test_genai_server_http_text_image_and_audio_requests():
     models = _json_response(http.get(_server_url(port, "/v1/models"), timeout=30))
     served_names = {item["id"] for item in models["data"]}
     assert {"llm", "vlm", "asr"}.issubset(served_names)
+
+    rejected = http.post(_server_url(port, "/v1/chat/completions"),
+                         json={"model": "llm", "messages": [{"role": "user", "content": [
+                             {"type": "input_audio", "input_audio": {"format": "wav", "data": "AAAA"}}
+                         ]}]}, timeout=10)
+    assert rejected.status_code == 400
+    assert "does not accept audio" in rejected.text
 
     text_body = _json_response(
         http.post(
