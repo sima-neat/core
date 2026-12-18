@@ -629,6 +629,7 @@ build_processcvu_payload_from_runtime_config_common(const CompiledProcessCvuRunt
   payload.q_zp_list.assign(config.q_zp_list.begin(), config.q_zp_list.end());
   payload.dq_scale_list = config.dq_scale_list;
   payload.dq_zp_list.assign(config.dq_zp_list.begin(), config.dq_zp_list.end());
+  payload.member_operations = config.member_operations;
   if (is_native_visual_runtime_config(config)) {
     payload.input_tensors = config.input_tensors;
     payload.output_tensors = config.output_tensors;

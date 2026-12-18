@@ -656,17 +656,37 @@ bool add_aligned_cohorts(const ModelExecutionPlan& plan, std::vector<Lane> lanes
                          const bool align_from_boundary_end, const PhysicalCommandRole role,
                          std::unordered_set<OpId>* claimed, std::vector<DraftCommand>* drafts,
                          PhysicalCohortId* next_cohort_id, std::string* error) {
-  std::map<CohortKey, std::vector<ReducedMember>> cohorts;
+  std::vector<std::vector<ReducedMember>> reduced_lanes;
   for (const auto& lane : lanes) {
     auto reduced = reduce_lane(plan, lane, error);
     if (!reduced) {
       return false;
     }
-    for (std::size_t index = 0; index < reduced->size(); ++index) {
-      auto& member = (*reduced)[index];
-      const auto boundary_distance = align_from_boundary_end ? reduced->size() - index - 1U : index;
-      cohorts[{boundary_distance, std::string(member.rule.operation), member.batch,
-               member.processor, member.align_c16, member.cblock,
+    reduced_lanes.push_back(std::move(*reduced));
+  }
+  // Cast and dequant exits share a stage only when each lane holds just one of them;
+  // RoutePlanner merges its post regions under the same rule.
+  const auto has_exit = [&](std::string_view operation) {
+    return std::any_of(reduced_lanes.begin(), reduced_lanes.end(), [&](const auto& reduced) {
+      return reduced.size() == 1U && reduced.front().rule.operation == operation;
+    });
+  };
+  const bool merge_exits =
+      has_exit("cast") && has_exit("dequant") &&
+      std::all_of(reduced_lanes.begin(), reduced_lanes.end(), [](const auto& reduced) {
+        return reduced.empty() ||
+               (reduced.size() == 1U && (reduced.front().rule.operation == "cast" ||
+                                         reduced.front().rule.operation == "dequant"));
+      });
+  std::map<CohortKey, std::vector<ReducedMember>> cohorts;
+  for (auto& reduced : reduced_lanes) {
+    for (std::size_t index = 0; index < reduced.size(); ++index) {
+      auto& member = reduced[index];
+      const auto boundary_distance = align_from_boundary_end ? reduced.size() - index - 1U : index;
+      cohorts[{boundary_distance,
+               merge_exits ? physical_cohort_operation(member.rule.operation, role)
+                           : std::string(member.rule.operation),
+               member.batch, member.processor, member.align_c16, member.cblock,
                member.physical.pad_output_channels}]
           .push_back(std::move(member));
     }
@@ -677,11 +697,18 @@ bool add_aligned_cohorts(const ModelExecutionPlan& plan, std::vector<Lane> lanes
     std::sort(cohort.begin(), cohort.end(), [](const auto& left, const auto& right) {
       return left.physical.ordinal < right.physical.ordinal;
     });
-    const auto& rule = cohort.front().rule;
+    // Each command keeps one implementation: group a mixed cohort by operation.
+    std::stable_sort(cohort.begin(), cohort.end(), [](const auto& left, const auto& right) {
+      return left.rule.operation < right.rule.operation;
+    });
     const auto cohort_id = (*next_cohort_id)++;
-    for (std::size_t begin = 0; begin < cohort.size(); begin += rule.maximum_members) {
-      const auto end =
-          std::min(cohort.size(), begin + static_cast<std::size_t>(rule.maximum_members));
+    for (std::size_t begin = 0; begin < cohort.size();) {
+      const auto& rule = cohort[begin].rule;
+      std::size_t end = begin;
+      while (end < cohort.size() && end - begin < rule.maximum_members &&
+             cohort[end].rule.operation == rule.operation) {
+        ++end;
+      }
       DraftCommand draft;
       draft.cohort_id = cohort_id;
       draft.engine = PhysicalEngine::Cvu;
@@ -713,6 +740,7 @@ bool add_aligned_cohorts(const ModelExecutionPlan& plan, std::vector<Lane> lanes
       if (!draft.members.empty()) {
         drafts->push_back(std::move(draft));
       }
+      begin = end;
     }
   }
   return true;
@@ -722,6 +750,14 @@ bool add_aligned_cohorts(const ModelExecutionPlan& plan, std::vector<Lane> lanes
 
 bool is_address_relation_op(const OpSpec& op) noexcept {
   return is_relation(op);
+}
+
+std::string physical_cohort_operation(const std::string_view implementation_id,
+                                      const PhysicalCommandRole role) {
+  if (role == PhysicalCommandRole::Egress && implementation_id == "cast") {
+    return "dequant";
+  }
+  return std::string(implementation_id);
 }
 
 bool resolve_exact_private_ordered_relation_path(const ModelExecutionPlan& plan,
@@ -1166,7 +1202,8 @@ PhysicalExecutionTracker::create(const PhysicalExecutionPlan& plan, std::string*
       return std::nullopt;
     }
     if (command.engine == PhysicalEngine::Cvu) {
-      const CvuCohortContract contract{command.role, command.batch_size, command.implementation_id,
+      const CvuCohortContract contract{command.role, command.batch_size,
+                                       physical_cohort_operation(rule->operation, command.role),
                                        command.maximum_members,
                                        command.members.front().pad_output_channels};
       const auto [found, inserted] = cvu_cohorts.emplace(command.cohort_id, contract);

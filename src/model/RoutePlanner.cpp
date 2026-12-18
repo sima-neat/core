@@ -1699,6 +1699,8 @@ std::optional<int> terminal_post_logical_index_hint_from_mpk_graph_local(
   return logical_index;
 }
 
+bool is_materialized_post_graph_kind(pipeline_internal::sima::RouteGraphKernelKind kind);
+
 std::optional<std::vector<RouteRegion>> build_post_regions_from_mpk_graph_lineages_local(
     const pipeline_internal::sima::MpkGraph& graph, const MpkPostGraphView& view,
     const pipeline_internal::sima::MpkContract& contract,
@@ -1719,6 +1721,27 @@ std::optional<std::vector<RouteRegion>> build_post_regions_from_mpk_graph_lineag
   if (max_depth == 0U) {
     return std::vector<RouteRegion>{};
   }
+  // Cast and Dequantize exits share one Dequantize region only when each lane's sole
+  // materialized op is one of them; PhysicalExecutionPlan merges under the same rule.
+  using GraphKind = pipeline_internal::sima::RouteGraphKernelKind;
+  bool has_cast_exit = false;
+  bool has_dequant_exit = false;
+  bool fp32_exits_only = true;
+  for (const auto& lineage : lineages) {
+    for (std::size_t index = 0; index < lineage.size(); ++index) {
+      const auto node_kind = lineage[index] < graph.nodes.size()
+                                 ? route_graph_kind_from_mpk_node_local(graph.nodes[lineage[index]])
+                                 : GraphKind::Unknown;
+      if (lineage[index] < graph.nodes.size() && !is_materialized_post_graph_kind(node_kind)) {
+        continue;
+      }
+      has_cast_exit |= node_kind == GraphKind::Cast;
+      has_dequant_exit |= node_kind == GraphKind::Dequantize;
+      fp32_exits_only &= index + 1U == lineage.size() &&
+                         (node_kind == GraphKind::Cast || node_kind == GraphKind::Dequantize);
+    }
+  }
+  const bool merge_exits = fp32_exits_only && has_cast_exit && has_dequant_exit;
 
   std::vector<RouteRegion> regions;
   regions.reserve(max_depth);
@@ -1740,11 +1763,17 @@ std::optional<std::vector<RouteRegion>> build_post_regions_from_mpk_graph_lineag
         return std::nullopt;
       }
       const auto node_kind = route_graph_kind_from_mpk_node_local(graph.nodes[member]);
+      if (merge_exits && reverse_offset == 0U && !is_materialized_post_graph_kind(node_kind)) {
+        continue;
+      }
       if (!kind_set) {
         kind = node_kind;
         kind_set = true;
       } else if (node_kind != kind) {
-        return std::nullopt;
+        if (!merge_exits || reverse_offset != 0U) {
+          return std::nullopt;
+        }
+        kind = GraphKind::Dequantize;
       }
       members.emplace_back(lineage_index, stage_pos);
     }

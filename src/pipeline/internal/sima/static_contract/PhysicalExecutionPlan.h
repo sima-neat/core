@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace simaai::neat::pipeline_internal::sima::static_contract {
@@ -102,6 +103,11 @@ resolve_exact_private_ordered_relation_path(const ModelExecutionPlan& plan, OpId
 
 [[nodiscard]] std::optional<std::uint32_t>
 minimum_cvu_member_capacity(const PhysicalExecutionPlan& plan) noexcept;
+
+// Operation shared by one CVU cohort. Egress cast joins dequant: both publish FP32
+// outputs, so mixed-precision exits run as one dequant stage.
+[[nodiscard]] std::string physical_cohort_operation(std::string_view implementation_id,
+                                                    PhysicalCommandRole role);
 
 enum class PhysicalCommandState : std::uint8_t {
   Pending,
