@@ -47,6 +47,7 @@
 #include "pipeline/internal/sima/BoxDecodeTypeUtils.h"
 #include "pipeline/internal/sima/MlaStaticContractExtractor.h"
 #include "pipeline/internal/sima/stagesemantics/BoxDecodeStageSemantics.h"
+#include "pipeline/internal/sima/stagesemantics/DequantStageSemantics.h"
 #include "pipeline/internal/sima/stagesemantics/ProcessCvuStageSemantics.h"
 #include "pipeline/internal/TensorMath.h"
 #include "pipeline/ErrorCodes.h"
@@ -5730,16 +5731,11 @@ DetessDequantOptions make_detessdequant_options_from_typed_adapter(const Model& 
 
 DequantOptions make_dequant_options_from_typed_adapter(const Model& model,
                                                        const std::string& element_name, bool sync) {
-  const auto& pack =
-      sync ? internal::ModelAccess::pack_for_sync(model) : internal::ModelAccess::pack(model);
-  DequantOptions opt(model);
+  auto opt = internal::ModelAccess::build_dequant_stage_options(model, sync);
   if (!element_name.empty()) {
     opt.element_name = element_name;
     opt.stage_id = element_name;
   }
-  opt.processcvu_compiled_contract = std::make_shared<const CompiledProcessCvuContract>(
-      require_model_managed_postprocess_contract(pack, internal::ExecutionStageKind::Dequant));
-  lock_buffers_for_sync(&opt, sync);
   if (env_bool("SIMA_TYPED_ADAPTER_DEBUG", false)) {
     std::fprintf(stderr, "[typed-adapter] post kind=dequant include_post=1\n");
   }
@@ -8449,6 +8445,19 @@ DetessDequantOptions ModelAccess::build_detessdequant_stage_options(const Model&
       break;
     }
   }
+  return opt;
+}
+
+DequantOptions ModelAccess::build_dequant_stage_options(const Model& model, bool sync) {
+  require_model_managed_stage(model, StageNodeKind::Dequant, "DequantOptions(Model)");
+  const auto& pack = sync ? model.impl_->pack_for_sync() : model.impl_->pack;
+  DequantOptions opt;
+  opt.model_managed = true;
+  opt.num_buffers = opt.num_buffers_model = pack.num_buffers_cvu();
+  opt.num_buffers_locked = true;
+  opt.processcvu_compiled_contract = std::make_shared<const CompiledProcessCvuContract>(
+      require_model_managed_postprocess_contract(pack, internal::ExecutionStageKind::Dequant));
+  pipeline_internal::sima::stagesemantics::initialize_model_dequant_options(opt);
   return opt;
 }
 
