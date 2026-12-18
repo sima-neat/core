@@ -39,6 +39,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <latch>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -1295,6 +1296,116 @@ void require_owned_sibling_bypasses_dsp_loan_gate(int depth, int expected) {
           "releasing a DSP loan must recover the queued output");
 }
 
+// One sample whose tensors come from `holders` distinct device GstSamples.
+simaai::neat::Sample make_device_sample_with_holders(int holders, int id) {
+  auto sample = make_legacy_device_gst_sample(id);
+  for (int i = 1; i < holders; ++i) {
+    sample.tensors.push_back(make_legacy_device_gst_sample(id).tensors.front());
+  }
+  require(simaai::neat::pipeline_internal::count_distinct_device_gstsample_holders(sample) ==
+              holders,
+          "fixture must carry the requested number of distinct device holders");
+  return sample;
+}
+
+// Concurrent loans must retain the larger limit and all five credits without changing the run's
+// build-time options.
+void require_concurrent_loans_grow_limit_to_largest_arity() {
+  using namespace simaai::neat;
+  constexpr int kWindow = 4;
+  constexpr int kRounds = 2000;
+  for (int round = 0; round < kRounds; ++round) {
+    auto core = std::make_shared<runtime::RunCore>();
+    auto& stream_opt = core->pipeline.stream_opt;
+    stream_opt.holder_loan_credits_auto = true;
+    stream_opt.holder_loan_sample_window = kWindow;
+    stream_opt.holder_loan_per_sample_arity = 1;
+    stream_opt.update_holder_loan_credits();
+    core->holder_loan_gate =
+        std::make_shared<pipeline_internal::HolderLoanGate>(stream_opt.holder_loan_credits);
+    Sample two = make_device_sample_with_holders(2, 1);
+    Sample three = make_device_sample_with_holders(3, 2);
+    std::latch start(2);
+    bool loaned_two = false;
+    std::thread other([&] {
+      start.arrive_and_wait();
+      loaned_two = core->attach_public_output_loan(two);
+    });
+    start.arrive_and_wait();
+    const bool loaned_three = core->attach_public_output_loan(three);
+    other.join();
+    require(loaned_two && loaned_three && core->holder_loan_gate->inflight() == 5,
+            "both concurrent loans must fit the raised limit and hold one credit per holder");
+    require(stream_opt.holder_loan_per_sample_arity == 1 &&
+                stream_opt.holder_loan_credits == kWindow,
+            "a pull must not write the run's build-time loan options");
+    require(core->holder_loan_gate->credit_limit() == kWindow * 3,
+            "concurrent growth must end at the limit the larger sample needs (round " +
+                std::to_string(round) + ", limit " +
+                std::to_string(core->holder_loan_gate->credit_limit()) + ")");
+  }
+}
+
+// The same through the public pull of a started run: two threads pull two already queued
+// zero-copy outputs whose samples carry 2 and 3 device holders.
+void require_concurrent_output_pulls_grow_limit_to_largest_arity() {
+  using namespace simaai::neat;
+  constexpr int kRounds = 50;
+  for (int round = 0; round < kRounds; ++round) {
+    runtime::ExecutionGraphPlan plan;
+    for (const std::string name : {"two", "three"}) {
+      const auto id = static_cast<graph::NodeId>(plan.pipeline_segments.size());
+      auto output = OutputOptions::EveryFrame(4);
+      output.placement = OutputPlacement::DSP;
+      auto& segment = plan.pipeline_segments.emplace_back();
+      segment.id = id;
+      segment.nodes.push_back(nodes::Output(name, output));
+      segment.node_ids.push_back(id);
+      segment.boundary.direct_graph_sink = true;
+      plan.named_outputs.emplace(name, runtime::Endpoint{runtime::Endpoint::Kind::GraphSink, id});
+    }
+    runtime::RunCoreStartOptions start_opt;
+    start_opt.run_options.preset = RunPreset::Realtime;
+    start_opt.graph_options =
+        runtime::graph_runtime_options_from_run_options(start_opt.run_options);
+    auto core = runtime::RunCore::start(std::move(plan), std::move(start_opt));
+    require(core->holder_loan_gate && core->pipeline.stream_opt.holder_loan_credits_auto,
+            "DSP outputs must start with automatic loan credits");
+    const int arity_one_limit = core->holder_loan_gate->credit_limit();
+    const InputStreamOptions built = core->pipeline.stream_opt;
+    require(
+        core->graph_execution().sinks.at(0)->try_push({make_device_sample_with_holders(2, 1)}) &&
+            core->graph_execution().sinks.at(1)->try_push({make_device_sample_with_holders(3, 2)}),
+        "fixture could not queue the samples");
+    std::latch start(2);
+    Sample two;
+    Sample three;
+    PullStatus two_status = PullStatus::Error;
+    std::thread other([&] {
+      PullError error;
+      start.arrive_and_wait();
+      two_status = core->pull_named_output("two", 0, two, &error);
+    });
+    PullError error;
+    start.arrive_and_wait();
+    const PullStatus three_status = core->pull_named_output("three", 0, three, &error);
+    other.join();
+    require(two_status == PullStatus::Ok && three_status == PullStatus::Ok &&
+                core->holder_loan_gate->inflight() == 5,
+            "both concurrent pulls must deliver their output and hold one credit per holder");
+    require(core->pipeline.stream_opt.holder_loan_per_sample_arity ==
+                    built.holder_loan_per_sample_arity &&
+                core->pipeline.stream_opt.holder_loan_credits == built.holder_loan_credits,
+            "a pull must not write the run's build-time loan options");
+    require(core->holder_loan_gate->credit_limit() == arity_one_limit * 3,
+            "concurrent pulls must end at the limit the larger sample needs (round " +
+                std::to_string(round) + ")");
+    two = {};
+    three = {};
+    core->stop();
+  }
+}
+
 } // namespace
 
 RUN_TEST(
@@ -1308,6 +1419,8 @@ RUN_TEST(
       require_dmabuf_loans_and_pressure_preserve_storage();
       require_loan_stall_warns_once_per_stall();
       require_graph_output_loan_stall_warns_once_per_stall();
+      require_concurrent_loans_grow_limit_to_largest_arity();
+      require_concurrent_output_pulls_grow_limit_to_largest_arity();
       require_owned_sibling_bypasses_dsp_loan_gate(-1, 4);
       require_owned_sibling_bypasses_dsp_loan_gate(0, 3);
       require_owned_sibling_bypasses_dsp_loan_gate(1, 3);
@@ -1465,6 +1578,17 @@ RUN_TEST(
       auto terminal_lifetime = std::make_shared<int>(0);
       simaai::neat::pipeline_internal::mark_sample_producer_stream_lifetime(terminal_first,
                                                                             terminal_lifetime);
+
+      {
+        ScopedEnv no_bypass("SIMA_ALLOW_CROSS_RUN_GSTSAMPLE_PUSH", nullptr);
+        const simaai::neat::Sample unloaned{terminal_first};
+        require(!simaai::neat::pipeline_internal::sample_has_transferable_zero_copy_loan(unloaned),
+                "test needs a producer-backed sample without a loan");
+        simaai::neat::Run closed;
+        require_neat_error([&] { closed.try_push(unloaned); }, "runtime.push",
+                           "Run::push: Cannot pass this zero-copy frame into another running graph",
+                           "must carry a live zero-copy loan");
+      }
 
       constexpr simaai::neat::graph::NodeId kSinkNode = 7;
       auto graph_core = std::make_shared<simaai::neat::runtime::RunCore>();
