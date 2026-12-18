@@ -294,6 +294,11 @@ public:
     return dmabuf_fragment_source_->digest;
   }
 
+  std::shared_ptr<const ModelFragmentPlanSource> fragment_plan_source() const {
+    prepare_for_execution();
+    return dmabuf_fragment_source_;
+  }
+
   ModelPack clone_with_buffers(int num_buffers_cvu, int num_buffers_mla) const;
   ModelPack clone_with_overrides(const std::string& upstream_name,
                                  const std::string& name_suffix) const;

@@ -794,7 +794,34 @@ run = loaded.build()
 </CodeTab>
 </CodeTabs>
 
-Treat saved graph files as build artifacts unless your application deliberately versions them. They capture graph composition; they do not replace model contracts, input data, or runtime measurement.
+Saved graph files are definitions, not model snapshots. Keep the original model archive available
+at the recorded `source_path`. Relative paths are resolved from the loading process's working
+directory, not the saved graph's directory. The previous extraction directory is not needed.
+The saved `model_id` is informational.
+
+Loading rebuilds model nodes from the archive and saved model and route options. The loader
+checks the node count, the kind of each node in order and the connections between the model's
+nodes. It keeps saved endpoint names and connections.
+It ignores the saved copies of generated node options, labels and launch text. It does not
+verify that the archive is the original. If a different archive or Core release cannot reproduce
+the saved nodes, recreate the graph in code and save it again. A structured model error keeps
+its original diagnostic and recovery advice and identifies the saved graph and fragment.
+
+For a graph with a `Model` fragment, saving records the containing graph's nondefault
+`kernel_runner_a65_workers` setting, not a fragment's setting. The valid range is `1`–`64`;
+files that omit it use `2`. This setting is not saved for a graph without a model fragment.
+A graph file does not preserve every execution setting: use supported values, or keep the
+configuration in your application code when it cannot be saved.
+
+Files saved before 0.7.0 can omit the model options `num_classes`, `decode_type_option`,
+`semantic_segmentation` and `advanced_execution`, the route option `advanced_execution`, and the
+containing graph's execution settings, such as `kernel_runner_a65_workers`. Omitted settings load
+with their defaults, so if your graph sets any of them, recreate it in code once and save it
+again.
+
+Only model fragments are regenerated from an archive. Some standalone nodes, such as `Preproc`
+or `SimaBoxDecode`, require typed configuration that saving the graph may not preserve. In that
+case, recreating the standalone nodes in code may be necessary before the graph can build.
 
 ## Best practices
 
@@ -819,6 +846,23 @@ nodes::Output("out");     // acceptable for small tests, but unclear in applicat
 ```
 
 Three unnamed `Output()` nodes connected directly get the names `output`, `output_2`, and `output_3`. A `Graph("classes")` fragment containing only three unnamed outputs added with `add()` gives them the names `classes_0`, `classes_1`, and `classes_2`. With `connect()`, outputs can keep their default names inside a named fragment. Explicit names and user-named fragments take priority.
+
+A named fragment containing only `Input` nodes can provide fallback names for its open,
+unnamed inputs. Explicit input names still take priority. Saving records the resolved input
+names so the same names are available after loading.
+
+`Graph::inputs()` and `Graph::outputs()` can list open model ports for composition. If the
+route already adds an `Input` or `Output` node on one side, discovery does not also list a
+model port hint for that side. The opposite side can still have open ports. After building,
+use `Run::input_names()` and `Run::output_names()` for the actual runtime endpoints.
+
+For an open aggregate model output, `Model::RouteOptions::buffer_name` takes precedence.
+Otherwise the name comes from the model manifest's top-level `name` (`mpk.json` or
+`*_mpk.json`). If it is missing or empty, the default is the archive's basename without
+its archive suffix. The derived name keeps `Model::Options::name_suffix`, and normal endpoint
+name cleanup still applies. Set distinct model suffixes when instances need distinct default
+names. This does not rename an `Output` node, individually exposed model outputs, or a pulled
+tensor's `tensor.route.name`.
 
 ### Rules of thumb
 
