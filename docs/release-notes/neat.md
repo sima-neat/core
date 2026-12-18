@@ -55,7 +55,7 @@ Release notes for the SiMa.ai Neat Library.
 
 - A hardware decoder command that fails restarts the decoder and the run continues, with one `neatdecoder` warning per restart (`Decoder restarted: input dropped until the next random-access point`). The pictures up to the next keyframe are lost.
 
-- A 4:2:2 JPEG or MJPEG stream decodes to NV16 (`out_format` NV16 with `raw_output`) or, downsampled on the CPU, to the NV12 or I420 output. 4:2:2 is outside the decoder IP's specified 8-bit 4:2:0 JPEG, so it is not a hardware guarantee. Each output of such a stream holds one extra NV16 buffer (1,966,080 B at 720p) that the buffer counts do not include.
+- A 4:2:2 JPEG or MJPEG stream decodes natively to NV16 (`out_format` NV16 with `raw_output`), with no extra buffer. With `out_format` I420 the decoder library converts it on the CPU; that conversion holds one extra NV16 buffer per output (1,966,080 B at 720p) that the buffer counts do not include. NV12 is refused with `misconfig.media_format`: request NV16 or I420, and convert downstream yourself if you need NV12. 4:2:2 is outside the decoder IP's specified 8-bit 4:2:0 JPEG, so it is not a hardware guarantee.
 
 - A JPEG or MJPEG frame whose chroma format differs from the first frame of the channel is not decoded and fails the channel with a decoder error. A one-component (grayscale) frame that follows a 4:2:0 frame used to decode and now fails the channel at that frame; a grayscale first frame is refused as before. A chroma change within one stream is outside the decoder IP's specified 8-bit 4:2:0 JPEG, so it is not a hardware guarantee.
 
