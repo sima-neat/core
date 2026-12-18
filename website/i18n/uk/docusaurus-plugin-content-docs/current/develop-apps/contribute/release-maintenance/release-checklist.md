@@ -46,14 +46,11 @@ slug: /develop-apps/contribute/release-checklist
 
 ## Тестові групи за розкладом
 
-Ці групи не блокують випуск. Перевірки аварійних збоїв і коректності, стрес-тестування, санітайзери та
-фазинг-тестування запускаються щоночі. Тривалі тести стабільності й довгі тести запускаються щотижня.
+Ці групи не блокують випуск. Повторні запуски стрес-тестів і тестів аварійних збоїв та
+санітайзери запускаються щоночі. Довгі тести запускаються щотижня.
 
-- `.github/workflows/test-crash-correctness-nightly.yml`
 - `.github/workflows/test-stress-nightly.yml`
 - `.github/workflows/sanitizers.yml`
-- `.github/workflows/vulcan-fuzz-nightly.yml`
-- `.github/workflows/test-soak-weekly.yml`
 - `.github/workflows/long-tests-weekly.yml`
 
 ## Захист гілок і тегів у GitHub

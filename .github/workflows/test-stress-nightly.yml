@@ -5,24 +5,44 @@ on:
     - cron: "35 1 * * *"
   workflow_dispatch:
     inputs:
-      stress_iters:
-        description: "SIMA_STRESS_ITERS override"
-        required: false
-        default: "120"
-        type: string
       repeat_count:
-        description: "Repeat count for race-sensitive subset (until-fail)"
+        description: "Times each stress and crash-prone test runs (until-fail), 1 to 1000"
         required: false
         default: "20"
         type: string
 
-jobs:
-  stress-gate:
-    name: stress-gate
-    runs-on: [self-hosted, Linux, ARM64, modalix]
+permissions:
+  contents: read
 
+# One run at a time on any branch, so a manual run never takes a second DevKit during the nightly.
+# GitHub keeps one waiting run per group: a newer one cancels it. The scheduled run on the default
+# branch holds the group only while it dispatches; the develop run it starts waits for it to finish.
+concurrency:
+  group: stress-nightly
+
+jobs:
+  # A scheduled run always uses the default branch. The test names below must
+  # match develop's package, so start the run from develop's copy of this file.
+  dispatch-develop:
+    name: Dispatch repeat run on develop
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
     steps:
-      - name: Resolve latest develop package
+      - name: Dispatch on develop
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run test-stress-nightly.yml --repo "${GITHUB_REPOSITORY}" --ref develop
+
+  package:
+    name: Resolve latest develop package
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.package.outputs.tag }}
+    steps:
+      - name: Read latest develop tag and its platform policy
         id: package
         run: |
           TAG="$(curl -fsSL https://artifacts.neat.sima.ai/core/develop/latest.tag | tr -d '[:space:]')"
@@ -31,18 +51,51 @@ jobs:
             exit 1
           fi
           echo "Testing develop commit ${TAG}"
+          # The DevKit must match the platform this package was built for, not the branch head.
+          curl -fsSL -o scheduler-sdk-policy.json \
+            "https://artifacts.neat.sima.ai/core/develop/${TAG}/scheduler-sdk-policy.json"
+          cat scheduler-sdk-policy.json
           echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
 
+      - name: Upload platform policy
+        uses: actions/upload-artifact@v4
+        with:
+          name: develop-package-policy
+          path: scheduler-sdk-policy.json
+          if-no-files-found: error
+          overwrite: true
+
+  resolve-runner:
+    name: Resolve DevKit runner
+    if: github.event_name != 'schedule'
+    needs: package
+    uses: sima-neat/.github/.github/workflows/vulcan-resolve-modalix-runner.yml@main
+    with:
+      manifest_artifact: develop-package-policy
+      manifest_path: scheduler-sdk-policy.json
+      allow-version-fallback: false
+      runner-labels: '["self-hosted", "Linux", "ARM64", "modalix"]'
+    secrets:
+      app_id: ${{ secrets.NEAT_RELEASES_APP_ID }}
+      app_private_key: ${{ secrets.NEAT_RELEASES_APP_PRIVATE_KEY }}
+
+  stress-gate:
+    name: stress-gate
+    if: github.event_name != 'schedule'
+    needs:
+      - package
+      - resolve-runner
+    runs-on:
+      group: ${{ needs.resolve-runner.outputs.modalix_runner_group }}
+      labels: ${{ fromJSON(needs.resolve-runner.outputs.runner_labels) }}
+    timeout-minutes: 90
+    env:
+      SIMA_CLI_CHECK_FOR_UPDATE: "0"
+
+    steps:
+      # Tests and fixtures come from the installed package; the CI tools come from this revision.
       - name: Checkout
         uses: actions/checkout@v5
-        with:
-          ref: develop
-          fetch-depth: 0
-
-      - name: Check out the packaged develop commit
-        env:
-          TAG: ${{ steps.package.outputs.tag }}
-        run: git checkout --detach "${TAG}"
 
       - name: Clean workspace
         run: |
@@ -53,7 +106,7 @@ jobs:
 
       - name: Install runtime from latest develop metadata-all
         env:
-          TAG: ${{ steps.package.outputs.tag }}
+          TAG: ${{ needs.package.outputs.tag }}
         run: |
           if ! command -v sima-cli >/dev/null 2>&1; then
             echo "sima-cli not found on runner." >&2
@@ -61,7 +114,7 @@ jobs:
           fi
           METADATA_URL="https://artifacts.neat.sima.ai/core/develop/${TAG}/metadata-all.json"
           echo "Installing from ${METADATA_URL}"
-          SIMA_CLI_CHECK_FOR_UPDATE=0 sima-cli install -m "${METADATA_URL}"
+          sima-cli install -m "${METADATA_URL}"
 
       - name: Locate installed tests
         run: |
@@ -100,36 +153,42 @@ jobs:
             exit 1
           fi
 
+      - name: Prepare ResNet-50 package
+        timeout-minutes: 15
+        run: bash scripts/ci/prepare_resnet50_fixture.sh
+
       - name: Run Modalix preflight
         run: |
           TEST_DIR="$(cat _work/test_dir.txt)"
           ctest --test-dir "${TEST_DIR}" -R "^unit_modalix_contract_preflight_test$" --output-on-failure --no-tests=error
 
-      - name: Run stress suite
+      - name: Check single-pass test registrations
         run: |
+          # Push CI selects these tests by label and does not check all of their registrations by name.
           TEST_DIR="$(cat _work/test_dir.txt)"
-          STRESS_ITERS="${{ github.event.inputs.stress_iters || '120' }}"
-          if [[ ! "${STRESS_ITERS}" =~ ^[0-9]+$ ]] || [[ "${STRESS_ITERS}" -lt 1 ]]; then
-            echo "Invalid stress_iters: ${STRESS_ITERS}" >&2
-            exit 1
-          fi
-          export SIMA_STRESS_ITERS="${STRESS_ITERS}"
-          STRESS_REGEX='^(stress_graph_strict_sync_join_race_test|stress_pipeline_build_repeated_test|stress_model_lifecycle_test|stress_graph_lifecycle_test|stress_graph_validate_rtsp_churn_test|stress_run_async_pressure_test|stress_run_try_push_holder_race_test|stress_graph_execution_test|stress_udp_metadata_burst_test)$'
-          python3 tools/ci/verify_ctest_exact_selection.py --test-dir "${TEST_DIR}" --regex "${STRESS_REGEX}"
-          ctest --test-dir "${TEST_DIR}" --output-on-failure -R "${STRESS_REGEX}"
+          SINGLE_PASS_REGEX='^(unit_builder_test|unit_caps_bridge_test|unit_graph_compiler_topology_test|unit_graph_compiler_spec_validation_test|unit_graph_join_bundle_test|unit_graph_join_encoded_with_meta_test|unit_graph_stamp_frame_id_test|unit_graph_strict_sync_store_test|unit_contracts_test|unit_detection_types_bbox_test|unit_gst_data_adapter_edge_test|unit_nodes_test|unit_node_metadata_sender_test|unit_video_sender_test|unit_outputspec_test|unit_pipeline_internal_build_test|unit_graph_naming_transform_test|unit_model_metadata_test|unit_model_stage_fragments_test|unit_graph_io_contract_test|unit_simaai_guard_test|unit_stage_metadata_query_test|unit_tensor_conversion_policy_test|unit_tensor_image_mapping_test|output_appsink_policy_test|hybrid_graph_fanout_test|stress_pipeline_build_repeated_test|stress_model_lifecycle_test|stress_graph_lifecycle_test|stress_run_async_pressure_test|stress_graph_execution_test)$'
+          python3 tools/ci/verify_ctest_exact_selection.py --test-dir "${TEST_DIR}" --regex "${SINGLE_PASS_REGEX}"
 
-      - name: Repeat race-sensitive stress subset until fail
+      - name: Repeat stress and crash-prone tests until fail
+        env:
+          REPEAT_COUNT: ${{ github.event.inputs.repeat_count || '20' }}
         run: |
           TEST_DIR="$(cat _work/test_dir.txt)"
-          REPEAT_COUNT="${{ github.event.inputs.repeat_count || '20' }}"
-          if [[ ! "${REPEAT_COUNT}" =~ ^[0-9]+$ ]] || [[ "${REPEAT_COUNT}" -lt 1 ]]; then
-            echo "Invalid repeat_count: ${REPEAT_COUNT}" >&2
+          JUNIT="${GITHUB_WORKSPACE}/_work/repeat.xml"
+          # CTest narrows the count to int: a larger value can wrap to a single run that passes.
+          if [[ ! "${REPEAT_COUNT}" =~ ^[1-9][0-9]{0,3}$ ]] || (( REPEAT_COUNT > 1000 )); then
+            echo "repeat_count: '${REPEAT_COUNT}' is not a whole number from 1 to 1000; pass a count in that range." >&2
             exit 1
           fi
-          if [[ "${REPEAT_COUNT}" -le 1 ]]; then
-            echo "repeat_count=${REPEAT_COUNT}; skipping until-fail loop."
-            exit 0
-          fi
-          REPEAT_REGEX='^(stress_graph_strict_sync_join_race_test|stress_graph_validate_rtsp_churn_test|stress_run_try_push_holder_race_test|stress_udp_metadata_burst_test)$'
+          TEST_IMAGE="$(dirname "$(dirname "$(dirname "${TEST_DIR}")")")/share/sima-neat/test-assets/test.jpg"
+          for fixture in "${SIMA_RESNET50_TAR:-}" "${TEST_IMAGE}"; do
+            if [[ ! -f "${fixture}" || ! -s "${fixture}" ]]; then
+              echo "Repeat fixtures: '${fixture}' is missing or empty; prepare the ResNet-50 package and install the extras package first." >&2
+              exit 1
+            fi
+          done
+          REPEAT_REGEX='^(stress_graph_strict_sync_join_race_test|stress_graph_validate_rtsp_churn_test|stress_run_try_push_holder_race_test|stress_udp_metadata_burst_test|async_stream_test|hybrid_graph_basic_test|graph_deterministic_routing_regression_test|caps_negotiation_matrix_regression_test|gst_data_adapter_runtime_regression_test|pull_timeout_regression_test|unit_run_api_matrix_test|unit_model_infer_output_name_test|unit_model_input_spec_contract_test|unit_model_output_spec_contract_test|graph_naming_pipeline_integration_test|graph_rtsp_lifecycle_regression_test|graph_validate_report_regression_test|stage_routing_regression_test)$'
           python3 tools/ci/verify_ctest_exact_selection.py --test-dir "${TEST_DIR}" --regex "${REPEAT_REGEX}"
-          ctest --test-dir "${TEST_DIR}" --output-on-failure --repeat "until-fail:${REPEAT_COUNT}" -R "${REPEAT_REGEX}"
+          ctest --test-dir "${TEST_DIR}" --output-on-failure --repeat "until-fail:${REPEAT_COUNT}" -R "${REPEAT_REGEX}" --output-junit "${JUNIT}"
+          # CTest exits 0 when a test skips; the results must show that every ID passed.
+          python3 tools/ci/verify_ctest_exact_selection.py --test-dir "${TEST_DIR}" --regex "${REPEAT_REGEX}" --junit "${JUNIT}"

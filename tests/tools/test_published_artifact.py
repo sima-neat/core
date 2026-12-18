@@ -494,6 +494,11 @@ def test_core_cli_cannot_replace_selected_metadata_before_owner_execution(core_p
     assert len(core_publication[-1]) == 2
 
 
+def test_core_restore_checks_full_source_commit(core_publication):
+    acquire_core(core_publication, require_source_commit=True)
+    assert core_publication[-1][-1][-2:] == ['--expected-commit', 'a' * 40]
+
+
 def test_core_expected_inventory_is_generated_by_full_verifier_after_authentication(core_publication):
     output = core_publication[0] / 'expected.json'
     acquire_core(core_publication, package_profile='core-codecs-llima', write_package_inventory=output)

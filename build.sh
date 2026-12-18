@@ -33,12 +33,10 @@ INSTALL_AFTER_BUILD=OFF
 SKIP_DIST=OFF
 BUILD_PYTHON=OFF
 BUILD_FUZZ=OFF
-ALLOW_FUZZ_IN_NEAT_SDK="${SIMANEAT_ALLOW_FUZZ_IN_NEAT_SDK:-OFF}"
 BUILD_SANITIZER_MODE=""
 SIMA_ENABLE_ASAN=OFF
 SIMA_ENABLE_UBSAN=OFF
 SIMA_ENABLE_TSAN=OFF
-SIMANEAT_SANITIZER_GATE_ONLY_EXTRAS=OFF
 INSTALL_NEAT_LLIMA=OFF
 SKIP_NEAT_LLIMA=OFF
 STRICT_WARNINGS="${SIMANEAT_STRICT_WARNINGS:-OFF}"
@@ -473,7 +471,6 @@ parse_args() {
         SIMA_ENABLE_ASAN=ON
         SIMA_ENABLE_UBSAN=ON
         SIMA_ENABLE_TSAN=OFF
-        BUILD_TUTORIALS=OFF
         shift
         ;;
       --tsan)
@@ -485,7 +482,6 @@ parse_args() {
         SIMA_ENABLE_ASAN=OFF
         SIMA_ENABLE_UBSAN=OFF
         SIMA_ENABLE_TSAN=ON
-        BUILD_TUTORIALS=OFF
         shift
         ;;
       --scheduler)
@@ -564,17 +560,6 @@ validate_build_mode_combinations() {
     echo "ERROR: --fuzz cannot be combined with sanitizer modes (--asan-ubsan/--tsan)." >&2
     exit 1
   fi
-}
-
-apply_sanitizer_build_profile() {
-  if [[ -z "${BUILD_SANITIZER_MODE}" ]]; then
-    return 0
-  fi
-
-  # Sanitizer lanes are test-focused; skip tutorials to keep payloads small.
-  BUILD_TUTORIALS=OFF
-  # Keep sanitizer extras payloads small by shipping only gate test binaries.
-  SIMANEAT_SANITIZER_GATE_ONLY_EXTRAS=ON
 }
 
 detect_elxr_sdk() {
@@ -1636,10 +1621,9 @@ configure_fuzz_toolchain_if_needed() {
     return 0
   fi
 
-  if [[ "${ELXR_SDK}" == "ON" && "${ALLOW_FUZZ_IN_NEAT_SDK}" != "ON" ]]; then
-    echo "ERROR: --fuzz is not supported in local NEAT SDK environments by default." >&2
+  if [[ "${ELXR_SDK}" == "ON" ]]; then
+    echo "ERROR: --fuzz is not supported in NEAT SDK environments, which have no Clang/libFuzzer." >&2
     echo "Run fuzz builds on Modalix ARM64 runners/devkits where libFuzzer targets execute natively." >&2
-    echo "Set SIMANEAT_ALLOW_FUZZ_IN_NEAT_SDK=ON only for the Vulcan CI container fuzz lane." >&2
     exit 1
   fi
 
@@ -1688,7 +1672,6 @@ print_build_config() {
   echo "Build all      : ${BUILD_ALL}"
   echo "Build fuzz     : ${BUILD_FUZZ}"
   echo "Sanitizer mode : ${BUILD_SANITIZER_MODE:-none}"
-  echo "Gate-only extras: ${SIMANEAT_SANITIZER_GATE_ONLY_EXTRAS}"
   echo "Native backends: local Kernels → Runner"
   echo "Skip dist      : ${SKIP_DIST}"
   echo "Install after  : ${INSTALL_AFTER_BUILD}"
@@ -1734,7 +1717,6 @@ configure_cmake() {
     -DSIMA_ENABLE_ASAN="${SIMA_ENABLE_ASAN}"
     -DSIMA_ENABLE_UBSAN="${SIMA_ENABLE_UBSAN}"
     -DSIMA_ENABLE_TSAN="${SIMA_ENABLE_TSAN}"
-    -DSIMANEAT_SANITIZER_GATE_ONLY_EXTRAS="${SIMANEAT_SANITIZER_GATE_ONLY_EXTRAS}"
     -DFUZZING="${BUILD_FUZZ}"
   )
 
@@ -2999,7 +2981,6 @@ main() {
   maybe_reexec_from_shadow "$@"
   select_and_normalize_local_artifact_paths
   validate_build_mode_combinations
-  apply_sanitizer_build_profile
   detect_elxr_sdk
   # SDK builds install LLiMa into the sysroot by default; --no-llima opts out.
   if [[ "${ELXR_SDK}" == "ON" && "${DOCS_ONLY}" != "ON" &&

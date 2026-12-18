@@ -20,7 +20,7 @@ METADATA = ('metadata.json', 'metadata-minimal.json', 'metadata-all.json',
 
 
 def acquire_core(cli, branch, commit, environment, output, core, *,
-                 package_profile=None, write_package_inventory=None):
+                 package_profile=None, write_package_inventory=None, require_source_commit=False):
     if bool(package_profile) != bool(write_package_inventory):
         raise ValueError('Package inventory output requires an explicit package profile')
     environment = {'prod': 'production', 'prd': 'production', 'stg': 'staging'}.get(
@@ -77,6 +77,8 @@ def acquire_core(cli, branch, commit, environment, output, core, *,
     # and authenticated provider receipts remain mandatory and unchanged.
     command = ['bash', str(Path(core) / 'scripts/ci/verify_core_dist.sh'),
                '--dist', str(output), '--expected-manifest', str(Path(core) / 'deps/manifest.json')]
+    if require_source_commit:
+        command.extend(['--expected-commit', commit])
     if write_package_inventory:
         command.extend(['--package-profile', package_profile,
                         '--write-package-inventory', str(write_package_inventory)])
@@ -93,12 +95,15 @@ def main():
     parser.add_argument('--commit', required=True)
     parser.add_argument('--environment', required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--require-source-commit', action='store_true',
+                        help='Check the packaged source receipt against the full requested commit')
     parser.add_argument('--package-profile')
     parser.add_argument('--write-package-inventory', type=Path,
                         help='Write expected installed-package data during artifact verification')
     args = parser.parse_args()
     print(json.dumps(acquire_core(args.cli, args.branch, args.commit, args.environment,
                                  args.output, Path(__file__).resolve().parents[2],
+                                 require_source_commit=args.require_source_commit,
                                  package_profile=args.package_profile,
                                  write_package_inventory=args.write_package_inventory)))
 

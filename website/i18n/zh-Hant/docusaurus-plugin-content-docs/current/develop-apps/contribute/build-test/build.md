@@ -128,7 +128,7 @@ Python wheel 會封裝主要 CMake 建構產生的 `_pyneat_core` 擴充功能�
 | `FUZZING` | `OFF` | `--fuzz` | 建置模糊測試框架與語料庫執行器。 |
 | `SIMA_WITH_OPENCV` | `ON` | 不設定 | 啟用 OpenCV 便利 API。 |
 
-`build.sh` 會傳遞表中除 `SIMA_WITH_OPENCV` 以外的所有選項。沒有這些旗標時會傳遞 `OFF`，因此 `./build.sh` 不會建置測試、教學或 Python 繫結；而直接執行 `cmake` 設定時會建置測試與教學，但不會建置 Python 繫結。Sanitizer 旗標也會關閉教學。
+`build.sh` 會傳遞表中除 `SIMA_WITH_OPENCV` 以外的所有選項。沒有這些旗標時會傳遞 `OFF`，因此 `./build.sh` 不會建置測試、教學或 Python 繫結；而直接執行 `cmake` 設定時會建置測試與教學，但不會建置 Python 繫結。
 
 沒有 CMake 工具鏈檔案。在 Palette SDK 中為 Modalix 交叉編譯時，`build.sh` 會讓 CMake 使用 SDK 的 sysroot；這類建置請使用 `build.sh`。
 

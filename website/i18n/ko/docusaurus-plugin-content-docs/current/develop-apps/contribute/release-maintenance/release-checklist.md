@@ -44,14 +44,11 @@ slug: /develop-apps/contribute/release-checklist
 
 ## 예약 실행 테스트 레인
 
-이 레인은 릴리스를 차단하지 않습니다. 충돌/정확성, 스트레스, 정적 분석, 퍼즈 테스트는 매일 밤 실행됩니다.
-소크 안정성 테스트와 장시간 테스트는 매주 실행됩니다.
+이 레인은 릴리스를 차단하지 않습니다. 스트레스 및 충돌 테스트 반복 실행과 새니타이저는 매일 밤 실행됩니다.
+장시간 테스트는 매주 실행됩니다.
 
-- `.github/workflows/test-crash-correctness-nightly.yml`
 - `.github/workflows/test-stress-nightly.yml`
 - `.github/workflows/sanitizers.yml`
-- `.github/workflows/vulcan-fuzz-nightly.yml`
-- `.github/workflows/test-soak-weekly.yml`
 - `.github/workflows/long-tests-weekly.yml`
 
 ## GitHub 브랜치 및 태그 보호

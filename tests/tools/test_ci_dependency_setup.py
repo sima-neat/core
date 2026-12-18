@@ -21,7 +21,7 @@ def test_native_tooling_prerequisites_precede_compilation():
     assert 'build-essential file nlohmann-json3-dev python3-venv' in WORKFLOW
 
 
-@pytest.mark.parametrize('mode', ['standard', 'fuzz'])
+@pytest.mark.parametrize('mode', ['standard', 'asan-ubsan', 'tsan', 'fuzz'])
 @pytest.mark.parametrize(('image_matches', 'configure_status', 'build_status'), [
     (True, 0, 0), (True, 23, 0), (True, 0, 37), (False, 0, 0),
 ])
@@ -78,7 +78,13 @@ else:
                             env={'PATH': f'{tmp_path}:/usr/bin:/bin', 'HOME': str(tmp_path),
                                  'COMMANDS': str(commands), 'IMAGE_MATCHES': str(int(image_matches)),
                                  'CONFIGURE_STATUS': str(configure_status),
-                                 'SDK_PACKAGE_HELPER': str(helper), 'BUILD_STATUS': str(build_status)})
+                                 'SDK_PACKAGE_HELPER': str(helper), 'BUILD_STATUS': str(build_status),
+                                 'SCCACHE_IDLE_TIMEOUT': '120'})
+    if mode == 'fuzz':
+        assert result.returncode == 1
+        assert "build_mode: unknown mode 'fuzz'; use standard, asan-ubsan or tsan." in result.stderr
+        assert not commands.exists()
+        return
     calls = [json.loads(line) for line in commands.read_text().splitlines()]
     configuration = [i for i, args in enumerate(calls) if args == ['shared-helper', 'selected-sdk', 'configure']]
     build = [i for i, args in enumerate(calls) if args[-3:-1] == ['bash', '-lc']]
@@ -89,6 +95,13 @@ else:
         assert not build
     else:
         assert len(build) == 1 and configuration[0] < build[0]
+        sanitizer = '' if mode == 'standard' else f' --{mode}'
+        assert f'CORE_BUILD_ARGS=--all --clean --no-doc --update-sysroot{sanitizer}' in calls[build[0]]
+        assert f'CORE_BUILD_MODE={mode}' in calls[build[0]]
+        # Only sanitizer builds keep the compiler cache server through one very long compilation;
+        # a value already set on the runner must not reach a standard build.
+        idle = [arg for arg in calls[build[0]] if arg.startswith('SCCACHE_IDLE_TIMEOUT')]
+        assert idle == ([] if mode == 'standard' else ['SCCACHE_IDLE_TIMEOUT=0'])
     if configure_status and image_matches:
         assert 'fixture package configuration failed' in result.stderr
 

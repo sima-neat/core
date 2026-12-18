@@ -10,7 +10,7 @@ on:
   workflow_call:
     inputs:
       build_mode:
-        description: "Build mode: standard or fuzz"
+        description: "Build mode: standard, asan-ubsan or tsan"
         required: false
         default: "standard"
         type: string
@@ -46,14 +46,6 @@ on:
         required: false
         default: ""
         type: string
-      build_mode:
-        description: "Build mode: standard or fuzz"
-        required: false
-        default: "standard"
-        type: choice
-        options:
-          - standard
-          - fuzz
       run_long_tests:
         description: "Run weekly-only long tests on the Modalix runner"
         required: false
@@ -388,14 +380,15 @@ jobs:
 
   resolve-test-runner:
     name: Resolve Test Runner
-    if: ${{ (inputs.build_mode || 'standard') == 'standard' && needs.detect-changes.outputs.docs_only != 'true' }}
+    if: ${{ needs.detect-changes.outputs.docs_only != 'true' }}
     needs:
       - detect-changes
       - resolve-vulcan-config
       - build
     uses: sima-neat/.github/.github/workflows/vulcan-resolve-modalix-runner.yml@main
     with:
-      manifest_artifact: neat-core-dist
+      # Each build mode is a separate call in one run: read this mode's own artifact.
+      manifest_artifact: ${{ (inputs.build_mode || 'standard') == 'standard' && 'neat-core-dist' || format('neat-core-dist-{0}', inputs.build_mode) }}
       manifest_path: scheduler-sdk-policy.json
       legacy_runner_group: modalix-devkit
       versioned_runner_group_prefix: modalix-devkit-
@@ -422,7 +415,7 @@ jobs:
       fetch_depth: 0
       checkout_submodules: recursive
       ensure_sdk_container: false
-      artifact_name: neat-core-dist
+      artifact_name: ${{ (inputs.build_mode || 'standard') == 'standard' && 'neat-core-dist' || format('neat-core-dist-{0}', inputs.build_mode) }}
       artifact_path: dist/*
       artifact_retention_days: 3
       use_github_environment: false
@@ -460,13 +453,19 @@ jobs:
         neat_vulcan_env="${{ needs.resolve-vulcan-config.outputs.vulcan_env }}"
         echo "Resolved build mode: ${core_build_mode}"
 
-        if [[ "${core_build_mode}" == "fuzz" ]]; then
-          CORE_BUILD_ARGS="--fuzz --clean --no-doc --update-sysroot"
-          ALLOW_FUZZ_IN_NEAT_SDK=ON
-        else
-          CORE_BUILD_ARGS="--all --clean --no-doc --update-sysroot"
-          ALLOW_FUZZ_IN_NEAT_SDK=OFF
-        fi
+        sanitizer_env=()
+        case "${core_build_mode}" in
+          standard) CORE_BUILD_ARGS="--all --clean --no-doc --update-sysroot" ;;
+          asan-ubsan | tsan)
+            CORE_BUILD_ARGS="--all --clean --no-doc --update-sysroot --${core_build_mode}"
+            # An instrumented PyNeat module compiles for longer than sccache's 600 s idle shutdown.
+            sanitizer_env=(-e SCCACHE_IDLE_TIMEOUT=0)
+            ;;
+          *)
+            echo "build_mode: unknown mode '${core_build_mode}'; use standard, asan-ubsan or tsan." >&2
+            exit 1
+            ;;
+        esac
 
         sdk_containers=()
         while IFS= read -r id; do
@@ -493,6 +492,7 @@ jobs:
           -e SCCACHE_REGION \
           -e SCCACHE_S3_KEY_PREFIX \
           -e SCCACHE_S3_RW_MODE \
+          "${sanitizer_env[@]}" \
           -e AWS_ACCESS_KEY_ID \
           -e AWS_SECRET_ACCESS_KEY \
           -e AWS_SESSION_TOKEN \
@@ -506,7 +506,7 @@ jobs:
           -e NEAT_PACKAGE_DESCRIPTION="SiMa.ai Palette Neat" \
           -e NEAT_VULCAN_ENV="${neat_vulcan_env}" \
           -e SIMANEAT_HOST_PYTHON=/usr/bin/python3 \
-          -e SIMANEAT_ALLOW_FUZZ_IN_NEAT_SDK="${ALLOW_FUZZ_IN_NEAT_SDK}" \
+          -e CORE_BUILD_MODE="${core_build_mode}" \
           -e CORE_BUILD_ARGS="${CORE_BUILD_ARGS}" \
           "${sdk_container}" \
           bash -lc '
@@ -522,7 +522,8 @@ jobs:
             # disposable SDK sysroot, and updates it to the version the Scheduler set pins.
             source /opt/bin/simaai-init-build-env modalix >/dev/null
             ./build.sh ${CORE_BUILD_ARGS}
-            if [[ "${CORE_BUILD_ARGS}" == *"--all"* ]]; then
+            # Sanitizer packages exist only for the sanitizer gate; the product checks use standard.
+            if [[ "${CORE_BUILD_MODE}" == standard ]]; then
               (
                 cd dist
                 # The reusable SDK build image can trail the target platform. This
@@ -543,7 +544,7 @@ jobs:
 
   publish-vulcan-artifacts:
     name: Publish to Vulcan
-    if: ${{ always() && !inputs.validation_only && needs.build.result == 'success' && needs.build-tooling-tests.result == 'success' && ((inputs.build_mode || 'standard') == 'fuzz' || needs.code-hygiene.result == 'success') }}
+    if: ${{ always() && !inputs.validation_only && needs.build.result == 'success' && needs.build-tooling-tests.result == 'success' && ((inputs.build_mode || 'standard') == 'asan-ubsan' || (inputs.build_mode || 'standard') == 'tsan' || needs.code-hygiene.result == 'success') }}
     needs:
       - build-tooling-tests
       - resolve-vulcan-config
@@ -557,10 +558,11 @@ jobs:
       role_to_assume: ${{ needs.resolve-vulcan-config.outputs.artifact_publisher_role_arn }}
       sse_kms_key_id: ${{ needs.resolve-vulcan-config.outputs.artifact_kms_key_id }}
       cloudfront_distribution_id: ${{ needs.resolve-vulcan-config.outputs.artifact_cloudfront_distribution_id }}
-      artifact_folder: ${{ (inputs.build_mode || 'standard') == 'fuzz' && 'core-fuzz' || '.' }}
-      artifact_pattern: neat-core-dist
+      # A sanitizer package shares the standard package's version: publish it in its own folder.
+      artifact_folder: ${{ (inputs.build_mode || 'standard') == 'standard' && '.' || format('core-{0}', inputs.build_mode) }}
+      artifact_pattern: ${{ (inputs.build_mode || 'standard') == 'standard' && 'neat-core-dist' || format('neat-core-dist-{0}', inputs.build_mode) }}
       artifact_glob: "*"
-      min_artifact_count: ${{ (inputs.build_mode || 'standard') == 'fuzz' && 10 || 11 }}
+      min_artifact_count: 11
       publish_manifest: false
       # Runner resolution and job retries still consume this artifact.
       cleanup_github_artifacts: false
@@ -1867,6 +1869,178 @@ jobs:
           path: _work/all-shards
       - name: Verify complete lane and E2E coverage
         run: python3 tools/ci/plan_devkit_shards.py --verify-results _work/all-shards
+
+  # Sanitizer builds: install this run's publication on a DevKit of its platform and run the gate.
+  test-sanitizer:
+    name: Sanitizer gate
+    if: ${{ !cancelled() && (inputs.build_mode == 'asan-ubsan' || inputs.build_mode == 'tsan') && needs.publish-vulcan-artifacts.result == 'success' && needs.resolve-test-runner.result == 'success' }}
+    needs:
+      - resolve-vulcan-config
+      - resolve-test-runner
+      - publish-vulcan-artifacts
+    runs-on:
+      group: ${{ needs.resolve-test-runner.outputs.modalix_runner_group }}
+      labels: ${{ fromJSON(needs.resolve-test-runner.outputs.runner_labels) }}
+    timeout-minutes: 150
+    env:
+      BUILD_MODE: ${{ inputs.build_mode }}
+      SIMA_CLI_CHECK_FOR_UPDATE: "0"
+      VULCAN_ENV: ${{ needs.resolve-vulcan-config.outputs.vulcan_env }}
+
+    steps:
+      - name: Verify selected DevKit firmware
+        env:
+          EXPECTED_ELXR_VERSION: ${{ needs.resolve-test-runner.outputs.devkit_firmware }}
+          VERSION_FALLBACK: ${{ needs.resolve-test-runner.outputs.version_fallback }}
+        shell: bash
+        run: |
+          python3 - <<'PYFIRMWARE'
+          import os
+          import re
+          from pathlib import Path
+
+          actual_versions = set()
+          for path in (Path('/etc/build'), Path('/etc/buildinfo')):
+              if path.is_file():
+                  actual_versions.update(re.findall(
+                      r'^SIMA_BUILD_VERSION\s*=\s*([\w.\-+]+)\s*$',
+                      path.read_text(), re.MULTILINE))
+          expected = os.environ['EXPECTED_ELXR_VERSION']
+          print(f"Runner: {os.environ['RUNNER_NAME']}; requested firmware: {expected}; actual firmware: {sorted(actual_versions)}")
+          if (not expected or os.environ['VERSION_FALLBACK'] != 'false'
+                  or actual_versions != {expected}):
+              raise SystemExit('Cannot verify exact DevKit firmware; refusing to run')
+          PYFIRMWARE
+
+      # Tests and fixtures come from the installed package; the gate script comes from this revision.
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          clean: true
+
+      - name: Clean test workspace
+        run: |
+          rm -rf _work
+          mkdir -p _work
+          rm -f ./*-Linux-core.deb ./*-Linux-dev.deb ./*extras.tar.gz ./*.whl ./neat-*.deb ./sima-lmm-*.deb ./metadata*.json ./install_neat_framework.sh ./install_sentinel.sh ./neat-install-manifest.txt || true
+          find . -maxdepth 1 -type d -name 'sima-neat-*-Linux-extras' -exec rm -rf {} +
+
+      - name: Pre-install devkit storage cleanup
+        env:
+          DEVKIT_PASSWORD: ${{ secrets.DEVKIT_PASSWORD }}
+        run: |
+          ./scripts/cleanup_devkit_storage.sh
+
+      # Cache the exact standard publication before touching installed packages.
+      # Do not resolve or download Core again during restoration.
+      - name: Stage standard Core for restoration
+        id: stage
+        timeout-minutes: 15
+        run: |
+          python3 tools/ci/acquire_core_qualification.py \
+            --branch "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}" \
+            --commit "${GITHUB_SHA}" --environment "${VULCAN_ENV}" \
+            --output _work/standard --require-source-commit \
+            --package-profile core-codecs-llima \
+            --write-package-inventory _work/standard.json
+
+      - name: Download this run's sanitizer package
+        uses: actions/download-artifact@v4
+        with:
+          name: neat-core-dist-${{ inputs.build_mode }}
+          path: _work/producer
+
+      - name: Install this run's sanitizer publication
+        id: instrument
+        timeout-minutes: 20
+        env:
+          DEVKIT_PASSWORD: ${{ secrets.DEVKIT_PASSWORD }}
+        run: |
+          if ! command -v sima-cli >/dev/null 2>&1; then
+            echo "sima-cli not found on test runner." >&2
+            exit 1
+          fi
+          trap 'rm -rf _work/producer' EXIT
+          REF_NAME="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+          # The standard install's selector, with the mode's publication folder as package path.
+          PACKAGE_SPEC="core/core-${BUILD_MODE}@${REF_NAME}:${GITHUB_SHA::12}"
+          RESOLVED="$(sima-cli install --neat --env "${VULCAN_ENV}" "${PACKAGE_SPEC}" -t all --json)"
+          METADATA_URL="$(python3 -c 'import json, sys; text = sys.argv[1]; print(json.loads(text[text.index("{"):])["metadata_url"])' "${RESOLVED}")"
+          echo "Installing ${PACKAGE_SPEC} from ${METADATA_URL}"
+          curl -fsSL "${METADATA_URL}" -o _work/published-metadata-all.json
+          # Standard and sanitizer packages of one commit share a version: only this run's metadata proves the folder.
+          if ! cmp -s _work/published-metadata-all.json _work/producer/metadata-all.json; then
+            echo "${METADATA_URL} is not this run's ${BUILD_MODE} package; check that publication replaced the folder." >&2
+            exit 1
+          fi
+          # The shared build uploads one whole artifact; drop it before installing a second copy.
+          rm -rf _work/producer
+          # A failed first attempt may already have replaced the shared library.
+          echo "restore=true" >> "${GITHUB_OUTPUT}"
+          bash scripts/ci/retry_artifact_install.sh \
+            sima-cli install --neat --env "${VULCAN_ENV}" "${PACKAGE_SPEC}" -t all
+
+      - name: Locate installed tests and check instrumentation
+        run: |
+          mapfile -t CTEST_FILES < <(find "${GITHUB_WORKSPACE}" -type f -path '*/lib/sima-neat/tests/CTestTestfile.cmake' -printf '%T@ %p\n' 2>/dev/null | sort -nr | awk '{print $2}')
+          if [[ "${#CTEST_FILES[@]}" -eq 0 ]]; then
+            echo "Unable to locate installed extras tests under GITHUB_WORKSPACE after sima-cli install." >&2
+            exit 1
+          fi
+          TEST_DIR="$(dirname "${CTEST_FILES[0]}")"
+          echo "Using test directory: ${TEST_DIR}"
+          printf '%s\n' "${TEST_DIR}" > _work/test_dir.txt
+          # unit_builder_test uses Core headers only and does not link the library; ask a test that does.
+          PROBE="${TEST_DIR}/graph_validate_report_regression_test"
+          RESOLVED="$({ ldd "${PROBE}" 2>&1 || true; } | awk '$1 ~ /^libsima_neat\.so/')"
+          LIBRARY="$(awk '{print $3}' <<<"${RESOLVED}")"
+          if [[ ! -f "${LIBRARY}" ]]; then
+            echo "ldd ${PROBE} gives no installed libsima_neat.so (${RESOLVED:-no libsima_neat line}); check the installation above." >&2
+            exit 1
+          fi
+          echo "Installed library: ${RESOLVED}"
+          case "${BUILD_MODE}" in
+            asan-ubsan) present=(__asan_init __ubsan_handle_) absent=(__tsan_init) ;;
+            tsan) present=(__tsan_init) absent=(__asan_init __ubsan_handle_) ;;
+          esac
+          for file in "${LIBRARY}" "${TEST_DIR}/unit_builder_test" "${PROBE}"; do
+            # Sanitizer entry points the file imports or defines (dynamic symbols, not any byte string).
+            symbols="$(readelf --dyn-syms -W "${file}" | awk '{print $8}')"
+            for symbol in "${present[@]}"; do
+              grep -q "^${symbol}" <<<"${symbols}" || { echo "${file}: no ${symbol}; this is not a ${BUILD_MODE} build." >&2; exit 1; }
+            done
+            for symbol in "${absent[@]}"; do
+              ! grep -q "^${symbol}" <<<"${symbols}" || { echo "${file}: carries ${symbol}; this is not a ${BUILD_MODE} build." >&2; exit 1; }
+            done
+            echo "${file}: ${BUILD_MODE} instrumentation present"
+          done
+
+      # No TSan test reads a model, so a Model Browser outage cannot stop the TSan gate.
+      - name: Prepare ResNet-50 package
+        if: ${{ inputs.build_mode == 'asan-ubsan' }}
+        timeout-minutes: 15
+        run: bash scripts/ci/prepare_resnet50_fixture.sh
+
+      - name: Run sanitizer gate
+        timeout-minutes: 60
+        run: bash scripts/ci/run_sanitizer_gate.sh --mode "${BUILD_MODE}" --test-dir "$(cat _work/test_dir.txt)"
+
+      - name: Restore standard Core
+        if: ${{ always() && steps.instrument.outputs.restore == 'true' }}
+        timeout-minutes: 20
+        env:
+          DEVKIT_PASSWORD: ${{ secrets.DEVKIT_PASSWORD }}
+        run: |
+          (
+            cd _work/standard || exit 1
+            bash ../../scripts/ci/retry_artifact_install.sh bash ./install_neat_framework.sh --local
+          ) || { echo "::error::Standard Core restoration failed on ${RUNNER_NAME}"; exit 1; }
+          # Both modes share a package version; check the actual installed bytes.
+          python3 tools/ci/verify_core_dist.py --read-package-inventory _work/standard.json --verify-installed
+
+      - name: Clean staged Core packages
+        if: ${{ always() && steps.stage.outcome != 'skipped' }}
+        run: rm -rf _work/standard _work/standard.json _work/producer _work/published-metadata-all.json
 
   test-pciehost-hardware:
     name: Test PCIe Host Hardware

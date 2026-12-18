@@ -128,7 +128,7 @@ Python 휠 패키지는 주 CMake 빌드에서 생성된 `_pyneat_core` 확장 �
 | `FUZZING` | `OFF` | `--fuzz` | 퍼징 하네스와 코퍼스 실행기를 빌드합니다. |
 | `SIMA_WITH_OPENCV` | `ON` | 설정하지 않음 | OpenCV 편의 API를 활성화합니다. |
 
-`build.sh`는 표의 옵션 중 `SIMA_WITH_OPENCV`를 제외한 모든 옵션을 전달합니다. 해당 플래그가 없으면 `OFF`를 전달하므로 `./build.sh`는 테스트, 튜토리얼, Python 바인딩을 빌드하지 않습니다. 반면 `cmake`로 그대로 구성하면 테스트와 튜토리얼은 빌드하지만 Python 바인딩은 빌드하지 않습니다. 새니타이저 플래그는 튜토리얼도 끕니다.
+`build.sh`는 표의 옵션 중 `SIMA_WITH_OPENCV`를 제외한 모든 옵션을 전달합니다. 해당 플래그가 없으면 `OFF`를 전달하므로 `./build.sh`는 테스트, 튜토리얼, Python 바인딩을 빌드하지 않습니다. 반면 `cmake`로 그대로 구성하면 테스트와 튜토리얼은 빌드하지만 Python 바인딩은 빌드하지 않습니다.
 
 CMake 툴체인 파일은 없습니다. Palette SDK에서 Modalix용으로 크로스 컴파일할 때는 `build.sh`가 CMake에 SDK sysroot를 지정하므로 이러한 빌드에는 `build.sh`를 사용하세요.
 

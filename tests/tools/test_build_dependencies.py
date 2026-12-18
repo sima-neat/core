@@ -81,7 +81,7 @@ int main() {
         values = {name: 'OFF' for name in (
             'BUILD_TESTS', 'BUILD_TUTORIALS', 'BUILD_PYTHON', 'STRICT_WARNINGS',
             'SIMA_ENABLE_ASAN', 'SIMA_ENABLE_UBSAN', 'SIMA_ENABLE_TSAN',
-            'SIMANEAT_SANITIZER_GATE_ONLY_EXTRAS', 'BUILD_FUZZ',
+            'BUILD_FUZZ',
             'SKIP_NEAT_LLIMA', 'SIMANEAT_SCCACHE_ACTIVE', 'BUILD_DOCS', 'DOCS_ONLY')}
         values.update(BUILD_DIR=str(self.root / 'build'), BUILD_TYPE='Release',
                       NEAT_PACKAGE_BUILDINFO_JSON='', NEAT_BACKEND_DIR=str(self.root / 'deps'),
@@ -495,11 +495,12 @@ select_and_normalize_local_artifact_paths
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), ['-O2 -isystem /sdk/usr/include/simaai'] * 3)
 
-    def test_cmake_always_receives_the_selected_docs_only_mode(self):
+    def configure_cmake_arguments(self, setup, *arguments):
+        # Runs build.sh's configure_cmake after `setup` and returns the arguments it passes to CMake.
         values = {name: 'OFF' for name in (
             'BUILD_TESTS', 'BUILD_TUTORIALS', 'BUILD_PYTHON', 'STRICT_WARNINGS',
             'SIMA_ENABLE_ASAN', 'SIMA_ENABLE_UBSAN', 'SIMA_ENABLE_TSAN',
-            'SIMANEAT_SANITIZER_GATE_ONLY_EXTRAS', 'BUILD_FUZZ',
+            'BUILD_FUZZ', 'DOCS_ONLY',
             'SKIP_NEAT_LLIMA', 'ELXR_SDK', 'SIMANEAT_SCCACHE_ACTIVE')}
         values.update(BUILD_DIR=str(self.root / 'reused-build'), BUILD_TYPE='Release',
                       BUILD_DOCS='ON', NEAT_PACKAGE_BUILDINFO_JSON='',
@@ -509,14 +510,16 @@ select_and_normalize_local_artifact_paths
         # Capture the real wrapper's argv; actual CMake reused-tree behavior is
         # covered in test_vulcan_ci_docs_only.py without provider stubs.
         script += '\ncmake() { printf "%s\\n" "$@"; }\n'
-        script += 'DOCS_ONLY="$1"\nconfigure_cmake\n'
+        script += setup + '\nconfigure_cmake\n'
+        result = subprocess.run(['bash', '-c', script, 'cmake-arguments-test', *arguments],
+                                text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.splitlines()
+
+    def test_cmake_always_receives_the_selected_docs_only_mode(self):
         for mode in ('ON', 'OFF'):
             with self.subTest(mode=mode):
-                result = subprocess.run(
-                    ['bash', '-c', script, 'cmake-arguments-test', mode],
-                    text=True, capture_output=True)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                arguments = result.stdout.splitlines()
+                arguments = self.configure_cmake_arguments('DOCS_ONLY="$1"', mode)
                 selected = [arg for arg in arguments
                             if arg.startswith('-DSIMANEAT_DOCS_ONLY_CONFIGURE=')]
                 self.assertEqual(selected, [f'-DSIMANEAT_DOCS_ONLY_CONFIGURE={mode}'])
@@ -537,6 +540,52 @@ select_and_normalize_local_artifact_paths
                  "activate_elxr_build_env_if_needed", "prepare_scheduler_sdk", "build_dependencies.py prepare",
                  "ensure_neat_llima", "configure_cmake")
         self.assertEqual([main.index(step) for step in order], sorted(main.index(step) for step in order))
+
+    def test_sanitizer_packages_keep_tutorials_in_either_argument_order(self):
+        # Only the tutorial tree installs the root build.sh and the tutorial CTest file a package needs.
+        setup = shell_function('parse_args') + '\nBUILD_SANITIZER_MODE=""\nparse_args "$@"'
+        for mode, sanitizers in (('asan-ubsan', ('ASAN', 'UBSAN')), ('tsan', ('TSAN',))):
+            for args in (['--all', f'--{mode}'], [f'--{mode}', '--all']):
+                with self.subTest(args=args):
+                    arguments = self.configure_cmake_arguments(setup, *args)
+                    selected = [arg for arg in arguments if arg.startswith(
+                        ('-DSIMANEAT_BUILD_TUTORIALS=', '-DSIMA_ENABLE_'))]
+                    self.assertEqual(selected, ['-DSIMANEAT_BUILD_TUTORIALS=ON'] + [
+                        f'-DSIMA_ENABLE_{name}={"ON" if name in sanitizers else "OFF"}'
+                        for name in ('ASAN', 'UBSAN', 'TSAN')])
+
+class SanitizerLinkTest(unittest.TestCase):
+    def test_sanitizer_programs_need_only_the_libraries_they_use(self):
+        # Installed programs have no RUNPATH: a NEEDED library they never call can be unresolvable.
+        # GCC-specific: Debian GCC drops --as-needed with -fsanitize and links its shared runtimes.
+        tools = [shutil.which(name) for name in ('cmake', 'g++', 'readelf')]
+        self.assertTrue(all(tools), 'CMake, native GCC (g++) with its sanitizer runtimes and readelf are '
+                        'test prerequisites')
+        cmake, compiler, readelf = tools
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root/'unused.cpp').write_text('int unused() { return 1; }\n')
+            (root/'main.cpp').write_text('int main() { return 0; }\n')
+            (root/'CMakeLists.txt').write_text(
+                'cmake_minimum_required(VERSION 3.16)\nproject(sanitizer_link CXX)\n'
+                f'include("{ROOT}/cmake/Sanitizers.cmake")\nsimaneat_configure_sanitizers()\n'
+                'add_library(unused SHARED unused.cpp)\nadd_executable(app main.cpp)\n'
+                'target_link_libraries(app PRIVATE unused)\n')
+            for mode, options, runtimes in (
+                    ('asan-ubsan', ['-DSIMA_ENABLE_ASAN=ON', '-DSIMA_ENABLE_UBSAN=ON'], ['libasan', 'libubsan']),
+                    ('tsan', ['-DSIMA_ENABLE_TSAN=ON'], ['libtsan'])):
+                with self.subTest(mode=mode):
+                    build = root/mode
+                    for command in ([cmake, '-S', str(root), '-B', str(build), f'-DCMAKE_CXX_COMPILER={compiler}',
+                                     *options], [cmake, '--build', str(build)]):
+                        # The SDK login environment's target flags must not reach the host compiler.
+                        result = subprocess.run(command, text=True, capture_output=True, env={
+                            'PATH': os.environ['PATH'], 'HOME': temporary, 'LANG': 'C'})
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    needed = subprocess.check_output([readelf, '-d', str(build/'app')], text=True)
+                    for runtime in runtimes:
+                        self.assertIn(runtime, needed)
+                    self.assertNotIn('libunused.so', needed)
 
 
 if __name__ == "__main__":

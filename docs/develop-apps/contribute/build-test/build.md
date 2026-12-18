@@ -146,7 +146,7 @@ for option names and defaults.
 `build.sh` passes every option in the table except `SIMA_WITH_OPENCV`. Without
 those flags it passes `OFF`, so `./build.sh` builds no tests, tutorials, or
 Python bindings, while a plain `cmake` configure builds tests and tutorials but
-not the Python bindings. The sanitizer flags also turn tutorials off.
+not the Python bindings.
 
 There is no CMake toolchain file. For Modalix cross-compilation in the Palette
 SDK, `build.sh` points CMake at the SDK sysroot; use `build.sh` for those builds.
