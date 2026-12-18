@@ -284,6 +284,7 @@ int main(int argc, char** argv) {
     pre_opt.next_cpu = "APU";
     pre_opt.upstream_name = "decoder";
     pre_opt.num_buffers = src_opt.pool_min_buffers;
+    pre_opt.tessellate = true;
     pre_opt.set_slice_shape({32, 128, 3});
     pre_opt.q_scale = 0.25;
     pre_opt.q_zp = 0;

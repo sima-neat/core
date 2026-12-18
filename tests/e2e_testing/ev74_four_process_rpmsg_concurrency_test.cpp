@@ -169,6 +169,7 @@ int run_child(int socket) {
     preproc_options.next_cpu = "APU";
     preproc_options.upstream_name = "decoder";
     preproc_options.num_buffers = input_options.pool_min_buffers;
+    preproc_options.tessellate = true;
     preproc_options.set_slice_shape({32, 128, 3});
     preproc_options.q_scale = 0.25;
     preproc_options.q_zp = 0;
