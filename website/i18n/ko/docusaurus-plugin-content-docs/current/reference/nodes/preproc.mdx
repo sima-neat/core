@@ -219,7 +219,7 @@ opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 ```
 
-출력 텐서의 `semantic.preprocess` 메타데이터에는 어느 배치든 실제 패딩과 모델 좌표에서 원본 좌표로의 아핀 변환이 기록됩니다. 검출 BoxDecode 프로필은 가운데가 아닌 레터박스에 이 아핀 변환을 사용합니다. [BoxDecode Decode Types](/reference/boxdecode_decode_types#letterbox-placement)를 참조하세요.
+출력 텐서의 `semantic.preprocess`에는 실제 패딩과 모델 좌표를 원본 좌표로 바꾸는 아핀 변환이 기록됩니다. 중앙이 아닌 배치에는 이 변환을 지원하는 [BoxDecode 프로필](/reference/boxdecode_decode_types#letterbox-placement)을 확인하세요.
 
 ### 색상, 정규화, 양자화, 테셀레이션
 
@@ -309,7 +309,9 @@ PyNeat에서 `PreprocOptions.next_cpu` 설정은 0.7에서 사용 중단 예정�
 
 ## 메타데이터 및 BoxDecode
 
-`Preproc`는 후속 노드가 이미지 변환을 올바르게 되돌릴 수 있도록 전처리 메타데이터를 기록합니다. [지원되는 프로필](/reference/boxdecode_decode_types#crop-coordinate-mapping)의 경우 `SimaBoxDecode`는 ROI 검출 결과를 전체 소스 프레임 좌표로 보고합니다.
+YOLO 포즈 및 세그멘테이션에서는 `SimaBoxDecode`를 호출할 때마다 Letterbox로 유효한 ROI 하나의 크기를 조정하세요. Crop을 사용하려면 ROI를 지정하지 않고 전체 소스 이미지를 전달하세요. SSD에서는 `ResizeMode::Stretch`로만 ROI 크기를 조정하세요.
+
+[지원되는 프로필](/reference/boxdecode_decode_types#crop-coordinate-mapping)에서는 박스와 포즈 키포인트가 전체 소스 프레임의 픽셀 좌표로 표시됩니다. YOLO 마스크는 모델 그리드에 남습니다.
 
 중요한 메타데이터 필드에는 다음이 포함됩니다.
 
