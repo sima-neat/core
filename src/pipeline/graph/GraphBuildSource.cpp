@@ -6,6 +6,7 @@
 
 #include "GraphDetail.h"
 #include "internal/GraphBuildInternal.h"
+#include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/RtpJpegEndMarker.h"
 #include "pipeline/internal/RtpPayloaderTimeline.h"
 #include "pipeline/internal/TensorUtil.h"
@@ -344,9 +345,9 @@ std::string source_meta_upper_copy(std::string value) {
 }
 
 bool source_meta_debug_enabled() {
-  static const bool enabled =
-      env_bool("SIMA_SOURCE_META_DEBUG", false) || env_bool("SIMA_INPUTSTREAM_META_DEBUG", false);
-  return enabled;
+  // No verbose topic controls SIMA_SOURCE_META_DEBUG; the inputstream flag follows the Graph.
+  static const bool source_only = env_bool("SIMA_SOURCE_META_DEBUG", false);
+  return source_only || pipeline_internal::inputstream_meta_debug_enabled();
 }
 
 int source_meta_channels_from_format(const std::string& format, int fallback = -1) {
@@ -439,13 +440,8 @@ InputOptions source_meta_input_options_for_node(const std::vector<std::shared_pt
   return opt;
 }
 
-struct SourceSimaMetaProbeCtx {
-  InputOptions opt;
-  InputBufferPoolGuard guard;
-  std::string element_name;
-  std::string buffer_name;
-  std::atomic<bool> logged{false};
-};
+using graph_build_internal::source_sima_meta_probe_cb;
+using graph_build_internal::SourceSimaMetaProbeCtx;
 
 struct RawVideoCapsInfo {
   int width = -1;
@@ -510,62 +506,6 @@ void source_meta_maybe_apply_preprocess_template(GstPad* pad, GstBuffer* buffer,
   (void)apply_simaai_preprocess_meta_template(buffer, ctx->opt, width, height);
 }
 
-bool source_sima_meta_structure_mutable(GstStructure* s) {
-  if (!s) {
-    return false;
-  }
-#if defined(GST_STRUCTURE_IS_MUTABLE)
-  return GST_STRUCTURE_IS_MUTABLE(s);
-#elif defined(GST_STRUCTURE_IS_WRITABLE)
-  return GST_STRUCTURE_IS_WRITABLE(s);
-#else
-  return false;
-#endif
-}
-
-GstStructure* source_sima_meta_get_mutable_structure(GstBuffer* buffer) {
-  if (!buffer) {
-    return nullptr;
-  }
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
-  if (!meta) {
-    return nullptr;
-  }
-  GstStructure* s = gst_custom_meta_get_structure(meta);
-  if (!s) {
-    return nullptr;
-  }
-  if (source_sima_meta_structure_mutable(s)) {
-    return s;
-  }
-  if (!gst_buffer_is_writable(buffer)) {
-    return nullptr;
-  }
-
-  GstStructure* snapshot = gst_structure_copy(s);
-  gst_buffer_remove_meta(buffer, &meta->meta);
-  meta = gst_buffer_add_custom_meta(buffer, "GstSimaMeta");
-  s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
-  if (!s) {
-    if (snapshot) {
-      gst_structure_free(snapshot);
-    }
-    return nullptr;
-  }
-  if (snapshot) {
-    gst_structure_foreach(
-        snapshot,
-        +[](GQuark field_id, const GValue* value, gpointer user_data) -> gboolean {
-          auto* dst = static_cast<GstStructure*>(user_data);
-          gst_structure_set_value(dst, g_quark_to_string(field_id), value);
-          return TRUE;
-        },
-        s);
-    gst_structure_free(snapshot);
-  }
-  return s;
-}
-
 void source_sima_meta_set_int64_if_missing(GstStructure* s, const char* field, gint64 value) {
   gint64 existing = 0;
   if (!s || gst_structure_get_int64(s, field, &existing) == TRUE) {
@@ -602,15 +542,25 @@ void source_sima_meta_set_string_if_missing(GstStructure* s, const char* field,
   gst_structure_set(s, field, G_TYPE_STRING, value.c_str(), nullptr);
 }
 
-GstBuffer* source_sima_meta_preserve_existing(GstBuffer* buffer, SourceSimaMetaProbeCtx* ctx,
-                                              const SampleTimingOverrides& timing) {
-  GstBuffer* writable = gst_buffer_make_writable(buffer);
-  if (!writable) {
+GstBuffer* make_probe_buffer_writable(GstPadProbeInfo* info) {
+  if (!info || (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) == 0) {
     return nullptr;
   }
-  GstStructure* s = source_sima_meta_get_mutable_structure(writable);
+  GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+  if (!buffer || gst_buffer_is_writable(buffer)) {
+    return buffer;
+  }
+  // make_writable consumes the probe's reference. Replace the slot even on failure.
+  GstBuffer* writable = gst_buffer_make_writable(buffer);
+  GST_PAD_PROBE_INFO_DATA(info) = writable;
+  return writable;
+}
+
+void source_sima_meta_preserve_existing(GstBuffer* writable, SourceSimaMetaProbeCtx* ctx,
+                                        const SampleTimingOverrides& timing) {
+  GstStructure* s = sima_meta_structure_for_write(writable, SimaMetaWrite::Existing);
   if (!s) {
-    return writable;
+    return;
   }
 
   gint64 existing_frame = 0;
@@ -639,11 +589,13 @@ GstBuffer* source_sima_meta_preserve_existing(GstBuffer* buffer, SourceSimaMetaP
   source_sima_meta_set_int64_if_missing(s, "buffer-offset", 0);
   source_sima_meta_set_uint64_if_missing(
       s, "timestamp", static_cast<guint64>(timing.pts_ns.value_or(static_cast<std::uint64_t>(0))));
-  return writable;
 }
 
-GstPadProbeReturn source_sima_meta_probe_cb(GstPad* pad, GstPadProbeInfo* info,
-                                            gpointer user_data) {
+} // namespace
+
+GstPadProbeReturn graph_build_internal::source_sima_meta_probe_cb(GstPad* pad,
+                                                                  GstPadProbeInfo* info,
+                                                                  gpointer user_data) {
   auto* ctx = static_cast<SourceSimaMetaProbeCtx*>(user_data);
   if (!ctx || !info || (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) == 0)
     return GST_PAD_PROBE_OK;
@@ -665,10 +617,13 @@ GstPadProbeReturn source_sima_meta_probe_cb(GstPad* pad, GstPadProbeInfo* info,
     timing.duration_ns = static_cast<uint64_t>(GST_BUFFER_DURATION(buffer));
   }
 
-  const bool had_sima_meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta") != nullptr;
+  const bool had_sima_meta = sima_meta_find(buffer) != nullptr;
   GstBuffer* writable = nullptr;
   if (had_sima_meta) {
-    writable = source_sima_meta_preserve_existing(buffer, ctx, timing);
+    writable = make_probe_buffer_writable(info);
+    if (!writable)
+      return GST_PAD_PROBE_DROP;
+    source_sima_meta_preserve_existing(writable, ctx, timing);
   } else {
     // Source/decode metadata is stamped before this buffer crosses any graph edge.
     // Leave the stream id empty here: graph links and realtime routing own per-source
@@ -677,11 +632,10 @@ GstPadProbeReturn source_sima_meta_probe_cb(GstPad* pad, GstPadProbeInfo* info,
         buffer, ctx->opt, ctx->guard, ctx->element_name.c_str(), timing.frame_id,
         StreamIdOverride{std::optional<std::string>{std::string{}}},
         BufferNameOverride{std::optional<std::string>{ctx->buffer_name}});
-  }
-  if (!writable)
-    return GST_PAD_PROBE_OK;
+    GST_PAD_PROBE_INFO_DATA(info) = writable;
+    if (!writable)
+      return GST_PAD_PROBE_DROP;
 
-  if (!had_sima_meta) {
     const std::optional<int64_t> frame_opt = timing.frame_id;
     const std::optional<int64_t> input_seq = frame_opt;
     const std::optional<int64_t> orig_input_seq = input_seq;
@@ -693,8 +647,6 @@ GstPadProbeReturn source_sima_meta_probe_cb(GstPad* pad, GstPadProbeInfo* info,
   (void)write_sample_timing_to_gst_buffer(writable, timing);
   source_meta_maybe_apply_preprocess_template(pad, writable, ctx);
 
-  GST_PAD_PROBE_INFO_DATA(info) = writable;
-
   if (source_meta_debug_enabled() && !ctx->logged.exchange(true)) {
     std::fprintf(stderr,
                  "[source-meta] attached GstSimaMeta at %s buffer-name=%s preprocess_meta=%d "
@@ -705,6 +657,8 @@ GstPadProbeReturn source_sima_meta_probe_cb(GstPad* pad, GstPadProbeInfo* info,
   }
   return GST_PAD_PROBE_OK;
 }
+
+namespace {
 
 void source_sima_meta_probe_destroy(gpointer data) {
   delete static_cast<SourceSimaMetaProbeCtx*>(data);
@@ -868,6 +822,7 @@ PreparedSourcePipeline prepare_source_pipeline_from_nodes(
   // pipeline ownership is taken by the RAII handle immediately so any throw below
   // tears the bin down via stack unwinding (no manual cleanup blocks needed).
   session_build_prepare_stage_contracts(br, where);
+  stream_opt.class_map_window = br.class_map_window;
   if (has_sink && stream_opt.public_output_contract && br.prepared_manifest.has_value()) {
     auto endpoint = session_build_public_output_endpoint_selector(build_nodes);
     if (!endpoint.terminal_stage_key.empty())
@@ -1130,24 +1085,6 @@ int fused_max_inflight_total(const runtime::FusedRealtimeIngress& ingress,
   return pipeline_internal::default_realtime_max_inflight_total(total_capacity);
 }
 
-GstBuffer* make_fused_terminal_probe_buffer_writable(GstPadProbeInfo* info) {
-  if (!info || (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) == 0) {
-    return nullptr;
-  }
-  GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
-  if (!buffer || gst_buffer_is_writable(buffer)) {
-    return buffer;
-  }
-
-  // Transfer the probe data slot's streaming reference directly through
-  // GStreamer's copy-on-write operation and replace the slot immediately.
-  // gst_buffer_make_writable() consumes exactly that reference, so no
-  // separate unref of the probe's original pointer is valid here.
-  GstBuffer* writable = gst_buffer_make_writable(buffer);
-  GST_PAD_PROBE_INFO_DATA(info) = writable;
-  return writable;
-}
-
 NameTransform fused_branch_name_transform(const NameTransform& base, std::size_t branch_index) {
   NameTransform out = base;
   // Fused realtime ingress puts several copies of the same source/decode
@@ -1323,6 +1260,7 @@ void maybe_compile_fused_realtime_contracts(
   maybe_compile_source_contracts(&consumer_result, consumer_nodes, sess_opt, where,
                                  &fused_ingress_spec);
   merge_fused_contract_build_result(br, consumer_result, NameTransform{});
+  br->class_map_window = consumer_result.class_map_window;
 
   for (std::size_t branch_index = 0; branch_index < branch_nodes.size(); ++branch_index) {
     const auto& nodes = branch_nodes[branch_index];
@@ -1337,6 +1275,10 @@ void maybe_compile_fused_realtime_contracts(
     BuildResult branch_result;
     maybe_compile_source_contracts(&branch_result, nodes, sess_opt, where,
                                    /*ingress_spec=*/nullptr, node_indices);
+    if (branch_result.class_map_window)
+      br->manifest_diagnostics.errors.emplace_back(
+          "Model::Options::semantic_segmentation: a fused input cannot consume a Letterbox "
+          "class-map window; pull the map through Output first or use Stretch");
     merge_fused_contract_build_result(br, branch_result,
                                       fused_branch_local_name_transform(branch_index));
   }
@@ -1406,7 +1348,7 @@ GstPadProbeReturn fused_realtime_pad_probe_cb(GstPad* pad, GstPadProbeInfo* info
 
   std::string stream_id;
   gint64 frame_id = -1;
-  if (GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta")) {
+  if (GstCustomMeta* meta = sima_meta_find(buffer)) {
     if (GstStructure* s = gst_custom_meta_get_structure(meta)) {
       if (const char* stream = gst_structure_get_string(s, "orig-stream-id")) {
         stream_id = stream;
@@ -1623,7 +1565,7 @@ std::string fused_stage_counter_stream_id(GstBuffer* buffer) {
   if (!buffer) {
     return {};
   }
-  if (GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta")) {
+  if (GstCustomMeta* meta = sima_meta_find(buffer)) {
     if (GstStructure* s = gst_custom_meta_get_structure(meta)) {
       if (const char* stream = gst_structure_get_string(s, "orig-stream-id")) {
         return stream;
@@ -2290,16 +2232,10 @@ GstPadProbeReturn fused_decoder_timing_probe(GstPad*, GstPadProbeInfo* info, gpo
     timing = std::move(*it);
     ctx->branch->pending.erase(it);
   }
-  if (timing.pts_ns.has_value()) {
-    GST_BUFFER_PTS(buffer) = static_cast<GstClockTime>(*timing.pts_ns);
-  }
-  if (timing.dts_ns.has_value()) {
-    GST_BUFFER_DTS(buffer) = static_cast<GstClockTime>(*timing.dts_ns);
-  }
-  if (timing.duration_ns.has_value()) {
-    GST_BUFFER_DURATION(buffer) = static_cast<GstClockTime>(*timing.duration_ns);
-  }
-  (void)write_sample_timing_to_gst_buffer(buffer, timing);
+  auto* writable = make_probe_buffer_writable(info);
+  if (!writable)
+    return GST_PAD_PROBE_DROP;
+  (void)write_sample_timing_to_gst_buffer(writable, timing);
   return GST_PAD_PROBE_OK;
 }
 
@@ -3334,6 +3270,21 @@ attach_fused_decoder_timing_probes_for_test(GstElement* pipeline,
   return attach_fused_decoder_timing_probes(pipeline, ingress);
 }
 
+GstPadProbeReturn
+run_fused_decoder_timing_probes_for_test(GstPadProbeInfo* input,
+                                         std::span<GstPadProbeInfo* const> outputs) {
+  auto branch = std::make_shared<FusedDecoderTimingBranch>();
+  FusedDecoderTimingProbeCtx input_ctx{branch, false};
+  FusedDecoderTimingProbeCtx output_ctx{branch, true};
+  auto result = fused_decoder_timing_probe(nullptr, input, &input_ctx);
+  for (auto* output : outputs) {
+    if (result != GST_PAD_PROBE_OK)
+      break;
+    result = fused_decoder_timing_probe(nullptr, output, &output_ctx);
+  }
+  return result;
+}
+
 std::optional<std::string>
 fused_raw_input_credit_boundary_for_test(const std::vector<std::shared_ptr<Node>>& consumer_nodes,
                                          const GraphOptions& options) {
@@ -3349,7 +3300,7 @@ std::size_t attach_fused_raw_input_credit_probe_for_test(
 }
 
 GstBuffer* make_fused_terminal_probe_buffer_writable_for_test(GstPadProbeInfo* info) {
-  return make_fused_terminal_probe_buffer_writable(info);
+  return make_probe_buffer_writable(info);
 }
 
 std::string render_fused_realtime_consumer_pipeline_for_test(
@@ -3553,6 +3504,7 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
   session_build_maybe_dump_pipeline_string(last_pipeline, where);
 
   session_build_prepare_stage_contracts(br, where);
+  stream_opt.class_map_window = br.class_map_window;
   if (has_sink && stream_opt.public_output_contract && br.prepared_manifest.has_value()) {
     auto endpoint = session_build_public_output_endpoint_selector(build_consumer_nodes);
     if (!endpoint.terminal_stage_key.empty())
@@ -3687,12 +3639,8 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
               return GST_PAD_PROBE_OK;
             }
 
-            // The release helper restores the selected decoder timing on the
-            // terminal result before GstAppSink sees it. Pad probes may be
-            // handed a shared GstBuffer, so take GStreamer's copy-on-write
-            // path only when needed and replace the probe data with the
-            // writable buffer before mutating timestamps or custom metadata.
-            buffer = make_fused_terminal_probe_buffer_writable(info);
+            // The terminal result needs a writable envelope before restoring decoder timing.
+            buffer = make_probe_buffer_writable(info);
             if (!buffer) {
               return GST_PAD_PROBE_OK;
             }

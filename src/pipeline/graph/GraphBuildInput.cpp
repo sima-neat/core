@@ -26,6 +26,7 @@
 #include "pipeline/FormatSpec.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/internal/BuildTiming.h"
+#include "pipeline/internal/JsonIndent.h"
 #include "pipeline/internal/GstDataAdapter.h"
 #include "pipeline/internal/contract/ContractApply.h"
 #include "pipeline/internal/contract/ContractCompiler.h"
@@ -1399,6 +1400,12 @@ RunOptions resolve_build_opt(RunMode mode, const RunOptions& opt) {
         "RunOptions.queue_depth must be -1 (preset default) or >= 0, got " +
             std::to_string(opt.queue_depth));
   }
+  if (!opt.run_export.path.empty()) {
+    pipeline_internal::validate_json_indent(opt.run_export.indent, "RunOptions.run_export.indent");
+  } else if (!opt.graph_run_export.path.empty()) {
+    pipeline_internal::validate_json_indent(opt.graph_run_export.indent,
+                                            "RunOptions.graph_run_export.indent");
+  }
   RunOptions out = opt;
   const RunOptions defaults{};
   if (mode == RunMode::Sync) {
@@ -1898,6 +1905,7 @@ InputStream run_input_stream_internal_typed(const std::vector<std::shared_ptr<No
       &br, &build_nodes, sess_opt, input_contract_from_input(sample), seed_spec,
       contract_compile_sample_from_input(sample), "Graph::build(input)");
   InputStreamOptions stream_opt = opt;
+  stream_opt.class_map_window = br.class_map_window;
   // Execution and output ownership are independent: a completed frame may
   // remain retained by the application after its execution slot is reusable.
   br.kernel_runner_capacity =
