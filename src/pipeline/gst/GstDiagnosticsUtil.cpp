@@ -684,11 +684,19 @@ bool claim_failure_report(GstElement* pipeline) {
 struct DecoderPoolShortfall {
   std::string message;
   std::string debug;
-  std::chrono::steady_clock::time_point since;
+  // g_get_monotonic_time() of the first check that saw a pool's worth of frames accepted, else 0.
+  std::atomic<gint64> stalled_since_us{0};
 };
 
 GQuark decoder_pool_shortfall_quark() {
   static const GQuark quark = g_quark_from_static_string("simaai-neat-decoder-pool-shortfall");
+  return quark;
+}
+
+// Set on the pipeline while a decoder with a recorded shortfall has not output a frame.
+GQuark decoder_pool_shortfall_pending_quark() {
+  static const GQuark quark =
+      g_quark_from_static_string("simaai-neat-decoder-pool-shortfall-pending");
   return quark;
 }
 
@@ -714,7 +722,8 @@ GstMessage* make_decoder_pool_shortfall_error_message(GstElement* decoder,
                                                       const DecoderPoolShortfall& shortfall,
                                                       std::chrono::milliseconds stalled) {
   const std::string text = shortfall.message + " No decoded frame was delivered in the " +
-                           std::to_string(stalled.count()) + " ms after this warning.";
+                           std::to_string(stalled.count()) +
+                           " ms after the decoder took in num-buffers frames.";
   GError* error =
       g_error_new_literal(GST_RESOURCE_ERROR, GST_RESOURCE_ERROR_SETTINGS, text.c_str());
   GstStructure* details = gst_structure_new(
@@ -748,27 +757,41 @@ bool decoder_accepted_input(GstElement* decoder) {
 // The stall error for the first decoder whose recorded shortfall has passed the window with frames
 // accepted and none output, or null. Reported once per pipeline, like the parked queue flow.
 GstMessage* pop_error_for_decoder_pool_shortfall(GstElement* pipeline) {
-  if (failure_reported(pipeline))
+  // The graph is walked only while a warned decoder has no output yet. The flag is taken before
+  // the walk, so a warning noted during it is not lost.
+  if (failure_reported(pipeline) ||
+      !g_object_steal_qdata(G_OBJECT(pipeline), decoder_pool_shortfall_pending_quark()))
     return nullptr;
+  bool pending = false;
   GstMessage* stall = nullptr;
   GstIterator* it = gst_bin_iterate_recurse(GST_BIN(pipeline));
   GValue item = G_VALUE_INIT;
-  while (!stall && it && gst_iterator_next(it, &item) == GST_ITERATOR_OK) {
+  GstIteratorResult walked = GST_ITERATOR_OK;
+  while (!stall && it && (walked = gst_iterator_next(it, &item)) == GST_ITERATOR_OK) {
     GstElement* decoder = GST_ELEMENT(g_value_get_object(&item));
-    const DecoderPoolShortfall* shortfall = decoder_pool_shortfall_of(decoder);
-    const auto stalled = shortfall ? std::chrono::duration_cast<std::chrono::milliseconds>(
-                                         std::chrono::steady_clock::now() - shortfall->since)
-                                   : std::chrono::milliseconds(0);
-    if (shortfall && !g_object_get_qdata(G_OBJECT(decoder), decoder_output_quark()) &&
-        stalled >= decoder_pool_stall_window() && decoder_accepted_input(decoder) &&
-        claim_failure_report(pipeline)) {
-      stall = make_decoder_pool_shortfall_error_message(decoder, *shortfall, stalled);
+    DecoderPoolShortfall* shortfall = decoder_pool_shortfall_of(decoder);
+    if (shortfall && !g_object_get_qdata(G_OBJECT(decoder), decoder_output_quark())) {
+      pending = true;
+      if (decoder_accepted_input(decoder)) {
+        // The window starts once a pool's worth has gone in: the decoder cannot stall before.
+        const gint64 now = g_get_monotonic_time();
+        gint64 since = 0;
+        if (shortfall->stalled_since_us.compare_exchange_strong(since, now))
+          since = now;
+        const std::chrono::milliseconds stalled((now - since) / 1000);
+        if (stalled >= decoder_pool_stall_window() && claim_failure_report(pipeline))
+          stall = make_decoder_pool_shortfall_error_message(decoder, *shortfall, stalled);
+      }
     }
     g_value_reset(&item);
   }
   g_value_unset(&item);
   if (it)
     gst_iterator_free(it);
+  // A walk that did not finish may have missed a decoder, so it stays pending too.
+  if (pending || walked != GST_ITERATOR_DONE)
+    g_object_set_qdata(G_OBJECT(pipeline), decoder_pool_shortfall_pending_quark(),
+                       GINT_TO_POINTER(1));
   return stall;
 }
 
@@ -854,9 +877,10 @@ void note_bus_warning(GstElement* pipeline, GstMessage* msg) {
   auto* shortfall = new DecoderPoolShortfall{};
   shortfall->message = raw.message;
   shortfall->debug = raw.debug;
-  shortfall->since = std::chrono::steady_clock::now();
   g_object_set_qdata_full(G_OBJECT(source), decoder_pool_shortfall_quark(), shortfall,
                           [](gpointer data) { delete static_cast<DecoderPoolShortfall*>(data); });
+  g_object_set_qdata(G_OBJECT(pipeline), decoder_pool_shortfall_pending_quark(),
+                     GINT_TO_POINTER(1));
   // The plugin's own hedged text: a stream can still flow with fewer buffers than recommended, so
   // the definite diagnostic title is kept for the stall error.
   std::cerr << "[WARN] " << (raw.source_name.empty() ? "decoder" : raw.source_name) << ": "

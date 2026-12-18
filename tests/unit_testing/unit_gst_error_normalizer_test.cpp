@@ -246,6 +246,26 @@ void require_decoder_pool_shortfall_escalation() {
         },
         error_codes::kOptionOutOfRange, "num_buffers");
   }
+  for (const bool output_follows : {true, false}) {
+    // A slow producer: the window has passed since the warning with 7 of the pool's 8 frames in.
+    // The eighth starts the window, so only a full window without output after it is a stall.
+    ShortfallFixture fixture("shortfall_slow_input", 4, 3);
+    fixture.post_warning();
+    require(!pull(fixture, 0, "shortfall_slow_input").has_value() && // reads the warning
+                !pull(fixture, 420, "shortfall_slow_input").has_value(),
+            "fewer accepted frames than num_buffers must stay a warning");
+    g_object_set(fixture.decoder, "copy-count", guint64{5}, nullptr);
+    require(!pull(fixture, 0, "shortfall_slow_input").has_value(),
+            "the frame that fills the pool must start the stall window, not end it");
+    if (output_follows) {
+      pipeline_internal::note_decoder_output(fixture.decoder);
+      require(!pull(fixture, 600, "shortfall_slow_input").has_value(),
+              "output after the delayed frame must not be failed");
+    } else {
+      require_neat_error([&] { (void)pull(fixture, 1500, "shortfall_slow_input"); },
+                         error_codes::kOptionOutOfRange, "num_buffers");
+    }
+  }
   // The same counts with a decoded frame, before or after the warning, stay quiet. Only the
   // output guard separates these from the failure above.
   for (const bool output_first : {true, false}) {
