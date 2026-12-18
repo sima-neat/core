@@ -1652,6 +1652,13 @@ InputGeometry describe_tensor_geometry_or_throw(const simaai::neat::Tensor& inpu
           throw std::invalid_argument(std::string(tag) + ": " + std::string(label) +
                                       " plane has invalid size");
         }
+        if (info.stride_bytes > std::numeric_limits<gint>::max()) {
+          throw std::invalid_argument(std::string(tag) + ": " + std::string(label) +
+                                      " plane row stride " + std::to_string(info.stride_bytes) +
+                                      " exceeds the video limit of " +
+                                      std::to_string(std::numeric_limits<gint>::max()) +
+                                      " bytes; pass an image with a smaller row stride");
+        }
         spec.planes.push_back(info);
         size_t end = 0;
         if (!pipeline_internal::safe_add(static_cast<size_t>(info.offset_bytes), info.size_bytes,
@@ -1740,9 +1747,25 @@ InputGeometry describe_tensor_geometry_or_throw(const simaai::neat::Tensor& inpu
       if (stride < expected_stride) {
         throw std::invalid_argument(std::string(tag) + ": packed video stride too small");
       }
+      if (stride > std::numeric_limits<gint>::max()) {
+        throw std::invalid_argument(std::string(tag) + ": packed video row stride " +
+                                    std::to_string(stride) + " exceeds the video limit of " +
+                                    std::to_string(std::numeric_limits<gint>::max()) +
+                                    " bytes; pass an image with a smaller row stride");
+      }
       if (input.strides_bytes.size() > 1 &&
           input.strides_bytes.back() != static_cast<int64_t>(dtype_bytes(input.dtype))) {
         throw std::invalid_argument(std::string(tag) + ": packed video element stride mismatch");
+      }
+      // A column slice ([S, 2*C, 1]) keeps the element stride but skips pixels. With one pixel per
+      // row the column stride is never used.
+      if (w > 1 && input.strides_bytes.size() > static_cast<size_t>(packed_w_index) + 1 &&
+          input.strides_bytes[static_cast<size_t>(packed_w_index)] != expected_depth) {
+        throw std::invalid_argument(
+            std::string(tag) + ": packed video pixel stride " +
+            std::to_string(input.strides_bytes[static_cast<size_t>(packed_w_index)]) +
+            " does not match " + std::to_string(expected_depth) +
+            " bytes per pixel; pass rows of packed pixels, for example a copy of the view");
       }
       if (packed_video_has_batch) {
         const int64_t expected_frame_stride = expected_stride * static_cast<int64_t>(h);
@@ -1776,7 +1799,10 @@ InputGeometry describe_tensor_geometry_or_throw(const simaai::neat::Tensor& inpu
       spec.required_bytes_actual = bytes;
     }
 
-    if (fmt != "YUY2" && input.storage && input.storage->size_bytes > 0) {
+    // CPU views end at their last visible byte, which validate_declared_tensor_storage checked;
+    // the copy reads only visible rows. A GstSample is handed on whole, so it must hold it all.
+    if (fmt != "YUY2" && input.storage && input.storage->kind == StorageKind::GstSample &&
+        input.storage->size_bytes > 0) {
       if (static_cast<size_t>(input.byte_offset) > input.storage->size_bytes ||
           spec.required_bytes_actual >
               input.storage->size_bytes - static_cast<size_t>(input.byte_offset)) {
@@ -2013,6 +2039,9 @@ InputGeometry describe_mat_geometry_or_throw(const cv::Mat& input, const InputOp
     auto format = opt.format.tag;
     if (format == FormatTag::Auto)
       format = input.channels() == 1 ? FormatTag::GRAY8 : FormatTag::BGR;
+    if (format == FormatTag::NV12)
+      fail("video format does not match matrix channels; planar input requires Tensor planes; "
+           "for NV12 pass Tensor::from_cv_mat(mat, ImageSpec::PixelFormat::NV12)");
     if ((format != FormatTag::RGB && format != FormatTag::BGR && format != FormatTag::GRAY8) ||
         (format == FormatTag::GRAY8 ? input.channels() != 1 : input.channels() != 3))
       fail("video format does not match matrix channels; planar input requires Tensor planes");

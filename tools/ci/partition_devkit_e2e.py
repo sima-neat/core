@@ -45,6 +45,7 @@ YOLOV8S_TESTS = {
     'yolov8_dynamic_boxdecode_geometry_sync_test',
     'yolov8_model_benchmark_metrics_test',
     'yolov8_model_mla_stats_test',
+    'yolov8_nv12_seed_test',
 }
 # CTest names that read SIMA_YOLOV8_VARIANTS_DIR. The two phase3 tests open named MPKs in it;
 # the others load every *.tar.gz.
