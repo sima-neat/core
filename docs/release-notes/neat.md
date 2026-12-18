@@ -41,6 +41,10 @@ Release notes for the SiMa.ai Neat Library.
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.
 - `InputOptions::memory_policy` and `InputMemoryPolicy` are deprecated in C++ and PyNeat and will be removed in a future release. Leave input allocation to Core in new graphs. Existing overrides and saved graphs remain supported during migration.
 
+### Fixes {#v070-fixes}
+
+- Graphs that join streams through `RealtimeLatestByStream` links outside a fused source pipeline, for example streams pushed through `Input`, now size each producing fragment's zero-copy output window for the frames its realtime links can hold. Under overload at the default `queue_depth`, producers used to wait for their own output buffers, which lowered throughput and aged frames until `queue_depth` was raised. The larger window reduces those stalls and that frame age. A fragment that ends in an accelerator stage can reserve more accelerator output memory as a result.
+
 ## 0.6.2 {#v062}
 
 ### Breaking changes {#v062-breaking}

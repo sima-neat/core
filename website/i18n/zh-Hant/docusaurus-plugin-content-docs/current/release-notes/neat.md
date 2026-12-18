@@ -41,6 +41,10 @@ SiMa.ai Neat Library 的版本資訊。
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。
 - C++ 和 PyNeat 的 `InputOptions::memory_policy` 和 `InputMemoryPolicy` 已棄用，將於未來版本移除。在新圖中，請讓 Core 選擇如何配置輸入記憶體。移轉期間仍支援現有的覆寫設定和已儲存的圖。
 
+### 修正 {#v070-fixes}
+
+- 在融合來源管線之外透過 `RealtimeLatestByStream` 連結合併串流的圖形（例如透過 `Input` 推送的串流），現在會依其即時連結可保留的影格數，決定每個產生端片段的零複製輸出視窗大小。過去在預設 `queue_depth` 下過載時，產生端會等待自己的輸出緩衝區，在調高 `queue_depth` 之前會降低吞吐量並使影格變舊。較大的視窗可減少這類停頓與影格延遲。因此，以加速器階段結尾的片段可能會保留更多加速器輸出記憶體。
+
 ## 0.6.2 {#v062}
 
 ### 重大變更 {#v062-breaking}
