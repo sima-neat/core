@@ -229,9 +229,12 @@ struct Replacement {
 };
 
 std::string encode_replacement(std::string_view replacement, char quote) {
+  // A backslash or a double quote would be unescaped, or start a quoted string, when written
+  // unquoted, so such a value is quoted like one with whitespace.
   const bool needs_double_quotes =
-      quote == '"' || std::any_of(replacement.begin(), replacement.end(),
-                                  [](char c) { return ascii_space(c) || c == '!' || c == ';'; });
+      quote == '"' || std::any_of(replacement.begin(), replacement.end(), [](char c) {
+        return ascii_space(c) || c == '!' || c == ';' || c == '\\' || c == '"';
+      });
   if (needs_double_quotes) {
     // Single quotes are literal characters in a Gst launch assignment, not string delimiters.
     // Emit mapped canonical values with Gst's real (double-quote) quoting so a rewritten value

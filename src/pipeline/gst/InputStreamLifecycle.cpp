@@ -79,6 +79,19 @@ InputStream InputStream::create(GstElement* pipeline, GstElement* appsrc, GstEle
     state->holder_loan_gate =
         std::make_shared<pipeline_internal::HolderLoanGate>(opt.holder_loan_credits);
   }
+  // Only parsers that replace encoded memory need a portable identity.
+  // Inspect the built pipeline once, not launch text or individual packets.
+  if (spec.kind == SampleMediaKind::Encoded && GST_IS_BIN(pipeline)) {
+    const auto has_factory = [pipeline](const char* name) {
+      g_autoptr(GstIterator) elements =
+          gst_bin_iterate_all_by_element_factory_name(GST_BIN(pipeline), name);
+      g_auto(GValue) element = G_VALUE_INIT;
+      return elements && gst_iterator_next(elements, &element) == GST_ITERATOR_OK;
+    };
+    state->preserve_frame_identity =
+        (has_factory("h264parse") || has_factory("h265parse")) &&
+        (gst_meta_get_info(simaai::gst::kFrameIdentityMeta) || has_factory("neatdecoder"));
+  }
   state->timing_enabled = opt.enable_timings;
   state->current_key = spec.caps_key;
   state->last_spec = spec;

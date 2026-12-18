@@ -3,6 +3,7 @@
 #endif
 
 #include "graphs/Fragments.h"
+#include "model_archive_test_utils.h"
 #include "nodes/common/Output.h"
 #include "nodes/common/Queue.h"
 #include "nodes/io/Input.h"
@@ -14,6 +15,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -64,6 +66,54 @@ simaai::neat::Sample make_frame(int frame_id, std::int64_t pts_ns) {
   s.pts_ns = pts_ns;
   s.stream_id = "pts-probe";
   return s;
+}
+
+void evicted_sequence_keeps_output_identity() {
+  using namespace simaai::neat;
+
+  sima_test::ScopedEnvVar capacity("SIMA_GRAPH_IDENTITY_MAP_CAPACITY", "1");
+  auto core = runtime::RunCore::create_graph_compat();
+  core->graph_execution().pipelines.push_back(std::make_unique<runtime::PipelineSegmentRuntime>());
+
+  Sample delayed = make_frame(0, 500);
+  delayed.orig_input_seq = 9;
+  delayed.dts_ns = 100;
+  delayed.duration_ns = 40;
+  core->graph_sanitize_pipeline_input(0, delayed);
+  Sample next = make_frame(7, 300);
+  next.stream_id = "other";
+  next.orig_input_seq = 10;
+  next.dts_ns = 200;
+  next.duration_ns = 30;
+  core->graph_sanitize_pipeline_input(0, next);
+
+  const auto& transport = core->graph_execution().pipelines.front()->transport;
+  require(transport.input_seq_order.size() == 1, "Expected the first sequence to be evicted");
+  core->graph_restore_stream_id_if_needed(0, delayed);
+  require(delayed.stream_id == "pts-probe" && delayed.frame_id == 0 && delayed.pts_ns == 500 &&
+              delayed.dts_ns == 100 && delayed.duration_ns == 40,
+          "A delayed output must not inherit the next input's identity");
+
+  // Legacy outputs without a sequence still use the untouched FIFO.
+  Sample legacy;
+  core->graph_restore_stream_id_if_needed(0, legacy);
+  require(legacy.stream_id == next.stream_id && legacy.frame_id == next.frame_id &&
+              legacy.pts_ns == next.pts_ns && legacy.dts_ns == next.dts_ns &&
+              legacy.duration_ns == next.duration_ns,
+          "A sequence miss must leave the pending identity for an unsequenced output");
+
+  Sample reused = make_frame(8, 900);
+  reused.orig_input_seq = delayed.orig_input_seq;
+  core->graph_sanitize_pipeline_input(0, reused);
+  core->graph_restore_stream_id_if_needed(0, delayed);
+  require(delayed.frame_id == 0 && delayed.pts_ns == 500,
+          "A reused original sequence must not override a delayed local sequence");
+
+  Sample latest = make_frame(9, 950);
+  latest.orig_input_seq = reused.orig_input_seq;
+  core->graph_sanitize_pipeline_input(0, latest);
+  require(transport.identity_by_input_seq.size() == 2,
+          "Eviction must retain both sequence keys for the newest input");
 }
 
 simaai::neat::Graph leg_graph(const std::string& input, const std::string& output) {
@@ -238,4 +288,5 @@ RUN_TEST("unit_graph_internal_boundary_pts_test", ([] {
 
            public_input_timestamps_untimed_frame();
            public_input_timeline_survives_internal_boundary();
+           evicted_sequence_keeps_output_identity();
          }));

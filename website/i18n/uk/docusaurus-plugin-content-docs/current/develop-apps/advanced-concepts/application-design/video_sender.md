@@ -148,3 +148,43 @@ graph.connect(encoded_source, video_sender)
 ```
 
 Гілка передавання відгалужується перед `SimaDecode`, тому відео не кодується повторно, а декодовані кадри не копіюються до ЦП.
+
+### Розгалуження файлу MP4 {#fan-out-an-mp4-file}
+
+Файл MP4 розгалужується так само. Використайте `FileInput`, `VideoTrackSelect` і `H264Parse` як закодоване джерело:
+
+```cpp
+simaai::neat::Graph encoded_source("encoded_source");
+encoded_source.add(simaai::neat::nodes::FileInput("clip.mp4"));
+encoded_source.add(simaai::neat::nodes::VideoTrackSelect(0));
+encoded_source.add(simaai::neat::nodes::H264Parse(1));
+```
+
+```python
+encoded_source = pyneat.Graph("encoded_source")
+encoded_source.add(pyneat.nodes.file_input("clip.mp4"))
+encoded_source.add(pyneat.nodes.video_track_select(0))
+encoded_source.add(pyneat.nodes.h264_parse(1))
+```
+
+Файл MP4 зберігає пакетизовані блоки доступу: `stream-format=avc` або `avc3` для H.264, `hvc1` або `hev1` для H.265. Кожна гілка отримує їх без змін, разом із `codec_data`. Передавач розбирає їх сам. `SimaDecode` читає лише блоки доступу у форматі byte-stream, тому коли гілка декодера отримує пакетизовані блоки доступу, Neat ставить `h264parse` або `h265parse` перед `SimaDecode`. Конвеєр показує його разом із декодером під ім'ям декодера з `_parse` у кінці (типово `n<index>_decoder_parse`). Джерело RTSP уже передає блоки доступу у форматі byte-stream, тож розбирач йому не потрібен.
+
+Розбирач у гілці декодера вдруге читає й переписує стиснені дані. Якщо всі споживачі джерела приймають блоки доступу у форматі byte-stream, замініть `H264Parse(1)` джерела розбирачем, який видає саме їх, і Neat не додасть розбирача:
+
+```cpp
+simaai::neat::H264ParseOptions parse;
+parse.enforce_caps = true;
+parse.alignment = simaai::neat::H264ParseOptions::Alignment::AU;
+parse.stream_format = simaai::neat::H264ParseOptions::StreamFormat::ByteStream;
+encoded_source.add(simaai::neat::nodes::H264Parse(parse));
+```
+
+```python
+parse = pyneat.H264ParseOptions()
+parse.enforce_caps = True
+parse.alignment = pyneat.H264ParseAlignment.AU
+parse.stream_format = pyneat.H264ParseStreamFormat.ByteStream
+encoded_source.add(pyneat.nodes.h264_parse(parse))
+```
+
+У потоках із B-кадрами декодер виводить зображення в порядку показу. Кожне зображення зберігає PTS, DTS і тривалість відповідного вхідного блоку доступу, а також ідентифікатор кадру, ідентифікатор потоку й атрибути, які передав застосунок. Це діє як тоді, коли Neat автоматично вставляє `h264parse` або `h265parse`, так і тоді, коли ви додаєте розбирач вручну. `FileInput` не створює цих міток застосунку.

@@ -149,6 +149,7 @@ struct InputStream::State {
   std::function<void(const SampleSpec&, const SampleSpec&)> on_caps_change;
   std::optional<SampleSpec> current_tensor_spec;
   size_t alloc_bytes = 0;
+  bool preserve_frame_identity = false;
   bool timing_enabled = false;
   GstCaps* current_caps = nullptr;
   GstVideoInfo current_vinfo{};

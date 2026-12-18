@@ -777,6 +777,8 @@ static void fill_output_meta_from_sample(GstSample* sample, Sample* out) {
     return;
   }
   GstCustomMeta* meta = sima_meta_find(buffer);
+  if (!meta)
+    meta = gst_buffer_get_custom_meta(buffer, simaai::gst::kFrameIdentityMeta);
   GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
   if (!s) {
     restore_sample_timing_from_gst_buffer(buffer, out);
