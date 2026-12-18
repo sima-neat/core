@@ -17,9 +17,8 @@ This map links common tasks to concrete in-repo references. Tutorials live under
 
 ## Model workflows
 
-- Object detection (YOLOv8): `tutorials/012_detect_objects_with_yolov8/`
-- Image classification (ResNet-50): `tutorials/013_classify_images_with_resnet50/`
-- Decoding detection boxes (`SimaBoxDecode`): `tutorials/007_read_detection_boxes/`
+- Object detection and box decoding (YOLOv8): `tutorials/007_read_detection_boxes/`
+- Image classification (ResNet-50): `tutorials/001_run_your_first_model/`
 
 ## Tensor and sample handling
 

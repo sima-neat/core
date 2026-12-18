@@ -320,7 +320,7 @@ void InputStream::start(std::function<void(Sample)> on_output,
         if (timings)
           t_wait_start = std::chrono::steady_clock::now();
         bool eos_seen = false;
-        GstSample* sample = nullptr;
+        std::unique_ptr<GstSample, decltype(&gst_sample_unref)> sample(nullptr, gst_sample_unref);
         if (st->use_callbacks) {
           {
             std::unique_lock<std::mutex> lock(st->cb_mu);
@@ -328,7 +328,7 @@ void InputStream::start(std::function<void(Sample)> on_output,
               st->cb_cv.wait_for(lock, std::chrono::milliseconds(worker_poll_ms));
             }
             if (!st->cb_queue.empty()) {
-              sample = st->cb_queue.front();
+              sample.reset(st->cb_queue.front());
               st->cb_queue.pop_front();
               st->cb_cv.notify_one();
             } else if (st->cb_eos.load()) {
@@ -353,7 +353,7 @@ void InputStream::start(std::function<void(Sample)> on_output,
                 st->pipeline, st->appsink, worker_poll_ms, st->diag, "InputStream::start",
                 &eos_seen);
             if (sample_opt.has_value()) {
-              sample = sample_opt.value();
+              sample.reset(sample_opt.value());
             }
           }
         }
@@ -406,7 +406,7 @@ void InputStream::start(std::function<void(Sample)> on_output,
         std::chrono::steady_clock::time_point t_decode_start{};
         if (timings)
           t_decode_start = std::chrono::steady_clock::now();
-        Sample out = decode_sample_from_inputstream_state(*st, sample, "InputStream::start");
+        Sample out = decode_sample_from_inputstream_state(*st, sample.get(), "InputStream::start");
         if (pipeline_or_graph_debug_enabled()) {
           const char* kind = "Unknown";
           if (out.kind == SampleKind::TensorSet)
@@ -440,10 +440,10 @@ void InputStream::start(std::function<void(Sample)> on_output,
                          first.storage ? static_cast<int>(first.storage->kind) : -1,
                          has_holder ? "true" : "false");
           }
-          GstBuffer* buf = gst_sample_get_buffer(sample);
+          GstBuffer* buf = gst_sample_get_buffer(sample.get());
           const guint before = buf ? GST_MINI_OBJECT_REFCOUNT_VALUE(buf) : 0u;
           if (buf) {
-            GstSample* sample_ref = gst_sample_ref(sample);
+            GstSample* sample_ref = gst_sample_ref(sample.get());
             const guint after_sample_ref = GST_MINI_OBJECT_REFCOUNT_VALUE(buf);
             gst_sample_unref(sample_ref);
             const guint after_sample_unref = GST_MINI_OBJECT_REFCOUNT_VALUE(buf);
@@ -456,7 +456,7 @@ void InputStream::start(std::function<void(Sample)> on_output,
           std::fprintf(stderr, "[INPUTSTREAM] before sample_unref buffer=%p refcnt=%u pool=%p\n",
                        static_cast<void*>(buf), before,
                        buf ? static_cast<void*>(buf->pool) : nullptr);
-          gst_sample_unref(sample);
+          sample.reset();
           if (buf_ref) {
             const guint after = GST_MINI_OBJECT_REFCOUNT_VALUE(buf_ref);
             std::fprintf(stderr, "[INPUTSTREAM] after sample_unref buffer=%p refcnt=%u pool=%p\n",
@@ -465,7 +465,7 @@ void InputStream::start(std::function<void(Sample)> on_output,
             gst_buffer_unref(buf_ref);
           }
         } else {
-          gst_sample_unref(sample);
+          sample.reset();
         }
         if (st->stop_requested.load()) {
           break;

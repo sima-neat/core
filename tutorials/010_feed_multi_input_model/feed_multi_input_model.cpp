@@ -9,6 +9,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -85,30 +86,36 @@ int main(int argc, char** argv) {
     // END STEP
 
     // STEP push-and-read
-    auto outs = run.run(simaai::neat::Sample{bundle}, /*timeout_ms=*/1000);
+    simaai::neat::Sample batch;
+    batch.push_back(std::move(bundle));
+    auto out = run.run(batch, /*timeout_ms=*/1000);
     // END STEP
     // END CORE LOGIC
 
-    if (outs.empty())
+    if (out.empty())
       throw std::runtime_error("bundle output missing");
-    // `Run::run(Sample)` returns one Sample. When the logical result has multiple fields,
-    // that Sample is itself a Bundle; `front()` would mean "first field inside the bundle",
-    // not "first output sample".
-    const simaai::neat::Sample& out = outs;
     if (out.kind != simaai::neat::SampleKind::Bundle)
       throw std::runtime_error("expected bundle output");
     if (out.fields.size() != 2U)
       throw std::runtime_error("expected two bundle fields");
 
     std::cout << "bundle_fields=" << out.fields.size() << "\n";
-    for (std::size_t i = 0; i < out.fields.size(); ++i) {
-      const auto& field = out.fields[i];
-      const bool has_tensor = field.tensor.has_value() || !field.tensors.empty();
-      const std::string label =
-          !field.port_name.empty()
-              ? field.port_name
-              : (!field.stream_label.empty() ? field.stream_label : ("field_" + std::to_string(i)));
-      std::cout << "  field=" << label << " has_tensor=" << (has_tensor ? "yes" : "no") << "\n";
+    bool has_left = false;
+    bool has_right = false;
+    for (const auto& field : out.fields) {
+      if (field.port_name == "left" && !has_left) {
+        has_left = true;
+      } else if (field.port_name == "right" && !has_right) {
+        has_right = true;
+      } else {
+        throw std::runtime_error("expected bundle ports left and right");
+      }
+      const bool has_tensor =
+          field.kind == simaai::neat::SampleKind::TensorSet && !field.tensors.empty();
+      if (!has_tensor)
+        throw std::runtime_error("expected tensor payload for port " + field.port_name);
+      std::cout << "  field=" << field.port_name << " has_tensor=" << (has_tensor ? "yes" : "no")
+                << "\n";
     }
     std::cout << "[OK] 010_feed_multi_input_model\n";
     return 0;

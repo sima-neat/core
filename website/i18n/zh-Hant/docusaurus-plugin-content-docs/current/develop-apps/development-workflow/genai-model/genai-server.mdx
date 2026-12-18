@@ -62,7 +62,7 @@ finally:
 </CodeTab>
 </CodeTabs>
 
-在 C++ 中，使用 `serve()` 來建立一個同步的前端伺服器。當您的 C++ 或 Python 應用程式管理伺服器的生命週期時，請使用 `start()` 和 `stop()`。`start()` 會等到伺服器開始監聽後才傳回。若設定的連接埠已被使用，它會擲回例外並保留已註冊的模型。請在連接埠釋出後重試，或建立新的伺服器以使用其他連接埠。
+在 C++ 中，使用 `serve()` 來建立一個同步的前端伺服器。當您的 C++ 或 Python 應用程式管理伺服器的生命週期時，請使用 `start()` 和 `stop()`。`start()` 會等到伺服器開始監聽後才傳回。若設定的連接埠已被使用，它會擲回例外並保留已註冊的模型。請在連接埠釋出後重試，或建立新的伺服器以使用其他連接埠。若在暖機期間呼叫 `stop()`，暖機推論仍會執行完畢；之後 `start()` 會擲回例外，`serve()` 則會返回，兩者都不會開始監聽。
 當預設主機或連接埠不適用時，請設定 `GenAIServerOptions`。在開始接聽之前，伺服器會為每個已註冊的模型執行一次靜默的暖機推論，讓第一個客戶端請求不必承擔完整的初始化成本。暖機不會輸出生成的文字或效能統計資料。
 呼叫 `stop()` 也能移除所有已註冊的模型；在重新啟動相同的伺服器物件之前，請再次新增這些模型。
 
@@ -135,7 +135,7 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
 
 對於 VLM 請求，OpenAI 對話 `image_url` 內容部分必須包含一個 base64 資料 URI，例如 `data:image/jpeg;base64,...`。影像解碼需要一個具有 OpenCV 支援的 Neat 版本。
 
-若提示未留下回覆空間，會傳回 `context_length_exceeded`（HTTP 400，若串流已開始則傳回 SSE 錯誤）。生成達到上下文或輸出詞元上限時，會傳回 `finish_reason: "length"`。正常完成會傳回 `"stop"`。每個聊天請求都要傳送完整的訊息記錄。
+若提示未留下回覆空間，會傳回 `context_length_exceeded`（HTTP 400；若串流已開始，則傳回 SSE 錯誤，在 Ollama 相容路由上則傳回含 `"done": true` 與 `code` 的最後一行 NDJSON）。生成達到上下文或輸出詞元上限時，會傳回 `finish_reason: "length"`。正常完成會傳回 `"stop"`。每個聊天請求都要傳送完整的訊息記錄。
 
 ## 重複使用提示詞上下文
 
@@ -244,9 +244,11 @@ curl http://<modalix-ip>:9998/stop \
   -d '{"model": "llm"}'
 ```
 
-省略 `model` 以取消所有正在進行的串流。這個 HTTP 路由會取消正在進行的串流生成；它不會取消同步請求，也不會停止伺服器程序。從擁有應用程式中呼叫 `server.stop()`，以停止使用 `server.start()` 啟動的伺服器。
+省略 `model` 或傳送空白的要求主體，可取消所有進行中的串流。`POST /stop` 不會取消同步要求，也不會停止伺服器。仍保持連線的 OpenAI 相容聊天或文字補全串流遭取消時，會先收到 `request_cancelled` 錯誤事件，再收到 `[DONE]`。遭取消的音訊串流會以含 `finish_reason: "interrupted"` 的 `audio.transcription.done` 或 `audio.translation.done` 事件和 `[DONE]` 結束；Ollama 相容的 `/api/*` 串流則以含 `"done": true` 與 `"done_reason": "interrupted"` 的最後一行結束。
 
-取消 OpenAI 相容的聊天或文字補全串流時，會先傳送 `request_cancelled` 錯誤事件，再傳送 `[DONE]`。
+如果串流用戶端中斷連線而導致寫入失敗，伺服器只會取消該串流。伺服器可能要等到嘗試寫入時，才能偵測到連線已中斷。
+
+若以 `server.start()` 在背景啟動伺服器，請由管理伺服器的應用程式呼叫 `server.stop()`。它會先要求取消進行中的串流，再等待背景伺服器結束。同步要求不會取消。若在 C++ 使用阻塞式 `serve()`，請在呼叫 `serve()` 後從另一個執行緒呼叫 `server.stop()`。重新啟動或銷毀伺服器前，請等待呼叫 `serve()` 的執行緒返回，再對該執行緒執行 join。在另一個執行緒中執行的 `start()` 呼叫也請以相同方式等待。管理伺服器的應用程式應依序執行生命週期操作。
 
 ## LoRA 轉接器切換
 
@@ -270,11 +272,13 @@ curl http://<modalix-ip>:9998/unset_lora \
 
 ## 錯誤
 
-- 輸入無效（例如缺少 `model` 或音訊 `file`）時傳回 HTTP 400。生成請求中的 `cache_id` 必須是非空字串或 `null`。
+- 輸入無效（例如 JSON 格式錯誤、`messages` 或 `prompt` 無效，或缺少 `model` 或音訊 `file`）時，會在開始串流前傳回 HTTP 400。生成要求中的 `cache_id` 可接受非空字串或 `null`。
 - 要求未知的服務模型時傳回 HTTP 404。
 - 模型忙碌時要求管理快取會傳回 HTTP 409。
 - 所有槽位已指派時，要求新快取 ID 的非串流請求會傳回 HTTP 429，錯誤型別為 `cache_capacity_error`。
-- 串流開始前，其他剖析或執行錯誤會傳回 HTTP 500。
+- 串流開始前發生其他伺服器或執行錯誤時，會傳回 HTTP 500。
+
+詞元上限必須是 0 到 65535 之間的整數（含兩端）。即使另一個欄位的優先順序較高，伺服器也會檢查每個已指定的上限。優先順序依序為 `max_tokens`、`max_completion_tokens`，以及 Ollama 相容路由上的 `options.num_predict`。若要略過某個欄位，請省略該上限或設為 `null`。選用的值為 0 時，會保留模型的預設值。在 Ollama 相容路由上，`options.num_predict` 也接受 `-1` 與 `-2`，且 `options` 可以是 `null`；這些值如同省略該欄位，不會自行設定上限。不支援其他負值。生成仍受模型的上下文長度限制。
 
 串流開始前會以 JSON 封裝傳回錯誤，例如 `{"error":{"message":"...","type":"invalid_request_error"}}`。串流開始後，錯誤會透過端點的 SSE 或 NDJSON 串流傳送。快取容量已滿時，OpenAI 相容串流會傳送型別為 `cache_capacity_error` 的 SSE 錯誤，並以 `[DONE]` 結束。Ollama 相容串流則將 `code` 設為 `cache_capacity_error` 後結束。
 
