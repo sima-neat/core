@@ -1,9 +1,15 @@
+#include "gst/GstHelpers.h"
+#include "gst/GstInit.h"
 #include "nodes/groups/VideoSender.h"
+#include "nodes/sima/H264Packetize.h"
 #include "jpeg_rtp_udp_sink_fixture.h"
 #include "pipeline/ErrorCodes.h"
 #include "test_main.h"
 #include "test_utils.h"
 
+#include <gst/gst.h>
+
+#include <locale>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -31,6 +37,61 @@ simaai::neat::nodes::groups::VideoSenderOptions deprecated_h264_encoded_options(
   return simaai::neat::nodes::groups::VideoSenderOptions::H264RtpUdpFromEncoded();
 }
 #pragma GCC diagnostic pop
+
+// A locale that groups thousands, as a caller's std::locale::global may install.
+struct GroupedThousands : std::numpunct<char> {
+  char do_thousands_sep() const override {
+    return ',';
+  }
+  std::string do_grouping() const override {
+    return "\3";
+  }
+};
+
+// The fragment of the element `factory` within a launch description.
+std::string element_fragment(const std::string& description, const std::string& factory) {
+  const std::size_t begin = description.find(factory + " ");
+  require(begin != std::string::npos, "launch description lacks " + factory);
+  return description.substr(begin, description.find(" ! ", begin) - begin);
+}
+
+void require_payloader_mtu_under_grouped_locale() {
+  using simaai::neat::nodes::groups::RtspCodec;
+  using simaai::neat::nodes::groups::VideoSender;
+  using simaai::neat::nodes::groups::VideoSenderOptions;
+  const std::locale original;
+  const std::locale grouped(original, new GroupedThousands);
+  std::locale::global(grouped);
+  std::vector<std::string> fragments;
+  try {
+    fragments.push_back(simaai::neat::nodes::H264Packetize(96, 1)->backend_fragment(9));
+    fragments.push_back(element_fragment(
+        VideoSender(VideoSenderOptions::Passthrough(RtspCodec::H265)).describe_backend(),
+        "rtph265pay"));
+    require(std::locale() == grouped, "building a sender must not change the caller's locale");
+  } catch (...) {
+    std::locale::global(original);
+    throw;
+  }
+  std::locale::global(original);
+
+  simaai::neat::gst_init_once();
+  for (const auto& fragment : fragments) {
+    require_contains(fragment, " mtu=1200 ", "a grouped locale must not format the RTP mtu");
+    const std::string factory = fragment.substr(0, fragment.find(' '));
+    if (!simaai::neat::element_exists(factory.c_str()))
+      continue;
+    GError* error = nullptr;
+    GstElement* element = gst_parse_launch(fragment.c_str(), &error);
+    const std::string message = error ? error->message : "";
+    if (error)
+      g_error_free(error);
+    if (element)
+      gst_object_unref(element);
+    require(element != nullptr && message.empty(),
+            "GStreamer must parse the payloader fragment: " + fragment + " " + message);
+  }
+}
 
 } // namespace
 
@@ -408,4 +469,6 @@ RUN_TEST(
                          "VideoSenderOptions: fps must be > 0");
       require_neat_error([] { (void)VideoSenderOptions::Passthrough(static_cast<RtspCodec>(-1)); },
                          invalid, "VideoSenderOptions: codec not supported by Passthrough");
+
+      require_payloader_mtu_under_grouped_locale();
     }));
