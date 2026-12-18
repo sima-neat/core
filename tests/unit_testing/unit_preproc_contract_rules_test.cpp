@@ -43,6 +43,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <gst/gst.h>
@@ -118,6 +119,45 @@ void set_model_managed_preproc_max_input_shape(simaai::neat::PreprocOptions* opt
 #endif
 }
 
+// Redirects stderr to a temporary file until finish(); the destructor restores it on failure.
+class StderrCapture {
+public:
+  StderrCapture() {
+    stream_ = std::tmpfile();
+    require(stream_ != nullptr, "could not open the stderr capture");
+    std::fflush(stderr);
+    saved_ = dup(STDERR_FILENO);
+    require(saved_ >= 0 && dup2(fileno(stream_), STDERR_FILENO) >= 0, "could not capture stderr");
+  }
+  StderrCapture(const StderrCapture&) = delete;
+  StderrCapture& operator=(const StderrCapture&) = delete;
+  ~StderrCapture() {
+    if (saved_ >= 0) {
+      std::fflush(stderr);
+      dup2(saved_, STDERR_FILENO);
+      close(saved_);
+    }
+    if (stream_)
+      std::fclose(stream_);
+  }
+  std::string finish() {
+    std::fflush(stderr);
+    require(dup2(saved_, STDERR_FILENO) >= 0, "could not restore stderr");
+    close(saved_);
+    saved_ = -1;
+    std::rewind(stream_);
+    std::string log;
+    char chunk[4096];
+    while (const auto count = std::fread(chunk, 1U, sizeof(chunk), stream_))
+      log.append(chunk, count);
+    return log;
+  }
+
+private:
+  std::FILE* stream_ = nullptr;
+  int saved_ = -1;
+};
+
 std::vector<int> model_managed_preproc_max_input_shape(const simaai::neat::PreprocOptions& opt) {
 #ifdef SIMA_NEAT_INTERNAL
   if (opt.model_lineage) {
@@ -134,7 +174,8 @@ std::vector<int> model_managed_preproc_max_input_shape(const simaai::neat::Prepr
 sima_test::ModelArchiveFixture
 make_preproc_fixture(const std::string& tag, int canvas = 640,
                      const nlohmann::json& input_range = nlohmann::json::array({0.0, 1.0}),
-                     bool mpk_image_preproc = false, int channels = 3) {
+                     bool mpk_image_preproc = false, int channels = 3,
+                     const nlohmann::json& mpk_preproc_params = nullptr) {
   const auto fixture = sima_test::make_model_archive_fixture(tag,
                                                              {
                                                                  {"etc/test_model_mpk.json",
@@ -292,6 +333,8 @@ make_preproc_fixture(const std::string& tag, int canvas = 640,
     // This historical token is only for route-plan inspection. Executable-contract
     // tests keep Cast -> MLA and let Model add its supported image preprocessing.
     manifest["plugins"][0]["config_params"]["kernel"] = "preproc";
+    if (mpk_preproc_params.is_object())
+      manifest["plugins"][0]["config_params"]["params"].update(mpk_preproc_params);
   }
   std::ofstream(mpk_path, std::ios::trunc) << manifest.dump();
   // Image preprocessing comes from Model::Options; the MPK describes its tensor target.
@@ -571,41 +614,68 @@ RUN_TEST(
                          "the warning must name its API");
       }
 
-      // Calibration extrema never specify a normalization recipe. In particular,
-      // [0.2, 0.8] may be observed after /255 without changing that preprocessing.
+      // On a selected image route, normalize Auto resolves On with mean 0 and stddev 1. Neither
+      // calibration extrema nor the package's preproc fields choose the recipe.
       {
         const auto check = [](const sima_test::ModelArchiveFixture& fixture,
-                              const Model::Options& options, bool normalize, bool advisory,
+                              const Model::Options& options, bool normalize,
                               const std::string& label) {
           Model model(fixture.tar_path, options);
           const auto plan = model.resolved_preprocess_plan();
           require(plan.effective.normalize.enable == (normalize ? AutoFlag::On : AutoFlag::Off),
-                  label + ": normalization must follow explicit configuration only");
-          std::size_t advisories = 0;
-          for (const auto& warning : plan.warnings) {
-            if (warning.find("preprocess.normalize=Auto resolved Off") == std::string::npos)
-              continue;
-            ++advisories;
-            require_contains(warning, "preprocess.normalize.enable=On",
-                             label + ": diagnostic must explain explicit normalization");
-            require_contains(warning, "preprocess.preset",
-                             label + ": diagnostic must mention presets");
-          }
-          require(advisories == (advisory ? 1U : 0U),
-                  label + ": only unconfigured Auto on an image route needs one advisory");
+                  label + ": unexpected effective normalization");
+          for (const auto& warning : plan.warnings)
+            require_not_contains(warning, "preprocess.normalize=Auto resolved",
+                                 label + ": the image default is not an advisory");
           return plan;
+        };
+        const auto require_identity = [](const ResolvedPreprocessPlan& plan,
+                                         const std::string& label) {
+          require(plan.effective.normalize.mean == std::array{0.0f, 0.0f, 0.0f} &&
+                      plan.effective.normalize.stddev == std::array{1.0f, 1.0f, 1.0f},
+                  label + ": default statistics must be mean 0 and stddev 1");
         };
         const nlohmann::json ranges[] = {
             nlohmann::json::array({0.0, 1.0}), nlohmann::json::array({0.2, 0.8}),
             nlohmann::json::array({-1.0, 1.0}), nlohmann::json::array({0.0, 255.0}), nullptr};
         for (const auto& range : ranges) {
           const auto fixture = make_preproc_fixture("normalize_observed_range", 640, range, true);
-          const auto plan = check(fixture, {}, false, true, "MPK image route " + range.dump());
+          const std::string label = "MPK image route " + range.dump();
+          const auto plan = check(fixture, {}, true, label);
           require(plan.requested.normalize.enable == AutoFlag::Auto,
-                  "the public Auto option must be preserved");
-          require(plan.effective.normalize.mean == std::array{0.0f, 0.0f, 0.0f} &&
-                      plan.effective.normalize.stddev == std::array{1.0f, 1.0f, 1.0f},
-                  "observed extrema must not replace the default statistics");
+                  label + ": the public Auto option must be preserved");
+          require(plan.enabled && plan.resolved_kind == InputKind::Image &&
+                      plan.graph_family == PreprocessGraphFamily::Preproc,
+                  label + ": the image default must enable the Preproc stage");
+          require_identity(plan, label);
+        }
+
+        // The package's preproc fields describe a kernel configuration, not a training recipe.
+        const nlohmann::json package_fields[] = {
+            nlohmann::json::object({{"normalize", false}}),
+            nlohmann::json::object({{"normalize", true},
+                                    {"channel_mean", {0.485, 0.456, 0.406}},
+                                    {"channel_stddev", {0.229, 0.224, 0.225}}}),
+            nlohmann::json::object({{"normalize", false},
+                                    {"channel_mean", {0.5, 0.5, 0.5}},
+                                    {"channel_stddev", {0.5, 0.5, 0.5}}}),
+            nlohmann::json::object({{"channel_mean", {0.1, 0.2, 0.3}}})};
+        for (const auto& fields : package_fields) {
+          const auto fixture = make_preproc_fixture(
+              "normalize_package_fields", 640, nlohmann::json::array({0.0, 1.0}), true, 3, fields);
+          const std::string label = "package fields " + fields.dump();
+          require_identity(check(fixture, {}, true, label), label);
+          Model::Options off;
+          off.preprocess.normalize.enable = AutoFlag::Off;
+          check(fixture, off, false, label + " explicit Off");
+          Model::Options stats;
+          stats.preprocess.normalize.mean = {0.2f, 0.3f, 0.4f};
+          stats.preprocess.normalize.stddev = {0.6f, 0.7f, 0.8f};
+          stats.preprocess.normalize.has_explicit_stats = true;
+          const auto stats_plan = check(fixture, stats, true, label + " user statistics");
+          require(stats_plan.effective.normalize.mean == stats.preprocess.normalize.mean &&
+                      stats_plan.effective.normalize.stddev == stats.preprocess.normalize.stddev,
+                  label + ": user statistics must win over the package fields");
         }
 
         const auto fixture = make_preproc_fixture("normalize_explicit_policy", 640,
@@ -613,28 +683,127 @@ RUN_TEST(
         Model::Options image;
         image.preprocess.kind = InputKind::Image;
         image.preprocess.enable = AutoFlag::On;
-        check(fixture, image, false, true, "explicit image route");
-        require(!PreprocOptions(Model(fixture.tar_path, image)).normalize,
-                "model-managed Preproc must keep unconfigured normalization Off");
+        require_identity(check(fixture, image, true, "explicit image route"),
+                         "explicit image route");
+        {
+          const PreprocOptions opt(Model(fixture.tar_path, image));
+          require(opt.normalize && opt.channel_mean == std::vector<float>{0.0f, 0.0f, 0.0f} &&
+                      opt.channel_stddev == std::vector<float>{1.0f, 1.0f, 1.0f},
+                  "model-managed Preproc must scale pixels by 1/255 for normalize Auto");
+          require(!opt.rescale_factor.has_value(),
+                  "ordinary image preprocessing must not gain a fixed rescale factor");
+        }
+        // This route's Preproc stage casts to BF16 without quantizing or tessellating, so
+        // image or tensor requests for either are refused instead of advertised.
+        for (const auto kind : {InputKind::Image, InputKind::Tensor}) {
+          for (const bool tess : {false, true}) {
+            auto unsupported = image;
+            unsupported.preprocess.kind = kind;
+            (tess ? unsupported.preprocess.tessellate.enable
+                  : unsupported.preprocess.quantize.enable) = AutoFlag::On;
+            const std::string label = std::string(kind == InputKind::Image ? "image " : "tensor ") +
+                                      (tess ? "tessellate" : "quantize") + " On";
+            bool refused = false;
+            try {
+              Model model(fixture.tar_path, unsupported);
+            } catch (const std::exception& e) {
+              refused = true;
+              require_contains(e.what(),
+                               kind == InputKind::Tensor
+                                   ? std::string("unavailable")
+                                   : std::string("does not support requested op '") +
+                                         (tess ? "tessellate'" : "quantize'"),
+                               label + ": the refusal must name the missing operation");
+            }
+            require(refused, label + ": a route without that operation must refuse it");
+          }
+        }
+        {
+          // The raw-model hint appears only when planner diagnostics are requested.
+          auto verbose = image;
+          verbose.verbose.planner = true;
+          StderrCapture capture;
+          { Model model(fixture.tar_path, verbose); }
+          const std::string log = capture.finish();
+          require_contains(log, "preprocess.normalize=Auto resolved On for image input",
+                           "planner diagnostics must report the image default");
+          require_contains(log, "set preprocess.normalize.enable=Off",
+                           "planner diagnostics must name the raw-pixel setting");
+          StderrCapture quiet;
+          { Model model(fixture.tar_path, image); }
+          require_not_contains(quiet.finish(), "preprocess.normalize=Auto resolved",
+                               "ordinary construction must not print the image default");
+          // An authored fixed factor sets the scale, so the hint does not offer Off.
+          verbose.preprocess.rescale_factor = 1.0f;
+          StderrCapture fixed;
+          { Model model(fixture.tar_path, verbose); }
+          const std::string fixed_log = fixed.finish();
+          require_contains(fixed_log, "preprocess.rescale_factor sets the pixel scale",
+                           "planner diagnostics must name the authored fixed factor");
+          require_not_contains(fixed_log, "set preprocess.normalize.enable=Off",
+                               "normalize Off does not undo an authored fixed factor");
+        }
+
+#ifdef SIMA_NEAT_INTERNAL
+        // Ordinary YUYV (with its explicit color) and NV12 stages lower and publish the default.
+        {
+          using Adapter = pipeline_internal::sima::kernel_lowering::PreprocFrameAdapter;
+          ImageColorOptions color;
+          color.matrix = ImageColorMatrix::Bt709;
+          color.range = ImageYuvRange::Limited;
+          for (const auto format : {PreprocessColorFormat::YUYV, PreprocessColorFormat::NV12}) {
+            const std::string label = format == PreprocessColorFormat::YUYV ? "YUYV" : "NV12";
+            auto yuv = image;
+            yuv.preprocess.color_convert.input_format = format;
+            yuv.preprocess.input_max_width = 640;
+            yuv.preprocess.input_max_height = 480;
+            const PreprocOptions opt(Model(fixture.tar_path, yuv));
+            require(opt.normalize && !opt.rescale_factor && opt.compiled_contract != nullptr,
+                    label + ": model-managed Preproc must normalize without a fixed factor");
+            auto policy = opt.compiled_contract->payload;
+            if (policy.resolved_exec_backend.empty())
+              policy.resolved_exec_backend = "EVXX";
+            if (format == PreprocessColorFormat::YUYV)
+              policy.input_color = color;
+            require(policy.normalize == 1 && !policy.rescale_factor &&
+                        policy.channel_mean == std::vector<double>{0.0, 0.0, 0.0} &&
+                        policy.channel_stddev == std::vector<double>{1.0, 1.0, 1.0},
+                    label + ": the stage payload must carry the identity default");
+            const auto checked = Adapter::check_policy(policy);
+            require(std::holds_alternative<std::shared_ptr<const Adapter::CheckedPolicy>>(checked),
+                    label + ": the frame adapter rejected the stage");
+            const auto frozen = Adapter::checked_initial_preprocess_facts(
+                std::get<std::shared_ptr<const Adapter::CheckedPolicy>>(checked));
+            require(std::holds_alternative<::simaai::gst::TensorBufferPreprocessFactsOwner>(frozen),
+                    label + ": no initial preprocess facts");
+            const auto* facts = ::simaai::gst::tensor_buffer_preprocess_facts(
+                std::get<::simaai::gst::TensorBufferPreprocessFactsOwner>(frozen));
+            require(facts != nullptr && facts->normalize,
+                    label + ": the stage must publish normalized output");
+          }
+        }
+#endif
 
         auto options = image;
         options.preprocess.normalize.enable = AutoFlag::Off;
-        check(fixture, options, false, false, "explicit Off");
+        check(fixture, options, false, "explicit Off");
+        require(!PreprocOptions(Model(fixture.tar_path, options)).normalize,
+                "explicit Off must keep model-managed Preproc unnormalized");
         options.preprocess.normalize.enable = AutoFlag::On;
         options.preprocess.normalize.mean = {0.1f, 0.2f, 0.3f};
         options.preprocess.normalize.stddev = {0.4f, 0.5f, 0.6f};
-        const auto explicit_plan = check(fixture, options, true, false, "explicit On");
+        const auto explicit_plan = check(fixture, options, true, "explicit On");
         require(explicit_plan.effective.normalize.mean == options.preprocess.normalize.mean &&
                     explicit_plan.effective.normalize.stddev == options.preprocess.normalize.stddev,
                 "explicit On must preserve the authored statistics");
         options.preprocess.normalize.enable = AutoFlag::Auto;
         options.preprocess.normalize.has_explicit_stats = true;
-        check(fixture, options, true, false, "Auto with explicit statistics");
+        check(fixture, options, true, "Auto with explicit statistics");
 
         for (const auto preset : {NormalizePreset::ImageNet, NormalizePreset::COCO_YOLO}) {
           options = image;
           options.preprocess.preset = preset;
-          check(fixture, options, true, false, "preset normalization");
+          check(fixture, options, true, "preset normalization");
         }
 
         // The effective transform list owns intent, including an Auto-only list
@@ -642,25 +811,38 @@ RUN_TEST(
         const auto transform_fixture = make_preproc_fixture(
             "normalize_transform_route", 640, nlohmann::json::array({0.2, 0.8}), true);
         options = {};
-        options.preprocess.normalize.enable = AutoFlag::On;
+        options.preprocess.normalize.enable = AutoFlag::Off;
         Transform transform;
         transform.type = TransformType::Normalize;
         options.preprocess.transforms = {transform};
-        check(transform_fixture, options, false, true, "transform Auto overrides simple On");
+        require_identity(check(transform_fixture, options, true, "transform Auto over simple Off"),
+                         "transform Auto");
+        {
+          // Transforms replace the simple settings, so the hint names the Normalize transform.
+          auto verbose = options;
+          verbose.verbose.planner = true;
+          StderrCapture capture;
+          { Model model(transform_fixture.tar_path, verbose); }
+          const std::string log = capture.finish();
+          require_contains(log, "set enable=Off on a Normalize transform",
+                           "planner diagnostics must name the transform setting");
+          require_not_contains(log, "set preprocess.normalize.enable=Off",
+                               "the simple setting is ignored when transforms override it");
+        }
         options.preprocess.transforms[0].normalize.enable = AutoFlag::Off;
-        check(transform_fixture, options, false, false, "transform Off");
+        check(transform_fixture, options, false, "transform Off");
         options.preprocess.transforms[0].normalize.enable = AutoFlag::On;
-        check(transform_fixture, options, true, false, "transform On");
+        check(transform_fixture, options, true, "transform On");
         options.preprocess.transforms[0].normalize.enable = AutoFlag::Auto;
         options.preprocess.transforms[0].normalize.has_explicit_stats = true;
-        check(transform_fixture, options, true, false, "transform statistics");
+        check(transform_fixture, options, true, "transform statistics");
 
         const auto tensor_fixture = make_preproc_fixture("normalize_tensor_route");
         options = {};
         options.preprocess.kind = InputKind::Tensor;
-        check(tensor_fixture, options, false, false, "tensor route");
+        check(tensor_fixture, options, false, "tensor route");
         options.preprocess.enable = AutoFlag::Off;
-        check(make_infer_only_fixture("normalize_preprocessing_disabled"), options, false, false,
+        check(make_infer_only_fixture("normalize_preprocessing_disabled"), options, false,
               "preprocessing disabled");
       }
 
@@ -751,9 +933,8 @@ RUN_TEST(
                 "PreprocOptions(Model) should expose model-managed output shape");
         require(!opt.output_dtype.empty(),
                 "PreprocOptions(Model) should expose model-managed output dtype");
-        require(!opt.normalize,
-                "PreprocOptions(Model) should derive normalize from the resolved preprocess plan, "
-                "not from legacy graph defaults");
+        require(opt.normalize,
+                "PreprocOptions(Model) should derive normalize from the resolved preprocess plan");
 #ifdef SIMA_NEAT_INTERNAL
         require(opt.compiled_contract != nullptr,
                 "model must retain its admitted preproc contract");

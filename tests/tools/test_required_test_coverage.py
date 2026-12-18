@@ -476,7 +476,9 @@ def test_encoder_runtime_alias_uses_canonical_guarded_registration():
 exact_spec = importlib.util.spec_from_file_location(
     'exact_selection', ROOT / 'tools/ci/verify_ctest_exact_selection.py')
 exact_selection = importlib.util.module_from_spec(exact_spec)
-exact_spec.loader.exec_module(exact_selection)
+# The tool imports its sibling check_test_coverage, as it does when run from tools/ci.
+with patch.object(sys, 'path', [str(ROOT / 'tools/ci'), *sys.path]):
+    exact_spec.loader.exec_module(exact_selection)
 
 
 def exact_lane_regexes():
@@ -487,11 +489,10 @@ def exact_lane_regexes():
         match = re.search(r'(?ms)^' + name + r'=\(\n(.*?)^\)', source)
         assert match is not None
         lanes[name] = '^(' + '|'.join(match[1].split()) + ')$'
-    for workflow in ('test-crash-correctness-nightly', 'test-stress-nightly'):
-        source = (ROOT / '.github/workflows' / (workflow + '.yml')).read_text()
-        for variable, regex in re.findall(r"(?m)^\s*([A-Z_]*REGEX)='([^'\n]*)'$", source):
-            lanes[workflow + ':' + variable] = regex
-    assert len(lanes) == 6
+    source = (ROOT / '.github/workflows/test-stress-nightly.yml').read_text()
+    for variable, regex in re.findall(r"(?m)^\s*([A-Z_]*REGEX)='([^'\n]*)'$", source):
+        lanes['test-stress-nightly:' + variable] = regex
+    assert len(lanes) == 4
     return lanes
 
 
@@ -545,18 +546,149 @@ def test_exact_lane_gate_precedes_each_execution_and_preserves_scope():
     guard = 'python3 tools/ci/verify_ctest_exact_selection.py --test-dir "${TEST_DIR}" --regex "${regex}"'
     assert guard in sanitizer
     assert sanitizer.index(guard) < sanitizer.index('ctest --test-dir "${TEST_DIR}"')
-    for name, variables in [('test-crash-correctness-nightly', ('CRITICAL_REGEX', 'REPEAT_REGEX')),
-                            ('test-stress-nightly', ('STRESS_REGEX', 'REPEAT_REGEX'))]:
-        workflow = (ROOT / '.github/workflows' / (name + '.yml')).read_text()
-        for variable in variables:
-            guard = 'python3 tools/ci/verify_ctest_exact_selection.py --test-dir "${TEST_DIR}" --regex "${' + variable + '}"'
-            assert workflow.count(guard) == 1
-            execution = workflow.index('-R "${' + variable + '}"')
-            assert workflow.index(guard) < execution
-        assert '--repeat "until-fail:${REPEAT_COUNT}"' in workflow
-        assert "github.event.inputs.repeat_count || '20'" in workflow
-    stress = (ROOT / '.github/workflows/test-stress-nightly.yml').read_text()
-    assert "github.event.inputs.stress_iters || '120'" in stress
+    workflow = yaml.safe_load((ROOT / '.github/workflows/test-stress-nightly.yml').read_text())
+    steps = workflow['jobs']['stress-gate']['steps']
+    [step] = [step for step in steps if "REPEAT_REGEX='" in step.get('run', '')]
+    run = step['run']
+    assert step['env']['REPEAT_COUNT'] == "${{ github.event.inputs.repeat_count || '20' }}"
+    guard = 'python3 tools/ci/verify_ctest_exact_selection.py --test-dir "${TEST_DIR}" --regex "${REPEAT_REGEX}"'
+    junit_path = 'JUNIT="${GITHUB_WORKSPACE}/_work/repeat.xml"'
+    execution = ('ctest --test-dir "${TEST_DIR}" --output-on-failure --repeat "until-fail:${REPEAT_COUNT}" '
+                 '-R "${REPEAT_REGEX}" --output-junit "${JUNIT}"')
+    results = guard + ' --junit "${JUNIT}"'
+    assert run.count(guard) == 2 and run.count(execution) == 1 and run.count(results) == 1
+    # Selection is checked before the repeat; every ID must have passed, none skipped, after it.
+    assert run.index(junit_path) < run.index(guard + '\n') < run.index(execution) < run.index(results)
+    assert 'exit 0' not in run
+    text = (ROOT / '.github/workflows/test-stress-nightly.yml').read_text()
+    assert 'STRESS_REGEX' not in text and 'stress_iters' not in text
+
+
+def active_lines(run):
+    return [line.strip() for line in run.splitlines() if line.strip() and not line.strip().startswith('#')]
+
+
+def stress_gate_steps():
+    return yaml.safe_load((ROOT / '.github/workflows/test-stress-nightly.yml').read_text())['jobs']['stress-gate']['steps']
+
+
+def step_defining(steps, variable):
+    [index] = [index for index, step in enumerate(steps)
+               if any(line.startswith(variable + "='") for line in active_lines(step.get('run', '')))]
+    return index
+
+
+def stress_gate_lists():
+    steps, lists = stress_gate_steps(), {}
+    for variable in ('SINGLE_PASS_REGEX', 'REPEAT_REGEX'):
+        [value] = [line[len(variable) + 1:].strip("'") for line in active_lines(steps[step_defining(steps, variable)]['run'])
+                   if line.startswith(variable + "='")]
+        lists[variable] = exact_selection.expected_ids(value)
+    return lists
+
+
+def cmake_registered_test_ids():
+    import re
+    cmake = re.sub(r'#[^\n]*', '', (ROOT / 'tests/CMakeLists.txt').read_text())
+    names = set(re.findall(r'simaneat_add_test\(NAME\s+([A-Za-z0-9_]+)', cmake))
+    for block in re.findall(r'(?ms)^set\([A-Z0-9_]+_TESTS\n(.*?)^\)', cmake):
+        names.update(block.split())
+    return names
+
+
+def test_single_pass_and_repeat_ids_are_disjoint_and_registered():
+    # Push CI selects these tests by label and does not check all of their registrations by name.
+    lists = stress_gate_lists()
+    single, repeat = lists['SINGLE_PASS_REGEX'], lists['REPEAT_REGEX']
+    assert sorted(set(single) & set(repeat)) == []
+    registered = cmake_registered_test_ids()
+    assert [name for name in single + repeat if name not in registered] == []
+
+
+def test_single_pass_registration_check_runs_once_before_the_repeat():
+    import re
+    steps = stress_gate_steps()
+    single, repeat = step_defining(steps, 'SINGLE_PASS_REGEX'), step_defining(steps, 'REPEAT_REGEX')
+    step = steps[single]
+    # An unconditional, collection-only command of its own: a missing ID fails the job before the repeat.
+    lines = active_lines(step['run'])
+    assert [line.split('=', 1)[0] for line in lines[:-1]] == ['TEST_DIR', 'SINGLE_PASS_REGEX']
+    assert lines[-1] == ('python3 tools/ci/verify_ctest_exact_selection.py --test-dir "${TEST_DIR}" '
+                         '--regex "${SINGLE_PASS_REGEX}"')
+    assert 'if' not in step and not step.get('continue-on-error', False)
+    assert single < repeat
+    # No command of the job hands the single-pass IDs to CTest, in any quoting.
+    assert [line for job_step in steps for line in active_lines(job_step.get('run', ''))
+            if re.search(r'\bctest\b', line) and 'SINGLE_PASS_REGEX' in line] == []
+
+
+def repeat_step_run():
+    workflow = yaml.safe_load((ROOT / '.github/workflows/test-stress-nightly.yml').read_text())
+    [step] = [step for step in workflow['jobs']['stress-gate']['steps'] if "REPEAT_REGEX='" in step.get('run', '')]
+    return step['run']
+
+
+@pytest.mark.parametrize('count,runs', [
+    ('1', True), ('20', True), ('1000', True),
+    ('0', False), ('1001', False), ('4294967297', False), ('', False), ('-1', False), ('2; true', False),
+])
+def test_repeat_step_runs_counts_ctest_can_hold(tmp_path, count, runs):
+    # CTest narrows the count to int: 4294967297 would run each test once and report green.
+    bin_dir = tmp_path / 'bin'; bin_dir.mkdir()
+    log = tmp_path / 'calls.log'
+    for tool in ('ctest', 'python3'):
+        (bin_dir / tool).write_text(f'#!/bin/sh\necho "{tool} $*" >> "{log}"\n')
+        (bin_dir / tool).chmod(0o755)
+    prefix = tmp_path / 'prefix'
+    test_dir = prefix / 'lib/sima-neat/tests'; test_dir.mkdir(parents=True)
+    image = prefix / 'share/sima-neat/test-assets/test.jpg'; image.parent.mkdir(parents=True); image.write_text('jpg')
+    model = tmp_path / 'resnet_50.tar.gz'; model.write_text('mpk')
+    (tmp_path / '_work').mkdir(); (tmp_path / '_work/test_dir.txt').write_text(f'{test_dir}\n')
+    env = {'PATH': f'{bin_dir}:/usr/bin:/bin', 'GITHUB_WORKSPACE': str(tmp_path), 'REPEAT_COUNT': count,
+           'SIMA_RESNET50_TAR': str(model)}
+    result = subprocess.run(['bash', '-e', '-c', repeat_step_run()], cwd=tmp_path, env=env,
+                            capture_output=True, text=True)
+    calls = log.read_text() if log.exists() else ''
+    if runs:
+        assert result.returncode == 0, result.stderr
+        assert f'--repeat until-fail:{count} ' in calls and '--junit' in calls
+    else:
+        assert result.returncode == 1 and calls == ''
+        assert 'repeat_count' in result.stderr
+
+
+def exact_lane_junit_fixture(tmp_path):
+    (tmp_path / 'CMakeLists.txt').write_text('''cmake_minimum_required(VERSION 3.16)
+project(exact_results NONE)
+enable_testing()
+add_test(NAME passing COMMAND sh -c "exit 0")
+add_test(NAME skipping COMMAND sh -c "exit 77")
+set_tests_properties(skipping PROPERTIES SKIP_RETURN_CODE 77)
+''')
+    build = tmp_path / 'build'
+    subprocess.run(['cmake', '-S', str(tmp_path), '-B', str(build)], check=True, capture_output=True)
+    return build
+
+
+@pytest.mark.parametrize('ran,checked,error', [
+    ('^(passing)$', '^(passing)$', None),
+    ('^(passing|skipping)$', '^(passing|skipping)$', 'did not pass'),
+    ('^(passing)$', '^(passing|skipping)$', 'Selected/result IDs differ'),
+])
+def test_exact_lane_junit_requires_each_id_passed(tmp_path, monkeypatch, capsys, ran, checked, error):
+    build = exact_lane_junit_fixture(tmp_path)
+    results = tmp_path / 'repeat.xml'
+    # CTest exits 0 for a skipped test; only the results show that it did not run.
+    subprocess.run(['ctest', '--test-dir', str(build), '--repeat', 'until-fail:2', '-R', ran,
+                    '--output-junit', str(results)], check=True, capture_output=True)
+    monkeypatch.setattr(sys, 'argv', ['verify_ctest_exact_selection.py', '--test-dir', str(build),
+                                     '--regex', checked, '--junit', str(results)])
+    if error is None:
+        assert exact_selection.main() == 0
+        assert json.loads(capsys.readouterr().out)['results']['passed'] == 1
+    else:
+        assert exact_selection.main() == 1
+        assert error in capsys.readouterr().err
 
 
 def test_exact_lane_ignores_automatic_fixture_ids_only_during_collection(tmp_path, monkeypatch):

@@ -86,7 +86,7 @@ int main(int argc, char** argv) {
     Model::Options options;
     options.preprocess.kind = InputKind::Image;
     options.preprocess.enable = AutoFlag::On;
-    // Image input leaves normalization off unless set; YOLO packages expect [0, 1] pixels.
+    // COCO_YOLO letterboxes with pad 114 and scales to [0, 1], as YOLO packages expect.
     options.preprocess.preset = NormalizePreset::COCO_YOLO;
     options.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
     options.decode_type = BoxDecodeType::YoloV26Pose;
