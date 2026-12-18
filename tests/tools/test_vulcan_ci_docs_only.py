@@ -321,6 +321,30 @@ class SanitizerLaneTests(unittest.TestCase):
                             self.assertIs(bool(runs), mode in ("asan-ubsan", "tsan") and not cancelled
                                           and publish == "success" and resolve == "success")
 
+    def test_model_fixture_must_be_a_file_accessible_from_ctest(self) -> None:
+        nightly = yaml.safe_load((ROOT / ".github/workflows/test-stress-nightly.yml").read_text())
+        name = "Prepare ResNet-50 package"
+        [stress] = [s for s in nightly["jobs"]["stress-gate"]["steps"] if s.get("name") == name]
+        for step in (stress, sanitizer_step(name)):
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / "scripts").symlink_to(ROOT / "scripts", target_is_directory=True)
+                output = root / "github-env"
+                env = {"GITHUB_ENV": str(output), "SIMA_RESNET50_TAR": "."}
+                self.assertNotEqual(run_step(step, root, env).returncode, 0)
+                model = root / "model file.tar.gz"
+                env["SIMA_RESNET50_TAR"] = model.name
+                model.touch()
+                self.assertNotEqual(run_step(step, root, env).returncode, 0)
+                model.write_bytes(b"model")
+                model.chmod(0)
+                # Root can still open mode-000 files.
+                if not os.access(model, os.R_OK):
+                    self.assertNotEqual(run_step(step, root, env).returncode, 0)
+                model.chmod(0o600)
+                self.assertEqual(run_step(step, root, env).returncode, 0)
+                self.assertEqual(output.read_text(), f"SIMA_RESNET50_TAR={model}\n")
+
     def test_standard_restore_is_staged_before_install_and_runs_even_after_failure(self) -> None:
         steps = yaml.safe_load(job_block("test-sanitizer"))["steps"]
         stage = sanitizer_step("Stage standard Core for restoration")

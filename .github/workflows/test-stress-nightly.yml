@@ -155,15 +155,7 @@ jobs:
 
       - name: Prepare ResNet-50 package
         timeout-minutes: 15
-        run: |
-          # Without a model, unit_model_infer_output_name_test passes without loading one.
-          RESNET_MPK="${SIMA_RESNET50_TAR:-}"
-          if [[ -z "${RESNET_MPK}" ]]; then
-            MODEL_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/model-browser.XXXXXX")"
-            RESNET_MPK="$(python3 scripts/ci/prepare_model_browser_fixture.py \
-              --id resnet_50 --variant w8a8 --output "${MODEL_DIR}")"
-          fi
-          printf 'SIMA_RESNET50_TAR=%s\n' "${RESNET_MPK}" >> "${GITHUB_ENV}"
+        run: bash scripts/ci/prepare_resnet50_fixture.sh
 
       - name: Run Modalix preflight
         run: |
@@ -190,7 +182,7 @@ jobs:
           fi
           TEST_IMAGE="$(dirname "$(dirname "$(dirname "${TEST_DIR}")")")/share/sima-neat/test-assets/test.jpg"
           for fixture in "${SIMA_RESNET50_TAR:-}" "${TEST_IMAGE}"; do
-            if [[ ! -s "${fixture}" ]]; then
+            if [[ ! -f "${fixture}" || ! -s "${fixture}" ]]; then
               echo "Repeat fixtures: '${fixture}' is missing or empty; prepare the ResNet-50 package and install the extras package first." >&2
               exit 1
             fi

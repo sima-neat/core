@@ -2019,19 +2019,7 @@ jobs:
       - name: Prepare ResNet-50 package
         if: ${{ inputs.build_mode == 'asan-ubsan' }}
         timeout-minutes: 15
-        run: |
-          # Without a model, unit_model_infer_output_name_test passes without loading one.
-          RESNET_MPK="${SIMA_RESNET50_TAR:-}"
-          if [[ -z "${RESNET_MPK}" ]]; then
-            MODEL_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/model-browser.XXXXXX")"
-            RESNET_MPK="$(python3 scripts/ci/prepare_model_browser_fixture.py \
-              --id resnet_50 --variant w8a8 --output "${MODEL_DIR}")"
-          fi
-          if [[ ! -s "${RESNET_MPK}" ]]; then
-            echo "ResNet-50 package '${RESNET_MPK}' is missing or empty." >&2
-            exit 1
-          fi
-          printf 'SIMA_RESNET50_TAR=%s\n' "${RESNET_MPK}" >> "${GITHUB_ENV}"
+        run: bash scripts/ci/prepare_resnet50_fixture.sh
 
       - name: Run sanitizer gate
         timeout-minutes: 60
