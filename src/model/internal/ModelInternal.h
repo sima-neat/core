@@ -198,6 +198,7 @@ PreprocessRuntimeMeta sam_benchmark_preprocess_meta(BoxDecodeType decode_type, i
 // Internal serializer shared with cache-compatibility regression tests. Advanced execution
 // overlays are resolved before serialization; diagnostic verbosity is intentionally excluded.
 std::string model_stage_options_cache_identity(const Model::Options& options);
+std::string model_options_json_for_graph_io(const Model::Options& options);
 
 Model::Options benchmark_build_model_options(const Model::Options& model_options);
 
