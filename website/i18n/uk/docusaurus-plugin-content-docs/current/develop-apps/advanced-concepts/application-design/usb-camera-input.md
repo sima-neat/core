@@ -7,7 +7,7 @@ slug: /develop-apps/advanced-concepts/usb-camera-input
 
 # Використання USB-камери
 
-`nodes::UsbCameraInput` зчитує USB-вебкамери (UVC). Типово він захоплює MJPEG і виводить кадри JPEG камери; якщо задати `format` значення `UsbCameraFormat::YUYV`, він натомість захоплює нестиснені кадри YUYV, як описано в розділі [Захоплення YUYV](#capture-yuyv). Передайте стабільний ідентифікатор камери. `UsbCameraInputOptions` використовує назви полів і типові значення `CameraInputOptions` ([камери MIPI](./mipi-camera-input.md)), але `camera_name` обов’язкове, а `format` має тип `UsbCameraFormat` і типове значення `MJPEG`.
+`nodes::UsbCameraInput` зчитує USB-вебкамери (UVC). Типово він захоплює MJPEG і виводить кадри JPEG камери; якщо задати `format` значення `UsbCameraFormat::YUYV`, він натомість захоплює нестиснені кадри YUYV, як описано в розділі [Захоплення YUYV](#capture-yuyv). Передайте стабільний ідентифікатор камери. `UsbCameraInputOptions` використовує назви полів кадру й черги та їхні типові значення з `CameraInputOptions` ([камери MIPI](./mipi-camera-input.md)), але `camera_name` обов’язкове, а `format` має тип `UsbCameraFormat` і типове значення `MJPEG`. Полів керування камерою в ньому немає.
 
 ```text
 USB camera -> UsbCameraInput (JPEG) -+-> VideoSender passthrough (MJPEG)

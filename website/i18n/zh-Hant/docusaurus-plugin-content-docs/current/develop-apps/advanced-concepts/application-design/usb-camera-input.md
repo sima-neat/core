@@ -7,7 +7,7 @@ slug: /develop-apps/advanced-concepts/usb-camera-input
 
 # 使用 USB 攝影機
 
-`nodes::UsbCameraInput` 會讀取 USB（UVC）網路攝影機。預設會擷取 MJPEG 並輸出攝影機的 JPEG 影格；將 `format` 設為 `UsbCameraFormat::YUYV` 則改為擷取未壓縮的 YUYV 影格，詳見[擷取 YUYV](#capture-yuyv)。請傳入攝影機的穩定 ID。`UsbCameraInputOptions` 沿用（[MIPI 攝影機](./mipi-camera-input.md)的）`CameraInputOptions` 欄位名稱與預設值，但 `camera_name` 為必填，且 `format` 為 `UsbCameraFormat`，預設為 `MJPEG`。
+`nodes::UsbCameraInput` 會讀取 USB（UVC）網路攝影機。預設會擷取 MJPEG 並輸出攝影機的 JPEG 影格；將 `format` 設為 `UsbCameraFormat::YUYV` 則改為擷取未壓縮的 YUYV 影格，詳見[擷取 YUYV](#capture-yuyv)。請傳入攝影機的穩定 ID。`UsbCameraInputOptions` 沿用（[MIPI 攝影機](./mipi-camera-input.md)的）`CameraInputOptions` 的影格與佇列欄位名稱及預設值，但 `camera_name` 為必填，且 `format` 為 `UsbCameraFormat`，預設為 `MJPEG`。它沒有相機控制欄位。
 
 ```text
 USB camera -> UsbCameraInput (JPEG) -+-> VideoSender passthrough (MJPEG)

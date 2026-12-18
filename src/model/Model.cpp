@@ -24,6 +24,8 @@
 #include "nodes/sima/ResizeArgMax.h"
 #include "nodes/sima/SimaBoxDecode.h"
 #include "nodes/sima/Tess.h"
+#include "nodes/sima/internal/CropGeometry.h"
+#include "nodes/sima/internal/LetterboxGeometry.h"
 #include "pipeline/Graph.h"
 #include "pipeline/internal/Diagnostics.h"
 #include "pipeline/internal/EnvUtil.h"
@@ -80,6 +82,7 @@
 #include <stdexcept>
 #include <type_traits>
 #include <string_view>
+#include <tuple>
 #include <unordered_set>
 #include <utility>
 
@@ -1963,7 +1966,7 @@ simaai::neat::Sample make_bundle_from_tensors(const std::vector<Tensor>& inputs)
   return sample_from_tensors(inputs);
 }
 
-std::vector<internal::IngressTensorContract>
+const std::vector<internal::IngressTensorContract>&
 normalized_ingress_contracts(const internal::SessionRoutePlan& route) {
   return route.ingress_contracts;
 }
@@ -4561,6 +4564,7 @@ struct Model::Impl {
   std::string source_path;
   Options options;
   internal::PreprocessPlannerResult preprocess_plan;
+  std::optional<internal::ClassMapWindow> class_map_window;
   internal::ModelPack pack;
   mutable std::optional<internal::ModelPack> sync_pack;
   std::string model_id;
@@ -4702,6 +4706,9 @@ struct Model::Impl {
       }
       rp.warnings.push_back("preprocess.resize width/height inferred from MLA input contract.");
     }
+
+    class_map_window =
+        internal::semantic_segmentation_window(options.semantic_segmentation, preprocess_plan);
 
     auto emit_requirement_warning = [&](internal::RequiredPreprocessOp op,
                                         internal::RequirementSource source, const char* code,
@@ -6224,6 +6231,8 @@ std::shared_ptr<Node> build_semantic_segmentation_node(const Model& model,
                                                        const Model::Options& opt,
                                                        const internal::SessionRoutePlan& route) {
   internal::validate_semantic_segmentation(opt, route, pack.has_terminal_policy());
+  if (const auto& window = internal::ModelAccess::class_map_window(model))
+    return internal::ResizeArgMaxAccess::windowed(*window, opt.semantic_segmentation.align_corners);
   ResizeArgMaxOptions decode;
   const auto [width, height] = semantic_segmentation_size(model, opt);
   decode.output_width = width;
@@ -8033,6 +8042,105 @@ void validate_semantic_segmentation(const Model::Options& options, const Session
   }
 }
 
+std::optional<ClassMapWindow>
+semantic_segmentation_window(const Model::SemanticSegmentationOptions& seg,
+                             const PreprocessPlannerResult& plan) {
+  const auto& route = plan.session_route_plan;
+  const int width = seg.output_width;
+  const int height = seg.output_height;
+  if (!seg.enable || width == 0 || !route.include_pre_stage ||
+      std::none_of(route.pre_regions.begin(), route.pre_regions.end(), [](const auto& region) {
+        return region.op_kind == pipeline_internal::sima::RouteGraphKernelKind::Preproc;
+      }))
+    return std::nullopt;
+
+  const int canvas_w = resolve_preproc_output_width(plan, 0);
+  const int canvas_h = resolve_preproc_output_height(plan, 0);
+  if (width == canvas_w && height == canvas_h)
+    return std::nullopt;
+  const auto invalid = [&](const char* reason) {
+    return std::invalid_argument(
+        "Model::Options::semantic_segmentation: cannot align a " + std::to_string(width) + "x" +
+        std::to_string(height) + " class map with the frame: " + reason + " (model canvas " +
+        std::to_string(canvas_w) + "x" + std::to_string(canvas_h) +
+        "); enable Stretch with bilinear resizing, or leave output_width and output_height at 0 "
+        "for a canvas map");
+  };
+  if (canvas_w <= 0 || canvas_h <= 0)
+    throw invalid("unresolved preprocessing dimensions");
+
+  // Without an enabled override, managed Preproc still uses centered Letterbox.
+  const auto& resize = plan.resolved_plan.effective.resize;
+  const bool enabled = resize.enable == AutoFlag::On;
+  if (enabled) {
+    if (upper_copy(resolve_resize_scaling_type(resize)) == "NO_SCALING")
+      throw invalid("NO_SCALING does not resize the frame");
+    if (resize.mode == ResizeMode::Stretch)
+      return std::nullopt;
+    if (resize.mode == ResizeMode::Crop) {
+      const auto crop =
+          checked_crop_geometry(width, height, canvas_w, canvas_h, resize.shorter_side);
+      if (const auto* error = std::get_if<const char*>(&crop))
+        throw invalid(*error);
+      const auto& extent = std::get<CropGeometry>(crop).window;
+      if (extent[0] != canvas_w || extent[1] != canvas_h)
+        throw invalid("Crop discards pixels");
+      return std::nullopt;
+    }
+  }
+
+  const bool top_left = enabled && resize.placement == LetterboxPlacement::TopLeft;
+  const auto [fit_w, fit_h] = letterbox_scaled_size(width, height, canvas_w, canvas_h, top_left);
+  if (fit_w == canvas_w && fit_h == canvas_h)
+    return std::nullopt;
+
+  // The kernels-library resize_argmax accepts extents up to 2^24 (FP32 coordinates).
+  constexpr std::int64_t kMaxDecodeExtent = std::int64_t{1} << 24;
+  // Scale the canvas and its leading pad by frame/fit. Products of positive int dimensions
+  // (plus half a fitted extent) fit in int64_t before rounding.
+  const auto axis = [&](std::int64_t canvas, std::int64_t frame, std::int64_t fit) {
+    if (fit < 1 || fit > canvas)
+      throw invalid("Letterbox cannot fit the image on the canvas");
+    const auto scale = [&](std::int64_t value) { return (value * frame + fit / 2) / fit; };
+    const auto pad = top_left ? 0 : (canvas - fit) / 2;
+    // Round extent and offset together: keep both frame edges nearest to where Preproc put them.
+    const auto edge_error = [&](std::int64_t full, std::int64_t start) {
+      const double to_canvas = double(canvas) / double(full);
+      return std::max(std::abs(double(start) * to_canvas - double(pad)),
+                      std::abs(double(start + frame) * to_canvas - double(pad + fit)));
+    };
+    auto full = scale(canvas);
+    auto start = scale(pad);
+    const auto nearest_full = full, nearest_start = start;
+    for (const auto f : {nearest_full - 1, nearest_full + 1, nearest_full})
+      for (const auto s : {nearest_start - 1, nearest_start + 1, nearest_start}) {
+        if ((top_left && s != 0) || s < 0 || f > kMaxDecodeExtent || s > f - frame ||
+            (start <= full - frame && edge_error(f, s) >= edge_error(full, start)))
+          continue;
+        full = f;
+        start = s;
+      }
+    if (frame < 1 || full > kMaxDecodeExtent || start < 0 || start > full - frame)
+      throw invalid("Letterbox decode extent or offset is out of range");
+    return std::tuple{static_cast<int>(full), start, static_cast<int>(pad)};
+  };
+  const auto [full_w, x, pad_x] = axis(canvas_w, width, fit_w);
+  const auto [full_h, y, pad_y] = axis(canvas_h, height, fit_h);
+  if (full_w == width && full_h == height)
+    return std::nullopt;
+  return ClassMapWindow{full_w,
+                        full_h,
+                        width,
+                        height,
+                        y * full_w + x,
+                        pad_x,
+                        pad_y,
+                        static_cast<int>(fit_w),
+                        static_cast<int>(fit_h),
+                        canvas_w,
+                        canvas_h};
+}
+
 Tensor remap_tensor_to_consumer_identity(Tensor tensor,
                                          const IngressConsumerTensorIdentity& identity) {
   if (identity.logical_index >= 0) {
@@ -8178,6 +8286,10 @@ void ModelAccess::prepare_for_execution(const Model& model, bool sync) {
 
 std::string ModelAccess::model_id(const Model& model) {
   return model.impl_->model_id;
+}
+
+const std::optional<ClassMapWindow>& ModelAccess::class_map_window(const Model& model) {
+  return model.impl_->class_map_window;
 }
 
 const std::string& ModelAccess::stage_cache_identity(const Model& model) {
