@@ -113,6 +113,8 @@ RUN_TEST(
         const std::string backend = graph.describe_backend();
         require_contains(backend, "pt=98", "VideoSender encoded RTP payload type mismatch");
         require_contains(backend, "port=9001", "VideoSender encoded UDP port mismatch");
+        require_in_order(backend, {"rtph264pay name=pay0 ", " mtu=1200 ", "udpsink host="},
+                         "VideoSender H264 packets must fit a 1280 MTU");
       }
 
       {
@@ -150,7 +152,8 @@ RUN_TEST(
         require_contains(backend, "h265parse", "VideoSender H265 parser missing");
         require_contains(backend, "rtph265pay", "VideoSender H265 packetizer missing");
         require_contains(backend, "pt=98", "VideoSender H265 RTP payload type mismatch");
-        require_contains(backend, " mtu=1200 ", "VideoSender H265 packets must fit a 1280 MTU");
+        require_in_order(backend, {"rtph265pay name=pay0 ", " mtu=1200 ", "udpsink host="},
+                         "VideoSender H265 packets must fit a 1280 MTU");
         require(backend.find("sleep-time") == std::string::npos,
                 "VideoSender H265 must not throttle packets with a fixed sleep");
         require_contains(backend, "port=9002", "VideoSender H265 UDP port mismatch");

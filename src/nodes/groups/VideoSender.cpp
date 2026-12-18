@@ -72,7 +72,8 @@ public:
     std::ostringstream fragment;
     fragment << "rtph265pay name=pay0 pt=" << payload_type_
              << " config-interval=" << config_interval_
-             << " mtu=" << simaai::neat::internal::kDefaultRtpPacketBytes << " timestamp-offset=0";
+             << " mtu=" << std::to_string(simaai::neat::internal::kDefaultRtpPacketBytes)
+             << " timestamp-offset=0";
     return fragment.str();
   }
   std::vector<std::string> element_names(int /*node_index*/) const override {

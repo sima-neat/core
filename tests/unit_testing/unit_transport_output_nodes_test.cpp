@@ -133,7 +133,10 @@ RUN_TEST(
                     "specialization must parse exactly when the input has no dimensions");
             require(sink->options().host == source->options().host &&
                         sink->options().port == source->options().port &&
-                        sink->options().async == source->options().async,
+                        sink->options().async == source->options().async &&
+                        sink->options().mtu == source->options().mtu &&
+                        sink->options().payload_type == source->options().payload_type &&
+                        sink->options().sync == source->options().sync,
                     "specialization must keep the sink's options");
             require((sink->backend_fragment(2).find("jpegparse") != std::string::npos) == parse,
                     "specialized fragment must match its variant");
