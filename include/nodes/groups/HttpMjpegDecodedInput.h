@@ -50,7 +50,8 @@ struct HttpMjpegDecodedInputOptions {
   int dec_width = -1;       ///< Decoded frame width override; `-1` = upstream-defined.
   int dec_height = -1;      ///< Decoded frame height override; `-1` = upstream-defined.
   int dec_fps = -1;         ///< Decoded frame rate override; also fixes missing input caps.
-  int num_buffers = -1;     ///< Decoder output buffer pool size override; `-1` = element default.
+  int num_buffers = -1;     ///< Decoder output pool: 2..100 or <= 0 for the element default;
+                            ///< other values throw NeatError when the group is created.
 
   bool use_videoconvert = false; ///< Insert `videoconvert` after decode for format adaptation.
   bool use_videoscale = false;   ///< Insert `videoscale` after decode for resolution adaptation.

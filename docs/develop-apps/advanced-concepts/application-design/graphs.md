@@ -771,23 +771,36 @@ The RTSP decoded group exposes the same decoder controls in C++ and Python:
 
 | `RtspDecodedInputOptions` field | Default | Purpose |
 | --- | --- | --- |
-| `decoder_input_buffers` | `-1` | Compressed-input buffer count; leave unset for the runtime default. |
-| `num_buffers` | `-1` | Decoded-output pool count; leave unset for automatic sizing. |
-| `decoder_tuning` | `""` | Optional decoder preset, such as `throughput-low-latency`. |
-| `decoder_memory_opt` | `false` | Legacy memory preset; explicit `decoder_tuning` takes precedence. |
+| `decoder_input_buffers` | `-1` | Compressed-input pool count, 2 to 100; leave unset for the decoder default. |
+| `num_buffers` | `-1` | Decoded-output pool count, 2 to 100; leave unset for the decoder default. |
+| `decoder_tuning` | `""` | Deprecated, warns once when set: `throughput-low-latency` sets `decoder_dpb_mode` `no-reordering` if that is empty; other values have no effect. |
+| `decoder_memory_opt` | `false` | Deprecated, no effect: warns once when true. |
+| `decoder_dpb_mode` | `""` | `normal` or `no-reordering` (the caller's promise that the stream needs no reordering); empty keeps the decoder default. |
+| `decoder_sched` | `""` | Channel admission: `realtime` or `non-realtime`; empty keeps the decoder default (`non-realtime`). |
 
-Positive count overrides remain in effect with a tuning preset. Use `-1` for
-unset counts; older nonpositive values also leave the property unset. The
-`throughput-low-latency` preset disables reordering and needs compatible streams
-without B-frame display reordering. Input counts do not set byte capacities.
-These controls already exist on `SimaDecodeOptions` as `input_buffers`,
-`num_buffers`, `decoder_tuning`, and `memory_opt`.
+Use `-1` for unset counts; older nonpositive values also leave the property
+unset. Positive counts outside 2 to 100 make the group refuse at creation with
+`misconfig.option_out_of_range`. The decoder uses at most 64 inputs and at most
+50 outputs (32 for AV1): it lowers a larger `decoder_input_buffers` or
+`num_buffers` and posts a warning for each. Input counts do not set byte
+capacities. `decoder_tuning` and `decoder_memory_opt` are not sent to the decoder;
+`decoder_memory_opt` has no effect. These controls also exist on
+`SimaDecodeOptions` as `input_buffers`, `num_buffers`, `decoder_tuning`, and
+`memory_opt`.
+
+`decoder_dpb_mode` (`dpb_mode` on `SimaDecodeOptions`) is sent to `neatdecoder` as
+`dpb-mode`. `no-reordering` is the caller's promise that the stream needs no reordering. For
+H.264 it is applied whatever the stream says; a stream that does reorder is decoded
+without error (with enough output buffers) but its frames come out in decoding order,
+with their own timestamps. HEVC applies it to the output only: a picture is output no later than the end of its decoding, and the DPB size and the minimum output count stay the level's. A HEVC stream that does reorder comes out in an order that is neither display order nor guaranteed decoding order, every frame once. AV1 and JPEG run in normal mode and the decoder warns. A `neatdecoder` without the `dpb-mode` property
+fails the pipeline parse.
+
+`decoder_sched` (`sched` on `SimaDecodeOptions`) is sent to `neatdecoder` as `dec-sched`; the node reference describes the two modes. A `neatdecoder` without the `dec-sched` property fails the pipeline parse.
 
 ```python
 source = pyneat.RtspDecodedInputOptions()
 source.url = "rtsp://camera/stream"
 source.decoder_input_buffers = 2
-source.decoder_tuning = "throughput-low-latency"
 # Leave num_buffers at -1 to use automatic output sizing.
 app.add(pyneat.groups.rtsp_decoded_input(source))
 ```

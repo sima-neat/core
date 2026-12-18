@@ -10,6 +10,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -60,6 +61,59 @@ void require_element_names(const std::vector<std::string>& actual,
   for (std::size_t i = 0; i < expected.size(); ++i) {
     require(actual[i] == expected[i],
             label + " element name mismatch at index " + std::to_string(i));
+  }
+}
+
+// Must run first: each deprecation warning is printed once per process.
+void check_deprecated_options_warn_once() {
+  const std::string quiet = capture_stderr_text([] {
+    (void)simaai::neat::SimaDecode().backend_fragment(0);
+    (void)simaai::neat::H264Decode(2, "NV12", "", true).backend_fragment(0);
+  });
+  require(quiet.find("deprecated") == std::string::npos, "default options must not warn");
+
+  simaai::neat::SimaDecodeOptions opt;
+  opt.decoder_tuning = "low-memory";
+  opt.memory_opt = true;
+  std::string fragment;
+  const std::string warned = capture_stderr_text([&] {
+    for (int i = 0; i < 2; ++i) {
+      fragment = simaai::neat::SimaDecode(opt).backend_fragment(0);
+      (void)simaai::neat::H264Decode(2, "NV12", "", true, "", -1, -1, 30);
+    }
+  });
+  for (const auto* field : {"decoder_tuning", "memory_opt"}) {
+    require(count_text_occurrences(warned, std::string("[WARN] ") + field) == 1,
+            std::string(field) + " must warn exactly once per process: " + warned);
+  }
+  require_contains(warned, "throughput-low-latency maps to dpb_mode=no-reordering, other values",
+                   "decoder_tuning warning must say what is mapped");
+  require(warned.find("dec_fps") == std::string::npos, "dec_fps reaches the decoder: no warning");
+  require_not_contains(fragment, "memory-opt", "memory_opt has no effect and is not sent");
+  require_not_contains(fragment, "decoder-tuning", "decoder_tuning has no effect and is not sent");
+}
+
+void check_pool_counts_refused_at_construction() {
+  for (const int count : {1, 101, 1000}) {
+    for (const bool input : {false, true}) {
+      simaai::neat::SimaDecodeOptions opt;
+      (input ? opt.input_buffers : opt.num_buffers) = count;
+      require_neat_error([&] { simaai::neat::SimaDecode decode(opt); },
+                         "misconfig.option_out_of_range",
+                         input ? "SimaDecode: input_buffers must be in 2..100"
+                               : "SimaDecode: num_buffers must be in 2..100");
+    }
+    require_neat_error(
+        [&] { simaai::neat::H264Decode decode(2, "NV12", "", true, "", -1, -1, -1, count); },
+        "misconfig.option_out_of_range", "H264Decode: num_buffers must be in 2..100");
+  }
+  for (const int count : {2, 64, 100}) {
+    simaai::neat::SimaDecodeOptions opt;
+    opt.num_buffers = count;
+    opt.input_buffers = count;
+    const std::string fragment = simaai::neat::SimaDecode(opt).backend_fragment(0);
+    require_contains(fragment, "num-buffers=" + std::to_string(count), "pool bound refused");
+    require_contains(fragment, "dec-ip-cnt=" + std::to_string(count), "pool bound refused");
   }
 }
 
@@ -198,8 +252,8 @@ void check_decoder_controls() {
   }
   options.input_buffers = 2;
   options.num_buffers = 4;
-  // Canonical presets, decoder aliases, mixed case and surrounding whitespace are all accepted
-  // and forwarded with the caller's spelling.
+  // Canonical presets, decoder aliases, mixed case and surrounding whitespace are all accepted;
+  // decoder-tuning is not sent; throughput-low-latency only adds dpb-mode (checked below).
   for (const auto* tuning :
        {"default", "auto", "low-memory", "throughput-low-latency", "Auto", "LOW-MEMORY",
         "low_memory", "memory", "throughput_low_latency", "throughput", "low-latency-throughput",
@@ -208,11 +262,59 @@ void check_decoder_controls() {
     const auto fragment = simaai::neat::SimaDecode(options).backend_fragment(0);
     require_contains(fragment, "dec-ip-cnt=2", "compressed input override missing");
     require_contains(fragment, "num-buffers=4", "output override missing");
-    require_contains(fragment, std::string("decoder-tuning=") + tuning, "tuning override missing");
+    require_not_contains(fragment, "decoder-tuning", "tuning must not be sent");
   }
   options.out_format = simaai::neat::FormatTag::I420;
   require_contains(simaai::neat::SimaDecode(options).backend_fragment(0), "zero-copy-output=false",
                    "I420 must select decoder conversion");
+}
+
+void check_h264_decode_raw_formats() {
+  // One canonical format, any case, for the check, the fragment and output_spec.
+  for (const auto* format : {"I420", "i420", "YUV420", "yuv420p", "YUV420P", "NV12", "nv12"}) {
+    const simaai::neat::H264Decode decode(2, format, "", true);
+    const bool i420 = std::string(format) != "NV12" && std::string(format) != "nv12";
+    const std::string fragment = decode.backend_fragment(1);
+    const auto spec = decode.output_spec(simaai::neat::OutputSpec{});
+    require(decode.out_format() == (i420 ? "I420" : "NV12") && spec.format == decode.out_format() &&
+                spec.layout == "Planar",
+            std::string("H264Decode canonical format and output_spec for ") + format);
+    if (i420) {
+      require_contains(fragment, "dec-fmt=YUV420P", "H264Decode should map I420 to YUV420P");
+      require_contains(fragment, "zero-copy-output=false", "I420 must select decoder conversion");
+    } else {
+      require_contains(fragment, "dec-fmt=NV12", "H264Decode NV12 must be sent");
+      require_not_contains(fragment, "zero-copy-output", "NV12 keeps the plugin default");
+    }
+  }
+  require_contains(simaai::neat::H264Decode(2, "i420", "", false).backend_fragment(1),
+                   "format=I420", "H264Decode raw_output=false converts to the canonical I420");
+  const std::vector<std::pair<std::string, std::string>> converted = {
+      {"NV16", "NV16"}, {"nv16", "NV16"},   {"RGB", "RGB"},    {"rgb", "RGB"},
+      {"BGR", "BGR"},   {"GRAY8", "GRAY8"}, {"gray", "GRAY8"}, {"YUYV", "YUY2"}};
+  for (const auto& [format, caps_format] : converted) {
+    require_neat_error([&] { simaai::neat::H264Decode decode(2, format, "", true); },
+                       "misconfig.option_out_of_range",
+                       "H264Decode: raw_output supports only NV12 or I420 (or YUV420, YUV420P)");
+    const std::string converted_legacy =
+        simaai::neat::H264Decode(2, format, "", false).backend_fragment(1);
+    require_contains(converted_legacy, "format=" + caps_format + "\"",
+                     "H264Decode raw_output=false converts to the canonical " + caps_format);
+  }
+}
+
+void check_sima_decode_yuv420p_token() {
+  for (const std::string token : {"YUV420P", "yuv420p"}) {
+    simaai::neat::SimaDecodeOptions options;
+    options.out_format = token;
+    const simaai::neat::SimaDecode decode(options);
+    const std::string fragment = decode.backend_fragment(1);
+    require(options.out_format.tag == simaai::neat::FormatTag::I420 &&
+                decode.output_spec(simaai::neat::OutputSpec{}).format == "I420",
+            "SimaDecode out_format " + token + " must name I420");
+    require_contains(fragment, "dec-fmt=YUV420P", "SimaDecode " + token + " must decode to I420");
+    require_contains(fragment, "zero-copy-output=false", "SimaDecode " + token + " converts");
+  }
 }
 
 void check_unknown_decoder_tuning_is_refused() {
@@ -224,14 +326,188 @@ void check_unknown_decoder_tuning_is_refused() {
     require(e.report().error_code == "misconfig.option_out_of_range",
             "unknown decoder_tuning must report misconfig.option_out_of_range");
     const std::string what = e.what();
-    for (const auto* needle : {"decoder_tuning", "'bogus_value'", "auto", "default", "low-memory",
-                               "throughput-low-latency"}) {
-      require_contains(what, needle,
-                       "decoder_tuning refusal must name the field, value and presets");
+    for (const auto* needle :
+         {"decoder_tuning", "auto", "default", "low-memory", "throughput-low-latency"}) {
+      require_contains(what, needle, "decoder_tuning refusal must name the field and presets");
     }
+    require_not_contains(what, "bogus_value", "decoder_tuning refusal must not echo the value");
     return;
   }
   throw std::runtime_error("unknown decoder_tuning must be refused at construction");
+}
+
+// A refused option reaches the user through the shared contracts path, without the caller's value.
+void check_refusals_do_not_echo_values() {
+  const std::string secret = "rtsp://user:s3cr3t@host/stream";
+  const std::string marker = "zz-marker-q7";
+  const auto check = [&](const std::function<void()>& refuse, const std::string& label,
+                         const std::string& value = "s3cr3t") {
+    try {
+      refuse();
+    } catch (const simaai::neat::NeatError& e) {
+      const std::string what = e.what();
+      const std::string& note = e.report().repro_note;
+      require(e.report().error_code == "misconfig.option_out_of_range",
+              label + ": error_code must be misconfig.option_out_of_range");
+      require(what == "[misconfig.option_out_of_range] " + note,
+              label + ": what() must be the code followed by repro_note");
+      for (const std::string* text : {&what, &note}) {
+        require_not_contains(*text, value, label + ": must not echo the value");
+        require_not_contains(*text, "s3cr3t", label + ": must not carry the credential");
+      }
+      return;
+    }
+    throw std::runtime_error(label + ": must be refused at construction");
+  };
+  check([&] { simaai::neat::H264Decode decode(2, secret, "", true); }, "H264Decode out_format",
+        "rtsp://");
+  check([&] { simaai::neat::H264Decode decode(2, marker, "", true); }, "H264Decode marker", marker);
+  for (const int count : {101, 777, 1000, 4242}) {
+    simaai::neat::SimaDecodeOptions num;
+    num.num_buffers = count;
+    check([&] { simaai::neat::SimaDecode decode(num); }, "SimaDecode num_buffers",
+          std::to_string(count));
+    simaai::neat::SimaDecodeOptions input;
+    input.input_buffers = count;
+    check([&] { simaai::neat::SimaDecode decode(input); }, "SimaDecode input_buffers",
+          std::to_string(count));
+    check([&] { simaai::neat::H264Decode decode(2, "NV12", "", true, "", -1, -1, -1, count); },
+          "H264Decode num_buffers", std::to_string(count));
+  }
+  const std::string range = " must be in 2..100 or <= 0 (element default)";
+  const auto refused_text = [&](const std::function<void()>& refuse, const std::string& expected) {
+    try {
+      refuse();
+    } catch (const simaai::neat::NeatError& e) {
+      require(std::string(e.what()) == "[misconfig.option_out_of_range] " + expected,
+              "count 1 refusal text: " + std::string(e.what()));
+      require(e.report().repro_note == expected, "count 1 refusal repro_note must be the text");
+      return;
+    }
+    throw std::runtime_error("count 1 must be refused at construction");
+  };
+  simaai::neat::SimaDecodeOptions one_num;
+  one_num.num_buffers = 1;
+  refused_text([&] { simaai::neat::SimaDecode decode(one_num); },
+               "SimaDecode: num_buffers" + range);
+  simaai::neat::SimaDecodeOptions one_input;
+  one_input.input_buffers = 1;
+  refused_text([&] { simaai::neat::SimaDecode decode(one_input); },
+               "SimaDecode: input_buffers" + range);
+  refused_text([&] { simaai::neat::H264Decode decode(2, "NV12", "", true, "", -1, -1, -1, 1); },
+               "H264Decode: num_buffers" + range);
+  simaai::neat::SimaDecodeOptions tuning;
+  tuning.decoder_tuning = marker;
+  check([&] { simaai::neat::SimaDecode decode(tuning); }, "SimaDecode decoder_tuning", marker);
+  simaai::neat::SimaDecodeOptions dpb;
+  dpb.dpb_mode = marker;
+  check([&] { simaai::neat::SimaDecode decode(dpb); }, "SimaDecode dpb_mode", marker);
+  simaai::neat::SimaDecodeOptions sched;
+  sched.sched = marker;
+  check([&] { simaai::neat::SimaDecode decode(sched); }, "SimaDecode sched", marker);
+}
+
+void check_dpb_mode_option() {
+  simaai::neat::SimaDecodeOptions options;
+  require_not_contains(simaai::neat::SimaDecode(options).backend_fragment(0), "dpb-mode",
+                       "unset dpb_mode must not be sent");
+  const std::vector<std::pair<std::string, std::string>> cases = {
+      {"normal", "dpb-mode=normal"},
+      {"no-reordering", "dpb-mode=no-reordering"},
+      {"No-Reordering", "dpb-mode=no-reordering"},
+      {"NORMAL", "dpb-mode=normal"},
+      {" no-reordering\n", "dpb-mode=no-reordering"}};
+  for (const auto& [value, expected] : cases) {
+    options.dpb_mode = value;
+    require_contains(simaai::neat::SimaDecode(options).backend_fragment(0), expected,
+                     "dpb_mode '" + value + "' must emit the canonical property");
+  }
+  for (const char* bad : {"force", "no_reordering", " ", "low-latency"}) {
+    options.dpb_mode = bad;
+    try {
+      simaai::neat::SimaDecode decode(options);
+    } catch (const simaai::neat::NeatError& e) {
+      require(e.report().error_code == "misconfig.option_out_of_range",
+              "unknown dpb_mode must report misconfig.option_out_of_range");
+      const std::string what = e.what();
+      require_contains(what, "dpb_mode", "dpb_mode refusal must name the field");
+      require_not_contains(what, std::string("'") + bad + "'",
+                           "dpb_mode refusal must not echo the value");
+      continue;
+    }
+    throw std::runtime_error(std::string("unknown dpb_mode must be refused: '") + bad + "'");
+  }
+}
+
+void check_decoder_tuning_maps_to_dpb_mode() {
+  simaai::neat::SimaDecodeOptions options;
+  const auto fragment = [&] { return simaai::neat::SimaDecode(options).backend_fragment(0); };
+  for (const auto* tuning : {"throughput-low-latency", "Throughput_Low_Latency", "throughput",
+                             "low-latency-throughput", " throughput-low-latency\n"}) {
+    options.decoder_tuning = tuning;
+    require_contains(fragment(), "dpb-mode=no-reordering",
+                     std::string("decoder_tuning '") + tuning + "' must select no-reordering");
+    require_not_contains(fragment(), "decoder-tuning", "tuning itself must not be sent");
+  }
+  for (const auto* tuning : {"auto", "default", "low-memory", "low_memory", "memory"}) {
+    options.decoder_tuning = tuning;
+    require_not_contains(fragment(), "dpb-mode",
+                         std::string("decoder_tuning '") + tuning + "' must not select a dpb mode");
+  }
+  options.decoder_tuning = "throughput-low-latency";
+  options.dpb_mode = "normal";
+  require_contains(fragment(), "dpb-mode=normal", "an explicit dpb_mode must win over the preset");
+  require_not_contains(fragment(), "no-reordering",
+                       "an explicit dpb_mode must win over the preset");
+  options.dpb_mode = "No-Reordering";
+  require_contains(fragment(), "dpb-mode=no-reordering", "explicit no-reordering stays");
+  options.dpb_mode = "force";
+  try {
+    simaai::neat::SimaDecode decode(options);
+    throw std::runtime_error("invalid dpb_mode must still be refused with a valid preset");
+  } catch (const simaai::neat::NeatError& e) {
+    require(e.report().error_code == "misconfig.option_out_of_range",
+            "invalid dpb_mode beside a preset must report misconfig.option_out_of_range");
+  }
+  options.dpb_mode.clear();
+  options.decoder_tuning = "throughput-low-latency-x";
+  try {
+    simaai::neat::SimaDecode decode(options);
+    throw std::runtime_error("invalid decoder_tuning must still be refused");
+  } catch (const simaai::neat::NeatError& e) {
+    require(e.report().error_code == "misconfig.option_out_of_range",
+            "invalid decoder_tuning must report misconfig.option_out_of_range");
+  }
+}
+
+void check_sched_option() {
+  simaai::neat::SimaDecodeOptions options;
+  require_not_contains(simaai::neat::SimaDecode(options).backend_fragment(0), "dec-sched",
+                       "unset sched must not be sent");
+  const std::vector<std::pair<std::string, std::string>> cases = {
+      {"realtime", "dec-sched=realtime"},         {"non-realtime", "dec-sched=non-realtime"},
+      {"non_realtime", "dec-sched=non-realtime"}, {"Non-Realtime", "dec-sched=non-realtime"},
+      {"REALTIME", "dec-sched=realtime"},         {" realtime\n", "dec-sched=realtime"}};
+  for (const auto& [value, expected] : cases) {
+    options.sched = value;
+    require_contains(simaai::neat::SimaDecode(options).backend_fragment(0), expected,
+                     "sched '" + value + "' must emit the canonical property");
+  }
+  for (const char* bad : {"auto", "real-time", "nonrealtime", " ", "realtime2"}) {
+    options.sched = bad;
+    try {
+      simaai::neat::SimaDecode decode(options);
+    } catch (const simaai::neat::NeatError& e) {
+      require(e.report().error_code == "misconfig.option_out_of_range",
+              "unknown sched must report misconfig.option_out_of_range");
+      const std::string what = e.what();
+      require_contains(what, "sched", "sched refusal must name the field");
+      require_not_contains(what, std::string("'") + bad + "'",
+                           "sched refusal must not echo the value");
+      continue;
+    }
+    throw std::runtime_error(std::string("unknown sched must be refused: '") + bad + "'");
+  }
 }
 
 void check_invalid_options() {
@@ -245,14 +521,14 @@ void check_invalid_options() {
       "unsupported decode type", "invalid SimaDecode type");
 
   simaai::neat::SimaDecodeOptions unsupported_raw_format;
-  for (const auto format : {simaai::neat::FormatTag::RGB, simaai::neat::FormatTag::NV16}) {
+  for (const auto format :
+       {simaai::neat::FormatTag::RGB, simaai::neat::FormatTag::BGR, simaai::neat::FormatTag::GRAY8,
+        simaai::neat::FormatTag::YUYV, simaai::neat::FormatTag::NV16}) {
     unsupported_raw_format.out_format = format;
-    require_throws_with(
-        [&] {
-          simaai::neat::SimaDecode decode(unsupported_raw_format);
-          (void)decode.backend_fragment(2);
-        },
-        "raw_output supports only NV12 or I420", "unsupported raw SimaDecode format");
+    require_neat_error(
+        [&] { simaai::neat::SimaDecode decode(unsupported_raw_format); },
+        "misconfig.option_out_of_range",
+        "SimaDecode: raw_output supports only NV12 or I420 (or NV16 for JPEG/MJPEG)");
   }
 
   unsupported_raw_format.out_format = simaai::neat::FormatTag::RGB;
@@ -360,20 +636,39 @@ void check_h264_decode_wrapper_compatibility() {
   }
 }
 
+void check_h264_decode_yuy2_caps() {
+  const simaai::neat::H264Decode decode(2, "YUY2", "", false);
+  const std::string fragment = decode.backend_fragment(6);
+  require_contains(fragment, "video/x-raw(memory:SystemMemory),format=YUY2",
+                   "H264Decode YUY2 caps should use the GStreamer spelling");
+  require_not_contains(fragment, "format=YUYV", "H264Decode caps should not name YUYV");
+  require(decode.output_spec(encoded_h264_spec()).format == "YUYV",
+          "H264Decode output spec should keep the canonical YUYV");
+}
+
 } // namespace
 
 int main() {
   try {
+    check_deprecated_options_warn_once();
+    check_pool_counts_refused_at_construction();
     check_default_h264_raw_output();
     check_avc_alias_uses_canonical_backend_name();
     check_h265_aliases_use_canonical_backend_name();
     check_jpeg_raw_output_options();
     check_mjpeg_system_memory_output();
     check_decoder_controls();
+    check_h264_decode_raw_formats();
+    check_sima_decode_yuv420p_token();
     check_unknown_decoder_tuning_is_refused();
+    check_dpb_mode_option();
+    check_decoder_tuning_maps_to_dpb_mode();
+    check_sched_option();
+    check_refusals_do_not_echo_values();
     check_invalid_options();
     check_mjpeg_native_nv16();
     check_h264_decode_wrapper_compatibility();
+    check_h264_decode_yuy2_caps();
 
     std::cout << "[OK] unit_sima_decode_test passed\n";
     return 0;

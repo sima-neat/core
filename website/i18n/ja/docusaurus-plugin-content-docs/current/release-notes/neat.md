@@ -15,13 +15,18 @@ SiMa.ai Neat Library のリリースノート。
 - Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`UsbCameraInputOptions`、`UsbCameraInfo`、`PreprocOptions`、`ColorConvertOptions`、`SimaEncodeOptions` にフィールドが追加されました。`usb_camera_info()` は大きくなった `UsbCameraInfo` を値で返すため、MJPEG カメラだけを使う C++ アプリケーションも影響を受けます。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。ソースコードの変更は不要です。ABI 7 のバイナリ（0.6.2）を再利用したり、互換用のシンボリックリンクを追加したりしないでください。
 - `SimaBEVPool` は常に密な NHWC `[1,nX,nY,nZ*C]` テンソルを出力し、BEV モデルはこれをそのまま入力として受け取ります。`SimaBEVPoolOptions::output_storage` と `pyneat.SimaBEVPoolOptions.output_storage` は、それらが選択していた NCHW 出力とともに削除されました。NCHW が必要な場合は、bev を自分で転置してください。bev のチャネルは軸 3 で縮約してください（例: `SimaArgMaxOptions::axis = 3`）。`SimaBEVPoolOptions` のレイアウトは ABI 8（`libsima_neat.so.8`）で変更されます。対応するヘッダーで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
 - `dtype` を明示しない場合、`Tensor.from_list` は整数を `Int32` に変換するときにオーバーフローが生じると `ValueError` を返すようになりました。表示されたインデックスを確認して値を修正するか、値を正確に保持できるサポート対象のデータ型を選んでください。
-- Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`OutputOptions` と `Model::RouteOptions` にフィールドが追加されました。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
+- Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`OutputOptions`、`Model::RouteOptions`、`SimaDecodeOptions`、`RtspDecodedInputOptions` にフィールドが追加されたため、`SimaDecode` も大きくなりました。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
 - `Run::push` と `Run::try_push` は、明示的な入力、入力先、ライフサイクルのエラーで `NeatError` を送出するようになりました。旧来の `[runtime.pull]` プレフィックスではなく、`misconfig.input_shape`、`misconfig.pipeline_shape`、または新しい `runtime.push` で判定してください。バックプレッシャー、入力側のクローズで false が返る動作、プルの動作は変わりません。
 - `Run::run` と `Model::Runner::run` は、入力の検証と送信に同じ `NeatError` のコードを使うようになりました。`close_input()` の後に送信が拒否され、より具体的な原因がなければ `runtime.push` になります。Python では、これらのエラーを `RuntimeError` だけで捕捉するのではなく、`pyneat.NeatError` を捕捉し、`error_code` で分岐してください。出力待ちやタイムアウトの動作は変わりません。
 - 無効な推論終了ステージの選択、前処理設定（モデル管理の `Preproc` の出力データ型を含む）、ビデオグループ `RtspEncodedInput`、`RtspDecodedInput`、`HttpMjpegDecodedInput`、`VideoSender` とファクトリー `SimaEncode`、`RTSPInput`、`HttpSource`、`MultipartJpegDemux` のオプションは、従来と同じ検証時点で `NeatError` を送出します。`normalize_multipart_header_capture()` は引き続き `std::invalid_argument` を送出します。`Graph::load` は、寸法が奇数の保存済み `VideoSender` を `io.parse` で拒否します。Python では `RuntimeError` や `ValueError` のみを捕捉する代わりに `pyneat.NeatError` を捕捉し、`error_code` で分岐してください。C++ ではこれらのエラーを `std::invalid_argument` ではなく `NeatError` で捕捉し、`report().error_code` を読み取ってください。[エラーコードカタログ](/reference/error-codes)を参照してください。
 - C++ と Python の `queue_depth` の既定値は `-1` になりました。プリセットに従う場合は未設定のままにします。4 を明示すると、以前の `Realtime` の 2、`Reliable` の 8、同期実行の 1 の代わりに、いずれも 4 になります。深さを設定しない場合、ブランチ、または名前付き入力／出力を持つ非同期グラフでは全出力が共有するデバイス上サンプル上限が `Realtime` で 4（以前は 6）、`Balanced` で 6、`Reliable` で 10（以前は 6）になります。名前のない単純な線形グラフはセグメント単位のウィンドウを維持します。
 - PyNeat で `Sample.tensor` または `Sample.tensors` を読み取ると、テンソルのメタデータがコピーされるようになりました。メタデータを編集したら、テンソルまたはリストをサンプルに代入し直してください。テンソルのデータは引き続き共有されます。
 - JSON のエクスポートでは、1024 を超えるインデントを `misconfig.option_out_of_range` で拒否するようになりました。以前は JSON が壊れたり、プロセスがクラッシュしたりすることがありました。計測した Run のエクスポートでは、各プラグインが所属ノードの下に一度だけ表示されるため、これらの行から計算した合計が変わる場合があります。
+- `SimaDecode`、`H264Decode`、およびデコード入力グループは、ノードの作成時に次の設定を拒否するようになりました。エラーは `misconfig.option_out_of_range` を持つ `NeatError`（Python では `pyneat.NeatError`）です。`catch` と `except` の節を更新してください。
+  - `raw_output` を指定した場合の、`SimaDecode` では NV12、I420、NV16（JPEG/MJPEG のみ）以外、`H264Decode` では NV12、I420 以外の `out_format`。以前は `SimaDecode` がグラフのビルド時に `std::invalid_argument`（Python では `ValueError`）をスローし、`H264Decode` はデコーダーが NV12 を出力するにもかかわらずそれを受け付けていました。`H264Decode` は NV12 と I420 を大文字・小文字を問わず受け付け、`YUV420` と `YUV420P` は I420 の別名です。I420 へのデコードも動作するようになりました。`YUV420P` はすべての `FormatSpec` で I420 を表すようになりました。以前はフォーマット未指定として扱われ、`SimaDecode` は NV12 にデコードしていました。`raw_output` を指定しない `H264Decode` は `FormatSpec` と同じ表記でフォーマットを指定するようになったため、小文字のフォーマット名も使用できます。
+  - 2 から 100 の範囲外の正の値のデコーダーの `num_buffers` と `input_buffers`（0 以下はデコーダーのデフォルト）。以前はデコーダーがこれらを無視していました。
+- `SimaEncode` は、実行の開始時にハードウェアエンコーダーの制限を超えるフレームサイズを拒否します。H.264 は 128x96 未満、H.265 は 256x128 未満、MJPEG は 32x32 未満または幅が 16 の倍数でないもの、4096 を超えるサイズ（MJPEG の高さは 8192）、H.264 または H.265 の奇数の寸法が対象です。これらのサイズの一部は以前はエンコードできました。表は 'Hardware encoding' in the node documentation を参照してください。
+- デコーダーまたはエンコーダーの後段の要素がキャップを拒否した場合（not-negotiated）、実行は `misconfig.media_caps` で失敗するようになりました。
 
 ### グラフの出力名 {#v070-graph-outputs}
 
@@ -40,6 +45,34 @@ SiMa.ai Neat Library のリリースノート。
 
 - C++ と PyNeat の `RunAdvancedOptions::prepare_output_cpu_visible` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。出力テンソルのマッピング時に、Core が CPU からのアクセスに必要な同期を行います。
 - `InputOptions::memory_policy` と `InputMemoryPolicy` は C++ と PyNeat で非推奨になり、将来のリリースで削除されます。新しいグラフの入力メモリ割り当ては Core に任せてください。既存の明示的な設定と保存済みグラフは移行期間中もサポートされます。
+- `decoder_tuning` と `memory_opt`（`RtspDecodedInputOptions` では `decoder_memory_opt`）は非推奨で、設定するとそれぞれプロセスごとに警告を一度出力し、PyNeat では代入時に `DeprecationWarning` も発生します。`memory_opt` に効果はありません。`decoder_tuning` が `throughput-low-latency` で `dpb_mode` が空の場合、`dpb_mode` は `no-reordering` に設定されます。これは以前このプリセットが行っていた DPB 設定です。その他のプリセットに効果はありません。`decoder_tuning` は引き続き検証されます。代わりに `dpb_mode` を設定してください。
+
+### デコーダー {#v070-decoder}
+
+- 新しい `SimaDecodeOptions::dpb_mode`（`RtspDecodedInputOptions::decoder_dpb_mode`。`pyneat` には両方あります）は、デコーダーの DPB モード `normal` または `no-reordering` を選択し、`dpb-mode` として `neatdecoder` に送られます。`no-reordering` は、ストリームに並べ替えが不要であるという呼び出し側の約束です。H.264 ではストリームの内容にかかわらず適用され、並べ替えのあるストリームも（出力バッファーが十分なら。B フレームのクリップは出力バッファー 6 でデコードされ、4 では黙って停止しました）エラーなしでデコードされますが、フレームはデコード順に出力され、それぞれ自身のタイムスタンプを持ちます。HEVC はこれを出力動作にのみ適用します。ピクチャーはデコードの終了までに出力され、DPB サイズと最小出力数はレベルの値のままです。並べ替えのある HEVC ストリームは、表示順でも保証されたデコード順でもない順序で出力され、各フレームは 1 回ずつ出力されます。AV1 と JPEG は通常モードで動作し、デコーダーが警告を出力します。`dpb-mode` プロパティを持たない `neatdecoder` ではパイプラインの解析が失敗するため、このプロパティを持つスケジューラーでのみ使用してください。 ある計測（gst プラグインパイプライン、ボード 1 枚、カウントごとに 1 回の実行、VUI `bitstream_restriction` なしの 720p H.264 カメラ系ストリーム、150 フレーム）では、通常の DPB はレベル 3.1 で出力バッファー 2、3、4、6、レベル 4.0 で 2、3、4、6、8、10 のとき停止し、8 と 13 から全フレームをデコードしました（7、11、12 は試していません）。`no-reordering` では両レベルとも 3 バッファー以上で 150 フレームすべてをデコードし、2 では停止しました。B フレームを含むストリーム 1 本では、`no-reordering` は 2 から 4 バッファーで停止し、6 から全フレームをデコードしました。これは保証ではありません。 `decoder_tuning` の `throughput-low-latency` だけでも `dpb-mode` が送られるため、このプロパティを持つ `neatdecoder` のスケジューラーが必要です。
+
+- 新しい `SimaDecodeOptions::sched`（`RtspDecodedInputOptions::decoder_sched`。`pyneat` には両方あります）は、デコーダーのチャネル受け入れ（`realtime` または `non-realtime`）を選択し、`dec-sched` として `neatdecoder` に送られます。空ならデコーダーの既定値である `non-realtime` です。`realtime` は、このプロセスで数えたデコーダーの容量に収まらないチャネルを拒否します。`non-realtime` は負荷チェックを行わないため、合計負荷がデコーダー IP の処理能力を超えることがあり、その場合はすべてのフレームレートが低下します。2 つのモードを 1 つのプロセスで混在させることはできません。`dec-sched` プロパティを持たない `neatdecoder` はパイプラインの解析に失敗するため、このオプションは対応するスケジューラーとのみ使用してください。
+
+- 失敗したハードウェアデコーダーコマンドはデコーダーを再起動し、実行は続行されます。再起動のたびに `neatdecoder` が警告を 1 件出力します（`Decoder restarted: input dropped until the next random-access point`）。次のキーフレームまでのピクチャーは失われます。
+
+- 4:2:2 の JPEG または MJPEG ストリームは、NV16（`raw_output` で `out_format` を NV16 にした場合）にネイティブにデコードされ、追加のバッファーは不要です。`out_format` が I420 の場合は、デコーダーライブラリーが CPU で変換します。この変換により、出力ごとに NV16 バッファーが 1 つ余分に保持され（720p で 1,966,080 B）、バッファー数には含まれません。NV12 は `misconfig.media_format` で拒否されます。NV16 または I420 を要求し、NV12 が必要な場合は下流で変換してください。4:2:2 はデコーダー IP が仕様として示す 8 ビット 4:2:0 の JPEG の対象外であり、ハードウェアの保証はありません。
+
+- 先頭フレームとクロマ形式が異なる JPEG または MJPEG のフレームはデコードされず、デコーダーのエラーでチャネルが失敗します。4:2:0 のフレームの後に続く 1 コンポーネント（グレースケール）のフレームは、以前はデコードされましたが、現在はそのフレームでチャネルが失敗します。グレースケールの先頭フレームは従来どおり拒否されます。1 つのストリーム内でのクロマ形式の変更は、デコーダー IP が仕様として示す 8 ビット 4:2:0 の JPEG の対象外であり、ハードウェアの保証はありません。
+
+### エンコーダー {#v070-encoder}
+
+- 1366x768 のように 8 の倍数ではない H.264 と H.265 のフレームサイズでも、ピクチャー全体をエンコードするようになりました。以前は最後の列と行が失われていました。ストリームは正確なサイズを保ちます。
+- H.265 は 0.6.2 の既定のスケーリングリストではなく、フラットなスケーリングリスト（新しいコーデックライブラリの既定）でエンコードします。同じ設定でもビットストリームは異なり、実際の映像での品質はほぼ同じです。
+- エンコーダーは、すべての H.264 および H.265 ストリームに Buffering-Period と Picture-Timing の SEI メッセージを書き込みます。以前は書き込んでいませんでした。これらを無効にするオプションはまだありません。
+- H.265 は、レベル 4.0 の要求（既定値でもあります）をレベル 4.1 として書き込みます。以前は 4.0 として書き込まれていました。H.264 は変わりません。
+- カスタム SEI（`enc-sei-payload-type`、`enc-sei-prefix`、`enc-sei-payload-hex`）を設定した `neatencoder` は、16 バイトの UUID で始まるプレフィックスの `user_data_unregistered` メッセージ（type 5）だけを受け付けます。それ以外の SEI 設定では、エラーとともにエンコーダーの開始が失敗します。以前は他のタイプもそのまま渡されていました。
+- `SimaEncode`（`neatencoder` エレメント）は、non-realtime のエンコーダーチャネルを要求します。そのため、幅が 2048 以下でエンコーダーコアを 1 つずつ使うエンコーダーを、1 つのプロセスで 3 つ以上開始できます。以前は、エンコーダーを 1 つずつ続けて開始すると、1 つのプロセス内の 3 つ目のエンコーダーは拒否されていました。non-realtime のチャネルには負荷チェックがないため、全チャネルの合計負荷がエンコーダー IP の処理能力を超えることがあり、その場合はすべてのチャネルのフレームレートが低下します。コーデックは、1 つのプロセス内でリアルタイムと non-realtime のチャネルを混在させることを拒否します。`SimaEncoderIF.h` によれば、プロセスがリアルタイムのチャネルを実行している間に non-realtime で開始すると `-EAGAIN` が返ります。モードを変更するオプションはありません。
+
+### 診断 {#v070-diagnostics}
+
+- Neat の GStreamer 要素（`neat*`、`sima*`）の WARNING は、要素とテキストの組み合わせにつき一度、パイプラインごとに最初の 64 組まで `[WARN] <element>: <text>` として stderr に出力され、`GraphReport::bus` に保持されます。この bus はすべての ERROR と、それ以外のメッセージの最初の 64 件と最後の 192 件を保持し、省略した件数を 1 件の `DROPPED` エントリーで示します。アプリは実行が失敗したときに、`NeatError::report()` または `PullError::report` からこの bus を読み取ります。生のポインター、ソースパス、`gst_` を含むテキスト、240 バイトを超えるテキスト、複数行のテキストは出力されません。URL の認証情報は伏せられます。
+- そのような要素の構成エラーに構造化された理由がない場合、または同様のフィルターがその理由を拒否した場合は、上記のフィルターが許可すれば、要素のメッセージが `io.parse` 診断の `Reason:` 行として示されます。
+- ストリームに対するデコーダーの最小数より少ない明示的なデコーダーの `num_buffers` では、警告を一度出してデコードしますが、エラーなしで停止することがあります。上記の計測では、パイプラインは 0 から 4 フレームの後にエラーも終了もなく停止し、起動時の警告と約 2 秒ごとの `No session completion` 警告だけを出力しました。警告に示される最小数は保守的で、それより少ない数でも全フレームをデコードした場合がありました。`num_buffers` を未設定（`-1`）のままにするか、推奨数以上を使用してください。
 
 ## 0.6.2 {#v062}
 

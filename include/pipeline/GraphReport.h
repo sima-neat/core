@@ -27,6 +27,8 @@ namespace simaai::neat {
  * The framework drains the GStreamer bus and accumulates messages into the report's `bus[]`
  * vector. Useful for triaging caps negotiation failures, missing plugins, and runtime errors
  * — the GStreamer-level error messages are usually more specific than NEAT's wrapper error.
+ * `bus[]` keeps every ERROR and the first 64 and last 192 other messages; between them one
+ * entry of type `"DROPPED"` (source `"neat"`) gives the number left out.
  * @ingroup diagnostics
  */
 struct BusMessage {

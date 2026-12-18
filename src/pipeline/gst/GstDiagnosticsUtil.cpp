@@ -19,6 +19,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <cstdlib>
 #include <iostream>
@@ -614,6 +615,44 @@ std::string element_flow_summary(const std::shared_ptr<DiagCtx>& diag) {
   return ss.str();
 }
 
+namespace {
+
+// stderr "[WARN] <element>: <text>" for an accelerator element WARNING, once per element and text;
+// with no report, under one process-wide DiagCtx::first_warning limit, never destroyed.
+void report_accelerator_warning(GstMessage* msg, const std::shared_ptr<DiagCtx>& diag) {
+  static DiagCtx& no_report = *new DiagCtx();
+  const std::string line = accelerator_warning_line(msg);
+  if (!line.empty() && (diag ? *diag : no_report).first_warning(line))
+    std::fprintf(stderr, "[WARN] %s\n", line.c_str());
+}
+
+// A popped non-ERROR message: into GraphReport::bus, and an accelerator WARNING to stderr.
+void record_bus_message(GstMessage* msg, const std::shared_ptr<DiagCtx>& diag) {
+  const GstMessageType t = GST_MESSAGE_TYPE(msg);
+  const char* src = (GST_MESSAGE_SRC(msg) && GST_IS_OBJECT(GST_MESSAGE_SRC(msg)))
+                        ? GST_OBJECT_NAME(GST_MESSAGE_SRC(msg))
+                        : "<unknown>";
+  std::string line = sanitize_gst_diagnostic_text(gst_message_to_string(msg));
+  if (diag)
+    diag->push_bus(gst_message_type_get_name(t), src ? src : "<unknown>", line);
+  if (t == GST_MESSAGE_WARNING)
+    report_accelerator_warning(msg, diag);
+}
+
+// gst_bus_pop_filtered() discards what it does not match, so WARNINGs are taken here too.
+GstMessage* pop_error_reporting_warnings(GstBus* bus, const std::shared_ptr<DiagCtx>& diag) {
+  const auto types = static_cast<GstMessageType>(GST_MESSAGE_ERROR | GST_MESSAGE_WARNING);
+  while (GstMessage* msg = gst_bus_pop_filtered(bus, types)) {
+    if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR)
+      return msg;
+    record_bus_message(msg, diag);
+    gst_message_unref(msg);
+  }
+  return nullptr;
+}
+
+} // namespace
+
 void drain_bus(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag, const char* /*where*/,
                bool* eos_seen) {
   if (!pipeline)
@@ -630,13 +669,7 @@ void drain_bus(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag, const
       gst_bus_post(bus, msg);
       break;
     }
-    const char* src = (GST_MESSAGE_SRC(msg) && GST_IS_OBJECT(GST_MESSAGE_SRC(msg)))
-                          ? GST_OBJECT_NAME(GST_MESSAGE_SRC(msg))
-                          : "<unknown>";
-
-    std::string line = sanitize_gst_diagnostic_text(gst_message_to_string(msg));
-    if (diag)
-      diag->push_bus(gst_message_type_get_name(t), src ? src : "<unknown>", line);
+    record_bus_message(msg, diag);
     if (eos_seen && t == GST_MESSAGE_EOS) {
       *eos_seen = true;
     }
@@ -715,7 +748,8 @@ GstMessage* make_queue_flow_error_message(GstElement* queue) {
   return msg;
 }
 
-GstMessage* pop_error_for_parked_queue_flow(GstElement* pipeline, GstBus* bus) {
+GstMessage* pop_error_for_parked_queue_flow(GstElement* pipeline, GstBus* bus,
+                                            const std::shared_ptr<DiagCtx>& diag) {
   if (failure_reported(pipeline) || !pipeline_target_at_least_paused(pipeline))
     return nullptr;
 
@@ -726,7 +760,7 @@ GstMessage* pop_error_for_parked_queue_flow(GstElement* pipeline, GstBus* bus) {
 
   // Elements post their ERROR before returning the flow the queue records, so a real error
   // that raced in after the first pop takes precedence.
-  GstMessage* msg = gst_bus_pop_filtered(bus, GST_MESSAGE_ERROR);
+  GstMessage* msg = pop_error_reporting_warnings(bus, diag);
   if (msg) {
     mark_failure_reported(pipeline);
   } else if (claim_failure_report(pipeline)) {
@@ -746,12 +780,12 @@ void throw_if_bus_error(GstElement* pipeline, const std::shared_ptr<DiagCtx>& di
   if (!bus)
     return;
 
-  GstMessage* msg = gst_bus_pop_filtered(bus, GST_MESSAGE_ERROR);
+  GstMessage* msg = pop_error_reporting_warnings(bus, diag);
   if (msg) {
     // A parked queue flow is reported once per pipeline and never after a bus ERROR.
     mark_failure_reported(pipeline);
   } else {
-    msg = pop_error_for_parked_queue_flow(pipeline, bus);
+    msg = pop_error_for_parked_queue_flow(pipeline, bus, diag);
     if (!msg) {
       gst_object_unref(bus);
       return;
@@ -779,7 +813,7 @@ void throw_if_bus_error(GstElement* pipeline, const std::shared_ptr<DiagCtx>& di
       primary = std::move(candidate);
       primary_priority = priority;
     }
-    msg = gst_bus_pop_filtered(bus, GST_MESSAGE_ERROR);
+    msg = pop_error_reporting_warnings(bus, diag);
   } while (msg);
   gst_object_unref(bus);
 

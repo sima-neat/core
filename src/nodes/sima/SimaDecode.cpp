@@ -1,10 +1,11 @@
 #include "nodes/sima/SimaDecode.h"
 #include "nodes/sima/internal/DecoderNextElement.h"
+#include "nodes/sima/internal/DecoderPoolCount.h"
+#include "nodes/sima/internal/DeprecatedDecoderOptions.h"
 #include "nodes/sima/internal/JpegOutputFormat.h"
 
+#include "contracts/ConfigurationError.h"
 #include "gst/GstHelpers.h"
-#include "pipeline/ErrorCodes.h"
-#include "pipeline/NeatError.h"
 
 #include <glib.h>
 
@@ -62,8 +63,9 @@ void require_raw_output_format_supported(const SimaDecodeOptions& opt) {
   if (!opt.raw_output || !native_decoder_output_format(opt).empty()) {
     return;
   }
-  throw std::invalid_argument(
-      "SimaDecode: raw_output supports only NV12 or I420 (or NV16 for JPEG/MJPEG)");
+  contracts::throw_invalid_option(
+      "SimaDecode: raw_output supports only NV12 or I420 (or NV16 for JPEG/MJPEG); use "
+      "raw_output=false to convert on the CPU");
 }
 
 // Presets and aliases accepted by the `neatdecoder` `decoder-tuning` property, in lower case.
@@ -79,8 +81,7 @@ constexpr std::array<std::string_view, 9> kAcceptedDecoderTunings = {
     "low-latency-throughput",
 };
 
-// Matching ignores ASCII case and surrounding whitespace, as the decoder does; the caller's
-// original spelling is what gets forwarded.
+// Matching ignores ASCII case and surrounding whitespace; the value is not sent to neatdecoder.
 void require_decoder_tuning_supported(const SimaDecodeOptions& opt) {
   if (opt.decoder_tuning.empty()) {
     return;
@@ -98,13 +99,80 @@ void require_decoder_tuning_supported(const SimaDecodeOptions& opt) {
       kAcceptedDecoderTunings.end()) {
     return;
   }
-  const std::string note = "SimaDecode: decoder_tuning '" + opt.decoder_tuning +
-                           "' is not supported; use auto, default, low-memory or "
-                           "throughput-low-latency, or leave it empty for the decoder default";
-  GraphReport rep;
-  rep.error_code = error_codes::kOptionOutOfRange;
-  rep.repro_note = note;
-  throw NeatError("[" + std::string(error_codes::kOptionOutOfRange) + "] " + note, std::move(rep));
+  contracts::throw_invalid_option(
+      "SimaDecode: decoder_tuning is not supported; use auto, default, low-memory or "
+      "throughput-low-latency, or leave it empty for the decoder default");
+}
+
+// Matching ignores ASCII case and surrounding whitespace; returns the canonical text, or "" if
+// unset.
+std::string canonical_dpb_mode(const SimaDecodeOptions& opt) {
+  std::string_view trimmed = opt.dpb_mode;
+  while (!trimmed.empty() && g_ascii_isspace(trimmed.front())) {
+    trimmed.remove_prefix(1);
+  }
+  while (!trimmed.empty() && g_ascii_isspace(trimmed.back())) {
+    trimmed.remove_suffix(1);
+  }
+  std::string lowered(trimmed);
+  std::transform(lowered.begin(), lowered.end(), lowered.begin(), g_ascii_tolower);
+  if (lowered.empty() && opt.dpb_mode.empty()) {
+    return lowered;
+  }
+  if (lowered == "normal" || lowered == "no-reordering") {
+    return lowered;
+  }
+  contracts::throw_invalid_option("SimaDecode: dpb_mode is not supported; use normal or "
+                                  "no-reordering, or leave it empty for the decoder default");
+}
+
+// Spellings neatdecoder parses as its throughput-low-latency preset (parse_decoder_tuning_mode).
+bool decoder_tuning_is_throughput_low_latency(const SimaDecodeOptions& opt) {
+  std::string_view trimmed = opt.decoder_tuning;
+  while (!trimmed.empty() && g_ascii_isspace(trimmed.front())) {
+    trimmed.remove_prefix(1);
+  }
+  while (!trimmed.empty() && g_ascii_isspace(trimmed.back())) {
+    trimmed.remove_suffix(1);
+  }
+  std::string lowered(trimmed);
+  std::transform(lowered.begin(), lowered.end(), lowered.begin(), g_ascii_tolower);
+  return lowered == "throughput-low-latency" || lowered == "throughput_low_latency" ||
+         lowered == "throughput" || lowered == "low-latency-throughput";
+}
+
+// An explicit dpb_mode wins; otherwise throughput-low-latency selects no-reordering.
+std::string effective_dpb_mode(const SimaDecodeOptions& opt) {
+  std::string mode = canonical_dpb_mode(opt);
+  if (mode.empty() && decoder_tuning_is_throughput_low_latency(opt)) {
+    return "no-reordering";
+  }
+  return mode;
+}
+
+// Matching ignores ASCII case and surrounding whitespace; returns the canonical text, or "" if
+// unset.
+std::string canonical_sched(const SimaDecodeOptions& opt) {
+  std::string_view trimmed = opt.sched;
+  while (!trimmed.empty() && g_ascii_isspace(trimmed.front())) {
+    trimmed.remove_prefix(1);
+  }
+  while (!trimmed.empty() && g_ascii_isspace(trimmed.back())) {
+    trimmed.remove_suffix(1);
+  }
+  std::string lowered(trimmed);
+  std::transform(lowered.begin(), lowered.end(), lowered.begin(), g_ascii_tolower);
+  if (lowered.empty() && opt.sched.empty()) {
+    return lowered;
+  }
+  if (lowered == "realtime") {
+    return lowered;
+  }
+  if (lowered == "non-realtime" || lowered == "non_realtime") {
+    return "non-realtime";
+  }
+  contracts::throw_invalid_option("SimaDecode: sched is not supported; use realtime or "
+                                  "non-realtime, or leave it empty for the decoder default");
 }
 
 void append_decoder_properties(std::ostringstream& ss, const SimaDecodeOptions& opt) {
@@ -137,11 +205,13 @@ void append_decoder_properties(std::ostringstream& ss, const SimaDecodeOptions& 
   if (opt.input_buffers > 0) {
     ss << " dec-ip-cnt=" << opt.input_buffers;
   }
-  if (!opt.decoder_tuning.empty()) {
-    ss << " decoder-tuning=" << opt.decoder_tuning;
+  const std::string dpb_mode = effective_dpb_mode(opt);
+  if (!dpb_mode.empty()) {
+    ss << " dpb-mode=" << dpb_mode;
   }
-  if (opt.memory_opt) {
-    ss << " memory-opt=true";
+  const std::string sched = canonical_sched(opt);
+  if (!sched.empty()) {
+    ss << " dec-sched=" << sched;
   }
 }
 
@@ -181,11 +251,21 @@ FormatTag internal::jpeg_output_format(std::span<const std::uint8_t> jpeg) {
 
 SimaDecode::SimaDecode(SimaDecodeOptions opt) : opt_(std::move(opt)) {
   require_decoder_tuning_supported(opt_);
+  (void)canonical_dpb_mode(opt_);
+  (void)canonical_sched(opt_);
+  require_raw_output_format_supported(opt_);
+  internal::require_decoder_pool_count("SimaDecode: num_buffers", opt_.num_buffers);
+  internal::require_decoder_pool_count("SimaDecode: input_buffers", opt_.input_buffers);
+  if (!opt_.decoder_tuning.empty()) {
+    internal::warn_deprecated_decoder_tuning_once();
+  }
+  if (opt_.memory_opt) {
+    internal::warn_deprecated_memory_opt_once();
+  }
 }
 
 std::string SimaDecode::backend_fragment(int node_index) const {
   require_tensordecoder("SimaDecode::backend_fragment");
-  require_raw_output_format_supported(opt_);
   const std::string dec = opt_.decoder_name.empty()
                               ? ("n" + std::to_string(node_index) + "_decoder")
                               : opt_.decoder_name;

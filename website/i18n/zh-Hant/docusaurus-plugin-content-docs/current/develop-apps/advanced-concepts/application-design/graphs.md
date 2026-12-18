@@ -736,20 +736,27 @@ RTSP 解碼群組在 C++ 與 Python 中提供相同的解碼器控制選項：
 
 | `RtspDecodedInputOptions` 欄位 | 預設值 | 用途 |
 | --- | --- | --- |
-| `decoder_input_buffers` | `-1` | 壓縮輸入緩衝區數量；不設定時採用執行階段預設值。 |
-| `num_buffers` | `-1` | 解碼輸出集區數量；不設定時自動決定大小。 |
-| `decoder_tuning` | `""` | 選用的解碼器預設組態，例如 `throughput-low-latency`。 |
-| `decoder_memory_opt` | `false` | 舊版記憶體預設組態；明確設定的 `decoder_tuning` 優先。 |
+| `decoder_input_buffers` | `-1` | 壓縮輸入集區數量，2 至 100；不設定時採用解碼器預設值。 |
+| `num_buffers` | `-1` | 解碼輸出集區數量，2 至 100；不設定時採用解碼器預設值。 |
+| `decoder_tuning` | `""` | 已棄用，設定時警告一次：`throughput-low-latency` 在 `decoder_dpb_mode` 為空時將其設為 `no-reordering`；其他值沒有作用。 |
+| `decoder_memory_opt` | `false` | 已棄用且沒有作用：設為 true 時警告一次。 |
+| `decoder_dpb_mode` | `""` | `normal` 或 `no-reordering`（呼叫端承諾串流不需要重新排序）；留空則使用解碼器預設值。 |
+| `decoder_sched` | `""` | 通道准入方式：`realtime` 或 `non-realtime`；留空則使用解碼器預設值（`non-realtime`）。 |
 
-即使使用調校預設組態，正值的數量覆寫仍然有效。使用 `-1` 表示未設定數量；舊版的非正值也會讓屬性維持未設定。`throughput-low-latency` 預設組態會停用重新排序，因此串流必須相容，且不能需要 B 影格顯示順序重排。輸入數量不會設定位元組容量。
-這些控制項已存在於 `SimaDecodeOptions` 中，名稱為 `input_buffers`、
+使用 `-1` 表示未設定數量；舊版的非正值也會讓屬性維持未設定。超出 2 至 100 的正數數量會使群組在建立時以 `misconfig.option_out_of_range` 拒絕。解碼器最多使用 64 個輸入與 50 個輸出（AV1 為 32 個）：較大的 `decoder_input_buffers` 與 `num_buffers` 都會被調低，並各發出一則警告。輸入數量不會設定位元組容量。
+不會將 `decoder_tuning` 與 `decoder_memory_opt` 傳給解碼器；`decoder_memory_opt` 沒有作用。
+這些控制項也存在於 `SimaDecodeOptions` 中，名稱為 `input_buffers`、
 `num_buffers`、`decoder_tuning` 和 `memory_opt`。
+
+`decoder_dpb_mode`（在 `SimaDecodeOptions` 中為 `dpb_mode`）會以 `dpb-mode` 傳送給 `neatdecoder`。`no-reordering` 是呼叫端承諾串流不需要重新排序。對 H.264 而言，不論串流內容如何都會套用；確實有重新排序的串流仍會正常解碼而不報錯（需有足夠的輸出緩衝區），但影格會依解碼順序輸出，並保有各自的時間戳記。HEVC 僅將其套用於輸出行為：圖像最晚在其解碼結束時輸出，DPB 大小與最小輸出數量維持為該層級的值。有重新排序的 HEVC 串流會以既非顯示順序、也不保證為解碼順序的順序輸出，每個影格一次。AV1 與 JPEG 以一般模式執行，且解碼器會輸出警告。沒有 `dpb-mode` 屬性的
+`neatdecoder` 會導致管線解析失敗。
+
+`decoder_sched`（在 `SimaDecodeOptions` 中為 `sched`）以 `dec-sched` 傳送給 `neatdecoder`；兩種模式請見節點參考。沒有 `dec-sched` 屬性的 `neatdecoder` 會導致管線解析失敗。
 
 ```python
 source = pyneat.RtspDecodedInputOptions()
 source.url = "rtsp://camera/stream"
 source.decoder_input_buffers = 2
-source.decoder_tuning = "throughput-low-latency"
 # Leave num_buffers at -1 to use automatic output sizing.
 app.add(pyneat.groups.rtsp_decoded_input(source))
 ```

@@ -155,9 +155,26 @@ H.265 디코더는 `codec_name=hevc`, `profile=Main` 및 `pix_fmt=yuv420p`를 �
 
 디코더 플러그인이 하드웨어 세션을 소유합니다. Core는 승인 데몬을 통해 용량을 예약하거나 디코더 임대를 유지하지 않습니다. 시작 실패는 일반 파이프라인 오류 경로로 보고됩니다.
 
-상위 입력의 크기나 프레임 속도를 재정의해야 할 때만 `dec_width`, `dec_height`, `dec_fps`를 사용합니다. `-1`은 상위 입력의 값을 유지합니다. 이 옵션은 디코더 용량을 예약하지 않습니다. Core는 명시적인 `num_buffers` 값을 디코더로 전달하며 디코더가 하드웨어 풀 요구사항을 적용합니다. `-1`은 디코더 정책을 유지합니다.
+상위 입력의 크기나 프레임 속도를 재정의해야 할 때만 `dec_width`, `dec_height`, `dec_fps`를 사용합니다. `-1`은 상위 입력의 값을 유지합니다. 이 옵션은 디코더 용량을 예약하지 않습니다. Core는 명시적인 `num_buffers` 값을 디코더로 전달하며, 디코더는 이 값을 그대로 사용하고 코덱 최댓값을 넘는 값만 낮춥니다. `-1`은 디코더 정책을 유지합니다. `num_buffers`와 `input_buffers`는 2~100이거나, 디코더 기본값을 쓰려면 0 이하(`-1` 등)여야 합니다. 그 외의 값을 지정하면 노드는 생성 시 `misconfig.option_out_of_range`로 거부합니다. 디코더는 입력을 최대 64개, 출력을 최대 50개(AV1은 32개)까지 사용합니다. 이보다 큰 `input_buffers`와 `num_buffers`는 각각 경고와 함께 낮춥니다.
 
-플러그인 기본값을 유지하려면 `decoder_tuning`을 비워 둡니다. `default`, `auto`를 포함한 명시적 값은 `memory_opt`와 버퍼 수 재정의와 함께 플러그인에 전달되어 디코더가 튜닝 우선순위를 적용합니다. 표준 프리셋은 `auto`, `default`, `low-memory`, `throughput-low-latency`이며 `low_memory`, `throughput` 같은 디코더 별칭도 허용됩니다. 대소문자와 앞뒤 공백은 무시하고 비교합니다. 그 외의 비어 있지 않은 값을 지정하면 `SimaDecode`와 `RtspDecodedInput`은 생성 시 `misconfig.option_out_of_range`로 거부합니다. `throughput-low-latency`는 디코딩된 프레임의 표시 순서 재정렬을 비활성화하고 720p 이하에서는 명령 깊이 1, 더 큰 프레임에서는 2를 사용합니다. B 프레임 없이 인코딩된 스트림에만 사용하고 일반 스트림은 튜닝을 설정하지 않습니다.
+스트림에 대한 디코더 최솟값보다 작은 명시적 `num_buffers`는 디코더 경고를 한 번 출력하고 그 개수로 디코딩하지만, 오류 없이 멈출 수 있습니다. 아래 측정에서 파이프라인은 0~4프레임 뒤에 오류도 종료도 없이 멈췄고, 시작 시 경고와 약 2초마다 `No session
+completion` 경고만 출력했습니다. PyNeat 실행(640x480 H.264, 10프레임, 최솟값 20, 권장값 22)에서 `num_buffers`가 2이면 10프레임 중 2프레임 뒤에 애플리케이션의 5초 풀 타임아웃이 발생했고, 마찬가지로 최솟값보다 작은 4와 8에서는 10프레임 중 10프레임을 얻었습니다. 경고에 표시되는 최솟값은 보수적이며, 그보다 작은 개수에서도 모든 프레임을 디코딩한 경우가 있었습니다. Core는 Neat 요소(`neat*`, `sima*`)의 경고를 `[WARN] <element>: <text>` 형식으로 stderr에 출력하고 `GraphReport::bus`에 보관합니다. `num_buffers`를 설정하지 않은 상태(`-1`)로 두거나 권장값 이상을 사용하십시오.
+
+`decoder_tuning`과 `memory_opt`는 더 이상 사용되지 않으며, 각각 설정하면 프로세스마다 경고를 한 번 출력하고 디코더로 전송되지 않습니다. `memory_opt`는 효과가 없습니다. `decoder_tuning`이 `throughput-low-latency`(`throughput_low_latency`, `throughput`, `low-latency-throughput`도 동일)이고 `dpb_mode`가 비어 있으면 `dpb_mode`를 `no-reordering`으로 설정합니다. 이는 0.7.0 이전에 이 프리셋이 적용하던 DPB 설정입니다. 명시한 `dpb_mode`가 우선합니다. 다른 프리셋은 효과가 없습니다. `decoder_tuning`은 검증됩니다. 프리셋 `auto`, `default`, `low-memory`, `throughput-low-latency`와 `low_memory` 같은 별칭이 허용되며, 대소문자와 앞뒤 공백은 무시합니다. 그 외의 비어 있지 않은 값을 지정하면 `SimaDecode`와 `RtspDecodedInput`은 생성 시 `misconfig.option_out_of_range`로 거부합니다.
+
+`dpb_mode`(`RtspDecodedInputOptions`에서는 `decoder_dpb_mode`)는 디코더 DPB 모드를 요청합니다.
+값은 `""`(디코더 기본값), `normal`, `no-reordering`이며 대소문자와 앞뒤 공백은 무시됩니다.
+그 밖의 값을 지정하면 `SimaDecode`와 `RtspDecodedInput`은 생성 시
+`misconfig.option_out_of_range`로 거부합니다. 이 값은 `dpb-mode`로 `neatdecoder`에 전달됩니다.
+`no-reordering`은 스트림에 재정렬이 필요 없다는 호출자의 약속입니다. H.264에서는 스트림이 무엇을 선언하든 적용되며, 재정렬이 있는 스트림도 (출력 버퍼가 충분하면) 오류 없이 디코딩되지만 프레임은 디코딩 순서로 출력되고 각자의 타임스탬프를 가집니다. HEVC는 이를 출력 동작에만 적용합니다. 픽처는 디코딩이 끝나기 전까지 출력되고, DPB 크기와 최소 출력 개수는 레벨의 값 그대로입니다. 재정렬이 있는 HEVC 스트림은 표시 순서도 보장된 디코딩 순서도 아닌 순서로 출력되며, 각 프레임은 한 번씩 출력됩니다. AV1과 JPEG는 일반 모드로 동작하며 디코더가 경고를 출력합니다. `dpb-mode` 속성이 없는 `neatdecoder`는 파이프라인 파싱에 실패하므로,
+해당 스케줄러에서만 이 옵션을 설정하십시오. `decoder_tuning`의 `throughput-low-latency`만 설정해도 이제 `dpb-mode`가 전송되므로 이 경우에도 해당 스케줄러가 필요합니다. `decoder_dpb_mode`와 `decoder_sched`(`dec-sched`)에는 각 속성이 있는 스케줄러가 필요합니다.
+
+측정 결과이며 보장은 아닙니다. 재정렬 없음을 선언하지 않는 카메라형 H.264 스트림(VUI `bitstream_restriction` 없음)에서는 일반 DPB가 더 많은 출력 버퍼를 필요로 합니다. 150프레임짜리 720p 스트림 하나를 보드 한 대에서 개수마다 한 번씩 gst 플러그인 파이프라인(`neatdecoder`)으로 실행한 결과, 일반 DPB는 `num_buffers`가 레벨 3.1에서 2, 3, 4, 6, 레벨 4.0에서 2, 3, 4, 6, 8, 10일 때 멈췄고 8과 13부터 모든 프레임을 디코딩했습니다(7, 11, 12는 시도하지 않았습니다). `dpb_mode`를 `no-reordering`(또는 이를 선택하는 `decoder_tuning`의 `throughput-low-latency`)으로 하면 두 레벨 모두 버퍼 3개 이상으로 150프레임을 모두 디코딩했고 2개에서는 멈췄습니다. B 프레임이 있는 스트림 하나에서 `no-reordering`은 버퍼 2~4개일 때 멈췄고 6부터 모든 프레임을 디코딩했습니다.
+
+`sched`(`RtspDecodedInputOptions`에서는 `decoder_sched`)는 디코더의 채널 허용 방식을 선택합니다. `""`(디코더 기본값이며 `non-realtime`), `realtime`, `non-realtime`(`non_realtime`도 허용) 중 하나이며 대소문자와 앞뒤 공백은 무시합니다. 그 밖의 값은 `SimaDecode`와 `RtspDecodedInput`이 생성 시 `misconfig.option_out_of_range`로 거부합니다. 값은 `dec-sched`로 `neatdecoder`에 전달되며 다음 디코더 시작부터 적용됩니다. `realtime`은 이 프로세스의 채널만 디코더 용량에 대해 계산하고, 맞지 않는 채널은 거부합니다(상태 506). `non-realtime`은 부하 검사를 하지 않으므로 전체 부하가 디코더 IP가 처리할 수 있는 양을 넘을 수 있으며, 그러면 모든 채널의 프레임 레이트가 떨어집니다. 한 프로세스에서 `realtime` 채널과 `non-realtime` 채널을 섞을 수 없으며, 다른 모드의 채널은 거부됩니다. 프로세스 간에는 조정되지 않습니다. 디코더 채널 수 한도는 프로세스당 96입니다(AV1은 8). `dec-sched` 속성이 없는 `neatdecoder`는 파이프라인 구문 분석에 실패하므로, 이 옵션은 일치하는 스케줄러와만 사용하십시오.
+
+디코더 하드웨어가 명령 실패를 보고하면 디코더가 다시 시작되고 실행은 계속됩니다. `neatdecoder`는 재시작마다 경고를 한 번 출력하며(`Decoder restarted: input dropped
+until the next random-access point`), Core는 이를 `GraphReport::bus`에 보관합니다. 실패 시점부터 다음 키프레임(MJPEG 스트림에서는 다음 프레임)까지의 픽처는 손실되고, 출력은 거기서 재개됩니다.
 
 `nodes::JpegDecode()` 및 `pyneat.nodes.jpeg_decode()`는 별도의 CPU/GStreamer JPEG 디코딩 노드입니다. 간단한 CPU 이미지 파이프라인에 사용합니다. 모델 전처리기 전에 기본 MJPEG 비디오 디코딩에는 사용하지 마십시오.
 
@@ -718,6 +735,22 @@ encode.fps = 30
 encode.quality = 80
 graph.add(pyneat.nodes.sima_encode(encode))
 ```
+
+하드웨어 인코더 크기 제한입니다(인코딩을 시작하기 전에 코덱이 확인하며, 범위를 벗어난 크기는 실행이 실패합니다).
+
+| 코덱 | 최소 크기 | 최대 크기 | 기타 규칙 |
+|---|---|---|---|
+| H.264 | 128x96 | 4096x4096 | 너비와 높이는 8의 배수 |
+| H.265 | 256x128 | 4096x4096 | 너비와 높이는 8의 배수 |
+| MJPEG | 32x32 | 4096x8192 | 너비는 16의 배수, 높이는 짝수 |
+
+너비가 2048을 넘는 프레임은 인코더 코어 두 개를 모두 사용합니다. 인코더는 8비트 4:2:0 입력을 받습니다.
+
+인코더 사양은 H.264와 H.265의 크기 배수를 8로 정합니다(MJPEG는 너비 16, 높이 2). 코덱은 8의 배수가 아닌 짝수 크기도 받아들이지만 이는 사양 범위 밖입니다. 홀수 크기는 거부합니다.
+
+1366x768처럼 8의 배수가 아닌 H.264 및 H.265 크기도 픽처 전체를 인코딩하며 스트림은 정확한 크기를 유지합니다. 이전에는 마지막 열과 행이 손실되었습니다. H.265는 인코더의 평탄한(flat) 스케일링 리스트를 사용하므로 같은 설정이라도 0.6.2로 만든 스트림과 다릅니다. 실제 영상에서의 품질은 거의 같습니다.
+
+`SimaEncode`(`neatencoder` 요소)는 non-realtime 인코더 채널을 요청합니다. 따라서 너비가 2048 이하이고 인코더 코어를 하나씩 사용하는 인코더를 한 프로세스에서 세 개 이상 시작할 수 있습니다. 이전에는 인코더를 하나씩 차례로 시작하면 한 프로세스의 세 번째 인코더가 거부되었습니다. non-realtime 채널에는 부하 검사가 없으므로 모든 채널의 전체 부하가 인코더 IP가 처리할 수 있는 양을 넘을 수 있고, 그러면 모든 채널의 프레임 레이트가 떨어집니다. 코덱은 한 프로세스에서 realtime 채널과 non-realtime 채널을 섞는 것을 거부합니다. `SimaEncoderIF.h`에 따르면 프로세스가 realtime 채널을 실행 중일 때 non-realtime으로 시작하면 `-EAGAIN`을 반환합니다. 모드를 바꾸는 옵션은 없습니다.
 
 인코딩을 시작할 때 입력 프레임에서 해상도를 가져오며 크기를 조정하지 않습니다. 다른 해상도를 인코딩하려면 새 실행을 시작합니다. 입력 크기는 양의 짝수여야 합니다. `nodes::SimaEncode()`와 `pyneat.nodes.sima_encode()`는 기본 H.264 설정을 사용합니다. 인코더 옵션에 입력 크기를 반복해서 지정하지 않습니다. `fps`는 스트림 주기와 속도 제어를 설정하며 입력 제출 속도를 조절하지 않습니다. H.264/H.265는 `bitrate_kbps`(기본 4000), `rate_control`(`vbr` 또는 `cbr`), `profile`, `level`(기본 `4.0`), `gop_length`, 별도의 `idr_interval`을 지원합니다. H.264 기본 프로파일은 `baseline`이며 H.265는 `main`을 지원합니다. 스트림에 필요하면 런타임이 요청한 레벨을 높이고 실제 적용 설정을 보고합니다. GOP가 0이거나 미설정이면 FPS를 사용하고 IDR이 0이거나 미설정이면 FPS의 3배를 사용합니다. GOP 1은 모두 인트라 프레임입니다. B 프레임 인코딩은 제공하지 않습니다.
 

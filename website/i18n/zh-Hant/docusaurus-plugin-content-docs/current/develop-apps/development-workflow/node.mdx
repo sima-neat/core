@@ -160,13 +160,27 @@ H.265 解碼器需要 `codec_name=hevc`、`profile=Main` 和 `pix_fmt=yuv420p`�
 
 只有需要覆寫上游尺寸或影格率時，才使用 `dec_width`、`dec_height` 與
 `dec_fps`；`-1` 代表由上游決定。這些選項不會預留解碼器容量。
-Core 會將明確的 `num_buffers` 值傳給解碼器，由解碼器套用硬體集區要求；`-1` 保留解碼器原則。
+Core 會將明確的 `num_buffers` 值傳給解碼器，解碼器會直接使用該值，只會將超過編解碼器上限的數量調低；`-1` 保留解碼器原則。
+`num_buffers` 與 `input_buffers` 必須介於 2 至 100，或設為 0 以下（例如 `-1`）以使用解碼器預設值；其他值會使節點在建立時以 `misconfig.option_out_of_range` 拒絕。解碼器最多使用 64 個輸入與 50 個輸出（AV1 為 32 個）：較大的 `input_buffers` 與 `num_buffers` 都會被調低，並各發出一則警告。
 
-將 `decoder_tuning` 留空可保留外掛程式預設值。明確值（包括
-`default` 與 `auto`）會與 `memory_opt` 和緩衝區數量覆寫一起傳給外掛程式，讓解碼器套用調校優先順序。
-標準預設組態為 `auto`、`default`、`low-memory` 與 `throughput-low-latency`，也接受解碼器的別名，例如 `low_memory` 與 `throughput`。比對時忽略大小寫與前後空白；任何其他非空值都會使 `SimaDecode` 與 `RtspDecodedInput` 在建立時以 `misconfig.option_out_of_range` 拒絕。
-`throughput-low-latency` 會停用解碼影像重新排序，720p 以下使用命令深度一，
-更大影格使用深度二。只適用於沒有 B 影格的串流；一般串流請維持未設定調校。
+明確設定且低於該串流解碼器最小值的 `num_buffers` 會讓解碼器發出一次警告，並以該數量解碼，但解碼可能停止且不會回報錯誤。在以下量測中，管線在 0 至 4 個影格後停止，沒有錯誤也沒有結束，只輸出啟動時的警告與約每 2 秒一次的 `No session
+completion` 警告。在一次 PyNeat 執行中（640x480 H.264、10 個影格、最小值 20、建議數量 22），`num_buffers` 為 2 時取得 10 個影格中的 2 個，之後發生應用程式的 5 秒 pull 逾時；同樣低於最小值的 4 與 8 則取得 10 個中的 10 個。警告中的最小值偏保守：部分低於它的數量也解碼了全部影格。Core 會將 Neat 元素（`neat*`、`sima*`）的警告以 `[WARN] <element>: <text>` 輸出到 stderr，並保留在 `GraphReport::bus` 中。請將 `num_buffers` 保持未設定（`-1`），或至少使用建議數量。
+
+`decoder_tuning` 與 `memory_opt` 已棄用，兩者設定時每個處理序各警告一次，且都不會傳給解碼器。`memory_opt` 沒有作用。`decoder_tuning` 為 `throughput-low-latency`（`throughput_low_latency`、`throughput` 與 `low-latency-throughput` 亦同）且 `dpb_mode` 為空時，會將 `dpb_mode` 設為 `no-reordering`，這是該預設組態在 0.7.0 之前所做的 DPB 設定；明確設定的 `dpb_mode` 優先。其他預設組態沒有作用。
+`decoder_tuning` 會驗證：接受預設組態 `auto`、`default`、`low-memory` 與 `throughput-low-latency`，以及其別名，例如 `low_memory`。比對時忽略大小寫與前後空白；任何其他非空值都會使 `SimaDecode` 與 `RtspDecodedInput` 在建立時以 `misconfig.option_out_of_range` 拒絕。
+
+`dpb_mode`（在 `RtspDecodedInputOptions` 中為 `decoder_dpb_mode`）用於請求解碼器的 DPB 模式：
+`""`（解碼器預設值）、`normal` 或 `no-reordering`，不分大小寫，並忽略前後空白。其他任何值都會使
+`SimaDecode` 與 `RtspDecodedInput` 在建立時以 `misconfig.option_out_of_range` 拒絕。此值會以
+`dpb-mode` 傳送給 `neatdecoder`。`no-reordering` 是呼叫端承諾串流不需要重新排序。對 H.264 而言，不論串流內容如何都會套用；確實有重新排序的串流仍會正常解碼而不報錯（需有足夠的輸出緩衝區），但影格會依解碼順序輸出，並保有各自的時間戳記。HEVC 僅將其套用於輸出行為：圖像最晚在其解碼結束時輸出，DPB 大小與最小輸出數量維持為該層級的值。有重新排序的 HEVC 串流會以既非顯示順序、也不保證為解碼順序的順序輸出，每個影格一次。AV1 與 JPEG 以一般模式執行，且解碼器會輸出警告。
+沒有 `dpb-mode` 屬性的 `neatdecoder` 會導致管線解析失敗，因此請僅在搭配相符的排程器時設定此選項。 `decoder_tuning` 的 `throughput-low-latency` 單獨設定時現在也會送出 `dpb-mode`，因此同樣需要相符的排程器；`decoder_dpb_mode` 與 `decoder_sched`（`dec-sched`）則需要具備對應屬性的排程器。
+
+以下為量測結果，並非保證。對未宣告沒有重新排序的攝影機型 H.264 串流（無 VUI `bitstream_restriction`），一般 DPB 需要更多輸出緩衝區。以一條 150 個影格的 720p 串流，在一塊板子上每個數量執行一次、作為 gst 外掛管線（`neatdecoder`）量測，一般 DPB 在 `num_buffers` 於層級 3.1 為 2、3、4 與 6、於層級 4.0 為 2、3、4、6、8 與 10 時停住，從 8 與 13 起解碼了全部影格（未嘗試 7、11 與 12）；將 `dpb_mode` 設為 `no-reordering`（或選用它的 `decoder_tuning` `throughput-low-latency`）後，兩個層級都以 3 個以上緩衝區解碼了全部 150 個影格，2 個時則停住。對一條含 B 影格的串流，`no-reordering` 以 2 至 4 個緩衝區時停住，從 6 起解碼了全部影格。
+
+`sched`（在 `RtspDecodedInputOptions` 中為 `decoder_sched`）用於選擇解碼器的通道准入方式：`""`（解碼器預設值，即 `non-realtime`）、`realtime` 或 `non-realtime`（也接受 `non_realtime`），忽略大小寫與前後空白；其他任何值都會使 `SimaDecode` 與 `RtspDecodedInput` 在建立時以 `misconfig.option_out_of_range` 拒絕。此值以 `dec-sched` 傳送給 `neatdecoder`，於下次解碼器啟動時生效。`realtime` 只將本程序的通道計入解碼器的容量，並拒絕放不下的通道（狀態 506）。`non-realtime` 不做負載檢查，因此總負載可能超過解碼器 IP 所能負擔的量，所有通道的影格率隨之下降。同一程序內不能混用 `realtime` 與 `non-realtime` 通道，另一種模式的通道會被拒絕。各程序之間不會協調。解碼器通道數上限為每個程序 96（AV1 為 8）。沒有 `dec-sched` 屬性的 `neatdecoder` 會導致管線解析失敗，因此請僅搭配相符的排程器使用此選項。
+
+若解碼器硬體回報指令失敗，解碼器會重新啟動，執行繼續進行。`neatdecoder` 每次重新啟動輸出一則警告（`Decoder restarted: input dropped
+until the next random-access point`），Core 會將其保留在 `GraphReport::bus`。從失敗到下一個關鍵影格（MJPEG 串流則為下一個影格）之間的畫面會遺失，輸出自該處恢復。
 
 `nodes::JpegDecode()` 以及 `pyneat.nodes.jpeg_decode()` 是獨立的 CPU/GStreamer
 JPEG 解碼節點。將它們用於簡單的 CPU 影像管線。不要將它們用於模型預處理之前的原生 MJPEG 視訊解碼。
@@ -732,6 +746,22 @@ encode.fps = 30
 encode.quality = 80
 graph.add(pyneat.nodes.sima_encode(encode))
 ```
+
+硬體編碼器的尺寸限制（編碼開始前由編解碼器檢查；超出範圍的尺寸會使執行失敗）：
+
+| 編解碼器 | 最小尺寸 | 最大尺寸 | 其他規則 |
+|---|---|---|---|
+| H.264 | 128x96 | 4096x4096 | 寬度與高度為 8 的倍數 |
+| H.265 | 256x128 | 4096x4096 | 寬度與高度為 8 的倍數 |
+| MJPEG | 32x32 | 4096x8192 | 寬度為 16 的倍數，高度為偶數 |
+
+寬度超過 2048 的影格會使用兩個編碼器核心。編碼器接受 8 位元 4:2:0 輸入。
+
+編碼器規格將 H.264 與 H.265 的尺寸倍數定為 8（MJPEG 為寬度 16、高度 2）。編解碼器也接受不是 8 的倍數的偶數尺寸，但這些超出規格範圍。奇數尺寸會被拒絕。
+
+寬高不是 8 的倍數的 H.264 與 H.265 尺寸（例如 1366x768）現在會編碼完整畫面，串流保持精確尺寸；以前最後幾欄與幾列會遺失。H.265 使用編碼器的平坦縮放清單，因此在相同設定下，串流與 0.6.2 產生的不同；在實際影片上的品質大致相同。
+
+`SimaEncode`（`neatencoder` 元素）會要求 non-realtime 編碼器通道。因此，寬度不超過 2048 且各使用一個編碼器核心的編碼器，可在同一程序中啟動超過兩個；以前，若編碼器一個接一個啟動，同一程序中的第三個編碼器會被拒絕。non-realtime 通道沒有負載檢查，因此所有通道的總負載可能超過編碼器 IP 所能負擔的量，所有通道的影格率隨之下降。編解碼器拒絕在同一程序中混用 realtime 與 non-realtime 通道：依 `SimaEncoderIF.h`，程序正在執行 realtime 通道時，以 non-realtime 啟動會回傳 `-EAGAIN`。沒有可變更此模式的選項。
 
 編碼開始時會從輸入影格取得解析度。編碼器不會縮放影格；要編碼不同解析度，請開始新的執行。
 輸入尺寸必須為正偶數。

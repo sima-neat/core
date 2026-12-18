@@ -452,11 +452,13 @@ int main(int argc, char** argv) {
     std::cout.setf(std::ios::unitbuf);
     if (!simaai::neat::element_exists("appsrc") || !simaai::neat::element_exists("appsink") ||
         !simaai::neat::element_exists("rtspsrc") || !simaai::neat::element_exists("rtph264depay") ||
-        !simaai::neat::element_exists("h264parse") || !simaai::neat::element_exists("rtph264pay") ||
-        !simaai::neat::element_exists("neatencoder") ||
-        !simaai::neat::element_exists("neatdecoder")) {
+        !simaai::neat::element_exists("h264parse") || !simaai::neat::element_exists("rtph264pay")) {
       skip_long_test_exception("Missing required GStreamer elements for RTSP H264");
     }
+    // The codec elements are the product under test: missing ones fail this strict test.
+    require(simaai::neat::element_exists("neatencoder") &&
+                simaai::neat::element_exists("neatdecoder"),
+            "Missing codec elements (neatencoder/neatdecoder)");
 
     int num_streams = 2;
     // Keep the default as a bounded throughput smoke: the RTSP side uses software H.264 servers
