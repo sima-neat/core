@@ -1,5 +1,6 @@
 #include "nodes/groups/VideoSender.h"
 
+#include "contracts/ConfigurationError.h"
 #include "gst/GstHelpers.h"
 #include "nodes/groups/internal/VideoSenderRawIngress.h"
 #include "nodes/io/UdpOutput.h"
@@ -12,7 +13,6 @@
 
 #include <memory>
 #include <sstream>
-#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -127,7 +127,7 @@ private:
 
 void require_positive(int value, const char* name) {
   if (value <= 0) {
-    throw std::invalid_argument(std::string("VideoSenderOptions: ") + name + " must be > 0");
+    contracts::throw_invalid_option(std::string("VideoSenderOptions: ") + name + " must be > 0");
   }
 }
 
@@ -178,8 +178,8 @@ VideoSenderOptions VideoSenderOptions::H264RtpUdpFromEncoded() {
 
 VideoSenderOptions VideoSenderOptions::Passthrough(RtspCodec codec) {
   if (codec != RtspCodec::H264 && codec != RtspCodec::H265 && codec != RtspCodec::MJPEG) {
-    throw std::invalid_argument("VideoSenderOptions: codec not supported by Passthrough; only "
-                                "H264, H265 and MJPEG can be forwarded as RTP");
+    contracts::throw_invalid_option("VideoSenderOptions: codec not supported by Passthrough; only "
+                                    "H264, H265 and MJPEG can be forwarded as RTP");
   }
 
   VideoSenderOptions opt;
@@ -194,14 +194,14 @@ VideoSenderOptions VideoSenderOptions::Passthrough(RtspCodec codec) {
 simaai::neat::Graph VideoSender(const VideoSenderOptions& opt) {
   const auto policy = opt.input_policy_;
   if (policy != EncoderInputPolicy::Compatible && policy != EncoderInputPolicy::RequireDirect)
-    throw std::invalid_argument("VideoSender: invalid encoder input policy");
+    contracts::throw_invalid_option("VideoSender: invalid encoder input policy");
   if (policy == EncoderInputPolicy::RequireDirect && opt.codec_ != RtspCodec::H264)
-    throw std::invalid_argument("Strict VideoSender currently supports H.264 only");
+    contracts::throw_invalid_pipeline_shape("Strict VideoSender currently supports H.264 only");
   std::vector<std::shared_ptr<simaai::neat::Node>> nodes;
   nodes.reserve(opt.is_raw_input() ? 5 : 3);
 
   if (opt.rtp.payload_type < 0 || opt.rtp.payload_type > 127) {
-    throw std::invalid_argument("VideoSender: RTP payload_type must be within 0..127");
+    contracts::throw_invalid_option("VideoSender: RTP payload_type must be within 0..127");
   }
   if (opt.is_raw_input() && opt.width() > 0) {
     // Keep the fixed-resolution legacy factory's profile/level pass-through.
@@ -225,7 +225,7 @@ simaai::neat::Graph VideoSender(const VideoSenderOptions& opt) {
       const VideoSenderEncoderOptions defaults;
       if (opt.encoder.bitrate_kbps != defaults.bitrate_kbps ||
           opt.encoder.profile != defaults.profile || opt.encoder.level != defaults.level) {
-        throw std::invalid_argument(
+        contracts::throw_invalid_option(
             "VideoSender: MJPEG does not accept legacy video encoder overrides");
       }
     } else {

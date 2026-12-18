@@ -46,6 +46,12 @@ struct VideoSenderRawIngressConfig {
   bool require_direct = false;
 };
 
+/// Paired zero dimensions follow the input; fixed dimensions must be positive and even for NV12.
+inline bool valid_raw_ingress_geometry(int width, int height) {
+  return (width == 0 && height == 0) ||
+         (width > 0 && width % 2 == 0 && height > 0 && height % 2 == 0);
+}
+
 std::shared_ptr<Node> VideoSenderRawIngress(int width, int height, int fps);
 std::shared_ptr<Node> VideoSenderRawIngress(VideoSenderRawIngressConfig config);
 

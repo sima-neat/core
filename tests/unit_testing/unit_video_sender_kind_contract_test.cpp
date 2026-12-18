@@ -1,5 +1,7 @@
 #include "builder/internal/InputSpecSpecialization.h"
 #include "nodes/groups/internal/VideoSenderRawIngress.h"
+#include "pipeline/ErrorCodes.h"
+#include "pipeline/NeatError.h"
 
 #include <iostream>
 #include <stdexcept>
@@ -50,8 +52,9 @@ int main() {
     const auto rejects = [&](OutputSpec bad, const std::string& text) {
       try {
         (void)strict_specializer->specialize_for_input(bad, context);
-      } catch (const std::invalid_argument& error) {
-        if (std::string(error.what()).find(text) != std::string::npos)
+      } catch (const NeatError& error) {
+        if (error.report().error_code == error_codes::kCaps &&
+            std::string(error.what()).find(text) != std::string::npos)
           return;
       }
       throw std::runtime_error("strict ingress accepted input it must reject: " + text);
@@ -86,7 +89,9 @@ int main() {
     try {
       (void)ntsc_specializer->specialize_for_input(integer, context);
       throw std::runtime_error("strict 30000/1001 ingress accepted 30/1 input");
-    } catch (const std::invalid_argument&) {
+    } catch (const NeatError& error) {
+      if (error.report().error_code != error_codes::kCaps)
+        throw;
     }
     return 0;
   } catch (const std::exception& error) {

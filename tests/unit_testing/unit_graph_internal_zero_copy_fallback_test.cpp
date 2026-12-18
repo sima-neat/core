@@ -1466,6 +1466,17 @@ RUN_TEST(
       simaai::neat::pipeline_internal::mark_sample_producer_stream_lifetime(terminal_first,
                                                                             terminal_lifetime);
 
+      {
+        ScopedEnv no_bypass("SIMA_ALLOW_CROSS_RUN_GSTSAMPLE_PUSH", nullptr);
+        const simaai::neat::Sample unloaned{terminal_first};
+        require(!simaai::neat::pipeline_internal::sample_has_transferable_zero_copy_loan(unloaned),
+                "test needs a producer-backed sample without a loan");
+        simaai::neat::Run closed;
+        require_neat_error([&] { closed.try_push(unloaned); }, "runtime.push",
+                           "Run::push: Cannot pass this zero-copy frame into another running graph",
+                           "must carry a live zero-copy loan");
+      }
+
       constexpr simaai::neat::graph::NodeId kSinkNode = 7;
       auto graph_core = std::make_shared<simaai::neat::runtime::RunCore>();
       // Loan transfer is ZeroCopy behavior, which a default async Realtime Run resolves to.
