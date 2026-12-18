@@ -558,46 +558,34 @@ std::optional<Sample> GraphRun::Output::pull(int timeout_ms, GraphRunStats* stat
     record_stats = state->core->graph_stats.get();
   }
 
-  const bool has_deadline = timeout_ms > 0;
-  const auto deadline =
-      has_deadline ? (std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms))
-                   : std::chrono::steady_clock::time_point{};
+  std::optional<std::chrono::steady_clock::time_point> deadline;
+  if (timeout_ms > 0) {
+    deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  }
 
   while (true) {
-    int wait_ms = timeout_ms;
-    if (has_deadline) {
-      const auto now = std::chrono::steady_clock::now();
-      if (now >= deadline)
-        return std::nullopt;
-      wait_ms = static_cast<int>(
-          std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
-    }
-
+    // As in Run::pull: one last look without waiting once the deadline has passed.
+    const int wait_ms =
+        deadline.has_value()
+            ? simaai::neat::runtime::timeout_ms_until(*deadline, std::chrono::steady_clock::now())
+            : timeout_ms;
     auto queued = state->core->graph_pull_msg_with_restore_reservation(node_, wait_ms);
     if (!queued.has_value())
       return std::nullopt;
 
-    Sample result = std::move(queued->sample);
+    // Declared after `queued`, so an unwind releases the slot before the sample is dropped.
+    simaai::neat::runtime::ReservedSinkFrame reserved(*state->core, node_);
     std::string loan_error;
-    if (!state->core->attach_public_output_loan(result, &loan_error)) {
-      queued->sample = std::move(result);
-      (void)state->core->graph_restore_reserved_sink_front(node_, std::move(*queued));
-      if (timeout_ms == 0)
+    if (!state->core->attach_public_output_loan(queued->sample, &loan_error)) {
+      if (!reserved.restore(std::move(*queued)) || state->core->graph_stop_requested())
         return std::nullopt;
-      if (has_deadline) {
-        const auto now = std::chrono::steady_clock::now();
-        if (now >= deadline)
-          return std::nullopt;
-        const auto remaining =
-            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
-        std::this_thread::sleep_for(std::min(std::chrono::milliseconds(50), remaining));
-      } else {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-      }
+      if (timeout_ms == 0 || !simaai::neat::runtime::pause_before_retry(deadline))
+        return std::nullopt;
       continue;
     }
 
-    (void)state->core->graph_release_sink_restore_reservation(node_);
+    reserved.release();
+    Sample result = std::move(queued->sample);
 
     if (graph_debug_enabled()) {
       std::fprintf(stderr, "[GRAPH] output_pull node=%zu\n", static_cast<std::size_t>(node_));

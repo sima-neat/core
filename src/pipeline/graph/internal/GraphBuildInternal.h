@@ -8,6 +8,7 @@
 #include "pipeline/internal/contract/ContractFacts.h"
 #include "pipeline/internal/TerminalOutputContractQuery.h"
 
+#include <atomic>
 #include <cstddef>
 #include <memory>
 #include <span>
@@ -17,6 +18,16 @@
 namespace simaai::neat {
 
 namespace graph_build_internal {
+
+struct SourceSimaMetaProbeCtx {
+  InputOptions opt;
+  InputBufferPoolGuard guard;
+  std::string element_name;
+  std::string buffer_name;
+  std::atomic<bool> logged{false};
+};
+
+GstPadProbeReturn source_sima_meta_probe_cb(GstPad* pad, GstPadProbeInfo* info, gpointer user_data);
 
 // Output renders its queue contract into the pipeline string.  The parsed
 // appsink is configured once more when InputStream takes ownership, so carry

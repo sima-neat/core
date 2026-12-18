@@ -248,7 +248,6 @@ bool inputstream_push_timing_enabled();
 bool eos_debug_enabled();
 bool appsink_cb_debug_enabled();
 bool appsink_drop_last_debug_enabled();
-bool inputstream_meta_debug_enabled();
 bool inputstream_pool_debug_enabled();
 bool inputstream_use_appsink_callbacks_enabled();
 bool inputstream_stop_unblock_enabled();

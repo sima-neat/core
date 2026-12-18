@@ -601,6 +601,21 @@ RUN_TEST(
         o.preprocess.resize.mode = ResizeMode::Crop;
         o.preprocess.resize.shorter_side = 256;
       });
+      // Requested normalize Auto, Off, On and statistics are distinct stage preparations.
+      different_option([](auto& o) { o.preprocess.normalize.enable = AutoFlag::Off; });
+      different_option([](auto& o) { o.preprocess.normalize.enable = AutoFlag::On; });
+      different_option([](auto& o) {
+        o.preprocess.normalize.mean = {0.5f, 0.5f, 0.5f};
+        o.preprocess.normalize.has_explicit_stats = true;
+      });
+      {
+        Model::Options off = defaults, on = defaults;
+        off.preprocess.normalize.enable = AutoFlag::Off;
+        on.preprocess.normalize.enable = AutoFlag::On;
+        require(internal::model_stage_options_cache_identity(off) !=
+                    internal::model_stage_options_cache_identity(on),
+                "normalize Off and On must not share a stage preparation");
+      }
       different_option([](auto& o) { o.preprocess.rescale_factor = 1.f; });
       different_option([](auto& o) { o.preprocess.quantization_step = 0.25f; });
       different_option([](auto& o) {

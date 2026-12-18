@@ -351,8 +351,7 @@ RouteMaterializationPlan build_route_plan(const Model::Options& options,
                                           const RouteCapability* capability = nullptr,
                                           const ModelPack* pack = nullptr);
 
-RouteCapability extract_route_capability(const ModelPack& pack,
-                                         const PreprocessPlannerResult& preprocess_plan);
+RouteCapability extract_route_capability(const ModelPack& pack);
 RouteSelection plan_route_selection(const Model::Options& options,
                                     const PreprocessPlannerResult& preprocess_plan,
                                     const RouteCapability& capability);

@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include "nodes/sima/internal/ResizeArgMax.h"
 #include "pipeline/Graph.h"
 
 #include "internal/InputStreamUtil.h"
@@ -372,6 +373,7 @@ std::string boundary_summary_local(const std::shared_ptr<DiagCtx>& diag);
  * This remains an implementation detail (not part of the public Graph API).
  */
 struct BuildResult {
+  std::optional<internal::ClassMapWindow> class_map_window;
   std::vector<pipeline_internal::RtspReconnectSource> rtsp_reconnect_sources;
   std::string pipeline_string;
   std::shared_ptr<DiagCtx> diag;

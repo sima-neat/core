@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate a Graph, measure a Run workload, then read the report.
+"""Build a Graph with a sample input, measure one frame, then read the report.
 
 Usage:
   python3 diagnose_a_pipeline.py
@@ -38,30 +38,34 @@ def main(argv: list[str]) -> int:
 
   # CORE LOGIC
   # STEP validate-graph
-  # Validate pipeline before building.
-  report = graph.validate()
-  print(f"validate_error_code={report.error_code}")
-  # END STEP
-
-  # STEP run-with-measurement
-  # Build a reusable runner and measure the caller-owned workload.
+  # A build with an input pushes that frame through the graph once and drops its output.
   ropt = pyneat.RunOptions()
   ropt.output_memory = pyneat.OutputMemory.Owned
   run = graph.build([tensor], ropt)
-  measure = pyneat.MeasureOptions()
-  measure.title = "tutorial 011 diagnosis"
-  scope = run.start_measurement(measure)
-  out = run.run([tensor], timeout_ms=1000)
-  if not out:
-    raise RuntimeError("missing output tensor")
-  measured = scope.stop()
   # END STEP
 
-  # STEP read-diagnostics
-  # Read diagnostics from the measurement report.
-  print(f"inputs_enqueued={measured.counters.inputs_enqueued} outputs_pulled={measured.counters.outputs_pulled}")
-  print(f"measure_text_size={len(measured.to_text())}")
-  # END STEP
+  try:
+    # STEP run-with-measurement
+    # Keep graph setup outside the measurement window.
+    measure = pyneat.MeasureOptions()
+    measure.title = "tutorial 012 diagnosis"
+    scope = run.start_measurement(measure)
+    out = run.run([tensor], timeout_ms=1000)
+    if not out:
+      raise RuntimeError("missing output tensor")
+    measured = scope.stop()
+    # END STEP
+
+    # STEP read-diagnostics
+    # Read diagnostics from the measurement report.
+    print(
+        f"inputs_enqueued={measured.counters.inputs_enqueued} "
+        f"outputs_pulled={measured.counters.outputs_pulled}"
+    )
+    print(f"measure_text_size={len(measured.to_text())}")
+    # END STEP
+  finally:
+    run.close()
   # END CORE LOGIC
   return 0
 

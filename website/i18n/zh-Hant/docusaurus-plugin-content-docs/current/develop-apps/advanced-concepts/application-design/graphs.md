@@ -140,11 +140,11 @@ neat::Sample sample_out = run.pull_samples("classes", 1000);
 
 當逾時或關閉時，應回傳一個空的 `std::optional`，此時請使用 `pull(...)`。當您需要一個帶有類型且在逾時或發生錯誤時會引發異常的便利輔助函式時，請使用 `pull_tensors(...)` 或 `pull_samples(...)`。
 
-對於有限的應用程式推送串流，在收集最終指標之前，請先關閉輸入並清空緩衝：
+若串流由應用程式提供有限的輸入，且只有一個輸出，請先關閉輸入並取完其餘輸出，再收集最終指標。傳入 `-1` 時，空結果表示輸出已關閉；發生錯誤時會擲出例外：
 
 ```cpp
 run.close_input();
-while (auto out = run.pull("classes", 1000)) {
+while (auto out = run.pull("classes", -1)) {
   // Drain remaining output.
 }
 run.stop();

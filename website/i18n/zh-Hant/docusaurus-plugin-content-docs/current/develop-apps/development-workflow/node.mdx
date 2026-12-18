@@ -226,7 +226,7 @@ model_options.preprocess.color_convert.input_format = (
 </CodeTab>
 </CodeTabs>
 
-`HttpMjpegDecodedInput(...)` 與 `RtspDecodedInput(...)` 仍會向解碼器要求 NV12，因此只支援 4:2:0 MJPEG 串流。
+對於搭配 MJPEG 的 `HttpMjpegDecodedInput(...)` 與 `RtspDecodedInput(...)`，請保持啟用 `decoder_raw_output`（預設）。4:2:0 請將 `out_format` 設為 `NV12`（預設），4:2:2 則設為 `NV16`。`I420` 會使用轉換，兩者皆可運作。對於 4:2:2，`NV16` 與 `I420` 都需要取樣係數 Y=2x1、Cb=1x1、Cr=1x1。原生解碼器不支援其他 4:2:2 排列與 4:4:4；請將來源設定為傳送 4:2:0，或採用上述係數的 4:2:2。
 
 ### 保留 RTSP 輸入的編碼格式
 
@@ -311,13 +311,19 @@ SimaDecode(MJPEG)`，而不是 RTSP 解封包。
 | 需要 | 群組 | 首先需要設定的主要欄位 | 常見的後續欄位 |
 | --- | --- | --- | --- |
 | 靜態影像固定裝置 | `nodes::groups::ImageInputGroup(...)` / `pyneat.groups.image_input(...)` | `path` | `use_videorate` 搭配 `fps`, `imagefreeze_num_buffers`, `output_caps` |
-| 影片檔案 | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`, `output_caps`, `sync_mode` |
+| 影片檔案 | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`, `output_caps`, `sync_mode`, `source_fps` |
 | 即時 MIPI/libcamera 攝影機 | `nodes::CameraInput(...)` / `pyneat.nodes.camera_input(...)` | `width`、`height`、`framerate_num`、`format`；可選的 `camera_name`。 | `allow_cpu_fallback`，佇列欄位，`buffer_name`。 |
 | 即時傳輸經過 RTSP 編碼的 H.264、H.265 或 MJPEG 視訊串流。 | `nodes::groups::RtspEncodedInput(...)` / `pyneat.groups.rtsp_encoded_input(...)` | `url`，當不是 H.264 時，則使用 `codec`。 | `source_fps`、`latency_ms`、`tcp`、`drop_on_latency`、`buffer_mode`、RTP 負載類型 |
 | 即時解碼並播放 RTSP 格式的 H.264、H.265 或 MJPEG 串流。 | `nodes::groups::RtspDecodedInput(...)` / `pyneat.groups.rtsp_decoded_input(...)` | `url`，當不是 H.264 時，則使用 `codec`。 | `source_fps`、`latency_ms`、`tcp`、`drop_on_latency`、`buffer_mode`、已解碼的寬度/高度、`out_format`、`output_caps` |
 | HTTP 多部分 MJPEG 串流 | `nodes::groups::HttpMjpegDecodedInput(...)` / `pyneat.groups.http_mjpeg_decoded_input(...)` | `url`、`source_fps` | `out_format`，`decoder_next_element`，已解碼的寬度/高度/每秒影格數，`output_caps`。 |
 | 原始或已編碼 H.264/H.265/MJPEG 視訊輸出 | `nodes::groups::VideoSender(...)` / `pyneat.groups.video_sender(...)` | `VideoSenderOptions::FromRaw(encode_options)` 或 `Passthrough(codec)` | `host`, `channel`, `video_port_base`, 編碼器／RTP 選項 |
 | 透過 UDP 輸出的 RTP/H.264 | `nodes::groups::UdpH264OutputGroup(...)` / `pyneat.groups.udp_h264_output_group(...)` | 當預設值不正確時，請指定目標主機/連接埠。 | `h264_caps`, `payload_type`, `config_interval` |
+
+:::note
+靜態影像會維持其輸出格式的色度網格：NV12 和 I420 需要偶數的寬度與高度，NV16 和 YUYV 需要偶數寬度，RGB、BGR 和 GRAY8 則可保留任何尺寸。若 `output_caps` 未設定所需的尺寸、將格式設為 `Auto`，或已停用，`ImageInputGroup` 會在重複輸出前，對解碼後的影像調整一次大小，因此 640x427 的相片可能以 640x426 送達。座標與儲存的影格請使用送達影格的尺寸。若將 `output_caps.width` 或 `output_caps.height` 設為該格式不允許的正奇數，建立群組時會發生 `misconfig.caps`。當 `use_videoconvert` 啟用且未固定格式時，群組只會輸出 NV12、I420、NV16、YUYV、RGB、BGR 或 GRAY8。若需要其他格式（例如 PNG 的 RGBA），請將 `use_videoconvert` 設為 `false`，並在群組之後轉換，例如在自訂節點中使用 `videoconvert`。
+:::
+
+MP4 可能未宣告影格率（`framerate=0/1`），例如可變影格率的錄影，解碼器會拒絕這種串流。請將 `VideoInputGroupOptions` 的 `source_fps` 設為檔案的標稱影格率，例如以 30 fps 錄製的檔案就設為 `30`。檔案中宣告的影格率優先，且影格時間戳記保持不變。`output_caps.fps` 在此無效：它在解碼器之後才套用，而解碼器已經拒絕了串流。儲存的圖形不會保留此設定，也不會保留檔案來源的角色，因此載入後請如同 RTSP 群組一樣，從選項重新建立群組。
 
 由來源擁有的圖與由應用程式推送的圖在執行階段的呈現方式不同：
 

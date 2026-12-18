@@ -116,8 +116,92 @@ node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)
 | `leaky_queue` | `true` | 큐를 하류에서 누수되도록 만들어 실시간 그래프가 오래된 백로그보다 최신 프레임을 선호하도록 합니다. |
 | `queue_depth` | `2` | `insert_queue`가 참일 때, 대기열에 쌓을 수 있는 최대 버퍼 수입니다. |
 | `allow_cpu_fallback` | `false` | `false`인 경우 카메라의 DMA-BUF를 전달하고, 복사가 필요한 프레임이 있으면 실패합니다. Neat의 비공개 브리지가 이러한 프레임을 CMA DMA-BUF로 복사하도록 허용하려는 경우에만 `true`로 설정합니다. |
+| `auto_exposure` | 설정 해제 | `true` 또는 `false`로 자동 노출과 자동 게인을 켜거나 끕니다. 설정하지 않으면 libcamera의 동작을 그대로 유지합니다. |
+| `auto_white_balance` | 설정 해제 | `true` 또는 `false`로 자동 화이트 밸런스를 켜거나 끕니다. 설정하지 않으면 libcamera의 동작을 그대로 유지합니다. |
+| `exposure_time_us` | 설정 해제 | 마이크로초 단위의 노출 시간으로, `0`보다 커야 합니다. `auto_exposure = false`가 필요합니다. |
+| `analogue_gain` | 설정 해제 | 아날로그 게인 요청값은 `1` 이상이어야 합니다. `auto_exposure = false`가 필요합니다. 게인의 효과는 Platform 3.1.0에서만 측정했으며 Platform 3.0.1에서는 검증하지 않았습니다. |
+| `digital_gain` | 설정 해제 | 디지털 게인으로, Modalix 카메라가 보고하는 최솟값인 `1` 이상이어야 합니다. `auto_exposure = false`가 필요합니다. 게인의 효과는 Platform 3.1.0에서만 측정했으며 Platform 3.0.1에서는 검증하지 않았습니다. |
+| `color_gains` | 설정 해제 | 빨간색과 파란색 게인을 이 순서대로 `0` 이상 지정합니다. Modalix 카메라는 `0`부터 `4095`까지, 기본값 `256`으로 보고합니다. `auto_white_balance = false`가 필요합니다. 게인의 효과는 Platform 3.1.0에서만 측정했으며 Platform 3.0.1에서는 검증하지 않았습니다. |
 
 `capture_buffer_count`는 `CameraInputOptions` 필드가 아닌, `CameraInputWithCaptureBuffers`에 전달되는 인자입니다. 기본값은 `0`이며, 이는 카메라 파이프라인 자체의 기본값을 유지합니다. 카메라 파이프라인은 자체 제한을 검증하며, Neat의 공급자는 최대 `128`까지 지원합니다.
+
+## 카메라 제어 {#camera-controls}
+
+여섯 개의 카메라 제어 필드는 모두 선택 사항입니다. 여섯 개를 모두 설정하지 않으면 Neat는 카메라 제어를 libcamera에 맡깁니다. 조명이 바뀌어도 이미지를 안정적으로 유지하거나 스티칭을 위해 여러 카메라를 맞추려면 필드를 설정하여 고정 값을 요청하십시오.
+
+수동 값을 사용하려면 같은 옵션에서 해당 자동 모드를 꺼야 합니다. `exposure_time_us`, `analogue_gain`, `digital_gain`에는 `auto_exposure = false`가 필요하고, `color_gains`에는 `auto_white_balance = false`가 필요합니다. Modalix 카메라는 해당 자동 모드가 꺼져 있을 때만 이 값을 읽습니다. 자동 모드가 설정되지 않았거나 `true`이면 Neat는 모드를 대신 끄지 않고 해당 값을 거부합니다. 두 그룹은 서로 독립적이므로 자동 노출을 유지한 채 화이트 밸런스만 고정할 수 있습니다.
+
+제어는 그래프가 시작될 때 적용됩니다. 그래프가 실행되는 동안 Neat는 제어를 변경할 수 없으며, 카메라가 사용하는 노출 시간이나 게인을 다시 읽을 수도 없습니다. 설정되지 않은 필드는 아무 설정도 추가하지 않습니다. `auto_exposure`를 꺼도 자동 노출이 선택한 값이 유지되지는 않습니다. 설정하지 않은 노출 시간이나 게인에는 카메라의 고정 값이 사용됩니다(아래에서 측정한 카메라에서는 게인 1, 노출 시간 약 0.1ms). 반복 가능한 이미지를 얻으려면 필요한 값을 모두 설정하십시오. 시작 직후의 처음 프레임은 요청한 값이 적용되기 전에 나올 수 있으며, `auto_exposure = false`에서는 그 뒤에도 밝기가 계속 바뀔 수 있습니다. 아래에서 측정한 카메라에서는 밝기를 믿기 전에 약 2초를 기다리십시오.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+neat::CameraInputOptions opt;
+opt.auto_exposure = false;
+opt.exposure_time_us = 5000;
+opt.analogue_gain = 2.0F;
+opt.digital_gain = 1.0F;
+opt.auto_white_balance = false;
+opt.color_gains = std::pair<float, float>{256.0F, 320.0F};  // red, blue
+
+neat::Graph graph;
+graph.add(neat::nodes::CameraInput(opt));
+graph.add(neat::nodes::Output("frames"));
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+opt = pyneat.CameraInputOptions()
+opt.auto_exposure = False
+opt.exposure_time_us = 5000
+opt.analogue_gain = 2.0
+opt.digital_gain = 1.0
+opt.auto_white_balance = False
+opt.color_gains = (256.0, 320.0)  # red, blue
+
+graph = pyneat.Graph()
+graph.add(pyneat.nodes.camera_input(opt))
+graph.add(pyneat.nodes.output("frames"))
+```
+
+</CodeTab>
+</CodeTabs>
+
+Python에서는 필드에 `None`을 할당하면 다시 설정 해제됩니다.
+
+Neat는 각 값을 변경하지 않고 같은 의미의 `libcamerasrc` 속성(`ae-enable`, `awb-enable`, `exposure-time`, `analogue-gain`, `digital-gain`, `colour-gains`)에 전달합니다. Neat는 값이 유한한지, 노출 시간이 양수인지, 두 게인이 `1` 이상인지, 색상 게인이 음수가 아닌지만 확인합니다. 아날로그 게인의 최솟값은 libcamera의 제어 정의를, 디지털 게인의 최솟값은 Modalix 카메라가 보고하는 값을 따릅니다. 이 값들은 카메라에 대한 요청이며 보장되지 않습니다.
+
+- Neat는 값을 변환하지 않습니다. Modalix 카메라는 아날로그 게인과 디지털 게인의 범위를 `1`부터 `1024`까지(기본값 `1`), 빨간색과 파란색 게인의 범위를 `0`부터 `4095`까지(기본값 `256`)로 보고합니다. 예시 값은 이 범위 안에 있지만 권장 값은 아닙니다.
+- 빨간색 또는 파란색 게인 `0`은 그대로 전달되며, 자동 화이트 밸런스를 다시 켜지 않습니다.
+- 카메라는 값을 자체 단계로 반올림하거나 센서가 지원하는 범위로 제한할 수 있으며, 이때 경고는 표시되지 않습니다.
+- 제어를 지원하지 않는 카메라는 해당 제어를 무시합니다. `libcamerasrc`는 경고를 기록하지만 `GST_DEBUG=2` 이상에서만 표시되며, Neat는 이를 오류로 보고하지 않습니다. 그래프가 빌드되고 실행된다고 해서 카메라가 제어를 받아들였다는 뜻은 아닙니다.
+
+Platform 3.1.0 개발 빌드(빌드 3120, libcamera 0.7.2)에서 OmniVision OG05C10과 Sony IMX568 카메라로 1920x1080 NV12를 30fps로 요청해 측정한 결과는 다음과 같습니다.
+
+- 노출 시간: OG05C10의 센서 신호는 시간에 비례했습니다(250µs~7000µs). 각 센서의 한계를 넘는 요청에는 그 한계가 사용되었습니다. OG05C10에서는 7851µs, IMX568에서는 18161µs입니다.
+- 아날로그 게인과 디지털 게인: OG05C10의 센서 신호에서 아날로그 게인 `1.5`, `2`, `4`는 `1`의 1.52배, 2.00배, 3.99배 신호를 만들었습니다. IMX568은 두 게인 레지스터를 요청 값의 20·log10으로 설정했습니다(`2` = 6dB). 더 큰 요청에는 센서의 최댓값이 사용되었습니다(OG05C10의 아날로그 게인은 31.25, IMX568은 두 게인 모두 15.5). `CameraInput`이 받는 처리된 프레임에서는 `254` 이상의 값이 무시되어 게인이 1로 유지되었고, OG05C10의 원시 센서 스트림에서는 대신 최댓값이 사용되었습니다. OG05C10에는 디지털 게인이 없으므로 `digital_gain`은 효과가 없었습니다.
+- 빨간색과 파란색 게인(OG05C10): `256`은 게인 1로, 게인 없이 자동 화이트 밸런스를 끈 경우와 같은 이미지였지만 그 조명에서 중립적인 화이트 밸런스는 아니었습니다. `512`는 해당 채널을 높이고, `128`은 낮추었으며, `0`은 자동 화이트 밸런스가 꺼진 채로 채널을 없앴습니다. 1.0 기준의 값은 거의 0으로 동작하여 `(1.5, 1.5)`는 녹색 이미지를 만들었습니다.
+- 처음 프레임: OG05C10에서는 보고된 게인이 두 번째 프레임부터, 노출 시간이 세 번째 프레임부터 바뀌었고, 빨간색과 파란색 게인은 첫 프레임부터 작용했습니다. IMX568은 처음에 거의 검은 프레임을 12개가량 보냈고, 그다음 프레임은 일부만 노출될 수 있었습니다. 자동 노출이 꺼져 있어도 이미지 처리는 계속 적응하므로, 밝기가 안정되기까지 최대 약 2초가 걸렸고 노출 시간이나 게인에 비례하지 않았습니다.
+- 같은 설정으로 새로 실행하면 OG05C10의 평균 밝기가 0.3% 이내로 같았습니다.
+- 여섯 가지 제어 모두, 카메라가 제한하거나 무시한 값을 포함해 `GST_DEBUG=2`에서 제어가 지원되지 않거나 거부되었다는 경고가 표시되지 않았습니다.
+
+센서가 다르면 제한과 단계가 다르고, 플랫폼 버전이 다르면 값을 다르게 처리할 수 있습니다. Platform 3.0.1 카메라 라이브러리는 게인의 소수 부분을 버린 뒤 카메라에 전달하므로, `1.5` 같은 소수 게인은 그곳에서 적용되지 않을 수 있습니다. 이 측정은 Platform 3.0.1을 다루지 않습니다.
+
+DevKit에서 카메라가 지원하는 항목을 확인한 다음, Neat 밖에서 설정을 시험하고 경고가 있는지 확인하십시오. `cam -l`은 카메라 ID를 나열합니다. `camera_name`에 전달하는 ID를 `CAMERA`에 설정하십시오.
+
+<ShellCommand prompt="devkit">
+cam -l
+cam -c "$CAMERA" --list-controls
+gst-inspect-1.0 libcamerasrc
+GST_DEBUG=2 gst-launch-1.0 -e libcamerasrc camera-name="$CAMERA" ae-enable=false exposure-time=5000 ! \
+  'video/x-raw,format=NV12,width=1920,height=1080,framerate=30/1' ! \
+  identity eos-after=30 ! fakesink
+</ShellCommand>
+
+고정 설정에 의존하기 전에 실제로 사용할 조명 아래에서 프레임을 확인하십시오.
 
 ## 입력 및 출력 계약
 
@@ -166,6 +250,8 @@ CameraInput -> model.graph({include_input=false, include_output=true})
 | 오류 | 발생 가능한 원인 |
 | --- | --- |
 | `build.plugin_missing` | 런타임 플러그인 세트에서 `libcamerasrc` 또는 `neatcamerabridge`가 누락되었습니다. |
+| `misconfig.option_out_of_range` | 카메라 제어 값이 범위를 벗어났거나 해당 자동 모드가 `false`로 설정되지 않았습니다. 메시지에 필드와 값이 표시됩니다. |
+| `build.property_invalid` | 빌드 시 설치된 `libcamerasrc`에 요청된 카메라 제어의 속성이 없거나 그 값을 설정할 수 없습니다. 해당 제어를 설정 해제하거나 맞는 카메라 플러그인을 설치하십시오. |
 | `misconfig.media_caps` / `not-negotiated` | 카메라가 요청된 형식, 해상도 또는 프레임 속도를 지원하지 않습니다. |
 | `misconfig.media_caps` / `gstreamer.camera_configuration_unsupported` | 카메라가 요청된 해상도 또는 픽셀 형식을 제공하지 않아 `libcamerasrc`의 협상이 실패했습니다. 지원되는 크기로 캡처하세요. 모델 그래프에서는 모델 전처리가 크기를 조정하도록 하고, 그 밖의 그래프에서는 `VideoScale` 다음에 `CapsRaw`를 사용하세요. |
 | 엄격한 제로 복사 오류, | `allow_cpu_fallback`은 false이고 카메라가 평면들이 연속으로 배치된 하나의 DMA-BUF가 아닌 프레임을 전달했습니다. |

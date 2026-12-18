@@ -245,27 +245,49 @@ bool sample_has_cpu_backed_tensor_for_device_push(const simaai::neat::Sample& sa
   return false;
 }
 
-// Single source of truth for the actionable guidance shown when a CPU-backed
-// tensor reaches a device-visible route. Reused by the raw-path guard and the
-// tensor-envelope failure path so both surface identical guidance.
-const char* device_visible_push_guard_message() {
-  return "CPU-backed Tensor pushed into a device-visible DSP/DMS route. Copy the input with "
-         "tensor.dsp(). If the input comes from another graph, set that graph's "
-         "OutputOptions.placement to DSP before building it. The graph will allocate its output "
-         "in DSP-accessible memory, allowing the tensor to be passed directly without an extra "
-         "copy.";
+void append_device_visible_push_guidance(std::string& detail, const InputStreamOptions& options,
+                                         bool rejected_by_guard) {
+  using pipeline_internal::InputMemoryTarget;
+  const auto target = options.require_device_visible_input ? options.input_memory_target
+                                                           : InputMemoryTarget::Unspecified;
+  if (pipeline_internal::is_device_input_memory(target)) {
+    detail += rejected_by_guard ? "CPU-backed Tensor pushed into a device-visible route. "
+                                : "CPU-backed Tensor present. ";
+    // The first stage is not inferred from node kinds. A DSP tensor reaches a model or an EV74
+    // stage without a copy; only with copy_input is it copied into the DMS0 allocation.
+    detail += target == InputMemoryTarget::Dms0
+                  ? "This input selects MLA memory (DMS0): create the Tensor with "
+                    "TensorMemory::DSP (Python: TensorMemory.DSP) or copy an existing one with "
+                    "tensor.dsp(). If the first stage is a model that reads MLA memory, "
+                    "TensorMemory::MLA (Python: TensorMemory.MLA) or tensor.mla() also works. If "
+                    "it runs on EV74, leave the InputOptions memory settings at their defaults. "
+                  : "This input uses DSP-accessible memory (CMA). Create the Tensor with "
+                    "TensorMemory::DSP (Python: TensorMemory.DSP), or copy an existing one with "
+                    "tensor.dsp(). ";
+    // Forced copies take the input's own buffer (raw images) or system memory (envelopes).
+    if (options.copy_input)
+      detail += "RunOptions.advanced.copy_input is on: turn it off, or the input copies this "
+                "Tensor instead of passing it on. ";
+  } else {
+    detail += "CPU-backed Tensor present. If this input requires device-visible storage, copy the "
+              "input with tensor.dsp(). ";
+  }
+  detail += "If the input comes from a graph that supports DSP output placement, set its "
+            "OutputOptions.placement to DSP before building it to pass its output directly.";
 }
 
 // Shared fail-fast guard. Throws the actionable message when the route demands
 // device-visible input, the compat-copy escape is off, and any tensor in the
 // pushed sample is CPU-backed.
-void enforce_device_visible_push_or_throw(bool require_device_visible,
+void enforce_device_visible_push_or_throw(const InputStreamOptions& options,
                                           const simaai::neat::Sample& sample, const char* where) {
-  if (!require_device_visible || allow_inputstream_cpu_to_device_copy()) {
+  if (!options.require_device_visible_input || allow_inputstream_cpu_to_device_copy()) {
     return;
   }
   if (sample_has_cpu_backed_tensor_for_device_push(sample)) {
-    throw std::runtime_error(std::string(where) + ": " + device_visible_push_guard_message());
+    std::string detail = std::string(where) + ": ";
+    append_device_visible_push_guidance(detail, options, /*rejected_by_guard=*/true);
+    throw std::runtime_error(detail);
   }
 }
 
@@ -778,7 +800,7 @@ void apply_holder_spec_and_meta_or_throw(
     }
   }
 
-  if (!gst_buffer_get_custom_meta(*buffer, "GstSimaMeta")) {
+  if (!sima_meta_find(*buffer)) {
     ensure_holder_metadata_writable_or_throw(buffer, &spec, where, "attach GstSimaMeta");
     *buffer = attach_simaai_meta_inplace(*buffer, src_opt, guard, where, meta.frame_id,
                                          StreamIdOverride{meta.stream_id},
@@ -1133,7 +1155,7 @@ bool sima_meta_fields_need_update(GstBuffer* buffer,
                                   const std::optional<std::string>& stream_id_override,
                                   const std::optional<std::string>& buffer_name_override,
                                   const SampleTimingOverrides& timing_override) {
-  GstCustomMeta* meta = buffer ? gst_buffer_get_custom_meta(buffer, "GstSimaMeta") : nullptr;
+  GstCustomMeta* meta = buffer ? sima_meta_find(buffer) : nullptr;
   GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
   if (!s)
     return true;
@@ -1361,14 +1383,14 @@ bool push_holder_transport(
     std::fprintf(stderr,
                  "[PREPROC_META_TRACE] holder before meta where=%s has_sima_meta=%d has_preproc=%d "
                  "key_in=%lld key_orig=%lld mems=%u size=%zu\n",
-                 where ? where : "<null>", gst_buffer_get_custom_meta(buf, "GstSimaMeta") ? 1 : 0,
+                 where ? where : "<null>", sima_meta_find(buf) ? 1 : 0,
                  has_simaai_preprocess_meta(buf) ? 1 : 0,
                  static_cast<long long>(input_seq_override.value_or(-1)),
                  static_cast<long long>(orig_input_seq_override.value_or(-1)),
                  static_cast<unsigned>(gst_buffer_n_memory(buf)),
                  static_cast<std::size_t>(gst_buffer_get_size(buf)));
   }
-  if (!gst_buffer_get_custom_meta(buf, "GstSimaMeta")) {
+  if (!sima_meta_find(buf)) {
     ensure_holder_metadata_writable_or_throw(&buf, metadata_spec, where, "attach GstSimaMeta");
     buf = attach_simaai_meta_inplace(buf, st.src_opt, st.pool_guard, where, frame_id_override,
                                      StreamIdOverride{stream_id_override},
@@ -1404,7 +1426,7 @@ bool push_holder_transport(
     }
   }
   if (preproc_trace) {
-    GstCustomMeta* meta = gst_buffer_get_custom_meta(buf, "GstSimaMeta");
+    GstCustomMeta* meta = sima_meta_find(buf);
     GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
     gint64 input_seq = -1;
     gint64 orig_input_seq = -1;
@@ -1440,7 +1462,7 @@ bool push_holder_transport(
   }
   if (jpeg_zc_trace_enabled()) {
     GstVideoMeta* vmeta = gst_buffer_get_video_meta(buf);
-    GstCustomMeta* smeta = gst_buffer_get_custom_meta(buf, "GstSimaMeta");
+    GstCustomMeta* smeta = sima_meta_find(buf);
     GstStructure* ss = smeta ? gst_custom_meta_get_structure(smeta) : nullptr;
     const char* bname = ss ? gst_structure_get_string(ss, "buffer-name") : nullptr;
     gint64 bid = -1;
@@ -1767,7 +1789,7 @@ HolderFastPathResult try_push_message_holder_fastpath(
     if (holder_buf) {
       if (jpeg_zc_trace_enabled()) {
         GstVideoMeta* vmeta = gst_buffer_get_video_meta(holder_buf);
-        GstCustomMeta* smeta = gst_buffer_get_custom_meta(holder_buf, "GstSimaMeta");
+        GstCustomMeta* smeta = sima_meta_find(holder_buf);
         GstStructure* ss = smeta ? gst_custom_meta_get_structure(smeta) : nullptr;
         const char* bname = ss ? gst_structure_get_string(ss, "buffer-name") : nullptr;
         gint64 bid = -1;
@@ -2037,8 +2059,7 @@ bool InputStream::try_push_message(const Sample& msg) {
   // Compressed ingress is CPU-supported; only decoded/raw tensors need device visibility.
   // The set-complete guard still covers every field of a tensor envelope.
   if (spec.kind != SampleMediaKind::Encoded) {
-    enforce_device_visible_push_or_throw(st->opt.require_device_visible_input, transport_msg,
-                                         "InputStream::try_push_message");
+    enforce_device_visible_push_or_throw(st->opt, transport_msg, "InputStream::try_push_message");
   }
   enforce_live_gstsample_producer_or_throw(transport_msg, "InputStream::try_push_message",
                                            st->opt.allow_graph_internal_zero_copy_input);
@@ -2097,13 +2118,12 @@ bool InputStream::try_push_message(const Sample& msg) {
     if (!holder) {
       std::string detail =
           err.empty() ? "InputStream::try_push_message: tensor envelope conversion failed" : err;
-      // The low-level envelope builder reports holder/GstSample-shaped errors
-      // (e.g. "holder: storage is not GstSample") when a CPU-backed tensor can't
-      // back a device envelope. Append actionable guidance so the failure is
-      // self-explanatory regardless of whether require_device_visible_input was
-      // armed for this route.
+      // An envelope can fail independently of residency. Keep the conversion error and
+      // offer memory guidance without attributing the failure to a CPU-backed field.
       if (sample_has_cpu_backed_tensor_for_device_push(transport_msg)) {
-        detail += " [" + std::string(device_visible_push_guard_message()) + "]";
+        detail += " [";
+        append_device_visible_push_guidance(detail, st->opt, /*rejected_by_guard=*/false);
+        detail += "]";
       }
       throw std::runtime_error(detail);
     }

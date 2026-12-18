@@ -9,6 +9,8 @@
 #include "pipeline/FormatSpec.h"
 #include "nodes/io/UsbCameraInput.h"
 #include "nodes/sima/SimaEncode.h"
+#include "pipeline/ErrorCodes.h"
+#include "pipeline/NeatError.h"
 #include "support/legacy_input_memory_policy.h"
 #include <gst/video/video.h>
 #include <gstsimaaitensorbuffer_meta.h>
@@ -441,8 +443,8 @@ int main(int argc, char** argv) {
     bool rejected = false;
     try {
       (void)nodes::SimaEncode(encode);
-    } catch (const std::invalid_argument&) {
-      rejected = true;
+    } catch (const NeatError& error) {
+      rejected = error.report().error_code == error_codes::kPipelineShape;
     }
     require(rejected, "unqualified strict codec must fail");
     rgb_plane_offset_stays_admissible();

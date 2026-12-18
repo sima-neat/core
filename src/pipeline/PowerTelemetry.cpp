@@ -1,5 +1,6 @@
 #include "pipeline/PowerTelemetry.h"
 
+#include "pipeline/internal/JsonIndent.h"
 #include "pipeline/internal/PowerTelemetryInternal.h"
 #include "pipeline/internal/SentinelClient.h"
 
@@ -480,6 +481,7 @@ std::string format_power_summary(const PowerSummary& summary) {
 }
 
 std::string power_summary_to_json(const PowerSummary& summary, int indent) {
+  pipeline_internal::validate_json_indent(indent, "power_summary_to_json indent");
   const std::string base(std::max(0, indent), ' ');
   const std::string inner(std::max(0, indent + 2), ' ');
   const std::string rail_indent(std::max(0, indent + 4), ' ');

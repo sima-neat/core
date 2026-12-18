@@ -87,7 +87,7 @@ opt.top_k = 100;
 
 ## 레터박스 배치 {#letterbox-placement}
 
-`LetterboxPlacement::TopLeft` 같은 가운데가 아닌 레터박스([Preproc 크기 조정](/reference/nodes/preproc#resize-and-aspect-ratio) 참조)는 검출 프로필이 지원하며, 검출 프로필은 각 프레임의 모델-원본 아핀 변환으로 박스를 변환합니다. 대상은 YOLO 검출 계열, 디코딩된 YOLO, EfficientDet, DETR, DetrFocal, CenterNet, SSD입니다. 포즈, 세그멘테이션, RCNN 제안 프로필은 어긋난 결과를 반환하는 대신 이를 거부합니다. 가운데 배치 레터박스는 기존 변환을 유지합니다. Segment Anything 유형에는 별도의 요구 사항이 있습니다. [Segment Anything 규칙](#segment-anything-rules)을 참조하세요.
+레터박스를 `LetterboxPlacement::TopLeft`처럼 중앙이 아닌 곳에 배치하면([Preproc 크기 조정](/reference/nodes/preproc#resize-and-aspect-ratio) 참조) 프레임마다 모델 좌표를 원본 좌표로 바꾸는 아핀 변환이 필요합니다. YOLO 검출, 디코딩된 YOLO, EfficientDet, CenterNet 및 [아래 YOLO 포즈와 세그멘테이션 프로필](#crop-coordinate-mapping)이 이를 지원합니다. DETR, DetrFocal, SSD에는 Letterbox를 사용하지 마세요. 이들 커널은 Stretch 지오메트리만 디코딩하며, BoxDecode는 아핀 변환이 있어도 Letterbox를 레터박스 그대로 커널에 전달합니다. Crop은 다릅니다. BoxDecode는 Crop을 프레임의 아핀 변환만으로 대응시키고 커널에는 프로필 고유의 지오메트리를 전달하므로, DETR과 DetrFocal은 Crop을 받아들입니다. SSD에는 `ResizeMode::Stretch`가 필요합니다. [Segment Anything 규칙](#segment-anything-rules)은 별도로 적용됩니다.
 
 ## 기존 DETR {#classic-detr}
 
@@ -616,17 +616,22 @@ masks = seg.masks.to_numpy()
 
 ## 자르기 좌표 매핑 {#crop-coordinate-mapping}
 
-모델 관리 Crop은 기존 DETR, DetrFocal 및 일반 YOLO 검출을 포함한 지원 프로파일에 실제 이미지 역변환을 전달합니다. 선택과 NMS는 모델 좌표에서 수행한 뒤 선택된 상자를 원본 이미지에 매핑하고 클리핑합니다. 변환 메타데이터가 없거나 충돌하면 명시적으로 실패합니다. 마스크, 포즈, RCNN 제안 또는 SSD multiclass의 새 자르기 조합은 활성화하지 않습니다. 회전 박스 프로파일에는 두 축에 공통된 하나의 배율이 필요하지만, 크기 조정 시 정수 픽셀로 반올림되는 것은 허용됩니다. [YOLO26 회전 박스](#yolo26-oriented-boxes)를 참조하십시오.
+관심 영역(ROI)을 지정할 경우 BoxDecode를 호출할 때마다 유효한 ROI 하나만 전달하세요. ROI 목록의 용량은 1로 설정하세요. Preproc은 전체 소스 이미지에 Crop을 적용하므로 ROI와 함께 사용할 수 없습니다. 현재 프레임의 Preproc 메타데이터를 모델 출력과 함께 유지하세요. 원본 크기는 지정하지 않거나 ROI가 아닌 전체 소스 프레임의 크기로 설정하세요.
 
-관심 영역(ROI)을 잘라 모델 캔버스에 레터박스하거나 늘이는 Preproc는 프레임마다 모델 좌표를 전체 소스 프레임으로 되돌리는 아핀 변환을 게시합니다. 검출 프로필은 각 프레임을 해당 전처리가 게시한 아핀 변환으로 디코딩하므로, 단일 ROI, 가운데 또는 가운데가 아닌 레터박스, 늘이기, 전체 프레임 모두에서 박스가 소스 프레임 픽셀 단위로 나옵니다. 소스 프레임은 자르지 않은 이미지이며 ROI가 아닙니다. 전체 프레임 검출 결과도 소스 프레임 픽셀 단위로 보고됩니다. 이미지 크기만 게시하고 아핀 변환을 게시하지 않는 입력은 전체 프레임 매핑을 유지합니다.
+박스 선택은 모델 좌표에서 수행하며, NMS를 사용하는 경우에도 모델 좌표를 사용합니다. 디코더는 선택된 박스와 포즈 키포인트를 원본 픽셀 좌표로 변환하고 좌표축에 평행한 박스와 키포인트를 이미지 경계에 맞게 자릅니다. Crop에 필요한 변환이 없거나 서로 충돌하면 오류가 발생합니다.
 
-BoxDecode 호출마다 ROI를 하나씩 전달하세요. ROI 목록 버퍼에는 용량 1을 사용하세요.
+포즈, 세그멘테이션, 91클래스 SSD에서는 메타데이터로 확인할 수 있을 때만 항등 아핀 변환을 사용합니다. 즉, 선택한 ROI(없으면 전체 이미지)가 모델 캔버스의 같은 위치에 크기 조정 없이 배치되어 있고, Crop에서는 캔버스가 그 소스와 같아야 합니다. 그렇지 않으면 항등 변환을 무시합니다. 이때 중앙에 배치된 전체 프레임은 전체 프레임 매핑을 사용하고, 그 밖의 프레임은 거부합니다. 따라서 실제 항등 변환도 거부될 수 있습니다. 예를 들어 641×640 소스를 640×640으로 Crop하면 배율은 1로 유지되지만, 캔버스가 소스보다 한 열 좁아 메타데이터로는 확인할 수 없습니다. 이런 소스에는 Letterbox를 사용하세요.
 
-| 프로필 | 단일 ROI, 자르기 또는 늘이기 |
+| 프로필 | 원본 픽셀 좌표로 매핑 |
 | --- | --- |
-| YOLO26, YOLOv5, YOLOv6, YOLOv7, YOLOv8~YOLOv11, YOLOX, 디코딩된 YOLO, EfficientDet, CenterNet, DETR, DetrFocal, SSD(91개 클래스 다중 클래스 SSD 레시피 제외) | 소스 프레임 픽셀 단위의 박스 |
-| YOLOX 세그멘테이션 및 포즈, 방향 박스 | 소스 프레임 픽셀 단위의 박스(방향 박스는 두 축에 공통된 하나의 배율이 필요함) |
-| 포즈, 세그멘테이션(YOLOv5, v7, v8, v9, v10, YOLO26), RCNN 제안, 91개 클래스 다중 클래스 SSD | 프로필 이름을 알리며 실패 |
-| Segment Anything | 실패: 전체 이미지를 한 번만 크기 조정해야 함 |
+| YOLO 검출(YOLOX 포함), 디코딩된 YOLO, EfficientDet, CenterNet, DETR, DetrFocal | Crop을 포함하여 프레임의 아핀 변환으로 박스를 매핑합니다. |
+| YOLO26 및 YOLOv8(DFL) 포즈 | Letterbox(전체 프레임 또는 ROI) 또는 Crop(전체 프레임만), Stretch 제외: 박스와 키포인트 |
+| YOLO26, YOLOv5, v7, v8, v9, v10 세그멘테이션 | Letterbox(전체 프레임 또는 ROI) 또는 Crop(전체 프레임만), Stretch 제외: 박스만 |
+| SSD(91클래스 SSD-Mobile-300-v1 및 SSDlite-Mobile-320-v1 포함) | ROI를 선택한 다음 `ResizeMode::Stretch`만 사용하세요. Crop과 Letterbox는 지원하지 않습니다. |
+| YOLOX 세그멘테이션과 포즈 결합 | 박스와 키포인트 |
+| [회전 박스](#yolo26-oriented-boxes) | 양축에 같은 배율을 사용하며 정수 픽셀 반올림 허용. 이미지 경계에 맞게 자르지 않습니다. |
+| RCNN 제안, Segment Anything | 전체 이미지만 |
 
-프로필의 커널이 변환을 받지 않으므로, 프로필은 전체 프레임 좌표로 디코딩하는 대신 실패합니다. 전체 프레임은 계속 디코딩합니다. 이러한 프로필에 요청한 Crop 크기 조정은 그래프를 빌드할 때 실패합니다.
+YOLO 마스크는 모델 그리드에 남습니다. 마스크를 겹쳐 표시하려면 먼저 그리드 셀을 모델 캔버스에 대응시키세요. 640×640 캔버스에 대한 160×160 그리드에서 셀 `i`는 각 축에서 모델 픽셀 `4*i`부터 `4*i + 3`까지를 덮습니다. 그런 다음 해당 프레임의 모델 좌표를 원본 좌표로 바꾸는 아핀 변환을 적용하세요. 그리드 인덱스에 직접 적용하지 마세요.
+
+크기 정보만 있으면 전체 프레임으로 간주하며, 프로필이 허용하는 경우 전체 프레임 매핑을 사용합니다. Crop과 회전 박스에는 아핀 변환이 필요합니다. 포즈, 세그멘테이션 및 91클래스 다중 클래스 SSD에서는 이 릴리스와 함께 설치되는 커널 패키지가 변환을 적용합니다. 변환을 지원하지 않는 커널에서도 BoxDecode는 중앙에 배치된 전체 프레임(예: 일반 `Preproc`의 출력)을 디코딩합니다. ROI, Crop, 중앙이 아닌 패딩, 그리고 전체 프레임 매핑으로 설명할 수 없는 기타 프레임은 잘못 이동한 결과를 반환하지 않고 거부합니다. 같은 릴리스의 패키지를 함께 설치하세요.

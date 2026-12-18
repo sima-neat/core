@@ -83,6 +83,28 @@ RUN_TEST(
             io_case("strict_ingress_roundtrip", "strict encoder ingress must survive save/load"));
       }
 
+      // Core 0.5.0 saved odd encoder dimensions; both load paths must refuse them as io.parse.
+      for (const bool with_endpoint : {false, true}) {
+        Graph ingress_graph;
+        if (with_endpoint)
+          ingress_graph.add(nodes::Input("frame"));
+        ingress_graph.add(nodes::groups::internal::VideoSenderRawIngress(64, 64, 30));
+        const std::string ingress_path = tmp_json_path("graph_io_odd_ingress.json");
+        ingress_graph.save(ingress_path);
+        const auto saved = nlohmann::json::parse(read_text(ingress_path));
+        require(saved.at("version") == (with_endpoint ? 2 : 1), "odd ingress load path");
+        const std::size_t index = with_endpoint ? 1 : 0;
+        for (const char* key : {"width", "height"}) {
+          auto odd = saved;
+          odd["nodes"][index]["video_sender_raw_ingress"][key] = 65;
+          write_text(ingress_path, odd.dump());
+          require_neat_error([&] { (void)Graph::load(ingress_path); }, error_codes::kIoParse,
+                             "video_sender_raw_ingress requires paired zero or positive even "
+                             "dimensions and positive fps (node_index=" +
+                                 std::to_string(index) + ") (path='" + ingress_path + "')");
+        }
+      }
+
       Graph input_graph;
       InputOptions input_opt;
       input_opt.payload_type = PayloadType::Image;
@@ -468,6 +490,38 @@ RUN_TEST(
                     restored_preprocess["floating_conversion"] == 1,
                 "graph save/load lost preprocessing conversion policies");
       }
+      // Saved graphs keep the requested normalize flag, also inside a transform; a missing
+      // flag loads as Auto. Only a Model resolves Auto, when it is built.
+      for (const int enable : {-1, 0, 2}) {
+        auto requested = typed_options;
+        auto& preprocess = requested["model_fragments"][0]["model_options"]["preprocess"];
+        if (enable >= 0)
+          preprocess["normalize"]["enable"] = enable;
+        const auto round_trip = [&](const nlohmann::json& graph_json) {
+          const auto path = tmp_json_path("graph_io_normalize_enable.json");
+          write_text(path, graph_json.dump());
+          const auto roundtrip_path = tmp_json_path("graph_io_normalize_enable_roundtrip.json");
+          Graph::load(path).save(roundtrip_path);
+          return nlohmann::json::parse(
+              read_text(roundtrip_path))["model_fragments"][0]["model_options"]["preprocess"];
+        };
+        const int expected = enable < 0 ? 0 : enable;
+        const auto restored = round_trip(requested);
+        require(restored["normalize"]["enable"] == expected &&
+                    restored["rescale_factor"].get<float>() == source_factor,
+                "graph save/load changed the requested normalize flag or fixed factor");
+        auto transformed = requested;
+        auto& transformed_preprocess =
+            transformed["model_fragments"][0]["model_options"]["preprocess"];
+        // Fixed image arithmetic cannot be combined with a transforms override.
+        for (const char* fixed : {"resize", "rescale_factor", "quantization_step",
+                                  "color_conversion_placement", "floating_conversion"})
+          transformed_preprocess.erase(fixed);
+        transformed_preprocess["transforms"] =
+            nlohmann::json::array({{{"type", 3}, {"normalize", preprocess["normalize"]}}});
+        require(round_trip(transformed)["transforms"][0]["normalize"]["enable"] == expected,
+                "graph save/load changed the requested normalize flag of a transform");
+      }
       for (const std::string key : {"rescale_factor", "quantization_step"}) {
         for (const auto& invalid : {nlohmann::json(1e300), nlohmann::json("not-a-number")}) {
           auto malformed = typed_options;
@@ -483,6 +537,43 @@ RUN_TEST(
           require(rejected, "unrepresentable/malformed source coefficient must fail before cast");
         }
       }
+      // A value that parses but fails model validation keeps its option code; the
+      // loader adds the fragment index and the file. Other codes become io.parse.
+      const auto require_saved_preprocess_error = [&](const char* key, nlohmann::json value,
+                                                      const std::string& code,
+                                                      const std::string& reason, bool indexed) {
+        auto saved = typed_options;
+        saved["model_fragments"][0]["model_options"]["preprocess"][key] = std::move(value);
+        const auto path = tmp_json_path("graph_io_refused_preprocess_value.json");
+        write_text(path, saved.dump());
+        bool rejected = false;
+        try {
+          (void)Graph::load(path);
+        } catch (const NeatError& error) {
+          const auto& note = error.report().repro_note;
+          require(error.report().error_code == code,
+                  std::string("wrong saved ") + key + " error code: " + error.what());
+          require(error.what() == "[" + code + "] " + note, "wrong saved preprocess message");
+          require(note.starts_with(indexed ? "Graph::load: model_fragments[0]" : "Graph::load: "),
+                  std::string("missing Graph::load or fragment context: ") + note);
+          require_contains(note, reason, "missing saved preprocess failure reason");
+          require_contains(note, "(path='" + path + "'", "missing saved file path");
+          rejected = true;
+        }
+        require(rejected, std::string("invalid saved ") + key + " must raise NeatError");
+      };
+      require_saved_preprocess_error("quantization_step", 0, error_codes::kOptionOutOfRange,
+                                     "preprocess.quantization_step must be finite and positive",
+                                     true);
+      require_saved_preprocess_error(
+          "layout_convert", {{"enable", 1}, {"perm", {0, 0, 1}}}, error_codes::kOptionOutOfRange,
+          "preprocess.layout_convert.perm must not contain duplicate axis indices", true);
+      require_saved_preprocess_error("layout_convert",
+                                     {{"enable", 1}, {"perm", nlohmann::json::array()}},
+                                     error_codes::kIoParse,
+                                     "preprocess.layout_convert.enable=On requires a non-empty "
+                                     "preprocess.layout_convert.perm",
+                                     false);
       for (const std::string key : {"floating_conversion", "color_conversion_placement"}) {
         for (const auto& invalid : {nlohmann::json(1.5), nlohmann::json(999)}) {
           auto malformed = typed_options;
@@ -508,10 +599,34 @@ RUN_TEST(
         bool rejected = false;
         try {
           (void)Graph::load(path);
-        } catch (const std::exception& error) {
-          rejected = std::string(error.what()).find("interpolation") != std::string::npos;
+        } catch (const NeatError& error) {
+          const auto& report = error.report();
+          const auto& note = report.repro_note;
+          require(report.error_code == error_codes::kIoParse, "wrong saved resize error code");
+          require(note.starts_with("Graph::load: "), "missing Graph::load context in report");
+          require(error.what() == "[io.parse] " + note, "wrong saved resize error message");
+          // A loader that parses fragments before rehydration adds the fragment index instead.
+          const bool indexed = note.starts_with("Graph::load: model_fragments entry (index=");
+          if (!indexed)
+            require_contains(note, "failed to rehydrate model fragment from source_path",
+                             "missing model fragment context");
+          const bool unknown_enum = bad_sampler == 999;
+          const char* reason =
+              indexed ? (unknown_enum ? "interpolation has unknown enum value 999"
+                                      : "interpolation requires an integer in range")
+                      : (unknown_enum ? "preprocess.resize.interpolation is invalid"
+                                      : "interpolation requires an integer enum value");
+          require_contains(note, reason, "missing saved interpolation failure reason");
+          require_contains(
+              note,
+              indexed ? "Hint: Restore the original model archive, or rebuild the Graph "
+                        "from Model objects and save it again."
+                      : "Hint: Ensure the original model archive is still available, or "
+                        "rebuild the Graph from Model objects instead of loading this saved file.",
+              "missing saved interpolation recovery hint");
+          rejected = true;
         }
-        require(rejected, "invalid serialized typed sampler silently changed its meaning");
+        require(rejected, "invalid saved interpolation must raise NeatError");
       }
       // Letterbox placement survives save/load; the default Center stays implicit.
       for (int placement : {0, 1}) {

@@ -556,7 +556,7 @@ bool copy_gst_metadata(GstBuffer* dst, GstBuffer* src, std::string* error) {
       *error = "compact frame metadata: " + *error;
       return false;
     }
-    auto* legacy = gst_buffer_get_custom_meta(src, "GstSimaMeta");
+    auto* legacy = sima_meta_find(src);
     if (!frame && !legacy)
       return true;
     auto* metadata = gst_buffer_add_custom_meta(dst, "GstSimaMeta");

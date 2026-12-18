@@ -1,5 +1,6 @@
 #include "nodes/common/MultipartJpegDemux.h"
 
+#include "contracts/ConfigurationError.h"
 #include "nodes/common/internal/MultipartHeaderCapture.h"
 
 #include <memory>
@@ -17,8 +18,13 @@ normalize_multipart_header_capture(const MultipartHeaderCaptureOptions& opt) {
 }
 
 MultipartJpegDemux::MultipartJpegDemux(MultipartJpegDemuxOptions opt) : opt_(std::move(opt)) {
-  // Validate eagerly so a bad allowlist fails at construction, not at graph build.
-  capture_ = normalize_multipart_header_capture(opt_.header_capture);
+  // Validate eagerly so a bad allowlist fails at construction, not at graph build. The public
+  // normalizer keeps its documented std::invalid_argument; construction reports the option code.
+  try {
+    capture_ = normalize_multipart_header_capture(opt_.header_capture);
+  } catch (const std::invalid_argument& e) {
+    contracts::throw_invalid_option(e.what());
+  }
 }
 
 std::string MultipartJpegDemux::backend_fragment(int node_index) const {
