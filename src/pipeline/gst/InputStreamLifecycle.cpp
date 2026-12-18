@@ -343,8 +343,9 @@ void InputStream::start(std::function<void(Sample)> on_output,
             }
           } else if (!st->teardown_started.load() && st->pipeline) {
             GstCallGuard guard(*st);
+            // `sample` owns the frame and releases it if this throws.
             pipeline_internal::throw_if_decoder_pool_stalled_on_delivery(
-                st->pipeline, st->diag, "InputStream::start", sample);
+                st->pipeline, st->diag, "InputStream::start", nullptr);
           }
         } else {
           if (!st->teardown_started.load() && st->pipeline && st->appsink) {
