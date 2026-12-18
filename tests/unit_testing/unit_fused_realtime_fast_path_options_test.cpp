@@ -371,25 +371,43 @@ void decoder_input_parser() {
                    "n1_decoder_parse", "decoder named n1_decoder_parse");
   // A decoder name that needs launch escaping or quoting: GStreamer must parse both elements under
   // their exact names, the parser being the decoder's name plus "_parse".
-  for (const char* written : {R"(front\ cam)", R"("front cam")"}) {
+  struct WrittenName {
+    const char* written;   // as written in the launch text
+    const char* canonical; // as GStreamer names the element
+  };
+  for (const auto& [written, canonical] : std::array<WrittenName, 5>{{
+           {R"(front\ cam)", "front cam"},
+           {R"("front cam")", "front cam"},
+           {R"(front\\cam)", R"(front\cam)"},
+           {R"(front\"cam)", R"(front"cam)"},
+           {R"(\"front)", R"("front)"},
+       }}) {
     const auto build = render(h264(avc), {decoder(SimaDecodeType::H264, written)});
     const std::string what = std::string("decoder named ") + written;
-    require(build.diag->node_reports[1].elements.front() == "front cam_parse",
+    const std::string decoder_name = canonical;
+    const std::string parser_name = decoder_name + "_parse";
+    require(build.diag->node_reports[1].elements.front() == parser_name,
             what + ": parser not reported under its name: " + build.pipeline_string);
+    // explicit_name_bindings() points into the analysis: keep it alive while reading them.
+    const auto analysis = gst::launch::analyze(build.pipeline_string);
     std::set<std::string> names;
-    for (const auto* binding :
-         gst::launch::explicit_name_bindings(gst::launch::analyze(build.pipeline_string))) {
+    for (const auto* binding : gst::launch::explicit_name_bindings(analysis)) {
       names.insert(binding->canonical_value);
     }
-    require(names.count("front cam") == 1 && names.count("front cam_parse") == 1,
+    require(names.count(decoder_name) == 1 && names.count(parser_name) == 1,
             what + ": launch names split: " + build.pipeline_string);
     GError* error = nullptr;
     GstElement* pipeline = gst_parse_launch(build.pipeline_string.c_str(), &error);
     const std::string message = error ? error->message : "";
     g_clear_error(&error);
-    require(pipeline != nullptr, what + ": pipeline does not parse: " + message);
-    GstElement* parser = gst_bin_get_by_name(GST_BIN(pipeline), "front cam_parse");
-    GstElement* decoder_element = gst_bin_get_by_name(GST_BIN(pipeline), "front cam");
+    if (!message.empty() && pipeline) {
+      gst_object_unref(pipeline);
+      pipeline = nullptr;
+    }
+    require(pipeline != nullptr && message.empty(),
+            what + ": pipeline does not parse: " + message + ": " + build.pipeline_string);
+    GstElement* parser = gst_bin_get_by_name(GST_BIN(pipeline), parser_name.c_str());
+    GstElement* decoder_element = gst_bin_get_by_name(GST_BIN(pipeline), decoder_name.c_str());
     const auto factory = [](GstElement* element) {
       GstElementFactory* f = element ? gst_element_get_factory(element) : nullptr;
       return std::string(f ? gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(f)) : "");
