@@ -103,6 +103,7 @@ Use this map before you open the full API reference.
 | Voxelize a LiDAR sweep into pillars | `nodes::SimaVoxelize(SimaVoxelizeOptions{...})` | `pyneat.nodes.sima_voxelize(options)` |
 | Scatter pillar features onto a BEV canvas | `nodes::SimaPillarScatter(SimaPillarScatterOptions{...})` | `pyneat.nodes.sima_pillar_scatter(options)` |
 | Pool camera features into a BEV grid | `nodes::SimaBEVPoolPlan(...)` and `nodes::SimaBEVPool(...)` | `pyneat.nodes.sima_bev_pool_plan(options)` and `pyneat.nodes.sima_bev_pool(options)` |
+| Decode CenterHead outputs into 3D boxes | `nodes::SimaCenterHeadDecode(SimaCenterHeadDecodeOptions{...})` | `pyneat.nodes.sima_centerhead_decode(options)` |
 
 Use groups when you want a tested fragment. Use individual nodes when you need explicit topology. Use `Graph` helpers such as `graphs::Branch(...)` and `graphs::Combine(...)` for fan-out and fan-in instead of hiding topology behind duplicated outputs.
 
@@ -262,8 +263,12 @@ model_options.preprocess.color_convert.input_format = (
 </CodeTab>
 </CodeTabs>
 
-`HttpMjpegDecodedInput(...)` and `RtspDecodedInput(...)` still request NV12 from the
-decoder, so they support 4:2:0 MJPEG streams only.
+For `HttpMjpegDecodedInput(...)` and `RtspDecodedInput(...)` with MJPEG, keep
+`decoder_raw_output` enabled (the default). Set `out_format` to `NV12` (default) for 4:2:0
+or `NV16` for 4:2:2. `I420` uses conversion and works with either.
+For 4:2:2, both `NV16` and `I420` require the sampling factors Y=2x1, Cb=1x1 and Cr=1x1.
+The native decoder does not support other 4:2:2 layouts or 4:4:4; configure the source to send
+4:2:0, or 4:2:2 with those factors.
 
 ### Keep RTSP input encoded
 
@@ -361,14 +366,20 @@ Use source-owned groups when the graph should read media by itself. Build those 
 
 | Need | Group | Key fields to set first | Common follow-up fields |
 | --- | --- | --- | --- |
-| Still image fixture | `nodes::groups::ImageInputGroup(...)` / `pyneat.groups.image_input(...)` | `path` | `fps`, `imagefreeze_num_buffers`, `output_caps` |
-| Video file | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`, `output_caps`, `sync_mode` |
+| Still image fixture | `nodes::groups::ImageInputGroup(...)` / `pyneat.groups.image_input(...)` | `path` | `use_videorate` with `fps`, `imagefreeze_num_buffers`, `output_caps` |
+| Video file | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`, `output_caps`, `sync_mode`, `source_fps` |
 | Live MIPI/libcamera camera | `nodes::CameraInput(...)` / `pyneat.nodes.camera_input(...)` | `width`, `height`, `framerate_num`, `format`; optional `camera_name` | `allow_cpu_fallback`, queue fields, `buffer_name` |
 | Live RTSP encoded H.264, H.265, or MJPEG stream | `nodes::groups::RtspEncodedInput(...)` / `pyneat.groups.rtsp_encoded_input(...)` | `url`, `codec` when not H.264 | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, RTP payload type |
 | Live RTSP decoded H.264, H.265, or MJPEG stream | `nodes::groups::RtspDecodedInput(...)` / `pyneat.groups.rtsp_decoded_input(...)` | `url`, `codec` when not H.264 | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, decoded width/height, `out_format`, `output_caps` |
 | HTTP multipart MJPEG stream | `nodes::groups::HttpMjpegDecodedInput(...)` / `pyneat.groups.http_mjpeg_decoded_input(...)` | `url`, `source_fps` | `out_format`, `decoder_next_element`, decoded width/height/FPS, `output_caps` |
 | Raw or encoded H.264/H.265/MJPEG video output | `nodes::groups::VideoSender(...)` / `pyneat.groups.video_sender(...)` | `VideoSenderOptions::FromRaw(encode_options)` or `Passthrough(codec)` | `host`, `channel`, `video_port_base`, encoder/RTP options |
 | RTP/H.264 over UDP output | `nodes::groups::UdpH264OutputGroup(...)` / `pyneat.groups.udp_h264_output_group(...)` | destination host/port when the defaults are not right | `h264_caps`, `payload_type`, `config_interval` |
+
+:::note
+A still image keeps the chroma grid of its output format: NV12 and I420 need an even width and height, NV16 and YUYV an even width, and RGB, BGR and GRAY8 keep any size. When `output_caps` leaves a needed dimension unset, sets the format to `Auto` or is off, `ImageInputGroup` resizes the decoded image once, before repeating it, so a 640x427 photo can arrive as 640x426. Use the size of the delivered frame for coordinates and saved frames. A positive odd `output_caps.width` or `output_caps.height` that the format does not allow raises `misconfig.caps` when the group is built. When `use_videoconvert` is on and no format is fixed, the group delivers only NV12, I420, NV16, YUYV, RGB, BGR or GRAY8. For another format, such as RGBA from a PNG, set `use_videoconvert` to `false` and convert after the group, for example with `videoconvert` in a custom node.
+:::
+
+An MP4 can declare no frame rate (`framerate=0/1`), for example a variable-rate recording, and the decoder refuses it. Set `source_fps` on `VideoInputGroupOptions` to the file's nominal rate, for example `30` for a recording made at 30 fps. A rate declared in the file wins, and frame timestamps are kept. `output_caps.fps` does not help here: it applies after the decoder, which has already refused the stream. A saved graph keeps neither this setting nor the file source role, so after loading, rebuild the group from its options, as for the RTSP groups.
 
 A source-owned graph is a different runtime shape than an app-pushed graph:
 
@@ -494,7 +505,7 @@ If a runtime call says the endpoint name is unknown, inspect `run.input_names()`
 
 Use `nodes::Input` when your application already has the frame or tensor and wants to push it into Neat.
 
-Use `InputOptions` when the boundary needs an explicit payload, format, size, timing, or allocation contract.
+Use `InputOptions` when the boundary needs an explicit payload, format, size, or timing contract.
 
 | Need | Field |
 | --- | --- |
@@ -504,16 +515,10 @@ Use `InputOptions` when the boundary needs an explicit payload, format, size, ti
 | Dynamic input limits | `max_width`, `max_height`, `max_depth`, `max_bytes` |
 | Timing and caps | `fps_n`, `fps_d`, `caps_override` |
 | Live-source behavior | `is_live`, `do_timestamp`, `block`, `stream_type` |
-| Allocation | `memory_policy`, `pool_min_buffers`, `pool_max_buffers` |
+| Buffer pool | `pool_min_buffers`, `pool_max_buffers` |
 | Advanced metadata | `buffer_name`, `preprocess_meta` |
 
-`use_simaai_pool` is deprecated. Use `memory_policy` in new code:
-
-- If existing code used `use_simaai_pool=false`, use `memory_policy=SystemMemory`.
-- For the default SiMa allocation behavior, use `memory_policy=Auto`.
-- Use `Ev74` or `Dms0` only when the input boundary needs a specific target.
-- Existing code and older Graph JSON using `use_simaai_pool` are still accepted for compatibility.
-- New saved Graph JSON writes `memory_policy` instead of `use_simaai_pool`.
+Leave input allocation to Core in new graphs. `InputOptions::memory_policy` and `InputMemoryPolicy` are deprecated in 0.7 and will be removed in a future release. Existing overrides, including the deprecated `use_simaai_pool` option, remain supported during migration.
 
 Leave fields unset unless the graph boundary needs the contract. Guessing caps is how you summon the swamp.
 

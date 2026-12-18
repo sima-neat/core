@@ -153,7 +153,8 @@ def install_wrappers(core) -> None:
       cls, obj, copy: bool = False, layout=None, image_format=None, memory=None, byte_format=None
   ):
     if hasattr(obj, "__dlpack__"):
-      capsule = obj.__dlpack__()
+      capsule = cls._dlpack_capsule_from_object(
+          obj, copy, image_format if byte_format is None else None)
     else:
       capsule = obj
 
@@ -182,7 +183,7 @@ def install_wrappers(core) -> None:
     elif layout is None:
       layout = _infer_layout(core, arr, prefer_chw=False)
     return cls._from_dlpack_capsule(
-        arr.__dlpack__(),
+        cls._dlpack_capsule_from_object(arr, copy, image_format if byte_format is None else None),
         copy=copy,
         layout=layout,
         image_format=image_format,
@@ -248,8 +249,24 @@ def install_wrappers(core) -> None:
     arr = np.asarray(data, dtype=dtype)
     # Python int lists default to int64, which is not a supported device dtype; map to int32 so the
     # natural from_list([1, 2, 3]) call works. (float lists default to float64, which is supported.)
-    if dtype is None and arr.dtype == np.int64:
-      arr = arr.astype(np.int32)
+    integers = arr if dtype is None and arr.dtype == np.int64 else None
+    if dtype is None and arr.dtype == np.float64 and ((arr < -(2**31)) | (arr >= 2**31)).any():
+      # NumPy rounds a mix of int64 and uint64 values to float64, so check the original integers.
+      exact = np.asarray(data, dtype=object)
+      if all(isinstance(value, (int, np.integer)) for value in exact.flat):
+        integers = exact
+    if integers is not None:
+      limits = np.iinfo(np.int32)
+      outside = np.argwhere((integers < limits.min) | (integers > limits.max))
+      if len(outside):
+        index = tuple(outside[0])
+        where = "data" + "".join(f"[{i}]" for i in index)
+        raise ValueError(
+            f"Tensor.from_list: {where} = {integers[index]} does not fit Int32 ({limits.min} to "
+            f"{limits.max}). Int32 is the widest integer tensor dtype; pass "
+            'dtype="float64" if every value is within +/-2**53 (exact).'
+        )
+      arr = integers.astype(np.int32)
     if shape is not None:
       arr = arr.reshape(shape)
     return cls.from_numpy(

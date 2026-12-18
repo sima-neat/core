@@ -192,6 +192,8 @@ void restore_sample_identity_if_needed(Sample& sample, const SampleIdentity& id,
 
 struct MaterializedSegmentNodes {
   std::vector<std::shared_ptr<simaai::neat::Node>> nodes;
+  pipeline_internal::InputMemoryTarget input_allocation =
+      pipeline_internal::InputMemoryTarget::Unspecified;
   bool injected_input = false;
   bool injected_output = false;
 };
@@ -199,6 +201,7 @@ struct MaterializedSegmentNodes {
 MaterializedSegmentNodes materialize_segment_nodes(const PipelineSegmentPlan& segment) {
   MaterializedSegmentNodes out;
   out.nodes = segment.nodes;
+  out.input_allocation = segment.stream_options.input_memory_target;
 
   if (!segment.boundary.source_like && segment.input_edges.empty() &&
       simaai::neat::graph::has_internal_source(segment.nodes) &&
@@ -210,8 +213,9 @@ MaterializedSegmentNodes materialize_segment_nodes(const PipelineSegmentPlan& se
 
   if (segment.boundary.needs_input && !segment.boundary.source_like &&
       !simaai::neat::graph::has_input_appsrc(segment.nodes)) {
-    out.nodes.insert(out.nodes.begin(),
-                     simaai::neat::nodes::Input(injected_boundary_input_options(segment)));
+    auto ingress = injected_boundary_ingress(segment);
+    out.nodes.insert(out.nodes.begin(), simaai::neat::nodes::Input(std::move(ingress.options)));
+    out.input_allocation = ingress.allocation;
     out.injected_input = true;
   }
 
@@ -227,8 +231,8 @@ bool input_options_request_encoded_system_memory(const InputOptions& opt) {
   if (opt.payload_type != PayloadType::Encoded) {
     return false;
   }
-  const bool system_memory = opt.memory_policy == InputMemoryPolicy::SystemMemory ||
-                             (!opt.use_simaai_pool && opt.memory_policy == InputMemoryPolicy::Auto);
+  const bool system_memory = pipeline_internal::legacy_input_memory_target(opt) ==
+                             pipeline_internal::InputMemoryTarget::SystemMemory;
   if (!system_memory) {
     return false;
   }
@@ -823,12 +827,12 @@ std::optional<PullError> RunCore::graph_close_detail(simaai::neat::graph::NodeId
   return std::nullopt;
 }
 
-bool RunCore::graph_sink_closed(simaai::neat::graph::NodeId node_id) const {
+bool RunCore::graph_sink_drained(simaai::neat::graph::NodeId node_id) const {
   if (!graph_execution_) {
     return false;
   }
   const auto sink = graph_execution_->sinks.find(node_id);
-  return sink != graph_execution_->sinks.end() && sink->second && sink->second->closed();
+  return sink != graph_execution_->sinks.end() && sink->second && sink->second->drained();
 }
 
 bool RunCore::ensure_graph_pipeline_built(std::size_t index, const Sample& sample, std::string* err,
@@ -1492,36 +1496,34 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
                                                        simaai::neat::graph::NodeId node_id,
                                                        int timeout_ms, bool reserve_restore_slot) {
   ExecutionGraphRuntime& execution = core.graph_execution();
-  const bool has_timeout = (timeout_ms >= 0);
+  int wait_ms = timeout_ms >= 0 ? timeout_ms : -1;
   const bool direct_sink =
       execution.direct_sink_nodes.find(node_id) != execution.direct_sink_nodes.end();
   auto it_pipe = execution.node_to_pipeline.find(node_id);
   if (!direct_sink && it_pipe != execution.node_to_pipeline.end()) {
     auto& pipe = *execution.pipelines[it_pipe->second];
     if (!pipe.transport.built.load(std::memory_order_acquire)) {
+      if (wait_ms == 0) {
+        return std::nullopt;
+      }
+      // Building the output segment and waiting for its first sample share one budget.
+      const auto deadline =
+          wait_ms > 0 ? std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms)
+                      : std::chrono::steady_clock::time_point{};
       if (simaai::neat::graph::graph_debug_enabled()) {
         std::fprintf(stderr, "[GRAPH] pull_wait_for_build seg=%zu\n",
                      static_cast<std::size_t>(pipe.seg.id));
       }
-      const int build_timeout_ms =
-          has_timeout ? std::max(timeout_ms,
-                                 pipeline_internal::env_int("SIMA_GRAPH_BUILD_TIMEOUT_MS", 5000))
-                      : pipeline_internal::env_int("SIMA_GRAPH_BUILD_TIMEOUT_MS", -1);
+      const auto ready_or_stopped = [&] {
+        return pipe.transport.built.load(std::memory_order_acquire) ||
+               pipe.transport.completion_forwarded.load(std::memory_order_acquire) ||
+               core.graph_stop_requested();
+      };
       std::unique_lock<std::mutex> lock(pipe.transport.mu);
-      if (has_timeout && build_timeout_ms >= 0) {
-        pipe.transport.cv.wait_until(
-            lock, std::chrono::steady_clock::now() + std::chrono::milliseconds(build_timeout_ms),
-            [&] {
-              return pipe.transport.built.load(std::memory_order_acquire) ||
-                     pipe.transport.completion_forwarded.load(std::memory_order_acquire) ||
-                     core.graph_stop_requested();
-            });
+      if (wait_ms > 0) {
+        pipe.transport.cv.wait_until(lock, deadline, ready_or_stopped);
       } else {
-        pipe.transport.cv.wait(lock, [&] {
-          return pipe.transport.built.load(std::memory_order_acquire) ||
-                 pipe.transport.completion_forwarded.load(std::memory_order_acquire) ||
-                 core.graph_stop_requested();
-        });
+        pipe.transport.cv.wait(lock, ready_or_stopped);
       }
       if (!pipe.transport.built.load(std::memory_order_acquire)) {
         if (simaai::neat::graph::graph_debug_enabled()) {
@@ -1529,6 +1531,10 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
                        static_cast<std::size_t>(pipe.seg.id));
         }
         return std::nullopt;
+      }
+      lock.unlock();
+      if (wait_ms > 0) {
+        wait_ms = timeout_ms_until(deadline, std::chrono::steady_clock::now());
       }
     }
   }
@@ -1541,7 +1547,6 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
   }
 
   RuntimeSinkQueueMsg queued;
-  const int wait_ms = has_timeout ? timeout_ms : -1;
   const bool popped = reserve_restore_slot
                           ? it->second->pop_with_restore_reservation(queued, wait_ms)
                           : it->second->pop(queued, wait_ms);
@@ -1617,17 +1622,18 @@ std::optional<Sample> RunCore::graph_pull(simaai::neat::graph::NodeId node_id, i
     return std::nullopt;
   }
   Sample out = std::move(queued->sample);
-  graph_finish_sink_pull(out);
+  graph_finish_sink_pull(out, graph_sink_delivery(node_id));
   return out;
 }
 
-void RunCore::graph_finish_sink_pull(Sample& sample) {
+GraphSinkQueue::Delivery RunCore::graph_sink_delivery(graph::NodeId sink) const {
+  return graph_execution_->sinks.at(sink)->delivery();
+}
+
+void RunCore::graph_finish_sink_pull(Sample& sample, GraphSinkQueue::Delivery delivery) {
   pipeline_internal::release_realtime_frame_credits_for_sample(sample, "graph-sink-pull");
-  // Graph-internal segments forward their outputs zero-copy, so Owned copies them here to
-  // release the producer pool buffer and its loan before the app holds the sample.
-  const bool owned_output =
-      pipeline.stream_opt.copy_output && !pipeline.stream_opt.preserve_framework_output;
-  if (owned_output && run_internal::sample_needs_owned_copy(sample)) {
+  if (delivery == GraphSinkQueue::Delivery::Owned &&
+      run_internal::sample_needs_owned_copy(sample)) {
     pipeline_internal::materialize_owned_output(sample);
   }
 }
@@ -1692,11 +1698,12 @@ std::shared_ptr<RunCore> RunCore::start_pipeline_segment(const PipelineSegmentPl
                   opt.run_options, opt.mode, opt.require_sink, public_output_contract,
                   opt.graph_options.edge_queue, "RunCore::start(plan/fused-realtime)",
                   opt.fused_encoded_output_dispatch, opt.fused_encoded_output_close,
-                  opt.source_monitor)
+                  opt.source_monitor, segment.stream_options.compatible_output_names)
             : session_build_source_stream_internal(
                   nodes, opt.guard, last_pipeline, route_options, opt.run_options, opt.mode,
                   opt.require_sink, public_output_contract, opt.graph_options.edge_queue,
-                  "RunCore::start(plan/source)", opt.source_monitor);
+                  "RunCore::start(plan/source)", opt.source_monitor,
+                  segment.stream_options.compatible_output_names);
     const auto source_us = pipeline_internal::build_timing_us(source_start);
     const auto start_single_start = pipeline_internal::build_timing_now();
     auto core = RunCore::start_single_pipeline(
@@ -1724,6 +1731,10 @@ std::shared_ptr<RunCore> RunCore::start_pipeline_segment(const PipelineSegmentPl
       nodes, route_options, opt.mode, opt.run_options, public_output_contract);
   const auto context_us = pipeline_internal::build_timing_us(context_start);
   InputStreamOptions build_stream_opt = ctx.stream_opt;
+  build_stream_opt.input_memory_target = materialized.input_allocation;
+  build_stream_opt.compatible_output_names = segment.stream_options.compatible_output_names;
+  build_stream_opt.output_placement = graph_build_internal::terminal_output_placement(
+      nodes, build_stream_opt.compatible_output_names);
   build_stream_opt.model_input_shape = segment.stream_options.model_input_shape;
   build_stream_opt.startup_preflight =
       opt.allow_startup_preflight && ctx.stream_opt.startup_preflight;

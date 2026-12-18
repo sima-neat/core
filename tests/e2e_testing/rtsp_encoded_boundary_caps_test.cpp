@@ -10,6 +10,7 @@
 #include "pipeline/Graph.h"
 #include "pipeline/ErrorCodes.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <gst/rtsp-server/rtsp-server.h>
 #include <chrono>
@@ -254,7 +255,7 @@ int main(int argc, char** argv) {
     simaai::neat::Graph downstream;
     simaai::neat::InputOptions input_opt;
     input_opt.payload_type = simaai::neat::PayloadType::Auto;
-    input_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+    input_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
     downstream.add(simaai::neat::nodes::Input(input_opt));
     downstream.custom("identity name=encoded_boundary_probe silent=true ! "
                       "fakesink name=encoded_boundary_sink sync=false");

@@ -10,6 +10,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -95,6 +96,9 @@ find_fused_decoder_timing_match_for_test(const std::vector<std::uint64_t>& pendi
 std::size_t
 attach_fused_decoder_timing_probes_for_test(GstElement* pipeline,
                                             const runtime::FusedRealtimeIngress& ingress);
+GstPadProbeReturn
+run_fused_decoder_timing_probes_for_test(GstPadProbeInfo* input,
+                                         std::span<GstPadProbeInfo* const> outputs);
 std::optional<std::string>
 fused_raw_input_credit_boundary_for_test(const std::vector<std::shared_ptr<Node>>& consumer_nodes,
                                          const GraphOptions& options);

@@ -19,6 +19,7 @@
 #pragma once
 
 #include "model/PreprocessPlan.h"
+#include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "pipeline/BoxDecodeType.h"
 #include "pipeline/ExecutionPlan.h"
@@ -98,13 +99,16 @@ struct MlaStageStats {
 /**
  * @brief Headline result returned by `Model::benchmark()`.
  *
- * The benchmark pushes `BenchmarkOptions::inputs` for every sample, or deterministic synthetic
+ * The benchmark pushes `BenchmarkOptions::inputs` for every submission, or deterministic synthetic
  * inputs generated from `Model::input_specs()` when none are given; `input` names which.
- * `latency_ms` is measured with a warmed-up single-flight push/pull loop; `latency_p50_ms`,
- * `latency_p95_ms`, and `latency_p99_ms` are percentiles of the same loop. `fps` means logical
- * inferences per second from a separate async throughput pass (for batched models this is
- * batches/sec multiplied by the compiled batch size). Each pass runs until it has measured at
- * least `num_samples` inputs and `min_duration_ms` has elapsed.
+ * Counts are single inferences: one inference is one batch slot, so each submission of a model
+ * compiled at batch B carries B inferences, whatever its number of input tensors.
+ * `latency_ms` is measured with a warmed-up single-flight push/pull loop; it is the time of one
+ * submission, which carries a whole batch. `latency_p50_ms`, `latency_p95_ms`, and
+ * `latency_p99_ms` are percentiles of the same loop. `fps` means inferences per second from a
+ * separate async throughput pass (batches/sec multiplied by the compiled batch size). Each pass
+ * submits whole batches until it has measured at least `num_samples` inferences and
+ * `min_duration_ms` has elapsed.
  *
  * Power and board telemetry come from the Sentinel daemon, recorded by a `TelemetryMonitor`
  * around the throughput pass. Its sample window is armed after measurement starts
@@ -121,11 +125,12 @@ struct BenchmarkReport {
   double latency_p99_ms = 0.0;
   double fps = 0.0;
   double avg_power_watts = 0.0; ///< Estimated mean SoM power over the throughput window.
-  /// Estimated energy to process `num_samples` inputs: `avg_power_watts` multiplied by the
-  /// time the measured throughput needs for `num_samples` inputs.
+  /// Estimated energy of `num_samples` inferences at the measured rate: `avg_power_watts`
+  /// multiplied by `num_samples` and divided by `fps`. It is not rounded up to whole batches.
   double energy_joules = 0.0;
-  double peak_power_watts = 0.0;       ///< Estimated highest SoM power sample in the window.
-  int throughput_samples = 0;          ///< Inputs measured by the throughput pass.
+  double peak_power_watts = 0.0; ///< Estimated highest SoM power sample in the window.
+  /// Inferences measured by the throughput pass. A window too long for an `int` stops at INT_MAX.
+  int throughput_samples = 0;
   double throughput_duration_ms = 0.0; ///< Length of the throughput window.
   Telemetry telemetry;                 ///< Board telemetry for the throughput window.
   MlaLayerStats mla_layer_stats;       ///< Per-layer MLA latency, when requested.
@@ -162,7 +167,7 @@ struct BenchmarkReport {
  * Per-run benchmark geometry takes precedence over deprecated model-construction BoxDecode hints.
  */
 struct BenchmarkOptions {
-  int num_samples = 100;              ///< Number of measured inputs; must be greater than zero.
+  int num_samples = 100; ///< Minimum number of measured inferences (batch slots); must be > 0.
   std::optional<int> original_width;  ///< Source-image width, in pixels.
   std::optional<int> original_height; ///< Source-image height, in pixels.
   /// Resize policy used to map the source geometry to the model input. When omitted, use the
@@ -170,9 +175,10 @@ struct BenchmarkOptions {
   std::optional<ResizeMode> resize_mode;
   bool include_plugin_latency = false; ///< Deprecated: plugin latency will be removed.
   /// Minimum length of each pass, latency and throughput, in milliseconds; must be zero or
-  /// greater. Each pass continues past `num_samples` inputs until this much time has elapsed, so
-  /// both passes follow the same rule and the throughput pass's power and temperature readings
-  /// cover several telemetry samples. Set it to 0 to stop each pass after `num_samples` inputs.
+  /// greater. Each pass continues past `num_samples` inferences until this much time has elapsed,
+  /// so both passes follow the same rule and the throughput pass's power and temperature readings
+  /// cover several telemetry samples. Set it to 0 to stop each pass after the first whole batches
+  /// that cover `num_samples` inferences.
   int min_duration_ms = 10000;
   /// Advanced: measure each compiled MLA layer's hardware latency with mla-rt after the
   /// benchmark. Default off. Requires mla-rt with the MIP-to-kernel handoff fix in PATH and an
@@ -185,7 +191,7 @@ struct BenchmarkOptions {
   /// MLA workloads. A failure leaves the measurements intact and names the reason in
   /// `BenchmarkReport::mla_stage_stats.status`.
   bool include_mla_stage_stats = false;
-  /// Inputs pushed for every sample: one tensor per model input, in `input_specs()` order, as
+  /// Inputs pushed for every submission: one tensor per model input, in `input_specs()` order, as
   /// `run()` takes them. Empty selects synthetic inputs. Inputs whose count, shape or data type
   /// does not match the model throw `NeatError` with error code `misconfig.input_shape` before the
   /// benchmark starts; a color format the route cannot convert fails when the pipeline is built.
@@ -303,7 +309,7 @@ public:
    *
    * When enabled, a `ResizeArgMax` Node on the EV74 replaces the model's dequantize or cast
    * postprocess. It reads the MLA class scores in place, including channel padding that the
-   * MPK's slice stage drops, resizes them bilinearly to the output size and returns the first
+   * MPK's slice stage drops, resizes them bilinearly and returns the first
    * class with the largest score at each pixel. The model then outputs one `[N, H, W]` class
    * map: UINT8 for at most 256 classes, otherwise INT32.
    *
@@ -315,8 +321,15 @@ public:
    */
   struct SemanticSegmentationOptions {
     bool enable = false; ///< Replace the dequantize/cast postprocess with the class-map decode.
-    /// Class-map width. Leave `output_width` and `output_height` both `0` for the model input
-    /// size, or set both to the camera frame size to label every source pixel.
+    /// Leave both at 0 (or the model input size) for a canvas map with padding; use that for
+    /// regions of interest, varying frame sizes and external preprocessing. Other sizes are the
+    /// size of the frames you send; with Letterbox the map is a possibly strided view of a
+    /// larger decode. Pull it through Output before another operation. When the map needs a
+    /// window, which a padded Letterbox normally does, a frame whose preprocessing metadata
+    /// states another size, placement or a region other than the whole frame throws `NeatError`
+    /// (`misconfig.input_shape`); other maps are not checked per frame.
+    /// Construction throws `std::invalid_argument` when no aligned window exists, for example
+    /// with lossy Crop or NO_SCALING, or when a padded decode dimension would exceed 2^24.
     int output_width = 0;
     int output_height = 0; ///< Class-map height; see `output_width`.
     /// False (default): half-pixel centers, as PyTorch and Hugging Face `interpolate` use.
@@ -445,6 +458,7 @@ public:
     /// Simple placement for model-managed `processcvu` stages.
     /// Example: `processcvu.pre_run_target = "DSP";`
     /// and `processcvu.post_run_target = "CPU";`.
+    /// Use `"AUTO"`, `"DSP"` or `"CPU"`, in any case; unknown values are refused.
     ProcessCvuOptions processcvu;
 
     /// MLA stage execution options.
@@ -533,6 +547,8 @@ public:
     /// Preferred jargon-free execution surface; overlaid over Model::Options.advanced_execution
     /// (route wins) and folded into the legacy fields at Graph build time. No-op when unset.
     AdvancedExecutionOptions advanced_execution;
+
+    OutputOptions output; ///< Options for the generated public Output node, when included.
   };
 
   /**
@@ -598,7 +614,9 @@ public:
    *
    * Defaults to 1 when the model is not batched. Callers that drive multiple logical inferences
    * per push/pull cycle should use this to size their input batches. Tensor `input_specs()`
-   * already include any MPK-authored batch axis, including batch one.
+   * already include any MPK-authored batch axis, including batch one. `benchmark()` counts this
+   * many inferences per push/pull cycle, and so does a default measurement on a `Runner` from
+   * `build()`.
    */
   int compiled_batch_size() const;
   /// Returns the full resolved preprocess plan (intent-driven; richer than
@@ -700,7 +718,11 @@ public:
     /// One-shot synchronous push+pull from `Sample` inputs.
     simaai::neat::Sample run(const simaai::neat::Sample& inputs, int timeout_ms = -1);
 
-    /// Start observing caller-owned push/pull code without consuming outputs.
+    /// Start observing caller-owned push/pull code without consuming outputs. On a Runner from
+    /// `Model::build()`, a default measurement counts each pulled output as
+    /// `compiled_batch_size()` inferences; a Runner made from a `Run` counts 1. A positive
+    /// `MeasureOptions::logical_batch_size` wins; 0 selects this automatic value, and a negative
+    /// value selects 1.
     simaai::neat::MeasureScope start_measurement(const simaai::neat::MeasureOptions& opt = {});
     /// Deprecated: use `start_measurement()`. True also collects plugin latency.
     [[deprecated("Plugin latency is deprecated and will be removed")]]
@@ -715,6 +737,7 @@ public:
     simaai::neat::Run run_{};
     std::optional<simaai::neat::InputOptions> tensor_input_opt_for_cv_{};
     std::vector<std::string> ingress_names_;
+    bool tensor_count_checked_ = false;
   };
 
 private:

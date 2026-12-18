@@ -90,11 +90,11 @@ sample.attributes = {"image-time": "..."}   # replaces the whole map
 | `kMultipartHeaderCaptureMaxBlockBytes` | 每一個部分標頭區塊 64 KiB |
 | 多部分 JPEG 主體 | 每一個 MIME 部分 64 MiB |
 
-一個格式不正確的允許清單會在建構時被拒絕，並產生 `std::invalid_argument`。
+`MultipartJpegDemux` 和 `HttpMjpegDecodedInput` 會在建構時以 `NeatError` 和 `misconfig.option_out_of_range` 拒絕格式不正確的允許清單。`normalize_multipart_header_capture()` 本身仍會擲出 `std::invalid_argument`。
 
-## 不支援的路徑
+## 不支援的路徑 {#unsupported-paths}
 
-在啟用擷取功能時，`HttpMjpegDecodedInput` 不會建立包含 `use_videoconvert`、`use_videoscale`、`use_videorate` 或 `extra_fragment` 的圖。通過這些元素進行的保留尚未得到驗證，並且明確的建構錯誤比元資料在資料流中悄悄消失要好。
+在啟用擷取功能時，`HttpMjpegDecodedInput` 不會建立包含 `use_videoconvert`、`use_videoscale`、`use_videorate` 或 `extra_fragment` 的圖，並擲出帶有 `misconfig.pipeline_shape` 的 `NeatError`。通過這些元素進行的保留尚未得到驗證，並且明確的建構錯誤比元資料在資料流中悄悄消失要好。
 
 對於從多個輸入建立新的邏輯樣本的節點（模型、連接、聚合器），也不會定義屬性。這些節點不會合併屬性。
 

@@ -42,6 +42,8 @@ Python에서는 항상 모델 또는 그래프 입력을 리스트 또는 튜플
 | Python 리스트 | `pyneat.Tensor.from_list(data, shape=..., dtype=...)` |
 | 인코딩된 미디어 바이트 | `pyneat.Sample.from_encoded(data, caps_string, port_name=...)` |
 
+`dtype`을 생략하면 `Tensor.from_list`는 NumPy가 `int64`로 읽는 Python 정수 목록을 `Int32`로 변환합니다. `-2147483648`에서 `2147483647`까지의 범위를 벗어나는 첫 번째 값에서 `ValueError`가 발생하고 해당 인덱스와 값이 표시됩니다. 모델이 부동 소수점 입력을 허용한다면 `dtype="float64"`를 지정하여 `-(2**53)`부터 `2**53`까지의 모든 정수를 정확하게 표현할 수 있습니다.
+
 Neat가 읽기를 완료하기 전에 소스 버퍼가 사라질 수 있는 경우 `copy=True`를 사용합니다. 앱이 수명을 소유하는 경우에만 `copy=False`를 사용합니다. 알 수 없는 버퍼는 사용하지 않습니다.
 
 <CodeTabs>
@@ -113,6 +115,10 @@ run.push("video", [sample])
 ```
 
 `caps_string`은 그래프에 바이트의 의미를 알려줍니다. `port_name`은 샘플을 그래프 입력 이름에 연결합니다. 디코딩된 픽셀이 있는 경우 이 경로를 사용하지 말고 대신 이미지 텐서 또는 이미지 샘플을 만드십시오.
+
+소스의 표시 타임스탬프는 `pts_ns`로 전달합니다. 소스에 디코딩 타임스탬프도 있으면 `dts_ns`로 전달합니다. 프레임 순서가 바뀌는 경우 두 타임스탬프가 다를 수 있습니다. 디코딩 타임스탬프가 없다면 표시 타임스탬프를 복사하지 말고 비워 두십시오.
+
+`Input`에 샘플을 푸시하면 0을 포함하여 제공된 타임스탬프가 그대로 유지됩니다. 이 동작은 원시 프레임과 인코딩된 데이터에 모두 적용됩니다. 자동 타임스탬프 설정이 활성화되어 있으면 두 타임스탬프가 모두 없는 프레임에만 두 값을 설정합니다. 입력이 프레임을 `appsrc`에 넘기는 시점에 파이프라인 실행 시간을 얻을 수 있으면 그 시간을 사용합니다. 그렇지 않으면 라이브가 아닌 입력(`is_live=False`)에서는 프레임이 입력 큐를 떠날 때까지 실행 시간을 얻을 수 있는 경우 그 시점의 실행 시간을 사용합니다. 맨 처음 프레임은 그보다 먼저 큐를 떠나 타임스탬프 없이 남을 수 있습니다. 첫 프레임이 넘겨지면서 타임스탬프를 받을 때 아직 큐에서 대기 중인 프레임은 그 프레임보다 늦은 시간을 받지 않습니다. 비동기 입력에서는 이 전달이 `push` 호출보다 늦을 수 있으므로, 캡처 시각이 필요하면 `pts_ns`를 전달하십시오. 자동 타임스탬프는 내보내는 `GstBuffer`에 적용됩니다. 소스가 타임스탬프를 명시적으로 무효로 표시했다면 반환된 `Sample`의 해당 필드는 여전히 `-1`일 수 있습니다. 이 대체 동작을 끄려면 입력에서 `do_timestamp=False`로 설정하십시오.
 
 파싱된 H.265 액세스 유닛의 경우 `video/x-h265,parsed=true,stream-format=byte-stream,alignment=au`를 사용하십시오. H.265 디코더 경로는 HEVC Main 프로필, 8비트, 4:2:0 입력을 필요로 합니다.
 
@@ -236,6 +242,16 @@ box_array = boxes[0].to_numpy(copy=True)
 | `logical_output_index` | 여러 출력을 가진 모델의 논리적 출력 식별자입니다. |
 
 Python `Sample`은 반복 가능합니다. 번들이 아닌 샘플은 하나의 논리적 항목처럼 작동합니다. 번들은 해당 `fields`를 반복합니다.
+
+Python에서 `sample.tensor` 또는 `sample.tensors`를 읽으면 텐서 메타데이터가 복사되고 원본 데이터는 공유됩니다. `sample.tensor.route.name`을 직접 수정하면 임시 복사본만 변경됩니다. 샘플을 업데이트하려면 복사본을 수정한 후 원래 필드에 다시 할당하세요.
+
+```python
+tensor = sample.tensor
+tensor.route.name = "boxes"
+sample.tensor = tensor
+```
+
+`TensorSet`의 경우 `tensors = sample.tensors`로 목록을 한 번만 읽으세요. 항목을 수정한 후 `sample.tensors = tensors`로 전체 목록을 다시 할당하세요.
 
 ### `TensorSet` 또는 `Bundle` 선택
 

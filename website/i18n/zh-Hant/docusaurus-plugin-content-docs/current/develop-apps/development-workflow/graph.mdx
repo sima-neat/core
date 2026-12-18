@@ -45,7 +45,7 @@ classifier.add(model);
 classifier.add(simaai::neat::nodes::Output("classes"));
 ```
 
-在這裡，`image` 是輸入端點，而 `classes` 是輸出端點。圖的名稱，`classifier`，僅用於診斷和視覺化，它不會建立輸入或輸出。
+在這裡，`image` 是輸入端點，而 `classes` 是輸出端點。圖的名稱 `classifier` 本身不會建立端點。連接以 `add()` 建構的片段時，標籤可以用來命名未命名的 `Output`。其他輸出請使用不同名稱。
 
 ### 在建構之前檢查端點
 
@@ -86,6 +86,43 @@ print("graph outputs:", classifier.outputs())
 | 來源擁有 | 圖應從檔案、相機、RTSP 或其他來源節點讀取 | 添加來源節點或來源群組，然後建置/執行，無需推送應用程式輸入。 |
 
 對於應用程式推送的圖，請根據應用程式概念命名輸入端點：`image`、`left_camera`、`metadata`、`prompt`。對於來源擁有的圖，請檢查輸出合約，並提取來源路徑發出的內容。
+
+### 不啟動解碼器即可為 NV12 影像輸入提供種子 {#seed-nv12-without-a-decoder}
+
+如果由應用程式推送資料，且圖只有一個明確的 NV12 影像輸入，可用種子確立輸入形狀和格式。請在輸入限制內選擇能代表實際輸入的偶數寬度和高度。對於已設定的 `graph`，請使用下列程式碼：
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+// Needs a Neat Library built with OpenCV support.
+cv::Mat nv12(720 * 3 / 2, 1280, CV_8UC1, cv::Scalar(0));
+auto seed = simaai::neat::Tensor::from_cv_mat(
+    nv12, simaai::neat::ImageSpec::PixelFormat::NV12);
+auto run = graph.build(simaai::neat::TensorList{seed});
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+nv12 = np.zeros((720 * 3 // 2, 1280), dtype=np.uint8)
+seed = pyneat.Tensor.from_numpy(nv12, image_format=pyneat.PixelFormat.NV12)
+run = graph.build([seed])
+```
+
+</CodeTab>
+</CodeTabs>
+
+二維 `uint8` 影像（在 OpenCV 中為 `CV_8UC1`）先存放 Y 列，再存放列數為 Y 一半的交錯 UV 列；各列的位元組步幅皆相同。此範例的邏輯影像高度為 720 列，實際儲存 1080 列。格式引數只描述已有的位元組，不會轉換色彩。產生的張量形狀為 `[720, 1280]`，並具有 Y 平面和 UV 平面。
+
+兩種呼叫預設都在 DSP 記憶體中建立擁有自身儲存空間的張量。只有在輸入接受 CPU 記憶體時，才傳入 `TensorMemory::CPU`（C++）或 `memory=pyneat.TensorMemory.CPU`（Python）。以 `Tensor::from_cv_mat_view` 建立，或在 Python 中以 `copy=False` 和 CPU 記憶體建立的檢視會保留來源的列步幅，因此也可以使用較寬影像中的一個區域：建置和推送只會複製可見的位元組。NV12 區域必須保留所有已儲存的列，且寬度為偶數並從偶數欄開始。其他 NV12 區域可能遭拒絕，或在沒有錯誤的情況下產生不正確的顏色。若需要其他裁切方式，只有在裁切從偶數列與偶數欄開始、且寬度與高度皆為偶數時，才把裁切後的 Y 與 UV 列複製到新的堆疊影像中；否則請在轉換為 NV12 之前裁切影像。在 Python 中，`Tensor.from_dlpack`、`Tensor.from_torch`，以及搭配 `image_format=pyneat.PixelFormat.NV12` 傳給 `build`、`run` 或 `push` 的陣列都遵循相同規則。若需在種子上附加中繼資料，請使用 `Sample` 取代 `TensorList`。在 C++ 中，不要把堆疊的矩陣傳入 `std::vector<cv::Mat>` 多載：該路徑接受像素存於單一平面的影像，而非 NV12 平面。
+
+NV12 張量具有平面，因此沒有 `to_numpy()` 或 DLPack 匯出。若要讀取像素，請呼叫 `copy_payload_bytes()`，並使用 `planes` 中每個項目的 `byte_offset` 和 `strides_bytes`。
+
+啟用 `startup_preflight` 時，建置過程可能會提交種子並捨棄它的輸出。請在建置後推送實際影格。種子不會改變 `preprocess.input_max_width` 或 `preprocess.input_max_height`，也不會改變模型的目標尺寸。由來源提供輸入的圖通常直接呼叫 `graph.build()`，不需應用程式提供輸入。
+
+請參閱[以種子建置管線](/develop-apps/development-workflow/pipeline)、[模型輸入限制](/develop-apps/development-workflow/model)，以及[張量和樣本輸入](/develop-apps/development-workflow/core_types)。
 
 ## 選擇圖選項
 
@@ -140,7 +177,7 @@ graph.add(pyneat.nodes.output(
 
 `RunOptions::queue_depth` 控制圖的輸入和內部執行階段佇列。它不會取代公用 `Output` 的佇列合約：`OutputOptions::max_buffers` 和 `drop` 控制該終端佇列，並優先使用。框架建立的輸出佇列會回退到 `RunOptions` 的預設值。
 
-### 讓影格重疊執行，而不使佇列無限增長
+### 讓影格重疊執行，而不使佇列無限增長 {#overlap-frames-without-growing-queues-indefinitely}
 
 非同步提交可讓一個影格在裝置執行時，由 CPU 準備或使用另一個影格。
 只建置一次圖並重複使用，且維持有界數量的獨立輸入同時在途。
@@ -552,7 +589,7 @@ auto classes = run.pull();
 
 如果有多個輸入或輸出可用，未命名的 `push(...)` 或 `pull()` 將會失敗，並列出可用的端點名稱，而不是猜測您想要使用哪個。
 
-## 連接即時片段
+## 連接即時片段 {#connect-live-fragments}
 
 當連接需要執行階段原則或明確的原始影格傳輸限制時，請使用 [`GraphLinkOptions`](/reference/{lsa}/structs/simaai-neat-graphlinkoptions)。
 
@@ -740,7 +777,15 @@ run = loaded.build()
 </CodeTab>
 </CodeTabs>
 
-將儲存的圖形檔案視為建構產物，除非您的應用程式有意對其進行版本控制。這些檔案會記錄圖形的組成方式；它們不會取代模型合約、輸入資料或執行階段測量。
+儲存的圖形檔案是定義，而不是模型快照。請讓原始模型封存檔仍可透過記錄的 `source_path` 存取。相對路徑是以載入程序的工作目錄為基準，而不是已儲存圖形檔案所在的目錄。不需要先前的解壓縮目錄。儲存的 `model_id` 僅供參考。
+
+載入時，系統會根據封存檔及儲存的模型和路由選項重建模型節點。載入器會檢查節點數量、類型順序以及模型節點之間的連線，並保留儲存的端點名稱和連線。載入器不會使用檔案中產生的節點選項、標籤和啟動文字，也不會驗證封存檔是否與原始檔案相同。若更換封存檔或 Core 版本後無法重建相同的節點，請在程式碼中重新建立圖形並再次儲存。模型回報結構化錯誤時，會保留原本的診斷及復原建議，並指出儲存的圖形和相關片段。
+
+儲存含有 `Model` 片段的圖形時，系統會記錄包含該片段的圖形所設定的非預設 `kernel_runner_a65_workers` 值，而非片段自身的設定。有效範圍為 `1` 到 `64`，未記錄此設定的檔案會使用 `2`。不含模型片段的圖形不會儲存此設定。圖形檔案不會保留所有執行設定；請使用支援的值，或將無法儲存的設定留在應用程式程式碼中。
+
+0.7.0 之前儲存的檔案可能未記錄模型選項 `num_classes`、`decode_type_option`、`semantic_segmentation` 和 `advanced_execution`、路由選項 `advanced_execution`，以及包含該片段的圖形所用的執行設定，例如 `kernel_runner_a65_workers`。未記錄的設定在載入時會使用預設值；若您的圖形設定了其中任何一項，請在程式碼中重新建立圖形一次，再重新儲存。
+
+只有模型片段會從封存檔重建。某些獨立節點，例如 `Preproc` 或 `SimaBoxDecode`，需要特定型別的設定，而圖形檔案不一定會保留這些設定。這種情況下，可能要先在程式碼中重新建立獨立節點，才能建置圖形。
 
 ## 最佳實務
 
@@ -764,7 +809,13 @@ nodes::Output("sink1");   // describes runtime wiring instead of application mea
 nodes::Output("out");     // acceptable for small tests, but unclear in applications
 ```
 
-如果一個片段包含多個未命名的輸出，Neat 會指派確定性的後綴，例如 `classes_0`、`classes_1` 和 `classes_2`。 建議在應用程式程式碼中使用明確的名稱。
+直接連接三個未命名的 `Output()` 節點時，名稱依序為 `output`、`output_2` 和 `output_3`。如果 `Graph("classes")` 片段只包含使用 `add()` 新增的三個未命名輸出，名稱會是 `classes_0`、`classes_1` 和 `classes_2`。使用 `connect()` 時，具名片段中的輸出可能會保留預設名稱。明確指定的名稱和使用者命名的片段優先。
+
+僅由 `Input` 節點組成的具名片段，可以為開放且未命名的輸入提供備用名稱。明確指定的輸入名稱優先。儲存時會記錄解析後的輸入名稱，因此載入後仍可使用相同名稱。
+
+`Graph::inputs()` 和 `Graph::outputs()` 可能會列出用於組合的開放模型連接埠。若路由已在某一側加入 `Input` 或 `Output` 節點，探索結果不會再列出該側的模型連接埠提示。另一側仍可能有開放的連接埠。建置後，請用 `Run::input_names()` 和 `Run::output_names()` 查詢實際的執行階段端點。
+
+開放的模型彙總輸出會優先採用 `Model::RouteOptions::buffer_name`。若未指定，名稱取自模型資訊清單（`mpk.json` 或 `*_mpk.json`）最上層的 `name`。若此欄位不存在或為空，則使用不含封存檔副檔名的基本檔名。衍生出的名稱會保留 `Model::Options::name_suffix`，並依照既有規則整理端點名稱。若不同執行個體需要不同的預設名稱，請指定不同的模型後綴。這不會重新命名 `Output` 節點、個別公開的模型輸出，或所擷取張量的 `tensor.route.name`。
 
 ### 實用規則
 

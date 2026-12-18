@@ -42,6 +42,8 @@ Neat 使用兩種公開類型來處理執行階段資料：
 | Python 列表 | `pyneat.Tensor.from_list(data, shape=..., dtype=...)` |
 | 編碼的媒體位元組 | `pyneat.Sample.from_encoded(data, caps_string, port_name=...)` |
 
+省略 `dtype` 時，`Tensor.from_list` 會將 NumPy 讀取為 `int64` 的 Python 整數清單轉換成 `Int32`。遇到第一個超出 `-2147483648` 到 `2147483647` 範圍的值時，就會引發 `ValueError`，並顯示該值的索引和值。如果模型接受浮點數輸入，使用 `dtype="float64"` 就能精確保留從 `-(2**53)` 到 `2**53` 的所有整數。
+
 當來源緩衝區可能在 Neat 完成讀取之前消失時，請使用 `copy=True`。只有在您的應用程式擁有生命週期時，才使用 `copy=False`。沒有神秘的緩衝區。
 
 <CodeTabs>
@@ -113,6 +115,10 @@ run.push("video", [sample])
 ```
 
 `caps_string` 會告訴圖，這些位元組代表什麼意義。`port_name` 將樣本與圖的輸入名稱關聯起來。如果您已經解碼了像素，請不要使用此路徑；而是建立一個影像張量或影像樣本。
+
+請以 `pts_ns` 傳入來源的呈現時間戳記。如果來源也提供解碼時間戳記，請以 `dts_ns` 傳入；影格重新排序時，兩者可能不同。如果沒有解碼時間戳記，請保留未設定的狀態，不要複製呈現時間戳記。
+
+將樣本推入 `Input` 時，會保留提供的時間戳記，包括 0。這同時適用於原始影格與已編碼資料。如果已啟用自動加上時間戳記，輸入只會為兩種時間戳記皆未設定的影格設定這兩個值。若輸入將影格交給 `appsrc` 時可取得管線運行時間，就使用該時間。否則，在非即時輸入（`is_live=False`）上，若影格離開輸入佇列時已可取得運行時間，就使用當時的運行時間；最早的影格可能在此之前就離開佇列，因而沒有時間戳記。第一個影格在交付時取得時間戳記的當下，仍在佇列中等待的影格不會取得晚於該影格的時間。使用非同步輸入時，交付可能晚於 `push` 呼叫，因此若需要擷取時間，請傳入 `pts_ns`。自動時間戳記會套用到送出的 `GstBuffer`。若來源已明確將某個時間戳記標示為無效，傳回的 `Sample` 仍可能在該欄位回報 `-1`。若要停用備援，請在輸入上設定 `do_timestamp=False`。
 
 對於已解析的 H.265 存取單元，請使用
 `video/x-h265,parsed=true,stream-format=byte-stream,alignment=au`。H.265 解碼器路徑需要 HEVC 主要設定檔、8 位元、4:2:0 輸入。
@@ -237,6 +243,16 @@ box_array = boxes[0].to_numpy(copy=True)
 | `logical_output_index` | 適用於具有多個輸出的模型的邏輯輸出識別碼。 |
 
 Python `Sample` 是一個可迭代的物件。非 Bundle 樣本的行為就像一個邏輯項目；Bundle 會迭代其 `fields`。
+
+在 Python 中，讀取 `sample.tensor` 或 `sample.tensors` 時會複製張量的中繼資料，並共用底層資料。直接修改 `sample.tensor.route.name` 只會變更暫時的副本。若要更新樣本，請編輯副本後再將它指派回原本的欄位。
+
+```python
+tensor = sample.tensor
+tensor.route.name = "boxes"
+sample.tensor = tensor
+```
+
+使用 `TensorSet` 時，請用 `tensors = sample.tensors` 讀取一次清單。編輯項目後，再用 `sample.tensors = tensors` 將整份清單指派回原本的欄位。
 
 ### 選擇 `TensorSet` 或 `Bundle`
 
