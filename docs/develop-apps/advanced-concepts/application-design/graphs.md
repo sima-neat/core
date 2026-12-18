@@ -798,12 +798,13 @@ capacities. `decoder_tuning` and `decoder_memory_opt` are not sent to the decode
 progressive H.264 it is applied whatever the stream says; a stream that does reorder is decoded
 without error (with enough output buffers) but its frames come out in decoding order,
 with their own timestamps.
-HEVC applies it to the output only: a picture is output no later than the end of its decoding, and the DPB size and the minimum output count stay the level's.
+HEVC applies it to the output only: a picture is output no later than the end of its decoding, and the DPB size stays the level's.
 A HEVC stream that does reorder comes out in an order that is neither display order nor guaranteed decoding order, every frame once.
 H.264 whose SPS allows interlaced coding (`frame_mbs_only_flag` 0) and JPEG run in normal mode and the decoder warns.
 Such an H.264 stream of frame pictures without frame cropping (not MBAFF, not field pictures) decodes with the normal DPB and, at a configured width times height of at most 921,600 pixels (1280x720 and 720x1280 included), with one command in flight: on one DevKit a 1280x704 stream with `no-reordering` decoded all 60 frames equal to a software decode, with the warning `dpb-mode=no-reordering was not applied; the decoder runs with the normal DPB (minimum output count 8)`; its unpaced speed was 36 percent lower than in the default mode (37 percent lower for a progressive stream), and the automatic output count was 10 against 11 in the default mode (7 for a progressive stream with `no-reordering`).
 With frame cropping the decoder crops half of the SPS vertical offsets: a 1280x720 stream coded as 1280x736 with a crop of 16 rows is reported as 1280x728, the plug-in restarts, the first GOP is lost (30 of 60 frames), and with `no-reordering` the run fails with `Automatic decoder output count changed`.
 The decoder refuses H.264 field pictures before any frame is delivered (status 525, one fatal `neatdecoder` error `Decoder refused the stream: unsupported interlaced stream`, no restart; checked on a board with a crafted clip whose slice headers declare field pictures, a header-only edit and not an encoder-made field stream), but an MBAFF stream only after the end of the stream is signalled (status 527); until then it delivers no frame and no error.
+For H.264 and H.265 with a configured width times height of at most 921,600 pixels (1280x720 and 720x1280 included), `no-reordering` also lowers the decoder's minimum output count (one lower than with two commands in flight) and, in one measurement, its memory use compared with the default mode; see [Decoder memory and channel limits](/develop-apps/development-workflow/node#decoder-memory-and-channel-limits).
 A `neatdecoder` without the `dpb-mode` property
 fails the pipeline parse.
 

@@ -220,7 +220,7 @@ as `dpb-mode`. `no-reordering` is the caller's promise that the stream needs no 
 progressive H.264 it is applied whatever the stream says; a stream that does reorder is decoded
 without error (with enough output buffers) but its frames come out in decoding order,
 with their own timestamps.
-HEVC applies it to the output only: a picture is output no later than the end of its decoding, and the DPB size and the minimum output count stay the level's.
+HEVC applies it to the output only: a picture is output no later than the end of its decoding, and the DPB size stays the level's.
 A HEVC stream that does reorder comes out in an order that is neither display order nor guaranteed decoding order, every frame once.
 H.264 whose SPS allows interlaced coding (`frame_mbs_only_flag` 0) and JPEG run in normal mode and the decoder warns.
 Such an H.264 stream of frame pictures without frame cropping (not MBAFF, not field pictures) decodes with the normal DPB and, at a configured width times height of at most 921,600 pixels (1280x720 and 720x1280 included), with one command in flight: on one DevKit a 1280x704 stream with `no-reordering` decoded all 60 frames equal to a software decode, with the warning `dpb-mode=no-reordering was not applied; the decoder runs with the normal DPB (minimum output count 8)`; its unpaced speed was 36 percent lower than in the default mode (37 percent lower for a progressive stream), and the automatic output count was 10 against 11 in the default mode (7 for a progressive stream with `no-reordering`).
@@ -229,7 +229,19 @@ The decoder refuses H.264 field pictures before any frame is delivered (status 5
 A `neatdecoder` without the `dpb-mode` property fails the pipeline parse, so set the
 option only with a matching scheduler. `decoder_tuning` `throughput-low-latency` alone now sends `dpb-mode` too, so it needs such a scheduler as well, and `decoder_dpb_mode` and `decoder_sched` (`dec-sched`) need one that has their property.
 
-As a measurement, not a guarantee: for camera-like H.264 streams that do not declare no reordering (no VUI `bitstream_restriction`), the normal DPB needs more output buffers. With one 720p stream of 150 frames, run as a gst plug-in pipeline (`neatdecoder`) on one board, one run per count, the normal DPB stalled with `num_buffers` 2, 3, 4 and 6 at level 3.1 and 2, 3, 4, 6, 8 and 10 at level 4.0, and decoded all frames from 8 and 13 (7, 11 and 12 were not tried); with `dpb_mode` `no-reordering` (or `decoder_tuning` `throughput-low-latency`, which selects it), 3 or more buffers decoded all 150 frames at both levels, and 2 stalled. For one stream with B-frames, `no-reordering` stalled with 2 to 4 buffers and decoded all frames from 6.
+As a measurement, not a guarantee: for H.264 streams that do not declare no reordering (no VUI `bitstream_restriction`), the normal DPB needs more output buffers. With one 60-frame 720p stream with four reference frames, run as a gst plug-in pipeline (`neatdecoder`) on one board, one run per count, the normal DPB stalled with `num_buffers` 2, 3, 4 and 6 at level 3.1 and 2, 3, 4, 6, 8 and 10 at level 4.0, and decoded all frames from 8 and 13 (7, 11 and 12 were not tried); with `dpb_mode` `no-reordering` (or `decoder_tuning` `throughput-low-latency`, which selects it; one command in flight), a stream with one reference frame decoded all 60 frames with 2 to 6 buffers at both levels, and a stream with four reference frames stalled with 2 and 3 buffers and decoded with 5.
+
+`no-reordering` also lowers decoder memory at small sizes, compared with the default `dpb_mode`.
+This rests on one measurement, a single 720p stream (the single-stream figures below).
+For H.264 and H.265 with a configured width times height of at most 921,600 pixels (1280x720 and 720x1280 included), the decoder keeps one command in flight instead of two, the H.264 motion-vector and picture-order buffers are sized from the DPB size derived from the stream's SPS instead of the level, and the minimum output count, read from the decoder's output request on one DevKit, is one lower than with two commands in flight: for example 5 instead of 6 for a 720p H.264 stream with one reference frame, 7 instead of 8 with four, and for HEVC 8 instead of 9 at level 3.1 and 14 instead of 15 at level 4.0.
+Measured on one DevKit with 720p H.264, `decoder_tuning` `throughput-low-latency` (which selects `no-reordering`) and the other settings of [Decoder memory and channel limits](#decoder-memory-and-channel-limits): in runs of 60 to 76 streams with 4 output buffers, the peak DMA-BUF of the whole pipeline on the board (not of the decoder alone), divided by the number of streams, was about 22.7 MiB per stream.
+With the previous decoder, a run of 60 streams with the same example and settings peaked at 1,528 MiB (the same measure), about 25.5 MiB per stream. With that decoder, the `decoder_tuning` `throughput-low-latency` preset used for these runs already selected no reordering with one command in flight up to a configured width times height of 921,600 pixels (1280x720 and 720x1280 included).
+One stream alone, with the automatic output buffer count and a `gst-launch` pipeline with zero-copy output, peaked at about 44.4 MiB with the default `dpb_mode` and about 31.0 MiB with `no-reordering` on an interim build of the new decoder (before later decoder changes, among them input buffers that start small); HEVC peaked at about 43.1 MiB and 35.9 MiB.
+The same pipeline with the previous decoder and `decoder_tuning` `throughput-low-latency` peaked at about 28.4 MiB (H.264) and 33.2 MiB (HEVC). In every one-stream arm measured on both builds, the interim build peaked 2.5 to 2.7 MiB above the previous decoder: with the default mode (before: default tuning) 44.4 against 41.9 MiB (H.264) and 43.1 against 40.4 MiB (HEVC), and with `no-reordering` (before: `throughput-low-latency`) 31.0 against 28.4 MiB and 35.9 against 33.2 MiB. One stream alone was not measured on the build of the 22.7 MiB figure.
+Larger sizes keep two commands in flight, and `normal` mode is unchanged.
+On that interim build, one 720p stream of I and P frames decoded without pacing at 378.1 fps (H.264) and 429.0 fps (H.265) with `no-reordering` (one command in flight), against 625.3 fps and 682.4 fps with the default `dpb_mode` (two commands in flight); the pipeline was a `gst-launch` pipeline with zero-copy output and `fakesink`, on one DevKit, median of three runs.
+With the previous decoder the same pipeline gave 378.5 fps (H.264) and 423.2 fps (H.265) with `decoder_tuning` `throughput-low-latency`, and 576.8 fps and 671.9 fps with its default tuning.
+At 30 fps the latency was the same with both settings on that interim build (2.9 ms for H.264, 2.7 ms for H.265). The effect on several channels at once was not measured.
 
 `sched` (`decoder_sched` on `RtspDecodedInputOptions`) opts in to a load check on the decoder's channel admission: `""` (the decoder default, which is `non-realtime`, the mode the decoder used before this option, so an application that leaves it unset behaves as before), `realtime` or `non-realtime` (`non_realtime` is accepted too), ignoring case and surrounding whitespace; any other value makes `SimaDecode` and `RtspDecodedInput` refuse at creation with `misconfig.option_out_of_range`. It is sent to `neatdecoder` as `dec-sched` and takes effect at the next decoder start. `realtime` counts only the channels of this process against the decoder's capacity and refuses a channel that does not fit (status 506). `non-realtime` has no load check, so the total load can exceed what the decoder IP sustains and the frame rates of all channels then drop. `realtime` and `non-realtime` channels cannot be mixed in one process: the channel of the other mode is refused. Processes are not coordinated. The codec limit is 96 channels per process. A `neatdecoder` without the `dec-sched` property fails the pipeline parse, so set the option only with a matching scheduler.
 
@@ -243,7 +255,37 @@ native MJPEG video decode before model preprocessing.
 For RTSP, prefer the codec-aware groups when the source shape is standard.
 H.264 remains the default. Select H.265 or HEVC explicitly.
 
-### Decode MJPEG cameras
+### Decoder memory and channel limits {#decoder-memory-and-channel-limits}
+
+The decoder takes its buffers from the `linux,cma` area, 1,788 MiB on a Modalix DevKit; the rest of the `CmaTotal` shown in `/proc/meminfo` (about 3,068 MiB) is not available to it.
+In the 4K runs below about 1,700 MiB of the area was usable.
+The share of one stream depends on resolution, codec and buffer count.
+Measured on one DevKit with `decoder_tuning` `throughput-low-latency` (which selects `no-reordering`, one command in flight), in runs of 60 to 76 streams (720p H.264) the peak DMA-BUF of the whole pipeline on the board (not of the decoder alone), divided by the number of streams, was about 22.7 MiB per stream with 4 output buffers, and in runs of 62 to 67 streams (720p HEVC) about 25.7 MiB per stream with 6 output buffers.
+One H.264 stream alone, with the automatic output buffer count, peaked at about 31.0 MiB on an interim build of the new decoder (before later decoder changes, among them input buffers that start small); it was not measured on the build of the figures above.
+The default mode was not measured at these buffer counts.
+
+H.264 and H.265 at 4K reserve 2 buffers for the next element.
+Measured with `gst-launch` pipelines on one DevKit (one decoder process per stream, 4K 30 fps clips of I and P frames) and compared with the previous decoder (the baseline), one 4K stream held 339 MiB (H.265) and 367 MiB (H.264) of DMA-BUF, the same as the baseline.
+The area fit 5 H.265 and 4 H.264 streams; the baseline fit 4 H.264 streams and, in 3 of 4 runs, 5 H.265 streams.
+Single-stream 4K speed was measured on another DevKit, with synthetic clips of I and P frames (GOP 30, 24 Mbps): 93.2 fps (H.265) and 77.2 fps (H.264), against 85.1 and 68.9 on the baseline.
+
+Each decoder buffer is an open file of the process. In the runs below the process held about 51 open files per 720p H.264 stream (4 output buffers) and about 61 per 720p HEVC stream (6 output buffers), all its files counted. Those runs raised the open-file limit to 65,536, and the largest HEVC runs held more than 4,000 open files in total. A process that runs many channels can reach its open-file limit (`ulimit -n`); raise the limit before you start many channels.
+
+Measured decoder channel limits on one Modalix DevKit (1,788 MiB decoder CMA):
+
+| Stream | Output buffers | Channels that passed | Next count tried |
+|---|---|---|---|
+| 720p H.264, 10 fps | 4 | 60 at full rate (every channel at least 9.8 fps); up to 64 with every channel at least 9.0 fps | 65: on the limit (9.01 and 9.03 fps in two runs, 8.99 in a third); 66, 68, 70, 74 and 76: below 9.0 fps, no allocation error; 78: failed (memory allocation) |
+| 720p HEVC level 3.1, 10 fps | 6 | 67 (every channel at least 9.2 fps) | 68 failed (memory allocation) |
+| 4K H.265, I and P frames | automatic | 5 | 6 failed |
+| 4K H.264, I and P frames | automatic | 4 | 5 failed |
+| 4K H.264, I frames only | automatic | 6 | 7 failed |
+
+The 720p rows used the 60-stream, 720p, 10 fps profile of the high-density multi-stream object-detection example: RTSP sources, `decoder_tuning` `throughput-low-latency`, one process, and a raised open-file limit. The 4K rows used one `gst-launch` pipeline per stream (a file source, `neatdecoder` with zero-copy output and 2 input buffers, then `fakesink`, so there was no real downstream consumer) at 3840x2160 and 30 fps, with 4K clips of I and P frames (120 frames) and an H.264 clip of I frames only (60 frames). A 720p count passed when the run had no allocation error, no other application error and no kernel error message, the decoder interrupt rate was at least 90% of the expected rate, and both the mean and the lowest channel frame rate were at least 9.0 fps (90% of 10 fps); "full rate" means every channel at least 9.8 fps. A 4K count passed when every stream decoded all the frames of its clip with no allocation error and no kernel alert. Limits depend on resolution, codec, buffer count and stream structure; test your own streams.
+
+Both 720p rows used fewer output buffers than the minimum for `dpb_mode` `no-reordering` given above (5 for a 720p H.264 stream with one reference frame, 8 for HEVC at level 3.1). The decoder warns for a count below the minimum. The channel counts are measurements, not a supported configuration.
+
+### Decode MJPEG cameras {#decode-mjpeg-cameras}
 
 USB cameras send MJPEG with 4:2:0 or 4:2:2 color sampling; most use 4:2:2. (A USB
 camera captured as YUYV needs no decoder; see
@@ -310,6 +352,10 @@ or `NV16` for 4:2:2. `I420` uses conversion and works with either.
 For 4:2:2, both `NV16` and `I420` require the sampling factors Y=2x1, Cb=1x1 and Cr=1x1.
 The native decoder does not support other 4:2:2 layouts or 4:4:4; configure the source to send
 4:2:0, or 4:2:2 with those factors.
+
+A decoded JPEG or MJPEG frame is padded: the decoder gives 256 bytes as the row pitch alignment and 64 rows as the height alignment (both informative), and on one board a 1920x1080 frame measured 2048x1088, a 4096x2160 frame 4096x2176 and an 8x32 frame 256x64, so locate the rows with the row pitch and plane offsets that come with the frame, not with its width and height.
+
+The decoder accepts an MJPEG frame with an odd width and outputs it as `NV16` or `NV12`; an odd width in `I420` output is still refused. The decoder IP specifies JPEG width and height in multiples of 8, so an odd size is outside the specification and not a hardware guarantee; the plugin accepts it only as a software-tolerant layout. The nodes after it do not all take such a frame. `Tensor::validate()` reports an odd width of `NV12`, `NV16` and `I420` as invalid. An image transform (`Preproc` color conversion, resize and normalization) needs an even width for `NV12`, `NV16` and `I420`, and an even height for `NV12` and `I420`, for a YUV source and for a YUV output. `SimaRender` takes only `NV12` and `I420`, with an even width and height. The encoder refuses odd sizes. Crop such frames to an even size or convert them before these nodes. The decoder side of an odd-sized MJPEG frame (257x131 as `NV16` and `NV12`) was run on a board; the nodes after the decoder were not run with such a frame.
 
 ### Keep RTSP input encoded
 

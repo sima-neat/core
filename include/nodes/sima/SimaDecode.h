@@ -41,8 +41,10 @@ struct SimaDecodeOptions {
   int dec_width = -1;       ///< Decoded frame width override; `-1` = upstream-defined.
   int dec_height = -1;      ///< Decoded frame height override; `-1` = upstream-defined.
   int dec_fps = -1;         ///< Decoded frame rate override; `-1` = upstream-defined.
-  int num_buffers = -1;     ///< Output pool 2..100, decoder caps at 50; <= 0 = element default.
-  int input_buffers = -1;   ///< Decoder input buffer count: 2..100; <= 0 = element default.
+  /// Output pool 2..100, decoder caps at 50; <= 0 = element default. Below the stream's minimum
+  /// the decoder warns and can stall; the minimum is lower with dpb_mode "no-reordering".
+  int num_buffers = -1;
+  int input_buffers = -1; ///< Decoder input buffer count: 2..100; <= 0 = element default.
   /// Deprecated, warns once: throughput-low-latency sets dpb_mode no-reordering (see dpb_mode) if
   /// that is empty, other values have no effect. Unknown: misconfig.option_out_of_range.
   std::string decoder_tuning;
