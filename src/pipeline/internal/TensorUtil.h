@@ -99,6 +99,15 @@ simaai::neat::Mapping map_dense_tensor_read(const simaai::neat::Tensor& tensor);
 // nullptr when the view is in bounds or the rule does not apply.
 const char* dense_storage_bounds_error(const simaai::neat::Tensor& tensor) noexcept;
 
+// Turn a dense 2-D UInt8 view of a stacked NV12 frame (H rows of Y, then H/2 rows of interleaved
+// UV, both at the view's row stride) into a composite tensor with Y and UV planes. Validates the
+// real strides and the extent; returns nullptr on success, else the reason, leaving the tensor
+// unchanged. Callers word the error and set the image semantic.
+const char* describe_stacked_nv12(simaai::neat::Tensor& tensor);
+
+// The metadata part of describe_stacked_nv12 (dtype, layout, shape, strides), without storage.
+const char* stacked_nv12_layout_error(const simaai::neat::Tensor& tensor);
+
 // Materialize public output storage once per carrier, retaining tensor views and
 // metadata but no producer buffer/pool loan. Auto may preserve actual DMA-BUFs
 // and certified framework terminal host carriers, selected per tensor span.
