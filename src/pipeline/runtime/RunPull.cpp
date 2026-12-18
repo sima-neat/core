@@ -8,6 +8,7 @@
 #include "pipeline/internal/EnvUtil.h"
 #include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/GstDiagnosticsUtil.h"
+#include "pipeline/internal/GstErrorNormalizer.h"
 #include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/RealtimeFrameCredit.h"
 #include "pipeline/internal/SampleUtil.h"
@@ -38,6 +39,7 @@ namespace simaai::neat {
 using pipeline_internal::env_bool;
 using pipeline_internal::lower_copy;
 using pipeline_internal::trim_copy;
+using pipeline_internal::error_util::throw_session_error;
 
 namespace {
 
@@ -344,21 +346,6 @@ std::string with_hint(const std::string& message, const std::string& hint) {
   return pipeline_internal::error_util::append_hint(message, hint);
 }
 
-void validate_run_image_inputs(const std::vector<cv::Mat>& inputs, const char* where) {
-  const char* tag = where ? where : "Run::run";
-  if (inputs.empty()) {
-    throw std::runtime_error(decorate_with_error_code(error_codes::kRuntimePull,
-                                                      std::string(tag) + ": empty image list"));
-  }
-  for (std::size_t i = 0; i < inputs.size(); ++i) {
-    if (inputs[i].empty()) {
-      throw std::runtime_error(pipeline_internal::error_util::decorate_error(
-          error_codes::kRuntimePull,
-          std::string(tag) + ": empty image input at index " + std::to_string(i)));
-    }
-  }
-}
-
 bool input_options_expect_tensor_media_local(const std::optional<runtime::PipelineIngress>& opt) {
   if (!opt.has_value()) {
     return false;
@@ -367,16 +354,45 @@ bool input_options_expect_tensor_media_local(const std::optional<runtime::Pipeli
   return media == "application/vnd.simaai.tensor";
 }
 
-[[noreturn]] void throw_push_returned_false(const char* where, const std::string& last_err) {
-  const char* tag = where ? where : "Run";
-  const std::string code = error_codes::kRuntimePull;
-  const std::string hint = "queue may be full, input is closed, or stream is stopping.";
-  if (!last_err.empty()) {
-    throw std::runtime_error(decorate_with_error_code(
-        code, with_hint(std::string(tag) + ": push returned false: " + last_err, hint)));
+[[noreturn]] void throw_push_returned_false(const runtime::RunCore& core) {
+  constexpr auto hint = "queue may be full, input is closed, or stream is stopping.";
+  const auto summary = [](std::string_view reason) {
+    std::string text = "Run::run: push returned false";
+    if (!reason.empty())
+      text.append(": ").append(reason);
+    return text;
+  };
+
+  const auto last_error = core.last_error();
+  if (auto detail = core.last_error_detail()) {
+    // The terminal diagnostic owns the code; remove only its own display prefix.
+    const std::string prefix = detail->code.empty() ? "" : "[" + detail->code + "] ";
+    const auto without_prefix = [&](std::string_view text) {
+      if (text.starts_with(prefix))
+        text.remove_prefix(prefix.size());
+      return text;
+    };
+    const auto reason = summary(without_prefix(detail->message));
+    const auto code = detail->code.empty() ? error_codes::kRuntimePush : detail->code;
+    if (detail->report) {
+      auto& report = *detail->report;
+      if (report.error_code.empty())
+        report.error_code = code;
+      const auto note = pipeline_internal::redact_gst_credentials(with_hint(reason, hint));
+      if (report.repro_note.empty())
+        report.repro_note = note;
+      else
+        report.repro_note = std::string(without_prefix(report.repro_note));
+      const auto message = decorate_with_error_code(report.error_code, note);
+      throw NeatError(message, std::move(report));
+    }
+    throw_session_error(code, reason, {}, hint);
   }
-  throw std::runtime_error(
-      decorate_with_error_code(code, with_hint(std::string(tag) + ": push returned false", hint)));
+
+  const auto reason = last_error.empty() && core.push_refused_after_close
+                          ? run_internal::kInputClosedMessage
+                          : std::string_view(last_error);
+  throw_session_error(error_codes::kRuntimePush, summary(reason), {}, hint);
 }
 
 [[noreturn]] void throw_pull_failure_with_context(const char* where, PullStatus status,
@@ -1428,29 +1444,28 @@ Sample Run::pull_samples_strict(int timeout_ms) {
 
 void Run::enqueue_run_images(const std::vector<cv::Mat>& inputs) {
   auto st = core_;
-  validate_run_image_inputs(inputs, "Run::run");
+  run_internal::validate_image_inputs(inputs, "Run::run");
   if (!st) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::run: stream is closed"));
+    throw_session_error(error_codes::kRuntimePush, "Run::run: stream is closed");
   }
   if (st->graph_execution_) {
     if (!push(inputs)) {
-      throw_push_returned_false("Run::run", last_error());
+      throw_push_returned_false(*st);
     }
     return;
   }
   if (!st->pipeline.supports_push) {
-    throw std::runtime_error(decorate_with_error_code(
-        error_codes::kRuntimePull, "Run::run: pipeline has no Input (push not supported)"));
+    throw_session_error(error_codes::kPipelineShape,
+                        "Run::run: pipeline has no Input (push not supported)");
   }
   if (!input_options_expect_tensor_media_local(st->pipeline.tensor_input_opt_for_cv)) {
     if (inputs.size() != 1U) {
-      throw std::runtime_error(decorate_with_error_code(
-          error_codes::kRuntimePull,
-          "Run::run: raw-image ingress supports exactly one cv::Mat per inference item"));
+      throw_session_error(
+          error_codes::kInputShape,
+          "Run::run: raw-image ingress supports exactly one cv::Mat per inference item");
     }
     if (!push_impl(inputs.front(), true)) {
-      throw_push_returned_false("Run::run", last_error());
+      throw_push_returned_false(*st);
     }
     return;
   }
@@ -1471,25 +1486,24 @@ void Run::enqueue_run_images(const std::vector<cv::Mat>& inputs) {
   if (!push_message_impl(pipeline_internal::sample_from_tensors_for_input(
                              tensors, st->pipeline.tensor_input_opt_for_cv->options),
                          true)) {
-    throw_push_returned_false("Run::run", last_error());
+    throw_push_returned_false(*st);
   }
 }
 
 void Run::enqueue_run_tensors(const TensorList& inputs) {
   if (inputs.empty()) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::run: empty tensor list"));
+    throw_session_error(error_codes::kInputShape, "Run::run: empty tensor list");
   }
   if (core_ && core_->graph_execution_) {
     if (!push(inputs)) {
-      throw_push_returned_false("Run::run", last_error());
+      throw_push_returned_false(*core_);
     }
     return;
   }
   if (core_ && core_->pipeline.input_route_processor) {
     if (!push_message_impl(
             core_->pipeline.input_route_processor->process_tensors(inputs, "Run::run"), true)) {
-      throw_push_returned_false("Run::run", last_error());
+      throw_push_returned_false(*core_);
     }
     return;
   }
@@ -1498,31 +1512,30 @@ void Run::enqueue_run_tensors(const TensorList& inputs) {
                                   inputs, core_->pipeline.tensor_input_opt_for_cv->options)
                             : sample_from_tensors(inputs);
   if (!push_message_impl(sample, true)) {
-    throw_push_returned_false("Run::run", last_error());
+    throw_push_returned_false(*core_);
   }
 }
 
 void Run::enqueue_run_samples(const Sample& inputs) {
   if (inputs.empty()) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::run: empty sample list"));
+    throw_session_error(error_codes::kInputShape, "Run::run: empty sample list");
   }
   if (core_ && core_->graph_execution_) {
     if (!push(inputs)) {
-      throw_push_returned_false("Run::run", last_error());
+      throw_push_returned_false(*core_);
     }
     return;
   }
   if (core_ && core_->pipeline.input_route_processor) {
     if (!push_message_impl(
             core_->pipeline.input_route_processor->process_samples(inputs, "Run::run"), true)) {
-      throw_push_returned_false("Run::run", last_error());
+      throw_push_returned_false(*core_);
     }
     return;
   }
   for (const auto& msg : inputs) {
     if (!push_sample_impl(msg, true)) {
-      throw_push_returned_false("Run::run", last_error());
+      throw_push_returned_false(*core_);
     }
   }
 }

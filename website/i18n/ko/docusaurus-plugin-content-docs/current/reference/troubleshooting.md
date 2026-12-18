@@ -446,7 +446,7 @@ export SIMA_GST_DOT_DIR=/tmp     # writes .dot graphs on build/failure; default:
 | `misconfig.pipeline_shape` | 파이프라인의 기하학적 구조 또는 최종 이름의 무결성에 문제가 있습니다. 예를 들어, 잘못된 싱크 개수, 순환 구조, 누락된 최종 `Output` 또는 중복된 요소 이름 등이 있습니다. |
 | `misconfig.caps` | 스트리밍 전에 캡스 오버라이드 또는 인접 노드 계약이 프레임워크 검증에 실패했습니다. |
 | `misconfig.media_caps` | 인접한 미디어 스테이지 간의 런타임 GStreamer 협상이 실패했습니다. |
-| `misconfig.input_shape` | 입력 텐서가 모델의 요구 사항(랭크, 공간 차원, 채널 수)을 위반합니다. |
+| `misconfig.input_shape` | 입력이 없거나, 입력 개수가 잘못되었거나, 입력의 형태, 레이아웃 또는 데이터 유형이 호환되지 않습니다. |
 | `misconfig.runtime_abi_mismatch` | 프레임워크/런타임 플러그인 ABI 불일치 — 일반적으로 `pyneat` 및 런타임 아티팩트가 혼합되어 발생합니다. |
 | `build.plugin_missing` | 필요한 GStreamer 요소 또는 코덱 플러그인을 사용할 수 없습니다. |
 | `build.property_invalid` | A GStreamer 요소 속성 이름 또는 값이 유효하지 않습니다. |

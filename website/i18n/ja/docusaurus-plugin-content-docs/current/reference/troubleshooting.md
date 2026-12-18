@@ -445,7 +445,7 @@ export SIMA_GST_DOT_DIR=/tmp     # writes .dot graphs on build/failure; default:
 | `misconfig.pipeline_shape` | パイプラインの形状または最終的な名前の整合性に問題があります。たとえば、シンクの数が不適切、サイクルが存在する、終端の`Output`が欠落している、または要素名が重複しているなどが考えられます。|
 | `misconfig.caps` | ストリーミング前に、大文字のオーバーライドまたは隣接するノードのコントラクトが、フレームワークの検証に失敗しました。|
 | `misconfig.media_caps` | ランタイム GStreamer において、隣接するメディアステージ間のネゴシエーションが失敗しました。|
-| `misconfig.input_shape` | 入力テンソルが、モデルの要件（ランク、空間次元、チャネル数）を満たしていません。|
+| `misconfig.input_shape` | 入力がない、入力の数が正しくない、または入力の形状、レイアウト、データ型に互換性がありません。|
 | `misconfig.runtime_abi_mismatch` | フレームワーク/ランタイムプラグインのABI（アプリケーションバイナリインターフェース）の不一致。通常は、`pyneat`とランタイムのアーティファクトが混在している場合に発生します。|
 | `build.plugin_missing` | 必要な GStreamer 要素またはコーデックプラグインが利用できません。|
 | `build.property_invalid` | A GStreamer 要素のプロパティ名または値が無効です。 |
