@@ -703,6 +703,31 @@ runner = model.build_with_route_options(route)
 </CodeTab>
 </CodeTabs>
 
+You can tune an unseeded runner without providing an input list. For the default route, use `model.build(options)` in C++ or `model.build(run_options=options)` in Python. To tune the runner for a particular route, pass both options objects:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::RunOptions options;
+options.queue_depth = 2;
+options.overflow_policy = simaai::neat::OverflowPolicy::DropIncoming;
+auto runner = model.build(route, options);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options = pyneat.RunOptions()
+options.queue_depth = 2
+options.overflow_policy = pyneat.OverflowPolicy.DropIncoming
+runner = model.build_with_route_options(route, options)
+```
+
+</CodeTab>
+</CodeTabs>
+
 Seed the build when the actual input should prove shape, format, or payload compatibility before the first production push:
 
 <CodeTabs>

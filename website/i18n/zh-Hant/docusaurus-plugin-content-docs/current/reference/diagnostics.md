@@ -34,6 +34,8 @@ sidebar_position: 9
 | `misconfig.media_format` | 某個階段接收到不支援的媒體格式 | 請設定支援的格式，或插入格式轉換 |
 | `misconfig.tensor_dtype_missing` | 張量合約缺少 dtype/格式 | 在上游合約中宣告一個受支援的張量 dtype |
 | `misconfig.option_out_of_range` | 模型、前處理或節點選項值不受支援 | 使用診斷訊息指出的支援值或範圍 |
+| `misconfig.kernel_request` | 核心請求不符合運算合約。 | 準備階段前，請修正診斷指出的張量規格或參數。 |
+| `misconfig.kernel_unsupported` | 核心實作或執行目標不支援這項請求。 | 選擇受支援的實作、目標和格式，並使用相容的執行階段與韌體版本。 |
 | `build.parse_launch` | 一個 `gst_parse_launch` 失敗不再有更具體的分類。 | 請檢查附件中的報告，以了解語法分析器的上下文。 |
 | `build.pipeline_syntax` | 自訂 GStreamer 片段語法無效 | 使用 `gst-launch-1.0` 修正並驗證片段 |
 | `build.plugin_missing` | 一個必要的 GStreamer 元件或編解碼器外掛程式未安裝。 | 安裝/更換後，請檢查。 `gst-inspect-1.0` |
@@ -43,6 +45,8 @@ sidebar_position: 9
 | `runtime.element_failed` | 某個階段在執行階段失敗，但沒有更明確的對應關係 | 請修正報告中出現問題的階段及其上游輸入 |
 | `runtime.output_timeout` | 核心未在觀察逾時期限內完成 | 保留相關緩衝區，直到執行完成或裝置復原經過驗證 |
 | `runtime.unexpected_eos` | 管線在達到預期結束之前就結束了，導致缺少必要的輸出 | 請檢查是否過早達到來源的結束，並確保提供足夠的輸入 |
+| `runtime.kernel_binding` | 核心緩衝區繫結不符合已準備的合約。 | 檢查緩衝區範圍、對齊、存取權限、是否保有擁有權，以及所選裝置能否存取。 |
+| `runtime.kernel_dependency` | 上游相依作業在核心執行前失敗。 | 請修正上游錯誤。不要使用受到相依作業失敗影響的輸出。 |
 | `io.parse` | JSON 或階段設定解析/結構驗證失敗 | 驗證設定語法和必要欄位 |
 | `io.open` | 圖形檔案儲存/載入時，開啟/讀取/寫入失敗 | 請檢查路徑是否存在、權限是否正確，以及儲存裝置的健康狀況 |
 | `io.file_not_found` | 輸入檔案不存在 | 請檢查檔案路徑，並確認檔案是否存在於 DevKit 中。 |

@@ -691,6 +691,31 @@ runner = model.build_with_route_options(route)
 </CodeTab>
 </CodeTabs>
 
+不必傳入輸入清單，也能調整未預先提供輸入的執行器。若使用預設路由，請在 C++ 呼叫 `model.build(options)`，或在 Python 呼叫 `model.build(run_options=options)`。若要調整特定路由的執行器，請同時傳入兩個選項物件：
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::RunOptions options;
+options.queue_depth = 2;
+options.overflow_policy = simaai::neat::OverflowPolicy::DropIncoming;
+auto runner = model.build(route, options);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options = pyneat.RunOptions()
+options.queue_depth = 2
+options.overflow_policy = pyneat.OverflowPolicy.DropIncoming
+runner = model.build_with_route_options(route, options)
+```
+
+</CodeTab>
+</CodeTabs>
+
 在實際輸入應該證明其形狀、格式或有效負載相容性之前，於建置時設定初始值，然後再進行第一次正式版本發布：
 
 <CodeTabs>

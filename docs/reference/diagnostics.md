@@ -35,6 +35,8 @@ Framework errors use stable code families:
 | `misconfig.media_format` | A stage received an unsupported media format | Configure a supported format or insert format conversion |
 | `misconfig.tensor_dtype_missing` | Tensor contract has no dtype/format | Declare a supported tensor dtype in the upstream contract |
 | `misconfig.option_out_of_range` | A model, preprocessing, or Node option has an unsupported value | Use a supported value or range shown by the diagnostic |
+| `misconfig.kernel_request` | The kernel request violates the operation contract. | Correct the reported tensor specification or parameter before preparing the stage. |
+| `misconfig.kernel_unsupported` | The kernel implementation or execution target does not support the request. | Choose a supported implementation, target, and format with matching runtime and firmware. |
 | `build.parse_launch` | A `gst_parse_launch` failure has no more specific classification | Inspect the attached report for the parser context |
 | `build.pipeline_syntax` | Custom GStreamer fragment syntax is invalid | Correct and validate the fragment with `gst-launch-1.0` |
 | `build.plugin_missing` | A required GStreamer element or codec plugin is not installed | Install/replace it and check with `gst-inspect-1.0` |
@@ -44,6 +46,8 @@ Framework errors use stable code families:
 | `runtime.element_failed` | A stage failed without a more specific mapping | Correct the reported stage and its upstream input |
 | `runtime.output_timeout` | A kernel did not complete within its observation timeout | Retain affected buffers until completion or verified device recovery |
 | `runtime.unexpected_eos` | The pipeline reached EOS before a required output | Check for premature source EOS and supply enough input |
+| `runtime.kernel_binding` | A kernel buffer binding violates the prepared contract. | Check its span, alignment, access rights, retained ownership, and accessibility to the selected device. |
+| `runtime.kernel_dependency` | An upstream dependency failed before the kernel could run. | Correct the upstream failure. Do not consume the affected dependent outputs. |
 | `io.parse` | JSON or stage-configuration parse/schema failure | Validate configuration syntax and required fields |
 | `io.open` | Graph save/load file open/read/write failure | Check path existence, permissions, and storage health |
 | `io.file_not_found` | Input file does not exist | Correct the path and confirm the file exists on the DevKit |

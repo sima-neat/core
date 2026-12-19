@@ -691,6 +691,31 @@ runner = model.build_with_route_options(route)
 </CodeTab>
 </CodeTabs>
 
+입력 리스트를 전달하지 않고도 시드 없는 러너를 조정할 수 있습니다. 기본 경로에는 C++의 `model.build(options)` 또는 Python의 `model.build(run_options=options)`를 사용하세요. 특정 경로의 러너를 조정하려면 두 옵션 객체를 모두 전달하세요.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::RunOptions options;
+options.queue_depth = 2;
+options.overflow_policy = simaai::neat::OverflowPolicy::DropIncoming;
+auto runner = model.build(route, options);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options = pyneat.RunOptions()
+options.queue_depth = 2
+options.overflow_policy = pyneat.OverflowPolicy.DropIncoming
+runner = model.build_with_route_options(route, options)
+```
+
+</CodeTab>
+</CodeTabs>
+
 실제 입력이 첫 번째 프로덕션 배포 전에 형태, 형식 또는 페이로드 호환성을 입증해야 할 때 빌드에 시드 값을 설정합니다.
 
 <CodeTabs>
