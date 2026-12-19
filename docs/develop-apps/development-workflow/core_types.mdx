@@ -178,21 +178,22 @@ Inspect specs before you allocate inputs or decode outputs.
 
 ```python
 for spec in model.input_specs():
-    print(spec.shape, spec.dtype, spec.layout)
+    print(spec.shape, spec.dtypes)
 
 for spec in model.output_specs():
-    print(spec.shape, spec.dtype, spec.layout)
+    print(spec.shape, spec.dtypes)
 ```
 
-A tensor contract can include:
+Each spec is a `TensorConstraint`: it describes the requirements for a tensor at that boundary.
 
-- shape and byte size;
-- `TensorDType`, such as integer, float, or BF16 payloads;
-- `TensorLayout`, such as HWC or model-specific tensor layout;
-- image pixel format through image semantic metadata;
-- quantization, tessellation, detection, text, audio, byte-stream, encoded, or preprocess semantic metadata.
+- `dtypes` lists acceptable data types. An empty list places no restriction on dtype.
+- `rank` gives the required number of axes, or `-1` for any rank. In `shape`, `-1` marks a dynamic axis.
+- `image_format` optionally constrains the pixel format for an image tensor.
+- `device` and `allowed_devices` constrain the tensor's device. `preferred_device` is a placement hint, not a requirement.
+- `required_segments` and `required_segment_names` constrain memory segments. `allow_composite` controls whether composite tensors are accepted.
 
-Do not assume every public boundary is FP32. Read the spec.
+Read `dtype`, `layout`, and `semantic` on the actual tensor, not on the spec.
+Do not assume every public boundary is FP32.
 
 ## Decode model output
 
@@ -266,10 +267,14 @@ For a `TensorSet`, read the list once with `tensors = sample.tensors`. Edit the 
 
 Use `TensorSet` when downstream code should treat the tensors as one result. Use `Bundle` when downstream code should route or inspect fields separately. If you mix those up, the bytes may still move, but the meaning gets mugged in an alley.
 
+For a named asynchronous input that accepts bundles, put the `Bundle` in a batch of one. Passing it directly in C++ exposes its fields as batch entries. An ordinary input receives those entries separately. A multi-input model can consume them together in `input_specs()` order for one inference. Set `stream_id` and `frame_id` on the inner bundle so the IDs and named fields are submitted together. If `push` returns `false`, do not wait for a result from that submission.
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
 ```cpp
+#include <stdexcept>
+
 auto image = simaai::neat::make_tensor_sample("image", image_tensor);
 auto metadata = simaai::neat::make_tensor_sample(
     "metadata",
@@ -279,7 +284,11 @@ auto bundle = simaai::neat::make_bundle_sample({image, metadata});
 bundle.stream_id = "camera-0";
 bundle.frame_id = frame_number;
 
-run.push("request", bundle);
+simaai::neat::Sample batch;
+batch.push_back(bundle);
+if (!run.push("request", batch)) {
+  throw std::runtime_error("Push to request was refused");
+}
 ```
 
 </CodeTab>
@@ -295,7 +304,8 @@ bundle.append(metadata)
 bundle.stream_id = "camera-0"
 bundle.frame_id = frame_number
 
-run.push("request", [bundle])
+if not run.push("request", [bundle]):
+    raise RuntimeError("Push to request was refused")
 ```
 
 </CodeTab>
@@ -365,7 +375,7 @@ You do not need these types for first inference, but they are useful when you ar
 
 | Type | Use it when |
 | --- | --- |
-| `TensorConstraint` / `TensorSpec` | You need to check dtype, rank, shape, device, image format, or segment constraints before sending a tensor. |
+| `TensorConstraint` / `TensorSpec` | Check which data types, ranks, shapes, devices, image formats, or memory segments a tensor must match before sending it. |
 | `DeviceType` | You need to inspect whether a tensor is associated with CPU, APU, CVU, MLA, or an unknown device. |
 | `StorageKind` | You need to understand whether storage is CPU-owned, external CPU memory, a GStreamer sample, or a device handle. |
 | `PlaneRole` | You are inspecting multi-plane media such as Y, U, V, or UV planes. |

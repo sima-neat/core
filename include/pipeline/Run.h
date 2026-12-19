@@ -18,7 +18,6 @@
  *
  * @see Graph::build for how a Run is constructed
  * @see GraphOptions for build-time options (Run takes runtime options here)
- * @see "Runs: the live pipeline (and the timing decision)" (§0.13 of the design deep dive)
  */
 #pragma once
 
@@ -648,7 +647,6 @@ private:
  *
  * @see Graph::build for how a Run is constructed
  * @see RunOptions for runtime configuration
- * @see "Runs and the parallelism story" (§0.13 of the design deep dive)
  * @ingroup pipeline
  */
 class Run {
@@ -695,10 +693,20 @@ public:
   bool try_push(const TensorList& inputs);
   /// Non-blocking named-ingress variant.
   bool try_push(std::string_view input_name, const TensorList& inputs);
-  /// Push a Sample with its metadata. A bundle is submitted in order and can be partially
-  /// accepted. Submit one sample per call when retrying individual inputs.
+  /**
+   * @brief Push a batch of samples with their metadata.
+   *
+   * A Bundle passed directly supplies its fields as batch entries. An ordinary input receives
+   * them separately; a multi-input model can consume them together, in `input_specs()` order,
+   * for one inference. To send a Bundle as one event to a compatible ingress, use
+   * `Sample batch; batch.push_back(bundle);` and push `batch`. `Sample{bundle}` copies the
+   * Bundle; it does not wrap it.
+   *
+   * A batch can be partially accepted. Submit one entry per call to retry individual inputs,
+   * and account for the input overflow policy when using `try_push()`.
+   */
   bool push(const Sample& msgs);
-  /// Push full `Sample` inputs into a named graph ingress. Use for multi-input graphs.
+  /// Push a `Sample` batch into a named graph ingress. The same batch rules apply.
   bool push(std::string_view input_name, const Sample& msgs);
   /// Non-blocking variant.
   bool try_push(const Sample& msgs);
