@@ -205,7 +205,7 @@ Start with raw tensors. Decode only when the output contract says the payload is
 | Packed boxes as tensors | `pyneat.decode_bbox(outputs, clamp_to=(width, height), top_k=..., strict=...)` | One float32 `[N, 6]` tensor per input: `x1`, `y1`, `x2`, `y2`, `score`, `class_id` |
 | One packed box tensor as typed records | `pyneat.detections.decode_bbox_tensor(tensor, width, height, expected_topk=..., strict=...)` | `BoxDecodeResult` with `boxes` records and retained raw bytes |
 | Packed pose | `pyneat.decode_pose(outputs, clamp_to=(width, height), top_k=..., strict=...)` | Boxes plus keypoints |
-| Packed segmentation | `pyneat.decode_segmentation(outputs, clamp_to=(width, height), top_k=..., strict=...)` | Boxes plus masks |
+| Packed segmentation | `pyneat.decode_segmentation(outputs, clamp_to=(width, height), top_k=..., strict=...)` | Boxes plus masks. With preprocess metadata, boxes use source pixels; YOLO masks use the model grid. See [Overlay YOLO masks](/reference/boxdecode_decode_types#overlay-yolo-masks) |
 
 ```python
 outputs = model.run([tensor], timeout_ms=2000)

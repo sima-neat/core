@@ -126,6 +126,10 @@ model = pyneat.Model(model_path, options)
 </CodeTab>
 </CodeTabs>
 
+:::tip
+`InputKind::Image`（`pyneat.InputKind.Image`）では、グラフの公開入力と出力の間に `graph.add(model)` でモデルを追加します。モデルは、そのアーカイブとオプションに応じて選ばれたルートを提供します。分類器の Preproc → MLA → DetessDequant の構成が、すべての画像モデルに当てはまるわけではありません。ステージを明示的に組み合わせる場合は、先に解決済みのルートを確認してください。画像入力でも明示的なステージは使えます。同じ `Model` の Preproc、MLA、DetessDequant ステージは、そのルートに含まれていればビルドできます。以下の **ルート計画を確認してください。** と **グラフ内のモデルを使用する** を参照してください。
+:::
+
 設定は簡潔に：必要な契約内容を変更しない限り、デフォルト値や非推奨のフィールドを設定しないでください。テンソルまたは画像のメタデータにすでにソース形式の情報が含まれている場合は、ページでその理由が説明されていない限り、同じ情報を繰り返さないようにしてください。
 
 ### 識別・解析のためのフィールドガイド
@@ -977,7 +981,7 @@ telemetry.save("telemetry.json") # .json writes JSON; other names write YAML
 | 箱を詰めてテンソルとして表現する。 | C++ `simaai::neat::decode_bbox(...)` / Python `pyneat.decode_bbox(...)` |
 | タイプされた記録として梱包された箱 | C++ `simaai::neat::decode_bbox_tensor(...)` / Python `pyneat.detections.decode_bbox_tensor(...)` |
 | ポーズを固定 | C++ `simaai::neat::decode_pose(...)` / Python `pyneat.decode_pose(...)` |
-| パッキングされたセグメンテーション | C++ `simaai::neat::decode_segmentation(...)` / Python `pyneat.decode_segmentation(...)` |
+| パッキングされたセグメンテーション | C++ `simaai::neat::decode_segmentation(...)` / Python `pyneat.decode_segmentation(...)`. 前処理メタデータがある場合、ボックスは元画像のピクセル単位、YOLO のマスクはモデルグリッド上にあります。[YOLO マスクを重ね合わせる](/reference/boxdecode_decode_types#overlay-yolo-masks)を参照してください。 |
 
 次の段階でテンソルが必要な場合は、テンソルデコードを使用します。アプリケーションコードで、`x1`、`y1`、`x2`、`y2`、`score`、および`class_id`を含むレコードが必要な場合は、型付きデコードを使用します。
 

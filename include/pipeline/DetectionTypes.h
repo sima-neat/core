@@ -111,7 +111,7 @@ static_assert(offsetof(OrientedBoxRecordV1, class_id) == 24);
 static_assert(offsetof(OrientedBoxRecordV1, reserved) == 28);
 
 /**
- * @brief Versioned, little-endian header of a masks payload whose masks are not 160×160.
+ * @brief Versioned, little-endian header for source-size masks.
  *
  * Segment Anything decoding (`BoxDecodeType::MobileSam`, `EdgeTamSeg`, `EdgeTamTrack`,
  * `EfficientSam` and an EfficientSAM3 prompt decoder with one record; an EfficientSAM3 concept
@@ -190,8 +190,14 @@ struct PoseDecodeTensors {
  * @brief Decoded instance-segmentation tensors for one BoxDecode output tensor.
  *
  * `boxes` is a dense CPU float32 tensor of shape `[N, 6]` with the same columns
- * as `decode_bbox`. `masks` is a dense CPU uint8 tensor of shape `[N, 160, 160]`, or
- * `[N, H, W]` for a `SegmentationMasksHeaderV1` payload.
+ * as `decode_bbox`. With preprocess metadata, box coordinates are in source-image pixels.
+ * `masks` is dense CPU uint8, with one mask plane per box row. YOLO uses `[N, 160, 160]`
+ * soft values (0–255) on the model canvas, including letterbox padding. To place a mask on
+ * the source image, use `semantic.preprocess` of the corresponding packed tensor passed to
+ * `decode_segmentation` when present: map cell centers to the model canvas (see the size
+ * rules of `PreprocessRuntimeMeta`), then apply that frame's model-to-original affine. Segment
+ * Anything uses `SegmentationMasksHeaderV1` and source-size `[N, H, W]` binary values (0 or
+ * 255).
  */
 struct SegmentationDecodeTensors {
   simaai::neat::Tensor boxes;
@@ -335,14 +341,13 @@ PoseDecodeTensorList decode_pose(const simaai::neat::TensorList& pose_tensors, i
 /**
  * @brief Decode one BoxDecode segmentation payload into boxes and masks tensors.
  *
- * The source wire layout is the existing BoxDecode segmentation payload:
- * `uint32 count + top_k × BBOX + top_k × 160 × 160 uint8 masks`. The returned
- * boxes tensor has shape `[N, 6]`; the returned masks tensor has shape
- * `[N, 160, 160]`.
+ * The ordinary YOLO payload is `uint32 count + top_k × BBOX + top_k × 160 × 160
+ * uint8 masks`. See `SegmentationDecodeTensors` for box and mask coordinates. The
+ * `img_w` and `img_h` bounds clamp boxes; they do not resample masks.
  *
  * A payload that starts with the `SegmentationMasksHeaderV1` magic (Segment Anything) is
- * validated against that header instead and returns masks `[N, H, W]`. Its records are
- * returned even when the box is empty, so the score and mask index stay available.
+ * validated against that header instead. Its records are returned even when the box is
+ * empty, so the score and mask index stay available.
  */
 SegmentationDecodeTensors decode_segmentation_tensor(const simaai::neat::Tensor& tensor,
                                                      int img_w = 0, int img_h = 0, int top_k = 0,

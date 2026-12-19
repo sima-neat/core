@@ -1202,9 +1202,9 @@ static simaai::neat::Mapping map_tensor_view_impl(const simaai::neat::Tensor& te
                        dbg_state.has_cpu_dirty ? 1 : 0, dbg_state.cpu_dirty ? 1 : 0,
                        static_cast<void*>(buffer));
         }
-        auto keepalive = tensor.storage->holder ? tensor.storage->holder
-                                                : std::static_pointer_cast<void>(tensor.storage);
-        auto mapping = map_selected_segment(segment_mem, mode, offset, size, std::move(keepalive));
+        // The storage, not its bare holder: an exported tensor's storage also holds its loan.
+        auto mapping = map_selected_segment(segment_mem, mode, offset, size,
+                                            std::static_pointer_cast<void>(tensor.storage));
         if (mapping.data && tensor_map_debug_enabled() && tensor.route.logical_index == 0) {
           const auto* bytes = static_cast<const uint8_t*>(mapping.data);
           std::fprintf(
@@ -1239,10 +1239,9 @@ static simaai::neat::Mapping map_tensor_view_impl(const simaai::neat::Tensor& te
       if (required_bytes > 0U && required_bytes < size) {
         size = required_bytes;
       }
-      return map_tensor_from_buffer_memory(
-          buffer, static_cast<guint>(tensor.route.memory_index), offset, size,
-          tensor.storage->holder ? tensor.storage->holder
-                                 : std::static_pointer_cast<void>(tensor.storage));
+      return map_tensor_from_buffer_memory(buffer, static_cast<guint>(tensor.route.memory_index),
+                                           offset, size,
+                                           std::static_pointer_cast<void>(tensor.storage));
     }
   }
 
@@ -1341,32 +1340,6 @@ GstBuffer* buffer_from_tensor_holder(const std::shared_ptr<void>& holder) {
   if (!buffer)
     return nullptr;
   return gst_buffer_ref(buffer);
-}
-
-bool drop_tensor_holder(const simaai::neat::Tensor& tensor) {
-  if (!tensor.storage)
-    return false;
-  if (tensor.storage->kind != simaai::neat::StorageKind::GstSample)
-    return false;
-  if (tensor.storage.use_count() > 1) {
-    if (holder_debug_enabled()) {
-      std::fprintf(stderr,
-                   "[HOLDER] skip drop shared storage use_count=%ld logical=%d physical=%d\n",
-                   static_cast<long>(tensor.storage.use_count()), tensor.route.logical_index,
-                   tensor.route.physical_index);
-    }
-    return false;
-  }
-  bool cleared = false;
-  if (tensor.storage->holder) {
-    tensor.storage->holder.reset();
-    cleared = true;
-  }
-  if (tensor.storage->map_fn) {
-    tensor.storage->map_fn = {};
-    cleared = true;
-  }
-  return cleared;
 }
 
 namespace {
@@ -2194,7 +2167,10 @@ simaai::neat::Tensor tensor_view_from_sample_segment(const simaai::neat::Tensor&
   std::shared_ptr<void> shared_holder;
   if (keep_holder && ref.storage && ref.storage->kind == simaai::neat::StorageKind::GstSample &&
       ref.storage->holder) {
-    shared_holder = ref.storage->holder;
+    // A view of an exported tensor keeps that export (and its loan), not only the bare holder.
+    shared_holder = std::get_deleter<ExportedStorage>(ref.storage)
+                        ? std::shared_ptr<void>(ref.storage, ref.storage->holder.get())
+                        : ref.storage->holder;
   }
   int selected_memory_index = fallback_memory_index;
   if (!segment_name.empty() && ref.storage && !ref.storage->sima_segments.empty()) {
