@@ -318,14 +318,16 @@ roi_tensors = pyneat.stages.preproc(
 
 Важливі поля метаданих включають:
 
-- `original_width` / `original_height`
-- `resized_width` / `resized_height`
-- `scaled_width` / `scaled_height`
-- `pad_left`, `pad_right`, `pad_top`, `pad_bottom`
+- `original_width` / `original_height`: кадр джерела
+- `resized_width` / `resized_height`: полотно моделі разом із полями
+- `scaled_width` / `scaled_height`: вміст зображення, розміщений на полотні
+- `pad_left`, `pad_right`, `pad_top`, `pad_bottom`: поля Letterbox навколо цього вмісту
 - `resize_mode`, `color_in`, `color_out`
 - `normalize`, `quantize`, `tessellate`
-- `affine_*` трансформуйте поля.
+- `affine_*`: перетворення з координат моделі в координати оригіналу; для входів Crop і ROI використовуйте його, а не розміри й поля
 - `roi_list_enabled`, `rois`, `roi_affines` та поля, що відображають кількість/місткість ROI.
+
+Тензори, обчислені з кадру, наприклад виходи моделі, можуть мати той самий `semantic.preprocess`; див. [Як накладати маски YOLO](/reference/boxdecode_decode_types#overlay-yolo-masks).
 
 ## Усунення несправностей
 

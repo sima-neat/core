@@ -126,6 +126,10 @@ model = pyneat.Model(model_path, options)
 </CodeTab>
 </CodeTabs>
 
+:::tip
+使用 `InputKind::Image`（`pyneat.InputKind.Image`）時，請在圖的公開輸入與輸出之間呼叫 `graph.add(model)`。模型會提供依封存檔與選項選出的路由。分類器的 Preproc → MLA → DetessDequant 鏈不是所有影像模型的範本。若要明確組合各階段，請先檢查解析後的路由。影像輸入並不禁止明確的階段：同一個 `Model` 的 Preproc、MLA 與 DetessDequant 階段，只要在其路由中，也能建置。請參閱下方的**檢查路由計畫**與**在圖中運用模型**。
+:::
+
 保持設定的合理性：除非它們會改變您需要的合約，否則請勿設定預設或已棄用的欄位。如果張量或影像的中繼資料已經包含來源格式，除非頁面解釋了原因，否則請避免重複設定。
 
 ### 物體檢測解碼欄位指南
@@ -960,7 +964,7 @@ telemetry.save("telemetry.json") # .json writes JSON; other names write YAML
 | 以張量形式打包的框 | C++ `simaai::neat::decode_bbox(...)` / Python `pyneat.decode_bbox(...)` |
 | 以類型化記錄形式打包的框 | C++ `simaai::neat::decode_bbox_tensor(...)` / Python `pyneat.detections.decode_bbox_tensor(...)` |
 | 以類型化記錄形式打包的姿勢 | C++ `simaai::neat::decode_pose(...)` / Python `pyneat.decode_pose(...)` |
-| 以類型化記錄形式打包的分割 | C++ `simaai::neat::decode_segmentation(...)` / Python `pyneat.decode_segmentation(...)` |
+| 以類型化記錄形式打包的分割 | C++ `simaai::neat::decode_segmentation(...)` / Python `pyneat.decode_segmentation(...)`. 有預處理中繼資料時，邊界框以來源像素為單位，YOLO 遮罩使用模型網格。請參閱[疊加 YOLO 遮罩](/reference/boxdecode_decode_types#overlay-yolo-masks)。 |
 
 當後續階段需要張量時，使用張量解碼。當應用程式程式碼需要包含 `x1`、`y1`、`x2`、`y2`、`score` 和 `class_id` 的記錄時，使用類型化解碼。
 
