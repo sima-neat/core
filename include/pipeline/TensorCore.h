@@ -19,7 +19,6 @@
  *   - `TensorRouteMeta` — routing metadata used by multi-output models.
  *   - `Device` / `DeviceType` — where the tensor lives (CPU, DSP, or MLA).
  *
- * @see "Tensors: hiding the memory mess" (§0.10 of the design deep dive)
  * @see TensorTypes.h for dtype/layout/axis-semantic enums
  * @see TensorSpec.h for `TensorConstraint` (the matching contract)
  */
@@ -255,7 +254,6 @@ struct QuantSpec {
  * Tensors flowing into the MLA are tile-blocked into VCCM-sized chunks. `slice_shape` is the
  * tile geometry (e.g., `[8, 8, 32]` for an 8×8×32 tile). The `format` token identifies the
  * specific tessellation variant.
- * @see "Tessellation/quant/cast" (§17 of the design deep dive)
  * @ingroup tensors
  */
 struct TessSpec {
@@ -686,7 +684,6 @@ struct TensorRouteMeta {
  * @see TensorBuffer for the storage abstraction
  * @see Mapping for the access window
  * @see Semantic for the discriminated payload-meaning union
- * @see "Tensors: hiding the memory mess" (§0.10 of the design deep dive)
  * @ingroup tensors
  */
 struct Tensor {

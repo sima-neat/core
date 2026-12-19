@@ -23,6 +23,8 @@ sidebar_position: 2
 
 ## 快速入門
 
+這些範例使用嚴格的零拷貝模式。相機必須將每個影格放在單一 DMA-BUF 中，且各平面須依序相連，橋接器才能不經複製直接轉送。
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
@@ -38,7 +40,6 @@ opt.framerate_num = 30;
 opt.framerate_den = 1;
 opt.format = "NV12";
 opt.buffer_name = "camera0";
-opt.allow_cpu_fallback = true;
 
 neat::Graph graph;
 graph.add(neat::nodes::CameraInput(opt));
@@ -61,7 +62,6 @@ opt.framerate_num = 30
 opt.framerate_den = 1
 opt.format = "NV12"
 opt.buffer_name = "camera0"
-opt.allow_cpu_fallback = True
 
 graph = pyneat.Graph()
 graph.add(pyneat.nodes.camera_input(opt))
@@ -114,7 +114,7 @@ node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)
 | `insert_queue` | `true` | 在設定器協商和零拷貝驗證之後，插入一個小型即時來源佇列。|
 | `leaky_queue` | `true` | 讓佇列在下游處具有「漏水」特性，這樣即時圖就會優先選擇較新的影格，而不是過時的後備資料。|
 | `queue_depth` | `2` | 當 `insert_queue` 為 true 時，佇列中最多可容納的緩衝區數量。|
-| `allow_cpu_fallback` | `false` | 如果設定為 `false`，則轉送相機的 DMA-BUF，並在任何需要複製的幀上失敗。 僅在要讓 Neat 的私有橋接將此類幀複製到 CMA DMA-BUF 時，才將其設定為 `true`。|
+| `allow_cpu_fallback` | `false` | 符合條件的相機 DMA-BUF 會直接轉送，不會複製。影格無法直接轉送時，除非在 C++ 中設定 `true` 或在 Python 中設定 `True` 以明確允許橋接器複製，否則處理會失敗。 |
 | `auto_exposure` | 未設定 | 以 `true` 或 `false` 開啟或關閉自動曝光與自動增益。未設定時維持 libcamera 的行為。|
 | `auto_white_balance` | 未設定 | 以 `true` 或 `false` 開啟或關閉自動白平衡。未設定時維持 libcamera 的行為。|
 | `exposure_time_us` | 未設定 | 以微秒為單位的曝光時間，須大於 `0`。需要 `auto_exposure = false`。|
@@ -212,12 +212,12 @@ GST_DEBUG=2 gst-launch-1.0 -e libcamerasrc camera-name="$CAMERA" ae-enable=false
 | 輸入角色 | 來源節點。圖形會從相機中提取畫面；應用程式不會將樣本推送至此節點。|
 | 輸出媒體類型為 | `video/x-raw`。|
 | 輸出格式 | 要求的 `format`，通常為 `NV12`。|
-| 記憶體合約 | 相機自身的 DMA-BUF 會在不複製的情況下轉送至下游。啟用備援機制後，非單一 DMA-BUF 的幀會被複製到 CMA DMA-BUF 中，以便後續的 CVU/MLA 階段使用。|
+| 記憶體合約 | 橋接器直接轉送符合條件的影格原有的 DMA-BUF。啟用備援後，只將無法直接轉送的影格複製到 CMA DMA-BUF，供後續的 CVU/MLA 階段使用。 |
 | 限制最大支援能力 | 根據使用者要求的選項，提供靜態提示。在執行階段進行的最大支援能力協商，仍然取決於相機堆疊。|
 
 ## 零複製與備援機制
 
-`allow_cpu_fallback = false` 是預設值，它要求嚴格的零拷貝：相機會將每個幀寫入其自身的 DMA-BUF，而每個下游階段都會讀取同一塊記憶體。Neat 從不擁有相機的記憶體，因此不需要任何 `libcamerasrc` 屬性。任何實體連續的 DMA-BUF 都是有效的 EV74 輸入；當其來自 CMA 堆積或相機的連續擷取分配器（`videobuf2_dma_contig`）時，Neat 的 EV74 准入檢查會予以接受。
+`allow_cpu_fallback = false` 是預設值。橋接器會直接轉送相機的 DMA-BUF；需要複製時則會失敗。不必設定 `libcamerasrc` 的屬性來選擇 Neat 記憶體。後續的 EV74 准入檢查仍會檢查 DMA-BUF，包括其匯出來源，例如 CMA 堆積或相機的連續擷取配置器（`videobuf2_dma_contig`）。
 
 Neat 始終將其私有相機橋接直接放置在 capsfilter 之後，並在即時佇列之前。該橋接透過 `GST_QUERY_ALLOCATION` 要求來源附加 `GstVideoMeta`，然後將各平面在單一 DMA-BUF 中緊密相連的每個幀作為單一記憶體轉送，並保留相機的緩衝區，直到每個消費端都已釋放它。在嚴格模式下，無法以此方式轉送的幀會使管線失敗；啟用備援機制時，則會改為將其複製到 CMA DMA-BUF 中。
 
@@ -225,7 +225,8 @@ Neat 始終將其私有相機橋接直接放置在 capsfilter 之後，並在即
 
 由於橋接會轉送相機自身的緩衝區，下游階段仍持有的每個幀都會佔用 libcamera 擷取環中的一個緩衝區（在 Platform 3.0 上使用 IMX477 擷取 1080p NV12 時為 8 個緩衝區）。持有這麼多幀的圖會使擷取停滯，而不是丟棄幀，因此請及時釋放已拉取的幀。
 
-明確設定 `allow_cpu_fallback = true`，以允許已存在的橋接在幀並非各平面緊密相連的單一 DMA-BUF 時進行拷貝。對於屬於此類 DMA-BUF 的幀，橋接仍會直接轉送。否則，它會將相機幀複製到私有池中的 CMA DMA-BUF，並附加下游階段所期望的元資料。該池會按需增長至最多 128 個緩衝區，而不是受到 `queue_depth` 的限制，這允許下游的「漏」佇列丟棄過時的幀，而無需橋接首先停止。
+若要支援橋接器無法直接轉送的影格，請在 C++ 中明確設定 `allow_cpu_fallback = true`，或在 Python 中設定 `allow_cpu_fallback = True`。橋接器仍會直接轉送符合條件的影格，其他影格則複製到專用集區的 CMA DMA-BUF，並附加後續階段需要的中繼資料。
+該集區不受 `queue_depth` 限制，可視需要擴增至最多 128 個緩衝區，因此下游可丟棄舊影格的佇列能先捨棄過期影格，橋接器不會先停住。
 
 回退名稱表示橋接可以接受作業系統/libcamera 緩衝區。這並不意味著您應該將調整大小、色彩轉換或正規化移動到 CPU。只要路徑支援，請將這些操作保留在模型管理的 CVU 預處理中。
 
@@ -256,6 +257,6 @@ CameraInput -> model.graph({include_input=false, include_output=true})
 | `build.property_invalid` | 建置時，已安裝的 `libcamerasrc` 沒有所要求相機控制的屬性，或無法設定其值。請取消設定該控制，或安裝相符的相機外掛程式。|
 | `misconfig.media_caps` / `not-negotiated` | 攝影機不支援您所要求的格式、解析度或幀率。|
 | `misconfig.media_caps` / `gstreamer.camera_configuration_unsupported` | 攝影機未提供所要求的解析度或像素格式，因此 `libcamerasrc` 協商失敗。請以支援的尺寸擷取；模型圖形應由模型前處理調整尺寸，其他圖形則使用 `VideoScale`，後接 `CapsRaw`。|
-| 嚴格的零拷貝錯誤 |，`allow_cpu_fallback` 為「否」，且相機傳遞的幀並非各平面緊密相連的單一 DMA-BUF。|
+| 嚴格零拷貝錯誤 | 橋接器無法在不複製的情況下轉送影格，而且 `allow_cpu_fallback` 已停用。請確認影格的各平面在單一 DMA-BUF 中依序相連。 |
 | 讀取逾時 | 攝影機未傳輸畫面，圖的後壓過大，或攝影機堆疊已停止串流。|
 | 綠色、紫色或顏色過於鮮豔的相框。| 相框格式或模型的預處理色彩轉換可能出錯，或者相框的顏色已經存在於相機的 ISP/libcamera 輸出中。首先驗證一個 `NV12` 格式的圖像，看看是否在 Neat 之外也有同樣的問題。|

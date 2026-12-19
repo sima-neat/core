@@ -176,6 +176,34 @@ For a measured window, use `Run::start_measurement()` and pass the returned `Mea
 `min_ms`/`max_ms` are marked unavailable because cumulative min/max counters cannot be subtracted
 exactly without window-local counters.
 
+Starting a new scope on the same run supersedes the earlier scope. When you stop the earlier scope,
+it returns no latency samples or optional diagnostics, but still reports counter deltas, elapsed time,
+and throughput from its own start to stop. These deltas can include operations also counted by the
+newer scope. Stopping the earlier scope does not affect the newer scope's measurements.
+
+Trace setup happens before measurement starts. If tracing is optional (`Auto`), the new scope
+releases this run's previous collector first. If another run owns the collector, measurement
+continues without tracing. If a required `Lttng` trace cannot start, the previous scope stays active.
+
+With `MeasureOptions.include_edge_latency`, queue residence runs from insertion to committed dequeue
+on one physical queue. Both must occur in the same window. Restoring an item while waiting for a
+zero-copy loan keeps its original insertion time. A successful retry counts once, including the wait.
+Evicted items contribute no sample. These samples count handoffs, not unique frames.
+Percentiles are exact for up to 4,096 samples per queue. Above that,
+the report warns that percentiles are unavailable and sets `reliable=false` for the row. The count,
+total, average, minimum, and maximum still cover the full window and remain exact. Pad transport
+rows have only a count, total, and average. Boundary flow rows have only a count.
+
+For graph-backed runs, `input.push_count` counts accepted messages. `input.avg_push_us` covers
+admission, including waits for capacity, not graph execution or the underlying stream's push cost.
+`outputs_ready` counts publications to terminal queues, while `outputs_pulled` counts successful
+pulls. `outputs_dropped` includes items evicted on terminal queue overflow and incoming items
+dropped when all slots are reserved. Replacements count as publications; refused items do not.
+
+Graph gaps are between successive successful pulls across all outputs and streams. Two pulls for
+the same input also contribute a gap. Correlation misses do not interrupt gap timing. Linear runs
+measure gaps between output arrivals instead.
+
 Power note: the current DVT board can validate option plumbing and JSON shape, but its wattage
 readings are not treated as numerically reliable. SOM hardware is the intended platform for
 power-number validation.

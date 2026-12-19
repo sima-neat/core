@@ -4641,7 +4641,7 @@ struct Model::Impl {
              preprocess_plan.modelpack_input_depth, preprocess_plan.modelpack_max_width,
              preprocess_plan.modelpack_max_height, preprocess_plan.modelpack_max_depth,
              preprocess_plan.normalize, preprocess_plan.mean, preprocess_plan.stddev,
-             /*preproc_next_cpu=*/{}, preprocess_plan.pipeline_type, options.upstream_name,
+             preprocess_plan.pipeline_type, options.upstream_name,
              /*num_buffers_cvu=*/4,
              /*num_buffers_mla=*/4,
              /*queue_max_buffers=*/0,
@@ -5562,7 +5562,6 @@ PreprocOptions make_model_managed_preproc_options_base(const Model& model, bool 
   opt.model_lineage =
       make_stage_lineage_binding(model, internal::ModelLineageStageRole::Preprocess);
 #endif
-  opt.next_cpu = pack.preproc_next_cpu();
   return opt;
 }
 
