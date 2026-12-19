@@ -129,7 +129,6 @@ This is the full environment-variable inventory detected from source, tests, tut
 - `SIMA_INPUTSTREAM_WEAKREF_DEBUG`
 - `SIMA_KEEP_DETESS_CONFIG`
 - `SIMA_MANIFEST_DEBUG`
-- `SIMA_MLA_NEXT_CPU`
 - `SIMA_MLA_NUM_BUFFERS_DEBUG`
 - `SIMA_MPK_CLEANUP_EXTRACTED`
 - `SIMA_MPK_EXTRACT_GC_STALE_PROC`
@@ -345,7 +344,6 @@ This is the full environment-variable inventory detected from source, tests, tut
 - `SIMA_INPUTSTREAM_WARN`
 - `SIMA_KEEP_DETESS_CONFIG`
 - `SIMA_MODEL_TAR`
-- `SIMA_MLA_NEXT_CPU`
 - `SIMA_NEAT_CAPS_TRACE`
 - `SIMA_PIPELINE_DRAIN_BEFORE_TEARDOWN_MS`
 - `SIMA_PIPELINE_DRAIN_MIN_OUTPUTS`

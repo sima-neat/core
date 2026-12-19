@@ -14,7 +14,6 @@
  *
  * @see Run for the runtime handle a built Graph produces
  * @see RtspServerHandle for server-mode Graphs
- * @see "Graphs: the assembly contract" (§0.12 of the design deep dive)
  */
 #pragma once
 
@@ -384,12 +383,12 @@ public:
   /// Returns a hierarchical, human-readable view of the Nodes added so far.
   std::string describe(const GraphPrinter::Options& opt = {}) const;
   /**
-   * @brief Returns the GStreamer launch string the Graph would emit at `build()`.
+   * @brief Describe how the Graph is lowered to its backend.
    *
-   * Paste into `gst-launch-1.0` to reproduce the pipeline outside the framework — invaluable for
-   * debugging caps issues or isolating "is this NEAT's bug or GStreamer's?"
+   * For a supported linear graph, returns GStreamer launch text. For a connected graph,
+   * returns a summary of its execution plan, not a `gst-launch-1.0` command.
    *
-   * @param insert_boundaries If true, inserts diagnostic identity probes between Nodes.
+   * @param insert_boundaries Include diagnostic identity elements in the linear launch text.
    */
   std::string describe_backend(bool insert_boundaries = false) const;
 

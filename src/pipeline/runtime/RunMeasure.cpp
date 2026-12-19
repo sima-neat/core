@@ -4,6 +4,7 @@
 #include "LttngMetricsCollector.h"
 #include "PathTimingBuilder.h"
 #include "RunInternal.h"
+#include "SortedPercentile.h"
 #include "TraceAttribution.h"
 #include "gst/TraceIdentity.h"
 #include "pipeline/GraphMetrics.h"
@@ -46,31 +47,20 @@ zip_plugin_percentiles(const std::vector<MeasurePluginLatency>& metrics,
   return rows;
 }
 
-RunStats delta_counters(const RunStats& before, const RunStats& after) {
-  RunStats out;
-  out.inputs_enqueued = after.inputs_enqueued >= before.inputs_enqueued
-                            ? after.inputs_enqueued - before.inputs_enqueued
-                            : 0;
-  out.inputs_dropped = after.inputs_dropped >= before.inputs_dropped
-                           ? after.inputs_dropped - before.inputs_dropped
-                           : 0;
-  out.inputs_pushed =
-      after.inputs_pushed >= before.inputs_pushed ? after.inputs_pushed - before.inputs_pushed : 0;
-  out.outputs_ready =
-      after.outputs_ready >= before.outputs_ready ? after.outputs_ready - before.outputs_ready : 0;
-  out.outputs_pulled = after.outputs_pulled >= before.outputs_pulled
-                           ? after.outputs_pulled - before.outputs_pulled
-                           : 0;
-  out.outputs_dropped = after.outputs_dropped >= before.outputs_dropped
-                            ? after.outputs_dropped - before.outputs_dropped
-                            : 0;
-  return out;
+std::uint64_t delta(std::uint64_t before, std::uint64_t after) {
+  return after >= before ? after - before : 0;
+}
+
+MeasureCounters delta_counters(const RunStats& before, const RunStats& after) {
+  return {.inputs_enqueued = delta(before.inputs_enqueued, after.inputs_enqueued),
+          .inputs_pushed = delta(before.inputs_pushed, after.inputs_pushed),
+          .outputs_ready = delta(before.outputs_ready, after.outputs_ready),
+          .outputs_pulled = delta(before.outputs_pulled, after.outputs_pulled),
+          .inputs_dropped = delta(before.inputs_dropped, after.inputs_dropped),
+          .outputs_dropped = delta(before.outputs_dropped, after.outputs_dropped)};
 }
 
 MeasureInputStats delta_input_stats(const InputStreamStats& before, const InputStreamStats& after) {
-  const auto delta = [](std::uint64_t b, std::uint64_t a) -> std::uint64_t {
-    return a >= b ? a - b : 0;
-  };
   const auto delta_avg = [](double before_avg, std::uint64_t before_count, double after_avg,
                             std::uint64_t after_count, std::uint64_t delta_count) -> double {
     if (delta_count == 0) {
@@ -119,20 +109,10 @@ MeasureLatencyStats summarize_samples(std::vector<double> samples) {
   out.avg_ms = sum / static_cast<double>(samples.size());
   std::sort(samples.begin(), samples.end());
 
-  auto percentile = [&](double p) {
-    if (samples.empty())
-      return 0.0;
-    const double index = p * static_cast<double>(samples.size() - 1U);
-    const auto lo = static_cast<std::size_t>(index);
-    const auto hi = std::min(lo + 1U, samples.size() - 1U);
-    const double frac = index - static_cast<double>(lo);
-    return samples[lo] + ((samples[hi] - samples[lo]) * frac);
-  };
-
-  out.p50_ms = percentile(0.50);
-  out.p90_ms = percentile(0.90);
-  out.p95_ms = percentile(0.95);
-  out.p99_ms = percentile(0.99);
+  out.p50_ms = pipeline_internal::sorted_percentile(samples, 0.50);
+  out.p90_ms = pipeline_internal::sorted_percentile(samples, 0.90);
+  out.p95_ms = pipeline_internal::sorted_percentile(samples, 0.95);
+  out.p99_ms = pipeline_internal::sorted_percentile(samples, 0.99);
   out.max_ms = samples.back();
   return out;
 }
@@ -146,7 +126,9 @@ void validate_options(const MeasureOptions& opt) {
     throw std::runtime_error("MeasureOptions::timeout_ms must be > 0");
 }
 
-MetricsTraceSource apply_metrics_trace_env(MetricsTraceSource source) {
+MetricsTraceSource resolve_trace_source(bool enabled, MetricsTraceSource source) {
+  if (!enabled)
+    return MetricsTraceSource::Off;
   // Explicit API options must win.  The env knob is retained only as a legacy default override for
   // callers that intentionally leave the source at Auto.
   if (source != MetricsTraceSource::Auto) {
@@ -166,10 +148,6 @@ MetricsTraceSource apply_metrics_trace_env(MetricsTraceSource source) {
     return MetricsTraceSource::Lttng;
   }
   return MetricsTraceSource::Auto;
-}
-
-bool trace_source_requests_lttng(MetricsTraceSource source) {
-  return source == MetricsTraceSource::Auto || source == MetricsTraceSource::Lttng;
 }
 
 pipeline_internal::InternalMetricsTraceOptions make_lttng_options(const MeasureOptions& opt,
@@ -348,6 +326,53 @@ std::vector<GraphNodeMetrics> delta_node_metrics(const GraphMetricsReport& befor
 
 } // namespace
 
+struct runtime::MeasurementObservers {
+  explicit MeasurementObservers(std::uint64_t epoch) : epoch(epoch) {}
+
+  void disarm_window(RunCore& core) {
+    if (core.graph_execution_)
+      core.graph_execution_->message_trace_epoch.store(0, std::memory_order_release);
+    if (queue_timing)
+      queue_timing->active.store(false, std::memory_order_release);
+  }
+
+  void disarm_trace(const std::shared_ptr<RunCore>& core) noexcept {
+    if (!std::exchange(trace_identity_applied, false))
+      return;
+    try {
+      pipeline_internal::apply_lttng_trace_identity(core, {}, 0, 0, false);
+    } catch (...) {
+    }
+  }
+
+  void retire(const std::shared_ptr<RunCore>& core) {
+    disarm_trace(core);
+    if (linear_input_measurement) {
+      linear_input_measurement->discard(epoch);
+      linear_input_measurement.reset();
+    }
+    if (queue_timing) {
+      pipeline_internal::discard_graph_queue_timing(*core, *queue_timing);
+      queue_timing.reset();
+    }
+    lttng_metrics.reset();
+    if (power_monitor) {
+      power_monitor->stop();
+      power_monitor.reset();
+    }
+  }
+
+  const std::uint64_t epoch;
+  std::shared_ptr<graph::runtime::QueueTimingEpoch> queue_timing;
+  std::shared_ptr<pipeline_internal::InputPublicationMeasurement> linear_input_measurement;
+  std::unique_ptr<pipeline_internal::LttngMetricsCollector> lttng_metrics;
+  bool trace_identity_applied = false;
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+  std::unique_ptr<PowerMonitor> power_monitor; // Deprecated MeasureOptions::include_power.
+#pragma GCC diagnostic pop
+};
+
 struct MeasureScope::Impl {
   std::shared_ptr<runtime::RunCore> core;
   MeasureOptions options;
@@ -355,29 +380,37 @@ struct MeasureScope::Impl {
   InputStreamStats before_input{};
   RunDiagSnapshot before_diag{};
   GraphMetricsReport before_graph_metrics{};
-  std::vector<pipeline_internal::GraphQueueLatencySnapshot> before_graph_queue_metrics;
+  std::shared_ptr<runtime::MeasurementObservers> observers;
   std::uint64_t before_graph_sample_timing_unkeyed = 0;
   std::uint64_t before_graph_sample_timing_misses = 0;
   Clock::time_point start{};
-  std::unique_ptr<pipeline_internal::LttngMetricsCollector> lttng_metrics;
-  pipeline_internal::TraceIdentityContext trace_context{};
-  bool lttng_trace_identity_applied = false;
   std::uint64_t measurement_epoch = 0;
-  std::shared_ptr<pipeline_internal::InputPublicationMeasurement> linear_input_measurement;
+  bool window_started = false;
   ~Impl() {
-    if (linear_input_measurement)
-      linear_input_measurement->discard(measurement_epoch);
+    if (!core || stopped)
+      return;
+    std::lock_guard control(core->measurement_control_mu);
+    if (window_started) {
+      std::lock_guard<std::mutex> lock(core->latency_mu);
+      if (core->measurement_epoch == measurement_epoch) {
+        if (observers)
+          observers->disarm_window(*core);
+        core->measurement_observers.reset();
+        core->measurement_active = false;
+        core->measurement_output_timing_init = false;
+        core->measurement_latencies_ms.clear();
+        core->measurement_frame_gaps_ms.clear();
+        core->measurement_graph_entries.reset();
+      }
+    }
+    if (observers) {
+      observers->retire(core);
+    }
   }
   std::vector<std::string> trace_plugin_instances;
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-  std::unique_ptr<PowerMonitor> power_monitor; // Deprecated MeasureOptions::include_power.
-#pragma GCC diagnostic pop
   std::vector<std::string> warnings;
-  std::string plugin_latency_status = "off";
-  std::string plugin_latency_source = "none";
-  std::string message_latency_status = "off";
-  std::string message_latency_source = "none";
+  bool trace_plugins = false;
+  bool trace_messages = false;
   bool stopped = false;
   MeasureReport cached{};
   std::vector<MeasurePluginLatencyPercentiles> cached_plugin_percentiles;
@@ -385,68 +418,14 @@ struct MeasureScope::Impl {
 };
 
 void MeasureScope::disable_lttng_trace_identity_noexcept(Impl* impl) {
-  if (!impl || !impl->lttng_trace_identity_applied || !impl->core) {
-    return;
-  }
-  try {
-    const GraphMetricsReport graph_metrics = build_graph_metrics_report_run_lifetime(
-        impl->core, GraphMetricsOptions{.include_power = false});
-    pipeline_internal::apply_lttng_trace_identity(impl->core, graph_metrics.node_metrics,
-                                                  impl->trace_context.run_id_hash,
-                                                  impl->trace_context.graph_id_hash, false);
-  } catch (...) {
-  }
-  impl->lttng_trace_identity_applied = false;
+  if (impl && impl->observers)
+    impl->observers->disarm_trace(impl->core);
 }
 
 MeasureScope::MeasureScope(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 MeasureScope::MeasureScope(MeasureScope&&) noexcept = default;
-MeasureScope& MeasureScope::operator=(MeasureScope&& other) noexcept {
-  if (this != &other) {
-    if (impl_ && !impl_->stopped) {
-      MeasureScope::disable_lttng_trace_identity_noexcept(impl_.get());
-    }
-    if (impl_ && !impl_->stopped && impl_->core) {
-      auto st = impl_->core;
-      std::lock_guard<std::mutex> lock(st->latency_mu);
-      st->measurement_active = false;
-      st->measurement_output_timing_init = false;
-      st->measurement_latencies_ms.clear();
-      st->measurement_frame_gaps_ms.clear();
-      st->measurement_graph_entries.clear();
-      st->measurement_graph_pulls.clear();
-    }
-    if (impl_ && impl_->core) {
-      pipeline_internal::set_graph_queue_timing_enabled(impl_->core, false);
-    }
-    if (impl_ && impl_->power_monitor) {
-      impl_->power_monitor->stop();
-    }
-    impl_ = std::move(other.impl_);
-  }
-  return *this;
-}
-MeasureScope::~MeasureScope() {
-  if (impl_ && !impl_->stopped) {
-    MeasureScope::disable_lttng_trace_identity_noexcept(impl_.get());
-  }
-  if (impl_ && !impl_->stopped && impl_->core) {
-    auto st = impl_->core;
-    std::lock_guard<std::mutex> lock(st->latency_mu);
-    st->measurement_active = false;
-    st->measurement_output_timing_init = false;
-    st->measurement_latencies_ms.clear();
-    st->measurement_frame_gaps_ms.clear();
-    st->measurement_graph_entries.clear();
-    st->measurement_graph_pulls.clear();
-  }
-  if (impl_ && !impl_->stopped && impl_->core) {
-    pipeline_internal::set_graph_queue_timing_enabled(impl_->core, false);
-  }
-  if (impl_ && impl_->power_monitor) {
-    impl_->power_monitor->stop();
-  }
-}
+MeasureScope& MeasureScope::operator=(MeasureScope&&) noexcept = default;
+MeasureScope::~MeasureScope() = default;
 
 bool MeasureScope::stopped() const {
   return !impl_ || impl_->stopped;
@@ -455,110 +434,147 @@ bool MeasureScope::stopped() const {
 MeasureReport MeasureScope::stop() {
   if (!impl_)
     throw std::runtime_error("MeasureScope::stop: invalid moved-from scope");
+  const auto& core = impl_->core;
+  std::lock_guard control(core->measurement_control_mu);
   if (impl_->stopped)
     return impl_->cached;
 
-  const auto end = Clock::now();
+  Clock::time_point end;
+  auto* observers = impl_->observers.get();
+  const bool graph = core->graph_execution_ != nullptr;
+  bool owns_window = false;
+  RunStats after;
+  InputStreamStats after_input;
+  std::uint64_t graph_admission_ns = 0;
+  std::uint64_t graph_timing_unkeyed = 0;
+  std::uint64_t graph_timing_misses = 0;
   pipeline_internal::InputPublicationSnapshot linear_input_snapshot;
-  if (impl_->core) {
-    std::lock_guard<std::mutex> lock(impl_->core->latency_mu);
-    impl_->core->measurement_active = false;
-    if (impl_->linear_input_measurement)
-      linear_input_snapshot = impl_->linear_input_measurement->stop(impl_->measurement_epoch);
-  }
-  // Disarm new admissions first. Existing invocations retain their own immutable
-  // snapshot; metric stop neither drains nor cancels native work.
-  if (impl_->lttng_trace_identity_applied) {
-    pipeline_internal::apply_lttng_trace_identity(
-        impl_->core, impl_->before_graph_metrics.node_metrics, impl_->trace_context.run_id_hash,
-        impl_->trace_context.graph_id_hash, false);
-    impl_->lttng_trace_identity_applied = false;
-  }
-
-  const RunStats after = impl_->core ? impl_->core->stats() : RunStats{};
-  const RunStats measured = delta_counters(impl_->before, after);
-  const InputStreamStats after_input =
-      impl_->core ? impl_->core->input_stats() : InputStreamStats{};
-
-  MeasureReport report;
-  std::vector<MeasurePluginLatencyPercentiles> plugin_percentiles;
-  std::vector<MeasurePluginLatencyPercentiles> plugin_percentiles_unattributed;
-  report.options = impl_->options;
-  if (report.options.logical_batch_size <= 0)
-    report.options.logical_batch_size = 1;
-  report.counters.inputs_enqueued = measured.inputs_enqueued;
-  report.counters.inputs_pushed = measured.inputs_pushed;
-  report.counters.outputs_ready = measured.outputs_ready;
-  report.counters.outputs_pulled = measured.outputs_pulled;
-  report.counters.inputs_dropped = measured.inputs_dropped;
-  report.counters.outputs_dropped = measured.outputs_dropped;
-  report.input = delta_input_stats(impl_->before_input, after_input);
-  report.outputs = static_cast<std::size_t>(measured.outputs_pulled);
-  report.elapsed_s = std::chrono::duration<double>(end - impl_->start).count();
-  report.throughput_batches_per_s =
-      report.elapsed_s > 0.0 ? static_cast<double>(report.outputs) / report.elapsed_s : 0.0;
-  report.throughput_inferences_per_s =
-      report.throughput_batches_per_s * static_cast<double>(report.options.logical_batch_size);
-  report.plugin_latency_status = impl_->plugin_latency_status;
-  report.plugin_latency_source = impl_->plugin_latency_source;
-  report.message_latency_status = impl_->message_latency_status;
-  report.message_latency_source = impl_->message_latency_source;
-  report.warnings = impl_->warnings;
   std::vector<double> latency_samples;
   std::vector<double> frame_gap_samples;
-  std::vector<runtime::GraphSampleTimingEvent> graph_entry_events;
-  std::vector<runtime::GraphSampleTimingEvent> graph_pull_events;
-  if (impl_->core) {
-    auto st = impl_->core;
-    std::lock_guard<std::mutex> lock(st->latency_mu);
-    st->measurement_active = false;
-    latency_samples = st->measurement_latencies_ms;
-    frame_gap_samples = st->measurement_frame_gaps_ms;
-    graph_entry_events = st->measurement_graph_entries;
-    graph_pull_events = st->measurement_graph_pulls;
-    st->measurement_latencies_ms.clear();
-    st->measurement_frame_gaps_ms.clear();
-    st->measurement_graph_entries.clear();
-    st->measurement_graph_pulls.clear();
-    st->measurement_output_timing_init = false;
-    const std::uint64_t unkeyed = st->graph_sample_timing_unkeyed.load(std::memory_order_relaxed);
-    const std::uint64_t misses = st->graph_sample_timing_misses.load(std::memory_order_relaxed);
-    report.graph_sample_timing_unkeyed = unkeyed >= impl_->before_graph_sample_timing_unkeyed
-                                             ? unkeyed - impl_->before_graph_sample_timing_unkeyed
-                                             : unkeyed;
-    report.graph_sample_timing_misses = misses >= impl_->before_graph_sample_timing_misses
-                                            ? misses - impl_->before_graph_sample_timing_misses
-                                            : misses;
+  std::vector<runtime::GraphSampleIdentityKey> graph_entries;
+  {
+    std::lock_guard<std::mutex> lock(core->latency_mu);
+    end = Clock::now();
+    after = core->counter_stats();
+    owns_window = core->measurement_epoch == impl_->measurement_epoch;
+    if (owns_window) {
+      if (observers)
+        observers->disarm_window(*core);
+      // Freeze linear admissions at the boundary; trace teardown below can still publish.
+      if (observers && observers->linear_input_measurement) {
+        linear_input_snapshot = observers->linear_input_measurement->stop(impl_->measurement_epoch);
+        observers->linear_input_measurement.reset();
+      }
+      core->measurement_active = false;
+      core->measurement_output_timing_init = false;
+      latency_samples.swap(core->measurement_latencies_ms);
+      frame_gap_samples.swap(core->measurement_frame_gaps_ms);
+      if (graph) {
+        graph_admission_ns = core->measurement_graph_admission_ns;
+        if (core->measurement_graph_entries) {
+          graph_entries.swap(*core->measurement_graph_entries);
+          core->measurement_graph_entries.reset();
+        }
+        graph_timing_unkeyed =
+            delta(impl_->before_graph_sample_timing_unkeyed,
+                  core->graph_sample_timing_unkeyed.load(std::memory_order_relaxed));
+        graph_timing_misses =
+            delta(impl_->before_graph_sample_timing_misses,
+                  core->graph_sample_timing_misses.load(std::memory_order_relaxed));
+      } else {
+        after_input = core->input_stats();
+      }
+    }
   }
+  if (owns_window)
+    disable_lttng_trace_identity_noexcept(impl_.get());
+
+  MeasureReport report;
+  report.options = impl_->options;
+  report.options.logical_batch_size = std::max(1, report.options.logical_batch_size);
+  report.counters = delta_counters(impl_->before, after);
+  report.outputs = static_cast<std::size_t>(report.counters.outputs_pulled);
+  report.elapsed_s = std::chrono::duration<double>(end - impl_->start).count();
+  if (report.elapsed_s > 0.0) {
+    report.throughput_batches_per_s = static_cast<double>(report.outputs) / report.elapsed_s;
+    report.throughput_inferences_per_s =
+        report.throughput_batches_per_s * report.options.logical_batch_size;
+  }
+  if (!owns_window) {
+    report.plugin_latency_status = report.message_latency_status = "off";
+    report.plugin_latency_source = report.message_latency_source = "none";
+    report.warnings.emplace_back("Measurement window was superseded by another measurement.");
+    impl_->cached = std::move(report);
+    impl_->stopped = true;
+    return impl_->cached;
+  }
+
+  const auto after_diag =
+      impl_->options.include_edge_latency ? core->diag_snapshot() : RunDiagSnapshot{};
+  const auto after_graph_metrics =
+      build_graph_metrics_report_run_lifetime(core, GraphMetricsOptions{.include_power = false});
+  report.warnings = std::move(impl_->warnings);
+  report.graph_sample_timing_unkeyed = graph_timing_unkeyed;
+  report.graph_sample_timing_misses = graph_timing_misses;
+  if (impl_->options.include_power) {
+    if (observers && observers->power_monitor) {
+      observers->power_monitor->stop();
+      report.power = observers->power_monitor->summary();
+      observers->power_monitor.reset();
+    } else if (core->power_monitor) {
+      report.power = core->power_monitor->summary();
+    }
+  }
+  std::string trace_stop_error;
+  const bool trace_stopped = !observers || !observers->lttng_metrics ||
+                             observers->lttng_metrics->stop_and_destroy(&trace_stop_error);
+  std::vector<MeasureEdgeLatency> queue_edges;
+  if (observers && observers->queue_timing) {
+    if (impl_->options.include_edge_latency) {
+      queue_edges = pipeline_internal::finish_graph_queue_timing(*core, *observers->queue_timing,
+                                                                 report.warnings);
+    } else {
+      pipeline_internal::discard_graph_queue_timing(*core, *observers->queue_timing);
+    }
+    observers->queue_timing.reset();
+  }
+
+  std::vector<MeasurePluginLatencyPercentiles> plugin_percentiles;
+  std::vector<MeasurePluginLatencyPercentiles> plugin_percentiles_unattributed;
+  if (!graph) {
+    report.input = delta_input_stats(impl_->before_input, after_input);
+  } else {
+    report.input.push_count = report.counters.inputs_pushed;
+    if (report.input.push_count != 0U) {
+      report.input.avg_push_us = static_cast<double>(graph_admission_ns) /
+                                 (1000.0 * static_cast<double>(report.input.push_count));
+    }
+  }
+  const bool collected = observers && observers->lttng_metrics;
+  const auto trace_status = [collected](bool requested) {
+    return requested ? (collected ? "collected" : "unavailable") : "off";
+  };
+  report.plugin_latency_status = trace_status(impl_->trace_plugins);
+  report.plugin_latency_source = collected && impl_->trace_plugins ? "lttng" : "none";
+  report.message_latency_status = trace_status(impl_->trace_messages);
+  report.message_latency_source = collected && impl_->trace_messages ? "lttng" : "none";
   report.end_to_end = summarize_samples(std::move(latency_samples));
   report.frame_gap = summarize_samples(std::move(frame_gap_samples));
   report.latency_samples_collected = report.end_to_end.count > 0 || report.frame_gap.count > 0;
-  const GraphMetricsReport after_graph_metrics = build_graph_metrics_report_run_lifetime(
-      impl_->core, GraphMetricsOptions{.include_power = false});
   report.node_metrics = delta_node_metrics(impl_->before_graph_metrics, after_graph_metrics);
-  const RunDiagSnapshot after_diag = impl_->core ? impl_->core->diag_snapshot() : RunDiagSnapshot{};
-  if (impl_->options.include_power) {
-    if (impl_->power_monitor) {
-      impl_->power_monitor->stop();
-      report.power = impl_->power_monitor->summary();
-      impl_->power_monitor.reset();
-    } else {
-      report.power = (impl_->core && impl_->core->power_monitor)
-                         ? impl_->core->power_monitor->summary()
-                         : PowerSummary{};
-    }
-  }
 
-  if (impl_->lttng_metrics) {
-    std::string err;
-    if (!impl_->lttng_metrics->stop_and_destroy(&err)) {
-      report.warnings.push_back("LTTng metrics stop/destroy failed: " + err);
-      if (impl_->options.include_plugin_latency) {
+  if (collected) {
+    auto& collector = observers->lttng_metrics;
+    const auto trace_failed = [&] {
+      if (impl_->trace_plugins)
         report.plugin_latency_status = "failed";
-      }
-      if (impl_->options.include_message_latency) {
+      if (impl_->trace_messages)
         report.message_latency_status = "failed";
-      }
+    };
+    std::string err;
+    if (!trace_stopped) {
+      report.warnings.push_back("LTTng metrics stop/destroy failed: " + trace_stop_error);
+      trace_failed();
     } else {
       pipeline_internal::PluginTraceSelection selection;
       selection.require_session_identity = true;
@@ -569,9 +585,9 @@ MeasureReport MeasureScope::stop() {
       // Entries, not pulls alone, define this measurement: a warmup frame can
       // finish during the window. Retain unpulled entries so early-stop spans
       // remain incomplete evidence rather than silently disappearing.
-      for (const auto& entry : graph_entry_events) {
+      for (const auto& entry : graph_entries) {
         pipeline_internal::PluginSampleKeyKind kind;
-        switch (entry.key_kind) {
+        switch (entry.kind) {
         case runtime::GraphSampleTimingKeyKind::OrigInputSeq:
           kind = pipeline_internal::PluginSampleKeyKind::OrigInputSeq;
           break;
@@ -583,7 +599,7 @@ MeasureReport MeasureScope::stop() {
           break;
         }
         pipeline_internal::add_measured_plugin_sample(&selection,
-                                                      {entry.stream_id, kind, entry.key_value});
+                                                      {entry.stream_id, kind, entry.value});
       }
       // The optimized linear path has no graph router events. Its measured
       // identities come from final appsrc metadata, before ownership handoff,
@@ -602,22 +618,20 @@ MeasureReport MeasureScope::stop() {
         if (value >= 0)
           pipeline_internal::add_measured_plugin_sample(&selection, {entry.stream_id, kind, value});
       }
-      pipeline_internal::LttngParseResult parsed = impl_->lttng_metrics->parse(selection, &err);
+      pipeline_internal::LttngParseResult parsed = collector->parse(selection, &err);
       if (!parsed.parsed) {
         report.warnings.push_back("LTTng metrics parse failed: " + err);
-        impl_->lttng_metrics->retain_trace_for_debug();
-        report.metrics_trace_dir = impl_->lttng_metrics->trace_dir();
-        if (impl_->options.include_plugin_latency) {
-          report.plugin_latency_status = "failed";
-        }
-        if (impl_->options.include_message_latency) {
-          report.message_latency_status = "failed";
-        }
+        collector->retain_trace_for_debug();
+        report.metrics_trace_dir = collector->trace_dir();
+        trace_failed();
       } else {
-        report.plugin_latency = std::move(parsed.plugin_metrics);
-        plugin_percentiles = std::move(parsed.plugin_metric_percentiles);
-        report.plugin_latency_unattributed = std::move(parsed.plugin_metrics_unattributed);
-        plugin_percentiles_unattributed = std::move(parsed.plugin_metric_percentiles_unattributed);
+        if (impl_->trace_plugins) {
+          report.plugin_latency = std::move(parsed.plugin_metrics);
+          plugin_percentiles = std::move(parsed.plugin_metric_percentiles);
+          report.plugin_latency_unattributed = std::move(parsed.plugin_metrics_unattributed);
+          plugin_percentiles_unattributed =
+              std::move(parsed.plugin_metric_percentiles_unattributed);
+        }
         report.edge_latency.insert(report.edge_latency.end(),
                                    std::make_move_iterator(parsed.edge_metrics.begin()),
                                    std::make_move_iterator(parsed.edge_metrics.end()));
@@ -628,45 +642,43 @@ MeasureReport MeasureScope::stop() {
         for (auto& warning : parsed.warnings) {
           report.warnings.push_back(std::move(warning));
         }
-        if (impl_->options.include_message_latency && impl_->core &&
-            impl_->core->graph_execution_) {
-          report.path_timing = runtime::build_path_timing(
-              impl_->core->graph_execution_->plan, parsed, graph_entry_events, graph_pull_events);
+        if (impl_->trace_messages && graph) {
+          report.path_timing =
+              runtime::build_path_timing(impl_->core->graph_execution_->plan, parsed);
         }
         if (parsed.trace_loss_detected) {
           report.trace_loss_detected = true;
           report.warnings.push_back(
               "LTTng trace loss detected; plugin/edge latencies may be incomplete");
         }
-        if (impl_->lttng_metrics->retained()) {
+        if (collector->retained()) {
           report.metrics_trace_dir = parsed.trace_dir;
         }
-        if (impl_->options.include_plugin_latency && report.plugin_latency.empty() &&
+        if (impl_->trace_plugins && report.plugin_latency.empty() &&
             report.plugin_latency_unattributed.empty()) {
           report.plugin_latency_status = "unavailable";
           report.warnings.push_back(
               "LTTng plugin latency collected no selected complete plugin spans; verify session "
               "identity, measured input correlation and the installed trace-capable provider");
         }
-        if (impl_->options.include_message_latency && parsed.raw_edge_spans.empty() &&
+        if (impl_->trace_messages && parsed.raw_edge_spans.empty() &&
             parsed.raw_graph_events.empty()) {
           report.message_latency_status = "unavailable";
           report.warnings.push_back(
               "LTTng message latency requested but no sima_neat_edge:message spans were collected");
-        } else if (impl_->options.include_message_latency && parsed.raw_edge_spans.empty()) {
+        } else if (impl_->trace_messages && parsed.raw_edge_spans.empty()) {
           report.warnings.push_back(
               "LTTng message latency collected graph lifecycle events but no edge transport spans");
         }
       }
     }
-    if (linear_input_snapshot.failed) {
+    if (impl_->trace_plugins && linear_input_snapshot.failed) {
       report.plugin_latency_status = "failed";
       report.warnings.push_back("Linear input publication identity observation failed");
-      impl_->lttng_metrics->retain_trace_for_debug();
-      report.metrics_trace_dir = impl_->lttng_metrics->trace_dir();
+      collector->retain_trace_for_debug();
+      report.metrics_trace_dir = collector->trace_dir();
     }
-    impl_->lttng_metrics->cleanup_noexcept();
-    impl_->lttng_metrics.reset();
+    collector.reset();
   }
 
   if (impl_->options.include_edge_latency) {
@@ -675,10 +687,6 @@ MeasureReport MeasureScope::stop() {
     report.edge_latency.insert(report.edge_latency.end(),
                                std::make_move_iterator(diag_edges.begin()),
                                std::make_move_iterator(diag_edges.end()));
-    auto after_queue = pipeline_internal::snapshot_graph_queue_latencies(impl_->core);
-    pipeline_internal::set_graph_queue_timing_enabled(impl_->core, false);
-    auto queue_edges = pipeline_internal::build_graph_queue_latency_delta(
-        impl_->before_graph_queue_metrics, after_queue);
     report.edge_latency.insert(report.edge_latency.end(),
                                std::make_move_iterator(queue_edges.begin()),
                                std::make_move_iterator(queue_edges.end()));
@@ -686,8 +694,6 @@ MeasureReport MeasureScope::stop() {
       report.message_latency_status = "collected";
       report.message_latency_source = "diagnostics";
     }
-  } else {
-    pipeline_internal::set_graph_queue_timing_enabled(impl_->core, false);
   }
   if (!impl_->options.include_message_latency) {
     report.path_timing.available = false;
@@ -708,9 +714,10 @@ MeasureReport MeasureScope::stop() {
       report.node_metrics, &report.plugin_latency, &plugin_percentiles,
       &report.plugin_latency_unattributed, &plugin_percentiles_unattributed);
 
-  impl_->cached = report;
+  impl_->cached = std::move(report);
   impl_->cached_plugin_percentiles = std::move(plugin_percentiles);
   impl_->cached_plugin_percentiles_unattributed = std::move(plugin_percentiles_unattributed);
+  core->measurement_observers.reset();
   impl_->stopped = true;
   return impl_->cached;
 }
@@ -733,113 +740,135 @@ MeasureScope run_internal::start_measurement_on_core(std::shared_ptr<runtime::Ru
   }
   auto impl = std::unique_ptr<MeasureScope::Impl>(new MeasureScope::Impl());
   impl->core = std::move(core);
+  // Release the control lock before the abandoned Impl cleans up a failed start.
+  std::lock_guard control(impl->core->measurement_control_mu);
   impl->options = opt;
   // 0 asks for the inferences each output carries; only a Model-built run knows more than 1.
   if (impl->options.logical_batch_size == 0)
     impl->options.logical_batch_size = impl->core->model_batch_size;
-  impl->before = impl->core->stats();
-  impl->before_input = impl->core->input_stats();
-  impl->before_diag = impl->core->diag_snapshot();
-  impl->before_graph_metrics = build_graph_metrics_report_run_lifetime(
-      impl->core, GraphMetricsOptions{.include_power = false});
-  if (impl->core) {
-    impl->before_graph_sample_timing_unkeyed =
-        impl->core->graph_sample_timing_unkeyed.load(std::memory_order_relaxed);
-    impl->before_graph_sample_timing_misses =
-        impl->core->graph_sample_timing_misses.load(std::memory_order_relaxed);
+  impl->measurement_epoch = next_measurement_epoch.fetch_add(1, std::memory_order_relaxed);
+  const bool graph = impl->core->graph_execution_ != nullptr;
+  const auto plugin_source =
+      resolve_trace_source(opt.include_plugin_latency, opt.plugin_latency_source);
+  const auto message_source =
+      resolve_trace_source(opt.include_message_latency, opt.message_latency_source);
+  impl->trace_plugins = plugin_source != MetricsTraceSource::Off;
+  impl->trace_messages = message_source != MetricsTraceSource::Off;
+  const bool need_lttng = impl->trace_plugins || impl->trace_messages;
+  const bool required =
+      plugin_source == MetricsTraceSource::Lttng || message_source == MetricsTraceSource::Lttng;
+  const bool time_queues = graph && (opt.include_edge_latency || opt.include_message_latency);
+  if (time_queues || need_lttng || opt.include_power) {
+    impl->observers = std::make_shared<runtime::MeasurementObservers>(impl->measurement_epoch);
   }
-  pipeline_internal::set_graph_queue_timing_enabled(impl->core, opt.include_edge_latency ||
-                                                                    opt.include_message_latency);
-  impl->before_graph_queue_metrics = pipeline_internal::snapshot_graph_queue_latencies(impl->core);
-
-  MetricsTraceSource plugin_source = apply_metrics_trace_env(opt.plugin_latency_source);
-  MetricsTraceSource message_source = apply_metrics_trace_env(opt.message_latency_source);
-  if (!opt.include_plugin_latency || plugin_source == MetricsTraceSource::Off) {
-    impl->plugin_latency_status = "off";
-    impl->plugin_latency_source = "none";
-  }
-  if (!opt.include_message_latency || message_source == MetricsTraceSource::Off) {
-    impl->message_latency_status = "off";
-    impl->message_latency_source = "none";
-  }
-
-  const bool effective_plugin_lttng = opt.include_plugin_latency &&
-                                      plugin_source != MetricsTraceSource::Off &&
-                                      trace_source_requests_lttng(plugin_source);
-  const bool effective_message_lttng = opt.include_message_latency &&
-                                       message_source != MetricsTraceSource::Off &&
-                                       trace_source_requests_lttng(message_source);
-  const bool need_lttng = effective_plugin_lttng || effective_message_lttng;
+  auto* observers = impl->observers.get();
+  const auto retire_previous = [&] {
+    if (auto previous = impl->core->measurement_observers.lock()) {
+      {
+        std::lock_guard<std::mutex> lock(impl->core->latency_mu);
+        previous->disarm_window(*impl->core);
+        impl->core->measurement_graph_entries.reset();
+        impl->core->measurement_active = false;
+        impl->core->measurement_output_timing_init = false;
+        impl->core->measurement_epoch = 0;
+      }
+      impl->core->measurement_observers.reset();
+      previous->retire(impl->core);
+    }
+  };
+  // Auto can reuse this Run's slot. A required start must first succeed without evicting it.
+  if (!required)
+    retire_previous();
+  pipeline_internal::TraceIdentityContext trace_context;
   if (need_lttng) {
-    auto lttng_opt = make_lttng_options(opt, effective_message_lttng);
-    impl->trace_context = trace_identity_for_core(impl->core);
-    impl->measurement_epoch = next_measurement_epoch.fetch_add(1, std::memory_order_relaxed);
-    impl->lttng_metrics = std::make_unique<pipeline_internal::LttngMetricsCollector>(
-        std::move(lttng_opt), impl->trace_context);
+    auto lttng_opt = make_lttng_options(opt, impl->trace_messages);
+    trace_context = trace_identity_for_core(impl->core);
+    auto& collector = observers->lttng_metrics;
+    collector = std::make_unique<pipeline_internal::LttngMetricsCollector>(std::move(lttng_opt),
+                                                                           trace_context);
     std::string err;
-    if (!impl->lttng_metrics->start(&err)) {
-      const bool required =
-          plugin_source == MetricsTraceSource::Lttng || message_source == MetricsTraceSource::Lttng;
-      impl->lttng_metrics.reset();
+    if (!collector->start(&err)) {
+      collector.reset();
       if (required) {
-        pipeline_internal::set_graph_queue_timing_enabled(impl->core, false);
         throw std::runtime_error("LTTng metrics start failed: " + err);
       }
       impl->warnings.push_back("LTTng metrics unavailable: " + err);
-      if (opt.include_plugin_latency && plugin_source != MetricsTraceSource::Off) {
-        impl->plugin_latency_status = "unavailable";
-        impl->plugin_latency_source = "none";
-      }
-      if (opt.include_message_latency && message_source != MetricsTraceSource::Off) {
-        impl->message_latency_status = "unavailable";
-        impl->message_latency_source = "none";
-      }
-    } else {
-      if (opt.include_plugin_latency && plugin_source != MetricsTraceSource::Off) {
-        impl->plugin_latency_status = "collected";
-        impl->plugin_latency_source = "lttng";
-      }
-      if (opt.include_message_latency && message_source != MetricsTraceSource::Off) {
-        impl->message_latency_status = "collected";
-        impl->message_latency_source = "lttng";
-      }
     }
   }
+  if (required)
+    retire_previous();
   if (opt.include_power) {
     const PowerMonitorOptions power_opt = measurement_power_options_for_core(impl->core);
     if (power_opt.enabled) {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-      impl->power_monitor = std::make_unique<PowerMonitor>(power_opt);
+      observers->power_monitor = std::make_unique<PowerMonitor>(power_opt);
 #pragma GCC diagnostic pop
-      impl->power_monitor->start();
     }
   }
+  if (time_queues)
+    observers->queue_timing = std::make_shared<graph::runtime::QueueTimingEpoch>();
+  std::vector<double> reserved_gaps;
+  if (graph) {
+    reserved_gaps.reserve(impl->core->graph_sample_timing_capacity);
+  }
+  if (observers && observers->power_monitor)
+    observers->power_monitor->start();
   // Enable the complete graph before opening the selected input window. Frames
   // entering during cold configuration remain warmup, even if they finish later.
-  if (impl->lttng_metrics) {
+  if (observers && observers->lttng_metrics) {
+    const auto identities = build_graph_metrics_report_run_lifetime(
+        impl->core, GraphMetricsOptions{.include_power = false});
+    observers->trace_identity_applied = true;
     pipeline_internal::apply_lttng_trace_identity(
-        impl->core, impl->before_graph_metrics.node_metrics, impl->trace_context.run_id_hash,
-        impl->trace_context.graph_id_hash, true, effective_message_lttng, impl->measurement_epoch,
-        &impl->trace_plugin_instances);
-    impl->lttng_trace_identity_applied = true;
+        impl->core, identities.node_metrics, trace_context.run_id_hash, trace_context.graph_id_hash,
+        true, impl->measurement_epoch, &impl->trace_plugin_instances);
+    if (impl->trace_plugins && !graph)
+      observers->linear_input_measurement =
+          impl->core->pipeline.stream.input_publication_measurement();
   }
-  impl->start = Clock::now();
-  if (impl->core) {
+  if (time_queues) {
+    pipeline_internal::prepare_graph_queue_timing(*impl->core, observers->queue_timing,
+                                                  opt.include_edge_latency);
+  }
+  if (opt.include_edge_latency) {
+    impl->before_diag = impl->core->diag_snapshot();
+  }
+  impl->before_graph_metrics = build_graph_metrics_report_run_lifetime(
+      impl->core, GraphMetricsOptions{.include_power = false});
+  {
     std::lock_guard<std::mutex> lock(impl->core->latency_mu);
-    impl->core->measurement_latencies_ms.clear();
-    impl->core->measurement_frame_gaps_ms.clear();
-    impl->core->measurement_graph_entries.clear();
-    impl->core->measurement_graph_pulls.clear();
-    impl->core->measurement_started_at = impl->start;
-    impl->core->measurement_output_timing_init = false;
-    impl->core->measurement_active = true;
-    if (impl->lttng_metrics && effective_plugin_lttng && !impl->core->graph_execution_) {
-      impl->linear_input_measurement = impl->core->pipeline.stream.input_publication_measurement();
-      if (impl->linear_input_measurement)
-        impl->linear_input_measurement->start(impl->measurement_epoch);
+    impl->before = impl->core->counter_stats();
+    if (graph) {
+      impl->before_graph_sample_timing_unkeyed =
+          impl->core->graph_sample_timing_unkeyed.load(std::memory_order_relaxed);
+      impl->before_graph_sample_timing_misses =
+          impl->core->graph_sample_timing_misses.load(std::memory_order_relaxed);
+      impl->core->measurement_frame_gaps_ms.swap(reserved_gaps);
+    } else {
+      impl->before_input = impl->core->input_stats();
+      impl->core->measurement_frame_gaps_ms.clear();
     }
+    impl->core->measurement_latencies_ms.clear();
+    if (graph && observers && observers->lttng_metrics)
+      impl->core->measurement_graph_entries.emplace();
+    impl->start = Clock::now();
+    impl->core->measurement_output_timing_init = false;
+    impl->core->measurement_epoch = impl->measurement_epoch;
+    impl->core->measurement_graph_admission_ns = 0;
+    impl->core->measurement_active = true;
+    impl->window_started = true;
+    if (time_queues) {
+      observers->queue_timing->start = impl->start;
+      observers->queue_timing->active.store(true, std::memory_order_release);
+    }
+    if (graph && impl->trace_messages && observers->lttng_metrics)
+      impl->core->graph_execution_->message_trace_epoch.store(impl->measurement_epoch,
+                                                              std::memory_order_release);
+    if (observers && observers->linear_input_measurement)
+      observers->linear_input_measurement->start(impl->measurement_epoch);
   }
+  impl->core->measurement_observers = impl->observers;
   return MeasureScope(std::move(impl));
 }
 
@@ -961,11 +990,23 @@ std::string MeasureReport::to_text() const {
     os << "  no edge/message timing samples were reported\n";
   } else {
     for (const auto& e : edge_latency) {
+      const auto availability = pipeline_internal::edge_latency_availability(e);
+      const auto print_value = [&](double value, bool available) {
+        if (available) {
+          os << std::setw(11) << value;
+        } else {
+          os << std::setw(11) << "N/A";
+        }
+      };
       os << std::left << std::setw(28) << (e.name.empty() ? e.edge_id : e.name).substr(0, 27)
          << std::setw(18) << (e.timing_semantics.empty() ? "-" : e.timing_semantics).substr(0, 17)
          << std::setw(14) << (e.source.empty() ? "-" : e.source).substr(0, 13) << std::right
-         << std::setw(9) << e.samples << std::setw(11) << e.avg_ms << std::setw(11) << e.p50_ms
-         << std::setw(11) << e.p95_ms << std::setw(11) << e.max_ms << "\n";
+         << std::setw(9) << e.samples;
+      print_value(e.avg_ms, availability.average);
+      print_value(e.p50_ms, availability.percentiles);
+      print_value(e.p95_ms, availability.percentiles);
+      print_value(e.max_ms, availability.extrema);
+      os << "\n";
     }
   }
   if (!edge_latency_unattributed.empty()) {
