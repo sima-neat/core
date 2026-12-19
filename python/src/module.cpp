@@ -3045,7 +3045,10 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("model", &MeasureOptions::model)
       .def_rw("input", &MeasureOptions::input)
       .def_rw("placement", &MeasureOptions::placement)
-      .def_rw("logical_batch_size", &MeasureOptions::logical_batch_size);
+      .def_rw("logical_batch_size", &MeasureOptions::logical_batch_size,
+              "Inferences each pulled output counts as. 0 (default) is automatic: "
+              "`compiled_batch_size()` on a Runner from `Model.build()`, 1 on any other run. "
+              "A positive value is used as given; a negative value counts as 1.");
 
   nb::class_<MeasureLatencyStats>(m, "MeasureLatencyStats")
       .def(nb::init<>())
@@ -4026,7 +4029,8 @@ NB_MODULE(_pyneat_core, m) {
               &simaai::neat::nodes::groups::VideoInputGroupOptions::use_videoscale)
       .def_rw("output_caps", &simaai::neat::nodes::groups::VideoInputGroupOptions::output_caps)
       .def_rw("extra_fragment",
-              &simaai::neat::nodes::groups::VideoInputGroupOptions::extra_fragment);
+              &simaai::neat::nodes::groups::VideoInputGroupOptions::extra_fragment)
+      .def_rw("source_fps", &simaai::neat::nodes::groups::VideoInputGroupOptions::source_fps);
 
   nb::enum_<simaai::neat::nodes::groups::RtspCodec>(m, "RtspCodec")
       .value("H264", simaai::neat::nodes::groups::RtspCodec::H264)
@@ -6021,15 +6025,21 @@ NB_MODULE(_pyneat_core, m) {
       .def_prop_rw(
           "next_cpu", [](const simaai::neat::PreprocOptions& opt) { return opt.next_cpu; },
           [](simaai::neat::PreprocOptions& opt, std::string value) {
-            if (PyErr_WarnEx(PyExc_DeprecationWarning,
-                             "PreprocOptions.next_cpu is deprecated in 0.7. Leave it unset to "
-                             "let Core plan output memory. It will be removed in a future release.",
+            // An empty string is the unset default, not a use of the hint.
+            if (!value.empty() &&
+                PyErr_WarnEx(PyExc_DeprecationWarning,
+                             "PreprocOptions.next_cpu is deprecated in 0.7 and planned for "
+                             "removal in 1.0. Leave it unset, except on Preproc branches whose "
+                             "inputs are in different memory and feed one input (see the "
+                             "Preproc reference).",
                              1) < 0) {
               throw nb::python_error();
             }
             opt.next_cpu = std::move(value);
           },
-          "Legacy downstream processor hint. Setting this field is deprecated in 0.7.")
+          "Deprecated in 0.7, planned for removal in 1.0. Leave it unset, except on Preproc "
+          "branches whose inputs are in different memory and feed one input (see the Preproc "
+          "reference).")
       .def_rw("debug", &simaai::neat::PreprocOptions::debug)
       .def_rw("upstream_name", &simaai::neat::PreprocOptions::upstream_name)
       .def_rw("graph_input_name", &simaai::neat::PreprocOptions::graph_input_name)

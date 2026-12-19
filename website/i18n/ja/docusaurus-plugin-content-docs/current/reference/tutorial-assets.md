@@ -13,38 +13,48 @@ slug: /reference/tutorial-assets
 
 ## モデルアーカイブの優先設定
 
-リポジトリローカルのテストやヘルパー スクリプトで、コマンドをすべて変更することなくモデルアーカイブのパスが必要な場合に、以下の環境変数を使用してください。
+共通のフィクスチャリゾルバーを使う C++ および Python のモデルテストには、モデル別の環境変数または共通のフォールバックを設定します。
 
-| 変数 | の使用 |
+| 変数 | 用途 |
 | --- | --- |
-| `SIMA_RESNET50_TAR` | ResNet-50のチュートリアルとテストに対するモデルごとの上書き設定。|
-| `SIMA_MODEL_TAR` | モデルを基盤とするテストやサンプルで使用される、共有のフォールバックモデルアーカイブ。|
-| `SIMA_YOLO_TAR` | スクリプトが対応している場合、YOLOスタイルの検出に関するチュートリアルやテストにおいて、モデルごとに設定を上書きできます。|
-| `SIMA_NEAT_TUTORIAL_MODEL_RESNET` | チュートリアルテスト用のResNet-50アーカイブ。C++チュートリアルのCTest実行とPythonチュートリアルのテストは、これを`--model`としてチュートリアルに渡します。|
-| `SIMA_NEAT_TUTORIAL_MODEL_YOLO` | チュートリアルテスト用のYOLOv8sアーカイブ。同じ方法で使用されます。|
-
-チュートリアルのコマンドは、引き続き明示的なフラグを受け付けます。単一の実行の場合は、`--model <path>` を使用することを推奨します。複数のコマンドで同じアーティファクトを共有する必要がある場合は、環境変数を使用してください。
+| `SIMA_RESNET50_TAR` | ResNet-50 フィクスチャを使うテスト用のアーカイブ。 |
+| `SIMA_YOLO_TAR` | YOLOv8s フィクスチャを使うテスト用のアーカイブ。 |
+| `SIMA_MODEL_TAR` | モデル別の変数が未設定の場合にテストが使うフォールバックアーカイブ。 |
 
 <ShellCommand prompt="sdk|devkit">
 export SIMA_RESNET50_TAR=/path/to/resnet_50.tar.gz
 export SIMA_YOLO_TAR=/path/to/yolo_v8s.tar.gz
+</ShellCommand>
+
+チュートリアルテストでは別の変数を使い、アーカイブを `--model` でチュートリアルに渡します。
+
+| 変数 | 用途 |
+| --- | --- |
+| `SIMA_NEAT_TUTORIAL_MODEL_RESNET` | C++ チュートリアルの CTest と Python チュートリアルテスト用の ResNet-50 アーカイブ。 |
+| `SIMA_NEAT_TUTORIAL_MODEL_YOLO` | C++ チュートリアルの CTest と Python チュートリアルテスト用の YOLOv8s アーカイブ。 |
+| `SIMA_NEAT_TUTORIAL_MODEL_MIPI` | `SIMA_NEAT_TEST_MIPI_CAMERA=1` で有効にしたカメラチュートリアルの pytest 用モデルアーカイブ。 |
+
+<ShellCommand prompt="sdk|devkit">
 export SIMA_NEAT_TUTORIAL_MODEL_RESNET=/path/to/resnet_50.tar.gz
 export SIMA_NEAT_TUTORIAL_MODEL_YOLO=/path/to/yolo_v8s.tar.gz
 </ShellCommand>
 
-チュートリアルテスト用の変数が設定されていない場合、C++チュートリアルのCTest実行では`/tmp/resnet_50.tar.gz`と`/tmp/yolo_v8s.tar.gz`を使用します。準備方法は[チュートリアルの設定](/tutorials/before-you-run)を参照してください。
+既定のチュートリアル用モデルディレクトリを使用し、上書き指定がない場合、ResNet-50 と YOLOv8s の C++ チュートリアルの CTest はそれぞれ `/tmp/resnet_50.tar.gz` と `/tmp/yolo_v8s.tar.gz` を使います。準備方法は[チュートリアルの設定](/tutorials/before-you-run)を参照してください。
+
+チュートリアルを直接実行するときは、`--model <path>` を明示的に指定してください。
 
 ## 一般的なソースツリーのパス
 
-リポジトリ固有のテストやサンプルは、通常、以下の場所を調べます。 `tmp/` リポジトリのルートディレクトリに配置します。一般的なパスは次のとおりです。
+以下のパスはアセットのルートを基準とした相対パスです。表に示す利用先に固有であり、モデルアーカイブの一般的な検索パスではありません。
 
-| アセット | 共通のソースツリーパス |
+| 利用先 | アセットのパス |
 | --- | --- |
-| ResNet-50 モデルアーカイブ | `tmp/resnet_50.tar.gz` |
-| YOLOv8s モデルアーカイブ | `tmp/yolo_v8s.tar.gz` |
-| COCO サンプル画像 | `tmp/coco_sample.jpg` |
+| ローカルのみを検索する C++ の ResNet-50 フィクスチャヘルパー | `tmp/resnet_50_mpk.tar.gz` |
+| ローカルのみを検索する C++ の YOLOv8s フィクスチャヘルパー | `tmp/yolo_v8s_mpk.tar.gz` |
+| YOLOv8s の描画統合テスト（モデル引数を渡さない場合の既定パス） | `tmp/yolo_v8s.tar.gz` |
+| COCO サンプル画像ヘルパー | `tmp/coco_sample.jpg` |
 
-インストールされたチュートリアルは、代わりに「extras」フォルダから実行できます。その場合、モデルと画像のパスがすでに`/tmp`の下にない場合は、明示的に指定してください。
+インストール済みのチュートリアルは extras フォルダーから実行できます。直接実行する場合は、モデルと画像のパスを明示的に指定してください。
 
 ## モデル抽出の制御
 

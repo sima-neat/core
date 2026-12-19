@@ -12,7 +12,6 @@
  * runtime/compiler internals and focused internal tests.
  *
  * @see build, GraphRun, StageExecutor
- * @see "The two graph systems" (§0.14 / §73 of the design deep dive)
  */
 #pragma once
 
