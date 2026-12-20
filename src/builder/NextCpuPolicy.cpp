@@ -34,9 +34,7 @@ RootCpuType root_cpu_type(const nlohmann::json& j) {
   return RootCpuType::String;
 }
 
-} // namespace
-
-NextCpuValue next_cpu_value(NextCpuDomain domain) {
+NextCpuValue legacy_value(NextCpuDomain domain) {
   switch (domain) {
   case NextCpuDomain::DSP:
     return {1, "CVU"};
@@ -46,6 +44,12 @@ NextCpuValue next_cpu_value(NextCpuDomain domain) {
   default:
     return {0, "APU"};
   }
+}
+
+} // namespace
+
+NextCpuValue next_cpu_value(NextCpuDomain domain) {
+  return legacy_value(domain);
 }
 
 const char* next_cpu_domain_name(NextCpuDomain domain) {
@@ -88,7 +92,7 @@ bool apply_next_cpu_json(nlohmann::json& j, NextCpuDomain domain, bool force_roo
     return false;
 
   bool changed = false;
-  const NextCpuValue v = next_cpu_value(domain);
+  const NextCpuValue v = legacy_value(domain);
 
   if (force_root || j.contains("next_cpu")) {
     const RootCpuType root_type = root_cpu_type(j);

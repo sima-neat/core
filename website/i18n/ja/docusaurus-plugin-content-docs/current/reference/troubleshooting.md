@@ -358,11 +358,11 @@ case simaai::neat::PullStatus::Error:
 ### 23. 量子化 INT8 モデル上の画像入力 Model で、検出が少ない、まったく得られない、または品質が低い
 
 :::info 原因
-正規化が Off になっています。明示的に `Off` に設定した場合（警告なし）か、プリセットも明示的な統計値も指定せず `Auto` のままにした場合で、後者ではプランナーが `preprocess.normalize=Auto resolved Off` と警告します。正規化が Off のとき、ステージは 0〜255 の生のピクセル値を量子化します。
+正規化がモデルの学習時の前処理と一致していません。`preprocess.normalize.enable` が `Auto` の場合、画像入力は 255 で除算され、その後 `normalize.mean` と `normalize.stddev`（ユーザーまたはプリセットが設定しない限り 0 と 1）が使われます。`Off` の場合、ステージは 0〜255 の生のピクセル値を量子化します。固定のソース演算では、どちらの場合も `preprocess.rescale_factor` がピクセルのスケールを決めます。
 :::
 
 :::tip 修正
-`[0,1]` 入力で学習した検出器では、正規化を有効にしてください。`0–255` の生のピクセルで学習したモデルでは、正規化を Off のままにしてください。
+`resolved_preprocess_plan().effective.normalize` を読み、モデルの学習時の前処理と比較してください。`0–255` の生のピクセルで学習したモデルでは、`preprocess.normalize.enable` を `Off` にします。`preprocess.transforms` を使う場合は `Normalize` 変換の `enable` を `Off` にし、固定のソース演算では `preprocess.rescale_factor` を `1` にします。別の統計値を使う場合は、`normalize.mean` と `normalize.stddev`、またはプリセットを設定してください。
 :::
 
 ## 別のスタックから来た
@@ -433,7 +433,7 @@ export SIMA_GST_DOT_DIR=/tmp     # writes .dot graphs on build/failure; default:
 | `misconfig.pipeline_shape` | パイプラインの形状または最終的な名前の整合性に問題があります。たとえば、シンクの数が不適切、サイクルが存在する、終端の`Output`が欠落している、または要素名が重複しているなどが考えられます。|
 | `misconfig.caps` | ストリーミング前に、大文字のオーバーライドまたは隣接するノードのコントラクトが、フレームワークの検証に失敗しました。|
 | `misconfig.media_caps` | ランタイム GStreamer において、隣接するメディアステージ間のネゴシエーションが失敗しました。|
-| `misconfig.input_shape` | 入力テンソルが、モデルの要件（ランク、空間次元、チャネル数）を満たしていません。|
+| `misconfig.input_shape` | 入力がない、入力の数が正しくない、または入力の形状、レイアウト、データ型に互換性がありません。|
 | `misconfig.runtime_abi_mismatch` | フレームワーク/ランタイムプラグインのABI（アプリケーションバイナリインターフェース）の不一致。通常は、`pyneat`とランタイムのアーティファクトが混在している場合に発生します。|
 | `build.plugin_missing` | 必要な GStreamer 要素またはコーデックプラグインが利用できません。|
 | `build.property_invalid` | A GStreamer 要素のプロパティ名または値が無効です。 |

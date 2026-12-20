@@ -359,11 +359,11 @@ case simaai::neat::PullStatus::Error:
 ### 23. 양자화된 INT8 모델의 이미지 입력 Model이 감지 결과를 적게 반환하거나, 전혀 반환하지 않거나, 품질이 낮음
 
 :::info 원인
-정규화가 Off입니다. 명시적으로 `Off`로 설정했거나(경고 없음), 프리셋과 명시적 통계 없이 `Auto`로 둔 경우이며, 후자에서는 플래너가 `preprocess.normalize=Auto resolved Off` 경고를 표시합니다. 정규화가 Off이면 스테이지는 0–255 원시 픽셀 값을 양자화합니다.
+정규화가 모델 학습 시의 전처리와 일치하지 않습니다. `preprocess.normalize.enable`이 `Auto`이면 이미지 입력을 255로 나눈 다음 `normalize.mean`과 `normalize.stddev`(사용자나 프리셋이 설정하지 않으면 0과 1)를 사용합니다. `Off`이면 스테이지는 0–255 원시 픽셀 값을 양자화합니다. 고정 소스 연산에서는 두 경우 모두 `preprocess.rescale_factor`가 픽셀 스케일을 결정합니다.
 :::
 
 :::tip 해결
-`[0,1]` 입력으로 학습된 감지기에서는 정규화를 활성화하십시오. `0–255` 원시 픽셀로 학습된 모델에서는 정규화를 꺼 두십시오.
+`resolved_preprocess_plan().effective.normalize`를 읽고 모델 학습 시의 전처리와 비교하십시오. `0–255` 원시 픽셀로 학습된 모델에서는 `preprocess.normalize.enable`을 `Off`로 설정하십시오. `preprocess.transforms`를 사용하면 `Normalize` 변환의 `enable`을 `Off`로 설정하고, 고정 소스 연산에서는 `preprocess.rescale_factor`를 `1`로 설정하십시오. 다른 통계값이 필요하면 `normalize.mean`과 `normalize.stddev` 또는 프리셋을 설정하십시오.
 :::
 
 ## 다른 스택에서 왔습니다.
@@ -434,7 +434,7 @@ export SIMA_GST_DOT_DIR=/tmp     # writes .dot graphs on build/failure; default:
 | `misconfig.pipeline_shape` | 파이프라인의 기하학적 구조 또는 최종 이름의 무결성에 문제가 있습니다. 예를 들어, 잘못된 싱크 개수, 순환 구조, 누락된 최종 `Output` 또는 중복된 요소 이름 등이 있습니다. |
 | `misconfig.caps` | 스트리밍 전에 캡스 오버라이드 또는 인접 노드 계약이 프레임워크 검증에 실패했습니다. |
 | `misconfig.media_caps` | 인접한 미디어 스테이지 간의 런타임 GStreamer 협상이 실패했습니다. |
-| `misconfig.input_shape` | 입력 텐서가 모델의 요구 사항(랭크, 공간 차원, 채널 수)을 위반합니다. |
+| `misconfig.input_shape` | 입력이 없거나, 입력 개수가 잘못되었거나, 입력의 형태, 레이아웃 또는 데이터 유형이 호환되지 않습니다. |
 | `misconfig.runtime_abi_mismatch` | 프레임워크/런타임 플러그인 ABI 불일치 — 일반적으로 `pyneat` 및 런타임 아티팩트가 혼합되어 발생합니다. |
 | `build.plugin_missing` | 필요한 GStreamer 요소 또는 코덱 플러그인을 사용할 수 없습니다. |
 | `build.property_invalid` | A GStreamer 요소 속성 이름 또는 값이 유효하지 않습니다. |

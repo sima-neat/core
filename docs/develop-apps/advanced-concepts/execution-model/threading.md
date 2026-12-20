@@ -33,7 +33,7 @@ User code appears in these places:
   - For inputs discarded during an input-format change, it runs on a worker thread of the `Run`. There it must not push to the `Run` (not even with `try_push(...)`), stop, close or destroy it, or wait for work that needs that thread. The same applies to a `ModelRunner`.
   - Inputs lost inside the `Run`, such as at an `Output` that drops, and inputs released while the `Run` shuts down are not reported.
   - An exception from the callback is logged and does not change the push result. In Python it goes to `sys.unraisablehook`.
-- **Tensor callbacks**: `Graph::set_tensor_callback(...)` is C++ callback-style consumption. Keep callbacks short because long work backpressures the runtime path.
+- **Tensor callbacks**: C++ `Graph::set_tensor_callback(...)` and Python `graph.set_tensor_callback(...)` deliver tensors on the thread calling the source run. Keep callbacks short. In Python, replace or clear the callback only after the source run returns.
 - **Custom node description**: public node construction and graph composition happen at build time, on the application thread.
 
 Do not hide slow work in callbacks. If a callback needs to do heavy work, hand the sample to your own queue and return.

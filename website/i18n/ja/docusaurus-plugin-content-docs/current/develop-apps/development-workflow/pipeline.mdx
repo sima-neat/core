@@ -39,21 +39,25 @@ sidebar_label: "グラフを実行する"
 
 ## ソースが所有するグラフを実行します。
 
-グラフに独自のソースノードが含まれている場合は、アプリからの入力なしで、グラフを構築または実行してください。すでにソースノードを持つグラフにノードを追加しないでください。グラフが特定の出力を持つ場合、それらを出力として取り出します。グラフがシンクで終わる場合は、シンクノードが出力を処理するようにします。
+グラフに独自のソースノードが含まれている場合は、アプリからの入力なしでグラフを構築または実行します。ソースを持つグラフには入力をプッシュしないでください。名前付き出力がある場合はその出力をプルし、グラフがシンクで終わる場合はシンクノードに出力の処理を任せます。
 
-入力と出力の両方をグラフが持つソースからシンクへのジョブには、`graph.run()`を使用します。アプリが結果を取り出したり、実行を計測したり、意図的に停止したりする必要がある場合は、`graph.build()`を使用します。
+入力と出力の両方をグラフが持つソースからシンクへのジョブには、`graph.run()` を使用します。アプリで結果をプルしたり、実行を計測したり、必要に応じて停止したりする場合は、`graph.build()` を使用します。
+
+複数のパイプラインセグメントを持つグラフでは、最初のプルで下流のセグメントが構築されるまで待つことがあります。この待機時間も `timeout_ms` に含まれます。起動にかかる時間を考慮して、最初のフレームのタイムアウトを決めてください。以下の例では、既定の出力 `detections` に最初のフレームが届くまで 1 回の試行につき 5 秒を、以降のプルには 1 秒を設定します。
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
 ```cpp
 auto run = graph.build();
+int timeout_ms = 5000;
 
 while (running && run.can_pull()) {
-  auto sample = run.pull("detections", /*timeout_ms=*/1000);
+  auto sample = run.pull("detections", timeout_ms);
   if (!sample) {
     continue;
   }
+  timeout_ms = 1000;
   handle(*sample);
 }
 
@@ -65,12 +69,14 @@ run.close();
 
 ```python
 run = graph.build()
+timeout_ms = 5000
 
 try:
     while running and run.can_pull():
-        sample = run.pull("detections", timeout_ms=1000)
+        sample = run.pull("detections", timeout_ms=timeout_ms)
         if sample is None:
             continue
+        timeout_ms = 1000
         handle(sample)
 finally:
     run.close()
@@ -79,7 +85,7 @@ finally:
 </CodeTab>
 </CodeTabs>
 
-長時間実行されるソースの場合、アプリケーションでループをいつ終了し、`close()` を呼び出すかを決定するようにします。タイムアウトとは、指定された時間内にデータが出力されなかったことを意味し、必ずしもソースの処理が完了したことを意味するわけではありません。
+結果が空の場合は、タイムアウトかストリームの終了が考えられます。アプリで引き続き出力が必要で、`run.can_pull()` が真であれば再試行します。ループを抜けたら `close()` を呼び出します。
 
 ## 1回実行する
 
@@ -125,10 +131,13 @@ Pythonでは、リストまたはタプルを渡します。`graph.run([tensor])
 auto run = graph.build();
 
 run.push("image", std::vector<cv::Mat>{frame});
-simaai::neat::TensorList outputs = run.pull_tensors("classes", /*timeout_ms=*/2000);
+{
+  simaai::neat::TensorList outputs = run.pull_tensors("classes", /*timeout_ms=*/2000);
+  // Process outputs before leaving this scope.
+}
 
 run.close_input();
-while (auto sample = run.pull(/*timeout_ms=*/100)) {
+while (auto sample = run.pull(/*timeout_ms=*/-1)) {
   // Drain remaining output after end-of-input.
 }
 run.close();
@@ -142,19 +151,22 @@ run = graph.build()
 
 run.push("image", [tensor])
 outputs = run.pull_tensors("classes", timeout_ms=2000)
+# Process outputs before releasing them.
+del outputs
 
 run.close_input()
 while True:
-    sample = run.pull(timeout_ms=100)
+    sample = run.pull(timeout_ms=-1)
     if sample is None:
         break
+    del sample
 run.close()
 ```
 
 </CodeTab>
 </CodeTabs>
 
-処理の完了と、実行中の作業の終了を希望する場合は、`close_input()` を使用してください。実行を中断したい場合は、`close()` を使用します。また、C++ では、即時停止を行うための関数として `stop()` が用意されています。
+アプリケーションが入力の送信を終え、処理中の作業を完了させるには `close_input()` を使います。入力が有限で出力が 1 つのこれらの例では、入力を閉じた後に `pull(-1)` で無期限に待機します。結果が空（Python では `None`）なら出力は閉じています。エラーが発生すると例外が送出されます。次のブロッキング取得の前に、借用した出力を解放してください。実行を終了してリソースを解放するには `close()` を使います。C++ では即時キャンセル用に `stop()` も使えます。
 
 ## リクエスト/レスポンス処理に再利用可能な「Run」を使用してください。
 
@@ -293,6 +305,11 @@ preview = run.pull("preview", timeout_ms=2000)
 アプリケーションが出力を CPU で保持する場合は `OutputMemory::Owned` を使います。pull のたびに選択した出力を独立したシステムメモリへコピーするため、保持した出力は生成元プールの借用もデバイス (CMA) メモリも保持しません。パックされたテンソルヘッドはコピー済みキャリアを共有し、オフセット、パディング付きストライド、数値メタデータが保持されます。保持型と独立型の出力は、どちらも `StorageKind::GstSample` を使います。このストレージ種別が示すのはキャリアであり、所有権ポリシーではありません。`Sample::owned` が独立した出力を識別します。割り当てに失敗すると、pull のエラーとして報告されます。DSP を使用する別のグラフへ渡す場合は、生成元の `OutputOptions::placement` を `OutputPlacement::DSP` に設定します。`model.build()` では、Python の `ModelRouteOptions` または C++ の `Model::RouteOptions` で `route.output.placement` を設定します。同じ `output` オプションでバッファリング、ドロップ、クロック同期も設定できます。Core は実行先を変えず、pull 時のコピーなしで選択した出力を CMA に直接割り当てます。所有権は `Auto` または `ZeroCopy` を使います。`Owned` とインポートしたストレージの再配置は拒否されます。既存のテンソルには `tensor.dsp()` を使います。すでに DSP メモリ上にあるテンソルはそのまま返し、それ以外のテンソルは DSP メモリへコピーします。`ZeroCopy` は生成元のストレージを保持するため、DSP からのアクセスを保証しません。
 
 `Tensor::cpu()` はデバイス上のテンソルをホストメモリにコピーし、`Owned` 出力のようにすでにホストメモリにあるテンソルはコピーせずにそのまま返します。独立したコピーには `clone()` を使います。明示的なソフトウェア変換と `advanced.copy_input` は引き続きコピー境界です。`SIMA_OUTPUT_MEMORY_DEFAULT=owned` は意図的に `Auto` に対して所有型出力を選択しますが、実行ごとの明示的な選択は上書きしません。
+
+pull で数値テンソルビューをコピーすると、ストレージ、セグメント、マッピングの長さが
+生成元より短くなることがあります。生成元のストレージサイズをペイロードサイズとして
+使わず、公開されたテンソルビューを通して読み取ってください。ビュー間の共有と
+レイアウトに必要なパディングは保持されます。コピー内の未使用領域はゼロで埋められます。
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -513,10 +530,9 @@ std::thread producer([&] {
 });
 
 std::thread consumer([&] {
-  simaai::neat::Sample output;
-  simaai::neat::PullError error;
-
   while (true) {
+    simaai::neat::Sample output;  // Released before the next wait.
+    simaai::neat::PullError error;
     switch (run.pull("detections", /*timeout_ms=*/100, output, &error)) {
     case simaai::neat::PullStatus::Ok:
       handle_output(output);
@@ -544,7 +560,6 @@ run.close();
 import threading
 
 run = graph.build(options)
-producer_done = threading.Event()
 
 def producer() -> None:
     try:
@@ -555,18 +570,18 @@ def producer() -> None:
             if not run.try_push("image", [sample]):
                 count_local_drop(sample.stream_id)
     finally:
-        producer_done.set()
         run.close_input()
 
 def consumer() -> None:
     while True:
-        timeout_ms = -1 if producer_done.is_set() else 100
-        output = run.pull("detections", timeout_ms=timeout_ms)
-        if output is None:
-            if producer_done.is_set():
-                break
-            continue
-        handle_output(output)
+        status, output, error = run.pull_status("detections", 100)
+        if status == pyneat.PullStatus.Ok:
+            handle_output(output)
+        elif status == pyneat.PullStatus.Closed:
+            break
+        elif status == pyneat.PullStatus.Error:
+            raise RuntimeError(error.message)
+        del output  # On Timeout, pull again; release each output before the next wait.
 
 producer_thread = threading.Thread(target=producer)
 consumer_thread = threading.Thread(target=consumer)
@@ -580,7 +595,7 @@ run.close()
 </CodeTab>
 </CodeTabs>
 
-C++では、タイムアウト、ストリームの終端、およびエラーを異なる方法で処理する必要がある場合に、状態を考慮した`pull(...)`のオーバーロードを使用します。Pythonでは、`pull(...)`は、その呼び出しでサンプルが返されない場合に`None`を返します。そのため、独自のプロデューサー/シャットダウン状態と組み合わせて使用してください。
+どちらのコンシューマーも状態を返す取得を使います。C++ では `run.pull(name, timeout_ms, sample, &error)`、Python では `run.pull_status(name, timeout_ms)` です。`Ok` ではサンプルを処理し、`Timeout` では再び取得し、`Closed` で終了し、`Error` は処理します。Python の `pull(...)` はタイムアウトとストリームの終端のどちらでも `None` を返すため、それだけではこのループを終了できません。
 
 ## 閉じる、排水する、または意図的に停止する。
 
@@ -593,6 +608,8 @@ C++では、タイムアウト、ストリームの終端、およびエラー�
 | ランタイムで使用しているリソースを解放します。 | `close()` | 排水またはキャンセル後に呼び出すか、`Run`オブジェクトの有効範囲外に移動させます。 |
 
 バッチ処理の場合は、まず入力を閉じ、次に出力を排出し、最後に処理を終了します。リアルタイム処理の場合は、まずプロデューサーを停止し、次に処理を停止または終了します。ゾンビプロデューサーや、幽霊のような状態のキューは存在しません。
+
+取得の合間にキャンセルを確認する必要がある場合は、C++ では `run.pull(timeout_ms, sample, &error)`、Python では `run.pull_status(timeout_ms)` に有限の待ち時間を指定します。必要なら第 1 引数に出力名を渡します。`Ok` のときだけサンプルを処理します。`Timeout` ではキャンセルを確認して再試行し、`Closed` で出力の読み取りを終え、`Error` は明示的に処理します。タイムアウトが制限するのは 1 回の取得であり、残りの出力の読み取り全体ではありません。キャンセルはストリームの終端を意味しません。 `-1` を指定した取得は、サンプル、`Closed`、エラーのいずれかがあるか、`stop()` の後にのみ戻ります。取得に渡す `Sample` を含め、以前のゼロコピー出力を保持している間はその解放を待つため、ブロックする取得の前に解放してください。
 
 ## 出力の所有権を選択してください。
 
@@ -710,7 +727,7 @@ while (running) {
 }
 
 run.close_input();
-while (auto output = run.pull("detections", /*timeout_ms=*/1000)) {
+while (auto output = run.pull("detections", /*timeout_ms=*/-1)) {
   count_output_by_stream(output->stream_id);
 }
 run.close();
@@ -747,10 +764,11 @@ while running:
 
 run.close_input()
 while True:
-    output = run.pull("detections", timeout_ms=1000)
+    output = run.pull("detections", timeout_ms=-1)
     if output is None:
         break
     count_output_by_stream(output.stream_id)
+    del output
 run.close()
 ```
 
@@ -956,8 +974,10 @@ graph = pyneat.Graph("detector", graph_options)
 auto run = graph.build(options);
 
 for (int i = 0; i < warmup_frames; ++i) {
-  run.push(next_inputs());
-  (void)run.pull(/*timeout_ms=*/5000);
+  // A late warm-up output would be counted in the measurement.
+  if (!run.push(next_inputs()) || !run.pull(/*timeout_ms=*/5000)) {
+    throw std::runtime_error("warm-up output missing; not starting the measurement");
+  }
 }
 
 auto measurement = run.start_measurement();
@@ -988,7 +1008,7 @@ while (has_input() || in_flight > 0) {
 }
 
 run.close_input();
-while (auto output = run.pull(/*timeout_ms=*/1000)) {
+while (auto output = run.pull(/*timeout_ms=*/-1)) {
   ++outputs_seen;
 }
 
@@ -1004,8 +1024,9 @@ run.close();
 run = graph.build(options)
 
 for _ in range(warmup_frames):
-    run.push(next_inputs())
-    run.pull(timeout_ms=5000)
+    # A late warm-up output would be counted in the measurement.
+    if not run.push(next_inputs()) or run.pull(timeout_ms=5000) is None:
+        raise RuntimeError("warm-up output missing; not starting the measurement")
 
 measurement = run.start_measurement()
 
@@ -1030,10 +1051,11 @@ while has_input() or in_flight > 0:
 
 run.close_input()
 while True:
-    output = run.pull(timeout_ms=1000)
+    output = run.pull(timeout_ms=-1)
     if output is None:
         break
     outputs_seen += 1
+    del output
 
 report = measurement.stop()
 run.save_json(report, "run_after_measurement.json")

@@ -43,17 +43,21 @@ If the graph contains its own source node, build or run it without app input. Do
 
 Use `graph.run()` for a source-to-sink job where the graph owns both input and output. Use `graph.build()` when your app needs to pull results, measure the run, or stop it deliberately.
 
+On a graph with multiple pipeline segments, the first pull may need to wait for downstream segments to build. That wait counts toward `timeout_ms`. Choose a first-frame timeout that leaves room for startup. These examples allow 5 seconds per attempt until the first frame arrives on the default output, `detections`, then use 1 second for later pulls.
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
 ```cpp
 auto run = graph.build();
+int timeout_ms = 5000;
 
 while (running && run.can_pull()) {
-  auto sample = run.pull("detections", /*timeout_ms=*/1000);
+  auto sample = run.pull("detections", timeout_ms);
   if (!sample) {
     continue;
   }
+  timeout_ms = 1000;
   handle(*sample);
 }
 
@@ -65,12 +69,14 @@ run.close();
 
 ```python
 run = graph.build()
+timeout_ms = 5000
 
 try:
     while running and run.can_pull():
-        sample = run.pull("detections", timeout_ms=1000)
+        sample = run.pull("detections", timeout_ms=timeout_ms)
         if sample is None:
             continue
+        timeout_ms = 1000
         handle(sample)
 finally:
     run.close()
@@ -79,7 +85,7 @@ finally:
 </CodeTab>
 </CodeTabs>
 
-For long-running sources, make your application decide when to exit the loop and call `close()`. A timeout means no output arrived in that window; it does not always mean the source is done.
+An empty result can mean a timeout or end-of-stream. Retry while your application still wants output and `run.can_pull()` is true. Call `close()` when you leave the loop.
 
 ## Run once
 
@@ -125,10 +131,13 @@ Use `Graph.build(...)` when your application owns the loop.
 auto run = graph.build();
 
 run.push("image", std::vector<cv::Mat>{frame});
-simaai::neat::TensorList outputs = run.pull_tensors("classes", /*timeout_ms=*/2000);
+{
+  simaai::neat::TensorList outputs = run.pull_tensors("classes", /*timeout_ms=*/2000);
+  // Process outputs before leaving this scope.
+}
 
 run.close_input();
-while (auto sample = run.pull(/*timeout_ms=*/100)) {
+while (auto sample = run.pull(/*timeout_ms=*/-1)) {
   // Drain remaining output after end-of-input.
 }
 run.close();
@@ -142,19 +151,22 @@ run = graph.build()
 
 run.push("image", [tensor])
 outputs = run.pull_tensors("classes", timeout_ms=2000)
+# Process outputs before releasing them.
+del outputs
 
 run.close_input()
 while True:
-    sample = run.pull(timeout_ms=100)
+    sample = run.pull(timeout_ms=-1)
     if sample is None:
         break
+    del sample
 run.close()
 ```
 
 </CodeTab>
 </CodeTabs>
 
-Use `close_input()` when you are done pushing and want in-flight work to finish. Use `close()` when you want to tear the run down; C++ also exposes `stop()` as the immediate-stop spelling.
+Use `close_input()` when the application has finished pushing and in-flight work should finish. In these finite examples with one output, `pull(-1)` waits without a deadline after all input is closed. An empty result (`None` in Python) means the output has closed; errors propagate. Release each borrowed output before the next blocking pull. Use `close()` to tear down the run; C++ also exposes `stop()` for immediate cancellation.
 
 ## Use a reusable Run for request/response
 
@@ -322,6 +334,12 @@ already in host memory, such as an `Owned` output, without copying. Use `clone()
 an independent copy. Explicit software conversion and `advanced.copy_input` remain copy
 boundaries. `SIMA_OUTPUT_MEMORY_DEFAULT=owned` deliberately selects owned output
 for `Auto`; it does not override an explicit per-run choice.
+
+When a pull copies numerical tensor views, their storage, segment and mapping
+lengths may be shorter than the producer's. Read through the published tensor
+views rather than using the producer's backing size as the payload size. Shared
+views and layout-required padding are preserved. Unused gaps in the copy are
+zero-filled.
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -542,10 +560,9 @@ std::thread producer([&] {
 });
 
 std::thread consumer([&] {
-  simaai::neat::Sample output;
-  simaai::neat::PullError error;
-
   while (true) {
+    simaai::neat::Sample output;  // Released before the next wait.
+    simaai::neat::PullError error;
     switch (run.pull("detections", /*timeout_ms=*/100, output, &error)) {
     case simaai::neat::PullStatus::Ok:
       handle_output(output);
@@ -573,7 +590,6 @@ run.close();
 import threading
 
 run = graph.build(options)
-producer_done = threading.Event()
 
 def producer() -> None:
     try:
@@ -584,18 +600,18 @@ def producer() -> None:
             if not run.try_push("image", [sample]):
                 count_local_drop(sample.stream_id)
     finally:
-        producer_done.set()
         run.close_input()
 
 def consumer() -> None:
     while True:
-        timeout_ms = -1 if producer_done.is_set() else 100
-        output = run.pull("detections", timeout_ms=timeout_ms)
-        if output is None:
-            if producer_done.is_set():
-                break
-            continue
-        handle_output(output)
+        status, output, error = run.pull_status("detections", 100)
+        if status == pyneat.PullStatus.Ok:
+            handle_output(output)
+        elif status == pyneat.PullStatus.Closed:
+            break
+        elif status == pyneat.PullStatus.Error:
+            raise RuntimeError(error.message)
+        del output  # On Timeout, pull again; release each output before the next wait.
 
 producer_thread = threading.Thread(target=producer)
 consumer_thread = threading.Thread(target=consumer)
@@ -609,7 +625,7 @@ run.close()
 </CodeTab>
 </CodeTabs>
 
-In C++, use the status-aware `pull(...)` overload when timeout, end-of-stream, and errors must be handled differently. In Python, `pull(...)` returns `None` when no sample is returned for that call, so pair it with your own producer/shutdown state.
+Both consumers use the status-aware pull: `run.pull(name, timeout_ms, sample, &error)` in C++ and `run.pull_status(name, timeout_ms)` in Python. Consume the sample on `Ok`, pull again on `Timeout`, stop on `Closed`, and handle `Error`. In Python, `pull(...)` returns `None` both on a timeout and at the end of the stream, so it cannot end this loop by itself.
 
 ## Close, drain, or stop deliberately
 
@@ -622,6 +638,8 @@ Pick the shutdown path that matches your intent. Do not keep pushing into a run 
 | Release runtime resources | `close()` | Call after drain or cancellation, or let the `Run` object leave scope. |
 
 For batch work, close input, drain output, then close the run. For live work, stop producers first, then stop or close the run. No zombie producers, no haunted queues.
+
+If the application needs to check for cancellation between pulls, use a finite wait with `run.pull(timeout_ms, sample, &error)` in C++ or `run.pull_status(timeout_ms)` in Python. Pass the output name as the first argument when needed. Consume a sample only on `Ok`, check for cancellation and retry on `Timeout`, finish the drain on `Closed`, and handle `Error` explicitly. The timeout bounds one pull, not the whole drain. Cancellation is not end-of-stream. A pull with `-1` returns only with a sample, `Closed`, an error, or after `stop()`. While older zero-copy outputs are held, including the `Sample` you pass to the pull, it waits for their release, so release them before a blocking pull.
 
 ## Choose output ownership
 
@@ -739,7 +757,7 @@ while (running) {
 }
 
 run.close_input();
-while (auto output = run.pull("detections", /*timeout_ms=*/1000)) {
+while (auto output = run.pull("detections", /*timeout_ms=*/-1)) {
   count_output_by_stream(output->stream_id);
 }
 run.close();
@@ -776,10 +794,11 @@ while running:
 
 run.close_input()
 while True:
-    output = run.pull("detections", timeout_ms=1000)
+    output = run.pull("detections", timeout_ms=-1)
     if output is None:
         break
     count_output_by_stream(output.stream_id)
+    del output
 run.close()
 ```
 
@@ -985,8 +1004,10 @@ Use this shape for an app-pushed graph. Replace `next_inputs()` with your input 
 auto run = graph.build(options);
 
 for (int i = 0; i < warmup_frames; ++i) {
-  run.push(next_inputs());
-  (void)run.pull(/*timeout_ms=*/5000);
+  // A late warm-up output would be counted in the measurement.
+  if (!run.push(next_inputs()) || !run.pull(/*timeout_ms=*/5000)) {
+    throw std::runtime_error("warm-up output missing; not starting the measurement");
+  }
 }
 
 auto measurement = run.start_measurement();
@@ -1017,7 +1038,7 @@ while (has_input() || in_flight > 0) {
 }
 
 run.close_input();
-while (auto output = run.pull(/*timeout_ms=*/1000)) {
+while (auto output = run.pull(/*timeout_ms=*/-1)) {
   ++outputs_seen;
 }
 
@@ -1033,8 +1054,9 @@ run.close();
 run = graph.build(options)
 
 for _ in range(warmup_frames):
-    run.push(next_inputs())
-    run.pull(timeout_ms=5000)
+    # A late warm-up output would be counted in the measurement.
+    if not run.push(next_inputs()) or run.pull(timeout_ms=5000) is None:
+        raise RuntimeError("warm-up output missing; not starting the measurement")
 
 measurement = run.start_measurement()
 
@@ -1059,10 +1081,11 @@ while has_input() or in_flight > 0:
 
 run.close_input()
 while True:
-    output = run.pull(timeout_ms=1000)
+    output = run.pull(timeout_ms=-1)
     if output is None:
         break
     outputs_seen += 1
+    del output
 
 report = measurement.stop()
 run.save_json(report, "run_after_measurement.json")
