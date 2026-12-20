@@ -35,6 +35,8 @@ class NeatError;
 
 namespace simaai::neat::runtime {
 
+struct MeasurementObservers;
+
 struct ExecutionGraphPlan;
 struct PipelineSegmentPlan;
 
@@ -60,7 +62,6 @@ struct GraphSampleIdentityKeyHash {
 
 struct GraphSampleTimingState {
   std::chrono::steady_clock::time_point graph_entry_at{};
-  std::string input_endpoint;
   std::uint64_t generation = 0;
   bool ambiguous = false;
 };
@@ -70,13 +71,16 @@ struct GraphSampleTimingOrderEntry {
   std::uint64_t generation = 0;
 };
 
-struct GraphSampleTimingEvent {
-  std::string endpoint;
-  std::string stream_id;
-  GraphSampleTimingKeyKind key_kind = GraphSampleTimingKeyKind::OrigInputSeq;
-  std::int64_t key_value = -1;
-  double timestamp_s = 0.0;
-};
+// Milliseconds left before `deadline`, rounded up: a positive remainder never becomes a poll.
+inline int timeout_ms_until(std::chrono::steady_clock::time_point deadline,
+                            std::chrono::steady_clock::time_point now) {
+  return now < deadline ? static_cast<int>(
+                              std::chrono::ceil<std::chrono::milliseconds>(deadline - now).count())
+                        : 0;
+}
+
+// Sleeps one pull retry pause, cut to the time left before `deadline`; false once it has passed.
+bool pause_before_retry(const std::optional<std::chrono::steady_clock::time_point>& deadline);
 
 inline OverflowPolicy resolve_overflow_policy(const RunOptions& options) {
   if (options.overflow_policy != OverflowPolicy::Auto)
@@ -199,6 +203,7 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   std::optional<Sample> pull_optional(int timeout_ms = -1);
   bool attach_public_output_loan(Sample& sample, std::string* err = nullptr);
 
+  RunStats counter_stats() const;
   RunStats stats() const;
   InputStreamStats input_stats() const;
   RunDiagSnapshot diag_snapshot() const;
@@ -235,7 +240,7 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
                                               const PullError* source_close_detail);
   std::optional<PullError> graph_last_error_detail() const;
   std::optional<PullError> graph_close_detail(simaai::neat::graph::NodeId sink_node) const;
-  bool graph_sink_closed(simaai::neat::graph::NodeId node_id) const;
+  bool graph_sink_drained(simaai::neat::graph::NodeId node_id) const;
   bool ensure_graph_pipeline_built(std::size_t index, const Sample& sample, std::string* err,
                                    bool allow_startup_preflight = false,
                                    bool cancel_on_public_input_close = false,
@@ -249,20 +254,15 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
                                    bool cancel_on_public_input_close);
   bool graph_push(simaai::neat::graph::NodeId node_id, simaai::neat::graph::PortId port,
                   bool has_port, const Sample& sample, const EdgeRouterOptions& options);
-  void record_graph_sample_entry(std::string_view endpoint, const Sample& sample,
-                                 std::chrono::steady_clock::time_point at);
-  void record_graph_sample_output(std::string_view endpoint, const Sample& sample,
-                                  std::chrono::steady_clock::time_point at);
+  void record_graph_sample_entry(const Sample& sample, std::chrono::steady_clock::time_point at);
+  void record_graph_sample_output(const Sample& sample);
   void graph_sanitize_pipeline_input(std::size_t index, Sample& sample);
   void graph_restore_stream_id_if_needed(std::size_t index, Sample& sample);
-  std::optional<RuntimeSinkQueueMsg> graph_pull_msg(simaai::neat::graph::NodeId node_id,
-                                                    int timeout_ms);
   std::optional<RuntimeSinkQueueMsg>
-  graph_pull_msg_with_restore_reservation(simaai::neat::graph::NodeId node_id, int timeout_ms);
-  bool graph_restore_sink_front(simaai::neat::graph::NodeId node_id, RuntimeSinkQueueMsg&& msg);
-  bool graph_restore_reserved_sink_front(simaai::neat::graph::NodeId node_id,
-                                         RuntimeSinkQueueMsg&& msg);
-  bool graph_release_sink_restore_reservation(simaai::neat::graph::NodeId node_id);
+  graph_pull_msg(graph::NodeId node_id, int timeout_ms,
+                 std::chrono::steady_clock::time_point* reserved_stamp = nullptr);
+  bool graph_restore_reserved_sink_front(graph::NodeId node_id, RuntimeSinkQueueMsg&& msg,
+                                         std::chrono::steady_clock::time_point stamp);
   std::optional<Sample> graph_pull(simaai::neat::graph::NodeId node_id, int timeout_ms);
   GraphSinkQueue::Delivery graph_sink_delivery(graph::NodeId sink) const;
   // Releases realtime credits and applies Owned copying to a sample leaving a graph sink.
@@ -273,6 +273,8 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   RunMode mode = RunMode::Async;
   pipeline_internal::InputMemoryTarget model_input_allocation =
       pipeline_internal::InputMemoryTarget::Unspecified;
+  // Inferences per pulled output: the compiled batch of the Model that built this run, else 1.
+  int model_batch_size = 1;
 
   // Phase 3B: the existing linear Run path is represented as one default
   // pipeline segment. Later Phase 3 slices will generalize this to a vector of
@@ -310,11 +312,14 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   bool pull_timing_init = false;
   bool measurement_active = false;
   bool measurement_output_timing_init = false;
-  std::chrono::steady_clock::time_point measurement_started_at{};
+  // Optional observers are controlled only by measurement start/stop/abandon.
+  std::mutex measurement_control_mu;
+  std::weak_ptr<MeasurementObservers> measurement_observers;
+  std::uint64_t measurement_epoch = 0;
+  std::uint64_t measurement_graph_admission_ns = 0;
   std::vector<double> measurement_latencies_ms;
   std::vector<double> measurement_frame_gaps_ms;
-  std::vector<GraphSampleTimingEvent> measurement_graph_entries;
-  std::vector<GraphSampleTimingEvent> measurement_graph_pulls;
+  std::optional<std::vector<GraphSampleIdentityKey>> measurement_graph_entries;
 
   std::atomic<std::uint64_t> inputs_enqueued{0};
   std::atomic<std::uint64_t> inputs_dropped{0};
@@ -341,7 +346,9 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   // A graph transport thread may observe EOS while the graph owner is tearing
   // down the same child pipeline. Only one caller may join its worker threads.
   mutable std::mutex stop_mu;
-  bool stop_started = false;
+  // Set only by stop(), unlike stop_requested, which end of stream also sets. Atomic so a
+  // pull can read it without stop_mu, which stop() holds while it joins streaming threads.
+  std::atomic<bool> stop_started{false};
   std::unordered_map<GraphSampleIdentityKey, GraphSampleTimingState, GraphSampleIdentityKeyHash>
       graph_sample_timing_by_key;
   std::deque<GraphSampleTimingOrderEntry> graph_sample_timing_order;
@@ -361,5 +368,39 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
 };
 
 void initialize_run_identity(RunCore& core);
+
+// A frame a pull took from a graph sink with its slot reserved. The pull hands the frame on or puts
+// it back; if the pull unwinds first, the slot is released, so waiters on a closed sink still end.
+class ReservedSinkFrame {
+public:
+  ReservedSinkFrame(RunCore& core, simaai::neat::graph::NodeId node,
+                    std::chrono::steady_clock::time_point stamp) noexcept
+      : core_(&core), node_(node), stamp_(stamp) {}
+  ReservedSinkFrame(const ReservedSinkFrame&) = delete;
+  ReservedSinkFrame& operator=(const ReservedSinkFrame&) = delete;
+  ~ReservedSinkFrame() {
+    if (core_) {
+      // Not delivered: no residence is recorded.
+      (void)core_->graph_execution().sinks.at(node_)->release_restore_reservation(
+          std::chrono::steady_clock::time_point{});
+    }
+  }
+
+  // Hands the frame on. The guard is settled once the slot is released, before the delivery is
+  // traced: a trace that throws must not release another pull's slot.
+  void commit(const RuntimeSinkQueueMsg& msg);
+
+  // Puts the frame back at the front of the sink; false if it held no reservation.
+  bool restore(RuntimeSinkQueueMsg&& msg) {
+    const bool restored = core_->graph_restore_reserved_sink_front(node_, std::move(msg), stamp_);
+    core_ = nullptr;
+    return restored;
+  }
+
+private:
+  RunCore* core_;
+  simaai::neat::graph::NodeId node_;
+  std::chrono::steady_clock::time_point stamp_;
+};
 
 } // namespace simaai::neat::runtime

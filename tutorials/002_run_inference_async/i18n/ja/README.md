@@ -41,7 +41,7 @@
 
 **C++:** `pull()` は `optional<Sample>` を返します。バイトを読み取る前に、`tensors_from_sample(...)` を使用してテンソルを抽出します。
 
-**Python:** `pull()` は `Sample` または `None` を返します。`sample.tensor.to_numpy()` は、`argmax` に渡す配列を提供します。
+**Python:** `pull()` は `Sample` または `None` を返します。出力はテンソルセットとして届くため、`sample.tensors[0].to_numpy()` で `argmax` に渡す配列を取得します。スクリプトではこの参照を `first_tensor(sample)` にまとめています。
 
 ## Run
 
