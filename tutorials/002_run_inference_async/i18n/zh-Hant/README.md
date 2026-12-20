@@ -41,7 +41,7 @@
 
 **C++：** `pull()` 會回傳一個 `optional<Sample>`；在讀取位元組之前，使用 `tensors_from_sample(...)` 提取張量。
 
-**Python：** `pull()` 會回傳一個 `Sample` 或 `None`；`sample.tensor.to_numpy()` 會將陣列傳遞給 `argmax`。
+**Python：** `pull()` 會回傳一個 `Sample` 或 `None`。輸出會以張量集合的形式送達：`sample.tensors[0].to_numpy()` 可取得要交給 `argmax` 的陣列，而腳本將這個查找包裝在 `first_tensor(sample)` 中。
 
 ## Run
 

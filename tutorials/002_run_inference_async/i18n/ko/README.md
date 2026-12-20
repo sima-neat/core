@@ -41,7 +41,7 @@
 
 **C++:** `pull()`은 `optional<Sample>`을 반환합니다. 바이트를 읽기 전에 `tensors_from_sample(...)`을 사용하여 텐서를 추출합니다.
 
-**Python:** `pull()`은 `Sample` 또는 `None`을 반환합니다. `sample.tensor.to_numpy()`를 사용하여 배열을 가져온 다음 `argmax`를 적용합니다.
+**Python:** `pull()`은 `Sample` 또는 `None`을 반환합니다. 출력은 텐서 세트로 전달되므로 `sample.tensors[0].to_numpy()`로 `argmax`를 적용할 배열을 가져옵니다. 스크립트에서는 이 조회를 `first_tensor(sample)`로 감쌉니다.
 
 ## Run
 

@@ -87,6 +87,43 @@ print("graph outputs:", classifier.outputs())
 
 アプリからプッシュされるグラフの場合、入力エンドポイントに、アプリケーションの概念に関連する名前を付けます：`image`、`left_camera`、`metadata`、`prompt`。ソースが所有するグラフの場合、出力コントラクトを調べて、ソースパスから出力されるものを取得します。
 
+### デコーダーを使わずに NV12 画像入力にシードを渡す {#seed-nv12-without-a-decoder}
+
+アプリケーションがデータをプッシュし、対象の NV12 画像入力が一つに定まっているグラフでは、シードで入力の形状と形式を指定できます。入力制限の範囲内で、実際の入力を代表する偶数の幅と高さを選びます。構成済みの `graph` に次のように渡します。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+// Needs a Neat Library built with OpenCV support.
+cv::Mat nv12(720 * 3 / 2, 1280, CV_8UC1, cv::Scalar(0));
+auto seed = simaai::neat::Tensor::from_cv_mat(
+    nv12, simaai::neat::ImageSpec::PixelFormat::NV12);
+auto run = graph.build(simaai::neat::TensorList{seed});
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+nv12 = np.zeros((720 * 3 // 2, 1280), dtype=np.uint8)
+seed = pyneat.Tensor.from_numpy(nv12, image_format=pyneat.PixelFormat.NV12)
+run = graph.build([seed])
+```
+
+</CodeTab>
+</CodeTabs>
+
+2 次元の `uint8` 画像（OpenCV では `CV_8UC1`）では、Y 行の後ろにその半分の数のインターリーブされた UV 行を格納します。各行のバイトストライドは同じです。この例では、論理上の画像は 720 行で、実際には 1080 行を格納します。形式の引数は既存のバイト列を記述するだけで、色は変換しません。作成されるテンソルの形状は `[720, 1280]` で、Y 平面と UV 平面を持ちます。
+
+どちらの呼び出しも、既定で DSP メモリに独自のストレージを持つテンソルを作成します。入力が CPU メモリを受け入れる場合に限り、`TensorMemory::CPU`（C++）または `memory=pyneat.TensorMemory.CPU`（Python）を渡してください。`Tensor::from_cv_mat_view`、または Python で `copy=False` と CPU メモリを指定して作成したビューは元の行ストライドを保持するため、より広い画像の一部の領域も使えます。ビルドとプッシュでは見えているバイトだけがコピーされます。NV12 の領域は、保存されているすべての行を含み、偶数列から始まる偶数の幅を持つ必要があります。それ以外の NV12 領域は、拒否されるか、エラーにならずに色が正しくなくなることがあります。別の切り出しでは、切り出しが偶数の行と列から始まり、幅と高さが偶数の場合に限り、切り出した Y と UV の行を新しく積み重ねた画像にコピーしてください。それ以外の場合は、NV12 に変換する前に画像を切り出してください。Python では、`Tensor.from_dlpack`、`Tensor.from_torch`、および `image_format=pyneat.PixelFormat.NV12` を指定して `build`、`run`、`push` に渡した配列にも同じ規則が適用されます。シードにメタデータを付ける場合は、`TensorList` の代わりに `Sample` を使います。C++ では、行を積み重ねた行列を `std::vector<cv::Mat>` オーバーロードに渡さないでください。その経路は NV12 平面ではなくパック形式の画像を想定します。
+
+NV12 テンソルは平面を持つため、`to_numpy()` や DLPack エクスポートは使えません。ピクセルを読むには `copy_payload_bytes()` を呼び出し、`planes` の各要素の `byte_offset` と `strides_bytes` を使います。
+
+`startup_preflight` が有効な場合、ビルド中にシードを送信し、その出力を破棄することがあります。実際のフレームはビルド後にプッシュしてください。シードは `preprocess.input_max_width`、`preprocess.input_max_height`、モデルのターゲットサイズを変更しません。ソースが入力を所有するグラフでは、通常はアプリケーションから入力を渡さずに `graph.build()` を呼び出します。
+
+[シードを使うパイプラインビルド](/develop-apps/development-workflow/pipeline)、[モデル入力の制限](/develop-apps/development-workflow/model)、[テンソルとサンプルの入力](/develop-apps/development-workflow/core_types)を参照してください。
+
 ## グラフのオプションを選択してください。
 
 グラフ全体の動作については、[`GraphOptions`](/reference/{lsa}/structs/simaai-neat-graphoptions) を使用してください。実行時の動作については、後で `RunOptions` を使用します。
@@ -98,7 +135,7 @@ print("graph outputs:", classifier.outputs())
 | グラフ診断の制御 | `VerboseOptions` | まず、本番環境での出力から始めます。証拠を収集する際にのみ、デバッグ出力を増やしてください。 |
 | 出力キューの動作を選択してください。 | `OutputOptions::Latest()`、`EveryFrame(...)`、または`Clocked(...)` | 新鮮さ、完全性、または指定時間内の配達のいずれかを選択してください。 |
 | ライブのグラフフラグメントを接続します。 | `GraphLinkOptions`、`RealtimeLatestByStream` を使用 | デコードされたフレームの受信を制御しながら、各ストリームを常に最新の状態に保ちます。 |
-| コールバック関数の実行範囲を制限する | `callback_timeout_ms` | C++のコールバック形式の出力処理と組み合わせて使用することで、コールバックの処理速度が遅くても、それがグラフの問題として誤認されるのを防ぐことができます。 |
+| ソースの取得待ち時間を設定する | `callback_timeout_ms` | 1 回の取得あたりの待ち時間です。タイムアウトすると取得を再試行します。コールバックの実行時間は制限しません。 |
 | 高度な実行を最適化する | `advanced_execution` | デフォルトのグラフに測定された基準値が設定されてからのみ使用してください。 |
 | A65 カーネル実行スレッド数を制限する | `kernel_runner_a65_workers` | デフォルトは `2`、指定範囲は `1`–`64` です。グラフの数値演算 A65 ステージに適用され、EV74 や MLA には適用されません。 |
 
@@ -218,6 +255,31 @@ print(report.to_json())
 </CodeTabs>
 
 `ValidateOptions.parse_launch` は、生成されたパイプライン文字列をチェックします。`ValidateOptions.enforce_names` は、名前が付けられていない、または予期しない要素を検出します。グラフのオプションを変更する前に、レポートを参照してください。まずは証拠を確認し、その後で調整を行います。
+
+### アプリ入力を使ってグラフを検証する {#validate-with-app-input}
+
+線形のプッシュグラフでは、`InputOptions` に合うフレームを 1 つ渡します。Python のオーバーロードは、`Tensor` または DLPack 対応の値を 1 つだけ含むリストかタプルを受け取ります。
+
+```python
+import numpy as np
+import pyneat
+
+options = pyneat.InputOptions()
+options.payload_type = pyneat.PayloadType.Image
+options.format = pyneat.Format.RGB
+options.width, options.height, options.depth = 32, 24, 3
+options.is_live = False
+
+graph = pyneat.Graph()
+graph.add(pyneat.nodes.input("in", options))
+graph.add(pyneat.nodes.output("out"))
+
+frame = np.zeros((24, 32, 3), dtype=np.uint8)
+report = graph.validate(pyneat.ValidateOptions(), [frame])
+print(report.to_json())
+```
+
+行にパディングのない密な HW または HWC を使います。1 チャネルまたは 3 チャネルの `uint8` 画像か、`float32` テンソルを渡してください。元の配列形状だけではレイアウトが決まらない場合は、レイアウトを指定した `Tensor` を渡してください。検証で CHW を転置することはありません。画像入力では、上の例のように `payload_type` を `Image` に設定してください。`Auto` のままだと、画像形式を持たない配列はテンソルとして読み込まれます。`InputOptions.format` を明示した画像入力では、画像形式を宣言した `Tensor` は `run()` と同じくその形式と一致している必要があり、一致しない場合は `NeatError` になります。互換性のある CPU ストレージをバインディングでコピーせず参照できますが、ネイティブの検証ではプリロール用に入力を一時領域へ移す場合があります。`parse_launch=False` のレポートは構造の検査結果のみを示し、実際に入力を受け入れられることは確認しません。
 
 ## グラフの作成
 
@@ -690,9 +752,34 @@ adapter.connect("raw", "image");                   // pass data directly between
 | `graph.custom(...)` | C++とPython | 線形のグラフに、バックエンドのフラグメントを組み込む必要があります。 |
 | `nodes::Custom(...)` / `pyneat.nodes.custom(...)` | C++とPython | 明示的なトポロジー内にカスタムノードが必要です。 |
 | `run_rtsp(...)` | C++とPython | このグラフは、RTSPを介してH.264形式の出力を提供する役割を担う必要があります。 |
-| `set_tensor_callback(...)` | C++ | C++コードでは、プルループの代わりに、コールバックベースのテンソル処理が必要です。コールバックの遅延が問題となる場合は、`GraphOptions.callback_timeout_ms`と組み合わせて使用してください。 |
+| `set_tensor_callback(...)` | C++ と Python | 取得ループを書かずに、ソースグラフの単一テンソル出力を受け取ります。 |
 
 まず、公開されているノードとグループを優先的に使用してください。安定したノードがそのタスクに存在しない場合にのみ、生のカスタムフラグメントを使用してください。
+
+### コールバックでソース出力を受け取る {#consume-source-output-with-a-callback}
+
+ソースグラフがサンプルごとにテンソルを 1 つ出力する場合は、コールバックを登録して `graph.run_source()`（または入力なしの `graph.run()`）を呼び出します。コールバックは呼び出し元のスレッドで実行されます。処理を続けるには `True`、停止するには `False` を返してください。コールバックは出力とストレージを共有する、所有権のある `Tensor` 値を受け取ります。その値を保持している間はストレージも有効です。
+
+```python
+graph = pyneat.Graph()
+graph.custom_with_role(
+    "videotestsrc num-buffers=1 ! video/x-raw,format=RGB,width=320,height=240",
+    pyneat.InputRole.Source,
+)
+graph.add(pyneat.nodes.output("out"))
+
+def show_shape(tensor):
+    print(tensor.shape)
+    return False
+
+graph.set_tensor_callback(show_shape)
+try:
+    graph.run_source()
+finally:
+    graph.set_tensor_callback(None)
+```
+
+コールバックの設定や解除は実行と実行の間に行ってください。コールバック内から同じグラフのソース実行を再度開始しないでください。使用後は `None` を渡して解除してください。特に、コールバックがグラフを参照している場合は解除が必要です。コールバック内で発生した Python の例外は呼び出し元に伝わります。コールバックはグラフに保存されないため、読み込み後に再登録してください。
 
 ### グラフ定義を保存して再読み込み
 
@@ -721,7 +808,15 @@ run = loaded.build()
 </CodeTab>
 </CodeTabs>
 
-保存されたグラフファイルを、アプリケーションが意図的にバージョン管理しない限り、ビルドのアーティファクトとして扱います。これらのファイルはグラフの構成を記録しますが、モデルのコントラクト、入力データ、またはランタイム測定データは置き換えないことに注意してください。
+保存されたグラフファイルは定義であり、モデルのスナップショットではありません。元のモデルアーカイブを記録済みの `source_path` から読み取れるようにしてください。相対パスは保存ファイルのあるディレクトリではなく、読み込みプロセスの作業ディレクトリを基準に解決します。以前の展開ディレクトリは不要です。保存済みの `model_id` は参照用です。
+
+読み込み時に、アーカイブと保存済みのモデルおよびルートのオプションからモデルノードを再構築します。ローダーはノードの数、種類の並び、モデルのノード間の接続を確認し、保存済みのエンドポイント名と接続を保持します。生成されたノードのオプション、ラベル、起動テキストの保存値は使用しません。アーカイブが元と同一かどうかは確認しません。アーカイブや Core のリリースの変更で同じノードを再構築できない場合は、コードでグラフを作り直して再度保存してください。モデルの構造化エラーでは、元の診断と対処方法が保持され、保存済みのグラフと該当フラグメントが示されます。
+
+`Model` フラグメントを含むグラフを保存すると、そのフラグメント自体ではなく、それを含むグラフの `kernel_runner_a65_workers` が既定値と異なる場合に記録されます。有効範囲は `1`～`64` です。この設定がないファイルでは `2` が使われます。モデルフラグメントを含まないグラフでは、この設定は保存されません。グラフファイルは実行設定のすべてを保存するわけではありません。サポートされる値を使い、保存できない設定はアプリケーションコードに残してください。
+
+0.7.0 より前に保存されたファイルでは、モデルオプションの `num_classes`、`decode_type_option`、`semantic_segmentation`、`advanced_execution`、ルートオプションの `advanced_execution`、および `kernel_runner_a65_workers` など、それを含むグラフの実行設定が省略されている場合があります。省略された設定は既定値で読み込まれます。グラフでいずれかを設定している場合は、コードでグラフを一度作り直してから再度保存してください。
+
+アーカイブから再構築されるのはモデルフラグメントだけです。単独で追加した `Preproc` や `SimaBoxDecode` などのノードには、グラフの保存時に保持されないことがある型付き設定が必要です。その場合は、グラフをビルドする前にコードからノードを作り直す必要があります。
 
 ## 推奨される方法
 
@@ -746,6 +841,12 @@ nodes::Output("out");     // acceptable for small tests, but unclear in applicat
 ```
 
 名前のない `Output()` ノードを 3 つ直接接続すると、名前は `output`、`output_2`、`output_3` になります。`Graph("classes")` フラグメントに `add()` で追加した名前のない出力が 3 つだけ含まれる場合、名前は `classes_0`、`classes_1`、`classes_2` になります。`connect()` では、名前付きフラグメント内の出力はデフォルト名を保持する場合があります。明示的な名前とユーザーが命名したフラグメントが優先されます。
+
+`Input` ノードだけで構成される名前付きフラグメントは、未接続で名前のない入力にフォールバック名を付けられます。明示した入力名が優先されます。保存時には解決済みの入力名が記録されるため、読み込み後も同じ名前を使えます。
+
+`Graph::inputs()` と `Graph::outputs()` は、合成に使える未接続のモデルポートを列挙することがあります。ルートが片側にすでに `Input` または `Output` ノードを追加している場合、その側のモデルポートのヒントは重複して表示されません。反対側には未接続のポートが残ることがあります。ビルド後に実際の実行時エンドポイントを確認するには、`Run::input_names()` と `Run::output_names()` を使います。
+
+未接続の集約モデル出力では、`Model::RouteOptions::buffer_name` が優先されます。指定がなければ、モデルマニフェスト（`mpk.json` または `*_mpk.json`）の最上位の `name` から名前を決めます。このフィールドがないか空の場合は、アーカイブの拡張子を除いたベース名を使います。既定名には `Model::Options::name_suffix` が引き続き付き、通常どおりエンドポイント名が整形されます。インスタンスごとに異なる既定名が必要な場合は、モデルに異なる接尾辞を指定します。`Output` ノードや個別に公開されたモデル出力の名前、取得したテンソルの `tensor.route.name` は変わりません。
 
 ### 経験則
 

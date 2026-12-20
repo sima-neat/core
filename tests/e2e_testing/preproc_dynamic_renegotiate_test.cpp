@@ -278,7 +278,6 @@ int main() {
     pre_opt.output_dtype = "EVXX_INT8";
     pre_opt.scaling_type = "BILINEAR";
     pre_opt.padding_type = "CENTER";
-    pre_opt.next_cpu = "APU";
     pre_opt.upstream_name = "decoder";
     pre_opt.num_buffers = 4;
     pre_opt.q_scale = 0.25;

@@ -41,7 +41,7 @@
 
 **C++:** `pull()` повертає `optional<Sample>`; перш ніж читати байти, витягніть тензори через `tensors_from_sample(...)`.
 
-**Python:** `pull()` повертає `Sample` або `None`; `sample.tensor.to_numpy()` дає масив, до якого можна застосувати `argmax`.
+**Python:** `pull()` повертає `Sample` або `None`. Результат має вид TensorSet: `sample.tensors[0].to_numpy()` дає масив, до якого можна застосувати `argmax`, а скрипт обгортає це звернення у `first_tensor(sample)`.
 
 ## Run
 
