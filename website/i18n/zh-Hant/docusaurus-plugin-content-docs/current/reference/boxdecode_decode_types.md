@@ -62,7 +62,7 @@ opt.top_k = 100;
 | `top_k` | 最大輸出數量。原始邊界框解碼需要明確的正值上限。綁定模型的節點中，`0` 繼承已解析的 Model 上限。SuperPoint 在 `0` 時使用其設定組合預設值。 |
 | `original_width`, `original_height` | 使用原始幾何建構函時，用於座標映射的原始影像大小。|
 | `model_width`、`model_height` | 用於覆寫模型輸入大小。在使用 `Model` 建構函式時，這會更改空間解碼參數，而非已封裝的張量合約。|
-| `resize_mode_override` | 僅在沒有上游 `Preproc` 階段寫入調整大小的元資料，且您需要明確指定拉伸/信箱/裁剪行為時使用。|
+| `resize_mode_override` | 僅在上游 `Preproc` 未提供調整大小中繼資料的原始路徑中，指定解碼器設定檔允許的調整模式。請勿覆寫產生端實際提供的中繼資料。 |
 | `decode_type_option` | 進階子版面設定選擇器。除非您知道匯出的版面設定，否則請保留為 `Auto`，以便用於模型套件。|
 
 ## 輸入與輸出
@@ -76,22 +76,69 @@ opt.top_k = 100;
 | 偵測 | `decode_bbox(...)` | `pyneat.decode_bbox(...)` | `[N, 6]` float32 框：`x1, y1, x2, y2, score, class_id` |
 | 旋轉物件偵測 | `decode_obb(...)` | `pyneat.decode_obb(...)` | 具有自身儲存空間的幾何資料 `[N, 5]` float32（`cx, cy, width, height, angle_radians`）、分數 `[N]` float32、類別 ID `[N]` int32 |
 | 姿勢 | `decode_pose(...)` | `pyneat.decode_pose(...)` | 方框 `[N, 6]` 和關鍵點 `[N, 17, 3]` float32：`x, y, visibility` |
-| 分割 | `decode_segmentation(...)` | `pyneat.decode_segmentation(...)` | 方塊 `[N, 6]` float32，以及遮罩 `[N, 160, 160]` uint8 |
-| 分割 + 姿態 | `decode_segmentation_pose(...)` | `pyneat.decode_segmentation_pose(...)` | 邊界框 `[N, 6]` float32、遮罩 `[N, 160, 160]` uint8、關鍵點 `[N, 17, 3]` float32 |
+| YOLO 分割 | `decode_segmentation(...)` | `pyneat.decode_segmentation(...)` | 邊界框 `[N, 6]` float32，以及模型網格上的遮罩 `[N, 160, 160]` uint8 |
+| YOLOX 分割 + 姿態 | `decode_segmentation_pose(...)` | `pyneat.decode_segmentation_pose(...)` | 邊界框 `[N, 6]` float32、模型網格上的遮罩 `[N, 160, 160]` uint8、關鍵點 `[N, 17, 3]` float32 |
 | Segment Anything | `decode_segmentation(...)` | `pyneat.decode_segmentation(...)` | 邊界框 `[N, 6]` float32，以及原始影像大小的遮罩 `[N, H, W]` uint8；提示解碼器的 N 為 1 |
 | SuperPoint | `decode_superpoint(...)` | `pyneat.decode_superpoint(...)` | 關鍵點 `[N,2]`，分數 `[N]`，描述子 `[N,D]` |
 
 軸對齊偵測結果的顯示圖可將結果傳給 `SimaRender`。`decode_bbox(...)` 僅適用於既有的方框前置格式；此函式與 `SimaRender` 都不接受旋轉框。
 
+### 疊加 YOLO 遮罩 {#overlay-yolo-masks}
+
+邊界框第 `i` 列與遮罩平面 `i` 描述同一個偵測。有預處理中繼資料時，邊界框座標以原始影像像素為單位。YOLO 遮罩是涵蓋整個模型畫布（含填充區）的網格，而不是邊界框或原始影像。數值是前景強度（0–255）。Segment Anything 遮罩已是原始影像大小，不需要投影。
+
+要將遮罩放到原始影像上，請使用同一影格的預處理轉換。單一輸出的分割 `Model` 會在 `outputs[0].semantic.preprocess` 中傳回此轉換；在圖中，請讀取您要解碼的封裝輸出張量的 `semantic.preprocess`。有多個輸出時，請使用每個結果各自的張量。其中包含來源大小、在模型畫布上的放置位置，以及模型至原始影像的仿射轉換。每個軸上的畫布是放置的內容加上其填充區：`scaled_*`（若 `scaled_*` 為 0 則用 `resized_*`）加上 `pad_*`。Crop 的畫布是 `resized_*`。若中繼資料不存在或不完整，請使用預處理該影格時儲存的轉換，不要只根據尺寸推測。Preproc 會同時發布放置位置與仿射轉換。產生者未寫入 `affine_*` 欄位時，這些欄位會讀成恆等轉換，因此恆等轉換也可能表示未發布任何轉換。只有在放置位置能證實時，範例才會將恆等轉換視為轉換：來源（所選的 ROI 或整個影格）未經縮放，位於畫布上的相同位置。否則範例會拒絕此中繼資料。這是範例本身的檢查：BoxDecode 會解碼哪些影格取決於設定檔，請參閱[裁切座標映射](#crop-coordinate-mapping)。未經縮放、恰好裁掉一列、一欄或兩者的 Crop 確實是恆等轉換，但放置位置無法證實這一點，因此範例會拒絕它。對於 YOLO 分割，BoxDecode 本身就會拒絕這種影格，因此沒有可放置的遮罩。
+
+```python
+import cv2
+import numpy as np
+import pyneat
+
+outputs = model.run([image], timeout_ms=20000)
+p = outputs[0].semantic.preprocess
+seg = pyneat.decode_segmentation(outputs)[0]
+n, rows, cols = seg.masks.shape
+if n:
+    if p is None:
+        raise ValueError("Use the preprocessing transform saved for this frame")
+    content_w = p.scaled_width or p.resized_width
+    content_h = p.scaled_height or p.resized_height
+    canvas_w = content_w + p.pad_left + p.pad_right
+    canvas_h = content_h + p.pad_top + p.pad_bottom
+    placed = (p.pad_left, p.pad_top, content_w, content_h)
+    if p.resize_mode.lower() == "crop":
+        canvas_w, canvas_h = p.resized_width, p.resized_height
+        placed = (0, 0, canvas_w, canvas_h)
+    rois = [(r.x, r.y, r.width, r.height) for r in p.rois]
+    source = rois[0] if len(rois) == 1 else (0, 0, p.original_width, p.original_height)
+    identity = (p.affine_m00, p.affine_m01, p.affine_m02,
+                p.affine_m10, p.affine_m11, p.affine_m12) == (1, 0, 0, 0, 1, 0)
+    if min(canvas_w, canvas_h, p.affine_m00, p.affine_m11) <= 0 or (
+            identity and placed != source):
+        raise ValueError("Use the preprocessing transform saved for this frame")
+    mask = seg.masks.to_numpy(copy=False)[0]
+    sx = p.affine_m00 * canvas_w / cols
+    sy = p.affine_m11 * canvas_h / rows
+    matrix = np.float32([[sx, 0, p.affine_m02 + (sx - 1) / 2],
+                         [0, sy, p.affine_m12 + (sy - 1) / 2]])
+    on_frame = cv2.warpAffine(mask, matrix, (p.original_width, p.original_height))
+```
+
+網格第 `j` 欄的中心位於畫布 x `(j + 0.5) * canvas_w / cols`。仿射轉換將其映射到來源；OpenCV 以像素中心編號，因此再減去 0.5。列的計算方式相同。`matrix` 就是這個正向映射：請勿反轉，也不要再次移除填充區。在 C++ 中，從 `outputs.front().semantic.preprocess` 讀取相同欄位，並將相同的 2×3 矩陣傳給 `cv::warpAffine`。若要二元疊加，請對 `on_frame` 套用閾值，例如大於 127。
+
+相同的程式碼也適用於 `decode_segmentation_pose`。使用單一 ROI 時，ROI 移動的是原始影像上的疊加位置，而不是傳回的平面。對於 ROI，請只在所選 ROI（範例中的 `source`）與原始影像重疊的範圍內繪製。內插可能使遮罩超出該邊界最多半個網格儲存格。
+
+例如，在置中的 640×640 信箱式畫布上，網格的步幅為 4 個模型像素。1280×720 來源佔據網格列 `[35, 125)`；720×1280 來源則佔據相同範圍的欄。640×427 來源上方有 106 列、下方有 107 列填充，因此佔據網格列 `[26.5, 133.25)`：以整列裁切網格會使遮罩偏移。
+
 ## 信箱式放置位置 {#letterbox-placement}
 
-未置中的信箱式調整（例如 `LetterboxPlacement::TopLeft`，請參閱 [Preproc 調整大小](/reference/nodes/preproc#resize-and-aspect-ratio)）受偵測設定檔支援，這些設定檔會使用每個影格的模型座標到原始影像座標仿射轉換來對應邊界框：YOLO 偵測系列、已解碼的 YOLO、EfficientDet、DETR、DetrFocal、CenterNet 與 SSD。姿勢、分割與 RCNN 提議設定檔會拒絕這種調整，而不是傳回偏移的結果。置中的信箱式調整會維持其對應方式。Segment Anything 類型有各自的要求；請參閱 [Segment Anything 規則](#segment-anything-rules)。
+若信箱式調整未置中，例如 `LetterboxPlacement::TopLeft`（請參閱 [Preproc 調整大小](/reference/nodes/preproc#resize-and-aspect-ratio)），解碼器需要每個影格從模型座標到原始影像座標的仿射轉換。YOLO 偵測、已解碼的 YOLO、EfficientDet、CenterNet 及[下列 YOLO 姿態與分割設定檔](#crop-coordinate-mapping)均支援此轉換。DETR、DetrFocal 和 SSD 請勿使用 Letterbox：它們的核心只解碼 Stretch 幾何，而即使有仿射轉換，BoxDecode 仍會將 Letterbox 以信箱式調整傳給核心。Crop 則不同：BoxDecode 僅透過影格的仿射轉換對應 Crop，並將設定檔本身的幾何傳給核心，因此 DETR 和 DetrFocal 接受 Crop。SSD 需要 `ResizeMode::Stretch`。RCNN 提案需要置中的信箱式調整：若在設定解碼器時發現未置中的放置方式，Core 會拒絕並指出設定檔名稱。另請參閱 [Segment Anything 規則](#segment-anything-rules)。
 
 ## 傳統 DETR {#classic-detr}
 
 對於同一查詢網格上的四通道方框 logits，以及最後一個通道為背景的類別 logits，請選擇 `Detr`。將 `decode_type_option` 保持為 `Auto`：配方會選擇 Softmax，不依賴張量名稱。背景會參與分母計算，但不計入前景類別數，也不會被選為輸出。方框座標會套用 sigmoid；此解碼器不適用於已正規化的 focal-loss 方框。
 
-請使用 Stretch 與正值 `top_k`。解碼器不套用 NMS，並透過前處理中繼資料還原原始影格座標。明確指定機率值的配置或衝突的分數啟用函數會遭拒絕。
+請使用正值 `top_k`。要直接調整整個影格的大小，請使用 `ResizeMode::Stretch`。解碼器不套用 NMS，並透過前處理中繼資料還原原始影格座標。明確指定機率值的配置或衝突的分數啟用函數會遭拒絕。
 
 ```python
 options = pyneat.ModelOptions()
@@ -105,7 +152,7 @@ options.score_threshold = 0.7
 
 對依序排列的兩個張量使用 `BoxDecodeType::DetrFocal`（Python：`pyneat.BoxDecodeType.DetrFocal`，權杖 `detr-focal`）：深度4的正規化 `cx,cy,width,height` 座標，接著是深度N的獨立類別logits。查詢軸與資料型別必須相符；N為1–1024。支援FP32、BF16及具有明確量化資訊的INT8儲存格式。
 
-此設定檔僅對類別logits套用sigmoid，並從所有查詢／類別配對中選取全域前K名。同一查詢可產生多個類別。沒有背景類別、方框sigmoid、逐查詢argmax、NMS或小面積篩選。設定正數 `top_k`；若不篩選top-K，設定 `detection_threshold=0`；`nms_iou_threshold=0` 為必要值。使用Stretch及實際的影像／模型尺寸。
+此設定檔僅對類別logits套用sigmoid，並從所有查詢／類別配對中選取全域前K名。同一查詢可產生多個類別。沒有背景類別、方框sigmoid、逐查詢argmax、NMS或小面積篩選。設定正數 `top_k`；若不篩選top-K，設定 `detection_threshold=0`；`nms_iou_threshold=0` 為必要值。要直接調整整個影格的大小，請使用 `ResizeMode::Stretch` 和實際的影像及模型尺寸。
 
 既有 `BBOX` 輸出會將方框裁切至影像邊界，並將XYWH座標四捨五入為整數。`decode_bbox` 將這些座標顯示為浮點數，但不會還原次像素精度。與未裁切的浮點參考比較時，請分別衡量此表示方式對準確度的影響。傳統 `BoxDecodeType::Detr` 維持不變：它需要方框logits及包含背景類別的softmax分數，而非這些張量。
 
@@ -158,7 +205,8 @@ Python 使用相同的名稱：`pyneat.BoxDecodeType.MobileSam`、`EdgeTamSeg`�
 
 ### 各輸出的意義 {#segment-anything-outputs}
 
-BoxDecode 張量使用[具版本的遮罩酬載](#versioned-masks-payload)。`decode_segmentation` 會傳回邊界框 `[N, 6]` 與遮罩 `[N, H, W]`：
+BoxDecode 張量使用[具版本的遮罩酬載](#versioned-masks-payload)。`decode_segmentation` 會傳回邊界框 `[N, 6]` 與遮罩 `[N, H, W]`。
+與 YOLO 模型網格遮罩不同，這些遮罩已是原始影像大小：
 
 - **邊界框。** 以原始影像像素表示的 `x1, y1, x2, y2`。提示解碼器的邊界框是緊貼遮罩像素的邊界框：`x2` 與 `y2` 指向遮罩最後一欄與最後一列的下一個位置，因此 `x2 - x1` 即遮罩的寬度。概念偵測的邊界框來自偵測頭，縮放到原始影像且不裁切。
 - **分數。** 所選遮罩的預測 IoU，或概念查詢的分數。
@@ -374,7 +422,8 @@ offset  size  content
 
 對應的 Python `struct` 格式，用於單一記錄，為 `"<iiiifi"`。
 
-如果存在上游預處理的元資料，則座標將以原始影像的像素為單位。對於由 ROI 預處理的影格，原始影像是完整的來源影格，而不是 ROI (請參閱 [裁切座標映射](#crop-coordinate-mapping))。它們不會正規化到 `[0, 1]`，也不會以模型內部「黑邊」輸入空間的形式表示。
+如果存在上游預處理的元資料，則邊界框座標將以原始影像的像素為單位。對於由 ROI 預處理的影格，原始影像是完整的來源影格，而不是 ROI (請參閱 [裁切座標映射](#crop-coordinate-mapping))。它們不會正規化到 `[0, 1]`，也不會以模型內部「黑邊」輸入空間的形式表示。
+附加的 YOLO 遮罩平面仍使用模型網格；請參閱[疊加 YOLO 遮罩](#overlay-yolo-masks)。
 
 ### 分割 + 姿態的組合酬載
 
@@ -387,7 +436,7 @@ offset  size  content
 | 遮罩 | `4 + 24*top_k` | `mask_w * mask_h` | `uint8`，每個槽位一個平面 |
 | 姿態 | `4 + (24 + mask_w*mask_h)*top_k` | 204 | 17 x `{uint32 x, uint32 y, float32 visibility}` |
 
-使用 `decode_segmentation_pose(...)` 取得邊界框、遮罩及關鍵點。各張量的第 `i` 列代表同一次偵測。若只需邊界框，請使用 `decode_bbox(...)` 或 `BoxDecodeResults(...)`。
+使用 `decode_segmentation_pose(...)` 取得邊界框、遮罩及關鍵點。各張量的第 `i` 列代表同一次偵測。請依照[疊加 YOLO 遮罩](#overlay-yolo-masks)放置遮罩。若只需邊界框，請使用 `decode_bbox(...)` 或 `BoxDecodeResults(...)`。
 
 組合解碼器也接受舊式 `BBOX` 標籤。不支援同時繪製遮罩與姿態。
 不要將組合緩衝區傳給 `poseyolo`：該繪製器預期方框後緊接關鍵點，
@@ -414,7 +463,7 @@ options.yolox_seg_pose.pose_classes = [0, 5]
 
 ### 版本化遮罩酬載 {#versioned-masks-payload}
 
-不是 160×160 的遮罩（例如 Segment Anything 的輸出）會使用版本化標頭，而不是開頭的數量。其版面配置為 `pipeline/DetectionTypes.h` 中的 [`SegmentationMasksHeaderV1`](/reference/cppapi/structs/simaai-neat-segmentationmasksheaderv1)：先是標頭，接著是 `RawBox` 記錄，然後每筆記錄一個 `uint8` 遮罩，值為 0 或 255。請使用 `decode_segmentation` 讀取，它會傳回邊界框與遮罩，並拒絕格式錯誤的標頭或範圍。新產生的張量帶有 `BBOX_SEGMENTATION` 標籤。`decode_segmentation` 和 `decode_bbox` 也能透過遮罩標頭辨識帶有 `BBOX` 標籤的舊版張量。`SimaRender` 不接受此酬載。
+Segment Anything 使用版本化標頭，而不是開頭的計數。請以標頭而非遮罩尺寸識別酬載。其配置定義於 `pipeline/DetectionTypes.h` 中的 [`SegmentationMasksHeaderV1`](/reference/cppapi/structs/simaai-neat-segmentationmasksheaderv1)：先是標頭，接著是 `RawBox` 記錄，然後每筆記錄一個 `uint8` 遮罩，值為 0 或 255。請使用 `decode_segmentation` 讀取，它會傳回邊界框與遮罩，並拒絕格式錯誤的標頭或範圍。新產生的張量帶有 `BBOX_SEGMENTATION` 標籤。`decode_segmentation` 和 `decode_bbox` 也能透過遮罩標頭辨識帶有 `BBOX` 標籤的舊版張量。`SimaRender` 不接受此酬載。
 
 ## 當 `model.run` 傳回原始的標題時
 
@@ -596,21 +645,17 @@ opt = pyneat.ModelOptions()
 opt.decode_type = pyneat.BoxDecodeType.YoloV8
 ```
 
-使用與模型任務相符的輔助工具來解析輸出：
+使用一個與模型任務相符的輔助工具來解析輸出。下方每一行分別適用於不同的模型：
 
 ```python
 outputs = model.run([image])
 
-boxes = pyneat.decode_bbox(outputs)[0].to_numpy()
-
-pose = pyneat.decode_pose(outputs)[0]
-pose_boxes = pose.boxes.to_numpy()
-keypoints = pose.keypoints.to_numpy()
-
-seg = pyneat.decode_segmentation(outputs)[0]
-seg_boxes = seg.boxes.to_numpy()
-masks = seg.masks.to_numpy()
+boxes = pyneat.decode_bbox(outputs)[0].to_numpy()  # detection model
+pose = pyneat.decode_pose(outputs)[0]  # pose model: pose.boxes, pose.keypoints
+seg = pyneat.decode_segmentation(outputs)[0]  # segmentation model: seg.boxes, seg.masks
 ```
+
+要在原始影像上繪製分割遮罩，請參閱[疊加 YOLO 遮罩](#overlay-yolo-masks)。
 
 ## 升級
 
@@ -627,6 +672,7 @@ Core 保留這些逐埠資訊供 Kernels 准入使用，而不會將第一個輸
 套用到所有埠。三個偵測層級在兩軸的步幅分別為 8、16 與 32。
 模型寬度與高度必須是 32 的倍數，但不必相等。原型維持 160×160×32，
 不會隨模型尺寸暗中調整大小。
+長方形畫布上的 160×160 遮罩網格在兩個軸上有不同間距。
 
 偏心填補或裁切座標請使用前處理中繼資料。仿射轉換將**模型映射到原始**座標；
 此組合設定不支援剪切、旋轉，以及含多個槽位的 ROI 清單。裁切在準備階段需要權威性的仿射中繼資料。
@@ -636,17 +682,22 @@ Core 保留這些逐埠資訊供 Kernels 准入使用，而不會將第一個輸
 
 ## 裁切座標映射 {#crop-coordinate-mapping}
 
-模型管理的 Crop 會將實際影像反向轉換提供給支援的偵測設定檔，包括傳統 DETR、DetrFocal 及一般 YOLO 偵測。選取與 NMS 保持在模型座標中，再將接受的框映射並裁切至原始影像範圍。缺少或衝突的轉換中繼資料會明確失敗。這不會啟用遮罩、姿態、RCNN 提案或 SSD multiclass 的新裁切組合。旋轉框設定檔需要兩軸共用一個縮放係數，但接受縮放時取整為整數像素所造成的差異；請參閱 [YOLO26 旋轉框](#yolo26-oriented-boxes)。
+若要選取感興趣區域 (ROI)，每次呼叫 BoxDecode 時請只傳入一個有效的 ROI。若使用 ROI 清單，請將容量設為 1。Preproc 會對完整來源影像套用 Crop，不能同時指定 ROI。請將目前影格的 Preproc 中繼資料與模型輸出一起保留。原始尺寸可留空，或設為完整來源影格的尺寸，而非 ROI 的尺寸。對於 ROI，Preproc 會發布從模型座標到未裁切的完整來源影格的仿射轉換。
 
-裁切感興趣區域 (ROI) 並將其以黑邊或拉伸方式放入模型畫布的 Preproc，會為每個影格發佈將模型座標對應回完整來源影格的仿射轉換。偵測設定檔會以其預處理所發佈的仿射轉換解碼每個影格，因此無論是單一 ROI、置中或非置中的黑邊、拉伸或整個影格，方框都會以來源影格的像素為單位輸出。來源影格是未經裁切的影像，而不是 ROI。整個影格的偵測結果以來源影格的像素回報。只發佈影像尺寸而未發佈仿射轉換的輸入，維持整個影格的對應方式。
+篩選是在模型座標中進行的，使用 NMS 時也一樣。解碼器會將選取的邊界框與姿態關鍵點對應至來源影像的像素座標，並依影像邊界裁切與座標軸平行的邊界框及關鍵點。若 Crop 所需的轉換遺失或相互衝突，則會發生錯誤。
 
-每次 BoxDecode 呼叫請傳入一個 ROI。對於 ROI 清單緩衝區，請使用容量 1。
+對於姿態、分割和 91 類別 SSD，只有在中繼資料能證實時才會使用恆等仿射轉換：所選 ROI（若無則為整張影像）以未縮放方式位於模型畫布上的相同位置，且使用 Crop 時畫布即為該來源。否則會忽略此恆等轉換。此時置中放置的完整影格會使用整張影格對應，其他影格則會被拒絕。因此，部分真實的恆等轉換也會被拒絕。例如，將 641×640 的來源以 Crop 裁切為 640×640 時縮放比例仍為 1，但畫布比來源窄一欄，中繼資料無法證實這一點。這類來源請使用 Letterbox。
 
-| 設定檔 | 單一 ROI、裁切或拉伸 |
+| 設定檔 | 對應至來源影像的像素座標 |
 | --- | --- |
-| YOLO26、YOLOv5、YOLOv6、YOLOv7、YOLOv8 至 YOLOv11、YOLOX、已解碼 YOLO、EfficientDet、CenterNet、DETR、DetrFocal、SSD (不含 91 類多類別 SSD 配方) | 以來源影格像素為單位的方框 |
-| YOLOX 分割與姿勢、旋轉方框 | 以來源影格像素為單位的方框 (旋轉方框需要兩軸共用一個縮放係數) |
-| 姿勢、分割 (YOLOv5、v7、v8、v9、v10、YOLO26)、RCNN 提案、91 類多類別 SSD | 失敗，並指出設定檔名稱 |
-| Segment Anything | 失敗：需要將整張影像僅調整大小一次 |
+| YOLO 偵測（含 YOLOX）、已解碼的 YOLO、EfficientDet、CenterNet、DETR、DetrFocal | 邊界框會套用該影格的仿射轉換，使用 Crop 時亦然。 |
+| YOLO26 和 YOLOv8 (DFL) 姿態 | Letterbox（完整影格或 ROI）或 Crop（僅限完整影格），不支援 Stretch：邊界框與關鍵點 |
+| YOLO26、YOLOv5、v7、v8、v9 和 v10 分割 | Letterbox（完整影格或 ROI）或 Crop（僅限完整影格），不支援 Stretch：僅邊界框 |
+| SSD，含 91 類別的 SSD-Mobile-300-v1 和 SSDlite-Mobile-320-v1 | 選取 ROI 後只能使用 `ResizeMode::Stretch`。不支援 Crop 和 Letterbox。 |
+| YOLOX 分割與姿態組合 | 邊界框與關鍵點 |
+| [旋轉邊界框](#yolo26-oriented-boxes) | 兩軸使用相同比例，允許取整至整數像素，不依影像邊界裁切 |
+| RCNN 候選區域、Segment Anything | 僅限完整影像 |
 
-由於設定檔的核心不接受轉換，因此它會失敗，而不是以整個影格座標解碼。它仍可解碼整個影格。對此類設定檔要求的 Crop 調整大小，會在建置圖時失敗。
+YOLO 遮罩保留在模型網格上。若要疊加遮罩，請先將網格單元格對應至模型畫布，再套用該影格從模型座標到原始影像座標的仿射轉換。請勿直接對網格索引套用此轉換。請參閱[疊加 YOLO 遮罩](#overlay-yolo-masks)。
+
+僅提供尺寸時，表示使用完整影格；在設定檔允許時會使用整張影格對應，Crop 與旋轉邊界框則需要仿射轉換。對於姿態、分割和 91 類別多類別 SSD，隨此版本安裝的核心套件會套用轉換。使用不支援轉換的核心時，BoxDecode 仍會解碼置中放置的完整影格，例如來自一般 `Preproc` 的輸出。對於 ROI、Crop、未置中的填充，以及整張影格對應無法描述的其他影格，BoxDecode 會拒絕處理，而不會傳回偏移的結果。請一併安裝同一版本的套件。

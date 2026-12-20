@@ -1,5 +1,4 @@
 #include "model/Model.h"
-#include "model/internal/InputPlanner.h"
 #include "model/internal/ModelInternal.h"
 #include "model/internal/ModelPack.h"
 #include "model/internal/RoutePlanner.h"
@@ -23,10 +22,7 @@ RUN_TEST(
       const auto fixture =
           sima_test::make_strict_model_archive_fixture("route_capability_mpk_static_contract", {});
       ModelPack capability_pack(fixture.tar_path);
-      const PreprocessCapabilities capabilities = inspect_preprocess_capabilities(capability_pack);
-      const PreprocessPlannerResult preprocess_plan =
-          plan_preprocess(Model::Options{}, capabilities);
-      const RouteCapability capability = extract_route_capability(capability_pack, preprocess_plan);
+      const RouteCapability capability = extract_route_capability(capability_pack);
 
       require(capability.mla_input_media_type == "application/vnd.simaai.tensor",
               "route capability should derive MLA input media type from typed MPK contract");
@@ -46,11 +42,7 @@ RUN_TEST(
         const std::string raw_yolo_bf16 =
             sima_test::resolve_yolov8_variant_fixture("yolov8n_A_W_BF16_mpk").tar_path;
         ModelPack raw_pack(raw_yolo_bf16);
-        const PreprocessCapabilities raw_capabilities = inspect_preprocess_capabilities(raw_pack);
-        const PreprocessPlannerResult raw_preprocess_plan =
-            plan_preprocess(Model::Options{}, raw_capabilities);
-        const RouteCapability raw_capability =
-            extract_route_capability(raw_pack, raw_preprocess_plan);
+        const RouteCapability raw_capability = extract_route_capability(raw_pack);
         require(!raw_capability.has_strict_boxdecode_route,
                 "default raw YOLO BF16 route must not infer strict BoxDecode availability "
                 "from MPK topology alone");

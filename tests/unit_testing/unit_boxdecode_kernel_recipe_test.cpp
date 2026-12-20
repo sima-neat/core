@@ -410,6 +410,7 @@ void query_source_dtypes() {
   }
 }
 
+void roi_ssd_variants(CompiledBoxDecodeContract heads, int side, int columns, int anchors);
 void families() {
   auto rcnn = source(BoxDecodeType::RcnnStage1, 1);
   for (int side : {136, 68, 34, 17, 9}) {
@@ -520,6 +521,9 @@ void families() {
         check(ssd, {fixture.side, fixture.side, fixture.side, fixture.side, ResizeMode::Stretch});
     const auto native =
         inspect(compiled.compiled.recipe->members[compiled.decode_member].executable);
+    if (fixture.id == stagesemantics::SsdRecipeId::SsdMobile300V1 ||
+        fixture.id == stagesemantics::SsdRecipeId::SsdLiteMobile320V1)
+      roi_ssd_variants(ssd, fixture.side, fixture.dims[0], fixture.anchors[0]);
     require(native.inputs().size() == 2 * fixture.dims.size(), "SSD input arity changed");
     for (std::size_t i = 0; i < fixture.dims.size(); ++i) {
       const auto& loc = native.inputs()[i];
@@ -533,17 +537,19 @@ void families() {
     }
   }
 }
+void roi_auxiliary_variants(CompiledBoxDecodeContract heads);
 void auxiliary_tasks() {
   for (auto type : {BoxDecodeType::YoloV26Pose, BoxDecodeType::YoloV8Pose}) {
     auto s = source(type, 1);
     s.payload.decode_type_option = BoxDecodeTypeOption::InterleavedByHead;
     const bool dfl = type == BoxDecodeType::YoloV8Pose;
-    for (int n : {8, 4, 2}) {
+    for (int n : {80, 40, 20}) {
       input(s, n, n, dfl ? 64 : 4);
       input(s, n, n, 1);
       input(s, n, n, 51);
     }
-    check(s);
+    check(s, {640, 640, 640, 640, ResizeMode::Letterbox});
+    roi_auxiliary_variants(std::move(s));
   }
   for (auto type :
        {BoxDecodeType::YoloV26Seg, BoxDecodeType::YoloV5Seg, BoxDecodeType::YoloV7Seg,
@@ -561,6 +567,7 @@ void auxiliary_tasks() {
     }
     input(s, 160, 160, 32);
     check(s, {640, 640, 640, 640, ResizeMode::Letterbox});
+    roi_auxiliary_variants(std::move(s));
   }
 }
 
@@ -1336,6 +1343,30 @@ void ssd300_class_selection() {
   require(std::abs(wire.read<float>(20) - 1.f) < 1e-3f,
           "SSD300 score is not a softmax of its logits");
 }
+// The 91-class SSD under a model-to-original transform (a Kernels release that has it): the
+// known-logit box above is (365, 56, 60, 30) when 300x300 is stretched to 600x300, so in model
+// pixels it is (182.5, 56, 30, 30); source = model + (100, 50) must give (282.5, 106, 30, 30).
+void ssd_multiclass_transform() {
+  constexpr std::size_t classes = 91, anchors_19 = 3, cell = 4 * 19 + 12;
+  BoxDecodeGeometryOptions geometry{300, 300, 600, 300, ResizeMode::Stretch};
+  geometry.model_to_original = std::array<float, 4>{1.f, 1.f, 100.f, 50.f};
+  const auto wire =
+      ssd_decode_wire(stagesemantics::SsdRecipeId::SsdMobile300V1, {19, 10, 5, 3, 2, 1},
+                      {3, 6, 6, 6, 6, 6}, geometry, {{cell * anchors_19 * classes + 1, 5.f}});
+  require(wire.read<std::int32_t>(0) == 1, "transformed SSD published other than one detection");
+  const auto near = [](std::int32_t got, int want) { return std::abs(got - want) <= 2; };
+  require(near(wire.read<std::int32_t>(4), 282) && near(wire.read<std::int32_t>(8), 106) &&
+              near(wire.read<std::int32_t>(12), 30) && near(wire.read<std::int32_t>(16), 30),
+          "multiclass SSD box does not follow the model-to-original transform");
+  // The transform moves the box only: the same logits keep their class and score.
+  const auto plain = ssd_decode_wire(
+      stagesemantics::SsdRecipeId::SsdMobile300V1, {19, 10, 5, 3, 2, 1}, {3, 6, 6, 6, 6, 6},
+      {300, 300, 300, 300, ResizeMode::Stretch}, {{cell * anchors_19 * classes + 1, 5.f}});
+  require(plain.read<std::int32_t>(0) == 1 &&
+              plain.read<std::int32_t>(24) == wire.read<std::int32_t>(24) &&
+              plain.read<float>(20) == wire.read<float>(20),
+          "multiclass SSD class or score changed with the model-to-original transform");
+}
 void ssd_source_policy_execution() {
   using stagesemantics::SsdRecipeId;
   require(ssd_policy_detections(SsdRecipeId::SsdMobile300V1, 300, {19, 10, 5, 3, 2, 1},
@@ -1346,6 +1377,7 @@ void ssd_source_policy_execution() {
           "SSD-Mobile-320-v1 must keep its one-class-per-anchor policy");
   ssd_known_logit_detection();
   ssd300_class_selection();
+  ssd_multiclass_transform();
 }
 
 void detr_numerical_publication(bool crop = false) {
@@ -3624,16 +3656,19 @@ void oriented_letterbox_rounding(BoxDecodeType type) {
     published.affine = {x, 0., -double(placed[0]) * x, 0., y, -double(placed[1]) * y};
     return roi_carrier(published);
   };
-  // The cold seed is the nearest Preproc's own geometry: an exact letterbox, a rounded one, or a
-  // later image stage that only sees the finished 64x64 canvas.
+  // The cold seed is the nearest Preproc's own geometry: an exact letterbox, a rounded one, the
+  // top-left window of a Preproc that does not scale, or a later image stage that only sees the
+  // finished 64x64 canvas.
   struct Seed {
     int width, height;
     ResizeMode mode;
+    const char* scaling = "BILINEAR";
   };
   for (const Seed seed :
        {Seed{128, 64, ResizeMode::Letterbox}, Seed{128, 85, ResizeMode::Letterbox},
-        Seed{64, 64, ResizeMode::Stretch}}) {
+        Seed{128, 64, ResizeMode::Letterbox, "NO_SCALING"}, Seed{64, 64, ResizeMode::Stretch}}) {
     PreprocOptions options;
+    options.scaling_type = seed.scaling;
     options.set_input_shape({seed.height, seed.width, 3});
     options.input_img_type = options.output_img_type = "RGB";
     options.set_output_shape({64, 64, 3});
@@ -3675,6 +3710,14 @@ void oriented_letterbox_rounding(BoxDecodeType type) {
               "a stretch behind another image stage decoded as oriented boxes");
       continue;
     }
+    RoiFrame window;
+    window.original_width = 128;
+    window.original_height = 64;
+    window.canvas = 64;
+    window.window = true;
+    window.primary = window.placed = {0, 0, 64, 64};
+    window.affine = {1., 0., 0., 0., 1., 0.};
+    require(decodes(roi_carrier(window)), "the identity of an unscaled window was refused");
     require(decodes(frame(128, 64, {0, 16, 64, 32})), "an exact letterbox was refused");
     require(decodes(frame(128, 85, {0, 10, 64, 43})),
             "a centered letterbox rounded up to whole pixels was refused");
@@ -3826,11 +3869,11 @@ int main(int argc, char** argv) {
     focal_numerical_publication(true);
     crop_source_geometry();
     composed_frontend_detection_geometry();
-    roi_affine_geometry();
     families();
     oriented_contract_and_execution();
     oriented_carrier_conversions();
     auxiliary_tasks();
+    roi_affine_geometry();
     yolo26_seg_identity_resize_contract();
     yolo26_direct_mask_projection();
     combined_task();

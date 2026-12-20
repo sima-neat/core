@@ -1234,7 +1234,6 @@ Processor routing is determined by the MPK contract (the CVU/MLA stages defined
 in the model archive) plus optional runtime overrides:
 
 * `Model::Options` controls preprocess, postprocess, naming, and buffering choices.
-* `SIMA_MLA_NEXT_CPU` can override the next stage for MLA in some configs.
 * Pipeline nodes themselves are declarative; actual execution happens in the
   GStreamer plugins and their configs.
 
@@ -1963,11 +1962,14 @@ Use `Run::pull_tensors(...)` for ML-centric flows when you want tensor payloads 
 
 Pipelines can be saved and restored as JSON:
 
-* `Graph::save(path)` writes a versioned JSON with node kind/label/fragment/elements
-* `Graph::load(path)` rehydrates nodes via a `ConfiguredNode` wrapper
-
-The current schema is intentionally minimal and reproducible, and can evolve to richer
-node configs later. This also serves as the bridge for future bindings and tooling.
+* `Graph::save(path)` writes versioned JSON with node kinds, labels, launch fragments, and element
+  names. Model-backed definitions also record the model source and separate model, route, and
+  owning-graph execution settings.
+* `Graph::load(path)` reconstructs typed model stages from `source_path`. It checks the node count,
+  the kind of each node in order, and the connections, and keeps the saved endpoint names. It
+  restores older files with the defaults for omitted settings.
+* Opaque saved nodes still use `ConfiguredNode`. Launch text and provenance-only entries do not
+  supply typed execution contracts.
 
 ---
 

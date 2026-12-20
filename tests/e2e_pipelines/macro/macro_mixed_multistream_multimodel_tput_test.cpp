@@ -1384,7 +1384,6 @@ static Top1Result argmax_from_tensor(const simaai::neat::Tensor& t,
                  stream_id ? stream_id : "<unknown>", result.index, result.prob);
   }
 
-  simaai::neat::pipeline_internal::drop_tensor_holder(t);
   return result;
 }
 
@@ -2520,10 +2519,6 @@ int main(int argc, char** argv) {
       if (args.yolo_discard_boxes) {
         auto discard = g.add(simaai::neat::graph::nodes::Map(
             [](simaai::neat::Sample& sample) {
-              if (sample.tensor.has_value())
-                simaai::neat::pipeline_internal::drop_tensor_holder(sample.tensor.value());
-              for (const auto& tensor : sample.tensors)
-                simaai::neat::pipeline_internal::drop_tensor_holder(tensor);
               sample.tensors = simaai::neat::TensorList{make_top1_tensor(Top1Result{0, 0.0f})};
               sample.tensor.reset();
               sample.kind = simaai::neat::SampleKind::TensorSet;
