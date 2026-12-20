@@ -161,7 +161,7 @@ Python 튜토리얼에서는 모델을 만들기 전에 `ModelOptions`의 `decod
 | `original_width` / `original_height` | 둘 다 `0` | 전처리 메타데이터에서 원본 프레임 크기 읽기 |
 | `original_width` / `original_height` | 둘 다 양의 정수 | 직접 생성하는 노드에 원본 프레임의 너비와 높이 설정 |
 | `detection_threshold` | `0.0` | 모델 아카이브에 패키징된 임계값 보존 |
-| `detection_threshold` | `> 0.0` | 재정의 (YOLOv8 경고도 트리거됨) |
+| `detection_threshold` | `> 0.0` | 재정의 |
 | `nms_iou_threshold` | `0.0` | 모델 아카이브에 패키징된 NMS IoU 보존 |
 | `nms_iou_threshold` | `> 0.0` | 재정의 |
 | `top_k` | `0` | 모델 아카이브에 패키징된 상위 K 값 보존 |

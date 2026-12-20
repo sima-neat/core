@@ -1829,9 +1829,6 @@ HolderFastPathResult try_push_message_holder_fastpath(
           st, holder_buf, "InputStream::try_push_message(holder)",
           /*record_timings=*/false,
           /*log_refcount_on_push=*/true, &msg, &spec, input_seq_override, orig_input_seq_override);
-      if (out.handled.value_or(false)) {
-        maybe_drop_holder_after_push(input, "InputStream::try_push_message(holder)");
-      }
       return out;
     }
   }
@@ -2225,7 +2222,6 @@ bool InputStream::try_push_message(const Sample& msg) {
         *st, msg, input, spec, decision, meta, seq.input_seq, seq.orig_input_seq, timing_override,
         prepare);
     if (cpu_zc_result.handled.has_value()) {
-      maybe_drop_holder_after_push(input, "InputStream::try_push_message(cpu_zc)");
       return *cpu_zc_result.handled;
     }
     if (cpu_zc_result.failed && holder_debug_enabled()) {
@@ -2260,14 +2256,9 @@ bool InputStream::try_push_message(const Sample& msg) {
         push_fail_context(where, msg, spec, st->src_opt, seq.input_seq, seq.orig_input_seq);
     where = where_detail.c_str();
   }
-  const bool pushed =
-      push_with_fill(where, fill, transport_spec.required_bytes_actual, meta.frame_id,
-                     seq.input_seq, seq.orig_input_seq, meta.stream_id, meta.stream_label,
-                     timing_override, copy_prepare, spec.width, spec.height);
-  if (pushed) {
-    maybe_drop_holder_after_push(input, "InputStream::try_push_message(copy)");
-  }
-  return pushed;
+  return push_with_fill(where, fill, transport_spec.required_bytes_actual, meta.frame_id,
+                        seq.input_seq, seq.orig_input_seq, meta.stream_id, meta.stream_label,
+                        timing_override, copy_prepare, spec.width, spec.height);
 }
 
 void InputStream::push_holder(const std::shared_ptr<void>& holder) {
