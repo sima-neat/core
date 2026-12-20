@@ -184,12 +184,8 @@ Before blaming inference output, verify:
 
 ## Tests covering this behavior
 
-The repo includes fast coverage for the user-facing path and functional ROI behavior:
-
-- `preproc_roi_batch_functional_test`
-- `preproc_roi_user_smoke_test`
-
-These cover multiple images, multiple ROIs, out-of-frame padding, resize/letterbox behavior, normalized outputs, and dense/tessellated BF16/INT8 routes.
+- `preproc_roi_user_smoke_test` runs an end-to-end smoke subset for the user-facing ROI path.
+- `preproc_roi_batch_functional_test` runs the long end-to-end functional matrix: multiple images and ROIs, out-of-frame padding, resize/letterbox behavior, normalized outputs, and dense/tessellated BF16/INT8 routes.
 
 ## See also
 

@@ -338,9 +338,10 @@ bool push_graph_samples_to_endpoint(runtime::RunCore& core, const runtime::Endpo
                    block ? 1 : 0);
     }
     const auto entry_at = std::chrono::steady_clock::now();
-    runtime::trace_graph_message_event(runtime::TraceGraphMessageEventType::GraphEntry,
-                                       core.graph_execution_.get(), runtime::invalid_edge_index(),
-                                       stamped, endpoint_name);
+    if (const auto args =
+            runtime::make_trace_graph_endpoint_args(core.graph_execution_.get(), stamped))
+      runtime::trace_graph_message_event(runtime::TraceGraphMessageEventType::GraphEntry, *args,
+                                         endpoint_name);
     if (!core.graph_push(endpoint.node, endpoint.port,
                          endpoint.port != simaai::neat::graph::kInvalidPort, stamped,
                          graph_router_options_for_push(core, block))) {
@@ -349,8 +350,7 @@ bool push_graph_samples_to_endpoint(runtime::RunCore& core, const runtime::Endpo
       return false;
     }
     core.inputs_enqueued.fetch_add(1, std::memory_order_relaxed);
-    core.record_graph_sample_entry(endpoint_name, stamped, entry_at);
-    core.inputs_pushed.fetch_add(1, std::memory_order_relaxed);
+    core.record_graph_sample_entry(stamped, entry_at);
   }
   return true;
 }
@@ -688,6 +688,9 @@ bool Run::push_holder_impl(const std::shared_ptr<void>& holder, bool block) {
     throw_session_error(error_codes::kInputShape, "Run::push_holder: missing holder");
   }
   auto st = core_;
+  // The caller may drop its exported Sample right after this call: keep every live loan of the
+  // frame, its other exported heads included, until the push has attached them downstream.
+  std::vector<std::shared_ptr<void>> loans = pipeline_internal::zero_copy_loans_from_holder(holder);
   {
     std::unique_lock<std::mutex> lock(st->pipeline.in_mu);
     if (!admit_input_queue_locked(*st, st->pipeline, lock, block))
@@ -696,6 +699,7 @@ bool Run::push_holder_impl(const std::shared_ptr<void>& holder, bool block) {
     InputItem item;
     item.kind = QueuedInputKind::Holder;
     item.holder = holder;
+    item.holder_loans = std::move(loans);
     st->pipeline.in_queue.push_back(std::move(item));
     st->inputs_enqueued.fetch_add(1, std::memory_order_relaxed);
   }

@@ -51,6 +51,26 @@ void release_input_stream_resources_once(InputStream::State& state) {
   }
 }
 
+// A non-live pipeline has no running time until its first frame prerolled the sink: a frame
+// pushed before that is stamped here, when it leaves the queue.
+GstPadProbeReturn stamp_untimed_on_dequeue(GstPad* pad, GstPadProbeInfo* info, gpointer data) {
+  auto& handoff = **static_cast<std::shared_ptr<InputUntimedHandoff>*>(data);
+  GstElement* appsrc = GST_PAD_PARENT(pad);
+  GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+  const bool stamped = stamp_untimed_non_live(appsrc, handoff, &buffer, false);
+  // make_writable consumed the probe's reference: the slot holds the result, even null.
+  GST_PAD_PROBE_INFO_DATA(info) = buffer;
+  if (stamped) {
+    return GST_PAD_PROBE_OK;
+  }
+  GST_ELEMENT_ERROR(appsrc, STREAM, FAILED,
+                    ("Input: could not copy a shared frame without PTS and DTS to give it a time; "
+                     "pass pts_ns, or set InputOptions.do_timestamp to false"),
+                    (nullptr));
+  GST_PAD_PROBE_INFO_FLOW_RETURN(info) = GST_FLOW_ERROR;
+  return GST_PAD_PROBE_HANDLED;
+}
+
 } // namespace
 
 InputStream InputStream::create(GstElement* pipeline, GstElement* appsrc, GstElement* appsink,
@@ -99,6 +119,26 @@ InputStream InputStream::create(GstElement* pipeline, GstElement* appsrc, GstEle
     throw std::runtime_error(msg.str());
   }
   state->alloc_bytes = spec.required_bytes_actual;
+
+  if (appsrc) {
+    gboolean configured = FALSE;
+    gboolean live = TRUE;
+    g_object_get(appsrc, "do-timestamp", &configured, "is-live", &live, nullptr);
+    state->src_opt.do_timestamp = src_opt.do_timestamp && configured;
+    if (configured) {
+      // BaseSrc can add a competing DTS even when the caller supplied PTS.
+      g_object_set(appsrc, "do-timestamp", FALSE, nullptr);
+    }
+    if (state->src_opt.do_timestamp && !live) {
+      using Handoff = std::shared_ptr<InputUntimedHandoff>;
+      state->untimed_handoff = std::make_shared<InputUntimedHandoff>();
+      GstPad* pad = gst_element_get_static_pad(appsrc, "src");
+      gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, stamp_untimed_on_dequeue,
+                        new Handoff(state->untimed_handoff),
+                        [](gpointer data) { delete static_cast<Handoff*>(data); });
+      gst_object_unref(pad);
+    }
+  }
 
   return InputStream(std::move(state));
 }
@@ -150,17 +190,19 @@ std::optional<PullError> InputStream::source_close_detail() const {
 }
 
 std::string InputStream::last_error() const {
-  if (!state_)
+  const auto state = std::atomic_load_explicit(&state_, std::memory_order_acquire);
+  if (!state)
     return {};
-  std::lock_guard<std::mutex> lock(state_->error_mu);
-  return state_->terminal_error.has_value() ? state_->terminal_error->message : std::string{};
+  std::lock_guard<std::mutex> lock(state->error_mu);
+  return state->terminal_error.has_value() ? state->terminal_error->message : std::string{};
 }
 
 std::optional<PullError> InputStream::last_error_detail() const {
-  if (!state_)
+  const auto state = std::atomic_load_explicit(&state_, std::memory_order_acquire);
+  if (!state)
     return std::nullopt;
-  std::lock_guard<std::mutex> lock(state_->error_mu);
-  return state_->terminal_error;
+  std::lock_guard<std::mutex> lock(state->error_mu);
+  return state->terminal_error;
 }
 
 std::int64_t InputStream::next_input_sequence() const {
@@ -197,23 +239,24 @@ InputStreamStats InputStream::stats() const {
 }
 
 std::string InputStream::diagnostics_summary() const {
-  if (!state_ || !state_->diag)
+  const auto diag = diag_ctx();
+  if (!diag)
     return {};
   std::ostringstream oss;
-  if (!state_->diag->pipeline_string.empty()) {
-    oss << "Pipeline:\n" << state_->diag->redacted_pipeline_string() << "\n";
+  if (!diag->pipeline_string.empty()) {
+    oss << "Pipeline:\n" << diag->redacted_pipeline_string() << "\n";
   }
-  const std::string boundary = pipeline_internal::boundary_summary(state_->diag);
+  const std::string boundary = pipeline_internal::boundary_summary(diag);
   if (!boundary.empty())
     oss << boundary;
-  const std::string stages = pipeline_internal::stage_timing_summary(state_->diag);
+  const std::string stages = pipeline_internal::stage_timing_summary(diag);
   if (!stages.empty())
     oss << stages;
-  const std::string elements = pipeline_internal::element_timing_summary(state_->diag);
+  const std::string elements = pipeline_internal::element_timing_summary(diag);
   if (!elements.empty())
     oss << elements;
   if (inputstream_debug_enabled()) {
-    GraphReport rep = state_->diag->snapshot_basic();
+    GraphReport rep = diag->snapshot_basic();
     if (!rep.bus.empty()) {
       oss << "Bus:\n";
       const size_t max_lines = std::min<size_t>(rep.bus.size(), 10);
@@ -325,7 +368,7 @@ void InputStream::start(std::function<void(Sample)> on_output,
         if (timings)
           t_wait_start = std::chrono::steady_clock::now();
         bool eos_seen = false;
-        GstSample* sample = nullptr;
+        std::unique_ptr<GstSample, decltype(&gst_sample_unref)> sample(nullptr, gst_sample_unref);
         if (st->use_callbacks) {
           {
             std::unique_lock<std::mutex> lock(st->cb_mu);
@@ -333,7 +376,7 @@ void InputStream::start(std::function<void(Sample)> on_output,
               st->cb_cv.wait_for(lock, std::chrono::milliseconds(worker_poll_ms));
             }
             if (!st->cb_queue.empty()) {
-              sample = st->cb_queue.front();
+              sample.reset(st->cb_queue.front());
               st->cb_queue.pop_front();
               st->cb_cv.notify_one();
             } else if (st->cb_eos.load()) {
@@ -354,7 +397,7 @@ void InputStream::start(std::function<void(Sample)> on_output,
                 st->pipeline, st->appsink, worker_poll_ms, st->diag, "InputStream::start",
                 &eos_seen);
             if (sample_opt.has_value()) {
-              sample = sample_opt.value();
+              sample.reset(sample_opt.value());
             }
           }
         }
@@ -407,7 +450,7 @@ void InputStream::start(std::function<void(Sample)> on_output,
         std::chrono::steady_clock::time_point t_decode_start{};
         if (timings)
           t_decode_start = std::chrono::steady_clock::now();
-        Sample out = decode_sample_from_inputstream_state(*st, sample, "InputStream::start");
+        Sample out = decode_sample_from_inputstream_state(*st, sample.get(), "InputStream::start");
         if (pipeline_or_graph_debug_enabled()) {
           const char* kind = "Unknown";
           if (out.kind == SampleKind::TensorSet)
@@ -441,10 +484,10 @@ void InputStream::start(std::function<void(Sample)> on_output,
                          first.storage ? static_cast<int>(first.storage->kind) : -1,
                          has_holder ? "true" : "false");
           }
-          GstBuffer* buf = gst_sample_get_buffer(sample);
+          GstBuffer* buf = gst_sample_get_buffer(sample.get());
           const guint before = buf ? GST_MINI_OBJECT_REFCOUNT_VALUE(buf) : 0u;
           if (buf) {
-            GstSample* sample_ref = gst_sample_ref(sample);
+            GstSample* sample_ref = gst_sample_ref(sample.get());
             const guint after_sample_ref = GST_MINI_OBJECT_REFCOUNT_VALUE(buf);
             gst_sample_unref(sample_ref);
             const guint after_sample_unref = GST_MINI_OBJECT_REFCOUNT_VALUE(buf);
@@ -457,7 +500,7 @@ void InputStream::start(std::function<void(Sample)> on_output,
           std::fprintf(stderr, "[INPUTSTREAM] before sample_unref buffer=%p refcnt=%u pool=%p\n",
                        static_cast<void*>(buf), before,
                        buf ? static_cast<void*>(buf->pool) : nullptr);
-          gst_sample_unref(sample);
+          sample.reset();
           if (buf_ref) {
             const guint after = GST_MINI_OBJECT_REFCOUNT_VALUE(buf_ref);
             std::fprintf(stderr, "[INPUTSTREAM] after sample_unref buffer=%p refcnt=%u pool=%p\n",
@@ -466,7 +509,7 @@ void InputStream::start(std::function<void(Sample)> on_output,
             gst_buffer_unref(buf_ref);
           }
         } else {
-          gst_sample_unref(sample);
+          sample.reset();
         }
         if (st->stop_requested.load()) {
           break;

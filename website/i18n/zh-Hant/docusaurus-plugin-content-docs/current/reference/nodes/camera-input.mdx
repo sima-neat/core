@@ -23,6 +23,8 @@ sidebar_position: 2
 
 ## 快速入門
 
+這些範例使用嚴格的零拷貝模式。相機必須將每個影格放在單一 DMA-BUF 中，且各平面須依序相連，橋接器才能不經複製直接轉送。
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
@@ -38,7 +40,6 @@ opt.framerate_num = 30;
 opt.framerate_den = 1;
 opt.format = "NV12";
 opt.buffer_name = "camera0";
-opt.allow_cpu_fallback = true;
 
 neat::Graph graph;
 graph.add(neat::nodes::CameraInput(opt));
@@ -61,7 +62,6 @@ opt.framerate_num = 30
 opt.framerate_den = 1
 opt.format = "NV12"
 opt.buffer_name = "camera0"
-opt.allow_cpu_fallback = True
 
 graph = pyneat.Graph()
 graph.add(pyneat.nodes.camera_input(opt))
@@ -114,12 +114,96 @@ node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)
 | `insert_queue` | `true` | 在設定器協商和零拷貝驗證之後，插入一個小型即時來源佇列。|
 | `leaky_queue` | `true` | 讓佇列在下游處具有「漏水」特性，這樣即時圖就會優先選擇較新的影格，而不是過時的後備資料。|
 | `queue_depth` | `2` | 當 `insert_queue` 為 true 時，佇列中最多可容納的緩衝區數量。|
-| `allow_cpu_fallback` | `false` | 如果設定為 `false`，則轉送相機的 DMA-BUF，並在任何需要複製的幀上失敗。 僅在要讓 Neat 的私有橋接將此類幀複製到 CMA DMA-BUF 時，才將其設定為 `true`。|
+| `allow_cpu_fallback` | `false` | 符合條件的相機 DMA-BUF 會直接轉送，不會複製。影格無法直接轉送時，除非在 C++ 中設定 `true` 或在 Python 中設定 `True` 以明確允許橋接器複製，否則處理會失敗。 |
+| `auto_exposure` | 未設定 | 以 `true` 或 `false` 開啟或關閉自動曝光與自動增益。未設定時維持 libcamera 的行為。|
+| `auto_white_balance` | 未設定 | 以 `true` 或 `false` 開啟或關閉自動白平衡。未設定時維持 libcamera 的行為。|
+| `exposure_time_us` | 未設定 | 以微秒為單位的曝光時間，須大於 `0`。需要 `auto_exposure = false`。|
+| `analogue_gain` | 未設定 | 要求的類比增益至少為 `1`。需要 `auto_exposure = false`。增益效果僅在 Platform 3.1.0 上量測過，尚未在 Platform 3.0.1 上驗證。 |
+| `digital_gain` | 未設定 | 數位增益，至少為 Modalix 相機回報的最小值 `1`。需要 `auto_exposure = false`。增益效果僅在 Platform 3.1.0 上量測過，尚未在 Platform 3.0.1 上驗證。 |
+| `color_gains` | 未設定 | 紅色與藍色增益，依此順序，`0` 或以上。Modalix 相機回報的範圍為 `0` 到 `4095`，預設 `256`。需要 `auto_white_balance = false`。增益效果僅在 Platform 3.1.0 上量測過，尚未在 Platform 3.0.1 上驗證。 |
 
 `capture_buffer_count` 是 `CameraInputWithCaptureBuffers` 的一個參數，而不是
 `CameraInputOptions` 欄位。其預設值為 `0`，這可保留相機
 管線本身的預設值。相機管線會驗證其限制；Neat 的
 提供者最多支援 `128`。
+
+## 相機控制 {#camera-controls}
+
+六個相機控制欄位都是選用的。六個欄位都未設定時，Neat 會將相機控制交給 libcamera。若要在光線變化時保持畫面穩定，或為了影像拼接讓多部相機一致，請設定欄位以要求固定值。
+
+手動值需要在同一組選項中關閉對應的自動模式：`exposure_time_us`、`analogue_gain` 與 `digital_gain` 需要 `auto_exposure = false`，`color_gains` 需要 `auto_white_balance = false`。Modalix 相機只會在對應的自動模式關閉時讀取這些值。若自動模式未設定或為 `true`，Neat 會拒絕該值，而不會替您關閉模式。這兩組彼此獨立：您可以固定白平衡，同時保留自動曝光。
+
+這些控制會在圖開始時套用。圖執行期間，Neat 無法變更它們，也無法讀回相機實際使用的曝光時間或增益。未設定的欄位不會加入任何設定。關閉 `auto_exposure` 並不會保留自動曝光選定的值：未設定的曝光時間或增益會使用相機的固定值（在下方量測的相機上，增益為 1，曝光時間約 0.1 ms）。若要得到可重現的影像，請設定所有需要的值。啟動後最初的影格可能在所要求的值生效之前擷取，而在 `auto_exposure = false` 時，之後亮度仍可能持續變化：在下方量測的相機上，請等候約兩秒再依賴亮度。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+neat::CameraInputOptions opt;
+opt.auto_exposure = false;
+opt.exposure_time_us = 5000;
+opt.analogue_gain = 2.0F;
+opt.digital_gain = 1.0F;
+opt.auto_white_balance = false;
+opt.color_gains = std::pair<float, float>{256.0F, 320.0F};  // red, blue
+
+neat::Graph graph;
+graph.add(neat::nodes::CameraInput(opt));
+graph.add(neat::nodes::Output("frames"));
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+opt = pyneat.CameraInputOptions()
+opt.auto_exposure = False
+opt.exposure_time_us = 5000
+opt.analogue_gain = 2.0
+opt.digital_gain = 1.0
+opt.auto_white_balance = False
+opt.color_gains = (256.0, 320.0)  # red, blue
+
+graph = pyneat.Graph()
+graph.add(pyneat.nodes.camera_input(opt))
+graph.add(pyneat.nodes.output("frames"))
+```
+
+</CodeTab>
+</CodeTabs>
+
+在 Python 中，將欄位指定為 `None` 即可再次取消設定。
+
+Neat 會將每個值原封不動地傳給意義相同的 `libcamerasrc` 屬性（`ae-enable`、`awb-enable`、`exposure-time`、`analogue-gain`、`digital-gain` 與 `colour-gains`）。Neat 只檢查數值是否為有限值、曝光時間是否為正、兩種增益是否至少為 `1`，以及色彩增益是否不為負。類比增益的最小值來自 libcamera 對此控制的定義；數位增益的最小值則是 Modalix 相機回報的值。這些值是對相機的要求，而非保證：
+
+- Neat 不會轉換數值。Modalix 相機回報的類比與數位增益範圍為 `1` 到 `1024`（預設 `1`），紅色與藍色增益範圍為 `0` 到 `4095`（預設 `256`）。範例中的值位於這些範圍內，但並非建議值。
+- 紅色或藍色增益 `0` 會原樣傳遞；它不會重新開啟自動白平衡。
+- 相機可能會將數值捨入到自己的級距，並限制在感測器支援的範圍內，且不會發出警告。
+- 不支援某項控制的相機會忽略該控制。`libcamerasrc` 會記錄一則警告，但只有在 `GST_DEBUG=2` 或更高時才會顯示，而 Neat 不會將此視為錯誤回報：圖能夠建置並執行，並不表示相機已接受這些控制。
+
+以下結果是在 Platform 3.1.0 開發版本（版本 3120，libcamera 0.7.2）上，使用 OmniVision OG05C10 與 Sony IMX568 相機，以 30 fps 要求 1920x1080 NV12 量測：
+
+- 曝光時間：OG05C10 的感測器訊號與時間成正比（250 µs 到 7000 µs）。超過各感測器上限的要求會使用該上限：OG05C10 為 7851 µs，IMX568 為 18161 µs。
+- 類比與數位增益：在 OG05C10 的感測器訊號上，類比增益 `1.5`、`2` 與 `4` 得到 `1` 的 1.52、2.00 與 3.99 倍訊號；IMX568 將兩個增益暫存器設為要求值的 20·log10（`2` = 6 dB）。更大的要求會使用感測器的最大值：OG05C10 的類比增益為 31.25，IMX568 的兩種增益皆為 15.5。在 `CameraInput` 取得的處理後影格中，`254` 以上的值會被忽略，增益維持為 1；在 OG05C10 的原始感測器串流中則改用最大值。OG05C10 沒有數位增益，因此 `digital_gain` 對它沒有作用。
+- 紅色與藍色增益（OG05C10）：`256` 代表增益 1，與關閉自動白平衡且不設增益時的影像相同，但在該光線下並非中性的白平衡。`512` 提高了該通道，`128` 降低了它，`0` 則移除了該通道，且自動白平衡維持關閉。以 1.0 為基準的值幾乎等於零：`(1.5, 1.5)` 產生了綠色影像。
+- 最初的影格：在 OG05C10 上，回報的增益從第二個影格開始改變，曝光時間從第三個影格開始，紅色與藍色增益從第一個影格就起作用。IMX568 一開始送出約十二個幾乎全黑的影格，之後的影格可能只部分曝光。即使關閉自動曝光，影像處理仍會持續調整，因此亮度最多約需兩秒才穩定，且與曝光時間或增益不成正比。
+- 以相同設定重新執行一次，OG05C10 的平均亮度相同，差異在 0.3 % 以內。
+- 在 `GST_DEBUG=2` 下，六項控制都沒有出現控制不受支援或遭拒絕的警告，包括相機限制或忽略的值。
+
+不同感測器有不同的限制與級距，不同平台版本也可能以不同方式處理這些值。Platform 3.0.1 的相機程式庫會先捨去增益的小數部分再傳給相機，因此 `1.5` 之類的小數增益在該版本上可能不會套用；這些量測並未涵蓋 Platform 3.0.1。
+
+請在 DevKit 上確認相機支援哪些控制，接著在 Neat 之外試用這些設定，並查看是否有警告。`cam -l` 會列出相機 ID；請將 `CAMERA` 設為您傳給 `camera_name` 的那一個：
+
+<ShellCommand prompt="devkit">
+cam -l
+cam -c "$CAMERA" --list-controls
+gst-inspect-1.0 libcamerasrc
+GST_DEBUG=2 gst-launch-1.0 -e libcamerasrc camera-name="$CAMERA" ae-enable=false exposure-time=5000 ! \
+  'video/x-raw,format=NV12,width=1920,height=1080,framerate=30/1' ! \
+  identity eos-after=30 ! fakesink
+</ShellCommand>
+
+在依賴固定設定之前，請先在實際使用的光線下檢查影格。
 
 ## 輸入與輸出合約
 
@@ -128,12 +212,12 @@ node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)
 | 輸入角色 | 來源節點。圖形會從相機中提取畫面；應用程式不會將樣本推送至此節點。|
 | 輸出媒體類型為 | `video/x-raw`。|
 | 輸出格式 | 要求的 `format`，通常為 `NV12`。|
-| 記憶體合約 | 相機自身的 DMA-BUF 會在不複製的情況下轉送至下游。啟用備援機制後，非單一 DMA-BUF 的幀會被複製到 CMA DMA-BUF 中，以便後續的 CVU/MLA 階段使用。|
+| 記憶體合約 | 橋接器直接轉送符合條件的影格原有的 DMA-BUF。啟用備援後，只將無法直接轉送的影格複製到 CMA DMA-BUF，供後續的 CVU/MLA 階段使用。 |
 | 限制最大支援能力 | 根據使用者要求的選項，提供靜態提示。在執行階段進行的最大支援能力協商，仍然取決於相機堆疊。|
 
 ## 零複製與備援機制
 
-`allow_cpu_fallback = false` 是預設值，它要求嚴格的零拷貝：相機會將每個幀寫入其自身的 DMA-BUF，而每個下游階段都會讀取同一塊記憶體。Neat 從不擁有相機的記憶體，因此不需要任何 `libcamerasrc` 屬性。任何實體連續的 DMA-BUF 都是有效的 EV74 輸入；當其來自 CMA 堆積或相機的連續擷取分配器（`videobuf2_dma_contig`）時，Neat 的 EV74 准入檢查會予以接受。
+`allow_cpu_fallback = false` 是預設值。橋接器會直接轉送相機的 DMA-BUF；需要複製時則會失敗。不必設定 `libcamerasrc` 的屬性來選擇 Neat 記憶體。後續的 EV74 准入檢查仍會檢查 DMA-BUF，包括其匯出來源，例如 CMA 堆積或相機的連續擷取配置器（`videobuf2_dma_contig`）。
 
 Neat 始終將其私有相機橋接直接放置在 capsfilter 之後，並在即時佇列之前。該橋接透過 `GST_QUERY_ALLOCATION` 要求來源附加 `GstVideoMeta`，然後將各平面在單一 DMA-BUF 中緊密相連的每個幀作為單一記憶體轉送，並保留相機的緩衝區，直到每個消費端都已釋放它。在嚴格模式下，無法以此方式轉送的幀會使管線失敗；啟用備援機制時，則會改為將其複製到 CMA DMA-BUF 中。
 
@@ -141,7 +225,8 @@ Neat 始終將其私有相機橋接直接放置在 capsfilter 之後，並在即
 
 由於橋接會轉送相機自身的緩衝區，下游階段仍持有的每個幀都會佔用 libcamera 擷取環中的一個緩衝區（在 Platform 3.0 上使用 IMX477 擷取 1080p NV12 時為 8 個緩衝區）。持有這麼多幀的圖會使擷取停滯，而不是丟棄幀，因此請及時釋放已拉取的幀。
 
-明確設定 `allow_cpu_fallback = true`，以允許已存在的橋接在幀並非各平面緊密相連的單一 DMA-BUF 時進行拷貝。對於屬於此類 DMA-BUF 的幀，橋接仍會直接轉送。否則，它會將相機幀複製到私有池中的 CMA DMA-BUF，並附加下游階段所期望的元資料。該池會按需增長至最多 128 個緩衝區，而不是受到 `queue_depth` 的限制，這允許下游的「漏」佇列丟棄過時的幀，而無需橋接首先停止。
+若要支援橋接器無法直接轉送的影格，請在 C++ 中明確設定 `allow_cpu_fallback = true`，或在 Python 中設定 `allow_cpu_fallback = True`。橋接器仍會直接轉送符合條件的影格，其他影格則複製到專用集區的 CMA DMA-BUF，並附加後續階段需要的中繼資料。
+該集區不受 `queue_depth` 限制，可視需要擴增至最多 128 個緩衝區，因此下游可丟棄舊影格的佇列能先捨棄過期影格，橋接器不會先停住。
 
 回退名稱表示橋接可以接受作業系統/libcamera 緩衝區。這並不意味著您應該將調整大小、色彩轉換或正規化移動到 CPU。只要路徑支援，請將這些操作保留在模型管理的 CVU 預處理中。
 
@@ -168,8 +253,10 @@ CameraInput -> model.graph({include_input=false, include_output=true})
 | 錯誤 | 可能原因 |
 | --- | --- |
 | `build.plugin_missing` |，`libcamerasrc` 或 `neatcamerabridge` 缺少於執行階段的外掛程式集中。|
+| `misconfig.option_out_of_range` | 相機控制的值超出範圍，或其自動模式未設為 `false`。訊息會列出欄位與數值。|
+| `build.property_invalid` | 建置時，已安裝的 `libcamerasrc` 沒有所要求相機控制的屬性，或無法設定其值。請取消設定該控制，或安裝相符的相機外掛程式。|
 | `misconfig.media_caps` / `not-negotiated` | 攝影機不支援您所要求的格式、解析度或幀率。|
 | `misconfig.media_caps` / `gstreamer.camera_configuration_unsupported` | 攝影機未提供所要求的解析度或像素格式，因此 `libcamerasrc` 協商失敗。請以支援的尺寸擷取；模型圖形應由模型前處理調整尺寸，其他圖形則使用 `VideoScale`，後接 `CapsRaw`。|
-| 嚴格的零拷貝錯誤 |，`allow_cpu_fallback` 為「否」，且相機傳遞的幀並非各平面緊密相連的單一 DMA-BUF。|
+| 嚴格零拷貝錯誤 | 橋接器無法在不複製的情況下轉送影格，而且 `allow_cpu_fallback` 已停用。請確認影格的各平面在單一 DMA-BUF 中依序相連。 |
 | 讀取逾時 | 攝影機未傳輸畫面，圖的後壓過大，或攝影機堆疊已停止串流。|
 | 綠色、紫色或顏色過於鮮豔的相框。| 相框格式或模型的預處理色彩轉換可能出錯，或者相框的顏色已經存在於相機的 ISP/libcamera 輸出中。首先驗證一個 `NV12` 格式的圖像，看看是否在 Neat 之外也有同樣的問題。|
