@@ -29,7 +29,7 @@ User code appears in these places:
 
 - **Direct API calls**: `build(...)`, `run(...)`, `push(...)`, `try_push(...)`, `pull(...)`, `close_input()`, `stop()`, and `close()` run on the application thread that invokes them.
 - **Drop callbacks**: `RunOptions.on_input_drop` runs on the pushing path. Keep it short; count and return.
-- **Tensor callbacks**: `Graph::set_tensor_callback(...)` is C++ callback-style consumption. Keep callbacks short because long work backpressures the runtime path.
+- **Tensor callbacks**: C++ `Graph::set_tensor_callback(...)` and Python `graph.set_tensor_callback(...)` deliver tensors on the thread calling the source run. Keep callbacks short. In Python, replace or clear the callback only after the source run returns.
 - **Custom node description**: public node construction and graph composition happen at build time, on the application thread.
 
 Do not hide slow work in callbacks. If a callback needs to do heavy work, hand the sample to your own queue and return.

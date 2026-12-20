@@ -65,7 +65,9 @@ struct TensorConstraint {
   bool matches(const Tensor& t) const {
     if (rank >= 0 && static_cast<int>(t.shape.size()) != rank)
       return false;
-    if (!shape.empty() && shape.size() == t.shape.size()) {
+    if (!shape.empty()) {
+      if (shape.size() != t.shape.size())
+        return false;
       for (size_t i = 0; i < shape.size(); ++i) {
         if (shape[i] >= 0 && t.shape[i] != shape[i])
           return false;

@@ -50,7 +50,10 @@ RUN_TEST("graph_migration_phase3_public_graph_branching_test", [] {
     app.connect(input, sink_a);
     app.connect(input, sink_b);
 
+    const std::vector<std::string> names{"image"};
+    require(app.inputs() == names, "the fragment label should name an unnamed Input");
     simaai::neat::Run run = app.build();
+    require(run.input_names() == names, "Run should keep the unnamed Input's fragment name");
     simaai::neat::Sample ignored;
     simaai::neat::PullError err;
     const simaai::neat::PullStatus st = run.pull(1, ignored, &err);
@@ -104,7 +107,10 @@ RUN_TEST("graph_migration_phase3_public_graph_branching_test", [] {
     simaai::neat::Graph app;
     app.connect(input, sink);
 
+    const std::vector<std::string> names{"camera"};
+    require(app.inputs() == names, "Graph::inputs() should not list the explicit Input's wrapper");
     simaai::neat::Run run = app.build();
+    require(run.input_names() == names, "Graph and Run should expose only the explicit Input name");
     require(run.push("camera", simaai::neat::Sample{graph_phase3_test::make_tensor_sample(
                                    2, "explicit-node")}),
             "explicit Input(name) push failed");

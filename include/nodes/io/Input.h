@@ -5,9 +5,9 @@
  *
  * Wraps an `appsrc`-style element. Use this when the application owns frame production
  * (e.g. capturing from a custom source, replaying a buffer, or feeding test data) and
- * needs to deliver samples to the pipeline by hand. A Graph that begins with an
- * `Input` Node is built with `Graph::build()` and driven by `Run::push()` rather
- * than `Run::run()`.
+ * needs to deliver samples to the pipeline. Build with `Graph::build(...)`, push
+ * samples with `Run::push()`, and read outputs with `Run::pull()`. For a supported
+ * synchronous request/response graph, use `Run::run(inputs, ...)`.
  */
 #pragma once
 
@@ -104,8 +104,12 @@ struct InputOptions {
   /// Optional full caps string override (used for multi-tensor caps).
   std::string caps_override;
 
-  bool is_live = true;         ///< Mark the source as live (`appsrc` `is-live`).
-  bool do_timestamp = true;    ///< Let `appsrc` stamp PTS on push.
+  bool is_live = true; ///< Mark the source as live (`appsrc` `is-live`).
+  /// Enable source timestamping. Only a frame with neither PTS nor DTS gets both set to pipeline
+  /// running time: when the input hands the frame to `appsrc` if available, otherwise (non-live
+  /// input) when it leaves the `appsrc` queue if available by then. With asynchronous input that
+  /// can be later than `Run::push`; pass `pts_ns` for the capture time.
+  bool do_timestamp = true;
   bool block = true;           ///< Block on pool exhaustion instead of dropping.
   int stream_type = 0;         ///< `GST_APP_STREAM_TYPE_STREAM` by default.
   std::uint64_t max_bytes = 0; ///< `appsrc` `max-bytes` back-pressure threshold. `0` = unlimited.
@@ -151,9 +155,9 @@ inline std::string resolve_input_media_type(const InputOptions& opt) {
 /**
  * @brief Push-mode source Node. The application feeds samples via `Run::push()`.
  *
- * Add this Node when the application owns frame production. Because it carries
- * `InputRole::Push`, the Graph must be driven through `Graph::build()` plus
- * `Run::push()` per sample (not `Run::run()`, which is for source-role pipelines).
+ * Add this Node when the application owns frame production. Feed the Run with
+ * `Run::push()` and read its outputs with `Run::pull()`, or use `Run::run(inputs, ...)`
+ * for supported synchronous request/response graphs.
  *
  * @ingroup nodes_io
  */

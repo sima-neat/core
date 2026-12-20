@@ -12,8 +12,8 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <exception>
 #include <mutex>
-#include <stdexcept>
 #include <sstream>
 #include <string_view>
 
@@ -23,7 +23,23 @@ InputOptions input_opts_from_spec(const OutputSpec& spec, bool complete);
 
 namespace simaai::neat {
 
+using pipeline_internal::error_util::throw_session_error;
+
+void run_internal::validate_image_inputs(const std::vector<cv::Mat>& inputs, const char* where) {
+  if (inputs.empty()) {
+    throw_session_error(error_codes::kInputShape, std::string(where) + ": empty image list");
+  }
+  for (std::size_t i = 0; i < inputs.size(); ++i) {
+    if (inputs[i].empty()) {
+      throw_session_error(error_codes::kInputShape,
+                          std::string(where) + ": empty image input at index " + std::to_string(i));
+    }
+  }
+}
+
 namespace {
+
+using run_internal::validate_image_inputs;
 
 bool push_return_debug_enabled() {
   return pipeline_internal::env_bool("SIMA_PIPELINE_PUSH_RETURN_DEBUG", false);
@@ -43,8 +59,9 @@ void enforce_public_sample_push_transferable(const Sample& msg, const char* wher
                                                                        /*require_expired=*/false)) {
     std::string reason;
     if (!pipeline_internal::sample_has_transferable_zero_copy_loan(msg, &reason)) {
-      throw std::runtime_error(pipeline_internal::cross_run_zero_copy_sample_error(where) +
-                               (reason.empty() ? std::string{} : " Reason: " + reason + "."));
+      throw_session_error(error_codes::kRuntimePush,
+                          pipeline_internal::cross_run_zero_copy_sample_error(where) +
+                              (reason.empty() ? std::string{} : " Reason: " + reason + "."));
     }
   }
 }
@@ -53,25 +70,6 @@ int run_push_timing_limit() {
   static const int limit =
       std::max(0, pipeline_internal::env_int("SIMA_RUN_PUSH_TIMING_LIMIT", 32));
   return limit;
-}
-
-std::string decorate_with_error_code(const std::string& code, const std::string& message) {
-  return pipeline_internal::error_util::decorate_error(code, message);
-}
-
-void validate_image_inputs(const std::vector<cv::Mat>& inputs, const char* where) {
-  const char* tag = where ? where : "Run";
-  if (inputs.empty()) {
-    throw std::runtime_error(decorate_with_error_code(error_codes::kRuntimePull,
-                                                      std::string(tag) + ": empty image list"));
-  }
-  for (std::size_t i = 0; i < inputs.size(); ++i) {
-    if (inputs[i].empty()) {
-      throw std::runtime_error(decorate_with_error_code(
-          error_codes::kRuntimePull,
-          std::string(tag) + ": empty image input at index " + std::to_string(i)));
-    }
-  }
 }
 
 bool input_options_expect_tensor_media(const std::optional<runtime::PipelineIngress>& opt) {
@@ -211,20 +209,18 @@ std::string available_input_names(const runtime::RunCore& core) {
 runtime::Endpoint named_input_endpoint_or_throw(const runtime::RunCore& core,
                                                 std::string_view input_name) {
   if (!core.graph_execution_) {
-    throw std::runtime_error(decorate_with_error_code(
-        error_codes::kRuntimePull, "Run::push(name): named inputs require a graph-backed Run"));
+    throw_session_error(error_codes::kPipelineShape,
+                        "Run::push(name): named inputs require a graph-backed Run");
   }
   if (input_name.empty()) {
-    throw std::runtime_error(decorate_with_error_code(error_codes::kRuntimePull,
-                                                      "Run::push(name): input name is empty"));
+    throw_session_error(error_codes::kPipelineShape, "Run::push(name): input name is empty");
   }
   const auto& named = core.graph_execution_->plan.named_inputs;
   auto it = named.find(std::string(input_name));
   if (it == named.end()) {
-    throw std::runtime_error(decorate_with_error_code(
-        error_codes::kRuntimePull,
-        "Run::push(\"" + std::string(input_name) +
-            "\"): unknown input. Available inputs: " + available_input_names(core)));
+    throw_session_error(error_codes::kPipelineShape,
+                        "Run::push(\"" + std::string(input_name) +
+                            "\"): unknown input. Available inputs: " + available_input_names(core));
   }
   return it->second;
 }
@@ -340,9 +336,10 @@ bool push_graph_samples_to_endpoint(runtime::RunCore& core, const runtime::Endpo
                    block ? 1 : 0);
     }
     const auto entry_at = std::chrono::steady_clock::now();
-    runtime::trace_graph_message_event(runtime::TraceGraphMessageEventType::GraphEntry,
-                                       core.graph_execution_.get(), runtime::invalid_edge_index(),
-                                       stamped, endpoint_name);
+    if (const auto args =
+            runtime::make_trace_graph_endpoint_args(core.graph_execution_.get(), stamped))
+      runtime::trace_graph_message_event(runtime::TraceGraphMessageEventType::GraphEntry, *args,
+                                         endpoint_name);
     if (!core.graph_push(endpoint.node, endpoint.port,
                          endpoint.port != simaai::neat::graph::kInvalidPort, stamped,
                          graph_router_options_for_push(core, block))) {
@@ -351,8 +348,7 @@ bool push_graph_samples_to_endpoint(runtime::RunCore& core, const runtime::Endpo
       return false;
     }
     core.inputs_enqueued.fetch_add(1, std::memory_order_relaxed);
-    core.record_graph_sample_entry(endpoint_name, stamped, entry_at);
-    core.inputs_pushed.fetch_add(1, std::memory_order_relaxed);
+    core.record_graph_sample_entry(stamped, entry_at);
   }
   return true;
 }
@@ -456,8 +452,8 @@ bool admit_input_queue_locked(runtime::RunCore& core, runtime::PipelineSegmentRu
 
 bool push_mat_to_core(runtime::RunCore& core, const cv::Mat& input, bool block) {
   if (!core.pipeline.supports_push) {
-    throw std::runtime_error(decorate_with_error_code(
-        error_codes::kRuntimePull, "Run::push: pipeline has no Input (push not supported)"));
+    throw_session_error(error_codes::kPipelineShape,
+                        "Run::push: pipeline has no Input (push not supported)");
   }
   if (core.pipeline.public_input_contract)
     pipeline_internal::validate_ordered_public_input(*core.pipeline.public_input_contract,
@@ -489,8 +485,8 @@ bool push_message_to_core(runtime::RunCore& core, const Sample& msg, bool block)
     return core.push_samples(Sample{msg}, block);
   }
   if (!core.pipeline.supports_push) {
-    throw std::runtime_error(decorate_with_error_code(
-        error_codes::kRuntimePull, "Run::push: pipeline has no Input (push not supported)"));
+    throw_session_error(error_codes::kPipelineShape,
+                        "Run::push: pipeline has no Input (push not supported)");
   }
   if (core.pipeline.public_input_contract && !core.pipeline.input_route_processor)
     pipeline_internal::validate_ordered_public_input(*core.pipeline.public_input_contract, msg);
@@ -590,29 +586,28 @@ bool push_sample_to_core(runtime::RunCore& core, const Sample& msg, bool block) 
 void run_internal::validate_original_images(const Run& run, const std::vector<cv::Mat>& inputs,
                                             const char* where) {
   const auto retained = run_internal::core(run);
-  if (!retained)
-    throw std::runtime_error(std::string(where) + ": stream is closed");
+  if (!retained) {
+    throw_session_error(error_codes::kRuntimePush, std::string(where) + ": stream is closed");
+  }
   ::simaai::neat::validate_original_images(*retained, inputs,
                                            graph_default_input_segment(*retained), where);
 }
 
 void Run::require_async_mode(const char* where) const {
   if (core_ && core_->mode == RunMode::Sync) {
-    throw std::runtime_error(decorate_with_error_code(
-        error_codes::kRuntimePull,
-        std::string(where ? where : "Run") +
-            ": push/try_push are not allowed in sync mode; use run(...) instead"));
+    throw_session_error(error_codes::kRuntimePush,
+                        std::string(where ? where : "Run") +
+                            ": push/try_push are not allowed in sync mode; use run(...) instead");
   }
 }
 
 bool Run::push_impl(const cv::Mat& input, bool block) {
   if (!core_) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::push: stream is closed"));
+    throw_session_error(error_codes::kRuntimePush, "Run::push: stream is closed");
   }
   if (!core_->pipeline.supports_push) {
-    throw std::runtime_error(decorate_with_error_code(
-        error_codes::kRuntimePull, "Run::push: pipeline has no Input (push not supported)"));
+    throw_session_error(error_codes::kPipelineShape,
+                        "Run::push: pipeline has no Input (push not supported)");
   }
   auto st = core_;
   if (st->pipeline.public_input_contract)
@@ -640,12 +635,11 @@ bool Run::push_impl(const cv::Mat& input, bool block) {
 
 bool Run::push_impl(const simaai::neat::Tensor& input, bool block) {
   if (!core_) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::push: stream is closed"));
+    throw_session_error(error_codes::kRuntimePush, "Run::push: stream is closed");
   }
   if (!core_->pipeline.supports_push) {
-    throw std::runtime_error(decorate_with_error_code(
-        error_codes::kRuntimePull, "Run::push: pipeline has no Input (push not supported)"));
+    throw_session_error(error_codes::kPipelineShape,
+                        "Run::push: pipeline has no Input (push not supported)");
   }
   auto st = core_;
   if (st->pipeline.public_input_contract)
@@ -680,18 +674,19 @@ bool Run::push_impl(const simaai::neat::Tensor& input, bool block) {
 
 bool Run::push_holder_impl(const std::shared_ptr<void>& holder, bool block) {
   if (!core_) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::push_holder: stream is closed"));
+    throw_session_error(error_codes::kRuntimePush, "Run::push_holder: stream is closed");
   }
   if (!core_->pipeline.supports_push) {
-    throw std::runtime_error(decorate_with_error_code(
-        error_codes::kRuntimePull, "Run::push_holder: pipeline has no Input (push not supported)"));
+    throw_session_error(error_codes::kPipelineShape,
+                        "Run::push_holder: pipeline has no Input (push not supported)");
   }
   if (!holder) {
-    throw std::invalid_argument(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::push_holder: missing holder"));
+    throw_session_error(error_codes::kInputShape, "Run::push_holder: missing holder");
   }
   auto st = core_;
+  // The caller may drop its exported Sample right after this call: keep every live loan of the
+  // frame, its other exported heads included, until the push has attached them downstream.
+  std::vector<std::shared_ptr<void>> loans = pipeline_internal::zero_copy_loans_from_holder(holder);
   {
     std::unique_lock<std::mutex> lock(st->pipeline.in_mu);
     if (!admit_input_queue_locked(*st, st->pipeline, lock, block))
@@ -700,6 +695,7 @@ bool Run::push_holder_impl(const std::shared_ptr<void>& holder, bool block) {
     InputItem item;
     item.kind = QueuedInputKind::Holder;
     item.holder = holder;
+    item.holder_loans = std::move(loans);
     st->pipeline.in_queue.push_back(std::move(item));
     st->inputs_enqueued.fetch_add(1, std::memory_order_relaxed);
   }
@@ -709,8 +705,7 @@ bool Run::push_holder_impl(const std::shared_ptr<void>& holder, bool block) {
 
 bool Run::push_message_impl(const Sample& msg, bool block) {
   if (!core_) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::push: stream is closed"));
+    throw_session_error(error_codes::kRuntimePush, "Run::push: stream is closed");
   }
   enforce_public_sample_push_transferable(msg, "Run::push");
   return push_message_to_core(*core_, msg, block);
@@ -742,7 +737,7 @@ bool Run::push(const std::vector<cv::Mat>& inputs) {
   require_async_mode("Run::push");
   validate_image_inputs(inputs, "Run::push");
   if (!core_)
-    throw std::runtime_error("Run::push: stream is closed");
+    throw_session_error(error_codes::kRuntimePush, "Run::push: stream is closed");
   validate_original_images(*core_, inputs, graph_default_input_segment(*core_), "Run::push");
   if (core_ && core_->graph_execution_) {
     TensorList tensors;
@@ -758,9 +753,9 @@ bool Run::push(const std::vector<cv::Mat>& inputs) {
     }
     const auto input_opt = graph_default_ingress_input(*core_);
     if (!input_options_expect_tensor_media(input_opt) && tensors.size() != 1U) {
-      throw std::runtime_error(decorate_with_error_code(
-          error_codes::kRuntimePull,
-          "Run::push: raw-image graph ingress supports exactly one cv::Mat per inference item"));
+      throw_session_error(
+          error_codes::kInputShape,
+          "Run::push: raw-image graph ingress supports exactly one cv::Mat per inference item");
     }
     Sample sample =
         input_opt.has_value()
@@ -770,9 +765,9 @@ bool Run::push(const std::vector<cv::Mat>& inputs) {
   }
   if (!input_options_expect_tensor_media(core_->pipeline.tensor_input_opt_for_cv)) {
     if (inputs.size() != 1U) {
-      throw std::runtime_error(decorate_with_error_code(
-          error_codes::kRuntimePull,
-          "Run::push: raw-image ingress supports exactly one cv::Mat per inference item"));
+      throw_session_error(
+          error_codes::kInputShape,
+          "Run::push: raw-image ingress supports exactly one cv::Mat per inference item");
     }
     return push_impl(inputs.front(), true);
   }
@@ -792,8 +787,7 @@ bool Run::push(std::string_view input_name, const std::vector<cv::Mat>& inputs) 
   require_async_mode("Run::push(name)");
   validate_image_inputs(inputs, "Run::push(name)");
   if (!core_) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::push(name): stream is closed"));
+    throw_session_error(error_codes::kRuntimePush, "Run::push(name): stream is closed");
   }
   const runtime::Endpoint endpoint = named_input_endpoint_or_throw(*core_, input_name);
   validate_original_images(*core_, inputs, graph_input_segment_for_endpoint(*core_, endpoint),
@@ -813,10 +807,10 @@ bool Run::push(std::string_view input_name, const std::vector<cv::Mat>& inputs) 
   }
   const auto input_opt = graph_ingress_input_for_endpoint(*core_, endpoint);
   if (!input_options_expect_tensor_media(input_opt) && tensors.size() != 1U) {
-    throw std::runtime_error(decorate_with_error_code(
-        error_codes::kRuntimePull,
+    throw_session_error(
+        error_codes::kInputShape,
         "Run::push(name): raw-image graph ingress supports exactly one cv::Mat per inference "
-        "item"));
+        "item");
   }
   Sample sample =
       input_opt.has_value()
@@ -830,7 +824,7 @@ bool Run::try_push(const std::vector<cv::Mat>& inputs) {
   require_async_mode("Run::try_push");
   validate_image_inputs(inputs, "Run::try_push");
   if (!core_)
-    throw std::runtime_error("Run::try_push: stream is closed");
+    throw_session_error(error_codes::kRuntimePush, "Run::try_push: stream is closed");
   validate_original_images(*core_, inputs, graph_default_input_segment(*core_), "Run::try_push");
   if (core_ && core_->graph_execution_) {
     TensorList tensors;
@@ -846,10 +840,10 @@ bool Run::try_push(const std::vector<cv::Mat>& inputs) {
     }
     const auto input_opt = graph_default_ingress_input(*core_);
     if (!input_options_expect_tensor_media(input_opt) && tensors.size() != 1U) {
-      throw std::runtime_error(decorate_with_error_code(
-          error_codes::kRuntimePull,
+      throw_session_error(
+          error_codes::kInputShape,
           "Run::try_push: raw-image graph ingress supports exactly one cv::Mat per inference "
-          "item"));
+          "item");
     }
     Sample sample =
         input_opt.has_value()
@@ -859,9 +853,9 @@ bool Run::try_push(const std::vector<cv::Mat>& inputs) {
   }
   if (!input_options_expect_tensor_media(core_->pipeline.tensor_input_opt_for_cv)) {
     if (inputs.size() != 1U) {
-      throw std::runtime_error(decorate_with_error_code(
-          error_codes::kRuntimePull,
-          "Run::try_push: raw-image ingress supports exactly one cv::Mat per inference item"));
+      throw_session_error(
+          error_codes::kInputShape,
+          "Run::try_push: raw-image ingress supports exactly one cv::Mat per inference item");
     }
     return push_impl(inputs.front(), false);
   }
@@ -881,8 +875,7 @@ bool Run::try_push(std::string_view input_name, const std::vector<cv::Mat>& inpu
   require_async_mode("Run::try_push(name)");
   validate_image_inputs(inputs, "Run::try_push(name)");
   if (!core_) {
-    throw std::runtime_error(decorate_with_error_code(error_codes::kRuntimePull,
-                                                      "Run::try_push(name): stream is closed"));
+    throw_session_error(error_codes::kRuntimePush, "Run::try_push(name): stream is closed");
   }
   const runtime::Endpoint endpoint = named_input_endpoint_or_throw(*core_, input_name);
   validate_original_images(*core_, inputs, graph_input_segment_for_endpoint(*core_, endpoint),
@@ -902,10 +895,10 @@ bool Run::try_push(std::string_view input_name, const std::vector<cv::Mat>& inpu
   }
   const auto input_opt = graph_ingress_input_for_endpoint(*core_, endpoint);
   if (!input_options_expect_tensor_media(input_opt) && tensors.size() != 1U) {
-    throw std::runtime_error(decorate_with_error_code(
-        error_codes::kRuntimePull,
+    throw_session_error(
+        error_codes::kInputShape,
         "Run::try_push(name): raw-image graph ingress supports exactly one cv::Mat per inference "
-        "item"));
+        "item");
   }
   Sample sample =
       input_opt.has_value()
@@ -918,8 +911,7 @@ bool Run::try_push(std::string_view input_name, const std::vector<cv::Mat>& inpu
 bool Run::push(const TensorList& inputs) {
   require_async_mode("Run::push");
   if (inputs.empty()) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::push: empty tensor list"));
+    throw_session_error(error_codes::kInputShape, "Run::push: empty tensor list");
   }
   if (core_ && core_->graph_execution_) {
     if (auto route = graph_default_input_route_processor(*core_)) {
@@ -927,9 +919,9 @@ bool Run::push(const TensorList& inputs) {
     }
     const auto input_opt = graph_default_ingress_input(*core_);
     if (!input_options_expect_tensor_media(input_opt) && inputs.size() != 1U) {
-      throw std::runtime_error(decorate_with_error_code(
-          error_codes::kRuntimePull,
-          "Run::push: raw-image graph ingress supports exactly one tensor per inference item"));
+      throw_session_error(
+          error_codes::kInputShape,
+          "Run::push: raw-image graph ingress supports exactly one tensor per inference item");
     }
     Sample sample =
         input_opt.has_value()
@@ -952,12 +944,10 @@ bool Run::push(const TensorList& inputs) {
 bool Run::push(std::string_view input_name, const TensorList& inputs) {
   require_async_mode("Run::push(name)");
   if (inputs.empty()) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::push(name): empty tensor list"));
+    throw_session_error(error_codes::kInputShape, "Run::push(name): empty tensor list");
   }
   if (!core_) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::push(name): stream is closed"));
+    throw_session_error(error_codes::kRuntimePush, "Run::push(name): stream is closed");
   }
   const runtime::Endpoint endpoint = named_input_endpoint_or_throw(*core_, input_name);
   if (auto route = graph_input_route_processor_for_endpoint(*core_, endpoint)) {
@@ -967,9 +957,9 @@ bool Run::push(std::string_view input_name, const TensorList& inputs) {
   }
   const auto input_opt = graph_ingress_input_for_endpoint(*core_, endpoint);
   if (!input_options_expect_tensor_media(input_opt) && inputs.size() != 1U) {
-    throw std::runtime_error(decorate_with_error_code(
-        error_codes::kRuntimePull,
-        "Run::push(name): raw-image graph ingress supports exactly one tensor per inference item"));
+    throw_session_error(
+        error_codes::kInputShape,
+        "Run::push(name): raw-image graph ingress supports exactly one tensor per inference item");
   }
   Sample sample = input_opt.has_value()
                       ? pipeline_internal::sample_from_tensors_for_input(inputs, input_opt->options)
@@ -981,8 +971,7 @@ bool Run::push(std::string_view input_name, const TensorList& inputs) {
 bool Run::try_push(const TensorList& inputs) {
   require_async_mode("Run::try_push");
   if (inputs.empty()) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::try_push: empty tensor list"));
+    throw_session_error(error_codes::kInputShape, "Run::try_push: empty tensor list");
   }
   if (core_ && core_->graph_execution_) {
     if (auto route = graph_default_input_route_processor(*core_)) {
@@ -990,9 +979,9 @@ bool Run::try_push(const TensorList& inputs) {
     }
     const auto input_opt = graph_default_ingress_input(*core_);
     if (!input_options_expect_tensor_media(input_opt) && inputs.size() != 1U) {
-      throw std::runtime_error(decorate_with_error_code(
-          error_codes::kRuntimePull,
-          "Run::try_push: raw-image graph ingress supports exactly one tensor per inference item"));
+      throw_session_error(
+          error_codes::kInputShape,
+          "Run::try_push: raw-image graph ingress supports exactly one tensor per inference item");
     }
     Sample sample =
         input_opt.has_value()
@@ -1015,12 +1004,10 @@ bool Run::try_push(const TensorList& inputs) {
 bool Run::try_push(std::string_view input_name, const TensorList& inputs) {
   require_async_mode("Run::try_push(name)");
   if (inputs.empty()) {
-    throw std::runtime_error(decorate_with_error_code(error_codes::kRuntimePull,
-                                                      "Run::try_push(name): empty tensor list"));
+    throw_session_error(error_codes::kInputShape, "Run::try_push(name): empty tensor list");
   }
   if (!core_) {
-    throw std::runtime_error(decorate_with_error_code(error_codes::kRuntimePull,
-                                                      "Run::try_push(name): stream is closed"));
+    throw_session_error(error_codes::kRuntimePush, "Run::try_push(name): stream is closed");
   }
   const runtime::Endpoint endpoint = named_input_endpoint_or_throw(*core_, input_name);
   if (auto route = graph_input_route_processor_for_endpoint(*core_, endpoint)) {
@@ -1030,10 +1017,10 @@ bool Run::try_push(std::string_view input_name, const TensorList& inputs) {
   }
   const auto input_opt = graph_ingress_input_for_endpoint(*core_, endpoint);
   if (!input_options_expect_tensor_media(input_opt) && inputs.size() != 1U) {
-    throw std::runtime_error(decorate_with_error_code(
-        error_codes::kRuntimePull,
+    throw_session_error(
+        error_codes::kInputShape,
         "Run::try_push(name): raw-image graph ingress supports exactly one tensor per inference "
-        "item"));
+        "item");
   }
   Sample sample = input_opt.has_value()
                       ? pipeline_internal::sample_from_tensors_for_input(inputs, input_opt->options)
@@ -1060,22 +1047,21 @@ bool runtime::RunCore::push_pipeline_sample(const Sample& sample, bool block) {
 
 bool runtime::RunCore::push_samples(const Sample& msgs, bool block) {
   if (mode == RunMode::Sync) {
-    throw std::runtime_error(decorate_with_error_code(
-        error_codes::kRuntimePull,
-        "Run::push: push/try_push are not allowed in sync mode; use run(...) instead"));
+    throw_session_error(
+        error_codes::kRuntimePush,
+        "Run::push: push/try_push are not allowed in sync mode; use run(...) instead");
   }
   if (msgs.empty()) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::push: empty sample list"));
+    throw_session_error(error_codes::kInputShape, "Run::push: empty sample list");
   }
   if (graph_execution_) {
     const auto& endpoint = graph_execution_->plan.default_input;
     if (!endpoint.has_value()) {
-      throw std::runtime_error(decorate_with_error_code(
-          error_codes::kRuntimePull,
+      throw_session_error(
+          error_codes::kPipelineShape,
           "Run::push: graph has no unambiguous default input; use push(name, ...). Available "
           "inputs: " +
-              available_input_names(*this)));
+              available_input_names(*this));
     }
     return push_graph_samples_to_endpoint(*this, *endpoint, default_input_name(*this), msgs, block);
   }
@@ -1094,13 +1080,12 @@ bool runtime::RunCore::push_samples(const Sample& msgs, bool block) {
 bool runtime::RunCore::push_named_samples(std::string_view input_name, const Sample& msgs,
                                           bool block) {
   if (mode == RunMode::Sync) {
-    throw std::runtime_error(decorate_with_error_code(
-        error_codes::kRuntimePull,
-        "Run::push(name): push/try_push are not allowed in sync mode; use run(...) instead"));
+    throw_session_error(
+        error_codes::kRuntimePush,
+        "Run::push(name): push/try_push are not allowed in sync mode; use run(...) instead");
   }
   if (msgs.empty()) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::push(name): empty sample list"));
+    throw_session_error(error_codes::kInputShape, "Run::push(name): empty sample list");
   }
   const runtime::Endpoint endpoint = named_input_endpoint_or_throw(*this, input_name);
   return push_graph_samples_to_endpoint(*this, endpoint, input_name, msgs, block);
@@ -1109,8 +1094,7 @@ bool runtime::RunCore::push_named_samples(std::string_view input_name, const Sam
 bool Run::push(const Sample& msgs) {
   require_async_mode("Run::push");
   if (msgs.empty()) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::push: empty sample list"));
+    throw_session_error(error_codes::kInputShape, "Run::push: empty sample list");
   }
   if (core_ && core_->graph_execution_) {
     if (auto route = graph_default_input_route_processor(*core_)) {
@@ -1133,12 +1117,10 @@ bool Run::push(const Sample& msgs) {
 bool Run::push(std::string_view input_name, const Sample& msgs) {
   require_async_mode("Run::push(name)");
   if (msgs.empty()) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::push(name): empty sample list"));
+    throw_session_error(error_codes::kInputShape, "Run::push(name): empty sample list");
   }
   if (!core_) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::push(name): stream is closed"));
+    throw_session_error(error_codes::kRuntimePush, "Run::push(name): stream is closed");
   }
   const runtime::Endpoint endpoint = named_input_endpoint_or_throw(*core_, input_name);
   if (auto route = graph_input_route_processor_for_endpoint(*core_, endpoint)) {
@@ -1152,8 +1134,7 @@ bool Run::push(std::string_view input_name, const Sample& msgs) {
 bool Run::try_push(const Sample& msgs) {
   require_async_mode("Run::try_push");
   if (msgs.empty()) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::try_push: empty sample list"));
+    throw_session_error(error_codes::kInputShape, "Run::try_push: empty sample list");
   }
   if (core_ && core_->graph_execution_) {
     if (auto route = graph_default_input_route_processor(*core_)) {
@@ -1176,12 +1157,10 @@ bool Run::try_push(const Sample& msgs) {
 bool Run::try_push(std::string_view input_name, const Sample& msgs) {
   require_async_mode("Run::try_push(name)");
   if (msgs.empty()) {
-    throw std::runtime_error(decorate_with_error_code(error_codes::kRuntimePull,
-                                                      "Run::try_push(name): empty sample list"));
+    throw_session_error(error_codes::kInputShape, "Run::try_push(name): empty sample list");
   }
   if (!core_) {
-    throw std::runtime_error(decorate_with_error_code(error_codes::kRuntimePull,
-                                                      "Run::try_push(name): stream is closed"));
+    throw_session_error(error_codes::kRuntimePush, "Run::try_push(name): stream is closed");
   }
   const runtime::Endpoint endpoint = named_input_endpoint_or_throw(*core_, input_name);
   if (auto route = graph_input_route_processor_for_endpoint(*core_, endpoint)) {
