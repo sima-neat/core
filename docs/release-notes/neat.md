@@ -44,6 +44,10 @@ Release notes for the SiMa.ai Neat Library.
 - Pull from every name in `Run::output_names()` to keep fan-out branches draining. Connecting an unnamed output before its input can now make `output` refer to a different branch. Use a distinct `Output("name")` on each branch for stable routing. Duplicate explicit names now fail at build even when a branch was connected downstream first.
 - Saving a connected graph records generated output names as explicit names. After loading, `Graph::outputs()` lists these names in node order. Choose unique names before saving fragments that you plan to combine.
 
+### Output pulls {#v070-output-pulls}
+
+- A run that waits because a zero-copy output loan was refused now retries every 5 ms instead of every 50 ms.
+
 ### Output placement {#v070-output-placement}
 
 - Set `OutputOptions::placement` to `OutputPlacement::DSP` to allocate a tensor output in DSP-accessible memory (CMA on Modalix). `Model::RouteOptions::output` also configures buffering, dropping, and clock sync.
