@@ -124,15 +124,79 @@
 #include <sstream>
 #include <string>
 #include <type_traits>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 NB_MAKE_OPAQUE(simaai::neat::SampleAttributes);
+NB_MAKE_OPAQUE(simaai::neat::DequantOptions::ScaleByOutput);
+NB_MAKE_OPAQUE(simaai::neat::DequantOptions::ZeroPointByOutput);
 
 namespace nb = nanobind;
 using namespace nb::literals;
 
 namespace {
+
+using simaai::neat::DequantOptions;
+
+template <typename Value>
+auto dequant_parameter_getter(std::optional<Value> DequantOptions::*scalar,
+                              std::map<std::string, Value> DequantOptions::*named) {
+  return [scalar, named](DequantOptions& options) -> nb::object {
+    if (options.*scalar) {
+      return nb::cast(*(options.*scalar));
+    }
+    // An empty map reads as None, the model's own values, exactly as a None assignment stores it.
+    if (!(options.*named).empty()) {
+      return nb::cast(options.*named, nb::rv_policy::reference_internal, nb::find(options));
+    }
+    return nb::none();
+  };
+}
+
+// A Python value that does not fit the C++ type is an option error, like a value out of range.
+template <typename Value>
+Value dequant_parameter_value(const char* parameter, nb::handle item, const std::string* output) {
+  Value value{};
+  if (nb::try_cast(nb::borrow(item), value)) {
+    return value;
+  }
+  const char* expected = std::is_same_v<Value, double>
+                             ? "a number usable in FP32; supply a finite positive multiplier"
+                             : "an integer in [-128, 127]; supply an INT8 zero point";
+  simaai::neat::pipeline_internal::error_util::throw_session_error(
+      simaai::neat::error_codes::kOptionOutOfRange,
+      std::string("Dequant: ") + parameter + " value " + nb::repr(item).c_str() +
+          (output ? " for output '" + *output + "'" : std::string()) + " is not " + expected + ".");
+}
+
+template <typename Value>
+auto dequant_parameter_setter(const char* parameter, std::optional<Value> DequantOptions::*scalar,
+                              std::map<std::string, Value> DequantOptions::*named) {
+  return [parameter, scalar, named](DequantOptions& options, nb::object value) {
+    using Map = std::map<std::string, Value>;
+    std::optional<Value> number;
+    Map entries;
+    if (nb::isinstance<nb::dict>(value)) {
+      for (auto [key, item] : nb::borrow<nb::dict>(value)) {
+        std::string name;
+        if (!nb::try_cast(nb::borrow(key), name)) {
+          simaai::neat::pipeline_internal::error_util::throw_session_error(
+              simaai::neat::error_codes::kOptionOutOfRange,
+              std::string("Dequant: ") + parameter + " output name " + nb::repr(key).c_str() +
+                  " is not a string; use the tensor's route.name.");
+        }
+        entries.emplace(name, dequant_parameter_value<Value>(parameter, item, &name));
+      }
+    } else if (nb::isinstance<Map>(value)) {
+      entries = nb::cast<const Map&>(value);
+    } else if (!value.is_none()) {
+      number = dequant_parameter_value<Value>(parameter, value, nullptr);
+    }
+    options.*scalar = number;
+    options.*named = std::move(entries);
+  };
+}
 
 using simaai::neat::ByteFormat;
 using simaai::neat::ByteStreamSpec;
@@ -245,8 +309,10 @@ nb::object json_to_python(const nlohmann::json& value) {
     return nb::int_(value.get<std::uint64_t>());
   if (value.is_number_float())
     return nb::float_(value.get<double>());
-  if (value.is_string())
-    return nb::str(value.get_ref<const std::string&>().c_str());
+  if (value.is_string()) {
+    const auto& text = value.get_ref<const std::string&>();
+    return nb::str(text.c_str(), text.size());
+  }
   if (value.is_array()) {
     nb::list out;
     for (const auto& item : value) {
@@ -257,14 +323,28 @@ nb::object json_to_python(const nlohmann::json& value) {
   if (value.is_object()) {
     nb::dict out;
     for (auto it = value.begin(); it != value.end(); ++it) {
-      out[nb::str(it.key().c_str())] = json_to_python(it.value());
+      const auto& key = it.key();
+      out[nb::str(key.c_str(), key.size())] = json_to_python(it.value());
     }
     return std::move(out);
   }
   throw std::runtime_error("unsupported nlohmann::json value in Python binding");
 }
 
-nlohmann::json python_to_json(nb::handle value) {
+struct JsonRecursionGuard {
+  JsonRecursionGuard() {
+    if (Py_EnterRecursiveCall(" while converting a JSON-like value")) {
+      throw nb::python_error();
+    }
+  }
+  ~JsonRecursionGuard() {
+    Py_LeaveRecursiveCall();
+  }
+  JsonRecursionGuard(const JsonRecursionGuard&) = delete;
+  JsonRecursionGuard& operator=(const JsonRecursionGuard&) = delete;
+};
+
+nlohmann::json python_to_json(nb::handle value, const char* where) {
   if (value.is_none())
     return nullptr;
   if (PyBool_Check(value.ptr()))
@@ -276,31 +356,40 @@ nlohmann::json python_to_json(nb::handle value) {
   if (PyUnicode_Check(value.ptr()))
     return nb::cast<std::string>(value);
   if (PyDict_Check(value.ptr())) {
+    const JsonRecursionGuard recursion;
     nlohmann::json out = nlohmann::json::object();
     for (auto item : nb::borrow<nb::dict>(value)) {
-      out[nb::cast<std::string>(item.first)] = python_to_json(item.second);
+      if (!PyUnicode_Check(item.first.ptr())) {
+        throw nb::type_error((std::string(where) + ": dict keys must be str, got " +
+                              Py_TYPE(item.first.ptr())->tp_name + "; pass JSON-like Python data")
+                                 .c_str());
+      }
+      out[nb::cast<std::string>(item.first)] = python_to_json(item.second, where);
     }
     return out;
   }
   if (PyList_Check(value.ptr()) || PyTuple_Check(value.ptr())) {
+    const JsonRecursionGuard recursion;
     nlohmann::json out = nlohmann::json::array();
     for (auto item : nb::borrow<nb::sequence>(value)) {
-      out.push_back(python_to_json(item));
+      out.push_back(python_to_json(item, where));
     }
     return out;
   }
-  throw nb::type_error(
-      "config_json must be None or a JSON-like Python value (dict, list, str, int, float, bool)");
+  throw nb::type_error((std::string(where) +
+                        ": expected None, dict, list, tuple, str, int, float or bool, got " +
+                        Py_TYPE(value.ptr())->tp_name + "; pass JSON-like Python data")
+                           .c_str());
 }
 
-std::optional<nlohmann::json> python_to_optional_json(nb::handle value) {
+std::optional<nlohmann::json> python_to_optional_json(nb::handle value, const char* where) {
   if (value.is_none())
     return std::nullopt;
-  return python_to_json(value);
+  return python_to_json(value, where);
 }
 
-simaai::neat::genai::Json python_to_genai_json(nb::handle value) {
-  return simaai::neat::genai::Json::parse(python_to_json(value).dump());
+simaai::neat::genai::Json python_to_genai_json(nb::handle value, const char* where) {
+  return simaai::neat::genai::Json::parse(python_to_json(value, where).dump());
 }
 
 nb::object genai_json_to_python(const simaai::neat::genai::Json& value) {
@@ -810,6 +899,31 @@ PyObject* tensor_to_dlpack_capsule(const Tensor& input) {
   return capsule;
 }
 
+std::string int64_list_text(const std::vector<int64_t>& values) {
+  std::string out = "[";
+  for (std::size_t i = 0; i < values.size(); ++i)
+    out += (i ? ", " : "") + std::to_string(values[i]);
+  return out + "]";
+}
+
+// Stacked NV12 is H rows of Y, then H/2 rows of interleaved UV. A refused tensor is
+// unchanged, so its shape and strides are formatted only on failure.
+void throw_stacked_nv12_refusal(const Tensor& tensor, const char* reason) {
+  simaai::neat::pipeline_internal::error_util::throw_session_error(
+      simaai::neat::error_codes::kInputShape,
+      std::string("Tensor import: image_format=NV12 cannot use this array; ") + reason +
+          "; got shape=" + int64_list_text(tensor.shape) +
+          ", strides_bytes=" + int64_list_text(tensor.strides_bytes),
+      {},
+      "Pass a uint8 array of H*3/2 rows by W columns (H rows of Y, then H/2 rows of "
+      "interleaved UV) with even H and W, and rows of contiguous bytes.");
+}
+
+void describe_stacked_nv12_or_throw(Tensor& tensor) {
+  if (const char* reason = simaai::neat::pipeline_internal::describe_stacked_nv12(tensor))
+    throw_stacked_nv12_refusal(tensor, reason);
+}
+
 Tensor tensor_from_dlpack_capsule_obj(PyObject* capsule_obj, bool copy,
                                       const std::optional<TensorLayout>& layout,
                                       const std::optional<ImageSpec::PixelFormat>& image_format,
@@ -891,6 +1005,12 @@ Tensor tensor_from_dlpack_capsule_obj(PyObject* capsule_obj, bool copy,
   auto* base = static_cast<uint8_t*>(managed->dl_tensor.data);
   auto* data_ptr = base + byte_offset;
 
+  // An empty NV12 array gets the NV12 refusal before span_bytes refuses its dimensions.
+  if (image_format == ImageSpec::PixelFormat::NV12 && ndim == 2 && !byte_format.has_value() &&
+      (out.shape[0] <= 0 || out.shape[1] <= 0)) {
+    describe_stacked_nv12_or_throw(out);
+  }
+
   std::size_t span = 0;
   if (ndim == 0) {
     span = elem;
@@ -919,6 +1039,9 @@ Tensor tensor_from_dlpack_capsule_obj(PyObject* capsule_obj, bool copy,
     spec.format = *byte_format;
     out.semantic.byte_stream = spec;
     out.layout = TensorLayout::Unknown;
+  }
+  if (image_format == ImageSpec::PixelFormat::NV12 && ndim == 2) {
+    describe_stacked_nv12_or_throw(out);
   }
 
   bool chw_to_hwc_converted = false;
@@ -1069,7 +1192,8 @@ std::optional<TensorLayout> infer_layout_from_object(const nb::object& obj,
 // negative stride. Import a NumPy copy of such an array, if the caller allows a copy. A
 // C-contiguous array is importable whatever its strides: a negative one can only be on a size-1
 // axis.
-nb::object dlpack_capsule_from_object(nb::object source, bool copy) {
+nb::object dlpack_capsule_from_object(nb::object source, bool copy,
+                                      const std::optional<ImageSpec::PixelFormat>& image_format) {
   if (nb::isinstance(source, nb::module_::import_("numpy").attr("ndarray"))) {
     const char* cause = nullptr;
     if (!nb::cast<bool>(source.attr("flags").attr("writeable"))) {
@@ -1078,6 +1202,25 @@ nb::object dlpack_capsule_from_object(nb::object source, bool copy) {
       for (nb::handle stride : nb::cast<nb::tuple>(source.attr("strides"))) {
         if (nb::cast<int64_t>(stride) < 0)
           cause = "has a negative stride (a reversed view such as a[::-1])";
+      }
+    }
+    if (cause && image_format == ImageSpec::PixelFormat::NV12 &&
+        nb::cast<int64_t>(source.attr("ndim")) == 2 &&
+        nb::cast<std::string>(source.attr("dtype").attr("str")) == "|u1") {
+      // The packed copy below would hide a skipped byte, so check the caller's layout first. The
+      // copy keeps the logical row order, so a reversed row pitch is checked by its magnitude.
+      Tensor view;
+      view.dtype = TensorDType::UInt8;
+      for (nb::handle dim : nb::cast<nb::tuple>(source.attr("shape")))
+        view.shape.push_back(nb::cast<int64_t>(dim));
+      for (nb::handle stride : nb::cast<nb::tuple>(source.attr("strides")))
+        view.strides_bytes.push_back(nb::cast<int64_t>(stride));
+      const int64_t pitch = view.strides_bytes[0];
+      if (pitch < 0 && pitch != std::numeric_limits<int64_t>::min())
+        view.strides_bytes[0] = -pitch;
+      if (const char* reason = simaai::neat::pipeline_internal::stacked_nv12_layout_error(view)) {
+        view.strides_bytes[0] = pitch;
+        throw_stacked_nv12_refusal(view, reason);
       }
     }
     if (cause && !copy) {
@@ -1132,7 +1275,8 @@ Tensor tensor_from_dlpack_like_object(const nb::object& input, bool copy,
         "expected Tensor, NumPy/Torch tensor, or any object implementing __dlpack__()");
   }
 
-  nb::object capsule_obj = dlpack_capsule_from_object(source, copy);
+  nb::object capsule_obj =
+      dlpack_capsule_from_object(source, copy, byte_format ? std::nullopt : image_format);
   return tensor_from_dlpack_capsule_obj(capsule_obj.ptr(), copy,
                                         byte_format
                                             ? std::optional<TensorLayout>(TensorLayout::Unknown)
@@ -1148,6 +1292,10 @@ Tensor tensor_from_python_input(const nb::object& input, bool copy,
   if (nb::isinstance<Tensor>(input)) {
     Tensor tensor = nb::cast<Tensor>(input);
     if (image_format.has_value() && !tensor.semantic.image.has_value()) {
+      if (image_format == ImageSpec::PixelFormat::NV12 && tensor.is_dense() &&
+          tensor.shape.size() == 2 && !byte_format.has_value()) {
+        describe_stacked_nv12_or_throw(tensor);
+      }
       tensor.semantic.image = ImageSpec{*image_format, ""};
     }
     if (byte_format.has_value()) {
@@ -1163,6 +1311,167 @@ Tensor tensor_from_python_input(const nb::object& input, bool copy,
   }
   return tensor_from_dlpack_like_object(input, copy, layout, image_format, byte_format, memory);
 }
+
+// These non-owning keys are used only by the source bindings while holding the GIL.
+std::unordered_set<const Graph*> active_source_graphs;
+
+class ActiveSourceGraph {
+public:
+  ActiveSourceGraph(const Graph& graph, std::string_view operation) : graph_(&graph) {
+    if (!active_source_graphs.insert(graph_).second) {
+      simaai::neat::pipeline_internal::error_util::throw_session_error(
+          simaai::neat::error_codes::kPipelineShape,
+          std::string(operation) + ": a source run is already active on this graph", {},
+          "Return from the active source run before starting another.");
+    }
+  }
+  ~ActiveSourceGraph() {
+    active_source_graphs.erase(graph_);
+  }
+  ActiveSourceGraph(const ActiveSourceGraph&) = delete;
+  ActiveSourceGraph& operator=(const ActiveSourceGraph&) = delete;
+
+private:
+  const Graph* graph_;
+};
+
+void set_python_tensor_callback(Graph& graph, nb::object callback) {
+  if (active_source_graphs.contains(&graph)) {
+    simaai::neat::pipeline_internal::error_util::throw_session_error(
+        simaai::neat::error_codes::kPipelineShape,
+        "Graph.set_tensor_callback: a source run is active", {},
+        "Return False and set the callback between runs.");
+  }
+  if (callback.is_none()) {
+    graph.set_tensor_callback({});
+    return;
+  }
+  if (!PyCallable_Check(callback.ptr())) {
+    throw nb::type_error("Graph.set_tensor_callback: expected a callable or None");
+  }
+  auto callable = nb::cast<std::function<nb::object(nb::object)>>(callback);
+  graph.set_tensor_callback([callable = std::move(callable)](const Tensor& tensor) {
+    nb::gil_scoped_acquire acquire;
+    auto result = callable(nb::cast(Tensor(tensor), nb::rv_policy::move));
+    if (!PyBool_Check(result.ptr())) {
+      throw nb::type_error(
+          (std::string("Graph.set_tensor_callback: callback must return bool, got ") +
+           Py_TYPE(result.ptr())->tp_name + "; return True or False, e.g. bool(value)")
+              .c_str());
+    }
+    return result.ptr() == Py_True;
+  });
+}
+
+#if defined(SIMA_WITH_OPENCV)
+struct ValidationMatView {
+  simaai::neat::Mapping mapping;
+  cv::Mat mat;
+};
+
+std::optional<ValidationMatView> validation_mat_view(const Tensor& tensor, std::string& reason) {
+  const auto reject = [&](std::string detail) -> std::optional<ValidationMatView> {
+    reason = std::move(detail);
+    return std::nullopt;
+  };
+  if (!tensor.is_dense() || tensor.has_tiled_storage() || tensor.semantic.encoded ||
+      tensor.semantic.byte_stream) {
+    return reject("input is composite, tiled, or carries an encoded or opaque byte payload");
+  }
+  const auto rank = tensor.shape.size();
+  if (rank != 2 && rank != 3) {
+    return reject("expected rank 2 or 3, got " + std::to_string(rank));
+  }
+  if ((rank == 2 && tensor.layout != TensorLayout::HW && tensor.layout != TensorLayout::Unknown) ||
+      (rank == 3 && tensor.layout != TensorLayout::HWC)) {
+    return reject("layout is not HW or unambiguously HWC; pass an explicitly laid-out Tensor");
+  }
+  for (std::size_t i = 0; i < rank; ++i) {
+    if (tensor.shape[i] <= 0 || !std::in_range<int>(tensor.shape[i])) {
+      return reject("dimension " + std::to_string(i) + " is " + std::to_string(tensor.shape[i]));
+    }
+  }
+  const auto height = static_cast<int>(tensor.shape[0]);
+  const auto width = static_cast<int>(tensor.shape[1]);
+  const int channels = rank == 3 ? static_cast<int>(tensor.shape[2]) : 1;
+  if (tensor.dtype != TensorDType::UInt8 && tensor.dtype != TensorDType::Float32) {
+    return reject("expected uint8 or float32, got dtype " +
+                  std::to_string(static_cast<int>(tensor.dtype)));
+  }
+  if (channels > CV_CN_MAX ||
+      (tensor.dtype == TensorDType::UInt8 && channels != 1 && channels != 3)) {
+    return reject("unsupported channel count " + std::to_string(channels));
+  }
+  const std::size_t scalar_bytes = dtype_bytes(tensor.dtype);
+  const std::size_t pixel_bytes = scalar_bytes * static_cast<std::size_t>(channels);
+  std::size_t row_bytes = 0, span = 0;
+  if (!checked_mul(static_cast<std::size_t>(width), pixel_bytes, &row_bytes) ||
+      !checked_mul(static_cast<std::size_t>(height), row_bytes, &span)) {
+    return reject("byte extent of " + std::to_string(height) + " x " + std::to_string(width) +
+                  " x " + std::to_string(channels) + " overflows");
+  }
+  if (const auto& strides = tensor.strides_bytes; !strides.empty()) {
+    if (strides.size() != rank) {
+      return reject("expected " + std::to_string(rank) + " byte strides, got " +
+                    std::to_string(strides.size()));
+    }
+    const std::size_t packed[] = {row_bytes, pixel_bytes, scalar_bytes};
+    for (std::size_t i = 0; i < rank; ++i) {
+      if (!std::in_range<std::size_t>(strides[i]) ||
+          static_cast<std::size_t>(strides[i]) != packed[i]) {
+        return reject("byte stride " + std::to_string(i) + " is " + std::to_string(strides[i]) +
+                      ", expected " + std::to_string(packed[i]));
+      }
+    }
+  }
+  auto mapping = simaai::neat::pipeline_internal::map_dense_tensor_read(tensor);
+  if (!mapping.data || mapping.size_bytes < span) {
+    return reject("cannot map a readable span of " + std::to_string(span) + " bytes");
+  }
+  const int depth = tensor.dtype == TensorDType::UInt8 ? CV_8U : CV_32F;
+  cv::Mat mat(height, width, CV_MAKETYPE(depth, channels), mapping.data, row_bytes);
+  return ValidationMatView{std::move(mapping), std::move(mat)};
+}
+
+GraphReport validate_python_input(const Graph& graph, const ValidateOptions& options,
+                                  const nb::object& input) {
+  constexpr const char* kInputTypeError =
+      "Graph.validate: expected a list or tuple containing one tensor; pass [tensor]";
+  const bool list = PyList_Check(input.ptr());
+  if (!list && !PyTuple_Check(input.ptr())) {
+    throw nb::type_error(kInputTypeError);
+  }
+  const auto failure = [](std::string summary) {
+    return simaai::neat::pipeline_internal::error_util::make_report(
+        simaai::neat::error_codes::kInputShape, summary, {},
+        "Pass one packed uint8 image or float32 tensor matching InputOptions.");
+  };
+  const auto size = list ? PyList_GET_SIZE(input.ptr()) : PyTuple_GET_SIZE(input.ptr());
+  if (size != 1) {
+    return failure("Graph.validate: expected one input, got " + std::to_string(size));
+  }
+  const auto value = nb::borrow<nb::object>(list ? PyList_GET_ITEM(input.ptr(), 0)
+                                                 : PyTuple_GET_ITEM(input.ptr(), 0));
+  const int dlpack = PyObject_HasAttrString(value.ptr(), "__dlpack__");
+  if (dlpack < 0) {
+    throw nb::python_error();
+  }
+  if (!nb::isinstance<Tensor>(value) && dlpack == 0) {
+    throw nb::type_error(kInputTypeError);
+  }
+  const Tensor tensor = tensor_from_python_input(value, false, std::nullopt, std::nullopt,
+                                                 std::nullopt, TensorMemory::CPU);
+  std::string reason;
+  auto view = validation_mat_view(tensor, reason);
+  if (!view) {
+    return failure("Graph.validate: input[0] cannot be viewed as a packed HW/HWC matrix: " +
+                   reason);
+  }
+  nb::gil_scoped_release release;
+  // The tensor, with its declared image format, sets the input caps as Graph.run does.
+  return graph.validate_internal(options, view->mat, &tensor);
+}
+#endif
 
 std::vector<Tensor>
 tensor_batch_from_python_input(const nb::object& input, bool copy,
@@ -1343,20 +1652,145 @@ TensorList python_stage_preproc(const nb::object& images, const simaai::neat::Mo
 #endif
 }
 
-std::vector<Tensor> genai_image_tensors_from_python(const nb::object& input) {
-  auto images = tensor_batch_from_python_input(
+bool python_list_or_tuple(const nb::object& input) {
+  return PyList_Check(input.ptr()) || PyTuple_Check(input.ptr());
+}
+
+Tensor genai_image_from_python(const nb::object& input) {
+  Tensor image = tensor_from_python_input(
       input, true, TensorLayout::HWC, ImageSpec::PixelFormat::RGB, std::nullopt, TensorMemory::CPU);
-  for (Tensor& image : images) {
-    if (!image.semantic.image.has_value()) {
-      image.semantic.image = ImageSpec{ImageSpec::PixelFormat::RGB, ""};
-    }
-    image = image.to_cpu_if_needed();
+  return image.to_cpu_if_needed();
+}
+
+std::vector<Tensor> genai_image_tensors_from_python(const nb::object& input) {
+  if (!python_list_or_tuple(input)) {
+    throw std::runtime_error("expected list/tuple of Tensor or DLPack-compatible inputs");
+  }
+  auto items = nb::borrow<nb::sequence>(input);
+  std::vector<Tensor> images;
+  images.reserve(nb::len(items));
+  for (nb::handle item : items) {
+    images.emplace_back(genai_image_from_python(nb::borrow<nb::object>(item)));
   }
   return images;
 }
 
-bool python_list_or_tuple(const nb::object& input) {
-  return PyList_Check(input.ptr()) || PyTuple_Check(input.ptr());
+template <auto Convert, typename... Extra>
+nb::object request_list(const nb::object& values = nb::tuple(), const Extra&... extra) {
+  return nb::module_::import_("pyneat._wrappers")
+      .attr("_RequestList")(nb::cpp_function(Convert, extra...), values);
+}
+
+template <auto Convert> void replace_request_sequence(nb::object& dest, const nb::object& values) {
+  if (dest.is(values)) {
+    return;
+  }
+  if (!PySequence_Check(values.ptr()) || PyUnicode_Check(values.ptr()) ||
+      PyBytes_Check(values.ptr())) {
+    throw nb::type_error("expected a sequence of request items");
+  }
+  dest = request_list<Convert>(values);
+}
+
+void replace_request_images(nb::object& dest, const nb::object& values) {
+  if (!python_list_or_tuple(values)) {
+    throw std::runtime_error("expected list/tuple of Tensor or DLPack-compatible inputs");
+  }
+  replace_request_sequence<genai_image_from_python>(dest, values);
+}
+
+nb::object copy_json_value(nb::handle value) {
+  return json_to_python(python_to_json(value, "GenAI request JSON value"));
+}
+
+nb::object request_json_collection(const nb::object& value) {
+  if (python_list_or_tuple(value)) {
+    // JSON null is a valid item.
+    return request_list<copy_json_value>(value, nb::arg("item").none());
+  }
+  return copy_json_value(value);
+}
+
+nb::object read_request_json_collection(const nb::object& value) {
+  return PyList_Check(value.ptr()) ? value : copy_json_value(value);
+}
+
+void replace_request_json_collection(nb::object& dest, const nb::object& value) {
+  if (!dest.is(value)) {
+    dest = request_json_collection(value);
+  }
+}
+
+nb::object copy_chat_content_part(nb::handle value) {
+  return nb::cast(nb::cast<simaai::neat::genai::ChatContentPart>(value));
+}
+
+struct PythonChatMessage : simaai::neat::genai::ChatMessage {
+  nb::object image_list = request_list<genai_image_from_python>();
+  nb::object part_list = request_list<copy_chat_content_part>();
+  nb::object tool_call_list = request_json_collection(nb::tuple());
+};
+
+std::vector<Tensor> snapshot_request_images(const nb::object& values) {
+  auto list = nb::borrow<nb::list>(values);
+  std::vector<Tensor> images;
+  images.reserve(list.size());
+  for (nb::handle value : list) {
+    if (!nb::isinstance<Tensor>(value)) {
+      throw nb::type_error("expected a Tensor in request images");
+    }
+    auto tensor = nb::cast<Tensor>(value);
+    if (tensor.device.type != DeviceType::CPU || !tensor.semantic.image) {
+      throw nb::type_error("expected a normalized CPU image Tensor in request images");
+    }
+    images.emplace_back(std::move(tensor));
+  }
+  return images;
+}
+
+PythonChatMessage copy_chat_message(const PythonChatMessage& message) {
+  PythonChatMessage copy = message;
+  copy.image_list = request_list<genai_image_from_python>();
+  for (auto& tensor : snapshot_request_images(message.image_list)) {
+    nb::borrow<nb::list>(copy.image_list).append(nb::cast(std::move(tensor)));
+  }
+  copy.part_list = request_list<copy_chat_content_part>(message.part_list);
+  copy.tool_call_list = request_json_collection(message.tool_call_list);
+  return copy;
+}
+
+struct PythonGenerationRequest : simaai::neat::genai::GenerationRequest {
+  nb::object image_list = request_list<genai_image_from_python>();
+  nb::object message_list = request_list<copy_chat_message>();
+  nb::object tool_list = request_json_collection(nb::tuple());
+};
+
+simaai::neat::genai::GenerationRequest
+snapshot_generation_request(const PythonGenerationRequest& request) {
+  simaai::neat::genai::GenerationRequest snapshot = request;
+  snapshot.images = snapshot_request_images(request.image_list);
+  snapshot.tools = python_to_genai_json(request.tool_list, "GenerationRequest.tools");
+  const auto messages = nb::borrow<nb::list>(request.message_list);
+  snapshot.messages.reserve(messages.size());
+  for (nb::handle value : messages) {
+    if (!nb::isinstance<PythonChatMessage>(value)) {
+      throw nb::type_error("expected a ChatMessage in request messages");
+    }
+    const auto& message = nb::cast<const PythonChatMessage&>(value);
+    simaai::neat::genai::ChatMessage native = message;
+    native.images = snapshot_request_images(message.image_list);
+    native.parts = nb::cast<std::vector<simaai::neat::genai::ChatContentPart>>(message.part_list);
+    native.tool_calls = python_to_genai_json(message.tool_call_list, "ChatMessage.tool_calls");
+    snapshot.messages.emplace_back(std::move(native));
+  }
+  return snapshot;
+}
+
+template <typename Model, auto Operation>
+auto submit_generation_request(Model& model, const PythonGenerationRequest& request) {
+  auto snapshot = snapshot_generation_request(request);
+  nb::gil_scoped_release release;
+  return (model.*Operation)(snapshot);
 }
 
 bool python_sequence_all_samples(const nb::object& input) {
@@ -1511,6 +1945,12 @@ struct InterruptibleWait {
                                                            : nullptr};
   nb::gil_scoped_release release;
 };
+
+void run_python_source(Graph& graph, std::string_view operation) {
+  ActiveSourceGraph active(graph, operation);
+  InterruptibleWait wait;
+  graph.run();
+}
 
 // A frame can arrive while the signal check is waiting for the GIL. Keep that acquisition
 // only if this pull can return immediately. All further waits run with the GIL released.
@@ -2011,7 +2451,8 @@ NB_MODULE(_pyneat_core, m) {
       .def_static(
           "from_text",
           [](const std::string& text) { return simaai::neat::Tensor::from_text(text); }, "text"_a)
-      .def_static("_dlpack_capsule_from_object", &dlpack_capsule_from_object, "source"_a, "copy"_a)
+      .def_static("_dlpack_capsule_from_object", &dlpack_capsule_from_object, "source"_a, "copy"_a,
+                  "image_format"_a = nb::none())
       .def_static(
           "_from_dlpack_capsule",
           [](const nb::capsule& capsule, bool copy, std::optional<TensorLayout> layout,
@@ -2346,15 +2787,22 @@ NB_MODULE(_pyneat_core, m) {
         }
       },
       "Decode BoxDecode segmentation tensors into boxes and masks tensors, positional 1:1.\n\n"
-      "Each result has `boxes`, a float32 tensor of shape [N, 6], and `masks`,\n"
-      "a uint8 tensor of shape [N, 160, 160]. A versioned masks payload\n"
-      "(the Segment Anything BoxDecode types) is recognized by its header and\n"
-      "returns masks [N, H, W] at the original image size, 0 or 255; its records\n"
-      "are kept even when the mask is empty.\n\n"
+      "Each result has float32 `boxes` [N, 6] and uint8 `masks`, one plane per box row.\n"
+      "With preprocess metadata, box coordinates are in source-image pixels. YOLO masks\n"
+      "are [N, 160, 160] soft foreground strengths (0–255) covering the model canvas,\n"
+      "including any padding, not the source frame or box rectangle.\n\n"
+      "To place a mask on the source, use `tensor.semantic.preprocess` of the\n"
+      "corresponding packed input tensor when available. Map mask cell centers to the\n"
+      "model canvas: `scaled_*` (or `resized_*` where it is 0) plus `pad_*`, and\n"
+      "`resized_*` for Crop. Then apply that frame's model-to-original affine.\n"
+      "Otherwise use the transform saved from preprocessing.\n\n"
+      "A versioned Segment Anything payload is recognized by its header and returns\n"
+      "masks [N, H, W] at the original image size, 0 or 255. Its records are kept\n"
+      "even when the mask is empty.\n\n"
       "Args:\n"
       "  segmentation_tensors: list[Tensor] of BoxDecode segmentation-format tensors.\n"
-      "  clamp_to:             Optional (width, height) - clamp box coordinates to that "
-      "rectangle.\n"
+      "  clamp_to:             Optional (width, height) - clamps boxes to that "
+      "rectangle; does not resample masks.\n"
       "  top_k:                Optional cap on detections per tensor.\n"
       "  strict:               When True, raise on malformed buffers instead of best-effort.\n\n"
       "Returns:\n"
@@ -2386,6 +2834,14 @@ NB_MODULE(_pyneat_core, m) {
       "Each result has `boxes` [N, 6] float32, `masks` [N, 160, 160] uint8, and\n"
       "`keypoints` [N, 17, 3] float32 with columns (x, y, visibility). All three are\n"
       "parallel: row i of each describes the same detection.\n\n"
+      "With preprocess metadata, box coordinates are in source-image pixels. The\n"
+      "masks contain soft foreground strengths (0–255) on the model canvas, including\n"
+      "any padding, not the source frame or box rectangle. To place a mask on the\n"
+      "source, use `tensor.semantic.preprocess` of the corresponding packed input\n"
+      "tensor when available. Map mask cell centers to the model canvas: `scaled_*`\n"
+      "(or `resized_*` where it is 0) plus `pad_*`, and `resized_*` for Crop. Then\n"
+      "apply that frame's model-to-original affine. Otherwise use the transform saved\n"
+      "from preprocessing.\n\n"
       "Keypoint rows are copied through verbatim; zeroing is the backend's, driven by\n"
       "the `pose_classes` gate. Set `ModelOptions.yolox_seg_pose.pose_classes` on a model whose\n"
       "classes are mixed and a detection whose class carries no keypoints arrives\n"
@@ -2393,7 +2849,7 @@ NB_MODULE(_pyneat_core, m) {
       "needing the class list. Leaving it empty treats every class as pose-bearing.\n\n"
       "Args:\n"
       "  tensors:  list[Tensor] of BoxDecode segmentation+pose format tensors.\n"
-      "  clamp_to: Optional (width, height) - clamp box coordinates to that rectangle.\n"
+      "  clamp_to: Optional (width, height) - clamps boxes; does not resample masks.\n"
       "  top_k:    Optional cap on detections per tensor.\n"
       "  strict:   When True, raise on malformed buffers instead of best-effort.\n\n"
       "Returns:\n"
@@ -2441,28 +2897,34 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("data", &simaai::neat::genai::EncodedAudio::data)
       .def_rw("format", &simaai::neat::genai::EncodedAudio::format);
 
-  nb::class_<simaai::neat::genai::ChatMessage>(m, "ChatMessage")
+  nb::class_<PythonChatMessage>(m, "ChatMessage")
       .def(nb::init<>())
-      .def_rw("parts", &simaai::neat::genai::ChatMessage::parts)
+      .def_prop_rw(
+          "parts", [](const PythonChatMessage& message) { return message.part_list; },
+          [](PythonChatMessage& message, const nb::object& parts) {
+            replace_request_sequence<copy_chat_content_part>(message.part_list, parts);
+          })
       .def_rw("role", &simaai::neat::genai::ChatMessage::role)
       .def_rw("content", &simaai::neat::genai::ChatMessage::content)
       .def_prop_rw(
-          "images",
-          [](const simaai::neat::genai::ChatMessage& message) { return message.images.tensors(); },
-          [](simaai::neat::genai::ChatMessage& message, const nb::object& images) {
-            message.images = genai_image_tensors_from_python(images);
+          "images", [](const PythonChatMessage& message) { return message.image_list; },
+          [](PythonChatMessage& message, const nb::object& images) {
+            replace_request_images(message.image_list, images);
           })
       .def_rw("use_cached_images", &simaai::neat::genai::ChatMessage::use_cached_images)
       .def_prop_rw(
           "tool_calls",
-          [](const simaai::neat::genai::ChatMessage& message) {
-            return genai_json_to_python(message.tool_calls);
+          [](const PythonChatMessage& message) {
+            return read_request_json_collection(message.tool_call_list);
           },
-          [](simaai::neat::genai::ChatMessage& message, nb::handle value) {
-            message.tool_calls = python_to_genai_json(value);
-          })
-      .def_rw("tool_call_id", &simaai::neat::genai::ChatMessage::tool_call_id)
-      .def_rw("name", &simaai::neat::genai::ChatMessage::name);
+          [](PythonChatMessage& message, const nb::object& value) {
+            replace_request_json_collection(message.tool_call_list, value);
+          },
+          nb::for_setter(nb::arg("tool_calls")))
+      .def_rw("tool_call_id", &simaai::neat::genai::ChatMessage::tool_call_id,
+              nb::for_setter(nb::arg("tool_call_id").none()))
+      .def_rw("name", &simaai::neat::genai::ChatMessage::name,
+              nb::for_setter(nb::arg("name").none()));
 
   nb::class_<simaai::neat::genai::GenerationMetrics>(m, "GenerationMetrics")
       .def(nb::init<>())
@@ -2473,20 +2935,23 @@ NB_MODULE(_pyneat_core, m) {
               &simaai::neat::genai::GenerationMetrics::time_to_first_token_s)
       .def_rw("tokens_per_second", &simaai::neat::genai::GenerationMetrics::tokens_per_second);
 
-  nb::class_<simaai::neat::genai::GenerationRequest>(m, "GenerationRequest")
+  nb::class_<PythonGenerationRequest>(m, "GenerationRequest")
       .def(nb::init<>())
-      .def_rw("prompt", &simaai::neat::genai::GenerationRequest::prompt)
-      .def_rw("system_prompt", &simaai::neat::genai::GenerationRequest::system_prompt)
+      .def_rw("prompt", &simaai::neat::genai::GenerationRequest::prompt,
+              nb::for_setter(nb::arg("prompt").none()))
+      .def_rw("system_prompt", &simaai::neat::genai::GenerationRequest::system_prompt,
+              nb::for_setter(nb::arg("system_prompt").none()))
       .def_rw("cache_id", &simaai::neat::genai::GenerationRequest::cache_id,
               nb::for_setter(nb::arg("cache_id").none()))
-      .def_rw("messages", &simaai::neat::genai::GenerationRequest::messages)
       .def_prop_rw(
-          "images",
-          [](const simaai::neat::genai::GenerationRequest& request) {
-            return request.images.tensors();
-          },
-          [](simaai::neat::genai::GenerationRequest& request, const nb::object& images) {
-            request.images = genai_image_tensors_from_python(images);
+          "messages", [](const PythonGenerationRequest& request) { return request.message_list; },
+          [](PythonGenerationRequest& request, const nb::object& messages) {
+            replace_request_sequence<copy_chat_message>(request.message_list, messages);
+          })
+      .def_prop_rw(
+          "images", [](const PythonGenerationRequest& request) { return request.image_list; },
+          [](PythonGenerationRequest& request, const nb::object& images) {
+            replace_request_images(request.image_list, images);
           })
       .def_rw("use_cached_images", &simaai::neat::genai::GenerationRequest::use_cached_images)
       .def_rw("audio", &simaai::neat::genai::GenerationRequest::audio,
@@ -2500,20 +2965,22 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("reasoning_effort", &simaai::neat::genai::GenerationRequest::reasoning_effort)
       .def_prop_rw(
           "tools",
-          [](const simaai::neat::genai::GenerationRequest& request) {
-            return genai_json_to_python(request.tools);
+          [](const PythonGenerationRequest& request) {
+            return read_request_json_collection(request.tool_list);
           },
-          [](simaai::neat::genai::GenerationRequest& request, nb::handle value) {
-            request.tools = python_to_genai_json(value);
-          })
+          [](PythonGenerationRequest& request, const nb::object& value) {
+            replace_request_json_collection(request.tool_list, value);
+          },
+          nb::for_setter(nb::arg("tools")))
       .def_prop_rw(
           "tool_choice",
-          [](const simaai::neat::genai::GenerationRequest& request) {
+          [](const PythonGenerationRequest& request) {
             return genai_json_to_python(request.tool_choice);
           },
-          [](simaai::neat::genai::GenerationRequest& request, nb::handle value) {
-            request.tool_choice = python_to_genai_json(value);
-          });
+          [](PythonGenerationRequest& request, nb::handle value) {
+            request.tool_choice = python_to_genai_json(value, "GenerationRequest.tool_choice");
+          },
+          nb::for_setter(nb::arg("tool_choice").none()));
 
   nb::class_<simaai::neat::genai::GenerationResult>(m, "GenerationResult")
       .def(nb::init<>())
@@ -2530,7 +2997,7 @@ NB_MODULE(_pyneat_core, m) {
             return genai_json_to_python(result.tool_calls);
           },
           [](simaai::neat::genai::GenerationResult& result, nb::handle value) {
-            result.tool_calls = python_to_genai_json(value);
+            result.tool_calls = python_to_genai_json(value, "GenerationResult.tool_calls");
           });
 
   nb::class_<simaai::neat::genai::TokenSample>(m, "TokenSample")
@@ -2549,7 +3016,7 @@ NB_MODULE(_pyneat_core, m) {
             return genai_json_to_python(sample.tool_calls);
           },
           [](simaai::neat::genai::TokenSample& sample, nb::handle value) {
-            sample.tool_calls = python_to_genai_json(value);
+            sample.tool_calls = python_to_genai_json(value, "TokenSample.tool_calls");
           });
 
   nb::class_<simaai::neat::genai::GenerationStream>(m, "GenerationStream")
@@ -2600,19 +3067,27 @@ NB_MODULE(_pyneat_core, m) {
             return model.encode(tensors);
           },
           "images"_a)
-      .def("run", &simaai::neat::genai::VisionLanguageModel::run, "request"_a,
-           nb::call_guard<nb::gil_scoped_release>())
-      .def("stream", &simaai::neat::genai::VisionLanguageModel::stream, "request"_a,
-           nb::call_guard<nb::gil_scoped_release>());
+      .def("run",
+           &submit_generation_request<simaai::neat::genai::VisionLanguageModel,
+                                      &simaai::neat::genai::VisionLanguageModel::run>,
+           "request"_a)
+      .def("stream",
+           &submit_generation_request<simaai::neat::genai::VisionLanguageModel,
+                                      &simaai::neat::genai::VisionLanguageModel::stream>,
+           "request"_a);
 
   nb::class_<simaai::neat::genai::ASRModel>(m, "ASRModel")
       .def(nb::init<std::filesystem::path>(), "model_dir"_a)
       .def("accepts_audio", &simaai::neat::genai::ASRModel::accepts_audio)
       .def("model_id", &simaai::neat::genai::ASRModel::model_id)
-      .def("run", &simaai::neat::genai::ASRModel::run, "request"_a,
-           nb::call_guard<nb::gil_scoped_release>())
-      .def("stream", &simaai::neat::genai::ASRModel::stream, "request"_a,
-           nb::call_guard<nb::gil_scoped_release>());
+      .def("run",
+           &submit_generation_request<simaai::neat::genai::ASRModel,
+                                      &simaai::neat::genai::ASRModel::run>,
+           "request"_a)
+      .def("stream",
+           &submit_generation_request<simaai::neat::genai::ASRModel,
+                                      &simaai::neat::genai::ASRModel::stream>,
+           "request"_a);
 
   nb::class_<simaai::neat::genai::GenAIModel>(m, "GenAIModel")
       .def(nb::init<std::filesystem::path>(), "model_dir"_a)
@@ -2633,10 +3108,14 @@ NB_MODULE(_pyneat_core, m) {
       .def("clear_caches", &simaai::neat::genai::GenAIModel::clear_caches,
            nb::call_guard<nb::gil_scoped_release>())
       .def("cache_bytes_per_slot", &simaai::neat::genai::GenAIModel::cache_bytes_per_slot)
-      .def("run", &simaai::neat::genai::GenAIModel::run, "request"_a,
-           nb::call_guard<nb::gil_scoped_release>())
-      .def("stream", &simaai::neat::genai::GenAIModel::stream, "request"_a,
-           nb::call_guard<nb::gil_scoped_release>());
+      .def("run",
+           &submit_generation_request<simaai::neat::genai::GenAIModel,
+                                      &simaai::neat::genai::GenAIModel::run>,
+           "request"_a)
+      .def("stream",
+           &submit_generation_request<simaai::neat::genai::GenAIModel,
+                                      &simaai::neat::genai::GenAIModel::stream>,
+           "request"_a);
 
   nb::class_<simaai::neat::genai::GenAIServerOptions>(m, "GenAIServerOptions")
       .def(nb::init<>())
@@ -2999,7 +3478,10 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("model", &MeasureOptions::model)
       .def_rw("input", &MeasureOptions::input)
       .def_rw("placement", &MeasureOptions::placement)
-      .def_rw("logical_batch_size", &MeasureOptions::logical_batch_size);
+      .def_rw("logical_batch_size", &MeasureOptions::logical_batch_size,
+              "Inferences each pulled output counts as. 0 (default) is automatic: "
+              "`compiled_batch_size()` on a Runner from `Model.build()`, 1 on any other run. "
+              "A positive value is used as given; a negative value counts as 1.");
 
   nb::class_<MeasureLatencyStats>(m, "MeasureLatencyStats")
       .def(nb::init<>())
@@ -3559,9 +4041,11 @@ NB_MODULE(_pyneat_core, m) {
       .def("custom_with_role",
            static_cast<Graph& (Graph::*)(std::string, simaai::neat::InputRole)>(&Graph::custom),
            "fragment"_a, "role"_a, nb::rv_policy::reference_internal)
-      .def("run_source", static_cast<void (Graph::*)()>(&Graph::run),
-           nb::call_guard<InterruptibleWait>())
-      .def("run", static_cast<void (Graph::*)()>(&Graph::run), nb::call_guard<InterruptibleWait>())
+      .def("set_tensor_callback", &set_python_tensor_callback, "callback"_a.none(),
+           "Set a single-tensor source callback between runs, or pass None to clear it. "
+           "Return True to continue or False to stop.")
+      .def("run_source", [](Graph& self) { run_python_source(self, "Graph.run_source"); })
+      .def("run", [](Graph& self) { run_python_source(self, "Graph.run"); })
       .def(
           "run",
           [](Graph& self, nb::object input, const RunOptions& options, bool copy,
@@ -3612,6 +4096,10 @@ NB_MODULE(_pyneat_core, m) {
       .def("validate",
            static_cast<GraphReport (Graph::*)(const ValidateOptions&) const>(&Graph::validate),
            "options"_a = ValidateOptions{})
+#if defined(SIMA_WITH_OPENCV)
+      .def("validate", &validate_python_input, "options"_a, "input"_a.none(),
+           "Validate a push graph with one packed HW/HWC tensor in a list or tuple.")
+#endif
       .def("add_output_tensor", &Graph::add_output_tensor,
            "options"_a = simaai::neat::OutputTensorOptions{}, nb::rv_policy::reference_internal)
       .def("describe", [](const Graph& self) { return self.describe(); })
@@ -3756,7 +4244,19 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("insert_queue", &simaai::neat::CameraInputOptions::insert_queue)
       .def_rw("leaky_queue", &simaai::neat::CameraInputOptions::leaky_queue)
       .def_rw("queue_depth", &simaai::neat::CameraInputOptions::queue_depth)
-      .def_rw("allow_cpu_fallback", &simaai::neat::CameraInputOptions::allow_cpu_fallback);
+      .def_rw("allow_cpu_fallback", &simaai::neat::CameraInputOptions::allow_cpu_fallback)
+      .def_rw("auto_exposure", &simaai::neat::CameraInputOptions::auto_exposure,
+              nb::for_setter(nb::arg("auto_exposure").none()))
+      .def_rw("auto_white_balance", &simaai::neat::CameraInputOptions::auto_white_balance,
+              nb::for_setter(nb::arg("auto_white_balance").none()))
+      .def_rw("exposure_time_us", &simaai::neat::CameraInputOptions::exposure_time_us,
+              nb::for_setter(nb::arg("exposure_time_us").none()))
+      .def_rw("analogue_gain", &simaai::neat::CameraInputOptions::analogue_gain,
+              nb::for_setter(nb::arg("analogue_gain").none()))
+      .def_rw("digital_gain", &simaai::neat::CameraInputOptions::digital_gain,
+              nb::for_setter(nb::arg("digital_gain").none()))
+      .def_rw("color_gains", &simaai::neat::CameraInputOptions::color_gains,
+              nb::for_setter(nb::arg("color_gains").none()));
 
   nb::enum_<simaai::neat::UsbCameraFormat>(m, "UsbCameraFormat")
       .value("MJPEG", simaai::neat::UsbCameraFormat::MJPEG)
@@ -3967,7 +4467,8 @@ NB_MODULE(_pyneat_core, m) {
               &simaai::neat::nodes::groups::VideoInputGroupOptions::use_videoscale)
       .def_rw("output_caps", &simaai::neat::nodes::groups::VideoInputGroupOptions::output_caps)
       .def_rw("extra_fragment",
-              &simaai::neat::nodes::groups::VideoInputGroupOptions::extra_fragment);
+              &simaai::neat::nodes::groups::VideoInputGroupOptions::extra_fragment)
+      .def_rw("source_fps", &simaai::neat::nodes::groups::VideoInputGroupOptions::source_fps);
 
   nb::enum_<simaai::neat::nodes::groups::RtspCodec>(m, "RtspCodec")
       .value("H264", simaai::neat::nodes::groups::RtspCodec::H264)
@@ -4546,15 +5047,33 @@ NB_MODULE(_pyneat_core, m) {
           .def_rw("num_buffers", &simaai::neat::CastTessOptions::num_buffers)
           .def_rw("num_buffers_model", &simaai::neat::CastTessOptions::num_buffers_model)
           .def_rw("num_buffers_locked", &simaai::neat::CastTessOptions::num_buffers_locked);
+  nb::bind_map<DequantOptions::ScaleByOutput>(m, "_DequantScaleByOutput");
+  nb::bind_map<DequantOptions::ZeroPointByOutput>(m, "_DequantZeroPointByOutput");
   auto dequant_opts_cls =
-      nb::class_<simaai::neat::DequantOptions>(m, "DequantOptions")
+      nb::class_<DequantOptions>(m, "DequantOptions")
           .def(nb::init<>())
           .def_rw("element_name", &simaai::neat::DequantOptions::element_name)
           .def_rw("stage_id", &simaai::neat::DequantOptions::stage_id)
           .def_rw("model_managed", &simaai::neat::DequantOptions::model_managed)
-          .def_rw("q_scale", &simaai::neat::DequantOptions::q_scale,
-                  "Positive quantization multiplier. FP32 output is (INT8 input - q_zp) / q_scale.")
-          .def_rw("q_zp", &simaai::neat::DequantOptions::q_zp)
+          .def_prop_rw(
+              "q_scale",
+              dequant_parameter_getter(&DequantOptions::q_scale,
+                                       &DequantOptions::q_scale_by_output),
+              dequant_parameter_setter("q_scale", &DequantOptions::q_scale,
+                                       &DequantOptions::q_scale_by_output),
+              nb::for_setter("value"_a.none()),
+              "Positive multiplier: (input - q_zp) / q_scale. For a model-bound node, "
+              "use a number for every output, a mapping by tensor route name, or None to use "
+              "the model's values; None reads back as None.")
+          .def_prop_rw(
+              "q_zp",
+              dequant_parameter_getter(&DequantOptions::q_zp, &DequantOptions::q_zp_by_output),
+              dequant_parameter_setter("q_zp", &DequantOptions::q_zp,
+                                       &DequantOptions::q_zp_by_output),
+              nb::for_setter("value"_a.none()),
+              "INT8 zero point. For a model-bound node, use an integer for every output, "
+              "a mapping by tensor route name, or None to use the model's values; None reads "
+              "back as None.")
           .def_rw("num_buffers", &simaai::neat::DequantOptions::num_buffers)
           .def_rw("num_buffers_model", &simaai::neat::DequantOptions::num_buffers_model)
           .def_rw("num_buffers_locked", &simaai::neat::DequantOptions::num_buffers_locked);
@@ -5688,6 +6207,9 @@ NB_MODULE(_pyneat_core, m) {
       static_cast<simaai::neat::BenchmarkReport (simaai::neat::Model::*)(int, bool)>(
           &simaai::neat::Model::benchmark);
 #pragma GCC diagnostic pop
+  const auto model_build_route_run =
+      nb::overload_cast<const simaai::neat::Model::RouteOptions&, const RunOptions&>(
+          &simaai::neat::Model::build);
   nb::class_<simaai::neat::Model>(m, "Model")
       // std::filesystem::path, not std::string: the caster routes through PyOS_FSPath, so str and
       // os.PathLike both work. Same as the GenAI constructors above.
@@ -5750,15 +6272,23 @@ NB_MODULE(_pyneat_core, m) {
       .def("infer_output_name", &simaai::neat::Model::infer_output_name)
       .def("build", static_cast<simaai::neat::Model::Runner (simaai::neat::Model::*)()>(
                         &simaai::neat::Model::build))
-      .def("build_with_route_options",
-           static_cast<simaai::neat::Model::Runner (simaai::neat::Model::*)(
-               const simaai::neat::Model::RouteOptions&)>(&simaai::neat::Model::build),
-           "options"_a)
+      .def("build",
+           static_cast<simaai::neat::Model::Runner (simaai::neat::Model::*)(const RunOptions&)>(
+               &simaai::neat::Model::build),
+           "run_options"_a, nb::call_guard<nb::gil_scoped_release>())
+      .def("build", model_build_route_run, "route_options"_a, "run_options"_a,
+           nb::call_guard<nb::gil_scoped_release>())
+      .def("build_with_route_options", model_build_route_run, "options"_a,
+           "run_options"_a = RunOptions{}, nb::call_guard<nb::gil_scoped_release>())
       .def(
           "build",
           [](simaai::neat::Model& model, nb::object input,
              const simaai::neat::Model::RouteOptions& route_options, const RunOptions& run_options,
              bool copy) {
+            if (nb::isinstance<simaai::neat::Model::RouteOptions>(input)) {
+              throw nb::type_error("Model.build: route options need run options; call "
+                                   "build_with_route_options(route) or build(route, run_options)");
+            }
             reject_single_tensor_or_sample(input, "Model.build");
             if (python_sequence_all_samples(input)) {
               return model.build(sample_batch_from_python_input(input), route_options, run_options);
@@ -5943,15 +6473,21 @@ NB_MODULE(_pyneat_core, m) {
       .def_prop_rw(
           "next_cpu", [](const simaai::neat::PreprocOptions& opt) { return opt.next_cpu; },
           [](simaai::neat::PreprocOptions& opt, std::string value) {
-            if (PyErr_WarnEx(PyExc_DeprecationWarning,
-                             "PreprocOptions.next_cpu is deprecated in 0.7. Leave it unset to "
-                             "let Core plan output memory. It will be removed in a future release.",
+            // An empty string is the unset default, not a use of the hint.
+            if (!value.empty() &&
+                PyErr_WarnEx(PyExc_DeprecationWarning,
+                             "PreprocOptions.next_cpu is deprecated in 0.7 and planned for "
+                             "removal in 1.0. Leave it unset, except on Preproc branches whose "
+                             "inputs are in different memory and feed one input (see the "
+                             "Preproc reference).",
                              1) < 0) {
               throw nb::python_error();
             }
             opt.next_cpu = std::move(value);
           },
-          "Legacy downstream processor hint. Setting this field is deprecated in 0.7.")
+          "Deprecated in 0.7, planned for removal in 1.0. Leave it unset, except on Preproc "
+          "branches whose inputs are in different memory and feed one input (see the Preproc "
+          "reference).")
       .def_rw("debug", &simaai::neat::PreprocOptions::debug)
       .def_rw("upstream_name", &simaai::neat::PreprocOptions::upstream_name)
       .def_rw("graph_input_name", &simaai::neat::PreprocOptions::graph_input_name)
@@ -5974,7 +6510,7 @@ NB_MODULE(_pyneat_core, m) {
             return json_to_python(*options.config_json);
           },
           [](simaai::neat::QuantTessOptions& options, nb::object value) {
-            options.config_json = python_to_optional_json(value);
+            options.config_json = python_to_optional_json(value, "QuantTessOptions.config_json");
           },
           "value"_a.none())
       .def_rw("element_name", &simaai::neat::QuantTessOptions::element_name)
@@ -5994,7 +6530,8 @@ NB_MODULE(_pyneat_core, m) {
             return json_to_python(*options.config_json);
           },
           [](simaai::neat::DetessDequantOptions& options, nb::object value) {
-            options.config_json = python_to_optional_json(value);
+            options.config_json =
+                python_to_optional_json(value, "DetessDequantOptions.config_json");
           },
           "value"_a.none())
       .def_rw("upstream_name", &simaai::neat::DetessDequantOptions::upstream_name)
@@ -6145,14 +6682,19 @@ NB_MODULE(_pyneat_core, m) {
   m.attr("ERROR_INPUT_CAPACITY") = simaai::neat::error_codes::kInputCapacity;
   m.attr("ERROR_TENSOR_DTYPE_MISSING") = simaai::neat::error_codes::kTensorDtypeMissing;
   m.attr("ERROR_OPTION_OUT_OF_RANGE") = simaai::neat::error_codes::kOptionOutOfRange;
+  m.attr("ERROR_KERNEL_REQUEST") = simaai::neat::error_codes::kKernelRequest;
+  m.attr("ERROR_KERNEL_UNSUPPORTED") = simaai::neat::error_codes::kKernelUnsupported;
   m.attr("ERROR_PARSE_LAUNCH") = simaai::neat::error_codes::kParseLaunch;
   m.attr("ERROR_PIPELINE_SYNTAX") = simaai::neat::error_codes::kPipelineSyntax;
   m.attr("ERROR_PLUGIN_MISSING") = simaai::neat::error_codes::kPluginMissing;
   m.attr("ERROR_PROPERTY_INVALID") = simaai::neat::error_codes::kPropertyInvalid;
   m.attr("ERROR_RUNTIME_PULL") = simaai::neat::error_codes::kRuntimePull;
+  m.attr("ERROR_RUNTIME_PUSH") = simaai::neat::error_codes::kRuntimePush;
   m.attr("ERROR_RUNTIME_ELEMENT_FAILED") = simaai::neat::error_codes::kRuntimeElementFailed;
   m.attr("ERROR_OUTPUT_TIMEOUT") = simaai::neat::error_codes::kOutputTimeout;
   m.attr("ERROR_UNEXPECTED_EOS") = simaai::neat::error_codes::kUnexpectedEos;
+  m.attr("ERROR_KERNEL_BINDING") = simaai::neat::error_codes::kKernelBinding;
+  m.attr("ERROR_KERNEL_DEPENDENCY") = simaai::neat::error_codes::kKernelDependency;
   m.attr("ERROR_IO_PARSE") = simaai::neat::error_codes::kIoParse;
   m.attr("ERROR_IO_OPEN") = simaai::neat::error_codes::kIoOpen;
   m.attr("ERROR_FILE_NOT_FOUND") = simaai::neat::error_codes::kFileNotFound;

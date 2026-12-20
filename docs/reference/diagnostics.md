@@ -25,24 +25,29 @@ Framework errors use stable code families:
 
 | Error code | Meaning | Typical fix |
 | --- | --- | --- |
-| `misconfig.pipeline_shape` | Node order/shape contract violation | Ensure `Input()` first for push pipelines and `Output()` last for pull pipelines |
-| `misconfig.caps` | Framework caps-override or adjacent Node contract mismatch | Align `caps_override` and the declared Node contracts |
-| `misconfig.input_shape` | Input tensor/frame/sample shape or data type does not match the model contract | Provide the expected shape and data type, or configure model preprocessing |
+| `misconfig.pipeline_shape` | Invalid graph topology, ingress, stage selection, or option combination | Use an available input or stage and check Node connections and options |
+| `misconfig.caps` | Framework caps-override, Node contract, or source frame-rate mismatch | Align the declared caps and frame rates |
+| `misconfig.input_shape` | Missing input, wrong count, or incompatible shape, layout, or data type | Provide the expected inputs or configure model preprocessing |
 | `misconfig.runtime_abi_mismatch` | Neat and a runtime plugin use incompatible ABIs | Install a version-matched Neat Library and runtime |
 | `misconfig.graph_element_name` | A custom element cannot be assigned a stable Node name | Give custom elements stable, unique names |
 | `misconfig.input_capacity` | Source image exceeds preprocessing input capacity | Increase `input_max_width` / `input_max_height`, or scale before the model stage |
 | `misconfig.media_caps` | Adjacent GStreamer stages require incompatible media caps | Align format, resolution, and frame rate or insert conversion |
 | `misconfig.media_format` | A stage received an unsupported media format | Configure a supported format or insert format conversion |
 | `misconfig.tensor_dtype_missing` | Tensor contract has no dtype/format | Declare a supported tensor dtype in the upstream contract |
-| `misconfig.option_out_of_range` | A stage option is invalid for the current tensor | Choose a value in the range shown by the diagnostic |
+| `misconfig.option_out_of_range` | A model, preprocessing, or Node option has an unsupported value | Use a supported value or range shown by the diagnostic |
+| `misconfig.kernel_request` | The kernel request violates the operation contract. | Correct the reported tensor specification or parameter before preparing the stage. |
+| `misconfig.kernel_unsupported` | The kernel implementation or execution target does not support the request. | Choose a supported implementation, target, and format with matching runtime and firmware. |
 | `build.parse_launch` | A `gst_parse_launch` failure has no more specific classification | Inspect the attached report for the parser context |
 | `build.pipeline_syntax` | Custom GStreamer fragment syntax is invalid | Correct and validate the fragment with `gst-launch-1.0` |
 | `build.plugin_missing` | A required GStreamer element or codec plugin is not installed | Install/replace it and check with `gst-inspect-1.0` |
 | `build.property_invalid` | An element property is unknown or invalid | Check the property name and value with `gst-inspect-1.0` |
 | `runtime.pull` | A pull failed without a more specific root cause | Inspect the attached report and first upstream error |
+| `runtime.push` | Input submission is refused with no more specific cause | Check that the run and its input are open, call `Run::run` for sync mode, or supply a transferable frame |
 | `runtime.element_failed` | A stage failed without a more specific mapping | Correct the reported stage and its upstream input |
 | `runtime.output_timeout` | A kernel did not complete within its observation timeout | Retain affected buffers until completion or verified device recovery |
 | `runtime.unexpected_eos` | The pipeline reached EOS before a required output | Check for premature source EOS and supply enough input |
+| `runtime.kernel_binding` | A kernel buffer binding violates the prepared contract. | Check its span, alignment, access rights, retained ownership, and accessibility to the selected device. |
+| `runtime.kernel_dependency` | An upstream dependency failed before the kernel could run. | Correct the upstream failure. Do not consume the affected dependent outputs. |
 | `io.parse` | JSON or stage-configuration parse/schema failure | Validate configuration syntax and required fields |
 | `io.open` | Graph save/load file open/read/write failure | Check path existence, permissions, and storage health |
 | `io.file_not_found` | Input file does not exist | Correct the path and confirm the file exists on the DevKit |
@@ -67,6 +72,14 @@ Framework errors use stable code families:
 `PullError.code` uses the same taxonomy (not only exception paths).
 See the [Error code catalog](/reference/error-codes) for the C++ and Python constant names and
 migration guidance for applications that matched the previous coarse codes.
+
+For exceptions from submission and option validation, catch `NeatError` and use its code
+rather than matching the message prefix. A false return from `push` or `try_push`
+still signals ordinary refusal, such as backpressure or input-side closure, not an exception.
+A refused `Run::run` or `Model::Runner::run` submission throws `NeatError` with the code of the
+terminal error when there is one, otherwise `runtime.push`. Waiting for output is unchanged: a
+timeout or a closed stream throws `std::runtime_error` (`RuntimeError` in Python), and a terminal
+error while waiting keeps its own report.
 
 Production messages intentionally omit GStreamer internals. Plugin debug
 verbosity adds the raw GError domain/code, element factory, message, and
@@ -166,6 +179,34 @@ For a measured window, use `Run::start_measurement()` and pass the returned `Mea
 `run_to_json(run, report, ...)` / `save_run_json(run, report, ...)`. Measured-window node
 `min_ms`/`max_ms` are marked unavailable because cumulative min/max counters cannot be subtracted
 exactly without window-local counters.
+
+Starting a new scope on the same run supersedes the earlier scope. When you stop the earlier scope,
+it returns no latency samples or optional diagnostics, but still reports counter deltas, elapsed time,
+and throughput from its own start to stop. These deltas can include operations also counted by the
+newer scope. Stopping the earlier scope does not affect the newer scope's measurements.
+
+Trace setup happens before measurement starts. If tracing is optional (`Auto`), the new scope
+releases this run's previous collector first. If another run owns the collector, measurement
+continues without tracing. If a required `Lttng` trace cannot start, the previous scope stays active.
+
+With `MeasureOptions.include_edge_latency`, queue residence runs from insertion to committed dequeue
+on one physical queue. Both must occur in the same window. Restoring an item while waiting for a
+zero-copy loan keeps its original insertion time. A successful retry counts once, including the wait.
+Evicted items contribute no sample. These samples count handoffs, not unique frames.
+Percentiles are exact for up to 4,096 samples per queue. Above that,
+the report warns that percentiles are unavailable and sets `reliable=false` for the row. The count,
+total, average, minimum, and maximum still cover the full window and remain exact. Pad transport
+rows have only a count, total, and average. Boundary flow rows have only a count.
+
+For graph-backed runs, `input.push_count` counts accepted messages. `input.avg_push_us` covers
+admission, including waits for capacity, not graph execution or the underlying stream's push cost.
+`outputs_ready` counts publications to terminal queues, while `outputs_pulled` counts successful
+pulls. `outputs_dropped` includes items evicted on terminal queue overflow and incoming items
+dropped when all slots are reserved. Replacements count as publications; refused items do not.
+
+Graph gaps are between successive successful pulls across all outputs and streams. Two pulls for
+the same input also contribute a gap. Correlation misses do not interrupt gap timing. Linear runs
+measure gaps between output arrivals instead.
 
 Power note: the current DVT board can validate option plumbing and JSON shape, but its wattage
 readings are not treated as numerically reliable. SOM hardware is the intended platform for

@@ -50,6 +50,8 @@ graph.run();  // Blocks until EOS or error.
 
 Використовуйте `Graph.build(...)`, коли циклом керує ваш застосунок.
 
+У цьому прикладі застосунок надсилає скінченний вхідний потік, а граф має один вихід. Після закриття входу значення `-1` дозволяє чекати без обмеження часу на наступний зразок або закриття виходу. У разі помилки виникає виняток.
+
 ```cpp
 auto run = graph.build();
 
@@ -62,7 +64,7 @@ while (have_more_inputs()) {
 }
 
 run.close_input();
-while (auto out = run.pull("classes", /*timeout_ms=*/1000)) {
+while (auto out = run.pull("classes", /*timeout_ms=*/-1)) {
   consume(*out);
 }
 run.close();

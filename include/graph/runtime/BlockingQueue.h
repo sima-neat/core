@@ -5,23 +5,51 @@
  */
 #pragma once
 
-#include <chrono>
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <deque>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <utility>
+#include <vector>
 
 namespace simaai::neat::graph::runtime {
 
 enum class QueueOffer { Enqueued, ReplacedOldest, Full, Closed };
 
-enum class QueueTelemetryLevel : std::uint8_t {
-  CountersOnly,
-  Timing,
+struct QueueTimingEpoch {
+  // Published once before active becomes true, then read only by queue workers.
+  std::chrono::steady_clock::time_point start{};
+  std::atomic<bool> active{false};
+};
+
+struct QueueResidenceWindow {
+  static constexpr std::size_t kSampleCapacity = 4096;
+
+  QueueResidenceWindow() {
+    samples_ns.reserve(kSampleCapacity);
+  }
+
+  void observe(std::uint64_t ns) {
+    min_ns = count == 0 ? ns : std::min(min_ns, ns);
+    max_ns = std::max(max_ns, ns);
+    ++count;
+    total_ns += ns;
+    if (samples_ns.size() < kSampleCapacity) {
+      samples_ns.push_back(ns);
+    }
+  }
+
+  std::uint64_t count = 0;
+  std::uint64_t total_ns = 0;
+  std::uint64_t min_ns = 0;
+  std::uint64_t max_ns = 0;
+  std::vector<std::uint64_t> samples_ns;
 };
 
 /**
@@ -69,12 +97,34 @@ public:
   /// Construct a queue with the given capacity (0 = unbounded).
   explicit BlockingQueue(std::size_t capacity = 0) : capacity_(capacity) {}
 
-  void set_telemetry_level(QueueTelemetryLevel level) noexcept {
-    telemetry_level_.store(level, std::memory_order_release);
+  bool timing_enabled() const noexcept {
+    return timing_attached_.load(std::memory_order_acquire);
   }
 
-  bool timing_enabled() const noexcept {
-    return telemetry_level_.load(std::memory_order_acquire) == QueueTelemetryLevel::Timing;
+  void attach_timing(const std::shared_ptr<const QueueTimingEpoch>& epoch, bool collect_residence) {
+    auto window = collect_residence ? std::make_unique<QueueResidenceWindow>() : nullptr;
+    std::lock_guard<std::mutex> lock(mu_);
+    timing_epoch_ = epoch;
+    residence_window_.swap(window);
+    timing_attached_.store(true, std::memory_order_release);
+  }
+
+  std::unique_ptr<QueueResidenceWindow> detach_timing(const QueueTimingEpoch& epoch) {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (timing_epoch_.get() != &epoch) {
+      return {};
+    }
+    timing_epoch_.reset();
+    timing_attached_.store(false, std::memory_order_release);
+    return std::move(residence_window_);
+  }
+
+  std::uint64_t push_count() const noexcept {
+    return push_count_.load(std::memory_order_relaxed);
+  }
+
+  std::uint64_t latest_drop_count() const noexcept {
+    return latest_drop_count_.load(std::memory_order_relaxed);
   }
 
   /// Push `item` (copy). Blocks up to `timeout_ms` (or forever if -1). Returns false on
@@ -109,8 +159,7 @@ public:
       }
     }
     record_push_wait(t0, timing);
-    queue_.push_back(QueueEntry{item, timing ? std::chrono::steady_clock::now()
-                                             : std::chrono::steady_clock::time_point{}});
+    queue_.push_back(QueueEntry{item, enqueue_stamp_locked()});
     push_count_.fetch_add(1, std::memory_order_relaxed);
     update_high_watermark_locked();
     cv_not_empty_.notify_one();
@@ -149,8 +198,7 @@ public:
       }
     }
     record_push_wait(t0, timing);
-    queue_.push_back(QueueEntry{std::move(item), timing ? std::chrono::steady_clock::now()
-                                                        : std::chrono::steady_clock::time_point{}});
+    queue_.emplace_back(std::move(item), enqueue_stamp_locked());
     push_count_.fetch_add(1, std::memory_order_relaxed);
     update_high_watermark_locked();
     cv_not_empty_.notify_one();
@@ -218,8 +266,7 @@ public:
       cv_not_full_.wait_until(lock, wake_at, [&] { return closed_ || has_capacity_locked(); });
     }
     record_push_wait(t0, timing);
-    queue_.push_back(QueueEntry{std::move(item), timing ? std::chrono::steady_clock::now()
-                                                        : std::chrono::steady_clock::time_point{}});
+    queue_.emplace_back(std::move(item), enqueue_stamp_locked());
     push_count_.fetch_add(1, std::memory_order_relaxed);
     update_high_watermark_locked();
     cv_not_empty_.notify_one();
@@ -241,72 +288,50 @@ public:
     return offer_impl(std::move(item), evicted);
   }
 
-  /// Restore an item to the front of the queue. Intended for a consumer that popped an item but
-  /// could not acquire an external resource needed to publish it. Returns false if closed or full.
-  bool restore_front(T&& item) {
-    const bool timing = timing_enabled();
+  /// Keep the slot and its original timestamp until the consumer commits or restores the item.
+  bool pop_with_restore_reservation(T& out, std::chrono::steady_clock::time_point& enqueue_time,
+                                    int timeout_ms = -1) {
+    return pop_impl(out, timeout_ms, &enqueue_time);
+  }
+
+  /// Closing prevents new pushes, not the return of an already admitted item.
+  bool restore_reserved_front(T&& item, std::chrono::steady_clock::time_point enqueue_time) {
     std::lock_guard<std::mutex> lock(mu_);
-    if (closed_) {
-      push_closed_count_.fetch_add(1, std::memory_order_relaxed);
+    if (restore_reservations_ == 0)
       return false;
-    }
-    if (!has_capacity_locked()) {
-      push_timeout_count_.fetch_add(1, std::memory_order_relaxed);
-      return false;
-    }
-    queue_.push_front(QueueEntry{std::move(item), timing
-                                                      ? std::chrono::steady_clock::now()
-                                                      : std::chrono::steady_clock::time_point{}});
+    // Emplacing allocates before the item is moved: if storing it throws, the consumer still holds
+    // it.
+    queue_.emplace_front(std::move(item), enqueue_time);
     update_high_watermark_locked();
-    cv_not_empty_.notify_one();
+    --restore_reservations_;
+    // On a closed queue the item is the last one any waiter can get: wake them all, so the
+    // waiters that do not get it see the end.
+    if (closed_ && restore_reservations_ == 0) {
+      cv_not_empty_.notify_all();
+    } else {
+      cv_not_empty_.notify_one();
+    }
     return true;
   }
 
-  /// Pop the next item while keeping its bounded-capacity slot reserved for either
-  /// `restore_reserved_front()` or `release_restore_reservation()`. Use this for two-phase
-  /// consumers that may have to put the exact item back after checking an external resource.
-  bool pop_with_restore_reservation(T& out, int timeout_ms = -1) {
-    return pop_impl(out, timeout_ms, true);
-  }
-
-  /// Restore an item popped by `pop_with_restore_reservation()` without exposing the reserved slot
-  /// to producers in between. Returns false only if the queue was closed or no reservation exists.
-  bool restore_reserved_front(T&& item) {
-    const bool timing = timing_enabled();
+  /// Only a committed handoff ends the residence, even after multiple loan retries.
+  bool release_restore_reservation(std::chrono::steady_clock::time_point enqueue_time) {
     std::lock_guard<std::mutex> lock(mu_);
-    if (restore_reservations_ == 0) {
+    if (restore_reservations_ == 0)
       return false;
-    }
     --restore_reservations_;
-    if (closed_) {
-      push_closed_count_.fetch_add(1, std::memory_order_relaxed);
-      cv_not_full_.notify_one();
-      return false;
-    }
-    queue_.push_front(QueueEntry{std::move(item), timing
-                                                      ? std::chrono::steady_clock::now()
-                                                      : std::chrono::steady_clock::time_point{}});
-    update_high_watermark_locked();
-    cv_not_empty_.notify_one();
-    return true;
-  }
-
-  /// Release a slot reserved by `pop_with_restore_reservation()` after the popped item has been
-  /// successfully consumed and will not be restored.
-  bool release_restore_reservation() {
-    std::lock_guard<std::mutex> lock(mu_);
-    if (restore_reservations_ == 0) {
-      return false;
-    }
-    --restore_reservations_;
+    record_residence_locked(enqueue_time);
     cv_not_full_.notify_one();
+    if (closed_ && restore_reservations_ == 0) {
+      cv_not_empty_.notify_all();
+    }
     return true;
   }
 
-  /// Pop the next item into `out`. Blocks up to `timeout_ms` (or forever if -1). Returns false if
-  /// closed and empty (or on timeout).
+  /// Pop the next item into `out`. Blocks up to `timeout_ms` (or forever if -1). Returns false on
+  /// timeout, or once the queue is closed, empty and has no reserved item that could come back.
   bool pop(T& out, int timeout_ms = -1) {
-    return pop_impl(out, timeout_ms, false);
+    return pop_impl(out, timeout_ms, nullptr);
   }
 
   /// Close the queue: wakes blocked threads and refuses further pushes.
@@ -338,7 +363,7 @@ public:
   /// Return current queue telemetry.
   Stats stats() const {
     Stats s;
-    s.push_count = push_count_.load(std::memory_order_relaxed);
+    s.push_count = push_count();
     s.pop_count = pop_count_.load(std::memory_order_relaxed);
     s.push_timeout_count = push_timeout_count_.load(std::memory_order_relaxed);
     s.pop_timeout_count = pop_timeout_count_.load(std::memory_order_relaxed);
@@ -368,7 +393,7 @@ protected:
     std::unique_lock<std::mutex> lock(mu_, std::try_to_lock);
     if (!lock || queue_.empty() || !ready(queue_.front().value))
       return false;
-    return pop_front_locked(out, false, timing_enabled());
+    return pop_front_locked(out, nullptr);
   }
 
 private:
@@ -401,7 +426,6 @@ private:
   }
 
   template <class U> QueueOffer offer_impl(U&& item, std::optional<T>* evicted) {
-    const bool timing = timing_enabled();
     std::lock_guard<std::mutex> lock(mu_);
     if (closed_) {
       push_closed_count_.fetch_add(1, std::memory_order_relaxed);
@@ -410,15 +434,17 @@ private:
     if (has_capacity_locked()) {
       evicted = nullptr;
     } else if (!evicted || queue_.empty()) {
+      if (evicted) // All slots are reserved, so Latest drops the incoming item.
+        latest_drop_count_.fetch_add(1, std::memory_order_relaxed);
       push_timeout_count_.fetch_add(1, std::memory_order_relaxed);
       return QueueOffer::Full;
     }
-    queue_.emplace_back(std::forward<U>(item), timing ? std::chrono::steady_clock::now()
-                                                      : std::chrono::steady_clock::time_point{});
+    queue_.emplace_back(std::forward<U>(item), enqueue_stamp_locked());
     if (evicted) {
       // Only the move overload requests eviction. The copy overload also supports copy-only T.
       evicted->emplace(std::forward<U>(queue_.front().value));
       queue_.pop_front();
+      latest_drop_count_.fetch_add(1, std::memory_order_relaxed);
     }
     push_count_.fetch_add(1, std::memory_order_relaxed);
     update_high_watermark_locked();
@@ -426,16 +452,17 @@ private:
     return evicted ? QueueOffer::ReplacedOldest : QueueOffer::Enqueued;
   }
 
-  bool pop_impl(T& out, int timeout_ms, bool reserve_restore_slot) {
+  bool pop_impl(T& out, int timeout_ms, std::chrono::steady_clock::time_point* reserved_stamp) {
     const bool timing = timing_enabled();
     const auto t0 =
         timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     std::unique_lock<std::mutex> lock(mu_);
+    // A closed queue still waits for a reserved item, which its consumer may put back.
+    const auto ready = [&] { return !queue_.empty() || (closed_ && restore_reservations_ == 0); };
     if (timeout_ms < 0) {
-      cv_not_empty_.wait(lock, [&] { return closed_ || !queue_.empty(); });
-    } else if (timeout_ms > 0 && queue_.empty() && !closed_) {
-      cv_not_empty_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
-                             [&] { return closed_ || !queue_.empty(); });
+      cv_not_empty_.wait(lock, ready);
+    } else if (timeout_ms > 0 && !ready()) {
+      cv_not_empty_.wait_for(lock, std::chrono::milliseconds(timeout_ms), ready);
     }
     record_pop_wait(t0, timing);
     if (queue_.empty()) {
@@ -446,21 +473,21 @@ private:
       }
       return false;
     }
-    return pop_front_locked(out, reserve_restore_slot, timing);
+    return pop_front_locked(out, reserved_stamp);
   }
 
-  bool pop_front_locked(T& out, bool reserve_restore_slot, bool timing) {
+  bool pop_front_locked(T& out, std::chrono::steady_clock::time_point* reserved_stamp) {
     QueueEntry entry = std::move(queue_.front());
     queue_.pop_front();
-    if (reserve_restore_slot) {
+    if (reserved_stamp) {
       ++restore_reservations_;
-    }
-    record_residence(entry.enqueue_time, timing);
-    out = std::move(entry.value);
-    pop_count_.fetch_add(1, std::memory_order_relaxed);
-    if (!reserve_restore_slot) {
+      *reserved_stamp = entry.enqueue_time;
+    } else {
+      record_residence_locked(entry.enqueue_time);
       cv_not_full_.notify_one();
     }
+    out = std::move(entry.value);
+    pop_count_.fetch_add(1, std::memory_order_relaxed);
     return true;
   }
 
@@ -482,14 +509,27 @@ private:
     atomic_max(max_pop_wait_ns_, ns);
   }
 
-  void record_residence(std::chrono::steady_clock::time_point enqueue_time, bool enabled) const {
-    if (!enabled || enqueue_time.time_since_epoch().count() == 0) {
+  bool epoch_active_locked() const noexcept {
+    return timing_epoch_ && timing_epoch_->active.load(std::memory_order_acquire);
+  }
+
+  std::chrono::steady_clock::time_point enqueue_stamp_locked() const {
+    return epoch_active_locked() ? std::chrono::steady_clock::now()
+                                 : std::chrono::steady_clock::time_point{};
+  }
+
+  void record_residence_locked(std::chrono::steady_clock::time_point enqueue_time) {
+    if (enqueue_time == std::chrono::steady_clock::time_point{} || !epoch_active_locked()) {
       return;
     }
     const std::uint64_t ns = duration_ns_since(enqueue_time);
     residence_count_.fetch_add(1, std::memory_order_relaxed);
     residence_ns_.fetch_add(ns, std::memory_order_relaxed);
     atomic_max(max_residence_ns_, ns);
+    // Closing the epoch does not take this mutex and may race the clock read.
+    if (residence_window_ && enqueue_time >= timing_epoch_->start && epoch_active_locked()) {
+      residence_window_->observe(ns);
+    }
   }
 
   void update_high_watermark_locked() const {
@@ -509,6 +549,7 @@ private:
   std::size_t restore_reservations_ = 0;
   bool closed_ = false;
   mutable std::atomic<std::uint64_t> push_count_{0};
+  std::atomic<std::uint64_t> latest_drop_count_{0};
   mutable std::atomic<std::uint64_t> pop_count_{0};
   mutable std::atomic<std::uint64_t> push_timeout_count_{0};
   mutable std::atomic<std::uint64_t> pop_timeout_count_{0};
@@ -522,7 +563,9 @@ private:
   mutable std::atomic<std::uint64_t> residence_ns_{0};
   mutable std::atomic<std::uint64_t> max_residence_ns_{0};
   mutable std::atomic<std::size_t> high_watermark_{0};
-  mutable std::atomic<QueueTelemetryLevel> telemetry_level_{QueueTelemetryLevel::CountersOnly};
+  std::atomic<bool> timing_attached_{false};
+  std::shared_ptr<const QueueTimingEpoch> timing_epoch_;
+  std::unique_ptr<QueueResidenceWindow> residence_window_;
 };
 
 } // namespace simaai::neat::graph::runtime

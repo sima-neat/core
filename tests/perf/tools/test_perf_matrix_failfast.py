@@ -81,10 +81,13 @@ def write_fake_perf(executable: Path, payload: dict[str, object]) -> None:
 
 
 def write_fake_exit(executable: Path, return_code: int) -> None:
+    # Also reports which extraction or registry overrides reach the scenario process.
     executable.parent.mkdir(parents=True, exist_ok=True)
     executable.write_text(
         "#!/usr/bin/env python3\n"
-        "import sys\n"
+        "import os, sys\n"
+        "print(sorted(k for k in ('SIMA_MPK_EXTRACT_ROOT', 'SIMA_GST_REGISTRY_DIR')"
+        " if k in os.environ), file=sys.stderr)\n"
         f"print('fake exit {return_code}', file=sys.stderr)\n"
         f"raise SystemExit({return_code})\n",
         encoding="utf-8",
@@ -259,8 +262,7 @@ class PerfMatrixFailfastTest(unittest.TestCase):
 
         self.assertNotIn("yolov8s_boxdecode", standard_ids)
         self.assertIn("yolov8s_boxdecode", long_ids)
-        self.assertTrue(run_perf_matrix.LONG_SCENARIOS[0].allow_skip)
-        self.assertTrue(all(not spec.allow_skip for spec in run_perf_matrix.STANDARD_SCENARIOS))
+        self.assertEqual(run_perf_matrix.SCENARIOS[-1].scenario_id, "yolov8s_boxdecode")
         self.assertEqual(
             run_perf_matrix.SCENARIOS,
             run_perf_matrix.STANDARD_SCENARIOS + run_perf_matrix.LONG_SCENARIOS,
@@ -302,62 +304,36 @@ class PerfMatrixFailfastTest(unittest.TestCase):
             )
             self.assertFalse((results / "runtime_session_async_rgb.json").exists())
 
-    def test_only_skippable_scenario_honors_return_code_77(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            executable_dir = root / "tests"
-            executable = executable_dir / "fake_skip"
-            write_fake_exit(executable, run_perf_matrix.SKIP_RETURN_CODE)
-            profile = schema.PerfProfile("modalix", "board", "sdk", "cc", "gst", "bundle")
-            baseline = component_baseline()
-
-            skipped = run_perf_matrix.run_scenario(
-                repo_root=root,
-                executable_dir=executable_dir,
-                results_dir=root / "results",
-                profile=profile,
-                spec=run_perf_matrix.ScenarioSpec(
-                    "yolov8s_boxdecode", executable.name, allow_skip=True
-                ),
-                baseline=baseline,
-                timeout_sec=10,
-                iterations_override=None,
-            )
-            self.assertEqual(skipped.status, schema.ResultStatus.SKIP)
-            self.assertIsNone(skipped.failure_class)
-            self.assertEqual(skipped.run_meta["phase"], "skip")
-            self.assertEqual(skipped.run_meta["exit_code"], run_perf_matrix.SKIP_RETURN_CODE)
-
-            strict = run_perf_matrix.run_scenario(
-                repo_root=root,
-                executable_dir=executable_dir,
-                results_dir=root / "results",
-                profile=profile,
-                spec=run_perf_matrix.ScenarioSpec(
-                    "yolov8s_boxdecode", executable.name
-                ),
-                baseline=baseline,
-                timeout_sec=10,
-                iterations_override=None,
-            )
-            self.assertEqual(strict.status, schema.ResultStatus.FAIL)
-            self.assertEqual(strict.failure_class, schema.FailureClass.ENV_BROKEN)
-
-            write_fake_exit(executable, 1)
-            non_skip_failure = run_perf_matrix.run_scenario(
-                repo_root=root,
-                executable_dir=executable_dir,
-                results_dir=root / "results",
-                profile=profile,
-                spec=run_perf_matrix.ScenarioSpec(
-                    "yolov8s_boxdecode", executable.name, allow_skip=True
-                ),
-                baseline=baseline,
-                timeout_sec=10,
-                iterations_override=None,
-            )
-            self.assertEqual(non_skip_failure.status, schema.ResultStatus.FAIL)
-            self.assertEqual(non_skip_failure.failure_class, schema.FailureClass.ENV_BROKEN)
+    def test_boxdecode_scenario_fails_on_every_nonzero_exit(self) -> None:
+        spec = next(spec for spec in run_perf_matrix.SCENARIOS
+                    if spec.scenario_id == "yolov8s_boxdecode")
+        environment = {key: value for key, value in os.environ.items()
+                       if key not in ("SIMA_MPK_EXTRACT_ROOT", "SIMA_GST_REGISTRY_DIR")}
+        for return_code in (77, 1):
+            with self.subTest(return_code=return_code), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                executable = root / "tests" / spec.target
+                # The matrix must not add its own extraction or registry overrides.
+                write_fake_exit(executable, return_code)
+                with mock.patch.dict(os.environ, environment, clear=True):
+                    result = run_perf_matrix.run_scenario(
+                        repo_root=root,
+                        executable_dir=executable.parent,
+                        results_dir=root / "results",
+                        profile=schema.PerfProfile("modalix", "board", "sdk", "cc", "gst", "bundle"),
+                        spec=spec,
+                        baseline=component_baseline(),
+                        timeout_sec=10,
+                        iterations_override=None,
+                    )
+                self.assertEqual(result.status, schema.ResultStatus.FAIL)
+                self.assertEqual(result.failure_class, schema.FailureClass.ENV_BROKEN)
+                self.assertEqual(result.run_meta["exit_code"], return_code)
+                stderr = Path(result.run_meta["artifacts"]["stderr"]).read_text()
+                self.assertIn("[]\n", stderr)
+                self.assertIn(f"fake exit {return_code}", stderr)
+                outcome = json.loads(Path(result.run_meta["artifacts"]["outcome"]).read_text())
+                self.assertEqual((outcome["returncode"], outcome["status"]), (return_code, "FAIL"))
 
     def test_missing_baseline_emits_harness_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

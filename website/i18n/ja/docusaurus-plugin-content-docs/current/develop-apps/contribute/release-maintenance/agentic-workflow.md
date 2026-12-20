@@ -43,7 +43,6 @@ Neatフレームワークの公開APIは、単に人間が作成するアプリ�
 
 ## さらに詳しく知りたい場合は
 
-- 「Neatをご紹介します」— デザインの詳細な解説、第0.1節。
 - [`Graph::describe()`](/reference/cppapi/classes/simaai-neat-graph) — プログラムによる計画概要。
 - [`NeatError`](/reference/cppapi/classes/simaai-neat-neaterror) — 構造化されたエラータイプ。
 - [`Model`](/reference/cppapi/classes/simaai-neat-model) — モデルアーカイブを読み込み、MPK契約を解析しました。

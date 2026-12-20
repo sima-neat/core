@@ -50,6 +50,8 @@ graph.run();  // Blocks until EOS or error.
 
 アプリケーションがループを所有している場合は、`Graph.build(...)` を使用してください。
 
+この例では、アプリケーションが有限の入力を送り、出力は 1 つです。入力を閉じた後、`-1` を指定すると、次のサンプルが届くか出力が閉じるまでタイムアウトなしで待機します。エラーが発生すると例外が送出されます。
+
 ```cpp
 auto run = graph.build();
 
@@ -62,7 +64,7 @@ while (have_more_inputs()) {
 }
 
 run.close_input();
-while (auto out = run.pull("classes", /*timeout_ms=*/1000)) {
+while (auto out = run.pull("classes", /*timeout_ms=*/-1)) {
   consume(*out);
 }
 run.close();

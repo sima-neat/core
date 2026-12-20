@@ -11,29 +11,31 @@
 
 ## Concept
 
-3つのチェック（`graph.validate()`、1回の測定による`run.run()`、および`MeasureReport`による診断）を使用してパイプラインをトリアージし、詳細なデバッグを行う前に、パイプラインが正しく構成されているかどうか、およびそのパフォーマンスがどのようであるかを判断します。
+パイプラインの問題を3つの手順で切り分けます。代表的な入力でグラフを確認し、1フレームを処理して計測し、`MeasureReport` の診断情報を確認します。
 
 ## Walkthrough
 
-パイプラインが正常に動作しない場合、すぐに要素レベルのデバッグを開始したくなるでしょう。この章では、より手軽な最初のステップを教えます。それは、以下の3つの質問に順番に答える、再現可能なトリアージ処理です。*グラフの契約は有効ですか？ 1回の実行は成功しますか？ ランタイム診断は何を教えていますか？* これにより、数秒でほとんどの誤った設定を検出し、数時間にも及ぶデバッグセッションになる前に問題を解決できます。また、これは、第004章ですでに知っている、同じ最小限の入力→出力グラフで機能します。
+個々の要素をデバッグする前に、第004章で作成した最小構成の Input → Output グラフで確認します。グラフは入力を受け付けますか？ 1回の実行は成功しますか？ 計測カウンターは何を示していますか？
 
-この章の終わりには、グラフの契約を検証し、単一の測定フレームを実行し、パイプラインが正常に動作するかどうかを示す測定レポートを出力できるようになります。
+### 入力を使ってグラフを確認する {#step-validate-graph}
 
-### 契約を検証する {#step-validate-graph}
+この直線型のグラフは、アプリケーションからデータを受け取る `Input()` ノードで始まるため、確認には代表的なフレームが必要です。入力を渡さない検証は、一時停止中にプリロールできるソースに使います。ライブソースの場合は、代わりに `build()` を呼び出し、待ち時間を区切った `pull()` でフレームが届くことを確認します。
 
-`validate()`は、`build()`の*前*に実行される、契約レベルのチェックです。ノードの順序、上限、およびバックエンドの解析パスを、データをストリーミングせずに実行し、標準的な`error_code`を含むレポートを返します。空の/`ok`コードは、グラフの構造が健全であることを意味します。それ以外の場合は、エラーを分類（以下に示すエラーの分類を参照）し、どこを確認すればよいかを把握できるようにします。最初にこれを行うことで、そもそも構築されないグラフでランタイムの動作をデバッグする時間を無駄にすることはありません。
+**C++:** 実行ハンドルを作成する前に、`graph.validate(ValidateOptions{}, rgb)` を呼び出します。フレームを渡す検証で caps とプリロールを確認できるのは非ライブ入力の場合だけなので、例では `is_live = false` を設定します。既定のライブ入力では、正常なグラフでも `runtime.pull` でタイムアウトします。`error_code` が空なら検証は成功です。空でなければ、レポートの `repro_note` を出力し、実行ハンドルの作成や計測を行わずに終了します。
 
-### 単一の測定フレームを実行する {#step-run-with-measurement}
+**Python:** `graph.build([tensor], ropt)` はフレームを使ってグラフを確認します。ビルド時にフレームを一度プッシュし、その出力は破棄します。失敗すると計測前にエラーが発生します。検証結果を示す独立した行は出力されません。
 
-次に、`start_measurement()`ウィンドウ内で、単一の決定的なフレームを構築して実行します。`output_memory = Owned`は、所有された出力バッファーを要求するため、呼び出し後に結果が有効な状態を維持します。1つのフレームで十分です。成功した場合、パイプラインは正常に動作します。例外が発生した場合、例外には、`validate()`と同じように分類できる構造化されたレポートが含まれます。
+### 1フレームを処理して計測する {#step-run-with-measurement}
+
+実行ハンドルを作成したら、`start_measurement()` で開始した計測区間内で、内容が一定のフレームを1枚 `run.run()` に渡します。`output_memory = Owned` を指定すると、結果が出力バッファーを所有するため、呼び出し後も有効です。ビルドは計測区間に含めません。`NeatError` が発生したら、追加のプロファイリングに進む前に、構造化された診断情報を確認します。
 
 ### ランタイム診断を読み取る {#step-read-diagnostics}
 
-1回の実行の記録に基づいて、`MeasureReport`は、パイプラインの健全性を要約します。カウンター（`inputs_enqueued`、`outputs_pulled`、ドロップ）、エンドツーエンドのレイテンシー、ノードメトリック、プラグイン/カーネルのタイミング、エッジのタイミング、およびオプションの電力などが含まれます。`MeasureReport::to_text()`は、[In Practice](#in-practice)で説明されているプローブとDOTグラフに移行する前に、取得するベースラインです。
+この例は、`MeasureReport` の2つのカウンター（`inputs_enqueued` と `outputs_pulled`）と、テキストレポートの長さを出力します。さらに診断が必要な場合は、`measured.to_text()` でレポート全文を取得してから、[In Practice](#in-practice) で説明するプローブや DOT グラフを使います。
 
 ## Run
 
-実行すると、検証コードと測定レポートがstdoutに出力されるはずです。**Neatのインストールルート**（`share/`と`lib/`が含まれるディレクトリ）から、**Python**と**C++（事前に構築済み）**のコマンドを実行します。**ソースからビルド**するコマンドは、**リポジトリのルート**から実行します。この章では、モデルアーカイブは必要ありません。
+**Python** と **C++（ビルド済み）** のコマンドは、**Neat のインストールルート**（`share/` と `lib/` を含むディレクトリ）から実行します。**ソースからビルド**するコマンドは、**リポジトリのルート**から実行します。この章ではモデルアーカイブは不要です。
 
 **Python:**
 ```bash
@@ -51,7 +53,7 @@ python3 share/sima-neat/tutorials/012_diagnose_a_pipeline/diagnose_a_pipeline.py
 ./build/tutorials-standalone/tutorial_012_diagnose_a_pipeline
 ```
 
-期待される出力（カウンターの値と要約文字列は実行ごとに異なります）。
+**C++** の出力例（レポートの長さは実行ごとに異なります）：
 
 ```text
 validate.error_code=
@@ -60,7 +62,14 @@ measure.text_size=...
 [OK] 012_diagnose_a_pipeline
 ```
 
-（Pythonビルドでは、`validate_error_code=`、`inputs_enqueued=... outputs_pulled=...`、および`measure_text_size=...`が出力されます。）この章のC++ソースを、カスタムの`CMakeLists.txt`（追加のフォルダーは不要）を使用して、独自のプロジェクトに統合する方法については、ランディングページにある[チュートリアルの実行方法](/tutorials#compile-a-copy-yourself)を参照してください。
+**Python** の出力例：
+
+```text
+inputs_enqueued=1 outputs_pulled=1
+measure_text_size=...
+```
+
+この章の C++ ソースを独自のプロジェクトに組み込むには、カスタムの `CMakeLists.txt` を使います（extras フォルダーは不要です）。詳しくは、ランディングページの[チュートリアルの実行方法](/tutorials#compile-a-copy-yourself)を参照してください。
 
 ## In Practice
 
@@ -84,7 +93,7 @@ measure.text_size=...
 
 | エラーコード | 意味 | 一般的な修正方法 |
 |---|---|---|
-| `misconfig.pipeline_shape` | ノードの順序/形状の契約違反 | プッシュパイプラインの場合は最初に `Input()` を、プルパイプラインの場合は最後に `Output()` を配置することを確認します。 |
+| `misconfig.pipeline_shape` | グラフの構造または呼び出し方がパイプラインに合っていない | ノードの順序を確認します（プッシュ型では `Input()` が先頭、プル型では `Output()` が末尾）。直線型のプッシュグラフでは、C++ なら `is_live = false` を設定して入力を渡して検証し、Python なら入力を渡してビルドします。 |
 | `misconfig.caps` | フレームワークの caps オーバーライドまたは隣接するノードの契約の不一致 | `caps_override` と宣言されたノードの契約を一致させます。 |
 | `misconfig.media_caps` | ランタイム GStreamer メディアネゴシエーションの不一致 | フォーマット、解像度、フレームレートを一致させるか、変換を挿入します。 |
 | `misconfig.input_shape` | 入力テンソル/フレーム/サンプルの形状/レイアウトの不一致 | 幅/高さ/奥行き、レイアウト、dtype、ストレージを検証します。 |
@@ -105,7 +114,11 @@ measure.text_size=...
 #include "pipeline/NeatError.h"
 
 try {
-  auto run = graph.build(input);
+  auto run = graph.build(input);  // may check the graph with input; keeps no output
+  if (!run.push(input)) {
+    // Not accepted: report run.last_error() and stop.
+    return;
+  }
   simaai::neat::Sample out;
   simaai::neat::PullError perr;
   const auto st = run.pull(500, out, &perr);

@@ -1492,10 +1492,10 @@ void RunCore::graph_restore_stream_id_if_needed(std::size_t index, Sample& sampl
   finalize_identity_diag();
 }
 
-std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
-                                                       simaai::neat::graph::NodeId node_id,
-                                                       int timeout_ms, bool reserve_restore_slot) {
-  ExecutionGraphRuntime& execution = core.graph_execution();
+std::optional<RuntimeSinkQueueMsg>
+RunCore::graph_pull_msg(graph::NodeId node_id, int timeout_ms,
+                        std::chrono::steady_clock::time_point* reserved_stamp) {
+  auto& execution = graph_execution();
   const bool has_timeout = (timeout_ms >= 0);
   int wait_ms = has_timeout ? timeout_ms : -1;
   // Lazy startup and the output wait share one finite deadline.
@@ -1506,6 +1506,9 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
   if (!direct_sink && it_pipe != execution.node_to_pipeline.end()) {
     auto& pipe = *execution.pipelines[it_pipe->second];
     if (!pipe.transport.built.load(std::memory_order_acquire)) {
+      if (wait_ms == 0) {
+        return std::nullopt;
+      }
       if (simaai::neat::graph::graph_debug_enabled()) {
         std::fprintf(stderr, "[GRAPH] pull_wait_for_build seg=%zu\n",
                      static_cast<std::size_t>(pipe.seg.id));
@@ -1515,7 +1518,7 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
       const auto ready = [&] {
         return pipe.transport.built.load(std::memory_order_acquire) ||
                pipe.transport.completion_forwarded.load(std::memory_order_acquire) ||
-               core.graph_stop_requested();
+               graph_stop_requested();
       };
       std::unique_lock<std::mutex> lock(pipe.transport.mu);
       if (!run_internal::wait_interrupt_active()) {
@@ -1532,8 +1535,7 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
               (deadline && std::chrono::steady_clock::now() >= *deadline))
             break;
           run_internal::check_wait_interrupt(lock);
-          if (core.stop_started.load() ||
-              (deadline && std::chrono::steady_clock::now() >= *deadline))
+          if (stop_started.load() || (deadline && std::chrono::steady_clock::now() >= *deadline))
             return std::nullopt;
         }
       }
@@ -1544,10 +1546,9 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
         }
         return std::nullopt;
       }
+      lock.unlock();
       if (deadline) {
-        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
-            *deadline - std::chrono::steady_clock::now());
-        wait_ms = static_cast<int>(std::max<std::chrono::milliseconds::rep>(0, left.count()));
+        wait_ms = timeout_ms_until(*deadline, std::chrono::steady_clock::now());
       }
     }
   }
@@ -1561,8 +1562,9 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
 
   RuntimeSinkQueueMsg queued;
   const auto pop = [&](int pop_timeout_ms) {
-    return reserve_restore_slot ? it->second->pop_with_restore_reservation(queued, pop_timeout_ms)
-                                : it->second->pop(queued, pop_timeout_ms);
+    return reserved_stamp
+               ? it->second->pop_with_restore_reservation(queued, *reserved_stamp, pop_timeout_ms)
+               : it->second->pop(queued, pop_timeout_ms);
   };
   bool popped = false;
   if (wait_ms == 0 || !run_internal::wait_interrupt_active()) {
@@ -1587,18 +1589,16 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
       first_slice = false;
       if (popped)
         break;
-      if (it->second->closed()) {
-        // An output may have arrived between the timed-out pop and the close.
-        popped = pop(0);
+      // A closed sink still waits for a reserved output, which its consumer may put back.
+      if (it->second->drained())
         break;
-      }
       if (deadline && std::chrono::steady_clock::now() >= *deadline)
         break;
       run_internal::check_pull_interrupt([&] {
-        if (reserve_restore_slot || it->second->delivery() != GraphSinkQueue::Delivery::Owned)
+        if (reserved_stamp || it->second->delivery() != GraphSinkQueue::Delivery::Owned)
           return false;
         popped = it->second->try_pop_if(queued, [&](const RuntimeSinkQueueMsg& msg) {
-          return !core.stop_started.load() &&
+          return !stop_started.load() &&
                  (!deadline || std::chrono::steady_clock::now() < *deadline) &&
                  !run_internal::sample_needs_owned_copy(msg.sample);
         });
@@ -1606,7 +1606,7 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
       });
       if (popped)
         break;
-      if (core.stop_started.load())
+      if (stop_started.load())
         return std::nullopt;
     }
   }
@@ -1621,59 +1621,22 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
     }
     return std::nullopt;
   }
-  if (graph_message_trace_enabled(&execution) && queued.edge_index != invalid_edge_index()) {
-    const TraceGraphMessageArgs args =
-        make_trace_graph_message_args(&execution, queued.edge_index, queued.sample);
-    trace_graph_message_event(TraceGraphMessageEventType::QueueOut, args);
-    trace_graph_message_event(TraceGraphMessageEventType::EdgeSinkRecv, args);
-  }
+  if (!reserved_stamp)
+    trace_graph_message_receive(execution, queued.edge_index, queued.sample);
   return queued;
 }
 
-std::optional<RuntimeSinkQueueMsg> RunCore::graph_pull_msg(simaai::neat::graph::NodeId node_id,
-                                                           int timeout_ms) {
-  return graph_pull_msg_impl(*this, node_id, timeout_ms, false);
+bool RunCore::graph_restore_reserved_sink_front(graph::NodeId node_id, RuntimeSinkQueueMsg&& msg,
+                                                std::chrono::steady_clock::time_point stamp) {
+  return graph_execution_->sinks.at(node_id)->restore_reserved_front(std::move(msg), stamp);
 }
 
-std::optional<RuntimeSinkQueueMsg>
-RunCore::graph_pull_msg_with_restore_reservation(simaai::neat::graph::NodeId node_id,
-                                                 int timeout_ms) {
-  return graph_pull_msg_impl(*this, node_id, timeout_ms, true);
-}
-
-bool RunCore::graph_restore_sink_front(simaai::neat::graph::NodeId node_id,
-                                       RuntimeSinkQueueMsg&& msg) {
-  if (!graph_execution_) {
-    return false;
-  }
-  auto it = graph_execution_->sinks.find(node_id);
-  if (it == graph_execution_->sinks.end() || !it->second) {
-    return false;
-  }
-  return it->second->restore_front(std::move(msg));
-}
-
-bool RunCore::graph_restore_reserved_sink_front(simaai::neat::graph::NodeId node_id,
-                                                RuntimeSinkQueueMsg&& msg) {
-  if (!graph_execution_) {
-    return false;
-  }
-  auto it = graph_execution_->sinks.find(node_id);
-  if (it == graph_execution_->sinks.end() || !it->second) {
-    return false;
-  }
-  return it->second->restore_reserved_front(std::move(msg));
-}
-
-bool RunCore::graph_release_sink_restore_reservation(simaai::neat::graph::NodeId node_id) {
-  if (!graph_execution_) {
-    return false;
-  }
-  auto it = graph_execution_->sinks.find(node_id);
-  if (it == graph_execution_->sinks.end() || !it->second) {
-    return false;
-  }
-  return it->second->release_restore_reservation();
+void ReservedSinkFrame::commit(const RuntimeSinkQueueMsg& msg) {
+  const ExecutionGraphRuntime& execution = core_->graph_execution();
+  const bool released = execution.sinks.at(node_)->release_restore_reservation(stamp_);
+  core_ = nullptr;
+  if (released)
+    trace_graph_message_receive(execution, msg.edge_index, msg.sample);
 }
 
 std::optional<Sample> RunCore::graph_pull(simaai::neat::graph::NodeId node_id, int timeout_ms) {

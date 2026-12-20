@@ -245,27 +245,49 @@ bool sample_has_cpu_backed_tensor_for_device_push(const simaai::neat::Sample& sa
   return false;
 }
 
-// Single source of truth for the actionable guidance shown when a CPU-backed
-// tensor reaches a device-visible route. Reused by the raw-path guard and the
-// tensor-envelope failure path so both surface identical guidance.
-const char* device_visible_push_guard_message() {
-  return "CPU-backed Tensor pushed into a device-visible DSP/DMS route. Copy the input with "
-         "tensor.dsp(). If the input comes from another graph, set that graph's "
-         "OutputOptions.placement to DSP before building it. The graph will allocate its output "
-         "in DSP-accessible memory, allowing the tensor to be passed directly without an extra "
-         "copy.";
+void append_device_visible_push_guidance(std::string& detail, const InputStreamOptions& options,
+                                         bool rejected_by_guard) {
+  using pipeline_internal::InputMemoryTarget;
+  const auto target = options.require_device_visible_input ? options.input_memory_target
+                                                           : InputMemoryTarget::Unspecified;
+  if (pipeline_internal::is_device_input_memory(target)) {
+    detail += rejected_by_guard ? "CPU-backed Tensor pushed into a device-visible route. "
+                                : "CPU-backed Tensor present. ";
+    // The first stage is not inferred from node kinds. A DSP tensor reaches a model or an EV74
+    // stage without a copy; only with copy_input is it copied into the DMS0 allocation.
+    detail += target == InputMemoryTarget::Dms0
+                  ? "This input selects MLA memory (DMS0): create the Tensor with "
+                    "TensorMemory::DSP (Python: TensorMemory.DSP) or copy an existing one with "
+                    "tensor.dsp(). If the first stage is a model that reads MLA memory, "
+                    "TensorMemory::MLA (Python: TensorMemory.MLA) or tensor.mla() also works. If "
+                    "it runs on EV74, leave the InputOptions memory settings at their defaults. "
+                  : "This input uses DSP-accessible memory (CMA). Create the Tensor with "
+                    "TensorMemory::DSP (Python: TensorMemory.DSP), or copy an existing one with "
+                    "tensor.dsp(). ";
+    // Forced copies take the input's own buffer (raw images) or system memory (envelopes).
+    if (options.copy_input)
+      detail += "RunOptions.advanced.copy_input is on: turn it off, or the input copies this "
+                "Tensor instead of passing it on. ";
+  } else {
+    detail += "CPU-backed Tensor present. If this input requires device-visible storage, copy the "
+              "input with tensor.dsp(). ";
+  }
+  detail += "If the input comes from a graph that supports DSP output placement, set its "
+            "OutputOptions.placement to DSP before building it to pass its output directly.";
 }
 
 // Shared fail-fast guard. Throws the actionable message when the route demands
 // device-visible input, the compat-copy escape is off, and any tensor in the
 // pushed sample is CPU-backed.
-void enforce_device_visible_push_or_throw(bool require_device_visible,
+void enforce_device_visible_push_or_throw(const InputStreamOptions& options,
                                           const simaai::neat::Sample& sample, const char* where) {
-  if (!require_device_visible || allow_inputstream_cpu_to_device_copy()) {
+  if (!options.require_device_visible_input || allow_inputstream_cpu_to_device_copy()) {
     return;
   }
   if (sample_has_cpu_backed_tensor_for_device_push(sample)) {
-    throw std::runtime_error(std::string(where) + ": " + device_visible_push_guard_message());
+    std::string detail = std::string(where) + ": ";
+    append_device_visible_push_guidance(detail, options, /*rejected_by_guard=*/true);
+    throw std::runtime_error(detail);
   }
 }
 
@@ -828,9 +850,8 @@ void apply_holder_spec_and_meta_or_throw(
 }
 
 bool push_holder_buffer_with_appsrc(InputStream::State& st, GstBuffer* buffer, const char* where,
-                                    const char* push_fail_unref_tag, bool record_timings,
-                                    bool log_refcount_on_push, const Sample* fail_msg,
-                                    const SampleSpec* fail_spec,
+                                    bool record_timings, bool log_refcount_on_push,
+                                    const Sample* fail_msg, const SampleSpec* fail_spec,
                                     const std::optional<int64_t>& input_seq_override,
                                     const std::optional<int64_t>& orig_input_seq_override) {
   // This function consumes buffer. Protect it if validation/conversion throws.
@@ -839,8 +860,12 @@ bool push_holder_buffer_with_appsrc(InputStream::State& st, GstBuffer* buffer, c
     gst_buffer_unref(buffer);
     buffer = gst_buffer_ref(legacy.get());
   }
+  if (!apply_input_timestamp_fallback(st, &buffer)) {
+    throw std::runtime_error("InputStream: failed to prepare holder buffer timestamps");
+  }
+  const bool push_timing = inputstream_push_timing_enabled();
   std::chrono::steady_clock::time_point t_push_start{};
-  if (record_timings || inputstream_push_timing_enabled()) {
+  if (record_timings || push_timing) {
     t_push_start = std::chrono::steady_clock::now();
   }
   if (log_refcount_on_push) {
@@ -858,7 +883,9 @@ bool push_holder_buffer_with_appsrc(InputStream::State& st, GstBuffer* buffer, c
                  static_cast<std::size_t>(gst_buffer_get_size(buffer)), gst_buffer_n_memory(buffer),
                  has_tensor_set ? 1 : 0);
   }
+  const auto bytes = push_timing ? gst_buffer_get_size(buffer) : 0U;
   auto observed = st.input_publication_measurement.observe(buffer);
+  // appsrc consumes the buffer even when the push fails.
   publication_guard.release();
   GstFlowReturn ret = gst_app_src_push_buffer(GST_APP_SRC(st.appsrc), buffer);
   observed.finish(ret);
@@ -876,19 +903,17 @@ bool push_holder_buffer_with_appsrc(InputStream::State& st, GstBuffer* buffer, c
                 .count()),
         std::memory_order_relaxed);
   }
-  if (inputstream_push_timing_enabled()) {
+  if (push_timing) {
     const auto push_ns =
         std::chrono::duration_cast<std::chrono::nanoseconds>(t_push_end - t_push_start).count();
     std::fprintf(
         stderr,
         "[INPUTSTREAM_PUSH_TIMING] %s holder_push_buffer_ns=%lld bytes=%zu ret=%d record=%d\n",
         where ? where : "InputStream::push_holder_buffer_with_appsrc",
-        static_cast<long long>(push_ns),
-        static_cast<std::size_t>(buffer ? gst_buffer_get_size(buffer) : 0U), static_cast<int>(ret),
+        static_cast<long long>(push_ns), static_cast<std::size_t>(bytes), static_cast<int>(ret),
         record_timings ? 1 : 0);
   }
   if (ret != GST_FLOW_OK) {
-    release_input_buffer_on_push_fail(buffer, push_fail_unref_tag);
     if (record_timings) {
       st.push_failures.fetch_add(1, std::memory_order_relaxed);
     }
@@ -1466,7 +1491,6 @@ bool push_holder_transport(
   validate_holder_video_meta_or_throw(st, buf);
   (void)prepare_holder_buffer_for_zero_copy_transfer(
       &buf, fail_msg, holder, where ? where : "InputStream::push_holder_transport");
-
   if (GstSample* sample = holder_as_gstsample(holder)) {
     const bool has_tensor_set = buf && simaai::gst::tensor_buffer_has_canonical_meta(buf);
     if (has_tensor_set) {
@@ -1480,31 +1504,31 @@ bool push_holder_transport(
       }
       holder_guard.release();
       return push_holder_buffer_with_appsrc(
-          st, buf, where ? where : "InputStream::push_holder_transport",
-          "InputStream::push_holder_transport:push_fail", record_timings,
+          st, buf, where ? where : "InputStream::push_holder_transport", record_timings,
           /*log_refcount_on_push=*/false, fail_msg, fail_spec, input_seq_override,
           orig_input_seq_override);
     }
-    GstSample* sample_to_push = sample;
-    GstSample* writable_sample = nullptr;
+    if (!apply_input_timestamp_fallback(st, &buf)) {
+      throw std::runtime_error("InputStream: failed to prepare holder sample timestamps");
+    }
+    std::unique_ptr<GstSample, decltype(&gst_sample_unref)> replacement(nullptr, gst_sample_unref);
     if (gst_sample_get_buffer(sample) != buf) {
-      writable_sample =
-          gst_sample_new(buf, gst_sample_get_caps(sample), gst_sample_get_segment(sample), nullptr);
-      sample_to_push = writable_sample ? writable_sample : sample;
+      const GstStructure* info = gst_sample_get_info(sample);
+      replacement.reset(gst_sample_new(buf, gst_sample_get_caps(sample),
+                                       gst_sample_get_segment(sample),
+                                       info ? gst_structure_copy(info) : nullptr));
+      if (!replacement) {
+        throw std::runtime_error("InputStream: failed to prepare replacement holder sample");
+      }
+      sample = replacement.get();
     }
-    const bool pushed =
-        push_holder_sample_with_appsrc(st, sample_to_push, buf, where, record_timings, fail_msg,
-                                       fail_spec, input_seq_override, orig_input_seq_override);
-    if (writable_sample) {
-      gst_sample_unref(writable_sample);
-    }
-    return pushed;
+    return push_holder_sample_with_appsrc(st, sample, buf, where, record_timings, fail_msg,
+                                          fail_spec, input_seq_override, orig_input_seq_override);
   }
 
   holder_guard.release();
   return push_holder_buffer_with_appsrc(
-      st, buf, where ? where : "InputStream::push_holder_transport",
-      "InputStream::push_holder_transport:push_fail", record_timings,
+      st, buf, where ? where : "InputStream::push_holder_transport", record_timings,
       /*log_refcount_on_push=*/false, fail_msg, fail_spec, input_seq_override,
       orig_input_seq_override);
 }
@@ -1615,6 +1639,9 @@ bool try_push_message_encoded(InputStream::State& st, const Sample& msg,
     throw std::runtime_error(
         "InputStream::try_push_message(encoded): failed to write sample timing metadata");
   }
+  if (!apply_input_timestamp_fallback(st, &buf)) {
+    throw std::runtime_error("InputStream: failed to prepare encoded buffer timestamps");
+  }
 
   std::chrono::steady_clock::time_point t_push_start{};
   if (timings)
@@ -1648,7 +1675,6 @@ bool try_push_message_encoded(InputStream::State& st, const Sample& msg,
         std::memory_order_relaxed);
   }
   if (ret != GST_FLOW_OK) {
-    release_input_buffer_on_push_fail(buf, "InputStream::try_push_message:encoded_push_fail");
     if (timings) {
       st.push_failures.fetch_add(1, std::memory_order_relaxed);
     }
@@ -1801,11 +1827,8 @@ HolderFastPathResult try_push_message_holder_fastpath(
       holder_guard.release();
       out.handled = push_holder_buffer_with_appsrc(
           st, holder_buf, "InputStream::try_push_message(holder)",
-          "InputStream::try_push_message:holder_push_fail", /*record_timings=*/false,
+          /*record_timings=*/false,
           /*log_refcount_on_push=*/true, &msg, &spec, input_seq_override, orig_input_seq_override);
-      if (out.handled.value_or(false)) {
-        maybe_drop_holder_after_push(input, "InputStream::try_push_message(holder)");
-      }
       return out;
     }
   }
@@ -1885,7 +1908,6 @@ CpuZeroCopyFastPathResult try_push_message_cpu_owned_zero_copy_fastpath(
   guard.release();
   const bool pushed = push_holder_buffer_with_appsrc(
       st, buf, "InputStream::try_push_message(cpu_zc)",
-      "InputStream::try_push_message:cpu_zc_push_fail",
       /*record_timings=*/st.timing_enabled, /*log_refcount_on_push=*/false, &msg, &spec,
       input_seq_override, orig_input_seq_override);
   const auto t_end =
@@ -2037,8 +2059,7 @@ bool InputStream::try_push_message(const Sample& msg) {
   // Compressed ingress is CPU-supported; only decoded/raw tensors need device visibility.
   // The set-complete guard still covers every field of a tensor envelope.
   if (spec.kind != SampleMediaKind::Encoded) {
-    enforce_device_visible_push_or_throw(st->opt.require_device_visible_input, transport_msg,
-                                         "InputStream::try_push_message");
+    enforce_device_visible_push_or_throw(st->opt, transport_msg, "InputStream::try_push_message");
   }
   enforce_live_gstsample_producer_or_throw(transport_msg, "InputStream::try_push_message",
                                            st->opt.allow_graph_internal_zero_copy_input);
@@ -2097,13 +2118,12 @@ bool InputStream::try_push_message(const Sample& msg) {
     if (!holder) {
       std::string detail =
           err.empty() ? "InputStream::try_push_message: tensor envelope conversion failed" : err;
-      // The low-level envelope builder reports holder/GstSample-shaped errors
-      // (e.g. "holder: storage is not GstSample") when a CPU-backed tensor can't
-      // back a device envelope. Append actionable guidance so the failure is
-      // self-explanatory regardless of whether require_device_visible_input was
-      // armed for this route.
+      // An envelope can fail independently of residency. Keep the conversion error and
+      // offer memory guidance without attributing the failure to a CPU-backed field.
       if (sample_has_cpu_backed_tensor_for_device_push(transport_msg)) {
-        detail += " [" + std::string(device_visible_push_guard_message()) + "]";
+        detail += " [";
+        append_device_visible_push_guidance(detail, st->opt, /*rejected_by_guard=*/false);
+        detail += "]";
       }
       throw std::runtime_error(detail);
     }
@@ -2202,7 +2222,6 @@ bool InputStream::try_push_message(const Sample& msg) {
         *st, msg, input, spec, decision, meta, seq.input_seq, seq.orig_input_seq, timing_override,
         prepare);
     if (cpu_zc_result.handled.has_value()) {
-      maybe_drop_holder_after_push(input, "InputStream::try_push_message(cpu_zc)");
       return *cpu_zc_result.handled;
     }
     if (cpu_zc_result.failed && holder_debug_enabled()) {
@@ -2237,14 +2256,9 @@ bool InputStream::try_push_message(const Sample& msg) {
         push_fail_context(where, msg, spec, st->src_opt, seq.input_seq, seq.orig_input_seq);
     where = where_detail.c_str();
   }
-  const bool pushed =
-      push_with_fill(where, fill, transport_spec.required_bytes_actual, meta.frame_id,
-                     seq.input_seq, seq.orig_input_seq, meta.stream_id, meta.stream_label,
-                     timing_override, copy_prepare, spec.width, spec.height);
-  if (pushed) {
-    maybe_drop_holder_after_push(input, "InputStream::try_push_message(copy)");
-  }
-  return pushed;
+  return push_with_fill(where, fill, transport_spec.required_bytes_actual, meta.frame_id,
+                        seq.input_seq, seq.orig_input_seq, meta.stream_id, meta.stream_label,
+                        timing_override, copy_prepare, spec.width, spec.height);
 }
 
 void InputStream::push_holder(const std::shared_ptr<void>& holder) {
