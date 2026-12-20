@@ -232,9 +232,10 @@ bool LttngMetricsCollector::start(std::string* err) {
     }
     return false;
   }
+  owns_active_slot_ = true;
 
   if (!run_or_error({"lttng", "create", session_name_, "--output", trace_dir_}, err)) {
-    g_lttng_collector_active.store(false);
+    release_active_slot();
     return false;
   }
   created_ = true;
@@ -330,7 +331,7 @@ bool LttngMetricsCollector::stop_and_destroy(std::string* err) {
     }
     created_ = false;
   }
-  g_lttng_collector_active.store(false);
+  release_active_slot();
   return ok;
 }
 
@@ -360,13 +361,18 @@ LttngParseResult LttngMetricsCollector::parse(const PluginTraceSelection& select
   return parsed;
 }
 
+void LttngMetricsCollector::release_active_slot() noexcept {
+  if (std::exchange(owns_active_slot_, false)) {
+    g_lttng_collector_active.store(false);
+  }
+}
+
 void LttngMetricsCollector::cleanup_noexcept() {
   try {
     std::string ignored;
     if (started_ || created_) {
       stop_and_destroy(&ignored);
     }
-    g_lttng_collector_active.store(false);
     if (owns_trace_dir_ && !opt_.retain_trace && !trace_dir_.empty()) {
       std::error_code ec;
       std::filesystem::remove_all(trace_dir_, ec);
@@ -374,6 +380,7 @@ void LttngMetricsCollector::cleanup_noexcept() {
     }
   } catch (...) {
   }
+  release_active_slot();
 }
 
 } // namespace simaai::neat::pipeline_internal

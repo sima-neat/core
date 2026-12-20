@@ -7,7 +7,7 @@ slug: /develop-apps/advanced-concepts/usb-camera-input
 
 # Використання USB-камери
 
-`nodes::UsbCameraInput` зчитує USB-вебкамери (UVC). Типово він захоплює MJPEG і виводить кадри JPEG камери; якщо задати `format` значення `UsbCameraFormat::YUYV`, він натомість захоплює нестиснені кадри YUYV, як описано в розділі [Захоплення YUYV](#capture-yuyv). Передайте стабільний ідентифікатор камери. `UsbCameraInputOptions` використовує назви полів і типові значення `CameraInputOptions` ([камери MIPI](./mipi-camera-input.md)), але `camera_name` обов’язкове, а `format` має тип `UsbCameraFormat` і типове значення `MJPEG`.
+`nodes::UsbCameraInput` зчитує USB-вебкамери (UVC). Типово він захоплює MJPEG і виводить кадри JPEG камери; якщо задати `format` значення `UsbCameraFormat::YUYV`, він натомість захоплює нестиснені кадри YUYV, як описано в розділі [Захоплення YUYV](#capture-yuyv). Передайте стабільний ідентифікатор камери. `UsbCameraInputOptions` використовує назви полів кадру й черги та їхні типові значення з `CameraInputOptions` ([камери MIPI](./mipi-camera-input.md)), але `camera_name` обов’язкове, а `format` має тип `UsbCameraFormat` і типове значення `MJPEG`. Полів керування камерою в ньому немає.
 
 ```text
 USB camera -> UsbCameraInput (JPEG) -+-> VideoSender passthrough (MJPEG)
@@ -312,6 +312,25 @@ graph.add(pyneat.nodes.output())
 </CodeTab>
 </CodeTabs>
 
+Модель нормалізує кадри YUYV так само, як будь-яке вхідне зображення: пікселі діляться на 255, а далі застосовуються `preprocess.normalize.mean` і `preprocess.normalize.stddev`, які дорівнюють 0 і 1, якщо їх не задали ви або пресет. Для моделі, навченої на сирих пікселях `[0, 255]`, задайте нормалізацію `Off` перед створенням моделі:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+options.preprocess.normalize.enable = neat::AutoFlag::Off;
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options.preprocess.normalize.enable = pyneat.AutoFlag.Off
+```
+
+</CodeTab>
+</CodeTabs>
+
 Передобробка моделі для кадрів YUYV не підтримує:
 
 - згладжену дискретизацію під час зміни розміру (`ResizeInterpolation::BilinearAntialiased`);
@@ -319,7 +338,7 @@ graph.add(pyneat.nodes.output())
 - `ResizeMode::Crop`;
 - списки ROI під час виконання.
 
-Модель, передобробка якої потребує одного з цих параметрів, завершується помилкою під час збирання графа. Натомість захоплюйте MJPEG або спершу перетворіть кадри за допомогою `ColorConvert` на `ImageFormat::RGB` (задайте його `color` значення `info.color`, а `input_colorimetry` — значення `info.colorimetry`) і задайте вхідний формат моделі `PreprocessColorFormat::RGB`.
+Звичайна нормалізація, зокрема типова, не є фіксованою арифметикою джерела і працює з кадрами YUYV. Модель, передобробка якої потребує одного з цих параметрів, завершується помилкою під час збирання графа. Натомість захоплюйте MJPEG або спершу перетворіть кадри за допомогою `ColorConvert` на `ImageFormat::RGB` (задайте його `color` значення `info.color`, а `input_colorimetry` — значення `info.colorimetry`) і задайте вхідний формат моделі `PreprocessColorFormat::RGB`.
 
 ### Перегляд кадрів YUYV як H.264 {#view-yuyv-frames-as-h264}
 

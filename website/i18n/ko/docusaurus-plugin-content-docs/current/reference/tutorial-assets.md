@@ -13,38 +13,48 @@ slug: /reference/tutorial-assets
 
 ## 모델 아카이브 우선 적용
 
-리포지토리 내에서 테스트를 수행하거나 보조 스크립트가 모델 아카이브 경로를 필요로 할 때, 모든 명령어에서 경로를 변경하지 않고 사용할 수 있도록 다음 환경 변수를 사용하세요.
+공용 픽스처 경로 확인 함수를 사용하는 C++ 및 Python 모델 테스트에는 모델별 환경 변수나 공용 폴백 변수를 설정하십시오.
 
-| 변수 | 사용법 |
+| 변수 | 용도 |
 | --- | --- |
-| `SIMA_RESNET50_TAR` | ResNet-50 튜토리얼 및 테스트에 대한 모델별 재정의입니다. |
-| `SIMA_MODEL_TAR` | 모델 기반 테스트 및 예제에서 사용되는 공유 기본 모델 아카이브입니다. |
-| 스크립트에서 지원하는 경우 YOLO 스타일의 감지 튜토리얼 및 테스트에 대한 모델별 재정의입니다. | `SIMA_YOLO_TAR` |
-| `SIMA_NEAT_TUTORIAL_MODEL_RESNET` | 튜토리얼 테스트용 ResNet-50 아카이브입니다. C++ 튜토리얼 CTest 실행과 Python 튜토리얼 테스트는 이 값을 튜토리얼에 `--model`로 전달합니다. |
-| `SIMA_NEAT_TUTORIAL_MODEL_YOLO` | 튜토리얼 테스트용 YOLOv8s 아카이브이며, 같은 방식으로 사용됩니다. |
-
-튜토리얼 명령어는 여전히 명시적인 플래그를 허용합니다. 단일 실행의 경우 `--model <path>`를 사용하는 것이 좋으며, 여러 명령어가 동일한 아티팩트를 공유해야 하는 경우 환경 변수를 사용하십시오.
+| `SIMA_RESNET50_TAR` | ResNet-50 픽스처를 사용하는 테스트의 아카이브입니다. |
+| `SIMA_YOLO_TAR` | YOLOv8s 픽스처를 사용하는 테스트의 아카이브입니다. |
+| `SIMA_MODEL_TAR` | 모델별 변수를 설정하지 않았을 때 테스트에서 사용하는 폴백 아카이브입니다. |
 
 <ShellCommand prompt="sdk|devkit">
 export SIMA_RESNET50_TAR=/path/to/resnet_50.tar.gz
 export SIMA_YOLO_TAR=/path/to/yolo_v8s.tar.gz
+</ShellCommand>
+
+튜토리얼 테스트는 별도의 변수를 사용하며, 아카이브를 `--model`로 튜토리얼에 전달합니다.
+
+| 변수 | 용도 |
+| --- | --- |
+| `SIMA_NEAT_TUTORIAL_MODEL_RESNET` | C++ 튜토리얼 CTest 실행 및 Python 튜토리얼 테스트용 ResNet-50 아카이브입니다. |
+| `SIMA_NEAT_TUTORIAL_MODEL_YOLO` | C++ 튜토리얼 CTest 실행 및 Python 튜토리얼 테스트용 YOLOv8s 아카이브입니다. |
+| `SIMA_NEAT_TUTORIAL_MODEL_MIPI` | `SIMA_NEAT_TEST_MIPI_CAMERA=1`로 활성화하는 카메라 튜토리얼 pytest에 사용할 모델 아카이브입니다. |
+
+<ShellCommand prompt="sdk|devkit">
 export SIMA_NEAT_TUTORIAL_MODEL_RESNET=/path/to/resnet_50.tar.gz
 export SIMA_NEAT_TUTORIAL_MODEL_YOLO=/path/to/yolo_v8s.tar.gz
 </ShellCommand>
 
-튜토리얼 테스트 변수가 설정되지 않은 경우, C++ 튜토리얼 CTest 실행은 `/tmp/resnet_50.tar.gz`와 `/tmp/yolo_v8s.tar.gz`를 사용합니다. 준비 방법은 [튜토리얼 설정](/tutorials/before-you-run)을 참조하세요.
+기본 튜토리얼 모델 디렉터리를 사용하고 튜토리얼 재정의 변수를 설정하지 않은 경우, ResNet-50과 YOLOv8s의 C++ 튜토리얼 CTest 실행은 각각 `/tmp/resnet_50.tar.gz`와 `/tmp/yolo_v8s.tar.gz`를 사용합니다. 준비 방법은 [튜토리얼 설정](/tutorials/before-you-run)을 참조하십시오.
+
+튜토리얼을 직접 실행하려면 `--model <path>`를 명시적으로 전달하십시오.
 
 ## 일반적인 소스 트리 경로
 
-일반적으로 리포지토리 내의 테스트 및 예제는 리포지토리 루트 디렉터리의 `tmp/` 폴더를 참조합니다. 가장 일반적인 경로는 다음과 같습니다.
+아래 경로는 에셋 루트를 기준으로 한 상대 경로입니다. 표에 표시된 사용처 전용이며, 모델 아카이브의 일반 검색 경로가 아닙니다.
 
-| 자산 | 공통 소스 트리 경로 |
+| 사용처 | 에셋 경로 |
 | --- | --- |
-| ResNet-50 모델 아카이브 | `tmp/resnet_50.tar.gz` |
-| YOLOv8s 모델 아카이브 | `tmp/yolo_v8s.tar.gz` |
-| COCO 샘플 이미지 | `tmp/coco_sample.jpg` |
+| 로컬에서만 검색하는 C++ ResNet-50 픽스처 헬퍼 | `tmp/resnet_50_mpk.tar.gz` |
+| 로컬에서만 검색하는 C++ YOLOv8s 픽스처 헬퍼 | `tmp/yolo_v8s_mpk.tar.gz` |
+| YOLOv8s 렌더링 통합 테스트(모델 인수를 전달하지 않았을 때의 기본 경로) | `tmp/yolo_v8s.tar.gz` |
+| COCO 샘플 이미지 헬퍼 | `tmp/coco_sample.jpg` |
 
-설치된 튜토리얼은 대신 'extras' 폴더에서 실행할 수 있습니다. 이 경우, 모델 및 이미지 경로가 이미 `/tmp`에 포함되어 있지 않다면 해당 경로를 명시적으로 전달해야 합니다.
+설치된 튜토리얼은 extras 폴더에서 실행할 수 있습니다. 직접 실행하는 경우 모델과 이미지의 경로를 명시적으로 전달하십시오.
 
 ## 모델 추출 제어
 
