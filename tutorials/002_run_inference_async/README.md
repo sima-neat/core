@@ -41,7 +41,7 @@ The main thread consumes. It loops calling `pull(timeout_ms=2000)`, which return
 
 **C++:** `pull()` returns an `optional<Sample>`; extract tensors with `tensors_from_sample(...)` before reading bytes.
 
-**Python:** `pull()` returns a `Sample` or `None`; `sample.tensor.to_numpy()` hands you the array to `argmax` over.
+**Python:** `pull()` returns a `Sample` or `None`. The output arrives as a tensor set: `sample.tensors[0].to_numpy()` hands you the array to `argmax` over, and the script wraps that lookup in `first_tensor(sample)`.
 
 ## Run
 

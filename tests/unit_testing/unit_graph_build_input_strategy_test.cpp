@@ -373,6 +373,9 @@ RUN_TEST(
              MemoryContract::AllowEitherButReport, InputMemoryTarget::Cma, true},
             {"Explicit MLA", sima_test::legacy_input_policy::Dms0, false, "Identity",
              MemoryContract::AllowEitherButReport, InputMemoryTarget::Dms0, true},
+            // Ahead of EV74 preprocessing too: its refusals then advise DSP memory first.
+            {"Explicit MLA before Preproc", sima_test::legacy_input_policy::Dms0, true, "Preproc",
+             MemoryContract::AllowEitherButReport, InputMemoryTarget::Dms0, true},
         };
         for (const auto& test : cases) {
           InputOptions options;

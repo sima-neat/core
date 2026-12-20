@@ -14,7 +14,6 @@
  *
  * @see Run for the runtime handle a built Graph produces
  * @see RtspServerHandle for server-mode Graphs
- * @see "Graphs: the assembly contract" (§0.12 of the design deep dive)
  */
 #pragma once
 
@@ -304,13 +303,20 @@ public:
    * @param opt    Runtime options (queue depth, overflow policy).
    * @throws NeatError on validation or build failure.
    *
+   * For image inputs, this overload expects packed pixels. For stacked NV12, use
+   * `Tensor::from_cv_mat` with `ImageSpec::PixelFormat::NV12` and pass the tensor in a
+   * `TensorList`.
+   *
    * `build(...)` always returns a reusable push/pull runner. Use `run(...)` for one-shot
    * synchronous execution.
    */
   Run build(const std::vector<cv::Mat>& inputs, const RunOptions& opt = {});
-  /// Build variant seeded with `Tensor` inputs.
+  /// Build with representative `Tensor` inputs that match the ingress.
+  /// For NV12, an owned tensor from `Tensor::from_cv_mat` is sufficient for a compatible
+  /// app-pushed graph; the seed does not have to come from a decoder.
   Run build(const TensorList& inputs, const RunOptions& opt = {});
-  /// Build variant seeded with full `Sample` inputs (with per-buffer metadata).
+  /// Build with representative `Sample` inputs that match the ingress, including per-buffer
+  /// metadata. An NV12 image seed does not have to come from a decoder.
   Run build(const Sample& inputs, const RunOptions& opt = {});
 #ifdef SIMA_NEAT_INTERNAL
   /// Internal seeded build entry point; may create sync-mode Runs for runtime-owned caches.
@@ -329,6 +335,12 @@ public:
    * Useful in CI to catch shape mismatches before deploying.
    */
   GraphReport validate(const ValidateOptions& opt, const cv::Mat& input) const;
+#ifdef SIMA_NEAT_INTERNAL
+  /// Internal body of `validate(opt, input)`. With `source`, `input` is a packed view of that
+  /// Tensor and the input caps follow the rules of `run(TensorList)`.
+  GraphReport validate_internal(const ValidateOptions& opt, const cv::Mat& input,
+                                const simaai::neat::Tensor* source) const;
+#endif
 
   // ── Server-style run ────────────────────────────────────────────────────────────────────
   /**
@@ -371,12 +383,12 @@ public:
   /// Returns a hierarchical, human-readable view of the Nodes added so far.
   std::string describe(const GraphPrinter::Options& opt = {}) const;
   /**
-   * @brief Returns the GStreamer launch string the Graph would emit at `build()`.
+   * @brief Describe how the Graph is lowered to its backend.
    *
-   * Paste into `gst-launch-1.0` to reproduce the pipeline outside the framework — invaluable for
-   * debugging caps issues or isolating "is this NEAT's bug or GStreamer's?"
+   * For a supported linear graph, returns GStreamer launch text. For a connected graph,
+   * returns a summary of its execution plan, not a `gst-launch-1.0` command.
    *
-   * @param insert_boundaries If true, inserts diagnostic identity probes between Nodes.
+   * @param insert_boundaries Include diagnostic identity elements in the linear launch text.
    */
   std::string describe_backend(bool insert_boundaries = false) const;
 
@@ -396,7 +408,7 @@ public:
    *
    * Use this for source pipelines (Graphs whose first Node is a producer like `RTSPInput`
    * or `StillImageInput` — no `push()` from user code needed). Push pipelines should prefer
-   * `build(inputs, ...)` so caps can be derived from the actual input.
+   * `build(inputs, ...)` so caps can be derived from representative input matching the ingress.
    * Final launch-name integrity is always checked. Input-dependent connected segments may be
    * materialized later, so their structured build error can surface on the first `push()` or
    * `pull()` instead of this call.
