@@ -300,7 +300,7 @@ SimaDecode(MJPEG)`を使用します。
 | 必要性 | グループ | 最初に設定する主要なフィールド | 一般的な後続フィールド |
 |---|---|---|---|
 | 静止画像 | `nodes::groups::ImageInputGroup(...)` / `pyneat.groups.image_input(...)` | `path` | `use_videorate`と`fps`、`imagefreeze_num_buffers`、`output_caps` |
-| ビデオファイル | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`、`output_caps`、`sync_mode` |
+| ビデオファイル | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`、`output_caps`、`sync_mode`、`source_fps` |
 | ライブMIPI/libcameraカメラ | `nodes::CameraInput(...)` / `pyneat.nodes.camera_input(...)` | `width`、`height`、`framerate_num`、`format`; オプションで`camera_name` | `allow_cpu_fallback`、キューフィールド、`buffer_name` |
 | ライブRTSPエンコードされたH.264、H.265、またはMJPEGストリーム | `nodes::groups::RtspEncodedInput(...)` / `pyneat.groups.rtsp_encoded_input(...)` | `url`、H.264でない場合は`codec` | `source_fps`、`latency_ms`、`tcp`、`drop_on_latency`、`buffer_mode`、RTPペイロードタイプ |
 | ライブRTSPデコードされたH.264、H.265、またはMJPEGストリーム | `nodes::groups::RtspDecodedInput(...)` / `pyneat.groups.rtsp_decoded_input(...)` | `url`、H.264でない場合は`codec` | `source_fps`、`latency_ms`、`tcp`、`drop_on_latency`、`buffer_mode`、デコードされた幅/高さ、`out_format`、`output_caps` |
@@ -311,6 +311,8 @@ SimaDecode(MJPEG)`を使用します。
 :::note
 静止画像は出力形式のクロマグリッドに従います。NV12 と I420 は幅と高さが偶数、NV16 と YUYV は幅が偶数である必要があり、RGB、BGR、GRAY8 は任意のサイズのままです。`output_caps` で必要な寸法が未指定の場合、形式が `Auto` の場合、または無効になっている場合、`ImageInputGroup` はデコードした画像を繰り返す前に一度だけリサイズするため、640x427 の写真が 640x426 で届くことがあります。座標や保存するフレームには、届いたフレームのサイズを使用してください。形式で許可されない正の奇数を `output_caps.width` または `output_caps.height` に指定すると、グループ作成時に `misconfig.caps` が発生します。`use_videoconvert` が有効で形式が固定されていない場合、グループが出力するのは NV12、I420、NV16、YUYV、RGB、BGR、GRAY8 のみです。PNG の RGBA などほかの形式が必要な場合は、`use_videoconvert` を `false` にし、グループの後で変換してください（たとえばカスタムノード内の `videoconvert`）。
 :::
+
+MP4はフレームレートを宣言しないことがあり（`framerate=0/1`）、可変フレームレートの録画がその一例です。デコーダーはこれを拒否します。`VideoInputGroupOptions`の`source_fps`にファイルの公称フレームレートを設定してください。たとえば30 fpsで録画したファイルなら`30`です。ファイルで宣言されたフレームレートが優先され、フレームのタイムスタンプは保持されます。`output_caps.fps`はここでは役に立ちません。デコーダーの後で適用されますが、その時点でデコーダーはすでにストリームを拒否しています。保存したグラフはこの設定もファイルのソースとしての役割も保持しないため、読み込んだ後はRTSPグループと同様にオプションからグループを作り直してください。
 
 ソースが所有するグラフは、アプリケーションがプッシュするグラフとは異なるランタイム構造を持ちます。
 
@@ -606,7 +608,7 @@ def push_h265_access_unit(run: pyneat.Run, data: bytes) -> None:
 
 コンシューマーが完全な [`Sample`](/develop-apps/development-workflow/core_types#use-sample-for-metadata)（ペイロードに加えて、ストリーム/フレーム/タイムスタンプのメタデータ）を必要とする場合は、`nodes::Output` を使用します。
 
-プル動作が重要な場合は、`OutputOptions` を使用します。
+プル動作やテンソルストレージの配置は、`OutputOptions` で設定します。
 
 | 目的 | 使用方法 |
 |---|---|
@@ -614,6 +616,7 @@ def push_h265_access_unit(run: pyneat.Run, data: bytes) -> None:
 | すべてのフレームをプルする | `OutputOptions::EveryFrame(...)` / `pyneat.OutputOptions.every_frame(...)` |
 | グラフのクロックに合わせて出力を調整する | `OutputOptions::Clocked(...)` / `pyneat.OutputOptions.clocked(...)` |
 | 複数のプロデューサーを組み合わせる | `combine_policy = CombinePolicy::ByFrame` または `ByPts` |
+| DSP を使用するグラフにテンソルを渡す | `OutputPlacement::DSP` / `pyneat.OutputPlacement.DSP` |
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -649,7 +652,7 @@ run = graph.build()
 </CodeTab>
 </CodeTabs>
 
-`OutputOptions` には 4 つの調整項目がありますが、ほとんどのアプリケーションをカバーするプリセットが用意されています。
+`OutputOptions` のプリセットは一般的なプル動作に対応します。必要に応じて個別のフィールドを設定します。
 
 | フィールド | 制御対象 | 推奨設定 |
 |---|---|---|
@@ -657,6 +660,15 @@ run = graph.build()
 | `drop` | オーバーフローが発生した場合に、ブロックする代わりに、キューに格納されている最も古いサンプルをドロップするかどうか。 | ライブプレビューのような出力の場合は、`Latest()` を使用します。 |
 | `sync` | 出力がグラフのクロックに同期するかどうか。 | クロックベースの出力の場合は、`Clocked(...)` を使用します。 |
 | `combine_policy` | 複数のアップストリームプロデューサーからの出力を、1 つのパブリック `Output` でどのように結合するか。 | 有効な `frame_id` の場合にのみ、`CombinePolicy::ByFrame` を使用します。有効な `pts_ns` の場合にのみ、`ByPts` を使用します。 |
+| `placement` | Core が出力テンソルのストレージを割り当てる場所です。ノードの実行先は変わりません。 | デフォルトの `OutputPlacement::Auto` では、グラフのコンシューマーに応じて Core がストレージを選びます。 |
+
+DSP を使用する別のグラフにテンソルを渡すには、ビルド前に生成元の `Output` で
+`placement` を `OutputPlacement::DSP`（`pyneat.OutputPlacement.DSP`）に設定します。
+Core は選択された出力を DSP からアクセスできるメモリ（Modalix では CMA）に
+直接割り当てます。プル時のコピーは発生しません。`OutputMemory::Owned` ではなく、
+`OutputMemory::Auto` または `OutputMemory::ZeroCopy` を使います。Core はインポートした
+ストレージを再配置できません。出力の所有権と `route.output.placement` については、
+[グラフを実行する](/develop-apps/development-workflow/pipeline) を参照してください。
 
 失ってはならないレコードの場合は、`EveryFrame(...)` を使用します。最新の情報が履歴よりも重要な場合は、`Latest()` を使用します。ライブプレビューを、法廷での記録のように動作させないでください。
 
@@ -724,7 +736,7 @@ graph.add(pyneat.nodes.sima_encode(encode))
 
 コーデック固有のオプションは初期状態では未設定です。MJPEG は 1 から 100 の `quality`（デフォルト 80）を受け付けますが、明示的に指定されたビデオ専用設定を拒否します。一方、H.264/H.265 は `quality` を拒否します。`num_buffers` はエンコード出力バッファーを 1 から 20 個に設定し、`-1` はネイティブのデフォルト 4 個を保持します。生成側の入力ストレージのサイズは設定しません。この API は、ネイティブの 4:2:2 と高ビット深度のエンコードをサポートしません。
 
-`H264EncodeSima` と `pyneat.nodes.h264_encode_sima` は、非推奨の互換エントリーポイントです。引数、getter、ネイティブ入力の動作は引き続きサポートされます。`H264Decode` と同様に、ヘッダーをインクルードする前に `SIMA_ENABLE_LEGACY_DEPRECATION` を定義すると、C++ の呼び出しで警告します。Python の呼び出しは `DeprecationWarning` を出します。`H264EncodeSW` は変更されません。このリリースは C++ ABI をバージョン 5 に変更します。C++ の利用側を再ビルドし、対応する再ビルド済みの Python 拡張を使用してください。
+`H264EncodeSima` と `pyneat.nodes.h264_encode_sima` は、非推奨の互換エントリーポイントです。引数、getter、ネイティブ入力の動作は引き続きサポートされます。`H264Decode` と同様に、ヘッダーをインクルードする前に `SIMA_ENABLE_LEGACY_DEPRECATION` を定義すると、C++ の呼び出しで警告します。Python の呼び出しは `DeprecationWarning` を出します。`H264EncodeSW` は変更されません。C++ ABI が異なるバージョンへアップグレードする場合は、ランタイムライブラリに対応するヘッダーで C++ の利用側を再ビルドし、対応する Python バインディングを使用してください。リリースごとの C++ ABI は、[Neat Library リリースノート](/release-notes/neat/) を参照してください。
 
 ## VideoSender のコーデックを選択する
 

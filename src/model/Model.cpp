@@ -566,11 +566,11 @@ bool route_uses_model_managed_graph200(const internal::PreprocessPlannerResult& 
 }
 
 internal::PreprocessContractFlags
-resolve_preprocess_contract_flags(const internal::PreprocessPlannerResult& plan) {
+resolve_preprocess_contract_flags(const internal::SessionRoutePlan& route) {
   internal::PreprocessContractFlags flags;
-  flags.quant_needed = plan.session_route_plan.preproc_context.pre_quant_needed;
-  flags.tess_needed = plan.session_route_plan.preproc_context.pre_tess_needed;
-  for (const auto stage : plan.session_route_plan.pre_chain) {
+  flags.quant_needed = route.preproc_context.pre_quant_needed;
+  flags.tess_needed = route.preproc_context.pre_tess_needed;
+  for (const auto stage : route.pre_chain) {
     switch (stage) {
     case internal::SessionPreStageOp::Quant:
     case internal::SessionPreStageOp::QuantTess:
@@ -586,6 +586,11 @@ resolve_preprocess_contract_flags(const internal::PreprocessPlannerResult& plan)
     }
   }
   return flags;
+}
+
+internal::PreprocessContractFlags
+resolve_preprocess_contract_flags(const internal::PreprocessPlannerResult& plan) {
+  return resolve_preprocess_contract_flags(plan.session_route_plan);
 }
 
 std::string normalize_processcvu_dtype_token(std::string raw, const std::string& fallback) {
@@ -1022,11 +1027,17 @@ const char* session_pre_stage_op_name(internal::SessionPreStageOp op);
 GraphOptions route_options_from_model_route_options(const Model::RouteOptions& opt,
                                                     const Model::Options* model_opt);
 
-InputMemoryTarget resolve_model_input_allocation(const internal::PreprocessPlannerResult& plan,
-                                                 GraphOptions execution) {
+// Folds advanced_execution and refuses unknown ProcessCVU targets.
+GraphOptions checked_execution(GraphOptions execution) {
   execution.resolve_advanced_execution();
   pipeline_internal::sima::validate_processcvu_run_targets(
       execution.processcvu, execution.processcvu_requested_run_target);
+  return execution;
+}
+
+InputMemoryTarget resolve_model_input_allocation(const internal::PreprocessPlannerResult& plan,
+                                                 GraphOptions execution) {
+  execution = checked_execution(std::move(execution));
   if (!plan.session_route_plan.include_pre_stage || plan.session_route_plan.pre_chain.empty()) {
     return InputMemoryTarget::Dms0;
   }
@@ -2150,11 +2161,32 @@ TensorSpec tensor_spec_from_public_egress(const internal::EgressTensorContract& 
   return spec;
 }
 
-std::vector<std::string> aggregate_egress_name_for_model_route(const std::string& model_id,
+std::vector<std::string> aggregate_egress_name_for_model_route(const internal::ModelPack& pack,
+                                                               std::string_view archive_path,
+                                                               std::string_view model_suffix,
                                                                const Model::RouteOptions& opt) {
-  std::string name = !opt.buffer_name.empty() ? opt.buffer_name : model_id;
+  if (!opt.buffer_name.empty()) {
+    return make_unique_endpoint_names({opt.buffer_name}, "output");
+  }
+  const auto& contract = pack.mpk_contract();
+  std::string name = contract ? contract->model_name : std::string{};
+  if (name.empty()) {
+    const auto slash = archive_path.find_last_of("/\\");
+    auto base = slash == std::string_view::npos ? archive_path : archive_path.substr(slash + 1);
+    for (const std::string_view suffix : {".tar.gz", ".tgz", ".mpk", ".tar"}) {
+      if (base.ends_with(suffix)) {
+        base.remove_suffix(suffix.size());
+        break;
+      }
+    }
+    name = base;
+  }
   if (name.empty()) {
     name = "output";
+  }
+  if (!model_suffix.empty()) {
+    name += "::";
+    name += model_suffix;
   }
   return make_unique_endpoint_names({std::move(name)}, "output");
 }
@@ -4276,23 +4308,37 @@ internal::PreprocessPlannerResult build_preprocess_plan(const std::string& tar_g
                                                         const Model::Options& options) {
   // Build capabilities from the extracted MPK graph templates first, then plan.
   internal::ModelPack capability_pack(tar_gz);
-  const internal::PreprocessCapabilities capabilities =
+  internal::PreprocessCapabilities capabilities =
       internal::inspect_preprocess_capabilities(capability_pack);
-  internal::PreprocessPlannerResult plan = internal::plan_preprocess(options, capabilities);
-
-  const internal::RouteCapability capability =
-      internal::extract_route_capability(capability_pack, plan);
+  const internal::RouteCapability capability = internal::extract_route_capability(capability_pack);
   const internal::ModelSemantics model_semantics = internal::build_model_semantics(capability_pack);
+  // The route is planned from the requested options; its ingress decides the image defaults.
   internal::SessionRoutePlan session_route_plan =
       internal::build_route_plan(options, model_semantics, &capability, &capability_pack);
+  const bool image_ingress = route_uses_image_ingress(session_route_plan);
+  if (image_ingress) {
+    // Image input enters the route's Preproc stage: it quantizes/tessellates as the route does.
+    const auto fused = resolve_preprocess_contract_flags(session_route_plan);
+    capabilities.preproc.supports_quantize = fused.quant_needed;
+    capabilities.preproc.supports_tessellate = fused.tess_needed;
+  }
+  internal::PreprocessPlannerResult plan =
+      internal::plan_preprocess(options, capabilities, image_ingress);
   const internal::RouteSelection route = internal::plan_route_selection(options, plan, capability);
   if (route.ambiguous) {
     session_route_plan.diagnostics.push_back("route-ambiguous=" + route.ambiguity_reason);
   }
-  if (route_uses_image_ingress(session_route_plan) && plan.normalize_auto_without_config) {
-    plan.resolved_plan.warnings.push_back(
-        "preprocess.normalize=Auto resolved Off. If your model expects normalized input, set "
-        "preprocess.normalize.enable=On or choose a preprocess.preset.");
+  if (plan.normalize_auto_without_config) {
+    // Name the setting that changes the scale: transforms replace the simple settings.
+    const auto& rp = plan.resolved_plan;
+    session_route_plan.diagnostics.push_back(
+        std::string("preprocess.normalize=Auto resolved On for image input. ") +
+        (rp.requested.rescale_factor
+             ? "The authored preprocess.rescale_factor sets the pixel scale."
+         : rp.transforms_override
+             ? "For models trained on raw [0,255] pixels, set enable=Off on a Normalize transform "
+               "in preprocess.transforms."
+             : "For models trained on raw [0,255] pixels, set preprocess.normalize.enable=Off."));
   }
   if (options.decode_type == BoxDecodeType::EdgeTamTrack && session_route_plan.boxdecode_selected) {
     // EdgeTAM tracking: the raw outputs are exactly what the same Model returns without BoxDecode.
@@ -4595,7 +4641,7 @@ struct Model::Impl {
              preprocess_plan.modelpack_input_depth, preprocess_plan.modelpack_max_width,
              preprocess_plan.modelpack_max_height, preprocess_plan.modelpack_max_depth,
              preprocess_plan.normalize, preprocess_plan.mean, preprocess_plan.stddev,
-             /*preproc_next_cpu=*/{}, preprocess_plan.pipeline_type, options.upstream_name,
+             preprocess_plan.pipeline_type, options.upstream_name,
              /*num_buffers_cvu=*/4,
              /*num_buffers_mla=*/4,
              /*queue_max_buffers=*/0,
@@ -5516,7 +5562,6 @@ PreprocOptions make_model_managed_preproc_options_base(const Model& model, bool 
   opt.model_lineage =
       make_stage_lineage_binding(model, internal::ModelLineageStageRole::Preprocess);
 #endif
-  opt.next_cpu = pack.preproc_next_cpu();
   return opt;
 }
 
@@ -6878,7 +6923,7 @@ nlohmann::ordered_json prepared_runner_options_json(const PreparedRunnerOptions&
           {"dequant_flags", opt.dequant_flags}};
 }
 
-std::string model_options_json_for_graph_provenance(const Model::Options& opt) {
+std::string model_options_json_for_stage_cache(const Model::Options& opt) {
   nlohmann::ordered_json terminal;
   terminal["mla_only"] = opt.inference_terminal.mla_only;
   if (opt.inference_terminal.last_stage_index.has_value()) {
@@ -7683,6 +7728,7 @@ Model::Runner Model::build(const Model::RouteOptions& opt,
   const RunOptions effective_run_opt = run_options_for_model_public_boundary(
       impl_->preprocess_plan, run_opt, build_opt.output.placement);
   Run run = p.build(dummy_inputs, effective_run_opt);
+  run_internal::core(run)->model_batch_size = compiled_batch_size();
   const auto ingress_names = ingress_names_from_contracts(ingress_contracts);
   if (tensor_mode) {
     return runner_with_model_input(std::move(run), src_opts.front(), input_allocation,
@@ -7745,6 +7791,7 @@ Model::Runner Model::build_with_model_options(const simaai::neat::TensorList& in
   const RunOptions effective_run_opt = run_options_for_model_public_boundary(
       impl_->preprocess_plan, run_opt, build_opt.output.placement);
   Run run = p.build(inputs, effective_run_opt);
+  run_internal::core(run)->model_batch_size = compiled_batch_size();
   const auto ingress_names = ingress_names_from_contracts(ingress_contracts);
   if (!tensor_mode) {
     return Runner(std::move(run), ingress_names);
@@ -7801,6 +7848,7 @@ Model::Runner Model::build(const simaai::neat::Sample& inputs, const Model::Rout
   const RunOptions effective_run_opt = run_options_for_model_public_boundary(
       impl_->preprocess_plan, run_opt, build_opt.output.placement);
   Run run = p.build(inputs, effective_run_opt);
+  run_internal::core(run)->model_batch_size = compiled_batch_size();
   Runner runner(std::move(run), ingress_names);
   if (tensor_mode) {
     // The Run checks each cv::Mat against its own ingress; only the TensorList count is added.
@@ -7867,6 +7915,7 @@ Model::Runner Model::build(const std::vector<cv::Mat>& inputs, const Model::Rout
   const RunOptions effective_run_opt = run_options_for_model_public_boundary(
       impl_->preprocess_plan, run_opt, build_opt.output.placement);
   Run run = p.build(inputs, effective_run_opt);
+  run_internal::core(run)->model_batch_size = compiled_batch_size();
   return Runner(std::move(run));
 }
 #endif
@@ -8314,7 +8363,7 @@ std::string model_stage_options_cache_identity(const Model::Options& options) {
   effective.prepared_runner = execution.prepared_runner;
   effective.async_queue_depth = execution.async_queue_depth;
   effective.advanced_execution = {};
-  return model_options_json_for_graph_provenance(effective);
+  return model_options_json_for_stage_cache(effective);
 }
 
 std::string ModelAccess::source_path(const Model& model) {
@@ -8926,6 +8975,7 @@ Graph ModelAccess::build_stage_graph_fragment(const Model& model, Model::Stage s
   // historical Model::preprocess()/inference()/postprocess() contract without
   // needing an internal preparation call.  Introspection paths continue to
   // use the semantic-only builders directly and remain lazy.
+  (void)checked_execution(route_options_from_model_route_options({}, &model.impl_->options));
   model.impl_->pack.prepare_for_execution();
   Graph graph = graph_from_nodes(ModelAccess::build_public_stage_fragment_nodes(model, stage));
   const auto range_end =
@@ -8939,8 +8989,8 @@ Graph ModelAccess::build_stage_graph_fragment(const Model& model, Model::Stage s
   provenance.model_id = ModelAccess::model_id(model);
   provenance.model_source_path = ModelAccess::source_path(model);
   provenance.model_stage_role = public_stage_role_name(stage);
-  provenance.model_options_json =
-      model_options_json_for_graph_provenance(ModelAccess::options(model));
+  provenance.model_options_json = model_options_json_for_graph_io(ModelAccess::options(model));
+  provenance.model_plan_source = model.impl_->pack.fragment_plan_source();
   graph.attach_fragment_boundary_hints_(0, range_end, std::move(hints), std::move(provenance));
   return graph;
 }
@@ -8986,7 +9036,8 @@ Graph ModelAccess::build_graph_fragment(const Model& model, Model::RouteOptions 
   fragment_hints.egress_endpoint_names =
       model_route_exposes_individual_outputs(route_plan, opt)
           ? egress_names_from_contracts(route_plan)
-          : aggregate_egress_name_for_model_route(ModelAccess::model_id(model), opt);
+          : aggregate_egress_name_for_model_route(model.impl_->pack, model.impl_->source_path,
+                                                  model.impl_->options.name_suffix, opt);
   if (bundled_fan_in) {
     for (auto& ingress : fragment_hints.ingress_inputs) {
       ingress.caps_override = "application/vnd.simaai.tensor, representation=(string)tensor-set, "
@@ -9007,8 +9058,8 @@ Graph ModelAccess::build_graph_fragment(const Model& model, Model::RouteOptions 
   provenance.model_id = ModelAccess::model_id(model);
   provenance.model_source_path = ModelAccess::source_path(model);
   provenance.model_stage_role = "route";
-  provenance.model_options_json =
-      model_options_json_for_graph_provenance(ModelAccess::options(model));
+  provenance.model_options_json = model_options_json_for_graph_io(ModelAccess::options(model));
+  provenance.model_plan_source = model.impl_->pack.fragment_plan_source();
   provenance.model_route.present = true;
   provenance.model_route.upstream_name = opt.upstream_name;
   provenance.model_route.name_suffix = opt.name_suffix;
@@ -9020,6 +9071,7 @@ Graph ModelAccess::build_graph_fragment(const Model& model, Model::RouteOptions 
   provenance.model_route.async_queue_depth = opt.async_queue_depth;
   provenance.model_route.expose_all_outputs = opt.expose_all_outputs;
   provenance.model_route.output = opt.output;
+  provenance.model_route.advanced_execution = opt.advanced_execution;
   graph.attach_fragment_boundary_hints_(0, range_end, std::move(fragment_hints),
                                         std::move(provenance));
 
