@@ -311,7 +311,7 @@ SimaDecode(MJPEG)`，而不是 RTSP 解封包。
 | 需要 | 群組 | 首先需要設定的主要欄位 | 常見的後續欄位 |
 | --- | --- | --- | --- |
 | 靜態影像固定裝置 | `nodes::groups::ImageInputGroup(...)` / `pyneat.groups.image_input(...)` | `path` | `use_videorate` 搭配 `fps`, `imagefreeze_num_buffers`, `output_caps` |
-| 影片檔案 | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`, `output_caps`, `sync_mode` |
+| 影片檔案 | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`, `output_caps`, `sync_mode`, `source_fps` |
 | 即時 MIPI/libcamera 攝影機 | `nodes::CameraInput(...)` / `pyneat.nodes.camera_input(...)` | `width`、`height`、`framerate_num`、`format`；可選的 `camera_name`。 | `allow_cpu_fallback`，佇列欄位，`buffer_name`。 |
 | 即時傳輸經過 RTSP 編碼的 H.264、H.265 或 MJPEG 視訊串流。 | `nodes::groups::RtspEncodedInput(...)` / `pyneat.groups.rtsp_encoded_input(...)` | `url`，當不是 H.264 時，則使用 `codec`。 | `source_fps`、`latency_ms`、`tcp`、`drop_on_latency`、`buffer_mode`、RTP 負載類型 |
 | 即時解碼並播放 RTSP 格式的 H.264、H.265 或 MJPEG 串流。 | `nodes::groups::RtspDecodedInput(...)` / `pyneat.groups.rtsp_decoded_input(...)` | `url`，當不是 H.264 時，則使用 `codec`。 | `source_fps`、`latency_ms`、`tcp`、`drop_on_latency`、`buffer_mode`、已解碼的寬度/高度、`out_format`、`output_caps` |
@@ -322,6 +322,8 @@ SimaDecode(MJPEG)`，而不是 RTSP 解封包。
 :::note
 靜態影像會維持其輸出格式的色度網格：NV12 和 I420 需要偶數的寬度與高度，NV16 和 YUYV 需要偶數寬度，RGB、BGR 和 GRAY8 則可保留任何尺寸。若 `output_caps` 未設定所需的尺寸、將格式設為 `Auto`，或已停用，`ImageInputGroup` 會在重複輸出前，對解碼後的影像調整一次大小，因此 640x427 的相片可能以 640x426 送達。座標與儲存的影格請使用送達影格的尺寸。若將 `output_caps.width` 或 `output_caps.height` 設為該格式不允許的正奇數，建立群組時會發生 `misconfig.caps`。當 `use_videoconvert` 啟用且未固定格式時，群組只會輸出 NV12、I420、NV16、YUYV、RGB、BGR 或 GRAY8。若需要其他格式（例如 PNG 的 RGBA），請將 `use_videoconvert` 設為 `false`，並在群組之後轉換，例如在自訂節點中使用 `videoconvert`。
 :::
+
+MP4 可能未宣告影格率（`framerate=0/1`），例如可變影格率的錄影，解碼器會拒絕這種串流。請將 `VideoInputGroupOptions` 的 `source_fps` 設為檔案的標稱影格率，例如以 30 fps 錄製的檔案就設為 `30`。檔案中宣告的影格率優先，且影格時間戳記保持不變。`output_caps.fps` 在此無效：它在解碼器之後才套用，而解碼器已經拒絕了串流。儲存的圖形不會保留此設定，也不會保留檔案來源的角色，因此載入後請如同 RTSP 群組一樣，從選項重新建立群組。
 
 由來源擁有的圖與由應用程式推送的圖在執行階段的呈現方式不同：
 
@@ -617,7 +619,7 @@ def push_h265_access_unit(run: pyneat.Run, data: bytes) -> None:
 
 當消費者需要完整的 [`Sample`](/develop-apps/development-workflow/core_types#use-sample-for-metadata)（包含有效載荷以及串流/影格/時間戳的元資料）時，請使用 `nodes::Output`。
 
-當需要考慮拉取行為時，請使用 `OutputOptions`。
+使用 `OutputOptions` 設定拉取行為或張量儲存位置。
 
 | 目標 | 使用 |
 | --- | --- |
@@ -625,6 +627,7 @@ def push_h265_access_unit(run: pyneat.Run, data: bytes) -> None:
 | 擷取每一幀畫面。 | `OutputOptions::EveryFrame(...)` / `pyneat.OutputOptions.every_frame(...)` |
 | 將輸出速率與圖的時脈同步。 | `OutputOptions::Clocked(...)` / `pyneat.OutputOptions.clocked(...)` |
 | 合併多個生產者。 | `combine_policy = CombinePolicy::ByFrame` 或 `ByPts` |
+| 將張量傳給使用 DSP 的圖 | `OutputPlacement::DSP` / `pyneat.OutputPlacement.DSP` |
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -660,7 +663,7 @@ run = graph.build()
 </CodeTab>
 </CodeTabs>
 
-`OutputOptions` 具有四個旋鈕，但預設設定涵蓋了大多數應用程式：
+`OutputOptions` 的預設組合涵蓋常見的拉取行為。請依需要設定個別欄位：
 
 | 欄位 | 它控制什麼？ | 偏好 |
 | --- | --- | --- |
@@ -668,6 +671,14 @@ run = graph.build()
 | `drop` | 當發生溢出時，是否捨棄最舊的佇列樣本，而不是停止處理。 | 用於即時預覽樣式輸出的 `Latest()`。 |
 | `sync` | 輸出是否與圖的時鐘同步。 | `Clocked(...)`，用於以時鐘頻率控制的輸出。 |
 | `combine_policy` | 一個公開 `Output` 如何整合多個上游供應端。 | 僅在具有有效 `frame_id` 時使用 `CombinePolicy::ByFrame`；僅在具有有效 `pts_ns` 時使用 `ByPts`。 |
+| `placement` | Core 為輸出張量分配儲存空間的位置，不影響節點的執行位置。 | 採用預設值 `OutputPlacement::Auto` 時，Core 會根據圖的使用端選擇儲存空間。 |
+
+若要將張量傳給另一個使用 DSP 的圖，請在建置前將產生端 `Output` 的 `placement`
+設為 `OutputPlacement::DSP`（`pyneat.OutputPlacement.DSP`）。Core 會直接在 DSP
+可存取的記憶體（在 Modalix 上為 CMA）為選定的輸出分配空間，而不是在拉取時複製。
+請使用 `OutputMemory::Auto` 或 `OutputMemory::ZeroCopy`，不要使用 `OutputMemory::Owned`。
+Core 無法搬移匯入的底層儲存空間。關於輸出所有權與 `route.output.placement`，
+請參閱[執行圖](/develop-apps/development-workflow/pipeline)。
 
 對於您絕對不能遺失的記錄，請使用 `EveryFrame(...)`。當「時效性」比「歷史」更重要時，請使用 `Latest()`。請勿讓即時預覽的行為方式類似於法庭記錄。
 
@@ -752,8 +763,9 @@ GOP 為零或未設定時使用 FPS；IDR 為零或未設定時使用三倍 FPS�
 其引數、getter 與原生輸入行為仍受支援。
 與 `H264Decode` 相同，若在包含標頭前定義 `SIMA_ENABLE_LEGACY_DEPRECATION`，
 C++ 呼叫會發出警告。Python 呼叫會發出 `DeprecationWarning`。
-`H264EncodeSW` 維持不變。此版本將 C++ ABI 改為版本 5；
-請重新建置 C++ 使用端，並使用相符且重新建置的 Python 擴充模組。
+`H264EncodeSW` 維持不變。升級至 C++ ABI 不同的版本時，請使用與執行階段程式庫相符的標頭
+重新建置 C++ 使用端，並使用相符的 Python 繫結。各版本的 C++ ABI 請參閱
+[Neat Library 版本資訊](/release-notes/neat/)。
 
 ## 選擇 VideoSender 編解碼器
 

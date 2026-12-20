@@ -311,6 +311,25 @@ graph.add(pyneat.nodes.output())
 </CodeTab>
 </CodeTabs>
 
+モデルは他の画像入力と同じように YUYV フレームを正規化します。画素は 255 で除算され、その後 `preprocess.normalize.mean` と `preprocess.normalize.stddev` が適用されます。これらは、ユーザーまたはプリセットが設定しない限り 0 と 1 です。生の `[0, 255]` 画素で学習したモデルでは、モデルを作成する前に正規化を `Off` にします。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+options.preprocess.normalize.enable = neat::AutoFlag::Off;
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options.preprocess.normalize.enable = pyneat.AutoFlag.Off
+```
+
+</CodeTab>
+</CodeTabs>
+
 YUYVフレームに対するモデルの前処理は、次をサポートしません。
 
 - アンチエイリアス付きのリサイズサンプリング（`ResizeInterpolation::BilinearAntialiased`）。
@@ -318,7 +337,7 @@ YUYVフレームに対するモデルの前処理は、次をサポートしま�
 - `ResizeMode::Crop`。
 - 実行時のROIリスト。
 
-これらのいずれかを必要とする前処理を持つモデルは、グラフの構築時に失敗します。代わりにMJPEGをキャプチャーするか、先に `ColorConvert` でフレームを `ImageFormat::RGB` に変換し（`color` に `info.color`、`input_colorimetry` に `info.colorimetry` を設定します）、モデルの入力形式を `PreprocessColorFormat::RGB` に設定します。
+既定を含む通常の正規化は固定のソース演算ではなく、YUYV フレームで動作します。これらのいずれかを必要とする前処理を持つモデルは、グラフの構築時に失敗します。代わりにMJPEGをキャプチャーするか、先に `ColorConvert` でフレームを `ImageFormat::RGB` に変換し（`color` に `info.color`、`input_colorimetry` に `info.colorimetry` を設定します）、モデルの入力形式を `PreprocessColorFormat::RGB` に設定します。
 
 ### YUYVフレームをH.264で表示する {#view-yuyv-frames-as-h264}
 

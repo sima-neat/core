@@ -165,7 +165,7 @@ Python 教學程式在建立模型前，會先在 `ModelOptions` 設定 `decode_
 | `original_width` / `original_height` | 兩者都是 `0` | 從預處理中繼資料取得來源尺寸 |
 | `original_width` / `original_height` | 兩者都是正整數 | 為直接建立的節點設定原始影格的寬度和高度 |
 | `detection_threshold` | `0.0` | 保留模型封存檔封裝的閾值 |
-| `detection_threshold` | `> 0.0` | 覆寫（同時觸發下面的 YOLOv8 臨界警告） |
+| `detection_threshold` | `> 0.0` | 覆寫 |
 | `nms_iou_threshold` | `0.0` | 保留模型封存檔封裝的 NMS IoU |
 | `nms_iou_threshold` | `> 0.0` | 覆寫 |
 | `top_k` | `0` | 保留模型封存檔封裝的 top-K |

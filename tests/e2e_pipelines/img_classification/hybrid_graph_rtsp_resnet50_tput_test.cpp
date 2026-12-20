@@ -422,8 +422,6 @@ static Top1Result argmax_from_tensor(const simaai::neat::Tensor& t,
                  stream_id ? stream_id : "<unknown>", result.index, result.prob);
   }
 
-  // Drop holder to return CVU buffers to pool ASAP.
-  simaai::neat::pipeline_internal::drop_tensor_holder(t);
   return result;
 }
 

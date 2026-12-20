@@ -29,9 +29,6 @@ opt.preprocess.resize.pad_value = 114;
 opt.preprocess.resize.scaling_type = "BILINEAR";
 opt.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
 opt.preprocess.color_convert.output_format = PreprocessColorFormat::RGB;
-opt.preprocess.normalize.enable = AutoFlag::On;
-opt.preprocess.normalize.mean = {0.0f, 0.0f, 0.0f};
-opt.preprocess.normalize.stddev = {1.0f, 1.0f, 1.0f};
 
 Model model("/path/to/model.tar.gz", opt);
 
@@ -54,9 +51,6 @@ opt.preprocess.resize.pad_value = 114
 opt.preprocess.resize.scaling_type = "BILINEAR"
 opt.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.BGR
 opt.preprocess.color_convert.output_format = pyneat.PreprocessColorFormat.RGB
-opt.preprocess.normalize.enable = pyneat.AutoFlag.On
-opt.preprocess.normalize.mean = [0.0, 0.0, 0.0]
-opt.preprocess.normalize.stddev = [1.0, 1.0, 1.0]
 
 model = pyneat.Model("/path/to/model.tar.gz", opt)
 
@@ -67,6 +61,24 @@ tensors = pyneat.stages.preproc(
     image_format=pyneat.PixelFormat.BGR,
 )
 ```
+
+## Normalization {#normalization}
+
+A Model normalizes image input by default: with `preprocess.normalize.enable` left at `Auto`, pixels are divided by 255 and then use `normalize.mean` and `normalize.stddev`, which are 0 and 1 unless you set them, so the input is in `[0, 1]`. The examples above rely on this. Any `normalize.mean` and `normalize.stddev` you set are applied. A preset such as `NormalizePreset::ImageNet` supplies its own statistics unless you set `normalize.has_explicit_stats`, which keeps yours. Tensor input is not normalized. Neat does not read normalization from the model package. With [fixed source arithmetic](#fixed-source-arithmetic), `rescale_factor` takes the place of the division by 255.
+
+For a model trained on raw `[0, 255]` pixels, turn normalization off before you create the Model:
+
+```cpp
+opt.preprocess.normalize.enable = AutoFlag::Off;
+```
+
+```python
+opt.preprocess.normalize.enable = pyneat.AutoFlag.Off
+```
+
+If you set `preprocess.transforms`, the transforms replace these settings: set `enable` to `Off` on the `Normalize` transform instead, and add one if the list has none.
+
+To see what a Model resolved, read `resolved_preprocess_plan().effective.normalize`. With `Model::Options::verbose.planner` or verbose output set, the planner also reports when it applies this default (`Auto` on image input without `has_explicit_stats` or a preset). It names the setting that turns normalization off or, with an authored `rescale_factor`, says that this factor sets the pixel scale.
 
 ## Fixed source arithmetic {#fixed-source-arithmetic}
 
@@ -95,7 +107,7 @@ p.floating_conversion = pyneat.PreprocFloatingConversion.NearestEven
 model = pyneat.Model("/path/to/bf16_model.tar.gz", options)
 ```
 
-For RGB/Gray, `rescale_factor` multiplies source pixels before resizing; enabled normalization then subtracts `normalize.mean` and divides by `normalize.stddev` after resizing. No implicit `/255` is added on this route. Set the factor to `1` for unscaled input. Preserve the original FP32 coefficients rather than converting them to legacy affine parameters. The fixed arithmetic supports `NO_SCALING`, `NEAREST` and `BILINEAR_ANTIALIASED`, not ordinary bilinear or bicubic.
+For RGB/Gray, `rescale_factor` multiplies source pixels before resizing; enabled normalization then subtracts `normalize.mean` and divides by `normalize.stddev` after resizing. No implicit `/255` is added on this route. The factor applies whether normalization is on or off, so it sets the pixel scale: with a factor of `1`, `Auto` does not divide by 255, and with `1/255`, `Off` does not restore raw pixels. Set the factor to `1` for unscaled input. Only when you set no `rescale_factor` and leave `normalize.enable` at `Auto` without `has_explicit_stats` or a preset does a Model use `1/255`, also when you set `normalize.mean` and `normalize.stddev` without `has_explicit_stats`. Otherwise, enabled normalization needs the factor from you. Preserve the original FP32 coefficients rather than converting them to legacy affine parameters. The fixed arithmetic supports `NO_SCALING`, `NEAREST` and `BILINEAR_ANTIALIASED`, not ordinary bilinear or bicubic.
 
 BF16 still truncates by default; only explicit `PreprocFloatingConversion.NearestEven` selects nearest-even. Standalone `PreprocOptions.output_dtype="FP16"` selects binary16, which always rounds nearest-even. The same fixed options are available on standalone `PreprocOptions`; `NormalizationOptions` also accepts `rescale_factor` and `floating_conversion`, and `ResizeInterpolation.BilinearAntialiased` selects the sampler on `nodes.resize`.
 
@@ -214,7 +226,7 @@ The output tensor's `semantic.preprocess` records the actual padding and model-t
 | --- | --- |
 | `opt.preprocess.color_convert.input_format` | Source format hint: `RGB`, `BGR`, `GRAY8`, `NV12`, `NV16`, `I420`, `YUYV`, or `Auto`. `YUYV` frames need the camera's color in `PreprocOptions::input_color`; see [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input#run-a-model-on-yuyv-frames). |
 | `opt.preprocess.color_convert.output_format` | Model input color space, commonly `RGB`, `BGR`, or `GRAY8`. |
-| `opt.preprocess.normalize.enable` | Enable or disable mean/stddev normalization. `Auto` enables normalization when a normalization preset is selected or `normalize.has_explicit_stats` is true. With normalization `Off`, a model-managed INT8 image stage still applies the pack's quantizer. |
+| `opt.preprocess.normalize.enable` | Enable or disable mean/stddev normalization. On image input `Auto` enables it: pixels are divided by 255, then `normalize.mean` and `normalize.stddev` apply (0 and 1 unless you or a preset set them). Fixed source arithmetic uses `rescale_factor` instead of the division. Tensor input stays unnormalized. Set `Off` for models trained on raw `[0, 255]` pixels; a model-managed INT8 image stage still applies the pack's quantizer. |
 | `opt.preprocess.normalize.mean` | Per-channel mean. Match the model's training preprocessing. |
 | `opt.preprocess.normalize.stddev` | Per-channel divisor. Use the same normalized channel statistics used during model training, for example ImageNet-style values near `{0.229,0.224,0.225}`. |
 | `opt.preprocess.quantize.enable` | Planner/user control for quantized output when the model expects it. |
@@ -292,7 +304,11 @@ Use these only for manual node construction. Model-managed construction populate
 | Runtime wiring | `graph_name`, `node_name`, `element_name`, `cpu`, `upstream_name`, `graph_input_name` |
 | Advanced buffer controls | `single_output_handoff`, `num_buffers`, `num_buffers_model`, `num_buffers_locked`, `model_managed_contract` |
 
-Setting `PreprocOptions.next_cpu` in PyNeat is deprecated in 0.7. Leave it unset so Core can plan output memory.
+`PreprocOptions.next_cpu` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset: Core plans the output memory from the nodes connected to `Preproc`. Only `"APU"` and `"CPU"`, in any case, still have an effect: a standalone `Preproc` then reports `SystemMemory`. Any other value behaves like unset: `Preproc` reports the memory of its input, or `SimaAI` when the input does not say.
+
+Several `Preproc` branches that feed one input must report the same memory, or the graph fails to build with `input spec mismatch for port '...' (memory)`. If the inputs of those branches are in different memory, keep `"APU"` or `"CPU"` on every one of them until a replacement exists.
+
+In C++, the first `Preproc` built with the field set prints a warning once per process. In PyNeat, each assignment of a non-empty value also raises a `DeprecationWarning`, which Python's warning filters may show or hide.
 
 ## Metadata and BoxDecode
 
@@ -302,14 +318,18 @@ For [supported profiles](/reference/boxdecode_decode_types#crop-coordinate-mappi
 
 Important metadata fields include:
 
-- `original_width` / `original_height`
-- `resized_width` / `resized_height`
-- `scaled_width` / `scaled_height`
-- `pad_left`, `pad_right`, `pad_top`, `pad_bottom`
+- `original_width` / `original_height`: the source frame
+- `resized_width` / `resized_height`: the model canvas, padding included
+- `scaled_width` / `scaled_height`: the image content placed on the canvas
+- `pad_left`, `pad_right`, `pad_top`, `pad_bottom`: the Letterbox margins around that content
 - `resize_mode`, `color_in`, `color_out`
 - `normalize`, `quantize`, `tessellate`
-- `affine_*` transform fields
+- `affine_*`: the model-to-original transform; for Crop and ROI inputs, use it rather than
+  the sizes and pads
 - `roi_list_enabled`, `rois`, `roi_affines`, and ROI count/capacity fields
+
+Tensors computed from the frame, such as a model's outputs, can carry the same
+`semantic.preprocess`; see [Overlay YOLO masks](/reference/boxdecode_decode_types#overlay-yolo-masks).
 
 ## Troubleshooting
 

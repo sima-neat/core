@@ -1584,6 +1584,40 @@ jobs:
             # The weekly yolov8s_boxdecode scenario reads the prepared Model Browser YOLOv8s.
             export SIMA_YOLO_TAR="${SIMA_YOLO_TAR:-${SIMA_NEAT_TUTORIAL_MODEL_YOLO:?Model Browser YOLOv8s preparation required}}"
           fi
+          # SIMA_MPK_EXTRACT_ROOT and SIMA_GST_REGISTRY_DIR stay unset here, so ModelPack extracts
+          # under its first writable default base (an NVMe mount, /data/simaai/coprocessing/models,
+          # ${TMPDIR:-/tmp}/simaai/coprocessing/models, then ./tmp/model_extract) and GStreamer keeps
+          # its registry in /tmp. Record that state read-only, with the installed image the YOLOv8s
+          # scenario reads. A base that does not exist yet is shown by its nearest existing parent,
+          # which ModelPack would create it under. The bases and registry caches are listed again
+          # when the step ends. These listings cover the whole matrix, not one scenario process:
+          # ModelPack can create a base and then reject it when its write probe fails, and
+          # GStreamer reuses an unchanged registry cache without writing it. A base or cache that
+          # changed during the step is therefore a candidate, not proof of what one process used.
+          echo "Default storage for the matrix: user=$(id -un) uid=$(id -u) TMPDIR=${TMPDIR:-<unset>}" \
+            "SIMA_MPK_EXTRACT_ROOT=${SIMA_MPK_EXTRACT_ROOT:-<unset>}" \
+            "SIMA_GST_REGISTRY_DIR=${SIMA_GST_REGISTRY_DIR:-<unset>}" \
+            "GST_REGISTRY_1_0=${GST_REGISTRY_1_0:-<unset>}"
+          grep '^/dev/nvme' /proc/mounts || echo "No /dev/nvme mounts"
+          extraction_bases() {
+            for base in $(awk '$1 ~ /^\/dev\/nvme/ {print $2 "/simaai/coprocessing/models"}' /proc/mounts) \
+              /data/simaai/coprocessing/models "${TMPDIR:-/tmp}/simaai/coprocessing/models" \
+              "${PWD}/tmp/model_extract"; do
+              dir="${base}"
+              while [[ ! -e "${dir}" ]]; do dir="$(dirname "${dir}")"; done
+              echo "${base}: $(ls -ld --time-style=full-iso "${dir}")"
+              if [[ "${1:-}" == "with-fs" ]]; then
+                df -PT "${dir}" | tail -n 1 || true
+              fi
+            done
+          }
+          registry_caches() {
+            ls -l --time-style=full-iso /tmp/sima_gst_registry_*.bin || echo "No /tmp registry cache"
+          }
+          extraction_bases with-fs
+          registry_caches
+          trap 'echo "Matrix storage at exit:"; extraction_bases; registry_caches' EXIT
+          sha256sum "$(cat _work/extras_prefix.txt)/share/sima-neat/test-assets/tests/images/people.jpg" || true
           python3 tests/perf/tools/run_perf_matrix.py \
             --prebuilt-tests-dir "${TEST_DIR}" \
             --results-dir "${GITHUB_WORKSPACE}/_work/perf-results" \
