@@ -357,8 +357,8 @@ struct AdvancedExecutionOptions {
  * @ingroup pipeline
  */
 struct GraphOptions {
-  int callback_timeout_ms = 1000; ///< Maximum time a user callback (e.g., `set_tensor_callback`)
-                                  ///< may take before the framework intervenes.
+  int callback_timeout_ms = 1000; ///< Source pull wait in milliseconds; timeouts retry the pull.
+                                  ///< Does not limit the callback's execution time.
   /// Prefix prepended to every generated GStreamer element name (sanitized to valid characters).
   std::string element_name_prefix;
   /// Suffix appended to every generated GStreamer element name (sanitized to valid characters).

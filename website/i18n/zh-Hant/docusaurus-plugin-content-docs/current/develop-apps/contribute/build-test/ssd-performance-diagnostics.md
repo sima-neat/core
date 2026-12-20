@@ -29,10 +29,45 @@ Core 擁有輸出線路格式；Kernels 擁有數值操作。Scheduler 透過 Ru
 後端 p99 僅供診斷回報，沒有上限。一般吞吐量容忍度不會放寬此元件限制。
 診斷時請保持限制、測試固定資料、暖機、迭代次數與期限不變。
 
+## 檢查工作負載與記憶體限制
+
+`yolov8s_boxdecode` 會讀取 Core 測試 extras 中的影像 `tests/images/people.jpg`（640x427）。若該影像或 `SIMA_YOLO_TAR` 模型封存檔不存在或無法讀取，情境會失敗，絕不會略過。它不會下載任何檔案。改用此影像之前的結果使用的是較大的下載影像，請勿與新結果比較。
+
+只有效能矩陣會將結果與基準比較：
+
+- 峰值 RSS 等一般限制有 10% 容許範圍，因此 270,000 KB 的峰值 RSS 限制只有在超過 297,000 KB 時才會失敗。
+- 0.85 ms 的階段 p99 限制沒有容許範圍。
+- CTest 項目 `yolov8s_boxdecode_perf_smoke` 會檢查測試是否執行且輸出完整，不與任何限制比較。
+
+`rss_peak_kb` 是整個程序的峰值記憶體，包含模型載入、圖準備、延遲收集與共用程式庫。它無法顯示是哪個配置使用了記憶體，也不包含加速器記憶體。
+
+此情境每週執行，作為 `--include-long` 矩陣的最後一個情境。CI 只透過矩陣執行它。CTest 項目帶有 `long` 標籤，因此 CI 效能步驟不會執行它；本機檢查時請自行執行。它沒有在每個 pull request 上執行，因為在測試用 DevKit 上，其階段 p99 在各次執行之間變動太大，無法與限制保持足夠距離。
+
+只有在 Platform 建置、模型封存檔、影像、Core 建置與儲存設定都相同時，才比較結果。只在建置測試時使用的 Core 執行階段上執行測試。CI 矩陣不設定 `SIMA_MPK_EXTRACT_ROOT` 與 `SIMA_GST_REGISTRY_DIR`；CI 效能 CTest 步驟會將兩者設為新目錄。自行執行測試時，要與矩陣一致請取消設定兩者，要與 CTest 步驟一致請將兩者 export 為新的空目錄。矩陣工作日誌會列出預設的模型儲存目錄、`/tmp` 登錄快取，以及已安裝影像的 SHA-256。
+
+若要查看執行期間記憶體使用量的變化，請在 DevKit 上執行已安裝的測試，並從程序外部取樣：
+
+```bash
+: "${CORE_TESTS:?set the installed target test directory}"
+export SIMA_YOLO_TAR="${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
+"$CORE_TESTS/perf_yolov8s_boxdecode_test" > boxdecode-metrics.json &
+pid=$!
+while kill -0 "$pid" 2> /dev/null; do
+  date +%s.%N
+  grep -E '^(VmRSS|VmHWM|RssAnon|RssFile|RssShmem):' "/proc/$pid/status"
+  cat "/proc/$pid/smaps_rollup"
+  sleep 0.5
+done > boxdecode-memory.log 2> /dev/null
+wait "$pid"
+```
+
+取樣可能錯過短暫的峰值，也無法顯示是哪個配置使用了記憶體；若需要，請使用配置分析工具。`SIMA_PERF_ITERS` 與 `SIMA_YOLOV8S_PERF_WARMUP` 僅供診斷時變更迭代次數與暖機次數；這類結果不用於與基準比較。
+
 ## 保留現有證據
 
 效能矩陣現在會為每次情境嘗試保存完整擷取的 stdout 與 stderr，涵蓋成功執行、
-格式錯誤輸出、略過與監督程式失敗。每個結果的 `run_meta.artifacts` 都會指向
+失敗執行、格式錯誤輸出與監督程式失敗。目前的情境只會通過或失敗；結果結構描述
+仍可讀取舊版矩陣執行所保存的 `SKIP` 結果。每個結果的 `run_meta.artifacts` 都會指向
 唯一的 `scenario-logs/` 目錄，其中包含：
 
 - `stdout.log` 與 `stderr.log`：完整擷取的串流，不只是末尾內容。
@@ -60,7 +95,7 @@ Core 擁有輸出線路格式；Kernels 擁有數值操作。Scheduler 透過 Ru
 : "${CORE_ROOT:?set the target Core checkout path}"
 : "${CORE_TESTS:?set the installed target test directory}"
 : "${SIMA_HARDWARE_SUPERVISOR_SOCKET:?use an admitted hardware-test scope}"
-: "${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
+export SIMA_YOLO_TAR="${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
 cd "$CORE_ROOT"
 export SIMA_NEAT_METRICS_RETAIN_TRACE=1
 export SIMA_NEAT_METRICS_TRACE_DIR="$CORE_ROOT/boxdecode-diagnostic-traces"
