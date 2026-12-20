@@ -110,6 +110,8 @@ void clear_graph_output_loan_stall(runtime::RunCore& core, simaai::neat::graph::
 }
 
 constexpr auto kPullWaitPollQuantum = std::chrono::milliseconds(50);
+// A loan release wakes no waiter, so a refused loan is retried on this timer.
+constexpr auto kLoanRetryQuantum = std::chrono::milliseconds(5);
 constexpr auto kPullErrorSettleTimeout = std::chrono::milliseconds(250);
 
 } // namespace
@@ -117,7 +119,7 @@ constexpr auto kPullErrorSettleTimeout = std::chrono::milliseconds(250);
 bool runtime::pause_before_retry(
     const std::optional<std::chrono::steady_clock::time_point>& deadline) {
   if (!deadline.has_value()) {
-    std::this_thread::sleep_for(kPullWaitPollQuantum);
+    std::this_thread::sleep_for(kLoanRetryQuantum);
     return true;
   }
   const auto now = std::chrono::steady_clock::now();
@@ -125,7 +127,7 @@ bool runtime::pause_before_retry(
     return false;
   }
   std::this_thread::sleep_for(
-      std::min<std::chrono::steady_clock::duration>(kPullWaitPollQuantum, *deadline - now));
+      std::min<std::chrono::steady_clock::duration>(kLoanRetryQuantum, *deadline - now));
   return true;
 }
 
@@ -806,9 +808,9 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
         }
         const auto remaining =
             std::chrono::duration_cast<std::chrono::milliseconds>(*deadline - now);
-        st->pipeline.out_cv.wait_for(lock, std::min(kPullWaitPollQuantum, remaining));
+        st->pipeline.out_cv.wait_for(lock, std::min(kLoanRetryQuantum, remaining));
       } else {
-        st->pipeline.out_cv.wait_for(lock, kPullWaitPollQuantum);
+        st->pipeline.out_cv.wait_for(lock, kLoanRetryQuantum);
       }
       continue;
     }
