@@ -90,9 +90,12 @@ struct PreprocOptions {
   std::string node_name = "preproc";  ///< CVU node name in the kernel config.
   std::string element_name;           ///< Optional GStreamer element name.
   std::string cpu = "CVU";            ///< CPU/accelerator this stage runs on.
-  /// Downstream processor (`"CPU"` or `"DSP"`). Legacy `"APU"` and `"CVU"` are planned for
-  /// removal from this option in 1.0.
-  std::string next_cpu = "CVU";
+  /// @deprecated Since 0.7, planned for removal in 1.0: leave it unset, Core plans the output
+  /// memory. `"APU"` or `"CPU"` (any case) still make a standalone Preproc report `SystemMemory`;
+  /// any other value behaves like unset. Preproc branches that feed one input must report the
+  /// same memory: when their inputs are in different memory, keep `"APU"` on every branch.
+  /// A set value prints one warning per process.
+  std::string next_cpu;
   std::string debug = "EVXX_DBG_DISABLED"; ///< Debug-output flag passed to the CVU kernel.
 
   std::string upstream_name = "decoder";        ///< Name of the upstream element for tag wiring.

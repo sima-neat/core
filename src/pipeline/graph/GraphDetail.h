@@ -202,6 +202,7 @@ struct Graph::CompositionGraph {
     return vertices.size();
   }
 
+  bool is_input_only_range(VertexId start, VertexId end) const;
   std::optional<VertexId> find_pipeline_vertex(const Node* node) const noexcept;
   void preflight_pipeline_vertices(std::span<const CompositionVertex> incoming,
                                    std::string_view operation) const;

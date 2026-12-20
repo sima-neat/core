@@ -60,7 +60,8 @@ void frame_geometry() {
   internal::PreprocessCapabilities caps;
   caps.preproc = {true, true, true, true, true, true, true};
   auto planned = [&] {
-    auto plan = internal::plan_preprocess(options, caps);
+    // The planned route starts with Preproc, so this is an image ingress.
+    auto plan = internal::plan_preprocess(options, caps, /*image_ingress=*/true);
     auto& route = plan.session_route_plan;
     route.include_pre_stage = true;
     route.pre_regions.emplace_back().op_kind = Kind::Preproc;

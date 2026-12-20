@@ -29,9 +29,6 @@ opt.preprocess.resize.pad_value = 114;
 opt.preprocess.resize.scaling_type = "BILINEAR";
 opt.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
 opt.preprocess.color_convert.output_format = PreprocessColorFormat::RGB;
-opt.preprocess.normalize.enable = AutoFlag::On;
-opt.preprocess.normalize.mean = {0.0f, 0.0f, 0.0f};
-opt.preprocess.normalize.stddev = {1.0f, 1.0f, 1.0f};
 
 Model model("/path/to/model.tar.gz", opt);
 
@@ -54,9 +51,6 @@ opt.preprocess.resize.pad_value = 114
 opt.preprocess.resize.scaling_type = "BILINEAR"
 opt.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.BGR
 opt.preprocess.color_convert.output_format = pyneat.PreprocessColorFormat.RGB
-opt.preprocess.normalize.enable = pyneat.AutoFlag.On
-opt.preprocess.normalize.mean = [0.0, 0.0, 0.0]
-opt.preprocess.normalize.stddev = [1.0, 1.0, 1.0]
 
 model = pyneat.Model("/path/to/model.tar.gz", opt)
 
@@ -67,6 +61,24 @@ tensors = pyneat.stages.preproc(
     image_format=pyneat.PixelFormat.BGR,
 )
 ```
+
+## 정규화 {#normalization}
+
+Model은 이미지 입력을 기본적으로 정규화합니다. `preprocess.normalize.enable`을 `Auto`로 두면 픽셀을 255로 나눈 다음 `normalize.mean`과 `normalize.stddev`를 사용합니다. 이 값은 설정하지 않으면 0과 1이므로 입력은 `[0, 1]` 범위가 됩니다. 위 예제는 이 기본값을 사용합니다. 직접 설정한 `normalize.mean`과 `normalize.stddev`는 그대로 적용됩니다. `NormalizePreset::ImageNet` 같은 프리셋은 자체 통계값을 제공하지만, `normalize.has_explicit_stats`를 설정하면 직접 설정한 값이 유지됩니다. 텐서 입력은 정규화되지 않습니다. Neat는 모델 패키지에서 정규화 설정을 읽지 않습니다. [고정 소스 연산](#fixed-source-arithmetic)에서는 255로 나누는 대신 `rescale_factor`가 사용됩니다.
+
+원시 `[0, 255]` 픽셀로 학습한 모델이라면 Model을 만들기 전에 정규화를 끄세요:
+
+```cpp
+opt.preprocess.normalize.enable = AutoFlag::Off;
+```
+
+```python
+opt.preprocess.normalize.enable = pyneat.AutoFlag.Off
+```
+
+`preprocess.transforms`를 설정하면 변환이 이 설정을 대체합니다. 대신 `Normalize` 변환의 `enable`을 `Off`로 설정하고, 목록에 없으면 추가하세요.
+
+Model이 어떻게 결정했는지는 `resolved_preprocess_plan().effective.normalize`에서 확인할 수 있습니다. `Model::Options::verbose.planner` 또는 상세 출력을 설정하면 이 기본값을 적용할 때(이미지 입력에서 `Auto`이고 `has_explicit_stats`나 프리셋이 없는 경우) 플래너가 이를 알려 줍니다. 플래너는 정규화를 끄는 설정을 알려 주거나, 직접 지정한 `rescale_factor`가 있으면 그 계수가 픽셀 스케일을 결정한다고 알려 줍니다.
 
 ## 고정 순서 원본 연산 {#fixed-source-arithmetic}
 
@@ -95,7 +107,7 @@ p.floating_conversion = pyneat.PreprocFloatingConversion.NearestEven
 model = pyneat.Model("/path/to/bf16_model.tar.gz", options)
 ```
 
-RGB/Gray에서는 `rescale_factor`를 크기 조정 전 픽셀에 곱한 다음, 활성화된 정규화가 크기 조정 후 `normalize.mean`을 빼고 `normalize.stddev`로 나눕니다. 이 경로에는 암묵적인 `/255`가 없습니다. 원래 픽셀 값을 사용하려면 계수를 `1`로 설정하세요. 원본 FP32 계수를 유지하고 기존 아핀 계수로 변환하지 마세요. 고정 연산은 `NO_SCALING`, `NEAREST`, `BILINEAR_ANTIALIASED`를 지원하며 일반 bilinear 또는 bicubic은 지원하지 않습니다.
+RGB/Gray에서는 `rescale_factor`를 크기 조정 전 픽셀에 곱한 다음, 활성화된 정규화가 크기 조정 후 `normalize.mean`을 빼고 `normalize.stddev`로 나눕니다. 이 경로에는 암묵적인 `/255`가 없습니다. 이 계수는 정규화가 켜져 있든 꺼져 있든 적용되므로 픽셀 스케일을 결정합니다. 계수가 `1`이면 `Auto`에서도 255로 나누지 않고, `1/255`이면 `Off`로도 원시 픽셀로 돌아가지 않습니다. 원래 픽셀 값을 사용하려면 계수를 `1`로 설정하세요. `rescale_factor`를 설정하지 않고 `normalize.enable`을 `Auto`로 두며 `has_explicit_stats`나 프리셋이 없는 경우에만 Model이 `1/255`를 사용합니다. `normalize.mean`과 `normalize.stddev`를 `has_explicit_stats` 없이 설정한 경우에도 마찬가지입니다. 그 밖의 경우 활성화된 정규화에는 직접 지정한 계수가 필요합니다. 원본 FP32 계수를 유지하고 기존 아핀 계수로 변환하지 마세요. 고정 연산은 `NO_SCALING`, `NEAREST`, `BILINEAR_ANTIALIASED`를 지원하며 일반 bilinear 또는 bicubic은 지원하지 않습니다.
 
 BF16의 기본값은 여전히 절삭입니다. 명시적인 `PreprocFloatingConversion.NearestEven`만 최근접 짝수 반올림을 선택합니다. 독립형 `PreprocOptions.output_dtype="FP16"`은 항상 최근접 짝수 반올림을 쓰는 binary16을 선택합니다. 독립형 `PreprocOptions`에서도 동일한 고정 옵션을 사용할 수 있습니다. `NormalizationOptions`에는 `rescale_factor`와 `floating_conversion`이 추가되며, `ResizeInterpolation.BilinearAntialiased`는 `nodes.resize`의 샘플러를 선택합니다.
 
@@ -217,7 +229,7 @@ opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 | --- | --- |
 | `opt.preprocess.color_convert.input_format` | 소스 형식 힌트: `RGB`, `BGR`, `GRAY8`, `NV12`, `NV16`, `I420`, `YUYV` 또는 `Auto`. `YUYV` 프레임에는 카메라의 색 정보를 `PreprocOptions::input_color`에 설정해야 합니다. [USB 카메라 사용하기](/develop-apps/advanced-concepts/usb-camera-input#run-a-model-on-yuyv-frames)를 참조하세요. |
 | `opt.preprocess.color_convert.output_format` | 모델 입력 색 공간으로, 일반적으로 `RGB`, `BGR` 또는 `GRAY8`을 사용합니다. |
-| `opt.preprocess.normalize.enable` | 평균/표준 편차 정규화를 활성화하거나 비활성화합니다. `Auto`는 정규화 프리셋이 선택되었거나 `normalize.has_explicit_stats`가 true이면 정규화를 활성화합니다. 정규화가 `Off`여도 모델이 관리하는 INT8 이미지 스테이지는 팩의 양자화기를 그대로 적용합니다. |
+| `opt.preprocess.normalize.enable` | 평균/표준 편차 정규화를 활성화하거나 비활성화합니다. 이미지 입력에서는 `Auto`가 정규화를 활성화합니다. 픽셀을 255로 나눈 다음 `normalize.mean`과 `normalize.stddev`(사용자나 프리셋이 설정하지 않으면 0과 1)를 적용합니다. 고정 소스 연산은 나누기 대신 `rescale_factor`를 사용합니다. 텐서 입력은 정규화되지 않습니다. 원시 `[0, 255]` 픽셀로 학습한 모델에는 `Off`를 설정하세요. 이때도 모델이 관리하는 INT8 이미지 스테이지는 팩의 양자화기를 그대로 적용합니다. |
 | `opt.preprocess.normalize.mean` | 채널별 평균. 모델 학습 시 사용된 전처리 방식과 일치시켜야 합니다. |
 | `opt.preprocess.normalize.stddev` | 채널별 나눗셈 값입니다. 모델 학습 중에 사용된 것과 동일한 정규화된 채널 통계(예: ImageNet 스타일 값)를 사용합니다. `{0.229,0.224,0.225}`. |
 | 모델이 양자화된 출력을 예상할 때, 양자화된 출력에 대한 플래너/사용자 제어 기능입니다. | `opt.preprocess.quantize.enable` |
@@ -295,7 +307,11 @@ roi_tensors = pyneat.stages.preproc(
 | 런타임 연결: | 그래프 이름: `graph_name`, 노드 이름: `node_name`, 요소 이름: `element_name`, CPU: `cpu`, 상위 이름: `upstream_name`, 그래프 입력 이름: `graph_input_name` |
 | 고급 버퍼 제어 | `single_output_handoff`, `num_buffers`, `num_buffers_model`, `num_buffers_locked`, `model_managed_contract` |
 
-PyNeat에서 `PreprocOptions.next_cpu` 설정은 0.7에서 사용 중단 예정입니다. Core가 출력 메모리를 결정할 수 있도록 이 필드를 설정하지 마세요.
+C++과 PyNeat의 `PreprocOptions.next_cpu`는 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. Core가 `Preproc`에 연결된 노드를 기준으로 출력 메모리를 결정합니다. 효과가 남아 있는 값은 대소문자와 관계없이 `"APU"`와 `"CPU"`뿐이며, 이때 독립 실행형 `Preproc`는 `SystemMemory`를 보고합니다. 그 밖의 값은 설정하지 않은 것과 같으며, `Preproc`는 입력의 메모리를 보고하고 입력에 메모리 정보가 없으면 `SimaAI`를 보고합니다.
+
+하나의 입력으로 들어가는 여러 `Preproc` 브랜치는 같은 메모리를 보고해야 하며, 그렇지 않으면 `input spec mismatch for port '...' (memory)` 오류로 그래프 빌드가 실패합니다. 이 브랜치들의 입력이 서로 다른 메모리에 있으면 대체 방법이 마련될 때까지 모든 브랜치에 `"APU"` 또는 `"CPU"`를 그대로 두세요.
+
+C++에서는 이 필드를 설정하고 처음 `Preproc`를 만들 때 프로세스당 한 번 경고가 출력됩니다. PyNeat에서는 비어 있지 않은 값을 대입할 때마다 `DeprecationWarning`도 발생하며, Python 경고 필터 설정에 따라 표시되거나 숨겨질 수 있습니다.
 
 ## 메타데이터 및 BoxDecode
 
@@ -305,14 +321,16 @@ YOLO 포즈 및 세그멘테이션에서는 `SimaBoxDecode`를 호출할 때마�
 
 중요한 메타데이터 필드에는 다음이 포함됩니다.
 
-- `original_width` / `original_height`
-- `resized_width` / `resized_height`
-- `scaled_width` / `scaled_height`
-- `pad_left`, `pad_right`, `pad_top`, `pad_bottom`
+- `original_width` / `original_height`: 소스 프레임
+- `resized_width` / `resized_height`: 패딩을 포함한 모델 캔버스
+- `scaled_width` / `scaled_height`: 캔버스에 배치된 이미지 내용
+- `pad_left`, `pad_right`, `pad_top`, `pad_bottom`: 그 내용 주위의 Letterbox 여백
 - `resize_mode`, `color_in`, `color_out`
 - `normalize`, `quantize`, `tessellate`
-- `affine_*` 변환 필드
+- `affine_*`: 모델 좌표에서 원본 좌표로의 변환. Crop 및 ROI 입력에서는 크기와 패딩 대신 이 값을 사용하십시오
 - `roi_list_enabled`, `rois`, `roi_affines` 및 ROI 개수/용량 필드
+
+모델 출력처럼 해당 프레임에서 계산된 텐서도 같은 `semantic.preprocess`를 가질 수 있습니다. [YOLO 마스크 겹쳐 표시하기](/reference/boxdecode_decode_types#overlay-yolo-masks)를 참조하십시오.
 
 ## 문제 해결
 

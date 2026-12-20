@@ -29,9 +29,6 @@ opt.preprocess.resize.pad_value = 114;
 opt.preprocess.resize.scaling_type = "BILINEAR";
 opt.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
 opt.preprocess.color_convert.output_format = PreprocessColorFormat::RGB;
-opt.preprocess.normalize.enable = AutoFlag::On;
-opt.preprocess.normalize.mean = {0.0f, 0.0f, 0.0f};
-opt.preprocess.normalize.stddev = {1.0f, 1.0f, 1.0f};
 
 Model model("/path/to/model.tar.gz", opt);
 
@@ -54,9 +51,6 @@ opt.preprocess.resize.pad_value = 114
 opt.preprocess.resize.scaling_type = "BILINEAR"
 opt.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.BGR
 opt.preprocess.color_convert.output_format = pyneat.PreprocessColorFormat.RGB
-opt.preprocess.normalize.enable = pyneat.AutoFlag.On
-opt.preprocess.normalize.mean = [0.0, 0.0, 0.0]
-opt.preprocess.normalize.stddev = [1.0, 1.0, 1.0]
 
 model = pyneat.Model("/path/to/model.tar.gz", opt)
 
@@ -67,6 +61,24 @@ tensors = pyneat.stages.preproc(
     image_format=pyneat.PixelFormat.BGR,
 )
 ```
+
+## 正規化 {#normalization}
+
+Model 預設會將影像輸入正規化：`preprocess.normalize.enable` 保持為 `Auto` 時，像素會先除以 255，再使用 `normalize.mean` 與 `normalize.stddev`；未設定時兩者為 0 與 1，因此輸入位於 `[0, 1]`。上面的範例就是依賴這個預設值。您設定的 `normalize.mean` 與 `normalize.stddev` 都會套用。`NormalizePreset::ImageNet` 等預設會提供自己的統計值，除非您設定 `normalize.has_explicit_stats` 以保留自己的值。張量輸入不會正規化。Neat 不會從模型套件讀取正規化設定。使用[固定來源運算](#fixed-source-arithmetic)時，由 `rescale_factor` 取代除以 255。
+
+若模型是以原始 `[0, 255]` 像素訓練，請在建立 Model 之前關閉正規化：
+
+```cpp
+opt.preprocess.normalize.enable = AutoFlag::Off;
+```
+
+```python
+opt.preprocess.normalize.enable = pyneat.AutoFlag.Off
+```
+
+若設定了 `preprocess.transforms`，轉換會取代這些設定：請改為將 `Normalize` 轉換的 `enable` 設為 `Off`；若清單中沒有，請新增一個。
+
+若要查看 Model 的解析結果，請讀取 `resolved_preprocess_plan().effective.normalize`。設定 `Model::Options::verbose.planner` 或詳細輸出後，規劃器也會在套用此預設行為時（影像輸入為 `Auto`，且沒有 `has_explicit_stats` 或預設）提出說明。它會指出關閉正規化的設定；若您指定了 `rescale_factor`，則說明由該係數決定像素尺度。
 
 ## 固定順序的來源運算 {#fixed-source-arithmetic}
 
@@ -95,7 +107,7 @@ p.floating_conversion = pyneat.PreprocFloatingConversion.NearestEven
 model = pyneat.Model("/path/to/bf16_model.tar.gz", options)
 ```
 
-對 RGB/Gray，`rescale_factor` 會在縮放尺寸前乘上來源像素；啟用的正規化接著在縮放後減去 `normalize.mean`，再除以 `normalize.stddev`。此路徑不會隱含加入 `/255`。若保留原始像素範圍，請將係數設為 `1`。請保留原始 FP32 係數，不要折疊成舊版仿射參數。固定運算支援 `NO_SCALING`、`NEAREST`、`BILINEAR_ANTIALIASED`，不支援一般 bilinear 或 bicubic。
+對 RGB/Gray，`rescale_factor` 會在縮放尺寸前乘上來源像素；啟用的正規化接著在縮放後減去 `normalize.mean`，再除以 `normalize.stddev`。此路徑不會隱含加入 `/255`。無論正規化開啟或關閉，此係數都會套用，因此由它決定像素尺度：係數為 `1` 時，`Auto` 不會除以 255；係數為 `1/255` 時，`Off` 也不會還原原始像素。若保留原始像素範圍，請將係數設為 `1`。只有在未設定 `rescale_factor`，且 `normalize.enable` 保持為 `Auto`、沒有 `has_explicit_stats` 或預設時，Model 才會使用 `1/255`；以 `normalize.mean` 與 `normalize.stddev` 設定統計值但未設定 `has_explicit_stats` 時也是如此。其他情況下，啟用的正規化需要您自行設定係數。請保留原始 FP32 係數，不要折疊成舊版仿射參數。固定運算支援 `NO_SCALING`、`NEAREST`、`BILINEAR_ANTIALIASED`，不支援一般 bilinear 或 bicubic。
 
 BF16 預設仍使用截斷。只有明確指定 `PreprocFloatingConversion.NearestEven` 才會使用最接近偶數捨入。獨立的 `PreprocOptions.output_dtype="FP16"` 會選擇 binary16，且一律使用最接近偶數捨入。獨立 `PreprocOptions` 也提供相同固定選項；`NormalizationOptions` 另接受 `rescale_factor` 與 `floating_conversion`，而 `ResizeInterpolation.BilinearAntialiased` 可選擇 `nodes.resize` 的取樣方式。
 
@@ -216,7 +228,7 @@ opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 | --- | --- |
 | `opt.preprocess.color_convert.input_format` | 來源格式提示：`RGB`、`BGR`、`GRAY8`、`NV12`、`NV16`、`I420`、`YUYV` 或 `Auto`。`YUYV` 影格需要在 `PreprocOptions::input_color` 中設定攝影機的色彩；請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input#run-a-model-on-yuyv-frames)。|
 | `opt.preprocess.color_convert.output_format` | 模型輸入的色彩空間，通常為 `RGB`、`BGR` 或 `GRAY8`。|
-| `opt.preprocess.normalize.enable` | 啟用或停用平均值/標準差正規化。`Auto` 會在選取了正規化預設，或 `normalize.has_explicit_stats` 為 true 時啟用正規化。正規化為 `Off` 時，由模型管理的 INT8 影像階段仍會套用模型包的量化器。 |
+| `opt.preprocess.normalize.enable` | 啟用或停用平均值/標準差正規化。對影像輸入，`Auto` 會啟用正規化：像素先除以 255，再套用 `normalize.mean` 與 `normalize.stddev`（除非您或預設設定，否則為 0 與 1）。固定來源運算以 `rescale_factor` 取代除法。張量輸入不會正規化。若模型以原始 `[0, 255]` 像素訓練，請設為 `Off`；此時由模型管理的 INT8 影像階段仍會套用模型包的量化器。 |
 | `opt.preprocess.normalize.mean` | 每個通道的平均值。與模型的訓練預處理方式相符。|
 | `opt.preprocess.normalize.stddev` | 每個通道的除數。使用與模型訓練期間相同的正規化通道統計資訊，例如 ImageNet 樣式的數值，接近 `{0.229,0.224,0.225}`。|
 | 當模型預期輸出為量化格式時，規劃器/使用者控制量化輸出的設定。| `opt.preprocess.quantize.enable` |
@@ -294,7 +306,11 @@ roi_tensors = pyneat.stages.preproc(
 | 執行階段設定 | `graph_name`、`node_name`、`element_name`、`cpu`、`upstream_name`、`graph_input_name` |
 | 進階緩衝區控制 | `single_output_handoff`、`num_buffers`、`num_buffers_model`、`num_buffers_locked`、`model_managed_contract` |
 
-在 PyNeat 中設定 `PreprocOptions.next_cpu` 已於 0.7 棄用。請保留預設值，讓 Core 規劃輸出記憶體。
+C++ 和 PyNeat 的 `PreprocOptions.next_cpu` 已棄用，並將於 1.0 移除。請勿設定此欄位：Core 會依據連接到 `Preproc` 的節點規劃輸出記憶體。仍有作用的值只有 `"APU"` 和 `"CPU"`（不分大小寫）：此時獨立的 `Preproc` 會回報 `SystemMemory`。其他任何值的行為都與未設定相同：`Preproc` 會回報其輸入的記憶體，輸入未指明記憶體時則回報 `SimaAI`。
+
+饋入同一個輸入的多個 `Preproc` 分支必須回報相同的記憶體，否則圖會以 `input spec mismatch for port '...' (memory)` 建置失敗。若這些分支的輸入位於不同的記憶體，在有替代方案之前，請在每個分支上保留 `"APU"` 或 `"CPU"`。
+
+在 C++ 中，第一個設定了此欄位的 `Preproc` 建立時，每個程序只會輸出一次警告。在 PyNeat 中，每次指派非空值時也會引發 `DeprecationWarning`，是否顯示取決於 Python 的警告篩選器。
 
 ## 元資料與 BoxDecode
 
@@ -304,14 +320,16 @@ roi_tensors = pyneat.stages.preproc(
 
 重要的元資料欄位包括：
 
-- `original_width` / `original_height`
-- `resized_width` / `resized_height`
-- `scaled_width` / `scaled_height`
-- `pad_left`, `pad_right`, `pad_top`, `pad_bottom`
+- `original_width` / `original_height`：來源影格
+- `resized_width` / `resized_height`：含填充區的模型畫布
+- `scaled_width` / `scaled_height`：放置在畫布上的影像內容
+- `pad_left`, `pad_right`, `pad_top`, `pad_bottom`：該內容周圍的 Letterbox 邊界
 - `resize_mode`, `color_in`, `color_out`
 - `normalize`, `quantize`, `tessellate`
-- `affine_*` 轉換欄位
+- `affine_*`：模型至原始影像的轉換；對於 Crop 與 ROI 輸入，請使用它，而非尺寸與填充
 - `roi_list_enabled`、`rois`、`roi_affines`，以及 ROI 數量/容量欄位。
+
+由該影格計算出的張量（例如模型的輸出）也可能帶有相同的 `semantic.preprocess`；請參閱[疊加 YOLO 遮罩](/reference/boxdecode_decode_types#overlay-yolo-masks)。
 
 ## 疑難排解
 

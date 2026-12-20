@@ -4,7 +4,6 @@
 #include "nodes/sima/internal/ResizeInterpolation.h"
 
 #include "builder/InputContractConfigurable.h"
-#include "builder/NextCpuPolicy.h"
 #include "model/internal/ModelInternal.h"
 #include "model/internal/ModelRouteRetarget.h"
 #include "model/internal/ModelManagedPreprocEnvelope.h"
@@ -24,6 +23,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -74,11 +74,11 @@ std::string processcvu_image_type_token(const std::string& fmt) {
 
 std::string preproc_next_cpu_wire_name(std::string target) {
   target = upper_copy(std::move(target));
-  // The backend next_cpu field uses APU and CVU.
+  // Legacy JSON uses APU and CVU.
   if (target == "CPU")
-    return next_cpu_value(NextCpuDomain::CPU).cpu_str;
+    return "APU";
   if (target == "DSP")
-    return next_cpu_value(NextCpuDomain::DSP).cpu_str;
+    return "CVU";
   return target;
 }
 
@@ -183,6 +183,15 @@ void canonicalize_quantized_output_defaults(PreprocOptions* opt) {
 
 void warn_preproc_option(const std::string& msg) {
   std::fprintf(stderr, "[WARN] Preproc: %s\n", msg.c_str());
+}
+
+void warn_deprecated_next_cpu_once() {
+  static std::once_flag warned;
+  std::call_once(warned, []() {
+    std::fprintf(stderr, "[WARN] PreprocOptions::next_cpu is deprecated and planned for removal "
+                         "in 1.0. Leave it unset, except on Preproc branches whose inputs are in "
+                         "different memory and feed one input (see the Preproc reference).\n");
+  });
 }
 
 std::vector<float> ensure_three(const std::vector<float>& v, float def_val) {
@@ -306,44 +315,6 @@ void enforce_preproc_output_dtype_policy(PreprocOptions* opt, json* cfg) {
   if (cfg && cfg->is_object()) {
     (*cfg)["output_dtype"] = effective;
   }
-}
-
-std::string read_next_cpu_string(const json& j) {
-  auto normalize = [](const json& v) -> std::string {
-    if (v.is_number_integer()) {
-      const int cpu = v.get<int>();
-      if (cpu == 0)
-        return "APU";
-      if (cpu == 1)
-        return "CVU";
-      if (cpu == 2)
-        return "MLA";
-      return {};
-    }
-    if (v.is_string()) {
-      const std::string up = upper_copy(v.get<std::string>());
-      if (up == "APU" || up == "A65")
-        return "APU";
-      if (up == "CVU")
-        return "CVU";
-      if (up == "MLA")
-        return "MLA";
-    }
-    return {};
-  };
-
-  if (j.contains("next_cpu")) {
-    const std::string val = normalize(j["next_cpu"]);
-    if (!val.empty())
-      return val;
-  }
-  if (j.contains("simaai__params") && j["simaai__params"].is_object()) {
-    const auto& params = j["simaai__params"];
-    if (params.contains("next_cpu")) {
-      return normalize(params["next_cpu"]);
-    }
-  }
-  return {};
 }
 
 json build_preproc_json(const PreprocOptions& opt);
@@ -520,6 +491,9 @@ void validate_input_color(const PreprocOptions& opt) {
 } // namespace
 
 Preproc::Preproc(PreprocOptions opt) : opt_(std::move(opt)) {
+  if (!opt_.next_cpu.empty()) {
+    warn_deprecated_next_cpu_once();
+  }
   opt_.input_img_type = normalize_caps_format_for_media("video/x-raw", opt_.input_img_type);
   if (opt_.num_buffers_locked) {
     if (opt_.num_buffers != opt_.num_buffers_model) {
