@@ -45,7 +45,8 @@ namespace simaai::neat {
 class Graph;
 namespace internal {
 class InputSpecSpecializationContext;
-}
+struct ModelFragmentPlanSource;
+} // namespace internal
 } // namespace simaai::neat
 
 namespace simaai::neat::runtime {
@@ -62,6 +63,7 @@ struct ModelRouteOptionsProvenance {
   int async_queue_depth = 0;
   bool expose_all_outputs = false;
   OutputOptions output;
+  AdvancedExecutionOptions advanced_execution;
 };
 
 struct Provenance {
@@ -71,6 +73,7 @@ struct Provenance {
   std::string model_stage_role;
   std::string model_options_json;
   ModelRouteOptionsProvenance model_route;
+  std::shared_ptr<const internal::ModelFragmentPlanSource> model_plan_source;
   std::string mpk_plugin_id;
   std::size_t graph_start = 0;
   std::size_t graph_end = 0;

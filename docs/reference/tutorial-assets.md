@@ -16,45 +16,55 @@ first step.
 
 ## Model archive overrides
 
-Use these environment variables when repo-local tests or helper scripts need a
-model archive path without changing every command:
+For model-backed C++ and Python tests that use the shared fixture resolvers,
+set the model-specific variable or the shared fallback:
 
 | Variable | Use |
 | --- | --- |
-| `SIMA_RESNET50_TAR` | Per-model override for ResNet-50 tutorials and tests. |
-| `SIMA_MODEL_TAR` | Shared fallback model archive used by model-backed tests and examples. |
-| `SIMA_YOLO_TAR` | Per-model override for YOLO-style detection tutorials and tests when supported by the script. |
-| `SIMA_NEAT_TUTORIAL_MODEL_RESNET` | ResNet-50 archive for the tutorial tests. The C++ tutorial CTest runs and the Python tutorial tests pass it to the tutorial as `--model`. |
-| `SIMA_NEAT_TUTORIAL_MODEL_YOLO` | YOLOv8s archive for the tutorial tests, used the same way. |
-
-Tutorial commands still accept explicit flags. Prefer `--model <path>` for a
-single run; use environment variables when many commands should share the same
-artifact.
+| `SIMA_RESNET50_TAR` | ResNet-50 archive for tests using the ResNet-50 fixture. |
+| `SIMA_YOLO_TAR` | YOLOv8s archive for tests using the YOLOv8s fixture. |
+| `SIMA_MODEL_TAR` | Fallback archive for tests when the model-specific variable is unset. |
 
 <ShellCommand prompt="sdk|devkit">
 export SIMA_RESNET50_TAR=/path/to/resnet_50.tar.gz
 export SIMA_YOLO_TAR=/path/to/yolo_v8s.tar.gz
+</ShellCommand>
+
+Tutorial tests use separate variables and pass the archive to the tutorial as
+`--model`:
+
+| Variable | Use |
+| --- | --- |
+| `SIMA_NEAT_TUTORIAL_MODEL_RESNET` | ResNet-50 archive for C++ tutorial CTest runs and Python tutorial tests. |
+| `SIMA_NEAT_TUTORIAL_MODEL_YOLO` | YOLOv8s archive for C++ tutorial CTest runs and Python tutorial tests. |
+| `SIMA_NEAT_TUTORIAL_MODEL_MIPI` | Model archive for the camera tutorial pytest when enabled with `SIMA_NEAT_TEST_MIPI_CAMERA=1`. |
+
+<ShellCommand prompt="sdk|devkit">
 export SIMA_NEAT_TUTORIAL_MODEL_RESNET=/path/to/resnet_50.tar.gz
 export SIMA_NEAT_TUTORIAL_MODEL_YOLO=/path/to/yolo_v8s.tar.gz
 </ShellCommand>
 
-When a tutorial test variable is unset, the C++ tutorial CTest runs use
-`/tmp/resnet_50.tar.gz` and `/tmp/yolo_v8s.tar.gz`. See
+With the default tutorial model directory and no tutorial override, the C++
+tutorial CTest registrations for ResNet-50 and YOLOv8s use
+`/tmp/resnet_50.tar.gz` and `/tmp/yolo_v8s.tar.gz`, respectively. See
 [Tutorial Setup](/tutorials/before-you-run) to prepare them.
+
+For a direct tutorial run, pass `--model <path>` explicitly.
 
 ## Common source-tree paths
 
-Repo-local tests and examples commonly look under `tmp/` in the repo root. The
-most common paths are:
+The paths below are relative to the asset root. They are specific to the
+listed consumers, not a general search path for model archives.
 
-| Asset | Common source-tree path |
+| Consumer | Asset path |
 | --- | --- |
-| ResNet-50 model archive | `tmp/resnet_50.tar.gz` |
-| YOLOv8s model archive | `tmp/yolo_v8s.tar.gz` |
-| COCO sample image | `tmp/coco_sample.jpg` |
+| Local-only C++ ResNet-50 fixture helper | `tmp/resnet_50_mpk.tar.gz` |
+| Local-only C++ YOLOv8s fixture helper | `tmp/yolo_v8s_mpk.tar.gz` |
+| YOLOv8s render integration test (default when no model argument is given) | `tmp/yolo_v8s.tar.gz` |
+| COCO sample image helper | `tmp/coco_sample.jpg` |
 
-Installed tutorials can run from the extras folder instead. In that flow, pass
-model and image paths explicitly if they are not already under `/tmp`.
+Installed tutorials can run from the extras folder. Pass model and image paths
+explicitly when running them directly.
 
 ## Model extraction controls
 

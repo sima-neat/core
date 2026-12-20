@@ -137,6 +137,13 @@ GraphOutputs pull_until_done_or_error(simaai::neat::Run& run) {
     if (auto sample = run.pull("done", 10)) {
       outputs.done = *sample;
       outputs.saw_done = true;
+      // Every token of a request is queued before its done; read the ones still queued.
+      while (auto token = run.pull("tokens", 0)) {
+        outputs.tokens += sample_text(*token);
+        outputs.token_samples += 1;
+      }
+      require(outputs.tokens == bundle_field_text(outputs.done, "text"),
+              "GenAI graph VLM tokens should match done text");
       break;
     }
     if (auto sample = run.pull("error", 10)) {

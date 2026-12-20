@@ -635,7 +635,8 @@ bool antialiased_preprocess_resize_requested(const PreprocessOptions& p) {
 }
 
 PreprocessPlannerResult plan_preprocess(const Model::Options& options,
-                                        const PreprocessCapabilities& capabilities) {
+                                        const PreprocessCapabilities& capabilities,
+                                        bool image_ingress) {
   PreprocessPlannerResult out;
   out.resolved_plan.requested = options.preprocess;
   PreprocessOptions effective = options.preprocess;
@@ -766,7 +767,7 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
         "preprocess.resize.placement TopLeft requires ResizeMode.Letterbox");
 
   // MPK input_range contains observed calibration extrema, not a preprocessing
-  // recipe. Only explicit settings or a preset can enable normalization.
+  // recipe.
 
   validate_layout_convert_spec(effective.layout_convert);
 
@@ -792,9 +793,6 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
                                              effective.preset == NormalizePreset::COCO_YOLO;
   bool normalize_enabled =
       resolve_step_enabled(effective.normalize.enable, normalize_requested_or_preset);
-  out.normalize_auto_without_config = effective.enable != AutoFlag::Off &&
-                                      effective.normalize.enable == AutoFlag::Auto &&
-                                      !normalize_requested_or_preset;
 
   InputKind kind = effective.kind;
   if (kind == InputKind::Auto) {
@@ -823,6 +821,18 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
 
   bool quant_enabled = resolve_step_enabled(effective.quantize.enable, tensor_auto_quant);
   bool tess_enabled = resolve_step_enabled(effective.tessellate.enable, tensor_auto_tess);
+
+  // Image input takes the route's Preproc stage; its capabilities list what the route fuses.
+  const bool image_route = image_ingress && kind == InputKind::Image;
+  // Image ingress defaults to pixels/255 (mean 0, stddev 1); raw-pixel models set Off.
+  // Fixed arithmetic has no implied /255, so this default supplies a missing factor.
+  if (image_route && effective.enable != AutoFlag::Off &&
+      effective.normalize.enable == AutoFlag::Auto && !normalize_requested_or_preset) {
+    normalize_enabled = true;
+    out.normalize_auto_without_config = true;
+    if (fixed_arithmetic && !effective.rescale_factor)
+      effective.rescale_factor = 1.0f / 255.0f;
+  }
 
   bool enabled = true;
   if (effective.enable == AutoFlag::Off) {
@@ -878,7 +888,9 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
 
   PreprocessGraphFamily family = PreprocessGraphFamily::Disabled;
   if (enabled) {
-    if (quant_enabled && tess_enabled) {
+    if (image_route) {
+      family = PreprocessGraphFamily::Preproc;
+    } else if (quant_enabled && tess_enabled) {
       family = PreprocessGraphFamily::QuantTess;
     } else if (quant_enabled) {
       family = PreprocessGraphFamily::Quant;

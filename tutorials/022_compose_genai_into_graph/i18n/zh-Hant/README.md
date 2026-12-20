@@ -35,7 +35,7 @@
 
 ### 提取 token 和完成中繼資料 {#step-pull-results}
 
-從 `tokens` 提取，直到收到 `done` 樣本為止。`done` 樣本是一個封包，其中包含已產生 token 數量和完成原因等欄位。
+從 `tokens` 提取，直到收到 `done` 樣本為止，然後提取仍留在 `tokens` 中的最後幾個 token。`done` 樣本是一個封包，其中包含已產生 token 數量和完成原因等欄位。
 
 ## Run
 
