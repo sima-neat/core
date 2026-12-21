@@ -2141,14 +2141,18 @@ public_post_route_egress(const internal::SessionRoutePlan& route_plan,
     out.push_back(std::move(contract));
   }
   if (route_plan.post_cast_bf16_to_fp32) {
-    std::vector<internal::EgressTensorContract> fp32;
-    for (const auto& contract : out)
-      if (contract.dtype == std::string("FP32"))
-        fp32.push_back(contract);
-    if (!fp32.empty())
-      return fp32;
-    for (auto& contract : out)
-      contract.dtype = "FP32";
+    const bool post_has_fp32 =
+        std::any_of(out.begin(), out.end(), [](const internal::EgressTensorContract& contract) {
+          return !contract.bypasses_post && contract.dtype == std::string("FP32");
+        });
+    std::vector<internal::EgressTensorContract> published;
+    for (auto& contract : out) {
+      if (!contract.bypasses_post && !post_has_fp32)
+        contract.dtype = "FP32";
+      if (contract.bypasses_post || contract.dtype == std::string("FP32"))
+        published.push_back(std::move(contract));
+    }
+    return published;
   }
   return out;
 }

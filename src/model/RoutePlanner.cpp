@@ -2491,12 +2491,23 @@ void project_inference_outputs_into_egress(const ModelPack& pack, RouteMateriali
     }
     declared.push_back({edge->src_plugin_index, &*tensor});
   }
-  // Nothing to add when no declared output comes from such an A65, or when the egress is already
-  // the full declaration (a route that publishes the terminal PassThrough contracts).
-  if (out->egress_contracts.size() >= declared.size() ||
-      std::none_of(declared.begin(), declared.end(), [&](const DeclaredOutput& output) {
+  // Nothing to add when no declared output comes from such an A65.
+  if (std::none_of(declared.begin(), declared.end(), [&](const DeclaredOutput& output) {
         return is_inference_a65(output.plugin_index);
       })) {
+    return;
+  }
+  // A route that publishes the terminal PassThrough contracts already has the full declaration,
+  // one contract per declared output; only mark the ones an A65 produces.
+  if (out->egress_contracts.size() >= declared.size()) {
+    const std::string terminal_stage =
+        !plugins[terminal].name.empty() ? plugins[terminal].name : plugins[terminal].plugin_id;
+    for (std::size_t index = 0; index < declared.size(); ++index) {
+      auto& egress = out->egress_contracts[index];
+      if (egress.source_stage == terminal_stage && is_inference_a65(declared[index].plugin_index)) {
+        egress.bypasses_post = true;
+      }
+    }
     return;
   }
 
@@ -2509,6 +2520,7 @@ void project_inference_outputs_into_egress(const ModelPack& pack, RouteMateriali
       EgressTensorContract egress;
       if (populate_tensor_contract_from_stage_tensor(
               *output.tensor, "application/vnd.simaai.tensor", stage, &egress)) {
+        egress.bypasses_post = true;
         projected.push_back(std::move(egress));
       }
       continue;

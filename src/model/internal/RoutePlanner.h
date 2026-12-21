@@ -144,6 +144,8 @@ struct EgressTensorContract {
   std::vector<std::int64_t> logical_shape;
   std::string source_tensor_name;
   std::string source_stage;
+  // A model output an inference A65 produces beside a post stage; it keeps its own dtype.
+  bool bypasses_post = false;
 };
 
 struct RouteTensorBinding {

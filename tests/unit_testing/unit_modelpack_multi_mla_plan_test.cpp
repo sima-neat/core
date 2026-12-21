@@ -45,7 +45,8 @@ void write_monolithic_topology_elf(const std::filesystem::path& path) {
 
 void write_host_module(const std::filesystem::path& path, const std::uint64_t rows,
                        const std::vector<std::string>& input_names,
-                       const std::string& input_dtype = "float32") {
+                       const std::string& input_dtype = "float32",
+                       const std::string& output_dtype = "float32") {
   require(!input_names.empty(), "synthetic A65 module needs one or more inputs");
   nlohmann::json nodes = nlohmann::json::array();
   nlohmann::json arguments = nlohmann::json::array();
@@ -73,7 +74,7 @@ void write_host_module(const std::filesystem::path& path, const std::uint64_t ro
                      {"num_outputs", "1"}}},
                    {"inputs", call_inputs}});
   shapes.push_back(nlohmann::json::array({rows, 1225U}));
-  dtypes.push_back("float32");
+  dtypes.push_back(output_dtype);
   storage.push_back(call_index);
   row_ptr.push_back(call_index + 1U);
   const nlohmann::ordered_json graph_json{
@@ -285,8 +286,10 @@ enum class BranchedTail {
 
 // `mla_count` MLA stages chained directly, then the lane split and the branches of `tail`.
 // `slice_views` splits the lanes with two slice views, as compiled models do, instead of an unpack.
+// `a65_dtype` is the dtype of the A65 output, such as int32 for a token.
 void write_branched_tail_manifest(const std::filesystem::path& path, const std::size_t mla_count,
-                                  const BranchedTail tail, const bool slice_views = false) {
+                                  const BranchedTail tail, const bool slice_views = false,
+                                  const std::string& a65_dtype = "float32") {
   using json = nlohmann::ordered_json;
   const auto node = [](const std::string& name, const std::uint64_t bytes, const std::string& dtype,
                        const json& shape) {
@@ -362,7 +365,7 @@ void write_branched_tail_manifest(const std::filesystem::path& path, const std::
                        {"output_nodes", json::array({lane_a, lane_b})},
                        {"resources", {{"executable", "kernel_name_tbd"}}}});
   }
-  const json a65_out = node("output", 4900U, "float32", lane_shape);
+  const json a65_out = node("output", 4900U, a65_dtype, lane_shape);
   const auto a65 = [&](const json& input) {
     return json{{"name", "APU_a65"},
                 {"sequence", sequence++},
@@ -405,7 +408,7 @@ void write_branched_tail_manifest(const std::filesystem::path& path, const std::
          {"params", json::object()}}},
        {"input_nodes", json::array({public_out, a65_out})},
        {"output_nodes", json::array({node("pass_public", 4900U, "float32", lane_shape),
-                                     node("pass_a65", 4900U, "float32", lane_shape)})},
+                                     node("pass_a65", 4900U, a65_dtype, lane_shape)})},
        {"resources", nullptr}});
   const json manifest{{"name", "modelpack-branched-tail"},
                       {"model_sdk_version", "2.1.0"},
@@ -2244,18 +2247,19 @@ RUN_TEST(
       // post-processing even when it ranks before the A65 of the other lane, and only the lane
       // that feeds the A65 is inference.
       const auto make_branched_package = [&](const std::size_t mla_count, const BranchedTail tail,
-                                             const bool slice_views = false) {
+                                             const bool slice_views = false,
+                                             const std::string& a65_dtype = "float32") {
         const fs::path package =
-            root.parent_path() /
-            ("neat-modelpack-branched-tail-" + std::to_string(mla_count) + "-" +
-             std::to_string(static_cast<int>(tail)) + (slice_views ? "-slice" : "") + "-unit");
+            root.parent_path() / ("neat-modelpack-branched-tail-" + std::to_string(mla_count) +
+                                  "-" + std::to_string(static_cast<int>(tail)) +
+                                  (slice_views ? "-slice-" : "-") + a65_dtype + "-unit");
         fs::remove_all(package, ec);
         fs::create_directories(package / "etc", ec);
         fs::create_directories(package / "lib", ec);
         fs::create_directories(package / "share", ec);
         require(!ec, "failed to create synthetic branched-tail package layout");
         write_branched_tail_manifest(package / "etc" / "model_mpk.json", mla_count, tail,
-                                     slice_views);
+                                     slice_views, a65_dtype);
         for (std::size_t index = 0U; index < mla_count; ++index) {
           const bool last = index + 1U == mla_count;
           write_topology_elf(package / "share" / mla_elf_name(index),
@@ -2263,7 +2267,8 @@ RUN_TEST(
                              "data.ofm.persistent.afe_mla_output_0.b0", last ? 4900U : 16U);
         }
         write_host_module(package / "lib" / "host.so", 1U, {"host_input"},
-                          tail == BranchedTail::PublicCastBesideA65 ? "bfloat16" : "float32");
+                          tail == BranchedTail::PublicCastBesideA65 ? "bfloat16" : "float32",
+                          a65_dtype);
         return package;
       };
       const auto lists_post_op = [](const auto& capability, const std::string& plugin_name) {
@@ -2283,6 +2288,7 @@ RUN_TEST(
         std::string stage;
         std::string tensor;
         std::vector<std::int64_t> shape;
+        simaai::neat::TensorDType dtype = simaai::neat::TensorDType::Float32;
       };
       const auto require_published = [&](const std::string& label, const fs::path& package,
                                          const auto& route,
@@ -2303,19 +2309,23 @@ RUN_TEST(
         const auto specs = public_model.output_specs();
         bool same_specs = specs.size() == expected.size();
         for (std::size_t index = 0U; same_specs && index < expected.size(); ++index)
-          same_specs = specs[index].shape == expected[index].shape;
+          same_specs =
+              specs[index].shape == expected[index].shape &&
+              specs[index].dtypes == std::vector<simaai::neat::TensorDType>{expected[index].dtype};
         require(same_specs,
                 label + "Model::output_specs() must list every declared output in order, got " +
                     std::to_string(specs.size()) + " outputs");
       };
       // A slice split publishes the terminal PassThrough contracts; an unpack split publishes
       // the producing stages. Both list the public cast and the A65 output, in declared order.
-      const auto branched_outputs = [](const bool slice_views) {
+      const auto branched_outputs = [](const bool slice_views,
+                                       const simaai::neat::TensorDType a65_dtype =
+                                           simaai::neat::TensorDType::Float32) {
         return slice_views
                    ? std::vector<PublishedOutput>{{"PassThrough", "pass_public", {1, 1225}},
-                                                  {"PassThrough", "pass_a65", {1, 1225}}}
+                                                  {"PassThrough", "pass_a65", {1, 1225}, a65_dtype}}
                    : std::vector<PublishedOutput>{{"cast_public", "cast_public_out", {1, 1225}},
-                                                  {"APU_a65", "output", {1, 1225}}};
+                                                  {"APU_a65", "output", {1, 1225}, a65_dtype}};
       };
       for (const bool slice_views : {false, true})
         for (const std::size_t mla_count : {std::size_t{1U}, std::size_t{2U}}) {
@@ -2434,6 +2444,22 @@ RUN_TEST(
                     label + "the route must keep the public cast as its post stage");
             require_published(label, package, lane_route, branched_outputs(slice_views));
           }
+        }
+
+      // The public cast publishes FP32, but the A65 output beside it keeps its own dtype, such as
+      // the int32 token of a decoder.
+      for (const bool slice_views : {false, true})
+        for (const BranchedTail tail :
+             {BranchedTail::PublicCastAfterA65, BranchedTail::PublicCastBeforeA65}) {
+          const std::string label =
+              std::string("int32 A65 output, ") + (slice_views ? "slice" : "unpack") +
+              " split, public cast " +
+              (tail == BranchedTail::PublicCastAfterA65 ? "after" : "before") + " the A65: ";
+          const fs::path package = make_branched_package(1U, tail, slice_views, "int32");
+          ModelPack int32_model(package.string());
+          int32_model.prepare_for_execution();
+          require_published(label, package, plan_route(int32_model),
+                            branched_outputs(slice_views, simaai::neat::TensorDType::Int32));
         }
 
       // A cast in front of the first MLA is balanced by a cast between the last MLA and the A65
