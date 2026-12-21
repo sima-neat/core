@@ -188,6 +188,8 @@ def make_accuracy_fixtures(output_dir: Path, force: bool) -> None:
     force = force or not stamp.exists() or stamp.read_text() != recipe
     width, height, frames = 160, 96, 12
     for codec in ("h264", "h265"):
+        # The H.265 decode minimum is 128x128; the JPEG fixtures below stay 160x96.
+        ipb_height = 128 if codec == "h265" else height
         path = output_dir / f"{codec}_ipb.mp4"
         reference = path.with_suffix(".nv12")
         if needs_generation(path, force) or needs_generation(reference, force):
@@ -197,7 +199,7 @@ def make_accuracy_fixtures(output_dir: Path, force: bool) -> None:
                            "bframes=2:b-adapt=0:scenecut=0:info=0:pools=1:frame-threads=1",
                            "-tag:v", "hvc1"]
             run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i",
-                 f"testsrc2=size={width}x{height}:rate=10", "-frames:v", str(frames),
+                 f"testsrc2=size={width}x{ipb_height}:rate=10", "-frames:v", str(frames),
                  "-c:v", "libx264" if codec == "h264" else "libx265",
                  "-preset", "medium", "-g", "12", "-pix_fmt", "yuv420p",
                  *options, "-avoid_negative_ts", "make_zero", str(path)])
@@ -209,7 +211,7 @@ def make_accuracy_fixtures(output_dir: Path, force: bool) -> None:
         types = [frame["pict_type"] for frame in probe["frames"]]
         if len(types) != frames or not {"I", "P", "B"}.issubset(types):
             raise RuntimeError(f"{path}: expected {frames} actual I/P/B pictures, got {types}")
-        if reference.stat().st_size != frames * width * height * 3 // 2:
+        if reference.stat().st_size != frames * width * ipb_height * 3 // 2:
             raise RuntimeError(f"{reference}: incomplete software reference")
 
     for frame in range(4):
