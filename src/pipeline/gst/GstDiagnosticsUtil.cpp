@@ -813,6 +813,7 @@ void throw_if_bus_error(GstElement* pipeline, const std::shared_ptr<DiagCtx>& di
 struct BusErrorObserver::Seen {
   std::mutex mu;
   std::vector<GstMessage*> errors; // owned references
+  bool closed = false;
 
   ~Seen() {
     for (GstMessage* msg : errors)
@@ -834,6 +835,9 @@ std::shared_ptr<BusErrorObserver> BusErrorObserver::attach(GstElement* pipeline)
   const auto on_error = +[](GstBus*, GstMessage* msg, gpointer data) {
     Seen& seen = **static_cast<std::shared_ptr<Seen>*>(data);
     std::lock_guard<std::mutex> lock(seen.mu);
+    // drain_bus() posts a popped ERROR back, which emits the signal for it a second time.
+    if (seen.closed || std::find(seen.errors.begin(), seen.errors.end(), msg) != seen.errors.end())
+      return;
     seen.errors.push_back(gst_message_ref(msg));
   };
   const auto drop_seen =
@@ -845,11 +849,25 @@ std::shared_ptr<BusErrorObserver> BusErrorObserver::attach(GstElement* pipeline)
 }
 
 BusErrorObserver::~BusErrorObserver() {
-  if (!bus_)
+  close();
+}
+
+void BusErrorObserver::close() {
+  std::vector<GstMessage*> dropped;
+  GstBus* bus = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(seen_->mu);
+    seen_->closed = true;
+    dropped.swap(seen_->errors);
+    bus = std::exchange(bus_, nullptr);
+  }
+  for (GstMessage* msg : dropped)
+    gst_message_unref(msg);
+  if (!bus)
     return;
-  g_signal_handler_disconnect(bus_, handler_);
-  gst_bus_disable_sync_message_emission(bus_);
-  gst_object_unref(bus_);
+  g_signal_handler_disconnect(bus, handler_);
+  gst_bus_disable_sync_message_emission(bus);
+  gst_object_unref(bus);
 }
 
 void BusErrorObserver::throw_if_error(const std::shared_ptr<DiagCtx>& diag, const char* where) {

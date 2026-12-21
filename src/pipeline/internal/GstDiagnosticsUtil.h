@@ -65,10 +65,8 @@ void drain_bus(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag,
 void throw_if_bus_error(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag,
                         const char* where);
 
-// Sees the ERROR messages posted on a pipeline's bus and leaves them, and every other message,
-// on the bus. Use it where the application may read the same bus (source -> sink pipelines hand
-// out their pipeline handle): popping there would take the application's ERROR and, with a
-// filtered pop, discard its EOS.
+// Sees the ERROR messages posted on a pipeline's bus and leaves every message on the bus, for
+// pipelines whose bus the application may read too (a pop would take its ERROR or discard EOS).
 class BusErrorObserver {
 public:
   // Attach before PLAYING; a message posted earlier is not seen. Null when there is no bus.
@@ -80,6 +78,8 @@ public:
   // Throws the errors seen since the last call as throw_if_bus_error() would. Takes no pipeline
   // or teardown lock, so it is safe while the stream is stopping.
   void throw_if_error(const std::shared_ptr<DiagCtx>& diag, const char* where);
+  // Stops recording and drops what was not reported. Call it when the last reader ends.
+  void close();
 
 private:
   struct Seen;

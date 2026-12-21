@@ -1592,6 +1592,7 @@ void start_sink_segment_bus_watch(const std::shared_ptr<RunCore>& core, std::siz
       const auto diag = run_core->pipeline.stream.diag_ctx();
       poll_for_element_error([&] { errors->throw_if_error(diag, "GraphRun: sink segment"); },
                              last_check, on_error);
+      errors->close();
       return;
     }
     watch_pipeline_bus(
@@ -1601,8 +1602,7 @@ void start_sink_segment_bus_watch(const std::shared_ptr<RunCore>& core, std::siz
 }
 
 // A pipeline with neither appsrc nor appsink has no worker reading its bus after build(). The
-// watch only reads what the observer saw, so it never waits on the stream or its teardown lock
-// and ends within one poll of stop_requested, however long teardown takes.
+// watch takes no stream or teardown lock, so it ends within one poll of stop_requested.
 void start_sink_pipeline_bus_watch(const std::shared_ptr<RunCore>& core) {
   const auto errors = core->pipeline.bus_errors;
   if (!errors) {
@@ -1617,6 +1617,7 @@ void start_sink_pipeline_bus_watch(const std::shared_ptr<RunCore>& core) {
                              core->set_terminal_error(e);
                              core->stop_requested.store(true);
                            });
+    errors->close();
     core->pipeline.bus_watch_done.store(true);
   });
 }

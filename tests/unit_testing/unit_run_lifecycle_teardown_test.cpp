@@ -426,8 +426,8 @@ void detached_stream_stop_retains_runtime_until_cleanup() {
 }
 
 // A source -> sink Run (no Input, no Output) has a bus watch thread. With stream teardown stuck
-// behind a blocked sink pad, stop() must return after its timed waits instead of joining a watch
-// that waits for the teardown lock, and the stream must still be closed once the pad is freed.
+// behind a blocked sink pad, stop() must return after its timed waits with the watch ended, and
+// the stream must still be closed once the pad is freed.
 void source_sink_stop_stays_bounded_while_teardown_blocks() {
   using namespace simaai::neat;
 
@@ -477,7 +477,7 @@ void source_sink_stop_stays_bounded_while_teardown_blocks() {
   const int stop_ms = sima_test::elapsed_ms(stop_started_at, std::chrono::steady_clock::now());
   const bool teardown_was_blocked = core->stream_close_state.load(std::memory_order_acquire) ==
                                     runtime::InputStreamCloseState::StreamStopThreadOwns;
-  const bool watch_joined = !core->pipeline.bus_watch_thread.joinable();
+  const bool watch_ended = core->pipeline.bus_watch_done.load(std::memory_order_acquire);
 
   {
     std::lock_guard<std::mutex> lock(probe.mu);
@@ -499,7 +499,7 @@ void source_sink_stop_stays_bounded_while_teardown_blocks() {
               std::to_string(stop_ms) + " ms)");
   require(teardown_was_blocked,
           "source->sink teardown: stream stop was not detached, so the blocked case did not run");
-  require(watch_joined, "source->sink teardown: stop() left the bus watch thread unjoined");
+  require(watch_ended, "source->sink teardown: the bus watch outlived stop()");
   require(closed, "source->sink teardown: the stream was not closed after the pad was released");
   // The detached stream-stop task owns the one close; Run::close() must not close again.
   run.close();
