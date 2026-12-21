@@ -44,6 +44,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string_view>
+#include <tuple>
 
 namespace test = simaai::scheduler::testing;
 namespace c = simaai::scheduler::client;
@@ -3269,6 +3270,20 @@ void class_prefix_decodes_first_classes() {
   require(near(yolov6_class_prefix(1, {{2, 2, .3f, 0.f, .9f}, {5, 5, .8f, 0.f, 0.f}}),
                {{0, .8f}, {0, .3f}}),
           "YOLOv6 num_classes=1 on a 3-class head lost its first-class decode");
+  // Kernels pads each C-block to 16 channels: a narrowed C-block class head keeps its bytes
+  // only where its last block pads to the same depth, and is refused otherwise.
+  for (const auto& [tile, classes, kept] :
+       {std::tuple{16, 8, true}, std::tuple{32, 17, true}, std::tuple{32, 31, true},
+        std::tuple{32, 16, false}, std::tuple{32, 8, false}}) {
+    auto packed = role_source(BoxDecodeType::YoloV6, BoxDecodeTypeOption::InterleavedByHead,
+                              classes, {{8, 4}, {8, 32}}, 0);
+    packed.payload.slice_shapes[1].sizes[2] = tile;
+    if (kept)
+      require(role_depths(check(packed)) == std::vector<int>{4, classes},
+              "a C-block class head lost its first-class decode");
+    else
+      expect_depth_error(packed, {64, 64, 64, 64, ResizeMode::Letterbox}, 1, classes, 32);
+  }
   // Pose decodes the first class of a deeper class head and the first 17 keypoints of a
   // deeper keypoint head. A shallower keypoint head stays refused.
   for (auto type : {BoxDecodeType::YoloV8Pose, BoxDecodeType::YoloV26Pose}) {

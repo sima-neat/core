@@ -1054,11 +1054,21 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
         invalid("combined mask basis requires 32 logical channels");
       channels.back() = 32;
     }
+    // Kernels pads each C-block to 16 channels, so a narrowed C-block view keeps its bytes only
+    // where its last block pads to the same depth as the head's block.
+    const auto narrowable = [&](std::size_t i, std::int64_t depth) {
+      if (p.tensor_storage_kind[i] != 0)
+        return true;
+      const auto tile = std::max<std::int64_t>(slice_hwc(p, i, runtime.logical_inputs[i])[2], 1);
+      const auto last = (channels[i] - 1) / tile * tile;
+      const auto padded = [&](std::int64_t c) { return (std::min(tile, c - last) + 15) / 16; };
+      return padded(channels[i]) == padded(depth);
+    };
     for (std::size_t i = 0; i < count; ++i) {
       // Every role has exactly the depth its decode type, option and class count
       // imply. Dense channel padding and packed tiles are storage, never role depth.
       if (const auto depth = logical_depth(i);
-          depth != channels[i] && !(prefix[i] && depth > channels[i]))
+          depth != channels[i] && !(prefix[i] && depth > channels[i] && narrowable(i, depth)))
         invalid(std::string(box_decode_type_token(p.decode_type)) + " input " + std::to_string(i) +
                 " requires " + std::to_string(channels[i]) +
                 " channels for num_classes=" + std::to_string(p.num_classes) + ". Input " +

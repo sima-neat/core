@@ -834,8 +834,8 @@ both channel counts. `Detr`, `DetrFocal`, `YoloXSegPose`, `YoloV8Obb` and
 
 A class head may have more than `N` channels on `YoloV6`, `YoloX`, `Centernet`,
 `YoloV8`, `YoloV9`, `YoloV10` and their segmentation types. The decoder then reads
-only the first `N` classes. Each location reports its best class among those `N`,
-even where a later class scores higher. To drop classes without this, leave
+only the first `N` classes. On the YOLO types, each location reports its best class
+among those `N`, even where a later class scores higher. To drop classes without this, leave
 `num_classes` at `0` and filter the decoded boxes by `class_id`. `YoloV8`, `YoloV9`
 and `YoloV10` detection models from Model Browser need the trained count. Pose types
 decode the first class, and the first 17 keypoints of a deeper keypoint head.
@@ -862,10 +862,9 @@ decode the first class, and the first 17 keypoints of a deeper keypoint head.
 
 Decoded `Yolo` reads its layout from the channel counts:
 
-- Set `num_classes` to the trained class count. Left at `0`, the count is guessed
-  from how the heads are stored. Heads stored in tiles of the class count resolve it.
-  On other heads, a one-anchor score head with objectness decodes objectness as one
-  more class, and three-anchor heads fail to build.
+- Set `num_classes` to the trained class count. Left at `0`, the count is guessed:
+  a one-anchor score head with objectness can then decode objectness as one more
+  class, and three-anchor heads can fail.
 - List the box head first. A first head of `4` or `12` channels (`2` or `6` with a
   `Split3*` option) is read as boxes, unless only the scores-first order fits `N`.
   Any other first head is read as scores. Padding does not change the order.
