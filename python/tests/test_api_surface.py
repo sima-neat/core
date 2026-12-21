@@ -2699,12 +2699,16 @@ def test_sima_encode_and_sender_options(codec):
   assert 'enc-frame-rate=30 ' in ntsc_text
   for denominator in (0, -1):
     ntsc.fps_den = denominator
-    with pytest.raises(ValueError, match='fps_den'):
+    with pytest.raises(pyneat.NeatError) as failure:
       pyneat.nodes.sima_encode(ntsc)
+    _assert_option_error(failure.value, "misconfig.option_out_of_range",
+                         "SimaEncode: fps_den must be positive")
   if codec != pyneat.SimaEncodeType.MJPEG:
     ntsc.fps, ntsc.fps_den = 1, 100
-    with pytest.raises(ValueError, match='1000/65535'):
+    with pytest.raises(pyneat.NeatError) as failure:
       pyneat.VideoSenderOptions.from_raw(ntsc)
+    _assert_option_error(failure.value, "misconfig.option_out_of_range",
+                         "between 1000/65535 and 1000 fps for H.264/H.265")
   assert not sender.is_encoded_input()
   assert pyneat.SimaEncodeType.AVC == pyneat.SimaEncodeType.H264
   assert pyneat.SimaEncodeType.HEVC == pyneat.SimaEncodeType.H265
