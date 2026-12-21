@@ -425,6 +425,90 @@ void detached_stream_stop_retains_runtime_until_cleanup() {
   require(weak_core.expired(), "retained RunCore was not released after teardown completed");
 }
 
+// A source -> sink Run (no Input, no Output) has a bus watch thread. With stream teardown stuck
+// behind a blocked sink pad, stop() must return after its timed waits instead of joining a watch
+// that waits for the teardown lock, and the stream must still be closed once the pad is freed.
+void source_sink_stop_stays_bounded_while_teardown_blocks() {
+  using namespace simaai::neat;
+
+  EnvVarGuard stream_stop_timeout("SIMA_PIPELINE_STREAM_STOP_TIMEOUT_MS", "50");
+  EnvVarGuard input_stop_timeout("SIMA_PIPELINE_INPUT_THREAD_STOP_TIMEOUT_MS", "50");
+  EnvVarGuard stop_flush("SIMA_INPUTSTREAM_STOP_FLUSH", "0");
+  EnvVarGuard synchronous_teardown("SIMA_GST_TEARDOWN_DEFER_NO_FLUSH", "0");
+
+  Graph g("source_sink_blocked_teardown");
+  g.add(nodes::Custom("videotestsrc is-live=true pattern=black ! "
+                      "video/x-raw,format=RGB,width=64,height=48,framerate=30/1",
+                      InputRole::Source));
+  g.add(nodes::Custom("fakesink sync=false async=false"));
+  Run run = g.build();
+  auto core = std::const_pointer_cast<runtime::RunCore>(run_internal::core(run));
+  require(core->pipeline.bus_watch_thread.joinable(),
+          "source->sink teardown: the run has no bus watch thread");
+  GstElement* sink = nullptr;
+  GstIterator* sinks = gst_bin_iterate_sinks(GST_BIN(core->pipeline.stream.pipeline_handle()));
+  GValue item = G_VALUE_INIT;
+  if (gst_iterator_next(sinks, &item) == GST_ITERATOR_OK) {
+    sink = GST_ELEMENT(g_value_dup_object(&item));
+  }
+  g_value_unset(&item);
+  gst_iterator_free(sinks);
+  require(sink != nullptr, "source->sink teardown: missing fakesink");
+  GstPad* sink_pad = gst_element_get_static_pad(sink, "sink");
+  require(sink_pad != nullptr, "source->sink teardown: missing fakesink sink pad");
+
+  BlockingProbe probe;
+  gst_pad_add_probe(sink_pad, GST_PAD_PROBE_TYPE_BUFFER, block_pipeline_output, &probe, nullptr);
+  {
+    std::unique_lock<std::mutex> lock(probe.mu);
+    require(probe.cv.wait_for(lock, std::chrono::seconds(5), [&] { return probe.entered; }),
+            "source->sink teardown: blocking probe was not reached");
+  }
+
+  // stop() runs on its own thread so that a hang fails the test instead of stalling it.
+  std::atomic<bool> stop_returned{false};
+  const auto stop_started_at = std::chrono::steady_clock::now();
+  std::thread stopper([&] {
+    run.stop();
+    stop_returned.store(true, std::memory_order_release);
+  });
+  const bool bounded = wait_until([&] { return stop_returned.load(std::memory_order_acquire); },
+                                  std::chrono::seconds(2));
+  const int stop_ms = sima_test::elapsed_ms(stop_started_at, std::chrono::steady_clock::now());
+  const bool teardown_was_blocked = core->stream_close_state.load(std::memory_order_acquire) ==
+                                    runtime::InputStreamCloseState::StreamStopThreadOwns;
+  const bool watch_joined = !core->pipeline.bus_watch_thread.joinable();
+
+  {
+    std::lock_guard<std::mutex> lock(probe.mu);
+    probe.released = true;
+  }
+  probe.cv.notify_all();
+  stopper.join();
+  const bool closed = wait_until(
+      [&] {
+        return core->stream_close_state.load(std::memory_order_acquire) ==
+               runtime::InputStreamCloseState::Closed;
+      },
+      std::chrono::seconds(5));
+  gst_object_unref(sink_pad);
+  gst_object_unref(sink);
+
+  require(bounded,
+          "source->sink teardown: stop() waited for the blocked pad (still running after " +
+              std::to_string(stop_ms) + " ms)");
+  require(teardown_was_blocked,
+          "source->sink teardown: stream stop was not detached, so the blocked case did not run");
+  require(watch_joined, "source->sink teardown: stop() left the bus watch thread unjoined");
+  require(closed, "source->sink teardown: the stream was not closed after the pad was released");
+  // The detached stream-stop task owns the one close; Run::close() must not close again.
+  run.close();
+  require(core->stream_close_state.load(std::memory_order_acquire) ==
+              runtime::InputStreamCloseState::Closed,
+          "source->sink teardown: Run::close() changed the close state after the stream closed");
+  require(run.last_error().empty(), "source->sink teardown: a clean stop recorded an error");
+}
+
 void detached_stream_close_keeps_measurement_reads_safe() {
   using namespace simaai::neat;
 
@@ -793,6 +877,7 @@ RUN_TEST("unit_run_lifecycle_teardown_test", ([] {
 
            detached_stream_stop_retains_runtime_until_cleanup();
            detached_stream_close_keeps_measurement_reads_safe();
+           source_sink_stop_stays_bounded_while_teardown_blocks();
            input_thread_timeout_hands_off_stream_close();
            concurrent_stop_has_one_thread_owner();
            composite_child_handoff_preserves_measurement_node_metrics();

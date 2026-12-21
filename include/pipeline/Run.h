@@ -659,7 +659,8 @@ public:
   bool can_push() const;
   /// Returns `true` if the output side may produce more samples (pipeline not at EOS).
   bool can_pull() const;
-  /// Returns `true` if the pipeline is in PLAYING state.
+  /// Returns `false` once the Run has been stopped or an element error ended it (see
+  /// `last_error()`). A linear Run with an Output also returns `false` after its stream ends.
   bool running() const;
   /// Names accepted by `push(name, ...)` for graph-backed Runs. Empty for unnamed/linear Runs.
   std::vector<std::string> input_names() const;

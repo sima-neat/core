@@ -1527,8 +1527,28 @@ void start_pipeline_push_thread(const std::shared_ptr<RunCore>& core, std::size_
   });
 }
 
-// Polls source's pipeline bus until an element error, or until the poll after last_check() turns
-// true (it is read before each poll). Returns at once if stopping() is already true.
+// Calls check() every 20 ms until it throws an element error, or until the call that follows
+// last_check() turning true (it is read before each call).
+void poll_for_element_error(const std::function<void()>& check,
+                            const std::function<bool()>& last_check,
+                            const std::function<void(const NeatError&)>& on_error) {
+  while (true) {
+    const bool last = last_check();
+    try {
+      check();
+    } catch (const NeatError& e) {
+      on_error(e);
+      break;
+    }
+    if (last) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+}
+
+// Pops source's pipeline bus, so only for pipelines whose bus nobody else reads. Returns at once
+// if stopping() is already true.
 void watch_pipeline_bus(const RunCore* source, const char* where,
                         const std::function<bool()>& stopping,
                         const std::function<bool()>& last_check,
@@ -1544,24 +1564,13 @@ void watch_pipeline_bus(const RunCore* source, const char* where,
     return;
   }
   const auto diag = source->pipeline.stream.diag_ctx();
-  while (true) {
-    const bool last = last_check();
-    try {
-      pipeline_internal::throw_if_bus_error(pipeline, diag, where);
-    } catch (const NeatError& e) {
-      on_error(e);
-      break;
-    }
-    if (last) {
-      break;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-  }
+  poll_for_element_error([&] { pipeline_internal::throw_if_bus_error(pipeline, diag, where); },
+                         last_check, on_error);
   gst_object_unref(pipeline);
 }
 
-// A source-built segment ending in its own sink has no pull thread to surface bus errors; the
-// watch reuses the unused pull_thread slot so graph stop joins it.
+// A segment ending in its own sink has no pull thread to surface bus errors; the watch reuses
+// the unused pull_thread slot so graph stop joins it.
 void start_sink_segment_bus_watch(const std::shared_ptr<RunCore>& core, std::size_t i) {
   auto& pipe = *core->graph_execution().pipelines[i];
   pipe.transport.pull_thread = std::thread([core, i]() {
@@ -1582,26 +1591,43 @@ void start_sink_segment_bus_watch(const std::shared_ptr<RunCore>& core, std::siz
       });
       run_core = pipe.run_core;
     }
+    const auto last_check = [&] {
+      return core->graph_stop_requested() ||
+             pipe.transport.push_done.load(std::memory_order_acquire);
+    };
+    const auto on_error = [&](const NeatError& e) { core->graph_request_stop(e); };
+    // A source-built segment is observed, not popped. An input-fed one keeps the popping watch,
+    // which also reports a queue that stalled without posting an error.
+    if (const auto errors = run_core ? run_core->pipeline.bus_errors : nullptr) {
+      const auto diag = run_core->pipeline.stream.diag_ctx();
+      poll_for_element_error([&] { errors->throw_if_error(diag, "GraphRun: sink segment"); },
+                             last_check, on_error);
+      return;
+    }
     watch_pipeline_bus(
         run_core.get(), "GraphRun: sink segment", [&] { return core->graph_stop_requested(); },
-        [&] {
-          return core->graph_stop_requested() ||
-                 pipe.transport.push_done.load(std::memory_order_acquire);
-        },
-        [&](const NeatError& e) { core->graph_request_stop(e); });
+        last_check, on_error);
   });
 }
 
 // A pipeline with neither appsrc nor appsink has no worker reading its bus after build(). The
-// watch uses the unused input_thread slot; stop() sets stop_requested, then joins it.
+// watch only reads what the observer saw, so it never waits on the stream or its teardown lock
+// and ends within one poll of stop_requested, however long teardown takes.
 void start_sink_pipeline_bus_watch(const std::shared_ptr<RunCore>& core) {
-  core->pipeline.input_thread = std::thread([core] {
-    const auto stopping = [&core] { return core->stop_requested.load(); };
-    watch_pipeline_bus(core.get(), "Run: sink pipeline", stopping, stopping,
-                       [&core](const NeatError& e) {
-                         core->set_terminal_error(e);
-                         core->stop_requested.store(true);
-                       });
+  const auto errors = core->pipeline.bus_errors;
+  if (!errors) {
+    return;
+  }
+  const auto diag = core->pipeline.stream.diag_ctx();
+  core->pipeline.bus_watch_done.store(false);
+  core->pipeline.bus_watch_thread = std::thread([core, errors, diag] {
+    poll_for_element_error([&] { errors->throw_if_error(diag, "Run: sink pipeline"); },
+                           [&] { return core->stop_requested.load(); },
+                           [&](const NeatError& e) {
+                             core->set_terminal_error(e);
+                             core->stop_requested.store(true);
+                           });
+    core->pipeline.bus_watch_done.store(true);
   });
 }
 
