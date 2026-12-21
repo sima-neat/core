@@ -3122,9 +3122,11 @@ struct DecodedHead {
 };
 // Executes decoded YOLO heads that hold one object on the last anchor of cell (1, 1) of
 // every grid: (cx, cy, w, h) = (20, 30, 10, 6) with objectness and class 1 logits 8, and
-// every other score logit -8. Returns the published (x, y, width, height, class).
+// every other score logit -8, laid out for `trained` classes (default: the decoder's count).
+// Returns the published (x, y, width, height, class).
 std::array<std::int32_t, 5> decoded_object(BoxDecodeTypeOption option, int classes,
-                                           const std::vector<DecodedHead>& heads) {
+                                           const std::vector<DecodedHead>& heads, int trained = 0) {
+  trained = trained ? trained : classes;
   auto request = source(BoxDecodeType::Yolo, classes);
   request.payload.decode_type_option = option;
   int anchors = 1;
@@ -3157,9 +3159,9 @@ std::array<std::int32_t, 5> decoded_object(BoxDecodeTypeOption option, int class
         storage.set_float(e, -8.f);
       const auto per_anchor = std::size_t(head.depth / anchors);
       const auto last = cell + (anchors - 1) * per_anchor;
-      if (per_anchor == std::size_t(classes) + 1)
+      if (per_anchor == std::size_t(trained) + 1)
         storage.set_float(last, 8.f);
-      storage.set_float(last + per_anchor - classes + 1, 8.f);
+      storage.set_float(last + per_anchor - trained + 1, 8.f);
     } else {
       const std::size_t width = head.role == 'b' ? 4 : 2, first = head.role == 'e' ? 2 : 0;
       for (std::size_t k = 0; k < width; ++k)
@@ -3189,8 +3191,10 @@ std::array<std::int32_t, 5> decoded_object(BoxDecodeTypeOption option, int class
 }
 // Decoding resolved every role: the object's box (top-left 15, 27; 10 x 6) and class 1.
 void expect_decoded_object(BoxDecodeTypeOption option, int classes,
-                           const std::vector<DecodedHead>& heads, const char* layout) {
-  if (decoded_object(option, classes, heads) != std::array<std::int32_t, 5>{15, 27, 10, 6, 1})
+                           const std::vector<DecodedHead>& heads, const char* layout,
+                           int trained = 0) {
+  if (decoded_object(option, classes, heads, trained) !=
+      std::array<std::int32_t, 5>{15, 27, 10, 6, 1})
     throw std::runtime_error(std::string("decoded YOLO roles resolved wrongly: ") + layout);
 }
 void exact_role_depths() {
@@ -3492,6 +3496,41 @@ void exact_role_depths() {
          "[6, 6, 9]");
   object(Option::Split3Interleaved, 2, {{8, 3, 0, 's'}, {8, 2, 0, 'c'}, {8, 2, 0, 'e'}},
          "[3, 2, 2] scores first");
+  // Packed heads of 80 trained classes, tile 80, num_classes unset: the inferred count must
+  // decode objectness and class 1 for one anchor with objectness, and three with and without.
+  for (const auto& [boxes, scores] : {std::pair{4, 81}, std::pair{12, 243}, std::pair{12, 240}}) {
+    BoxDecodeStaticContract packed;
+    packed.decode_type = BoxDecodeType::Yolo;
+    packed.input_dtype = "BF16";
+    for (const int depth : {boxes, scores}) {
+      const int index = static_cast<int>(packed.tensors.size());
+      BoxDecodeTensorStaticContract tensor;
+      tensor.input_shape = {8, 8, depth};
+      tensor.slice_shape = {8, 8, 80};
+      tensor.data_type = "BF16";
+      tensor.layout = "HWC";
+      tensor.logical_name = tensor.backend_name = tensor.source_segment_name =
+          index ? "scores" : "boxes";
+      tensor.source_logical_output_index = tensor.source_output_slot =
+          tensor.source_physical_index = index;
+      tensor.source_size_bytes = 8U * 8U * static_cast<std::uint64_t>(depth) * 2U;
+      tensor.source_storage_kind = BoxDecodeSourceStorageKind::PackedCBlock;
+      packed.tensor_names.push_back(tensor.logical_name);
+      packed.physical_inputs.push_back(BoxDecodePhysicalInputStaticContract{
+          tensor.logical_name, index, 0, tensor.source_size_bytes});
+      packed.tensors.push_back(std::move(tensor));
+    }
+    packed.dq_scale.assign(2U, 1.0);
+    packed.dq_zp.assign(2U, 0);
+    const int classes = stagesemantics::finalize_boxdecode_static_contract(
+                            packed, BoxDecodeType::Yolo, std::nullopt, std::nullopt, Option::Auto,
+                            .25, .55, 100, 0, {})
+                            .num_classes;
+    const auto layout = "packed [" + std::to_string(boxes) + ", " + std::to_string(scores) +
+                        "], tile 80, num_classes unset (inferred " + std::to_string(classes) + ")";
+    expect_decoded_object(Option::InterleavedByHead, classes,
+                          {{8, boxes, boxes, 'b'}, {8, scores, scores, 's'}}, layout.c_str(), 80);
+  }
   // Auto: equal depths on per-head grids are interleaved; grouped heads stay grouped.
   for (int classes : {4, 3})
     object(Option::Auto, classes,

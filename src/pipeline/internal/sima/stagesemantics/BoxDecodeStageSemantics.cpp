@@ -660,6 +660,45 @@ bool decode_type_is_packed_yolo(BoxDecodeType type) {
 
 int infer_raw_yolo_class_depth(const BoxDecodeStaticContract& contract);
 
+// Develop read packed decoded YOLO heads by their storage tile. An unset count keeps that
+// reading where it decodes the score head exactly, so no head develop decoded changes meaning.
+int infer_decoded_yolo_classes(const BoxDecodeStaticContract& contract) {
+  const auto classes = [](const BoxDecodeStaticContract& heads) {
+    if (const int named = infer_named_class_depth(heads); named > 0)
+      return named;
+    const int packed = infer_packed_yolo_class_depth(heads);
+    return packed > 0 ? packed : infer_raw_yolo_class_depth(heads);
+  };
+  const int depth = classes(contract);
+  auto tiled = contract;
+  for (auto& tensor : tiled.tensors)
+    if (tensor.input_shape.size() >= 3U && tensor.slice_shape.size() >= 3U &&
+        tensor.slice_shape.back() > 0)
+      tensor.input_shape.back() = tensor.slice_shape.back();
+  const int tile = classes(tiled);
+  const int coordinates = contract.decode_type_option == BoxDecodeTypeOption::Split3Interleaved ||
+                                  contract.decode_type_option == BoxDecodeTypeOption::Split3Grouped
+                              ? 2
+                              : 4;
+  const int anchors = std::any_of(contract.tensors.begin(), contract.tensors.end(),
+                                  [&](const auto& tensor) {
+                                    return boxdecode_tensor_logical_depth(tensor) == coordinates;
+                                  })
+                          ? 1
+                          : 3;
+  bool scores = false, exact = tile > 0;
+  for (const auto& tensor : contract.tensors) {
+    const int c = boxdecode_tensor_logical_depth(tensor);
+    if (c == anchors * tile || c == anchors * (tile + 1))
+      scores = true;
+    else if (c != anchors * coordinates)
+      exact = false;
+  }
+  if (exact && scores)
+    return tile;
+  return depth > 0 ? depth : contract.num_classes;
+}
+
 int detr_foreground_classes(std::int64_t first_depth, std::int64_t second_depth) {
   // The recipe admits either port order; if both depths are four, boxes come
   // first. The final score channel is background, not a selectable class.
@@ -752,6 +791,8 @@ int infer_boxdecode_num_classes_from_contract(const BoxDecodeStaticContract& con
       return classes;
     }
   }
+  if (contract.decode_type == BoxDecodeType::Yolo)
+    return infer_decoded_yolo_classes(contract);
   if (const int named = infer_named_class_depth(contract); named > 0) {
     return named;
   }

@@ -855,8 +855,8 @@ both channel counts. `Detr`, `DetrFocal`, `YoloXSegPose`, `YoloV8Obb` and
 Decoded `Yolo` reads its layout from the channel counts:
 
 - Set `num_classes` to the trained class count. Left at `0`, the count is guessed:
-  a one-anchor score head with objectness then decodes objectness as one more
-  class, and three-anchor heads fail.
+  a one-anchor score head with objectness can then decode objectness as one more
+  class, and three-anchor heads can fail.
 - List the box head first. A first head of `4` or `12` channels (`2` or `6` with a
   `Split3*` option) is read as boxes, unless only the scores-first order fits `N`.
   Any other first head is read as scores. Padding does not change the order.
