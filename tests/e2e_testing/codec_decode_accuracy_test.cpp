@@ -405,11 +405,13 @@ int main() {
       options.decoder_tuning = "default";
       const auto reordered = load_access_units(root / (name + "_ipb.mp4"), codec, true);
       const auto reordered_pixels = read_bytes(root / (name + "_ipb.nv12"));
+      // The HEVC decode minimum is 128x128, so the H.265 fixture is 160x128.
+      const int ipb_height = codec == SimaDecodeType::H264 ? 96 : 128;
       run_case(name + "-ipb-auto", reordered, reordered_pixels, options,
                codec == SimaDecodeType::H264 ? OutputMemory::ZeroCopy : OutputMemory::Owned, 160,
-               96, 10);
+               ipb_height, 10);
       run_case(name + "-ipb-parser", reordered, reordered_pixels, options, OutputMemory::Owned, 160,
-               96, 10, nullptr, true);
+               ipb_height, 10, nullptr, true);
       if (codec == SimaDecodeType::H264) {
         for (const auto* decoder : {"neatdecoder", "neatdecoder dec-type=\"H264\""}) {
           run_case(decoder, load_access_units(root / "h264_ipb.mp4", codec, true),
