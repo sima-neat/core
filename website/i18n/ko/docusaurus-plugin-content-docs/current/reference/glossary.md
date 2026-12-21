@@ -90,11 +90,12 @@ sidebar_position: 9
 
 | **GstSimaMeta** | 프레임워크에서 관리하는 모든 버퍼에 연결되는 프레임워크의 GStreamer 메타데이터 구조체입니다. |
 | **라우트 계획** | 프레임워크는 컴파일 시점에 각 단계를 어떤 프로세서에서 실행할지, 그리고 각 버퍼를 어떤 세그먼트에 저장할지 결정합니다. |
-| **재현 가능한 실행 문자열** | `Graph::describe()`에서 생성된 결정론적 `gst-launch` 텍스트 재현기. |
+| **재현용 실행 문자열** | 진단용 `gst-launch` 명령입니다. 제공되는 경우 `report.repro_gst_launch`에 들어 있습니다. Neat 외부에서 실행하려면 수정이 필요할 수 있으며, 동일한 동작을 보장하지 않습니다. |
 
 ## 참조:
 
-- [`Graph::describe()`](/reference/cppapi/classes/simaai-neat-graph) — 재현 실행 문자열을 출력합니다.
+- [`Graph::describe()`](/reference/cppapi/classes/simaai-neat-graph) — 그래프 구조를 요약합니다. 실행 문자열은 반환하지 않습니다.
+- [`Graph::describe_backend()`](/reference/cppapi/classes/simaai-neat-graph) — 선형 그래프에서는 GStreamer 실행 문자열을 반환할 수 있습니다. 연결된 그래프에서는 대신 실행 계획의 요약을 반환합니다.
 - [dtype 계약](/develop-apps/advanced-concepts/dtype_contract).
 - [메모리 모델](/develop-apps/advanced-concepts/memory_model).
 - [프로세서 백엔드](/develop-apps/advanced-concepts/processor_backends).

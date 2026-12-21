@@ -10,7 +10,6 @@
  *
  * @see TensorCore.h for the Tensor struct itself
  * @see TensorSpec.h for the constraint/spec types
- * @see "Tensors: hiding the memory mess" (§0.10 of the design deep dive)
  */
 #pragma once
 

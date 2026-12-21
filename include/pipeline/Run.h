@@ -18,7 +18,6 @@
  *
  * @see Graph::build for how a Run is constructed
  * @see GraphOptions for build-time options (Run takes runtime options here)
- * @see "Runs: the live pipeline (and the timing decision)" (§0.13 of the design deep dive)
  */
 #pragma once
 
@@ -479,6 +478,7 @@ struct MeasureCounters {
   std::uint64_t outputs_ready = 0;
   std::uint64_t outputs_pulled = 0;
   std::uint64_t inputs_dropped = 0;
+  /// Includes graph outputs evicted or refused by a dropping terminal queue.
   std::uint64_t outputs_dropped = 0;
 };
 
@@ -524,6 +524,7 @@ struct MeasureReport {
   /// user-visible latency; in async burst / queued workloads it includes queue wait and should be
   /// presented as queue residency, not standalone model latency.
   MeasureLatencyStats end_to_end;
+  /// Graph: successive successful pulls across all outputs and streams. Linear: output arrivals.
   MeasureLatencyStats frame_gap;
   bool latency_samples_collected = false;
   std::string end_to_end_semantics = "queue_inclusive_graph_entry_to_public_pull";
@@ -534,6 +535,7 @@ struct MeasureReport {
   MeasureInputStats input;
   std::vector<MeasurePluginLatency> plugin_latency;
   std::vector<MeasurePluginLatency> plugin_latency_unattributed;
+  /// Queue residence spans insertion through committed dequeue in this window, including retries.
   std::vector<MeasureEdgeLatency> edge_latency;
   std::vector<MeasureEdgeLatency> edge_latency_unattributed;
   std::vector<GraphNodeMetrics> node_metrics;
@@ -587,6 +589,12 @@ struct MeasureReportWithPluginPercentiles {
  * This does not own the inference loop and does not consume outputs. Start it before
  * normal application push/pull code, then call `stop()` to get throughput, app-visible
  * latency samples, counter deltas, plugin/edge aggregation, and optional power telemetry.
+ *
+ * Starting a new scope on the same Run supersedes the active observations. Stopping a
+ * superseded scope still reports counter deltas, elapsed time, and throughput from its
+ * own start to stop, but no latency samples or optional diagnostics. It does not disturb
+ * the newer scope. An optional Auto trace can replace this Run's collector. If a required
+ * Lttng trace cannot start, the existing scope remains active.
  */
 class MeasureScope {
 public:
@@ -639,7 +647,6 @@ private:
  *
  * @see Graph::build for how a Run is constructed
  * @see RunOptions for runtime configuration
- * @see "Runs and the parallelism story" (§0.13 of the design deep dive)
  * @ingroup pipeline
  */
 class Run {
@@ -686,10 +693,20 @@ public:
   bool try_push(const TensorList& inputs);
   /// Non-blocking named-ingress variant.
   bool try_push(std::string_view input_name, const TensorList& inputs);
-  /// Push a Sample with its metadata. A bundle is submitted in order and can be partially
-  /// accepted. Submit one sample per call when retrying individual inputs.
+  /**
+   * @brief Push a batch of samples with their metadata.
+   *
+   * A Bundle passed directly supplies its fields as batch entries. An ordinary input receives
+   * them separately; a multi-input model can consume them together, in `input_specs()` order,
+   * for one inference. To send a Bundle as one event to a compatible ingress, use
+   * `Sample batch; batch.push_back(bundle);` and push `batch`. `Sample{bundle}` copies the
+   * Bundle; it does not wrap it.
+   *
+   * A batch can be partially accepted. Submit one entry per call to retry individual inputs,
+   * and account for the input overflow policy when using `try_push()`.
+   */
   bool push(const Sample& msgs);
-  /// Push full `Sample` inputs into a named graph ingress. Use for multi-input graphs.
+  /// Push a `Sample` batch into a named graph ingress. The same batch rules apply.
   bool push(std::string_view input_name, const Sample& msgs);
   /// Non-blocking variant.
   bool try_push(const Sample& msgs);

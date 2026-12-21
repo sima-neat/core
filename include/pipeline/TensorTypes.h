@@ -9,7 +9,6 @@
  * for zero-copy bridges to NumPy/PyTorch via the standard DLPack interchange format.
  *
  * @see TensorCore.h for the Tensor struct that uses these
- * @see "TensorAxisSemantic" rationale (§0.10 of the design deep dive)
  */
 #pragma once
 

@@ -619,7 +619,7 @@ def push_h265_access_unit(run: pyneat.Run, data: bytes) -> None:
 
 當消費者需要完整的 [`Sample`](/develop-apps/development-workflow/core_types#use-sample-for-metadata)（包含有效載荷以及串流/影格/時間戳的元資料）時，請使用 `nodes::Output`。
 
-當需要考慮拉取行為時，請使用 `OutputOptions`。
+使用 `OutputOptions` 設定拉取行為或張量儲存位置。
 
 | 目標 | 使用 |
 | --- | --- |
@@ -627,6 +627,7 @@ def push_h265_access_unit(run: pyneat.Run, data: bytes) -> None:
 | 擷取每一幀畫面。 | `OutputOptions::EveryFrame(...)` / `pyneat.OutputOptions.every_frame(...)` |
 | 將輸出速率與圖的時脈同步。 | `OutputOptions::Clocked(...)` / `pyneat.OutputOptions.clocked(...)` |
 | 合併多個生產者。 | `combine_policy = CombinePolicy::ByFrame` 或 `ByPts` |
+| 將張量傳給使用 DSP 的圖 | `OutputPlacement::DSP` / `pyneat.OutputPlacement.DSP` |
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -662,7 +663,7 @@ run = graph.build()
 </CodeTab>
 </CodeTabs>
 
-`OutputOptions` 具有四個旋鈕，但預設設定涵蓋了大多數應用程式：
+`OutputOptions` 的預設組合涵蓋常見的拉取行為。請依需要設定個別欄位：
 
 | 欄位 | 它控制什麼？ | 偏好 |
 | --- | --- | --- |
@@ -670,6 +671,14 @@ run = graph.build()
 | `drop` | 當發生溢出時，是否捨棄最舊的佇列樣本，而不是停止處理。 | 用於即時預覽樣式輸出的 `Latest()`。 |
 | `sync` | 輸出是否與圖的時鐘同步。 | `Clocked(...)`，用於以時鐘頻率控制的輸出。 |
 | `combine_policy` | 一個公開 `Output` 如何整合多個上游供應端。 | 僅在具有有效 `frame_id` 時使用 `CombinePolicy::ByFrame`；僅在具有有效 `pts_ns` 時使用 `ByPts`。 |
+| `placement` | Core 為輸出張量分配儲存空間的位置，不影響節點的執行位置。 | 採用預設值 `OutputPlacement::Auto` 時，Core 會根據圖的使用端選擇儲存空間。 |
+
+若要將張量傳給另一個使用 DSP 的圖，請在建置前將產生端 `Output` 的 `placement`
+設為 `OutputPlacement::DSP`（`pyneat.OutputPlacement.DSP`）。Core 會直接在 DSP
+可存取的記憶體（在 Modalix 上為 CMA）為選定的輸出分配空間，而不是在拉取時複製。
+請使用 `OutputMemory::Auto` 或 `OutputMemory::ZeroCopy`，不要使用 `OutputMemory::Owned`。
+Core 無法搬移匯入的底層儲存空間。關於輸出所有權與 `route.output.placement`，
+請參閱[執行圖](/develop-apps/development-workflow/pipeline)。
 
 對於您絕對不能遺失的記錄，請使用 `EveryFrame(...)`。當「時效性」比「歷史」更重要時，請使用 `Latest()`。請勿讓即時預覽的行為方式類似於法庭記錄。
 
@@ -754,8 +763,9 @@ GOP 為零或未設定時使用 FPS；IDR 為零或未設定時使用三倍 FPS�
 其引數、getter 與原生輸入行為仍受支援。
 與 `H264Decode` 相同，若在包含標頭前定義 `SIMA_ENABLE_LEGACY_DEPRECATION`，
 C++ 呼叫會發出警告。Python 呼叫會發出 `DeprecationWarning`。
-`H264EncodeSW` 維持不變。此版本將 C++ ABI 改為版本 5；
-請重新建置 C++ 使用端，並使用相符且重新建置的 Python 擴充模組。
+`H264EncodeSW` 維持不變。升級至 C++ ABI 不同的版本時，請使用與執行階段程式庫相符的標頭
+重新建置 C++ 使用端，並使用相符的 Python 繫結。各版本的 C++ ABI 請參閱
+[Neat Library 版本資訊](/release-notes/neat/)。
 
 ## 選擇 VideoSender 編解碼器
 
