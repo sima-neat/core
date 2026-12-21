@@ -77,7 +77,6 @@ void run_preproc_build_repro(simaai::neat::RunMode mode, bool tessellate) {
   pre_opt.output_dtype = "EVXX_INT8";
   pre_opt.scaling_type = "BILINEAR";
   pre_opt.padding_type = "CENTER";
-  pre_opt.next_cpu = "APU";
   pre_opt.upstream_name = "decoder";
   pre_opt.num_buffers = src_opt.pool_min_buffers;
   if (tessellate) {

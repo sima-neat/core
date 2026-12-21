@@ -45,6 +45,9 @@ struct InputItem {
   cv::Mat mat;
   simaai::neat::Tensor tensor;
   std::shared_ptr<void> holder;
+  // Output loans of the frame behind `holder`, from the push until the stream has handed them to
+  // the downstream buffer.
+  std::vector<std::shared_ptr<void>> holder_loans;
   Sample msg;
 };
 

@@ -362,15 +362,6 @@ void runtime::RunCore::close() {
         if (!mf_str.empty()) {
           oss << "Model fragments: " << mf_str << "\n";
         }
-        if (!diag->next_cpu_decisions.empty()) {
-          oss << "Next CPU decisions:\n";
-          for (const auto& d : diag->next_cpu_decisions) {
-            oss << "  - node=" << d.node_index << " kind=" << d.node_kind;
-            if (!d.node_label.empty())
-              oss << " label=" << d.node_label;
-            oss << " next_cpu=" << d.next_cpu << " applied=" << (d.applied ? "1" : "0") << "\n";
-          }
-        }
       }
 
       const int queue2_depth = (diag && diag->queue2_enabled)
@@ -394,21 +385,7 @@ void runtime::RunCore::close() {
         oss << "num_buffers_mla=" << num_mla << "\n";
       }
 
-      RunStats run_stats;
-      run_stats.inputs_enqueued = st_ref.inputs_enqueued.load();
-      run_stats.inputs_dropped = st_ref.inputs_dropped.load();
-      run_stats.inputs_pushed = st_ref.inputs_pushed.load();
-      run_stats.outputs_ready = st_ref.outputs_ready.load();
-      run_stats.outputs_pulled = st_ref.outputs_pulled.load();
-      run_stats.outputs_dropped = st_ref.outputs_dropped.load();
-      {
-        std::lock_guard<std::mutex> lock(st_ref.latency_mu);
-        if (st_ref.latency_count > 0) {
-          run_stats.avg_latency_ms = st_ref.latency_mean_ms;
-          run_stats.min_latency_ms = st_ref.latency_min_ms;
-          run_stats.max_latency_ms = st_ref.latency_max_ms;
-        }
-      }
+      const RunStats run_stats = st_ref.stats();
 
       oss << "RunStats: inputs_enqueued=" << run_stats.inputs_enqueued
           << " inputs_dropped=" << run_stats.inputs_dropped
