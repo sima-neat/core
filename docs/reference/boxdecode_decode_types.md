@@ -685,7 +685,7 @@ derived from the MPK tensor contract:
 | YOLOv5 or YOLO26 | positive integer | different value | Fail before pipeline construction and report both values. These raw-head layouts derive their class count from tensor depth. |
 | YOLOv8 oriented boxes, YOLOX segmentation-pose or DETR | positive integer | different value | Fail before pipeline construction. Set the class count the heads encode. |
 | SSD | positive integer | different value | SSD300 selects the first `num_classes` classes; the other SSD profiles require the encoded count. See the SSD `num_classes` contract below. |
-| Another pre-YOLO26 non-pose YOLO family, EfficientDet or CenterNet | positive integer | different value | Use the configured class count. Each head must have the channel count it implies ([role depths](#role-depths)), or the build fails with `misconfig.pipeline_shape`. `num_classes` does not select classes: to keep some classes, filter the decoded boxes by `class_id`, and raise `top_k` if other classes fill the output. Pose decoders and SuperPoint retain their family-specific rules. |
+| Another pre-YOLO26 non-pose YOLO family, EfficientDet or CenterNet | positive integer | different value | Use the configured class count and print a warning. Each head must have the channel count it implies ([role depths](#role-depths)), or the build fails with `misconfig.pipeline_shape`. A class head with more channels than `num_classes` is the exception on the decode types listed there: only the first `num_classes` classes are decoded. Pose decoders and SuperPoint retain their family-specific rules. |
 
 `detection_threshold` is the name used by the BoxDecode node/stage
 constructors. `ModelOptions.score_threshold` is the model-route option that
@@ -832,6 +832,14 @@ compiled model does not count. Otherwise building the pipeline fails, usually wi
 both channel counts. `Detr`, `DetrFocal`, `YoloXSegPose`, `YoloV8Obb` and
 `YoloV26Obb` name the head layout they need instead.
 
+A class head may have more than `N` channels on `YoloV6`, `YoloX`, `Centernet`,
+`YoloV8`, `YoloV9`, `YoloV10` and their segmentation types. The decoder then reads
+only the first `N` classes. Each location reports its best class among those `N`,
+even where a later class scores higher. To drop classes without this, leave
+`num_classes` at `0` and filter the decoded boxes by `class_id`. `YoloV8`, `YoloV9`
+and `YoloV10` detection models from Model Browser need the trained count. Pose types
+decode the first class, and the first 17 keypoints of a deeper keypoint head.
+
 | Decode type | Role depths per feature level |
 | --- | --- |
 | `YoloV5`, `YoloV7` | One combined head: `3 * (N + 5)` |
@@ -854,9 +862,10 @@ both channel counts. `Detr`, `DetrFocal`, `YoloXSegPose`, `YoloV8Obb` and
 
 Decoded `Yolo` reads its layout from the channel counts:
 
-- Set `num_classes` to the trained class count. Left at `0`, the count is guessed:
-  a one-anchor score head with objectness can then decode objectness as one more
-  class, and three-anchor heads can fail.
+- Set `num_classes` to the trained class count. Left at `0`, the count is guessed
+  from how the heads are stored. Heads stored in tiles of the class count resolve it.
+  On other heads, a one-anchor score head with objectness decodes objectness as one
+  more class, and three-anchor heads fail to build.
 - List the box head first. A first head of `4` or `12` channels (`2` or `6` with a
   `Split3*` option) is read as boxes, unless only the scores-first order fits `N`.
   Any other first head is read as scores. Padding does not change the order.

@@ -143,8 +143,8 @@ struct Contract {
   // Answer on images[1], checked on the second run; empty when the row checks no answer there.
   std::function<void(const TensorList&, const std::string&)> second_answer;
   // BoxDecode settings for a raw-head package, added to `configure`; empty when the row decodes
-  // nothing. With them the package decodes a person on images[0], and a class count one above or
-  // below the class heads is refused.
+  // nothing. With them the package decodes a person on images[0], also with a class count one
+  // below the class heads, and a class count one above them is refused.
   std::function<void(Model::Options&)> decoder;
 };
 
@@ -784,33 +784,33 @@ int main(int argc, char** argv) {
       Model::Options decoded;
       contract.configure(decoded);
       contract.decoder(decoded);
-      const TensorList boxes =
-          Model(archive.string(), decoded).run(std::vector<cv::Mat>{images[0]}, timeout_ms);
-      check(boxes.size() == 1, "decoder returns one BBOX tensor", std::to_string(boxes.size()));
-      if (boxes.size() == 1) {
-        const auto result = simaai::neat::decode_bbox_tensor(boxes.front(), images[0].cols,
-                                                             images[0].rows, decoded.top_k, false);
-        const auto people = std::count_if(result.boxes.begin(), result.boxes.end(),
-                                          [](const auto& box) { return box.class_id == 0; });
-        check(people > 0, "decoder finds a person", std::to_string(people) + " person boxes");
-      }
-      // The class count is the class-head depth, never a selection of the first classes.
-      for (int classes : {81, 79}) {
+      // One class below the class-head depth decodes the first classes; one above is refused.
+      for (int classes : {decoded.num_classes, 79}) {
         decoded.num_classes = classes;
-        const std::string name = "num_classes=" + std::to_string(classes) + " is refused";
-        try {
-          require_neat_error(
-              [&] {
-                Model wrong(archive.string(), decoded);
-                (void)wrong.run(std::vector<cv::Mat>{images[0]}, timeout_ms);
-              },
-              "misconfig.pipeline_shape",
-              "input 2 requires " + std::to_string(classes) + " channels for num_classes=" +
-                  std::to_string(classes) + ". Input 2 has 80 channels");
-          check(true, name);
-        } catch (const std::exception& e) {
-          check(false, name, e.what());
+        const std::string name = "num_classes=" + std::to_string(classes);
+        const TensorList boxes =
+            Model(archive.string(), decoded).run(std::vector<cv::Mat>{images[0]}, timeout_ms);
+        check(boxes.size() == 1, name + " returns one BBOX tensor", std::to_string(boxes.size()));
+        if (boxes.size() == 1) {
+          const auto result = simaai::neat::decode_bbox_tensor(
+              boxes.front(), images[0].cols, images[0].rows, decoded.top_k, false);
+          const auto people = std::count_if(result.boxes.begin(), result.boxes.end(),
+                                            [](const auto& box) { return box.class_id == 0; });
+          check(people > 0, name + " finds a person", std::to_string(people) + " person boxes");
         }
+      }
+      decoded.num_classes = 81;
+      try {
+        require_neat_error(
+            [&] {
+              Model wrong(archive.string(), decoded);
+              (void)wrong.run(std::vector<cv::Mat>{images[0]}, timeout_ms);
+            },
+            "misconfig.pipeline_shape",
+            "input 2 requires 81 channels for num_classes=81. Input 2 has 80 channels");
+        check(true, "num_classes=81 is refused");
+      } catch (const std::exception& e) {
+        check(false, "num_classes=81 is refused", e.what());
       }
     }
 

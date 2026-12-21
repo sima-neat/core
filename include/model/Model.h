@@ -411,9 +411,9 @@ public:
         superpoint; ///< SuperPoint profile/output options when decode_type is SuperPoint.
     /// Number of classes the detection heads encode. `0` infers it from the MPK metadata or the
     /// head channel counts. Set it when the count cannot be inferred (for example single-class
-    /// YOLO split heads). A positive value must match the heads for the selected decode type,
-    /// or building the pipeline fails (see the BoxDecode role-depth table). It does not select
-    /// classes: filter decoded boxes by `class_id`. SSD300 is the exception: it keeps its first
+    /// YOLO split heads). A positive value must fit the heads for the selected decode type, or
+    /// building the pipeline fails (see the BoxDecode role-depth table). A value below the class
+    /// count of YOLOv6, YOLOX, CenterNet, YOLOv8/9/10 or SSD300 heads decodes only the first
     /// `num_classes` classes.
     int num_classes = 0;
     YoloXSegPoseOptions yolox_seg_pose; ///< YOLOX segmentation/pose-specific settings.

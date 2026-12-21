@@ -120,8 +120,7 @@ RUN_TEST(
                                              std::nullopt, BoxDecodeTypeOption::GroupedByRoleLogit,
                                              0.25, 0.55, 100, 42, {"orig_width", "orig_height"});
       require(finalized_legacy_override.num_classes == 42,
-              "contract finalization keeps the caller's class count; the recipe compares it "
-              "with the head");
+              "pre-YOLO26 decode families should preserve explicit class-count overrides");
 
       BoxDecodeStaticContract yolov26_contract = contract;
       yolov26_contract.decode_type = BoxDecodeType::YoloV26;

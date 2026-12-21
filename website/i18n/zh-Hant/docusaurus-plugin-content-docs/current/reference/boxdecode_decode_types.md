@@ -515,7 +515,7 @@ NMS IoU 為零時，YOLO26 略過 NMS。其他啟用 NMS 的 YOLO 與 SSD 設定
 | YOLOv5 或 YOLO26 | 正整數 | 不同的值 | 在建立管線之前失敗，並回報兩個值。這些原始標頭配置會從張量深度推導類別數量。 |
 | YOLOv8 旋轉框、YOLOX 分割姿態或 DETR | 正整數 | 不同的值 | 在建立管線之前失敗。請設定頭所編碼的類別數。 |
 | SSD | 正整數 | 不同的值 | SSD300 會選取前 `num_classes` 個類別；其他 SSD 設定檔需要編碼的類別數。請參閱下方的 SSD `num_classes` 契約。 |
-| 其他 YOLO26 之前的非姿態 YOLO 系列、EfficientDet 或 CenterNet | 正整數 | 不同的值 | 使用設定的類別數。每個頭都必須具有該類別數所對應的通道數（[角色深度](#role-depths)），否則建置會以 `misconfig.pipeline_shape` 失敗。`num_classes` 不會選取類別：若只要保留部分類別，請依 `class_id` 篩選解碼後的邊界框；若其他類別佔滿輸出，請調高 `top_k`。姿態解碼器與 SuperPoint 保留其系列專屬規則。 |
+| 其他 YOLO26 之前的非姿態 YOLO 系列、EfficientDet 或 CenterNet | 正整數 | 不同的值 | 使用設定的類別數並輸出警告。每個頭都必須具有該類別數所對應的通道數（[角色深度](#role-depths)），否則建置會以 `misconfig.pipeline_shape` 失敗。例外：在該節列出的解碼類型上，類別頭的通道數若多於 `num_classes`，只會解碼前 `num_classes` 個類別。姿態解碼器與 SuperPoint 保留其系列專屬規則。 |
 
 `detection_threshold` 這是 BoxDecode 節點/階段建構函式所使用的名稱。 `ModelOptions.score_threshold` 是模型路由選項，它會將相同的控制訊號傳送至。
 
@@ -610,6 +610,8 @@ NMS IoU 為零時，YOLO26 略過 NMS。其他啟用 NMS 的 YOLO 與 SSD 設定
 
 每個頭都必須恰好具有其角色在 `decode_type`、`decode_type_option` 與 `num_classes`（下文的 `N`）下所需的通道數。已編譯模型中的填補或圖塊不計入。否則建置管線會失敗，通常錯誤為 `misconfig.pipeline_shape`，訊息會指出解碼類型、輸入與兩個通道數。`Detr`、`DetrFocal`、`YoloXSegPose`、`YoloV8Obb` 與 `YoloV26Obb` 則會改為指出其所需的頭佈局。
 
+在 `YoloV6`、`YoloX`、`Centernet`、`YoloV8`、`YoloV9`、`YoloV10` 及其分割類型上，類別頭的通道數可以多於 `N`。此時解碼器只讀取前 `N` 個類別。每個位置會回報這 `N` 個類別中分數最高的類別，即使後面的類別在該位置分數更高。若要排除類別而不產生這種結果，請將 `num_classes` 保留為 `0`，再依 `class_id` 篩選解碼後的邊界框。Model Browser 的 `YoloV8`、`YoloV9`、`YoloV10` 偵測模型需要訓練類別數。姿態類型會解碼第一個類別，以及較深關鍵點頭的前 17 個關鍵點。
+
 | 解碼類型 | 每個特徵層級的角色深度 |
 | --- | --- |
 | `YoloV5`、`YoloV7` | 一個合併頭：`3 * (N + 5)` |
@@ -632,7 +634,7 @@ NMS IoU 為零時，YOLO26 略過 NMS。其他啟用 NMS 的 YOLO 與 SSD 設定
 
 已解碼的 `Yolo` 會從通道數讀取佈局：
 
-- 請將 `num_classes` 設為訓練類別數。若保留為 `0`，類別數會被推測：含物件性的單錨點分數頭可能會把物件性解碼成多出的一個類別，三錨點的頭則可能會失敗。
+- 請將 `num_classes` 設為訓練類別數。若保留為 `0`，類別數會依頭的儲存方式推測。以類別數為圖塊大小儲存的頭可正確求得。其他頭上，含物件性的單錨點分數頭會把物件性解碼成多出的一個類別，三錨點的頭則會建置失敗。
 - 請先列出邊界框頭。第一個頭若為 `4` 或 `12` 個通道（使用 `Split3*` 選項時為 `2` 或 `6`）會被讀成邊界框，除非只有分數在前的順序符合 `N`。其他第一個頭會被讀成分數。填補不會改變順序。
 - `A * (N + 1)` 個通道的分數頭含有物件性。所有層級都使用第一個層級的錨點數與物件性，因此第一個分數頭必須有 `A * N` 或 `A * (N + 1)` 個通道。
 

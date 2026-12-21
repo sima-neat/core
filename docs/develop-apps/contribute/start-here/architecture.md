@@ -1067,7 +1067,10 @@ used to interpret the grouped raw-head layout. SSD300 keeps its documented prefi
 the other SSD profiles require the encoded count. YOLOv5, oriented YOLO, YOLOX segmentation-pose
 and classic DETR also refuse a value that differs from the derived one. The other numerical decode
 families use the configured value in place of an unreliable inferred one, and then require every
-head to have exactly the depth that value implies; a configured value cannot narrow a head.
+head to have exactly the depth that value implies. The one exception is the class head of a
+one-anchor profile (`yolov6_v1`, `yolox_v1`, `centernet_v1`, `yolo_dfl_v1`, `yolo26_v1`): when it
+is deeper than the configured value, Core passes Kernels a view of its first `num_classes`
+channels, as before.
 Decoded YOLO reads objectness from depth, so a value that fits another valid layout is accepted.
 Pose and SuperPoint decoders keep their family-specific rules.
 

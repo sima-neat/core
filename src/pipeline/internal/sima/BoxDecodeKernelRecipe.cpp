@@ -871,6 +871,12 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
     const auto depth_hint = ". Set num_classes to the class count the heads encode, and check "
                             "decode_type and decode_type_option against the exported heads.";
     std::vector<int> channels(count);
+    // As on develop, a one-anchor class head deeper than num_classes decodes its first
+    // num_classes classes.
+    const bool class_prefix = selected_profile == "yolo_dfl_v1" ||
+                              selected_profile == "yolo26_v1" || selected_profile == "yolov6_v1" ||
+                              x || center;
+    std::vector<bool> prefix(count);
     const stagesemantics::SsdRecipeDescriptor* ssd_descriptor = nullptr;
     std::string_view ssd_recipe = "none";
     int decoded_anchors = 1;
@@ -999,12 +1005,15 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
             : selected_profile == "detr_v1"
                 ? p.num_classes + 1
                 : anchors * (p.num_classes + (seg_pose || (decoded && decoded_objectness) ? 1 : 0));
+      prefix[scores] = class_prefix;
       if (extra)
         channels[*extra] = (x || oriented) ? 1 : center ? 2 : 2 * anchors;
       std::optional<std::size_t> aux;
       if (auxiliary) {
         aux = port(h, seg_pose ? 2 : per_head - 1);
         channels[*aux] = masks ? 32 * anchors : 51;
+        // Develop decoded the first 17 keypoints of a deeper keypoint head.
+        prefix[*aux] = !masks;
       }
       k::ParameterRecord head{{"boxes_input", boxes}, {"scores_input", scores}};
       if (extra)
@@ -1048,7 +1057,8 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
     for (std::size_t i = 0; i < count; ++i) {
       // Every role has exactly the depth its decode type, option and class count
       // imply. Dense channel padding and packed tiles are storage, never role depth.
-      if (const auto depth = logical_depth(i); depth != channels[i])
+      if (const auto depth = logical_depth(i);
+          depth != channels[i] && !(prefix[i] && depth > channels[i]))
         invalid(std::string(box_decode_type_token(p.decode_type)) + " input " + std::to_string(i) +
                 " requires " + std::to_string(channels[i]) +
                 " channels for num_classes=" + std::to_string(p.num_classes) + ". Input " +

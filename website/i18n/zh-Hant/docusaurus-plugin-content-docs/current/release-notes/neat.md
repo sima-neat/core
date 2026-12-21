@@ -22,7 +22,7 @@ SiMa.ai Neat Library 的版本資訊。
 - C++ 和 Python 的 `queue_depth` 預設值現為 `-1`。若要沿用預設組態，請勿設定此值。明確指定 4 時，現在在 `Realtime` 下為 4（先前為 2）、在 `Reliable` 下為 4（先前為 8），同步執行也為 4（先前為 1）。未設定深度時，具有分支或具名輸入／輸出的非同步圖形會由所有輸出共用裝置記憶體樣本上限：`Realtime` 為 4 個（先前為 6 個）、`Balanced` 為 6 個、`Reliable` 為 10 個（先前為 6 個）。沒有名稱的簡單線性圖形維持區段本身的視窗。
 - 現在讀取 `Sample.tensor` 或 `Sample.tensors` 時，PyNeat 會複製張量的中繼資料。編輯中繼資料後，請將張量或清單指派回樣本的欄位。張量資料仍會共用。
 - 匯出 JSON 時，縮排超過 1024 現在會傳回 `misconfig.option_out_of_range`。先前這可能導致 JSON 損毀或程序當機。匯出 Run 的量測結果時，每個外掛程式現在只會在所屬節點下列出一次，因此這些列的總和可能會改變。
-- BoxDecode 頭現在必須恰好具有其角色在 `decode_type`、`decode_type_option` 與 `num_classes` 下所需的通道數；否則建置管線時會引發 `misconfig.pipeline_shape`。對 YOLOv6、YOLOX、CenterNet 與 YOLOv8/9/10（含分割）而言，小於訓練類別數的 `num_classes` 不再只保留前幾個類別。請將 `num_classes` 保留為 0 或設為訓練類別數，再依 `class_id` 篩選解碼後的邊界框；若其他類別佔滿輸出，請調高 `top_k`。SSD300 仍會保留前 `num_classes` 個類別。對已解碼的 `Yolo` 頭，請將 `num_classes` 設為訓練類別數，並先列出邊界框頭。請參閱[角色深度](/reference/boxdecode_decode_types#role-depths)。
+- BoxDecode 頭現在必須具有其角色在 `decode_type`、`decode_type_option` 與 `num_classes` 下所需的通道數；否則建置管線時會引發 `misconfig.pipeline_shape`。先前這類頭會以錯誤的佈局解碼。對 YOLOv6、YOLOX、CenterNet 與 YOLOv8/9/10（含分割）以及 SSD300 而言，小於訓練類別數的 `num_classes` 仍只會解碼前幾個類別。對已解碼的 `Yolo` 頭，請將 `num_classes` 設為訓練類別數，並先列出邊界框頭。請參閱[角色深度](/reference/boxdecode_decode_types#role-depths)。
 
 ### 圖形輸出名稱 {#v070-graph-outputs}
 
