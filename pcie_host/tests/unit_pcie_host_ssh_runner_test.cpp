@@ -291,20 +291,28 @@ void test_concurrent_commands_do_not_share_output_pipes() {
   require(Clock::now() - start < seconds(3), "concurrent command check took " + elapsed_ms(start));
 }
 
-void require_no_connection_sharing(const std::filesystem::path& arguments,
-                                   const std::string& destination, const std::string& name) {
+// Fake ssh/scp prelude for ForkAfterAuthentication yes: unless the call passes =no, the tool exits
+// 0 at once and runs 0.3 s later in the background.
+constexpr const char* kForkAfterAuthentication =
+    "#!/bin/sh\ncase \"$FORKED $* \" in 1*|*\" ForkAfterAuthentication=no \"*) ;; "
+    "*) FORKED=1 \"$0\" \"$@\" & exit 0;; esac\nsleep 0.3\n";
+
+void require_foreground_unshared(const std::filesystem::path& arguments,
+                                 const std::string& destination, const std::string& name) {
   const std::string args = read_file(arguments);
-  const auto option = args.find("\n-o\nControlPath=none\n");
   const auto target = args.find("\n" + destination);
-  require(option != std::string::npos && target != std::string::npos && option < target,
-          name + " must pass -o ControlPath=none before the destination:\n" + args);
+  for (const std::string option : {"ControlPath=none", "ForkAfterAuthentication=no"}) {
+    const auto found = args.find("\n-o\n" + option + "\n");
+    require(found != std::string::npos && target != std::string::npos && found < target,
+            name + " must pass -o " + option + " before the destination:\n" + args);
+  }
 }
 
-void test_upload_disables_connection_sharing() {
+void test_upload_uses_foreground_unshared_ssh() {
   Directory directory;
   for (const std::string tool : {"ssh", "scp"}) {
     const auto fake = directory.path / tool;
-    std::ofstream(fake) << "#!/bin/sh\nprintf '%s\\n' \"$@\" > "
+    std::ofstream(fake) << kForkAfterAuthentication << "printf '%s\\n' \"$@\" > "
                         << pcie_internal::SshRunner::shell_escape(
                                (directory.path / (tool + "-arguments")).string())
                         << "\n";
@@ -318,14 +326,13 @@ void test_upload_disables_connection_sharing() {
   connection.card_host = "card.example";
   const pcie_internal::RemoteRuntime runtime(connection);
   (void)runtime.upload_file(model.string());
-  require_no_connection_sharing(directory.path / "ssh-arguments", "sima@card.example\n", "ssh");
-  require_no_connection_sharing(directory.path / "scp-arguments", "sima@card.example:", "scp");
+  require_foreground_unshared(directory.path / "ssh-arguments", "sima@card.example\n", "ssh");
+  require_foreground_unshared(directory.path / "scp-arguments", "sima@card.example:", "scp");
 }
 
-// Output that the user's SSH or shell configuration writes without ending its line must not hide
-// the owner record of a builder that started. The fake ssh prints such output and runs the start
-// script locally, with the card's paths moved into a private directory.
-void test_start_record_follows_unterminated_output() {
+// Starts queue 0 through a fake ssh that runs `prelude`, then the start script locally with the
+// card's paths moved into a private directory, and checks that start returns the builder's PID.
+void require_start_returns_builder_pid(const std::string& prelude) {
   Directory directory;
   const auto& dir = directory.path;
   std::filesystem::create_directories(dir / "run");
@@ -336,7 +343,7 @@ void test_start_record_follows_unterminated_output() {
                          << pcie_internal::SshRunner::shell_escape(pidfile.string())
                          << "\nexec sleep 1\n";
   const auto ssh = dir / "ssh";
-  std::ofstream(ssh) << "#!/bin/sh\nprintf 'notice:'\nfor script; do :; done\n"
+  std::ofstream(ssh) << prelude << "for script; do :; done\n"
                      << "exec /bin/bash -c \"$(printf '%s' \"$script\" | sed"
                      << " -e 's#/run/sima-neat/pcie#" << (dir / "run").string() << "#g'"
                      << " -e 's#/var/log/sima-neat/pcie#" << (dir / "log").string() << "#g'"
@@ -352,6 +359,44 @@ void test_start_record_follows_unterminated_output() {
   require(launched_pid == std::stoi(read_file(pidfile)),
           "start returned " + std::to_string(launched_pid) + ", not the builder's PID " +
               read_file(pidfile));
+}
+
+// Output that the user's SSH or shell configuration writes without ending its line must not hide
+// the owner record of a builder that started.
+void test_start_record_follows_unterminated_output() {
+  require_start_returns_builder_pid("#!/bin/sh\nprintf 'notice:'\n");
+}
+
+// SSH must not return before the card sends the launch record, whatever the SSH configuration.
+void test_start_waits_for_delayed_launch_record() {
+  require_start_returns_builder_pid(kForkAfterAuthentication);
+}
+
+// A stop that fails on the card after a delay must throw, so the caller keeps its retry state.
+void test_stop_reports_delayed_failure() {
+  Directory directory;
+  const auto ssh = directory.path / "ssh";
+  std::ofstream(ssh) << kForkAfterAuthentication << "echo still_running_after_sigterm\nexit 13\n";
+  std::filesystem::permissions(ssh, std::filesystem::perms::owner_all);
+
+  SearchPath search(directory.path);
+  simaai::neat::pcie::ConnectionOptions connection;
+  connection.card_host = "card.example";
+  const pcie_internal::RemoteRuntime runtime(connection);
+  for (const bool unclaimed : {false, true}) {
+    std::string error;
+    try {
+      if (unclaimed) {
+        runtime.stop_process(1234, "/tmp/sima-neat-pcie-1-model.tar.gz");
+      } else {
+        runtime.stop(0, 1234);
+      }
+    } catch (const std::runtime_error& e) {
+      error = e.what();
+    }
+    require(error.find("exit=13") != std::string::npos,
+            "a stop that fails after a delay must report exit 13, got \"" + error + "\"");
+  }
 }
 
 void test_child_cleanup_shell() {
@@ -495,7 +540,9 @@ int main() {
     test_large_output_is_complete();
     test_closed_standard_descriptors_keep_output();
     test_concurrent_commands_do_not_share_output_pipes();
-    test_upload_disables_connection_sharing();
+    test_upload_uses_foreground_unshared_ssh();
+    test_start_waits_for_delayed_launch_record();
+    test_stop_reports_delayed_failure();
     std::cout << "[PASS] ssh runner\n";
     return 0;
   } catch (const std::exception& e) {

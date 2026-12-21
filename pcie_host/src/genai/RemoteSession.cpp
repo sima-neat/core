@@ -36,8 +36,8 @@ RemoteSession::~RemoteSession() {
   }
 }
 std::vector<std::string> RemoteSession::ssh(const std::string& script) const {
-  std::vector<std::string> args{
-      "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ControlPath=none", "-p", "22"};
+  std::vector<std::string> args{"ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-p", "22"};
+  args.insert(args.end(), {"-o", "ControlPath=none", "-o", "ForkAfterAuthentication=no"});
   std::string key = options_.ssh_key;
   if (key.empty()) {
     if (const char* home = std::getenv("HOME")) {

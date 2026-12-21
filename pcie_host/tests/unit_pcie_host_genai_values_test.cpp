@@ -35,11 +35,16 @@ template <class Fn> void rejects(Fn fn) {
   }
   throw std::runtime_error("Expected rejection");
 }
-// Neat's own SSH calls must not attach to a connection shared through the user's SSH config.
-bool no_connection_sharing(const std::string& arguments, const std::string& destination) {
-  const auto option = arguments.find("\n-o\nControlPath=none\n");
+// Neat's own SSH calls must not attach to a connection shared through the user's SSH config, and
+// must not return before the remote command ends.
+bool foreground_unshared(const std::string& arguments, const std::string& destination) {
   const auto target = arguments.find(destination);
-  return option != std::string::npos && target != std::string::npos && option < target;
+  for (const std::string option : {"ControlPath=none", "ForkAfterAuthentication=no"}) {
+    const auto found = arguments.find("\n-o\n" + option + "\n");
+    if (found == std::string::npos || target == std::string::npos || found > target)
+      return false;
+  }
+  return true;
 }
 struct Directory {
   std::filesystem::path path;
@@ -178,8 +183,8 @@ int main(int argc, char** argv) {
           const std::string destination = "\nsima@" + expected + "\n";
           require(contents.find(destination) != std::string::npos,
                   "Card-specific address or explicit override reaches SSH");
-          require(no_connection_sharing(contents, destination),
-                  "Session start disables SSH connection sharing");
+          require(foreground_unshared(contents, destination),
+                  "Session start runs SSH in the foreground without connection sharing");
           require(contents.find(Runner::shell_escape("/tmp")) != std::string::npos &&
                       contents.find("/srv/simaai/incoming") == std::string::npos,
                   "Worker uses the platform default receive directory without configuration");
@@ -187,8 +192,8 @@ int main(int argc, char** argv) {
           std::ifstream stop_arguments(ssh_arguments);
           const std::string stopped((std::istreambuf_iterator<char>(stop_arguments)), {});
           require(stopped.find("kill -TERM") != std::string::npos &&
-                      no_connection_sharing(stopped, destination),
-                  "Session stop disables SSH connection sharing");
+                      foreground_unshared(stopped, destination),
+                  "Session stop runs SSH in the foreground without connection sharing");
           remote.start("target model", "draft model");
           std::ifstream pair_arguments(ssh_arguments);
           const std::string paired((std::istreambuf_iterator<char>(pair_arguments)), {});
@@ -198,6 +203,26 @@ int main(int argc, char** argv) {
           rejects([&] { remote.start("../outside", "draft"); });
         }
       }
+      // With ForkAfterAuthentication yes in the SSH configuration, ssh exits 0 before the card
+      // answers unless the call passes ForkAfterAuthentication=no.
+      std::ofstream(fake_ssh)
+          << "#!/bin/sh\ncase \"$FORKED $* \" in 1*|*\" ForkAfterAuthentication=no \"*) ;; "
+             "*) FORKED=1 \"$0\" \"$@\" & exit 0;; esac\nsleep 0.3\n"
+             "case \"$*\" in *kill*) exit 1;; esac\n";
+      g::ConnectionOptions connection;
+      connection.ssh_key = "test-key";
+      g::internal::RemoteSession remote(connection);
+      remote.start();
+      const auto stop_fails = [&] {
+        try {
+          remote.stop();
+        } catch (const std::runtime_error&) {
+          return true;
+        }
+        return false;
+      };
+      require(stop_fails(), "A stop that fails on the card after a delay must throw");
+      require(stop_fails(), "A failed stop keeps the session launched, so the next stop retries");
     }
     g::ConnectionOptions invalid_connection;
     invalid_connection.card_id = -1;
