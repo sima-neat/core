@@ -45,6 +45,8 @@ struct RuntimeStageQueueMsg {
   simaai::neat::graph::PortId in_port = simaai::neat::graph::kInvalidPort;
   Sample sample;
   std::size_t edge_index = invalid_edge_index();
+  // The caller's port_name when an input route rebuilt `sample`; on_input_drop reports it.
+  std::string drop_port;
 };
 
 struct RuntimeSinkQueueMsg {

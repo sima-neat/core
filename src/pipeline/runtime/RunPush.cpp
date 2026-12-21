@@ -17,6 +17,8 @@
 #include <mutex>
 #include <sstream>
 #include <string_view>
+#include <type_traits>
+#include <vector>
 
 namespace simaai::neat::graph {
 InputOptions input_opts_from_spec(const OutputSpec& spec, bool complete);
@@ -226,15 +228,30 @@ runtime::Endpoint named_input_endpoint_or_throw(const runtime::RunCore& core,
   return it->second;
 }
 
-runtime::EdgeRouterOptions
-graph_router_options_for_push(const runtime::RunCore& core, bool block,
-                              pipeline_internal::InputDropRecords* drops) {
+runtime::EdgeRouterOptions graph_router_options_for_push(const runtime::RunCore& core, bool block,
+                                                         pipeline_internal::InputDropRecords* drops,
+                                                         std::string_view drop_port) {
   return {.edge_queue = core.graph_options.edge_queue,
           .push_timeout_ms = block ? core.graph_options.push_timeout_ms : 0,
           .request_stop_on_backpressure = false,
           .public_try_push_policy =
               block ? std::nullopt : std::optional{core.graph_options.pipeline.overflow_policy},
-          .public_drops = block ? nullptr : drops};
+          .public_drops = block ? nullptr : drops,
+          .public_drop_port = drop_port};
+}
+
+// The port_name every pushed Sample shares, kept for on_input_drop when an input route rebuilds
+// them without it. Empty without a callback, or when one of them has none or they differ.
+std::string_view routed_drop_port(const runtime::RunCore& core, const Sample& msgs) {
+  if (!(core.graph_execution_ ? core.graph_options.pipeline.on_input_drop : core.opt.on_input_drop))
+    return {};
+  std::string_view port;
+  for (const auto& msg : msgs) {
+    if (msg.port_name.empty() || (!port.empty() && port != msg.port_name))
+      return {};
+    port = msg.port_name;
+  }
+  return port;
 }
 
 std::string default_input_name(const runtime::RunCore& core) {
@@ -286,7 +303,8 @@ Sample stamp_public_graph_ingress_sample(runtime::RunCore& core, const Sample& i
 
 bool push_graph_samples_to_endpoint(runtime::RunCore& core, const runtime::Endpoint& endpoint,
                                     std::string_view endpoint_name, const Sample& msgs, bool block,
-                                    pipeline_internal::InputDropRecords* drops = nullptr) {
+                                    pipeline_internal::InputDropRecords* drops = nullptr,
+                                    std::string_view drop_port = {}) {
   const auto* segment = graph_input_segment_for_endpoint(core, endpoint);
   if (segment && segment->public_input_contract) {
     for (const auto& msg : msgs)
@@ -346,7 +364,7 @@ bool push_graph_samples_to_endpoint(runtime::RunCore& core, const runtime::Endpo
                                          endpoint_name);
     if (!core.graph_push(endpoint.node, endpoint.port,
                          endpoint.port != simaai::neat::graph::kInvalidPort, stamped,
-                         graph_router_options_for_push(core, block, drops))) {
+                         graph_router_options_for_push(core, block, drops, drop_port))) {
       if (core.graph_public_input_closed())
         core.push_refused_after_close = true;
       return false;
@@ -391,23 +409,16 @@ std::optional<Sample> try_materialize_image_sample(const Sample& msg) {
 }
 #endif
 
-void release_realtime_credits_for_dropped_input(const InputItem& item, const char* mode) {
-  if (item.kind != QueuedInputKind::Message) {
-    return;
-  }
-  pipeline_internal::release_realtime_frame_credits_for_sample(item.msg, mode);
-}
-
 // A single-pipeline Run has one unnamed ingress.
 constexpr std::string_view kLinearIngressName = "default";
 
 // Describes an input a single-pipeline queue dropped. A Sample keeps its own kind and identity,
 // a raw image is a Tensor, and an opaque holder is Unknown.
 InputDropInfo describe_linear_drop(const runtime::RunCore& core, QueuedInputKind kind,
-                                   const Sample* msg, const cv::Mat* mat,
+                                   const Sample* msg, const cv::Mat* mat, std::string_view port,
                                    const char* reason) noexcept {
   if (kind == QueuedInputKind::Message && msg)
-    return pipeline_internal::describe_dropped_input(*msg, reason, kLinearIngressName);
+    return pipeline_internal::describe_dropped_input(*msg, reason, kLinearIngressName, port);
   InputDropInfo info = pipeline_internal::describe_dropped_input(
       kind == QueuedInputKind::Holder ? SampleKind::Unknown : SampleKind::Tensor, reason,
       kLinearIngressName);
@@ -426,15 +437,22 @@ InputDropInfo describe_linear_drop(const runtime::RunCore& core, QueuedInputKind
   return info;
 }
 
+// AdmissionDrop::enqueue evicts after the replacement is queued, so moving an item must not throw.
+// cv::Mat's move constructor only transfers pointers but is not declared noexcept.
+static_assert(std::is_nothrow_move_constructible_v<Sample> &&
+                  std::is_nothrow_move_constructible_v<Tensor>,
+              "moving a queued input must not throw");
+
 // What one admission to a single-pipeline queue dropped. Declare it before locking in_mu: it is
 // destroyed after the lock is released, also when admission throws. With `drops` set (a public
 // try_push with an on_input_drop callback) it then records the dropped input; internal segment
 // forwarding leaves it null, so its overflow is only counted on the segment. Last, it returns
 // the evicted input's realtime credits and releases its payload, outside the lock.
 struct AdmissionDrop {
-  AdmissionDrop(const runtime::RunCore& core, pipeline_internal::InputDropRecords* drops,
-                QueuedInputKind kind, const Sample* msg = nullptr, const cv::Mat* mat = nullptr)
-      : core(core), drops(drops), kind(kind), msg(msg), mat(mat) {
+  AdmissionDrop(runtime::RunCore& core, pipeline_internal::InputDropRecords* drops,
+                QueuedInputKind kind, const Sample* msg = nullptr, const cv::Mat* mat = nullptr,
+                std::string_view port = {})
+      : core(core), drops(drops), kind(kind), msg(msg), mat(mat), port(port) {
     if (drops)
       drops->reserve_one();
   }
@@ -442,16 +460,15 @@ struct AdmissionDrop {
   AdmissionDrop& operator=(const AdmissionDrop&) = delete;
   ~AdmissionDrop() {
     if (drops && refused)
-      drops->add(describe_linear_drop(core, kind, msg, mat, "overflow_drop_incoming"));
+      drops->add(describe_linear_drop(core, kind, msg, mat, port, "overflow_drop_incoming"));
     if (!evicted)
       return;
     if (drops)
       drops->add(describe_linear_drop(core, evicted->kind, &evicted->msg, &evicted->mat,
-                                      "overflow_keep_latest"));
-    // Collecting the credit keys allocates. A destructor cannot rethrow, and the eviction is
-    // already counted and recorded, so a failure is only logged.
+                                      evicted->drop_port, "overflow_keep_latest"));
+    // The keys were collected before the eviction; a failure to release them is only logged.
     try {
-      release_realtime_credits_for_dropped_input(*evicted, "async-input-drop-oldest");
+      pipeline_internal::release_realtime_frame_credits(evicted_credits, "async-input-drop-oldest");
     } catch (const std::exception& e) {
       std::fprintf(stderr, "[PIPELINE] releasing the credits of a dropped input failed: %s\n",
                    e.what());
@@ -460,14 +477,37 @@ struct AdmissionDrop {
     }
   }
 
-  const runtime::RunCore& core;
+  // Under in_mu, before anything changes: KeepLatest will replace the oldest input. Collecting
+  // its credit keys may throw, and then nothing was evicted, counted or recorded.
+  void prepare_replacement(const InputItem& oldest) {
+    if (oldest.kind == QueuedInputKind::Message)
+      evicted_credits = pipeline_internal::realtime_frame_credits_for_sample(oldest.msg);
+    replace_oldest = true;
+  }
+
+  // Under in_mu: queues `item`, then evicts the input prepare_replacement chose. The push commits
+  // here; a failure before it leaves the queue and its counters unchanged.
+  void enqueue(InputItem&& item) {
+    core.pipeline.in_queue.push_back(std::move(item));
+    if (replace_oldest) {
+      evicted.emplace(std::move(core.pipeline.in_queue.front()));
+      core.pipeline.in_queue.pop_front();
+      core.inputs_dropped.fetch_add(1, std::memory_order_relaxed);
+    }
+    core.inputs_enqueued.fetch_add(1, std::memory_order_relaxed);
+  }
+
+  runtime::RunCore& core;
   pipeline_internal::InputDropRecords* const drops;
   // The incoming input, described if DropIncoming refuses it.
   const QueuedInputKind kind;
   const Sample* const msg;
   const cv::Mat* const mat;
+  const std::string_view port;
+  bool refused = false;        // DropIncoming refused the incoming input.
+  bool replace_oldest = false; // KeepLatest replaces the oldest input when `enqueue` runs.
+  std::vector<pipeline_internal::RealtimeFrameCredit> evicted_credits;
   std::optional<InputItem> evicted; // The oldest waiting input KeepLatest replaced.
-  bool refused = false;             // DropIncoming refused the incoming input.
 };
 
 bool admit_input_queue_locked(runtime::RunCore& core, runtime::PipelineSegmentRuntime& segment,
@@ -510,11 +550,8 @@ bool admit_input_queue_locked(runtime::RunCore& core, runtime::PipelineSegmentRu
       return reject("queue_full_drop_newest");
     }
   } else if (core.opt.overflow_policy == OverflowPolicy::KeepLatest) {
-    if (run_internal::queue_full(segment.in_queue, max)) {
-      drop.evicted = std::move(segment.in_queue.front());
-      segment.in_queue.pop_front();
-      core.inputs_dropped.fetch_add(1, std::memory_order_relaxed);
-    }
+    if (run_internal::queue_full(segment.in_queue, max))
+      drop.prepare_replacement(segment.in_queue.front());
   }
 
   if ((core.stop_requested.load() || segment.stream.reached_eos())) {
@@ -550,17 +587,17 @@ bool push_mat_to_core(runtime::RunCore& core, const cv::Mat& input, bool block) 
     } else {
       item.mat = input;
     }
-    st->pipeline.in_queue.push_back(std::move(item));
-    st->inputs_enqueued.fetch_add(1, std::memory_order_relaxed);
+    drop.enqueue(std::move(item));
   }
   st->pipeline.in_cv.notify_one();
   return true;
 }
 
 bool push_message_to_core(runtime::RunCore& core, const Sample& msg, bool block,
-                          pipeline_internal::InputDropRecords* drops = nullptr) {
+                          pipeline_internal::InputDropRecords* drops = nullptr,
+                          std::string_view drop_port = {}) {
   if (core.graph_execution_) {
-    return core.push_samples(Sample{msg}, block, drops);
+    return core.push_samples(Sample{msg}, block, drops, drop_port);
   }
   if (!core.pipeline.supports_push) {
     throw_session_error(error_codes::kPipelineShape,
@@ -586,7 +623,7 @@ bool push_message_to_core(runtime::RunCore& core, const Sample& msg, bool block,
   std::chrono::steady_clock::time_point t_admit{};
   std::chrono::steady_clock::time_point t_copy{};
   auto* st = &core;
-  AdmissionDrop drop(core, drops, QueuedInputKind::Message, &msg);
+  AdmissionDrop drop(core, drops, QueuedInputKind::Message, &msg, nullptr, drop_port);
   {
     std::unique_lock<std::mutex> lock(st->pipeline.in_mu);
     q_before = st->pipeline.in_queue.size();
@@ -604,18 +641,19 @@ bool push_message_to_core(runtime::RunCore& core, const Sample& msg, bool block,
     if (force_copy && !st->pipeline.stream_opt.require_device_visible_input) {
       run_internal::force_copy_sample_if_zero_copy(copy);
     } else if (!input_prefers_device_storage(*st)) {
-      const std::size_t qsize = st->pipeline.in_queue.size();
+      // The input KeepLatest replaces is still queued until `enqueue`; it does not count.
+      const std::size_t qsize = st->pipeline.in_queue.size() - (drop.replace_oldest ? 1U : 0U);
       run_internal::maybe_force_copy_for_backpressure(
           copy, qsize, "queue_depth",
           pipeline_internal::env_bool("SIMA_GRAPH_ZERO_COPY_DEBUG", false));
     }
     item.msg = std::move(copy);
+    item.drop_port = drop_port;
     if (timing) {
       t_copy = std::chrono::steady_clock::now();
     }
-    st->pipeline.in_queue.push_back(std::move(item));
+    drop.enqueue(std::move(item));
     q_after = st->pipeline.in_queue.size();
-    st->inputs_enqueued.fetch_add(1, std::memory_order_relaxed);
   }
   st->pipeline.in_cv.notify_one();
   if (timing) {
@@ -691,8 +729,7 @@ bool push_public_mat(const std::shared_ptr<runtime::RunCore>& core, const cv::Ma
     } else {
       item.mat = input;
     }
-    st->pipeline.in_queue.push_back(std::move(item));
-    st->inputs_enqueued.fetch_add(1, std::memory_order_relaxed);
+    drop.enqueue(std::move(item));
   }
   st->pipeline.in_cv.notify_one();
   return true;
@@ -725,20 +762,20 @@ bool push_public_holder(const std::shared_ptr<runtime::RunCore>& core,
     item.kind = QueuedInputKind::Holder;
     item.holder = holder;
     item.holder_loans = std::move(loans);
-    st->pipeline.in_queue.push_back(std::move(item));
-    st->inputs_enqueued.fetch_add(1, std::memory_order_relaxed);
+    drop.enqueue(std::move(item));
   }
   st->pipeline.in_cv.notify_one();
   return true;
 }
 
 bool push_public_message(const std::shared_ptr<runtime::RunCore>& core, const Sample& msg,
-                         bool block, pipeline_internal::InputDropRecords* drops = nullptr) {
+                         bool block, pipeline_internal::InputDropRecords* drops = nullptr,
+                         std::string_view drop_port = {}) {
   if (!core) {
     throw_session_error(error_codes::kRuntimePush, "Run::push: stream is closed");
   }
   enforce_public_sample_push_transferable(msg, "Run::push");
-  return push_message_to_core(*core, msg, block, drops);
+  return push_message_to_core(*core, msg, block, drops, drop_port);
 }
 
 bool push_public_sample(const std::shared_ptr<runtime::RunCore>& core, const Sample& msg,
@@ -846,14 +883,13 @@ bool Run::push_impl(const simaai::neat::Tensor& input, bool block) {
     } else {
       item.tensor = input;
       if (!input_prefers_device_storage(*st)) {
-        const std::size_t qsize = st->pipeline.in_queue.size();
+        const std::size_t qsize = st->pipeline.in_queue.size() - (drop.replace_oldest ? 1U : 0U);
         run_internal::maybe_force_copy_for_backpressure(
             item.tensor, qsize, "queue_depth",
             pipeline_internal::env_bool("SIMA_GRAPH_ZERO_COPY_DEBUG", false));
       }
     }
-    st->pipeline.in_queue.push_back(std::move(item));
-    st->inputs_enqueued.fetch_add(1, std::memory_order_relaxed);
+    drop.enqueue(std::move(item));
   }
   st->pipeline.in_cv.notify_one();
   return true;
@@ -1194,7 +1230,8 @@ bool runtime::RunCore::push_pipeline_sample(const Sample& sample, bool block) {
 }
 
 bool runtime::RunCore::push_samples(const Sample& msgs, bool block,
-                                    pipeline_internal::InputDropRecords* drops) {
+                                    pipeline_internal::InputDropRecords* drops,
+                                    std::string_view drop_port) {
   if (mode == RunMode::Sync) {
     throw_session_error(
         error_codes::kRuntimePush,
@@ -1213,7 +1250,7 @@ bool runtime::RunCore::push_samples(const Sample& msgs, bool block,
               available_input_names(*this));
     }
     return push_graph_samples_to_endpoint(*this, *endpoint, default_input_name(*this), msgs, block,
-                                          drops);
+                                          drops, drop_port);
   }
   if (pipeline.input_route_processor) {
     return push_message_to_core(
@@ -1248,13 +1285,15 @@ bool Run::push(const Sample& msgs) {
   }
   if (core_ && core_->graph_execution_) {
     if (auto route = graph_default_input_route_processor(*core_)) {
-      return core_->push_samples(Sample{route->process_samples(msgs, "Run::push")}, true);
+      return core_->push_samples(Sample{route->process_samples(msgs, "Run::push")}, true, nullptr,
+                                 routed_drop_port(*core_, msgs));
     }
     return core_->push_samples(msgs, true);
   }
   if (core_ && core_->pipeline.input_route_processor) {
-    return push_message_impl(
-        core_->pipeline.input_route_processor->process_samples(msgs, "Run::push"), true);
+    return push_public_message(
+        core_, core_->pipeline.input_route_processor->process_samples(msgs, "Run::push"), true,
+        nullptr, routed_drop_port(*core_, msgs));
   }
   for (const auto& msg : msgs) {
     if (!push_sample_impl(msg, true)) {
@@ -1276,7 +1315,7 @@ bool Run::push(std::string_view input_name, const Sample& msgs) {
   if (auto route = graph_input_route_processor_for_endpoint(*core_, endpoint)) {
     return push_graph_samples_to_endpoint(*core_, endpoint, input_name,
                                           Sample{route->process_samples(msgs, "Run::push(name)")},
-                                          true);
+                                          true, nullptr, routed_drop_port(*core_, msgs));
   }
   return core_->push_named_samples(input_name, msgs, true);
 }
@@ -1291,14 +1330,14 @@ bool Run::try_push(const Sample& msgs) {
   if (core_ && core_->graph_execution_) {
     if (auto route = graph_default_input_route_processor(*core_)) {
       return core_->push_samples(Sample{route->process_samples(msgs, "Run::try_push")}, false,
-                                 drops.drops());
+                                 drops.drops(), routed_drop_port(*core_, msgs));
     }
     return core_->push_samples(msgs, false, drops.drops());
   }
   if (core_ && core_->pipeline.input_route_processor) {
     return push_public_message(
         core_, core_->pipeline.input_route_processor->process_samples(msgs, "Run::try_push"), false,
-        drops.drops());
+        drops.drops(), routed_drop_port(*core_, msgs));
   }
   for (const auto& msg : msgs) {
     if (!push_public_sample(core_, msg, false, drops.drops())) {
@@ -1321,7 +1360,7 @@ bool Run::try_push(std::string_view input_name, const Sample& msgs) {
   if (auto route = graph_input_route_processor_for_endpoint(*core_, endpoint)) {
     return push_graph_samples_to_endpoint(
         *core_, endpoint, input_name, Sample{route->process_samples(msgs, "Run::try_push(name)")},
-        false, drops.drops());
+        false, drops.drops(), routed_drop_port(*core_, msgs));
   }
   return core_->push_named_samples(input_name, msgs, false, drops.drops());
 }

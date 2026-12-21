@@ -8,6 +8,7 @@
 #include "nodes/io/Input.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/NeatError.h"
+#include "pipeline/internal/InputRouteProcessor.h"
 #include "pipeline/internal/RealtimeFrameCredit.h"
 #include "pipeline/Run.h"
 #include "pipeline/runtime/RunInternal.h"
@@ -687,6 +688,68 @@ void linear_keep_latest_returns_evicted_credit() {
   require(released() == 1, "closing the Run must not return the credit again");
 }
 
+// KeepLatest replaces the waiting input only when the push commits. If collecting the waiting
+// input's credit keys, or copying its replacement, runs out of memory, the call throws and the
+// waiting input stays queued with its credit: nothing is evicted, counted or reported.
+void linear_keep_latest_failure_keeps_waiting_input(bool fail_collecting_keys) {
+  using namespace simaai::neat;
+  const Sample seed = make_tensor_pair(7);
+  auto lane = pipeline_internal::make_realtime_frame_credit_lane(1);
+  const auto released = [&] {
+    return lane->released_by_output.load() + lane->released_without_output.load();
+  };
+  std::vector<std::int64_t> dropped;
+  Run run = make_tensor_pair_run(seed, OverflowPolicy::KeepLatest, [&](const InputDropInfo& info) {
+    dropped.push_back(info.frame_id);
+  });
+  const auto core = std::const_pointer_cast<runtime::RunCore>(run_internal::core(run));
+  require(run.try_push(seed), "warmup must be accepted");
+  require_tensor_pair(run.pull_tensors(2000), 7);
+
+  // Each name has its own length, so the failing allocation is the first copy of one of them.
+  const std::string credit_stream(57, 'c');
+  const std::string replacement_stream(83, 'r');
+  require(lane->gate->try_acquire(), "the test lane must grant its credit");
+  const std::uint64_t ns = pipeline_internal::next_realtime_frame_credit_namespace();
+  require(pipeline_internal::register_realtime_frame_credit(ns, credit_stream, 11, lane),
+          "the test credit must register");
+  const Sample credited = make_tensor_pair(11);
+  pipeline_internal::attach_realtime_frame_credit_to_sample(
+      credited, pipeline_internal::RealtimeFrameCredit{ns, credit_stream, 11});
+
+  auto timing_lock = park_linear_input_worker(run, *core, seed);
+  require(run.try_push(credited), "the credited input must be queued");
+  const auto dropped_before = core->inputs_dropped.load();
+  const auto enqueued_before = core->inputs_enqueued.load();
+  Sample replacement = make_tensor_pair(12);
+  replacement.stream_id = replacement_stream;
+  bool out_of_memory = false;
+  fail_next_allocation_of = (fail_collecting_keys ? credit_stream : replacement_stream).size() + 1;
+  try {
+    (void)run.try_push(replacement);
+  } catch (const std::bad_alloc&) {
+    out_of_memory = true;
+  }
+  fail_next_allocation_of = 0;
+  require(out_of_memory, "the allocation failure must reach the caller");
+  require(dropped.empty() && core->inputs_dropped.load() == dropped_before &&
+              core->inputs_enqueued.load() == enqueued_before,
+          "a failed replacement must not evict, count or report anything");
+  require(lane->gate->inflight() == 1 && released() == 0, "the waiting input must keep its credit");
+  {
+    std::lock_guard queue_lock(core->pipeline.in_mu);
+    require(core->pipeline.in_queue.size() == 1 &&
+                core->pipeline.in_queue.front().msg.frame_id == 11,
+            "the waiting input must stay queued");
+  }
+  require(run.try_push(make_tensor_pair(13)), "KeepLatest must accept the next replacement");
+  require(dropped == std::vector<std::int64_t>{11} && lane->gate->inflight() == 0 &&
+              released() == 1,
+          "the next replacement must evict the waiting input and return its credit once");
+  timing_lock.unlock();
+  run.close();
+}
+
 // When a later item of a Bundle throws, the input the call already dropped is still reported,
 // once, and the failing item's own error reaches the caller.
 void linear_bundle_error_reports_dropped_prefix() {
@@ -1039,6 +1102,90 @@ void public_format_change_statistic(bool named) {
   run.close();
 }
 
+// Rebuilds a pushed pair as the atomic TensorSet route does: the same tensors, frame and stream,
+// without the caller's port_name.
+struct PortlessRoute final : simaai::neat::pipeline_internal::InputRouteProcessor {
+  void validate_images(const std::vector<cv::Mat>&, const char*) const override {}
+  simaai::neat::Sample process_tensors(const simaai::neat::TensorList& inputs,
+                                       const char*) const override {
+    return simaai::neat::sample_from_tensors(inputs);
+  }
+  simaai::neat::Sample process_samples(const simaai::neat::Sample& inputs,
+                                       const char*) const override {
+    simaai::neat::Sample out = inputs.front();
+    out.port_name.clear();
+    return out;
+  }
+};
+
+simaai::neat::Sample make_tensor_pair_from(int id, const char* port) {
+  simaai::neat::Sample sample = make_tensor_pair(id);
+  sample.port_name = port;
+  return sample;
+}
+
+// A route that rebuilds the pushed Sample does not hide the caller's port_name: a drop reports
+// the port the dropped input was pushed with, also when a later call evicts it.
+void routed_drop_reports_caller_port(simaai::neat::OverflowPolicy policy, bool graph) {
+  using namespace simaai::neat;
+  const auto route = std::make_shared<PortlessRoute>();
+  DropLog log;
+  Run run;
+  std::shared_ptr<runtime::RunCore> core;
+  std::unique_lock<std::mutex> timing_lock;
+  std::int64_t waiting = 11;
+  if (graph) {
+    RunOptions options = named_pair_run_options(policy);
+    options.on_input_drop = log.callback();
+    run = build_stalled_named_pair_run(options);
+    core = std::const_pointer_cast<runtime::RunCore>(run_internal::core(run));
+    auto& plan = core->graph_execution().plan;
+    auto& segment = plan.pipeline_segments.at(plan.named_inputs.at("in").segment);
+    if (!segment.boundary_hints)
+      segment.boundary_hints.emplace();
+    segment.boundary_hints->input_route_processor = route;
+    waiting = 0;
+    while (waiting < 128 && run.push("in", make_tensor_pair_from(waiting, "sensor-A")))
+      ++waiting;
+    require(waiting > 0 && waiting < 128, "blocking push must time out on a full graph input");
+    --waiting;
+  } else {
+    const Sample seed = make_tensor_pair(7);
+    run = make_tensor_pair_run(seed, policy, log.callback());
+    core = std::const_pointer_cast<runtime::RunCore>(run_internal::core(run));
+    core->pipeline.input_route_processor = route;
+    require(run.try_push(seed), "warmup must be accepted");
+    require_tensor_pair(run.pull_tensors(2000), 7);
+    timing_lock = park_linear_input_worker(run, *core, seed);
+    require(run.try_push(make_tensor_pair_from(waiting, "sensor-A")),
+            "the first routed input must be queued");
+  }
+
+  const bool keep = policy == OverflowPolicy::KeepLatest;
+  const Sample incoming = make_tensor_pair_from(900, "sensor-B");
+  require((graph ? run.try_push("in", incoming) : run.try_push(incoming)) == keep,
+          "try_push must apply the configured policy to a routed input");
+  const auto drops = log.snapshot();
+  require(drops.size() == 1 && drops.front().reason == overflow_reason(policy),
+          "the routed overflow must be reported once");
+  // KeepLatest evicts the waiting input pushed with sensor-A; DropIncoming refuses sensor-B's.
+  require(drops.front().frame_id == (keep ? waiting : 900) &&
+              drops.front().stream_id == "stream0" &&
+              drops.front().port_name == (keep ? "sensor-A" : "sensor-B"),
+          "a routed drop must report the port its input was pushed with");
+  if (!graph) {
+    std::lock_guard queue_lock(core->pipeline.in_mu);
+    require(core->pipeline.in_queue.size() == 1 &&
+                core->pipeline.in_queue.front().msg.port_name.empty(),
+            "the routed handoff itself must stay without a port");
+    core->pipeline.in_queue.clear();
+  }
+  run.close_input();
+  if (timing_lock.owns_lock())
+    timing_lock.unlock();
+  run.close();
+}
+
 } // namespace
 
 RUN_TEST("unit_run_overflow_policy_parity_test", ([] {
@@ -1071,5 +1218,11 @@ RUN_TEST("unit_run_overflow_policy_parity_test", ([] {
            linear_bundle_error_reports_dropped_prefix();
            graph_bundle_allocation_failure_reports_dropped_prefix();
            linear_keep_latest_returns_evicted_credit();
+           linear_keep_latest_failure_keeps_waiting_input(true);
+           linear_keep_latest_failure_keeps_waiting_input(false);
+           for (auto policy : {OverflowPolicy::DropIncoming, OverflowPolicy::KeepLatest}) {
+             routed_drop_reports_caller_port(policy, false);
+             routed_drop_reports_caller_port(policy, true);
+           }
            runner_rejects_extra_tensor_inputs();
          }));

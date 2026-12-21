@@ -45,9 +45,14 @@ InputDropInfo describe_dropped_input(SampleKind kind, const char* reason,
 }
 
 InputDropInfo describe_dropped_input(const Sample& dropped, const char* reason,
-                                     std::string_view default_name) noexcept {
+                                     std::string_view default_name,
+                                     std::string_view port) noexcept {
   InputDropInfo info;
   copy_dropped_identity(info, dropped, default_name);
+  if (!port.empty()) {
+    info.port_name.clear(); // Unknown, not the rebuilt Sample's port, if the copy fails.
+    fill(info.port_name, port);
+  }
   fill(info.reason, reason);
   try {
     // The media description comes from metadata only; the payload is never mapped or copied.

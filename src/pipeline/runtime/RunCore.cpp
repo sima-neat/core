@@ -1041,7 +1041,7 @@ static bool enqueue_graph_input(RunCore& core, graph::runtime::BlockingQueue<Mes
     core.inputs_dropped.fetch_add(1, std::memory_order_relaxed);
     if (options.public_drops)
       options.public_drops->add(pipeline_internal::describe_dropped_input(
-          evicted->sample, "overflow_keep_latest", "default"));
+          evicted->sample, "overflow_keep_latest", "default", evicted->drop_port));
     pipeline_internal::release_realtime_frame_credits_for_sample(evicted->sample,
                                                                  "async-input-drop-oldest");
   } else if (result == QueueOffer::Full && policy == OverflowPolicy::DropIncoming) {
@@ -1049,7 +1049,7 @@ static bool enqueue_graph_input(RunCore& core, graph::runtime::BlockingQueue<Mes
     core.inputs_dropped.fetch_add(1, std::memory_order_relaxed);
     if (options.public_drops)
       options.public_drops->add(pipeline_internal::describe_dropped_input(
-          message.sample, "overflow_drop_incoming", "default"));
+          message.sample, "overflow_drop_incoming", "default", message.drop_port));
   }
   return result == QueueOffer::Enqueued || result == QueueOffer::ReplacedOldest;
 }
@@ -1089,7 +1089,10 @@ bool RunCore::graph_dispatch_to_stage_group(std::size_t group_index,
   }
 
   auto& stage = *execution.stages[pick];
-  RuntimeStageQueueMsg next{.in_port = port, .sample = std::move(sample), .edge_index = edge_index};
+  RuntimeStageQueueMsg next{.in_port = port,
+                            .sample = std::move(sample),
+                            .edge_index = edge_index,
+                            .drop_port = std::string(options.public_drop_port)};
   const auto cancelled = [&] {
     return graph_stop_requested() || (cancel_on_public_input_close && graph_public_input_closed());
   };
@@ -1191,7 +1194,8 @@ bool RunCore::graph_push(simaai::neat::graph::NodeId node_id, simaai::neat::grap
       return false;
     }
 
-    RuntimePipelineQueueMsg queued{.sample = sample};
+    RuntimePipelineQueueMsg queued{.sample = sample,
+                                   .drop_port = std::string(options.public_drop_port)};
     const auto cancelled = [this] { return graph_stop_requested() || graph_public_input_closed(); };
     const bool ok =
         enqueue_graph_input(*this, *pipe.transport.input_queue, std::move(queued), options);

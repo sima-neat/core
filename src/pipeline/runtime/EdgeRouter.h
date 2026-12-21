@@ -9,6 +9,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace simaai::neat::pipeline_internal {
@@ -25,6 +26,8 @@ struct EdgeRouterOptions {
   std::optional<OverflowPolicy> public_try_push_policy;
   // Owned by the public try_push call; set only when it has an on_input_drop callback.
   pipeline_internal::InputDropRecords* public_drops = nullptr;
+  // The caller's port_name when an input route rebuilt the pushed Sample.
+  std::string_view public_drop_port;
 };
 
 struct EdgeRouterDispatchOptions {

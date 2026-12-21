@@ -15,10 +15,12 @@ namespace simaai::neat::pipeline_internal {
 using InputDropCallback = std::function<void(const InputDropInfo&)>;
 
 // Describes a dropped Sample with its own kind and identity. `default_name` fills an empty
-// stream_id or port_name. Never throws: a field that cannot be filled (out of memory, or a
-// payload whose spec cannot be derived) stays unknown.
+// stream_id or port_name, and a nonempty `port` replaces the port_name of a Sample an input route
+// rebuilt. Never throws: a field that cannot be filled (out of memory, or a payload whose spec
+// cannot be derived) stays unknown.
 InputDropInfo describe_dropped_input(const Sample& dropped, const char* reason,
-                                     std::string_view default_name) noexcept;
+                                     std::string_view default_name,
+                                     std::string_view port = {}) noexcept;
 // Copies the dropped Sample's kind, frame_id, stream_id and port_name into `info`; an empty
 // stream_id or port_name becomes `default_name`. Never throws: a field that cannot be copied
 // stays empty, and the other fields are still filled.
