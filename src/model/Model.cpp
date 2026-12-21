@@ -3629,9 +3629,8 @@ public:
       return processed;
     }
     if (uses_direct_tensor_set_route()) {
-      // One Bundle item is the ingress list, one field per input, for one input as for several.
-      // validate_samples checks the fields exactly as the same items passed separately; the
-      // Bundle's own attributes are checked as for an atomic TensorSet item.
+      // One Bundle item is the ingress list, one field per input; its fields are validated like
+      // separate items and its own attributes like an atomic TensorSet item.
       if (inputs.size() == 1U && sample_represents_multi_ingress_item(inputs.front())) {
         const Sample& bundle = inputs.front();
         if (bundle.kind == SampleKind::Bundle) {
