@@ -4,6 +4,7 @@
 #include "nodes/common/Caps.h"
 #include "nodes/common/JpegParse.h"
 #include "nodes/common/Output.h"
+#include "nodes/common/Queue.h"
 #include "nodes/groups/VideoSender.h"
 #include "nodes/io/UsbCameraInput.h"
 #include "nodes/io/internal/UvcCamera.h"
@@ -624,11 +625,11 @@ void check_decode_format_check() {
     return decode;
   };
   const auto linear = [&](const std::shared_ptr<Node>& source, const SimaDecodeOptions& options,
-                          bool through_parse = false) {
+                          const std::vector<std::shared_ptr<Node>>& between = {}) {
     Graph graph;
     graph.add(source);
-    if (through_parse)
-      graph.add(simaai::neat::nodes::JpegParse());
+    for (const auto& node : between)
+      graph.add(node);
     graph.add(simaai::neat::nodes::SimaDecode(options));
     graph.add(simaai::neat::nodes::Output());
     return graph;
@@ -687,8 +688,15 @@ void check_decode_format_check() {
           "converted RGB from 4:2:2");
   refused(linear(camera(FormatTag::NV12), decode(FormatTag::NV16)),
           "JPEG 4:2:2 for out_format=NV16", "JPEG 4:2:0", "NV16 from 4:2:0");
-  refused(linear(camera(FormatTag::NV16), decode(FormatTag::NV12), true), from_422, "JPEG 4:2:2",
-          "through JpegParse");
+  refused(
+      linear(camera(FormatTag::NV16), decode(FormatTag::NV12), {simaai::neat::nodes::JpegParse()}),
+      from_422, "JPEG 4:2:2", "through JpegParse");
+  refused(linear(camera(FormatTag::NV16), decode(FormatTag::NV12), {simaai::neat::nodes::Queue()}),
+          from_422, "JPEG 4:2:2", "through Queue");
+  refused(linear(camera(FormatTag::NV12), decode(FormatTag::NV16),
+                 {simaai::neat::nodes::Queue(), simaai::neat::nodes::JpegParse(),
+                  simaai::neat::nodes::Queue(simaai::neat::QueueOptions{.max_buffers = 2})}),
+          "JPEG 4:2:2 for out_format=NV16", "JPEG 4:2:0", "through Queue, JpegParse and Queue");
 
   // The guide's fan-out: camera -> {SimaDecode, VideoSender passthrough}.
   const auto fan_out = [&](FormatTag sampling, FormatTag out) {
@@ -767,18 +775,25 @@ void check_decode_format_check() {
   // Matching formats, I420, and sources whose sampling is unknown are left to the decoder.
   accepted(linear(camera(FormatTag::NV16), decode(FormatTag::NV16)), "NV16 from 4:2:2");
   accepted(linear(camera(FormatTag::NV12), decode(FormatTag::NV12)), "NV12 from 4:2:0");
+  accepted(linear(camera(FormatTag::NV16), decode(FormatTag::NV16), {simaai::neat::nodes::Queue()}),
+           "NV16 from 4:2:2 through Queue");
   accepted(linear(camera(FormatTag::NV12), decode(FormatTag::RGB, false)),
            "converted RGB from 4:2:0");
   accepted(linear(camera(FormatTag::NV16), decode(FormatTag::I420)), "I420 from 4:2:2");
   accepted(linear(camera(FormatTag::NV16), decode(FormatTag::I420, false)),
            "converted I420 from 4:2:2");
   accepted(linear(camera(FormatTag::Auto), decode(FormatTag::NV12)), "unset sampling");
+  accepted(linear(camera(FormatTag::Auto), decode(FormatTag::NV12), {simaai::neat::nodes::Queue()}),
+           "unset sampling through Queue");
+  accepted(linear(camera(FormatTag::NV16), decode(FormatTag::NV12),
+                  {simaai::neat::nodes::Custom("identity")}),
+           "a node that may change the frames");
   uvc::ResolvedCamera yuyv{"/dev/video9", FormatTag::YUYV};
   yuyv.format = simaai::neat::UsbCameraFormat::YUYV;
   accepted(linear(uvc::camera_node(opt, yuyv), decode(FormatTag::NV12)), "YUYV capture");
   accepted(
       linear(simaai::neat::nodes::Custom("videotestsrc ! jpegenc", simaai::neat::InputRole::Source),
-             decode(FormatTag::NV12), true),
+             decode(FormatTag::NV12), {simaai::neat::nodes::JpegParse()}),
       "a source that does not know its sampling");
 
   // Sampling read in another mode is unknown for this one: UsbCameraInput(opt, info) with info

@@ -11,6 +11,7 @@
 #include "graph/nodes/StreamScheduler.h"
 #include "nodes/common/JpegParse.h"
 #include "nodes/common/Output.h"
+#include "nodes/common/Queue.h"
 #include "nodes/io/Input.h"
 #include "nodes/io/UdpOutput.h"
 #include "nodes/io/internal/JpegRtpUdpSink.h"
@@ -1685,8 +1686,8 @@ void validate_unique_source_buffer_names(
   }
 }
 
-// Fails build when a JPEG SimaDecode, fed only through JpegParse by a source of known sampling,
-// would refuse its first frame. Each vertex is marked once per sampling, so cycles terminate.
+// Fails build when a JPEG SimaDecode, fed through JpegParse and Queue only by a source of known
+// sampling, would refuse its first frame. Each vertex is marked once per sampling, so cycles end.
 template <typename Edges>
 void validate_jpeg_decode_formats(std::span<const std::shared_ptr<simaai::neat::Node>> vertices,
                                   const Edges& edges) {
@@ -1717,7 +1718,8 @@ void validate_jpeg_decode_formats(std::span<const std::shared_ptr<simaai::neat::
           continue;
         }
         source[to] = source[current];
-        if (dynamic_cast<const simaai::neat::JpegParse*>(vertices[to].get())) {
+        if (dynamic_cast<const simaai::neat::JpegParse*>(vertices[to].get()) ||
+            dynamic_cast<const simaai::neat::Queue*>(vertices[to].get())) {
           pending.push_back(to);
         }
       }
