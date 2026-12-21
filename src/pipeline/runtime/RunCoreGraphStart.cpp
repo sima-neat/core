@@ -730,14 +730,8 @@ void build_adjacency_and_sinks(const std::shared_ptr<RunCore>& core) {
   }
 }
 
-// Loaned frames a producer segment's graph-internal outputs can hold while its pump must still
-// pull: the frame in hand; per first RealtimeLatestByStream edge its key's admitted frames plus the
-// pending one (frames past that boundary keep its credit); per forwarding stage its queues and the
-// frames its instances hold; and develop's edge-queue allowance once if a Default consumer is
-// reached. The admission bound assumes one credited stream key per producer edge: a sample is
-// credited when it carries a stream id and a frame id. Samples the link admits without a credit,
-// and several credited keys sharing one producer edge, are not covered. Returns 0 when no output
-// reaches a realtime link, and SIZE_MAX when a reached link admits without any limit.
+// Frames a producer's internal outputs can hold up to their first realtime links, for one credited
+// stream key per edge. 0: no realtime link; SIZE_MAX: a link admits without a limit.
 std::size_t realtime_producer_retention(const ExecutionGraphRuntime& execution,
                                         const PipelineSegmentPlan& seg, std::size_t edge_queue) {
   const ExecutionGraphPlan& plan = execution.plan;
@@ -786,9 +780,8 @@ std::size_t realtime_producer_retention(const ExecutionGraphRuntime& execution,
   return realtime == 0 ? 0 : 1 + realtime + transit + (default_consumer ? edge_queue : 0);
 }
 
-// start_pipeline_segment() raises each producer's graph-internal loan window to this floor. A
-// retention the kernel-runner output pool cannot hold at full execution capacity, including an
-// unbounded one, keeps the tune's window: no finite window covers such a link.
+// Raises each producer's loan window to its retention when the kernel-runner pool holds that at
+// full execution capacity; otherwise the tune's window stays.
 void size_realtime_producer_loan_windows(const std::shared_ptr<RunCore>& core) {
   const std::size_t edge_queue = core->graph_options.edge_queue;
   if (edge_queue == 0)

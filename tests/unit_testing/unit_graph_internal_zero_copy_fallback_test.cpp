@@ -1917,6 +1917,9 @@ struct RealtimeLoanGraph {
               " realtime links into StreamScheduler and the rest into the graph sink");
     if (spec.mode == RunMode::Sync)
       check(parent->graph_options.edge_queue == 1U, "Sync must resolve an edge queue of one");
+    // The link publishes a frame before it counts it, so a pulled startup frame may be uncounted.
+    if (spec.producers == Producers::Inputs)
+      wait_for("counting both startup frames", [&] { return stats().scheduled == 2U; });
   }
 
   // A device frame as the first producer emits it. Frames pushed through an Input carry its name
@@ -2158,6 +2161,12 @@ void require_multiplexed_stream_ids_keep_static_window() {
             << ", startup credits " << credits << ", " << fixture.state();
     throw std::runtime_error(failure.str());
   }
+  for (const auto& [id, key] : {std::pair{1, "a"}, std::pair{2, "b"}}) {
+    Sample output;
+    require(fixture.parent->pull_named_output("detections", 5000, output) == PullStatus::Ok &&
+                output.frame_id == id && output.stream_id == key,
+            "the scheduled samples must be the injected multiplexed frames");
+  }
 }
 
 // A sample with two device holders uses one window slot and two holder credits.
@@ -2189,6 +2198,10 @@ void require_holder_arity_scales_realtime_window() {
             << stream.holder_loan_credits << ", " << fixture.state();
     throw std::runtime_error(failure.str());
   }
+  Sample output;
+  require(fixture.parent->pull_named_output("detections", 5000, output) == PullStatus::Ok &&
+              output.frame_id == 1 && output.tensors.size() == 2U,
+          "the scheduled sample must be the injected two-holder frame");
 }
 
 // A raised window grows an accelerator stage's output pool by the same amount, keeps a larger
