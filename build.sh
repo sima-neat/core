@@ -1192,13 +1192,17 @@ fetch_neat_llima_vulcan_artifacts() {
       echo "ERROR: Failed to resolve exact tag-snap LLiMa Vulcan artifact: ${NEAT_LLIMA_VULCAN_REPOSITORY}@${llima_ref}" >&2
       exit 1
     fi
-    if [[ "${NEAT_LLIMA_SNAP_POLICY}" != "ON" || "${llima_ref}" == "develop:latest" ]]; then
+    local fallback_ref=""
+    if [[ "${NEAT_LLIMA_SNAP_POLICY}" == "ON" ]]; then
+      fallback_ref="$(python3 "${REPO_ROOT}/tools/ci/snap_fallback.py" "${NEAT_DEPS_MANIFEST}")" || exit 1
+    fi
+    if [[ -z "${fallback_ref}" || "${llima_ref}" == "${fallback_ref}:latest" ]]; then
       echo "ERROR: Failed to resolve LLiMa Vulcan artifact: ${NEAT_LLIMA_VULCAN_REPOSITORY}@${llima_ref}" >&2
       exit 1
     fi
 
-    echo "No LLiMa Vulcan artifact found for '${llima_ref}'; retrying develop:latest." >&2
-    llima_ref="develop:latest"
+    echo "No LLiMa Vulcan artifact found for '${llima_ref}'; retrying ${fallback_ref}:latest." >&2
+    llima_ref="${fallback_ref}:latest"
     if ! resolve_output="$("${SIMA_CLI_BIN}" "${base_args[@]}" "${NEAT_LLIMA_VULCAN_REPOSITORY}@${llima_ref}" --json)"; then
       echo "ERROR: Failed to resolve fallback LLiMa Vulcan artifact: ${NEAT_LLIMA_VULCAN_REPOSITORY}@${llima_ref}" >&2
       exit 1
