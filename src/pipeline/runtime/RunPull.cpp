@@ -829,6 +829,7 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
     st->pipeline.out_cv.notify_one();
     if (st->push_sample_policy != runtime::PushSamplePolicy::PreserveSample) {
       pipeline_internal::release_realtime_frame_credits_for_sample(out, "async-output-pull");
+      pipeline_internal::detach_realtime_frame_credits(out);
     }
     return PullStatus::Ok;
   }

@@ -198,7 +198,7 @@ void warn_ambiguous_credit_locked() {
 // producers completing in a different order, including across concurrent Runs.
 bool find_credit_entry_for_credit_locked(const RealtimeFrameCredit& credit,
                                          std::shared_ptr<CreditEntry>* out_entry,
-                                         CreditKey* out_key) {
+                                         CreditKey* out_key, bool* ambiguous = nullptr) {
   if (credit.stream_id.empty() || credit.frame_id < 0) {
     return false;
   }
@@ -219,6 +219,9 @@ bool find_credit_entry_for_credit_locked(const RealtimeFrameCredit& credit,
     }
     if (*out_entry) {
       warn_ambiguous_credit_locked();
+      if (ambiguous) {
+        *ambiguous = true;
+      }
       return false;
     }
     *out_entry = item.second;
@@ -227,13 +230,14 @@ bool find_credit_entry_for_credit_locked(const RealtimeFrameCredit& credit,
   return *out_entry != nullptr;
 }
 
-bool release_credit_for_frame(const RealtimeFrameCredit& credit, const char* mode, bool by_output) {
+bool release_credit_for_frame(const RealtimeFrameCredit& credit, const char* mode, bool by_output,
+                              bool* ambiguous) {
   std::shared_ptr<CreditEntry> entry;
   CreditKey selected;
   bool final_release;
   {
     std::lock_guard<std::mutex> lock(credit_registry_mutex());
-    if (!find_credit_entry_for_credit_locked(credit, &entry, &selected)) {
+    if (!find_credit_entry_for_credit_locked(credit, &entry, &selected, ambiguous)) {
       return false;
     }
     final_release = consume_credit_ref_locked(entry);
@@ -265,7 +269,8 @@ bool alias_key_matches_unqualified(const CreditAliasKey& candidate, const Credit
   return candidate.stream_id.empty();
 }
 
-bool release_credit_for_alias_key(const CreditAliasKey& key, const char* mode, bool by_output) {
+bool release_credit_for_alias_key(const CreditAliasKey& key, const char* mode, bool by_output,
+                                  bool* ambiguous) {
   if (key.seq < 0) {
     return false;
   }
@@ -291,6 +296,7 @@ bool release_credit_for_alias_key(const CreditAliasKey& key, const char* mode, b
         // The stream-specific and streamless aliases may name the same entry.
         if (entry && entry != item.second) {
           warn_ambiguous_credit_locked();
+          *ambiguous = true;
           return false;
         }
         selected = item.first;
@@ -522,18 +528,20 @@ bool retain_registered_realtime_frame_credits(const std::vector<RealtimeFrameCre
 bool release_registered_realtime_frame_credit(const RealtimeFrameCredit& credit, const char* mode,
                                               bool by_output) {
   const CreditKey key{credit.namespace_id, credit.stream_id, credit.frame_id};
-  bool released = release_credit_for_frame(credit, mode, by_output);
-  if (!released && credit.input_seq >= 0) {
+  // Several admissions match: a sequence alias could name another stream's frame.
+  bool ambiguous = false;
+  bool released = release_credit_for_frame(credit, mode, by_output, &ambiguous);
+  if (!released && !ambiguous && credit.input_seq >= 0) {
     released =
         release_credit_for_alias_key(CreditAliasKey{credit.namespace_id, credit.stream_id,
                                                     credit.input_seq, CreditSeqKind::InputSeq},
-                                     mode, by_output);
+                                     mode, by_output, &ambiguous);
   }
-  if (!released && credit.orig_input_seq >= 0) {
+  if (!released && !ambiguous && credit.orig_input_seq >= 0) {
     released = release_credit_for_alias_key(CreditAliasKey{credit.namespace_id, credit.stream_id,
                                                            credit.orig_input_seq,
                                                            CreditSeqKind::OrigInputSeq},
-                                            mode, by_output);
+                                            mode, by_output, &ambiguous);
   }
   if (!released && credit_debug_enabled()) {
     const int seen = credit_miss_debug_logs().fetch_add(1, std::memory_order_relaxed);

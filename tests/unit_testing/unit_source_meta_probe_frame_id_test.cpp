@@ -224,6 +224,26 @@ void check_independent_source_credits() {
   require(a->gate->inflight() == 0 && b->gate->inflight() == 0,
           "model credits remained after graph stop");
 
+  // An ambiguous public ID must not fall through to another stream's input sequence.
+  auto other = credits::make_realtime_frame_credit_lane(1);
+  const auto other_output = through_model(other, "other");
+  const auto first_ns = credits::next_realtime_frame_credit_namespace();
+  const auto second_ns = credits::next_realtime_frame_credit_namespace();
+  require(a->gate->try_acquire() && b->gate->try_acquire() &&
+              credits::register_realtime_frame_credit(first_ns, "camera", 0, a) &&
+              credits::register_realtime_frame_credit(second_ns, "camera", 0, b),
+          "could not register two admissions of camera frame zero");
+  require(!credits::release_registered_realtime_frame_credit(
+              {0, "camera", 0, other_output.input_seq}, "ambiguous-output", true) &&
+              a->gate->inflight() == 1 && b->gate->inflight() == 1 && other->gate->inflight() == 1,
+          "an ambiguous public ID released another stream's credit by input sequence");
+  for (const auto ns : {first_ns, second_ns}) {
+    credits::release_all_registered_realtime_frame_credits(ns, "graph-stop");
+  }
+  credits::release_realtime_frame_credits_for_sample(other_output, "graph-sink-pull");
+  require(a->gate->inflight() == 0 && b->gate->inflight() == 0 && other->gate->inflight() == 0,
+          "ambiguity check left a credit held");
+
   // A downstream realtime link can rename the stream before a second model.
   const auto renamed = through_model(a, "left");
   const auto attached = credits::attached_realtime_frame_credits_from_sample(renamed);
@@ -258,7 +278,10 @@ void check_independent_source_credits() {
     require(router.dispatch_to_targets(targets, std::move(output), {}, {}),
             "model fan-out dispatch failed");
     require(a->gate->inflight() == 1, "Latest released the EveryFrame branch too");
-    require(graph->graph_pull(1, 0).has_value(), "EveryFrame output was lost");
+    const auto pulled = graph->graph_pull(1, 0);
+    require(pulled.has_value(), "EveryFrame output was lost");
+    require(credits::attached_realtime_frame_credits_from_sample(*pulled).empty(),
+            "a pulled output kept an admission another Run would reuse");
     require(a->gate->inflight() == 0, "unread Latest output held the only admission credit");
   }
   const auto last = graph->graph_pull(2, 0);
@@ -275,6 +298,19 @@ void check_independent_source_credits() {
   require(graph->graph_pull(1, 0) && graph->graph_pull(1, 0) && a->gate->inflight() == 0 &&
               b->gate->inflight() == 0,
           "EveryFrame pulls did not release both credits");
+
+  // A copy under sink pressure keeps each frame's own admission, even when both sources
+  // publish frame zero.
+  runtime::EdgeRouterCallbacks copying;
+  copying.prepare_sink_sample = [](runtime::GraphSinkQueue::Delivery, Sample& sample, std::size_t,
+                                   std::size_t) { sample.tensor = sample.tensor->clone(); };
+  const std::vector<Target> every_frame{{Target::Kind::GraphSink, 1}};
+  require(router.dispatch_to_targets(every_frame, through_model(a), {}, copying) &&
+              router.dispatch_to_targets(every_frame, through_model(b), {}, copying),
+          "could not queue copied model outputs");
+  require(graph->graph_pull(1, 0) && graph->graph_pull(1, 0) && a->gate->inflight() == 0 &&
+              b->gate->inflight() == 0,
+          "a pressure copy lost the frame's admission");
 }
 
 // Keep the parent from draining the child until its one-slot output queue

@@ -1633,6 +1633,7 @@ void RunCore::graph_finish_sink_pull(Sample& sample, GraphSinkQueue::Delivery de
   if (release_credits) {
     pipeline_internal::release_realtime_frame_credits_for_sample(sample, "graph-sink-pull");
   }
+  pipeline_internal::detach_realtime_frame_credits(sample);
   if (delivery == GraphSinkQueue::Delivery::Owned &&
       run_internal::sample_needs_owned_copy(sample)) {
     pipeline_internal::materialize_owned_output(sample);

@@ -384,6 +384,15 @@ bool flatten_bundle_into_tensor_set(simaai::neat::Sample& sample,
   return true;
 }
 
+// A pending frame holds no admission of this link, and its public ID can name another
+// frame's admission, so it returns only the credits it carries.
+std::vector<pipeline_internal::RealtimeFrameCredit>
+carried_realtime_frame_credits(const simaai::neat::Sample& sample) {
+  auto credits = pipeline_internal::realtime_frame_credits_for_sample(sample);
+  std::erase_if(credits, [](const auto& credit) { return credit.namespace_id == 0; });
+  return credits;
+}
+
 } // namespace
 
 RealtimeLatestLink::RealtimeLatestLink(DownstreamTarget downstream, GraphLinkOptions options,
@@ -469,7 +478,7 @@ bool RealtimeLatestLink::offer(simaai::neat::Sample&& sample, std::size_t edge_i
   {
     std::lock_guard<std::mutex> lock(mu_);
     if (closed_ || finishing_) {
-      credits_to_release = pipeline_internal::realtime_frame_credits_for_sample(sample);
+      credits_to_release = carried_realtime_frame_credits(sample);
       release_mode = "graph-realtime-offer-closed";
     } else {
       Pending& pending = pending_[key];
@@ -482,8 +491,7 @@ bool RealtimeLatestLink::offer(simaai::neat::Sample&& sample, std::size_t edge_i
                        static_cast<long long>(pending.sample.frame_id), sample.stream_id.c_str(),
                        static_cast<long long>(sample.frame_id));
         }
-        const auto overwritten_credits =
-            pipeline_internal::realtime_frame_credits_for_sample(pending.sample);
+        const auto overwritten_credits = carried_realtime_frame_credits(pending.sample);
         credits_to_release.insert(credits_to_release.end(), overwritten_credits.begin(),
                                   overwritten_credits.end());
         release_mode = "graph-realtime-overwrite";
@@ -576,7 +584,7 @@ void RealtimeLatestLink::close() {
       if (!pending.has_sample) {
         continue;
       }
-      const auto credits = pipeline_internal::realtime_frame_credits_for_sample(pending.sample);
+      const auto credits = carried_realtime_frame_credits(pending.sample);
       pending_credits.insert(pending_credits.end(), credits.begin(), credits.end());
       pending.has_sample = false;
       pending.queued = false;
@@ -1019,6 +1027,12 @@ bool EdgeRouter::push_to_sink(simaai::neat::graph::NodeId sink_node, Sample&& sa
   if (callbacks.prepare_sink_sample) {
     callbacks.prepare_sink_sample(sink_it->second->delivery(), sample, qsize,
                                   sink_backpressure_context);
+    // A pressure copy replaces the storage that carries the frame's admissions.
+    for (const auto& credit : realtime_credits) {
+      if (credit.graph_private) {
+        pipeline_internal::attach_realtime_frame_credit_to_sample(sample, credit);
+      }
+    }
   }
 
   const auto trace = trace_graph_message_push(runtime_, edge_index, sample);
