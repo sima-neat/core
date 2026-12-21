@@ -184,12 +184,8 @@ std::vector<PreprocessRoi> rois = {
 
 ## 이 동작을 검증하는 테스트
 
-이 저장소에는 사용자 인터페이스 경로와 기능적 ROI 동작에 대한 빠른 테스트 커버리지가 포함되어 있습니다.
-
-- `preproc_roi_batch_functional_test`
-- `preproc_roi_user_smoke_test`
-
-이 기능은 여러 이미지, 여러 관심 영역(ROI), 프레임 외부 패딩, 크기 조정/레터박스 동작, 정규화된 출력, 그리고 고밀도/테셀레이션된 BF16/INT8 처리 방식을 지원합니다.
+- `preproc_roi_user_smoke_test`는 사용자용 ROI 경로의 종단 간 시나리오 중 일부를 스모크 테스트로 실행합니다.
+- `preproc_roi_batch_functional_test`는 장시간 종단 간 기능 테스트 전체를 실행합니다. 여러 이미지와 ROI, 프레임 밖 패딩, 크기 조정과 레터박스, 정규화된 출력, 밀집 및 테셀레이션 BF16/INT8 경로를 검증합니다.
 
 ## 참조:
 
