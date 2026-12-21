@@ -1787,44 +1787,6 @@ bool sample_has_device_gstsample_holder(const Sample& sample) {
   return false;
 }
 
-void attach_holder_loan_release_to_sample(Sample& sample,
-                                          const pipeline_internal::HolderLoanGatePtr& gate) {
-  if (!gate) {
-    return;
-  }
-  std::vector<const void*> seen_storage;
-  auto attach_tensor = [&](Tensor& tensor) {
-    if (!tensor_is_device_gstsample_holder(tensor)) {
-      return;
-    }
-    const void* key = tensor.storage.get();
-    if (std::find(seen_storage.begin(), seen_storage.end(), key) != seen_storage.end()) {
-      return;
-    }
-    seen_storage.push_back(key);
-    auto original_holder = tensor.storage->holder;
-    tensor.storage->holder =
-        std::shared_ptr<void>(original_holder.get(), [original_holder, gate](void*) mutable {
-          original_holder.reset();
-          gate->release();
-        });
-  };
-  auto walk = [&](auto&& self, Sample& s) -> void {
-    if (sample_has_tensor_list(s)) {
-      for (auto& tensor : s.tensors) {
-        attach_tensor(tensor);
-      }
-    }
-    if (s.tensor.has_value()) {
-      attach_tensor(*s.tensor);
-    }
-    for (auto& field : s.fields) {
-      self(self, field);
-    }
-  };
-  walk(walk, sample);
-}
-
 std::optional<Sample>
 instantiate_tensor_set_from_cached_decode(GstSample* sample, const char* where,
                                           const CachedTensorSetOutputDecode& cache) {

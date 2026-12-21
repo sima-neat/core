@@ -14,7 +14,6 @@
 #include "pipeline/internal/EnvUtil.h"
 #include "pipeline/internal/InputPolicy.h"
 #include "pipeline/internal/TensorMath.h"
-#include "pipeline/internal/TempJsonFileUtil.h"
 #include "pipeline/internal/contract/CompiledNodeContract.h"
 #include "pipeline/internal/contract/ContractFacts.h"
 #include "pipeline/internal/sima/BoxDecodeTypeUtils.h"
@@ -958,8 +957,6 @@ static OrganizedModelPackage extract_and_organize(const std::string& tar_path,
   }
 }
 
-static std::string make_temp_json_path(const std::string& dir, const std::string& tag);
-
 static std::string update_input_buffers_name(const std::string& file_path,
                                              const std::string& previous_node_name) {
   std::ifstream json_file(file_path);
@@ -981,93 +978,6 @@ static std::string update_input_buffers_name(const std::string& file_path,
   }
 
   return "input_buffers->name not found.";
-}
-
-static std::string rewrite_node_and_input_names(const std::string& file_path,
-                                                const std::string& tag,
-                                                const std::string& node_name,
-                                                const std::string& previous_node_name,
-                                                bool set_next_cpu, int next_cpu) {
-  std::ifstream json_file(file_path);
-  if (!json_file.is_open()) {
-    return file_path;
-  }
-
-  json json_data;
-  json_file >> json_data;
-
-  if (set_next_cpu && json_data.contains("simaai__params") &&
-      json_data["simaai__params"].is_object()) {
-    json_data["simaai__params"]["next_cpu"] = next_cpu;
-  }
-
-  if (!node_name.empty()) {
-    json_data["node_name"] = node_name;
-  }
-
-  if (!previous_node_name.empty() && json_data.contains("input_buffers") &&
-      json_data["input_buffers"].is_array() && !json_data["input_buffers"].empty() &&
-      json_data["input_buffers"][0].is_object()) {
-    json_data["input_buffers"][0]["name"] = previous_node_name;
-  }
-
-  const std::string out_path = make_temp_json_path("/tmp", tag);
-  std::ofstream updated_json_file(out_path);
-  if (!updated_json_file.is_open()) {
-    return file_path;
-  }
-  updated_json_file << json_data.dump(4);
-  return out_path;
-}
-
-static bool parse_mla_next_cpu_override(int& out) {
-  const char* v = std::getenv("SIMA_MLA_NEXT_CPU");
-  if (!v || !*v)
-    return false;
-  std::string s(v);
-  std::string upper = to_upper(s);
-  if (upper == "APU") {
-    out = 0;
-    return true;
-  }
-  if (upper == "CVU" || upper == "MLA") {
-    out = 1;
-    return true;
-  }
-  char* end = nullptr;
-  long val = std::strtol(v, &end, 10);
-  if (end && *end == '\0') {
-    out = static_cast<int>(val);
-    return true;
-  }
-  return false;
-}
-
-static void update_mla_next_cpu(const std::string& file_path, int next_cpu) {
-  std::ifstream json_file(file_path);
-  if (!json_file.is_open())
-    return;
-
-  json json_data;
-  json_file >> json_data;
-
-  if (!json_data.contains("simaai__params") || !json_data["simaai__params"].is_object()) {
-    return;
-  }
-
-  json_data["simaai__params"]["next_cpu"] = next_cpu;
-  std::ofstream updated_json_file(file_path);
-  if (!updated_json_file.is_open())
-    return;
-  updated_json_file << json_data.dump(4);
-}
-
-static std::string make_temp_json_path(const std::string& dir, const std::string& tag) {
-  std::string prefix = "sima_mpk";
-  if (!tag.empty()) {
-    prefix += "_" + tag;
-  }
-  return pipeline_internal::make_temp_json_path(dir, prefix, "ModelPack");
 }
 
 static bool
@@ -3390,11 +3300,11 @@ ModelPack::ModelPack(const std::string& tar_gz) {
 ModelPack::ModelPack(const std::string& tar_gz, const std::string& media_type,
                      const std::string& format, int depth, int max_width, int max_height,
                      int max_depth, bool normalize, std::vector<float> mean,
-                     std::vector<float> stddev, const std::string& preproc_next_cpu,
-                     PipelineType requested_pipeline_type, const std::string& upstream_name,
-                     int num_buffers_cvu, int num_buffers_mla, int queue_max_buffers,
-                     int64_t queue_max_time_ns, const std::string& queue_leaky,
-                     const std::string& name_suffix, const InferenceTerminalPolicy& terminal_policy,
+                     std::vector<float> stddev, PipelineType requested_pipeline_type,
+                     const std::string& upstream_name, int num_buffers_cvu, int num_buffers_mla,
+                     int queue_max_buffers, int64_t queue_max_time_ns,
+                     const std::string& queue_leaky, const std::string& name_suffix,
+                     const InferenceTerminalPolicy& terminal_policy,
                      bool cleanup_extracted_model_data) {
   Config cfg;
   cfg.normalize = normalize;
@@ -3404,7 +3314,6 @@ ModelPack::ModelPack(const std::string& tar_gz, const std::string& media_type,
   cfg.max_input_width = max_width;
   cfg.max_input_height = max_height;
   cfg.max_input_depth = max_depth;
-  cfg.preproc_next_cpu = preproc_next_cpu;
   cfg.requested_pipeline_type = requested_pipeline_type;
   if (!upstream_name.empty())
     cfg.upstream_name = upstream_name;
@@ -3432,17 +3341,17 @@ ModelPack::ModelPack(const std::string& tar_gz, const std::string& media_type,
 #if defined(SIMA_WITH_OPENCV)
 ModelPack::ModelPack(const std::string& tar_gz, const cv::Mat& mat, int max_width, int max_height,
                      int max_depth, bool normalize, std::vector<float> mean,
-                     std::vector<float> stddev, const std::string& preproc_next_cpu,
-                     PipelineType requested_pipeline_type, const std::string& upstream_name,
-                     int num_buffers_cvu, int num_buffers_mla, int queue_max_buffers,
-                     int64_t queue_max_time_ns, const std::string& queue_leaky,
-                     const std::string& name_suffix, const InferenceTerminalPolicy& terminal_policy,
+                     std::vector<float> stddev, PipelineType requested_pipeline_type,
+                     const std::string& upstream_name, int num_buffers_cvu, int num_buffers_mla,
+                     int queue_max_buffers, int64_t queue_max_time_ns,
+                     const std::string& queue_leaky, const std::string& name_suffix,
+                     const InferenceTerminalPolicy& terminal_policy,
                      bool cleanup_extracted_model_data)
     : ModelPack(tar_gz, "video/x-raw", (mat.channels() == 1) ? "GRAY" : "BGR", mat.channels(),
                 max_width, max_height, max_depth, normalize, std::move(mean), std::move(stddev),
-                preproc_next_cpu, requested_pipeline_type, upstream_name, num_buffers_cvu,
-                num_buffers_mla, queue_max_buffers, queue_max_time_ns, queue_leaky, name_suffix,
-                terminal_policy, cleanup_extracted_model_data) {}
+                requested_pipeline_type, upstream_name, num_buffers_cvu, num_buffers_mla,
+                queue_max_buffers, queue_max_time_ns, queue_leaky, name_suffix, terminal_policy,
+                cleanup_extracted_model_data) {}
 #endif
 
 ModelPack ModelPack::clone_with_buffers(int num_buffers_cvu, int num_buffers_mla) const {

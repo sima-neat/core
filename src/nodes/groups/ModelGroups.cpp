@@ -8,6 +8,7 @@
 
 #include <memory>
 #include <array>
+#include <cstdio>
 #include <string>
 #include <utility>
 #include <vector>
@@ -15,7 +16,31 @@
 namespace simaai::neat::nodes::groups {
 namespace {
 
-simaai::neat::Model load_model(const std::string& tar_gz, const InferOptions& opt) {
+void warn_ignored_infer_options(const InferOptions& opt, const char* where) {
+  const InferOptions defaults;
+  std::string names;
+  const auto note = [&names](bool changed, const char* name) {
+    if (changed)
+      names += (names.empty() ? "" : ", ") + std::string(name);
+  };
+  note(opt.preproc_next_cpu != defaults.preproc_next_cpu, "preproc_next_cpu");
+  note(opt.num_buffers_cvu != defaults.num_buffers_cvu, "num_buffers_cvu");
+  note(opt.num_buffers_mla != defaults.num_buffers_mla, "num_buffers_mla");
+  note(opt.queue_max_buffers != defaults.queue_max_buffers, "queue_max_buffers");
+  note(opt.queue_max_time_ns != defaults.queue_max_time_ns, "queue_max_time_ns");
+  note(opt.queue_leaky != defaults.queue_leaky, "queue_leaky");
+  note(opt.sync_mode != defaults.sync_mode, "sync_mode");
+  if (!names.empty()) {
+    std::fprintf(stderr,
+                 "[WARN] %s: ignores deprecated InferOptions fields: %s. Leave them at their "
+                 "defaults.\n",
+                 where, names.c_str());
+  }
+}
+
+simaai::neat::Model load_model(const std::string& tar_gz, const InferOptions& opt,
+                               const char* where) {
+  warn_ignored_infer_options(opt, where);
   simaai::neat::Model::Options model_opt;
 
   if (opt.input_format != PreprocessColorFormat::Auto) {
@@ -56,7 +81,7 @@ simaai::neat::Model load_model(const std::string& tar_gz, const InferOptions& op
 } // namespace
 
 simaai::neat::Graph preprocessing(const std::string& tar_gz, const InferOptions& opt) {
-  auto model = load_model(tar_gz, opt);
+  auto model = load_model(tar_gz, opt, "nodes::groups::preprocessing");
   return model.preprocess();
 }
 
@@ -76,7 +101,7 @@ simaai::neat::Graph infer(const std::string& tar_gz) {
 }
 
 simaai::neat::Graph infer(const std::string& tar_gz, const InferOptions& opt) {
-  auto model = load_model(tar_gz, opt);
+  auto model = load_model(tar_gz, opt, "nodes::groups::infer");
   return model.inference();
 }
 
