@@ -361,11 +361,14 @@ RouteSelection plan_route_selection(const Model::Options& options,
                                     const RouteCapability& capability);
 
 // Non-compute plugins downstream of the last MLA (along MPK producer-to-consumer edges, through
-// views, CVU work or A65) whose outputs reach an MLA or A65 input. Materialized post work in this
-// set is inference. The result has one entry per plugin and is all-false when the index is out of
+// views, CVU work or A65) whose outputs reach a compute input. A compute plugin is an MLA or an
+// A65 that runs a command; an A65 marked in `view_only_host_plugins`
+// (ModelPack::view_only_host_plugins) is an address view. Materialized post work in the result
+// is inference. The result has one entry per plugin and is all-false when the index is out of
 // range.
 std::vector<bool> compute_feeding_tail_plugins(const pipeline_internal::sima::MpkContract& contract,
-                                               std::size_t last_mla_plugin_index);
+                                               std::size_t last_mla_plugin_index,
+                                               const std::vector<bool>& view_only_host_plugins);
 
 std::string route_capability_debug_string(const RouteCapability& capability);
 std::string route_selection_debug_string(const RouteSelection& selection);

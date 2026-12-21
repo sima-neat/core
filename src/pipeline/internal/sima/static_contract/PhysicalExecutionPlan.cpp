@@ -561,7 +561,8 @@ void expand_egress_relation_frontier(const ModelExecutionPlan& plan, const Consu
 
 // Dataflow facts that decide where inference ends after the last MLA.
 // `downstream_of_last_mla[op]`: the op is reachable from the last MLA through any ops (views and
-// A65 included). `feeds_compute[op]`: an output of the op reaches an input of an MLA or A65 op.
+// A65 included). `feeds_compute[op]`: an output of the op reaches an input of a compute op.
+// A compute op is an MLA or an A65 that runs a command; an alias-only A65 is an address view.
 // Provenance follows a value's producer, else the source of its read expression, plus the
 // compiler-authored op dependencies.
 struct LastMlaDataflow {
@@ -602,6 +603,9 @@ LastMlaDataflow last_mla_dataflow(const ModelExecutionPlan& plan, const Producer
   if (!last_mla) {
     return result;
   }
+  const auto is_compute = [](const OpSpec& op) {
+    return op.kind == OpKind::Mla || (op.kind == OpKind::HostTvm && !is_alias_only_host_op(op));
+  };
 
   const auto reaches_last_mla = [&](const OpId op_id) {
     return op_id == *last_mla || (op_id < ops.size() && result.downstream_of_last_mla[op_id]);
@@ -615,14 +619,14 @@ LastMlaDataflow last_mla_dataflow(const ModelExecutionPlan& plan, const Producer
     downstream =
         downstream || std::any_of(op.dependencies.begin(), op.dependencies.end(), reaches_last_mla);
     result.downstream_of_last_mla[index] = downstream;
-    if (downstream && op.kind == OpKind::HostTvm) {
+    if (downstream && op.kind == OpKind::HostTvm && is_compute(op)) {
       result.a65_downstream_of_last_mla = true;
     }
   }
 
   for (std::size_t index = ops.size(); index-- > 0;) {
     const auto& op = ops[index];
-    if (op.kind != OpKind::Mla && op.kind != OpKind::HostTvm && !result.feeds_compute[index]) {
+    if (!is_compute(op) && !result.feeds_compute[index]) {
       continue;
     }
     for (const auto input : op.inputs) {

@@ -2434,6 +2434,105 @@ void finalize_post_summary_from_regions(RouteMaterializationPlan* out) {
   out->post_adapter = post_adapter_from_post_route_kind(out->selected_post_kind);
 }
 
+// A post stage publishes only what its members produce. An A65 that runs a command after the last
+// MLA is inference, so a model output it produces bypasses the post stage. Add those outputs to
+// the route egress at their declared position. Only the public projection changes: the post
+// regions, and so the commands each stage runs, stay as they are, and no tensor is copied.
+void project_inference_outputs_into_egress(const ModelPack& pack, RouteMaterializationPlan* out) {
+  if (!out || !pack.mpk_contract().has_value()) {
+    return;
+  }
+  const auto& contract = *pack.mpk_contract();
+  const auto& plugins = contract.plugins;
+  const int last_mla = pack.route_graph().last_mla_plugin_index;
+  const auto ordered = pipeline_internal::sima::plugins_in_execution_order(contract);
+  std::vector<std::size_t> rank(plugins.size(), 0U);
+  for (std::size_t position = 0; position < ordered.size(); ++position) {
+    if (ordered[position] >= plugins.size()) {
+      return;
+    }
+    rank[ordered[position]] = position;
+  }
+  if (ordered.empty() || last_mla < 0 || static_cast<std::size_t>(last_mla) >= plugins.size()) {
+    return;
+  }
+  const auto& view_only = pack.view_only_host_plugins();
+  const auto is_inference_a65 = [&](const std::size_t index) {
+    return lower_copy(plugins[index].processor) == "a65" &&
+           !(index < view_only.size() && view_only[index]) &&
+           rank[index] > rank[static_cast<std::size_t>(last_mla)];
+  };
+
+  struct DeclaredOutput {
+    std::size_t plugin_index = 0U;
+    const pipeline_internal::sima::MpkTensorContract* tensor = nullptr;
+  };
+  std::vector<DeclaredOutput> declared;
+  // Several model outputs are declared by the terminal PassThrough, in its input order. The only
+  // other multi-output form is a digest-bound list of direct MLA outputs, which has no A65.
+  const std::size_t terminal = ordered.back();
+  if (canonical_mpk_kernel_kind(plugins[terminal].kernel) != "pass_through") {
+    return;
+  }
+  for (std::size_t input = 0; input < plugins[terminal].input_tensors.size(); ++input) {
+    const auto edge =
+        std::find_if(contract.edges.begin(), contract.edges.end(), [&](const auto& e) {
+          return e.dst_plugin_index == terminal && e.dst_input_index == static_cast<int>(input);
+        });
+    if (edge == contract.edges.end() || edge->src_plugin_index >= plugins.size()) {
+      return;
+    }
+    const auto& outputs = plugins[edge->src_plugin_index].output_tensors;
+    const auto tensor = std::find_if(outputs.begin(), outputs.end(), [&](const auto& candidate) {
+      return candidate.name == edge->tensor_name;
+    });
+    if (tensor == outputs.end()) {
+      return;
+    }
+    declared.push_back({edge->src_plugin_index, &*tensor});
+  }
+  // Nothing to add when no declared output comes from such an A65, or when the egress is already
+  // the full declaration (a route that publishes the terminal PassThrough contracts).
+  if (out->egress_contracts.size() >= declared.size() ||
+      std::none_of(declared.begin(), declared.end(), [&](const DeclaredOutput& output) {
+        return is_inference_a65(output.plugin_index);
+      })) {
+    return;
+  }
+
+  std::vector<EgressTensorContract> projected;
+  std::vector<bool> used(out->egress_contracts.size(), false);
+  for (const auto& output : declared) {
+    const auto& plugin = plugins[output.plugin_index];
+    const std::string stage = !plugin.name.empty() ? plugin.name : plugin.plugin_id;
+    if (is_inference_a65(output.plugin_index)) {
+      EgressTensorContract egress;
+      if (populate_tensor_contract_from_stage_tensor(
+              *output.tensor, "application/vnd.simaai.tensor", stage, &egress)) {
+        projected.push_back(std::move(egress));
+      }
+      continue;
+    }
+    for (std::size_t index = 0; index < out->egress_contracts.size(); ++index) {
+      const auto& egress = out->egress_contracts[index];
+      if (!used[index] && egress.source_stage == stage &&
+          egress.source_tensor_name == output.tensor->name) {
+        used[index] = true;
+        projected.push_back(egress);
+        break;
+      }
+    }
+  }
+  // A post output that could not be matched to a declared tensor keeps its place after the rest.
+  for (std::size_t index = 0; index < out->egress_contracts.size(); ++index) {
+    if (!used[index]) {
+      projected.push_back(out->egress_contracts[index]);
+    }
+  }
+  out->egress_contracts = std::move(projected);
+  out->egress_contract = out->egress_contracts.front();
+}
+
 std::string route_region_csv(const std::vector<RouteRegion>& regions) {
   if (regions.empty()) {
     return "none";
@@ -2488,7 +2587,8 @@ std::vector<RouteRegion> derive_post_regions_from_graph(const ModelPack& pack) {
     return {};
   }
   const auto compute_feeding_tail = compute_feeding_tail_plugins(
-      contract, static_cast<std::size_t>(pack.route_graph().last_mla_plugin_index));
+      contract, static_cast<std::size_t>(pack.route_graph().last_mla_plugin_index),
+      pack.view_only_host_plugins());
   std::vector<std::size_t> candidate_nodes;
   candidate_nodes.reserve(graph.nodes.size());
   for (std::size_t node_index = 0; node_index < graph.nodes.size(); ++node_index) {
@@ -2619,7 +2719,8 @@ bool extract_route_capability_from_mpk_graph(const ModelPack& pack, RouteCapabil
     return false;
   }
   const std::size_t last_mla_rank = last_mla_rank_it->second;
-  const auto compute_feeding_tail = compute_feeding_tail_plugins(contract, *last_mla_idx);
+  const auto compute_feeding_tail =
+      compute_feeding_tail_plugins(contract, *last_mla_idx, pack.view_only_host_plugins());
   const auto pre_kind_dbg = [](PreRouteStageKind kind) -> const char* {
     switch (kind) {
     case PreRouteStageKind::None:
@@ -3425,7 +3526,8 @@ std::string generic_terminal_pre_stage_name(const RouteCapability& capability) {
 } // namespace
 
 std::vector<bool> compute_feeding_tail_plugins(const pipeline_internal::sima::MpkContract& contract,
-                                               std::size_t last_mla_plugin_index) {
+                                               std::size_t last_mla_plugin_index,
+                                               const std::vector<bool>& view_only_host_plugins) {
   const std::size_t plugin_count = contract.plugins.size();
   std::vector<bool> result(plugin_count, false);
   if (last_mla_plugin_index >= plugin_count) {
@@ -3442,7 +3544,8 @@ std::vector<bool> compute_feeding_tail_plugins(const pipeline_internal::sima::Mp
   }
   const auto is_compute = [&](std::size_t index) {
     const auto processor = pipeline_internal::lower_copy(contract.plugins[index].processor);
-    return processor == "mla" || processor == "a65";
+    const bool view_only = index < view_only_host_plugins.size() && view_only_host_plugins[index];
+    return processor == "mla" || (processor == "a65" && !view_only);
   };
 
   std::vector<bool> downstream(plugin_count, false);
@@ -4016,6 +4119,9 @@ SessionRoutePlan build_route_plan(const Model::Options& options, const ModelSema
   }
 
   finalize_post_summary_from_regions(&out);
+  if (pack != nullptr && !terminal_egress_contracts_from_regions(out.post_regions).empty()) {
+    project_inference_outputs_into_egress(*pack, &out);
+  }
   out.infer_only = !out.include_pre_stage && !out.include_post_stage;
 
   out.diagnostics.push_back("session-route: final_pre_chain=" +

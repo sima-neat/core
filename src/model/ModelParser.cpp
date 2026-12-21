@@ -288,7 +288,8 @@ void parse_mpk_mla_io(const pipeline_internal::sima::MpkContract& contract, Pars
       out->outputs.physical.size() == 1U && out->outputs.logical.size() > 1U;
 }
 
-void parse_mpk_plugins(const pipeline_internal::sima::MpkContract& contract, ParsedModelInfo* out) {
+void parse_mpk_plugins(const pipeline_internal::sima::MpkContract& contract,
+                       const std::vector<bool>& view_only_host_plugins, ParsedModelInfo* out) {
   if (!out) {
     return;
   }
@@ -317,7 +318,8 @@ void parse_mpk_plugins(const pipeline_internal::sima::MpkContract& contract, Par
   const auto compute_feeding_tail =
       out->last_mla_plugin_index >= 0
           ? compute_feeding_tail_plugins(contract,
-                                         static_cast<std::size_t>(out->last_mla_plugin_index))
+                                         static_cast<std::size_t>(out->last_mla_plugin_index),
+                                         view_only_host_plugins)
           : std::vector<bool>(contract.plugins.size(), false);
 
   out->plugins.reserve(out->execution_order.size());
@@ -590,7 +592,7 @@ ParsedModelInfo parse_model_from_pack(const ModelPack& pack) {
 
   parse_mpk_execution_order(contract, &out);
   parse_mpk_mla_io(contract, &out);
-  parse_mpk_plugins(contract, &out);
+  parse_mpk_plugins(contract, pack.view_only_host_plugins(), &out);
   parse_mpk_edges(contract, &out);
   parse_mla_config_consistency(pack, &out);
 
