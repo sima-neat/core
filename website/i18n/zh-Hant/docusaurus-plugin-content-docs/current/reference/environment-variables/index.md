@@ -127,7 +127,6 @@ slug: /reference/environment-variables
 - `SIMA_DISABLE_SYNC_NUMBUFFERS_CVU_MLA=1` — 停用同步緩衝區數量限制。
 
 ## 模型（保留舊版環境變數名稱）
-- `SIMA_MLA_NEXT_CPU=<domain>` — 覆寫 MLA 的 next_cpu。
 - `SIMA_MPK_EXTRACT_ROOT=<dir>` — 模型檔案的載入根目錄。會解析為絕對路徑。
   路徑在每個程序中僅使用一次，因此重寫到提取的 JSON 中的路徑永遠不會依賴於工作目錄。權威性：如果無法寫入，則載入會失敗，而不是回退。如果未設定，則基礎路徑是已掛載的 NVMe 檔案系統中第一個可寫入的候選路徑，`/data`、`TMPDIR`，然後是工作目錄。NVMe 候選路徑必須是資料掛載上可寫入的 `/dev/nvme*` 區塊裝置：root、`/boot`、`/efi` 和其他系統掛載會被排除在外，vfat/ISO 檔案系統也會被排除。這些檢查適用於 NVMe 探索；`/data`、`TMPDIR` 和工作目錄回退保留其正常的檔案系統位置。NVMe 優先用於容量、可預測的位置以及避免對 eMMC 進行寫入。這並不是解碼速度的提升：此變數選擇輸出寫入的位置，而解碼是 CPU 密集型操作。
 

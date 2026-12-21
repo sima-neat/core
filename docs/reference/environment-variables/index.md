@@ -132,7 +132,6 @@ Legacy per-variable debug toggles still work and override profile defaults when 
 - `SIMA_DISABLE_SYNC_NUMBUFFERS_CVU_MLA=1` — disable sync num-buffers clamps.
 
 ## Model (legacy env var names retained)
-- `SIMA_MLA_NEXT_CPU=<domain>` — override MLA next_cpu.
 - `SIMA_MPK_EXTRACT_ROOT=<dir>` — base directory for model-archive loading. Resolved to an absolute
   path once per process, so paths rewritten into extracted JSON never depend on the working
   directory. Authoritative: if it is not writable, loading fails rather than falling back. When

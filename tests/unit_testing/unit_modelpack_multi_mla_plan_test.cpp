@@ -657,8 +657,8 @@ RUN_TEST(
       simaai::neat::internal::InferenceTerminalPolicy selected_terminal;
       selected_terminal.last_stage_name = "MLA_encoder";
       ModelPack truncated_model(root.string(), "application/vnd.simaai.tensor", "INT8", 1, 64, 1, 1,
-                                false, {}, {}, {}, PipelineType::Preproc, "decoder", 4, 4, 0, -1,
-                                {}, {}, selected_terminal,
+                                false, {}, {}, PipelineType::Preproc, "decoder", 4, 4, 0, -1, {},
+                                {}, selected_terminal,
                                 /*cleanup_extracted_model_data=*/false);
       auto selected_nodes = truncated_model.infer_block();
       std::string selected_error;
@@ -949,8 +949,8 @@ RUN_TEST(
         simaai::neat::internal::InferenceTerminalPolicy policy;
         policy.mla_only = true;
         ModelPack candidate(package.string(), "application/vnd.simaai.tensor", "FP32", 1, 4, 1, 1,
-                            false, {}, {}, {}, PipelineType::Preproc, "decoder", 4, 4, 0, -1, {},
-                            {}, policy,
+                            false, {}, {}, PipelineType::Preproc, "decoder", 4, 4, 0, -1, {}, {},
+                            policy,
                             /*cleanup_extracted_model_data=*/false);
         const auto full_proof = candidate.execution_admission().proof;
         const auto full_digest = candidate.model_source_digest();
@@ -1025,8 +1025,8 @@ RUN_TEST(
         simaai::neat::internal::InferenceTerminalPolicy policy;
         policy.mla_only = true;
         ModelPack yolo26_model(yolo26_package, "application/vnd.simaai.tensor", "FP32", 3, 640, 640,
-                               3, false, {}, {}, {}, PipelineType::QuantTess, "decoder", 4, 4, 0,
-                               -1, {}, {}, policy,
+                               3, false, {}, {}, PipelineType::QuantTess, "decoder", 4, 4, 0, -1,
+                               {}, {}, policy,
                                /*cleanup_extracted_model_data=*/false);
         const auto full_proof = yolo26_model.execution_admission().proof;
         const auto full_digest = yolo26_model.model_source_digest();
@@ -1260,8 +1260,7 @@ RUN_TEST(
 
         ModelPack real_model(real_package, "application/vnd.simaai.tensor", "FP32", /*depth=*/1,
                              /*max_width=*/640, /*max_height=*/480, /*max_depth=*/1,
-                             /*normalize=*/false, {}, {}, /*preproc_next_cpu=*/{},
-                             PipelineType::QuantTess);
+                             /*normalize=*/false, {}, {}, PipelineType::QuantTess);
         require(real_model.execution_admission().eligible(),
                 "exact AFE 2.1 multi-MLA/A65 package failed ModelPack admission");
         const auto real_plan = real_model.execution_plan();
@@ -1521,8 +1520,8 @@ RUN_TEST(
         simaai::neat::internal::InferenceTerminalPolicy terminal_policy;
         terminal_policy.mla_only = true;
         ModelPack yolo_model(yolo_package, "application/vnd.simaai.tensor", "FP32", 3, 640, 640, 3,
-                             false, {}, {}, {}, PipelineType::QuantTess, "decoder", 4, 4, 0, -1, {},
-                             {}, terminal_policy,
+                             false, {}, {}, PipelineType::QuantTess, "decoder", 4, 4, 0, -1, {}, {},
+                             terminal_policy,
                              /*cleanup_extracted_model_data=*/false);
         const auto full_digest = yolo_model.model_source_digest();
         const auto full_proof = yolo_model.execution_admission().proof;
@@ -1578,8 +1577,8 @@ RUN_TEST(
         simaai::neat::internal::InferenceTerminalPolicy terminal_policy;
         terminal_policy.mla_only = true;
         ModelPack six_ofm_model(six_ofm_package, "application/vnd.simaai.tensor", "FP32", 3, 640,
-                                640, 3, false, {}, {}, {}, PipelineType::Quant, "decoder", 4, 4, 0,
-                                -1, {}, {}, terminal_policy,
+                                640, 3, false, {}, {}, PipelineType::Quant, "decoder", 4, 4, 0, -1,
+                                {}, {}, terminal_policy,
                                 /*cleanup_extracted_model_data=*/false);
 
         simaai::neat::pipeline_internal::sima::ModelManagedRouteFlags flags;

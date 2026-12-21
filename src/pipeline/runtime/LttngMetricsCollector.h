@@ -149,6 +149,7 @@ public:
   }
 
 private:
+  void release_active_slot() noexcept;
   InternalMetricsTraceOptions opt_;
   TraceIdentityContext trace_context_;
   std::string session_name_;
@@ -156,6 +157,7 @@ private:
   bool created_ = false;
   bool started_ = false;
   bool owns_trace_dir_ = false;
+  bool owns_active_slot_ = false;
 };
 
 LttngParseResult parse_lttng_trace_text(const std::string& text, std::uint64_t expected_run_id_hash,
