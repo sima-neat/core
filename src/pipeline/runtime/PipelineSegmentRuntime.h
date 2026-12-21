@@ -25,6 +25,10 @@
 
 namespace simaai::neat {
 
+namespace pipeline_internal {
+class BusErrorObserver;
+} // namespace pipeline_internal
+
 namespace graph::runtime {
 template <typename T> class BlockingQueue;
 }
@@ -191,6 +195,12 @@ struct PipelineSegmentRuntime {
   };
 
   std::thread input_thread;
+  // Reports element errors for a Run with neither Input nor Output. It has its own slot and
+  // done flag because input_thread_done is already true for such a Run.
+  std::thread bus_watch_thread;
+  std::atomic<bool> bus_watch_done{true};
+  // Set for a source-built pipeline without an Output; never changed after start.
+  std::shared_ptr<pipeline_internal::BusErrorObserver> bus_errors;
 
   // Compiled segment materialization state used by graph/runtime execution.
   // Linear public Run uses the InputStream/queue fields below directly; graph

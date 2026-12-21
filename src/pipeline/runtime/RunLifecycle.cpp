@@ -186,6 +186,32 @@ void runtime::RunCore::stop() {
       }
     }
   }
+  if (st->pipeline.bus_watch_thread.joinable()) {
+    // The watch ends within one poll of stop_requested; the bound covers one still reporting.
+    constexpr int kBusWatchStopTimeoutMs = 2000;
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(kBusWatchStopTimeoutMs);
+    while (!st->pipeline.bus_watch_done.load(std::memory_order_acquire) &&
+           std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    if (st->pipeline.bus_watch_done.load(std::memory_order_acquire)) {
+      st->pipeline.bus_watch_thread.join();
+    } else {
+      if (abort_on_hung_stop_threads()) {
+        std::fprintf(stderr,
+                     "[PIPELINE] stop: bus watch did not exit after %dms; aborting "
+                     "(SIMA_PIPELINE_ABORT_ON_HUNG_STOP_THREADS=1)\n",
+                     kBusWatchStopTimeoutMs);
+        std::terminate();
+      }
+      std::fprintf(stderr,
+                   "[PIPELINE] stop: bus watch did not exit after %dms; detaching it and "
+                   "continuing\n",
+                   kBusWatchStopTimeoutMs);
+      st->pipeline.bus_watch_thread.detach();
+    }
+  }
   if (st->pipeline.input_thread.joinable()) {
     const int timeout_ms =
         std::max(0, pipeline_internal::env_int("SIMA_PIPELINE_INPUT_THREAD_STOP_TIMEOUT_MS", 2000));
