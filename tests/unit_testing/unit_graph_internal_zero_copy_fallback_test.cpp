@@ -2076,9 +2076,8 @@ void require_realtime_links_size_producer_loan_windows() {
   }
 }
 
-// The link admits the per-stream cap of one producer's frames into a sink that is not pulled yet.
-// The producer must keep pulling: the next frame waits as the link's pending sample and newer
-// frames replace it, without waiting on the producer's own loan gate.
+// With the link's per-stream cap admitted to an unpulled sink, the producer keeps pulling: newer
+// frames replace the link's pending sample instead of waiting on the producer's loan gate.
 void require_full_realtime_link_keeps_producer_pulling() {
   using namespace simaai::neat;
   // Expected windows use the total cap Core derives, not one set by the environment.
@@ -2126,9 +2125,8 @@ void require_full_realtime_link_keeps_producer_pulling() {
   fixture.wait_for("releasing all producer loans", [&] { return gate->inflight() == 0; });
 }
 
-// Several Sample::stream_id values through one producer edge are outside the window's scope: each
-// key gets its own lane, but the producer keeps the window graph start sized for one key. The
-// FanOut branch is a single-edge link with no other traffic, so its lanes are exactly these keys'.
+// Several stream_id values on one producer edge each get a lane, but the producer keeps the window
+// sized at graph start for one key; the FanOut link carries only these keys.
 void require_multiplexed_stream_ids_keep_static_window() {
   using namespace simaai::neat;
   // Expected windows use the total cap Core derives, not one set by the environment.
