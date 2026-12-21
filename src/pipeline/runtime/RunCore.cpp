@@ -24,6 +24,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <functional>
 #include <iomanip>
 #include <mutex>
@@ -34,6 +35,7 @@
 #include <thread>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace simaai::neat::graph {
 bool graph_debug_enabled();
@@ -1024,6 +1026,7 @@ static bool enqueue_graph_input(RunCore& core, graph::runtime::BlockingQueue<Mes
   const auto policy = *options.public_try_push_policy;
   using graph::runtime::QueueOffer;
   std::optional<Message> evicted;
+  std::vector<pipeline_internal::RealtimeFrameCredit> evicted_credits;
   QueueOffer result;
   if (options.public_drops)
     options.public_drops->reserve_one();
@@ -1033,17 +1036,27 @@ static bool enqueue_graph_input(RunCore& core, graph::runtime::BlockingQueue<Mes
     if (execution.public_ingress_closed || core.graph_stop_requested()) {
       return false;
     }
-    result =
-        queue.offer(std::move(message), policy == OverflowPolicy::KeepLatest ? &evicted : nullptr);
+    // Collecting the oldest input's credit keys may throw; it runs before the queue changes.
+    result = queue.offer_prepared(
+        std::move(message), policy == OverflowPolicy::KeepLatest ? &evicted : nullptr,
+        [&](const Message& oldest) {
+          evicted_credits = pipeline_internal::realtime_frame_credits_for_sample(oldest.sample);
+        });
   }
   if (result == QueueOffer::ReplacedOldest) {
-    // Count and record the eviction first: releasing credits allocates and may throw.
     core.inputs_dropped.fetch_add(1, std::memory_order_relaxed);
     if (options.public_drops)
       options.public_drops->add(pipeline_internal::describe_dropped_input(
           evicted->sample, "overflow_keep_latest", "default", evicted->drop_port));
-    pipeline_internal::release_realtime_frame_credits_for_sample(evicted->sample,
-                                                                 "async-input-drop-oldest");
+    // The replacement is queued; a failure to release the prepared keys is only logged.
+    try {
+      pipeline_internal::release_realtime_frame_credits(evicted_credits, "async-input-drop-oldest");
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "[GRAPH] releasing the credits of a dropped input failed: %s\n",
+                   e.what());
+    } catch (...) {
+      std::fprintf(stderr, "[GRAPH] releasing the credits of a dropped input failed\n");
+    }
   } else if (result == QueueOffer::Full && policy == OverflowPolicy::DropIncoming) {
     // A refused offer leaves `message` with the caller.
     core.inputs_dropped.fetch_add(1, std::memory_order_relaxed);

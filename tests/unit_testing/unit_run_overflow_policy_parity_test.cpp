@@ -986,6 +986,66 @@ void graph_bundle_allocation_failure_reports_dropped_prefix() {
   run.close();
 }
 
+// A graph-backed KeepLatest call that runs out of memory while it collects the waiting input's
+// credit keys throws before the queue changes: the waiting input stays queued with its credit,
+// and nothing is evicted, counted or reported.
+void graph_keep_latest_failure_keeps_waiting_input() {
+  using namespace simaai::neat;
+  RunOptions options = named_pair_run_options(OverflowPolicy::KeepLatest);
+  std::vector<std::int64_t> dropped;
+  options.on_input_drop = [&](const InputDropInfo& info) { dropped.push_back(info.frame_id); };
+  Run run = build_stalled_named_pair_run(options);
+  const auto core = std::const_pointer_cast<runtime::RunCore>(run_internal::core(run));
+  const int accepted = stall_named_pair_run(run);
+  auto lane = pipeline_internal::make_realtime_frame_credit_lane(1);
+  const auto released = [&] {
+    return lane->released_by_output.load() + lane->released_without_output.load();
+  };
+
+  // A distinct length makes the failing allocation the first copy of this name.
+  const std::string credit_stream(57, 'c');
+  require(lane->gate->try_acquire(), "the test lane must grant its credit");
+  const std::uint64_t ns = pipeline_internal::next_realtime_frame_credit_namespace();
+  require(pipeline_internal::register_realtime_frame_credit(ns, credit_stream, 500, lane),
+          "the test credit must register");
+  const Sample credited = make_tensor_pair(500);
+  pipeline_internal::attach_realtime_frame_credit_to_sample(
+      credited, pipeline_internal::RealtimeFrameCredit{ns, credit_stream, 500});
+  require(run.try_push("in", credited), "the credited input must replace the waiting one");
+  require(dropped == std::vector<std::int64_t>{accepted - 1}, "the waiting input must be evicted");
+
+  const auto dropped_before = core->inputs_dropped.load();
+  const auto enqueued_before = core->inputs_enqueued.load();
+  bool out_of_memory = false;
+  fail_next_allocation_of = credit_stream.size() + 1;
+  try {
+    (void)run.try_push("in", make_tensor_pair(501));
+  } catch (const std::bad_alloc&) {
+    out_of_memory = true;
+  }
+  fail_next_allocation_of = 0;
+  require(out_of_memory, "the allocation failure must reach the caller");
+  require(dropped.size() == 1 && core->inputs_dropped.load() == dropped_before &&
+              core->inputs_enqueued.load() == enqueued_before,
+          "a failed replacement must not evict, count or report anything");
+  require(lane->gate->inflight() == 1 && released() == 0, "the waiting input must keep its credit");
+  {
+    std::lock_guard lock(core->graph_execution().public_ingress_mu);
+    require(core->graph_execution().public_pushes_inflight == 0,
+            "the public-push guard must be released when the call throws");
+  }
+
+  require(run.try_push("in", make_tensor_pair(502)), "KeepLatest must accept the next replacement");
+  require(dropped == std::vector<std::int64_t>{accepted - 1, 500} && lane->gate->inflight() == 0 &&
+              released() == 1,
+          "the next replacement must evict the waiting input and return its credit once");
+  run.close_input();
+  for (int id = 0; id < accepted - 1; ++id)
+    require_tensor_pair(run.pull_tensors("out", 2000), id);
+  require_tensor_pair(run.pull_tensors("out", 2000), 502);
+  run.close();
+}
+
 // The first callback of a try_push calls back into its Run: a nested try_push, a pull that does
 // not wait, close_input and stop. The nested try_push reports its own drop once, from inside
 // the outer callback, and the outer call's result and records are unchanged.
@@ -1217,6 +1277,7 @@ RUN_TEST("unit_run_overflow_policy_parity_test", ([] {
            public_format_change_statistic(true);
            linear_bundle_error_reports_dropped_prefix();
            graph_bundle_allocation_failure_reports_dropped_prefix();
+           graph_keep_latest_failure_keeps_waiting_input();
            linear_keep_latest_returns_evicted_credit();
            linear_keep_latest_failure_keeps_waiting_input(true);
            linear_keep_latest_failure_keeps_waiting_input(false);
