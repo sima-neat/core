@@ -2668,9 +2668,10 @@ RUN_TEST(
         require(!simaai::neat::pipeline_internal::sample_has_transferable_zero_copy_loan(unloaned),
                 "test needs a producer-backed sample without a loan");
         simaai::neat::Run closed;
-        require_neat_error([&] { closed.try_push(unloaned); }, "runtime.push",
-                           "Run::push: Cannot pass this zero-copy frame into another running graph",
-                           "must carry a live zero-copy loan");
+        require_neat_error(
+            [&] { closed.try_push(unloaned); }, "runtime.push",
+            "Run::try_push: Cannot pass this zero-copy frame into another running graph",
+            "must carry a live zero-copy loan");
       }
 
       constexpr simaai::neat::graph::NodeId kSinkNode = 7;
