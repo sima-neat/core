@@ -2,11 +2,10 @@
 
 #include "pipeline/runtime/ExecutionGraphRuntime.h"
 #include "pipeline/runtime/RunCore.h"
-#include "pipeline/runtime/RunInternal.h"
+#include "pipeline/runtime/SortedPercentile.h"
 
 #include <algorithm>
 #include <map>
-#include <sstream>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -38,20 +37,11 @@ std::string pad_edge_id(const RunElementPadTimingStats& s) {
 void append_pad_metric(const RunElementPadTimingStats& before,
                        const RunElementPadTimingStats& after,
                        std::vector<MeasureEdgeLatency>* out) {
-  const std::uint64_t samples = delta_floor(before.samples, after.samples);
-  const std::uint64_t queue_samples =
-      delta_floor(before.queue_wait_samples, after.queue_wait_samples);
-  const std::uint64_t queue_total_us =
-      delta_floor(before.queue_wait_total_us, after.queue_wait_total_us);
-  if (samples == 0 && queue_samples == 0 && queue_total_us == 0) {
+  // Sink probes measure transport from the upstream source pad, not inter-arrival cadence.
+  const auto queue_samples = delta_floor(before.queue_wait_samples, after.queue_wait_samples);
+  if (!after.is_sink || queue_samples == 0)
     return;
-  }
-  // Inter-arrival is cadence, not transport latency.  The edge table should show
-  // upstream src departure -> downstream sink arrival.  Src pad probes stamp that departure on the
-  // buffer; sink pad probes aggregate it as queue_wait_*.
-  if (!after.is_sink || queue_samples == 0) {
-    return;
-  }
+  const auto queue_total_us = delta_floor(before.queue_wait_total_us, after.queue_wait_total_us);
 
   MeasureEdgeLatency metric;
   metric.from_element_name = after.transport_from_element_name;
@@ -71,13 +61,7 @@ void append_pad_metric(const RunElementPadTimingStats& before,
   metric.samples = queue_samples;
   metric.total_ms = us_to_ms(queue_total_us);
   metric.avg_ms = metric.samples > 0 ? metric.total_ms / static_cast<double>(metric.samples) : 0.0;
-  metric.min_ms = 0.0;
-  // Max is a cumulative high-water mark; it cannot be window-delta-subtracted like samples/total.
-  metric.max_ms = us_to_ms(after.queue_wait_max_us);
-  metric.p50_ms = 0.0;
-  metric.p95_ms = 0.0;
-  metric.non_additive = true;
-  metric.reliable = true;
+  metric.reliable = false;
   out->push_back(std::move(metric));
 }
 
@@ -102,14 +86,7 @@ void append_boundary_metric(const BoundaryFlowStats& before, const BoundaryFlowS
   metric.timing_semantics = "boundary_flow";
   metric.attribution_source = "graph_boundary";
   metric.samples = std::max(in_delta, out_delta);
-  if (after.last_in_wall_us > 0 && after.last_out_wall_us >= after.last_in_wall_us) {
-    metric.total_ms =
-        us_to_ms(static_cast<std::uint64_t>(after.last_out_wall_us - after.last_in_wall_us));
-    metric.avg_ms = metric.total_ms;
-    metric.max_ms = metric.total_ms;
-  }
-  metric.non_additive = true;
-  metric.reliable = true;
+  metric.reliable = false;
   out->push_back(std::move(metric));
 }
 
@@ -133,24 +110,26 @@ std::string port_suffix(const runtime::ExecutionGraphPlan& plan, graph::PortId f
   return "[" + (from.empty() ? "-" : from) + "->" + (to.empty() ? "-" : to) + "]";
 }
 
-GraphQueueLatencySnapshot
-queue_snapshot_from_stats(std::string edge_id, std::string name, std::string queue_kind,
-                          std::size_t pipeline_segment_id, graph::NodeId from, graph::NodeId to,
-                          std::uint64_t residence_count, std::uint64_t residence_ns,
-                          std::uint64_t max_residence_ns, bool timing_enabled) {
-  GraphQueueLatencySnapshot snapshot;
-  snapshot.edge_id = std::move(edge_id);
-  snapshot.name = std::move(name);
-  snapshot.queue_kind = std::move(queue_kind);
-  snapshot.pipeline_segment_id = pipeline_segment_id;
-  snapshot.from_runtime_node_id =
-      from == graph::kInvalidNode ? -1 : static_cast<std::int32_t>(from);
-  snapshot.to_runtime_node_id = to == graph::kInvalidNode ? -1 : static_cast<std::int32_t>(to);
-  snapshot.residence_count = residence_count;
-  snapshot.residence_ns = residence_ns;
-  snapshot.max_residence_ns = max_residence_ns;
-  snapshot.timing_enabled = timing_enabled;
-  return snapshot;
+template <class Fn> void for_each_graph_queue(const runtime::RunCore& core, Fn visit) {
+  if (!core.graph_execution_) {
+    return;
+  }
+  const auto& execution = core.graph_execution();
+  for (const auto& pipe : execution.pipelines) {
+    if (pipe && pipe->transport.input_queue) {
+      visit(*pipe->transport.input_queue);
+    }
+  }
+  for (const auto& stage : execution.stages) {
+    if (stage) {
+      visit(stage->inbox);
+    }
+  }
+  for (const auto& [node, queue] : execution.sinks) {
+    if (queue) {
+      visit(*queue);
+    }
+  }
 }
 
 std::vector<std::size_t> incoming_edges_for_node(const runtime::ExecutionGraphPlan& plan,
@@ -191,171 +170,114 @@ std::vector<MeasureEdgeLatency> build_edge_latency_from_diag_delta(const RunDiag
   return out;
 }
 
-std::vector<GraphQueueLatencySnapshot> snapshot_graph_queue_latencies(const Run& run) {
-  return snapshot_graph_queue_latencies(run_internal::core(run));
+EdgeLatencyAvailability edge_latency_availability(const MeasureEdgeLatency& edge) {
+  if (edge.source == "lttng") {
+    return {true, true, true, "measured_window_sample_max"};
+  }
+  if (edge.source == "diagnostics" && edge.timing_semantics == "queue_residence") {
+    return {true, true, edge.reliable, "measured_window_sample_max"};
+  }
+  return {.average = edge.timing_semantics != "boundary_flow"};
 }
 
-std::vector<GraphQueueLatencySnapshot>
-snapshot_graph_queue_latencies(const std::shared_ptr<const runtime::RunCore>& core) {
-  std::vector<GraphQueueLatencySnapshot> out;
-  if (!core || !core->graph_execution_) {
-    return out;
-  }
-  const runtime::ExecutionGraphRuntime& execution = core->graph_execution();
-  const auto& plan = execution.plan;
+void prepare_graph_queue_timing(
+    const runtime::RunCore& core,
+    const std::shared_ptr<const graph::runtime::QueueTimingEpoch>& epoch, bool collect_residence) {
+  for_each_graph_queue(core, [&](auto& queue) { queue.attach_timing(epoch, collect_residence); });
+}
 
-  for (const auto& pipe : execution.pipelines) {
-    if (!pipe || !pipe->transport.input_queue) {
-      continue;
-    }
-    const auto stats = pipe->transport.input_queue->stats();
-    if (pipe->seg.input_edges.size() == 1U && pipe->seg.input_edges.front() < plan.edges.size()) {
-      const std::size_t edge_index = pipe->seg.input_edges.front();
-      const auto& edge = plan.edges[edge_index];
-      const std::string edge_id = "e" + std::to_string(edge_index);
-      const std::string name = runtime_node_name(edge.from) + "->" + runtime_node_name(edge.to) +
-                               port_suffix(plan, edge.from_port, edge.to_port);
-      out.push_back(queue_snapshot_from_stats(
-          edge_id, name, "pipeline_input_queue", pipe->seg.id, edge.from, edge.to,
-          stats.residence_count, stats.residence_ns, stats.max_residence_ns, stats.timing_enabled));
-    } else {
-      const graph::NodeId to =
-          pipe->seg.node_ids.empty() ? graph::kInvalidNode : pipe->seg.node_ids.front();
-      std::ostringstream edge_id;
-      edge_id << "seg" << pipe->seg.id << ":input_queue";
-      std::ostringstream name;
-      name << "segment " << pipe->seg.id << " input queue";
-      out.push_back(queue_snapshot_from_stats(
-          edge_id.str(), name.str(), "pipeline_input_queue", pipe->seg.id, graph::kInvalidNode, to,
-          stats.residence_count, stats.residence_ns, stats.max_residence_ns, stats.timing_enabled));
-    }
-  }
+void discard_graph_queue_timing(const runtime::RunCore& core,
+                                const graph::runtime::QueueTimingEpoch& epoch) {
+  for_each_graph_queue(core, [&](auto& queue) { (void)queue.detach_timing(epoch); });
+}
 
-  for (std::size_t i = 0; i < execution.stages.size(); ++i) {
-    const auto& stage = execution.stages[i];
-    if (!stage) {
-      continue;
-    }
-    const auto stats = stage->inbox.stats();
-    const auto incoming = incoming_edges_for_node(plan, stage->node_id);
-    if (incoming.size() == 1U && incoming.front() < plan.edges.size()) {
-      const std::size_t edge_index = incoming.front();
-      const auto& edge = plan.edges[edge_index];
-      out.push_back(queue_snapshot_from_stats(
-          "e" + std::to_string(edge_index),
-          runtime_node_name(edge.from) + "->" + runtime_node_name(edge.to) +
-              port_suffix(plan, edge.from_port, edge.to_port),
-          "stage_mailbox", static_cast<std::size_t>(-1), edge.from, edge.to, stats.residence_count,
-          stats.residence_ns, stats.max_residence_ns, stats.timing_enabled));
-    } else {
-      out.push_back(queue_snapshot_from_stats(
-          "stage" + std::to_string(stage->node_id) + ":mailbox:" + std::to_string(i),
-          "stage " + runtime_node_name(stage->node_id) + " mailbox", "stage_mailbox",
-          static_cast<std::size_t>(-1), graph::kInvalidNode, stage->node_id, stats.residence_count,
-          stats.residence_ns, stats.max_residence_ns, stats.timing_enabled));
-    }
+void summarize_queue_residence(graph::runtime::QueueResidenceWindow& window,
+                               MeasureEdgeLatency& row, std::vector<std::string>& warnings) {
+  row.source = "diagnostics";
+  row.timing_semantics = "queue_residence";
+  row.samples = window.count;
+  row.total_ms = ns_to_ms(window.total_ns);
+  row.avg_ms = row.samples > 0 ? row.total_ms / static_cast<double>(row.samples) : 0.0;
+  row.min_ms = ns_to_ms(window.min_ns);
+  row.max_ms = ns_to_ms(window.max_ns);
+  row.reliable = row.samples == window.samples_ns.size();
+  if (row.reliable) {
+    std::sort(window.samples_ns.begin(), window.samples_ns.end());
+    row.p50_ms = sorted_percentile(window.samples_ns, 0.50) / 1000000.0;
+    row.p95_ms = sorted_percentile(window.samples_ns, 0.95) / 1000000.0;
+  } else {
+    row.p50_ms = 0.0;
+    row.p95_ms = 0.0;
+    warnings.push_back("Edge latency percentiles unavailable for " + row.edge_id +
+                       ": sample capacity exceeded. Count, total, average, minimum, and maximum "
+                       "remain exact.");
   }
-
-  for (const auto& [sink_node, queue] : execution.sinks) {
-    if (!queue) {
-      continue;
-    }
-    const auto stats = queue->stats();
-    const auto incoming = incoming_edges_for_node(plan, sink_node);
-    if (incoming.size() == 1U && incoming.front() < plan.edges.size()) {
-      const std::size_t edge_index = incoming.front();
-      const auto& edge = plan.edges[edge_index];
-      out.push_back(queue_snapshot_from_stats(
-          "e" + std::to_string(edge_index),
-          runtime_node_name(edge.from) + "->" + runtime_node_name(edge.to) +
-              port_suffix(plan, edge.from_port, edge.to_port),
-          "graph_sink_queue", static_cast<std::size_t>(-1), edge.from, edge.to,
-          stats.residence_count, stats.residence_ns, stats.max_residence_ns, stats.timing_enabled));
-    } else {
-      out.push_back(queue_snapshot_from_stats(
-          "sink" + std::to_string(sink_node) + ":queue",
-          "sink " + runtime_node_name(sink_node) + " queue", "graph_sink_queue",
-          static_cast<std::size_t>(-1), graph::kInvalidNode, sink_node, stats.residence_count,
-          stats.residence_ns, stats.max_residence_ns, stats.timing_enabled));
-    }
-  }
-  return out;
 }
 
 std::vector<MeasureEdgeLatency>
-build_graph_queue_latency_delta(const std::vector<GraphQueueLatencySnapshot>& before,
-                                const std::vector<GraphQueueLatencySnapshot>& after) {
-  std::map<std::string, GraphQueueLatencySnapshot> before_by_edge;
-  for (const auto& snapshot : before) {
-    before_by_edge[snapshot.edge_id + "\x1f" + snapshot.queue_kind] = snapshot;
-  }
-
+finish_graph_queue_timing(const runtime::RunCore& core,
+                          const graph::runtime::QueueTimingEpoch& epoch,
+                          std::vector<std::string>& warnings) {
   std::vector<MeasureEdgeLatency> out;
-  for (const auto& snapshot : after) {
-    const std::string key = snapshot.edge_id + "\x1f" + snapshot.queue_kind;
-    const auto it = before_by_edge.find(key);
-    const GraphQueueLatencySnapshot empty;
-    const GraphQueueLatencySnapshot& base = it == before_by_edge.end() ? empty : it->second;
-    const std::uint64_t samples = delta_floor(base.residence_count, snapshot.residence_count);
-    const std::uint64_t total_ns = delta_floor(base.residence_ns, snapshot.residence_ns);
-    if (samples == 0 && total_ns == 0) {
-      continue;
+  if (!core.graph_execution_) {
+    return out;
+  }
+  const auto& execution = core.graph_execution();
+  const auto& plan = execution.plan;
+
+  const auto append = [&](auto& queue, const auto& incoming, const char* kind,
+                          std::string fallback_id, std::string fallback_name, graph::NodeId to) {
+    auto window = queue.detach_timing(epoch);
+    if (!window || !window->count) {
+      return;
     }
+    MeasureEdgeLatency row;
+    graph::NodeId from = graph::kInvalidNode;
+    if (incoming.size() == 1U && incoming.front() < plan.edges.size()) {
+      const auto& edge = plan.edges[incoming.front()];
+      from = edge.from;
+      to = edge.to;
+      row.edge_id = "e" + std::to_string(incoming.front());
+      row.name = runtime_node_name(from) + "->" + runtime_node_name(to) +
+                 port_suffix(plan, edge.from_port, edge.to_port);
+    } else {
+      row.edge_id = std::move(fallback_id);
+      row.name = std::move(fallback_name);
+    }
+    row.from_node_id = runtime_node_name(from);
+    row.to_node_id = runtime_node_name(to);
+    row.from_runtime_node_id = from == graph::kInvalidNode ? -1 : static_cast<std::int32_t>(from);
+    row.to_runtime_node_id = to == graph::kInvalidNode ? -1 : static_cast<std::int32_t>(to);
+    row.attribution_source = kind;
+    summarize_queue_residence(*window, row, warnings);
+    out.push_back(std::move(row));
+  };
 
-    MeasureEdgeLatency metric;
-    metric.edge_id = snapshot.edge_id;
-    metric.name = snapshot.name.empty() ? snapshot.edge_id : snapshot.name;
-    metric.from_runtime_node_id = snapshot.from_runtime_node_id;
-    metric.to_runtime_node_id = snapshot.to_runtime_node_id;
-    metric.from_node_id = snapshot.from_runtime_node_id >= 0
-                              ? "n" + std::to_string(snapshot.from_runtime_node_id)
-                              : "";
-    metric.to_node_id =
-        snapshot.to_runtime_node_id >= 0 ? "n" + std::to_string(snapshot.to_runtime_node_id) : "";
-    metric.source = "diagnostics";
-    metric.timing_semantics = "queue_residence";
-    metric.attribution_source = snapshot.queue_kind;
-    metric.samples = samples;
-    metric.total_ms = ns_to_ms(total_ns);
-    metric.avg_ms = samples > 0 ? metric.total_ms / static_cast<double>(samples) : 0.0;
-    // Max is a queue lifetime high-water mark, because BlockingQueue currently stores cumulative
-    // max only. Keep it visible but leave percentile fields unset.
-    metric.max_ms = ns_to_ms(snapshot.max_residence_ns);
-    metric.non_additive = true;
-    metric.reliable = true;
-    out.push_back(std::move(metric));
-  }
-  return out;
-}
-
-void set_graph_queue_timing_enabled(const Run& run, bool enabled) {
-  set_graph_queue_timing_enabled(run_internal::core(run), enabled);
-}
-
-void set_graph_queue_timing_enabled(const std::shared_ptr<const runtime::RunCore>& core,
-                                    bool enabled) {
-  if (!core || !core->graph_execution_) {
-    return;
-  }
-  const auto level = enabled ? graph::runtime::QueueTelemetryLevel::Timing
-                             : graph::runtime::QueueTelemetryLevel::CountersOnly;
-  const runtime::ExecutionGraphRuntime& execution = core->graph_execution();
   for (const auto& pipe : execution.pipelines) {
     if (pipe && pipe->transport.input_queue) {
-      pipe->transport.input_queue->set_telemetry_level(level);
+      const auto to = pipe->seg.node_ids.empty() ? graph::kInvalidNode : pipe->seg.node_ids.front();
+      const auto id = std::to_string(pipe->seg.id);
+      append(*pipe->transport.input_queue, pipe->seg.input_edges, "pipeline_input_queue",
+             "seg" + id + ":input_queue", "segment " + id + " input queue", to);
     }
   }
-  for (const auto& stage : execution.stages) {
+  for (std::size_t i = 0; i < execution.stages.size(); ++i) {
+    const auto& stage = execution.stages[i];
     if (stage) {
-      stage->inbox.set_telemetry_level(level);
+      const auto id = std::to_string(stage->node_id);
+      append(stage->inbox, incoming_edges_for_node(plan, stage->node_id), "stage_mailbox",
+             "stage" + id + ":mailbox:" + std::to_string(i),
+             "stage " + runtime_node_name(stage->node_id) + " mailbox", stage->node_id);
     }
   }
-  for (const auto& [node, queue] : execution.sinks) {
-    (void)node;
+  for (const auto& [sink_node, queue] : execution.sinks) {
     if (queue) {
-      queue->set_telemetry_level(level);
+      append(*queue, incoming_edges_for_node(plan, sink_node), "graph_sink_queue",
+             "sink" + std::to_string(sink_node) + ":queue",
+             "sink " + runtime_node_name(sink_node) + " queue", sink_node);
     }
   }
+  return out;
 }
 
 void attribute_edge_latency_to_nodes(const std::vector<GraphNodeMetrics>& nodes,

@@ -30,14 +30,15 @@ public:
     return credit_limit_.load(std::memory_order_relaxed) > 0;
   }
 
-  bool try_acquire() noexcept {
+  // Takes `count` credits together or none, so one admission never holds part of its credits.
+  bool try_acquire(int count = 1) noexcept {
     const int limit = credit_limit_.load(std::memory_order_relaxed);
     if (limit <= 0) {
       return true;
     }
     int cur = inflight_.load(std::memory_order_relaxed);
-    while (cur < limit) {
-      if (inflight_.compare_exchange_weak(cur, cur + 1, std::memory_order_acq_rel,
+    while (count <= limit - cur) {
+      if (inflight_.compare_exchange_weak(cur, cur + count, std::memory_order_acq_rel,
                                           std::memory_order_relaxed)) {
         return true;
       }

@@ -96,9 +96,6 @@ public:
   }
 
 private:
-  friend FusedEncodedOutputEnqueueResult
-  enqueue_graph_sink_output(GraphSinkQueue&, const OutputOptions&, RuntimeSinkQueueMsg&&, int);
-  std::mutex latest_enqueue_mu_;
   Delivery delivery_;
   bool has_output_options_ = false;
   OutputOptions output_options_{};
@@ -119,34 +116,22 @@ inline FusedEncodedOutputEnqueueResult enqueue_graph_sink_output(GraphSinkQueue&
                           : FusedEncodedOutputEnqueueResult::Overflow;
   }
 
-  // Multiple fused live sources may publish concurrently to one named Latest
-  // output. Serialize only the replace sequence; the queue itself remains
-  // independently safe for its consumer and for ordinary single-step pushes.
-  std::lock_guard<std::mutex> enqueue_lock(queue.latest_enqueue_mu_);
-  if (queue.try_push(std::move(message))) {
-    return FusedEncodedOutputEnqueueResult::Enqueued;
-  }
-  if (queue.closed()) {
+  using graph::runtime::QueueOffer;
+  std::optional<RuntimeSinkQueueMsg> evicted;
+  const auto result = queue.offer(std::move(message), &evicted);
+  if (result == QueueOffer::Closed)
     return FusedEncodedOutputEnqueueResult::Closed;
-  }
-
-  RuntimeSinkQueueMsg discarded;
-  const bool replaced = queue.pop(discarded, 0);
-  if (replaced) {
-    pipeline_internal::release_realtime_frame_credits_for_sample(discarded.sample,
-                                                                 "graph-sink-latest-replace");
-  }
-  if (queue.try_push(std::move(message))) {
-    return replaced ? FusedEncodedOutputEnqueueResult::ReplacedOldest
-                    : FusedEncodedOutputEnqueueResult::Enqueued;
-  }
-  if (!queue.closed()) {
+  if (result == QueueOffer::Full) {
     pipeline_internal::release_realtime_frame_credits_for_sample(message.sample,
                                                                  "graph-sink-latest-drop-incoming");
     return FusedEncodedOutputEnqueueResult::DroppedIncoming;
   }
-  return queue.closed() ? FusedEncodedOutputEnqueueResult::Closed
-                        : FusedEncodedOutputEnqueueResult::Overflow;
+  if (result == QueueOffer::ReplacedOldest) {
+    pipeline_internal::release_realtime_frame_credits_for_sample(evicted->sample,
+                                                                 "graph-sink-latest-replace");
+    return FusedEncodedOutputEnqueueResult::ReplacedOldest;
+  }
+  return FusedEncodedOutputEnqueueResult::Enqueued;
 }
 
 /** Queue policy used by graph-scoped encoded Outputs. */
@@ -414,7 +399,7 @@ struct ExecutionGraphRuntime {
   std::unordered_set<simaai::neat::graph::NodeId> application_closed_sinks;
 
   std::unordered_map<std::uint64_t, std::vector<DownstreamTarget>> adjacency;
-  std::atomic<bool> message_trace_enabled{false};
+  std::atomic<std::uint64_t> message_trace_epoch{0};
   std::atomic<std::uint64_t> trace_run_id_hash{0};
   std::atomic<std::uint64_t> trace_graph_id_hash{0};
   std::unordered_map<simaai::neat::graph::NodeId, std::shared_ptr<GraphSinkQueue>> sinks;

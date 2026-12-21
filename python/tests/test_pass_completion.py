@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import time
+
 import model_fixture_helpers as model_fixtures
+import numpy as np
 import pyneat
+import pytest
 
 
 # ── Phase 4 leftovers ────────────────────────────────────────────────────────────────────────
@@ -100,6 +105,47 @@ def test_metrics_advanced_types():
   path = pyneat.advanced.MeasurePathTiming()
   assert path.available is False
   assert path.identity.primary_key == ""
+
+
+@pytest.mark.parametrize("include_edges", [False, True])
+def test_measure_named_graph_window_statistics(include_edges):
+  frame = pyneat.Tensor.from_numpy(np.zeros((16, 16, 3), np.uint8), copy=True,
+                                   image_format=pyneat.PixelFormat.RGB)
+  graph = pyneat.Graph("measured")
+  graph.add(pyneat.nodes.input("in"))
+  graph.add(pyneat.nodes.output("out", pyneat.OutputOptions.every_frame(32)))
+  run = graph.build([frame])
+  options = pyneat.MeasureOptions()
+  options.include_edge_latency = include_edges
+  try:
+    scope = run.start_measurement(options)
+    for i in range(20):
+      assert run.push("in", [frame])
+      if include_edges:
+        time.sleep(0.002)
+      result = run.pull("out", 5000) if i % 2 else run.pull(5000)
+      assert result is not None
+    report = scope.stop()
+    assert report.outputs == report.end_to_end.count == report.counters.inputs_pushed == 20
+    assert report.counters.outputs_pulled == 20
+    exported = json.loads(report.to_json())["measurement"]
+    if include_edges:
+      rows = [row for row in report.edge_latency if row.timing_semantics == "queue_residence"]
+      assert {row.attribution_source for row in rows} == {"pipeline_input_queue", "graph_sink_queue"}
+      for row in rows:
+        assert row.reliable and row.samples == 20
+        assert row.min_ms <= row.p50_ms <= row.p95_ms <= row.max_ms
+      sink = next(row for row in rows if row.attribution_source == "graph_sink_queue")
+      assert sink.p50_ms > 0
+    else:
+      assert not report.edge_latency
+    assert report.counters.outputs_ready == exported["counters"]["outputs_ready"] == 20
+    assert report.input.push_count == exported["input"]["push_count"] == 20
+    assert report.input.avg_push_us > 0
+    assert report.frame_gap.count == exported["frame_gap"]["count"] == 19
+    assert report.frame_gap.avg_ms > 0
+  finally:
+    run.close()
 
 
 # ── Phase 1 class patches ────────────────────────────────────────────────────────────────────

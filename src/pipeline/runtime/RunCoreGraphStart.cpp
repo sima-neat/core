@@ -946,12 +946,7 @@ void start_stage_workers(const std::shared_ptr<RunCore>& core) {
         st.telemetry.mailbox_pop_calls.fetch_add(1, std::memory_order_relaxed);
         atomic_add_max(st.telemetry.mailbox_pop_wait_ns, st.telemetry.mailbox_pop_wait_max_ns,
                        elapsed_ns_since(pop_start));
-        if (graph_message_trace_enabled(&execution) && queued.edge_index != invalid_edge_index()) {
-          const TraceGraphMessageArgs args =
-              make_trace_graph_message_args(&execution, queued.edge_index, queued.sample);
-          trace_graph_message_event(TraceGraphMessageEventType::QueueOut, args);
-          trace_graph_message_event(TraceGraphMessageEventType::EdgeSinkRecv, args);
-        }
+        trace_graph_message_receive(execution, queued.edge_index, queued.sample);
         StageMsg msg{.in_port = queued.in_port, .sample = std::move(queued.sample)};
         if (msg.in_port == kInvalidPort && st.input_ports.size() == 1) {
           msg.in_port = st.input_ports[0];
@@ -1412,12 +1407,7 @@ void start_pipeline_push_thread(const std::shared_ptr<RunCore>& core, std::size_
         continue;
       }
       auto& execution = core->graph_execution();
-      if (graph_message_trace_enabled(&execution) && queued.edge_index != invalid_edge_index()) {
-        const TraceGraphMessageArgs args =
-            make_trace_graph_message_args(&execution, queued.edge_index, queued.sample);
-        trace_graph_message_event(TraceGraphMessageEventType::QueueOut, args);
-        trace_graph_message_event(TraceGraphMessageEventType::EdgeSinkRecv, args);
-      }
+      trace_graph_message_receive(execution, queued.edge_index, queued.sample);
       Sample sample = std::move(queued.sample);
       const auto realtime_credits = pipeline_internal::realtime_frame_credits_for_sample(sample);
       bool realtime_credits_released = false;

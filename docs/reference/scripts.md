@@ -64,5 +64,4 @@ cd website && yarn install && yarn start    # serve at http://localhost:3000/
 
 ## Further reading
 
-- "Tools and scripts" — §55 of the design deep dive.
 - The repo `core/AGENTS.md` has the contributor agreement on what tools must run pre-commit.
