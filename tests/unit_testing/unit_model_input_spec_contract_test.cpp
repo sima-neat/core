@@ -622,9 +622,8 @@ void check_bundle_item_matches_items(Model& model,
   bad_attr.fields.front().attributes[std::string("bad\0key", 7)] = "value";
   entry.refused(bad_attr, error_codes::kSampleAttributes, "contains a NUL byte");
 
-  // Only one Bundle level is the input list; a field holding the whole list is refused. Every
-  // entry point already refused the nested Bundle; Graph::run used to admit the wrapped
-  // TensorSet and now refuses it as the other entry points do.
+  // Only one Bundle level is the input list; every entry point refuses a field holding the
+  // whole list.
   runtime::FragmentBoundaryHints hints;
   Graph g = internal::ModelAccess::build_graph_fragment(
       model, {.include_input = true, .include_output = true}, &hints);
