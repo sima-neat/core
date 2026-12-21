@@ -45,6 +45,7 @@ YOLOV8S_TESTS = {
     'yolov8_dynamic_boxdecode_geometry_sync_test',
     'yolov8_model_benchmark_metrics_test',
     'yolov8_model_mla_stats_test',
+    'yolov8_nv12_seed_test',
 }
 # CTest names that read SIMA_YOLOV8_VARIANTS_DIR. The two phase3 tests open named MPKs in it;
 # the others load every *.tar.gz.
@@ -137,14 +138,18 @@ def prepare_selected_fixtures(selected, env, output):
 
 
 def prepare_model_browser_suite(selected, env, tmp):
-    """Prepare only the suite packages this partition runs; a preset directory wins."""
+    """Prepare only the suite packages this partition runs; a preset directory wins.
+
+    The suite reads the directory prepare_selected_fixtures() writes to, so a package that another
+    test of this partition already needs is downloaded once.
+    """
     wanted = [MODEL_BROWSER_SUITE[n] for n in sorted(MODEL_BROWSER_SUITE) if n in selected]
     if not wanted or env.get('SIMA_MODEL_BROWSER_DIR'):
         return
-    suite_dir = Path(tmp, 'model-browser-suite')
     for model_id, variant in wanted:
-        prepare_fixture(model_id, variant, suite_dir)
-    env['SIMA_MODEL_BROWSER_DIR'] = str(suite_dir)
+        if not Path(tmp, f'{model_id}_{variant}_mpk.tar.gz').is_file():
+            prepare_fixture(model_id, variant, tmp)
+    env['SIMA_MODEL_BROWSER_DIR'] = str(tmp)
 
 
 def main():

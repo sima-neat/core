@@ -26,11 +26,7 @@ import perf_schema as schema  # noqa: E402
 class ScenarioSpec:
     scenario_id: str
     target: str
-    allow_skip: bool = False
     args: tuple[str, ...] = ()
-
-
-SKIP_RETURN_CODE = 77
 
 
 def hardware_runner():
@@ -77,11 +73,7 @@ ENCODER_SCENARIOS: tuple[ScenarioSpec, ...] = tuple(
 )
 
 LONG_SCENARIOS: tuple[ScenarioSpec, ...] = (
-    ScenarioSpec(
-        "yolov8s_boxdecode",
-        "perf_yolov8s_boxdecode_test",
-        allow_skip=True,
-    ),
+    ScenarioSpec("yolov8s_boxdecode", "perf_yolov8s_boxdecode_test"),
 )
 
 SCENARIOS: tuple[ScenarioSpec, ...] = STANDARD_SCENARIOS + LONG_SCENARIOS
@@ -591,22 +583,6 @@ def _run_scenario(
 
     capture.update(stdout=proc.stdout, stderr=proc.stderr, returncode=proc.returncode)
     combined_output = (proc.stdout or "") + "\n" + (proc.stderr or "")
-    if proc.returncode == SKIP_RETURN_CODE and spec.allow_skip:
-        return build_result(
-            scenario_id=spec.scenario_id,
-            modalix_profile_id=profile.modalix_profile_id,
-            status=schema.ResultStatus.SKIP,
-            failure_class=None,
-            reason_code=None,
-            metrics=dict(schema.DEFAULT_EMPTY_METRICS),
-            run_meta={
-                "phase": "skip",
-                "executable": str(exe_path),
-                "exit_code": proc.returncode,
-                "stdout_tail": proc.stdout[-800:] if proc.stdout else "",
-                "stderr_tail": proc.stderr[-800:] if proc.stderr else "",
-            },
-        )
     if proc.returncode != 0:
         harness_reason = schema.classify_perf_harness_failure(combined_output)
         if harness_reason is not None:

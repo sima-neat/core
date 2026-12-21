@@ -648,6 +648,7 @@ set(UNIT_TESTS
   unit_sima_decode_test
   unit_usb_camera_input_test
   unit_yuyv_copy_test
+  unit_video_payload_copy_test
   unit_yuyv_transport_test
   unit_decoder_admission_test
   unit_kernel200_envelope_guard_test
@@ -692,7 +693,7 @@ if (SimaLMM_FOUND)
 endif()
 
 if (SIMA_WITH_OPENCV AND OPENCV_FOUND)
-  list(APPEND UNIT_TESTS unit_tensor_from_cv_mat_exactness_test)
+  list(APPEND UNIT_TESTS unit_tensor_from_cv_mat_exactness_test unit_tensor_from_cv_mat_nv12_test)
 endif()
 if (SimaLMM_FOUND)
   list(APPEND UNIT_TESTS
@@ -711,6 +712,19 @@ foreach(test ${UNIT_TESTS})
     set_property(TEST ${test} APPEND PROPERTY LABELS "unit")
   endif()
 endforeach()
+
+# Exercise the optional adapter against a private tracepoint recorder.
+target_sources(unit_benchmark_measurement_contract_test PRIVATE
+  ${PROJECT_SOURCE_DIR}/src/pipeline/runtime/TraceMessageEvents.cpp)
+target_include_directories(unit_benchmark_measurement_contract_test BEFORE PRIVATE support/edge_trace)
+target_compile_definitions(unit_benchmark_measurement_contract_test PRIVATE
+  SIMA_NEAT_ENABLE_EDGE_LTTNG_TRACEPOINTS=1)
+
+# Keep a provider-free control even when Core is built with edge tracepoints.
+if (SIMANEAT_ENABLE_EDGE_LTTNG_TRACEPOINTS)
+  target_sources(unit_lttng_trace_identity_test PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/pipeline/runtime/TraceMessageEvents.cpp)
+endif()
 
 # The delivery-mode flag is cached; exercise the same contract in separate processes.
 if (TARGET unit_inputstream_idle_resume_test)
@@ -941,6 +955,12 @@ if (NOT unit_image_group_runtime_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   set_tests_properties(image_group_force_png_runtime_test PROPERTIES
     LABELS "strict;unit;codec;regression"
     TIMEOUT 60)
+  simaneat_add_test(NAME image_group_even_caps_runtime_test
+    COMMAND unit_image_group_runtime_test --even-caps)
+  simaneat_append_ctest_env(image_group_even_caps_runtime_test)
+  set_tests_properties(image_group_even_caps_runtime_test PROPERTIES
+    LABELS "strict;unit;codec;regression"
+    TIMEOUT 60)
 endif()
 
 add_pipeline_test(
@@ -1027,6 +1047,7 @@ set(E2E_TESTS
   udp_output_loopback_integration_test
   multipart_header_capture_http_e2e_test
   multipart_header_capture_decode_e2e_test
+  video_input_source_fps_test
 )
 
 foreach(test ${E2E_TESTS})
@@ -1380,11 +1401,9 @@ if (NOT model_browser_contract_suite_test IN_LIST PIPELINESESSION_TEST_BLACKLIST
     )
     simaneat_append_ctest_env(model_browser_contract_${_mb_id})
     set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
-      LABELS "strict;e2e;long;modalix-only")
+      LABELS "strict;e2e;modalix-only")
     set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
       RESOURCE_LOCK "accelerator-device")
-    set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
-      ENVIRONMENT "SIMA_TEST_IS_LONG=1")
   endforeach()
 endif()
 
@@ -1621,7 +1640,6 @@ foreach(target ${PERF_TARGETS})
   if (target STREQUAL "perf_yolov8s_boxdecode_test")
     target_sources(${target}
       PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/e2e_pipelines/e2e_utils.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/e2e_pipelines/obj_detection/obj_detection_utils.cpp
     )
   endif()
@@ -1636,13 +1654,12 @@ endforeach()
 if (NOT perf_yolov8s_boxdecode_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   simaneat_add_test(
     NAME yolov8s_boxdecode_perf_smoke
-    COMMAND perf_yolov8s_boxdecode_test ${CMAKE_SOURCE_DIR}
+    COMMAND perf_yolov8s_boxdecode_test
   )
   simaneat_append_ctest_env(yolov8s_boxdecode_perf_smoke)
   set_tests_properties(yolov8s_boxdecode_perf_smoke PROPERTIES
     LABELS "perf;yolov8;boxdecode;metrics;long;modalix-only"
     RESOURCE_LOCK "perf-device;accelerator-device"
-    SKIP_RETURN_CODE 77
   )
   set_property(TEST yolov8s_boxdecode_perf_smoke
     APPEND PROPERTY ENVIRONMENT "SIMA_TEST_IS_LONG=1")
@@ -2418,6 +2435,21 @@ add_pipeline_test(
 
 if (NOT sync_yolov8_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   set_property(TEST sync_yolov8_test APPEND PROPERTY LABELS "e2e;obj_detection")
+endif()
+
+# A stacked NV12 seed from OpenCV builds an image-input Model route (issues #1003, #1009).
+if (SIMA_WITH_OPENCV AND OPENCV_FOUND)
+  add_pipeline_test(
+    yolov8_nv12_seed_test
+    e2e_pipelines/obj_detection/yolov8_nv12_seed_test.cpp
+    e2e_pipelines/e2e_utils.cpp
+    LOCK_ACCELERATOR
+    ARGS ${CMAKE_SOURCE_DIR}
+  )
+
+  if (NOT yolov8_nv12_seed_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+    set_property(TEST yolov8_nv12_seed_test APPEND PROPERTY LABELS "e2e;obj_detection")
+  endif()
 endif()
 
 # Real Core detections enter the public SimaRender fragment without repacking.
@@ -3252,6 +3284,7 @@ set(SIMANEAT_DECODER_MEDIA_E2E_TESTS
   rtsp_encoded_boundary_caps_test
   rtsp_keyframe_frame_loss_test
   rtsp_pull_frame_test
+  video_input_source_fps_test
 )
 foreach(_simaneat_decoder_media_test IN LISTS SIMANEAT_DECODER_MEDIA_E2E_TESTS)
   if (TEST ${_simaneat_decoder_media_test})

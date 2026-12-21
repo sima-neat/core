@@ -1,4 +1,5 @@
 #include "pipeline/TensorCore.h"
+#include "pipeline/TensorSpec.h"
 #include "pipeline/GraphOptions.h"
 #include "pipeline/internal/TensorUtil.h"
 #include "pipeline/internal/GstDataAdapter.h"
@@ -247,11 +248,32 @@ void test_scalar_selected_memory() {
               *copy.data_ptr<std::int32_t>() == 37,
           "scalar copy lost selected memory authority or public carrier extent");
 }
+
+// #1939: a non-empty constraint shape names the rank too.
+void test_constraint_shape_requires_matching_rank() {
+  TensorConstraint constraint;
+  constraint.shape = {1, 3, -1, -1};
+  Tensor tensor;
+  tensor.shape = {1, 3, 224, 224};
+  require(constraint.matches(tensor), "a tensor of the constraint's rank and shape must match");
+  tensor.shape = {1, 4, 224, 224};
+  require(!constraint.matches(tensor), "a different fixed dimension must not match");
+  for (const std::vector<int64_t>& shape :
+       {std::vector<int64_t>{3, 224, 224}, {224, 224}, {1, 3, 224, 224, 1}, {}}) {
+    tensor.shape = shape;
+    require(!constraint.matches(tensor), "a tensor of another rank must not match a shape of 4");
+  }
+  constraint.shape.clear();
+  tensor.shape = {1, 3, 224, 224};
+  require(constraint.matches(tensor), "an empty constraint shape must accept any rank");
+}
+
 } // namespace
 
 int main() {
   try {
     test_scalar_copies_and_bounds();
+    test_constraint_shape_requires_matching_rank();
     test_scalar_callback_lifetime();
     test_scalar_selected_memory();
     test_scalar_sample_packing();

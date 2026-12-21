@@ -6,9 +6,10 @@
 #include "pipeline/GraphOptions.h"
 #include "nodes/io/Input.h"
 
-#include <memory>
 #include <functional>
+#include <memory>
 #include <string>
+#include <vector>
 
 typedef struct _GstBuffer GstBuffer;
 
@@ -49,14 +50,32 @@ bool tensor_has_framework_output_memory(const Tensor& tensor);
 bool sample_has_only_framework_output_memory(const Sample& sample);
 bool sample_has_certified_terminal_host_memory(const Sample& sample);
 bool sample_has_device_gstsample_holder(const Sample& sample);
-void attach_holder_release_to_sample(const Sample& sample, std::function<void()> on_release);
 void mark_sample_producer_stream_lifetime(Sample& sample, std::shared_ptr<void> lifetime_token);
-bool attach_zero_copy_loan_to_sample(const Sample& sample, const HolderLoanGatePtr& gate,
+
+// Deleter of an exported Sample's alias of the TensorBuffer its branches share: it owns that
+// buffer and the output loan, so the buffer, read without a lock, is never written.
+struct ExportedStorage {
+  std::shared_ptr<TensorBuffer> storage;
+  std::shared_ptr<void> loan;
+  // Runs at the alias's last strong reference: the storage goes before the credit.
+  void operator()(TensorBuffer* /*alias*/) noexcept {
+    storage.reset();
+    loan.reset();
+  }
+};
+// The shared TensorBuffer behind `storage`, which is either that buffer or an export alias of it.
+const std::shared_ptr<TensorBuffer>&
+shared_storage_of(const std::shared_ptr<TensorBuffer>& storage);
+// Exports `sample`: one credit per distinct eligible storage, shared with exported branches, and
+// its alias for every tensor using that storage. On refusal the sample is unchanged.
+bool attach_zero_copy_loan_to_sample(Sample& sample, const HolderLoanGatePtr& gate,
                                      std::string* err = nullptr);
 bool sample_has_transferable_zero_copy_loan(const Sample& sample, std::string* reason = nullptr);
 void attach_zero_copy_loans_to_gst_buffer(GstBuffer* buffer, const Sample& sample);
 bool sample_has_zero_copy_loans(const Sample& sample);
 bool holder_has_zero_copy_loans(const std::shared_ptr<void>& holder);
+// Every live loan of the frame behind `holder`, held strongly (a whole-holder transfer).
+std::vector<std::shared_ptr<void>> zero_copy_loans_from_holder(const std::shared_ptr<void>& holder);
 bool attach_zero_copy_loans_from_holder_to_gst_buffer(GstBuffer* buffer,
                                                       const std::shared_ptr<void>& holder);
 int count_distinct_device_gstsample_holders(const Sample& sample);

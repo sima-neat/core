@@ -63,7 +63,6 @@ MLA 可以以最低延遲讀取的特殊記憶體區域。在可能的情況下�
 
 ## 更多閱讀
 
-- 「處理器後端」— 請參閱設計深入探討的第 21 節和第 22 節。
 - 「CVU 核心和圖目錄」— 請參閱 [CVU 核心](/develop-apps/advanced-concepts/cvu_kernels)。
 - 「記憶體模型」— 請參閱 [記憶體模型](/develop-apps/advanced-concepts/memory_model)。
 - [`Graph::describe()`](/reference/cppapi/classes/simaai-neat-graph) — 轉儲路由計畫。
