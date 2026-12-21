@@ -3,6 +3,7 @@
 #include "gst/GstInit.h"
 #include "test_main.h"
 
+#include <arpa/inet.h>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -11,10 +12,12 @@
 #include <cstdlib>
 #include <fstream>
 #include <functional>
+#include <netinet/in.h>
 #include <stdexcept>
 #include <sstream>
 #include <string>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <thread>
@@ -28,6 +31,8 @@ constexpr std::size_t kStreamBufSize = 64 * 1024;
 constexpr int kChildTimeoutSeconds = 60;
 // Well above the filter's 1 s exit bound, so only an unbounded wait fails.
 constexpr int kExitBoundSeconds = 20;
+// Longer than kExitBoundSeconds, so an exit that waits for the blocking close fails.
+constexpr int kLingerSeconds = 60;
 constexpr const char* kTail = "unterminated-tail";
 constexpr const char* kLateLine = "late-direct-write";
 constexpr const char* kDiagnostic = "final-diagnostic";
@@ -337,16 +342,14 @@ void exit_from_cleanup() {
   _exit(kExitFromCleanup);
 }
 
-[[noreturn]] void fill_filter_pipe_and_exit() {
-  std::atexit(exit_from_cleanup);
-  install_filter();
-  // The forwarder blocks on the unread pipe; keep writing until the filter pipe is full.
-  const int flags = fcntl(STDOUT_FILENO, F_GETFL);
-  if (flags < 0 || fcntl(STDOUT_FILENO, F_SETFL, flags | O_NONBLOCK) != 0)
+// Runs in the child: writes lines to `fd` without blocking until no more has fit for 200 ms.
+void fill_until_full(int fd) {
+  const int flags = fcntl(fd, F_GETFL);
+  if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0)
     _exit(kExitSetupFailed);
   for (int i = 0, idle_ms = 0; idle_ms < 200; ++i) {
     const std::string line = line_text("fill", i) + "\n";
-    if (write(STDOUT_FILENO, line.data(), line.size()) > 0) {
+    if (write(fd, line.data(), line.size()) > 0) {
       idle_ms = 0;
       continue;
     }
@@ -355,9 +358,17 @@ void exit_from_cleanup() {
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
     idle_ms += 10;
   }
+  if (fcntl(fd, F_SETFL, flags) != 0)
+    _exit(kExitSetupFailed);
+}
+
+[[noreturn]] void fill_filter_pipe_and_exit() {
+  std::atexit(exit_from_cleanup);
+  install_filter();
+  // The forwarder blocks on the unread pipe, so the filter pipe fills up behind it.
+  fill_until_full(STDOUT_FILENO);
   static char out_buf[kStreamBufSize];
-  if (fcntl(STDOUT_FILENO, F_SETFL, flags) != 0 ||
-      setvbuf(stdout, out_buf, _IOFBF, sizeof(out_buf)) != 0)
+  if (setvbuf(stdout, out_buf, _IOFBF, sizeof(out_buf)) != 0)
     _exit(kExitSetupFailed);
   for (int i = 1; i <= 100; ++i)
     std::fprintf(stdout, "%s\n", line_text("stalled", i).c_str());
@@ -384,6 +395,67 @@ void check_stalled_reader(const std::string& dir) {
                                           std::to_string(kExitFromCleanup));
 }
 
+// Stdout is a loopback socket whose peer never reads, with unsent data and a long linger, so
+// closing its last descriptor blocks. Only the filter holds one once fd 1 is redirected.
+[[noreturn]] void leave_blocking_close_to_filter_and_exit(int port) {
+  std::atexit(exit_from_cleanup);
+  const int sock = socket(AF_INET, SOCK_STREAM, 0);
+  const int small_buf = 4096;
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  addr.sin_port = htons(static_cast<uint16_t>(port));
+  if (sock < 0 || setsockopt(sock, SOL_SOCKET, SO_SNDBUF, &small_buf, sizeof(small_buf)) != 0 ||
+      connect(sock, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0 ||
+      dup2(sock, STDOUT_FILENO) < 0)
+    _exit(kExitSetupFailed);
+  install_filter();
+
+  fill_until_full(sock);
+  const linger lin{1, kLingerSeconds};
+  const int devnull = open("/dev/null", O_WRONLY);
+  if (setsockopt(sock, SOL_SOCKET, SO_LINGER, &lin, sizeof(lin)) != 0 || close(sock) != 0 ||
+      devnull < 0 || dup2(devnull, STDOUT_FILENO) < 0)
+    _exit(kExitSetupFailed);
+  // The filter pipe has lost its last writer; give the forwarder time to reach its close.
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  std::exit(0);
+}
+
+// A stdout destination that is slow to close must not keep exit in the filter's handler.
+void check_delayed_close(const std::string& dir) {
+  const std::string scenario = "delayed close";
+  // Never accepted: the kernel completes the connection and stops reading when its buffer fills.
+  const int listener = socket(AF_INET, SOCK_STREAM, 0);
+  const int small_buf = 4096;
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  socklen_t addr_len = sizeof(addr);
+  const bool listening =
+      listener >= 0 &&
+      setsockopt(listener, SOL_SOCKET, SO_RCVBUF, &small_buf, sizeof(small_buf)) == 0 &&
+      bind(listener, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0 &&
+      listen(listener, 1) == 0 &&
+      getsockname(listener, reinterpret_cast<sockaddr*>(&addr), &addr_len) == 0;
+  ChildResult r;
+  try {
+    require(listening, scenario + ": could not listen on a loopback port");
+    const int port = ntohs(addr.sin_port);
+    r = run_in_child(
+        scenario, dir, [port] { leave_blocking_close_to_filter_and_exit(port); },
+        kExitBoundSeconds);
+  } catch (...) {
+    if (listener >= 0)
+      close(listener);
+    throw;
+  }
+  close(listener);
+  require(r.code == kExitFromCleanup, scenario + ": child exit status " + std::to_string(r.code) +
+                                          ", expected the cleanup handler's " +
+                                          std::to_string(kExitFromCleanup));
+}
+
 } // namespace
 
 RUN_TEST("unit_gst_stdio_filter_exit_output_regression_test", [] {
@@ -394,4 +466,5 @@ RUN_TEST("unit_gst_stdio_filter_exit_output_regression_test", [] {
   check_redirect_after_init(dir);
   check_pipe_held_by_other_process(dir);
   check_stalled_reader(dir);
+  check_delayed_close(dir);
 })

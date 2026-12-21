@@ -258,12 +258,16 @@ constexpr std::chrono::milliseconds kStdioFilterExitDrainTimeout{1000};
 pid_t g_stdio_filter_owner_pid = -1;
 
 void mark_stdio_forwarder_finished(StdioFilterExitState& state) {
+  int orig_fd = -1;
   {
     std::lock_guard<std::mutex> lock(state.mu);
-    close(state.orig_fd);
+    orig_fd = state.orig_fd;
+    state.orig_fd = -1;
     state.finished = true;
   }
   state.cv.notify_all();
+  // Outside the lock: close can block (a lingering socket) and exit must not wait for it.
+  close(orig_fd);
 }
 
 StdioFilterExitState* start_stdio_filter(int target_fd,
