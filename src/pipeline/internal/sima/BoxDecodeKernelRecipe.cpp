@@ -1054,14 +1054,17 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
         invalid("combined mask basis requires 32 logical channels");
       channels.back() = 32;
     }
-    // Kernels pads each C-block to 16 channels, so a narrowed C-block view keeps its bytes only
-    // where its last block pads to the same depth as the head's block.
+    // Kernels pads each C-block to 16 channels per spatial tile, so a narrowed C-block view keeps
+    // its bytes only with one spatial tile or a last block that pads to the same depth.
     const auto narrowable = [&](std::size_t i, std::int64_t depth) {
-      if (p.tensor_storage_kind[i] != 0)
+      const auto& input = runtime.logical_inputs[i];
+      const auto tile = slice_hwc(p, i, input);
+      const auto shape = hwc(input.shape, input.layout);
+      if (p.tensor_storage_kind[i] != 0 || (tile[0] >= shape[0] && tile[1] >= shape[1]))
         return true;
-      const auto tile = std::max<std::int64_t>(slice_hwc(p, i, runtime.logical_inputs[i])[2], 1);
-      const auto last = (channels[i] - 1) / tile * tile;
-      const auto padded = [&](std::int64_t c) { return (std::min(tile, c - last) + 15) / 16; };
+      const auto block = std::max<std::int64_t>(tile[2], 1);
+      const auto last = (channels[i] - 1) / block * block;
+      const auto padded = [&](std::int64_t c) { return (std::min(block, c - last) + 15) / 16; };
       return padded(channels[i]) == padded(depth);
     };
     for (std::size_t i = 0; i < count; ++i) {

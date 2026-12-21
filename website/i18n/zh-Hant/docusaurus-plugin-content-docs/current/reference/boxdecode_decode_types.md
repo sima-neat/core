@@ -610,7 +610,7 @@ NMS IoU 為零時，YOLO26 略過 NMS。其他啟用 NMS 的 YOLO 與 SSD 設定
 
 每個頭都必須恰好具有其角色在 `decode_type`、`decode_type_option` 與 `num_classes`（下文的 `N`）下所需的通道數。已編譯模型中的填補或圖塊不計入。否則建置管線會失敗，通常錯誤為 `misconfig.pipeline_shape`，訊息會指出解碼類型、輸入與兩個通道數。`Detr`、`DetrFocal`、`YoloXSegPose`、`YoloV8Obb` 與 `YoloV26Obb` 則會改為指出其所需的頭佈局。
 
-在 `YoloV6`、`YoloX`、`Centernet`、`YoloV8`、`YoloV9`、`YoloV10` 及其分割類型上，類別頭的通道數可以多於 `N`。此時解碼器只讀取前 `N` 個類別。在 YOLO 類型上，每個位置會回報這 `N` 個類別中分數最高的類別，即使後面的類別在該位置分數更高。若要排除類別而不產生這種結果，請將 `num_classes` 保留為 `0`，再依 `class_id` 篩選解碼後的邊界框。Model Browser 的 `YoloV8`、`YoloV9`、`YoloV10` 偵測模型需要訓練類別數。姿態類型會解碼第一個類別，以及較深關鍵點頭的前 17 個關鍵點。
+在 `YoloV6`、`YoloX`、`Centernet`、`YoloV8`、`YoloV9`、`YoloV10` 及其分割類型上，類別頭的通道數可以多於 `N`。此時解碼器只讀取前 `N` 個類別。儲存方式無法以此方式讀取的已編譯頭會建置失敗；此時請將 `num_classes` 保留為 `0`。在 YOLO 類型上，每個位置會回報這 `N` 個類別中分數最高的類別，即使後面的類別在該位置分數更高。若要排除類別而不產生這種結果，請將 `num_classes` 保留為 `0`，再依 `class_id` 篩選解碼後的邊界框。Model Browser 的 `YoloV8`、`YoloV9`、`YoloV10` 偵測模型需要訓練類別數。姿態類型會解碼第一個類別，以及較深關鍵點頭的前 17 個關鍵點。
 
 | 解碼類型 | 每個特徵層級的角色深度 |
 | --- | --- |

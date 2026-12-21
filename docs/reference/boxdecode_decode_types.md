@@ -834,11 +834,13 @@ both channel counts. `Detr`, `DetrFocal`, `YoloXSegPose`, `YoloV8Obb` and
 
 A class head may have more than `N` channels on `YoloV6`, `YoloX`, `Centernet`,
 `YoloV8`, `YoloV9`, `YoloV10` and their segmentation types. The decoder then reads
-only the first `N` classes. On the YOLO types, each location reports its best class
-among those `N`, even where a later class scores higher. To drop classes without this, leave
-`num_classes` at `0` and filter the decoded boxes by `class_id`. `YoloV8`, `YoloV9`
-and `YoloV10` detection models from Model Browser need the trained count. Pose types
-decode the first class, and the first 17 keypoints of a deeper keypoint head.
+only the first `N` classes. A compiled head whose storage cannot be read this way
+fails to build; leave `num_classes` at `0` for it. On the YOLO types, each location
+reports its best class among those `N`, even where a later class scores higher. To
+drop classes without this, leave `num_classes` at `0` and filter the decoded boxes
+by `class_id`. `YoloV8`, `YoloV9` and `YoloV10` detection models from Model Browser
+need the trained count. Pose types decode the first class, and the first 17
+keypoints of a deeper keypoint head.
 
 | Decode type | Role depths per feature level |
 | --- | --- |
