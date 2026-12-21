@@ -35,7 +35,7 @@
 
 `ModelRouteOptions` (C++ `Model::RouteOptions`) 選擇路由包含哪些邊界——這裡 `include_input` 和 `include_output` 都為 true——並使用相同的 `_prod` 後綴，以便路由的元素與模型的命名匹配。然後，我們調用 `model.build(sample, route_options, run_options)`：這是一個單次調用路徑，它將 `Model` 直接連接到一個可運行的 `Runner`，並將路由和運行選項傳遞到底層的管線中。這個示例樣本允許建置鎖定已協商的形狀。
 
-**C++：** 該樣本是一個使用 `Tensor::from_cv_mat(rgb, ..., TensorMemory::EV74)` 建置的 `TensorList`，它將輸入放置在適合設備的記憶體中。
+**C++：** 該樣本是一個使用 `Tensor::from_cv_mat(rgb, ..., TensorMemory::DSP)` 建置的 `TensorList`，它將輸入放置在適合設備的記憶體中。
 
 **Python：** 該樣本是一個列表，包含一個來自 `Tensor.from_numpy(...)` 的 `Tensor`。
 

@@ -75,6 +75,14 @@ gst-launch-1.0 -e libcamerasrc ! \
 
 `videoconvert` and `jpegenc` are fine for this one-off debug check. Keep them out of the model pipeline when throughput matters.
 
+If you plan to fix exposure, gain or white balance, list the controls the camera supports and their ranges. Set `CAMERA` to the camera ID from `cam -l`, the same one you pass as `camera_name`:
+
+<ShellCommand prompt="devkit">
+cam -c "$CAMERA" --list-controls
+</ShellCommand>
+
+Then set them in `CameraInputOptions` as described in [CameraInput camera controls](/reference/nodes/camera-input#camera-controls), which also lists how two cameras responded. The controls apply when the graph starts; Neat cannot change them or read them back while the graph runs. With automatic exposure off, the first frames can come before the values apply and the brightness can keep changing after that; on the measured cameras, allow about two seconds after the start before you rely on it.
+
 ## Build a raw MLA smoke graph
 
 Start with a raw MLA route. It proves that camera frames reach CVU preprocessing and MLA inference before you add model-specific postprocessing.
@@ -109,7 +117,7 @@ model_options.preprocess.resize.height = 640;
 model_options.preprocess.resize.mode = neat::ResizeMode::Letterbox;
 model_options.preprocess.resize.pad_value = 114;
 model_options.preprocess.preset = neat::NormalizePreset::COCO_YOLO;
-model_options.advanced_execution.preprocess_target = "EV74";
+model_options.advanced_execution.preprocess_target = "DSP";
 model_options.inference_terminal.mla_only = true;
 
 neat::Model model("/models/yolo.tar.gz", model_options);
@@ -120,7 +128,7 @@ route.include_output = true;
 route.upstream_name = camera.buffer_name;
 route.buffer_name = camera.buffer_name;
 route.name_suffix = "_camera0";
-route.advanced_execution.preprocess_target = "EV74";
+route.advanced_execution.preprocess_target = "DSP";
 
 neat::Graph graph("camera_mla_smoke");
 graph.add(neat::nodes::CameraInput(camera));
@@ -158,7 +166,7 @@ model_options.preprocess.resize.height = 640
 model_options.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 model_options.preprocess.resize.pad_value = 114
 model_options.preprocess.preset = pyneat.NormalizePreset.COCO_YOLO
-model_options.advanced_execution.preprocess_target = "EV74"
+model_options.advanced_execution.preprocess_target = "DSP"
 model_options.inference_terminal.mla_only = True
 
 model = pyneat.Model("/models/yolo.tar.gz", model_options)
@@ -169,7 +177,7 @@ route.include_output = True
 route.upstream_name = camera.buffer_name
 route.buffer_name = camera.buffer_name
 route.name_suffix = "_camera0"
-route.advanced_execution.preprocess_target = "EV74"
+route.advanced_execution.preprocess_target = "DSP"
 
 graph = pyneat.Graph("camera_mla_smoke")
 graph.add(pyneat.nodes.camera_input(camera))
@@ -194,12 +202,12 @@ For YOLO-style detection models, enable BoxDecode explicitly and keep postproces
 ```cpp
 model_options.inference_terminal.mla_only = false;
 model_options.decode_type = neat::BoxDecodeType::YoloV9Seg;
-model_options.advanced_execution.postprocess_target = "EV74";
+model_options.advanced_execution.postprocess_target = "DSP";
 model_options.score_threshold = 0.25f;
 model_options.nms_iou_threshold = 0.45f;
 model_options.top_k = 100;
 
-route.advanced_execution.postprocess_target = "EV74";
+route.advanced_execution.postprocess_target = "DSP";
 ```
 
 </CodeTab>
@@ -208,12 +216,12 @@ route.advanced_execution.postprocess_target = "EV74";
 ```python
 model_options.inference_terminal.mla_only = False
 model_options.decode_type = pyneat.BoxDecodeType.YoloV9Seg
-model_options.advanced_execution.postprocess_target = "EV74"
+model_options.advanced_execution.postprocess_target = "DSP"
 model_options.score_threshold = 0.25
 model_options.nms_iou_threshold = 0.45
 model_options.top_k = 100
 
-route.advanced_execution.postprocess_target = "EV74"
+route.advanced_execution.postprocess_target = "DSP"
 ```
 
 </CodeTab>

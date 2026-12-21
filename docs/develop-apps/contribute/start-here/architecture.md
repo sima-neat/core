@@ -254,7 +254,7 @@ Core has one build-local planning flow:
 4. Choose heaps and pack with the shared physical-DAG lifetime proof.
 5. Finalize stage-local `FrameLayout` objects and publication; render once without repairing placement.
 
-Any EV74 access requires CMA; owned MLA/A65-only carriers use DMS. Qualified fresh A65 public terminals may use HostCpu. Imported backing, offsets, geometry and producer loans remain pinned. Fan-out includes every consumer, and views share their root carrier.
+Any EV74 access or explicit `OutputOptions::placement = OutputPlacement::DSP` export requires CMA; owned MLA/A65-only carriers use DMS. Qualified fresh A65 public terminals may use HostCpu. Imported backing, offsets, geometry and producer loans remain pinned. Fan-out includes every consumer, and views share their root carrier.
 
 `AllocationPolicy::PreferDmsThenCma` explicitly permits eligible owned DMS allocations to fall back to CMA on capacity failure. It does not select Linux system memory. Pool boundaries, Queue boundaries, independent invocations and retained outputs constrain lifetime reuse.
 
@@ -327,6 +327,7 @@ rebuilt binary consumers; existing source entry points remain available.
 - **Decode / ingest:** file or RTSP -> depay/demux/parse -> decode -> convert/caps -> appsink -> C++ consumer
 - **Validate:** build + parse + preroll (PAUSED) to catch negotiation issues early
 - **Serve RTSP:** push synthetic frames into an RTSP server pipeline using `appsrc`
+- Core monitors each RTSP source independently. A lost camera closes its own outputs after retries end. During recovery, Core restarts the RTSP transport and depay/parser stages for that camera and keeps the decoder, shared graph stages and other sources running.
 - **Image/video tensor adapter:** image/video/RTSP -> decode -> convert/scale -> `add_output_tensor(...)` -> `Run::pull_tensors()`
 - **Tutorials:** start at [Tutorials](/tutorials) for a runnable, ordered learning path
 
@@ -543,6 +544,11 @@ port spans for every MLA operation. Ambiguity, missing slots, or conflicting
 evidence is a model-load error; sidecar JSON, substring matching, environment
 state, and runtime buffers are not evidence.
 
+When AFE provides top-level input and output tensor types, Core uses them as
+evidence for the public values. A terminal slice carries the scalar type back
+to its source while preserving the padded MLA shape and ELF buffer extent.
+Packages without public tensor types use the stage declarations.
+
 Core can reconcile different input and output buffer orderings when the mapping
 is unambiguous, including batched inputs and outputs. Applications keep the
 model's public tensor names, order, and sample order.
@@ -641,8 +647,8 @@ without enabling verbose GStreamer diagnostics.
 
 Core lowers Preproc, transforms and vision stages, including ArgMax, BoxDecode,
 SuperPoint, the LiDAR/BEV kernel nodes (SimaVoxelize, SimaPillarScatter,
-SimaBEVPoolPlan and SimaBEVPool) and ResizeArgMax, to canonical requests and
-explicit tensor-port mappings.
+SimaBEVPoolPlan, SimaBEVPool and SimaCenterHeadDecode) and ResizeArgMax, to
+canonical requests and explicit tensor-port mappings.
 Scheduler's generic tensor-stage engine owns GStreamer binding and publication;
 Runner owns dependencies, asynchronous execution and execution-time buffer lifetime. Core imports carrier
 capacities from the upstream allocation contract or ingress storage, never from
@@ -665,7 +671,7 @@ load the retired objectdecode plugin as a fallback.
 
 A65 is an execution target, not a GStreamer memory domain. The plugin still imports
 DMA-BUF carriers. Direct tensor ingress uses shared-CMA allocations, for example
-`Tensor::from_vector(values, shape, TensorMemory::EV74)`; the selected executable
+`Tensor::from_vector(values, shape, TensorMemory::DSP)`; the selected executable
 continues to run on A65.
 
 ---
@@ -1075,13 +1081,17 @@ strict score filtering; Core does not duplicate those numerical operations.
 
 INT8 heads require positive finite per-tensor quantization metadata and an INT8 zero point. BF16 and FP32 heads do not use integer quantization metadata. Core preserves the checked native dtype and byte strides. For INT8 it forwards the FP32 reciprocal `1.0F / float(divisor)` and zero point to Kernels. It does not materialize complete FP32 head tensors; required MLA detessellation remains explicit and dtype-preserving.
 
-Geometry requires an explicit finite model-to-original transform with positive
-equal X/Y scales and no shear, including explicit identity for model-sized tiles.
-Core checks authoritative scale equality before narrowing metadata to FP32.
+Geometry requires an explicit finite model-to-original transform with one positive
+scale for both axes and no shear, including explicit identity for model-sized tiles.
+Core checks the authoritative scales before narrowing metadata to FP32. Scales that
+differ only by the whole-pixel rounding of the resized image (less than one model
+pixel across it) become one of the two, and the centre of that image keeps its
+position, so Kernels always receives equal scales.
 Per-frame changes select immutable, resource-compatible `image_geometry` variants;
-missing or anisotropic transforms fail rather than approximate a rotated rectangle.
+missing transforms and larger scale differences fail rather than approximate a
+rotated rectangle.
 
-In source-driven graphs, Core derives cold admission geometry from a checked upstream Preproc contract. This is only a preparation seed: every frame must still carry a finite, positive uniform affine and a matching model canvas. A missing frame transform is an error, not an identity fallback.
+In source-driven graphs, Core derives cold admission geometry from a checked upstream Preproc contract. This is only a preparation seed: every frame must still carry a finite, positive affine that meets the same scale rule and a matching model canvas. A missing frame transform is an error, not an identity fallback.
 
 The numerical outputs are private FP32 `[K,5]` geometry, FP32 `[K]` scores,
 INT32 `[K]` class IDs, and INT32 `[1]` count. The dependent serializer publishes
@@ -1949,11 +1959,14 @@ Use `Run::pull_tensors(...)` for ML-centric flows when you want tensor payloads 
 
 Pipelines can be saved and restored as JSON:
 
-* `Graph::save(path)` writes a versioned JSON with node kind/label/fragment/elements
-* `Graph::load(path)` rehydrates nodes via a `ConfiguredNode` wrapper
-
-The current schema is intentionally minimal and reproducible, and can evolve to richer
-node configs later. This also serves as the bridge for future bindings and tooling.
+* `Graph::save(path)` writes versioned JSON with node kinds, labels, launch fragments, and element
+  names. Model-backed definitions also record the model source and separate model, route, and
+  owning-graph execution settings.
+* `Graph::load(path)` reconstructs typed model stages from `source_path`. It checks the node count,
+  the kind of each node in order, and the connections, and keeps the saved endpoint names. It
+  restores older files with the defaults for omitted settings.
+* Opaque saved nodes still use `ConfiguredNode`. Launch text and provenance-only entries do not
+  supply typed execution contracts.
 
 ---
 
@@ -2298,6 +2311,9 @@ PyNeat and PyNeatPCIe status lists each detected installation with its version a
 
 Each Python entry in JSON adds an `installations` array. Each record contains `version`, `environment`, and `path` (the package directory). `environment` is `null` outside a virtual environment. The summary `version` is `null` when installed versions differ; multiple installations alone do not set `error`. Symlinked paths to the same installation are listed once.
 
+### Explicit raw USB capture
+
+`UsbCameraFormat::YUYV` takes a separate raw capture path from the V4L2 source; no decoder runs. The graph carries YUY2 frames as packed UInt8 HWC2 tensors and preserves their layout and color metadata, so Model Preproc and the H.264 viewer receive the camera's negotiated color. Configuration and limits are in [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input).
 
 ## Crop geometry ownership {#crop-geometry-ownership}
 

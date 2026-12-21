@@ -224,7 +224,8 @@ RUN_TEST(
       fs::create_directories(asr_root / "devkit");
       std::ofstream(asr_root / "devkit/whisper_config.json") << "{}";
       auto asr_files = std::make_shared<TrackingProvider>(asr_root);
-      require(internal::provider_model_context(asr_root, asr_files).info.accepts_audio,
+      require(internal::provider_model_context(asr_root, asr_files).info.task ==
+                  simaai::neat::genai::GenAITask::ASR,
               "ASR provider-backed model must remain supported");
       require_throws_contains(
           [&] { (void)internal::provider_model_context(asr_root, asr_files, draft_files); },

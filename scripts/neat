@@ -45,6 +45,8 @@ CORE_TAG=""
 CORE_CHANNEL_ASSUMED=0
 PYNEAT_VERSION=""
 PYNEAT_VERSION_STATE="missing"
+PYNEAT_METADATA_VERSION=""
+PYNEAT_IMPORT_REASON=""
 RUNTIME_VERSION=""
 GST_PLUGINS_VERSION=""
 RUNNER_VERSION=""
@@ -255,10 +257,11 @@ record_update_failure() {
 record_empty_update_response() {
   local label="$1"
   local url="$2"
+  local what="${3:-an empty response}"
   if [[ -n "${UPDATE_FAILURES}" ]]; then
     UPDATE_FAILURES+=$'\n'
   fi
-  UPDATE_FAILURES+="${label}: ${url} returned an empty response"
+  UPDATE_FAILURES+="${label}: ${url} returned ${what}"
 }
 
 record_update_config_failure() {
@@ -296,12 +299,12 @@ download_text_or_record() {
   local rc=0
 
   stderr_file="$(mktemp /tmp/neat-update-check.XXXXXX.err)"
-  if output="$(download_text "${url}" 2>"${stderr_file}")"; then
+  output="$(download_text "${url}" 2>"${stderr_file}")" || rc=$?
+  if [[ "${rc}" -eq 0 ]]; then
     rm -f "${stderr_file}"
     printf -v "${output_var}" '%s' "${output}"
     return 0
   fi
-  rc=$?
   record_update_failure "${label}" "${url}" "${rc}" "$(cat "${stderr_file}" 2>/dev/null || true)"
   rm -f "${stderr_file}"
   printf -v "${output_var}" '%s' ""
@@ -310,7 +313,8 @@ download_text_or_record() {
 
 json_field() {
   local field="$1"
-  python3 -c 'import json,sys; data=json.load(sys.stdin); print(data.get(sys.argv[1], ""))' "${field}" 2>/dev/null || true
+  # Print only a nonblank string; null, numbers and objects are not versions.
+  python3 -c 'import json,sys; v=json.load(sys.stdin).get(sys.argv[1]); print(v if isinstance(v, str) and v.strip() else "")' "${field}" 2>/dev/null || true
 }
 
 json_file_field() {
@@ -359,11 +363,14 @@ discover_distribution_version() {
   local version_var="$2"
   local state_var="$3"
   local venv_dir="${4:-}"
+  local check_import="${5:-0}"
   local probe_bin=""
   local probe_output=""
   local probe_version=""
+  local probe_state="installed"
   local probe_rc=0
   local probe_reason=""
+  local probe_diagnostic=""
 
   printf -v "${version_var}" '%s' ""
   printf -v "${state_var}" '%s' "missing"
@@ -377,31 +384,150 @@ discover_distribution_version() {
   fi
 
   if [[ -n "${probe_bin}" ]]; then
+    local probe_cmd=("${probe_bin}")
+    if [[ "${check_import}" -eq 1 ]]; then
+      # The system interpreter supervises a separate session; only the selected
+      # interpreter reads the probe from stdin and imports the package.
+      probe_cmd=(/usr/bin/python3 -I -B -S -c '
+import os
+import signal
+import subprocess
+import sys
+import time
+
+cancelled = None
+
+def cancel(sig, _frame):
+    global cancelled
+    if cancelled is None:
+        cancelled = sig
+
+def signal_group(child, sig):
+    try:
+        os.killpg(child.pid, sig)
+    except ProcessLookupError:
+        pass
+
+for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    signal.signal(sig, cancel)
+# An inherited ignored SIGCHLD would allow the kernel to reap the leader.
+signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+if cancelled is not None:
+    sys.exit(128 + cancelled)
+
+deadline = time.monotonic() + 15
+with subprocess.Popen(sys.argv[1:], start_new_session=True,
+                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
+    output = b""
+    try:
+        while cancelled is None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                output, _ = child.communicate(timeout=min(remaining, 0.1))
+            except subprocess.TimeoutExpired as elapsed:
+                # communicate retries report cumulative output, not new bytes.
+                if elapsed.output is not None:
+                    output = elapsed.output
+            else:
+                break
+    finally:
+        # Also None when the leader exited but a forked helper still holds the pipe.
+        if child.returncode is None:
+            signal_group(child, signal.SIGTERM)
+            # Keep the leader unreaped through the grace period to retain group identity.
+            time.sleep(1)
+            signal_group(child, signal.SIGKILL)
+
+    sys.stdout.buffer.write(output)
+    if cancelled is not None:
+        sys.exit(128 + cancelled)
+    if child.returncode is None:
+        sys.exit(124)
+    rc = child.returncode
+    if rc < 0:
+        rc = 128 - rc
+    sys.exit(1 if rc in (124, 137) else rc)
+' "${probe_bin}")
+    fi
     # Query the selected environment, not pip's possibly stale interpreter;
     # isolated mode excludes ambient PYTHONPATH and user-site distributions.
-    if probe_output="$("${probe_bin}" -I - "${package}" 2>&1 <<'PY'
+    probe_output="$({
+      if [[ "${check_import}" -eq 1 ]]; then
+        exec 2>/dev/null
+      fi
+      "${probe_cmd[@]}" -I -B - "${package}" "${check_import}" <<'PY'
 import importlib.metadata as metadata
+import os
 import sys
 
+check_import = sys.argv[2] == "1"
 try:
     version = metadata.version(sys.argv[1])
+    response = "installed\t" + version
 except metadata.PackageNotFoundError:
     print("missing")
+except TypeError:
+    if check_import:
+        print("metadataError\tTypeError", flush=True)
+    raise
 else:
-    print("installed\t" + version)
+    if check_import and version and all("!" <= c <= "~" for c in version):
+        # Keep the probe reply separate from Python and native import output.
+        reply = os.fdopen(os.dup(1), "w", encoding="utf-8")
+        with open(os.devnull, "wb") as sink:
+            os.dup2(sink.fileno(), 1)
+            os.dup2(sink.fileno(), 2)
+        # Keep the known version even if the import never returns.
+        print("importing\t" + version, file=reply, flush=True)
+        # Do not let PyNeat pick up runtime files from the caller's directory.
+        try:
+            os.chdir("/")
+            import pyneat
+        except BaseException as exc:
+            reason = f"{type(exc).__name__}: {exc}"[:160]
+            reason = "".join(c if " " <= c <= "~" else " " for c in reason).rstrip()
+            print("importFailed\t" + reason, file=reply, flush=True)
+        else:
+            print("installed", file=reply, flush=True)
+    else:
+        print(response, flush=True)
 PY
-)"; then
-      case "${probe_output}" in
-        missing) return 0 ;;
-        installed$'\t'*) probe_version="${probe_output#*$'\t'}" ;;
-        *) probe_reason="malformed metadata response" ;;
-      esac
-    else
-      probe_rc=$?
+    } 2>&1)" || probe_rc=$?
+    local header="${probe_output%%$'\n'*}"
+    if [[ "${check_import}" -eq 1 && "${header}" == importing$'\t'* ]]; then
+      probe_version="${header#importing$'\t'}"
+      local result="${probe_output#"${header}"$'\n'}"
+      if [[ "${probe_rc}" -eq 124 ]]; then
+        probe_state="importTimedOut"
+      elif [[ "${probe_rc}" -ne 0 || "${result}" != installed ]]; then
+        probe_state="importFailed"
+        PYNEAT_IMPORT_REASON="probe exited before reporting an import result"
+        if [[ "${result}" == installed ]]; then
+          # The import worked; the interpreter failed later, for example at exit.
+          PYNEAT_IMPORT_REASON="PyNeat was imported, then Python ended with an error"
+        elif [[ "${result}" == importFailed$'\t'* ]]; then
+          local reason="${result#importFailed$'\t'}"
+          if [[ -n "${reason}" && "${#reason}" -le 160 && "${reason}" != *[![:print:]]* ]]; then
+            PYNEAT_IMPORT_REASON="${reason}"
+          fi
+        fi
+      fi
+    elif [[ "${check_import}" -eq 0 && "${probe_rc}" -eq 0 && "${probe_output}" == installed$'\t'* ]]; then
+      probe_version="${probe_output#installed$'\t'}"
+    elif [[ "${probe_rc}" -ne 0 ]]; then
       probe_reason="metadata query failed (exit ${probe_rc})"
+    elif [[ "${probe_output}" == missing ]]; then
+      return 0
+    elif [[ "${probe_output}" == installed$'\t'* ]]; then
+      probe_reason="invalid version or missing import result"
+    else
+      probe_reason="malformed metadata response"
     fi
   elif [[ -x "${venv_dir}/bin/pip3" ]]; then
     probe_bin="${venv_dir}/bin/pip3"
+    [[ "${check_import}" -eq 1 ]] && probe_state="metadataOnly"
     if probe_output="$("${probe_bin}" show "${package}" 2>&1)"; then
       if ! probe_version="$(printf '%s\n' "${probe_output}" | awk -F': ' '
         $1 == "Version" { count++; version = $2 }
@@ -419,13 +545,22 @@ PY
   fi
 
   if [[ -z "${probe_reason}" && -n "${probe_version}" && "${probe_version}" != *[$'\t\r\n ']* ]]; then
-    printf -v "${version_var}" '%s' "${probe_version}"
-    printf -v "${state_var}" '%s' "installed"
+    # A known metadata version does not make a failed import usable.
+    case "${probe_state}" in
+      importFailed|importTimedOut) PYNEAT_METADATA_VERSION="${probe_version}" ;;
+      *) printf -v "${version_var}" '%s' "${probe_version}" ;;
+    esac
+    printf -v "${state_var}" '%s' "${probe_state}"
     return 0
+  fi
+  if [[ "${check_import}" -eq 0 || "${probe_state}" == metadataOnly ]]; then
+    probe_diagnostic="${probe_output:+: ${probe_output}}"
+  elif [[ "${probe_output}" == metadataError$'\t'TypeError ]]; then
+    probe_diagnostic=": TypeError"
   fi
   printf -v "${state_var}" '%s' "unknown"
   printf 'neat: cannot determine %s version using %s: %s%s\n' \
-    "${package}" "${probe_bin}" "${probe_reason:-invalid version}" "${probe_output:+: ${probe_output}}" >&2
+    "${package}" "${probe_bin}" "${probe_reason:-invalid version}" "${probe_diagnostic}" >&2
 }
 
 setup_color() {
@@ -451,7 +586,7 @@ status_color() {
   case "$1" in
     ok|current|installed) printf '%s' "${GREEN}" ;;
     update|missing|unknown|warning|assumed) printf '%s' "${YELLOW}" ;;
-    error) printf '%s' "${RED}" ;;
+    error|importFailed|importTimedOut) printf '%s' "${RED}" ;;
     *) printf '%s' "${BLUE}" ;;
   esac
 }
@@ -483,11 +618,10 @@ print_component() {
   fi
   color="$(status_color "${state}")"
   if [[ -z "${version}" ]]; then
-    if [[ "${state}" == "unknown" ]]; then
-      version="unknown"
-    else
-      version="not installed"
-    fi
+    case "${state}" in
+      unknown) version="unknown" ;;
+      *) version="not installed" ;;
+    esac
   fi
   printf '  %s%-22s%s %s%-18s%s %s\n' "${BOLD}" "${name}" "${RESET}" "${color}" "${version}" "${RESET}" "${detail}"
 }
@@ -651,6 +785,11 @@ discover_sdk_components() {
     file="$(find "${cache_dir}" -maxdepth 1 -type f -name 'pyneat-*.whl' | sort | tail -n1 || true)"
     if [[ -n "${file}" ]]; then
       PYNEAT_VERSION="$(version_from_wheel "$(basename "${file}")")"
+      if [[ -n "${PYNEAT_VERSION}" ]]; then
+        PYNEAT_VERSION_STATE="metadataOnly"
+      else
+        PYNEAT_VERSION_STATE="unknown"
+      fi
     fi
 
     file="$(find "${cache_dir}" -maxdepth 1 -type f -name 'neat-runtime_*.deb' | sort | tail -n1 || true)"
@@ -692,15 +831,16 @@ discover_dpkg_package() {
 }
 
 discover_devkit_components() {
+  local check_pyneat_import="$1"
   discover_dpkg_package sima-neat CORE_VERSION
   discover_dpkg_package neat-runtime RUNTIME_VERSION
   discover_dpkg_package neat-gst-plugins GST_PLUGINS_VERSION
   discover_dpkg_package simaai-runner RUNNER_VERSION
   discover_dpkg_package simaai-scheduler SCHEDULER_VERSION
   discover_dpkg_package sima-lmm-core LLIMA_VERSION
-  discover_distribution_version pyneat PYNEAT_VERSION PYNEAT_VERSION_STATE "${HOME}/pyneat"
+  discover_distribution_version pyneat PYNEAT_VERSION PYNEAT_VERSION_STATE "${HOME}/pyneat" "${check_pyneat_import}"
   if [[ "${PYNEAT_VERSION_STATE}" == "missing" ]]; then
-    discover_distribution_version pyneat PYNEAT_VERSION PYNEAT_VERSION_STATE
+    discover_distribution_version pyneat PYNEAT_VERSION PYNEAT_VERSION_STATE "" "${check_pyneat_import}"
   fi
 }
 
@@ -850,7 +990,8 @@ discover_model_compiler() {
 }
 
 discover_all() {
-  local include_insight="${1:-1}"
+  local command="$1"
+  local include_insight="${2:-1}"
   detect_env_mode
   if [[ "${ENV_MODE}" == "pcie-host" ]]; then
     return 0
@@ -859,8 +1000,10 @@ discover_all() {
     discover_sdk_version
     discover_sdk_components
   else
+    local check_pyneat_import=0
+    [[ "${command}" == "status" ]] && check_pyneat_import=1
     discover_devkit_build_version
-    discover_devkit_components
+    discover_devkit_components "${check_pyneat_import}"
   fi
   if [[ "${include_insight}" -eq 1 ]]; then
     discover_insight
@@ -906,8 +1049,15 @@ resolve_core_latest() {
     return 1
   fi
   CORE_METADATA_URL="${CORE_BASE_URL}/${channel_key}/${CORE_LATEST_TAG}/metadata-minimal.json"
-  if download_text_or_record "Neat core metadata" "${CORE_METADATA_URL}" metadata && [[ -n "${metadata}" ]]; then
+  if ! download_text_or_record "Neat core metadata" "${CORE_METADATA_URL}" metadata; then
+    # An explicit --tag must name a published artifact.
+    [[ "${TAG_INPUT}" == "latest" ]] || return 1
+  elif [[ -n "${metadata}" ]]; then
     CORE_LATEST_VERSION="$(printf '%s' "${metadata}" | json_field version)"
+  fi
+  if [[ "${TAG_INPUT}" != "latest" && -z "${CORE_LATEST_VERSION}" ]]; then
+    record_empty_update_response "Neat core metadata" "${CORE_METADATA_URL}" "no version"
+    return 1
   fi
 }
 
@@ -932,7 +1082,9 @@ resolve_insight_latest() {
     return 1
   fi
   INSIGHT_METADATA_URL="${INSIGHT_BASE_URL}/${channel_key}/${INSIGHT_LATEST_TAG}/metadata.json"
-  if download_text_or_record "neat-insight metadata" "${INSIGHT_METADATA_URL}" metadata && [[ -n "${metadata}" ]]; then
+  if ! download_text_or_record "neat-insight metadata" "${INSIGHT_METADATA_URL}" metadata; then
+    [[ "${TAG_INPUT}" == "latest" ]] || return 1
+  elif [[ -n "${metadata}" ]]; then
     INSIGHT_LATEST_VERSION="$(printf '%s' "${metadata}" | json_field version)"
     if [[ -z "${INSIGHT_LATEST_VERSION}" ]]; then
       INSIGHT_LATEST_VERSION="$(printf '%s' "${metadata}" | json_field short_sha)"
@@ -940,6 +1092,10 @@ resolve_insight_latest() {
         INSIGHT_LATEST_VERSION="0.0.0+${channel}.${INSIGHT_LATEST_VERSION}"
       fi
     fi
+  fi
+  if [[ "${TAG_INPUT}" != "latest" && -z "${INSIGHT_LATEST_VERSION}" ]]; then
+    record_empty_update_response "neat-insight metadata" "${INSIGHT_METADATA_URL}" "no version"
+    return 1
   fi
 }
 
@@ -974,8 +1130,9 @@ component_tags_match() {
 component_state_from_latest() {
   local current_tag="$1"
   local latest_tag="$2"
-  if [[ -z "${latest_tag}" ]]; then
-    printf '%s' "warning"
+  # Without both tags the versions are not comparable, so nothing is outdated.
+  if [[ -z "${current_tag}" || -z "${latest_tag}" ]]; then
+    printf '%s' "installed"
   elif component_tags_match "${current_tag}" "${latest_tag}"; then
     printf '%s' "current"
   else
@@ -1179,6 +1336,7 @@ PY
 print_status_json() {
   local update_check_status="skipped"
   local package dpkg_states=""
+  local insight_venv=""
   if ! have_cmd python3; then
     die "--json requires python3"
   fi
@@ -1198,6 +1356,7 @@ print_status_json() {
   for package in "${!DPKG_INCOMPLETE[@]}"; do
     dpkg_states+="${package}=${DPKG_INCOMPLETE[${package}]}"$'\n'
   done
+  [[ -d "${INSIGHT_VENV_DIR}" ]] && insight_venv="${INSIGHT_VENV_DIR}"
   env \
     NEAT_JSON_DPKG_INCOMPLETE="${dpkg_states}" \
     NEAT_JSON_PCIE_STATUS_FILE="${PCIE_STATUS_FILE}" \
@@ -1228,19 +1387,22 @@ print_status_json() {
     NEAT_JSON_CORE_VULCAN_REF="${CORE_VULCAN_REF}" \
     NEAT_JSON_CORE_VULCAN_SPEC="${CORE_VULCAN_SPEC}" \
     NEAT_JSON_PYNEAT_VERSION="${PYNEAT_VERSION}" \
+    NEAT_JSON_PYNEAT_VERSION_STATE="${PYNEAT_VERSION_STATE}" \
+    NEAT_JSON_PYNEAT_METADATA_VERSION="${PYNEAT_METADATA_VERSION}" \
     NEAT_JSON_RUNTIME_VERSION="${RUNTIME_VERSION}" \
     NEAT_JSON_GST_PLUGINS_VERSION="${GST_PLUGINS_VERSION}" \
     NEAT_JSON_RUNNER_VERSION="${RUNNER_VERSION}" \
     NEAT_JSON_SCHEDULER_VERSION="${SCHEDULER_VERSION}" \
     NEAT_JSON_LLIMA_VERSION="${LLIMA_VERSION}" \
     NEAT_JSON_INSIGHT_VERSION="${INSIGHT_VERSION}" \
+    NEAT_JSON_INSIGHT_VERSION_STATE="${INSIGHT_VERSION_STATE}" \
     NEAT_JSON_INSIGHT_CHANNEL="${INSIGHT_CHANNEL}" \
     NEAT_JSON_INSIGHT_TAG="${INSIGHT_TAG}" \
     NEAT_JSON_INSIGHT_CHANNEL_ASSUMED="${INSIGHT_CHANNEL_ASSUMED}" \
     NEAT_JSON_INSIGHT_LATEST_TAG="${INSIGHT_LATEST_TAG}" \
     NEAT_JSON_INSIGHT_LATEST_VERSION="${INSIGHT_LATEST_VERSION}" \
     NEAT_JSON_INSIGHT_METADATA_URL="${INSIGHT_METADATA_URL}" \
-    NEAT_JSON_INSIGHT_VENV_DIR="${INSIGHT_VENV_DIR}" \
+    NEAT_JSON_INSIGHT_VENV_DIR="${insight_venv}" \
     NEAT_JSON_INSIGHT_SERVICE_STATE="${INSIGHT_SERVICE_STATE}" \
     NEAT_JSON_MODEL_COMPILER_AVAILABLE="${MODEL_COMPILER_AVAILABLE}" \
     NEAT_JSON_MODEL_COMPILER_VERSION="${MODEL_COMPILER_VERSION}" \
@@ -1277,7 +1439,8 @@ def tags_match(current_tag, latest_tag):
 
 
 def update_available(current_tag, latest_tag):
-    if not latest_tag:
+    # Without both tags the versions are not comparable.
+    if not current_tag or not latest_tag:
         return None
     return not tags_match(current_tag, latest_tag)
 
@@ -1462,6 +1625,13 @@ if pcie_file:
         package = payload["pcie"]["host"]["packages"].get(name, {})
         payload["components"][key] = {"name": name, "version": package.get("version")}
     payload["components"]["pyneatpcie"] = {"name": "PyNeatPCIe", **payload["pcie"]["host"]["python"].get("pyneatpcie", {"version": None})}
+else:
+    pyneat = payload["components"]["pyneat"]
+    pyneat["versionState"] = env("NEAT_JSON_PYNEAT_VERSION_STATE")
+    metadata_version = env("NEAT_JSON_PYNEAT_METADATA_VERSION")
+    if metadata_version:
+        pyneat["metadataVersion"] = metadata_version
+    payload["components"]["insight"]["versionState"] = env("NEAT_JSON_INSIGHT_VERSION_STATE")
 update_failures = [
     line for line in env("NEAT_JSON_UPDATE_FAILURES").splitlines() if line.strip()
 ]
@@ -1477,7 +1647,6 @@ print_status() {
   local insight_detail=""
   local core_state="installed"
   local insight_state="installed"
-  local pyneat_state="$([[ -n "${PYNEAT_VERSION}" ]] && echo installed || echo "${PYNEAT_VERSION_STATE}")"
   local pyneat_detail=""
   local model_detail=""
 
@@ -1522,10 +1691,13 @@ print_status() {
     fi
   fi
   insight_detail="${insight_detail} $(format_insight_service_state)"
-  [[ -n "${INSIGHT_VENV_DIR}" ]] && insight_detail="${insight_detail} venv=${INSIGHT_VENV_DIR}"
-  if [[ "${PYNEAT_VERSION_STATE}" == "unknown" ]]; then
-    pyneat_detail="version unavailable"
-  fi
+  [[ -d "${INSIGHT_VENV_DIR}" ]] && insight_detail="${insight_detail} venv=${INSIGHT_VENV_DIR}"
+  case "${PYNEAT_VERSION_STATE}" in
+    unknown) pyneat_detail="version unavailable" ;;
+    metadataOnly) pyneat_detail="import not verified" ;;
+    importFailed) pyneat_detail="import failed: ${PYNEAT_IMPORT_REASON}" ;;
+    importTimedOut) pyneat_detail="import timed out" ;;
+  esac
   if [[ -z "${INSIGHT_VERSION}" ]]; then
     insight_state="${INSIGHT_VERSION_STATE}"
     [[ "${insight_state}" == "unknown" ]] && insight_detail="${insight_detail} version unavailable"
@@ -1533,7 +1705,7 @@ print_status() {
 
   printf '%sComponents%s\n' "${BOLD}" "${RESET}"
   print_component "Neat core" "${CORE_VERSION}" "${core_detail:-${CORE_DETAIL}}" "$([[ -n "${CORE_VERSION}" ]] && echo "${core_state}" || echo missing)" sima-neat
-  print_component "PyNeat" "${PYNEAT_VERSION}" "${pyneat_detail}" "${pyneat_state}"
+  print_component "PyNeat" "${PYNEAT_VERSION:-${PYNEAT_METADATA_VERSION}}" "${pyneat_detail}" "${PYNEAT_VERSION_STATE}"
   if [[ -n "${RUNNER_VERSION}" || -n "${SCHEDULER_VERSION}" ]]; then
     print_component "simaai-runner" "${RUNNER_VERSION}" "" "$([[ -n "${RUNNER_VERSION}" ]] && echo installed || echo missing)"
     print_component "simaai-scheduler" "${SCHEDULER_VERSION}" "" "$([[ -n "${SCHEDULER_VERSION}" ]] && echo installed || echo missing)"
@@ -1697,7 +1869,13 @@ print_update_plan() {
     fi
   fi
   if [[ "${UPDATE_INSIGHT}" -eq 1 ]]; then
-    if component_update_needed "${INSIGHT_TAG}" "${INSIGHT_LATEST_TAG}"; then
+    if [[ "${INSIGHT_VERSION_STATE}" == "missing" ]]; then
+      local assumed=""
+      if [[ "${INSIGHT_CHANNEL_ASSUMED}" -eq 1 && -z "${CHANNEL_OVERRIDE}" ]]; then
+        assumed=" (assumed)"
+      fi
+      printf '  neat-insight  install %s (channel=%s%s, %s)\n' "${INSIGHT_LATEST_VERSION:-${INSIGHT_LATEST_TAG}}" "${INSIGHT_CHANNEL}" "${assumed}" "${INSIGHT_METADATA_URL}"
+    elif component_update_needed "${INSIGHT_TAG}" "${INSIGHT_LATEST_TAG}"; then
       printf '  neat-insight  %s -> %s (%s)\n' "${INSIGHT_VERSION:-unknown}" "${INSIGHT_LATEST_VERSION:-${INSIGHT_LATEST_TAG:-unknown}}" "${INSIGHT_METADATA_URL:-unresolved}"
     else
       printf '  neat-insight  %s (already current)\n' "${INSIGHT_VERSION:-unknown}"
@@ -1709,14 +1887,19 @@ print_update_plan() {
 }
 
 run_update() {
-  STATUS_OFFLINE=0
-  discover_all "${UPDATE_INSIGHT}"
+  discover_all update "${UPDATE_INSIGHT}"
   reset_update_failures
+  local core_target="latest Neat core artifact"
+  local insight_target="latest neat-insight artifact"
+  if [[ "${TAG_INPUT}" != "latest" ]]; then
+    core_target="Neat core artifact for tag ${TAG_INPUT}"
+    insight_target="neat-insight artifact for tag ${TAG_INPUT}"
+  fi
   if [[ "${UPDATE_CORE}" -eq 1 ]] && ! resolve_core_latest; then
-    die "unable to resolve latest Neat core artifact$(update_failure_suffix)"
+    die "unable to resolve ${core_target}$(update_failure_suffix)"
   fi
   if [[ "${UPDATE_INSIGHT}" -eq 1 ]] && ! resolve_insight_latest; then
-    die "unable to resolve latest neat-insight artifact$(update_failure_suffix)"
+    die "unable to resolve ${insight_target}$(update_failure_suffix)"
   fi
   local core_needed=0
   local insight_needed=0
@@ -1747,28 +1930,6 @@ run_update() {
   fi
 }
 
-parse_common_arg() {
-  case "$1" in
-    --offline)
-      STATUS_OFFLINE=1
-      return 0
-      ;;
-    --color=auto|--color=always|--color=never)
-      COLOR_MODE="${1#--color=}"
-      return 0
-      ;;
-    --json)
-      OUTPUT_JSON=1
-      return 0
-      ;;
-    --help|-h)
-      usage
-      exit 0
-      ;;
-  esac
-  return 1
-}
-
 main() {
   local command="status"
   if [[ $# -gt 0 ]]; then
@@ -1785,51 +1946,62 @@ main() {
   fi
 
   while [[ $# -gt 0 ]]; do
-    if parse_common_arg "$1"; then
-      shift
-      continue
-    fi
+    case "${command}:$1" in
+      status:--yes|status:-y|status:--core-only|status:--insight-only|status:--channel|status:--tag)
+        die "$1 is only supported with update"
+        ;;
+      update:--offline|update:--json)
+        die "$1 is only supported with status"
+        ;;
+    esac
     case "$1" in
+      --offline) STATUS_OFFLINE=1 ;;
+      --color=auto|--color=always|--color=never) COLOR_MODE="${1#--color=}" ;;
+      --json) OUTPUT_JSON=1 ;;
+      --help|-h)
+        usage
+        exit 0
+        ;;
       --yes|-y)
         UPDATE_YES=1
-        shift
         ;;
       --core-only)
+        [[ "${UPDATE_CORE}" -eq 1 ]] || die "--core-only and --insight-only are mutually exclusive"
         UPDATE_CORE=1
         UPDATE_INSIGHT=0
         UPDATE_SKILLS=0
-        shift
         ;;
       --insight-only)
+        [[ "${UPDATE_INSIGHT}" -eq 1 ]] || die "--core-only and --insight-only are mutually exclusive"
         UPDATE_CORE=0
         UPDATE_INSIGHT=1
         UPDATE_SKILLS=0
+        ;;
+      --channel|--tag)
+        [[ -n "${2:-}" && "$2" != -* ]] || die "$1 requires a value"
+        if [[ "$1" == "--channel" ]]; then
+          CHANNEL_OVERRIDE="$2"
+        else
+          TAG_INPUT="$2"
+        fi
         shift
-        ;;
-      --channel)
-        CHANNEL_OVERRIDE="${2:-}"
-        [[ -n "${CHANNEL_OVERRIDE}" ]] || die "--channel requires a value"
-        shift 2
-        ;;
-      --tag)
-        TAG_INPUT="${2:-}"
-        [[ -n "${TAG_INPUT}" ]] || die "--tag requires a value"
-        shift 2
         ;;
       *)
         die "unknown option or command: $1"
         ;;
     esac
+    shift
   done
 
-  if [[ "${command}" == "update" && "${OUTPUT_JSON}" -eq 1 ]]; then
-    die "--json is only supported with status"
+  # Core and Insight tags name different builds.
+  if [[ "${command}" == "update" && "${TAG_INPUT}" != "latest" && "${UPDATE_CORE}" -eq "${UPDATE_INSIGHT}" ]]; then
+    die "--tag requires --core-only or --insight-only"
   fi
 
   setup_color
   case "${command}" in
     status)
-      discover_all
+      discover_all status
       if [[ "${ENV_MODE}" == "pcie-host" ]]; then
         local script_dir
         script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

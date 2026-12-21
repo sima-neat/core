@@ -19,13 +19,13 @@
 #error "Internal header. Not part of the public API."
 #endif
 
+#include "contracts/ConfigurationError.h"
 #include "nodes/groups/RtspDecodedInput.h"
 #include "nodes/groups/RtspEncodedInput.h"
 #include "nodes/sima/SimaDecode.h"
 
 #include <cstdio>
 #include <mutex>
-#include <stdexcept>
 #include <string>
 
 namespace simaai::neat::nodes::groups {
@@ -105,6 +105,8 @@ inline RtspEncodedInputOptions encoded_options_from_decoded(const RtspDecodedInp
   out.tcp = opt.tcp;
   out.drop_on_latency = opt.drop_on_latency;
   out.buffer_mode = opt.buffer_mode;
+  out.reconnect_interval_sec = opt.reconnect_interval_sec;
+  out.reconnect_attempts = opt.reconnect_attempts;
   out.insert_queue = opt.insert_queue;
   out.sync_mode = opt.sync_mode;
   out.payload_type = opt.payload_type;
@@ -138,7 +140,7 @@ inline SimaDecodeType sima_decode_type(RtspCodec type, const char* group) {
   case RtspCodec::H265:
     return SimaDecodeType::H265;
   }
-  throw std::invalid_argument(std::string(group) + ": unsupported codec");
+  contracts::throw_invalid_option(std::string(group) + ": unsupported codec");
 }
 
 /**

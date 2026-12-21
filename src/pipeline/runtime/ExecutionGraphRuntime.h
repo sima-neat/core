@@ -57,15 +57,24 @@ enum class FusedEncodedOutputEnqueueResult {
   ReplacedOldest,
   DroppedIncoming,
   Overflow,
+  Interrupted,
   Closed,
 };
 
 class GraphSinkQueue final
     : public simaai::neat::graph::runtime::BlockingQueue<RuntimeSinkQueueMsg> {
 public:
-  explicit GraphSinkQueue(std::size_t capacity = 0, const OutputOptions* output_options = nullptr)
-      : BlockingQueue(capacity), has_output_options_(output_options != nullptr),
+  enum class Delivery { Owned, PreserveDmaBuf, Retain };
+
+  explicit GraphSinkQueue(std::size_t capacity = 0, const OutputOptions* output_options = nullptr,
+                          Delivery delivery = Delivery::PreserveDmaBuf)
+      : BlockingQueue(capacity), delivery_(delivery),
+        has_output_options_(output_options != nullptr),
         output_options_(output_options ? *output_options : OutputOptions{}) {}
+
+  Delivery delivery() const noexcept {
+    return delivery_;
+  }
 
   const OutputOptions* output_options() const noexcept {
     return has_output_options_ ? &output_options_ : nullptr;
@@ -89,9 +98,8 @@ public:
 private:
   friend FusedEncodedOutputEnqueueResult
   enqueue_graph_sink_output(GraphSinkQueue&, const OutputOptions&, RuntimeSinkQueueMsg&&, int);
-  friend FusedEncodedOutputEnqueueResult
-  enqueue_fused_encoded_output(GraphSinkQueue&, const OutputOptions&, Sample&&);
   std::mutex latest_enqueue_mu_;
+  Delivery delivery_;
   bool has_output_options_ = false;
   OutputOptions output_options_{};
   std::atomic<std::size_t> producers_remaining_{0};
@@ -143,10 +151,16 @@ inline FusedEncodedOutputEnqueueResult enqueue_graph_sink_output(GraphSinkQueue&
 
 /** Queue policy used by graph-scoped encoded Outputs. */
 inline FusedEncodedOutputEnqueueResult
-enqueue_fused_encoded_output(GraphSinkQueue& queue, const OutputOptions& options, Sample&& sample) {
-  return enqueue_graph_sink_output(
-      queue, options,
-      RuntimeSinkQueueMsg{.sample = std::move(sample), .edge_index = invalid_edge_index()}, -1);
+enqueue_fused_encoded_output(GraphSinkQueue& queue, const OutputOptions& options, Sample&& sample,
+                             const std::atomic_bool* interrupt = nullptr) {
+  RuntimeSinkQueueMsg message{.sample = std::move(sample), .edge_index = invalid_edge_index()};
+  if (interrupt && !options.drop) {
+    if (queue.push_interruptible(std::move(message), -1, [interrupt] { return interrupt->load(); }))
+      return FusedEncodedOutputEnqueueResult::Enqueued;
+    return queue.closed() ? FusedEncodedOutputEnqueueResult::Closed
+                          : FusedEncodedOutputEnqueueResult::Interrupted;
+  }
+  return enqueue_graph_sink_output(queue, options, std::move(message), -1);
 }
 
 struct DownstreamTarget {

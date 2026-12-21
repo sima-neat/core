@@ -75,6 +75,14 @@ gst-launch-1.0 -e libcamerasrc ! \
 
 `videoconvert`와 `jpegenc`은 일회성 디버그 검사에 적합합니다. 처리량이 중요한 경우 모델 파이프라인에서 제외하십시오.
 
+노출, 게인 또는 화이트 밸런스를 고정하려면 카메라가 지원하는 제어와 그 범위를 나열하십시오. `CAMERA`에는 `cam -l`이 보여 주는 카메라 ID 중 `camera_name`에 전달하는 ID를 설정합니다.
+
+<ShellCommand prompt="devkit">
+cam -c "$CAMERA" --list-controls
+</ShellCommand>
+
+그런 다음 [CameraInput 카메라 제어](/reference/nodes/camera-input#camera-controls)에 설명된 대로 `CameraInputOptions`에서 설정하십시오. 이 페이지에는 두 카메라의 측정 결과도 나와 있습니다. 제어는 그래프가 시작될 때 적용되며, 그래프가 실행되는 동안 Neat는 이를 변경하거나 다시 읽을 수 없습니다. 자동 노출이 꺼져 있으면 처음 프레임은 값이 적용되기 전에 나올 수 있고, 그 뒤에도 밝기가 계속 바뀔 수 있습니다. 측정한 카메라에서는 밝기를 믿기 전에 시작 후 약 2초를 기다리십시오.
+
 ## 원시 MLA 연기 그래프를 생성합니다.
 
 먼저 원본 MLA 경로를 사용하세요. 이를 통해 카메라 프레임이 모델별 후처리를 추가하기 전에 CVU 전처리 및 MLA 추론 단계에 도달하는지 확인할 수 있습니다.
@@ -109,7 +117,7 @@ model_options.preprocess.resize.height = 640;
 model_options.preprocess.resize.mode = neat::ResizeMode::Letterbox;
 model_options.preprocess.resize.pad_value = 114;
 model_options.preprocess.preset = neat::NormalizePreset::COCO_YOLO;
-model_options.advanced_execution.preprocess_target = "EV74";
+model_options.advanced_execution.preprocess_target = "DSP";
 model_options.inference_terminal.mla_only = true;
 
 neat::Model model("/models/yolo.tar.gz", model_options);
@@ -120,7 +128,7 @@ route.include_output = true;
 route.upstream_name = camera.buffer_name;
 route.buffer_name = camera.buffer_name;
 route.name_suffix = "_camera0";
-route.advanced_execution.preprocess_target = "EV74";
+route.advanced_execution.preprocess_target = "DSP";
 
 neat::Graph graph("camera_mla_smoke");
 graph.add(neat::nodes::CameraInput(camera));
@@ -158,7 +166,7 @@ model_options.preprocess.resize.height = 640
 model_options.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 model_options.preprocess.resize.pad_value = 114
 model_options.preprocess.preset = pyneat.NormalizePreset.COCO_YOLO
-model_options.advanced_execution.preprocess_target = "EV74"
+model_options.advanced_execution.preprocess_target = "DSP"
 model_options.inference_terminal.mla_only = True
 
 model = pyneat.Model("/models/yolo.tar.gz", model_options)
@@ -169,7 +177,7 @@ route.include_output = True
 route.upstream_name = camera.buffer_name
 route.buffer_name = camera.buffer_name
 route.name_suffix = "_camera0"
-route.advanced_execution.preprocess_target = "EV74"
+route.advanced_execution.preprocess_target = "DSP"
 
 graph = pyneat.Graph("camera_mla_smoke")
 graph.add(pyneat.nodes.camera_input(camera))
@@ -194,12 +202,12 @@ YOLO 스타일의 객체 감지 모델의 경우, BoxDecode를 명시적으로 �
 ```cpp
 model_options.inference_terminal.mla_only = false;
 model_options.decode_type = neat::BoxDecodeType::YoloV9Seg;
-model_options.advanced_execution.postprocess_target = "EV74";
+model_options.advanced_execution.postprocess_target = "DSP";
 model_options.score_threshold = 0.25f;
 model_options.nms_iou_threshold = 0.45f;
 model_options.top_k = 100;
 
-route.advanced_execution.postprocess_target = "EV74";
+route.advanced_execution.postprocess_target = "DSP";
 ```
 
 </CodeTab>
@@ -208,12 +216,12 @@ route.advanced_execution.postprocess_target = "EV74";
 ```python
 model_options.inference_terminal.mla_only = False
 model_options.decode_type = pyneat.BoxDecodeType.YoloV9Seg
-model_options.advanced_execution.postprocess_target = "EV74"
+model_options.advanced_execution.postprocess_target = "DSP"
 model_options.score_threshold = 0.25
 model_options.nms_iou_threshold = 0.45
 model_options.top_k = 100
 
-route.advanced_execution.postprocess_target = "EV74"
+route.advanced_execution.postprocess_target = "DSP"
 ```
 
 </CodeTab>

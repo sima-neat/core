@@ -4,6 +4,7 @@
 #include "nodes/groups/GroupOutputSpec.h"
 
 #include "nodes/common/Caps.h"
+#include "nodes/common/EncodedCapsFixup.h"
 #include "nodes/common/FileInput.h"
 #include "nodes/common/ImageDecode.h"
 #include "nodes/common/ImageFreeze.h"
@@ -93,13 +94,14 @@ int main(int argc, char** argv) {
     std::vector<std::shared_ptr<simaai::neat::Node>> manual_img;
     manual_img.push_back(simaai::neat::nodes::FileInput(io.path));
     manual_img.push_back(simaai::neat::nodes::ImageDecode());
-    manual_img.push_back(simaai::neat::nodes::ImageFreeze(io.imagefreeze_num_buffers));
-    if (io.use_videorate)
-      manual_img.push_back(simaai::neat::nodes::VideoRate());
+    // Convert and scale the decoded still once, before it is repeated.
     if (io.use_videoconvert)
       manual_img.push_back(simaai::neat::nodes::VideoConvert());
     if (io.use_videoscale)
       manual_img.push_back(simaai::neat::nodes::VideoScale());
+    manual_img.push_back(simaai::neat::nodes::ImageFreeze(io.imagefreeze_num_buffers));
+    if (io.use_videorate)
+      manual_img.push_back(simaai::neat::nodes::VideoRate());
     int img_fps = io.output_caps.fps > 0 ? io.output_caps.fps : io.fps;
     manual_img.push_back(simaai::neat::nodes::CapsRaw(io.output_caps.format, io.output_caps.width,
                                                       io.output_caps.height, img_fps,
@@ -171,6 +173,38 @@ int main(int argc, char** argv) {
                                      system_caps.fps, system_caps.memory));
     compare_graph_fragments(simaai::neat::nodes::groups::VideoInputGroup(system_memory_vo),
                             graph_from_nodes(std::move(system_memory_nodes)));
+
+    // source_fps repairs the parsed caps in front of the decoder, with and without queues.
+    vid_dec.out_format = vo.out_format;
+    vid_dec.raw_output = true;
+    for (const bool queue : {true, false}) {
+      for (const bool au : {true, false}) {
+        auto fps_vo = vo;
+        fps_vo.source_fps = 30;
+        fps_vo.insert_queue = queue;
+        fps_vo.parse_enforce_au = au;
+        std::vector<std::shared_ptr<simaai::neat::Node>> fps_nodes;
+        fps_nodes.push_back(simaai::neat::nodes::FileInput(vo.path));
+        fps_nodes.push_back(simaai::neat::nodes::VideoTrackSelect(vo.demux_video_pad_index));
+        if (queue)
+          fps_nodes.push_back(simaai::neat::nodes::Queue());
+        fps_nodes.push_back(au ? simaai::neat::nodes::H264ParseAu(vo.parse_config_interval)
+                               : simaai::neat::nodes::H264Parse(vo.parse_config_interval));
+        fps_nodes.push_back(simaai::neat::nodes::EncodedCapsFixup({"video/x-h264", 30}));
+        if (queue)
+          fps_nodes.push_back(simaai::neat::nodes::Queue());
+        fps_nodes.push_back(simaai::neat::nodes::SimaDecode(vid_dec));
+        compare_graph_fragments(simaai::neat::nodes::groups::VideoInputGroup(fps_vo),
+                                graph_from_nodes(std::move(fps_nodes)));
+      }
+    }
+    for (const int bad : {0, -2}) {
+      auto bad_vo = vo;
+      bad_vo.source_fps = bad;
+      require_neat_error([&] { (void)simaai::neat::nodes::groups::VideoInputGroup(bad_vo); },
+                         "misconfig.option_out_of_range",
+                         "VideoInputGroup: source_fps=" + std::to_string(bad));
+    }
 
     // ----------------------------
     // RTSP group

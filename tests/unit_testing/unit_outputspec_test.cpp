@@ -6,6 +6,7 @@
 #include "nodes/sima/H264DecodeSima.h"
 #include "nodes/sima/SimaDecode.h"
 #include "nodes/groups/GroupOutputSpec.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include "test_utils.h"
 
@@ -39,7 +40,7 @@ void check_raw_image_layouts() {
     input.format = format;
     input.width = 8;
     input.height = 6;
-    input.memory_policy = InputMemoryPolicy::SystemMemory;
+    input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
     check(Input(input).output_spec({}), "Input", layout);
 
     // CapsRaw must replace an inherited packed/gray layout, not preserve it.
@@ -135,7 +136,7 @@ void check_group_byte_estimates() {
           Override{FormatTag::Auto, -1, 12, 144}, Override{FormatTag::RGB, 8, 6, 144},
           Override{FormatTag::BGR, 8, 6, 144}, Override{FormatTag::GRAY8, 8, 6, 48},
           Override{FormatTag::I420, 8, 6, 72}, Override{FormatTag::NV16, -1, 5, 80},
-          Override{FormatTag::Auto, -1, 5, 0}, Override{FormatTag::YUYV, 8, 6, 0}}) {
+          Override{FormatTag::Auto, -1, 5, 0}, Override{FormatTag::YUYV, 8, 6, 96}}) {
       auto changed = options;
       changed.use_videoscale = true;
       changed.output_caps.enable = true;
@@ -165,6 +166,9 @@ void check_group_byte_estimates() {
     options.decoder_raw_output = false;
     options.output_caps.enable = true;
     options.output_caps.format = FormatTag::Auto;
+    require(project(options).byte_size == 96,
+            "packed YUYV decoder projection needs two bytes per pixel");
+    options.out_format = FormatTag::ByteStream;
     require(project(options).byte_size == 0,
             "unestimated opaque format must not acquire a fabricated byte count");
   };
@@ -194,7 +198,7 @@ int main() {
     appsrc_opt.height = 8;
     appsrc_opt.fps_n = 24;
     appsrc_opt.fps_d = 1;
-    appsrc_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+    appsrc_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
 
     auto appsrc = simaai::neat::nodes::Input(appsrc_opt);
     const auto* appsrc_provider =
@@ -206,7 +210,7 @@ int main() {
     require(input_spec.memory == "SystemMemory", "SystemMemory policy should report SystemMemory");
 
     simaai::neat::InputOptions ev74_opt = appsrc_opt;
-    ev74_opt.memory_policy = simaai::neat::InputMemoryPolicy::Ev74;
+    ev74_opt.memory_policy = sima_test::legacy_input_policy::Cma;
     auto ev74_input = simaai::neat::nodes::Input(ev74_opt);
     const auto* ev74_provider =
         dynamic_cast<const simaai::neat::OutputSpecProvider*>(ev74_input.get());
@@ -215,7 +219,7 @@ int main() {
             "Ev74 memory policy should report SimaAI memory");
 
     simaai::neat::InputOptions system_opt = appsrc_opt;
-    system_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+    system_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
     auto system_input = simaai::neat::nodes::Input(system_opt);
     const auto* system_provider =
         dynamic_cast<const simaai::neat::OutputSpecProvider*>(system_input.get());
@@ -332,6 +336,34 @@ int main() {
     require(img_spec.format == "NV12", "image group spec format mismatch");
     require(img_spec.width == 32 && img_spec.height == 16, "image group spec shape mismatch");
     require(img_spec.byte_size == 32 * 16 * 3 / 2, "image group spec byte size mismatch");
+    // Without a fixed format the decoder chooses one, so the spec must not promise NV12.
+    img_opt.output_caps.format = simaai::neat::FormatTag::Auto;
+    const auto auto_spec = simaai::neat::nodes::groups::ImageInputGroupOutputSpec(img_opt);
+    require(auto_spec.format.empty() && auto_spec.layout.empty() && auto_spec.byte_size == 0 &&
+                auto_spec.width == 32 && auto_spec.height == 16,
+            "image group spec with Auto format must leave the format unknown");
+    simaai::neat::nodes::groups::ImageInputGroupOptions inactive_opt;
+    inactive_opt.output_caps.enable = false;
+    const auto inactive_spec = simaai::neat::nodes::groups::ImageInputGroupOutputSpec(inactive_opt);
+    require(inactive_spec.format.empty() && inactive_spec.byte_size == 0,
+            "image group spec without output caps must leave the format unknown");
+    inactive_opt.use_videorate = true;
+    inactive_opt.fps = 0;
+    require(simaai::neat::nodes::groups::ImageInputGroupOutputSpec(inactive_opt).format.empty(),
+            "image group spec with videorate but no frame rate applies no caps");
+    inactive_opt.fps = 30;
+    require(simaai::neat::nodes::groups::ImageInputGroupOutputSpec(inactive_opt).format == "NV12",
+            "image group spec with a resolved frame rate applies the NV12 caps");
+    // With Auto the SiMa decoder gives NV12 only as raw output; otherwise it converts to RGB.
+    auto sima_opt = img_opt;
+    sima_opt.sima_decoder.enable = true;
+    for (const bool raw : {false, true}) {
+      sima_opt.sima_decoder.raw_output = raw;
+      const auto sima_spec = simaai::neat::nodes::groups::ImageInputGroupOutputSpec(sima_opt);
+      require(sima_spec.format == (raw ? "NV12" : "RGB") && sima_spec.width == 32 &&
+                  sima_spec.height == 16,
+              "image group spec with the SiMa decoder and Auto must report the decoded format");
+    }
 
     simaai::neat::nodes::groups::RtspEncodedInputOptions rtsp_encoded;
     rtsp_encoded.codec = simaai::neat::nodes::groups::RtspCodec::MJPEG;
@@ -362,6 +394,27 @@ int main() {
     video_spec = simaai::neat::nodes::groups::VideoInputGroupOutputSpec(video);
     require(video_spec.memory == "SystemMemory" && video_spec.format == "RGB",
             "explicit non-native file output format must retain its adapter contract");
+    // A rate in the file wins over source_fps, so the spec must not claim it.
+    video = {};
+    video.output_caps.width = 640;
+    video.output_caps.height = 360;
+    video.use_videoscale = true;
+    const auto unknown_rate = simaai::neat::nodes::groups::VideoInputGroupOutputSpec(video);
+    video.source_fps = 10;
+    video_spec = simaai::neat::nodes::groups::VideoInputGroupOutputSpec(video);
+    require(video_spec.fps_num == unknown_rate.fps_num && video_spec.fps_num <= 0,
+            "source_fps must leave the file input's output rate unknown");
+    // source_fps does not make a tail rate producible: the group has no rate converter.
+    video.output_caps.fps = 30;
+    require_neat_error([&] { (void)simaai::neat::nodes::groups::VideoInputGroupOutputSpec(video); },
+                       "misconfig.caps", "output_caps.fps=30");
+    video.output_caps.fps = -1;
+    for (const int bad : {0, -2}) {
+      video.source_fps = bad;
+      require_neat_error(
+          [&] { (void)simaai::neat::nodes::groups::VideoInputGroupOutputSpec(video); },
+          "misconfig.option_out_of_range", "VideoInputGroup: source_fps=" + std::to_string(bad));
+    }
 
     simaai::neat::nodes::groups::RtspDecodedInputOptions rtsp_decoded;
     rtsp_decoded.codec = simaai::neat::nodes::groups::RtspCodec::MJPEG;

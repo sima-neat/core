@@ -39,21 +39,25 @@ sidebar_label: "Запуск графа"
 
 ## Запуск графа з власним джерелом
 
-Якщо граф містить власний вузол-джерело, зберіть або запустіть його без вхідних даних від застосунку. Не надсилайте дані в граф, який уже має власне джерело. Отримуйте іменовані виходи, коли граф їх надає; якщо граф закінчується вузлом-приймачем (sink), дозвольте приймачам обробляти вихід.
+Якщо граф містить власний вузол-джерело, зберіть або запустіть його без вхідних даних від застосунку. Не надсилайте дані в граф, який уже має власне джерело. Зчитуйте іменовані виходи через pull, якщо граф їх надає. Якщо граф закінчується вузлом-приймачем (sink), доручіть йому обробляти вихідні дані.
 
-Використовуйте `graph.run()` для завдання «від джерела до приймача», коли граф сам володіє і входом, і виходом. Використовуйте `graph.build()`, коли вашому застосунку потрібно отримувати результати, вимірювати запуск або свідомо його зупиняти.
+Використовуйте `graph.run()` для завдання «від джерела до приймача», коли граф керує і входом, і виходом. Використовуйте `graph.build()`, коли застосунку потрібно зчитувати результати через pull, вимірювати виконання або зупиняти його за потреби.
+
+У графі з кількома сегментами конвеєра перша операція pull може чекати на побудову наступних сегментів. Цей час входить у `timeout_ms`. Виберіть тайм-аут для першого кадру з урахуванням часу запуску. У прикладах нижче на кожну спробу до отримання першого кадру на виході за замовчуванням `detections` відведено 5 секунд, а на подальші операції pull — 1 секунду.
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
 ```cpp
 auto run = graph.build();
+int timeout_ms = 5000;
 
 while (running && run.can_pull()) {
-  auto sample = run.pull("detections", /*timeout_ms=*/1000);
+  auto sample = run.pull("detections", timeout_ms);
   if (!sample) {
     continue;
   }
+  timeout_ms = 1000;
   handle(*sample);
 }
 
@@ -65,12 +69,14 @@ run.close();
 
 ```python
 run = graph.build()
+timeout_ms = 5000
 
 try:
     while running and run.can_pull():
-        sample = run.pull("detections", timeout_ms=1000)
+        sample = run.pull("detections", timeout_ms=timeout_ms)
         if sample is None:
             continue
+        timeout_ms = 1000
         handle(sample)
 finally:
     run.close()
@@ -79,7 +85,7 @@ finally:
 </CodeTab>
 </CodeTabs>
 
-Для джерел, які працюють тривалий час, налаштуйте свій застосунок таким чином, щоб він визначав, коли потрібно вийти з циклу, і викликав `close()`. Тайм-аут означає, що протягом цього проміжку часу не було отримано жодних даних; це не завжди означає, що джерело завершило роботу.
+Порожній результат може означати тайм-аут або кінець потоку. Повторюйте спробу, доки застосунку потрібні вихідні дані й `run.can_pull()` повертає істинне значення. Після виходу з циклу викличте `close()`.
 
 ## Одноразовий запуск
 
@@ -125,10 +131,13 @@ outputs = graph.run([tensor])
 auto run = graph.build();
 
 run.push("image", std::vector<cv::Mat>{frame});
-simaai::neat::TensorList outputs = run.pull_tensors("classes", /*timeout_ms=*/2000);
+{
+  simaai::neat::TensorList outputs = run.pull_tensors("classes", /*timeout_ms=*/2000);
+  // Process outputs before leaving this scope.
+}
 
 run.close_input();
-while (auto sample = run.pull(/*timeout_ms=*/100)) {
+while (auto sample = run.pull(/*timeout_ms=*/-1)) {
   // Drain remaining output after end-of-input.
 }
 run.close();
@@ -142,19 +151,22 @@ run = graph.build()
 
 run.push("image", [tensor])
 outputs = run.pull_tensors("classes", timeout_ms=2000)
+# Process outputs before releasing them.
+del outputs
 
 run.close_input()
 while True:
-    sample = run.pull(timeout_ms=100)
+    sample = run.pull(timeout_ms=-1)
     if sample is None:
         break
+    del sample
 run.close()
 ```
 
 </CodeTab>
 </CodeTabs>
 
-Використовуйте `close_input()`, коли завершите надсилання даних і захочете, щоб поточна робота завершилася. Використовуйте `close()`, коли захочете зупинити виконання; у C++ також передбачено `stop()` як команду для негайної зупинки.
+Використовуйте `close_input()`, коли застосунок завершив надсилання даних і вже прийняту роботу потрібно завершити. У цих прикладах зі скінченним вхідним потоком та одним виходом `pull(-1)` після закриття входу чекає без обмеження часу. Порожній результат (`None` у Python) означає закриття виходу; у разі помилки виникає виняток. Звільняйте позичені вихідні дані перед наступним блокувальним викликом. Для завершення роботи й звільнення ресурсів викличте `close()`; у C++ для негайного скасування також є `stop()`.
 
 ## Використання багаторазового Run для схеми «запит — відповідь»
 
@@ -297,16 +309,28 @@ preview = run.pull("preview", timeout_ms=2000)
 зміщення, кроки з доповненням і числові метадані зберігаються. І утримувані, і
 незалежні виходи використовують `StorageKind::GstSample`; цей тип сховища
 визначає носій, а не політику володіння. `Sample::owned` позначає незалежний
-вихід. Помилка виділення повідомляється як помилка отримання. Щоб передати вихід
-до окремого графа з вхідним етапом EV74, спершу викличте `tensor.cvu()`: метод
-повертає тензори, які вже перебувають у пам’яті EV74, без змін, а решту копіює
-до пам’яті EV74. `ZeroCopy` зберігає сховище виробника і не гарантує доступність для EV74.
+вихід. Помилка виділення повідомляється як помилка отримання. Для передачі в окремий граф, що використовує DSP, задайте виробнику
+`OutputOptions::placement` значення `OutputPlacement::DSP`. Для `model.build()`
+задайте `route.output.placement` через `ModelRouteOptions` у Python або `Model::RouteOptions`
+у C++; ті самі параметри `output` керують буферизацією, відкиданням і синхронізацією з годинником.
+Core виділяє вибраний вихід безпосередньо в CMA без зміни виконавців або копіювання під час отримання.
+Використовуйте володіння `Auto` або `ZeroCopy`; `Owned` і переміщення імпортованого
+сховища відхиляються. Для наявного тензора використовуйте `tensor.dsp()`: метод повертає тензори, які вже перебувають
+у пам’яті DSP, без змін, а решту копіює до пам’яті DSP. `ZeroCopy` зберігає сховище виробника
+і не гарантує доступність для DSP.
 
 `Tensor::cpu()` копіює тензор пристрою в пам’ять хоста, а тензор, який уже
 перебуває в пам’яті хоста, як-от вихід `Owned`, повертає без копіювання. Для
 незалежної копії використовуйте `clone()`. Явне програмне перетворення та `advanced.copy_input` залишаються межами
 копіювання. `SIMA_OUTPUT_MEMORY_DEFAULT=owned` свідомо вибирає власний
 вихід (owned) для `Auto`; це не перевизначає явно заданий вибір для окремого запуску.
+
+Коли під час отримання копіюються подання числових тензорів, їхні сховища,
+сегменти й відображення в пам’ять можуть бути коротшими, ніж у виробника.
+Читайте дані через надані подання тензорів і не використовуйте розмір сховища
+виробника як розмір корисних даних. Спільне використання пам’яті поданнями й
+потрібне для розкладки доповнення зберігаються. Невикористані проміжки в копії
+заповнюються нулями.
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -483,9 +507,15 @@ run = graph.build([tensor])
 
 Зворотний тиск означає, що граф не може приймати або передавати дані так швидко, як цього потребує застосунок.
 
-- `queue_depth` задає кількість слотів кожної черги середовища виконання, яка використовує це значення за замовчуванням. Кадри можуть одночасно перебувати в кількох чергах і на різних етапах обробки.
+- `queue_depth` задає кількість слотів кожної черги середовища виконання, яка використовує це значення за замовчуванням. Кадри можуть одночасно перебувати в кількох чергах і на різних етапах обробки. За замовчуванням (`-1`) глибина черги для синхронного виконання становить 1, а для асинхронного — 2 для `Realtime`, 4 для `Balanced` і 8 для `Reliable`. В обох режимах явно задана глибина, наприклад 4, має пріоритет над значенням за замовчуванням.
 - `push()` чекає на вільне місце. `try_push()` застосовує `overflow_policy`, коли вхідна черга заповнена.
 - `inputs_enqueued` рахує прийняті зразки. `inputs_dropped` рахує зразки, відкинуті згідно з політикою. Відмова за політики `Block` дає змогу повторити спробу й не збільшує жодного з цих лічильників.
+
+Глибина `0` знімає обмеження черги, тому затримка й використання пам’яті можуть зростати без обмежень. Значення менші за `-1` спричиняють помилку `misconfig.option_out_of_range`.
+
+За типової глибини асинхронні графи з розгалуженнями або іменованими входами чи виходами спільно використовують вікно з 4, 6 або 10 зразків у пам’яті пристрою для `Realtime`, `Balanced` або `Reliable` відповідно. Простий лінійний граф без імен виконується як один сегмент і зберігає локальне вікно сегмента. Перш ніж збільшувати глибину, звільніть утримувані зразки й мапінги. Використовуйте `OutputMemory::Owned`, лише якщо прийнятні копії в пам’ять CPU і жоден вихід не потребує розміщення на DSP. Якщо велике значення `queue_depth` перевищує бюджет утримуваних виходів (`kernel-runner.output-pool`), зменште `queue_depth`. Збільшення `queue_depth` також поглиблює вхідні черги та черги ребер.
+
+Типове значення `queue_depth` у C++ і Python тепер дорівнює `-1`. Щоб застосувати налаштування профілю, не задавайте глибину. Явне значення 4 тепер дає 4 замість 2 для `Realtime`, 8 для `Reliable` або 1 для синхронного виконання. ABI-8 бінарний файл, зібраний зі старими заголовками, передає 4 лише тоді, коли код застосунку створює `RunOptions` або викликає `Graph::run`/`Graph::build` зі значенням `RunOptions` за замовчуванням, вбудованим під час компіляції. Виклики `Model::run` і `Model::build` без параметрів використовують значення за замовчуванням бібліотеки. Синхронний `Graph::run` і далі використовує пул розміром 2, тому старе значення не впливає на глибину черги.
 
 Для організації багатопоточності використовуйте один потік для надсилання даних і один потік для отримання даних для `Run`. Не надсилайте дані до одного й того ж `Run` одночасно з кількох потоків, якщо ваш застосунок не забезпечує послідовне виконання цих операцій.
 
@@ -518,10 +548,9 @@ std::thread producer([&] {
 });
 
 std::thread consumer([&] {
-  simaai::neat::Sample output;
-  simaai::neat::PullError error;
-
   while (true) {
+    simaai::neat::Sample output;  // Released before the next wait.
+    simaai::neat::PullError error;
     switch (run.pull("detections", /*timeout_ms=*/100, output, &error)) {
     case simaai::neat::PullStatus::Ok:
       handle_output(output);
@@ -549,7 +578,6 @@ run.close();
 import threading
 
 run = graph.build(options)
-producer_done = threading.Event()
 
 def producer() -> None:
     try:
@@ -560,18 +588,18 @@ def producer() -> None:
             if not run.try_push("image", [sample]):
                 count_local_drop(sample.stream_id)
     finally:
-        producer_done.set()
         run.close_input()
 
 def consumer() -> None:
     while True:
-        timeout_ms = -1 if producer_done.is_set() else 100
-        output = run.pull("detections", timeout_ms=timeout_ms)
-        if output is None:
-            if producer_done.is_set():
-                break
-            continue
-        handle_output(output)
+        status, output, error = run.pull_status("detections", 100)
+        if status == pyneat.PullStatus.Ok:
+            handle_output(output)
+        elif status == pyneat.PullStatus.Closed:
+            break
+        elif status == pyneat.PullStatus.Error:
+            raise RuntimeError(error.message)
+        del output  # On Timeout, pull again; release each output before the next wait.
 
 producer_thread = threading.Thread(target=producer)
 consumer_thread = threading.Thread(target=consumer)
@@ -585,7 +613,7 @@ run.close()
 </CodeTab>
 </CodeTabs>
 
-У C++ використовуйте перевантажену версію `pull(...)`, яка враховує стан, коли час очікування, кінець потоку та помилки мають оброблятися по-різному. У Python функція `pull(...)` повертає `None`, якщо під час виклику не повертається жоден зразок, тому поєднуйте її зі своїм власним станом виробника/завершення.
+Обидва споживачі використовують отримання зі станом: `run.pull(name, timeout_ms, sample, &error)` у C++ і `run.pull_status(name, timeout_ms)` у Python. Зі станом `Ok` обробіть зразок, з `Timeout` повторіть отримання, з `Closed` зупиніться, а `Error` обробіть. У Python `pull(...)` повертає `None` і після спливання часу очікування, і в кінці потоку, тож сам по собі не може завершити цей цикл.
 
 ## Свідоме закриття, спорожнення або зупинка
 
@@ -598,6 +626,8 @@ run.close()
 | Звільніть ресурси середовища виконання | `close()` | Викличте після спорожнення або скасування, або дайте об’єкту `Run` вийти з області видимості. |
 
 Для пакетної обробки закрийте вхід, спорожніть вихід, а потім закрийте Run. Для обробки в реальному часі спочатку зупиніть виробників, а потім зупиніть або закрийте Run. Жодних виробників-зомбі, жодних черг-привидів.
+
+Якщо застосунок має перевіряти запит на скасування між викликами отримання, задайте скінченний час очікування у `run.pull(timeout_ms, sample, &error)` для C++ або `run.pull_status(timeout_ms)` для Python. За потреби передайте ім’я виходу першим аргументом. Обробляйте зразок лише зі станом `Ok`. Для `Timeout` перевірте, чи не надійшов запит на скасування, і повторіть виклик; `Closed` означає, що всі вихідні дані отримано, а `Error` потрібно обробити явно. Час очікування обмежує один виклик, а не весь процес отримання решти даних. Скасування не означає кінець потоку. Виклик отримання з `-1` повертається лише зі зразком, станом `Closed`, помилкою або після `stop()`. Поки застосунок утримує попередні виходи без копіювання, зокрема `Sample`, який передається у виклик, він чекає на їх звільнення, тож звільніть їх перед блокувальним викликом.
 
 ## Вибір моделі володіння виходами
 
@@ -715,7 +745,7 @@ while (running) {
 }
 
 run.close_input();
-while (auto output = run.pull("detections", /*timeout_ms=*/1000)) {
+while (auto output = run.pull("detections", /*timeout_ms=*/-1)) {
   count_output_by_stream(output->stream_id);
 }
 run.close();
@@ -752,10 +782,11 @@ while running:
 
 run.close_input()
 while True:
-    output = run.pull("detections", timeout_ms=1000)
+    output = run.pull("detections", timeout_ms=-1)
     if output is None:
         break
     count_output_by_stream(output.stream_id)
+    del output
 run.close()
 ```
 
@@ -922,7 +953,7 @@ graph = pyneat.Graph("detector", graph_options)
 
 Якщо одна з ліній моделі насичена, не намагайтеся приховати проблему, збільшуючи довжину черги. Розподіліть навантаження між лініями, зменште подавану швидкість вхідних даних або виберіть чітку політику відкидання. Збільшення довжини черги підвищує стійкість до коливань; це не збільшує ресурс прискорювача.
 
-## Оптимізація пропускної здатності без самообману
+## Оптимізація пропускної здатності без самообману {#tune-throughput-without-lying-to-yourself}
 
 Пропускну здатність визначає форма циклу, а не одна чарівна опція.
 
@@ -961,8 +992,10 @@ graph = pyneat.Graph("detector", graph_options)
 auto run = graph.build(options);
 
 for (int i = 0; i < warmup_frames; ++i) {
-  run.push(next_inputs());
-  (void)run.pull(/*timeout_ms=*/5000);
+  // A late warm-up output would be counted in the measurement.
+  if (!run.push(next_inputs()) || !run.pull(/*timeout_ms=*/5000)) {
+    throw std::runtime_error("warm-up output missing; not starting the measurement");
+  }
 }
 
 auto measurement = run.start_measurement();
@@ -993,7 +1026,7 @@ while (has_input() || in_flight > 0) {
 }
 
 run.close_input();
-while (auto output = run.pull(/*timeout_ms=*/1000)) {
+while (auto output = run.pull(/*timeout_ms=*/-1)) {
   ++outputs_seen;
 }
 
@@ -1009,8 +1042,9 @@ run.close();
 run = graph.build(options)
 
 for _ in range(warmup_frames):
-    run.push(next_inputs())
-    run.pull(timeout_ms=5000)
+    # A late warm-up output would be counted in the measurement.
+    if not run.push(next_inputs()) or run.pull(timeout_ms=5000) is None:
+        raise RuntimeError("warm-up output missing; not starting the measurement")
 
 measurement = run.start_measurement()
 
@@ -1035,10 +1069,11 @@ while has_input() or in_flight > 0:
 
 run.close_input()
 while True:
-    output = run.pull(timeout_ms=1000)
+    output = run.pull(timeout_ms=-1)
     if output is None:
         break
     outputs_seen += 1
+    del output
 
 report = measurement.stop()
 run.save_json(report, "run_after_measurement.json")
@@ -1329,3 +1364,13 @@ except pyneat.NeatError as error:
 - [Модель](/develop-apps/development-workflow/model)
 - [Тензор і зразок](/develop-apps/development-workflow/core_types)
 - [Усунення несправностей](/reference/troubleshooting)
+
+## Виявлення та відновлення з’єднання з камерою RTSP
+
+Задайте назву кожному графу джерела через `set_name()`. У Python виклик `run.pull_status("frame7", 200)` повертає `(status, sample, error)`. Стан `Timeout` означає, що протягом очікування не надійшов кадр. У стані `Closed` з `error.code == "io.rtsp_connection_failed"` поле `error.source` вказує на відключену камеру.
+
+Для обох типів входу RTSP параметр `reconnect_interval_sec = 5` вмикає повторне з’єднання після п’яти секунд без медіаданих. Типове значення — нуль: підтверджений розрив закриває лише це джерело. `reconnect_attempts` обмежує кількість спроб на один розрив (типове значення `-1` знімає обмеження). За додатного інтервалу та нульової кількості спроб джерело закривається після спливу інтервалу.
+
+Якщо потік завершується без повідомлення про збій передавання й узгоджений діапазон відтворення містить час завершення (`npt-stop`), Core закриває потік у звичайному режимі. Для потоків без оголошеного часу завершення, зокрема записів, Core застосовує описані вище правила обробки розриву з’єднання.
+
+Під час відновлення вихід залишається відкритим. Викликайте `run.poll_source_event()`, щоб отримати перехід у стан `Reconnecting`, `Recovered` або завершальний стан `Disconnected`. Кожна подія містить назву графа джерела. Для порожньої черги повертається `None`.

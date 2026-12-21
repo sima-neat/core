@@ -2527,10 +2527,14 @@ TensorStaticSpec synthesize_single_io_input_tensor(const ProcessCvuStagePayload&
   std::string layout = payload_input_layout_token_local(payload);
   std::vector<std::int64_t> shape;
   if (!payload.input_tensors.empty()) {
-    shape.assign(payload.input_tensors.front().descriptor().shape.sizes,
-                 payload.input_tensors.front().descriptor().shape.sizes +
-                     std::min<std::uint32_t>(payload.input_tensors.front().descriptor().shape.rank,
-                                             static_cast<std::uint32_t>(SIMA_EV_MAX_RANK)));
+    // Packed descriptor: copy the sizes by index, never through a decayed int64_t pointer.
+    const sima_ev_shape_desc& input_shape = payload.input_tensors.front().descriptor().shape;
+    const std::uint32_t rank =
+        std::min<std::uint32_t>(input_shape.rank, static_cast<std::uint32_t>(SIMA_EV_MAX_RANK));
+    shape.reserve(rank);
+    for (std::uint32_t i = 0; i < rank; ++i) {
+      shape.push_back(input_shape.sizes[i]);
+    }
   } else if (!payload.input_shapes.empty()) {
     shape.assign(payload.input_shapes.front().begin(), payload.input_shapes.front().end());
   }
@@ -2933,6 +2937,14 @@ std::uint64_t checked_preproc_packed_output_size_bytes(const ProcessCvuStagePayl
   if (checked_payload.resolved_exec_backend.empty()) {
     checked_payload.resolved_exec_backend = "EVXX";
   }
+  // This inspection determines output storage only, before a caller attaches
+  // negotiated camera color to Preproc. Color does not alter layout/capacity.
+  // Do not persist this placeholder: executable preparation still requires the
+  // explicit input_color on the original payload and validates source caps.
+  if ((upper_copy(checked_payload.input_img_type) == "YUYV" ||
+       upper_copy(checked_payload.input_img_type) == "YUY2") &&
+      !checked_payload.input_color)
+    checked_payload.input_color = ImageColorOptions{};
   auto policy = kernel_lowering::PreprocFrameAdapter::check_policy(checked_payload);
   if (const auto* failure = std::get_if<::simaai::scheduler::client::Error>(&policy)) {
     throw std::invalid_argument("processcvu Preproc storage: " + failure->field + ": " +

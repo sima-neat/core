@@ -35,7 +35,9 @@ struct VideoInputGroupOptions {
   std::string path;              ///< Filesystem path to the video file to read.
   int demux_video_pad_index = 0; ///< Index of the demuxed video pad to follow.
   bool insert_queue = true;      ///< Insert a queue between demux and the parser.
-  bool sync_mode = false;        ///< If true, sink elements run in sync (real-time) mode.
+  /// If true, omit the group's queues. It does not pace output in real time; use
+  /// `OutputOptions::Clocked()` on the output for that.
+  bool sync_mode = false;
 
   int parse_config_interval = 1; ///< H.264 parser SPS/PPS repeat interval (seconds).
   bool parse_enforce_au = true;  ///< Have the parser align output on access-unit boundaries.
@@ -63,6 +65,12 @@ struct VideoInputGroupOptions {
 
   /// Optional raw GStreamer fragment inserted into the group (advanced use).
   std::string extra_fragment;
+
+  /// Frame rate to assume when the file declares none (`framerate=0/1`, for example a
+  /// variable-rate recording): a positive integer, or -1 (default) to leave it unset; 0 and
+  /// values below -1 are refused. A rate in the file wins. It tells the decoder the rate;
+  /// timestamps are kept.
+  int source_fps = -1;
 };
 
 /**

@@ -1,6 +1,7 @@
 #include "nodes/groups/VideoInputGroup.h"
 
 #include "nodes/common/Caps.h"
+#include "nodes/common/EncodedCapsFixup.h"
 #include "nodes/common/FileInput.h"
 #include "nodes/common/VideoTrackSelect.h"
 #include "nodes/common/Queue.h"
@@ -8,6 +9,7 @@
 #include "nodes/common/VideoScale.h"
 #include "nodes/groups/internal/ProducibleOutputCaps.h"
 #include "nodes/sima/H264Parse.h"
+#include "nodes/groups/internal/VideoInputSourceFps.h"
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/internal/SyncBuild.h"
 
@@ -26,6 +28,7 @@ bool caps_enabled(const VideoInputGroupOptions::OutputCaps& c) {
 } // namespace
 
 simaai::neat::Graph VideoInputGroup(const VideoInputGroupOptions& opt) {
+  internal::require_valid_source_fps(opt);
   std::vector<std::shared_ptr<simaai::neat::Node>> nodes;
 
   nodes.push_back(nodes::FileInput(opt.path));
@@ -44,6 +47,9 @@ simaai::neat::Graph VideoInputGroup(const VideoInputGroupOptions& opt) {
   } else {
     nodes.push_back(nodes::H264Parse(opt.parse_config_interval));
   }
+  // The decoder refuses framerate=0/1 (variable-rate MP4); the fixup fills in only a missing rate.
+  if (opt.source_fps > 0)
+    nodes.push_back(nodes::EncodedCapsFixup({"video/x-h264", opt.source_fps}));
 
   if (insert_queue)
     nodes.push_back(nodes::Queue());

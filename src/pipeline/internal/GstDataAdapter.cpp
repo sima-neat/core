@@ -13,6 +13,7 @@
 #include <gst/video/video.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -322,6 +323,166 @@ bool copy_tensor_payload_to(const simaai::neat::Tensor& tensor,
     return false;
   }
   std::memcpy(dst, base, dst_bytes);
+  return true;
+}
+
+namespace {
+
+// One plane as the raw-video copy reads it: `rows` rows of `row_bytes` visible bytes, `stride`
+// apart, starting `offset` bytes into the view. The destination uses the same layout.
+struct VisibleRows {
+  std::size_t offset = 0;
+  std::size_t rows = 0;
+  std::size_t row_bytes = 0;
+  std::size_t stride = 0;
+  std::size_t end = 0; // One past the last visible byte.
+};
+
+struct VisibleLayout {
+  std::array<VisibleRows, GST_VIDEO_MAX_PLANES> planes{};
+  std::size_t count = 0;
+  std::size_t end = 0;      // One past the last visible byte of any plane.
+  bool tight = true;        // Planes follow each other from offset 0 without padding.
+  bool interleaved = false; // A plane starts before the previous one ends (shared rows).
+};
+
+bool add_visible_rows(VisibleLayout& layout, std::int64_t offset, std::int64_t rows,
+                      std::size_t row_bytes, std::int64_t stride) {
+  if (layout.count == layout.planes.size() || offset < 0 || rows <= 0 || row_bytes == 0 ||
+      stride < 0 || std::size_t(stride) < row_bytes)
+    return false;
+  VisibleRows r{std::size_t(offset), std::size_t(rows), row_bytes, std::size_t(stride), 0};
+  if (!safe_mul(r.rows - 1, r.stride, &r.end) || !safe_add(r.end, r.row_bytes, &r.end) ||
+      !safe_add(r.end, r.offset, &r.end))
+    return false;
+  // Keep ascending offsets; there are at most four planes.
+  std::size_t at = layout.count++;
+  for (; at > 0 && layout.planes[at - 1].offset > r.offset; --at)
+    layout.planes[at] = layout.planes[at - 1];
+  layout.planes[at] = r;
+  return true;
+}
+
+// Describe the visible rows of a raw-video tensor, or return the reason it cannot be copied.
+const char* describe_visible_rows(const Tensor& tensor, VisibleLayout& layout) {
+  constexpr const char* kUnsupported = "video copy: unsupported plane geometry";
+  const std::size_t elem = dtype_bytes_for_copy(tensor.dtype);
+  std::size_t row_bytes = 0;
+  if (tensor.is_composite()) {
+    for (const auto& p : tensor.planes) {
+      const auto& st = p.strides_bytes;
+      if (p.shape.size() < 2 || p.shape[1] <= 0 ||
+          !safe_mul(std::size_t(p.shape[1]), elem, &row_bytes) ||
+          (st.size() > 1 && st[1] != std::int64_t(elem)) ||
+          !add_visible_rows(layout, p.byte_offset, p.shape[0], row_bytes,
+                            st.empty() ? std::int64_t(row_bytes) : st[0]))
+        return kUnsupported;
+    }
+  } else if (tensor.is_contiguous()) {
+    const std::size_t bytes = tensor.dense_bytes_tight();
+    if (bytes == 0 || !add_visible_rows(layout, 0, 1, bytes, std::int64_t(bytes)))
+      return kUnsupported;
+  } else {
+    // Packed rows: [H, W] or [H, W, C] with the pixels of each row next to each other.
+    const auto& shape = tensor.shape;
+    const auto& st = tensor.strides_bytes;
+    const std::size_t rank = shape.size();
+    std::size_t pixel_bytes = elem;
+    if ((rank != 2 && rank != 3) || st.size() != rank || shape[1] <= 0 ||
+        st[rank - 1] != std::int64_t(elem) ||
+        // With one pixel per row the column stride is never used.
+        (rank == 3 && (shape[2] <= 0 || !safe_mul(std::size_t(shape[2]), elem, &pixel_bytes) ||
+                       (shape[1] > 1 && (st[1] < 0 || std::size_t(st[1]) != pixel_bytes)))) ||
+        !safe_mul(std::size_t(shape[1]), pixel_bytes, &row_bytes) ||
+        !add_visible_rows(layout, 0, shape[0], row_bytes, st[0]))
+      return "video copy: rows are not packed pixels";
+  }
+  std::size_t cursor = 0;
+  for (std::size_t i = 0; i < layout.count; ++i) {
+    const auto& r = layout.planes[i];
+    layout.interleaved = layout.interleaved || r.offset < cursor;
+    layout.tight = layout.tight && r.offset == cursor && (r.rows == 1 || r.stride == r.row_bytes);
+    cursor = std::max(cursor, r.end);
+  }
+  layout.end = cursor;
+  return nullptr;
+}
+
+} // namespace
+
+bool copy_video_payload_to(const Tensor& tensor, const Mapping& mapping, uint8_t* dst,
+                           std::size_t dst_bytes, std::string* err) {
+  if ((!dst && dst_bytes) || tensor.byte_offset < 0 ||
+      static_cast<std::uint64_t>(tensor.byte_offset) > dst_bytes ||
+      (tensor.is_composite() && tensor.byte_offset != 0)) {
+    if (err)
+      *err = "video copy: invalid destination or offset";
+    return false;
+  }
+  if (!dst_bytes)
+    return true;
+  const auto offset = static_cast<std::size_t>(tensor.byte_offset);
+  // YUY2 (the only raw format with two bytes per pixel in one plane) keeps its carrier
+  // contract: the view is copied as it lies, at its offset in the carrier.
+  if (!tensor.is_composite() && tensor.shape.size() == 3 && tensor.shape[2] == 2) {
+    if (!copy_tensor_payload_to(tensor, mapping, dst + offset, dst_bytes - offset, err))
+      return false;
+    // Bytes before the selected image are not part of its mapping authority.
+    // Initialize them without reading outside the source view.
+    if (offset)
+      std::memset(dst, 0, offset);
+    return true;
+  }
+
+  // Bytes between the visible rows may belong to another image (a ROI of a wider frame) and may
+  // not be mapped at all, so only visible rows are read; everything else is written as zero.
+  VisibleLayout layout;
+  if (const char* error = describe_visible_rows(tensor, layout)) {
+    if (err)
+      *err = error;
+    return false;
+  }
+  const std::size_t end = layout.end;
+  const std::size_t room = dst_bytes - offset;
+  if (!mapping.data || end > mapping.size_bytes || end > room) {
+    if (err)
+      *err = "video copy: the image ends at byte " + std::to_string(end) + " but its mapping has " +
+             std::to_string(mapping.size_bytes) + " and the destination " + std::to_string(room);
+    return false;
+  }
+  const auto* src = static_cast<const uint8_t*>(mapping.data);
+  uint8_t* out = dst + offset;
+  std::memset(dst, 0, offset);
+  if (layout.tight) {
+    std::memcpy(out, src, end);
+  } else if (layout.interleaved) {
+    // Planes share rows (I420 with U and V side by side in one stride): clear once, then copy
+    // each plane's visible rows without touching the bytes between them.
+    std::memset(out, 0, room);
+    for (std::size_t i = 0; i < layout.count; ++i) {
+      const auto& r = layout.planes[i];
+      for (std::size_t row = 0, at = r.offset; row < r.rows; ++row, at += r.stride)
+        std::memcpy(out + at, src + at, r.row_bytes);
+    }
+    return true;
+  } else {
+    std::size_t cursor = 0;
+    for (std::size_t i = 0; i < layout.count; ++i) {
+      const auto& r = layout.planes[i];
+      std::memset(out + cursor, 0, r.offset - cursor);
+      cursor = r.end;
+      if (r.stride == r.row_bytes) {
+        std::memcpy(out + r.offset, src + r.offset, r.end - r.offset);
+        continue;
+      }
+      for (std::size_t row = 0, at = r.offset; row < r.rows; ++row, at += r.stride) {
+        std::memcpy(out + at, src + at, r.row_bytes);
+        if (row + 1 < r.rows)
+          std::memset(out + at + r.row_bytes, 0, r.stride - r.row_bytes);
+      }
+    }
+  }
+  std::memset(out + end, 0, room - end);
   return true;
 }
 
@@ -694,7 +855,12 @@ GstBuffer* build_copy_buffer_from_tensor(const simaai::neat::Tensor& tensor, con
       return nullptr;
     }
     std::string copy_err;
-    if (!copy_tensor_payload_to(tensor, static_cast<uint8_t*>(map.data), bytes, &copy_err)) {
+    const bool copied =
+        spec.kind == SampleMediaKind::RawVideo
+            ? copy_video_payload_to(tensor, tensor.map(MapMode::Read),
+                                    static_cast<uint8_t*>(map.data), bytes, &copy_err)
+            : copy_tensor_payload_to(tensor, static_cast<uint8_t*>(map.data), bytes, &copy_err);
+    if (!copied) {
       gst_buffer_unmap(buf, &map);
       gst_buffer_unref(buf);
       if (err)

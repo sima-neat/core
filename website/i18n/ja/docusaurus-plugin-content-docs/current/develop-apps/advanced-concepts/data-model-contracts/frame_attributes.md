@@ -91,11 +91,11 @@ sample.attributes = {"image-time": "..."}   # replaces the whole map
 | `kMultipartHeaderCaptureMaxBlockBytes` | 1つのパートヘッダーブロックあたり64 KiB |
 | マルチパートJPEGボディ | 1つのMIMEパートあたり64 MiB |
 
-不正な許可リストは、`std::invalid_argument`を使用して構築時に拒否されます。
+`MultipartJpegDemux`と`HttpMjpegDecodedInput`は、不正な許可リストを構築時に`misconfig.option_out_of_range`の`NeatError`で拒否します。`normalize_multipart_header_capture()`自体は引き続き`std::invalid_argument`を送出します。
 
-## サポートされていないパス
+## サポートされていないパス {#unsupported-paths}
 
-キャプチャが有効になっている間、`HttpMjpegDecodedInput`は、`use_videoconvert`、`use_videoscale`、`use_videorate`、または`extra_fragment`を含むグラフを構築することを拒否します。これらの要素を通じての保持は証明されておらず、静かに途中で消えてしまうメタデータよりも、明確な構築エラーの方が優れています。
+キャプチャが有効になっている間、`HttpMjpegDecodedInput`は、`use_videoconvert`、`use_videoscale`、`use_videorate`、または`extra_fragment`を含むグラフの構築を、`misconfig.pipeline_shape`の`NeatError`で拒否します。これらの要素を通じての保持は証明されておらず、静かに途中で消えてしまうメタデータよりも、明確な構築エラーの方が優れています。
 
 属性は、いくつかの入力から新しい論理サンプルを作成するノード（モデル、結合、集約器）についても定義されていません。これらのノードは属性をマージしません。
 

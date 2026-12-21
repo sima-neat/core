@@ -15,6 +15,7 @@
 #include "nodes/io/HttpSource.h"
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/Graph.h"
+#include "pipeline/ErrorCodes.h"
 #include "pipeline/GraphReport.h"
 #include "pipeline/graph/internal/GraphBuildInternal.h"
 
@@ -124,17 +125,6 @@ void require_not_contains(const std::string& haystack, const std::string& needle
   if (haystack.find(needle) != std::string::npos) {
     throw std::runtime_error(msg + " (unexpected: " + needle + ")");
   }
-}
-
-void require_throws_with(const std::function<void()>& fn, const std::string& needle,
-                         const std::string& label) {
-  try {
-    fn();
-  } catch (const std::exception& e) {
-    require_contains(e.what(), needle, label);
-    return;
-  }
-  throw std::runtime_error(label + ": expected exception");
 }
 
 std::optional<std::string> describe_backend_if_available(const Graph& graph,
@@ -318,23 +308,49 @@ int main() {
 
     simaai::neat::nodes::groups::HttpMjpegDecodedInputOptions bad_decoder = source_fps_opt;
     bad_decoder.dec_fps = 30;
-    require_throws_with(
+    require_neat_error(
         [&]() { (void)simaai::neat::nodes::groups::HttpMjpegDecodedInput(bad_decoder); },
-        "source_fps conflicts with dec_fps", "HTTP MJPEG conflicting source and decoder FPS");
+        simaai::neat::error_codes::kCaps,
+        "HttpMjpegDecodedInput: source_fps conflicts with dec_fps");
 
     simaai::neat::nodes::groups::HttpMjpegDecodedInputOptions bad_videorate = source_fps_opt;
     bad_videorate.video_rate_fps = 15;
-    require_throws_with(
+    require_neat_error(
         [&]() { (void)simaai::neat::nodes::groups::HttpMjpegDecodedInput(bad_videorate); },
-        "video_rate_fps requires use_videorate=true", "HTTP MJPEG video_rate_fps without node");
+        simaai::neat::error_codes::kCaps,
+        "HttpMjpegDecodedInput: video_rate_fps requires use_videorate=true");
 
     simaai::neat::nodes::groups::HttpMjpegDecodedInputOptions bad_tail = source_fps_opt;
     bad_tail.output_caps.enable = true;
     bad_tail.output_caps.fps = 15;
-    require_throws_with(
+    require_neat_error(
         [&]() { (void)simaai::neat::nodes::groups::HttpMjpegDecodedInput(bad_tail); },
-        "output_caps.fps conflicts with source_fps",
-        "HTTP MJPEG source and output FPS conflict without videorate");
+        simaai::neat::error_codes::kCaps,
+        "HttpMjpegDecodedInput: output_caps.fps conflicts with source_fps");
+
+    simaai::neat::nodes::groups::HttpMjpegDecodedInputOptions bad_rate_tail = source_fps_opt;
+    bad_rate_tail.use_videorate = true;
+    bad_rate_tail.video_rate_fps = 15;
+    bad_rate_tail.output_caps.enable = true;
+    bad_rate_tail.output_caps.fps = 10;
+    require_neat_error(
+        [&]() { (void)simaai::neat::nodes::groups::HttpMjpegDecodedInput(bad_rate_tail); },
+        simaai::neat::error_codes::kCaps,
+        "HttpMjpegDecodedInput: output_caps.fps conflicts with video_rate_fps");
+
+    simaai::neat::nodes::groups::HttpMjpegDecodedInputOptions rate_without_fps;
+    rate_without_fps.url = "http://example.local/mjpeg";
+    rate_without_fps.use_videorate = true;
+    require_neat_error(
+        [&]() { (void)simaai::neat::nodes::groups::HttpMjpegDecodedInput(rate_without_fps); },
+        simaai::neat::error_codes::kCaps,
+        "HttpMjpegDecodedInput: use_videorate requires video_rate_fps or source_fps");
+
+    simaai::neat::nodes::groups::HttpMjpegDecodedInputOptions empty_url = source_fps_opt;
+    empty_url.url.clear();
+    require_neat_error(
+        [&]() { (void)simaai::neat::nodes::groups::HttpMjpegDecodedInput(empty_url); },
+        simaai::neat::error_codes::kOptionOutOfRange, "HttpSource: location must not be empty");
 
     // Without a scaler the decoder cannot produce a different size: refuse at construction.
     simaai::neat::nodes::groups::HttpMjpegDecodedInputOptions bad_size = source_fps_opt;
@@ -375,9 +391,9 @@ int main() {
     // name instead of failing later at the decoder with misconfig.media_caps.
     simaai::neat::nodes::groups::HttpMjpegDecodedInputOptions no_fps_opt;
     no_fps_opt.url = "http://example.local/mjpeg";
-    require_throws_with(
+    require_neat_error(
         [&]() { (void)simaai::neat::nodes::groups::HttpMjpegDecodedInput(no_fps_opt); },
-        "source_fps is required", "HTTP MJPEG group with only url");
+        simaai::neat::error_codes::kCaps, "HttpMjpegDecodedInput: source_fps is required");
     // The header-capture path builds and decodes without a declared rate.
     no_fps_opt.header_capture.headers = {"Image-Index"};
     (void)simaai::neat::nodes::groups::HttpMjpegDecodedInput(no_fps_opt);
@@ -474,22 +490,24 @@ int main() {
       for (const auto& [name, apply] : unsupported) {
         simaai::neat::nodes::groups::HttpMjpegDecodedInputOptions bad = capture;
         apply(bad);
-        require_throws_with([&] { (void)simaai::neat::nodes::groups::HttpMjpegDecodedInput(bad); },
-                            name, "header_capture with " + name + " should be rejected");
+        require_neat_error([&] { (void)simaai::neat::nodes::groups::HttpMjpegDecodedInput(bad); },
+                           simaai::neat::error_codes::kPipelineShape,
+                           "HttpMjpegDecodedInput: header_capture does not support " + name);
       }
 
       simaai::neat::nodes::groups::HttpMjpegDecodedInputOptions bad_rate = capture;
       bad_rate.use_videorate = true;
       bad_rate.video_rate_fps = 15;
-      require_throws_with(
+      require_neat_error(
           [&] { (void)simaai::neat::nodes::groups::HttpMjpegDecodedInput(bad_rate); },
-          "use_videorate", "header_capture with use_videorate should be rejected");
+          simaai::neat::error_codes::kPipelineShape,
+          "HttpMjpegDecodedInput: header_capture does not support use_videorate");
 
       simaai::neat::nodes::groups::HttpMjpegDecodedInputOptions bad_name = base;
       bad_name.header_capture.headers = {"Bad Name"};
-      require_throws_with(
-          [&] { (void)simaai::neat::nodes::groups::HttpMjpegDecodedInput(bad_name); }, "HTTP token",
-          "malformed capture name should be rejected");
+      require_neat_error(
+          [&] { (void)simaai::neat::nodes::groups::HttpMjpegDecodedInput(bad_name); },
+          simaai::neat::error_codes::kOptionOutOfRange, "HTTP token");
     }
 
     std::cout << "[OK] unit_http_mjpeg_decoded_group_test passed\n";

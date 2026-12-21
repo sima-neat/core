@@ -245,26 +245,49 @@ bool sample_has_cpu_backed_tensor_for_device_push(const simaai::neat::Sample& sa
   return false;
 }
 
-// Single source of truth for the actionable guidance shown when a CPU-backed
-// tensor reaches a device-visible route. Reused by the raw-path guard and the
-// tensor-envelope failure path so both surface identical guidance.
-const char* device_visible_push_guard_message() {
-  return "CPU-backed Tensor pushed into a device-visible EV74/DMS route. Create the Tensor "
-         "with TensorMemory::EV74 (or TensorMemory::MLA for DMS routes) so the copy is owned by "
-         "Tensor creation, or set SIMA_ALLOW_INPUTSTREAM_CPU_TO_EV74_COPY=1 to allow the slow "
-         "compatibility copy in runner.push().";
+void append_device_visible_push_guidance(std::string& detail, const InputStreamOptions& options,
+                                         bool rejected_by_guard) {
+  using pipeline_internal::InputMemoryTarget;
+  const auto target = options.require_device_visible_input ? options.input_memory_target
+                                                           : InputMemoryTarget::Unspecified;
+  if (pipeline_internal::is_device_input_memory(target)) {
+    detail += rejected_by_guard ? "CPU-backed Tensor pushed into a device-visible route. "
+                                : "CPU-backed Tensor present. ";
+    // The first stage is not inferred from node kinds. A DSP tensor reaches a model or an EV74
+    // stage without a copy; only with copy_input is it copied into the DMS0 allocation.
+    detail += target == InputMemoryTarget::Dms0
+                  ? "This input selects MLA memory (DMS0): create the Tensor with "
+                    "TensorMemory::DSP (Python: TensorMemory.DSP) or copy an existing one with "
+                    "tensor.dsp(). If the first stage is a model that reads MLA memory, "
+                    "TensorMemory::MLA (Python: TensorMemory.MLA) or tensor.mla() also works. If "
+                    "it runs on EV74, leave the InputOptions memory settings at their defaults. "
+                  : "This input uses DSP-accessible memory (CMA). Create the Tensor with "
+                    "TensorMemory::DSP (Python: TensorMemory.DSP), or copy an existing one with "
+                    "tensor.dsp(). ";
+    // Forced copies take the input's own buffer (raw images) or system memory (envelopes).
+    if (options.copy_input)
+      detail += "RunOptions.advanced.copy_input is on: turn it off, or the input copies this "
+                "Tensor instead of passing it on. ";
+  } else {
+    detail += "CPU-backed Tensor present. If this input requires device-visible storage, copy the "
+              "input with tensor.dsp(). ";
+  }
+  detail += "If the input comes from a graph that supports DSP output placement, set its "
+            "OutputOptions.placement to DSP before building it to pass its output directly.";
 }
 
 // Shared fail-fast guard. Throws the actionable message when the route demands
 // device-visible input, the compat-copy escape is off, and any tensor in the
 // pushed sample is CPU-backed.
-void enforce_device_visible_push_or_throw(bool require_device_visible,
+void enforce_device_visible_push_or_throw(const InputStreamOptions& options,
                                           const simaai::neat::Sample& sample, const char* where) {
-  if (!require_device_visible || allow_inputstream_cpu_to_device_copy()) {
+  if (!options.require_device_visible_input || allow_inputstream_cpu_to_device_copy()) {
     return;
   }
   if (sample_has_cpu_backed_tensor_for_device_push(sample)) {
-    throw std::runtime_error(std::string(where) + ": " + device_visible_push_guard_message());
+    std::string detail = std::string(where) + ": ";
+    append_device_visible_push_guidance(detail, options, /*rejected_by_guard=*/true);
+    throw std::runtime_error(detail);
   }
 }
 
@@ -433,12 +456,13 @@ void validate_spec_with_limits(const InputStream::State& st, const SampleSpec& s
   }
 }
 
+// The callback borrows spec and tensor_set_meta_tensors: run it while both are alive.
 std::function<void(GstBuffer**)>
 make_prepare_for_spec(const SampleSpec& spec, const char* where,
                       std::shared_ptr<GstBuffer> source_preproc_meta_buffer = {},
                       const TensorList* tensor_set_meta_tensors = nullptr,
                       std::optional<PreprocessRuntimeMeta> tensor_preprocess_meta = std::nullopt) {
-  return [spec, where, source_preproc_meta_buffer, tensor_set_meta_tensors,
+  return [&spec, where, source_preproc_meta_buffer, tensor_set_meta_tensors,
           tensor_preprocess_meta](GstBuffer** buf) {
     if (!buf || !*buf) {
       return;
@@ -485,10 +509,11 @@ make_prepare_for_spec(const SampleSpec& spec, const char* where,
   };
 }
 
+// The callback borrows prepare: run it while prepare is alive.
 std::function<void(GstBuffer**)>
 make_copy_prepare_with_attributes(const std::function<void(GstBuffer**)>& prepare,
                                   SampleAttributes attributes, const char* where) {
-  return [prepare, attributes = std::move(attributes), where](GstBuffer** buffer) {
+  return [&prepare, attributes = std::move(attributes), where](GstBuffer** buffer) {
     if (prepare) {
       prepare(buffer);
     }
@@ -509,28 +534,33 @@ make_prepare_for_mat_spec(const SampleSpec& spec, const cv::Mat& contiguous, siz
     meta_spec.planes[0].stride_bytes = static_cast<int64_t>(contiguous.step[0]);
     meta_spec.planes[0].size_bytes = input_bytes;
     meta_spec.required_bytes_actual = input_bytes;
-    return [meta_spec](GstBuffer** buf) {
+    return [meta_spec = std::move(meta_spec)](GstBuffer** buf) {
       apply_video_meta_or_throw(buf, meta_spec, "InputStream::try_push(mat)");
     };
   }
   if (spec.kind == SampleMediaKind::Tensor) {
     SampleSpec size_spec = spec;
     size_spec.required_bytes_actual = input_bytes;
-    return [size_spec](GstBuffer** buf) {
+    return [size_spec = std::move(size_spec)](GstBuffer** buf) {
       apply_tensor_size_or_throw(buf, size_spec, "InputStream::try_push(mat)");
     };
   }
   return {};
 }
 
-std::function<size_t(uint8_t*, size_t)>
-make_tensor_copy_fill(const simaai::neat::Tensor& input, size_t input_bytes, const char* where) {
-  return [&input, input_bytes, where](uint8_t* dst, size_t dst_bytes) -> size_t {
+std::function<size_t(uint8_t*, size_t)> make_tensor_copy_fill(const simaai::neat::Tensor& input,
+                                                              size_t input_bytes, bool raw_video,
+                                                              const char* where) {
+  return [&input, input_bytes, raw_video, where](uint8_t* dst, size_t dst_bytes) -> size_t {
     const size_t copy_bytes = std::min(input_bytes, dst_bytes);
     if (!input.storage || copy_bytes == 0)
       return 0;
     std::string copy_err;
-    if (!pipeline_internal::copy_tensor_payload_to(input, dst, copy_bytes, &copy_err)) {
+    const bool copied =
+        raw_video ? pipeline_internal::copy_video_payload_to(input, input.map(MapMode::Read), dst,
+                                                             copy_bytes, &copy_err)
+                  : pipeline_internal::copy_tensor_payload_to(input, dst, copy_bytes, &copy_err);
+    if (!copied) {
       const char* tag = where ? where : "InputStream::try_push";
       throw std::runtime_error(std::string(tag) + ": " +
                                (copy_err.empty() ? std::string("tensor copy failed") : copy_err));
@@ -729,13 +759,9 @@ void ensure_raw_preprocess_meta_for_spec(GstBuffer** buffer, const SampleSpec& s
     return;
   }
 
-  const auto preproc_meta =
-      make_simaai_preprocess_meta_from_template(src_opt, spec.width, spec.height);
-  if (!preproc_meta.has_value()) {
-    return;
-  }
+  // Ingress templates are prospective: mark them so Crop/image-frontend Preproc do not compose.
   ensure_holder_metadata_writable_or_throw(buffer, &spec, where, "write preprocess metadata");
-  if (!write_simaai_preprocess_meta(*buffer, *preproc_meta)) {
+  if (!apply_simaai_preprocess_meta_template(*buffer, src_opt, spec.width, spec.height)) {
     throw std::runtime_error(std::string(where ? where : "InputStream::apply_holder_spec") +
                              ": failed to apply preprocess metadata");
   }
@@ -774,7 +800,7 @@ void apply_holder_spec_and_meta_or_throw(
     }
   }
 
-  if (!gst_buffer_get_custom_meta(*buffer, "GstSimaMeta")) {
+  if (!sima_meta_find(*buffer)) {
     ensure_holder_metadata_writable_or_throw(buffer, &spec, where, "attach GstSimaMeta");
     *buffer = attach_simaai_meta_inplace(*buffer, src_opt, guard, where, meta.frame_id,
                                          StreamIdOverride{meta.stream_id},
@@ -806,15 +832,13 @@ void apply_holder_spec_and_meta_or_throw(
                                ": failed to apply tensor preprocess metadata");
     }
   }
-  if (!has_simaai_preprocess_meta(*buffer) && spec.width > 0 && spec.height > 0) {
-    const auto preproc_meta =
-        make_simaai_preprocess_meta_from_template(src_opt, spec.width, spec.height);
-    if (preproc_meta.has_value()) {
-      ensure_holder_metadata_writable_or_throw(buffer, &spec, where, "write preprocess metadata");
-      if (!write_simaai_preprocess_meta(*buffer, *preproc_meta)) {
-        throw std::runtime_error(std::string(where ? where : "InputStream::apply_holder_spec") +
-                                 ": failed to apply preprocess metadata");
-      }
+  if (!has_simaai_preprocess_meta(*buffer) && spec.width > 0 && spec.height > 0 &&
+      src_opt.preprocess_meta.has_value() && src_opt.preprocess_meta->enabled) {
+    // Ingress templates are prospective: mark them so Crop/image-frontend Preproc do not compose.
+    ensure_holder_metadata_writable_or_throw(buffer, &spec, where, "write preprocess metadata");
+    if (!apply_simaai_preprocess_meta_template(*buffer, src_opt, spec.width, spec.height)) {
+      throw std::runtime_error(std::string(where ? where : "InputStream::apply_holder_spec") +
+                               ": failed to apply preprocess metadata");
     }
   }
   if (spec.kind == SampleMediaKind::RawVideo) {
@@ -826,9 +850,8 @@ void apply_holder_spec_and_meta_or_throw(
 }
 
 bool push_holder_buffer_with_appsrc(InputStream::State& st, GstBuffer* buffer, const char* where,
-                                    const char* push_fail_unref_tag, bool record_timings,
-                                    bool log_refcount_on_push, const Sample* fail_msg,
-                                    const SampleSpec* fail_spec,
+                                    bool record_timings, bool log_refcount_on_push,
+                                    const Sample* fail_msg, const SampleSpec* fail_spec,
                                     const std::optional<int64_t>& input_seq_override,
                                     const std::optional<int64_t>& orig_input_seq_override) {
   // This function consumes buffer. Protect it if validation/conversion throws.
@@ -837,8 +860,12 @@ bool push_holder_buffer_with_appsrc(InputStream::State& st, GstBuffer* buffer, c
     gst_buffer_unref(buffer);
     buffer = gst_buffer_ref(legacy.get());
   }
+  if (!apply_input_timestamp_fallback(st, &buffer)) {
+    throw std::runtime_error("InputStream: failed to prepare holder buffer timestamps");
+  }
+  const bool push_timing = inputstream_push_timing_enabled();
   std::chrono::steady_clock::time_point t_push_start{};
-  if (record_timings || inputstream_push_timing_enabled()) {
+  if (record_timings || push_timing) {
     t_push_start = std::chrono::steady_clock::now();
   }
   if (log_refcount_on_push) {
@@ -856,7 +883,9 @@ bool push_holder_buffer_with_appsrc(InputStream::State& st, GstBuffer* buffer, c
                  static_cast<std::size_t>(gst_buffer_get_size(buffer)), gst_buffer_n_memory(buffer),
                  has_tensor_set ? 1 : 0);
   }
+  const auto bytes = push_timing ? gst_buffer_get_size(buffer) : 0U;
   auto observed = st.input_publication_measurement.observe(buffer);
+  // appsrc consumes the buffer even when the push fails.
   publication_guard.release();
   GstFlowReturn ret = gst_app_src_push_buffer(GST_APP_SRC(st.appsrc), buffer);
   observed.finish(ret);
@@ -874,19 +903,17 @@ bool push_holder_buffer_with_appsrc(InputStream::State& st, GstBuffer* buffer, c
                 .count()),
         std::memory_order_relaxed);
   }
-  if (inputstream_push_timing_enabled()) {
+  if (push_timing) {
     const auto push_ns =
         std::chrono::duration_cast<std::chrono::nanoseconds>(t_push_end - t_push_start).count();
     std::fprintf(
         stderr,
         "[INPUTSTREAM_PUSH_TIMING] %s holder_push_buffer_ns=%lld bytes=%zu ret=%d record=%d\n",
         where ? where : "InputStream::push_holder_buffer_with_appsrc",
-        static_cast<long long>(push_ns),
-        static_cast<std::size_t>(buffer ? gst_buffer_get_size(buffer) : 0U), static_cast<int>(ret),
+        static_cast<long long>(push_ns), static_cast<std::size_t>(bytes), static_cast<int>(ret),
         record_timings ? 1 : 0);
   }
   if (ret != GST_FLOW_OK) {
-    release_input_buffer_on_push_fail(buffer, push_fail_unref_tag);
     if (record_timings) {
       st.push_failures.fetch_add(1, std::memory_order_relaxed);
     }
@@ -1131,7 +1158,7 @@ bool sima_meta_fields_need_update(GstBuffer* buffer,
                                   const std::optional<std::string>& stream_id_override,
                                   const std::optional<std::string>& buffer_name_override,
                                   const SampleTimingOverrides& timing_override) {
-  GstCustomMeta* meta = buffer ? gst_buffer_get_custom_meta(buffer, "GstSimaMeta") : nullptr;
+  GstCustomMeta* meta = buffer ? sima_meta_find(buffer) : nullptr;
   GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
   if (!s)
     return true;
@@ -1359,14 +1386,14 @@ bool push_holder_transport(
     std::fprintf(stderr,
                  "[PREPROC_META_TRACE] holder before meta where=%s has_sima_meta=%d has_preproc=%d "
                  "key_in=%lld key_orig=%lld mems=%u size=%zu\n",
-                 where ? where : "<null>", gst_buffer_get_custom_meta(buf, "GstSimaMeta") ? 1 : 0,
+                 where ? where : "<null>", sima_meta_find(buf) ? 1 : 0,
                  has_simaai_preprocess_meta(buf) ? 1 : 0,
                  static_cast<long long>(input_seq_override.value_or(-1)),
                  static_cast<long long>(orig_input_seq_override.value_or(-1)),
                  static_cast<unsigned>(gst_buffer_n_memory(buf)),
                  static_cast<std::size_t>(gst_buffer_get_size(buf)));
   }
-  if (!gst_buffer_get_custom_meta(buf, "GstSimaMeta")) {
+  if (!sima_meta_find(buf)) {
     ensure_holder_metadata_writable_or_throw(&buf, metadata_spec, where, "attach GstSimaMeta");
     buf = attach_simaai_meta_inplace(buf, st.src_opt, st.pool_guard, where, frame_id_override,
                                      StreamIdOverride{stream_id_override},
@@ -1402,7 +1429,7 @@ bool push_holder_transport(
     }
   }
   if (preproc_trace) {
-    GstCustomMeta* meta = gst_buffer_get_custom_meta(buf, "GstSimaMeta");
+    GstCustomMeta* meta = sima_meta_find(buf);
     GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
     gint64 input_seq = -1;
     gint64 orig_input_seq = -1;
@@ -1438,7 +1465,7 @@ bool push_holder_transport(
   }
   if (jpeg_zc_trace_enabled()) {
     GstVideoMeta* vmeta = gst_buffer_get_video_meta(buf);
-    GstCustomMeta* smeta = gst_buffer_get_custom_meta(buf, "GstSimaMeta");
+    GstCustomMeta* smeta = sima_meta_find(buf);
     GstStructure* ss = smeta ? gst_custom_meta_get_structure(smeta) : nullptr;
     const char* bname = ss ? gst_structure_get_string(ss, "buffer-name") : nullptr;
     gint64 bid = -1;
@@ -1464,7 +1491,6 @@ bool push_holder_transport(
   validate_holder_video_meta_or_throw(st, buf);
   (void)prepare_holder_buffer_for_zero_copy_transfer(
       &buf, fail_msg, holder, where ? where : "InputStream::push_holder_transport");
-
   if (GstSample* sample = holder_as_gstsample(holder)) {
     const bool has_tensor_set = buf && simaai::gst::tensor_buffer_has_canonical_meta(buf);
     if (has_tensor_set) {
@@ -1478,31 +1504,31 @@ bool push_holder_transport(
       }
       holder_guard.release();
       return push_holder_buffer_with_appsrc(
-          st, buf, where ? where : "InputStream::push_holder_transport",
-          "InputStream::push_holder_transport:push_fail", record_timings,
+          st, buf, where ? where : "InputStream::push_holder_transport", record_timings,
           /*log_refcount_on_push=*/false, fail_msg, fail_spec, input_seq_override,
           orig_input_seq_override);
     }
-    GstSample* sample_to_push = sample;
-    GstSample* writable_sample = nullptr;
+    if (!apply_input_timestamp_fallback(st, &buf)) {
+      throw std::runtime_error("InputStream: failed to prepare holder sample timestamps");
+    }
+    std::unique_ptr<GstSample, decltype(&gst_sample_unref)> replacement(nullptr, gst_sample_unref);
     if (gst_sample_get_buffer(sample) != buf) {
-      writable_sample =
-          gst_sample_new(buf, gst_sample_get_caps(sample), gst_sample_get_segment(sample), nullptr);
-      sample_to_push = writable_sample ? writable_sample : sample;
+      const GstStructure* info = gst_sample_get_info(sample);
+      replacement.reset(gst_sample_new(buf, gst_sample_get_caps(sample),
+                                       gst_sample_get_segment(sample),
+                                       info ? gst_structure_copy(info) : nullptr));
+      if (!replacement) {
+        throw std::runtime_error("InputStream: failed to prepare replacement holder sample");
+      }
+      sample = replacement.get();
     }
-    const bool pushed =
-        push_holder_sample_with_appsrc(st, sample_to_push, buf, where, record_timings, fail_msg,
-                                       fail_spec, input_seq_override, orig_input_seq_override);
-    if (writable_sample) {
-      gst_sample_unref(writable_sample);
-    }
-    return pushed;
+    return push_holder_sample_with_appsrc(st, sample, buf, where, record_timings, fail_msg,
+                                          fail_spec, input_seq_override, orig_input_seq_override);
   }
 
   holder_guard.release();
   return push_holder_buffer_with_appsrc(
-      st, buf, where ? where : "InputStream::push_holder_transport",
-      "InputStream::push_holder_transport:push_fail", record_timings,
+      st, buf, where ? where : "InputStream::push_holder_transport", record_timings,
       /*log_refcount_on_push=*/false, fail_msg, fail_spec, input_seq_override,
       orig_input_seq_override);
 }
@@ -1613,6 +1639,9 @@ bool try_push_message_encoded(InputStream::State& st, const Sample& msg,
     throw std::runtime_error(
         "InputStream::try_push_message(encoded): failed to write sample timing metadata");
   }
+  if (!apply_input_timestamp_fallback(st, &buf)) {
+    throw std::runtime_error("InputStream: failed to prepare encoded buffer timestamps");
+  }
 
   std::chrono::steady_clock::time_point t_push_start{};
   if (timings)
@@ -1646,7 +1675,6 @@ bool try_push_message_encoded(InputStream::State& st, const Sample& msg,
         std::memory_order_relaxed);
   }
   if (ret != GST_FLOW_OK) {
-    release_input_buffer_on_push_fail(buf, "InputStream::try_push_message:encoded_push_fail");
     if (timings) {
       st.push_failures.fetch_add(1, std::memory_order_relaxed);
     }
@@ -1765,7 +1793,7 @@ HolderFastPathResult try_push_message_holder_fastpath(
     if (holder_buf) {
       if (jpeg_zc_trace_enabled()) {
         GstVideoMeta* vmeta = gst_buffer_get_video_meta(holder_buf);
-        GstCustomMeta* smeta = gst_buffer_get_custom_meta(holder_buf, "GstSimaMeta");
+        GstCustomMeta* smeta = sima_meta_find(holder_buf);
         GstStructure* ss = smeta ? gst_custom_meta_get_structure(smeta) : nullptr;
         const char* bname = ss ? gst_structure_get_string(ss, "buffer-name") : nullptr;
         gint64 bid = -1;
@@ -1799,7 +1827,7 @@ HolderFastPathResult try_push_message_holder_fastpath(
       holder_guard.release();
       out.handled = push_holder_buffer_with_appsrc(
           st, holder_buf, "InputStream::try_push_message(holder)",
-          "InputStream::try_push_message:holder_push_fail", /*record_timings=*/false,
+          /*record_timings=*/false,
           /*log_refcount_on_push=*/true, &msg, &spec, input_seq_override, orig_input_seq_override);
       if (out.handled.value_or(false)) {
         maybe_drop_holder_after_push(input, "InputStream::try_push_message(holder)");
@@ -1883,7 +1911,6 @@ CpuZeroCopyFastPathResult try_push_message_cpu_owned_zero_copy_fastpath(
   guard.release();
   const bool pushed = push_holder_buffer_with_appsrc(
       st, buf, "InputStream::try_push_message(cpu_zc)",
-      "InputStream::try_push_message:cpu_zc_push_fail",
       /*record_timings=*/st.timing_enabled, /*log_refcount_on_push=*/false, &msg, &spec,
       input_seq_override, orig_input_seq_override);
   const auto t_end =
@@ -2028,18 +2055,20 @@ bool InputStream::try_push_message(const Sample& msg) {
           : nullptr;
   const SampleTimingOverrides timing_override = sample_timing_overrides_from_sample(transport_msg);
   cache_preprocess_meta(*st, transport_msg, seq.input_seq, seq.orig_input_seq);
-  SampleSpec spec = derive_sample_spec_or_throw(transport_msg);
+  SampleSpec spec =
+      derive_sample_spec_or_throw(transport_msg, st->src_opt.fps_n, st->src_opt.fps_d);
   project_model_input_spec(spec, st->opt.model_input_shape);
   const bool use_tensor_envelope_transport = spec.tensor_envelope_transport;
   // Compressed ingress is CPU-supported; only decoded/raw tensors need device visibility.
   // The set-complete guard still covers every field of a tensor envelope.
   if (spec.kind != SampleMediaKind::Encoded) {
-    enforce_device_visible_push_or_throw(st->opt.require_device_visible_input, transport_msg,
-                                         "InputStream::try_push_message");
+    enforce_device_visible_push_or_throw(st->opt, transport_msg, "InputStream::try_push_message");
   }
   enforce_live_gstsample_producer_or_throw(transport_msg, "InputStream::try_push_message",
                                            st->opt.allow_graph_internal_zero_copy_input);
-  if (spec.kind == SampleMediaKind::RawVideo) {
+  // Envelope specs are derived without the stream framerate: rebuild their caps when it is set.
+  if (spec.kind == SampleMediaKind::RawVideo &&
+      (spec.fps_n != st->src_opt.fps_n || spec.fps_d != st->src_opt.fps_d)) {
     spec.fps_n = st->src_opt.fps_n;
     spec.fps_d = st->src_opt.fps_d;
     spec.caps_key = capkey_from_spec(spec);
@@ -2092,13 +2121,12 @@ bool InputStream::try_push_message(const Sample& msg) {
     if (!holder) {
       std::string detail =
           err.empty() ? "InputStream::try_push_message: tensor envelope conversion failed" : err;
-      // The low-level envelope builder reports holder/GstSample-shaped errors
-      // (e.g. "holder: storage is not GstSample") when a CPU-backed tensor can't
-      // back a device envelope. Append actionable guidance so the failure is
-      // self-explanatory regardless of whether require_device_visible_input was
-      // armed for this route.
+      // An envelope can fail independently of residency. Keep the conversion error and
+      // offer memory guidance without attributing the failure to a CPU-backed field.
       if (sample_has_cpu_backed_tensor_for_device_push(transport_msg)) {
-        detail += " [" + std::string(device_visible_push_guard_message()) + "]";
+        detail += " [";
+        append_device_visible_push_guidance(detail, st->opt, /*rejected_by_guard=*/false);
+        detail += "]";
       }
       throw std::runtime_error(detail);
     }
@@ -2209,7 +2237,8 @@ bool InputStream::try_push_message(const Sample& msg) {
   // Device-visibility guard already enforced set-completely at the top of
   // try_push_message (covers this copy path too).
 
-  const auto fill = make_tensor_copy_fill(input, input_bytes, "InputStream::try_push_message");
+  const auto fill = make_tensor_copy_fill(
+      input, input_bytes, spec.kind == SampleMediaKind::RawVideo, "InputStream::try_push_message");
   const std::function<void(GstBuffer**)> copy_prepare = make_copy_prepare_with_attributes(
       prepare, meta.attributes, "InputStream::try_push_message(copy)");
 

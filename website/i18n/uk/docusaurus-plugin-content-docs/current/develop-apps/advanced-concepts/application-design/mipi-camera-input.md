@@ -75,6 +75,14 @@ gst-launch-1.0 -e libcamerasrc ! \
 
 `videoconvert` і `jpegenc` годяться для такої разової перевірки під час налагодження. Не додавайте їх у конвеєр моделі, коли важлива пропускна здатність.
 
+Якщо ви плануєте зафіксувати експозицію, підсилення чи баланс білого, виведіть список керувань, які підтримує камера, та їхні діапазони. Присвойте `CAMERA` ідентифікатор камери з `cam -l`, той самий, який ви передаєте як `camera_name`:
+
+<ShellCommand prompt="devkit">
+cam -c "$CAMERA" --list-controls
+</ShellCommand>
+
+Потім задайте їх у `CameraInputOptions`, як описано в розділі [Керування камерою CameraInput](/reference/nodes/camera-input#camera-controls). Там також наведено, як реагували дві камери. Керування застосовуються під час запуску графа; поки граф працює, Neat не може їх змінити або зчитати. За вимкненої автоматичної експозиції перші кадри можуть надходити до того, як значення наберуть чинності, а яскравість може й далі змінюватися; на виміряних камерах зачекайте після запуску близько двох секунд, перш ніж на неї покладатися.
+
 ## Побудова графа для димового тесту з необробленим виходом MLA
 
 Почніть із маршруту з необробленим виходом MLA. Він доводить, що кадри камери доходять до попередньої обробки на CVU та інференсу на MLA, ще до того, як ви додасте постобробку, специфічну для моделі.
@@ -109,7 +117,7 @@ model_options.preprocess.resize.height = 640;
 model_options.preprocess.resize.mode = neat::ResizeMode::Letterbox;
 model_options.preprocess.resize.pad_value = 114;
 model_options.preprocess.preset = neat::NormalizePreset::COCO_YOLO;
-model_options.advanced_execution.preprocess_target = "EV74";
+model_options.advanced_execution.preprocess_target = "DSP";
 model_options.inference_terminal.mla_only = true;
 
 neat::Model model("/models/yolo.tar.gz", model_options);
@@ -120,7 +128,7 @@ route.include_output = true;
 route.upstream_name = camera.buffer_name;
 route.buffer_name = camera.buffer_name;
 route.name_suffix = "_camera0";
-route.advanced_execution.preprocess_target = "EV74";
+route.advanced_execution.preprocess_target = "DSP";
 
 neat::Graph graph("camera_mla_smoke");
 graph.add(neat::nodes::CameraInput(camera));
@@ -158,7 +166,7 @@ model_options.preprocess.resize.height = 640
 model_options.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 model_options.preprocess.resize.pad_value = 114
 model_options.preprocess.preset = pyneat.NormalizePreset.COCO_YOLO
-model_options.advanced_execution.preprocess_target = "EV74"
+model_options.advanced_execution.preprocess_target = "DSP"
 model_options.inference_terminal.mla_only = True
 
 model = pyneat.Model("/models/yolo.tar.gz", model_options)
@@ -169,7 +177,7 @@ route.include_output = True
 route.upstream_name = camera.buffer_name
 route.buffer_name = camera.buffer_name
 route.name_suffix = "_camera0"
-route.advanced_execution.preprocess_target = "EV74"
+route.advanced_execution.preprocess_target = "DSP"
 
 graph = pyneat.Graph("camera_mla_smoke")
 graph.add(pyneat.nodes.camera_input(camera))
@@ -194,12 +202,12 @@ output = run.pull(timeout_ms=5000)
 ```cpp
 model_options.inference_terminal.mla_only = false;
 model_options.decode_type = neat::BoxDecodeType::YoloV9Seg;
-model_options.advanced_execution.postprocess_target = "EV74";
+model_options.advanced_execution.postprocess_target = "DSP";
 model_options.score_threshold = 0.25f;
 model_options.nms_iou_threshold = 0.45f;
 model_options.top_k = 100;
 
-route.advanced_execution.postprocess_target = "EV74";
+route.advanced_execution.postprocess_target = "DSP";
 ```
 
 </CodeTab>
@@ -208,12 +216,12 @@ route.advanced_execution.postprocess_target = "EV74";
 ```python
 model_options.inference_terminal.mla_only = False
 model_options.decode_type = pyneat.BoxDecodeType.YoloV9Seg
-model_options.advanced_execution.postprocess_target = "EV74"
+model_options.advanced_execution.postprocess_target = "DSP"
 model_options.score_threshold = 0.25
 model_options.nms_iou_threshold = 0.45
 model_options.top_k = 100
 
-route.advanced_execution.postprocess_target = "EV74"
+route.advanced_execution.postprocess_target = "DSP"
 ```
 
 </CodeTab>

@@ -3,7 +3,8 @@
 // OpenCV adapter helpers for Tensor.
 //
 // This file provides:
-//  - from_cv_mat(): wrap a cv::Mat as a Tensor (zero-copy wrapper via CpuExternal storage)
+//  - from_cv_mat_view(): wrap a packed or stacked NV12 cv::Mat without copying
+//  - from_cv_mat(): copy into the requested placement (legacy bool overload returns a view)
 //  - map_cv_mat_view(): expose a dense UInt8 image tensor as a cv::Mat view (zero-copy mapping)
 //  - to_cv_mat_copy(): convenience conversion/copy to cv::Mat (handles NV12/I420 -> BGR)
 //
@@ -23,6 +24,8 @@
 //   - otherwise cpu().contiguous() + direct view when formats match)
 
 #include "pipeline/TensorOpenCV.h"
+#include "pipeline/ErrorCodes.h"
+#include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/TensorMath.h"
 #include "pipeline/internal/TensorTransfer.h"
 #include "pipeline/internal/TensorUtil.h"
@@ -50,6 +53,9 @@ namespace {
 // Small helpers
 //==============================================================================
 
+constexpr auto kNv12LayoutHint = "Pass H rows of Y followed by H/2 rows of interleaved UV at the "
+                                 "same byte stride, with even H and W.";
+
 struct CvImageTraits {
   int channels = -1;
   simaai::neat::TensorLayout layout = simaai::neat::TensorLayout::Unknown;
@@ -76,16 +82,24 @@ std::optional<CvImageTraits> traits_for_format(ImageSpec::PixelFormat fmt) {
   return std::nullopt;
 }
 
-/**
- * Validate that the provided cv::Mat is a supported input image for wrapping.
- * Requirements:
- *  - non-empty
- *  - CV_8U depth
- *  - channel count matches the requested pixel format
- */
+// Packed images require matching channels; explicit NV12 rows include the UV plane.
 void validate_cv_mat_or_throw(const cv::Mat& mat, ImageSpec::PixelFormat fmt) {
   if (mat.empty() || mat.data == nullptr) {
     throw std::runtime_error("from_cv_mat: empty cv::Mat");
+  }
+
+  if (fmt == ImageSpec::PixelFormat::NV12) {
+    if (mat.dims != 2 || mat.type() != CV_8UC1 || mat.cols <= 0 || mat.cols % 2 != 0 ||
+        mat.rows <= 0 || mat.rows % 3 != 0) {
+      pipeline_internal::error_util::throw_session_error(
+          error_codes::kInputShape,
+          "from_cv_mat: NV12 requires a 2D CV_8UC1 matrix with even width and rows divisible by 3; "
+          "got dims=" +
+              std::to_string(mat.dims) + ", type=" + std::to_string(mat.type()) +
+              ", rows=" + std::to_string(mat.rows) + ", cols=" + std::to_string(mat.cols),
+          {}, kNv12LayoutHint);
+    }
+    return;
   }
 
   const auto traits = traits_for_format(fmt);
@@ -171,6 +185,7 @@ Tensor Tensor::from_cv_mat(const cv::Mat& mat, TensorMemory memory) {
  * Strides:
  *  - For GRAY8 (HW): strides_bytes = {row_step_bytes, elem_bytes}
  *  - For RGB/BGR (HWC): strides_bytes = {row_step_bytes, pixel_bytes, channel_bytes}
+ *  - For explicit NV12 (HW): Y and interleaved UV share the byte row stride.
  *
  * NOTE:
  *  - This wrapper preserves cv::Mat padding via row stride (step[0]).
@@ -179,23 +194,32 @@ Tensor Tensor::from_cv_mat(const cv::Mat& mat, TensorMemory memory) {
 Tensor from_cv_mat_view(const cv::Mat& mat, ImageSpec::PixelFormat fmt, bool read_only) {
   validate_cv_mat_or_throw(mat, fmt);
 
-  // Keep the Mat header (and its refcounted backing store) alive.
-  auto holder = std::make_shared<cv::Mat>(mat);
+  const bool nv12 = fmt == ImageSpec::PixelFormat::NV12;
+  const std::size_t rows = static_cast<std::size_t>(mat.rows);
+  const std::size_t step0 = mat.step[0];
 
-  const std::size_t rows = static_cast<std::size_t>(holder->rows);
-  const std::size_t step0 = static_cast<std::size_t>(holder->step[0]);
-
-  // IMPORTANT: cv::Mat may be an ROI (submatrix). In that case,
-  // holder->data points to the ROI origin, but holder->step[0] still refers
-  // to the parent row stride. Using step*rows can overrun the parent buffer
-  // when the ROI starts at x>0. Use the tight span: step*(rows-1) + row_bytes.
-  const std::size_t row_bytes =
-      static_cast<std::size_t>(holder->cols) * static_cast<std::size_t>(holder->elemSize());
+  // The final ROI row need not include trailing padding from the parent stride.
+  const std::size_t row_bytes = static_cast<std::size_t>(mat.cols) * mat.elemSize();
   const std::size_t bytes = required_span_bytes_checked(step0, row_bytes, rows);
-  if (bytes == 0) {
+  const auto begin = reinterpret_cast<std::uintptr_t>(mat.data);
+  const auto end = reinterpret_cast<std::uintptr_t>(mat.dataend);
+  const auto invalid_nv12 = [&] {
+    pipeline_internal::error_util::throw_session_error(
+        error_codes::kInputShape,
+        "from_cv_mat: invalid NV12 byte span or stride; got rows=" + std::to_string(mat.rows) +
+            ", cols=" + std::to_string(mat.cols) + ", step=" + std::to_string(step0) +
+            ", pixel_step=" + std::to_string(mat.step[1]),
+        {}, kNv12LayoutHint);
+  };
+  if (nv12 && (bytes == 0 || !std::in_range<int64_t>(step0) || !std::in_range<int64_t>(bytes) ||
+               end < begin || bytes > end - begin)) {
+    invalid_nv12();
+  } else if (bytes == 0) {
     throw std::runtime_error("from_cv_mat: invalid byte span");
   }
 
+  // Keep the Mat header (and its refcounted backing store) alive.
+  auto holder = std::make_shared<cv::Mat>(mat);
   Tensor out;
   out.storage = make_cpu_external_storage(holder->data, bytes, holder, read_only);
   out.dtype = simaai::neat::TensorDType::UInt8;
@@ -203,21 +227,26 @@ Tensor from_cv_mat_view(const cv::Mat& mat, ImageSpec::PixelFormat fmt, bool rea
   out.byte_offset = 0;
   out.read_only = read_only;
 
-  const int h = holder->rows;
-  const int w = holder->cols;
-  const int c = holder->channels();
-  const int64_t row_step = static_cast<int64_t>(holder->step[0]);
+  const int h = mat.rows;
+  const int w = mat.cols;
+  const int64_t row_step = static_cast<int64_t>(step0);
 
   // For CV_8U, elemSize1() == 1 byte per channel.
-  const int64_t channel_bytes = static_cast<int64_t>(holder->elemSize1());
-  const int64_t pixel_bytes = static_cast<int64_t>(holder->elemSize()); // channels * elemSize1()
+  const int64_t channel_bytes = static_cast<int64_t>(mat.elemSize1());
+  const int64_t pixel_bytes = static_cast<int64_t>(mat.elemSize()); // channels * elemSize1()
 
-  if (fmt == ImageSpec::PixelFormat::GRAY8) {
+  if (nv12) {
+    // The real column step, so that the shared NV12 rule refuses a Mat that skips bytes.
+    out.shape = {h, w};
+    out.strides_bytes = {row_step, static_cast<int64_t>(mat.step[1])};
+    if (pipeline_internal::describe_stacked_nv12(out) != nullptr)
+      invalid_nv12();
+  } else if (fmt == ImageSpec::PixelFormat::GRAY8) {
     out.shape = {h, w};
     out.strides_bytes = {row_step, channel_bytes}; // channel_bytes == 1 for CV_8U
     out.layout = simaai::neat::TensorLayout::HW;
   } else {
-    out.shape = {h, w, c};
+    out.shape = {h, w, mat.channels()};
     out.strides_bytes = {row_step, pixel_bytes, channel_bytes};
     out.layout = simaai::neat::TensorLayout::HWC;
   }
@@ -236,7 +265,7 @@ Tensor from_cv_mat(const cv::Mat& mat, ImageSpec::PixelFormat fmt, bool read_onl
 
 Tensor from_cv_mat(const cv::Mat& mat, ImageSpec::PixelFormat fmt, TensorMemory memory) {
   if (memory == TensorMemory::Auto) {
-    memory = TensorMemory::EV74;
+    memory = TensorMemory::DSP;
   }
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic push
@@ -246,21 +275,20 @@ Tensor from_cv_mat(const cv::Mat& mat, ImageSpec::PixelFormat fmt, TensorMemory 
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic pop
 #endif
-  if (memory == TensorMemory::CPU || memory == TensorMemory::A65) {
+  if (pipeline_internal::tensor_memory_is_cpu(memory)) {
     return cpu_view.clone();
   }
-  const std::size_t bytes = cpu_view.dense_bytes_tight();
+  const std::size_t bytes =
+      cpu_view.is_nv12() ? cpu_view.nv12_required_bytes() : cpu_view.dense_bytes_tight();
   if (bytes == 0U) {
     throw std::runtime_error("from_cv_mat: unable to determine dense byte size");
   }
   std::vector<Segment> segments{{"ifm0", bytes}};
-  if (memory == TensorMemory::EV74) {
-    return pipeline_internal::transfer_to_device(cpu_view, Device{DeviceType::SIMA_CVU, 0},
-                                                 &segments);
+  if (memory == TensorMemory::DSP) {
+    return pipeline_internal::transfer_to_device(cpu_view, Device{DeviceType::DSP, 0}, &segments);
   }
   if (memory == TensorMemory::MLA) {
-    return pipeline_internal::transfer_to_device(cpu_view, Device{DeviceType::SIMA_MLA, 0},
-                                                 &segments);
+    return pipeline_internal::transfer_to_device(cpu_view, Device{DeviceType::MLA, 0}, &segments);
   }
   throw std::invalid_argument("from_cv_mat: unsupported TensorMemory placement");
 }

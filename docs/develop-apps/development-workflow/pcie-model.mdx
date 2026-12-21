@@ -398,7 +398,7 @@ payload of another dtype is rejected rather than converted on the card.
 `mla_only` cannot be combined with image preprocessing or box decode. The
 constructor rejects archives whose MLA stage is not compiled for direct MLA
 input and output, for example the Model Zoo `yolo_v8s` build, which tessellates
-on the CVU (`mla_only does not support stage '...' (tess)`).
+on the DSP (`mla_only does not support stage '...' (tess)`).
 
 Tutorial [Run the MLA Only with INT8 Tensors](/tutorials/run-mla-only-int8)
 shows the INT8 variant: it quantizes an image on the host and checks the

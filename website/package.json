@@ -4,7 +4,7 @@
   "version": "0.0.0",
   "scripts": {
     "start": "docusaurus start",
-    "test": "node --test src/components/ShellCommand/*.test.mjs release-data/*.test.mjs",
+    "test": "node --test src/components/ShellCommand/*.test.mjs release-data/*.test.mjs src/components/CodeTabs/*.test.mjs src/clientModules/*.test.mjs",
     "prebuild": "npm run check:releases && npm run test && npm run check:i18n-complete && npm run check:i18n-navigation && npm run check:analytics",
     "build": "NO_UPDATE_NOTIFIER=1 docusaurus build",
     "check:i18n": "sima-i18n check --config ../sima-i18n.config.json && node scripts/check-i18n-catalogs.js",
@@ -41,6 +41,10 @@
     "node": ">=22.12.0"
   },
   "devDependencies": {
+    "@babel/core": "7.29.7",
+    "@babel/plugin-transform-modules-commonjs": "7.29.7",
+    "@babel/plugin-transform-react-jsx": "7.29.7",
+    "@docusaurus/theme-classic": "3.10.2",
     "@mdx-js/mdx": "3.1.1",
     "remark-gfm": "4.0.1"
   }

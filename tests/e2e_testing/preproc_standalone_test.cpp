@@ -2,6 +2,7 @@
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "nodes/sima/Preproc.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include "gst/GstHelpers.h"
 #include "test_utils.h"
@@ -95,13 +96,13 @@ void dynamic_preproc(const std::string& mode, bool benchmark) {
   for (auto& image : images) {
     cv::Mat pixels(image.height, image.width, CV_8UC3,
                    cv::Scalar(image.rgb[0], image.rgb[1], image.rgb[2]));
-    image.tensor = Tensor::from_cv_mat(pixels, ImageSpec::PixelFormat::RGB, TensorMemory::EV74);
+    image.tensor = Tensor::from_cv_mat(pixels, ImageSpec::PixelFormat::RGB, TensorMemory::DSP);
   }
   Graph graph;
   InputOptions input_options;
   input_options.payload_type = PayloadType::Image;
   input_options.format = FormatTag::RGB;
-  input_options.memory_policy = InputMemoryPolicy::Ev74;
+  input_options.memory_policy = sima_test::legacy_input_policy::Cma;
   graph.add(nodes::Input(input_options));
 
   PreprocOptions options;
@@ -248,7 +249,7 @@ int main(int argc, char** argv) {
     if (!img.isContinuous())
       img = img.clone();
     const simaai::neat::Tensor tensor_rgb = simaai::neat::Tensor::from_cv_mat(
-        img, simaai::neat::ImageSpec::PixelFormat::RGB, simaai::neat::TensorMemory::EV74);
+        img, simaai::neat::ImageSpec::PixelFormat::RGB, simaai::neat::TensorMemory::DSP);
 
     simaai::neat::GraphOptions graph_options;
     graph_options.verbose.gstreamer = env_bool("SIMA_TEST_PREPROC_GST_VERBOSE", false);
@@ -262,7 +263,7 @@ int main(int argc, char** argv) {
     src_opt.is_live = true;
     src_opt.do_timestamp = true;
     src_opt.block = false;
-    src_opt.memory_policy = simaai::neat::InputMemoryPolicy::Ev74;
+    src_opt.memory_policy = sima_test::legacy_input_policy::Cma;
     src_opt.pool_min_buffers = env_int("SIMA_PREPROC_NUM_BUFFERS", 4);
     src_opt.pool_max_buffers = src_opt.pool_min_buffers;
     src_opt.buffer_name = "decoder";

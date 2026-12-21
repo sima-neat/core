@@ -1,14 +1,17 @@
 #include "pipeline/NeatError.h"
+#include "pipeline/Graph.h"
 #include "pipeline/TensorAdapters.h"
 #include "pipeline/internal/TensorTransfer.h"
 #include "pipeline/internal/InputStreamUtil.h"
 #include "nodes/io/Input.h"
+#include "nodes/common/Output.h"
 #include <simaai/scheduler/client/dma_memory.h>
 #include "pipeline/internal/TensorBufferEnvelope.h"
 #include "pipeline/internal/TensorUtil.h"
 #include "pipeline/internal/SimaaiGstCompat.h"
 #include "gst/GstInit.h"
 #include "gst/GstSampleAttributes.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include "test_utils.h"
 
@@ -21,6 +24,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdarg>
+#include <cstdio>
 #include <cstring>
 #include <dlfcn.h>
 #include <future>
@@ -28,12 +32,19 @@
 #include <linux/dma-heap.h>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <sys/ioctl.h>
+#include <unistd.h>
 #include <vector>
 
 namespace {
+struct ImageAllocations {
+  unsigned cma = 0;
+  unsigned dms = 0;
+};
+thread_local std::optional<ImageAllocations> image_allocations;
 thread_local bool fail_pool_creation = false;
 std::mutex allocation_mutex;
 std::condition_variable allocation_changed;
@@ -45,6 +56,15 @@ extern "C" int ioctl(int fd, unsigned long request, ...) noexcept {
   va_start(args, request);
   void* argument = va_arg(args, void*);
   va_end(args);
+  if (image_allocations && request == DMA_HEAP_IOCTL_ALLOC) {
+    char fd_path[32];
+    char heap[128]{};
+    std::snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", fd);
+    if (readlink(fd_path, heap, sizeof(heap) - 1) > 0) {
+      image_allocations->cma += std::strstr(heap, "/linux,cma") != nullptr;
+      image_allocations->dms += std::strstr(heap, "/simaai,dms") != nullptr;
+    }
+  }
   if (fail_pool_creation && request == DMA_HEAP_IOCTL_ALLOC) {
     fail_pool_creation = false;
     std::unique_lock lock(allocation_mutex);
@@ -57,6 +77,49 @@ extern "C" int ioctl(int fd, unsigned long request, ...) noexcept {
   using Ioctl = int (*)(int, unsigned long, ...);
   static const auto real_ioctl = reinterpret_cast<Ioctl>(dlsym(RTLD_NEXT, "ioctl"));
   return real_ioctl(fd, request, argument);
+}
+
+static void check_planned_image_allocations() {
+  using namespace simaai::neat;
+  InputOptions input;
+  input.payload_type = PayloadType::Image;
+  input.format = FormatTag::RGB;
+  input.is_live = false;
+  input.pool_min_buffers = 1;
+  input.pool_max_buffers = 1;
+  Graph graph;
+  graph.add_node_for_internal_graph_(nodes::Input(input),
+                                     pipeline_internal::InputMemoryTarget::Dms0);
+  graph.add(nodes::Output(OutputOptions::Latest()));
+  const cv::Mat image(24, 32, CV_8UC3, cv::Scalar(0, 0, 0));
+
+  image_allocations.emplace();
+  const auto report = graph.validate(ValidateOptions{}, image);
+  const auto allocations = *image_allocations;
+  image_allocations.reset();
+  require(report.error_code.empty(), "Planned DMS0 image validation failed: " + report.repro_note);
+  require(allocations.cma == 0 && allocations.dms == 2,
+          "Image spec inference and validation pool must both use DMS0, got CMA=" +
+              std::to_string(allocations.cma) + " DMS0=" + std::to_string(allocations.dms));
+
+  std::vector<Tensor> held_transfers;
+  const auto run_image = [&] {
+    // Keep reusable slots busy so the heap ioctl observes each run's temporary transfer.
+    for (const auto memory : {TensorMemory::DSP, TensorMemory::MLA})
+      held_transfers.push_back(Tensor::from_cv_mat(image, ImageSpec::PixelFormat::RGB, memory));
+    image_allocations.emplace();
+    const auto result = graph.run(std::vector<cv::Mat>{image});
+    const auto counts = *image_allocations;
+    image_allocations.reset();
+    require(result.size() == 1, "Planned DMS0 sync run must produce one tensor");
+    return counts;
+  };
+  const auto first = run_image();
+  const auto cached = run_image();
+  require(first.cma == 0 && first.dms > 0 && cached.cma == 0 && cached.dms > 0,
+          "Sync image runs must use DMS0 for spec inference, got first CMA=" +
+              std::to_string(first.cma) + " DMS0=" + std::to_string(first.dms) +
+              ", cached CMA=" + std::to_string(cached.cma) + " DMS0=" + std::to_string(cached.dms));
 }
 
 static void add_sima_meta(GstBuffer* buffer) {
@@ -225,11 +288,11 @@ static void check_mixed_transfer_sizes() {
     const std::size_t bytes = mib * 1024U * 1024U;
     sources.push_back(Tensor::from_vector(std::vector<std::uint8_t>(bytes, mib),
                                           {static_cast<std::int64_t>(bytes)}, TensorMemory::CPU));
-    identities.push_back(transfer_identity(sources.back().cvu()));
+    identities.push_back(transfer_identity(sources.back().dsp()));
   }
   for (int repeat = 0; repeat < 3; ++repeat)
     for (std::size_t i = 0; i < sources.size(); ++i) {
-      auto transferred = sources[i].cvu();
+      auto transferred = sources[i].dsp();
       require(transfer_identity(transferred) == identities[i],
               "alternating input sizes did not reuse their allocations");
       require(transferred.copy_payload_bytes() == sources[i].copy_payload_bytes(),
@@ -429,14 +492,15 @@ static void check_selected_carrier_transfer(simaai::neat::Device target) {
 int main() {
   try {
     simaai::neat::gst_init_once();
-    check_concurrent_pool_creation(simaai::neat::TensorMemory::EV74);
+    check_planned_image_allocations();
+    check_concurrent_pool_creation(simaai::neat::TensorMemory::DSP);
     check_concurrent_pool_creation(simaai::neat::TensorMemory::MLA);
-    check_transfer_reuse(simaai::neat::TensorMemory::EV74);
+    check_transfer_reuse(simaai::neat::TensorMemory::DSP);
     check_transfer_reuse(simaai::neat::TensorMemory::MLA);
     check_mixed_transfer_sizes();
 
-    check_selected_carrier_transfer({simaai::neat::DeviceType::SIMA_CVU, 0});
-    check_selected_carrier_transfer({simaai::neat::DeviceType::SIMA_MLA, 0});
+    check_selected_carrier_transfer({simaai::neat::DeviceType::DSP, 0});
+    check_selected_carrier_transfer({simaai::neat::DeviceType::MLA, 0});
     check_selected_carrier_transfer({simaai::neat::DeviceType::CPU, 0});
 
     std::vector<simaai::neat::Segment> segments = {
@@ -455,7 +519,7 @@ int main() {
     seed.read_only = false;
 
     simaai::neat::Tensor t_ev74 = simaai::neat::pipeline_internal::transfer_to_device(
-        seed, {simaai::neat::DeviceType::SIMA_CVU, 0}, &segments);
+        seed, {simaai::neat::DeviceType::DSP, 0}, &segments);
     require(t_ev74.storage->sima_segments.size() == 2U &&
                 t_ev74.storage->sima_segments[0].name == "seg0" &&
                 t_ev74.storage->sima_segments[0].size_bytes == 64U &&
@@ -469,12 +533,12 @@ int main() {
                 gst_is_dmabuf_memory(gst_buffer_peek_memory(ev74_buf, 0U)),
             "EV74 placement must use standard DMA-BUF memory");
     add_sima_meta(ev74_buf);
-    require(t_ev74.device.type == simaai::neat::DeviceType::SIMA_CVU, "EV74 device mismatch");
+    require(t_ev74.device.type == simaai::neat::DeviceType::DSP, "EV74 device mismatch");
     require(t_ev74.device.id == 0, "EV74 device id mismatch");
 
     simaai::neat::Tensor t_dms = simaai::neat::pipeline_internal::transfer_to_device(
-        seed, {simaai::neat::DeviceType::SIMA_MLA, 0}, &segments);
-    require(t_dms.device.type == simaai::neat::DeviceType::SIMA_MLA, "DMS0 device mismatch");
+        seed, {simaai::neat::DeviceType::MLA, 0}, &segments);
+    require(t_dms.device.type == simaai::neat::DeviceType::MLA, "DMS0 device mismatch");
     require(t_dms.device.id == 0, "DMS0 device id mismatch");
 
     GstBuffer* dms_buf =
@@ -492,25 +556,51 @@ int main() {
       input_options.payload_type = simaai::neat::PayloadType::Tensor;
       input_options.format = "FLOAT32";
       input_options.buffer_name = "ifm0";
-      input_options.memory_policy = simaai::neat::InputMemoryPolicy::Auto;
       input_options.pool_min_buffers = 1;
       input_options.pool_max_buffers = 0; // Unbounded DMA pool.
-      simaai::neat::InputBufferPoolGuard pool;
-      std::unique_ptr<GstBuffer, decltype(&gst_buffer_unref)> buffer(
-          simaai::neat::allocate_input_buffer(4096U, input_options, pool), gst_buffer_unref);
-      require(buffer != nullptr && gst_buffer_n_memory(buffer.get()) == 1U,
-              "Auto tensor ingress did not allocate one DMA-BUF memory");
-      auto memory = simaai::scheduler::client::dma::DmaBufMemory::retain(
-          gst_buffer_peek_memory(buffer.get(), 0U));
-      require(memory.has_value() &&
-                  memory->knownHeapKind() == simaai::scheduler::client::dma::HeapKind::MlaDms,
-              "Auto tensor ingress must allocate from the resolved DMS heap");
+      namespace dma = simaai::scheduler::client::dma;
+      using simaai::neat::InputMemoryPolicy;
+      using simaai::neat::pipeline_internal::InputMemoryTarget;
+      struct PoolCase {
+        InputMemoryPolicy request;
+        InputMemoryTarget allocation;
+        std::optional<dma::HeapKind> heap;
+      };
+      for (const auto& test : {
+               PoolCase{InputMemoryPolicy::Auto, InputMemoryTarget::Unspecified,
+                        dma::HeapKind::MlaDms},
+               PoolCase{InputMemoryPolicy::Auto, InputMemoryTarget::Cma, dma::HeapKind::Cma},
+               PoolCase{InputMemoryPolicy::Auto, InputMemoryTarget::Dms0, dma::HeapKind::MlaDms},
+               PoolCase{sima_test::legacy_input_policy::Cma, InputMemoryTarget::Unspecified,
+                        dma::HeapKind::Cma},
+               PoolCase{sima_test::legacy_input_policy::Dms0, InputMemoryTarget::Unspecified,
+                        dma::HeapKind::MlaDms},
+               PoolCase{sima_test::legacy_input_policy::SystemMemory,
+                        InputMemoryTarget::Unspecified, std::nullopt},
+           }) {
+        input_options.memory_policy = test.request;
+        simaai::neat::InputBufferPoolGuard pool;
+        std::unique_ptr<GstBuffer, decltype(&gst_buffer_unref)> buffer(
+            simaai::neat::allocate_input_buffer(4096U, input_options, pool, test.allocation),
+            gst_buffer_unref);
+        require(buffer && gst_buffer_n_memory(buffer.get()) == 1U,
+                "input pool must allocate one memory");
+        auto* storage = gst_buffer_peek_memory(buffer.get(), 0U);
+        if (test.heap) {
+          auto memory = dma::DmaBufMemory::retain(storage);
+          require(memory && memory->knownHeapKind() == *test.heap,
+                  "input pool must use the selected DMA heap");
+        } else {
+          require(!gst_is_dmabuf_memory(storage), "system memory input must use host storage");
+        }
+      }
 
+      input_options.memory_policy = InputMemoryPolicy::Auto;
       const auto expect_invalid_pool = [&](int minimum, int maximum) {
         input_options.pool_min_buffers = minimum;
         input_options.pool_max_buffers = maximum;
         try {
-          decltype(pool) unused_pool;
+          simaai::neat::InputBufferPoolGuard unused_pool;
           std::unique_ptr<GstBuffer, decltype(&gst_buffer_unref)> invalid(
               simaai::neat::allocate_input_buffer(4096U, input_options, unused_pool),
               gst_buffer_unref);
@@ -535,11 +625,10 @@ int main() {
     cpu.read_only = false;
 
     simaai::neat::Tensor mla_pref = cpu.mla(false);
-    require(mla_pref.device.type == simaai::neat::DeviceType::SIMA_CVU,
-            "mla(false) should prefer CVU");
+    require(mla_pref.device.type == simaai::neat::DeviceType::DSP, "mla(false) should prefer CVU");
 
     simaai::neat::Tensor mla_force = cpu.mla(true);
-    require(mla_force.device.type == simaai::neat::DeviceType::SIMA_MLA && mla_force.device.id == 0,
+    require(mla_force.device.type == simaai::neat::DeviceType::MLA && mla_force.device.id == 0,
             "mla(true) should yield DMS0");
 
     simaai::neat::Tensor dms_copy = t_ev74.mla(true);
@@ -557,7 +646,7 @@ int main() {
     gst_buffer_unref(out_buf);
 
     simaai::neat::Tensor dms_copy2 = t_ev74.mla(true);
-    require(dms_copy2.device.type == simaai::neat::DeviceType::SIMA_MLA,
+    require(dms_copy2.device.type == simaai::neat::DeviceType::MLA,
             "second transfer should stay on MLA");
 
     // Explicit CVU placement produces standard DMA-BUF memory from the CMA heap.
@@ -570,9 +659,8 @@ int main() {
         simaai::neat::TensorMemory::CPU);
     std::vector<simaai::neat::Segment> direct_segments{{"ifm0", direct_data.size()}};
     auto direct = simaai::neat::pipeline_internal::transfer_to_device(
-        direct_cpu, {simaai::neat::DeviceType::SIMA_CVU, 0}, &direct_segments);
-    require(direct.device.type == simaai::neat::DeviceType::SIMA_CVU,
-            "direct EV74 device mismatch");
+        direct_cpu, {simaai::neat::DeviceType::DSP, 0}, &direct_segments);
+    require(direct.device.type == simaai::neat::DeviceType::DSP, "direct EV74 device mismatch");
     require(direct.storage && direct.storage->sima_segments.size() == 1U,
             "direct EV74 storage contract mismatch");
     GstBuffer* direct_buffer =
@@ -595,7 +683,7 @@ int main() {
         simaai::neat::TensorMemory::CPU);
     std::vector<simaai::neat::Segment> direct_segments_1{{"ifm0", direct_data_1.size()}};
     auto direct_1 = simaai::neat::pipeline_internal::transfer_to_device(
-        direct_cpu_1, {simaai::neat::DeviceType::SIMA_CVU, 0}, &direct_segments_1);
+        direct_cpu_1, {simaai::neat::DeviceType::DSP, 0}, &direct_segments_1);
     direct.route.name = "image_l";
     direct.route.backend_name = "input_tensor";
     direct.route.segment_name = "input_tensor";
@@ -675,7 +763,7 @@ int main() {
       simaai::neat::TensorList distinct;
       for (guint i = 0U; i <= gst_buffer_get_max_memory(); ++i) {
         distinct.push_back(simaai::neat::pipeline_internal::transfer_to_device(
-            direct_cpu, {simaai::neat::DeviceType::SIMA_CVU, 0}, &direct_segments));
+            direct_cpu, {simaai::neat::DeviceType::DSP, 0}, &direct_segments));
       }
       auto rejected_input = simaai::neat::sample_from_tensors(distinct);
       rejected_input.payload_type = simaai::neat::PayloadType::Tensor;
