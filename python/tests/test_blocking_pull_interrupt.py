@@ -45,6 +45,7 @@ _CASES = (
     "linear:second_sigint",
     "linear:graph_run_teardown",
     "linear:run_close_in_handler",
+    "linear:run_close_while_enqueuing",
     "linear:graph_run",
     "linear:graph_run_reentered",
     "linear:graph_run_other_in_handler",
@@ -152,7 +153,7 @@ def _exercise(case: str) -> None:
       while True:
         push_attempts.append(None)
         run.push([tensor])
-    if explicit_run:
+    if explicit_run or call == "run_close_while_enqueuing":
       return run.run([tensor])
     if graph_run:
       return graph.run([tensor], options)
@@ -169,11 +170,18 @@ def _exercise(case: str) -> None:
   watchdog.daemon = True
   watchdog.start()
   expected, message = KeyboardInterrupt, ""
-  closes_run = call in ("close_in_handler", "run_close_in_handler")
+  closes_run = call in ("close_in_handler", "run_close_in_handler", "run_close_while_enqueuing")
   if closes_run:
     signal.signal(signal.SIGINT, lambda signum, frame: run.close())
     if explicit_run:
       expected, message = RuntimeError, "status=Closed"
+    elif call == "run_close_while_enqueuing":
+      # Fill the input queue so run() is still waiting to enqueue when the handler closes it.
+      full_since = time.monotonic()
+      while time.monotonic() - full_since < 0.2:
+        if run.try_push([tensor]):
+          full_since = time.monotonic()
+      expected, message = pyneat.NeatError, "Run::run: stream is closed"
     limit = 5.0  # Includes closing the Run.
   elif call == "push_in_handler":
     def push_in_handler(signum, frame):
@@ -262,12 +270,13 @@ def _exercise(case: str) -> None:
     result = block()
   except expected as error:
     assert call != "push_in_handler", "the returning handler interrupted the pull"
-    assert not closes_run or explicit_run, "closing during pull should return None"
+    assert not closes_run or expected is not KeyboardInterrupt, (
+        "closing during pull should return None")
     assert message in str(error), error
     if call.endswith("_reentered"):
       assert "signal handler cannot call run()" in str(error) and "Set a flag" in str(error)
   else:
-    assert (closes_run and not explicit_run and result is None) or (
+    assert (closes_run and expected is KeyboardInterrupt and result is None) or (
         call == "pull_finite_deadline" and result is None
     ) or (call == "push_in_handler" and result is not None), f"{call} returned {result!r}"
   if call == "graph_run_teardown":

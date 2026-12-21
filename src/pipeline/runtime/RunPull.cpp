@@ -281,7 +281,11 @@ bool input_options_expect_tensor_media_local(const std::optional<runtime::Pipeli
   return media == "application/vnd.simaai.tensor";
 }
 
-[[noreturn]] void throw_push_returned_false(const runtime::RunCore& core) {
+// A signal handler may close the Run while run() waits to enqueue.
+[[noreturn]] void throw_push_returned_false(const runtime::RunCore* run_core) {
+  if (!run_core)
+    throw_session_error(error_codes::kRuntimePush, "Run::run: stream is closed");
+  const auto& core = *run_core;
   constexpr auto hint = "queue may be full, input is closed, or stream is stopping.";
   const auto summary = [](std::string_view reason) {
     std::string text = "Run::run: push returned false";
@@ -1215,7 +1219,7 @@ void Run::enqueue_run_images(const std::vector<cv::Mat>& inputs) {
   }
   if (st->graph_execution_) {
     if (!push(inputs)) {
-      throw_push_returned_false(*st);
+      throw_push_returned_false(st.get());
     }
     return;
   }
@@ -1230,7 +1234,7 @@ void Run::enqueue_run_images(const std::vector<cv::Mat>& inputs) {
           "Run::run: raw-image ingress supports exactly one cv::Mat per inference item");
     }
     if (!push_impl(inputs.front(), true)) {
-      throw_push_returned_false(*st);
+      throw_push_returned_false(st.get());
     }
     return;
   }
@@ -1251,7 +1255,7 @@ void Run::enqueue_run_images(const std::vector<cv::Mat>& inputs) {
   if (!push_message_impl(pipeline_internal::sample_from_tensors_for_input(
                              tensors, st->pipeline.tensor_input_opt_for_cv->options),
                          true)) {
-    throw_push_returned_false(*st);
+    throw_push_returned_false(st.get());
   }
 }
 
@@ -1261,14 +1265,14 @@ void Run::enqueue_run_tensors(const TensorList& inputs) {
   }
   if (core_ && core_->graph_execution_) {
     if (!push(inputs)) {
-      throw_push_returned_false(*core_);
+      throw_push_returned_false(core_.get());
     }
     return;
   }
   if (core_ && core_->pipeline.input_route_processor) {
     if (!push_message_impl(
             core_->pipeline.input_route_processor->process_tensors(inputs, "Run::run"), true)) {
-      throw_push_returned_false(*core_);
+      throw_push_returned_false(core_.get());
     }
     return;
   }
@@ -1277,7 +1281,7 @@ void Run::enqueue_run_tensors(const TensorList& inputs) {
                                   inputs, core_->pipeline.tensor_input_opt_for_cv->options)
                             : sample_from_tensors(inputs);
   if (!push_message_impl(sample, true)) {
-    throw_push_returned_false(*core_);
+    throw_push_returned_false(core_.get());
   }
 }
 
@@ -1287,20 +1291,20 @@ void Run::enqueue_run_samples(const Sample& inputs) {
   }
   if (core_ && core_->graph_execution_) {
     if (!push(inputs)) {
-      throw_push_returned_false(*core_);
+      throw_push_returned_false(core_.get());
     }
     return;
   }
   if (core_ && core_->pipeline.input_route_processor) {
     if (!push_message_impl(
             core_->pipeline.input_route_processor->process_samples(inputs, "Run::run"), true)) {
-      throw_push_returned_false(*core_);
+      throw_push_returned_false(core_.get());
     }
     return;
   }
   for (const auto& msg : inputs) {
     if (!push_sample_impl(msg, true)) {
-      throw_push_returned_false(*core_);
+      throw_push_returned_false(core_.get());
     }
   }
 }
