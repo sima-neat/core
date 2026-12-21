@@ -1089,7 +1089,8 @@ void latest_sink_drops_newest() {
   };
 
   require(run.push("in", text_sample("A")), label + ": push refused");
-  auto held = core->graph_pull_msg_with_restore_reservation(out, kTimeoutMs);
+  std::chrono::steady_clock::time_point held_stamp;
+  auto held = core->graph_pull_msg(out, kTimeoutMs, &held_stamp);
   require(held.has_value() && sample_text(held->sample) == "A", label + ": A was not held");
   const std::uint64_t drops = core->core_drops.load();
   require(run.push("in", text_sample("B")) && run.push("in", text_sample("C")),
@@ -1102,7 +1103,7 @@ void latest_sink_drops_newest() {
 
   // While a pull holds A, or after it puts A back, run() would return A.
   require(refused(), label + ": run() must be refused while A is held");
-  require(core->graph_restore_reserved_sink_front(out, std::move(*held)),
+  require(core->graph_restore_reserved_sink_front(out, std::move(*held), held_stamp),
           label + ": A could not be put back");
   require(refused(), label + ": run() must be refused while A is queued");
 

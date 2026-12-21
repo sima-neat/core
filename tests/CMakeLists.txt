@@ -720,6 +720,19 @@ if (TARGET unit_run_timeout_recovery_test)
   set_tests_properties(unit_run_timeout_recovery_test PROPERTIES TIMEOUT 90)
 endif()
 
+# Exercise the optional adapter against a private tracepoint recorder.
+target_sources(unit_benchmark_measurement_contract_test PRIVATE
+  ${PROJECT_SOURCE_DIR}/src/pipeline/runtime/TraceMessageEvents.cpp)
+target_include_directories(unit_benchmark_measurement_contract_test BEFORE PRIVATE support/edge_trace)
+target_compile_definitions(unit_benchmark_measurement_contract_test PRIVATE
+  SIMA_NEAT_ENABLE_EDGE_LTTNG_TRACEPOINTS=1)
+
+# Keep a provider-free control even when Core is built with edge tracepoints.
+if (SIMANEAT_ENABLE_EDGE_LTTNG_TRACEPOINTS)
+  target_sources(unit_lttng_trace_identity_test PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/pipeline/runtime/TraceMessageEvents.cpp)
+endif()
+
 # The delivery-mode flag is cached; exercise the same contract in separate processes.
 if (TARGET unit_inputstream_idle_resume_test)
   set_tests_properties(unit_inputstream_idle_resume_test PROPERTIES

@@ -432,7 +432,8 @@ RUN_TEST("unit_run_timeout_recovery_test", [] {
     expect_run_timeout(run, 0x40);
     auto core = run_internal::core(run);
     const auto sink = core->graph_execution().plan.default_output.value().node;
-    auto queued = core->graph_pull_msg_with_restore_reservation(sink, kLongTimeoutMs);
+    std::chrono::steady_clock::time_point stamp;
+    auto queued = core->graph_pull_msg(sink, kLongTimeoutMs, &stamp);
     require(queued.has_value(), "missing late output");
     auto lane = pipeline_internal::make_realtime_frame_credit_lane(1);
     const auto id = pipeline_internal::next_realtime_frame_credit_namespace();
@@ -442,7 +443,7 @@ RUN_TEST("unit_run_timeout_recovery_test", [] {
     pipeline_internal::attach_realtime_frame_credit_to_sample(queued->sample,
                                                               {id, "image", 1, -1, -1, true});
     queued->release_credits_on_pull = release_on_pull;
-    require(core->graph_restore_reserved_sink_front(sink, std::move(*queued)),
+    require(core->graph_restore_reserved_sink_front(sink, std::move(*queued), stamp),
             "could not restore late output");
     expect_run_output(run, 0x80);
     const auto released = lane->released_by_output.load();

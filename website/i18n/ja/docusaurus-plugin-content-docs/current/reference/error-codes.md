@@ -68,6 +68,8 @@ Neatは、`NeatError`と`PullError`を通じて、型エラーなどの問題を
 | `misconfig.input_capacity` | `error_codes::kInputCapacity` | `pyneat.ERROR_INPUT_CAPACITY` |
 | `misconfig.tensor_dtype_missing` | `error_codes::kTensorDtypeMissing` | `pyneat.ERROR_TENSOR_DTYPE_MISSING` |
 | `misconfig.option_out_of_range` | `error_codes::kOptionOutOfRange` | `pyneat.ERROR_OPTION_OUT_OF_RANGE` |
+| `misconfig.kernel_request` | `error_codes::kKernelRequest` | `pyneat.ERROR_KERNEL_REQUEST` |
+| `misconfig.kernel_unsupported` | `error_codes::kKernelUnsupported` | `pyneat.ERROR_KERNEL_UNSUPPORTED` |
 | `build.parse_launch` | `error_codes::kParseLaunch` | `pyneat.ERROR_PARSE_LAUNCH` |
 | `build.pipeline_syntax` | `error_codes::kPipelineSyntax` | `pyneat.ERROR_PIPELINE_SYNTAX` |
 | `build.plugin_missing` | `error_codes::kPluginMissing` | `pyneat.ERROR_PLUGIN_MISSING` |
@@ -77,6 +79,8 @@ Neatは、`NeatError`と`PullError`を通じて、型エラーなどの問題を
 | `runtime.element_failed` | `error_codes::kRuntimeElementFailed` | `pyneat.ERROR_RUNTIME_ELEMENT_FAILED` |
 | `runtime.output_timeout` | `error_codes::kOutputTimeout` | `pyneat.ERROR_OUTPUT_TIMEOUT` |
 | `runtime.unexpected_eos` | `error_codes::kUnexpectedEos` | `pyneat.ERROR_UNEXPECTED_EOS` |
+| `runtime.kernel_binding` | `error_codes::kKernelBinding` | `pyneat.ERROR_KERNEL_BINDING` |
+| `runtime.kernel_dependency` | `error_codes::kKernelDependency` | `pyneat.ERROR_KERNEL_DEPENDENCY` |
 | `io.parse` | `error_codes::kIoParse` | `pyneat.ERROR_IO_PARSE` |
 | `io.open` | `error_codes::kIoOpen` | `pyneat.ERROR_IO_OPEN` |
 | `io.file_not_found` | `error_codes::kFileNotFound` | `pyneat.ERROR_FILE_NOT_FOUND` |
@@ -113,6 +117,8 @@ Neatは、`NeatError`と`PullError`を通じて、型エラーなどの問題を
 | `misconfig.input_capacity` | 入力された画像が、設定された前処理の入力容量を超えています。| `input_max_width`と`input_max_height`の値を大きくするか、モデル処理の前に画像のサイズを調整してください。|
 | `misconfig.tensor_dtype_missing` | テンソルのデータ型または形式が指定されていません。| 上流のテンソルコントラクトで、サポートされているデータ型を宣言してください。|
 | `misconfig.option_out_of_range` | モデル、前処理、またはノードの設定値がサポートされていません。 | 診断に示された対応値または範囲を使用してください。 |
+| `misconfig.kernel_request` | カーネル要求が演算の契約を満たしていません。 | ステージを準備する前に、報告されたテンソル仕様またはパラメーターを修正してください。 |
+| `misconfig.kernel_unsupported` | カーネル実装または実行ターゲットが要求に対応していません。 | ランタイムとファームウェアのバージョンを揃え、対応する実装、ターゲット、形式を選んでください。 |
 
 ## ビルドの失敗
 
@@ -132,6 +138,8 @@ Neatは、`NeatError`と`PullError`を通じて、型エラーなどの問題を
 | `runtime.element_failed` | より具体的な分類がない場合、パイプラインのステージは停止します。 | 報告されたステージ構成と、その上流からの入力について修正してください。 |
 | `runtime.output_timeout` | 観測タイムアウト内にカーネルが完了しませんでした。 | 完了または検証済みのデバイス復旧まで、対象バッファを保持してください。 |
 | `runtime.unexpected_eos` | パイプラインが、必要な出力を生成する前にEOS（End of Stream）に到達しました。| 入力にEOSが早期に発生していないか確認し、十分な量の入力が供給されていることを確認してください。|
+| `runtime.kernel_binding` | カーネルのバッファーバインディングが準備済みの契約を満たしていません。 | バッファーの範囲、アラインメント、アクセス権、所有権が保持されていること、および選択したデバイスからのアクセス可否を確認してください。 |
+| `runtime.kernel_dependency` | カーネルの実行前に上流の依存処理が失敗しました。 | 上流の障害を修正してください。その依存処理の影響を受けた出力は使用しないでください。 |
 
 ## I/Oエラー
 

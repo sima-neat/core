@@ -173,18 +173,19 @@ void discard_ready_run_outputs(runtime::RunCore& core) {
     if (!endpoint)
       return;
     while (core.run_outputs_owed.load(std::memory_order_relaxed)) {
-      auto queued = core.graph_pull_msg_with_restore_reservation(endpoint->node, 0);
+      std::chrono::steady_clock::time_point stamp;
+      auto queued = core.graph_pull_msg(endpoint->node, 0, &stamp);
       if (!queued)
         break;
+      // Unless the output is put back, the guard releases the slot: a discarded output was not
+      // delivered.
+      runtime::ReservedSinkFrame reserved(core, endpoint->node, stamp);
       const auto seq = run_sequence(core, queued->sample);
       if (seq < 0 || core.caller_supplied_sequence.load(std::memory_order_relaxed)) {
-        if (!core.graph_restore_reserved_sink_front(endpoint->node, std::move(*queued))) {
-          (void)core.graph_release_sink_restore_reservation(endpoint->node);
+        if (!reserved.restore(std::move(*queued)))
           drop_run_output(core, queued->sample, queued->release_credits_on_pull);
-        }
         throw_uncorrelated_run_recovery();
       }
-      (void)core.graph_release_sink_restore_reservation(endpoint->node);
       drop_run_output(core, queued->sample, queued->release_credits_on_pull);
     }
     return;
@@ -260,7 +261,8 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
     const int wait_ms = deadline.has_value()
                             ? runtime::timeout_ms_until(*deadline, std::chrono::steady_clock::now())
                             : timeout_ms;
-    auto queued = core.graph_pull_msg_with_restore_reservation(node_id, wait_ms);
+    std::chrono::steady_clock::time_point stamp;
+    auto queued = core.graph_pull_msg(node_id, wait_ms, &stamp);
     if (!queued.has_value()) {
       if (const std::optional<PullError> typed = core.graph_last_error_detail();
           typed.has_value()) {
@@ -297,29 +299,27 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
       return PullStatus::Timeout;
     }
 
+    runtime::ReservedSinkFrame reserved(core, node_id, stamp);
     bool late_output = false;
     try {
       late_output = is_late_output(core, queued->sample, run_sequence_count);
     } catch (...) {
-      if (!core.graph_restore_reserved_sink_front(node_id, std::move(*queued))) {
-        (void)core.graph_release_sink_restore_reservation(node_id);
+      if (!reserved.restore(std::move(*queued)))
         drop_run_output(core, queued->sample, queued->release_credits_on_pull);
-      }
       throw;
     }
     if (late_output) {
-      (void)core.graph_release_sink_restore_reservation(node_id);
+      // The guard releases the slot: a discarded output was not delivered.
       drop_run_output(core, queued->sample, queued->release_credits_on_pull);
       continue;
     }
-    runtime::ReservedSinkFrame reserved(core, node_id);
     const auto delivery = core.graph_sink_delivery(node_id);
     std::string loan_error;
     // The queued sample keeps the producer buffer alive during an owned copy.
     if (!acquire_output_loan || delivery == runtime::GraphSinkQueue::Delivery::Owned ||
         attach_public_holder_loan_or_error(core, queued->sample, &loan_error)) {
       // Nothing that can block runs while the slot is reserved: a competing pull waits on it.
-      reserved.release();
+      reserved.commit(*queued);
       clear_graph_output_loan_stall(core, node_id);
       out = std::move(queued->sample);
       try {
@@ -816,7 +816,7 @@ std::optional<runtime::Endpoint> named_output_endpoint(const runtime::RunCore& c
   return it->second;
 }
 
-std::string default_output_name(const runtime::RunCore& core) {
+std::string_view default_output_name(const runtime::RunCore& core) {
   if (!core.graph_execution_ || !core.graph_execution_->plan.default_output.has_value()) {
     return "default";
   }
@@ -934,23 +934,16 @@ PullStatus runtime::RunCore::pull_impl(int timeout_ms, Sample& out, PullError* e
         pull_graph_output_with_public_loan(*st, endpoint->node, timeout_ms, "Run::pull", value, err,
                                            acquire_output_loan, run_sequence_count);
     if (graph_status == PullStatus::Ok) {
-      const auto now = std::chrono::steady_clock::now();
-      st->record_graph_sample_output(default_output_name(*st), value, now);
-      runtime::trace_graph_message_event(runtime::TraceGraphMessageEventType::GraphOutputPull,
-                                         st->graph_execution_.get(), runtime::invalid_edge_index(),
-                                         value, default_output_name(*st));
+      st->record_graph_sample_output(value);
+      if (const auto args =
+              runtime::make_trace_graph_endpoint_args(st->graph_execution_.get(), value))
+        runtime::trace_graph_message_event(runtime::TraceGraphMessageEventType::GraphOutputPull,
+                                           *args, default_output_name(*st));
       out = std::move(value);
-      st->outputs_pulled.fetch_add(1, std::memory_order_relaxed);
       // A matching run() result belongs to this call. Only a manual pull
       // can settle an earlier submission without discarding it.
       if (run_sequence_count == 0)
         st->settle_departed_item(&out, true);
-      std::lock_guard<std::mutex> timing_lock(st->latency_mu);
-      if (!st->pull_timing_init) {
-        st->first_pull_at = now;
-        st->pull_timing_init = true;
-      }
-      st->last_pull_at = now;
       return PullStatus::Ok;
     }
     return graph_status;
@@ -1183,12 +1176,12 @@ PullStatus runtime::RunCore::pull_impl(int timeout_ms, Sample& out, PullError* e
     out = std::move(st->pipeline.out_queue.front());
     st->pipeline.out_queue.pop_front();
     st->pipeline.loan_stall = {};
-    st->outputs_pulled.fetch_add(1, std::memory_order_relaxed);
     if (run_sequence_count == 0)
       st->settle_departed_item(&out, true);
     {
-      const auto now = std::chrono::steady_clock::now();
       std::lock_guard<std::mutex> timing_lock(st->latency_mu);
+      const auto now = std::chrono::steady_clock::now();
+      st->outputs_pulled.fetch_add(1, std::memory_order_relaxed);
       if (!st->pull_timing_init) {
         st->first_pull_at = now;
         st->pull_timing_init = true;
@@ -1267,23 +1260,15 @@ PullStatus runtime::RunCore::pull_named_output(std::string_view output_name, int
       *this, endpoint->node, timeout_ms, "Run::pull(\"" + std::string(output_name) + "\")", value,
       err);
   if (graph_status == PullStatus::Ok) {
-    const auto now = std::chrono::steady_clock::now();
-    record_graph_sample_output(output_name, value, now);
-    runtime::trace_graph_message_event(runtime::TraceGraphMessageEventType::GraphOutputPull,
-                                       graph_execution_.get(), runtime::invalid_edge_index(), value,
-                                       output_name);
+    record_graph_sample_output(value);
+    if (const auto args = runtime::make_trace_graph_endpoint_args(graph_execution_.get(), value))
+      runtime::trace_graph_message_event(runtime::TraceGraphMessageEventType::GraphOutputPull,
+                                         *args, output_name);
     out = std::move(value);
-    outputs_pulled.fetch_add(1, std::memory_order_relaxed);
     const auto& default_output = graph_execution_->plan.default_output;
     if (default_output.has_value() && default_output->node == endpoint->node) {
       settle_departed_item(&out, true);
     }
-    std::lock_guard<std::mutex> timing_lock(latency_mu);
-    if (!pull_timing_init) {
-      first_pull_at = now;
-      pull_timing_init = true;
-    }
-    last_pull_at = now;
     return PullStatus::Ok;
   }
   return graph_status;
