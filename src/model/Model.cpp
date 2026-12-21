@@ -2439,6 +2439,19 @@ void propagate_common_sample_identity(const Sample& inputs, Sample* out) {
   }
 }
 
+// The tensors tensors_from_sample() would flatten from `sample`, counted without copying them.
+std::size_t sample_tensor_count(const Sample& sample) {
+  if (sample.kind == SampleKind::Tensor)
+    return sample.tensor ? 1U : 0U;
+  if (sample.kind == SampleKind::TensorSet)
+    return sample.tensors.size();
+  std::size_t count = 0;
+  if (sample.kind == SampleKind::Bundle)
+    for (const auto& field : sample.fields)
+      count += sample_tensor_count(field);
+  return count;
+}
+
 bool sample_represents_multi_ingress_item(const Sample& sample) {
   if (sample.kind == SampleKind::Bundle) {
     return true;
@@ -3532,6 +3545,12 @@ public:
         throw_model_error(error_codes::kInputShape,
                           at + ": branch ingress requires one tensor per logical input",
                           "Pass inputs in declared order.");
+      // A direct route sends the first tensor of an item; refuse an item that holds more.
+      if (const auto count = tensor ? 1U : sample_tensor_count(sample); count > 1U)
+        throw_model_error(error_codes::kInputShape,
+                          at + ": ingress requires one tensor per logical input, got " +
+                              std::to_string(count) + " tensors",
+                          "Pass one tensor per input, or every input as one TensorSet item.");
       if (tensor)
         validate_branch_geometry(
             describe_tensor_geometry_or_throw(*tensor, source_options_[i], at.c_str()), i,

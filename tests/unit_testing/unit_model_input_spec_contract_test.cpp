@@ -638,6 +638,21 @@ void check_bundle_item_matches_items(Model& model,
   entry.refused(wrapped_atomic, error_codes::kInputShape, ", got 1");
   require_neat_error([&] { (void)g.run(wrapped_atomic); }, error_codes::kInputShape, ", got 1");
 
+  // A field or item holding two tensors is refused, not sent as its first tensor.
+  Sample pair;
+  pair.kind = SampleKind::TensorSet;
+  pair.tensors = {a.tensors.front(), make_filled_tensor(specs[0].shape, 0x33)};
+  Sample pair_items;
+  pair_items.push_back(pair);
+  pair_items.push_back(c);
+  const std::string two =
+      "input '" + names[0] + "': ingress requires one tensor per logical input, got 2 tensors";
+  for (const Sample& input : {batch_of(make_bundle_sample({pair, c})), pair_items}) {
+    entry.refused(input, error_codes::kInputShape, two);
+    require_neat_error([&] { (void)g.run(input); }, error_codes::kInputShape, two);
+    require_neat_error([&] { (void)model.build(input); }, error_codes::kInputShape, two);
+  }
+
   // A Bundle with the wrong field count is refused with its field count.
   const Sample three = batch_of(make_bundle_sample({a, c, a}));
   const Sample one = batch_of(make_bundle_sample({a}));
@@ -796,6 +811,13 @@ void check_single_input_bundle_item() {
 
   // A single-input route takes one field, not the first of two.
   entry.refused(batch_of(make_bundle_sample({field, field})), error_codes::kInputShape, ", got 2");
+
+  // A field or item holding two tensors is refused, not sent as its first tensor.
+  Sample pair = field;
+  pair.tensors.push_back(field.tensors.front());
+  for (const Sample& input : {batch_of(make_bundle_sample({pair})), batch_of(pair)})
+    entry.refused(input, error_codes::kInputShape,
+                  "input 'x': ingress requires one tensor per logical input, got 2 tensors");
 
   // The Bundle's own attributes are checked.
   Sample bad_attr = bundled;
