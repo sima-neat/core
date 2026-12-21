@@ -19,9 +19,9 @@ Use `MetadataSender` when an external viewer, recorder, or service accepts UTF-8
 - Required top-level fields: `type`, `data`
 - Maximum logical payload: 65,507 bytes
 
-If `metadata_port_base + channel` is outside 1 to 65535, creating the sender
-fails. In C++, `ok()` returns `false` and `err` gives the reason. In Python,
-`pyneat.MetadataSender(...)` raises `RuntimeError`.
+If `metadata_port_base + channel` is outside 1 to 65535, each send fails and
+nothing is sent. In C++, `send_raw_json()` and `send_metadata()` return `false`
+and `err` gives the reason. In Python, they raise `RuntimeError`.
 
 `MetadataSender` keeps each UDP payload at or below 1200 bytes. JSON payloads
 up to 1200 bytes remain one unchanged datagram. Larger payloads are split into

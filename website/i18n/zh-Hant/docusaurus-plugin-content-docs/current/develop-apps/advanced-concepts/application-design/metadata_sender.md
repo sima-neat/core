@@ -19,7 +19,7 @@ slug: /develop-apps/advanced-concepts/metadata_sender
 - 必需的最上層欄位：`type`、`data`
 - 最大邏輯負載：65,507 位元組
 
-若 `metadata_port_base + channel` 超出 1 到 65535 的範圍，建立傳送器會失敗。在 C++ 中，`ok()` 會傳回 `false`，且 `err` 會說明原因。在 Python 中，`pyneat.MetadataSender(...)` 會引發 `RuntimeError`。
+若 `metadata_port_base + channel` 超出 1 到 65535 的範圍，每次傳送都會失敗，且不會送出任何資料。在 C++ 中，`send_raw_json()` 和 `send_metadata()` 會傳回 `false`，且 `err` 會說明原因。在 Python 中，這些方法會引發 `RuntimeError`。
 
 `MetadataSender` 將每個 UDP 負載限制在 1200 位元組或更少。最多 1200 位元組的 JSON 負載將保持為一個未變更的資料包。較大的負載會分割成多個區塊，每個區塊都帶有這個 12 位元組的二進位標頭：
 

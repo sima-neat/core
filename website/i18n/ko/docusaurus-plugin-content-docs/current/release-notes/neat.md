@@ -22,7 +22,6 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - C++ 및 Python의 `queue_depth` 기본값이 `-1`로 바뀌었습니다. 프리셋을 따르려면 설정하지 마세요. 4를 명시하면 `Realtime`의 2, `Reliable`의 8, 동기 실행의 1 대신 모두 4를 사용합니다. 깊이를 설정하지 않은 경우 분기 또는 이름이 지정된 입력이나 출력이 있는 비동기 그래프는 모든 출력이 공유하는 장치 기반 샘플 한도로 `Realtime` 4개(이전 6개), `Balanced` 6개, `Reliable` 10개(이전 6개)를 사용합니다. 이름 없는 단순 선형 그래프는 세그먼트별 한도를 유지합니다.
 - 이제 PyNeat에서 `Sample.tensor` 또는 `Sample.tensors`를 읽으면 텐서 메타데이터가 복사됩니다. 메타데이터를 수정한 후 텐서 또는 목록을 샘플에 다시 할당하세요. 텐서 데이터는 계속 공유됩니다.
 - JSON을 내보낼 때 들여쓰기가 1024를 초과하면 이제 `misconfig.option_out_of_range` 오류가 발생합니다. 이전에는 JSON이 손상되거나 프로세스가 중단될 수 있었습니다. 측정한 Run을 내보내면 각 플러그인이 해당 노드 아래에 한 번만 표시되므로 이 행들의 합계가 달라질 수 있습니다.
-- 이제 `MetadataSender`는 `metadata_port_base + channel`이 1부터 65535까지의 범위를 벗어나면 생성 시 실패합니다. `ok()`는 `false`를 반환하고 `err`에 이유가 담기며, `pyneat.MetadataSender`는 `RuntimeError`를 발생시킵니다. 이전에는 0이거나 65535보다 큰 포트도 허용되어, 메타데이터가 다른 포트로 전송되거나 전송되지 않았습니다. 구성에서 포트 기준값 또는 채널을 수정하세요.
 
 ### 그래프 출력 이름 {#v070-graph-outputs}
 
@@ -41,6 +40,10 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.
 - C++과 PyNeat의 `InputOptions::memory_policy`와 `InputMemoryPolicy`는 사용이 권장되지 않으며 향후 릴리스에서 제거됩니다. 새 그래프에서는 입력 메모리 할당을 Core에 맡기세요. 기존 재정의와 저장된 그래프는 마이그레이션 기간 동안 계속 지원됩니다.
+
+### 수정 사항 {#v070-fixes}
+
+- `MetadataSender`는 `metadata_port_base + channel`이 1부터 65535까지의 범위를 벗어날 때 더 이상 메타데이터를 다른 포트로 보내지 않습니다. 이런 포트로의 각 전송은 이제 `false`를 반환하고 `err`에 이유가 담기며, PyNeat 전송 메서드는 `RuntimeError`를 발생시킵니다. 송신자 생성은 변경되지 않았습니다.
 
 ## 0.6.2 {#v062}
 

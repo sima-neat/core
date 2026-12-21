@@ -15,7 +15,7 @@ struct MetadataSenderOptions {
   std::string host = "127.0.0.1";
   /// Stream number. The destination UDP port is `metadata_port_base + channel`.
   int channel = 0;
-  /// UDP port of channel 0. `metadata_port_base + channel` must be in [1, 65535].
+  /// UDP port of channel 0. Sends fail when `metadata_port_base + channel` is outside [1, 65535].
   int metadata_port_base = 9100;
 };
 
@@ -53,8 +53,6 @@ struct MetadataSenderStats {
 
 class MetadataSender {
 public:
-  /// On failure `ok()` returns false and `err`, when given, receives the reason: a destination
-  /// port outside [1, 65535], a host that does not resolve, or a socket error.
   explicit MetadataSender(const MetadataSenderOptions& opt, std::string* err = nullptr);
   MetadataSender(const MetadataSenderOptions& opt, const MetadataSenderSendOptions& send_opt,
                  std::string* err = nullptr);
@@ -66,12 +64,14 @@ public:
 
   bool ok() const;
   const std::string& host() const;
-  /// Destination UDP port, or 0 when the port was refused at construction.
+  /// `metadata_port_base + channel`, or 0 when that sum does not fit in `int`.
   int metadata_port() const;
   bool nonblocking() const;
   /// Return a concurrent diagnostic snapshot; fields need not represent one transaction.
   MetadataSenderStats stats() const;
 
+  /// Sends return false with `err` set, sending nothing, when the destination port is outside
+  /// [1, 65535]; such refusals count in `send_failures` with `last_errno` set to `EINVAL`.
   bool send_raw_json(const std::string& payload, std::string* err = nullptr) const;
   bool send_metadata(const std::string& type, const std::string& data_json, int64_t timestamp_ms,
                      const std::string& frame_id, std::string* err = nullptr) const;

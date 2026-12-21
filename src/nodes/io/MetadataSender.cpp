@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <climits>
 #include <cstdint>
 #include <cstring>
 #include <exception>
@@ -35,8 +36,8 @@ void update_max(std::atomic<uint64_t>& maximum, uint64_t value) {
   }
 }
 
-bool resolve_udp_addr(const std::string& host, int port, sockaddr_storage& out, socklen_t& out_len,
-                      std::string& err) {
+bool resolve_udp_addr(const std::string& host, long long port, sockaddr_storage& out,
+                      socklen_t& out_len, std::string& err) {
   addrinfo hints{};
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_DGRAM;
@@ -127,6 +128,7 @@ struct MetadataSender::Impl {
   socklen_t addr_len = 0;
   std::string host;
   int metadata_port = 0;
+  std::string port_err;
   bool nonblocking = true;
   bool ok = false;
   mutable std::atomic<uint64_t> next_message_id{1};
@@ -138,6 +140,16 @@ struct MetadataSender::Impl {
   std::atomic<uint64_t> last_send_duration_ns{0};
   std::atomic<uint64_t> max_send_duration_ns{0};
   std::atomic<int> last_errno{0};
+
+  bool refuse_port(std::string* err) {
+    if (port_err.empty())
+      return false;
+    send_failures.fetch_add(1, std::memory_order_relaxed);
+    last_errno.store(EINVAL, std::memory_order_relaxed);
+    if (err)
+      *err = port_err;
+    return true;
+  }
 
   bool send_datagram(const char* payload, size_t payload_size, std::string* err) {
     send_attempts.fetch_add(1, std::memory_order_relaxed);
@@ -194,21 +206,20 @@ MetadataSender::MetadataSender(const MetadataSenderOptions& opt,
   impl_->host = opt.host.empty() ? "127.0.0.1" : opt.host;
   impl_->nonblocking = send_opt.nonblocking;
 
-  // A UDP port has 16 bits. glibc's getaddrinfo() accepts a larger numeric service and
-  // keeps only its low 16 bits, so refuse the sum here instead of sending to another port.
+  // glibc's getaddrinfo() keeps the low 16 bits of a numeric service above 65535. Resolve the
+  // sum as before so construction is unchanged, and refuse it at send time instead.
   const long long port = static_cast<long long>(opt.metadata_port_base) + opt.channel;
+  if (port >= INT_MIN && port <= INT_MAX)
+    impl_->metadata_port = static_cast<int>(port);
   if (port < 1 || port > 65535) {
-    if (err)
-      *err = "MetadataSenderOptions.metadata_port_base + channel must be in [1, 65535] (got " +
-             std::to_string(opt.metadata_port_base) + " + " + std::to_string(opt.channel) + " = " +
-             std::to_string(port) + ")";
-    return;
+    impl_->port_err =
+        "MetadataSenderOptions.metadata_port_base + channel must be in [1, 65535] (got " +
+        std::to_string(opt.metadata_port_base) + " + " + std::to_string(opt.channel) + " = " +
+        std::to_string(port) + ")";
   }
-  impl_->metadata_port = static_cast<int>(port);
 
   std::string addr_err;
-  if (!resolve_udp_addr(impl_->host, impl_->metadata_port, impl_->addr, impl_->addr_len,
-                        addr_err)) {
+  if (!resolve_udp_addr(impl_->host, port, impl_->addr, impl_->addr_len, addr_err)) {
     if (err)
       *err = addr_err;
     return;
@@ -268,6 +279,8 @@ bool MetadataSender::send_raw_json(const std::string& payload, std::string* err)
       *err = "MetadataSender not initialized";
     return false;
   }
+  if (impl_->refuse_port(err))
+    return false;
   if (payload.size() > kMaxLogicalPayload) {
     if (err)
       *err = "MetadataSender payload exceeds 65507 bytes";
@@ -302,6 +315,8 @@ bool MetadataSender::send_raw_json(const std::string& payload, std::string* err)
 bool MetadataSender::send_metadata(const std::string& type, const std::string& data_json,
                                    int64_t timestamp_ms, const std::string& frame_id,
                                    std::string* err) const {
+  if (ok() && impl_->refuse_port(err))
+    return false;
   std::string payload_json;
   if (!make_metadata_json(type, data_json, timestamp_ms, frame_id, &payload_json, err))
     return false;
