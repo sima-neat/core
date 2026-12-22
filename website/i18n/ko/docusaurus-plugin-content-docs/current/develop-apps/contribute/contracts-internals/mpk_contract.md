@@ -32,23 +32,29 @@ slug: /develop-apps/contribute/mpk_contract
 
 ## 허용되는 레이아웃
 
-추출을 위해 허용되는 파일은 일반 파일뿐입니다. 디렉터리 항목은 허용되지만 무시됩니다.
+일반 파일만 추출됩니다. 디렉터리 항목은 허용되지만 무시됩니다. 링크 항목과 기타 항목 유형은 거부됩니다(아래 참조).
 
-허용되는 추출 파일 클래스:
+추출되는 파일 클래스:
 
 - JSON 구성 파일(`*.json`) -> `etc/` 아래에 추출됨
+- YAML 파일(`*.yaml`, `*.yml`) -> `etc/` 아래에 추출됨
 - 공유 객체(`*.so`) -> `lib/` 아래에 추출됨
 - ELF 바이너리(`*.elf`) -> `share/` 아래에 추출됨
+
+각 파일은 파일 이름만으로 추출되며, 아카이브 경로의 디렉터리 부분은 버려집니다. 두 항목의 대상이 같으면 `reject_destination_collisions`가 설정되지 않은 한(기본값 `false`) 나중 항목이 경고만 남기고 앞 항목을 덮어씁니다.
+
+기타 일반 파일: `ModelArchiveLoaderOptions::reject_unsupported_file_types`(기본값 `true`)는 이 파일을 `schema_error`로 거부합니다. `Model`은 이 값을 `false`로 설정하므로 `Model`은 이 파일을 추출하지 않고 건너뜁니다.
 
 필수 패키지 콘텐츠:
 
 - MPK 추론 계약(`mpk.json` 또는 `*_mpk.json`)
-- 런타임에서 필요한 로더 측 스테이지/구성 JSON
 - 최소 하나의 모델 바이너리 아티팩트(`*.elf` 또는 `*.so`)
+
+기타 JSON(예: `pipeline_sequence.json` 또는 `metadata.json`)은 선택 사항이며 아카이브를 로드할 때 검증되지 않습니다.
 
 ## MPK 매니페스트 로드
 
-모델 로드, 준비된 런타임 빌드, PCIe 호스트는 `MpkDecoder::load`를 통해 `mpk.json`을 읽습니다. 매니페스트를 한 번 읽고, 그 바이트로 의미 기반 `MpkContract`를 만들며, 각 단계의 실행 파일을 패키지 안에서 해석합니다. MLA 실행 파일은 `share/`, `lib/`, 그다음 패키지 루트에서 찾고, A65 모듈은 `lib/`, 패키지 루트, 그다음 `share/`에서 찾습니다. 실행 허용 판정과 PCIe 호스트는 실행 파일의 ELF 및 GraphExecutor 증거로 같은 바이트를 디코딩하므로, 계획과 계약은 같은 바이트에서 만들어집니다.
+모델 로드, 준비된 런타임 빌드, PCIe 호스트는 `MpkDecoder::load`를 통해 `mpk.json`을 읽습니다. 매니페스트를 한 번 읽고, 그 바이트로 의미 기반 `MpkContract`를 만들며, 각 단계의 실행 파일을 해석합니다. 절대 경로 이름은 그대로 사용됩니다. 상대 경로 이름은 MLA 실행 파일의 경우 `share/`, `lib/`, 패키지 루트 순서로, A65 모듈의 경우 `lib/`, 패키지 루트, `share/` 순서로 시도한 다음, 작업 디렉터리 기준의 이름 그대로 시도합니다. 처음 존재하는 파일이 사용됩니다. 상대 경로 이름에 `..`가 포함될 수 있으므로 실행 파일은 패키지 안으로 제한되지 않습니다. `ModelPack`도 마찬가지로 `simaai__params.model_path` 앞에 `<package>/share/`를, `model_info.path` 앞에 `<package>/lib/`를 검사 없이 붙입니다. 실행 허용 판정과 PCIe 호스트는 실행 파일의 ELF 및 GraphExecutor 증거로 같은 바이트를 디코딩하므로, 계획과 계약은 같은 바이트에서 만들어집니다.
 
 ## 추출 안전 규칙
 
@@ -57,12 +63,11 @@ slug: /develop-apps/contribute/mpk_contract
 거부되는 경로 형식:
 
 - 절대 경로(예: `/etc/passwd`)
-- 트래버스 세그먼트(`..`)
+- `..`와 같은 경로 구성 요소(`v1..2.json` 같은 이름은 허용됨)
 - Windows 드라이브 접두사(`C:`)
 - 혼합된 구분 기호 트래버스 형식(`..\\`, `..//`)
 - 유효하지 않은 UTF-8 경로 바이트
-- 유니코드 슬래시/백슬래시 혼동 가능 문자(예: `U+FF0F`, `U+2215`, `U+FF3C`)
-- 트래버스 유사 경로에서 사용되는 유니코드 점 혼동 가능 문자(예: `U+FF0E`, `U+2024`, `U+FE52`)
+- 경로의 어느 위치에 있든 다음 6개의 유니코드 문자: `U+FF0F`, `U+2215`, `U+FF3C`, `U+FF0E`, `U+2024`, `U+FE52`. 다른 혼동 가능 문자(예: `U+2044`)는 거부되지 않습니다.
 
 거부되는 항목 유형:
 
@@ -80,38 +85,31 @@ slug: /develop-apps/contribute/mpk_contract
 - 정규화된 tar 경로가 중복되면 `invalid_archive`로 거부
 - tar 헤더/체크섬 손상은 `invalid_archive`로 거부
 
-## JSON 및 시퀀스 검증
+## JSON 검증
 
-`pipeline_sequence.json`은 다음을 만족해야 합니다.
+아카이브를 검증할 때 구문 분석되는 것은 MPK 매니페스트(`mpk.json` 및 `*_mpk.json`)뿐입니다.
 
-- 비어 있지 않은 `pipelines` 배열이 있는 JSON 객체
-- 첫 번째 파이프라인 객체에는 비어 있지 않은 `sequence` 배열이 포함되어야 합니다.
-- 각 스테이지 항목에는 다음이 포함되어야 합니다.
-  - `sequence_id` (정수)
-  - `name` (비어 있지 않은 문자열)
-  - `pluginId` (비어 있지 않은 문자열)
-  - `configPath` (비어 있지 않은 문자열)
-  - `processor` (비어 있지 않은 문자열)
-  - `kernel` (비어 있지 않은 문자열)
-- 중복된 스테이지 이름은 거부됩니다.
-- 중복된 JSON 키는 거부됩니다.
+- 유효하지 않은 JSON은 거부됩니다.
+- 모든 깊이에서 중복된 JSON 키는 거부됩니다.
 - 로더 `max_json_depth`보다 깊은 JSON 중첩은 거부됩니다.
-- 지원되지 않는 `kernel` 값은 거부됩니다.
-- `input`의 스테이지 종속성은 다음만 참조해야 합니다.
-  - `decoder` 또는
-  - 안정적인 순서로 정렬된 이전 스테이지 이름
+
+이러한 실패는 `schema_error`입니다. 기타 JSON 항목은 `max_total_json_bytes`에만 합산됩니다.
 
 ## 오류 분류
 
-모든 모델 아카이브 또는 MPK 계약 데이터 수집 실패는 다음 클래스 중 하나에 매핑되어야 합니다.
+모든 `ModelArchiveLoader` 실패(`ModelArchiveError`)는 다음 클래스 중 하나에 매핑됩니다.
 
 - `invalid_archive`
 - `path_traversal`
 - `schema_error`
 - `unsupported_version`
 - `size_limit_exceeded`
+- `unsupported_extension`
+- `output_storage_unavailable`
+- `not_found`
 
 공개 오류 메시지에는 분류의 결정성을 확인할 수 있도록 분류 체계 키가 포함되어야 합니다.
+`Model`은 이러한 로더 오류를 다음과 같이 보고합니다. `not_found`는 `io.model_not_found`로, `size_limit_exceeded`와 `output_storage_unavailable`은 `io.open`으로, 그 밖의 모든 클래스는 `io.parse`로 보고합니다. 로더 밖의 실패(예: `ModelPack`이 추출 루트를 만들 수 없는 경우)는 매핑되지 않으며 코드 없이 호출자에게 전달될 수 있습니다. 고객용 요약은 [Neat이 모델 아카이브에서 확인하는 항목](/develop-apps/advanced-concepts/mpk_contract#archive-trust)입니다.
 
 ## 결정성 요구 사항
 

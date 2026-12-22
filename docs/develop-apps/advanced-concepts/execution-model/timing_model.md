@@ -50,6 +50,8 @@ Use one-shot mode for:
 
 Use `Graph.build(...)` when your application owns the loop.
 
+This finite, application-fed example has one output. After closing input, `-1` waits without a timeout until the next sample or until the output closes. Errors propagate.
+
 ```cpp
 auto run = graph.build();
 
@@ -62,7 +64,7 @@ while (have_more_inputs()) {
 }
 
 run.close_input();
-while (auto out = run.pull("classes", /*timeout_ms=*/1000)) {
+while (auto out = run.pull("classes", /*timeout_ms=*/-1)) {
   consume(*out);
 }
 run.close();

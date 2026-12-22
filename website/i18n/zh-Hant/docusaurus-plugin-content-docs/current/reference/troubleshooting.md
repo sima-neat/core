@@ -358,11 +358,11 @@ case simaai::neat::PullStatus::Error:
 ### 23. 量化 INT8 模型上的影像輸入 Model 回傳很少、沒有或品質不佳的偵測結果
 
 :::info 原因
-正規化為 Off。可能是明確設為 `Off`（不會有警告），或保留 `Auto` 但沒有預設也沒有明確統計值，此時規劃器會警告 `preprocess.normalize=Auto resolved Off`。正規化為 Off 時，該階段會量化原始 0–255 像素值。
+正規化與模型訓練時的預處理不一致。`preprocess.normalize.enable` 為 `Auto` 時，影像輸入會先除以 255，再使用 `normalize.mean` 與 `normalize.stddev`（除非您或預設設定，否則為 0 與 1）。設為 `Off` 時，該階段會量化原始 0–255 像素值。使用固定來源運算時，兩種情況下都由 `preprocess.rescale_factor` 決定像素尺度。
 :::
 
 :::tip 修正
-對於以 `[0,1]` 輸入訓練的偵測器，請啟用正規化。對於以原始 `0–255` 像素訓練的模型，請保持正規化關閉。
+請讀取 `resolved_preprocess_plan().effective.normalize`，並與模型訓練時的預處理比較。若模型以原始 `0–255` 像素訓練，請將 `preprocess.normalize.enable` 設為 `Off`；若使用 `preprocess.transforms`，請將 `Normalize` 轉換的 `enable` 設為 `Off`；使用固定來源運算時，請將 `preprocess.rescale_factor` 設為 `1`。若需要其他統計值，請設定 `normalize.mean` 與 `normalize.stddev`，或選用預設。
 :::
 
 ## 來自另一個堆疊。

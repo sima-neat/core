@@ -15,7 +15,7 @@ Build the smallest useful public Neat `Graph` — one *named* `Input` wired to a
 
 ## Walkthrough
 
-Chapter 003 built an anonymous Input → Output graph and drove it with positional `run()` calls. Real orchestration — fan-out, fan-in, per-stream routing — needs to address endpoints *by name*, not by position. This chapter introduces that named-endpoint surface on the smallest possible graph, so you can see the naming and wiring mechanics in isolation before the multistream and embedded-model chapters build on them.
+Chapter 004 built an anonymous Input → Output graph and drove it with positional `run()` calls. Real orchestration — fan-out, fan-in, per-stream routing — needs to address endpoints *by name*, not by position. This chapter introduces that named-endpoint surface on the smallest possible graph, so you can see the naming and wiring mechanics in isolation before the multistream and embedded-model chapters build on them.
 
 The public `Graph` is the application composition surface: you `add(...)` nodes, `connect(...)` named endpoints, `build()` once into a reusable `Run`, then `push("image", ...)` and `pull("out", ...)` by name. By the end you will have pushed one tensor `Sample` through a named graph and confirmed its `stream_id`, `frame_id`, and `pts_ns` came out unchanged — proof the runtime preserves metadata end to end.
 
