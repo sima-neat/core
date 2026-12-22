@@ -2733,12 +2733,12 @@ NB_MODULE(_pyneat_core, m) {
   m.def("make_tensor_sample", &simaai::neat::make_tensor_sample, "port_name"_a, "tensor"_a);
   m.def(
       "to_tensor", [](const Sample& sample) { return simaai::neat::to_tensor(sample); }, "sample"_a,
-      "The Tensor view of a Sample (H0 projection): a leaf, or a positional record of a "
+      "The Sample as a Tensor: a leaf, or a positional record of a "
       "TensorSet's tensors; frame_id, stream_id and pts_ns become the stamp's frame_id, "
       "stream_name and source_time.");
   m.def(
       "to_sample", [](const Tensor& tensor) { return simaai::neat::to_sample(tensor); }, "tensor"_a,
-      "The Sample view of a Tensor (H0 projection): a leaf or a positional record becomes a "
+      "The Tensor as a Sample: a leaf or a positional record becomes a "
       "TensorSet; the stamp gives frame_id, stream_id, pts_ns, input_seq = seq - 1 and "
       "orig_input_seq = input_seq.");
   m.def("make_text_sample", &make_text_sample_for_python, "port_name"_a, "text"_a);
