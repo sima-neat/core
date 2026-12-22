@@ -1298,6 +1298,45 @@ std::string seed_capacity_declared(sima_test::Reference& ref) {
   return failure;
 }
 
+// #1782: two unnamed Outputs of one Input are named "output" and "output_2" by Graph::outputs(), by
+// the Run and by the pull that names one, each giving every item. Both backends. Returns "" or the
+// first failure.
+std::string unnamed_outputs(sima_test::Reference& ref) {
+  const std::vector<std::string> names{"output", "output_2"};
+  Graph graph;
+  const auto input = nodes::Input("in");
+  graph.connect(input, nodes::Output());
+  graph.connect(input, nodes::Output());
+  if (graph.outputs() != names) {
+    return "unnamed-outputs: Graph::outputs() lists other names than output, output_2";
+  }
+  Run run = graph.build();
+  if (run.output_names() != names) {
+    return "unnamed-outputs: Run::output_names() has other names than Graph::outputs()";
+  }
+  for (int i = 0; i < 3; ++i) {
+    const Tensor frame =
+        make_color_tensor(64, 48, ImageSpec::PixelFormat::RGB, static_cast<std::uint8_t>(0x10 + i));
+    if (!run.push("in", TensorList{frame})) {
+      return "unnamed-outputs: push " + std::to_string(i) + " was refused";
+    }
+    for (const std::string& name : names) {
+      const std::string key = "unnamed-outputs/" + name + "/" + std::to_string(i);
+      const Result<TensorList> pulled = run.pull(name, std::chrono::milliseconds(5000));
+      if (!pulled.ok() || pulled.value().size() != 1U) {
+        return key + ": no tensor: " + pulled.error().message;
+      }
+      const std::vector<std::uint8_t> bytes = pulled.value().front().copy_dense_bytes_tight();
+      ref.equal(key + "/bytes", sima_test::bytes_digest(bytes));
+      if (bytes != frame.copy_dense_bytes_tight()) {
+        return key + ": other bytes than the pushed frame's";
+      }
+    }
+  }
+  run.close();
+  return {};
+}
+
 int main(int argc, char** argv) {
   try {
     sima_test::select_backend(argc, argv);
@@ -1407,6 +1446,10 @@ int main(int argc, char** argv) {
       failures.push_back(why);
     }
     if (const std::string why = seed_capacity_declared(ref); !why.empty()) {
+      failures.push_back(why);
+    }
+    std::cout << "== unnamed outputs (#1782)\n";
+    if (const std::string why = unnamed_outputs(ref); !why.empty()) {
       failures.push_back(why);
     }
     for (const std::string& f : failures) {

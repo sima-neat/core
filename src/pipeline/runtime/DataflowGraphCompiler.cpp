@@ -91,6 +91,8 @@ struct __attribute__((visibility("hidden"))) DataflowGraphView {
     bool user_named = false;
   };
   std::vector<Named> named_fragments; // named Graph fragments, [start, end) vertex ranges
+  // Graph::outputs() with the vertex each name belongs to (Graph::output_names_).
+  std::vector<std::pair<std::string, std::size_t>> output_names;
   // The names GStreamer's build gives the Graph's elements: the prefix and suffix it renders them
   // with (the constructor's numbered suffix when the creator set none). What a camera's frames
   // carry as their stream (DataflowMediaSource.h).
@@ -110,6 +112,7 @@ DataflowGraphView DataflowGraphAccess::view(const Graph& graph) {
   out.element_prefix = graph.opt_.element_name_prefix;
   out.element_suffix = graph.opt_.element_name_suffix;
   out.name = composition.graph_name;
+  out.output_names = graph.output_names_();
   out.vertices = composition.vertices;
   for (const auto& stage : composition.runtime_vertices) {
     if (stage) {
@@ -1020,26 +1023,18 @@ Qualification qualify(const DataflowGraphView& view) {
   return q;
 }
 
-// The public names of one endpoint vertex, as compile_public_graph names it: its explicit name;
+// The public names of a public Input's vertex, as compile_public_graph names it: its explicit name;
 // else, for each named fragment holding it, the fragment's name when it is the fragment's only
-// public endpoint of its kind, or that name and its index among them ("classes_1",
-// add_fragment_named_candidates); kept only when the Graph
-// lists it (its prune to Graph::inputs()/outputs()). Sorted. `endpoints` are the public
-// endpoints of the vertex's kind.
-std::vector<std::string> endpoint_names(const DataflowGraphView& view,
-                                        const std::vector<std::size_t>& endpoints,
-                                        std::size_t vertex,
-                                        const std::vector<std::string>& listed) {
+// public Input, or that name and its index among them ("frames_1", add_fragment_named_candidates);
+// kept only when the Graph lists it (its prune to Graph::inputs()). Sorted. `inputs` are the public
+// Inputs' vertices.
+std::vector<std::string> input_names(const DataflowGraphView& view,
+                                     const std::vector<std::size_t>& inputs, std::size_t vertex,
+                                     const std::vector<std::string>& listed) {
   std::vector<std::string> names;
-  const auto& node = view.vertices[vertex];
-  std::string explicit_name;
-  if (const auto* input = dynamic_cast<const Input*>(node.get())) {
-    explicit_name = input->endpoint_name();
-  } else if (const auto* output = dynamic_cast<const Output*>(node.get())) {
-    explicit_name = output->endpoint_name();
-  }
-  if (!explicit_name.empty()) {
-    names.push_back(explicit_name);
+  const auto* input = dynamic_cast<const Input*>(view.vertices[vertex].get());
+  if (input && !input->endpoint_name().empty()) {
+    names.push_back(input->endpoint_name());
   } else {
     for (const bool user_named : {true, false}) {
       for (const auto& named : view.named_fragments) {
@@ -1049,7 +1044,7 @@ std::vector<std::string> endpoint_names(const DataflowGraphView& view,
         }
         std::size_t index = 0;
         std::size_t count = 0;
-        for (const std::size_t endpoint : endpoints) {
+        for (const std::size_t endpoint : inputs) {
           if (endpoint >= named.start && endpoint < named.end) {
             if (endpoint == vertex) {
               index = count;
@@ -1064,6 +1059,42 @@ std::vector<std::string> endpoint_names(const DataflowGraphView& view,
   std::erase_if(names, [&](const std::string& name) {
     return std::find(listed.begin(), listed.end(), name) == listed.end();
   });
+  std::sort(names.begin(), names.end());
+  names.erase(std::unique(names.begin(), names.end()), names.end());
+  return names;
+}
+
+// Whether a public Output carries a name of its own or of a named fragment of Outputs alone.
+bool output_is_named(const DataflowGraphView& view, std::size_t vertex) {
+  const auto* output = dynamic_cast<const Output*>(view.vertices[vertex].get());
+  if (output && !output->endpoint_name().empty()) {
+    return true;
+  }
+  return std::any_of(
+      view.named_fragments.begin(), view.named_fragments.end(), [&](const auto& named) {
+        return !named.name.empty() && vertex >= named.start && vertex < named.end &&
+               std::all_of(view.vertices.begin() + static_cast<std::ptrdiff_t>(named.start),
+                           view.vertices.begin() + static_cast<std::ptrdiff_t>(named.end),
+                           [](const auto& node) {
+                             return dynamic_cast<const Output*>(node.get()) != nullptr;
+                           });
+      });
+}
+
+// The public names of a public Output's vertex: the ones Graph::outputs() lists for it, as
+// compile_public_graph binds them, sorted. A linear Graph's Output has none when its name comes
+// from a fragment around it that holds other nodes as well (a named camera graph): GStreamer binds
+// none there, and the Run stays a plain linear one.
+std::vector<std::string> output_names(const DataflowGraphView& view, std::size_t vertex) {
+  std::vector<std::string> names;
+  if (view.linear && !output_is_named(view, vertex)) {
+    return names;
+  }
+  for (const auto& [name, named_vertex] : view.output_names) {
+    if (named_vertex == vertex) {
+      names.push_back(name);
+    }
+  }
   std::sort(names.begin(), names.end());
   names.erase(std::unique(names.begin(), names.end()), names.end());
   return names;
@@ -1405,14 +1436,13 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
                                 std::span<const Tensor> seed, DataflowNotCarried* why) {
   DataflowRunConfig config;
   const std::vector<std::string> listed_inputs = graph.inputs();
-  const std::vector<std::string> listed_outputs = graph.outputs();
   config.inputs.resize(q.inputs.size());
   config.outputs.resize(q.outputs.size());
   for (std::size_t i = 0; i < q.inputs.size(); ++i) {
-    config.inputs[i].names = endpoint_names(view, q.inputs, q.inputs[i], listed_inputs);
+    config.inputs[i].names = input_names(view, q.inputs, q.inputs[i], listed_inputs);
   }
   for (std::size_t o = 0; o < q.outputs.size(); ++o) {
-    config.outputs[o].names = endpoint_names(view, q.outputs, q.outputs[o], listed_outputs);
+    config.outputs[o].names = output_names(view, q.outputs[o]);
   }
   std::string shared = shared_name(config.inputs, "input");
   if (shared.empty()) {
