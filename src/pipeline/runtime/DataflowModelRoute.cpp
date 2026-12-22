@@ -221,9 +221,10 @@ bool dataflow_has_model_route() noexcept {
 // original image size in "image_size", or, for oriented boxes, the size and the frame's
 // model-to-original transform in "image_geometry". A variant keeps the kernel's tensors: the
 // operator prepares it from one it keeps and runs it on the buffers it has admitted. A frame
-// size whose letterbox has two different scales is one an oriented-box decode does not take: it
-// is refused at its push (FrameNotCarried) and the Run goes on. The table starts with the bound's
-// geometry, whose kernels the Run loaded (seed_dataflow_frames).
+// size resized with two scales that differ by more than the rounding to whole pixels (a stretch) is
+// one an oriented-box decode does not take: it is refused at its push (FrameNotCarried) and the Run
+// goes on. The table starts with the bound's geometry, whose kernels the Run loaded
+// (seed_dataflow_frames).
 struct DataflowFrames {
   using Adapter = si::kernel_lowering::PreprocFrameAdapter;
   // What the plan fixed.
@@ -3390,20 +3391,6 @@ FrameGeometryOrWhy make_frame_geometry(const DataflowFrames& frames, std::uint64
   geometry->word = word;
   try {
     geometry->preprocess = preprocess_from_compact_facts(*facts);
-    // An oriented-box decode maps a box back with one scale for both axes (the Kernels package's
-    // rule and the resolver's). The letterbox has two wherever the image's shorter side does
-    // not land on a whole number of canvas pixels.
-    if (const PreprocessRuntimeMeta& own = geometry->preprocess;
-        frames.decode && frames.decode->boxdecode_program->geometry.uniform_transform_required &&
-        own.affine_m00 != own.affine_m11) {
-      char scales[96];
-      std::snprintf(scales, sizeof scales, "%.9g across, %.9g down", own.affine_m00,
-                    own.affine_m11);
-      return FrameNotCarried{"it is resized onto the model's " + std::to_string(own.resized_width) +
-                             "x" + std::to_string(own.resized_height) +
-                             " canvas with two different scales (" + scales +
-                             "), and the oriented-box decode maps boxes back with one scale"};
-    }
     DataflowModelStage stage = frames.preproc_stage;
     DataflowModelStage::Kernel& kernel = std::get<DataflowModelStage::Kernel>(stage.kind);
     kernel.parameters = std::move(request.parameters);
@@ -3425,6 +3412,22 @@ FrameGeometryOrWhy make_frame_geometry(const DataflowFrames& frames, std::uint64
       // values: "image_size", or "image_geometry" with the model-to-original transform as well.
       auto decode = si::boxdecode_geometry_for_frames(*frames.decode, facts);
       if (const auto* error = std::get_if<client::Error>(&decode)) {
+        // An oriented-box decode maps a box back with one scale for both axes. The resolver takes
+        // two scales that differ by the letterbox's rounding to whole pixels, and refuses others
+        // (a stretch).
+        if (frames.decode->boxdecode_program->geometry.uniform_transform_required &&
+            !si::boxdecode_uniform_affine(facts->affine, static_cast<int>(facts->original_width),
+                                          static_cast<int>(facts->original_height),
+                                          facts->placed)) {
+          const PreprocessRuntimeMeta& own = geometry->preprocess;
+          char scales[96];
+          std::snprintf(scales, sizeof scales, "%.9g across, %.9g down", own.affine_m00,
+                        own.affine_m11);
+          return FrameNotCarried{
+              "it is resized onto the model's " + std::to_string(own.resized_width) + "x" +
+              std::to_string(own.resized_height) + " canvas with two different scales (" + scales +
+              "), and the oriented-box decode maps boxes back with one scale"};
+        }
         return "the decode does not take such frames: " + error->message;
       }
       const si::BoxDecodeFrameGeometry& selected = std::get<si::BoxDecodeFrameGeometry>(decode);

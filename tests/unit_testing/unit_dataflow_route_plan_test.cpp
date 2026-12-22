@@ -259,6 +259,7 @@ si::SimaPluginStaticManifest manifest_of(const Model& model, const InputOptions&
 
 struct Yolo {
   Ask full, pre, inf, nv12_pre, nv12_full;
+  Ask stretched; ///< `full` with the image stretched onto the canvas (ResizeMode::Stretch)
 };
 
 // ---- rows ----------------------------------------------------------------------------------
@@ -734,24 +735,27 @@ void boxdecode(const Yolo& y) {
   }
   // A decode that takes each frame's affine: a detection profile behind a frame-geometry source
   // (develop #1509), and the oriented-box families on frames whose letterbox has one scale for
-  // both axes.
+  // both axes, or two that differ by its rounding to whole pixels.
   accepts(decode([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
             r.boxdecode_program->geometry.complete_geometry = true;
           }),
           "a detection decode that takes each frame's affine");
-  const auto oriented = [&decode](int width, int height) {
-    Ask a = decode([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
-      r.boxdecode_program->profile = "yolo_dfl_obb_v1";
-      r.boxdecode_program->geometry.complete_geometry = true;
-      r.boxdecode_program->geometry.uniform_transform_required = true;
-    });
+  const auto oriented = [](const Ask& route, int width, int height) {
+    Ask a = route;
+    auto& program = *recipe_of(a.manifest, 2).boxdecode_program;
+    program.profile = "yolo_dfl_obb_v1";
+    program.geometry.complete_geometry = true;
+    program.geometry.uniform_transform_required = true;
     a.declared.width = width;
     a.declared.height = height;
     return a;
   };
-  accepts(oriented(1280, 720), "oriented boxes on 1280x720 frames (one scale)");
-  declines(oriented(642, 362), "oriented boxes require equal authoritative affine scales",
-           "oriented boxes on 642x362 frames (two scales)");
+  accepts(oriented(y.full, 1280, 720), "oriented boxes on 1280x720 frames (one scale)");
+  accepts(oriented(y.full, 642, 362),
+          "oriented boxes on 642x362 frames (the letterbox rounded to whole pixels)");
+  declines(oriented(y.stretched, 1280, 720),
+           "oriented boxes require equal authoritative affine scales",
+           "oriented boxes on 1280x720 frames stretched onto the canvas (two scales)");
   for (const char* task : {"pose", "segmentation", "segmentation_pose"}) {
     declines(decode([task](si::StageStaticSpec&, si::KernelStageRecipe& r) {
                r.boxdecode_program->task = task;
@@ -1466,6 +1470,9 @@ int main(int argc, char** argv) {
     };
     const Model bgr_model(yolo, image_options(PreprocessColorFormat::BGR));
     const Model nv12_model(yolo, image_options(PreprocessColorFormat::NV12));
+    Model::Options stretch = image_options(PreprocessColorFormat::BGR);
+    stretch.preprocess.resize.mode = ResizeMode::Stretch;
+    const Model stretched_model(yolo, stretch);
     const InputOptions frame_input{};
     const GraphOptions defaults{};
     Yolo y;
@@ -1474,6 +1481,7 @@ int main(int argc, char** argv) {
     y.inf.manifest = manifest_of(bgr_model, frame_input, false, true, false, defaults);
     y.nv12_pre.manifest = manifest_of(nv12_model, frame_input, true, false, false, defaults);
     y.nv12_full.manifest = manifest_of(nv12_model, frame_input, true, true, true, defaults);
+    y.stretched.manifest = manifest_of(stretched_model, frame_input, true, true, true, defaults);
     require(y.full.manifest.stages.size() == 3U && y.pre.manifest.stages.size() == 1U &&
                 y.inf.manifest.stages.size() == 1U && y.nv12_pre.manifest.stages.size() == 1U,
             "the YOLOv8 manifests have the stages the rows change");

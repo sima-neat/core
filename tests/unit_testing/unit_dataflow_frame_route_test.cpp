@@ -52,11 +52,12 @@
 //                    (642x482): on Dataflow either the frames equal GStreamer's or the build fails
 //                    naming the GStreamer backend as the remedy; the row prints which (board only:
 //                    the plane alignment is checked when the Run is built, by soc::KernelOp).
-//   scales           Dataflow, an oriented-box package (--opts): a frame size whose letterbox has
-//                    two different scales is refused at its push in the not-carried form and the
-//                    Run goes on; declared as the Input's frame size it is refused at the build.
-// An oriented-box decode takes frames whose letterbox has one scale for both axes: with such a
-// package the rows above push 16:9 and 4:3 sizes only.
+//   scales           an oriented-box package (--opts): a frame size whose letterbox has two scales
+//                    that differ by its rounding to whole pixels, pushed into a Run of larger
+//                    frames and declared as the Input's frame size: GStreamer's wire.
+//   stretch          Dataflow, an oriented-box package: with the image stretched onto the canvas, a
+//                    frame of another aspect than the canvas is refused at its push in the
+//                    not-carried form and the Run goes on.
 // On a board whose EV74 runs the stock firmware the test is one check: the build is refused,
 // naming the firmware.
 
@@ -936,52 +937,62 @@ void nv12_unaligned(sima_test::Reference& ref, const std::string& archive,
   std::cout << "[nv12_642x482] branch: carried, every frame equal to GStreamer's\n";
 }
 
-// An oriented-box decode maps boxes back with one scale for both axes. A 642x362 frame's
-// letterbox has two on every canvas of the catalogue (its 362 rows land on 360.87 or 577.4).
-void scales(const Model& model, const std::vector<cv::Mat>& images,
-            const std::vector<Frame>& expected) {
-  const TensorList whole{bgr(images[0])};
-  const TensorList uneven{bgr(cropped(images[0], 642, 362))};
-  Graph g = route_graph(model);
-  Run run = g.build(whole, on());
-  bool refused = false;
-  try {
-    (void)run.push(uneven);
-  } catch (const NeatError& error) {
-    refused = true;
-    require(error.report().error_code == error_codes::kInputShape,
-            std::string("scales: an input-shape error: ") + error.what());
-    require_contains(error.what(), "this frame is not carried by the Dataflow backend",
-                     std::string("scales: ") + error.what());
-    require_contains(error.what(), "two different scales", std::string("scales: ") + error.what());
-    std::cout << "[scales] a 642x362 frame: " << error.what() << "\n";
-  }
-  require(refused, "scales: a frame whose letterbox has two scales is refused at its push");
-  for (int i = 0; i < 3; ++i) {
-    require(run.push(whole), "scales: the Run goes on");
-    require(pull_frame(run, false, "scales").bytes[0] == expected[0].bytes[0],
-            "scales: the next frame gives its wire");
-  }
-  require(run.last_error().empty(), "scales: no error on the Run: " + run.last_error());
-  run.close();
-  // Declared as the Input's frame size, such a size is refused when the Run is built.
+// An Input that declares the size of the Model's packed frames.
+InputOptions declared_size(int width, int height) {
   InputOptions in;
   in.payload_type = PayloadType::Image;
   in.format = g_decode.input_format;
-  in.width = 642;
-  in.height = 362;
+  in.width = width;
+  in.height = height;
+  return in;
+}
+
+// An oriented-box decode maps boxes back with one scale for both axes. A 642x362 frame's letterbox
+// has two on every canvas of the catalogue (its 362 rows land on 360.87 or 577.4): its rounding to
+// whole pixels, which Core evens out for both backends.
+void scales(sima_test::Reference& ref, const Model& model, const std::vector<cv::Mat>& images) {
+  const TensorList whole{bgr(images[0])};
+  const TensorList uneven{bgr(cropped(images[0], 642, 362))};
+  const std::vector<TensorList> mixed{whole, uneven, whole, uneven};
+  compare(ref, run_frames(route_graph(model), mixed, on(), "scales"), mixed, true, "scales");
+  const InputOptions in = declared_size(642, 362);
+  const std::vector<TensorList> same{uneven, uneven};
+  compare(ref, run_frames(route_graph(model, 3, &in), same, on(), "scales declared"), same, true,
+          "scales declared");
+}
+
+// The image stretched onto the model's square canvas: a square frame has one scale; a frame of
+// another aspect has two that no rounding explains.
+void stretch(const std::string& archive, const std::vector<cv::Mat>& images) {
+  Model::Options options = image_options();
+  options.preprocess.resize.mode = ResizeMode::Stretch;
+  const Model model(archive, options);
+  const TensorList square{bgr(cropped(images[0], 720, 720))};
+  const TensorList wide{bgr(cropped(images[0], 720, 360))};
+  Graph g = route_graph(model);
+  Run run = g.build(square, on());
+  bool refused = false;
   try {
-    Graph declared = route_graph(model, 3, &in);
-    (void)declared.build(uneven, on());
+    (void)run.push(wide);
   } catch (const NeatError& error) {
-    require_contains(error.what(), "is not carried by the Dataflow backend",
-                     std::string("scales: ") + error.what());
-    require_contains(error.what(), "oriented boxes require equal authoritative affine scales",
-                     std::string("scales: ") + error.what());
-    std::cout << "[scales] a declared 642x362 frame size: " << error.what() << "\n";
-    return;
+    refused = true;
+    require(error.report().error_code == error_codes::kInputShape,
+            std::string("stretch: an input-shape error: ") + error.what());
+    require_contains(error.what(), "this frame is not carried by the Dataflow backend",
+                     std::string("stretch: ") + error.what());
+    require_contains(error.what(), "two different scales", std::string("stretch: ") + error.what());
+    std::cout << "[stretch] a 720x360 frame: " << error.what() << "\n";
   }
-  throw std::runtime_error("scales: a Run for 642x362 frames of an oriented-box model was built");
+  require(refused, "stretch: a frame resized with two different scales is refused at its push");
+  std::vector<std::uint8_t> first;
+  for (int i = 0; i < 3; ++i) {
+    require(run.push(square), "stretch: the Run goes on");
+    const Frame frame = pull_frame(run, false, "stretch");
+    require(i == 0 || frame.bytes[0] == first, "stretch: the same frame gives the same wire");
+    first = frame.bytes[0];
+  }
+  require(run.last_error().empty(), "stretch: no error on the Run: " + run.last_error());
+  run.close();
 }
 
 } // namespace
@@ -1063,8 +1074,11 @@ int main(int argc, char** argv) {
     }
     row("nv12", [&] { nv12_frames(ref, archive, images); });
     row("nv12_642x482", [&] { nv12_unaligned(ref, archive, images); });
-    if (dataflow && g_decode.task == sima_test::DecodeTask::Oriented) {
-      row("scales", [&] { scales(model, images, expected); });
+    if (g_decode.task == sima_test::DecodeTask::Oriented) {
+      row("scales", [&] { scales(ref, model, images); });
+      if (dataflow) {
+        row("stretch", [&] { stretch(archive, images); });
+      }
     }
     if (only.empty() || !dataflow) {
       ref.finish();

@@ -147,8 +147,9 @@
 //     whose kernel reads either the tensor's own extent or, of a strided head, its rows whole to
 //     the end of their pitch (pixels pitched for more channels than the head has); another count is
 //     not carried. An oriented-box decode maps boxes back with one scale for both axes: a frame
-//     size whose letterbox has two is refused, at the build when it is the declared size or the
-//     port's bound, at its push otherwise (the Run goes on). The other decode families, a
+//     size resized with two (a stretch; not the rounding of a letterbox to whole pixels, which the
+//     resolver evens out) is refused, at the build when it is the declared size or the port's
+//     bound, at its push otherwise (the Run goes on). The other decode families, a
 //     non-oriented decode that takes each frame's affine (a crop, an off-centre
 //     letterbox, an explicit transform), tiled heads (detess members), and a decode that takes
 //     each frame's size without the image preproc in front are not carried (the plan says so).
