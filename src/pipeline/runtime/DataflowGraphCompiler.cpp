@@ -1499,6 +1499,14 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
       unbounded("OutputOptions::max_buffers", output.output.max_buffers);
       return config;
     }
+    if (output.output.placement != OutputPlacement::Auto) {
+      why->subject =
+          "option OutputOptions::placement = DSP of Output " + dataflow_names_text(output.names);
+      why->fact = "it asks for the output in memory the DSP reaches, and this backend's Outputs "
+                  "hand over the memory their route writes";
+      why->code = error_codes::kOptionOutOfRange;
+      return config;
+    }
     if (output.output.sync) {
       why->subject = "option OutputOptions::sync";
       why->fact = "it paces the Output by GStreamer's pipeline clock, and this backend's Outputs "

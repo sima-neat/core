@@ -21,20 +21,19 @@
 // refused by a full link reading none of its tensor's bytes (C7c; with copy_input, so that the
 // accepted ones copy: W2 wraps them otherwise, unit_run_push_wrap_test); the deprecated Run forms'
 // one-time warnings; the options without a counterpart here (an appsrc's own: accepted, silently;
-// caps_override, OutputOptions::sync, an unbounded queue: refused at the build in the one form);
-// RunPreset::Realtime with an explicit
-// Block on a connected graph (kept as given) and on a linear Run (kept too: only
-// OverflowPolicy::Auto takes the preset's KeepLatest, on both backends); concurrent stops;
-// state and measurement reads racing a stop; device inputs (H0b: InputOptions::memory_policy Ev74
-// and Dms0): a CPU tensor copied into the input's DMA-BUF pool (with the compatibility copy
-// allowed: without it the push throws, unit_run_backend_differential_test), Run::alloc on the
-// pool, a pulled device tensor pushed
-// back (copied, and copied again once its geometry is one the input has validated), an Owned pull,
-// also of an EV74 tensor that was wrapped; a cv::Mat region of a larger Mat (strided rows) arriving
-// with exactly the region's bytes: its copy pushed, Run::run of it, an EV74 Input's graph Run and a
-// Run seeded with it (both backends), and where GStreamer refuses it (Dataflow only); a CV_32F
-// cv::Mat into an EV74 tensor Input, its bytes exact, and the device-visible guard's refusal of a
-// CPU Tensor there (both backends).
+// caps_override, OutputOptions::sync and placement = DSP, an unbounded queue: refused at the build
+// in the one form); RunPreset::Realtime with an explicit Block on a connected graph (kept as given)
+// and on a linear Run (kept too: only OverflowPolicy::Auto takes the preset's KeepLatest, on both
+// backends); concurrent stops; state and measurement reads racing a stop; device inputs (H0b:
+// InputOptions::memory_policy Ev74 and Dms0): a CPU tensor copied into the input's DMA-BUF pool
+// (with the compatibility copy allowed: without it the push throws,
+// unit_run_backend_differential_test), Run::alloc on the pool, a pulled device tensor pushed back
+// (copied, and copied again once its geometry is one the input has validated), an Owned pull, also
+// of an EV74 tensor that was wrapped; a cv::Mat region of a larger Mat (strided rows) arriving with
+// exactly the region's bytes: its copy pushed, Run::run of it, an EV74 Input's graph Run and a Run
+// seeded with it (both backends), and where GStreamer refuses it (Dataflow only); a CV_32F cv::Mat
+// into an EV74 tensor Input, its bytes exact, and the device-visible guard's refusal of a CPU
+// Tensor there (both backends).
 
 // This file calls the deprecated forms on purpose.
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
@@ -315,8 +314,8 @@ void deprecated_forms() {
 // the Run builds and round trips, and nothing is printed but the build's progress lines (which
 // GStreamer's build prints too). The ones that change what the application observes are refused at
 // the build in the one form: caps_override (the caps a GStreamer pipeline negotiates),
-// OutputOptions::sync (pacing by GStreamer's clock), and a queue GStreamer leaves unbounded
-// (queue_depth or max_buffers <= 0).
+// OutputOptions::sync (pacing by GStreamer's clock), OutputOptions::placement = DSP, and a queue
+// GStreamer leaves unbounded (queue_depth or max_buffers <= 0).
 void options_without_a_counterpart() {
   std::string text;
   {
@@ -369,6 +368,10 @@ void options_without_a_counterpart() {
   OutputOptions sync;
   sync.sync = true;
   refused(InputOptions{}, sync, dataflow(), "option OutputOptions::sync");
+  OutputOptions placed;
+  placed.placement = OutputPlacement::DSP;
+  refused(InputOptions{}, placed, dataflow(),
+          "option OutputOptions::placement = DSP of Output [y]");
   OutputOptions unbounded;
   unbounded.max_buffers = 0;
   refused(InputOptions{}, unbounded, dataflow(), "option OutputOptions::max_buffers = 0");

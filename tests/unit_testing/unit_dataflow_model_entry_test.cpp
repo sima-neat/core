@@ -381,6 +381,13 @@ void not_carried_row(Model& model, const std::vector<cv::Mat>& images) {
     }
     throw std::runtime_error(std::string("not_carried: ") + call + " ran on Dataflow");
   }
+  // The Output a Model makes, in memory the DSP reaches (Model::RouteOptions::output).
+  Model::RouteOptions placed;
+  placed.output.placement = OutputPlacement::DSP;
+  require_neat_error([&] { (void)model.build(TensorList{bgr(images[0])}, placed); },
+                     error_codes::kOptionOutOfRange,
+                     "Model::build: option OutputOptions::placement = DSP of Output",
+                     "is not carried by the Dataflow backend");
 }
 
 } // namespace
