@@ -799,6 +799,8 @@ struct FragmentEndpointCandidate {
   std::size_t vertex = static_cast<std::size_t>(-1);
   std::string name;
   bool explicit_name = false;
+  // A Model's own name that the fragment around the Model already feeds or reads.
+  bool joined_inside = false;
 };
 
 struct FragmentEndpointMatch {
@@ -855,6 +857,19 @@ void append_fragment_boundary_hint_candidates(const Composition& composition, st
     }
     for (const auto& name : names) {
       add_unique_fragment_endpoint_candidate(out, vertex, name);
+    }
+  }
+
+  for (const auto& edge : composition.edges) {
+    if (!in_half_open(edge.from, start, end) || !in_half_open(edge.to, start, end)) {
+      continue;
+    }
+    for (auto& candidate : *out) {
+      if (candidate.vertex == (source ? edge.from : edge.to) &&
+          (!edge.endpoint.has_value() || candidate.name == (source ? edge.endpoint->from_endpoint
+                                                                   : edge.endpoint->to_endpoint))) {
+        candidate.joined_inside = true;
+      }
     }
   }
 }
@@ -998,28 +1013,76 @@ single_candidate_named(const std::vector<FragmentEndpointCandidate>& candidates,
   return match;
 }
 
-std::optional<FragmentEndpointMatch>
-unique_same_name_match(const std::vector<FragmentEndpointCandidate>& sources,
-                       const std::vector<FragmentEndpointCandidate>& destinations) {
-  std::optional<FragmentEndpointMatch> out;
+// The joins that the names both sides share give, in the order the source lists them.
+struct SharedNameMatches {
+  std::vector<FragmentEndpointMatch> joins;
+  // Shared names that leave a choice. With any of them, `joins` is empty: connect() never joins a
+  // part of the shared names in silence.
+  std::vector<std::string> ambiguous;
+};
+
+SharedNameMatches match_shared_names(const std::vector<FragmentEndpointCandidate>& sources,
+                                     const std::vector<FragmentEndpointCandidate>& destinations) {
+  using Pair = std::pair<const FragmentEndpointCandidate*, const FragmentEndpointCandidate*>;
+  std::vector<Pair> pairs;
   for (const auto& source : sources) {
-    if (source.name.empty()) {
-      continue;
-    }
     for (const auto& destination : destinations) {
-      if (source.name != destination.name) {
-        continue;
+      if (!source.name.empty() && source.name == destination.name) {
+        pairs.emplace_back(&source, &destination);
       }
-      if (out.has_value()) {
-        return std::nullopt;
-      }
-      out = FragmentEndpointMatch{.from = source.vertex,
-                                  .to = destination.vertex,
-                                  .from_name = source.name,
-                                  .to_name = destination.name};
     }
   }
+  // With a choice, a Model's own name can stand for an endpoint that the fragment around the Model
+  // already has. An input that is fed inside takes no second producer: Input("image") in front of a
+  // Model whose input is "image" too is one name, not two. An output that is read inside can still
+  // be read again, so it steps back only for another output of the same name: the Output("boxes")
+  // that reads a Model's "boxes".
+  if (pairs.size() > 1U) {
+    const auto has_outer_source = [&sources](const std::string& name) {
+      return std::any_of(sources.begin(), sources.end(), [&name](const auto& source) {
+        return source.name == name && !source.joined_inside;
+      });
+    };
+    std::erase_if(pairs, [&has_outer_source](const Pair& pair) {
+      return pair.second->joined_inside ||
+             (pair.first->joined_inside && has_outer_source(pair.first->name));
+    });
+  }
+
+  SharedNameMatches out;
+  for (const auto& [source, destination] : pairs) {
+    out.joins.push_back(FragmentEndpointMatch{.from = source->vertex,
+                                              .to = destination->vertex,
+                                              .from_name = source->name,
+                                              .to_name = destination->name});
+    // Several names join only when the user declared each of them: a name taken from a Node's kind
+    // ("queue") says nothing about what belongs together.
+    if (pairs.size() > 1U && (!source->explicit_name || !destination->explicit_name)) {
+      append_unique_endpoint_name(&out.ambiguous, source->name);
+    }
+  }
+  for (std::size_t i = 0; i < out.joins.size(); ++i) {
+    for (std::size_t j = i + 1U; j < out.joins.size(); ++j) {
+      const auto& a = out.joins[i];
+      const auto& b = out.joins[j];
+      // The same two vertices: a Model of several outputs into a Model of several inputs. Each of
+      // the parallel edges would carry the whole result.
+      if (a.from_name == b.from_name || (a.from == b.from && a.to == b.to)) {
+        append_unique_endpoint_name(&out.ambiguous, a.from_name);
+        append_unique_endpoint_name(&out.ambiguous, b.from_name);
+      }
+    }
+  }
+  if (!out.ambiguous.empty()) {
+    out.joins.clear();
+  }
   return out;
+}
+
+std::string ambiguous_names_text(const SharedNameMatches& shared) {
+  return shared.ambiguous.empty() ? std::string{}
+                                  : "; shared names that do not join one output to one input: " +
+                                        join_strings(shared.ambiguous);
 }
 
 const FragmentEndpointCandidate*
@@ -1036,7 +1099,9 @@ single_vertex_alias_candidate(const std::vector<FragmentEndpointCandidate>& cand
   return &candidates.front();
 }
 
-FragmentEndpointMatch resolve_fragment_endpoint_match_or_throw(
+// The edges connect(from, to) adds: one for every name the two fragments share, or the one edge
+// that needs no shared name. A side with a single endpoint always gives exactly one.
+std::vector<FragmentEndpointMatch> resolve_fragment_endpoint_matches_or_throw(
     const std::vector<FragmentEndpointCandidate>& sources,
     const std::vector<FragmentEndpointCandidate>& destinations, std::string_view source_graph_name,
     std::string_view destination_graph_name, const char* where) {
@@ -1051,40 +1116,41 @@ FragmentEndpointMatch resolve_fragment_endpoint_match_or_throw(
   }
 
   if (sources.size() == 1U && destinations.size() == 1U) {
-    return FragmentEndpointMatch{.from = sources.front().vertex,
-                                 .to = destinations.front().vertex,
-                                 .from_name = sources.front().name,
-                                 .to_name = destinations.front().name};
+    return {FragmentEndpointMatch{.from = sources.front().vertex,
+                                  .to = destinations.front().vertex,
+                                  .from_name = sources.front().name,
+                                  .to_name = destinations.front().name}};
   }
 
   if (sources.size() == 1U) {
     if (const auto* destination = single_candidate_named(destinations, sources.front().name)) {
-      return FragmentEndpointMatch{.from = sources.front().vertex,
-                                   .to = destination->vertex,
-                                   .from_name = sources.front().name,
-                                   .to_name = destination->name};
+      return {FragmentEndpointMatch{.from = sources.front().vertex,
+                                    .to = destination->vertex,
+                                    .from_name = sources.front().name,
+                                    .to_name = destination->name}};
     }
   }
 
   if (destinations.size() == 1U) {
     if (const auto* source = single_candidate_named(sources, destinations.front().name)) {
-      return FragmentEndpointMatch{.from = source->vertex,
-                                   .to = destinations.front().vertex,
-                                   .from_name = source->name,
-                                   .to_name = destinations.front().name};
+      return {FragmentEndpointMatch{.from = source->vertex,
+                                    .to = destinations.front().vertex,
+                                    .from_name = source->name,
+                                    .to_name = destinations.front().name}};
     }
   }
 
-  if (auto same_name = unique_same_name_match(sources, destinations)) {
-    return *same_name;
+  SharedNameMatches shared = match_shared_names(sources, destinations);
+  if (!shared.joins.empty()) {
+    return std::move(shared.joins);
   }
 
   if (destinations.size() == 1U) {
     if (const auto* source = single_vertex_alias_candidate(sources)) {
-      return FragmentEndpointMatch{.from = source->vertex,
-                                   .to = destinations.front().vertex,
-                                   .from_name = source->name,
-                                   .to_name = destinations.front().name};
+      return {FragmentEndpointMatch{.from = source->vertex,
+                                    .to = destinations.front().vertex,
+                                    .from_name = source->name,
+                                    .to_name = destinations.front().name}};
     }
   }
 
@@ -1092,6 +1158,7 @@ FragmentEndpointMatch resolve_fragment_endpoint_match_or_throw(
   oss << context << ": cannot infer endpoints between Graph fragments"
       << "; source outputs: " << join_candidate_names(sources)
       << "; destination inputs: " << join_candidate_names(destinations)
+      << ambiguous_names_text(shared)
       << "; fix by declaring matching Input(\"name\") / Output(\"name\") endpoints";
   throw std::runtime_error(oss.str());
 }
@@ -1474,9 +1541,10 @@ void Graph::connect_imported_ranges_(std::pair<std::size_t, std::size_t> from_ra
       collect_source_endpoint_candidates(*composition_, from_start, from_end, from_name);
   const auto destination_candidates =
       collect_destination_endpoint_candidates(*composition_, to_start, to_end, to_name);
-  const FragmentEndpointMatch match = resolve_fragment_endpoint_match_or_throw(
-      source_candidates, destination_candidates, from_name, to_name, where);
-  composition_->connect_endpoint(match.from, match.to, match.from_name, match.to_name);
+  for (const auto& match : resolve_fragment_endpoint_matches_or_throw(
+           source_candidates, destination_candidates, from_name, to_name, where)) {
+    composition_->connect_endpoint(match.from, match.to, match.from_name, match.to_name);
+  }
 }
 
 void Graph::attach_fragment_boundary_hints_(std::size_t start, std::size_t end,
@@ -1645,21 +1713,32 @@ Graph& Graph::connect(const Graph& from, const Graph& to, const GraphLinkOptions
     if (to_end <= to_start) {
       throw std::runtime_error("Graph::connect: cannot connect empty Graph fragments");
     }
-    if (source_candidates.size() != 1U) {
-      throw std::runtime_error(
-          "Graph::connect: source Graph has multiple output endpoints; cannot connect to an "
-          "output collection without an explicit Branch fragment");
-    }
-    const std::size_t from_vertex = source_candidates.front().vertex;
-    for (std::size_t output = to_start; output < to_end; ++output) {
-      std::string to_name = explicit_endpoint_name(composition_->vertices[output]);
-      if (to_name.empty()) {
-        to_name = to.endpoint_name_.empty()
-                      ? "output_" + std::to_string(output - to_start)
-                      : to.endpoint_name_ + "_" + std::to_string(output - to_start);
+    if (source_candidates.size() == 1U) {
+      const std::size_t from_vertex = source_candidates.front().vertex;
+      for (std::size_t output = to_start; output < to_end; ++output) {
+        std::string to_name = explicit_endpoint_name(composition_->vertices[output]);
+        if (to_name.empty()) {
+          to_name = to.endpoint_name_.empty()
+                        ? "output_" + std::to_string(output - to_start)
+                        : to.endpoint_name_ + "_" + std::to_string(output - to_start);
+        }
+        composition_->connect_endpoint(from_vertex, output, source_candidates.front().name,
+                                       std::move(to_name), options);
       }
-      composition_->connect_endpoint(from_vertex, output, source_candidates.front().name,
-                                     std::move(to_name), options);
+    } else {
+      const SharedNameMatches shared = match_shared_names(
+          source_candidates, collect_destination_endpoint_candidates(*composition_, to_start,
+                                                                     to_end, to.endpoint_name_));
+      if (shared.joins.empty()) {
+        throw std::runtime_error(
+            "Graph::connect: source Graph has multiple output endpoints; cannot connect to an "
+            "output collection without an explicit Branch fragment" +
+            ambiguous_names_text(shared));
+      }
+      for (const auto& match : shared.joins) {
+        composition_->connect_endpoint(match.from, match.to, match.from_name, match.to_name,
+                                       options);
+      }
     }
   } else {
     const auto [to_start, to_end] = import_or_reuse_composition_fragment_(to, "Graph::connect(to)");
@@ -1668,10 +1747,11 @@ Graph& Graph::connect(const Graph& from, const Graph& to, const GraphLinkOptions
     }
     const auto destination_candidates =
         collect_destination_endpoint_candidates(*composition_, to_start, to_end, to.endpoint_name_);
-    const FragmentEndpointMatch match = resolve_fragment_endpoint_match_or_throw(
-        source_candidates, destination_candidates, from.endpoint_name_, to.endpoint_name_,
-        "Graph::connect");
-    composition_->connect_endpoint(match.from, match.to, match.from_name, match.to_name, options);
+    for (const auto& match : resolve_fragment_endpoint_matches_or_throw(
+             source_candidates, destination_candidates, from.endpoint_name_, to.endpoint_name_,
+             "Graph::connect")) {
+      composition_->connect_endpoint(match.from, match.to, match.from_name, match.to_name, options);
+    }
   }
   mutation.commit();
   return *this;
@@ -1734,9 +1814,11 @@ Graph& Graph::connect(std::shared_ptr<Node> from, std::string_view from_output, 
       collect_source_endpoint_candidates(*composition_, from_range.first, from_range.second, {});
   const auto destination_candidates = collect_destination_endpoint_candidates(
       *composition_, to_range.first, to_range.second, to.endpoint_name_);
+  // The source is one Node, so there is exactly one match.
   const FragmentEndpointMatch match =
-      resolve_fragment_endpoint_match_or_throw(source_candidates, destination_candidates, {},
-                                               to.endpoint_name_, "Graph::connect(named output)");
+      resolve_fragment_endpoint_matches_or_throw(source_candidates, destination_candidates, {},
+                                                 to.endpoint_name_, "Graph::connect(named output)")
+          .front();
   composition_->connect_runtime_port(match.from, match.to, output, "in", options);
   mutation.commit();
   return *this;

@@ -2565,6 +2565,17 @@ if (NOT graph_migration_phaseA1_connected_fragment_import_test IN_LIST PIPELINES
 endif()
 
 add_pipeline_test(
+  graph_migration_connect_shared_names_test
+  graph_migration/unified/connect_shared_names_test.cpp
+  graph_migration/common/phase3_graph_test_utils.cpp
+)
+
+if (NOT graph_migration_connect_shared_names_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  set_property(TEST graph_migration_connect_shared_names_test
+    APPEND PROPERTY LABELS "unit;graph-migration;unified;connect")
+endif()
+
+add_pipeline_test(
   graph_migration_phaseA2_connect_overload_facade_test
   graph_migration/unified/phaseA2_connect_overload_facade_test.cpp
   graph_migration/common/phase3_graph_test_utils.cpp
@@ -3886,6 +3897,7 @@ if (SIMANEAT_DATAFLOW_LINKED)
       graph_migration_phase3_public_graph_branching_test
       graph_migration_phase4_named_endpoint_api_test
       graph_migration_phaseA1_connected_fragment_import_test
+      graph_migration_connect_shared_names_test
       graph_migration_phaseA3_combine_helper_test
       gst_data_adapter_runtime_regression_test
       unit_pipeline_internal_build_test

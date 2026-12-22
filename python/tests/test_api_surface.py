@@ -288,6 +288,21 @@ def test_graph_link_options_surface():
   assert connected.connect(source, sink, opt) is connected
 
 
+def test_connect_joins_every_shared_name():
+  split = pyneat.graphs.branch("frame", ["left", "right"])
+  pair = pyneat.graphs.combine(["right", "left"], "pair", pyneat.CombinePolicy.ByFrame)
+  app = pyneat.Graph()
+  assert app.connect(split, pair) is app
+  assert "(endpoint left -> left)" in app.describe()
+  assert "(endpoint right -> right)" in app.describe()
+  assert app.inputs() == ["frame"]
+  assert app.outputs() == ["pair"]
+
+  other = pyneat.graphs.combine(["up", "down"], "pair", pyneat.CombinePolicy.ByFrame)
+  with pytest.raises(RuntimeError, match="cannot infer endpoints"):
+    pyneat.Graph().connect(split, other)
+
+
 def test_named_graph_endpoint_api_surface():
   source = pyneat.Graph("image")
   assert source.name == "image"

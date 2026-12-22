@@ -283,6 +283,13 @@ public:
    * lower through the same
    * ExecutionGraphPlan/RunCore path, preserving named endpoints for diagnostics, save/load,
    * visualization, and named `Run::push(name, ...)` / `Run::pull(name, ...)`.
+   *
+   * Connecting two fragments joins every endpoint name they share, `options` applying to each
+   * edge. Names that only one side has stay open. Two sides with one endpoint each are joined
+   * whatever the names are. The call throws, and joins nothing, when no name decides: none is
+   * shared, a shared name occurs twice on a side, or two names would join one result of a Model to
+   * the same Model twice.
+   *
    * Passing a Node already present in this Graph reuses its vertex, which supports fan-out without
    * duplicating the logical Node.
    */
