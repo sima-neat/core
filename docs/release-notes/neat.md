@@ -19,6 +19,7 @@ Release notes for the SiMa.ai Neat Library.
 
 - Pull from every name in `Run::output_names()` to keep fan-out branches draining. Connecting an unnamed output before its input can now make `output` refer to a different branch. Use a distinct `Output("name")` on each branch for stable routing. Duplicate explicit names now fail at build even when a branch was connected downstream first.
 - Saving a connected graph records generated output names as explicit names. After loading, `Graph::outputs()` lists these names in node order. Choose unique names before saving fragments that you plan to combine.
+- `Graph::connect(a, b)` joins every endpoint name that the two fragments share. It used to fail when they shared more than one, so you needed one fragment per name. Graphs that connected before are composed as before. See [Build using `connect()`](/develop-apps/development-workflow/graph#build-using-connect).
 
 ### Output placement {#v070-output-placement}
 

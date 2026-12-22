@@ -292,9 +292,11 @@ auto run = g.build();                          // build the Graph
 Use `add()` to append nodes in a simple linear sequence, following the previously added node.
 :::
 
-### Build using `connect()`
+### Build using `connect()` {#build-using-connect}
 
 Use `connect()` when you need explicit control over the topology. Each `add()` initially connects the new node or fragment after the previous one. When you use both methods, `connect()` replaces the relevant implicit connections with the specific connections you declare. You can also use `connect()` directly between named endpoints, nodes, models, or reusable Graph fragments.
+
+`connect(a, b)` joins every name that the two fragments share: each `Output` of `a` with the `Input` of `b` of the same name. A name that only one side has stays open. If each side has one endpoint, `connect()` joins the two whatever their names are. If a shared name occurs twice on a side, `connect()` fails and lists it. Endpoints that you only `add()` one after the other form a chain: wire them inside the fragment first, with `connect()`, `graphs::Branch()`, or `graphs::Combine()`.
 
 #### Fan-out using `connect()`
 

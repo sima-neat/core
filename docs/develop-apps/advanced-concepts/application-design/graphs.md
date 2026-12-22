@@ -348,7 +348,7 @@ There are two composition tools:
 | API | Meaning | Use when |
 |---|---|---|
 | `add(x)` | Append or splice into the current linear chain. | You mean “next step in the same pipeline.” |
-| `connect(a, b)` | Wire two graph fragments by named endpoints. | You are composing reusable fragments or building topology. |
+| `connect(a, b)` | Wire two graph fragments: every endpoint name they share. | You are composing reusable fragments or building topology. |
 | `connect("a", "b")` | Wire two endpoints already declared inside the same graph. | You are building a small helper fragment. |
 
 Linear composition:
@@ -367,6 +367,20 @@ neat::Graph app;
 app.connect(camera, model_route);
 app.connect(model_route, output_sink);
 ```
+
+One `connect()` joins every endpoint name that the two fragments share:
+
+```cpp
+neat::Graph branch = neat::graphs::Branch("frame", {"left", "right"});
+neat::Graph pair = neat::graphs::Combine({"left", "right"}, "pair");
+
+neat::Graph app;
+app.connect(branch, pair);  // left -> left, right -> right
+```
+
+A name that only one side has stays open. Link options apply to each of the edges. `connect()` joins nothing and
+fails with the list of names if a shared name occurs twice on a side, or if two names would join one result of a
+model to the same model twice.
 
 Internal endpoint wiring inside a helper fragment:
 

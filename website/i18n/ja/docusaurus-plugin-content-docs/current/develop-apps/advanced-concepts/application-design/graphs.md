@@ -331,7 +331,7 @@ route_opt.expose_all_outputs = true;
 | API | 意味 | 使用する場面 |
 |---|---|---|
 | `add(x)` | 現在の線形チェーンに連結または挿入します。 | 「同じパイプラインの次のステップ」を意味する場合。 |
-| `connect(a, b)` | 名前付きのエンドポイントを使用して、2つのグラフ断片を接続します。 | 再利用可能な断片を合成する場合、またはトポロジーを構築する場合。 |
+| `connect(a, b)` | 2つのグラフ断片を、共有するすべてのエンドポイント名で接続します。 | 再利用可能な断片を合成する場合、またはトポロジーを構築する場合。 |
 | `connect("a", "b")` | 同じグラフ内にすでに宣言されている2つのエンドポイントを接続します。 | 小さなヘルパー断片を構築する場合。 |
 
 線形合成：
@@ -350,6 +350,18 @@ neat::Graph app;
 app.connect(camera, model_route);
 app.connect(model_route, output_sink);
 ```
+
+1回の `connect()` で、2つのフラグメントが共有するすべてのエンドポイント名が接続されます。
+
+```cpp
+neat::Graph branch = neat::graphs::Branch("frame", {"left", "right"});
+neat::Graph pair = neat::graphs::Combine({"left", "right"}, "pair");
+
+neat::Graph app;
+app.connect(branch, pair);  // left -> left, right -> right
+```
+
+片方にしかない名前は未接続のままです。リンクオプションは各エッジに適用されます。共有する名前が片側に2回現れる場合、または2つの名前がモデルの1つの結果を同じモデルに2回接続することになる場合、`connect()` は何も接続せず、名前の一覧を示して失敗します。
 
 ヘルパーフラグメント内の内部エンドポイントの配線：
 

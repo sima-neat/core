@@ -331,7 +331,7 @@ route_opt.expose_all_outputs = true;
 | API | 의미 | 사용 시점 |
 |---|---|---|
 | `add(x)` | 현재 선형 체인에 추가하거나 연결합니다. | “동일한 파이프라인의 다음 단계”를 의미할 때 사용합니다. |
-| `connect(a, b)` | 명명된 엔드포인트를 사용하여 두 개의 그래프 조각을 연결합니다. | 재사용 가능한 조각을 합성하거나 토폴로지를 구축할 때 사용합니다. |
+| `connect(a, b)` | 두 개의 그래프 조각을 공유하는 모든 엔드포인트 이름으로 연결합니다. | 재사용 가능한 조각을 합성하거나 토폴로지를 구축할 때 사용합니다. |
 | `connect("a", "b")` | 동일한 그래프 내에 이미 선언된 두 개의 엔드포인트를 연결합니다. | 작은 보조 조각을 구축할 때 사용합니다. |
 
 선형 합성:
@@ -350,6 +350,18 @@ neat::Graph app;
 app.connect(camera, model_route);
 app.connect(model_route, output_sink);
 ```
+
+`connect()` 한 번으로 두 조각이 공유하는 모든 엔드포인트 이름이 연결됩니다.
+
+```cpp
+neat::Graph branch = neat::graphs::Branch("frame", {"left", "right"});
+neat::Graph pair = neat::graphs::Combine({"left", "right"}, "pair");
+
+neat::Graph app;
+app.connect(branch, pair);  // left -> left, right -> right
+```
+
+한쪽에만 있는 이름은 연결되지 않은 상태로 남습니다. 링크 옵션은 각 에지에 적용됩니다. 공유하는 이름이 한쪽에 두 번 나오거나, 두 이름이 모델의 한 결과를 같은 모델에 두 번 연결하게 되면 `connect()`는 아무것도 연결하지 않고 이름 목록과 함께 실패합니다.
 
 헬퍼 조각 내부의 내부 엔드포인트 배선:
 

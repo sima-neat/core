@@ -332,7 +332,7 @@ route_opt.expose_all_outputs = true;
 | API | 意義 | 何時使用 |
 |---|---|---|
 | `add(x)` | 將內容附加或插入到目前的線性鏈中。 | 您指的是「同一管線中的下一個步驟」。 |
-| `connect(a, b)` | 透過命名的端點連接兩個圖的片段。 | 您正在組合可重複使用的片段或建置拓撲結構。 |
+| `connect(a, b)` | 依共有的每個端點名稱連接兩個圖的片段。 | 您正在組合可重複使用的片段或建置拓撲結構。 |
 | `connect("a", "b")` | 連接已在同一圖中宣告的兩個端點。 | 您正在建置一個小型輔助片段。 |
 
 線性組合：
@@ -351,6 +351,18 @@ neat::Graph app;
 app.connect(camera, model_route);
 app.connect(model_route, output_sink);
 ```
+
+一次 `connect()` 就會連接兩個片段共有的每個端點名稱：
+
+```cpp
+neat::Graph branch = neat::graphs::Branch("frame", {"left", "right"});
+neat::Graph pair = neat::graphs::Combine({"left", "right"}, "pair");
+
+neat::Graph app;
+app.connect(branch, pair);  // left -> left, right -> right
+```
+
+只有一側具有的名稱會保持未連接。連結選項會套用到每條邊。如果共有的名稱在某一側出現兩次，或者兩個名稱會將模型的同一個結果重複連接到同一個模型，`connect()` 不會建立任何連接，並會失敗且列出這些名稱。
 
 輔助片段內部的內部端點接線：
 
