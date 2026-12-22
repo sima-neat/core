@@ -263,6 +263,10 @@ void terminal_host_output_lifetime(bool dma_denied = false) {
   auto gate = std::make_shared<internal::HolderLoanGate>(4);
   require_fixture(internal::attach_zero_copy_loan_to_sample(mixed, gate, &error), "host loan",
                   error);
+  // From here on the application holds tensors of the exported Sample, which carry its loan.
+  tensor.storage = mixed.tensors.front().storage;
+  outside.storage = tensor.storage;
+  ambiguous.storage = tensor.storage;
   const auto credit_namespace = internal::next_realtime_frame_credit_namespace();
   auto lane = internal::make_realtime_frame_credit_lane(1);
   require(lane->gate->try_acquire(), "real-time fixture credit acquire");

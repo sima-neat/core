@@ -1,10 +1,16 @@
+"""Exercise the Neat CLI with isolated package, command, and artifact fixtures."""
+
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import signal
 import subprocess
+import sys
 import textwrap
+import time
 import venv
 from pathlib import Path
 
@@ -21,19 +27,23 @@ def write_exe(path: Path, content: str) -> None:
     path.chmod(0o755)
 
 
-def run_neat(tmp_path: Path, args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def run_neat(
+    tmp_path: Path, args: list[str], env: dict[str, str], *, script: Path = NEAT,
+) -> subprocess.CompletedProcess[str]:
     # CLI fixtures describe the complete environment. In particular, do not
     # inherit a real Insight venv, shell startup file, or package registry.
     merged = {"LC_ALL": "C", **env}
     merged.setdefault("NO_COLOR", "1")
     return subprocess.run(
-        [str(NEAT), *args],
-        cwd=REPO_ROOT,
+        [str(script), *args],
+        cwd=tmp_path,
         env=merged,
         text=True,
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         check=False,
+        timeout=20,
     )
 
 
@@ -92,6 +102,7 @@ def make_curl(
     bin_dir: Path,
     log_path: Path | None = None,
     *,
+    insight_channel: str = "main",
     insight_latest_tag: str = "7654321",
     insight_version: str = "0.0.0+main.7654321",
 ) -> None:
@@ -108,8 +119,8 @@ def make_curl(
           https://core.test/main/abcdef0/metadata-minimal.json) printf '{{"version":"0.0.0+main-abcdef0"}}\\n' ;;
           https://core.test/develop/latest.tag) printf '1234567\\n' ;;
           https://core.test/develop/1234567/metadata-minimal.json) printf '{{"version":"0.0.0+develop-1234567"}}\\n' ;;
-          https://insight.test/main/latest.tag) printf '{insight_latest_tag}\\n' ;;
-          https://insight.test/main/{insight_latest_tag}/metadata.json) printf '{{"version":"{insight_version}"}}\\n' ;;
+          https://insight.test/{insight_channel}/latest.tag) printf '{insight_latest_tag}\\n' ;;
+          https://insight.test/{insight_channel}/{insight_latest_tag}/metadata.json) printf '{{"version":"{insight_version}"}}\\n' ;;
           *) echo "unexpected curl url: $url" >&2; exit 22 ;;
         esac
         """,
@@ -230,7 +241,8 @@ def test_sdk_status_parses_sysroot_cache_and_checks_updates(tmp_path: Path) -> N
     assert "Neat core" in proc.stdout
     assert "0.0.0+main-1111111" in proc.stdout
     assert "latest=abcdef0" in proc.stdout
-    assert "PyNeat" in proc.stdout and "0.0.0" in proc.stdout
+    assert "0.0.0" in component_line(proc.stdout, "PyNeat")
+    assert "import not verified" in component_line(proc.stdout, "PyNeat")
     assert "neat-insight" in proc.stdout and "0.0.0+main.3333333" in proc.stdout
     assert "status=Running" in proc.stdout
     assert (
@@ -513,7 +525,12 @@ def test_json_status_exports_components_and_ports(tmp_path: Path) -> None:
     assert payload["components"]["core"]["latestTag"] == "abcdef0"
     assert payload["components"]["core"]["updateAvailable"] is True
     assert payload["components"]["pyneat"]["version"] == "0.0.0"
+    assert payload["components"]["pyneat"]["versionState"] == "metadataOnly"
+    assert "metadataVersion" not in payload["components"]["pyneat"]
     assert payload["components"]["insight"]["version"] == "0.0.0+main.3333333"
+    assert payload["components"]["insight"]["versionState"] == "installed"
+    assert payload["components"]["insight"]["updateAvailable"] is True
+    assert payload["components"]["insight"]["venv"] == payload["insight"]["venv"] == str(insight_venv)
     assert payload["components"]["insight"]["serviceState"] == "Running"
     assert payload["insight"]["webUiUrl"] == "https://192.0.2.10:9900"
     assert {
@@ -888,7 +905,8 @@ def test_devkit_status_uses_dpkg_and_pyneat_venv(tmp_path: Path) -> None:
     assert "DevKit Version     2.0.0_master_B827" in proc.stdout
     assert "0.0.0+main-4444444" in proc.stdout
     assert "0.0.1-main-5555555" in proc.stdout
-    assert "PyNeat" in proc.stdout and "0.0.0" in proc.stdout
+    assert "0.0.0" in component_line(proc.stdout, "PyNeat")
+    assert "import not verified" in component_line(proc.stdout, "PyNeat")
 
     proc = run_neat(tmp_path, ["--json", "--offline"], env)
 
@@ -896,6 +914,9 @@ def test_devkit_status_uses_dpkg_and_pyneat_venv(tmp_path: Path) -> None:
     payload = json.loads(proc.stdout)
     assert payload["environment"]["mode"] == "modalix-board"
     assert payload["environment"]["devkitBuildVersion"] == "2.0.0_master_B827"
+    assert payload["components"]["pyneat"]["version"] == "0.0.0"
+    assert payload["components"]["pyneat"]["versionState"] == "metadataOnly"
+    assert "metadataVersion" not in payload["components"]["pyneat"]
 
 
 @pytest.mark.parametrize("mode", ["devkit", "sdk"])
@@ -1028,7 +1049,7 @@ def test_update_yes_dispatches_core_and_insight_commands(tmp_path: Path) -> None
         }
     )
 
-    proc = run_neat(tmp_path, ["update", "--yes", "--color=never"], env)
+    proc = run_neat(tmp_path, ["update", "--yes", "--tag", "latest", "--color=never"], env)
 
     assert proc.returncode == 0, proc.stderr
     assert "Update Plan" in proc.stdout
@@ -1343,6 +1364,43 @@ def test_update_tag_requires_one_component(tmp_path: Path) -> None:
     assert not curl_log.exists()
 
 
+@pytest.mark.parametrize(
+    ("args", "error"),
+    [
+        (["--channel", "bogus", "--offline", "--json"], "--channel is only supported with update"),
+        (["--tag", "deadbeef"], "--tag is only supported with update"),
+        (["status", "--tag", "latest"], "--tag is only supported with update"),
+        (["status", "--yes"], "--yes is only supported with update"),
+        (["-y"], "-y is only supported with update"),
+        (["--core-only"], "--core-only is only supported with update"),
+        (["status", "--insight-only"], "--insight-only is only supported with update"),
+        (["update", "--offline"], "--offline is only supported with status"),
+        (["update", "--json"], "--json is only supported with status"),
+        (["update", "--core-only", "--insight-only"], "--core-only and --insight-only are mutually exclusive"),
+        (["update", "--insight-only", "--core-only"], "--core-only and --insight-only are mutually exclusive"),
+        (["update", "--channel", "--yes"], "--channel requires a value"),
+        (["update", "--tag", "--yes"], "--tag requires a value"),
+        (["update", "--core-only", "--tag"], "--tag requires a value"),
+    ],
+)
+def test_invalid_cli_options_fail_before_discovery(
+    tmp_path: Path, args: list[str], error: str,
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    env = base_env(tmp_path, bin_dir)
+    calls = tmp_path / "calls"
+    for tool in ("dpkg-query", "curl", "sima-cli", "insight-admin"):
+        write_exe(bin_dir / tool, f'#!/usr/bin/env bash\necho "$0 $*" >> "{calls}"\nexit 2\n')
+
+    proc = run_neat(tmp_path, args, env)
+
+    assert proc.returncode == 1
+    assert proc.stderr.strip() == f"neat: {error}"
+    assert proc.stdout == ""
+    assert not calls.exists()
+
+
 def test_vulcan_buildinfo_selects_core_update_environment(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -1436,10 +1494,10 @@ def optional_distribution_env(
     return env, venv, package, label
 
 
-def make_metadata_python(venv_dir: Path, package: str, version: str | None) -> None:
+def make_metadata_python(venv_dir: Path, package: str, version: str | None) -> Path:
     # A no-pip venv exercises isolated standard-library metadata discovery.
     # Write synthetic dist-info directly; do not install host dependencies.
-    venv.EnvBuilder(with_pip=False).create(venv_dir)
+    venv.EnvBuilder(with_pip=False, symlinks=True).create(venv_dir)
     site_packages = next((venv_dir / "lib").glob("python*/site-packages"))
     if version is not None:
         dist_info = site_packages / f"{package.replace('-', '_')}-test.dist-info"
@@ -1448,6 +1506,552 @@ def make_metadata_python(venv_dir: Path, package: str, version: str | None) -> N
             f"Metadata-Version: 2.1\nName: {package}\nVersion: {version}\n",
             encoding="utf-8",
         )
+    return site_packages
+
+
+def make_pyneat_python(venv_dir: Path, version: str | None, source: str = "") -> None:
+    site_packages = make_metadata_python(venv_dir, "pyneat", version)
+    if version is not None:
+        (site_packages / "pyneat.py").write_text(textwrap.dedent(source), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("source", "reason"),
+    [
+        (None, "ModuleNotFoundError: No module named 'pyneat'"),
+        (
+            "raise ImportError('synthetic dependency failure')",
+            "ImportError: synthetic dependency failure",
+        ),
+        (
+            "import os; os.write(1, b'installed\\t9.9.9\\n'); os._exit(0)",
+            "probe exited before reporting an import result",
+        ),
+        (
+            "import os; os._exit(124)",
+            "probe exited before reporting an import result",
+        ),
+        (
+            "import os; os._exit(137)",
+            "probe exited before reporting an import result",
+        ),
+        (
+            "import os, signal; os.kill(os.getpid(), signal.SIGKILL)",
+            "probe exited before reporting an import result",
+        ),
+        (
+            "import atexit, os; atexit.register(os._exit, 3)",
+            "PyNeat was imported, then Python ended with an error",
+        ),
+        (
+            "import atexit, os; atexit.register(os._exit, 139)",
+            "PyNeat was imported, then Python ended with an error",
+        ),
+        (
+            "import atexit, os, signal; atexit.register(os.kill, os.getpid(), signal.SIGSEGV)",
+            "PyNeat was imported, then Python ended with an error",
+        ),
+        (
+            "import atexit, os, signal; atexit.register(os.kill, os.getpid(), signal.SIGKILL)",
+            "PyNeat was imported, then Python ended with an error",
+        ),
+    ],
+    ids=[
+        "no-module", "import-error", "early-exit", "exit-124", "exit-137", "killed",
+        "exit-after-import", "exit-139-after-import", "crash-after-import", "killed-after-import",
+    ],
+)
+def test_devkit_pyneat_import_failure_does_not_fall_back(
+    tmp_path: Path, source: str | None, reason: str,
+) -> None:
+    env, selected_venv, package, label = optional_distribution_env(tmp_path, "pyneat")
+    if source is None:
+        make_metadata_python(selected_venv, package, "9.9.9")
+    else:
+        make_pyneat_python(selected_venv, "9.9.9", source)
+    system_marker = tmp_path / "system-import"
+    make_pyneat_python(
+        Path(env["NEAT_SYSTEM_PYTHON"]).parents[1], "1.0",
+        f"from pathlib import Path\nPath({str(system_marker)!r}).touch()\n",
+    )
+    text = run_neat(tmp_path, ["status", "--offline"], env)
+    line = component_line(text.stdout, label)
+    assert text.returncode == 0, text.stderr
+    assert "import failed" in line
+    assert "9.9.9" in line and reason in line
+    assert "not installed" not in line and "import timed out" not in line
+    result = run_neat(tmp_path, ["status", "--offline", "--json"], env)
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["schema"] == "sima.neat.status.v1"
+    pyneat = payload["components"]["pyneat"]
+    assert pyneat["version"] is None
+    assert pyneat["metadataVersion"] == "9.9.9"
+    assert pyneat["versionState"] == "importFailed"
+    assert not system_marker.exists()
+    assert text.stderr == result.stderr == ""
+
+
+def test_devkit_pyneat_import_is_neutral_and_keeps_probe_output_separate(tmp_path: Path) -> None:
+    env, selected_venv, _, _ = optional_distribution_env(tmp_path, "pyneat")
+    marker = tmp_path / "import-cwd"
+    env["SIMA_NEAT_LIBRARY_PATH"] = str(tmp_path / "explicit-runtime")
+    make_pyneat_python(
+        selected_venv, "1.0",
+        f"""\
+        import os
+        import warnings
+        from pathlib import Path
+
+        assert os.environ["SIMA_NEAT_LIBRARY_PATH"] == {env["SIMA_NEAT_LIBRARY_PATH"]!r}
+        assert not Path("unrelated-extras").exists()
+        Path({str(marker)!r}).write_text(os.getcwd())
+        os.write(1, b"installed\\t9.9.9\\n")
+        os.write(2, b"missing\\n")
+        print("buffered Python output")
+        warnings.warn("synthetic import warning")
+        """,
+    )
+    (tmp_path / "unrelated-extras").mkdir()
+    insight_marker = tmp_path / "insight-import"
+    insight_packages = make_metadata_python(Path(env["NEAT_INSIGHT_VENV_DIR"]), "neat-insight", "1.0")
+    (insight_packages / "neat_insight.py").write_text(
+        f"from pathlib import Path\nPath({str(insight_marker)!r}).touch()\n", encoding="utf-8",
+    )
+    result = run_neat(tmp_path, ["status", "--offline", "--json"], env)
+    assert result.returncode == 0, result.stderr
+    components = json.loads(result.stdout)["components"]
+    assert marker.read_text(encoding="utf-8") == "/"
+    assert not insight_marker.exists()
+    assert components["pyneat"]["version"] == "1.0"
+    assert components["pyneat"]["versionState"] == "installed"
+    assert "metadataVersion" not in components["pyneat"]
+    assert components["insight"]["versionState"] == "installed"
+    assert result.stderr == ""
+
+
+def test_devkit_pyneat_import_diagnostic_is_bounded_and_isolated(tmp_path: Path) -> None:
+    env, selected_venv, _, _ = optional_distribution_env(tmp_path, "pyneat")
+    make_pyneat_python(
+        selected_venv, "1.0",
+        """\
+        import os
+
+        os.write(2, b"raw native stderr\\n")
+        os.write(1, b"installed\\n")
+        raise ImportError("synthetic dependency failure\\x1b[31m\\x00\\t\\r\\n" + "x" * 2000)
+        """,
+    )
+    text = run_neat(tmp_path, ["status", "--offline"], env)
+    assert text.returncode == 0, text.stderr
+    line = component_line(text.stdout, "PyNeat")
+    reason = line.split("import failed: ", 1)[1]
+    assert reason.startswith("ImportError: synthetic dependency failure")
+    assert len(reason) <= 160
+    assert all(" " <= char <= "~" for char in reason)
+    assert "\x1b" not in text.stdout and "\x00" not in text.stdout
+    assert "raw native stderr" not in text.stdout
+    result = run_neat(tmp_path, ["status", "--offline", "--json"], env)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["components"]["pyneat"]["versionState"] == "importFailed"
+    assert "synthetic dependency failure" not in result.stdout
+    assert "raw native stderr" not in result.stdout
+    assert text.stderr == result.stderr == ""
+
+
+def test_devkit_pyneat_probe_stderr_is_not_a_reply(tmp_path: Path) -> None:
+    env, selected_venv, _, _ = optional_distribution_env(tmp_path, "pyneat")
+    write_exe(
+        selected_venv / "bin" / "python",
+        "#!/usr/bin/env bash\nprintf 'importing\\t9.9.9\\ninstalled\\n' >&2\nexit 7\n",
+    )
+    result = run_neat(tmp_path, ["status", "--offline", "--json"], env)
+    assert result.returncode == 0, result.stderr
+    pyneat = json.loads(result.stdout)["components"]["pyneat"]
+    assert pyneat["version"] is None
+    assert pyneat["versionState"] == "unknown"
+    assert "metadataVersion" not in pyneat
+    assert "metadata query failed (exit 7)" in result.stderr
+    assert "9.9.9" not in result.stderr
+
+
+def start_pyneat_supervisor(probe: str, deadline_s: int = 15) -> subprocess.Popen[bytes]:
+    # Test the actual embedded watchdog, with a directly owned supervisor handle.
+    prefix = "probe_cmd=(/usr/bin/python3 -I -B -S -c '\n"
+    source = NEAT.read_text(encoding="utf-8")
+    assert source.count(prefix) == 1
+    code, _ = source.split(prefix, 1)[1].split("\n' \"${probe_bin}\")", 1)
+    deadline = "deadline = time.monotonic() + 15"
+    assert code.count(deadline) == 1
+    code = code.replace(deadline, f"deadline = time.monotonic() + {deadline_s}")
+    return subprocess.Popen(
+        ["/usr/bin/python3", "-I", "-B", "-S", "-c", code,
+         sys.executable, "-I", "-B", "-S", "-c", probe],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+
+
+def assert_probe_stopped(pid: int, name: str) -> None:
+    stat = Path(f"/proc/{pid}/stat")
+    # A helper may become a zombie briefly if the host has not reaped it.
+    until = time.monotonic() + 1
+    while True:
+        try:
+            state = stat.read_text(encoding="utf-8").rsplit(") ", 1)[1].split()[0]
+        except FileNotFoundError:
+            return
+        if state == "Z":
+            return
+        assert time.monotonic() < until, f"{name} survived supervisor cleanup"
+        time.sleep(0.01)
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP],
+                         ids=["int", "term", "hup"])
+def test_devkit_pyneat_supervisor_interrupt_reclaims_probe(
+    tmp_path: Path, sig: signal.Signals,
+) -> None:
+    leader = tmp_path / "leader"
+    helper = tmp_path / "helper"
+    probe = textwrap.dedent(f"""\
+        import os
+        import signal
+        import time
+        from pathlib import Path
+
+        print("importing\t1.0", flush=True)
+        if os.fork() == 0:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            os.close(1)
+            os.close(2)
+            marker = Path({str(helper)!r})
+        else:
+            marker = Path({str(leader)!r})
+        marker.write_text(f"{{os.getpid()}} started", encoding="utf-8")
+        time.sleep(8)
+        marker.write_text(f"{{os.getpid()}} finished", encoding="utf-8")
+        os._exit(0)
+        """)
+    with start_pyneat_supervisor(probe) as supervisor:
+        until = time.monotonic() + 4
+        while True:
+            if leader.exists() and helper.exists():
+                states = [p.read_text(encoding="utf-8").split() for p in (leader, helper)]
+                if all(len(state) == 2 and state[1] == "started" for state in states):
+                    break
+            assert time.monotonic() < until, "private probe and helper never became ready"
+            time.sleep(0.01)
+        leader_pid, helper_pid = (int(state[0]) for state in states)
+        assert os.getpgid(leader_pid) == os.getpgid(helper_pid) == leader_pid
+        supervisor.send_signal(sig)
+        output, errors = supervisor.communicate(timeout=4)
+
+    with pytest.raises(ProcessLookupError):
+        os.kill(leader_pid, 0)
+    assert_probe_stopped(helper_pid, "same-group helper")
+    assert leader.read_text(encoding="utf-8") == f"{leader_pid} started"
+    assert helper.read_text(encoding="utf-8") == f"{helper_pid} started"
+    assert supervisor.returncode == 128 + sig
+    # Cancellation can arrive before the supervisor reads the first header.
+    assert output in (b"", b"importing\t1.0\n")
+    assert errors == b""
+
+
+def test_devkit_pyneat_supervisor_preserves_slow_success_reply() -> None:
+    with start_pyneat_supervisor(
+        'import time; print("importing\\t1.0", flush=True); time.sleep(0.4); print("installed")'
+    ) as supervisor:
+        output, errors = supervisor.communicate(timeout=4)
+    assert supervisor.returncode == 0
+    assert output == b"importing\t1.0\ninstalled\n"
+    assert errors == b""
+
+
+def test_devkit_pyneat_supervisor_stops_helper_that_outlives_the_leader(tmp_path: Path) -> None:
+    leader = tmp_path / "leader"
+    helper = tmp_path / "helper"
+    probe = textwrap.dedent(f"""\
+        import os
+        import signal
+        import time
+        from pathlib import Path
+
+        print("importing\t1.0", flush=True)
+        if os.fork() == 0:
+            # The helper keeps the reply pipe open after the leader is gone.
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            marker = Path({str(helper)!r})
+            marker.write_text(f"{{os.getpid()}} started", encoding="utf-8")
+            time.sleep(8)
+            marker.write_text(f"{{os.getpid()}} finished", encoding="utf-8")
+        else:
+            Path({str(leader)!r}).write_text(f"{{os.getpid()}} exited", encoding="utf-8")
+        os._exit(0)
+        """)
+
+    def proc_state(pid: int) -> str:
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return "gone"
+        return stat.rsplit(") ", 1)[1].split()[0]
+
+    with start_pyneat_supervisor(probe, deadline_s=3) as supervisor:
+        try:
+            until = time.monotonic() + 10
+            while True:
+                states = [
+                    p.read_text(encoding="utf-8").split() if p.exists() else []
+                    for p in (leader, helper)
+                ]
+                if states[0][1:] == ["exited"] and states[1][1:] == ["started"]:
+                    break
+                assert time.monotonic() < until, "probe leader and helper never became ready"
+                time.sleep(0.01)
+            leader_pid, helper_pid = (int(state[0]) for state in states)
+            # The exited leader stays unreaped while the helper holds the reply pipe.
+            while (leader_state := proc_state(leader_pid)) != "Z" and supervisor.poll() is None:
+                assert time.monotonic() < until, f"probe leader stayed in state {leader_state}"
+                time.sleep(0.01)
+            assert leader_state == "Z", "the leader did not exit before the deadline"
+            output, errors = supervisor.communicate(timeout=10)
+        finally:
+            # A failed check must not leave the context waiting on a live supervisor.
+            if supervisor.poll() is None:
+                supervisor.terminate()
+                try:
+                    supervisor.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    supervisor.kill()
+                    supervisor.wait()
+
+    assert supervisor.returncode == 124
+    assert output == b"importing\t1.0\n"
+    assert errors == b""
+    with pytest.raises(ProcessLookupError):
+        os.kill(leader_pid, 0)
+    assert_probe_stopped(helper_pid, "helper that kept the reply pipe")
+    assert helper.read_text(encoding="utf-8") == f"{helper_pid} started"
+
+
+@pytest.mark.parametrize(
+    ("ignore_term", "spawn_helper"),
+    [(False, False), (True, False), (False, True)],
+    ids=["term", "kill-after", "kill-helper-after-leader-exits"],
+)
+def test_devkit_pyneat_import_timeout_is_nonfatal(
+    tmp_path: Path, ignore_term: bool, spawn_helper: bool,
+) -> None:
+    env, selected_venv, _, _ = optional_distribution_env(tmp_path, "pyneat")
+    marker = tmp_path / "import-progress"
+    probe_pid = tmp_path / "import-pid"
+    helper_marker = tmp_path / "helper-progress"
+    helper_source = textwrap.dedent(f"""\
+        import os
+        import signal
+        import time
+        from pathlib import Path
+
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        progress = Path({str(helper_marker)!r})
+        progress.write_text(f"{{os.getpid()}} started", encoding="utf-8")
+        time.sleep(8)
+        progress.write_text(f"{{os.getpid()}} finished", encoding="utf-8")
+        """)
+    handler = "SIG_IGN" if ignore_term else "SIG_DFL"
+    make_pyneat_python(
+        selected_venv,
+        "1.0",
+        f"""\
+        import os
+        import signal
+        import subprocess
+        import sys
+        import time
+        from pathlib import Path
+
+        signal.signal(signal.SIGTERM, signal.{handler})
+        if {spawn_helper!r}:
+            # Inherit the private process group, but not the supervisor reply pipe.
+            subprocess.Popen(
+                [sys.executable, "-I", "-B", "-c", {helper_source!r}],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        Path({str(probe_pid)!r}).write_text(str(os.getpid()), encoding="utf-8")
+        progress = Path({str(marker)!r})
+        progress.write_text("started", encoding="utf-8")
+        time.sleep(10)
+        progress.write_text("finished", encoding="utf-8")
+        """,
+    )
+    # Run the real supervisor with a shorter deadline and the same TERM grace.
+    script = tmp_path / "neat"
+    source = NEAT.read_text(encoding="utf-8")
+    deadline = "deadline = time.monotonic() + 15"
+    assert source.count(deadline) == 1
+    write_exe(script, source.replace(deadline, "deadline = time.monotonic() + 2"))
+
+    def assert_probe_reaped() -> None:
+        assert marker.read_text(encoding="utf-8") == "started"
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(probe_pid.read_text(encoding="utf-8")), 0)
+        if spawn_helper:
+            helper_pid, state = helper_marker.read_text(encoding="utf-8").split()
+            assert state == "started"
+            assert_probe_stopped(int(helper_pid), "same-group helper")
+            assert helper_marker.read_text(encoding="utf-8") == f"{helper_pid} started"
+
+    text = run_neat(tmp_path, ["status", "--offline"], env, script=script)
+    assert text.returncode == 0, text.stderr
+    assert_probe_reaped()
+    line = component_line(text.stdout, "PyNeat")
+    assert "1.0" in line and "import timed out" in line
+    assert "import failed" not in line and "not installed" not in line
+    marker.unlink()
+    probe_pid.unlink()
+    if spawn_helper:
+        helper_marker.unlink()
+    result = run_neat(tmp_path, ["status", "--offline", "--json"], env, script=script)
+    assert result.returncode == 0, result.stderr
+    assert_probe_reaped()
+    payload = json.loads(result.stdout)
+    assert payload["schema"] == "sima.neat.status.v1"
+    pyneat = payload["components"]["pyneat"]
+    assert pyneat["version"] is None
+    assert pyneat["metadataVersion"] == "1.0"
+    assert pyneat["versionState"] == "importTimedOut"
+    assert text.stderr == result.stderr == ""
+
+
+@pytest.mark.parametrize("provider", ["missing", "broken", "untagged"])
+def test_insight_status_has_no_update_without_comparable_tag(tmp_path: Path, provider: str) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    env = base_env(tmp_path, bin_dir)
+    make_curl(bin_dir)
+    write_exe(
+        bin_dir / "dpkg-query",
+        '#!/usr/bin/env bash\n[[ ${@: -1} == sima-neat ]] && echo "installed 0.0.0+develop-1234567"\n',
+    )
+    insight_venv = Path(env["NEAT_INSIGHT_VENV_DIR"])
+    if provider != "missing":
+        (insight_venv / "bin").mkdir(parents=True)
+        if provider == "broken":
+            write_exe(insight_venv / "bin" / "python", "#!/usr/bin/env bash\nexit 7\n")
+        else:
+            make_pip(insight_venv / "bin" / "pip3", "neat-insight", "1.0")
+
+    proc = run_neat(tmp_path, ["--json"], env)
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    insight = payload["components"]["insight"]
+    assert insight["latestTag"] == "7654321"
+    assert insight["channel"] == "main" and insight["channelAssumed"] is True
+    assert insight["updateAvailable"] is None
+    assert insight["version"] == ("1.0" if provider == "untagged" else None)
+    assert insight["versionState"] == {
+        "missing": "missing", "broken": "unknown", "untagged": "installed",
+    }[provider]
+    found_venv = str(insight_venv) if provider != "missing" else None
+    assert insight["venv"] == payload["insight"]["venv"] == found_venv
+    assert payload["components"]["core"]["channel"] == "develop"
+    assert payload["components"]["core"]["updateAvailable"] is False
+
+    text = run_neat(tmp_path, [], env)
+    assert text.returncode == 0, text.stderr
+    line = component_line(text.stdout, "neat-insight")
+    assert "channel=main (assumed)" in line
+    assert ("venv=" in line) == (found_venv is not None)
+    assert "Update available:" not in text.stdout
+
+    if provider == "untagged":
+        # Explicit update planning keeps its own rule, as for an untagged Core.
+        plan = run_neat(tmp_path, ["update", "--insight-only", "--color=never"], env)
+        assert plan.returncode == 1
+        assert "refusing to update without confirmation" in plan.stderr
+        assert "neat-insight  1.0 -> 0.0.0+main.7654321 (" in plan.stdout
+
+
+@pytest.mark.parametrize("insight_outdated", [True, False], ids=["insight-update", "insight-current"])
+def test_untagged_core_is_not_reported_as_outdated(tmp_path: Path, insight_outdated: bool) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    make_curl(bin_dir)
+    # A Core version without a commit and without package provenance has no tag.
+    write_exe(
+        bin_dir / "dpkg-query",
+        '#!/usr/bin/env bash\n[[ ${@: -1} == sima-neat ]] && echo "installed 0.2.2"\n',
+    )
+    make_insight_admin(bin_dir, running=True)
+    env = base_env(tmp_path, bin_dir)
+    env["NO_COLOR"] = ""
+    insight_venv = Path(env["NEAT_INSIGHT_VENV_DIR"])
+    (insight_venv / "bin").mkdir(parents=True)
+    insight_version = "0.0.0+main." + ("1111111" if insight_outdated else "7654321")
+    make_pip(insight_venv / "bin" / "pip3", "neat-insight", insight_version)
+
+    text = run_neat(tmp_path, ["--color=always"], env)
+    assert text.returncode == 0, text.stderr
+    assert "\x1b[0;32m0.2.2" in component_line(text.stdout, "Neat core")
+    insight_color = "\x1b[0;33m" if insight_outdated else "\x1b[0;32m"
+    assert insight_color + insight_version in component_line(text.stdout, "neat-insight")
+    assert ("Update available:" in text.stdout) is insight_outdated
+
+    result = run_neat(tmp_path, ["--json"], env)
+    assert result.returncode == 0, result.stderr
+    components = json.loads(result.stdout)["components"]
+    assert components["core"]["version"] == "0.2.2"
+    assert components["core"]["tag"] is None
+    assert components["core"]["latestTag"] == "abcdef0"
+    assert components["core"]["updateAvailable"] is None
+    assert components["insight"]["updateAvailable"] is insight_outdated
+
+    # Explicit update planning keeps its own rule: it offers the latest Core.
+    plan = run_neat(tmp_path, ["update", "--core-only", "--color=never"], env)
+    assert plan.returncode == 1
+    assert "refusing to update without confirmation" in plan.stderr
+    assert "Neat core     0.2.2 -> 0.0.0+main-abcdef0 (" in plan.stdout
+
+
+@pytest.mark.parametrize(
+    ("channel", "broken"), [("main", False), ("develop", False), ("main", True)],
+)
+def test_insight_update_plan_distinguishes_first_install_from_unknown(
+    tmp_path: Path, channel: str, broken: bool,
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    env = base_env(tmp_path, bin_dir)
+    calls = tmp_path / "admin-calls"
+    make_insight_admin(bin_dir, calls=calls)
+    target = f"0.0.0+{channel}.7654321"
+    make_curl(bin_dir, insight_channel=channel, insight_version=target)
+    if broken:
+        insight_bin = Path(env["NEAT_INSIGHT_VENV_DIR"]) / "bin"
+        insight_bin.mkdir(parents=True)
+        write_exe(insight_bin / "python", "#!/usr/bin/env bash\nexit 7\n")
+    marker = tmp_path / "pyneat-import"
+    make_pyneat_python(
+        Path(env["HOME"]) / "pyneat", "1.0",
+        f"from pathlib import Path\nPath({str(marker)!r}).touch()\n",
+    )
+    args = ["update", "--insight-only"]
+    if channel != "main":
+        args += ["--channel", channel, "--tag", "7654321"]
+
+    proc = run_neat(tmp_path, args, env)
+    assert proc.returncode == 1
+    assert "refusing to update without confirmation" in proc.stderr
+    line = component_line(proc.stdout, "neat-insight")
+    if broken:
+        assert f"unknown -> {target}" in line
+        assert f"install {target}" not in line
+    else:
+        assumed = " (assumed)" if channel == "main" else ""
+        assert f"install {target} (channel={channel}{assumed}," in line
+    assert f"https://insight.test/{channel}/7654321/metadata.json" in line
+    assert calls.read_text(encoding="utf-8").splitlines() == ["insight-admin status"]
+    assert not marker.exists()
 
 
 @pytest.mark.parametrize("home_install", ["absent", "empty", "installed"])
@@ -1465,10 +2069,10 @@ def test_devkit_status_runtime_only_system_pyneat(tmp_path: Path, home_install: 
         encoding="utf-8",
     )
     env["DPKG_ADMINDIR"] = str(admindir)
-    make_metadata_python(Path(env["NEAT_SYSTEM_PYTHON"]).parents[1], "pyneat", "0.6.2")
+    make_pyneat_python(Path(env["NEAT_SYSTEM_PYTHON"]).parents[1], "0.6.2")
     if home_install != "absent":
-        make_metadata_python(
-            Path(env["HOME"]) / "pyneat", "pyneat", "0.7.0" if home_install == "installed" else None
+        make_pyneat_python(
+            Path(env["HOME"]) / "pyneat", "0.7.0" if home_install == "installed" else None
         )
     expected = "0.7.0" if home_install == "installed" else "0.6.2"
 
@@ -1481,6 +2085,7 @@ def test_devkit_status_runtime_only_system_pyneat(tmp_path: Path, home_install: 
     components = json.loads(result.stdout)["components"]
     assert components["core"]["version"] == "0.6.2"
     assert components["pyneat"]["version"] == expected
+    assert components["pyneat"]["versionState"] == "installed"
 
     if home_install == "absent":
         status.write_text(
@@ -1539,6 +2144,11 @@ def test_devkit_update_repairs_incomplete_core_on_recorded_channel(tmp_path: Pat
         encoding="utf-8",
     )
     env["DPKG_ADMINDIR"] = str(tmp_path)
+    import_marker = tmp_path / "pyneat-import"
+    make_pyneat_python(
+        Path(env["HOME"]) / "pyneat", "1.0",
+        f"from pathlib import Path\nPath({str(import_marker)!r}).touch()\n",
+    )
     make_curl(bin_dir)
     calls = tmp_path / "calls.log"
     write_exe(
@@ -1552,6 +2162,7 @@ def test_devkit_update_repairs_incomplete_core_on_recorded_channel(tmp_path: Pat
     proc = run_neat(tmp_path, ["update", "--yes", "--core-only"], env)
 
     assert proc.returncode == 0, proc.stderr
+    assert not import_marker.exists()
     assert calls.read_text(encoding="utf-8").splitlines() == [
         "install -m https://core.test/develop/1234567/metadata-minimal.json"
     ]
@@ -1564,7 +2175,10 @@ def test_optional_distribution_uses_selected_python_metadata_without_pip(
     tmp_path: Path, component: str, version: str | None, python_name: str,
 ) -> None:
     env, venv, package, label = optional_distribution_env(tmp_path, component)
-    make_metadata_python(venv, package, version)
+    if component == "pyneat":
+        make_pyneat_python(venv, version)
+    else:
+        make_metadata_python(venv, package, version)
     if python_name == "python3":
         (venv / "bin" / "python").unlink()
     assert not (venv / "bin" / "pip3").exists()
@@ -1577,6 +2191,8 @@ def test_optional_distribution_uses_selected_python_metadata_without_pip(
     payload = json.loads(json_proc.stdout)
     assert payload["schema"] == "sima.neat.status.v1"
     assert payload["components"][component]["version"] == version
+    assert payload["components"][component]["versionState"] == ("installed" if version else "missing")
+    assert "metadataVersion" not in payload["components"][component]
     if component == "insight" and version is not None:
         assert payload["components"][component]["channel"] == "develop"
         assert payload["components"][component]["tag"] == "1234567"
@@ -1588,7 +2204,10 @@ def test_optional_distribution_python_does_not_consult_stale_pip(
     tmp_path: Path, component: str, version: str | None,
 ) -> None:
     env, venv, package, _ = optional_distribution_env(tmp_path, component)
-    make_metadata_python(venv, package, version)
+    if component == "pyneat":
+        make_pyneat_python(venv, version)
+    else:
+        make_metadata_python(venv, package, version)
     calls = tmp_path / "pip-calls"
     write_exe(venv / "bin" / "pip3", f'#!/usr/bin/env bash\necho called > "{calls}"\nexit 99\n')
     proc = run_neat(tmp_path, ["--json", "--offline"], env)
@@ -1630,6 +2249,12 @@ def test_optional_distribution_unexpected_metadata_exception_is_nonfatal(
     assert "unknown" in component_line(proc.stdout, label)
     assert "metadata query failed (exit 1)" in proc.stderr
     assert "TypeError" in proc.stderr
+    json_proc = run_neat(tmp_path, ["--offline", "--json"], env)
+    assert json_proc.returncode == 0, json_proc.stderr
+    result = json.loads(json_proc.stdout)["components"][component]
+    assert result["version"] is None
+    assert result["versionState"] == "unknown"
+    assert "TypeError" in json_proc.stderr
 
 
 @pytest.mark.parametrize("component", ["pyneat", "insight"])
@@ -1668,7 +2293,7 @@ def test_optional_distribution_provider_fault_is_unknown_not_missing(
     assert json_proc.returncode == 0, json_proc.stderr
     payload = json.loads(json_proc.stdout)
     assert payload["components"][component]["version"] is None
-    assert "unknown" not in json_proc.stdout
+    assert payload["components"][component]["versionState"] == "unknown"
     assert reason in json_proc.stderr
 
 
