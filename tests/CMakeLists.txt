@@ -1850,6 +1850,23 @@ if (NOT rf_detr_small_pipeline_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   set_property(TEST rf_detr_small_pipeline_test APPEND PROPERTY LABELS "e2e;obj_detection")
 endif()
 
+# The Stamp pushed into a Model of several inputs, on the RF-DETR Small decoder of the test above,
+# registered once per backend. The two share no reference record: CI may run them on different
+# DevKit shards. Neither can skip.
+if (NOT model_inputs_stamp_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  add_pipeline_test(model_inputs_stamp_test
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/e2e_testing/model_inputs_stamp_test.cpp
+    ARGS --backend=gstreamer)
+  set_property(TEST model_inputs_stamp_test APPEND PROPERTY LABELS "e2e")
+  if (SIMANEAT_DATAFLOW_LINKED)
+    simaneat_add_test(NAME model_inputs_stamp_test_dataflow
+      COMMAND model_inputs_stamp_test --backend=dataflow)
+    simaneat_append_ctest_env(model_inputs_stamp_test_dataflow)
+    set_property(TEST model_inputs_stamp_test_dataflow APPEND PROPERTY LABELS
+      "strict;e2e;dataflow")
+  endif()
+endif()
+
 # Supertonic 3: the batch-2 vector estimator on synthetic inputs, then one guided latent update
 # through the batch-1 vocoder. CI prepares the Model Browser supertonic_3 w8a16_w16a16
 # vector_estimator and vocoder MPKs.
@@ -3496,6 +3513,8 @@ foreach(test
     clip_zero_shot_test
     detr_resnet50_multi_output_test
     rf_detr_small_pipeline_test
+    model_inputs_stamp_test
+    model_inputs_stamp_test_dataflow
     supertonic3_batch2_test
     edgetam_tracking_test
     preproc_dynamic_renegotiate_test

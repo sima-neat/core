@@ -114,6 +114,8 @@
     "clip_zero_shot_test": 19.0,
     "detr_resnet50_multi_output_test": 20.0,
     "rf_detr_small_pipeline_test": 30.0,
+    "model_inputs_stamp_test": 10.0,
+    "model_inputs_stamp_test_dataflow": 10.0,
     "supertonic3_batch2_test": 15.0,
     "edgetam_tracking_test": 22.0
   }
