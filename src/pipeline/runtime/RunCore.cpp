@@ -1674,6 +1674,7 @@ std::shared_ptr<RunCore> RunCore::start_pipeline_segment(const PipelineSegmentPl
         opt.tensor_input_opt_for_cv, std::move(opt.input_route_processor),
         std::move(opt.after_pipeline_start_for_test));
     core->source_events = opt.source_monitor.events;
+    core->pipeline.bus_errors = std::move(source.bus_errors);
     core->push_sample_policy = opt.push_sample_policy;
     core->pipeline.public_input_contract = public_contract;
     core->pipeline.loan_stall_label = "graph segment " + std::to_string(segment.id);

@@ -801,6 +801,53 @@ std::optional<NormalizedDiagnostic> missing_demux_video_pad(GstElement* pipeline
 
 } // namespace
 
+namespace {
+
+// Takes ownership of the messages. `pipeline` only feeds the optional dot dump.
+[[noreturn]] void throw_error_messages(std::vector<GstMessage*> messages, GstElement* pipeline,
+                                       const std::shared_ptr<DiagCtx>& diag, const char* where) {
+  std::optional<NormalizedDiagnostic> primary;
+  int primary_priority = -1;
+  for (GstMessage* msg : messages) {
+    const GstMessageType type = GST_MESSAGE_TYPE(msg);
+    RawGstError raw = parse_gst_error_message(msg);
+    const std::string source = raw.source_name.empty() ? "<unknown>" : raw.source_name;
+    NormalizedDiagnostic candidate = classify_gst_error(std::move(raw));
+    if (diag) {
+      // souphttpsrc embeds the entire request and redirect URIs in its debug message.
+      const auto detail = candidate.raw.factory_name == "souphttpsrc"
+                              ? render_diagnostic_body(candidate, false)
+                              : sanitize_gst_diagnostic_text(gst_message_to_string(msg));
+      diag->push_bus(gst_message_type_get_name(type), source, detail);
+    }
+    gst_message_unref(msg);
+
+    const int priority = diagnostic_priority(candidate);
+    if (!primary.has_value() || priority > primary_priority) {
+      primary = std::move(candidate);
+      primary_priority = priority;
+    }
+  }
+
+  maybe_dump_dot(pipeline, std::string(where) + "_error");
+
+  NormalizedDiagnostic diagnostic = std::move(*primary);
+  if (std::optional<NormalizedDiagnostic> missing_pad =
+          missing_demux_video_pad(pipeline, diag, diagnostic.raw)) {
+    missing_pad->raw = std::move(diagnostic.raw);
+    diagnostic = std::move(*missing_pad);
+  }
+  GraphReport rep = diag ? diag->snapshot_basic() : GraphReport{};
+  rep.error_code = diagnostic.error_code;
+  rep.repro_note =
+      render_diagnostic_body(diagnostic, ux::should_emit_gstreamer_for_current_context());
+  const std::string message =
+      pipeline_internal::error_util::decorate_error(rep.error_code, rep.repro_note);
+  throw NeatError(message, std::move(rep));
+}
+
+} // namespace
+
 void throw_if_bus_error(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag,
                         const char* where) {
   if (!pipeline)
@@ -822,46 +869,85 @@ void throw_if_bus_error(GstElement* pipeline, const std::shared_ptr<DiagCtx>& di
     }
   }
 
-  std::optional<NormalizedDiagnostic> primary;
-  int primary_priority = -1;
+  std::vector<GstMessage*> messages;
   do {
-    const GstMessageType type = GST_MESSAGE_TYPE(msg);
-    RawGstError raw = parse_gst_error_message(msg);
-    const std::string source = raw.source_name.empty() ? "<unknown>" : raw.source_name;
-    NormalizedDiagnostic candidate = classify_gst_error(std::move(raw));
-    if (diag) {
-      // souphttpsrc embeds the entire request and redirect URIs in its debug message.
-      const auto detail = candidate.raw.factory_name == "souphttpsrc"
-                              ? render_diagnostic_body(candidate, false)
-                              : sanitize_gst_diagnostic_text(gst_message_to_string(msg));
-      diag->push_bus(gst_message_type_get_name(type), source, detail);
-    }
-    gst_message_unref(msg);
-
-    const int priority = diagnostic_priority(candidate);
-    if (!primary.has_value() || priority > primary_priority) {
-      primary = std::move(candidate);
-      primary_priority = priority;
-    }
+    messages.push_back(msg);
     msg = gst_bus_pop_filtered(bus, GST_MESSAGE_ERROR);
   } while (msg);
   gst_object_unref(bus);
 
-  maybe_dump_dot(pipeline, std::string(where) + "_error");
+  throw_error_messages(std::move(messages), pipeline, diag, where);
+}
 
-  NormalizedDiagnostic diagnostic = std::move(*primary);
-  if (std::optional<NormalizedDiagnostic> missing_pad =
-          missing_demux_video_pad(pipeline, diag, diagnostic.raw)) {
-    missing_pad->raw = std::move(diagnostic.raw);
-    diagnostic = std::move(*missing_pad);
+struct BusErrorObserver::Seen {
+  std::mutex mu;
+  std::vector<GstMessage*> errors; // owned references
+  bool closed = false;
+
+  ~Seen() {
+    for (GstMessage* msg : errors)
+      gst_message_unref(msg);
   }
-  GraphReport rep = diag ? diag->snapshot_basic() : GraphReport{};
-  rep.error_code = diagnostic.error_code;
-  rep.repro_note =
-      render_diagnostic_body(diagnostic, ux::should_emit_gstreamer_for_current_context());
-  const std::string message =
-      pipeline_internal::error_util::decorate_error(rep.error_code, rep.repro_note);
-  throw NeatError(message, std::move(rep));
+};
+
+std::shared_ptr<BusErrorObserver> BusErrorObserver::attach(GstElement* pipeline) {
+  GstBus* bus = pipeline ? gst_element_get_bus(pipeline) : nullptr;
+  if (!bus)
+    return nullptr;
+
+  auto observer = std::shared_ptr<BusErrorObserver>(new BusErrorObserver());
+  observer->seen_ = std::make_shared<Seen>();
+  observer->bus_ = bus;
+  // The signal runs on the posting thread and leaves the message on the bus. The handler owns
+  // a reference to Seen, so an emission still running after the disconnect stays valid.
+  gst_bus_enable_sync_message_emission(bus);
+  const auto on_error = +[](GstBus*, GstMessage* msg, gpointer data) {
+    Seen& seen = **static_cast<std::shared_ptr<Seen>*>(data);
+    std::lock_guard<std::mutex> lock(seen.mu);
+    // drain_bus() posts a popped ERROR back, which emits the signal for it a second time.
+    if (seen.closed || std::find(seen.errors.begin(), seen.errors.end(), msg) != seen.errors.end())
+      return;
+    seen.errors.push_back(gst_message_ref(msg));
+  };
+  const auto drop_seen =
+      +[](gpointer data, GClosure*) { delete static_cast<std::shared_ptr<Seen>*>(data); };
+  observer->handler_ =
+      g_signal_connect_data(bus, "sync-message::error", G_CALLBACK(on_error),
+                            new std::shared_ptr<Seen>(observer->seen_), drop_seen, GConnectFlags{});
+  return observer;
+}
+
+BusErrorObserver::~BusErrorObserver() {
+  close();
+}
+
+void BusErrorObserver::close() {
+  std::vector<GstMessage*> dropped;
+  GstBus* bus = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(seen_->mu);
+    seen_->closed = true;
+    dropped.swap(seen_->errors);
+    bus = std::exchange(bus_, nullptr);
+  }
+  for (GstMessage* msg : dropped)
+    gst_message_unref(msg);
+  if (!bus)
+    return;
+  g_signal_handler_disconnect(bus, handler_);
+  gst_bus_disable_sync_message_emission(bus);
+  gst_object_unref(bus);
+}
+
+void BusErrorObserver::throw_if_error(const std::shared_ptr<DiagCtx>& diag, const char* where) {
+  std::vector<GstMessage*> messages;
+  {
+    std::lock_guard<std::mutex> lock(seen_->mu);
+    messages.swap(seen_->errors);
+  }
+  if (messages.empty())
+    return;
+  throw_error_messages(std::move(messages), nullptr, diag, where);
 }
 
 std::optional<GstSample*> try_pull_sample_sliced(GstElement* pipeline, GstElement* appsink,
