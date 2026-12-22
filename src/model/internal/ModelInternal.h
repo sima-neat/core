@@ -88,7 +88,8 @@ struct ModelAccess {
   static std::optional<std::pair<int, int>> fixed_boxdecode_original_size(const Model& model,
                                                                           const TensorList& inputs);
   // The image format build(inputs) fixes a runner of this Model to. Empty on a tensor route,
-  // and for a Tensor or Sample without image format metadata.
+  // for a Tensor or Sample without image format metadata, and for a Sample with no or several
+  // payloads.
   static std::string runner_image_format(const Model& model, const TensorList& inputs);
   static std::string runner_image_format(const Model& model, const Sample& inputs);
 #if defined(SIMA_WITH_OPENCV)

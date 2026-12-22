@@ -297,6 +297,9 @@ void check_runner_image_format() {
   }
   require(key(image, frame(PixelFormat::UNKNOWN)).empty(),
           "a Tensor without an image format must not change the runner");
+  Sample no_fields; // Model::run admits it: empty() is false for a Bundle.
+  no_fields.kind = SampleKind::Bundle;
+  require(key(image, no_fields).empty(), "a Bundle without fields must not change the runner");
 #if defined(SIMA_WITH_OPENCV)
   const std::vector<cv::Mat> color{cv::Mat::zeros(2, 2, CV_8UC3)};
   const std::vector<cv::Mat> gray{cv::Mat::zeros(2, 2, CV_8UC1)};

@@ -8341,7 +8341,8 @@ std::string ModelAccess::runner_image_format(const Model& model, const TensorLis
 }
 
 std::string ModelAccess::runner_image_format(const Model& model, const Sample& inputs) {
-  if (pipeline_requires_tensor_input(model.impl_->preprocess_plan))
+  // A Bundle may have no fields; build(inputs) rejects any count but one.
+  if (pipeline_requires_tensor_input(model.impl_->preprocess_plan) || inputs.size() != 1U)
     return {};
   return input_info_from_image_sample(inputs.front()).format;
 }
