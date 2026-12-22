@@ -24,24 +24,29 @@ sidebar_position: 9
 
 | 錯誤碼 | 意義 | 常見的解決方法 |
 | --- | --- | --- |
-| `misconfig.pipeline_shape` | 節點順序/形狀合約違規 | 確保對於推送管線，`Input()` 位於第一個位置，對於拉取管線，`Output()` 位於最後一個位置 |
-| `misconfig.caps` | 框架的 caps-override 或相鄰節點合約不匹配 | 調整 `caps_override` 和宣告的節點合約 |
-| `misconfig.input_shape` | 輸入的張量/影格/樣本的形狀或資料類型與模型的要求不符 | 請提供預期的形狀和資料類型，或設定模型預處理 |
+| `misconfig.pipeline_shape` | 圖形拓撲、輸入端點、階段選擇或選項組合無效 | 使用可用的輸入或階段，並檢查節點連線與選項 |
+| `misconfig.caps` | 框架 caps 覆寫、節點契約或 來源影格率不相符 | 對齊宣告的 caps 和影格率 |
+| `misconfig.input_shape` | 輸入缺失、數量錯誤，或形狀、配置或資料類型不相容 | 提供預期的輸入或設定模型前處理 |
 | `misconfig.runtime_abi_mismatch` | Neat 和一個執行階段外掛程式使用了不相容的 ABI | 請安裝版本相符的 Neat Library 和執行階段 |
 | `misconfig.graph_element_name` | 無法將穩定的節點名稱指派給自訂元素 | 為自訂元素提供穩定且獨一無二的名稱 |
 | `misconfig.input_capacity` | 來源圖片超過預處理輸入容量 | 請增加 `input_max_width` / `input_max_height`，或在模型階段之前縮放圖片 |
 | `misconfig.media_caps` | 相鄰的 GStreamer 階段需要不相容的媒體功能 | 請調整格式、解析度和幀率，或插入轉換 |
 | `misconfig.media_format` | 某個階段接收到不支援的媒體格式 | 請設定支援的格式，或插入格式轉換 |
 | `misconfig.tensor_dtype_missing` | 張量合約缺少 dtype/格式 | 在上游合約中宣告一個受支援的張量 dtype |
-| `misconfig.option_out_of_range` | 目前的張量設定選項無效 | 請選擇診斷工具中顯示的範圍內的數值 |
+| `misconfig.option_out_of_range` | 模型、前處理或節點選項值不受支援 | 使用診斷訊息指出的支援值或範圍 |
+| `misconfig.kernel_request` | 核心請求不符合運算合約。 | 準備階段前，請修正診斷指出的張量規格或參數。 |
+| `misconfig.kernel_unsupported` | 核心實作或執行目標不支援這項請求。 | 選擇受支援的實作、目標和格式，並使用相容的執行階段與韌體版本。 |
 | `build.parse_launch` | 一個 `gst_parse_launch` 失敗不再有更具體的分類。 | 請檢查附件中的報告，以了解語法分析器的上下文。 |
 | `build.pipeline_syntax` | 自訂 GStreamer 片段語法無效 | 使用 `gst-launch-1.0` 修正並驗證片段 |
 | `build.plugin_missing` | 一個必要的 GStreamer 元件或編解碼器外掛程式未安裝。 | 安裝/更換後，請檢查。 `gst-inspect-1.0` |
 | `build.property_invalid` | 某個元素的屬性未知或無效 | 請使用 `gst-inspect-1.0` 檢查屬性名稱和值 |
 | `runtime.pull` | 由於沒有更明確的根本原因，因此拉取操作失敗。| 請檢查隨附的報告以及第一個上游錯誤。|
+| `runtime.push` | 輸入提交遭拒，且沒有更明確的原因。 | 確認執行個體及其輸入端仍開啟，呼叫 `Run::run` 以同步執行，或提供可安全傳遞的影格。 |
 | `runtime.element_failed` | 某個階段在執行階段失敗，但沒有更明確的對應關係 | 請修正報告中出現問題的階段及其上游輸入 |
 | `runtime.output_timeout` | 核心未在觀察逾時期限內完成 | 保留相關緩衝區，直到執行完成或裝置復原經過驗證 |
 | `runtime.unexpected_eos` | 管線在達到預期結束之前就結束了，導致缺少必要的輸出 | 請檢查是否過早達到來源的結束，並確保提供足夠的輸入 |
+| `runtime.kernel_binding` | 核心緩衝區繫結不符合已準備的合約。 | 檢查緩衝區範圍、對齊、存取權限、是否保有擁有權，以及所選裝置能否存取。 |
+| `runtime.kernel_dependency` | 上游相依作業在核心執行前失敗。 | 請修正上游錯誤。不要使用受到相依作業失敗影響的輸出。 |
 | `io.parse` | JSON 或階段設定解析/結構驗證失敗 | 驗證設定語法和必要欄位 |
 | `io.open` | 圖形檔案儲存/載入時，開啟/讀取/寫入失敗 | 請檢查路徑是否存在、權限是否正確，以及儲存裝置的健康狀況 |
 | `io.file_not_found` | 輸入檔案不存在 | 請檢查檔案路徑，並確認檔案是否存在於 DevKit 中。 |
@@ -65,6 +70,13 @@ sidebar_position: 9
 
 `PullError.code` 使用相同的分類法（不僅僅是異常路徑）。
 請參閱 [錯誤碼目錄](/reference/error-codes)，以了解 C++ 和 Python 常數名稱，以及針對先前粗略程式碼的應用程式的遷移指南。
+
+遇到提交輸入或驗證選項時發生的例外狀況，請捕捉 `NeatError` 並使用其錯誤碼，
+而非比對訊息前綴。`push` 或 `try_push` 傳回 false 仍只表示背壓或輸入端關閉等一般拒絕，
+而非例外狀況。
+`Run::run` 或 `Model::Runner::run` 的提交遭拒時會擲出 `NeatError`；若有終止錯誤則使用其錯誤碼，
+否則使用 `runtime.push`。等待輸出的行為不變：逾時或串流關閉會擲出 `std::runtime_error`
+（Python 中為 `RuntimeError`），等待期間的終止錯誤則保留其原本的報告。
 
 生產訊息會故意省略 GStreamer 內部細節。外掛程式除錯詳細程度會新增原始 GError 網域/程式碼、元素工廠、訊息和結構化外掛程式詳細資訊。已識別的憑證和 URL 秘密參數（包括 URI 使用者資訊、`auth`、`playback-token`、`hdnts`、`stream-key` 和 `tkn`）在儲存任何形式的資料之前都會被刪除。面向報告的管線字串、節點片段、重現命令和序列化的 JSON 會被刪除，而不會更改內部保存的可執行管線。
 
@@ -153,6 +165,29 @@ std::cout << report.to_text() << telemetry;
 
 對於要測量的時間範圍，請使用 `Run::start_measurement()`，並將傳回的 `MeasureReport` 傳遞給
 `run_to_json(run, report, ...)` / `save_run_json(run, report, ...)`。由於無法在沒有時間範圍內局部計數器的情況下精確地減去累計的最小值/最大值計數器，因此標記為不可用的測量時間範圍節點為 `min_ms`/`max_ms`。
+
+在同一次執行中啟動新的量測範圍會取代先前的範圍。停止先前的範圍時，不會傳回延遲樣本或
+選用的診斷資料，但仍會回報該範圍從開始到停止的計數差值、經過時間和輸送量。計數差值可能包含
+新範圍也計入的操作。停止先前的範圍不會影響新範圍的量測。
+
+量測開始前會先設定追蹤。如果追蹤是選用的（`Auto`），新範圍會先釋放本次執行先前的收集器。
+如果其他執行正在使用收集器，量測會繼續，但不會追蹤。如果無法啟動必要的 `Lttng` 追蹤，
+先前的範圍仍會維持作用中。
+
+啟用 `MeasureOptions.include_edge_latency` 後，佇列停留時間是指項目在同一個實體佇列中從入列
+到確認出列所經過的時間。兩者都必須發生在同一個量測區間內。在等待零複製借用期間，將項目放回
+佇列會保留原始入列時間。重試成功時只計一次，並包含等待時間。遭淘汰的項目不計入樣本。
+樣本數統計的是交付次數，而非不重複的影格數。每個佇列的樣本數不超過 4,096 時，百分位數是精確的；超過此上限時，報告會
+警告百分位數無法使用，並將該列標為 `reliable=false`。計數、總時間、平均值、最小值和最大值仍
+是整個量測區間的精確值。Pad 傳輸的統計列只提供計數、總時間與平均值；邊界資料流的統計列只提供計數。
+
+在以圖為基礎的執行中，`input.push_count` 計算已接受的訊息數。`input.avg_push_us` 涵蓋接受輸入所需的時間，
+包括等待佇列出現空位的時間，不包含圖的執行時間或底層串流的推送耗時。`outputs_ready` 計算輸出發布至
+終端佇列的次數，`outputs_pulled` 則計算成功拉取的次數。`outputs_dropped` 包含終端佇列溢位時遭淘汰的項目，
+以及因所有位置都已保留而捨棄的新項目。取代舊項目的新項目會計入發布次數，遭拒絕的項目則不會。
+
+圖會跨所有輸出和串流量測相鄰兩次成功拉取之間的間隔。針對同一筆輸入的兩次拉取也會計入一筆間隔。
+即使無法將輸出與輸入對應，間隔量測也不會中斷。線性執行則量測輸出到達之間的間隔。
 
 重要提示：目前的 DVT 板可以驗證選項設定和 JSON 結構，但其功率讀數不被視為數值上可靠。SOM 硬體是預期的用於功率數值驗證的平台。
 

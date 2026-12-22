@@ -42,6 +42,8 @@ Use the constructor that matches your source data.
 | Python list | `pyneat.Tensor.from_list(data, shape=..., dtype=...)` |
 | Encoded media bytes | `pyneat.Sample.from_encoded(data, caps_string, port_name=...)` |
 
+When you omit `dtype`, `Tensor.from_list` converts lists of Python integers that NumPy reads as `int64` to `Int32`. The first value outside `-2147483648` to `2147483647` raises `ValueError` with its index and value. If your model accepts floating-point input, `dtype="float64"` preserves every integer from `-(2**53)` through `2**53` exactly.
+
 Use `copy=True` when the source buffer might go away before Neat finishes reading it. Use `copy=False` only when your app owns the lifetime. No mystery buffers.
 
 <CodeTabs>
@@ -114,6 +116,10 @@ run.push("video", [sample])
 
 The `caps_string` tells the graph what the bytes mean. `port_name` ties the sample to the graph input name. If you have decoded pixels, do not use this path; create an image tensor or image sample instead.
 
+Pass the source presentation timestamp as `pts_ns`. If the source also provides a decode timestamp, pass it as `dts_ns`; it can differ from the presentation timestamp when frames are reordered. If you don't have a decode timestamp, leave it unset rather than copying the presentation timestamp.
+
+When you push a sample into an `Input`, it preserves either supplied timestamp, including zero. This applies to raw frames as well as encoded data. With automatic timestamping enabled, the input sets both timestamps only for a frame that has neither. It uses the pipeline's running time when the input hands the frame to `appsrc`, if it is available then. Otherwise, on a non-live input (`is_live=False`), it uses the running time when the frame leaves the input queue, if it is available by then; the very first frame can leave earlier and stay untimed. Frames still waiting in the queue when the first frame is stamped at handoff get no later time than that frame. With asynchronous input the handoff can be later than the `push` call, so pass `pts_ns` when you need the capture time. Automatic timestamps apply to the outgoing `GstBuffer`. If the source explicitly marked a timestamp invalid, the returned `Sample` can still report `-1` for that field. Set `do_timestamp=False` on the input to disable this fallback.
+
 For a parsed H.265 access unit, use
 `video/x-h265,parsed=true,stream-format=byte-stream,alignment=au`. The H.265
 decoder path requires HEVC Main profile, 8-bit, 4:2:0 input.
@@ -172,21 +178,22 @@ Inspect specs before you allocate inputs or decode outputs.
 
 ```python
 for spec in model.input_specs():
-    print(spec.shape, spec.dtype, spec.layout)
+    print(spec.shape, spec.dtypes)
 
 for spec in model.output_specs():
-    print(spec.shape, spec.dtype, spec.layout)
+    print(spec.shape, spec.dtypes)
 ```
 
-A tensor contract can include:
+Each spec is a `TensorConstraint`: it describes the requirements for a tensor at that boundary.
 
-- shape and byte size;
-- `TensorDType`, such as integer, float, or BF16 payloads;
-- `TensorLayout`, such as HWC or model-specific tensor layout;
-- image pixel format through image semantic metadata;
-- quantization, tessellation, detection, text, audio, byte-stream, encoded, or preprocess semantic metadata.
+- `dtypes` lists acceptable data types. An empty list places no restriction on dtype.
+- `rank` gives the required number of axes, or `-1` for any rank. In `shape`, `-1` marks a dynamic axis.
+- `image_format` optionally constrains the pixel format for an image tensor.
+- `device` and `allowed_devices` constrain the tensor's device. `preferred_device` is a placement hint, not a requirement.
+- `required_segments` and `required_segment_names` constrain memory segments. `allow_composite` controls whether composite tensors are accepted.
 
-Do not assume every public boundary is FP32. Read the spec.
+Read `dtype`, `layout`, and `semantic` on the actual tensor, not on the spec.
+Do not assume every public boundary is FP32.
 
 ## Decode model output
 
@@ -198,7 +205,7 @@ Start with raw tensors. Decode only when the output contract says the payload is
 | Packed boxes as tensors | `pyneat.decode_bbox(outputs, clamp_to=(width, height), top_k=..., strict=...)` | One float32 `[N, 6]` tensor per input: `x1`, `y1`, `x2`, `y2`, `score`, `class_id` |
 | One packed box tensor as typed records | `pyneat.detections.decode_bbox_tensor(tensor, width, height, expected_topk=..., strict=...)` | `BoxDecodeResult` with `boxes` records and retained raw bytes |
 | Packed pose | `pyneat.decode_pose(outputs, clamp_to=(width, height), top_k=..., strict=...)` | Boxes plus keypoints |
-| Packed segmentation | `pyneat.decode_segmentation(outputs, clamp_to=(width, height), top_k=..., strict=...)` | Boxes plus masks |
+| Packed segmentation | `pyneat.decode_segmentation(outputs, clamp_to=(width, height), top_k=..., strict=...)` | Boxes plus masks. With preprocess metadata, boxes use source pixels; YOLO masks use the model grid. See [Overlay YOLO masks](/reference/boxdecode_decode_types#overlay-yolo-masks) |
 
 ```python
 outputs = model.run([tensor], timeout_ms=2000)
@@ -239,6 +246,16 @@ Common fields:
 
 Python `Sample` is iterable. A non-bundle sample behaves like one logical item; a bundle iterates over its `fields`.
 
+In Python, reading `sample.tensor` or `sample.tensors` copies the tensor metadata and shares the underlying data. Editing `sample.tensor.route.name` directly changes only the temporary copy. To update the sample, edit the copy and assign it back.
+
+```python
+tensor = sample.tensor
+tensor.route.name = "boxes"
+sample.tensor = tensor
+```
+
+For a `TensorSet`, read the list once with `tensors = sample.tensors`. Edit the entries and assign the whole list back with `sample.tensors = tensors`.
+
 ### Choose `TensorSet` or `Bundle`
 
 `TensorSet` and `Bundle` both carry more than one payload, but they mean different things:
@@ -250,10 +267,14 @@ Python `Sample` is iterable. A non-bundle sample behaves like one logical item; 
 
 Use `TensorSet` when downstream code should treat the tensors as one result. Use `Bundle` when downstream code should route or inspect fields separately. If you mix those up, the bytes may still move, but the meaning gets mugged in an alley.
 
+For a named asynchronous input that accepts bundles, put the `Bundle` in a batch of one. Passing it directly in C++ exposes its fields as batch entries. An ordinary input receives those entries separately. A multi-input model can consume them together in `input_specs()` order for one inference. Set `stream_id` and `frame_id` on the inner bundle so the IDs and named fields are submitted together. If `push` returns `false`, do not wait for a result from that submission.
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
 ```cpp
+#include <stdexcept>
+
 auto image = simaai::neat::make_tensor_sample("image", image_tensor);
 auto metadata = simaai::neat::make_tensor_sample(
     "metadata",
@@ -263,7 +284,11 @@ auto bundle = simaai::neat::make_bundle_sample({image, metadata});
 bundle.stream_id = "camera-0";
 bundle.frame_id = frame_number;
 
-run.push("request", bundle);
+simaai::neat::Sample batch;
+batch.push_back(bundle);
+if (!run.push("request", batch)) {
+  throw std::runtime_error("Push to request was refused");
+}
 ```
 
 </CodeTab>
@@ -279,7 +304,8 @@ bundle.append(metadata)
 bundle.stream_id = "camera-0"
 bundle.frame_id = frame_number
 
-run.push("request", [bundle])
+if not run.push("request", [bundle]):
+    raise RuntimeError("Push to request was refused")
 ```
 
 </CodeTab>
@@ -349,7 +375,7 @@ You do not need these types for first inference, but they are useful when you ar
 
 | Type | Use it when |
 | --- | --- |
-| `TensorConstraint` / `TensorSpec` | You need to check dtype, rank, shape, device, image format, or segment constraints before sending a tensor. |
+| `TensorConstraint` / `TensorSpec` | Check which data types, ranks, shapes, devices, image formats, or memory segments a tensor must match before sending it. |
 | `DeviceType` | You need to inspect whether a tensor is associated with CPU, APU, CVU, MLA, or an unknown device. |
 | `StorageKind` | You need to understand whether storage is CPU-owned, external CPU memory, a GStreamer sample, or a device handle. |
 | `PlaneRole` | You are inspecting multi-plane media such as Y, U, V, or UV planes. |

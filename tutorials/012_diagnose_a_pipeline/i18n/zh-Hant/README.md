@@ -11,29 +11,31 @@
 
 ## Concept
 
-透過三個檢查來初步診斷管線：`graph.validate()`、一次測量的 `run.run()`，以及 `MeasureReport` 診斷，以判斷它是否已正確連接，以及它的效能如何，然後再進行深入的除錯。
+依序執行三個步驟，初步診斷管線：以具代表性的輸入檢查圖、處理一個影格並量測，再查看 `MeasureReport` 的診斷資訊。
 
 ## Walkthrough
 
-當管線出現問題時，人們往往傾向於直接進行元件層級的除錯。本章介紹一種更經濟的初步方法：一種可重複的初步檢測流程，它會依序回答三個問題——*圖的合約是否有效？單次執行是否成功？執行階段診斷顯示了什麼？* 它可以在幾秒鐘內捕獲大多數的錯誤設定，防止問題演變成耗時數小時的除錯過程，並且它適用於與第 004 章中相同的最簡輸入 → 輸出圖。
+在逐一除錯前，先檢查第 004 章建立的最簡 Input → Output 圖。圖能接受輸入嗎？單次執行能成功嗎？量測計數器顯示了什麼？
 
-在本章結束時，您將驗證圖的合約，執行單次測量的框架，並列印測量報告，以確定管線是否正常運作。
+### 使用輸入檢查圖 {#step-validate-graph}
 
-### 驗證合約 {#step-validate-graph}
+這個線性圖以 `Input()` 節點接收應用程式提供的資料，因此檢查時需要一個具代表性的影格。不帶輸入的驗證適用於能在暫停狀態下完成預滾（preroll）的來源。若是即時來源，請改為呼叫 `build()`，並以設有逾時的 `pull()` 確認是否收到影格。
 
-`validate()` 是一種合約層級的檢查，它在 `build()` 之前執行。它會測試節點順序、限制和後端解析路徑，而無需串流任何資料，並傳回一份報告，其中包含標準的 `error_code`。一個空的/`ok` 代碼表示圖的結構是健全的；任何其他代碼都會將錯誤分類（請參閱下方的錯誤分類），以便您知道從何處開始查找。首先執行此操作意味著您永遠不會浪費時間在一個從未能夠建立的圖的執行階段行為上進行除錯。
+**C++:** 建立執行物件前，先呼叫 `graph.validate(ValidateOptions{}, rgb)`。傳入影格的驗證只會對非即時輸入檢查 caps 與預滾（preroll），因此範例設定 `is_live = false`。若使用預設的即時輸入，即使圖正常也會以 `runtime.pull` 逾時。`error_code` 為空表示驗證成功。如果錯誤代碼不為空，範例會輸出報告中的 `repro_note` 並結束，不會建立執行物件或進行量測。
 
-### 執行單個測量的框架 {#step-run-with-measurement}
+**Python:** `graph.build([tensor], ropt)` 會用此影格檢查圖：建置時會推送該影格一次，並捨棄其輸出。若失敗，會在量測前引發錯誤。範例不會另行輸出一行驗證結果。
 
-接下來，在 `start_measurement()` 視窗內建立並執行單個確定性的框架。`output_memory = Owned` 要求提供已擁有的輸出緩衝區，以便在呼叫後結果保持有效。一個框架就足夠了：如果它成功，則表示管線正在運作；如果它拋出異常，則該異常會包含一份結構化的報告，您可以像 `validate()` 一樣對其進行分類。
+### 處理並量測單一影格 {#step-run-with-measurement}
+
+建置完成後，在 `start_measurement()` 開始的量測區間內，將一個內容固定的影格傳給 `run.run()`。`output_memory = Owned` 讓結果擁有輸出緩衝區，因此呼叫結束後結果仍然有效。建置不計入量測。若發生 `NeatError`，請先查看結構化診斷資訊，再繼續分析效能。
 
 ### 讀取執行階段診斷 {#step-read-diagnostics}
 
-在記錄了一次執行後，`MeasureReport` 會總結管線的健康狀況：計數器（`inputs_enqueued`、`outputs_pulled`、丟棄的資料）、端到端延遲、節點指標、外掛程式/核心計時、邊緣計時以及可選的功耗。`MeasureReport::to_text()` 是您在升級到探測和 DOT 圖（如 [實際應用](#in-practice) 中所述）之前捕獲的基準。
+範例會輸出 `MeasureReport` 的兩個計數器（`inputs_enqueued` 和 `outputs_pulled`）與文字報告的長度。若要進一步診斷，請先用 `measured.to_text()` 取得完整報告，再使用[實際應用](#in-practice)中介紹的探針與 DOT 圖。
 
 ## Run
 
-執行它，您應該會看到驗證程式碼和測量報告列印到標準輸出。從 **Neat 安裝根目錄**（包含 `share/` 和 `lib/` 的目錄）執行 **Python** 和 **C++（預先建置）** 命令；從 **儲存庫根目錄** 執行 **從原始碼建置** 命令。本章不需要模型封存檔。
+從 **Neat 安裝根目錄**（包含 `share/` 和 `lib/` 的目錄）執行 **Python** 和 **C++（預先建置）** 命令。**從原始碼建置**的命令則從**儲存庫根目錄**執行。本章不需要模型封存檔。
 
 **Python:**
 ```bash
@@ -51,7 +53,7 @@ python3 share/sima-neat/tutorials/012_diagnose_a_pipeline/diagnose_a_pipeline.py
 ./build/tutorials-standalone/tutorial_012_diagnose_a_pipeline
 ```
 
-預期的輸出結果（計數器值和摘要字串會因每次執行而異）：
+**C++** 預期輸出（報告長度可能因執行結果而異）：
 
 ```text
 validate.error_code=
@@ -60,7 +62,14 @@ measure.text_size=...
 [OK] 012_diagnose_a_pipeline
 ```
 
-（Python 建構會輸出 `validate_error_code=`、`inputs_enqueued=... outputs_pulled=...` 和 `measure_text_size=...`。）若要將本章的 C++ 原始程式碼整合到您自己的專案中，並使用自訂的 `CMakeLists.txt`（無需額外的資料夾），請參閱登陸頁面上的 [如何執行教學](/tutorials#compile-a-copy-yourself)。
+**Python** 預期輸出：
+
+```text
+inputs_enqueued=1 outputs_pulled=1
+measure_text_size=...
+```
+
+若要將本章的 C++ 原始碼整合到自己的專案，請使用自訂的 `CMakeLists.txt`（不需要 extras 資料夾）。詳情請參閱首頁的[如何執行教學](/tutorials#compile-a-copy-yourself)。
 
 ## In Practice
 
@@ -84,7 +93,7 @@ measure.text_size=...
 
 | 錯誤程式碼 | 意義 | 一般解決方案 |
 |---|---|---|
-| `misconfig.pipeline_shape` | 節點順序/形狀合約違規 | 確保對於推動型管線，`Input()` 位於最前面，對於拉動型管線，`Output()` 位於最後面 |
+| `misconfig.pipeline_shape` | 圖的結構或呼叫方式不符合管線需求 | 檢查節點順序（推送式管線以 `Input()` 為首，拉取式管線以 `Output()` 為末）。若是線性推送圖，C++ 請設定 `is_live = false` 並在驗證時傳入輸入資料，Python 則在建置時傳入。 |
 | `misconfig.caps` | 框架的 caps-override 或相鄰節點合約不匹配 | 對齊 `caps_override` 和已宣告的節點合約 |
 | `misconfig.media_caps` | 執行階段 GStreamer 媒體協商不匹配 | 對齊格式、解析度、幀率或插入轉換 |
 | `misconfig.input_shape` | 輸入張量/幀/樣本形狀/佈局不匹配 | 驗證寬度/高度/深度、佈局、dtype、儲存 |
@@ -106,7 +115,11 @@ measure.text_size=...
 #include "pipeline/NeatError.h"
 
 try {
-  auto run = graph.build(input);
+  auto run = graph.build(input);  // may check the graph with input; keeps no output
+  if (!run.push(input)) {
+    // Not accepted: report run.last_error() and stop.
+    return;
+  }
   simaai::neat::Sample out;
   simaai::neat::PullError perr;
   const auto st = run.pull(500, out, &perr);
