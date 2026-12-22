@@ -32,7 +32,9 @@ NOT_POSITIVE = "QueueOptions.max_buffers must be positive when set"
 
 def _options(max_buffers, policy):
   options = pn.QueueOptions()
-  options.max_buffers = max_buffers
+  # The setter refuses None. An unset limit is a fresh QueueOptions.
+  if max_buffers is not None:
+    options.max_buffers = max_buffers
   options.overflow_policy = policy
   return options
 
