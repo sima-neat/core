@@ -111,16 +111,17 @@ TensorList tensor_push_items(const Tensor& input, const char* where) {
   if (!is_positional_record(input)) {
     error_util::throw_session_error(
         error_codes::kInputShape,
-        std::string(where) + ": a record with named fields is not supported before H1; push a "
-                             "positional record (Tensor::record)");
+        std::string(where) + ": a record with named fields cannot be pushed; push its fields as "
+                             "a positional record (Tensor::record)");
   }
   const auto fields = input.fields();
   for (const Tensor& field : fields) {
     if (field.is_record()) {
       error_util::throw_session_error(error_codes::kInputShape,
                                       std::string(where) +
-                                          ": a record whose field is a record is not supported "
-                                          "before H1");
+                                          ": a record whose field is a record cannot be pushed; "
+                                          "push its tensors (Tensor::leaves) as one positional "
+                                          "record (Tensor::record)");
     }
   }
   return TensorList(fields.begin(), fields.end());
@@ -137,9 +138,9 @@ std::optional<TensorList> list_record_fields(const TensorList& inputs, const cha
     if (tensor.is_record()) {
       error_util::throw_session_error(error_codes::kInputShape,
                                       std::string(where) +
-                                          ": a record inside a list of several tensors is not "
-                                          "supported before H1; push the record alone, or its "
-                                          "fields as the list");
+                                          ": a record inside a list of several tensors cannot "
+                                          "be pushed; push the record alone, or its fields as "
+                                          "the list");
     }
   }
   return std::nullopt;
