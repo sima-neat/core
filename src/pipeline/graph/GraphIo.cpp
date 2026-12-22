@@ -797,8 +797,9 @@ void write_preprocess_meta_json(std::ostream& oss, const PreprocessMetaTemplate&
   oss << "]}";
 }
 
-int checked_json_integer(const JsonValue& v, const std::string& field) {
-  int result = 0;
+template <typename Int = int>
+Int checked_json_integer(const JsonValue& v, const std::string& field) {
+  Int result = 0;
   const char* end = v.str.data() + v.str.size();
   const auto [ptr, ec] = std::from_chars(v.str.data(), end, result);
   if (v.type != JsonValue::Type::Number || ec != std::errc{} || ptr != end)
@@ -982,7 +983,26 @@ void write_output_options_json(std::ostream& oss, const OutputOptions& opt) {
       << "\"drop\":" << (opt.drop ? "true" : "false") << ","
       << "\"sync\":" << (opt.sync ? "true" : "false") << "," << "\"combine_policy\":\""
       << combine_policy_name(opt.combine_policy)
-      << "\",\"placement\":" << static_cast<int>(opt.placement) << "}";
+      << "\",\"placement\":" << static_cast<int>(opt.placement);
+  // Written only when set: the file of a graph without a match stays what it was.
+  if (opt.match_within) {
+    oss << ",\"match_within_ms\":" << opt.match_within->count();
+  }
+  if (!opt.reuse_last.empty()) {
+    oss << ",\"reuse_last_ms\":{";
+    const char* separator = "";
+    for (const auto& [branch, age] : opt.reuse_last) {
+      oss << separator << "\"" << json_escape(branch) << "\":";
+      if (age == std::chrono::milliseconds::max()) {
+        oss << "null"; // any age
+      } else {
+        oss << age.count();
+      }
+      separator = ",";
+    }
+    oss << "}";
+  }
+  oss << "}";
 }
 
 OutputOptions parse_output_options(const JsonValue::JsonObject& obj) {
@@ -999,6 +1019,20 @@ OutputOptions parse_output_options(const JsonValue::JsonObject& obj) {
   }
   opt.combine_policy = parse_combine_policy(
       string_field(obj, "combine_policy", combine_policy_name(opt.combine_policy)));
+  if (const auto* within = object_field(obj, "match_within_ms")) {
+    opt.match_within =
+        std::chrono::milliseconds(checked_json_integer<std::int64_t>(*within, "match_within_ms"));
+  }
+  if (const auto* reused = object_field(obj, "reuse_last_ms")) {
+    if (!reused->obj)
+      throw_io_error(error_codes::kIoParse, "Graph::load", "", "reuse_last_ms requires an object");
+    for (const auto& [branch, age] : *reused->obj) {
+      opt.reuse_last[branch] =
+          age.type == JsonValue::Type::Null
+              ? std::chrono::milliseconds::max()
+              : std::chrono::milliseconds(checked_json_integer<std::int64_t>(age, branch));
+    }
+  }
   return opt;
 }
 

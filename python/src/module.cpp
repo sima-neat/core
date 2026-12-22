@@ -2645,8 +2645,21 @@ NB_MODULE(_pyneat_core, m) {
           "Why there is no value (code, message); empty for Ok.")
       .def(
           "value", [](const simaai::neat::Result<TensorList>& r) { return r.value(); },
-          "The item's list of Tensors (each carrying the item's Stamp); raises NeatError "
+          "The item's list of Tensors (each carrying its item's Stamp); raises NeatError "
           "(error_code = the result's code, runtime.pull by default) when there is none.")
+      .def(
+          "__getitem__",
+          [](const simaai::neat::Result<TensorList>& r, const std::string& branch) {
+            try {
+              return r[branch];
+            } catch (const std::out_of_range& e) {
+              throw nb::key_error(e.what());
+            }
+          },
+          "branch"_a,
+          "The item of the branch named `branch` of a matched result "
+          "(OutputOptions.match_within_ms): one Tensor, with its own stamp. KeyError, listing the "
+          "branches, for another name or a result that is no match.")
       .def("__repr__", [](const simaai::neat::Result<TensorList>& r) {
         std::string out =
             std::string("PullResult(status=PullStatus.") + pull_status_name(r.status());
@@ -4387,6 +4400,46 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("sync", &simaai::neat::OutputOptions::sync)
       .def_rw("combine_policy", &simaai::neat::OutputOptions::combine_policy)
       .def_rw("placement", &simaai::neat::OutputOptions::placement)
+      .def_prop_rw(
+          "match_within_ms",
+          [](const simaai::neat::OutputOptions& o) -> std::optional<std::int64_t> {
+            return o.match_within ? std::optional<std::int64_t>(o.match_within->count())
+                                  : std::nullopt;
+          },
+          [](simaai::neat::OutputOptions& o, std::optional<std::int64_t> ms) {
+            o.match_within.reset();
+            if (ms) {
+              o.match_within = std::chrono::milliseconds(*ms);
+            }
+          },
+          nb::for_setter(nb::arg("ms").none()),
+          "Match branches by capture time: connect two to eight branches to this Output, and each "
+          "result holds one item of each, captured at most this many milliseconds apart, the "
+          "closest ones. Every item is used once; one without a partner is dropped. Read a result "
+          "by branch name: result[\"objects\"]. None: no matching.")
+      .def_prop_rw(
+          "reuse_last",
+          [](const simaai::neat::OutputOptions& o) {
+            nb::dict ages;
+            for (const auto& [branch, age] : o.reuse_last) {
+              ages[branch.c_str()] = age == std::chrono::milliseconds::max()
+                                         ? nb::object(nb::none())
+                                         : nb::object(nb::int_(age.count()));
+            }
+            // Read-only: an assignment to one entry of this copy would be lost without a word.
+            return nb::module_::import_("types").attr("MappingProxyType")(ages);
+          },
+          [](simaai::neat::OutputOptions& o,
+             const std::map<std::string, std::optional<std::int64_t>>& ages) {
+            o.reuse_last.clear();
+            for (const auto& [branch, ms] : ages) {
+              o.reuse_last[branch] =
+                  ms ? std::chrono::milliseconds(*ms) : std::chrono::milliseconds::max();
+            }
+          },
+          "Branches whose last item stays valid and is used again, such as a position: the "
+          "branch's name and how old that item may be in milliseconds (None: any age). Assign a "
+          "whole dict; the value read back is read-only.")
       .def_static("latest", &simaai::neat::OutputOptions::Latest)
       .def_static("every_frame", &simaai::neat::OutputOptions::EveryFrame, "max_buffers"_a = 30)
       .def_static("clocked", &simaai::neat::OutputOptions::Clocked, "max_buffers"_a = 1);

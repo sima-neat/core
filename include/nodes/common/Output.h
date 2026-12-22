@@ -11,7 +11,10 @@
 
 #include "builder/Node.h"
 
+#include <chrono>
+#include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -66,6 +69,19 @@ struct OutputOptions {
   bool sync = false;   ///< If true, sync to the pipeline clock (slower, but matches realtime).
   CombinePolicy combine_policy = CombinePolicy::None; ///< Multi-producer Graph combine policy.
   OutputPlacement placement = OutputPlacement::Auto;  ///< Core-owned output storage requirement.
+
+  /// Match branches by capture time: connect two to eight branches to this Output, and each result
+  /// holds one item of each, captured at most this far apart (`Stamp::source_time`), the closest
+  /// ones. Every item is used once; one without a partner is dropped, and the next match follows.
+  /// Read a result by branch name: `result["objects"]`. Unset: no matching. Runs on the Dataflow
+  /// backend. Not together with `combine_policy`.
+  std::optional<std::chrono::milliseconds> match_within{};
+  /// Branches whose last item stays valid and is used again, such as a position: the branch's name
+  /// and how old that item may be, against the other items of the result
+  /// (`std::chrono::milliseconds::max()`: any age). Such a branch is outside `match_within`, starts
+  /// no result, and its item is the last one captured before the others. Too old, or none yet: no
+  /// result.
+  std::map<std::string, std::chrono::milliseconds> reuse_last{};
 
   /// Preset: keep only the most recent sample (drop=true, max_buffers=1). Lowest latency.
   static OutputOptions Latest();

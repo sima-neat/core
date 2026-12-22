@@ -1000,13 +1000,14 @@ bool has_rtsp_input_nodes(const std::vector<std::shared_ptr<Node>>& nodes) {
 // "Left at the defaults": OutputOptions has no defaulted operator== and its public header is not
 // changed for this. A field added to OutputOptions must be added here; the size check makes such
 // a change fail to compile instead of reading the new field's non-default value as "defaults".
-static_assert(sizeof(OutputOptions) == 16,
+static_assert(sizeof(OutputOptions) == 80,
               "OutputOptions changed: compare its new fields in output_options_are_defaults");
 bool output_options_are_defaults(const OutputOptions& options) {
   const OutputOptions defaults;
   return options.max_buffers == defaults.max_buffers && options.drop == defaults.drop &&
          options.sync == defaults.sync && options.combine_policy == defaults.combine_policy &&
-         options.placement == defaults.placement;
+         options.placement == defaults.placement && options.match_within == defaults.match_within &&
+         options.reuse_last == defaults.reuse_last;
 }
 
 // The camera's dropping Queue right behind its decoder that ends the graph's

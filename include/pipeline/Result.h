@@ -27,11 +27,20 @@
 #include "pipeline/GraphReport.h"
 #include "pipeline/NeatError.h"
 
+#include <cstddef>
+#include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 namespace simaai::neat {
+
+namespace internal {
+struct ResultAccess;
+}
 
 /**
  * @brief A value of type `T`, or the outcome that left none (`Timeout`, `Closed`, `Error`).
@@ -116,7 +125,39 @@ public:
     return &value();
   }
 
+  /// The item of the branch named `branch` of a matched result (`OutputOptions::match_within`): one
+  /// Tensor, with its own stamp; a record when the branch gives several tensors
+  /// (`result["objects"]["boxes"]`). Throws `std::out_of_range`, listing the branches, for another
+  /// name or a result that is no match; `NeatError` as `value()` when there is no value.
+  template <class U = T> const typename U::value_type& operator[](std::string_view branch) const& {
+    return value().at(branch_index(branch));
+  }
+  /// The item of the branch named `branch`, moved out of a temporary: `run.pull(...)["cloud"]`.
+  template <class U = T> typename U::value_type operator[](std::string_view branch) && {
+    const std::size_t index = branch_index(branch); // throws when there is no value
+    return std::move(value_->at(index));
+  }
+  /// A result is not indexed by position: `result[0]` is `(*result)[0]`.
+  template <class U = T> void operator[](std::size_t) const = delete;
+
 private:
+  friend struct internal::ResultAccess;
+
+  std::size_t branch_index(std::string_view branch) const {
+    require_value();
+    std::string what = "Result: no branch is named \"" + std::string(branch) + "\"";
+    if (!branches_) {
+      throw std::out_of_range(what + ": the result is no match (OutputOptions::match_within)");
+    }
+    for (std::size_t i = 0; i < branches_->size(); ++i) {
+      if ((*branches_)[i] == branch) {
+        return i;
+      }
+      what += (i == 0 ? "; its branches are \"" : ", \"") + (*branches_)[i] + "\"";
+    }
+    throw std::out_of_range(what);
+  }
+
   void require_value() const {
     if (!value_.has_value()) {
       throw_no_value();
@@ -146,6 +187,7 @@ private:
   PullStatus status_ = PullStatus::Error;
   std::optional<T> value_;
   PullError error_;
+  std::shared_ptr<const std::vector<std::string>> branches_; // of a match, in the value's order
 };
 
 } // namespace simaai::neat
