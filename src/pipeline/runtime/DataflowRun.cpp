@@ -389,12 +389,15 @@ public:
     const Stamp& proposal = inputs.front().stamp();
     if (const pipeline_internal::InputRouteProcessorPtr& route = input_route()) [[unlikely]] {
       // A Model's own checks of its inputs, on the calling thread, before anything is asked of
-      // the Session: their one Sample of the frame's tensors is the item.
+      // the Session: the tensors of the Sample they return are the item. Its identity is the pushed
+      // stamp itself: a Sample has no field for the time's clock and for the flags.
       const std::optional<TensorList> fields = pipeline_internal::list_record_fields(inputs, where);
-      Sample checked = route->process_tensors(fields ? *fields : inputs, where);
-      pipeline_internal::apply_stamp_proposals(proposal, checked);
+      const Sample checked = route->process_tensors(fields ? *fields : inputs, where);
       DataflowInputPort::enforce_transferable(checked, where);
-      return push_sample_item(port, checked, block, where);
+      return push_item(port, DataflowPushItem{.tensors = checked.tensors,
+                                              .proposal = proposal,
+                                              .where = where,
+                                              .block = block});
     }
     if (std::optional<TensorList> fields = pipeline_internal::list_record_fields(inputs, where)) {
       return push_item(

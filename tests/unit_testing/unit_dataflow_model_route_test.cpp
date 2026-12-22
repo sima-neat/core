@@ -56,6 +56,8 @@
 //   owned            OutputMemory::Owned: a CPU copy with the same bytes, which outlives its Run.
 //   alloc            Run::alloc lends a slot of the input's device pool; what the CPU writes
 //                    there is what the first kernel reads.
+//   stamps           a pushed Stamp's frame_id, stream_name, source_time with its clock and flags
+//                    are the result's: push, try_push and run.
 //   policies         try_push under KeepLatest and DropIncoming: what the input's queue lets
 //                    through runs through every stage.
 //   declined         what stays off this backend: OutputOptions::drop behind a model, and, on a
@@ -79,6 +81,7 @@
 #include "pipeline/Result.h"
 #include "cli_utils.h"
 #include "support/backend_selection.h"
+#include "support/stamp_rows.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -929,6 +932,21 @@ void alloc(const Route& route) {
 // dropped_frames the frames the policy dropped (DropIncoming: the calls that returned false;
 // KeepLatest: the accepted frames that never ran), pull_count the outputs pulled. GStreamer's are
 // its input stream's own counters and are not these (architecture.md, "Run").
+void stamps(const Route& route) {
+  Graph g = route.graph(route.input());
+  Run run = g.build(TensorList{route.tensor(0)}, on());
+  for (const sima_test::StampRow& row : sima_test::stamp_rows()) {
+    const TensorList input{route.tensor(1).with_stamp(row.stamp)};
+    require(run.push(input), "stamps: push");
+    sima_test::require_stamp(pull_ok(run, "stamps").front().stamp(), row.stamp, "push " + row.name);
+    require(run.try_push(input), "stamps: try_push");
+    sima_test::require_stamp(pull_ok(run, "stamps").front().stamp(), row.stamp,
+                             "try_push " + row.name);
+    sima_test::require_stamp(run.run(input, 30000).front().stamp(), row.stamp, "run " + row.name);
+  }
+  run.close();
+}
+
 void policies(const Route& route) {
   const std::vector<TensorList> inputs = images(route);
   std::vector<std::vector<std::uint8_t>> expected;
@@ -1163,6 +1181,7 @@ int main(int argc, char** argv) {
     row("recreate", [&] { recreate(route); });
     row("owned", [&] { owned(route); });
     row("alloc", [&] { alloc(route); });
+    row("stamps", [&] { stamps(route); });
     row("policies", [&] { policies(route); });
     row("declined", [&] { declined(route, ev74); });
     row("ev74", [&] { on_ev74(route, ev74, ref); });

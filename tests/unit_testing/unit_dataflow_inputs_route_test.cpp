@@ -57,6 +57,10 @@
 //                DropIncoming: a proposed frame_id comes back as it was pushed (repeated and
 //                falling ones too), and a frame pushed without one takes the next of the
 //                process's input frame ids
+//   stamps       what the first tensor's Stamp proposes, on the result: the frame_id, the
+//                stream_name and the time's nanoseconds on both backends; on Dataflow the time's
+//                clock and the flags too, by push, try_push, run and a record of the tensors. A
+//                pushed Sample's pts_ns is a time of the source's own (ClockId::SensorLocal)
 
 #include "model/Model.h"
 #include "model/internal/ModelInternal.h"
@@ -66,6 +70,7 @@
 #include "pipeline/Run.h"
 #include "cli_utils.h"
 #include "support/backend_selection.h"
+#include "support/stamp_rows.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -568,6 +573,57 @@ void frame_ids(const Fixture& fx, OverflowPolicy policy, const char* name) {
   runner.close();
 }
 
+void stamps(const Fixture& fx, sima_test::Reference& ref) {
+  Model model = model_of(fx);
+  Model::Runner runner = model.build(fx.frames[0]);
+  Run& run = internal::ModelAccess::run(runner);
+  const auto pulled_stamp = [&run](const std::string& what) {
+    const Result<TensorList> out = run.pull(std::chrono::milliseconds(kTimeoutMs));
+    require(out.ok() && !out->empty(),
+            what + ": " + (out.ok() ? "no tensor" : out.error().message));
+    for (const Tensor& tensor : *out) {
+      sima_test::require_stamp(tensor.stamp(), out->front().stamp(),
+                               what + ": one item, one stamp");
+    }
+    return out->front().stamp();
+  };
+  for (const sima_test::StampRow& row : sima_test::stamp_rows()) {
+    TensorList frame = fx.frames[1];
+    frame.front() = frame.front().with_stamp(row.stamp);
+    require(runner.push(frame), "stamps: push");
+    const Stamp pushed = pulled_stamp("push " + row.name);
+    ref.equal("stamps." + row.name + ".frame_id", pushed.frame_id);
+    ref.equal("stamps." + row.name + ".stream_name", pushed.stream_name);
+    ref.note("stamps." + row.name + ".clock", static_cast<int>(pushed.source_time.clock));
+    if (row.stamp.source_time.valid()) {
+      ref.equal("stamps." + row.name + ".ns", pushed.source_time.ns);
+    }
+    if (!sima_test::on_dataflow()) {
+      continue; // GStreamer's buffers name no clock and carry no flags
+    }
+    sima_test::require_stamp(pushed, row.stamp, "push " + row.name);
+    require(runner.try_push(frame), "stamps: try_push");
+    sima_test::require_stamp(pulled_stamp("try_push"), row.stamp, "try_push " + row.name);
+    sima_test::require_stamp(runner.run(frame, kTimeoutMs).front().stamp(), row.stamp,
+                             "run " + row.name);
+    const Tensor record = Tensor::record(fx.frames[1]);
+    require(run.push({record.with_stamp(row.stamp)}), "stamps: a record");
+    sima_test::require_stamp(pulled_stamp("record"), row.stamp, "a record, " + row.name);
+  }
+  if (sima_test::on_dataflow()) {
+    Sample sample;
+    sample.kind = SampleKind::TensorSet;
+    sample.tensors = fx.frames[1];
+    sample.pts_ns = 77;
+    require(runner.push(sample), "stamps: a Sample");
+    const TimePoint time = pulled_stamp("Sample").source_time;
+    require(time == TimePoint{77, ClockId::SensorLocal},
+            "a pushed Sample's pts_ns is on SensorLocal: clock " +
+                std::to_string(static_cast<int>(time.clock)));
+  }
+  runner.close();
+}
+
 void free_running(const Fixture& fx) {
   Model model = model_of(fx);
   RunOptions options;
@@ -730,6 +786,7 @@ int main(int argc, char** argv) {
       frame_ids(fx, OverflowPolicy::KeepLatest, "KeepLatest");
       frame_ids(fx, OverflowPolicy::DropIncoming, "DropIncoming");
     });
+    row("stamps", [&] { stamps(fx, ref); });
     if (only.empty()) {
       ref.finish();
     }

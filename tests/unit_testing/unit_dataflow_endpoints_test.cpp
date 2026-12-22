@@ -12,7 +12,8 @@
 // mix the runtime cannot serve refused at build); stop with a push blocked on one link of a
 // fan-out; per-endpoint pull timeouts; on_output per output; the counters across endpoints; public
 // boundaries elided as GStreamer elides them (a Branch helper, connected fragments); seeds; alloc
-// on a named input; the errors of fan-in and Combine and a shared endpoint name.
+// on a named input; the errors of fan-in and Combine and a shared endpoint name; the pushed
+// Stamp's identity, time, clock and flags on the result, by every verb and form of a push.
 
 #include "graphs/Fragments.h"
 #include "nodes/common/Output.h"
@@ -22,6 +23,7 @@
 #include "pipeline/NeatError.h"
 #include "pipeline/Result.h"
 #include "support/backend_selection.h"
+#include "support/stamp_rows.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -586,6 +588,73 @@ void alloc_on_named_inputs() {
   run.close();
 }
 
+// What a push proposes (Tensor::with_stamp) is on the result, by every verb and form.
+void stamps_come_back() {
+  const std::vector<sima_test::StampRow> rows = sima_test::stamp_rows();
+  {
+    Graph g;
+    g.output("out", g.input("in"));
+    Run run = g.build(dataflow());
+    for (const sima_test::StampRow& row : rows) {
+      const Tensor t = rgb(1).with_stamp(row.stamp);
+      const auto check = [&](const Tensor& pulled, const char* verb) {
+        sima_test::require_stamp(pulled.stamp(), row.stamp, std::string(verb) + " " + row.name);
+      };
+      require(run.push("in", {t}), "push");
+      const Tensor first = pull_one(run, "out", 2000ms, "push");
+      check(first, "push");
+      require(run.push("in", {first}), "a pulled tensor pushed again");
+      check(pull_one(run, "out", 2000ms, "again"), "a pulled tensor pushed again");
+      require(run.try_push("in", {t}), "try_push");
+      check(pull_one(run, "out", 2000ms, "try_push"), "try_push");
+      check(run.run(TensorList{t}, 2000).front(), "run");
+      // The Sample form of a pull: the time without its clock, which its tensor's stamp names.
+      require(run.push("in", {t}), "push for a Sample pull");
+      const Sample s = pull_sample(run, "out", 2000, "Sample pull");
+      require(s.pts_ns == (row.stamp.source_time.valid() ? row.stamp.source_time.ns : -1),
+              "Sample::pts_ns " + row.name);
+      check(s.tensors.front(), "Sample pull");
+    }
+    // A pushed Sample names no clock: its pts_ns is a time of the source's own.
+    Sample s;
+    s.kind = SampleKind::Tensor;
+    s.tensor = rgb(2);
+    s.pts_ns = 77;
+    require(run.push("in", s), "push(Sample)");
+    require(pull_one(run, "out", 2000ms, "push(Sample)").stamp().source_time ==
+                TimePoint{77, ClockId::SensorLocal},
+            "a pushed Sample's pts_ns is on SensorLocal");
+    run.close();
+  }
+  {
+    // Two inputs, each on its own clock; a record on one, a slot of the Run on the other.
+    Graph g;
+    g.output("left_out", g.input("left"));
+    g.output("right_out", g.input("right", {2, 3}, TensorDType::Float32));
+    Run run = g.build(dataflow());
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+      const sima_test::StampRow& left = rows[i];
+      const sima_test::StampRow& right = rows[(i + 1U) % rows.size()];
+      const Tensor record = Tensor::record({floats(1.0F), floats(2.0F)});
+      require(run.push("left", {record.with_stamp(left.stamp)}), "push a record");
+      const Tensor slot = run.alloc("right");
+      {
+        const auto map = slot.storage->map(MapMode::Write);
+        std::memset(map.data, 0, map.size_bytes);
+      }
+      require(run.push("right", {slot.with_stamp(right.stamp)}), "push an allocated tensor");
+      const Result<TensorList> fields = run.pull("left_out", 2000ms);
+      require(fields.ok() && fields->size() == 2U, "the record's two fields");
+      for (const Tensor& field : *fields) {
+        sima_test::require_stamp(field.stamp(), left.stamp, "a record's field, " + left.name);
+      }
+      sima_test::require_stamp(pull_one(run, "right_out", 2000ms, "right").stamp(), right.stamp,
+                               "the other input, " + right.name);
+    }
+    run.close();
+  }
+}
+
 void graphs_not_carried() {
   // Fan-in: two Inputs into one Output.
   {
@@ -657,5 +726,6 @@ RUN_BACKEND_TEST("unit_dataflow_endpoints_test", ([] {
                    elided_boundaries();
                    seeds();
                    alloc_on_named_inputs();
+                   stamps_come_back();
                    graphs_not_carried();
                  }));

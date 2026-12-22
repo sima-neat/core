@@ -33,7 +33,8 @@
 //   items that push none; media_type and payload_tag (the backend shapes the Dataflow Sample as
 //   GStreamer's); on the new surface (Run::pull(milliseconds) -> Result<TensorList>): the list's
 //   size, each tensor's dtype, shape, format and bytes, Stamp::frame_id, Stamp::stream_name,
-//   Stamp::seq, and Stamp::source_time (ns and clock) when do_timestamp is false; the Closed status
+//   Stamp::seq, and Stamp::source_time when do_timestamp is false (the nanoseconds; the clock is
+//   the pushed one on Dataflow and always SensorLocal on GStreamer); the Closed status
 //   after close_input and the drained queue.
 // Excluded explicitly, each with its reason (never silently); the Dataflow side is still checked
 // to hold the documented "not carried" value, and both values are printed:
@@ -101,10 +102,12 @@ struct Item {
   Verb verb;
   int w;
   int h;
-  std::int64_t frame_id; // -1: not set
-  std::string stream;    // empty: not set
-  std::int64_t pts_ns;   // -1: not set
-  std::int64_t orig_seq; // -1: not set (Sample verb only)
+  std::int64_t frame_id;                // -1: not set
+  std::string stream;                   // empty: not set
+  std::int64_t pts_ns;                  // -1: not set
+  std::int64_t orig_seq;                // -1: not set (Sample verb only)
+  ClockId clock = ClockId::SensorLocal; // of pts_ns (Stamped verb only: a Sample names none)
+  StampFlags flags = StampFlags::None;  // Stamped verb only
 };
 
 std::vector<Item> sequence(bool vary_shapes) {
@@ -117,6 +120,8 @@ std::vector<Item> sequence(bool vary_shapes) {
       {Verb::Sample, 96, 64, -1, "cam-a", -1, 500},      // stream only, and an orig_input_seq
       {Verb::Stamped, 16, 8, -1, "", -1, -1},            // push({t}), no stamp
       {Verb::Sample, 64, 48, -1, "", 7007000, -1},       // pts only
+      // A time on this host's clock, and a flag
+      {Verb::Stamped, 64, 48, 15, "cam-b", 9009000, -1, ClockId::Monotonic, StampFlags::Gap},
   };
   if (!vary_shapes) {
     for (Item& item : items) {
@@ -253,8 +258,9 @@ bool push_item(Run& run, const Variant& v, const Item& item, const Tensor& t) {
     proposal.frame_id = item.frame_id;
     proposal.stream_name = item.stream;
     if (item.pts_ns >= 0) {
-      proposal.source_time = TimePoint{item.pts_ns, ClockId::SensorLocal};
+      proposal.source_time = TimePoint{item.pts_ns, item.clock};
     }
+    proposal.flags = item.flags;
     const Tensor stamped =
         item.frame_id >= 0 || !item.stream.empty() || item.pts_ns >= 0 ? t.with_stamp(proposal) : t;
     return v.connected ? run.push("image", {stamped}) : run.push({stamped});
@@ -659,7 +665,13 @@ void compare(const Variant& v, const Outcome& gst, const Outcome& df, Comparison
       } else if (!v.do_timestamp) {
         c.equal<std::int64_t>(i, "Stamp::source_time.ns", g.stamp.source_time.ns,
                               d.stamp.source_time.ns);
-        c.equal<int>(i, "Stamp::source_time.clock", static_cast<int>(g.stamp.source_time.clock),
+        // GStreamer's buffer carries the nanoseconds and names no clock: its time reads on
+        // SensorLocal. Dataflow gives the pushed clock.
+        const ClockId given = proposes_time ? item.clock : ClockId::None;
+        c.equal<int>(i, "GStreamer Stamp::source_time.clock",
+                     static_cast<int>(proposes_time ? ClockId::SensorLocal : ClockId::None),
+                     static_cast<int>(g.stamp.source_time.clock));
+        c.equal<int>(i, "Dataflow Stamp::source_time.clock vs pushed", static_cast<int>(given),
                      static_cast<int>(d.stamp.source_time.clock));
         c.equal<std::int64_t>(i, "Stamp::source_time.ns vs pushed",
                               proposes_time ? item.pts_ns : -1,
@@ -677,6 +689,8 @@ void compare(const Variant& v, const Outcome& gst, const Outcome& df, Comparison
       c.excluded(i, "Stamp::flags", std::to_string(static_cast<int>(g.stamp.flags)),
                  std::to_string(static_cast<int>(d.stamp.flags)),
                  "not carried by GStreamer's Sample, c2.md 4 row 3");
+      c.equal<int>(i, "Dataflow Stamp::flags vs pushed", static_cast<int>(item.flags),
+                   static_cast<int>(d.stamp.flags));
       c.excluded(i, "Stamp::stream (numeric)", std::to_string(g.stamp.stream),
                  std::to_string(d.stamp.stream),
                  "per-Run id, assigned in another order; the name is compared, c2.md 4 row 4");
@@ -913,8 +927,9 @@ MultiOutcome run_multi(const MultiVariant& v) {
         proposal.frame_id = item.frame_id;
         proposal.stream_name = item.stream;
         if (item.pts_ns >= 0) {
-          proposal.source_time = TimePoint{item.pts_ns, ClockId::SensorLocal};
+          proposal.source_time = TimePoint{item.pts_ns, item.clock};
         }
+        proposal.flags = item.flags;
         const bool stamped = item.frame_id >= 0 || !item.stream.empty() || item.pts_ns >= 0;
         pushed = run.push(input, {stamped ? sources.back().with_stamp(proposal) : sources.back()});
         break;

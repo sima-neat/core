@@ -569,8 +569,11 @@ struct Sample {
   std::string segment_name; ///< Memory segment name (advanced).
   int64_t input_seq = -1;   ///< Input sequence number assigned at push time (lets pull match push).
   int64_t orig_input_seq =
-      -1;                   ///< Original input sequence (when re-numbered through a sub-pipeline).
-  int64_t pts_ns = -1;      ///< Presentation timestamp in nanoseconds (-1 if absent).
+      -1; ///< Original input sequence (when re-numbered through a sub-pipeline).
+  /// Presentation timestamp in nanoseconds (-1 if absent). A Sample does not name the clock: a
+  /// pushed `pts_ns` is a time of the source's own (`ClockId::SensorLocal`). To give a time on
+  /// another clock, push a `TensorList` whose first tensor carries it (`Tensor::with_stamp`).
+  int64_t pts_ns = -1;
   int64_t dts_ns = -1;      ///< Decoding timestamp in nanoseconds (-1 if absent).
   int64_t duration_ns = -1; ///< Sample duration in nanoseconds (-1 if absent).
 
