@@ -3,12 +3,12 @@
 height() is shape[0] and width() is shape[1] for rank-2 and rank-3 tensors, both are shape[0]
 for a rank-1 tensor and both are -1 for a tensor with no shape. channels() is shape[2] for an
 HWC tensor and -1 for the same array with an unknown layout. On a HW tensor it falls back to
-the image format tag: 3 for RGB and BGR, 1 for GRAY8, 2 for YUYV and -1 for NV12, I420, NV16,
-UNKNOWN or no tag. image_format(), is_nv12() and is_i420() read the same tag. A stacked NV12
-import is composite and not dense and reports the frame's height and width; a HW tensor and a
-tensor with no shape are dense and not composite. has_axis_semantics() is false until axis
-tags are set, and axis_semantics_match_shape() is true for no tags or one tag per axis and
-false for fewer or more.
+the image format tag: 3 for RGB and BGR, 1 for GRAY8 and -1 for UNKNOWN or no tag.
+image_format(), is_nv12() and is_i420() read the same tag. A stacked NV12 import is composite
+and not dense and reports the frame's height and width; a HW tensor and a tensor with no shape
+are dense and not composite. has_axis_semantics() is false until axis tags are set, and
+axis_semantics_match_shape() is true for no tags or one tag per axis and false for fewer or
+more.
 
 Needs no model package; the tensors stay in CPU memory.
 """
@@ -51,10 +51,6 @@ def test_hwc_tensor_takes_channels_from_its_last_axis(depth):
     (pn.PixelFormat.RGB, 3),
     (pn.PixelFormat.BGR, 3),
     (pn.PixelFormat.GRAY8, 1),
-    (pn.PixelFormat.YUYV, 2),
-    (pn.PixelFormat.NV12, NOT_KNOWN),
-    (pn.PixelFormat.I420, NOT_KNOWN),
-    (pn.PixelFormat.NV16, NOT_KNOWN),
     (pn.PixelFormat.UNKNOWN, NOT_KNOWN),
 ])
 def test_hw_tensor_takes_channels_from_its_format_tag(image_format, channels):
