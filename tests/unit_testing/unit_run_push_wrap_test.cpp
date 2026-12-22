@@ -34,6 +34,7 @@
 #include "pipeline/Graph.h"
 #include "pipeline/Result.h"
 #include "support/backend_selection.h"
+#include "support/legacy_input_memory_policy.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -72,7 +73,7 @@ InputOptions image_input(FormatTag format) {
   InputOptions in;
   in.payload_type = PayloadType::Image;
   in.format = format;
-  in.memory_policy = InputMemoryPolicy::SystemMemory;
+  in.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   return in;
 }
 
@@ -618,7 +619,7 @@ void record() {
     InputOptions in;
     in.payload_type = PayloadType::Tensor;
     in.format = FormatTag::FP32;
-    in.memory_policy = InputMemoryPolicy::SystemMemory;
+    in.memory_policy = sima_test::legacy_input_policy::SystemMemory;
     const auto floats = [](float start) {
       std::vector<float> v(16);
       for (std::size_t i = 0; i < v.size(); ++i) {

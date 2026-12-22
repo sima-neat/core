@@ -311,7 +311,7 @@ void packed_view(bool copy_input, int extra_capacity = 0) {
   gst_app_src_set_caps(GST_APP_SRC(source), rebuilt);
   gst_caps_unref(rebuilt);
   InputOptions input;
-  input.memory_policy = InputMemoryPolicy::SystemMemory;
+  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   InputStreamOptions options;
   options.copy_input = copy_input;
   options.require_device_visible_input = false;

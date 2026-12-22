@@ -29,6 +29,7 @@
 
 #include "pipeline/runtime/DataflowInputPort.h"
 
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/internal/DataflowErrorMap.h"
 #include "pipeline/internal/DataflowNotCarried.h"
@@ -222,8 +223,8 @@ DataflowInputPort::Bound::~Bound() = default;
 DataflowInputPort::DataflowInputPort(const DataflowPortContext& run, std::size_t index)
     : run_(run), index_(index), config_(run.config.inputs[index]),
       stream_(run.streams.intern(config_.default_stream)),
-      device_(config_.input.memory_policy == InputMemoryPolicy::Ev74 ||
-              config_.input.memory_policy == InputMemoryPolicy::Dms0) {
+      device_(pipeline_internal::is_device_input_memory(
+          pipeline_internal::legacy_input_memory_target(config_.input))) {
   for (const std::size_t o : config_.outputs) {
     lossy_block_ = lossy_block_ || run_.config.outputs[o].terminal_drop;
   }

@@ -69,6 +69,7 @@
 #include "pipeline/Result.h"
 #include "dmabuf_identity.h"
 #include "support/backend_selection.h"
+#include "support/legacy_input_memory_policy.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -148,7 +149,7 @@ struct Variant {
   // with copy_input off every item is wrapped on Dataflow (a linear seeded variant only).
   bool fixed_port = false;
   // H0b: the input's memory, and whether the pushed tensors are TensorMemory::DSP ones.
-  InputMemoryPolicy memory = InputMemoryPolicy::SystemMemory;
+  InputMemoryPolicy memory = sima_test::legacy_input_policy::SystemMemory;
   bool ev74_source = false;
   // CPU tensors into a device input without SIMA_ALLOW_INPUTSTREAM_CPU_TO_EV74_COPY: both refuse.
   bool refused = false;
@@ -613,7 +614,7 @@ void compare(const Variant& v, const Outcome& gst, const Outcome& df, Comparison
     // W2: Dataflow wraps the pushed storage (the pulled tensor's first byte is the pushed one)
     // exactly when copy_input is off and the frame fills a slot: every frame of a fixed port, a
     // frame at the bound of a bounded one; every other item is copied.
-    const bool device = v.memory != InputMemoryPolicy::SystemMemory;
+    const bool device = v.memory != sima_test::legacy_input_policy::SystemMemory;
     if (device && !g.leaves.empty() && !d.leaves.empty()) {
       // H0b: both backends hand out device memory, and the pushed DMA-BUF itself exactly when
       // the pushed tensor was one.
@@ -796,7 +797,7 @@ Run build_multi(const MultiVariant& v) {
   InputOptions in;
   in.payload_type = PayloadType::Image;
   in.format = FormatTag::RGB;
-  in.memory_policy = InputMemoryPolicy::SystemMemory;
+  in.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   in.max_width = kMaxW;
   in.max_height = kMaxH;
   in.max_depth = 3;
@@ -1133,7 +1134,7 @@ void compare_multi(const MultiVariant& v, const MultiOutcome& gst, const MultiOu
 // and that the valid frame after the refusals is the only output. Returns "" or the first failure.
 std::string seed_capacity(sima_test::Reference& ref) {
   InputOptions options;
-  options.memory_policy = InputMemoryPolicy::SystemMemory;
+  options.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   Graph graph;
   graph.add(nodes::Input("in", options));
   graph.add(nodes::Output());
@@ -1171,7 +1172,7 @@ std::string seed_capacity(sima_test::Reference& ref) {
   // "axis 1 ... is not the declared size", misconfig.input_shape).
   {
     InputOptions shaped;
-    shaped.memory_policy = InputMemoryPolicy::SystemMemory;
+    shaped.memory_policy = sima_test::legacy_input_policy::SystemMemory;
     shaped.shape = {48, 64, 3};
     shaped.dtype = TensorDType::UInt8;
     Graph declared;
@@ -1227,7 +1228,7 @@ std::string seed_capacity_declared(sima_test::Reference& ref) {
   InputOptions options;
   options.payload_type = PayloadType::Image;
   options.format = FormatTag::RGB;
-  options.memory_policy = InputMemoryPolicy::SystemMemory;
+  options.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   options.max_width = 96;
   options.max_height = 64;
   Graph graph;
@@ -1339,11 +1340,11 @@ int main(int argc, char** argv) {
         // H0b: an Ev74 input; pushed EV74 tensors (the pulled tensor is the pushed
         // DMA-BUF) and pushed CPU tensors (copied into the input's device pool).
         {"linear/balanced/fixed/ev74-input/ev74-tensors/new-pull", kBalanced, false, false, false,
-         false, true, true, InputMemoryPolicy::Ev74, true},
+         false, true, true, sima_test::legacy_input_policy::Cma, true},
         {"linear/balanced/fixed/ev74-input/cpu-tensors/old-pull", kBalanced, false, false, false,
-         false, false, true, InputMemoryPolicy::Ev74, false},
+         false, false, true, sima_test::legacy_input_policy::Cma, false},
         {"linear/balanced/fixed/ev74-input/cpu-tensors/refused", kBalanced, false, false, false,
-         false, false, true, InputMemoryPolicy::Ev74, false, true},
+         false, false, true, sima_test::legacy_input_policy::Cma, false, true},
     };
     std::vector<std::string> failures;
     std::size_t compared = 0;
@@ -1352,7 +1353,7 @@ int main(int argc, char** argv) {
       // Both backends take a CPU tensor on a device input only with the compatibility
       // copy allowed.
       const bool compat_copy =
-          v.memory != InputMemoryPolicy::SystemMemory && !v.ev74_source && !v.refused;
+          v.memory != sima_test::legacy_input_policy::SystemMemory && !v.ev74_source && !v.refused;
       if (compat_copy) {
         setenv(kCompatCopyEnv, "1", 1);
       }

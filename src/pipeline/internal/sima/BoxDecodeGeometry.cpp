@@ -50,14 +50,20 @@ constexpr std::array affine_alias_names{"preproc_affine_scale_x", "preproc_affin
 rt::Error invalid(const char* message) {
   return {rt::ErrorCode::InvalidRequest, "boxdecode.geometry", message};
 }
-rt::Result<Transform> checked_transform(const std::array<double, 6>& matrix, bool uniform) {
+rt::Result<Transform> checked_transform(std::array<double, 6> matrix, bool uniform,
+                                        const Geometry& geometry) {
   for (const auto value : matrix)
     if (!std::isfinite(value))
       return invalid("preprocess affine must be finite");
   if (matrix[1] != 0. || matrix[3] != 0. || matrix[0] <= 0. || matrix[4] <= 0.)
     return invalid("preprocess affine requires positive axis-aligned scales without shear");
-  if (uniform && matrix[0] != matrix[4])
-    return invalid("oriented boxes require equal authoritative affine scales");
+  if (uniform) {
+    const auto isotropic =
+        boxdecode_uniform_affine(matrix, geometry.width, geometry.height, geometry.placed);
+    if (!isotropic)
+      return invalid("oriented boxes require equal authoritative affine scales");
+    matrix = *isotropic;
+  }
   // PreprocFrameAdapter and the Scheduler facts serializer publish SOURCE from
   // DESTINATION coordinates: original = model * scale + offset. Do not invert.
   Transform result{static_cast<float>(matrix[0]), static_cast<float>(matrix[4]),
@@ -151,7 +157,7 @@ std::optional<rt::Error> interpret(const Published& frame, Geometry& geometry, b
       *frame.source_rect != std::array<std::int64_t, 4>{0, 0, geometry.width, geometry.height})
     return invalid("an ROI frame published no usable model-to-original transform");
   if (state == AffineState::Present) {
-    auto transform = checked_transform(*frame.matrix, uniform);
+    auto transform = checked_transform(*frame.matrix, uniform, geometry);
     if (const auto* error = std::get_if<rt::Error>(&transform))
       return *error;
     geometry.transform = std::get<Transform>(transform);
@@ -524,6 +530,35 @@ bool boxdecode_affine_covers_image(const std::array<double, 6>& a, int original_
          lands(a[0], a[2], original_width, placed[0] + placed[2]) &&
          lands(a[4], a[5], 0., placed[1]) &&
          lands(a[4], a[5], original_height, placed[1] + placed[3]);
+}
+std::optional<std::array<double, 6>>
+boxdecode_uniform_affine(const std::array<double, 6>& a, int original_width, int original_height,
+                         const std::array<std::int64_t, 4>& placed) {
+  if (a[0] == a[4])
+    return a;
+  // A later image stage publishes the whole canvas as `placed`; only the image's part counts.
+  const double left = std::max(double(placed[0]), -a[2] / a[0]);
+  const double top = std::max(double(placed[1]), -a[5] / a[4]);
+  const double width =
+      std::min(double(placed[0] + placed[2]), (original_width - a[2]) / a[0]) - left;
+  const double height =
+      std::min(double(placed[1] + placed[3]), (original_height - a[5]) / a[4]) - top;
+  if (!(width > 0.) || !(height > 0.))
+    return std::nullopt;
+  // An isotropic resize by one axis's scale would give the other side a fractional extent;
+  // rounding to whole pixels moves that extent by less than one.
+  const double difference = std::abs(a[0] - a[4]);
+  const bool x_limits = height * difference < a[0];
+  const bool y_limits = width * difference < a[4];
+  if (!x_limits && !y_limits)
+    return std::nullopt;
+  // When either scale fits, the longer side's moves the image less.
+  const double scale = x_limits && (!y_limits || width >= height) ? a[0] : a[4];
+  auto uniform = a;
+  uniform[2] += (left + width / 2) * (a[0] - scale);
+  uniform[5] += (top + height / 2) * (a[4] - scale);
+  uniform[0] = uniform[4] = scale;
+  return uniform;
 }
 void attach_boxdecode_fixed_image_guard(KernelStageRecipe& recipe, std::size_t member_index,
                                         BoxDecodeFixedImage image) {

@@ -1,14 +1,17 @@
 #include "pipeline/NeatError.h"
+#include "pipeline/Graph.h"
 #include "pipeline/TensorAdapters.h"
 #include "pipeline/internal/TensorTransfer.h"
 #include "pipeline/internal/InputStreamUtil.h"
 #include "nodes/io/Input.h"
+#include "nodes/common/Output.h"
 #include <simaai/scheduler/client/dma_memory.h>
 #include "pipeline/internal/TensorBufferEnvelope.h"
 #include "pipeline/internal/TensorUtil.h"
 #include "pipeline/internal/SimaaiGstCompat.h"
 #include "gst/GstInit.h"
 #include "gst/GstSampleAttributes.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include "test_utils.h"
 
@@ -21,6 +24,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdarg>
+#include <cstdio>
 #include <cstring>
 #include <dlfcn.h>
 #include <future>
@@ -28,12 +32,19 @@
 #include <linux/dma-heap.h>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <sys/ioctl.h>
+#include <unistd.h>
 #include <vector>
 
 namespace {
+struct ImageAllocations {
+  unsigned cma = 0;
+  unsigned dms = 0;
+};
+thread_local std::optional<ImageAllocations> image_allocations;
 thread_local bool fail_pool_creation = false;
 std::mutex allocation_mutex;
 std::condition_variable allocation_changed;
@@ -45,6 +56,15 @@ extern "C" int ioctl(int fd, unsigned long request, ...) noexcept {
   va_start(args, request);
   void* argument = va_arg(args, void*);
   va_end(args);
+  if (image_allocations && request == DMA_HEAP_IOCTL_ALLOC) {
+    char fd_path[32];
+    char heap[128]{};
+    std::snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", fd);
+    if (readlink(fd_path, heap, sizeof(heap) - 1) > 0) {
+      image_allocations->cma += std::strstr(heap, "/linux,cma") != nullptr;
+      image_allocations->dms += std::strstr(heap, "/simaai,dms") != nullptr;
+    }
+  }
   if (fail_pool_creation && request == DMA_HEAP_IOCTL_ALLOC) {
     fail_pool_creation = false;
     std::unique_lock lock(allocation_mutex);
@@ -57,6 +77,49 @@ extern "C" int ioctl(int fd, unsigned long request, ...) noexcept {
   using Ioctl = int (*)(int, unsigned long, ...);
   static const auto real_ioctl = reinterpret_cast<Ioctl>(dlsym(RTLD_NEXT, "ioctl"));
   return real_ioctl(fd, request, argument);
+}
+
+static void check_planned_image_allocations() {
+  using namespace simaai::neat;
+  InputOptions input;
+  input.payload_type = PayloadType::Image;
+  input.format = FormatTag::RGB;
+  input.is_live = false;
+  input.pool_min_buffers = 1;
+  input.pool_max_buffers = 1;
+  Graph graph;
+  graph.add_node_for_internal_graph_(nodes::Input(input),
+                                     pipeline_internal::InputMemoryTarget::Dms0);
+  graph.add(nodes::Output(OutputOptions::Latest()));
+  const cv::Mat image(24, 32, CV_8UC3, cv::Scalar(0, 0, 0));
+
+  image_allocations.emplace();
+  const auto report = graph.validate(ValidateOptions{}, image);
+  const auto allocations = *image_allocations;
+  image_allocations.reset();
+  require(report.error_code.empty(), "Planned DMS0 image validation failed: " + report.repro_note);
+  require(allocations.cma == 0 && allocations.dms == 2,
+          "Image spec inference and validation pool must both use DMS0, got CMA=" +
+              std::to_string(allocations.cma) + " DMS0=" + std::to_string(allocations.dms));
+
+  std::vector<Tensor> held_transfers;
+  const auto run_image = [&] {
+    // Keep reusable slots busy so the heap ioctl observes each run's temporary transfer.
+    for (const auto memory : {TensorMemory::DSP, TensorMemory::MLA})
+      held_transfers.push_back(Tensor::from_cv_mat(image, ImageSpec::PixelFormat::RGB, memory));
+    image_allocations.emplace();
+    const auto result = graph.run(std::vector<cv::Mat>{image});
+    const auto counts = *image_allocations;
+    image_allocations.reset();
+    require(result.size() == 1, "Planned DMS0 sync run must produce one tensor");
+    return counts;
+  };
+  const auto first = run_image();
+  const auto cached = run_image();
+  require(first.cma == 0 && first.dms > 0 && cached.cma == 0 && cached.dms > 0,
+          "Sync image runs must use DMS0 for spec inference, got first CMA=" +
+              std::to_string(first.cma) + " DMS0=" + std::to_string(first.dms) +
+              ", cached CMA=" + std::to_string(cached.cma) + " DMS0=" + std::to_string(cached.dms));
 }
 
 static void add_sima_meta(GstBuffer* buffer) {
@@ -429,6 +492,7 @@ static void check_selected_carrier_transfer(simaai::neat::Device target) {
 int main() {
   try {
     simaai::neat::gst_init_once();
+    check_planned_image_allocations();
     check_concurrent_pool_creation(simaai::neat::TensorMemory::DSP);
     check_concurrent_pool_creation(simaai::neat::TensorMemory::MLA);
     check_transfer_reuse(simaai::neat::TensorMemory::DSP);
@@ -492,25 +556,51 @@ int main() {
       input_options.payload_type = simaai::neat::PayloadType::Tensor;
       input_options.format = "FLOAT32";
       input_options.buffer_name = "ifm0";
-      input_options.memory_policy = simaai::neat::InputMemoryPolicy::Auto;
       input_options.pool_min_buffers = 1;
       input_options.pool_max_buffers = 0; // Unbounded DMA pool.
-      simaai::neat::InputBufferPoolGuard pool;
-      std::unique_ptr<GstBuffer, decltype(&gst_buffer_unref)> buffer(
-          simaai::neat::allocate_input_buffer(4096U, input_options, pool), gst_buffer_unref);
-      require(buffer != nullptr && gst_buffer_n_memory(buffer.get()) == 1U,
-              "Auto tensor ingress did not allocate one DMA-BUF memory");
-      auto memory = simaai::scheduler::client::dma::DmaBufMemory::retain(
-          gst_buffer_peek_memory(buffer.get(), 0U));
-      require(memory.has_value() &&
-                  memory->knownHeapKind() == simaai::scheduler::client::dma::HeapKind::MlaDms,
-              "Auto tensor ingress must allocate from the resolved DMS heap");
+      namespace dma = simaai::scheduler::client::dma;
+      using simaai::neat::InputMemoryPolicy;
+      using simaai::neat::pipeline_internal::InputMemoryTarget;
+      struct PoolCase {
+        InputMemoryPolicy request;
+        InputMemoryTarget allocation;
+        std::optional<dma::HeapKind> heap;
+      };
+      for (const auto& test : {
+               PoolCase{InputMemoryPolicy::Auto, InputMemoryTarget::Unspecified,
+                        dma::HeapKind::MlaDms},
+               PoolCase{InputMemoryPolicy::Auto, InputMemoryTarget::Cma, dma::HeapKind::Cma},
+               PoolCase{InputMemoryPolicy::Auto, InputMemoryTarget::Dms0, dma::HeapKind::MlaDms},
+               PoolCase{sima_test::legacy_input_policy::Cma, InputMemoryTarget::Unspecified,
+                        dma::HeapKind::Cma},
+               PoolCase{sima_test::legacy_input_policy::Dms0, InputMemoryTarget::Unspecified,
+                        dma::HeapKind::MlaDms},
+               PoolCase{sima_test::legacy_input_policy::SystemMemory,
+                        InputMemoryTarget::Unspecified, std::nullopt},
+           }) {
+        input_options.memory_policy = test.request;
+        simaai::neat::InputBufferPoolGuard pool;
+        std::unique_ptr<GstBuffer, decltype(&gst_buffer_unref)> buffer(
+            simaai::neat::allocate_input_buffer(4096U, input_options, pool, test.allocation),
+            gst_buffer_unref);
+        require(buffer && gst_buffer_n_memory(buffer.get()) == 1U,
+                "input pool must allocate one memory");
+        auto* storage = gst_buffer_peek_memory(buffer.get(), 0U);
+        if (test.heap) {
+          auto memory = dma::DmaBufMemory::retain(storage);
+          require(memory && memory->knownHeapKind() == *test.heap,
+                  "input pool must use the selected DMA heap");
+        } else {
+          require(!gst_is_dmabuf_memory(storage), "system memory input must use host storage");
+        }
+      }
 
+      input_options.memory_policy = InputMemoryPolicy::Auto;
       const auto expect_invalid_pool = [&](int minimum, int maximum) {
         input_options.pool_min_buffers = minimum;
         input_options.pool_max_buffers = maximum;
         try {
-          decltype(pool) unused_pool;
+          simaai::neat::InputBufferPoolGuard unused_pool;
           std::unique_ptr<GstBuffer, decltype(&gst_buffer_unref)> invalid(
               simaai::neat::allocate_input_buffer(4096U, input_options, unused_pool),
               gst_buffer_unref);

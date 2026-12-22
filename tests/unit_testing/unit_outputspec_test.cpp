@@ -6,6 +6,7 @@
 #include "nodes/sima/H264DecodeSima.h"
 #include "nodes/sima/SimaDecode.h"
 #include "nodes/groups/GroupOutputSpec.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include "test_utils.h"
 
@@ -39,7 +40,7 @@ void check_raw_image_layouts() {
     input.format = format;
     input.width = 8;
     input.height = 6;
-    input.memory_policy = InputMemoryPolicy::SystemMemory;
+    input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
     check(Input(input).output_spec({}), "Input", layout);
 
     // CapsRaw must replace an inherited packed/gray layout, not preserve it.
@@ -191,7 +192,7 @@ int main() {
     appsrc_opt.height = 8;
     appsrc_opt.fps_n = 24;
     appsrc_opt.fps_d = 1;
-    appsrc_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+    appsrc_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
 
     auto appsrc = simaai::neat::nodes::Input(appsrc_opt);
     const auto* appsrc_provider =
@@ -203,7 +204,7 @@ int main() {
     require(input_spec.memory == "SystemMemory", "SystemMemory policy should report SystemMemory");
 
     simaai::neat::InputOptions ev74_opt = appsrc_opt;
-    ev74_opt.memory_policy = simaai::neat::InputMemoryPolicy::Ev74;
+    ev74_opt.memory_policy = sima_test::legacy_input_policy::Cma;
     auto ev74_input = simaai::neat::nodes::Input(ev74_opt);
     const auto* ev74_provider =
         dynamic_cast<const simaai::neat::OutputSpecProvider*>(ev74_input.get());
@@ -212,7 +213,7 @@ int main() {
             "Ev74 memory policy should report SimaAI memory");
 
     simaai::neat::InputOptions system_opt = appsrc_opt;
-    system_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+    system_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
     auto system_input = simaai::neat::nodes::Input(system_opt);
     const auto* system_provider =
         dynamic_cast<const simaai::neat::OutputSpecProvider*>(system_input.get());

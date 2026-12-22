@@ -15,6 +15,7 @@
 
 #include "nodes/io/Input.h"
 #include "nodes/io/internal/CameraInputUsb.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/graph/internal/GraphBuildInternal.h"
@@ -79,6 +80,8 @@ struct __attribute__((visibility("hidden"))) DataflowGraphView {
   std::vector<std::shared_ptr<Node>> vertices;
   std::vector<std::string> runtime_stages;         // kinds of runtime-stage vertices
   std::vector<std::optional<InputOptions>> inputs; // per vertex: a public Input's resolved options
+  // Per vertex: the memory a Model planned for the Input it made; Unspecified for any other vertex.
+  std::vector<pipeline_internal::InputMemoryTarget> input_allocations;
   std::vector<bool> model_stage; // per vertex: a node of a Model's fragment (its provenance)
   std::vector<Edge> edges;
   struct Named {
@@ -114,6 +117,10 @@ DataflowGraphView DataflowGraphAccess::view(const Graph& graph) {
     }
   }
   out.inputs.resize(composition.vertices.size());
+  out.input_allocations.reserve(composition.vertices.size());
+  for (const auto& vertex : graph.composition_->vertices) {
+    out.input_allocations.push_back(vertex.input_allocation);
+  }
   for (std::size_t vertex = 0; vertex < composition.vertices.size(); ++vertex) {
     if (dynamic_cast<const Input*>(composition.vertices[vertex].get())) {
       // The options compile_public_graph gives this Input.
@@ -1123,7 +1130,8 @@ bool plan_camera_route(const DataflowGraphView& view, std::span<const std::size_
   InputOptions frames;
   frames.payload_type = PayloadType::Image;
   frames.format = FormatTag::NV12;
-  frames.memory_policy = InputMemoryPolicy::Ev74;
+  frames.memory_policy =
+      pipeline_internal::legacy_input_memory_policy(pipeline_internal::InputMemoryTarget::Cma);
   route = {nodes::Input(frames)};
   for (const std::size_t stage : stages) {
     route.push_back(view.vertices[stage]);
@@ -1368,7 +1376,8 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
         merged.pushed_sizes.emplace_back(static_cast<std::uint32_t>(spec->shape.dims[1].max),
                                          static_cast<std::uint32_t>(spec->shape.dims[0].max));
         input.default_stream = merge.pushed_streams[k];
-        input.input.memory_policy = InputMemoryPolicy::SystemMemory;
+        input.input.memory_policy = pipeline_internal::legacy_input_memory_policy(
+            pipeline_internal::InputMemoryTarget::SystemMemory);
       }
     }
     config.cameras.push_back(
@@ -1513,10 +1522,13 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
     // Where the input's pool lives, by the function GStreamer's build asks
     // (GraphBuildInput.cpp, ExecutionGraphCompiler.cpp resolve_pipeline_input_memory): an explicit
     // memory_policy as given (Ev74, Dms0: a device pool); use_simaai_pool = false and Auto in front
-    // of an Output: system memory, a host pool. Kept in the input's options, as GStreamer keeps it
-    // in its appsrc options: from here on memory_policy is never Auto.
-    input.input.memory_policy =
-        pipeline_internal::resolve_input_memory(input.input, route).allocation;
+    // of an Output: system memory, a host pool. An Input a Model made takes the pool the Model
+    // planned for it (its pre stage may run on the A65), not the one its first stage's kind
+    // suggests. Kept in the input's options: from here on memory_policy is never Auto.
+    input.input.memory_policy = pipeline_internal::legacy_input_memory_policy(
+        pipeline_internal::resolve_input_memory(input.input, route,
+                                                view.input_allocations[q.inputs[i]])
+            .allocation);
     if (!q.stages.empty()) {
       // The model's stages, from the contracts GStreamer's build compiles and lowers for the
       // same nodes under the same Graph options. The input's pool is where GStreamer puts it:
@@ -1528,7 +1540,8 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
       if (input.model->ev74_input) {
         // In front of a kernel on the EV74 the pool is linux,cma whatever was declared: the EV74
         // reaches no other memory. A pushed tensor of the DMS heap is copied into a slot.
-        input.input.memory_policy = InputMemoryPolicy::Ev74;
+        input.input.memory_policy = pipeline_internal::legacy_input_memory_policy(
+            pipeline_internal::InputMemoryTarget::Cma);
       }
       if (config.outputs[input.outputs.front()].terminal_drop) {
         why->subject = "option OutputOptions::drop behind a model";

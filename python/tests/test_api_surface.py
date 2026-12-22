@@ -1451,6 +1451,23 @@ def test_incompatible_decoder_is_rejected_at_model_load():
   assert error.value.error_code == "misconfig.pipeline_shape"
 
 
+@pytest.mark.parametrize("decode_type",
+                         [pyneat.BoxDecodeType.YoloV26, pyneat.BoxDecodeType.YoloV6])
+def test_distance_decoder_is_rejected_on_dfl_box_heads(decode_type):
+  options = pyneat.ModelOptions()
+  options.decode_type = decode_type
+  options.top_k = 100
+  options.preprocess.kind = pyneat.InputKind.Image
+  options.preprocess.enable = pyneat.AutoFlag.On
+  options.preprocess.resize.enable = pyneat.AutoFlag.On
+  options.preprocess.normalize.enable = pyneat.AutoFlag.On
+  frame = pyneat.Tensor.from_numpy(np.zeros((640, 640, 3), dtype=np.uint8), copy=True,
+                                   image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.DSP)
+  with pytest.raises(pyneat.NeatError, match=r"4 l/t/r/b distance channels.*Input \d+ has 64.*YoloV8") as error:
+    pyneat.Model(str(_strict_yolo_model_path()), options).run([frame], timeout_ms=10000)
+  assert error.value.error_code == "misconfig.pipeline_shape"
+
+
 def test_model_bound_node_rejects_incompatible_decoder():
   model = _yolo_model_with_boxdecode()
   with pytest.raises(pyneat.NeatError, match="does not match") as error:
@@ -2041,7 +2058,6 @@ def test_graph_video_push_uses_input_format_without_image_semantic():
   opt = pyneat.InputOptions()
   opt.payload_type = pyneat.PayloadType.Image
   opt.format = pyneat.Format.RGB
-  opt.memory_policy = pyneat.InputMemoryPolicy.SystemMemory
   graph.add(pyneat.nodes.input(opt))
   graph.add(pyneat.nodes.output())
 
@@ -2087,6 +2103,29 @@ def test_input_options_use_simaai_pool_is_deprecated_compatibility_property():
     opt.use_simaai_pool = False
   assert opt.use_simaai_pool is False
   assert any("use_simaai_pool is deprecated" in str(w.message) for w in caught)
+
+
+def test_input_options_automatic_memory_policy_is_quiet():
+  with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    options = pyneat.InputOptions()
+    assert options.memory_policy == pyneat.InputMemoryPolicy.Auto
+    options.memory_policy = pyneat.InputMemoryPolicy.Auto
+    pyneat.nodes.input(options)
+  assert not caught
+
+
+@pytest.mark.parametrize("policy", [
+    pyneat.InputMemoryPolicy.Ev74,
+    pyneat.InputMemoryPolicy.Dms0,
+    pyneat.InputMemoryPolicy.SystemMemory,
+])
+def test_input_options_explicit_memory_policy_warns_and_is_retained(policy):
+  options = pyneat.InputOptions()
+  with pytest.warns(DeprecationWarning, match=r"InputOptions\.memory_policy is deprecated in 0\.7"):
+    options.memory_policy = policy
+  assert options.memory_policy == policy
+  pyneat.nodes.input("in", options)
 
 
 def test_preproc_next_cpu_assignments_warn():

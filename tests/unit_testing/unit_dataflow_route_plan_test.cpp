@@ -62,6 +62,7 @@
 #include "cli_utils.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <simaai/scheduler/client/kernel.h>
 
@@ -332,7 +333,7 @@ void yuyv_color(const std::string& yolo) {
   InputOptions declared;
   declared.payload_type = PayloadType::Image;
   declared.format = FormatTag::NV12;
-  declared.memory_policy = InputMemoryPolicy::Ev74;
+  declared.memory_policy = sima_test::legacy_input_policy::Cma;
   std::optional<Model> model;
   try {
     model.emplace(yolo, image_options(PreprocessColorFormat::YUYV));

@@ -24,6 +24,7 @@
 #include "pipeline/NeatError.h"
 #include "pipeline/Result.h"
 #include "support/backend_selection.h"
+#include "support/legacy_input_memory_policy.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -250,7 +251,7 @@ void list_of_two_is_one_item() {
   InputOptions input;
   input.payload_type = PayloadType::Tensor;
   input.format = FormatTag::FP32;
-  input.memory_policy = InputMemoryPolicy::SystemMemory;
+  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   Graph g;
   g.add(nodes::Input(input));
   g.add(nodes::Output());

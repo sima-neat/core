@@ -372,7 +372,7 @@ case simaai::neat::PullStatus::Error:
 - **"CUDA 스트림/OpenCL 큐에 작업을 고정하려면 어떻게 해야 하나요?"** — 그렇게 할 필요가 없습니다. 비동기 `push`/`pull`을 사용하여 생산자와 소비자를 분리하고 대신 `RunOptions`를 조정하세요.
 - **"왜 처리량은 명시된 TOPS 값보다 낮을까요?"** — 일반적으로 호스트 오버헤드, 큐의 자원 부족, 출력 역압력 또는 드롭 정책이 원인이며, 가속기의 문제는 아닙니다. [그래프 실행](/develop-apps/development-workflow/pipeline)를 참조하십시오.
 
-## 문제가 발생했을 때: 문제 해결 방법
+## 문제가 발생했을 때: 문제 해결 방법 {#when-youre-stuck-diagnostics}
 
 섣불리 추측하기 전에 다음 사항을 확인하세요.
 
@@ -425,11 +425,11 @@ export SIMA_GST_DOT_DIR=/tmp     # writes .dot graphs on build/failure; default:
 
 ## 오류 코드
 
-`NeatError` (및 `GraphReport::error_code` / `PullError::code`)는 `domain.reason` 코드를 보고합니다. 프레임워크는 정확히 이 코드를 정의하므로, 해당 코드를 활성화하고 메시지를 읽어 자세한 내용을 확인하십시오.
+`NeatError` (및 `GraphReport::error_code` / `PullError::code`)는 `domain.reason` 코드를 보고합니다. 아래 표는 주요 코드를 나열합니다. 코드에 따라 분기하고 메시지를 읽어 자세한 내용을 확인하십시오.
 
 | 코드 | 발생 조건 |
 |---|---|
-| `io.open` | 파일을 열거나 장치 경로에 접근할 수 없습니다. 파일이 없거나, 권한이 없거나, 커널 장치가 누락된 경우입니다(예: `/dev/rpmsg*`). |
+| `io.open` | Neat가 파일, 장치 또는 원격 리소스를 열 수 없습니다. 예를 들어 커널 장치가 없는 경우입니다(예: `/dev/rpmsg*`). 일부 파일 누락 및 권한 실패는 대신 `io.file_not_found` 또는 `io.permission_denied`를 보고합니다. |
 | `io.parse` | JSON/구성 파일 파싱 오류입니다. 일반적으로 잘못된 MPK 계약 또는 단계별 구성 파일이 원인입니다. |
 | `misconfig.pipeline_shape` | 파이프라인의 기하학적 구조 또는 최종 이름의 무결성에 문제가 있습니다. 예를 들어, 잘못된 싱크 개수, 순환 구조, 누락된 최종 `Output` 또는 중복된 요소 이름 등이 있습니다. |
 | `misconfig.caps` | 스트리밍 전에 캡스 오버라이드 또는 인접 노드 계약이 프레임워크 검증에 실패했습니다. |

@@ -22,6 +22,7 @@
 #include "pipeline/NeatError.h"
 #include "pipeline/Result.h"
 #include "support/backend_selection.h"
+#include "support/legacy_input_memory_policy.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -84,7 +85,7 @@ Run make_run(int depth, bool bounded_appsrc = false) {
   InputOptions in;
   in.payload_type = PayloadType::Image;
   in.format = FormatTag::RGB;
-  in.memory_policy = InputMemoryPolicy::SystemMemory;
+  in.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   if (bounded_appsrc) {
     in.max_bytes = 32U * 24U * 3U;
     in.block = true;

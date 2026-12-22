@@ -47,6 +47,7 @@
 #include "pipeline/NeatError.h"
 #include "dmabuf_identity.h"
 #include "support/backend_selection.h"
+#include "support/legacy_input_memory_policy.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -425,7 +426,7 @@ void declared_input_with_dynamic_axis() {
   InputOptions in;
   in.payload_type = PayloadType::Image;
   in.format = FormatTag::RGB;
-  in.memory_policy = InputMemoryPolicy::SystemMemory;
+  in.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   in.max_width = 96;
   in.max_height = 64;
   Graph g = input_output(in);
@@ -1288,7 +1289,7 @@ void owned_output_and_lease_lifetime() {
   // From a host input and from a device input (H0b) alike.
   const CompatCopy copy;
   for (const InputMemoryPolicy memory :
-       {InputMemoryPolicy::SystemMemory, InputMemoryPolicy::Ev74}) {
+       {sima_test::legacy_input_policy::SystemMemory, sima_test::legacy_input_policy::Cma}) {
     RunOptions opt = dataflow();
     opt.output_memory = OutputMemory::Owned;
     InputOptions in;
@@ -1351,7 +1352,7 @@ void alloc_on_device_input() {
   InputOptions in;
   in.shape = {4, 8};
   in.dtype = TensorDType::Float32;
-  in.memory_policy = InputMemoryPolicy::Ev74;
+  in.memory_policy = sima_test::legacy_input_policy::Cma;
   Graph g;
   g.add(nodes::Input("x", in));
   g.add(nodes::Output("y"));
@@ -1384,7 +1385,7 @@ void alloc_on_device_input() {
 // repeated geometry skips is not the wrap's own question, whose memory it is.
 void pulled_device_tensor_is_copied_back() {
   const CompatCopy copy;
-  Graph g = named_input_output(device_input(InputMemoryPolicy::Ev74));
+  Graph g = named_input_output(device_input(sima_test::legacy_input_policy::Cma));
   Run run = g.build(dataflow());
   require(run.push(TensorList{rgb(64, 48, 0x51)}), "push");
   const Tensor first = pulled_tensor(run, 2000, "first");
@@ -1410,7 +1411,7 @@ void pulled_device_tensor_is_copied_back() {
 void owned_pull_of_wrapped_device_tensor() {
   RunOptions opt = dataflow();
   opt.output_memory = OutputMemory::Owned;
-  Graph g = named_input_output(device_input(InputMemoryPolicy::Ev74));
+  Graph g = named_input_output(device_input(sima_test::legacy_input_policy::Cma));
   Run run = g.build(opt);
   for (int i = 0; i < 3; ++i) {
     const Tensor pushed = rgb(64, 48, static_cast<std::uint8_t>(0x61 + i)).dsp();
@@ -1515,13 +1516,13 @@ void mat_roi_pushes() {
     run.close();
   }
   {
-    Graph g = named_input_output(mat_input(false, InputMemoryPolicy::Ev74));
+    Graph g = named_input_output(mat_input(false, sima_test::legacy_input_policy::Cma));
     Run run = g.build(dataflow());
     the_region(run.run(std::vector<cv::Mat>{r.roi}, 2000), r, "Run::run of a region, graph, EV74");
     run.close();
   }
   {
-    Graph g = input_output(mat_input(false, InputMemoryPolicy::Ev74));
+    Graph g = input_output(mat_input(false, sima_test::legacy_input_policy::Cma));
     Run run = g.build(std::vector<cv::Mat>{r.roi}, dataflow());
     the_region(run.run(std::vector<cv::Mat>{r.roi}, 2000), r, "a Run seeded with a region, EV74");
     run.close();
@@ -1537,7 +1538,7 @@ void mat_roi_pushes() {
 void mat_roi_where_gstreamer_refuses() {
   const MatRegion r = mat_region(false);
   for (const InputMemoryPolicy memory :
-       {InputMemoryPolicy::Auto, InputMemoryPolicy::SystemMemory}) {
+       {InputMemoryPolicy::Auto, sima_test::legacy_input_policy::SystemMemory}) {
     {
       Graph g = named_input_output(mat_input(false, memory));
       Run run = g.build(dataflow());
@@ -1558,7 +1559,7 @@ void mat_roi_where_gstreamer_refuses() {
 // device-visible route's guard, with its text. Both backends.
 void mat_into_device_input() {
   const MatRegion r = mat_region(true);
-  const InputOptions in = mat_input(true, InputMemoryPolicy::Ev74);
+  const InputOptions in = mat_input(true, sima_test::legacy_input_policy::Cma);
   for (const cv::Mat* m : {&r.dense, &r.roi}) {
     const std::string kind = m == &r.dense ? "a CV_32F Mat" : "a CV_32F region";
     {
@@ -1628,8 +1629,10 @@ RUN_BACKEND_TEST("unit_dataflow_backend_test", ([] {
                    repeated_geometry_is_rechecked_on_change();
                    dma_heap_tensor_is_copied();
                    owned_output_and_lease_lifetime();
-                   cpu_tensor_into_device_input(InputMemoryPolicy::Ev74, DeviceType::DSP);
-                   cpu_tensor_into_device_input(InputMemoryPolicy::Dms0, DeviceType::MLA);
+                   cpu_tensor_into_device_input(sima_test::legacy_input_policy::Cma,
+                                                DeviceType::DSP);
+                   cpu_tensor_into_device_input(sima_test::legacy_input_policy::Dms0,
+                                                DeviceType::MLA);
                    alloc_on_device_input();
                    pulled_device_tensor_is_copied_back();
                    owned_pull_of_wrapped_device_tensor();

@@ -45,7 +45,7 @@ classifier.add(model);
 classifier.add(simaai::neat::nodes::Output("classes"));
 ```
 
-在這裡，`image` 是輸入端點，而 `classes` 是輸出端點。圖的名稱，`classifier`，僅用於診斷和視覺化，它不會建立輸入或輸出。
+在這裡，`image` 是輸入端點，而 `classes` 是輸出端點。圖的名稱 `classifier` 本身不會建立端點。連接以 `add()` 建構的片段時，標籤可以用來命名未命名的 `Output`。其他輸出請使用不同名稱。
 
 ### 在建構之前檢查端點
 
@@ -140,7 +140,7 @@ graph.add(pyneat.nodes.output(
 
 `RunOptions::queue_depth` 控制圖的輸入和內部執行階段佇列。它不會取代公用 `Output` 的佇列合約：`OutputOptions::max_buffers` 和 `drop` 控制該終端佇列，並優先使用。框架建立的輸出佇列會回退到 `RunOptions` 的預設值。
 
-### 讓影格重疊執行，而不使佇列無限增長
+### 讓影格重疊執行，而不使佇列無限增長 {#overlap-frames-without-growing-queues-indefinitely}
 
 非同步提交可讓一個影格在裝置執行時，由 CPU 準備或使用另一個影格。
 只建置一次圖並重複使用，且維持有界數量的獨立輸入同時在途。
@@ -608,7 +608,7 @@ else:
 - `run.alloc("points")` 會傳回上限形狀的可寫入 Tensor；先以 `tensor.copy_from(array)` 填入，再以 `run.push("points", [tensor])` push，這就是它的提交。
 - `pn.Tensor.record([a, b])`、`tensor.with_stamp(pn.Stamp(frame_id=7))`、`tensor["0"]`、`tensor[0]`、`tensor.fields()` 與 `tensor.leaves()` 對應 C++ 的記錄存取子；`pn.to_tensor(sample)` 與 `pn.to_sample(tensor)` 是投影。`pn.set_backend(pn.RunBackend.GStreamer)`（或 `Dataflow`）須在程式建構第一個 Model 或建置第一個 Graph 之前呼叫，用於選擇處理程序的後端；`pn.backend()` 可讀取它。
 
-## 連接即時片段
+## 連接即時片段 {#connect-live-fragments}
 
 當連接需要執行階段原則或明確的原始影格傳輸限制時，請使用 [`GraphLinkOptions`](/reference/{lsa}/structs/simaai-neat-graphlinkoptions)。
 
@@ -854,7 +854,7 @@ nodes::Output("sink1");   // describes runtime wiring instead of application mea
 nodes::Output("out");     // acceptable for small tests, but unclear in applications
 ```
 
-如果一個片段包含多個未命名的輸出，Neat 會指派確定性的後綴，例如 `classes_0`、`classes_1` 和 `classes_2`。 建議在應用程式程式碼中使用明確的名稱。
+直接連接三個未命名的 `Output()` 節點時，名稱依序為 `output`、`output_2` 和 `output_3`。如果 `Graph("classes")` 片段只包含使用 `add()` 新增的三個未命名輸出，名稱會是 `classes_0`、`classes_1` 和 `classes_2`。使用 `connect()` 時，具名片段中的輸出可能會保留預設名稱。明確指定的名稱和使用者命名的片段優先。
 
 ### 實用規則
 

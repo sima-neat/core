@@ -19,6 +19,7 @@
 #include "pipeline/runtime/DataflowGraphCompiler.h"
 
 #include "gst/GstInit.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/PowerTelemetry.h"
@@ -277,8 +278,8 @@ std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, R
   // and stderr (Core's filter, which GStreamer's initialisation installs there). A Run of host
   // inputs only installs nothing.
   for (const DataflowInputConfig& input : config.inputs) {
-    if (input.input.memory_policy == InputMemoryPolicy::Ev74 ||
-        input.input.memory_policy == InputMemoryPolicy::Dms0) {
+    if (pipeline_internal::is_device_input_memory(
+            pipeline_internal::legacy_input_memory_target(input.input))) {
       pipeline_internal::ux::install_device_log_filters();
       break;
     }
@@ -457,7 +458,8 @@ std::shared_ptr<RunCore> DataflowGraphAccess::build(const Graph& graph, const Ru
     // not continuous (a region of a larger Mat) is copied first, as the push copies it
     // (DataflowRun.cpp): its rows then are the view's whole storage.
     InputOptions input = dataflow_seed_input_options(graph);
-    input.memory_policy = InputMemoryPolicy::SystemMemory;
+    input.memory_policy = pipeline_internal::legacy_input_memory_policy(
+        pipeline_internal::InputMemoryTarget::SystemMemory);
     cv::Mat dense;
     const cv::Mat& image =
         seed.front().isContinuous() ? seed.front() : (dense = seed.front().clone());

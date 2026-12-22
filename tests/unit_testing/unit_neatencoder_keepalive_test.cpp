@@ -2,6 +2,7 @@
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "nodes/sima/H264EncodeSima.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include "gst/GstHelpers.h"
 #include "gst/GstInit.h"
@@ -40,7 +41,7 @@ int main() {
     src_opt.do_timestamp = true;
     src_opt.block = true;
     src_opt.stream_type = 0;
-    src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+    src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
 
     simaai::neat::Graph p;
     p.add(simaai::neat::nodes::Input(src_opt));

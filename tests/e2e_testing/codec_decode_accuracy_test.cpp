@@ -9,6 +9,7 @@
 #include "pipeline/EncodedSampleUtil.h"
 #include "pipeline/Graph.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -124,7 +125,7 @@ void run_case(const std::string& name, std::vector<Sample> frames,
   InputOptions input;
   input.payload_type = PayloadType::Encoded;
   input.caps_override = frames.front().caps_string;
-  input.memory_policy = InputMemoryPolicy::SystemMemory;
+  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   input.block = true;
   input.pool_max_buffers = 4;
   graph.add(nodes::Input(input));

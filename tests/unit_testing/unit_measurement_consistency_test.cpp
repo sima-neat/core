@@ -6,6 +6,7 @@
 #include "pipeline/Run.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <algorithm>
 #include <cmath>
@@ -44,7 +45,7 @@ simaai::neat::Run make_single_flight_run(const simaai::neat::Tensor& seed) {
   InputOptions src_opt;
   src_opt.payload_type = PayloadType::Image;
   src_opt.format = FormatTag::RGB;
-  src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+  src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   src_opt.max_width = 640;
   src_opt.max_height = 480;
   src_opt.max_depth = 3;

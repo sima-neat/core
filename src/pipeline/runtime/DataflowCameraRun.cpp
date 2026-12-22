@@ -38,6 +38,7 @@ std::string dataflow_merge_layouts(std::span<const DataflowDecodedFrame> frames,
 #include "pipeline/runtime/DataflowMediaSource.h"
 #include "pipeline/runtime/DataflowModelRoute.h"
 #include "nodes/io/internal/CameraInputUsb.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "nodes/io/internal/UvcCamera.h"
 #include "nodes/io/internal/UvcCaptureFacts.h"
 
@@ -923,7 +924,8 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
     InputOptions nv12;
     nv12.payload_type = PayloadType::Image;
     nv12.format = FormatTag::NV12;
-    nv12.memory_policy = InputMemoryPolicy::Ev74;
+    nv12.memory_policy =
+        pipeline_internal::legacy_input_memory_policy(pipeline_internal::InputMemoryTarget::Cma);
     pipeline_internal::DataflowNotCarried why;
     run->model = plan_dataflow_model_route(model_route, route_options, nv12, {}, &why, &run->frame);
     if (!run->model) {

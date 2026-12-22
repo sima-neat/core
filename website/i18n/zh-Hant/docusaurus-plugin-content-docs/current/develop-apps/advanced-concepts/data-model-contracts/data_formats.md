@@ -145,7 +145,7 @@ graph.add_output_tensor(output)
 
 在偵錯編碼媒體或圖邊界協商時，請一起使用 `payload_tag`、`payload_type`、`media_type` 和 `caps_string`。
 
-## 預處理元資料和 ROI 追蹤
+## 預處理元資料和 ROI 追蹤 {#preprocess-metadata-and-roi-breadcrumbs}
 
 偵測、解碼、渲染和 ROI 工作流程需要預處理元資料，才能將模型空間座標映射回來源框架座標。
 

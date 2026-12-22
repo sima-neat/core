@@ -45,7 +45,7 @@ classifier.add(model);
 classifier.add(simaai::neat::nodes::Output("classes"));
 ```
 
-여기서 `image`는 입력 엔드포인트이고, `classes`는 출력 엔드포인트입니다. 그래프 이름인 `classifier`는 진단 및 시각화를 위한 레이블일 뿐이며, 입력 또는 출력을 생성하지 않습니다.
+여기서 `image`는 입력 엔드포인트이고 `classes`는 출력 엔드포인트입니다. 그래프 이름 `classifier`만으로는 엔드포인트가 생성되지 않습니다. `add()`로 구성한 프래그먼트를 연결할 때 레이블이 이름 없는 `Output`의 이름이 될 수 있습니다. 다른 출력에는 서로 다른 이름을 지정하세요.
 
 ### 빌드하기 전에 엔드포인트를 검사하십시오.
 
@@ -140,7 +140,7 @@ graph.add(pyneat.nodes.output(
 
 `RunOptions::queue_depth`는 그래프 입력 및 내부 런타임 큐를 제어합니다. 이는 공개 `Output`의 큐 계약을 대체하지 않습니다. `OutputOptions::max_buffers` 및 `drop`은 해당 터미널 큐를 제어하며 우선 적용됩니다. 프레임워크에서 생성된 출력 큐는 `RunOptions`의 기본값으로 되돌아갑니다.
 
-### 큐를 무한히 늘리지 않고 프레임 겹치기
+### 큐를 무한히 늘리지 않고 프레임 겹치기 {#overlap-frames-without-growing-queues-indefinitely}
 
 비동기 제출을 사용하면 장치가 한 프레임을 실행하는 동안 CPU가 다른 프레임을
 준비하거나 소비할 수 있습니다. 그래프를 한 번 빌드해 재사용하고, 독립된 입력을
@@ -615,7 +615,7 @@ else:
 - `run.alloc("points")`는 상한 형태의 쓰기 가능한 Tensor를 반환합니다. `tensor.copy_from(array)`로 채운 다음 `run.push("points", [tensor])`로 push하십시오. 이것이 커밋입니다.
 - `pn.Tensor.record([a, b])`, `tensor.with_stamp(pn.Stamp(frame_id=7))`, `tensor["0"]`, `tensor[0]`, `tensor.fields()`, `tensor.leaves()`는 C++ 레코드 접근자와 같으며, `pn.to_tensor(sample)`과 `pn.to_sample(tensor)`는 투영입니다. `pn.set_backend(pn.RunBackend.GStreamer)`(또는 `Dataflow`)는 프로그램이 첫 번째 Model을 생성하거나 첫 번째 Graph를 빌드하기 전에 호출하면 프로세스의 백엔드를 선택하며, `pn.backend()`는 이를 읽습니다.
 
-## 실시간으로 조각들을 연결합니다.
+## 실시간으로 조각들을 연결합니다. {#connect-live-fragments}
 
 런타임 정책이나 명시적인 원본 프레임 허용 제한이 필요한 연결을 설정할 때는 [`GraphLinkOptions`](/reference/{lsa}/structs/simaai-neat-graphlinkoptions)를 사용합니다.
 
@@ -861,7 +861,7 @@ nodes::Output("sink1");   // describes runtime wiring instead of application mea
 nodes::Output("out");     // acceptable for small tests, but unclear in applications
 ```
 
-프래그먼트에 여러 개의 이름이 지정되지 않은 출력이 포함된 경우, Neat는 `classes_0`, `classes_1` 및 `classes_2`와 같은 결정론적 접미사를 할당합니다. 애플리케이션 코드에서는 명시적인 이름을 사용하는 것이 좋습니다.
+이름 없는 `Output()` 노드 세 개를 직접 연결하면 `output`, `output_2`, `output_3`이라는 이름이 지정됩니다. `Graph("classes")` 프래그먼트에 `add()`로 추가한 이름 없는 출력 세 개만 있으면 각각 `classes_0`, `classes_1`, `classes_2`라는 이름이 지정됩니다. `connect()`를 사용하면 이름이 있는 프래그먼트 안에서 출력이 기본 이름을 유지할 수 있습니다. 명시적인 이름과 사용자가 이름을 지정한 프래그먼트가 우선합니다.
 
 ### 일반적인 지침
 

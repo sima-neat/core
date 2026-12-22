@@ -5,6 +5,7 @@
 
 #include "pipeline/runtime/DataflowInputBinding.h"
 
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/InputPolicy.h"
@@ -153,11 +154,11 @@ df::Planar planar_layout(df::PixelFormat format, std::int64_t max_h, std::int64_
 
 // Where the input's slots live: DataflowGraphCompiler resolved InputOptions::memory_policy (never
 // Auto here; a caller's own options, a cv::Mat view's, say SystemMemory).
-df::MemoryKind memory_kind(InputMemoryPolicy policy) {
-  switch (policy) {
-  case InputMemoryPolicy::Ev74:
+df::MemoryKind memory_kind(const InputOptions& declared) {
+  switch (pipeline_internal::legacy_input_memory_target(declared)) {
+  case pipeline_internal::InputMemoryTarget::Cma:
     return df::MemoryKind::Ev74;
-  case InputMemoryPolicy::Dms0:
+  case pipeline_internal::InputMemoryTarget::Dms0:
     return df::MemoryKind::Dms0;
   default:
     return df::MemoryKind::Host;
@@ -210,7 +211,7 @@ std::optional<DataflowInputBinding> bind_declared_shape(const InputOptions& decl
   binding.dtype = declared.dtype;
   binding.rank = declared.shape.size();
   binding.spec.payload = spec;
-  binding.spec.memory = memory_kind(declared.memory_policy);
+  binding.spec.memory = memory_kind(declared);
   binding.spec.capacity_hint =
       static_cast<std::uint32_t>(std::clamp(declared.pool_max_buffers, 0, 4096));
   if (const df::Status status = df::validate(binding.spec)) {
@@ -228,7 +229,7 @@ std::optional<DataflowInputBinding> bind_dataflow_input(const InputOptions& decl
                                                         const DataflowBindSite& site) {
   why->clear();
 #if !defined(SIMANEAT_WITH_DATAFLOW_DEVICE_MEMORY)
-  if (memory_kind(declared.memory_policy) != df::MemoryKind::Host) {
+  if (memory_kind(declared) != df::MemoryKind::Host) {
     *why = "it is in device memory (InputOptions::memory_policy Ev74 or Dms0), and this build "
            "of the Dataflow backend was configured without the Runner's memory package";
     return std::nullopt;
@@ -362,7 +363,7 @@ std::optional<DataflowInputBinding> bind_dataflow_input(const InputOptions& decl
     spec.layout = df::Dense{};
   }
   binding.spec.payload = spec;
-  binding.spec.memory = memory_kind(declared.memory_policy);
+  binding.spec.memory = memory_kind(declared);
   binding.spec.capacity_hint =
       static_cast<std::uint32_t>(std::clamp(declared.pool_max_buffers, 0, 4096));
   if (const df::Status status = df::validate(binding.spec)) {
@@ -443,7 +444,7 @@ std::optional<DataflowInputBinding> bind_dataflow_record(const InputOptions& dec
            " tensors where one tensor of a declared shape is expected";
     return std::nullopt;
   }
-  if (memory_kind(declared.memory_policy) != df::MemoryKind::Host) {
+  if (memory_kind(declared) != df::MemoryKind::Host) {
     // The runtime's device ports carry one tensor (block.h); GStreamer's device pool is one too.
     *why = "it is an item of " + std::to_string(fields.size()) +
            " tensors (a record) into an input in device memory (InputOptions::memory_policy Ev74 "
@@ -459,7 +460,8 @@ std::optional<DataflowInputBinding> bind_dataflow_record(const InputOptions& dec
   // image's format and size), so only their pool settings apply to a field (a record's memory is
   // the host's, above).
   InputOptions field_declared;
-  field_declared.memory_policy = InputMemoryPolicy::SystemMemory;
+  field_declared.memory_policy = pipeline_internal::legacy_input_memory_policy(
+      pipeline_internal::InputMemoryTarget::SystemMemory);
   field_declared.use_simaai_pool = declared.use_simaai_pool;
   field_declared.pool_max_buffers = declared.pool_max_buffers;
   DataflowInputBinding binding;

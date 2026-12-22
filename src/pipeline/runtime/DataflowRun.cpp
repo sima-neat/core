@@ -42,6 +42,7 @@
 
 #include "pipeline/runtime/DataflowRun.h"
 
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/internal/DataflowErrorMap.h"
 #include "pipeline/internal/DataflowNotCarried.h"
@@ -456,7 +457,8 @@ public:
     // owns its memory (its view's holder keeps a reference to it; a Mat over memory it does not
     // own keeps nothing alive).
     InputOptions view_options = port.config().input;
-    view_options.memory_policy = InputMemoryPolicy::SystemMemory;
+    view_options.memory_policy = pipeline_internal::legacy_input_memory_policy(
+        pipeline_internal::InputMemoryTarget::SystemMemory);
     const Tensor tensor = tensor_from_cv_mat(image, view_options, where);
     // A device input wraps no CPU view; there `may_wrap` false marks a cv::Mat, which GStreamer's
     // ingress copies into device memory without its CPU-tensor guard, an image or a CV_32F matrix

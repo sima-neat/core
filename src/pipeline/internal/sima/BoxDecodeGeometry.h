@@ -32,6 +32,11 @@ bool boxdecode_affine_covers_image(const std::array<double, 6>& model_to_origina
                                    int original_width, int original_height,
                                    const std::array<std::int64_t, 4>& placed,
                                    double tolerance = 0.5);
+// One scale for an oriented profile, moving no point of the image by more than half a model pixel.
+// Empty when X and Y differ by more than whole-pixel rounding explains, such as after a stretch.
+std::optional<std::array<double, 6>>
+boxdecode_uniform_affine(const std::array<double, 6>& model_to_original, int original_width,
+                         int original_height, const std::array<std::int64_t, 4>& placed);
 // Install only on the numerical BoxDecode member. Explicit original-size
 // properties retain their precedence; otherwise each frame supplies geometry.
 void attach_boxdecode_geometry_resolver(KernelStageRecipe&, std::size_t member,

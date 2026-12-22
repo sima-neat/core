@@ -75,7 +75,7 @@ class VulcanCiDocsOnlyTests(unittest.TestCase):
         # feature/neat-dataflow follows 3.1.0-prep: its firmware is the prep Scheduler set's (scheduler_sdk_policy
         # validate() requires the two to be equal) and the prep DevKits run it.
         self.assertEqual(dependencies["platform-version"], "3.1.0")
-        self.assertEqual(dependencies["elxr_version"], "3.1.0_develop_B3393")
+        self.assertEqual(dependencies["elxr_version"], "3.1.0_develop_B3534")
         # feature/neat-dataflow selects an explicit 3.1.0-prep Scheduler set, not prep's snap: the index
         # lists this branch (it lists every GitHub branch) with no Scheduler publication, so snap would
         # fail here instead of falling back (scheduler_dependency.branch_is_unpublished). The pin is the

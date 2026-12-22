@@ -65,6 +65,7 @@
 #include "qualification/qualification_common.h"
 #include "support/backend_selection.h"
 #include "support/gstreamer_footprint.h"
+#include "support/legacy_input_memory_policy.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -511,7 +512,7 @@ void device_graph(InputMemoryPolicy memory, DeviceType device) {
   run.close();
   ::unsetenv("SIMA_ALLOW_INPUTSTREAM_CPU_TO_EV74_COPY");
   untouched(std::string("device graph ") +
-            (memory == InputMemoryPolicy::Dms0 ? "(DMS0 memory)" : "(EV74 memory)"));
+            (memory == sima_test::legacy_input_policy::Dms0 ? "(DMS0 memory)" : "(EV74 memory)"));
 }
 
 // ---- models ---------------------------------------------------------------------------------
@@ -794,8 +795,8 @@ int main(int argc, char** argv) {
     if (device_memory()) {
       untouched("the device memory probe");
       device_tensors();
-      device_graph(InputMemoryPolicy::Ev74, DeviceType::DSP);
-      device_graph(InputMemoryPolicy::Dms0, DeviceType::MLA);
+      device_graph(sima_test::legacy_input_policy::Cma, DeviceType::DSP);
+      device_graph(sima_test::legacy_input_policy::Dms0, DeviceType::MLA);
     } else {
       std::cout << "[skipped] device tensors and device graphs: this build has no device memory\n";
     }

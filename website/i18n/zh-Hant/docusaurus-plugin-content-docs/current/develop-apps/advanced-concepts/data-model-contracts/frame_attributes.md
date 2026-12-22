@@ -94,7 +94,7 @@ Python 目前還沒有未棄用的逐項中繼資料路徑：這樣的 `sample` 
 
 一個格式不正確的允許清單會在建構時被拒絕，並產生 `std::invalid_argument`。
 
-## 不支援的路徑
+## 不支援的路徑 {#unsupported-paths}
 
 在啟用擷取功能時，`HttpMjpegDecodedInput` 不會建立包含 `use_videoconvert`、`use_videoscale`、`use_videorate` 或 `extra_fragment` 的圖。通過這些元素進行的保留尚未得到驗證，並且明確的建構錯誤比元資料在資料流中悄悄消失要好。
 

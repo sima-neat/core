@@ -28,6 +28,7 @@
 #include "nodes/io/CameraInput.h"
 #include "nodes/io/HttpSource.h"
 #include "nodes/io/Input.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <gst/gst.h>
 #include <simaai/scheduler/client/frame_layout.h>
@@ -535,9 +536,10 @@ void require_output_policy_matrix() {
 
 void require_device_preferred_input_ownership() {
   using namespace simaai::neat;
+  using pipeline_internal::InputMemoryTarget;
   ScopedEnv cap("SIMA_GRAPH_ZERO_COPY_BACKPRESSURE_CAP", "1");
   for (const auto allocation :
-       {InputMemoryPolicy::Ev74, InputMemoryPolicy::Dms0, InputMemoryPolicy::SystemMemory}) {
+       {InputMemoryTarget::Cma, InputMemoryTarget::Dms0, InputMemoryTarget::SystemMemory}) {
     for (const bool dma : {false, true}) {
       for (const bool copy_input : {false, true}) {
         // No streaming worker: inspect ownership at queue admission. Only an
@@ -546,11 +548,11 @@ void require_device_preferred_input_ownership() {
         core->pipeline.supports_push = true;
         core->opt.queue_depth = 4;
         core->opt.advanced.copy_input = copy_input;
-        core->pipeline.tensor_input_opt_for_cv = InputOptions{};
-        core->pipeline.tensor_input_opt_for_cv->memory_policy = allocation;
+        core->pipeline.tensor_input_opt_for_cv =
+            runtime::PipelineIngress{InputOptions{}, allocation};
         // Also cover the strict requirement when cached allocation is not device.
         core->pipeline.stream_opt.require_device_visible_input =
-            allocation == InputMemoryPolicy::SystemMemory;
+            allocation == InputMemoryTarget::SystemMemory;
         require(core->push_sample_policy == runtime::PushSamplePolicy::PublicCompatibility,
                 "device preference must not require graph-internal sample policy");
 
@@ -596,16 +598,16 @@ void require_device_preferred_input_ownership() {
 
 void require_cpu_admissible_input_preserves_dmabuf_images() {
   using namespace simaai::neat;
+  using pipeline_internal::InputMemoryTarget;
   ScopedEnv cap("SIMA_GRAPH_ZERO_COPY_BACKPRESSURE_CAP", "1");
-  for (const auto allocation : {InputMemoryPolicy::Auto, InputMemoryPolicy::SystemMemory}) {
+  for (const auto allocation : {InputMemoryTarget::Unspecified, InputMemoryTarget::SystemMemory}) {
     // Allocation preference must not materialize storage that the caller already
     // owns. Keep strict device admission disabled to exercise public compatibility.
     auto core = std::make_shared<runtime::RunCore>();
     core->pipeline.supports_push = true;
     core->opt.queue_depth = 4;
     core->opt.advanced.copy_input = false;
-    core->pipeline.tensor_input_opt_for_cv = InputOptions{};
-    core->pipeline.tensor_input_opt_for_cv->memory_policy = allocation;
+    core->pipeline.tensor_input_opt_for_cv = runtime::PipelineIngress{InputOptions{}, allocation};
     core->pipeline.stream_opt.require_device_visible_input = false;
     require(core->push_sample_policy == runtime::PushSamplePolicy::PublicCompatibility,
             "DMA image preservation must not require an internal sample policy");
@@ -997,6 +999,8 @@ void require_owned_internal_output_releases_producer_loans() {
 void require_owned_pull_copies_every_borrowed_tensor() {
   using namespace simaai::neat;
   auto parent = start_owned_branching_graph();
+  const auto delivery =
+      parent->graph_sink_delivery(parent->graph_execution().plan.named_outputs.at("frames").node);
 
   graph::nodes::JoinBundleOptions join_options;
   join_options.inputs = {"left", "right"};
@@ -1015,7 +1019,7 @@ void require_owned_pull_copies_every_borrowed_tensor() {
   Sample nested;
   nested.kind = SampleKind::Bundle;
   nested.fields.push_back(std::move(joined.front().sample));
-  parent->graph_finish_sink_pull(nested);
+  parent->graph_finish_sink_pull(nested, delivery);
   const Sample& bundle = nested.fields.front();
   require(bundle.owned && bundle.fields.size() == 2 &&
               holds_system_memory_copy(bundle.fields[0].tensors.front()) &&
@@ -1024,12 +1028,12 @@ void require_owned_pull_copies_every_borrowed_tensor() {
 
   Sample single = pipeline_internal::collapse_single_tensor_sample(borrowed_cma_sample(8));
   require(single.kind == SampleKind::Tensor, "fixture must be a single-Tensor sample");
-  parent->graph_finish_sink_pull(single);
+  parent->graph_finish_sink_pull(single, delivery);
   require(single.owned && holds_system_memory_copy(*single.tensor),
           "Owned must copy a borrowed single-Tensor sample");
 
   const auto copy = single.tensor->storage;
-  parent->graph_finish_sink_pull(single);
+  parent->graph_finish_sink_pull(single, delivery);
   parent->close();
   require(single.tensor->storage == copy, "Owned must not copy an output that is already a copy");
 }
@@ -1039,6 +1043,8 @@ void require_owned_pull_copies_every_borrowed_tensor() {
 void require_owned_pull_copies_app_wrapped_storage() {
   using namespace simaai::neat;
   auto parent = start_owned_branching_graph();
+  const auto delivery =
+      parent->graph_sink_delivery(parent->graph_execution().plan.named_outputs.at("frames").node);
 
   GstBufferPool* pool = gst_buffer_pool_new();
   GstStructure* config = gst_buffer_pool_get_config(pool);
@@ -1055,7 +1061,7 @@ void require_owned_pull_copies_app_wrapped_storage() {
   Sample wrapped = make_tensor_sample("frame", from_gst_sample(gst_sample));
   gst_sample_unref(gst_sample);
   require(wrapped.owned, "public helpers mark an app-wrapped sample owned");
-  parent->graph_finish_sink_pull(wrapped);
+  parent->graph_finish_sink_pull(wrapped, delivery);
   require(pipeline_internal::tensor_is_owned_copy(wrapped.tensors.front()),
           "Owned must copy an app-wrapped pool buffer");
   GstBufferPoolAcquireParams params{};
@@ -1071,13 +1077,13 @@ void require_owned_pull_copies_app_wrapped_storage() {
       "frame", Tensor::from_vector(std::vector<float>{1, 2, 3, 4}, std::vector<std::int64_t>{4}));
   require(device.owned && device.tensors.front().device.type != DeviceType::CPU,
           "fixture must be an owned device tensor");
-  parent->graph_finish_sink_pull(device);
+  parent->graph_finish_sink_pull(device, delivery);
   const Tensor& copied = device.tensors.front();
   require(copied.device.type == DeviceType::CPU && holds_system_memory_copy(copied),
           "Owned must copy a device tensor into system memory");
 
   const auto copy = copied.storage;
-  parent->graph_finish_sink_pull(device);
+  parent->graph_finish_sink_pull(device, delivery);
   parent->close();
   require(device.tensors.front().storage == copy,
           "Owned must recognize its own copy and leave it unchanged");
@@ -1102,7 +1108,7 @@ void require_owned_output_reenters_device_input_through_to() {
     return graph.build(TensorList{Tensor::from_vector(values, shape)}, options);
   };
 
-  auto producer = build(InputMemoryPolicy::SystemMemory, OutputMemory::Owned);
+  auto producer = build(sima_test::legacy_input_policy::SystemMemory, OutputMemory::Owned);
   require(producer.push(TensorList{Tensor::from_vector(values, shape, TensorMemory::CPU)}),
           "Owned producer push");
   const auto produced = producer.pull(5000);
@@ -1112,7 +1118,7 @@ void require_owned_output_reenters_device_input_through_to() {
           "producer must publish one Owned CPU tensor");
   const Tensor owned = produced->tensors[0];
 
-  auto rejecting = build(InputMemoryPolicy::Ev74, OutputMemory::Auto);
+  auto rejecting = build(sima_test::legacy_input_policy::Cma, OutputMemory::Auto);
   std::string error = "accepted";
   try {
     if (!rejecting.push(TensorList{owned})) {
@@ -1127,7 +1133,7 @@ void require_owned_output_reenters_device_input_through_to() {
   require(error.find("device-visible") != std::string::npos,
           "device-visible input must reject an Owned CPU tensor, got: " + error);
 
-  auto accepting = build(InputMemoryPolicy::Ev74, OutputMemory::Auto);
+  auto accepting = build(sima_test::legacy_input_policy::Cma, OutputMemory::Auto);
   require(accepting.push(TensorList{owned.to({DeviceType::DSP, 0})}),
           "device-visible input must accept an Owned tensor copied with Tensor::to");
   const auto delivered = accepting.pull(5000);
@@ -1235,6 +1241,57 @@ void require_graph_output_loan_stall_warns_once_per_stall() {
           "a new graph output loan stall after recovery must warn again");
 }
 
+void require_owned_sibling_bypasses_dsp_loan_gate() {
+  using namespace simaai::neat;
+  ScopedEnv output_default("SIMA_OUTPUT_MEMORY_DEFAULT", "owned");
+  runtime::ExecutionGraphPlan plan;
+  for (const auto placement : {OutputPlacement::DSP, OutputPlacement::Auto}) {
+    const auto id = static_cast<graph::NodeId>(plan.pipeline_segments.size());
+    const std::string name = placement == OutputPlacement::DSP ? "dsp" : "owned";
+    auto output = OutputOptions::EveryFrame(4);
+    output.placement = placement;
+    auto& segment = plan.pipeline_segments.emplace_back();
+    segment.id = id;
+    segment.nodes.push_back(nodes::Output(name, output));
+    segment.node_ids.push_back(id);
+    segment.boundary.direct_graph_sink = true;
+    plan.named_outputs.emplace(name, runtime::Endpoint{runtime::Endpoint::Kind::GraphSink, id});
+  }
+  runtime::RunCoreStartOptions start;
+  start.run_options.queue_depth = 1;
+  start.graph_options = runtime::graph_runtime_options_from_run_options(start.run_options);
+  auto core = runtime::RunCore::start(std::move(plan), std::move(start));
+  const auto enqueue = [&](graph::NodeId sink, int frame_id) {
+    require(
+        core->graph_execution().sinks.at(sink)->try_push({make_legacy_device_gst_sample(frame_id)}),
+        "fixture could not queue a distinct device holder");
+  };
+
+  require(core->holder_loan_gate && core->holder_loan_gate->credit_limit() == 3,
+          "DSP output must reserve three loans with queue_depth=1");
+  PullError error;
+  std::vector<Sample> held(3);
+  for (auto& sample : held) {
+    enqueue(0, 1);
+    require(core->pull_named_output("dsp", 0, sample, &error) == PullStatus::Ok,
+            "DSP output should take an available loan");
+  }
+  require(core->holder_loan_gate->inflight() == 3, "DSP outputs must exhaust the loan gate");
+  enqueue(0, 2);
+  enqueue(1, 3);
+  Sample owned;
+  require(core->pull_named_output("owned", 0, owned, &error) == PullStatus::Ok &&
+              owned.frame_id == 3 && owned.tensors.size() == 1 &&
+              holds_system_memory_copy(owned.tensors.front()),
+          "owned sibling must deliver a CPU copy while DSP loans are exhausted");
+  Sample next;
+  require(core->pull_named_output("dsp", 0, next, &error) == PullStatus::Timeout,
+          "another DSP output must still wait for a loan");
+  held.front() = {};
+  require(core->pull_named_output("dsp", 0, next, &error) == PullStatus::Ok && next.frame_id == 2,
+          "releasing a DSP loan must recover the queued output");
+}
+
 } // namespace
 
 RUN_TEST(
@@ -1248,6 +1305,7 @@ RUN_TEST(
       require_dmabuf_loans_and_pressure_preserve_storage();
       require_loan_stall_warns_once_per_stall();
       require_graph_output_loan_stall_warns_once_per_stall();
+      require_owned_sibling_bypasses_dsp_loan_gate();
       require_owned_internal_output_releases_producer_loans();
       require_owned_pull_copies_every_borrowed_tensor();
       require_owned_pull_copies_app_wrapped_storage();
