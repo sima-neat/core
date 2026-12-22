@@ -104,6 +104,9 @@ int main(int argc, char** argv) {
       }
       if (auto done = run.pull("done", 10)) {
         (void)done;
+        while (auto token = run.pull("tokens", 0)) {
+          std::cout << sample_text(*token) << std::flush;
+        }
         break;
       }
       if (auto error = run.pull("error", 10)) {

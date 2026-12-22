@@ -1,8 +1,9 @@
 #include "nodes/io/HttpSource.h"
 
+#include "contracts/ConfigurationError.h"
+
 #include <memory>
 #include <sstream>
-#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -11,7 +12,7 @@ namespace simaai::neat {
 
 HttpSource::HttpSource(HttpSourceOptions opt) : opt_(std::move(opt)) {
   if (opt_.location.empty()) {
-    throw std::invalid_argument("HttpSource: location must not be empty");
+    contracts::throw_invalid_option("HttpSource: location must not be empty");
   }
 }
 

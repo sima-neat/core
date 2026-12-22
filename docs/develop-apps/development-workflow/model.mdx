@@ -29,6 +29,8 @@ Reference:
 
 The examples on this page assume `model_path` points to a compiled model archive from the Model Compiler, usually a `.tar.gz` copied to the machine that runs Neat. Use default options first; add `ModelOptions` only when the contract or input source requires them.
 
+Load only model archives that you trust. [What Neat checks in a model archive](/develop-apps/advanced-concepts/mpk_contract#archive-trust) lists what Neat checks and what you must check yourself.
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
@@ -123,6 +125,16 @@ model = pyneat.Model(model_path, options)
 
 </CodeTab>
 </CodeTabs>
+
+:::tip
+For `InputKind::Image` (`pyneat.InputKind.Image`), use `graph.add(model)` between the
+graph's public input and output. The model supplies the route selected for its archive
+and options. A classifier's Preproc → MLA → DetessDequant chain is not a template for
+every image model. If you compose stages explicitly, check the resolved route first.
+Image input does not forbid explicit stages: the Preproc, MLA and DetessDequant stages of
+the same `Model` also build when its route has them.
+See **Inspect the route plan** and **Use a model in a Graph** below.
+:::
 
 Keep the setup honest: do not set default or deprecated fields unless they change the contract you need. If tensor or image metadata already carries the source format, avoid repeating it unless the page explains why.
 
@@ -290,7 +302,7 @@ C++ builds with OpenCV support also expose `model.run(std::vector<cv::Mat>{frame
 A model can have multiple input ports, a compiled batch size, or both. Do not mix those concepts:
 
 - **Multiple inputs** means one tensor per model ingress. Inspect `model.input_specs()` for the expected order and contracts.
-- **Batch** means the model was compiled to process several logical samples per inference. Inspect `model.compiled_batch_size()`.
+- **Batch** means the model was compiled to run several inferences per submission, one per batch slot. Inspect `model.compiled_batch_size()`.
 - **Python input lists** choose the ingress list, not the batch dimension. `model.run([tensor])` is one ingress. It does not turn `tensor` into batch size 1.
 
 <CodeTabs>
@@ -691,6 +703,31 @@ runner = model.build_with_route_options(route)
 </CodeTab>
 </CodeTabs>
 
+You can tune an unseeded runner without providing an input list. For the default route, use `model.build(options)` in C++ or `model.build(run_options=options)` in Python. To tune the runner for a particular route, pass both options objects:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::RunOptions options;
+options.queue_depth = 2;
+options.overflow_policy = simaai::neat::OverflowPolicy::DropIncoming;
+auto runner = model.build(route, options);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options = pyneat.RunOptions()
+options.queue_depth = 2
+options.overflow_policy = pyneat.OverflowPolicy.DropIncoming
+runner = model.build_with_route_options(route, options)
+```
+
+</CodeTab>
+</CodeTabs>
+
 Seed the build when the actual input should prove shape, format, or payload compatibility before the first production push:
 
 <CodeTabs>
@@ -779,7 +816,7 @@ Set `original_width` and `original_height` together. The benchmark still generat
 synthetic tensor; these fields supply the source geometry and resize transform required by
 BoxDecode metadata. If you omit them, the benchmark infers geometry from the resolved preprocess
 and model input contracts. These per-run values take precedence over deprecated BoxDecode geometry
-hints in `ModelOptions`. Existing `benchmark(num_samples)` calls keep the same behavior.
+hints in `ModelOptions`. Existing `benchmark(num_samples)` calls keep the same geometry.
 
 To also time each MLA layer or stage, set `include_mla_layer_stats` or `include_mla_stage_stats`.
 To keep the results, `report.save(path)` writes the report as YAML, or as JSON for a `.json`
@@ -832,14 +869,22 @@ reports.
 
 ### Run length
 
-The benchmark measures single-flight latency, then runs a separate throughput pass. Each pass
-continues until it has measured at least `num_samples` inputs and `min_duration_ms` has elapsed
-(10 s by default), so both passes stop by the same rule and the throughput pass's power and
-temperature readings cover several telemetry samples rather than a short burst. `latency_ms` is the
-mean latency of the latency pass, and `latency_p50_ms`, `latency_p95_ms`, and `latency_p99_ms` are
-its percentiles. `throughput_samples` and `throughput_duration_ms` report what the throughput pass
-measured. For a quick smoke check, set `min_duration_ms` to 0 to stop each pass after `num_samples`
-inputs:
+The benchmark measures single-flight latency, then runs a separate throughput pass. Both count
+single inferences, as `fps` does. One inference is one batch slot, not one input tensor: a model
+compiled at batch 2 (`compiled_batch_size()`) runs two inferences each time it receives one complete
+set of inputs, however many inputs it has. Each pass submits complete input sets until both
+conditions hold: it has measured at least `num_samples` inferences, and `min_duration_ms` has
+elapsed (10 s by default). Both passes stop by the same rule, and the throughput pass's power
+and temperature readings cover several telemetry samples rather than a short burst. `latency_ms`
+is the mean latency of the latency pass, and `latency_p50_ms`, `latency_p95_ms`, and
+`latency_p99_ms` are its percentiles. Latency is the time of one submission, which carries a whole
+batch. `throughput_samples` is the number of inferences the throughput pass measured and
+`throughput_duration_ms` is its length. For example, a batch-2 model with `num_samples = 3` and
+`min_duration_ms = 0` submits two batches in each pass, so `throughput_samples` is 4. If the pass
+collected SoM power samples, `energy_joules` is the energy of 3 inferences at the measured rate,
+less than the two batches the board ran; a pass that short usually ends before the first sample,
+and the power fields stay zero. For a quick smoke check, set `min_duration_ms` to 0 to stop each
+pass after the first whole batches that cover `num_samples` inferences:
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -876,7 +921,7 @@ summarizes them:
 | Field | Meaning |
 | --- | --- |
 | `avg_power_watts`, `peak_power_watts` | Estimated mean and highest SoM power during the throughput pass. |
-| `energy_joules` | Energy to process `num_samples` inputs: average power multiplied by the time the measured throughput needs for `num_samples` inputs. A longer pass does not increase it. |
+| `energy_joules` | Energy of `num_samples` inferences at the measured rate: average power multiplied by `num_samples` and divided by `fps`. It is not rounded up to whole batches, and a longer pass does not increase it. |
 | `telemetry.power_mla_watts`, `telemetry.power_rails_watts` | MLA rail power, and every rail the board reports. Boards without an MLA rail report it with `samples == 0`. |
 | `telemetry.die_temperatures_c`, `telemetry.die_temperature_max_c` | On-die sensors at the MLA, APU, CVU, and TOP sites, and the hottest of them in each sample. |
 | `telemetry.board_temperatures_c` | SoM top-side and bottom-side sensors. |
@@ -931,6 +976,16 @@ runner.close()
 
 </CodeTab>
 </CodeTabs>
+
+On a runner from `model.build(...)`, each pulled output is one batch.
+`report.throughput_batches_per_s` counts pulled outputs per second, and
+`report.throughput_inferences_per_s` multiplies it by `report.options.logical_batch_size`, the value
+the measurement used. `MeasureOptions::logical_batch_size` defaults to 0, which means automatic: the
+model's `compiled_batch_size()` on a runner from `model.build(...)`, so a batch-2 model reports twice
+its batch rate, and 1 on any other run. A positive value is used as given, for example 1 to count
+batches; a negative value counts as 1. A graph you build yourself counts each pull as one
+inference, because it can hold several models; set `logical_batch_size` there when its outputs
+carry batches.
 
 Do not compare a one-shot smoke test against a warmed reusable runner. Those answer different questions.
 
@@ -1008,7 +1063,7 @@ Start by reading the output specs. Decode only when the model output contract sa
 | Packed boxes as tensors | C++ `simaai::neat::decode_bbox(...)` / Python `pyneat.decode_bbox(...)` |
 | Packed boxes as typed records | C++ `simaai::neat::decode_bbox_tensor(...)` / Python `pyneat.detections.decode_bbox_tensor(...)` |
 | Packed pose | C++ `simaai::neat::decode_pose(...)` / Python `pyneat.decode_pose(...)` |
-| Packed segmentation | C++ `simaai::neat::decode_segmentation(...)` / Python `pyneat.decode_segmentation(...)` |
+| Packed segmentation | C++ `simaai::neat::decode_segmentation(...)` / Python `pyneat.decode_segmentation(...)`. With preprocess metadata, boxes use source pixels; YOLO masks use the model grid. See [Overlay YOLO masks](/reference/boxdecode_decode_types#overlay-yolo-masks). |
 
 Use tensor decode when the next stage wants tensors. Use typed decode when application code wants records with `x1`, `y1`, `x2`, `y2`, `score`, and `class_id`.
 
