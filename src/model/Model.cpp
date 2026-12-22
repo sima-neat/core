@@ -4605,8 +4605,6 @@ struct Model::Impl {
     const std::string image_format = internal::ModelAccess::runner_image_format(model, inputs);
     const bool format_changed = !image_format.empty() && image_format != sync_image_format;
     if (sync_ready && ((original_size && original_size != sync_original_size) || format_changed)) {
-      if (format_changed)
-        warn_image_format_rebuild_once();
       sync_ready = false;
       sync_runner = Runner{};
     }
@@ -4614,6 +4612,10 @@ struct Model::Impl {
       sync_runner = model.build(inputs);
       sync_ready = true;
       sync_original_size = original_size;
+      // Warn once a runner exists for a format other than the last one that built. A failed
+      // build keeps sync_image_format, so it does not use up the once-per-process warning.
+      if (format_changed && !sync_image_format.empty())
+        warn_image_format_rebuild_once();
       sync_image_format = image_format;
     }
     try {
