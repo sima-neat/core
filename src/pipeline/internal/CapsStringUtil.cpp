@@ -39,7 +39,7 @@ std::string caps_media_type(std::string_view caps) {
   if (caps_string.empty()) {
     return {};
   }
-  // A process on the Dataflow backend starts no GStreamer (DECISIONS.md 31): the same name, read
+  // A process on the Dataflow backend starts no GStreamer: the same name, read
   // without it (its build still refuses InputOptions::caps_override).
   if (simaai::neat::backend() == RunBackend::Dataflow) {
     return CapsTextRead::media_type(caps_string);

@@ -1,4 +1,4 @@
-// A camera graph on the Dataflow backend (media/PLAN-rtsp-decode.md, step C1): which chains of the
+// A camera graph on the Dataflow backend: which chains of the
 // customer's camera nodes the backend recognises, what each option becomes, and every refusal, in
 // the one not-carried form with its exact code, subject and fact. Public API only.
 //
@@ -11,7 +11,7 @@
 //   shape      chains the backend does not carry: RTP packets to an Output,
 //              two cameras, a camera and a public Input, a decoder fed RTP packets, two Queues
 //              behind the decoder, two parsers' timers on one stream, a parser in front of the
-//              decoder; and the encoded chains it carries (U1): RtspEncodedInput's units to an
+//              decoder; and the encoded chains it carries: RtspEncodedInput's units to an
 //              Output, H264Depacketize then H264ParseAu(-1) to an Output; an encoded chain of
 //              H.265 or Motion JPEG (no decoder) refused
 //   nodes      the GStreamer-only nodes RtspDecodedInputOptions adds (videoconvert, videoscale,
@@ -25,7 +25,7 @@
 //              takes both), tcp = false and the reconnect options (the runtime's), accepted: the
 //              build goes on to the decoder, or (a build with the decoder) to the camera, which
 //              hangs up and is lost (pending with an interval and attempts left); a Queue behind
-//              the decoder of each overflow policy (DECISIONS.md 70: what happens to the decoded
+//              the decoder of each overflow policy (what happens to the decoded
 //              frames)
 //   merge      several cameras into one consumer (GraphLinkPolicy::RealtimeLatestByStream, the
 //              composition's own for live fan-in): the customer's default chain
@@ -35,7 +35,7 @@
 //              anything connects: an NV12 and an NV16 camera, 65 cameras, different per-stream
 //              caps, one stream id twice, a Queue other than KeepLatest behind a merged decoder, an
 //              encoded chain into a merge
-//   pushed     (C-M3) an application's Input joined into the cameras' merge by a plain connect():
+//   pushed an application's Input joined into the cameras' merge by a plain connect():
 //              carried with its NV12 frames declared, after or between the cameras; refused before
 //              anything connects without a declared NV12 size, with bounds, as BGR, beside the
 //              merge, into Inputs alone, with a camera's stream id, and into a merge of NV16
@@ -228,14 +228,14 @@ enum class AfterBuild {
 // decoder that is the decoder's refusal, last, without a connection. In one with the decoder every
 // camera of the graph is connected, once each (the cameras are opened at once), and this camera
 // hangs up, a fault the build retries, so the build returns. With reconnect off (interval 0, the
-// default, DECISIONS.md 129; or reconnect_attempts = 0: `after` Lost) each Output answers
+// default; or reconnect_attempts = 0: `after` Lost) each Output answers
 // GStreamer's lost camera, Closed io.rtsp_connection_failed "RTSP source <label>: <why>" (a graph
 // Run's, its Outputs named, with "[io.rtsp_connection_failed] " in front, as GStreamer's graph
 // path decorates its sources' close), and a linear Run stops. A row that sets an interval with
-// attempts left (`after` Pending) has its camera pending (DECISIONS.md 96; develop's GStreamer with
+// attempts left (`after` Pending) has its camera pending (develop's GStreamer with
 // reconnect on builds with its camera offline, its rtsp_reconnect_test offline start): each
 // Output's pull(0) answers Timeout and the Run runs. A merge of cameras only, none answering, is
-// pending as a whole (DECISIONS.md 130): with reconnect off each camera is lost at the build, a
+// pending as a whole: with reconnect off each camera is lost at the build, a
 // camera's own Output ends as a lost lone camera's and the merged Output ("detections") as a
 // running merge's whose cameras all ended, Closed io.source_ended (`after` Lost). A merge with a
 // pushed Input (`after` Failed) is not pending: the build fails with GStreamer's connection error,
@@ -326,7 +326,7 @@ void shape() {
   // A chain that ends encoded has no decoder: a build without one refuses at its source.
   const std::string source_node = "RTSPInput '" + camera().redacted() + "'";
   {
-    // Two cameras, each into its own Output: two components (C-M1), carried.
+    // Two cameras, each into its own Output: two components, carried.
     Graph g;
     g.connect(nodes::groups::RtspDecodedInput(options()), nodes::Output("a"));
     g.connect(nodes::groups::RtspDecodedInput(options()), nodes::Output("b"));
@@ -435,7 +435,7 @@ void shape() {
             "decoder decides what happens to the decoded frames");
   }
   {
-    // A tap (E5): H264Depacketize's units to an Output and on to the decoder, carried.
+    // A tap: H264Depacketize's units to an Output and on to the decoder, carried.
     Graph g;
     std::shared_ptr<Node> depacketize = nodes::H264Depacketize(96);
     std::shared_ptr<Node> decode = nodes::SimaDecode();
@@ -607,7 +607,7 @@ void merge_rows() {
   }
   {
     // A camera with a tap beside its decoder (graphs::Branch behind RtspEncodedInput) whose
-    // frames go into a merge: refused before anything connects (U1, E5).
+    // frames go into a merge: refused before anything connects.
     nodes::groups::RtspEncodedInputOptions o;
     o.url = camera().url();
     o.source_fps = 30;
@@ -635,7 +635,7 @@ void merge_rows() {
   }
 }
 
-// An application's frames as the Input of a merge declares them (C-M3): NV12 1280x720.
+// An application's frames as the Input of a merge declares them: NV12 1280x720.
 InputOptions nv12_frames(int width = 1280, int height = 720) {
   InputOptions in;
   in.payload_type = PayloadType::Image;
@@ -674,7 +674,7 @@ Graph merged_with_input(std::size_t cameras, Graph into, const InputOptions& in,
   return g;
 }
 
-// C-M3, an application's Input joined into the cameras' merge: carried with its NV12 frames
+// An application's Input joined into the cameras' merge: carried with its NV12 frames
 // declared, last or between the cameras; refused before anything connects without a declared
 // NV12 size, with a bound instead of a size, as BGR, beside the merge, into Inputs only, and with
 // a camera's stream id.
@@ -1241,7 +1241,7 @@ void model_rows(const std::string& archive) {
                    "model: a BGR YOLOv8 behind the camera");
   require(camera().connections() == before, "model: a BGR YOLOv8: connected to the camera");
   std::cout << "[OK] model: a BGR YOLOv8 behind the camera\n";
-  // DECISIONS.md 114 (c): a 4:2:2 Motion JPEG camera (out_format = NV16) in front of a Model that
+  // a 4:2:2 Motion JPEG camera (out_format = NV16) in front of a Model that
   // reads other frames (its input format unset, or NV12) fails the build with the two formats,
   // before the camera connects.
   RtspDecodedInputOptions mjpeg422 = options();
@@ -1289,7 +1289,7 @@ void model_rows(const std::string& archive) {
     require(camera().connections() == connections, std::string(row) + ": connected to the camera");
     std::cout << "[OK] " << row << "\n";
   }
-  // DECISIONS.md 114 (d): a Model that reads NV16 frames runs behind 4:2:2 Motion JPEG cameras,
+  // a Model that reads NV16 frames runs behind 4:2:2 Motion JPEG cameras,
   // one or several of one merge.
   const Model nv16(archive, model_options(PreprocessColorFormat::NV16));
   carried("model: an NV16 camera into an NV16 YOLOv8", camera_into(nv16, mjpeg422));

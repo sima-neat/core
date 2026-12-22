@@ -1,6 +1,6 @@
-// Run's TensorList verbs (H0 plan 3.3; Core's Tensor surface is TensorList-only):
+// Run's TensorList verbs (Core's Tensor surface is TensorList-only):
 // pull(milliseconds) -> Result<TensorList>, operator()(TensorList) -> TensorList, on_output with a
-// TensorList callback, and the allocation behind alloc() (RunAllocation.h). H0's stats() has no
+// TensorList callback, and the allocation behind alloc() (RunAllocation.h). stats() has no
 // public Run method (plan 3.3; unit_graph_api_surface_test keeps Run::stats() private):
 // MeasureScope's MeasureReport carries the counters, which the Dataflow backend fills from its
 // SessionReport. The TensorList push and alloc() themselves are in RunPush.cpp.

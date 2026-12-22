@@ -310,7 +310,7 @@ Qualification qualify(const DataflowGraphView& view) {
       }
       kind[vertex] = Kind::Out;
     } else if (node->kind() == "UsbCameraInput") {
-      // GStreamer's USB camera node (DECISIONS.md 135(5)): this backend carries the camera as a
+      // GStreamer's USB camera node: this backend carries the camera as a
       // CameraInput.
       decline("node " + node_text(*node),
               "it is the GStreamer backend's USB camera node; on this backend use "
@@ -490,7 +490,7 @@ Qualification qualify(const DataflowGraphView& view) {
       return "it has a camera source (" + view.vertices[sources.front()]->kind() +
              ") and a public Input";
     };
-    // A public Input joins a camera graph only as an input of a merge (C-M3): its one link passes
+    // A public Input joins a camera graph only as an input of a merge: its one link passes
     // a RealtimeLatestByStream edge into a Model's first stage or an Output that cameras' decoded
     // chains feed the same way (checked with the merges below).
     for (const std::size_t input : q.inputs) {
@@ -546,7 +546,7 @@ Qualification qualify(const DataflowGraphView& view) {
           return false;
         }
         if (!outputs_only) {
-          // The first node behind the stage that is not an Output is named, in C-M0's words.
+          // The first node behind the stage that is not an Output is named.
           const std::size_t odd = *std::find_if(
               after.begin(), after.end(), [&](std::size_t v) { return kind[v] != Kind::Out; });
           decline("node " + text(odd),
@@ -1150,7 +1150,7 @@ std::string text_of(const DataflowGraphView& view, std::size_t vertex) {
 // cameras in front (one, or the merge's). Throws, for a camera that gives NV16 frames (a 4:2:2
 // Motion JPEG camera, out_format = NV16) or YUYV frames (a USB camera of format "YUYV"), the
 // build's misconfig.media_format when the Model reads frames its preproc's request cannot be made
-// for, before its route is planned and before the camera connects (DECISIONS.md 114 (c); GStreamer
+// for, before its route is planned and before the camera connects (GStreamer
 // runs it and gives no result); a Model that reads NV12 or NV16 frames (a YUYV camera: or YUYV
 // frames) is planned for the first such camera's frames (114 (d)). A Model's preproc of YUYV frames
 // takes the camera's colour (dataflow_model_manifest).
@@ -1318,7 +1318,7 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
                   "pictures only"};
           return;
         }
-        // A tap beside the decoder: the source runs with the tap's interval (PLAN-U1 section 3).
+        // A tap beside the decoder: the source runs with the tap's interval.
         camera->parameter_set_interval = camera->units_parameter_set_interval;
         for (const std::size_t vertex : chain.unit_outputs) {
           camera->unit_outputs.push_back(output_index(vertex));
@@ -1364,7 +1364,7 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
             .push_back(output_index(vertex));
         planned.outputs.push_back(output_index(vertex));
       }
-      // Each pushed Input of the merge (C-M3): NV12 frames of one declared size, which the build
+      // Each pushed Input of the merge: NV12 frames of one declared size, which the build
       // holds against the cameras' once they are open (plan_camera_component); its frames carry
       // its link's stream id. Its push copies each frame into a slot of the merge's own frame
       // spec, which is host-addressable device memory: the push itself is a host input's.

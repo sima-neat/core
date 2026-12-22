@@ -852,7 +852,7 @@ PreparedSourcePipeline prepare_source_pipeline_from_nodes(
   const bool insert_boundaries =
       should_insert_boundaries_for_mode("SIMA_GST_RUN_INSERT_BOUNDARIES", false);
   const NameTransform name_transform = make_name_transform(sess_opt);
-  // A camera's dropping Queue behind its decoder (DECISIONS.md 70): its depth, the decoder's pool
+  // A camera's dropping Queue behind its decoder: its depth, the decoder's pool
   // and the framework queues around it. Empty for every other graph: the launch string is
   // unchanged.
   const std::vector<DecoderQueueLowering> decoder_queues = session_build_camera_decoder_queue_plan(

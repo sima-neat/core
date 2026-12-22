@@ -239,7 +239,7 @@ public:
                : stamp.seq;
   }
 
-  // A pushed Input of a camera merge (C-M3): binds, at the build, to the camera component's
+  // A pushed Input of a camera merge: binds, at the build, to the camera component's
   // running Session `session` and its Feed `feed_op` (DataflowCameraRun::pushed_feeds), whose port
   // is the merge's frame spec, `frame` its layout; the binding is the Input's declaration (NV12 of
   // the frame's size). The port then has no Session and no Fetch of its own: its pushes go
@@ -728,7 +728,7 @@ inline DataflowPushOutcome DataflowInputPort::publish(Bound& b, const DataflowPu
           }
           // A pushed Input of a camera merge (borrowed_): the merge keeps one waiting frame per
           // stream, and a newer frame replaces it, as GStreamer's merge does. So the push applies
-          // the Feed's DropOldest link and never waits for the merge's turn (DECISIONS.md 121).
+          // the Feed's DropOldest link and never waits for the merge's turn.
           if (lossy_block_ || borrowed_) {
             return b.session.push(b.feed, std::move(loan), stamp, extent, room);
           }

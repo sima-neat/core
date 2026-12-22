@@ -1,6 +1,6 @@
-// H0's torture list (H0-input-output.md 2.6 and plan C4) on Core's public API, on the process's
+// The torture list on Core's public API, on the process's
 // backend (--backend=gstreamer|dataflow, set_backend). The same executable is registered once per
-// backend, and it is the subject of the sanitizer runs (ASan+UBSan, TSan) of part C4.
+// backend, and it is the subject of the sanitizer runs (ASan+UBSan, TSan).
 //
 // Cases, each repeated SIMA_TORTURE_REPEAT times (default 3) for more interleavings:
 // 1. stop during a blocked push: the push returns (false, or a "stopped"/"closed" error), stop is

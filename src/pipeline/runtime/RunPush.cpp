@@ -594,7 +594,7 @@ bool push_sample_to_core(runtime::RunCore& core, const Sample& msg, bool block) 
   return push_message_to_core(core, msg, block);
 }
 
-// ---- The TensorList verbs (H0 plan 3.3, 3.5) ----------------------------------------------------
+// ---- The TensorList verbs ----------------------------------------------------
 // push(TensorList) and try_push(TensorList), named or not, on either backend. On GStreamer the
 // list goes through exactly the steps and texts develop's TensorList verbs have (route processor,
 // tensor-media rule, sample_from_tensors[_for_input], push_samples /

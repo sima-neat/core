@@ -68,8 +68,8 @@ bool tensor_buffer_view_from_sample(const Sample& sample, TensorBufferView* out,
 bool tensor_buffer_descriptor_from_sample(GstSample* sample, TensorBufferView* out,
                                           std::string* err);
 // What sample_to_gst_envelope_holder and then tensor_buffer_descriptor_from_sample give an
-// ingress Sample, worked out without GStreamer, for a process on the Dataflow backend
-// (DECISIONS.md 31): the tensors' descriptors, and as segments the carriers' sizes; no GStreamer
+// ingress Sample, worked out without GStreamer, for a process on the Dataflow backend:
+// the tensors' descriptors, and as segments the carriers' sizes; no GStreamer
 // object (holder, sample, buffer and caps are empty). For a tensor list of CPU tensors (each its
 // own carrier at offset zero, as the envelope wraps or packs it) and of DeviceHandle tensors (the
 // carrier of their allocation, at their own offset). Anything else (a bundle, an image, a

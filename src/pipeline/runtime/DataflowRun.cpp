@@ -14,7 +14,7 @@
 // inputs, Sample::orig_input_seq is the Run's push counter, as on GStreamer's graph path;
 // input_seq and Stamp::seq count each input's pushes.
 //
-// Verbs (WORKER.md 18.1):
+// Verbs:
 //   push      waits for room on each link of the input and never drops, as GStreamer's input
 //             queue (admit_input_queue_locked); an Output with OutputOptions::drop is lossy for
 //             every push, as appsink drop=true is. On a graph Run it waits at most the Run's push
@@ -308,7 +308,7 @@ public:
           streams.push_back(streams_.intern(chain.stream_name));
         }
       }
-      // The public Inputs of a camera graph join a merge (C-M3): a port each, bound below to
+      // The public Inputs of a camera graph join a merge: a port each, bound below to
       // its component's Session (DataflowInputPort::bind_borrowed). cameras_ is declared before
       // ports_, so the ports are destroyed first; Run::stop stops the components after them.
       const DataflowPortContext context{
@@ -1022,8 +1022,7 @@ private:
     const df::Deadline deadline = deadline_after(timeout_ms);
     bound = port->wait_bound(deadline);
     if (!bound) {
-      // Nothing was pushed into its input yet: a pull waits for that first push in Core
-      // (WORKER.md 18.1).
+      // Nothing was pushed into its input yet: a pull waits for that first push in Core.
       if (stopped_.load(std::memory_order_acquire) || port->closed()) {
         return closed(o, where(), err);
       }
@@ -1244,11 +1243,10 @@ private:
 
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
   // A camera graph's pull (both verbs): the camera's Fetch, its errors (DataflowCameraRun.h), and
-  // its message as GStreamer's Run hands a decoded frame or the model's output (media experiment
-  // E0): the decoder's NV12 frame, or the route's tensors; the media row's presentation time as
-  // pts_ns; the decoder's name as the stream. A message's latency is from its first packet's
-  // arrival (Stamp::source_time) to the pull.
-  // Output `o`'s end answer (of its component `k`), from what its camera said
+  // its message as GStreamer's Run hands a decoded frame or the model's output: the decoder's NV12
+  // frame, or the route's tensors; the media row's presentation time as pts_ns; the decoder's name
+  // as the stream. A message's latency is from its first packet's arrival (Stamp::source_time) to
+  // the pull. Output `o`'s end answer (of its component `k`), from what its camera said
   // (dataflow_camera_end): the server's end io.source_ended; a lost camera, or a pending one never
   // come, Closed with io.rtsp_connection_failed and its source's label (an Output behind a merge
   // of cameras that all never came: the merge's end, io.source_ended); a camera back at another

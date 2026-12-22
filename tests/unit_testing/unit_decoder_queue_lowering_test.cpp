@@ -2,7 +2,7 @@
 #define SIMA_NEAT_INTERNAL 1
 #endif
 
-// A dropping Queue behind a decoder on the GStreamer backend (DECISIONS.md 70): the launch
+// A dropping Queue behind a decoder on the GStreamer backend: the launch
 // strings Core renders (build_pipeline_full, no parse, no device) and the RTSP appsink rule.
 // Changed shapes are compared with the string the same nodes render without the plan (today's
 // string, the same code with an empty plan); every other graph must get an empty plan, which
@@ -238,7 +238,7 @@ RUN_TEST(
         require_contains(e.plan[0].warning, "lower the Output's or the Queue's max_buffers",
                          "(i2) the other way out");
         // Queue{1} -> Output(max_buffers 8): H = 1 + 8 + 1 + 8 + 2 = 20, K 40 capped at 32 (board
-        // sX2 M2: the recommendation 11 paces the decoder, 40 drops).
+        // measured: the recommendation 11 paces the decoder, 40 drops).
         sn::OutputOptions eight;
         eight.max_buffers = 8;
         const Rendered m = render({camera(), decoder(), queue(1, sn::OverflowPolicy::KeepLatest),

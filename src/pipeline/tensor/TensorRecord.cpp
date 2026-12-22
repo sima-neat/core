@@ -1,4 +1,4 @@
-// Tensor's envelope (H0 plan 3.1): the Stamp a Run gives a Tensor and the fields of a record. A
+// Tensor's envelope: the Stamp a Run gives a Tensor and the fields of a record. A
 // Tensor without an envelope is a leaf with the default Stamp; the envelope is shared by every
 // copy of the Tensor and never changed once shared (with_stamp makes a new one).
 

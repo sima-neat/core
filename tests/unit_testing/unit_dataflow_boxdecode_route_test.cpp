@@ -1,4 +1,4 @@
-// BoxDecode behind the MLA on the Dataflow backend (H1, step Y3), on the public API only: the
+// BoxDecode behind the MLA on the Dataflow backend, on the public API only: the
 // whole route of a detection model,
 //   Input(BGR frame, EV74 memory) -> Model::preprocess() -> Model::inference() ->
 //   Model::postprocess() -> Output,
@@ -560,7 +560,7 @@ void held(const Model& model, const std::vector<TensorList>& inputs) {
 void refused(const Model& model, const std::vector<TensorList>& inputs) {
   const std::vector<Frame> expected = run_frames(model, inputs, on(), 1, "refused");
   // The Input declares the frame's size: the route's kernels are made once, for that size (a
-  // seed alone fixes none since step Y4: unit_dataflow_frame_route_test).
+  // seed alone fixes none: unit_dataflow_frame_route_test).
   InputOptions in;
   in.payload_type = PayloadType::Image;
   in.format = g_decode.input_format;

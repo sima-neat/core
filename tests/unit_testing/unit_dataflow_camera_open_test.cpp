@@ -12,12 +12,12 @@
 //   missing      the camera asks for credentials the URL does not give: io.open
 //   no H.264     the SDP has no H.264 video (audio only): misconfig.media_caps, GStreamer's code;
 //                an H.265 or Motion JPEG camera of an SDP without that codec: the same code (the
-//                codec reaches the source; DECISIONS.md 114 (a), 116)
+//                codec reaches the source)
 //   merge codecs a merge of an H.264 and an H.265 camera: a failed pull has the code of the camera
 //                it names (its own Output's camera, or behind the merge the operator the error
 //                names), the first camera's when it names none (dataflow_camera_codec)
 //   build errors a format not carried (H.265, Motion JPEG) and a JPEG of another chroma:
-//                misconfig.media_format with Expected / Received (DECISIONS.md 114)
+//                misconfig.media_format with Expected / Received
 //   opened       a camera set up (open ends at SETUP; PLAY comes when a Session starts it): the
 //                session's description; the options' stated size against it; released unplayed,
 //                the session is torn down without a PLAY
@@ -32,18 +32,18 @@
 //                caps text and durations of their units, a USB camera's JPEG caps text and the
 //                name of a camera's frames (alone, merged), and a scripted Motion JPEG camera's
 //                pulls (one JPEG picture each, image/jpeg) to its end (Closed io.source_ended)
-//   parameter sets  RtspSource::Options::parameter_set_interval per chain (PLAN-U1 section 3):
+//   parameter sets  RtspSource::Options::parameter_set_interval per chain:
 //                -1 for a decoded chain; h264parse's config-interval for one that ends encoded
 //                (H264Depacketize's -1 -> 0, a parser behind it as given); two timers refused
 //   options      tcp and the reconnect options as the runtime's source takes them: interval 0
-//                (the default) is no automatic reconnect, as on GStreamer (DECISIONS.md 129);
+//                (the default) is no automatic reconnect, as on GStreamer;
 //                attempts 0 turns it off too; an interval the program sets is develop's (silence
 //                = interval)
 //   build table  what the build does after a failed first attempt (dataflow_camera_build_next,
 //                ADDENDUM-2 9.3): refused (Connect) Retry; 404 FailBuild without an interval,
 //                Retry with one; 401, no H.264 media, transport, no keyframe, a format not
-//                carried FailBuild; no parameter sets in the budget Retry with reconnect on
-//                (DECISIONS.md 122), FailBuild with it off (the default). K4 turns Retry into
+//                carried FailBuild; no parameter sets in the budget Retry with reconnect on,
+//                FailBuild with it off (the default). The camera graph's build turns Retry into
 //                the pending camera (lost at once with reconnect off)
 //   source label the label of a camera's events and of its loss, per source: the plan's first
 //                label for one segment; else the segment or fused branch that holds that source
@@ -84,21 +84,21 @@
 //   export       the plan run_to_json and the run exports draw a camera Run's topology from names
 //   the
 //                source without its credentials (redact_dataflow_camera_plan)
-//   frames       what happens to the decoded frames (DECISIONS.md 70): the policy and depth of the
+//   frames       what happens to the decoded frames: the policy and depth of the
 //                frames' link for no Queue behind the decoder and a Queue of each policy
 //                (dataflow_camera_frames_policy, dataflow_camera_frames_depth)
 //   goes pending a camera that does not answer at the build is pending with reconnect on and a
 //                fault the build retries (dataflow_camera_build_next: Retry); reconnect off
 //                (interval 0, the default, or attempts 0) fails the build without parameter sets;
 //                the attempt's bounds: the answer within 2 s and the 20 s budget, reconnect on
-//                or off (DECISIONS.md 133)
+//                or off
 //   server late  the pending camera (DataflowPendingCamera) behind a camera address that refuses,
 //                then forwards to the scripted server: pull(0) at once, a pull waits its deadline,
 //                Reconnecting once, two waiters see Running, Recovered at the publish, warning
 //                lines without URL or credential, close() at once
 //   parameter sets late  a pending camera's attempt that connected waits for in-band parameter
 //                sets up to the no-media budget, not the interval
-//   build bounds the build's first attempt (DECISIONS.md 122): parameter sets 3 s after PLAY with
+//   build bounds the build's first attempt: parameter sets 3 s after PLAY with
 //                interval 1 s, the camera answers at the build; none by the deadline, reconnect
 //                on pending, reconnect off (interval 0, or attempts 0) the codec error; a camera
 //                that answers after 3 s: Timeout at the 2 s answer bound and pending, reconnect
@@ -115,27 +115,27 @@
 //                kept; raced against a waiter twenty times, each < 0.5 s; raced against the last
 //                attempt's Retry twenty times: Exhausted with Disconnected, or Closed without
 //   404 later    a 404 at a later attempt (an interval of 1 s) is retried: still pending
-//   merge late   a camera of a merge of three that does not answer at the build (DECISIONS.md
-//                130): its planned description (the first answered camera of its codec, the
+//   merge late   a camera of a merge of three that does not answer at the build:
+//                its planned description (the first answered camera of its codec, the
 //                highest level, reorder-free only if all are); reconnect on, as camera 1 and as
 //                camera 0: the build returns, the merged pull(0) Timeout, Reconnecting, Recovered
 //                when its server comes; reconnect off: one Disconnected, no second attempt; another
 //                frame size: Disconnected, its own Output the size error; a late H.265 camera
 //                beside H.264 cameras: its own error and why (a merge needs every codec)
-//   merge all offline  no camera of a merge of three answers at the build (DECISIONS.md 130):
+//   merge all offline  no camera of a merge of three answers at the build:
 //                the component is pending; reconnect on: three Reconnecting, the merged pull(0)
 //                Timeout, a camera whose server comes Recovered, the others late and still tried;
 //                attempts 2: three Disconnected, a camera's Output Closed
 //                io.rtsp_connection_failed, the merged Output Closed io.source_ended;
 //                defaults: three Disconnected at the build, never tried again; mixed: Reconnecting
 //                and two Disconnected, no second event once it runs; a round ends 200 ms after
-//                its first answer (DECISIONS.md 134): one silent camera, Recovered within 2.5 s;
+//                its first answer: one silent camera, Recovered within 2.5 s;
 //                two answering together, Recovered in one round; a cut last attempt is given
 //                back, its source Recovers it; a late camera of a codec nobody answered with: its
 //                own error and why; close() < 0.5 s, also in a round's grace; with a pushed Input:
 //                the build fails
-//   cut          no interval and a camera that neither answers nor refuses (DECISIONS.md 133;
-//                reconnect_attempts has no effect without an interval): the build returns within
+//   cut          no interval and a camera that neither answers nor refuses
+//                (reconnect_attempts has no effect without an interval): the build returns within
 //                3 s; a lone silent camera Disconnected about 20 s after the build began, its
 //                Output lost; one that answers at 4 s starts, no event (attempts 0 too); a
 //                refusing one, or one with an interval and attempts 0, lost at once; a silent
@@ -405,9 +405,9 @@ void thrown(const std::string& row, const std::function<void()>& call, const std
   std::cout << "[OK] " << row << "\n";
 }
 
-// DECISIONS.md 114 (a): a format the decoder does not take is GStreamer's misconfig.media_format,
+// a format the decoder does not take is GStreamer's misconfig.media_format,
 // its Stage the decoder's element and its Expected / Received facts; the Motion JPEG form names
-// the GStreamer backend. The chroma refusal as GStreamer's build gives it (R1 mjpeg-422-nv12).
+// the GStreamer backend. The chroma refusal as GStreamer's build gives it.
 void codec_build_errors() {
   runtime::DataflowCameraConfig config = camera("rtsp://127.0.0.1:1/cam");
   const std::string head = "[misconfig.media_format] A pipeline stage received a media format it "
@@ -1061,10 +1061,10 @@ void merged_waits(const std::string& row, Run& run) {
               std::to_string(static_cast<int>(status)) + " " + err.code + " " + err.message);
 }
 
-// A camera of a merge that does not answer at the build (DECISIONS.md 130): the build returns
+// A camera of a merge that does not answer at the build: the build returns
 // with the cameras that answered; the late camera's source starts without a session and is tried
 // by the runtime (RtspSource's late constructor). The answered cameras' servers play and send
-// nothing (no decodable stream on this host: the merged frames are the board's rows D1-D5).
+// nothing (no decodable stream on this host: the merged frames are checked on a board).
 void merge_late_rows() {
   namespace m = simaai::dataflow::media;
   {
@@ -1271,7 +1271,7 @@ void lost_end(const std::string& row, Run& run, const std::string& name) {
               " " + err.code + " " + err.message);
 }
 
-// A merge whose cameras all fail to answer at the build (DECISIONS.md 130, last part): the
+// A merge whose cameras all fail to answer at the build (last part): the
 // component is pending as a whole; each round opens every camera still to be tried; the first
 // round in which one answers plans and starts it, the others late.
 void merge_all_offline_rows() {
@@ -1390,8 +1390,8 @@ void merge_all_offline_rows() {
   }
   {
     // In the round after the build, camera 0 goes to a playing server and camera 1 to a host that
-    // accepts and never answers: the round ends kDataflowCameraRoundGrace after camera 0's answer
-    // (DECISIONS.md 134); camera 0 is Recovered within 2.5 s of its server coming (the next round
+    // accepts and never answers: the round ends kDataflowCameraRoundGrace after camera 0's answer;
+    // camera 0 is Recovered within 2.5 s of its server coming (the next round
     // within the 1 s interval, the 200 ms grace and the merge's start: about 1.3-1.4 s). Before
     // 134 the round waited for the silent camera's 2 s answer bound: the Recovered came no sooner
     // than about 3.0 s after the server came (1 s to the round + 2 s). Camera 1 is late, no event
@@ -1637,8 +1637,8 @@ Graph lone_of(const nodes::groups::RtspDecodedInputOptions& camera) {
   return g;
 }
 
-// Reconnect off (the defaults) and a camera that neither answers nor refuses at the build
-// (DECISIONS.md 133): every build's attempt waits for the answer 2 s; a cut attempt goes on in the
+// Reconnect off (the defaults) and a camera that neither answers nor refuses at the build:
+// every build's attempt waits for the answer 2 s; a cut attempt goes on in the
 // background until the 20 s budget from the build's start is used, with no Reconnecting and no
 // Recovered; a camera that refuses is lost at once as before. Two rows wait out the whole budget
 // (the silent lone camera, the merge nobody answered): the budget's end is what they check.
@@ -1772,7 +1772,7 @@ void cut_rows() {
   {
     // Silent, merge nobody answered, one answers, off: the build returns within 3 s, no event;
     // camera 0 answers from 4 s, camera 1 stays silent: the round ends kDataflowCameraRoundGrace
-    // after camera 0's answer (DECISIONS.md 134), the merge starts with camera 0 and camera 1's
+    // after camera 0's answer, the merge starts with camera 0 and camera 1's
     // attempt is cut: camera 1 is late with the build's timeout and its own source makes its one
     // attempt at once (its server sees a third connection within 1.5 s of camera 0's), then one
     // Disconnected about 20 s after that source started; no Reconnecting, no Recovered. Camera 0
@@ -1904,7 +1904,7 @@ RUN_TEST(
       for (const Codec codec : {Codec::H265, Codec::Jpeg}) {
         // The codec reaches the source (its SDP is searched for that codec's video), and an
         // H.265 or Motion JPEG camera without it has GStreamer's code, as an H.264 one
-        // (misconfig.media_caps: DECISIONS.md 114 (a), 116).
+        // (misconfig.media_caps).
         t::ScriptServer server(handshake(kSdp));
         runtime::DataflowCameraConfig config = camera(server.url("/cam", userinfo()));
         config.codec = codec;
@@ -2006,7 +2006,7 @@ RUN_TEST(
              "size changed mid-stream from the 1280x720 frames this Run was built for."},
             {"a decoder failure", decoder, PullStatus::Error, error_codes::kDecodeFailed,
              "Run::pull: DecodeOp: the decoder failed"},
-            // DECISIONS.md 114: H.265 and Motion JPEG streams that are not readable have the
+            // H.265 and Motion JPEG streams that are not readable have the
             // codec-neutral code; a format the decoder does not take, GStreamer's media format.
             {"H.265 without parameter sets",
              m::make_fault_error(m::Fault::ParameterSetsUnread, rt::Phase::Process),
@@ -2101,7 +2101,7 @@ RUN_TEST(
       {
         // RTSPInput's transport and recovery options as the runtime's source takes them
         // (RtspSource::Options::tcp, reconnect_interval_ms, reconnect_attempts, silence_ms):
-        // interval 0 is no reconnect whatever the attempts (DECISIONS.md 129).
+        // interval 0 is no reconnect whatever the attempts.
         struct Row {
           bool tcp;
           int interval_sec;
@@ -2131,8 +2131,8 @@ RUN_TEST(
       }
       {
         // The build's table (ADDENDUM-2 9.3) for the first attempt's failures, the default
-        // (interval 0: reconnect off, DECISIONS.md 129) and an interval of 5 s (reconnect on: a
-        // camera without parameter sets in the budget is pending, DECISIONS.md 122).
+        // (interval 0: reconnect off) and an interval of 5 s (reconnect on: a
+        // camera without parameter sets in the budget is pending).
         namespace m = simaai::dataflow::media;
         struct Row {
           const char* name;
@@ -2421,7 +2421,7 @@ RUN_TEST(
                 "camera ends: a loss over UDP with oversize datagrams: " + silent.message);
         // A playing stream that stopped being carried ends only its source (Disconnected with the
         // fault): the code a pull gives that fault (an H.264 camera's invalid stream, a format not
-        // carried misconfig.media_format: DECISIONS.md 114), the label, the fault's text.
+        // carried misconfig.media_format), the label, the fault's text.
         for (const m::Fault why :
              {m::Fault::NoKeyframe, m::Fault::UnitTooLarge, m::Fault::FormatNotCarried}) {
           const std::string code = why == m::Fault::FormatNotCarried
@@ -2464,7 +2464,7 @@ RUN_TEST(
         std::cout << "[OK] frames\n";
       }
       {
-        // The parameter sets of a chain's units (PLAN-U1 section 3): RtspSource::Options::
+        // The parameter sets of a chain's units: RtspSource::Options::
         // parameter_set_interval as each chain gives it. The decoded chain keeps -1 (the
         // decoder's contract); an encoded chain takes h264parse's config-interval as GStreamer's
         // chain runs it: H264Depacketize's -1 is the property unset (h264parse's default, 0).
@@ -2535,7 +2535,7 @@ RUN_TEST(
         std::cout << "[OK] parameter sets\n";
       }
       {
-        // The caps text of an encoded pull (PLAN-U1 section 4): GStreamer's, byte for byte, for
+        // The caps text of an encoded pull: GStreamer's, byte for byte, for
         // libx264 streams (u1g/caps-*.h264) behind rtspsrc ! rtph264depay ! h264parse as Core's
         // H264Depacketize builds it; the facts are the runtime's media_rtp_test rows of the same
         // SPSs. Expectations: gst-launch-1.0 -v of that chain (1.24.2 on the host), the last field
@@ -2635,7 +2635,7 @@ RUN_TEST(
           // duration; the chain's H264CapsFixup turns the rate into the SDP's a=framerate,
           // rounded (30/1), else into its fallback fps; without a fixup the fraction stays.
           // Without a=framerate the description's rate is the stream's own, and the fraction
-          // stays (DECISIONS.md 123, the board's rows nr and nrc).
+          // stays (the board's rows nr and nrc).
           m::StreamDescription d;
           d.width = d.coded_width = 320;
           d.height = d.coded_height = 240;
@@ -2697,7 +2697,7 @@ RUN_TEST(
                     h265.caps_fixup_fps == 25 && h265.stream_name == "n1_h265parse",
                 "codecs: H265Depacketize to an Output: " + h265.stream_name);
 
-        // The caps text and durations (PLAN-STEP-A section 2, the board's GStreamer rows).
+        // The caps text and durations (the board's GStreamer rows).
         namespace m = simaai::dataflow::media;
         m::StreamDescription j;
         j.width = j.coded_width = 160;
@@ -2880,10 +2880,9 @@ RUN_TEST(
         std::cout << "[OK] codecs: a scripted Motion JPEG camera\n";
       }
       {
-        // A camera that does not answer at the build is pending when the build retries its fault
-        // (PLAN-K4), with reconnect off too (then lost at once, as GStreamer's build returns with
-        // it lost); a definite refusal fails the build. The default (interval 0) is reconnect off
-        // (DECISIONS.md 129).
+        // A camera that does not answer at the build is pending when the build retries its fault,
+        // with reconnect off too (then lost at once, as GStreamer's build returns with
+        // it lost); a definite refusal fails the build. The default (interval 0) is reconnect off.
         namespace m = simaai::dataflow::media;
         const auto fault = [](m::Fault f) {
           return m::make_fault_error(f, simaai::dataflow::Phase::Prepare);
@@ -2909,7 +2908,7 @@ RUN_TEST(
                     !goes_pending(off, fault(m::Fault::Unauthorized)) &&
                     !goes_pending(off, fault(m::Fault::ParameterSetsUnread)),
                 "goes pending: attempts 0, as the default; no parameter sets fail it");
-        // Reconnect off is interval 0 or attempts 0 (DECISIONS.md 122): an interval with
+        // Reconnect off is interval 0 or attempts 0: an interval with
         // attempts 0 is off too.
         const runtime::DataflowCameraConfig none_left =
             reconnecting_camera("rtsp://127.0.0.1:1/cam", 1, 0);
@@ -2927,7 +2926,7 @@ RUN_TEST(
         const runtime::DataflowCameraAttemptBounds bounds_interval =
             runtime::dataflow_camera_attempt_bounds(
                 reconnecting_camera("rtsp://127.0.0.1:1/cam", 1, -1), now);
-        // Reconnect on or off (the default too, DECISIONS.md 133): the answer within 2 s, the
+        // Reconnect on or off (the default too): the answer within 2 s, the
         // parameter sets within the 20 s budget, whatever the interval.
         require(by_default.deadline == now + std::chrono::seconds(20) &&
                     by_default.answer_by == now + std::chrono::seconds(2) &&
@@ -3024,10 +3023,10 @@ RUN_TEST(
         std::cout << "[OK] parameter sets late: running " << seconds_since(t0) << " s\n";
       }
       {
-        // The build's first attempt with its bounds (dataflow_camera_attempt_bounds, DECISIONS.md
-        // 122) at a camera that plays before its parameter sets come in band, 3 s after PLAY
-        // (later than the interval, 1 s): reconnect on, the attempt waits for them and the camera
-        // answers at the build.
+        // The build's first attempt with its bounds (dataflow_camera_attempt_bounds) at a camera
+        // that plays before its parameter sets come in band, 3 s after PLAY (later than the
+        // interval, 1 s): reconnect on, the attempt waits for them and the camera answers at the
+        // build.
         namespace m = simaai::dataflow::media;
         const std::string slice("\x41\x9a\x02\x04", 4);
         {
@@ -3087,7 +3086,7 @@ RUN_TEST(
           }
         }
         // A camera slow to answer (3 s): reconnect on, or interval 1 s and attempts 0 (reconnect
-        // off, DECISIONS.md 133), the answer bound (2 s) passes: Fault::Timeout, a fault the build
+        // off), the answer bound (2 s) passes: Fault::Timeout, a fault the build
         // retries (the camera is pending; with reconnect off its attempt goes on there).
         for (const bool on : {false, true}) {
           t::ScriptServer server(handshake(kSdp));

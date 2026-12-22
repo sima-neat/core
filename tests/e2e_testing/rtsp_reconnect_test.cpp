@@ -360,7 +360,7 @@ int main() {
     setenv("SIMA_GST_FLOW_DEBUG", "1", 1);
     simaai::neat::gst_init_once();
     // The Dataflow backend carries no GStreamer element (nodes::Custom) and keeps no GStreamer
-    // diagnostics (Run::diag_snapshot): those parts are skipped there (DECISIONS.md 127).
+    // diagnostics (Run::diag_snapshot): those parts are skipped there.
     const bool dataflow = simaai::neat::backend() == simaai::neat::RunBackend::Dataflow;
     std::cout << "phase=open-ended-playback\n" << std::flush;
     check_open_ended_playback(0);

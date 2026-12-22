@@ -1,6 +1,6 @@
 #pragma once
 
-// Which DMA-BUF a Tensor's storage is, for the device-memory tests (H0b): two tensors share one
+// Which DMA-BUF a Tensor's storage is, for the device-memory tests: two tensors share one
 // DMA-BUF exactly when their bytes are mapped from the same inode, whatever storage, descriptor or
 // mapping each holds it through. Found from the storage's own CPU read map: the line of
 // /proc/self/maps that holds the mapped address names the DMA-BUF it maps (the kernel's dmabuf

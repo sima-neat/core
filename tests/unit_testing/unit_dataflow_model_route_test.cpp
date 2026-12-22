@@ -1,4 +1,4 @@
-// A model package's whole route on the Dataflow backend (H1), on the public API only:
+// A model package's whole route on the Dataflow backend, on the public API only:
 //   Input -> Model::preprocess() -> Model::inference() -> Model::postprocess() -> Output
 // with the kernel stages on the A65 (GraphOptions::processcvu.pre_run_target / post_run_target =
 // "A65"), on the Dataflow backend (Feed -> KernelOp -> MlaOp -> KernelOp -> Fetch) and, for the

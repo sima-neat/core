@@ -1,4 +1,4 @@
-// Zero-copy push on Core's public API (W2: agent-work/h0b/plan.md 7.3, D14-D16), on the process's
+// Zero-copy push on Core's public API, on the process's
 // backend (--backend=gstreamer|dataflow, set_backend). The same executable is registered once per
 // backend.
 //
@@ -10,8 +10,8 @@
 //   - a pushed tensor the application drops before the pull, and a pulled tensor that outlives
 //     its Run, keep their bytes;
 //   - a try_push the full link refuses keeps nothing of its tensor.
-// Dataflow, W2's decisions on top (GStreamer copies its CPU input on Core's input thread; whether
-// its pull shares the pushed memory is printed, not asserted):
+// Dataflow, the wrap's own rules on top (GStreamer copies its CPU input on Core's input thread;
+// whether its pull shares the pushed memory is printed, not asserted):
 //   - wrapped: the pulled tensor's storage is the pushed TensorBuffer and its first byte the
 //     pushed one, the slot returned at the pull: a dense tensor at a fixed port (every verb), at a
 //     nonzero aligned byte_offset, at a bounded port's bound (the runtime wraps exactly a slot),
@@ -709,7 +709,8 @@ void two_inputs() {
 void origin_and_options() {
   const Tensor seed = counted_rgb(32, 24, 0, releases());
   // Pulled from a Run whose message was copied (copy_input): a lease on that Run's slot. Dataflow's
-  // D15 rule (a GStreamer-pulled tensor has GStreamer's own cross-Run rules, RunPush.cpp:39-50).
+  // cross-Run rule (a GStreamer-pulled tensor has GStreamer's own cross-Run rules,
+  // RunPush.cpp:39-50).
   if (!on_dataflow()) {
     std::fprintf(stderr, "[INFO] cross-Run pushes: Dataflow's rule, not run on GStreamer\n");
   } else {
@@ -726,7 +727,7 @@ void origin_and_options() {
       require(t.storage.use_count() == 1, "copy_input: the push kept nothing");
     }
     round_trip(second, leased, false, "a tensor pulled from another Run (a slot lease): copied");
-    // Pulled from a Run that wrapped it: the pushed storage itself (D14), which another Run wraps
+    // Pulled from a Run that wrapped it: the pushed storage itself, which another Run wraps
     // again; no slot of the first Run is held.
     Run third = input_output(image_input(FormatTag::RGB)).build(TensorList{seed}, options());
     const Tensor u = counted_rgb(32, 24, 0x82, releases());
@@ -740,7 +741,7 @@ void origin_and_options() {
     third.close();
   }
   // Run::alloc: try_push reads it like any CPU tensor (a copy); the blocking push alone in a list
-  // publishes its slot, as before W2.
+  // publishes its slot, as a copied push does.
   {
     Graph g;
     const auto x = g.input("x", {4, 8}, TensorDType::Float32);

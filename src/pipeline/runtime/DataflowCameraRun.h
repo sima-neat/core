@@ -3,7 +3,7 @@
 #error "Internal header. Not part of the public API."
 #endif
 
-// A camera graph's Run on the Dataflow backend (media/PLAN-rtsp-decode.md, step C2), built where
+// A camera graph's Run on the Dataflow backend, built where
 // the camera's decoder is in this build (SIMANEAT_WITH_DATAFLOW_SOC_DECODE):
 //
 //   media::RtspSource "camera" --units (Block)--> soc::DecodeOp "decoder" --frames--> [the model
@@ -123,7 +123,7 @@ struct DataflowCameraRun {
   std::shared_ptr<DataflowPulledTensor> pulled;
 };
 
-// The frames link behind the decoder (DECISIONS.md 70): its overflow, the one place that decides
+// The frames link behind the decoder: its overflow, the one place that decides
 // it. The Queue behind the decoder chooses (dataflow_camera_frames_policy): KeepLatest is
 // DropOldest, the newest frame kept by the flow limit (also without a Queue); Block every frame,
 // the decoder waiting; DropIncoming the waiting frames kept. Neither the Run's policy nor the
@@ -143,7 +143,7 @@ struct DataflowCameraComponent {
 // each component whose cameras answered planned and started in order (plan_camera_component).
 // Every opening thread is joined before this returns, whatever it returns. A camera whose attempt
 // failed with a fault the build retries (dataflow_camera_build_next: Retry) is late when another
-// camera of its merge answered (DataflowLateCamera, DECISIONS.md 130: its component planned with
+// camera of its merge answered (DataflowLateCamera, its component planned with
 // it, a late camera of a codec no answered camera has not carried); when none of its component
 // answered and the component is a lone camera or a merge without a pushed Input, the component's
 // cameras are pending (DataflowPendingCamera). Any other failed attempt fails the build: every
@@ -210,7 +210,7 @@ dataflow_stream_description(const pipeline_internal::df::media::RtspSession::Des
 //   one camera:  its DecodeOp -> [the route] -> its Outputs
 //   a merge:     every DecodeOp -> depth 1 DropOldest -> LatestMerge (the component's caps)
 //                  -> [the route] -> its Outputs
-//                and each pushed Input of it (C-M3): a Feed of the merge's frame spec -> depth 1
+//                and each pushed Input of it: a Feed of the merge's frame spec -> depth 1
 //                  DropOldest -> the merge's next input, not counted against the caps
 // `sessions` are the cameras as the build opened them (DataflowOpenedCamera), which the Net's
 // sources take: an IP camera's RTSP session, a USB camera's options (its source, then its

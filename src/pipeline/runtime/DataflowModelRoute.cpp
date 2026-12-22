@@ -1224,8 +1224,8 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
     }
   }
   const bool nv12 = format == "NV12";
-  // NV16 frames come from a camera's decoder only (a 4:2:2 Motion JPEG camera, DECISIONS.md 114
-  // (d)): its frame is one buffer of two planes, as an NV12 decoder's.
+  // NV16 frames come from a camera's decoder only (a 4:2:2 Motion JPEG camera): its frame is one
+  // buffer of two planes, as an NV12 decoder's.
   const bool nv16 = format == "NV16" && decoded;
   // YUYV frames come from a USB camera only: one packed plane at the camera's pitch.
   const bool yuyv = camera_yuyv && dataflow_yuyv_format(format);

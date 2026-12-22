@@ -1,6 +1,6 @@
-// Run's overload set with the TensorList verbs (H0 C2b: Core's Tensor surface is TensorList-only;
-// decision D5 for the pull timeouts): which overload each call form takes, pinned at compile time
-// against the real header, then observed at run time.
+// Run's overload set with the TensorList verbs (Core's Tensor surface is TensorList-only): which
+// overload each call form takes, pinned at compile time against the real header, then observed at
+// run time.
 //
 // Compile time: ResolutionProbe derives from Run, brings every Run::push and Run::pull overload in
 // with using-declarations, and redeclares the overloads under test with the same parameter lists

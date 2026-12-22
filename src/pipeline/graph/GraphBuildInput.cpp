@@ -1009,7 +1009,7 @@ bool output_options_are_defaults(const OutputOptions& options) {
          options.placement == defaults.placement;
 }
 
-// The camera's dropping Queue right behind its decoder (DECISIONS.md 70) that ends the graph's
+// The camera's dropping Queue right behind its decoder that ends the graph's
 // pipeline, as the last node or in front of the Output; nullptr when there is none.
 std::optional<DecoderQueuePair>
 terminal_decoder_queue(const std::vector<std::shared_ptr<Node>>& nodes, bool before_output) {
@@ -1033,7 +1033,7 @@ void maybe_enable_rtsp_appsink_drop(InputStreamOptions& stream_opt,
   // boundaries, where no user OutputOptions would otherwise define it.
   if (const Output* output =
           graph_build_internal::explicit_public_terminal_output(stream_opt, nodes)) {
-    // One exception (DECISIONS.md 70): the camera's dropping Queue right behind its decoder
+    // One exception: the camera's dropping Queue right behind its decoder
     // feeds this Output, and the Output's options are the defaults (OutputOptions cannot tell
     // "left at the defaults" from "set to them"). Then the Queue decides: the appsink holds one
     // frame, replacing it under KeepLatest and waiting under DropIncoming (the Queue keeps the

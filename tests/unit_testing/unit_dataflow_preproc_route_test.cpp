@@ -1,4 +1,4 @@
-// The image preproc stage on the Dataflow backend (H1, step Y1), on the public API only:
+// The image preproc stage on the Dataflow backend, on the public API only:
 //   Input -> Model::preprocess() -> Output
 // of a detection model whose pre stage is the Kernels package's "preproc" (EV74 only: resize,
 // colour, normalize, quantize and tessellate a packed BGR frame), on the Dataflow backend (Feed ->
@@ -444,8 +444,8 @@ void input_contract(const Model& model) {
 void refused(const Model& model) {
   const std::vector<TensorList> inputs = frames_of(1280, 720);
   const std::vector<std::vector<std::uint8_t>> expected = outputs(model, inputs, nullptr, true);
-  // The Input declares the frame's size: one kernel at that size (a seed alone fixes none since
-  // step Y4: unit_dataflow_frame_route_test).
+  // The Input declares the frame's size: one kernel at that size (a seed alone fixes none:
+  // unit_dataflow_frame_route_test).
   InputOptions in;
   in.payload_type = PayloadType::Image;
   in.format = FormatTag::BGR;
@@ -497,8 +497,8 @@ void declined(const Model& model, const std::string& archive) {
   };
   {
     // The model told its frames are I420 (three planes): whatever the seed, the stage is
-    // declined. (NV12 frames, and a build that does not say the frame's size, run since step
-    // Y4: unit_dataflow_frame_route_test.)
+    // declined. (NV12 frames, and a build that does not say the frame's size, run:
+    // unit_dataflow_frame_route_test.)
     const Model i420(archive, model_options(PreprocessColorFormat::I420));
     fails(graph(i420), true, "only packed RGB and BGR frames and NV12 frames", "an I420 input");
     // NV16 frames run behind a 4:2:2 Motion JPEG camera only (unit_dataflow_camera_plan_test):

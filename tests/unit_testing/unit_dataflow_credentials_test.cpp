@@ -1,11 +1,11 @@
-// No RTSP credentials in what the Dataflow backend says about a graph (owner's decision 38): a
+// No RTSP credentials in what the Dataflow backend says about a graph: a
 // graph whose source's URL holds `user:password@` is refused at Graph::build on Dataflow in the one
 // not-carried form, and neither the error's text nor its report (every field, as to_json renders
 // it) holds the user or the password; the source is named `rtsp://<redacted>@host...`, as
 // GStreamer's own errors print a source. Nothing connects: the refusal comes before anything is
 // opened, so no server is needed.
 //
-// Graph::describe() (DECISIONS.md 43) names the source the same way on both backends. On Dataflow,
+// Graph::describe() names the source the same way on both backends. On Dataflow,
 // Graph::describe_backend() (what GStreamer's build of the Graph would run) holds no credentials
 // either and is made without starting GStreamer (support/gstreamer_footprint.h).
 //

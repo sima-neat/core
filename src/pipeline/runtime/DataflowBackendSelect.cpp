@@ -317,7 +317,7 @@ std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, R
     core->graph_export_plan_ =
         std::make_unique<ExecutionGraphPlan>(compile_public_graph(graph, opt, plan_seed));
     if (!config.cameras.empty()) {
-      // Its source names the camera without credentials (DECISIONS.md 38).
+      // Its source names the camera without credentials.
       redact_dataflow_camera_plan(*core->graph_export_plan_);
     }
   } catch (const std::exception&) {

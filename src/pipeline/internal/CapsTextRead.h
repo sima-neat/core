@@ -4,7 +4,7 @@
 #endif
 
 // The media type of a caps string (the name of its first structure) as gst_caps_from_string reads
-// it, worked out without GStreamer, for a process on the Dataflow backend (DECISIONS.md 31): ""
+// it, worked out without GStreamer, for a process on the Dataflow backend: ""
 // when GStreamer would not parse the string (or parses ANY, EMPTY or NONE). The grammar is
 // GStreamer's: structures separated by ';', each a name (a letter, then letters, digits and
 // /-_.:+, or a quoted string), optional caps features in parentheses, then ", field=value" pairs;

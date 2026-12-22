@@ -226,7 +226,7 @@ void carried_rows() {
   }
   for (const OverflowPolicy policy :
        {OverflowPolicy::Block, OverflowPolicy::KeepLatest, OverflowPolicy::DropIncoming}) {
-    // A Queue node right behind the camera decides what happens to its frames (DECISIONS.md 70).
+    // A Queue node right behind the camera decides what happens to its frames.
     QueueOptions q;
     q.overflow_policy = policy;
     q.max_buffers = 3;

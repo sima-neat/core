@@ -1,7 +1,7 @@
 #pragma once
 
 // A dropping Queue right behind a hardware video decoder on the GStreamer backend
-// (DECISIONS.md 70: nodes::Queue(QueueOptions{max_buffers, overflow_policy}) after the decoder
+// (nodes::Queue(QueueOptions{max_buffers, overflow_policy}) after the decoder
 // decides what a camera's surplus frames do). Build plumbing only: no public header, no ABI.
 //
 // The decoder lends its output pictures (zero-copy) to everything behind it, and decodes only

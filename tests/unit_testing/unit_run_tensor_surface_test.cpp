@@ -1,4 +1,4 @@
-// The TensorList surface of H0 (parts C2, C2b: Core's Tensor surface is TensorList-only) on the
+// The TensorList surface (Core's Tensor surface is TensorList-only) on the
 // public API, on the process's backend (--backend=gstreamer|dataflow, set_backend). The same
 // executable is registered once per backend (tests/CMakeLists.txt).
 //
@@ -10,7 +10,7 @@
 // callback); a declared input enforced at push; alloc() and its misuse (pushed twice, still mapped,
 // pushed into another Run, read like a CPU tensor by try_push, a list of two and a Sample, dropped
 // unpushed, pushed after stop, undeclared input, a bounded dynamic axis); counters through
-// MeasureScope (H0's stats()).
+// MeasureScope (stats()).
 
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
@@ -612,7 +612,7 @@ void bounded_dynamic_axis() {
   }
 }
 
-// H0's stats(): MeasureScope's counters (no public Run::stats(), plan 3.3), on both backends.
+// stats(): MeasureScope's counters (no public Run::stats(), plan 3.3), on both backends.
 void statistics() {
   Graph g = named_graph();
   Run run = g.build(options());

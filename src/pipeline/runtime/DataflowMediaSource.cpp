@@ -383,7 +383,7 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
                        "buffer-mode)");
       }
       out.tcp = source->tcp();
-      // Reconnect as on GStreamer (DECISIONS.md 129; ADDENDUM-2 section 9): an interval above 0
+      // Reconnect as on GStreamer: an interval above 0
       // is develop's reconnect exactly (RtspReconnect.cpp: that many seconds without media, then
       // attempts that far apart); interval 0, the default, is no automatic reconnect (RTSPInput.h:
       // "zero timeout disables it"), and so are attempts 0 (develop's "only report the loss").
@@ -630,8 +630,8 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
                                      : out.codec == Codec::Jpeg ? 0
                                                                 : std::max(depacketize_interval, 0);
   if (out.decoder_text.empty()) {
-    // An encoded chain: its units are the chain's last element's (PLAN-U1 section 3,
-    // PLAN-STEP-A section 4), named as GStreamer names the buffers it pushes.
+    // An encoded chain: its units are the chain's last element's,
+    // named as GStreamer names the buffers it pushes.
     out.encoded = true;
     if (out.codec == Codec::H265) {
       out.parameter_set_interval = out.units_parameter_set_interval;
@@ -847,7 +847,7 @@ const char* codec_name(DataflowCameraConfig::Codec codec) {
   return "H.264";
 }
 
-// The code of a camera stream this backend cannot read (DECISIONS.md 114): H.264's own, else the
+// The code of a camera stream this backend cannot read: H.264's own, else the
 // codec-neutral one.
 const char* invalid_stream_code(DataflowCameraConfig::Codec codec) {
   return codec == DataflowCameraConfig::Codec::H264 ? error_codes::kInvalidH264Stream
@@ -881,7 +881,7 @@ void throw_dataflow_camera_error(const DataflowCameraConfig& camera,
     }
   }
   if (media::fault_of(error) == media::Fault::FormatNotCarried) {
-    // The codec asked for, or a stream the decoder does not take (DECISIONS.md 114 (a)).
+    // The codec asked for, or a stream the decoder does not take.
     using C = DataflowCameraConfig::Codec;
     const std::string expected = camera.codec == C::H265 ? "H.265 Main, 8-bit 4:2:0"
                                  : camera.codec == C::Jpeg
@@ -899,7 +899,7 @@ void throw_dataflow_camera_error(const DataflowCameraConfig& camera,
   if (media::fault_of(error) == media::Fault::NoMedia) {
     // The camera answers and offers no video of its codec (an audio-only mount, another codec,
     // another payload type): GStreamer's code for it, misconfig.media_caps (rtspsrc finds no
-    // stream for the configured codec; DECISIONS.md 114's rule, 116), in this backend's words.
+    // stream for the configured codec), in this backend's words.
     const std::string codec = codec_name(camera.codec);
     throw_camera(
         camera, error_codes::kMediaCaps, "dataflow.media_caps",
@@ -922,7 +922,7 @@ void throw_dataflow_camera_error(const DataflowCameraConfig& camera,
                     "Use decoder settings that match the source codec."});
     }
     {
-      // DECISIONS.md 114 (b): the codec and what was missing (the fault's static text).
+      // The codec and what was missing (the fault's static text).
       const char* fault = media::fault_text(media::fault_of(error));
       const std::string codec = codec_name(camera.codec);
       throw_camera(camera, error_codes::kInvalidStream, "dataflow.invalid_stream",
@@ -989,7 +989,7 @@ PullStatus source_ended(const std::string& where, PullError& out) {
 namespace {
 
 // The code of a playing camera's stream that stopped being one this carries: a format the decoder
-// does not take misconfig.media_format, else its codec's invalid-stream code (DECISIONS.md 114).
+// does not take misconfig.media_format, else its codec's invalid-stream code.
 const char* stream_failure_code(const simaai::dataflow::Error& error,
                                 DataflowCameraConfig::Codec codec) {
   return media::fault_of(error) == media::Fault::FormatNotCarried ? error_codes::kMediaFormat
@@ -1431,7 +1431,7 @@ media::Next dataflow_camera_build_next(const DataflowCameraConfig& camera,
                                        const simaai::dataflow::Error& error) {
   if (media::fault_of(error) == media::Fault::ParameterSetsUnread && reconnects(camera)) {
     // A camera that answered and played, with no parameter sets in the whole budget: pending,
-    // as one that does not answer (DECISIONS.md 122); with reconnect off the build's codec error.
+    // as one that does not answer; with reconnect off the build's codec error.
     return media::Next::Retry;
   }
   // The program set an interval (develop's rules exactly: a 404 or a malformed answer retried).
@@ -1738,7 +1738,7 @@ std::string h264_caps(const media::StreamDescription& d, int caps_fixup_fps) {
   // replaces a rate that is not a whole number of frames a second with the SDP's a=framerate
   // rounded (within 0.1), else its fallback fps. The SDP's rate is
   // StreamDescription::sdp_framerate_milli; without one the stream's own fraction (30000/1001)
-  // stays, as on GStreamer (DECISIONS.md 123).
+  // stays, as on GStreamer.
   auto [fps_num, fps_den] = h264_parsed_rate(d);
   const std::uint64_t g = fps_num == 0U ? fps_den : std::gcd(fps_num, fps_den);
   if (caps_fixup_fps >= 0 && !(fps_num > 0U && fps_den / g == 1U)) {
@@ -1786,8 +1786,8 @@ std::pair<std::uint64_t, std::uint64_t> h265_parsed_rate(const media::StreamDesc
 }
 
 // The caps text of h265parse behind rtph265depay and H265Depacketize's caps filter
-// (gst_h265_parse_update_src_caps; the order of the board's GStreamer rows, PLAN-STEP-A section
-// 2). The description states no general_tier_flag: tier "main" (the only tier below level 4).
+// (gst_h265_parse_update_src_caps; the order of the board's GStreamer rows). The description states
+// no general_tier_flag: tier "main" (the only tier below level 4).
 std::string h265_caps(const media::StreamDescription& d, int source_fps) {
   const media::ParameterSetFacts& f = d.parameter_sets;
   std::string caps = "video/x-h265, stream-format=(string)byte-stream, alignment=(string)au";
@@ -1959,7 +1959,7 @@ DataflowPendingCamera::DataflowPendingCamera(std::vector<Camera> cameras, Plan p
     : cameras_(std::move(cameras)), plan_(std::move(plan)), first_at_(first_at) {
   for (Camera& c : cameras_) {
     // No interval and the build's attempt cut at the answer bound (Fault::Timeout; a refusal is
-    // another fault): one attempt more, at once, the rest of the budget (DECISIONS.md 133);
+    // another fault): one attempt more, at once, the rest of the budget;
     // without an interval reconnect_attempts has no effect, as on GStreamer.
     const bool cut =
         c.config->reconnect_interval_ms == 0U && media::fault_of(c.last) == media::Fault::Timeout;

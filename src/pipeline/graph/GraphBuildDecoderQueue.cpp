@@ -66,19 +66,19 @@ find_decoder_dropping_queues(const std::vector<std::shared_ptr<Node>>& nodes) {
 //   H <= kDefaultPoolCoversHolds (6, the "latest" graph: queue 1 + appsink 1 + reader 1 + output
 //        queue 1 + application 2): num-buffers stays unset. The pool is the codec's recommendation
 //        (codec + held), and the decoder lends `held` plus the DPB slots the stream does not use:
-//        board .36 session sX1, 720p L3.1 (recommendation 11 = codec 9 + held 2): unset, 11, 12,
+//        measured at 720p L3.1 (recommendation 11 = codec 9 + held 2): unset, 11, 12,
 //        16, 22 and 28 all give 3 frames per pull at 30/s in, 10/s out.
 //   H above it: K = min(max(R, keep + H), kDecoderAutoPoolMax), where
 //   R    kDecoderRecommendationBound = 22: the codec's largest recommendation for H.264/H.265,
-//        DPB 16 + 6 (decode_layout.cpp least_buffers; media-s1 NOTES: 1080p L5.1 recommends 22).
+//        DPB 16 + 6 (decode_layout.cpp least_buffers; measured: 1080p L5.1 recommends 22).
 //        K >= R, so neatdecoder's "num-buffers below the recommendation can stop output" warning
 //        (gstneatdecoder.cpp, explicit count < output_count) cannot happen by construction.
 //   keep kDecoderKeepBound = 20: what the decoder keeps for itself at the worst stream,
 //        libsimaaidecoder AVC_GetMinOutputBuffersNeeded = DPB + iStack + 2 with DPB <= 16 and
-//        iStack 2 (sX1's decoder log: "Output recommendation: codec=9 held=2 total=11" at 720p L3.1
+//        iStack 2 (the decoder's log: "Output recommendation: codec=9 held=2 total=11" at 720p L3.1
 //        = DPB 5 + iStack 2 + 2; the recommendation's `held` is lendable, not kept).
 //   kDecoderAutoPoolMax = 32: the most Core takes unasked (above it, a build warning names H, the
-//        K it would need and the ways out); sX2 M2 (H 20): the recommendation (11) paces the
+//        K it would need and the ways out). Measured at H 20: the recommendation (11) paces the
 //        decoder (1.00 frames per pull), 40 drops (2.83).
 // Limit: a stream that really uses its whole DPB can still be paced at the default pool; the fix
 // is an explicit num_buffers (the build diagnostics name the value).

@@ -1639,7 +1639,7 @@ void deprecated_python_call(Run& run, const char* form, const char* replacement,
   }
 }
 
-// Run.pull(...) -> Sample | None: kept one release with a DeprecationWarning (plan D6).
+// Run.pull(...) -> Sample | None: kept one release with a DeprecationWarning.
 void warn_run_pull_deprecated(Run& run) {
   deprecated_python_call(
       run, "Run.pull() returning Sample | None", "Run.pull_result(name, timeout_ms)",
@@ -1648,7 +1648,7 @@ void warn_run_pull_deprecated(Run& run) {
       "return a PullResult in the release that removes the Sample form.");
 }
 
-// Run.pull_tensors(...): kept one release with a DeprecationWarning (H0 C5), raised as Run.pull's
+// Run.pull_tensors(...): kept one release with a DeprecationWarning, raised as Run.pull's
 // is. Like every binding of a deprecated C++ Run form, it calls run_internal:: so the C++
 // runtime's one-time stderr warning (meant for C++ callers) never reaches Python.
 void warn_run_pull_tensors_deprecated(Run& run) {
@@ -2207,7 +2207,7 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("backend_name", &simaai::neat::TensorRouteMeta::backend_name)
       .def_rw("segment_name", &simaai::neat::TensorRouteMeta::segment_name);
 
-  // H0: the context a Tensor carries (C++ Stamp, TimePoint, ClockId, StampFlags). Stamp and
+  // The context a Tensor carries (C++ Stamp, TimePoint, ClockId, StampFlags). Stamp and
   // TimePoint are frozen value types: read-only attributes, equality, hash, and replace().
   nb::enum_<simaai::neat::ClockId>(
       m, "ClockId",
@@ -2385,7 +2385,7 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("read_only", &simaai::neat::Tensor::read_only)
       .def_rw("route", &simaai::neat::Tensor::route)
       .def_prop_ro("storage", [](const simaai::neat::Tensor& t) { return t.storage; })
-      // H0 envelope: the Stamp and, for a record, its fields.
+      // The envelope: the Stamp and, for a record, its fields.
       .def_prop_ro(
           "stamp", [](const simaai::neat::Tensor& t) { return t.stamp(); },
           "The context this Tensor carries (a frozen Stamp): filled on the Tensors of "
@@ -2628,7 +2628,7 @@ NB_MODULE(_pyneat_core, m) {
       .def_ro("source", &PullError::source)
       .def_rw("report", &PullError::report);
 
-  // H0: what Run.pull_result returns (C++ Result<TensorList>, the value of Run::pull(name, ms)).
+  // What Run.pull_result returns (C++ Result<TensorList>, the value of Run::pull(name, ms)).
   nb::class_<simaai::neat::Result<TensorList>>(
       m, "PullResult",
       "A pulled item, or why there is none: what Run.pull_result returns (C++ "

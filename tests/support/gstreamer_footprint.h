@@ -8,7 +8,7 @@
 // visits every fundamental type and every type derived from one; a GStreamer type is one whose
 // name starts with "Gst". Nothing here makes or registers a type: gst_is_initialized reads a flag.
 //
-// A process on the Dataflow backend holds nothing of GStreamer (DECISIONS.md 31): its footprint is
+// A process on the Dataflow backend holds nothing of GStreamer: its footprint is
 // empty at any point, the end included.
 
 #include <gst/gst.h>

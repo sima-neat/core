@@ -3,7 +3,7 @@
 #error "Internal header. Not part of the public API."
 #endif
 
-// The Tensor Run::alloc(name) hands out (H0 plan 3.3, APPLICATION_MODEL.md 2.5: "pushing it is the
+// The Tensor Run::alloc(name) hands out ("pushing it is the
 // commit"), the same on both backends. Its storage is CpuExternal over the allocation's bytes and
 // its map_fn is a RunAllocationMapper, which is how a push recognises it (as TensorUtil.cpp
 // recognises DmaBufStorageMapper): no registry, no lookup on the push of any other Tensor.

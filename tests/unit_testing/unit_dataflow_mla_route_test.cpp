@@ -1,4 +1,4 @@
-// The MLA-only model route on the Dataflow backend (H1), on the public API only:
+// The MLA-only model route on the Dataflow backend, on the public API only:
 //   Input -> Model::inference() -> Output      (Model: preprocess off, inference_terminal.mla_only)
 // on the Dataflow backend (Feed -> MlaOp -> Fetch) and, for the comparison row, on GStreamer
 // (appsrc ! neatprocessmla ! appsink). A process runs on one backend (set_backend): the test runs

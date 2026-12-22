@@ -1,5 +1,5 @@
-// An MLA stage whose one output buffer holds several tensors, on the Dataflow backend (H1, step
-// Y2), on the public API only. A detection model's MLA writes its heads into one buffer, each at
+// An MLA stage whose one output buffer holds several tensors, on the Dataflow backend,
+// on the public API only. A detection model's MLA writes its heads into one buffer, each at
 // its byte offset; when Model::inference() is the route's last stage a pull returns them as a
 // TensorList, every tensor a view of the one pulled output. Two graphs, each on the Dataflow
 // backend and, for the comparison, on GStreamer. A process runs on one backend (set_backend): the

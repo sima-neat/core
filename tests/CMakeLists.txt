@@ -908,7 +908,7 @@ if (NOT unit_backend_setting_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   endif()
 endif()
 
-# H0c: graphs of several public Inputs and Outputs on the Dataflow backend (named endpoints, fan-out
+# graphs of several public Inputs and Outputs on the Dataflow backend (named endpoints, fan-out
 # by handle reuse, each Output's own link), on the public API only (--backend=dataflow).
 if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_endpoints_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
@@ -938,7 +938,7 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   set_property(TEST unit_dataflow_error_map_test APPEND PROPERTY LABELS "unit;dataflow")
 endif()
 
-# H0 C2: Run's Tensor verbs, Graph::input/output and records, on both backends. One executable per
+# Run's Tensor verbs, Graph::input/output and records, on both backends. One executable per
 # test, registered once with --backend=gstreamer and, with the runtime in the build, once more with
 # --backend=dataflow (label `dataflow`): the process runs on that backend (set_backend), so a Run
 # the Dataflow backend does not carry fails.
@@ -998,9 +998,9 @@ if (NOT unit_graph_header_no_gstreamer_test IN_LIST PIPELINESESSION_TEST_BLACKLI
   set_property(TEST unit_graph_header_no_gstreamer_test APPEND PROPERTY LABELS "unit")
 endif()
 
-# H0 C4: H0's torture list on the public API (stop during a blocked push, stop during a pending
+# The torture list on the public API (stop during a blocked push, stop during a pending
 # pull, close_input with queued messages, two pushers, a lease outliving the Run), registered per
-# backend as the C2 tests are. Subject of the sanitizer runs.
+# backend as the tensor-surface tests are. Subject of the sanitizer runs.
 if (NOT unit_run_torture_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   add_pipeline_test(unit_run_torture_test
     SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_run_torture_test.cpp
@@ -1035,7 +1035,7 @@ if (NOT unit_run_push_release_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   endif()
 endif()
 
-# W2 (zero-copy push): what a push keeps of the pushed tensor and when it lets go, registered per
+# what a push keeps of the pushed tensor and when it lets go, registered per
 # backend as the torture test is. On Dataflow also which tensors are wrapped and which copied.
 if (NOT unit_run_push_wrap_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   add_pipeline_test(unit_run_push_wrap_test
@@ -1053,7 +1053,7 @@ if (NOT unit_run_push_wrap_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   endif()
 endif()
 
-# H0 C4, with the runtime in the build: the differential test, the same graph and input sequence on
+# With the runtime in the build: the differential test, the same graph and input sequence on
 # each backend, GStreamer's record compared by the Dataflow run (simaneat_add_backend_pair).
 if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_run_backend_differential_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
@@ -1066,7 +1066,7 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   simaneat_add_backend_pair(unit_run_backend_differential_test)
 endif()
 
-# H1: the MLA-only model route on the Dataflow backend (Feed -> MlaOp -> Fetch), against GStreamer's
+# the MLA-only model route on the Dataflow backend (Feed -> MlaOp -> Fetch), against GStreamer's
 # record (simaneat_add_backend_pair), on the public API only. It needs the MLA and a compiled model
 # (--mla-model or SIMA_TEST_MLA_ONLY_MODEL; it downloads nothing), so it is a long test that skips
 # without one.
@@ -1081,7 +1081,7 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   simaneat_add_backend_pair(unit_dataflow_mla_route_test)
 endif()
 
-# A model package's whole route (H1): Input -> Model::preprocess() -> inference() -> postprocess()
+# A model package's whole route: Input -> Model::preprocess() -> inference() -> postprocess()
 # -> Output with the kernel stages on the A65, on both backends (simaneat_add_backend_pair), public
 # API only.
 # It needs the MLA and a compiled model package (--model-package or SIMA_TEST_MODEL_PACKAGE; it
@@ -1114,7 +1114,7 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   simaneat_add_backend_pair(unit_run_stage_key_test)
 endif()
 
-# The image preproc stage (H1, step Y1): Input -> Model::preprocess() -> Output of a detection model
+# The image preproc stage: Input -> Model::preprocess() -> Output of a detection model
 # on both backends (simaneat_add_backend_pair), public API only. It needs the EV74 on the Kernels
 # firmware and a model package with an image input (--model-package, SIMA_TEST_PREPROC_MODEL_PACKAGE
 # or SIMA_YOLO_TAR; it downloads nothing), so it is a long test that skips without one.
@@ -1129,7 +1129,7 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   simaneat_add_backend_pair(unit_dataflow_preproc_route_test)
 endif()
 
-# An MLA stage whose one output buffer holds several tensors (H1, step Y2): Input ->
+# An MLA stage whose one output buffer holds several tensors: Input ->
 # Model::inference() -> Output, and Input -> Model::preprocess() -> Model::inference() -> Output,
 # of a detection model on both backends (simaneat_add_backend_pair), public API only. It needs the
 # MLA and a
@@ -1163,7 +1163,7 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   simaneat_add_backend_pair(unit_dataflow_inputs_route_test)
 endif()
 
-# BoxDecode behind the MLA (H1, step Y3): Input -> Model::preprocess() -> Model::inference() ->
+# BoxDecode behind the MLA: Input -> Model::preprocess() -> Model::inference() ->
 # Model::postprocess() -> Output of a detection model on both backends (simaneat_add_backend_pair),
 # public API only. It needs the MLA, the EV74 on the Kernels firmware and a YOLOv8 detection model
 # package (--model-package, SIMA_TEST_BOXDECODE_MODEL_PACKAGE or SIMA_YOLO_TAR; it downloads
@@ -1179,8 +1179,8 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   simaneat_add_backend_pair(unit_dataflow_boxdecode_route_test)
 endif()
 
-# Frames of a size that changes between pushes, and NV12 frames, on the Dataflow backend (H1, step
-# Y4): the routes of a detection model with the image preproc in front, against GStreamer's record
+# Frames of a size that changes between pushes, and NV12 frames, on the Dataflow backend:
+# the routes of a detection model with the image preproc in front, against GStreamer's record
 # for the same pushes (simaneat_add_backend_pair). Needs the EV74 on the Kernels firmware and a
 # compiled YOLOv8 detection package (--model-package, SIMA_TEST_BOXDECODE_MODEL_PACKAGE or
 # SIMA_YOLO_TAR; it downloads nothing), so it is a long test that skips without one.
@@ -3828,7 +3828,7 @@ endforeach()
 # Native recipe assertions use the same public executable vocabulary as Core.
 target_link_libraries(unit_sima_plugins_test PRIVATE SimaScheduler::frontend)
 
-# ------------------------------------------------------------------------------ H0 C4: the H0-scope
+# ------------------------------------------------------------------------------ the general
 # tests a second time, on the GStreamer backend
 # ------------------------------------------------------------------------------ With the runtime
 # in the build the default backend is Dataflow, so each test below, unchanged, runs on Dataflow.

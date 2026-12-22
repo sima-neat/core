@@ -1,5 +1,5 @@
-// A process on the Dataflow backend never starts GStreamer and makes no GStreamer object
-// (DECISIONS.md 31). After each scenario below the process's GStreamer footprint
+// A process on the Dataflow backend never starts GStreamer and makes no GStreamer object.
+// After each scenario below the process's GStreamer footprint
 // (support/gstreamer_footprint.h: gst_is_initialized(), and every GLib type whose name starts with
 // "Gst") is empty; the first scenario that leaves one fails, named with what it left.
 //
@@ -241,7 +241,7 @@ void refusals() {
     decoded.add(nodes::groups::RtspDecodedInput(camera));
     decoded.add(nodes::Output());
     // Refused (videoconvert, or no decoder in this build), or, with the decoder, the build returns
-    // with the lone camera pending (DECISIONS.md 116, 122, 129: reconnect on, the interval set, and
+    // with the lone camera pending (reconnect on, the interval set, and
     // a lone camera that does not answer no longer fails the build): its pulls answer Timeout and
     // closing the Run stops its opener at once, all without GStreamer.
     std::optional<Run> run;
@@ -287,7 +287,7 @@ void refusals() {
   require(threw, "Graph::run of a file source: refused");
   // Graph::run of a camera's chain: taken to the build, never the source-graph refusal. In a build
   // without the decoder the build refuses the decoder. With it, the build returns; with the default
-  // (interval 0: reconnect off, DECISIONS.md 129) the camera is lost at once (one Disconnected),
+  // (interval 0: reconnect off) the camera is lost at once (one Disconnected),
   // the Run's Output answers Closed io.rtsp_connection_failed, and Graph::run returns, as
   // GStreamer's does for a closed stream (with reconnect on it would wait for the camera's frames
   // for ever: each pull answers Timeout and is retried).

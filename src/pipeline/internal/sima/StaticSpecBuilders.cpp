@@ -330,7 +330,7 @@ bool build_dense_ingress_runtime_contract(const Sample& sample, CompiledRuntimeC
           "ingress requires typed single-plane tensors; detessellate image/tile inputs first");
   pipeline_internal::TensorBufferView view;
   if (::simaai::neat::backend() == ::simaai::neat::RunBackend::Dataflow) {
-    // A process on the Dataflow backend starts no GStreamer (DECISIONS.md 31): the envelope's
+    // A process on the Dataflow backend starts no GStreamer: the envelope's
     // carriers, worked out without it.
     return pipeline_internal::tensor_buffer_view_from_ingress_sample(sample, &view, error) &&
            build_ingress_runtime_contract(view, tensors, out, error);

@@ -3,7 +3,7 @@
 #error "Internal header. Not part of the public API."
 #endif
 
-// An IP camera on the Dataflow backend (media/PLAN-rtsp-decode.md, steps C1 and C2): the chain of
+// An IP camera on the Dataflow backend: the chain of
 // nodes nodes::groups::RtspDecodedInput adds (or the same nodes added by hand), read as the native
 // path runs it:
 //
@@ -11,7 +11,7 @@
 //     -> [Queue] -> [the stages of a Model] -> Output
 //
 // The one Queue behind the decoder, when there is one, decides what happens to the decoded frames
-// the stages after it cannot take yet (DECISIONS.md 70): its QueueOptions::overflow_policy, as
+// the stages after it cannot take yet: its QueueOptions::overflow_policy, as
 // GStreamer's queue there does (leaky downstream, none, leaky upstream). Without it the newest
 // frame is kept.
 //
@@ -131,9 +131,9 @@ struct DataflowCameraConfig {
   /// (the bytes are the same).
   bool jpeg_parsed = false;
   bool tcp = true; ///< RTSPInput::tcp; false: RTP over UDP, no fallback to TCP (as rtspsrc's udp)
-  /// Reconnect as the runtime's source takes it (RtspSource::Options; ADDENDUM-2 section 9), from
-  /// RTSPInput::reconnect_interval_sec and reconnect_attempts, as on GStreamer (DECISIONS.md 129:
-  /// interval 0, the default, is no automatic reconnect):
+  /// Reconnect as the runtime's source takes it (RtspSource::Options), from
+  /// RTSPInput::reconnect_interval_sec and reconnect_attempts, as on GStreamer
+  /// (interval 0, the default, is no automatic reconnect):
   ///   interval_sec, attempts   reconnect_interval_ms  reconnect_attempts  silence_ms
   ///   0, a (the default 0, -1) 0 (off: a lost camera ends its stream)  a  0 (20 s)
   ///   N > 0, a                 N * 1000               a                   0 (= the interval:
@@ -147,7 +147,7 @@ struct DataflowCameraConfig {
   std::int32_t reconnect_attempts = -1;
   std::uint32_t silence_ms = 0;
   /// SimaDecodeOptions::decoder_tuning: Stream when it is empty (the decoder's low-latency tuning
-  /// when the stream's SPS rules out reordering, DECISIONS.md 36), else the preset it names.
+  /// when the stream's SPS rules out reordering), else the preset it names.
   enum class Tuning : unsigned char { Stream, Default, LowMemory, ThroughputLowLatency, Auto };
   Tuning tuning = Tuning::Stream;
   std::uint32_t output_buffers = 0; ///< num_buffers; 0: the least the decoder needs
@@ -201,7 +201,7 @@ struct DataflowCameraMergeConfig {
   GraphOptions graph_options;
   std::vector<std::size_t> frame_outputs; ///< Outputs of the merged frames
   std::vector<std::size_t> route_outputs; ///< Outputs behind the Model's last stage
-  /// Public Inputs joined into the merge (C-M3), indexes into DataflowRunConfig::inputs: the
+  /// Public Inputs joined into the merge, indexes into DataflowRunConfig::inputs: the
   /// merge's inputs after the cameras', in order, none counted against the caps. Each declares
   /// NV12 frames of one size (`pushed_sizes`: width, height), the cameras' size; its stream id is
   /// its DataflowInputConfig::default_stream.
@@ -217,7 +217,7 @@ struct DataflowCameraComponentConfig {
   std::optional<DataflowCameraMergeConfig> merge;
 };
 
-// What a camera Run does with the decoded frames its stages cannot take yet (DECISIONS.md 70): the
+// What a camera Run does with the decoded frames its stages cannot take yet: the
 // policy of the Queue behind the decoder (KeepLatest; Block, which Auto is for a Queue;
 // DropIncoming), and KeepLatest without one. The frames' link is that Queue's max_buffers deep when
 // it sets one, else `output_depth`.
@@ -262,7 +262,7 @@ DataflowCameraFramesName dataflow_camera_frames_name(const DataflowCameraConfig&
 // The frame size the options state against the camera's visible `width` x `height`: empty when they
 // agree or none is stated; otherwise the sentence naming the option and the camera's size, which
 // the build fails with as misconfig.media_caps (GStreamer's code: its caps negotiation refuses the
-// stated size on both backends; DECISIONS.md 114's rule), with kDataflowCameraSizeHint.
+// stated size on both backends), with kDataflowCameraSizeHint.
 std::string dataflow_camera_size_check(const DataflowCameraConfig& camera, std::uint32_t width,
                                        std::uint32_t height);
 inline constexpr const char* kDataflowCameraSizeHint =
@@ -277,8 +277,8 @@ void redact_dataflow_camera_plan(ExecutionGraphPlan& plan);
 // SourceEvents (Run::poll_source_event) and in a lost camera's PullError::source, from the same
 // plan: RunCoreGraphStart.cpp, RunCore::start for a Run of one pipeline segment
 // (is_simple_linear_plan: source_monitor.label = plan.node_labels.front()); otherwise the source's
-// own: the branch of a fused realtime ingress it starts (branch_labels: node_labels.at(
-// branch.source_node)), else the segment that holds it (source_monitor.label =
+// own: the branch of a fused realtime ingress it starts (branch_labels: node_labels.at
+// (branch.source_node)), else the segment that holds it (source_monitor.label =
 // node_labels.at(segment.node_ids.front())), a label left empty named "node<id>" as
 // populate_node_labels names it. A plan that does not place the vertex: the first source segment's.
 // A copy of that rule: the two change together. "" for an empty plan.
@@ -333,10 +333,10 @@ inline constexpr std::chrono::seconds kDataflowCameraOpenBudget{20};
 // `on_event` is the source's handler (RtspSource::Options::on_event; dataflow_camera_on_event).
 // What the build does when its first attempt to open `camera` fails with `error` (a media Error):
 // the runtime's table (media::next_after at When::Build, explicit when the program set an interval:
-// `camera.reconnect_interval_ms` other than 0, DECISIONS.md 129): FailBuild, the camera answered
+// `camera.reconnect_interval_ms` other than 0): FailBuild, the camera answered
 // with a definite refusal; Retry, it did not answer, or (an interval) an answer develop's GStreamer
 // retries, or with reconnect on (an interval and attempts allowed) it answered and sent no
-// parameter sets within the budget (DECISIONS.md 122; with reconnect off, the default, that is the
+// parameter sets within the budget (with reconnect off, the default, that is the
 // build's codec error). The camera graph's build (start_dataflow_cameras) turns Retry into the
 // pending camera (DataflowPendingCamera), which with reconnect off is lost at once (its Outputs
 // Closed, io.rtsp_connection_failed), as GStreamer's build returns with it lost; FailBuild fails it
@@ -354,8 +354,8 @@ simaai::dataflow::Result<simaai::dataflow::media::RtspSession> try_open_dataflow
     std::function<void(const simaai::dataflow::media::RtspSource::Event&)> on_event, int wake,
     std::chrono::steady_clock::time_point answer_by);
 
-// A camera of a merge that did not answer at the build while another camera of the merge did
-// (DECISIONS.md 130): its source starts without a session (RtspSource's late constructor) and the
+// A camera of a merge that did not answer at the build while another camera of the merge did:
+// its source starts without a session (RtspSource's late constructor) and the
 // runtime tries it as a lost camera. `planned` is what its source and decoder are planned from
 // (dataflow_late_description), `why` its build attempt's error, `stream` and `on_event` its
 // source's as for a camera that answered. A camera of a pending merge (DataflowPendingCamera) that
@@ -388,7 +388,7 @@ simaai::dataflow::OperatorRef<simaai::dataflow::media::RtspSource>
 add_dataflow_late_camera(simaai::dataflow::Net& net, std::string name,
                          const DataflowCameraConfig& camera, const DataflowLateCamera& late);
 
-// The first attempt's bounds at the build (DECISIONS.md 122, 133): every camera, reconnect on or
+// The first attempt's bounds at the build: every camera, reconnect on or
 // off, answers within kDataflowCameraAnswerBy, so that a camera that does not answer costs the
 // build 2 s, and once it has answered it has kDataflowCameraOpenBudget for its parameter sets (the
 // frame's size plans its route), whatever the interval. Without an interval (reconnect_interval
@@ -402,7 +402,7 @@ add_dataflow_late_camera(simaai::dataflow::Net& net, std::string name,
 // to keep build() short.
 inline constexpr std::chrono::seconds kDataflowCameraAnswerBy{2};
 // How long a pending merge's round waits for its other cameras after its first answer
-// (DataflowPendingCamera; DECISIONS.md 134): cameras that answer together start together.
+// (DataflowPendingCamera): cameras that answer together start together.
 inline constexpr std::chrono::milliseconds kDataflowCameraRoundGrace{200};
 struct DataflowCameraAttemptBounds {
   std::chrono::steady_clock::time_point deadline;
@@ -419,11 +419,11 @@ dataflow_camera_attempt_bounds(const DataflowCameraConfig& camera,
 inline constexpr std::size_t kDataflowCameraOpensAtOnce = 8;
 void dataflow_open_cameras(std::size_t n, const std::function<void(std::size_t)>& open);
 
-// The cameras of a component of which none answered at Graph::build (PLAN-K4; DECISIONS.md 96,
-// 100, 130): a lone camera, or every camera of a merge without a pushed Input, each first attempt
+// The cameras of a component of which none answered at Graph::build:
+// a lone camera, or every camera of a merge without a pushed Input, each first attempt
 // failed with a fault the runtime retries (dataflow_camera_build_next: Retry). The build returns.
 // A camera with reconnect off (or reconnect_attempts 0) is lost at once (Disconnected), never
-// tried again, except a CUT one (DECISIONS.md 133: no interval, whatever reconnect_attempts, its
+// tried again, except a CUT one (no interval, whatever reconnect_attempts, its
 // build attempt ended at the answer bound with Fault::Timeout): it has one attempt more, at once,
 // bounded by kDataflowCameraOpenBudget from the build's start (`first_at`) with no answer bound,
 // and sends neither Reconnecting nor Recovered (only a Disconnected when that attempt fails); when
@@ -435,7 +435,7 @@ void dataflow_open_cameras(std::size_t n, const std::function<void(std::size_t)>
 // by kDataflowCameraOpenBudget alone, a merge's camera by the build's bounds
 // (dataflow_camera_attempt_bounds: an answer within kDataflowCameraAnswerBy). A round of more than
 // one camera ends kDataflowCameraRoundGrace after its first answer, sooner when no other open is
-// still running (DECISIONS.md 134): its opens get a wake of the round's own, which then cuts the
+// still running: its opens get a wake of the round's own, which then cuts the
 // opens still running (Fault::Stopped). A cut open has not failed: its camera's last error stays,
 // no event, and with an interval the attempt is given back (its late source makes it); without
 // one, its late source makes the one background attempt (attempts -1). When a camera answers, its
@@ -629,10 +629,10 @@ bool dataflow_camera_end_stops_run(bool graph_run, PullStatus end);
 // What a camera Run's pull returns for a runtime Error, and with PullStatus::Error its PullError
 // (`out`), naming `where`. An error media::failure_of names is the camera's own and never the
 // pull's deadline: a lost or silent camera, or one that cannot be reached,
-// io.rtsp_connection_failed (DECISIONS.md 37: GStreamer gives a plain Closed); a stream of a format
+// io.rtsp_connection_failed (GStreamer gives a plain Closed); a stream of a format
 // the decoder does not take, misconfig.media_format; one without a keyframe or parameter sets,
 // the camera `codec`'s invalid stream (H.264 codec.invalid_h264_stream, H.265 and Motion JPEG
-// codec.invalid_stream: DECISIONS.md 114); the stream's end, Closed with GStreamer's
+// codec.invalid_stream); the stream's end, Closed with GStreamer's
 // io.source_ended (a closed Fetch, or the media error of the end), in `out` too. Any other error is
 // the table's row (DataflowErrorMap.h): the pull's own deadline Timeout; a frame size that changed
 // mid-stream (the decoder's Unsupported) the one not-carried form naming the GStreamer backend and

@@ -1,4 +1,4 @@
-// Graph::input and Graph::output (H0 plan 3.2): named application endpoints by value. An input is
+// Graph::input and Graph::output: named application endpoints by value. An input is
 // a public Input vertex appended without a link to the previous Node; an output connects a value's
 // producer to a public Output, through the same composition connect() uses. Nothing here is
 // backend-specific: the GStreamer compiler and the Dataflow compiler read the resulting vertices

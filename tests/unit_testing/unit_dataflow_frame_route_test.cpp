@@ -1,5 +1,5 @@
-// Frames of a size that changes between pushes, and NV12 frames, on the Dataflow backend (H1,
-// step Y4), on the public API only: the routes of a detection model,
+// Frames of a size that changes between pushes, and NV12 frames, on the Dataflow backend,
+// on the public API only: the routes of a detection model,
 //   Input(frame, EV74 memory) -> Model::preprocess() [-> Model::inference() [->
 //   Model::postprocess()]] -> Output,
 // on the Dataflow backend and, for the comparison, on GStreamer, pushed the same frames. A process
@@ -717,7 +717,7 @@ void declared(sima_test::Reference& ref, const Model& model, const std::vector<c
     throw std::runtime_error("declared: " + what + " was pushed");
   };
   {
-    // The frame's size declared: one kernel a stage, as before step Y4.
+    // The frame's size declared: one kernel a stage.
     InputOptions in;
     in.payload_type = PayloadType::Image;
     in.format = g_decode.input_format;
@@ -902,7 +902,7 @@ void nv12_frames(sima_test::Reference& ref, const std::string& archive,
 }
 
 // NV12 frames of 642x482: the chroma plane begins at byte 309444 of the frame, not a multiple
-// of 64. The owner's rule for a frame the Dataflow backend may not carry: it works, its frames
+// of 64. The rule for a frame the Dataflow backend may not carry: it works, its frames
 // matching GStreamer's, or the Run's build fails with an error that names the GStreamer backend as
 // the remedy. Which of the two the board gives depends on the kernel's plane alignment, checked
 // when the Run is built (soc::KernelOp: a packing the kernel's tensors do not fit). The row prints

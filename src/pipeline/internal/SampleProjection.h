@@ -3,12 +3,12 @@
 #error "Internal header. Not part of the public API."
 #endif
 
-// Compatibility projection between Core's Sample and a Tensor with its Stamp (H0 plan 3.5;
-// APPLICATION_MODEL.md 2.1). Runtime-independent: both backends use it, the public
+// Compatibility projection between Core's Sample and a Tensor with its Stamp.
+// Runtime-independent: both backends use it, the public
 // to_tensor / to_sample (pipeline/GraphOptions.h) are built on it, and the
 // Dataflow backend converts between this Stamp and the runtime's at its own boundary.
 //
-// Field meanings are develop's, on both backends (APPLICATION_MODEL.md decision 2):
+// Field meanings are develop's, on both backends:
 //   Sample -> Stamp (what a push proposes): stream_id -> stream_name; frame_id -> frame_id (-1 is
 //     unset); pts_ns -> source_time on ClockId::SensorLocal (-1 is unset).
 //   Stamp -> Sample (a pulled message): stream_name -> stream_id, frame_id, source_time -> pts_ns
@@ -83,13 +83,13 @@ bool is_positional_record(const Tensor& tensor) noexcept;
 
 /// The tensors one push of `input` carries: a leaf is itself; a positional record its fields (a
 /// record of one field: that field). Throws NeatError (misconfig.input_shape) for a record with
-/// other names or a field that is itself a record (not supported before H1).
+/// other names or a field that is itself a record (not supported).
 TensorList tensor_push_items(const Tensor& input, const char* where);
 
 /// The records of a list push (Run::push / try_push of a TensorList, both backends): a list of one
 /// positional record pushes the record's fields (tensor_push_items, which refuses named fields and
 /// record fields); nullopt for any other list, which is pushed as it is. A record inside a list of
-/// several tensors throws NeatError (misconfig.input_shape): records do not nest before H1.
+/// several tensors throws NeatError (misconfig.input_shape): records do not nest.
 std::optional<TensorList> list_record_fields(const TensorList& inputs, const char* where);
 
 /// A positional record of `fields` (names "0", "1", ...) carrying `stamp`; every field carries it

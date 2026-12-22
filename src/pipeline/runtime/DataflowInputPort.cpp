@@ -290,8 +290,8 @@ void DataflowInputPort::bind_at_build(std::span<const Tensor> seed) {
   }
 }
 
-// The first push into the input binds it: its tensors' spec, under the declaration (WORKER.md
-// 18.1). nullptr when the input closed or the Run stopped first.
+// The first push into the input binds it: its tensors' spec, under the declaration.
+// nullptr when the input closed or the Run stopped first.
 DataflowInputPort::Bound* DataflowInputPort::bind_first(std::span<const Tensor> item,
                                                         const char* where) {
   std::lock_guard<std::mutex> lock(mu_);

@@ -1,4 +1,4 @@
-// The Dataflow backend behind Core's Run (H0 C3), on the public API only: the process runs on the
+// The Dataflow backend behind Core's Run, on the public API only: the process runs on the
 // Dataflow backend (--backend=dataflow, set_backend), and no runtime type is named
 // (libsima_neat.so hides the runtime's symbols). Registered a second time with
 // --backend=gstreamer, which runs the rows that hold on both backends.
@@ -9,7 +9,7 @@
 // building (unit_dataflow_endpoints_test covers several endpoints) and an Input feeding no Output;
 // a Run Dataflow does not carry (the not-carried error at Graph::build, never a Run on
 // GStreamer); the Session report Run::stop prints;
-// the holder push error; Graph::run (a synchronous Run); a record bound by its first push (C2);
+// the holder push error; Graph::run (a synchronous Run); a record bound by its first push;
 // the link depth (the larger of queue_depth and max_buffers, each after its default);
 // try_push accounting
 // under KeepLatest, DropIncoming and Block; a blocking push that never drops under DropIncoming and
@@ -17,15 +17,15 @@
 // -1/0/t; identity (frame_id, stream_id, pts_ns, input_seq) round trip, also in the pulled
 // tensor's metadata(); NV12 planes; DMA-heap
 // tensors; Owned output; a pulled tensor outliving its Run; named endpoints; the push-time checks
-// of a tensor that repeats an accepted geometry, back for any change they read (C7a); a try_push
-// refused by a full link reading none of its tensor's bytes (C7c; with copy_input, so that the
-// accepted ones copy: W2 wraps them otherwise, unit_run_push_wrap_test); the deprecated Run forms'
-// one-time warnings; the options without a counterpart here (an appsrc's own: accepted, silently;
-// caps_override, OutputOptions::sync and placement = DSP, an unbounded queue: refused at the build
-// in the one form); RunPreset::Realtime with an explicit Block on a connected graph (kept as given)
-// and on a linear Run (kept too: only OverflowPolicy::Auto takes the preset's KeepLatest, on both
-// backends); concurrent stops; state and measurement reads racing a stop; device inputs (H0b:
-// InputOptions::memory_policy Ev74 and Dms0): a CPU tensor copied into the input's DMA-BUF pool
+// of a tensor that repeats an accepted geometry, back for any change they read; a try_push
+// refused by a full link reading none of its tensor's bytes (with copy_input, so that the
+// accepted ones copy: a push wraps them otherwise, unit_run_push_wrap_test); the deprecated Run
+// forms' one-time warnings; the options without a counterpart here (an appsrc's own: accepted,
+// silently; caps_override, OutputOptions::sync and placement = DSP, an unbounded queue: refused at
+// the build in the one form); RunPreset::Realtime with an explicit Block on a connected graph (kept
+// as given) and on a linear Run (kept too: only OverflowPolicy::Auto takes the preset's KeepLatest,
+// on both backends); concurrent stops; state and measurement reads racing a stop; device inputs
+// (InputOptions::memory_policy Ev74 and Dms0): a CPU tensor copied into the input's DMA-BUF pool
 // (with the compatibility copy allowed: without it the push throws,
 // unit_run_backend_differential_test), Run::alloc on the pool, a pulled device tensor pushed back
 // (copied, and copied again once its geometry is one the input has validated), an Owned pull, also
@@ -222,7 +222,7 @@ constexpr const char* kDeprecatedForms[] = {
     "Run::pull_samples(int)",
     "Run::pull_samples(std::string_view, int)"};
 
-// Run's ten deprecated forms, each called twice (H0 C5). On GStreamer each works and prints one
+// Run's ten deprecated forms, each called twice. On GStreamer each works and prints one
 // "[WARN] Run::<form> is deprecated ...; use Run::...  It does not work on the Dataflow backend,
 // which is the default." line however often it is called (the warnings are once per process: the
 // first case of the process). On Dataflow each fails at the call, before anything is pushed or
@@ -403,8 +403,8 @@ void undeclared_input_bound_by_first_push() {
   const Tensor out = pulled_tensor(run, 2000, "first push");
   require(out.shape == a.shape && out.dtype == TensorDType::UInt8, "shape and dtype kept");
   require(bytes_of(out) == bytes_of(a), "bytes kept");
-  // `a` is wrapped (W2: CPU storage, 64-byte aligned, a whole slot): the pulled tensor is its
-  // storage itself (plan D14), read-only. A copied push's is a CpuExternal lease on the slot
+  // `a` is wrapped (CPU storage, 64-byte aligned, a whole slot): the pulled tensor is its
+  // storage itself, read-only. A copied push's is a CpuExternal lease on the slot
   // (unit_run_push_wrap_test).
   require(out.storage == a.storage && out.read_only,
           "a pulled tensor is the pushed storage, read-only");
@@ -478,7 +478,7 @@ void push_outside_declared_shape_rejected() {
 }
 
 void build_errors() {
-  // H1: any node besides Input and Output.
+  // any node besides Input and Output.
   {
     Graph g;
     g.add(nodes::Input());
@@ -489,7 +489,7 @@ void build_errors() {
                        "backend runs Inputs, Outputs and the stages of a Model between them.\n",
                        "Hint: To run this program on the GStreamer backend, ");
   }
-  // A fan-out to two outputs builds since H0c (unit_dataflow_endpoints_test).
+  // A fan-out to two outputs builds (unit_dataflow_endpoints_test).
   {
     Graph g;
     g.add(nodes::Input("image"));
@@ -529,7 +529,7 @@ void build_errors() {
               "Graph::run gives the frame, owned");
     }
   }
-  // Records (an item of several tensors) bind a record port since C2; the binding is enforced.
+  // Records (an item of several tensors) bind a record port; the binding is enforced.
   {
     Graph g = named_input_output();
     Run run = g.build(dataflow());
@@ -747,8 +747,8 @@ void refused_try_push_reads_no_byte() {
   for (const OverflowPolicy policy : {OverflowPolicy::DropIncoming, OverflowPolicy::Block}) {
     Graph g = input_output({}, out);
     // copy_input: the accepted pushes copy (and so map) the tensor, which shows the counter
-    // works; without it they wrap its storage and read no byte either (W2,
-    // unit_run_push_wrap_test).
+    // works; without it they wrap its storage and read no byte either
+    // (unit_run_push_wrap_test).
     RunOptions opt = dataflow(1, policy);
     opt.advanced.copy_input = true;
     Run run = g.build(TensorList{rgb(8, 8, 1)}, opt);
@@ -1214,7 +1214,7 @@ void nv12_planes_round_trip() {
   run.close();
 }
 
-// A push whose tensor repeats the geometry of an accepted one may skip the push-time checks (C7a);
+// A push whose tensor repeats the geometry of an accepted one may skip the push-time checks;
 // a change in anything they read brings them back, with the same refusal as on any push.
 void repeated_geometry_is_rechecked_on_change() {
   Graph g = named_input_output();
@@ -1289,7 +1289,7 @@ struct CompatCopy {
 };
 
 void owned_output_and_lease_lifetime() {
-  // From a host input and from a device input (H0b) alike.
+  // From a host input and from a device input alike.
   const CompatCopy copy;
   for (const InputMemoryPolicy memory :
        {sima_test::legacy_input_policy::SystemMemory, sima_test::legacy_input_policy::Cma}) {
@@ -1316,7 +1316,7 @@ void owned_output_and_lease_lifetime() {
   require(bytes_of(kept) == bytes_of(rgb(16, 8, 6)), "a pulled tensor outlives its Run");
 }
 
-// ---- H0b: device inputs
+// ---- device inputs
 // --------------------------------------------------------------------------
 
 InputOptions device_input(InputMemoryPolicy memory) {
@@ -1383,7 +1383,7 @@ void alloc_on_device_input() {
 }
 
 // A tensor pulled from a device input leases a slot of that input's pool, so pushing it into a
-// device input copies it (D15): the next pull is another DMA-BUF with the same bytes. And again
+// device input copies it: the next pull is another DMA-BUF with the same bytes. And again
 // for the tensor that pull gave: its geometry has passed the input's checks by then, and what a
 // repeated geometry skips is not the wrap's own question, whose memory it is.
 void pulled_device_tensor_is_copied_back() {

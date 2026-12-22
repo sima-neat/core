@@ -1,13 +1,13 @@
-// Differential test (H0 3.10, parts C4, C2b): one fixed input sequence through the same graph on
+// Differential test of the two backends: one fixed input sequence through the same graph on
 // both backends, with and without frame_id / stream_id / pts_ns set and with copy_input on and
 // off; the pulled items are compared field by field and byte by byte. A process runs on one
 // backend (set_backend), so the test is two processes: --backend=gstreamer
 // --reference=<file> records what GStreamer gave, every observed value and byte, and
-// --backend=dataflow --reference=<file> runs the same sequence and compares. W2 (zero-copy push):
+// --backend=dataflow --reference=<file> runs the same sequence and compares. Zero-copy push:
 // on Dataflow each single-input item is also checked to be wrapped (the pulled tensor's first byte
 // is the pushed one) exactly when copy_input is off and the frame fills a slot (a fixed port's
 // frames, a bounded port's frames at the bound), and copied otherwise; the fixed-port variants are
-// wrapped throughout. H0b (device memory): two variants with InputOptions::memory_policy = Ev74,
+// wrapped throughout. Device memory: two variants with InputOptions::memory_policy = Ev74,
 // one pushing TensorMemory::DSP tensors and one CPU tensors. Compared besides the above: whether
 // the pulled tensor is DMA-BUF memory, and whether it is the pushed DMA-BUF itself (EV74 tensors:
 // yes on both backends, GStreamer forwarding the buffer and Dataflow wrapping it; CPU tensors: no,
@@ -28,9 +28,9 @@
 // what applications read, plus what they echo):
 //   the pull status; Sample::kind and its payload slots (tensor / tensors / fields, and how many);
 //   per tensor: dtype, shape, image format and every byte (also against what was pushed);
-//   frame_id (C0: -1 for push(TensorList) on GStreamer, so input_seq is the sequence key);
+//   frame_id (-1 for push(TensorList) on GStreamer, so input_seq is the sequence key);
 //   stream_id; input_seq; pts_ns when InputOptions::do_timestamp is false; orig_input_seq for the
-//   items that push none; media_type and payload_tag (C3 shapes the Dataflow Sample as
+//   items that push none; media_type and payload_tag (the backend shapes the Dataflow Sample as
 //   GStreamer's); on the new surface (Run::pull(milliseconds) -> Result<TensorList>): the list's
 //   size, each tensor's dtype, shape, format and bytes, Stamp::frame_id, Stamp::stream_name,
 //   Stamp::seq, and Stamp::source_time (ns and clock) when do_timestamp is false; the Closed status
@@ -145,10 +145,10 @@ struct Variant {
   bool copy_input;
   bool do_timestamp;
   bool new_pull; // Run::pull(milliseconds) -> Result<TensorList>, else Run::pull(int, Sample&)
-  // W2: no max_* bounds, so the seed (64x48) fixes the port and a slot holds exactly one frame:
+  // no max_* bounds, so the seed (64x48) fixes the port and a slot holds exactly one frame:
   // with copy_input off every item is wrapped on Dataflow (a linear seeded variant only).
   bool fixed_port = false;
-  // H0b: the input's memory, and whether the pushed tensors are TensorMemory::DSP ones.
+  // the input's memory, and whether the pushed tensors are TensorMemory::DSP ones.
   InputMemoryPolicy memory = sima_test::legacy_input_policy::SystemMemory;
   bool ev74_source = false;
   // CPU tensors into a device input without SIMA_ALLOW_INPUTSTREAM_CPU_TO_EV74_COPY: both refuse.
@@ -611,12 +611,12 @@ void compare(const Variant& v, const Outcome& gst, const Outcome& df, Comparison
       c.check(i, "GStreamer bytes equal the pushed bytes", g.leaves[k].bytes == gst.pushed[i]);
       c.check(i, "Dataflow bytes equal the pushed bytes", d.leaves[k].bytes == df.pushed[i]);
     }
-    // W2: Dataflow wraps the pushed storage (the pulled tensor's first byte is the pushed one)
+    // Dataflow wraps the pushed storage (the pulled tensor's first byte is the pushed one)
     // exactly when copy_input is off and the frame fills a slot: every frame of a fixed port, a
     // frame at the bound of a bounded one; every other item is copied.
     const bool device = v.memory != sima_test::legacy_input_policy::SystemMemory;
     if (device && !g.leaves.empty() && !d.leaves.empty()) {
-      // H0b: both backends hand out device memory, and the pushed DMA-BUF itself exactly when
+      // both backends hand out device memory, and the pushed DMA-BUF itself exactly when
       // the pushed tensor was one.
       const TensorObs& gl = g.leaves.front();
       const TensorObs& dl = d.leaves.front();
@@ -637,7 +637,7 @@ void compare(const Variant& v, const Outcome& gst, const Outcome& df, Comparison
       wrapped_items += wrapped ? 1U : 0U;
     }
     const bool proposes_time = item.pts_ns >= 0;
-    // H0b: GStreamer forwards a pushed EV74 tensor's own GstBuffer and reads that buffer's
+    // GStreamer forwards a pushed EV74 tensor's own GstBuffer and reads that buffer's
     // metadata for what the push does not propose.
     const char* const holder_meta =
         "GStreamer reads the forwarded EV74 buffer's creation metadata; Dataflow carries the "
@@ -741,7 +741,7 @@ void compare(const Variant& v, const Outcome& gst, const Outcome& df, Comparison
             << (v.fixed_port ? ", fixed port" : ", bounded port") << ")\n";
 }
 
-// ---- H0c: graphs of several endpoints -------------------------------------------------------
+// ---- graphs of several endpoints -------------------------------------------------------
 // Two variants, each on both backends:
 //   two-by-two: Inputs "left" and "right", each feeding its own Output ("left_out", "right_out");
 //     the items alternate between the inputs, each pulled from its output right after its push.
@@ -759,7 +759,7 @@ void compare(const Variant& v, const Outcome& gst, const Outcome& df, Comparison
 //   - fan-out, items pushed as a Sample: Sample::kind, the tensor/tensors slots, media_type and
 //     payload_tag. GStreamer lowers a fan-out to its FanOut node with no pipeline segment, so a
 //     pull returns the pushed Sample itself; Dataflow returns the Sample projection of the message
-//     (a leaf is a TensorSet of one tensor, H0 plan 3.5) as on every other graph. An item pushed as
+//     (a leaf is a TensorSet of one tensor) as on every other graph. An item pushed as
 //     a TensorList is a TensorSet on both, compared; the payload is compared for every item.
 //   - stream_label, dts_ns, duration_ns, caps_string, attributes, as for one endpoint.
 //   - fan-out: input_seq, orig_input_seq and Stamp::seq from the item that pushes its own
@@ -1369,14 +1369,14 @@ int main(int argc, char** argv) {
          false, false, false},
         {"connected/balanced/new-pull/copy_input=on/do_timestamp=off", kBalanced, true, false, true,
          false, true},
-        // W2: a fixed port, every item wrapped on Dataflow (copy_input off) or copied (on).
+        // a fixed port, every item wrapped on Dataflow (copy_input off) or copied (on).
         {"linear/balanced/fixed/old-pull/copy_input=off/do_timestamp=off", kBalanced, false, false,
          false, false, false, true},
         {"linear/balanced/fixed/new-pull/copy_input=off/do_timestamp=off", kBalanced, false, false,
          false, false, true, true},
         {"linear/balanced/fixed/new-pull/copy_input=on/do_timestamp=off", kBalanced, false, false,
          true, false, true, true},
-        // H0b: an Ev74 input; pushed EV74 tensors (the pulled tensor is the pushed
+        // an Ev74 input; pushed EV74 tensors (the pulled tensor is the pushed
         // DMA-BUF) and pushed CPU tensors (copied into the input's device pool).
         {"linear/balanced/fixed/ev74-input/ev74-tensors/new-pull", kBalanced, false, false, false,
          false, true, true, sima_test::legacy_input_policy::Cma, true},
@@ -1417,7 +1417,7 @@ int main(int argc, char** argv) {
       compared += c.compared();
       failures.insert(failures.end(), c.failures().begin(), c.failures().end());
     }
-    // H0c: several endpoints.
+    // several endpoints.
     const std::vector<MultiVariant> multi = {
         {"two-by-two/old-pull", Topology::TwoByTwo, false},
         {"two-by-two/new-pull", Topology::TwoByTwo, true},

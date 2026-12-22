@@ -1,4 +1,4 @@
-// Graph.h under SIMA_NEAT_GRAPH_NO_GSTREAMER (H0 C2, decision D10): the public Graph header, and
+// Graph.h under SIMA_NEAT_GRAPH_NO_GSTREAMER: the public Graph header, and
 // everything it includes, compiles without GStreamer's headers. The macro is defined before the
 // first include of this translation unit, and the checks below fail the compile if any GStreamer
 // header was reached anyway. The gate also compiles this file with GStreamer's include directories

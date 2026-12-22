@@ -268,7 +268,7 @@ struct Yolo {
 
 // A camera decoder's NV12 frames (DataflowRoutePlan.h, DataflowDecodedFrame): the image preproc
 // planned for the decoder's own layout, the planes read where the decoder writes them (its pitch a
-// multiple of 256, its chroma plane behind the coded height rounded up to 64 rows: E1, DECODE.md),
+// multiple of 256, its chroma plane behind the coded height rounded up to 64 rows),
 // and each decline of a route that does not take such frames.
 void decoded(const Yolo& y) {
   struct Layout {

@@ -261,7 +261,7 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
     std::string error;
     have_ingress = true;
     if (::simaai::neat::backend() == ::simaai::neat::RunBackend::Dataflow) {
-      // A process on the Dataflow backend starts no GStreamer (DECISIONS.md 31): the envelope's
+      // A process on the Dataflow backend starts no GStreamer: the envelope's
       // carriers, worked out without it.
       if (!tensor_buffer_view_from_ingress_sample(*input.ingress.ingress_sample, &ingress, &error))
         throw std::invalid_argument("SimaBoxDecode: cannot resolve ingress carriers: " + error);

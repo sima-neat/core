@@ -47,7 +47,7 @@ DataflowErrorMapping map_dataflow_error(const df::Error& error) noexcept;
 
 // Whether `error` is the camera decoder's refusal of a JPEG (soc::DecodeOp: a JPEG of another
 // chroma than its Options::chroma, or of a sampling it does not carry), which the table gives
-// misconfig.media_format as GStreamer's decoder does (DECISIONS.md 114). Read from its origin, its
+// misconfig.media_format as GStreamer's decoder does. Read from its origin, its
 // phase and its static text: the runtime gives the two no code of their own.
 bool dataflow_jpeg_refusal(const df::Error& error) noexcept;
 

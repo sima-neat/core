@@ -1,4 +1,4 @@
-// The Dataflow backend's graphs of several public Inputs and Outputs (H0 step 10, H0c), on the
+// The Dataflow backend's graphs of several public Inputs and Outputs, on the
 // public API only: the process runs on the Dataflow backend (--backend=dataflow, set_backend), and
 // no runtime type is named.
 //
@@ -12,7 +12,7 @@
 // mix the runtime cannot serve refused at build); stop with a push blocked on one link of a
 // fan-out; per-endpoint pull timeouts; on_output per output; the counters across endpoints; public
 // boundaries elided as GStreamer elides them (a Branch helper, connected fragments); seeds; alloc
-// on a named input; the errors that name H1 (fan-in, Combine) and a shared endpoint name.
+// on a named input; the errors of fan-in and Combine and a shared endpoint name.
 
 #include "graphs/Fragments.h"
 #include "nodes/common/Output.h"

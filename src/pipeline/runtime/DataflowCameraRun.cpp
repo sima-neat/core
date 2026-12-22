@@ -557,8 +557,8 @@ start_dataflow_cameras(const DataflowRunConfig& config, std::span<const std::uin
     }
   });
   // A camera of a merge (with other cameras or a pushed Input) that did not answer is late when
-  // another camera of the merge answered (DECISIONS.md 130). When none of its component answered,
-  // a lone camera (its component's only input, PLAN-K4) or a merge of cameras without a pushed
+  // another camera of the merge answered. When none of its component answered,
+  // a lone camera (its component's only input) or a merge of cameras without a pushed
   // Input (whose frame no answer states then) is pending as a whole; else it fails the build, its
   // whole component with it. Any other failure fails the build as today, the first in the graph's
   // order.
@@ -605,7 +605,7 @@ start_dataflow_cameras(const DataflowRunConfig& config, std::span<const std::uin
         lates.emplace_back();
         if (late[k]) {
           // No interval: its source finishes a cut attempt whatever reconnect_attempts says
-          // (without an interval it has no effect, DECISIONS.md 133).
+          // (without an interval it has no effect).
           lates.back() =
               DataflowLateCamera{.why = *errors[k],
                                  .stream = streams[k],
@@ -800,7 +800,7 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
     }
     if (camera.codec == Codec::Jpeg && (d.chroma_format == 2U) != camera.yuv422) {
       // GStreamer's decoder refuses a Motion JPEG of another chroma than its out_format at the
-      // build, with these facts (DECISIONS.md 94, 114).
+      // build, with these facts.
       const bool stream422 = d.chroma_format == 2U;
       throw_dataflow_camera_format(
           camera,
@@ -1093,8 +1093,7 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
           net.connect(*source_out, df::InputRef{.op = decoder_index, .index = 0}, units_to_decoder),
           where);
     }
-    // The decoder's frames to its own Outputs through the frames link the chain's Queue decides
-    // (DECISIONS.md 70).
+    // The decoder's frames to its own Outputs through the frames link the chain's Queue decides.
     for (const std::size_t output : camera.frame_outputs) {
       const auto fetch = net.add<df::Fetch>(fetch_name(output), specs[k].frames,
                                             df::Fetch::Options{.retained = 1});
@@ -1113,7 +1112,7 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
   df::PortSpec merged_frames = frames.frames; ///< what the route behind the merge takes
   std::vector<std::size_t> route_outputs = merged ? merged->route_outputs : first.route_outputs;
   if (merged) {
-    // The pushed Inputs (C-M3) are the merge's inputs after the cameras', none counted against
+    // The pushed Inputs are the merge's inputs after the cameras', none counted against
     // the caps: GStreamer's merge gates only the decoders' frames.
     const std::size_t pushed = merged->pushed_inputs.size();
     std::uint64_t uncounted = 0;
@@ -1142,7 +1141,7 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
                                                             merged_frames, merge_options)
                                  : net.add<df::LatestMerge>("merge", frames.frames, merge_options);
     run->merge = merge.index;
-    // Each input's one waiting frame (LATEST_MERGE.md 1): a newer one replaces it.
+    // Each input's one waiting frame: a newer one replaces it.
     constexpr df::LinkPolicy kWaiting{
         .depth = 1, .overflow = df::Overflow::DropOldest, .stale_after = {}};
     for (std::size_t k = 0; k < n; ++k) {
