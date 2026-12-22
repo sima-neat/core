@@ -12,6 +12,7 @@
 #include <gst/gst.h>
 #include <gst/video/video.h>
 
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -72,6 +73,31 @@ void note_decoder_output(GstElement* decoder);
 void throw_if_decoder_pool_stalled_on_delivery(GstElement* pipeline,
                                                const std::shared_ptr<DiagCtx>& diag,
                                                const char* where, GstSample* sample);
+
+// Sees the ERROR messages posted on a pipeline's bus and leaves every message on the bus, for
+// pipelines whose bus the application may read too (a pop would take its ERROR or discard EOS).
+class BusErrorObserver {
+public:
+  // Attach before PLAYING; a message posted earlier is not seen. Null when there is no bus.
+  static std::shared_ptr<BusErrorObserver> attach(GstElement* pipeline);
+  ~BusErrorObserver();
+  BusErrorObserver(const BusErrorObserver&) = delete;
+  BusErrorObserver& operator=(const BusErrorObserver&) = delete;
+
+  // Throws the errors seen since the last call as throw_if_bus_error() would. Takes no pipeline
+  // or teardown lock, so it is safe while the stream is stopping.
+  void throw_if_error(const std::shared_ptr<DiagCtx>& diag, const char* where);
+  // Stops recording and drops what was not reported. Call it when the last reader ends.
+  void close();
+
+private:
+  struct Seen;
+  BusErrorObserver() = default;
+
+  GstBus* bus_ = nullptr;
+  gulong handler_ = 0;
+  std::shared_ptr<Seen> seen_;
+};
 
 // -----------------------------
 // Appsink polling helper
