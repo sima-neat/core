@@ -1589,7 +1589,7 @@ void mat_into_device_input() {
                   2000);
   } catch (const std::exception& e) {
     refused = true;
-    require_contains(e.what(), "CPU-backed Tensor pushed into a device-visible EV74/DMS route",
+    require_contains(e.what(), "CPU-backed Tensor pushed into a device-visible DSP/DMS route",
                      "a CPU Tensor into an EV74 Input: the guard's text");
   }
   require(refused, "a CPU Tensor into an EV74 Input is refused");

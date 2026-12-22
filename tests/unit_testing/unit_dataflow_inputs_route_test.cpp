@@ -301,7 +301,7 @@ void refused(const Fixture& fx, sima_test::Reference& ref) {
     if (text.empty()) {
       text = thrown([&] { (void)pulled(guarded); });
     }
-    require(text.find("CPU-backed Tensor pushed into a device-visible EV74/DMS route") !=
+    require(text.find("CPU-backed Tensor pushed into a device-visible DSP/DMS route") !=
                 std::string::npos,
             "a frame whose first tensor is in CPU memory is not refused with the guard's words: " +
                 text);

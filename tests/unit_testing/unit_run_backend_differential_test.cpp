@@ -557,12 +557,12 @@ void print_row(const char* backend, std::size_t i, const Observed& o, bool new_p
   std::cout << "\n";
 }
 
-// Where a run reported the device-visible guard (its message names the variable): the exception
-// that ended it, a pull's error, or nowhere (empty).
+// Where a run reported the device-visible guard: the exception that ended it, a pull's error, or
+// nowhere (empty).
 std::string guard_report(const Outcome& out) {
   const auto guard = [](const std::string& text) {
-    return text.find("CPU-backed Tensor") != std::string::npos &&
-           text.find(kCompatCopyEnv) != std::string::npos;
+    return text.find("CPU-backed Tensor pushed into a device-visible DSP/DMS route") !=
+           std::string::npos;
   };
   if (guard(out.build_error)) {
     return "thrown: " + out.build_error;

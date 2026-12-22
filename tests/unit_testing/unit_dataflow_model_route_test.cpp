@@ -647,7 +647,7 @@ void input_contract(const Route& route) {
   }
   // GStreamer's guard of a device-visible route, with its message.
   const std::string cpu = push_outcome(route, in, route.tensor(1, TensorMemory::CPU), &seed);
-  require_contains(cpu, "CPU-backed Tensor pushed into a device-visible EV74/DMS route",
+  require_contains(cpu, "CPU-backed Tensor pushed into a device-visible DSP/DMS route",
                    "a CPU tensor is refused as on GStreamer: " + cpu);
   // Another dtype.
   const std::vector<std::int8_t> codes(route.elements, 7);
