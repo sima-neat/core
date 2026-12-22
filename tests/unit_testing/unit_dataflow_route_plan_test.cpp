@@ -52,11 +52,13 @@
 #include "nodes/sima/Preproc.h"
 #include "nodes/sima/internal/ImageTransformPolicy.h"
 #include "pipeline/ErrorCodes.h"
+#include "pipeline/Graph.h"
 #include "pipeline/GraphOptions.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/internal/DataflowNotCarried.h"
 #include "pipeline/internal/sima/KernelStageRecipe.h"
 #include "pipeline/internal/sima/SimaPluginStaticManifest.h"
+#include "pipeline/runtime/DataflowGraphCompiler.h"
 #include "pipeline/runtime/DataflowModelRoute.h"
 #include "pipeline/runtime/DataflowRoutePlan.h"
 #include "cli_utils.h"
@@ -431,6 +433,33 @@ void yuyv_color(const std::string& yolo) {
   std::cout << "[accepted] a YUYV camera's frames: the camera's colour " << camera_color
             << ", another camera's " << other_color << ", the program's input_color " << stated
             << "\n";
+}
+
+// The pool of the Input a Model made (Model::graph with its Input): the one the Model planned from
+// where its pre stage runs, on the A65 the MLA's memory, on the EV74 the EV74's. The pre stage's
+// kind alone would say the EV74's for both.
+void planned_pool(const Model& model) {
+  const auto pool_of = [&model](const std::string& target) {
+    Model::RouteOptions route;
+    route.include_input = true;
+    route.include_output = true;
+    route.processcvu.pre_run_target = target;
+    route.processcvu.post_run_target = "A65";
+    const Graph graph = model.graph(route);
+    pipeline_internal::DataflowNotCarried why;
+    const std::optional<runtime::DataflowRunConfig> config =
+        runtime::plan_dataflow_run(graph, RunOptions{}, {}, "planned_pool", &why);
+    check(config && config->inputs.size() == 1U,
+          "a Model's Input before a pre stage on the " + target +
+              ": declined: " + pipeline_internal::dataflow_not_carried_sentence(why));
+    return config && !config->inputs.empty() ? config->inputs.front().input.memory_policy
+                                             : InputMemoryPolicy::Auto;
+  };
+  check(pool_of("A65") == sima_test::legacy_input_policy::Dms0,
+        "a Model's Input before a pre stage on the A65: its pool is the MLA's memory");
+  check(pool_of("EV74") == sima_test::legacy_input_policy::Cma,
+        "a Model's Input before a pre stage on the EV74: its pool is the EV74's memory");
+  std::cout << "[accepted] the pool a Model planned for its Input\n";
 }
 
 void accepted(const Yolo& y, const Ask* resnet) {
@@ -1498,6 +1527,7 @@ int main(int argc, char** argv) {
       resnet->manifest = manifest_of(model, resnet->declared, true, true, true, on_a65);
       require(resnet->manifest.stages.size() == 3U,
               "the canonical-transform model's manifest has three stages");
+      row("planned_pool", [&] { planned_pool(model); });
     }
     const Ask* const r = resnet ? &*resnet : nullptr;
     {

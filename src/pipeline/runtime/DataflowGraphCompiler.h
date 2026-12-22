@@ -96,10 +96,11 @@ InputOptions dataflow_seed_input_options(const Graph& graph);
 // Output) and Dataflow carries its options and `seed`; nullopt with `why` set otherwise: who is
 // not carried and the fact about it. Throws what GStreamer's build throws for a mistake both
 // backends refuse (an endpoint name two endpoints share, a seed for a graph of several Inputs),
-// naming `where`.
-std::optional<DataflowRunConfig> plan_dataflow_run(const Graph& graph, const RunOptions& opt,
-                                                   const DataflowSeed& seed, const char* where,
-                                                   pipeline_internal::DataflowNotCarried* why);
+// naming `where`. Of libsima_neat's default visibility, as the functions of DataflowRoutePlan.h
+// are, so that a unit test reads the plan without a device.
+__attribute__((visibility("default"))) std::optional<DataflowRunConfig>
+plan_dataflow_run(const Graph& graph, const RunOptions& opt, const DataflowSeed& seed,
+                  const char* where, pipeline_internal::DataflowNotCarried* why);
 
 #endif // SIMANEAT_WITH_DATAFLOW
 
