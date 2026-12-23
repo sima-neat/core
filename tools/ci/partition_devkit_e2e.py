@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-# CTest names that read SIMA_RESNET50_TAR through sima_test::resolve_resnet50_tar().
+# CTest names that read SIMA_RESNET50_TAR.
 RESNET50_TESTS = {
     'graph_migration_phase3_lazy_dynamic_spec_test',
     'h265_decode_resnet50_e2e_test',
@@ -23,8 +23,12 @@ RESNET50_TESTS = {
     'resnet50_modelpack_jpeg',
     'resnet50_modelpack_rtsp',
     'resnet50_neatargmax_test',
+    'unit_dataflow_mla_route_test',
+    'unit_dataflow_model_route_test',
+    'unit_dataflow_route_plan_test',
+    'unit_run_stage_key_test',
 }
-# CTest names that read SIMA_YOLO_TAR through sima_test::resolve_yolov8s_tar().
+# CTest names that read SIMA_YOLO_TAR.
 YOLOV8S_TESTS = {
     'core_scheduler_yolov8_render_integration_test',
     'dataflow_camera_model_match_test',
@@ -38,9 +42,17 @@ YOLOV8S_TESTS = {
     'model_seeded_input_capacity_test',
     'model_seeded_input_capacity_unseeded_test',
     'preproc_roi_boxdecode_moving_test',
+    'run_statistics_model_rows_test',
     'seedless_yolov8_preproc_input_max_smoke_test',
     'stage_chain_cache_admission_test',
     'sync_yolov8_test',
+    'unit_dataflow_boxdecode_route_test',
+    'unit_dataflow_frame_route_test',
+    'unit_dataflow_model_entry_test',
+    'unit_dataflow_packed_route_test',
+    'unit_dataflow_preproc_route_test',
+    'unit_dataflow_route_plan_test',
+    'unit_run_held_outputs_test',
     'yolov8_boxdecode_model_benchmark_test',
     'yolov8_dynamic_boxdecode_geometry_async_test',
     'yolov8_dynamic_boxdecode_geometry_sync_test',
@@ -101,7 +113,8 @@ def partition(groups, weights):
     return [sorted(b) for b in bins]
 
 
-# (variable, Model Browser id, variant, CTest names that read it). A package with components maps
+# (variable, Model Browser id, variant, CTest names that read it, each on Dataflow as well when it
+# has a <name>_dataflow). A package with components maps
 # each component to its own variable; one download prepares all of them. A component with '/' is
 # another file in the package ZIP.
 FIXTURES = (
@@ -114,10 +127,10 @@ FIXTURES = (
      {'depth_anything_v2_small_test'}),
     ({'backbone': 'SIMA_RF_DETR_BACKBONE_TAR', 'decoder': 'SIMA_RF_DETR_DECODER_TAR'},
      'rf_detr_small', 'w8a16_w16a16',
-     {'rf_detr_small_pipeline_test', 'model_inputs_stamp_test',
-      'model_inputs_stamp_test_dataflow'}),
+     {'rf_detr_small_pipeline_test', 'model_inputs_stamp_test'}),
     ({'vector_estimator': 'SIMA_SUPERTONIC_VECTOR_TAR', 'vocoder': 'SIMA_SUPERTONIC_VOCODER_TAR'},
-     'supertonic_3', 'w8a16_w16a16', {'supertonic3_batch2_test'}),
+     'supertonic_3', 'w8a16_w16a16',
+     {'supertonic3_batch2_test', 'unit_dataflow_route_plan_test'}),
     ({'image_encoder': 'SIMA_EDGETAM_IMAGE_ENCODER_TAR',
       'memory_attention': 'SIMA_EDGETAM_MEMORY_ATTENTION_TAR',
       'mask_decoder': 'SIMA_EDGETAM_MASK_DECODER_TAR',
@@ -128,6 +141,11 @@ FIXTURES = (
       'text_encoder/token_embeddings.npy': 'SIMA_CLIP_TOKEN_EMBEDDINGS'},
      'clip_vit_b_16', 'w16a16', {'clip_zero_shot_test'}),
     ('SIMA_YOLO26N_POSE_TAR', 'yolo26n_pose', 'w16a16', {'async_yolo26n_pose_w16a16_tput_test'}),
+    ('SIMA_TEST_INPUTS_MODEL_PACKAGE', 'lightglue_superpoint', 'w8a8',
+     {'unit_dataflow_inputs_route_test', 'unit_dataflow_route_plan_test'}),
+    ('SIMA_TEST_PADDED_MODEL_PACKAGE', 'inception_v3', 'w8a8',
+     {'unit_dataflow_mla_route_padding_test', 'unit_dataflow_route_plan_test'}),
+    ('SIMA_TEST_BUFFERS_MODEL_PACKAGE', 'dinov3_vit_s_16', 'w16a16', {'unit_dataflow_route_plan_test'}),
 )
 
 
@@ -142,8 +160,9 @@ def prepare_fixture(model_id, variant, output, components=()):
 
 def prepare_selected_fixtures(selected, env, output):
     """Prepare each fixture a selected test reads, unless its variables are already set."""
+    readers = {name.removesuffix('_dataflow') for name in selected}
     for target, model_id, variant, consumers in FIXTURES:
-        if not consumers & set(selected):
+        if not consumers & readers:
             continue
         if isinstance(target, dict):
             if all(env.get(var) for var in target.values()):

@@ -7,7 +7,8 @@
 // Models: a YOLOv8 detection package (--model-package, or SIMA_TEST_BOXDECODE_MODEL_PACKAGE,
 // SIMA_YOLO_TAR): the image preproc, the MLA stage of six heads and BoxDecode, for BGR and NV12
 // frames; and a model package whose pre and post stages are canonical transforms (--resnet-package,
-// or SIMA_TEST_MODEL_PACKAGE; ResNet-50 is the one it was written with), placed on the A65.
+// SIMA_TEST_MODEL_PACKAGE or SIMA_RESNET50_TAR; ResNet-50 is the one it was written with), placed
+// on the A65.
 // Without the first the test is skipped; without the second its kernel-stage rows are (said in
 // the output). A third, optional package is one whose MLA buffers are longer than the tensors of
 // the canonical transforms beside the MLA (--padded-package, or SIMA_TEST_PADDED_MODEL_PACKAGE;
@@ -22,10 +23,10 @@
 // a pre stage of four invocations, an MLA stage of four input buffers); without it the row
 // `inputs` is not run (said in the output).
 // A sixth, optional package is a batched model of several inputs (--batch-package, or
-// SIMA_TEST_BATCH_MODEL_PACKAGE; supertonic_3's vector_estimator is the one the rows were written
-// with: eight inputs, batch 2, an MLA stage of sixteen input and two output buffers); without it
-// the row `batch` is not run (said in the output).
-// It downloads nothing.
+// SIMA_TEST_BATCH_MODEL_PACKAGE, SIMA_SUPERTONIC_VECTOR_TAR; supertonic_3's vector_estimator is
+// the one the rows were written with: eight inputs, batch 2, an MLA stage of sixteen input and two
+// output buffers); without it the row `batch` is not run (said in the output). With --all-packages
+// every package is needed, as the first is. It downloads nothing.
 //
 // Rows: `accepted` (the unchanged manifests plan), `route` (the route's shape: stage kinds, the
 // stage count, buffers handed on), `mla` (the MLA stage), `frames` (what the build says of the
@@ -1077,8 +1078,8 @@ void kernel(const Yolo& y, const Ask* resnet) {
     }
   }
   if (!resnet) {
-    std::cout << "[kernel] the canonical-transform rows need --resnet-package or "
-                 "SIMA_TEST_MODEL_PACKAGE: not run\n";
+    std::cout << "[kernel] the canonical-transform rows need --resnet-package, "
+                 "SIMA_TEST_MODEL_PACKAGE or SIMA_RESNET50_TAR: not run\n";
     return;
   }
   const auto pre =
@@ -1626,9 +1627,10 @@ int main(int argc, char** argv) {
   }
   std::string resnet_archive;
   sima_test::get_arg(argc, argv, "--resnet-package", resnet_archive);
-  if (const char* staged = std::getenv("SIMA_TEST_MODEL_PACKAGE");
-      resnet_archive.empty() && staged) {
-    resnet_archive = staged;
+  for (const char* name : {"SIMA_TEST_MODEL_PACKAGE", "SIMA_RESNET50_TAR"}) {
+    if (const char* staged = std::getenv(name); resnet_archive.empty() && staged) {
+      resnet_archive = staged;
+    }
   }
   std::string padded_archive;
   sima_test::get_arg(argc, argv, "--padded-package", padded_archive);
@@ -1650,9 +1652,21 @@ int main(int argc, char** argv) {
   }
   std::string batch_archive;
   sima_test::get_arg(argc, argv, "--batch-package", batch_archive);
-  if (const char* staged = std::getenv("SIMA_TEST_BATCH_MODEL_PACKAGE");
-      batch_archive.empty() && staged) {
-    batch_archive = staged;
+  for (const char* name : {"SIMA_TEST_BATCH_MODEL_PACKAGE", "SIMA_SUPERTONIC_VECTOR_TAR"}) {
+    if (const char* staged = std::getenv(name); batch_archive.empty() && staged) {
+      batch_archive = staged;
+    }
+  }
+  if (sima_test::has_flag(argc, argv, "--all-packages")) {
+    for (const auto& [name, archive] :
+         {std::pair{"kernel-stage", resnet_archive}, std::pair{"padded", padded_archive},
+          std::pair{"several-buffers", buffers_archive},
+          std::pair{"several-inputs", inputs_archive}, std::pair{"batched", batch_archive}}) {
+      if (!file_exists(archive)) {
+        return skip_test(std::string("unit_dataflow_route_plan_test --all-packages: no ") + name +
+                         " package");
+      }
+    }
   }
   std::string only_row;
   sima_test::get_arg(argc, argv, "--row", only_row);

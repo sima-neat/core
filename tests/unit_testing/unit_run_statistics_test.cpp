@@ -13,7 +13,7 @@
 //                and no sample is longer than its own frame's push-to-pull interval.
 // The model rows need a compiled YOLOv8 detection package (--model-package <X_mpk.tar.gz>,
 // SIMA_TEST_BOXDECODE_MODEL_PACKAGE or SIMA_YOLO_TAR) and the EV74 on the Kernels firmware; without
-// them they are skipped.
+// them they are skipped. --model-rows runs these rows alone, and then needs both.
 
 #ifndef SIMA_NEAT_INTERNAL
 #define SIMA_NEAT_INTERNAL 1
@@ -279,10 +279,19 @@ int main(int argc, char** argv) {
     std::cerr << "[FAIL] " << e.what() << "\n";
     return 1;
   }
+  const bool model_rows = sima_test::has_flag(argc, argv, "--model-rows");
+  const bool ready = !archive.empty() && std::ifstream(archive) && ev74_runs_kernels_firmware();
+  if (model_rows && !ready) {
+    return skip_test("unit_run_statistics_test --model-rows needs a YOLOv8 detection model package "
+                     "(--model-package <X_mpk.tar.gz>, SIMA_TEST_BOXDECODE_MODEL_PACKAGE or "
+                     "SIMA_YOLO_TAR) and the EV74 on the Kernels firmware");
+  }
   return sima_test::run_test("unit_run_statistics_test", [&] {
-    io();
-    std::cout << "[row] io ok\n";
-    if (archive.empty() || !std::ifstream(archive) || !ev74_runs_kernels_firmware()) {
+    if (!model_rows) {
+      io();
+      std::cout << "[row] io ok\n";
+    }
+    if (!ready) {
       std::cout
           << "[skip] model rows: no YOLOv8 package (--model-package) or the EV74 does not run "
              "the Kernels firmware\n";

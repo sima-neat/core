@@ -13,8 +13,11 @@
 //               the Kernels firmware (the stage has no A65 implementation, on either backend).
 // It needs a compiled model package whose MLA stage publishes several tensors:
 // --model-package <X_mpk.tar.gz>, or SIMA_TEST_PACKED_MODEL_PACKAGE, SIMA_YOLO_TAR. Without one
-// the test is skipped (it downloads nothing). YOLOv8s (six heads in one buffer of 1,209,600
-// bytes) is the one it was written with.
+// the test is skipped (it downloads nothing). YOLOv8s is the one it was written with: six heads in
+// one buffer of 1,209,600 bytes. A package whose MLA writes several buffers (the Model Browser's
+// YOLOv8s: six) runs the same rows, but for the byte offsets: each backend places the buffers in
+// its output in an order of its own (GStreamer the larger first, Dataflow the package's), so there
+// each backend's tensors have to lie inside the output without overlapping.
 // Rows:
 //   inference        four inputs in rotation on each backend, pulled as TensorList and as
 //                    Sample: the number of tensors; every tensor's dtype, layout, shape, strides,
@@ -48,6 +51,7 @@
 
 #include <opencv2/core.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -58,6 +62,7 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -144,6 +149,13 @@ auto output() {
   out.max_buffers = 4;
   out.sync = false;
   return nodes::Output(out);
+}
+
+std::size_t output_buffers(const Model& model) {
+  const std::size_t buffers = model.info().output_topology.physical_outputs;
+  require(buffers > 0U, "the package says how many output buffers its MLA stage writes");
+  std::cout << "[model] the MLA stage writes " << buffers << " output buffer(s)\n";
+  return buffers;
 }
 
 // The first graph: the MLA alone, its input the tessellated INT8 tensor.
@@ -335,9 +347,15 @@ struct Frame {
   std::string stage_key, stream_label, segment_name;
   std::size_t storage_bytes = 0;
   std::size_t storage_segments = 0;
+  // Each tensor's segment, offset and bytes, in the output's order.
+  std::vector<std::tuple<std::string, std::size_t, std::size_t>> spans;
   bool one_storage = true;
   bool enveloped = true;
 };
+
+bool is_offset(const std::string& field) {
+  return field.rfind("byte_offset=", 0) == 0 || field.rfind("route.physical_byte_offset=", 0) == 0;
+}
 
 Frame keep(const TensorList& tensors) {
   Frame out;
@@ -346,10 +364,16 @@ Frame keep(const TensorList& tensors) {
     require(static_cast<bool>(tensor.storage), "a pulled tensor has storage");
     out.tensors.push_back(fields(tensor));
     out.bytes.push_back(tensor.copy_dense_bytes_tight());
+    out.spans.emplace_back(tensor.route.segment_name, static_cast<std::size_t>(tensor.byte_offset),
+                           out.bytes.back().size());
+    require(tensor.byte_offset >= 0 && std::get<1>(out.spans.back()) + out.bytes.back().size() <=
+                                           tensor.storage->size_bytes,
+            "a pulled tensor lies inside its storage");
     out.one_storage = out.one_storage && tensor.storage == tensors.front().storage;
     out.enveloped = out.enveloped && static_cast<bool>(tensor.envelope) &&
                     tensor.envelope == tensors.front().envelope;
   }
+  std::sort(out.spans.begin(), out.spans.end());
   out.stage_key = tensors.front().route.stage_key;
   out.storage_bytes = tensors.front().storage->size_bytes;
   out.storage_segments = tensors.front().storage->sima_segments.size();
@@ -393,9 +417,10 @@ std::vector<Frame> run_frames(Graph g, const std::vector<TensorList>& inputs, in
 }
 
 // A backend's frames, field by field and byte by byte: recorded by the GStreamer run and compared
-// by the Dataflow run (`row` names the record's keys). Returns the number of tensors a frame.
+// by the Dataflow run (`row` names the record's keys). `buffers`: how many output buffers the
+// model's MLA stage writes. Returns the number of tensors a frame.
 std::size_t compare(sima_test::Reference& ref, const std::vector<Frame>& frames,
-                    const std::string& row) {
+                    std::size_t buffers, const std::string& row) {
   require(!frames.empty(), row + ": every frame was produced");
   ref.equal(row + ": frames", frames.size());
   const std::size_t count = frames[0].tensors.size();
@@ -405,7 +430,9 @@ std::size_t compare(sima_test::Reference& ref, const std::vector<Frame>& frames,
     const auto same = [&](const std::vector<std::string>& fields, const std::string& what) {
       ref.equal(at + what + " fields", fields.size());
       for (std::size_t k = 0; k < fields.size(); ++k) {
-        ref.equal(at + what + " field " + std::to_string(k), fields[k]);
+        if (buffers == 1U || !is_offset(fields[k])) {
+          ref.equal(at + what + " field " + std::to_string(k), fields[k]);
+        }
       }
     };
     ref.equal(at + "tensors", frames[i].tensors.size());
@@ -416,6 +443,12 @@ std::size_t compare(sima_test::Reference& ref, const std::vector<Frame>& frames,
       require(!frames[i].bytes[t].empty(), at + which + ": bytes");
       ref.equal(at + which + " bytes", sima_test::bytes_digest(frames[i].bytes[t]));
       bytes += i == 0 ? frames[i].bytes[t].size() : 0U;
+    }
+    for (std::size_t t = 1; t < frames[i].spans.size(); ++t) {
+      const auto& [segment, offset, size] = frames[i].spans[t - 1];
+      require(segment != std::get<0>(frames[i].spans[t]) ||
+                  offset + size <= std::get<1>(frames[i].spans[t]),
+              at + "the tensors do not overlap in the output");
     }
     same(frames[i].sample, "Sample");
     // Dataflow's tensors hold one TensorBuffer (the pulled message); GStreamer's each hold their
@@ -441,6 +474,13 @@ std::size_t compare(sima_test::Reference& ref, const std::vector<Frame>& frames,
                                            " segment(s)");
   ref.note(row + " excluded: one TensorBuffer for the list", frames[0].one_storage);
   for (std::size_t t = 0; t < count; ++t) {
+    for (const std::string& field : frames[0].tensors[t]) {
+      if (buffers > 1U && is_offset(field)) {
+        ref.note(row + " excluded: tensor " + std::to_string(t) + " " +
+                     field.substr(0, field.find('=')),
+                 field.substr(field.find('=') + 1U));
+      }
+    }
     std::cout << "  tensor " << t << ":";
     for (const std::string& field : frames[0].tensors[t]) {
       if (field.rfind("shape=", 0) == 0 || field.rfind("byte_offset=", 0) == 0 ||
@@ -456,8 +496,8 @@ std::size_t compare(sima_test::Reference& ref, const std::vector<Frame>& frames,
 void inference(const Inference& route, sima_test::Reference& ref) {
   constexpr int kFrames = 32;
   const std::vector<TensorList> inputs = route.inputs();
-  const std::size_t count =
-      compare(ref, run_frames(route.graph(), inputs, kFrames, "inference"), "inference");
+  const std::size_t count = compare(ref, run_frames(route.graph(), inputs, kFrames, "inference"),
+                                    output_buffers(route.model), "inference");
   require(count > 1U, "the test model's MLA stage publishes several tensors (" +
                           std::to_string(count) + " pulled)");
 }
@@ -570,7 +610,7 @@ void preprocess(const Model& model, sima_test::Reference& ref) {
     throw std::runtime_error("preprocess: the route built on Dataflow on the stock firmware");
   }
   const std::vector<Frame> df = run_frames(image_graph(model), inputs, kFrames, "preprocess");
-  const std::size_t count = compare(ref, df, "preprocess");
+  const std::size_t count = compare(ref, df, output_buffers(model), "preprocess");
   require(count > 1U, "preprocess: several tensors");
   for (const std::vector<std::string>& tensor : df[0].tensors) {
     bool has = false;

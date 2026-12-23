@@ -1013,9 +1013,9 @@ foreach(_c2_test unit_run_verb_resolution_test unit_run_tensor_surface_test)
   endif()
 endforeach()
 # A Run's statistics (RunStats, MeasureReport, Model::benchmark) on both backends, against the test's
-# own clock reads: the Input -> Output rows anywhere, the model rows with a YOLOv8 detection package
-# (--model-package, SIMA_TEST_BOXDECODE_MODEL_PACKAGE or SIMA_YOLO_TAR) and the EV74 on the Kernels
-# firmware, which skip otherwise.
+# own clock reads: the Input -> Output rows anywhere, the model rows (registered on their own,
+# --model-rows) with a YOLOv8 detection package (--model-package, SIMA_TEST_BOXDECODE_MODEL_PACKAGE
+# or SIMA_YOLO_TAR) and the EV74 on the Kernels firmware.
 if (NOT unit_run_statistics_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   add_pipeline_test(unit_run_statistics_test
     SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_run_statistics_test.cpp
@@ -1028,24 +1028,38 @@ if (NOT unit_run_statistics_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
     simaneat_append_ctest_env(unit_run_statistics_test_dataflow)
     set_tests_properties(unit_run_statistics_test_dataflow PROPERTIES TIMEOUT 600)
     set_property(TEST unit_run_statistics_test_dataflow APPEND PROPERTY LABELS "strict;unit;dataflow")
+    simaneat_add_test(NAME run_statistics_model_rows_test_dataflow
+      COMMAND unit_run_statistics_test --backend=dataflow --model-rows)
+    simaneat_append_ctest_env(run_statistics_model_rows_test_dataflow)
+    set_tests_properties(run_statistics_model_rows_test_dataflow PROPERTIES TIMEOUT 600
+      RESOURCE_LOCK "accelerator-device")
+    set_property(TEST run_statistics_model_rows_test_dataflow APPEND PROPERTY LABELS
+      "strict;e2e;dataflow")
   endif()
+  simaneat_add_test(NAME run_statistics_model_rows_test
+    COMMAND unit_run_statistics_test --backend=gstreamer --model-rows)
+  simaneat_append_ctest_env(run_statistics_model_rows_test)
+  set_tests_properties(run_statistics_model_rows_test PROPERTIES TIMEOUT 600
+    RESOURCE_LOCK "accelerator-device")
+  set_property(TEST run_statistics_model_rows_test APPEND PROPERTY LABELS "strict;e2e")
 endif()
 # How many pulled outputs an application may hold while it pushes, and what the next pull says once
 # it holds them all, on both backends through Model::build + Model::Runner of a YOLOv8 detection
 # package (--model-package, SIMA_TEST_BOXDECODE_MODEL_PACKAGE or SIMA_YOLO_TAR), with the EV74 on
-# the Kernels firmware: a long test that skips without them.
+# the Kernels firmware.
 if (NOT unit_run_held_outputs_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
-  add_pipeline_test_long(unit_run_held_outputs_test
+  add_pipeline_test(unit_run_held_outputs_test LOCK_ACCELERATOR
     SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_run_held_outputs_test.cpp
     ARGS --backend=gstreamer)
   set_tests_properties(unit_run_held_outputs_test PROPERTIES TIMEOUT 600)
-  set_property(TEST unit_run_held_outputs_test APPEND PROPERTY LABELS "unit")
+  set_property(TEST unit_run_held_outputs_test APPEND PROPERTY LABELS "e2e")
   if (SIMANEAT_DATAFLOW_LINKED)
     simaneat_add_test(NAME unit_run_held_outputs_test_dataflow
       COMMAND unit_run_held_outputs_test --backend=dataflow)
     simaneat_append_ctest_env(unit_run_held_outputs_test_dataflow)
-    set_tests_properties(unit_run_held_outputs_test_dataflow PROPERTIES TIMEOUT 600)
-    set_property(TEST unit_run_held_outputs_test_dataflow APPEND PROPERTY LABELS "strict;long;unit;dataflow")
+    set_tests_properties(unit_run_held_outputs_test_dataflow PROPERTIES TIMEOUT 600
+      RESOURCE_LOCK "accelerator-device")
+    set_property(TEST unit_run_held_outputs_test_dataflow APPEND PROPERTY LABELS "strict;e2e;dataflow")
   endif()
 endif()
 # The public Graph header without GStreamer's headers: no Run is built, so no backend is involved.
@@ -1125,114 +1139,116 @@ endif()
 
 # the MLA-only model route on the Dataflow backend (Feed -> MlaOp -> Fetch), against GStreamer's
 # record (simaneat_add_backend_pair), on the public API only. It needs the MLA and a compiled model
-# (--mla-model or SIMA_TEST_MLA_ONLY_MODEL; it downloads nothing), so it is a long test that skips
-# without one.
+# (--mla-model, SIMA_RESNET50_TAR or SIMA_TEST_MLA_ONLY_MODEL). The row `padding` runs once more,
+# with a model whose input buffer is longer than its tensor (SIMA_TEST_PADDED_MODEL_PACKAGE).
 if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_mla_route_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   simaneat_backend_pair_args(unit_dataflow_mla_route_test _pair_args)
-  add_pipeline_test_long(unit_dataflow_mla_route_test
+  add_pipeline_test(unit_dataflow_mla_route_test LOCK_ACCELERATOR
     SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_mla_route_test.cpp
     ARGS ${_pair_args})
   set_tests_properties(unit_dataflow_mla_route_test PROPERTIES TIMEOUT 300)
-  set_property(TEST unit_dataflow_mla_route_test APPEND PROPERTY LABELS "unit;dataflow")
+  set_property(TEST unit_dataflow_mla_route_test APPEND PROPERTY LABELS "e2e;dataflow")
   simaneat_add_backend_pair(unit_dataflow_mla_route_test)
+  simaneat_add_test(NAME unit_dataflow_mla_route_padding_test
+    COMMAND unit_dataflow_mla_route_test --backend=dataflow --row padding)
+  simaneat_append_ctest_env(unit_dataflow_mla_route_padding_test)
+  set_tests_properties(unit_dataflow_mla_route_padding_test PROPERTIES TIMEOUT 300
+    RESOURCE_LOCK "accelerator-device")
+  set_property(TEST unit_dataflow_mla_route_padding_test APPEND PROPERTY LABELS
+    "strict;e2e;dataflow")
 endif()
 
 # A model package's whole route: Input -> Model::preprocess() -> inference() -> postprocess()
 # -> Output with the kernel stages on the A65, on both backends (simaneat_add_backend_pair), public
 # API only.
-# It needs the MLA and a compiled model package (--model-package or SIMA_TEST_MODEL_PACKAGE; it
-# downloads nothing), so it is a long test that skips without one. No row runs a kernel on the
-# EV74.
+# It needs the MLA and a compiled model package (--model-package, SIMA_TEST_MODEL_PACKAGE or
+# SIMA_RESNET50_TAR).
 if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_model_route_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   simaneat_backend_pair_args(unit_dataflow_model_route_test _pair_args)
-  add_pipeline_test_long(unit_dataflow_model_route_test
+  add_pipeline_test(unit_dataflow_model_route_test LOCK_ACCELERATOR
     SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_model_route_test.cpp
     ARGS ${_pair_args})
   set_tests_properties(unit_dataflow_model_route_test PROPERTIES TIMEOUT 300)
-  set_property(TEST unit_dataflow_model_route_test APPEND PROPERTY LABELS "unit;dataflow")
+  set_property(TEST unit_dataflow_model_route_test APPEND PROPERTY LABELS "e2e;dataflow")
   simaneat_add_backend_pair(unit_dataflow_model_route_test)
 endif()
 
 # The stage key of a model route's output and the Sample label drawn from the stage's name, with
 # GraphOptions' element-name prefix and suffix set or not, on both backends
 # (simaneat_add_backend_pair), public API only. It needs the MLA and a compiled model package
-# (--model-package or SIMA_TEST_MODEL_PACKAGE; it downloads nothing), so it is a long test that
-# skips without one.
+# (--model-package, SIMA_TEST_MODEL_PACKAGE or SIMA_RESNET50_TAR).
 if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_run_stage_key_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   simaneat_backend_pair_args(unit_run_stage_key_test _pair_args)
-  add_pipeline_test_long(unit_run_stage_key_test
+  add_pipeline_test(unit_run_stage_key_test LOCK_ACCELERATOR
     SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_run_stage_key_test.cpp
     ARGS ${_pair_args})
   set_tests_properties(unit_run_stage_key_test PROPERTIES TIMEOUT 300)
-  set_property(TEST unit_run_stage_key_test APPEND PROPERTY LABELS "unit;dataflow")
+  set_property(TEST unit_run_stage_key_test APPEND PROPERTY LABELS "e2e;dataflow")
   simaneat_add_backend_pair(unit_run_stage_key_test)
 endif()
 
 # The image preproc stage: Input -> Model::preprocess() -> Output of a detection model
 # on both backends (simaneat_add_backend_pair), public API only. It needs the EV74 on the Kernels
 # firmware and a model package with an image input (--model-package, SIMA_TEST_PREPROC_MODEL_PACKAGE
-# or SIMA_YOLO_TAR; it downloads nothing), so it is a long test that skips without one.
+# or SIMA_YOLO_TAR).
 if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_preproc_route_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   simaneat_backend_pair_args(unit_dataflow_preproc_route_test _pair_args)
-  add_pipeline_test_long(unit_dataflow_preproc_route_test
+  add_pipeline_test(unit_dataflow_preproc_route_test LOCK_ACCELERATOR
     SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_preproc_route_test.cpp
     ARGS ${_pair_args})
   set_tests_properties(unit_dataflow_preproc_route_test PROPERTIES TIMEOUT 300)
-  set_property(TEST unit_dataflow_preproc_route_test APPEND PROPERTY LABELS "unit;dataflow")
+  set_property(TEST unit_dataflow_preproc_route_test APPEND PROPERTY LABELS "e2e;dataflow")
   simaneat_add_backend_pair(unit_dataflow_preproc_route_test)
 endif()
 
-# An MLA stage whose one output buffer holds several tensors: Input ->
+# An MLA stage that publishes several tensors, in one output buffer or several: Input ->
 # Model::inference() -> Output, and Input -> Model::preprocess() -> Model::inference() -> Output,
 # of a detection model on both backends (simaneat_add_backend_pair), public API only. It needs the
 # MLA and a
 # model package whose MLA stage publishes several tensors (--model-package,
-# SIMA_TEST_PACKED_MODEL_PACKAGE or SIMA_YOLO_TAR; it downloads nothing), so it is a long test
-# that skips without one.
+# SIMA_TEST_PACKED_MODEL_PACKAGE or SIMA_YOLO_TAR).
 if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_packed_route_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   simaneat_backend_pair_args(unit_dataflow_packed_route_test _pair_args)
-  add_pipeline_test_long(unit_dataflow_packed_route_test
+  add_pipeline_test(unit_dataflow_packed_route_test LOCK_ACCELERATOR
     SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_packed_route_test.cpp
     ARGS ${_pair_args})
   set_tests_properties(unit_dataflow_packed_route_test PROPERTIES TIMEOUT 300)
-  set_property(TEST unit_dataflow_packed_route_test APPEND PROPERTY LABELS "unit;dataflow")
+  set_property(TEST unit_dataflow_packed_route_test APPEND PROPERTY LABELS "e2e;dataflow")
   simaneat_add_backend_pair(unit_dataflow_packed_route_test)
 endif()
 
 # A model of several inputs: Model::build with the model's tensors and its Runner, on both
 # backends (simaneat_add_backend_pair), public API only. It needs the MLA, the EV74 on the Kernels
 # firmware and a model package of a model of several inputs (--model-package or
-# SIMA_TEST_INPUTS_MODEL_PACKAGE; it downloads nothing), so it is a long test that skips without
-# one.
+# SIMA_TEST_INPUTS_MODEL_PACKAGE).
 if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_inputs_route_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   simaneat_backend_pair_args(unit_dataflow_inputs_route_test _pair_args)
-  add_pipeline_test_long(unit_dataflow_inputs_route_test
+  add_pipeline_test(unit_dataflow_inputs_route_test LOCK_ACCELERATOR
     SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_inputs_route_test.cpp
     ARGS ${_pair_args})
   set_tests_properties(unit_dataflow_inputs_route_test PROPERTIES TIMEOUT 300)
-  set_property(TEST unit_dataflow_inputs_route_test APPEND PROPERTY LABELS "unit;dataflow")
+  set_property(TEST unit_dataflow_inputs_route_test APPEND PROPERTY LABELS "e2e;dataflow")
   simaneat_add_backend_pair(unit_dataflow_inputs_route_test)
 endif()
 
 # BoxDecode behind the MLA: Input -> Model::preprocess() -> Model::inference() ->
 # Model::postprocess() -> Output of a detection model on both backends (simaneat_add_backend_pair),
 # public API only. It needs the MLA, the EV74 on the Kernels firmware and a YOLOv8 detection model
-# package (--model-package, SIMA_TEST_BOXDECODE_MODEL_PACKAGE or SIMA_YOLO_TAR; it downloads
-# nothing), so it is a long test that skips without one.
+# package (--model-package, SIMA_TEST_BOXDECODE_MODEL_PACKAGE or SIMA_YOLO_TAR).
 if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_boxdecode_route_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   simaneat_backend_pair_args(unit_dataflow_boxdecode_route_test _pair_args)
-  add_pipeline_test_long(unit_dataflow_boxdecode_route_test
+  add_pipeline_test(unit_dataflow_boxdecode_route_test LOCK_ACCELERATOR
     SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_boxdecode_route_test.cpp
     ARGS ${_pair_args})
   set_tests_properties(unit_dataflow_boxdecode_route_test PROPERTIES TIMEOUT 300)
-  set_property(TEST unit_dataflow_boxdecode_route_test APPEND PROPERTY LABELS "unit;dataflow")
+  set_property(TEST unit_dataflow_boxdecode_route_test APPEND PROPERTY LABELS "e2e;dataflow")
   simaneat_add_backend_pair(unit_dataflow_boxdecode_route_test)
 endif()
 
@@ -1240,15 +1256,15 @@ endif()
 # the routes of a detection model with the image preproc in front, against GStreamer's record
 # for the same pushes (simaneat_add_backend_pair). Needs the EV74 on the Kernels firmware and a
 # compiled YOLOv8 detection package (--model-package, SIMA_TEST_BOXDECODE_MODEL_PACKAGE or
-# SIMA_YOLO_TAR; it downloads nothing), so it is a long test that skips without one.
+# SIMA_YOLO_TAR).
 if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_frame_route_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   simaneat_backend_pair_args(unit_dataflow_frame_route_test _pair_args)
-  add_pipeline_test_long(unit_dataflow_frame_route_test
+  add_pipeline_test(unit_dataflow_frame_route_test LOCK_ACCELERATOR
     SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_frame_route_test.cpp
     ARGS ${_pair_args})
   set_tests_properties(unit_dataflow_frame_route_test PROPERTIES TIMEOUT 600)
-  set_property(TEST unit_dataflow_frame_route_test APPEND PROPERTY LABELS "unit;dataflow")
+  set_property(TEST unit_dataflow_frame_route_test APPEND PROPERTY LABELS "e2e;dataflow")
   simaneat_add_backend_pair(unit_dataflow_frame_route_test)
 endif()
 
@@ -1256,29 +1272,28 @@ endif()
 # Runner's verbs, Model::run and Model::execution_plan of a YOLOv8 detection model, against
 # GStreamer's record for the same calls (simaneat_add_backend_pair), public API only. Needs the
 # EV74 on the Kernels firmware and a compiled YOLOv8 detection package (--model-package,
-# SIMA_TEST_BOXDECODE_MODEL_PACKAGE or SIMA_YOLO_TAR; it downloads nothing), so it is a long test
-# that skips without one.
+# SIMA_TEST_BOXDECODE_MODEL_PACKAGE or SIMA_YOLO_TAR).
 if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_model_entry_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   simaneat_backend_pair_args(unit_dataflow_model_entry_test _pair_args)
-  add_pipeline_test_long(unit_dataflow_model_entry_test
+  add_pipeline_test(unit_dataflow_model_entry_test LOCK_ACCELERATOR
     SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_model_entry_test.cpp
     ARGS ${_pair_args})
   set_tests_properties(unit_dataflow_model_entry_test PROPERTIES TIMEOUT 600)
-  set_property(TEST unit_dataflow_model_entry_test APPEND PROPERTY LABELS "unit;dataflow")
+  set_property(TEST unit_dataflow_model_entry_test APPEND PROPERTY LABELS "e2e;dataflow")
   simaneat_add_backend_pair(unit_dataflow_model_entry_test)
 endif()
 
 # The Dataflow backend's model-route planner as a pure function: every decline it can return,
 # on manifests Core renders for real models and on copies of them changed in one field. No device
 # is opened. It needs a YOLOv8 detection package (--model-package,
-# SIMA_TEST_BOXDECODE_MODEL_PACKAGE or SIMA_YOLO_TAR) and, for its kernel-stage rows, a package of
-# canonical transforms (--resnet-package or SIMA_TEST_MODEL_PACKAGE); it downloads nothing, so it
-# is a long test that skips without the first.
+# SIMA_TEST_BOXDECODE_MODEL_PACKAGE or SIMA_YOLO_TAR) and, for some rows, five other packages, which
+# --all-packages makes it require.
 if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_route_plan_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
-  add_pipeline_test_long(unit_dataflow_route_plan_test
-    ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_route_plan_test.cpp)
+  add_pipeline_test(unit_dataflow_route_plan_test
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_route_plan_test.cpp
+    ARGS --all-packages)
   # The row `decoded` reads the planned route's ports (DataflowModelRoute.h, the runtime's types).
   target_compile_definitions(unit_dataflow_route_plan_test PRIVATE SIMANEAT_WITH_DATAFLOW=1)
   target_include_directories(unit_dataflow_route_plan_test PRIVATE
@@ -1286,7 +1301,7 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   target_compile_definitions(unit_dataflow_route_plan_test PRIVATE
     $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_COMPILE_DEFINITIONS>)
   set_tests_properties(unit_dataflow_route_plan_test PROPERTIES TIMEOUT 300)
-  set_property(TEST unit_dataflow_route_plan_test APPEND PROPERTY LABELS "unit;dataflow")
+  set_property(TEST unit_dataflow_route_plan_test APPEND PROPERTY LABELS "e2e;dataflow")
 endif()
 
 # The delivery-mode flag is cached; exercise the same contract in separate processes.

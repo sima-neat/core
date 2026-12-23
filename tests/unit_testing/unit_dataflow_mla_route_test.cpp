@@ -6,9 +6,10 @@
 // --backend=dataflow --reference=<file> running every row and comparing. No runtime type is
 // named.
 //
-// It needs the MLA and a compiled model: --mla-model <X_mpk.tar.gz>, or SIMA_TEST_MLA_ONLY_MODEL.
-// Without one the test is skipped (it downloads nothing). The model has one INT8 input and one
-// output; ResNet-50 INT8 is the one it was written with.
+// It needs the MLA and a compiled model: --mla-model <X_mpk.tar.gz>, SIMA_RESNET50_TAR or
+// SIMA_TEST_MLA_ONLY_MODEL; `--row padding` takes SIMA_TEST_PADDED_MODEL_PACKAGE first. Without
+// one the test is skipped (it downloads nothing). The model has one INT8 input and one output;
+// ResNet-50 INT8 is the one it was written with.
 //
 // Rows:
 //   differential     the same inputs (4 patterns in rotation) on each backend: every pulled
@@ -356,13 +357,13 @@ void input_contract(const Route& route) {
   const TensorList u8_seed{u8};
   const std::string wrong = push_outcome(route, in, u8, &u8_seed);
   require_contains(
-      wrong, "tensor format does not match dtype",
+      wrong, "tensor format INT8 does not match dtype UINT8",
       "a UInt8 tensor is refused (as the seed, by the build's preflight), as on GStreamer: " +
           wrong);
   // The model's own options declare its public FP32 input; the MLA's INT8 tensor does not fit them.
   const std::string fp32 =
       push_outcome(route, route.model.input_appsrc_options(true), route.tensor(1), &seed);
-  require_contains(fp32, "tensor format does not match dtype",
+  require_contains(fp32, "tensor format FP32 does not match dtype INT8",
                    "an INT8 tensor under the FP32 declaration: " + fp32);
   // A declared shape that is not the MLA's input is the build's error.
   {
@@ -685,15 +686,19 @@ int main(int argc, char** argv) {
   std::cerr.setf(std::ios::unitbuf);
   std::string archive;
   sima_test::get_arg(argc, argv, "--mla-model", archive);
-  if (const char* staged = std::getenv("SIMA_TEST_MLA_ONLY_MODEL"); archive.empty() && staged) {
-    archive = staged;
+  std::string only;
+  sima_test::get_arg(argc, argv, "--row", only);
+  for (const char* name : {only == "padding" ? "SIMA_TEST_PADDED_MODEL_PACKAGE" : "",
+                           "SIMA_RESNET50_TAR", "SIMA_TEST_MLA_ONLY_MODEL"}) {
+    if (const char* staged = std::getenv(name); archive.empty() && staged) {
+      archive = staged;
+    }
   }
   if (archive.empty() || !file_exists(archive)) {
     return skip_test("unit_dataflow_mla_route_test needs an MLA-only INT8 model: "
-                     "--mla-model <X_mpk.tar.gz> or SIMA_TEST_MLA_ONLY_MODEL");
+                     "--mla-model <X_mpk.tar.gz>, SIMA_RESNET50_TAR or "
+                     "SIMA_TEST_MLA_ONLY_MODEL");
   }
-  std::string only;
-  sima_test::get_arg(argc, argv, "--row", only);
   try {
     sima_test::select_backend(argc, argv);
   } catch (const std::exception& e) {

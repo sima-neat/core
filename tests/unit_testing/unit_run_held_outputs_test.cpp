@@ -146,11 +146,10 @@ int main(int argc, char** argv) {
     std::cerr << "[FAIL] " << e.what() << "\n";
     return 1;
   }
+  if (!ev74_runs_kernels_firmware()) {
+    return skip_test("unit_run_held_outputs_test: the EV74 does not run the Kernels firmware");
+  }
   return sima_test::run_test("unit_run_held_outputs_test", [&] {
-    if (!ev74_runs_kernels_firmware()) {
-      std::cout << "[skip] the EV74 does not run the Kernels firmware\n";
-      return;
-    }
     for (const int depth : {1, 4, 8}) {
       holds(archive, OutputMemory::ZeroCopy, depth, 32);
     }

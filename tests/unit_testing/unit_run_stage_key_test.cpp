@@ -15,7 +15,8 @@
 // A process runs on one backend (set_backend): the test runs twice, --backend=gstreamer
 // --reference=<file> recording, then --backend=dataflow --reference=<file> comparing. It needs the
 // MLA and a compiled model package whose route is quantize + tessellate, the MLA, detessellate +
-// dequantize (ResNet-50 INT8): --model-package <X_mpk.tar.gz> or SIMA_TEST_MODEL_PACKAGE. Without
+// dequantize (ResNet-50 INT8): --model-package <X_mpk.tar.gz>,
+// SIMA_TEST_MODEL_PACKAGE or SIMA_RESNET50_TAR. Without
 // one the test is skipped (it downloads nothing).
 
 #include "model/Model.h"
@@ -199,13 +200,15 @@ int main(int argc, char** argv) {
   std::cerr.setf(std::ios::unitbuf);
   std::string archive;
   sima_test::get_arg(argc, argv, "--model-package", archive);
-  if (const char* staged = std::getenv("SIMA_TEST_MODEL_PACKAGE"); archive.empty() && staged) {
-    archive = staged;
+  for (const char* name : {"SIMA_TEST_MODEL_PACKAGE", "SIMA_RESNET50_TAR"}) {
+    if (const char* staged = std::getenv(name); archive.empty() && staged) {
+      archive = staged;
+    }
   }
   if (archive.empty() || !file_exists(archive)) {
     return skip_test("unit_run_stage_key_test needs a model package with quantize + tessellate "
-                     "and detessellate + dequantize stages: --model-package <X_mpk.tar.gz> or "
-                     "SIMA_TEST_MODEL_PACKAGE");
+                     "and detessellate + dequantize stages: --model-package <X_mpk.tar.gz>, "
+                     "SIMA_TEST_MODEL_PACKAGE or SIMA_RESNET50_TAR");
   }
   try {
     sima_test::select_backend(argc, argv);

@@ -420,11 +420,10 @@ int main(int argc, char** argv) {
     std::cerr << "[FAIL] " << e.what() << "\n";
     return 1;
   }
+  if (!ev74_runs_kernels_firmware()) {
+    return skip_test("unit_dataflow_model_entry_test: the EV74 does not run the Kernels firmware");
+  }
   return sima_test::run_test("unit_dataflow_model_entry_test", [&] {
-    if (!ev74_runs_kernels_firmware()) {
-      std::cout << "[skip] the EV74 does not run the Kernels firmware\n";
-      return;
-    }
     sima_test::Reference ref = sima_test::Reference::from_args(argc, argv);
     const auto row = [&](const char* name, const std::function<void()>& body) {
       if (!only.empty() && only != name) {

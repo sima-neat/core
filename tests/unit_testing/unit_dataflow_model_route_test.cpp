@@ -1125,7 +1125,8 @@ int main(int argc, char** argv) {
   std::cerr.setf(std::ios::unitbuf);
   std::string archive;
   sima_test::get_arg(argc, argv, "--model-package", archive);
-  for (const char* name : {"SIMA_TEST_MODEL_PACKAGE", "SIMA_TEST_MLA_ONLY_MODEL"}) {
+  for (const char* name :
+       {"SIMA_TEST_MODEL_PACKAGE", "SIMA_RESNET50_TAR", "SIMA_TEST_MLA_ONLY_MODEL"}) {
     if (const char* staged = std::getenv(name); archive.empty() && staged) {
       archive = staged;
     }
@@ -1133,7 +1134,7 @@ int main(int argc, char** argv) {
   if (archive.empty() || !file_exists(archive)) {
     return skip_test("unit_dataflow_model_route_test needs a model package with quantize + "
                      "tessellate and detessellate + dequantize stages: --model-package "
-                     "<X_mpk.tar.gz> or SIMA_TEST_MODEL_PACKAGE");
+                     "<X_mpk.tar.gz>, SIMA_TEST_MODEL_PACKAGE or SIMA_RESNET50_TAR");
   }
   std::string only;
   sima_test::get_arg(argc, argv, "--row", only);

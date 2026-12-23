@@ -380,3 +380,27 @@ def test_every_dataflow_registration_is_in_a_ci_lane():
         assert any('strict' in value.split(';') for value in labels), name
     # set_tests_properties replaces the labels that add_pipeline_test gave.
     assert not re.findall(r'set_tests_properties\(unit_dataflow\w* PROPERTIES[^)]*LABELS', cmake)
+    assert not re.findall(r'add_pipeline_test_long\(unit_dataflow\w*', cmake)  # a long test may skip
+
+
+def test_a_registration_that_can_skip_says_so_or_is_given_its_package():
+    """ctest takes a skip (exit code 77) for a failure unless it is told; e2e tests must not skip."""
+    cmake = (ROOT / 'tests/CMakeLists.txt').read_text()
+    sources = {p.stem: p.read_text() for p in (ROOT / 'tests').rglob('*.cpp')}
+    can_skip = {n for n, text in sources.items() if re.search(r'\bskip_test\(|\breturn 77;', text)}
+    registered = [(n, n) for n in re.findall(r'add_pipeline_test(?:_strict)?\((\w+)', cmake)]
+    registered += re.findall(r'simaneat_add_test\(\s*NAME\s+(\S+)\s+COMMAND\s+([^\s)]+)', cmake)
+    packaged = set().union(*(consumers for *_, consumers in partitioner.FIXTURES))
+    checked = set()
+    for name, program in registered:
+        if program not in can_skip:
+            continue
+        checked.add(name)
+        properties = ' '.join(re.findall(
+            r'set(?:_tests_properties|_property)\((?:TEST )?' + re.escape(name) + r'\s([^)]*)\)', cmake))
+        labels = set(re.split(r'[\s";]+', properties))
+        if 'e2e' in labels and re.search(r'_MODEL_PACKAGE|SIMA_YOLO_TAR', sources[program]):
+            assert name.removesuffix('_dataflow') in packaged and 'long' not in labels, name
+        elif not name.startswith('unit_run_statistics_test'):  # it skips with --model-rows alone
+            assert 'e2e' in labels or 'SKIP_RETURN_CODE' in properties, name
+    assert {'unit_run_held_outputs_test_dataflow', 'unit_dataflow_packed_route_test'} <= checked
