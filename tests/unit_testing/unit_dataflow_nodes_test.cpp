@@ -27,6 +27,7 @@ namespace {
 using namespace simaai::neat;
 using Shape = std::vector<std::int64_t>;
 constexpr int kFrames = 4;
+std::string g_target = "CPU";
 
 // Frame `frame` of `shape`: value(n) of a count n that differs per element and per frame.
 template <class T>
@@ -36,7 +37,9 @@ Tensor tensor(const Shape& shape, int frame, const std::function<T(std::uint32_t
   for (std::size_t i = 0; i < values.size(); ++i) {
     values[i] = value(static_cast<std::uint32_t>(i) * 7U + static_cast<std::uint32_t>(frame) * 31U);
   }
-  Tensor t = Tensor::from_vector(values, shape, TensorMemory::CPU);
+  // A kernel on the EV74 takes no tensor in CPU memory (tensor.dsp()).
+  Tensor t =
+      Tensor::from_vector(values, shape, g_target == "CPU" ? TensorMemory::CPU : TensorMemory::DSP);
   t.layout = shape.size() == 3U ? TensorLayout::HWC : TensorLayout::Unknown; // Cast needs one
   return t;
 }
@@ -60,8 +63,6 @@ std::shared_ptr<Node> dequant() {
   options.q_zp = 3;
   return nodes::Dequant(options);
 }
-
-std::string g_target = "CPU";
 
 Graph line(const std::vector<std::shared_ptr<Node>>& nodes, InputOptions in = {},
            OutputOptions out = {}) {
