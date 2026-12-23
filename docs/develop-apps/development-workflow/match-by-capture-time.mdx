@@ -254,7 +254,7 @@ result = run.pull_result("scene", 1000)
 
 - **A model's result has the time and the `frame_id` of its frame**, so `match_within = 0` is enough for the two.
 - **No frame is lost while the model works.** The match keeps a frame until its result comes, and a `push` waits while `RunOptions::queue_depth` frames are in front of the model. This holds for `push`. A `try_push` with a dropping `OverflowPolicy` drops frames there as in any graph.
-- **All frames have the size the input declares.** `Graph::build` refuses an input without `width` and `height`, and a `push` refuses a frame of another size: resize it before you push it.
+- **All frames have the size the input declares, and the format the model reads.** `Graph::build` refuses an input without `width` and `height`, or with another `format` than the model's, and a `push` refuses a frame of another size: resize it before you push it.
 - An input can go to several models and have an `Output` of its own as well. The models read the same kind of frame: all of them BGR, for example.
 - Leave out the match, and the same connections still work: one `Output` with the frames and one with the results.
 

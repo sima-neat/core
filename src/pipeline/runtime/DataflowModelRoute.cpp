@@ -2712,8 +2712,15 @@ InputOptions dataflow_model_input_contract(const DataflowModelRoute& route,
   return contract;
 }
 
-std::string bind_dataflow_model_input(const DataflowModelRoute& route,
+std::string bind_dataflow_model_input(const DataflowModelRoute& route, const InputOptions& declared,
                                       DataflowInputBinding& binding) {
+  // The kernel reads the bytes as frames of the Model's format, whatever they are.
+  const std::string frames = dataflow_frame_format(declared, binding);
+  if (route.frame_input && !frames.empty() && frames != route.frame_format) {
+    return frames + " frames where the model reads " + route.frame_format +
+           " frames: declare and push " + route.frame_format +
+           " frames, or set the Model's preprocess.color_convert.input_format to " + frames;
+  }
   // The first stage's input: the MLA's (an MLA-only route), or the model's public tensor. In
   // front of an image preproc whose frames change size, the port's bound.
   const std::vector<std::int64_t>& want = route.frames ? route.frame_shape : route.input_shape;

@@ -380,12 +380,29 @@ void pushed_model_rows(const std::string& package) {
                frames_are + "it declares NV12 frames of a size its Model does not take as they "
                             "are: declare an even width and height, within the Model's largest "
                             "frame");
-  require_contains(refusal(beside(frames(FormatTag::GRAY8), model)),
-                   frames_are + "what it declares does not fit its Model: ", "GRAY frames");
+  // The declared format of the frames is the Model's.
+  const Model rgb = detector(package, PreprocessColorFormat::RGB);
+  InputOptions shaped;
+  shaped.shape = {480, 640, 3};
+  shaped.dtype = TensorDType::UInt8;
+  InputOptions shaped_bgr = shaped;
+  shaped_bgr.format = FormatTag::BGR;
+  for (const auto& [source, behind, fact] :
+       {std::tuple(frames(FormatTag::BGR), &rgb, "BGR frames where the model reads RGB frames: "),
+        std::tuple(frames(FormatTag::RGB), &model, "RGB frames where the model reads BGR frames: "),
+        std::tuple(frames(FormatTag::GRAY8), &model,
+                   "GRAY8 frames where the model reads BGR frames: "),
+        std::tuple(frames(FormatTag::NV12), &model,
+                   "NV12 frames where the model reads BGR frames: "),
+        std::tuple(frames(FormatTag::BGR), &nv12, "BGR frames where the model reads NV12 frames: "),
+        std::tuple(nodes::Input("frames", shaped_bgr), &rgb,
+                   "BGR frames where the model reads RGB frames: ")}) {
+    require_contains(refusal(beside(source, *behind)),
+                     frames_are + "what it declares does not fit its Model: " + fact, fact);
+  }
   {
-    const auto source = frames();
+    const auto source = nodes::Input("frames", shaped); // it says no format
     Graph app = beside(source, model);
-    const Model rgb = detector(package, PreprocessColorFormat::RGB);
     app.connect(source, rgb).connect(rgb, people);
     require_contains(refusal(app),
                      "it reads what is pushed into Input [frames] in another form than the Model "

@@ -109,6 +109,11 @@ inline std::optional<DataflowInputBinding> bind_dataflow_item(const InputOptions
              : bind_dataflow_input(declared, item.empty() ? nullptr : item.data(), why, site);
 }
 
+// The format of the frames an Input of `declared` takes, as a Model names it ("BGR"): the declared
+// one, else that of the item `binding` was made from. "": neither says it.
+std::string dataflow_frame_format(const InputOptions& declared,
+                                  const DataflowInputBinding& binding);
+
 // Fixes every bounded axis of a dense leaf `binding` at its bound (a model's input has one size)
 // and describes it again. "" when done; otherwise why the spec is not valid.
 std::string fix_dataflow_binding_at_bound(DataflowInputBinding& binding);

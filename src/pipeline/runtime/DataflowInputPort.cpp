@@ -279,7 +279,7 @@ void DataflowInputPort::bind_at_build(std::span<const Tensor> seed) {
     // (without the preflight the first push says it). A declaration the model does not take is
     // the build's error, below.
     DataflowInputBinding probe = *binding;
-    if (!bind_dataflow_model_input(*config_.model, probe).empty()) {
+    if (!bind_dataflow_model_input(*config_.model, config_.input, probe).empty()) {
       return;
     }
   }
@@ -365,7 +365,8 @@ DataflowInputPort::Bound* DataflowInputPort::bind_locked(DataflowInputBinding bi
                                       : pipeline_internal::DataflowErrorSite::FirstPush};
   if (config_.model) {
     // The input is the first stage's input, whatever the declaration allows beyond it.
-    if (const std::string why = bind_dataflow_model_input(*config_.model, binding); !why.empty()) {
+    if (const std::string why = bind_dataflow_model_input(*config_.model, config_.input, binding);
+        !why.empty()) {
       throw_input_shape(std::string(where) + ": " + why + " (Dataflow backend)");
     }
   }

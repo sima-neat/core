@@ -8,7 +8,7 @@
 //   latency           an Output of the frames and one behind the Model count it from the push
 //   results           OutputMemory::Owned; no writing into a branch
 //   ends              close_input() after the last results; stop() under a waiting push
-//   refused           a frame of another size
+//   refused           a frame of another size; an Input that declares another format
 
 #include "model/Model.h"
 #include "nodes/common/Output.h"
@@ -418,6 +418,31 @@ void another_size() {
   run.close();
 }
 
+// The declared format is not the one the Model reads: the build says so, with a Model alone behind
+// the Input as beside other branches.
+void another_format() {
+  const Model model = detector(PreprocessColorFormat::RGB);
+  InputOptions unsized;
+  unsized.payload_type = PayloadType::Image;
+  unsized.format = FormatTag::BGR;
+  for (const InputOptions& declared : {frames_input(FormatTag::BGR), unsized}) {
+    Graph app;
+    app.connect(nodes::Input("frames", declared), model).connect(model, nodes::Output("objects"));
+    require_neat_error(
+        [&] { (void)app.build(options()); }, error_codes::kInputShape,
+        "Graph::build: BGR frames where the model reads RGB frames: declare and push "
+        "RGB frames, or set the Model's preprocess.color_convert.input_format to "
+        "BGR (Dataflow backend)");
+  }
+  require_neat_error(
+      [&] {
+        (void)scene_of(nodes::Input("frames", frames_input(FormatTag::BGR)), model,
+                       {.match_within = 0ms})
+            .build(options());
+      },
+      error_codes::kInputShape, "BGR frames where the model reads RGB frames");
+}
+
 } // namespace
 
 RUN_BACKEND_TEST("unit_dataflow_pushed_model_match_test", ([] {
@@ -429,6 +454,7 @@ RUN_BACKEND_TEST("unit_dataflow_pushed_model_match_test", ([] {
                    several_models();
                    latency();
                    another_size();
+                   another_format();
                    a_stop();
                    nothing_lost();
                  }));

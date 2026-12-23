@@ -458,8 +458,8 @@ std::shared_ptr<void> load_dataflow_model_route(const DataflowModelRoute& route,
 // Brings the input's `binding` to what the first stage takes: its shape fixed at its bound (at
 // the route's frame, in front of an image preproc), device memory, the stage's dtype and exactly
 // its input bytes; and gives it the route's pulled tensor. "" when it fits; otherwise why it does
-// not.
-std::string bind_dataflow_model_input(const DataflowModelRoute& route,
+// not: `declared` is the Input's own declaration, whose frame format must be the Model's.
+std::string bind_dataflow_model_input(const DataflowModelRoute& route, const InputOptions& declared,
                                       DataflowInputBinding& binding);
 
 // What the route's first stage takes, as an Input's declaration that binds the input without a

@@ -173,7 +173,8 @@ std::unique_ptr<DataflowMatchRun> add_dataflow_matches(
     if (!in.models.empty()) {
       fed.views.push_back({.binding = fed.binding, .fetches = {}, .head = {}});
       fed.views.front().binding.at_bound = true;
-      (void)bind_dataflow_model_input(*in.model, fed.binding); // checked with the declaration
+      // Checked with the declaration.
+      (void)bind_dataflow_model_input(*in.model, in.input, fed.binding);
     }
     const df::OperatorRef<df::Feed> feed = net.add<df::Feed>(
         "input " + name, fed.binding.spec,

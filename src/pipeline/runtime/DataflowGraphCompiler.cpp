@@ -1918,7 +1918,8 @@ bool plan_input_models(const DataflowGraphView& view, const Qualification& q,
                     error_codes::kInputShape);
     }
     DataflowInputBinding port = *declared;
-    if (std::string mismatch = bind_dataflow_model_input(model, port); !mismatch.empty()) {
+    if (std::string mismatch = bind_dataflow_model_input(model, input.input, port);
+        !mismatch.empty()) {
       return refuse(name, "what it declares does not fit its Model: " + mismatch,
                     error_codes::kInputShape);
     }

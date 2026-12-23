@@ -374,6 +374,15 @@ std::optional<DataflowInputBinding> bind_dataflow_input(const InputOptions& decl
   return binding;
 }
 
+std::string dataflow_frame_format(const InputOptions& declared,
+                                  const DataflowInputBinding& binding) {
+  std::optional<ImageSpec::PixelFormat> format = pixel_format(declared.format.tag);
+  if (!format && binding.semantic.image) {
+    format = binding.semantic.image->format;
+  }
+  return format ? pipeline_internal::pixel_format_token(*format) : "";
+}
+
 std::string fix_dataflow_binding_at_bound(DataflowInputBinding& binding) {
   auto* spec = std::get_if<df::TensorSpec>(&binding.spec.payload);
   if (!spec || spec->shape.fixed()) {
