@@ -1370,6 +1370,7 @@ jobs:
             --no-tests=error
 
       - name: Prepare Model Browser fixtures
+        id: test_fixtures
         if: ${{ contains(fromJSON(matrix.tasks), 'fast') || contains(fromJSON(matrix.tasks), 'performance') || contains(fromJSON(matrix.tasks), 'python-tutorials') }}
         timeout-minutes: 15
         env:
@@ -1641,8 +1642,11 @@ jobs:
             --output-on-failure \
             --no-tests=error
 
+      # This suite, the typed gate and the Python suite below are the second ones of their shards: a failure in the
+      # suite before them must not hide theirs.
       - name: Run Modalix Performance Matrix
-        if: ${{ contains(fromJSON(matrix.tasks), 'performance') }}
+        if: ${{ !cancelled() && steps.test_fixtures.outcome == 'success' && contains(fromJSON(matrix.tasks), 'performance') }}
+        timeout-minutes: 30
         run: |
           TEST_DIR="$(cat _work/extras_lib_dir.txt)/tests"
           PERF_MATRIX_ARGS=()
@@ -1670,7 +1674,8 @@ jobs:
           retention-days: 30
 
       - name: Typed Contract Admission Gate
-        if: ${{ contains(fromJSON(matrix.tasks), 'fast') }}
+        if: ${{ !cancelled() && steps.test_fixtures.outcome == 'success' && contains(fromJSON(matrix.tasks), 'fast') }}
+        timeout-minutes: 15
         run: |
           TEST_DIR="$(cat _work/extras_lib_dir.txt)/tests"
           MPK_ROOT="${RUNNER_TEMP:-/tmp}/sima-mpk-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-0}-${GITHUB_JOB:-test}-manifest"
@@ -1718,7 +1723,8 @@ jobs:
             -E '^tutorial_018_consume_rtsp_stream(_h265)?$'
 
       - name: Run Python pytest from installed extras
-        if: ${{ contains(fromJSON(matrix.tasks), 'python-tutorials') }}
+        if: ${{ !cancelled() && steps.test_fixtures.outcome == 'success' && contains(fromJSON(matrix.tasks), 'python-tutorials') }}
+        timeout-minutes: 40
         env:
           NEAT_CI_PYTHON_PROFILE: ${{ vars.NEAT_CI_PYTHON_PROFILE || 'runtime' }}
           NEAT_CI_TORCH_VERSION: ${{ vars.NEAT_CI_TORCH_VERSION }}
@@ -1779,17 +1785,19 @@ jobs:
           genai_test_file="${PYTEST_DIR}/test_genai_bindings.py"
           test -f "${genai_test_file}"
 
+          status=0
           "${PYTHON_BIN}" -m pytest -q -p core_pytest_coverage \
             --core-coverage-dir _work/coverage/python-bindings \
             --junitxml _work/coverage/python-bindings.xml \
-            "${PYTHON_MARKS[@]}" --ignore="${genai_test_file}" "${PYTEST_DIR}"
+            "${PYTHON_MARKS[@]}" --ignore="${genai_test_file}" "${PYTEST_DIR}" || status=$?
 
           # Temporary external RTSP exclusions; retain the FPS probe unit tests (core#890).
           "${PYTHON_BIN}" -m pytest -q -p core_pytest_coverage \
             --core-coverage-dir _work/coverage/python-tutorials \
             --junitxml _work/coverage/python-tutorials.xml \
             "${CAMERA_MARKS[@]}" "${TUTORIALS_PYTEST_DIR}" \
-            -k 'not (test_rtsp_codec_tutorial and (h264 or h265)) and not (test_tutorial_runs and 018_consume_rtsp_stream)'
+            -k 'not (test_rtsp_codec_tutorial and (h264 or h265)) and not (test_tutorial_runs and 018_consume_rtsp_stream)' || status=$?
+          exit "${status}"
 
       - name: Run Python GenAI E2E tests from installed extras
         if: ${{ contains(fromJSON(matrix.tasks), 'genai-python') }}
