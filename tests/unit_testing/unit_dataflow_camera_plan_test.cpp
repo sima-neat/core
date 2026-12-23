@@ -1234,23 +1234,18 @@ void model_rows(const std::string& archive) {
     what = e.what();
   }
   require_contains(what,
-                   "Graph::build: the model behind node SimaDecode is not carried by the Dataflow "
-                   "backend: its route's first stage does not read NV12 frames (",
-                   "model: a BGR YOLOv8 behind the camera");
-  require_contains(what, "), and the camera's decoder gives NV12 frames" + kHint,
+                   "\nExpected format: BGR (the Model's input format)\nReceived format: NV12\n",
                    "model: a BGR YOLOv8 behind the camera");
   require(camera().connections() == before, "model: a BGR YOLOv8: connected to the camera");
   std::cout << "[OK] model: a BGR YOLOv8 behind the camera\n";
-  // a 4:2:2 Motion JPEG camera (out_format = NV16) in front of a Model that
-  // reads other frames (its input format unset, or NV12) fails the build with the two formats,
-  // before the camera connects.
+  // A 4:2:2 Motion JPEG camera (out_format = NV16), and a Model whose input format is unset, which
+  // takes each camera's own frames.
   RtspDecodedInputOptions mjpeg422 = options();
   mjpeg422.codec = RtspCodec::MJPEG;
   mjpeg422.out_format = FormatTag::NV16;
-  Model::Options unset_options = model_options(PreprocessColorFormat::NV12);
-  unset_options.preprocess.color_convert.input_format =
-      Model::Options{}.preprocess.color_convert.input_format;
-  const Model unset(archive, unset_options);
+  const Model unset(archive, model_options(PreprocessColorFormat::Auto));
+  carried("model: an NV12 camera, the Model's input format unset", camera_into(unset));
+  carried("model: an NV16 camera, the Model's input format unset", camera_into(unset, mjpeg422));
   // A Model that reads NV12 frames takes an NV16 camera too, alone or in a merge beside an NV12
   // camera: its preproc is asked for the camera's format. A Model of another format refuses it.
   const auto nv16_merge = [&] {
@@ -1263,36 +1258,11 @@ void model_rows(const std::string& archive) {
   carried("model: an NV16 camera into an NV12 Model", camera_into(nv12, mjpeg422));
   carried("model: an H.264 and an NV16 camera into an NV12 Model (a merge)", nv16_merge(),
           "SimaDecode", 2U, AfterBuild::Lost);
-  for (const auto& [row, graph, expected] :
-       {std::tuple<const char*, std::function<Graph()>, const char*>{
-           "model: an NV16 camera, the Model's input format unset",
-           [&] { return camera_into(unset, mjpeg422); }, "RGB"}}) {
-    const std::size_t connections = camera().connections();
-    std::string text;
-    std::string code;
-    try {
-      (void)graph().build(RunOptions{});
-    } catch (const NeatError& e) {
-      text = e.what();
-      code = e.report().error_code;
-    }
-    require(code == error_codes::kMediaFormat, std::string(row) + ": code " + code + ": " + text);
-    require_contains(text,
-                     "[misconfig.media_format] A pipeline stage received a media format it does "
-                     "not support.\n\nStage: ",
-                     row);
-    require_contains(text,
-                     std::string("\nExpected format: ") + expected +
-                         " (the Model's input format)\nReceived format: NV16 (out_format = NV16)",
-                     row);
-    require(text.find("Source:") == std::string::npos, std::string(row) + ": a Source line");
-    require(camera().connections() == connections, std::string(row) + ": connected to the camera");
-    std::cout << "[OK] " << row << "\n";
-  }
   // a Model that reads NV16 frames runs behind 4:2:2 Motion JPEG cameras,
   // one or several of one merge.
   const Model nv16(archive, model_options(PreprocessColorFormat::NV16));
   carried("model: an NV16 camera into an NV16 YOLOv8", camera_into(nv16, mjpeg422));
+  carried("model: an NV12 camera into an NV16 YOLOv8", camera_into(nv16));
   carried("model: 2 NV16 cameras into an NV16 YOLOv8 (a merge)",
           merged(2, detector(&nv16), nullptr, mjpeg422), "SimaDecode", 2U, AfterBuild::Lost);
   // A USB camera of format "YUYV" in front of a Model that reads NV12, NV16 or YUYV frames: the

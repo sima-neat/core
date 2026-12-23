@@ -454,6 +454,8 @@ RUN_TEST(
         require_contains(text, "model-managed CVU preprocessing",
                          "model camera diagnostic should keep resize in preproc");
         require_contains(text, "VideoScale", "camera diagnostic should suggest resizing");
+        require_contains(text, "preprocess.color_convert.input_format",
+                         "camera diagnostic should name the Model's input format");
 
         // Negotiation failures elsewhere keep the generic caps diagnostic.
         const NormalizedDiagnostic other = classify_gst_error(

@@ -15,9 +15,11 @@
 
 #include "pipeline/runtime/DataflowGraphCompiler.h"
 
+#include "model/internal/ModelRouteRetarget.h"
 #include "nodes/io/Input.h"
 #include "nodes/io/internal/CameraInputUsb.h"
 #include "nodes/io/internal/InputMemoryTarget.h"
+#include "nodes/sima/Preproc.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/graph/internal/GraphBuildInternal.h"
@@ -29,6 +31,7 @@
 #include "pipeline/internal/ModelRouteOrigin.h"
 #include "pipeline/internal/PublicInputContract.h"
 #include "pipeline/internal/RealtimeLinkOptions.h"
+#include "pipeline/internal/contract/PluginCompiledContracts.h"
 #include "pipeline/runtime/DataflowCameraGraph.h"
 #include "pipeline/runtime/DataflowMatch.h"
 #include "pipeline/runtime/RunCore.h"
@@ -42,7 +45,6 @@
 #endif
 
 #include <algorithm>
-#include <cctype>
 #include <cstdint>
 #include <functional>
 #include <iterator>
@@ -1477,19 +1479,35 @@ std::string text_of(const DataflowGraphView& view, std::size_t vertex) {
   return view.vertices[vertex] ? node_text(*view.vertices[vertex]) : std::string("an empty vertex");
 }
 
+// The format of the frames that `stage`, the first stage of a Model behind a camera, reads; "" for
+// a stage that reads a ready tensor. A Model whose options leave the format unset reads the frames
+// its camera gives: `stage` becomes the preproc of the same Model set to NV12, which is asked for
+// each camera's own format (plan_frame_stage).
+std::string camera_frames_read(std::shared_ptr<Node>& stage) {
+  const auto* const preproc = dynamic_cast<const Preproc*>(stage.get());
+  if (!preproc) {
+    return {};
+  }
+  PreprocOptions options = preproc->options();
+  if (options.compiled_contract && options.model_lineage &&
+      options.model_lineage->preproc_input_format_unset) {
+    auto contract = std::make_shared<CompiledProcessCvuContract>(*options.compiled_contract);
+    options.input_img_type = contract->payload.input_img_type = "NV12";
+    options.compiled_contract = std::move(contract);
+    stage = nodes::Preproc(options);
+  }
+  return options.input_img_type;
+}
+
 // The Model's route behind a camera's decoder, or behind a merge: an Input of the decoder's frames,
 // the stages, the Output (`output`), planned for the decoder's frames into `route`; false and
-// `why` when Dataflow does not carry it. `decoder_text` names the decoder in front. `cameras`: the
-// cameras in front (one, or the merge's). Throws, for a camera that gives NV16 frames (a 4:2:2
-// Motion JPEG camera, out_format = NV16) or YUYV frames (a USB camera of format "YUYV"), the
-// build's misconfig.media_format when the Model reads frames its preproc's request cannot be made
-// for, before its route is planned and before the camera connects (GStreamer
-// runs it and gives no result); a Model that reads NV12 or NV16 frames (a YUYV camera: or YUYV
-// frames) is planned for the first such camera's frames (114 (d)). A Model's preproc of YUYV frames
-// takes the camera's colour (dataflow_model_manifest).
+// `why` when Dataflow does not carry it. `cameras`: the cameras in front (one, or the merge's).
+// Throws the build's misconfig.media_format, before any camera connects, for a Model that takes a
+// ready tensor or reads frames its preproc's request cannot be made for: one that reads NV12 or
+// NV16 frames takes every camera, one that reads YUYV frames a YUYV camera (format "YUYV"). A
+// Model's preproc of YUYV frames takes the camera's colour (dataflow_model_manifest).
 bool plan_camera_route(const DataflowGraphView& view, std::span<const std::size_t> stages,
-                       std::size_t output, const std::string& decoder_text,
-                       std::span<const DataflowCameraConfig> cameras,
+                       std::size_t output, std::span<const DataflowCameraConfig> cameras,
                        std::vector<std::shared_ptr<Node>>& route, DataflowNotCarried* why) {
   InputOptions frames;
   frames.payload_type = PayloadType::Image;
@@ -1501,61 +1519,36 @@ bool plan_camera_route(const DataflowGraphView& view, std::span<const std::size_
     route.push_back(view.vertices[stage]);
   }
   route.push_back(view.vertices[output]);
-  // The camera not yet connected: its frames' size is known once it is (DataflowRoutePlan.h).
+  const std::string reads = camera_frames_read(route[1]);
+  // The frames of the first camera of NV16 or YUYV frames, else NV12. The camera is not yet
+  // connected: its frames' size and a YUYV camera's colour are known once it is, and the route is
+  // planned again for them (plan_camera_component).
   DataflowDecodedFrame camera_frames;
-  const DataflowCameraConfig* own = nullptr; // the first camera of NV16 or YUYV frames
-  std::string format; // what the route's preproc stage reads (unset: the Model's default)
+  using Format = DataflowDecodedFrame::Format;
   for (const DataflowCameraConfig& camera : cameras) {
-    if (!camera.yuv422 && !camera.yuyv) {
-      continue;
+    if (camera_frames.format == Format::NV12) {
+      camera_frames.format = camera.yuyv     ? Format::YUYV
+                             : camera.yuv422 ? Format::NV16
+                                             : Format::NV12;
     }
-    if (!own) {
-      // A YUYV camera's colour is known once it is open: the route's YUYV preproc is lowered here
-      // with a frame's default colour, and planned again for the camera's own (CameraInfo::color)
-      // at the build (plan_camera_component).
-      camera_frames.format =
-          camera.yuyv ? DataflowDecodedFrame::Format::YUYV : DataflowDecodedFrame::Format::NV16;
-      const std::optional<pipeline_internal::sima::SimaPluginStaticManifest> manifest =
-          dataflow_model_manifest(route, view.options, why, &camera_frames);
-      if (!manifest) {
-        return false;
-      }
-      for (const pipeline_internal::sima::StageStaticSpec& stage : manifest->stages) {
-        if (stage.processcvu.graph_name == "preproc") {
-          format = stage.processcvu.input_img_type;
-          break;
-        }
-      }
-      std::transform(format.begin(), format.end(), format.begin(),
-                     [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-      own = &camera;
-    }
-    // A Model that reads NV12 or NV16 frames takes an NV16 camera too, and one that reads NV12,
-    // NV16 or YUYV frames a YUYV camera: the preproc's request is made for the camera's format.
-    if (format != "NV16" && format != "NV12" && (!camera.yuyv || !dataflow_yuyv_format(format))) {
+    if (reads != "NV12" && reads != "NV16" && !(camera.yuyv && dataflow_yuyv_format(reads))) {
       throw_dataflow_camera_format(
-          camera, (format.empty() ? std::string("NV12") : format) + " (the Model's input format)",
-          camera.yuyv ? "YUYV (format \"YUYV\")" : "NV16 (out_format = NV16)",
-          {"Configure the connected stages to use a supported media format.",
-           "Add an explicit media-format conversion stage when the formats differ.",
-           camera.yuyv ? "Set the Model's input format to NV12, NV16 or YUYV "
-                         "(PreprocessColorFormat) for this camera's frames."
-                       : "Set the Model's input format to NV12 or NV16 (PreprocessColorFormat) "
-                         "for this camera's frames."});
+          camera,
+          reads.empty() ? "a ready tensor (the Model prepares no images)"
+                        : reads + " (the Model's input format)",
+          camera.yuyv     ? "YUYV (format \"YUYV\")"
+          : camera.yuv422 ? "NV16 (out_format = NV16)"
+                          : "NV12",
+          {reads.empty()
+               ? "Set preprocess.kind = InputKind::Image in the Model's options, and the "
+                 "normalization the model was trained with (preprocess.preset or "
+                 "preprocess.normalize): the Model then prepares the camera's frames."
+               : "Leave preprocess.color_convert.input_format unset in the Model's options, which "
+                 "takes the camera's own format, or set it to PreprocessColorFormat::NV12."});
     }
   }
-  const std::shared_ptr<const DataflowModelRoute> model = plan_dataflow_model_route(
-      route, view.options, frames, {}, why, own ? &camera_frames : nullptr);
-  if (!model) {
-    return false;
-  }
-  if (!model->planar_input) {
-    *why = {nullptr, "the model behind node " + decoder_text,
-            "its route's first stage does not read NV12 frames (" + model->text +
-                "), and the camera's decoder gives NV12 frames"};
-    return false;
-  }
-  return true;
+  return static_cast<bool>(
+      plan_dataflow_model_route(route, view.options, frames, {}, why, &camera_frames));
 }
 
 // One camera's chain and the Model's stages behind it (DataflowMediaSource.h); nullopt and `why`
@@ -1586,8 +1579,8 @@ std::optional<DataflowCameraConfig> plan_camera_chain(const DataflowGraphView& v
         static_cast<const Queue&>(*view.vertices[chain.frames_queue]));
   }
   if (!chain.stages.empty()) {
-    if (!plan_camera_route(view, chain.stages, chain.stage_outputs.front(), camera->decoder_text,
-                           std::span(&*camera, 1), camera->model_route, why)) {
+    if (!plan_camera_route(view, chain.stages, chain.stage_outputs.front(), std::span(&*camera, 1),
+                           camera->model_route, why)) {
       return std::nullopt;
     }
     camera->graph_options = view.options;
@@ -1693,12 +1686,10 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
       // cap is the bound.
       merged.max_inflight_total = pipeline_internal::enforced_realtime_max_inflight_total(
           merge.max_inflight_total, merge.max_inflight_per_stream, merge.chains.size());
-      // A merge with an NV16 or a YUYV camera in front of a Model that reads frames its request
-      // cannot be made for is refused as that camera alone in front of it (plan_camera_route).
-      const DataflowCameraConfig& first = planned.chains.front();
+      // A camera whose frames the Model does not read is refused as it is alone in front of it.
       if (!merge.stages.empty()) {
-        if (!plan_camera_route(view, merge.stages, merge.outputs.front(), first.decoder_text,
-                               planned.chains, merged.model_route, why)) {
+        if (!plan_camera_route(view, merge.stages, merge.outputs.front(), planned.chains,
+                               merged.model_route, why)) {
           return;
         }
         merged.graph_options = view.options;

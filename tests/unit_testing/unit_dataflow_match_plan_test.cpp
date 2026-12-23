@@ -1,8 +1,9 @@
-// What the Dataflow backend's graph compiler makes of matches by capture time
-// (DataflowRunConfig::matched): the branches and their order, which matches and cameras share a
-// Session, the Outputs, what is refused, and that a graph without a match has none. No Session is
-// made and no camera is opened. The rows with a Model run with a YOLOv8 package (SIMA_YOLO_TAR),
-// one with a package of a Model of several inputs (SIMA_TEST_INPUTS_MODEL_PACKAGE).
+// What the Dataflow backend's graph compiler makes of Models behind cameras and of matches by
+// capture time (DataflowRunConfig::matched): the frames a Model reads, a match's branches and their
+// order, which matches and cameras share a Session, the Outputs, what is refused, and that a graph
+// without a match has none. No Session is made and no camera is opened. The rows with a Model run
+// with a YOLOv8 package (SIMA_YOLO_TAR), one with a package of a Model of several inputs
+// (SIMA_TEST_INPUTS_MODEL_PACKAGE).
 
 #include "neat/runtime.h"
 #include "model/Model.h"
@@ -14,6 +15,7 @@
 #include "pipeline/Graph.h"
 #include "pipeline/runtime/DataflowGraphCompiler.h"
 #include "pipeline/runtime/DataflowMediaSource.h"
+#include "pipeline/runtime/DataflowModelRoute.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -147,13 +149,13 @@ std::shared_ptr<Node> camera(const std::string& name) {
   return nodes::CameraInput(options);
 }
 
-std::shared_ptr<Node> usb_camera(const std::string& name) {
+std::shared_ptr<Node> usb_camera(const std::string& name, const std::string& format = "NV12") {
   CameraInputOptions options;
   options.transport = CameraTransport::USB;
   options.camera_name = name;
   options.width = 640;
   options.height = 480;
-  options.format = "NV12";
+  options.format = format;
   return nodes::CameraInput(options);
 }
 
@@ -258,6 +260,85 @@ void camera_rows() {
   }
 }
 
+// The route of `model` behind `source`, planned for one frame of that camera as its Run plans it.
+std::string planned(const std::shared_ptr<Node>& source, const Model& model,
+                    const runtime::DataflowDecodedFrame& frame) {
+  Graph app;
+  app.connect(source, model).connect(model, nodes::Output("objects"));
+  const runtime::DataflowRunConfig config = plan(app);
+  pipeline_internal::DataflowNotCarried why;
+  const auto manifest = runtime::dataflow_model_manifest(
+      config.cameras.at(0)->chains.at(0).model_route, {}, &why, &frame);
+  const auto route =
+      manifest ? runtime::plan_dataflow_route_stages(*manifest, {}, {}, {}, &why, &frame) : nullptr;
+  require(route != nullptr, "planned: " + pipeline_internal::dataflow_not_carried_sentence(why));
+  std::string text = route->text + "; " + route->output.caps + "; " + route->frame_format + " to " +
+                     route->output.preprocess.value().color_out + "; planes";
+  const auto& kernel = std::get<runtime::DataflowModelStage::Kernel>(route->stages.at(0).kind);
+  for (const auto& plane : kernel.packed_inputs) {
+    text += " " + std::to_string(plane.bytes) + " at " + std::to_string(plane.offset);
+  }
+  return text;
+}
+
+// The frames a Model reads behind a camera: those it names, and the camera's own when it names
+// none.
+void camera_format_rows(const std::string& package) {
+  using Frame = runtime::DataflowDecodedFrame;
+  Model::Options image;
+  image.preprocess.kind = InputKind::Image;
+  Model::Options preset;
+  preset.preprocess.preset = NormalizePreset::COCO_YOLO;
+  Model::Options both = preset;
+  both.preprocess.kind = InputKind::Image;
+  for (Model::Options options : {image, preset, both}) {
+    const Model unset(package, options);
+    options.preprocess.color_convert.input_format = PreprocessColorFormat::NV12;
+    const Model nv12(package, options);
+    for (const auto& [source, frame] :
+         {std::pair(camera("cam0"), Frame{640, 480, 768, 0, 368640, 552960}),
+          {usb_camera("usb-0", "NV16"), {640, 480, 640, 0, 307200, 614400, Frame::Format::NV16}},
+          {usb_camera("usb-0", "YUYV"), {640, 480, 1280, 0, 0, 614400, Frame::Format::YUYV}}}) {
+      require_text(planned(source, unset, frame), planned(source, nv12, frame));
+    }
+  }
+
+  const auto refused = [](const std::shared_ptr<Node>& source, const Model& model,
+                          const std::string& formats, const std::string& hint) {
+    Graph app;
+    app.connect(source, model).connect(model, nodes::Output("objects"));
+    std::string text;
+    try {
+      (void)plan(app);
+    } catch (const NeatError& e) {
+      text = e.report().error_code + ": " + e.what();
+    }
+    require_contains(text, "misconfig.media_format", formats);
+    require_contains(text, formats, formats);
+    require_contains(text, hint, formats);
+  };
+  // A format that the program names stays, wherever it names it.
+  Model::Options rgb = image;
+  rgb.preprocess.color_convert.input_format = PreprocessColorFormat::RGB;
+  Model::Options transform = image;
+  Transform convert;
+  convert.type = TransformType::ColorConvert;
+  convert.color_convert.input_format = PreprocessColorFormat::RGB;
+  transform.preprocess.transforms = {convert};
+  for (const Model::Options& options : {rgb, transform}) {
+    refused(camera("cam0"), Model(package, options),
+            "Expected format: RGB (the Model's input format)\nReceived format: NV12",
+            "Leave preprocess.color_convert.input_format unset");
+  }
+  for (const char* format : {"NV12", "NV16", "YUYV"}) {
+    refused(usb_camera("usb-0", format), Model(package),
+            std::string("Expected format: a ready tensor (the Model prepares no images)\n"
+                        "Received format: ") +
+                format,
+            "Set preprocess.kind = InputKind::Image");
+  }
+}
+
 // Each camera with a Model of its own: its frames and its results are branches of one match.
 void model_rows(const std::string& package) {
   Model::Options options;
@@ -307,6 +388,7 @@ void pushed_model_rows(const std::string& package) {
   const Model model = detector(package, PreprocessColorFormat::BGR);
   const Model second = detector(package, PreprocessColorFormat::BGR);
   const Model nv12 = detector(package, PreprocessColorFormat::NV12);
+  const Model unset = detector(package, PreprocessColorFormat::Auto);
   const OutputOptions match{.match_within = 0ms, .reuse_last = {}};
   const auto scene = nodes::Output("scene", match);
   const auto objects = nodes::Output("objects");
@@ -394,6 +476,8 @@ void pushed_model_rows(const std::string& package) {
                    "GRAY8 frames where the model reads BGR frames: "),
         std::tuple(frames(FormatTag::NV12), &model,
                    "NV12 frames where the model reads BGR frames: "),
+        std::tuple(frames(FormatTag::NV12), &unset,
+                   "NV12 frames where the model reads RGB frames: "),
         std::tuple(frames(FormatTag::BGR), &nv12, "BGR frames where the model reads NV12 frames: "),
         std::tuple(nodes::Input("frames", shaped_bgr), &rgb,
                    "BGR frames where the model reads RGB frames: ")}) {
@@ -486,6 +570,7 @@ RUN_TEST("unit_dataflow_match_plan_test", ([] {
            rows();
            camera_rows();
            if (const char* package = std::getenv("SIMA_YOLO_TAR")) {
+             camera_format_rows(package);
              model_rows(package);
              pushed_model_rows(package);
            } else {

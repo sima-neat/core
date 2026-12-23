@@ -1013,6 +1013,9 @@ NormalizedDiagnostic camera_configuration_unsupported(RawGstError raw) {
       "unsupported resolution and an unsupported format with this same error.",
       "For a camera-to-model graph, capture at a supported resolution and let model-managed CVU "
       "preprocessing resize it for inference.",
+      "A Model behind the camera must read the format the camera gives: set "
+      "preprocess.color_convert.input_format in the Model's options, for example to "
+      "PreprocessColorFormat::NV12.",
       "For other graphs, capture at a supported resolution and add a VideoScale Node followed by "
       "a CapsRaw caps filter.",
   };

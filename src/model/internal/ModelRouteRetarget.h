@@ -44,6 +44,9 @@ struct ModelLineageBinding {
   RequestedPostRouteKind requested_post = RequestedPostRouteKind::Auto;
   std::string requester_kind;
   std::vector<int> preproc_max_input_shape;
+  /// The image preproc's input format is a default: neither the Model's options nor its input name
+  /// one.
+  bool preproc_input_format_unset = false;
 };
 
 class ModelLineageProvider {

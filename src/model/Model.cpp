@@ -5390,6 +5390,10 @@ void populate_model_managed_preproc_options(PreprocOptions* opt,
   if (opt->model_lineage) {
     auto lineage = std::make_shared<internal::ModelLineageBinding>(*opt->model_lineage);
     lineage->preproc_max_input_shape = std::move(max_input_shape);
+    lineage->preproc_input_format_unset =
+        effective.color_convert.input_format == PreprocessColorFormat::Auto &&
+        !(input && !input->format.empty() &&
+          input->format_source == InputInfo::FormatSource::Explicit);
     opt->model_lineage = std::move(lineage);
   }
 #endif
