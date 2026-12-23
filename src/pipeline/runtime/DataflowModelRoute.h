@@ -171,6 +171,7 @@
 #include "nodes/io/Input.h"
 #include "pipeline/GraphOptions.h"
 #include "pipeline/TensorCore.h"
+#include "pipeline/internal/DataflowErrorMap.h"
 #include "pipeline/internal/DataflowNotCarried.h"
 #include "pipeline/internal/DataflowRuntime.h"
 #include "pipeline/internal/sima/SimaPluginStaticManifest.h"
@@ -502,6 +503,42 @@ std::vector<std::uint32_t> add_dataflow_model_ops(
     const std::shared_ptr<void>& loaded, const pipeline_internal::df::PortSpec& input,
     pipeline_internal::df::PortSpec& output, bool joined = false, bool media = false,
     std::span<const DataflowLayoutRoute> layouts = {}, const std::string& suffix = {});
+
+// What feeds a route, or a match: a port, its spec, and the link from it.
+struct DataflowHead {
+  pipeline_internal::df::OutputRef from;
+  pipeline_internal::df::PortSpec spec;
+  pipeline_internal::df::LinkPolicy link;
+};
+// Between a route's operators, and behind the last one: one message, waited for.
+inline constexpr pipeline_internal::df::LinkPolicy kDataflowRouteLink{
+    .depth = 1, .overflow = pipeline_internal::df::Overflow::Block, .stale_after = {}};
+
+// A route in a Net, wherever its frames come from (an Input's Feed, a camera, a merge):
+//
+//   head ── its link ─> first stage ── 1 ─> ... ── 1 ─> last stage ─┬─ depth ─> Fetch, per Output
+//                                                                   └─ `results`: a match
+//
+// Every link behind the head's waits for room: nothing a stage produced is dropped.
+struct DataflowRouteOutput {
+  std::string name; ///< its Fetch's
+  std::uint32_t depth = 1;
+};
+struct DataflowRoutePart {
+  std::uint32_t first = 0;            ///< the first stage's operator
+  std::vector<std::uint32_t> fetches; ///< per Output
+  DataflowHead results;
+};
+// Adds it to `net`. `joined`, `media`, `layouts` and `suffix` as add_dataflow_model_ops takes them.
+// Throws NeatError, naming `where` at `site`.
+DataflowRoutePart add_dataflow_route(pipeline_internal::df::Net& net,
+                                     const DataflowModelRoute& route,
+                                     const std::shared_ptr<void>& loaded, const DataflowHead& head,
+                                     std::span<const DataflowRouteOutput> outputs,
+                                     const char* where, pipeline_internal::DataflowErrorSite site,
+                                     bool joined = false, bool media = false,
+                                     std::span<const DataflowLayoutRoute> layouts = {},
+                                     const std::string& suffix = {});
 
 // "" when `layout`, the route planned for another layout of a merge's cameras, runs behind the
 // operators of `route` (add_dataflow_model_ops with layouts): the same stages, and a BoxDecode

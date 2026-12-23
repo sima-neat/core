@@ -798,14 +798,7 @@ struct ComponentPlan {
   }
 
   using Codec = DataflowCameraConfig::Codec;
-  // What feeds a route or a match: a port, its spec, and the link from it.
-  struct Head {
-    df::OutputRef from;
-    df::PortSpec frames;
-    df::LinkPolicy link;
-  };
-  static constexpr df::LinkPolicy kRouteLink{
-      .depth = 1, .overflow = df::Overflow::Block, .stale_after = {}};
+  using Head = DataflowHead;
 
   bool is_late(std::size_t k) const {
     return k < late.size() && late[k].has_value();
@@ -817,7 +810,7 @@ struct ComponentPlan {
   std::string fetch_name(std::size_t output) const {
     return planned.outputs.size() == 1U ? std::string("output") : "output" + std::to_string(output);
   }
-  // A Block link as deep as its Output's link: the route's results, and the merged frames.
+  // The merged frames' link into an Output: as deep as its own, and Block.
   df::LinkPolicy output_link(std::size_t output) const {
     return df::LinkPolicy{.depth = config.outputs[output].link_depth,
                           .overflow = df::Overflow::Block,
@@ -1234,7 +1227,7 @@ struct ComponentPlan {
           const bool fast = run->chains[k].framerate_milli > 30'000U;
           const std::uint32_t hold = fast ? kDataflowMatchHeldFast : kDataflowMatchHeld;
           if (branch.from == DataflowMatchConfig::From::Model) {
-            return DataflowMatchSource{results[k].from, &results[k].frames, results[k].link, hold};
+            return DataflowMatchSource{results[k].from, &results[k].spec, results[k].link, hold};
           }
           return DataflowMatchSource{frames_out[k], &specs[k].frames,
                                      frames_link(planned.chains[k], kWaiting), hold};
@@ -1291,7 +1284,7 @@ struct ComponentPlan {
       run->fetches.push_back({output, fetch.index, false, DataflowCameraRun::kMerged});
       require(net.connect(merge.out(), fetch.in(), output_link(output)), where);
     }
-    return {merge.out(), std::move(merged_frames), kRouteLink};
+    return {merge.out(), std::move(merged_frames), kDataflowRouteLink};
   }
 
   // The operators of `route` (nothing without a Model) behind `head`, and a Fetch per Output of
@@ -1302,23 +1295,18 @@ struct ComponentPlan {
     if (!route.model) {
       return {};
     }
-    df::PortSpec produced;
-    const std::vector<std::uint32_t> ops =
-        add_dataflow_model_ops(net, *route.model, route.loaded, head.frames, produced, false,
-                               /*media=*/true, route.layouts,
-                               camera == DataflowCameraRun::kMerged ? "" : name("", camera));
-    const auto op = [&ops](std::size_t i) { return df::OperatorRef<df::Operator>{ops[i]}; };
+    std::vector<DataflowRouteOutput> fetched;
     for (const std::size_t output : outputs) {
-      const auto fetch =
-          net.add<df::Fetch>(fetch_name(output), produced, df::Fetch::Options{.retained = 1});
-      run->fetches.push_back({output, fetch.index, true, camera});
-      require(net.connect(op(ops.size() - 1U).out(), fetch.in(), output_link(output)), where);
+      fetched.push_back({fetch_name(output), config.outputs[output].link_depth});
     }
-    for (std::size_t i = ops.size() - 1U; i > 0U; --i) {
-      require(net.connect(op(i - 1U).out(), op(i).in(), kRouteLink), where);
+    DataflowRoutePart part = add_dataflow_route(
+        net, *route.model, route.loaded, head, fetched, where,
+        pipeline_internal::DataflowErrorSite::Build, /*joined=*/false, /*media=*/true,
+        route.layouts, camera == DataflowCameraRun::kMerged ? "" : name("", camera));
+    for (std::size_t o = 0; o < outputs.size(); ++o) {
+      run->fetches.push_back({outputs[o], part.fetches[o], true, camera});
     }
-    require(net.connect(head.from, op(0).in(), head.link), where);
-    return {op(ops.size() - 1U).out(), std::move(produced), kRouteLink};
+    return std::move(part.results);
   }
 
   const DataflowRunConfig& config;

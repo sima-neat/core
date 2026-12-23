@@ -137,37 +137,21 @@ DataflowNet compile_dataflow_net(const DataflowRunConfig& config, std::size_t in
       overflow = df::Overflow::DropIncoming;
     }
     if (in.model) {
-      // The last operator's output link is connected first, so that the Session's report lists
-      // the Output's link first, as for an Input that feeds its Output directly.
-      df::PortSpec produced;
-      const std::vector<std::uint32_t> ops =
-          add_dataflow_model_ops(net, *in.model, loaded, binding.spec, produced, !joined.empty());
-      const auto op = [&ops](std::size_t i) { return df::OperatorRef<df::Operator>{ops[i]}; };
-      const df::OperatorRef<df::Fetch> fetch =
-          net.add<df::Fetch>("output", produced, df::Fetch::Options{.retained = 1});
-      df::Status status = net.connect(op(ops.size() - 1U).out(), fetch.in(),
-                                      df::LinkPolicy{.depth = output.link_depth,
-                                                     .overflow = df::Overflow::Block,
-                                                     .stale_after = {}});
-      for (std::size_t i = ops.size() - 1U; !status && i > 0U; --i) {
-        status = net.connect(
-            op(i - 1U).out(), op(i).in(),
-            df::LinkPolicy{.depth = 1, .overflow = df::Overflow::Block, .stale_after = {}});
+      const DataflowRouteOutput result{"output", output.link_depth};
+      const df::LinkPolicy link{
+          .depth = output.link_depth, .overflow = overflow, .stale_after = {}};
+      const DataflowRoutePart part =
+          add_dataflow_route(net, *in.model, loaded, {feed.out(), binding.spec, link}, {&result, 1},
+                             site.where, site.site, !joined.empty());
+      for (std::size_t f = 1; f < feeds.size(); ++f) {
+        if (const df::Status status = net.connect(
+                df::OperatorRef<df::Feed>{feeds[f]}.out(),
+                df::OperatorRef<df::Operator>{part.first}.in(static_cast<std::uint32_t>(f)),
+                link)) {
+          pipeline_internal::throw_dataflow_error(*status, site.where, {}, site.site);
+        }
       }
-      if (!status) {
-        status = net.connect(
-            feed.out(), op(0).in(),
-            df::LinkPolicy{.depth = output.link_depth, .overflow = overflow, .stale_after = {}});
-      }
-      for (std::size_t f = 1; !status && f < feeds.size(); ++f) {
-        status = net.connect(
-            df::OperatorRef<df::Feed>{feeds[f]}.out(), op(0).in(static_cast<std::uint32_t>(f)),
-            df::LinkPolicy{.depth = output.link_depth, .overflow = overflow, .stale_after = {}});
-      }
-      if (status) {
-        pipeline_internal::throw_dataflow_error(*status, site.where, {}, site.site);
-      }
-      fetches.push_back(fetch.index);
+      fetches.push_back(part.fetches.front());
       continue;
     }
     // Operator names are the Plan's own (Plan::fetch(name)); Core addresses its Fetches by index.
@@ -402,17 +386,6 @@ DataflowInputPort::Bound* DataflowInputPort::bind_locked(DataflowInputBinding bi
   b->pairs = net.pairs;
   b->binding.frame_id_in_user = net.pairs;
   frames_paired_.store(net.pairs, std::memory_order_relaxed);
-  // In front of a kernel on the EV74 a wrap is a tensor of the port's own kind (linux,cma)
-  // by its descriptor alone; a tensor of the other device heap is copied into a slot.
-  const bool ev74_first = config_.model && config_.model->ev74_input;
-  b->any_device_memory = config_.model && !ev74_first;
-  // An A65 kernel reads a wrap through the CPU's address; in front of an image preproc whose
-  // frames change size the port is bounded, and the runtime takes a wrap into a bounded port only
-  // with that address. Every push of such a route takes wrap_frame, of the other wrap_tensor.
-  if (config_.model && ((config_.model->kernel_input && !ev74_first) ||
-                        (config_.model->frames && !config_.model->planar_input))) {
-    b->mapped_wraps = dataflow_device::make_mapped_wraps();
-  }
   for (Bound::JoinedFeed& joined : b->joined) {
     if (b->mapped_wraps) {
       joined.mapped_wraps = dataflow_device::make_mapped_wraps();
@@ -435,6 +408,17 @@ void DataflowInputPort::set_push_rules(Bound& b) const {
     b.wraps = !run_.config.run.advanced.copy_input;
   }
   b.device = b.binding.spec.memory != df::MemoryKind::Host;
+  // In front of a kernel on the EV74 a wrap is a tensor of the port's own kind (linux,cma)
+  // by its descriptor alone; a tensor of the other device heap is copied into a slot.
+  const bool ev74_first = config_.model && config_.model->ev74_input;
+  b.any_device_memory = config_.model && !ev74_first;
+  // An A65 kernel reads a wrap through the CPU's address; in front of an image preproc whose
+  // frames change size the port is bounded, and the runtime takes a wrap into a bounded port only
+  // with that address. Every push of such a route takes wrap_frame, of the other wrap_tensor.
+  if (config_.model && ((config_.model->kernel_input && !ev74_first) ||
+                        (config_.model->frames && !config_.model->planar_input))) {
+    b.mapped_wraps = dataflow_device::make_mapped_wraps();
+  }
 }
 
 DataflowInputPort::Bound* DataflowInputPort::publish_bound(std::unique_ptr<Bound> bound) {

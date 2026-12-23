@@ -4188,6 +4188,43 @@ std::vector<std::uint32_t> add_dataflow_model_ops(df::Net&, const DataflowModelR
 
 #endif // SIMANEAT_WITH_DATAFLOW_SOC
 
+DataflowRoutePart add_dataflow_route(df::Net& net, const DataflowModelRoute& route,
+                                     const std::shared_ptr<void>& loaded, const DataflowHead& head,
+                                     std::span<const DataflowRouteOutput> outputs,
+                                     const char* where, pipeline_internal::DataflowErrorSite site,
+                                     bool joined, bool media,
+                                     std::span<const DataflowLayoutRoute> layouts,
+                                     const std::string& suffix) {
+  const auto connect = [&](df::OutputRef from, df::InputRef to, const df::LinkPolicy& link) {
+    if (const df::Status status = net.connect(from, to, link)) {
+      pipeline_internal::throw_dataflow_error(*status, where, {}, site);
+    }
+  };
+  DataflowRoutePart part;
+  df::PortSpec produced;
+  const std::vector<std::uint32_t> ops = add_dataflow_model_ops(
+      net, route, loaded, head.spec, produced, joined, media, layouts, suffix);
+  const auto op = [&ops](std::size_t i) { return df::OperatorRef<df::Operator>{ops[i]}; };
+  const df::OutputRef results = op(ops.size() - 1U).out();
+  // The Outputs' links are connected first, so that the Session's report lists them first, as for
+  // an Input that feeds its Output directly.
+  for (const DataflowRouteOutput& output : outputs) {
+    const df::OperatorRef<df::Fetch> fetch =
+        net.add<df::Fetch>(output.name, produced, df::Fetch::Options{.retained = 1});
+    part.fetches.push_back(fetch.index);
+    df::LinkPolicy link = kDataflowRouteLink;
+    link.depth = output.depth;
+    connect(results, fetch.in(), link);
+  }
+  for (std::size_t i = ops.size() - 1U; i > 0U; --i) {
+    connect(op(i - 1U).out(), op(i).in(), kDataflowRouteLink);
+  }
+  connect(head.from, op(0).in(), head.link);
+  part.first = ops.front();
+  part.results = {results, std::move(produced), kDataflowRouteLink};
+  return part;
+}
+
 } // namespace simaai::neat::runtime
 
 #endif // SIMANEAT_WITH_DATAFLOW
