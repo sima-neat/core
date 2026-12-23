@@ -14,6 +14,8 @@
 #include "test_main.h"
 #include "test_utils.h"
 
+#include <opencv2/core.hpp>
+
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -216,6 +218,108 @@ void a_camera_and_its_model(const char* package) {
   camera_is_there_or_not(app);
 }
 
+Tensor image(double value) {
+  return Tensor::from_cv_mat(cv::Mat(480, 640, CV_8UC3, cv::Scalar::all(value)),
+                             ImageSpec::PixelFormat::BGR, TensorMemory::DSP);
+}
+
+Model detector_of(const char* package) {
+  Model::Options options;
+  options.preprocess.kind = InputKind::Image;
+  options.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
+  options.decode_type = BoxDecodeType::YoloV8;
+  options.score_threshold = 0.5F;
+  options.top_k = 100;
+  return Model(package, options);
+}
+
+void pushed_frames_and_their_model(const char* package) {
+  const Model detector = detector_of(package);
+  const Tensor frame = image(7);
+  const std::int64_t captured_ns = at_ms(100);
+
+  // docs: pushed
+  InputOptions image_input; // every frame has this size
+  image_input.payload_type = PayloadType::Image;
+  image_input.format = FormatTag::BGR;
+  image_input.width = 640;
+  image_input.height = 480;
+  image_input.depth = 3;
+
+  const auto image = nodes::Input("image", image_input);
+  const auto objects = nodes::Output("objects");
+  const auto scene = nodes::Output("scene", {.match_within = 0ms});
+
+  Graph app;
+  app.connect(image, scene);
+  app.connect(image, detector).connect(detector, objects).connect(objects, scene);
+  Run run = app.build();
+
+  run.push("image", {stamped(frame, captured_ns)});
+  const Result<TensorList> result = run.pull("scene", 1000ms);
+  // docs: end
+  require(result.ok(), result.error().message);
+  require(result["image"].copy_payload_bytes().front() == 7, "the frame");
+  require(result["objects"].stamp().source_time.ns == captured_ns, "its result");
+  run.close();
+}
+
+// The complete example of docs/develop-apps/development-workflow/graph.mdx.
+void branching_and_merging(const char* package) {
+  const Model model = detector_of(package);
+  const Tensor image_tensor = image(7);
+
+  // docs: branching
+  simaai::neat::InputOptions image_options;
+  image_options.payload_type = simaai::neat::PayloadType::Image;
+  image_options.format = simaai::neat::FormatTag::BGR;
+  image_options.width = 640;
+  image_options.height = 480;
+  image_options.depth = 3;
+  auto image_input = simaai::neat::nodes::Input("image_input", image_options);
+
+  simaai::neat::Graph image_input_graph("image_input_graph");
+  image_input_graph.connect(image_input, simaai::neat::nodes::Output("model_image"));
+  image_input_graph.connect(image_input, simaai::neat::nodes::Output("original_image"));
+
+  simaai::neat::Graph model_inference_graph("model_inference_graph");
+  model_inference_graph.add(simaai::neat::nodes::Input("model_image"));
+  model_inference_graph.add(model);
+  model_inference_graph.add(simaai::neat::nodes::Output("bbox"));
+
+  simaai::neat::OutputOptions render_options;
+  render_options.match_within = std::chrono::milliseconds(0);
+  auto render_inputs = simaai::neat::nodes::Output("render_inputs", render_options);
+
+  simaai::neat::Graph render_graph("render_graph");
+  render_graph.connect(simaai::neat::nodes::Input("original_image"), render_inputs);
+  render_graph.connect(simaai::neat::nodes::Input("bbox"), render_inputs);
+
+  simaai::neat::Graph app("app");
+  app.connect(image_input_graph, model_inference_graph);
+  app.connect(image_input_graph, render_graph);
+  app.connect(model_inference_graph, render_graph);
+
+  auto run = app.build();
+
+  simaai::neat::Stamp stamp;
+  stamp.frame_id = 0;
+  stamp.source_time = {
+      std::chrono::nanoseconds(std::chrono::steady_clock::now().time_since_epoch()).count(),
+      simaai::neat::ClockId::Monotonic};
+  run.push("image_input", {image_tensor.with_stamp(stamp)});
+
+  auto inputs = run.pull("render_inputs", std::chrono::milliseconds(-1)); // -1: no time limit
+  if (inputs) {
+    const auto& original_image = inputs["original_image"];
+    const auto& bbox = inputs["bbox"];
+    // docs: end
+    require(original_image.stamp().frame_id == 0 && bbox.stamp().frame_id == 0, "one frame's");
+  }
+  require(inputs.ok(), inputs.error().message);
+  run.close();
+}
+
 } // namespace
 
 RUN_BACKEND_TEST("unit_dataflow_match_examples_test", ([] {
@@ -223,5 +327,10 @@ RUN_BACKEND_TEST("unit_dataflow_match_examples_test", ([] {
                    detections_and_points();
                    a_position_used_again();
                    the_newest_stereo_pair();
-                   a_camera_and_its_model(std::getenv("SIMA_YOLO_TAR"));
+                   const char* const package = std::getenv("SIMA_YOLO_TAR");
+                   a_camera_and_its_model(package);
+                   if (package) {
+                     pushed_frames_and_their_model(package);
+                     branching_and_merging(package);
+                   }
                  }));

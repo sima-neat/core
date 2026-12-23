@@ -186,6 +186,57 @@ def a_camera_and_its_model(package: str) -> None:
   run.close()
 
 
+def pushed_frames_and_their_model(package: str) -> None:
+  model_options = pyneat.ModelOptions()
+  model_options.preprocess.kind = pyneat.InputKind.Image
+  model_options.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.BGR
+  model_options.decode_type = pyneat.BoxDecodeType.YoloV8
+  model_options.score_threshold = 0.5
+  model_options.top_k = 100
+  detector = pyneat.Model(package, model_options)
+  frame = np.full((480, 640, 3), 7, dtype=np.uint8)
+  captured_ns = _at_ms(100)
+
+  # docs: pushed
+  image_input = pyneat.InputOptions()  # every frame has this size
+  image_input.payload_type = pyneat.PayloadType.Image
+  image_input.format = pyneat.FormatTag.BGR
+  image_input.width = 640
+  image_input.height = 480
+  image_input.depth = 3
+
+  image = pyneat.nodes.input("image", image_input)
+  objects = pyneat.nodes.output("objects")
+  options = pyneat.OutputOptions()
+  options.match_within_ms = 0
+  scene = pyneat.nodes.output("scene", options)
+
+  app = pyneat.Graph()
+  app.connect(image, scene)
+  app.connect(image, detector).connect(detector, objects).connect(objects, scene)
+  run = app.build()
+
+  tensor = pyneat.Tensor.from_numpy(
+      frame, copy=True, image_format=pyneat.PixelFormat.BGR, memory=pyneat.TensorMemory.DSP)
+  stamp = pyneat.Stamp(source_time=pyneat.TimePoint(captured_ns, pyneat.ClockId.Monotonic))
+  run.push("image", [tensor.with_stamp(stamp)])
+  result = run.pull_result("scene", 1000)
+  # docs: end
+  assert result, result.error.message
+  assert (result["image"].to_numpy(copy=True) == frame).all()
+  assert result["objects"].stamp.source_time.ns == captured_ns
+  # Every frame meets its own result, also when many wait for the model.
+  for k in range(20):
+    stamp = pyneat.Stamp(
+        frame_id=k, source_time=pyneat.TimePoint(_at_ms(200 + k), pyneat.ClockId.Monotonic))
+    run.push("image", [tensor.with_stamp(stamp)])
+    if k >= 3:
+      result = run.pull_result("scene", 10000)
+      assert result, result.error.message
+      assert result["image"].stamp.frame_id == result["objects"].stamp.frame_id == k - 3
+  run.close()
+
+
 def test_the_programs_of_the_docs_page():
   # The backend is the process's, so they run in a child of their own.
   child = subprocess.run([sys.executable, __file__], capture_output=True, text=True, timeout=300)
@@ -204,3 +255,4 @@ if __name__ == "__main__":
   the_newest_stereo_pair()
   if "SIMA_YOLO_TAR" in os.environ:
     a_camera_and_its_model(os.environ["SIMA_YOLO_TAR"])
+    pushed_frames_and_their_model(os.environ["SIMA_YOLO_TAR"])
