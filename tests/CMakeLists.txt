@@ -854,6 +854,17 @@ if (SIMANEAT_DATAFLOW_LINKED AND TARGET NeatDataflow::test_support AND
     "strict;e2e;dataflow;modalix-only;codec")
 endif()
 
+# Matching by capture time with a Model behind a pushed Input, public API only. Needs the devices and
+# a YOLOv8 package (SIMA_YOLO_TAR; it downloads nothing), so it is a long test that skips without one.
+if (SIMANEAT_DATAFLOW_LINKED AND
+    NOT unit_dataflow_pushed_model_match_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  add_pipeline_test_long(unit_dataflow_pushed_model_match_test
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_pushed_model_match_test.cpp
+    ARGS --backend=dataflow)
+  set_tests_properties(unit_dataflow_pushed_model_match_test PROPERTIES TIMEOUT 300)
+  set_property(TEST unit_dataflow_pushed_model_match_test APPEND PROPERTY LABELS "unit;dataflow")
+endif()
+
 # unit_tensor_metadata_test's Dataflow row (the pull helper's media duration) needs the runtime's
 # headers; the test links nothing more.
 if (SIMANEAT_DATAFLOW_LINKED AND TARGET unit_tensor_metadata_test)
