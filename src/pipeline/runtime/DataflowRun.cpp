@@ -804,8 +804,10 @@ private:
   // The same as a Sample; `tensors` (empty) lends its buffer.
   Sample item_sample(const DataflowInputPort::Bound& bound, df::Message message,
                      TensorList tensors) const {
-    // A Run of several inputs: the Run's push counter, which the message carries.
-    const std::int64_t orig = DataflowInputPort::orig_input_seq(message);
+    // A Run of several inputs: the Run's push counter, which the message carries, unless its user
+    // word is the frame_id or the key of its attributes.
+    const std::int64_t orig =
+        bound.binding.frame_id_in_user ? -1 : DataflowInputPort::orig_input_seq(message);
     Sample out =
         bound.device
             ? dataflow_device::pulled_sample(bound.binding, streams_, owned_output(),

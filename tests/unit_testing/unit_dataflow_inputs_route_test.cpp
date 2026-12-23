@@ -581,7 +581,8 @@ void attributes(const Fixture& fx, OverflowPolicy policy) {
   options.queue_depth = 1;
   options.overflow_policy = policy;
   Model::Runner runner = model.build(fx.frames[0], Model::RouteOptions{}, options);
-  const std::int64_t ids[] = {-1, 7, 7, 3, -1, 100, 2};
+  const std::int64_t ids[] = {-1, 7, 7, 3, 0, -1, 100, 2};
+  std::int64_t first = -1; // the first frame's input_seq: the build may push a seed
   for (std::size_t i = 0; i < std::size(ids); ++i) {
     Sample frame;
     frame.kind = SampleKind::TensorSet;
@@ -596,6 +597,13 @@ void attributes(const Fixture& fx, OverflowPolicy policy) {
             "attributes: output " + std::to_string(i) + " has not its frame's");
     require(ids[i] >= 0 ? out.frame_id == ids[i] : out.frame_id >= 0,
             "attributes: frame " + std::to_string(i) + " names " + std::to_string(out.frame_id));
+    // With attributes or without: the frames of a Run of one input are counted by their pushes.
+    first = i == 0 ? out.input_seq : first;
+    require(out.input_seq == first + static_cast<std::int64_t>(i) &&
+                out.orig_input_seq == out.input_seq,
+            "attributes: frame " + std::to_string(i) + " has orig_input_seq " +
+                std::to_string(out.orig_input_seq) + ", input_seq " +
+                std::to_string(out.input_seq));
   }
   runner.close();
 }

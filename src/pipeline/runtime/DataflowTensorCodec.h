@@ -92,7 +92,8 @@ static inline df::Stamp runtime_stamp(const Stamp& proposal,
 // bit 63 turned over. An id is not negative on a model route (runtime_stamp), so the bit is set,
 // which keeps Core's other reading of the word, "pushed sequence number plus one"
 // (DataflowInputPort::orig_input_seq), below zero, "none", as a frame's geometry word does
-// (DataflowModelRoute.cpp). It is clear for the key of an item's attributes, which is negative.
+// (DataflowModelRoute.cpp). The key of an item's attributes is negative: its bit is clear, so a
+// pull does not read the sequence number where the word is this one (DataflowRun::item_sample).
 inline constexpr std::uint64_t kFrameIdWord = std::uint64_t{1} << 63;
 static inline std::uint64_t frame_id_word(std::int64_t frame_id) noexcept {
   return kFrameIdWord ^ static_cast<std::uint64_t>(frame_id);
