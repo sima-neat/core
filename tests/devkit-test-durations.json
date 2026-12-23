@@ -141,7 +141,7 @@
     "unit_dataflow_route_plan_test": 6.0,
     "run_statistics_model_rows_test": 15.0,
     "run_statistics_model_rows_test_dataflow": 15.0,
-    "unit_dataflow_pushed_model_match_test": 60.0,
+    "unit_dataflow_pushed_model_match_test": 15.0,
     "supertonic3_batch2_test": 15.0,
     "edgetam_tracking_test": 22.0
   }

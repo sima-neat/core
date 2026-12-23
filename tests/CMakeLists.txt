@@ -965,6 +965,38 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   set_property(TEST unit_dataflow_attributes_test APPEND PROPERTY LABELS "unit;dataflow")
 endif()
 
+# CombinePolicy::ByFrame and ByPts of pushed Inputs: the same bundles on both backends, what the
+# Dataflow backend adds (limits, counts, texts), and its frames that wait, against the runtime alone.
+if (SIMANEAT_DATAFLOW_LINKED AND NOT unit_combine_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  simaneat_backend_pair_args(unit_combine_test _pair_args)
+  add_pipeline_test(unit_combine_test
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_combine_test.cpp
+    ARGS ${_pair_args})
+  set_property(TEST unit_combine_test APPEND PROPERTY LABELS "unit;dataflow")
+  simaneat_add_backend_pair(unit_combine_test)
+endif()
+if (SIMANEAT_DATAFLOW_LINKED AND
+    NOT unit_dataflow_combine_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  add_pipeline_test(unit_dataflow_combine_test
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_combine_test.cpp
+    ARGS --backend=dataflow)
+  set_tests_properties(unit_dataflow_combine_test PROPERTIES TIMEOUT 300)
+  set_property(TEST unit_dataflow_combine_test APPEND PROPERTY LABELS "unit;dataflow")
+endif()
+if (SIMANEAT_DATAFLOW_LINKED AND
+    NOT unit_dataflow_combine_frames_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  add_pipeline_test(unit_dataflow_combine_frames_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_combine_frames_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/pipeline/runtime/DataflowCombine.cpp)
+  target_compile_definitions(unit_dataflow_combine_frames_test PRIVATE SIMANEAT_WITH_DATAFLOW=1
+    $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_COMPILE_DEFINITIONS>)
+  target_include_directories(unit_dataflow_combine_frames_test SYSTEM PRIVATE
+    $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_INCLUDE_DIRECTORIES>)
+  target_link_libraries(unit_dataflow_combine_frames_test PRIVATE
+    $<TARGET_FILE:NeatDataflow::dataflow>)
+  set_property(TEST unit_dataflow_combine_frames_test APPEND PROPERTY LABELS "unit;dataflow")
+endif()
+
 # Matching by capture time (OutputOptions::match_within, reuse_last): what the options and the
 # branches may be, on both backends; what the graph compiler plans; and matches of pushed items.
 if (NOT unit_match_options_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)

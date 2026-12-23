@@ -51,7 +51,13 @@ void require_bundle_fields(const simaai::neat::Sample& sample, const std::string
 void require_strict_combine_error(simaai::neat::Run& run, const std::string& input,
                                   simaai::neat::Sample sample, const std::string& needle,
                                   const std::string& label) {
-  const bool pushed = run.push(input, simaai::neat::Sample{std::move(sample)});
+  bool pushed = false;
+  try {
+    pushed = run.push(input, simaai::neat::Sample{std::move(sample)});
+  } catch (const std::exception& e) { // the Dataflow backend refuses the push itself
+    require_contains(e.what(), needle, label + ": push error mismatch");
+    return;
+  }
   if (!pushed) {
     require_contains(run.last_error(), needle, label + ": push error mismatch");
     return;
