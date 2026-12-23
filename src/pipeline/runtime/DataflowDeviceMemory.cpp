@@ -778,7 +778,11 @@ void fill_pulled(const DataflowInputBinding& binding, bool owned, const df::Mess
     }
     fill_stage_leaf(out.emplace_back(), *pulled, std::move(storage), offset);
   } else {
-    codec::fill_leaf(out.emplace_back(), binding, message.extent(), std::move(storage), offset);
+    const df::Extent extent =
+        binding.at_bound
+            ? df::Extent::at_bound(std::get<df::TensorSpec>(binding.spec.payload).shape)
+            : message.extent();
+    codec::fill_leaf(out.emplace_back(), binding, extent, std::move(storage), offset);
   }
   out.back().envelope = envelope;
 }

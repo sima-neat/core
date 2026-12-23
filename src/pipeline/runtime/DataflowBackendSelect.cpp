@@ -188,7 +188,10 @@ std::string describe_choice(const DataflowRunConfig& config,
     const DataflowInputConfig& input = config.inputs[i];
     out += (out.empty() ? "" : "; ") + std::string("input ") + dataflow_names_text(input.names) +
            (bindings[i] ? " " + bindings[i]->text : " bound by its first push") + " -> " +
-           (input.model ? input.model->text + " -> " : std::string());
+           (input.model && input.models.empty() ? input.model->text + " -> " : std::string());
+    for (const DataflowInputConfig::Results& behind : input.models) {
+      out += "[" + behind.model->text + "], ";
+    }
     if (input.match_links != 0U) {
       out += input.outputs.empty() ? "match" : "match, ";
     }

@@ -805,7 +805,7 @@ private:
   void branch_tensors(const Taken& taken, std::size_t k, df::Message item, TensorList& out) const {
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
     if (const DataflowMatchConfig::Branch& branch = taken.match->config->branches[k];
-        branch.from != DataflowMatchConfig::From::Input) {
+        branch.of_camera()) {
       camera_item(*cameras_[taken.component], fetched_of(branch), std::move(item), nullptr, &out);
       return;
     }
@@ -816,7 +816,7 @@ private:
   Sample branch_sample(const Taken& taken, std::size_t k, df::Message item) const {
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
     if (const DataflowMatchConfig::Branch& branch = taken.match->config->branches[k];
-        branch.from != DataflowMatchConfig::From::Input) {
+        branch.of_camera()) {
       Sample out;
       camera_item(*cameras_[taken.component], fetched_of(branch), std::move(item), &out, nullptr);
       return out;
@@ -937,6 +937,7 @@ private:
   bool push_item(DataflowInputPort& port, const DataflowPushItem& item) {
     if (DataflowMatchRun* const match = port.match_run()) [[unlikely]] {
       match->check_capture_time(item.proposal, port.index(), port.config().names, item.where);
+      DataflowMatchRun::check_frame_size(item.tensors.front(), port.config(), item.where);
     }
     const DataflowPushOutcome outcome = port.device() ? device_push(port, item) : port.push(item);
     return settle(port, outcome, item.block, item.where);
@@ -979,7 +980,8 @@ private:
     if (v.accepted) {
       core_.inputs_enqueued.fetch_add(1, std::memory_order_relaxed);
       core_.inputs_pushed.fetch_add(1, std::memory_order_relaxed);
-      if (!port.match_run()) { // of a match, no push alone makes an output
+      if (!port.match_run() || port.match_run()->matches.empty()) {
+        // of a match, no push alone makes an output
         core_.outputs_ready.fetch_add(v.outputs_ready, std::memory_order_relaxed);
       }
       const DataflowPushTiming& t = outcome.timing;
@@ -1089,7 +1091,7 @@ private:
     polls_.fetch_add(1, std::memory_order_relaxed);
     const df::Deadline deadline = deadline_after(timeout_ms);
     if (slot.match) [[unlikely]] {
-      return take_match(o, slot, timeout_ms, deadline, where, err, message, taken);
+      return take_match(o, slot, timeout_ms, deadline, where, err, message, bound, taken);
     }
     DataflowInputPort* const port = ports_[slot.port].get();
     bound = port->wait_bound(deadline);
@@ -1111,23 +1113,31 @@ private:
     return PullStatus::Ok;
   }
 
-  // The next match of an Output: its Set.
+  // The next match of an Output: its Set; or, of an Input with Models or of such a Model, its item
+  // (`bound`: what reads it).
   template <class Where>
   PullStatus take_match(std::size_t o, const OutputSlot& slot, int timeout_ms,
                         df::Deadline deadline, const Where& where, PullError* err,
-                        df::Message& message, Taken& taken) {
+                        df::Message& message, DataflowInputPort::Bound*& bound, Taken& taken) {
     DataflowMatchRun& run = *slot.match;
     const DataflowMatchRun::Fetched& fetched = run.outputs[slot.link];
     taken.wait_start_ns = dataflow_now_ns();
     df::Result<df::Message> pulled = run.session->pull(fetched.fetch, deadline);
+    bound = fetched.bound;
     if (const df::Error* error = df::failure(pulled)) {
-      return no_match(*error, o, timeout_ms, where(), err);
+      return bound ? no_message(*error, o, timeout_ms, where(), err,
+                                [&] { return own_pools(slot); }, {})
+                   : no_match(*error, o, timeout_ms, where(), err);
     }
     message = std::get<df::Message>(std::move(pulled));
-    taken.match = &run.matches[fetched.match];
-    taken.component = slot.component;
-    const df::TimePoint& captured = message.stamp().source_time;
-    taken.published_ns = captured.clock == df::ClockId::Monotonic ? captured.ns : -1;
+    if (!bound) {
+      taken.match = &run.matches[fetched.match];
+      taken.component = slot.component;
+    }
+    const bool pushed = bound && !bound->binding.pulled; // the pushed item itself
+    const df::TimePoint& since =
+        pushed ? message.stamp().publish_time : message.stamp().source_time;
+    taken.published_ns = since.clock == df::ClockId::Monotonic ? since.ns : -1;
     return PullStatus::Ok;
   }
 
@@ -1161,7 +1171,7 @@ private:
     } else if (status == PullStatus::Closed) {
       if (const DataflowMatchConfig::Branch* ended = run.ended_branch(match)) {
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
-        if (ended->from != DataflowMatchConfig::From::Input) {
+        if (ended->of_camera()) {
           // A stop closes the cameras too: only an end from before it is the camera's.
           return stopped_.load(std::memory_order_acquire) &&
                          !output_ended_[o].load(std::memory_order_acquire)
@@ -1352,7 +1362,8 @@ private:
       std::fputs(out.c_str(), stderr);
     };
     for (const auto& run : match_runs_) {
-      std::string head = "[NEAT] Run::stop: match";
+      std::string head = "[NEAT] Run::stop: ";
+      head += run->matches.empty() ? "an Input and its Models" : "match";
       for (const DataflowMatchRun::Match& match : run->matches) {
         head += " " + dataflow_names_text({match.config->name}) + " of " +
                 dataflow_names_text(*match.names);

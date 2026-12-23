@@ -147,21 +147,36 @@ struct DataflowInputConfig {
   /// pipeline_segment_ingress_input). Elsewhere GStreamer has no such capacity and renegotiates;
   /// another size is then this backend's not-carried refusal (DataflowInputPort::push).
   bool seed_is_capacity = false;
-  std::size_t match_links = 0; ///< how many branches of matches it is (DataflowMatchedConfig)
+  /// How many links its Feed has into the Session it shares (DataflowMatchedConfig) beside those of
+  /// `outputs`: a branch of a match, or a Model of `models`.
+  std::size_t match_links = 0;
+  /// A Model behind an Input that shares its Session, and the Outputs of its results.
+  struct Results {
+    std::shared_ptr<const DataflowModelRoute> model;
+    std::vector<std::size_t> outputs; ///< DataflowRunConfig::outputs, beside its matches
+  };
+  /// Its Models there; `model` is then the first one, whose first stage says what a push writes:
+  /// the others read the same.
+  std::vector<Results> models;
 };
 
 // An Output's match by capture time (OutputOptions::match_within): its branches, in the order they
 // were connected, and the Outputs its results go to (the Output itself, or those behind it).
 struct DataflowMatchConfig {
-  /// What gives a branch's items: an Input, a camera's frames, or the results of a camera's Model.
-  enum class From : unsigned char { Input, Frames, Model };
+  /// What gives a branch's items: an Input, the results of a Model behind an Input, a camera's
+  /// frames, or the results of a camera's Model.
+  enum class From : unsigned char { Input, InputModel, Frames, Model };
   struct Branch {
     std::string name; ///< what result["name"] reads
     From from = From::Input;
     /// Its Input (DataflowRunConfig::inputs), or its camera (its component's chains).
     std::size_t source = 0;
+    std::size_t model = 0; ///< InputModel: which of its Input's (DataflowInputConfig::models)
     /// OutputOptions::reuse_last: how old its last item may be; none: each item is used once.
     std::optional<std::chrono::milliseconds> reuse;
+    bool of_camera() const {
+      return from == From::Frames || from == From::Model;
+    }
   };
   std::string name; ///< the matching Output's, for messages
   std::chrono::milliseconds within{0};
@@ -170,8 +185,9 @@ struct DataflowMatchConfig {
 };
 
 // What one Session runs of a graph with matches (DataflowMatchRun.h): the matches that have an
-// Input or a camera in common, and every Input and camera of theirs with the Outputs it feeds
-// itself. With a camera, it is that camera component's (DataflowCameraComponentConfig::matched).
+// Input or a camera in common, and every Input and camera of theirs with its Models and the Outputs
+// it feeds itself. With a camera, it is that camera component's
+// (DataflowCameraComponentConfig::matched).
 struct DataflowMatchedConfig {
   std::set<std::size_t> inputs;  ///< DataflowRunConfig::inputs
   std::set<std::size_t> cameras; ///< the graph's chains (CameraGraph::chains), its component's

@@ -96,12 +96,12 @@ InputOptions dataflow_seed_input_options(const Graph& graph);
 #if defined(SIMANEAT_WITH_DATAFLOW)
 
 // The Run configuration of `graph` under `opt` when the graph qualifies (public Inputs feeding
-// public Outputs, each Output fed by one Input; or one Input, a Model's stages in a chain, one
-// Output) and Dataflow carries its options and `seed`; nullopt with `why` set otherwise: who is
-// not carried and the fact about it. Throws what GStreamer's build throws for a mistake both
-// backends refuse (an endpoint name two endpoints share, a seed for a graph of several Inputs),
-// naming `where`. Of libsima_neat's default visibility, as the functions of DataflowRoutePlan.h
-// are, so that a unit test reads the plan without a device.
+// public Outputs, themselves or through Models, each Output fed by one of them) and Dataflow
+// carries its options and `seed`; nullopt with `why` set otherwise: who is not carried and the fact
+// about it. Throws what GStreamer's build throws for a mistake both backends refuse (an endpoint
+// name two endpoints share, a seed for a graph of several Inputs), naming `where`. Of
+// libsima_neat's default visibility, as the functions of DataflowRoutePlan.h are, so that a unit
+// test reads the plan without a device.
 __attribute__((visibility("default"))) std::optional<DataflowRunConfig>
 plan_dataflow_run(const Graph& graph, const RunOptions& opt, const DataflowSeed& seed,
                   const char* where, pipeline_internal::DataflowNotCarried* why);

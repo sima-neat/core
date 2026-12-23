@@ -220,7 +220,7 @@ DataflowInputPort::DataflowInputPort(const DataflowPortContext& run, std::size_t
   for (const std::size_t o : config_.outputs) {
     lossy_block_ = lossy_block_ || run_.config.outputs[o].terminal_drop;
   }
-  if (config_.model) {
+  if (config_.model && config_.models.empty()) { // else they are loaded with their matches
     // The route's model and kernels, loaded and checked at the build, where a file the MLA
     // refuses or a request the Kernels package refuses is the build's error.
     model_ = load_dataflow_model_route(*config_.model, run_.config.where.c_str());
