@@ -359,7 +359,7 @@ def test_standalone_dequant_from_graph_input(shape, axes, with_quant_metadata):
     run = graph.build([tensor])
     try:
         assert run.push([tensor])
-        result, = run.pull_tensors(5000)
+        result, = run.pull_result("out", 5000).value()
         assert result.dtype == pyneat.TensorDType.Float32
         np.testing.assert_allclose(result.to_numpy(copy=True),
                                    (values.astype(np.float32) - 3) * 0.05, rtol=1e-6)
