@@ -48,12 +48,12 @@ Tensor stamped(const Tensor& tensor, std::int64_t captured_ns, std::int64_t fram
 <CodeTab label="Python" lang="python">
 
 ```python
-def stamped(array, captured_ns, frame_id=-1):
+def stamped(array, captured_ns, frame_id=-1, memory=pyneat.TensorMemory.CPU):
   """The array as an item, captured at `captured_ns` of time.monotonic_ns()."""
   stamp = pyneat.Stamp(
       frame_id=frame_id,
       source_time=pyneat.TimePoint(captured_ns, pyneat.ClockId.Monotonic))
-  tensor = pyneat.Tensor.from_numpy(array, copy=True, memory=pyneat.TensorMemory.CPU)
+  tensor = pyneat.Tensor.from_numpy(array, copy=True, memory=memory)
   return tensor.with_stamp(stamp)
 ```
 
@@ -258,6 +258,72 @@ result = run.pull_result("scene", 1000)
 - Один вхід можна під’єднати до кількох моделей і дати йому ще й власний `Output`. Ці моделі читають однаковий вид кадрів: наприклад, усі BGR.
 - Без зіставлення ті самі з’єднання теж працюють: один `Output` із кадрами й один із результатами.
 
+## Зіставте входи моделі {#model-inputs}
+
+Модель із кількома входами може отримувати кожен із них з окремої гілки: наприклад, модель зіставлення ознак, яка читає побачене двома камерами. Задайте `match_within` у `RouteOptions` моделі та під’єднайте по одній гілці до кожного входу. Тоді під час кожного запуску модель читає по одному елементу кожного входу, захоплених не далі ніж із цією різницею в часі.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+Model::Options tensors;
+tensors.preprocess.kind = InputKind::Tensor; // ready tensors, no image
+Model matcher(package, tensors);
+
+Model::RouteOptions route;
+route.match_within = 10ms;
+const Graph match = matcher.graph(route); // connect this one object to every branch
+
+Graph app;
+for (const std::string& name : match.inputs()) { // encoding0, descriptors0, encoding1, descriptors1
+  app.connect(nodes::Input(name), match);        // no shape: the model knows it
+}
+app.connect(match, nodes::Output("scores"));
+Run run = app.build();
+
+// left_points and the others: tensors in TensorMemory::DSP.
+run.push("encoding0", {stamped(left_points, left_captured_ns)});
+run.push("descriptors0", {stamped(left_features, left_captured_ns)});
+run.push("encoding1", {stamped(right_points, right_captured_ns)});
+run.push("descriptors1", {stamped(right_features, right_captured_ns)});
+const Result<TensorList> scores = run.pull("scores", 1000ms);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+tensors = pyneat.ModelOptions()
+tensors.preprocess.kind = pyneat.InputKind.Tensor  # ready tensors, no image
+matcher = pyneat.Model(package, tensors)
+
+route = pyneat.ModelRouteOptions()
+route.match_within_ms = 10
+match = matcher.graph(route)  # connect this one object to every branch
+
+app = pyneat.Graph()
+for name in match.inputs():  # encoding0, descriptors0, encoding1, descriptors1
+  app.connect(pyneat.nodes.input(name), match)  # no shape: the model knows it
+app.connect(match, pyneat.nodes.output("scores"))
+run = app.build()
+
+dsp = pyneat.TensorMemory.DSP
+run.push("encoding0", [stamped(left_points, left_captured_ns, memory=dsp)])
+run.push("descriptors0", [stamped(left_features, left_captured_ns, memory=dsp)])
+run.push("encoding1", [stamped(right_points, right_captured_ns, memory=dsp)])
+run.push("descriptors1", [stamped(right_features, right_captured_ns, memory=dsp)])
+scores = run.pull_result("scores", 1000)
+```
+
+</CodeTab>
+</CodeTabs>
+
+- **`Input` має назву входу моделі.** Їх перелічує `match.inputs()`. `Input` без параметрів бере форму й тип із моделі; той, що оголошує інший тензор, відхиляється під час збирання.
+- **Результат має час свого найстарішого елемента**, а також `frame_id` і `stream_name` гілки, яку ви під’єднали першою.
+- **Щоб зіставляти з одним збереженим виглядом, використовуйте його елементи повторно**: `route.reuse_last = {{"encoding1", any_age}, {"descriptors1", any_age}}`, де `any_age = std::chrono::milliseconds::max()`. У Python: `route.reuse_last = {"encoding1": None, "descriptors1": None}`. Передайте ці елементи через push першими, з часом, не пізнішим за час першого кадру. Те, що ви передали в інші входи раніше, результату не дає, а pull, час очікування якого вичерпано, називає вхід, що ще не дав жодного елемента. Тоді результат має `frame_id` першої гілки, якої немає в `reuse_last`.
+- **Передавайте тензори в `TensorMemory::DSP`**: модель читає їх без копіювання. Тензор у пам’яті CPU під час push відхиляється.
+- Щоб передати всі входи разом, без часу, використовуйте `Model::build` і не задавайте `match_within`.
+
 ## Читайте результат за назвою гілки
 
 `result["cloud"]` — це елемент гілки `cloud`. Для іншої назви генерується виняток `std::out_of_range` (у Python — `KeyError`), текст якого перелічує гілки. Список, тобто `*result` у C++ і `result.value()` у Python, містить елементи в тому порядку, у якому ви під’єднали гілки.
@@ -425,8 +491,9 @@ its rate x (how old the slow branch's items are when they arrive + the time betw
 ## Обмеження цієї версії
 
 - Гілкою не може бути закодований потік камери, кілька камер, об’єднаних в одну модель, або модель за іншою моделлю. `Graph::build` їх відхиляє й пояснює причину.
-- Модель із кількома входами не може бути в зіставленні. Запустіть її окремо, отримайте її результати через pull і передайте їх через push у вхід зіставлення зі штампом їхнього кадру.
+- [Входи моделі](#model-inputs) зіставляються з того, що ви передаєте через push. Спершу отримайте через pull кадри камери або результати іншої моделі, а потім передайте їх з їхнім штампом.
+- Результати моделі з кількома входами не можуть бути гілкою зіставлення. Отримайте їх через pull і передайте через push у вхід зіставлення з їхнім штампом.
 - Камера не може бути водночас у зіставленні та у зв’язку `GraphLinkPolicy::RealtimeLatestByStream` того самого графа.
 - Якщо результати моделі камери надходять також до окремого `Output`, отримуйте через pull і їх: якщо він заповнений, модель зупиняється, а з нею і гілка зіставлення.
-- Результати зіставлення надходять до `Output`, а не до моделі чи іншого зіставлення.
+- Результати зіставлення в `Output` надходять до `Output`, а не до моделі чи іншого зіставлення.
 - `match_within` і `combine_policy` виключають одне одного. `CombinePolicy::ByFrame` поєднує елементи з однаковим `frame_id`; див. [зведення](/develop-apps/development-workflow/graph#fan-in-using-connect).

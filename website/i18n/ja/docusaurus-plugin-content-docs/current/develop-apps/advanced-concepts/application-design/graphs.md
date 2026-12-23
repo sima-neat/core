@@ -287,21 +287,20 @@ for (const auto& name : route.inputs()) {
 }
 ```
 
-次に、モデルの入力名に合わせて、上流のフラグメントに名前を付けます。
+次に、各入力にその名前のブランチを接続し、1 回の実行で使う項目の取得時刻がどれだけ離れてもよいかを指定します。
 
 ```cpp
-neat::Graph left_camera;
-left_camera.add(neat::nodes::Input("image_l"));
-
-neat::Graph uv_camera;
-uv_camera.add(neat::nodes::Input("image_uv"));
+neat::Model::RouteOptions options;
+options.match_within = std::chrono::milliseconds(10);
+neat::Graph route = model.graph(options);  // Connect this one object to every branch.
 
 neat::Graph app;
-app.connect(left_camera, route);  // Binds image_l -> model image_l.
-app.connect(uv_camera, route);    // Binds image_uv -> model image_uv.
+app.connect(neat::nodes::Input("image_l"), route);   // Binds image_l -> model image_l.
+app.connect(neat::nodes::Input("image_uv"), route);  // Binds image_uv -> model image_uv.
+app.connect(route, neat::nodes::Output("depth"));
 ```
 
-`left_camera` が `Input("a_new_name_image_l")` を宣言した場合、`image_l` にバインドされません。暗黙的な名前変更に頼るのではなく、正しいエンドポイント名を持つ小さなアダプターグラフを追加してください。
+`a_new_name_image_l` という名前の入力は、`image_l` にバインドされません。暗黙的な名前変更に頼るのではなく、その後ろに `neat::nodes::Output("image_l")` を置いてください。push する各項目に必要な時刻については、[モデルの入力を対応付ける](/develop-apps/development-workflow/match-by-capture-time#model-inputs)を参照してください。
 
 ### 単独のモデルグラフ
 

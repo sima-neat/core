@@ -287,21 +287,20 @@ for (const auto& name : route.inputs()) {
 }
 ```
 
-다음으로 상위 조각의 이름을 모델 입력 이름과 일치하도록 지정합니다.
+그런 다음 각 입력에 해당 이름의 브랜치를 연결하고, 한 번의 실행에 쓰이는 항목들의 캡처 시각이 얼마나 떨어져도 되는지 지정합니다.
 
 ```cpp
-neat::Graph left_camera;
-left_camera.add(neat::nodes::Input("image_l"));
-
-neat::Graph uv_camera;
-uv_camera.add(neat::nodes::Input("image_uv"));
+neat::Model::RouteOptions options;
+options.match_within = std::chrono::milliseconds(10);
+neat::Graph route = model.graph(options);  // Connect this one object to every branch.
 
 neat::Graph app;
-app.connect(left_camera, route);  // Binds image_l -> model image_l.
-app.connect(uv_camera, route);    // Binds image_uv -> model image_uv.
+app.connect(neat::nodes::Input("image_l"), route);   // Binds image_l -> model image_l.
+app.connect(neat::nodes::Input("image_uv"), route);  // Binds image_uv -> model image_uv.
+app.connect(route, neat::nodes::Output("depth"));
 ```
 
-`left_camera`가 `Input("a_new_name_image_l")`을 선언하면 `image_l`에 바인딩되지 않습니다. 암시적 이름 변경에 의존하는 대신 올바른 엔드포인트 이름을 가진 작은 어댑터 그래프를 추가하십시오.
+이름이 `a_new_name_image_l`인 입력은 `image_l`에 바인딩되지 않습니다. 암시적 이름 변경에 의존하는 대신 그 뒤에 `neat::nodes::Output("image_l")`을 두세요. push하는 각 항목에 필요한 시각은 [모델의 입력 매칭하기](/develop-apps/development-workflow/match-by-capture-time#model-inputs)를 참조하세요.
 
 ### 독립 실행형 모델 그래프
 

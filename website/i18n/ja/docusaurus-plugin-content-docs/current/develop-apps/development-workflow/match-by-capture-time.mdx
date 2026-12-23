@@ -48,12 +48,12 @@ Tensor stamped(const Tensor& tensor, std::int64_t captured_ns, std::int64_t fram
 <CodeTab label="Python" lang="python">
 
 ```python
-def stamped(array, captured_ns, frame_id=-1):
+def stamped(array, captured_ns, frame_id=-1, memory=pyneat.TensorMemory.CPU):
   """The array as an item, captured at `captured_ns` of time.monotonic_ns()."""
   stamp = pyneat.Stamp(
       frame_id=frame_id,
       source_time=pyneat.TimePoint(captured_ns, pyneat.ClockId.Monotonic))
-  tensor = pyneat.Tensor.from_numpy(array, copy=True, memory=pyneat.TensorMemory.CPU)
+  tensor = pyneat.Tensor.from_numpy(array, copy=True, memory=memory)
   return tensor.with_stamp(stamp)
 ```
 
@@ -258,6 +258,72 @@ result = run.pull_result("scene", 1000)
 - 1 つの入力を複数のモデルに接続し、さらに専用の `Output` を持たせることもできます。それらのモデルは、すべて BGR というように、同じ種類のフレームを読み取ります。
 - 対応付けを省いても、同じ接続はそのまま動作します。`Output` は、フレーム用に 1 つ、結果用に 1 つになります。
 
+## モデルの入力を対応付ける {#model-inputs}
+
+複数の入力を持つモデルは、入力ごとに別々のブランチから項目を受け取れます。たとえば、2 台のカメラが捉えたものを読み取る特徴マッチャーです。モデルの `RouteOptions` に `match_within` を設定し、すべての入力にブランチを 1 つずつ接続します。モデルは実行のたびに、取得時刻の差がその値以内の項目を各入力から 1 つずつ読み取ります。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+Model::Options tensors;
+tensors.preprocess.kind = InputKind::Tensor; // ready tensors, no image
+Model matcher(package, tensors);
+
+Model::RouteOptions route;
+route.match_within = 10ms;
+const Graph match = matcher.graph(route); // connect this one object to every branch
+
+Graph app;
+for (const std::string& name : match.inputs()) { // encoding0, descriptors0, encoding1, descriptors1
+  app.connect(nodes::Input(name), match);        // no shape: the model knows it
+}
+app.connect(match, nodes::Output("scores"));
+Run run = app.build();
+
+// left_points and the others: tensors in TensorMemory::DSP.
+run.push("encoding0", {stamped(left_points, left_captured_ns)});
+run.push("descriptors0", {stamped(left_features, left_captured_ns)});
+run.push("encoding1", {stamped(right_points, right_captured_ns)});
+run.push("descriptors1", {stamped(right_features, right_captured_ns)});
+const Result<TensorList> scores = run.pull("scores", 1000ms);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+tensors = pyneat.ModelOptions()
+tensors.preprocess.kind = pyneat.InputKind.Tensor  # ready tensors, no image
+matcher = pyneat.Model(package, tensors)
+
+route = pyneat.ModelRouteOptions()
+route.match_within_ms = 10
+match = matcher.graph(route)  # connect this one object to every branch
+
+app = pyneat.Graph()
+for name in match.inputs():  # encoding0, descriptors0, encoding1, descriptors1
+  app.connect(pyneat.nodes.input(name), match)  # no shape: the model knows it
+app.connect(match, pyneat.nodes.output("scores"))
+run = app.build()
+
+dsp = pyneat.TensorMemory.DSP
+run.push("encoding0", [stamped(left_points, left_captured_ns, memory=dsp)])
+run.push("descriptors0", [stamped(left_features, left_captured_ns, memory=dsp)])
+run.push("encoding1", [stamped(right_points, right_captured_ns, memory=dsp)])
+run.push("descriptors1", [stamped(right_features, right_captured_ns, memory=dsp)])
+scores = run.pull_result("scores", 1000)
+```
+
+</CodeTab>
+</CodeTabs>
+
+- **`Input` には、モデルの入力と同じ名前を付けます。**`match.inputs()` がその一覧を返します。オプションのない `Input` は、形状と型をモデルから取得します。別のテンソルを宣言したものは、ビルド時に拒否されます。
+- **結果の時刻は、最も古い項目の時刻です。**`frame_id` と `stream_name` は、最初に接続したブランチのものです。
+- **保存した 1 つのビューと対応付けるには、その項目を再利用します**：`route.reuse_last = {{"encoding1", any_age}, {"descriptors1", any_age}}`。ここで `any_age = std::chrono::milliseconds::max()` です。Python では `route.reuse_last = {"encoding1": None, "descriptors1": None}` とします。これらの項目は、最初のフレームより遅くない時刻を付けて先に push してください。その前にほかの入力へ push したものからは結果が得られません。タイムアウトした pull は、まだ項目を渡していない入力の名前を示します。この場合、結果の `frame_id` は、`reuse_last` に含まれない最初のブランチのものです。
+- **`TensorMemory::DSP` のテンソルを push してください。**モデルはコピーせずに読み取ります。CPU メモリのテンソルは push で拒否されます。
+- 時刻を使わずにすべての入力をまとめて push するには、`match_within` を設定せずに `Model::build` を使用します。
+
 ## 結果をブランチ名で読み取る
 
 `result["cloud"]` はブランチ `cloud` の項目です。別の名前を指定すると `std::out_of_range`（Python では `KeyError`）が送出され、そのメッセージにブランチの一覧が示されます。リスト（C++ では `*result`、Python では `result.value()`）には、ブランチを接続した順に項目が並びます。
@@ -425,8 +491,9 @@ MIPI カメラのバッファーは最大 128 個です。デフォルトのオ�
 ## このバージョンの制限
 
 - カメラのエンコード済みストリーム、1 つのモデルに合流させた複数のカメラ、別のモデルの後ろにあるモデルは、ブランチにできません。`Graph::build` はこれらを拒否し、理由を示します。
-- 複数の入力を持つモデルは、対応付けに含められません。単独で実行して結果を pull し、元のフレームのスタンプを付けて、対応付けの入力に push してください。
+- [モデルの入力](#model-inputs)は、push した項目どうしで対応付けられます。カメラのフレームや別のモデルの結果は、先に pull し、そのスタンプを付けて push してください。
+- 複数の入力を持つモデルの結果は、対応付けのブランチにできません。結果を pull し、そのスタンプを付けて対応付けの入力に push してください。
 - カメラは、対応付けと、同じグラフの `GraphLinkPolicy::RealtimeLatestByStream` のリンクの両方に接続できません。
 - カメラのモデルの結果を専用の `Output` にも送る場合は、そちらも pull してください。いっぱいになるとモデルが停止し、対応付けのブランチも停止します。
-- 対応付けの結果は `Output` に送られます。モデルや別の対応付けには送れません。
+- `Output` での対応付けの結果は `Output` に送られます。モデルや別の対応付けには送れません。
 - `match_within` と `combine_policy` は同時に使えません。`CombinePolicy::ByFrame` は、`frame_id` が等しい項目を組にします。[ファンイン](/develop-apps/development-workflow/graph#fan-in-using-connect)を参照してください。

@@ -290,6 +290,7 @@ result = model.run([tensor], timeout_ms=2000)
 一個模型可以有多個輸入端口、已編譯的批次大小，或兩者兼具。請勿混淆這些概念：
 
 - **多個輸入**表示每個模型輸入一個張量。請檢查 `model.input_specs()` 以了解預期的順序和合約。
+- **來自不同來源的輸入**（例如兩部攝影機）會依擷取時間進入同一次執行：請參閱[匹配模型的輸入](/develop-apps/development-workflow/match-by-capture-time#model-inputs)。
 - **批次**表示模型已編譯以處理每個推論中的多個邏輯樣本。請檢查 `model.compiled_batch_size()`。
 - **Python 輸入列表**選擇輸入列表，而不是批次維度。`model.run([tensor])` 是一個輸入。它不會將 `tensor` 轉換為批次大小 1。
 

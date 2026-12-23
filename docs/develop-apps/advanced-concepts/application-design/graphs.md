@@ -300,22 +300,23 @@ for (const auto& name : route.inputs()) {
 }
 ```
 
-Then name your upstream fragments to match the model's input names:
+Then give each input a branch of its name, and say how far apart the items of one run may be captured:
 
 ```cpp
-neat::Graph left_camera;
-left_camera.add(neat::nodes::Input("image_l"));
-
-neat::Graph uv_camera;
-uv_camera.add(neat::nodes::Input("image_uv"));
+neat::Model::RouteOptions options;
+options.match_within = std::chrono::milliseconds(10);
+neat::Graph route = model.graph(options);  // Connect this one object to every branch.
 
 neat::Graph app;
-app.connect(left_camera, route);  // Binds image_l -> model image_l.
-app.connect(uv_camera, route);    // Binds image_uv -> model image_uv.
+app.connect(neat::nodes::Input("image_l"), route);   // Binds image_l -> model image_l.
+app.connect(neat::nodes::Input("image_uv"), route);  // Binds image_uv -> model image_uv.
+app.connect(route, neat::nodes::Output("depth"));
 ```
 
-If `left_camera` declared `Input("a_new_name_image_l")`, it would not bind to `image_l`. Add a small
-adapter graph with the correct endpoint name instead of relying on implicit renaming.
+An input named `a_new_name_image_l` would not bind to `image_l`. Put `neat::nodes::Output("image_l")`
+behind it instead of relying on implicit renaming. See
+[match the inputs of a model](/develop-apps/development-workflow/match-by-capture-time#model-inputs)
+for the times that each pushed item needs.
 
 ### Standalone model Graphs
 

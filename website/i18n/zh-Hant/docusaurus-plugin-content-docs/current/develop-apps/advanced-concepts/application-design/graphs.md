@@ -288,21 +288,20 @@ for (const auto& name : route.inputs()) {
 }
 ```
 
-然後，為您的上游片段命名，使其與模型的輸入名稱相符：
+接著，為每個輸入連接一個同名的分支，並指定同一次執行所用項目的擷取時間最多可以相差多少：
 
 ```cpp
-neat::Graph left_camera;
-left_camera.add(neat::nodes::Input("image_l"));
-
-neat::Graph uv_camera;
-uv_camera.add(neat::nodes::Input("image_uv"));
+neat::Model::RouteOptions options;
+options.match_within = std::chrono::milliseconds(10);
+neat::Graph route = model.graph(options);  // Connect this one object to every branch.
 
 neat::Graph app;
-app.connect(left_camera, route);  // Binds image_l -> model image_l.
-app.connect(uv_camera, route);    // Binds image_uv -> model image_uv.
+app.connect(neat::nodes::Input("image_l"), route);   // Binds image_l -> model image_l.
+app.connect(neat::nodes::Input("image_uv"), route);  // Binds image_uv -> model image_uv.
+app.connect(route, neat::nodes::Output("depth"));
 ```
 
-如果宣告了 `left_camera`，並且指定了 `Input("a_new_name_image_l")`，它就不會與 `image_l` 綁定。請新增一個小型適配器圖，並使用正確的端點名稱，而不是依賴隱含的重新命名。
+名為 `a_new_name_image_l` 的輸入不會與 `image_l` 綁定。請在它後方放置 `neat::nodes::Output("image_l")`，而不是依賴隱含的重新命名。關於每個 push 項目所需的時間，請參閱[匹配模型的輸入](/develop-apps/development-workflow/match-by-capture-time#model-inputs)。
 
 ### 獨立模型圖
 

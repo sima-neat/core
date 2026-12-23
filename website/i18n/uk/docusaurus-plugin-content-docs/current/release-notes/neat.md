@@ -24,6 +24,7 @@ sidebar_position: 3
 ### Зіставлення за часом захоплення {#v070-match-by-capture-time}
 
 - `Output` може зіставляти свої гілки за часом захоплення. Задайте `OutputOptions::match_within` (у Python — `match_within_ms`), під’єднайте від двох до восьми гілок і читайте кожен результат за назвою гілки: `result["cloud"]`. Гілка — це вхід, у який ви передаєте дані через push, кадри камери або результати моделі за камерою чи за входом. `OutputOptions::reuse_last` називає гілки, останній елемент яких використовується повторно, як-от положення. Зіставлення працює на бекенді Dataflow; на бекенді GStreamer `Graph::build` його відхиляє. Див. [Зіставлення гілок за часом захоплення](/develop-apps/development-workflow/match-by-capture-time).
+- Модель із кількома входами може зіставляти їх так само. Задайте `Model::RouteOptions::match_within` (у Python — `match_within_ms`), під’єднайте `Input` до кожного входу `Model::graph(route)`, і під час кожного запуску модель читатиме по одному елементу кожного з них. `reuse_last` називає входи, останній елемент яких використовується повторно. Див. [зіставлення входів моделі](/develop-apps/development-workflow/match-by-capture-time#model-inputs).
 
 ### Розміщення виходів {#v070-output-placement}
 

@@ -48,12 +48,12 @@ Tensor stamped(const Tensor& tensor, std::int64_t captured_ns, std::int64_t fram
 <CodeTab label="Python" lang="python">
 
 ```python
-def stamped(array, captured_ns, frame_id=-1):
+def stamped(array, captured_ns, frame_id=-1, memory=pyneat.TensorMemory.CPU):
   """The array as an item, captured at `captured_ns` of time.monotonic_ns()."""
   stamp = pyneat.Stamp(
       frame_id=frame_id,
       source_time=pyneat.TimePoint(captured_ns, pyneat.ClockId.Monotonic))
-  tensor = pyneat.Tensor.from_numpy(array, copy=True, memory=pyneat.TensorMemory.CPU)
+  tensor = pyneat.Tensor.from_numpy(array, copy=True, memory=memory)
   return tensor.with_stamp(stamp)
 ```
 
@@ -258,6 +258,72 @@ result = run.pull_result("scene", 1000)
 - 一個輸入可以連接到多個模型，也可以同時擁有自己的 `Output`。這些模型讀取同一種影格：例如全部都是 BGR。
 - 省略匹配時，相同的連接仍然有效：一個 `Output` 提供影格，另一個提供結果。
 
+## 匹配模型的輸入 {#model-inputs}
+
+具有多個輸入的模型，可以從各自的分支取得每個輸入：例如讀取兩部攝影機所見內容的特徵匹配模型。請在模型的 `RouteOptions` 中設定 `match_within`，並為每個輸入連接一個分支。模型每次執行時，會從每個輸入讀取一個項目，這些項目的擷取時間相差不超過該值。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+Model::Options tensors;
+tensors.preprocess.kind = InputKind::Tensor; // ready tensors, no image
+Model matcher(package, tensors);
+
+Model::RouteOptions route;
+route.match_within = 10ms;
+const Graph match = matcher.graph(route); // connect this one object to every branch
+
+Graph app;
+for (const std::string& name : match.inputs()) { // encoding0, descriptors0, encoding1, descriptors1
+  app.connect(nodes::Input(name), match);        // no shape: the model knows it
+}
+app.connect(match, nodes::Output("scores"));
+Run run = app.build();
+
+// left_points and the others: tensors in TensorMemory::DSP.
+run.push("encoding0", {stamped(left_points, left_captured_ns)});
+run.push("descriptors0", {stamped(left_features, left_captured_ns)});
+run.push("encoding1", {stamped(right_points, right_captured_ns)});
+run.push("descriptors1", {stamped(right_features, right_captured_ns)});
+const Result<TensorList> scores = run.pull("scores", 1000ms);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+tensors = pyneat.ModelOptions()
+tensors.preprocess.kind = pyneat.InputKind.Tensor  # ready tensors, no image
+matcher = pyneat.Model(package, tensors)
+
+route = pyneat.ModelRouteOptions()
+route.match_within_ms = 10
+match = matcher.graph(route)  # connect this one object to every branch
+
+app = pyneat.Graph()
+for name in match.inputs():  # encoding0, descriptors0, encoding1, descriptors1
+  app.connect(pyneat.nodes.input(name), match)  # no shape: the model knows it
+app.connect(match, pyneat.nodes.output("scores"))
+run = app.build()
+
+dsp = pyneat.TensorMemory.DSP
+run.push("encoding0", [stamped(left_points, left_captured_ns, memory=dsp)])
+run.push("descriptors0", [stamped(left_features, left_captured_ns, memory=dsp)])
+run.push("encoding1", [stamped(right_points, right_captured_ns, memory=dsp)])
+run.push("descriptors1", [stamped(right_features, right_captured_ns, memory=dsp)])
+scores = run.pull_result("scores", 1000)
+```
+
+</CodeTab>
+</CodeTabs>
+
+- **`Input` 的名稱就是模型輸入的名稱。**`match.inputs()` 會列出這些名稱。沒有選項的 `Input` 會從模型取得形狀與型別；若宣告了其他張量，則會在建置時遭到拒絕。
+- **結果的時間是其中最舊項目的時間**，`frame_id` 和 `stream_name` 則來自您最先連接的分支。
+- **若要與一個已儲存的視角匹配，請重複使用它的項目**：`route.reuse_last = {{"encoding1", any_age}, {"descriptors1", any_age}}`，其中 `any_age = std::chrono::milliseconds::max()`。在 Python 中：`route.reuse_last = {"encoding1": None, "descriptors1": None}`。請先 push 這些項目，其時間不得晚於第一個影格的時間。在此之前 push 到其他輸入的內容不會產生結果，而逾時的 pull 會指出哪個輸入尚未提供項目。此時結果的 `frame_id` 來自第一個不在 `reuse_last` 中的分支。
+- **請 push 位於 `TensorMemory::DSP` 的張量**：模型不需複製即可讀取。位於 CPU 記憶體的張量會在 push 時遭到拒絕。
+- 若要不使用時間、一次 push 所有輸入，請使用 `Model::build`，且不要設定 `match_within`。
+
 ## 依分支名稱讀取結果
 
 `result["cloud"]` 是分支 `cloud` 的項目。使用其他名稱會擲出 `std::out_of_range`（Python 為 `KeyError`），其文字會列出各分支。清單（C++ 為 `*result`，Python 為 `result.value()`）依您連接分支的順序存放項目。
@@ -425,8 +491,9 @@ MIPI 攝影機最多有 128 個緩衝區。使用預設選項時，每秒不超�
 ## 此版本的限制
 
 - 攝影機的編碼串流、合併到同一個模型的多部攝影機，或位於另一個模型後方的模型，都不能作為分支。`Graph::build` 會拒絕它們並說明原因。
-- 具有多個輸入的模型不能位於匹配中。請單獨執行它，pull 其結果，再以其影格的戳記 push 到匹配的輸入。
+- [模型的輸入](#model-inputs)會以您 push 的項目進行匹配。請先 pull 攝影機的影格或另一個模型的結果，再以其戳記 push。
+- 具有多個輸入的模型，其結果不能作為匹配的分支。請 pull 這些結果，再以其戳記 push 到匹配的輸入。
 - 攝影機不能同時位於匹配和同一個圖的 `GraphLinkPolicy::RealtimeLatestByStream` 連結中。
 - 當攝影機模型的結果也送往自己的 `Output` 時，也請從那裡 pull：若它已滿，模型就會停止，匹配的分支也會隨之停止。
-- 匹配的結果會送往 `Output`，不會送入模型或另一個匹配。
+- 在 `Output` 上匹配的結果會送往 `Output`，不會送入模型或另一個匹配。
 - `match_within` 與 `combine_policy` 不能同時使用。`CombinePolicy::ByFrame` 會配對 `frame_id` 相同的項目；請參閱[匯聚](/develop-apps/development-workflow/graph#fan-in-using-connect)。

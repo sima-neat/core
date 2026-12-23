@@ -287,21 +287,20 @@ for (const auto& name : route.inputs()) {
 }
 ```
 
-Потім назвіть фрагменти вище за потоком відповідно до назв входів моделі:
+Потім під’єднайте до кожного входу гілку з його назвою і вкажіть, наскільки можуть відрізнятися моменти захоплення елементів одного запуску:
 
 ```cpp
-neat::Graph left_camera;
-left_camera.add(neat::nodes::Input("image_l"));
-
-neat::Graph uv_camera;
-uv_camera.add(neat::nodes::Input("image_uv"));
+neat::Model::RouteOptions options;
+options.match_within = std::chrono::milliseconds(10);
+neat::Graph route = model.graph(options);  // Connect this one object to every branch.
 
 neat::Graph app;
-app.connect(left_camera, route);  // Binds image_l -> model image_l.
-app.connect(uv_camera, route);    // Binds image_uv -> model image_uv.
+app.connect(neat::nodes::Input("image_l"), route);   // Binds image_l -> model image_l.
+app.connect(neat::nodes::Input("image_uv"), route);  // Binds image_uv -> model image_uv.
+app.connect(route, neat::nodes::Output("depth"));
 ```
 
-Якби `left_camera` оголошував `Input("a_new_name_image_l")`, він не прив’язався б до `image_l`. Замість того щоб покладатися на неявне перейменування, додайте невеликий граф-адаптер із правильною назвою кінцевої точки.
+Вхід із назвою `a_new_name_image_l` не прив’язався б до `image_l`. Замість того щоб покладатися на неявне перейменування, поставте за ним `neat::nodes::Output("image_l")`. Який час потрібен кожному переданому елементу, описано в розділі [зіставлення входів моделі](/develop-apps/development-workflow/match-by-capture-time#model-inputs).
 
 ### Самостійні графи моделей
 

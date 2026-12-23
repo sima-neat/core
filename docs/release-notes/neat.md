@@ -24,6 +24,7 @@ Release notes for the SiMa.ai Neat Library.
 ### Match by capture time {#v070-match-by-capture-time}
 
 - An `Output` can match its branches by capture time. Set `OutputOptions::match_within` (Python: `match_within_ms`), connect two to eight branches, and read each result by branch name: `result["cloud"]`. A branch is an input you push to, a camera's frames, or the results of a model behind a camera or behind an input. `OutputOptions::reuse_last` names branches whose last item is used again, such as a position. Matching runs on the Dataflow backend; `Graph::build` refuses it on the GStreamer backend. See [Match Branches by Capture Time](/develop-apps/development-workflow/match-by-capture-time).
+- A model of several inputs can match them the same way. Set `Model::RouteOptions::match_within` (Python: `match_within_ms`), connect an `Input` to each input of `Model::graph(route)`, and each run of the model reads one item of each. `reuse_last` names inputs whose last item is used again. See [match the inputs of a model](/develop-apps/development-workflow/match-by-capture-time#model-inputs).
 
 ### Output placement {#v070-output-placement}
 

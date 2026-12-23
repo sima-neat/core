@@ -290,6 +290,7 @@ OpenCV 지원으로 빌드된 C++는 `model.run(std::vector<cv::Mat>{frame}, tim
 모델은 여러 입력 포트, 컴파일된 배치 크기 또는 둘 다를 가질 수 있습니다. 이러한 개념을 혼합하지 마십시오.
 
 - **여러 입력**은 모델 입력당 텐서 하나를 의미합니다. 예상되는 순서와 계약을 확인하려면 `model.input_specs()`를 검사하십시오.
+- **카메라 두 대처럼 서로 다른 소스에서 오는 입력**은 캡처 시각에 따라 한 번의 실행으로 모입니다. [모델의 입력 매칭하기](/develop-apps/development-workflow/match-by-capture-time#model-inputs)를 참조하세요.
 - **배치**는 모델이 추론당 여러 논리적 샘플을 처리하도록 컴파일되었음을 의미합니다. `model.compiled_batch_size()`를 검사하십시오.
 - **Python 입력 목록**은 배치 차원이 아닌 입력 목록을 선택합니다. `model.run([tensor])`는 입력 하나입니다. `tensor`를 배치 크기 1로 변환하지 않습니다.
 

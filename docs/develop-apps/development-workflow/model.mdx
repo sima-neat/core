@@ -290,6 +290,7 @@ C++ builds with OpenCV support also expose `model.run(std::vector<cv::Mat>{frame
 A model can have multiple input ports, a compiled batch size, or both. Do not mix those concepts:
 
 - **Multiple inputs** means one tensor per model ingress. Inspect `model.input_specs()` for the expected order and contracts.
+- **Inputs from different sources**, such as two cameras, reach one run by their capture time: see [match the inputs of a model](/develop-apps/development-workflow/match-by-capture-time#model-inputs).
 - **Batch** means the model was compiled to process several logical samples per inference. Inspect `model.compiled_batch_size()`.
 - **Python input lists** choose the ingress list, not the batch dimension. `model.run([tensor])` is one ingress. It does not turn `tensor` into batch size 1.
 

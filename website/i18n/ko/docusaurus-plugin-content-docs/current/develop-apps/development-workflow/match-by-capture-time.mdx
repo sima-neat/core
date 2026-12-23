@@ -48,12 +48,12 @@ Tensor stamped(const Tensor& tensor, std::int64_t captured_ns, std::int64_t fram
 <CodeTab label="Python" lang="python">
 
 ```python
-def stamped(array, captured_ns, frame_id=-1):
+def stamped(array, captured_ns, frame_id=-1, memory=pyneat.TensorMemory.CPU):
   """The array as an item, captured at `captured_ns` of time.monotonic_ns()."""
   stamp = pyneat.Stamp(
       frame_id=frame_id,
       source_time=pyneat.TimePoint(captured_ns, pyneat.ClockId.Monotonic))
-  tensor = pyneat.Tensor.from_numpy(array, copy=True, memory=pyneat.TensorMemory.CPU)
+  tensor = pyneat.Tensor.from_numpy(array, copy=True, memory=memory)
   return tensor.with_stamp(stamp)
 ```
 
@@ -258,6 +258,72 @@ result = run.pull_result("scene", 1000)
 - 하나의 입력을 여러 모델에 연결하고, 별도의 `Output`도 둘 수 있습니다. 이 모델들은 같은 종류의 프레임을 읽습니다. 예를 들어 모두 BGR이어야 합니다.
 - 매칭을 빼도 같은 연결이 그대로 동작합니다. `Output`은 프레임용으로 하나, 결과용으로 하나가 됩니다.
 
+## 모델의 입력 매칭하기 {#model-inputs}
+
+입력이 여러 개인 모델은 각 입력을 서로 다른 브랜치에서 받을 수 있습니다. 예를 들어 카메라 두 대가 본 것을 읽는 특징 매처가 있습니다. 모델의 `RouteOptions`에 `match_within`을 설정하고, 모든 입력에 브랜치를 하나씩 연결하세요. 그러면 모델은 실행할 때마다 캡처 시각의 차이가 그 값 이내인 항목을 입력마다 하나씩 읽습니다.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+Model::Options tensors;
+tensors.preprocess.kind = InputKind::Tensor; // ready tensors, no image
+Model matcher(package, tensors);
+
+Model::RouteOptions route;
+route.match_within = 10ms;
+const Graph match = matcher.graph(route); // connect this one object to every branch
+
+Graph app;
+for (const std::string& name : match.inputs()) { // encoding0, descriptors0, encoding1, descriptors1
+  app.connect(nodes::Input(name), match);        // no shape: the model knows it
+}
+app.connect(match, nodes::Output("scores"));
+Run run = app.build();
+
+// left_points and the others: tensors in TensorMemory::DSP.
+run.push("encoding0", {stamped(left_points, left_captured_ns)});
+run.push("descriptors0", {stamped(left_features, left_captured_ns)});
+run.push("encoding1", {stamped(right_points, right_captured_ns)});
+run.push("descriptors1", {stamped(right_features, right_captured_ns)});
+const Result<TensorList> scores = run.pull("scores", 1000ms);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+tensors = pyneat.ModelOptions()
+tensors.preprocess.kind = pyneat.InputKind.Tensor  # ready tensors, no image
+matcher = pyneat.Model(package, tensors)
+
+route = pyneat.ModelRouteOptions()
+route.match_within_ms = 10
+match = matcher.graph(route)  # connect this one object to every branch
+
+app = pyneat.Graph()
+for name in match.inputs():  # encoding0, descriptors0, encoding1, descriptors1
+  app.connect(pyneat.nodes.input(name), match)  # no shape: the model knows it
+app.connect(match, pyneat.nodes.output("scores"))
+run = app.build()
+
+dsp = pyneat.TensorMemory.DSP
+run.push("encoding0", [stamped(left_points, left_captured_ns, memory=dsp)])
+run.push("descriptors0", [stamped(left_features, left_captured_ns, memory=dsp)])
+run.push("encoding1", [stamped(right_points, right_captured_ns, memory=dsp)])
+run.push("descriptors1", [stamped(right_features, right_captured_ns, memory=dsp)])
+scores = run.pull_result("scores", 1000)
+```
+
+</CodeTab>
+</CodeTabs>
+
+- **`Input`의 이름은 모델 입력의 이름과 같습니다.** `match.inputs()`가 그 목록을 알려 줍니다. 옵션이 없는 `Input`은 형상과 자료형을 모델에서 가져옵니다. 다른 텐서를 선언한 것은 빌드할 때 거부됩니다.
+- **결과의 시각은 가장 오래된 항목의 시각입니다.** `frame_id`와 `stream_name`은 가장 먼저 연결한 브랜치의 것입니다.
+- **저장해 둔 하나의 뷰와 매칭하려면 그 항목을 다시 사용하세요**: `route.reuse_last = {{"encoding1", any_age}, {"descriptors1", any_age}}`. 여기서 `any_age = std::chrono::milliseconds::max()`입니다. Python에서는 `route.reuse_last = {"encoding1": None, "descriptors1": None}`입니다. 이 항목들을 첫 프레임보다 늦지 않은 시각으로 먼저 push하세요. 그 전에 다른 입력에 push한 것에서는 결과가 나오지 않으며, 시간이 초과된 pull은 아직 항목을 주지 않은 입력의 이름을 알려 줍니다. 이때 결과의 `frame_id`는 `reuse_last`에 없는 첫 번째 브랜치의 것입니다.
+- **`TensorMemory::DSP`에 있는 텐서를 push하세요.** 모델이 복사 없이 읽습니다. CPU 메모리에 있는 텐서는 push할 때 거부됩니다.
+- 시각 없이 모든 입력을 함께 push하려면 `match_within`을 설정하지 않고 `Model::build`를 사용하세요.
+
 ## 결과를 브랜치 이름으로 읽기
 
 `result["cloud"]`는 브랜치 `cloud`의 항목입니다. 다른 이름을 지정하면 `std::out_of_range`(Python에서는 `KeyError`)가 발생하며, 메시지에 브랜치 목록이 표시됩니다. 리스트(C++에서는 `*result`, Python에서는 `result.value()`)에는 브랜치를 연결한 순서대로 항목이 들어 있습니다.
@@ -425,8 +491,9 @@ MIPI 카메라의 버퍼는 최대 128개입니다. 기본 옵션에서는 초�
 ## 이 버전의 제한 사항
 
 - 카메라의 인코딩된 스트림, 하나의 모델로 합친 여러 카메라, 다른 모델 뒤에 있는 모델은 브랜치가 될 수 없습니다. `Graph::build`가 이를 거부하고 이유를 알려 줍니다.
-- 입력이 여러 개인 모델은 매칭에 넣을 수 없습니다. 따로 실행하여 결과를 pull한 다음, 해당 프레임의 스탬프를 붙여 매칭의 입력에 push하세요.
+- [모델의 입력](#model-inputs)은 push한 항목끼리 매칭됩니다. 카메라의 프레임이나 다른 모델의 결과는 먼저 pull한 다음, 해당 스탬프를 붙여 push하세요.
+- 입력이 여러 개인 모델의 결과는 매칭의 브랜치가 될 수 없습니다. 결과를 pull한 다음, 해당 스탬프를 붙여 매칭의 입력에 push하세요.
 - 카메라는 매칭과 같은 그래프의 `GraphLinkPolicy::RealtimeLatestByStream` 링크에 동시에 속할 수 없습니다.
 - 카메라 모델의 결과를 별도의 `Output`으로도 보낸다면 그쪽도 pull하세요. 그쪽이 가득 차면 모델이 멈추고, 매칭의 해당 브랜치도 함께 멈춥니다.
-- 매칭 결과는 `Output`으로 가며, 모델이나 다른 매칭으로는 갈 수 없습니다.
+- `Output`에서 이루어진 매칭의 결과는 `Output`으로 가며, 모델이나 다른 매칭으로는 갈 수 없습니다.
 - `match_within`과 `combine_policy`는 함께 사용할 수 없습니다. `CombinePolicy::ByFrame`은 `frame_id`가 같은 항목을 짝짓습니다. [팬인](/develop-apps/development-workflow/graph#fan-in-using-connect)을 참조하세요.

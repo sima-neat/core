@@ -48,12 +48,12 @@ Tensor stamped(const Tensor& tensor, std::int64_t captured_ns, std::int64_t fram
 <CodeTab label="Python" lang="python">
 
 ```python
-def stamped(array, captured_ns, frame_id=-1):
+def stamped(array, captured_ns, frame_id=-1, memory=pyneat.TensorMemory.CPU):
   """The array as an item, captured at `captured_ns` of time.monotonic_ns()."""
   stamp = pyneat.Stamp(
       frame_id=frame_id,
       source_time=pyneat.TimePoint(captured_ns, pyneat.ClockId.Monotonic))
-  tensor = pyneat.Tensor.from_numpy(array, copy=True, memory=pyneat.TensorMemory.CPU)
+  tensor = pyneat.Tensor.from_numpy(array, copy=True, memory=memory)
   return tensor.with_stamp(stamp)
 ```
 
@@ -258,6 +258,72 @@ result = run.pull_result("scene", 1000)
 - An input can go to several models and have an `Output` of its own as well. The models read the same kind of frame: all of them BGR, for example.
 - Leave out the match, and the same connections still work: one `Output` with the frames and one with the results.
 
+## Match the inputs of a model {#model-inputs}
+
+A model of several inputs can take each of them from a branch of its own: a feature matcher, for example, that reads what two cameras saw. Set `match_within` in the model's `RouteOptions`, and connect one branch to every input. Each run of the model then reads one item of each input, captured at most that far apart.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+Model::Options tensors;
+tensors.preprocess.kind = InputKind::Tensor; // ready tensors, no image
+Model matcher(package, tensors);
+
+Model::RouteOptions route;
+route.match_within = 10ms;
+const Graph match = matcher.graph(route); // connect this one object to every branch
+
+Graph app;
+for (const std::string& name : match.inputs()) { // encoding0, descriptors0, encoding1, descriptors1
+  app.connect(nodes::Input(name), match);        // no shape: the model knows it
+}
+app.connect(match, nodes::Output("scores"));
+Run run = app.build();
+
+// left_points and the others: tensors in TensorMemory::DSP.
+run.push("encoding0", {stamped(left_points, left_captured_ns)});
+run.push("descriptors0", {stamped(left_features, left_captured_ns)});
+run.push("encoding1", {stamped(right_points, right_captured_ns)});
+run.push("descriptors1", {stamped(right_features, right_captured_ns)});
+const Result<TensorList> scores = run.pull("scores", 1000ms);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+tensors = pyneat.ModelOptions()
+tensors.preprocess.kind = pyneat.InputKind.Tensor  # ready tensors, no image
+matcher = pyneat.Model(package, tensors)
+
+route = pyneat.ModelRouteOptions()
+route.match_within_ms = 10
+match = matcher.graph(route)  # connect this one object to every branch
+
+app = pyneat.Graph()
+for name in match.inputs():  # encoding0, descriptors0, encoding1, descriptors1
+  app.connect(pyneat.nodes.input(name), match)  # no shape: the model knows it
+app.connect(match, pyneat.nodes.output("scores"))
+run = app.build()
+
+dsp = pyneat.TensorMemory.DSP
+run.push("encoding0", [stamped(left_points, left_captured_ns, memory=dsp)])
+run.push("descriptors0", [stamped(left_features, left_captured_ns, memory=dsp)])
+run.push("encoding1", [stamped(right_points, right_captured_ns, memory=dsp)])
+run.push("descriptors1", [stamped(right_features, right_captured_ns, memory=dsp)])
+scores = run.pull_result("scores", 1000)
+```
+
+</CodeTab>
+</CodeTabs>
+
+- **An `Input` has the name of the model's input.** `match.inputs()` lists them. An `Input` without options takes the shape and type from the model; one that declares another tensor is refused at build.
+- **A result has the time of its oldest item**, and the `frame_id` and `stream_name` of the branch you connected first.
+- **To match against one stored view, use its items again**: `route.reuse_last = {{"encoding1", any_age}, {"descriptors1", any_age}}`, with `any_age = std::chrono::milliseconds::max()`. In Python: `route.reuse_last = {"encoding1": None, "descriptors1": None}`. Push these items first, with a time that is not later than the first frame's. What you push into the other inputs before that gives no result, and a pull that times out names the input that has given no item yet. The result then has the `frame_id` of the first branch that is not in `reuse_last`.
+- **Push tensors in `TensorMemory::DSP`**: the model reads them without a copy. A push refuses a tensor in CPU memory.
+- To push all inputs together, without times, use `Model::build` and leave `match_within` unset.
+
 ## Read a result by branch name
 
 `result["cloud"]` is the item of the branch `cloud`. Another name throws `std::out_of_range` (Python: `KeyError`), and the text lists the branches. The list, `*result` in C++ and `result.value()` in Python, holds the items in the order you connected the branches.
@@ -425,8 +491,9 @@ A camera of a match behaves as it does without one:
 ## Limits in this version
 
 - A branch is not a camera's encoded stream, cameras joined into one model, or a model behind another model. `Graph::build` refuses them and says why.
-- A model of several inputs is not in a match. Run it by itself, pull its results, and push them into an input of the match with the stamp of their frame.
+- The [inputs of a model](#model-inputs) are matched from what you push. Pull a camera's frames or another model's results first, and push them with their stamp.
+- The results of a model of several inputs are not a branch of a match. Pull them, and push them into an input of the match with their stamp.
 - A camera cannot be in a match and also in a `GraphLinkPolicy::RealtimeLatestByStream` link of the same graph.
 - When the results of a camera's model also go to an `Output` of their own, pull that one too: a full one stops the model, and with it the match's branch.
-- The results of a match go to `Output`s, not into a model or another match.
+- The results of a match at an `Output` go to `Output`s, not into a model or another match.
 - `match_within` and `combine_policy` exclude each other. `CombinePolicy::ByFrame` pairs items by equal `frame_id`; see [fan-in](/develop-apps/development-workflow/graph#fan-in-using-connect).
