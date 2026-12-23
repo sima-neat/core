@@ -28,6 +28,7 @@
 #include "pipeline/internal/PublicInputContract.h"
 #include "pipeline/internal/RealtimeLinkOptions.h"
 #include "pipeline/runtime/DataflowCameraGraph.h"
+#include "pipeline/runtime/DataflowMatch.h"
 #include "pipeline/runtime/RunCore.h"
 
 #if defined(SIMANEAT_WITH_DATAFLOW)
@@ -180,6 +181,20 @@ bool DataflowGraphAccess::camera(const Graph& graph) {
                      [](const auto& node) {
                        return node && dataflow_camera_node(*node) == DataflowCameraNode::Source;
                      });
+}
+
+void DataflowGraphAccess::refuse_match(const Graph& graph, const char* where) {
+  if (!graph.composition_) {
+    return;
+  }
+  for (const auto& vertex : graph.composition_->vertices) {
+    const auto* output = dynamic_cast<const Output*>(vertex.pipeline_node.get());
+    if (output && sets_match(output->options())) {
+      const std::string& name = output->endpoint_name();
+      throw_match_mistake(where ? where : "Graph::build",
+                          match_on_gstreamer(name.empty() ? "output" : name, output->options()));
+    }
+  }
 }
 
 std::shared_ptr<const pipeline_internal::ModelRouteOrigin>

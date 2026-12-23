@@ -362,8 +362,13 @@ template <class... Args> std::shared_ptr<RunCore> build_impl(const Args&...) {
 #endif // SIMANEAT_WITH_DATAFLOW
 
 // The common head of the four entries: a Run for GStreamer, or no runtime in this build.
-template <class Build> std::shared_ptr<RunCore> dispatch(const char* where, Build&& build) {
-  if (!wants_dataflow() || session_build_recording_segment_plan()) {
+template <class Build>
+std::shared_ptr<RunCore> dispatch(const Graph& graph, const char* where, Build&& build) {
+  if (!wants_dataflow()) {
+    DataflowGraphAccess::refuse_match(graph, where);
+    return nullptr;
+  }
+  if (session_build_recording_segment_plan()) {
     return nullptr;
   }
 #if defined(SIMANEAT_WITH_DATAFLOW)
@@ -380,13 +385,14 @@ template <class Build> std::shared_ptr<RunCore> dispatch(const char* where, Buil
 
 std::shared_ptr<RunCore> DataflowGraphAccess::build(const Graph& graph, const RunOptions& opt,
                                                     RunMode mode, const char* where) {
-  return dispatch(where, [&] { return build_impl(graph, opt, mode, DataflowSeed{}, where); });
+  return dispatch(graph, where,
+                  [&] { return build_impl(graph, opt, mode, DataflowSeed{}, where); });
 }
 
 std::shared_ptr<RunCore> DataflowGraphAccess::build(const Graph& graph, const RunOptions& opt,
                                                     RunMode mode, const TensorList& seed,
                                                     const char* where) {
-  return dispatch(where, [&] {
+  return dispatch(graph, where, [&] {
     if (seed.empty()) {
       throw std::runtime_error("Graph::build(inputs): empty tensor list");
     }
@@ -413,7 +419,7 @@ std::shared_ptr<RunCore> DataflowGraphAccess::build(const Graph& graph, const Ru
 std::shared_ptr<RunCore> DataflowGraphAccess::build(const Graph& graph, const RunOptions& opt,
                                                     RunMode mode, const Sample& seed,
                                                     const char* where) {
-  return dispatch(where, [&] {
+  return dispatch(graph, where, [&] {
     if (seed.empty()) {
       throw std::runtime_error("Graph::build(inputs): empty sample list");
     }
@@ -436,7 +442,7 @@ std::shared_ptr<RunCore> DataflowGraphAccess::build(const Graph& graph, const Ru
 std::shared_ptr<RunCore> DataflowGraphAccess::build(const Graph& graph, const RunOptions& opt,
                                                     RunMode mode, const std::vector<cv::Mat>& seed,
                                                     const char* where) {
-  return dispatch(where, [&]() -> std::shared_ptr<RunCore> {
+  return dispatch(graph, where, [&]() -> std::shared_ptr<RunCore> {
 #if defined(SIMA_WITH_OPENCV)
     // GStreamer's own checks and texts (Graph::build_seeded_internal).
     if (seed.empty()) {

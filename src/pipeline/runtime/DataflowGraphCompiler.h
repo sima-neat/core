@@ -53,6 +53,10 @@ struct __attribute__((visibility("hidden"))) DataflowGraphAccess {
   // the build on Dataflow.
   static bool camera(const Graph& graph);
 
+  // Refuses a Graph whose Output matches its branches by capture time, which GStreamer does not
+  // run; a build on GStreamer asks it first.
+  static void refuse_match(const Graph& graph, const char* where);
+
   // The mark of a Model's own build of the Graph on this thread (ModelRouteScope); null for any
   // other build.
   static std::shared_ptr<const pipeline_internal::ModelRouteOrigin>

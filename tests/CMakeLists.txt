@@ -920,6 +920,16 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   set_property(TEST unit_dataflow_endpoints_test APPEND PROPERTY LABELS "unit;dataflow")
 endif()
 
+# Matching by capture time (OutputOptions::match_within, reuse_last): what the options may be, and
+# that GStreamer refuses them.
+if (NOT unit_match_options_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  add_pipeline_test(unit_match_options_test
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_match_options_test.cpp
+    ARGS --backend=gstreamer
+  )
+  set_property(TEST unit_match_options_test APPEND PROPERTY LABELS "unit")
+endif()
+
 # The Dataflow backend's error table (DataflowErrorMap.cpp, compiled into the test because
 # libsima_neat.so hides it): Core's code and whether its action is the GStreamer backend, for each
 # runtime Error. No
