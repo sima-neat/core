@@ -346,10 +346,12 @@ void DataflowMatchRun::check_frame_size(const Tensor& frame, const DataflowInput
   const std::vector<std::int64_t>& pushed = luma ? luma->shape : frame.shape;
   const std::size_t rank = pushed.size();
   const std::size_t lead = rank == 4U ? 1U : 0U;
-  const auto declared = [&input](std::size_t axis) {
-    const std::vector<std::int64_t>& shape = input.input.shape;
-    return shape.empty() ? std::int64_t{axis == 0U ? input.input.height : input.input.width}
-                         : shape[shape.size() - 3U + axis];
+  // The frame the route was built for ([1, height, width, channels]); an NV12 route's port is
+  // bytes, and its Input declares the size (plan_input_models).
+  const std::vector<std::int64_t>& built = input.model->input_shape;
+  const auto declared = [&](std::size_t axis) {
+    return built.size() == 4U ? built[1U + axis]
+                              : std::int64_t{axis == 0U ? input.input.height : input.input.width};
   };
   if (rank < 2U || rank > 4U || (pushed[lead] == declared(0) && pushed[lead + 1U] == declared(1))) {
     return;

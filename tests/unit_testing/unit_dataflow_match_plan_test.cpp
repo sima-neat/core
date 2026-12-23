@@ -23,6 +23,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 
 namespace {
@@ -391,6 +392,30 @@ void pushed_model_rows(const std::string& package) {
                      "beside it, and the Models behind one Input on this backend read one form: "
                      "give it an Input of its own, and push each item into both",
                      "a BGR and an RGB Model");
+  }
+  {
+    // A declared shape that is no frame.
+    InputOptions flat;
+    flat.shape = {640, 3};
+    flat.dtype = TensorDType::UInt8;
+    require_contains(refusal(beside(nodes::Input("frames", flat), model)),
+                     "the Input's declared shape is not a UInt8 frame [height, width, channels]",
+                     "a shape of rank 2");
+  }
+  // Two sources in front of one Model: its results are of neither.
+  for (const auto& [first, second_source, named] :
+       {std::tuple(nodes::Input("left"), nodes::Input("right"),
+                   "node Input 'left' and node Input 'right'"),
+        std::tuple(camera("cam0"), camera("cam1"), "node CameraInput")}) {
+    const auto both = nodes::Output("both");
+    Graph app;
+    app.connect(first, both).connect(second_source, both).connect(both, model);
+    app.connect(model, objects).connect(objects, scene).connect(input("cloud"), scene);
+    const std::string text = refusal(app);
+    require_contains(text, "branch \"objects\" of Output \"scene\" is not carried", "two sources");
+    require_contains(text, named, "two sources: which");
+    require_contains(text, "and a branch of a match is one source: put a Model behind each",
+                     "two sources: what to do");
   }
   {
     const auto source = frames();

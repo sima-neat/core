@@ -693,18 +693,34 @@ Qualification qualify(const DataflowGraphView& view) {
           source.index = input_of[source.vertex];
           continue;
         }
-        const auto model =
-            std::find_if(q.models.begin(), q.models.end(), [&source](const auto& behind) {
-              return behind.stages.back() == source.vertex;
-            });
-        if (model != q.models.end()) {
-          source.from = From::InputModel;
-          source.index = static_cast<std::size_t>(model - q.models.begin());
-          continue;
-        }
         const std::string branch =
             "branch \"" + match.branches[k].name + "\" of Output \"" + match.name + "\"";
         const std::vector<CameraChain>& chains = q.camera.chains;
+        // The Inputs and cameras whose items the branch's Model takes: one, or its results would
+        // not say whose they are.
+        std::vector<std::size_t> behind;
+        for (const Qualification::Model& model : q.models) {
+          if (model.stages.back() == source.vertex) {
+            source.from = From::InputModel;
+            source.index = static_cast<std::size_t>(&model - q.models.data());
+            behind.push_back(q.inputs[model.input]);
+          }
+        }
+        for (const CameraChain& chain : chains) {
+          if (!chain.stages.empty() && chain.stages.back() == source.vertex) {
+            behind.push_back(chain.source);
+          }
+        }
+        if (behind.size() > 1U) {
+          decline(branch, "it comes from node " + match.branches[k].from +
+                              ", which takes the items of node " + text(behind[0]) + " and node " +
+                              text(behind[1]) +
+                              ", and a branch of a match is one source: put a Model behind each");
+          return false;
+        }
+        if (source.from == From::InputModel) {
+          continue;
+        }
         const auto chain = std::find_if(chains.begin(), chains.end(), [&](const CameraChain& c) {
           return source.vertex == c.frames_queue ||
                  std::find(c.nodes.begin(), c.nodes.end(), source.vertex) != c.nodes.end() ||
