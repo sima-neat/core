@@ -953,6 +953,18 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   set_property(TEST unit_dataflow_endpoints_test APPEND PROPERTY LABELS "unit;dataflow")
 endif()
 
+# Sample::attributes on the Dataflow backend: each frame's own, whatever is dropped, matched or
+# pulled late, and a bounded number of them kept.
+if (SIMANEAT_DATAFLOW_LINKED AND
+    NOT unit_dataflow_attributes_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  add_pipeline_test(unit_dataflow_attributes_test
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_attributes_test.cpp
+    ARGS --backend=dataflow
+  )
+  set_tests_properties(unit_dataflow_attributes_test PROPERTIES TIMEOUT 300)
+  set_property(TEST unit_dataflow_attributes_test APPEND PROPERTY LABELS "unit;dataflow")
+endif()
+
 # Matching by capture time (OutputOptions::match_within, reuse_last): what the options and the
 # branches may be, on both backends; what the graph compiler plans; and matches of pushed items.
 if (NOT unit_match_options_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)

@@ -80,9 +80,38 @@ def test_push_rejects_nul_key_and_accepts_corrected_sample(method):
         del sample.attributes["bad\0key"]
         sample.attributes["image-index"] = "42"
         assert push([sample])
-        result = run.pull(timeout_ms=2000)
-        assert result is not None
+        assert run.pull_result(timeout_ms=5000).ok  # Tensors have no attributes
+        result = run.run([sample], timeout_ms=5000)
         assert dict(result.attributes) == {"image-index": "42"}
+    finally:
+        run.close()
+
+
+def test_each_pushed_frame_keeps_its_own_attributes():
+    def frame(index):
+        return pyneat.Tensor.from_numpy(
+            np.full((24, 32, 3), index, np.uint8),
+            copy=True,
+            image_format=pyneat.PixelFormat.RGB,
+        )
+
+    def sample_of(index):
+        sample = pyneat.make_tensor_sample("frame", frame(index))
+        sample.frame_id = 100 + index
+        if index % 3 != 0:
+            sample.attributes = {"index": str(index), "note": "caf\u00e9"}
+        return sample
+
+    graph = pyneat.Graph("pushed_attributes")
+    graph.add(pyneat.nodes.input("in"))
+    graph.add(pyneat.nodes.output("out"))
+    run = graph.build([frame(0)])
+    try:
+        for index in range(1, 10):
+            result = run.run([sample_of(index)], timeout_ms=5000)
+            assert result.frame_id == 100 + index
+            expected = {} if index % 3 == 0 else {"index": str(index), "note": "caf\u00e9"}
+            assert dict(result.attributes) == expected
     finally:
         run.close()
 

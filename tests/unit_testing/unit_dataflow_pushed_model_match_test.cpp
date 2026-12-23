@@ -6,6 +6,7 @@
 //   nothing lost      200 frames as fast as push() takes them, and with a cloud pushed in turn
 //   Models            two behind one Input, their own Outputs beside the match; no match at all
 //   latency           an Output of the frames and one behind the Model count it from the push
+//   attributes        Sample::attributes of the frame on its results, in a match and beside it
 //   results           OutputMemory::Owned; no writing into a branch
 //   ends              close_input() after the last results; stop() under a waiting push
 //   refused           a frame of another size; an Input that declares another format
@@ -352,6 +353,43 @@ void several_models() {
   }
 }
 
+// A frame's attributes come out with the frame, with its Model's results and with both in a match.
+void attributes() {
+  const Model model = detector(PreprocessColorFormat::BGR);
+  const auto input = nodes::Input("frames", frames_input(FormatTag::BGR));
+  const auto objects = nodes::Output("objects");
+  const auto scene = nodes::Output("scene", {.match_within = 0ms});
+  Graph app;
+  app.connect(input, scene).connect(input, model).connect(model, objects).connect(objects, scene);
+  app.connect(model, nodes::Output("own"));
+  Run run = app.build(options());
+  for (std::int64_t k = 0; k < 12; ++k) {
+    Sample sample;
+    sample.kind = SampleKind::Tensor;
+    sample.tensor = frame(k);
+    sample.frame_id = 100 + k;
+    sample.pts_ns = k * kPeriodNs;
+    if (k % 3 != 0) {
+      sample.attributes = {{"frame", std::to_string(k)}};
+    }
+    require(run.push("frames", sample), "push: " + run.last_error());
+    for (const char* const output : {"own", "scene"}) {
+      Sample out;
+      PullError error;
+      require(run.pull(output, static_cast<int>(kSoon.count()), out, &error) == PullStatus::Ok,
+              std::string(output) + ": " + error.message);
+      const bool matched = out.kind == SampleKind::Bundle;
+      require(matched == (std::string(output) == "scene"), "a match is a Bundle");
+      require(!matched || out.attributes.empty(), "a match merges no attributes");
+      for (const Sample& item : matched ? out.fields : std::vector<Sample>{out}) {
+        require(item.attributes == sample.attributes, std::string(output) + ": the frame's own");
+        require(item.frame_id == 100 + k, std::string(output) + ": the frame's frame_id");
+      }
+    }
+  }
+  run.close();
+}
+
 // Frames without a capture time: each Output counts from the push to its pull.
 void latency() {
   const auto input = nodes::Input("frames", frames_input(FormatTag::BGR));
@@ -452,6 +490,7 @@ RUN_BACKEND_TEST("unit_dataflow_pushed_model_match_test", ([] {
                    each_frame_beside_its_result();
                    a_tensor_input();
                    several_models();
+                   attributes();
                    latency();
                    another_size();
                    another_format();

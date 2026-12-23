@@ -57,6 +57,8 @@
 //                DropIncoming: a proposed frame_id comes back as it was pushed (repeated and
 //                falling ones too), and a frame pushed without one takes the next of the
 //                process's input frame ids
+//   attributes   (Dataflow) Sample::attributes under the three policies: each output has its own
+//                frame's and the frame_id that frame proposed, and none for a frame without
 //   stamps       what the first tensor's Stamp proposes, on the result: the frame_id, the
 //                stream_name and the time's nanoseconds on both backends; on Dataflow the time's
 //                clock and the flags too, by push, try_push, run and a record of the tensors. A
@@ -573,6 +575,31 @@ void frame_ids(const Fixture& fx, OverflowPolicy policy, const char* name) {
   runner.close();
 }
 
+void attributes(const Fixture& fx, OverflowPolicy policy) {
+  Model model = model_of(fx);
+  RunOptions options;
+  options.queue_depth = 1;
+  options.overflow_policy = policy;
+  Model::Runner runner = model.build(fx.frames[0], Model::RouteOptions{}, options);
+  const std::int64_t ids[] = {-1, 7, 7, 3, -1, 100, 2};
+  for (std::size_t i = 0; i < std::size(ids); ++i) {
+    Sample frame;
+    frame.kind = SampleKind::TensorSet;
+    frame.tensors = fx.frames[i % kSets];
+    frame.frame_id = ids[i];
+    if (i % 3 != 2) {
+      frame.attributes = {{"frame", std::to_string(i)}};
+    }
+    require(runner.push(frame), "attributes: a push returned false");
+    const Sample out = pulled(runner);
+    require(out.attributes == frame.attributes,
+            "attributes: output " + std::to_string(i) + " has not its frame's");
+    require(ids[i] >= 0 ? out.frame_id == ids[i] : out.frame_id >= 0,
+            "attributes: frame " + std::to_string(i) + " names " + std::to_string(out.frame_id));
+  }
+  runner.close();
+}
+
 void stamps(const Fixture& fx, sima_test::Reference& ref) {
   Model model = model_of(fx);
   Model::Runner runner = model.build(fx.frames[0]);
@@ -786,6 +813,14 @@ int main(int argc, char** argv) {
       frame_ids(fx, OverflowPolicy::KeepLatest, "KeepLatest");
       frame_ids(fx, OverflowPolicy::DropIncoming, "DropIncoming");
     });
+    if (sima_test::on_dataflow()) {
+      row("attributes", [&] {
+        for (const OverflowPolicy policy :
+             {OverflowPolicy::Block, OverflowPolicy::KeepLatest, OverflowPolicy::DropIncoming}) {
+          attributes(fx, policy);
+        }
+      });
+    }
     row("stamps", [&] { stamps(fx, ref); });
     if (only.empty()) {
       ref.finish();
