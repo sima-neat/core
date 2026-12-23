@@ -72,15 +72,28 @@ struct DataflowCameraRun {
   /// The chain ends encoded: each pull is one access unit (no decoder; `decoder` is the source,
   /// `frame` holds only the stream's visible size).
   bool encoded = false;
-  EncodedSpec::Codec codec = EncodedSpec::Codec::H264; ///< the units' codec (its config's)
-  /// An encoded unit's duration (an encoded chain's or a tap's): h264parse's, from the SPS's
-  /// timing (dataflow_encoded_unit_duration); -1 when none.
-  std::int64_t unit_duration_ns = -1;
-  /// The caps text of the units an encoded chain or a tap hands out, made at the start from the
-  /// stream's description (dataflow_encoded_caps), or a USB camera's mode.
-  std::string caps;
-  /// What a pulled message is: the model route's output (`binding.pulled`), or the decoder's frame.
-  DataflowInputBinding binding;
+  /// The access units an encoded chain or a tap hands out.
+  struct Units {
+    EncodedSpec::Codec codec = EncodedSpec::Codec::H264; ///< its config's
+    /// The units' caps text, made at the start from the stream's description
+    /// (dataflow_encoded_caps), or a USB camera's mode.
+    std::string caps;
+    /// A unit's duration: h264parse's, from the SPS's timing (dataflow_encoded_unit_duration); -1
+    /// when none.
+    std::int64_t duration_ns = -1;
+  };
+  /// A Model's route behind a camera's frames or behind the merge.
+  struct Route {
+    std::shared_ptr<const DataflowModelRoute> model; ///< null: no Model there
+    std::shared_ptr<void> loaded;                    ///< its loaded model and kernels
+    /// Behind a merge of unlike cameras: per layout, its route and its streams, and the route's
+    /// pulled tensor with each stream's facts (DataflowPulledTensor::stream_preprocess).
+    std::vector<DataflowLayoutRoute> layouts;
+    std::shared_ptr<DataflowPulledTensor> pulled;
+    /// What a pulled message of its results is: the route's output (`binding.pulled`, which points
+    /// to `pulled` when there is one).
+    DataflowInputBinding binding;
+  };
   DataflowDecodedFrame frame; ///< the decoder's frame layout
   /// The first answered camera's colorimetry (Chain::colorimetry), the run's own.
   std::string colorimetry;
@@ -102,8 +115,15 @@ struct DataflowCameraRun {
     /// stream's name, and whether they carry no stream name (dataflow_camera_frames_name: a
     /// CameraInput's buffer name; no stream name unless merged).
     DataflowCameraFramesName name;
+    Units units; ///< its encoded chain's or its tap's
+    Route route; ///< its own Model's
   };
   std::vector<Chain> chains;
+  Route merged_route; ///< the Model's behind the merge
+  /// The route whose results a Fetch of camera `camera` (Fetched::camera) takes.
+  [[nodiscard]] const Route& route_of(std::uint32_t camera) const noexcept {
+    return camera == kMerged ? merged_route : chains[camera].route;
+  }
   /// Each camera of the component (its chains, in order): what a failed pull names of it
   /// (dataflow_camera_codec).
   std::vector<DataflowCameraCodec> cameras;
@@ -114,13 +134,6 @@ struct DataflowCameraRun {
   /// fraction exactly (30000/1001 stays so); 0 / 0: the fraction of framerate_milli.
   std::uint32_t caps_fps_num = 0;
   std::uint32_t caps_fps_den = 0;
-  std::shared_ptr<const DataflowModelRoute> model; ///< the route behind the decoder, or null
-  std::shared_ptr<void> loaded;                    ///< its loaded model and kernels
-  /// A merge of unlike cameras in front of the route: per layout, its route and its streams.
-  std::vector<DataflowLayoutRoute> layout_routes;
-  /// Behind a merge of unlike cameras, the route's pulled tensor with each stream's facts
-  /// (DataflowPulledTensor::stream_preprocess), which `binding.pulled` points to; else null.
-  std::shared_ptr<DataflowPulledTensor> pulled;
 };
 
 // The frames link behind the decoder: its overflow, the one place that decides

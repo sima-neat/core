@@ -1548,18 +1548,26 @@ private:
       return PullStatus::Error;
     }
     df::Message message = std::get<df::Message>(std::move(pulled));
-    const df::MediaRow* const row = message.media();
-    const std::int64_t pts = row ? row->pts : -1;
     const df::Stamp& at = message.stamp();
     taken.published_ns = at.source_time.clock == df::ClockId::Monotonic && at.source_time.ns > 0
                              ? at.source_time.ns
                              : -1;
+    camera_item(camera, fetched, std::move(message), sample, list);
+    count_pulled(taken);
+    return PullStatus::Ok;
+  }
+
+  // The message of a camera (`fetched`: whose, and whether it is a unit, a Model's result or a
+  // frame) as a pull gives it: into `sample`, or into `list` when `sample` is null.
+  void camera_item(const DataflowCameraRun& camera, const DataflowCameraRun::Fetched& fetched,
+                   df::Message message, Sample* sample, TensorList* list) const {
+    const df::MediaRow* const row = message.media();
+    const std::int64_t pts = row ? row->pts : -1;
     const bool owned = owned_output() || fetched.copied;
     if (fetched.units) {
       // An encoded unit (a chain that ends encoded, or a tap beside the decoder), as GStreamer's
       // Run hands an encoded buffer (InputStreamPull: make_encoded_sample).
-      const std::uint32_t units_of =
-          dataflow_frame_camera(camera, fetched.camera, message.stamp().stream.value);
+      const DataflowCameraRun::Units& units = camera.chains[fetched.camera].units;
       if (sample) {
         TensorList tensors = std::move(sample->tensors);
         tensors.clear();
@@ -1567,13 +1575,13 @@ private:
         out = Sample{};
         out.kind = SampleKind::TensorSet;
         out.owned = owned;
-        out.media_type = dataflow_encoded_media_type(camera.codec);
+        out.media_type = dataflow_encoded_media_type(units.codec);
         out.payload_type = PayloadType::Encoded;
         // No payload_tag: GStreamer's pull of h264parse's units states none (board rows).
-        out.caps_string = camera.caps;
+        out.caps_string = units.caps;
         out.tensors = std::move(tensors);
         Tensor& unit = out.tensors.emplace_back();
-        encoded_unit(camera, units_of, owned, message, unit);
+        encoded_unit(camera.chains[fetched.camera], owned, message, unit);
         pipeline_internal::apply_pulled_stamp(unit.stamp(), out);
         // GStreamer's units come from h264parse, which names no buffer (no GstSimaMeta): no
         // label, no segment name (InputStreamPull: fill_output_meta_from_sample).
@@ -1583,13 +1591,12 @@ private:
         out.orig_input_seq = -1;
         out.pts_ns = pts;
         out.dts_ns = -1;
-        out.duration_ns = camera.unit_duration_ns;
+        out.duration_ns = units.duration_ns;
       } else {
         list->clear();
-        encoded_unit(camera, units_of, owned, message, list->emplace_back());
+        encoded_unit(camera.chains[fetched.camera], owned, message, list->emplace_back());
       }
-      count_pulled(taken);
-      return PullStatus::Ok;
+      return;
     }
     // The camera whose frame this is (behind a merge: its stream's), which describes it.
     const std::uint32_t of =
@@ -1598,8 +1605,8 @@ private:
       TensorList tensors = std::move(sample->tensors);
       tensors.clear();
       if (fetched.routed) {
-        *sample = dataflow_device::pulled_sample(camera.binding, streams_, owned,
-                                                 std::move(message), std::move(tensors),
+        *sample = dataflow_device::pulled_sample(camera.route_of(fetched.camera).binding, streams_,
+                                                 owned, std::move(message), std::move(tensors),
                                                  dataflow_camera_frame_duration(camera, of));
       } else {
         Sample& out = *sample;
@@ -1636,14 +1643,13 @@ private:
       sample->dts_ns = -1;
       sample->duration_ns = dataflow_camera_frame_duration(camera, of);
     } else if (fetched.routed) {
-      dataflow_device::pulled_tensors(camera.binding, streams_, owned, std::move(message), *list,
+      dataflow_device::pulled_tensors(camera.route_of(fetched.camera).binding, streams_, owned,
+                                      std::move(message), *list,
                                       dataflow_camera_frame_duration(camera, of));
     } else {
       list->clear();
       camera_frame(camera, of, owned, message, list->emplace_back());
     }
-    count_pulled(taken);
-    return PullStatus::Ok;
   }
 
   // A camera frame without a Model route as the Tensor a pull gives, in a Sample or a TensorList
@@ -1673,14 +1679,12 @@ private:
 
   // An encoded unit (a chain that ends encoded, or a tap beside the decoder) as the Tensor a pull
   // gives, in a Sample or a TensorList alike: its bytes and its envelope (the stamp and the units'
-  // media row: keyframe, pts, after_loss; Tensor::metadata()), of camera `of`
-  // (dataflow_frame_camera); a USB camera's JPEGs of its own carry no stream name.
-  void encoded_unit(const DataflowCameraRun& camera, std::uint32_t of, bool owned,
-                    const df::Message& message, Tensor& out) const {
-    dataflow_device::pulled_encoded_unit(owned, message, camera.codec, out);
-    out.envelope =
-        camera_envelope(message, camera.unit_duration_ns,
-                        of < camera.chains.size() && camera.chains[of].name.units_unnamed);
+  // media row: keyframe, pts, after_loss; Tensor::metadata()), of the camera `chain`; a USB
+  // camera's JPEGs of its own carry no stream name.
+  void encoded_unit(const DataflowCameraRun::Chain& chain, bool owned, const df::Message& message,
+                    Tensor& out) const {
+    dataflow_device::pulled_encoded_unit(owned, message, chain.units.codec, out);
+    out.envelope = camera_envelope(message, chain.units.duration_ns, chain.name.units_unnamed);
   }
 
   /// One per component (one Session): its Run, null for a camera pending at the build.
