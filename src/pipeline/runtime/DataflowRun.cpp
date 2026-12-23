@@ -308,7 +308,7 @@ public:
       }
       DataflowMatchRun* const run =
           match_runs_.emplace_back(std::make_unique<DataflowMatchRun>()).get();
-      if (matched.matches.empty() || matched.matches.front().policy == CombinePolicy::None) {
+      if (matched.matches.empty() || !matched.matches.front().waits()) {
         start_dataflow_match(run, config_, matched, ports_, config_.where.c_str(),
                              pipeline_internal::DataflowErrorSite::Build);
         add_match_slots(*run);
@@ -1022,14 +1022,22 @@ private:
     for (std::size_t k = 0; k < items.size(); ++k) {
       Sample& field = out.fields.emplace_back(branch_sample(o, taken, k, items[k]));
       check_together(taken, k, field.tensors.front());
-      if (taken.match->config->policy != CombinePolicy::None && field.tensors.size() == 1U &&
-          taken.match->bound[k]->tensor_samples.load(std::memory_order_relaxed)) {
+      field.stream_label = (*taken.match->names)[k];
+      field.port_name = (*taken.match->names)[k];
+      const DataflowMatchConfig::Branch& branch = taken.match->config->branches[k];
+      if (!taken.match->config->in_turn() || branch.from != DataflowMatchConfig::From::Input) {
+        continue;
+      }
+      // Of a Combine, what was pushed: in the form it was pushed in, from the Input by its name.
+      const DataflowInputPort& port = *ports_[branch.source];
+      if (!port.config().names.empty()) {
+        field.port_name = port.config().names.front();
+      }
+      if (field.tensors.size() == 1U && port.tensor_samples.load(std::memory_order_relaxed)) {
         field.kind = SampleKind::Tensor;
         field.tensor = std::move(field.tensors.front());
         field.tensors.clear();
       }
-      field.stream_label = (*taken.match->names)[k];
-      field.port_name = (*taken.match->names)[k];
     }
     Stamp stamp;
     codec::core_stamp(set.stamp(), streams_, stamp);
@@ -1139,8 +1147,10 @@ private:
   bool push_item(DataflowInputPort& port, const DataflowPushItem& item) {
     DataflowMatchRun* const match = port.match_run();
     const bool combined = match && match->combine;
-    if (match && !combined) [[unlikely]] {
-      match->check_capture_time(item.proposal, port.index(), port.config().names, item.where);
+    if (match) [[unlikely]] {
+      if (!combined) {
+        match->check_item(item, port);
+      }
       DataflowMatchRun::check_frame_size(item.tensors.front(), port.config(), item.where);
     }
     const DataflowPushOutcome outcome = combined        ? port.push_combined(item)
@@ -1352,9 +1362,13 @@ private:
     if (!matched) {
       taken.published_ns = published_at(fetched.times, stamp.seq, stamp);
     } else {
+      const DataflowMatchConfig& match = *run.matches[fetched.match].config;
+      const auto pushed = std::ranges::find(match.branches, DataflowMatchConfig::From::Input,
+                                            &DataflowMatchConfig::Branch::from);
       const df::TimePoint& captured =
-          run.combine ? df::TimeMatch::items(message).front().stamp().publish_time
-                      : stamp.source_time;
+          match.in_turn() && pushed != match.branches.end()
+              ? df::TimeMatch::items(message)[pushed - match.branches.begin()].stamp().publish_time
+              : stamp.source_time;
       taken.published_ns = captured.clock == df::ClockId::Monotonic ? captured.ns : -1;
     }
     return PullStatus::Ok;
@@ -1392,7 +1406,7 @@ private:
 #endif
     std::string reason;
     if (status == PullStatus::Timeout && timeout_ms != 0) {
-      reason = run.timeout_reason(fetched, timeout_ms);
+      reason = match.config->in_turn() ? "" : run.timeout_reason(fetched, timeout_ms);
     } else if (status == PullStatus::Closed) {
       if (const DataflowMatchConfig::Branch* ended = run.ended_branch(match)) {
 #if defined(SIMANEAT_DATAFLOW_CAMERA)

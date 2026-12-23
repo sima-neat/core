@@ -273,9 +273,13 @@ public:
   }
   // The checks and the binding of push, then the Combine. Stage::Waits: it keeps the item.
   DataflowPushOutcome push_combined(const DataflowPushItem& item);
-  const DataflowInputBinding& binding() const noexcept { // of a bound input
-    return bound()->binding;
+  /// Null until it is bound.
+  Bound* bound() const noexcept {
+    return bound_.load(std::memory_order_acquire);
   }
+  /// A Combine's Input whose items are pushed as Samples of kind Tensor: its field of a Bundle is
+  /// one too, as on GStreamer. Its last item says it: a program uses one form for an Input.
+  std::atomic<bool> tensor_samples{false};
   /// The match's Session it pushes into; null for every other Input.
   DataflowMatchRun* match_run() const noexcept {
     return match_run_;
@@ -473,9 +477,6 @@ public:
     // `slot_bytes` long, aligned to `wrap_mask` + 1 (the Feed's port, port_spec.h slot_bytes and
     // slot_alignment), and, into a device port, device memory of the port's kind. Fixed at bind.
     bool wraps = false;
-    /// A Combine's Input whose items are pushed as Samples of kind Tensor: its field of a Bundle
-    /// is one too, as on GStreamer. Its last item says it: a program uses one form for an Input.
-    std::atomic<bool> tensor_samples{false};
     /// The port's memory is a device's: a pulled message's tensors are built from its
     /// DMA-BUF (dataflow_device::pulled_sample, pulled_tensors). Fixed at bind.
     bool device = false;
@@ -511,9 +512,6 @@ private:
   struct SlotLoan;
   class LentSlot;
 
-  Bound* bound() const noexcept {
-    return bound_.load(std::memory_order_acquire);
-  }
   // Until when a blocking push of this Run waits for a slot and for room: now plus the Run's push
   // timeout (a graph Run), or without a deadline (a plain linear Run, which reads no clock).
   df::Deadline push_deadline() const {
@@ -584,7 +582,7 @@ private:
   bool borrowed_ = false;
   bool merged_ = false;
   DataflowMatchRun* match_run_ = nullptr;
-  std::size_t branch_ = 0; ///< in a Combine (join)
+  std::size_t branch_ = 0; ///< in a Combine (join): its place among the Inputs
   /// Per Model behind the input: the publish instants of the items its route takes. The Feed's
   /// links into the routes come behind those of the input's own Outputs, and have one depth.
   std::unique_ptr<DataflowPublishTimes[]> publish_times_;

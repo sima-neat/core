@@ -165,10 +165,10 @@ struct DataflowInputConfig {
 };
 
 // An Output's match by capture time (OutputOptions::match_within), or its Combine
-// (OutputOptions::combine_policy, of Inputs that feed nothing else): its branches, in the order
-// they were connected, and the Outputs its results go to (the Output itself, or those behind it).
-// Or a Model's match of its inputs (Model::RouteOptions::match_within): the Model runs on each, and
-// its results go to the Outputs.
+// (OutputOptions::combine_policy; of several Inputs, which feed nothing else): its branches, in the
+// order they were connected, and the Outputs its results go to (the Output itself, or those behind
+// it). Or a Model's match of its inputs (Model::RouteOptions::match_within): the Model runs on
+// each, and its results go to the Outputs.
 struct DataflowMatchConfig {
   /// What gives a branch's items: an Input, the results of a Model behind an Input, a camera's
   /// frames, or the results of a camera's Model.
@@ -189,11 +189,34 @@ struct DataflowMatchConfig {
   };
   std::string name; ///< the matching Output's or Model's, for messages
   std::chrono::milliseconds within{0};
-  CombinePolicy policy = CombinePolicy::None; ///< ByFrame, ByPts: a Combine, alone in its Session
+  CombinePolicy policy = CombinePolicy::None; ///< ByFrame, ByPts: a Combine
   /// With a Model the first one is used once: its item gives the results' frame_id and stream.
   std::vector<Branch> branches;
   std::vector<std::size_t> outputs;                ///< DataflowRunConfig::outputs
   std::shared_ptr<const DataflowModelRoute> model; ///< null: an Output's match
+
+  /// A Combine of what is pushed. Nothing drops on the way into its match, so the k-th items of
+  /// its branches belong together. A camera drops: its Combine is a match of equal capture times.
+  bool in_turn() const {
+    return policy != CombinePolicy::None && !branches.front().of_camera();
+  }
+  /// Whether a branch is what is pushed into Input `input`, or a result of its Models.
+  bool takes(std::size_t input) const {
+    return std::any_of(branches.begin(), branches.end(), [input](const Branch& branch) {
+      return !branch.of_camera() && branch.source == input;
+    });
+  }
+  /// A Combine of several Inputs: its frames wait until they are whole (DataflowCombine.h). It is
+  /// alone in its Session.
+  bool waits() const {
+    return in_turn() && std::any_of(branches.begin(), branches.end(), [this](const Branch& branch) {
+             return branch.source != branches.front().source;
+           });
+  }
+  bool of_models() const {
+    return std::any_of(branches.begin(), branches.end(),
+                       [](const Branch& branch) { return branch.from == From::InputModel; });
+  }
 };
 
 // What one Session runs of a graph with matches (DataflowMatchRun.h): the matches that have an

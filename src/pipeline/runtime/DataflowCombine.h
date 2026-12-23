@@ -17,8 +17,9 @@
 // any push, while the Output is full.
 //
 // All Feeds or none. A slot is taken on every Feed first. The last input's Feed is then filled
-// first, the only one that may wait or refuse: the match takes the inputs' items in order, so with
-// room there, there is room on the others. A refused push has changed nothing and can be repeated.
+// first, the only one that may wait or refuse: the match takes the inputs' items in order, and the
+// links of the others are at least as deep (DataflowMatchRun.h), so with room there, there is room
+// on them. A refused push has changed nothing and can be repeated.
 //
 // One lock, mu_, for all that is below; it is never held across a call of the Session, which may
 // wait. Instead `publishing_` names the one frame on its way into the Feeds: the push that set it
@@ -80,16 +81,20 @@ public:
     std::string why;
   };
 
-  // `inputs`: their names. `start` makes the Session when the first frame is whole: every input
-  // has then given an item, which says what it carries. It may throw, and is then asked again.
+  // `inputs`: their names. `make` makes the Session, at the latest when the first frame is whole:
+  // every input has then given an item, which says what it carries. It may throw, and is then
+  // asked again. Of the inputs' Feeds the last one's links must be the first to be full.
   DataflowCombine(std::vector<std::string> inputs, bool pts,
-                  std::function<Feeds(const char* where)> start, const Limits& limits)
-      : by_pts(pts), names_(std::move(inputs)), start_(std::move(start)), limits_(limits),
+                  std::function<Feeds(const char* where)> make, const Limits& limits)
+      : by_pts(pts), names_(std::move(inputs)), make_(std::move(make)), limits_(limits),
         last_(names_.size()) {}
 
   // An item of input `k`. `room`: until when a blocking push waits; `where` names the call.
   Pushed push(std::size_t k, std::int64_t key, const std::shared_ptr<const Item>& item, bool block,
               df::Deadline room, const char* where);
+  // Makes the Session: at the build, or in the push that makes the first frame whole. False when a
+  // close or a stop came first.
+  bool start(const char* where);
   // Whether there is a Session, waited for until `deadline`, a close or a stop.
   bool wait_started(df::Deadline deadline);
   bool started() const noexcept {
@@ -126,7 +131,7 @@ private:
   std::size_t missing(const Frame& frame) const;
 
   const std::vector<std::string> names_;
-  const std::function<Feeds(const char*)> start_;
+  const std::function<Feeds(const char*)> make_;
   const Limits limits_;
 
   mutable std::mutex mu_;

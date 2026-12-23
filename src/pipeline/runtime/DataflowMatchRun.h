@@ -36,9 +36,16 @@
 // An Input's own Outputs are links of the same Feed. The Inputs' ports push into the Session
 // (DataflowInputPort::bind_shared); the Run pulls the Sets (DataflowRun.cpp).
 //
-// A Combine (CombinePolicy::ByFrame, ByPts) is such a Session too, of its Inputs alone, with the
-// TimeMatch in turn. Its frames are whole before they enter it (DataflowCombine.h), and the first
-// one makes it: an Input need not declare what it carries. Until then the pulls ask `combine`.
+// A Combine (CombinePolicy::ByFrame, ByPts) is such a match too:
+//   - of one Input, itself and its Models' results: the TimeMatch takes the items in turn. The
+//     Feed gives an item to all its links or to none, a Model gives one result per item, in order,
+//     and every link waits, so the k-th items belong together, whatever their numbers.
+//   - of several Inputs: the same, behind a map in which a frame waits until it is whole
+//     (DataflowCombine.h). Without a Model the first whole frame makes the Session: an Input need
+//     not declare what it carries. Until then the pulls ask `combine`.
+//   - of a camera's frames and its Model's results: equal capture times (match_within = 0).
+// Beside a Model the other links hold more items than can be on the way through it: the link in
+// front of the Model is the first to be full, and the Model never waits for the match.
 
 #include "pipeline/internal/DataflowRuntime.h"
 #include "pipeline/runtime/DataflowAttributes.h"
@@ -107,11 +114,10 @@ struct DataflowMatchRun {
   // The Net is instantiated as `running`: binds the ports of the Inputs to it.
   void bind(df::Session& running);
 
-  // Refuses a pushed item that has no capture time, or one on another clock than the items pushed
-  // before it: the matches of a Session compare them all. `stamp` is the item's, `input` its
-  // Input's index. On the pushing thread, before a slot is taken.
-  void check_capture_time(const Stamp& stamp, std::size_t input,
-                          const std::vector<std::string>& input_names, const char* where);
+  // Refuses an item pushed into `port` without the number that a Combine of it goes by. Of a match
+  // by capture time: one that has none, or one on another clock than the items pushed before it
+  // (the matches of a Session compare them all). On the pushing thread, before a slot is taken.
+  void check_item(const DataflowPushItem& item, DataflowInputPort& port);
   // Refuses a frame pushed in front of a Model that has another size than its Input declares.
   static void check_frame_size(const Tensor& frame, const DataflowInputConfig& input,
                                const char* where);
@@ -127,7 +133,7 @@ struct DataflowMatchRun {
     /// its place before.
     df::Session own;
   };
-  std::unique_ptr<DataflowCombine> combine; ///< null: a match by capture time
+  std::unique_ptr<DataflowCombine> combine; ///< of a Combine of several Inputs alone
   DataflowAttributes* attributes = nullptr; ///< a Combine's: the Run's table
   df::PlanReport plan;                      ///< its operators' names in its report
   std::map<std::size_t, Fed> feds;          ///< by Input (DataflowRunConfig::inputs), until bind
@@ -165,7 +171,8 @@ void start_dataflow_match(DataflowMatchRun* run, const DataflowRunConfig& config
                           const DataflowMatchedConfig& matched,
                           std::span<const std::unique_ptr<DataflowInputPort>> ports,
                           const char* where, pipeline_internal::DataflowErrorSite site);
-// The same for a Combine, when its first frame is whole. The arguments outlive `run`.
+// The same for a Combine of several Inputs: now when it has a Model, else when its first frame is
+// whole. The arguments outlive `run`.
 // `attributes`: the Run's, where an item's go when its frame does.
 void make_dataflow_combine(DataflowMatchRun* run, const DataflowRunConfig& config,
                            const DataflowMatchedConfig& matched,

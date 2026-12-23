@@ -86,7 +86,7 @@ std::uint32_t add_match(df::Net& net, const DataflowRunConfig& config,
                         std::vector<DataflowMatchRun::Fetched>& fetched, df::Status& status) {
   df::TimeMatch::Options options;
   options.limit = to_ns(match.within);
-  options.in_turn = match.policy != CombinePolicy::None;
+  options.in_turn = match.in_turn();
   options.output = match.model ? df::TimeMatch::Output::Each : df::TimeMatch::Output::Set;
   for (std::size_t k = 0; k < sources.size(); ++k) {
     const auto& reuse = match.branches[k].reuse;
@@ -129,9 +129,11 @@ std::uint32_t add_match(df::Net& net, const DataflowRunConfig& config,
 // once, and the results of a Model behind an Input come later: queue_depth items wait in front of
 // it, two are in each of its stages and one behind it. What is pushed at the same rate is as far
 // ahead, and a store that is full gives up its newest item. So the slowest Model of the match says
-// it for every pushed branch: queue_depth + 3 per stage, and never fewer than 16.
+// it for every pushed branch: queue_depth + 3 per stage, and never fewer than 16. A match in turn
+// keeps nothing itself: there it is the depth of the links beside the Model.
 std::uint32_t held_of_pushed(const DataflowRunConfig& config, const DataflowMatchConfig& match) {
-  std::size_t held = kDataflowMatchHeld;
+  std::size_t held = match.in_turn() ? static_cast<std::size_t>(config.run.queue_depth)
+                                     : std::size_t{kDataflowMatchHeld};
   for (const DataflowMatchConfig::Branch& branch : match.branches) {
     if (branch.from == DataflowMatchConfig::From::InputModel) {
       const auto& behind = config.inputs[branch.source].models[branch.model];
@@ -140,6 +142,21 @@ std::uint32_t held_of_pushed(const DataflowRunConfig& config, const DataflowMatc
     }
   }
   return static_cast<std::uint32_t>(held);
+}
+
+// The Inputs of a Combine that waits, in the order of its Feeds: the last one, which may wait for
+// room, has a Model if any has.
+std::vector<std::size_t> combine_inputs(const DataflowRunConfig& config,
+                                        const DataflowMatchConfig& match) {
+  std::vector<std::size_t> inputs;
+  for (const DataflowMatchConfig::Branch& branch : match.branches) {
+    if (std::ranges::count(inputs, branch.source) == 0) {
+      inputs.push_back(branch.source);
+    }
+  }
+  std::ranges::stable_partition(inputs,
+                                [&](std::size_t i) { return config.inputs[i].models.empty(); });
+  return inputs;
 }
 
 std::string quoted(const std::string& name) {
@@ -192,10 +209,10 @@ void add_dataflow_matches(
     const DataflowMatchedConfig& matched, std::span<const std::unique_ptr<DataflowInputPort>> ports,
     const std::function<DataflowMatchSource(const DataflowMatchConfig::Branch&)>& camera) {
   const char* const where = config.where.c_str();
-  const bool combined = run->combine != nullptr; // its links lose nothing
-  const auto feed_link = [&config, combined](std::uint32_t depth, bool drop) {
+  // `combined`: of an Input of a Combine, whose links into it lose nothing.
+  const auto feed_link = [&config](std::uint32_t depth, bool drop, bool combined) {
     df::Overflow overflow = df::Overflow::Block;
-    if (!combined && (drop || config.link_policy == OverflowPolicy::KeepLatest)) {
+    if (drop || (!combined && config.link_policy == OverflowPolicy::KeepLatest)) {
       overflow = df::Overflow::DropOldest;
     } else if (!combined && config.link_policy == OverflowPolicy::DropIncoming) {
       overflow = df::Overflow::DropIncoming;
@@ -215,10 +232,19 @@ void add_dataflow_matches(
     // The build has checked that the declaration binds (DataflowGraphCompiler.cpp, derive_config).
     DataflowMatchRun::Fed& fed = run->feds[i];
     fed.port = ports[i].get();
+    const DataflowInputPort::Bound* const pushed = ports[i]->bound(); // by its first item
     fed.binding =
-        combined ? ports[i]->binding()
-                 : bind_dataflow_input(in.input, nullptr, &why, {where, error_codes::kInputShape})
-                       .value();
+        pushed ? pushed->binding
+               : bind_dataflow_input(in.input, nullptr, &why, {where, error_codes::kInputShape})
+                     .value();
+    bool combined = false;
+    std::uint32_t model_depth = depth;
+    for (const DataflowMatchConfig& match : matched.matches) {
+      combined = combined || (match.in_turn() && match.takes(i));
+      if (match.waits() && combine_inputs(config, match).back() != i) {
+        model_depth = held_of_pushed(config, match);
+      }
+    }
     if (!in.models.empty()) {
       fed.views.push_back({.binding = fed.binding, .fetches = {}, .head = {}});
       fed.views.front().binding.at_bound = true;
@@ -234,7 +260,8 @@ void add_dataflow_matches(
       const DataflowOutputConfig& output = config.outputs[o];
       const df::OperatorRef<df::Fetch> fetch =
           net.add<df::Fetch>(output_name(o), fed.binding.spec, df::Fetch::Options{.retained = 1});
-      check(net.connect(feed.out(), fetch.in(), feed_link(output.link_depth, output.terminal_drop)),
+      check(net.connect(feed.out(), fetch.in(),
+                        feed_link(output.link_depth, output.terminal_drop, false)),
             where);
       (in.models.empty() ? fed.fetches : fed.views.front().fetches).push_back(fetch.index);
     }
@@ -246,7 +273,7 @@ void add_dataflow_matches(
       }
       DataflowRoutePart part = add_dataflow_route(
           net, *behind.model, load_dataflow_model_route(*behind.model, where),
-          {feed.out(), fed.binding.spec, feed_link(depth, false)}, outputs, where,
+          {feed.out(), fed.binding.spec, feed_link(model_depth, false, combined)}, outputs, where,
           pipeline_internal::DataflowErrorSite::Build, /*joined=*/false, /*media=*/false, {},
           " (" + name + (m == 0U ? "" : " " + std::to_string(m)) + ")");
       DataflowInputBinding results = fed.binding;
@@ -263,10 +290,11 @@ void add_dataflow_matches(
         sources.push_back(camera(branch));
       } else if (const DataflowMatchRun::Fed& fed = run->feds.at(branch.source);
                  branch.from == DataflowMatchConfig::From::Input) {
-        sources.push_back({.from = df::OperatorRef<df::Feed>{fed.feed}.out(),
-                           .spec = &fed.binding.spec,
-                           .link = feed_link(depth, false),
-                           .hold = branch.reuse ? kDataflowMatchHeld : held});
+        sources.push_back(
+            {.from = df::OperatorRef<df::Feed>{fed.feed}.out(),
+             .spec = &fed.binding.spec,
+             .link = feed_link(match.in_turn() ? held : depth, false, match.in_turn()),
+             .hold = branch.reuse ? kDataflowMatchHeld : held});
       } else {
         const DataflowHead& results = fed.views[branch.model + 1U].head;
         sources.push_back(
@@ -386,8 +414,9 @@ struct WaitingItem final : DataflowCombine::Item {
   df::Stamp stamp;
   DataflowInputPort::Bound* bound = nullptr;
   bool wrappable = false;
-  bool tensor_sample = false; ///< pushed as a Sample of kind Tensor
-  std::size_t input = 0;
+  const DataflowModelRoute* planar = nullptr; ///< a Model's of NV12 frames: its port is their bytes
+  bool tensor_sample = false;                 ///< pushed as a Sample of kind Tensor
+  DataflowInputPort* port = nullptr;
   SampleAttributes attributes;
   DataflowAttributes* table = nullptr; ///< where they go when the frame does
 
@@ -401,7 +430,7 @@ struct WaitingItem final : DataflowCombine::Item {
     const bool wrapped =
         wrappable &&
         (b.device ? dataflow_device::wrap_tensor(first, b.binding.spec, b.slot_bytes, b.wrap_mask,
-                                                 wrap, b.any_device_memory, nullptr)
+                                                 wrap, b.any_device_memory, b.mapped_wraps.get())
                   : codec::wrap_block(first, b.slot_bytes, b.wrap_mask, codec::map_fn_type(first),
                                       wrap));
     df::Result<df::WriteLoan> loan = session.alloc(feed, acquire, room, wrapped ? &wrap : nullptr);
@@ -412,6 +441,12 @@ struct WaitingItem final : DataflowCombine::Item {
     if (b.binding.is_record()) {
       out.fields = tensors.size();
       codec::copy_record(b.binding, tensors, out.loan.bytes(), out.extents, "Run::push");
+    } else if (planar) {
+      if (!wrapped && !copy_dataflow_planar_frame(*planar, first, out.loan.bytes())) {
+        codec::throw_input_shape("Run::push: the NV12 frame's planes could not be read");
+      }
+      out.extents[0].rank = 1;
+      out.extents[0].dims[0] = static_cast<std::int64_t>(b.slot_bytes);
     } else if (wrapped) {
       out.extents[0] = codec::wrapped_extent(b.binding, first);
       b.has_wraps.store(true, std::memory_order_relaxed);
@@ -423,9 +458,9 @@ struct WaitingItem final : DataflowCombine::Item {
 
   // Not at the push: the table forgets by the order of the pulls, which is that of whole frames.
   void leave(DataflowCombine::Slot& out) const override {
-    bound->tensor_samples.store(tensor_sample, std::memory_order_relaxed);
+    port->tensor_samples.store(tensor_sample, std::memory_order_relaxed);
     if (!attributes.empty()) {
-      out.stamp.frame_id = table->keep(input, attributes, stamp.frame_id);
+      out.stamp.frame_id = table->keep(port->index(), attributes, stamp.frame_id);
     }
   }
   void stay(const DataflowCombine::Slot& out) const noexcept override {
@@ -434,6 +469,24 @@ struct WaitingItem final : DataflowCombine::Item {
     }
   }
 };
+
+// The number of a pushed item that a Combine goes by; without one it is refused.
+std::int64_t combine_key(const DataflowPushItem& item, bool by_pts,
+                         const std::vector<std::string>& input_names) {
+  const TimePoint& time = item.proposal.source_time;
+  const std::int64_t key = !by_pts ? item.proposal.frame_id : time.valid() ? time.ns : -1;
+  if (key < 0) { // GStreamer's words
+    pipeline_internal::error_util::throw_session_error(
+        error_codes::kInputShape,
+        call_text(item.where, input_names) +
+            (by_pts ? "JoinBundle: missing pts_ns for strict ByPts combine"
+                    : "JoinBundle: missing frame_id for strict ByFrame combine"),
+        {},
+        by_pts ? "tensor.with_stamp(stamp) with source_time set, or Sample::pts_ns"
+               : "tensor.with_stamp(stamp) with frame_id set, or Sample::frame_id");
+  }
+  return key;
+}
 } // namespace
 
 void make_dataflow_combine(DataflowMatchRun* run, const DataflowRunConfig& config,
@@ -442,62 +495,72 @@ void make_dataflow_combine(DataflowMatchRun* run, const DataflowRunConfig& confi
                            DataflowAttributes* attributes) {
   run->attributes = attributes;
   const DataflowMatchConfig& match = matched.matches.front();
-  std::vector<std::string> names;
-  for (const DataflowMatchConfig::Branch& branch : match.branches) {
-    ports[branch.source]->join(*run, names.size());
-    names.push_back(branch.name);
+  const std::vector<std::size_t> inputs = combine_inputs(config, match);
+  std::vector<std::string> names; // of an Input's own branch, else the Input's
+  for (const std::size_t i : inputs) {
+    const auto own = std::ranges::find_if(match.branches, [i](const auto& branch) {
+      return branch.source == i && branch.from == DataflowMatchConfig::From::Input;
+    });
+    ports[i]->join(*run, names.size());
+    names.push_back(own != match.branches.end()      ? own->name
+                    : config.inputs[i].names.empty() ? "input " + std::to_string(i)
+                                                     : config.inputs[i].names.front());
   }
-  const auto start = [&config, &matched, ports, run](const char* where) {
+  const bool at_build = match.of_models(); // which is loaded there
+  const auto make = [&config, &matched, ports, run, inputs, at_build](const char* where) {
+    using Site = pipeline_internal::DataflowErrorSite;
     run->clear();
     start_dataflow_match(run, config, matched, ports, where,
-                         pipeline_internal::DataflowErrorSite::FirstPush);
+                         at_build ? Site::Build : Site::FirstPush);
     DataflowCombine::Feeds feeds{.session = run->session, .of = {}};
-    for (const DataflowInputPort::Bound* bound : run->matches.front().bound) {
-      feeds.of.push_back(bound->feed);
+    for (const std::size_t i : inputs) {
+      feeds.of.push_back(ports[i]->bound()->feed);
     }
     return feeds;
   };
   run->combine = std::make_unique<DataflowCombine>(
-      std::move(names), match.policy == CombinePolicy::ByPts, start, DataflowCombine::Limits{});
-  for (const DataflowMatchConfig::Branch& branch : match.branches) {
-    ports[branch.source]->bind_at_build({});
+      std::move(names), match.policy == CombinePolicy::ByPts, make, DataflowCombine::Limits{});
+  if (at_build) {
+    (void)run->combine->start(config.where.c_str());
+    return;
+  }
+  for (const std::size_t i : inputs) {
+    ports[i]->bind_at_build({});
   }
 }
 
 DataflowPushOutcome DataflowInputPort::push_combined(const DataflowPushItem& item) {
-  if (device_ && item.may_wrap) { // as every device input's push (dataflow_device::push)
-    enforce_device_visible_tensors_or_throw(item.tensors, item.where);
+  // As every device input's push (dataflow_device::push).
+  const DataflowModelRoute* const route = config_.model.get();
+  if (route && route->planar_input) { // comes back by device_push_planes
+    return dataflow_device::push_frame(*this, *route, item);
   }
-  return push(item, device_, 0U, /*combined=*/true);
+  Tensor view;
+  DataflowPushItem pushed = item;
+  if (route && item.tensors.size() == 1U) {
+    pushed.tensors = {&dataflow_model_input_view(*route, item.tensors.front(), view), 1};
+  }
+  if (device_ && item.may_wrap) {
+    enforce_device_visible_tensors_or_throw(pushed.tensors, item.where);
+  }
+  return push(pushed, device_, 0U, /*combined=*/true);
 }
 
 DataflowPushOutcome DataflowInputPort::into_combine(Bound& b, const DataflowPushItem& pushed,
                                                     const df::Stamp& stamp, bool wrappable) {
   using Answer = DataflowCombine::Answer;
   DataflowCombine& combine = *match_run_->combine;
-  const bool by_pts = combine.by_pts;
-  // The program's own numbers: the stamp's frame_id may become a key of its attributes.
-  const std::int64_t key = !by_pts                     ? pushed.proposal.frame_id
-                           : stamp.source_time.valid() ? stamp.source_time.ns
-                                                       : -1;
-  if (key < 0) { // GStreamer's words
-    pipeline_internal::error_util::throw_session_error(
-        error_codes::kInputShape,
-        call_text(pushed.where, config_.names) +
-            (by_pts ? "JoinBundle: missing pts_ns for strict ByPts combine"
-                    : "JoinBundle: missing frame_id for strict ByFrame combine"),
-        {},
-        by_pts ? "tensor.with_stamp(stamp) with source_time set, or Sample::pts_ns"
-               : "tensor.with_stamp(stamp) with frame_id set, or Sample::frame_id");
-  }
+  // The program's own number: the stamp's frame_id may become a key of its attributes.
+  const std::int64_t key = combine_key(pushed, combine.by_pts, config_.names);
   auto item = std::make_shared<WaitingItem>();
   item->tensors.assign(pushed.tensors.begin(), pushed.tensors.end());
   item->stamp = stamp;
   item->bound = &b;
+  item->port = this;
+  item->planar = config_.model && config_.model->planar_input ? config_.model.get() : nullptr;
   item->bytes = df::slot_bytes(b.binding.spec);
   if (pushed.sample) {
     item->tensor_sample = pushed.sample->kind == SampleKind::Tensor;
-    item->input = index_;
     item->attributes = pushed.sample->attributes;
     item->table = match_run_->attributes;
   }
@@ -529,13 +592,22 @@ DataflowPushOutcome DataflowInputPort::into_combine(Bound& b, const DataflowPush
   return {stage, std::move(answer.session), {}};
 }
 
-void DataflowMatchRun::check_capture_time(const Stamp& stamp, std::size_t input,
-                                          const std::vector<std::string>& input_names,
-                                          const char* where) {
-  if (matches.empty()) {
+void DataflowMatchRun::check_item(const DataflowPushItem& pushed, DataflowInputPort& port) {
+  const std::vector<std::string>& input_names = port.config().names;
+  bool by_time = false;
+  for (const Match& match : matches) {
+    if (!match.config->in_turn()) {
+      by_time = true;
+    } else if (match.config->takes(port.index())) {
+      (void)combine_key(pushed, match.config->policy == CombinePolicy::ByPts, input_names);
+      port.tensor_samples.store(pushed.sample && pushed.sample->kind == SampleKind::Tensor,
+                                std::memory_order_relaxed);
+    }
+  }
+  if (!by_time) {
     return;
   }
-  const ClockId item = stamp.source_time.clock;
+  const ClockId item = pushed.proposal.source_time.clock;
   ClockId expected = clock.load(std::memory_order_relaxed);
   if (item != ClockId::None &&
       (expected == item ||
@@ -547,12 +619,13 @@ void DataflowMatchRun::check_capture_time(const Stamp& stamp, std::size_t input,
   std::string output;
   for (const Match& match : matches) {
     for (const DataflowMatchConfig::Branch& branch : match.config->branches) {
-      if (output.empty() && !branch.of_camera() && branch.source == input) {
+      if (output.empty() && !branch.of_camera() && branch.source == port.index() &&
+          !match.config->in_turn()) {
         output = MatchSubject{match.config->name, match.config->model != nullptr}.text();
       }
     }
   }
-  const std::string call = call_text(where, input_names);
+  const std::string call = call_text(pushed.where, input_names);
   if (item == ClockId::None) {
     pipeline_internal::error_util::throw_session_error(
         error_codes::kInputShape,
@@ -678,8 +751,10 @@ std::string DataflowMatchRun::timeout_reason(const Fetched& output, int waited_m
   }
   if (apart > within) {
     return "every branch gives items, but the last ones of " + name(*newest) + " and " +
-           name(*oldest) + " are " + duration_text(apart) + " apart and match_within is " +
-           std::to_string(match.config->within.count()) + " ms";
+           name(*oldest) + " are " + duration_text(apart) + " apart and " +
+           (match.config->policy == CombinePolicy::None
+                ? "match_within is " + std::to_string(match.config->within.count()) + " ms"
+                : "not of one frame");
   }
   return "no branch has given a newer item";
 }

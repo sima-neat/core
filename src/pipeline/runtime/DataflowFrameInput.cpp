@@ -10,6 +10,7 @@
 #include "pipeline/internal/SampleUtil.h"
 #include "pipeline/runtime/DataflowDeviceMemory.h"
 #include "pipeline/runtime/DataflowInputPort.h"
+#include "pipeline/runtime/DataflowMatchRun.h"
 #include "pipeline/runtime/DataflowModelRoute.h"
 #include "pipeline/runtime/DataflowTensorCodec.h"
 
@@ -183,6 +184,9 @@ DataflowPushOutcome DataflowInputPort::device_push_planes(const DataflowPushItem
                                                   /*model_route=*/true, pushed.key);
   stamp.user = frame_word;
   const DataflowModelRoute& route = *config_.model;
+  if (match_run_ && match_run_->combine) [[unlikely]] {
+    return into_combine(*b, pushed, stamp, b->wraps && dataflow_planar_frame_wraps(route, frame));
+  }
   // The slot: the frame's own DMA-BUF, by its descriptor, when the frame is the port's bytes as
   // it is; otherwise a slot of the pool, the planes copied to the port's offsets (its write
   // epoch is the Session's, as for any copy).

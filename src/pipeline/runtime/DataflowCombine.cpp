@@ -152,21 +152,26 @@ DataflowCombine::Pushed DataflowCombine::store(std::size_t k, std::int64_t key,
   return {Answer::Waits, {}, {}};
 }
 
+bool DataflowCombine::start(const char* where) {
+  Feeds feeds = make_(where);
+  std::unique_lock<std::mutex> lock(mu_);
+  feeds_ = std::move(feeds);
+  started_.store(true, std::memory_order_release);
+  cv_.notify_all();
+  if (closed_ || stopped_) { // close() saw no Feeds to close
+    lock.unlock();
+    close_feeds();
+    return false;
+  }
+  return true;
+}
+
 // A whole frame into the Feeds.
 DataflowCombine::Pushed
 DataflowCombine::publish(const std::vector<std::shared_ptr<const Item>>& items, bool block,
                          df::Deadline room, const char* where) {
-  if (!started()) {
-    Feeds feeds = start_(where);
-    std::unique_lock<std::mutex> lock(mu_);
-    feeds_ = std::move(feeds);
-    started_.store(true, std::memory_order_release);
-    cv_.notify_all();
-    if (closed_ || stopped_) { // close() saw no Feeds to close
-      lock.unlock();
-      close_feeds();
-      return {};
-    }
+  if (!started() && !start(where)) {
+    return {};
   }
   std::vector<Slot> slots;
   for (std::size_t j = 0; j < items.size(); ++j) {

@@ -922,18 +922,41 @@ Qualification qualify(const DataflowGraphView& view) {
     }
     return true;
   };
-  // What a Combine takes: Inputs of its own. Its frames wait until they are whole, and what else
-  // such an Input feeds would wait with them.
+  // What a Combine takes: what one Input or one camera gives, itself and through its Models; or
+  // several Inputs of its own, with their Models. The frames of several wait until they are whole,
+  // and what else such an Input feeds would wait with them.
   const auto check_combines = [&] {
+    using From = DataflowMatchConfig::From;
+    using Source = Qualification::Match::Source;
+    const auto camera = [](const Source& source) {
+      return source.from == From::Frames || source.from == From::Model;
+    };
+    const auto input = [&q](const Source& source) { // its own, or its Model's
+      return source.from == From::Input ? source.vertex : q.inputs[q.models[source.index].input];
+    };
     for (const Qualification::Match& match : q.matches) {
+      const auto takes = [&match](std::size_t vertex) {
+        return std::any_of(match.sources.begin(), match.sources.end(),
+                           [vertex](const Source& source) { return source.vertex == vertex; });
+      };
+      const auto elsewhere = [&](std::size_t vertex) { // what it feeds beside this match
+        const std::vector<std::size_t> next = successors(vertex);
+        auto feeds = static_cast<std::size_t>(std::count_if(
+            next.begin(), next.end(), [&match](std::size_t to) { return to != match.vertex; }));
+        for (const Qualification::Match& any : q.matches) {
+          feeds += static_cast<std::size_t>(
+              std::count_if(any.sources.begin(), any.sources.end(), [&](const Source& source) {
+                return &any != &match && source.vertex == vertex;
+              }));
+        }
+        return feeds;
+      };
       for (std::size_t k = 0; match.policy != CombinePolicy::None && k < match.sources.size();
            ++k) {
-        const Qualification::Match::Source& source = match.sources[k];
-        const Qualification::Match::Source& other = match.sources[k == 0U ? 1U : 0U];
+        const Source& source = match.sources[k];
+        const Source& other = match.sources[k == 0U ? 1U : 0U];
         const std::string& name = match.branches[k].name;
-        using From = DataflowMatchConfig::From;
-        const auto camera = [](From from) { return from == From::Frames || from == From::Model; };
-        if (camera(source.from) && !(camera(other.from) && other.index == source.index)) {
+        if (camera(source) != camera(other) || (camera(source) && other.index != source.index)) {
           q.mistake = {error_codes::kPipelineShape,
                        "Output \"" + match.name + "\" combines by " +
                            (match.policy == CombinePolicy::ByFrame ? "frame_id" : "pts_ns") +
@@ -943,22 +966,22 @@ Qualification qualify(const DataflowGraphView& view) {
                        "set OutputOptions::match_within to match them by capture time"};
           return;
         }
-        if (source.from != From::Input) {
-          decline("branch \"" + name + "\" of Output \"" + match.name + "\"",
-                  "it comes from node " + match.branches[k].from +
-                      ", and a Combine on this backend takes what is pushed into Inputs");
-          return;
+        if (camera(source) ||
+            std::all_of(match.sources.begin(), match.sources.end(),
+                        [&](const Source& any) { return input(any) == input(source); })) {
+          continue;
         }
-        std::size_t feeds = successors(source.vertex).size();
-        for (const Qualification::Match& any : q.matches) {
-          feeds += static_cast<std::size_t>(
-              std::count_if(any.sources.begin(), any.sources.end(),
-                            [&](const auto& s) { return s.vertex == source.vertex; }));
+        std::size_t feeds = elsewhere(input(source));
+        for (const Qualification::Model& model : q.models) {
+          if (q.inputs[model.input] == input(source) && takes(model.stages.back())) {
+            feeds += elsewhere(model.stages.back()) - 1U; // the Model is of this match
+          }
         }
-        if (feeds > 1U) {
+        if (feeds > 0U) {
           q.mistake = {error_codes::kPipelineShape,
-                       "Input \"" + name + "\" feeds something else beside the Combine \"" +
-                           match.name + "\", which would wait for the Combine's other inputs",
+                       (source.from == From::Input ? "Input \"" : "the Input of \"") + name +
+                           "\" feeds something else beside the Combine \"" + match.name +
+                           "\", which would wait for the Combine's other inputs",
                        "give it an Input of its own, and push each item into both"};
           return;
         }
@@ -2459,11 +2482,16 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
       return config;
     }
     if (input.match_links > 0U) {
-      const bool combined = std::any_of(q.matches.begin(), q.matches.end(), [&](const auto& match) {
-        return match.policy != CombinePolicy::None &&
-               std::any_of(match.sources.begin(), match.sources.end(),
-                           [&](const auto& source) { return source.vertex == q.inputs[i]; });
-      });
+      bool combined = false;
+      bool first_binds = false; // its first item: the Session is made when a frame is whole
+      for (const DataflowMatchedConfig& matched : config.matched) {
+        for (const DataflowMatchConfig& match : matched.matches) {
+          if (match.in_turn() && match.takes(i)) {
+            combined = true;
+            first_binds = match.waits() && !match.of_models();
+          }
+        }
+      }
       if (combined && config.link_policy == OverflowPolicy::KeepLatest) {
         why->subject = "option RunOptions::overflow_policy = KeepLatest in front of a Combine";
         why->fact = "it drops one item of a frame and leaves the others without a partner: for the "
@@ -2474,7 +2502,7 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
       std::string fact;
       if (!bind_dataflow_input(input.input, nullptr, &fact,
                                {config.where.c_str(), error_codes::kInputShape}) &&
-          !(combined && fact.empty())) { // a Combine's Input is bound by its first item
+          !(first_binds && fact.empty())) {
         const std::string name = input.names.empty() ? std::string() : input.names.front();
         why->subject = "Input \"" + name + "\"";
         why->fact = !fact.empty()
@@ -2526,7 +2554,8 @@ std::optional<DataflowRunConfig> plan_dataflow_run(const Graph& graph, const Run
     *why = std::move(q.declined);
     return std::nullopt;
   }
-  if (!q.matches.empty() && q.matches.front().policy == CombinePolicy::None &&
+  if (!q.matches.empty() &&
+      (q.matches.front().policy == CombinePolicy::None || q.inputs.size() == 1U) &&
       (!seed.tensors.empty() || !seed.unsupported.empty())) {
     throw_match_mistake(call, {error_codes::kInputShape,
                                "\"" + q.matches.front().name +
