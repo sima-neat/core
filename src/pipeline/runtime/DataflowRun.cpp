@@ -54,6 +54,7 @@
 #include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/SampleProjection.h"
 #include "pipeline/internal/SampleUtil.h"
+#include "pipeline/runtime/DataflowAttributes.h"
 #include "pipeline/runtime/DataflowCameraRun.h"
 #include "pipeline/runtime/DataflowInputPort.h"
 #include "pipeline/runtime/DataflowMediaSource.h"
@@ -255,7 +256,8 @@ public:
   DataflowRun(RunCore& core, DataflowRunConfig config)
       : core_(core), config_(std::move(config)),
         streams_(config_.inputs.empty() ? std::string("default")
-                                        : config_.inputs.front().default_stream) {
+                                        : config_.inputs.front().default_stream),
+        attributes_(config_.inputs.size()) {
     stream_options_.max_input_bytes = config_.run.advanced.max_input_bytes;
   }
 
@@ -306,6 +308,7 @@ public:
     default_input_ = ports_.size() == 1U ? ports_.front().get() : nullptr;
     default_output_ = config_.outputs.size() == 1U ? 0U : kNoEndpoint;
     drained_ = std::make_unique<std::atomic<bool>[]>(config_.outputs.size());
+    add_attribute_readers();
   }
 
   // A seed (one input only: the build checked it), or a declaration that gives the spec, binds now;
@@ -354,25 +357,29 @@ public:
   bool push(std::optional<std::string_view> input, const Sample& msgs, bool block,
             const char* where) override {
     DataflowInputPort& port = input_for_push(input, where);
+    check_attributes(msgs, where);
     if (const pipeline_internal::InputRouteProcessorPtr& route = input_route()) [[unlikely]] {
       // As the TensorList push: the Model's own checks make the forms of a frame (one Sample of
-      // its tensors, a Sample per tensor, a Bundle of them) the one item.
+      // its tensors, a Sample per tensor, a Bundle of them) the one item. They pass on no
+      // attributes: one Sample's are the item's; those of several are never merged.
       const Sample checked = route->process_samples(msgs, where);
       DataflowInputPort::enforce_transferable(checked, where);
-      return push_sample_item(port, checked, block, where);
+      return push_sample_item(port, checked,
+                              msgs.size() == 1U ? msgs.front().attributes : SampleAttributes{},
+                              block, where);
     }
     DataflowInputPort::enforce_transferable(msgs, where);
     if (msgs.kind == SampleKind::Bundle) {
       // Core pushes a Bundle as one item per field, stopping at the first refusal
       // (RunCore::push_samples).
       for (const Sample& field : msgs.fields) {
-        if (!push_sample_item(port, field, block, where)) {
+        if (!push_sample_item(port, field, field.attributes, block, where)) {
           return false;
         }
       }
       return true;
     }
-    return push_sample_item(port, msgs, block, where);
+    return push_sample_item(port, msgs, msgs.attributes, block, where);
   }
 
   bool push(std::optional<std::string_view> input, const std::vector<cv::Mat>& inputs, bool block,
@@ -446,13 +453,18 @@ public:
       return status;
     }
     if (taken.match) [[unlikely]] {
-      out = matched_sample(taken, message);
+      out = matched_sample(o, taken, message);
     } else {
+      const std::int64_t id = carried_frame_id(*bound, message);
       // The caller's list buffer is reused: Run::pull(int, Sample&, PullError*) with one Sample
       // allocates no list per pull.
       TensorList tensors = std::move(out.tensors);
       tensors.clear();
       out = item_sample(*bound, std::move(message), std::move(tensors));
+      restore(id, o, 0, out.tensors, &out, taken);
+    }
+    if (taken.lost_attributes) [[unlikely]] {
+      return lost_attributes(output, out, err);
     }
     count_pulled(taken);
     return PullStatus::Ok;
@@ -482,7 +494,7 @@ public:
       TensorList tensors; // a branch's
       const std::span<const df::Message> items = df::TimeMatch::items(message);
       for (std::size_t k = 0; k < items.size(); ++k) {
-        branch_tensors(taken, k, items[k], tensors);
+        branch_tensors(o, taken, k, items[k], tensors);
         out.push_back(tensors.size() == 1U ? std::move(tensors.front())
                                            : record_of(std::move(tensors)));
       }
@@ -490,7 +502,12 @@ public:
         *branches = taken.match->names;
       }
     } else {
+      const std::int64_t id = carried_frame_id(*bound, message);
       item_tensors(*bound, std::move(message), out);
+      restore(id, o, 0, out, nullptr, taken);
+    }
+    if (taken.lost_attributes) [[unlikely]] {
+      return lost_attributes(output, out, err);
     }
     count_pulled(taken);
     return PullStatus::Ok;
@@ -758,6 +775,7 @@ private:
     std::int64_t published_ns = -1; ///< published_at; of a match, when its oldest item was captured
     const DataflowMatchRun::Match* match = nullptr; ///< the message is a match's Set
     std::size_t component = kNoEndpoint;            ///< the camera component of that match
+    bool lost_attributes = false;                   ///< restore() did not find an item's
   };
 
   void add_match_slots(DataflowMatchRun& run, std::size_t component = kNoEndpoint) {
@@ -800,9 +818,91 @@ private:
     return out;
   }
 
-  // What branch `k` of a match gave (`item`): what a pull of its Input, its camera or its Model
-  // gives.
-  void branch_tensors(const Taken& taken, std::size_t k, df::Message item, TensorList& out) const {
+  // Which Outputs (and which branch of a match) give the items of each Input: what says that an
+  // item's attributes are no longer needed (DataflowAttributes.h).
+  void add_attribute_readers() {
+    for (std::size_t i = 0; i < config_.inputs.size(); ++i) {
+      const auto add = [this, i](const std::vector<std::size_t>& outputs, std::size_t branch = 0) {
+        for (const std::size_t o : outputs) {
+          attributes_.add_reader(i, {o, branch});
+        }
+      };
+      add(config_.inputs[i].outputs);
+      for (const DataflowInputConfig::Results& model : config_.inputs[i].models) {
+        add(model.outputs);
+      }
+      for (const DataflowMatchedConfig& matched : config_.matched) {
+        for (const DataflowMatchConfig& match : matched.matches) {
+          for (std::size_t k = 0; k < match.branches.size(); ++k) {
+            if (!match.branches[k].of_camera() && match.branches[k].source == i) {
+              add(match.outputs, k);
+            }
+          }
+        }
+      }
+#if defined(SIMANEAT_DATAFLOW_CAMERA)
+      for (std::size_t c = 0; c < config_.cameras.size(); ++c) {
+        const auto& merge = config_.cameras[c]->merge;
+        if (merge && std::ranges::count(merge->pushed_inputs, i) != 0) {
+          std::vector<std::size_t> merged = config_.cameras[c]->outputs;
+          std::erase_if(merged, [this, c](std::size_t o) { return own_chain(c, o).has_value(); });
+          add(merged);
+        }
+      }
+#endif
+    }
+  }
+
+  // The frame_id a message carries, or the key of its attributes in its place. `bound`: what reads
+  // the message.
+  static std::int64_t carried_frame_id(const DataflowInputPort::Bound& bound,
+                                       const df::Message& message) {
+    return codec::carried_frame_id(message.stamp(), bound.binding.frame_id_in_user);
+  }
+
+  // An item pulled from Output `o` (of a match: its branch), `id` its carried_frame_id: when that
+  // is a key, puts the item's own frame_id back into its tensors, and into its Sample with its
+  // attributes.
+  void restore(std::int64_t id, std::size_t o, std::size_t branch, TensorList& tensors,
+               Sample* sample, Taken& taken) {
+    if (!DataflowAttributes::is_key(id)) [[likely]] {
+      return;
+    }
+    std::int64_t frame_id = -1;
+    if (!attributes_.find(id, {o, branch}, frame_id, sample ? &sample->attributes : nullptr)) {
+      taken.lost_attributes = true;
+      return;
+    }
+    if (sample) {
+      sample->frame_id = frame_id;
+    }
+    // The item's tensors share one envelope (a pulled Tensor's stamp and media facts).
+    auto envelope = std::make_shared<TensorEnvelope>(*tensors.front().envelope);
+    envelope->stamp.frame_id = frame_id;
+    for (Tensor& tensor : tensors) {
+      tensor.envelope = envelope;
+    }
+  }
+
+  // A pull whose item outlived its attributes: never an item without them, or with another's.
+  template <class Out>
+  static PullStatus lost_attributes(std::optional<std::string_view> output, Out& out,
+                                    PullError* err) {
+    out = Out{};
+    error_util::set_pull_error(
+        err, error_codes::kRuntimePull,
+        (output ? "Run::pull(\"" + std::string(*output) + "\")" : std::string("Run::pull")) +
+            ": the attributes of this output's frame are gone: an Input keeps those of at most " +
+            std::to_string(DataflowAttributes::kMost) +
+            " frames, and this one waited while more were pushed. Pull every Output that the Input "
+            "feeds, or push without Sample::attributes. The next pull goes on");
+    return PullStatus::Error;
+  }
+
+  // What branch `k` of a match gave (`item`), pulled from Output `o`: what a pull of its Input, its
+  // camera or its Model gives.
+  void branch_tensors(std::size_t o, Taken& taken, std::size_t k, df::Message item,
+                      TensorList& out) {
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
     if (const DataflowMatchConfig::Branch& branch = taken.match->config->branches[k];
         branch.of_camera()) {
@@ -810,10 +910,12 @@ private:
       return;
     }
 #endif
+    const std::int64_t id = carried_frame_id(*taken.match->bound[k], item);
     item_tensors(*taken.match->bound[k], std::move(item), out);
+    restore(id, o, k, out, nullptr, taken);
   }
 
-  Sample branch_sample(const Taken& taken, std::size_t k, df::Message item) const {
+  Sample branch_sample(std::size_t o, Taken& taken, std::size_t k, df::Message item) {
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
     if (const DataflowMatchConfig::Branch& branch = taken.match->config->branches[k];
         branch.of_camera()) {
@@ -822,7 +924,10 @@ private:
       return out;
     }
 #endif
-    return item_sample(*taken.match->bound[k], std::move(item), {});
+    const std::int64_t id = carried_frame_id(*taken.match->bound[k], item);
+    Sample out = item_sample(*taken.match->bound[k], std::move(item), {});
+    restore(id, o, k, out.tensors, &out, taken);
+    return out;
   }
 
   // A branch of several tensors (a Model's results) as one record Tensor: result["objects"]
@@ -845,19 +950,23 @@ private:
   }
 
   // A match as a Sample: a Bundle of its branches, as GStreamer's join gives one, named by them.
-  Sample matched_sample(const Taken& taken, const df::Message& set) const {
+  // Each branch keeps its own attributes; the Bundle has none (they are never merged).
+  Sample matched_sample(std::size_t o, Taken& taken, const df::Message& set) {
     Sample out;
     out.kind = SampleKind::Bundle;
     out.owned = owned_output();
     const std::span<const df::Message> items = df::TimeMatch::items(set);
     for (std::size_t k = 0; k < items.size(); ++k) {
-      Sample& field = out.fields.emplace_back(branch_sample(taken, k, items[k]));
+      Sample& field = out.fields.emplace_back(branch_sample(o, taken, k, items[k]));
       field.stream_label = (*taken.match->names)[k];
       field.port_name = (*taken.match->names)[k];
     }
     Stamp stamp;
     codec::core_stamp(set.stamp(), streams_, stamp);
     pipeline_internal::apply_pulled_stamp(stamp, out);
+    if (DataflowAttributes::is_key(set.stamp().frame_id)) {
+      out.frame_id = out.fields.front().frame_id; // a match has its first branch's frame_id
+    }
     out.orig_input_seq = DataflowInputPort::orig_input_seq(set);
     return out;
   }
@@ -905,9 +1014,19 @@ private:
             "\"): unknown input. Available inputs: " + dataflow_names_text(config_.input_names)));
   }
 
-  // One item of a Sample push: its tensors (one, or several as a record) and its identity.
-  bool push_sample_item(DataflowInputPort& port, const Sample& item, bool block,
-                        const char* where) {
+  // Every pushed item's attributes, before the first item is queued: a refused push leaves nothing
+  // behind, as GStreamer's (validate_public_input).
+  static void check_attributes(const Sample& msgs, const char* where) {
+    validate_sample_attributes(msgs, where);
+    for (const Sample& field : msgs.fields) {
+      check_attributes(field, where);
+    }
+  }
+
+  // One item of a Sample push: its tensors (one, or several as a record), its identity and its
+  // attributes.
+  bool push_sample_item(DataflowInputPort& port, const Sample& item,
+                        const SampleAttributes& attributes, bool block, const char* where) {
     const Stamp proposal = pipeline_internal::stamp_from_sample(item);
     // What GStreamer's graph ingress keeps as orig_input_seq without counting the push: a pushed
     // orig_input_seq, else a pushed input_seq (stamp_public_graph_ingress_sample). Read in a Run of
@@ -915,21 +1034,31 @@ private:
     const std::int64_t pushed_seq = item.orig_input_seq >= 0 ? item.orig_input_seq
                                     : item.input_seq >= 0    ? item.input_seq
                                                              : -1;
+    DataflowPushItem pushed{
+        .proposal = proposal, .where = where, .block = block, .pushed_seq = pushed_seq};
     if (sample_has_tensor_list(item)) {
-      return push_item(port, DataflowPushItem{.tensors = item.tensors,
-                                              .proposal = proposal,
-                                              .where = where,
-                                              .block = block,
-                                              .pushed_seq = pushed_seq});
+      pushed.tensors = item.tensors;
+    } else if (item.tensor.has_value()) {
+      pushed.tensors = std::span<const Tensor>(&*item.tensor, 1);
+    } else {
+      throw_input_shape(std::string(where) + ": the Sample carries no tensor");
     }
-    if (item.tensor.has_value()) {
-      return push_item(port, DataflowPushItem{.tensors = std::span<const Tensor>(&*item.tensor, 1),
-                                              .proposal = proposal,
-                                              .where = where,
-                                              .block = block,
-                                              .pushed_seq = pushed_seq});
+    if (attributes.empty()) [[likely]] {
+      return push_item(port, pushed);
     }
-    throw_input_shape(std::string(where) + ": the Sample carries no tensor");
+    pushed.key = attributes_.keep(
+        port.index(), attributes,
+        codec::proposed_frame_id(proposal, /*model_route=*/port.config().model != nullptr));
+    try {
+      if (push_item(port, pushed)) {
+        return true;
+      }
+    } catch (...) {
+      attributes_.forget(pushed.key);
+      throw;
+    }
+    attributes_.forget(pushed.key); // no link took it
+    return false;
   }
 
   // One item into `port` (DataflowInputPort::push, inlined here once; a device input's is
@@ -1709,7 +1838,12 @@ private:
     taken.published_ns = at.source_time.clock == df::ClockId::Monotonic && at.source_time.ns > 0
                              ? at.source_time.ns
                              : -1;
+    const std::int64_t id = at.frame_id; // a key: of an Input that joins the cameras' merge
     camera_item(camera, fetched, std::move(message), sample, list);
+    restore(id, o, 0, sample ? sample->tensors : *list, sample, taken);
+    if (taken.lost_attributes) [[unlikely]] {
+      return sample ? lost_attributes(output, *sample, err) : lost_attributes(output, *list, err);
+    }
     count_pulled(taken);
     return PullStatus::Ok;
   }
@@ -1907,6 +2041,7 @@ private:
   DataflowRunConfig config_;
   InputStreamOptions stream_options_;
   pipeline_internal::StreamNames streams_;
+  DataflowAttributes attributes_; ///< of the items on their way
 
   // The matches' Sessions, which their Inputs' ports push into: declared first, destroyed last.
   std::vector<std::unique_ptr<DataflowMatchRun>> match_runs_;

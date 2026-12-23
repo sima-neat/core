@@ -53,7 +53,7 @@ DataflowPushOutcome DataflowInputPort::device_push_packed(const DataflowPushItem
     }
   }
   const df::Stamp stamp = dataflow_codec::runtime_stamp(pushed.proposal, run_.streams, stream_,
-                                                        /*model_route=*/true);
+                                                        /*model_route=*/true, pushed.key);
   if (!b->joined.empty()) {
     return device_push_joined(*b, pushed, stamp);
   }

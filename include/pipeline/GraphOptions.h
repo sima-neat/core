@@ -577,11 +577,12 @@ struct Sample {
   int64_t dts_ns = -1;      ///< Decoding timestamp in nanoseconds (-1 if absent).
   int64_t duration_ns = -1; ///< Sample duration in nanoseconds (-1 if absent).
 
-  /// Per-frame user attributes captured by a source (see `MultipartHeaderCaptureOptions`).
+  /// Per-frame user attributes: what the program attached to the frame before its push, or what a
+  /// source captured (see `MultipartHeaderCaptureOptions`).
   ///
-  /// Empty unless a producer was configured to capture them. Attributes stay associated with
-  /// the frame they were captured on across the guaranteed boundaries documented in
-  /// `docs/develop-apps/`; they are not merged or synthesized by intermediate nodes.
+  /// Empty when neither gave any. Attributes stay associated with their frame across the
+  /// guaranteed boundaries documented in `docs/develop-apps/`; they are not merged or synthesized
+  /// by intermediate nodes.
   SampleAttributes attributes;
 
   /// Returns true when this Sample carries no payload.

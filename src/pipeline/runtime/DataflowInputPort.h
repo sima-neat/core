@@ -173,6 +173,8 @@ struct DataflowPushItem {
   /// inputs only, where the message carries it, or else the Run's push count, in its stamp's
   /// user word.
   std::int64_t pushed_seq = -1;
+  /// Of a Sample with attributes: their key (DataflowAttributes::keep); 0 for none.
+  std::int64_t key = 0;
 };
 
 // What the ports of one Run share; it outlives them and does not change while they run.
@@ -838,7 +840,7 @@ inline DataflowPushOutcome DataflowInputPort::push(const DataflowPushItem& pushe
     }
   }
   df::Stamp stamp = dataflow_codec::runtime_stamp(pushed.proposal, run_.streams, stream_,
-                                                  config_.model != nullptr);
+                                                  config_.model != nullptr, pushed.key);
   bool wrappable = false;
   if (item.size() > 1U || b->binding.is_record()) {
     if (const std::string why = dataflow_record_mismatch(b->binding, item); !why.empty()) {

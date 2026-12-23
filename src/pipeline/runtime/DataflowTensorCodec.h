@@ -65,15 +65,21 @@ static_assert(static_cast<std::uint16_t>(StampFlags::Discontinuity) ==
 // writes seq and publish_time. On a model route (`model_route`) a push that proposes no frame_id
 // takes the next of the process's input frame ids, the counter GStreamer's ingress stamps it with
 // there (next_input_frame_id); elsewhere it keeps none, as GStreamer's Input -> Output Run does.
+static inline std::int64_t proposed_frame_id(const Stamp& proposal, bool model_route) {
+  return proposal.frame_id >= 0 ? proposal.frame_id
+         : model_route          ? simaai::neat::next_input_frame_id()
+                                : df::kNoFrameId;
+}
+// `key`: not 0, the key of the item's attributes, which travels as its frame_id
+// (DataflowAttributes.h).
 static inline df::Stamp runtime_stamp(const Stamp& proposal,
                                       pipeline_internal::StreamNames& streams,
-                                      std::uint32_t default_stream, bool model_route) {
+                                      std::uint32_t default_stream, bool model_route,
+                                      std::int64_t key) {
   df::Stamp out;
   out.stream = df::StreamId{proposal.stream_name.empty() ? default_stream
                                                          : streams.intern(proposal.stream_name)};
-  out.frame_id = proposal.frame_id >= 0 ? proposal.frame_id
-                 : model_route          ? simaai::neat::next_input_frame_id()
-                                        : df::kNoFrameId;
+  out.frame_id = key != 0 ? key : proposed_frame_id(proposal, model_route);
   if (proposal.source_time.valid()) {
     out.source_time = df::TimePoint{proposal.source_time.ns,
                                     static_cast<df::ClockId>(proposal.source_time.clock)};
@@ -82,24 +88,28 @@ static inline df::Stamp runtime_stamp(const Stamp& proposal,
   return out;
 }
 
-// A frame_id carried in the stamp's user word (DataflowInputBinding::frame_id_in_user): bit 63
-// and the id, which is not negative on a model route (runtime_stamp). Bit 63 keeps Core's other
-// reading of the word, "pushed sequence number plus one" (DataflowInputPort::orig_input_seq),
-// below zero, which is "none", as a frame's geometry word does (DataflowModelRoute.cpp).
+// A frame_id carried in the stamp's user word (DataflowInputBinding::frame_id_in_user): the id with
+// bit 63 turned over. An id is not negative on a model route (runtime_stamp), so the bit is set,
+// which keeps Core's other reading of the word, "pushed sequence number plus one"
+// (DataflowInputPort::orig_input_seq), below zero, "none", as a frame's geometry word does
+// (DataflowModelRoute.cpp). It is clear for the key of an item's attributes, which is negative.
 inline constexpr std::uint64_t kFrameIdWord = std::uint64_t{1} << 63;
 static inline std::uint64_t frame_id_word(std::int64_t frame_id) noexcept {
-  return kFrameIdWord | static_cast<std::uint64_t>(frame_id);
+  return kFrameIdWord ^ static_cast<std::uint64_t>(frame_id);
+}
+// The frame_id a pulled message carries: an id, -1, or the key of its attributes.
+static inline std::int64_t carried_frame_id(const df::Stamp& in, bool id_in_user) noexcept {
+  return id_in_user ? static_cast<std::int64_t>(in.user ^ kFrameIdWord) : in.frame_id;
 }
 
-// Core's Stamp of a pulled message. `id_in_user`: the binding's frame_id_in_user.
+// Core's Stamp of a pulled message. `id_in_user`: the binding's frame_id_in_user. An item pushed
+// with attributes gets its frame_id from the pull (DataflowRun::restore).
 static inline void core_stamp(const df::Stamp& in, const pipeline_internal::StreamNames& streams,
                               Stamp& out, bool id_in_user = false) {
   out.stream = in.stream.value;
   out.stream_name = streams.name(in.stream.value);
   out.seq = in.seq;
-  out.frame_id = id_in_user         ? static_cast<std::int64_t>(in.user & ~kFrameIdWord)
-                 : in.frame_id >= 0 ? in.frame_id
-                                    : -1;
+  out.frame_id = std::max<std::int64_t>(carried_frame_id(in, id_in_user), -1);
   out.source_time = TimePoint{in.source_time.ns, static_cast<ClockId>(in.source_time.clock)};
   out.publish_time = TimePoint{in.publish_time.ns, static_cast<ClockId>(in.publish_time.clock)};
   out.flags = static_cast<StampFlags>(static_cast<std::uint16_t>(in.flags));
