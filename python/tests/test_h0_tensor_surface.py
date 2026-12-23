@@ -19,6 +19,7 @@ with ``Tensor.copy_from`` and its commit; and the GIL released by every blocking
 from __future__ import annotations
 
 import gc
+import os
 import subprocess
 import sys
 import threading
@@ -333,8 +334,11 @@ def test_the_surface_on_the_other_backend():
       f"pn.set_backend(pn.RunBackend.{other})\n"
       f"sys.exit(pytest.main([{__file__!r}, '-q', '-p', 'no:cacheprovider', '-k',\n"
       "                       'not test_the_surface_on_the_other_backend']))\n")
+  # GStreamer's start-up in this process set the plugin path, which the child's start-up refuses.
+  env = os.environ.copy()
+  env.pop("GST_PLUGIN_SYSTEM_PATH_1_0", None)
   child = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
-                         timeout=1800)
+                         timeout=1800, env=env)
   sys.stdout.write(child.stdout[-4000:])
   assert child.returncode == 0, f"the surface on {other}:\n{child.stdout[-6000:]}{child.stderr[-2000:]}"
 
