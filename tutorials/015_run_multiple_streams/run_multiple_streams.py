@@ -59,7 +59,7 @@ def main(argv: list[str]) -> int:
 
       # STEP pull-bundles
       # value() raises on a Timeout, Closed or Error. The bundle comes back as its fields, in
-      # order, each carrying the bundle's Stamp.
+      # order, each with the Stamp of its own item.
       bundle = run.pull_result("combined", 2000).value()
       fields = len(bundle)
       if fields != 2:

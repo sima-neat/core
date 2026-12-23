@@ -360,7 +360,7 @@ Branching can introduce backpressure. If one branch stops consuming data, it can
 A fan-in sends multiple inputs into one output. Unlike a simple fan-out, a fan-in must also declare how samples are matched, on the output endpoint:
 
 - by capture time, with `OutputOptions::match_within`: see [Match branches by capture time](/develop-apps/development-workflow/match-by-capture-time). It runs on the Dataflow backend.
-- by equal frame number or timestamp, with a `CombinePolicy`, as shown here. It runs on the GStreamer backend.
+- by equal frame number or timestamp, with a `CombinePolicy`, as shown here.
 
 First configure the output and add the endpoints so they exist in the graph:
 
@@ -434,6 +434,20 @@ In Python, use `pyneat.OutputOptions.every_frame(...)`.
 
 There is no hidden fallback. With `ByFrame`, missing frame IDs are an error. With `ByPts`, missing timestamps are an error. This prevents Neat from silently combining the wrong samples.
 :::
+
+#### Frames that wait for a partner {#combine-waiting}
+
+On the Dataflow backend, the default, every branch of a `Combine` is an `Input` that you push to. A frame waits in ordinary memory until every input has given its `frame_id` (with `ByPts`, its `pts_ns`). Up to 4096 frames and 1 GiB may wait; beyond that a push fails and says which input is missing. No push waits for another input.
+
+| Case | What happens |
+| --- | --- |
+| 4096 frames or 1 GiB wait, and one input is only behind | `push` fails with `misconfig.input_capacity` and names that input; `try_push` returns `false`. Nothing is dropped. |
+| As many wait, and an input has already passed the number of a waiting frame | The oldest such frame is dropped to make room, and counted in `MeasureCounters::inputs_dropped`. |
+| An input gives a number again before its frame is complete | The later item replaces the earlier one, which is counted in the same way. |
+| An input also feeds something else, such as a second `Output` | `Graph::build` refuses it. Give the other path an `Input` of its own and push each item into both. |
+| `Run::alloc` for one of the inputs | It is refused: an item waits in the memory it was pushed in, and no slot is lent. Push a tensor of your own; it waits without a copy. |
+
+Use `match_within` when the branches come from sensors or cameras, each with its own capture time. Use `ByFrame` when your program numbers the items itself and equal numbers belong together. `CombinePolicy::RoundRobin` runs on the GStreamer backend only.
 
 ### Complete branching and merging example
 

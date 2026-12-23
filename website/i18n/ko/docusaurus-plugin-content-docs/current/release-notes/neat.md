@@ -33,6 +33,10 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - `UsbCameraInput`이 압축되지 않은 YUYV 모드를 캡처합니다. `UsbCameraInputOptions::format`을 `UsbCameraFormat::YUYV`로 설정하면 `usb_camera_info()`가 정확한 모드를 확인하고 카메라의 색 행렬, 범위, 색도 정보를 반환합니다. 프레임으로 모델을 실행하려면 이를 `PreprocOptions::input_color`에, H.264용 NV12로 변환하려면 `ColorConvertOptions::input_colorimetry`에 전달하세요. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect`는 인코더 앞의 CPU 변환을 거부합니다. 기본값은 계속 MJPEG입니다. [USB 카메라 사용하기](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)를 참조하세요.
 
+### Dataflow 백엔드의 Combine {#v070-dataflow-combine}
+
+- `CombinePolicy::ByFrame`과 `CombinePolicy::ByPts`가 push하는 입력에 대해 Dataflow 백엔드에서 동작합니다. 이전에는 `Graph::build`가 거부했습니다. 최대 4096개 프레임과 1 GiB까지 짝을 기다립니다. 이를 넘는 push는 실패하고 빠진 입력의 이름을 알려 주며, 프레임 번호나 타임스탬프가 없는 push는 그 push만 실패하고 Run은 계속됩니다. [짝을 기다리는 프레임](/develop-apps/development-workflow/graph#combine-waiting)을 참조하세요.
+
 ### Dataflow 백엔드에서 push한 프레임의 속성 {#v070-dataflow-attributes}
 
 - Dataflow 백엔드에서 push하는 프레임의 `Sample::attributes`가 GStreamer 백엔드에서처럼 그 프레임과 함께 나옵니다. 이전에는 오류 없이 사라졌습니다. [push하는 프레임의 속성](/develop-apps/advanced-concepts/frame_attributes#pushed-frames)을 참조하세요.

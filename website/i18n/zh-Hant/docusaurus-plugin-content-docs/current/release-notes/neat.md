@@ -33,6 +33,10 @@ SiMa.ai Neat Library 的版本資訊。
 
 - `UsbCameraInput` 可擷取未壓縮的 YUYV 模式。將 `UsbCameraInputOptions::format` 設為 `UsbCameraFormat::YUYV`；`usb_camera_info()` 會檢查確切的模式，並傳回攝影機的色彩矩陣、範圍和色度資訊。將它們傳給 `PreprocOptions::input_color` 以對影格執行模型，並傳給 `ColorConvertOptions::input_colorimetry` 以轉換為 H.264 所需的 NV12。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` 會拒絕編碼器前的任何 CPU 轉換。預設格式仍為 MJPEG。請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)。
 
+### Dataflow 後端上的 Combine {#v070-dataflow-combine}
+
+- `CombinePolicy::ByFrame` 與 `CombinePolicy::ByPts` 現在可在 Dataflow 後端上用於您 push 資料的輸入；先前 `Graph::build` 會在該後端上拒絕它們。最多有 4096 個影格和 1 GiB 等待其配對。超過時 push 會失敗並指出缺少的輸入；沒有影格編號或時間戳記的 push 只有它本身失敗，Run 會繼續執行。請參閱[等待配對的影格](/develop-apps/development-workflow/graph#combine-waiting)。
+
 ### Dataflow 後端上所 push 影格的屬性 {#v070-dataflow-attributes}
 
 - 在 Dataflow 後端上，您 push 的影格的 `Sample::attributes` 會隨該影格一起輸出，與 GStreamer 後端相同。先前這些屬性會在沒有錯誤的情況下遺失。請參閱[您 push 的影格的屬性](/develop-apps/advanced-concepts/frame_attributes#pushed-frames)。

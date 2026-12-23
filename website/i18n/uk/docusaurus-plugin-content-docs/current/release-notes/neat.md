@@ -33,6 +33,10 @@ sidebar_position: 3
 
 - `UsbCameraInput` захоплює нестиснені режими YUYV. Задайте `UsbCameraInputOptions::format` значення `UsbCameraFormat::YUYV`; `usb_camera_info()` перевіряє точний режим і повертає матрицю кольорів, діапазон і колориметрію камери. Передайте їх у `PreprocOptions::input_color`, щоб запускати модель на кадрах, і в `ColorConvertOptions::input_colorimetry`, щоб перетворювати їх на NV12 для H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` забороняє будь-яке перетворення на CPU перед кодувальником. Типовим форматом лишається MJPEG. Див. [Використання USB-камери](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
 
+### Combine на бекенді Dataflow {#v070-dataflow-combine}
+
+- `CombinePolicy::ByFrame` і `CombinePolicy::ByPts` працюють на бекенді Dataflow для входів, у які ви передаєте дані через push; раніше `Graph::build` їх там відхиляв. На свою пару чекають до 4096 кадрів і до 1 GiB. Push понад це завершується помилкою і називає вхід, якого бракує, а push без номера кадру чи часової мітки завершується помилкою сам, тоді як Run працює далі. Див. [Кадри, що чекають на пару](/develop-apps/development-workflow/graph#combine-waiting).
+
 ### Атрибути переданих кадрів на бекенді Dataflow {#v070-dataflow-attributes}
 
 - `Sample::attributes` кадру, який ви передаєте через push, на бекенді Dataflow надходять разом із цим кадром, як і на бекенді GStreamer. Раніше вони зникали без помилки. Див. [Атрибути кадру, який ви передаєте](/develop-apps/advanced-concepts/frame_attributes#pushed-frames).

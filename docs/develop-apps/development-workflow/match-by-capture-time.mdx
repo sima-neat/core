@@ -429,4 +429,4 @@ A camera of a match behaves as it does without one:
 - A camera cannot be in a match and also in a `GraphLinkPolicy::RealtimeLatestByStream` link of the same graph.
 - When the results of a camera's model also go to an `Output` of their own, pull that one too: a full one stops the model, and with it the match's branch.
 - The results of a match go to `Output`s, not into a model or another match.
-- `match_within` and `combine_policy` exclude each other. `CombinePolicy::ByFrame` pairs items by equal `frame_id`, on the GStreamer backend; see [fan-in](/develop-apps/development-workflow/graph#fan-in-using-connect).
+- `match_within` and `combine_policy` exclude each other. `CombinePolicy::ByFrame` pairs items by equal `frame_id`; see [fan-in](/develop-apps/development-workflow/graph#fan-in-using-connect).

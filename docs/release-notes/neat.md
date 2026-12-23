@@ -33,6 +33,10 @@ Release notes for the SiMa.ai Neat Library.
 
 - `UsbCameraInput` captures uncompressed YUYV modes. Set `UsbCameraInputOptions::format` to `UsbCameraFormat::YUYV`; `usb_camera_info()` checks the exact mode and returns the camera's color matrix, range and colorimetry. Pass them to `PreprocOptions::input_color` to run a model on the frames, and to `ColorConvertOptions::input_colorimetry` to convert them to NV12 for H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` refuses any CPU conversion in front of the encoder. MJPEG stays the default. See [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
 
+### Combine on the Dataflow backend {#v070-dataflow-combine}
+
+- `CombinePolicy::ByFrame` and `CombinePolicy::ByPts` run on the Dataflow backend for inputs that you push to; `Graph::build` used to refuse them there. Up to 4096 frames and 1 GiB wait for their partners. A push beyond that fails and names the missing input, and a push without the frame number or timestamp fails by itself while the run goes on. See [Frames that wait for a partner](/develop-apps/development-workflow/graph#combine-waiting).
+
 ### Pushed frame attributes on the Dataflow backend {#v070-dataflow-attributes}
 
 - `Sample::attributes` of a frame that you push come out with that frame on the Dataflow backend, as on the GStreamer backend. They used to be dropped without an error. See [Attributes of a frame you push](/develop-apps/advanced-concepts/frame_attributes#pushed-frames).

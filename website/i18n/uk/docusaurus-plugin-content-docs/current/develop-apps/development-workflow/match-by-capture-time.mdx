@@ -429,4 +429,4 @@ its rate x (how old the slow branch's items are when they arrive + the time betw
 - Камера не може бути водночас у зіставленні та у зв’язку `GraphLinkPolicy::RealtimeLatestByStream` того самого графа.
 - Якщо результати моделі камери надходять також до окремого `Output`, отримуйте через pull і їх: якщо він заповнений, модель зупиняється, а з нею і гілка зіставлення.
 - Результати зіставлення надходять до `Output`, а не до моделі чи іншого зіставлення.
-- `match_within` і `combine_policy` виключають одне одного. `CombinePolicy::ByFrame` поєднує елементи з однаковим `frame_id` на бекенді GStreamer; див. [зведення](/develop-apps/development-workflow/graph#fan-in-using-connect).
+- `match_within` і `combine_policy` виключають одне одного. `CombinePolicy::ByFrame` поєднує елементи з однаковим `frame_id`; див. [зведення](/develop-apps/development-workflow/graph#fan-in-using-connect).

@@ -44,7 +44,7 @@
 <text x="76" y="248" class="fmono fln">1</text>
 <text x="104" y="248" class="fmono fcode" xml:space="preserve"># value() raises on a Timeout, Closed or Er…</text>
 <text x="76" y="274" class="fmono fln">2</text>
-<text x="104" y="274" class="fmono fcode" xml:space="preserve"># order, each carrying the bundle&#x27;s Stamp.</text>
+<text x="104" y="274" class="fmono fcode" xml:space="preserve"># order, each with the Stamp of its own ite…</text>
 <text x="76" y="300" class="fmono fln">3</text>
 <text x="104" y="300" class="fmono fcode" xml:space="preserve">bundle = run.pull_result(&quot;combined&quot;, 2000).…</text>
 <text x="76" y="326" class="fmono fln">4</text>

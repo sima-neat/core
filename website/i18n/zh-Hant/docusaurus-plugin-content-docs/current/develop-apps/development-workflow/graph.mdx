@@ -346,7 +346,7 @@ fan_out_graph = pyneat.graphs.branch(
 匯聚會將多個輸入傳送到單一輸出。與簡單的扇出不同，匯聚還必須在輸出端點宣告如何匹配樣本：
 
 - 依擷取時間，使用 `OutputOptions::match_within`：請參閱[依擷取時間匹配分支](/develop-apps/development-workflow/match-by-capture-time)。在 Dataflow 後端上執行。
-- 依相同的幀編號或時間戳記，使用 `CombinePolicy`，如本節所示。在 GStreamer 後端上執行。
+- 依相同的幀編號或時間戳記，使用 `CombinePolicy`，如本節所示。
 
 首先，設定輸出並新增端點，以便它們存在於圖中：
 
@@ -417,6 +417,20 @@ render_inputs_graph = pyneat.graphs.combine(
 
 沒有隱藏的後備機制。使用 `ByFrame` 時，缺少框架 ID 會導致錯誤。使用 `ByPts` 時，缺少時間戳會導致錯誤。這可防止 Neat 在不知不覺中組合錯誤的樣本。
 :::
+
+#### 等待配對的影格 {#combine-waiting}
+
+在預設的 Dataflow 後端上，`Combine` 的每個分支都是您 push 資料的 `Input`。影格會在一般記憶體中等待，直到每個輸入都提供其 `frame_id`（使用 `ByPts` 時為 `pts_ns`）。最多可有 4096 個影格和 1 GiB 等待；超過時 push 會失敗，並指出缺少哪個輸入。push 絕不會等待另一個輸入。
+
+| 情況 | 結果 |
+| --- | --- |
+| 已有 4096 個影格或 1 GiB 在等待，而某個輸入只是落後 | `push` 以 `misconfig.input_capacity` 失敗並指出該輸入；`try_push` 傳回 `false`。不會捨棄任何項目。 |
+| 等待量相同，而某個輸入已越過某個等待中影格的編號 | 捨棄其中最舊的影格以騰出空間，並計入 `MeasureCounters::inputs_dropped`。 |
+| 影格完整之前，某個輸入再次提供相同的編號 | 較晚的項目取代較早的項目，較早的項目以相同方式計數。 |
+| 某個輸入還連接到其他對象，例如第二個 `Output` | `Graph::build` 會拒絕。請為另一條路徑提供專屬的 `Input`，並將每個項目 push 到兩者。 |
+| 對其中一個輸入呼叫 `Run::alloc` | 會被拒絕：項目在其被 push 時所在的記憶體中等待，因此不出借插槽。請 push 您自己的張量；它等待時不會被複製。 |
+
+當分支來自感測器或攝影機，且各有自己的擷取時間時，請使用 `match_within`。當您的程式自行為項目編號，且相同編號屬於一組時，請使用 `ByFrame`。`CombinePolicy::RoundRobin` 僅在 GStreamer 後端上執行。
 
 ### 完整的分支與合併範例
 

@@ -113,7 +113,7 @@ int main(int argc, char** argv) {
 
         // STEP pull-bundles
         // value() throws on a Timeout, Closed or Error. The bundle comes back as its fields, in
-        // order, each carrying the bundle's Stamp.
+        // order, each with the Stamp of its own item.
         const simaai::neat::TensorList bundle =
             run.pull("combined", std::chrono::milliseconds(2000)).value();
         const int fields = static_cast<int>(bundle.size());

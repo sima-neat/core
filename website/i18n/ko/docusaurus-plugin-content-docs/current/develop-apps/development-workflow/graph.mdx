@@ -355,7 +355,7 @@ fan_out_graph = pyneat.graphs.branch(
 팬-인(fan-in)은 여러 입력을 하나의 출력으로 결합합니다. 단순한 팬-아웃(fan-out)과 달리, 팬-인은 샘플을 어떻게 매칭할지도 출력 엔드포인트에서 선언해야 합니다.
 
 - 캡처 시각으로 매칭(`OutputOptions::match_within`): [캡처 시각으로 브랜치 매칭하기](/develop-apps/development-workflow/match-by-capture-time)를 참조하세요. Dataflow 백엔드에서 동작합니다.
-- 같은 프레임 번호나 타임스탬프로 매칭(`CombinePolicy`): 여기에서 설명하는 방법입니다. GStreamer 백엔드에서 동작합니다.
+- 같은 프레임 번호나 타임스탬프로 매칭(`CombinePolicy`): 여기에서 설명하는 방법입니다.
 
 먼저 출력을 구성하고 엔드포인트를 추가하여 그래프에 존재하도록 합니다.
 
@@ -425,6 +425,20 @@ render_inputs_graph = pyneat.graphs.combine(
 
 숨겨진 대체 기능은 없습니다. `ByFrame`을 사용하면 누락된 프레임 ID가 오류로 처리됩니다. `ByPts`를 사용하면 누락된 타임스탬프가 오류로 처리됩니다. 이를 통해 Neat이 잘못된 샘플을 조용히 결합하는 것을 방지할 수 있습니다.
 :::
+
+#### 짝을 기다리는 프레임 {#combine-waiting}
+
+기본값인 Dataflow 백엔드에서 `Combine`의 모든 브랜치는 push하는 `Input`입니다. 프레임은 모든 입력이 해당 `frame_id`(`ByPts`에서는 `pts_ns`)를 줄 때까지 일반 메모리에서 기다립니다. 최대 4096개 프레임과 1 GiB까지 기다릴 수 있으며, 이를 넘으면 push가 실패하고 어떤 입력이 빠졌는지 알려 줍니다. push가 다른 입력을 기다리는 일은 없습니다.
+
+| 경우 | 동작 |
+| --- | --- |
+| 4096개 프레임 또는 1 GiB가 기다리고 있고, 한 입력이 단지 늦은 경우 | `push`가 `misconfig.input_capacity`로 실패하고 그 입력의 이름을 알려 줍니다. `try_push`는 `false`를 반환합니다. 아무것도 버리지 않습니다. |
+| 같은 양이 기다리고 있고, 한 입력이 기다리는 프레임의 번호를 이미 지나간 경우 | 그런 프레임 중 가장 오래된 것을 버려 자리를 만들고 `MeasureCounters::inputs_dropped`에 셉니다. |
+| 프레임이 완성되기 전에 한 입력이 같은 번호를 다시 주는 경우 | 나중 항목이 앞의 항목을 대체하고, 앞의 항목은 같은 방식으로 셉니다. |
+| 한 입력이 두 번째 `Output`처럼 다른 곳에도 연결된 경우 | `Graph::build`가 거부합니다. 다른 경로에 전용 `Input`을 두고 각 항목을 양쪽에 push하세요. |
+| 입력 중 하나에 대한 `Run::alloc` | 거부됩니다. 항목은 push된 메모리에서 기다리므로 슬롯을 빌려주지 않습니다. 직접 만든 텐서를 push하세요. 복사 없이 기다립니다. |
+
+브랜치가 각자의 캡처 시각을 가진 센서나 카메라에서 오면 `match_within`을 사용합니다. 프로그램이 직접 항목에 번호를 매기고 같은 번호끼리 짝이 되면 `ByFrame`을 사용합니다. `CombinePolicy::RoundRobin`은 GStreamer 백엔드에서만 동작합니다.
 
 ### 분기 및 병합 예제 완료
 

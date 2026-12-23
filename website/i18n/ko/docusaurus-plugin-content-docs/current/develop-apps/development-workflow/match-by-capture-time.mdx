@@ -429,4 +429,4 @@ MIPI 카메라의 버퍼는 최대 128개입니다. 기본 옵션에서는 초�
 - 카메라는 매칭과 같은 그래프의 `GraphLinkPolicy::RealtimeLatestByStream` 링크에 동시에 속할 수 없습니다.
 - 카메라 모델의 결과를 별도의 `Output`으로도 보낸다면 그쪽도 pull하세요. 그쪽이 가득 차면 모델이 멈추고, 매칭의 해당 브랜치도 함께 멈춥니다.
 - 매칭 결과는 `Output`으로 가며, 모델이나 다른 매칭으로는 갈 수 없습니다.
-- `match_within`과 `combine_policy`는 함께 사용할 수 없습니다. `CombinePolicy::ByFrame`은 GStreamer 백엔드에서 `frame_id`가 같은 항목을 짝짓습니다. [팬인](/develop-apps/development-workflow/graph#fan-in-using-connect)을 참조하세요.
+- `match_within`과 `combine_policy`는 함께 사용할 수 없습니다. `CombinePolicy::ByFrame`은 `frame_id`가 같은 항목을 짝짓습니다. [팬인](/develop-apps/development-workflow/graph#fan-in-using-connect)을 참조하세요.

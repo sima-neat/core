@@ -429,4 +429,4 @@ MIPI 攝影機最多有 128 個緩衝區。使用預設選項時，每秒不超�
 - 攝影機不能同時位於匹配和同一個圖的 `GraphLinkPolicy::RealtimeLatestByStream` 連結中。
 - 當攝影機模型的結果也送往自己的 `Output` 時，也請從那裡 pull：若它已滿，模型就會停止，匹配的分支也會隨之停止。
 - 匹配的結果會送往 `Output`，不會送入模型或另一個匹配。
-- `match_within` 與 `combine_policy` 不能同時使用。`CombinePolicy::ByFrame` 會在 GStreamer 後端上配對 `frame_id` 相同的項目；請參閱[匯聚](/develop-apps/development-workflow/graph#fan-in-using-connect)。
+- `match_within` 與 `combine_policy` 不能同時使用。`CombinePolicy::ByFrame` 會配對 `frame_id` 相同的項目；請參閱[匯聚](/develop-apps/development-workflow/graph#fan-in-using-connect)。

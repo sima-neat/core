@@ -33,6 +33,10 @@ SiMa.ai Neat Library のリリースノート。
 
 - `UsbCameraInput` で非圧縮の YUYV モードをキャプチャできるようになりました。`UsbCameraInputOptions::format` を `UsbCameraFormat::YUYV` に設定すると、`usb_camera_info()` が正確なモードを確認し、カメラの色行列、レンジ、カラリメトリを返します。フレームでモデルを実行するにはそれらを `PreprocOptions::input_color` に、H.264 用に NV12 へ変換するには `ColorConvertOptions::input_colorimetry` に渡します。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` を指定すると、エンコーダーの前段での CPU 変換を拒否します。既定値は引き続き MJPEG です。[USBカメラを使う](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv) を参照してください。
 
+### Dataflow バックエンドでの Combine {#v070-dataflow-combine}
+
+- `CombinePolicy::ByFrame` と `CombinePolicy::ByPts` が、push する入力に対して Dataflow バックエンドで動作するようになりました。以前は `Graph::build` が拒否していました。相手を待てるのは 4096 フレームおよび 1 GiB までです。それを超える push は失敗して足りない入力の名前を示し、フレーム番号またはタイムスタンプのない push はその push だけが失敗して、Run は続行します。[相手を待つフレーム](/develop-apps/development-workflow/graph#combine-waiting)を参照してください。
+
 ### Dataflow バックエンドでの push したフレームの属性 {#v070-dataflow-attributes}
 
 - Dataflow バックエンドで、push したフレームの `Sample::attributes` が、GStreamer バックエンドと同じようにそのフレームとともに出てくるようになりました。以前はエラーなしで失われていました。[push するフレームの属性](/develop-apps/advanced-concepts/frame_attributes#pushed-frames)を参照してください。

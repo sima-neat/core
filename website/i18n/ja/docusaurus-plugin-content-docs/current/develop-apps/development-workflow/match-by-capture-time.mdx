@@ -429,4 +429,4 @@ MIPI カメラのバッファーは最大 128 個です。デフォルトのオ�
 - カメラは、対応付けと、同じグラフの `GraphLinkPolicy::RealtimeLatestByStream` のリンクの両方に接続できません。
 - カメラのモデルの結果を専用の `Output` にも送る場合は、そちらも pull してください。いっぱいになるとモデルが停止し、対応付けのブランチも停止します。
 - 対応付けの結果は `Output` に送られます。モデルや別の対応付けには送れません。
-- `match_within` と `combine_policy` は同時に使えません。`CombinePolicy::ByFrame` は、GStreamer バックエンドで、`frame_id` が等しい項目を組にします。[ファンイン](/develop-apps/development-workflow/graph#fan-in-using-connect)を参照してください。
+- `match_within` と `combine_policy` は同時に使えません。`CombinePolicy::ByFrame` は、`frame_id` が等しい項目を組にします。[ファンイン](/develop-apps/development-workflow/graph#fan-in-using-connect)を参照してください。
