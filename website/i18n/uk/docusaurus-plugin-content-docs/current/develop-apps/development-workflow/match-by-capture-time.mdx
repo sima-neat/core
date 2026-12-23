@@ -1,0 +1,269 @@
+---
+title: "Зіставлення гілок за часом захоплення"
+description: "Зберіть разом те, що кілька входів захопили приблизно в один момент, і читайте кожен результат за назвою гілки"
+sidebar_position: 8
+sidebar_label: "Зіставлення за часом захоплення"
+---
+
+# Зіставлення гілок за часом захоплення
+
+Робот бачить одним сенсором, а вимірює іншим. Кожен із них передає дані зі своєю частотою, тож те, що належить до одного моменту, надходить у різний час. Під’єднайте гілки до одного `Output` і задайте `match_within`: тоді кожен результат містить по одному елементу з кожної гілки, а їхній час захоплення різниться щонайбільше на це значення.
+
+```text
+objects  ----\
+cloud    ------> scene (match_within = 20 ms) ----> result["objects"], result["cloud"], result["position"]
+position ----/
+```
+
+Neat вибирає найближчі за часом елементи, використовує кожен із них один раз і відкидає елемент, пара до якого так і не надійшла. Для цього жоден тензор не копіюється.
+
+Зіставлення працює на бекенді Dataflow, який використовується за замовчуванням. На бекенді GStreamer `Graph::build` його відхиляє.
+
+## Зіставте два входи
+
+Приклади C++ передбачають `using namespace simaai::neat;` і `using namespace std::chrono_literals;`.
+
+Кожен елемент потребує часу захоплення: `source_time` у його штампі, із зазначеним годинником. Його задає ця допоміжна функція:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+// The item, captured at `captured_ns` of the steady clock (CLOCK_MONOTONIC).
+Tensor stamped(const Tensor& tensor, std::int64_t captured_ns, std::int64_t frame_id = -1) {
+  Stamp stamp;
+  stamp.frame_id = frame_id;
+  stamp.source_time = {captured_ns, ClockId::Monotonic};
+  return tensor.with_stamp(stamp);
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+def stamped(array, captured_ns, frame_id=-1):
+  """The array as an item, captured at `captured_ns` of time.monotonic_ns()."""
+  stamp = pyneat.Stamp(
+      frame_id=frame_id,
+      source_time=pyneat.TimePoint(captured_ns, pyneat.ClockId.Monotonic))
+  tensor = pyneat.Tensor.from_numpy(array, copy=True, memory=pyneat.TensorMemory.CPU)
+  return tensor.with_stamp(stamp)
+```
+
+</CodeTab>
+</CodeTabs>
+
+Зчитуйте годинник тоді, коли сенсор виконав вимірювання, а не під час push: `clock_gettime(CLOCK_MONOTONIC)` або `std::chrono::steady_clock` у C++, `time.monotonic_ns()` у Python. Усі гілки одного зіставлення мають використовувати один годинник.
+
+Потім під’єднайте входи до `Output` із `match_within`:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+InputOptions boxes_input; // an Input of a match declares its shape
+boxes_input.shape = {100, 6};
+boxes_input.dtype = TensorDType::Float32;
+InputOptions points_input;
+points_input.shape = {1024, 3};
+points_input.dtype = TensorDType::Float32;
+
+const auto scene = nodes::Output("scene", {.match_within = 20ms});
+Graph app;
+app.connect(nodes::Input("objects", boxes_input), scene);
+app.connect(nodes::Input("cloud", points_input), scene);
+Run run = app.build();
+
+run.push("cloud", {stamped(points, points_captured_ns)});
+run.push("objects", {stamped(boxes, boxes_captured_ns)});
+
+const Result<TensorList> result = run.pull("scene", 1000ms);
+if (result) {
+  const Tensor& objects = result["objects"];
+  const Tensor& cloud = result["cloud"];
+  const std::int64_t apart_ns =
+      cloud.stamp().source_time.ns - objects.stamp().source_time.ns; // at most 20 ms
+  std::cout << "the points are " << apart_ns / 1e6 << " ms younger\n";
+} else {
+  std::cerr << result.error().message << "\n"; // which branch the pull waited for
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+boxes_input = pyneat.InputOptions()  # an Input of a match declares its shape
+boxes_input.shape = [100, 6]
+boxes_input.dtype = pyneat.TensorDType.Float32
+points_input = pyneat.InputOptions()
+points_input.shape = [1024, 3]
+points_input.dtype = pyneat.TensorDType.Float32
+
+options = pyneat.OutputOptions()
+options.match_within_ms = 20
+scene = pyneat.nodes.output("scene", options)
+
+app = pyneat.Graph()
+app.connect(pyneat.nodes.input("objects", boxes_input), scene)
+app.connect(pyneat.nodes.input("cloud", points_input), scene)
+run = app.build()
+
+run.push("cloud", [stamped(points, points_captured_ns)])
+run.push("objects", [stamped(boxes, boxes_captured_ns)])
+
+result = run.pull_result("scene", 1000)
+if result:
+  objects = result["objects"]
+  cloud = result["cloud"]
+  apart_ns = cloud.stamp.source_time.ns - objects.stamp.source_time.ns  # at most 20 ms
+  print(f"the points are {apart_ns / 1e6} ms younger")
+else:
+  print(result.error.message)  # which branch the pull waited for
+```
+
+</CodeTab>
+</CodeTabs>
+
+- `match_within` задається в мілісекундах. `0` є припустимою межею: зіставляються елементи з точно однаковим часом.
+- Одне зіставлення приймає від двох до восьми гілок.
+- Зіставлення запускається в `Graph::build`, тому кожен його вхід оголошує форму й тип. Вхід поза зіставленням, як і раніше, може взяти їх зі свого першого push.
+- Кожен тензор результату містить штамп власного елемента: власні `source_time` і `frame_id`.
+
+## Читайте результат за назвою гілки
+
+`result["cloud"]` — це елемент гілки `cloud`. Для іншої назви генерується виняток `std::out_of_range` (у Python — `KeyError`), текст якого перелічує гілки. Список, тобто `*result` у C++ і `result.value()` у Python, містить елементи в тому порядку, у якому ви під’єднали гілки.
+
+Гілка отримує назву останнього `Output` або `Input`, який вона проходить перед `Output`, що виконує зіставлення:
+
+| Що ви під’єднуєте | Назва гілки |
+| --- | --- |
+| `nodes::Input("cloud", options)` | `cloud` |
+| граф, що закінчується на `nodes::Output("objects")` | `objects` |
+
+Дві гілки з однаковою назвою або гілка без назви спричиняють помилку під час збірки. Щоб дати гілці назву, поставте після неї `nodes::Output("name")`.
+
+`run.on_output("scene", callback)` передає кожен результат у callback як звичайний список, у порядку під’єднання гілок. Виклик pull, що заповнює `Sample`, дає набір з одним полем на гілку; назву поля містить `stream_label`.
+
+## Використовуйте останній елемент повторно
+
+Положення, температура або калібрування залишаються чинними, доки не надійде наступне значення. Зазначте таку гілку в `reuse_last` разом із тим, наскільки старим може бути її елемент:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+const auto scene =
+    nodes::Output("scene", {.match_within = 20ms, .reuse_last = {{"position", 500ms}}});
+Graph app;
+app.connect(nodes::Input("objects", boxes_input), scene);
+app.connect(nodes::Input("cloud", points_input), scene);
+app.connect(nodes::Input("position", position_input), scene);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options = pyneat.OutputOptions()
+options.match_within_ms = 20
+options.reuse_last = {"position": 500}  # None instead of 500: any age
+scene = pyneat.nodes.output("scene", options)
+```
+
+</CodeTab>
+</CodeTabs>
+
+Тоді кожен результат містить останнє положення, захоплене одночасно з іншими його елементами або раніше. На цю гілку `match_within` не поширюється, і сама вона результату не починає. Якщо її останній елемент старіший за заданий вік або ще жоден не надійшов, результату немає. Для елемента, що чинний завжди, задайте `std::chrono::milliseconds::max()` у C++ або `None` у Python.
+
+## Отримуйте лише найновіший результат
+
+`match_within` працює з параметрами черги будь-якого `Output`. Для контуру керування, якому потрібна лише найновіша пара, почніть з `OutputOptions::Latest()`:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+OutputOptions newest = OutputOptions::Latest();
+newest.match_within = 5ms;
+const auto stereo = nodes::Output("stereo", newest);
+
+Graph app;
+app.connect(nodes::Input("left", image_input), stereo);
+app.connect(nodes::Input("right", image_input), stereo);
+Run run = app.build();
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options = pyneat.OutputOptions.latest()
+options.match_within_ms = 5
+stereo = pyneat.nodes.output("stereo", options)
+
+app = pyneat.Graph()
+app.connect(pyneat.nodes.input("left", image_input), stereo)
+app.connect(pyneat.nodes.input("right", image_input), stereo)
+run = app.build()
+```
+
+</CodeTab>
+</CodeTabs>
+
+З `OutputOptions::EveryFrame(n)` на вас чекають до `n` результатів. Коли ця черга заповнена, зіставлення зупиняється, а `push` чекає на вільне місце, як у будь-якому графі.
+
+## Виберіть межу
+
+- **Для двох гілок почніть із половини періоду швидшої з них.** Тоді кожен елемент повільнішої гілки має пару в цих межах: 17 ms поруч із сенсором на 30 Hz. Для трьох і більше гілок почніть із цілого періоду. Менша межа відкидає результати, які ви могли б використати; більша може після втрати поєднати елемент із сусіднім.
+- **Додайте джитер, якщо час зчитано під час надходження.** Час, зчитаний тоді, коли дані дісталися плати, містить затримку передавання. Якщо ця затримка змінюється майже на половину періоду, час від часу в пару потраплятиме сусідній елемент.
+- **Відніміть відоме зміщення до push.** Якщо час сенсора завжди запізнюється на 30 ms, виправте його в `source_time`; більша межа лише приховала б зміщення.
+
+## Передавайте дані гілок у міру захоплення
+
+Поки зіставлення чекає на інші гілки, воно зберігає до 16 елементів гілки. Для гілки з `reuse_last` воно зберігає до 256 елементів, якщо кожен із них не більший за 4 KiB.
+
+Коли гілка випереджає інші сильніше, сховища не вистачає і **результати втрачаються**: найстаріші елементи залишаються, а кожен новий елемент замінює найновіший зі збережених. Тому передавайте елементи кожної гілки через push у міру їх захоплення, за потреби — з окремого потоку для кожного сенсора. Не передавайте спочатку всю одну гілку, а потім усю наступну.
+
+Швидка гілка поруч із повільною моделлю втрачає результати, коли результати моделі надходять запізно для 16 збережених елементів. Швидкій гілці потрібно місця приблизно на стільки елементів:
+
+```text
+its rate x (how old the slow branch's items are when you push them + the time between two of them) + 2
+```
+
+Тобто її частота, помножена на суму віку елементів повільної гілки в момент push і проміжку між двома з них, плюс 2. Поруч із детектором, що дає результат кожні 100 ms, і кожному результату вже 200 ms, гілці на 30 Hz потрібно 11 місць. Гілці на 60 Hz потрібно 20, тобто більше за наявні 16: передавайте її з меншою частотою або зазначте в `reuse_last`, якщо достатньо її останнього елемента.
+
+### Пам’ять
+
+Елементи зіставлення залишаються в буферах входу, який їх передав, тож кожна гілка отримує стільки додаткових буферів, скільки елементів може зберігати зіставлення. Для зображень це багато, для кожної камери, кадри якої ви передаєте через push:
+
+| Кадри | Скільки додає зіставлення на гілку |
+| --- | --- |
+| 1920x1080 NV12 | 50 MB |
+| 3840x2160 NV12 | 199 MB |
+
+Результати, що чекають в `Output`, і результати, які ваша програма ще утримує, також займають свої буфери. Якщо ви довго зберігаєте результати, задайте для `RunOptions::output_memory` значення `OutputMemory::Owned`, щоб натомість отримувати копії.
+
+## Коли результату немає
+
+Виклик pull, час очікування якого вичерпано, пояснює причину в `result.error().message`:
+
+| Повідомлення закінчується на | Що робити |
+| --- | --- |
+| `"cloud" has given no item yet` | Перевірте, чи щось передає дані в `cloud`. |
+| `"cloud" gave its last item 3.2 s ago; 31 items of "objects" found no partner since the build` | `cloud` зупинився або ставить у штамп старий час. |
+| `"position" gave its last item 2.1 s ago and may be 500 ms old: 12 results were given up` | Передавайте `position` частіше або задайте більший вік. |
+| `every branch gives items, but the last ones of "objects" and "cloud" are 61 ms apart and match_within is 20 ms` | Порівняйте, як зчитуються обидва значення часу, а потім перевірте межу. |
+
+На годиннику, відмінному від `ClockId::Monotonic`, повідомлення порівнює гілки між собою, а не з поточним часом. Виклик pull із часом очікування `0` повідомлення не дає.
+
+`push` у гілку відхиляється з `misconfig.input_shape`, якщо елемент не має часу захоплення або його час узято з іншого годинника, ніж у попередніх елементів. `Sample` не зазначає годинника, тому для зіставлення передавайте тензори.
+
+Після `run.close_input()` вже зіставлені результати ще можна отримати через pull. Потім `Output` закривається, а повідомлення називає гілку, яка його завершила: `"cloud" was closed`.
+
+## Обмеження цієї версії
+
+- Гілки — це входи, у які ви передаєте дані через push. Камера або результат моделі перед `Output`, що виконує зіставлення, відхиляється під час збірки. Щоб зіставити результати моделі, отримайте їх через pull і передайте через push зі штампом їхнього кадру.
+- Результати зіставлення надходять до `Output`, а не до моделі чи іншого зіставлення.
+- `match_within` і `combine_policy` виключають одне одного. `CombinePolicy::ByFrame` поєднує елементи з однаковим `frame_id` на бекенді GStreamer; див. [зведення](/develop-apps/development-workflow/graph#fan-in-using-connect).

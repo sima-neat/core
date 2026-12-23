@@ -343,7 +343,10 @@ fan_out_graph = pyneat.graphs.branch(
 
 #### 使用 `connect()` 進行匯聚
 
-匯聚會將多個輸入傳送到單一輸出。與簡單的扇出不同，匯聚還必須宣告如何匹配樣本。此策略存在於輸出端點。
+匯聚會將多個輸入傳送到單一輸出。與簡單的扇出不同，匯聚還必須在輸出端點宣告如何匹配樣本：
+
+- 依擷取時間，使用 `OutputOptions::match_within`：請參閱[依擷取時間匹配分支](/develop-apps/development-workflow/match-by-capture-time)。在 Dataflow 後端上執行。
+- 依相同的幀編號或時間戳記，使用 `CombinePolicy`，如本節所示。在 GStreamer 後端上執行。
 
 首先，設定輸出並新增端點，以便它們存在於圖中：
 

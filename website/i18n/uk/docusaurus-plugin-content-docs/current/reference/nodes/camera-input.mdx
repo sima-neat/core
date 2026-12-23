@@ -267,7 +267,7 @@ mid_exposure = source_time - readout - exposure_ns / 2
 
 `readout` — стала величина режиму сенсора: візьміть її з калібрування камери та IMU як фіксований зсув часу. Кадр камери USB або IP надходить пізніше за експозицію на затримку, яку програма не може прочитати; її теж калібруйте як фіксований зсув і будьте готові, що вона коливається сильніше.
 
-Щоб поєднати камеру з іншими сенсорами, зчитуйте всі сенсори за одним годинником: `CLOCK_MONOTONIC` плати (`clock_gettime(CLOCK_MONOTONIC)` у C++, `time.monotonic_ns()` у Python). Порівнюйте два значення `source_time`, лише коли їхні поля `clock` однакові.
+Щоб поєднати камеру з іншими сенсорами, зчитуйте всі сенсори за одним годинником: `CLOCK_MONOTONIC` плати (`clock_gettime(CLOCK_MONOTONIC)` у C++, `time.monotonic_ns()` у Python). Порівнюйте два значення `source_time`, лише коли їхні поля `clock` однакові. `Output` може сам [зіставляти свої входи за цим часом](/develop-apps/development-workflow/match-by-capture-time).
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">

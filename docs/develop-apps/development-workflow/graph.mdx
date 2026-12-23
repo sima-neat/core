@@ -357,7 +357,10 @@ Branching can introduce backpressure. If one branch stops consuming data, it can
 
 #### Fan-in using `connect()`
 
-A fan-in sends multiple inputs into one output. Unlike a simple fan-out, a fan-in must also declare how samples are matched. That policy lives on the output endpoint.
+A fan-in sends multiple inputs into one output. Unlike a simple fan-out, a fan-in must also declare how samples are matched, on the output endpoint:
+
+- by capture time, with `OutputOptions::match_within`: see [Match branches by capture time](/develop-apps/development-workflow/match-by-capture-time). It runs on the Dataflow backend.
+- by equal frame number or timestamp, with a `CombinePolicy`, as shown here. It runs on the GStreamer backend.
 
 First configure the output and add the endpoints so they exist in the graph:
 

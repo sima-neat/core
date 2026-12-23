@@ -321,7 +321,7 @@ run.push("image", [sample])
 
 ### 讀取提取的輸出
 
-`run.pull_result(...)` 會傳回輸出的張量（Bundle 的欄位依序排列）；每個張量都攜帶該項目的 `stamp`，其 `stream_name` 和 `frame_id` 即為 `Sample` 的 `stream_id` 和 `frame_id`。
+`run.pull_result(...)` 會傳回輸出的張量（Bundle 的欄位依序排列）；每個張量都攜帶該項目的 `stamp`，其 `stream_name` 和 `frame_id` 即為 `Sample` 的 `stream_id` 和 `frame_id`。在[依擷取時間匹配](/develop-apps/development-workflow/match-by-capture-time)的結果中，每個分支各為一個項目，帶有自己的 `stamp`。
 
 ```python
 result = run.pull_result("detections", timeout_ms=2000)

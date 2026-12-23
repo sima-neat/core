@@ -936,7 +936,8 @@ if (NOT unit_match_options_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   endif()
 endif()
 if (SIMANEAT_DATAFLOW_LINKED)
-  foreach(match_test IN ITEMS unit_dataflow_match_plan_test unit_dataflow_match_test)
+  foreach(match_test IN ITEMS unit_dataflow_match_plan_test unit_dataflow_match_test
+          unit_dataflow_match_examples_test)
     if (NOT ${match_test} IN_LIST PIPELINESESSION_TEST_BLACKLIST)
       add_pipeline_test(${match_test}
         SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/${match_test}.cpp

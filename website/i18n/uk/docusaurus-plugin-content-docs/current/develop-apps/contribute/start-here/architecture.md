@@ -882,7 +882,8 @@ Run; окремого закриття для одного входу немає
 пулу, що публікується без копіювання в середовищі Dataflow, і пам'ять CPU в GStreamer. Лічильники
 й далі надає `start_measurement()`; публічного `stats()` у `Run` немає. Кожен отриманий через pull
 тензор містить `Stamp` елемента в `Tensor::envelope`; середовище виконання записує `seq` і
-`publish_time`. Інтерфейс `Sample` є його проєкцією (`to_sample`, `to_tensor`):
+`publish_time`. У результаті, зіставленому за часом захоплення
+(`OutputOptions::match_within`), кожна гілка є окремим елементом. Інтерфейс `Sample` є його проєкцією (`to_sample`, `to_tensor`):
 `input_seq = seq - 1`, `orig_input_seq = input_seq`, а `pts_ns` береться з `source_time`. У Run
 з кількома входами `orig_input_seq` натомість є лічильником push-викликів усього Run, як на шляху
 графа GStreamer, де його місце займає переданий через push `orig_input_seq` (або `input_seq`). В

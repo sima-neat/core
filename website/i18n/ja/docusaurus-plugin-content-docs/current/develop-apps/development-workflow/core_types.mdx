@@ -320,7 +320,7 @@ run.push("image", [sample])
 
 ### 取得した出力を読み込む
 
-`run.pull_result(...)` は出力のテンソル（バンドルの場合はそのフィールドを順番に並べたもの）を返します。各テンソルは項目の `stamp` を持ち、その `stream_name` と `frame_id` は `Sample` の `stream_id` と `frame_id` に対応します。
+`run.pull_result(...)` は出力のテンソル（バンドルの場合はそのフィールドを順番に並べたもの）を返します。各テンソルは項目の `stamp` を持ち、その `stream_name` と `frame_id` は `Sample` の `stream_id` と `frame_id` に対応します。[取得時刻で対応付けた](/develop-apps/development-workflow/match-by-capture-time)結果では、各ブランチがそれぞれ 1 つの項目で、独自の `stamp` を持ちます。
 
 ```python
 result = run.pull_result("detections", timeout_ms=2000)

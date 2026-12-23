@@ -1,0 +1,269 @@
+---
+title: "依擷取時間匹配分支"
+description: "將多個輸入在大約同一時刻擷取的內容集合在一起，並依分支名稱讀取每個結果"
+sidebar_position: 8
+sidebar_label: "依擷取時間匹配"
+---
+
+# 依擷取時間匹配分支
+
+機器人用一個感測器觀看，用另一個感測器量測。每個感測器都以自己的速率傳送資料，因此屬於同一時刻的內容會在不同時間抵達。請將各分支連接到同一個 `Output` 並設定 `match_within`：每個結果便會包含每個分支的一個項目，而它們的擷取時間最多相差這個值。
+
+```text
+objects  ----\
+cloud    ------> scene (match_within = 20 ms) ----> result["objects"], result["cloud"], result["position"]
+position ----/
+```
+
+Neat 會挑選時間最接近的項目，每個項目只使用一次，並丟棄始終等不到配對的項目。過程中不會複製任何張量。
+
+匹配在預設的 Dataflow 後端上執行。在 GStreamer 後端上，`Graph::build` 會拒絕它。
+
+## 匹配兩個輸入
+
+C++ 範例假設已有 `using namespace simaai::neat;` 與 `using namespace std::chrono_literals;`。
+
+每個項目都需要擷取時間：即其戳記中的 `source_time`，並指明所用的時鐘。以下輔助函式會設定它：
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+// The item, captured at `captured_ns` of the steady clock (CLOCK_MONOTONIC).
+Tensor stamped(const Tensor& tensor, std::int64_t captured_ns, std::int64_t frame_id = -1) {
+  Stamp stamp;
+  stamp.frame_id = frame_id;
+  stamp.source_time = {captured_ns, ClockId::Monotonic};
+  return tensor.with_stamp(stamp);
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+def stamped(array, captured_ns, frame_id=-1):
+  """The array as an item, captured at `captured_ns` of time.monotonic_ns()."""
+  stamp = pyneat.Stamp(
+      frame_id=frame_id,
+      source_time=pyneat.TimePoint(captured_ns, pyneat.ClockId.Monotonic))
+  tensor = pyneat.Tensor.from_numpy(array, copy=True, memory=pyneat.TensorMemory.CPU)
+  return tensor.with_stamp(stamp)
+```
+
+</CodeTab>
+</CodeTabs>
+
+請在感測器量測的當下讀取時鐘，而不是在 push 時：C++ 使用 `clock_gettime(CLOCK_MONOTONIC)` 或 `std::chrono::steady_clock`，Python 使用 `time.monotonic_ns()`。同一個匹配的所有分支必須使用同一個時鐘。
+
+接著將輸入連接到設定了 `match_within` 的 `Output`：
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+InputOptions boxes_input; // an Input of a match declares its shape
+boxes_input.shape = {100, 6};
+boxes_input.dtype = TensorDType::Float32;
+InputOptions points_input;
+points_input.shape = {1024, 3};
+points_input.dtype = TensorDType::Float32;
+
+const auto scene = nodes::Output("scene", {.match_within = 20ms});
+Graph app;
+app.connect(nodes::Input("objects", boxes_input), scene);
+app.connect(nodes::Input("cloud", points_input), scene);
+Run run = app.build();
+
+run.push("cloud", {stamped(points, points_captured_ns)});
+run.push("objects", {stamped(boxes, boxes_captured_ns)});
+
+const Result<TensorList> result = run.pull("scene", 1000ms);
+if (result) {
+  const Tensor& objects = result["objects"];
+  const Tensor& cloud = result["cloud"];
+  const std::int64_t apart_ns =
+      cloud.stamp().source_time.ns - objects.stamp().source_time.ns; // at most 20 ms
+  std::cout << "the points are " << apart_ns / 1e6 << " ms younger\n";
+} else {
+  std::cerr << result.error().message << "\n"; // which branch the pull waited for
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+boxes_input = pyneat.InputOptions()  # an Input of a match declares its shape
+boxes_input.shape = [100, 6]
+boxes_input.dtype = pyneat.TensorDType.Float32
+points_input = pyneat.InputOptions()
+points_input.shape = [1024, 3]
+points_input.dtype = pyneat.TensorDType.Float32
+
+options = pyneat.OutputOptions()
+options.match_within_ms = 20
+scene = pyneat.nodes.output("scene", options)
+
+app = pyneat.Graph()
+app.connect(pyneat.nodes.input("objects", boxes_input), scene)
+app.connect(pyneat.nodes.input("cloud", points_input), scene)
+run = app.build()
+
+run.push("cloud", [stamped(points, points_captured_ns)])
+run.push("objects", [stamped(boxes, boxes_captured_ns)])
+
+result = run.pull_result("scene", 1000)
+if result:
+  objects = result["objects"]
+  cloud = result["cloud"]
+  apart_ns = cloud.stamp.source_time.ns - objects.stamp.source_time.ns  # at most 20 ms
+  print(f"the points are {apart_ns / 1e6} ms younger")
+else:
+  print(result.error.message)  # which branch the pull waited for
+```
+
+</CodeTab>
+</CodeTabs>
+
+- `match_within` 的單位為毫秒。`0` 是有效的上限：它會匹配時間完全相同的項目。
+- 一個匹配可接受二到八個分支。
+- 匹配由 `Graph::build` 啟動，因此它的每個輸入都要宣告形狀與型別。不屬於匹配的輸入仍可從第一次 push 取得形狀與型別。
+- 結果中的每個張量都帶有自己項目的戳記，也就是自己的 `source_time` 與 `frame_id`。
+
+## 依分支名稱讀取結果
+
+`result["cloud"]` 是分支 `cloud` 的項目。使用其他名稱會擲出 `std::out_of_range`（Python 為 `KeyError`），其文字會列出各分支。清單（C++ 為 `*result`，Python 為 `result.value()`）依您連接分支的順序存放項目。
+
+分支的名稱取自它在抵達執行匹配的 `Output` 之前，最後經過的 `Output` 或 `Input`：
+
+| 您連接的內容 | 分支名稱 |
+| --- | --- |
+| `nodes::Input("cloud", options)` | `cloud` |
+| 以 `nodes::Output("objects")` 結尾的圖 | `objects` |
+
+若有兩個分支同名，或有分支沒有名稱，建置會失敗。要為分支命名，請在它後方放置 `nodes::Output("name")`。
+
+`run.on_output("scene", callback)` 會依您連接分支的順序，將每個結果以一般清單交給回呼。填入 `Sample` 的 pull 會提供一個 Bundle，每個分支各有一個欄位，名稱位於 `stream_label`。
+
+## 重複使用最後一個項目
+
+位置、溫度或校正資料在下一筆抵達之前都有效。請在 `reuse_last` 中指定這類分支，以及其項目最多可以多舊：
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+const auto scene =
+    nodes::Output("scene", {.match_within = 20ms, .reuse_last = {{"position", 500ms}}});
+Graph app;
+app.connect(nodes::Input("objects", boxes_input), scene);
+app.connect(nodes::Input("cloud", points_input), scene);
+app.connect(nodes::Input("position", position_input), scene);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options = pyneat.OutputOptions()
+options.match_within_ms = 20
+options.reuse_last = {"position": 500}  # None instead of 500: any age
+scene = pyneat.nodes.output("scene", options)
+```
+
+</CodeTab>
+</CodeTabs>
+
+如此每個結果都會包含與其他項目同時或更早擷取的最後一個位置。這個分支不受 `match_within` 限制，本身也不會產生結果。如果它的最後一個項目比您指定的時間更舊，或尚未有任何項目抵達，就不會有結果。對於永遠有效的項目，請在 C++ 中指定 `std::chrono::milliseconds::max()`，或在 Python 中指定 `None`。
+
+## 只取得最新的結果
+
+`match_within` 可搭配任何 `Output` 的佇列選項使用。若控制迴圈只需要最新的一組，請從 `OutputOptions::Latest()` 開始：
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+OutputOptions newest = OutputOptions::Latest();
+newest.match_within = 5ms;
+const auto stereo = nodes::Output("stereo", newest);
+
+Graph app;
+app.connect(nodes::Input("left", image_input), stereo);
+app.connect(nodes::Input("right", image_input), stereo);
+Run run = app.build();
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options = pyneat.OutputOptions.latest()
+options.match_within_ms = 5
+stereo = pyneat.nodes.output("stereo", options)
+
+app = pyneat.Graph()
+app.connect(pyneat.nodes.input("left", image_input), stereo)
+app.connect(pyneat.nodes.input("right", image_input), stereo)
+run = app.build()
+```
+
+</CodeTab>
+</CodeTabs>
+
+使用 `OutputOptions::EveryFrame(n)` 時，最多會有 `n` 個結果等您取用。當該佇列已滿時，匹配會停止，而 `push` 會像在任何圖中一樣等待空位。
+
+## 選擇上限
+
+- **若有兩個分支，請從較快分支週期的一半開始。** 如此較慢分支的每個項目都能在這個範圍內找到配對：搭配 30 Hz 的感測器時為 17 ms。若有三個以上的分支，請從整個週期開始。上限較小會放棄您原本可用的結果；上限較大則可能在遺失資料後，將項目與相鄰的項目配對。
+- **對於在抵達時讀取的時間，請加上抖動。** 資料抵達板子時才讀取的時間包含傳輸延遲。當該延遲的變動接近半個週期時，偶爾會配對到相鄰的項目。
+- **請在 push 之前減去已知的偏移。** 如果感測器的時間總是晚 30 ms，請在 `source_time` 中修正；加大上限只會掩蓋偏移。
+
+## 在擷取的當下 push 各分支
+
+匹配在等待其他分支時，每個分支最多保留 16 個項目。`reuse_last` 中的分支若項目不超過 4 KiB，最多保留 256 個。
+
+當某個分支領先超過這個數量時，存放空間便不足，**結果會遺失**：最舊的項目會留下，而每個新項目會取代已保留項目中最新的一個。因此請在每個分支的項目擷取完成時就 push，必要時為每個感測器使用一個執行緒。不要先 push 完一個分支的所有項目，再 push 下一個分支的所有項目。
+
+當較快的分支搭配較慢的模型時，若模型的結果來得太晚，超出所保留的 16 個項目，就會遺失結果。較快的分支大約需要以下數量的空間：
+
+```text
+its rate x (how old the slow branch's items are when you push them + the time between two of them) + 2
+```
+
+也就是將較慢分支的項目在 push 時已有多舊，加上其兩個項目之間的間隔，乘以較快分支的速率，再加 2。若搭配每 100 ms 產生一個結果、且每個結果已有 200 ms 之久的偵測器，30 Hz 的分支需要 11 個位置。60 Hz 的分支需要 20 個，超過現有的 16 個：請以較低的速率 push，或者若只需要它的最後一個項目，請在 `reuse_last` 中指定它。
+
+### 記憶體
+
+匹配的項目會留在傳送它們的輸入的緩衝區中，因此匹配能保留多少項目，每個分支就會增加多少緩衝區。對影像而言，您 push 其影格的每部攝影機都會占用不少：
+
+| 影格 | 匹配為每個分支增加的量 |
+| --- | --- |
+| 1920x1080 NV12 | 50 MB |
+| 3840x2160 NV12 | 199 MB |
+
+在 `Output` 中等待的結果，以及您的程式仍持有的結果，也會占用各自的緩衝區。如果您要長時間保留結果，請將 `RunOptions::output_memory` 設為 `OutputMemory::Owned`，改為取得複本。
+
+## 當沒有結果時
+
+逾時的 pull 會在 `result.error().message` 中說明原因：
+
+| 訊息結尾 | 處理方式 |
+| --- | --- |
+| `"cloud" has given no item yet` | 確認有程式將資料 push 到 `cloud`。 |
+| `"cloud" gave its last item 3.2 s ago; 31 items of "objects" found no partner since the build` | `cloud` 已停止，或在戳記中填入舊的時間。 |
+| `"position" gave its last item 2.1 s ago and may be 500 ms old: 12 results were given up` | 更頻繁地 push `position`，或指定較長的時間。 |
+| `every branch gives items, but the last ones of "objects" and "cloud" are 61 ms apart and match_within is 20 ms` | 先比較兩個時間的讀取方式，再檢查上限。 |
+
+在 `ClockId::Monotonic` 以外的時鐘上，訊息會將各分支互相比較，而不是與目前時間比較。逾時為 `0` 的 pull 不提供訊息。
+
+當項目沒有擷取時間，或其時間所用的時鐘與先前的項目不同時，對分支的 `push` 會以 `misconfig.input_shape` 遭拒絕。`Sample` 不會指明時鐘，因此請將張量 push 到匹配中。
+
+在 `run.close_input()` 之後，仍可 pull 已匹配的結果。之後 `Output` 便會關閉，而訊息會指出結束它的分支：`"cloud" was closed`。
+
+## 此版本的限制
+
+- 分支是由您 push 資料的輸入。若執行匹配的 `Output` 前方是攝影機或模型的結果，建置時會遭拒絕。要匹配模型的結果，請先 pull 它們，再以其影格的戳記 push。
+- 匹配的結果會送往 `Output`，不會送入模型或另一個匹配。
+- `match_within` 與 `combine_policy` 不能同時使用。`CombinePolicy::ByFrame` 會在 GStreamer 後端上配對 `frame_id` 相同的項目；請參閱[匯聚](/develop-apps/development-workflow/graph#fan-in-using-connect)。

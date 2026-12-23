@@ -13,13 +13,17 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `UsbCameraInputOptions`, `UsbCameraInfo`, `PreprocOptions`, `ColorConvertOptions`, `SimaEncodeOptions`에 필드가 추가되었습니다. `usb_camera_info()`가 더 커진 `UsbCameraInfo`를 값으로 반환하므로 MJPEG 카메라만 사용하는 C++ 애플리케이션도 영향을 받습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요. 소스 코드는 변경할 필요가 없습니다. ABI 7 바이너리(0.6.2)를 재사용하거나 호환용 심볼릭 링크를 추가하지 마세요.
 - `SimaBEVPool`은 항상 밀집 NHWC `[1,nX,nY,nZ*C]` 텐서를 출력하며, BEV 모델은 이를 입력으로 바로 받습니다. `SimaBEVPoolOptions::output_storage`와 `pyneat.SimaBEVPoolOptions.output_storage`는 이들이 선택하던 NCHW 출력과 함께 제거되었습니다. NCHW가 필요하면 bev를 직접 전치하세요. bev의 채널은 축 3에서 축소하세요(예: `SimaArgMaxOptions::axis = 3`). `SimaBEVPoolOptions`의 레이아웃은 ABI 8(`libsima_neat.so.8`)에서 변경됩니다. 일치하는 헤더로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
-- Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `OutputOptions`와 `Model::RouteOptions`에 필드가 추가되었습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
+- Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `OutputOptions`, `Model::RouteOptions`, `Result`에 필드가 추가되었습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
 
 ### 그래프 출력 이름 {#v070-graph-outputs}
 
 - 팬아웃의 각 분기에서 데이터가 계속 빠져나가도록 `Run::output_names()`에 있는 모든 이름으로 출력을 가져오세요. 입력보다 먼저 이름 없는 출력을 연결하면 `output`이 이전과 다른 분기를 가리킬 수 있습니다. 라우팅을 일정하게 유지하려면 각 분기에 서로 다른 `Output("name")`을 사용하세요. 이제 다운스트림부터 분기를 연결해도 명시적인 이름이 중복되면 빌드가 실패합니다.
 - 연결된 그래프를 저장하면 자동으로 생성된 출력 이름이 명시적인 이름으로 기록됩니다. 불러온 후에는 `Graph::outputs()`가 이 이름을 노드 순서대로 나열합니다. 나중에 결합할 프래그먼트는 저장하기 전에 이름이 중복되지 않도록 지정하세요.
 - `Graph::connect(a, b)`는 두 프래그먼트가 공유하는 모든 엔드포인트 이름을 연결합니다. 이전에는 공유하는 이름이 둘 이상이면 실패했으므로 이름마다 프래그먼트가 필요했습니다. 이전에 연결되던 그래프의 구성은 그대로입니다. [`connect()`를 사용한 구축](/develop-apps/development-workflow/graph#build-using-connect)을 참조하세요.
+
+### 캡처 시각으로 매칭 {#v070-match-by-capture-time}
+
+- `Output`이 브랜치를 캡처 시각으로 매칭할 수 있습니다. `OutputOptions::match_within`(Python에서는 `match_within_ms`)을 설정하고 입력을 두 개에서 여덟 개까지 연결한 다음, `result["cloud"]`처럼 브랜치 이름으로 각 결과를 읽으세요. `OutputOptions::reuse_last`에는 위치처럼 마지막 항목을 다시 사용할 브랜치를 지정합니다. 매칭은 Dataflow 백엔드에서 동작하며, GStreamer 백엔드에서는 `Graph::build`가 거부합니다. 이 버전에서 브랜치는 프로그램이 push하는 입력입니다. [캡처 시각으로 브랜치 매칭하기](/develop-apps/development-workflow/match-by-capture-time)를 참조하세요.
 
 ### 출력 배치 {#v070-output-placement}
 

@@ -2170,6 +2170,23 @@ def test_invalid_input_options(field, value):
     pyneat.Graph().add(pyneat.nodes.input("in", options))
 
 
+def test_output_options_match_fields():
+  options = pyneat.OutputOptions()
+  assert options.match_within_ms is None and dict(options.reuse_last) == {}
+  options.match_within_ms = 0
+  options.reuse_last = {"position": 500, "map": None}
+  assert options.match_within_ms == 0
+  assert dict(options.reuse_last) == {"position": 500, "map": None}
+  # The value read is a copy: an entry assigned to it would be lost, so it takes none.
+  with pytest.raises(TypeError):
+    options.reuse_last["position"] = 100
+  with pytest.raises(TypeError):
+    options.reuse_last = {"position": "soon"}
+  options.match_within_ms = None
+  options.reuse_last = {}
+  assert options.match_within_ms is None and dict(options.reuse_last) == {}
+
+
 def test_run_and_output_queue_limits():
   out = pyneat.OutputOptions()
   out.max_buffers = -1

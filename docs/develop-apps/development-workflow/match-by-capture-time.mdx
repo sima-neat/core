@@ -1,0 +1,269 @@
+---
+title: Match Branches by Capture Time
+description: Bring together what several inputs captured at about the same moment, and read each result by branch name
+sidebar_position: 8
+sidebar_label: Match by Capture Time
+---
+
+# Match Branches by Capture Time
+
+A robot sees with one sensor and measures with another. Each delivers at its own rate, and what belongs together arrives at different moments. Connect the branches to one `Output` and set `match_within`: every result then holds one item of each branch, captured at most that far apart.
+
+```text
+objects  ----\
+cloud    ------> scene (match_within = 20 ms) ----> result["objects"], result["cloud"], result["position"]
+position ----/
+```
+
+Neat picks the closest items, uses each of them once, and drops an item whose partner never came. It copies no tensor to do so.
+
+Matching runs on the Dataflow backend, the default. `Graph::build` refuses it on the GStreamer backend.
+
+## Match two inputs
+
+The C++ examples assume `using namespace simaai::neat;` and `using namespace std::chrono_literals;`.
+
+Every item needs its capture time: `source_time` in its stamp, on a named clock. This helper sets it:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+// The item, captured at `captured_ns` of the steady clock (CLOCK_MONOTONIC).
+Tensor stamped(const Tensor& tensor, std::int64_t captured_ns, std::int64_t frame_id = -1) {
+  Stamp stamp;
+  stamp.frame_id = frame_id;
+  stamp.source_time = {captured_ns, ClockId::Monotonic};
+  return tensor.with_stamp(stamp);
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+def stamped(array, captured_ns, frame_id=-1):
+  """The array as an item, captured at `captured_ns` of time.monotonic_ns()."""
+  stamp = pyneat.Stamp(
+      frame_id=frame_id,
+      source_time=pyneat.TimePoint(captured_ns, pyneat.ClockId.Monotonic))
+  tensor = pyneat.Tensor.from_numpy(array, copy=True, memory=pyneat.TensorMemory.CPU)
+  return tensor.with_stamp(stamp)
+```
+
+</CodeTab>
+</CodeTabs>
+
+Read the clock when the sensor measured, not when you push: `clock_gettime(CLOCK_MONOTONIC)` or `std::chrono::steady_clock` in C++, `time.monotonic_ns()` in Python. All branches of a match must use one clock.
+
+Then connect the inputs to an `Output` with `match_within`:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+InputOptions boxes_input; // an Input of a match declares its shape
+boxes_input.shape = {100, 6};
+boxes_input.dtype = TensorDType::Float32;
+InputOptions points_input;
+points_input.shape = {1024, 3};
+points_input.dtype = TensorDType::Float32;
+
+const auto scene = nodes::Output("scene", {.match_within = 20ms});
+Graph app;
+app.connect(nodes::Input("objects", boxes_input), scene);
+app.connect(nodes::Input("cloud", points_input), scene);
+Run run = app.build();
+
+run.push("cloud", {stamped(points, points_captured_ns)});
+run.push("objects", {stamped(boxes, boxes_captured_ns)});
+
+const Result<TensorList> result = run.pull("scene", 1000ms);
+if (result) {
+  const Tensor& objects = result["objects"];
+  const Tensor& cloud = result["cloud"];
+  const std::int64_t apart_ns =
+      cloud.stamp().source_time.ns - objects.stamp().source_time.ns; // at most 20 ms
+  std::cout << "the points are " << apart_ns / 1e6 << " ms younger\n";
+} else {
+  std::cerr << result.error().message << "\n"; // which branch the pull waited for
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+boxes_input = pyneat.InputOptions()  # an Input of a match declares its shape
+boxes_input.shape = [100, 6]
+boxes_input.dtype = pyneat.TensorDType.Float32
+points_input = pyneat.InputOptions()
+points_input.shape = [1024, 3]
+points_input.dtype = pyneat.TensorDType.Float32
+
+options = pyneat.OutputOptions()
+options.match_within_ms = 20
+scene = pyneat.nodes.output("scene", options)
+
+app = pyneat.Graph()
+app.connect(pyneat.nodes.input("objects", boxes_input), scene)
+app.connect(pyneat.nodes.input("cloud", points_input), scene)
+run = app.build()
+
+run.push("cloud", [stamped(points, points_captured_ns)])
+run.push("objects", [stamped(boxes, boxes_captured_ns)])
+
+result = run.pull_result("scene", 1000)
+if result:
+  objects = result["objects"]
+  cloud = result["cloud"]
+  apart_ns = cloud.stamp.source_time.ns - objects.stamp.source_time.ns  # at most 20 ms
+  print(f"the points are {apart_ns / 1e6} ms younger")
+else:
+  print(result.error.message)  # which branch the pull waited for
+```
+
+</CodeTab>
+</CodeTabs>
+
+- `match_within` is in milliseconds. `0` is a valid limit: it matches items of exactly the same time.
+- A match takes two to eight branches.
+- `Graph::build` starts the match, so each of its inputs declares its shape and type. An input outside a match can still take them from its first push.
+- Each tensor of a result carries the stamp of its own item: its own `source_time` and `frame_id`.
+
+## Read a result by branch name
+
+`result["cloud"]` is the item of the branch `cloud`. Another name throws `std::out_of_range` (Python: `KeyError`), and the text lists the branches. The list, `*result` in C++ and `result.value()` in Python, holds the items in the order you connected the branches.
+
+A branch is named by the last `Output` or `Input` it passes before the matching `Output`:
+
+| You connect | The branch is named |
+| --- | --- |
+| `nodes::Input("cloud", options)` | `cloud` |
+| a graph that ends in `nodes::Output("objects")` | `objects` |
+
+Two branches of one name, or a branch with no name, fail at build. Put a `nodes::Output("name")` behind the branch to name it.
+
+`run.on_output("scene", callback)` hands each result to the callback as a plain list, in the order you connected the branches. A pull that fills a `Sample` gives a bundle with one field per branch, named by `stream_label`.
+
+## Use the last item again
+
+A position, a temperature or a calibration stays valid until the next one arrives. Name such a branch in `reuse_last`, with how old its item may be:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+const auto scene =
+    nodes::Output("scene", {.match_within = 20ms, .reuse_last = {{"position", 500ms}}});
+Graph app;
+app.connect(nodes::Input("objects", boxes_input), scene);
+app.connect(nodes::Input("cloud", points_input), scene);
+app.connect(nodes::Input("position", position_input), scene);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options = pyneat.OutputOptions()
+options.match_within_ms = 20
+options.reuse_last = {"position": 500}  # None instead of 500: any age
+scene = pyneat.nodes.output("scene", options)
+```
+
+</CodeTab>
+</CodeTabs>
+
+Each result then holds the last position captured at or before its other items. The branch is outside `match_within`, and it starts no result by itself. If its last item is older than the age you gave, or none has come yet, there is no result. For an item that stays valid forever, give `std::chrono::milliseconds::max()` in C++ or `None` in Python.
+
+## Get only the newest result
+
+`match_within` works with the queue options of every `Output`. For a control loop that wants only the newest pair, start from `OutputOptions::Latest()`:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+OutputOptions newest = OutputOptions::Latest();
+newest.match_within = 5ms;
+const auto stereo = nodes::Output("stereo", newest);
+
+Graph app;
+app.connect(nodes::Input("left", image_input), stereo);
+app.connect(nodes::Input("right", image_input), stereo);
+Run run = app.build();
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options = pyneat.OutputOptions.latest()
+options.match_within_ms = 5
+stereo = pyneat.nodes.output("stereo", options)
+
+app = pyneat.Graph()
+app.connect(pyneat.nodes.input("left", image_input), stereo)
+app.connect(pyneat.nodes.input("right", image_input), stereo)
+run = app.build()
+```
+
+</CodeTab>
+</CodeTabs>
+
+With `OutputOptions::EveryFrame(n)` up to `n` results wait for you. When that queue is full the match stops, and a `push` waits for room as it does in any graph.
+
+## Choose the limit
+
+- **For two branches, start at half the period of the faster one.** Every item of the slower branch then has a partner that close: 17 ms beside a 30 Hz sensor. With three branches or more, start at the whole period. A smaller limit gives up results you could have used; a larger one can pair an item with its neighbour after a loss.
+- **Add the jitter of times taken at arrival.** A time read when the data reached the board includes the transfer delay. When that delay varies by nearly half a period, expect a neighbouring item now and then.
+- **Subtract a known offset before you push.** If a sensor's times are always 30 ms late, correct them in `source_time`; a larger limit would only hide the offset.
+
+## Push the branches as they are captured
+
+A match keeps up to 16 items of a branch while it waits for the others. A branch of `reuse_last` keeps up to 256 when its items are at most 4 KiB.
+
+When a branch runs further ahead than that, the store is too small and **results are lost**: the oldest items stay, and each new item replaces the newest one kept. So push every branch as its items are captured, from one thread per sensor if you need to. Do not push all of one branch first and then all of the next.
+
+A fast branch beside a slow model loses results when the model's results come too late for the 16 items kept. The fast branch needs room for about
+
+```text
+its rate x (how old the slow branch's items are when you push them + the time between two of them) + 2
+```
+
+Beside a detector that gives a result every 100 ms, each 200 ms old, a 30 Hz branch needs 11 places. A 60 Hz branch needs 20, more than the 16 there are: push it at a lower rate, or name it in `reuse_last` if its last item is enough.
+
+### Memory
+
+The items of a match stay in the buffers of the input that delivered them, so each branch gets as many more buffers as the match can keep. For images this is a lot, for each camera whose frames you push:
+
+| Frames of | A match adds, per branch |
+| --- | --- |
+| 1920x1080 NV12 | 50 MB |
+| 3840x2160 NV12 | 199 MB |
+
+Results that wait in the `Output`, and results your program still holds, keep their buffers as well. Set `RunOptions::output_memory` to `OutputMemory::Owned` to get copies instead when you keep results for long.
+
+## When no result comes
+
+A pull that times out says why in `result.error().message`:
+
+| The message ends in | What to do |
+| --- | --- |
+| `"cloud" has given no item yet` | Check that something pushes to `cloud`. |
+| `"cloud" gave its last item 3.2 s ago; 31 items of "objects" found no partner since the build` | `cloud` stopped, or stamps an old time. |
+| `"position" gave its last item 2.1 s ago and may be 500 ms old: 12 results were given up` | Push `position` more often, or give a larger age. |
+| `every branch gives items, but the last ones of "objects" and "cloud" are 61 ms apart and match_within is 20 ms` | Compare how the two times are taken, then the limit. |
+
+On a clock other than `ClockId::Monotonic` the message compares the branches with each other instead of with the time now. A pull with timeout `0` gives no message.
+
+A `push` to a branch is refused with `misconfig.input_shape` when the item has no capture time, or one on another clock than the items before it. A `Sample` names no clock, so push tensors into a match.
+
+After `run.close_input()` the results already matched can still be pulled. Then the `Output` is closed, and the message names the branch that ended it: `"cloud" was closed`.
+
+## Limits in this version
+
+- The branches are inputs you push to. A camera, or a model's result, in front of a matching `Output` is refused at build. To match a model's results, pull them and push them with the stamp of their frame.
+- The results of a match go to `Output`s, not into a model or another match.
+- `match_within` and `combine_policy` exclude each other. `CombinePolicy::ByFrame` pairs items by equal `frame_id`, on the GStreamer backend; see [fan-in](/develop-apps/development-workflow/graph#fan-in-using-connect).

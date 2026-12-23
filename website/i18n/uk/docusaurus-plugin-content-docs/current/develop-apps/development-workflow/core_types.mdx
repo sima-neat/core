@@ -320,7 +320,7 @@ run.push("image", [sample])
 
 ### Читання отриманих виходів
 
-`run.pull_result(...)` повертає тензори виходу (поля набору — по порядку); кожен містить `stamp` елемента, чиї `stream_name` і `frame_id` відповідають `stream_id` і `frame_id` зразка `Sample`.
+`run.pull_result(...)` повертає тензори виходу (поля набору — по порядку); кожен містить `stamp` елемента, чиї `stream_name` і `frame_id` відповідають `stream_id` і `frame_id` зразка `Sample`. У результаті, [зіставленому за часом захоплення](/develop-apps/development-workflow/match-by-capture-time), кожна гілка є окремим елементом із власним `stamp`.
 
 ```python
 result = run.pull_result("detections", timeout_ms=2000)

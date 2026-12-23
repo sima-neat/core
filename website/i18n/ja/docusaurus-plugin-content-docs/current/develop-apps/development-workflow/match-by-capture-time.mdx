@@ -1,0 +1,269 @@
+---
+title: "取得時刻でブランチを対応付ける"
+description: "複数の入力がほぼ同じ瞬間に取得したものをまとめ、結果をブランチ名で読み取ります"
+sidebar_position: 8
+sidebar_label: "取得時刻で対応付ける"
+---
+
+# 取得時刻でブランチを対応付ける
+
+ロボットは、あるセンサーで見て、別のセンサーで測定します。それぞれのセンサーは独自の周期でデータを届けるため、本来ひとまとまりのデータが異なるタイミングで到着します。ブランチを 1 つの `Output` に接続し、`match_within` を設定してください。すると、各結果は各ブランチの項目を 1 つずつ持ち、それらの取得時刻の差は最大でもこの値に収まります。
+
+```text
+objects  ----\
+cloud    ------> scene (match_within = 20 ms) ----> result["objects"], result["cloud"], result["position"]
+position ----/
+```
+
+Neat は時刻が最も近い項目を選び、各項目を 1 回だけ使い、相手が来なかった項目を破棄します。そのためにテンソルをコピーすることはありません。
+
+対応付けは、デフォルトである Dataflow バックエンドで動作します。GStreamer バックエンドでは `Graph::build` が拒否します。
+
+## 2 つの入力を対応付ける
+
+C++ の例は、`using namespace simaai::neat;` と `using namespace std::chrono_literals;` を前提とします。
+
+すべての項目に取得時刻が必要です。これは、スタンプの `source_time` で、クロックの名前も含みます。次のヘルパーで設定します。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+// The item, captured at `captured_ns` of the steady clock (CLOCK_MONOTONIC).
+Tensor stamped(const Tensor& tensor, std::int64_t captured_ns, std::int64_t frame_id = -1) {
+  Stamp stamp;
+  stamp.frame_id = frame_id;
+  stamp.source_time = {captured_ns, ClockId::Monotonic};
+  return tensor.with_stamp(stamp);
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+def stamped(array, captured_ns, frame_id=-1):
+  """The array as an item, captured at `captured_ns` of time.monotonic_ns()."""
+  stamp = pyneat.Stamp(
+      frame_id=frame_id,
+      source_time=pyneat.TimePoint(captured_ns, pyneat.ClockId.Monotonic))
+  tensor = pyneat.Tensor.from_numpy(array, copy=True, memory=pyneat.TensorMemory.CPU)
+  return tensor.with_stamp(stamp)
+```
+
+</CodeTab>
+</CodeTabs>
+
+クロックは push するときではなく、センサーが測定した時点で読み取ってください。C++ では `clock_gettime(CLOCK_MONOTONIC)` または `std::chrono::steady_clock`、Python では `time.monotonic_ns()` を使います。対応付けるすべてのブランチで、同じクロックを使う必要があります。
+
+次に、`match_within` を設定した `Output` に入力を接続します。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+InputOptions boxes_input; // an Input of a match declares its shape
+boxes_input.shape = {100, 6};
+boxes_input.dtype = TensorDType::Float32;
+InputOptions points_input;
+points_input.shape = {1024, 3};
+points_input.dtype = TensorDType::Float32;
+
+const auto scene = nodes::Output("scene", {.match_within = 20ms});
+Graph app;
+app.connect(nodes::Input("objects", boxes_input), scene);
+app.connect(nodes::Input("cloud", points_input), scene);
+Run run = app.build();
+
+run.push("cloud", {stamped(points, points_captured_ns)});
+run.push("objects", {stamped(boxes, boxes_captured_ns)});
+
+const Result<TensorList> result = run.pull("scene", 1000ms);
+if (result) {
+  const Tensor& objects = result["objects"];
+  const Tensor& cloud = result["cloud"];
+  const std::int64_t apart_ns =
+      cloud.stamp().source_time.ns - objects.stamp().source_time.ns; // at most 20 ms
+  std::cout << "the points are " << apart_ns / 1e6 << " ms younger\n";
+} else {
+  std::cerr << result.error().message << "\n"; // which branch the pull waited for
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+boxes_input = pyneat.InputOptions()  # an Input of a match declares its shape
+boxes_input.shape = [100, 6]
+boxes_input.dtype = pyneat.TensorDType.Float32
+points_input = pyneat.InputOptions()
+points_input.shape = [1024, 3]
+points_input.dtype = pyneat.TensorDType.Float32
+
+options = pyneat.OutputOptions()
+options.match_within_ms = 20
+scene = pyneat.nodes.output("scene", options)
+
+app = pyneat.Graph()
+app.connect(pyneat.nodes.input("objects", boxes_input), scene)
+app.connect(pyneat.nodes.input("cloud", points_input), scene)
+run = app.build()
+
+run.push("cloud", [stamped(points, points_captured_ns)])
+run.push("objects", [stamped(boxes, boxes_captured_ns)])
+
+result = run.pull_result("scene", 1000)
+if result:
+  objects = result["objects"]
+  cloud = result["cloud"]
+  apart_ns = cloud.stamp.source_time.ns - objects.stamp.source_time.ns  # at most 20 ms
+  print(f"the points are {apart_ns / 1e6} ms younger")
+else:
+  print(result.error.message)  # which branch the pull waited for
+```
+
+</CodeTab>
+</CodeTabs>
+
+- `match_within` の単位はミリ秒です。`0` も有効な上限で、時刻が完全に等しい項目を対応付けます。
+- 対応付けられるブランチは 2 つから 8 つです。
+- 対応付けは `Graph::build` で開始されるため、その各入力は形状と型を宣言します。対応付けに含まれない入力は、これまでどおり最初の push から形状と型を取得できます。
+- 結果の各テンソルは、自身の項目のスタンプを持ちます。つまり、独自の `source_time` と `frame_id` を持ちます。
+
+## 結果をブランチ名で読み取る
+
+`result["cloud"]` はブランチ `cloud` の項目です。別の名前を指定すると `std::out_of_range`（Python では `KeyError`）が送出され、そのメッセージにブランチの一覧が示されます。リスト（C++ では `*result`、Python では `result.value()`）には、ブランチを接続した順に項目が並びます。
+
+ブランチの名前は、対応付けを行う `Output` の手前で最後に通過する `Output` または `Input` の名前です。
+
+| 接続するもの | ブランチの名前 |
+| --- | --- |
+| `nodes::Input("cloud", options)` | `cloud` |
+| `nodes::Output("objects")` で終わるグラフ | `objects` |
+
+同じ名前のブランチが 2 つある場合や、名前のないブランチがある場合は、ビルドが失敗します。ブランチに名前を付けるには、その後ろに `nodes::Output("name")` を置きます。
+
+`run.on_output("scene", callback)` は、各結果をブランチの接続順に並んだ通常のリストとしてコールバックに渡します。`Sample` を埋める pull は、ブランチごとに 1 つのフィールドを持つバンドルを返し、フィールドの名前は `stream_label` です。
+
+## 最後の項目を再利用する
+
+位置、温度、キャリブレーションなどは、次の値が届くまで有効です。そのようなブランチの名前を、項目がどれだけ古くてもよいかとともに `reuse_last` に指定します。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+const auto scene =
+    nodes::Output("scene", {.match_within = 20ms, .reuse_last = {{"position", 500ms}}});
+Graph app;
+app.connect(nodes::Input("objects", boxes_input), scene);
+app.connect(nodes::Input("cloud", points_input), scene);
+app.connect(nodes::Input("position", position_input), scene);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options = pyneat.OutputOptions()
+options.match_within_ms = 20
+options.reuse_last = {"position": 500}  # None instead of 500: any age
+scene = pyneat.nodes.output("scene", options)
+```
+
+</CodeTab>
+</CodeTabs>
+
+これにより各結果は、他の項目と同時またはそれ以前に取得された最後の位置を持ちます。このブランチは `match_within` の対象外で、単独で結果を生むことはありません。最後の項目が指定した時間より古い場合、またはまだ 1 つも届いていない場合、結果は得られません。いつまでも有効な項目には、C++ では `std::chrono::milliseconds::max()`、Python では `None` を指定します。
+
+## 最新の結果だけを取得する
+
+`match_within` は、どの `Output` のキューオプションとも併用できます。最新の組だけが必要な制御ループでは、`OutputOptions::Latest()` を基にします。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+OutputOptions newest = OutputOptions::Latest();
+newest.match_within = 5ms;
+const auto stereo = nodes::Output("stereo", newest);
+
+Graph app;
+app.connect(nodes::Input("left", image_input), stereo);
+app.connect(nodes::Input("right", image_input), stereo);
+Run run = app.build();
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options = pyneat.OutputOptions.latest()
+options.match_within_ms = 5
+stereo = pyneat.nodes.output("stereo", options)
+
+app = pyneat.Graph()
+app.connect(pyneat.nodes.input("left", image_input), stereo)
+app.connect(pyneat.nodes.input("right", image_input), stereo)
+run = app.build()
+```
+
+</CodeTab>
+</CodeTabs>
+
+`OutputOptions::EveryFrame(n)` では、最大 `n` 個の結果が pull されるまで保持されます。このキューがいっぱいになると対応付けは停止し、`push` は他のグラフと同じように空きを待ちます。
+
+## 上限を選ぶ
+
+- **ブランチが 2 つなら、速いほうの周期の半分から始めます。** 遅いほうのブランチのすべての項目に、その範囲内の相手が見つかります。30 Hz のセンサーとの組み合わせでは 17 ms です。ブランチが 3 つ以上なら、周期全体から始めます。上限が小さすぎると使えたはずの結果が失われ、大きすぎると、欠落の後に隣の項目と組になることがあります。
+- **到着時に読み取った時刻には、ジッターを加えます。** データがボードに届いた時点で読み取った時刻には、転送の遅延が含まれます。その遅延が周期の半分近く変動する場合、ときどき隣の項目と組になります。
+- **既知のオフセットは、push する前に差し引きます。** センサーの時刻が常に 30 ms 遅れているなら、`source_time` で補正してください。上限を大きくしても、オフセットが見えなくなるだけです。
+
+## 取得した順にブランチを push する
+
+対応付けは、他のブランチを待つ間、1 つのブランチの項目を最大 16 個保持します。`reuse_last` のブランチは、項目が 4 KiB 以下なら最大 256 個を保持します。
+
+あるブランチがそれ以上先行すると、保持領域が足りなくなり、**結果が失われます**。最も古い項目は残り、新しい項目が届くたびに、保持している中で最も新しい項目と置き換わります。そのため、各ブランチの項目は取得した時点で push してください。必要に応じて、センサーごとに 1 つのスレッドを使います。あるブランチをすべて push してから次のブランチをすべて push する、という順序にはしないでください。
+
+遅いモデルと速いブランチを組み合わせると、保持される 16 個の項目に対してモデルの結果が遅すぎる場合に、結果が失われます。速いブランチには、およそ次の数だけの空きが必要です。
+
+```text
+its rate x (how old the slow branch's items are when you push them + the time between two of them) + 2
+```
+
+つまり、速いブランチのレートに、遅いブランチの項目が push 時点でどれだけ古いかとその間隔の和を掛け、2 を加えた数です。100 ms ごとに、200 ms 前の結果を出す検出器と組み合わせる場合、30 Hz のブランチには 11 個分が必要です。60 Hz のブランチには 20 個分が必要で、用意されている 16 個を超えます。その場合は、低いレートで push するか、最後の項目だけで足りるなら `reuse_last` に指定してください。
+
+### メモリ
+
+対応付けの項目は、それを届けた入力のバッファーに留まります。そのため、各ブランチには、対応付けが保持できる数だけバッファーが追加されます。画像の場合、フレームを push するカメラごとに、この量は大きくなります。
+
+| フレーム | 対応付けがブランチごとに追加する量 |
+| --- | --- |
+| 1920x1080 NV12 | 50 MB |
+| 3840x2160 NV12 | 199 MB |
+
+`Output` で待っている結果や、プログラムがまだ保持している結果も、バッファーを使い続けます。結果を長く保持する場合は、`RunOptions::output_memory` を `OutputMemory::Owned` に設定し、代わりにコピーを受け取ってください。
+
+## 結果が得られないとき
+
+タイムアウトした pull は、その理由を `result.error().message` に示します。
+
+| メッセージの末尾 | 対処 |
+| --- | --- |
+| `"cloud" has given no item yet` | `cloud` に push しているものがあるか確認します。 |
+| `"cloud" gave its last item 3.2 s ago; 31 items of "objects" found no partner since the build` | `cloud` が停止したか、古い時刻をスタンプに設定しています。 |
+| `"position" gave its last item 2.1 s ago and may be 500 ms old: 12 results were given up` | `position` をより頻繁に push するか、許容する古さを大きくします。 |
+| `every branch gives items, but the last ones of "objects" and "cloud" are 61 ms apart and match_within is 20 ms` | まず 2 つの時刻の取得方法を比較し、次に上限を確認します。 |
+
+`ClockId::Monotonic` 以外のクロックでは、メッセージは現在時刻とではなく、ブランチどうしを比較します。タイムアウトが `0` の pull はメッセージを返しません。
+
+項目に取得時刻がない場合、またはそれ以前の項目と異なるクロックの時刻を持つ場合、ブランチへの `push` は `misconfig.input_shape` で拒否されます。`Sample` はクロックの名前を持たないため、対応付けにはテンソルを push してください。
+
+`run.close_input()` の後も、すでに対応付けられた結果は pull できます。その後 `Output` はクローズされ、メッセージは終了の原因となったブランチを示します：`"cloud" was closed`。
+
+## このバージョンの制限
+
+- ブランチは、プログラムが push する入力です。対応付けを行う `Output` の手前にカメラやモデルの結果があると、ビルド時に拒否されます。モデルの結果を対応付けるには、結果を pull し、元のフレームのスタンプを付けて push してください。
+- 対応付けの結果は `Output` に送られます。モデルや別の対応付けには送れません。
+- `match_within` と `combine_policy` は同時に使えません。`CombinePolicy::ByFrame` は、GStreamer バックエンドで、`frame_id` が等しい項目を組にします。[ファンイン](/develop-apps/development-workflow/graph#fan-in-using-connect)を参照してください。

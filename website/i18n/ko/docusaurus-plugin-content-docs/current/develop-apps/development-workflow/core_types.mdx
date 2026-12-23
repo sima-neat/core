@@ -320,7 +320,7 @@ run.push("image", [sample])
 
 ### 가져온 출력 읽기
 
-`run.pull_result(...)`는 출력의 텐서(번들의 경우 필드 순서대로)를 반환합니다. 각 텐서는 항목의 `stamp`를 담으며, 그 `stream_name`과 `frame_id`는 `Sample`의 `stream_id`와 `frame_id`입니다.
+`run.pull_result(...)`는 출력의 텐서(번들의 경우 필드 순서대로)를 반환합니다. 각 텐서는 항목의 `stamp`를 담으며, 그 `stream_name`과 `frame_id`는 `Sample`의 `stream_id`와 `frame_id`입니다. [캡처 시각으로 매칭된](/develop-apps/development-workflow/match-by-capture-time) 결과에서는 각 브랜치가 별개의 항목이며 자체 `stamp`를 담습니다.
 
 ```python
 result = run.pull_result("detections", timeout_ms=2000)

@@ -1364,7 +1364,8 @@ not be pulled), and `alloc(name)` lends a writable Tensor for an input declared 
 `Graph::input(name, shape, dtype)`, committed by `push(name, {tensor})`: a pool slot
 published without a copy on the Dataflow runtime, CPU memory on GStreamer. Counters stay with
 `start_measurement()`; `Run` has no public `stats()`. Every pulled tensor carries the item's
-`Stamp` in `Tensor::envelope`; the runtime writes `seq` and `publish_time`. The `Sample`
+`Stamp` in `Tensor::envelope`; the runtime writes `seq` and `publish_time`. In a result
+matched by capture time (`OutputOptions::match_within`) each branch is an item of its own. The `Sample`
 surface is a projection of it (`to_sample`, `to_tensor`): `input_seq = seq - 1`,
 `orig_input_seq = input_seq`, and `pts_ns` from `source_time`. In a Run of several inputs
 `orig_input_seq` is instead the Run's push counter, as on GStreamer's graph path, where a pushed

@@ -13,13 +13,17 @@ SiMa.ai Neat Library 的版本資訊。
 
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`UsbCameraInputOptions`、`UsbCameraInfo`、`PreprocOptions`、`ColorConvertOptions` 和 `SimaEncodeOptions` 新增了欄位，且 `usb_camera_info()` 以傳值方式傳回變大的 `UsbCameraInfo`，因此只使用 MJPEG 攝影機的 C++ 應用程式也會受到影響。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式和 Python 繫結；原始碼不需要修改。請勿重複使用 ABI 7 的二進位檔（0.6.2），也不要新增相容性符號連結。
 - `SimaBEVPool` 一律輸出密集的 NHWC `[1,nX,nY,nZ*C]` 張量，BEV 模型可直接將其作為輸入。`SimaBEVPoolOptions::output_storage` 與 `pyneat.SimaBEVPoolOptions.output_storage` 已連同其所選的 NCHW 輸出一併移除；若需要 NCHW，請自行轉置 bev。請在軸 3 上縮減 bev 的通道，例如 `SimaArgMaxOptions::axis = 3`。`SimaBEVPoolOptions` 的佈局在 ABI 8（`libsima_neat.so.8`）中變更：請使用相符的標頭重新建置 C++ 應用程式、外掛程式與 Python 繫結。
-- Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions` 和 `Model::RouteOptions` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
+- Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions`、`Model::RouteOptions` 和 `Result` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 
 ### 圖形輸出名稱 {#v070-graph-outputs}
 
 - 請從 `Run::output_names()` 列出的每個名稱擷取輸出，讓扇出的各分支持續排出資料。如果先連接未命名的輸出，再連接其輸入，`output` 現在可能會指向與以往不同的分支。若要維持固定的路由，請在各分支使用不同的 `Output("name")`。現在即使先從下游連接分支，明確指定的名稱重複時也會導致建置失敗。
 - 儲存已連接的圖形時，系統會將自動產生的輸出名稱記錄為明確指定的名稱。載入後，`Graph::outputs()` 會依節點順序列出這些名稱。如果打算合併片段，請在儲存前指定不重複的名稱。
 - `Graph::connect(a, b)` 會連接兩個片段共有的每個端點名稱。以往共有的名稱超過一個時會失敗，因此每個名稱都需要一個片段。以往可以連接的圖形，其組成方式不變。請參閱[使用 `connect()` 建立](/develop-apps/development-workflow/graph#build-using-connect)。
+
+### 依擷取時間匹配 {#v070-match-by-capture-time}
+
+- `Output` 可以依擷取時間匹配其分支。請設定 `OutputOptions::match_within`（Python 為 `match_within_ms`），連接二到八個輸入，並依分支名稱讀取每個結果：`result["cloud"]`。`OutputOptions::reuse_last` 用於指定會重複使用最後一個項目的分支，例如位置。匹配在 Dataflow 後端上執行；在 GStreamer 後端上，`Graph::build` 會拒絕它。在此版本中，分支是由您 push 資料的輸入。請參閱[依擷取時間匹配分支](/develop-apps/development-workflow/match-by-capture-time)。
 
 ### 輸出配置 {#v070-output-placement}
 

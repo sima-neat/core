@@ -267,7 +267,7 @@ mid_exposure = source_time - readout - exposure_ns / 2
 
 `readout` is a constant of the sensor mode: take it from a camera-IMU calibration, as its fixed time offset. A USB or IP camera's arrival comes later than its exposure by a delay the program cannot read; calibrate it as a fixed offset as well, and expect it to vary more.
 
-To fuse a camera with other sensors, read every sensor on one clock: the board's `CLOCK_MONOTONIC` (`clock_gettime(CLOCK_MONOTONIC)` in C++, `time.monotonic_ns()` in Python). Compare two `source_time` values only when their `clock` fields are equal.
+To fuse a camera with other sensors, read every sensor on one clock: the board's `CLOCK_MONOTONIC` (`clock_gettime(CLOCK_MONOTONIC)` in C++, `time.monotonic_ns()` in Python). Compare two `source_time` values only when their `clock` fields are equal. An `Output` can [match its inputs by this time](/develop-apps/development-workflow/match-by-capture-time) for you.
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">

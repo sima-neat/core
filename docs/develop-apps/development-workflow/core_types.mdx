@@ -322,7 +322,7 @@ If a multistream graph has no `stream_id`, it cannot report fair per-stream thro
 
 ### Read pulled outputs
 
-`run.pull_result(...)` returns the output's tensors (a bundle's fields, in order); each carries the item's `stamp`, whose `stream_name` and `frame_id` are the `Sample`'s `stream_id` and `frame_id`.
+`run.pull_result(...)` returns the output's tensors (a bundle's fields, in order); each carries the item's `stamp`, whose `stream_name` and `frame_id` are the `Sample`'s `stream_id` and `frame_id`. In a result [matched by capture time](/develop-apps/development-workflow/match-by-capture-time) each branch is an item of its own, with its own `stamp`.
 
 ```python
 result = run.pull_result("detections", timeout_ms=2000)

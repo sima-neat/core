@@ -1,0 +1,269 @@
+---
+title: "캡처 시각으로 브랜치 매칭하기"
+description: "여러 입력이 거의 같은 순간에 캡처한 것을 한데 모으고, 각 결과를 브랜치 이름으로 읽습니다"
+sidebar_position: 8
+sidebar_label: "캡처 시각으로 매칭하기"
+---
+
+# 캡처 시각으로 브랜치 매칭하기
+
+로봇은 한 센서로 보고 다른 센서로 측정합니다. 센서마다 전달 주기가 다르므로, 함께 묶여야 할 데이터가 서로 다른 시점에 도착합니다. 브랜치들을 하나의 `Output`에 연결하고 `match_within`을 설정하세요. 그러면 각 결과는 브랜치마다 항목을 하나씩 담으며, 이 항목들의 캡처 시각 차이는 최대 이 값입니다.
+
+```text
+objects  ----\
+cloud    ------> scene (match_within = 20 ms) ----> result["objects"], result["cloud"], result["position"]
+position ----/
+```
+
+Neat는 시각이 가장 가까운 항목을 고르고, 각 항목을 한 번만 사용하며, 짝이 오지 않은 항목은 버립니다. 이를 위해 텐서를 복사하지 않습니다.
+
+매칭은 기본값인 Dataflow 백엔드에서 동작합니다. GStreamer 백엔드에서는 `Graph::build`가 이를 거부합니다.
+
+## 두 입력 매칭하기
+
+C++ 예제는 `using namespace simaai::neat;`와 `using namespace std::chrono_literals;`를 전제로 합니다.
+
+모든 항목에는 캡처 시각이 필요합니다. 스탬프의 `source_time`이며, 어느 클록의 시각인지도 함께 담습니다. 다음 도우미 함수가 이를 설정합니다.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+// The item, captured at `captured_ns` of the steady clock (CLOCK_MONOTONIC).
+Tensor stamped(const Tensor& tensor, std::int64_t captured_ns, std::int64_t frame_id = -1) {
+  Stamp stamp;
+  stamp.frame_id = frame_id;
+  stamp.source_time = {captured_ns, ClockId::Monotonic};
+  return tensor.with_stamp(stamp);
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+def stamped(array, captured_ns, frame_id=-1):
+  """The array as an item, captured at `captured_ns` of time.monotonic_ns()."""
+  stamp = pyneat.Stamp(
+      frame_id=frame_id,
+      source_time=pyneat.TimePoint(captured_ns, pyneat.ClockId.Monotonic))
+  tensor = pyneat.Tensor.from_numpy(array, copy=True, memory=pyneat.TensorMemory.CPU)
+  return tensor.with_stamp(stamp)
+```
+
+</CodeTab>
+</CodeTabs>
+
+클록은 push할 때가 아니라 센서가 측정한 시점에 읽으세요. C++에서는 `clock_gettime(CLOCK_MONOTONIC)` 또는 `std::chrono::steady_clock`, Python에서는 `time.monotonic_ns()`를 사용합니다. 매칭하는 모든 브랜치는 하나의 클록을 사용해야 합니다.
+
+그런 다음 `match_within`을 설정한 `Output`에 입력을 연결합니다.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+InputOptions boxes_input; // an Input of a match declares its shape
+boxes_input.shape = {100, 6};
+boxes_input.dtype = TensorDType::Float32;
+InputOptions points_input;
+points_input.shape = {1024, 3};
+points_input.dtype = TensorDType::Float32;
+
+const auto scene = nodes::Output("scene", {.match_within = 20ms});
+Graph app;
+app.connect(nodes::Input("objects", boxes_input), scene);
+app.connect(nodes::Input("cloud", points_input), scene);
+Run run = app.build();
+
+run.push("cloud", {stamped(points, points_captured_ns)});
+run.push("objects", {stamped(boxes, boxes_captured_ns)});
+
+const Result<TensorList> result = run.pull("scene", 1000ms);
+if (result) {
+  const Tensor& objects = result["objects"];
+  const Tensor& cloud = result["cloud"];
+  const std::int64_t apart_ns =
+      cloud.stamp().source_time.ns - objects.stamp().source_time.ns; // at most 20 ms
+  std::cout << "the points are " << apart_ns / 1e6 << " ms younger\n";
+} else {
+  std::cerr << result.error().message << "\n"; // which branch the pull waited for
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+boxes_input = pyneat.InputOptions()  # an Input of a match declares its shape
+boxes_input.shape = [100, 6]
+boxes_input.dtype = pyneat.TensorDType.Float32
+points_input = pyneat.InputOptions()
+points_input.shape = [1024, 3]
+points_input.dtype = pyneat.TensorDType.Float32
+
+options = pyneat.OutputOptions()
+options.match_within_ms = 20
+scene = pyneat.nodes.output("scene", options)
+
+app = pyneat.Graph()
+app.connect(pyneat.nodes.input("objects", boxes_input), scene)
+app.connect(pyneat.nodes.input("cloud", points_input), scene)
+run = app.build()
+
+run.push("cloud", [stamped(points, points_captured_ns)])
+run.push("objects", [stamped(boxes, boxes_captured_ns)])
+
+result = run.pull_result("scene", 1000)
+if result:
+  objects = result["objects"]
+  cloud = result["cloud"]
+  apart_ns = cloud.stamp.source_time.ns - objects.stamp.source_time.ns  # at most 20 ms
+  print(f"the points are {apart_ns / 1e6} ms younger")
+else:
+  print(result.error.message)  # which branch the pull waited for
+```
+
+</CodeTab>
+</CodeTabs>
+
+- `match_within`의 단위는 밀리초입니다. `0`도 유효한 한계이며, 시각이 정확히 같은 항목을 매칭합니다.
+- 하나의 매칭은 브랜치 두 개에서 여덟 개까지 받습니다.
+- 매칭은 `Graph::build`에서 시작되므로, 매칭의 각 입력은 형태와 타입을 선언합니다. 매칭에 속하지 않은 입력은 여전히 첫 push에서 형태와 타입을 가져올 수 있습니다.
+- 결과의 각 텐서는 자기 항목의 스탬프, 즉 자체 `source_time`과 `frame_id`를 담습니다.
+
+## 결과를 브랜치 이름으로 읽기
+
+`result["cloud"]`는 브랜치 `cloud`의 항목입니다. 다른 이름을 지정하면 `std::out_of_range`(Python에서는 `KeyError`)가 발생하며, 메시지에 브랜치 목록이 표시됩니다. 리스트(C++에서는 `*result`, Python에서는 `result.value()`)에는 브랜치를 연결한 순서대로 항목이 들어 있습니다.
+
+브랜치의 이름은 매칭하는 `Output`에 이르기 전에 마지막으로 거친 `Output` 또는 `Input`의 이름입니다.
+
+| 연결하는 것 | 브랜치의 이름 |
+| --- | --- |
+| `nodes::Input("cloud", options)` | `cloud` |
+| `nodes::Output("objects")`로 끝나는 그래프 | `objects` |
+
+같은 이름의 브랜치가 두 개이거나 이름이 없는 브랜치가 있으면 빌드가 실패합니다. 브랜치에 이름을 붙이려면 그 뒤에 `nodes::Output("name")`을 두세요.
+
+`run.on_output("scene", callback)`은 각 결과를 브랜치를 연결한 순서의 일반 리스트로 콜백에 전달합니다. `Sample`을 채우는 pull은 브랜치마다 필드 하나가 있는 번들을 제공하며, 필드 이름은 `stream_label`입니다.
+
+## 마지막 항목 다시 사용하기
+
+위치, 온도, 보정값은 다음 값이 도착할 때까지 유효합니다. 이러한 브랜치의 이름을 항목이 얼마나 오래되어도 되는지와 함께 `reuse_last`에 지정하세요.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+const auto scene =
+    nodes::Output("scene", {.match_within = 20ms, .reuse_last = {{"position", 500ms}}});
+Graph app;
+app.connect(nodes::Input("objects", boxes_input), scene);
+app.connect(nodes::Input("cloud", points_input), scene);
+app.connect(nodes::Input("position", position_input), scene);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options = pyneat.OutputOptions()
+options.match_within_ms = 20
+options.reuse_last = {"position": 500}  # None instead of 500: any age
+scene = pyneat.nodes.output("scene", options)
+```
+
+</CodeTab>
+</CodeTabs>
+
+그러면 각 결과는 다른 항목들과 같은 시각이거나 그 이전에 캡처된 마지막 위치를 담습니다. 이 브랜치는 `match_within`의 적용을 받지 않으며, 스스로 결과를 만들지 않습니다. 마지막 항목이 지정한 시간보다 오래되었거나 아직 하나도 도착하지 않았다면 결과가 없습니다. 계속 유효한 항목에는 C++에서 `std::chrono::milliseconds::max()`, Python에서 `None`을 지정하세요.
+
+## 최신 결과만 가져오기
+
+`match_within`은 모든 `Output`의 큐 옵션과 함께 사용할 수 있습니다. 최신 쌍만 필요한 제어 루프에서는 `OutputOptions::Latest()`에서 시작하세요.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+OutputOptions newest = OutputOptions::Latest();
+newest.match_within = 5ms;
+const auto stereo = nodes::Output("stereo", newest);
+
+Graph app;
+app.connect(nodes::Input("left", image_input), stereo);
+app.connect(nodes::Input("right", image_input), stereo);
+Run run = app.build();
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options = pyneat.OutputOptions.latest()
+options.match_within_ms = 5
+stereo = pyneat.nodes.output("stereo", options)
+
+app = pyneat.Graph()
+app.connect(pyneat.nodes.input("left", image_input), stereo)
+app.connect(pyneat.nodes.input("right", image_input), stereo)
+run = app.build()
+```
+
+</CodeTab>
+</CodeTabs>
+
+`OutputOptions::EveryFrame(n)`을 사용하면 최대 `n`개의 결과가 pull을 기다립니다. 이 큐가 가득 차면 매칭이 멈추고, `push`는 다른 그래프에서와 같이 자리가 날 때까지 기다립니다.
+
+## 한계 정하기
+
+- **브랜치가 두 개이면 더 빠른 쪽 주기의 절반에서 시작하세요.** 그러면 느린 브랜치의 모든 항목이 그 범위 안에서 짝을 찾습니다. 30 Hz 센서와 함께라면 17 ms입니다. 브랜치가 세 개 이상이면 주기 전체에서 시작하세요. 한계가 더 작으면 쓸 수 있었던 결과를 잃고, 더 크면 손실이 생긴 뒤 이웃 항목과 짝지어질 수 있습니다.
+- **도착할 때 읽은 시각에는 지터를 더하세요.** 데이터가 보드에 도착했을 때 읽은 시각에는 전송 지연이 포함됩니다. 그 지연이 주기의 절반 가까이 변하면 이따금 이웃 항목과 짝지어질 수 있습니다.
+- **알고 있는 오프셋은 push하기 전에 빼세요.** 센서의 시각이 항상 30 ms 늦다면 `source_time`에서 보정하세요. 한계를 키우면 오프셋이 가려질 뿐입니다.
+
+## 캡처되는 대로 브랜치를 push하기
+
+매칭은 다른 브랜치를 기다리는 동안 한 브랜치의 항목을 최대 16개까지 보관합니다. `reuse_last`의 브랜치는 항목이 4 KiB 이하이면 최대 256개까지 보관합니다.
+
+한 브랜치가 그보다 더 앞서 나가면 보관 공간이 부족해지고 **결과가 손실됩니다**. 가장 오래된 항목은 남고, 새 항목이 올 때마다 보관 중인 가장 새로운 항목을 대체합니다. 그러므로 모든 브랜치를 항목이 캡처되는 대로 push하고, 필요하면 센서마다 스레드를 하나씩 사용하세요. 한 브랜치를 모두 push한 다음 다음 브랜치를 모두 push하지 마세요.
+
+느린 모델과 함께 쓰는 빠른 브랜치는, 모델의 결과가 보관되는 16개 항목에 비해 너무 늦게 오면 결과를 잃습니다. 빠른 브랜치에는 대략 다음 개수만큼의 공간이 필요합니다.
+
+```text
+its rate x (how old the slow branch's items are when you push them + the time between two of them) + 2
+```
+
+즉, 느린 브랜치의 항목이 push 시점에 얼마나 오래되었는지와 두 항목 사이의 간격을 더한 뒤, 빠른 브랜치의 속도를 곱하고 2를 더한 값입니다. 100 ms마다 200 ms 지난 결과를 내는 검출기와 함께라면 30 Hz 브랜치에는 11개의 자리가 필요합니다. 60 Hz 브랜치에는 20개가 필요하여 준비된 16개를 넘습니다. 이 경우 더 낮은 속도로 push하거나, 마지막 항목만으로 충분하면 `reuse_last`에 지정하세요.
+
+### 메모리
+
+매칭의 항목은 이를 전달한 입력의 버퍼에 그대로 있습니다. 따라서 각 브랜치에는 매칭이 보관할 수 있는 만큼 버퍼가 추가됩니다. 이미지의 경우 프레임을 push하는 카메라마다 이 양이 큽니다.
+
+| 프레임 | 매칭이 브랜치마다 추가하는 양 |
+| --- | --- |
+| 1920x1080 NV12 | 50 MB |
+| 3840x2160 NV12 | 199 MB |
+
+`Output`에서 기다리는 결과와 프로그램이 아직 가지고 있는 결과도 버퍼를 차지합니다. 결과를 오래 보관한다면 `RunOptions::output_memory`를 `OutputMemory::Owned`로 설정하여 복사본을 받으세요.
+
+## 결과가 오지 않을 때
+
+시간이 초과된 pull은 그 이유를 `result.error().message`에 알려 줍니다.
+
+| 메시지의 끝부분 | 조치 |
+| --- | --- |
+| `"cloud" has given no item yet` | `cloud`에 push하는 것이 있는지 확인하세요. |
+| `"cloud" gave its last item 3.2 s ago; 31 items of "objects" found no partner since the build` | `cloud`가 멈췄거나 오래된 시각을 스탬프에 담고 있습니다. |
+| `"position" gave its last item 2.1 s ago and may be 500 ms old: 12 results were given up` | `position`을 더 자주 push하거나 허용 시간을 늘리세요. |
+| `every branch gives items, but the last ones of "objects" and "cloud" are 61 ms apart and match_within is 20 ms` | 두 시각을 읽는 방법을 먼저 비교하고, 그다음 한계를 확인하세요. |
+
+`ClockId::Monotonic`이 아닌 클록에서는 메시지가 현재 시각이 아니라 브랜치들을 서로 비교합니다. 타임아웃이 `0`인 pull은 메시지를 제공하지 않습니다.
+
+항목에 캡처 시각이 없거나 이전 항목들과 다른 클록의 시각이면, 브랜치에 대한 `push`는 `misconfig.input_shape`로 거부됩니다. `Sample`은 클록을 명시하지 않으므로 매칭에는 텐서를 push하세요.
+
+`run.close_input()` 이후에도 이미 매칭된 결과는 pull할 수 있습니다. 그다음 `Output`이 닫히며, 메시지는 이를 끝낸 브랜치를 알려 줍니다: `"cloud" was closed`.
+
+## 이 버전의 제한 사항
+
+- 브랜치는 프로그램이 push하는 입력입니다. 매칭하는 `Output` 앞에 카메라나 모델의 결과가 있으면 빌드에서 거부됩니다. 모델의 결과를 매칭하려면 결과를 pull한 다음 해당 프레임의 스탬프를 붙여 push하세요.
+- 매칭 결과는 `Output`으로 가며, 모델이나 다른 매칭으로는 갈 수 없습니다.
+- `match_within`과 `combine_policy`는 함께 사용할 수 없습니다. `CombinePolicy::ByFrame`은 GStreamer 백엔드에서 `frame_id`가 같은 항목을 짝짓습니다. [팬인](/develop-apps/development-workflow/graph#fan-in-using-connect)을 참조하세요.

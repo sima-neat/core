@@ -267,7 +267,7 @@ mid_exposure = source_time - readout - exposure_ns / 2
 
 `readout` はセンサーモードの定数です。カメラと IMU のキャリブレーションから、その固定の時間オフセットとして求めてください。USB カメラや IP カメラの到着時刻は、プログラムからは読み取れない遅延の分だけ露光より遅れます。これも固定のオフセットとしてキャリブレーションしてください。ただし、ばらつきはより大きくなります。
 
-カメラを他のセンサーと融合するには、すべてのセンサーを 1 つのクロック、つまりボードの `CLOCK_MONOTONIC`（C++ では `clock_gettime(CLOCK_MONOTONIC)`、Python では `time.monotonic_ns()`）で読み取ります。2 つの `source_time` の値を比較するのは、それぞれの `clock` フィールドが等しい場合だけにしてください。
+カメラを他のセンサーと融合するには、すべてのセンサーを 1 つのクロック、つまりボードの `CLOCK_MONOTONIC`（C++ では `clock_gettime(CLOCK_MONOTONIC)`、Python では `time.monotonic_ns()`）で読み取ります。2 つの `source_time` の値を比較するのは、それぞれの `clock` フィールドが等しい場合だけにしてください。`Output` に、[この時刻で入力を対応付け](/develop-apps/development-workflow/match-by-capture-time)させることもできます。
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">

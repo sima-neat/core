@@ -267,7 +267,7 @@ mid_exposure = source_time - readout - exposure_ns / 2
 
 `readout` 是感測器模式的常數：請從攝影機與 IMU 的校正結果中取得，作為其固定時間偏移。USB 或 IP 攝影機的抵達時間會比曝光晚一段程式無法讀取的延遲；同樣請將這段延遲校正為固定偏移，並預期它的變動較大。
 
-若要將攝影機與其他感測器融合，請以同一個時鐘讀取所有感測器：板子的 `CLOCK_MONOTONIC`（C++ 為 `clock_gettime(CLOCK_MONOTONIC)`，Python 為 `time.monotonic_ns()`）。只有在兩個 `source_time` 值的 `clock` 欄位相同時，才能互相比較。
+若要將攝影機與其他感測器融合，請以同一個時鐘讀取所有感測器：板子的 `CLOCK_MONOTONIC`（C++ 為 `clock_gettime(CLOCK_MONOTONIC)`，Python 為 `time.monotonic_ns()`）。只有在兩個 `source_time` 值的 `clock` 欄位相同時，才能互相比較。`Output` 可以替您[依此時間匹配其輸入](/develop-apps/development-workflow/match-by-capture-time)。
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
