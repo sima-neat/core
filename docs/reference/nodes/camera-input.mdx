@@ -227,7 +227,7 @@ On the Dataflow backend a model takes a camera's frames as they come, with no co
 
 A model whose input format is not set (`PreprocessColorFormat::Auto`) reads each camera's own format. The model must prepare images: set `preprocess.kind` to `InputKind::Image`, or a preset. On the GStreamer backend, set the input format to the camera's.
 
-The model's preprocessing reads `NV12` and `NV16` frames as BT.601 full range. It reads a `YUYV` camera's frames with the camera's own color, the one `camera_info().color` reports. A `Preproc` node of your own behind a `YUYV` camera is refused at `Graph::build` (`misconfig.pipeline_shape`), and the message says to use the model's own preprocessing (`Model::Options::preprocess`) or the GStreamer backend.
+The model's preprocessing reads `NV12` and `NV16` frames as BT.601 full range. It reads a `YUYV` camera's frames with the camera's own color, the one `camera_info().color` reports. A `Preproc` node of your own behind a `YUYV` camera does the same, unless you set `PreprocOptions::input_color`: then it reads the frames with the color you set.
 
 On the Dataflow backend each frame also carries its capture time: see [Frame time and sensor fusion](#frame-time). On the GStreamer backend `Tensor::metadata()` has no `media`.
 

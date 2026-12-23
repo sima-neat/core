@@ -42,6 +42,10 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - Dataflow 백엔드에서 push하는 프레임의 `Sample::attributes`가 GStreamer 백엔드에서처럼 그 프레임과 함께 나옵니다. 이전에는 오류 없이 사라졌습니다. [push하는 프레임의 속성](/develop-apps/advanced-concepts/frame_attributes#pushed-frames)을 참조하세요.
 
+### Dataflow 백엔드에서 직접 배치한 처리 노드 {#v070-dataflow-nodes}
+
+- `Graph`에 직접 배치한 처리 노드가 Dataflow 백엔드에서 동작합니다. `Model::inference()` 앞뒤에 직접 둔 `Preproc`과 `SimaBoxDecode`, 또는 `Input`과 `Output` 사이의 `Dequant`나 `Cast`가 해당됩니다. 이전에는 이러한 그래프가 `Graph::build`에서 거부되었습니다. 모델이 없는 노드는 텐서의 형상과 데이터 타입을 빌드에서 받습니다. `Graph::build(inputs)`를 호출하거나 `InputOptions::shape`와 `dtype`을 선언하세요. 모델이 없는 노드를 두 개 연달아 두거나 백엔드에 해당 커널이 없는 노드를 쓰면 `Graph::build`에서 거부되며, 오류가 해당 위치를 알려 줍니다.
+
 ### Dataflow 백엔드의 카메라 {#v070-dataflow-cameras}
 
 - `CameraInput`이 Dataflow 백엔드에서 MIPI 카메라와 USB(UVC) 카메라를 엽니다. USB 카메라는 `CameraInputOptions::transport`를 `CameraTransport::USB`로, `camera_name`을 `usb_camera_ids()` 중 하나로 설정하세요. `camera_info()`는 빌드 전에 카메라의 모드를 확인합니다. MIPI 카메라는 `NV12` 프레임을 제공하고, USB 카메라는 `NV12` 또는 `NV16`으로 디코딩한 JPEG, JPEG 자체(`MJPEG`), 또는 압축되지 않은 `YUYV` 프레임을 제공합니다. GStreamer 백엔드에서는 USB 카메라에 계속 `UsbCameraInput`을 사용하세요. [백엔드별 지원 범위](/reference/nodes/camera-input#backends)를 참조하세요.

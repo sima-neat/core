@@ -227,7 +227,7 @@ node = pyneat.nodes.camera_input(opt, info)  # USB, info = pyneat.camera_info(op
 
 未設定輸入格式（`PreprocessColorFormat::Auto`）的模型會讀取每台攝影機自身的格式。模型必須負責準備影像：請將 `preprocess.kind` 設為 `InputKind::Image`，或設定預設組合。在 GStreamer 後端上，請將輸入格式設為攝影機的格式。
 
-模型的前處理會將 `NV12` 與 `NV16` 影格視為 BT.601 全範圍讀取。`YUYV` 攝影機的影格則以攝影機自身的色彩讀取，也就是 `camera_info().color` 回報的色彩。在 `YUYV` 攝影機後方自行加入的 `Preproc` 節點會在 `Graph::build` 時遭拒絕（`misconfig.pipeline_shape`），訊息會指示改用模型自身的前處理（`Model::Options::preprocess`）或 GStreamer 後端。
+模型的前處理會將 `NV12` 與 `NV16` 影格視為 BT.601 全範圍讀取。`YUYV` 攝影機的影格則以攝影機自身的色彩讀取，也就是 `camera_info().color` 回報的色彩。在 `YUYV` 攝影機後方自行加入的 `Preproc` 節點也是如此；若您設定了 `PreprocOptions::input_color`，則會以您設定的色彩讀取影格。
 
 在 Dataflow 後端上，每個影格也附有擷取時間：請參閱[影格時間與感測器融合](#frame-time)。在 GStreamer 後端上，`Tensor::metadata()` 沒有 `media`。
 

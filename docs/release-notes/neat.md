@@ -42,6 +42,10 @@ Release notes for the SiMa.ai Neat Library.
 
 - `Sample::attributes` of a frame that you push come out with that frame on the Dataflow backend, as on the GStreamer backend. They used to be dropped without an error. See [Attributes of a frame you push](/develop-apps/advanced-concepts/frame_attributes#pushed-frames).
 
+### Your own processing nodes on the Dataflow backend {#v070-dataflow-nodes}
+
+- A processing node that you place in a `Graph` yourself runs on the Dataflow backend: your own `Preproc` and `SimaBoxDecode` around `Model::inference()`, or a `Dequant` or `Cast` between an `Input` and an `Output`. These graphs used to be refused at `Graph::build`. A node without a model takes the tensor's shape and data type from the build: call `Graph::build(inputs)`, or declare `InputOptions::shape` and `dtype`. Two nodes without a model in a row, and a node that the backend has no kernel for, are refused at `Graph::build` with an error that says which.
+
 ### Cameras on the Dataflow backend {#v070-dataflow-cameras}
 
 - `CameraInput` opens MIPI and USB (UVC) cameras on the Dataflow backend. Set `CameraInputOptions::transport` to `CameraTransport::USB` and `camera_name` to one of `usb_camera_ids()` for a USB camera; `camera_info()` checks its mode before the build. A MIPI camera gives `NV12` frames; a USB camera gives its JPEGs decoded to `NV12` or `NV16`, the JPEGs themselves (`MJPEG`), or uncompressed `YUYV` frames. On the GStreamer backend, keep using `UsbCameraInput` for USB cameras. See [What each backend carries](/reference/nodes/camera-input#backends).

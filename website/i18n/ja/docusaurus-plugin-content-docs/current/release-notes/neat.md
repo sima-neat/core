@@ -42,6 +42,10 @@ SiMa.ai Neat Library のリリースノート。
 
 - Dataflow バックエンドで、push したフレームの `Sample::attributes` が、GStreamer バックエンドと同じようにそのフレームとともに出てくるようになりました。以前はエラーなしで失われていました。[push するフレームの属性](/develop-apps/advanced-concepts/frame_attributes#pushed-frames)を参照してください。
 
+### Dataflow バックエンドでの独自の処理ノード {#v070-dataflow-nodes}
+
+- 自分で `Graph` に置いた処理ノードが、Dataflow バックエンドで動作するようになりました。`Model::inference()` の前後に置いた独自の `Preproc` と `SimaBoxDecode`、または `Input` と `Output` の間に置いた `Dequant` や `Cast` です。以前は、これらのグラフは `Graph::build` で拒否されていました。モデルのないノードは、テンソルの形状とデータ型をビルドから受け取ります。`Graph::build(inputs)` を呼び出すか、`InputOptions::shape` と `dtype` を宣言してください。モデルのないノードを 2 つ続けて置いた場合と、バックエンドに対応するカーネルがないノードは、`Graph::build` で拒否され、エラーが該当箇所を示します。
+
 ### Dataflow バックエンドのカメラ {#v070-dataflow-cameras}
 
 - `CameraInput` は Dataflow バックエンドで MIPI カメラと USB（UVC）カメラを開きます。USB カメラでは、`CameraInputOptions::transport` を `CameraTransport::USB` に、`camera_name` を `usb_camera_ids()` のいずれかに設定します。`camera_info()` はビルドの前にモードを確認します。MIPI カメラは `NV12` フレームを出力します。USB カメラは、JPEG を `NV12` または `NV16` にデコードしたフレーム、JPEG そのもの（`MJPEG`）、または非圧縮の `YUYV` フレームを出力します。GStreamer バックエンドでは、USB カメラには引き続き `UsbCameraInput` を使ってください。[各バックエンドが扱う内容](/reference/nodes/camera-input#backends)を参照してください。

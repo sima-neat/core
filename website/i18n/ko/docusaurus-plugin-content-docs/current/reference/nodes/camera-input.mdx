@@ -227,7 +227,7 @@ Dataflow 백엔드에서는 모델의 입력 형식(`preprocess.color_convert.in
 
 입력 형식을 설정하지 않은(`PreprocessColorFormat::Auto`) 모델은 각 카메라 자체의 형식을 읽습니다. 모델이 이미지를 전처리해야 하므로 `preprocess.kind`를 `InputKind::Image`로 설정하거나 프리셋을 설정하세요. GStreamer 백엔드에서는 입력 형식을 카메라의 형식으로 설정하세요.
 
-모델의 전처리는 `NV12`와 `NV16` 프레임을 BT.601 전체 범위로 읽습니다. `YUYV` 카메라의 프레임은 카메라 자체의 색 정보, 즉 `camera_info().color`가 보고하는 값으로 읽습니다. `YUYV` 카메라 뒤에 직접 둔 `Preproc` 노드는 `Graph::build`에서 거부되며(`misconfig.pipeline_shape`), 메시지는 모델 자체의 전처리(`Model::Options::preprocess`)나 GStreamer 백엔드를 사용하라고 안내합니다.
+모델의 전처리는 `NV12`와 `NV16` 프레임을 BT.601 전체 범위로 읽습니다. `YUYV` 카메라의 프레임은 카메라 자체의 색 정보, 즉 `camera_info().color`가 보고하는 값으로 읽습니다. `YUYV` 카메라 뒤에 직접 둔 `Preproc` 노드도 마찬가지입니다. 단, `PreprocOptions::input_color`를 설정하면 설정한 색 정보로 프레임을 읽습니다.
 
 Dataflow 백엔드에서는 각 프레임에 캡처 시각도 담깁니다. [프레임 시각과 센서 융합](#frame-time)을 참조하세요. GStreamer 백엔드에서는 `Tensor::metadata()`에 `media`가 없습니다.
 

@@ -96,7 +96,7 @@ run = graph.build()
 
 디코더 옆의 `Output`은 `max_buffers`만큼 최신 사진을 보관하며, 디코더를 느리게 하지 않습니다. 카메라는 이 출력이 보관할 수 있는 사진 하나마다 버퍼를 하나 더 잡습니다. pull할 때마다 사진의 복사본을 받으므로, 프로그램이 보관하는 사진은 카메라 버퍼를 잡지 않습니다. 사진과 그 사진에서 디코딩된 프레임은 `Tensor::metadata()`에 같은 `stamp.frame_id`와 `stamp.source_time`을 담으므로 둘을 짝지을 수 있습니다. 디코딩된 프레임을 모델로 보낼 수도 있지만, 여러 카메라의 병합으로는 보낼 수 없습니다. 병합이 있으면 `SimaDecode` 옆의 `Output`은 거부됩니다.
 
-`"YUYV"`에는 너비가 짝수인 YUYV 모드를 고르세요. `camera_info()`는 카메라의 색 정보를 `info.color`에 기록하며, 카메라 뒤의 모델은 그 색 정보로 프레임을 모델 자체의 전처리(`Model::Options::preprocess`)에서 읽습니다. 카메라 뒤에 직접 둔 `Preproc` 노드는 GStreamer 백엔드에서 색 정보를 전달하는 방법이지만, Dataflow 백엔드에서는 거부됩니다. YUYV 프레임은 JPEG보다 훨씬 많은 USB 대역폭이 필요하므로, 카메라는 YUYV를 더 낮은 해상도나 프레임 속도로 제공합니다.
+`"YUYV"`에는 너비가 짝수인 YUYV 모드를 고르세요. `camera_info()`는 카메라의 색 정보를 `info.color`에 기록하며, 카메라 뒤의 모델은 그 색 정보로 프레임을 모델 자체의 전처리(`Model::Options::preprocess`)에서 읽습니다. 카메라 뒤에 직접 둔 `Preproc` 노드도 동작합니다. 이 노드는 `PreprocOptions::input_color`의 색 정보로 프레임을 읽으며, 설정하지 않으면 카메라의 색 정보를 사용합니다. YUYV 프레임은 JPEG보다 훨씬 많은 USB 대역폭이 필요하므로, 카메라는 YUYV를 더 낮은 해상도나 프레임 속도로 제공합니다.
 
 각 프레임에는 보드의 단조 클록 기준 도착 시각이 담깁니다. [프레임 시각과 센서 융합](/reference/nodes/camera-input#frame-time)을 참조하세요. 옵션, 백엔드별 지원 형식, 오류 코드는 [CameraInput 레퍼런스](/reference/nodes/camera-input)를 참조하세요. USB 카메라 두 대의 모드가 크면 서로 다른 USB 컨트롤러에 연결하세요. 한 컨트롤러에 연결된 카메라들은 대역폭을 나눠 쓰며, 대역폭을 충분히 얻지 못한 카메라는 `io.open`으로 빌드에 실패합니다.
 

@@ -42,6 +42,10 @@ sidebar_position: 3
 
 - `Sample::attributes` кадру, який ви передаєте через push, на бекенді Dataflow надходять разом із цим кадром, як і на бекенді GStreamer. Раніше вони зникали без помилки. Див. [Атрибути кадру, який ви передаєте](/develop-apps/advanced-concepts/frame_attributes#pushed-frames).
 
+### Власні вузли обробки на бекенді Dataflow {#v070-dataflow-nodes}
+
+- Вузол обробки, який ви самі додаєте до `Graph`, працює на бекенді Dataflow: власні `Preproc` і `SimaBoxDecode` навколо `Model::inference()` або `Dequant` чи `Cast` між `Input` і `Output`. Раніше такі графи відхилялися під час `Graph::build`. Вузол без моделі бере форму й тип даних тензора зі збирання: викличте `Graph::build(inputs)` або оголосіть `InputOptions::shape` і `dtype`. Два вузли без моделі поспіль і вузол, для якого бекенд не має ядра, відхиляються під час `Graph::build` з помилкою, яка вказує, що саме відхилено.
+
 ### Камери на бекенді Dataflow {#v070-dataflow-cameras}
 
 - `CameraInput` відкриває камери MIPI і USB (UVC) на бекенді Dataflow. Для USB-камери задайте `CameraInputOptions::transport` значення `CameraTransport::USB`, а `camera_name` — один з ідентифікаторів `usb_camera_ids()`; `camera_info()` перевіряє її режим до збирання. Камера MIPI видає кадри `NV12`; USB-камера видає свої JPEG, декодовані в `NV12` або `NV16`, самі JPEG (`MJPEG`) або нестиснені кадри `YUYV`. На бекенді GStreamer для USB-камер і далі використовуйте `UsbCameraInput`. Див. [Що підтримує кожен бекенд](/reference/nodes/camera-input#backends).

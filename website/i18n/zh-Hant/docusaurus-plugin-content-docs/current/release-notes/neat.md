@@ -42,6 +42,10 @@ SiMa.ai Neat Library 的版本資訊。
 
 - 在 Dataflow 後端上，您 push 的影格的 `Sample::attributes` 會隨該影格一起輸出，與 GStreamer 後端相同。先前這些屬性會在沒有錯誤的情況下遺失。請參閱[您 push 的影格的屬性](/develop-apps/advanced-concepts/frame_attributes#pushed-frames)。
 
+### 在 Dataflow 後端上執行您自己的處理節點 {#v070-dataflow-nodes}
+
+- 您自行放入 `Graph` 的處理節點現在可在 Dataflow 後端上執行：放在 `Model::inference()` 前後的自有 `Preproc` 與 `SimaBoxDecode`，或放在 `Input` 與 `Output` 之間的 `Dequant` 或 `Cast`。先前這些圖形會在 `Graph::build` 時遭拒絕。沒有模型的節點會從建置取得張量的形狀與資料型別：請呼叫 `Graph::build(inputs)`，或宣告 `InputOptions::shape` 與 `dtype`。連續兩個沒有模型的節點，或此後端沒有對應核心的節點，都會在 `Graph::build` 時遭拒絕，錯誤訊息會指出是哪一個。
+
 ### Dataflow 後端上的攝影機 {#v070-dataflow-cameras}
 
 - `CameraInput` 可在 Dataflow 後端開啟 MIPI 與 USB（UVC）攝影機。若是 USB 攝影機，請將 `CameraInputOptions::transport` 設為 `CameraTransport::USB`，並將 `camera_name` 設為 `usb_camera_ids()` 傳回的其中一個 ID；`camera_info()` 會在建置前檢查其模式。MIPI 攝影機提供 `NV12` 影格；USB 攝影機則提供解碼為 `NV12` 或 `NV16` 的 JPEG、JPEG 本身（`MJPEG`），或未壓縮的 `YUYV` 影格。在 GStreamer 後端，USB 攝影機請繼續使用 `UsbCameraInput`。請參閱[各後端支援的內容](/reference/nodes/camera-input#backends)。

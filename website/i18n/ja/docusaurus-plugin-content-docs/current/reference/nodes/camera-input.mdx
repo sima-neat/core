@@ -227,7 +227,7 @@ Dataflow バックエンドでは、モデルの入力フォーマット（`prep
 
 入力フォーマットを設定していない（`PreprocessColorFormat::Auto`）モデルは、各カメラ自身のフォーマットを読み取ります。モデルが画像を前処理する必要があるため、`preprocess.kind` を `InputKind::Image` に設定するか、プリセットを設定してください。GStreamer バックエンドでは、入力フォーマットをカメラのフォーマットに設定してください。
 
-モデルの前処理は、`NV12` と `NV16` のフレームを BT.601 フルレンジとして読み取ります。`YUYV` カメラのフレームは、カメラ自身の色、つまり `camera_info().color` が示す色で読み取ります。`YUYV` カメラの後ろに独自の `Preproc` ノードを置くと、`Graph::build` で拒否されます（`misconfig.pipeline_shape`）。メッセージは、モデル自身の前処理（`Model::Options::preprocess`）か GStreamer バックエンドを使うよう示します。
+モデルの前処理は、`NV12` と `NV16` のフレームを BT.601 フルレンジとして読み取ります。`YUYV` カメラのフレームは、カメラ自身の色、つまり `camera_info().color` が示す色で読み取ります。`YUYV` カメラの後ろに置いた独自の `Preproc` ノードも同じです。ただし `PreprocOptions::input_color` を設定した場合は、設定した色でフレームを読み取ります。
 
 Dataflow バックエンドでは、各フレームはキャプチャー時刻も持ちます。[フレーム時刻とセンサーフュージョン](#frame-time)を参照してください。GStreamer バックエンドでは、`Tensor::metadata()` に `media` はありません。
 

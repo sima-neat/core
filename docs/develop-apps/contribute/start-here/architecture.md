@@ -1354,6 +1354,14 @@ declaration, its seed or its own first push, and enforced from then on. `push(na
 is GStreamer-only; an item of several tensors binds a record port whose fields are named by
 position.
 
+A processing node is a stage on the Dataflow backend whether a Model or the program placed it:
+the planner asks for the `NodeContractProvider` interface, never for a kind of node. It compiles
+the contracts of the route's nodes as GStreamer's build does, with the seed (or a tensor of the
+Input's declared shape and dtype) as the ingress sample, and reads each stage's operator from the
+kernel request in the resulting manifest (`dataflow_model_manifest`). So a new kernel node needs a
+contract and a kernel request, and no change in the planner. A node whose stage has no kernel
+request, or whose contract does not compile without a tensor, is refused at the build.
+
 The TensorList verbs work on both runtimes; no `Run` verb takes or returns a single Tensor
 except `alloc`. `push(list)` and `push(name, list)` push one item: one tensor is a leaf,
 several are a positional record, and the first tensor's stamp proposes the item's
