@@ -33,6 +33,10 @@ SiMa.ai Neat Library 的版本資訊。
 
 - `UsbCameraInput` 可擷取未壓縮的 YUYV 模式。將 `UsbCameraInputOptions::format` 設為 `UsbCameraFormat::YUYV`；`usb_camera_info()` 會檢查確切的模式，並傳回攝影機的色彩矩陣、範圍和色度資訊。將它們傳給 `PreprocOptions::input_color` 以對影格執行模型，並傳給 `ColorConvertOptions::input_colorimetry` 以轉換為 H.264 所需的 NV12。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` 會拒絕編碼器前的任何 CPU 轉換。預設格式仍為 MJPEG。請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)。
 
+### Dataflow 後端上所 push 影格的屬性 {#v070-dataflow-attributes}
+
+- 在 Dataflow 後端上，您 push 的影格的 `Sample::attributes` 會隨該影格一起輸出，與 GStreamer 後端相同。先前這些屬性會在沒有錯誤的情況下遺失。請參閱[您 push 的影格的屬性](/develop-apps/advanced-concepts/frame_attributes#pushed-frames)。
+
 ### Dataflow 後端上的攝影機 {#v070-dataflow-cameras}
 
 - `CameraInput` 可在 Dataflow 後端開啟 MIPI 與 USB（UVC）攝影機。若是 USB 攝影機，請將 `CameraInputOptions::transport` 設為 `CameraTransport::USB`，並將 `camera_name` 設為 `usb_camera_ids()` 傳回的其中一個 ID；`camera_info()` 會在建置前檢查其模式。MIPI 攝影機提供 `NV12` 影格；USB 攝影機則提供解碼為 `NV12` 或 `NV16` 的 JPEG、JPEG 本身（`MJPEG`），或未壓縮的 `YUYV` 影格。在 GStreamer 後端，USB 攝影機請繼續使用 `UsbCameraInput`。請參閱[各後端支援的內容](/reference/nodes/camera-input#backends)。

@@ -15,9 +15,37 @@ slug: /develop-apps/advanced-concepts/frame_attributes
 
 > 選択されたマルチパートのヘッダーは、デフォルトの `HttpMjpegDecodedInput` パス、キュー/ブランチ、および Core Sample から GStreamer へのマテリアライズされた境界を通じて、デコードされたフレームに関連付けられたままになります。
 
-これが、今回のリリースにおけるすべての保証です。それ以外の事項は、[サポートされていないパス](#unsupported-paths) にリストされており、Neat は、属性を静かに破棄するのではなく、グラフの構築に失敗します。
+これが、今回のリリースにおけるカメラのフレームに関するすべての保証です。プログラムが push するフレームについては、[push するフレームの属性](#pushed-frames)を参照してください。それ以外の事項は、[サポートされていないパス](#unsupported-paths) にリストされており、Neat は、属性を静かに破棄するのではなく、グラフの構築に失敗します。
+
+## push するフレームの属性 {#pushed-frames}
+
+push する前に、`Sample` の `attributes` を設定します。そのフレームについて pull した `Sample` は、同じ属性を再び持ちます。これは両方のバックエンドで、フレームが届くすべての `Output` に当てはまります。
+
+```cpp
+simaai::neat::Sample frame = simaai::neat::make_tensor_sample("frame", tensor);
+frame.attributes = {{"recording", "7"}, {"operator-note", "gate 3"}};
+run.push("image", frame);
+
+simaai::neat::Sample out;
+if (run.pull("result", 1000, out) == simaai::neat::PullStatus::Ok) {
+  const std::string recording = out.attributes["recording"]; // "7": this frame's own
+}
+```
+
+- 属性はフレームごとに独立しています。属性なしで push したフレームは、その前に何があっても属性を持ちません。
+- 1 回の push で複数のフレーム（Bundle）を渡す場合、各フィールドの属性はそのフレームのものです。Bundle 自体の属性は使われません。
+- キーまたは値に NUL バイトや無効な UTF-8 があると、コード `misconfig.sample_attributes` の `NeatError` がスローされます。その push の内容は何もキューに入らず、次の push は正常に動作します。
+- `TensorList` を返す pull は属性を返しません。
+- Python では、`run.run([sample])` がそのフレームの `Sample` を返します。非推奨の `Run.pull` がこれを返すのは GStreamer バックエンドだけです。
+
+Dataflow バックエンドでは次のとおりです。
+
+- 入力が 1 つのモデルの結果にも属性が付いてきます。[取得時刻による対応付け](/develop-apps/development-workflow/match-by-capture-time)では、結果の各フィールドがそれぞれのフレームの属性を持ち、Bundle は属性を持ちません。
+- `Input` は、まだ処理の途中にあるフレームの属性を最大 16,384 フレーム分保持します。`Output` が 1 つのフレームを保持している間にそれより多くのフレームが通過すると、その古いフレームの pull は、属性の欠けたフレームではなく、コード `runtime.pull` の `PullStatus::Error` を返します。次の pull は続けて動作します。これを避けるには、すべての `Output` を pull してください。
 
 ## キャプチャの有効化
+
+属性をキャプチャするソースは `HttpMjpegDecodedInput` だけです。これは GStreamer バックエンドで動作します。Dataflow バックエンドは `Graph::build` でこれを拒否します（`misconfig.pipeline_shape`）。プログラムが最初の `Graph` をビルドする前に `set_backend(RunBackend::GStreamer)` を呼び出してください。
 
 キャプチャはデフォルトで無効になっています。有効にしたいヘッダーの名前を指定することで、有効になります。
 

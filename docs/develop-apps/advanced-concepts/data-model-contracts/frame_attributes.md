@@ -22,11 +22,51 @@ NUL byte because the GStreamer string representation cannot preserve them.
 > default `HttpMjpegDecodedInput` path, Queue/Branch, and Core Sample-to-GStreamer
 > materialized boundaries.
 
-That is the whole promise for this release. Anything outside it is listed under
+That is the whole promise for a camera's frames in this release. For the frames that your program
+pushes, see [Attributes of a frame you push](#pushed-frames). Anything outside it is listed under
 [Unsupported paths](#unsupported-paths), and Neat fails graph construction rather than
 silently dropping attributes.
 
+## Attributes of a frame you push {#pushed-frames}
+
+Set `attributes` on a `Sample` before you push it. The `Sample` that you pull for that frame
+has them again, on both backends, through every `Output` that the frame reaches:
+
+```cpp
+simaai::neat::Sample frame = simaai::neat::make_tensor_sample("frame", tensor);
+frame.attributes = {{"recording", "7"}, {"operator-note", "gate 3"}};
+run.push("image", frame);
+
+simaai::neat::Sample out;
+if (run.pull("result", 1000, out) == simaai::neat::PullStatus::Ok) {
+  const std::string recording = out.attributes["recording"]; // "7": this frame's own
+}
+```
+
+- Each frame has its own. A frame pushed without attributes gives none, whatever came before it.
+- When one push gives several frames (a Bundle), each field's attributes belong to its frame. The
+  Bundle's own attributes are not used.
+- A key or a value with a NUL byte or invalid UTF-8 throws `NeatError` with the code
+  `misconfig.sample_attributes`. Nothing of that push is queued, and the next push works.
+- A pull that gives a `TensorList` gives no attributes.
+- In Python, `run.run([sample])` returns the `Sample` of the frame. `Run.pull`, which is
+  deprecated, returns it on the GStreamer backend only.
+
+On the Dataflow backend:
+
+- The attributes also come out with the results of a model that has one input. In a
+  [match by capture time](/develop-apps/development-workflow/match-by-capture-time), each field of
+  the result has the attributes of its own frame, and the Bundle has none.
+- An `Input` keeps the attributes of at most 16,384 frames that are still on their way. When an
+  `Output` holds a frame while more than that pass by, a pull of the old frame returns
+  `PullStatus::Error` with the code `runtime.pull` instead of a frame without its attributes. The
+  next pull goes on. Pull every `Output` to avoid it.
+
 ## Enabling capture
+
+`HttpMjpegDecodedInput` captures attributes; no other source does. It runs on the GStreamer
+backend. The Dataflow backend refuses it at `Graph::build` (`misconfig.pipeline_shape`): call
+`set_backend(RunBackend::GStreamer)` before the program builds its first `Graph`.
 
 Capture is off by default. Naming the headers you want turns it on.
 

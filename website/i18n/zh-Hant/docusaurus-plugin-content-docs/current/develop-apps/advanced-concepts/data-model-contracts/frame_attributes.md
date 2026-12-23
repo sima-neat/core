@@ -15,9 +15,37 @@ slug: /develop-apps/advanced-concepts/frame_attributes
 
 > 選定的多部分內容標頭將始終與其解碼後的幀關聯，透過預設的 `HttpMjpegDecodedInput` 路徑、佇列/分支以及核心樣本到 GStreamer 的具體邊界。
 
-這是本次發布的全部保證。任何超出此範圍的內容都列在 [不支援的路徑](#unsupported-paths) 下，並且 Neat 會導致圖的建構失敗，而不是靜默地丟棄屬性。
+對於攝影機的影格，這是本次發布的全部保證。至於您的程式 push 的影格，請參閱[您 push 的影格的屬性](#pushed-frames)。任何超出此範圍的內容都列在 [不支援的路徑](#unsupported-paths) 下，並且 Neat 會導致圖的建構失敗，而不是靜默地丟棄屬性。
+
+## 您 push 的影格的屬性 {#pushed-frames}
+
+請在 push 之前設定 `Sample` 的 `attributes`。您為該影格 pull 到的 `Sample` 會再次帶有這些屬性；兩個後端皆是如此，影格到達的每個 `Output` 也是如此：
+
+```cpp
+simaai::neat::Sample frame = simaai::neat::make_tensor_sample("frame", tensor);
+frame.attributes = {{"recording", "7"}, {"operator-note", "gate 3"}};
+run.push("image", frame);
+
+simaai::neat::Sample out;
+if (run.pull("result", 1000, out) == simaai::neat::PullStatus::Ok) {
+  const std::string recording = out.attributes["recording"]; // "7": this frame's own
+}
+```
+
+- 每個影格都有自己的屬性。未帶屬性 push 的影格不會得到任何屬性，無論它之前的影格為何。
+- 當一次 push 給出多個影格（Bundle）時，每個欄位的屬性屬於該欄位的影格。Bundle 本身的屬性不會被使用。
+- 鍵或值含有 NUL 位元組或無效的 UTF-8 時，會擲出代碼為 `misconfig.sample_attributes` 的 `NeatError`。該次 push 的內容完全不會排入佇列，下一次 push 可正常運作。
+- 傳回 `TensorList` 的 pull 不會給出屬性。
+- 在 Python 中，`run.run([sample])` 會傳回該影格的 `Sample`。已棄用的 `Run.pull` 只在 GStreamer 後端上傳回它。
+
+在 Dataflow 後端上：
+
+- 屬性也會隨單一輸入模型的結果一起輸出。在[依擷取時間匹配](/develop-apps/development-workflow/match-by-capture-time)中，結果的每個欄位帶有其自身影格的屬性，而 Bundle 沒有任何屬性。
+- 一個 `Input` 最多保留 16,384 個仍在途中的影格的屬性。如果某個 `Output` 保留著一個影格，而通過的影格超過此數，則 pull 該舊影格會傳回代碼為 `runtime.pull` 的 `PullStatus::Error`，而不是一個缺少屬性的影格。下一次 pull 會繼續運作。請 pull 每個 `Output` 以避免此情況。
 
 ## 啟用擷取
+
+只有 `HttpMjpegDecodedInput` 這個來源會擷取屬性。它在 GStreamer 後端上執行。Dataflow 後端會在 `Graph::build` 拒絕它（`misconfig.pipeline_shape`）：請在程式建置第一個 `Graph` 之前呼叫 `set_backend(RunBackend::GStreamer)`。
 
 預設情況下，擷取功能已關閉。指定您想要使用的標頭會啟用它。
 

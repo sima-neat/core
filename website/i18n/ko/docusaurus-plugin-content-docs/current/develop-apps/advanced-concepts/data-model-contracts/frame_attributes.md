@@ -15,9 +15,37 @@ slug: /develop-apps/advanced-concepts/frame_attributes
 
 > 선택된 멀티파트 부분 헤더는 기본 `HttpMjpegDecodedInput` 경로, 큐/분기, 코어 샘플-GStreamer 구체화 경계를 통해 디코딩된 프레임과 연결된 상태로 유지됩니다.
 
-이것이 이번 릴리스에 대한 전체적인 약속입니다. 이 범위를 벗어나는 사항은 [지원되지 않는 경로](#unsupported-paths)에 나열되며, Neat는 속성을 조용히 삭제하는 대신 그래프 구성을 실패시킵니다.
+이것이 이번 릴리스에서 카메라 프레임에 대한 전체적인 약속입니다. 프로그램이 push하는 프레임은 [push하는 프레임의 속성](#pushed-frames)을 참조하세요. 이 범위를 벗어나는 사항은 [지원되지 않는 경로](#unsupported-paths)에 나열되며, Neat는 속성을 조용히 삭제하는 대신 그래프 구성을 실패시킵니다.
+
+## push하는 프레임의 속성 {#pushed-frames}
+
+push하기 전에 `Sample`의 `attributes`를 설정하세요. 그 프레임에 대해 pull하는 `Sample`에 같은 속성이 다시 담깁니다. 두 백엔드 모두에서, 그리고 프레임이 도달하는 모든 `Output`에서 그렇습니다:
+
+```cpp
+simaai::neat::Sample frame = simaai::neat::make_tensor_sample("frame", tensor);
+frame.attributes = {{"recording", "7"}, {"operator-note", "gate 3"}};
+run.push("image", frame);
+
+simaai::neat::Sample out;
+if (run.pull("result", 1000, out) == simaai::neat::PullStatus::Ok) {
+  const std::string recording = out.attributes["recording"]; // "7": this frame's own
+}
+```
+
+- 프레임마다 자신의 속성을 가집니다. 속성 없이 push한 프레임은 앞에 무엇이 있었든 속성을 갖지 않습니다.
+- 한 번의 push가 여러 프레임(Bundle)을 전달하면 각 필드의 속성은 그 필드의 프레임에 속합니다. Bundle 자체의 속성은 사용되지 않습니다.
+- 키나 값에 NUL 바이트 또는 잘못된 UTF-8이 있으면 코드가 `misconfig.sample_attributes`인 `NeatError`가 발생합니다. 그 push의 내용은 하나도 큐에 들어가지 않으며, 다음 push는 정상 동작합니다.
+- `TensorList`를 돌려주는 pull은 속성을 주지 않습니다.
+- Python에서는 `run.run([sample])`가 그 프레임의 `Sample`을 반환합니다. 사용 중단된 `Run.pull`은 GStreamer 백엔드에서만 이를 반환합니다.
+
+Dataflow 백엔드에서는 다음과 같습니다:
+
+- 입력이 하나인 모델의 결과에도 속성이 함께 나옵니다. [캡처 시각으로 매칭](/develop-apps/development-workflow/match-by-capture-time)에서는 결과의 각 필드가 자신의 프레임의 속성을 가지며, Bundle에는 속성이 없습니다.
+- `Input`은 아직 처리 중인 프레임을 최대 16,384개까지 그 속성을 보관합니다. `Output`이 한 프레임을 붙들고 있는 동안 그보다 많은 프레임이 지나가면, 그 오래된 프레임의 pull은 속성이 빠진 프레임 대신 코드가 `runtime.pull`인 `PullStatus::Error`를 반환합니다. 다음 pull은 계속 동작합니다. 이를 피하려면 모든 `Output`을 pull하세요.
 
 ## 캡처 활성화
+
+속성을 캡처하는 소스는 `HttpMjpegDecodedInput`뿐입니다. 이 소스는 GStreamer 백엔드에서 동작합니다. Dataflow 백엔드는 `Graph::build`에서 이를 거부합니다(`misconfig.pipeline_shape`). 프로그램이 첫 `Graph`를 빌드하기 전에 `set_backend(RunBackend::GStreamer)`를 호출하세요.
 
 캡처는 기본적으로 비활성화되어 있습니다. 활성화하려는 헤더 이름을 지정하면 캡처가 활성화됩니다.
 

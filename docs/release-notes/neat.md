@@ -33,6 +33,10 @@ Release notes for the SiMa.ai Neat Library.
 
 - `UsbCameraInput` captures uncompressed YUYV modes. Set `UsbCameraInputOptions::format` to `UsbCameraFormat::YUYV`; `usb_camera_info()` checks the exact mode and returns the camera's color matrix, range and colorimetry. Pass them to `PreprocOptions::input_color` to run a model on the frames, and to `ColorConvertOptions::input_colorimetry` to convert them to NV12 for H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` refuses any CPU conversion in front of the encoder. MJPEG stays the default. See [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
 
+### Pushed frame attributes on the Dataflow backend {#v070-dataflow-attributes}
+
+- `Sample::attributes` of a frame that you push come out with that frame on the Dataflow backend, as on the GStreamer backend. They used to be dropped without an error. See [Attributes of a frame you push](/develop-apps/advanced-concepts/frame_attributes#pushed-frames).
+
 ### Cameras on the Dataflow backend {#v070-dataflow-cameras}
 
 - `CameraInput` opens MIPI and USB (UVC) cameras on the Dataflow backend. Set `CameraInputOptions::transport` to `CameraTransport::USB` and `camera_name` to one of `usb_camera_ids()` for a USB camera; `camera_info()` checks its mode before the build. A MIPI camera gives `NV12` frames; a USB camera gives its JPEGs decoded to `NV12` or `NV16`, the JPEGs themselves (`MJPEG`), or uncompressed `YUYV` frames. On the GStreamer backend, keep using `UsbCameraInput` for USB cameras. See [What each backend carries](/reference/nodes/camera-input#backends).

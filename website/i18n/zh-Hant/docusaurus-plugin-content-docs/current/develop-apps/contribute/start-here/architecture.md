@@ -1312,6 +1312,8 @@ SimaAI 外掛程式支援每個程序中的多個管線。 如果您同時執行
 已丟棄的身分會退役，來自較早工作階段世代的完成事件會被拒絕，
 因此重新排序或回收的緩衝區不會繼承其他影格的屬性。
 
+Dataflow 訊息攜帶固定大小的字組，而不是字串。因此，Dataflow 後端上的 Run 會將所 push 的 `Sample` 的屬性保存在自己的表格中，並在訊息的影格 ID 位置傳送其鍵（`DataflowAttributes.h`）。pull 會將兩者讀回。當其 `Input` 所供應的每個 `Output` 都已給出較晚的影格時，該項目即被移除。
+
 支援的使用者介面路徑和限制記錄在 [每幀屬性](../../advanced-concepts/data-model-contracts/frame_attributes.md) 中。
 
 ---

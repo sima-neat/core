@@ -1905,6 +1905,11 @@ identities are retired, and completions from an earlier session generation are
 rejected, so reordered or recycled buffers cannot inherit another frame's
 attributes.
 
+A Dataflow message carries words of a fixed size, not strings. A Run on the Dataflow backend
+therefore keeps the attributes of a pushed `Sample` in a table of its own and sends their key
+with the message, in the place of the frame id (`DataflowAttributes.h`). The pull reads both
+back. An entry goes when every `Output` that its `Input` feeds has given a later frame.
+
 The supported user-facing paths and limits are documented in
 [Per-frame attributes](../../advanced-concepts/data-model-contracts/frame_attributes.md).
 

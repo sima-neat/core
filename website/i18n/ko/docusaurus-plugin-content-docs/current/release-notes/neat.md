@@ -33,6 +33,10 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - `UsbCameraInput`이 압축되지 않은 YUYV 모드를 캡처합니다. `UsbCameraInputOptions::format`을 `UsbCameraFormat::YUYV`로 설정하면 `usb_camera_info()`가 정확한 모드를 확인하고 카메라의 색 행렬, 범위, 색도 정보를 반환합니다. 프레임으로 모델을 실행하려면 이를 `PreprocOptions::input_color`에, H.264용 NV12로 변환하려면 `ColorConvertOptions::input_colorimetry`에 전달하세요. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect`는 인코더 앞의 CPU 변환을 거부합니다. 기본값은 계속 MJPEG입니다. [USB 카메라 사용하기](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)를 참조하세요.
 
+### Dataflow 백엔드에서 push한 프레임의 속성 {#v070-dataflow-attributes}
+
+- Dataflow 백엔드에서 push하는 프레임의 `Sample::attributes`가 GStreamer 백엔드에서처럼 그 프레임과 함께 나옵니다. 이전에는 오류 없이 사라졌습니다. [push하는 프레임의 속성](/develop-apps/advanced-concepts/frame_attributes#pushed-frames)을 참조하세요.
+
 ### Dataflow 백엔드의 카메라 {#v070-dataflow-cameras}
 
 - `CameraInput`이 Dataflow 백엔드에서 MIPI 카메라와 USB(UVC) 카메라를 엽니다. USB 카메라는 `CameraInputOptions::transport`를 `CameraTransport::USB`로, `camera_name`을 `usb_camera_ids()` 중 하나로 설정하세요. `camera_info()`는 빌드 전에 카메라의 모드를 확인합니다. MIPI 카메라는 `NV12` 프레임을 제공하고, USB 카메라는 `NV12` 또는 `NV16`으로 디코딩한 JPEG, JPEG 자체(`MJPEG`), 또는 압축되지 않은 `YUYV` 프레임을 제공합니다. GStreamer 백엔드에서는 USB 카메라에 계속 `UsbCameraInput`을 사용하세요. [백엔드별 지원 범위](/reference/nodes/camera-input#backends)를 참조하세요.
