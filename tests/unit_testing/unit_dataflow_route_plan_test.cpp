@@ -1666,7 +1666,13 @@ int main(int argc, char** argv) {
     };
     const Model bgr_model(yolo, image_options(PreprocessColorFormat::BGR));
     const Model nv12_model(yolo, image_options(PreprocessColorFormat::NV12));
-    Model::Options stretch = image_options(PreprocessColorFormat::BGR);
+    // No decode_type: a YOLOv8 decode takes no stretched image, so its preproc is planned alone.
+    Model::Options stretch;
+    stretch.preprocess.kind = InputKind::Image;
+    stretch.preprocess.enable = AutoFlag::On;
+    stretch.preprocess.normalize.enable = AutoFlag::On;
+    stretch.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
+    stretch.preprocess.resize.enable = AutoFlag::On; // left Auto, the mode is ignored (#1721)
     stretch.preprocess.resize.mode = ResizeMode::Stretch;
     const Model stretched_model(yolo, stretch);
     const InputOptions frame_input{};
@@ -1677,7 +1683,9 @@ int main(int argc, char** argv) {
     y.inf.manifest = manifest_of(bgr_model, frame_input, false, true, false, defaults);
     y.nv12_pre.manifest = manifest_of(nv12_model, frame_input, true, false, false, defaults);
     y.nv12_full.manifest = manifest_of(nv12_model, frame_input, true, true, true, defaults);
-    y.stretched.manifest = manifest_of(stretched_model, frame_input, true, true, true, defaults);
+    y.stretched.manifest = y.full.manifest;
+    y.stretched.manifest.stages.at(0) =
+        manifest_of(stretched_model, frame_input, true, false, false, defaults).stages.at(0);
     require(y.full.manifest.stages.size() == 3U && y.pre.manifest.stages.size() == 1U &&
                 y.inf.manifest.stages.size() == 1U && y.nv12_pre.manifest.stages.size() == 1U,
             "the YOLOv8 manifests have the stages the rows change");
