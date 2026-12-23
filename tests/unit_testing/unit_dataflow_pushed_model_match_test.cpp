@@ -1,6 +1,6 @@
 // The results of a Model behind a pushed Input as branches of a match by capture time, on the
-// public API of the Dataflow backend. A YOLOv8 package (SIMA_YOLO_TAR) and the devices it runs on;
-// without one the test is skipped.
+// public API of the Dataflow backend. A YOLOv8 package and the devices it runs on: an end-to-end
+// test, which fails without one.
 //
 //   each frame        beside its own result, limit 0: BGR, RGB and NV12 frames, the Model's tensor
 //   nothing lost      200 frames as fast as push() takes them, and with a cloud pushed in turn
@@ -16,6 +16,7 @@
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/Result.h"
+#include "asset_utils.h"
 #include "support/backend_selection.h"
 #include "test_main.h"
 #include "test_utils.h"
@@ -25,7 +26,6 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
-#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <stdexcept>
@@ -394,11 +394,8 @@ void another_size() {
 
 RUN_BACKEND_TEST("unit_dataflow_pushed_model_match_test", ([] {
                    require(sima_test::on_dataflow(), "run with --backend=dataflow");
-                   const char* const given = std::getenv("SIMA_YOLO_TAR");
-                   if (!given) {
-                     skip_long_test_exception("a Model behind an Input: no SIMA_YOLO_TAR");
-                   }
-                   package = given;
+                   package = sima_test::resolve_yolov8s_tar();
+                   require(!package.empty(), "it needs a YOLOv8 package");
                    each_frame_beside_its_result();
                    a_tensor_input();
                    several_models();
