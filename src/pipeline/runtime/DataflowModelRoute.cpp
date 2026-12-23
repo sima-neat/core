@@ -1277,6 +1277,7 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
       format = own;
     }
   }
+  route.frame_format = format;
   const bool nv12 = format == "NV12";
   // NV16 frames come from a camera's decoder only (a 4:2:2 Motion JPEG camera): its frame is one
   // buffer of two planes, as an NV12 decoder's.

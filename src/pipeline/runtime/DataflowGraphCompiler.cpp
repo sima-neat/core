@@ -325,7 +325,9 @@ Qualification qualify(const DataflowGraphView& view) {
   // one whose input goes to the MLA as it is pushed.
   if (view.model_route && !(view.origin && view.route_forwards)) {
     if (!view.origin) {
-      decline(kThisGraph, "its Model processes its own input (Model::graph() with an input route)");
+      decline(kThisGraph,
+              "its Model processes its own input (Model::graph() with an input route): run it with "
+              "Model::build, and push its results into an Input with the stamp of their frame");
     } else if (view.origin->direct_mla) {
       decline("model " + view.origin->model,
               "its input tensor goes to the MLA as it is pushed, with no stage in front of the "
@@ -658,15 +660,6 @@ Qualification qualify(const DataflowGraphView& view) {
       Qualification::Model model{.input = i, .stages = {}, .outputs = {first}};
       while (model.outputs.size() == 1U && kind[model.outputs.front()] == Kind::Fragment) {
         const std::size_t stage = model.outputs.front();
-        const auto producers = std::count_if(
-            links.begin(), links.end(), [stage](const auto& link) { return link.second == stage; });
-        if (producers > 1) {
-          decline("node " + text(stage),
-                  "it is a stage of a Model that " + std::to_string(producers) +
-                      " branches feed, and on this backend one Input feeds a Model: push the "
-                      "tensors of a frame together into one Input");
-          return false;
-        }
         model.stages.push_back(stage);
         model.outputs = successors(stage);
       }
@@ -1910,7 +1903,8 @@ bool plan_input_models(const DataflowGraphView& view, const Qualification& q,
     }
     DataflowInputBinding port = *declared;
     if (std::string mismatch = bind_dataflow_model_input(model, port); !mismatch.empty()) {
-      return refuse(name, std::move(mismatch), error_codes::kInputShape);
+      return refuse(name, "what it declares does not fit its Model: " + mismatch,
+                    error_codes::kInputShape);
     }
     if (model.planar_input && df::slot_bytes(declared->spec) != model.input_bytes) {
       return refuse(name,
@@ -1922,7 +1916,7 @@ bool plan_input_models(const DataflowGraphView& view, const Qualification& q,
     if (!first) {
       first = std::move(port);
     } else if (port.spec != first->spec || model.kernel_input != beside.kernel_input ||
-               model.ev74_input != beside.ev74_input || model.planar_input != beside.planar_input) {
+               model.ev74_input != beside.ev74_input || model.frame_format != beside.frame_format) {
       return refuse("node " + text_of(view, models[m]->stages.front()),
                     "it reads what is pushed into " + name +
                         " in another form than the Model beside it, and the Models behind one "

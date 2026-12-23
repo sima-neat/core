@@ -393,6 +393,8 @@ struct DataflowModelRoute {
   /// fixed at whatever its declaration's bounds allow; a pushed frame of another size, or with
   /// ROI metadata, is refused.
   bool frame_input = false;
+  std::string
+      frame_format; ///< `frame_input`: the frames the Model reads ("BGR"), whatever is declared
   /// `frame_input`, and the build declares no frame size: the frames' table. `frame_shape` is
   /// then the port's bound ([1, max height, max width, channels]; an NV12 route: the byte port,
   /// [bytes]) and `input_shape` is EMPTY, so that every push of one tensor leaves the device
