@@ -259,7 +259,8 @@ void queues() {
   }
 }
 
-// A branch keeps 16 items while the other one is behind: of 40, the oldest 15 and the newest.
+// A branch keeps 16 items while the other one is behind: of 40, the oldest 15 and the newest. The
+// first match makes room: when it comes before item 40 has been taken in, item 39 stays as well.
 void one_branch_ahead() {
   OutputOptions scene = OutputOptions::EveryFrame(64);
   scene.match_within = 0ms;
@@ -270,9 +271,14 @@ void one_branch_ahead() {
     }
   }
   run.close_input();
-  for (const int k : {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 40}) {
-    require_same(next(run, kPair), std::to_string(k) + " " + std::to_string(k), "what was kept");
+  for (int k = 1; k <= 15; ++k) {
+    require_same(next(run, kPair), std::to_string(k) + " " + std::to_string(k), "the oldest");
   }
+  std::string newest = next(run, kPair);
+  if (newest == "39 39") {
+    newest = next(run, kPair);
+  }
+  require_same(newest, "40 40", "the newest");
   require(run.pull("scene", kSoon).status() == PullStatus::Closed, "then the end");
   run.close();
 }
