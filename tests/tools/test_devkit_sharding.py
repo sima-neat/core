@@ -133,11 +133,24 @@ def test_aggregate_requires_exact_results_and_partition_union(tmp_path, damage):
 def test_weighted_partition_is_deterministic_and_complete():
     names = ['a', 'b', 'c', 'd']
     weights = {'a': 100, 'b': 90, 'c': 10, 'd': 20}
-    bins = partitioner.partition(names, weights)
-    assert bins == partitioner.partition(list(reversed(names)), weights)
+    bins = partitioner.partition([[n] for n in names], weights)
+    assert bins == partitioner.partition([[n] for n in reversed(names)], weights)
     assert sorted(n for b in bins for n in b) == names
     assert set(bins[0]).isdisjoint(bins[1])
-    with pytest.raises(ValueError): partitioner.partition(['a', 'a'], {})
+    with pytest.raises(ValueError): partitioner.partition([['a'], ['a']], {})
+
+
+def test_tests_that_share_a_ctest_fixture_go_to_one_board():
+    def test(name, **fixtures):
+        return {'name': name, 'properties': [{'name': 'LABELS', 'value': ['e2e']}] + [
+            {'name': 'FIXTURES_' + kind, 'value': values} for kind, values in fixtures.items()]}
+    tests = [test('one_dataflow', REQUIRED=['one']), test('alone'), test('both', REQUIRED=['one', 'two']),
+             test('two', SETUP=['two']), test('one', SETUP=['one']),
+             test('pair', SETUP=['pair']), test('pair_dataflow', REQUIRED=['pair'])]
+    groups = partitioner.fixture_groups(tests)
+    assert sorted(groups) == [['alone'], ['both', 'one', 'one_dataflow', 'two'], ['pair', 'pair_dataflow']]
+    bins = partitioner.partition(groups, {'pair': 25, 'pair_dataflow': 5})  # 40 against 30, then 10
+    assert bins == [['both', 'one', 'one_dataflow', 'two'], ['alone', 'pair', 'pair_dataflow']]
 
 
 def test_fixtures_are_prepared_only_for_selected_tests(monkeypatch):

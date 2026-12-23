@@ -71,14 +71,33 @@ MODEL_BROWSER_SUITE = {
 }
 
 
-def partition(names, weights):
-    if len(names) != len(set(names)) or len(names) < 2:
+def fixture_groups(tests):
+    """The names in CTest's inventory, the tests that share a fixture in one group."""
+    groups = []  # (names, fixtures)
+    for test in tests:
+        names = [test['name']]
+        fixtures = {f for p in test.get('properties', []) if p['name'].startswith('FIXTURES_')
+                    for f in p['value']}
+        shared = [g for g in groups if g[1] & fixtures]
+        for group in shared:
+            groups.remove(group)
+            names += group[0]
+            fixtures |= group[1]
+        groups.append((names, fixtures))
+    return [sorted(names) for names, _ in groups]
+
+
+def partition(groups, weights):
+    """Deal the groups over two boards. A group stays whole: its reference record is a file there."""
+    names = [n for group in groups for n in group]
+    if len(names) != len(set(names)) or len(groups) < 2:
         raise ValueError('E2E sharding requires at least two unique tests')
     bins, costs = [[], []], [0, 0]
-    for name in sorted(names, key=lambda n: (-weights.get(n, 10), n)):
+    cost = {tuple(group): sum(weights.get(n, 10) for n in group) for group in groups}
+    for group in sorted(cost, key=lambda g: (-cost[g], g)):
         i = min(range(2), key=lambda i: (costs[i], i))
-        bins[i].append(name)
-        costs[i] += weights.get(name, 10)
+        bins[i] += group
+        costs[i] += cost[group]
     return [sorted(b) for b in bins]
 
 
@@ -161,7 +180,7 @@ def main():
     inventory = json.loads(subprocess.check_output(command + ['--show-only=json-v1'], text=True))
     names = sorted(t['name'] for t in inventory['tests'])
     weights = json.loads((ROOT / 'tests/devkit-test-durations.json').read_text())['test_seconds']
-    selected = partition(names, weights)[args.index]
+    selected = partition(fixture_groups(inventory['tests']), weights)[args.index]
     coverage = Path(os.environ['COVERAGE_DIR'])
     regex = '^(' + '|'.join(re.escape(n) for n in selected) + ')$'
     # Required zero-skip accounting still discovers and validates the exact
