@@ -240,7 +240,9 @@ RunResult run_async_dynamic_geometry(const simaai::neat::Model& model,
     const std::string before_label = "dynamic-async: before push " + label;
     sima_yolov8_test::step_log(before_label.c_str());
     require(run.push(make_bgr_ev74_sample(frame)), "async-" + label + ": push failed");
-    simaai::neat::Sample outs = run.pull_samples(cfg.timeout_ms);
+    simaai::neat::Sample outs;
+    require(run.pull(cfg.timeout_ms, outs) == simaai::neat::PullStatus::Ok,
+            "async-" + label + ": pull failed");
     const std::string after_label = "dynamic-async: after pull " + label;
     sima_yolov8_test::step_log(after_label.c_str());
 

@@ -1349,8 +1349,7 @@ void model_rows(const std::string& archive) {
   }
   {
     // A program's own Preproc stating input_color in front of a YUYV Model's inference (the
-    // GStreamer backend's way): refused by the planner, saying what to use, before the camera is
-    // looked for.
+    // GStreamer backend's way): planned, and the build goes on to look for the camera.
     const char* const row = "model: a YUYV camera into a program's Preproc that states input_color";
     std::string text;
     std::string code;
@@ -1360,11 +1359,8 @@ void model_rows(const std::string& archive) {
       text = e.what();
       code = e.report().error_code;
     }
-    require(code == error_codes::kPipelineShape &&
-                text.find("it is a Preproc of the program's own behind a camera's YUYV frames, "
-                          "and on this backend such frames go to a Model's own preprocess") !=
-                    std::string::npos &&
-                text.find("no USB camera") == std::string::npos,
+    require(text.find("is not carried") == std::string::npos &&
+                text.find("no USB camera") != std::string::npos,
             std::string(row) + ": code " + code + ": " + text);
     std::cout << "[OK] " << row << "\n";
   }

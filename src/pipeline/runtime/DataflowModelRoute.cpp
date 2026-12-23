@@ -3,6 +3,7 @@
 
 #include "pipeline/runtime/DataflowModelRoute.h"
 
+#include "builder/NodeContractProvider.h"
 #include "pipeline/DetectionTypes.h"
 #include "pipeline/FeatureTypes.h"
 #include "pipeline/ErrorCodes.h"
@@ -15,6 +16,7 @@
 #include "pipeline/internal/PipelineBuild.h"
 #include "pipeline/internal/RenderedMlaContractQuery.h"
 #include "pipeline/internal/SampleUtil.h"
+#include "pipeline/internal/TensorMath.h"
 #include "pipeline/internal/UxLogging.h"
 #include "pipeline/internal/sima/BoxDecodeGeometry.h"
 #include "pipeline/internal/sima/KernelStageRecipe.h"
@@ -2429,40 +2431,32 @@ std::string plan_kernel_stage(const si::StageStaticSpec& stage, bool first, bool
 
 namespace {
 
-// A seed that carries a frame's preprocess metadata (Semantic::preprocess) is read by the contracts
-// GStreamer's build compiles with the seed as their ingress sample: the BoxDecode recipe checks
-// the decode's geometry against it. A seed they refuse fails that build, with this error; one they
-// take changes nothing on either backend (each frame's geometry is the image stage's own).
-void check_seed_preprocess(const std::vector<std::shared_ptr<Node>>& route,
-                           const GraphOptions& options, std::span<const Tensor> seed) {
-  if (std::none_of(seed.begin(), seed.end(),
-                   [](const Tensor& t) { return t.semantic.preprocess.has_value(); })) {
-    return;
+// The tensors the route's first stage reads, for the contracts of the nodes that take their shape,
+// dtype and geometry from them, as GStreamer's build compiles them: the build's seed, else a tensor
+// as the Input declares it. None: the Input declares no shape.
+std::optional<Sample> route_ingress(const InputOptions& declared, std::span<const Tensor> seed) {
+  if (!seed.empty()) {
+    return sample_from_tensors(TensorList(seed.begin(), seed.end()));
   }
-  ContractCompileInput input;
-  input.pipeline_label = "Graph::build(input)";
-  input.processcvu_requested_run_target = options.processcvu_requested_run_target;
-  input.processcvu = options.processcvu;
-  input.ingress.ingress_sample = sample_from_tensors(TensorList(seed.begin(), seed.end()));
-  si::ManifestBuildDiagnostics diagnostics;
-  std::vector<std::string> errors;
-  try {
-    (void)pipeline_internal::rendered_stage_query::rendered_manifest_from_nodes(
-        std::span<const std::shared_ptr<Node>>(route), input, &diagnostics);
-    errors = diagnostics.errors;
-  } catch (const std::exception& error) {
-    errors.push_back(error.what());
+  if (declared.shape.empty()) {
+    return std::nullopt;
   }
-  if (errors.empty()) {
-    return;
+  Tensor tensor;
+  tensor.dtype = declared.dtype;
+  tensor.shape = declared.shape;
+  for (std::size_t i = 0; i < tensor.shape.size(); ++i) {
+    if (tensor.shape[i] <= 0) { // an axis of any size up to its bound: planned at the bound
+      tensor.shape[i] = i < declared.max_shape.size() ? declared.max_shape[i] : 0;
+    }
+    if (tensor.shape[i] <= 0) {
+      return std::nullopt;
+    }
   }
-  std::string message = "Graph::build(input): contract compilation failed";
-  for (const std::string& error : errors) {
-    message += "\n  - " + error;
-  }
-  pipeline_internal::error_util::throw_session_error(
-      error_codes::kPipelineShape, message, {},
-      "Supply the required input context and correct the reported stage contract.");
+  const std::size_t element = pipeline_internal::dtype_bytes(tensor.dtype);
+  tensor.strides_bytes = pipeline_internal::contiguous_strides_bytes(tensor.shape, element);
+  tensor.storage = make_cpu_owned_storage(static_cast<std::size_t>(tensor.shape.front()) *
+                                          static_cast<std::size_t>(tensor.strides_bytes.front()));
+  return sample_from_tensors({std::move(tensor)});
 }
 
 } // namespace
@@ -2470,9 +2464,9 @@ void check_seed_preprocess(const std::vector<std::shared_ptr<Node>>& route,
 std::optional<si::SimaPluginStaticManifest>
 dataflow_model_manifest(const std::vector<std::shared_ptr<Node>>& route,
                         const GraphOptions& options, pipeline_internal::DataflowNotCarried* why,
-                        const DataflowDecodedFrame* decoded) {
+                        const DataflowDecodedFrame* decoded, const std::optional<Sample>& ingress) {
   const auto decline = [why](std::string fact) {
-    why->subject = "this model";
+    why->subject = "this graph";
     why->fact = std::move(fact);
     return std::nullopt;
   };
@@ -2483,18 +2477,30 @@ dataflow_model_manifest(const std::vector<std::shared_ptr<Node>>& route,
   input.pipeline_label = "DataflowModelRoute";
   input.processcvu_requested_run_target = options.processcvu_requested_run_target;
   input.processcvu = options.processcvu;
+  input.ingress.ingress_sample = ingress;
   si::ManifestBuildDiagnostics diagnostics;
   std::optional<si::SimaPluginStaticManifest> manifest;
   try {
     manifest = pipeline_internal::rendered_stage_query::rendered_manifest_from_nodes(
         std::span<const std::shared_ptr<Node>>(route), input, &diagnostics);
   } catch (const std::exception& error) {
-    return decline(std::string("the model's contracts do not compile: ") + error.what());
+    diagnostics.errors.push_back(error.what());
   }
-  if (!manifest) {
-    return decline(
-        "the model's contracts do not compile" +
-        (diagnostics.errors.empty() ? std::string() : ": " + diagnostics.errors.front()));
+  if (!manifest || !diagnostics.errors.empty()) {
+    std::string errors;
+    for (const std::string& error : diagnostics.errors) {
+      errors += "\n  - " + error;
+    }
+    if (ingress) {
+      // The program's mistake on either backend: GStreamer's build says it with these words.
+      pipeline_internal::error_util::throw_session_error(
+          error_codes::kPipelineShape, "Graph::build(input): contract compilation failed" + errors,
+          {}, "Supply the required input context and correct the reported stage contract.");
+    }
+    return decline("the contracts of its nodes do not compile without the tensors they read "
+                   "(declare them with InputOptions::shape and dtype, or build a graph of one "
+                   "chain with its first tensors, Graph::build(inputs)):" +
+                   errors);
   }
   // A camera's YUYV frames: the image preproc of YUYV frames that states no input colour takes the
   // camera's, which the lowering below asks of every YUYV request (a colour the stage states is
@@ -2523,11 +2529,11 @@ dataflow_model_manifest(const std::vector<std::shared_ptr<Node>>& route,
       const std::optional<si::SimaPluginStaticManifest> original = manifest;
       if (auto failure =
               si::prepare_kernel_stage_recipes(&*manifest, original, {}, {}, NameTransform{})) {
-        return decline("the model's kernel stages do not lower: " + failure->field + ": " +
+        return decline("its kernel stages do not lower: " + failure->field + ": " +
                        failure->message);
       }
     } catch (const std::exception& error) {
-      return decline(std::string("the model's kernel stages do not lower: ") + error.what());
+      return decline(std::string("its kernel stages do not lower: ") + error.what());
     }
   }
   return manifest;
@@ -2660,11 +2666,10 @@ plan_dataflow_model_route(const std::vector<std::shared_ptr<Node>>& route,
                           std::span<const Tensor> seed, pipeline_internal::DataflowNotCarried* why,
                           const DataflowDecodedFrame* decoded) {
   std::optional<si::SimaPluginStaticManifest> manifest =
-      dataflow_model_manifest(route, options, why, decoded);
+      dataflow_model_manifest(route, options, why, decoded, route_ingress(declared, seed));
   if (!manifest) {
     return nullptr;
   }
-  check_seed_preprocess(route, options, seed);
   // A prefix or suffix in `options` names the stages as GStreamer's build names its elements
   // (apply_name_transform over the manifest's stages): the route's stage key, and the Sample label
   // drawn from it, carry it. Without one a stage keeps its name in the model package.
@@ -2689,7 +2694,16 @@ plan_dataflow_model_route(const std::vector<std::shared_ptr<Node>>& route,
     (void)df::soc::ev74_runs_kernels_firmware(&ev74_obstacle);
   }
 #endif
-  return plan_dataflow_route_stages(*manifest, declared, seed, ev74_obstacle, why, decoded);
+  std::shared_ptr<const DataflowModelRoute> planned =
+      plan_dataflow_route_stages(*manifest, declared, seed, ev74_obstacle, why, decoded);
+  if (!planned && manifest->model_id.empty() && manifest->stages.size() == 1U) {
+    // One Node of the program's own: named as the program knows it, not as a stage of a route.
+    const auto node = std::find_if(route.begin(), route.end(), [](const auto& vertex) {
+      return dynamic_cast<const NodeContractProvider*>(vertex.get()) != nullptr;
+    });
+    why->subject = "node " + (*node)->kind();
+  }
+  return planned;
 }
 
 InputOptions dataflow_model_input_contract(const DataflowModelRoute& route,
@@ -2755,7 +2769,9 @@ std::string bind_dataflow_model_input(const DataflowModelRoute& route, const Inp
            "plane); " +
            expected;
   }
-  if (binding.spec.memory == df::MemoryKind::Host) {
+  // An A65 kernel reads its one tensor through the CPU's address, in any memory.
+  if (binding.spec.memory == df::MemoryKind::Host &&
+      (!route.kernel_input || route.ev74_input || !route.inputs.empty())) {
     return "an input in system memory (InputOptions::memory_policy SystemMemory, or "
            "use_simaai_pool = false) in front of a model: the MLA takes device memory";
   }

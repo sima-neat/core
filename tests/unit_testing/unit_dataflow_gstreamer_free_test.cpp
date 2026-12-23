@@ -396,7 +396,7 @@ void kernels() {
   } catch (const NeatError& e) {
     threw = true;
     require_contains(e.what(), "is not carried by the Dataflow backend", "a standalone decode");
-    require_contains(e.what(), "standalone BoxDecode", "the refusal says why");
+    require_contains(e.what(), "node SimaBoxDecode", "the refusal names the node");
   }
   require(threw, "Input -> SimaBoxDecode -> Output: refused");
   untouched("a standalone decode Graph");

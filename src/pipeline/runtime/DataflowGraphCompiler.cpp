@@ -16,6 +16,7 @@
 
 #include "pipeline/runtime/DataflowGraphCompiler.h"
 
+#include "builder/NodeContractProvider.h"
 #include "model/internal/ModelRouteRetarget.h"
 #include "nodes/io/Input.h"
 #include "nodes/io/internal/CameraInputUsb.h"
@@ -369,12 +370,14 @@ const OutputOptions& match_options(const DataflowGraphView& view,
 // public Outputs, each Output fed by exactly one Input: one Feed per Input, one link and one
 // Fetch per Output it feeds. In a build that has the MLA operator an Input also feeds Models, each
 // one line of stage nodes (Model::inference() alone, or Model::preprocess(), inference(),
-// postprocess()) whose results go to Outputs. One Input, one Model and one Output are a route of
-// their own (`stages`); an Input that feeds anything beside its Model shares a Session (`models`).
+// postprocess()) whose results go to Outputs. A Node of the program's own that describes what it
+// runs (NodeContractProvider: Preproc, SimaBoxDecode, Dequant) is such a stage too, with a Model's
+// or alone. One Input, one Model and one Output are a route of their own (`stages`); an Input that
+// feeds anything beside its Model shares a Session (`models`).
 // Whether those nodes are stages this backend runs is the planner's question (derive_config).
 Qualification qualify(const DataflowGraphView& view) {
   static constexpr const char* kRuns =
-      "the backend runs Inputs, Outputs and the stages of a Model between them";
+      "the backend runs Inputs, Outputs, cameras, Models and Nodes that run a kernel";
   Qualification q;
   const auto decline = [&q](std::string subject, std::string fact) {
     q.declined.subject = std::move(subject);
@@ -515,25 +518,16 @@ Qualification qualify(const DataflowGraphView& view) {
       decline("node " + node_text(*node), std::move(fact));
       return q;
     } else if (dataflow_has_model_route() &&
-               (node->kind() == "ModelFragment" || view.model_stage[vertex])) {
+               dynamic_cast<const NodeContractProvider*>(node.get())) {
+      // A Node that describes what it runs, a Model's or the program's own: a stage.
       kind[vertex] = Kind::Fragment;
       fragments.push_back(vertex);
-    } else if (node->kind() == "SimaBoxDecode") {
-      decline("node " + node_text(*node),
-              "it is a standalone BoxDecode node: BoxDecode runs as the model's own stage, "
-              "Model::postprocess() behind Model::inference()");
-      return q;
-    } else if (camera && node->kind() == "Preproc" && chain_frames(vertex) == "YUYV") {
-      // A program's own Preproc, which on GStreamer gives a YUYV Model the camera's colour.
-      decline("node " + node_text(*node),
-              "it is a Preproc of the program's own behind a camera's YUYV frames, and on this "
-              "backend such frames go to a Model's own preprocess (Model::preprocess(), set up "
-              "by Model::Options::preprocess), which takes the camera's colour "
-              "(camera_info().color): use it in place of this Preproc, or run this Preproc on "
-              "the GStreamer backend");
-      return q;
     } else {
-      decline("node " + node_text(*node), kRuns);
+      decline("node " + node_text(*node),
+              node->kind() == "CustomNode"
+                  ? std::string("it is a GStreamer fragment, and this backend runs no GStreamer "
+                                "element")
+                  : kRuns);
       return q;
     }
   }
@@ -1067,7 +1061,7 @@ Qualification qualify(const DataflowGraphView& view) {
       for (std::size_t steps = 0;; ++steps) {
         if (steps > n || std::find(stages.begin(), stages.end(), stage) != stages.end()) {
           decline("node " + text(stage),
-                  "it is a stage of a Model that is not behind the camera's decoder in the one "
+                  "it is a stage that is not behind the camera's decoder in the one "
                   "chain from the camera to its Output");
           return false;
         }
@@ -1096,7 +1090,7 @@ Qualification qualify(const DataflowGraphView& view) {
               after.begin(), after.end(), [&](std::size_t v) { return kind[v] != Kind::Out; });
           decline("node " + text(odd),
                   kind[odd] == Kind::Fragment
-                      ? std::string("it is a stage of a Model that is not behind the camera's "
+                      ? std::string("it is a stage that is not behind the camera's "
                                     "decoder in the one chain from the camera to its Output")
                   : role_of(odd) == DataflowCameraNode::Queue
                       ? std::string("it stands between a Model's stages, and the Queue that "
@@ -1218,7 +1212,7 @@ Qualification qualify(const DataflowGraphView& view) {
           return q;
         }
         if (kind[next] == Kind::Fragment) {
-          decline("node " + text(next), "it is a stage of a Model that is not behind the camera's "
+          decline("node " + text(next), "it is a stage that is not behind the camera's "
                                         "decoder in the one chain from the camera to its Output");
           return q;
         }
@@ -2175,7 +2169,7 @@ bool plan_input_models(const DataflowGraphView& view, const Qualification& q,
       behind.outputs.push_back(static_cast<std::size_t>(
           std::find(q.outputs.begin(), q.outputs.end(), vertex) - q.outputs.begin()));
       if (config.outputs[behind.outputs.back()].terminal_drop) {
-        return refuse("option OutputOptions::drop behind a model",
+        return refuse("option OutputOptions::drop behind a model or a kernel",
                       "it makes the route's last link drop frames, which Core does not count",
                       error_codes::kOptionOutOfRange);
       }
@@ -2349,10 +2343,14 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
         models.push_back(&model);
       }
     }
-    const bool behind_model = !q.stages.empty() || !models.empty(); // a Model is behind it
+    const std::vector<std::size_t>& stages = models.empty() ? q.stages : models.front()->stages;
+    const bool behind_model = !stages.empty(); // a Model or a Node is behind it
     // A model route's Input carries the Model's own options (Model::input_appsrc_options), not
     // the caller's.
-    if (!behind_model && !input.input.caps_override.empty()) {
+    if (!input.input.caps_override.empty() &&
+        std::none_of(stages.begin(), stages.end(), [&view](std::size_t stage) {
+          return view.model_stage[stage] || view.vertices[stage]->kind() == "ModelFragment";
+        })) {
       // Refused as it is: whether the caps parse is GStreamer's to say, on GStreamer.
       why->subject = "option InputOptions::caps_override of Input " +
                      dataflow_names_text(config.inputs[i].names);
@@ -2375,7 +2373,7 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
     }
     // The Input and what it feeds, as the nodes of GStreamer's segment for it.
     std::vector<std::shared_ptr<Node>> route{view.vertices[q.inputs[i]]};
-    for (const std::size_t stage : models.empty() ? q.stages : models.front()->stages) {
+    for (const std::size_t stage : stages) {
       route.push_back(view.vertices[stage]);
     }
     for (std::size_t o = 0; o < q.outputs.size(); ++o) {
@@ -2415,7 +2413,7 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
             pipeline_internal::InputMemoryTarget::Cma);
       }
       if (config.outputs[input.outputs.front()].terminal_drop) {
-        why->subject = "option OutputOptions::drop behind a model";
+        why->subject = "option OutputOptions::drop behind a model or a kernel";
         why->fact = "it makes the route's last link drop frames, which Core does not count";
         why->code = error_codes::kOptionOutOfRange;
         return config;

@@ -31,9 +31,8 @@
 //                    CPU tensor is refused.
 //   refused          a frame of another size than the Run was built for, and a frame with ROI
 //                    metadata, fail their push with misconfig.input_shape and the Run goes on.
-//   declined         what this backend does not carry fails at the build: an I420 input, a seed
-//                    the stage does not read, and a standalone BoxDecode node behind the model's
-//                    stages (no Run is built on GStreamer in its place).
+//   declined         what this backend does not carry fails at the build: an I420 input, and a
+//                    seed the stage does not read.
 //   lifecycle        close_input drains what was pushed; Runs one after the other give the same
 //                    bytes.
 // On a board whose EV74 runs the stock firmware every Dataflow build of the route must be refused
@@ -42,7 +41,6 @@
 #include "model/Model.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
-#include "nodes/sima/SimaBoxDecode.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
@@ -522,32 +520,6 @@ void declined(const Model& model, const std::string& archive) {
       std::cout << "[declined] a GRAY8 seed: " << error.what() << "\n";
     }
     require(!built, "declined: a GRAY8 seed does not build on the Dataflow backend");
-  }
-  // A graph this backend does not carry fails: the model's stages with a standalone BoxDecode node
-  // behind them (not a Model stage). No Run is built on GStreamer in its place.
-  {
-    OutputOptions out;
-    out.max_buffers = 4;
-    out.sync = false;
-    Graph g;
-    g.add(nodes::Input());
-    g.add(model.preprocess());
-    g.add(model.inference());
-    g.add(nodes::SimaBoxDecode(model, BoxDecodeType::YoloV8, 0.49, 0.5, 100));
-    g.add(nodes::Output(out));
-    bool built = false;
-    try {
-      (void)g.build(inputs[0], on());
-      built = true;
-    } catch (const NeatError& error) {
-      require_contains(error.what(),
-                       " is not carried by the Dataflow backend: it is a standalone BoxDecode "
-                       "node",
-                       std::string("declined: ") + error.what());
-      require_contains(error.what(), "\nHint: To run this program on the GStreamer backend, ",
-                       std::string("declined: ") + error.what());
-    }
-    require(!built, "declined: a graph Dataflow does not carry builds nowhere");
   }
 }
 

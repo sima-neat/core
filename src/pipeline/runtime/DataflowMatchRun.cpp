@@ -313,7 +313,8 @@ void DataflowMatchRun::bind(df::Session& running) {
       DataflowInputPort::Bound& read =
           *views.emplace_back(std::make_unique<DataflowInputPort::Bound>(
               std::move(view.binding), session, fed.feed, view.fetches));
-      read.device = true; // in front of a Model and behind it
+      // As it was pushed: where the Input's pool is. Behind a Model: device memory.
+      read.device = read.binding.spec.memory != df::MemoryKind::Host || read.binding.pulled;
       bound[i].push_back(&read);
       const std::vector<std::size_t>& own = v == 0U ? in.outputs : in.models[v - 1U].outputs;
       for (std::size_t k = 0; k < own.size(); ++k) {

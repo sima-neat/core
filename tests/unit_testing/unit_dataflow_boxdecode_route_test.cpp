@@ -29,6 +29,8 @@
 //                    8,192-byte arena; Dataflow: the whole of its own buffer), the stage's name
 //                    (GStreamer numbers its element), frame_id / sequence numbers / timestamps /
 //                    caps_string (as on every Dataflow Run).
+//   own nodes        the program's own Preproc and SimaBoxDecode around Model::inference(): the
+//                    same comparison, and the wires of the Model's own stages.
 //   capacity         another top_k: another wire size, the same bytes on both backends.
 //   owned            OutputMemory::Owned: the same tensor over a CPU copy.
 //   one_result       one wire per frame pushed, of zero boxes (a generated frame) as of n (a real
@@ -40,14 +42,14 @@
 //   refused          with an Input that declares the frame's size, a frame of another size is
 //                    refused at the push with a text that says so, and the Run goes on.
 //   declined         what stays off this backend at the build: the route without the image
-//                    preproc in front (the decode's image geometry would come with each frame),
-//                    and a standalone SimaBoxDecode node in the place of Model::postprocess().
+//                    preproc in front (the decode's image geometry would come with each frame).
 // On a board whose EV74 runs the stock firmware every row but `declined` is one check: the build
 // is refused, naming the firmware.
 
 #include "model/Model.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
+#include "nodes/sima/Preproc.h"
 #include "nodes/sima/SimaBoxDecode.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
@@ -160,6 +162,18 @@ Graph route_graph(const Model& model) {
   g.add(model.preprocess());
   g.add(model.inference());
   g.add(model.postprocess());
+  g.add(output());
+  return g;
+}
+
+// The same line with the program's own Nodes in the place of the Model's first and last stages.
+Graph own_nodes_graph(const Model& model) {
+  const Model::Options& o = g_decode.options;
+  Graph g;
+  g.add(nodes::Input());
+  g.add(nodes::Preproc(PreprocOptions(model)));
+  g.add(model.inference());
+  g.add(nodes::SimaBoxDecode(model, o.decode_type, o.score_threshold, o.nms_iou_threshold, 100));
   g.add(output());
   return g;
 }
@@ -338,8 +352,9 @@ Frame pull_frame(Run& run, bool as_sample, const std::string& what) {
 }
 
 std::vector<Frame> run_frames(const Model& model, const std::vector<TensorList>& inputs,
-                              RunOptions options, int frames, const std::string& row) {
-  Graph g = route_graph(model);
+                              RunOptions options, int frames, const std::string& row,
+                              Graph (*graph)(const Model&) = route_graph) {
+  Graph g = graph(model);
   Run run = g.build(inputs[0], options);
   std::vector<Frame> seen;
   for (int i = 0; i < frames; ++i) {
@@ -459,6 +474,19 @@ void differential(sima_test::Reference& ref, const Model& model,
         field.rfind("shape=", 0) == 0) {
       std::cout << "  " << field << "\n";
     }
+  }
+}
+
+void own_nodes(sima_test::Reference& ref, const Model& model,
+               const std::vector<TensorList>& inputs) {
+  const int frames = static_cast<int>(inputs.size());
+  const std::vector<Frame> own =
+      run_frames(model, inputs, on(), frames, "own nodes", own_nodes_graph);
+  compare(ref, own, 100, "own nodes");
+  const std::vector<Frame> stages = run_frames(model, inputs, on(), frames, "own nodes");
+  for (std::size_t i = 0; i < own.size(); ++i) {
+    require(own[i].bytes == stages[i].bytes,
+            "own nodes: frame " + std::to_string(i) + " gives the wire of the Model's own stages");
   }
 }
 
@@ -630,22 +658,6 @@ void declined(const std::string& archive, const Model& model,
     built = false;
   }
   require(!built, "declined: BoxDecode without the image preproc does not build on Dataflow");
-  // A standalone BoxDecode node in the model's place is not a Model stage.
-  try {
-    Graph standalone;
-    standalone.add(nodes::Input());
-    standalone.add(model.preprocess());
-    standalone.add(model.inference());
-    standalone.add(nodes::SimaBoxDecode(model, BoxDecodeType::YoloV8, 0.49, 0.5, 100));
-    standalone.add(output());
-    (void)standalone.build(inputs[0], on());
-  } catch (const NeatError& error) {
-    require_contains(error.what(), "a standalone BoxDecode node",
-                     std::string("declined: ") + error.what());
-    std::cout << "[declined] a standalone SimaBoxDecode node: " << error.what() << "\n";
-    return;
-  }
-  throw std::runtime_error("declined: a standalone SimaBoxDecode node built on Dataflow");
 }
 
 } // namespace
@@ -707,6 +719,9 @@ int main(int argc, char** argv) {
       throw std::runtime_error("the route built on Dataflow on the stock firmware");
     }
     row("differential", [&] { differential(ref, model, inputs, real); });
+    if (!g_decode.from_file) {
+      row("own_nodes", [&] { own_nodes(ref, model, inputs); });
+    }
     row("capacity", [&] { capacity(ref, archive, inputs); });
     if (!sima_test::on_dataflow()) {
       // GStreamer: the comparison rows' records only.

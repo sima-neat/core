@@ -117,9 +117,9 @@ int run_case(const fs::path& root) {
         run.push(simaai::neat::Sample{simaai::neat::Sample::from_image(
             img_bgr, simaai::neat::ImageSpec::PixelFormat::BGR, simaai::neat::TensorMemory::DSP)}),
         "graphpipes push failed");
-    simaai::neat::Sample outs = run.pull_samples(15000);
-    require(!outs.empty(), "graphpipes expected at least one sample");
-    simaai::neat::Sample out = std::move(outs.front());
+    simaai::neat::Sample out;
+    require(run.pull(15000, out) == simaai::neat::PullStatus::Ok,
+            "graphpipes expected at least one sample");
 
     std::vector<uint8_t> payload;
     std::string extract_err;

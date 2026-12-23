@@ -421,7 +421,8 @@ void DataflowInputPort::set_push_rules(Bound& b) const {
     b.wrap_mask = df::slot_alignment(b.binding.spec) - 1U;
     b.wraps = !run_.config.run.advanced.copy_input;
   }
-  b.device = b.binding.spec.memory != df::MemoryKind::Host;
+  // What a stage publishes is device memory, also behind an input in system memory.
+  b.device = b.binding.spec.memory != df::MemoryKind::Host || b.binding.pulled;
   // In front of a kernel on the EV74 a wrap is a tensor of the port's own kind (linux,cma)
   // by its descriptor alone; a tensor of the other device heap is copied into a slot.
   const bool ev74_first = (config_.model && config_.model->ev74_input) || config_.matched_on_ev74;

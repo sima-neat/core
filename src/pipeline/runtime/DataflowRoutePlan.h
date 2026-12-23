@@ -110,17 +110,20 @@ dataflow_merge_layouts(std::span<const DataflowDecodedFrame> frames, DataflowMer
 
 // The stage manifest of `route` (the nodes of GStreamer's segment: the Input, the model's stage
 // nodes, the Output) as GStreamer's build compiles, renders and lowers it under `options`: each
-// stage's contract and, for a kernel stage, its checked kernel recipe. nullopt with `why` (the
-// model its subject) when the contracts do not compile or the kernel stages do not lower. Cold; no
-// device is touched. `decoded`: a camera's frames in front of the route (null: none). For a
-// camera's YUYV frames, an image preproc of YUYV frames that states no input colour takes the
-// camera's (its matrix and range) before the stages are lowered, as the request a camera's frame
-// is planned with takes it (plan_dataflow_route_stages); a colour the stage states is kept.
+// stage's contract and, for a kernel stage, its checked kernel recipe. nullopt with `why` when the
+// kernel stages do not lower, or the contracts do not compile without `ingress`: the tensors that
+// go into the route, whose shape and dtype a node without a Model takes from them. Throws
+// GStreamer's build error when they do not compile with it. Cold; no device is touched. `decoded`:
+// a camera's frames in front of the route (null: none). For a camera's YUYV frames, an image
+// preproc of YUYV frames that states no input colour takes the camera's (its matrix and range)
+// before the stages are lowered, as the request a camera's frame is planned with takes it
+// (plan_dataflow_route_stages); a colour the stage states is kept.
 __attribute__((visibility("default")))
 std::optional<pipeline_internal::sima::SimaPluginStaticManifest>
 dataflow_model_manifest(const std::vector<std::shared_ptr<Node>>& route,
                         const GraphOptions& options, pipeline_internal::DataflowNotCarried* why,
-                        const DataflowDecodedFrame* decoded = nullptr);
+                        const DataflowDecodedFrame* decoded = nullptr,
+                        const std::optional<Sample>& ingress = std::nullopt);
 
 // The route's stages as this backend runs them, read from `manifest`: one operator per stage, the
 // image stage's frames as `declared` (the Input's options) and `seed` (the build's seed, or none)

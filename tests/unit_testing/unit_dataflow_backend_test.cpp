@@ -478,7 +478,7 @@ void push_outside_declared_shape_rejected() {
 }
 
 void build_errors() {
-  // any node besides Input and Output.
+  // a node that runs no kernel.
   {
     Graph g;
     g.add(nodes::Input());
@@ -486,7 +486,8 @@ void build_errors() {
     g.add(nodes::Output());
     require_neat_error([&] { (void)g.build(dataflow()); }, error_codes::kPipelineShape,
                        "Graph::build: node Queue is not carried by the Dataflow backend: the "
-                       "backend runs Inputs, Outputs and the stages of a Model between them.\n",
+                       "backend runs Inputs, Outputs, cameras, Models and Nodes that run a "
+                       "kernel.\n",
                        "Hint: To run this program on the GStreamer backend, ");
   }
   // A fan-out to two outputs builds (unit_dataflow_endpoints_test).
