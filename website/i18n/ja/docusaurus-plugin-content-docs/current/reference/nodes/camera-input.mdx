@@ -222,8 +222,10 @@ Dataflow バックエンドでは、モデルの入力フォーマット（`prep
 
 | カメラのフレーム | モデルの入力フォーマット |
 | --- | --- |
-| `NV12` または `NV16` | `NV12` または `NV16` |
-| `YUYV` | `NV12`、`NV16` または `YUYV` |
+| `NV12` または `NV16` | 未設定、`NV12` または `NV16` |
+| `YUYV` | 未設定、`NV12`、`NV16` または `YUYV` |
+
+入力フォーマットを設定していない（`PreprocessColorFormat::Auto`）モデルは、各カメラ自身のフォーマットを読み取ります。モデルが画像を前処理する必要があるため、`preprocess.kind` を `InputKind::Image` に設定するか、プリセットを設定してください。GStreamer バックエンドでは、入力フォーマットをカメラのフォーマットに設定してください。
 
 モデルの前処理は、`NV12` と `NV16` のフレームを BT.601 フルレンジとして読み取ります。`YUYV` カメラのフレームは、カメラ自身の色、つまり `camera_info().color` が示す色で読み取ります。`YUYV` カメラの後ろに独自の `Preproc` ノードを置くと、`Graph::build` で拒否されます（`misconfig.pipeline_shape`）。メッセージは、モデル自身の前処理（`Model::Options::preprocess`）か GStreamer バックエンドを使うよう示します。
 
@@ -395,7 +397,7 @@ Dataflow バックエンドでは、カメラの障害は、MIPI カメラでも
 | USB カメラの JPEG が、`format` が示すものとは異なるレイアウトにデコードされます（`format` が `NV12` なのに `NV16` にデコードされる、またはその逆）。 | `misconfig.media_format` | `format` を `camera_info().decoded_format` に設定してください。 |
 | カメラに奇数の幅または高さが要求されたか、MIPI カメラに幅または高さ 0 が要求されました。 | `misconfig.media_caps` | 1280x720 のように、偶数の幅と高さを要求してください。 |
 | `MJPEG` カメラの後ろの `SimaDecode` が、カメラのものとは異なるサイズまたはフレームレートを指定しています（`dec_width`、`dec_height`、`dec_fps`）。 | `misconfig.media_caps` | これらのオプションを未設定のままにするか、カメラのモードに合わせてください。 |
-| `NV16` または `YUYV` カメラの後ろのモデルの入力フォーマットが、[各バックエンドが扱う内容](#backends)に示したもの以外です。 | `misconfig.media_format` | モデルの `preprocess.color_convert.input_format` を、カメラのフレームに合うものに設定してください。 |
+| カメラの後ろのモデルの入力フォーマットが[各バックエンドが扱う内容](#backends)に示したもの以外であるか、モデルが前処理済みのテンソルを受け取ります。 | `misconfig.media_format` | モデルの `preprocess.color_convert.input_format` を未設定のままにするか、カメラのフレームに合うものに設定してください。前処理済みのテンソルを受け取るモデルでは、`preprocess.kind` を `InputKind::Image` に設定してください。 |
 | バスに対して無効なオプションがあります。例: `camera_name` のない USB カメラ、奇数の幅での `"YUYV"`、USB カメラでの `allow_cpu_fallback = true`。 | ノード作成時の `std::invalid_argument` | メッセージが示すフィールドを修正してください。 |
 | グラフが、カメラのドライバーが提供する数より多くの MIPI カメラのフレームを同時に保持しています。 | `misconfig.option_out_of_range` | `capture_buffer_count`、`queue_depth`、またはカメラの後ろにある `Queue` や `Output` の `max_buffers` を小さくしてください。 |
 | ボード上の Neat ランタイムが、カメラライブラリなしでインストールされています。 | `build.plugin_missing` | メッセージに従って GStreamer バックエンドを選択してください。 |

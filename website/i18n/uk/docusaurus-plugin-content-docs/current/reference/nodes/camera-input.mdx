@@ -222,8 +222,10 @@ node = pyneat.nodes.camera_input(opt, info)  # USB, info = pyneat.camera_info(op
 
 | Кадри камери | Вхідний формат моделі |
 | --- | --- |
-| `NV12` або `NV16` | `NV12` або `NV16` |
-| `YUYV` | `NV12`, `NV16` або `YUYV` |
+| `NV12` або `NV16` | Не задано, `NV12` або `NV16` |
+| `YUYV` | Не задано, `NV12`, `NV16` або `YUYV` |
+
+Модель, вхідний формат якої не задано (`PreprocessColorFormat::Auto`), читає власний формат кожної камери. Модель має готувати зображення: задайте `preprocess.kind` значення `InputKind::Image` або задайте пресет. На бекенді GStreamer задайте вхідний формат такий, як у камери.
 
 Попередня обробка моделі читає кадри `NV12` і `NV16` як BT.601 з повним діапазоном. Кадри камери `YUYV` вона читає з власним кольором камери, який повідомляє `camera_info().color`. Власний вузол `Preproc` після камери `YUYV` відхиляється під час `Graph::build` (`misconfig.pipeline_shape`), а повідомлення радить використати власну попередню обробку моделі (`Model::Options::preprocess`) або бекенд GStreamer.
 
@@ -395,7 +397,7 @@ CameraInput (USB, MJPEG) --+--> SimaDecode --> model.graph(...) or Output
 | JPEG USB-камери декодуються в інше розміщення, ніж те, яке називає `format` (`format` дорівнює `NV12`, а вони декодуються в `NV16`, або навпаки). | `misconfig.media_format` | Задайте `format` значення `camera_info().decoded_format`. |
 | Для камери запитано непарну ширину чи висоту, або для камери MIPI — ширину чи висоту 0. | `misconfig.media_caps` | Запитайте парні ширину й висоту, наприклад 1280x720. |
 | `SimaDecode` після камери `MJPEG` задає інший розмір або частоту кадрів, ніж у камери (`dec_width`, `dec_height`, `dec_fps`). | `misconfig.media_caps` | Не задавайте ці параметри або задайте їм режим камери. |
-| Модель після камери `NV16` або `YUYV` має вхідний формат, якого немає в розділі [Що підтримує кожен бекенд](#backends). | `misconfig.media_format` | Задайте `preprocess.color_convert.input_format` моделі формат, якому відповідають кадри камери. |
+| Модель після камери має вхідний формат, якого немає в розділі [Що підтримує кожен бекенд](#backends), або приймає готовий тензор. | `misconfig.media_format` | Не задавайте `preprocess.color_convert.input_format` моделі або задайте формат, якому відповідають кадри камери. Для моделі, що приймає готовий тензор, задайте `preprocess.kind` значення `InputKind::Image`. |
 | Параметр недопустимий для цієї шини, наприклад USB-камера без `camera_name`, `"YUYV"` з непарною шириною або `allow_cpu_fallback = true` для USB-камери. | `std::invalid_argument` під час створення вузла | Виправте поле, яке називає повідомлення. |
 | Граф одночасно утримує більше кадрів камери MIPI, ніж видає драйвер камери. | `misconfig.option_out_of_range` | Зменште `capture_buffer_count`, `queue_depth` або `max_buffers` у `Queue` чи `Output` після камери. |
 | Середовище виконання Neat на платі встановлено без бібліотеки камери. | `build.plugin_missing` | Виберіть бекенд GStreamer, як підказує повідомлення. |

@@ -212,7 +212,7 @@ opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 
 | オプション | 意味 |
 | --- | --- |
-| `opt.preprocess.color_convert.input_format` | 入力フォーマットのヒント：`RGB`、`BGR`、`GRAY8`、`NV12`、`NV16`、`I420`、`YUYV`、または`Auto`。`YUYV` フレームにはカメラの色が必要です。GStreamer バックエンドでは `PreprocOptions::input_color` に設定します（[USBカメラを使う](/develop-apps/advanced-concepts/usb-camera-input#run-a-model-on-yuyv-frames)を参照）。Dataflow バックエンドでは、`CameraInput`（フォーマットは `YUYV`）の後ろにあるモデルがカメラから色を受け取ります。|
+| `opt.preprocess.color_convert.input_format` | 入力フォーマットのヒント：`RGB`、`BGR`、`GRAY8`、`NV12`、`NV16`、`I420`、`YUYV`、または`Auto`。`Auto` は `RGB` フレームを読み取ります。Dataflow バックエンドでカメラの後ろにあるモデルは、代わりにカメラ自身のフォーマットを読み取ります。`YUYV` フレームにはカメラの色が必要です。GStreamer バックエンドでは `PreprocOptions::input_color` に設定します（[USBカメラを使う](/develop-apps/advanced-concepts/usb-camera-input#run-a-model-on-yuyv-frames)を参照）。Dataflow バックエンドでは、`CameraInput`（フォーマットは `YUYV`）の後ろにあるモデルがカメラから色を受け取ります。|
 | `opt.preprocess.color_convert.output_format` | モデルへの入力カラーフォーマット。通常は、`RGB`、`BGR`、または`GRAY8`です。|
 | `opt.preprocess.normalize.enable` | 平均値/標準偏差による正規化を有効または無効にします。`Auto` は、正規化プリセットが選択されているか `normalize.has_explicit_stats` が true の場合に正規化を有効にします。正規化が `Off` でも、モデル管理の INT8 画像ステージはパックの量子化器を適用します。 |
 | `opt.preprocess.normalize.mean` | チャンネルごとの平均値。モデルの学習時に使用した前処理と一致させる。 |

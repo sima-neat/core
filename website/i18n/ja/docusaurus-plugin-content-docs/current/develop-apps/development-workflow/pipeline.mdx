@@ -1348,8 +1348,7 @@ except pyneat.NeatError as error:
 | ケース | GStreamer バックエンド | Dataflow バックエンド |
 |---|---|---|
 | パラメーターセットまたはピクチャのない H.265 カメラ | 最初の pull で `runtime.element_failed`、または `Graph::build` で `misconfig.media_format` | `Graph::build` で `codec.invalid_stream` |
-| 入力フォーマットが未設定の Model に 4:2:2 Motion JPEG カメラを接続 | 結果なしで動作します | `Graph::build` で `misconfig.media_format` |
-| 入力フォーマットが `NV12` の Model に 4:2:2 Motion JPEG カメラを接続 | 結果なしで動作します | 動作します。Model の前処理が `NV16` フレームを読み取ります |
+| 入力フォーマットが未設定または `NV12` の Model に 4:2:2 Motion JPEG カメラを接続 | 結果なしで動作します | 動作します。Model の前処理が `NV16` フレームを読み取ります |
 
 ## カメラのエンコード済みストリームを取得する
 

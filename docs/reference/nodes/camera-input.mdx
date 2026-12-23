@@ -222,8 +222,10 @@ On the Dataflow backend a model takes a camera's frames as they come, with no co
 
 | Camera frames | Model input format |
 | --- | --- |
-| `NV12` or `NV16` | `NV12` or `NV16` |
-| `YUYV` | `NV12`, `NV16` or `YUYV` |
+| `NV12` or `NV16` | Not set, `NV12` or `NV16` |
+| `YUYV` | Not set, `NV12`, `NV16` or `YUYV` |
+
+A model whose input format is not set (`PreprocessColorFormat::Auto`) reads each camera's own format. The model must prepare images: set `preprocess.kind` to `InputKind::Image`, or a preset. On the GStreamer backend, set the input format to the camera's.
 
 The model's preprocessing reads `NV12` and `NV16` frames as BT.601 full range. It reads a `YUYV` camera's frames with the camera's own color, the one `camera_info().color` reports. A `Preproc` node of your own behind a `YUYV` camera is refused at `Graph::build` (`misconfig.pipeline_shape`), and the message says to use the model's own preprocessing (`Model::Options::preprocess`) or the GStreamer backend.
 
@@ -420,7 +422,7 @@ On the Dataflow backend a camera's failure carries one of these codes, for MIPI 
 | A USB camera's JPEGs decode to a different layout from the one `format` names (`format` is `NV12` and they decode to `NV16`, or the reverse). | `misconfig.media_format` | Set `format` to `camera_info().decoded_format`. |
 | A camera is asked for an odd width or height, or a MIPI camera for a width or height of 0. | `misconfig.media_caps` | Ask for an even width and height, such as 1280x720. |
 | A `SimaDecode` behind an `MJPEG` camera states a size or frame rate different from the camera's (`dec_width`, `dec_height`, `dec_fps`). | `misconfig.media_caps` | Leave those options unset, or set them to the camera's mode. |
-| A model behind an `NV16` or `YUYV` camera has another input format than those in [What each backend carries](#backends). | `misconfig.media_format` | Set the model's `preprocess.color_convert.input_format` to one the camera's frames fit. |
+| A model behind a camera has another input format than those in [What each backend carries](#backends), or takes a ready tensor. | `misconfig.media_format` | Leave the model's `preprocess.color_convert.input_format` unset, or set it to one the camera's frames fit. For a model that takes a ready tensor, set `preprocess.kind` to `InputKind::Image`. |
 | An option is invalid for the bus, for example a USB camera without `camera_name`, `"YUYV"` with an odd width, or `allow_cpu_fallback = true` for a USB camera. | `std::invalid_argument` when the node is created | Fix the field the message names. |
 | The graph holds more frames of a MIPI camera at once than the camera's driver gives. | `misconfig.option_out_of_range` | Lower `capture_buffer_count`, `queue_depth`, or the `max_buffers` of the `Queue` or `Output` behind the camera. |
 | The Neat runtime on the board was installed without its camera library. | `build.plugin_missing` | Select the GStreamer backend, as the message says. |

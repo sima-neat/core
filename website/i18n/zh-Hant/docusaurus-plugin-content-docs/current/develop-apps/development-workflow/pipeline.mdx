@@ -1360,8 +1360,7 @@ except pyneat.NeatError as error:
 | 情況 | GStreamer 後端 | Dataflow 後端 |
 |---|---|---|
 | 沒有參數集或沒有畫面的 H.265 攝影機 | 第一次 pull 時 `runtime.element_failed`，或 `Graph::build` 時 `misconfig.media_format` | `Graph::build` 時 `codec.invalid_stream` |
-| 輸入格式未設定的 Model，由 4:2:2 Motion JPEG 攝影機提供畫面 | 可執行但沒有結果 | `Graph::build` 時 `misconfig.media_format` |
-| 輸入格式為 `NV12` 的 Model，由 4:2:2 Motion JPEG 攝影機提供畫面 | 可執行但沒有結果 | 可執行：Model 的前處理會讀取 `NV16` 影格 |
+| 輸入格式未設定或為 `NV12` 的 Model，由 4:2:2 Motion JPEG 攝影機提供畫面 | 可執行但沒有結果 | 可執行：Model 的前處理會讀取 `NV16` 影格 |
 
 ## 取得攝影機的編碼串流
 

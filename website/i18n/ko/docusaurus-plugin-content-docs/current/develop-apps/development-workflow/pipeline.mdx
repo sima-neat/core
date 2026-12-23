@@ -1362,8 +1362,7 @@ except pyneat.NeatError as error:
 | 경우 | GStreamer 백엔드 | Dataflow 백엔드 |
 |---|---|---|
 | 매개변수 세트나 픽처가 없는 H.265 카메라 | 첫 pull에서 `runtime.element_failed`, 또는 `Graph::build`에서 `misconfig.media_format` | `Graph::build`에서 `codec.invalid_stream` |
-| 입력 형식이 설정되지 않은 Model에 4:2:2 Motion JPEG 카메라 연결 | 결과 없이 실행됩니다 | `Graph::build`에서 `misconfig.media_format` |
-| 입력 형식이 `NV12`인 Model에 4:2:2 Motion JPEG 카메라 연결 | 결과 없이 실행됩니다 | 실행됩니다. Model의 전처리가 `NV16` 프레임을 읽습니다 |
+| 입력 형식이 설정되지 않았거나 `NV12`인 Model에 4:2:2 Motion JPEG 카메라 연결 | 결과 없이 실행됩니다 | 실행됩니다. Model의 전처리가 `NV16` 프레임을 읽습니다 |
 
 ## 카메라의 인코딩된 스트림 가져오기
 

@@ -222,8 +222,10 @@ node = pyneat.nodes.camera_input(opt, info)  # USB, info = pyneat.camera_info(op
 
 | 攝影機影格 | 模型輸入格式 |
 | --- | --- |
-| `NV12` 或 `NV16` | `NV12` 或 `NV16` |
-| `YUYV` | `NV12`、`NV16` 或 `YUYV` |
+| `NV12` 或 `NV16` | 未設定、`NV12` 或 `NV16` |
+| `YUYV` | 未設定、`NV12`、`NV16` 或 `YUYV` |
+
+未設定輸入格式（`PreprocessColorFormat::Auto`）的模型會讀取每台攝影機自身的格式。模型必須負責準備影像：請將 `preprocess.kind` 設為 `InputKind::Image`，或設定預設組合。在 GStreamer 後端上，請將輸入格式設為攝影機的格式。
 
 模型的前處理會將 `NV12` 與 `NV16` 影格視為 BT.601 全範圍讀取。`YUYV` 攝影機的影格則以攝影機自身的色彩讀取，也就是 `camera_info().color` 回報的色彩。在 `YUYV` 攝影機後方自行加入的 `Preproc` 節點會在 `Graph::build` 時遭拒絕（`misconfig.pipeline_shape`），訊息會指示改用模型自身的前處理（`Model::Options::preprocess`）或 GStreamer 後端。
 
@@ -395,7 +397,7 @@ CameraInput (USB, MJPEG) --+--> SimaDecode --> model.graph(...) or Output
 | USB 攝影機的 JPEG 解碼後的排列與 `format` 指定的不同（`format` 為 `NV12`，但解碼為 `NV16`，或相反）。 | `misconfig.media_format` | 將 `format` 設為 `camera_info().decoded_format`。 |
 | 向攝影機要求了奇數的寬度或高度，或向 MIPI 攝影機要求的寬度或高度為 0。 | `misconfig.media_caps` | 要求偶數的寬度與高度，例如 1280x720。 |
 | `MJPEG` 攝影機後方的 `SimaDecode` 指定的大小或影格率與攝影機不同（`dec_width`、`dec_height`、`dec_fps`）。 | `misconfig.media_caps` | 不要設定這些選項，或將它們設為攝影機的模式。 |
-| `NV16` 或 `YUYV` 攝影機後方的模型，其輸入格式不在[各後端支援的內容](#backends)所列的格式中。 | `misconfig.media_format` | 將模型的 `preprocess.color_convert.input_format` 設為符合攝影機影格的格式。 |
+| 攝影機後方的模型，其輸入格式不在[各後端支援的內容](#backends)所列的格式中，或接收已備妥的張量。 | `misconfig.media_format` | 不設定模型的 `preprocess.color_convert.input_format`，或將其設為符合攝影機影格的格式。若模型接收已備妥的張量，請將 `preprocess.kind` 設為 `InputKind::Image`。 |
 | 選項對該匯流排無效，例如 USB 攝影機未設定 `camera_name`、`"YUYV"` 搭配奇數寬度，或 USB 攝影機設定 `allow_cpu_fallback = true`。 | 建立節點時擲回 `std::invalid_argument` | 修正訊息指出的欄位。 |
 | 圖同時持有的 MIPI 攝影機影格多於攝影機驅動程式提供的數量。 | `misconfig.option_out_of_range` | 降低 `capture_buffer_count`、`queue_depth`，或攝影機後方 `Queue` 或 `Output` 的 `max_buffers`。 |
 | 板子上的 Neat 執行階段安裝時未包含其攝影機程式庫。 | `build.plugin_missing` | 依訊息所述選擇 GStreamer 後端。 |
