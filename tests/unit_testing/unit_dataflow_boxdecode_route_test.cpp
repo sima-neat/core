@@ -15,9 +15,9 @@
 // set in the qualification harness's form (decode_type, thresholds, preprocess, frame_format):
 // the wire then has that task's size and layout (support/boxdecode_wire.h), the frames say the
 // set's format, and the `declined` row, which is about the YOLOv8 options, is left out. Frames:
-// generated ones, and in front of them the real images given with
-// --frames-dir <dir> (or SIMA_TEST_BOXDECODE_FRAMES): raw 1280x720 BGR files named img<N>.bgr,
-// which are what gives boxes.
+// generated ones, and in front of them the real images, which are what gives boxes: those of
+// --frames-dir <dir> (or SIMA_TEST_BOXDECODE_FRAMES), raw 1280x720 BGR files named img<N>.bgr, or
+// tests/images/people.jpg (without --opts).
 // Rows:
 //   differential     the frames in rotation on each backend, pulled as TensorList and as
 //                    Sample: one UInt8 tensor [4 + 24 x top_k]; its dtype, layout, shape, strides,
@@ -56,6 +56,7 @@
 #include "cli_utils.h"
 #include "support/backend_selection.h"
 #include "support/boxdecode_wire.h"
+#include "support/real_frames.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -407,17 +408,11 @@ void compare(sima_test::Reference& ref, const std::vector<Frame>& frames, int to
 // The frames of the test: the real images given, then generated ones.
 std::vector<TensorList> frames_of(const std::string& dir, std::size_t* real) {
   std::vector<TensorList> out;
-  for (int n = 0; !dir.empty() && n < 64; ++n) {
-    std::ifstream file(dir + "/img" + std::to_string(n) + ".bgr", std::ios::binary);
-    if (!file) {
-      break;
+  // people.jpg has objects of the test's own model; another model (--opts) brings its images.
+  if (!dir.empty() || !g_decode.from_file) {
+    for (const cv::Mat& mat : sima_test::real_frames(dir, 64)) {
+      out.push_back({Tensor::from_cv_mat(mat, g_decode.frame_format, TensorMemory::DSP)});
     }
-    cv::Mat mat(kHeight, kWidth, CV_8UC3);
-    file.read(reinterpret_cast<char*>(mat.data),
-              static_cast<std::streamsize>(kHeight) * kWidth * 3);
-    require(file.gcount() == static_cast<std::streamsize>(kHeight) * kWidth * 3,
-            "a frame file holds one 1280x720 BGR image");
-    out.push_back({Tensor::from_cv_mat(mat, g_decode.frame_format, TensorMemory::DSP)});
   }
   *real = out.size();
   for (int p = 0; p < kPatterns; ++p) {

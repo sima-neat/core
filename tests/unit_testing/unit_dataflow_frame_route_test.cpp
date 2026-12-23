@@ -16,8 +16,9 @@
 // runs with --opts=<file>, the package's option set in the qualification harness's form: the
 // wire then has that task's size and layout (support/boxdecode_wire.h) and the frames say the
 // set's format. Frames: generated ones, and in
-// front of them the real images given with --frames-dir <dir> (or SIMA_TEST_BOXDECODE_FRAMES):
-// raw 1280x720 BGR files named img<N>.bgr, which are what gives boxes.
+// front of them the real images, which are what gives boxes: those of --frames-dir <dir> (or
+// SIMA_TEST_BOXDECODE_FRAMES), raw 1280x720 BGR files named img<N>.bgr, or tests/images/people.jpg
+// (without --opts).
 // Rows (each compares Dataflow with GStreamer for the same pushes unless said: every field a
 // user reads of every pulled tensor, Semantic::preprocess among them, the Sample's tags, every
 // byte):
@@ -71,6 +72,7 @@
 #include "cli_utils.h"
 #include "support/backend_selection.h"
 #include "support/boxdecode_wire.h"
+#include "support/real_frames.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -508,17 +510,9 @@ void compare(sima_test::Reference& ref, const std::vector<Frame>& df,
 // The images of the test: the real ones given, then generated ones.
 std::vector<cv::Mat> images_of(const std::string& dir, std::size_t* real) {
   std::vector<cv::Mat> out;
-  for (int n = 0; !dir.empty() && n < 64; ++n) {
-    std::ifstream file(dir + "/img" + std::to_string(n) + ".bgr", std::ios::binary);
-    if (!file) {
-      break;
-    }
-    cv::Mat mat(kHeight, kWidth, CV_8UC3);
-    file.read(reinterpret_cast<char*>(mat.data),
-              static_cast<std::streamsize>(kHeight) * kWidth * 3);
-    require(file.gcount() == static_cast<std::streamsize>(kHeight) * kWidth * 3,
-            "a frame file holds one 1280x720 BGR image");
-    out.push_back(mat);
+  // people.jpg has objects of the test's own model; another model (--opts) brings its images.
+  if (!dir.empty() || !g_decode.from_file) {
+    out = sima_test::real_frames(dir, 64);
   }
   *real = out.size();
   for (unsigned p = 0; p < 2U; ++p) {

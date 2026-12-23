@@ -6,8 +6,8 @@
 // --reference=<file> comparing. It needs the EV74 on the Kernels firmware and a compiled YOLOv8
 // detection package: --model-package <X_mpk.tar.gz>, or SIMA_TEST_BOXDECODE_MODEL_PACKAGE,
 // SIMA_YOLO_TAR. Without one the test is skipped (it downloads nothing). Frames: generated ones,
-// and in front of them the real images given with --frames-dir <dir> (or
-// SIMA_TEST_BOXDECODE_FRAMES): raw 1280x720 BGR files named img<N>.bgr.
+// and in front of them the real images: those of --frames-dir <dir> (or
+// SIMA_TEST_BOXDECODE_FRAMES), raw 1280x720 BGR files named img<N>.bgr, or tests/images/people.jpg.
 // Rows (each compares every pulled byte, and the Sample's fields both backends give):
 //   runner      Model::build(seed) + Runner::push / Runner::pull, then close_input and the empty
 //               Sample at the end; the first frame after the build is input_seq 1 (the build's
@@ -34,6 +34,7 @@
 #include "pipeline/NeatError.h"
 #include "cli_utils.h"
 #include "support/backend_selection.h"
+#include "support/real_frames.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -75,19 +76,7 @@ cv::Mat generated_image(int width, int height, unsigned index) {
 
 // The real images given, then generated ones; each a cv::Mat kept beside its tensor.
 std::vector<cv::Mat> images_of(const std::string& dir) {
-  std::vector<cv::Mat> out;
-  for (int n = 0; !dir.empty() && n < 8; ++n) {
-    std::ifstream file(dir + "/img" + std::to_string(n) + ".bgr", std::ios::binary);
-    if (!file) {
-      break;
-    }
-    cv::Mat mat(kHeight, kWidth, CV_8UC3);
-    file.read(reinterpret_cast<char*>(mat.data),
-              static_cast<std::streamsize>(kHeight) * kWidth * 3);
-    require(file.gcount() == static_cast<std::streamsize>(kHeight) * kWidth * 3,
-            "a frame file holds one 1280x720 BGR image");
-    out.push_back(mat);
-  }
+  std::vector<cv::Mat> out = sima_test::real_frames(dir, 8);
   for (unsigned p = 0; p < 2U; ++p) {
     out.push_back(generated_image(kWidth, kHeight, p));
   }
