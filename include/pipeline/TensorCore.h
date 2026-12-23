@@ -862,8 +862,10 @@ struct Tensor {
   /// A copy of this Tensor carrying `value` as its stamp (a record keeps its fields, a Tensor from
   /// a media stream its media facts). What a push
   /// reads from it: `stream_name`, `frame_id`, `source_time` and `flags`. On the Dataflow backend
-  /// the result carries all four, also behind a Model. The GStreamer backend keeps the nanoseconds
-  /// of `source_time` but not its clock (the result says `ClockId::SensorLocal`), and no flags.
+  /// the result carries all four, also behind a Model. The GStreamer backend never keeps the clock
+  /// of `source_time` (the result says `ClockId::SensorLocal`) nor the flags. It keeps the
+  /// nanoseconds through a Graph of Inputs and Outputs, but behind a Model they may be the
+  /// pipeline's own time.
   Tensor with_stamp(Stamp value) const;
   /// What this Tensor carries besides its numbers (a copy): its Stamp and, on the Dataflow
   /// backend, the media facts of the stream it came from. Every copy of the Tensor, its record

@@ -190,6 +190,8 @@ void stamp_after_pull() {
                 s2.publish_time.ns >= s1.publish_time.ns,
             "publish_time written at publish");
   } else {
+    require(s1.source_time.ns == 1234,
+            "the nanoseconds of source_time, through Inputs and Outputs");
     require(!s1.publish_time.valid(), "GStreamer records no publish_time");
   }
   require(s1.version == Stamp::kVersion, "stamp version");
