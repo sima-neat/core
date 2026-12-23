@@ -29,16 +29,18 @@
 //
 // Rows: `accepted` (the unchanged manifests plan), `route` (the route's shape: stage kinds, the
 // stage count, buffers handed on), `mla` (the MLA stage), `frames` (what the build says of the
-// frames: seed, declaration), `image` (the image preproc stage), `boxdecode`, `kernel` (a canonical
-// transform), `decoded` (a camera decoder's NV12 frames: the preproc on the decoder's pitch and
-// plane offsets), `yuyv_color` (a USB camera's YUYV frames: the preproc request takes the camera's
-// colour, or the input_color a program's Preproc states), `padding` (a kernel stage's tensor in an
-// MLA buffer that is longer than it: the routes that plan, and each decline of a tensor that is not
-// such a view), `invocations` (the YOLOv8 package with BoxDecode off: a post stage of six
-// dequantizations behind the MLA, on the A65 and on the EV74; each decline of a stage of several
-// invocations), `buffers` (a model of several output buffers: the routes that plan, with the MLA
-// stage last and with kernel stages behind it reading each buffer; each decline of a buffer or a
-// tensor that is not in its place), `inputs` (a model of several inputs: its pre stage of one
+// frames: seed, declaration), `image` (the image preproc stage), `heads` (where BoxDecode reads
+// each head, of a model that writes its heads into one output buffer and of one that writes
+// several; each decline of a head whose buffer the manifest does not name), `boxdecode`, `kernel`
+// (a canonical transform), `decoded` (a camera decoder's NV12 frames: the preproc on the decoder's
+// pitch and plane offsets), `yuyv_color` (a USB camera's YUYV frames: the preproc request takes the
+// camera's colour, or the input_color a program's Preproc states), `padding` (a kernel stage's
+// tensor in an MLA buffer that is longer than it: the routes that plan, and each decline of a
+// tensor that is not such a view), `invocations` (the YOLOv8 package with BoxDecode off: a post
+// stage of six dequantizations behind the MLA, on the A65 and on the EV74; each decline of a stage
+// of several invocations), `buffers` (a model of several output buffers: the routes that plan, with
+// the MLA stage last and with kernel stages behind it reading each buffer; each decline of a buffer
+// or a tensor that is not in its place), `inputs` (a model of several inputs: its pre stage of one
 // invocation per input in front of an MLA stage of as many input buffers, on the EV74 and on the
 // A65; each decline of such a pre stage and of the MLA stage's input buffers), `batch` (a batched
 // model: each output of its pre stage read as one input buffer per batch entry, one output buffer
@@ -257,6 +259,63 @@ si::SimaPluginStaticManifest manifest_of(const Model& model, const InputOptions&
   require(manifest.has_value(),
           "the model's manifest: " + pipeline_internal::dataflow_not_carried_sentence(why));
   return *manifest;
+}
+
+// The manifest of a detection route (the image preproc, the MLA stage, BoxDecode) as the contracts
+// state it for a model that writes its heads into one output buffer, or each into its own, whatever
+// the package's model writes. EachReversed: each into its own, and the model's buffers in the
+// opposite order of the heads.
+enum class HeadBuffers { One, Each, EachReversed };
+si::SimaPluginStaticManifest with_heads(si::SimaPluginStaticManifest manifest, HeadBuffers form) {
+  si::StageStaticSpec& mla = manifest.stages.at(1);
+  si::StageStaticSpec& decode = manifest.stages.at(2);
+  // The published tensor of the MLA stage that each head is: the one at its place.
+  std::vector<std::size_t> tensor_of;
+  for (const si::LogicalInputStaticSpec& head : decode.logical_inputs) {
+    const int buffer = decode.physical_inputs.at(static_cast<std::size_t>(head.physical_index))
+                           .source_physical_index;
+    const auto found = std::find_if(mla.logical_outputs.begin(), mla.logical_outputs.end(),
+                                    [&](const si::LogicalTensorStaticSpec& tensor) {
+                                      return tensor.physical_index == buffer &&
+                                             tensor.byte_offset == head.byte_offset;
+                                    });
+    require(found != mla.logical_outputs.end(), "a head that is no published tensor of the MLA");
+    tensor_of.push_back(static_cast<std::size_t>(found - mla.logical_outputs.begin()));
+  }
+  const si::PhysicalBufferStaticSpec output = mla.physical_outputs.at(0);
+  const si::PhysicalBufferStaticSpec input = decode.physical_inputs.at(0);
+  const int tensors = static_cast<int>(mla.logical_outputs.size());
+  mla.physical_outputs.clear();
+  decode.physical_inputs.clear();
+  for (int t = 0; t < tensors; ++t) {
+    si::LogicalTensorStaticSpec& tensor = mla.logical_outputs[static_cast<std::size_t>(t)];
+    if (t == 0 || form != HeadBuffers::One) {
+      const int index = form == HeadBuffers::EachReversed ? tensors - 1 - t : t;
+      for (auto [buffers, like] : {std::pair{&mla.physical_outputs, &output},
+                                   std::pair{&decode.physical_inputs, &input}}) {
+        si::PhysicalBufferStaticSpec& buffer = buffers->emplace_back(*like);
+        buffer.physical_index = buffer.source_physical_index = index;
+        buffer.model_carrier_id = 100U + static_cast<std::uint32_t>(t);
+        buffer.segment_name = "buffer_of_" + tensor.logical_name;
+        buffer.size_bytes = 0;
+        buffer.source_byte_offset = 0;
+      }
+    }
+    tensor.physical_index = mla.physical_outputs.back().physical_index;
+    tensor.byte_offset = static_cast<std::int64_t>(mla.physical_outputs.back().size_bytes);
+    mla.physical_outputs.back().size_bytes += tensor.size_bytes;
+    decode.physical_inputs.back().size_bytes += tensor.size_bytes;
+  }
+  if (form == HeadBuffers::EachReversed) {
+    // The MLA stage lists its buffers by index; BoxDecode's list is left in the heads' order.
+    std::reverse(mla.physical_outputs.begin(), mla.physical_outputs.end());
+  }
+  for (std::size_t h = 0; h < decode.logical_inputs.size(); ++h) {
+    const si::LogicalTensorStaticSpec& tensor = mla.logical_outputs[tensor_of[h]];
+    decode.logical_inputs[h].physical_index = tensor.physical_index;
+    decode.logical_inputs[h].byte_offset = tensor.byte_offset;
+  }
+  return manifest;
 }
 
 struct Yolo {
@@ -692,11 +751,17 @@ void image(const Yolo& y) {
            "a published dtype other than the kernel's");
   declines(pre_stage([](si::StageStaticSpec& s) { s.logical_outputs[0].byte_offset = 64; }),
            "is not the kernel's whole output buffer", "a published view inside the buffer");
-  declines(pre_stage([](si::StageStaticSpec& s) {
-             s.logical_outputs[0].publication_relation = si::PublicationViewRelation::Identity;
-           }),
-           "publishes its tiled output as another view than its packed storage",
-           "a tiled output published as a view");
+  if (y.pre.manifest.stages[0].logical_outputs[0].publication_relation ==
+      si::PublicationViewRelation::PackedStorage) {
+    declines(pre_stage([](si::StageStaticSpec& s) {
+               s.logical_outputs[0].publication_relation = si::PublicationViewRelation::Identity;
+             }),
+             "publishes its tiled output as another view than its packed storage",
+             "a tiled output published as a view");
+  } else {
+    std::cout << "[image] the model's preproc writes a dense tensor: the decline of a tiled output "
+                 "published as a view is not run\n";
+  }
 }
 
 void boxdecode(const Yolo& y) {
@@ -823,9 +888,9 @@ void boxdecode(const Yolo& y) {
            }),
            "is not one decode on the A65", "a decode with constants");
   declines(decode([](si::StageStaticSpec& s, si::KernelStageRecipe&) {
-             s.physical_inputs.push_back(s.physical_inputs.front());
+             s.logical_inputs[1].physical_index = 1;
            }),
-           "reads its heads from 2 buffers", "heads in two buffers");
+           "reads an input buffer the stage does not have", "a head in a second input buffer");
   declines(decode([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
              r.boxdecode_program->geometry.resize = simaai::neat::ResizeMode::Stretch;
            }),
@@ -859,7 +924,7 @@ void boxdecode(const Yolo& y) {
              s.logical_inputs[0].byte_offset =
                  static_cast<std::int64_t>(s.physical_inputs[0].size_bytes);
            }),
-           "does not lie in the stage's one input buffer", "a head outside the buffer");
+           "does not lie in the output buffer of", "a head outside the buffer");
   declines(decode([](si::StageStaticSpec& s, si::KernelStageRecipe&) {
              s.logical_inputs[1].byte_offset = s.logical_inputs[0].byte_offset;
            }),
@@ -868,6 +933,115 @@ void boxdecode(const Yolo& y) {
              s.logical_outputs[0].size_bytes = 1;
            }),
            "is not the wire of", "a published output that is not the wire");
+}
+
+// Where BoxDecode reads each head of `ask`: in the MLA output buffer of the name the head's own
+// input buffer has (which the planner does not read), at the head's place in it, the tensor of the
+// decode's request, and no two heads in one place.
+void check_heads(const Ask& ask, const std::string& what) {
+  pipeline_internal::DataflowNotCarried why;
+  const auto route = plan_dataflow_route_stages(ask.manifest, ask.declared, ask.seed,
+                                                ask.ev74_obstacle, &why, ask.decoded);
+  check(static_cast<bool>(route),
+        what + ": declined: " + pipeline_internal::dataflow_not_carried_sentence(why));
+  if (!route) {
+    return;
+  }
+  const si::StageStaticSpec& mla = ask.manifest.stages.at(1);
+  const si::StageStaticSpec& decode = ask.manifest.stages.at(2);
+  const auto& model = std::get<runtime::DataflowModelStage::Mla>(route->stages.at(1).kind);
+  const auto& kernel = std::get<runtime::DataflowModelStage::Kernel>(route->stages.at(2).kind);
+  const std::vector<client::TensorStagePort>& ports = decode.native_kernel->members.front().inputs;
+  check(kernel.packed_inputs.size() == ports.size() &&
+            route->stages[1].output_bytes == route->stages[2].input_bytes,
+        what + ": every head is a view of the MLA stage's output port");
+  check(model.output_buffers.size() ==
+            (mla.physical_outputs.size() > 1U ? mla.physical_outputs.size() : 0U),
+        what + ": the MLA stage's output buffers");
+  check(!route->frames ||
+            kernel.variants == runtime::DataflowModelStage::Kernel::Variants::DecodeByWord,
+        what + ": frames of a changing size: a decode per frame size");
+  for (std::size_t h = 0; h < ports.size() && h < kernel.packed_inputs.size(); ++h) {
+    const si::LogicalInputStaticSpec& head = decode.logical_inputs.at(ports[h].tensor);
+    const auto input = std::find_if(
+        decode.physical_inputs.begin(), decode.physical_inputs.end(),
+        [&](const auto& buffer) { return buffer.physical_index == head.physical_index; });
+    const auto output = std::find_if(
+        mla.physical_outputs.begin(), mla.physical_outputs.end(),
+        [&](const auto& buffer) { return buffer.segment_name == input->segment_name; });
+    const std::string which = what + ": head " + std::to_string(h) + " (" + head.logical_name + ")";
+    check(output != mla.physical_outputs.end(), which + " has an output buffer of its name");
+    if (output == mla.physical_outputs.end()) {
+      continue;
+    }
+    const std::size_t begin =
+        model.output_buffers.empty()
+            ? 0U
+            : model.output_buffers.at(static_cast<std::size_t>(output->physical_index)).offset;
+    const runtime::DataflowModelStage::View& view = kernel.packed_inputs[h];
+    check(view.offset == begin + static_cast<std::size_t>(head.byte_offset) &&
+              view.offset + view.bytes <= begin + output->size_bytes,
+          which + " is read at " + std::to_string(view.offset) + ", not at " +
+              std::to_string(head.byte_offset) + " of the buffer at " + std::to_string(begin));
+    check(view.tensor.shape == head.shape, which + " is read with the shape of another head");
+  }
+  std::cout << "[accepted] " << what << ": " << route->text << "\n";
+}
+
+// BoxDecode behind a model that writes its heads into one output buffer or into several: each head
+// is read in the buffer the manifest names, whatever the buffers' order; and each decline of a head
+// whose buffer the manifest does not name, or names in two ways.
+void heads(const Yolo& y) {
+  check_heads(y.full, "the package's heads");
+  Ask nv12 = y.nv12_full;
+  nv12.seed = {::nv12(1280, 720)};
+  check_heads(nv12, "the package's heads, NV12 frames");
+  Ask several = y.full;
+  for (const auto& [form, what] :
+       {std::pair{HeadBuffers::One, "six heads in one output buffer"},
+        std::pair{HeadBuffers::EachReversed, "six heads in buffers in the opposite order"},
+        std::pair{HeadBuffers::Each, "six heads in an output buffer each"}}) {
+    several.manifest = with_heads(y.full.manifest, form);
+    check_heads(several, what);
+    Ask fixed = several;
+    fixed.declared.width = 1280;
+    fixed.declared.height = 720;
+    check_heads(fixed, std::string(what) + ", frames of a declared size");
+  }
+  const auto decode = [&several](const std::function<void(si::StageStaticSpec&)>& change) {
+    Ask a = several;
+    change(a.manifest.stages[2]);
+    return a;
+  };
+  // The first head fits in the fourth one's buffer: only the stage's own index says it is
+  // another's.
+  declines(decode([](si::StageStaticSpec& s) {
+             std::swap(s.physical_inputs[0].model_carrier_id,
+                       s.physical_inputs[3].model_carrier_id);
+           }),
+           "is in output buffer 3 of the MLA stage by its carrier and in output buffer 0 by its "
+           "index",
+           "two heads in each other's buffers by their carriers");
+  declines(decode([](si::StageStaticSpec& s) {
+             std::swap(s.physical_inputs[0].source_physical_index,
+                       s.physical_inputs[3].source_physical_index);
+           }),
+           "is in output buffer 0 of the MLA stage by its carrier and in output buffer 3 by its "
+           "index",
+           "two heads in each other's buffers by their indices");
+  declines(decode([](si::StageStaticSpec& s) { s.physical_inputs[2].model_carrier_id.reset(); }),
+           "none of the 6 output buffers the MLA stage", "a head whose buffer names no carrier");
+  declines(decode([](si::StageStaticSpec& s) { s.physical_inputs[2].model_carrier_id = 1000U; }),
+           "none of the 6 output buffers the MLA stage",
+           "a head in a carrier the MLA does not write");
+  declines(decode([](si::StageStaticSpec& s) { s.physical_inputs.pop_back(); }),
+           "reads an input buffer the stage does not have", "a head without its input buffer");
+  declines(decode([](si::StageStaticSpec& s) { s.logical_inputs[4].byte_offset = 64; }),
+           "does not lie in output buffer 4 of", "a head that ends past its buffer");
+  declines(decode([](si::StageStaticSpec& s) {
+             s.logical_inputs[1].physical_index = s.logical_inputs[0].physical_index;
+           }),
+           "shares bytes with another head", "two heads in one place of one buffer");
 }
 
 void kernel(const Yolo& y, const Ask* resnet) {
@@ -1018,14 +1192,18 @@ void invocations(const Invocations& v) {
   declines(
       change([](si::StageStaticSpec& s, si::KernelStageRecipe&) { s.logical_outputs.pop_back(); }),
       "each invocation writes one published tensor", "five published tensors for six");
+  const bool one_buffer = v.a65.manifest.stages[1].physical_outputs.size() == 1U;
   declines(change([](si::StageStaticSpec& s, si::KernelStageRecipe&) {
              s.physical_inputs[3].source_byte_offset = 1 << 30;
            }),
-           "does not lie in the output buffer", "a head outside the MLA's buffer");
-  declines(change([](si::StageStaticSpec& s, si::KernelStageRecipe&) {
-             s.physical_inputs[1].source_physical_index = 1;
-           }),
-           "reads output buffer 1 of the MLA stage", "a head in a second MLA buffer");
+           one_buffer ? "does not lie in the output buffer" : "none of the 6 output buffers",
+           "a head outside the MLA's buffer");
+  if (one_buffer) {
+    declines(change([](si::StageStaticSpec& s, si::KernelStageRecipe&) {
+               s.physical_inputs[1].source_physical_index = 1;
+             }),
+             "reads output buffer 1 of the MLA stage", "a head in a second MLA buffer");
+  }
   declines(change([](si::StageStaticSpec& s, si::KernelStageRecipe&) {
              const std::string& was = s.logical_outputs[2].dtype;
              s.logical_outputs[2].dtype = was == "int8" || was == "INT8" ? "float32" : "int8";
@@ -1294,7 +1472,7 @@ struct Buffers {
   Ask full, ev74, inf, pre_inf, inf_post;
 };
 
-void buffers(const Buffers& m, const Yolo& y) {
+void buffers(const Buffers& m) {
   const si::StageStaticSpec& mla = m.full.manifest.stages[1];
   const si::StageStaticSpec& post = m.full.manifest.stages[2];
   const std::size_t n = mla.physical_outputs.size();
@@ -1427,17 +1605,6 @@ void buffers(const Buffers& m, const Yolo& y) {
                "one cast of a buffer that names no carrier");
     }
   }
-  {
-    // BoxDecode reads its heads as views of one buffer: not behind a model of several.
-    Ask a = y.full;
-    si::StageStaticSpec& detector = a.manifest.stages[1];
-    si::PhysicalBufferStaticSpec second = detector.physical_outputs.front();
-    second.physical_index = 1;
-    second.size_bytes = 64;
-    detector.physical_outputs.push_back(second);
-    declines(a, "reads its heads behind a model that writes 2 output buffers",
-             "BoxDecode behind a model of two output buffers");
-  }
 }
 
 } // namespace
@@ -1553,7 +1720,14 @@ int main(int argc, char** argv) {
     row("mla", [&] { mla(y); });
     row("frames", [&] { frames(y); });
     row("image", [&] { image(y); });
-    row("boxdecode", [&] { boxdecode(y); });
+    row("heads", [&] { heads(y); });
+    row("boxdecode", [&] {
+      // Its rows change the one buffer of the six heads.
+      Yolo one = y;
+      one.full.manifest = with_heads(y.full.manifest, HeadBuffers::One);
+      one.stretched.manifest = with_heads(y.stretched.manifest, HeadBuffers::One);
+      boxdecode(one);
+    });
     row("kernel", [&] { kernel(y, r); });
     row("decoded", [&] { decoded(y); });
     row("yuyv_color", [&] { yuyv_color(yolo); });
@@ -1604,7 +1778,7 @@ int main(int argc, char** argv) {
                   m.full.manifest.stages[2].physical_inputs.size() >= 2U,
               "the several-buffers model's manifest: an MLA stage of several output buffers, a "
               "kernel stage behind it");
-      row("buffers", [&] { buffers(m, y); });
+      row("buffers", [&] { buffers(m); });
     } else {
       std::cout << "[buffers] the row needs --buffers-package or SIMA_TEST_BUFFERS_MODEL_PACKAGE: "
                    "not run\n";

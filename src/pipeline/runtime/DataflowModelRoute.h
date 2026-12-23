@@ -17,13 +17,13 @@
 //     the model's order, each at a multiple of 64 bytes, written in place by the MLA
 //     (soc::MlaOp::Options::pack_outputs: one message per inference, no join). A tensor the model
 //     publishes is a view of the port at its buffer's place plus its offset in that buffer; so is
-//     the input of a kernel stage behind (one canonical transform, or a stage of several
-//     invocations: one cast per buffer). Which buffer such an input is, the manifest says by the
-//     carrier of the model's execution plan that both name (GStreamer's storage placement joins
-//     a stage's input to its producer's output by the same identity). A pull at the route's end
-//     returns the tensors as GStreamer's does, views of one storage. Where each buffer lies in
-//     that storage is Dataflow's own (a documented difference, as every route's placement is).
-//     BoxDecode with its heads in several buffers is not carried;
+//     the input of a kernel stage behind (one canonical transform, a stage of several
+//     invocations: one cast per buffer, or BoxDecode: its heads). Which buffer such an input is,
+//     the manifest says by the carrier of the model's execution plan that both name (GStreamer's
+//     storage placement joins a stage's input to its producer's output by the same identity). A
+//     pull at the route's end returns the tensors as GStreamer's does, views of one storage.
+//     Where each buffer lies in that storage is Dataflow's own (a documented difference, as every
+//     route's placement is);
 //   - Model::preprocess(), inference(), postprocess() of a model package whose pre and post stages
 //     are canonical transforms (quanttess, detessdequant, ...), each on the A65 or on the EV74 as
 //     the Graph places it (GraphOptions::processcvu.pre_run_target / post_run_target,
@@ -127,7 +127,8 @@
 //     is not the build's seed).
 //   - Model::postprocess() of a detection model (BoxDecode) behind the MLA stage, at the route's
 //     end: the Kernels package's "boxdecode" on the A65 as one kernel operator whose inputs are
-//     the heads, views at their byte offsets of the MLA's one output buffer (one port, no join),
+//     the heads, views at their byte offsets of the MLA stage's one output port (one output
+//     buffer of the model, or several and each head in the one the manifest names; no join),
 //     and whose outputs (boxes, scores, classes, count) are views of one small buffer; behind it
 //     a Core operator on the Worker writes the BBOX wire from them with the stage's own
 //     serializer (BoxDecodePublication.cpp), which GStreamer runs as the stage's host task. The
