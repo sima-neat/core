@@ -1109,7 +1109,8 @@ private:
       return no_message(*error, o, timeout_ms, where(), err, [port] { return port->report(); }, {});
     }
     message = std::get<df::Message>(std::move(pulled));
-    taken.published_ns = published_at(*port, message.stamp());
+    taken.published_ns =
+        published_at(port->publish_times(), port->publish_key(message.stamp()), message.stamp());
     return PullStatus::Ok;
   }
 
@@ -1134,10 +1135,13 @@ private:
       taken.match = &run.matches[fetched.match];
       taken.component = slot.component;
     }
-    const bool pushed = bound && !bound->binding.pulled; // the pushed item itself
-    const df::TimePoint& since =
-        pushed ? message.stamp().publish_time : message.stamp().source_time;
-    taken.published_ns = since.clock == df::ClockId::Monotonic ? since.ns : -1;
+    const df::Stamp& stamp = message.stamp();
+    if (bound) {
+      taken.published_ns = published_at(fetched.times, stamp.seq, stamp);
+    } else {
+      const df::TimePoint& captured = stamp.source_time;
+      taken.published_ns = captured.clock == df::ClockId::Monotonic ? captured.ns : -1;
+    }
     return PullStatus::Ok;
   }
 
@@ -1274,13 +1278,13 @@ private:
   }
 
   // The instant the item behind a pulled message was published into its input: a model route's
-  // kept instant (DataflowPublishTimes, by the seq the route's last operator stamped, or by the
-  // input's own frame number: DataflowInputPort::publish_key), or the
-  // message's own publish_time (the Feed's steady_clock instant, for an Input that feeds its
-  // Output directly). -1 when it is not known.
-  static std::int64_t published_at(const DataflowInputPort& port, const df::Stamp& stamp) {
-    if (const DataflowPublishTimes* times = port.publish_times()) {
-      return times->at(port.publish_key(stamp)).value_or(-1);
+  // kept instant (`times`, by `key`: the seq the route's last operator stamped, or the input's own
+  // frame number, DataflowInputPort::publish_key), or the message's own publish_time (the Feed's
+  // steady_clock instant, for an Input that feeds its Output directly). -1 when it is not known.
+  static std::int64_t published_at(const DataflowPublishTimes* times, std::uint64_t key,
+                                   const df::Stamp& stamp) {
+    if (times) {
+      return times->at(key).value_or(-1);
     }
     return stamp.publish_time.clock == df::ClockId::Monotonic && stamp.publish_time.ns > 0
                ? stamp.publish_time.ns

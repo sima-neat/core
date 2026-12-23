@@ -5,6 +5,7 @@
 //   each frame        beside its own result, limit 0: BGR, RGB and NV12 frames, the Model's tensor
 //   nothing lost      200 frames as fast as push() takes them, and with a cloud pushed in turn
 //   Models            two behind one Input, their own Outputs beside the match; no match at all
+//   latency           an Output of the frames and one behind the Model count it from the push
 //   results           OutputMemory::Owned; no writing into a branch
 //   ends              close_input() after the last results; stop() under a waiting push
 //   refused           a frame of another size
@@ -351,6 +352,33 @@ void several_models() {
   }
 }
 
+// Frames without a capture time: each Output counts from the push to its pull.
+void latency() {
+  const auto input = nodes::Input("frames", frames_input(FormatTag::BGR));
+  const Model model = detector(PreprocessColorFormat::BGR);
+  Graph app;
+  app.connect(input, nodes::Output("raw"));
+  app.connect(input, model).connect(model, nodes::Output("objects"));
+  Run run = app.build(options());
+  constexpr std::size_t kFrames = 4;
+  MeasureScope measured = run.start_measurement();
+  const auto start = std::chrono::steady_clock::now();
+  for (std::size_t k = 0; k < kFrames; ++k) {
+    push(run, "frames", frame(static_cast<std::int64_t>(k)).with_stamp({}));
+  }
+  for (const char* const output : {"raw", "objects"}) {
+    for (std::size_t k = 0; k < kFrames; ++k) {
+      const Result<TensorList> result = run.pull(output, kSoon);
+      require(result.ok(), std::string(output) + ": " + result.error().message);
+    }
+  }
+  const std::chrono::duration<double, std::milli> all = std::chrono::steady_clock::now() - start;
+  const MeasureLatencyStats counted = measured.stop().end_to_end;
+  require(counted.count == 2U * kFrames, "every pull counts, " + std::to_string(counted.count));
+  require(counted.avg_ms > 0.0 && counted.max_ms < all.count(), "from the push to the pull");
+  run.close();
+}
+
 // Nobody pulls: the match is full, the Model waits, and a push waits for room. stop() ends it all.
 void a_stop() {
   OutputOptions scene = OutputOptions::EveryFrame(1);
@@ -399,6 +427,7 @@ RUN_BACKEND_TEST("unit_dataflow_pushed_model_match_test", ([] {
                    each_frame_beside_its_result();
                    a_tensor_input();
                    several_models();
+                   latency();
                    another_size();
                    a_stop();
                    nothing_lost();

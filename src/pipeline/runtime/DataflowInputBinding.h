@@ -65,7 +65,8 @@ struct DataflowInputBinding {
   /// (dataflow_codec::frame_id_word), where a pull reads it back (core_stamp).
   bool frame_id_in_user = false;
   /// Every item has the size of `spec`'s bound, whatever extent its message states: the frames of
-  /// an Input whose port is that of the Model behind it (DataflowMatchRun::Fed::item).
+  /// an Input whose port is that of the Model behind it (the first of
+  /// DataflowMatchRun::Fed::views).
   bool at_bound = false;
   bool is_record() const noexcept {
     return !fields.empty();

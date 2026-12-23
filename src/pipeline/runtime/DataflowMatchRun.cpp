@@ -252,7 +252,10 @@ void DataflowMatchRun::bind(df::Session& running) {
       bound[i].push_back(&read);
       const std::vector<std::size_t>& own = v == 0U ? in.outputs : in.models[v - 1U].outputs;
       for (std::size_t k = 0; k < own.size(); ++k) {
-        outputs.push_back({.output = own[k], .fetch = read.fetches[k], .bound = &read});
+        outputs.push_back({.output = own[k],
+                           .fetch = read.fetches[k],
+                           .bound = &read,
+                           .times = v == 0U ? nullptr : fed.port->publish_times(v - 1U)});
       }
     }
   }

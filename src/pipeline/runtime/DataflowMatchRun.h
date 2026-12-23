@@ -59,6 +59,7 @@ struct DataflowMatchRun {
     std::size_t match = 0;  ///< `matches`
     df::FetchRef fetch;
     DataflowInputPort::Bound* bound = nullptr;
+    const DataflowPublishTimes* times = nullptr; ///< of a Model: when its items were pushed
   };
 
   // An Input's Feed in the Net, until the Input's port is bound to it.

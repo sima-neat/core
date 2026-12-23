@@ -227,11 +227,11 @@ public:
   const RunCore& core() const noexcept {
     return run_.core;
   }
-  /// A model route's publish instants; null for an Input that feeds its Outputs directly, whose
-  /// pulled message carries its own (the Feed's publish_time, which a Fetch reading it makes a
-  /// steady_clock instant).
-  const DataflowPublishTimes* publish_times() const noexcept {
-    return publish_times_.get();
+  /// A model route's publish instants (of the `model`-th Model behind an Input that has several
+  /// branches); null for an Input that feeds its Outputs directly, whose pulled message carries its
+  /// own (the Feed's publish_time, which a Fetch reading it makes a steady_clock instant).
+  const DataflowPublishTimes* publish_times(std::size_t model = 0) const noexcept {
+    return publish_times_ ? &publish_times_[model] : nullptr;
   }
   // What DataflowPublishTimes::at takes for a pulled message of this input: the seq the route's
   // last operator stamped, or the input's own frame counter where its frames carry it (the
@@ -557,9 +557,11 @@ private:
   bool borrowed_ = false;
   bool merged_ = false;
   DataflowMatchRun* match_run_ = nullptr;
-  /// A model route: the publish instants of the items it takes, and the depth of the Feed's link
-  /// in front of its first operator.
-  std::unique_ptr<DataflowPublishTimes> publish_times_;
+  /// Per Model behind the input: the publish instants of the items its route takes. The Feed's
+  /// links into the routes come behind those of the input's own Outputs, and have one depth.
+  std::unique_ptr<DataflowPublishTimes[]> publish_times_;
+  std::uint32_t routes_ = 0;
+  std::uint32_t first_route_link_ = 0;
   std::uint32_t feed_depth_ = 1;
 
   // The binding is written once under mu_ and read lock-free; cv_ wakes a pull that waits for it.
@@ -625,9 +627,11 @@ inline DataflowPushOutcome DataflowInputPort::publish_timed(Send&& send, std::in
   const std::int64_t start = dataflow_now_ns();
   if (publish_times_) {
     if (key != 0U) {
-      publish_times_->keep(key, start);
+      publish_times_[0].keep(key, start);
     } else {
-      publish_times_->claim(start);
+      for (std::uint32_t m = 0; m < routes_; ++m) {
+        publish_times_[m].claim(start);
+      }
     }
   }
   DataflowPushOutcome outcome{DataflowPushOutcome::Stage::Publish, send(), {}};
@@ -636,19 +640,18 @@ inline DataflowPushOutcome DataflowInputPort::publish_timed(Send&& send, std::in
   if (publish_times_ && key != 0U) {
     if (const auto* result = std::get_if<df::PublishResult>(&outcome.answer);
         result && result->published()) {
-      publish_times_->keep(key, end);
+      publish_times_[0].keep(key, end);
     }
   } else if (publish_times_) {
-    bool entered = false;
     if (const auto* result = std::get_if<df::PublishResult>(&outcome.answer);
-        result && result->published() && result->size() == 1U) {
-      const bool taken = result->outcome(0) == df::Link::Offer::Accepted;
-      evicted = (evicted && taken) || result->outcome(0) == df::Link::Offer::DroppedOldest;
-      entered = evicted || taken;
-    } else {
-      evicted = false;
+        result && result->published() && result->size() >= first_route_link_ + routes_) {
+      for (std::uint32_t m = 0; m < routes_; ++m) {
+        const df::Link::Offer offer = result->outcome(first_route_link_ + m);
+        const bool taken = offer == df::Link::Offer::Accepted;
+        const bool evicts = (evicted && taken) || offer == df::Link::Offer::DroppedOldest;
+        publish_times_[m].settle(end, taken || evicts, evicts, feed_depth_);
+      }
     }
-    publish_times_->settle(end, entered, evicted, feed_depth_);
   }
   outcome.timing.alloc_ns = alloc_end - alloc_start;
   outcome.timing.copy_ns = alloc_end == 0 ? 0 : start - alloc_end;

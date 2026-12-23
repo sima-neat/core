@@ -220,12 +220,19 @@ DataflowInputPort::DataflowInputPort(const DataflowPortContext& run, std::size_t
   for (const std::size_t o : config_.outputs) {
     lossy_block_ = lossy_block_ || run_.config.outputs[o].terminal_drop;
   }
-  if (config_.model && config_.models.empty()) { // else they are loaded with their matches
+  if (!config_.models.empty()) { // loaded with their matches (add_dataflow_matches)
+    routes_ = static_cast<std::uint32_t>(config_.models.size());
+    first_route_link_ = static_cast<std::uint32_t>(config_.outputs.size());
+    feed_depth_ = static_cast<std::uint32_t>(run_.config.run.queue_depth);
+  } else if (config_.model) {
     // The route's model and kernels, loaded and checked at the build, where a file the MLA
     // refuses or a request the Kernels package refuses is the build's error.
     model_ = load_dataflow_model_route(*config_.model, run_.config.where.c_str());
-    publish_times_ = std::make_unique<DataflowPublishTimes>();
+    routes_ = 1;
     feed_depth_ = run_.config.outputs[config_.outputs.front()].link_depth;
+  }
+  if (routes_ != 0U) {
+    publish_times_ = std::make_unique<DataflowPublishTimes[]>(routes_);
   }
 }
 
