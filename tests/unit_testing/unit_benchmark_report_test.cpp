@@ -89,6 +89,8 @@ void saves_exact_path_and_replaces_existing_report(const std::string& extension)
   require(parsed["mla_layer_stats"]["status"].as<std::string>() == "not requested" &&
               parsed["mla_stage_stats"]["status"].as<std::string>() == "not requested",
           "a report without profiling must say it was not requested");
+  require(parsed["pipeline_stages"].IsSequence() && parsed["pipeline_stages"].size() == 0,
+          "a Model::benchmark report must save an empty pipeline_stages sequence");
   require(!std::filesystem::exists(target.parent_path() / "benchmark.yaml"),
           "save must not append an invented filename");
   require(parsed["latency_p95_ms"].as<double>() == report.latency_p95_ms,
@@ -97,6 +99,8 @@ void saves_exact_path_and_replaces_existing_report(const std::string& extension)
           "save must preserve per-core telemetry measurements");
   report.mla_layer_stats = {"ok", {{2, "MLA_0/noop", 0.0}}};
   report.mla_stage_stats = {"mla-rt failed (exit 1)\nbusy: \"MLA\"", {{2, 655.0}}};
+  report.pipeline_stages = {{"backbone", 4.5, 4.25, 6.0, 7.5},
+                            {"decode: \"boxes\"", 0.5, 0.5, 1, 2}};
   report.save(target);
   if (extension == ".json") {
     const auto json = nlohmann::json::parse(read_file(target));
@@ -115,6 +119,14 @@ void saves_exact_path_and_replaces_existing_report(const std::string& extension)
             "non-JSON endings must retain YAML output");
   }
   const auto saved = YAML::LoadFile(target.string());
+  const auto pipeline = saved["pipeline_stages"];
+  require(pipeline.size() == 2 && pipeline[0]["name"].as<std::string>() == "backbone" &&
+              pipeline[0]["latency_ms"].as<double>() == 4.5 &&
+              pipeline[0]["latency_p50_ms"].as<double>() == 4.25 &&
+              pipeline[0]["latency_p95_ms"].as<double>() == 6.0 &&
+              pipeline[0]["latency_p99_ms"].as<double>() == 7.5 &&
+              pipeline[1]["name"].as<std::string>() == report.pipeline_stages[1].name,
+          "save must preserve pipeline stage rows in order");
   const auto stage = saved["mla_stage_stats"]["stages"][0];
   require(stage["stage_index"].as<std::size_t>() == 2 && stage["latency_us"].as<double>() == 655.0,
           "save must preserve MLA stage latencies");
@@ -168,6 +180,11 @@ void failures_do_not_destroy_a_previous_report(const std::string& extension) {
   require_throws([&] { report.save(target); });
   require(read_file(target) == original, "invalid stage latencies must preserve the existing file");
   report.mla_stage_stats.stages.clear();
+  report.pipeline_stages = {{"model", 1.0, 1.0, std::numeric_limits<double>::quiet_NaN(), 1.0}};
+  require_throws([&] { report.save(target); });
+  require(read_file(target) == original,
+          "invalid pipeline stage latencies must preserve the existing file");
+  report.pipeline_stages.clear();
   report.fps = std::numeric_limits<double>::infinity();
   require_throws([&] { report.save(target); });
   require(read_file(target) == original, "invalid headline values must preserve the existing file");

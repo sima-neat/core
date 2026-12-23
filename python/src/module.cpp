@@ -90,6 +90,7 @@
 #include "pipeline/GraphMetrics.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/GraphOptions.h"
+#include "pipeline/PipelineBenchmark.h"
 #include "pipeline/RunExport.h"
 #include "pipeline/StageRun.h"
 #include "pipeline/DetectionTypes.h"
@@ -98,6 +99,7 @@
 #include "pipeline/TensorCore.h"
 #include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/JsonIndent.h"
+#include "pipeline/internal/PipelineBenchmarkEngine.h"
 #include "pipeline/internal/TensorMath.h"
 #include "pipeline/internal/TensorUtil.h"
 #include "pipeline/FormatSpec.h"
@@ -1943,6 +1945,123 @@ constexpr char pull_status_doc[] =
 
 void validate_run_export_options(const RunExportOptions& options) {
   simaai::neat::pipeline_internal::validate_json_indent(options.indent, "RunExportOptions.indent");
+}
+
+// A Python object passed between benchmark_pipeline() stages. The harness moves items between its
+// threads without the GIL; copying and releasing one takes it.
+class PipelineItem {
+public:
+  PipelineItem() = default;
+  explicit PipelineItem(nb::object value) : value_(std::move(value)) {}
+  PipelineItem(const PipelineItem& other) {
+    nb::gil_scoped_acquire acquire;
+    // The harness copies each input on the calling thread, so Ctrl+C ends the benchmark here.
+    if (PyErr_CheckSignals() != 0)
+      throw nb::python_error();
+    value_ = other.value_;
+  }
+  PipelineItem(PipelineItem&& other) noexcept = default;
+  PipelineItem& operator=(const PipelineItem&) = delete;
+  // Swap so that `other` releases the previous value, under the GIL.
+  PipelineItem& operator=(PipelineItem&& other) noexcept {
+    std::swap(value_, other.value_);
+    return *this;
+  }
+  ~PipelineItem() {
+    if (value_.is_valid()) {
+      nb::gil_scoped_acquire acquire;
+      value_.reset();
+    }
+  }
+  nb::object release() {
+    return std::move(value_);
+  }
+
+private:
+  nb::object value_;
+};
+
+// pyneat.PipelineBenchmarkOptions: the C++ options with Python objects as inputs.
+struct PythonPipelineBenchmarkOptions {
+  int num_samples = simaai::neat::PipelineBenchmarkOptions{}.num_samples;
+  int min_duration_ms = simaai::neat::PipelineBenchmarkOptions{}.min_duration_ms;
+  int warmup_samples = simaai::neat::PipelineBenchmarkOptions{}.warmup_samples;
+  std::vector<std::vector<nb::object>> sequences;
+  std::optional<nb::callable> reset;
+  std::optional<nb::callable> cancel;
+};
+
+// A callback usually refers to the module that holds the options. The garbage collector needs
+// these two slots to see and break that cycle.
+int pipeline_benchmark_options_traverse(PyObject* self, visitproc visit, void* arg) {
+  Py_VISIT(Py_TYPE(self));
+  if (!nb::inst_ready(self))
+    return 0;
+  const auto* options = nb::inst_ptr<PythonPipelineBenchmarkOptions>(self);
+  for (const auto& sequence : options->sequences) {
+    for (const auto& value : sequence)
+      Py_VISIT(value.ptr());
+  }
+  if (options->reset)
+    Py_VISIT(options->reset->ptr());
+  if (options->cancel)
+    Py_VISIT(options->cancel->ptr());
+  return 0;
+}
+
+int pipeline_benchmark_options_clear(PyObject* self) {
+  auto* options = nb::inst_ptr<PythonPipelineBenchmarkOptions>(self);
+  // Releasing an object can run Python code, so empty the fields first.
+  const auto sequences = std::exchange(options->sequences, {});
+  const auto reset = std::exchange(options->reset, std::nullopt);
+  const auto cancel = std::exchange(options->cancel, std::nullopt);
+  return 0;
+}
+
+const PyType_Slot kPipelineBenchmarkOptionsSlots[] = {
+    {Py_tp_traverse, reinterpret_cast<void*>(pipeline_benchmark_options_traverse)},
+    {Py_tp_clear, reinterpret_cast<void*>(pipeline_benchmark_options_clear)},
+    {0, nullptr}};
+
+simaai::neat::BenchmarkReport
+benchmark_python_pipeline(const std::vector<std::pair<std::string, nb::callable>>& stages,
+                          const PythonPipelineBenchmarkOptions& options) {
+  std::vector<std::string> names;
+  std::vector<std::function<PipelineItem(PipelineItem)>> calls;
+  calls.reserve(stages.size());
+  for (const auto& stage : stages) {
+    names.push_back(stage.first);
+    calls.emplace_back([callable = &stage.second](PipelineItem item) {
+      nb::gil_scoped_acquire acquire;
+      return PipelineItem((*callable)(item.release()));
+    });
+  }
+  std::vector<const std::function<PipelineItem(PipelineItem)>*> runs;
+  for (const auto& call : calls)
+    runs.push_back(&call);
+  std::vector<std::vector<PipelineItem>> sequences;
+  for (const auto& sequence : options.sequences) {
+    auto& items = sequences.emplace_back();
+    for (const auto& value : sequence)
+      items.emplace_back(value);
+  }
+  simaai::neat::PipelineBenchmarkOptions run_options;
+  run_options.num_samples = options.num_samples;
+  run_options.min_duration_ms = options.min_duration_ms;
+  run_options.warmup_samples = options.warmup_samples;
+  const auto call_without_gil = [](std::optional<nb::callable> callback) -> std::function<void()> {
+    if (!callback)
+      return {};
+    return [callback = std::move(*callback)] {
+      nb::gil_scoped_acquire acquire;
+      callback();
+    };
+  };
+  run_options.reset = call_without_gil(options.reset);
+  run_options.cancel = call_without_gil(options.cancel);
+  nb::gil_scoped_release release;
+  return simaai::neat::pipeline_internal::run_pipeline_benchmark<PipelineItem>(
+      names, runs, sequences, run_options);
 }
 
 } // namespace
@@ -5825,6 +5944,13 @@ NB_MODULE(_pyneat_core, m) {
       .def_ro("status", &simaai::neat::MlaStageStats::status)
       .def_ro("stages", &simaai::neat::MlaStageStats::stages);
 
+  nb::class_<simaai::neat::PipelineStageLatency>(m, "PipelineStageLatency")
+      .def_ro("name", &simaai::neat::PipelineStageLatency::name)
+      .def_ro("latency_ms", &simaai::neat::PipelineStageLatency::latency_ms)
+      .def_ro("latency_p50_ms", &simaai::neat::PipelineStageLatency::latency_p50_ms)
+      .def_ro("latency_p95_ms", &simaai::neat::PipelineStageLatency::latency_p95_ms)
+      .def_ro("latency_p99_ms", &simaai::neat::PipelineStageLatency::latency_p99_ms);
+
   nb::class_<simaai::neat::BenchmarkReport>(m, "BenchmarkReport")
       .def(nb::init<>())
       .def_rw("latency_ms", &simaai::neat::BenchmarkReport::latency_ms)
@@ -5841,6 +5967,7 @@ NB_MODULE(_pyneat_core, m) {
       .def_ro("telemetry", &simaai::neat::BenchmarkReport::telemetry)
       .def_ro("mla_layer_stats", &simaai::neat::BenchmarkReport::mla_layer_stats)
       .def_ro("mla_stage_stats", &simaai::neat::BenchmarkReport::mla_stage_stats)
+      .def_ro("pipeline_stages", &simaai::neat::BenchmarkReport::pipeline_stages)
       .def(
           "save",
           [](const simaai::neat::BenchmarkReport& report, const std::filesystem::path& file_path) {
@@ -5850,6 +5977,25 @@ NB_MODULE(_pyneat_core, m) {
             return snapshot.save(file_path);
           },
           "file_path"_a);
+
+  nb::class_<PythonPipelineBenchmarkOptions>(m, "PipelineBenchmarkOptions",
+                                             nb::type_slots(kPipelineBenchmarkOptionsSlots))
+      .def(nb::init<>())
+      .def_rw("num_samples", &PythonPipelineBenchmarkOptions::num_samples)
+      .def_rw("min_duration_ms", &PythonPipelineBenchmarkOptions::min_duration_ms)
+      .def_rw("warmup_samples", &PythonPipelineBenchmarkOptions::warmup_samples)
+      .def_rw("sequences", &PythonPipelineBenchmarkOptions::sequences,
+              "Lists of inputs, any Python objects; the getter returns a copy.")
+      .def_rw("reset", &PythonPipelineBenchmarkOptions::reset,
+              nb::for_setter(nb::arg("reset").none()))
+      .def_rw("cancel", &PythonPipelineBenchmarkOptions::cancel,
+              nb::for_setter(nb::arg("cancel").none()));
+
+  m.def("benchmark_pipeline", &benchmark_python_pipeline, "stages"_a, "options"_a,
+        "Benchmark (name, callable) stages end to end over options.sequences. Each callable "
+        "takes one object and returns the next stage's input. The latency pass calls the stages "
+        "on this thread; the throughput pass calls each on its own thread with the GIL taken "
+        "only for the call.");
 
   // ── Phase 3: model / preprocess introspection (plan slice S1/S14) ────────────────────────────
   // Tiering per S1 ("advanced = by namespace, not by docs"): the diagnostic snapshots that are the

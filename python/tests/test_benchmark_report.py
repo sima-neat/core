@@ -58,6 +58,7 @@ def test_report_round_trip(tmp_path, filename):
       "energy_joules": report.energy_joules,
       "mla_layer_stats": {"status": "not requested", "layers": []},
       "mla_stage_stats": {"status": "not requested", "stages": []},
+      "pipeline_stages": [],
   }
   assert Path(report.save(str(path))) == path
 
@@ -78,7 +79,8 @@ def test_invalid_headline_preserves_existing_file(tmp_path, value, field, extens
 
 
 def test_mla_stats_are_read_only_results():
-  for stats in (pyneat.MlaLayer, pyneat.MlaLayerStats, pyneat.MlaStage, pyneat.MlaStageStats):
+  for stats in (pyneat.MlaLayer, pyneat.MlaLayerStats, pyneat.MlaStage, pyneat.MlaStageStats,
+                pyneat.PipelineStageLatency):
     with pytest.raises(TypeError):
       stats()
   report = pyneat.BenchmarkReport()
@@ -86,13 +88,39 @@ def test_mla_stats_are_read_only_results():
                               (report.mla_layer_stats, "status", "ok"),
                               (report.mla_layer_stats, "layers", []),
                               (report.mla_stage_stats, "status", "ok"),
-                              (report.mla_stage_stats, "stages", [])):
+                              (report.mla_stage_stats, "stages", []),
+                              (report, "pipeline_stages", [])):
     # Without this, a misspelled field would also raise AttributeError.
     assert hasattr(owner, field)
     with pytest.raises(AttributeError):
       setattr(owner, field, value)
   assert report.mla_layer_stats.status == "not requested" and report.mla_layer_stats.layers == []
   assert report.mla_stage_stats.status == "not requested" and report.mla_stage_stats.stages == []
+  assert report.pipeline_stages == []
+
+
+def test_pipeline_stages_round_trip(tmp_path):
+  report = pyneat.benchmark_pipeline(
+      [("backbone", lambda item: item), ("decode", lambda item: item)],
+      _quick_pipeline_options())
+  for name in ("pipeline.yaml", "pipeline.json"):
+    path = tmp_path / name
+    report.save(path)
+    load = json.loads if name.endswith(".json") else yaml.safe_load
+    rows = load(path.read_text())["pipeline_stages"]
+    assert rows == [{"name": stage.name, "latency_ms": stage.latency_ms,
+                     "latency_p50_ms": stage.latency_p50_ms, "latency_p95_ms": stage.latency_p95_ms,
+                     "latency_p99_ms": stage.latency_p99_ms} for stage in report.pipeline_stages]
+    assert [row["name"] for row in rows] == ["backbone", "decode"]
+
+
+def _quick_pipeline_options():
+  options = pyneat.PipelineBenchmarkOptions()
+  options.sequences = [[0]]
+  options.warmup_samples = 0
+  options.num_samples = 3
+  options.min_duration_ms = 0
+  return options
 
 
 def test_invalid_destination(tmp_path):

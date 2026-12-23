@@ -990,6 +990,9 @@ Measure these separately:
 
 Aggregate FPS can look great while one stream starves. Per-stream metrics catch the crime.
 
+To measure several connected models, or the CPU work between them, end to end, use
+[`benchmark_pipeline`](/develop-apps/development-workflow/model#benchmark-connected-models).
+
 ### Throughput loop shape
 
 Use this shape for an app-pushed graph. Replace `next_inputs()` with your input source. Keep the loop boring: bounded in-flight work, continuous pulls, and no report export inside the hot path.

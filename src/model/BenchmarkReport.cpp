@@ -52,9 +52,22 @@ std::filesystem::path BenchmarkReport::save(const std::filesystem::path& file_pa
     require_nonnegative(stage.latency_us, "latency_us");
     stages.push_back({{"stage_index", stage.stage_index}, {"latency_us", stage.latency_us}});
   }
+  auto& pipeline = document["pipeline_stages"] = pipeline_internal::ReportDocument::array();
+  for (const auto& stage : pipeline_stages) {
+    require_nonnegative(stage.latency_ms, "pipeline_stages latency_ms");
+    require_nonnegative(stage.latency_p50_ms, "pipeline_stages latency_p50_ms");
+    require_nonnegative(stage.latency_p95_ms, "pipeline_stages latency_p95_ms");
+    require_nonnegative(stage.latency_p99_ms, "pipeline_stages latency_p99_ms");
+    pipeline.push_back({{"name", stage.name},
+                        {"latency_ms", stage.latency_ms},
+                        {"latency_p50_ms", stage.latency_p50_ms},
+                        {"latency_p95_ms", stage.latency_p95_ms},
+                        {"latency_p99_ms", stage.latency_p99_ms}});
+  }
   pipeline_internal::save_report(
       file_path, document,
-      "# NEAT benchmark report. Latency: ms; throughput: inferences/s; power: W; energy: J.\n"
+      "# NEAT benchmark report. Latency: ms; throughput: inferences/s (results/s for a "
+      "pipeline); power: W; energy: J.\n"
       "# MLA layer latency: hardware run_time in us of one profiling pass per layer, not "
       "headline latency.\n"
       "# MLA stage latency: mean us of 200 uninterrupted mla-rt runs per stage.\n",

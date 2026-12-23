@@ -15,7 +15,7 @@ SiMa.ai Neat Library のリリースノート。
 - Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`UsbCameraInputOptions`、`UsbCameraInfo`、`PreprocOptions`、`ColorConvertOptions`、`SimaEncodeOptions` にフィールドが追加されました。`usb_camera_info()` は大きくなった `UsbCameraInfo` を値で返すため、MJPEG カメラだけを使う C++ アプリケーションも影響を受けます。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。ソースコードの変更は不要です。ABI 7 のバイナリ（0.6.2）を再利用したり、互換用のシンボリックリンクを追加したりしないでください。
 - `SimaBEVPool` は常に密な NHWC `[1,nX,nY,nZ*C]` テンソルを出力し、BEV モデルはこれをそのまま入力として受け取ります。`SimaBEVPoolOptions::output_storage` と `pyneat.SimaBEVPoolOptions.output_storage` は、それらが選択していた NCHW 出力とともに削除されました。NCHW が必要な場合は、bev を自分で転置してください。bev のチャネルは軸 3 で縮約してください（例: `SimaArgMaxOptions::axis = 3`）。`SimaBEVPoolOptions` のレイアウトは ABI 8（`libsima_neat.so.8`）で変更されます。対応するヘッダーで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
 - `dtype` を明示しない場合、`Tensor.from_list` は整数を `Int32` に変換するときにオーバーフローが生じると `ValueError` を返すようになりました。表示されたインデックスを確認して値を修正するか、値を正確に保持できるサポート対象のデータ型を選んでください。
-- Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`OutputOptions` と `Model::RouteOptions` にフィールドが追加されました。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
+- Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`OutputOptions`、`Model::RouteOptions`、`BenchmarkReport` にフィールドが追加されました。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
 - `Run::push` と `Run::try_push` は、明示的な入力、入力先、ライフサイクルのエラーで `NeatError` を送出するようになりました。旧来の `[runtime.pull]` プレフィックスではなく、`misconfig.input_shape`、`misconfig.pipeline_shape`、または新しい `runtime.push` で判定してください。バックプレッシャー、入力側のクローズで false が返る動作、プルの動作は変わりません。
 - `Run::run` と `Model::Runner::run` は、入力の検証と送信に同じ `NeatError` のコードを使うようになりました。`close_input()` の後に送信が拒否され、より具体的な原因がなければ `runtime.push` になります。Python では、これらのエラーを `RuntimeError` だけで捕捉するのではなく、`pyneat.NeatError` を捕捉し、`error_code` で分岐してください。出力待ちやタイムアウトの動作は変わりません。
 - 無効な推論終了ステージの選択、前処理設定（モデル管理の `Preproc` の出力データ型を含む）、ビデオグループ `RtspEncodedInput`、`RtspDecodedInput`、`HttpMjpegDecodedInput`、`VideoSender` とファクトリー `SimaEncode`、`RTSPInput`、`HttpSource`、`MultipartJpegDemux` のオプションは、従来と同じ検証時点で `NeatError` を送出します。`normalize_multipart_header_capture()` は引き続き `std::invalid_argument` を送出します。`Graph::load` は、寸法が奇数の保存済み `VideoSender` を `io.parse` で拒否します。Python では `RuntimeError` や `ValueError` のみを捕捉する代わりに `pyneat.NeatError` を捕捉し、`error_code` で分岐してください。C++ ではこれらのエラーを `std::invalid_argument` ではなく `NeatError` で捕捉し、`report().error_code` を読み取ってください。[エラーコードカタログ](/reference/error-codes)を参照してください。
@@ -39,6 +39,10 @@ SiMa.ai Neat Library のリリースノート。
 ### 出力の配置 {#v070-output-placement}
 
 - テンソル出力を DSP からアクセスできるメモリ（Modalix では CMA）に割り当てるには、`OutputOptions::placement` を `OutputPlacement::DSP` に設定します。`Model::RouteOptions::output` では、バッファリング、ドロップ、クロック同期も設定できます。
+
+### ベンチマーク {#v070-benchmarks}
+
+- `benchmark_pipeline(stages, options)`（C++ `pipeline/PipelineBenchmark.h`）と `pyneat.benchmark_pipeline` は、接続された複数のモデルと CPU 処理からなるアプリケーションパイプラインをエンドツーエンドで測定します。名前付きの各ステージは 1 つの項目を受け取り、次のステージへの入力を返します。レポートには、入力から結果までのレイテンシーのパーセンタイル、`BenchmarkReport::pipeline_stages` のステージごとの同じ値、ステージを重ねて実行するパスの FPS とテレメトリが含まれます。`PipelineBenchmarkOptions::sequences` は入力を順番どおりに再生し、`reset` は各パスと各シーケンスの前に、状態を持つステージを既知の状態に戻します。[接続されたモデルのベンチマーク](/develop-apps/development-workflow/model#benchmark-connected-models)を参照してください。
 
 ### USB カメラ {#v070-usb-cameras}
 
