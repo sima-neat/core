@@ -176,6 +176,8 @@ struct DataflowPushItem {
   std::int64_t pushed_seq = -1;
   /// Of a Sample with attributes: their key (DataflowAttributes::keep); 0 for none.
   std::int64_t key = 0;
+  /// A Sample push's: a Combine reads its kind and its attributes, which wait with it.
+  const Sample* sample = nullptr;
 };
 
 // What the ports of one Run share; it outlives them and does not change while they run.
@@ -471,6 +473,9 @@ public:
     // `slot_bytes` long, aligned to `wrap_mask` + 1 (the Feed's port, port_spec.h slot_bytes and
     // slot_alignment), and, into a device port, device memory of the port's kind. Fixed at bind.
     bool wraps = false;
+    /// A Combine's Input whose items are pushed as Samples of kind Tensor: its field of a Bundle
+    /// is one too, as on GStreamer. Its last item says it: a program uses one form for an Input.
+    std::atomic<bool> tensor_samples{false};
     /// The port's memory is a device's: a pulled message's tensors are built from its
     /// DMA-BUF (dataflow_device::pulled_sample, pulled_tensors). Fixed at bind.
     bool device = false;

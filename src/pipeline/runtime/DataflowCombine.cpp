@@ -177,6 +177,9 @@ DataflowCombine::publish(const std::vector<std::shared_ptr<const Item>>& items, 
     }
     slots.push_back(std::get<Slot>(std::move(slot)));
   }
+  for (std::size_t j = 0; j < items.size(); ++j) {
+    items[j]->leave(slots[j]);
+  }
   const auto send = [&](std::size_t j, df::Deadline until) {
     Slot& slot = slots[j];
     const std::span<const df::Extent> record(slot.extents.data(), slot.fields);
@@ -190,6 +193,9 @@ DataflowCombine::publish(const std::vector<std::shared_ptr<const Item>>& items, 
   df::Result<df::PublishResult> answer = send(items.size() - 1U, block ? room : df::Deadline{});
   for (std::size_t j = 0; j + 1U < items.size() && published(answer); ++j) {
     answer = send(j, df::kNoDeadline);
+  }
+  for (std::size_t j = 0; j < items.size() && !published(answer); ++j) {
+    items[j]->stay(slots[j]);
   }
   return {Answer::Sent, std::move(answer), {}};
 }

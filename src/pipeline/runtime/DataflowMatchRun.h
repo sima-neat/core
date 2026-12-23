@@ -31,6 +31,7 @@
 // one makes it: an Input need not declare what it carries. Until then the pulls ask `combine`.
 
 #include "pipeline/internal/DataflowRuntime.h"
+#include "pipeline/runtime/DataflowAttributes.h"
 #include "pipeline/runtime/DataflowCombine.h"
 #include "pipeline/runtime/DataflowInputPort.h"
 #include "pipeline/runtime/DataflowModelRoute.h"
@@ -114,6 +115,7 @@ struct DataflowMatchRun {
     df::Session own;
   };
   std::unique_ptr<DataflowCombine> combine; ///< null: a match by capture time
+  DataflowAttributes* attributes = nullptr; ///< a Combine's: the Run's table
   df::PlanReport plan;                      ///< its operators' names in its report
   std::map<std::size_t, Fed> feds;          ///< by Input (DataflowRunConfig::inputs), until bind
   std::vector<Match> matches;
@@ -151,9 +153,11 @@ void start_dataflow_match(DataflowMatchRun* run, const DataflowRunConfig& config
                           std::span<const std::unique_ptr<DataflowInputPort>> ports,
                           const char* where, pipeline_internal::DataflowErrorSite site);
 // The same for a Combine, when its first frame is whole. The arguments outlive `run`.
+// `attributes`: the Run's, where an item's go when its frame does.
 void make_dataflow_combine(DataflowMatchRun* run, const DataflowRunConfig& config,
                            const DataflowMatchedConfig& matched,
-                           std::span<const std::unique_ptr<DataflowInputPort>> ports);
+                           std::span<const std::unique_ptr<DataflowInputPort>> ports,
+                           DataflowAttributes* attributes);
 
 #pragma GCC visibility pop
 

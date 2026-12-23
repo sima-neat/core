@@ -662,6 +662,13 @@ void DataflowInputPort::enforce_transferable(const Sample& sample, const char* w
 }
 
 Tensor DataflowInputPort::alloc(const std::string& at) {
+  if (match_run_ && match_run_->combine) {
+    pipeline_internal::error_util::throw_session_error(
+        error_codes::kInputShape,
+        at + ": the input is one of a Combine, where an item waits for the others in the memory it "
+             "was pushed in, and it lends no slot",
+        {}, "push a Tensor of your own: it is not copied");
+  }
   const std::vector<std::int64_t> shape = declared_alloc_shape(config_.input, at);
   const auto closed_error = [&at] {
     return std::runtime_error(error_util::decorate_error(
@@ -678,13 +685,6 @@ Tensor DataflowInputPort::alloc(const std::string& at) {
         at, {error_codes::kInputShape, "Input " + dataflow_names_text(config_.names),
              "it joins a merge of cameras, whose frames are written in the decoder's layout, "
              "and it lends no slot for a frame"});
-  }
-  if (match_run_ && match_run_->combine) {
-    throw std::runtime_error(error_util::decorate_error(
-        error_codes::kInputShape,
-        at +
-            ": the input is one of a Combine, where an item waits for the others in the memory it "
-            "was pushed in, and it lends no slot: push a Tensor of your own, which is not copied"));
   }
   if (!b->joined.empty()) {
     // A Feed per tensor of the frame: there is no one slot a frame is written into.

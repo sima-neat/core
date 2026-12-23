@@ -156,6 +156,10 @@ PushVerdict push_verdict(const DataflowPushOutcome& outcome, const PushPolicy& p
   if (outcome.stage == DataflowPushOutcome::Stage::Unbound) {
     return v;
   }
+  if (outcome.stage == DataflowPushOutcome::Stage::Waits) {
+    v.accepted = true; // no output yet
+    return v;
+  }
   if (const df::Error* error = df::failure(outcome.answer)) {
     if (outcome.stage == DataflowPushOutcome::Stage::Alloc && !policy.block &&
         error->code == df::ErrorCode::Backpressure) {
@@ -310,7 +314,7 @@ public:
         add_match_slots(*run);
         continue;
       }
-      make_dataflow_combine(run, config_, matched, ports_);
+      make_dataflow_combine(run, config_, matched, ports_, &attributes_);
       const std::vector<std::size_t>& outputs = matched.matches.front().outputs;
       for (std::size_t k = 0; k < outputs.size(); ++k) { // its Fetches come in this order
         slots_[outputs[k]] = OutputSlot{.link = k, .match = run};
@@ -476,8 +480,8 @@ public:
       out = item_sample(*bound, std::move(message), std::move(tensors));
       restore(id, o, 0, out.tensors, &out, taken);
     }
-    if (taken.lost_attributes) [[unlikely]] {
-      return lost_attributes(output, out, err);
+    if (taken.lost_attributes || taken.apart) [[unlikely]] {
+      return refused_pull(output, out, err, !taken.lost_attributes);
     }
     count_pulled(taken);
     return PullStatus::Ok;
@@ -508,6 +512,7 @@ public:
       const std::span<const df::Message> items = df::TimeMatch::items(message);
       for (std::size_t k = 0; k < items.size(); ++k) {
         branch_tensors(o, taken, k, items[k], tensors);
+        check_together(taken, k, tensors.front());
         out.push_back(tensors.size() == 1U ? std::move(tensors.front())
                                            : record_of(std::move(tensors)));
       }
@@ -519,8 +524,8 @@ public:
       item_tensors(*bound, std::move(message), out);
       restore(id, o, 0, out, nullptr, taken);
     }
-    if (taken.lost_attributes) [[unlikely]] {
-      return lost_attributes(output, out, err);
+    if (taken.lost_attributes || taken.apart) [[unlikely]] {
+      return refused_pull(output, out, err, !taken.lost_attributes);
     }
     count_pulled(taken);
     return PullStatus::Ok;
@@ -801,6 +806,8 @@ private:
     const DataflowMatchRun::Match* match = nullptr; ///< the message is a match's Set
     std::size_t component = kNoEndpoint;            ///< the camera component of that match
     bool lost_attributes = false;                   ///< restore() did not find an item's
+    std::int64_t combined_by = -1;                  ///< a Combine: its first item's number
+    bool apart = false;                             ///< and another item has another one
   };
 
   // The items that found no partner in a Combine, or were replaced (DataflowCombine::dropped).
@@ -920,18 +927,36 @@ private:
     }
   }
 
-  // A pull whose item outlived its attributes: never an item without them, or with another's.
+  // Item `k` of a match: of a Combine, whether its number is the first one's.
+  static void check_together(Taken& taken, std::size_t k, const Tensor& item) {
+    const CombinePolicy policy = taken.match->config->policy;
+    if (policy == CombinePolicy::None) {
+      return;
+    }
+    const Stamp& stamp = item.stamp();
+    const std::int64_t number =
+        policy == CombinePolicy::ByFrame ? stamp.frame_id : stamp.source_time.ns;
+    taken.combined_by = k == 0U ? number : taken.combined_by;
+    taken.apart = taken.apart || number != taken.combined_by;
+  }
+
+  // A pull whose item outlived its attributes: never an item without them, or with another's. Nor
+  // a bundle of items that do not belong together.
   template <class Out>
-  static PullStatus lost_attributes(std::optional<std::string_view> output, Out& out,
-                                    PullError* err) {
+  static PullStatus refused_pull(std::optional<std::string_view> output, Out& out, PullError* err,
+                                 bool apart = false) {
     out = Out{};
     error_util::set_pull_error(
         err, error_codes::kRuntimePull,
         (output ? "Run::pull(\"" + std::string(*output) + "\")" : std::string("Run::pull")) +
-            ": the attributes of this output's frame are gone: an Input keeps those of at most " +
-            std::to_string(DataflowAttributes::kMost) +
-            " frames, and this one waited while more were pushed. Pull every Output that the Input "
-            "feeds, or push without Sample::attributes. The next pull goes on");
+            (apart ? std::string(": the items of this bundle are of different frames, an internal "
+                                 "error of the Combine: stop the Run and report it")
+                   : ": the attributes of this output's frame are gone: an Input keeps those of at "
+                     "most " +
+                         std::to_string(DataflowAttributes::kMost) +
+                         " frames, and this one waited while more were pushed. Pull every Output "
+                         "that the Input feeds, or push without Sample::attributes. The next pull "
+                         "goes on"));
     return PullStatus::Error;
   }
 
@@ -994,6 +1019,13 @@ private:
     const std::span<const df::Message> items = df::TimeMatch::items(set);
     for (std::size_t k = 0; k < items.size(); ++k) {
       Sample& field = out.fields.emplace_back(branch_sample(o, taken, k, items[k]));
+      check_together(taken, k, field.tensors.front());
+      if (taken.match->config->policy != CombinePolicy::None && field.tensors.size() == 1U &&
+          taken.match->bound[k]->tensor_samples.load(std::memory_order_relaxed)) {
+        field.kind = SampleKind::Tensor;
+        field.tensor = std::move(field.tensors.front());
+        field.tensors.clear();
+      }
       field.stream_label = (*taken.match->names)[k];
       field.port_name = (*taken.match->names)[k];
     }
@@ -1070,8 +1102,11 @@ private:
     const std::int64_t pushed_seq = item.orig_input_seq >= 0 ? item.orig_input_seq
                                     : item.input_seq >= 0    ? item.input_seq
                                                              : -1;
-    DataflowPushItem pushed{
-        .proposal = proposal, .where = where, .block = block, .pushed_seq = pushed_seq};
+    DataflowPushItem pushed{.proposal = proposal,
+                            .where = where,
+                            .block = block,
+                            .pushed_seq = pushed_seq,
+                            .sample = &item};
     if (sample_has_tensor_list(item)) {
       pushed.tensors = item.tensors;
     } else if (item.tensor.has_value()) {
@@ -1079,8 +1114,8 @@ private:
     } else {
       throw_input_shape(std::string(where) + ": the Sample carries no tensor");
     }
-    if (attributes.empty()) [[likely]] {
-      return push_item(port, pushed);
+    if (attributes.empty() || (port.match_run() && port.match_run()->combine)) [[likely]] {
+      return push_item(port, pushed); // a Combine keeps them itself while the item waits
     }
     pushed.key = attributes_.keep(
         port.index(), attributes,
@@ -1100,20 +1135,15 @@ private:
   // One item into `port` (DataflowInputPort::push, inlined here once; a device input's is
   // device_push), and its outcome.
   bool push_item(DataflowInputPort& port, const DataflowPushItem& item) {
-    if (DataflowMatchRun* const match = port.match_run()) [[unlikely]] {
-      if (match->combine) {
-        const DataflowPushOutcome outcome = port.push_combined(item);
-        if (outcome.stage != DataflowPushOutcome::Stage::Waits) {
-          return settle(port, outcome, item.block, item.where);
-        }
-        core_.inputs_enqueued.fetch_add(1, std::memory_order_relaxed);
-        core_.inputs_pushed.fetch_add(1, std::memory_order_relaxed);
-        return true;
-      }
+    DataflowMatchRun* const match = port.match_run();
+    const bool combined = match && match->combine;
+    if (match && !combined) [[unlikely]] {
       match->check_capture_time(item.proposal, port.index(), port.config().names, item.where);
       DataflowMatchRun::check_frame_size(item.tensors.front(), port.config(), item.where);
     }
-    const DataflowPushOutcome outcome = port.device() ? device_push(port, item) : port.push(item);
+    const DataflowPushOutcome outcome = combined        ? port.push_combined(item)
+                                        : port.device() ? device_push(port, item)
+                                                        : port.push(item);
     return settle(port, outcome, item.block, item.where);
   }
 
@@ -1137,10 +1167,9 @@ private:
   }
 
   // What a port answered a push, as Core returns and counts it (push_verdict): the one place the
-  // Run's push counters change. Inlined, so that a push pays no call for the Combine's use of it.
-  [[gnu::always_inline]] bool settle(const DataflowInputPort& port,
-                                     const DataflowPushOutcome& outcome, bool block,
-                                     const char* where) {
+  // Run's push counters change.
+  bool settle(const DataflowInputPort& port, const DataflowPushOutcome& outcome, bool block,
+              const char* where) {
     const PushVerdict v = push_verdict(
         outcome, PushPolicy{block, port.lossy_block(), port.fan_out(), config_.link_policy});
     if (!v.accepted && (port.closed() || stopped_.load(std::memory_order_acquire))) {
@@ -1907,7 +1936,7 @@ private:
     camera_item(camera, fetched, std::move(message), sample, list);
     restore(id, o, 0, sample ? sample->tensors : *list, sample, taken);
     if (taken.lost_attributes) [[unlikely]] {
-      return sample ? lost_attributes(output, *sample, err) : lost_attributes(output, *list, err);
+      return sample ? refused_pull(output, *sample, err) : refused_pull(output, *list, err);
     }
     count_pulled(taken);
     return PullStatus::Ok;

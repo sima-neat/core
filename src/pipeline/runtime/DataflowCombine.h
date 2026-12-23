@@ -57,6 +57,10 @@ public:
     virtual ~Item() = default;
     virtual df::Result<Slot> slot(df::Session& session, df::FeedRef feed, df::Acquire acquire,
                                   df::Deadline room) const = 0;
+    // Its frame has all its slots and goes out now, in the order in which pulls give the frames:
+    // what is kept beside it until its pull may be kept here. `stay`: the frame was refused.
+    virtual void leave(Slot&) const {}
+    virtual void stay(const Slot&) const noexcept {}
     std::size_t bytes = 0;
   };
   struct Feeds {

@@ -44,7 +44,6 @@ std::uint32_t add_match(df::Net& net, const DataflowRunConfig& config,
   df::TimeMatch::Options options;
   options.limit = to_ns(match.within);
   options.in_turn = match.policy != CombinePolicy::None;
-  options.same_frame = match.policy == CombinePolicy::ByFrame;
   for (std::size_t k = 0; k < sources.size(); ++k) {
     const auto& reuse = match.branches[k].reuse;
     options.inputs.push_back({.spec = *sources[k].spec,
@@ -153,10 +152,9 @@ void add_dataflow_matches(
   const bool combined = run->combine != nullptr; // its links lose nothing
   const auto feed_link = [&config, combined](std::uint32_t depth, bool drop) {
     df::Overflow overflow = df::Overflow::Block;
-    if (combined) {
-    } else if (drop || config.link_policy == OverflowPolicy::KeepLatest) {
+    if (!combined && (drop || config.link_policy == OverflowPolicy::KeepLatest)) {
       overflow = df::Overflow::DropOldest;
-    } else if (config.link_policy == OverflowPolicy::DropIncoming) {
+    } else if (!combined && config.link_policy == OverflowPolicy::DropIncoming) {
       overflow = df::Overflow::DropIncoming;
     }
     return df::LinkPolicy{.depth = depth, .overflow = overflow, .stale_after = {}};
@@ -323,6 +321,10 @@ struct WaitingItem final : DataflowCombine::Item {
   df::Stamp stamp;
   DataflowInputPort::Bound* bound = nullptr;
   bool wrappable = false;
+  bool tensor_sample = false; ///< pushed as a Sample of kind Tensor
+  std::size_t input = 0;
+  SampleAttributes attributes;
+  DataflowAttributes* table = nullptr; ///< where they go when the frame does
 
   // As DataflowInputPort::publish: the storage the tensor came in when that is safe, else a copy.
   df::Result<DataflowCombine::Slot> slot(df::Session& session, df::FeedRef feed,
@@ -353,12 +355,27 @@ struct WaitingItem final : DataflowCombine::Item {
     }
     return out;
   }
+
+  // Not at the push: the table forgets by the order of the pulls, which is that of whole frames.
+  void leave(DataflowCombine::Slot& out) const override {
+    bound->tensor_samples.store(tensor_sample, std::memory_order_relaxed);
+    if (!attributes.empty()) {
+      out.stamp.frame_id = table->keep(input, attributes, stamp.frame_id);
+    }
+  }
+  void stay(const DataflowCombine::Slot& out) const noexcept override {
+    if (!attributes.empty()) {
+      table->forget(out.stamp.frame_id);
+    }
+  }
 };
 } // namespace
 
 void make_dataflow_combine(DataflowMatchRun* run, const DataflowRunConfig& config,
                            const DataflowMatchedConfig& matched,
-                           std::span<const std::unique_ptr<DataflowInputPort>> ports) {
+                           std::span<const std::unique_ptr<DataflowInputPort>> ports,
+                           DataflowAttributes* attributes) {
+  run->attributes = attributes;
   const DataflowMatchConfig& match = matched.matches.front();
   std::vector<std::string> names;
   for (const DataflowMatchConfig::Branch& branch : match.branches) {
@@ -394,7 +411,8 @@ DataflowPushOutcome DataflowInputPort::into_combine(Bound& b, const DataflowPush
   using Answer = DataflowCombine::Answer;
   DataflowCombine& combine = *match_run_->combine;
   const bool by_pts = combine.by_pts;
-  const std::int64_t key = !by_pts                     ? stamp.frame_id
+  // The program's own numbers: the stamp's frame_id may become a key of its attributes.
+  const std::int64_t key = !by_pts                     ? pushed.proposal.frame_id
                            : stamp.source_time.valid() ? stamp.source_time.ns
                                                        : -1;
   if (key < 0) { // GStreamer's words
@@ -412,6 +430,12 @@ DataflowPushOutcome DataflowInputPort::into_combine(Bound& b, const DataflowPush
   item->stamp = stamp;
   item->bound = &b;
   item->bytes = df::slot_bytes(b.binding.spec);
+  if (pushed.sample) {
+    item->tensor_sample = pushed.sample->kind == SampleKind::Tensor;
+    item->input = index_;
+    item->attributes = pushed.sample->attributes;
+    item->table = match_run_->attributes;
+  }
   item->wrappable = wrappable;
   for (Tensor& tensor : item->tensors) {
     if (!pushed.may_wrap || run_.config.run.advanced.copy_input || !tensor.storage ||
