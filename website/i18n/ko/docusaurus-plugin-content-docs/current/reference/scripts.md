@@ -71,5 +71,4 @@ cd website && yarn install && yarn start    # serve at http://localhost:3000/
 
 ## 추가 정보
 
-- “도구 및 스크립트” — 디자인 심층 분석의 제55조.
 - `core/AGENTS.md` 저장소에는 pre-commit 실행해야 하는 도구에 대한 기여자 계약이 있습니다.

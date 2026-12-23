@@ -187,7 +187,7 @@ table assumes the model uses its packaged numeric defaults.
 | `original_width` / `original_height` | both `0` | take the source size from preprocess metadata |
 | `original_width` / `original_height` | two positive integers | set the original frame width and height for the direct node |
 | `detection_threshold` | `0.0` | preserve model archive packaged threshold |
-| `detection_threshold` | `> 0.0` | override (also triggers the YOLOv8 cliff-warning below) |
+| `detection_threshold` | `> 0.0` | override |
 | `nms_iou_threshold` | `0.0` | preserve model archive packaged NMS IoU |
 | `nms_iou_threshold` | `> 0.0` | override |
 | `top_k` | `0` | preserve model archive packaged top-K |

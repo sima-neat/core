@@ -161,7 +161,7 @@ C++ の `nodes::SimaBoxDecode(...)` や Python の `pyneat.nodes.sima_box_decode
 | `original_width` / `original_height` | 両方とも `0` | 前処理メタデータから元のフレームの寸法を取得する |
 | `original_width` / `original_height` | 両方とも正の整数 | 直接構築するノードに元のフレームの幅と高さを設定する |
 | `detection_threshold` | `0.0` | モデルアーカイブにパッケージ化された閾値を保持 |
-| `detection_threshold` | `> 0.0` | 上書き (YOLOv8 のクリフ警告もトリガー) |
+| `detection_threshold` | `> 0.0` | 上書き |
 | `nms_iou_threshold` | `0.0` | モデルアーカイブにパッケージ化された NMS IoU を保持 |
 | `nms_iou_threshold` | `> 0.0` | 上書き |
 | `top_k` | `0` | モデルアーカイブにパッケージ化されたトップ K を保持 |

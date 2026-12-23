@@ -43,7 +43,6 @@ Neat 框架的公開 API 旨在不僅供應用程式開發人員使用，還供 
 
 ## 更多閱讀資料
 
-- 「隆重推出 Neat」——設計深度探討的第 0.1 節。
 - [`Graph::describe()`](/reference/cppapi/classes/simaai-neat-graph) — 以圖表呈現的計畫概要。
 - [`NeatError`](/reference/cppapi/classes/simaai-neat-neaterror) — 結構化錯誤類型。
 - [`Model`](/reference/cppapi/classes/simaai-neat-model) — 已載入模型封存檔，並已解析 MPK 合約。

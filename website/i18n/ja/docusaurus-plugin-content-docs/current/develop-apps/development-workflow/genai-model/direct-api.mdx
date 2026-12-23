@@ -192,13 +192,17 @@ std::cout << result.text << "\n";
 <CodeTab label="Python" lang="python">
 
 ```python
+import cv2
+
 model = neat.genai.VisionLanguageModel(
     "/media/nvme/llima/models/Qwen3-VL-4B-Instruct-GPTQ-a16w4"
 )
 
+image = cv2.cvtColor(cv2.imread("scene.jpg"), cv2.COLOR_BGR2RGB)
+
 request = neat.genai.GenerationRequest()
 request.prompt = "What is visible in this image?"
-request.images = [image_tensor]
+request.images.append(image)
 request.max_new_tokens = 128
 
 print(model.run(request).text)
@@ -388,6 +392,41 @@ Qwen3やGemma 4 E2B/E4Bなどの推論モデルに対して、`GenerationRequest
 GPT-OSS では、`GenerationRequest.reasoning_effort` に `low`（デフォルト）、`medium` または `high` を指定します。それ以外の値は拒否されます。`enable_thinking` は推論内容を返すかどうかを制御します。
 
 これらのルールにより、Neat は、あいまいなプロンプトをランタイムに送信する代わりに、明確なリクエストエラーで早期に処理を停止できます。
+
+### 送信前にリクエストを編集する {#edit-a-request-before-submitting-it}
+
+PyNeat では、`GenerationRequest.images`、`GenerationRequest.messages`、`GenerationRequest.tools`、`ChatMessage.images`、`ChatMessage.parts`、`ChatMessage.tool_calls` にリストを設定すると、そのリストへの変更がリクエストに反映されます。送信前に項目を追加、一括追加、スライス置換、並べ替えできます。新しいリストを代入すると元のリストは切り離されます。メッセージの挿入時には値をコピーするため、挿入先のメッセージを編集しても元のメッセージは変わりません。リストをインプレースで繰り返すと、追加分のメッセージはそれぞれ独立した値になります。
+
+リクエストをプロンプトからメッセージに切り替えるには、両方のプロンプトをクリアし、システムテキストをメッセージとして追加します。
+
+```python
+import pyneat as neat
+
+model = neat.genai.GenAIModel(
+    "/media/nvme/llima/models/Qwen2.5-0.5B-Instruct-Autoround-a16w4"
+)
+
+request = neat.genai.GenerationRequest()
+request.system_prompt = "You are concise."
+request.prompt = "What is the capital of France?"
+request.max_new_tokens = 32
+print(model.run(request).text)
+
+request.prompt = None
+request.system_prompt = None
+system = neat.genai.ChatMessage()
+system.role = "system"
+system.content = "You are concise."
+question = neat.genai.ChatMessage()
+question.role = "user"
+question.content = "What is the capital of Germany?"
+request.messages.extend([system, question])
+print(model.run(request).text)
+```
+
+メッセージを使うリクエストはトップレベルの画像、キャッシュ済み画像、音声を受け付けないため、メディアはメッセージ側の `ChatMessage.images`、`ChatMessage.use_cached_images`、または `ChatMessage.parts` の音声で指定してください。
+
+`run(request)` と `stream(request)` は送信時にリクエストのスナップショットを取ります。それ以降にリストを編集しても、処理中のリクエストは変わりません。ただしテンソルのストレージは共有される場合があるため、生成処理が使用している間は内容を書き換えないでください。項目の構成だけを手元で変更するなら、`list(request.images)` で別のリストを作ってください。
 
 ## 次のステップ
 

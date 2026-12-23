@@ -63,7 +63,6 @@ MLAのコンパイラが生成できない演算の場合、フレームワー�
 
 ## 詳細
 
-- 「プロセッサバックエンド」— デザインの詳細解説の第21節と第22節を参照。
 - 「CVUカーネルとグラフカタログ」— [CVUカーネル](/develop-apps/advanced-concepts/cvu_kernels)を参照。
 - 「メモリモデル」— [メモリモデル](/develop-apps/advanced-concepts/memory_model)を参照。
 - [`Graph::describe()`](/reference/cppapi/classes/simaai-neat-graph) — ルートプランをダンプします。

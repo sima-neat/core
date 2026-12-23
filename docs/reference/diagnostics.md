@@ -35,6 +35,8 @@ Framework errors use stable code families:
 | `misconfig.media_format` | A stage received an unsupported media format | Configure a supported format or insert format conversion |
 | `misconfig.tensor_dtype_missing` | Tensor contract has no dtype/format | Declare a supported tensor dtype in the upstream contract |
 | `misconfig.option_out_of_range` | A model, preprocessing, or Node option has an unsupported value | Use a supported value or range shown by the diagnostic |
+| `misconfig.kernel_request` | The kernel request violates the operation contract. | Correct the reported tensor specification or parameter before preparing the stage. |
+| `misconfig.kernel_unsupported` | The kernel implementation or execution target does not support the request. | Choose a supported implementation, target, and format with matching runtime and firmware. |
 | `build.parse_launch` | A `gst_parse_launch` failure has no more specific classification | Inspect the attached report for the parser context |
 | `build.pipeline_syntax` | Custom GStreamer fragment syntax is invalid | Correct and validate the fragment with `gst-launch-1.0` |
 | `build.plugin_missing` | A required GStreamer element or codec plugin is not installed | Install/replace it and check with `gst-inspect-1.0` |
@@ -44,6 +46,8 @@ Framework errors use stable code families:
 | `runtime.element_failed` | A stage failed without a more specific mapping | Correct the reported stage and its upstream input |
 | `runtime.output_timeout` | A kernel did not complete within its observation timeout | Retain affected buffers until completion or verified device recovery |
 | `runtime.unexpected_eos` | The pipeline reached EOS before a required output | Check for premature source EOS and supply enough input |
+| `runtime.kernel_binding` | A kernel buffer binding violates the prepared contract. | Check its span, alignment, access rights, retained ownership, and accessibility to the selected device. |
+| `runtime.kernel_dependency` | An upstream dependency failed before the kernel could run. | Correct the upstream failure. Do not consume the affected dependent outputs. |
 | `io.parse` | JSON or stage-configuration parse/schema failure | Validate configuration syntax and required fields |
 | `io.open` | Graph save/load file open/read/write failure | Check path existence, permissions, and storage health |
 | `io.file_not_found` | Input file does not exist | Correct the path and confirm the file exists on the DevKit |
@@ -175,6 +179,34 @@ For a measured window, use `Run::start_measurement()` and pass the returned `Mea
 `run_to_json(run, report, ...)` / `save_run_json(run, report, ...)`. Measured-window node
 `min_ms`/`max_ms` are marked unavailable because cumulative min/max counters cannot be subtracted
 exactly without window-local counters.
+
+Starting a new scope on the same run supersedes the earlier scope. When you stop the earlier scope,
+it returns no latency samples or optional diagnostics, but still reports counter deltas, elapsed time,
+and throughput from its own start to stop. These deltas can include operations also counted by the
+newer scope. Stopping the earlier scope does not affect the newer scope's measurements.
+
+Trace setup happens before measurement starts. If tracing is optional (`Auto`), the new scope
+releases this run's previous collector first. If another run owns the collector, measurement
+continues without tracing. If a required `Lttng` trace cannot start, the previous scope stays active.
+
+With `MeasureOptions.include_edge_latency`, queue residence runs from insertion to committed dequeue
+on one physical queue. Both must occur in the same window. Restoring an item while waiting for a
+zero-copy loan keeps its original insertion time. A successful retry counts once, including the wait.
+Evicted items contribute no sample. These samples count handoffs, not unique frames.
+Percentiles are exact for up to 4,096 samples per queue. Above that,
+the report warns that percentiles are unavailable and sets `reliable=false` for the row. The count,
+total, average, minimum, and maximum still cover the full window and remain exact. Pad transport
+rows have only a count, total, and average. Boundary flow rows have only a count.
+
+For graph-backed runs, `input.push_count` counts accepted messages. `input.avg_push_us` covers
+admission, including waits for capacity, not graph execution or the underlying stream's push cost.
+`outputs_ready` counts publications to terminal queues, while `outputs_pulled` counts successful
+pulls. `outputs_dropped` includes items evicted on terminal queue overflow and incoming items
+dropped when all slots are reserved. Replacements count as publications; refused items do not.
+
+Graph gaps are between successive successful pulls across all outputs and streams. Two pulls for
+the same input also contribute a gap. Correlation misses do not interrupt gap timing. Linear runs
+measure gaps between output arrivals instead.
 
 Power note: the current DVT board can validate option plumbing and JSON shape, but its wattage
 readings are not treated as numerically reliable. SOM hardware is the intended platform for

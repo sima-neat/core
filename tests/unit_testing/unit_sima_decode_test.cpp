@@ -349,8 +349,11 @@ void check_h264_decode_wrapper_compatibility() {
   require(out.memory == "SimaAI", "H264Decode raw output should advertise SimaAI memory");
 
   for (const std::string wire_name : {"APU", "CVU"}) {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
     const auto target =
         simaai::neat::next_cpu_domain_name(simaai::neat::next_cpu_domain_from_string(wire_name));
+#pragma GCC diagnostic pop
     for (const bool raw_output : {true, false}) {
       const auto node = simaai::neat::nodes::H264Decode(2, "NV12", "", raw_output, target);
       require_contains(node->backend_fragment(6), "next-element=" + wire_name,

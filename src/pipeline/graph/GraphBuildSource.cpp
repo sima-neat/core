@@ -31,6 +31,7 @@
 #include "pipeline/GraphReport.h"
 #include "pipeline/internal/BuildTiming.h"
 #include "pipeline/internal/EnvUtil.h"
+#include "pipeline/internal/GstDiagnosticsUtil.h"
 #include "pipeline/internal/RealtimeLinkOptions.h"
 #include "pipeline/internal/sima/InternalEdgeContractResolver.h"
 #include "pipeline/internal/SimaaiGstCompat.h"
@@ -943,6 +944,8 @@ SourceStreamBuildContext session_build_source_stream_internal(
       internal_edge_queue, monitor, compatible_output_names);
 
   const int snapshot_wait_override_ms = public_output_contract ? -1 : 0;
+  auto bus_errors =
+      src.has_sink ? nullptr : pipeline_internal::BusErrorObserver::attach(src.pipeline.get());
   set_state_or_throw(src.pipeline.get(), GST_STATE_PLAYING, where, src.diag,
                      snapshot_wait_override_ms);
 
@@ -957,6 +960,7 @@ SourceStreamBuildContext session_build_source_stream_internal(
       /*stream=*/std::move(stream),
       /*merged_opt=*/std::move(src.merged_opt),
       /*stream_opt=*/std::move(src.stream_opt),
+      /*bus_errors=*/std::move(bus_errors),
   };
 }
 
@@ -3662,6 +3666,8 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
 
   const int snapshot_wait_override_ms = public_output_contract ? -1 : 0;
   set_state_or_throw(pipeline.get(), GST_STATE_PAUSED, where, br.diag, snapshot_wait_override_ms);
+  auto bus_errors =
+      has_sink ? nullptr : pipeline_internal::BusErrorObserver::attach(pipeline.get());
   set_state_or_throw(pipeline.get(), GST_STATE_PLAYING, where, br.diag, snapshot_wait_override_ms);
 
   SampleSpec spec = session_build_make_placeholder_spec();
@@ -3674,6 +3680,7 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
       /*stream=*/std::move(stream),
       /*merged_opt=*/std::move(merged_opt),
       /*stream_opt=*/std::move(stream_opt),
+      /*bus_errors=*/std::move(bus_errors),
   };
 }
 
