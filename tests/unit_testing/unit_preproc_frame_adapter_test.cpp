@@ -1750,6 +1750,84 @@ void crop_geometry_dynamic_cache() {
       << "Crop exact window, actual-frame geometry, immutable cache and affine authority PASS\n";
 }
 
+// A stretch size fixes the window whatever the frame; only the affine follows the frame.
+void stretch_crop_geometry() {
+  auto cfg = config();
+  cfg->resize_mode = simaai::neat::ResizeMode::Crop;
+  cfg->stretch_width = 10;
+  cfg->stretch_height = 12;
+  auto capture = preproc_capture();
+  probe::Options options;
+  options.capture = capture;
+  auto adapter = take(PreprocProbe::create(cfg, options));
+  auto* input = gst_buffer_new_allocate(nullptr, 192, nullptr);
+  auto* published = gst_structure_new_empty("test");
+  auto bind = [&] {
+    probe::Binding binding;
+    okay(adapter->bind(input, Storage{}, binding, published));
+    const auto bytes = binding.operation->output_requirements(0).storage_bytes;
+    binding.outputs = {{std::make_shared<Owner>(bytes, 0x200000), 0, bytes}};
+    okay(adapter->session()
+             .executor(0)
+             ->submit(*binding.operation, binding.inputs, binding.outputs)
+             .wait());
+    require(capture->packet.payload.size() >= 312, "stretch crop lost the viewport wire ABI");
+    const std::array<std::uint32_t, 4> expected{10, 12, 1, 2};
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+      std::uint32_t actual = 0;
+      std::memcpy(&actual, capture->packet.payload.data() + 296 + 4 * i, 4);
+      require(actual == expected[i], "stretch crop window followed the frame aspect");
+    }
+    return binding;
+  };
+  const auto value = [&](const char* name) {
+    double v = 0;
+    require(gst_structure_get_double(published, name, &v), "missing crop affine");
+    return v;
+  };
+  const auto affine = [&](double source_w, double source_h) {
+    const double sx = source_w / 10, sy = source_h / 12;
+    return std::string_view(gst_structure_get_string(published, "preproc_resize_mode")) == "crop" &&
+           value("preproc_affine_m00") == sx && value("preproc_affine_m02") == sx &&
+           value("preproc_affine_m11") == sy && value("preproc_affine_m12") == 2 * sy;
+  };
+  auto square = bind();
+  require(affine(8, 8), "stretch crop published the wrong inverse edge transform");
+  gsize offsets[GST_VIDEO_MAX_PLANES]{};
+  gint strides[GST_VIDEO_MAX_PLANES]{24};
+  auto* video = gst_buffer_add_video_meta_full(input, GST_VIDEO_FRAME_FLAG_NONE,
+                                               GST_VIDEO_FORMAT_RGB, 8, 4, 1, offsets, strides);
+  require(video, "stretch crop video metadata allocation failed");
+  auto landscape = bind();
+  require(square.operation != landscape.operation && affine(8, 4),
+          "stretch crop reused a stale source geometry");
+  for (int i = 0; i < 4; ++i) {
+    video->height = i % 2 ? 4 : 8;
+    require(bind().operation == (i % 2 ? landscape.operation : square.operation),
+            "alternating stretch crop geometry did not reuse bounded immutable variants");
+  }
+  gst_structure_free(published);
+  gst_buffer_unref(input);
+  for (int fault = 0; fault < 6; ++fault) {
+    auto bad = std::make_shared<core::ProcessCvuStagePayload>(*cfg);
+    if (fault == 0)
+      bad->resize_mode = simaai::neat::ResizeMode::Stretch;
+    if (fault == 1)
+      bad->shorter_side = 10;
+    if (fault == 2)
+      bad->stretch_height = 0;
+    if (fault == 3)
+      bad->stretch_width = 7;
+    if (fault == 4)
+      bad->stretch_width = 4097;
+    if (fault == 5)
+      bad->resize_mode.reset();
+    require(std::holds_alternative<rt::Error>(PreprocProbe::check_policy(bad)),
+            "invalid stretch crop combination escaped cold admission");
+  }
+  std::cout << "Stretch crop fixed window and per-frame affine PASS\n";
+}
+
 // The kernel limits that the YUYV documentation names. Errors are pinned so the
 // documented fallback (MJPEG, or ColorConvert to RGB first) stays accurate.
 void rejects_with(const rt::Result<std::shared_ptr<PreprocProbe>>& result, std::string_view text,
@@ -2064,6 +2142,7 @@ int main(int argc, char** argv) {
   try {
     geometry_descriptor_compatibility();
     crop_geometry_dynamic_cache();
+    stretch_crop_geometry();
     yuyv_color_and_storage_contract();
     image_frontend_metadata_and_bounds();
     image_frontend_input_rejections();

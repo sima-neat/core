@@ -12,7 +12,7 @@ Release notes for the SiMa.ai Neat Library.
 ### Breaking changes {#v070-breaking}
 
 - Unknown ProcessCVU targets in model or graph options or `SIMA_PROCESSCVU_RUN_TARGET` now raise `misconfig.option_out_of_range`. Replace invalid values with `AUTO`, `CPU`, or `DSP`.
-- The Neat Library C++ ABI is now 8 (`libsima_neat.so.8`). `UsbCameraInputOptions`, `UsbCameraInfo`, `PreprocOptions`, `ColorConvertOptions` and `SimaEncodeOptions` gained fields, and `usb_camera_info()` returns the larger `UsbCameraInfo` by value, so C++ applications that only use MJPEG cameras are affected too. Rebuild C++ applications, plugins and Python bindings with matching headers and runtime packages; source code needs no changes. Do not reuse ABI 7 binaries (0.6.2) or add compatibility symlinks.
+- The Neat Library C++ ABI is now 8 (`libsima_neat.so.8`). `UsbCameraInputOptions`, `UsbCameraInfo`, `PreprocOptions`, `ResizeSpec`, `ResizeOptions`, `ColorConvertOptions` and `SimaEncodeOptions` gained fields, and `usb_camera_info()` returns the larger `UsbCameraInfo` by value, so C++ applications that only use MJPEG cameras are affected too. Rebuild C++ applications, plugins and Python bindings with matching headers and runtime packages; source code needs no changes. Do not reuse ABI 7 binaries (0.6.2) or add compatibility symlinks.
 - `SimaBEVPool` always publishes a dense NHWC `[1,nX,nY,nZ*C]` tensor, which a BEV model takes as its input. `SimaBEVPoolOptions::output_storage` and `pyneat.SimaBEVPoolOptions.output_storage` are removed, with the NCHW output they selected; transpose the bev yourself if you need NCHW. Reduce the bev's channels over axis 3, for example with `SimaArgMaxOptions::axis = 3`. `SimaBEVPoolOptions` changes layout under ABI 8 (`libsima_neat.so.8`): rebuild C++ applications, plugins and Python bindings against matching headers.
 - Without an explicit `dtype`, `Tensor.from_list` now raises `ValueError` when an integer would overflow `Int32` during conversion. Check the reported index and correct the value or choose a supported data type that preserves it.
 - The Neat Library C++ ABI is now 8 (`libsima_neat.so.8`). `OutputOptions` and `Model::RouteOptions` gained fields. Rebuild C++ applications, plugins, and Python bindings with matching headers and runtime packages.
@@ -43,6 +43,10 @@ Release notes for the SiMa.ai Neat Library.
 ### USB cameras {#v070-usb-cameras}
 
 - `UsbCameraInput` captures uncompressed YUYV modes. Set `UsbCameraInputOptions::format` to `UsbCameraFormat::YUYV`; `usb_camera_info()` checks the exact mode and returns the camera's color matrix, range and colorimetry. Pass them to `PreprocOptions::input_color` to run a model on the frames, and to `ColorConvertOptions::input_colorimetry` to convert them to NV12 for H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` refuses any CPU conversion in front of the encoder. MJPEG stays the default. See [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
+
+### Preprocessing {#v070-preproc}
+
+- Center crop accepts `preprocess.resize.stretch_width` and `stretch_height` to stretch the frame to a fixed size before the MPK-sized crop, as torchvision `Resize((height, width))` followed by `CenterCrop` does. The frame is sampled once, without an intermediate image. `PreprocOptions` and `ResizeOptions` with `ResizeFit::Cover` take the same fields. See [Center crop](/reference/nodes/preproc#center-crop).
 
 ### Deprecations {#v070-deprecations}
 

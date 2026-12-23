@@ -136,7 +136,25 @@ model = pyneat.Model("/path/to/model_224_mpk.tar.gz", options)
 
 明確指定短邊時，縮放後的長邊無條件捨去小數，中央偏移量則使用最接近偶數捨入。若縮放後影像無法容納模型輸入，準備階段會失敗，而不會新增填補。只有 Crop 可使用 `shorter_side`。
 
-裁切會計算完整縮放結果中的視窗，並保留可見裁切範圍外的濾波取樣；不會以捨入來源 ROI 的方式近似。既有插值及來源運算規則仍適用，抗鋸齒雙線性插值並不保證與 Pillow 逐位元相同。初始視窗路徑接受 RGB/BGR/Gray，不接受 YUV 或明確 ROI 選取。支援的偵測設定檔會使用實際反向轉換，將框映射回原始影像。
+若要在裁切前將影格拉伸至固定大小，請改為設定 `resize.stretch_width` 與 `resize.stretch_height`，而非 `shorter_side`。兩個軸會在不保留長寬比的情況下縮放至該大小，再依模型輸入大小進行中央裁切。這相當於 torchvision 的 `Resize((height, width))` 後接 `CenterCrop`。例如，SigLIP 2 會先拉伸至 256×256，再裁切出 224×224：
+
+```python
+options = pyneat.ModelOptions()
+p = options.preprocess
+p.kind = pyneat.InputKind.Image
+p.resize.enable = pyneat.AutoFlag.On
+p.resize.mode = pyneat.ResizeMode.Crop
+p.resize.stretch_width = 256
+p.resize.stretch_height = 256
+p.normalize.mean = [0.5, 0.5, 0.5]
+p.normalize.stddev = [0.5, 0.5, 0.5]
+p.normalize.has_explicit_stats = True
+model = pyneat.Model("/path/to/model_224_mpk.tar.gz", options)
+```
+
+請同時設定兩個欄位，每個值介於 1 到 4096，且不小於該軸的模型輸入；或將兩者都保留為 `0`，以恢復覆蓋後裁切或短邊裁切。這兩個欄位需要 Crop，且不可與 `shorter_side` 併用。拉伸大小小於模型輸入時，準備階段會失敗。獨立使用的 `PreprocOptions`（`ResizeMode.Crop`）與 `ResizeOptions`（`ResizeFit.Cover`）也接受相同的兩個欄位。
+
+裁切會計算完整縮放結果中的視窗，並保留可見裁切範圍外的濾波取樣；不會以捨入來源 ROI 的方式近似。既有插值及來源運算規則仍適用，抗鋸齒雙線性插值並不保證與 Pillow 逐位元相同。初始視窗路徑接受 RGB/BGR/Gray，不接受 YUV 或明確 ROI 選取。支援的偵測設定檔會使用實際反向轉換，將框映射回原始影像。旋轉框解碼器要求兩軸縮放比例相同，因此會拒絕改變長寬比的拉伸。
 
 
 裁切視窗支援 Nearest、Bilinear 及 BilinearAntialiased。原始 NO_SCALING 僅在來源與虛擬縮放尺寸相同時有效。Bicubic 與 BoxAverage 視窗要求會被拒絕。
@@ -205,10 +223,11 @@ pyneat.stages.preproc(
 | `opt.preprocess.resize.width` / `height` | 目標模型輸入大小。`0` 表示在可行時，從模型合約中推斷。|
 | `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`，或 `ResizeMode::Crop`. 預設值：`ResizeMode::Letterbox`。|
 | `opt.preprocess.resize.pad_value` | 信箱式填充的填充值。模型的預設值為 `114`，獨立 `PreprocOptions` 的預設值為 `0`。若模型以黑色填充校準，請不要設定預設集，並設定 `pad_value = 0`。`COCO_YOLO` 預設集一律使用 `114`。|
+| `opt.preprocess.resize.stretch_width` / `stretch_height` | 僅限 Crop：在中央裁切前將兩個軸拉伸至此大小。`0`（預設）會保留覆蓋縮放或 `shorter_side` 縮放。請參閱[中央裁切](#center-crop)。 |
 | `opt.preprocess.resize.placement` | 信箱式放置位置：`LetterboxPlacement::Center`（預設）或 `LetterboxPlacement::TopLeft`。僅適用於 `ResizeMode::Letterbox`。 |
 | `opt.preprocess.resize.scaling_type` | 插值參數。支援的參數包括 `BILINEAR`、`NEAREST_NEIGHBOUR`、`BICUBIC`、`INTERAREA` 和 `NO_SCALING`。`NEAREST_NEIGHBOR` 和 `INTER_AREA` 也是可接受的別名。預設值：`BILINEAR`。|
 
-`ResizeMode::Letterbox` 會保留長寬比，方法是縮放影像或感興趣區域 (ROI)，使其符合目標大小，然後用空白填滿剩餘區域。`ResizeMode::Stretch` 會獨立地縮放寬度和高度。`ResizeMode::Crop` 會先進行各向同性縮放，然後從中心裁剪。
+`ResizeMode::Letterbox` 會保留長寬比，方法是縮放影像或感興趣區域 (ROI)，使其符合目標大小，然後用空白填滿剩餘區域。`ResizeMode::Stretch` 會獨立地縮放寬度和高度。`ResizeMode::Crop` 會先縮放至覆蓋目標、縮放至 `shorter_side` 或縮放至 `stretch_width` × `stretch_height`，然後從中心裁剪。
 
 預設情況下，信箱式調整會依 YOLO 模型的預期，將填充平均分配在兩側。以影像位於畫布原點方式訓練的模型（例如 Segment Anything）需要 `LetterboxPlacement::TopLeft`：所有填充都放在右側和下方，且較短的一邊會像 Segment Anything 一樣四捨五入到最接近的像素。在 1024×1024 的輸入上，640×427 的影格會變成 1024×683 的影像，下方有 341 列填充；置中的信箱式調整則會無條件進位為 684 列。指定放置位置需要啟用信箱式調整大小；其他調整大小模式或停用調整大小時，會拒絕 `TopLeft`。
 

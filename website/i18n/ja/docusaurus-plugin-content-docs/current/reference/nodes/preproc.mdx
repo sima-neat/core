@@ -136,7 +136,25 @@ model = pyneat.Model("/path/to/model_224_mpk.tar.gz", options)
 
 短辺を明示した場合、リサイズ後の長辺は切り捨て、中央オフセットは最近接偶数丸めで決定します。モデル入力を収められない場合は、パディングを追加せず準備時に失敗します。`shorter_side` は Crop でのみ使用できます。
 
-クロップはリサイズ全体のウィンドウを計算し、表示範囲外のフィルターサンプルも保持します。入力 ROI の座標を丸める近似ではありません。既存の補間とソース演算の規則が適用され、アンチエイリアス付き双線形補間でも Pillow とのビット単位の一致は保証しません。初期ウィンドウ経路は RGB/BGR/Gray を受け付け、YUV や明示的 ROI は受け付けません。対応する検出プロファイルは実際の逆変換でボックスを元画像へ戻します。
+切り出す前にフレームを固定サイズに引き伸ばすには、`shorter_side` の代わりに `resize.stretch_width` と `resize.stretch_height` を設定します。両軸をアスペクト比を維持せずにそのサイズへリサイズし、その後モデル入力のサイズで中央を切り出します。これは torchvision の `Resize((height, width))` に続けて `CenterCrop` を適用する処理です。例えば SigLIP 2 は 256×256 に引き伸ばしてから 224×224 を切り出します。
+
+```python
+options = pyneat.ModelOptions()
+p = options.preprocess
+p.kind = pyneat.InputKind.Image
+p.resize.enable = pyneat.AutoFlag.On
+p.resize.mode = pyneat.ResizeMode.Crop
+p.resize.stretch_width = 256
+p.resize.stretch_height = 256
+p.normalize.mean = [0.5, 0.5, 0.5]
+p.normalize.stddev = [0.5, 0.5, 0.5]
+p.normalize.has_explicit_stats = True
+model = pyneat.Model("/path/to/model_224_mpk.tar.gz", options)
+```
+
+両方のフィールドを、それぞれ 1 から 4096 の範囲で、かつその軸のモデル入力以上の値に設定します。両方を `0` のままにすると、モデル入力を覆うクロップまたは短辺指定のクロップに戻ります。これらは Crop が必要で、`shorter_side` とは併用できません。モデル入力より小さい引き伸ばしサイズは準備時に失敗します。スタンドアロンの `PreprocOptions`（`ResizeMode.Crop`）と `ResizeOptions`（`ResizeFit.Cover`）も同じ 2 つのフィールドを受け付けます。
+
+クロップはリサイズ全体のウィンドウを計算し、表示範囲外のフィルターサンプルも保持します。入力 ROI の座標を丸める近似ではありません。既存の補間とソース演算の規則が適用され、アンチエイリアス付き双線形補間でも Pillow とのビット単位の一致は保証しません。初期ウィンドウ経路は RGB/BGR/Gray を受け付け、YUV や明示的 ROI は受け付けません。対応する検出プロファイルは実際の逆変換でボックスを元画像へ戻します。回転ボックスのデコーダーは両軸のスケールが等しいことを必要とするため、アスペクト比が変わる引き伸ばしは拒否されます。
 
 
 クロップウィンドウは Nearest、Bilinear、BilinearAntialiased に対応します。生の NO_SCALING は入力と仮想リサイズ寸法が等しい場合のみ有効です。Bicubic と BoxAverage のウィンドウ要求は拒否します。
@@ -205,10 +223,11 @@ pyneat.stages.preproc(
 | `opt.preprocess.resize.width` / `height` | は、ターゲットモデルへの入力サイズです。`0` は、可能な場合はモデルの定義から推測することを意味します。|
 | `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`または `ResizeMode::Crop`. デフォルト：`ResizeMode::Letterbox`。|
 | `opt.preprocess.resize.pad_value` | レターボックスの塗りつぶし値。モデルではデフォルトが `114`、単独の `PreprocOptions` では `0` です。黒のパディングでキャリブレーションされたモデルでは、プリセットを設定せずに `pad_value = 0` を設定してください。`COCO_YOLO` プリセットは常に `114` を使用します。|
+| `opt.preprocess.resize.stretch_width` / `stretch_height` | Crop のみ：中央クロップの前に両軸をこのサイズへ引き伸ばします。`0`（デフォルト）の場合は、モデル入力を覆うリサイズまたは `shorter_side` のリサイズのままです。[中央クロップ](#center-crop)を参照してください。 |
 | `opt.preprocess.resize.placement` | レターボックスの配置：`LetterboxPlacement::Center`（デフォルト）または `LetterboxPlacement::TopLeft`。`ResizeMode::Letterbox` の場合にのみ有効です。 |
 | `opt.preprocess.resize.scaling_type` |：補間方式のトークン。サポートされているトークンには、`BILINEAR`、`NEAREST_NEIGHBOUR`、`BICUBIC`、`INTERAREA`、および`NO_SCALING`が含まれます。`NEAREST_NEIGHBOR`と`INTER_AREA`は、許容される別名です。デフォルト：`BILINEAR`。|
 
-`ResizeMode::Letterbox` は、アスペクト比を維持するために、画像または関心領域をターゲットに合わせて拡大縮小し、残りの領域をパディングします。`ResizeMode::Stretch` は、幅と高さを個別に拡大縮小します。`ResizeMode::Crop` は、等方性スケーリング後に中央部分を切り抜きます。
+`ResizeMode::Letterbox` は、アスペクト比を維持するために、画像または関心領域をターゲットに合わせて拡大縮小し、残りの領域をパディングします。`ResizeMode::Stretch` は、幅と高さを個別に拡大縮小します。`ResizeMode::Crop` は、ターゲットを覆うサイズ、`shorter_side`、または `stretch_width` × `stretch_height` に拡大縮小した後に中央部分を切り抜きます。
 
 既定では、レターボックスは YOLO モデルが想定するとおり、パディングを両側に均等に配分します。Segment Anything のように画像をキャンバスの原点に置いて学習したモデルには `LetterboxPlacement::TopLeft` が必要です。この場合、パディングはすべて右側と下側に入り、短い辺は Segment Anything と同じく最も近いピクセルに丸められます。1024×1024 の入力では、640×427 のフレームは 1024×683 の画像になり、その下に 341 行のパディングが入ります。中央配置のレターボックスでは、代わりに 684 行に切り上げられます。配置を指定するには、レターボックスのサイズ変更が有効になっている必要があります。他のサイズ変更モードや、サイズ変更が無効な場合は `TopLeft` が拒否されます。
 

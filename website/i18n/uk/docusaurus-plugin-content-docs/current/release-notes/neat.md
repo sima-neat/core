@@ -12,7 +12,7 @@ sidebar_position: 3
 ### Несумісні зміни {#v070-breaking}
 
 - Тепер нерозпізнана ціль ProcessCVU в параметрах моделі чи графа або в `SIMA_PROCESSCVU_RUN_TARGET` спричиняє помилку `misconfig.option_out_of_range`. Замініть хибні значення на `AUTO`, `CPU` або `DSP`.
-- C++ ABI Neat Library тепер має версію 8 (`libsima_neat.so.8`). До `UsbCameraInputOptions`, `UsbCameraInfo`, `PreprocOptions`, `ColorConvertOptions` і `SimaEncodeOptions` додано поля, а `usb_camera_info()` повертає більшу структуру `UsbCameraInfo` за значенням, тому це стосується й застосунків C++, які використовують лише камери MJPEG. Перезберіть застосунки C++, плагіни та прив’язки Python з відповідними заголовками й пакетами середовища виконання; змінювати вихідний код не потрібно. Не використовуйте повторно двійкові файли ABI 7 (0.6.2) і не додавайте символьні посилання для сумісності.
+- C++ ABI Neat Library тепер має версію 8 (`libsima_neat.so.8`). До `UsbCameraInputOptions`, `UsbCameraInfo`, `PreprocOptions`, `ResizeSpec`, `ResizeOptions`, `ColorConvertOptions` і `SimaEncodeOptions` додано поля, а `usb_camera_info()` повертає більшу структуру `UsbCameraInfo` за значенням, тому це стосується й застосунків C++, які використовують лише камери MJPEG. Перезберіть застосунки C++, плагіни та прив’язки Python з відповідними заголовками й пакетами середовища виконання; змінювати вихідний код не потрібно. Не використовуйте повторно двійкові файли ABI 7 (0.6.2) і не додавайте символьні посилання для сумісності.
 - `SimaBEVPool` завжди публікує щільний тензор NHWC `[1,nX,nY,nZ*C]`, який модель BEV приймає безпосередньо як вхід. `SimaBEVPoolOptions::output_storage` і `pyneat.SimaBEVPoolOptions.output_storage` вилучено разом із виходом NCHW, який вони вибирали; якщо потрібен NCHW, транспонуйте bev самостійно. Зводьте канали bev за віссю 3, наприклад `SimaArgMaxOptions::axis = 3`. Розміщення `SimaBEVPoolOptions` у пам’яті змінюється в ABI 8 (`libsima_neat.so.8`): перезберіть застосунки C++, плагіни та прив’язки Python з відповідними заголовками.
 - Якщо явно не вказати `dtype`, метод `Tensor.from_list` тепер викликає виняток `ValueError`, коли перетворення цілого числа на `Int32` призвело б до переповнення. Перевірте вказаний індекс і виправте значення або виберіть підтримуваний тип даних, який точно зберігає це значення.
 - C++ ABI Neat Library тепер має версію 8 (`libsima_neat.so.8`). До `OutputOptions` і `Model::RouteOptions` додано поля. Перезберіть застосунки C++, плагіни та прив’язки Python з відповідними заголовками й пакетами середовища виконання.
@@ -43,6 +43,10 @@ sidebar_position: 3
 ### USB-камери {#v070-usb-cameras}
 
 - `UsbCameraInput` захоплює нестиснені режими YUYV. Задайте `UsbCameraInputOptions::format` значення `UsbCameraFormat::YUYV`; `usb_camera_info()` перевіряє точний режим і повертає матрицю кольорів, діапазон і колориметрію камери. Передайте їх у `PreprocOptions::input_color`, щоб запускати модель на кадрах, і в `ColorConvertOptions::input_colorimetry`, щоб перетворювати їх на NV12 для H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` забороняє будь-яке перетворення на CPU перед кодувальником. Типовим форматом лишається MJPEG. Див. [Використання USB-камери](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
+
+### Попередня обробка {#v070-preproc}
+
+- Центральне обрізання приймає `preprocess.resize.stretch_width` і `stretch_height`, щоб розтягнути кадр до фіксованого розміру перед обрізанням до розміру з MPK, як torchvision `Resize((height, width))` з подальшим `CenterCrop`. Кадр семплюється один раз, без проміжного зображення. `PreprocOptions` і `ResizeOptions` з `ResizeFit::Cover` приймають ті самі поля. Див. [Центральне обрізання](/reference/nodes/preproc#center-crop).
 
 ### Застарілі API {#v070-deprecations}
 

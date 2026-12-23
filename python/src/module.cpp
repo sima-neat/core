@@ -5486,7 +5486,11 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("interpolation", &simaai::neat::ResizeSpec::interpolation,
               nb::for_setter(nb::arg("interpolation").none()))
       .def_rw("shorter_side", &simaai::neat::ResizeSpec::shorter_side,
-              nb::for_setter(nb::arg("shorter_side").none().noconvert()));
+              nb::for_setter(nb::arg("shorter_side").none().noconvert()))
+      .def_rw("stretch_width", &simaai::neat::ResizeSpec::stretch_width,
+              nb::for_setter(nb::arg("stretch_width").noconvert()))
+      .def_rw("stretch_height", &simaai::neat::ResizeSpec::stretch_height,
+              nb::for_setter(nb::arg("stretch_height").noconvert()));
 
   nb::class_<simaai::neat::ColorConvertSpec>(m, "ColorConvertSpec")
       .def(nb::init<>())
@@ -6322,6 +6326,10 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("height", &simaai::neat::ResizeOptions::height)
       .def_rw("shorter_side", &simaai::neat::ResizeOptions::shorter_side,
               nb::for_setter(nb::arg("shorter_side").none().noconvert()))
+      .def_rw("stretch_width", &simaai::neat::ResizeOptions::stretch_width,
+              nb::for_setter(nb::arg("stretch_width").noconvert()))
+      .def_rw("stretch_height", &simaai::neat::ResizeOptions::stretch_height,
+              nb::for_setter(nb::arg("stretch_height").noconvert()))
       .def_rw("interpolation", &simaai::neat::ResizeOptions::interpolation)
       .def_rw("fit", &simaai::neat::ResizeOptions::fit)
       .def_rw("max_input_width", &simaai::neat::ResizeOptions::max_input_width)
@@ -6366,6 +6374,10 @@ NB_MODULE(_pyneat_core, m) {
               nb::for_setter(nb::arg("resize_mode").none()))
       .def_rw("shorter_side", &simaai::neat::PreprocOptions::shorter_side,
               nb::for_setter(nb::arg("shorter_side").none().noconvert()))
+      .def_rw("stretch_width", &simaai::neat::PreprocOptions::stretch_width,
+              nb::for_setter(nb::arg("stretch_width").noconvert()))
+      .def_rw("stretch_height", &simaai::neat::PreprocOptions::stretch_height,
+              nb::for_setter(nb::arg("stretch_height").noconvert()))
       .def_rw("rescale_factor", &simaai::neat::PreprocOptions::rescale_factor,
               nb::for_setter(nb::arg("rescale_factor").none()))
       .def_rw("quantization_step", &simaai::neat::PreprocOptions::quantization_step,

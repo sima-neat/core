@@ -653,6 +653,16 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
     if (*shorter_side <= 0 || *shorter_side > 4096)
       contracts::throw_invalid_option(message);
   }
+  if (const auto& resize = effective.resize;
+      resize.stretch_width != 0 || resize.stretch_height != 0) {
+    constexpr auto message = "preprocess.resize.stretch_width and stretch_height require Crop, "
+                             "both sizes in 1..4096 and no shorter_side";
+    if (resize.mode != ResizeMode::Crop || resize.shorter_side)
+      contracts::throw_invalid_pipeline_shape(message);
+    if (resize.stretch_width <= 0 || resize.stretch_height <= 0 || resize.stretch_width > 4096 ||
+        resize.stretch_height > 4096)
+      contracts::throw_invalid_option(message);
+  }
   const bool fixed_arithmetic = fixed_preprocess_arithmetic_requested(effective);
   const bool antialiased_resize = antialiased_preprocess_resize_requested(effective);
   if (effective.color_conversion_placement != PreprocColorConversionPlacement::AfterResize &&
@@ -678,6 +688,7 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
   for (const auto& transform : effective.transforms)
     if (transform.type == TransformType::Resize &&
         (transform.resize.mode == ResizeMode::Crop || transform.resize.shorter_side ||
+         transform.resize.stretch_width != 0 || transform.resize.stretch_height != 0 ||
          upper_copy(resolve_resize_scaling_type(transform.resize)) == "BILINEAR_ANTIALIASED"))
       contracts::throw_invalid_pipeline_shape("configure Crop and antialiased sampling through "
                                               "preprocess.resize, not preprocess.transforms");

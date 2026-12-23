@@ -1497,6 +1497,17 @@ def _assert_option_error(error, code, reason):
     ({"resize.mode": pyneat.ResizeMode.Crop, "resize.shorter_side": 4097},
      "misconfig.option_out_of_range",
      "preprocess.resize.shorter_side requires Crop and a size in 1..4096"),
+    ({"resize.stretch_width": 256, "resize.stretch_height": 256}, "misconfig.pipeline_shape",
+     "preprocess.resize.stretch_width and stretch_height require Crop, both sizes in 1..4096 "
+     "and no shorter_side"),
+    ({"resize.mode": pyneat.ResizeMode.Crop, "resize.stretch_width": 256},
+     "misconfig.option_out_of_range",
+     "preprocess.resize.stretch_width and stretch_height require Crop, both sizes in 1..4096 "
+     "and no shorter_side"),
+    ({"resize.mode": pyneat.ResizeMode.Crop, "resize.shorter_side": 256,
+      "resize.stretch_width": 256, "resize.stretch_height": 256}, "misconfig.pipeline_shape",
+     "preprocess.resize.stretch_width and stretch_height require Crop, both sizes in 1..4096 "
+     "and no shorter_side"),
     ({"layout_convert.perm": [0, -1, 2]}, "misconfig.option_out_of_range",
      "preprocess.layout_convert.perm must contain only non-negative axis indices"),
     ({"layout_convert.perm": [0, 1, 1]}, "misconfig.option_out_of_range",

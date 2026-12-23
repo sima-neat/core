@@ -5484,6 +5484,8 @@ void populate_model_managed_preproc_options(PreprocOptions* opt,
   opt->channel_mean = plan.mean;
   opt->channel_stddev = plan.stddev;
   opt->shorter_side = effective.resize.shorter_side;
+  opt->stretch_width = effective.resize.stretch_width;
+  opt->stretch_height = effective.resize.stretch_height;
   opt->rescale_factor = effective.rescale_factor;
   opt->quantization_step = effective.quantization_step;
   opt->color_conversion_placement = effective.color_conversion_placement;
@@ -6842,6 +6844,10 @@ nlohmann::ordered_json resize_spec_json(const ResizeSpec& spec) {
     out["interpolation"] = model_options_enum_int(*spec.interpolation);
   if (spec.shorter_side)
     out["shorter_side"] = *spec.shorter_side;
+  if (spec.stretch_width != 0 || spec.stretch_height != 0) {
+    out["stretch_width"] = spec.stretch_width;
+    out["stretch_height"] = spec.stretch_height;
+  }
   return out;
 }
 
@@ -8117,7 +8123,8 @@ semantic_segmentation_window(const Model::SemanticSegmentationOptions& seg,
       return std::nullopt;
     if (resize.mode == ResizeMode::Crop) {
       const auto crop =
-          checked_crop_geometry(width, height, canvas_w, canvas_h, resize.shorter_side);
+          checked_crop_geometry(width, height, canvas_w, canvas_h, resize.shorter_side,
+                                resize.stretch_width, resize.stretch_height);
       if (const auto* error = std::get_if<const char*>(&crop))
         throw invalid(*error);
       const auto& extent = std::get<CropGeometry>(crop).window;

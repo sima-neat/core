@@ -681,6 +681,11 @@ PreprocFrameAdapter::check_policy(const ProcessCvuStagePayload& prepared) {
   if (cfg.shorter_side &&
       (cfg.resize_mode != ResizeMode::Crop || *cfg.shorter_side <= 0 || *cfg.shorter_side > 4096))
     return invalid("shorter_side", "requires Crop and a size in 1..4096");
+  if ((cfg.stretch_width != 0 || cfg.stretch_height != 0) &&
+      (cfg.resize_mode != ResizeMode::Crop || cfg.shorter_side || cfg.stretch_width <= 0 ||
+       cfg.stretch_height <= 0 || cfg.stretch_width > 4096 || cfg.stretch_height > 4096))
+    return invalid("resize_window", "stretch_width and stretch_height require Crop, both sizes "
+                                    "in 1..4096 and no shorter_side");
   if (cfg.resize_mode == ResizeMode::Crop) {
     if (policy->envelope.format != GST_VIDEO_FORMAT_RGB &&
         policy->envelope.format != GST_VIDEO_FORMAT_BGR &&
@@ -1020,8 +1025,8 @@ PreprocFrameAdapter::parameters(const Geometry& geometry, const GstStructure* me
   if (cfg.resize_mode == ResizeMode::Crop) {
     if (scalar_roi || list)
       return invalid("resize_window", "crop cannot be combined with source ROI requests");
-    const auto checked =
-        internal::checked_crop_geometry(source_w, source_h, w, h, cfg.shorter_side);
+    const auto checked = internal::checked_crop_geometry(source_w, source_h, w, h, cfg.shorter_side,
+                                                         cfg.stretch_width, cfg.stretch_height);
     if (const auto* error = std::get_if<const char*>(&checked))
       return invalid("resize_window", *error);
     const auto& window = std::get<internal::CropGeometry>(checked).window;
@@ -1604,7 +1609,8 @@ PreprocFrameAdapter::prepare_publication(const Geometry& geometry,
   publication.affine = affine(primary, placed);
   if (cfg.resize_mode == ResizeMode::Crop) {
     const auto checked =
-        internal::checked_crop_geometry(geometry.width, geometry.height, w, h, cfg.shorter_side);
+        internal::checked_crop_geometry(geometry.width, geometry.height, w, h, cfg.shorter_side,
+                                        cfg.stretch_width, cfg.stretch_height);
     if (const auto* error = std::get_if<const char*>(&checked))
       return invalid("resize_window", *error);
     publication.affine = std::get<internal::CropGeometry>(checked).model_to_source;

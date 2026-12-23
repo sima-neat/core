@@ -388,6 +388,10 @@ json build_preproc_json(const PreprocOptions& opt) {
     j["resize_mode"] = static_cast<int>(*opt.resize_mode);
   if (opt.shorter_side)
     j["shorter_side"] = *opt.shorter_side;
+  if (opt.stretch_width != 0 || opt.stretch_height != 0) {
+    j["stretch_width"] = opt.stretch_width;
+    j["stretch_height"] = opt.stretch_height;
+  }
   if (opt.rescale_factor)
     j["rescale_factor"] = *opt.rescale_factor;
   if (opt.quantization_step)
@@ -999,10 +1003,18 @@ std::shared_ptr<Node> Resize(ResizeOptions options) {
   if (options.shorter_side && (options.fit != ResizeFit::Cover || *options.shorter_side <= 0 ||
                                *options.shorter_side > 4096))
     throw std::invalid_argument("Resize shorter_side requires Cover and a size in 1..4096");
+  if ((options.stretch_width != 0 || options.stretch_height != 0) &&
+      (options.fit != ResizeFit::Cover || options.shorter_side || options.stretch_width <= 0 ||
+       options.stretch_height <= 0 || options.stretch_width > 4096 ||
+       options.stretch_height > 4096))
+    throw std::invalid_argument("Resize stretch_width and stretch_height require Cover, both "
+                                "sizes in 1..4096 and no shorter_side");
   auto opt = image_options(options.element_name);
   if (options.fit == ResizeFit::Cover)
     opt.resize_mode = ResizeMode::Crop;
   opt.shorter_side = options.shorter_side;
+  opt.stretch_width = options.stretch_width;
+  opt.stretch_height = options.stretch_height;
   opt.output_shape = {options.height, options.width, 3};
   opt.scaled_width = options.width;
   opt.scaled_height = options.height;

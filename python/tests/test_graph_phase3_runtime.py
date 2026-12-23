@@ -342,6 +342,63 @@ def test_input_max_alone_reaches_the_resize_bound():
         run.close()
 
 
+def _resize_graph(width, height, fit, stretch=(0, 0), shorter_side=None):
+    resize = pyneat.ResizeOptions()
+    resize.width, resize.height = width, height
+    resize.fit = fit
+    resize.stretch_width, resize.stretch_height = stretch
+    resize.shorter_side = shorter_side
+    graph = pyneat.Graph("stretch_crop")
+    graph.add(pyneat.nodes.input())
+    graph.add(pyneat.nodes.resize(resize))
+    graph.add(pyneat.nodes.output())
+    return graph
+
+
+def _resized(graph, frame):
+    tensor = pyneat.Tensor.from_numpy(frame, copy=True, image_format=pyneat.PixelFormat.RGB)
+    run = graph.build([tensor])
+    try:
+        return run.run([tensor], timeout_ms=10000)[0].to_numpy(copy=True)
+    finally:
+        run.close()
+
+
+def _half_pixel_bilinear(image, width, height):
+    def taps(size, source):
+        position = np.clip((np.arange(size) + 0.5) * source / size - 0.5, 0, source - 1)
+        first = np.floor(position).astype(int)
+        return first, np.minimum(first + 1, source - 1), position - first
+
+    x0, x1, fx = taps(width, image.shape[1])
+    y0, y1, fy = taps(height, image.shape[0])
+    pixels = image.astype(np.float64)
+    fx = fx[None, :, None]
+    top = pixels[y0][:, x0] * (1 - fx) + pixels[y0][:, x1] * fx
+    bottom = pixels[y1][:, x0] * (1 - fx) + pixels[y1][:, x1] * fx
+    return top * (1 - fy[:, None, None]) + bottom * fy[:, None, None]
+
+
+def test_stretch_crop_equals_stretch_then_center_slice():
+    _require_phase3_runtime()
+    y, x = np.mgrid[0:480, 0:640]
+    frame = np.stack([x * 255 // 639, y * 255 // 479, (x + y) * 7 % 256], -1).astype(np.uint8)
+    cover = pyneat.ResizeFit.Cover
+    cropped = _resized(_resize_graph(224, 224, cover, stretch=(256, 256)), frame)
+    stretched = _resized(_resize_graph(256, 256, pyneat.ResizeFit.Stretch), frame)
+    assert np.array_equal(cropped, stretched[16:240, 16:240])
+    assert not np.array_equal(cropped,
+                              _resized(_resize_graph(224, 224, cover, shorter_side=256), frame))
+    assert not np.array_equal(cropped,
+                              _resized(_resize_graph(224, 224, pyneat.ResizeFit.Stretch), frame))
+    reference = np.clip(_half_pixel_bilinear(frame, 256, 256)[16:240, 16:240], 0, 255)
+    assert np.abs(cropped.astype(int) - reference.astype(np.uint8).astype(int)).max() <= 1
+
+    tensor = pyneat.Tensor.from_numpy(frame, copy=True, image_format=pyneat.PixelFormat.RGB)
+    with pytest.raises(pyneat.NeatError, match="smaller than the crop"):
+        _resize_graph(224, 224, cover, stretch=(200, 256)).build([tensor])
+
+
 @pytest.mark.parametrize("shape,axes", [((1, 8, 8, 4), "NHWC"), ((8, 8, 4), "HWC"),
                                        ((1, 8, 8, 4), "")])
 @pytest.mark.parametrize("with_quant_metadata", [False, True])

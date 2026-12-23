@@ -403,6 +403,8 @@ struct ProcessCvuStagePayload {
   /// normalization off.
   bool model_managed_preproc = false;
   std::optional<int> shorter_side;
+  int stretch_width = 0;
+  int stretch_height = 0;
   std::optional<float> rescale_factor;
   /// Original positive FP32 INT8 step, never reconstructed from a reciprocal.
   /// Model routes require agreement with the MPK quantizer; zero point stays model-owned.

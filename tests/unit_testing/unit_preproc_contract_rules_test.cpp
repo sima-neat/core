@@ -850,6 +850,38 @@ RUN_TEST(
         require(threw, "Quant(Model) must hard fail when route has no Quant stage");
       }
 
+#ifdef SIMA_NEAT_INTERNAL
+      // The Model route hands the stretch size to the kernel policy, which sizes the window.
+      {
+        const auto fixture = make_preproc_fixture("preproc_stretch_crop", 224);
+        const auto lower = [&](int stretch_width, int stretch_height) {
+          Model::Options model_opt;
+          model_opt.preprocess.kind = InputKind::Image;
+          model_opt.preprocess.color_convert.input_format = PreprocessColorFormat::RGB;
+          model_opt.preprocess.resize.enable = AutoFlag::On;
+          model_opt.preprocess.resize.mode = ResizeMode::Crop;
+          model_opt.preprocess.resize.stretch_width = stretch_width;
+          model_opt.preprocess.resize.stretch_height = stretch_height;
+          const PreprocOptions opt(Model(fixture.tar_path, model_opt));
+          require(opt.output_width() == 224 && opt.output_height() == 224,
+                  "the stretch size must not replace the model input size");
+          require(opt.compiled_contract != nullptr, "model must retain its preproc contract");
+          auto policy = opt.compiled_contract->payload;
+          require(policy.resize_mode == ResizeMode::Crop && policy.stretch_width == stretch_width &&
+                      policy.stretch_height == stretch_height,
+                  "Model lost the stretch size before the kernel policy");
+          if (policy.resolved_exec_backend.empty())
+            policy.resolved_exec_backend = "EVXX";
+          return pipeline_internal::sima::kernel_lowering::PreprocFrameAdapter::check_policy(
+              policy);
+        };
+        require(lower(256, 288).index() == lower(0, 0).index(),
+                "a stretch that covers the model input must lower like a cover crop");
+        require(lower(200, 256).index() != lower(256, 288).index(),
+                "a stretch smaller than the model input must fail at preparation");
+      }
+#endif
+
       {
         const auto fixture = make_preproc_fixture("preproc_unsupported_dtype");
         Model::Options model_opt;
@@ -1520,7 +1552,7 @@ RUN_TEST(
         const ResizeSpec legacy{AutoFlag::On, 640, 480, ResizeMode::Letterbox, 114, "BILINEAR"};
         require(legacy.scaling_type == "BILINEAR" && legacy.pad_value == 114 &&
                     legacy.placement == LetterboxPlacement::Center && !legacy.interpolation &&
-                    !legacy.shorter_side,
+                    !legacy.shorter_side && legacy.stretch_width == 0 && legacy.stretch_height == 0,
                 "positional ResizeSpec initializer changed meaning");
       }
 

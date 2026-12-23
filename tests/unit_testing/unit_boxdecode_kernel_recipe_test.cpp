@@ -2383,14 +2383,18 @@ auto detr_geometry_heads(BoxDecodeType type) {
   return heads;
 }
 
-void crop_source_geometry() {
+// A stretch crop maps through unequal axis scales: 640x480 -> 256x256, crop at (16, 16).
+void crop_source_geometry(bool stretch) {
   PreprocOptions options;
   options.set_input_shape({480, 640, 3});
   options.input_img_type = options.output_img_type = "RGB";
   options.set_output_shape({224, 224, 3});
   options.scaled_width = options.scaled_height = 224;
   options.resize_mode = ResizeMode::Crop;
-  options.shorter_side = 256;
+  if (stretch)
+    options.stretch_width = options.stretch_height = 256;
+  else
+    options.shorter_side = 256;
   options.output_dtype = "BF16";
   options.tessellate = false;
   options.single_output_handoff = true;
@@ -2409,9 +2413,10 @@ void crop_source_geometry() {
       const double upstream_scale = prior ? 2. : 1.;
       const double upstream_x = prior_crop ? 160. : 0.;
       const double upstream_y = prior_crop ? 120. : prior_letterbox ? -120. : 0.;
-      const double scale_x = upstream_scale * (640. / 341);
+      const double virtual_width = stretch ? 256 : 341, crop_x = stretch ? 16 : 58;
+      const double scale_x = upstream_scale * (640. / virtual_width);
       const double scale_y = upstream_scale * (480. / 256);
-      const double offset_x = upstream_scale * (58 * (640. / 341)) + upstream_x;
+      const double offset_x = upstream_scale * (crop_x * (640. / virtual_width)) + upstream_x;
       const double offset_y = upstream_scale * 30. + upstream_y;
       context.ingress.ingress_sample.reset();
       if (prior) {
@@ -3552,7 +3557,8 @@ int main(int argc, char** argv) {
     detr_padded_numerical_publication();
     focal_numerical_publication();
     focal_numerical_publication(true);
-    crop_source_geometry();
+    crop_source_geometry(false);
+    crop_source_geometry(true);
     composed_frontend_detection_geometry();
     families();
     oriented_contract_and_execution();

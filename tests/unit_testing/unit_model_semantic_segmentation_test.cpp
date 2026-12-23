@@ -138,6 +138,12 @@ void frame_geometry() {
   expect_rejected([&] { window(640, 427); }, "Crop discards", "lossy Crop");
   spec.shorter_side = 600;
   expect_rejected([&] { window(640, 640); }, "Crop discards", "shorter_side Crop");
+  spec.shorter_side.reset();
+  spec.stretch_width = spec.stretch_height = 512;
+  require(!window(640, 427), "a stretch to the canvas must decode directly");
+  spec.stretch_width = spec.stretch_height = 600;
+  expect_rejected([&] { window(640, 640); }, "Crop discards", "stretch Crop");
+  spec.stretch_width = spec.stretch_height = 0;
   spec.mode = ResizeMode::Stretch;
   spec.scaling_type = "no_scaling";
   require(!window(512, 512), "NO_SCALING permits canvas output");

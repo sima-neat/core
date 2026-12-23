@@ -252,6 +252,53 @@ RUN_TEST(
                            "configure Crop and antialiased sampling through preprocess.resize");
       }
 
+      // A stretch size replaces the cover/shorter-side virtual size of Crop.
+      {
+        Model::Options opt;
+        require(opt.preprocess.resize.stretch_width == 0 &&
+                    opt.preprocess.resize.stretch_height == 0,
+                "legacy default selected a stretch size");
+        opt.preprocess.resize.mode = ResizeMode::Crop;
+        opt.preprocess.resize.stretch_width = 256;
+        opt.preprocess.resize.stretch_height = 256;
+        const auto planned = plan_preprocess(opt, caps, kImageIngress);
+        const auto& resize = planned.resolved_plan.effective.resize;
+        require(planned.resolved_plan.enabled &&
+                    planned.resolved_plan.graph_family == PreprocessGraphFamily::Preproc &&
+                    planned.resolved_plan.resolved_kind == InputKind::Image &&
+                    resize.enable == AutoFlag::On && resize.stretch_width == 256 &&
+                    resize.stretch_height == 256 && resize.width == 0 && resize.height == 0,
+                "stretch crop was ignored or replaced output contract authority");
+        for (int fault = 0; fault < 6; ++fault) {
+          auto bad = opt;
+          if (fault == 0)
+            bad.preprocess.resize.mode = ResizeMode::Stretch;
+          if (fault == 1)
+            bad.preprocess.resize.shorter_side = 256;
+          if (fault == 2)
+            bad.preprocess.resize.stretch_height = 0;
+          if (fault == 3)
+            bad.preprocess.resize.stretch_width = 0;
+          if (fault == 4)
+            bad.preprocess.resize.stretch_width = 4097;
+          if (fault == 5)
+            bad.preprocess.resize.stretch_height = -256;
+          require_neat_error([&] { (void)plan_preprocess(bad, caps, kImageIngress); },
+                             fault < 2 ? kPipelineShape : kOptionOutOfRange,
+                             "stretch_width and stretch_height require Crop, both sizes in "
+                             "1..4096 and no shorter_side");
+        }
+        Model::Options transformed;
+        Transform transform;
+        transform.type = TransformType::Resize;
+        transform.resize.stretch_width = 256;
+        transform.resize.stretch_height = 256;
+        transformed.preprocess.transforms.push_back(transform);
+        require_neat_error([&] { (void)plan_preprocess(transformed, caps, kImageIngress); },
+                           kPipelineShape,
+                           "configure Crop and antialiased sampling through preprocess.resize");
+      }
+
       // Ordinary fixed options are real image intent, even without an
       // explicit kind/resize/normalize enable flag.
       {
