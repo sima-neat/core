@@ -449,17 +449,25 @@ At a high level, follow these steps:
 
 1. First declare the input fan-out `Graph` fragment
 2. Create the model inference `Graph` fragment that consumes `model_image` and produces `bbox`
-3. Combine the original image path and the `bbox` path into `render_inputs`
+3. Match the original image and its `bbox` into `render_inputs`
 4. Connect them all together into a final `Graph` called `app`
 
 #### Constructing the branching and merging example
 
-1. First create the fan-out using `Branch()` as seen above:
+1. First create the fan-out. A matching `Output` needs the size of the frames when the graph is built, so declare it on the `Input`:
 
     ```cpp
-    auto image_input_graph = simaai::neat::graphs::Branch(
-        "image_input",
-        {"model_image", "original_image"});
+    simaai::neat::InputOptions image_options;
+    image_options.payload_type = simaai::neat::PayloadType::Image;
+    image_options.format = simaai::neat::FormatTag::BGR;
+    image_options.width = 640;
+    image_options.height = 480;
+    image_options.depth = 3;
+    auto image_input = simaai::neat::nodes::Input("image_input", image_options);
+
+    simaai::neat::Graph image_input_graph("image_input_graph");
+    image_input_graph.connect(image_input, simaai::neat::nodes::Output("model_image"));
+    image_input_graph.connect(image_input, simaai::neat::nodes::Output("original_image"));
     ```
 
     `image_input_graph` will then be constructed as:
@@ -486,16 +494,19 @@ At a high level, follow these steps:
     ```
 
     :::note
-    This example assumes the selected model route emits decoded BBOX data. If the model emits raw inference tensors, add a model-specific `SimaBoxDecode` stage before `Output("bbox")`.
+    This example assumes the selected model route emits decoded BBOX data. Set `decode_type` in the model's options, for example to `BoxDecodeType::YoloV8`.
     :::
 
-3. Then create the fan-in `render_graph`:
+3. Then create the fan-in `render_graph`. A model's result has the capture time of its frame, so a limit of 0 ms joins each image with its own boxes:
 
     ```cpp
-    auto render_graph = simaai::neat::graphs::Combine(
-        {"original_image", "bbox"},
-        "render_inputs",
-        simaai::neat::CombinePolicy::ByFrame);
+    simaai::neat::OutputOptions render_options;
+    render_options.match_within = std::chrono::milliseconds(0);
+    auto render_inputs = simaai::neat::nodes::Output("render_inputs", render_options);
+
+    simaai::neat::Graph render_graph("render_graph");
+    render_graph.connect(simaai::neat::nodes::Input("original_image"), render_inputs);
+    render_graph.connect(simaai::neat::nodes::Input("bbox"), render_inputs);
     ```
 
     `render_graph` will then be constructed as:
@@ -518,21 +529,38 @@ At a high level, follow these steps:
 **The full example:**
 
 ```cpp
-simaai::neat::Model model("yolov8s_model.tar.gz");
+simaai::neat::Model::Options model_options;
+model_options.preprocess.kind = simaai::neat::InputKind::Image;
+model_options.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
+model_options.decode_type = simaai::neat::BoxDecodeType::YoloV8;
+model_options.score_threshold = 0.5F;
+model_options.top_k = 100;
+simaai::neat::Model model("yolov8s_model.tar.gz", model_options);
 
-auto image_input_graph = simaai::neat::graphs::Branch(
-    "image_input",
-    {"model_image", "original_image"});
+simaai::neat::InputOptions image_options;
+image_options.payload_type = simaai::neat::PayloadType::Image;
+image_options.format = simaai::neat::FormatTag::BGR;
+image_options.width = 640;
+image_options.height = 480;
+image_options.depth = 3;
+auto image_input = simaai::neat::nodes::Input("image_input", image_options);
+
+simaai::neat::Graph image_input_graph("image_input_graph");
+image_input_graph.connect(image_input, simaai::neat::nodes::Output("model_image"));
+image_input_graph.connect(image_input, simaai::neat::nodes::Output("original_image"));
 
 simaai::neat::Graph model_inference_graph("model_inference_graph");
 model_inference_graph.add(simaai::neat::nodes::Input("model_image"));
 model_inference_graph.add(model);
 model_inference_graph.add(simaai::neat::nodes::Output("bbox"));
 
-auto render_graph = simaai::neat::graphs::Combine(
-    {"original_image", "bbox"},
-    "render_inputs",
-    simaai::neat::CombinePolicy::ByFrame);
+simaai::neat::OutputOptions render_options;
+render_options.match_within = std::chrono::milliseconds(0);
+auto render_inputs = simaai::neat::nodes::Output("render_inputs", render_options);
+
+simaai::neat::Graph render_graph("render_graph");
+render_graph.connect(simaai::neat::nodes::Input("original_image"), render_inputs);
+render_graph.connect(simaai::neat::nodes::Input("bbox"), render_inputs);
 
 simaai::neat::Graph app("app");
 app.connect(image_input_graph, model_inference_graph);
@@ -541,15 +569,23 @@ app.connect(model_inference_graph, render_graph);
 
 auto run = app.build();
 
-auto image_sample =
-    simaai::neat::make_tensor_sample("image_input", image_tensor);
-image_sample.frame_id = 0;
-run.push("image_input", image_sample);
+simaai::neat::Stamp stamp;
+stamp.frame_id = 0;
+stamp.source_time = {
+    std::chrono::nanoseconds(std::chrono::steady_clock::now().time_since_epoch()).count(),
+    simaai::neat::ClockId::Monotonic};
+run.push("image_input", {image_tensor.with_stamp(stamp)});
 
-auto inputs = run.pull("render_inputs", std::chrono::milliseconds(-1));  // -1: no time limit
+auto inputs = run.pull("render_inputs", std::chrono::milliseconds(-1)); // -1: no time limit
+if (inputs) {
+  const auto& original_image = inputs["original_image"];
+  const auto& bbox = inputs["bbox"];
+}
 ```
 
-The executable example stops at `render_inputs`, which contains the matching `original_image` and `bbox` values. A downstream render or output node can consume that combined result, then save the rendered image to a file, display it, or send it elsewhere.
+`image_tensor` is a 640x480 BGR image in DSP memory, for example from `Tensor::from_cv_mat`. The executable example stops at `render_inputs`, which contains the matching `original_image` and `bbox` values. Your program can draw the boxes on the image, then save it to a file, display it, or send it elsewhere.
+
+This runs on the Dataflow backend, the default. [Match branches by capture time](/develop-apps/development-workflow/match-by-capture-time#pushed-model) says how many frames are kept and what the frames must have in common. On the GStreamer backend, use `graphs::Branch()` and `graphs::Combine()` with `CombinePolicy::ByFrame` instead, as shown above.
 
 ## Using named endpoints at runtime
 

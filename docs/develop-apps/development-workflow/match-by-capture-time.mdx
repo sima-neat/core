@@ -23,7 +23,7 @@ A branch is one of these:
 
 - what you push into an `Input`
 - the decoded frames of a camera: MIPI, USB or IP
-- the results of the model behind a camera
+- the results of a model, behind a camera or behind an `Input` you push frames into
 
 ## Match two inputs
 
@@ -190,6 +190,74 @@ app.connect(pyneat.nodes.input("cloud", points_input), scene)
 - Several cameras, each with or without its model, can go into one match, and one camera can go into several.
 - The camera's frames are on `ClockId::Monotonic`, so what you push beside them must be too.
 
+## Match pushed frames with their model's results {#pushed-model}
+
+When you push the frames yourself, connect the `Input` to the match and to the model:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+InputOptions image_input; // every frame has this size
+image_input.payload_type = PayloadType::Image;
+image_input.format = FormatTag::BGR;
+image_input.width = 640;
+image_input.height = 480;
+image_input.depth = 3;
+
+const auto image = nodes::Input("image", image_input);
+const auto objects = nodes::Output("objects");
+const auto scene = nodes::Output("scene", {.match_within = 0ms});
+
+Graph app;
+app.connect(image, scene);
+app.connect(image, detector).connect(detector, objects).connect(objects, scene);
+Run run = app.build();
+
+run.push("image", {stamped(frame, captured_ns)});
+const Result<TensorList> result = run.pull("scene", 1000ms);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+image_input = pyneat.InputOptions()  # every frame has this size
+image_input.payload_type = pyneat.PayloadType.Image
+image_input.format = pyneat.FormatTag.BGR
+image_input.width = 640
+image_input.height = 480
+image_input.depth = 3
+
+image = pyneat.nodes.input("image", image_input)
+objects = pyneat.nodes.output("objects")
+options = pyneat.OutputOptions()
+options.match_within_ms = 0
+scene = pyneat.nodes.output("scene", options)
+
+app = pyneat.Graph()
+app.connect(image, scene)
+app.connect(image, detector).connect(detector, objects).connect(objects, scene)
+run = app.build()
+
+tensor = pyneat.Tensor.from_numpy(
+    frame, copy=True, image_format=pyneat.PixelFormat.BGR, memory=pyneat.TensorMemory.DSP)
+stamp = pyneat.Stamp(source_time=pyneat.TimePoint(captured_ns, pyneat.ClockId.Monotonic))
+run.push("image", [tensor.with_stamp(stamp)])
+result = run.pull_result("scene", 1000)
+```
+
+</CodeTab>
+</CodeTabs>
+
+`frame` is a 640x480 BGR image in DSP memory, which a model reads without a copy. `result["image"]` is the frame you pushed, and `result["objects"]` is what the model found in it.
+
+- **A model's result has the time and the `frame_id` of its frame**, so `match_within = 0` is enough for the two.
+- **No frame is lost while the model works.** The match keeps a frame until its result comes, and a `push` waits while `RunOptions::queue_depth` frames are in front of the model. This holds for `push`. A `try_push` with a dropping `OverflowPolicy` drops frames there as in any graph.
+- **All frames have the size the input declares.** `Graph::build` refuses an input without `width` and `height`, and a `push` refuses a frame of another size: resize it before you push it.
+- An input can go to several models and have an `Output` of its own as well. The models read the same kind of frame: all of them BGR, for example.
+- Leave out the match, and the same connections still work: one `Output` with the frames and one with the results.
+
 ## Read a result by branch name
 
 `result["cloud"]` is the item of the branch `cloud`. Another name throws `std::out_of_range` (Python: `KeyError`), and the text lists the branches. The list, `*result` in C++ and `result.value()` in Python, holds the items in the order you connected the branches.
@@ -284,7 +352,7 @@ With `OutputOptions::EveryFrame(n)` up to `n` results wait for you. When that qu
 | --- | --- | --- |
 | MIPI camera | The end of the sensor frame's arrival, before the ISP | Steady. Beside another sensor there is a constant offset: the readout and about half the exposure. |
 | USB or IP camera | The frame's arrival on the board | It includes the camera's own processing and the transfer, whose delay varies. |
-| A model behind a camera | The time of the frame it ran on | Any limit beside the same camera's frames, also `0`. |
+| A model behind a camera or an input | The time of the frame it ran on | Any limit beside the same frames, also `0`. |
 | A pushed item | What you put in its stamp | Read the clock when the sensor measured, not when you push. |
 
 See [each frame's capture time](/reference/nodes/camera-input#frame-time) for the exposure and the sender's wall clock.
@@ -296,10 +364,13 @@ A match keeps some items of each branch while it waits for the others:
 | Branch | Items kept |
 | --- | --- |
 | An input, a camera or its model | up to 16 |
+| Every input, and the models behind them, in a match with a model behind an input | up to `queue_depth` + 3 x the stages of that model, at least 16 |
 | A camera above 30 frames per second, or its model | up to 32 |
 | A branch of `reuse_last` with items of at most 4 KiB | up to 256 |
 
 The frame rate is the one the camera's options or its stream state. A camera that states none counts as a slow one.
+
+The stages of a model are its preprocessing, its inference and its box decoding, as far as it has them. With the default `queue_depth` of 4 and three stages that is 13, so 16 items are kept; with a `queue_depth` of 32 it is 41. With several models in the match, the one with the most stages counts.
 
 When a branch runs further ahead than that, the store is too small and **results are lost**: the oldest items stay, and each new item replaces the newest one kept. So push every branch as its items are captured, from one thread per sensor if you need to. Do not push all of one branch first and then all of the next.
 
@@ -309,7 +380,9 @@ A fast branch beside a slow model loses results when the model's results come to
 its rate x (how old the slow branch's items are when they arrive + the time between two of them) + 2
 ```
 
-Beside a detector that gives a result every 100 ms, each 200 ms old, a 30 Hz branch needs 11 places and a 60 Hz branch 20. A 60 Hz camera has them. An input pushed at 60 Hz does not: push it at a lower rate, or name it in `reuse_last` if its last item is enough.
+Beside a camera's detector that gives a result every 100 ms, each 200 ms old, a 30 Hz branch needs 11 places and a 60 Hz branch 20. A 60 Hz camera has them. An input pushed at 60 Hz does not: push it at a lower rate, or name it in `reuse_last` if its last item is enough.
+
+Beside a model behind an input the table's number is enough for everything you push once per frame: such a branch is never further ahead than the frames are, whatever the model's latency. Points you push twice per frame are twice as far ahead. Push them once per frame, or lower `queue_depth`, so that fewer frames wait in front of the model.
 
 ### Memory
 
@@ -319,6 +392,8 @@ The items of a match stay in the buffers of the input or camera that delivered t
 | --- | --- | --- |
 | 1920x1080 NV12 | 50 MB | 100 MB |
 | 3840x2160 NV12 | 199 MB | 398 MB |
+
+An input's frames count the same way: the items kept, from the table above, times the size of one frame. For 1920x1080 BGR and 16 items that is 100 MB. Each step of `queue_depth` adds up to three more frames.
 
 A MIPI camera has at most 128 buffers. With the default options that is enough for four matches at up to 30 frames per second, or two above. `Graph::build` refuses more, and the message says what to change. Use one match, and read the frames for everything else from its results.
 
@@ -339,7 +414,7 @@ On a clock other than `ClockId::Monotonic` the message compares the branches wit
 
 A `push` to a branch is refused with `misconfig.input_shape` when the item has no capture time, or one on another clock than the match: the camera's, or that of the items before it. A `Sample` names no clock, so push tensors into a match.
 
-After `run.close_input()` the results already matched can still be pulled. Then the `Output` is closed, and the message names the branch that ended it: `"cloud" was closed`. This ends a match with a camera too, because one of its branches is over. The camera's own `Output`s go on until `run.stop()`.
+After `run.close_input()` a model first finishes the frames you pushed before, and the results matched until then can still be pulled. Then the `Output` is closed, and the message names the branch that ended it: `"cloud" was closed`. This ends a match with a camera too, because one of its branches is over. The camera's own `Output`s go on until `run.stop()`.
 
 A camera of a match behaves as it does without one:
 
@@ -349,7 +424,8 @@ A camera of a match behaves as it does without one:
 
 ## Limits in this version
 
-- A branch is not a camera's encoded stream, the output of a model you push to, or cameras joined into one model. `Graph::build` refuses them and says why. To match a pushed model's results, pull them and push them with the stamp of their frame.
+- A branch is not a camera's encoded stream, cameras joined into one model, or a model behind another model. `Graph::build` refuses them and says why.
+- A model of several inputs is not in a match. Run it by itself, pull its results, and push them into an input of the match with the stamp of their frame.
 - A camera cannot be in a match and also in a `GraphLinkPolicy::RealtimeLatestByStream` link of the same graph.
 - When the results of a camera's model also go to an `Output` of their own, pull that one too: a full one stops the model, and with it the match's branch.
 - The results of a match go to `Output`s, not into a model or another match.

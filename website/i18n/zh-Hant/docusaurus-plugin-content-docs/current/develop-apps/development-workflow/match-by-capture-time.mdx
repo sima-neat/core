@@ -23,7 +23,7 @@ Neat 會挑選時間最接近的項目，每個項目只使用一次，並丟棄
 
 - 您 push 到 `Input` 的內容
 - 攝影機的已解碼影格：MIPI、USB 或 IP
-- 攝影機後方模型的結果
+- 模型的結果，該模型位於攝影機後方，或位於您 push 影格的 `Input` 後方
 
 ## 匹配兩個輸入
 
@@ -190,6 +190,74 @@ app.connect(pyneat.nodes.input("cloud", points_input), scene)
 - 多部攝影機，無論有無模型，都可以進入同一個匹配；一部攝影機也可以進入多個匹配。
 - 攝影機的影格使用 `ClockId::Monotonic`，因此與它們一起 push 的項目也必須使用同一時鐘。
 
+## 將 push 的影格與其模型的結果匹配 {#pushed-model}
+
+當您自行 push 影格時，請將 `Input` 同時連接到匹配和模型：
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+InputOptions image_input; // every frame has this size
+image_input.payload_type = PayloadType::Image;
+image_input.format = FormatTag::BGR;
+image_input.width = 640;
+image_input.height = 480;
+image_input.depth = 3;
+
+const auto image = nodes::Input("image", image_input);
+const auto objects = nodes::Output("objects");
+const auto scene = nodes::Output("scene", {.match_within = 0ms});
+
+Graph app;
+app.connect(image, scene);
+app.connect(image, detector).connect(detector, objects).connect(objects, scene);
+Run run = app.build();
+
+run.push("image", {stamped(frame, captured_ns)});
+const Result<TensorList> result = run.pull("scene", 1000ms);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+image_input = pyneat.InputOptions()  # every frame has this size
+image_input.payload_type = pyneat.PayloadType.Image
+image_input.format = pyneat.FormatTag.BGR
+image_input.width = 640
+image_input.height = 480
+image_input.depth = 3
+
+image = pyneat.nodes.input("image", image_input)
+objects = pyneat.nodes.output("objects")
+options = pyneat.OutputOptions()
+options.match_within_ms = 0
+scene = pyneat.nodes.output("scene", options)
+
+app = pyneat.Graph()
+app.connect(image, scene)
+app.connect(image, detector).connect(detector, objects).connect(objects, scene)
+run = app.build()
+
+tensor = pyneat.Tensor.from_numpy(
+    frame, copy=True, image_format=pyneat.PixelFormat.BGR, memory=pyneat.TensorMemory.DSP)
+stamp = pyneat.Stamp(source_time=pyneat.TimePoint(captured_ns, pyneat.ClockId.Monotonic))
+run.push("image", [tensor.with_stamp(stamp)])
+result = run.pull_result("scene", 1000)
+```
+
+</CodeTab>
+</CodeTabs>
+
+`frame` 是位於 DSP 記憶體中的 640x480 BGR 影像，模型會直接讀取而不複製。`result["image"]` 是您 push 的影格，而 `result["objects"]` 是模型在其中找到的內容。
+
+- **模型的結果帶有其影格的時間和 `frame_id`**，因此對這兩者而言，`match_within = 0` 就足夠。
+- **模型工作時不會遺失任何影格。** 匹配會保留影格，直到其結果到來；當模型前方有 `RunOptions::queue_depth` 個影格時，`push` 會等待。這適用於 `push`。使用會丟棄項目的 `OverflowPolicy` 的 `try_push`，則和在任何圖中一樣，會在該處丟棄影格。
+- **所有影格都具有輸入所宣告的大小。** `Graph::build` 會拒絕沒有 `width` 和 `height` 的輸入，而 `push` 會拒絕其他大小的影格：請在 push 之前調整其大小。
+- 一個輸入可以連接到多個模型，也可以同時擁有自己的 `Output`。這些模型讀取同一種影格：例如全部都是 BGR。
+- 省略匹配時，相同的連接仍然有效：一個 `Output` 提供影格，另一個提供結果。
+
 ## 依分支名稱讀取結果
 
 `result["cloud"]` 是分支 `cloud` 的項目。使用其他名稱會擲出 `std::out_of_range`（Python 為 `KeyError`），其文字會列出各分支。清單（C++ 為 `*result`，Python 為 `result.value()`）依您連接分支的順序存放項目。
@@ -284,7 +352,7 @@ run = app.build()
 | --- | --- | --- |
 | MIPI 攝影機 | 感測器影格抵達完成的時間，在 ISP 之前 | 穩定。與其他感測器搭配時有固定的偏移：讀出時間加上約一半的曝光時間。 |
 | USB 或 IP 攝影機 | 影格抵達板子的時間 | 包含攝影機自身的處理與傳輸，其延遲會變動。 |
-| 攝影機後方的模型 | 它所處理影格的時間 | 搭配同一部攝影機的影格時，任何上限皆可，包括 `0`。 |
+| 攝影機或輸入後方的模型 | 它所處理影格的時間 | 搭配相同的影格時，任何上限皆可，包括 `0`。 |
 | push 的項目 | 您填入其戳記的時間 | 請在感測器量測時讀取時鐘，而不是在 push 時。 |
 
 關於曝光與傳送端的實際時間，請參閱[每個影格的擷取時間](/reference/nodes/camera-input#frame-time)。
@@ -296,10 +364,13 @@ run = app.build()
 | 分支 | 保留的項目 |
 | --- | --- |
 | 輸入、攝影機或其模型 | 最多 16 個 |
+| 匹配中有輸入後方的模型時，每個輸入及其後方的模型 | 最多 `queue_depth` + 3 × 該模型的階段數，至少 16 個 |
 | 每秒超過 30 個影格的攝影機，或其模型 | 最多 32 個 |
 | 項目不超過 4 KiB 的 `reuse_last` 分支 | 最多 256 個 |
 
 影格率是攝影機的選項或其串流所指明的值。未指明影格率的攝影機視為較慢的攝影機。
+
+模型的階段是指其前處理、推論和邊界框解碼，視該模型具備哪些而定。預設的 `queue_depth` 為 4，三個階段就是 13，因此會保留 16 個項目；`queue_depth` 為 32 時則是 41 個。匹配中有多個模型時，以階段最多的模型為準。
 
 當某個分支領先超過這個數量時，存放空間便不足，**結果會遺失**：最舊的項目會留下，而每個新項目會取代已保留項目中最新的一個。因此請在每個分支的項目擷取完成時就 push，必要時為每個感測器使用一個執行緒。不要先 push 完一個分支的所有項目，再 push 下一個分支的所有項目。
 
@@ -309,7 +380,9 @@ run = app.build()
 its rate x (how old the slow branch's items are when they arrive + the time between two of them) + 2
 ```
 
-也就是將較慢分支的項目在抵達時已有多舊，加上其兩個項目之間的間隔，乘以較快分支的速率，再加 2。若搭配每 100 ms 產生一個結果、且每個結果已有 200 ms 之久的偵測器，30 Hz 的分支需要 11 個位置，60 Hz 的分支需要 20 個。60 Hz 的攝影機有這麼多位置。以 60 Hz push 的輸入則沒有：請以較低的速率 push，或者若只需要它的最後一個項目，請在 `reuse_last` 中指定它。
+也就是將較慢分支的項目在抵達時已有多舊，加上其兩個項目之間的間隔，乘以較快分支的速率，再加 2。若搭配攝影機的偵測器，它每 100 ms 產生一個結果、且每個結果已有 200 ms 之久，30 Hz 的分支需要 11 個位置，60 Hz 的分支需要 20 個。60 Hz 的攝影機有這麼多位置。以 60 Hz push 的輸入則沒有：請以較低的速率 push，或者若只需要它的最後一個項目，請在 `reuse_last` 中指定它。
+
+搭配輸入後方的模型時，對於每個影格 push 一次的所有內容，表中的數量就足夠：無論模型的延遲多長，這樣的分支都不會比影格領先更多。每個影格 push 兩次的點雲會領先兩倍。請每個影格只 push 一次，或調低 `queue_depth`，讓模型前方等待的影格變少。
 
 ### 記憶體
 
@@ -319,6 +392,8 @@ its rate x (how old the slow branch's items are when they arrive + the time betw
 | --- | --- | --- |
 | 1920x1080 NV12 | 50 MB | 100 MB |
 | 3840x2160 NV12 | 199 MB | 398 MB |
+
+輸入的影格以相同方式計算：上表中保留的項目數，乘以一個影格的大小。以 1920x1080 BGR 和 16 個項目計算，就是 100 MB。`queue_depth` 每增加 1，最多會多出三個影格。
 
 MIPI 攝影機最多有 128 個緩衝區。使用預設選項時，每秒不超過 30 個影格足以供四個匹配使用，超過則可供兩個使用。若需要更多，`Graph::build` 會拒絕，而訊息會說明該修改什麼。請使用一個匹配，並從其結果讀取其他用途所需的影格。
 
@@ -339,7 +414,7 @@ MIPI 攝影機最多有 128 個緩衝區。使用預設選項時，每秒不超�
 
 當項目沒有擷取時間，或其時間所用的時鐘與匹配不同時，對分支的 `push` 會以 `misconfig.input_shape` 遭拒絕。匹配的時鐘是攝影機的時鐘，或先前項目的時鐘。`Sample` 不會指明時鐘，因此請將張量 push 到匹配中。
 
-在 `run.close_input()` 之後，仍可 pull 已匹配的結果。之後 `Output` 便會關閉，而訊息會指出結束它的分支：`"cloud" was closed`。含有攝影機的匹配也會因此結束，因為它的一個分支已經結束。攝影機自己的 `Output` 會持續到 `run.stop()`。
+在 `run.close_input()` 之後，模型會先完成您先前 push 的影格，而到那時為止已匹配的結果仍可 pull。之後 `Output` 便會關閉，而訊息會指出結束它的分支：`"cloud" was closed`。含有攝影機的匹配也會因此結束，因為它的一個分支已經結束。攝影機自己的 `Output` 會持續到 `run.stop()`。
 
 匹配中的攝影機與沒有匹配時的行為相同：
 
@@ -349,7 +424,8 @@ MIPI 攝影機最多有 128 個緩衝區。使用預設選項時，每秒不超�
 
 ## 此版本的限制
 
-- 攝影機的編碼串流、您 push 資料的模型之輸出，或合併到同一個模型的多部攝影機，都不能作為分支。`Graph::build` 會拒絕它們並說明原因。要匹配 push 模型的結果，請先 pull 它們，再以其影格的戳記 push。
+- 攝影機的編碼串流、合併到同一個模型的多部攝影機，或位於另一個模型後方的模型，都不能作為分支。`Graph::build` 會拒絕它們並說明原因。
+- 具有多個輸入的模型不能位於匹配中。請單獨執行它，pull 其結果，再以其影格的戳記 push 到匹配的輸入。
 - 攝影機不能同時位於匹配和同一個圖的 `GraphLinkPolicy::RealtimeLatestByStream` 連結中。
 - 當攝影機模型的結果也送往自己的 `Output` 時，也請從那裡 pull：若它已滿，模型就會停止，匹配的分支也會隨之停止。
 - 匹配的結果會送往 `Output`，不會送入模型或另一個匹配。

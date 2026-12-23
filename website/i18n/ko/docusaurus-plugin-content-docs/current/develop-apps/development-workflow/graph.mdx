@@ -440,17 +440,25 @@ image_input                                     render_inputs
 
 1. 먼저 입력 팬아웃 `Graph` 조각을 선언합니다.
 2. `model_image`를 입력으로 받아 `bbox`를 출력하는 모델 추론 `Graph` 조각을 생성합니다.
-3. 원본 이미지 경로와 `bbox` 경로를 결합하여 `render_inputs`를 만듭니다.
+3. 원본 이미지와 해당 `bbox`를 매칭하여 `render_inputs`를 만듭니다.
 4. 모두 연결하여 최종 결과물을 만드십시오. `Graph` 라고 불리는 `app`
 
 #### 분기 및 병합 예제 구성
 
-1. 먼저 위에서 설명한 대로 `Branch()`를 사용하여 팬아웃을 생성합니다.
+1. 먼저 팬아웃을 생성합니다. 매칭하는 `Output`은 그래프를 빌드할 때 프레임의 크기가 필요하므로 `Input`에 선언하세요.
 
     ```cpp
-    auto image_input_graph = simaai::neat::graphs::Branch(
-        "image_input",
-        {"model_image", "original_image"});
+    simaai::neat::InputOptions image_options;
+    image_options.payload_type = simaai::neat::PayloadType::Image;
+    image_options.format = simaai::neat::FormatTag::BGR;
+    image_options.width = 640;
+    image_options.height = 480;
+    image_options.depth = 3;
+    auto image_input = simaai::neat::nodes::Input("image_input", image_options);
+
+    simaai::neat::Graph image_input_graph("image_input_graph");
+    image_input_graph.connect(image_input, simaai::neat::nodes::Output("model_image"));
+    image_input_graph.connect(image_input, simaai::neat::nodes::Output("original_image"));
     ```
 
     `image_input_graph`는 다음과 같이 구성됩니다.
@@ -477,15 +485,19 @@ image_input                                     render_inputs
     ```
 
     :::note
-    이 예제에서는 선택한 모델 경로에서 디코딩된 BBOX 데이터를 출력한다고 가정합니다. 모델이 원시 추론 텐서를 출력하는 경우, `Output("bbox")` 전에 모델에 특화된 `SimaBoxDecode` 단계를 추가합니다.
+    이 예제에서는 선택한 모델 경로에서 디코딩된 BBOX 데이터를 출력한다고 가정합니다. 모델의 옵션에서 `decode_type`을 예를 들어 `BoxDecodeType::YoloV8`로 설정하세요.
+    :::
 
-3. 다음으로 팬인 `render_graph`를 생성합니다.
+3. 다음으로 팬인 `render_graph`를 생성합니다. 모델의 결과는 해당 프레임의 캡처 시각을 가지므로, 한계를 0 ms로 두면 각 이미지가 자기 박스와 짝지어집니다.
 
     ```cpp
-    auto render_graph = simaai::neat::graphs::Combine(
-        {"original_image", "bbox"},
-        "render_inputs",
-        simaai::neat::CombinePolicy::ByFrame);
+    simaai::neat::OutputOptions render_options;
+    render_options.match_within = std::chrono::milliseconds(0);
+    auto render_inputs = simaai::neat::nodes::Output("render_inputs", render_options);
+
+    simaai::neat::Graph render_graph("render_graph");
+    render_graph.connect(simaai::neat::nodes::Input("original_image"), render_inputs);
+    render_graph.connect(simaai::neat::nodes::Input("bbox"), render_inputs);
     ```
 
     그러면 `render_graph`가 다음과 같이 구성됩니다.
@@ -508,21 +520,38 @@ image_input                                     render_inputs
 **전체 예제:**
 
 ```cpp
-simaai::neat::Model model("yolov8s_model.tar.gz");
+simaai::neat::Model::Options model_options;
+model_options.preprocess.kind = simaai::neat::InputKind::Image;
+model_options.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
+model_options.decode_type = simaai::neat::BoxDecodeType::YoloV8;
+model_options.score_threshold = 0.5F;
+model_options.top_k = 100;
+simaai::neat::Model model("yolov8s_model.tar.gz", model_options);
 
-auto image_input_graph = simaai::neat::graphs::Branch(
-    "image_input",
-    {"model_image", "original_image"});
+simaai::neat::InputOptions image_options;
+image_options.payload_type = simaai::neat::PayloadType::Image;
+image_options.format = simaai::neat::FormatTag::BGR;
+image_options.width = 640;
+image_options.height = 480;
+image_options.depth = 3;
+auto image_input = simaai::neat::nodes::Input("image_input", image_options);
+
+simaai::neat::Graph image_input_graph("image_input_graph");
+image_input_graph.connect(image_input, simaai::neat::nodes::Output("model_image"));
+image_input_graph.connect(image_input, simaai::neat::nodes::Output("original_image"));
 
 simaai::neat::Graph model_inference_graph("model_inference_graph");
 model_inference_graph.add(simaai::neat::nodes::Input("model_image"));
 model_inference_graph.add(model);
 model_inference_graph.add(simaai::neat::nodes::Output("bbox"));
 
-auto render_graph = simaai::neat::graphs::Combine(
-    {"original_image", "bbox"},
-    "render_inputs",
-    simaai::neat::CombinePolicy::ByFrame);
+simaai::neat::OutputOptions render_options;
+render_options.match_within = std::chrono::milliseconds(0);
+auto render_inputs = simaai::neat::nodes::Output("render_inputs", render_options);
+
+simaai::neat::Graph render_graph("render_graph");
+render_graph.connect(simaai::neat::nodes::Input("original_image"), render_inputs);
+render_graph.connect(simaai::neat::nodes::Input("bbox"), render_inputs);
 
 simaai::neat::Graph app("app");
 app.connect(image_input_graph, model_inference_graph);
@@ -531,15 +560,23 @@ app.connect(model_inference_graph, render_graph);
 
 auto run = app.build();
 
-auto image_sample =
-    simaai::neat::make_tensor_sample("image_input", image_tensor);
-image_sample.frame_id = 0;
-run.push("image_input", image_sample);
+simaai::neat::Stamp stamp;
+stamp.frame_id = 0;
+stamp.source_time = {
+    std::chrono::nanoseconds(std::chrono::steady_clock::now().time_since_epoch()).count(),
+    simaai::neat::ClockId::Monotonic};
+run.push("image_input", {image_tensor.with_stamp(stamp)});
 
-auto inputs = run.pull("render_inputs", std::chrono::milliseconds(-1));  // -1: no time limit
+auto inputs = run.pull("render_inputs", std::chrono::milliseconds(-1)); // -1: no time limit
+if (inputs) {
+  const auto& original_image = inputs["original_image"];
+  const auto& bbox = inputs["bbox"];
+}
 ```
 
-실행 가능한 예제는 일치하는 `original_image` 및 `bbox` 값을 포함하는 `render_inputs`에서 중단됩니다. 후속 렌더링 또는 출력 노드는 해당 결합된 결과를 활용하여 렌더링된 이미지를 파일에 저장하거나, 화면에 표시하거나, 다른 곳으로 전송할 수 있습니다.
+`image_tensor`는 DSP 메모리에 있는 640x480 BGR 이미지이며, 예를 들어 `Tensor::from_cv_mat`으로 만듭니다. 실행 가능한 예제는 일치하는 `original_image` 및 `bbox` 값을 포함하는 `render_inputs`에서 끝납니다. 프로그램에서 이미지에 박스를 그린 다음 파일에 저장하거나, 화면에 표시하거나, 다른 곳으로 전송할 수 있습니다.
+
+이 예제는 기본값인 Dataflow 백엔드에서 실행됩니다. 보관하는 프레임의 수와 프레임이 공통으로 갖추어야 할 조건은 [캡처 시각으로 브랜치 매칭하기](/develop-apps/development-workflow/match-by-capture-time#pushed-model)를 참조하세요. GStreamer 백엔드에서는 그 대신 위에서 설명한 대로 `graphs::Branch()`와, `CombinePolicy::ByFrame`을 지정한 `graphs::Combine()`을 사용하세요.
 
 ## 런타임에 명명된 엔드포인트를 사용하는 방법
 

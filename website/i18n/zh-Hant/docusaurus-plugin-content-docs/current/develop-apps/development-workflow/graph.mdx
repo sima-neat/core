@@ -432,17 +432,25 @@ image_input                                     render_inputs
 
 1. 首先宣告輸入分叉 `Graph` 片段。
 2. 建立模型推論 `Graph` 片段，該片段會接收 `model_image` 並產生 `bbox`。
-3. 將原始影像路徑和 `bbox` 路徑合併到 `render_inputs` 中。
+3. 將原始影像與其 `bbox` 匹配到 `render_inputs` 中。
 4. 將它們全部連接在一起，形成一個最終的 `Graph`，稱為 `app`。
 
 #### 建置分支和合併範例
 
-1. 首先使用 `Branch()` 建立分叉，如上所示：
+1. 首先建立分叉。進行匹配的 `Output` 在建置圖時就需要影格的大小，因此請在 `Input` 上宣告它：
 
     ```cpp
-    auto image_input_graph = simaai::neat::graphs::Branch(
-        "image_input",
-        {"model_image", "original_image"});
+    simaai::neat::InputOptions image_options;
+    image_options.payload_type = simaai::neat::PayloadType::Image;
+    image_options.format = simaai::neat::FormatTag::BGR;
+    image_options.width = 640;
+    image_options.height = 480;
+    image_options.depth = 3;
+    auto image_input = simaai::neat::nodes::Input("image_input", image_options);
+
+    simaai::neat::Graph image_input_graph("image_input_graph");
+    image_input_graph.connect(image_input, simaai::neat::nodes::Output("model_image"));
+    image_input_graph.connect(image_input, simaai::neat::nodes::Output("original_image"));
     ```
 
     接著，`image_input_graph` 將會以以下方式建構：
@@ -469,16 +477,19 @@ image_input                                     render_inputs
     ```
 
     :::note
-    這個範例假設選取的模型路徑會輸出已解碼的 BBOX 資料。如果模型輸出原始的推論張量，請在 `Output("bbox")` 之前新增一個特定於模型的 `SimaBoxDecode` 階段。
+    這個範例假設選取的模型路徑會輸出已解碼的 BBOX 資料。請在模型的選項中設定 `decode_type`，例如設為 `BoxDecodeType::YoloV8`。
     :::
 
-3. 然後建立匯聚圖 `render_graph`：
+3. 然後建立匯聚圖 `render_graph`。模型的結果帶有其影格的擷取時間，因此 0 ms 的上限會將每張影像與它自己的邊界框結合：
 
     ```cpp
-    auto render_graph = simaai::neat::graphs::Combine(
-        {"original_image", "bbox"},
-        "render_inputs",
-        simaai::neat::CombinePolicy::ByFrame);
+    simaai::neat::OutputOptions render_options;
+    render_options.match_within = std::chrono::milliseconds(0);
+    auto render_inputs = simaai::neat::nodes::Output("render_inputs", render_options);
+
+    simaai::neat::Graph render_graph("render_graph");
+    render_graph.connect(simaai::neat::nodes::Input("original_image"), render_inputs);
+    render_graph.connect(simaai::neat::nodes::Input("bbox"), render_inputs);
     ```
 
     接著，`render_graph` 將會被建構如下：
@@ -501,21 +512,38 @@ image_input                                     render_inputs
 **完整的範例：**
 
 ```cpp
-simaai::neat::Model model("yolov8s_model.tar.gz");
+simaai::neat::Model::Options model_options;
+model_options.preprocess.kind = simaai::neat::InputKind::Image;
+model_options.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
+model_options.decode_type = simaai::neat::BoxDecodeType::YoloV8;
+model_options.score_threshold = 0.5F;
+model_options.top_k = 100;
+simaai::neat::Model model("yolov8s_model.tar.gz", model_options);
 
-auto image_input_graph = simaai::neat::graphs::Branch(
-    "image_input",
-    {"model_image", "original_image"});
+simaai::neat::InputOptions image_options;
+image_options.payload_type = simaai::neat::PayloadType::Image;
+image_options.format = simaai::neat::FormatTag::BGR;
+image_options.width = 640;
+image_options.height = 480;
+image_options.depth = 3;
+auto image_input = simaai::neat::nodes::Input("image_input", image_options);
+
+simaai::neat::Graph image_input_graph("image_input_graph");
+image_input_graph.connect(image_input, simaai::neat::nodes::Output("model_image"));
+image_input_graph.connect(image_input, simaai::neat::nodes::Output("original_image"));
 
 simaai::neat::Graph model_inference_graph("model_inference_graph");
 model_inference_graph.add(simaai::neat::nodes::Input("model_image"));
 model_inference_graph.add(model);
 model_inference_graph.add(simaai::neat::nodes::Output("bbox"));
 
-auto render_graph = simaai::neat::graphs::Combine(
-    {"original_image", "bbox"},
-    "render_inputs",
-    simaai::neat::CombinePolicy::ByFrame);
+simaai::neat::OutputOptions render_options;
+render_options.match_within = std::chrono::milliseconds(0);
+auto render_inputs = simaai::neat::nodes::Output("render_inputs", render_options);
+
+simaai::neat::Graph render_graph("render_graph");
+render_graph.connect(simaai::neat::nodes::Input("original_image"), render_inputs);
+render_graph.connect(simaai::neat::nodes::Input("bbox"), render_inputs);
 
 simaai::neat::Graph app("app");
 app.connect(image_input_graph, model_inference_graph);
@@ -524,15 +552,23 @@ app.connect(model_inference_graph, render_graph);
 
 auto run = app.build();
 
-auto image_sample =
-    simaai::neat::make_tensor_sample("image_input", image_tensor);
-image_sample.frame_id = 0;
-run.push("image_input", image_sample);
+simaai::neat::Stamp stamp;
+stamp.frame_id = 0;
+stamp.source_time = {
+    std::chrono::nanoseconds(std::chrono::steady_clock::now().time_since_epoch()).count(),
+    simaai::neat::ClockId::Monotonic};
+run.push("image_input", {image_tensor.with_stamp(stamp)});
 
-auto inputs = run.pull("render_inputs", std::chrono::milliseconds(-1));  // -1: no time limit
+auto inputs = run.pull("render_inputs", std::chrono::milliseconds(-1)); // -1: no time limit
+if (inputs) {
+  const auto& original_image = inputs["original_image"];
+  const auto& bbox = inputs["bbox"];
+}
 ```
 
-可執行範例會在 `render_inputs` 處停止，其中包含對應的 `original_image` 和 `bbox` 值。後續的渲染或輸出節點可以消耗該組合結果，然後將渲染後的影像儲存到檔案中、顯示它，或將其傳送到其他位置。
+`image_tensor` 是位於 DSP 記憶體中的 640x480 BGR 影像，例如來自 `Tensor::from_cv_mat`。可執行範例會在 `render_inputs` 處停止，其中包含對應的 `original_image` 和 `bbox` 值。您的程式可以在影像上繪製邊界框，然後將其儲存到檔案中、顯示它，或將其傳送到其他位置。
+
+此範例在預設的 Dataflow 後端上執行。關於會保留多少影格，以及影格必須具備哪些共同條件，請參閱[依擷取時間匹配分支](/develop-apps/development-workflow/match-by-capture-time#pushed-model)。在 GStreamer 後端上，請改用 `graphs::Branch()`，以及搭配 `CombinePolicy::ByFrame` 的 `graphs::Combine()`，如上所示。
 
 ## 在執行階段使用具名端點
 

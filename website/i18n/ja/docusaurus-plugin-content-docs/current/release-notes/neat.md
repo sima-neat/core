@@ -23,7 +23,7 @@ SiMa.ai Neat Library のリリースノート。
 
 ### 取得時刻による対応付け {#v070-match-by-capture-time}
 
-- `Output` は、ブランチを取得時刻で対応付けられるようになりました。`OutputOptions::match_within`（Python では `match_within_ms`）を設定し、2 つから 8 つのブランチを接続して、各結果を `result["cloud"]` のようにブランチ名で読み取ります。ブランチは、push する入力、カメラのフレーム、またはカメラの後ろにあるモデルの結果です。`OutputOptions::reuse_last` には、位置のように最後の項目を再利用するブランチを指定します。対応付けは Dataflow バックエンドで動作し、GStreamer バックエンドでは `Graph::build` が拒否します。[取得時刻でブランチを対応付ける](/develop-apps/development-workflow/match-by-capture-time)を参照してください。
+- `Output` は、ブランチを取得時刻で対応付けられるようになりました。`OutputOptions::match_within`（Python では `match_within_ms`）を設定し、2 つから 8 つのブランチを接続して、各結果を `result["cloud"]` のようにブランチ名で読み取ります。ブランチは、push する入力、カメラのフレーム、またはカメラか入力の後ろにあるモデルの結果です。`OutputOptions::reuse_last` には、位置のように最後の項目を再利用するブランチを指定します。対応付けは Dataflow バックエンドで動作し、GStreamer バックエンドでは `Graph::build` が拒否します。[取得時刻でブランチを対応付ける](/develop-apps/development-workflow/match-by-capture-time)を参照してください。
 
 ### 出力の配置 {#v070-output-placement}
 

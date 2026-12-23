@@ -414,17 +414,25 @@ image_input                                     render_inputs
 
 1. まず、入力側のファンアウト `Graph` フラグメントを宣言します。
 2. `model_image` を入力として受け取り、`bbox` を出力するモデル推論の `Graph` フラグメントを作成します。
-3. 元の画像のパスと、`bbox` のパスを組み合わせて、`render_inputs` を作成します。
+3. 元の画像とその `bbox` を対応付けて、`render_inputs` を作成します。
 4. それらをすべてつなぎ合わせて、最終的な`Graph`、つまり`app`を完成させます。
 
 #### 分岐とマージの例を作成する
 
-1. まず、上記のように、`Branch()` を使用して、ファンアウトを作成します。
+1. まず、ファンアウトを作成します。対応付けを行う `Output` は、グラフのビルド時にフレームのサイズを必要とします。サイズを `Input` で宣言してください。
 
     ```cpp
-    auto image_input_graph = simaai::neat::graphs::Branch(
-        "image_input",
-        {"model_image", "original_image"});
+    simaai::neat::InputOptions image_options;
+    image_options.payload_type = simaai::neat::PayloadType::Image;
+    image_options.format = simaai::neat::FormatTag::BGR;
+    image_options.width = 640;
+    image_options.height = 480;
+    image_options.depth = 3;
+    auto image_input = simaai::neat::nodes::Input("image_input", image_options);
+
+    simaai::neat::Graph image_input_graph("image_input_graph");
+    image_input_graph.connect(image_input, simaai::neat::nodes::Output("model_image"));
+    image_input_graph.connect(image_input, simaai::neat::nodes::Output("original_image"));
     ```
 
     次に、`image_input_graph` が以下のように構築されます。
@@ -451,15 +459,19 @@ image_input                                     render_inputs
     ```
 
     :::note
-    この例では、選択されたモデルの処理経路からデコードされた BBOX データが出力されることを前提としています。モデルが生の推論テンソルを出力する場合、`Output("bbox")` の前に、モデル固有の `SimaBoxDecode` ステージを追加してください。
+    この例では、選択されたモデルの処理経路からデコードされた BBOX データが出力されることを前提としています。モデルのオプションで `decode_type` を、たとえば `BoxDecodeType::YoloV8` に設定してください。
+    :::
 
-3. 次に、ファンインの`render_graph`を作成します。
+3. 次に、ファンインの `render_graph` を作成します。モデルの結果は、そのフレームの取得時刻を持ちます。そのため、上限を 0 ms にすると、各画像がその画像自身のボックスと組になります。
 
     ```cpp
-    auto render_graph = simaai::neat::graphs::Combine(
-        {"original_image", "bbox"},
-        "render_inputs",
-        simaai::neat::CombinePolicy::ByFrame);
+    simaai::neat::OutputOptions render_options;
+    render_options.match_within = std::chrono::milliseconds(0);
+    auto render_inputs = simaai::neat::nodes::Output("render_inputs", render_options);
+
+    simaai::neat::Graph render_graph("render_graph");
+    render_graph.connect(simaai::neat::nodes::Input("original_image"), render_inputs);
+    render_graph.connect(simaai::neat::nodes::Input("bbox"), render_inputs);
     ```
 
     次に、`render_graph` が以下のように構築されます。
@@ -482,21 +494,38 @@ image_input                                     render_inputs
 **完全な例:**
 
 ```cpp
-simaai::neat::Model model("yolov8s_model.tar.gz");
+simaai::neat::Model::Options model_options;
+model_options.preprocess.kind = simaai::neat::InputKind::Image;
+model_options.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
+model_options.decode_type = simaai::neat::BoxDecodeType::YoloV8;
+model_options.score_threshold = 0.5F;
+model_options.top_k = 100;
+simaai::neat::Model model("yolov8s_model.tar.gz", model_options);
 
-auto image_input_graph = simaai::neat::graphs::Branch(
-    "image_input",
-    {"model_image", "original_image"});
+simaai::neat::InputOptions image_options;
+image_options.payload_type = simaai::neat::PayloadType::Image;
+image_options.format = simaai::neat::FormatTag::BGR;
+image_options.width = 640;
+image_options.height = 480;
+image_options.depth = 3;
+auto image_input = simaai::neat::nodes::Input("image_input", image_options);
+
+simaai::neat::Graph image_input_graph("image_input_graph");
+image_input_graph.connect(image_input, simaai::neat::nodes::Output("model_image"));
+image_input_graph.connect(image_input, simaai::neat::nodes::Output("original_image"));
 
 simaai::neat::Graph model_inference_graph("model_inference_graph");
 model_inference_graph.add(simaai::neat::nodes::Input("model_image"));
 model_inference_graph.add(model);
 model_inference_graph.add(simaai::neat::nodes::Output("bbox"));
 
-auto render_graph = simaai::neat::graphs::Combine(
-    {"original_image", "bbox"},
-    "render_inputs",
-    simaai::neat::CombinePolicy::ByFrame);
+simaai::neat::OutputOptions render_options;
+render_options.match_within = std::chrono::milliseconds(0);
+auto render_inputs = simaai::neat::nodes::Output("render_inputs", render_options);
+
+simaai::neat::Graph render_graph("render_graph");
+render_graph.connect(simaai::neat::nodes::Input("original_image"), render_inputs);
+render_graph.connect(simaai::neat::nodes::Input("bbox"), render_inputs);
 
 simaai::neat::Graph app("app");
 app.connect(image_input_graph, model_inference_graph);
@@ -505,15 +534,23 @@ app.connect(model_inference_graph, render_graph);
 
 auto run = app.build();
 
-auto image_sample =
-    simaai::neat::make_tensor_sample("image_input", image_tensor);
-image_sample.frame_id = 0;
-run.push("image_input", image_sample);
+simaai::neat::Stamp stamp;
+stamp.frame_id = 0;
+stamp.source_time = {
+    std::chrono::nanoseconds(std::chrono::steady_clock::now().time_since_epoch()).count(),
+    simaai::neat::ClockId::Monotonic};
+run.push("image_input", {image_tensor.with_stamp(stamp)});
 
-auto inputs = run.pull("render_inputs", std::chrono::milliseconds(-1));  // -1: no time limit
+auto inputs = run.pull("render_inputs", std::chrono::milliseconds(-1)); // -1: no time limit
+if (inputs) {
+  const auto& original_image = inputs["original_image"];
+  const auto& bbox = inputs["bbox"];
+}
 ```
 
-実行可能なサンプルは、対応する`original_image`と`bbox`の値を含む`render_inputs`で停止します。その結合された結果を後続のレンダリングまたは出力ノードで処理し、レンダリングされた画像をファイルに保存したり、表示したり、または他の場所に送信したりできます。
+`image_tensor` は、DSP メモリにある 640x480 の BGR 画像で、たとえば `Tensor::from_cv_mat` で作成します。実行可能なサンプルは、対応する `original_image` と `bbox` の値を含む `render_inputs` で停止します。プログラムで画像にボックスを描画し、ファイルに保存したり、表示したり、他の場所に送信したりできます。
+
+この例は、デフォルトの Dataflow バックエンドで動作します。保持されるフレームの数と、フレームに共通して必要な条件については、[取得時刻でブランチを対応付ける](/develop-apps/development-workflow/match-by-capture-time#pushed-model)を参照してください。GStreamer バックエンドでは、代わりに上記のように `graphs::Branch()` と、`CombinePolicy::ByFrame` を指定した `graphs::Combine()` を使用してください。
 
 ## ランタイム時に名前付きエンドポイントを使用する
 

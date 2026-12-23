@@ -417,17 +417,25 @@ image_input                                     render_inputs
 
 1. Спочатку оголосіть фрагмент вхідного графа розгалуження `Graph`
 2. Створіть фрагмент `Graph` для інференсу моделі, який споживає `model_image` і видає `bbox`
-3. Об’єднайте шлях оригінального зображення та шлях `bbox` у `render_inputs`
+3. Зіставте оригінальне зображення та його `bbox` у `render_inputs`
 4. З’єднайте їх усі разом, щоб створити остаточний `Graph`, який називатиметься `app`
 
 #### Створення прикладу з розгалуженням і злиттям
 
-1. Спочатку створіть розгалужену структуру, використовуючи `Branch()`, як показано вище:
+1. Спочатку створіть розгалужену структуру. `Output`, що зіставляє гілки, потребує розміру кадрів уже під час збірки графа, тому оголосіть його в `Input`:
 
     ```cpp
-    auto image_input_graph = simaai::neat::graphs::Branch(
-        "image_input",
-        {"model_image", "original_image"});
+    simaai::neat::InputOptions image_options;
+    image_options.payload_type = simaai::neat::PayloadType::Image;
+    image_options.format = simaai::neat::FormatTag::BGR;
+    image_options.width = 640;
+    image_options.height = 480;
+    image_options.depth = 3;
+    auto image_input = simaai::neat::nodes::Input("image_input", image_options);
+
+    simaai::neat::Graph image_input_graph("image_input_graph");
+    image_input_graph.connect(image_input, simaai::neat::nodes::Output("model_image"));
+    image_input_graph.connect(image_input, simaai::neat::nodes::Output("original_image"));
     ```
 
     `image_input_graph` буде побудовано так:
@@ -454,16 +462,19 @@ image_input                                     render_inputs
     ```
 
     :::note
-    У цьому прикладі передбачається, що обраний маршрут моделі видає декодовані дані BBOX. Якщо модель видає сирі тензори інференсу, додайте специфічний для моделі етап `SimaBoxDecode` перед `Output("bbox")`.
+    У цьому прикладі передбачається, що обраний маршрут моделі видає декодовані дані BBOX. Задайте `decode_type` у параметрах моделі, наприклад `BoxDecodeType::YoloV8`.
     :::
 
-3. Потім створіть зведення (fan-in) `render_graph`:
+3. Потім створіть зведення (fan-in) `render_graph`. Результат моделі має час захоплення свого кадру, тож межа 0 ms поєднує кожне зображення з його власними рамками:
 
     ```cpp
-    auto render_graph = simaai::neat::graphs::Combine(
-        {"original_image", "bbox"},
-        "render_inputs",
-        simaai::neat::CombinePolicy::ByFrame);
+    simaai::neat::OutputOptions render_options;
+    render_options.match_within = std::chrono::milliseconds(0);
+    auto render_inputs = simaai::neat::nodes::Output("render_inputs", render_options);
+
+    simaai::neat::Graph render_graph("render_graph");
+    render_graph.connect(simaai::neat::nodes::Input("original_image"), render_inputs);
+    render_graph.connect(simaai::neat::nodes::Input("bbox"), render_inputs);
     ```
 
     `render_graph` буде побудовано так:
@@ -486,21 +497,38 @@ image_input                                     render_inputs
 **Повний приклад:**
 
 ```cpp
-simaai::neat::Model model("yolov8s_model.tar.gz");
+simaai::neat::Model::Options model_options;
+model_options.preprocess.kind = simaai::neat::InputKind::Image;
+model_options.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
+model_options.decode_type = simaai::neat::BoxDecodeType::YoloV8;
+model_options.score_threshold = 0.5F;
+model_options.top_k = 100;
+simaai::neat::Model model("yolov8s_model.tar.gz", model_options);
 
-auto image_input_graph = simaai::neat::graphs::Branch(
-    "image_input",
-    {"model_image", "original_image"});
+simaai::neat::InputOptions image_options;
+image_options.payload_type = simaai::neat::PayloadType::Image;
+image_options.format = simaai::neat::FormatTag::BGR;
+image_options.width = 640;
+image_options.height = 480;
+image_options.depth = 3;
+auto image_input = simaai::neat::nodes::Input("image_input", image_options);
+
+simaai::neat::Graph image_input_graph("image_input_graph");
+image_input_graph.connect(image_input, simaai::neat::nodes::Output("model_image"));
+image_input_graph.connect(image_input, simaai::neat::nodes::Output("original_image"));
 
 simaai::neat::Graph model_inference_graph("model_inference_graph");
 model_inference_graph.add(simaai::neat::nodes::Input("model_image"));
 model_inference_graph.add(model);
 model_inference_graph.add(simaai::neat::nodes::Output("bbox"));
 
-auto render_graph = simaai::neat::graphs::Combine(
-    {"original_image", "bbox"},
-    "render_inputs",
-    simaai::neat::CombinePolicy::ByFrame);
+simaai::neat::OutputOptions render_options;
+render_options.match_within = std::chrono::milliseconds(0);
+auto render_inputs = simaai::neat::nodes::Output("render_inputs", render_options);
+
+simaai::neat::Graph render_graph("render_graph");
+render_graph.connect(simaai::neat::nodes::Input("original_image"), render_inputs);
+render_graph.connect(simaai::neat::nodes::Input("bbox"), render_inputs);
 
 simaai::neat::Graph app("app");
 app.connect(image_input_graph, model_inference_graph);
@@ -509,15 +537,23 @@ app.connect(model_inference_graph, render_graph);
 
 auto run = app.build();
 
-auto image_sample =
-    simaai::neat::make_tensor_sample("image_input", image_tensor);
-image_sample.frame_id = 0;
-run.push("image_input", image_sample);
+simaai::neat::Stamp stamp;
+stamp.frame_id = 0;
+stamp.source_time = {
+    std::chrono::nanoseconds(std::chrono::steady_clock::now().time_since_epoch()).count(),
+    simaai::neat::ClockId::Monotonic};
+run.push("image_input", {image_tensor.with_stamp(stamp)});
 
-auto inputs = run.pull("render_inputs", std::chrono::milliseconds(-1));  // -1: no time limit
+auto inputs = run.pull("render_inputs", std::chrono::milliseconds(-1)); // -1: no time limit
+if (inputs) {
+  const auto& original_image = inputs["original_image"];
+  const auto& bbox = inputs["bbox"];
+}
 ```
 
-Виконуваний приклад зупиняється на `render_inputs`, що містить відповідні значення `original_image` і `bbox`. Наступний вузол рендерингу або виходу може спожити цей об’єднаний результат, а потім зберегти відрендерене зображення у файл, показати його або надіслати деінде.
+`image_tensor` — це зображення BGR розміром 640x480 у пам’яті DSP, наприклад створене через `Tensor::from_cv_mat`. Виконуваний приклад зупиняється на `render_inputs`, що містить відповідні значення `original_image` і `bbox`. Ваша програма може намалювати рамки на зображенні, а потім зберегти його у файл, показати або надіслати деінде.
+
+Це працює на бекенді Dataflow, який використовується за замовчуванням. Скільки кадрів зберігається і що кадри повинні мати спільного, описано в розділі [Зіставлення гілок за часом захоплення](/develop-apps/development-workflow/match-by-capture-time#pushed-model). На бекенді GStreamer натомість використовуйте `graphs::Branch()` і `graphs::Combine()` з `CombinePolicy::ByFrame`, як показано вище.
 
 ## Використання іменованих кінцевих точок під час виконання
 

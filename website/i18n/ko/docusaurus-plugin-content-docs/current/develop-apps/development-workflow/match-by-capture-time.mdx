@@ -23,7 +23,7 @@ Neat는 시각이 가장 가까운 항목을 고르고, 각 항목을 한 번만
 
 - `Input`에 push하는 것
 - 카메라의 디코딩된 프레임(MIPI, USB, IP)
-- 카메라 뒤에 있는 모델의 결과
+- 모델의 결과. 모델은 카메라 뒤에 있거나, 프레임을 push하는 `Input` 뒤에 있습니다
 
 ## 두 입력 매칭하기
 
@@ -190,6 +190,74 @@ app.connect(pyneat.nodes.input("cloud", points_input), scene)
 - 모델이 있든 없든 여러 카메라를 하나의 매칭에 연결할 수 있으며, 카메라 하나를 여러 매칭에 연결할 수도 있습니다.
 - 카메라의 프레임은 `ClockId::Monotonic` 클록을 사용하므로, 함께 push하는 항목도 같은 클록이어야 합니다.
 
+## push한 프레임을 모델의 결과와 매칭하기 {#pushed-model}
+
+프레임을 직접 push한다면 `Input`을 매칭과 모델에 모두 연결하세요.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+InputOptions image_input; // every frame has this size
+image_input.payload_type = PayloadType::Image;
+image_input.format = FormatTag::BGR;
+image_input.width = 640;
+image_input.height = 480;
+image_input.depth = 3;
+
+const auto image = nodes::Input("image", image_input);
+const auto objects = nodes::Output("objects");
+const auto scene = nodes::Output("scene", {.match_within = 0ms});
+
+Graph app;
+app.connect(image, scene);
+app.connect(image, detector).connect(detector, objects).connect(objects, scene);
+Run run = app.build();
+
+run.push("image", {stamped(frame, captured_ns)});
+const Result<TensorList> result = run.pull("scene", 1000ms);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+image_input = pyneat.InputOptions()  # every frame has this size
+image_input.payload_type = pyneat.PayloadType.Image
+image_input.format = pyneat.FormatTag.BGR
+image_input.width = 640
+image_input.height = 480
+image_input.depth = 3
+
+image = pyneat.nodes.input("image", image_input)
+objects = pyneat.nodes.output("objects")
+options = pyneat.OutputOptions()
+options.match_within_ms = 0
+scene = pyneat.nodes.output("scene", options)
+
+app = pyneat.Graph()
+app.connect(image, scene)
+app.connect(image, detector).connect(detector, objects).connect(objects, scene)
+run = app.build()
+
+tensor = pyneat.Tensor.from_numpy(
+    frame, copy=True, image_format=pyneat.PixelFormat.BGR, memory=pyneat.TensorMemory.DSP)
+stamp = pyneat.Stamp(source_time=pyneat.TimePoint(captured_ns, pyneat.ClockId.Monotonic))
+run.push("image", [tensor.with_stamp(stamp)])
+result = run.pull_result("scene", 1000)
+```
+
+</CodeTab>
+</CodeTabs>
+
+`frame`은 DSP 메모리에 있는 640x480 BGR 이미지이며, 모델은 이를 복사 없이 읽습니다. `result["image"]`는 push한 프레임이고, `result["objects"]`는 모델이 그 프레임에서 찾은 것입니다.
+
+- **모델의 결과는 해당 프레임의 시각과 `frame_id`를 가집니다.** 따라서 이 둘에는 `match_within = 0`으로 충분합니다.
+- **모델이 작업하는 동안 프레임이 손실되지 않습니다.** 매칭은 결과가 올 때까지 프레임을 보관하며, 모델 앞에 `RunOptions::queue_depth`개의 프레임이 있는 동안 `push`는 기다립니다. 이는 `push`에 해당합니다. 항목을 버리는 `OverflowPolicy`를 지정한 `try_push`는 다른 그래프에서와 마찬가지로 그곳에서 프레임을 버립니다.
+- **모든 프레임은 입력이 선언한 크기여야 합니다.** `Graph::build`는 `width`와 `height`가 없는 입력을 거부하고, `push`는 크기가 다른 프레임을 거부합니다. push하기 전에 크기를 조정하세요.
+- 하나의 입력을 여러 모델에 연결하고, 별도의 `Output`도 둘 수 있습니다. 이 모델들은 같은 종류의 프레임을 읽습니다. 예를 들어 모두 BGR이어야 합니다.
+- 매칭을 빼도 같은 연결이 그대로 동작합니다. `Output`은 프레임용으로 하나, 결과용으로 하나가 됩니다.
+
 ## 결과를 브랜치 이름으로 읽기
 
 `result["cloud"]`는 브랜치 `cloud`의 항목입니다. 다른 이름을 지정하면 `std::out_of_range`(Python에서는 `KeyError`)가 발생하며, 메시지에 브랜치 목록이 표시됩니다. 리스트(C++에서는 `*result`, Python에서는 `result.value()`)에는 브랜치를 연결한 순서대로 항목이 들어 있습니다.
@@ -284,7 +352,7 @@ run = app.build()
 | --- | --- | --- |
 | MIPI 카메라 | ISP 이전, 센서 프레임의 도착이 끝난 시각 | 안정적입니다. 다른 센서와 함께 쓰면 판독 시간과 노출 시간의 약 절반만큼 일정한 오프셋이 있습니다. |
 | USB 또는 IP 카메라 | 프레임이 보드에 도착한 시각 | 카메라 자체의 처리와 전송이 포함되며, 그 지연은 변합니다. |
-| 카메라 뒤의 모델 | 모델이 처리한 프레임의 시각 | 같은 카메라의 프레임과 함께라면 `0`을 포함한 어떤 한계든 됩니다. |
+| 카메라 또는 입력 뒤의 모델 | 모델이 처리한 프레임의 시각 | 같은 프레임과 함께라면 `0`을 포함한 어떤 한계든 됩니다. |
 | push한 항목 | 스탬프에 넣은 시각 | push할 때가 아니라 센서가 측정했을 때 클록을 읽으세요. |
 
 노출과 송신 측의 실제 시각은 [각 프레임의 캡처 시각](/reference/nodes/camera-input#frame-time)을 참조하세요.
@@ -296,10 +364,13 @@ run = app.build()
 | 브랜치 | 보관하는 항목 |
 | --- | --- |
 | 입력, 카메라 또는 카메라의 모델 | 최대 16개 |
+| 입력 뒤에 모델이 있는 매칭의 모든 입력과 그 뒤에 있는 모델 | 최대 `queue_depth` + 3 × 해당 모델의 단계 수, 최소 16개 |
 | 초당 30프레임을 넘는 카메라 또는 그 모델 | 최대 32개 |
 | 항목이 4 KiB 이하인 `reuse_last` 브랜치 | 최대 256개 |
 
 프레임 속도는 카메라의 옵션이나 스트림이 밝힌 값입니다. 속도를 밝히지 않는 카메라는 느린 카메라로 간주합니다.
+
+모델의 단계는 전처리, 추론, 박스 디코딩 중 그 모델에 있는 것입니다. 기본 `queue_depth`인 4와 세 단계라면 13이므로 16개를 보관하고, `queue_depth`가 32라면 41개입니다. 매칭에 모델이 여러 개 있으면 단계가 가장 많은 모델을 기준으로 합니다.
 
 한 브랜치가 그보다 더 앞서 나가면 보관 공간이 부족해지고 **결과가 손실됩니다**. 가장 오래된 항목은 남고, 새 항목이 올 때마다 보관 중인 가장 새로운 항목을 대체합니다. 그러므로 모든 브랜치를 항목이 캡처되는 대로 push하고, 필요하면 센서마다 스레드를 하나씩 사용하세요. 한 브랜치를 모두 push한 다음 다음 브랜치를 모두 push하지 마세요.
 
@@ -309,7 +380,9 @@ run = app.build()
 its rate x (how old the slow branch's items are when they arrive + the time between two of them) + 2
 ```
 
-즉, 느린 브랜치의 항목이 도착 시점에 얼마나 오래되었는지와 두 항목 사이의 간격을 더한 뒤, 빠른 브랜치의 속도를 곱하고 2를 더한 값입니다. 100 ms마다 200 ms 지난 결과를 내는 검출기와 함께라면 30 Hz 브랜치에는 11개, 60 Hz 브랜치에는 20개의 자리가 필요합니다. 60 Hz 카메라에는 그만큼의 자리가 있습니다. 60 Hz로 push하는 입력에는 없습니다. 이 경우 더 낮은 속도로 push하거나, 마지막 항목만으로 충분하면 `reuse_last`에 지정하세요.
+즉, 느린 브랜치의 항목이 도착 시점에 얼마나 오래되었는지와 두 항목 사이의 간격을 더한 뒤, 빠른 브랜치의 속도를 곱하고 2를 더한 값입니다. 100 ms마다 200 ms 지난 결과를 내는 카메라의 검출기와 함께라면 30 Hz 브랜치에는 11개, 60 Hz 브랜치에는 20개의 자리가 필요합니다. 60 Hz 카메라에는 그만큼의 자리가 있습니다. 60 Hz로 push하는 입력에는 없습니다. 이 경우 더 낮은 속도로 push하거나, 마지막 항목만으로 충분하면 `reuse_last`에 지정하세요.
+
+입력 뒤에 있는 모델과 함께라면, 프레임마다 한 번 push하는 모든 것에는 표의 개수로 충분합니다. 이런 브랜치는 모델의 지연 시간과 관계없이 프레임보다 더 앞서 나가지 않기 때문입니다. 프레임마다 두 번 push하는 포인트는 두 배로 앞서 나갑니다. 프레임마다 한 번 push하거나, `queue_depth`를 낮춰 모델 앞에서 기다리는 프레임을 줄이세요.
 
 ### 메모리
 
@@ -319,6 +392,8 @@ its rate x (how old the slow branch's items are when they arrive + the time betw
 | --- | --- | --- |
 | 1920x1080 NV12 | 50 MB | 100 MB |
 | 3840x2160 NV12 | 199 MB | 398 MB |
+
+입력의 프레임도 같은 방식으로 계산합니다. 위 표의 보관하는 항목 수에 프레임 하나의 크기를 곱한 값입니다. 1920x1080 BGR 프레임 16개라면 100 MB입니다. `queue_depth`를 1 올릴 때마다 최대 세 프레임이 늘어납니다.
 
 MIPI 카메라의 버퍼는 최대 128개입니다. 기본 옵션에서는 초당 30프레임 이하이면 매칭 네 개, 그보다 빠르면 두 개에 충분합니다. 그보다 많으면 `Graph::build`가 거부하며, 메시지에 무엇을 바꿔야 하는지 나옵니다. 매칭은 하나만 사용하고, 다른 용도의 프레임은 그 결과에서 읽으세요.
 
@@ -339,7 +414,7 @@ MIPI 카메라의 버퍼는 최대 128개입니다. 기본 옵션에서는 초�
 
 항목에 캡처 시각이 없거나 매칭과 다른 클록의 시각이면, 브랜치에 대한 `push`는 `misconfig.input_shape`로 거부됩니다. 매칭의 클록은 카메라의 클록이거나 이전 항목들의 클록입니다. `Sample`은 클록을 명시하지 않으므로 매칭에는 텐서를 push하세요.
 
-`run.close_input()` 이후에도 이미 매칭된 결과는 pull할 수 있습니다. 그다음 `Output`이 닫히며, 메시지는 이를 끝낸 브랜치를 알려 줍니다: `"cloud" was closed`. 브랜치 하나가 끝났으므로 카메라가 있는 매칭도 이때 끝납니다. 카메라 자체의 `Output`은 `run.stop()`까지 계속됩니다.
+`run.close_input()` 이후 모델은 먼저 그 전에 push한 프레임을 모두 처리합니다. 그때까지 매칭된 결과는 계속 pull할 수 있습니다. 그다음 `Output`이 닫히며, 메시지는 이를 끝낸 브랜치를 알려 줍니다: `"cloud" was closed`. 브랜치 하나가 끝났으므로 카메라가 있는 매칭도 이때 끝납니다. 카메라 자체의 `Output`은 `run.stop()`까지 계속됩니다.
 
 매칭에 속한 카메라는 매칭이 없을 때와 똑같이 동작합니다.
 
@@ -349,7 +424,8 @@ MIPI 카메라의 버퍼는 최대 128개입니다. 기본 옵션에서는 초�
 
 ## 이 버전의 제한 사항
 
-- 카메라의 인코딩된 스트림, push하는 모델의 출력, 하나의 모델로 합친 여러 카메라는 브랜치가 될 수 없습니다. `Graph::build`가 이를 거부하고 이유를 알려 줍니다. push하는 모델의 결과를 매칭하려면 결과를 pull한 다음 해당 프레임의 스탬프를 붙여 push하세요.
+- 카메라의 인코딩된 스트림, 하나의 모델로 합친 여러 카메라, 다른 모델 뒤에 있는 모델은 브랜치가 될 수 없습니다. `Graph::build`가 이를 거부하고 이유를 알려 줍니다.
+- 입력이 여러 개인 모델은 매칭에 넣을 수 없습니다. 따로 실행하여 결과를 pull한 다음, 해당 프레임의 스탬프를 붙여 매칭의 입력에 push하세요.
 - 카메라는 매칭과 같은 그래프의 `GraphLinkPolicy::RealtimeLatestByStream` 링크에 동시에 속할 수 없습니다.
 - 카메라 모델의 결과를 별도의 `Output`으로도 보낸다면 그쪽도 pull하세요. 그쪽이 가득 차면 모델이 멈추고, 매칭의 해당 브랜치도 함께 멈춥니다.
 - 매칭 결과는 `Output`으로 가며, 모델이나 다른 매칭으로는 갈 수 없습니다.

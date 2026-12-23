@@ -23,7 +23,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 ### 캡처 시각으로 매칭 {#v070-match-by-capture-time}
 
-- `Output`이 브랜치를 캡처 시각으로 매칭할 수 있습니다. `OutputOptions::match_within`(Python에서는 `match_within_ms`)을 설정하고 브랜치를 두 개에서 여덟 개까지 연결한 다음, `result["cloud"]`처럼 브랜치 이름으로 각 결과를 읽으세요. 브랜치는 push하는 입력, 카메라의 프레임, 또는 카메라 뒤에 있는 모델의 결과입니다. `OutputOptions::reuse_last`에는 위치처럼 마지막 항목을 다시 사용할 브랜치를 지정합니다. 매칭은 Dataflow 백엔드에서 동작하며, GStreamer 백엔드에서는 `Graph::build`가 거부합니다. [캡처 시각으로 브랜치 매칭하기](/develop-apps/development-workflow/match-by-capture-time)를 참조하세요.
+- `Output`이 브랜치를 캡처 시각으로 매칭할 수 있습니다. `OutputOptions::match_within`(Python에서는 `match_within_ms`)을 설정하고 브랜치를 두 개에서 여덟 개까지 연결한 다음, `result["cloud"]`처럼 브랜치 이름으로 각 결과를 읽으세요. 브랜치는 push하는 입력, 카메라의 프레임, 또는 카메라나 입력 뒤에 있는 모델의 결과입니다. `OutputOptions::reuse_last`에는 위치처럼 마지막 항목을 다시 사용할 브랜치를 지정합니다. 매칭은 Dataflow 백엔드에서 동작하며, GStreamer 백엔드에서는 `Graph::build`가 거부합니다. [캡처 시각으로 브랜치 매칭하기](/develop-apps/development-workflow/match-by-capture-time)를 참조하세요.
 
 ### 출력 배치 {#v070-output-placement}
 

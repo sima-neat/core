@@ -23,7 +23,7 @@ Neat は時刻が最も近い項目を選び、各項目を 1 回だけ使い、
 
 - `Input` に push するもの
 - カメラのデコード済みフレーム（MIPI、USB、IP）
-- カメラの後ろにあるモデルの結果
+- モデルの結果。モデルは、カメラの後ろ、またはフレームを push する `Input` の後ろにあります
 
 ## 2 つの入力を対応付ける
 
@@ -190,6 +190,74 @@ app.connect(pyneat.nodes.input("cloud", points_input), scene)
 - 複数のカメラを、モデルの有無にかかわらず 1 つの対応付けに接続できます。1 つのカメラを複数の対応付けに接続することもできます。
 - カメラのフレームのクロックは `ClockId::Monotonic` です。そのため、一緒に push する項目も同じクロックでなければなりません。
 
+## push したフレームをモデルの結果と対応付ける {#pushed-model}
+
+フレームを自分で push する場合は、`Input` を対応付けとモデルの両方に接続します。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+InputOptions image_input; // every frame has this size
+image_input.payload_type = PayloadType::Image;
+image_input.format = FormatTag::BGR;
+image_input.width = 640;
+image_input.height = 480;
+image_input.depth = 3;
+
+const auto image = nodes::Input("image", image_input);
+const auto objects = nodes::Output("objects");
+const auto scene = nodes::Output("scene", {.match_within = 0ms});
+
+Graph app;
+app.connect(image, scene);
+app.connect(image, detector).connect(detector, objects).connect(objects, scene);
+Run run = app.build();
+
+run.push("image", {stamped(frame, captured_ns)});
+const Result<TensorList> result = run.pull("scene", 1000ms);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+image_input = pyneat.InputOptions()  # every frame has this size
+image_input.payload_type = pyneat.PayloadType.Image
+image_input.format = pyneat.FormatTag.BGR
+image_input.width = 640
+image_input.height = 480
+image_input.depth = 3
+
+image = pyneat.nodes.input("image", image_input)
+objects = pyneat.nodes.output("objects")
+options = pyneat.OutputOptions()
+options.match_within_ms = 0
+scene = pyneat.nodes.output("scene", options)
+
+app = pyneat.Graph()
+app.connect(image, scene)
+app.connect(image, detector).connect(detector, objects).connect(objects, scene)
+run = app.build()
+
+tensor = pyneat.Tensor.from_numpy(
+    frame, copy=True, image_format=pyneat.PixelFormat.BGR, memory=pyneat.TensorMemory.DSP)
+stamp = pyneat.Stamp(source_time=pyneat.TimePoint(captured_ns, pyneat.ClockId.Monotonic))
+run.push("image", [tensor.with_stamp(stamp)])
+result = run.pull_result("scene", 1000)
+```
+
+</CodeTab>
+</CodeTabs>
+
+`frame` は、DSP メモリにある 640x480 の BGR 画像で、モデルはコピーなしで読み取ります。`result["image"]` は push したフレーム、`result["objects"]` はモデルがその中で見つけたものです。
+
+- **モデルの結果は、そのフレームの時刻と `frame_id` を持ちます。** そのため、この 2 つには `match_within = 0` で十分です。
+- **モデルの処理中にフレームが失われることはありません。** 対応付けは、結果が届くまでフレームを保持します。モデルの前に `RunOptions::queue_depth` 個のフレームがある間、`push` は待機します。これは `push` の場合です。項目を破棄する `OverflowPolicy` を指定した `try_push` は、他のグラフと同じように、そこでフレームを破棄します。
+- **すべてのフレームは、入力が宣言したサイズです。** `Graph::build` は `width` と `height` のない入力を拒否し、`push` は別のサイズのフレームを拒否します。push する前にサイズを変更してください。
+- 1 つの入力を複数のモデルに接続し、さらに専用の `Output` を持たせることもできます。それらのモデルは、すべて BGR というように、同じ種類のフレームを読み取ります。
+- 対応付けを省いても、同じ接続はそのまま動作します。`Output` は、フレーム用に 1 つ、結果用に 1 つになります。
+
 ## 結果をブランチ名で読み取る
 
 `result["cloud"]` はブランチ `cloud` の項目です。別の名前を指定すると `std::out_of_range`（Python では `KeyError`）が送出され、そのメッセージにブランチの一覧が示されます。リスト（C++ では `*result`、Python では `result.value()`）には、ブランチを接続した順に項目が並びます。
@@ -284,7 +352,7 @@ run = app.build()
 | --- | --- | --- |
 | MIPI カメラ | ISP の手前で、センサーのフレームの到着が終わった時刻 | 安定しています。別のセンサーと組み合わせると、読み出し時間と露光時間の約半分に相当する一定のオフセットがあります。 |
 | USB カメラまたは IP カメラ | フレームがボードに到着した時刻 | カメラ自身の処理と転送が含まれ、その遅延は変動します。 |
-| カメラの後ろのモデル | 処理したフレームの時刻 | 同じカメラのフレームとなら、`0` を含むどの上限でもかまいません。 |
+| カメラまたは入力の後ろにあるモデル | 処理したフレームの時刻 | 同じフレームとの組み合わせなら、`0` を含むどの上限でも使えます。 |
 | push した項目 | スタンプに設定した時刻 | push するときではなく、センサーが測定したときにクロックを読み取ってください。 |
 
 露光と送信側の実時刻については、[各フレームの取得時刻](/reference/nodes/camera-input#frame-time)を参照してください。
@@ -296,10 +364,13 @@ run = app.build()
 | ブランチ | 保持する項目 |
 | --- | --- |
 | 入力、カメラ、またはカメラのモデル | 最大 16 個 |
+| すべての入力と、その後ろにあるモデル（入力の後ろにモデルがある対応付けの場合） | 最大で `queue_depth` + 3 × そのモデルのステージ数、最低 16 個 |
 | 毎秒 30 フレームを超えるカメラ、またはそのモデル | 最大 32 個 |
 | 項目が 4 KiB 以下の `reuse_last` のブランチ | 最大 256 個 |
 
 フレームレートは、カメラのオプションまたはストリームが示す値です。レートを示さないカメラは、遅いカメラとして扱われます。
+
+モデルのステージとは、前処理、推論、ボックスのデコードのうち、そのモデルにあるものです。デフォルトの `queue_depth` は 4 なので、3 ステージなら 13 となり、16 項目が保持されます。`queue_depth` が 32 なら 41 です。対応付けに複数のモデルがある場合は、ステージが最も多いモデルで決まります。
 
 あるブランチがそれ以上先行すると、保持領域が足りなくなり、**結果が失われます**。最も古い項目は残り、新しい項目が届くたびに、保持している中で最も新しい項目と置き換わります。そのため、各ブランチの項目は取得した時点で push してください。必要に応じて、センサーごとに 1 つのスレッドを使います。あるブランチをすべて push してから次のブランチをすべて push する、という順序にはしないでください。
 
@@ -309,7 +380,9 @@ run = app.build()
 its rate x (how old the slow branch's items are when they arrive + the time between two of them) + 2
 ```
 
-つまり、速いブランチのレートに、遅いブランチの項目が到着時点でどれだけ古いかとその間隔の和を掛け、2 を加えた数です。100 ms ごとに、200 ms 前の結果を出す検出器と組み合わせる場合、30 Hz のブランチには 11 個分、60 Hz のブランチには 20 個分が必要です。60 Hz のカメラにはそれだけの空きがあります。60 Hz で push する入力にはありません。その場合は、低いレートで push するか、最後の項目だけで足りるなら `reuse_last` に指定してください。
+つまり、速いブランチのレートに、遅いブランチの項目が到着時点でどれだけ古いかとその間隔の和を掛け、2 を加えた数です。100 ms ごとに、200 ms 前の結果を出すカメラの検出器と組み合わせる場合、30 Hz のブランチには 11 個分、60 Hz のブランチには 20 個分が必要です。60 Hz のカメラにはそれだけの空きがあります。60 Hz で push する入力にはありません。その場合は、低いレートで push するか、最後の項目だけで足りるなら `reuse_last` に指定してください。
+
+入力の後ろにあるモデルと組み合わせる場合、フレームごとに 1 回 push するものには、表の数で足ります。そのようなブランチは、モデルのレイテンシーに関係なく、フレームより先に進むことがないからです。フレームごとに 2 回 push する点群は、2 倍先に進みます。フレームごとに 1 回 push するか、`queue_depth` を小さくして、モデルの前で待つフレームを減らしてください。
 
 ### メモリ
 
@@ -319,6 +392,8 @@ its rate x (how old the slow branch's items are when they arrive + the time betw
 | --- | --- | --- |
 | 1920x1080 NV12 | 50 MB | 100 MB |
 | 3840x2160 NV12 | 199 MB | 398 MB |
+
+入力のフレームも同じように数えます。上の表の保持する項目数に、1 フレームのサイズを掛けた量です。1920x1080 の BGR で 16 項目なら 100 MB です。`queue_depth` を 1 増やすごとに、最大 3 フレーム増えます。
 
 MIPI カメラのバッファーは最大 128 個です。デフォルトのオプションでは、毎秒 30 フレーム以下なら 4 つ、それを超えるなら 2 つの対応付けに足ります。それ以上は `Graph::build` が拒否し、メッセージに変更すべき点が示されます。対応付けは 1 つにして、他の用途のフレームはその結果から読み取ってください。
 
@@ -339,7 +414,7 @@ MIPI カメラのバッファーは最大 128 個です。デフォルトのオ�
 
 項目に取得時刻がない場合、または対応付けと異なるクロックの時刻を持つ場合、ブランチへの `push` は `misconfig.input_shape` で拒否されます。対応付けのクロックは、カメラのクロック、またはそれ以前の項目のクロックです。`Sample` はクロックの名前を持たないため、対応付けにはテンソルを push してください。
 
-`run.close_input()` の後も、すでに対応付けられた結果は pull できます。その後 `Output` はクローズされ、メッセージは終了の原因となったブランチを示します：`"cloud" was closed`。ブランチの 1 つが終わるため、カメラを含む対応付けもこれで終了します。カメラ自身の `Output` は `run.stop()` まで続きます。
+`run.close_input()` の後、モデルはまず、それまでに push されたフレームを処理し終えます。その時点までに対応付けられた結果は、引き続き pull できます。その後 `Output` はクローズされ、メッセージは終了の原因となったブランチを示します：`"cloud" was closed`。ブランチの 1 つが終わるため、カメラを含む対応付けもこれで終了します。カメラ自身の `Output` は `run.stop()` まで続きます。
 
 対応付けのカメラは、対応付けがない場合と同じように動作します。
 
@@ -349,7 +424,8 @@ MIPI カメラのバッファーは最大 128 個です。デフォルトのオ�
 
 ## このバージョンの制限
 
-- カメラのエンコード済みストリーム、push するモデルの出力、1 つのモデルに合流させた複数のカメラは、ブランチにできません。`Graph::build` はこれらを拒否し、理由を示します。push するモデルの結果を対応付けるには、結果を pull し、元のフレームのスタンプを付けて push してください。
+- カメラのエンコード済みストリーム、1 つのモデルに合流させた複数のカメラ、別のモデルの後ろにあるモデルは、ブランチにできません。`Graph::build` はこれらを拒否し、理由を示します。
+- 複数の入力を持つモデルは、対応付けに含められません。単独で実行して結果を pull し、元のフレームのスタンプを付けて、対応付けの入力に push してください。
 - カメラは、対応付けと、同じグラフの `GraphLinkPolicy::RealtimeLatestByStream` のリンクの両方に接続できません。
 - カメラのモデルの結果を専用の `Output` にも送る場合は、そちらも pull してください。いっぱいになるとモデルが停止し、対応付けのブランチも停止します。
 - 対応付けの結果は `Output` に送られます。モデルや別の対応付けには送れません。
