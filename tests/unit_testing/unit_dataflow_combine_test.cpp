@@ -172,6 +172,15 @@ void refused_graphs() {
     app.connect(nodes::Input("right", tensor_input()), out);
     refused(std::move(app), error_codes::kPipelineShape, "number their frames separately");
   }
+  {
+    const auto input = nodes::Input("in", tensor_input());
+    const auto left = nodes::Output("left");
+    const auto out = nodes::Output("pair", {.combine_policy = CombinePolicy::ByFrame});
+    Graph app;
+    app.connect(input, left).connect(left, out).connect(input, out);
+    refused(std::move(app), error_codes::kInputShape,
+            "it declares no shape, and an Input of a match is bound when the graph is built");
+  }
   Run run = pair().build();
   require_neat_error([&] { (void)run.alloc("left"); }, error_codes::kInputShape,
                      "the input is one of a Combine");

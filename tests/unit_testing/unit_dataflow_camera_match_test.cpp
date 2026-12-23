@@ -318,8 +318,10 @@ void a_camera_away() {
                      error_codes::kRtspConnectionFailed, "could not connect to the RTSP source");
 }
 
-// `decoded`: the Model gives its boxes, one tensor; else its heads, several.
-void a_model_behind_the_camera(const std::string& package, bool decoded) {
+// `decoded`: the Model gives its boxes, one tensor; else its heads, several. `options_of_scene`:
+// match_within = 0, or a Combine, which gives the same.
+void a_model_behind_the_camera(const std::string& package, bool decoded,
+                               const OutputOptions& options_of_scene) {
   Model::Options options;
   options.preprocess.kind = InputKind::Image;
   options.preprocess.color_convert.input_format = PreprocessColorFormat::NV12;
@@ -333,7 +335,7 @@ void a_model_behind_the_camera(const std::string& package, bool decoded) {
   const Graph source = camera(server.url("/camera"));
   const auto frames = nodes::Output("frames");
   const auto objects = nodes::Output("objects");
-  const auto scene = nodes::Output("scene", {.match_within = 0ms});
+  const auto scene = nodes::Output("scene", options_of_scene);
   Graph app;
   app.connect(source, frames).connect(frames, scene);
   app.connect(source, model).connect(model, objects).connect(objects, scene);
@@ -343,29 +345,39 @@ void a_model_behind_the_camera(const std::string& package, bool decoded) {
     require(result.ok(), result.error().message);
     require(captured(result["frames"]) == captured(result["objects"]),
             "a frame and the Model's result of that frame");
+    require(result["frames"].stamp().frame_id == result["objects"].stamp().frame_id, "its number");
     const Tensor& objects_of = result["objects"];
     require(objects_of.is_record() == !decoded, "several tensors are one record");
     for (const std::string& name : objects_of.field_names()) {
       require(captured(objects_of[name]) == captured(result["frames"]), "a tensor by its name");
     }
   }
+  Sample bundle;
+  PullError error;
+  require(run.pull("scene", static_cast<int>(kSoon / 1ms), bundle, &error) == PullStatus::Ok,
+          error.message);
+  require(bundle.fields.size() == 2U && bundle.fields[0].pts_ns == bundle.fields[1].pts_ns,
+          "a Bundle of the frame and its result");
 }
 
 } // namespace
 
-RUN_BACKEND_TEST("unit_dataflow_camera_match_test", ([&] {
-                   require(sima_test::on_dataflow(), "run with --backend=dataflow");
-                   if (std::find(argv + 1, argv + argc, std::string_view("--model")) !=
-                       argv + argc) {
-                     const std::string package = sima_test::resolve_yolov8s_tar();
-                     require(!package.empty(), "--model needs a YOLOv8 package");
-                     a_model_behind_the_camera(package, /*decoded=*/true);
-                     a_model_behind_the_camera(package, /*decoded=*/false);
-                     return;
-                   }
-                   what_meets();
-                   nobody_pulls();
-                   a_silent_camera();
-                   a_camera_that_ends();
-                   a_camera_away();
-                 }));
+RUN_BACKEND_TEST(
+    "unit_dataflow_camera_match_test", ([&] {
+      require(sima_test::on_dataflow(), "run with --backend=dataflow");
+      if (std::find(argv + 1, argv + argc, std::string_view("--model")) != argv + argc) {
+        const std::string package = sima_test::resolve_yolov8s_tar();
+        require(!package.empty(), "--model needs a YOLOv8 package");
+        a_model_behind_the_camera(package, /*decoded=*/true, {.match_within = 0ms});
+        a_model_behind_the_camera(package, /*decoded=*/false, {.match_within = 0ms});
+        for (const CombinePolicy policy : {CombinePolicy::ByFrame, CombinePolicy::ByPts}) {
+          a_model_behind_the_camera(package, /*decoded=*/true, {.combine_policy = policy});
+        }
+        return;
+      }
+      what_meets();
+      nobody_pulls();
+      a_silent_camera();
+      a_camera_that_ends();
+      a_camera_away();
+    }));

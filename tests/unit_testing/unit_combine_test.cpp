@@ -249,6 +249,35 @@ void one_input(sima_test::Reference& reference) {
                                    std::to_string(out.fields.size()));
 }
 
+// Two branches of one Input: each item meets itself, in the order of the pushes.
+void one_input_twice(sima_test::Reference& reference) {
+  for (const CombinePolicy policy : {CombinePolicy::ByFrame, CombinePolicy::ByPts}) {
+    InputOptions declared;
+    declared.payload_type = PayloadType::Tensor;
+    declared.format = FormatTag::FP32;
+    declared.shape = {4};
+    declared.dtype = TensorDType::Float32;
+    const bool by_frame = policy == CombinePolicy::ByFrame;
+    const auto input = nodes::Input("in", declared);
+    const auto left = nodes::Output("left");
+    const auto right = nodes::Output("right");
+    const auto out = nodes::Output("pair", {.combine_policy = policy});
+    Graph app;
+    app.connect(input, left).connect(input, right).connect(left, out).connect(right, out);
+    Run run = app.build();
+    int k = 0;
+    for (const int number : {5, 7, 6, 5}) { // back, and again
+      push(run, "in",
+           item(static_cast<float>(++k), number, "A", number,
+                k == 3 ? SampleAttributes{} : SampleAttributes{{"k", std::to_string(k)}}));
+      compare(reference,
+              std::string(by_frame ? "one input twice" : "by pts_ns") + ", item " +
+                  std::to_string(k),
+              run, 1);
+    }
+  }
+}
+
 void the_end(sima_test::Reference& reference) {
   Run run = pair();
   push(run, "left", item(1, 1));
@@ -275,6 +304,7 @@ int main(int argc, char** argv) {
     attributes(reference);
     one_after_the_other(reference);
     one_input(reference);
+    one_input_twice(reference);
     the_end(reference);
     reference.finish();
   });

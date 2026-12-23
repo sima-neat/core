@@ -8,6 +8,8 @@
 //   latency           an Output of the frames and one behind the Model count it from the push
 //   attributes        Sample::attributes of the frame on its results, in a match and beside it
 //   results           OutputMemory::Owned; no writing into a branch
+//   a Combine         ByFrame and ByPts: of one Input whose numbers repeat and go back, and of two
+//                     Inputs pushed in another order, with Models; under a full Output
 //   ends              close_input() after the last results; stop() under a waiting push
 //   refused           a frame of another size; an Input that declares another format
 
@@ -315,15 +317,19 @@ void nothing_lost() {
 }
 
 // Two Models behind one Input, one of them with an Output of its own, and the frames' own Output;
-// with the match, and the same without it.
+// with the match, with a Combine, and the same without either.
 void several_models() {
   const Model first = detector(PreprocessColorFormat::BGR);
   const Model second = detector(PreprocessColorFormat::BGR);
-  for (const bool matched : {true, false}) {
+  for (const OutputOptions& options_of_scene :
+       {OutputOptions{.match_within = 0ms}, OutputOptions{.combine_policy = CombinePolicy::ByFrame},
+        OutputOptions{}}) {
+    const bool matched =
+        options_of_scene.match_within || options_of_scene.combine_policy != CombinePolicy::None;
     const auto input = nodes::Input("frames", frames_input(FormatTag::BGR));
     const auto objects = nodes::Output("objects");
     const auto people = nodes::Output("people");
-    const auto scene = nodes::Output("scene", {.match_within = 0ms});
+    const auto scene = nodes::Output("scene", options_of_scene);
     Graph app;
     app.connect(input, nodes::Output("raw"));
     app.connect(input, first).connect(input, second).connect(first, nodes::Output("own"));
@@ -390,6 +396,121 @@ void attributes() {
   run.close();
 }
 
+// Item `k`, whose number is `number`: its attribute says which it is.
+Sample numbered(std::int64_t k, std::int64_t number,
+                ImageSpec::PixelFormat format = ImageSpec::PixelFormat::BGR) {
+  Sample sample;
+  sample.kind = SampleKind::Tensor;
+  sample.tensor = frame(k, format).with_stamp({});
+  sample.frame_id = number;
+  sample.pts_ns = number;
+  sample.attributes = {{"k", std::to_string(k)}};
+  return sample;
+}
+
+// The next bundle is of item `k`: the pushed frame in a field `raw`, and in every field its number
+// and its attributes.
+void require_bundle(Run& run, std::int64_t k, std::int64_t number, const std::string& raw) {
+  Sample out;
+  PullError error;
+  const std::string what = "bundle " + std::to_string(k);
+  require(run.pull("scene", static_cast<int>(kSoon.count()), out, &error) == PullStatus::Ok,
+          what + ": " + error.message);
+  require(out.kind == SampleKind::Bundle && out.fields.size() >= 2U, what + ": its fields");
+  for (const Sample& field : out.fields) {
+    require(field.frame_id == number && field.pts_ns == number, what + ": the number");
+    require(field.attributes == SampleAttributes{{"k", std::to_string(k)}},
+            what + ": " + field.port_name + " is of item " + field.attributes.at("k"));
+    if (field.port_name == raw) {
+      require(field.kind == SampleKind::Tensor, what + ": the form in which it was pushed");
+      require_frame(*field.tensor, k, {kHeight, kWidth, 3}, what);
+    }
+  }
+}
+
+// One Input: every frame has its own result, whatever the numbers and however full the Run is.
+void a_combine_of_one_input() {
+  const Model model = detector(PreprocessColorFormat::BGR);
+  const auto number = [](std::int64_t k) { return k % 5 / 2; }; // 0 0 1 1 2 0 0 ...
+  for (const CombinePolicy policy : {CombinePolicy::ByFrame, CombinePolicy::ByPts}) {
+    for (const int depth : {1, 4}) {
+      OutputOptions scene = OutputOptions::EveryFrame(depth);
+      scene.combine_policy = policy;
+      RunOptions run_options = options(depth);
+      run_options.overflow_policy =
+          depth == 1 ? OverflowPolicy::Block : OverflowPolicy::DropIncoming;
+      Run run = scene_of(nodes::Input("frames", frames_input(FormatTag::BGR)), model, scene)
+                    .build(run_options);
+      MeasureScope measured = run.start_measurement();
+      require_neat_error([&] { (void)run.push("frames", numbered(0, -1)); },
+                         error_codes::kInputShape,
+                         policy == CombinePolicy::ByFrame ? "missing frame_id" : "missing pts_ns");
+      std::int64_t pushed = 0;
+      while (run.try_push("frames", numbered(pushed, number(pushed)))) { // until it is full
+        ++pushed;
+      }
+      require(pushed > depth, "some wait in the Run");
+      Pushes pushes(run, 60 - pushed, [&, first = pushed](std::int64_t k) {
+        require(run.push("frames", numbered(first + k, number(first + k))), run.last_error());
+      });
+      for (std::int64_t k = 0; k < 60; ++k) {
+        require_bundle(run, k, number(k), "frames");
+      }
+      require(run.pull("scene", kSoon).status() == PullStatus::Closed, "the end");
+      pushes.done();
+      const MeasureLatencyStats latency = measured.stop().end_to_end;
+      require(latency.count == 60U && latency.avg_ms > 0.0, "every bundle counts from its push");
+    }
+  }
+}
+
+// Two Inputs, each with a Model, or one of them: the frames meet by their number.
+void a_combine_of_two_inputs() {
+  const Model first = detector(PreprocessColorFormat::BGR);
+  const Model second = detector(PreprocessColorFormat::NV12);
+  for (const bool both : {true, false}) {
+    const auto left = nodes::Input("left", frames_input(FormatTag::BGR));
+    const auto right = nodes::Input("right", frames_input(FormatTag::NV12));
+    const auto objects = nodes::Output("objects");
+    const auto people = nodes::Output("people");
+    OutputOptions options_of_scene = OutputOptions::EveryFrame(1);
+    options_of_scene.combine_policy = CombinePolicy::ByFrame;
+    const auto scene = nodes::Output("scene", options_of_scene);
+    Graph app;
+    if (both) {
+      app.connect(left, first).connect(first, objects).connect(objects, scene);
+    }
+    app.connect(left, scene);
+    app.connect(right, second).connect(second, people).connect(people, scene);
+    Run run = app.build(options(2));
+    const auto push_right = [&](std::int64_t k, bool block) {
+      const Sample sample = numbered(k, k, ImageSpec::PixelFormat::NV12);
+      return block ? run.push("right", sample) : run.try_push("right", sample);
+    };
+    constexpr std::int64_t kFrames = 60;
+    for (std::int64_t k = 0; k < kFrames; ++k) {
+      require(run.push("left", numbered(k, k)), "left waits for right: " + run.last_error());
+    }
+    for (const std::int64_t k : {2, 0, 1}) {
+      require(push_right(k, true), run.last_error());
+    }
+    std::int64_t pushed = 3;
+    while (push_right(pushed, false)) { // until it is full
+      ++pushed;
+    }
+    require(pushed < kFrames, "a full Output refuses a push");
+    Pushes pushes(run, kFrames - pushed, [&, from = pushed](std::int64_t k) {
+      require(push_right(from + k, true), run.last_error());
+    });
+    for (std::int64_t k = 0; k < kFrames; ++k) {
+      const std::int64_t whole = k < 3 ? (k + 2) % 3 : k;
+      require_bundle(run, whole, whole, "left");
+    }
+    require(run.pull("scene", kSoon).status() == PullStatus::Closed, "the end");
+    pushes.done();
+  }
+}
+
 // Frames without a capture time: each Output counts from the push to its pull.
 void latency() {
   const auto input = nodes::Input("frames", frames_input(FormatTag::BGR));
@@ -418,9 +539,12 @@ void latency() {
 }
 
 // Nobody pulls: the match is full, the Model waits, and a push waits for room. stop() ends it all.
-void a_stop() {
+void a_stop(CombinePolicy policy) {
   OutputOptions scene = OutputOptions::EveryFrame(1);
-  scene.match_within = 0ms;
+  scene.combine_policy = policy;
+  if (policy == CombinePolicy::None) {
+    scene.match_within = 0ms;
+  }
   Run run = scene_of(nodes::Input("frames", frames_input(FormatTag::BGR)),
                      detector(PreprocessColorFormat::BGR), scene)
                 .build(options(1));
@@ -491,9 +615,12 @@ RUN_BACKEND_TEST("unit_dataflow_pushed_model_match_test", ([] {
                    a_tensor_input();
                    several_models();
                    attributes();
+                   a_combine_of_one_input();
+                   a_combine_of_two_inputs();
                    latency();
                    another_size();
                    another_format();
-                   a_stop();
+                   a_stop(CombinePolicy::None);
+                   a_stop(CombinePolicy::ByFrame);
                    nothing_lost();
                  }));
