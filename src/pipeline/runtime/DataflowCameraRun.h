@@ -15,9 +15,22 @@
 // decoder's options are the stream's (its SPS: the coded size, the crop, the level, whether it
 // reorders) and the chain's; the model route is planned again for the decoder's frames
 // (DataflowDecodedFrame). The Run pulls from the one Fetch; nothing is pushed.
+//
+// The cameras whose frames or results are branches of a match (OutputOptions::match_within) are in
+// one Session with it, and with every Input and camera of the matches they share
+// (DataflowMatchRun.h: its part of the Net, `matched` here):
+//
+//   "camera0" -> "decoder0" -+-> its own Outputs
+//                            +-- 4, drops ----------------------> TimeMatch -> Fetch per Output
+//                            +-- 1, drops -> [the Model] -- 1 --> TimeMatch
+//   "camera1" -> ... the same              an Input's Feed -----> TimeMatch
+//
+// Every link out of a decoder drops (its Queue may ask otherwise), so neither a slow Model nor a
+// match whose Output is full holds a camera.
 
 #include "nodes/io/CameraInput.h"
 #include "pipeline/runtime/DataflowInputBinding.h"
+#include "pipeline/runtime/DataflowMatchRun.h"
 #include "pipeline/runtime/DataflowMediaSource.h"
 #include "pipeline/runtime/DataflowRoutePlan.h"
 #include "pipeline/runtime/DataflowRun.h"
@@ -69,6 +82,8 @@ struct DataflowCameraRun {
   /// The Feed operator of each pushed Input of the merge (DataflowCameraMergeConfig::
   /// pushed_inputs order), into which that Input's port pushes (DataflowInputPort::bind_borrowed).
   std::vector<std::uint32_t> pushed_feeds;
+  /// The matches its cameras are branches of (DataflowCameraComponentConfig::matched); null: none.
+  std::unique_ptr<DataflowMatchRun> matched;
   /// The chain ends encoded: each pull is one access unit (no decoder; `decoder` is the source,
   /// `frame` holds only the stream's visible size).
   bool encoded = false;
@@ -162,13 +177,15 @@ struct DataflowCameraComponent {
 // cameras are pending (DataflowPendingCamera). Any other failed attempt fails the build: every
 // session already opened is closed (TEARDOWN) and the error of the first such camera, in the
 // graph's order, is thrown as throw_dataflow_camera_error throws it. Throws as
-// plan_camera_component throws for a component whose cameras answered. `streams` are the cameras'
+// plan_camera_component throws for a component whose cameras answered. A camera of a match is
+// never late or pending: its failed attempt fails the build. `ports` are the Run's, one per Input,
+// which a component with matches binds. `streams` are the cameras'
 // stream ids (a merged camera's is its link's stream id, a lone camera's its decoder's name),
 // `on_events` their sources' handlers, one per camera in the components' order.
 struct DataflowCameraOnEvent;
-std::vector<DataflowCameraComponent>
-start_dataflow_cameras(const DataflowRunConfig& config, std::span<const std::uint32_t> streams,
-                       std::vector<DataflowCameraOnEvent> on_events);
+std::vector<DataflowCameraComponent> start_dataflow_cameras(
+    const DataflowRunConfig& config, std::span<const std::unique_ptr<DataflowInputPort>> ports,
+    std::span<const std::uint32_t> streams, std::vector<DataflowCameraOnEvent> on_events);
 
 // A camera's source handler: an IP camera's (dataflow_camera_on_event), or a local camera's, one
 // for the source of its transport (dataflow_local_camera_on_event). No RtspSource handler is made
@@ -225,6 +242,7 @@ dataflow_stream_description(const pipeline_internal::df::media::RtspSession::Des
 //                  -> [the route] -> its Outputs
 //                and each pushed Input of it: a Feed of the merge's frame spec -> depth 1
 //                  DropOldest -> the merge's next input, not counted against the caps
+//   matches:     every camera's frames and its Model's results -> their matches (above)
 // `sessions` are the cameras as the build opened them (DataflowOpenedCamera), which the Net's
 // sources take: an IP camera's RTSP session, a USB camera's options (its source, then its
 // DecodeOp, as an IP camera's), or a MIPI camera's opened Camera (its CameraSource gives the
@@ -239,6 +257,7 @@ dataflow_stream_description(const pipeline_internal::df::media::RtspSession::Des
 // (DataflowErrorMap.h).
 std::unique_ptr<DataflowCameraRun>
 plan_camera_component(const DataflowRunConfig& config, std::size_t component,
+                      std::span<const std::unique_ptr<DataflowInputPort>> ports,
                       std::span<const DataflowStreamDescription> descriptions,
                       std::span<const std::uint32_t> streams,
                       std::vector<DataflowOpenedCamera> sessions,

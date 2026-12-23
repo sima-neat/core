@@ -250,7 +250,7 @@ void compile_and_start(DataflowCameraRun& run, const std::vector<std::size_t>& o
         const DataflowCameraFaultError mapped = dataflow_mipi_pool_error(
             mipi_slots[k],
             simaai::neat::internal::camera::camera_input_capture_buffer_count(*chains[k].local),
-            where, "node " + chains[k].source_text);
+            where, "node " + chains[k].source_text, run.matched != nullptr);
         pipeline_internal::error_util::throw_session_error(mapped.code, mapped.text, {},
                                                            mapped.hint);
       }
@@ -290,6 +290,9 @@ void compile_and_start(DataflowCameraRun& run, const std::vector<std::size_t>& o
       }
     }
   }
+  if (run.matched) {
+    run.matched->plan = std::get<df::Plan>(plan).report();
+  }
   df::Result<df::Session> instantiated =
       std::get<df::Plan>(std::move(plan)).instantiate(df::SessionOptions{});
   if (const df::Error* error = df::failure(instantiated)) {
@@ -300,6 +303,9 @@ void compile_and_start(DataflowCameraRun& run, const std::vector<std::size_t>& o
   // camera (a MIPI camera's CameraSource gives its camera back). Before the instantiation the Net
   // (or the Plan) holds the operators and releases them the same way.
   run.session.emplace(std::get<df::Session>(std::move(instantiated)));
+  if (run.matched) {
+    run.matched->bind(*run.session);
+  }
   if (df::Status started = run.session->start()) {
     fail(*started);
   }
@@ -440,6 +446,7 @@ dataflow_mipi_camera(const DataflowCameraConfig& camera, std::uint32_t stream,
 // error and why (throw_dataflow_camera_error's note), and as plan_camera_component throws.
 std::unique_ptr<DataflowCameraRun>
 plan_answered_component(const DataflowRunConfig& config, std::size_t c,
+                        std::span<const std::unique_ptr<DataflowInputPort>> ports,
                         std::span<const std::uint32_t> streams,
                         std::vector<DataflowOpenedCamera> sessions,
                         std::vector<std::optional<DataflowLateCamera>> late) {
@@ -482,15 +489,15 @@ plan_answered_component(const DataflowRunConfig& config, std::size_t c,
     descriptions.push_back(dataflow_stream_description(*planned));
     late[k]->planned = std::move(*planned);
   }
-  return plan_camera_component(config, c, descriptions, streams, std::move(sessions),
+  return plan_camera_component(config, c, ports, descriptions, streams, std::move(sessions),
                                std::move(late));
 }
 
 } // namespace
 
-std::vector<DataflowCameraComponent>
-start_dataflow_cameras(const DataflowRunConfig& config, std::span<const std::uint32_t> streams,
-                       std::vector<DataflowCameraOnEvent> on_events) {
+std::vector<DataflowCameraComponent> start_dataflow_cameras(
+    const DataflowRunConfig& config, std::span<const std::unique_ptr<DataflowInputPort>> ports,
+    std::span<const std::uint32_t> streams, std::vector<DataflowCameraOnEvent> on_events) {
   // Every camera of every component, in the components' order: the index of streams, on_events.
   struct Camera {
     const DataflowCameraConfig* config;
@@ -562,8 +569,8 @@ start_dataflow_cameras(const DataflowRunConfig& config, std::span<const std::uin
   // another camera of the merge answered. When none of its component answered,
   // a lone camera (its component's only input) or a merge of cameras without a pushed
   // Input (whose frame no answer states then) is pending as a whole; else it fails the build, its
-  // whole component with it. Any other failure fails the build as today, the first in the graph's
-  // order.
+  // whole component with it, and so does a camera of a match, which gives nothing without it. Any
+  // other failure fails the build as today, the first in the graph's order.
   std::vector<bool> answered(config.cameras.size(), false);
   for (std::size_t k = 0; k < n; ++k) {
     if (sessions[k].opened()) {
@@ -583,7 +590,8 @@ start_dataflow_cameras(const DataflowRunConfig& config, std::span<const std::uin
     const std::size_t c = cameras[k].component;
     const DataflowCameraComponentConfig& component = *config.cameras[c];
     const bool cameras_only = !component.merge || component.merge->pushed_inputs.empty();
-    if (dataflow_camera_build_next(*cameras[k].config, *errors[k]) == media::Next::Retry) {
+    if (!component.matched &&
+        dataflow_camera_build_next(*cameras[k].config, *errors[k]) == media::Next::Retry) {
       if (answered[c]) {
         late[k] = true;
         continue;
@@ -617,7 +625,7 @@ start_dataflow_cameras(const DataflowRunConfig& config, std::span<const std::uin
                                                  : std::nullopt};
         }
       }
-      components[c].run = plan_answered_component(config, c, streams.subspan(at, chains),
+      components[c].run = plan_answered_component(config, c, ports, streams.subspan(at, chains),
                                                   std::move(own), std::move(lates));
     }
     at += chains;
@@ -648,7 +656,8 @@ start_dataflow_cameras(const DataflowRunConfig& config, std::span<const std::uin
               for (std::size_t k = 0; k < answered.size(); ++k) {
                 answered[k].rtsp = std::move(answered_sessions[k]);
               }
-              return plan_answered_component(config, c, own_streams, std::move(answered),
+              // Never a component with matches: no port to bind.
+              return plan_answered_component(config, c, {}, own_streams, std::move(answered),
                                              std::move(late_cameras));
             },
             start);
@@ -730,16 +739,19 @@ std::string layout_text(const DataflowDecodedFrame& frame) {
 //   add_camera        source -> [decoder] -> the camera's own Outputs (its units, its frames)
 //   add_merge         every camera -> LatestMerge -> the merged frames' Outputs
 //   add_route         the frames -> the Model's operators -> its Outputs
+//   add_matches       the frames, the Models' results and the Inputs -> their matches
 struct ComponentPlan {
   ComponentPlan(const DataflowRunConfig& config_in, std::size_t component,
+                std::span<const std::unique_ptr<DataflowInputPort>> ports_in,
                 std::span<const DataflowStreamDescription> descriptions_in,
                 std::span<const std::uint32_t> streams_in,
                 std::vector<DataflowOpenedCamera> sessions_in,
                 std::vector<std::optional<DataflowLateCamera>> late_in)
       : config(config_in), planned(*config_in.cameras[component]), n(planned.chains.size()),
         where(config_in.where.c_str()), merged(planned.merge ? &*planned.merge : nullptr),
-        descriptions(descriptions_in), streams(streams_in), sessions(std::move(sessions_in)),
-        late(std::move(late_in)), run(std::make_unique<DataflowCameraRun>()) {
+        ports(ports_in), descriptions(descriptions_in), streams(streams_in),
+        sessions(std::move(sessions_in)), late(std::move(late_in)),
+        run(std::make_unique<DataflowCameraRun>()) {
     // The first camera that answered gives the merge's frame (a late camera's is planned from it).
     while (lead + 1U < n && is_late(lead)) {
       ++lead;
@@ -771,18 +783,22 @@ struct ComponentPlan {
       const Head merge = add_merge();
       add_route(run->merged_route, merge, merged->route_outputs, DataflowCameraRun::kMerged);
     }
+    results.resize(n);
     for (std::size_t k = 0; k < n; ++k) {
       if (run->chains[k].route.model) {
-        add_route(run->chains[k].route, camera_head(k), planned.chains[k].route_outputs,
-                  static_cast<std::uint32_t>(k));
+        results[k] = add_route(run->chains[k].route, camera_head(k),
+                               planned.chains[k].route_outputs, static_cast<std::uint32_t>(k));
       }
+    }
+    if (planned.matched) {
+      add_matches();
     }
     compile_and_start(*run, planned.outputs, std::move(net), where, planned.chains);
     return std::move(run);
   }
 
   using Codec = DataflowCameraConfig::Codec;
-  // What feeds a route: the port of the frames, their spec, and the link into its first operator.
+  // What feeds a route or a match: a port, its spec, and the link from it.
   struct Head {
     df::OutputRef from;
     df::PortSpec frames;
@@ -1181,10 +1197,48 @@ struct ComponentPlan {
                           .stale_after = {}};
   }
 
+  // In front of a camera's Model. When its results go into a match, one frame waits: the frame
+  // the Model takes next is then the newest, and its result meets the other branches' newest items.
   Head camera_head(std::size_t k) const {
     const DataflowCameraConfig& camera = planned.chains[k];
-    return {frames_out[k], specs[k].frames,
-            frames_link(camera, config.outputs[camera.route_outputs.front()].link_depth)};
+    std::uint32_t depth = 1;
+    if (!into_match(DataflowMatchConfig::From::Model, k)) {
+      depth = config.outputs[camera.route_outputs.front()].link_depth;
+    }
+    return {frames_out[k], specs[k].frames, frames_link(camera, depth)};
+  }
+
+  // Whether camera `k`'s frames, or its Model's results, are a branch of a match.
+  bool into_match(DataflowMatchConfig::From from, std::size_t k) const {
+    if (!planned.matched) {
+      return false;
+    }
+    for (const DataflowMatchConfig& match : config.matched[*planned.matched].matches) {
+      for (const DataflowMatchConfig::Branch& branch : match.branches) {
+        if (branch.from == from && branch.source == k) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  void add_matches() {
+    // The frames that wait at a match while it is busy; the match itself keeps them for the others.
+    constexpr std::uint32_t kWaiting = 4;
+    run->matched = add_dataflow_matches(
+        net, config, config.matched[*planned.matched], ports,
+        [this](const DataflowMatchConfig::Branch& branch) {
+          const std::size_t k = branch.source;
+          // The camera's rate, as its options or its stream state it (describe_chain).
+          const bool fast = run->chains[k].framerate_milli > 30'000U;
+          const std::uint32_t hold = fast ? kDataflowMatchHeldFast : kDataflowMatchHeld;
+          if (branch.from == DataflowMatchConfig::From::Model) {
+            return DataflowMatchSource{results[k].from, &results[k].frames, results[k].link, hold};
+          }
+          return DataflowMatchSource{frames_out[k], &specs[k].frames,
+                                     frames_link(planned.chains[k], kWaiting), hold};
+        });
   }
 
   Head add_merge() {
@@ -1241,16 +1295,18 @@ struct ComponentPlan {
   }
 
   // The operators of `route` (nothing without a Model) behind `head`, and a Fetch per Output of
-  // `outputs`; `camera`: whose results they are (DataflowCameraRun::Fetched::camera).
-  void add_route(const DataflowCameraRun::Route& route, const Head& head,
+  // `outputs`; `camera`: whose results they are (DataflowCameraRun::Fetched::camera). Returns the
+  // results, for a match.
+  Head add_route(const DataflowCameraRun::Route& route, const Head& head,
                  const std::vector<std::size_t>& outputs, std::uint32_t camera) {
     if (!route.model) {
-      return;
+      return {};
     }
     df::PortSpec produced;
     const std::vector<std::uint32_t> ops =
         add_dataflow_model_ops(net, *route.model, route.loaded, head.frames, produced, false,
-                               /*media=*/true, route.layouts);
+                               /*media=*/true, route.layouts,
+                               camera == DataflowCameraRun::kMerged ? "" : name("", camera));
     const auto op = [&ops](std::size_t i) { return df::OperatorRef<df::Operator>{ops[i]}; };
     for (const std::size_t output : outputs) {
       const auto fetch =
@@ -1262,6 +1318,7 @@ struct ComponentPlan {
       require(net.connect(op(i - 1U).out(), op(i).in(), kRouteLink), where);
     }
     require(net.connect(head.from, op(0).in(), head.link), where);
+    return {op(ops.size() - 1U).out(), std::move(produced), kRouteLink};
   }
 
   const DataflowRunConfig& config;
@@ -1269,6 +1326,7 @@ struct ComponentPlan {
   const std::size_t n; // its cameras
   const char* const where;
   const DataflowCameraMergeConfig* const merged;
+  const std::span<const std::unique_ptr<DataflowInputPort>> ports; // the Run's
   const std::span<const DataflowStreamDescription> descriptions;
   const std::span<const std::uint32_t> streams;
   std::vector<DataflowOpenedCamera> sessions;
@@ -1280,6 +1338,7 @@ struct ComponentPlan {
   std::vector<std::optional<DecodeOp::Options>> decoders;
   std::vector<DecodeOp::FrameSpec> specs;
   std::vector<df::OutputRef> frames_out;
+  std::vector<Head> results; // per camera: its Model's
   df::Net net;
 };
 
@@ -1287,12 +1346,13 @@ struct ComponentPlan {
 
 std::unique_ptr<DataflowCameraRun>
 plan_camera_component(const DataflowRunConfig& config, std::size_t component,
+                      std::span<const std::unique_ptr<DataflowInputPort>> ports,
                       std::span<const DataflowStreamDescription> descriptions,
                       std::span<const std::uint32_t> streams,
                       std::vector<DataflowOpenedCamera> sessions,
                       std::vector<std::optional<DataflowLateCamera>> late) {
   static_assert(kDataflowMergeInputs == df::LatestMerge::kMaxInputs);
-  return ComponentPlan(config, component, descriptions, streams, std::move(sessions),
+  return ComponentPlan(config, component, ports, descriptions, streams, std::move(sessions),
                        std::move(late))
       .start();
 }

@@ -495,13 +495,12 @@ std::vector<DataflowJoinedInput> dataflow_joined_inputs(const DataflowModelRoute
 // (a camera's frames: storage/media.h), handed on as it is. `layouts`: a merge of cameras of
 // unlike layouts in front (DataflowLayoutRoute, each route checked by dataflow_layout_route_fact):
 // the image preproc and the BoxDecode kernel run each frame with its layout's kernel, found by
-// the frame's stream.
-std::vector<std::uint32_t>
-add_dataflow_model_ops(pipeline_internal::df::Net& net, const DataflowModelRoute& route,
-                       const std::shared_ptr<void>& loaded,
-                       const pipeline_internal::df::PortSpec& input,
-                       pipeline_internal::df::PortSpec& output, bool joined = false,
-                       bool media = false, std::span<const DataflowLayoutRoute> layouts = {});
+// the frame's stream. `suffix`: after each operator's name, for a Net with several routes.
+std::vector<std::uint32_t> add_dataflow_model_ops(
+    pipeline_internal::df::Net& net, const DataflowModelRoute& route,
+    const std::shared_ptr<void>& loaded, const pipeline_internal::df::PortSpec& input,
+    pipeline_internal::df::PortSpec& output, bool joined = false, bool media = false,
+    std::span<const DataflowLayoutRoute> layouts = {}, const std::string& suffix = {});
 
 // "" when `layout`, the route planned for another layout of a merge's cameras, runs behind the
 // operators of `route` (add_dataflow_model_ops with layouts): the same stages, and a BoxDecode

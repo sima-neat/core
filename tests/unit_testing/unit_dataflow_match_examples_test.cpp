@@ -2,10 +2,13 @@
 // small tensors: the page's code blocks are the parts between the "docs" marks. Their Python
 // twins are in python/tests/test_match_by_capture_time.py.
 
+#include "model/Model.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/CameraInput.h"
 #include "nodes/io/Input.h"
+#include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
+#include "pipeline/NeatError.h"
 #include "pipeline/Result.h"
 #include "support/backend_selection.h"
 #include "test_main.h"
@@ -13,6 +16,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -150,22 +154,66 @@ void the_newest_stereo_pair() {
   run.close();
 }
 
-// A camera as a branch: composed here, and refused by build() for now.
-void a_camera_is_not_carried_yet() {
-  CameraInputOptions camera;
-  camera.camera_name = "cam0";
+// Builds `app` and pulls a scene with points captured now; or its build's error is that there is no
+// such camera.
+void camera_is_there_or_not(Graph& app) {
+  try {
+    Run run = app.build();
+    Result<TensorList> scene = run.pull("scene", 0ms);
+    for (int k = 0; k < 200 && !scene; ++k) {
+      const auto now = std::chrono::steady_clock::now().time_since_epoch();
+      require(
+          run.push("cloud", {stamped(filled(2, {1024, 3}), std::chrono::nanoseconds(now).count())}),
+          "push");
+      scene = run.pull("scene", 50ms);
+    }
+    require(scene.ok(), scene.error().message);
+    require(scene["frames"].is_nv12(), "the camera's frame");
+  } catch (const NeatError& error) {
+    require(error.report().error_code == error_codes::kCameraNotFound, error.what());
+  }
+}
+
+// The camera, the detections of each frame and the pushed points: of "cam0", first with a
+// detector behind it (when this program is given a YOLOv8 package), then its frames alone.
+// A board without that camera answers the build with the camera's own error.
+void a_camera_and_its_model(const char* package) {
   InputOptions points_input;
   points_input.shape = {1024, 3};
   points_input.dtype = TensorDType::Float32;
-  const auto scene = nodes::Output("scene", {.match_within = 20ms});
+  if (package) {
+    Model::Options options;
+    options.preprocess.kind = InputKind::Image;
+    options.preprocess.color_convert.input_format = PreprocessColorFormat::NV12;
+    options.decode_type = BoxDecodeType::YoloV8;
+    options.score_threshold = 0.5F;
+    options.top_k = 100;
+    const Model detector(package, options);
+
+    // docs: camera
+    CameraInputOptions camera_options;
+    camera_options.camera_name = "cam0";
+    const auto camera = nodes::CameraInput(camera_options);
+
+    const auto frames = nodes::Output("frames"); // names the branch
+    const auto objects = nodes::Output("objects");
+    const auto scene = nodes::Output("scene", {.match_within = 50ms});
+
+    Graph app;
+    app.connect(camera, frames).connect(frames, scene);
+    app.connect(camera, detector).connect(detector, objects).connect(objects, scene);
+    app.connect(nodes::Input("cloud", points_input), scene);
+    // docs: end
+    camera_is_there_or_not(app);
+  }
+  CameraInputOptions camera_options;
+  camera_options.camera_name = "cam0";
   const auto frames = nodes::Output("frames");
+  const auto scene = nodes::Output("scene", {.match_within = 20ms});
   Graph app;
-  app.connect(nodes::CameraInput(camera), frames);
-  app.connect(frames, scene);
+  app.connect(nodes::CameraInput(camera_options), frames).connect(frames, scene);
   app.connect(nodes::Input("cloud", points_input), scene);
-  require_neat_error(
-      [&] { (void)app.build(); }, "misconfig.pipeline_shape",
-      "branch \"frames\" of Output \"scene\" is not carried by the Dataflow backend");
+  camera_is_there_or_not(app);
 }
 
 } // namespace
@@ -175,5 +223,5 @@ RUN_BACKEND_TEST("unit_dataflow_match_examples_test", ([] {
                    detections_and_points();
                    a_position_used_again();
                    the_newest_stereo_pair();
-                   a_camera_is_not_carried_yet();
+                   a_camera_and_its_model(std::getenv("SIMA_YOLO_TAR"));
                  }));

@@ -235,24 +235,36 @@ struct Qualification {
   std::vector<std::size_t> inputs;   // public Input vertices, vertex order
   std::vector<std::size_t> outputs;  // public Output vertices, vertex order
   std::vector<std::size_t> producer; // per output (index into outputs): its input (into inputs)
-  std::vector<std::size_t> fan_out;  // per input: how many outputs it feeds
   // A model route: the model's stage vertices in chain order, between the one Input and the
   // one Output (or the camera's decoder and the Output); empty otherwise.
   std::vector<std::size_t> stages;
   // A camera graph (DataflowCameraGraph.h, DataflowMediaSource.h): its chains, merges and
-  // components; empty otherwise. Such a graph has no public Input.
+  // components; empty otherwise. Such a graph has no public Input but those of its merges and its
+  // matches.
   CameraGraph camera;
   // An Output that sets match_within, and what is connected to it.
   struct Match {
+    // What gives a branch's items: the vertex, and which Input (of `inputs`) or camera (of
+    // camera.chains) that is.
+    struct Source {
+      std::size_t vertex = 0;
+      DataflowMatchConfig::From from = DataflowMatchConfig::From::Input;
+      std::size_t index = 0;
+    };
     std::size_t vertex = 0;
     std::string name;                  // the Output's, for messages
     std::vector<MatchBranch> branches; // in the order they were connected
-    std::vector<std::size_t> sources;  // per branch: the vertex its items come from
+    std::vector<Source> sources;       // per branch
     std::vector<std::size_t> edges;    // per branch: the edge into the Output
     std::vector<std::size_t> outputs;  // where the matches go (into `outputs`)
   };
   std::vector<Match> matches;
   std::optional<MatchMistake> mistake; // the application's, thrown as it is
+  // Whether `vertex` is an Output that matches: what is connected to it is a branch.
+  bool matching(std::size_t vertex) const {
+    return std::any_of(matches.begin(), matches.end(),
+                       [vertex](const Match& match) { return match.vertex == vertex; });
+  }
 };
 
 // The name of an Output that matches, for messages: its own, or the one the Graph lists for it.
@@ -457,7 +469,8 @@ Qualification qualify(const DataflowGraphView& view) {
   std::vector<std::size_t> link_realtime;
   // The Outputs and Inputs a link passes, and where it starts, name it as a branch of a match
   // (`name`: the last one's). Once in a matching Output (`match`, into q.matches), it is a branch
-  // of that match and no link of its own.
+  // of that match: no link of its own from an Input, and from a camera or a Model a link to the
+  // matching Output, which ends its chain there.
   constexpr std::size_t kNoMatch = static_cast<std::size_t>(-1);
   struct Path {
     std::size_t start;
@@ -499,9 +512,13 @@ Qualification qualify(const DataflowGraphView& view) {
     const auto at =
         std::upper_bound(match.edges.begin(), match.edges.end(), e) - match.edges.begin();
     match.branches.insert(match.branches.begin() + at, {path.name, text(path.start)});
-    match.sources.insert(match.sources.begin() + at, path.start);
+    match.sources.insert(match.sources.begin() + at, {.vertex = path.start});
     match.edges.insert(match.edges.begin() + at, e);
     path.match = m;
+    if (kind[path.start] != Kind::In) {
+      links.emplace_back(path.start, match.vertex);
+      link_realtime.push_back(kNoEdge);
+    }
     return true;
   };
   std::vector<bool> visiting(n, false);
@@ -579,25 +596,97 @@ Qualification qualify(const DataflowGraphView& view) {
     if (q.mistake) {
       return q;
     }
-    for (std::size_t k = 0; k < match.sources.size(); ++k) {
-      if (kind[match.sources[k]] != Kind::In) {
-        decline("branch \"" + match.branches[k].name + "\" of Output \"" + match.name + "\"",
-                "it comes from node " + match.branches[k].from +
-                    ", and a match on this backend takes what is pushed into Inputs");
-        return q;
-      }
-    }
     for (const std::size_t output : match.outputs) {
       const std::size_t vertex = q.outputs[output];
-      if (matched[output] || std::any_of(links.begin(), links.end(), [vertex](const auto& link) {
-            return link.second == vertex;
-          })) {
+      if (matched[output] || (vertex != match.vertex &&
+                              std::any_of(links.begin(), links.end(), [vertex](const auto& link) {
+                                return link.second == vertex;
+                              }))) {
         decline("node " + text(vertex), "it has more than one producer (fan-in)");
         return q;
       }
       matched[output] = true;
     }
   }
+
+  // Which Input or camera each branch of a match is, once the cameras' chains are known; false and
+  // the graph declined for a branch this backend does not match.
+  const auto resolve_branches = [&] {
+    using From = DataflowMatchConfig::From;
+    for (Qualification::Match& match : q.matches) {
+      for (std::size_t k = 0; k < match.sources.size(); ++k) {
+        Qualification::Match::Source& source = match.sources[k];
+        if (kind[source.vertex] == Kind::In) {
+          source.index = input_of[source.vertex];
+          continue;
+        }
+        const std::string branch =
+            "branch \"" + match.branches[k].name + "\" of Output \"" + match.name + "\"";
+        const std::vector<CameraChain>& chains = q.camera.chains;
+        const auto chain = std::find_if(chains.begin(), chains.end(), [&](const CameraChain& c) {
+          return source.vertex == c.frames_queue ||
+                 std::find(c.nodes.begin(), c.nodes.end(), source.vertex) != c.nodes.end() ||
+                 std::find(c.stages.begin(), c.stages.end(), source.vertex) != c.stages.end();
+        });
+        if (chain == chains.end()) {
+          const bool merged = std::any_of(
+              q.camera.merges.begin(), q.camera.merges.end(), [&source](const CameraMerge& merge) {
+                return std::find(merge.stages.begin(), merge.stages.end(), source.vertex) !=
+                       merge.stages.end();
+              });
+          decline(branch, "it comes from node " + match.branches[k].from +
+                              (merged ? ", which takes the frames of several cameras "
+                                        "(GraphLinkPolicy::RealtimeLatestByStream), and a branch "
+                                        "of a match is one source: put a Model behind each camera"
+                                      : ", and a match on this backend takes what is pushed into "
+                                        "Inputs, a camera's decoded frames, and the results of "
+                                        "the Model behind a camera"));
+          return false;
+        }
+        if (chain->merge != kNoCameraMerge) {
+          decline(branch, "its camera also feeds a merge (GraphLinkPolicy::"
+                          "RealtimeLatestByStream), and on this backend a camera is in a merge or "
+                          "in matches: use a second Graph for the merge");
+          return false;
+        }
+        source.index = static_cast<std::size_t>(chain - chains.begin());
+        if (!chain->stages.empty() && source.vertex == chain->stages.back()) {
+          source.from = From::Model;
+        } else if (source.vertex == (chain->frames_queue != kNoCameraVertex ? chain->frames_queue
+                                                                            : chain->decoder)) {
+          source.from = From::Frames;
+        } else {
+          decline(branch, "it is the camera's encoded stream, and a match on this backend takes a "
+                          "camera's decoded frames: put a decoder (SimaDecode) in front of \"" +
+                              match.name + "\"");
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+  // Declines the graph when an Input feeds no Output and no match, or too many.
+  const auto check_fan_out = [&] {
+    for (const std::size_t input : q.inputs) {
+      auto fed = static_cast<std::size_t>(std::count_if(
+          links.begin(), links.end(), [input](const auto& link) { return link.first == input; }));
+      for (const Qualification::Match& match : q.matches) {
+        fed += static_cast<std::size_t>(
+            std::count_if(match.sources.begin(), match.sources.end(),
+                          [input](const auto& source) { return source.vertex == input; }));
+      }
+      if (fed == 0U) {
+        decline("node " + text(input), "it is connected to no Output");
+        return;
+      }
+      if (fed > df::kMaxFanOut) {
+        decline("node " + text(input), "it feeds " + std::to_string(fed) +
+                                           " Outputs: an Input feeds at most " +
+                                           std::to_string(df::kMaxFanOut));
+        return;
+      }
+    }
+  };
 
   constexpr std::size_t kNone = static_cast<std::size_t>(-1);
   q.producer.assign(q.outputs.size(), kNone);
@@ -643,11 +732,35 @@ Qualification qualify(const DataflowGraphView& view) {
       return "it has a camera source (" + view.vertices[sources.front()]->kind() +
              ") and a public Input";
     };
-    // A public Input joins a camera graph only as an input of a merge: its one link passes
-    // a RealtimeLatestByStream edge into a Model's first stage or an Output that cameras' decoded
-    // chains feed the same way (checked with the merges below).
-    for (const std::size_t input : q.inputs) {
+    std::vector<std::size_t> fed(n, 0U); // per Output vertex: the chains (or merges) that feed it
+    // A public Input joins a camera graph as a branch of a match, with Outputs of its own beside
+    // it, or as an input of a merge: its one link passes a RealtimeLatestByStream edge into a
+    // Model's first stage or an Output that cameras' decoded chains feed the same way (checked
+    // with the merges below).
+    std::vector<std::size_t> merging; // of q.inputs
+    for (std::size_t i = 0; i < q.inputs.size(); ++i) {
+      const std::size_t input = q.inputs[i];
       const std::vector<std::size_t> next = successors(input);
+      const bool of_match =
+          std::any_of(q.matches.begin(), q.matches.end(), [input](const auto& match) {
+            return std::any_of(match.sources.begin(), match.sources.end(),
+                               [input](const auto& source) { return source.vertex == input; });
+          });
+      if (of_match) {
+        for (const std::size_t to : next) {
+          if (kind[to] != Kind::Out || realtime_at(input, to) != kNoEdge) {
+            decline("node " + text(input),
+                    "it feeds node " + text(to) +
+                        " beside a match, and in a graph with a camera an Input of a match feeds "
+                        "matches and Outputs only");
+            return q;
+          }
+          q.producer[output_of[to]] = i;
+          ++fed[to];
+        }
+        continue;
+      }
+      merging.push_back(i);
       if (next.size() != 1U || realtime_at(input, next.front()) == kNoEdge ||
           (kind[next.front()] != Kind::Out && kind[next.front()] != Kind::Fragment)) {
         decline(kThisGraph, with_public_input());
@@ -666,7 +779,6 @@ Qualification qualify(const DataflowGraphView& view) {
       return kind[vertex] == Kind::Camera ? dataflow_camera_node(*view.vertices[vertex])
                                           : DataflowCameraNode::None;
     };
-    std::vector<std::size_t> fed(n, 0U); // per Output vertex: the chains (or merges) that feed it
     // A Model's stages from `first`: one line, its last stage feeding Outputs only; false and the
     // graph declined otherwise.
     const auto walk_stages = [&](std::size_t first, std::vector<std::size_t>& stages,
@@ -732,7 +844,7 @@ Qualification qualify(const DataflowGraphView& view) {
       std::size_t input = kNoEdge;
     };
     std::vector<Feed> feeds;
-    for (std::size_t i = 0; i < q.inputs.size(); ++i) {
+    for (const std::size_t i : merging) {
       const std::size_t target = successors(q.inputs[i]).front();
       feeds.push_back({0U, target, realtime_at(q.inputs[i], target), i});
     }
@@ -1092,7 +1204,11 @@ Qualification qualify(const DataflowGraphView& view) {
             CameraComponent{.chains = q.camera.merges[m].chains, .merge = m});
       }
     }
-    for (const std::size_t output : q.outputs) {
+    for (std::size_t o = 0; o < q.outputs.size(); ++o) {
+      const std::size_t output = q.outputs[o];
+      if (matched[o]) {
+        continue;
+      }
       if (fed[output] == 0U) {
         decline("node " + text(output), "it is connected to no camera");
         return q;
@@ -1105,6 +1221,13 @@ Qualification qualify(const DataflowGraphView& view) {
         return q;
       }
     }
+    if (!resolve_branches()) {
+      return q;
+    }
+    check_fan_out();
+    return q;
+  }
+  if (!resolve_branches()) {
     return q;
   }
   if (!fragments.empty()) {
@@ -1137,7 +1260,6 @@ Qualification qualify(const DataflowGraphView& view) {
       return q;
     }
     q.producer[0] = 0;
-    q.fan_out.assign(1, 1);
     return q;
   }
   for (const auto& [from, to] : links) {
@@ -1153,34 +1275,13 @@ Qualification qualify(const DataflowGraphView& view) {
     }
     producer = input_of[from];
   }
-  q.fan_out.resize(q.inputs.size());
   for (std::size_t o = 0; o < q.outputs.size(); ++o) {
-    if (matched[o]) {
-      continue;
-    }
-    if (q.producer[o] == kNone) {
+    if (!matched[o] && q.producer[o] == kNone) {
       decline("node " + text(q.outputs[o]), "it is connected to no Input");
       return q;
     }
-    ++q.fan_out[q.producer[o]];
   }
-  for (const Qualification::Match& match : q.matches) {
-    for (const std::size_t source : match.sources) {
-      ++q.fan_out[input_of[source]];
-    }
-  }
-  for (std::size_t i = 0; i < q.inputs.size(); ++i) {
-    if (q.fan_out[i] == 0U) {
-      decline("node " + text(q.inputs[i]), "it is connected to no Output");
-      return q;
-    }
-    if (q.fan_out[i] > df::kMaxFanOut) {
-      decline("node " + text(q.inputs[i]), "it feeds " + std::to_string(q.fan_out[i]) +
-                                               " Outputs: an Input feeds at most " +
-                                               std::to_string(df::kMaxFanOut));
-      return q;
-    }
-  }
+  check_fan_out();
   return q;
 }
 
@@ -1443,16 +1544,39 @@ std::optional<DataflowCameraConfig> plan_camera_chain(const DataflowGraphView& v
 
 // A camera graph's components (DataflowCameraGraph.h), into `config.cameras`, one per Session:
 // each chain planned as plan_camera_chain plans it, and the Outputs each component feeds (indexes
-// into config.outputs), then the decoder. `why` set when Dataflow does not carry one of them.
+// into config.outputs), then the decoder. The cameras of a group of matches (config.matched) are
+// one component. `why` set when Dataflow does not carry one of them.
 void plan_cameras(const DataflowGraphView& view, const Qualification& q, DataflowRunConfig& config,
                   DataflowNotCarried* why) {
   const auto output_index = [&q](std::size_t vertex) {
     return static_cast<std::size_t>(std::find(q.outputs.begin(), q.outputs.end(), vertex) -
                                     q.outputs.begin());
   };
+  // Fed by a camera or its Model: an Output of theirs, or a match, whose Outputs are the match's.
+  const auto add_outputs = [&](const std::vector<std::size_t>& vertices,
+                               std::vector<std::size_t>& outputs,
+                               DataflowCameraComponentConfig& planned) {
+    for (const std::size_t vertex : vertices) {
+      if (!q.matching(vertex)) {
+        outputs.push_back(output_index(vertex));
+        planned.outputs.push_back(output_index(vertex));
+      }
+    }
+  };
   for (const CameraComponent& component : q.camera.components) {
     DataflowCameraComponentConfig planned;
-    for (const std::uint32_t c : component.chains) {
+    std::vector<std::uint32_t> chains = component.chains;
+    for (std::size_t m = 0; m < config.matched.size(); ++m) {
+      if (const std::set<std::size_t>& cameras = config.matched[m].cameras;
+          cameras.contains(chains.front())) {
+        planned.matched = m;
+        chains.assign(cameras.begin(), cameras.end());
+      }
+    }
+    if (chains.front() != component.chains.front()) {
+      continue; // planned with the first camera of its matches
+    }
+    for (const std::uint32_t c : chains) {
       const CameraChain& chain = q.camera.chains[c];
       std::optional<DataflowCameraConfig> camera = plan_camera_chain(view, chain, why);
       if (!camera) {
@@ -1481,19 +1605,10 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
         }
         // A tap beside the decoder: the source runs with the tap's interval.
         camera->parameter_set_interval = camera->units_parameter_set_interval;
-        for (const std::size_t vertex : chain.unit_outputs) {
-          camera->unit_outputs.push_back(output_index(vertex));
-          planned.outputs.push_back(output_index(vertex));
-        }
+        add_outputs(chain.unit_outputs, camera->unit_outputs, planned);
       }
-      for (const std::size_t vertex : chain.outputs) {
-        camera->frame_outputs.push_back(output_index(vertex));
-        planned.outputs.push_back(output_index(vertex));
-      }
-      for (const std::size_t vertex : chain.stage_outputs) {
-        camera->route_outputs.push_back(output_index(vertex));
-        planned.outputs.push_back(output_index(vertex));
-      }
+      add_outputs(chain.outputs, camera->frame_outputs, planned);
+      add_outputs(chain.stage_outputs, camera->route_outputs, planned);
       if (chain.merge != kNoCameraMerge) {
         camera->stream_name = chain.stream_id;
       }
@@ -1589,8 +1704,8 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
   }
 }
 
-// The matches of the graph into `config.matched`: every match with an Input in common with another
-// one is in the same component, which is one Session.
+// The matches of the graph into `config.matched`: every match with an Input or a camera in common
+// with another one is in the same component, which is one Session.
 void group_matches(const DataflowGraphView& view, const Qualification& q,
                    DataflowRunConfig& config) {
   for (const Qualification::Match& found : q.matches) {
@@ -1600,31 +1715,50 @@ void group_matches(const DataflowGraphView& view, const Qualification& q,
         .name = found.name, .within = *options.match_within, .outputs = found.outputs};
     DataflowMatchedConfig component;
     for (std::size_t k = 0; k < found.branches.size(); ++k) {
-      const auto input = static_cast<std::size_t>(
-          std::find(q.inputs.begin(), q.inputs.end(), found.sources[k]) - q.inputs.begin());
+      const Qualification::Match::Source& source = found.sources[k];
       const auto reused = options.reuse_last.find(found.branches[k].name);
       match.branches.push_back({.name = found.branches[k].name,
-                                .input = input,
+                                .from = source.from,
+                                .source = source.index,
                                 .reuse = reused == options.reuse_last.end()
                                              ? std::nullopt
                                              : std::optional(reused->second)});
-      component.inputs.insert(input);
-      ++config.inputs[input].match_links;
+      if (source.from == DataflowMatchConfig::From::Input) {
+        component.inputs.insert(source.index);
+        ++config.inputs[source.index].match_links;
+      } else {
+        component.cameras.insert(source.index);
+      }
     }
+    const auto in_common = [](const std::set<std::size_t>& a, const std::set<std::size_t>& b) {
+      return std::any_of(a.begin(), a.end(), [&b](std::size_t i) { return b.contains(i); });
+    };
     std::vector<DataflowMatchedConfig> apart;
     for (DataflowMatchedConfig& other : config.matched) {
-      if (std::none_of(other.inputs.begin(), other.inputs.end(), [&component](std::size_t input) {
-            return component.inputs.contains(input);
-          })) {
+      if (!in_common(other.inputs, component.inputs) &&
+          !in_common(other.cameras, component.cameras)) {
         apart.push_back(std::move(other));
         continue;
       }
       component.inputs.merge(other.inputs);
+      component.cameras.merge(other.cameras);
       std::move(other.matches.begin(), other.matches.end(), std::back_inserter(component.matches));
     }
     component.matches.push_back(std::move(match));
     apart.push_back(std::move(component));
     config.matched = std::move(apart);
+  }
+  // A branch's camera by its place in the component, whose chains these cameras are
+  // (plan_cameras).
+  for (DataflowMatchedConfig& component : config.matched) {
+    for (DataflowMatchConfig& match : component.matches) {
+      for (DataflowMatchConfig::Branch& branch : match.branches) {
+        if (branch.from != DataflowMatchConfig::From::Input) {
+          branch.source = static_cast<std::size_t>(
+              std::distance(component.cameras.begin(), component.cameras.find(branch.source)));
+        }
+      }
+    }
   }
 }
 
@@ -1759,8 +1893,8 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
       }
     }
     for (const Qualification::Match& match : q.matches) {
-      if (std::find(match.sources.begin(), match.sources.end(), q.inputs[i]) !=
-          match.sources.end()) {
+      if (std::any_of(match.sources.begin(), match.sources.end(),
+                      [&](const auto& source) { return source.vertex == q.inputs[i]; })) {
         route.push_back(view.vertices[match.vertex]);
       }
     }

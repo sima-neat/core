@@ -7,8 +7,10 @@ in test_api_surface.py. Runs on the Dataflow backend, in a child process when th
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
+import time
 
 import numpy as np
 import pytest
@@ -139,6 +141,51 @@ def the_newest_stereo_pair() -> None:
   run.close()
 
 
+def a_camera_and_its_model(package: str) -> None:
+  points_input = pyneat.InputOptions()
+  points_input.shape = [1024, 3]
+  points_input.dtype = pyneat.TensorDType.Float32
+  model_options = pyneat.ModelOptions()
+  model_options.preprocess.kind = pyneat.InputKind.Image
+  model_options.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.NV12
+  model_options.decode_type = pyneat.BoxDecodeType.YoloV8
+  model_options.score_threshold = 0.5
+  model_options.top_k = 100
+  detector = pyneat.Model(package, model_options)
+
+  # docs: camera
+  camera_options = pyneat.CameraInputOptions()
+  camera_options.camera_name = "cam0"
+  camera = pyneat.nodes.camera_input(camera_options)
+
+  frames = pyneat.nodes.output("frames")  # names the branch
+  objects = pyneat.nodes.output("objects")
+  options = pyneat.OutputOptions()
+  options.match_within_ms = 50
+  scene = pyneat.nodes.output("scene", options)
+
+  app = pyneat.Graph()
+  app.connect(camera, frames).connect(frames, scene)
+  app.connect(camera, detector).connect(detector, objects).connect(objects, scene)
+  app.connect(pyneat.nodes.input("cloud", points_input), scene)
+  # docs: end
+  # A board without that camera answers the build with the camera's own error.
+  try:
+    run = app.build()
+  except pyneat.NeatError as error:
+    assert "io.camera_not_found" in str(error)
+    return
+  result = None
+  for _ in range(200):
+    run.push("cloud", [stamped(_filled(2, (1024, 3)), time.monotonic_ns())])
+    result = run.pull_result("scene", 50)
+    if result:
+      break
+  assert result, result.error.message
+  assert result["frames"].stamp.source_time == result["objects"].stamp.source_time
+  run.close()
+
+
 def test_the_programs_of_the_docs_page():
   # The backend is the process's, so they run in a child of their own.
   child = subprocess.run([sys.executable, __file__], capture_output=True, text=True, timeout=300)
@@ -155,3 +202,5 @@ if __name__ == "__main__":
   detections_and_points()
   a_position_used_again()
   the_newest_stereo_pair()
+  if "SIMA_YOLO_TAR" in os.environ:
+    a_camera_and_its_model(os.environ["SIMA_YOLO_TAR"])

@@ -1139,20 +1139,27 @@ DataflowCameraFaultError dataflow_camera_fault_error(media::CameraFault fault,
 }
 
 DataflowCameraFaultError dataflow_mipi_pool_error(std::uint64_t slots, std::uint32_t buffers,
-                                                  std::string_view where,
-                                                  std::string_view subject) {
+                                                  std::string_view where, std::string_view subject,
+                                                  bool matched) {
   // CameraSource::Options::buffers 0: the camera's own count of requests.
   constexpr std::uint32_t kCameraBuffers = 8;
   const std::uint64_t own = buffers == 0U ? kCameraBuffers : buffers;
   const std::uint64_t links = slots > own ? slots - own : 0U;
-  return {error_codes::kOptionOutOfRange,
-          std::string(where) + ": " + std::string(subject) + ": this graph holds " +
-              std::to_string(slots) + " frames of its camera at once (" + std::to_string(own) +
-              " capture buffers and " + std::to_string(links) +
-              " in the links behind it), more than the camera's driver gives: lower "
-              "capture_buffer_count or queue_depth",
-          "Lower capture_buffer_count (0: the camera's 8), the CameraInput's queue_depth, or the "
-          "max_buffers of the Queue or Output behind it."};
+  return {
+      error_codes::kOptionOutOfRange,
+      std::string(where) + ": " + std::string(subject) + ": this graph holds " +
+          std::to_string(slots) + " frames of its camera at once (" + std::to_string(own) +
+          " capture buffers and " + std::to_string(links) +
+          (matched ? " in the matches and links behind it), more than the camera's driver "
+                     "gives: use the camera in fewer matches, or lower capture_buffer_count"
+                   : " in the links behind it), more than the camera's driver gives: lower "
+                     "capture_buffer_count or queue_depth"),
+      matched
+          ? "A match keeps up to 16 frames of each camera, up to 32 of one above 30 frames a "
+            "second, and its Output's max_buffers of them in results. Use one match, and "
+            "take the frames for anything else from its results."
+          : "Lower capture_buffer_count (0: the camera's 8), the CameraInput's queue_depth, or the "
+            "max_buffers of the Queue or Output behind it."};
 }
 
 DataflowCameraFaultError dataflow_local_camera_size_error(std::uint32_t width, std::uint32_t height,

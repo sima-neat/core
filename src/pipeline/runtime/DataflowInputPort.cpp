@@ -447,7 +447,7 @@ DataflowInputPort::Bound* DataflowInputPort::publish_bound(std::unique_ptr<Bound
 const DataflowInputPort::Bound&
 DataflowInputPort::bind_shared(DataflowMatchRun& run, DataflowInputBinding binding,
                                std::uint32_t feed_op, const std::vector<std::uint32_t>& fetch_ops) {
-  auto b = std::make_unique<Bound>(std::move(binding), &run.session, feed_op, fetch_ops);
+  auto b = std::make_unique<Bound>(std::move(binding), run.session, feed_op, fetch_ops);
   set_push_rules(*b);
   std::lock_guard<std::mutex> lock(mu_);
   borrowed_ = true;

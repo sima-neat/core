@@ -3972,7 +3972,8 @@ std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowMo
                                                   const std::shared_ptr<void>& loaded_route,
                                                   const df::PortSpec& input, df::PortSpec& output,
                                                   bool joined, bool media,
-                                                  std::span<const DataflowLayoutRoute> layouts) {
+                                                  std::span<const DataflowLayoutRoute> layouts,
+                                                  const std::string& suffix) {
   const auto loaded = std::static_pointer_cast<LoadedRoute>(loaded_route);
   std::vector<std::uint32_t> operators;
   // What the previous operator's output port carries, which the next one's input port must be.
@@ -4022,14 +4023,15 @@ std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowMo
 #endif
       carried.media = media;
       options.outputs = {carried};
-      operators.push_back(net.add<df::soc::MlaOp>("mla", model, std::move(options)).index);
+      operators.push_back(net.add<df::soc::MlaOp>("mla" + suffix, model, std::move(options)).index);
       continue;
     }
 #if defined(SIMANEAT_WITH_DATAFLOW_SOC_KERNELS)
     if (const auto* wire = std::get_if<DataflowModelStage::Wire>(&stage.kind)) {
       df::PortSpec produced = byte_port(stage.output_bytes, df::MemoryKind::Dms0);
       produced.media = media;
-      operators.push_back(net.add<BoxDecodeWireOp>(stage.key, carried, produced, *wire).index);
+      operators.push_back(
+          net.add<BoxDecodeWireOp>(stage.key + suffix, carried, produced, *wire).index);
       carried = produced;
       continue;
     }
@@ -4141,8 +4143,9 @@ std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowMo
     // A stage of several invocations: one operator runs each one's kernel per message, in order.
     operators.push_back(
         request.more.empty()
-            ? net.add<df::soc::KernelOp>(stage.key, kernel, std::move(options)).index
-            : net.add<df::soc::KernelOp>(stage.key, loaded->invocations[i], std::move(options))
+            ? net.add<df::soc::KernelOp>(stage.key + suffix, kernel, std::move(options)).index
+            : net.add<df::soc::KernelOp>(stage.key + suffix, loaded->invocations[i],
+                                         std::move(options))
                   .index);
 #endif
   }
@@ -4170,7 +4173,8 @@ dataflow_joined_inputs(const DataflowModelRoute&, const std::shared_ptr<void>&, 
 std::vector<std::uint32_t> add_dataflow_model_ops(df::Net&, const DataflowModelRoute&,
                                                   const std::shared_ptr<void>&, const df::PortSpec&,
                                                   df::PortSpec&, bool, bool,
-                                                  std::span<const DataflowLayoutRoute>) {
+                                                  std::span<const DataflowLayoutRoute>,
+                                                  const std::string&) {
   pipeline_internal::error_util::throw_session_error(
       error_codes::kPipelineShape,
       "Graph::build: this build of libsima_neat has no MLA operator (dataflow::soc)");

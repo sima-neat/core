@@ -164,6 +164,13 @@ std::string describe_choice(const DataflowRunConfig& config,
                             const std::vector<std::optional<DataflowInputBinding>>& bindings) {
   std::string out;
   for (const auto& component : config.cameras) {
+    if (component->matched) {
+      for (const DataflowCameraConfig& camera : component->chains) {
+        out += (out.empty() ? "" : "; ") + std::string("camera ") + camera.source_text +
+               (camera.model_route.empty() ? "" : " -> model route") + " -> match";
+      }
+      continue;
+    }
     const DataflowCameraConfig& camera = component->chains.front();
     const DataflowOutputConfig& output = config.outputs[component->outputs.front()];
     const OverflowPolicy frames = dataflow_camera_frames_policy(camera);
@@ -179,7 +186,7 @@ std::string describe_choice(const DataflowRunConfig& config,
   }
   for (std::size_t i = 0; i < config.inputs.size(); ++i) {
     const DataflowInputConfig& input = config.inputs[i];
-    out += (i == 0 ? "" : "; ") + std::string("input ") + dataflow_names_text(input.names) +
+    out += (out.empty() ? "" : "; ") + std::string("input ") + dataflow_names_text(input.names) +
            (bindings[i] ? " " + bindings[i]->text : " bound by its first push") + " -> " +
            (input.model ? input.model->text + " -> " : std::string());
     if (input.match_links != 0U) {

@@ -1,16 +1,24 @@
 // What the Dataflow backend's graph compiler makes of matches by capture time
-// (DataflowRunConfig::matched): the branches and their order, which matches share a Session, the
-// Outputs, and that a graph without a match has none. No Session is made.
+// (DataflowRunConfig::matched): the branches and their order, which matches and cameras share a
+// Session, the Outputs, what is refused, and that a graph without a match has none. No Session is
+// made and no camera is opened. The rows with a Model run with a YOLOv8 package (SIMA_YOLO_TAR).
 
 #include "neat/runtime.h"
+#include "model/Model.h"
 #include "nodes/common/Output.h"
+#include "nodes/groups/RtspDecodedInput.h"
+#include "nodes/groups/RtspEncodedInput.h"
+#include "nodes/io/CameraInput.h"
 #include "nodes/io/Input.h"
 #include "pipeline/Graph.h"
 #include "pipeline/runtime/DataflowGraphCompiler.h"
+#include "pipeline/runtime/DataflowMediaSource.h"
 #include "test_main.h"
 #include "test_utils.h"
 
 #include <chrono>
+#include <cstdlib>
+#include <iostream>
 #include <memory>
 #include <optional>
 #include <string>
@@ -37,12 +45,23 @@ runtime::DataflowRunConfig plan(const Graph& graph) {
   return std::move(*config);
 }
 
-// "scene(objects cloud*)->[scene]": a match, its branches (* reused) and its Outputs.
+std::string refusal(const Graph& graph) {
+  pipeline_internal::DataflowNotCarried why;
+  require(!runtime::plan_dataflow_run(graph, RunOptions{}, {}, "Graph::build", &why), "refused");
+  return pipeline_internal::dataflow_not_carried_sentence(why);
+}
+
+// "scene(objects cloud*)->[scene]": a match, its branches (* reused, @0 the frames of its
+// component's first camera, %0 its Model's results) and its Outputs.
 std::string text(const runtime::DataflowRunConfig& config,
                  const runtime::DataflowMatchConfig& match) {
   std::string out = match.name + "(";
   for (const auto& branch : match.branches) {
     out += (out.back() == '(' ? "" : " ") + branch.name + (branch.reuse ? "*" : "");
+    if (branch.from != runtime::DataflowMatchConfig::From::Input) {
+      out += (branch.from == runtime::DataflowMatchConfig::From::Frames ? "@" : "%") +
+             std::to_string(branch.source);
+    }
   }
   out += ")->";
   for (const std::size_t o : match.outputs) {
@@ -117,9 +136,159 @@ void rows() {
   require(plan(plain).matched.empty(), "no match, no match's Session");
 }
 
+std::shared_ptr<Node> camera(const std::string& name) {
+  CameraInputOptions options;
+  options.camera_name = name;
+  return nodes::CameraInput(options);
+}
+
+std::shared_ptr<Node> usb_camera(const std::string& name) {
+  CameraInputOptions options;
+  options.transport = CameraTransport::USB;
+  options.camera_name = name;
+  options.width = 640;
+  options.height = 480;
+  options.format = "NV12";
+  return nodes::CameraInput(options);
+}
+
+Graph ip_camera() {
+  nodes::groups::RtspDecodedInputOptions options;
+  options.url = "rtsp://127.0.0.1:1/camera";
+  return nodes::groups::RtspDecodedInput(options);
+}
+
+void camera_rows() {
+  const OutputOptions match{.match_within = 20ms, .reuse_last = {}};
+  const auto scene = nodes::Output("scene", match);
+  const auto other = nodes::Output("other", match);
+  {
+    // A camera of each kind and an Input in one match: one Session, whatever is beside the match.
+    const auto mipi = nodes::Output("mipi");
+    const auto usb = nodes::Output("usb");
+    const auto ip = nodes::Output("ip");
+    const auto front = camera("cam0");
+    Graph app;
+    app.connect(input("cloud"), scene).connect(front, nodes::Output("front"));
+    app.connect(front, mipi).connect(mipi, scene);
+    app.connect(usb_camera("usb-0"), usb).connect(usb, scene);
+    app.connect(ip_camera(), ip).connect(ip, scene);
+    const runtime::DataflowRunConfig config = plan(app);
+    require(config.cameras.size() == 1U && config.matched.size() == 1U, "one Session");
+    require(config.cameras[0]->chains.size() == 3U && config.cameras[0]->matched == 0U,
+            "of the three cameras");
+    require_text(text(config, config.matched[0].matches.at(0)),
+                 "scene(cloud mipi@0 usb@1 ip@2)->[scene]");
+    require(config.cameras[0]->outputs.size() == 1U, "and the camera's own Output");
+    require_text(runtime::dataflow_names_text(config.outputs[config.cameras[0]->outputs[0]].names),
+                 "[front]");
+  }
+  {
+    // Two matches that share a camera are one Session; a camera of neither has its own.
+    const auto left = nodes::Output("left");
+    const auto right = nodes::Output("right");
+    Graph app;
+    app.connect(camera("alone"), nodes::Output("own"));
+    app.connect(camera("cam0"), left).connect(camera("cam1"), right);
+    app.connect(left, scene).connect(right, scene);
+    app.connect(right, other).connect(input("cloud"), other);
+    const runtime::DataflowRunConfig config = plan(app);
+    require(config.cameras.size() == 2U && config.matched.size() == 1U, "two Sessions");
+    require(!config.cameras[0]->matched && config.cameras[0]->chains.size() == 1U, "one alone");
+    require_text(text(config, config.matched[0].matches.at(0)), "scene(left@0 right@1)->[scene]");
+    require_text(text(config, config.matched[0].matches.at(1)), "other(right@1 cloud)->[other]");
+  }
+  {
+    // Two matches with nothing in common, one of cameras and one of Inputs.
+    const auto left = nodes::Output("left");
+    const auto right = nodes::Output("right");
+    Graph app;
+    app.connect(input("a"), other).connect(input("b"), other);
+    app.connect(camera("cam0"), left).connect(camera("cam1"), right);
+    app.connect(left, scene).connect(right, scene);
+    const runtime::DataflowRunConfig config = plan(app);
+    require(config.cameras.size() == 1U && config.cameras[0]->matched == 1U &&
+                config.matched.size() == 2U && config.matched[0].cameras.empty(),
+            "a Session each");
+  }
+
+  // What a match takes of a camera.
+  {
+    nodes::groups::RtspEncodedInputOptions options;
+    options.url = "rtsp://127.0.0.1:1/camera";
+    const auto units = nodes::Output("units");
+    Graph app;
+    app.connect(nodes::groups::RtspEncodedInput(options), units).connect(units, scene);
+    app.connect(input("cloud"), scene);
+    require_text(
+        refusal(app),
+        "branch \"units\" of Output \"scene\" is not carried by the Dataflow backend: it is "
+        "the camera's encoded stream, and a match on this backend takes a camera's "
+        "decoded frames: put a decoder (SimaDecode) in front of \"scene\"");
+  }
+  {
+    // Two cameras joined into one consumer: a merge, whose cameras and results no match takes.
+    Graph joined("joined");
+    joined.add(nodes::Input("frame"));
+    joined.add(nodes::Output("frames"));
+    Graph first;
+    first.add(camera("cam0"));
+    Graph second;
+    second.add(camera("cam1"));
+    const auto left = nodes::Output("left");
+    Graph beside;
+    beside.connect(first, joined).connect(second, joined);
+    beside.connect(first, left).connect(left, scene).connect(input("cloud"), scene);
+    require_text(refusal(beside),
+                 "branch \"left\" of Output \"scene\" is not carried by the Dataflow backend: its "
+                 "camera also feeds a merge (GraphLinkPolicy::RealtimeLatestByStream), and on this "
+                 "backend a camera is in a merge or in matches: use a second Graph for the merge");
+    Graph behind;
+    behind.connect(first, joined).connect(second, joined);
+    behind.connect(joined, scene).connect(input("cloud"), scene);
+    require_text(refusal(behind),
+                 "branch \"frames\" of Output \"scene\" is not carried by the Dataflow backend: it "
+                 "joins several cameras (GraphLinkPolicy::RealtimeLatestByStream), and a branch of "
+                 "a match is one source: connect each camera to \"scene\" by itself");
+  }
+}
+
+// Each camera with a Model of its own: its frames and its results are branches of one match.
+void model_rows(const std::string& package) {
+  Model::Options options;
+  options.preprocess.kind = InputKind::Image;
+  options.preprocess.color_convert.input_format = PreprocessColorFormat::NV12;
+  const Model left(package, options);
+  const Model right(package, options);
+  const auto scene = nodes::Output("scene", {.match_within = 20ms, .reuse_last = {}});
+  const auto pair = nodes::Output("pair", {.match_within = 20ms, .reuse_last = {}});
+  Graph app;
+  for (const auto& [name, model] : {std::pair("left", &left), std::pair("right", &right)}) {
+    const std::string side = name;
+    const auto frames = nodes::Output(side + " frames");
+    const auto objects = nodes::Output(side + " objects");
+    const auto source = camera(side);
+    app.connect(source, frames).connect(frames, scene);
+    app.connect(source, *model).connect(*model, objects).connect(objects, pair);
+  }
+  app.connect(input("cloud"), scene);
+  const runtime::DataflowRunConfig config = plan(app);
+  require(config.matched.size() == 1U && config.cameras.size() == 1U, "one Session");
+  require_text(text(config, config.matched[0].matches.at(0)),
+               "scene(left frames@0 right frames@1 cloud)->[scene]");
+  require_text(text(config, config.matched[0].matches.at(1)),
+               "pair(left objects%0 right objects%1)->[pair]");
+}
+
 } // namespace
 
 RUN_TEST("unit_dataflow_match_plan_test", ([] {
            set_backend(RunBackend::Dataflow);
            rows();
+           camera_rows();
+           if (const char* package = std::getenv("SIMA_YOLO_TAR")) {
+             model_rows(package);
+           } else {
+             std::cout << "[SKIP] a Model behind a camera: no SIMA_YOLO_TAR\n";
+           }
          }));

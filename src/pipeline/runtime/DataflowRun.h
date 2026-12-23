@@ -153,9 +153,13 @@ struct DataflowInputConfig {
 // An Output's match by capture time (OutputOptions::match_within): its branches, in the order they
 // were connected, and the Outputs its results go to (the Output itself, or those behind it).
 struct DataflowMatchConfig {
+  /// What gives a branch's items: an Input, a camera's frames, or the results of a camera's Model.
+  enum class From : unsigned char { Input, Frames, Model };
   struct Branch {
-    std::string name;      ///< what result["name"] reads
-    std::size_t input = 0; ///< the Input that gives its items (DataflowRunConfig::inputs)
+    std::string name; ///< what result["name"] reads
+    From from = From::Input;
+    /// Its Input (DataflowRunConfig::inputs), or its camera (its component's chains).
+    std::size_t source = 0;
     /// OutputOptions::reuse_last: how old its last item may be; none: each item is used once.
     std::optional<std::chrono::milliseconds> reuse;
   };
@@ -166,9 +170,11 @@ struct DataflowMatchConfig {
 };
 
 // What one Session runs of a graph with matches (DataflowMatchRun.h): the matches that have an
-// Input in common, and every Input of theirs with the Outputs it feeds itself.
+// Input or a camera in common, and every Input and camera of theirs with the Outputs it feeds
+// itself. With a camera, it is that camera component's (DataflowCameraComponentConfig::matched).
 struct DataflowMatchedConfig {
-  std::set<std::size_t> inputs; ///< DataflowRunConfig::inputs
+  std::set<std::size_t> inputs;  ///< DataflowRunConfig::inputs
+  std::set<std::size_t> cameras; ///< the graph's chains (CameraGraph::chains), its component's
   std::vector<DataflowMatchConfig> matches;
 };
 

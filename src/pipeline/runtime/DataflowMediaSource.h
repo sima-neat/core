@@ -215,6 +215,10 @@ struct DataflowCameraComponentConfig {
   /// order, are the merge's inputs; each chain's stream_name is its link's stream id. Absent: one
   /// camera, its own Outputs.
   std::optional<DataflowCameraMergeConfig> merge;
+  /// The matches its cameras are branches of (into DataflowRunConfig::matched): the chains are all
+  /// the cameras of those matches, and `outputs` the ones they feed beside them. Never with
+  /// `merge`.
+  std::optional<std::size_t> matched;
 };
 
 // What a camera Run does with the decoded frames its stages cannot take yet: the
@@ -698,8 +702,11 @@ DataflowCameraFaultError dataflow_camera_fault_error(simaai::dataflow::media::Ca
 //   "<where>: <subject>: this graph holds <slots> frames of its camera at once (<B> capture
 //    buffers and <slots - B> in the links behind it), more than the camera's driver gives: lower
 //    capture_buffer_count or queue_depth"
+// `matched`: the camera is a branch of a match, which keeps most of them: the text says so, and to
+// use fewer matches of the camera.
 DataflowCameraFaultError dataflow_mipi_pool_error(std::uint64_t slots, std::uint32_t buffers,
-                                                  std::string_view where, std::string_view subject);
+                                                  std::string_view where, std::string_view subject,
+                                                  bool matched = false);
 
 // A local camera's (MIPI or USB) width x height that no camera gives: 0 or odd (an NV12 or NV16
 // frame's chroma covers 2x2 or 2x1 pixels). Read from the options before any camera is opened, the

@@ -3,6 +3,7 @@
 // refuses the match itself, and leaves every other graph alone.
 
 #include "nodes/common/Output.h"
+#include "nodes/groups/RtspEncodedInput.h"
 #include "nodes/io/CameraInput.h"
 #include "nodes/io/Input.h"
 #include "pipeline/ErrorCodes.h"
@@ -129,14 +130,17 @@ void mistakes() {
     bare.connect(camera, scene).connect(nodes::Input("cloud", vector_input()), scene);
     refused(std::move(bare), kShape, "a branch of Output \"scene\" has no name (node CameraInput",
             "put nodes::Output(\"name\") behind it");
-    Graph named;
-    named.connect(camera, nodes::Output("frames"));
+    // Its encoded stream is not carried; its decoded frames are (unit_dataflow_match_plan_test).
+    nodes::groups::RtspEncodedInputOptions stream;
+    stream.url = "rtsp://127.0.0.1:1/camera";
+    const auto units = nodes::Output("units");
     Graph app;
-    app.connect(named, scene).connect(nodes::Input("cloud", vector_input()), scene);
+    app.connect(nodes::groups::RtspEncodedInput(stream), units).connect(units, scene);
+    app.connect(nodes::Input("cloud", vector_input()), scene);
     refused(
         std::move(app), kShape,
-        "branch \"frames\" of Output \"scene\" is not carried by the Dataflow backend: it comes "
-        "from node CameraInput");
+        "branch \"units\" of Output \"scene\" is not carried by the Dataflow backend: it is the "
+        "camera's encoded stream");
   }
   {
     Graph app;

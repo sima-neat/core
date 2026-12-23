@@ -832,6 +832,19 @@ if (SIMANEAT_DATAFLOW_LINKED AND TARGET NeatDataflow::test_support AND
   set_property(TEST unit_dataflow_camera_open_test APPEND PROPERTY LABELS "unit;dataflow")
 endif()
 
+# Matching by capture time with a camera as a branch: the scripted RTSP server's camera, decoded, so
+# it runs where the decoder is.
+if (SIMANEAT_DATAFLOW_LINKED AND TARGET NeatDataflow::test_support AND
+    NOT unit_dataflow_camera_match_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  add_pipeline_test(unit_dataflow_camera_match_test
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_camera_match_test.cpp
+    ARGS --backend=dataflow
+    LOCK_ACCELERATOR)
+  target_link_libraries(unit_dataflow_camera_match_test PRIVATE NeatDataflow::test_support)
+  set_tests_properties(unit_dataflow_camera_match_test PROPERTIES
+    TIMEOUT 180 LABELS "unit;dataflow;modalix-only;codec")
+endif()
+
 # unit_tensor_metadata_test's Dataflow row (the pull helper's media duration) needs the runtime's
 # headers; the test links nothing more.
 if (SIMANEAT_DATAFLOW_LINKED AND TARGET unit_tensor_metadata_test)
