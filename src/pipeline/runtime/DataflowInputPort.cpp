@@ -37,6 +37,7 @@
 #include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/InputStream.h"
 #include "pipeline/internal/SampleUtil.h"
+#include "pipeline/runtime/DataflowMatchRun.h"
 #include "pipeline/runtime/DataflowModelRoute.h"
 #include "pipeline/runtime/DataflowTensorCodec.h"
 #include "pipeline/runtime/RunAllocation.h"
@@ -204,19 +205,26 @@ DataflowNet compile_dataflow_net(const DataflowRunConfig& config, std::size_t in
 
 } // namespace
 
+namespace {
+std::vector<df::FetchRef> fetch_refs(const std::vector<std::uint32_t>& fetch_ops) {
+  std::vector<df::FetchRef> refs;
+  refs.reserve(fetch_ops.size());
+  for (const std::uint32_t op : fetch_ops) {
+    refs.emplace_back(df::OperatorRef<df::Fetch>{op});
+  }
+  return refs;
+}
+} // namespace
+
 DataflowInputPort::Bound::Bound(DataflowInputBinding b, df::Session s, std::uint32_t feed_op,
                                 const std::vector<std::uint32_t>& fetch_ops)
     : binding(std::move(b)), own(std::move(s)), session(*own),
-      feed(df::OperatorRef<df::Feed>{feed_op}) {
-  fetches.reserve(fetch_ops.size());
-  for (const std::uint32_t op : fetch_ops) {
-    fetches.emplace_back(df::OperatorRef<df::Fetch>{op});
-  }
-}
+      feed(df::OperatorRef<df::Feed>{feed_op}), fetches(fetch_refs(fetch_ops)) {}
 
-DataflowInputPort::Bound::Bound(DataflowInputBinding b, df::Session& borrowed,
-                                std::uint32_t feed_op)
-    : binding(std::move(b)), session(borrowed), feed(df::OperatorRef<df::Feed>{feed_op}) {}
+DataflowInputPort::Bound::Bound(DataflowInputBinding b, df::Session* borrowed,
+                                std::uint32_t feed_op, const std::vector<std::uint32_t>& fetch_ops)
+    : binding(std::move(b)), session(*borrowed), feed(df::OperatorRef<df::Feed>{feed_op}),
+      fetches(fetch_refs(fetch_ops)) {}
 
 DataflowInputPort::Bound::~Bound() = default;
 
@@ -379,15 +387,7 @@ DataflowInputPort::Bound* DataflowInputPort::bind_locked(DataflowInputBinding bi
   auto b = std::make_unique<Bound>(std::move(binding), std::get<df::Session>(std::move(session)),
                                    net.feed, net.fetches);
   b->plan = std::move(plan);
-  // GStreamer's capacity is the bound size only where its ingress carries the seed's size
-  // (DataflowInputConfig::seed_is_capacity); elsewhere only what the Input declares bounds a push.
-  b->capacity = config_.seed_is_capacity ? dataflow_bound_capacity(run_.stream_options, b->binding)
-                                         : run_.stream_options;
-  if (!b->binding.is_record()) {
-    b->slot_bytes = df::slot_bytes(b->binding.spec);
-    b->wrap_mask = df::slot_alignment(b->binding.spec) - 1U;
-    b->wraps = !run_.config.run.advanced.copy_input;
-  }
+  set_push_rules(*b);
   for (std::size_t k = 0; k < net.joined.size(); ++k) {
     const df::PortSpec& spec = net.joined[k].spec;
     b->joined.push_back({df::FeedRef{df::OperatorRef<df::Feed>{net.feeds[k]}},
@@ -402,7 +402,6 @@ DataflowInputPort::Bound* DataflowInputPort::bind_locked(DataflowInputBinding bi
   b->pairs = net.pairs;
   b->binding.frame_id_in_user = net.pairs;
   frames_paired_.store(net.pairs, std::memory_order_relaxed);
-  b->device = b->binding.spec.memory != df::MemoryKind::Host;
   // In front of a kernel on the EV74 a wrap is a tensor of the port's own kind (linux,cma)
   // by its descriptor alone; a tensor of the other device heap is copied into a slot.
   const bool ev74_first = config_.model && config_.model->ev74_input;
@@ -422,10 +421,38 @@ DataflowInputPort::Bound* DataflowInputPort::bind_locked(DataflowInputBinding bi
   if (const df::Status status = b->session.start()) {
     pipeline_internal::throw_dataflow_error(*status, site.where, {}, site.site);
   }
-  bound_storage_ = std::move(b);
+  return publish_bound(std::move(b));
+}
+
+void DataflowInputPort::set_push_rules(Bound& b) const {
+  // GStreamer's capacity is the bound size only where its ingress carries the seed's size
+  // (DataflowInputConfig::seed_is_capacity); elsewhere only what the Input declares bounds a push.
+  b.capacity = config_.seed_is_capacity ? dataflow_bound_capacity(run_.stream_options, b.binding)
+                                        : run_.stream_options;
+  if (!b.binding.is_record()) {
+    b.slot_bytes = df::slot_bytes(b.binding.spec);
+    b.wrap_mask = df::slot_alignment(b.binding.spec) - 1U;
+    b.wraps = !run_.config.run.advanced.copy_input;
+  }
+  b.device = b.binding.spec.memory != df::MemoryKind::Host;
+}
+
+DataflowInputPort::Bound* DataflowInputPort::publish_bound(std::unique_ptr<Bound> bound) {
+  bound_storage_ = std::move(bound);
   bound_.store(bound_storage_.get(), std::memory_order_release);
   cv_.notify_all();
   return bound_storage_.get();
+}
+
+const DataflowInputPort::Bound&
+DataflowInputPort::bind_shared(DataflowMatchRun& run, DataflowInputBinding binding,
+                               std::uint32_t feed_op, const std::vector<std::uint32_t>& fetch_ops) {
+  auto b = std::make_unique<Bound>(std::move(binding), &run.session, feed_op, fetch_ops);
+  set_push_rules(*b);
+  std::lock_guard<std::mutex> lock(mu_);
+  borrowed_ = true;
+  match_run_ = &run;
+  return *publish_bound(std::move(b));
 }
 
 void DataflowInputPort::bind_borrowed(df::Session& session, std::uint32_t feed_op,
@@ -440,14 +467,14 @@ void DataflowInputPort::bind_borrowed(df::Session& session, std::uint32_t feed_o
         {error_codes::kInputShape, "Input " + dataflow_names_text(config_.names) + " as declared",
          why.empty() ? std::string("it binds no spec") : why});
   }
-  auto b = std::make_unique<Bound>(std::move(*binding), session, feed_op);
+  auto b =
+      std::make_unique<Bound>(std::move(*binding), &session, feed_op, std::vector<std::uint32_t>{});
   b->capacity = run_.stream_options;
   b->frame = &frame; // copied, never wrapped: the slot is in the decoders' layout
   std::lock_guard<std::mutex> lock(mu_);
   borrowed_ = true;
-  bound_storage_ = std::move(b);
-  bound_.store(bound_storage_.get(), std::memory_order_release);
-  cv_.notify_all();
+  merged_ = true;
+  publish_bound(std::move(b));
 }
 
 df::Extent DataflowInputPort::copy_into_frame(const DataflowDecodedFrame& frame,
@@ -534,9 +561,9 @@ void DataflowInputPort::wake() {
   cv_.notify_all();
 }
 
-df::Status DataflowInputPort::stop(df::Deadline deadline) {
+df::Session* DataflowInputPort::own_session() const noexcept {
   Bound* b = bound();
-  return b && !borrowed_ ? b->session.stop(deadline) : df::Status{};
+  return b && !borrowed_ ? &b->session : nullptr;
 }
 
 std::optional<std::uint64_t>
@@ -579,8 +606,29 @@ DataflowInputPort::paired_frames_dropped(const df::SessionReport& report) const 
 }
 
 std::optional<df::SessionReport> DataflowInputPort::report() const {
-  Bound* b = bound();
-  return b && !borrowed_ ? std::optional<df::SessionReport>(b->session.report()) : std::nullopt;
+  const Bound* const b = bound();
+  if (!b || merged_) {
+    return std::nullopt;
+  }
+  df::SessionReport report = b->session.report();
+  if (match_run_) {
+    // Its own share of the match's Session: its Feed, its pool, its links and what those dropped.
+    const std::uint32_t feed = b->feed.op;
+    std::erase_if(report.feeds, [feed](const df::FeedReport& row) { return row.op != feed; });
+    std::erase_if(report.pools, [feed](const df::PoolReport& row) { return row.op != feed; });
+    std::erase_if(report.links, [feed](const df::LinkReport& row) { return row.from_op != feed; });
+    report.dropped_frames = 0;
+    bool blocks = false;
+    for (const df::LinkReport& link : report.links) {
+      blocks = blocks || link.policy.overflow == df::Overflow::Block;
+      report.dropped_frames += link.stats.dropped_oldest() + link.stats.dropped_incoming() +
+                               link.stats.dropped_stale() + link.stats.failed();
+    }
+    if (!blocks && !report.feeds.empty()) {
+      report.dropped_frames += report.feeds.front().flow.refused;
+    }
+  }
+  return report;
 }
 
 bool DataflowInputPort::drops_frames_at_slot() const noexcept {

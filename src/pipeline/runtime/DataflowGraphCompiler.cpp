@@ -5,11 +5,13 @@
 // Output), which becomes Feed -> one operator per stage -> Fetch when the route planner carries
 // its stages (DataflowModelRoute.h). Each Input becomes one Feed with one link per Output it feeds
 // (a fan-out when there are several) and one Fetch per Output, on a Session of its own
-// (DataflowInputPort.cpp), in one Run state (DataflowRun.cpp). Everything else (fan-in and
-// combine, other nodes) is not carried: the compiler says who and what (DataflowNotCarried), and
-// the build throws it (DataflowBackendSelect.cpp). Here: qualification, endpoint
-// names, the mapping of RunOptions and OutputOptions to link depths and policies, and each
-// Input's memory (InputOptions::memory_policy resolved as GStreamer's build resolves it).
+// (DataflowInputPort.cpp), in one Run state (DataflowRun.cpp). Inputs may also be the branches of
+// an Output that matches them by capture time (OutputOptions::match_within): what matches connect
+// is one Session (DataflowMatchRun.h). Everything else (other fan-in, other nodes) is not carried:
+// the compiler says who and what (DataflowNotCarried), and the build throws it
+// (DataflowBackendSelect.cpp). Here: qualification, endpoint names, the mapping of RunOptions and
+// OutputOptions to link depths and policies, and each Input's memory (InputOptions::memory_policy
+// resolved as GStreamer's build resolves it).
 
 #include "pipeline/runtime/DataflowGraphCompiler.h"
 
@@ -43,6 +45,7 @@
 #include <cctype>
 #include <cstdint>
 #include <functional>
+#include <iterator>
 #include <set>
 #include <span>
 #include <stdexcept>
@@ -239,7 +242,29 @@ struct Qualification {
   // A camera graph (DataflowCameraGraph.h, DataflowMediaSource.h): its chains, merges and
   // components; empty otherwise. Such a graph has no public Input.
   CameraGraph camera;
+  // An Output that sets match_within, and what is connected to it.
+  struct Match {
+    std::size_t vertex = 0;
+    std::string name;                  // the Output's, for messages
+    std::vector<MatchBranch> branches; // in the order they were connected
+    std::vector<std::size_t> sources;  // per branch: the vertex its items come from
+    std::vector<std::size_t> edges;    // per branch: the edge into the Output
+    std::vector<std::size_t> outputs;  // where the matches go (into `outputs`)
+  };
+  std::vector<Match> matches;
+  std::optional<MatchMistake> mistake; // the application's, thrown as it is
 };
+
+// The name of an Output that matches, for messages: its own, or the one the Graph lists for it.
+std::string match_output_name(const DataflowGraphView& view, std::size_t vertex) {
+  const std::string& own = static_cast<const Output&>(*view.vertices[vertex]).endpoint_name();
+  if (!own.empty()) {
+    return own;
+  }
+  const auto listed = std::find_if(view.output_names.begin(), view.output_names.end(),
+                                   [vertex](const auto& entry) { return entry.second == vertex; });
+  return listed == view.output_names.end() ? "output" : listed->first;
+}
 
 // The public endpoints of the graph and who feeds whom, after compile_public_graph's boundary
 // elision (normalize_public_boundaries_for_execution): an
@@ -259,6 +284,19 @@ Qualification qualify(const DataflowGraphView& view) {
     q.declined.subject = std::move(subject);
     q.declined.fact = std::move(fact);
   };
+  for (std::size_t vertex = 0; vertex < view.vertices.size(); ++vertex) {
+    const auto* output = dynamic_cast<const Output*>(view.vertices[vertex].get());
+    if (!output || !sets_match(output->options())) {
+      continue;
+    }
+    const std::string name = match_output_name(view, vertex);
+    q.mistake =
+        match_options_mistake(name, output->options(), view.origin || view.model_stage[vertex]);
+    if (q.mistake) {
+      return q;
+    }
+    q.matches.push_back({.vertex = vertex, .name = name});
+  }
   // A Graph whose Model processes its own input. A Model's own build of a model whose inputs
   // are checked, stamped and handed on together qualifies as any model route does: the Run calls
   // those checks in front of the route (DataflowRun.cpp). Not carried: such a Graph that is not a
@@ -417,47 +455,147 @@ Qualification qualify(const DataflowGraphView& view) {
   constexpr std::size_t kNoEdge = static_cast<std::size_t>(-1);
   std::vector<std::pair<std::size_t, std::size_t>> links;
   std::vector<std::size_t> link_realtime;
+  // The Outputs and Inputs a link passes, and where it starts, name it as a branch of a match
+  // (`name`: the last one's). Once in a matching Output (`match`, into q.matches), it is a branch
+  // of that match and no link of its own.
+  constexpr std::size_t kNoMatch = static_cast<std::size_t>(-1);
+  struct Path {
+    std::size_t start;
+    std::string name;
+    std::size_t realtime = kNoEdge;
+    std::size_t match = kNoMatch;
+  };
+  const auto endpoint_name = [&](std::size_t vertex) {
+    const Node* node = view.vertices[vertex].get();
+    const auto* input = dynamic_cast<const Input*>(node);
+    const auto* output = dynamic_cast<const Output*>(node);
+    return input ? input->endpoint_name() : output ? output->endpoint_name() : std::string();
+  };
+  // `path` reaches the vertex of the match `m` by the edge `e`: its branch; false when it cannot be
+  // one.
+  const auto add_branch = [&](Path& path, std::size_t m, std::size_t e) {
+    Qualification::Match& match = q.matches[m];
+    const DataflowGraphView::Edge& edge = view.edges[e];
+    const std::string branch = "branch \"" + path.name + "\" of Output \"" + match.name + "\"";
+    if (path.match != kNoMatch) {
+      decline("Output \"" + q.matches[path.match].name + "\"",
+              "its matches go on into Output \"" + match.name +
+                  "\" (another match), and on this backend a match goes to Outputs only");
+      return false;
+    }
+    if (edge.policy != GraphLinkPolicy::Default) {
+      q.mistake = {error_codes::kOptionOutOfRange,
+                   "the link of \"" + path.name + "\" into Output \"" + match.name +
+                       "\" has a GraphLinkPolicy, and a match keeps its own items",
+                   "connect it without options"};
+      return false;
+    }
+    if (path.realtime != kNoEdge) {
+      decline(branch, "it joins several cameras (GraphLinkPolicy::RealtimeLatestByStream), and a "
+                      "branch of a match is one source: connect each camera to \"" +
+                          match.name + "\" by itself");
+      return false;
+    }
+    const auto at =
+        std::upper_bound(match.edges.begin(), match.edges.end(), e) - match.edges.begin();
+    match.branches.insert(match.branches.begin() + at, {path.name, text(path.start)});
+    match.sources.insert(match.sources.begin() + at, path.start);
+    match.edges.insert(match.edges.begin() + at, e);
+    path.match = m;
+    return true;
+  };
   std::vector<bool> visiting(n, false);
-  std::function<bool(std::size_t, std::size_t, std::size_t)> follow =
-      [&](std::size_t start, std::size_t e, std::size_t realtime) {
-        const auto& edge = view.edges[e];
-        if (edge.policy != GraphLinkPolicy::Default) {
-          if (!camera || edge.policy != GraphLinkPolicy::RealtimeLatestByStream ||
-              realtime != kNoEdge) {
-            decline(kThisGraph, "a link of it has a policy other than GraphLinkPolicy::Default");
-            return false;
-          }
-          realtime = e;
-        } else if (!edge.stream_id.empty()) {
-          decline(kThisGraph, "a link of it has a stream_id ('" + edge.stream_id + "')");
-          return false;
-        }
-        const std::size_t to = edge.to;
-        if (!elide[to]) {
-          links.emplace_back(start, to);
-          link_realtime.push_back(realtime);
-          return true;
-        }
-        if (visiting[to]) {
-          decline(kThisGraph, "its public boundary declarations form a cycle");
-          return false;
-        }
-        if (outgoing[to].empty()) {
-          decline("node " + text(to), "it is an internal boundary that leads to no endpoint");
-          return false;
-        }
-        visiting[to] = true;
-        for (const std::size_t next : outgoing[to]) {
-          if (!follow(start, next, realtime)) {
-            return false;
-          }
-        }
-        visiting[to] = false;
-        return true;
-      };
+  std::function<bool(Path, std::size_t)> follow = [&](Path path, std::size_t e) {
+    const auto& edge = view.edges[e];
+    const auto matching =
+        std::find_if(q.matches.begin(), q.matches.end(),
+                     [&edge](const auto& match) { return match.vertex == edge.to; });
+    if (matching != q.matches.end() &&
+        !add_branch(path, static_cast<std::size_t>(matching - q.matches.begin()), e)) {
+      return false;
+    }
+    if (edge.policy != GraphLinkPolicy::Default) {
+      if (!camera || edge.policy != GraphLinkPolicy::RealtimeLatestByStream ||
+          path.realtime != kNoEdge) {
+        decline(kThisGraph, "a link of it has a policy other than GraphLinkPolicy::Default");
+        return false;
+      }
+      path.realtime = e;
+    } else if (!edge.stream_id.empty()) {
+      decline(kThisGraph, "a link of it has a stream_id ('" + edge.stream_id + "')");
+      return false;
+    }
+    const std::size_t to = edge.to;
+    if (!elide[to] && path.match != kNoMatch) {
+      Qualification::Match& match = q.matches[path.match];
+      if (kind[to] != Kind::Out) {
+        decline("Output \"" + match.name + "\"",
+                "its matches go on into node " + text(to) +
+                    ", and on this backend a match goes to Outputs only");
+        return false;
+      }
+      if (std::find(match.outputs.begin(), match.outputs.end(), output_of[to]) ==
+          match.outputs.end()) {
+        match.outputs.push_back(output_of[to]);
+      }
+      return true;
+    }
+    if (!elide[to]) {
+      links.emplace_back(path.start, to);
+      link_realtime.push_back(path.realtime);
+      return true;
+    }
+    if (visiting[to]) {
+      decline(kThisGraph, "its public boundary declarations form a cycle");
+      return false;
+    }
+    if (outgoing[to].empty()) {
+      decline("node " + text(to), "it is an internal boundary that leads to no endpoint");
+      return false;
+    }
+    if (path.match == kNoMatch && !endpoint_name(to).empty()) {
+      path.name = endpoint_name(to);
+    }
+    visiting[to] = true;
+    for (const std::size_t next : outgoing[to]) {
+      if (!follow(path, next)) {
+        return false;
+      }
+    }
+    visiting[to] = false;
+    return true;
+  };
   for (std::size_t e = 0; e < view.edges.size(); ++e) {
-    if (!elide[view.edges[e].from] && !follow(view.edges[e].from, e, kNoEdge)) {
+    const std::size_t from = view.edges[e].from;
+    if (!elide[from] && !follow(Path{.start = from, .name = endpoint_name(from)}, e)) {
       return q;
+    }
+  }
+  std::vector<bool> matched(q.outputs.size(), false); // fed by a match
+  for (const Qualification::Match& match : q.matches) {
+    q.mistake = match_branches_mistake(
+        match.name, static_cast<const Output&>(*view.vertices[match.vertex]).options(),
+        match.branches);
+    if (q.mistake) {
+      return q;
+    }
+    for (std::size_t k = 0; k < match.sources.size(); ++k) {
+      if (kind[match.sources[k]] != Kind::In) {
+        decline("branch \"" + match.branches[k].name + "\" of Output \"" + match.name + "\"",
+                "it comes from node " + match.branches[k].from +
+                    ", and a match on this backend takes what is pushed into Inputs");
+        return q;
+      }
+    }
+    for (const std::size_t output : match.outputs) {
+      const std::size_t vertex = q.outputs[output];
+      if (matched[output] || std::any_of(links.begin(), links.end(), [vertex](const auto& link) {
+            return link.second == vertex;
+          })) {
+        decline("node " + text(vertex), "it has more than one producer (fan-in)");
+        return q;
+      }
+      matched[output] = true;
     }
   }
 
@@ -1017,11 +1155,19 @@ Qualification qualify(const DataflowGraphView& view) {
   }
   q.fan_out.resize(q.inputs.size());
   for (std::size_t o = 0; o < q.outputs.size(); ++o) {
+    if (matched[o]) {
+      continue;
+    }
     if (q.producer[o] == kNone) {
       decline("node " + text(q.outputs[o]), "it is connected to no Input");
       return q;
     }
     ++q.fan_out[q.producer[o]];
+  }
+  for (const Qualification::Match& match : q.matches) {
+    for (const std::size_t source : match.sources) {
+      ++q.fan_out[input_of[source]];
+    }
   }
   for (std::size_t i = 0; i < q.inputs.size(); ++i) {
     if (q.fan_out[i] == 0U) {
@@ -1443,6 +1589,45 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
   }
 }
 
+// The matches of the graph into `config.matched`: every match with an Input in common with another
+// one is in the same component, which is one Session.
+void group_matches(const DataflowGraphView& view, const Qualification& q,
+                   DataflowRunConfig& config) {
+  for (const Qualification::Match& found : q.matches) {
+    const OutputOptions& options =
+        static_cast<const Output&>(*view.vertices[found.vertex]).options();
+    DataflowMatchConfig match{
+        .name = found.name, .within = *options.match_within, .outputs = found.outputs};
+    DataflowMatchedConfig component;
+    for (std::size_t k = 0; k < found.branches.size(); ++k) {
+      const auto input = static_cast<std::size_t>(
+          std::find(q.inputs.begin(), q.inputs.end(), found.sources[k]) - q.inputs.begin());
+      const auto reused = options.reuse_last.find(found.branches[k].name);
+      match.branches.push_back({.name = found.branches[k].name,
+                                .input = input,
+                                .reuse = reused == options.reuse_last.end()
+                                             ? std::nullopt
+                                             : std::optional(reused->second)});
+      component.inputs.insert(input);
+      ++config.inputs[input].match_links;
+    }
+    std::vector<DataflowMatchedConfig> apart;
+    for (DataflowMatchedConfig& other : config.matched) {
+      if (std::none_of(other.inputs.begin(), other.inputs.end(), [&component](std::size_t input) {
+            return component.inputs.contains(input);
+          })) {
+        apart.push_back(std::move(other));
+        continue;
+      }
+      component.inputs.merge(other.inputs);
+      std::move(other.matches.begin(), other.matches.end(), std::back_inserter(component.matches));
+    }
+    component.matches.push_back(std::move(match));
+    apart.push_back(std::move(component));
+    config.matched = std::move(apart);
+  }
+}
+
 // The Run's configuration; `why` set when this graph's options, or its model's route, are what
 // Dataflow does not carry. Throws what GStreamer's build throws for endpoint names two endpoints
 // share.
@@ -1466,6 +1651,7 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
   if (!shared.empty()) {
     throw std::runtime_error(shared);
   }
+  group_matches(view, q, config);
   config.input_names = sorted_union(config.inputs);
   config.output_names = sorted_union(config.outputs);
   // The path GStreamer takes for the same graph: a connected or named graph is a graph Run, a plain
@@ -1572,6 +1758,12 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
         route.push_back(view.vertices[q.outputs[o]]);
       }
     }
+    for (const Qualification::Match& match : q.matches) {
+      if (std::find(match.sources.begin(), match.sources.end(), q.inputs[i]) !=
+          match.sources.end()) {
+        route.push_back(view.vertices[match.vertex]);
+      }
+    }
     // Where the input's pool lives, by the function GStreamer's build asks
     // (GraphBuildInput.cpp, ExecutionGraphCompiler.cpp resolve_pipeline_input_memory): an explicit
     // memory_policy as given (Ev74, Dms0: a device pool); use_simaai_pool = false and Auto in front
@@ -1616,7 +1808,7 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
     // (Session::push): with both kinds of Output under a try_push policy other than Block, neither
     // does that.
     bool lossy = false;
-    bool lossless = false;
+    bool lossless = input.match_links > 0U;
     for (const std::size_t o : input.outputs) {
       (config.outputs[o].terminal_drop ? lossy : lossless) = true;
     }
@@ -1628,6 +1820,21 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
                   "others";
       why->code = error_codes::kOptionOutOfRange;
       return config;
+    }
+    if (input.match_links > 0U) {
+      std::string fact;
+      if (!bind_dataflow_input(input.input, nullptr, &fact,
+                               {config.where.c_str(), error_codes::kInputShape})) {
+        const std::string name = input.names.empty() ? std::string() : input.names.front();
+        why->subject = "Input \"" + name + "\"";
+        why->fact = !fact.empty()
+                        ? fact
+                        : "it declares no shape, and an Input of a match is bound when the graph "
+                          "is built: declare it with nodes::Input(\"" +
+                              name + "\", options) or Graph::input(name, shape, dtype, max_shape)";
+        why->code = error_codes::kInputShape;
+        return config;
+      }
     }
   }
   if (!q.camera.empty()) {
@@ -1645,7 +1852,8 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
 InputOptions dataflow_seed_input_options(const Graph& graph) {
   const DataflowGraphView view = DataflowGraphAccess::view(graph);
   const Qualification q = qualify(view);
-  return !q.declined && q.inputs.size() == 1U ? *view.inputs[q.inputs.front()] : InputOptions{};
+  return !q.declined && !q.mistake && q.inputs.size() == 1U ? *view.inputs[q.inputs.front()]
+                                                            : InputOptions{};
 }
 
 std::optional<DataflowRunConfig> plan_dataflow_run(const Graph& graph, const RunOptions& opt,
@@ -1658,9 +1866,19 @@ std::optional<DataflowRunConfig> plan_dataflow_run(const Graph& graph, const Run
     enforce_push_run_mode(view.vertices, "Graph::build(input)");
   }
   Qualification q = qualify(view);
+  const char* const call = where ? where : "Graph::build";
+  if (q.mistake) {
+    throw_match_mistake(call, *q.mistake);
+  }
   if (q.declined) {
     *why = std::move(q.declined);
     return std::nullopt;
+  }
+  if (!q.matches.empty() && (!seed.tensors.empty() || !seed.unsupported.empty())) {
+    throw_match_mistake(call, {error_codes::kInputShape,
+                               "\"" + q.matches.front().name +
+                                   "\" matches several branches, which one seed cannot give",
+                               "build without a seed"});
   }
   if (!seed.unsupported.empty()) {
     *why = DataflowNotCarried{error_codes::kInputShape, "the seed", seed.unsupported};

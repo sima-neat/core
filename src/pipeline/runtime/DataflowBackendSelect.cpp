@@ -182,6 +182,9 @@ std::string describe_choice(const DataflowRunConfig& config,
     out += (i == 0 ? "" : "; ") + std::string("input ") + dataflow_names_text(input.names) +
            (bindings[i] ? " " + bindings[i]->text : " bound by its first push") + " -> " +
            (input.model ? input.model->text + " -> " : std::string());
+    if (input.match_links != 0U) {
+      out += input.outputs.empty() ? "match" : "match, ";
+    }
     for (std::size_t k = 0; k < input.outputs.size(); ++k) {
       const DataflowOutputConfig& output = config.outputs[input.outputs[k]];
       out += (k == 0 ? "" : ", ") + std::string("output ") + dataflow_names_text(output.names) +
@@ -192,6 +195,14 @@ std::string describe_choice(const DataflowRunConfig& config,
               : config.link_policy == OverflowPolicy::KeepLatest   ? " try_push keep latest"
               : config.link_policy == OverflowPolicy::DropIncoming ? " try_push drop incoming"
                                                                    : " block");
+    }
+  }
+  for (const DataflowMatchedConfig& component : config.matched) {
+    for (const DataflowMatchConfig& match : component.matches) {
+      out += "; match [" + match.name + "] within " + std::to_string(match.within.count()) + " ms:";
+      for (const DataflowMatchConfig::Branch& branch : match.branches) {
+        out += " " + branch.name + (branch.reuse ? " (reused)" : "");
+      }
     }
   }
   return out;

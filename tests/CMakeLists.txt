@@ -920,14 +920,38 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   set_property(TEST unit_dataflow_endpoints_test APPEND PROPERTY LABELS "unit;dataflow")
 endif()
 
-# Matching by capture time (OutputOptions::match_within, reuse_last): what the options may be, and
-# that GStreamer refuses them.
+# Matching by capture time (OutputOptions::match_within, reuse_last): what the options and the
+# branches may be, on both backends; what the graph compiler plans; and matches of pushed items.
 if (NOT unit_match_options_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   add_pipeline_test(unit_match_options_test
     SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_match_options_test.cpp
     ARGS --backend=gstreamer
   )
   set_property(TEST unit_match_options_test APPEND PROPERTY LABELS "unit")
+  if (SIMANEAT_DATAFLOW_LINKED)
+    simaneat_add_test(NAME unit_match_options_test_dataflow
+      COMMAND unit_match_options_test --backend=dataflow)
+    simaneat_append_ctest_env(unit_match_options_test_dataflow)
+    set_property(TEST unit_match_options_test_dataflow APPEND PROPERTY LABELS "unit;dataflow")
+  endif()
+endif()
+if (SIMANEAT_DATAFLOW_LINKED)
+  foreach(match_test IN ITEMS unit_dataflow_match_plan_test unit_dataflow_match_test)
+    if (NOT ${match_test} IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+      add_pipeline_test(${match_test}
+        SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/${match_test}.cpp
+        ARGS --backend=dataflow
+      )
+      set_property(TEST ${match_test} APPEND PROPERTY LABELS "unit;dataflow")
+    endif()
+  endforeach()
+  if (TARGET unit_dataflow_match_plan_test)
+    # It reads the planned graph (DataflowGraphCompiler.h, the runtime's types).
+    target_compile_definitions(unit_dataflow_match_plan_test PRIVATE SIMANEAT_WITH_DATAFLOW=1
+      $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_COMPILE_DEFINITIONS>)
+    target_include_directories(unit_dataflow_match_plan_test SYSTEM PRIVATE
+      $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_INCLUDE_DIRECTORIES>)
+  endif()
 endif()
 
 # The Dataflow backend's error table (DataflowErrorMap.cpp, compiled into the test because

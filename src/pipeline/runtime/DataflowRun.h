@@ -21,6 +21,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -58,9 +59,11 @@ public:
   virtual PullStatus pull(std::optional<std::string_view> output, int timeout_ms, Sample& out,
                           PullError* err) = 0;
   // Run::pull(milliseconds): the item's tensors (one for a leaf, one per field of a record), each
-  // carrying the message's stamp in its envelope.
+  // carrying the message's stamp in its envelope. Of a match, one tensor per branch, each with its
+  // own item's stamp, and `branches` (when given) their names.
   virtual PullStatus pull(std::optional<std::string_view> output, int timeout_ms, TensorList& out,
-                          PullError* err) = 0;
+                          PullError* err,
+                          std::shared_ptr<const std::vector<std::string>>* branches = nullptr) = 0;
   // Run::alloc(name): a writable Tensor over a slot of the input's pool (RunAllocation.h).
   virtual Tensor alloc(std::string_view input, const char* where) = 0;
 
@@ -118,7 +121,9 @@ struct DataflowOutputConfig {
   /// OutputOptions::drop: this output's queue drops its oldest message for every push, blocking
   /// or not (appsink drop=true); otherwise DataflowRunConfig::link_policy applies to try_push only.
   bool terminal_drop = false;
-  std::size_t input = 0; ///< the index of the Input that feeds it (DataflowRunConfig::inputs)
+  /// The index of the Input that feeds it (DataflowRunConfig::inputs); none for the Output of a
+  /// camera or of a match.
+  std::size_t input = 0;
 };
 
 // One public Input of the graph: one Feed with one link per Output it feeds (a fan-out when there
@@ -142,6 +147,29 @@ struct DataflowInputConfig {
   /// pipeline_segment_ingress_input). Elsewhere GStreamer has no such capacity and renegotiates;
   /// another size is then this backend's not-carried refusal (DataflowInputPort::push).
   bool seed_is_capacity = false;
+  std::size_t match_links = 0; ///< how many branches of matches it is (DataflowMatchedConfig)
+};
+
+// An Output's match by capture time (OutputOptions::match_within): its branches, in the order they
+// were connected, and the Outputs its results go to (the Output itself, or those behind it).
+struct DataflowMatchConfig {
+  struct Branch {
+    std::string name;      ///< what result["name"] reads
+    std::size_t input = 0; ///< the Input that gives its items (DataflowRunConfig::inputs)
+    /// OutputOptions::reuse_last: how old its last item may be; none: each item is used once.
+    std::optional<std::chrono::milliseconds> reuse;
+  };
+  std::string name; ///< the matching Output's, for messages
+  std::chrono::milliseconds within{0};
+  std::vector<Branch> branches;
+  std::vector<std::size_t> outputs; ///< DataflowRunConfig::outputs
+};
+
+// What one Session runs of a graph with matches (DataflowMatchRun.h): the matches that have an
+// Input in common, and every Input of theirs with the Outputs it feeds itself.
+struct DataflowMatchedConfig {
+  std::set<std::size_t> inputs; ///< DataflowRunConfig::inputs
+  std::vector<DataflowMatchConfig> matches;
 };
 
 // What DataflowGraphCompiler decided for a qualifying graph of public Inputs and Outputs, each
@@ -154,6 +182,8 @@ struct DataflowRunConfig {
   /// A camera graph (no public Input): its components (DataflowCameraGraph.h), each one Session,
   /// with its chains' options and the Outputs it feeds. Empty for any other graph.
   std::vector<std::shared_ptr<const DataflowCameraComponentConfig>> cameras;
+  /// The matches by capture time; every Input of one is bound at the build, in its Session.
+  std::vector<DataflowMatchedConfig> matched;
   std::vector<std::string> input_names;  ///< every input's names (Run::input_names), sorted
   std::vector<std::string> output_names; ///< every output's names (Run::output_names), sorted
   std::string label;                     ///< the graph, for messages

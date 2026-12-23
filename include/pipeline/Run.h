@@ -830,7 +830,8 @@ public:
    * `Timeout`, `Closed` once the input was closed and everything was pulled, or `Error` with the
    * code and message (`Result::error()`). The list holds one tensor for a leaf and one per field,
    * in order, for an item of several tensors (a positional record); every tensor of it carries
-   * the item's `stamp()`.
+   * the item's `stamp()`. A result matched by capture time (`OutputOptions::match_within`) holds
+   * one tensor per branch, each with the stamp of its own item.
    */
   Result<TensorList> pull(std::chrono::milliseconds timeout);
   /// Pull from the output named `output_name`; otherwise as `pull(std::chrono::milliseconds)`.

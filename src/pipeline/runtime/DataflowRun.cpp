@@ -57,6 +57,7 @@
 #include "pipeline/runtime/DataflowCameraRun.h"
 #include "pipeline/runtime/DataflowInputPort.h"
 #include "pipeline/runtime/DataflowMediaSource.h"
+#include "pipeline/runtime/DataflowMatchRun.h"
 #include "pipeline/runtime/DataflowTensorCodec.h"
 #include "pipeline/runtime/RunCore.h"
 
@@ -236,10 +237,12 @@ std::uint64_t frames_dropped(const DataflowInputPort& port, const df::SessionRep
   return frames ? *frames : report.dropped_frames;
 }
 
-// Where a public Output is read: its Input's port and its link there.
+// Where a public Output is read: its Input's port and its link there; or, of a match, the match's
+// Session and its place there (DataflowMatchRun::outputs).
 struct OutputSlot {
   std::size_t port = 0;
   std::size_t link = 0;
+  DataflowMatchRun* match = nullptr;
 };
 
 constexpr std::size_t kNoEndpoint = static_cast<std::size_t>(-1);
@@ -351,14 +354,19 @@ public:
     const DataflowPortContext context{
         core_,    config_,  stream_options_,
         streams_, stopped_, config_.inputs.size() > 1U ? &run_seq_ : nullptr};
+    slots_.resize(config_.outputs.size());
     for (std::size_t i = 0; i < config_.inputs.size(); ++i) {
       ports_.push_back(std::make_unique<DataflowInputPort>(context, i));
       const std::vector<std::size_t>& outputs = config_.inputs[i].outputs;
       for (std::size_t k = 0; k < outputs.size(); ++k) {
-        if (slots_.size() <= outputs[k]) {
-          slots_.resize(outputs[k] + 1U);
-        }
-        slots_[outputs[k]] = OutputSlot{i, k};
+        slots_[outputs[k]] = OutputSlot{.port = i, .link = k};
+      }
+    }
+    for (const DataflowMatchedConfig& matched : config_.matched) {
+      DataflowMatchRun& run =
+          *match_runs_.emplace_back(start_dataflow_match(config_, matched, ports_));
+      for (std::size_t k = 0; k < run.outputs.size(); ++k) {
+        slots_[run.outputs[k].output] = OutputSlot{.link = k, .match = &run};
       }
     }
     // The unnamed push and pull reach the only input and the only output; with several there is
@@ -501,27 +509,22 @@ public:
     if (status != PullStatus::Ok) {
       return status;
     }
-    // A Run of several inputs: the Run's push counter, which the message carries.
-    const std::int64_t orig = DataflowInputPort::orig_input_seq(message);
-    // The caller's list buffer is reused: Run::pull(int, Sample&, PullError*) with one Sample
-    // allocates no list per pull.
-    TensorList tensors = std::move(out.tensors);
-    tensors.clear();
-    out =
-        bound->device
-            ? dataflow_device::pulled_sample(bound->binding, streams_, owned_output(),
-                                             std::move(message), std::move(tensors))
-            : codec::make_sample(bound->binding, bound->has_wraps.load(std::memory_order_relaxed),
-                                 streams_, owned_output(), std::move(message), std::move(tensors));
-    if (orig >= 0) {
-      out.orig_input_seq = orig;
+    if (taken.match) [[unlikely]] {
+      out = matched_sample(*taken.match, message);
+    } else {
+      // The caller's list buffer is reused: Run::pull(int, Sample&, PullError*) with one Sample
+      // allocates no list per pull.
+      TensorList tensors = std::move(out.tensors);
+      tensors.clear();
+      out = item_sample(*bound, std::move(message), std::move(tensors));
     }
     count_pulled(taken);
     return PullStatus::Ok;
   }
 
   PullStatus pull(std::optional<std::string_view> output, int timeout_ms, TensorList& out,
-                  PullError* err) override {
+                  PullError* err,
+                  std::shared_ptr<const std::vector<std::string>>* branches) override {
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
     if (!cameras_.empty()) [[unlikely]] {
       return pull_camera(output, timeout_ms, err, nullptr, &out);
@@ -534,12 +537,19 @@ public:
     if (status != PullStatus::Ok) {
       return status;
     }
-    if (bound->device) [[unlikely]] {
-      dataflow_device::pulled_tensors(bound->binding, streams_, owned_output(), std::move(message),
-                                      out);
+    if (taken.match) [[unlikely]] {
+      out.clear();
+      TensorList one; // a branch's: one tensor, as every declared Input takes
+      const std::span<const df::Message> items = df::TimeMatch::items(message);
+      for (std::size_t k = 0; k < items.size(); ++k) {
+        item_tensors(*taken.match->bound[k], items[k], one);
+        out.push_back(std::move(one.front()));
+      }
+      if (branches) {
+        *branches = taken.match->names;
+      }
     } else {
-      codec::fill_tensors(bound->binding, bound->has_wraps.load(std::memory_order_relaxed),
-                          streams_, owned_output(), std::move(message), out);
+      item_tensors(*bound, std::move(message), out);
     }
     count_pulled(taken);
     return PullStatus::Ok;
@@ -614,20 +624,25 @@ public:
     // against one deadline, and the ones that timed out once more against a second one.
     const auto budget = std::chrono::milliseconds(
         std::max(1, pipeline_internal::env_int("SIMA_PIPELINE_STREAM_STOP_TIMEOUT_MS", 2000)));
-    std::vector<DataflowInputPort*> pending;
+    std::vector<df::Session*> pending;
     for (const auto& port : ports_) {
-      pending.push_back(port.get());
+      if (df::Session* const session = port->own_session()) {
+        pending.push_back(session);
+      }
+    }
+    for (const auto& run : match_runs_) {
+      pending.push_back(&run->session);
     }
     for (int round = 0; round < 2 && !pending.empty(); ++round) {
       const auto deadline = std::chrono::steady_clock::now() + budget;
-      std::vector<DataflowInputPort*> timed_out;
-      for (DataflowInputPort* port : pending) {
-        const df::Status status = port->stop(deadline);
+      std::vector<df::Session*> timed_out;
+      for (df::Session* session : pending) {
+        const df::Status status = session->stop(deadline);
         if (!status) {
           continue;
         }
         if (status->code == df::ErrorCode::Timeout && round == 0) {
-          timed_out.push_back(port);
+          timed_out.push_back(session);
           continue;
         }
         std::fprintf(stderr,
@@ -799,6 +814,54 @@ private:
     return config_.run.output_memory == OutputMemory::Owned;
   }
 
+  // A pulled message's tensors, by what its Input is bound to: an Output's of one Input, or an item
+  // of a match.
+  void item_tensors(const DataflowInputPort::Bound& bound, df::Message message,
+                    TensorList& out) const {
+    if (bound.device) [[unlikely]] {
+      dataflow_device::pulled_tensors(bound.binding, streams_, owned_output(), std::move(message),
+                                      out);
+    } else {
+      codec::fill_tensors(bound.binding, bound.has_wraps.load(std::memory_order_relaxed), streams_,
+                          owned_output(), std::move(message), out);
+    }
+  }
+
+  // The same as a Sample; `tensors` (empty) lends its buffer.
+  Sample item_sample(const DataflowInputPort::Bound& bound, df::Message message,
+                     TensorList tensors) const {
+    // A Run of several inputs: the Run's push counter, which the message carries.
+    const std::int64_t orig = DataflowInputPort::orig_input_seq(message);
+    Sample out =
+        bound.device
+            ? dataflow_device::pulled_sample(bound.binding, streams_, owned_output(),
+                                             std::move(message), std::move(tensors))
+            : codec::make_sample(bound.binding, bound.has_wraps.load(std::memory_order_relaxed),
+                                 streams_, owned_output(), std::move(message), std::move(tensors));
+    if (orig >= 0) {
+      out.orig_input_seq = orig;
+    }
+    return out;
+  }
+
+  // A match as a Sample: a Bundle of its branches, as GStreamer's join gives one, named by them.
+  Sample matched_sample(const DataflowMatchRun::Match& match, const df::Message& set) const {
+    Sample out;
+    out.kind = SampleKind::Bundle;
+    out.owned = owned_output();
+    const std::span<const df::Message> items = df::TimeMatch::items(set);
+    for (std::size_t k = 0; k < items.size(); ++k) {
+      Sample& field = out.fields.emplace_back(item_sample(*match.bound[k], items[k], {}));
+      field.stream_label = (*match.names)[k];
+      field.port_name = (*match.names)[k];
+    }
+    Stamp stamp;
+    codec::core_stamp(set.stamp(), streams_, stamp);
+    pipeline_internal::apply_pulled_stamp(stamp, out);
+    out.orig_input_seq = DataflowInputPort::orig_input_seq(set);
+    return out;
+  }
+
   // The Graph's own checks of what is pushed into it (a Model's input checks: the build keeps
   // them in the Run's core, where GStreamer's Run keeps them); null on every other Run.
   const pipeline_internal::InputRouteProcessorPtr& input_route() const noexcept {
@@ -872,6 +935,9 @@ private:
   // One item into `port` (DataflowInputPort::push, inlined here once; a device input's is
   // device_push), and its outcome.
   bool push_item(DataflowInputPort& port, const DataflowPushItem& item) {
+    if (DataflowMatchRun* const match = port.match_run()) [[unlikely]] {
+      match->check_capture_time(item.proposal, port.index(), port.config().names, item.where);
+    }
     const DataflowPushOutcome outcome = port.device() ? device_push(port, item) : port.push(item);
     return settle(port, outcome, item.block, item.where);
   }
@@ -913,7 +979,9 @@ private:
     if (v.accepted) {
       core_.inputs_enqueued.fetch_add(1, std::memory_order_relaxed);
       core_.inputs_pushed.fetch_add(1, std::memory_order_relaxed);
-      core_.outputs_ready.fetch_add(v.outputs_ready, std::memory_order_relaxed);
+      if (!port.match_run()) { // of a match, no push alone makes an output
+        core_.outputs_ready.fetch_add(v.outputs_ready, std::memory_order_relaxed);
+      }
       const DataflowPushTiming& t = outcome.timing;
       alloc_ns_.fetch_add(static_cast<std::uint64_t>(t.alloc_ns), std::memory_order_relaxed);
       copy_ns_.fetch_add(static_cast<std::uint64_t>(t.copy_ns), std::memory_order_relaxed);
@@ -943,10 +1011,13 @@ private:
   // A pull that found nothing in time. pull(0) is a non-blocking poll and leaves the error empty,
   // as GStreamer's Run does (RunCore::pull): pull_samples() drains with it, and "nothing
   // more right now" must not read as a stall (unit_run_api_matrix_test's poll contract).
-  static PullStatus timed_out(int timeout_ms, const std::string& where, PullError* err) {
+  // `reason`: what is known of it, for the text.
+  static PullStatus timed_out(int timeout_ms, const std::string& where, PullError* err,
+                              const std::string& reason = {}) {
     if (timeout_ms != 0) {
       error_util::set_pull_error(err, error_codes::kRuntimePull,
-                                 where + ": timeout waiting for output");
+                                 where + ": timeout waiting for output" +
+                                     (reason.empty() ? reason : ": " + reason));
     }
     return PullStatus::Timeout;
   }
@@ -954,7 +1025,9 @@ private:
   // A pull that found output `o` closed and drained. A Run that a failed call ended (RunCore's
   // terminal error: a deprecated form called on this backend) gives that error to every pull, as
   // GStreamer's Run gives its terminal error; a Run the application closed or stopped is Closed.
-  PullStatus closed(std::size_t o, const std::string& where, PullError* err) {
+  // `reason`: what ended the output, for the text.
+  PullStatus closed(std::size_t o, const std::string& where, PullError* err,
+                    const std::string& reason = {}) {
     drained_[o].store(true, std::memory_order_release);
     {
       std::lock_guard<std::mutex> lock(core_.error_mu);
@@ -965,7 +1038,9 @@ private:
         return PullStatus::Error;
       }
     }
-    error_util::set_pull_error(err, error_codes::kRuntimePull, where + ": stream closed");
+    error_util::set_pull_error(err, error_codes::kRuntimePull,
+                               where + ": stream closed" +
+                                   (reason.empty() ? reason : ": " + reason));
     return PullStatus::Closed;
   }
 
@@ -1004,11 +1079,13 @@ private:
   // when its item was published.
   struct Taken {
     std::int64_t wait_start_ns = 0;
-    std::int64_t published_ns = -1; ///< published_at
+    std::int64_t published_ns = -1; ///< published_at; of a match, when its oldest item was captured
+    const DataflowMatchRun::Match* match = nullptr; ///< the message is a match's Set
   };
 
-  // The next message of the output and the bound input it came through, or why there is none
-  // (both pull verbs). The call's name for messages is built only when a message needs it.
+  // The next message of the output and the bound input it came through (null: `taken.match`), or
+  // why there is none (both pull verbs). The call's name for messages is built only when a message
+  // needs it.
   PullStatus take(std::optional<std::string_view> output, int timeout_ms, PullError* err,
                   df::Message& message, DataflowInputPort::Bound*& bound, Taken& taken) {
     clear_pull_error(err);
@@ -1020,9 +1097,12 @@ private:
       return PullStatus::Error;
     }
     const OutputSlot slot = slots_[o];
-    DataflowInputPort* const port = ports_[slot.port].get();
     polls_.fetch_add(1, std::memory_order_relaxed);
     const df::Deadline deadline = deadline_after(timeout_ms);
+    if (slot.match) [[unlikely]] {
+      return take_match(o, slot, timeout_ms, deadline, where, err, message, taken);
+    }
+    DataflowInputPort* const port = ports_[slot.port].get();
     bound = port->wait_bound(deadline);
     if (!bound) {
       // Nothing was pushed into its input yet: a pull waits for that first push in Core.
@@ -1035,62 +1115,113 @@ private:
     taken.wait_start_ns = dataflow_now_ns();
     df::Result<df::Message> pulled = DataflowInputPort::pull(*bound, slot.link, deadline);
     if (const df::Error* error = df::failure(pulled)) {
-      const pipeline_internal::DataflowErrorMapping mapping =
-          pipeline_internal::map_dataflow_error(*error);
-      if (mapping.status == PullStatus::Timeout) {
-        if (timeout_ms != 0) {
-          if (const std::string held = held_outputs(*port); !held.empty()) {
-            // The application holds every output the route can publish into: GStreamer's answer
-            // when its zero-copy loan credits run out. The Run goes on; a release lets the route
-            // publish again.
-            error_util::set_pull_error(err, error_codes::kRuntimePull,
-                                       where() + ": zero-copy output loan credits exhausted: " +
-                                           held + "; release older zero-copy outputs and retry");
-            return PullStatus::Timeout;
-          }
-        }
-        return timed_out(timeout_ms, where(), err);
-      }
-      if (mapping.status == PullStatus::Closed) {
-        const PullStatus status = closed(o, where(), err);
-        // Closed and drained after close_input: a Run of one output stops itself, as the GStreamer
-        // Run does at its end of stream (RunCore::pull). With several outputs the others
-        // may still hold messages; GStreamer's graph path does not stop at a closed output either.
-        if (config_.outputs.size() == 1U && port->closed() &&
-            !stopped_.load(std::memory_order_acquire)) {
-          core_.stop();
-        }
-        return status;
-      }
-      const std::string text = pipeline_internal::dataflow_error_text(*error, where());
-      error_util::set_pull_error(err, mapping.code, text,
-                                 error_util::make_report(mapping.code, text));
-      if (mapping.terminal) {
-        std::lock_guard<std::mutex> lock(error_mu_);
-        PullError latched;
-        latched.code = mapping.code;
-        latched.message = text;
-        latched.report = error_util::make_report(mapping.code, text);
-        last_error_ = std::move(latched);
-      }
-      return PullStatus::Error;
+      return no_message(*error, o, timeout_ms, where(), err, [port] { return port->report(); }, {});
     }
     message = std::get<df::Message>(std::move(pulled));
     taken.published_ns = published_at(*port, message.stamp());
     return PullStatus::Ok;
   }
 
+  // The next match of an Output: its Set. A match that ends says which branch ended it.
+  template <class Where>
+  PullStatus take_match(std::size_t o, const OutputSlot& slot, int timeout_ms,
+                        df::Deadline deadline, const Where& where, PullError* err,
+                        df::Message& message, Taken& taken) {
+    DataflowMatchRun& run = *slot.match;
+    const DataflowMatchRun::Fetched& fetched = run.outputs[slot.link];
+    const DataflowMatchRun::Match& match = run.matches[fetched.match];
+    taken.wait_start_ns = dataflow_now_ns();
+    df::Result<df::Message> pulled = run.session.pull(fetched.fetch, deadline);
+    if (const df::Error* error = df::failure(pulled)) {
+      std::string reason;
+      switch (pipeline_internal::map_dataflow_error(*error).status) {
+      case PullStatus::Timeout:
+        reason = timeout_ms != 0 ? run.timeout_reason(match, timeout_ms) : std::string();
+        break;
+      case PullStatus::Closed:
+        if (const std::string ended = run.ended_branch(match); !ended.empty()) {
+          reason = "\"" + ended + "\" was closed";
+        }
+        break;
+      default:
+        break;
+      }
+      return no_message(
+          *error, o, timeout_ms, where(), err,
+          [&run] { return std::optional(run.session.report()); }, reason);
+    }
+    message = std::get<df::Message>(std::move(pulled));
+    taken.match = &match;
+    const df::TimePoint& captured = message.stamp().source_time;
+    taken.published_ns = captured.clock == df::ClockId::Monotonic ? captured.ns : -1;
+    return PullStatus::Ok;
+  }
+
+  // What a pull of output `o` answers when its Session gave `error` and no message. `report` reads
+  // the output's Session's; `reason`: what a match knows of it.
+  template <class Report>
+  PullStatus no_message(const df::Error& error, std::size_t o, int timeout_ms,
+                        const std::string& where, PullError* err, const Report& report,
+                        const std::string& reason) {
+    const pipeline_internal::DataflowErrorMapping mapping =
+        pipeline_internal::map_dataflow_error(error);
+    if (mapping.status == PullStatus::Timeout) {
+      if (timeout_ms != 0) {
+        if (const std::string held = held_outputs(report()); !held.empty()) {
+          // The application holds every output the route can publish into: GStreamer's answer
+          // when its zero-copy loan credits run out. The Run goes on; a release lets the route
+          // publish again.
+          error_util::set_pull_error(err, error_codes::kRuntimePull,
+                                     where + ": zero-copy output loan credits exhausted: " + held +
+                                         "; release older zero-copy outputs and retry");
+          return PullStatus::Timeout;
+        }
+      }
+      return timed_out(timeout_ms, where, err, reason);
+    }
+    if (mapping.status == PullStatus::Closed) {
+      const PullStatus status = closed(o, where, err, reason);
+      // Closed and drained after close_input: a Run of one output stops itself, as the GStreamer
+      // Run does at its end of stream (RunCore::pull). With several outputs the others
+      // may still hold messages; GStreamer's graph path does not stop at a closed output either.
+      if (config_.outputs.size() == 1U && ports_.front()->closed() &&
+          !stopped_.load(std::memory_order_acquire)) {
+        core_.stop();
+      }
+      return status;
+    }
+    const std::string text = pipeline_internal::dataflow_error_text(error, where);
+    error_util::set_pull_error(err, mapping.code, text,
+                               error_util::make_report(mapping.code, text));
+    if (mapping.terminal) {
+      std::lock_guard<std::mutex> lock(error_mu_);
+      PullError latched;
+      latched.code = mapping.code;
+      latched.message = text;
+      latched.report = error_util::make_report(mapping.code, text);
+      last_error_ = std::move(latched);
+    }
+    return PullStatus::Error;
+  }
+
   // Why a pull found nothing in time when the application is the reason: it holds every slot of
   // a pool of the input's Session (the pulled zero-copy outputs it has not released), so the
   // route cannot publish another output. Empty otherwise. Cold: read at a timeout only.
-  static std::string held_outputs(const DataflowInputPort& port) {
-    const std::optional<df::SessionReport> report = port.report();
+  static std::string held_outputs(const std::optional<df::SessionReport>& report) {
     if (!report) {
       return {};
     }
     for (const df::PoolReport& pool : report->pools) {
-      if (pool.capacity > 0U && pool.in_flight >= pool.capacity && pool.retained > 0U) {
-        return "the application holds " + std::to_string(pool.retained) + " of the " +
+      std::uint64_t in_matches = 0; // of its slots, those a match keeps until they have a partner
+      for (const df::LinkReport& link : report->links) {
+        for (const df::MatchInputReport& row : report->matches) {
+          if (link.from_op == pool.op && link.to_op == row.op && link.to_port == row.input) {
+            in_matches += row.held;
+          }
+        }
+      }
+      if (pool.capacity > 0U && pool.in_flight >= pool.capacity && pool.retained > in_matches) {
+        return "the application holds " + std::to_string(pool.retained - in_matches) + " of the " +
                std::to_string(pool.capacity) + " output buffers of this Run";
       }
     }
@@ -1175,9 +1306,29 @@ private:
         !pipeline_internal::env_bool("SIMA_PIPELINE_DEBUG", false)) {
       return;
     }
+    // `head`, then the lines of `text`.
+    const auto print = [](const std::string& head, const std::string& text) {
+      std::string out = head + "\n";
+      for (std::size_t at = 0; at < text.size();) {
+        const std::size_t end = std::min(text.find('\n', at), text.size());
+        out += "[NEAT]   " + text.substr(at, end - at) + "\n";
+        at = end + 1;
+      }
+      std::fputs(out.c_str(), stderr);
+    };
+    for (const auto& run : match_runs_) {
+      std::string head = "[NEAT] Run::stop: match";
+      for (const DataflowMatchRun::Match& match : run->matches) {
+        head += " " + dataflow_names_text({match.config->name}) + " of " +
+                dataflow_names_text(*match.names);
+      }
+      std::string text;
+      run->session.report().to_text(text, &run->plan);
+      print(head, text);
+    }
     for (const auto& port : ports_) {
       if (port->borrowed()) {
-        continue; // its Feed's rows are in its camera component's report, below
+        continue; // its Feed's rows are in its match's report, or in its camera component's, below
       }
       const DataflowInputConfig& input = port->config();
       std::string head = "[NEAT] Run::stop: input " + dataflow_names_text(input.names);
@@ -1190,13 +1341,7 @@ private:
       for (const std::size_t o : input.outputs) {
         head += " " + dataflow_names_text(config_.outputs[o].names);
       }
-      std::string out = head + "\n";
-      for (std::size_t at = 0; at < text.size();) {
-        const std::size_t end = std::min(text.find('\n', at), text.size());
-        out += "[NEAT]   " + text.substr(at, end - at) + "\n";
-        at = end + 1;
-      }
-      std::fputs(out.c_str(), stderr);
+      print(head, text);
     }
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
     // A camera graph: each component's Session report. A merge's counters are its links' rows:
@@ -1233,13 +1378,7 @@ private:
       }
       std::string text;
       camera->session->report().to_text(text);
-      std::string out = "[NEAT] Run::stop: camera component " + std::to_string(k) + "\n";
-      for (std::size_t at = 0; at < text.size();) {
-        const std::size_t end = std::min(text.find('\n', at), text.size());
-        out += "[NEAT]   " + text.substr(at, end - at) + "\n";
-        at = end + 1;
-      }
-      std::fputs(out.c_str(), stderr);
+      print("[NEAT] Run::stop: camera component " + std::to_string(k), text);
     }
 #endif
   }
@@ -1612,6 +1751,8 @@ private:
   InputStreamOptions stream_options_;
   pipeline_internal::StreamNames streams_;
 
+  // The matches' Sessions, which their Inputs' ports push into: declared first, destroyed last.
+  std::vector<std::unique_ptr<DataflowMatchRun>> match_runs_;
   // One per public Input (config_.inputs order); where each public Output is read; the unnamed
   // push's and pull's endpoints when the graph has exactly one.
   std::vector<std::unique_ptr<DataflowInputPort>> ports_;

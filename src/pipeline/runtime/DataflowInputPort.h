@@ -41,6 +41,8 @@ namespace simaai::neat::runtime {
 
 namespace df = pipeline_internal::df;
 
+struct DataflowMatchRun; // DataflowMatchRun.h
+
 // The times of a push that reached the publish, for the Run's input statistics
 // (InputStreamStats): its slot (Session::alloc, waiting for a free one included), its bytes (the
 // copy into the slot; nothing for a wrap), and the publish itself (Session::push or push_waiting,
@@ -185,6 +187,7 @@ struct DataflowPortContext {
 
 class DataflowInputPort {
 public:
+  struct Bound;
   DataflowInputPort(const DataflowPortContext& run, std::size_t index);
   ~DataflowInputPort();
   DataflowInputPort(const DataflowInputPort&) = delete;
@@ -200,7 +203,7 @@ public:
     return lossy_block_;
   }
   bool fan_out() const noexcept {
-    return config_.outputs.size() > 1U;
+    return config_.outputs.size() + config_.match_links > 1U;
   }
   /// The input's dropped frames are read from the Session's report and not counted from its
   /// pushes' answers: an input under KeepLatest. Its Feeds drop frames that no push's answer
@@ -210,10 +213,10 @@ public:
   /// input of one Feed that feeds several Outputs: those drops are the Outputs', counted by
   /// the push.
   bool counts_frames_dropped() const noexcept {
-    // A borrowed binding's drops are its component's (DataflowRun::input_stats reads them there).
-    return borrowed_ || (!lossy_block_ &&
-                         (frames_paired_.load(std::memory_order_relaxed) ||
-                          (run_.config.link_policy == OverflowPolicy::KeepLatest && !fan_out())));
+    // A merge's drops are its component's (DataflowRun::input_stats reads them there).
+    return merged_ || (!lossy_block_ &&
+                       (frames_paired_.load(std::memory_order_relaxed) ||
+                        (run_.config.link_policy == OverflowPolicy::KeepLatest && !fan_out())));
   }
   /// A device input: InputOptions::memory_policy resolved to Ev74 or Dms0, so its port's
   /// slots are DMA-BUFs. Its pushes and pulls run in DataflowDeviceMemory.cpp.
@@ -250,8 +253,24 @@ public:
   // as a stopped Run's own Session does. Throws NeatError when the declaration binds nothing.
   void bind_borrowed(pipeline_internal::df::Session& session, std::uint32_t feed_op,
                      const DataflowDecodedFrame& frame);
+  // An Input of a match (DataflowMatchRun.h): binds, at the build, to the match's Session, its Feed
+  // `feed_op` there and the Fetches of the Outputs it feeds itself. Everything else is an Input's
+  // of its own Session; `run` stops it, and must outlive the port. The bound input, for the pulls.
+  const Bound& bind_shared(DataflowMatchRun& run, DataflowInputBinding binding,
+                           std::uint32_t feed_op, const std::vector<std::uint32_t>& fetch_ops);
+  /// The match's Session it pushes into; null for every other Input.
+  DataflowMatchRun* match_run() const noexcept {
+    return match_run_;
+  }
   bool borrowed() const noexcept {
     return borrowed_;
+  }
+  /// Its default stream's id (Feed::Options::stream).
+  std::uint32_t stream() const noexcept {
+    return stream_;
+  }
+  std::size_t index() const noexcept {
+    return index_;
   }
 
   // Binds now when `seed` (one tensor: a leaf; several: a record), the declaration or, in front of
@@ -315,7 +334,6 @@ public:
   // (allow_public_cross_run_gstsample_push).
   static void enforce_transferable(const Sample& sample, const char* where);
 
-  struct Bound;
   // The same frame on a route whose first operator has a Feed per input (Bound::joined), after
   // device_push_packed's checks: each tensor into its Feed, backed by its own storage when it is
   // device memory the port takes (nothing is copied), else copied into a slot; every slot is
@@ -350,9 +368,10 @@ public:
   void close_feed();
   // Run::stop set the Run's flag: wakes the pulls that wait for this input's binding.
   void wake();
-  // Session::stop; nullopt when the input never bound or the stop finished.
-  df::Status stop(df::Deadline deadline);
-  // The Session's counters; nullopt when the input never bound.
+  // The Session to stop: its own; null when it never bound, or the Session is another's.
+  df::Session* own_session() const noexcept;
+  // The Session's counters, of a match's Session those of this input's Feed and its links; nullopt
+  // when the input never bound, or its component reports it (a merge).
   std::optional<df::SessionReport> report() const;
   // A model of several inputs under DropIncoming: a Feed per input behind links that block, a
   // try_push's frame without room refused whole at a Feed's slot (device_push_joined). The
@@ -379,8 +398,9 @@ public:
   struct Bound {
     Bound(DataflowInputBinding b, df::Session s, std::uint32_t feed_op,
           const std::vector<std::uint32_t>& fetch_ops);
-    // A pushed Input of a camera merge (bind_borrowed): the camera component's Session, borrowed.
-    Bound(DataflowInputBinding b, df::Session& borrowed, std::uint32_t feed_op);
+    // Another's Session: a camera component's (bind_borrowed), or a match's (bind_shared).
+    Bound(DataflowInputBinding b, df::Session* borrowed, std::uint32_t feed_op,
+          const std::vector<std::uint32_t>& fetch_ops);
     ~Bound();
     DataflowInputBinding binding;
     // The Run's stream options with the capacity the binding gives a leaf whose Input declares no
@@ -391,9 +411,9 @@ public:
     // the Run's options (InputOptions::max_* alone bound the push). Fixed at bind.
     InputStreamOptions capacity;
     std::optional<df::Session> own; ///< the input's own Session; empty when it is borrowed
-    /// The Session pushes go to: `own`, or a camera component's (bind_borrowed), which the Run
-    /// keeps alive and stops itself after its ports (DataflowRun.cpp: its cameras outlive its
-    /// ports, and Run::stop stops the components after the ports).
+    /// The Session pushes go to: `own`, or a camera component's (bind_borrowed) or a match's
+    /// (bind_shared), which the Run keeps alive and stops itself after its ports (DataflowRun.cpp:
+    /// they outlive its ports, and Run::stop stops them after the ports).
     df::Session& session;
     df::FeedRef feed;
     std::vector<df::FetchRef> fetches;
@@ -490,6 +510,10 @@ private:
   // `where` names the call (Graph::build, `at_build`, or the first push) in the errors of the
   // input's Plan and Session, and of a binding the route's model does not take.
   Bound* bind_locked(DataflowInputBinding binding, const char* where, bool at_build);
+  // What a push into `bound` is checked against and may wrap, from its binding.
+  void set_push_rules(Bound& bound) const;
+  // `bound` is complete: pushes and waiting pulls see it. Under mu_.
+  Bound* publish_bound(std::unique_ptr<Bound> bound);
   // A push of another spec than the one an Input without a declared shape is bound to, where
   // GStreamer has no seed capacity and renegotiates (DataflowInputConfig::seed_is_capacity off):
   // misconfig.input_shape in the not-carried form, which names the GStreamer backend.
@@ -528,8 +552,11 @@ private:
   /// The bound input numbers its frames itself (Bound::pairs); set at bind, read by pulls.
   std::atomic<bool> frames_paired_{false};
   const bool device_; ///< InputOptions::memory_policy resolved to Ev74 or Dms0
-  /// Bound to a camera component's Session (bind_borrowed), at the build, before any push or read.
+  /// Bound to another's Session (bind_borrowed, bind_shared), at the build, before any push or
+  /// read: a camera merge's (`merged_`), or a match's (`match_run_`).
   bool borrowed_ = false;
+  bool merged_ = false;
+  DataflowMatchRun* match_run_ = nullptr;
   /// A model route: the publish instants of the items it takes, and the depth of the Feed's link
   /// in front of its first operator.
   std::unique_ptr<DataflowPublishTimes> publish_times_;
@@ -726,10 +753,10 @@ inline DataflowPushOutcome DataflowInputPort::publish(Bound& b, const DataflowPu
           if (!block) {
             return b.session.push(b.feed, std::move(loan), stamp, extent, df::Deadline{});
           }
-          // A pushed Input of a camera merge (borrowed_): the merge keeps one waiting frame per
+          // A pushed Input of a camera merge (merged_): the merge keeps one waiting frame per
           // stream, and a newer frame replaces it, as GStreamer's merge does. So the push applies
           // the Feed's DropOldest link and never waits for the merge's turn.
-          if (lossy_block_ || borrowed_) {
+          if (lossy_block_ || merged_) {
             return b.session.push(b.feed, std::move(loan), stamp, extent, room);
           }
           return b.session.push_waiting(b.feed, std::move(loan), stamp, extent, room);

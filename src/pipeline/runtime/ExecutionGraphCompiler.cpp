@@ -349,7 +349,10 @@ GraphLinkOptions merge_link_options(GraphLinkOptions a, const GraphLinkOptions& 
 
 CombinePolicy output_combine_policy(const std::shared_ptr<simaai::neat::Node>& node) {
   if (const auto* output = dynamic_cast<const simaai::neat::Output*>(node.get())) {
-    return output->options().combine_policy;
+    // A match by capture time runs on the Dataflow backend; here it is only drawn (the exports'
+    // topology), as the join by frame_id is.
+    return output->options().match_within ? CombinePolicy::ByFrame
+                                          : output->options().combine_policy;
   }
   return CombinePolicy::None;
 }

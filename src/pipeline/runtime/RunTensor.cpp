@@ -37,6 +37,16 @@
 
 namespace simaai::neat {
 
+namespace internal {
+// The one that names a Result's branches: the pull of a match.
+struct ResultAccess {
+  static void name_branches(Result<TensorList>& result,
+                            std::shared_ptr<const std::vector<std::string>> branches) {
+    result.branches_ = std::move(branches);
+  }
+};
+} // namespace internal
+
 namespace runtime {
 
 // ---- alloc() ------------------------------------------------------------------------------------
@@ -228,11 +238,13 @@ bool delivered_to_callback(const runtime::RunCore& core, std::optional<std::stri
 }
 
 // One pull of an item's tensors, on either backend, without the callback check (the delivery
-// thread uses it too).
-PullStatus pull_tensors_on_core(runtime::RunCore& core, std::optional<std::string_view> output,
-                                int timeout_ms, TensorList& out, PullError* err) {
+// thread uses it too). `branches`: the tensors' names when the item is a match.
+PullStatus
+pull_tensors_on_core(runtime::RunCore& core, std::optional<std::string_view> output, int timeout_ms,
+                     TensorList& out, PullError* err,
+                     std::shared_ptr<const std::vector<std::string>>* branches = nullptr) {
   if (core.dataflow_) {
-    return core.dataflow_->pull(output, timeout_ms, out, err);
+    return core.dataflow_->pull(output, timeout_ms, out, err, branches);
   }
   Sample sample;
   const PullStatus status = output ? core.pull_named_output(*output, timeout_ms, sample, err)
@@ -269,10 +281,13 @@ Result<TensorList> pull_result(runtime::RunCore* core, std::optional<std::string
     return Result<TensorList>::failure(PullStatus::Error, std::move(err));
   }
   TensorList tensors;
+  std::shared_ptr<const std::vector<std::string>> branches;
   const PullStatus status =
-      pull_tensors_on_core(*core, output, timeout_ms_of(timeout), tensors, &err);
+      pull_tensors_on_core(*core, output, timeout_ms_of(timeout), tensors, &err, &branches);
   if (status == PullStatus::Ok) {
-    return Result<TensorList>::success(std::move(tensors));
+    auto result = Result<TensorList>::success(std::move(tensors));
+    internal::ResultAccess::name_branches(result, std::move(branches));
+    return result;
   }
   return Result<TensorList>::failure(status, std::move(err));
 }
