@@ -1,6 +1,6 @@
 ---
 title: "取得時刻でブランチを対応付ける"
-description: "複数の入力がほぼ同じ瞬間に取得したものをまとめ、結果をブランチ名で読み取ります"
+description: "カメラ、カメラの後ろのモデル、push した入力がほぼ同じ瞬間に取得したものをまとめ、結果をブランチ名で読み取ります"
 sidebar_position: 8
 sidebar_label: "取得時刻で対応付ける"
 ---
@@ -10,14 +10,20 @@ sidebar_label: "取得時刻で対応付ける"
 ロボットは、あるセンサーで見て、別のセンサーで測定します。それぞれのセンサーは独自の周期でデータを届けるため、本来ひとまとまりのデータが異なるタイミングで到着します。ブランチを 1 つの `Output` に接続し、`match_within` を設定してください。すると、各結果は各ブランチの項目を 1 つずつ持ち、それらの取得時刻の差は最大でもこの値に収まります。
 
 ```text
-objects  ----\
-cloud    ------> scene (match_within = 20 ms) ----> result["objects"], result["cloud"], result["position"]
-position ----/
+camera frames ----------\
+camera --> model --------\
+pushed point cloud -------> scene (match_within = 20 ms) ----> result["frames"], result["objects"], result["cloud"]
 ```
 
 Neat は時刻が最も近い項目を選び、各項目を 1 回だけ使い、相手が来なかった項目を破棄します。そのためにテンソルをコピーすることはありません。
 
 対応付けは、デフォルトである Dataflow バックエンドで動作します。GStreamer バックエンドでは `Graph::build` が拒否します。
+
+ブランチは次のいずれかです。
+
+- `Input` に push するもの
+- カメラのデコード済みフレーム（MIPI、USB、IP）
+- カメラの後ろにあるモデルの結果
 
 ## 2 つの入力を対応付ける
 
@@ -131,6 +137,59 @@ else:
 - 対応付けは `Graph::build` で開始されるため、その各入力は形状と型を宣言します。対応付けに含まれない入力は、これまでどおり最初の push から形状と型を取得できます。
 - 結果の各テンソルは、自身の項目のスタンプを持ちます。つまり、独自の `source_time` と `frame_id` を持ちます。
 
+## カメラ、そのモデル、入力を対応付ける {#cameras}
+
+カメラは独自の取得時刻を持つため、スタンプを付ける必要はありません。カメラの後ろとモデルの後ろに `Output` を置いて、2 つのブランチに名前を付けます。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+CameraInputOptions camera_options;
+camera_options.camera_name = "cam0";
+const auto camera = nodes::CameraInput(camera_options);
+
+const auto frames = nodes::Output("frames"); // names the branch
+const auto objects = nodes::Output("objects");
+const auto scene = nodes::Output("scene", {.match_within = 50ms});
+
+Graph app;
+app.connect(camera, frames).connect(frames, scene);
+app.connect(camera, detector).connect(detector, objects).connect(objects, scene);
+app.connect(nodes::Input("cloud", points_input), scene);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+camera_options = pyneat.CameraInputOptions()
+camera_options.camera_name = "cam0"
+camera = pyneat.nodes.camera_input(camera_options)
+
+frames = pyneat.nodes.output("frames")  # names the branch
+objects = pyneat.nodes.output("objects")
+options = pyneat.OutputOptions()
+options.match_within_ms = 50
+scene = pyneat.nodes.output("scene", options)
+
+app = pyneat.Graph()
+app.connect(camera, frames).connect(frames, scene)
+app.connect(camera, detector).connect(detector, objects).connect(objects, scene)
+app.connect(pyneat.nodes.input("cloud", points_input), scene)
+```
+
+</CodeTab>
+</CodeTabs>
+
+`detector` は、カメラのフレームを受け取る [`Model`](/develop-apps/development-workflow/model) です。点群は、前の例と同じように `cloud` に push します。すると、`result["frames"]`、`result["objects"]`、`result["cloud"]` は同じ瞬間のものになります。
+
+- **モデルの結果は、元のフレームの時刻を持ちます。** 同じカメラのフレームと対応付けると、モデルのレイテンシーに関係なく、必ず元のフレームと組になります。この 2 つだけなら `match_within = 0` で十分です。
+- **カメラが待つことはありません。** 対応付けやモデルの処理中は、カメラの古いフレームが破棄されます。結果が対応付けられるモデルの手前では、最新の 1 フレームだけが待ちます。例外は、カメラの後ろに自分で置いた、フレームを破棄しない `Queue` です (`nodes::Queue()` の既定の動作)。これが満杯の間は、カメラが待ちます。
+- **複数のテンソルを持つブランチは、1 つのレコードになります。** モデルに複数の出力がある場合は、`result["objects"]["boxes"]` のように名前で読み取るか、`fields()` で位置を指定して読み取ります。
+- 複数のカメラを、モデルの有無にかかわらず 1 つの対応付けに接続できます。1 つのカメラを複数の対応付けに接続することもできます。
+- カメラのフレームのクロックは `ClockId::Monotonic` です。そのため、一緒に push する項目も同じクロックでなければなりません。
+
 ## 結果をブランチ名で読み取る
 
 `result["cloud"]` はブランチ `cloud` の項目です。別の名前を指定すると `std::out_of_range`（Python では `KeyError`）が送出され、そのメッセージにブランチの一覧が示されます。リスト（C++ では `*result`、Python では `result.value()`）には、ブランチを接続した順に項目が並びます。
@@ -140,7 +199,7 @@ else:
 | 接続するもの | ブランチの名前 |
 | --- | --- |
 | `nodes::Input("cloud", options)` | `cloud` |
-| `nodes::Output("objects")` で終わるグラフ | `objects` |
+| `nodes::Output("objects")` で終わるカメラ、モデル、またはグラフ | `objects` |
 
 同じ名前のブランチが 2 つある場合や、名前のないブランチがある場合は、ビルドが失敗します。ブランチに名前を付けるには、その後ろに `nodes::Output("name")` を置きます。
 
@@ -212,36 +271,56 @@ run = app.build()
 </CodeTab>
 </CodeTabs>
 
-`OutputOptions::EveryFrame(n)` では、最大 `n` 個の結果が pull されるまで保持されます。このキューがいっぱいになると対応付けは停止し、`push` は他のグラフと同じように空きを待ちます。
+`OutputOptions::EveryFrame(n)` では、最大 `n` 個の結果が pull されるまで保持されます。このキューがいっぱいになると対応付けは停止します。`push` は他のグラフと同じように空きを待ち、カメラのフレームは破棄されます。
 
 ## 上限を選ぶ
 
 - **ブランチが 2 つなら、速いほうの周期の半分から始めます。** 遅いほうのブランチのすべての項目に、その範囲内の相手が見つかります。30 Hz のセンサーとの組み合わせでは 17 ms です。ブランチが 3 つ以上なら、周期全体から始めます。上限が小さすぎると使えたはずの結果が失われ、大きすぎると、欠落の後に隣の項目と組になることがあります。
+- **それぞれの時刻が何を表すかを確認します。** 下の表に、ソースごとの意味を示します。
 - **到着時に読み取った時刻には、ジッターを加えます。** データがボードに届いた時点で読み取った時刻には、転送の遅延が含まれます。その遅延が周期の半分近く変動する場合、ときどき隣の項目と組になります。
 - **既知のオフセットは、push する前に差し引きます。** センサーの時刻が常に 30 ms 遅れているなら、`source_time` で補正してください。上限を大きくしても、オフセットが見えなくなるだけです。
 
+| ソース | その `source_time` | 上限への影響 |
+| --- | --- | --- |
+| MIPI カメラ | ISP の手前で、センサーのフレームの到着が終わった時刻 | 安定しています。別のセンサーと組み合わせると、読み出し時間と露光時間の約半分に相当する一定のオフセットがあります。 |
+| USB カメラまたは IP カメラ | フレームがボードに到着した時刻 | カメラ自身の処理と転送が含まれ、その遅延は変動します。 |
+| カメラの後ろのモデル | 処理したフレームの時刻 | 同じカメラのフレームとなら、`0` を含むどの上限でもかまいません。 |
+| push した項目 | スタンプに設定した時刻 | push するときではなく、センサーが測定したときにクロックを読み取ってください。 |
+
+露光と送信側の実時刻については、[各フレームの取得時刻](/reference/nodes/camera-input#frame-time)を参照してください。
+
 ## 取得した順にブランチを push する
 
-対応付けは、他のブランチを待つ間、1 つのブランチの項目を最大 16 個保持します。`reuse_last` のブランチは、項目が 4 KiB 以下なら最大 256 個を保持します。
+対応付けは、他のブランチを待つ間、各ブランチの項目をいくつか保持します。
+
+| ブランチ | 保持する項目 |
+| --- | --- |
+| 入力、カメラ、またはカメラのモデル | 最大 16 個 |
+| 毎秒 30 フレームを超えるカメラ、またはそのモデル | 最大 32 個 |
+| 項目が 4 KiB 以下の `reuse_last` のブランチ | 最大 256 個 |
+
+フレームレートは、カメラのオプションまたはストリームが示す値です。レートを示さないカメラは、遅いカメラとして扱われます。
 
 あるブランチがそれ以上先行すると、保持領域が足りなくなり、**結果が失われます**。最も古い項目は残り、新しい項目が届くたびに、保持している中で最も新しい項目と置き換わります。そのため、各ブランチの項目は取得した時点で push してください。必要に応じて、センサーごとに 1 つのスレッドを使います。あるブランチをすべて push してから次のブランチをすべて push する、という順序にはしないでください。
 
-遅いモデルと速いブランチを組み合わせると、保持される 16 個の項目に対してモデルの結果が遅すぎる場合に、結果が失われます。速いブランチには、およそ次の数だけの空きが必要です。
+遅いモデルと速いブランチを組み合わせると、保持される項目に対してモデルの結果が遅すぎる場合に、結果が失われます。速いブランチには、およそ次の数だけの空きが必要です。
 
 ```text
-its rate x (how old the slow branch's items are when you push them + the time between two of them) + 2
+its rate x (how old the slow branch's items are when they arrive + the time between two of them) + 2
 ```
 
-つまり、速いブランチのレートに、遅いブランチの項目が push 時点でどれだけ古いかとその間隔の和を掛け、2 を加えた数です。100 ms ごとに、200 ms 前の結果を出す検出器と組み合わせる場合、30 Hz のブランチには 11 個分が必要です。60 Hz のブランチには 20 個分が必要で、用意されている 16 個を超えます。その場合は、低いレートで push するか、最後の項目だけで足りるなら `reuse_last` に指定してください。
+つまり、速いブランチのレートに、遅いブランチの項目が到着時点でどれだけ古いかとその間隔の和を掛け、2 を加えた数です。100 ms ごとに、200 ms 前の結果を出す検出器と組み合わせる場合、30 Hz のブランチには 11 個分、60 Hz のブランチには 20 個分が必要です。60 Hz のカメラにはそれだけの空きがあります。60 Hz で push する入力にはありません。その場合は、低いレートで push するか、最後の項目だけで足りるなら `reuse_last` に指定してください。
 
 ### メモリ
 
-対応付けの項目は、それを届けた入力のバッファーに留まります。そのため、各ブランチには、対応付けが保持できる数だけバッファーが追加されます。画像の場合、フレームを push するカメラごとに、この量は大きくなります。
+対応付けの項目は、それを届けた入力またはカメラのバッファーに留まります。そのため、各ブランチには、対応付けが保持できる数だけバッファーが追加されます。画像の場合、カメラが参加する対応付けごとに、この量は大きくなります。
 
-| フレーム | 対応付けがブランチごとに追加する量 |
-| --- | --- |
-| 1920x1080 NV12 | 50 MB |
-| 3840x2160 NV12 | 199 MB |
+| フレーム | 対応付けが追加する量（毎秒 30 フレーム以下） | 毎秒 30 フレーム超 |
+| --- | --- | --- |
+| 1920x1080 NV12 | 50 MB | 100 MB |
+| 3840x2160 NV12 | 199 MB | 398 MB |
+
+MIPI カメラのバッファーは最大 128 個です。デフォルトのオプションでは、毎秒 30 フレーム以下なら 4 つ、それを超えるなら 2 つの対応付けに足ります。それ以上は `Graph::build` が拒否し、メッセージに変更すべき点が示されます。対応付けは 1 つにして、他の用途のフレームはその結果から読み取ってください。
 
 `Output` で待っている結果や、プログラムがまだ保持している結果も、バッファーを使い続けます。結果を長く保持する場合は、`RunOptions::output_memory` を `OutputMemory::Owned` に設定し、代わりにコピーを受け取ってください。
 
@@ -251,19 +330,27 @@ its rate x (how old the slow branch's items are when you push them + the time be
 
 | メッセージの末尾 | 対処 |
 | --- | --- |
-| `"cloud" has given no item yet` | `cloud` に push しているものがあるか確認します。 |
+| `"cloud" has given no item yet` | `cloud` に push しているものがあるか確認します。カメラの場合は、送信しているか確認します。 |
 | `"cloud" gave its last item 3.2 s ago; 31 items of "objects" found no partner since the build` | `cloud` が停止したか、古い時刻をスタンプに設定しています。 |
 | `"position" gave its last item 2.1 s ago and may be 500 ms old: 12 results were given up` | `position` をより頻繁に push するか、許容する古さを大きくします。 |
 | `every branch gives items, but the last ones of "objects" and "cloud" are 61 ms apart and match_within is 20 ms` | まず 2 つの時刻の取得方法を比較し、次に上限を確認します。 |
 
 `ClockId::Monotonic` 以外のクロックでは、メッセージは現在時刻とではなく、ブランチどうしを比較します。タイムアウトが `0` の pull はメッセージを返しません。
 
-項目に取得時刻がない場合、またはそれ以前の項目と異なるクロックの時刻を持つ場合、ブランチへの `push` は `misconfig.input_shape` で拒否されます。`Sample` はクロックの名前を持たないため、対応付けにはテンソルを push してください。
+項目に取得時刻がない場合、または対応付けと異なるクロックの時刻を持つ場合、ブランチへの `push` は `misconfig.input_shape` で拒否されます。対応付けのクロックは、カメラのクロック、またはそれ以前の項目のクロックです。`Sample` はクロックの名前を持たないため、対応付けにはテンソルを push してください。
 
-`run.close_input()` の後も、すでに対応付けられた結果は pull できます。その後 `Output` はクローズされ、メッセージは終了の原因となったブランチを示します：`"cloud" was closed`。
+`run.close_input()` の後も、すでに対応付けられた結果は pull できます。その後 `Output` はクローズされ、メッセージは終了の原因となったブランチを示します：`"cloud" was closed`。ブランチの 1 つが終わるため、カメラを含む対応付けもこれで終了します。カメラ自身の `Output` は `run.stop()` まで続きます。
+
+対応付けのカメラは、対応付けがない場合と同じように動作します。
+
+- **ビルド時にカメラがない場合**：カメラに `reconnect_interval_sec` が設定されていても、`Graph::build` はカメラ自身のエラーで失敗します。
+- **プログラムの実行中にカメラが失われた場合**：IP カメラはオプションに従って再接続し、タイムアウトした pull はそのブランチの名前を示します。`run.poll_source_event()` はカメラの状態を報告します。
+- **カメラが完全に終了した場合**：最後の結果が pull されると、`Output` はクローズされます。エラーはカメラ自身のコードを持ち、メッセージはブランチから始まります：`"frames" ended: RTSP source ...`。
 
 ## このバージョンの制限
 
-- ブランチは、プログラムが push する入力です。対応付けを行う `Output` の手前にカメラやモデルの結果があると、ビルド時に拒否されます。モデルの結果を対応付けるには、結果を pull し、元のフレームのスタンプを付けて push してください。
+- カメラのエンコード済みストリーム、push するモデルの出力、1 つのモデルに合流させた複数のカメラは、ブランチにできません。`Graph::build` はこれらを拒否し、理由を示します。push するモデルの結果を対応付けるには、結果を pull し、元のフレームのスタンプを付けて push してください。
+- カメラは、対応付けと、同じグラフの `GraphLinkPolicy::RealtimeLatestByStream` のリンクの両方に接続できません。
+- カメラのモデルの結果を専用の `Output` にも送る場合は、そちらも pull してください。いっぱいになるとモデルが停止し、対応付けのブランチも停止します。
 - 対応付けの結果は `Output` に送られます。モデルや別の対応付けには送れません。
 - `match_within` と `combine_policy` は同時に使えません。`CombinePolicy::ByFrame` は、GStreamer バックエンドで、`frame_id` が等しい項目を組にします。[ファンイン](/develop-apps/development-workflow/graph#fan-in-using-connect)を参照してください。

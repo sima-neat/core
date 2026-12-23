@@ -23,7 +23,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 ### 依擷取時間匹配 {#v070-match-by-capture-time}
 
-- `Output` 可以依擷取時間匹配其分支。請設定 `OutputOptions::match_within`（Python 為 `match_within_ms`），連接二到八個輸入，並依分支名稱讀取每個結果：`result["cloud"]`。`OutputOptions::reuse_last` 用於指定會重複使用最後一個項目的分支，例如位置。匹配在 Dataflow 後端上執行；在 GStreamer 後端上，`Graph::build` 會拒絕它。在此版本中，分支是由您 push 資料的輸入。請參閱[依擷取時間匹配分支](/develop-apps/development-workflow/match-by-capture-time)。
+- `Output` 可以依擷取時間匹配其分支。請設定 `OutputOptions::match_within`（Python 為 `match_within_ms`），連接二到八個分支，並依分支名稱讀取每個結果：`result["cloud"]`。分支可以是您 push 資料的輸入、攝影機的影格，或攝影機後方模型的結果。`OutputOptions::reuse_last` 用於指定會重複使用最後一個項目的分支，例如位置。匹配在 Dataflow 後端上執行；在 GStreamer 後端上，`Graph::build` 會拒絕它。請參閱[依擷取時間匹配分支](/develop-apps/development-workflow/match-by-capture-time)。
 
 ### 輸出配置 {#v070-output-placement}
 

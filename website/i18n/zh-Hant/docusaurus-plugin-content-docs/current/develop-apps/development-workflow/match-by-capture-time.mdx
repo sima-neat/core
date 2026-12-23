@@ -1,6 +1,6 @@
 ---
 title: "依擷取時間匹配分支"
-description: "將多個輸入在大約同一時刻擷取的內容集合在一起，並依分支名稱讀取每個結果"
+description: "將攝影機、其後方的模型與 push 的輸入在大約同一時刻擷取的內容集合在一起，並依分支名稱讀取每個結果"
 sidebar_position: 8
 sidebar_label: "依擷取時間匹配"
 ---
@@ -10,14 +10,20 @@ sidebar_label: "依擷取時間匹配"
 機器人用一個感測器觀看，用另一個感測器量測。每個感測器都以自己的速率傳送資料，因此屬於同一時刻的內容會在不同時間抵達。請將各分支連接到同一個 `Output` 並設定 `match_within`：每個結果便會包含每個分支的一個項目，而它們的擷取時間最多相差這個值。
 
 ```text
-objects  ----\
-cloud    ------> scene (match_within = 20 ms) ----> result["objects"], result["cloud"], result["position"]
-position ----/
+camera frames ----------\
+camera --> model --------\
+pushed point cloud -------> scene (match_within = 20 ms) ----> result["frames"], result["objects"], result["cloud"]
 ```
 
 Neat 會挑選時間最接近的項目，每個項目只使用一次，並丟棄始終等不到配對的項目。過程中不會複製任何張量。
 
 匹配在預設的 Dataflow 後端上執行。在 GStreamer 後端上，`Graph::build` 會拒絕它。
+
+分支是下列其中一種：
+
+- 您 push 到 `Input` 的內容
+- 攝影機的已解碼影格：MIPI、USB 或 IP
+- 攝影機後方模型的結果
 
 ## 匹配兩個輸入
 
@@ -131,6 +137,59 @@ else:
 - 匹配由 `Graph::build` 啟動，因此它的每個輸入都要宣告形狀與型別。不屬於匹配的輸入仍可從第一次 push 取得形狀與型別。
 - 結果中的每個張量都帶有自己項目的戳記，也就是自己的 `source_time` 與 `frame_id`。
 
+## 匹配攝影機、其模型與輸入 {#cameras}
+
+攝影機自帶擷取時間，因此不需要加上戳記。請在攝影機後方及其模型後方各放一個 `Output`，為這兩個分支命名：
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+CameraInputOptions camera_options;
+camera_options.camera_name = "cam0";
+const auto camera = nodes::CameraInput(camera_options);
+
+const auto frames = nodes::Output("frames"); // names the branch
+const auto objects = nodes::Output("objects");
+const auto scene = nodes::Output("scene", {.match_within = 50ms});
+
+Graph app;
+app.connect(camera, frames).connect(frames, scene);
+app.connect(camera, detector).connect(detector, objects).connect(objects, scene);
+app.connect(nodes::Input("cloud", points_input), scene);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+camera_options = pyneat.CameraInputOptions()
+camera_options.camera_name = "cam0"
+camera = pyneat.nodes.camera_input(camera_options)
+
+frames = pyneat.nodes.output("frames")  # names the branch
+objects = pyneat.nodes.output("objects")
+options = pyneat.OutputOptions()
+options.match_within_ms = 50
+scene = pyneat.nodes.output("scene", options)
+
+app = pyneat.Graph()
+app.connect(camera, frames).connect(frames, scene)
+app.connect(camera, detector).connect(detector, objects).connect(objects, scene)
+app.connect(pyneat.nodes.input("cloud", points_input), scene)
+```
+
+</CodeTab>
+</CodeTabs>
+
+`detector` 是接收攝影機影格的 [`Model`](/develop-apps/development-workflow/model)。請如上所述將點雲 push 到 `cloud`。如此 `result["frames"]`、`result["objects"]` 與 `result["cloud"]` 便屬於同一時刻。
+
+- **模型的結果帶有其影格的時間。** 與同一部攝影機的影格匹配時，無論模型的延遲多長，它一定會找到自己的影格。若只匹配這兩者，`match_within = 0` 就足夠。
+- **攝影機從不等待。** 當匹配或模型忙碌時，攝影機較舊的影格會被丟棄。在結果要匹配的模型前方，只有最新的一個影格在等待。例外是您自行放在攝影機後方、不會丟棄影格的 `Queue`（`nodes::Queue()` 的預設行為）：它滿的時候，攝影機會等待。
+- **含有多個張量的分支是一筆記錄。** 當模型有多個輸出時，請以名稱讀取，例如 `result["objects"]["boxes"]`，或透過 `fields()` 依位置讀取。
+- 多部攝影機，無論有無模型，都可以進入同一個匹配；一部攝影機也可以進入多個匹配。
+- 攝影機的影格使用 `ClockId::Monotonic`，因此與它們一起 push 的項目也必須使用同一時鐘。
+
 ## 依分支名稱讀取結果
 
 `result["cloud"]` 是分支 `cloud` 的項目。使用其他名稱會擲出 `std::out_of_range`（Python 為 `KeyError`），其文字會列出各分支。清單（C++ 為 `*result`，Python 為 `result.value()`）依您連接分支的順序存放項目。
@@ -140,7 +199,7 @@ else:
 | 您連接的內容 | 分支名稱 |
 | --- | --- |
 | `nodes::Input("cloud", options)` | `cloud` |
-| 以 `nodes::Output("objects")` 結尾的圖 | `objects` |
+| 以 `nodes::Output("objects")` 結尾的攝影機、模型或圖 | `objects` |
 
 若有兩個分支同名，或有分支沒有名稱，建置會失敗。要為分支命名，請在它後方放置 `nodes::Output("name")`。
 
@@ -212,36 +271,56 @@ run = app.build()
 </CodeTab>
 </CodeTabs>
 
-使用 `OutputOptions::EveryFrame(n)` 時，最多會有 `n` 個結果等您取用。當該佇列已滿時，匹配會停止，而 `push` 會像在任何圖中一樣等待空位。
+使用 `OutputOptions::EveryFrame(n)` 時，最多會有 `n` 個結果等您取用。當該佇列已滿時，匹配會停止：`push` 會像在任何圖中一樣等待空位，而攝影機的影格會被丟棄。
 
 ## 選擇上限
 
 - **若有兩個分支，請從較快分支週期的一半開始。** 如此較慢分支的每個項目都能在這個範圍內找到配對：搭配 30 Hz 的感測器時為 17 ms。若有三個以上的分支，請從整個週期開始。上限較小會放棄您原本可用的結果；上限較大則可能在遺失資料後，將項目與相鄰的項目配對。
+- **了解每個時間代表什麼。** 下表列出各來源的意義。
 - **對於在抵達時讀取的時間，請加上抖動。** 資料抵達板子時才讀取的時間包含傳輸延遲。當該延遲的變動接近半個週期時，偶爾會配對到相鄰的項目。
 - **請在 push 之前減去已知的偏移。** 如果感測器的時間總是晚 30 ms，請在 `source_time` 中修正；加大上限只會掩蓋偏移。
 
+| 來源 | 其 `source_time` | 對上限的影響 |
+| --- | --- | --- |
+| MIPI 攝影機 | 感測器影格抵達完成的時間，在 ISP 之前 | 穩定。與其他感測器搭配時有固定的偏移：讀出時間加上約一半的曝光時間。 |
+| USB 或 IP 攝影機 | 影格抵達板子的時間 | 包含攝影機自身的處理與傳輸，其延遲會變動。 |
+| 攝影機後方的模型 | 它所處理影格的時間 | 搭配同一部攝影機的影格時，任何上限皆可，包括 `0`。 |
+| push 的項目 | 您填入其戳記的時間 | 請在感測器量測時讀取時鐘，而不是在 push 時。 |
+
+關於曝光與傳送端的實際時間，請參閱[每個影格的擷取時間](/reference/nodes/camera-input#frame-time)。
+
 ## 在擷取的當下 push 各分支
 
-匹配在等待其他分支時，每個分支最多保留 16 個項目。`reuse_last` 中的分支若項目不超過 4 KiB，最多保留 256 個。
+匹配在等待其他分支時，會為每個分支保留一些項目：
+
+| 分支 | 保留的項目 |
+| --- | --- |
+| 輸入、攝影機或其模型 | 最多 16 個 |
+| 每秒超過 30 個影格的攝影機，或其模型 | 最多 32 個 |
+| 項目不超過 4 KiB 的 `reuse_last` 分支 | 最多 256 個 |
+
+影格率是攝影機的選項或其串流所指明的值。未指明影格率的攝影機視為較慢的攝影機。
 
 當某個分支領先超過這個數量時，存放空間便不足，**結果會遺失**：最舊的項目會留下，而每個新項目會取代已保留項目中最新的一個。因此請在每個分支的項目擷取完成時就 push，必要時為每個感測器使用一個執行緒。不要先 push 完一個分支的所有項目，再 push 下一個分支的所有項目。
 
-當較快的分支搭配較慢的模型時，若模型的結果來得太晚，超出所保留的 16 個項目，就會遺失結果。較快的分支大約需要以下數量的空間：
+當較快的分支搭配較慢的模型時，若模型的結果來得太晚，超出所保留的項目，就會遺失結果。較快的分支大約需要以下數量的空間：
 
 ```text
-its rate x (how old the slow branch's items are when you push them + the time between two of them) + 2
+its rate x (how old the slow branch's items are when they arrive + the time between two of them) + 2
 ```
 
-也就是將較慢分支的項目在 push 時已有多舊，加上其兩個項目之間的間隔，乘以較快分支的速率，再加 2。若搭配每 100 ms 產生一個結果、且每個結果已有 200 ms 之久的偵測器，30 Hz 的分支需要 11 個位置。60 Hz 的分支需要 20 個，超過現有的 16 個：請以較低的速率 push，或者若只需要它的最後一個項目，請在 `reuse_last` 中指定它。
+也就是將較慢分支的項目在抵達時已有多舊，加上其兩個項目之間的間隔，乘以較快分支的速率，再加 2。若搭配每 100 ms 產生一個結果、且每個結果已有 200 ms 之久的偵測器，30 Hz 的分支需要 11 個位置，60 Hz 的分支需要 20 個。60 Hz 的攝影機有這麼多位置。以 60 Hz push 的輸入則沒有：請以較低的速率 push，或者若只需要它的最後一個項目，請在 `reuse_last` 中指定它。
 
 ### 記憶體
 
-匹配的項目會留在傳送它們的輸入的緩衝區中，因此匹配能保留多少項目，每個分支就會增加多少緩衝區。對影像而言，您 push 其影格的每部攝影機都會占用不少：
+匹配的項目會留在傳送它們的輸入或攝影機的緩衝區中，因此匹配能保留多少項目，每個分支就會增加多少緩衝區。對影像而言，攝影機每加入一個匹配都會占用不少：
 
-| 影格 | 匹配為每個分支增加的量 |
-| --- | --- |
-| 1920x1080 NV12 | 50 MB |
-| 3840x2160 NV12 | 199 MB |
+| 影格 | 匹配增加的量，每秒不超過 30 個影格 | 超過 30 個 |
+| --- | --- | --- |
+| 1920x1080 NV12 | 50 MB | 100 MB |
+| 3840x2160 NV12 | 199 MB | 398 MB |
+
+MIPI 攝影機最多有 128 個緩衝區。使用預設選項時，每秒不超過 30 個影格足以供四個匹配使用，超過則可供兩個使用。若需要更多，`Graph::build` 會拒絕，而訊息會說明該修改什麼。請使用一個匹配，並從其結果讀取其他用途所需的影格。
 
 在 `Output` 中等待的結果，以及您的程式仍持有的結果，也會占用各自的緩衝區。如果您要長時間保留結果，請將 `RunOptions::output_memory` 設為 `OutputMemory::Owned`，改為取得複本。
 
@@ -251,19 +330,27 @@ its rate x (how old the slow branch's items are when you push them + the time be
 
 | 訊息結尾 | 處理方式 |
 | --- | --- |
-| `"cloud" has given no item yet` | 確認有程式將資料 push 到 `cloud`。 |
+| `"cloud" has given no item yet` | 確認有程式將資料 push 到 `cloud`；若是攝影機，請確認它有在傳送。 |
 | `"cloud" gave its last item 3.2 s ago; 31 items of "objects" found no partner since the build` | `cloud` 已停止，或在戳記中填入舊的時間。 |
 | `"position" gave its last item 2.1 s ago and may be 500 ms old: 12 results were given up` | 更頻繁地 push `position`，或指定較長的時間。 |
 | `every branch gives items, but the last ones of "objects" and "cloud" are 61 ms apart and match_within is 20 ms` | 先比較兩個時間的讀取方式，再檢查上限。 |
 
 在 `ClockId::Monotonic` 以外的時鐘上，訊息會將各分支互相比較，而不是與目前時間比較。逾時為 `0` 的 pull 不提供訊息。
 
-當項目沒有擷取時間，或其時間所用的時鐘與先前的項目不同時，對分支的 `push` 會以 `misconfig.input_shape` 遭拒絕。`Sample` 不會指明時鐘，因此請將張量 push 到匹配中。
+當項目沒有擷取時間，或其時間所用的時鐘與匹配不同時，對分支的 `push` 會以 `misconfig.input_shape` 遭拒絕。匹配的時鐘是攝影機的時鐘，或先前項目的時鐘。`Sample` 不會指明時鐘，因此請將張量 push 到匹配中。
 
-在 `run.close_input()` 之後，仍可 pull 已匹配的結果。之後 `Output` 便會關閉，而訊息會指出結束它的分支：`"cloud" was closed`。
+在 `run.close_input()` 之後，仍可 pull 已匹配的結果。之後 `Output` 便會關閉，而訊息會指出結束它的分支：`"cloud" was closed`。含有攝影機的匹配也會因此結束，因為它的一個分支已經結束。攝影機自己的 `Output` 會持續到 `run.stop()`。
+
+匹配中的攝影機與沒有匹配時的行為相同：
+
+- **建置時攝影機不存在**：`Graph::build` 會以攝影機自己的錯誤失敗，即使該攝影機已設定 `reconnect_interval_sec` 也一樣。
+- **程式執行期間失去攝影機**：IP 攝影機會依其選項重新連線，而逾時的 pull 會指出其分支。`run.poll_source_event()` 會回報攝影機的狀態。
+- **攝影機永久結束**：最後的結果被 pull 之後，`Output` 便會關閉。錯誤帶有攝影機自己的代碼，其訊息以分支開頭：`"frames" ended: RTSP source ...`。
 
 ## 此版本的限制
 
-- 分支是由您 push 資料的輸入。若執行匹配的 `Output` 前方是攝影機或模型的結果，建置時會遭拒絕。要匹配模型的結果，請先 pull 它們，再以其影格的戳記 push。
+- 攝影機的編碼串流、您 push 資料的模型之輸出，或合併到同一個模型的多部攝影機，都不能作為分支。`Graph::build` 會拒絕它們並說明原因。要匹配 push 模型的結果，請先 pull 它們，再以其影格的戳記 push。
+- 攝影機不能同時位於匹配和同一個圖的 `GraphLinkPolicy::RealtimeLatestByStream` 連結中。
+- 當攝影機模型的結果也送往自己的 `Output` 時，也請從那裡 pull：若它已滿，模型就會停止，匹配的分支也會隨之停止。
 - 匹配的結果會送往 `Output`，不會送入模型或另一個匹配。
 - `match_within` 與 `combine_policy` 不能同時使用。`CombinePolicy::ByFrame` 會在 GStreamer 後端上配對 `frame_id` 相同的項目；請參閱[匯聚](/develop-apps/development-workflow/graph#fan-in-using-connect)。
