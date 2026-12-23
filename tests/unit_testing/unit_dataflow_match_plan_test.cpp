@@ -1,7 +1,8 @@
 // What the Dataflow backend's graph compiler makes of matches by capture time
 // (DataflowRunConfig::matched): the branches and their order, which matches and cameras share a
 // Session, the Outputs, what is refused, and that a graph without a match has none. No Session is
-// made and no camera is opened. The rows with a Model run with a YOLOv8 package (SIMA_YOLO_TAR).
+// made and no camera is opened. The rows with a Model run with a YOLOv8 package (SIMA_YOLO_TAR),
+// one with a package of a Model of several inputs (SIMA_TEST_INPUTS_MODEL_PACKAGE).
 
 #include "neat/runtime.h"
 #include "model/Model.h"
@@ -52,13 +53,16 @@ std::string refusal(const Graph& graph) {
 }
 
 // "scene(objects cloud*)->[scene]": a match, its branches (* reused, @0 the frames of its
-// component's first camera, %0 its Model's results) and its Outputs.
+// component's first camera, %0 its Model's results, :0 those of the first Model behind an Input)
+// and its Outputs.
 std::string text(const runtime::DataflowRunConfig& config,
                  const runtime::DataflowMatchConfig& match) {
   std::string out = match.name + "(";
   for (const auto& branch : match.branches) {
     out += (out.back() == '(' ? "" : " ") + branch.name + (branch.reuse ? "*" : "");
-    if (branch.from != runtime::DataflowMatchConfig::From::Input) {
+    if (branch.from == runtime::DataflowMatchConfig::From::InputModel) {
+      out += ":" + std::to_string(branch.model);
+    } else if (branch.from != runtime::DataflowMatchConfig::From::Input) {
       out += (branch.from == runtime::DataflowMatchConfig::From::Frames ? "@" : "%") +
              std::to_string(branch.source);
     }
@@ -280,6 +284,159 @@ void model_rows(const std::string& package) {
                "pair(left objects%0 right objects%1)->[pair]");
 }
 
+Model detector(const std::string& package, PreprocessColorFormat format) {
+  Model::Options options;
+  options.preprocess.kind = InputKind::Image;
+  options.preprocess.color_convert.input_format = format;
+  return Model(package, options);
+}
+
+std::shared_ptr<Node> frames(FormatTag format = FormatTag::BGR, int width = 640, int height = 480) {
+  InputOptions options;
+  options.payload_type = PayloadType::Image;
+  options.format = format;
+  options.width = width;
+  options.height = height;
+  options.depth = format == FormatTag::NV12 ? 1 : 3;
+  return nodes::Input("frames", options);
+}
+
+// Models behind pushed Inputs: their results are branches as the frames are, in one Session.
+void pushed_model_rows(const std::string& package) {
+  const Model model = detector(package, PreprocessColorFormat::BGR);
+  const Model second = detector(package, PreprocessColorFormat::BGR);
+  const Model nv12 = detector(package, PreprocessColorFormat::NV12);
+  const OutputOptions match{.match_within = 0ms, .reuse_last = {}};
+  const auto scene = nodes::Output("scene", match);
+  const auto objects = nodes::Output("objects");
+  const auto people = nodes::Output("people");
+  {
+    const auto source = frames();
+    Graph app;
+    app.connect(source, scene).connect(source, model).connect(model, objects);
+    app.connect(objects, scene).connect(input("cloud"), scene);
+    app.connect(source, second).connect(second, people).connect(people, scene);
+    app.connect(model, nodes::Output("own")).connect(source, nodes::Output("raw"));
+    const runtime::DataflowRunConfig config = plan(app);
+    require(config.matched.size() == 1U && config.matched[0].inputs.size() == 2U, "one Session");
+    require_text(text(config, config.matched[0].matches.at(0)),
+                 "scene(frames objects:0 cloud people:1)->[scene]");
+    const auto& in = config.inputs[config.inputs[0].names.front() == "frames" ? 0U : 1U];
+    require(in.models.size() == 2U && in.match_links == 3U, "a link into the match, two to Models");
+    require(in.outputs.size() == 1U && in.models[0].outputs.size() == 1U &&
+                in.models[1].outputs.empty(),
+            "the Outputs beside the match");
+  }
+  {
+    // Beside a camera: the camera's Session has it all.
+    const auto source = frames();
+    const auto left = nodes::Output("left");
+    Graph app;
+    app.connect(source, model).connect(model, objects).connect(objects, scene);
+    app.connect(camera("cam0"), left).connect(left, scene);
+    const runtime::DataflowRunConfig config = plan(app);
+    require(config.cameras.size() == 1U && config.cameras[0]->matched == 0U, "one Session");
+    require_text(text(config, config.matched[0].matches.at(0)), "scene(objects:0 left@0)->[scene]");
+  }
+  {
+    // Without a match: a Session of the same kind. One Model alone keeps its own.
+    const auto source = frames();
+    Graph app;
+    app.connect(source, nodes::Output("raw")).connect(source, model).connect(model, objects);
+    const runtime::DataflowRunConfig config = plan(app);
+    require(config.matched.size() == 1U && config.matched[0].matches.empty(), "no match in it");
+    Graph alone;
+    alone.connect(frames(), model).connect(model, objects);
+    require(plan(alone).matched.empty(), "Input, Model, Output: as before");
+  }
+
+  // What is refused.
+  const auto beside = [&](const std::shared_ptr<Node>& source, const Model& behind) {
+    Graph app;
+    app.connect(source, scene).connect(source, behind).connect(behind, objects);
+    app.connect(objects, scene);
+    return app;
+  };
+  const std::string frames_are = "Input [frames] is not carried by the Dataflow backend: ";
+  const std::string one_size =
+      "it declares no one frame size, and the frames that a Model and other branches share have "
+      "one: set InputOptions::width and height, and resize the frames before the push";
+  require_text(refusal(beside(nodes::Input("frames"), model)),
+               "Input \"frames\" is not carried by the Dataflow backend: it declares no shape, and "
+               "an Input of a match is bound when the graph is built: declare it with "
+               "nodes::Input(\"frames\", options) or Graph::input(name, shape, dtype, max_shape)");
+  for (const auto& [format, behind] :
+       {std::pair(FormatTag::BGR, &model), {FormatTag::NV12, &nv12}}) {
+    InputOptions bounded;
+    bounded.payload_type = PayloadType::Image;
+    bounded.format = format;
+    bounded.max_width = 640;
+    bounded.max_height = 480;
+    bounded.max_depth = format == FormatTag::NV12 ? 1 : 3;
+    require_text(refusal(beside(nodes::Input("frames", bounded), *behind)), frames_are + one_size);
+  }
+  require_text(refusal(beside(frames(FormatTag::NV12, 641, 480), nv12)),
+               frames_are + "it declares NV12 frames of a size its Model does not take as they "
+                            "are: declare an even width and height, within the Model's largest "
+                            "frame");
+  require_contains(refusal(beside(frames(FormatTag::GRAY8), model)),
+                   frames_are + "what it declares does not fit its Model: ", "GRAY frames");
+  {
+    const auto source = frames();
+    Graph app = beside(source, model);
+    const Model rgb = detector(package, PreprocessColorFormat::RGB);
+    app.connect(source, rgb).connect(rgb, people);
+    require_contains(refusal(app),
+                     "it reads what is pushed into Input [frames] in another form than the Model "
+                     "beside it, and the Models behind one Input on this backend read one form: "
+                     "give it an Input of its own, and push each item into both",
+                     "a BGR and an RGB Model");
+  }
+  {
+    const auto source = frames();
+    Graph app = beside(source, model);
+    app.connect(model, nodes::Output("own", OutputOptions::Latest()));
+    require_contains(refusal(app), "option OutputOptions::drop behind a model", "a Model's Output");
+  }
+  {
+    const auto source = frames();
+    Graph app = beside(source, model);
+    app.connect(model, second).connect(second, people);
+    require_contains(refusal(app),
+                     "it is behind node Input 'frames', and on this backend an Input feeds "
+                     "Outputs, matches and Models, each one line of stages whose results go to "
+                     "Outputs and matches",
+                     "a Model behind a Model");
+  }
+  {
+    Graph app;
+    app.connect(frames(), scene).connect(input("cloud"), scene);
+    app.connect(scene, model).connect(model, objects);
+    require_contains(refusal(app), "on this backend a match goes to Outputs only",
+                     "a match in front of a Model");
+  }
+}
+
+// A Model of several inputs is alone behind its Input.
+void several_inputs_rows(const std::string& package) {
+  Model::Options options;
+  options.preprocess.kind = InputKind::Tensor;
+  const Model model(package, options);
+  const Graph preprocess = model.preprocess();
+  const Graph inference = model.inference();
+  const auto source = input("frames");
+  const auto objects = nodes::Output("objects");
+  const auto scene = nodes::Output("scene", {.match_within = 0ms, .reuse_last = {}});
+  Graph app;
+  app.connect(source, scene).connect(source, preprocess).connect(preprocess, inference);
+  app.connect(inference, objects).connect(objects, scene);
+  require_contains(refusal(app),
+                   " inputs beside a match or another branch of its Input, and on this backend "
+                   "such a Model is alone behind its Input: pull its results, and push them with "
+                   "the stamp of their frame",
+                   "a Model of several inputs");
+}
+
 } // namespace
 
 RUN_TEST("unit_dataflow_match_plan_test", ([] {
@@ -288,7 +445,11 @@ RUN_TEST("unit_dataflow_match_plan_test", ([] {
            camera_rows();
            if (const char* package = std::getenv("SIMA_YOLO_TAR")) {
              model_rows(package);
+             pushed_model_rows(package);
            } else {
-             std::cout << "[SKIP] a Model behind a camera: no SIMA_YOLO_TAR\n";
+             std::cout << "[SKIP] a Model behind a camera or an Input: no SIMA_YOLO_TAR\n";
+           }
+           if (const char* package = std::getenv("SIMA_TEST_INPUTS_MODEL_PACKAGE")) {
+             several_inputs_rows(package);
            }
          }));
