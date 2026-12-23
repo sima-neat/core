@@ -754,7 +754,7 @@ if (NOT unit_camera_input_usb_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
     simaneat_add_test(NAME unit_camera_input_usb_test_dataflow
       COMMAND unit_camera_input_usb_test --backend=dataflow)
     simaneat_append_ctest_env(unit_camera_input_usb_test_dataflow)
-    set_property(TEST unit_camera_input_usb_test_dataflow APPEND PROPERTY LABELS "unit;dataflow;camera")
+    set_property(TEST unit_camera_input_usb_test_dataflow APPEND PROPERTY LABELS "strict;unit;dataflow;camera")
   endif()
 endif()
 
@@ -841,8 +841,17 @@ if (SIMANEAT_DATAFLOW_LINKED AND TARGET NeatDataflow::test_support AND
     ARGS --backend=dataflow
     LOCK_ACCELERATOR)
   target_link_libraries(unit_dataflow_camera_match_test PRIVATE NeatDataflow::test_support)
-  set_tests_properties(unit_dataflow_camera_match_test PROPERTIES
-    TIMEOUT 180 LABELS "unit;dataflow;modalix-only;codec")
+  set_tests_properties(unit_dataflow_camera_match_test PROPERTIES TIMEOUT 180)
+  set_property(TEST unit_dataflow_camera_match_test APPEND PROPERTY LABELS
+    "unit;dataflow;modalix-only;codec")
+  # The same program with a Model behind the camera; CI prepares its YOLOv8 package
+  # (tools/ci/partition_devkit_e2e.py).
+  simaneat_add_test(NAME dataflow_camera_model_match_test
+    COMMAND unit_dataflow_camera_match_test --backend=dataflow --model)
+  simaneat_append_ctest_env(dataflow_camera_model_match_test)
+  set_tests_properties(dataflow_camera_model_match_test PROPERTIES TIMEOUT 180)
+  set_property(TEST dataflow_camera_model_match_test APPEND PROPERTY LABELS
+    "strict;e2e;dataflow;modalix-only;codec")
 endif()
 
 # unit_tensor_metadata_test's Dataflow row (the pull helper's media duration) needs the runtime's
@@ -945,7 +954,7 @@ if (NOT unit_match_options_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
     simaneat_add_test(NAME unit_match_options_test_dataflow
       COMMAND unit_match_options_test --backend=dataflow)
     simaneat_append_ctest_env(unit_match_options_test_dataflow)
-    set_property(TEST unit_match_options_test_dataflow APPEND PROPERTY LABELS "unit;dataflow")
+    set_property(TEST unit_match_options_test_dataflow APPEND PROPERTY LABELS "strict;unit;dataflow")
   endif()
 endif()
 if (SIMANEAT_DATAFLOW_LINKED)
@@ -1018,7 +1027,7 @@ if (NOT unit_run_statistics_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
       COMMAND unit_run_statistics_test --backend=dataflow)
     simaneat_append_ctest_env(unit_run_statistics_test_dataflow)
     set_tests_properties(unit_run_statistics_test_dataflow PROPERTIES TIMEOUT 600)
-    set_property(TEST unit_run_statistics_test_dataflow APPEND PROPERTY LABELS "unit;dataflow")
+    set_property(TEST unit_run_statistics_test_dataflow APPEND PROPERTY LABELS "strict;unit;dataflow")
   endif()
 endif()
 # How many pulled outputs an application may hold while it pushes, and what the next pull says once
@@ -1036,7 +1045,7 @@ if (NOT unit_run_held_outputs_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
       COMMAND unit_run_held_outputs_test --backend=dataflow)
     simaneat_append_ctest_env(unit_run_held_outputs_test_dataflow)
     set_tests_properties(unit_run_held_outputs_test_dataflow PROPERTIES TIMEOUT 600)
-    set_property(TEST unit_run_held_outputs_test_dataflow APPEND PROPERTY LABELS "unit;dataflow")
+    set_property(TEST unit_run_held_outputs_test_dataflow APPEND PROPERTY LABELS "strict;long;unit;dataflow")
   endif()
 endif()
 # The public Graph header without GStreamer's headers: no Run is built, so no backend is involved.
@@ -3574,6 +3583,7 @@ foreach(test
     rf_detr_small_pipeline_test
     model_inputs_stamp_test
     model_inputs_stamp_test_dataflow
+    dataflow_camera_model_match_test
     supertonic3_batch2_test
     edgetam_tracking_test
     preproc_dynamic_renegotiate_test

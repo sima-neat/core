@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -351,3 +352,18 @@ def test_default_selectors_do_not_inherit_memory_or_appliance_labels():
         assert 'appliance-specific' not in shard['labels']
         assert 'rtsp' not in shard['labels']
         assert ('modalix-som-16gig' in shard['labels']) == (shard['pool'] == 'llm-16gb')
+
+
+def test_every_dataflow_registration_is_in_a_ci_lane():
+    """The lanes select by label: a test without `strict` is built and never run."""
+    cmake = (ROOT / 'tests/CMakeLists.txt').read_text()
+    names = re.findall(r'simaneat_add_test\(NAME (\S*dataflow\S*)', cmake)
+    assert 'dataflow_camera_model_match_test' in names
+    for name in names:
+        if f'set_property(TEST {name} PROPERTY ${{' in cmake:
+            continue  # a pair's second half: every property is copied from the first
+        labels = re.findall(
+            r'set_property\(TEST ' + re.escape(name) + r' APPEND PROPERTY LABELS\s+"([^"]*)"', cmake)
+        assert any('strict' in value.split(';') for value in labels), name
+    # set_tests_properties replaces the labels that add_pipeline_test gave.
+    assert not re.findall(r'set_tests_properties\(unit_dataflow\w* PROPERTIES[^)]*LABELS', cmake)

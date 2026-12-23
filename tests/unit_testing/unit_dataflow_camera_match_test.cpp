@@ -7,10 +7,11 @@
 //   the times         an item on another clock is refused before the first frame came
 //   what a pull says  the silent branch by its name; the branch whose end ended the match
 //   a camera away     lost and back: the match goes on; not there at the build: its error
-//   a Model           with a YOLOv8 package (SIMA_YOLO_TAR): a frame and the Model's result of it,
-//                     its boxes or its heads (one record)
+//   a Model           with --model, and nothing else then: a frame and the Model's result of it,
+//                     its boxes or its heads (one record), of the YOLOv8 package in SIMA_YOLO_TAR
 //
-// The camera is decoded, so it runs where the decoder is.
+// The camera is decoded, so it runs where the decoder is. Registered twice: the rows without a
+// Model, and --model as an end-to-end test, which fails without its package.
 
 #include "model/Model.h"
 #include "nodes/common/Output.h"
@@ -20,6 +21,7 @@
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/Result.h"
+#include "asset_utils.h"
 #include "support/backend_selection.h"
 #include "test_main.h"
 #include "test_utils.h"
@@ -29,15 +31,15 @@
 #include <opencv2/core.hpp>
 #include <opencv2/imgcodecs.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
-#include <cstdlib>
 #include <functional>
-#include <iostream>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -317,7 +319,7 @@ void a_camera_away() {
 }
 
 // `decoded`: the Model gives its boxes, one tensor; else its heads, several.
-void a_model_behind_the_camera(const char* package, bool decoded) {
+void a_model_behind_the_camera(const std::string& package, bool decoded) {
   Model::Options options;
   options.preprocess.kind = InputKind::Image;
   options.preprocess.color_convert.input_format = PreprocessColorFormat::NV12;
@@ -351,17 +353,19 @@ void a_model_behind_the_camera(const char* package, bool decoded) {
 
 } // namespace
 
-RUN_BACKEND_TEST("unit_dataflow_camera_match_test", ([] {
+RUN_BACKEND_TEST("unit_dataflow_camera_match_test", ([&] {
                    require(sima_test::on_dataflow(), "run with --backend=dataflow");
+                   if (std::find(argv + 1, argv + argc, std::string_view("--model")) !=
+                       argv + argc) {
+                     const std::string package = sima_test::resolve_yolov8s_tar();
+                     require(!package.empty(), "--model needs a YOLOv8 package");
+                     a_model_behind_the_camera(package, /*decoded=*/true);
+                     a_model_behind_the_camera(package, /*decoded=*/false);
+                     return;
+                   }
                    what_meets();
                    nobody_pulls();
                    a_silent_camera();
                    a_camera_that_ends();
                    a_camera_away();
-                   if (const char* package = std::getenv("SIMA_YOLO_TAR")) {
-                     a_model_behind_the_camera(package, /*decoded=*/true);
-                     a_model_behind_the_camera(package, /*decoded=*/false);
-                   } else {
-                     std::cout << "[SKIP] a Model behind the camera: no SIMA_YOLO_TAR\n";
-                   }
                  }));

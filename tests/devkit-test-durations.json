@@ -116,6 +116,7 @@
     "rf_detr_small_pipeline_test": 30.0,
     "model_inputs_stamp_test": 10.0,
     "model_inputs_stamp_test_dataflow": 10.0,
+    "dataflow_camera_model_match_test": 10.0,
     "supertonic3_batch2_test": 15.0,
     "edgetam_tracking_test": 22.0
   }
