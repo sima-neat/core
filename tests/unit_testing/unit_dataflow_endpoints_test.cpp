@@ -668,11 +668,12 @@ void graphs_not_carried() {
         [&] { (void)g.build(dataflow()); }, error_codes::kPipelineShape,
         "is not carried by the Dataflow backend: it has more than one producer (fan-in)");
   }
-  // Combine (a fan-in with a CombinePolicy).
+  // A Combine that forwards the items one by one: ByFrame and ByPts run.
   {
-    Graph join = graphs::Combine({"left", "right"}, "combined", CombinePolicy::ByFrame);
+    Graph join = graphs::Combine({"left", "right"}, "combined", CombinePolicy::RoundRobin);
     require_neat_error([&] { (void)join.build(dataflow()); }, error_codes::kPipelineShape,
-                       "is not carried by the Dataflow backend: it has a CombinePolicy (fan-in)");
+                       "CombinePolicy::RoundRobin, which forwards the items of its inputs one by "
+                       "one and does not run on the Dataflow backend");
   }
   // An Input that feeds nothing.
   {

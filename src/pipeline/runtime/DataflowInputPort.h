@@ -59,6 +59,7 @@ struct DataflowPushOutcome {
     Unbound, ///< no binding, and the input is closed or the Run stopped: nothing was asked
     Alloc,   ///< Session::alloc refused the slot (`answer` holds the error)
     Publish, ///< Session::push or push_waiting answered (`answer`)
+    Waits,   ///< taken: the item waits for the rest of its frame (a Combine's Input)
   };
   Stage stage = Stage::Unbound;
   df::Result<df::PublishResult> answer;
@@ -260,6 +261,19 @@ public:
   // of its own Session; `run` stops it, and must outlive the port. The bound input, for the pulls.
   const Bound& bind_shared(DataflowMatchRun& run, DataflowInputBinding binding,
                            std::uint32_t feed_op, const std::vector<std::uint32_t>& fetch_ops);
+  // An Input of a Combine (DataflowMatchRun::combine), its branch `branch` there: its pushes go
+  // through push_combined, and its first item, or its declaration, binds it before there is a
+  // Session (bind_shared then adds its Feed).
+  void join(DataflowMatchRun& run, std::size_t branch) noexcept {
+    borrowed_ = true;
+    match_run_ = &run;
+    branch_ = branch;
+  }
+  // The checks and the binding of push, then the Combine. Stage::Waits: it keeps the item.
+  DataflowPushOutcome push_combined(const DataflowPushItem& item);
+  const DataflowInputBinding& binding() const noexcept { // of a bound input
+    return bound()->binding;
+  }
   /// The match's Session it pushes into; null for every other Input.
   DataflowMatchRun* match_run() const noexcept {
     return match_run_;
@@ -290,10 +304,13 @@ public:
   // `frame_word` (a device input's push only): not 0 on a model route whose frames change size,
   // where it is the message's stamp's user word (dataflow_frame_word). A constant 0 at every
   // other call, which is then compiled without it.
+  // `combined`: true in push_combined only, whose item goes to the Combine instead of a slot.
   // Inline (as publish, its funnel): the Run's push compiles the checks, the slot and the outcome
   // as one function.
-  [[gnu::always_inline]] DataflowPushOutcome
-  push(const DataflowPushItem& item, bool device_port = false, std::uint64_t frame_word = 0);
+  [[gnu::always_inline]] DataflowPushOutcome push(const DataflowPushItem& item,
+                                                  bool device_port = false,
+                                                  std::uint64_t frame_word = 0,
+                                                  bool combined = false);
 
   // After a device input's push answered `outcome` (dataflow_device::push; defined in
   // DataflowDeviceMemory.cpp): the first device tensor (device storage) that passed the push's
@@ -536,6 +553,9 @@ private:
                                                      RunAllocation* allocation, bool wrappable,
                                                      bool device_port, bool frame_port,
                                                      const std::type_info* map_fn);
+  // The checked item into the Combine. Throws what the Combine refuses.
+  DataflowPushOutcome into_combine(Bound& bound, const DataflowPushItem& item,
+                                   const df::Stamp& stamp, bool wrappable);
   // The publish itself (`send` calls Session::push or push_waiting), timed: a push whose slot was
   // asked for at `alloc_start` and obtained at `alloc_end` (both 0 for a Run::alloc slot), its
   // bytes then written. A model route's publish instant is kept around it (publish_times_).
@@ -559,6 +579,7 @@ private:
   bool borrowed_ = false;
   bool merged_ = false;
   DataflowMatchRun* match_run_ = nullptr;
+  std::size_t branch_ = 0; ///< in a Combine (join)
   /// Per Model behind the input: the publish instants of the items its route takes. The Feed's
   /// links into the routes come behind those of the input's own Outputs, and have one depth.
   std::unique_ptr<DataflowPublishTimes[]> publish_times_;
@@ -791,7 +812,7 @@ inline DataflowPushOutcome DataflowInputPort::publish(Bound& b, const DataflowPu
 }
 
 inline DataflowPushOutcome DataflowInputPort::push(const DataflowPushItem& pushed, bool device_port,
-                                                   std::uint64_t frame_word) {
+                                                   std::uint64_t frame_word, bool combined) {
   const std::span<const Tensor> item = pushed.tensors;
   const char* const where = pushed.where;
   const InputOptions& declared = config_.input;
@@ -883,6 +904,9 @@ inline DataflowPushOutcome DataflowInputPort::push(const DataflowPushItem& pushe
     // A model route (a Run of one input, so the word is not the Run's counter) whose frames
     // change size states the frame's geometry here, for its stages and its pull.
     stamp.user = frame_word;
+  }
+  if (combined) {
+    return into_combine(*b, pushed, stamp, wrappable);
   }
   return publish(*b, pushed, stamp, allocation.get(), wrappable, device_port,
                  device_port && frame_word != 0U, map_fn);

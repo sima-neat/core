@@ -252,7 +252,8 @@ struct Qualification {
   // components; empty otherwise. Such a graph has no public Input but those of its merges and its
   // matches.
   CameraGraph camera;
-  // An Output that sets match_within, and what is connected to it.
+  // An Output that sets match_within, or a combine_policy (`policy`: ByFrame or ByPts), and what is
+  // connected to it.
   struct Match {
     // What gives a branch's items: the vertex, and which Input (of `inputs`), Model (of `models`)
     // or camera (of camera.chains) that is.
@@ -265,8 +266,9 @@ struct Qualification {
     std::string name;                  // the Output's, for messages
     std::vector<MatchBranch> branches; // in the order they were connected
     std::vector<Source> sources;       // per branch
-    std::vector<std::size_t> edges;    // per branch: the edge into the Output
+    std::vector<std::size_t> edges;    // per branch: the edge that orders it
     std::vector<std::size_t> outputs;  // where the matches go (into `outputs`)
+    CombinePolicy policy = CombinePolicy::None;
   };
   std::vector<Match> matches;
   std::optional<MatchMistake> mistake; // the application's, thrown as it is
@@ -309,10 +311,30 @@ Qualification qualify(const DataflowGraphView& view) {
   };
   for (std::size_t vertex = 0; vertex < view.vertices.size(); ++vertex) {
     const auto* output = dynamic_cast<const Output*>(view.vertices[vertex].get());
-    if (!output || !sets_match(output->options())) {
+    if (!output) {
       continue;
     }
     const std::string name = match_output_name(view, vertex);
+    if (const CombinePolicy policy = output->options().combine_policy;
+        policy != CombinePolicy::None && !sets_match(output->options())) {
+      if (std::count_if(view.edges.begin(), view.edges.end(),
+                        [vertex](const auto& edge) { return edge.to == vertex; }) < 2) {
+        continue; // nothing to combine: a plain Output, as on GStreamer
+      }
+      if (policy == CombinePolicy::RoundRobin) {
+        q.mistake = {error_codes::kPipelineShape,
+                     "Output \"" + name +
+                         "\" has CombinePolicy::RoundRobin, which forwards the items of its inputs "
+                         "one by one and does not run on the Dataflow backend",
+                     "set_backend(RunBackend::GStreamer) (Python: pyneat.set_backend)"};
+        return q;
+      }
+      q.matches.push_back({.vertex = vertex, .name = name, .policy = policy});
+      continue;
+    }
+    if (!sets_match(output->options())) {
+      continue;
+    }
     q.mistake =
         match_options_mistake(name, output->options(), view.origin || view.model_stage[vertex]);
     if (q.mistake) {
@@ -381,11 +403,7 @@ Qualification qualify(const DataflowGraphView& view) {
     }
     if (dynamic_cast<const Input*>(node.get())) {
       kind[vertex] = Kind::In;
-    } else if (const auto* output = dynamic_cast<const Output*>(node.get())) {
-      if (output->options().combine_policy != CombinePolicy::None) {
-        decline("node " + node_text(*node), "it has a CombinePolicy (fan-in)");
-        return q;
-      }
+    } else if (dynamic_cast<const Output*>(node.get())) {
       kind[vertex] = Kind::Out;
     } else if (node->kind() == "UsbCameraInput") {
       // GStreamer's USB camera node: this backend carries the camera as a
@@ -490,6 +508,7 @@ Qualification qualify(const DataflowGraphView& view) {
     std::string name;
     std::size_t realtime = kNoEdge;
     std::size_t match = kNoMatch;
+    std::size_t first = 0; // its first edge, which orders a Combine's branches, as on GStreamer
   };
   const auto endpoint_name = [&](std::size_t vertex) {
     const Node* node = view.vertices[vertex].get();
@@ -521,6 +540,9 @@ Qualification qualify(const DataflowGraphView& view) {
                       "branch of a match is one source: connect each camera to \"" +
                           match.name + "\" by itself");
       return false;
+    }
+    if (match.policy != CombinePolicy::None) {
+      e = path.first;
     }
     const auto at =
         std::upper_bound(match.edges.begin(), match.edges.end(), e) - match.edges.begin();
@@ -597,7 +619,7 @@ Qualification qualify(const DataflowGraphView& view) {
   };
   for (std::size_t e = 0; e < view.edges.size(); ++e) {
     const std::size_t from = view.edges[e].from;
-    if (!elide[from] && !follow(Path{.start = from, .name = endpoint_name(from)}, e)) {
+    if (!elide[from] && !follow(Path{.start = from, .name = endpoint_name(from), .first = e}, e)) {
       return q;
     }
   }
@@ -764,6 +786,49 @@ Qualification qualify(const DataflowGraphView& view) {
       }
     }
     return true;
+  };
+  // What a Combine takes: Inputs of its own. Its frames wait until they are whole, and what else
+  // such an Input feeds would wait with them.
+  const auto check_combines = [&] {
+    for (const Qualification::Match& match : q.matches) {
+      for (std::size_t k = 0; match.policy != CombinePolicy::None && k < match.sources.size();
+           ++k) {
+        const Qualification::Match::Source& source = match.sources[k];
+        const Qualification::Match::Source& other = match.sources[k == 0U ? 1U : 0U];
+        const std::string& name = match.branches[k].name;
+        using From = DataflowMatchConfig::From;
+        const auto camera = [](From from) { return from == From::Frames || from == From::Model; };
+        if (camera(source.from) && !(camera(other.from) && other.index == source.index)) {
+          q.mistake = {error_codes::kPipelineShape,
+                       "Output \"" + match.name + "\" combines by " +
+                           (match.policy == CombinePolicy::ByFrame ? "frame_id" : "pts_ns") +
+                           ", and \"" + name + "\" and \"" +
+                           match.branches[k == 0U ? 1U : 0U].name +
+                           "\" number their frames separately",
+                       "set OutputOptions::match_within to match them by capture time"};
+          return;
+        }
+        if (source.from != From::Input) {
+          decline("branch \"" + name + "\" of Output \"" + match.name + "\"",
+                  "it comes from node " + match.branches[k].from +
+                      ", and a Combine on this backend takes what is pushed into Inputs");
+          return;
+        }
+        std::size_t feeds = successors(source.vertex).size();
+        for (const Qualification::Match& any : q.matches) {
+          feeds += static_cast<std::size_t>(
+              std::count_if(any.sources.begin(), any.sources.end(),
+                            [&](const auto& s) { return s.vertex == source.vertex; }));
+        }
+        if (feeds > 1U) {
+          q.mistake = {error_codes::kPipelineShape,
+                       "Input \"" + name + "\" feeds something else beside the Combine \"" +
+                           match.name + "\", which would wait for the Combine's other inputs",
+                       "give it an Input of its own, and push each item into both"};
+          return;
+        }
+      }
+    }
   };
   // Declines the graph when an Input feeds no Output and no match, or too many.
   const auto check_fan_out = [&] {
@@ -1308,6 +1373,7 @@ Qualification qualify(const DataflowGraphView& view) {
       return q;
     }
     check_fan_out();
+    check_combines();
     return q;
   }
   if (!fragments.empty() && q.matches.empty()) {
@@ -1355,6 +1421,7 @@ Qualification qualify(const DataflowGraphView& view) {
     }
   }
   check_fan_out();
+  check_combines();
   return q;
 }
 
@@ -1773,8 +1840,10 @@ void group_matches(const DataflowGraphView& view, const Qualification& q,
   for (const Qualification::Match& found : q.matches) {
     const OutputOptions& options =
         static_cast<const Output&>(*view.vertices[found.vertex]).options();
-    DataflowMatchConfig match{
-        .name = found.name, .within = *options.match_within, .outputs = found.outputs};
+    DataflowMatchConfig match{.name = found.name,
+                              .within = options.match_within.value_or(std::chrono::milliseconds{0}),
+                              .policy = found.policy,
+                              .outputs = found.outputs};
     DataflowMatchedConfig component;
     for (std::size_t k = 0; k < found.branches.size(); ++k) {
       const Qualification::Match::Source& source = found.sources[k];
@@ -2140,9 +2209,22 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
       return config;
     }
     if (input.match_links > 0U) {
+      const bool combined = std::any_of(q.matches.begin(), q.matches.end(), [&](const auto& match) {
+        return match.policy != CombinePolicy::None &&
+               std::any_of(match.sources.begin(), match.sources.end(),
+                           [&](const auto& source) { return source.vertex == q.inputs[i]; });
+      });
+      if (combined && config.link_policy == OverflowPolicy::KeepLatest) {
+        why->subject = "option RunOptions::overflow_policy = KeepLatest in front of a Combine";
+        why->fact = "it drops one item of a frame and leaves the others without a partner: for the "
+                    "newest frames set OutputOptions::Latest()";
+        why->code = error_codes::kOptionOutOfRange;
+        return config;
+      }
       std::string fact;
       if (!bind_dataflow_input(input.input, nullptr, &fact,
-                               {config.where.c_str(), error_codes::kInputShape})) {
+                               {config.where.c_str(), error_codes::kInputShape}) &&
+          !(combined && fact.empty())) { // a Combine's Input is bound by its first item
         const std::string name = input.names.empty() ? std::string() : input.names.front();
         why->subject = "Input \"" + name + "\"";
         why->fact = !fact.empty()
@@ -2194,7 +2276,8 @@ std::optional<DataflowRunConfig> plan_dataflow_run(const Graph& graph, const Run
     *why = std::move(q.declined);
     return std::nullopt;
   }
-  if (!q.matches.empty() && (!seed.tensors.empty() || !seed.unsupported.empty())) {
+  if (!q.matches.empty() && q.matches.front().policy == CombinePolicy::None &&
+      (!seed.tensors.empty() || !seed.unsupported.empty())) {
     throw_match_mistake(call, {error_codes::kInputShape,
                                "\"" + q.matches.front().name +
                                    "\" matches several branches, which one seed cannot give",

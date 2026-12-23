@@ -25,8 +25,13 @@
 //
 // An Input's own Outputs are links of the same Feed. The Inputs' ports push into the Session
 // (DataflowInputPort::bind_shared); the Run pulls the Sets (DataflowRun.cpp).
+//
+// A Combine (CombinePolicy::ByFrame, ByPts) is such a Session too, of its Inputs alone, with the
+// TimeMatch in turn. Its frames are whole before they enter it (DataflowCombine.h), and the first
+// one makes it: an Input need not declare what it carries. Until then the pulls ask `combine`.
 
 #include "pipeline/internal/DataflowRuntime.h"
+#include "pipeline/runtime/DataflowCombine.h"
 #include "pipeline/runtime/DataflowInputPort.h"
 #include "pipeline/runtime/DataflowModelRoute.h"
 
@@ -44,6 +49,13 @@ namespace simaai::neat::runtime {
 #pragma GCC visibility push(hidden)
 
 struct DataflowMatchRun {
+  DataflowMatchRun() {}
+  ~DataflowMatchRun() {
+    clear();
+  }
+  // As made, for another attempt to start a Combine's Session.
+  void clear();
+
   // A match of the Session, as its pulls read it.
   struct Match {
     const DataflowMatchConfig* config = nullptr;
@@ -95,10 +107,15 @@ struct DataflowMatchRun {
   // The branch whose end ended `match`; null when none has ended.
   const DataflowMatchConfig::Branch* ended_branch(const Match& match) const;
 
-  df::Session* session = nullptr;  ///< `own`, or the camera component's
-  std::optional<df::Session> own;  ///< of a group without a camera
-  df::PlanReport plan;             ///< its operators' names in its report
-  std::map<std::size_t, Fed> feds; ///< by Input (DataflowRunConfig::inputs), until bind
+  df::Session* session = nullptr; ///< `own`, or the camera component's
+  union {
+    /// Of a group without a camera, once `session` points at it: a Combine's Inputs are bound to
+    /// its place before.
+    df::Session own;
+  };
+  std::unique_ptr<DataflowCombine> combine; ///< null: a match by capture time
+  df::PlanReport plan;                      ///< its operators' names in its report
+  std::map<std::size_t, Fed> feds;          ///< by Input (DataflowRunConfig::inputs), until bind
   std::vector<Match> matches;
   std::vector<Fetched> outputs;
   std::vector<std::unique_ptr<DataflowInputPort::Bound>> views; ///< of the Inputs with Models
@@ -119,19 +136,24 @@ struct DataflowMatchSource {
 inline constexpr std::uint32_t kDataflowMatchHeld = 16;
 inline constexpr std::uint32_t kDataflowMatchHeldFast = 32;
 
-// Adds the matches of `matched` to `net`: a Feed per Input, its Models, the matches, and a Fetch
-// per Output. `camera` gives what feeds a camera's branch. Throws NeatError, naming
+// Adds the matches of `matched` to `run` and `net`: a Feed per Input, its Models, the matches, and
+// a Fetch per Output. `camera` gives what feeds a camera's branch. Throws NeatError, naming
 // DataflowRunConfig::where.
-std::unique_ptr<DataflowMatchRun> add_dataflow_matches(
-    df::Net& net, const DataflowRunConfig& config, const DataflowMatchedConfig& matched,
-    std::span<const std::unique_ptr<DataflowInputPort>> ports,
+void add_dataflow_matches(
+    DataflowMatchRun* run, df::Net& net, const DataflowRunConfig& config,
+    const DataflowMatchedConfig& matched, std::span<const std::unique_ptr<DataflowInputPort>> ports,
     const std::function<DataflowMatchSource(const DataflowMatchConfig::Branch&)>& camera);
 
 // Plans and starts the Session of `matched`, a group of Inputs alone, and binds their ports to it.
-// Throws NeatError, naming DataflowRunConfig::where.
-std::unique_ptr<DataflowMatchRun>
-start_dataflow_match(const DataflowRunConfig& config, const DataflowMatchedConfig& matched,
-                     std::span<const std::unique_ptr<DataflowInputPort>> ports);
+// Throws NeatError, naming `where`.
+void start_dataflow_match(DataflowMatchRun* run, const DataflowRunConfig& config,
+                          const DataflowMatchedConfig& matched,
+                          std::span<const std::unique_ptr<DataflowInputPort>> ports,
+                          const char* where, pipeline_internal::DataflowErrorSite site);
+// The same for a Combine, when its first frame is whole. The arguments outlive `run`.
+void make_dataflow_combine(DataflowMatchRun* run, const DataflowRunConfig& config,
+                           const DataflowMatchedConfig& matched,
+                           std::span<const std::unique_ptr<DataflowInputPort>> ports);
 
 #pragma GCC visibility pop
 

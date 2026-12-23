@@ -160,8 +160,9 @@ struct DataflowInputConfig {
   std::vector<Results> models;
 };
 
-// An Output's match by capture time (OutputOptions::match_within): its branches, in the order they
-// were connected, and the Outputs its results go to (the Output itself, or those behind it).
+// An Output's match by capture time (OutputOptions::match_within), or its Combine
+// (OutputOptions::combine_policy, of Inputs that feed nothing else): its branches, in the order
+// they were connected, and the Outputs its results go to (the Output itself, or those behind it).
 struct DataflowMatchConfig {
   /// What gives a branch's items: an Input, the results of a Model behind an Input, a camera's
   /// frames, or the results of a camera's Model.
@@ -180,6 +181,7 @@ struct DataflowMatchConfig {
   };
   std::string name; ///< the matching Output's, for messages
   std::chrono::milliseconds within{0};
+  CombinePolicy policy = CombinePolicy::None; ///< ByFrame, ByPts: a Combine, alone in its Session
   std::vector<Branch> branches;
   std::vector<std::size_t> outputs; ///< DataflowRunConfig::outputs
 };

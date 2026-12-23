@@ -370,6 +370,12 @@ DataflowInputPort::Bound* DataflowInputPort::bind_locked(DataflowInputBinding bi
       throw_input_shape(std::string(where) + ": " + why + " (Dataflow backend)");
     }
   }
+  if (match_run_) { // a Combine's: bound to the place of the Session its first whole frame makes
+    auto waiting = std::make_unique<Bound>(std::move(binding), &match_run_->own, 0U,
+                                           std::vector<std::uint32_t>{});
+    set_push_rules(*waiting);
+    return publish_bound(std::move(waiting));
+  }
   DataflowNet net = compile_dataflow_net(run_.config, index_, binding, stream_, model_, site);
   df::PlanReport plan = net.plan.report();
   df::Result<df::Session> session = std::move(net.plan).instantiate(df::SessionOptions{});
@@ -439,6 +445,10 @@ DataflowInputPort::Bound* DataflowInputPort::publish_bound(std::unique_ptr<Bound
 const DataflowInputPort::Bound&
 DataflowInputPort::bind_shared(DataflowMatchRun& run, DataflowInputBinding binding,
                                std::uint32_t feed_op, const std::vector<std::uint32_t>& fetch_ops) {
+  if (Bound* const waiting = bound()) { // a Combine's
+    waiting->feed = df::FeedRef{df::OperatorRef<df::Feed>{feed_op}};
+    return *waiting;
+  }
   auto b = std::make_unique<Bound>(std::move(binding), run.session, feed_op, fetch_ops);
   set_push_rules(*b);
   std::lock_guard<std::mutex> lock(mu_);
@@ -530,6 +540,9 @@ void DataflowInputPort::mark_closed() {
 }
 
 void DataflowInputPort::close_feed() {
+  if (match_run_ && match_run_->combine) {
+    return; // DataflowCombine::close
+  }
   if (Bound* b = bound()) {
     // Never waits behind a parked push: that push returns FR3 (Session::close_input). Queued
     // messages stay.
@@ -599,7 +612,7 @@ DataflowInputPort::paired_frames_dropped(const df::SessionReport& report) const 
 
 std::optional<df::SessionReport> DataflowInputPort::report() const {
   const Bound* const b = bound();
-  if (!b || merged_) {
+  if (!b || merged_ || (match_run_ && match_run_->combine && !match_run_->combine->started())) {
     return std::nullopt;
   }
   df::SessionReport report = b->session.report();
@@ -665,6 +678,13 @@ Tensor DataflowInputPort::alloc(const std::string& at) {
         at, {error_codes::kInputShape, "Input " + dataflow_names_text(config_.names),
              "it joins a merge of cameras, whose frames are written in the decoder's layout, "
              "and it lends no slot for a frame"});
+  }
+  if (match_run_ && match_run_->combine) {
+    throw std::runtime_error(error_util::decorate_error(
+        error_codes::kInputShape,
+        at +
+            ": the input is one of a Combine, where an item waits for the others in the memory it "
+            "was pushed in, and it lends no slot: push a Tensor of your own, which is not copied"));
   }
   if (!b->joined.empty()) {
     // A Feed per tensor of the frame: there is no one slot a frame is written into.

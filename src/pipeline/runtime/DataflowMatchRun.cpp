@@ -8,6 +8,9 @@
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/internal/DataflowErrorMap.h"
 #include "pipeline/internal/ErrorUtil.h"
+#include "pipeline/internal/InputStreamUtil.h"
+#include "pipeline/runtime/DataflowDeviceMemory.h"
+#include "pipeline/runtime/DataflowTensorCodec.h"
 
 #include <algorithm>
 #include <chrono>
@@ -40,6 +43,8 @@ std::uint32_t add_match(df::Net& net, const DataflowRunConfig& config,
                         std::vector<DataflowMatchRun::Fetched>& fetched, df::Status& status) {
   df::TimeMatch::Options options;
   options.limit = to_ns(match.within);
+  options.in_turn = match.policy != CombinePolicy::None;
+  options.same_frame = match.policy == CombinePolicy::ByFrame;
   for (std::size_t k = 0; k < sources.size(); ++k) {
     const auto& reuse = match.branches[k].reuse;
     options.inputs.push_back({.spec = *sources[k].spec,
@@ -140,21 +145,22 @@ std::vector<df::MatchInputReport> rows_of(const df::Session& session,
 
 } // namespace
 
-std::unique_ptr<DataflowMatchRun> add_dataflow_matches(
-    df::Net& net, const DataflowRunConfig& config, const DataflowMatchedConfig& matched,
-    std::span<const std::unique_ptr<DataflowInputPort>> ports,
+void add_dataflow_matches(
+    DataflowMatchRun* run, df::Net& net, const DataflowRunConfig& config,
+    const DataflowMatchedConfig& matched, std::span<const std::unique_ptr<DataflowInputPort>> ports,
     const std::function<DataflowMatchSource(const DataflowMatchConfig::Branch&)>& camera) {
   const char* const where = config.where.c_str();
-  const auto feed_link = [&config](std::uint32_t depth, bool drop) {
+  const bool combined = run->combine != nullptr; // its links lose nothing
+  const auto feed_link = [&config, combined](std::uint32_t depth, bool drop) {
     df::Overflow overflow = df::Overflow::Block;
-    if (drop || config.link_policy == OverflowPolicy::KeepLatest) {
+    if (combined) {
+    } else if (drop || config.link_policy == OverflowPolicy::KeepLatest) {
       overflow = df::Overflow::DropOldest;
     } else if (config.link_policy == OverflowPolicy::DropIncoming) {
       overflow = df::Overflow::DropIncoming;
     }
     return df::LinkPolicy{.depth = depth, .overflow = overflow, .stale_after = {}};
   };
-  auto run = std::make_unique<DataflowMatchRun>();
   if (!matched.cameras.empty()) {
     run->clock = ClockId::Monotonic; // every camera's capture times are
   }
@@ -169,7 +175,9 @@ std::unique_ptr<DataflowMatchRun> add_dataflow_matches(
     DataflowMatchRun::Fed& fed = run->feds[i];
     fed.port = ports[i].get();
     fed.binding =
-        bind_dataflow_input(in.input, nullptr, &why, {where, error_codes::kInputShape}).value();
+        combined ? ports[i]->binding()
+                 : bind_dataflow_input(in.input, nullptr, &why, {where, error_codes::kInputShape})
+                       .value();
     if (!in.models.empty()) {
       fed.views.push_back({.binding = fed.binding, .fetches = {}, .head = {}});
       fed.views.front().binding.at_bound = true;
@@ -230,7 +238,16 @@ std::unique_ptr<DataflowMatchRun> add_dataflow_matches(
     check(status, where);
     run->matches.push_back({.config = &match, .op = op, .names = std::move(names), .bound = {}});
   }
-  return run;
+}
+
+void DataflowMatchRun::clear() {
+  if (session == &own) {
+    std::destroy_at(&own);
+  }
+  session = nullptr;
+  feds.clear();
+  matches.clear();
+  outputs.clear();
 }
 
 void DataflowMatchRun::bind(df::Session& running) {
@@ -270,12 +287,12 @@ void DataflowMatchRun::bind(df::Session& running) {
   }
 }
 
-std::unique_ptr<DataflowMatchRun>
-start_dataflow_match(const DataflowRunConfig& config, const DataflowMatchedConfig& matched,
-                     std::span<const std::unique_ptr<DataflowInputPort>> ports) {
-  const char* const where = config.where.c_str();
+void start_dataflow_match(DataflowMatchRun* run, const DataflowRunConfig& config,
+                          const DataflowMatchedConfig& matched,
+                          std::span<const std::unique_ptr<DataflowInputPort>> ports,
+                          const char* where, pipeline_internal::DataflowErrorSite site) {
   df::Net net;
-  std::unique_ptr<DataflowMatchRun> run = add_dataflow_matches(net, config, matched, ports, {});
+  add_dataflow_matches(run, net, config, matched, ports, {});
   df::PlanReport failure;
   df::CompileOptions options{
       .force_fine_clock = false, .retention_limit_bytes = 0, .failure_report = &failure};
@@ -284,19 +301,143 @@ start_dataflow_match(const DataflowRunConfig& config, const DataflowMatchedConfi
 #endif
   df::Result<df::Plan> plan = std::move(net).compile(options);
   if (const df::Error* error = df::failure(plan)) {
-    pipeline_internal::throw_dataflow_error(*error, where, failure.mismatch,
-                                            pipeline_internal::DataflowErrorSite::Build);
+    pipeline_internal::throw_dataflow_error(*error, where, failure.mismatch, site);
   }
   run->plan = std::get<df::Plan>(plan).report();
   df::Result<df::Session> session =
       std::get<df::Plan>(std::move(plan)).instantiate(df::SessionOptions{});
   if (const df::Error* error = df::failure(session)) {
-    check(*error, where);
+    pipeline_internal::throw_dataflow_error(*error, where, {}, site);
   }
-  run->own.emplace(std::get<df::Session>(std::move(session)));
-  run->bind(*run->own);
-  check(run->own->start(), where);
-  return run;
+  run->bind(*std::construct_at(&run->own, std::get<df::Session>(std::move(session))));
+  if (const df::Status status = run->own.start()) {
+    pipeline_internal::throw_dataflow_error(*status, where, {}, site);
+  }
+}
+
+namespace {
+
+// A pushed item while it waits, and its slot.
+struct WaitingItem final : DataflowCombine::Item {
+  TensorList tensors;
+  df::Stamp stamp;
+  DataflowInputPort::Bound* bound = nullptr;
+  bool wrappable = false;
+
+  // As DataflowInputPort::publish: the storage the tensor came in when that is safe, else a copy.
+  df::Result<DataflowCombine::Slot> slot(df::Session& session, df::FeedRef feed,
+                                         df::Acquire acquire, df::Deadline room) const override {
+    namespace codec = dataflow_codec;
+    DataflowInputPort::Bound& b = *bound;
+    const Tensor& first = tensors.front();
+    df::Block wrap;
+    const bool wrapped =
+        wrappable &&
+        (b.device ? dataflow_device::wrap_tensor(first, b.binding.spec, b.slot_bytes, b.wrap_mask,
+                                                 wrap, b.any_device_memory, nullptr)
+                  : codec::wrap_block(first, b.slot_bytes, b.wrap_mask, codec::map_fn_type(first),
+                                      wrap));
+    df::Result<df::WriteLoan> loan = session.alloc(feed, acquire, room, wrapped ? &wrap : nullptr);
+    if (const df::Error* error = df::failure(loan)) {
+      return *error;
+    }
+    DataflowCombine::Slot out{std::get<df::WriteLoan>(std::move(loan)), stamp, {}, 0};
+    if (b.binding.is_record()) {
+      out.fields = tensors.size();
+      codec::copy_record(b.binding, tensors, out.loan.bytes(), out.extents, "Run::push");
+    } else if (wrapped) {
+      out.extents[0] = codec::wrapped_extent(b.binding, first);
+      b.has_wraps.store(true, std::memory_order_relaxed);
+    } else {
+      out.extents[0] = codec::copy_into(b.binding, first, out.loan.bytes(), "Run::push");
+    }
+    return out;
+  }
+};
+} // namespace
+
+void make_dataflow_combine(DataflowMatchRun* run, const DataflowRunConfig& config,
+                           const DataflowMatchedConfig& matched,
+                           std::span<const std::unique_ptr<DataflowInputPort>> ports) {
+  const DataflowMatchConfig& match = matched.matches.front();
+  std::vector<std::string> names;
+  for (const DataflowMatchConfig::Branch& branch : match.branches) {
+    ports[branch.source]->join(*run, names.size());
+    names.push_back(branch.name);
+  }
+  const auto start = [&config, &matched, ports, run](const char* where) {
+    run->clear();
+    start_dataflow_match(run, config, matched, ports, where,
+                         pipeline_internal::DataflowErrorSite::FirstPush);
+    DataflowCombine::Feeds feeds{.session = run->session, .of = {}};
+    for (const DataflowInputPort::Bound* bound : run->matches.front().bound) {
+      feeds.of.push_back(bound->feed);
+    }
+    return feeds;
+  };
+  run->combine = std::make_unique<DataflowCombine>(
+      std::move(names), match.policy == CombinePolicy::ByPts, start, DataflowCombine::Limits{});
+  for (const DataflowMatchConfig::Branch& branch : match.branches) {
+    ports[branch.source]->bind_at_build({});
+  }
+}
+
+DataflowPushOutcome DataflowInputPort::push_combined(const DataflowPushItem& item) {
+  if (device_ && item.may_wrap) { // as every device input's push (dataflow_device::push)
+    enforce_device_visible_tensors_or_throw(item.tensors, item.where);
+  }
+  return push(item, device_, 0U, /*combined=*/true);
+}
+
+DataflowPushOutcome DataflowInputPort::into_combine(Bound& b, const DataflowPushItem& pushed,
+                                                    const df::Stamp& stamp, bool wrappable) {
+  using Answer = DataflowCombine::Answer;
+  DataflowCombine& combine = *match_run_->combine;
+  const bool by_pts = combine.by_pts;
+  const std::int64_t key = !by_pts                     ? stamp.frame_id
+                           : stamp.source_time.valid() ? stamp.source_time.ns
+                                                       : -1;
+  if (key < 0) { // GStreamer's words
+    pipeline_internal::error_util::throw_session_error(
+        error_codes::kInputShape,
+        call_text(pushed.where, config_.names) +
+            (by_pts ? "JoinBundle: missing pts_ns for strict ByPts combine"
+                    : "JoinBundle: missing frame_id for strict ByFrame combine"),
+        {},
+        by_pts ? "tensor.with_stamp(stamp) with source_time set, or Sample::pts_ns"
+               : "tensor.with_stamp(stamp) with frame_id set, or Sample::frame_id");
+  }
+  auto item = std::make_shared<WaitingItem>();
+  item->tensors.assign(pushed.tensors.begin(), pushed.tensors.end());
+  item->stamp = stamp;
+  item->bound = &b;
+  item->bytes = df::slot_bytes(b.binding.spec);
+  item->wrappable = wrappable;
+  for (Tensor& tensor : item->tensors) {
+    if (!pushed.may_wrap || run_.config.run.advanced.copy_input || !tensor.storage ||
+        !tensor.storage->holder) {
+      tensor = tensor.clone(); // the caller may change or free its bytes when the push returns
+      item->wrappable =
+          !b.binding.is_record() && dataflow_wrap_layout(b.binding, b.slot_bytes, tensor);
+    }
+  }
+  DataflowCombine::Pushed answer =
+      combine.push(branch_, key, item, pushed.block,
+                   pushed.block ? push_deadline() : df::Deadline{}, pushed.where);
+  if (answer.answer == Answer::Full && pushed.block) {
+    pipeline_internal::error_util::throw_session_error(
+        error_codes::kInputCapacity, call_text(pushed.where, config_.names) + answer.why + ".", {},
+        "push the inputs in turn: one item of each for a frame, then the next frame");
+  }
+  if (answer.answer == Answer::Full) {
+    answer.session = df::make_error(df::ErrorCode::Backpressure, df::Phase::Unspecified, "");
+  }
+  using Stage = DataflowPushOutcome::Stage;
+  const Stage stage = answer.answer == Answer::Closed  ? Stage::Unbound
+                      : answer.answer == Answer::Waits ? Stage::Waits
+                      : answer.answer == Answer::Sent  ? Stage::Publish
+                                                       : Stage::Alloc;
+  return {stage, std::move(answer.session), {}};
 }
 
 void DataflowMatchRun::check_capture_time(const Stamp& stamp, std::size_t input,

@@ -1219,8 +1219,9 @@ struct ComponentPlan {
   void add_matches() {
     // The frames that wait at a match while it is busy; the match itself keeps them for the others.
     constexpr std::uint32_t kWaiting = 4;
-    run->matched = add_dataflow_matches(
-        net, config, config.matched[*planned.matched], ports,
+    run->matched = std::make_unique<DataflowMatchRun>();
+    add_dataflow_matches(
+        run->matched.get(), net, config, config.matched[*planned.matched], ports,
         [this](const DataflowMatchConfig::Branch& branch) {
           const std::size_t k = branch.source;
           // The camera's rate, as its options or its stream state it (describe_chain).

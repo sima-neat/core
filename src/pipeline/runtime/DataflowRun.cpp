@@ -299,8 +299,21 @@ public:
     }
 #endif
     for (const DataflowMatchedConfig& matched : config_.matched) {
-      if (matched.cameras.empty()) { // the others are in their cameras' Sessions
-        add_match_slots(*match_runs_.emplace_back(start_dataflow_match(config_, matched, ports_)));
+      if (!matched.cameras.empty()) {
+        continue; // in its cameras' Session
+      }
+      DataflowMatchRun* const run =
+          match_runs_.emplace_back(std::make_unique<DataflowMatchRun>()).get();
+      if (matched.matches.empty() || matched.matches.front().policy == CombinePolicy::None) {
+        start_dataflow_match(run, config_, matched, ports_, config_.where.c_str(),
+                             pipeline_internal::DataflowErrorSite::Build);
+        add_match_slots(*run);
+        continue;
+      }
+      make_dataflow_combine(run, config_, matched, ports_);
+      const std::vector<std::size_t>& outputs = matched.matches.front().outputs;
+      for (std::size_t k = 0; k < outputs.size(); ++k) { // its Fetches come in this order
+        slots_[outputs[k]] = OutputSlot{.link = k, .match = run};
       }
     }
     // The unnamed push and pull reach the only input and the only output; with several there is
@@ -568,6 +581,11 @@ public:
     for (const auto& port : ports_) {
       port->close_feed();
     }
+    for (const auto& run : match_runs_) {
+      if (run->combine) {
+        run->combine->close();
+      }
+    }
   }
 
   // Called once: RunCore::stop runs it once, under its stop_mu.
@@ -589,7 +607,12 @@ public:
       }
     }
     for (const auto& run : match_runs_) {
-      pending.push_back(run->session);
+      df::Session* const session =
+          run->combine ? run->combine->stop(std::chrono::steady_clock::now() + budget)
+                       : run->session;
+      if (session) {
+        pending.push_back(session);
+      }
     }
     for (int round = 0; round < 2 && !pending.empty(); ++round) {
       const auto deadline = std::chrono::steady_clock::now() + budget;
@@ -735,6 +758,7 @@ public:
         out.dropped_frames += frames_dropped(*port, *report);
       }
     }
+    out.dropped_frames += dropped_in_combines();
     // A camera's frames are not counted here: GStreamer's dropped_frames is its application input
     // stream's (the buffers held back for a change of caps), so a camera, a camera merge and an
     // application Input joined into that merge (borrowed, no report of its own) read 0 there. The
@@ -755,7 +779,8 @@ public:
   // Session's report (counts_frames_dropped), that reading: the same number, by the same
   // expression, that input_stats puts in dropped_frames.
   std::uint64_t inputs_dropped() const override {
-    std::uint64_t dropped = core_.inputs_dropped.load(std::memory_order_relaxed);
+    std::uint64_t dropped =
+        core_.inputs_dropped.load(std::memory_order_relaxed) + dropped_in_combines();
     for (const auto& port : ports_) {
       if (!port->counts_frames_dropped()) {
         continue;
@@ -777,6 +802,15 @@ private:
     std::size_t component = kNoEndpoint;            ///< the camera component of that match
     bool lost_attributes = false;                   ///< restore() did not find an item's
   };
+
+  // The items that found no partner in a Combine, or were replaced (DataflowCombine::dropped).
+  std::uint64_t dropped_in_combines() const {
+    std::uint64_t dropped = 0;
+    for (const auto& run : match_runs_) {
+      dropped += run->combine ? run->combine->dropped() : 0U;
+    }
+    return dropped;
+  }
 
   void add_match_slots(DataflowMatchRun& run, std::size_t component = kNoEndpoint) {
     for (std::size_t k = 0; k < run.outputs.size(); ++k) {
@@ -1067,6 +1101,15 @@ private:
   // device_push), and its outcome.
   bool push_item(DataflowInputPort& port, const DataflowPushItem& item) {
     if (DataflowMatchRun* const match = port.match_run()) [[unlikely]] {
+      if (match->combine) {
+        const DataflowPushOutcome outcome = port.push_combined(item);
+        if (outcome.stage != DataflowPushOutcome::Stage::Waits) {
+          return settle(port, outcome, item.block, item.where);
+        }
+        core_.inputs_enqueued.fetch_add(1, std::memory_order_relaxed);
+        core_.inputs_pushed.fetch_add(1, std::memory_order_relaxed);
+        return true;
+      }
       match->check_capture_time(item.proposal, port.index(), port.config().names, item.where);
       DataflowMatchRun::check_frame_size(item.tensors.front(), port.config(), item.where);
     }
@@ -1094,9 +1137,10 @@ private:
   }
 
   // What a port answered a push, as Core returns and counts it (push_verdict): the one place the
-  // Run's push counters change.
-  bool settle(const DataflowInputPort& port, const DataflowPushOutcome& outcome, bool block,
-              const char* where) {
+  // Run's push counters change. Inlined, so that a push pays no call for the Combine's use of it.
+  [[gnu::always_inline]] bool settle(const DataflowInputPort& port,
+                                     const DataflowPushOutcome& outcome, bool block,
+                                     const char* where) {
     const PushVerdict v = push_verdict(
         outcome, PushPolicy{block, port.lossy_block(), port.fan_out(), config_.link_policy});
     if (!v.accepted && (port.closed() || stopped_.load(std::memory_order_acquire))) {
@@ -1252,6 +1296,12 @@ private:
                         df::Deadline deadline, const Where& where, PullError* err,
                         df::Message& message, DataflowInputPort::Bound*& bound, Taken& taken) {
     DataflowMatchRun& run = *slot.match;
+    if (run.combine && !run.combine->wait_started(deadline)) {
+      const auto code = stopped_.load(std::memory_order_acquire) || ports_.front()->closed()
+                            ? df::ErrorCode::Closed
+                            : df::ErrorCode::Timeout;
+      return no_match(df::make_error(code, df::Phase::Process, ""), o, timeout_ms, where(), err);
+    }
     const DataflowMatchRun::Fetched& fetched = run.outputs[slot.link];
     taken.wait_start_ns = dataflow_now_ns();
     df::Result<df::Message> pulled = run.session->pull(fetched.fetch, deadline);
@@ -1270,7 +1320,9 @@ private:
     if (bound) {
       taken.published_ns = published_at(fetched.times, stamp.seq, stamp);
     } else {
-      const df::TimePoint& captured = stamp.source_time;
+      const df::TimePoint& captured =
+          run.combine ? df::TimeMatch::items(message).front().stamp().publish_time
+                      : stamp.source_time;
       taken.published_ns = captured.clock == df::ClockId::Monotonic ? captured.ns : -1;
     }
     return PullStatus::Ok;
@@ -1282,6 +1334,11 @@ private:
                       const std::string& where, PullError* err) {
     const OutputSlot& slot = slots_[o];
     const DataflowMatchRun& run = *slot.match;
+    if (run.combine) {
+      return no_message(
+          error, o, timeout_ms, where, err, [&] { return own_pools(slot); },
+          run.combine->text(error.code == df::ErrorCode::Closed));
+    }
     const DataflowMatchRun::Match& match = run.matches[run.outputs[slot.link].match];
     PullStatus status = pipeline_internal::map_dataflow_error(error).status;
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
@@ -1323,6 +1380,9 @@ private:
   // The report of a match's Session, without the pools of its cameras and their decoders: those are
   // full while the camera runs, whatever the application holds.
   std::optional<df::SessionReport> own_pools(const OutputSlot& slot) const {
+    if (slot.match->combine && !slot.match->combine->started()) {
+      return std::nullopt;
+    }
     df::SessionReport report = slot.match->session->report();
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
     if (slot.component != kNoEndpoint) {
@@ -1498,6 +1558,9 @@ private:
     };
     for (const auto& run : match_runs_) {
       std::string head = "[NEAT] Run::stop: ";
+      if (run->combine && !run->combine->started()) {
+        continue;
+      }
       head += run->matches.empty() ? "an Input and its Models" : "match";
       for (const DataflowMatchRun::Match& match : run->matches) {
         head += " " + dataflow_names_text({match.config->name}) + " of " +
