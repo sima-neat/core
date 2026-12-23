@@ -103,6 +103,16 @@ void compare(sima_test::Reference& reference, const std::string& row, Run& run, 
   }
 }
 
+// Each of `last`, pushed into "right", makes a bundle whole. One by one: on GStreamer the inputs
+// reach the Combine on threads of their own, so two bundles on their way come in either order.
+void complete(sima_test::Reference& reference, const std::string& row, Run& run,
+              const std::vector<Sample>& last) {
+  for (std::size_t i = 0; i < last.size(); ++i) {
+    push(run, "right", last[i]);
+    compare(reference, row + ", item " + std::to_string(i), run, 1);
+  }
+}
+
 void in_step(sima_test::Reference& reference) {
   Run run = pair();
   push(run, "left", item(1, 5, "A", 50));
@@ -118,10 +128,7 @@ void any_order(sima_test::Reference& reference) {
   for (const int frame : {3, 1, 2}) {
     push(run, "left", item(static_cast<float>(frame), frame));
   }
-  for (const int frame : {2, 3, 1}) {
-    push(run, "right", item(static_cast<float>(10 + frame), frame));
-  }
-  compare(reference, "any order", run, 3);
+  complete(reference, "any order", run, {item(12, 2), item(13, 3), item(11, 1)});
 }
 
 // A field is what its item was pushed as.
@@ -180,9 +187,7 @@ void by_pts(sima_test::Reference& reference) {
   Run run = pair(CombinePolicy::ByPts);
   push(run, "left", item(1, 7, "A", 200));
   push(run, "left", item(2, 7, "A", 100));
-  push(run, "right", item(3, 7, "B", 100));
-  push(run, "right", item(4, 7, "B", 200));
-  compare(reference, "by pts_ns", run, 2);
+  complete(reference, "by pts_ns", run, {item(3, 7, "B", 100), item(4, 7, "B", 200)});
 }
 
 // Each field has its own item's, whichever inputs have some and in whatever order frames end.
@@ -198,11 +203,11 @@ void attributes(sima_test::Reference& reference) {
   push(run, "left", item(2, 2, "A", -1, left(2)));
   push(run, "left", item(3, 3, "A"));
   push(run, "left", item(4, 4, "A"));
-  push(run, "right", item(14, 4, "B"));               // on neither
-  push(run, "right", item(13, 3, "B", -1, right(3))); // on the second
-  push(run, "right", item(12, 2, "B", -1, right(2))); // on both
-  push(run, "right", item(11, 1, "B"));               // on the first
-  compare(reference, "attributes", run, 4);
+  complete(reference, "attributes", run,
+           {item(14, 4, "B"),               // on neither
+            item(13, 3, "B", -1, right(3)), // on the second
+            item(12, 2, "B", -1, right(2)), // on both
+            item(11, 1, "B")});             // on the first
   Run by_time = pair(CombinePolicy::ByPts);
   // One frame_id: a Bundle's own is its first field's on Dataflow and some field's on GStreamer.
   push(by_time, "left", item(1, 9, "A", 100, left(1)));
@@ -271,7 +276,7 @@ void one_input_twice(sima_test::Reference& reference) {
            item(static_cast<float>(++k), number, "A", number,
                 k == 3 ? SampleAttributes{} : SampleAttributes{{"k", std::to_string(k)}}));
       compare(reference,
-              std::string(by_frame ? "one input twice" : "by pts_ns") + ", item " +
+              std::string(by_frame ? "one input twice" : "one input twice, by pts_ns") + ", item " +
                   std::to_string(k),
               run, 1);
     }
