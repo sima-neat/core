@@ -36,7 +36,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 ### Dataflow 後端上的 Combine {#v070-dataflow-combine}
 
-- `CombinePolicy::ByFrame` 與 `CombinePolicy::ByPts` 現在可在 Dataflow 後端上用於您 push 資料的輸入；先前 `Graph::build` 會在該後端上拒絕它們。最多有 4096 個影格和 1 GiB 等待其配對。超過時 push 會失敗並指出缺少的輸入；沒有影格編號或時間戳記的 push 只有它本身失敗，Run 會繼續執行。請參閱[等待配對的影格](/develop-apps/development-workflow/graph#combine-waiting)。
+- `CombinePolicy::ByFrame` 與 `CombinePolicy::ByPts` 現在可在 Dataflow 後端上用於您 push 資料的輸入、其後方模型的結果，以及攝影機影格與其模型的結果；先前 `Graph::build` 會在該後端上拒絕它們。有多個輸入時，最多有 4096 個影格和 1 GiB 等待其配對。超過時 push 會失敗並指出缺少的輸入；沒有影格編號或時間戳記的 push 只有它本身失敗，Run 會繼續執行。請參閱[等待配對的影格](/develop-apps/development-workflow/graph#combine-waiting)。
 
 ### Dataflow 後端上所 push 影格的屬性 {#v070-dataflow-attributes}
 

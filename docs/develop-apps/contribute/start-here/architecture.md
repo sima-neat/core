@@ -1348,8 +1348,10 @@ sets `copy_input`. Each input's shape is bound by its
 declaration, its seed or its own first push, and enforced from then on. `push(name, ...)` and
 `pull(name, ...)` select the endpoint; the unnamed forms reach the only input or output.
 `close_input()` closes every input of the Run; there is no per-input close. Fan-in by
-`CombinePolicy::ByFrame` or `ByPts` (`graphs::Combine`) takes pushed inputs: an item waits in Core
-(`DataflowCombine.h`) without a pool slot, and a whole frame then enters the Session at once.
+`CombinePolicy::ByFrame` or `ByPts` (`graphs::Combine`) of several pushed inputs: an item waits in
+Core (`DataflowCombine.h`) without a pool slot, and a whole frame then enters the Session at once.
+Of one input and its models, nothing waits there: no link drops, and the k-th items belong together.
+Of a camera and its model, it is a match of equal capture times (`DataflowMatchRun.h`).
 `CombinePolicy::RoundRobin` stays on GStreamer. `push_holder`
 is GStreamer-only; an item of several tensors binds a record port whose fields are named by
 position.

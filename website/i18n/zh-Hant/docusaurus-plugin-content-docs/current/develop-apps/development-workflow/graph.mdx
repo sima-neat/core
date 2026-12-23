@@ -420,15 +420,25 @@ render_inputs_graph = pyneat.graphs.combine(
 
 #### 等待配對的影格 {#combine-waiting}
 
-在預設的 Dataflow 後端上，`Combine` 的每個分支都是您 push 資料的 `Input`。影格會在一般記憶體中等待，直到每個輸入都提供其 `frame_id`（使用 `ByPts` 時為 `pts_ns`）。最多可有 4096 個影格和 1 GiB 等待；超過時 push 會失敗，並指出缺少哪個輸入。push 絕不會等待另一個輸入。
+在預設的 Dataflow 後端上，`Combine` 接受下列其中一種：
+
+| 分支 | 哪些項目會配對 |
+| --- | --- |
+| 一個 `Input`：其本身，以及經過其模型的結果 | 即使您的編號重複或倒退，每個項目仍會與自己的結果配對。該 `Input` 必須宣告其形狀。 |
+| 多個 `Input`：各自為其本身、經過模型的結果，或兩者皆有 | 編號相同的項目。若其中有模型，每個 `Input` 都必須宣告其形狀。 |
+| 一部攝影機的影格與其模型的結果 | 每個影格與自己的結果配對。模型未接收的影格不會輸出。 |
+
+兩部攝影機，或一部攝影機與一個 `Input`，會各自為影格編號：請使用 `match_within` 進行匹配。
+
+有多個輸入時，影格會在一般記憶體中等待，直到每個輸入都提供其 `frame_id`（使用 `ByPts` 時為 `pts_ns`）。最多可有 4096 個影格和 1 GiB 等待；超過時 push 會失敗，並指出缺少哪個輸入。push 絕不會等待另一個輸入。
 
 | 情況 | 結果 |
 | --- | --- |
 | 已有 4096 個影格或 1 GiB 在等待，而某個輸入只是落後 | `push` 以 `misconfig.input_capacity` 失敗並指出該輸入；`try_push` 傳回 `false`。不會捨棄任何項目。 |
 | 等待量相同，而某個輸入已越過某個等待中影格的編號 | 捨棄其中最舊的影格以騰出空間，並計入 `MeasureCounters::inputs_dropped`。 |
 | 影格完整之前，某個輸入再次提供相同的編號 | 較晚的項目取代較早的項目，較早的項目以相同方式計數。 |
-| 某個輸入還連接到其他對象，例如第二個 `Output` | `Graph::build` 會拒絕。請為另一條路徑提供專屬的 `Input`，並將每個項目 push 到兩者。 |
-| 對其中一個輸入呼叫 `Run::alloc` | 會被拒絕：項目在其被 push 時所在的記憶體中等待，因此不出借插槽。請 push 您自己的張量；它等待時不會被複製。 |
+| 多個輸入中的某一個還連接到其他對象，例如第二個 `Output` | `Graph::build` 會拒絕。請為另一條路徑提供專屬的 `Input`，並將每個項目 push 到兩者。 |
+| 對多個輸入中的某一個呼叫 `Run::alloc` | 會被拒絕：項目在其被 push 時所在的記憶體中等待，因此不出借插槽。請 push 您自己的張量；它等待時不會被複製。 |
 
 當分支來自感測器或攝影機，且各有自己的擷取時間時，請使用 `match_within`。當您的程式自行為項目編號，且相同編號屬於一組時，請使用 `ByFrame`。`CombinePolicy::RoundRobin` 僅在 GStreamer 後端上執行。
 
@@ -582,7 +592,7 @@ if (inputs) {
 
 `image_tensor` 是位於 DSP 記憶體中的 640x480 BGR 影像，例如來自 `Tensor::from_cv_mat`。可執行範例會在 `render_inputs` 處停止，其中包含對應的 `original_image` 和 `bbox` 值。您的程式可以在影像上繪製邊界框，然後將其儲存到檔案中、顯示它，或將其傳送到其他位置。
 
-此範例在預設的 Dataflow 後端上執行。關於會保留多少影格，以及影格必須具備哪些共同條件，請參閱[依擷取時間匹配分支](/develop-apps/development-workflow/match-by-capture-time#pushed-model)。在 GStreamer 後端上，請改用 `graphs::Branch()`，以及搭配 `CombinePolicy::ByFrame` 的 `graphs::Combine()`，如上所示。
+此範例在預設的 Dataflow 後端上執行。關於會保留多少影格，以及影格必須具備哪些共同條件，請參閱[依擷取時間匹配分支](/develop-apps/development-workflow/match-by-capture-time#pushed-model)。以 `CombinePolicy::ByFrame` 取代 `match_within` 也會得到相同的配對：push 每張影像時請附上 `frame_id`。在 GStreamer 後端上，請改用 `graphs::Branch()`，以及搭配 `CombinePolicy::ByFrame` 的 `graphs::Combine()`，如上所示。
 
 ## 在執行階段使用具名端點
 

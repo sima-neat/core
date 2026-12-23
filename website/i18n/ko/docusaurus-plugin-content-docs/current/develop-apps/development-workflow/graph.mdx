@@ -428,15 +428,25 @@ render_inputs_graph = pyneat.graphs.combine(
 
 #### 짝을 기다리는 프레임 {#combine-waiting}
 
-기본값인 Dataflow 백엔드에서 `Combine`의 모든 브랜치는 push하는 `Input`입니다. 프레임은 모든 입력이 해당 `frame_id`(`ByPts`에서는 `pts_ns`)를 줄 때까지 일반 메모리에서 기다립니다. 최대 4096개 프레임과 1 GiB까지 기다릴 수 있으며, 이를 넘으면 push가 실패하고 어떤 입력이 빠졌는지 알려 줍니다. push가 다른 입력을 기다리는 일은 없습니다.
+기본값인 Dataflow 백엔드에서 `Combine`은 다음 중 하나를 받습니다.
+
+| 브랜치 | 짝이 되는 항목 |
+| --- | --- |
+| 하나의 `Input`(그 자체와 해당 모델을 거친 결과) | 번호가 반복되거나 되돌아가더라도 각 항목은 자신의 결과와 짝이 됩니다. `Input`은 형상을 선언해야 합니다. |
+| 여러 `Input`(각각 그 자체, 모델을 거친 결과, 또는 둘 다) | 번호가 같은 항목. 모델이 있으면 모든 `Input`이 형상을 선언해야 합니다. |
+| 카메라 하나의 프레임과 해당 모델의 결과 | 각 프레임은 자신의 결과와 짝이 됩니다. 모델이 받지 않은 프레임은 나오지 않습니다. |
+
+카메라 두 대, 또는 카메라와 `Input`은 프레임에 따로 번호를 매깁니다. `match_within`으로 매칭하세요.
+
+입력이 여러 개이면 프레임은 모든 입력이 해당 `frame_id`(`ByPts`에서는 `pts_ns`)를 줄 때까지 일반 메모리에서 기다립니다. 최대 4096개 프레임과 1 GiB까지 기다릴 수 있으며, 이를 넘으면 push가 실패하고 어떤 입력이 빠졌는지 알려 줍니다. push가 다른 입력을 기다리는 일은 없습니다.
 
 | 경우 | 동작 |
 | --- | --- |
 | 4096개 프레임 또는 1 GiB가 기다리고 있고, 한 입력이 단지 늦은 경우 | `push`가 `misconfig.input_capacity`로 실패하고 그 입력의 이름을 알려 줍니다. `try_push`는 `false`를 반환합니다. 아무것도 버리지 않습니다. |
 | 같은 양이 기다리고 있고, 한 입력이 기다리는 프레임의 번호를 이미 지나간 경우 | 그런 프레임 중 가장 오래된 것을 버려 자리를 만들고 `MeasureCounters::inputs_dropped`에 셉니다. |
 | 프레임이 완성되기 전에 한 입력이 같은 번호를 다시 주는 경우 | 나중 항목이 앞의 항목을 대체하고, 앞의 항목은 같은 방식으로 셉니다. |
-| 한 입력이 두 번째 `Output`처럼 다른 곳에도 연결된 경우 | `Graph::build`가 거부합니다. 다른 경로에 전용 `Input`을 두고 각 항목을 양쪽에 push하세요. |
-| 입력 중 하나에 대한 `Run::alloc` | 거부됩니다. 항목은 push된 메모리에서 기다리므로 슬롯을 빌려주지 않습니다. 직접 만든 텐서를 push하세요. 복사 없이 기다립니다. |
+| 여러 입력 중 하나가 두 번째 `Output`처럼 다른 곳에도 연결된 경우 | `Graph::build`가 거부합니다. 다른 경로에 전용 `Input`을 두고 각 항목을 양쪽에 push하세요. |
+| 여러 입력 중 하나에 대한 `Run::alloc` | 거부됩니다. 항목은 push된 메모리에서 기다리므로 슬롯을 빌려주지 않습니다. 직접 만든 텐서를 push하세요. 복사 없이 기다립니다. |
 
 브랜치가 각자의 캡처 시각을 가진 센서나 카메라에서 오면 `match_within`을 사용합니다. 프로그램이 직접 항목에 번호를 매기고 같은 번호끼리 짝이 되면 `ByFrame`을 사용합니다. `CombinePolicy::RoundRobin`은 GStreamer 백엔드에서만 동작합니다.
 
@@ -590,7 +600,7 @@ if (inputs) {
 
 `image_tensor`는 DSP 메모리에 있는 640x480 BGR 이미지이며, 예를 들어 `Tensor::from_cv_mat`으로 만듭니다. 실행 가능한 예제는 일치하는 `original_image` 및 `bbox` 값을 포함하는 `render_inputs`에서 끝납니다. 프로그램에서 이미지에 박스를 그린 다음 파일에 저장하거나, 화면에 표시하거나, 다른 곳으로 전송할 수 있습니다.
 
-이 예제는 기본값인 Dataflow 백엔드에서 실행됩니다. 보관하는 프레임의 수와 프레임이 공통으로 갖추어야 할 조건은 [캡처 시각으로 브랜치 매칭하기](/develop-apps/development-workflow/match-by-capture-time#pushed-model)를 참조하세요. GStreamer 백엔드에서는 그 대신 위에서 설명한 대로 `graphs::Branch()`와, `CombinePolicy::ByFrame`을 지정한 `graphs::Combine()`을 사용하세요.
+이 예제는 기본값인 Dataflow 백엔드에서 실행됩니다. 보관하는 프레임의 수와 프레임이 공통으로 갖추어야 할 조건은 [캡처 시각으로 브랜치 매칭하기](/develop-apps/development-workflow/match-by-capture-time#pushed-model)를 참조하세요. `match_within` 대신 `CombinePolicy::ByFrame`을 써도 같은 짝을 얻습니다. 이때는 각 이미지를 `frame_id`와 함께 push하세요. GStreamer 백엔드에서는 그 대신 위에서 설명한 대로 `graphs::Branch()`와, `CombinePolicy::ByFrame`을 지정한 `graphs::Combine()`을 사용하세요.
 
 ## 런타임에 명명된 엔드포인트를 사용하는 방법
 

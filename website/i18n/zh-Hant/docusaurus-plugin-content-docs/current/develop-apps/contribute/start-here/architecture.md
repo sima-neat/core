@@ -978,8 +978,10 @@ graph.add(simaai::neat::nodes::Output());
 同一個槽位。`push` 在每條連結上不丟棄地等待空間（設定了 `OutputOptions::drop` 的輸出則改為逐出其最舊的項目）；在由具名或相連端點組成的圖上，它最多等待 5 s，然後不發布任何東西並傳回 `false`，與 GStreamer 相同；在單純線性的 `Input -> ... -> Output` Run 上，則等到有空間或 Run 被關閉或停止為止。`try_push` 在每條連結上套用溢位策略，只有在所有連結都拒絕時才被拒絕，且不複製也不保留任何東西。當被 push 的張量是帶有擁有權 `TensorBuffer::holder` 的 CPU 記憶體、配置與輸入的槽位完全相同（密集且連續，或依輸入間距排列的 NV12/I420 平面）、長度恰好一個槽位（固定形狀輸入的每一幀；設定 `InputOptions::max_*` 時為達到上限的幀）並對齊 64 位元組、既不是從 Dataflow Run pull 到的也不是 `Run::alloc` 出借的時，兩者都以該張量自身的儲存體作為槽位，不進行複製；此時 Run 會保留張量的 `TensorBuffer`，直到最後一個使用它的 pull 到的張量或佇列中的項目消失，而 `pull` 會以唯讀方式傳回該儲存體本身。其他任何張量，以及設定了 `RunAdvancedOptions::copy_input` 時的所有張量，會在呼叫端執行緒上複製到池的槽位，而 `pull` 傳回唯讀的 `CpuExternal` 張量，該張量會租用槽位，直到最後一個副本被釋放。在兩種執行環境上，只要有任何 `Tensor` 共用其儲存體，就不得變更被 push 張量的位元組（GStreamer 也會保留被 push 的張量，並稍後在 Core 的輸入執行緒上複製）；在 `push` 傳回後立即重用緩衝區的應用程式應設定 `copy_input`。每個輸入的
 形狀由其宣告、種子或該輸入自己的第一次 push 決定，之後即強制套用。`push(name, ...)` 與 `pull(name, ...)` 選擇
 端點，不具名的形式則到達唯一的輸入或輸出。`close_input()` 會關閉 Run 的所有輸入，沒有個別輸入的
-close。以 `CombinePolicy::ByFrame` 或 `ByPts` 進行的扇入（`graphs::Combine`）接受
+close。以 `CombinePolicy::ByFrame` 或 `ByPts` 進行的扇入（`graphs::Combine`），若有多個
 push 的輸入：項目在 Core（`DataflowCombine.h`）中等待，不佔用集區的插槽，完整的影格再一次進入 Session。
+若為一個輸入及其模型，則沒有項目在該處等待：任何連結都不會捨棄項目，因此第 k 個項目彼此屬於一組。
+若為攝影機及其模型，則是擷取時間相等的匹配（`DataflowMatchRun.h`）。
 `CombinePolicy::RoundRobin` 仍使用 GStreamer。`push_holder` 僅支援 GStreamer；由多個張量組成的項目會繫結到欄位名稱依位置命名的記錄連接埠。
 
 無論由 Model 還是由程式放入，處理節點在 Dataflow 後端上都是一個階段：規劃器只檢查 `NodeContractProvider` 介面，不檢查節點種類。規劃器以與 GStreamer 建置相同的方式編譯路徑上各節點的合約，並以種子（或符合 Input 所宣告形狀與資料型別的張量）作為輸入樣本，再從產生的資訊清單中的核心請求讀取每個階段的運算子（`dataflow_model_manifest`）。因此，新的核心節點只需要合約與核心請求，不必修改規劃器。階段沒有核心請求的節點，或沒有張量便無法編譯合約的節點，會在建置時遭拒絕。

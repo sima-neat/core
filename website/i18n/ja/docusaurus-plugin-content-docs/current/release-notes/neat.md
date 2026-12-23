@@ -36,7 +36,7 @@ SiMa.ai Neat Library のリリースノート。
 
 ### Dataflow バックエンドでの Combine {#v070-dataflow-combine}
 
-- `CombinePolicy::ByFrame` と `CombinePolicy::ByPts` が、push する入力に対して Dataflow バックエンドで動作するようになりました。以前は `Graph::build` が拒否していました。相手を待てるのは 4096 フレームおよび 1 GiB までです。それを超える push は失敗して足りない入力の名前を示し、フレーム番号またはタイムスタンプのない push はその push だけが失敗して、Run は続行します。[相手を待つフレーム](/develop-apps/development-workflow/graph#combine-waiting)を参照してください。
+- `CombinePolicy::ByFrame` と `CombinePolicy::ByPts` が、push する入力、その後段のモデルの結果、およびカメラのフレームとそのモデルの結果に対して、Dataflow バックエンドで動作するようになりました。以前は `Graph::build` が拒否していました。入力が複数ある場合、相手を待てるのは 4096 フレームおよび 1 GiB までです。それを超える push は失敗して足りない入力の名前を示し、フレーム番号またはタイムスタンプのない push はその push だけが失敗して、Run は続行します。[相手を待つフレーム](/develop-apps/development-workflow/graph#combine-waiting)を参照してください。
 
 ### Dataflow バックエンドでの push したフレームの属性 {#v070-dataflow-attributes}
 

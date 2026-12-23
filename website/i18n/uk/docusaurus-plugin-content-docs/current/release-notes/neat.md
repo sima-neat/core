@@ -36,7 +36,7 @@ sidebar_position: 3
 
 ### Combine на бекенді Dataflow {#v070-dataflow-combine}
 
-- `CombinePolicy::ByFrame` і `CombinePolicy::ByPts` працюють на бекенді Dataflow для входів, у які ви передаєте дані через push; раніше `Graph::build` їх там відхиляв. На свою пару чекають до 4096 кадрів і до 1 GiB. Push понад це завершується помилкою і називає вхід, якого бракує, а push без номера кадру чи часової мітки завершується помилкою сам, тоді як Run працює далі. Див. [Кадри, що чекають на пару](/develop-apps/development-workflow/graph#combine-waiting).
+- `CombinePolicy::ByFrame` і `CombinePolicy::ByPts` працюють на бекенді Dataflow для входів, у які ви передаєте дані через push, для результатів моделей за ними, а також для кадрів камери з результатами її моделі; раніше `Graph::build` їх там відхиляв. Якщо входів кілька, на свою пару чекають до 4096 кадрів і до 1 GiB. Push понад це завершується помилкою і називає вхід, якого бракує, а push без номера кадру чи часової мітки завершується помилкою сам, тоді як Run працює далі. Див. [Кадри, що чекають на пару](/develop-apps/development-workflow/graph#combine-waiting).
 
 ### Атрибути переданих кадрів на бекенді Dataflow {#v070-dataflow-attributes}
 

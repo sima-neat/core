@@ -937,9 +937,10 @@ Fetch 하나를 가집니다. 팬아웃(`Graph::input` 핸들 하나를 여러 `
 `push`는 모든 링크에서 버리지 않고 공간을 기다리며(`OutputOptions::drop`이 설정된 출력은 대신 가장 오래된 항목을 밀어냅니다). 이름이 있거나 연결된 엔드포인트로 이루어진 그래프에서는 GStreamer와 마찬가지로 최대 5 s 동안 기다린 뒤 아무것도 게시하지 않고 `false`를 반환하며, 단순한 선형 `Input -> ... -> Output` Run에서는 공간이 생기거나 Run이 닫히거나 중지될 때까지 기다립니다. `try_push`는 링크마다 오버플로 정책을 적용하고 모든 링크가 거부할 때만 아무것도 복사하거나 보관하지 않고 거부됩니다. 두 동사는 push된 텐서가 소유 `TensorBuffer::holder`가 있는 CPU 메모리이고, 입력의 슬롯과 정확히 같은 레이아웃(밀집·연속이거나 입력의 피치에 맞는 NV12/I420 플레인)이며, 정확히 슬롯 하나 길이(형태가 고정된 입력은 모든 프레임, `InputOptions::max_*`가 설정된 입력은 상한에 맞는 프레임)에 64바이트로 정렬되어 있고, Dataflow Run에서 pull한 것도 `Run::alloc`이 빌려준 것도 아니면 복사 없이 그 텐서 자신의 스토리지로 슬롯을 뒷받침합니다. 이때 Run은 이를 사용하는 마지막 pull된 텐서나 대기 중인 항목이 사라질 때까지 텐서의 `TensorBuffer`를 보관하고, `pull`은 그 스토리지 자체를 읽기 전용으로 반환합니다. 그 밖의 텐서와 `RunAdvancedOptions::copy_input`이 설정된 경우의 모든 텐서는 호출한 스레드에서 풀 슬롯에 복사되며, `pull`은 마지막 복사본이 해제될 때까지 슬롯을 빌려 쓰는 읽기 전용 `CpuExternal` 텐서를 반환합니다. 두 런타임 모두에서 어떤 `Tensor`가 스토리지를 공유하는 동안에는 push한 텐서의 바이트를 바꾸면 안 됩니다(GStreamer도 push된 텐서를 보관했다가 나중에 Core의 입력 스레드에서 복사합니다). `push`가 반환되자마자 버퍼를 재사용하는 애플리케이션은 `copy_input`을 설정합니다. 각 입력의 형태는 선언, 시드 또는 그 입력 자신의 첫
 번째 push로 정해지고 이후 강제됩니다. `push(name, ...)`와 `pull(name, ...)`은 엔드포인트를 선택하고, 이름
 없는 형식은 유일한 입력 또는 출력에 도달합니다. `close_input()`은 Run의 모든 입력을 닫으며, 입력별
-close는 없습니다. `CombinePolicy::ByFrame` 또는 `ByPts`에 의한 팬인(`graphs::Combine`)은
-push한 입력을 받습니다. 항목은 풀 슬롯 없이 Core(`DataflowCombine.h`)에서 기다리고, 완성된 프레임이 한꺼번에
-Session으로 들어갑니다. `CombinePolicy::RoundRobin`은 GStreamer에 남습니다. `push_holder`는 GStreamer 전용이며, 여러 텐서로 된 항목은 필드 이름이 위치 기반인
+close는 없습니다. `CombinePolicy::ByFrame` 또는 `ByPts`에 의한 팬인(`graphs::Combine`)에서
+push한 입력이 여러 개이면 항목은 풀 슬롯 없이 Core(`DataflowCombine.h`)에서 기다리고, 완성된 프레임이 한꺼번에
+Session으로 들어갑니다. 입력 하나와 그 모델이면 거기서 기다리는 것이 없습니다. 어떤 링크도 버리지 않으므로 k번째 항목끼리 짝이 됩니다.
+카메라와 그 모델이면 캡처 시각이 같은 항목을 매칭합니다(`DataflowMatchRun.h`). `CombinePolicy::RoundRobin`은 GStreamer에 남습니다. `push_holder`는 GStreamer 전용이며, 여러 텐서로 된 항목은 필드 이름이 위치 기반인
 레코드 포트에 바인딩됩니다.
 
 처리 노드는 Model이 배치했든 프로그램이 배치했든 Dataflow 백엔드에서 하나의 스테이지입니다. 플래너는 `NodeContractProvider` 인터페이스만 확인하며 노드의 종류는 보지 않습니다. 플래너는 GStreamer의 빌드와 같은 방식으로, 시드(또는 Input이 선언한 형상과 데이터 타입의 텐서)를 입력 샘플로 삼아 경로에 있는 노드의 계약을 컴파일하고, 결과 매니페스트의 커널 요청에서 각 스테이지의 연산자를 읽습니다(`dataflow_model_manifest`). 따라서 새 커널 노드에는 계약과 커널 요청만 필요하고 플래너는 바꾸지 않아도 됩니다. 스테이지에 커널 요청이 없는 노드나 텐서 없이는 계약이 컴파일되지 않는 노드는 빌드에서 거부됩니다.

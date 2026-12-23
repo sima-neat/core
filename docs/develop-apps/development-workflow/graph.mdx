@@ -437,15 +437,25 @@ There is no hidden fallback. With `ByFrame`, missing frame IDs are an error. Wit
 
 #### Frames that wait for a partner {#combine-waiting}
 
-On the Dataflow backend, the default, every branch of a `Combine` is an `Input` that you push to. A frame waits in ordinary memory until every input has given its `frame_id` (with `ByPts`, its `pts_ns`). Up to 4096 frames and 1 GiB may wait; beyond that a push fails and says which input is missing. No push waits for another input.
+On the Dataflow backend, the default, a `Combine` takes one of these:
+
+| Branches | Which items meet |
+| --- | --- |
+| One `Input`, itself and through its models | Every item meets its own results, even when your numbers repeat or go back. The `Input` must declare its shape. |
+| Several `Input`s, each itself, through a model, or both | Items with equal numbers. When there is a model, every `Input` must declare its shape. |
+| One camera's frames and the results of its model | Each frame meets its own result. A frame that the model did not take is left out. |
+
+Two cameras, or a camera and an `Input`, number their frames separately: match them with `match_within`.
+
+With several inputs, a frame waits in ordinary memory until every input has given its `frame_id` (with `ByPts`, its `pts_ns`). Up to 4096 frames and 1 GiB may wait; beyond that a push fails and says which input is missing. No push waits for another input.
 
 | Case | What happens |
 | --- | --- |
 | 4096 frames or 1 GiB wait, and one input is only behind | `push` fails with `misconfig.input_capacity` and names that input; `try_push` returns `false`. Nothing is dropped. |
 | As many wait, and an input has already passed the number of a waiting frame | The oldest such frame is dropped to make room, and counted in `MeasureCounters::inputs_dropped`. |
 | An input gives a number again before its frame is complete | The later item replaces the earlier one, which is counted in the same way. |
-| An input also feeds something else, such as a second `Output` | `Graph::build` refuses it. Give the other path an `Input` of its own and push each item into both. |
-| `Run::alloc` for one of the inputs | It is refused: an item waits in the memory it was pushed in, and no slot is lent. Push a tensor of your own; it waits without a copy. |
+| One of several inputs also feeds something else, such as a second `Output` | `Graph::build` refuses it. Give the other path an `Input` of its own and push each item into both. |
+| `Run::alloc` for one of several inputs | It is refused: an item waits in the memory it was pushed in, and no slot is lent. Push a tensor of your own; it waits without a copy. |
 
 Use `match_within` when the branches come from sensors or cameras, each with its own capture time. Use `ByFrame` when your program numbers the items itself and equal numbers belong together. `CombinePolicy::RoundRobin` runs on the GStreamer backend only.
 
@@ -599,7 +609,7 @@ if (inputs) {
 
 `image_tensor` is a 640x480 BGR image in DSP memory, for example from `Tensor::from_cv_mat`. The executable example stops at `render_inputs`, which contains the matching `original_image` and `bbox` values. Your program can draw the boxes on the image, then save it to a file, display it, or send it elsewhere.
 
-This runs on the Dataflow backend, the default. [Match branches by capture time](/develop-apps/development-workflow/match-by-capture-time#pushed-model) says how many frames are kept and what the frames must have in common. On the GStreamer backend, use `graphs::Branch()` and `graphs::Combine()` with `CombinePolicy::ByFrame` instead, as shown above.
+This runs on the Dataflow backend, the default. [Match branches by capture time](/develop-apps/development-workflow/match-by-capture-time#pushed-model) says how many frames are kept and what the frames must have in common. `CombinePolicy::ByFrame` in place of `match_within` gives the same pairs: push each image with a `frame_id`. On the GStreamer backend, use `graphs::Branch()` and `graphs::Combine()` with `CombinePolicy::ByFrame` instead, as shown above.
 
 ## Using named endpoints at runtime
 

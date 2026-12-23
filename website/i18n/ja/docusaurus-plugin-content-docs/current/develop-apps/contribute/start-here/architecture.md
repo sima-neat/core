@@ -771,8 +771,9 @@ Dataflow バックエンド（公開 `Input` が公開 `Output`
 宣言、シード、またはその入力自身の最初の push で決まり、それ以降は強制されます。`push(name, ...)` と
 `pull(name, ...)` はエンドポイントを選択し、名前なしの形式は唯一の入力または出力に届きます。
 `close_input()` は Run のすべての入力を閉じます。入力ごとの close はありません。`CombinePolicy::ByFrame` または
-`ByPts` によるファンイン（`graphs::Combine`）は、push された入力を受け取ります。項目はプールのスロットを使わずに Core（`DataflowCombine.h`）で待ち、
-そろったフレームがまとめて Session に入ります。`CombinePolicy::RoundRobin` は GStreamer のままです。`push_holder` は GStreamer 専用で、
+`ByPts` によるファンイン（`graphs::Combine`）では、push された入力が複数ある場合、項目はプールのスロットを使わずに Core（`DataflowCombine.h`）で待ち、
+そろったフレームがまとめて Session に入ります。1 つの入力とそのモデルの場合、そこで待つものはありません。どのリンクも破棄しないため、k 番目の項目どうしが組になります。
+カメラとそのモデルの場合は、取得時刻が等しいものの対応付けです（`DataflowMatchRun.h`）。`CombinePolicy::RoundRobin` は GStreamer のままです。`push_holder` は GStreamer 専用で、
 複数のテンソルからなる項目は、フィールド名が位置ベースのレコードポートにバインドされます。
 
 処理ノードは、Model が置いたものでもプログラムが置いたものでも、Dataflow バックエンドでは 1 つのステージです。プランナーが確認するのは `NodeContractProvider` インターフェースだけで、ノードの種類は見ません。プランナーは、GStreamer のビルドと同じように、シード（または Input が宣言した形状とデータ型のテンソル）を入力サンプルとしてルートのノードのコントラクトをコンパイルし、得られたマニフェストのカーネル要求から各ステージのオペレーターを読み取ります（`dataflow_model_manifest`）。そのため、新しいカーネルノードに必要なのはコントラクトとカーネル要求であり、プランナーの変更は不要です。ステージにカーネル要求がないノードや、テンソルなしではコントラクトをコンパイルできないノードは、ビルドで拒否されます。

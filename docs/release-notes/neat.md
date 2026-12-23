@@ -36,7 +36,7 @@ Release notes for the SiMa.ai Neat Library.
 
 ### Combine on the Dataflow backend {#v070-dataflow-combine}
 
-- `CombinePolicy::ByFrame` and `CombinePolicy::ByPts` run on the Dataflow backend for inputs that you push to; `Graph::build` used to refuse them there. Up to 4096 frames and 1 GiB wait for their partners. A push beyond that fails and names the missing input, and a push without the frame number or timestamp fails by itself while the run goes on. See [Frames that wait for a partner](/develop-apps/development-workflow/graph#combine-waiting).
+- `CombinePolicy::ByFrame` and `CombinePolicy::ByPts` run on the Dataflow backend for inputs that you push to, for the results of the models behind them, and for a camera's frames with the results of its model; `Graph::build` used to refuse them there. With several inputs, up to 4096 frames and 1 GiB wait for their partners. A push beyond that fails and names the missing input, and a push without the frame number or timestamp fails by itself while the run goes on. See [Frames that wait for a partner](/develop-apps/development-workflow/graph#combine-waiting).
 
 ### Pushed frame attributes on the Dataflow backend {#v070-dataflow-attributes}
 
