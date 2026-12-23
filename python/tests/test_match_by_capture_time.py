@@ -25,12 +25,12 @@ def _at_ms(ms: int) -> int:
 
 
 # docs: stamped
-def stamped(array, captured_ns, frame_id=-1):
+def stamped(array, captured_ns, frame_id=-1, memory=pyneat.TensorMemory.CPU):
   """The array as an item, captured at `captured_ns` of time.monotonic_ns()."""
   stamp = pyneat.Stamp(
       frame_id=frame_id,
       source_time=pyneat.TimePoint(captured_ns, pyneat.ClockId.Monotonic))
-  tensor = pyneat.Tensor.from_numpy(array, copy=True, memory=pyneat.TensorMemory.CPU)
+  tensor = pyneat.Tensor.from_numpy(array, copy=True, memory=memory)
   return tensor.with_stamp(stamp)
 # docs: end
 
@@ -237,6 +237,35 @@ def pushed_frames_and_their_model(package: str) -> None:
   run.close()
 
 
+def the_inputs_of_a_model(package: str) -> None:
+  # docs: model inputs
+  tensors = pyneat.ModelOptions()
+  tensors.preprocess.kind = pyneat.InputKind.Tensor  # ready tensors, no image
+  matcher = pyneat.Model(package, tensors)
+
+  route = pyneat.ModelRouteOptions()
+  route.match_within_ms = 10
+  match = matcher.graph(route)  # connect this one object to every branch
+
+  app = pyneat.Graph()
+  for name in match.inputs():  # encoding0, descriptors0, encoding1, descriptors1
+    app.connect(pyneat.nodes.input(name), match)  # no shape: the model knows it
+  app.connect(match, pyneat.nodes.output("scores"))
+  run = app.build()
+  # docs: end
+  specs = matcher.input_specs()
+  for frame in range(3):
+    for k, name in enumerate(match.inputs()):
+      item = stamped(_filled(0.5, tuple(specs[k].shape)), _at_ms(100 * frame + k), 10 * k + frame,
+                     memory=pyneat.TensorMemory.DSP)
+      run.push(name, [item])
+    scores = run.pull_result("scores", 10000)
+    assert scores, scores.error.message
+    stamp = scores.value()[0].stamp
+    assert (stamp.frame_id, stamp.source_time.ns) == (frame, _at_ms(100 * frame))
+  run.close()
+
+
 def test_the_programs_of_the_docs_page():
   # The backend is the process's, so they run in a child of their own.
   child = subprocess.run([sys.executable, __file__], capture_output=True, text=True, timeout=300)
@@ -256,3 +285,5 @@ if __name__ == "__main__":
   if "SIMA_YOLO_TAR" in os.environ:
     a_camera_and_its_model(os.environ["SIMA_YOLO_TAR"])
     pushed_frames_and_their_model(os.environ["SIMA_YOLO_TAR"])
+  if "SIMA_TEST_INPUTS_MODEL_PACKAGE" in os.environ:
+    the_inputs_of_a_model(os.environ["SIMA_TEST_INPUTS_MODEL_PACKAGE"])

@@ -39,6 +39,7 @@
 #include "pipeline/internal/TensorTransfer.h"
 #include "pipeline/internal/TensorUtil.h"
 #include "pipeline/internal/UxLogging.h"
+#include "pipeline/runtime/DataflowMatch.h"
 #include "pipeline/runtime/ExecutionGraphPlan.h"
 #include "pipeline/runtime/ExecutionPlanAssembly.h"
 #include "pipeline/runtime/RunCore.h"
@@ -7429,7 +7430,15 @@ const Model::RouteOptions& Model::default_route_options() {
   return opt;
 }
 
-Model::RouteOptions route_options_for_model_runner(Model::RouteOptions opt) {
+// `model`: the name its package gives it.
+Model::RouteOptions route_options_for_model_runner(Model::RouteOptions opt,
+                                                   const std::string& model) {
+  OutputOptions match;
+  match.match_within = opt.match_within;
+  match.reuse_last = opt.reuse_last;
+  if (const auto mistake = runtime::model_build_mistake({model, true}, match)) {
+    runtime::throw_match_mistake("Model::build", *mistake);
+  }
   opt.include_input = true;
   opt.include_output = true;
   return opt;
@@ -7671,7 +7680,8 @@ Model::Runner Model::build(const simaai::neat::RunOptions& run_opt) {
 
 Model::Runner Model::build(const Model::RouteOptions& opt,
                            const simaai::neat::RunOptions& run_opt) {
-  const Model::RouteOptions build_opt = route_options_for_model_runner(opt);
+  const Model::RouteOptions build_opt =
+      route_options_for_model_runner(opt, impl_->pack.logical_package_name());
   const bool tensor_mode = pipeline_requires_tensor_input(impl_->preprocess_plan);
   const auto ingress_contracts =
       normalized_ingress_contracts(impl_->preprocess_plan.session_route_plan);
@@ -7736,7 +7746,8 @@ Model::Runner Model::build_with_model_options(const simaai::neat::TensorList& in
                                               const Model::RouteOptions& opt,
                                               const simaai::neat::RunOptions& run_opt,
                                               const Model::Options& model_opt) {
-  const Model::RouteOptions build_opt = route_options_for_model_runner(opt);
+  const Model::RouteOptions build_opt =
+      route_options_for_model_runner(opt, impl_->pack.logical_package_name());
   if (inputs.empty()) {
     throw std::runtime_error("Model::build: empty tensor list");
   }
@@ -7801,7 +7812,8 @@ Model::Runner Model::build_with_model_options(const simaai::neat::TensorList& in
 
 Model::Runner Model::build(const simaai::neat::Sample& inputs, const Model::RouteOptions& opt,
                            const simaai::neat::RunOptions& run_opt) {
-  const Model::RouteOptions build_opt = route_options_for_model_runner(opt);
+  const Model::RouteOptions build_opt =
+      route_options_for_model_runner(opt, impl_->pack.logical_package_name());
   if (inputs.empty()) {
     throw std::runtime_error("Model::build: empty sample list");
   }
@@ -7854,7 +7866,8 @@ Model::Runner Model::build(const simaai::neat::Sample& inputs, const Model::Rout
 #if defined(SIMA_WITH_OPENCV)
 Model::Runner Model::build(const std::vector<cv::Mat>& inputs, const Model::RouteOptions& opt,
                            const simaai::neat::RunOptions& run_opt) {
-  const Model::RouteOptions build_opt = route_options_for_model_runner(opt);
+  const Model::RouteOptions build_opt =
+      route_options_for_model_runner(opt, impl_->pack.logical_package_name());
   if (inputs.empty()) {
     throw std::runtime_error("Model::build: empty image list");
   }
@@ -8916,6 +8929,8 @@ Graph ModelAccess::build_graph_fragment(const Model& model, Model::RouteOptions 
   const bool bundled_fan_in = plan_uses_bundled_fan_in(model.impl_->preprocess_plan);
   const bool use_input_route_processor =
       plan_uses_model_input_route_processor(model.impl_->preprocess_plan);
+  fragment_hints.ingress_specs = model.input_specs();
+  fragment_hints.model_name = model.impl_->pack.logical_package_name();
   fragment_hints.tensor_mode = tensor_mode;
   fragment_hints.bundled_fan_in = bundled_fan_in;
   fragment_hints.ingress_inputs =
@@ -8973,6 +8988,8 @@ Graph ModelAccess::build_graph_fragment(const Model& model, Model::RouteOptions 
   provenance.model_route.async_queue_depth = opt.async_queue_depth;
   provenance.model_route.expose_all_outputs = opt.expose_all_outputs;
   provenance.model_route.output = opt.output;
+  provenance.model_route.match_within = opt.match_within;
+  provenance.model_route.reuse_last = opt.reuse_last;
   graph.attach_fragment_boundary_hints_(0, range_end, std::move(fragment_hints),
                                         std::move(provenance));
 

@@ -186,6 +186,10 @@ std::string dims_text(const std::vector<std::int64_t>& shape) {
 
 } // namespace
 
+std::string dataflow_tensor_text(TensorDType dtype, const std::vector<std::int64_t>& shape) {
+  return dtype_text(dtype) + (" " + dims_text(shape));
+}
+
 bool dataflow_has_model_route() noexcept {
 #if defined(SIMANEAT_WITH_DATAFLOW_SOC)
   return true;
@@ -3987,7 +3991,8 @@ std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowMo
                                                   const df::PortSpec& input, df::PortSpec& output,
                                                   bool joined, bool media,
                                                   std::span<const DataflowLayoutRoute> layouts,
-                                                  const std::string& suffix) {
+                                                  const std::string& suffix,
+                                                  const DataflowRouteBranches* branches) {
   const auto loaded = std::static_pointer_cast<LoadedRoute>(loaded_route);
   std::vector<std::uint32_t> operators;
   // What the previous operator's output port carries, which the next one's input port must be.
@@ -4070,13 +4075,27 @@ std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowMo
     produced.media = media;
     // The pre stage of a model of several inputs with a Feed per input (dataflow_joined_inputs):
     // its input side is not packed, each kernel reads its own port's buffer.
-    const bool joins = joined && i == 0U && !request.more.empty();
+    const bool joins = (joined || branches) && i == 0U && !request.more.empty();
     if (!request.ev74) {
       const bool host_out =
           !last && std::holds_alternative<DataflowModelStage::Wire>(route.stages[i + 1U].kind);
       options.inputs.assign(joins ? request.more.size() + 1U : 1U, carried.memory);
       options.outputs = {host_out ? df::MemoryKind::Host : df::MemoryKind::Dms0};
       produced.memory = options.outputs.front();
+    }
+    if (joins && branches) {
+      options.paired = true;
+      options.reused = branches->reused;
+      options.joined.ports = branches->ports;
+      for (const DataflowJoinedInput& kernel :
+           dataflow_joined_inputs(route, loaded_route, input.memory)) {
+        const auto port = std::find(branches->items.begin(), branches->items.end(), kernel.item);
+        options.joined.views.push_back(
+            {.port = static_cast<std::uint32_t>(port - branches->items.begin()), .offset = 0U});
+      }
+      if (!request.ev74) {
+        options.inputs.assign(branches->ports.size(), carried.memory);
+      }
     }
     // A packed side: one port of the side's bytes, each kernel tensor a view of it at its offset
     // (the planes of an NV12 frame in the Feed's buffer; the heads in the MLA's buffer, read
@@ -4188,7 +4207,8 @@ std::vector<std::uint32_t> add_dataflow_model_ops(df::Net&, const DataflowModelR
                                                   const std::shared_ptr<void>&, const df::PortSpec&,
                                                   df::PortSpec&, bool, bool,
                                                   std::span<const DataflowLayoutRoute>,
-                                                  const std::string&) {
+                                                  const std::string&,
+                                                  const DataflowRouteBranches*) {
   pipeline_internal::error_util::throw_session_error(
       error_codes::kPipelineShape,
       "Graph::build: this build of libsima_neat has no MLA operator (dataflow::soc)");
@@ -4202,7 +4222,8 @@ DataflowRoutePart add_dataflow_route(df::Net& net, const DataflowModelRoute& rou
                                      const char* where, pipeline_internal::DataflowErrorSite site,
                                      bool joined, bool media,
                                      std::span<const DataflowLayoutRoute> layouts,
-                                     const std::string& suffix) {
+                                     const std::string& suffix,
+                                     const DataflowRouteBranches* branches) {
   const auto connect = [&](df::OutputRef from, df::InputRef to, const df::LinkPolicy& link) {
     if (const df::Status status = net.connect(from, to, link)) {
       pipeline_internal::throw_dataflow_error(*status, where, {}, site);
@@ -4211,7 +4232,7 @@ DataflowRoutePart add_dataflow_route(df::Net& net, const DataflowModelRoute& rou
   DataflowRoutePart part;
   df::PortSpec produced;
   const std::vector<std::uint32_t> ops = add_dataflow_model_ops(
-      net, route, loaded, head.spec, produced, joined, media, layouts, suffix);
+      net, route, loaded, head.spec, produced, joined, media, layouts, suffix, branches);
   const auto op = [&ops](std::size_t i) { return df::OperatorRef<df::Operator>{ops[i]}; };
   const df::OutputRef results = op(ops.size() - 1U).out();
   // The Outputs' links are connected first, so that the Session's report lists them first, as for

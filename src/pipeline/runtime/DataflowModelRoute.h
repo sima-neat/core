@@ -491,6 +491,19 @@ std::vector<DataflowJoinedInput> dataflow_joined_inputs(const DataflowModelRoute
                                                         const std::shared_ptr<void>& loaded,
                                                         pipeline_internal::df::MemoryKind memory);
 
+// "Float32 [1,512,128]": a tensor in messages.
+std::string dataflow_tensor_text(TensorDType dtype, const std::vector<std::int64_t>& shape);
+
+// The branches of a match in front of such a route (Model::RouteOptions::match_within): the first
+// operator has an input port per branch, in their order, on the match's outputs, and pairs their
+// messages as they come. Its output has the first one's stamp, and the oldest capture time of those
+// that are not reused.
+struct DataflowRouteBranches {
+  std::vector<pipeline_internal::df::PortSpec> ports; ///< per branch, as its producer gives it
+  std::vector<std::size_t> items;                     ///< per branch: which of `route.inputs`
+  std::uint64_t reused = 0;                           ///< a bit per branch
+};
+
 // Adds the route's operators to `net` for an input port of `input` (the Feed's spec), one per
 // stage. Returns their indices in stage order (each has one output; each one input, but the
 // first with `joined`, which has the input ports of dataflow_joined_inputs and reads `input`
@@ -500,11 +513,13 @@ std::vector<DataflowJoinedInput> dataflow_joined_inputs(const DataflowModelRoute
 // unlike layouts in front (DataflowLayoutRoute, each route checked by dataflow_layout_route_fact):
 // the image preproc and the BoxDecode kernel run each frame with its layout's kernel, found by
 // the frame's stream. `suffix`: after each operator's name, for a Net with several routes.
+// `branches`: a match is in front (`joined` is then not read).
 std::vector<std::uint32_t> add_dataflow_model_ops(
     pipeline_internal::df::Net& net, const DataflowModelRoute& route,
     const std::shared_ptr<void>& loaded, const pipeline_internal::df::PortSpec& input,
     pipeline_internal::df::PortSpec& output, bool joined = false, bool media = false,
-    std::span<const DataflowLayoutRoute> layouts = {}, const std::string& suffix = {});
+    std::span<const DataflowLayoutRoute> layouts = {}, const std::string& suffix = {},
+    const DataflowRouteBranches* branches = nullptr);
 
 // What feeds a route, or a match: a port, its spec, and the link from it.
 struct DataflowHead {
@@ -531,16 +546,16 @@ struct DataflowRoutePart {
   std::vector<std::uint32_t> fetches; ///< per Output
   DataflowHead results;
 };
-// Adds it to `net`. `joined`, `media`, `layouts` and `suffix` as add_dataflow_model_ops takes them.
+// Adds it to `net`. `joined` and what follows as add_dataflow_model_ops takes them; with
+// `branches`, `head` is the first one, and the caller connects the others to `first`.
 // Throws NeatError, naming `where` at `site`.
-DataflowRoutePart add_dataflow_route(pipeline_internal::df::Net& net,
-                                     const DataflowModelRoute& route,
-                                     const std::shared_ptr<void>& loaded, const DataflowHead& head,
-                                     std::span<const DataflowRouteOutput> outputs,
-                                     const char* where, pipeline_internal::DataflowErrorSite site,
-                                     bool joined = false, bool media = false,
-                                     std::span<const DataflowLayoutRoute> layouts = {},
-                                     const std::string& suffix = {});
+DataflowRoutePart
+add_dataflow_route(pipeline_internal::df::Net& net, const DataflowModelRoute& route,
+                   const std::shared_ptr<void>& loaded, const DataflowHead& head,
+                   std::span<const DataflowRouteOutput> outputs, const char* where,
+                   pipeline_internal::DataflowErrorSite site, bool joined = false,
+                   bool media = false, std::span<const DataflowLayoutRoute> layouts = {},
+                   const std::string& suffix = {}, const DataflowRouteBranches* branches = nullptr);
 
 // "" when `layout`, the route planned for another layout of a merge's cameras, runs behind the
 // operators of `route` (add_dataflow_model_ops with layouts): the same stages, and a BoxDecode

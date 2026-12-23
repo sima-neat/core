@@ -6,8 +6,9 @@
 // its stages (DataflowModelRoute.h). Each Input becomes one Feed with one link per Output it feeds
 // (a fan-out when there are several) and one Fetch per Output, on a Session of its own
 // (DataflowInputPort.cpp), in one Run state (DataflowRun.cpp). Inputs may also be the branches of
-// an Output that matches them by capture time (OutputOptions::match_within): what matches connect
-// is one Session (DataflowMatchRun.h). Everything else (other fan-in, other nodes) is not carried:
+// an Output that matches them by capture time (OutputOptions::match_within), or the inputs of a
+// Model that does (Model::RouteOptions::match_within): what matches connect is one Session
+// (DataflowMatchRun.h). Everything else (other fan-in, other nodes) is not carried:
 // the compiler says who and what (DataflowNotCarried), and the build throws it
 // (DataflowBackendSelect.cpp). Here: qualification, endpoint names, the mapping of RunOptions and
 // OutputOptions to link depths and policies, and each Input's memory (InputOptions::memory_policy
@@ -69,7 +70,18 @@ struct __attribute__((visibility("hidden"))) DataflowGraphView {
     std::string stream_id;            // the edge's stream identity, or its link options'
     int max_inflight_per_stream = -1; // GraphLinkOptions' (a RealtimeLatestByStream edge's caps)
     int max_inflight_total = -1;
+    std::string to_endpoint; // the name of what it enters: of a Model's Graph, the input
   };
+  // A Model's Graph among the vertices (Model::graph()).
+  struct ModelGraph {
+    std::size_t vertex = 0;              // its first stage
+    std::string model;                   // as its package names it
+    std::vector<std::string> inputs;     // their names, in the order of a pushed frame's tensors
+    std::vector<TensorConstraint> specs; // of the inputs
+    InputOptions input;  // the first one's, which the Model's own build gives its Input
+    OutputOptions match; // RouteOptions::match_within and reuse_last
+  };
+  std::vector<ModelGraph> model_graphs;
   bool model_route = false; // Graph::input_route_processor_
   // That processor only checks and stamps a frame's tensors and returns them together
   // (InputRouteProcessor::forwards_tensors): the Run calls it in front of the route.
@@ -105,6 +117,35 @@ struct __attribute__((visibility("hidden"))) DataflowGraphView {
   std::string element_prefix;
   std::string element_suffix;
 };
+
+namespace {
+
+// The Model's Graph that `fragment` of `vertices` is; none for another fragment.
+std::optional<DataflowGraphView::ModelGraph>
+model_graph(const FragmentPlan& fragment, std::span<const std::shared_ptr<Node>> vertices) {
+  const ModelRouteOptionsProvenance& route = fragment.provenance.model_route;
+  if (!route.present || !fragment.boundary_hints) {
+    return std::nullopt;
+  }
+  const FragmentBoundaryHints& hints = *fragment.boundary_hints;
+  DataflowGraphView::ModelGraph out;
+  out.vertex = fragment.graph_start;
+  if (out.vertex < vertices.size() &&
+      dynamic_cast<const Input*>(vertices[out.vertex].get()) != nullptr) {
+    ++out.vertex; // RouteOptions::include_input
+  }
+  out.model = hints.model_name;
+  out.inputs = hints.ingress_endpoint_names;
+  out.specs = hints.ingress_specs;
+  if (!hints.ingress_inputs.empty()) {
+    out.input = hints.ingress_inputs.front();
+  }
+  out.match.match_within = route.match_within;
+  out.match.reuse_last = route.reuse_last;
+  return out;
+}
+
+} // namespace
 
 DataflowGraphView DataflowGraphAccess::view(const Graph& graph) {
   const auto composition = graph.composition_view_for_internal_compile();
@@ -146,6 +187,10 @@ DataflowGraphView DataflowGraphAccess::view(const Graph& graph) {
     }
   }
   for (const auto& fragment : composition.fragments) {
+    if (std::optional<DataflowGraphView::ModelGraph> model =
+            model_graph(fragment, composition.vertices)) {
+      out.model_graphs.push_back(std::move(*model));
+    }
     // Model::preprocess(), inference(), postprocess() and graph() attach the model's identity to
     // the vertices they add (ModelAccess::build_stage_graph_fragment).
     if (fragment.provenance.model_id.empty()) {
@@ -161,7 +206,8 @@ DataflowGraphView DataflowGraphAccess::view(const Graph& graph) {
         {edge.from, edge.to, edge.kind == Graph::CompositionEdgeKind::ImplicitLinear,
          edge.link_options.policy,
          edge.stream_id.empty() ? edge.link_options.stream_id : edge.stream_id,
-         edge.link_options.max_inflight_per_stream, edge.link_options.max_inflight_total});
+         edge.link_options.max_inflight_per_stream, edge.link_options.max_inflight_total,
+         edge.endpoint ? edge.endpoint->to_endpoint : std::string()});
   }
   for (const auto& named : composition.named_fragments) {
     out.named_fragments.push_back({named.start, named.end, named.name, named.user_named});
@@ -197,7 +243,15 @@ void DataflowGraphAccess::refuse_match(const Graph& graph, const char* where) {
     if (output && sets_match(output->options())) {
       const std::string& name = output->endpoint_name();
       throw_match_mistake(where ? where : "Graph::build",
-                          match_on_gstreamer(name.empty() ? "output" : name, output->options()));
+                          match_on_gstreamer({name.empty() ? "output" : name}, output->options()));
+    }
+  }
+  const auto composition = graph.composition_view_for_internal_compile();
+  for (const auto& fragment : composition.fragments) {
+    if (const auto model = model_graph(fragment, composition.vertices);
+        model && sets_match(model->match)) {
+      throw_match_mistake(where ? where : "Graph::build",
+                          match_on_gstreamer({model->model, true}, model->match));
     }
   }
 }
@@ -209,7 +263,7 @@ DataflowGraphAccess::model_origin(const Graph& graph) {
 
 std::shared_ptr<const pipeline_internal::InputRouteProcessor>
 DataflowGraphAccess::input_route(const Graph& graph) {
-  return graph.input_route_processor_;
+  return model_origin(graph) ? graph.input_route_processor_ : nullptr;
 }
 
 #if defined(SIMANEAT_WITH_DATAFLOW)
@@ -252,8 +306,8 @@ struct Qualification {
   // components; empty otherwise. Such a graph has no public Input but those of its merges and its
   // matches.
   CameraGraph camera;
-  // An Output that sets match_within, or a combine_policy (`policy`: ByFrame or ByPts), and what is
-  // connected to it.
+  // An Output that sets match_within, or a combine_policy (`policy`: ByFrame or ByPts), or a Model
+  // whose RouteOptions set match_within (`model`), and what is connected to it.
   struct Match {
     // What gives a branch's items: the vertex, and which Input (of `inputs`), Model (of `models`)
     // or camera (of camera.chains) that is.
@@ -262,17 +316,27 @@ struct Qualification {
       DataflowMatchConfig::From from = DataflowMatchConfig::From::Input;
       std::size_t index = 0;
     };
-    std::size_t vertex = 0;
-    std::string name;                  // the Output's, for messages
+    std::size_t vertex = 0;            // the Output's, or the Model's first stage
+    std::string name;                  // the Output's or the Model's, for messages
     std::vector<MatchBranch> branches; // in the order they were connected
     std::vector<Source> sources;       // per branch
     std::vector<std::size_t> edges;    // per branch: the edge that orders it
     std::vector<std::size_t> outputs;  // where the matches go (into `outputs`)
     CombinePolicy policy = CombinePolicy::None;
+    const DataflowGraphView::ModelGraph* model = nullptr; // null: an Output
+    std::vector<std::size_t> stages;                      // the Model's, in chain order
+    MatchSubject subject() const {
+      return {name, model != nullptr};
+    }
+    // Its branch `branch` in a text.
+    std::string branch_text(const std::string& branch) const {
+      return (model ? "input \"" : "branch \"") + branch + "\" of " + subject().text();
+    }
   };
   std::vector<Match> matches;
   std::optional<MatchMistake> mistake; // the application's, thrown as it is
-  // Whether `vertex` is an Output that matches: what is connected to it is a branch.
+  // Whether `vertex` is an Output, or the first stage of a Model, that matches: what is connected
+  // to it is a branch.
   bool matching(std::size_t vertex) const {
     return std::any_of(matches.begin(), matches.end(),
                        [vertex](const Match& match) { return match.vertex == vertex; });
@@ -288,6 +352,13 @@ std::string match_output_name(const DataflowGraphView& view, std::size_t vertex)
   const auto listed = std::find_if(view.output_names.begin(), view.output_names.end(),
                                    [vertex](const auto& entry) { return entry.second == vertex; });
   return listed == view.output_names.end() ? "output" : listed->first;
+}
+
+// The match_within and reuse_last of `match`: the Output's, or the Model's.
+const OutputOptions& match_options(const DataflowGraphView& view,
+                                   const Qualification::Match& match) {
+  return match.model ? match.model->match
+                     : static_cast<const Output&>(*view.vertices[match.vertex]).options();
 }
 
 // The public endpoints of the graph and who feeds whom, after compile_public_graph's boundary
@@ -336,18 +407,39 @@ Qualification qualify(const DataflowGraphView& view) {
       continue;
     }
     q.mistake =
-        match_options_mistake(name, output->options(), view.origin || view.model_stage[vertex]);
+        match_options_mistake({name}, output->options(), view.origin || view.model_stage[vertex]);
     if (q.mistake) {
       return q;
     }
     q.matches.push_back({.vertex = vertex, .name = name});
+  }
+  bool model_matches = false;
+  for (const DataflowGraphView::ModelGraph& model : view.model_graphs) {
+    std::vector<std::string> connected;
+    for (const DataflowGraphView::Edge& edge : view.edges) {
+      if (edge.to == model.vertex && !edge.implicit) {
+        connected.push_back(edge.to_endpoint);
+      }
+    }
+    q.mistake = model_inputs_mistake({model.model, true}, model.match, model.inputs, connected);
+    if (q.mistake) {
+      return q;
+    }
+    if (model.match.match_within) {
+      model_matches = true;
+      q.matches.push_back({.vertex = model.vertex, .name = model.model, .model = &model});
+    }
   }
   // A Graph whose Model processes its own input. A Model's own build of a model whose inputs
   // are checked, stamped and handed on together qualifies as any model route does: the Run calls
   // those checks in front of the route (DataflowRun.cpp). Not carried: such a Graph that is not a
   // Model's own build, a model whose inputs are each prepared by a pipeline of their own, and
   // one whose input goes to the MLA as it is pushed.
-  if (view.model_route && !(view.origin && view.route_forwards)) {
+  if (model_matches && !view.route_forwards) {
+    q.mistake = model_without_common_stage(q.matches.back().subject());
+    return q;
+  }
+  if (view.model_route && !model_matches && !(view.origin && view.route_forwards)) {
     if (!view.origin) {
       decline(kThisGraph,
               "its Model processes its own input (Model::graph() with an input route): run it with "
@@ -521,17 +613,22 @@ Qualification qualify(const DataflowGraphView& view) {
   const auto add_branch = [&](Path& path, std::size_t m, std::size_t e) {
     Qualification::Match& match = q.matches[m];
     const DataflowGraphView::Edge& edge = view.edges[e];
-    const std::string branch = "branch \"" + path.name + "\" of Output \"" + match.name + "\"";
     if (path.match != kNoMatch) {
-      decline("Output \"" + q.matches[path.match].name + "\"",
-              "its matches go on into Output \"" + match.name +
-                  "\" (another match), and on this backend a match goes to Outputs only");
+      decline(q.matches[path.match].subject().text(),
+              "its matches go on into " + match.subject().text() +
+                  " (another match), and on this backend a match goes to Outputs only");
       return false;
     }
+    const std::string from = path.name.empty() ? text(path.start) : "\"" + path.name + "\"";
+    if (match.model) {
+      path.name = edge.to_endpoint;
+    }
+    const std::string branch = match.branch_text(path.name);
     if (edge.policy != GraphLinkPolicy::Default) {
       q.mistake = {error_codes::kOptionOutOfRange,
-                   "the link of \"" + path.name + "\" into Output \"" + match.name +
-                       "\" has a GraphLinkPolicy, and a match keeps its own items",
+                   "the link of " + from + " into " +
+                       (match.model ? branch : match.subject().text()) +
+                       " has a GraphLinkPolicy, and a match keeps its own items",
                    "connect it without options"};
       return false;
     }
@@ -546,7 +643,7 @@ Qualification qualify(const DataflowGraphView& view) {
     }
     const auto at =
         std::upper_bound(match.edges.begin(), match.edges.end(), e) - match.edges.begin();
-    match.branches.insert(match.branches.begin() + at, {path.name, text(path.start)});
+    match.branches.insert(match.branches.begin() + at, {path.name, text(path.start), path.start});
     match.sources.insert(match.sources.begin() + at, {.vertex = path.start});
     match.edges.insert(match.edges.begin() + at, e);
     path.match = m;
@@ -565,6 +662,9 @@ Qualification qualify(const DataflowGraphView& view) {
     if (matching != q.matches.end() &&
         !add_branch(path, static_cast<std::size_t>(matching - q.matches.begin()), e)) {
       return false;
+    }
+    if (matching != q.matches.end() && matching->model) {
+      return true; // the Model's stages follow the match: links of their own
     }
     if (edge.policy != GraphLinkPolicy::Default) {
       if (!camera || edge.policy != GraphLinkPolicy::RealtimeLatestByStream ||
@@ -623,27 +723,6 @@ Qualification qualify(const DataflowGraphView& view) {
       return q;
     }
   }
-  std::vector<bool> matched(q.outputs.size(), false); // fed by a match
-  for (const Qualification::Match& match : q.matches) {
-    q.mistake = match_branches_mistake(
-        match.name, static_cast<const Output&>(*view.vertices[match.vertex]).options(),
-        match.branches);
-    if (q.mistake) {
-      return q;
-    }
-    for (const std::size_t output : match.outputs) {
-      const std::size_t vertex = q.outputs[output];
-      if (matched[output] || (vertex != match.vertex &&
-                              std::any_of(links.begin(), links.end(), [vertex](const auto& link) {
-                                return link.second == vertex;
-                              }))) {
-        decline("node " + text(vertex), "it has more than one producer (fan-in)");
-        return q;
-      }
-      matched[output] = true;
-    }
-  }
-
   const auto successors = [&links](std::size_t vertex) {
     std::vector<std::size_t> next;
     for (const auto& [from, to] : links) {
@@ -653,6 +732,53 @@ Qualification qualify(const DataflowGraphView& view) {
     }
     return next;
   };
+  // The stages of a Model behind its match, one line, and the Outputs of its results; false when
+  // they are not that.
+  const auto walk_matched_model = [&](Qualification::Match& match) {
+    std::vector<std::size_t> next{match.vertex};
+    while (next.size() == 1U && kind[next.front()] == Kind::Fragment &&
+           match.stages.size() < fragments.size()) {
+      match.stages.push_back(next.front());
+      next = successors(match.stages.back());
+    }
+    if (next.empty()) {
+      decline("node " + text(match.stages.back()), "it is connected to no Output");
+      return false;
+    }
+    for (const std::size_t to : next) {
+      if (const auto other = std::find_if(q.matches.begin(), q.matches.end(),
+                                          [to](const auto& m) { return m.vertex == to; });
+          other != q.matches.end()) {
+        q.mistake = matched_results_matched(match.subject(), other->subject());
+        return false;
+      }
+      if (kind[to] != Kind::Out) {
+        decline("node " + text(to), "it is behind " + match.subject().text() +
+                                        ", which matches its inputs, and on this backend the "
+                                        "results of such a Model go to Outputs only");
+        return false;
+      }
+      match.outputs.push_back(output_of[to]);
+    }
+    return true;
+  };
+  std::vector<bool> matched(q.outputs.size(), false); // fed by a match
+  for (Qualification::Match& match : q.matches) {
+    q.mistake = match_branches_mistake(match.subject(), match_options(view, match), match.branches);
+    if (q.mistake || (match.model && !walk_matched_model(match))) {
+      return q;
+    }
+    for (const std::size_t output : match.outputs) {
+      const std::size_t vertex = q.outputs[output];
+      const auto links_in = std::count_if(
+          links.begin(), links.end(), [vertex](const auto& link) { return link.second == vertex; });
+      if (matched[output] || (vertex != match.vertex && links_in > (match.model ? 1 : 0))) {
+        decline("node " + text(vertex), "it has more than one producer (fan-in)");
+        return q;
+      }
+      matched[output] = true;
+    }
+  }
   // The RealtimeLatestByStream edge the link from -> to passes; kNoEdge: none.
   const auto realtime_at = [&](std::size_t from, std::size_t to) {
     for (std::size_t l = 0; l < links.size(); ++l) {
@@ -717,8 +843,14 @@ Qualification qualify(const DataflowGraphView& view) {
           source.index = input_of[source.vertex];
           continue;
         }
-        const std::string branch =
-            "branch \"" + match.branches[k].name + "\" of Output \"" + match.name + "\"";
+        const std::string branch = match.branch_text(match.branches[k].name);
+        if (match.model) {
+          decline(branch, "it comes from node " + match.branches[k].from +
+                              ", and the inputs that a Model matches take on this backend what is "
+                              "pushed into Inputs: pull these items, and push them with their "
+                              "stamp");
+          return false;
+        }
         const std::vector<CameraChain>& chains = q.camera.chains;
         // The Inputs and cameras whose items the branch's Model takes: one, or its results would
         // not say whose they are.
@@ -1833,13 +1965,66 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
   }
 }
 
+// The elements of a tensor of `shape`; negative when it is not fixed.
+std::int64_t elements(const std::vector<std::int64_t>& shape) {
+  std::int64_t count = 1;
+  for (const std::int64_t dim : shape) {
+    count = dim < 1 || count < 0 ? -1 : count * dim;
+  }
+  return count;
+}
+
+// The Model of `found` behind its match into `match`: its route, which of its inputs each branch
+// is, and a branch that is used once first. False with `why` set when Dataflow does not carry it.
+bool plan_matched_model(const DataflowGraphView& view, const Qualification& q,
+                        const Qualification::Match& found, DataflowMatchConfig& match,
+                        DataflowNotCarried* why) {
+  const std::vector<std::string>& inputs = found.model->inputs;
+  std::vector<std::shared_ptr<Node>> route{nodes::Input(found.model->input)};
+  for (const std::size_t stage : found.stages) {
+    route.push_back(view.vertices[stage]);
+  }
+  for (const std::size_t o : found.outputs) {
+    route.push_back(view.vertices[q.outputs[o]]);
+    if (static_cast<const Output&>(*route.back()).options().drop) {
+      *why = {error_codes::kOptionOutOfRange, "option OutputOptions::drop behind a model",
+              "it makes the route's last link drop frames, which Core does not count"};
+      return false;
+    }
+  }
+  match.model = plan_dataflow_model_route(route, view.options, found.model->input, {}, why);
+  if (!match.model) {
+    return false;
+  }
+  if (match.model->inputs.size() != inputs.size()) {
+    throw_match_mistake("Graph::build", model_without_common_stage(found.subject()));
+  }
+  for (DataflowMatchConfig::Branch& branch : match.branches) {
+    branch.item = static_cast<std::size_t>(std::find(inputs.begin(), inputs.end(), branch.name) -
+                                           inputs.begin());
+    // The route's shape has the same bytes, not always the same rank.
+    const DataflowModelRoute::PackedInput& takes = match.model->inputs[branch.item];
+    branch.shape = takes.shape;
+    if (branch.item < found.model->specs.size()) {
+      const std::vector<std::int64_t>& stated = found.model->specs[branch.item].shape;
+      if (elements(stated) == elements(takes.shape)) {
+        branch.shape = stated;
+      }
+    }
+  }
+  const auto once = std::find_if(match.branches.begin(), match.branches.end(),
+                                 [](const auto& branch) { return !branch.reuse; });
+  std::rotate(match.branches.begin(), once, std::next(once));
+  return true;
+}
+
 // The matches of the graph into `config.matched`: every match with an Input or a camera in common
-// with another one is in the same component, which is one Session.
-void group_matches(const DataflowGraphView& view, const Qualification& q,
-                   DataflowRunConfig& config) {
+// with another one is in the same component, which is one Session. False with `why` set when
+// Dataflow does not carry the Model of one.
+bool group_matches(const DataflowGraphView& view, const Qualification& q, DataflowRunConfig& config,
+                   DataflowNotCarried* why) {
   for (const Qualification::Match& found : q.matches) {
-    const OutputOptions& options =
-        static_cast<const Output&>(*view.vertices[found.vertex]).options();
+    const OutputOptions& options = match_options(view, found);
     DataflowMatchConfig match{.name = found.name,
                               .within = options.match_within.value_or(std::chrono::milliseconds{0}),
                               .policy = found.policy,
@@ -1868,6 +2053,9 @@ void group_matches(const DataflowGraphView& view, const Qualification& q,
         ++config.inputs[source.index].match_links;
       }
       component.inputs.insert(match.branches.back().source);
+    }
+    if (found.model && !plan_matched_model(view, q, found, match, why)) {
+      return false;
     }
     const auto in_common = [](const std::set<std::size_t>& a, const std::set<std::size_t>& b) {
       return std::any_of(a.begin(), a.end(), [&b](std::size_t i) { return b.contains(i); });
@@ -1903,6 +2091,58 @@ void group_matches(const DataflowGraphView& view, const Qualification& q,
         if (branch.of_camera()) {
           branch.source = static_cast<std::size_t>(
               std::distance(component.cameras.begin(), component.cameras.find(branch.source)));
+        }
+      }
+    }
+  }
+  return true;
+}
+
+// Input `i` as a branch of Models that match their inputs: what it declares, or the tensor the
+// Model's input takes when it declares none. Throws the build's misconfig.input_shape for one that
+// is not that tensor.
+void fit_matched_input(DataflowRunConfig& config, std::size_t i) {
+  DataflowInputConfig& input = config.inputs[i];
+  const auto fit = [&](const DataflowMatchConfig& match,
+                       const DataflowMatchConfig::Branch& branch) {
+    const DataflowModelRoute::PackedInput& takes = match.model->inputs[branch.item];
+    (match.model->ev74_input ? input.matched_on_ev74 : input.matched_on_a65) = true;
+    // A device pool whatever was declared: the kernels read its slots in place.
+    input.input.memory_policy = pipeline_internal::legacy_input_memory_policy(
+        input.matched_on_ev74 ? pipeline_internal::InputMemoryTarget::Cma
+                              : pipeline_internal::InputMemoryTarget::Dms0);
+    std::string fact;
+    std::optional<DataflowInputBinding> declared = bind_dataflow_input(
+        input.input, nullptr, &fact, {config.where.c_str(), error_codes::kInputShape});
+    if (!declared) {
+      if (fact.empty()) {
+        input.input.payload_type = PayloadType::Tensor;
+        input.input.shape = branch.shape;
+        input.input.dtype = takes.dtype;
+      }
+      return; // else refused with every Input whose declaration does not bind
+    }
+    const auto* spec = std::get_if<df::TensorSpec>(&declared->spec.payload);
+    if (spec && std::holds_alternative<df::Dense>(spec->layout) &&
+        declared->planes == DataflowInputBinding::Planes::None && declared->dtype == takes.dtype &&
+        std::all_of(spec->shape.dims.begin(), spec->shape.dims.begin() + spec->shape.rank,
+                    [](const df::Dim& dim) { return dim.fixed(); }) &&
+        df::slot_bytes(declared->spec) == takes.bytes) {
+      return;
+    }
+    throw_match_mistake(config.where,
+                        {error_codes::kInputShape,
+                         "Input \"" + (input.names.empty() ? std::string() : input.names.front()) +
+                             "\" declares " + declared->text + ", and input \"" + branch.name +
+                             "\" of " + MatchSubject{match.name, true}.text() + " takes " +
+                             dataflow_tensor_text(takes.dtype, branch.shape),
+                         "remove the InputOptions: the Model declares them"});
+  };
+  for (const DataflowMatchedConfig& component : config.matched) {
+    for (const DataflowMatchConfig& match : component.matches) {
+      for (const DataflowMatchConfig::Branch& branch : match.branches) {
+        if (match.model && branch.from == DataflowMatchConfig::From::Input && branch.source == i) {
+          fit(match, branch);
         }
       }
     }
@@ -2028,7 +2268,9 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
   if (!shared.empty()) {
     throw std::runtime_error(shared);
   }
-  group_matches(view, q, config);
+  if (!group_matches(view, q, config, why)) {
+    return config;
+  }
   config.input_names = sorted_union(config.inputs);
   config.output_names = sorted_union(config.outputs);
   // The path GStreamer takes for the same graph: a connected or named graph is a graph Run, a plain
@@ -2182,6 +2424,7 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
     if (!models.empty() && !plan_input_models(view, q, models, config, input, why)) {
       return config;
     }
+    fit_matched_input(config, i);
     // A declared shape allows Run::alloc, whose slot the application holds while a push takes
     // another: the pool is sized for both.
     input.feed_loans = input.input.shape.empty() ? 1U : 2U;

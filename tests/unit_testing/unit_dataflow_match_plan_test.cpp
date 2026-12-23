@@ -12,21 +12,31 @@
 #include "nodes/groups/RtspEncodedInput.h"
 #include "nodes/io/CameraInput.h"
 #include "nodes/io/Input.h"
+#include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
+#include "pipeline/NeatError.h"
 #include "pipeline/runtime/DataflowGraphCompiler.h"
 #include "pipeline/runtime/DataflowMediaSource.h"
 #include "pipeline/runtime/DataflowModelRoute.h"
 #include "test_main.h"
 #include "test_utils.h"
 
+#include <unistd.h>
+
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -563,6 +573,214 @@ void several_inputs_rows(const std::string& package) {
                    "a Model of several inputs");
 }
 
+Model tensor_model(const std::string& package) {
+  Model::Options options;
+  options.preprocess.kind = InputKind::Tensor;
+  return Model(package, options);
+}
+
+Model::RouteOptions route(std::optional<std::chrono::milliseconds> within,
+                          std::map<std::string, std::chrono::milliseconds> reuse = {}) {
+  Model::RouteOptions out;
+  out.match_within = within;
+  out.reuse_last = std::move(reuse);
+  return out;
+}
+
+// The application's mistake in `graph`: its code and its text.
+std::string mistake(const Graph& graph) {
+  try {
+    (void)plan(graph);
+  } catch (const NeatError& e) {
+    return e.report().error_code + ": " + e.what();
+  }
+  return "planned";
+}
+
+// A Model whose RouteOptions match its inputs: an Input per input, or fewer, each a branch.
+void matched_model_rows(const std::string& package) {
+  Model model = tensor_model(package);
+  const Graph graph = model.graph(route(20ms));
+  const std::vector<std::string> names = graph.inputs();
+  const std::size_t n = names.size();
+  require(n >= 2U, "the package is of a Model of several inputs");
+  const auto objects = nodes::Output("objects");
+  // The branches of the first `count` inputs, connected from the last one to the first.
+  const auto behind = [&](const Graph& to, std::size_t count) {
+    Graph app;
+    for (std::size_t i = count; i-- > 0U;) {
+      app.connect(nodes::Input(names[i]), to);
+    }
+    app.connect(to, objects);
+    return app;
+  };
+  std::map<std::string, std::chrono::milliseconds> reuse;
+  for (std::size_t i = 1; i < n; ++i) {
+    reuse[names[i]] = 100ms;
+  }
+  for (const bool reused : {false, true}) {
+    const Graph fragment = model.graph(route(20ms, reused ? reuse : decltype(reuse){}));
+    const runtime::DataflowRunConfig config = plan(behind(fragment, n));
+    require(config.matched.size() == 1U && config.matched[0].matches.size() == 1U, "one Session");
+    const runtime::DataflowMatchConfig& match = config.matched[0].matches[0];
+    require(match.model && match.model->inputs.size() == n && !match.name.empty(), "of the Model");
+    // As connected; with the last ones reused, the one used once is first.
+    std::string expected = match.name + "(";
+    for (std::size_t k = 0; k < n; ++k) {
+      const std::size_t i = reused ? (k == 0U ? 0U : n - k) : n - 1U - k;
+      expected += (k == 0U ? "" : " ") + names[i] + (reused && i != 0U ? "*" : "");
+      require(match.branches.at(k).item == i, "which of the Model's inputs a branch is");
+    }
+    require_text(text(config, match), expected + ")->[objects]");
+    for (const runtime::DataflowInputConfig& in : config.inputs) {
+      const auto i = std::find(names.begin(), names.end(), in.names.front()) - names.begin();
+      require(in.input.shape == model.input_specs().at(i).shape &&
+                  in.input.dtype == model.input_specs().at(i).dtypes.front() &&
+                  in.matched_on_ev74 == match.model->ev74_input &&
+                  in.matched_on_a65 != in.matched_on_ev74,
+              "an Input without options has its input's tensor: " + in.names.front());
+    }
+  }
+  {
+    // Saved and loaded: the same graph.
+    const auto file = std::filesystem::temp_directory_path() /
+                      ("matched_model_" + std::to_string(::getpid()) + ".json");
+    const auto saved = [&file](const Graph& app) {
+      app.save(file.string());
+      std::ostringstream out;
+      out << std::ifstream(file).rdbuf();
+      return out.str();
+    };
+    const std::string once = saved(behind(model.graph(route(20ms, {{names[0], 5ms}})), n));
+    require_contains(once, "\"match_within_ms\":20,\"reuse_last_ms\":{\"" + names[0] + "\":5}",
+                     "the options as saved");
+    require(saved(Graph::load(file.string())) == once, "loaded and saved again: the same file");
+    std::filesystem::remove(file);
+  }
+  {
+    // An Input that is also a branch of an Output's match: one Session, two matches.
+    const auto first = nodes::Input(names[0]);
+    const auto scene = nodes::Output("scene", {.match_within = 20ms, .reuse_last = {}});
+    Graph app;
+    app.connect(first, graph).connect(first, scene).connect(input("cloud"), scene);
+    for (std::size_t i = 1; i < n; ++i) {
+      app.connect(nodes::Input(names[i]), graph);
+    }
+    app.connect(graph, objects);
+    require(plan(app).matched.size() == 1U && plan(app).matched[0].matches.size() == 2U,
+            "a Model and an Output that match one Input");
+  }
+
+  // What is refused, each with its code, its fact and its hint.
+  const std::string m = plan(behind(graph, n)).matched[0].matches[0].name;
+  const std::string subject = "model \"" + m + "\"";
+  const auto refused = [&](const Graph& app, const char* code, const std::string& fact,
+                           const std::string& hint = {}) {
+    const std::string text = mistake(app);
+    require_contains(text, std::string(code) + ": ", fact);
+    require_contains(text, "Graph::build: " + fact, fact);
+    require_contains(text, hint, fact);
+  };
+  constexpr const char* kShape = error_codes::kPipelineShape;
+  constexpr const char* kOption = error_codes::kOptionOutOfRange;
+  std::string listed;
+  for (const std::string& name : names) {
+    listed += (listed.empty() ? "\"" : ", \"") + name + "\"";
+  }
+  std::map<std::string, std::chrono::milliseconds> every = reuse;
+  every[names[0]] = 100ms;
+  refused(
+      behind(model.graph(), n), kShape,
+      "inputs \"" + names[n - 1U] + "\" and \"" + names[n - 2U] + "\" of " + subject +
+          " come from different branches, and nothing says which of their items belong together",
+      "set RouteOptions::match_within to match them by capture time, or push all inputs "
+      "together with Model::build");
+  refused(behind(graph, n - 1U), kShape,
+          "nothing reaches input \"" + names[n - 1U] + "\" of " + subject + "; its inputs are " +
+              listed,
+          "connect a branch to every input");
+  refused(behind(model.graph(route({}, reuse)), n), kOption,
+          subject + " sets reuse_last without match_within");
+  refused(behind(model.graph(route(-1ms)), n), kOption, subject + ": match_within is -1 ms",
+          "give 0 or more");
+  refused(behind(model.graph(route(20ms, {{"click", 1ms}})), n), kOption,
+          "reuse_last of " + subject + " names \"click\"; its inputs are ");
+  refused(behind(model.graph(route(20ms, every)), n), kOption,
+          "every branch of " + subject + " is in reuse_last, so nothing starts a result",
+          "remove one");
+  {
+    const auto one = nodes::Input("one");
+    Graph app;
+    for (const std::string& name : names) {
+      const auto named = nodes::Output(name);
+      app.connect(one, named).connect(named, graph);
+    }
+    app.connect(graph, objects);
+    refused(app, kShape,
+            subject + " sets match_within, but all its inputs come from node Input 'one'",
+            "connect a second branch, or remove match_within");
+  }
+  {
+    const auto scene = nodes::Output("scene", {.match_within = 20ms, .reuse_last = {}});
+    Graph app = behind(graph, n);
+    app.connect(objects, scene).connect(input("cloud"), scene);
+    refused(app, kShape,
+            "the results of " + subject +
+                ", which matches its inputs, go on into Output \"scene\" (another match)",
+            "pull them, and push them with their stamp");
+  }
+  // In place of the Input of the first one: another source, a declaration, a link's policy.
+  const auto with_first = [&](const Graph& first, const GraphLinkOptions& link = {}) {
+    Graph app;
+    app.connect(first, graph, link);
+    for (std::size_t i = 1; i < n; ++i) {
+      app.connect(nodes::Input(names[i]), graph);
+    }
+    app.connect(graph, objects);
+    return app;
+  };
+  const auto declared = [&](const InputOptions& options) {
+    Graph first;
+    first.add(nodes::Input(names[0], options));
+    return first;
+  };
+  GraphLinkOptions realtime;
+  realtime.policy = GraphLinkPolicy::RealtimeLatestByStream;
+  refused(with_first(declared({}), realtime), kOption,
+          "the link of \"" + names[0] + "\" into input \"" + names[0] + "\" of " + subject +
+              " has a GraphLinkPolicy, and a match keeps its own items",
+          "connect it without options");
+  InputOptions other;
+  other.shape = {2, 7};
+  other.dtype = TensorDType::Float32;
+  refused(with_first(declared(other)), error_codes::kInputShape,
+          "Input \"" + names[0] + "\" declares ", "remove the InputOptions");
+  refused(with_first(declared(other)), error_codes::kInputShape,
+          "Input \"" + names[0] + "\" declares ",
+          "input \"" + names[0] + "\" of " + subject + " takes ");
+  Graph frames;
+  frames.connect(camera("cam0"), nodes::Output(names[0]));
+  require_contains(refusal(with_first(frames)),
+                   "input \"" + names[0] + "\" of " + subject +
+                       " is not carried by the Dataflow "
+                       "backend: it comes from node CameraInput",
+                   "a camera's frames");
+  require_neat_error([&] { (void)model.build(route(20ms)); }, kShape,
+                     "Model::build: " + subject +
+                         " sets match_within, but Model::build pushes all its inputs together",
+                     "connect a branch to each input of Model::graph(route)");
+  // A second Graph of the Model: connect() refuses it.
+  std::string second;
+  try {
+    Graph app = behind(graph, n);
+    app.connect(model.graph(route(20ms)), nodes::Output("more"));
+  } catch (const std::exception& e) {
+    second = e.what();
+  }
+  require_contains(second, "call Model::graph(route) once and connect that Graph to every branch",
+                   "a second Graph of the Model");
+}
+
 } // namespace
 
 RUN_TEST("unit_dataflow_match_plan_test", ([] {
@@ -573,10 +791,15 @@ RUN_TEST("unit_dataflow_match_plan_test", ([] {
              camera_format_rows(package);
              model_rows(package);
              pushed_model_rows(package);
+             Graph app;
+             app.connect(input("in"), tensor_model(package).graph(route(20ms)));
+             require_contains(mistake(app), "sets match_within and has one input",
+                              "a Model of one input");
            } else {
              std::cout << "[SKIP] a Model behind a camera or an Input: no SIMA_YOLO_TAR\n";
            }
            if (const char* package = std::getenv("SIMA_TEST_INPUTS_MODEL_PACKAGE")) {
              several_inputs_rows(package);
+             matched_model_rows(package);
            }
          }));

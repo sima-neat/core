@@ -16,6 +16,16 @@
 // A push waits while the Model's link is full; the match takes the pushed item at once, and keeps
 // it until the Model gives its result (held_of_pushed).
 //
+// A Model that matches its inputs (Model::RouteOptions::match_within) is behind its match, which
+// gives each item on an output of its own and no Set:
+//
+//   Input ── Feed ─ queue_depth ─┐ ┌───────────┐ Each: 1 ┌──────────────────┐ 1
+//   Input ── Feed ─ queue_depth ─┴>│ TimeMatch ├────────>│ pre stage ─> MLA ├─> ... ─ depth ─>
+//   Fetch
+//                                  └───────────┘  per input └──────────────────┘   per Output
+//
+// Nothing is copied on the way: a kernel of the pre stage reads the slot its Input's push wrote.
+//
 // What is here is the matches' part of that Session: the Feeds and the Models behind them, the
 // TimeMatches and the Fetches behind them, and what a push and a pull read of them. A group of
 // Inputs alone is a Session of its own (start_dataflow_match). A group with a camera is part of the
@@ -64,12 +74,15 @@ struct DataflowMatchRun {
     std::shared_ptr<const std::vector<std::string>> names; ///< its branches'
     /// Per branch: what a pull reads its items by; null for a camera's.
     std::vector<const DataflowInputPort::Bound*> bound;
+    /// With a Model: what a pull reads its results by, until bind makes the Bound of it.
+    DataflowInputBinding results;
   };
-  // One of its Outputs: a match's; or, with `bound`, one of an Input with Models or of such a
-  // Model, which gives the items themselves.
+  static constexpr std::size_t kNoMatch = static_cast<std::size_t>(-1);
+  // One of its Outputs: a match's; or, with `bound`, one of an Input with Models, of such a Model,
+  // or of a Model behind a match (`match` as well), which gives the items themselves.
   struct Fetched {
-    std::size_t output = 0; ///< DataflowRunConfig::outputs
-    std::size_t match = 0;  ///< `matches`
+    std::size_t output = 0;       ///< DataflowRunConfig::outputs
+    std::size_t match = kNoMatch; ///< `matches`
     df::FetchRef fetch;
     DataflowInputPort::Bound* bound = nullptr;
     const DataflowPublishTimes* times = nullptr; ///< of a Model: when its items were pushed
@@ -104,7 +117,7 @@ struct DataflowMatchRun {
                                const char* where);
 
   // Why a pull of `match` found nothing in `waited_ms`, from what its branches gave so far.
-  std::string timeout_reason(const Match& match, int waited_ms) const;
+  std::string timeout_reason(const Fetched& output, int waited_ms) const;
   // The branch whose end ended `match`; null when none has ended.
   const DataflowMatchConfig::Branch* ended_branch(const Match& match) const;
 

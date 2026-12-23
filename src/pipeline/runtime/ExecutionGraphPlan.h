@@ -16,14 +16,17 @@
 #include "nodes/sima/internal/ImageTransformPolicy.h"
 #include "pipeline/Run.h"
 #include "pipeline/GraphOptions.h"
+#include "pipeline/TensorSpec.h"
 #include "pipeline/internal/InputRouteProcessor.h"
 #include "pipeline/internal/OrderedPublicInputContract.h"
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -62,6 +65,8 @@ struct ModelRouteOptionsProvenance {
   int async_queue_depth = 0;
   bool expose_all_outputs = false;
   OutputOptions output;
+  std::optional<std::chrono::milliseconds> match_within;
+  std::map<std::string, std::chrono::milliseconds> reuse_last;
 };
 
 struct Provenance {
@@ -84,6 +89,8 @@ struct FragmentBoundaryHints {
       pipeline_internal::InputMemoryTarget::Unspecified;
   std::vector<std::string> ingress_endpoint_names;
   std::vector<std::string> egress_endpoint_names;
+  std::vector<TensorConstraint> ingress_specs; ///< Model::input_specs()
+  std::string model_name; ///< the Model, as its package names it (for messages)
   pipeline_internal::InputRouteProcessorPtr input_route_processor;
   bool tensor_mode = false;
   bool bundled_fan_in = false;

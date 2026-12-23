@@ -424,13 +424,14 @@ void DataflowInputPort::set_push_rules(Bound& b) const {
   b.device = b.binding.spec.memory != df::MemoryKind::Host;
   // In front of a kernel on the EV74 a wrap is a tensor of the port's own kind (linux,cma)
   // by its descriptor alone; a tensor of the other device heap is copied into a slot.
-  const bool ev74_first = config_.model && config_.model->ev74_input;
-  b.any_device_memory = config_.model && !ev74_first;
+  const bool ev74_first = (config_.model && config_.model->ev74_input) || config_.matched_on_ev74;
+  b.any_device_memory = (config_.model || config_.matched_on_a65) && !ev74_first;
   // An A65 kernel reads a wrap through the CPU's address; in front of an image preproc whose
   // frames change size the port is bounded, and the runtime takes a wrap into a bounded port only
   // with that address. Every push of such a route takes wrap_frame, of the other wrap_tensor.
-  if (config_.model && ((config_.model->kernel_input && !ev74_first) ||
-                        (config_.model->frames && !config_.model->planar_input))) {
+  if (config_.matched_on_a65 ||
+      (config_.model && ((config_.model->kernel_input && !config_.model->ev74_input) ||
+                         (config_.model->frames && !config_.model->planar_input)))) {
     b.mapped_wraps = dataflow_device::make_mapped_wraps();
   }
 }

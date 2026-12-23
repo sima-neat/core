@@ -1823,6 +1823,45 @@ template <typename... Args> nb::tuple pull_status(Run& run, Args... args) {
 constexpr char pull_status_doc[] =
     "Return (PullStatus, Sample, PullError); the sample is populated on Ok.";
 
+// The match by capture time of an OutputOptions, or of a Model's route options.
+template <class Options>
+void def_match(nb::class_<Options>& options, const char* within_doc, const char* reuse_doc) {
+  options
+      .def_prop_rw(
+          "match_within_ms",
+          [](const Options& o) -> std::optional<std::int64_t> {
+            return o.match_within ? std::optional<std::int64_t>(o.match_within->count())
+                                  : std::nullopt;
+          },
+          [](Options& o, std::optional<std::int64_t> ms) {
+            o.match_within.reset();
+            if (ms) {
+              o.match_within = std::chrono::milliseconds(*ms);
+            }
+          },
+          nb::for_setter(nb::arg("ms").none()), within_doc)
+      .def_prop_rw(
+          "reuse_last",
+          [](const Options& o) {
+            nb::dict ages;
+            for (const auto& [branch, age] : o.reuse_last) {
+              ages[branch.c_str()] = age == std::chrono::milliseconds::max()
+                                         ? nb::object(nb::none())
+                                         : nb::object(nb::int_(age.count()));
+            }
+            // Read-only: an assignment to one entry of this copy would be lost without a word.
+            return nb::module_::import_("types").attr("MappingProxyType")(ages);
+          },
+          [](Options& o, const std::map<std::string, std::optional<std::int64_t>>& ages) {
+            o.reuse_last.clear();
+            for (const auto& [branch, ms] : ages) {
+              o.reuse_last[branch] =
+                  ms ? std::chrono::milliseconds(*ms) : std::chrono::milliseconds::max();
+            }
+          },
+          reuse_doc);
+}
+
 } // namespace
 
 NB_MODULE(_pyneat_core, m) {
@@ -4393,56 +4432,25 @@ NB_MODULE(_pyneat_core, m) {
       .value("ByPts", simaai::neat::CombinePolicy::ByPts)
       .value("RoundRobin", simaai::neat::CombinePolicy::RoundRobin);
 
-  nb::class_<simaai::neat::OutputOptions>(m, "OutputOptions")
-      .def(nb::init<>())
+  nb::class_<simaai::neat::OutputOptions> output_options(m, "OutputOptions");
+  output_options.def(nb::init<>())
       .def_rw("max_buffers", &simaai::neat::OutputOptions::max_buffers)
       .def_rw("drop", &simaai::neat::OutputOptions::drop)
       .def_rw("sync", &simaai::neat::OutputOptions::sync)
       .def_rw("combine_policy", &simaai::neat::OutputOptions::combine_policy)
       .def_rw("placement", &simaai::neat::OutputOptions::placement)
-      .def_prop_rw(
-          "match_within_ms",
-          [](const simaai::neat::OutputOptions& o) -> std::optional<std::int64_t> {
-            return o.match_within ? std::optional<std::int64_t>(o.match_within->count())
-                                  : std::nullopt;
-          },
-          [](simaai::neat::OutputOptions& o, std::optional<std::int64_t> ms) {
-            o.match_within.reset();
-            if (ms) {
-              o.match_within = std::chrono::milliseconds(*ms);
-            }
-          },
-          nb::for_setter(nb::arg("ms").none()),
-          "Match branches by capture time: connect two to eight branches to this Output, and each "
-          "result holds one item of each, captured at most this many milliseconds apart, the "
-          "closest ones. Every item is used once; one without a partner is dropped. Read a result "
-          "by branch name: result[\"objects\"]. None: no matching.")
-      .def_prop_rw(
-          "reuse_last",
-          [](const simaai::neat::OutputOptions& o) {
-            nb::dict ages;
-            for (const auto& [branch, age] : o.reuse_last) {
-              ages[branch.c_str()] = age == std::chrono::milliseconds::max()
-                                         ? nb::object(nb::none())
-                                         : nb::object(nb::int_(age.count()));
-            }
-            // Read-only: an assignment to one entry of this copy would be lost without a word.
-            return nb::module_::import_("types").attr("MappingProxyType")(ages);
-          },
-          [](simaai::neat::OutputOptions& o,
-             const std::map<std::string, std::optional<std::int64_t>>& ages) {
-            o.reuse_last.clear();
-            for (const auto& [branch, ms] : ages) {
-              o.reuse_last[branch] =
-                  ms ? std::chrono::milliseconds(*ms) : std::chrono::milliseconds::max();
-            }
-          },
-          "Branches whose last item stays valid and is used again, such as a position: the "
-          "branch's name and how old that item may be in milliseconds (None: any age). Assign a "
-          "whole dict; the value read back is read-only.")
       .def_static("latest", &simaai::neat::OutputOptions::Latest)
       .def_static("every_frame", &simaai::neat::OutputOptions::EveryFrame, "max_buffers"_a = 30)
       .def_static("clocked", &simaai::neat::OutputOptions::Clocked, "max_buffers"_a = 1);
+  def_match(
+      output_options,
+      "Match branches by capture time: connect two to eight branches to this Output, and each "
+      "result holds one item of each, captured at most this many milliseconds apart, the "
+      "closest ones. Every item is used once; one without a partner is dropped. Read a result "
+      "by branch name: result[\"objects\"]. None: no matching.",
+      "Branches whose last item stays valid and is used again, such as a position: the "
+      "branch's name and how old that item may be in milliseconds (None: any age). Assign a "
+      "whole dict; the value read back is read-only.");
 
   nb::enum_<simaai::neat::CameraTransport>(m, "CameraTransport")
       .value("MIPI", simaai::neat::CameraTransport::MIPI)
@@ -5919,8 +5927,8 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("processmla", &simaai::neat::Model::Options::processmla)
       .def_rw("advanced_execution", &simaai::neat::Model::Options::advanced_execution);
 
-  nb::class_<simaai::neat::Model::RouteOptions>(m, "ModelRouteOptions")
-      .def(nb::init<>())
+  nb::class_<simaai::neat::Model::RouteOptions> route_options(m, "ModelRouteOptions");
+  route_options.def(nb::init<>())
       .def_rw("include_input", &simaai::neat::Model::RouteOptions::include_input)
       .def_rw("include_output", &simaai::neat::Model::RouteOptions::include_output)
       .def_rw("expose_all_outputs", &simaai::neat::Model::RouteOptions::expose_all_outputs)
@@ -5929,6 +5937,14 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("name_suffix", &simaai::neat::Model::RouteOptions::name_suffix)
       .def_rw("buffer_name", &simaai::neat::Model::RouteOptions::buffer_name)
       .def_rw("advanced_execution", &simaai::neat::Model::RouteOptions::advanced_execution);
+  def_match(route_options,
+            "Match the inputs of a Model of several inputs by capture time: connect a branch to "
+            "every input of Model.graph(route), and each run of the Model reads one item of each, "
+            "captured at most this many milliseconds apart, the closest ones. Works as "
+            "OutputOptions.match_within_ms. None: no matching.",
+            "Inputs whose last item is used again: the Model's input name (Graph.inputs() of "
+            "Model.graph()) and how old that item may be in milliseconds (None: any age). Assign a "
+            "whole dict; the value read back is read-only.");
 
   nb::enum_<simaai::neat::Model::Stage>(m, "ModelStage")
       .value("Preprocess", simaai::neat::Model::Stage::Preprocess)

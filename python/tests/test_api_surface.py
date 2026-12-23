@@ -2170,8 +2170,9 @@ def test_invalid_input_options(field, value):
     pyneat.Graph().add(pyneat.nodes.input("in", options))
 
 
-def test_output_options_match_fields():
-  options = pyneat.OutputOptions()
+@pytest.mark.parametrize("of", [pyneat.OutputOptions, pyneat.ModelRouteOptions])
+def test_match_fields(of):
+  options = of()
   assert options.match_within_ms is None and dict(options.reuse_last) == {}
   options.match_within_ms = 0
   options.reuse_last = {"position": 500, "map": None}

@@ -158,11 +158,17 @@ struct DataflowInputConfig {
   /// Its Models there; `model` is then the first one, whose first stage says what a push writes:
   /// the others read the same.
   std::vector<Results> models;
+  /// Models that match their inputs (DataflowMatchConfig::model) read its items: on the A65 through
+  /// the CPU's address, on the EV74 by descriptor.
+  bool matched_on_a65 = false;
+  bool matched_on_ev74 = false;
 };
 
 // An Output's match by capture time (OutputOptions::match_within), or its Combine
 // (OutputOptions::combine_policy, of Inputs that feed nothing else): its branches, in the order
 // they were connected, and the Outputs its results go to (the Output itself, or those behind it).
+// Or a Model's match of its inputs (Model::RouteOptions::match_within): the Model runs on each, and
+// its results go to the Outputs.
 struct DataflowMatchConfig {
   /// What gives a branch's items: an Input, the results of a Model behind an Input, a camera's
   /// frames, or the results of a camera's Model.
@@ -175,15 +181,19 @@ struct DataflowMatchConfig {
     std::size_t model = 0; ///< InputModel: which of its Input's (DataflowInputConfig::models)
     /// OutputOptions::reuse_last: how old its last item may be; none: each item is used once.
     std::optional<std::chrono::milliseconds> reuse;
+    std::size_t item = 0; ///< with a Model: which of its inputs (DataflowModelRoute::inputs)
+    std::vector<std::int64_t> shape; ///< of that input, as Model::input_specs() states it
     bool of_camera() const {
       return from == From::Frames || from == From::Model;
     }
   };
-  std::string name; ///< the matching Output's, for messages
+  std::string name; ///< the matching Output's or Model's, for messages
   std::chrono::milliseconds within{0};
   CombinePolicy policy = CombinePolicy::None; ///< ByFrame, ByPts: a Combine, alone in its Session
+  /// With a Model the first one is used once: its item gives the results' frame_id and stream.
   std::vector<Branch> branches;
-  std::vector<std::size_t> outputs; ///< DataflowRunConfig::outputs
+  std::vector<std::size_t> outputs;                ///< DataflowRunConfig::outputs
+  std::shared_ptr<const DataflowModelRoute> model; ///< null: an Output's match
 };
 
 // What one Session runs of a graph with matches (DataflowMatchRun.h): the matches that have an

@@ -10,6 +10,7 @@
 #include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/runtime/DataflowDeviceMemory.h"
+#include "pipeline/runtime/DataflowMatch.h"
 #include "pipeline/runtime/DataflowTensorCodec.h"
 
 #include <algorithm>
@@ -35,8 +36,50 @@ std::chrono::nanoseconds to_ns(std::chrono::milliseconds ms) {
              : std::chrono::nanoseconds(ms);
 }
 
+void check(const df::Status& status, const char* where) {
+  if (status) {
+    pipeline_internal::throw_dataflow_error(*status, where, {},
+                                            pipeline_internal::DataflowErrorSite::Build);
+  }
+}
+
+// The Model of `match` behind its TimeMatch `op`: each output of the match into the Model's input
+// port of that branch, and the Model's results into a Fetch per Output, added to `fetched`.
+void add_matched_model(df::Net& net, const DataflowRunConfig& config,
+                       const DataflowMatchConfig& match, std::size_t index,
+                       std::span<const DataflowMatchSource> sources,
+                       df::OperatorRef<df::TimeMatch> op,
+                       std::vector<DataflowMatchRun::Fetched>& fetched) {
+  const char* const where = config.where.c_str();
+  DataflowRouteBranches branches;
+  for (std::size_t k = 0; k < sources.size(); ++k) {
+    branches.ports.push_back(*sources[k].spec);
+    branches.items.push_back(match.branches[k].item);
+    branches.reused |= std::uint64_t{match.branches[k].reuse ? 1U : 0U} << k;
+  }
+  std::vector<DataflowRouteOutput> outputs;
+  for (const std::size_t o : match.outputs) {
+    outputs.push_back({"output " + std::to_string(o), config.outputs[o].terminal_depth});
+  }
+  const DataflowRoutePart part =
+      add_dataflow_route(net, *match.model, load_dataflow_model_route(*match.model, where),
+                         {op.out(0), branches.ports.front(), kDataflowRouteLink}, outputs, where,
+                         pipeline_internal::DataflowErrorSite::Build, /*joined=*/false,
+                         /*media=*/false, {}, " (" + match.name + ")", &branches);
+  for (std::uint32_t k = 1; k < sources.size(); ++k) {
+    check(
+        net.connect(op.out(k), df::OperatorRef<df::Operator>{part.first}.in(k), kDataflowRouteLink),
+        where);
+  }
+  for (std::size_t k = 0; k < outputs.size(); ++k) {
+    fetched.push_back({.output = match.outputs[k],
+                       .match = index,
+                       .fetch = df::OperatorRef<df::Fetch>{part.fetches[k]}});
+  }
+}
+
 // The match `match` behind `sources` (per branch) into `net`: its TimeMatch, whose index it gives,
-// and a Fetch per Output, added to `fetched`.
+// its Model behind it, and a Fetch per Output, added to `fetched`.
 std::uint32_t add_match(df::Net& net, const DataflowRunConfig& config,
                         const DataflowMatchConfig& match, std::size_t index,
                         std::span<const DataflowMatchSource> sources,
@@ -44,6 +87,7 @@ std::uint32_t add_match(df::Net& net, const DataflowRunConfig& config,
   df::TimeMatch::Options options;
   options.limit = to_ns(match.within);
   options.in_turn = match.policy != CombinePolicy::None;
+  options.output = match.model ? df::TimeMatch::Output::Each : df::TimeMatch::Output::Set;
   for (std::size_t k = 0; k < sources.size(); ++k) {
     const auto& reuse = match.branches[k].reuse;
     options.inputs.push_back({.spec = *sources[k].spec,
@@ -56,6 +100,12 @@ std::uint32_t add_match(df::Net& net, const DataflowRunConfig& config,
       "match " + std::to_string(index) + " (" + match.name + ")", std::move(options));
   for (std::uint32_t k = 0; !status && k < sources.size(); ++k) {
     status = net.connect(sources[k].from, op.in(k), sources[k].link);
+  }
+  if (match.model) {
+    if (!status) {
+      add_matched_model(net, config, match, index, sources, op, fetched);
+    }
+    return op.index;
   }
   for (const std::size_t o : match.outputs) {
     const DataflowOutputConfig& output = config.outputs[o];
@@ -90,13 +140,6 @@ std::uint32_t held_of_pushed(const DataflowRunConfig& config, const DataflowMatc
     }
   }
   return static_cast<std::uint32_t>(held);
-}
-
-void check(const df::Status& status, const char* where) {
-  if (status) {
-    pipeline_internal::throw_dataflow_error(*status, where, {},
-                                            pipeline_internal::DataflowErrorSite::Build);
-  }
 }
 
 std::string quoted(const std::string& name) {
@@ -234,7 +277,13 @@ void add_dataflow_matches(
     const std::uint32_t op =
         add_match(net, config, match, run->matches.size(), sources, run->outputs, status);
     check(status, where);
-    run->matches.push_back({.config = &match, .op = op, .names = std::move(names), .bound = {}});
+    run->matches.push_back(
+        {.config = &match, .op = op, .names = std::move(names), .bound = {}, .results = {}});
+    if (match.model) {
+      DataflowInputBinding& results = run->matches.back().results;
+      results = run->feds.at(match.branches.front().source).binding;
+      results.pulled = &match.model->output;
+    }
   }
 }
 
@@ -281,6 +330,21 @@ void DataflowMatchRun::bind(df::Session& running) {
       const bool results = branch.from == DataflowMatchConfig::From::InputModel;
       match.bound.push_back(
           branch.of_camera() ? nullptr : bound.at(branch.source)[results ? branch.model + 1U : 0U]);
+    }
+    if (!match.config->model) {
+      continue;
+    }
+    DataflowInputPort::Bound* const results =
+        views
+            .emplace_back(std::make_unique<DataflowInputPort::Bound>(
+                std::move(match.results), session, match.bound.front()->feed.op,
+                std::vector<std::uint32_t>{}))
+            .get();
+    results->device = true;
+    for (Fetched& output : outputs) {
+      if (output.match < matches.size() && &matches[output.match] == &match) {
+        output.bound = results;
+      }
     }
   }
 }
@@ -483,7 +547,7 @@ void DataflowMatchRun::check_capture_time(const Stamp& stamp, std::size_t input,
   for (const Match& match : matches) {
     for (const DataflowMatchConfig::Branch& branch : match.config->branches) {
       if (output.empty() && !branch.of_camera() && branch.source == input) {
-        output = "Output " + quoted(match.config->name);
+        output = MatchSubject{match.config->name, match.config->model != nullptr}.text();
       }
     }
   }
@@ -533,7 +597,21 @@ void DataflowMatchRun::check_frame_size(const Tensor& frame, const DataflowInput
       {}, "resize the frame before the push");
 }
 
-std::string DataflowMatchRun::timeout_reason(const Match& match, int waited_ms) const {
+std::string DataflowMatchRun::timeout_reason(const Fetched& output, int waited_ms) const {
+  const Match& match = matches[output.match];
+  if (match.config->model) {
+    // Matches that are in front of the Model, or in it.
+    std::uint64_t given = 0;
+    std::uint64_t results = 0;
+    for (const df::LinkReport& link : session->report().links) {
+      given = link.from_op == match.op && link.from_port == 0U ? link.stats.accepted : given;
+      results = link.to_op == output.fetch.op ? link.stats.accepted : results;
+    }
+    if (given > results) {
+      return "the Model has " + std::to_string(given - results) + " matched " +
+             (given - results == 1U ? "item" : "items") + " and has not given a result yet";
+    }
+  }
   const std::vector<df::MatchInputReport> rows = rows_of(*session, match);
   const auto name = [&match](const df::MatchInputReport& row) {
     return quoted((*match.names)[row.input]);

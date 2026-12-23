@@ -978,12 +978,8 @@ InputOptions parse_input_options(const JsonValue::JsonObject& obj) {
   return opt;
 }
 
-void write_output_options_json(std::ostream& oss, const OutputOptions& opt) {
-  oss << "{\"max_buffers\":" << opt.max_buffers << ","
-      << "\"drop\":" << (opt.drop ? "true" : "false") << ","
-      << "\"sync\":" << (opt.sync ? "true" : "false") << "," << "\"combine_policy\":\""
-      << combine_policy_name(opt.combine_policy)
-      << "\",\"placement\":" << static_cast<int>(opt.placement);
+// The match by capture time of an OutputOptions, or of a Model's route options.
+template <class Options> void write_match_json(std::ostream& oss, const Options& opt) {
   // Written only when set: the file of a graph without a match stays what it was.
   if (opt.match_within) {
     oss << ",\"match_within_ms\":" << opt.match_within->count();
@@ -1002,6 +998,32 @@ void write_output_options_json(std::ostream& oss, const OutputOptions& opt) {
     }
     oss << "}";
   }
+}
+
+template <class Options> void parse_match(const JsonValue::JsonObject& obj, Options& opt) {
+  if (const auto* within = object_field(obj, "match_within_ms")) {
+    opt.match_within =
+        std::chrono::milliseconds(checked_json_integer<std::int64_t>(*within, "match_within_ms"));
+  }
+  if (const auto* reused = object_field(obj, "reuse_last_ms")) {
+    if (!reused->obj)
+      throw_io_error(error_codes::kIoParse, "Graph::load", "", "reuse_last_ms requires an object");
+    for (const auto& [branch, age] : *reused->obj) {
+      opt.reuse_last[branch] =
+          age.type == JsonValue::Type::Null
+              ? std::chrono::milliseconds::max()
+              : std::chrono::milliseconds(checked_json_integer<std::int64_t>(age, branch));
+    }
+  }
+}
+
+void write_output_options_json(std::ostream& oss, const OutputOptions& opt) {
+  oss << "{\"max_buffers\":" << opt.max_buffers << ","
+      << "\"drop\":" << (opt.drop ? "true" : "false") << ","
+      << "\"sync\":" << (opt.sync ? "true" : "false") << "," << "\"combine_policy\":\""
+      << combine_policy_name(opt.combine_policy)
+      << "\",\"placement\":" << static_cast<int>(opt.placement);
+  write_match_json(oss, opt);
   oss << "}";
 }
 
@@ -1019,20 +1041,7 @@ OutputOptions parse_output_options(const JsonValue::JsonObject& obj) {
   }
   opt.combine_policy = parse_combine_policy(
       string_field(obj, "combine_policy", combine_policy_name(opt.combine_policy)));
-  if (const auto* within = object_field(obj, "match_within_ms")) {
-    opt.match_within =
-        std::chrono::milliseconds(checked_json_integer<std::int64_t>(*within, "match_within_ms"));
-  }
-  if (const auto* reused = object_field(obj, "reuse_last_ms")) {
-    if (!reused->obj)
-      throw_io_error(error_codes::kIoParse, "Graph::load", "", "reuse_last_ms requires an object");
-    for (const auto& [branch, age] : *reused->obj) {
-      opt.reuse_last[branch] =
-          age.type == JsonValue::Type::Null
-              ? std::chrono::milliseconds::max()
-              : std::chrono::milliseconds(checked_json_integer<std::int64_t>(age, branch));
-    }
-  }
+  parse_match(obj, opt);
   return opt;
 }
 
@@ -1376,6 +1385,7 @@ void write_model_route_options_json(std::ostream& oss,
       << ",\"expose_all_outputs\":" << (opt.expose_all_outputs ? "true" : "false")
       << ",\"output\":";
   write_output_options_json(oss, opt.output);
+  write_match_json(oss, opt);
   oss << "}";
 }
 
@@ -1403,6 +1413,7 @@ Model::RouteOptions parse_model_route_options_json(const JsonValue::JsonObject& 
   if (const auto* output = object_field(obj, "output");
       output && output->type == JsonValue::Type::Object && output->obj)
     opt.output = parse_output_options(*output->obj);
+  parse_match(obj, opt);
   return opt;
 }
 
@@ -2261,6 +2272,8 @@ Graph Graph::load(const std::string& path) {
           provenance.model_route.async_queue_depth = route_options.async_queue_depth;
           provenance.model_route.expose_all_outputs = route_options.expose_all_outputs;
           provenance.model_route.output = route_options.output;
+          provenance.model_route.match_within = route_options.match_within;
+          provenance.model_route.reuse_last = route_options.reuse_last;
         }
 
         graph.attach_fragment_boundary_hints_(static_cast<std::size_t>(start_i),

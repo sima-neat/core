@@ -877,7 +877,9 @@ private:
       for (const DataflowMatchedConfig& matched : config_.matched) {
         for (const DataflowMatchConfig& match : matched.matches) {
           for (std::size_t k = 0; k < match.branches.size(); ++k) {
-            if (!match.branches[k].of_camera() && match.branches[k].source == i) {
+            // A matched Model's result is an item of its first branch.
+            if (!match.branches[k].of_camera() && match.branches[k].source == i &&
+                (!match.model || k == 0U)) {
               add(match.outputs, k);
             }
           }
@@ -1318,8 +1320,8 @@ private:
     return PullStatus::Ok;
   }
 
-  // The next match of an Output: its Set; or, of an Input with Models or of such a Model, its item
-  // (`bound`: what reads it).
+  // The next match of an Output: its Set; or, of an Input with Models, of such a Model or of a
+  // Model behind a match, its item (`bound`: what reads it).
   template <class Where>
   PullStatus take_match(std::size_t o, const OutputSlot& slot, int timeout_ms,
                         df::Deadline deadline, const Where& where, PullError* err,
@@ -1335,10 +1337,11 @@ private:
     taken.wait_start_ns = dataflow_now_ns();
     df::Result<df::Message> pulled = run.session->pull(fetched.fetch, deadline);
     bound = fetched.bound;
+    const bool matched = fetched.match != DataflowMatchRun::kNoMatch;
     if (const df::Error* error = df::failure(pulled)) {
-      return bound ? no_message(*error, o, timeout_ms, where(), err,
-                                [&] { return own_pools(slot); }, {})
-                   : no_match(*error, o, timeout_ms, where(), err);
+      return !matched ? no_message(*error, o, timeout_ms, where(), err,
+                                   [&] { return own_pools(slot); }, {})
+                      : no_match(*error, o, timeout_ms, where(), err);
     }
     message = std::get<df::Message>(std::move(pulled));
     if (!bound) {
@@ -1346,7 +1349,7 @@ private:
       taken.component = slot.component;
     }
     const df::Stamp& stamp = message.stamp();
-    if (bound) {
+    if (!matched) {
       taken.published_ns = published_at(fetched.times, stamp.seq, stamp);
     } else {
       const df::TimePoint& captured =
@@ -1368,7 +1371,8 @@ private:
           error, o, timeout_ms, where, err, [&] { return own_pools(slot); },
           run.combine->text(error.code == df::ErrorCode::Closed));
     }
-    const DataflowMatchRun::Match& match = run.matches[run.outputs[slot.link].match];
+    const DataflowMatchRun::Fetched& fetched = run.outputs[slot.link];
+    const DataflowMatchRun::Match& match = run.matches[fetched.match];
     PullStatus status = pipeline_internal::map_dataflow_error(error).status;
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
     if (slot.component != kNoEndpoint) {
@@ -1388,7 +1392,7 @@ private:
 #endif
     std::string reason;
     if (status == PullStatus::Timeout && timeout_ms != 0) {
-      reason = run.timeout_reason(match, timeout_ms);
+      reason = run.timeout_reason(fetched, timeout_ms);
     } else if (status == PullStatus::Closed) {
       if (const DataflowMatchConfig::Branch* ended = run.ended_branch(match)) {
 #if defined(SIMANEAT_DATAFLOW_CAMERA)

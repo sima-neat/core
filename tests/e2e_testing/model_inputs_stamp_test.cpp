@@ -8,22 +8,33 @@
 //                        there are no flags. The nanoseconds are printed, not checked: a Model's
 //                        own Input has InputOptions::do_timestamp on, so the source may write its
 //                        running time there.
+// Then the same Model with RouteOptions::match_within: an Input per input, each pushed alone, and
+// every result is, byte for byte, the one Model::build gives for the tensors that belong together.
+// GStreamer refuses that build.
 // A missing package fails the test; nothing here skips.
 #include "model/Model.h"
 #include "model/internal/ModelInternal.h"
+#include "nodes/common/Output.h"
+#include "nodes/io/Input.h"
+#include "pipeline/ErrorCodes.h"
+#include "pipeline/Graph.h"
 #include "pipeline/Run.h"
 #include "support/backend_selection.h"
 #include "support/stamp_rows.h"
 #include "test_utils.h"
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -45,10 +56,9 @@ std::string decoder_package() {
 }
 
 // One Float32 tensor per input, in the DSP's memory, which the decoder's first stage reads; the
-// values are in [0, 1) and the same in every run.
-TensorList frame_of(const std::vector<TensorSpec>& specs) {
+// values are in [0, 1) and the same in every run of one `lcg`.
+TensorList frame_of(const std::vector<TensorSpec>& specs, std::uint32_t lcg = 12345U) {
   TensorList frame;
-  std::uint32_t lcg = 12345U;
   for (const TensorSpec& spec : specs) {
     std::size_t count = 1;
     for (const std::int64_t dim : spec.shape) {
@@ -79,6 +89,157 @@ void check(const Stamp& pulled, const Stamp& pushed, const std::string& what) {
   require(pulled.flags == StampFlags::None, what + ": flags on GStreamer");
 }
 
+using Bytes = std::vector<std::vector<std::uint8_t>>;
+
+Bytes bytes_of(const TensorList& tensors) {
+  Bytes out;
+  for (const Tensor& tensor : tensors) {
+    out.push_back(tensor.copy_payload_bytes());
+  }
+  return out;
+}
+
+Tensor at(const Tensor& tensor, std::int64_t ms, std::int64_t frame_id, const std::string& stream) {
+  Stamp stamp;
+  stamp.frame_id = frame_id;
+  stamp.stream_name = stream;
+  stamp.source_time = {1'000'000'000 + ms * 1'000'000, ClockId::Monotonic};
+  return tensor.with_stamp(stamp);
+}
+
+// The Model behind an Input per input, connected from the last one when `reversed`.
+Graph matched(const Graph& model, bool reversed) {
+  std::vector<std::string> names = model.inputs();
+  if (reversed) {
+    std::reverse(names.begin(), names.end());
+  }
+  Graph app;
+  for (const std::string& name : names) {
+    app.connect(nodes::Input(name), model);
+  }
+  app.connect(model, nodes::Output("results"));
+  return app;
+}
+
+Model::RouteOptions within_10ms() {
+  Model::RouteOptions route;
+  route.match_within = std::chrono::milliseconds{10};
+  return route;
+}
+
+// The result that comes next is `expected`, with the stamp `first` and the time `oldest`.
+void check_result(Run& run, const Bytes& expected, const Tensor& first, const Tensor& oldest,
+                  const std::string& what) {
+  const Result<TensorList> out = run.pull("results", kTimeout);
+  require(out.ok(), what + ": " + (out.ok() ? "" : out.error().message));
+  require(bytes_of(*out) == expected, what + ": not the bytes that Model::build gives");
+  Stamp stamp = first.stamp();
+  stamp.source_time = oldest.stamp().source_time;
+  sima_test::require_stamp(out->front().stamp(), stamp, what);
+}
+
+void check_error(const Result<TensorList>& out, const std::string& text) {
+  require(!out.ok(), "a result instead of: " + text);
+  require_contains(out.error().message, text, text);
+}
+
+void matched_inputs(Model& model) {
+  constexpr std::size_t kFrames = 4;
+  const std::vector<TensorSpec> specs = model.input_specs();
+  std::vector<TensorList> frames;
+  std::vector<Bytes> expected; // per frame; then of the frames' first tensors with frame 0's second
+  {
+    Model::Runner runner = model.build(frame_of(specs));
+    const auto run = [&](const TensorList& frame) {
+      require(runner.push(frame), "a frame of all inputs");
+      const Result<TensorList> out = internal::ModelAccess::run(runner).pull(kTimeout);
+      require(out.ok(), "a frame of all inputs: its result");
+      expected.push_back(bytes_of(*out));
+    };
+    for (std::uint32_t f = 0; f < kFrames; ++f) {
+      frames.push_back(frame_of(specs, 7U + f));
+      run(frames.back());
+    }
+    for (const TensorList& frame : frames) {
+      run({frame[0], frames[0][1]});
+    }
+    runner.close();
+  }
+  require(expected[0] != expected[1] && expected[1] != expected[kFrames + 1U],
+          "the frames, and their second tensors, change the result");
+
+  for (const bool reversed : {false, true}) {
+    // Each input from a thread of its own, the second one captured 4 ms after the first.
+    const Graph graph = model.graph(within_10ms());
+    const std::vector<std::string> names = graph.inputs();
+    Run run = matched(graph, reversed).build(RunOptions{});
+    constexpr int kPushed = 40;
+    const auto item = [&](std::size_t input, int k) {
+      return at(frames[static_cast<std::size_t>(k) % kFrames][input], 33 * k + (input ? 4 : 0),
+                100 * static_cast<int>(input + 1U) + k, names[input]);
+    };
+    // A thread stays within the items that a match keeps of one input.
+    std::atomic<int> pulled{0};
+    std::atomic<int> refused{0};
+    std::vector<std::thread> threads;
+    for (const std::size_t input : {0U, 1U}) {
+      threads.emplace_back([&, input] {
+        for (int k = 0; k < kPushed; ++k) {
+          while (k >= pulled + 8) {
+            std::this_thread::yield();
+          }
+          refused += run.push(names[input], TensorList{item(input, k)}) ? 0 : 1;
+        }
+      });
+    }
+    std::exception_ptr failed;
+    try {
+      for (int k = 0; k < kPushed; ++k, ++pulled) {
+        check_result(run, expected[static_cast<std::size_t>(k) % kFrames],
+                     item(reversed ? 1U : 0U, k), item(0, k),
+                     (reversed ? "last input first, item " : "item ") + std::to_string(k));
+      }
+    } catch (...) {
+      failed = std::current_exception();
+      pulled = kPushed;
+    }
+    for (std::thread& thread : threads) {
+      thread.join();
+    }
+    if (failed) {
+      std::rethrow_exception(failed);
+    }
+    require(refused == 0, "every push is taken");
+
+    // An item whose partner never comes gives no result; a pull says what it waits for.
+    run.push(names[0], TensorList{item(0, kPushed)});
+    run.push(names[0], TensorList{item(0, kPushed + 1)});
+    run.push(names[1], TensorList{item(1, kPushed + 1)});
+    check_result(run, expected[1], item(reversed ? 1U : 0U, kPushed + 1), item(0, kPushed + 1),
+                 "behind an item without a partner");
+    check_error(run.pull("results", std::chrono::milliseconds{50}), "\"" + names[0] + "\"");
+    require_neat_error([&] { run.push(names[0], TensorList{frames[0][0]}); },
+                       error_codes::kInputShape,
+                       "matches this input by capture time, and this item has none");
+    run.close_input();
+    check_error(run.pull("results", kTimeout), "\" was closed");
+    run.close();
+  }
+
+  // The second input's last item again, for every item of the first one.
+  Model::RouteOptions route = within_10ms();
+  const std::vector<std::string> names = model.graph(route).inputs();
+  route.reuse_last = {{names[1], std::chrono::milliseconds::max()}};
+  Run run = matched(model.graph(route), true).build(RunOptions{});
+  run.push(names[1], TensorList{at(frames[0][1], 0, 5, "kept")});
+  for (std::size_t f = 0; f < kFrames; ++f) {
+    const Tensor first = at(frames[f][0], 1000 * static_cast<std::int64_t>(f + 1U), 50, "first");
+    run.push(names[0], TensorList{first});
+    check_result(run, expected[kFrames + f], first, first, "a reused item " + std::to_string(f));
+  }
+  run.close();
+}
+
 } // namespace
 
 RUN_BACKEND_TEST("model_inputs_stamp_test", [] {
@@ -104,4 +265,13 @@ RUN_BACKEND_TEST("model_inputs_stamp_test", [] {
     }
   }
   runner.close();
+  if (sima_test::on_dataflow()) {
+    matched_inputs(model);
+  } else {
+    require_neat_error(
+        [&] { (void)matched(model.graph(within_10ms()), false).build(RunOptions{}); },
+        error_codes::kPipelineShape,
+        "sets match_within, and matching by capture time runs on the Dataflow backend",
+        "remove set_backend(RunBackend::GStreamer)");
+  }
 })

@@ -359,6 +359,15 @@ void promote_endpoint_mode_or_throw(Composition& composition, std::string_view r
 bool stop_trace_enabled() {
   return pipeline_internal::env_bool("SIMA_STOP_TRACE", false);
 }
+// Two Models of several inputs (or whose input goes to the MLA as it is pushed) in one Graph, or
+// two Graphs of one: each checks what is pushed into the whole Graph.
+[[noreturn]] void throw_second_input_route(const std::string& where) {
+  throw std::runtime_error(where +
+                           ": this Graph already has a Model of several inputs, or one whose "
+                           "input goes to the MLA as it is pushed, and takes one: call "
+                           "Model::graph(route) once and connect that Graph to every branch");
+}
+
 } // namespace
 
 Graph::Graph(const GraphOptions& opt)
@@ -1215,9 +1224,7 @@ std::pair<std::size_t, std::size_t> Graph::append_linear_fragment_(const Graph& 
   }
   if (fragment.input_route_processor_) {
     if (input_route_processor_ && input_route_processor_ != fragment.input_route_processor_) {
-      throw std::runtime_error(std::string(where ? where : "Graph::add") +
-                               ": cannot merge multiple input route processors; use explicit "
-                               "Sample routing or connect() fragments at the top level");
+      throw_second_input_route(where ? where : "Graph::add");
     }
     input_route_processor_ = fragment.input_route_processor_;
   }
@@ -1313,9 +1320,7 @@ std::pair<std::size_t, std::size_t> Graph::import_composition_fragment_(const Gr
 
   if (fragment.input_route_processor_) {
     if (input_route_processor_ && input_route_processor_ != fragment.input_route_processor_) {
-      throw std::runtime_error(std::string(where ? where : "Graph::connect") +
-                               ": cannot merge multiple input route processors; use explicit "
-                               "Sample routing or split model ingress at the top level");
+      throw_second_input_route(where ? where : "Graph::connect");
     }
     input_route_processor_ = fragment.input_route_processor_;
   }
@@ -1575,8 +1580,7 @@ void Graph::attach_fragment_boundary_hints_(std::size_t start, std::size_t end,
   if (fragment.boundary_hints->input_route_processor) {
     if (input_route_processor_ &&
         input_route_processor_ != fragment.boundary_hints->input_route_processor) {
-      throw std::runtime_error(
-          "Graph::attach_fragment_boundary_hints: cannot merge multiple input route processors");
+      throw_second_input_route("Graph::attach_fragment_boundary_hints");
     }
     input_route_processor_ = fragment.boundary_hints->input_route_processor;
   }
