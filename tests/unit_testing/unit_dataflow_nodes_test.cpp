@@ -5,8 +5,9 @@
 // inputs and outputs, kernel constants), preproc (its input's size from the build), held (more
 // results kept than a stage has slots), single_calls (Graph::run's memory), declared (a shape and
 // no seed), first_item (neither), beside (an Output of the Input's own), combined (what a Node
-// gives and what is pushed, by frame_id), mistake (the same error on both backends), refused (what
-// Dataflow does not carry says what to do), every_node (any Node builds or says why).
+// gives and what is pushed, by frame_id), pushed_facts (Semantic::preprocess of a pushed tensor),
+// mistake (the same error on both backends), refused (what Dataflow does not carry says what to
+// do), every_node (any Node builds or says why).
 
 #include "builder/Node.h"
 #include "neat/nodes.h"
@@ -460,6 +461,56 @@ void beside(sima_test::Reference& ref) {
   run.close();
 }
 
+// A tensor with the preprocess facts of an earlier stage, as a program carries them on.
+Tensor from_picture(Tensor t, int width) {
+  PreprocessRuntimeMeta& m = t.semantic.preprocess.emplace();
+  m.original_width = width;
+  m.original_height = 480;
+  m.resized_width = m.resized_height = 640;
+  m.resize_mode = "stretch";
+  m.axis_perm = {0, 1, 2};
+  m.affine_m00 = m.affine_scale_x = width / 640.0;
+  return t;
+}
+
+// The facts of a pushed tensor come out with that frame's results, whatever is in the Run beside
+// it; a frame without any gets none. Of several tensors the first that has facts gives them to all.
+void pushed_facts(sima_test::Reference& ref) {
+  const auto frame = [](std::size_t count, int f) {
+    TensorList all(count, int8({1, 8, 8, 4}, f));
+    if (f % 2 == 0) {
+      all.back() = from_picture(all.back(), 1000 + f);
+    }
+    return all;
+  };
+  for (const bool node : {false, true}) {
+    const std::string at = node ? "facts.dequant." : "facts.";
+    Run run = line(node ? std::vector<std::shared_ptr<Node>>{dequant()}
+                        : std::vector<std::shared_ptr<Node>>{})
+                  .build(frame(1, 9));
+    for (int f = 0; f < 3; ++f) {
+      require(run.push("in", stamped(frame(1, f), f)), at + "push");
+    }
+    for (int f = 0; f < 3; ++f) {
+      Sample s;
+      require(run.pull("out", 20000, s) == PullStatus::Ok && s.frame_id == 100 + f, at + "pull");
+      ref.equal(at + std::to_string(f), sima_test::facts(tensors_from_sample(s, true).at(0)));
+    }
+    ref.equal(at + "list", sima_test::facts(run.run(frame(1, 4), 20000).at(0)));
+    run.close();
+  }
+  Graph g;
+  g.add(nodes::Input()).add(nodes::Output());
+  Run run = g.build(frame(2, 9));
+  for (int f = 0; f < 3; ++f) {
+    const TensorList all = run.run(frame(2, f), 20000);
+    const std::string at = "facts.two." + std::to_string(f);
+    ref.equal(at + ".0", sima_test::facts(all.at(0)));
+    ref.equal(at + ".1", sima_test::facts(all.at(1)));
+  }
+  run.close();
+}
+
 // What a Node gives combined with what is pushed: into its own Input, then into another one.
 void combined(sima_test::Reference& ref) {
   for (const bool two : {false, true}) {
@@ -479,7 +530,9 @@ void combined(sima_test::Reference& ref) {
       if (two) {
         require(run.push("other", stamped({int8({1, 8, 8, 4}, f + 7)}, f)), "combined: push other");
       }
-      require(run.push("in", stamped({int8({1, 8, 8, 4}, f)}, f)), "combined: push");
+      const Tensor t = int8({1, 8, 8, 4}, f);
+      require(run.push("in", stamped({f == 1 ? t : from_picture(t, 1000 + f)}, f)),
+              "combined: push");
       Sample s;
       require(run.pull("pair", 20000, s) == PullStatus::Ok && s.fields.size() == 2U,
               "combined: pull");
@@ -488,6 +541,7 @@ void combined(sima_test::Reference& ref) {
                       field.stream_label,
                   std::vector<std::string>{
                       std::to_string(s.frame_id), std::to_string(field.frame_id), field.stream_id,
+                      sima_test::facts(tensors_from_sample(field, true).at(0)),
                       sima_test::bytes_digest(
                           tensors_from_sample(field, true).at(0).copy_dense_bytes_tight())});
       }
@@ -640,6 +694,7 @@ int main(int argc, char** argv) {
     row("declared", [&] { declared_input(ref); });
     row("beside", [&] { beside(ref); });
     row("combined", [&] { combined(ref); });
+    row("pushed_facts", [&] { pushed_facts(ref); });
     row("mistake", [&] { mistake(ref); });
     if (sima_test::on_dataflow()) {
       row("refused", refused);

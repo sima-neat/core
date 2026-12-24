@@ -380,24 +380,25 @@ public:
       // As the TensorList push: the Model's own checks make the forms of a frame (one Sample of
       // its tensors, a Sample per tensor, a Bundle of them) the one item. They pass on no
       // attributes: one Sample's are the item's; those of several are never merged.
-      const Sample checked = route->process_samples(msgs, where);
+      Sample checked = route->process_samples(msgs, where);
+      if (msgs.size() == 1U) {
+        checked.attributes = msgs.front().attributes;
+      }
       DataflowInputPort::enforce_transferable(checked, where);
-      return push_sample_item(port, checked,
-                              msgs.size() == 1U ? msgs.front().attributes : SampleAttributes{},
-                              block, where);
+      return push_sample_item(port, checked, block, where);
     }
     DataflowInputPort::enforce_transferable(msgs, where);
     if (msgs.kind == SampleKind::Bundle) {
       // Core pushes a Bundle as one item per field, stopping at the first refusal
       // (RunCore::push_samples).
       for (const Sample& field : msgs.fields) {
-        if (!push_sample_item(port, field, field.attributes, block, where)) {
+        if (!push_sample_item(port, field, block, where)) {
           return false;
         }
       }
       return true;
     }
-    return push_sample_item(port, msgs, msgs.attributes, block, where);
+    return push_sample_item(port, msgs, block, where);
   }
 
   bool push(std::optional<std::string_view> input, const std::vector<cv::Mat>& inputs, bool block,
@@ -948,27 +949,19 @@ private:
   }
 
   // An item pulled from Output `o` (of a match: its branch), `id` its carried_frame_id: when that
-  // is a key, puts the item's own frame_id back into its tensors, and into its Sample with what
-  // the pushed one said (DataflowAttributes::Facts).
+  // is a key, puts what the item said back into its tensors and its Sample
+  // (DataflowAttributes::Item).
   void restore(std::int64_t id, std::size_t o, std::size_t branch, TensorList& tensors,
                Sample* sample, Taken& taken) {
     if (!DataflowAttributes::is_key(id)) [[likely]] {
       return;
     }
-    std::int64_t frame_id = -1;
-    if (!attributes_.find(id, {o, branch}, frame_id, sample)) {
+    std::optional<DataflowAttributes::Item> item = attributes_.find(id, {o, branch});
+    if (!item) {
       taken.lost_attributes = true;
       return;
     }
-    if (sample) {
-      sample->frame_id = frame_id;
-    }
-    // The item's tensors share one envelope (a pulled Tensor's stamp and media facts).
-    auto envelope = std::make_shared<TensorEnvelope>(*tensors.front().envelope);
-    envelope->stamp.frame_id = frame_id;
-    for (Tensor& tensor : tensors) {
-      tensor.envelope = envelope;
-    }
+    std::move(*item).give(tensors, sample);
   }
 
   // Item `k` of a match: of a Combine, whether its number is the first one's.
@@ -1000,7 +993,8 @@ private:
                          std::to_string(DataflowAttributes::kMost) +
                          " frames, and this one waited while more were pushed. Pull every Output "
                          "that the Input feeds, or push without Sample::attributes, dts_ns, "
-                         "duration_ns and caps_string. The next pull goes on"));
+                         "duration_ns, caps_string and Semantic::preprocess. The next pull goes "
+                         "on"));
     return PullStatus::Error;
   }
 
@@ -1145,10 +1139,9 @@ private:
     }
   }
 
-  // One item of a Sample push: its tensors (one, or several as a record), its identity and its
-  // attributes.
-  bool push_sample_item(DataflowInputPort& port, const Sample& item,
-                        const SampleAttributes& attributes, bool block, const char* where) {
+  // One item of a Sample push: its tensors (one, or several as a record) and its identity.
+  bool push_sample_item(DataflowInputPort& port, const Sample& item, bool block,
+                        const char* where) {
     const Stamp proposal = pipeline_internal::stamp_from_sample(item);
     // What GStreamer's graph ingress keeps as orig_input_seq without counting the push: a pushed
     // orig_input_seq, else a pushed input_seq (stamp_public_graph_ingress_sample). Read in a Run of
@@ -1191,18 +1184,24 @@ private:
         pushed.tensors = std::span<const Tensor>(&*named, 1);
       }
     }
+    return push_item(port, pushed);
+  }
+
+  // One item into `port`, with what the runtime's message has no room for (DataflowAttributes).
+  bool push_item(DataflowInputPort& port, DataflowPushItem pushed) {
     if (port.match_run() && port.match_run()->combine) {
-      return push_item(port, pushed); // a Combine keeps its facts itself while the item waits
+      return publish_item(port, pushed); // a Combine keeps that itself while the item waits
     }
-    auto facts = DataflowAttributes::Facts::of(item, attributes, port.fan_out());
-    if (facts.empty()) [[likely]] {
-      return push_item(port, pushed);
+    const bool stage = port.config().node || port.config().model != nullptr;
+    std::optional<DataflowAttributes::Item> item =
+        DataflowAttributes::Item::of(pushed.tensors, pushed.sample, port.fan_out(),
+                                     codec::proposed_frame_id(pushed.proposal, stage));
+    if (!item) [[likely]] {
+      return publish_item(port, pushed);
     }
-    pushed.key = attributes_.keep(
-        port.index(), std::move(facts),
-        codec::proposed_frame_id(proposal, port.config().node || port.config().model != nullptr));
+    pushed.key = attributes_.keep(port.index(), std::move(*item));
     try {
-      if (push_item(port, pushed)) {
+      if (publish_item(port, pushed)) {
         return true;
       }
     } catch (...) {
@@ -1215,7 +1214,7 @@ private:
 
   // One item into `port` (DataflowInputPort::push, inlined here once; a device input's is
   // device_push), and its outcome.
-  bool push_item(DataflowInputPort& port, const DataflowPushItem& item) {
+  bool publish_item(DataflowInputPort& port, const DataflowPushItem& item) {
     DataflowMatchRun* const match = port.match_run();
     const bool combined = match && match->combine;
     if (match) [[unlikely]] {

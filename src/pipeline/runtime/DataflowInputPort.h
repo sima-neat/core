@@ -174,9 +174,10 @@ struct DataflowPushItem {
   /// inputs only, where the message carries it, or else the Run's push count, in its stamp's
   /// user word.
   std::int64_t pushed_seq = -1;
-  /// Of a Sample with attributes: their key (DataflowAttributes::keep); 0 for none.
+  /// Of an item with more to say than a message has room for: the key of that
+  /// (DataflowAttributes::keep); 0 for none.
   std::int64_t key = 0;
-  /// A Sample push's: a Combine reads its kind and its attributes, which wait with it.
+  /// A Sample push's: a Combine reads its kind and its facts, which wait with it.
   const Sample* sample = nullptr;
   /// The Run holds the tensors' storages until the item's output was pulled (one_call), so a
   /// wrap of Core's own device memory need not.

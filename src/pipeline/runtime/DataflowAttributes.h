@@ -3,11 +3,12 @@
 #error "Internal header. Not part of the public API."
 #endif
 
-// Sample::attributes, and the other facts of a pushed Sample that a pull gives back (Facts), on the
-// Dataflow backend. The runtime's messages carry words of a fixed size, not strings, so a Run keeps
-// a pushed item's facts here, and the item carries their key:
+// What a pushed item says beside its bytes and that the runtime's messages have no room for, on the
+// Dataflow backend: Sample::attributes, the other facts of a Sample that a pull gives back, and a
+// tensor's Semantic::preprocess. A message carries words of a fixed size, neither strings nor
+// structures, so a Run keeps an Item here, and the message carries its key:
 //
-//   push(Sample) ─ keep() ─> entry {facts, frame_id}  <─ find() ─ pull(int, Sample&)
+//   push ─ Item::of(), keep() ─> Item {frame_id, attributes, ..}  <─ find(), give() ─ pull
 //                    └ key ─> Stamp::frame_id ─> every operator ─> the pulled message ┘
 //
 // The key takes the place of the item's frame_id, which the pull puts back. It is below -1, which
@@ -21,11 +22,15 @@
 // goes, since what still waits is the oldest (it filled the queues first) or the newest.
 
 #include "pipeline/GraphOptions.h"
+#include "pipeline/TensorCore.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -47,10 +52,11 @@ public:
     bool operator==(const Reader&) const = default;
   };
 
-  /// What an item brought besides its identity and its tensors: what a GStreamer buffer carries,
-  /// and where GStreamer hands on the pushed Sample itself (`shared`: its Input feeds more than one
+  /// What an item brought besides its identity and its bytes: what a GStreamer buffer carries, and
+  /// where GStreamer hands on the pushed Sample itself (`shared`: its Input feeds more than one
   /// Output, or a match), what that Sample says of an output.
-  struct Facts {
+  struct Item {
+    std::int64_t frame_id = -1; ///< what a pull gives
     SampleAttributes attributes;
     std::int64_t dts_ns = -1;
     std::int64_t duration_ns = -1;
@@ -58,10 +64,15 @@ public:
     std::string caps_string;
     int output_index = -1;
     int logical_output_index = -1;
+    /// For the results of a route that has no image stage: those facts are the stage's own. Of the
+    /// first tensor that has some, for all, as on GStreamer. Null: none has.
+    std::shared_ptr<const PreprocessRuntimeMeta> preprocess;
 
-    static Facts of(const Sample& pushed, const SampleAttributes& attributes, bool shared);
-    bool empty() const noexcept;
-    void give(Sample& pulled) const;
+    /// Of `tensors`, pushed as `pushed` or (null) as a TensorList. Empty: nothing to keep.
+    static std::optional<Item> of(std::span<const Tensor> tensors, const Sample* pushed,
+                                  bool shared, std::int64_t frame_id);
+    /// Into what was pulled: `tensors`, and `sample` unless that is null.
+    void give(TensorList& tensors, Sample* sample) &&;
   };
 
   explicit DataflowAttributes(std::size_t inputs) : inputs_(inputs) {}
@@ -73,24 +84,19 @@ public:
   /// `reader` gives items of `input`. Before the first push.
   void add_reader(std::size_t input, Reader reader);
 
-  /// Before the publish: the key for the item's frame_id. `frame_id`: what a pull gives.
-  std::int64_t keep(std::size_t input, Facts facts, std::int64_t frame_id);
+  /// Before the publish: the key for the item's frame_id.
+  std::int64_t keep(std::size_t input, Item item);
   /// The push of `key` was refused.
   void forget(std::int64_t key) noexcept;
 
-  /// `reader` has pulled the item `key`: its frame_id, and its facts into `pulled` unless that is
-  /// null. False: the entry is gone.
-  bool find(std::int64_t key, Reader reader, std::int64_t& frame_id, Sample* pulled);
+  /// `reader` has pulled the item `key`. Empty: the entry is gone.
+  std::optional<Item> find(std::int64_t key, Reader reader);
 
 private:
-  struct Entry {
-    Facts facts;
-    std::int64_t frame_id = -1;
-  };
   struct Input {
     std::mutex mu;
     std::int64_t ordinal = 0;                             ///< of the last item kept
-    std::map<std::int64_t, Entry> entries;                ///< by ordinal
+    std::map<std::int64_t, Item> entries;                 ///< by ordinal
     std::vector<std::pair<Reader, std::int64_t>> readers; ///< and the newest ordinal each gave
   };
   Input& input_of(std::int64_t key) noexcept;

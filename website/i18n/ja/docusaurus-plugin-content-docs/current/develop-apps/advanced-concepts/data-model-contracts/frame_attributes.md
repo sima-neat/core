@@ -36,6 +36,7 @@ if (run.pull("result", 1000, out) == simaai::neat::PullStatus::Ok) {
 - 1 回の push で複数のフレーム（Bundle）を渡す場合、各フィールドの属性はそのフレームのものです。Bundle 自体の属性は使われません。
 - キーまたは値に NUL バイトや無効な UTF-8 があると、コード `misconfig.sample_attributes` の `NeatError` がスローされます。その push の内容は何もキューに入らず、次の push は正常に動作します。
 - `TensorList` を返す pull は属性を返しません。
+- push した `Tensor` の前処理情報（`Tensor::semantic.preprocess`）も同じように、そのフレームの結果のテンソルに付いてきます。途中に画像の `Preproc` があると、代わりにその段自身の情報になります。
 - Python では、`run.run([sample])` がそのフレームの `Sample` を返します。非推奨の `Run.pull` がこれを返すのは GStreamer バックエンドだけです。
 
 Dataflow バックエンドでは次のとおりです。

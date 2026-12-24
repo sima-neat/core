@@ -534,8 +534,8 @@ struct WaitingItem final : DataflowCombine::Item {
   const DataflowModelRoute* planar = nullptr; ///< a Model's of NV12 frames: its port is their bytes
   bool tensor_sample = false;                 ///< pushed as a Sample of kind Tensor
   DataflowInputPort* port = nullptr;
-  DataflowAttributes::Facts facts;
-  DataflowAttributes* table = nullptr; ///< where they go when the frame does
+  std::optional<DataflowAttributes::Item> facts; ///< what the message has no room for
+  DataflowAttributes* table = nullptr;           ///< where they go when the frame does
 
   // As DataflowInputPort::publish: the storage the tensor came in when that is safe, else a copy.
   df::Result<DataflowCombine::Slot> slot(df::Session& session, df::FeedRef feed,
@@ -576,12 +576,12 @@ struct WaitingItem final : DataflowCombine::Item {
   // Not at the push: the table forgets by the order of the pulls, which is that of whole frames.
   void leave(DataflowCombine::Slot& out) const override {
     port->tensor_samples.store(tensor_sample, std::memory_order_relaxed);
-    if (!facts.empty()) {
-      out.stamp.frame_id = table->keep(port->index(), facts, stamp.frame_id);
+    if (facts) {
+      out.stamp.frame_id = table->keep(port->index(), *facts);
     }
   }
   void stay(const DataflowCombine::Slot& out) const noexcept override {
-    if (!facts.empty()) {
+    if (facts) {
       table->forget(out.stamp.frame_id);
     }
   }
@@ -678,10 +678,10 @@ DataflowPushOutcome DataflowInputPort::into_combine(Bound& b, const DataflowPush
   item->bytes = df::slot_bytes(b.binding.spec);
   if (pushed.sample) {
     item->tensor_sample = pushed.sample->kind == SampleKind::Tensor;
-    item->facts =
-        DataflowAttributes::Facts::of(*pushed.sample, pushed.sample->attributes, /*shared=*/true);
-    item->table = match_run_->attributes;
   }
+  item->facts =
+      DataflowAttributes::Item::of(pushed.tensors, pushed.sample, /*shared=*/true, stamp.frame_id);
+  item->table = match_run_->attributes;
   item->wrappable = wrappable;
   for (Tensor& tensor : item->tensors) {
     if (!pushed.may_wrap || run_.config.run.advanced.copy_input || !tensor.storage ||

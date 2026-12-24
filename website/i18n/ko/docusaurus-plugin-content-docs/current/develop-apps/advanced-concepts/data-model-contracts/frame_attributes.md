@@ -36,6 +36,7 @@ if (run.pull("result", 1000, out) == simaai::neat::PullStatus::Ok) {
 - 한 번의 push가 여러 프레임(Bundle)을 전달하면 각 필드의 속성은 그 필드의 프레임에 속합니다. Bundle 자체의 속성은 사용되지 않습니다.
 - 키나 값에 NUL 바이트 또는 잘못된 UTF-8이 있으면 코드가 `misconfig.sample_attributes`인 `NeatError`가 발생합니다. 그 push의 내용은 하나도 큐에 들어가지 않으며, 다음 push는 정상 동작합니다.
 - `TensorList`를 돌려주는 pull은 속성을 주지 않습니다.
+- push한 `Tensor`의 전처리 정보(`Tensor::semantic.preprocess`)도 같은 방식으로 그 프레임의 결과 텐서에 담깁니다. 중간에 이미지 `Preproc`이 있으면 그 단계 자신의 정보가 대신 담깁니다.
 - Python에서는 `run.run([sample])`가 그 프레임의 `Sample`을 반환합니다. 사용 중단된 `Run.pull`은 GStreamer 백엔드에서만 이를 반환합니다.
 
 Dataflow 백엔드에서는 다음과 같습니다:

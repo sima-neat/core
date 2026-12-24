@@ -49,6 +49,8 @@ if (run.pull("result", 1000, out) == simaai::neat::PullStatus::Ok) {
 - A key or a value with a NUL byte or invalid UTF-8 throws `NeatError` with the code
   `misconfig.sample_attributes`. Nothing of that push is queued, and the next push works.
 - A pull that gives a `TensorList` gives no attributes.
+- The preprocess facts of a pushed `Tensor` (`Tensor::semantic.preprocess`) travel the same way, to
+  the tensors of that frame's results. An image `Preproc` on the way gives its own instead.
 - In Python, `run.run([sample])` returns the `Sample` of the frame. `Run.pull`, which is
   deprecated, returns it on the GStreamer backend only.
 

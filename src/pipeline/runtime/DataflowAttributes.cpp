@@ -22,34 +22,57 @@ std::int64_t ordinal_of(std::int64_t key) noexcept {
 
 } // namespace
 
-DataflowAttributes::Facts DataflowAttributes::Facts::of(const Sample& pushed,
-                                                        const SampleAttributes& attributes,
-                                                        bool shared) {
-  Facts facts{.attributes = attributes,
-              .dts_ns = pushed.dts_ns,
-              .duration_ns = pushed.duration_ns,
-              .shared = shared};
-  if (shared) {
-    facts.caps_string = pushed.caps_string;
-    facts.output_index = pushed.output_index;
-    facts.logical_output_index = pushed.logical_output_index;
+std::optional<DataflowAttributes::Item>
+DataflowAttributes::Item::of(std::span<const Tensor> tensors, const Sample* pushed, bool shared,
+                             std::int64_t frame_id) {
+  const auto facts = std::find_if(tensors.begin(), tensors.end(), [](const Tensor& tensor) {
+    return tensor.semantic.preprocess.has_value();
+  });
+  const bool said =
+      pushed && (!pushed->attributes.empty() || pushed->dts_ns >= 0 || pushed->duration_ns >= 0 ||
+                 (shared && (!pushed->caps_string.empty() || pushed->output_index >= 0 ||
+                             pushed->logical_output_index >= 0)));
+  if (!said && facts == tensors.end()) [[likely]] {
+    return std::nullopt;
   }
-  return facts;
+  Item item{.frame_id = frame_id, .shared = shared};
+  if (pushed) {
+    item.attributes = pushed->attributes;
+    item.dts_ns = pushed->dts_ns;
+    item.duration_ns = pushed->duration_ns;
+    if (shared) {
+      item.caps_string = pushed->caps_string;
+      item.output_index = pushed->output_index;
+      item.logical_output_index = pushed->logical_output_index;
+    }
+  }
+  if (facts != tensors.end()) {
+    item.preprocess = std::make_shared<const PreprocessRuntimeMeta>(*facts->semantic.preprocess);
+  }
+  return item;
 }
 
-bool DataflowAttributes::Facts::empty() const noexcept {
-  return attributes.empty() && dts_ns < 0 && duration_ns < 0 && caps_string.empty() &&
-         output_index < 0 && logical_output_index < 0;
-}
-
-void DataflowAttributes::Facts::give(Sample& pulled) const {
-  pulled.attributes = attributes;
-  pulled.dts_ns = dts_ns;
-  pulled.duration_ns = duration_ns;
+void DataflowAttributes::Item::give(TensorList& tensors, Sample* sample) && {
+  // The item's tensors share one envelope (a pulled Tensor's stamp and media facts).
+  auto envelope = std::make_shared<TensorEnvelope>(*tensors.front().envelope);
+  envelope->stamp.frame_id = frame_id;
+  for (Tensor& tensor : tensors) {
+    tensor.envelope = envelope;
+    if (preprocess && !tensor.semantic.preprocess) {
+      tensor.semantic.preprocess = *preprocess;
+    }
+  }
+  if (!sample) {
+    return;
+  }
+  sample->frame_id = frame_id;
+  sample->attributes = std::move(attributes);
+  sample->dts_ns = dts_ns;
+  sample->duration_ns = duration_ns;
   if (shared) {
-    pulled.caps_string = caps_string;
-    pulled.output_index = output_index;
-    pulled.logical_output_index = logical_output_index;
+    sample->caps_string = std::move(caps_string);
+    sample->output_index = output_index;
+    sample->logical_output_index = logical_output_index;
   }
 }
 
@@ -61,14 +84,14 @@ void DataflowAttributes::add_reader(std::size_t input, Reader reader) {
   inputs_[input].readers.emplace_back(reader, 0);
 }
 
-std::int64_t DataflowAttributes::keep(std::size_t input, Facts facts, std::int64_t frame_id) {
+std::int64_t DataflowAttributes::keep(std::size_t input, Item item) {
   Input& in = inputs_[input];
   std::lock_guard<std::mutex> lock(in.mu);
   if (in.entries.size() >= kMost) {
     in.entries.erase(std::next(in.entries.begin(), kMost / 4),
                      std::next(in.entries.begin(), kMost / 4 * 3));
   }
-  in.entries.emplace_hint(in.entries.end(), in.ordinal + 1, Entry{std::move(facts), frame_id});
+  in.entries.emplace_hint(in.entries.end(), in.ordinal + 1, std::move(item));
   ++in.ordinal;
   return kFirst + (static_cast<std::int64_t>(input) << kOrdinalBits) + in.ordinal;
 }
@@ -79,18 +102,14 @@ void DataflowAttributes::forget(std::int64_t key) noexcept {
   in.entries.erase(ordinal_of(key));
 }
 
-bool DataflowAttributes::find(std::int64_t key, Reader reader, std::int64_t& frame_id,
-                              Sample* pulled) {
+std::optional<DataflowAttributes::Item> DataflowAttributes::find(std::int64_t key, Reader reader) {
   Input& in = input_of(key);
   const std::int64_t ordinal = ordinal_of(key);
   std::lock_guard<std::mutex> lock(in.mu);
   const auto entry = in.entries.find(ordinal);
-  const bool found = entry != in.entries.end();
-  if (found) {
-    frame_id = entry->second.frame_id;
-    if (pulled) {
-      entry->second.facts.give(*pulled);
-    }
+  std::optional<Item> found;
+  if (entry != in.entries.end()) {
+    found = entry->second;
   }
   std::int64_t all_gave = ordinal;
   for (auto& [known, last] : in.readers) {
