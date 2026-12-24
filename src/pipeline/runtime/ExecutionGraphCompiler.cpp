@@ -2918,14 +2918,7 @@ void map_named_public_endpoints(
     }
     const auto [it, inserted] = owners.emplace(name, vertex);
     if (!inserted && it->second != vertex) {
-      const auto describe = [&](std::size_t index) {
-        return "Output[" + std::to_string(index) + "] '" +
-               public_node_label(vertices[index], index) + "'";
-      };
-      pipeline_internal::error_util::throw_session_error(
-          error_codes::kPipelineShape,
-          "Graph endpoint name '" + name + "' is used by more than one output (" +
-              describe(it->second) + " and " + describe(vertex) + "). Choose unique Output names.");
+      throw_shared_output_name(name, vertices, it->second, vertex);
     }
     plan->named_outputs.emplace(name, *endpoint->second);
   }
@@ -3285,6 +3278,19 @@ void validate_static_connected_input_capacities_impl(const ExecutionGraphPlan& p
 }
 
 } // namespace
+
+void throw_shared_output_name(const std::string& name,
+                              std::span<const std::shared_ptr<simaai::neat::Node>> vertices,
+                              std::size_t first, std::size_t second) {
+  const auto describe = [&](std::size_t index) {
+    return "Output[" + std::to_string(index) + "] '" + public_node_label(vertices[index], index) +
+           "'";
+  };
+  pipeline_internal::error_util::throw_session_error(
+      error_codes::kPipelineShape,
+      "Graph endpoint name '" + name + "' is used by more than one output (" + describe(first) +
+          " and " + describe(second) + "). Choose unique Output names.");
+}
 
 namespace session_test {
 

@@ -52,6 +52,7 @@
 #include <cstdint>
 #include <functional>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <set>
 #include <span>
@@ -1812,16 +1813,16 @@ std::vector<std::string> output_names(const DataflowGraphView& view, std::size_t
   return names;
 }
 
-// "" when no name is shared by two endpoints of one kind (DataflowInputConfig or
-// DataflowOutputConfig); otherwise compile_public_graph's error (add_named_endpoint).
-template <class Endpoint>
-std::string shared_name(const std::vector<Endpoint>& endpoints, const char* kind) {
+// "" when no two Inputs share a name; otherwise compile_public_graph's error
+// (add_named_endpoint).
+std::string shared_input_name(const std::vector<DataflowInputConfig>& inputs) {
   std::set<std::string> seen;
-  for (const Endpoint& endpoint : endpoints) {
-    for (const std::string& name : endpoint.names) {
+  for (const DataflowInputConfig& input : inputs) {
+    for (const std::string& name : input.names) {
       if (!seen.insert(name).second) {
-        return "Graph endpoint name '" + name + "' is used by more than one " + kind +
-               "; choose unique names for multi-input/multi-output graphs";
+        return "Graph endpoint name '" + name +
+               "' is used by more than one input; choose unique names for "
+               "multi-input/multi-output graphs";
       }
     }
   }
@@ -2552,10 +2553,7 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
   for (std::size_t i = 0; i < q.inputs.size(); ++i) {
     config.inputs[i].names = input_names(view, q.inputs, q.inputs[i], listed_inputs);
   }
-  for (std::size_t o = 0; o < q.outputs.size(); ++o) {
-    config.outputs[o].names = output_names(view, q.outputs[o]);
-  }
-  std::string shared = shared_name(config.inputs, "input");
+  const std::string shared = shared_input_name(config.inputs);
   // Inputs without a name share their default one, which the program never wrote.
   if (const auto unnamed =
           std::count_if(q.inputs.begin(), q.inputs.end(),
@@ -2570,11 +2568,17 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
                              " Inputs without a name: give each a name, such as "
                              "nodes::Input(\"left\"), and push to it by that name");
   }
-  if (shared.empty()) {
-    shared = shared_name(config.outputs, "output");
-  }
   if (!shared.empty()) {
     throw std::runtime_error(shared);
+  }
+  std::map<std::string, std::size_t> owners; // the vertex of each public Output name
+  for (std::size_t o = 0; o < q.outputs.size(); ++o) {
+    config.outputs[o].names = output_names(view, q.outputs[o]);
+    for (const std::string& name : config.outputs[o].names) {
+      if (const auto [owner, added] = owners.emplace(name, q.outputs[o]); !added) {
+        throw_shared_output_name(name, view.vertices, owner->second, q.outputs[o]);
+      }
+    }
   }
   if (!group_matches(view, q, config, why)) {
     return config;

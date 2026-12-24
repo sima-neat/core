@@ -29,6 +29,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -521,6 +522,12 @@ struct RuntimeCompileOptions {
 
 ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& graph, const RunOptions& opt,
                                         std::optional<Sample> seed);
+
+// The error of two public Outputs, at vertices `first` and `second`, that share `name`.
+[[noreturn]] void
+throw_shared_output_name(const std::string& name,
+                         std::span<const std::shared_ptr<simaai::neat::Node>> vertices,
+                         std::size_t first, std::size_t second);
 
 // Built-in routing stages preserve tensor storage and shape.
 bool stage_forwards_payload(const ExecutionGraphPlan& plan, graph::NodeId node);
