@@ -140,11 +140,11 @@ neat::Sample sample_out = run.pull_samples("classes", 1000);
 
 タイムアウトまたは接続が閉じられた場合に空の `std::optional` を返す必要がある場合は、`pull(...)` を使用します。タイムアウトまたはエラー時に例外をスローする、型付きの便利なヘルパーが必要な場合は、`pull_tensors(...)` または `pull_samples(...)` を使用します。
 
-有限のアプリプッシュストリームの場合、最終的なメトリックを収集する前に、入力ストリームを閉じて、バッファを空にします。
+アプリケーションが有限の入力を送る単一出力のストリームでは、最終的なメトリクスを収集する前に入力を閉じ、残りの出力を読み取ります。`-1` を指定した取得処理で結果が空なら、出力は閉じています。エラーが発生すると例外が送出されます。
 
 ```cpp
 run.close_input();
-while (auto out = run.pull("classes", 1000)) {
+while (auto out = run.pull("classes", -1)) {
   // Drain remaining output.
 }
 run.stop();
@@ -175,7 +175,7 @@ neat::Run run = app.build(neat::TensorList{first_image});
 ## グラフ名はエンドポイント名ではありません
 
 :::warning
-`Graph("name")` は、診断、保存されたグラフファイル、および可視化のためのラベルです。これは、`name` という名前のパブリックな入力または出力を宣言するものではありません。
+`Graph("name")` は、診断、保存したグラフファイル、可視化に使うラベルです。ラベルだけでは `name` という公開入力や出力は宣言されません。
 :::
 
 誤った思考モデル：
@@ -200,6 +200,8 @@ classifier.add(neat::nodes::Output("classes"));
 ```
 
 `Input("image")`と`Output("classes")`を、グラフの一部における公開されたインターフェースと捉えましょう。グラフの名前は、単にそのインターフェースを示す標識に過ぎません。
+
+名前付きフラグメントが `Input` ノードだけを含む場合、そのラベルは明示名のない未接続入力のフォールバック名になります。保存時に保持されるのは解決済みの入力名で、グラフごとに追加のエンドポイントが作られるわけではありません。
 
 ## 推測する代わりに、エンドポイント名を確認する
 
@@ -472,6 +474,8 @@ right --/
 - `ByFrame`は、「同じフレーム番号を持つ左右のサンプルをください」という意味です。
 - `ByPts`は、「同じメディアタイムスタンプを持つサンプルをください」という意味です。
 
+`ByFrame` または `ByPts` では、結合された出力は入力ごとに 1 つのフィールドを持つ Bundle になります。フィールドの順序はグラフの接続方法によって決まり、入力リストの順序と異なる場合があります。`SimaVoxelize` や `SimaBEVPool` などのカーネル Node に接続すると、カーネルは入力を位置で読み取るため、各フィールドのテンソルを `Combine` の入力リストの順序で 1 つのテンソルセットとして受け取ります。`Combine` の出力は最初のフィールドしか記述しないため、カーネルのグラフには明示的なテンソルセットの `Input` を置いてください。カーネルには 1 つの `Combine` から入力してください。2 つの `Combine` の出力、`Combine` の出力と別のプロデューサー、または `Combine` の出力をさらに `Combine` したものから入力されるカーネルは、グラフのビルド時に失敗します。別のグラフを経由したものなど、それ自体が Bundle である `Combine` の入力は、最初のフレームで拒否されます。それ以外の接続先は Bundle を受け取ります。
+
 例：
 
 ```cpp
@@ -612,7 +616,7 @@ neat::Run run = loaded.build();
 
 これは、実行中のパイプラインやランタイムメトリクスではなく、グラフプランを保存します。ランタイムメトリクスについては、Run JSON エクスポートを使用してください。
 
-モデルのルーティングの系統が重要です。モデルの断片は、バックエンドのスニペットのリスト以上のものです。モデルアーカイブから派生した入力/出力名、ルーティングオプション、および複数入力モデルの入力ルーティングプロセッサメタデータを含んでいます。保存されたグラフにモデルの断片が含まれている場合、Neat は、それを再構築するために必要なモデルアーカイブのパスとルーティングオプションを保存します。アーカイブがロード時に見つからない場合、Neat は、不完全なルーティングをサイレントに構築するのではなく、対処可能なエラーを表示して処理を停止します。
+モデルフラグメントについて、Neat は元のモデルアーカイブのパスとサポート対象のルートオプションを保存します。読み込み時にアーカイブを利用できるようにしてください。ローダーが再構築するのはエンドポイントのラベルだけではなく、モデルフラグメントそのものです。モデルの構造化エラーでは、元の診断と対処方法があればそれも保持し、保存済みのグラフと該当フラグメントの情報を加えます。単独ノードと実行設定を復元する際の制限については、[グラフ定義の保存と読み込み](/develop-apps/development-workflow/graph) を参照してください。
 
 ## 実行された内容をエクスポートして可視化する
 
@@ -670,7 +674,7 @@ out = run.pull("classes", timeout_ms=1000)
 
 export_opt = pyneat.RunExportOptions()
 export_opt.label = "after_smoke_test"
-export_opt.metadata = {"test_name": "smoke"}
+export_opt.metadata = [("test_name", "smoke")]
 
 run.save_json("/tmp/final.graph_run.json", export_opt)
 ```
@@ -966,4 +970,4 @@ run.save_json("/tmp/app.graph_run.json")
 - [テンソルとサンプルを使用したプログラミングモデル](/develop-apps/development-workflow/core_types)
 - [ランタイムの調整（チュートリアル 016）](/tutorials/tune-throughput-and-queues)
 - [診断（チュートリアル 012）](/tutorials/diagnose-a-pipeline)
-- [GStreamer レイヤー](/develop-apps/advanced-concepts/gstreamer_layer)
+- [GStreamer の下](/develop-apps/advanced-concepts/gstreamer_layer)

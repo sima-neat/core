@@ -57,6 +57,7 @@
 #include "nodes/io/StillImageInput.h"
 #include "nodes/sima/Preproc.h"
 #include "nodes/common/Output.h"
+#include "nodes/common/Queue.h"
 
 #include <gst/gst.h>
 #include <gst/gstdebugutils.h>
@@ -372,7 +373,7 @@ bool extract_element_timing_key(GstBuffer* buf, pipeline_internal::ElementTiming
     // are not: never guess a correlation key from one of the two headers.
     if (!error.empty())
       return false;
-    GstCustomMeta* meta = gst_buffer_get_custom_meta(buf, "GstSimaMeta");
+    GstCustomMeta* meta = sima_meta_find(buf);
     GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
     if (!s)
       return false;
@@ -1351,9 +1352,7 @@ static GstPadProbeReturn debug_buffer_probe_cb(GstPad* pad, GstPadProbeInfo* inf
     std::cerr << " caps=" << caps_str;
   }
   std::cerr << "\n";
-  if (pipeline_internal::env_bool("SIMA_INPUTSTREAM_META_DEBUG", false)) {
-    dump_sima_meta_full(buf, label.c_str());
-  }
+  dump_sima_meta_full(buf, label.c_str());
   if (env_bool("SIMA_GST_BUFFER_MEMFLAGS_DEBUG", false)) {
     log_buffer_memory_flags(*ctx, buf);
   }
@@ -2105,7 +2104,8 @@ std::uint64_t checked_tensor_shape_elements(const std::vector<int64_t>& shape) {
   return total;
 }
 
-SampleSpec infer_input_spec(const InputOptions& opt, const cv::Mat& input, const char* where) {
+SampleSpec infer_input_spec(const InputOptions& opt, const cv::Mat& input, const char* where,
+                            pipeline_internal::InputMemoryTarget allocation) {
   const char* tag = where ? where : "Graph::infer_input_spec";
   try {
     if (input.empty()) {
@@ -2120,7 +2120,7 @@ SampleSpec infer_input_spec(const InputOptions& opt, const cv::Mat& input, const
     relaxed.width = -1;
     relaxed.height = -1;
     relaxed.depth = -1;
-    simaai::neat::Tensor neat = tensor_from_cv_mat(contiguous, relaxed, tag);
+    simaai::neat::Tensor neat = tensor_from_cv_mat(contiguous, relaxed, tag, allocation);
     return derive_tensor_spec_or_throw(neat, relaxed, tag);
   } catch (const NeatError&) {
     throw;
@@ -3375,6 +3375,23 @@ void session_build_compile_contracts(BuildResult* build_result,
 
   const auto total_start = pipeline_internal::build_timing_now();
   pipeline_internal::sima::ManifestBuildDiagnostics diagnostics;
+  // A downstream kernel would see the padded raster, not the Sample view.
+  for (auto it = source_nodes.begin(); it != source_nodes.end(); ++it) {
+    const auto* decode = dynamic_cast<const ResizeArgMax*>(it->get());
+    if (!decode || !internal::ResizeArgMaxAccess::window(*decode))
+      continue;
+    auto sink = it + 1;
+    while (sink != source_nodes.end() && dynamic_cast<const Queue*>(sink->get()))
+      ++sink;
+    if (sink == source_nodes.end() || !dynamic_cast<const Output*>(sink->get()) ||
+        sink + 1 != source_nodes.end()) {
+      diagnostics.errors.emplace_back(
+          "Model::Options::semantic_segmentation: the Letterbox class-map window needs an "
+          "Output after ResizeArgMax; pull the map before another operation or use Stretch");
+    }
+    build_result->class_map_window = internal::ResizeArgMaxAccess::window(*decode);
+    break;
+  }
   const auto compile_start = pipeline_internal::build_timing_now();
   auto compiled = std::make_shared<CompiledPipelineContracts>(
       compile_node_contracts(source_nodes, compile_input, &diagnostics));

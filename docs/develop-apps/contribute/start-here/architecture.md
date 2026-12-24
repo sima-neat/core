@@ -254,7 +254,7 @@ Core has one build-local planning flow:
 4. Choose heaps and pack with the shared physical-DAG lifetime proof.
 5. Finalize stage-local `FrameLayout` objects and publication; render once without repairing placement.
 
-Any EV74 access requires CMA; owned MLA/A65-only carriers use DMS. Qualified fresh A65 public terminals may use HostCpu. Imported backing, offsets, geometry and producer loans remain pinned. Fan-out includes every consumer, and views share their root carrier.
+Any EV74 access or explicit `OutputOptions::placement = OutputPlacement::DSP` export requires CMA; owned MLA/A65-only carriers use DMS. Qualified fresh A65 public terminals may use HostCpu. Imported backing, offsets, geometry and producer loans remain pinned. Fan-out includes every consumer, and views share their root carrier.
 
 `AllocationPolicy::PreferDmsThenCma` explicitly permits eligible owned DMS allocations to fall back to CMA on capacity failure. It does not select Linux system memory. Pool boundaries, Queue boundaries, independent invocations and retained outputs constrain lifetime reuse.
 
@@ -647,8 +647,8 @@ without enabling verbose GStreamer diagnostics.
 
 Core lowers Preproc, transforms and vision stages, including ArgMax, BoxDecode,
 SuperPoint, the LiDAR/BEV kernel nodes (SimaVoxelize, SimaPillarScatter,
-SimaBEVPoolPlan and SimaBEVPool) and ResizeArgMax, to canonical requests and
-explicit tensor-port mappings.
+SimaBEVPoolPlan, SimaBEVPool and SimaCenterHeadDecode) and ResizeArgMax, to
+canonical requests and explicit tensor-port mappings.
 Scheduler's generic tensor-stage engine owns GStreamer binding and publication;
 Runner owns dependencies, asynchronous execution and execution-time buffer lifetime. Core imports carrier
 capacities from the upstream allocation contract or ingress storage, never from
@@ -1081,13 +1081,17 @@ strict score filtering; Core does not duplicate those numerical operations.
 
 INT8 heads require positive finite per-tensor quantization metadata and an INT8 zero point. BF16 and FP32 heads do not use integer quantization metadata. Core preserves the checked native dtype and byte strides. For INT8 it forwards the FP32 reciprocal `1.0F / float(divisor)` and zero point to Kernels. It does not materialize complete FP32 head tensors; required MLA detessellation remains explicit and dtype-preserving.
 
-Geometry requires an explicit finite model-to-original transform with positive
-equal X/Y scales and no shear, including explicit identity for model-sized tiles.
-Core checks authoritative scale equality before narrowing metadata to FP32.
+Geometry requires an explicit finite model-to-original transform with one positive
+scale for both axes and no shear, including explicit identity for model-sized tiles.
+Core checks the authoritative scales before narrowing metadata to FP32. Scales that
+differ only by the whole-pixel rounding of the resized image (less than one model
+pixel across it) become one of the two, and the centre of that image keeps its
+position, so Kernels always receives equal scales.
 Per-frame changes select immutable, resource-compatible `image_geometry` variants;
-missing or anisotropic transforms fail rather than approximate a rotated rectangle.
+missing transforms and larger scale differences fail rather than approximate a
+rotated rectangle.
 
-In source-driven graphs, Core derives cold admission geometry from a checked upstream Preproc contract. This is only a preparation seed: every frame must still carry a finite, positive uniform affine and a matching model canvas. A missing frame transform is an error, not an identity fallback.
+In source-driven graphs, Core derives cold admission geometry from a checked upstream Preproc contract. This is only a preparation seed: every frame must still carry a finite, positive affine that meets the same scale rule and a matching model canvas. A missing frame transform is an error, not an identity fallback.
 
 The numerical outputs are private FP32 `[K,5]` geometry, FP32 `[K]` scores,
 INT32 `[K]` class IDs, and INT32 `[1]` count. The dependent serializer publishes
@@ -1226,7 +1230,6 @@ Processor routing is determined by the MPK contract (the CVU/MLA stages defined
 in the model archive) plus optional runtime overrides:
 
 * `Model::Options` controls preprocess, postprocess, naming, and buffering choices.
-* `SIMA_MLA_NEXT_CPU` can override the next stage for MLA in some configs.
 * Pipeline nodes themselves are declarative; actual execution happens in the
   GStreamer plugins and their configs.
 
@@ -1955,11 +1958,14 @@ Use `Run::pull_tensors(...)` for ML-centric flows when you want tensor payloads 
 
 Pipelines can be saved and restored as JSON:
 
-* `Graph::save(path)` writes a versioned JSON with node kind/label/fragment/elements
-* `Graph::load(path)` rehydrates nodes via a `ConfiguredNode` wrapper
-
-The current schema is intentionally minimal and reproducible, and can evolve to richer
-node configs later. This also serves as the bridge for future bindings and tooling.
+* `Graph::save(path)` writes versioned JSON with node kinds, labels, launch fragments, and element
+  names. Model-backed definitions also record the model source and separate model, route, and
+  owning-graph execution settings.
+* `Graph::load(path)` reconstructs typed model stages from `source_path`. It checks the node count,
+  the kind of each node in order, and the connections, and keeps the saved endpoint names. It
+  restores older files with the defaults for omitted settings.
+* Opaque saved nodes still use `ConfiguredNode`. Launch text and provenance-only entries do not
+  supply typed execution contracts.
 
 ---
 

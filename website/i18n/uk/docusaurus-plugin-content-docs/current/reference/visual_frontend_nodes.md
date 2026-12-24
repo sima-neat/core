@@ -1,6 +1,6 @@
 ---
 title: "Вузли візуального фронтенду EV74"
-description: "Публічні контракти Graph для FeatureHistogram, GriderFast, TrackDescriptor і TrackKLT"
+description: "Публічні контракти Graph для FeatureHistogram, GriderFast, TrackDescriptor, TrackKLT і MetoakDepth"
 sidebar_position: 8
 ---
 
@@ -16,10 +16,11 @@ sidebar_position: 8
 | `nodes::GriderFast` / `pyneat.nodes.grider_fast` | Кути FAST, розподілені за сіткою |
 | `nodes::TrackDescriptor` / `pyneat.nodes.track_descriptor` | Кути FAST і дескриптори BRIEF |
 | `nodes::TrackKLT` / `pyneat.nodes.track_klt` | Пірамідальне відстеження KLT та необов’язкове виявлення ознак поточного кадру |
+| `nodes::MetoakDepth` (лише C++) | Приймає шість іменованих тензорів і видає RGB, глибину та XYZ; не захоплює кадри з камери |
 
 ## Контракти тензорів
 
-Усі тензори зображень мають логічну форму `[B,H,W]`, де `B` — це `batch_size`. Не згортайте вимір пакета у висоту зображення. Входи в пам’яті пристрою можуть використовувати окремі виділення пам’яті або коректні подання спільного сховища; обхідний шлях із копіюванням через CPU не потрібен.
+Для чотирьох вузлів з пакетною обробкою в таблиці нижче логічна форма тензорів зображень — `[B,H,W]`, де `B` — це `batch_size`. Не об’єднуйте розмірність пакета з висотою зображення. Входи в пам’яті пристрою можуть використовувати окремі виділення пам’яті або коректні представлення спільного сховища; копіювання на ЦП не потрібне. Для Metoak розмір пакета дорівнює одиниці, а вхідні тензори не мають початкової розмірності пакета. Див. контракт глибини Metoak нижче.
 
 | Вузол | Входи | Публічні виходи за замовчуванням |
 | --- | --- | --- |
@@ -77,7 +78,6 @@ TensorList track_pair(const std::vector<std::uint8_t>& previous,
   input.width = input.max_width = width;
   input.height = input.max_height = height;
   input.depth = input.max_depth = 1;
-  input.memory_policy = InputMemoryPolicy::Ev74;
   input.buffer_name = "prev_image";
   input.caps_override = "application/vnd.simaai.tensor, representation=(string)tensor-set, "
                         "storage=(string)tensorbuffer";
@@ -164,7 +164,7 @@ ctest --test-dir "$CORE_TEST_DIR" \
 
 ## Глибина Metoak (C++)
 
-`nodes::MetoakDepth` відновлює наявний API `MetoakDepthOptions`.
+`nodes::MetoakDepth` приймає `MetoakDepthOptions`.
 Вузол приймає шість іменованих тензорів і разом публікує RGB, глибину та XYZ.
 Він виконує обчислення EV74, а не захоплення з камери; синтетичні тензори можна використовувати без камери.
 
@@ -198,6 +198,6 @@ depth.height = 360;
 graph.add(nodes::MetoakDepth(depth));
 ```
 
-Наявні поля `debug`, `num_buffers` і `element_name` залишаються доступними.
+До параметрів належать `debug`, `num_buffers` і `element_name`.
 `num_buffers = 0` використовує місткість графа за замовчуванням; додатне значення задає місткість виконання цього етапу.
-Відновлено публічний інтерфейс C++; ця зміна не додає фабрики Metoak для Python.
+Фабрики Metoak для Python немає.

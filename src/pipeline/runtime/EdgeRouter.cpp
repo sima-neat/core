@@ -13,8 +13,10 @@
 #include <cstring>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -335,6 +337,51 @@ void apply_link_stream_id(const ExecutionGraphRuntime& runtime, std::size_t edge
   if (sample.stream_label.empty()) {
     sample.stream_label = stream_id;
   }
+}
+
+// A kernel reads a Combine's fields through the positions resolved at graph build, any other
+// Bundle in field order; tensors_from_sample keeps each field's tensor handles and route metadata.
+bool flatten_bundle_into_tensor_set(simaai::neat::Sample& sample,
+                                    const std::optional<CombineKernelInputs>& combine,
+                                    std::string* err) {
+  if (sample.kind != SampleKind::Bundle) {
+    return true;
+  }
+  TensorList tensors;
+  if (combine) {
+    const auto refuse = [&](const std::string& reason) {
+      *err = "EdgeRouter: graphs::Combine output can't feed a kernel Node: " + reason;
+      return false;
+    };
+    const auto& field_for_input = combine->field_for_input;
+    // JoinBundle always emits every field; this guards the positions below.
+    if (sample.fields.size() != field_for_input.size()) {
+      return refuse("expected " + std::to_string(field_for_input.size()) + " fields, got " +
+                    std::to_string(sample.fields.size()));
+    }
+    for (std::size_t input = 0; input < field_for_input.size(); ++input) {
+      const simaai::neat::Sample& field = sample.fields[field_for_input[input]];
+      if (field.kind == SampleKind::Bundle) {
+        return refuse("input '" + combine->names[input] +
+                      "' is a Bundle; join all inputs in one Combine");
+      }
+      TensorList field_tensors =
+          simaai::neat::tensors_from_sample(field, /*require_nonempty=*/false);
+      tensors.insert(tensors.end(), std::make_move_iterator(field_tensors.begin()),
+                     std::make_move_iterator(field_tensors.end()));
+    }
+  } else {
+    tensors = simaai::neat::tensors_from_sample(sample, /*require_nonempty=*/false);
+  }
+  if (tensors.empty()) {
+    return true;
+  }
+  sample.kind = SampleKind::TensorSet;
+  sample.fields.clear();
+  sample.tensors = std::move(tensors);
+  sample.payload_type = PayloadType::Tensor;
+  sample.media_type = "application/vnd.simaai.tensor";
+  return true;
 }
 
 } // namespace
@@ -969,15 +1016,11 @@ bool EdgeRouter::push_to_sink(simaai::neat::graph::NodeId sink_node, Sample&& sa
 
   const std::size_t qsize = sink_it->second->size();
   if (callbacks.prepare_sink_sample) {
-    callbacks.prepare_sink_sample(sink_node, sample, qsize, sink_backpressure_context);
+    callbacks.prepare_sink_sample(sink_it->second->delivery(), sample, qsize,
+                                  sink_backpressure_context);
   }
 
-  const bool trace = graph_message_trace_enabled(runtime_) && edge_index != invalid_edge_index();
-  TraceGraphMessageArgs trace_args;
-  if (trace) {
-    trace_args = make_trace_graph_message_args(runtime_, edge_index, sample);
-    trace_graph_message_event(TraceGraphMessageEventType::EdgeSrcPush, trace_args);
-  }
+  const auto trace = trace_graph_message_push(runtime_, edge_index, sample);
 
   bool enqueued = false;
   bool dropped_incoming = false;
@@ -1007,7 +1050,7 @@ bool EdgeRouter::push_to_sink(simaai::neat::graph::NodeId sink_node, Sample&& sa
   }
   if (!enqueued) {
     if (trace) {
-      trace_graph_message_event(TraceGraphMessageEventType::Drop, trace_args);
+      trace_graph_message_event(TraceGraphMessageEventType::Drop, *trace);
     }
     pipeline_internal::release_realtime_frame_credits(realtime_credits, "graph-sink-drop");
     if (options.request_stop_on_backpressure && !stop_requested(callbacks)) {
@@ -1023,7 +1066,7 @@ bool EdgeRouter::push_to_sink(simaai::neat::graph::NodeId sink_node, Sample&& sa
   if (trace) {
     trace_graph_message_event(dropped_incoming ? TraceGraphMessageEventType::Drop
                                                : TraceGraphMessageEventType::QueueIn,
-                              trace_args);
+                              *trace);
   }
   return true;
 }
@@ -1073,18 +1116,12 @@ bool EdgeRouter::dispatch_to_target(const DownstreamTarget& target, Sample&& sam
       request_stop(callbacks, "EdgeRouter: missing stage dispatch callback");
       return false;
     }
-    const bool trace =
-        graph_message_trace_enabled(runtime_) && target.edge_index != invalid_edge_index();
-    TraceGraphMessageArgs trace_args;
-    if (trace) {
-      trace_args = make_trace_graph_message_args(runtime_, target.edge_index, sample);
-      trace_graph_message_event(TraceGraphMessageEventType::EdgeSrcPush, trace_args);
-    }
+    const auto trace = trace_graph_message_push(runtime_, target.edge_index, sample);
     const bool ok = callbacks.dispatch_to_stage_group(target.index, target.port, std::move(sample),
                                                       target.edge_index);
     if (trace) {
       trace_graph_message_event(
-          ok ? TraceGraphMessageEventType::QueueIn : TraceGraphMessageEventType::Drop, trace_args);
+          ok ? TraceGraphMessageEventType::QueueIn : TraceGraphMessageEventType::Drop, *trace);
     }
     if (!ok) {
       pipeline_internal::release_realtime_frame_credits(realtime_credits, "stage-dispatch-drop");
@@ -1111,6 +1148,15 @@ bool EdgeRouter::dispatch_to_target(const DownstreamTarget& target, Sample&& sam
     }
 
     auto& pipe = *runtime_->pipelines[target.index];
+    // Before the lazy build: the segment compiles from, and runs on, the same tensor set.
+    if (std::string flatten_err;
+        pipe.transport.flattens_bundle_input &&
+        !flatten_bundle_into_tensor_set(sample, pipe.seg.combine_kernel_inputs, &flatten_err)) {
+      pipeline_internal::release_realtime_frame_credits(realtime_credits,
+                                                        "pipeline-input-combine-order");
+      request_stop(callbacks, flatten_err);
+      return false;
+    }
     auto& telemetry = pipe.transport.telemetry;
     std::string build_err;
     const auto ensure_start = std::chrono::steady_clock::now();
@@ -1150,13 +1196,7 @@ bool EdgeRouter::dispatch_to_target(const DownstreamTarget& target, Sample&& sam
 
     const auto push_start = std::chrono::steady_clock::now();
     telemetry.router_input_push_calls.fetch_add(1, std::memory_order_relaxed);
-    const bool trace =
-        graph_message_trace_enabled(runtime_) && target.edge_index != invalid_edge_index();
-    TraceGraphMessageArgs trace_args;
-    if (trace) {
-      trace_args = make_trace_graph_message_args(runtime_, target.edge_index, sample);
-      trace_graph_message_event(TraceGraphMessageEventType::EdgeSrcPush, trace_args);
-    }
+    const auto trace = trace_graph_message_push(runtime_, target.edge_index, sample);
     RuntimePipelineQueueMsg queued{std::move(sample), target.edge_index, sanitized_before_enqueue};
     const bool pushed =
         dispatch_options.drop_pipeline_input_when_full
@@ -1165,7 +1205,7 @@ bool EdgeRouter::dispatch_to_target(const DownstreamTarget& target, Sample&& sam
                                               [&] { return stop_requested(callbacks); });
     if (!pushed) {
       if (trace) {
-        trace_graph_message_event(TraceGraphMessageEventType::Drop, trace_args);
+        trace_graph_message_event(TraceGraphMessageEventType::Drop, *trace);
       }
       pipeline_internal::release_realtime_frame_credits(realtime_credits, "pipeline-input-drop");
       atomic_add_max(telemetry.router_input_push_ns, telemetry.router_input_push_max_ns,
@@ -1187,7 +1227,7 @@ bool EdgeRouter::dispatch_to_target(const DownstreamTarget& target, Sample&& sam
     atomic_add_max(telemetry.router_input_push_ns, telemetry.router_input_push_max_ns,
                    elapsed_ns_since(push_start));
     if (trace) {
-      trace_graph_message_event(TraceGraphMessageEventType::QueueIn, trace_args);
+      trace_graph_message_event(TraceGraphMessageEventType::QueueIn, *trace);
     }
     return true;
   }

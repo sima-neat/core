@@ -45,7 +45,7 @@ classifier.add(model);
 classifier.add(simaai::neat::nodes::Output("classes"));
 ```
 
-Here, `image` is the input endpoint and `classes` is the output endpoint. The Graph name, `classifier`, is only a label for diagnostics and visualization; it does not create an input or output.
+Here, `image` is the input endpoint and `classes` is the output endpoint. The Graph name, `classifier`, does not create an endpoint on its own. A label can name an unnamed `Output` when a fragment built with `add()` is connected. Give other outputs distinct names.
 
 ### Inspect endpoints before build
 
@@ -87,6 +87,43 @@ Every graph has to answer one question: who owns the input?
 
 For app-pushed graphs, name the input endpoint around the application concept: `image`, `left_camera`, `metadata`, `prompt`. For source-owned graphs, inspect the output contract and pull what the source path emits.
 
+### Seed an NV12 image input without a decoder {#seed-nv12-without-a-decoder}
+
+Use a seed to establish the shape and format of an app-pushed graph with one unambiguous NV12 image input. Choose representative even dimensions within the input limits. For an already configured `graph`:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+// Needs a Neat Library built with OpenCV support.
+cv::Mat nv12(720 * 3 / 2, 1280, CV_8UC1, cv::Scalar(0));
+auto seed = simaai::neat::Tensor::from_cv_mat(
+    nv12, simaai::neat::ImageSpec::PixelFormat::NV12);
+auto run = graph.build(simaai::neat::TensorList{seed});
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+nv12 = np.zeros((720 * 3 // 2, 1280), dtype=np.uint8)
+seed = pyneat.Tensor.from_numpy(nv12, image_format=pyneat.PixelFormat.NV12)
+run = graph.build([seed])
+```
+
+</CodeTab>
+</CodeTabs>
+
+The two-dimensional `uint8` image (`CV_8UC1` in OpenCV) stores the Y rows followed by half as many rows of interleaved UV, all at the same byte stride. This example has 720 logical image rows and 1080 stored rows. The format argument describes existing bytes; it does not convert colors. The resulting tensor has the shape `[720, 1280]` and a Y and a UV plane.
+
+Both calls create an owned tensor in DSP memory by default. Pass `TensorMemory::CPU` (C++) or `memory=pyneat.TensorMemory.CPU` (Python) only if your input accepts CPU memory. A view, made with `Tensor::from_cv_mat_view` or with `copy=False` and CPU memory in Python, keeps the row stride of its source, so a region of a wider image also works: build and push copy only its visible bytes. An NV12 region must keep all stored rows and have an even width that starts at an even column. Other NV12 regions may be refused or silently give wrong colors. For another crop, copy the cropped Y and UV rows into a new stacked image only if the crop starts at an even row and column and has an even width and height; otherwise crop the image before converting it to NV12. In Python, `Tensor.from_dlpack`, `Tensor.from_torch`, and arrays passed to `build`, `run`, or `push` with `image_format=pyneat.PixelFormat.NV12` follow the same rule. Use `Sample` instead of `TensorList` if you need to attach metadata to the seed. In C++, do not pass the stacked matrix to the `std::vector<cv::Mat>` overload: that path expects packed images, not NV12 planes.
+
+An NV12 tensor has planes, so it has no `to_numpy()` or DLPack export. To read its pixels, take `copy_payload_bytes()` and use the `byte_offset` and `strides_bytes` of each entry in `planes`.
+
+With `startup_preflight` enabled, the build may submit the seed and discard its output. Push actual frames after the build. The seed does not change `preprocess.input_max_width` or `preprocess.input_max_height`, or the model's target size. Source-owned graphs normally use `graph.build()` without app input.
+
+See [seeded pipeline builds](/develop-apps/development-workflow/pipeline), [model input limits](/develop-apps/development-workflow/model), and [tensor and sample inputs](/develop-apps/development-workflow/core_types).
+
 ## Choose graph options
 
 Use [`GraphOptions`](/reference/{lsa}/structs/simaai-neat-graphoptions) for graph-level behavior. Use `RunOptions` later for live runtime behavior.
@@ -98,7 +135,7 @@ Use [`GraphOptions`](/reference/{lsa}/structs/simaai-neat-graphoptions) for grap
 | Control graph diagnostics | `VerboseOptions` | Start with production output. Turn up debug output only when collecting evidence. |
 | Choose output queue behavior | `OutputOptions::Latest()`, `EveryFrame(...)`, or `Clocked(...)` | Pick freshness, completeness, or clocked delivery. |
 | Connect live graph fragments | `GraphLinkOptions` with `RealtimeLatestByStream` | Keep each stream fresh while bounding decoded-frame admission. |
-| Bound callback work | `callback_timeout_ms` | Use with C++ callback-style output consumption so a slow callback does not hide as a graph problem. |
+| Set the source pull wait | `callback_timeout_ms` | Sets the wait per pull. A timeout retries the pull; it does not limit how long a callback can run. |
 | Tune advanced execution | `advanced_execution` | Use only after the default graph has a measured baseline. |
 | Bound A65 kernel execution threads | `kernel_runner_a65_workers` | Default `2`; accepts `1`–`64`. Applies to the graph's numerical A65 stages, not EV74 or MLA. |
 
@@ -143,7 +180,7 @@ the queue contract of a public `Output`: `OutputOptions::max_buffers` and `drop`
 terminal queue and take precedence. Framework-created output queues fall back to the `RunOptions`
 defaults.
 
-### Overlap frames without growing queues indefinitely
+### Overlap frames without growing queues indefinitely {#overlap-frames-without-growing-queues-indefinitely}
 
 Async submission lets one frame run on a device while another frame is prepared
 or consumed on the CPU. Build the graph once, reuse it, and keep a bounded number
@@ -249,6 +286,31 @@ print(report.to_json())
 </CodeTabs>
 
 `ValidateOptions.parse_launch` checks the generated pipeline string. `ValidateOptions.enforce_names` catches unnamed or unexpected elements. Use the report before changing graph options; evidence first, knobs later.
+
+### Validate a graph with app input {#validate-with-app-input}
+
+For a linear push graph, pass one frame that matches its `InputOptions`. The Python overload takes a list or tuple containing exactly one `Tensor` or DLPack-compatible value.
+
+```python
+import numpy as np
+import pyneat
+
+options = pyneat.InputOptions()
+options.payload_type = pyneat.PayloadType.Image
+options.format = pyneat.Format.RGB
+options.width, options.height, options.depth = 32, 24, 3
+options.is_live = False
+
+graph = pyneat.Graph()
+graph.add(pyneat.nodes.input("in", options))
+graph.add(pyneat.nodes.output("out"))
+
+frame = np.zeros((24, 32, 3), dtype=np.uint8)
+report = graph.validate(pyneat.ValidateOptions(), [frame])
+print(report.to_json())
+```
+
+Use packed HW or HWC (no row padding): a one- or three-channel `uint8` image, or a `float32` tensor. If a raw shape is ambiguous, pass a `Tensor` with explicit layout; validation does not transpose CHW. Set `payload_type` to `Image` for image input, as above: with `Auto`, an array without an image format is read as a tensor. For image input with an explicit `InputOptions.format`, a `Tensor` that declares an image format must match it, as in `run()`; a mismatch raises `NeatError`. The binding can view compatible CPU storage without copying the payload, but native validation may stage the input for preroll. With `parse_launch=False`, the report describes structural checks only, not input acceptance.
 
 ## Composing graphs
 
@@ -569,7 +631,7 @@ auto classes = run.pull();
 
 If more than one input or output is available, an unnamed `push(...)` or `pull()` fails and lists the available endpoint names instead of guessing which one you intended.
 
-## Connect live fragments
+## Connect live fragments {#connect-live-fragments}
 
 Use [`GraphLinkOptions`](/reference/{lsa}/structs/simaai-neat-graphlinkoptions) when a connection needs a runtime policy or explicit raw-frame admission limits.
 
@@ -726,9 +788,34 @@ Use these after the basic graph path works. They are reference tools, not the fi
 | `graph.custom(...)` | C++ and Python | You need to splice a backend fragment into a linear graph. |
 | `nodes::Custom(...)` / `pyneat.nodes.custom(...)` | C++ and Python | You need a custom node inside explicit topology. |
 | `run_rtsp(...)` | C++ and Python | The graph should serve an H.264 output over RTSP. |
-| `set_tensor_callback(...)` | C++ | C++ code needs callback-based tensor consumption instead of a pull loop. Pair with `GraphOptions.callback_timeout_ms` when callback latency matters. |
+| `set_tensor_callback(...)` | C++ and Python | Consume single-tensor output from a source graph without writing a pull loop. |
 
 Prefer public nodes and groups first. Reach for raw custom fragments only when a stable node does not exist for the task.
+
+### Consume source output with a callback {#consume-source-output-with-a-callback}
+
+For a source graph that emits one tensor per sample, register a callback, then call `graph.run_source()` (or `graph.run()` without input). The callback runs on the calling thread. Return `True` to keep consuming or `False` to stop. The callback receives an owned `Tensor` value that shares storage with the output; retaining it keeps that storage alive.
+
+```python
+graph = pyneat.Graph()
+graph.custom_with_role(
+    "videotestsrc num-buffers=1 ! video/x-raw,format=RGB,width=320,height=240",
+    pyneat.InputRole.Source,
+)
+graph.add(pyneat.nodes.output("out"))
+
+def show_shape(tensor):
+    print(tensor.shape)
+    return False
+
+graph.set_tensor_callback(show_shape)
+try:
+    graph.run_source()
+finally:
+    graph.set_tensor_callback(None)
+```
+
+Set or clear the callback between runs only. Do not start another source run on the same graph inside the callback. Clear the callback with `None` when you are done, particularly if it captures the graph. Python exceptions from the callback propagate to the caller. Graphs do not save callbacks; register them again after loading a graph.
 
 ### Save and reload graph definitions
 
@@ -757,7 +844,34 @@ run = loaded.build()
 </CodeTab>
 </CodeTabs>
 
-Treat saved graph files as build artifacts unless your application deliberately versions them. They capture graph composition; they do not replace model contracts, input data, or runtime measurement.
+Saved graph files are definitions, not model snapshots. Keep the original model archive available
+at the recorded `source_path`. Relative paths are resolved from the loading process's working
+directory, not the saved graph's directory. The previous extraction directory is not needed.
+The saved `model_id` is informational.
+
+Loading rebuilds model nodes from the archive and saved model and route options. The loader
+checks the node count, the kind of each node in order and the connections between the model's
+nodes. It keeps saved endpoint names and connections.
+It ignores the saved copies of generated node options, labels and launch text. It does not
+verify that the archive is the original. If a different archive or Core release cannot reproduce
+the saved nodes, recreate the graph in code and save it again. A structured model error keeps
+its original diagnostic and recovery advice and identifies the saved graph and fragment.
+
+For a graph with a `Model` fragment, saving records the containing graph's nondefault
+`kernel_runner_a65_workers` setting, not a fragment's setting. The valid range is `1`–`64`;
+files that omit it use `2`. This setting is not saved for a graph without a model fragment.
+A graph file does not preserve every execution setting: use supported values, or keep the
+configuration in your application code when it cannot be saved.
+
+Files saved before 0.7.0 can omit the model options `num_classes`, `decode_type_option`,
+`semantic_segmentation` and `advanced_execution`, the route option `advanced_execution`, and the
+containing graph's execution settings, such as `kernel_runner_a65_workers`. Omitted settings load
+with their defaults, so if your graph sets any of them, recreate it in code once and save it
+again.
+
+Only model fragments are regenerated from an archive. Some standalone nodes, such as `Preproc`
+or `SimaBoxDecode`, require typed configuration that saving the graph may not preserve. In that
+case, recreating the standalone nodes in code may be necessary before the graph can build.
 
 ## Best practices
 
@@ -781,7 +895,24 @@ nodes::Output("sink1");   // describes runtime wiring instead of application mea
 nodes::Output("out");     // acceptable for small tests, but unclear in applications
 ```
 
-If a fragment contains several unnamed outputs, Neat assigns deterministic suffixes such as `classes_0`, `classes_1`, and `classes_2`. Prefer explicit names in application code.
+Three unnamed `Output()` nodes connected directly get the names `output`, `output_2`, and `output_3`. A `Graph("classes")` fragment containing only three unnamed outputs added with `add()` gives them the names `classes_0`, `classes_1`, and `classes_2`. With `connect()`, outputs can keep their default names inside a named fragment. Explicit names and user-named fragments take priority.
+
+A named fragment containing only `Input` nodes can provide fallback names for its open,
+unnamed inputs. Explicit input names still take priority. Saving records the resolved input
+names so the same names are available after loading.
+
+`Graph::inputs()` and `Graph::outputs()` can list open model ports for composition. If the
+route already adds an `Input` or `Output` node on one side, discovery does not also list a
+model port hint for that side. The opposite side can still have open ports. After building,
+use `Run::input_names()` and `Run::output_names()` for the actual runtime endpoints.
+
+For an open aggregate model output, `Model::RouteOptions::buffer_name` takes precedence.
+Otherwise the name comes from the model manifest's top-level `name` (`mpk.json` or
+`*_mpk.json`). If it is missing or empty, the default is the archive's basename without
+its archive suffix. The derived name keeps `Model::Options::name_suffix`, and normal endpoint
+name cleanup still applies. Set distinct model suffixes when instances need distinct default
+names. This does not rename an `Output` node, individually exposed model outputs, or a pulled
+tensor's `tensor.route.name`.
 
 ### Rules of thumb
 

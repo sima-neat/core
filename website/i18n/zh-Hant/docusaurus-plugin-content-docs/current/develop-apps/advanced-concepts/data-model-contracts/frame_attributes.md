@@ -15,7 +15,7 @@ slug: /develop-apps/advanced-concepts/frame_attributes
 
 > 選定的多部分內容標頭將始終與其解碼後的幀關聯，透過預設的 `HttpMjpegDecodedInput` 路徑、佇列/分支以及核心樣本到 GStreamer 的具體邊界。
 
-這是本次發布的全部保證。任何超出此範圍的內容都列在 [不支援的路徑](#unsupported-paths) 下，並且 Neat 會導致圖的建構失敗，而不是靜默地丟棄屬性。
+超出保證範圍的路徑，請參閱[不支援的路徑](#unsupported-paths)。Neat 會讓圖建構失敗，而不是在沒有通知的情況下捨棄屬性。
 
 ## 啟用擷取
 
@@ -90,11 +90,11 @@ sample.attributes = {"image-time": "..."}   # replaces the whole map
 | `kMultipartHeaderCaptureMaxBlockBytes` | 每一個部分標頭區塊 64 KiB |
 | 多部分 JPEG 主體 | 每一個 MIME 部分 64 MiB |
 
-一個格式不正確的允許清單會在建構時被拒絕，並產生 `std::invalid_argument`。
+`MultipartJpegDemux` 和 `HttpMjpegDecodedInput` 會在建構時以 `NeatError` 和 `misconfig.option_out_of_range` 拒絕格式不正確的允許清單。`normalize_multipart_header_capture()` 本身仍會擲出 `std::invalid_argument`。
 
-## 不支援的路徑
+## 不支援的路徑 {#unsupported-paths}
 
-在啟用擷取功能時，`HttpMjpegDecodedInput` 不會建立包含 `use_videoconvert`、`use_videoscale`、`use_videorate` 或 `extra_fragment` 的圖。通過這些元素進行的保留尚未得到驗證，並且明確的建構錯誤比元資料在資料流中悄悄消失要好。
+在啟用擷取功能時，`HttpMjpegDecodedInput` 不會建立包含 `use_videoconvert`、`use_videoscale`、`use_videorate` 或 `extra_fragment` 的圖，並擲出帶有 `misconfig.pipeline_shape` 的 `NeatError`。通過這些元素進行的保留尚未得到驗證，並且明確的建構錯誤比元資料在資料流中悄悄消失要好。
 
 對於從多個輸入建立新的邏輯樣本的節點（模型、連接、聚合器），也不會定義屬性。這些節點不會合併屬性。
 
@@ -109,8 +109,8 @@ sample.attributes = {"image-time": "..."}   # replaces the whole map
 `Sample` 和來源選項結構新增了附加欄位。使用欄位名稱或聚合初始化來使用這些結構的原始碼仍然可以編譯。
 
 這些公開結構的二進位佈局已變更，因此**已建置的使用元件必須重新建置**。
-目前 Neat ABI/SOVERSION 為 **6**；套件版本為 **%%release.core%%**。
-請安裝相符的標頭、執行階段程式庫與 Python 繫結。
+請安裝相符的標頭、執行階段程式庫與 Python 繫結。套件版本為 **%%release.core%%**。
+各版本的 C++ ABI 請參閱 [Neat Library 版本資訊](/release-notes/neat/)。
 
 ## 稍後新增另一個來源
 

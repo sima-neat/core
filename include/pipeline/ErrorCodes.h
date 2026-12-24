@@ -28,7 +28,7 @@ inline constexpr const char* kPipelineShape = "misconfig.pipeline_shape";
 /// A caps override or adjacent Node contract failed framework validation before streaming.
 /// Runtime GStreamer negotiation failures use `kMediaCaps` or `kMediaFormat`.
 inline constexpr const char* kCaps = "misconfig.caps";
-/// Input tensor violates the expected contract (rank, shape, layout, or data type).
+/// Input is missing, has the wrong count, or violates rank, shape, layout, or dtype.
 inline constexpr const char* kInputShape = "misconfig.input_shape";
 /// A Sample attribute cannot be represented in transport metadata.
 inline constexpr const char* kSampleAttributes = "misconfig.sample_attributes";
@@ -67,6 +67,8 @@ inline constexpr const char* kPluginMissing = "build.plugin_missing";
 inline constexpr const char* kPropertyInvalid = "build.property_invalid";
 /// `Run::pull()` encountered a runtime-side error (downstream EOS, bus error, or appsink failure).
 inline constexpr const char* kRuntimePull = "runtime.pull";
+/// Push is refused because of Run state, mode, or frame-transfer lifetime.
+inline constexpr const char* kRuntimePush = "runtime.push";
 /// A pipeline element stopped processing for a reason that has no more-specific classification.
 inline constexpr const char* kRuntimeElementFailed = "runtime.element_failed";
 /// A kernel did not complete within its observation timeout; this does not establish retirement.
@@ -118,7 +120,7 @@ inline constexpr const char* kDiskFull = "resource.disk_full";
  *
  * Returned when an MLA/EV74/A65 dispatcher can't be acquired. Common causes: EV74 firmware
  * not loaded (`/dev/rpmsg*` missing), MLA license missing, hardware fault. The framework
- * deliberately does not fall back to CPU — see "no host fallback" in §16.
+ * deliberately does not fall back to CPU.
  */
 inline constexpr const char* kDispatcherUnavailable = "infra.dispatcher_unavailable";
 /// The dispatcher was available, but accelerator execution failed.

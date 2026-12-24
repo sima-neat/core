@@ -66,5 +66,4 @@ cd website && yarn install && yarn start    # serve at http://localhost:3000/
 
 ## 更多資訊
 
-- 「工具和腳本」——設計深度探討的第 55 節。
 - 這個儲存庫 `core/AGENTS.md` 包含一份協作者協議，其中說明了在提交程式碼之前必須執行的工具。

@@ -52,14 +52,14 @@ sidebar_position: 9
 | **DMS** | 直接記憶體伺服器——SoC 的記憶體控制器/設定服務。|
 | **RPMsg** | 遠端處理器訊息傳遞——A65 和 M4 之間的 IPC 通道。|
 
-| **IOMMU** | I/O 記憶體管理單元 — 將實體位址映射到虛擬位址，以供硬體使用。|
+| **IOMMU** | I/O 記憶體管理單元 — 將裝置使用的位址（IOVA）轉譯為實體記憶體位址。|
 
 ## 資料格式
 
 
 | 術語 | 定義 |
 |---|---|
-| **BF16** | Brain Float 16 — IEEE 754 二進位 16 位浮點數，具有完整的 FP32 指數範圍。MLA 偏好的浮點數資料類型。|
+| **BF16** | Brain Float 16 — 16 位元浮點數格式，包含 1 個符號位元、8 個指數位元與 7 個小數位元，指數範圍與 FP32 相同。MLA 常用的浮點數輸入資料類型。|
 | **NV12** | 是一種 YUV 4:2:0 格式，包含 Y 平面和交錯的 UV 平面。這是框架預設的已解碼影片格式。|
 | **I420** | 採用 YUV 4:2:0 格式，其中 Y、U 和 V 分別為不同的平面。|
 | **HWC / CHW** | 張量佈局（高度-寬度-通道 vs. 通道-高度-寬度）。|
@@ -78,11 +78,12 @@ sidebar_position: 9
 | **DetectionMeta** | 這是附加到檢測模型輸出樣本的元資料結構，由 BoxDecode 提供。|
 | **GstSimaMeta** | 這是框架的 GStreamer 中繼資料結構，附加到框架管理的每個緩衝區中。|
 | **路由計畫** | 框架在編譯時決定的，關於哪個處理器執行哪個階段，以及哪個區段儲存每個緩衝區的資訊。|
-| **重現啟動字串** | 由 `Graph::describe()` 產生的確定性 `gst-launch` 文字重現器。|
+| **重現用啟動字串** | 可用於診斷的 `gst-launch` 指令。若有提供，會記錄在 `report.repro_gst_launch` 中。在 Neat 之外執行時可能需要調整，也不保證能重現相同的行為。 |
 
 ## 請參閱
 
-- [`Graph::describe()`](/reference/cppapi/classes/simaai-neat-graph) — 輸出重新啟動的指令字串。
+- [`Graph::describe()`](/reference/cppapi/classes/simaai-neat-graph) — 提供圖結構的摘要，不會傳回啟動字串。
+- [`Graph::describe_backend()`](/reference/cppapi/classes/simaai-neat-graph) — 對於線性圖，可能會傳回 GStreamer 啟動字串；對於連接式圖，則會傳回執行計畫的摘要。
 - [dtype 規範](/develop-apps/advanced-concepts/dtype_contract).
 - [記憶體模型](/develop-apps/advanced-concepts/memory_model).
 - [處理器後端](/develop-apps/advanced-concepts/processor_backends).

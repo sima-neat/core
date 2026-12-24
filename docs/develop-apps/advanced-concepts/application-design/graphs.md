@@ -145,11 +145,11 @@ neat::Sample sample_out = run.pull_samples("classes", 1000);
 Use `pull(...)` when timeout/closed should return an empty `std::optional`. Use `pull_tensors(...)`
 or `pull_samples(...)` when you want a typed convenience helper that throws on timeout/error.
 
-For finite app-pushed streams, close input and drain before collecting final metrics:
+For a finite, application-fed stream with one output, close input and drain before collecting final metrics. With `-1`, an empty result means the output has closed; errors propagate:
 
 ```cpp
 run.close_input();
-while (auto out = run.pull("classes", 1000)) {
+while (auto out = run.pull("classes", -1)) {
   // Drain remaining output.
 }
 run.stop();
@@ -182,8 +182,8 @@ immediately after build.
 ## Graph names are not endpoint names
 
 :::warning
-`Graph("name")` is a label for diagnostics, saved graph files, and visualization. It does **not**
-declare a public input or output named `name`.
+`Graph("name")` is a label for diagnostics, saved graph files, and visualization. The label
+does not by itself declare a public input or output named `name`.
 :::
 
 Wrong mental model:
@@ -209,6 +209,10 @@ classifier.add(neat::nodes::Output("classes"));
 
 Think of `Input("image")` and `Output("classes")` as the public doors of a graph fragment. The graph
 name is just the sign on the building.
+
+When a named fragment contains only `Input` nodes, its label can supply fallback names for open
+inputs without explicit names. The saved graph retains the resolved input names, not an extra
+endpoint named after every graph.
 
 ## Inspect endpoint names instead of guessing
 
@@ -489,6 +493,8 @@ Plain language:
 - `ByFrame` means “give me left and right samples with the same frame number.”
 - `ByPts` means “give me samples with the same media timestamp.”
 
+With `ByFrame` or `ByPts`, the combined output is a Bundle with one field per input. Its field order comes from how the graph is wired and can differ from the input list. When the output feeds a kernel Node, such as `SimaVoxelize` or `SimaBEVPool`, the kernel receives the fields' tensors as one tensor set in the order of the `Combine` input list, because kernels read their inputs by position. Give the kernel's graph an explicit tensor-set `Input`, because the `Combine` output describes only its first field. Feed a kernel from a single `Combine`. Building the graph fails for a kernel fed by two `Combine` outputs, by a `Combine` output and another producer, or by a `Combine` of `Combine` outputs. A `Combine` input that is itself a Bundle, for example one passed through another graph, is refused on the first frame. Other consumers receive the Bundle.
+
 Example:
 
 ```cpp
@@ -634,11 +640,12 @@ neat::Run run = loaded.build();
 This saves the graph plan, not a running pipeline and not runtime metrics. For runtime metrics, use
 Run JSON export.
 
-Model-route provenance matters. A model fragment is more than a list of backend snippets: it carries
-input/output names derived from the model archive, route options, and input-route processor metadata
-for multi-input models. If a saved graph contains a model fragment, Neat stores the model archive
-path and route options needed to rehydrate it. If the archive is missing on load, Neat fails with an
-actionable error instead of silently building an incomplete route.
+For a model fragment, Neat stores the original model archive path and supported route options.
+Keep the archive available when loading: the loader regenerates the model fragment, not just its
+endpoint labels. A structured model error retains its diagnostic and any recovery advice, with context about
+the saved graph and the affected fragment. See
+[Save and reload graph definitions](/develop-apps/development-workflow/graph) for the limits of
+restoring standalone nodes and execution settings.
 
 ## Export and visualize what ran
 
@@ -698,7 +705,7 @@ out = run.pull("classes", timeout_ms=1000)
 
 export_opt = pyneat.RunExportOptions()
 export_opt.label = "after_smoke_test"
-export_opt.metadata = {"test_name": "smoke"}
+export_opt.metadata = [("test_name", "smoke")]
 
 run.save_json("/tmp/final.graph_run.json", export_opt)
 ```
@@ -1016,4 +1023,4 @@ run.save_json("/tmp/app.graph_run.json")
 - [Tensor and Sample programming model](/develop-apps/development-workflow/core_types)
 - [Runtime tuning (Tutorial 016)](/tutorials/tune-throughput-and-queues)
 - [Diagnostics (Tutorial 012)](/tutorials/diagnose-a-pipeline)
-- [GStreamer layer](/develop-apps/advanced-concepts/gstreamer_layer)
+- [GStreamer underneath](/develop-apps/advanced-concepts/gstreamer_layer)

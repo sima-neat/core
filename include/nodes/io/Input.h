@@ -5,9 +5,9 @@
  *
  * Wraps an `appsrc`-style element. Use this when the application owns frame production
  * (e.g. capturing from a custom source, replaying a buffer, or feeding test data) and
- * needs to deliver samples to the pipeline by hand. A Graph that begins with an
- * `Input` Node is built with `Graph::build()` and driven by `Run::push()` rather
- * than `Run::run()`.
+ * needs to deliver samples to the pipeline. Build with `Graph::build(...)`, push
+ * samples with `Run::push()`, and read outputs with `Run::pull()`. For a supported
+ * synchronous request/response graph, use `Run::run(inputs, ...)`.
  */
 #pragma once
 
@@ -68,13 +68,18 @@ struct PreprocessMetaTemplate {
  * `Auto` lets Core infer or choose the default allocation target; the explicit
  * values force a specific memory target.
  *
+ * @deprecated Since 0.7. Leave input allocation to Core. This enum will be
+ * removed in a future release.
  * @ingroup nodes_io
  */
 enum class InputMemoryPolicy {
-  Auto = 0,     ///< Let Core infer or choose the default allocation target.
-  Ev74,         ///< Allocate in EV74-visible memory.
-  Dms0,         ///< Allocate in DMS0 memory.
-  SystemMemory, ///< Allocate in plain system memory.
+  Auto = 0, ///< Let Core infer or choose the default allocation target.
+  Ev74 [[deprecated("Leave InputOptions::memory_policy at Auto. This override will be removed "
+                    "in a future release.")]] = 1, ///< Allocate in EV74-visible memory.
+  Dms0 [[deprecated("Leave InputOptions::memory_policy at Auto. This override will be removed "
+                    "in a future release.")]] = 2, ///< Allocate in DMS0 memory.
+  SystemMemory [[deprecated("Leave InputOptions::memory_policy at Auto. This override will be "
+                            "removed in a future release.")]] = 3, ///< Allocate in system memory.
 };
 
 /**
@@ -99,23 +104,23 @@ struct InputOptions {
   /// Optional full caps string override (used for multi-tensor caps).
   std::string caps_override;
 
-  bool is_live = true;         ///< Mark the source as live (`appsrc` `is-live`).
-  bool do_timestamp = true;    ///< Let `appsrc` stamp PTS on push.
+  bool is_live = true; ///< Mark the source as live (`appsrc` `is-live`).
+  /// Enable source timestamping. Only a frame with neither PTS nor DTS gets both set to pipeline
+  /// running time: when the input hands the frame to `appsrc` if available, otherwise (non-live
+  /// input) when it leaves the `appsrc` queue if available by then. With asynchronous input that
+  /// can be later than `Run::push`; pass `pts_ns` for the capture time.
+  bool do_timestamp = true;
   bool block = true;           ///< Block on pool exhaustion instead of dropping.
   int stream_type = 0;         ///< `GST_APP_STREAM_TYPE_STREAM` by default.
   std::uint64_t max_bytes = 0; ///< `appsrc` `max-bytes` back-pressure threshold. `0` = unlimited.
 
-  /// @deprecated Accepted for source compatibility. Use `memory_policy` instead:
-  /// `false` maps to `InputMemoryPolicy::SystemMemory`; default SiMa allocation
-  /// behavior maps to `InputMemoryPolicy::Auto`; explicit targets use
-  /// `InputMemoryPolicy::Ev74` or `InputMemoryPolicy::Dms0`.
-  /// Older Graph JSON using this field is still accepted. New saved Graph JSON
-  /// writes `memory_policy`.
+  /// @deprecated Leave input allocation to Core in new graphs.
+  /// A legacy `false` selects system memory when the allocation policy is automatic.
   bool use_simaai_pool = true;
   int pool_min_buffers = 1; ///< Minimum buffers held by the pool.
   int pool_max_buffers = 2; ///< Maximum buffers held by the pool.
-  /// Ingress allocation target policy used by appsrc input buffer allocation.
-  /// `Auto` lets graph lowering infer from downstream nodes where possible.
+  /// @deprecated Since 0.7. Leave this field unset to let Core choose input allocation.
+  /// This field will be removed in a future release.
   InputMemoryPolicy memory_policy = InputMemoryPolicy::Auto;
 
   /// Optional `GstSimaMeta` buffer name override. Leave empty to avoid forcing a legacy default.
@@ -150,9 +155,9 @@ inline std::string resolve_input_media_type(const InputOptions& opt) {
 /**
  * @brief Push-mode source Node. The application feeds samples via `Run::push()`.
  *
- * Add this Node when the application owns frame production. Because it carries
- * `InputRole::Push`, the Graph must be driven through `Graph::build()` plus
- * `Run::push()` per sample (not `Run::run()`, which is for source-role pipelines).
+ * Add this Node when the application owns frame production. Feed the Run with
+ * `Run::push()` and read its outputs with `Run::pull()`, or use `Run::run(inputs, ...)`
+ * for supported synchronous request/response graphs.
  *
  * @ingroup nodes_io
  */

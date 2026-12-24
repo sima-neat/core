@@ -38,21 +38,25 @@ sidebar_label: "執行圖"
 
 ## 執行來源擁有圖
 
-如果圖包含自己的來源節點，則不帶應用程式輸入建立或執行它。不要推入已經擁有來源的圖。當圖公開輸出時，拉出具名輸出；當圖以接收節點結束時，讓接收節點處理輸出。
+如果圖包含自己的來源節點，請在不提供應用程式輸入的情況下建立或執行該圖。不要向已有來源的圖推送輸入。圖提供具名輸出時，請拉取這些輸出；圖以接收節點結束時，則由接收節點處理輸出。
 
-對於圖同時擁有輸入和輸出的來源到接收作業，請使用 `graph.run()`。當您的應用程式需要拉出結果、測量執行或故意停止時，請使用 `graph.build()`。
+對於圖同時擁有輸入和輸出的來源到接收作業，請使用 `graph.run()`。如果應用程式需要拉取結果、測量執行情況或自行停止執行，請使用 `graph.build()`。
+
+圖中若有多個管線區段，第一次拉取可能要等下游區段建置完成。這段等待時間會計入 `timeout_ms`。設定第一個影格的逾時時，請為啟動預留時間。以下範例在預設輸出 `detections` 收到第一個影格前，每次嘗試最多等待 5 秒，之後每次拉取最多等待 1 秒。
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
 ```cpp
 auto run = graph.build();
+int timeout_ms = 5000;
 
 while (running && run.can_pull()) {
-  auto sample = run.pull("detections", /*timeout_ms=*/1000);
+  auto sample = run.pull("detections", timeout_ms);
   if (!sample) {
     continue;
   }
+  timeout_ms = 1000;
   handle(*sample);
 }
 
@@ -64,12 +68,14 @@ run.close();
 
 ```python
 run = graph.build()
+timeout_ms = 5000
 
 try:
     while running and run.can_pull():
-        sample = run.pull("detections", timeout_ms=1000)
+        sample = run.pull("detections", timeout_ms=timeout_ms)
         if sample is None:
             continue
+        timeout_ms = 1000
         handle(sample)
 finally:
     run.close()
@@ -78,7 +84,7 @@ finally:
 </CodeTab>
 </CodeTabs>
 
-對於長時間執行的資料來源，讓您的應用程式決定何時結束迴圈，並呼叫 `close()`。 超時表示在該時間範圍內沒有收到任何輸出；這並不總是表示資料來源已完成。
+空結果可能表示逾時，也可能表示串流結束。只要應用程式仍需要輸出，且 `run.can_pull()` 回傳真值，就可以重試。離開迴圈時，請呼叫 `close()`。
 
 ## 執行一次
 
@@ -124,10 +130,13 @@ outputs = graph.run([tensor])
 auto run = graph.build();
 
 run.push("image", std::vector<cv::Mat>{frame});
-simaai::neat::TensorList outputs = run.pull_tensors("classes", /*timeout_ms=*/2000);
+{
+  simaai::neat::TensorList outputs = run.pull_tensors("classes", /*timeout_ms=*/2000);
+  // Process outputs before leaving this scope.
+}
 
 run.close_input();
-while (auto sample = run.pull(/*timeout_ms=*/100)) {
+while (auto sample = run.pull(/*timeout_ms=*/-1)) {
   // Drain remaining output after end-of-input.
 }
 run.close();
@@ -141,19 +150,22 @@ run = graph.build()
 
 run.push("image", [tensor])
 outputs = run.pull_tensors("classes", timeout_ms=2000)
+# Process outputs before releasing them.
+del outputs
 
 run.close_input()
 while True:
-    sample = run.pull(timeout_ms=100)
+    sample = run.pull(timeout_ms=-1)
     if sample is None:
         break
+    del sample
 run.close()
 ```
 
 </CodeTab>
 </CodeTabs>
 
-當您完成推送操作，且希望讓正在執行的工作完成時，請使用 `close_input()`。當您想要終止執行時，請使用 `close()`；C++ 也提供 `stop()`，作為立即停止的指令。
+若應用程式已完成推送且要讓進行中的工作完成，請使用 `close_input()`。在這些輸入有限且只有一個輸出的範例中，輸入關閉後，`pull(-1)` 會在不設逾時的情況下等待。空結果（Python 中為 `None`）表示輸出已關閉；發生錯誤時會擲出例外。在發出下一次會阻塞的擷取呼叫之前，請釋放借用的輸出。使用 `close()` 結束執行並釋放資源；C++ 也提供 `stop()` 以立即取消。
 
 ## 對於請求/回應，使用可重複使用的「執行」物件
 
@@ -294,15 +306,23 @@ preview = run.pull("preview", timeout_ms=2000)
 不占用裝置（CMA）記憶體。封裝的張量輸出頭共用複製後的載體；其位移、填補步幅與
 數值中繼資料都會保留。保留式與獨立的輸出都使用 `StorageKind::GstSample`；該儲存
 種類識別的是載體，而非擁有權原則。`Sample::owned` 識別獨立輸出。分配失敗時會以
-拉取錯誤回報。若要將輸出傳入具有 DSP 輸入階段的獨立圖，請先呼叫 `tensor.dsp()`：
-已在 DSP 記憶體中的張量會原樣傳回，其他張量則會複製到 DSP 記憶體。
-`ZeroCopy` 會保留產生端的儲存空間，並不保證 DSP 可存取。
+拉取錯誤回報。若要將輸出傳入另一個使用 DSP 的圖，請將產生端的 `OutputOptions::placement` 設為
+`OutputPlacement::DSP`。使用 `model.build()` 時，請透過 Python 的
+`ModelRouteOptions` 或 C++ 的 `Model::RouteOptions` 設定 `route.output.placement`；
+相同的 `output` 選項也控制緩衝、丟棄與時脈同步。Core 會直接在 CMA 分配選定的輸出，
+不變更執行目標，也不在拉取時複製。擁有權請使用 `Auto` 或 `ZeroCopy`；`Owned` 與匯入儲存空間的
+重新配置會遭拒。若要處理現有張量，請使用 `tensor.dsp()`：已在 DSP 記憶體中的張量會原樣傳回，
+其他張量則會複製到 DSP 記憶體。`ZeroCopy` 會保留產生端的儲存空間，並不保證 DSP 可存取。
 
 `Tensor::cpu()` 會將裝置上的張量複製到主機記憶體；已在主機記憶體中的張量（例如 `Owned` 輸出）則直接傳回，不會複製。
 需要獨立副本時請使用 `clone()`。
 明確的軟體轉換與 `advanced.copy_input` 仍是複製邊界。
 `SIMA_OUTPUT_MEMORY_DEFAULT=owned` 會刻意替 `Auto` 選擇自有輸出；
 它不會覆寫每次執行的明確選擇。
+
+拉取時若複製數值張量檢視，儲存空間、區段和映射的長度可能比產生端的短。
+請透過提供的張量檢視讀取資料，不要將產生端的儲存空間大小當成承載資料的大小。
+檢視之間的共用關係與版面配置所需的填補會保留。副本中未使用的空隙會填入零值。
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -479,9 +499,15 @@ run = graph.build([tensor])
 
 反壓表示圖無法像應用程式希望的那樣快速地接受或發出資料。
 
-- `queue_depth` 設定每個採用此預設值的執行階段佇列容量。多個佇列及處理階段可以同時保有影格。
+- `queue_depth` 設定每個採用此預設值的執行階段佇列容量。多個佇列及處理階段可以同時保有影格。使用預設值 `-1` 時，同步執行的佇列深度為 1。非同步執行時，`Realtime` 為 2、`Balanced` 為 4、`Reliable` 為 8。在這兩種模式下，明確指定的深度（例如 4）都會覆寫預設值。
 - `push()` 會等待空位。輸入佇列已滿時，`try_push()` 會套用 `overflow_policy`。
 - `inputs_enqueued` 計算已接受的樣本數，`inputs_dropped` 計算依策略捨棄的樣本數。因 `Block` 拒絕而可重試的輸入不會計入這兩個計數器。
+
+深度 `0` 會移除佇列上限，記憶體用量和延遲可能無限制增加。低於 `-1` 的值會引發 `misconfig.option_out_of_range` 錯誤。
+
+使用預設深度時，具有分支或具名輸入／輸出的非同步圖形會由所有輸出共用裝置記憶體樣本借用視窗；`Realtime`、`Balanced`、`Reliable` 分別為 4、6、10 個樣本。沒有名稱的簡單線性圖形會以單一區段執行，並維持區段本身的視窗。增加深度前，請先釋放持有的樣本和對應映射。只有在可接受 CPU 複製，且沒有輸出需要 DSP 配置時，才能使用 `OutputMemory::Owned`。如果大型 `queue_depth` 超出保留輸出的預算（`kernel-runner.output-pool`），請降低 `queue_depth`。增加 `queue_depth` 也會加深輸入與邊的佇列。
+
+C++ 和 Python 的 `queue_depth` 預設值現為 `-1`。若要沿用預設組態，請勿設定此值。明確指定 4 時，現在在 `Realtime` 下為 4（先前為 2）、在 `Reliable` 下為 4（先前為 8），同步執行也為 4（先前為 1）。使用舊標頭檔編譯的 ABI-8 二進位檔，只有在應用程式程式碼建立 `RunOptions`，或以編譯時內嵌的 `RunOptions` 預設值呼叫 `Graph::run`／`Graph::build` 時才會傳入 4。不帶選項呼叫的 `Model::run` 和 `Model::build` 使用函式庫端預設值。同步 `Graph::run` 仍使用大小為 2 的池，因此舊的編譯時值不影響佇列深度。
 
 對於多執行緒，請為一個 `Run` 使用一個推送執行緒和一個拉取執行緒。除非您的應用程式對這些呼叫進行序列化，否則請勿從多個執行緒同時向同一個 `Run` 推送資料。
 
@@ -514,10 +540,9 @@ std::thread producer([&] {
 });
 
 std::thread consumer([&] {
-  simaai::neat::Sample output;
-  simaai::neat::PullError error;
-
   while (true) {
+    simaai::neat::Sample output;  // Released before the next wait.
+    simaai::neat::PullError error;
     switch (run.pull("detections", /*timeout_ms=*/100, output, &error)) {
     case simaai::neat::PullStatus::Ok:
       handle_output(output);
@@ -545,7 +570,6 @@ run.close();
 import threading
 
 run = graph.build(options)
-producer_done = threading.Event()
 
 def producer() -> None:
     try:
@@ -556,18 +580,18 @@ def producer() -> None:
             if not run.try_push("image", [sample]):
                 count_local_drop(sample.stream_id)
     finally:
-        producer_done.set()
         run.close_input()
 
 def consumer() -> None:
     while True:
-        timeout_ms = -1 if producer_done.is_set() else 100
-        output = run.pull("detections", timeout_ms=timeout_ms)
-        if output is None:
-            if producer_done.is_set():
-                break
-            continue
-        handle_output(output)
+        status, output, error = run.pull_status("detections", 100)
+        if status == pyneat.PullStatus.Ok:
+            handle_output(output)
+        elif status == pyneat.PullStatus.Closed:
+            break
+        elif status == pyneat.PullStatus.Error:
+            raise RuntimeError(error.message)
+        del output  # On Timeout, pull again; release each output before the next wait.
 
 producer_thread = threading.Thread(target=producer)
 consumer_thread = threading.Thread(target=consumer)
@@ -581,7 +605,7 @@ run.close()
 </CodeTab>
 </CodeTabs>
 
-在 C++ 中，當需要以不同方式處理逾時、串流結束和錯誤時，請使用具有狀態意識的 `pull(...)` 超載。在 Python 中，如果某次呼叫沒有傳回任何樣本，則 `pull(...)` 會傳回 `None`，因此請將其與您自己的產生器/關閉狀態配對。
+兩個消費者都使用會傳回狀態的擷取：C++ 為 `run.pull(name, timeout_ms, sample, &error)`，Python 為 `run.pull_status(name, timeout_ms)`。狀態為 `Ok` 時處理樣本，`Timeout` 時再次擷取，`Closed` 時停止，`Error` 時則處理錯誤。Python 的 `pull(...)` 在逾時和串流結束時都會傳回 `None`，因此無法單靠它結束這個迴圈。
 
 ## 有意地關閉、清空或停止
 
@@ -594,6 +618,8 @@ run.close()
 | 釋放執行階段資源 | `close()` | 在清空或取消之後呼叫，或者讓 `Run` 物件離開作用域。 |
 
 對於批次工作，請關閉輸入、清空輸出，然後關閉執行階段。對於即時工作，請先停止產生器，然後停止或關閉執行階段。不要有「殭屍」產生器，也不要有「鬧鬼」的佇列。
+
+若應用程式需要在兩次擷取之間檢查是否要取消，請在 C++ 的 `run.pull(timeout_ms, sample, &error)` 或 Python 的 `run.pull_status(timeout_ms)` 中指定有限的等待時間。必要時，將輸出名稱作為第一個引數傳入。只有狀態為 `Ok` 時才處理樣本；遇到 `Timeout` 時檢查是否取消，再重試；遇到 `Closed` 時完成擷取；遇到 `Error` 時則明確處理錯誤。逾時只限制單次擷取，不限制取完其餘輸出所需的總時間。取消不代表串流結束。指定 `-1` 的擷取只會在取得樣本、`Closed`、發生錯誤或呼叫 `stop()` 之後傳回。若仍持有先前的零複製輸出（包括傳給擷取的 `Sample`），擷取會等待它們釋放，因此請在阻塞式擷取之前釋放它們。
 
 ## 選擇輸出所有權
 
@@ -710,7 +736,7 @@ while (running) {
 }
 
 run.close_input();
-while (auto output = run.pull("detections", /*timeout_ms=*/1000)) {
+while (auto output = run.pull("detections", /*timeout_ms=*/-1)) {
   count_output_by_stream(output->stream_id);
 }
 run.close();
@@ -747,10 +773,11 @@ while running:
 
 run.close_input()
 while True:
-    output = run.pull("detections", timeout_ms=1000)
+    output = run.pull("detections", timeout_ms=-1)
     if output is None:
         break
     count_output_by_stream(output.stream_id)
+    del output
 run.close()
 ```
 
@@ -916,7 +943,7 @@ graph = pyneat.Graph("detector", graph_options)
 
 如果某個模型通道已達到飽和狀態，請不要將問題隱藏在更深的佇列後面。將工作分散到多個通道，降低輸入速率，或選擇明確的丟棄策略。佇列深度可以提高對抖動的容忍度；它不會增加加速器的容量。
 
-## 在不欺騙自己的前提下調整吞吐量
+## 在不欺騙自己的前提下調整吞吐量 {#tune-throughput-without-lying-to-yourself}
 
 吞吐量是一個迴圈，而不是一個神奇的選項。
 
@@ -955,8 +982,10 @@ graph = pyneat.Graph("detector", graph_options)
 auto run = graph.build(options);
 
 for (int i = 0; i < warmup_frames; ++i) {
-  run.push(next_inputs());
-  (void)run.pull(/*timeout_ms=*/5000);
+  // A late warm-up output would be counted in the measurement.
+  if (!run.push(next_inputs()) || !run.pull(/*timeout_ms=*/5000)) {
+    throw std::runtime_error("warm-up output missing; not starting the measurement");
+  }
 }
 
 auto measurement = run.start_measurement();
@@ -987,7 +1016,7 @@ while (has_input() || in_flight > 0) {
 }
 
 run.close_input();
-while (auto output = run.pull(/*timeout_ms=*/1000)) {
+while (auto output = run.pull(/*timeout_ms=*/-1)) {
   ++outputs_seen;
 }
 
@@ -1003,8 +1032,9 @@ run.close();
 run = graph.build(options)
 
 for _ in range(warmup_frames):
-    run.push(next_inputs())
-    run.pull(timeout_ms=5000)
+    # A late warm-up output would be counted in the measurement.
+    if not run.push(next_inputs()) or run.pull(timeout_ms=5000) is None:
+        raise RuntimeError("warm-up output missing; not starting the measurement")
 
 measurement = run.start_measurement()
 
@@ -1029,10 +1059,11 @@ while has_input() or in_flight > 0:
 
 run.close_input()
 while True:
-    output = run.pull(timeout_ms=1000)
+    output = run.pull(timeout_ms=-1)
     if output is None:
         break
     outputs_seen += 1
+    del output
 
 report = measurement.stop()
 run.save_json(report, "run_after_measurement.json")

@@ -2,6 +2,7 @@
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "test_main.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <opencv2/core.hpp>
 
@@ -21,7 +22,7 @@ Run build(bool preflight, const char* stage = nullptr) {
   input.width = input.max_width = image.cols;
   input.height = input.max_height = image.rows;
   input.depth = input.max_depth = 3;
-  input.memory_policy = InputMemoryPolicy::SystemMemory;
+  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   Graph graph;
   graph.add(nodes::Input(input));
   if (stage)

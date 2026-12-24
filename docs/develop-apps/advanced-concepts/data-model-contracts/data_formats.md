@@ -47,7 +47,7 @@ Common tags:
 | `Encoded` | encoded media such as H.264, H.265, or JPEG | caps string, codec format, timestamps |
 | `Auto` | infer when possible | use only when tensor/sample metadata is enough |
 
-Text, audio, byte-stream, and opaque-byte payloads use tensor semantics or specialized specs. They are not separate `PayloadType` enum values in the public API reviewed for this release.
+Text, audio, byte-stream, and opaque-byte payloads use tensor semantics or specialized specs. They are not separate `PayloadType` enum values.
 
 ## Raw image mapping
 
@@ -58,6 +58,8 @@ Text, audio, byte-stream, and opaque-byte payloads use tensor semantics or speci
 | `GRAY8` | `Image` | `HW`, `[H, W]` | Single-channel grayscale. |
 | `NV12` | `Image` | `HW`, `[H, W]` plus plane metadata | Composite Y + UV planes. |
 | `I420` | `Image` | `HW`, `[H, W]` plus plane metadata | Composite Y + U + V planes. |
+
+The chroma planes of `NV12`, `NV16`, and `I420` frames read from a graph cover every chroma sample in the buffer. An odd length on a subsampled axis rounds up: a 640x427 `NV12` frame has a `[214, 640]` UV plane, while a 640x427 `NV16` frame keeps 427 UV rows. `Tensor::validate()` (`validate()` in Python) reports a frame whose size is off the format's grid as invalid: an odd width, or an odd height for `NV12` and `I420`.
 
 For packed formats, depth is the channel count. For tensor payloads, depth is derived from the selected layout and shape.
 
@@ -147,7 +149,7 @@ graph.add_output_tensor(output)
 
 Use `payload_tag`, `payload_type`, `media_type`, and `caps_string` together when debugging encoded media or graph boundary negotiation.
 
-## Preprocess metadata and ROI breadcrumbs
+## Preprocess metadata and ROI breadcrumbs {#preprocess-metadata-and-roi-breadcrumbs}
 
 Detection decode, render, and ROI workflows need preprocessing metadata to map model-space coordinates back to source-frame coordinates.
 

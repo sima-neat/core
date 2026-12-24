@@ -1,6 +1,7 @@
 #include "pipeline/Graph.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include "test_utils.h"
 
@@ -80,7 +81,7 @@ int main() {
     src_opt.is_live = true;
     src_opt.do_timestamp = true;
     src_opt.block = true;
-    src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+    src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
     src_opt.max_bytes = static_cast<std::uint64_t>(img.total() * img.elemSize());
     p.add(simaai::neat::nodes::Input(src_opt));
 

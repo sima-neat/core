@@ -15,7 +15,7 @@ slug: /develop-apps/advanced-concepts/frame_attributes
 
 > 선택된 멀티파트 부분 헤더는 기본 `HttpMjpegDecodedInput` 경로, 큐/분기, 코어 샘플-GStreamer 구체화 경계를 통해 디코딩된 프레임과 연결된 상태로 유지됩니다.
 
-이것이 이번 릴리스에 대한 전체적인 약속입니다. 이 범위를 벗어나는 사항은 [지원되지 않는 경로](#unsupported-paths)에 나열되며, Neat는 속성을 조용히 삭제하는 대신 그래프 구성을 실패시킵니다.
+보장 범위를 벗어나는 경로는 [지원되지 않는 경로](#unsupported-paths)를 참조하십시오. Neat는 속성을 알림 없이 버리는 대신 그래프 빌드를 실패로 처리합니다.
 
 ## 캡처 활성화
 
@@ -90,11 +90,11 @@ Python에서는 `in`으로, C++에서는 `count()`로 키가 있는지 확인합
 | `kMultipartHeaderCaptureMaxBlockBytes` | 파트 헤더 블록당 64KiB |
 | 멀티파트 JPEG 본문 | MIME 파트당 64MiB |
 
-잘못 구성된 허용 목록은 `std::invalid_argument`를 사용하여 생성 시 거부됩니다.
+`MultipartJpegDemux`와 `HttpMjpegDecodedInput`은 잘못 구성된 허용 목록을 생성 시 `NeatError`와 `misconfig.option_out_of_range`로 거부합니다. `normalize_multipart_header_capture()` 자체는 여전히 `std::invalid_argument`를 발생시킵니다.
 
-## 지원되지 않는 경로
+## 지원되지 않는 경로 {#unsupported-paths}
 
-캡처가 활성화된 동안 `HttpMjpegDecodedInput`은 `use_videoconvert`, `use_videoscale`, `use_videorate` 또는 `extra_fragment`을 포함하는 그래프를 생성하지 않습니다. 이러한 요소들을 통해 보존되는 것이 입증되지 않았으며, 명확한 구성 오류가 조용히 사라지는 메타데이터보다 낫습니다.
+캡처가 활성화된 동안 `HttpMjpegDecodedInput`은 `use_videoconvert`, `use_videoscale`, `use_videorate` 또는 `extra_fragment`을 포함하는 그래프를 생성하지 않고 `misconfig.pipeline_shape` 코드의 `NeatError`를 발생시킵니다. 이러한 요소들을 통해 보존되는 것이 입증되지 않았으며, 명확한 구성 오류가 조용히 사라지는 메타데이터보다 낫습니다.
 
 또한 여러 입력에서 새 논리적 샘플을 생성하는 노드에 대해서는 속성이 정의되지 않습니다. 이러한 노드는 속성을 병합하지 않습니다.
 
@@ -108,7 +108,7 @@ Python에서는 `in`으로, C++에서는 `count()`로 키가 있는지 확인합
 
 `Sample` 및 소스 옵션 구조체에 필드가 추가되었습니다. 해당 필드 이름 또는 집계 초기화를 사용하여 이 구조체를 사용하는 소스 코드는 계속 컴파일됩니다.
 
-해당 공개 구조체의 바이너리 레이아웃이 변경되었으므로, **이미 빌드된 구성 요소는 다시 빌드해야 합니다**. 현재 Neat ABI/SOVERSION은 **6**이며, 패키지 버전은 **%%release.core%%**입니다. 서로 일치하는 헤더, 런타임 라이브러리 및 Python 바인딩을 설치하세요.
+해당 공개 구조체의 바이너리 레이아웃이 변경되었으므로 **이미 빌드된 구성 요소는 다시 빌드해야 합니다**. 서로 일치하는 헤더, 런타임 라이브러리 및 Python 바인딩을 설치하십시오. 패키지 버전은 **%%release.core%%**입니다. 릴리스별 C++ ABI는 [Neat Library 릴리스 노트](/release-notes/neat/)를 참조하십시오.
 
 ## 추후 다른 소스 추가
 
