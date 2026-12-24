@@ -45,8 +45,13 @@ namespace codec = dataflow_codec;
 // mapping ends with the last drop of the Block, before the storage is released. A message wrapped
 // by its descriptor alone holds the pushed tensor's TensorBuffer itself, as a host wrap does, and
 // no mapping.
+// A lent push (DataflowPushItem::lent) leaves `storage` empty: an operator keeps the holder of a
+// buffer it admitted long after the frame, and may keep the memory for it, but not the tensor.
+struct DeviceAllocation;
 struct WrapHold {
   std::shared_ptr<TensorBuffer> storage;
+  std::shared_ptr<DeviceAllocation> memory; ///< lent: Core's own memory
+  std::weak_ptr<TensorBuffer> lent; ///< lent: the tensor's storage, which the Run holds meanwhile
   std::int64_t byte_offset = 0;
   Mapping mapping;
 };
@@ -105,10 +110,12 @@ std::uint64_t target_flags_of(df::MemoryKind kind) {
 
 // ---- Core's own device memory (make_device_storage) ------------------------------------------
 
-// One allocation of the runtime's source, the holder of the storage made of it. Its memory goes
-// back to the cache when the last holder (the storage, a Mapping of it, a Block that backs a slot
-// with it) drops it; an allocation whose write epoch did not end goes to the source's quarantine.
-struct DeviceAllocation {
+// One allocation of the runtime's source. The storage made of it holds a lease of it
+// (DeviceAllocationCache::lease): when the last holder of the lease (the storage, a Mapping of it,
+// a Block that backs a slot with the storage) drops it, the allocation goes back to the cache, for
+// the next storage. It ends when the cache and every operator that admitted it let it go; one whose
+// write epoch did not end goes to the source's quarantine.
+struct DeviceAllocation : std::enable_shared_from_this<DeviceAllocation> {
   df::Block block;
   std::atomic<bool> lost{false};
   // The holders of this memory's wraps that are alive (wrap_own), one per storage and offset: a
@@ -158,59 +165,58 @@ public:
     return ((bytes + quantum - 1U) / quantum) * quantum;
   }
 
-  // A kept allocation of `kind` and `capacity`, or an empty Block.
-  df::Block take(df::MemoryKind kind, std::size_t capacity) {
+  using Kept = std::shared_ptr<DeviceAllocation>;
+
+  // A kept allocation of `kind` and `capacity`, or null.
+  Kept take(df::MemoryKind kind, std::size_t capacity) {
     std::lock_guard<std::mutex> lock(mu_);
     for (auto it = kept_.begin(); it != kept_.end(); ++it) {
-      if (it->kind == kind && it->size == capacity) {
-        df::Block block = std::move(*it);
+      if ((*it)->block.kind == kind && (*it)->block.size == capacity) {
+        Kept allocation = std::move(*it);
         kept_.erase(it);
         bytes_ -= capacity;
-        return block;
+        return allocation;
       }
     }
     return {};
   }
 
-  void give(df::Block&& block) {
-    std::vector<df::Block> freed;
-    {
-      std::lock_guard<std::mutex> lock(mu_);
-      if (block.size <= kMaxBytes) {
-        bytes_ += block.size;
-        kept_.insert(kept_.begin(), std::move(block));
-      } else {
-        freed.push_back(std::move(block));
-      }
-      while (bytes_ > kMaxBytes || kept_.size() > kMaxBlocks) {
-        bytes_ -= kept_.back().size;
-        freed.push_back(std::move(kept_.back()));
-        kept_.pop_back();
-      }
+  // `allocation` for one storage: it comes back here with the last copy of what this returns.
+  static Kept lease(Kept allocation) {
+    DeviceAllocation* const memory = allocation.get();
+    return {memory, [allocation = std::move(allocation)](DeviceAllocation*) mutable {
+              instance().give(std::move(allocation));
+            }};
+  }
+
+  void give(Kept allocation) {
+    if (allocation->lost.load(std::memory_order_acquire)) {
+      return;
     }
-    for (df::Block& gone : freed) {
-      df::runner::block_source().release(std::move(gone));
+    std::vector<Kept> freed; // ends after the lock
+    std::lock_guard<std::mutex> lock(mu_);
+    bytes_ += allocation->block.size;
+    kept_.insert(kept_.begin(), std::move(allocation));
+    while (bytes_ > kMaxBytes || kept_.size() > kMaxBlocks) {
+      bytes_ -= kept_.back()->block.size;
+      freed.push_back(std::move(kept_.back()));
+      kept_.pop_back();
     }
   }
 
   // Every kept allocation back to the runtime's source: memory is short (an allocation failed).
   // Whether there was any.
   bool release_all() {
-    std::vector<df::Block> freed;
-    {
-      std::lock_guard<std::mutex> lock(mu_);
-      freed.swap(kept_);
-      bytes_ = 0;
-    }
-    for (df::Block& gone : freed) {
-      df::runner::block_source().release(std::move(gone));
-    }
+    std::vector<Kept> freed;
+    std::lock_guard<std::mutex> lock(mu_);
+    freed.swap(kept_);
+    bytes_ = 0;
     return !freed.empty();
   }
 
 private:
   std::mutex mu_;
-  std::vector<df::Block> kept_; ///< the most recently given back first
+  std::vector<Kept> kept_; ///< the most recently given back first
   std::size_t bytes_ = 0;
 };
 
@@ -219,7 +225,7 @@ DeviceAllocation::~DeviceAllocation() {
     if (lost.load(std::memory_order_acquire)) {
       df::runner::block_source().quarantine(std::move(block));
     } else {
-      DeviceAllocationCache::instance().give(std::move(block));
+      df::runner::block_source().release(std::move(block));
     }
   }
 }
@@ -307,29 +313,31 @@ make_device_storage(const Device& target, std::size_t bytes,
       target.type == DeviceType::MLA ? df::MemoryKind::Dms0 : df::MemoryKind::Ev74;
   const df::BlockSource& source = df::runner::block_source();
   const std::size_t capacity = DeviceAllocationCache::capacity_of(std::max<std::size_t>(bytes, 1U));
-  auto allocation = std::make_shared<DeviceAllocation>();
-  allocation->block = DeviceAllocationCache::instance().take(kind, capacity);
-  if (!allocation->block.holder) {
+  std::shared_ptr<DeviceAllocation> allocation =
+      DeviceAllocationCache::instance().take(kind, capacity);
+  if (!allocation) {
     df::Result<df::Block> allocated = source.allocate(kind, capacity);
     if (df::failure(allocated)) {
       // Memory is short. As the GStreamer backend's transfer cache: an allocation another tensor
       // gave back meanwhile serves; otherwise, when memory was kept for later tensors, it goes back
       // to the source and the allocation is asked once more.
-      allocation->block = DeviceAllocationCache::instance().take(kind, capacity);
-      if (!allocation->block.holder && DeviceAllocationCache::instance().release_all()) {
+      allocation = DeviceAllocationCache::instance().take(kind, capacity);
+      if (!allocation && DeviceAllocationCache::instance().release_all()) {
         allocated = source.allocate(kind, capacity);
       }
     }
-    if (!allocation->block.holder) {
+    if (!allocation) {
       if (const df::Error* error = df::failure(allocated)) {
         pipeline_internal::error_util::throw_session_error(
             error_codes::kMemoryAllocationFailed,
             "transfer: no device memory for a tensor of " + std::to_string(bytes) +
                 " bytes (Dataflow backend): " + std::string(error->message));
       }
+      allocation = std::make_shared<DeviceAllocation>();
       allocation->block = std::get<df::Block>(std::move(allocated));
     }
   }
+  allocation = DeviceAllocationCache::lease(std::move(allocation));
   if (const df::Status refused = source.begin_write(allocation->block)) {
     pipeline_internal::error_util::throw_session_error(
         error_codes::kMemoryAllocationFailed,
@@ -436,9 +444,10 @@ namespace {
 // pushed storage as it finds it behind every wrap with an address (pulled_storage). The holder is
 // the one a live wrap of the same storage and offset has: an operator of the runtime knows a
 // wrapped buffer again by its holder (an A65 or EV74 kernel's AdmissionCache, the MLA's
-// BufferOwner), so a new one per push would be admitted again on every frame.
+// BufferOwner), so a new one per push would be admitted again on every frame. A lent wrap's holder
+// is the memory's: the next tensor in the same memory has it too, once the last one is gone.
 bool wrap_own(const Tensor& t, DeviceAllocation& allocation, std::size_t offset,
-              std::uintptr_t align_mask, df::Block& out) {
+              std::uintptr_t align_mask, bool lent, df::Block& out) {
   std::byte* const data = allocation.block.data + offset;
   if ((reinterpret_cast<std::uintptr_t>(data) & align_mask) != 0U) {
     return false;
@@ -449,16 +458,22 @@ bool wrap_own(const Tensor& t, DeviceAllocation& allocation, std::size_t offset,
     std::erase_if(allocation.wraps, [](const std::weak_ptr<WrapHold>& w) { return w.expired(); });
     for (const std::weak_ptr<WrapHold>& w : allocation.wraps) {
       std::shared_ptr<WrapHold> live = w.lock();
-      if (live && live->storage == t.storage && live->byte_offset == t.byte_offset) {
+      if (live && live->byte_offset == t.byte_offset &&
+          (lent ? !live->storage && (live->lent.expired() || live->lent.lock() == t.storage)
+                : live->storage == t.storage)) {
         hold = std::move(live);
         break;
       }
     }
     if (!hold) {
       hold = std::make_shared<WrapHold>();
-      hold->storage = t.storage;
+      hold->storage = lent ? nullptr : t.storage;
+      hold->memory = lent ? allocation.shared_from_this() : nullptr;
       hold->byte_offset = t.byte_offset;
       allocation.wraps.push_back(hold);
+    }
+    if (lent && hold->lent.expired()) {
+      hold->lent = t.storage;
     }
   }
   out.data = data;
@@ -470,7 +485,7 @@ bool wrap_own(const Tensor& t, DeviceAllocation& allocation, std::size_t offset,
 
 bool wrap_tensor(const Tensor& t, const df::PortSpec& port_spec, std::size_t slot_bytes,
                  std::uintptr_t align_mask, df::Block& out, bool any_device_memory,
-                 MappedWraps* mapped) {
+                 MappedWraps* mapped, bool lent) {
   const df::MemoryKind port = port_spec.memory;
   if (port == df::MemoryKind::Host || !t.storage || !device_storage_kind(t.storage->kind) ||
       !t.storage->holder || t.byte_offset < 0) {
@@ -497,7 +512,7 @@ bool wrap_tensor(const Tensor& t, const df::PortSpec& port_spec, std::size_t slo
   out.fd = fd;
   out.fd_offset = memory.fd_offset + offset;
   out.kind = port;
-  if (mapped) {
+  if (mapped || lent) {
     if ((out.fd_offset & align_mask) != 0U) {
       return false;
     }
@@ -507,8 +522,10 @@ bool wrap_tensor(const Tensor& t, const df::PortSpec& port_spec, std::size_t slo
       // written (make_device_storage's fill, or a write map), inside the source's write epoch,
       // whose end cleaned the bytes for a device. A kernel on the A65 reads them through that same
       // mapping, so nothing is mapped again and no epoch is begun or ended for the wrap.
-      return wrap_own(t, *own->allocation, offset, align_mask, out);
+      return wrap_own(t, *own->allocation, offset, align_mask, lent, out);
     }
+  }
+  if (mapped) {
     // Other device memory (a GStreamer object's DMA-BUF): the CPU's address of the tensor's first
     // byte, from Core's own mapping of it (MappedWraps). A DMA-BUF maps at a page, so the address
     // is aligned as the offset is.
@@ -576,7 +593,7 @@ std::shared_ptr<TensorBuffer> pulled_storage(const df::Message& message, const d
     // descriptor and a CPU address holds a WrapHold (wrap_tensor, wrap_frame).
     const auto* hold = static_cast<const WrapHold*>(block.holder.get());
     byte_offset = hold->byte_offset;
-    return hold->storage;
+    return hold->memory ? hold->lent.lock() : hold->storage;
   }
   byte_offset = 0;
   return slot_storage(message, block);

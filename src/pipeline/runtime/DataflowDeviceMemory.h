@@ -198,9 +198,12 @@ void fill_stage_leaf(Tensor& tensor, const DataflowPulledTensor& pulled,
 // too, kept with the storage until the message's last drop.
 // With `mapped` the Block also carries the address of the tensor's first byte in a mapping from
 // `mapped`, whatever the port's shape; its holder is that mapping.
+// `lent` (DataflowPushItem::lent), of Core's own device memory: the holder keeps the memory and not
+// the tensor, whose memory therefore serves the next tensor as soon as the caller drops it, while
+// an operator still knows the buffer; the Block carries the address of the tensor's first byte.
 bool wrap_tensor(const Tensor& t, const df::PortSpec& port, std::size_t slot_bytes,
                  std::uintptr_t align_mask, df::Block& out, bool any_device_memory = false,
-                 MappedWraps* mapped = nullptr);
+                 MappedWraps* mapped = nullptr, bool lent = false);
 
 // Pull. The storage of the tensor of `message`, whose `block` (Message::block) has a descriptor:
 //   - a wrap (the Block has a holder): the pushed tensor's storage itself, with the pushed

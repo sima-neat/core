@@ -140,7 +140,7 @@ DataflowNet compile_dataflow_net(const DataflowRunConfig& config, std::size_t in
     if (in.model) {
       const DataflowRouteOutput result{"output", output.link_depth};
       const df::LinkPolicy link{
-          .depth = output.link_depth, .overflow = overflow, .stale_after = {}};
+          .depth = config.feed_depth(output), .overflow = overflow, .stale_after = {}};
       const DataflowRoutePart part =
           add_dataflow_route(net, *in.model, loaded, {feed.out(), binding.spec, link}, {&result, 1},
                              site.where, site.site, !joined.empty());
@@ -236,7 +236,7 @@ void DataflowInputPort::load_route() {
     // refuses or a request the Kernels package refuses is the build's error.
     model_ = load_dataflow_model_route(*config_.model, run_.config.where.c_str());
     routes_ = 1;
-    feed_depth_ = run_.config.outputs[config_.outputs.front()].link_depth;
+    feed_depth_ = run_.config.feed_depth(run_.config.outputs[config_.outputs.front()]);
   }
   if (routes_ != 0U) {
     publish_times_ = std::make_unique<DataflowPublishTimes[]>(routes_);

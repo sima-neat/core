@@ -226,6 +226,7 @@ std::string describe_choice(const DataflowRunConfig& config,
 struct SeedForms {
   std::function<bool(DataflowRunState&, const char* where)> push;
   std::function<void()> gstreamer_build;
+  std::size_t items = 1; ///< the seed's, each pushed on its own
 };
 
 std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, RunMode mode,
@@ -256,6 +257,12 @@ std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, R
     // Graph::run's synchronous Run (driven once per call by Run::run, an asynchronous Run here):
     // its outputs are the caller's own, as a synchronous Run's Auto gives them on GStreamer.
     planned->run.output_memory = OutputMemory::Owned;
+  }
+  if (mode == RunMode::Sync && forms.items == 1U && planned->outputs.size() == 1U) {
+    planned->single_call = true;
+    for (DataflowInputConfig& input : planned->inputs) {
+      input.input.pool_max_buffers = 0; // slots for more items on their way than one
+    }
   }
   const DataflowRunConfig& config = *planned;
   for (const DataflowOutputConfig& output : config.outputs) {
@@ -362,6 +369,7 @@ std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, R
   if (forms.push && config.outputs.size() == 1U &&
       session_build_startup_preflight(opt, mode, &timeout_ms)) {
     DataflowRunState& run = *core->dataflow_;
+    const std::shared_ptr<void> seeded = run.one_call(timeout_ms);
     run.preflight([&] { return forms.push(run, call.c_str()); }, timeout_ms, call.c_str());
   }
   // Model::execution_plan reads the plan GStreamer's build of this Graph records: the same
@@ -457,7 +465,7 @@ std::shared_ptr<RunCore> DataflowGraphAccess::build(const Graph& graph, const Ru
                       {[&seed](DataflowRunState& run, const char* at) {
                          return run.push(std::nullopt, seed, true, at);
                        },
-                       [&] { (void)const_cast<Graph&>(graph).build(seed, opt); }});
+                       [&] { (void)const_cast<Graph&>(graph).build(seed, opt); }, seed.size()});
   });
 }
 

@@ -77,6 +77,14 @@ public:
   virtual void preflight(const std::function<bool()>& push_seed, int timeout_ms,
                          const char* where) = 0;
 
+  // Held around the push and the pull of one Run::run. On a Run of one call at a time
+  // (DataflowRunConfig::single_call) the calls of several threads take turns, so that each gets
+  // its own item's output, and the Run holds the pushed tensors until the call ends, so that no
+  // operator has to (DataflowPushItem::lent). The output of an earlier call that timed out is
+  // pulled and dropped first, so that no call gets another's: that takes from `timeout_ms`, the
+  // wait for the turn does not. Null, and nothing, on any other Run.
+  [[nodiscard]] virtual std::shared_ptr<void> one_call(int& timeout_ms) = 0;
+
   virtual void close_input() = 0;
   virtual void stop() = 0;
 
@@ -278,6 +286,15 @@ struct DataflowRunConfig {
   /// public push applies there; a plain linear Run's push waits without one, as GStreamer's
   /// input queue does.
   int push_timeout_ms = -1;
+  /// A Run that is driven by Run::run alone, one item a call (Graph::run's, the stages'): at most
+  /// one item is in it at any time. So nothing waits in front of its first stage, and the input's
+  /// pool needs no slot for it. The link to the Output keeps its depth: the output's pool holds the
+  /// results that the caller keeps.
+  bool single_call = false;
+  /// The depth of the link from the Input to the first stage of the route to `output`.
+  std::uint32_t feed_depth(const DataflowOutputConfig& output) const noexcept {
+    return single_call ? 1U : output.link_depth;
+  }
 };
 
 // "[a, b]": endpoint names in messages.

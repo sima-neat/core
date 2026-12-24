@@ -1244,16 +1244,19 @@ void Run::enqueue_run_samples(const Sample& inputs) {
 }
 
 TensorList Run::run(const std::vector<cv::Mat>& inputs, int timeout_ms) {
+  const auto call = core_ && core_->dataflow_ ? core_->dataflow_->one_call(timeout_ms) : nullptr;
   enqueue_run_images(inputs);
   return pull_tensors_strict(timeout_ms);
 }
 
 TensorList Run::run(const TensorList& inputs, int timeout_ms) {
+  const auto call = core_ && core_->dataflow_ ? core_->dataflow_->one_call(timeout_ms) : nullptr;
   enqueue_run_tensors(inputs);
   return pull_tensors_strict(timeout_ms);
 }
 
 Sample Run::run(const Sample& inputs, int timeout_ms) {
+  const auto call = core_ && core_->dataflow_ ? core_->dataflow_->one_call(timeout_ms) : nullptr;
   enqueue_run_samples(inputs);
   if (core_ && core_->pipeline.input_route_processor) {
     return pull_samples_strict(timeout_ms);

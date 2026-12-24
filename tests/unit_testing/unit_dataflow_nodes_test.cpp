@@ -3,10 +3,10 @@
 // The kernels run on the A65; --target=<GraphOptions::processcvu_requested_run_target> runs them
 // elsewhere. Rows (--row=<name> runs one): dequant, casts, argmax, voxelize and track_klt (several
 // inputs and outputs, kernel constants), preproc (its input's size from the build), held (more
-// results kept than a stage has slots), declared (a shape and no seed), first_item (neither),
-// beside (an Output of the Input's own), combined (what a Node gives and what is pushed, by
-// frame_id), mistake (the same error on both backends), refused (what Dataflow does not carry says
-// what to do), every_node (any Node builds or says why).
+// results kept than a stage has slots), single_calls (Graph::run's memory), declared (a shape and
+// no seed), first_item (neither), beside (an Output of the Input's own), combined (what a Node
+// gives and what is pushed, by frame_id), mistake (the same error on both backends), refused (what
+// Dataflow does not carry says what to do), every_node (any Node builds or says why).
 
 #include "builder/Node.h"
 #include "neat/nodes.h"
@@ -22,10 +22,12 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <iostream>
 #include <memory>
 #include <numeric>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -173,6 +175,26 @@ void frames(const std::string& key, const std::shared_ptr<Node>& node, const Mak
   run.close();
   last.check(key + ", its Run closed");
   std::cout << "[OK] " << key << "\n";
+}
+
+// Graph::run's Run takes one tensor a call: the memory of a tensor that the program has let go
+// serves a later one, although the kernel knows its buffer, and two kept results stop no call
+// (Dataflow only: how many GStreamer lets a caller keep is its pool's matter).
+void single_calls(sima_test::Reference& ref) {
+  Graph g = line({dequant()});
+  std::deque<TensorList> kept;
+  std::set<const void*> places;
+  for (int f = 0; f < 20; ++f) {
+    const TensorList frame = {int8({1, 64, 64, 4}, f).to(Device{DeviceType::DSP, 0})};
+    places.insert(frame[0].map(MapMode::Read).data);
+    kept.push_back(g.run(frame));
+    ref.equal("single call " + std::to_string(f), Kept::digest(kept.back()));
+    if (kept.size() == (sima_test::on_dataflow() ? 3U : 1U)) {
+      kept.pop_front();
+    }
+  }
+  require(!sima_test::on_dataflow() || places.size() <= 4U,
+          "twenty tensors lay at " + std::to_string(places.size()) + " places");
 }
 
 void dequants(sima_test::Reference& ref) {
@@ -583,6 +605,7 @@ int main(int argc, char** argv) {
     row("track_klt", [&] { track_klt(ref); });
     row("preproc", [&] { preproc(ref); });
     row("held", held);
+    row("single_calls", [&] { single_calls(ref); });
     row("first_item", [&] { first_item(ref); });
     row("declared", [&] { declared_input(ref); });
     row("beside", [&] { beside(ref); });

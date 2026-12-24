@@ -3,6 +3,9 @@
 //   heads    the box decode of heads the program made (A65 only, no device needed): pictures of
 //            four sizes, flat, shaped and pitched heads, in host and in device memory
 //   calls    the retained Runs: threads, mistakes, a Model that is gone, many picture sizes
+//   late     a call that timed out, and those behind it (Dataflow: GStreamer gives them its result)
+//   reuse    twenty calls in turn: the memory of their inputs and results, the last two kept
+//            (Dataflow: on GStreamer one kept result of Infer makes the next call wait for it)
 //   chain    Preproc, Infer, MLA, BoxDecode and Postprocess of pictures (EV74 and MLA)
 //   refused  what Dataflow does not carry names the stage and what to do
 // The model: a YOLOv8, INT8 (--model-package, SIMA_TEST_BOXDECODE_MODEL_PACKAGE, SIMA_YOLO_TAR).
@@ -18,9 +21,12 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <deque>
+#include <filesystem>
 #include <functional>
 #include <iostream>
 #include <random>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -33,7 +39,7 @@ using sima_test::Reference;
 
 std::string g_package;
 
-Model make_model() {
+Model::Options model_options() {
   Model::Options options;
   options.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
   options.preprocess.resize.mode = ResizeMode::Letterbox;
@@ -44,7 +50,11 @@ Model make_model() {
   options.score_threshold = 0.5F;
   options.nms_iou_threshold = 0.5F;
   options.top_k = 100;
-  return Model(g_package, options);
+  return options;
+}
+
+Model make_model() {
+  return Model(g_package, model_options());
 }
 
 stages::BoxDecodeOptions box_options() {
@@ -81,7 +91,7 @@ enum class Lies { Flat, Shaped, Pitched }; // Pitched: 96 channels apart, the un
 
 // The model's six heads with a few boxes in them, as a program makes them.
 TensorList make_heads(unsigned seed, const PreprocessRuntimeMeta& meta, Lies lies = Lies::Shaped,
-                      TensorMemory memory = TensorMemory::CPU) {
+                      TensorMemory memory = TensorMemory::CPU, unsigned one_box_in = 2000) {
   std::mt19937 random(seed);
   TensorList heads;
   for (int i = 0; i < 6; ++i) {
@@ -91,7 +101,7 @@ TensorList make_heads(unsigned seed, const PreprocessRuntimeMeta& meta, Lies lie
     std::vector<std::int8_t> values(static_cast<std::size_t>(side * side * pitch), 127);
     for (std::int64_t at = 0; at < side * side * channels; ++at) {
       const auto r = static_cast<int>(random() % 256U);
-      const bool box = i < 3 || random() % 2000U == 0U; // a class score above the others
+      const bool box = i < 3 || random() % one_box_in == 0U; // a class score above the others
       values[static_cast<std::size_t>(at / channels * pitch + at % channels)] =
           static_cast<std::int8_t>(box ? r - 128 : r % 40 - 128);
     }
@@ -184,28 +194,33 @@ void heads(const Model& model, Reference& ref) {
 }
 
 void calls(const Model& shared) {
-  const TensorList in[] = {make_heads(1, letterbox(1280, 720)), make_heads(2, letterbox(500, 700))};
-  std::string want[2];
+  // The last is another picture of the first one's size, so both are served by one Run.
+  const TensorList in[] = {make_heads(1, letterbox(1280, 720)), make_heads(2, letterbox(500, 700)),
+                           make_heads(4, letterbox(1280, 720))};
+  std::string want[3];
   {
     const Model gone = make_model(); // its Runs are retained behind it
     want[0] = digest(stages::Postprocess(in[0], gone));
     want[1] = digest(stages::Postprocess(in[1], gone));
+    want[2] = digest(stages::Postprocess(in[2], gone));
   }
   const auto good = [&](const std::string& when) {
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < 3; ++i) {
       require(digest(stages::Postprocess(in[i], shared)) == want[i], "other boxes " + when);
     }
   };
   good("after the Model that built the Runs is gone");
 
   std::atomic<int> wrong{0};
+  // On GStreamer two calls of one Run at a time may each get the other's result.
+  const int pictures = sima_test::on_dataflow() ? 3 : 2;
   std::vector<std::jthread> threads;
   for (int t = 0; t < 4; ++t) {
     threads.emplace_back([&, t] {
       for (int i = 0; i < 10; ++i) {
         std::string got;
-        (void)error_of([&] { got = digest(stages::Postprocess(in[t % 2], shared)); });
-        wrong += got == want[t % 2] ? 0 : 1;
+        (void)error_of([&] { got = digest(stages::Postprocess(in[t % pictures], shared)); });
+        wrong += got == want[t % pictures] ? 0 : 1;
       }
     });
   }
@@ -236,6 +251,89 @@ void calls(const Model& shared) {
     require(digest(boxes) == was, "a kept result changed after its Run was let go");
   }
   good("after other Runs took the place of theirs");
+}
+
+// A call that times out leaves its picture inside the retained Run: a later call, or one that
+// waited for its turn meanwhile, gets its own result and never the late one. The slow picture has
+// 8000 boxes that all overlap a little: its decode takes longer than the shortest time-out, 10 ms.
+void late() {
+  Model::Options options = model_options();
+  options.nms_iou_threshold = 0.95F;
+  options.top_k = 8000;
+  const Model model(g_package, options);
+  const TensorList in[] = {make_heads(1, letterbox(640, 640)),
+                           make_heads(2, letterbox(640, 640), Lies::Shaped, TensorMemory::CPU, 2),
+                           make_heads(3, letterbox(640, 640))};
+  const auto call = [&](int i) { return digest(stages::Postprocess(in[i], model)); };
+  const std::string want[] = {call(0), call(1), call(2)};
+  const char* const set = std::getenv("SIMA_GST_RUN_INPUT_TIMEOUT_MS");
+  const std::string before = set ? set : "";
+  ::setenv("SIMA_GST_RUN_INPUT_TIMEOUT_MS", "10", 1);
+  std::atomic<int> timed_out{0}, wrong{0};
+  std::vector<std::jthread> threads;
+  for (int t = 0; t < 3; ++t) {
+    threads.emplace_back([&, t] {
+      for (int i = 0; i < 6; ++i) {
+        std::string got;
+        const std::string why = error_of([&] { got = call((t + i) % 3); });
+        timed_out += why.find("timeout") != why.npos ? 1 : 0;
+        wrong += why.empty() && got != want[(t + i) % 3] ? 1 : 0;
+      }
+    });
+  }
+  threads.clear(); // joins them
+  timed_out += error_of([&] { (void)call(1); }).empty() ? 0 : 1;
+  set ? ::setenv("SIMA_GST_RUN_INPUT_TIMEOUT_MS", before.c_str(), 1)
+      : ::unsetenv("SIMA_GST_RUN_INPUT_TIMEOUT_MS");
+  for (int i = 0; i < 3; ++i) {
+    wrong += call(i) != want[i] ? 1 : 0;
+  }
+  std::cout << "[late] " << timed_out << " of 19 calls timed out\n";
+  require(wrong == 0, std::to_string(wrong) + " calls got the result of another");
+}
+
+// The DMA-BUFs this process holds.
+std::size_t dma_bufs() {
+  std::size_t count = 0;
+  for (const auto& entry : std::filesystem::directory_iterator("/proc/self/fd")) {
+    std::error_code gone; // the directory's own descriptor
+    count += std::filesystem::read_symlink(entry, gone).string().starts_with("/dmabuf") ? 1U : 0U;
+  }
+  return count;
+}
+
+// The chain twenty times, everything of its last two calls kept: no kept result stops a call or
+// changes, and after the first calls no device memory is taken any more.
+void reuse(const Model& model) {
+  const cv::Mat picture(720, 1280, CV_8UC3, cv::Scalar(20, 90, 160));
+  struct Call {
+    TensorList input, heads, boxes;
+    std::string text() const {
+      return digest(input) + digest(heads) + digest(boxes);
+    }
+  };
+  std::deque<std::pair<Call, std::string>> kept;
+  std::set<const void*> places;
+  std::size_t after_four = 0;
+  for (int i = 0; i < 20; ++i) {
+    Call call;
+    call.input = stages::Preproc({picture}, model);
+    const Sample heads = stages::Infer(sample_from_tensors(call.input), model);
+    call.heads = tensors_from_sample(heads, true);
+    call.boxes = tensors_from_sample(stages::Postprocess(heads, model), true);
+    places.insert(call.input.at(0).map(MapMode::Read).data);
+    kept.emplace_back(call, call.text());
+    require(kept.back().second == kept.front().second, "the same picture gave another result");
+    require(kept.front().first.text() == kept.front().second, "a kept result changed");
+    if (kept.size() == 3U) {
+      kept.pop_front();
+    }
+    after_four = i == 3 ? dma_bufs() : after_four;
+  }
+  require(dma_bufs() == after_four, std::to_string(dma_bufs()) + " DMA-BUFs after twenty calls, " +
+                                        std::to_string(after_four) + " after four");
+  require(places.size() <= 4U,
+          "Preproc's results lay at " + std::to_string(places.size()) + " places");
 }
 
 void chain(const Model& model, Reference& ref) {
@@ -294,6 +392,8 @@ int main(int argc, char** argv) {
     row("calls", [&] { calls(model); });
     row("chain", [&] { chain(model, ref); });
     if (sima_test::on_dataflow()) {
+      row("reuse", [&] { reuse(model); });
+      row("late", late);
       row("refused", [&] { refused(model); });
     }
     if (only.empty() || only == "heads" || only == "chain") {

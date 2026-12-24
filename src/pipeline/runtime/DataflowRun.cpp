@@ -542,6 +542,39 @@ public:
     return port->alloc(at);
   }
 
+  std::shared_ptr<void> one_call(int& timeout_ms) override {
+    if (!config_.single_call) {
+      return nullptr;
+    }
+    const auto empty = [this] { return core_.inputs_enqueued == core_.outputs_pulled; };
+    std::unique_lock<std::mutex> turn(call_mu_);
+    if (!empty()) { // one item: every call begins here
+      const std::int64_t start = dataflow_now_ns();
+      Sample late;
+      if (pull(std::nullopt, timeout_ms, late, nullptr) == PullStatus::Timeout) {
+        error_util::throw_session_error(
+            error_codes::kRuntimePull,
+            "Run::run: timeout waiting for the output of an earlier call that timed out");
+      }
+      if (timeout_ms > 0) {
+        const std::int64_t left = timeout_ms - (dataflow_now_ns() - start) / 1'000'000;
+        timeout_ms = static_cast<int>(std::max<std::int64_t>(left, 0));
+      }
+    }
+    lends_ = empty(); // a Run that ended with an item inside lends no more
+    if (lends_) {
+      lent_.clear();
+    }
+    turn.release();
+    return {this, [this, empty](void*) {
+              if (empty()) {
+                lent_.clear();
+              } // else the call failed with its item on its way: its memory is held for it
+              lends_ = false;
+              call_mu_.unlock();
+            }};
+  }
+
   void preflight(const std::function<bool()>& push_seed, int timeout_ms,
                  const char* where) override {
     const auto failed = [where](const std::string& code, const std::string& detail) {
@@ -1170,7 +1203,13 @@ private:
   // Run's terminal error, as a pull's is, latched here before settle throws it.
   [[gnu::noinline, gnu::cold]] DataflowPushOutcome device_push(DataflowInputPort& port,
                                                                const DataflowPushItem& item) {
-    DataflowPushOutcome outcome = dataflow_device::push(port, item);
+    DataflowPushItem pushed = item;
+    if ((pushed.lent = lends_)) {
+      for (const Tensor& tensor : item.tensors) {
+        lent_.push_back(tensor.storage);
+      }
+    }
+    DataflowPushOutcome outcome = dataflow_device::push(port, pushed);
     if (const df::Error* error = df::failure(outcome.answer);
         error && error->code == df::ErrorCode::Unretired) {
       const std::string text = pipeline_internal::dataflow_error_text(*error, item.where);
@@ -2173,6 +2212,11 @@ private:
 
   // The matches' Sessions, which their Inputs' ports push into: declared first, destroyed last.
   std::vector<std::unique_ptr<DataflowMatchRun>> match_runs_;
+  // One call at a time (one_call): the storages it pushed. In front of the ports, whose operators
+  // may read an item of a call that failed until they stop.
+  std::mutex call_mu_;
+  bool lends_ = false;
+  std::vector<std::shared_ptr<TensorBuffer>> lent_;
   // One per public Input (config_.inputs order); where each public Output is read; the unnamed
   // push's and pull's endpoints when the graph has exactly one.
   std::vector<std::unique_ptr<DataflowInputPort>> ports_;

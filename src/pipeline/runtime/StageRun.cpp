@@ -2478,7 +2478,11 @@ Tensor internal::preproc_tensor(const cv::Mat& input, const Model& model, Prepro
     for (const auto& node : group) {
       p.add(node);
     }
-    p.add(simaai::neat::nodes::Output());
+    OutputOptions kept;
+    if (backend() == RunBackend::Dataflow) {
+      kept.max_buffers = 1; // the pool's room for results: this one is copied and let go
+    }
+    p.add(simaai::neat::nodes::Output(kept));
     return p.build_seeded_internal(std::vector<cv::Mat>{input}, RunMode::Sync, opt);
   };
 

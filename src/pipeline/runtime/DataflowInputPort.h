@@ -178,6 +178,9 @@ struct DataflowPushItem {
   std::int64_t key = 0;
   /// A Sample push's: a Combine reads its kind and its attributes, which wait with it.
   const Sample* sample = nullptr;
+  /// The Run holds the tensors' storages until the item's output was pulled (one_call), so a
+  /// wrap of Core's own device memory need not.
+  bool lent = false;
 };
 
 // What the ports of one Run share; it outlives them and does not change while they run.
@@ -772,11 +775,11 @@ inline DataflowPushOutcome DataflowInputPort::publish(Bound& b, const DataflowPu
     wrapped =
         wrappable &&
         (device_port
-             ? (frame_port
-                    ? dataflow_device::wrap_frame(first, b.slot_bytes, b.wrap_mask, wrap,
-                                                  b.mapped_wraps.get())
-                    : dataflow_device::wrap_tensor(first, b.binding.spec, b.slot_bytes, b.wrap_mask,
-                                                   wrap, b.any_device_memory, b.mapped_wraps.get()))
+             ? (frame_port ? dataflow_device::wrap_frame(first, b.slot_bytes, b.wrap_mask, wrap,
+                                                         b.mapped_wraps.get())
+                           : dataflow_device::wrap_tensor(first, b.binding.spec, b.slot_bytes,
+                                                          b.wrap_mask, wrap, b.any_device_memory,
+                                                          b.mapped_wraps.get(), item.lent))
              : dataflow_codec::wrap_block(first, b.slot_bytes, b.wrap_mask,
                                           map_fn ? *map_fn : dataflow_codec::map_fn_type(first),
                                           wrap));
