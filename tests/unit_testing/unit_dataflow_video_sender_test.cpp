@@ -15,6 +15,7 @@
 //   again         started and stopped several times
 //   pushed        NV12 frames of the program's, of each size: whole pictures at the times that the
 //                 frames state; nothing to pull; a frame of another size takes nothing with it
+//   the colour    the stream states what a ColorConvert made of pushed RGB, and nothing of NV12
 //   pushed, all   what was pushed before close_input() leaves before a stop, also with nobody there
 //   pushed, left  a stop that is given no time ends, and says what did not leave
 //   pushed fast   under each overflow policy, a frame arrives at both senders or is counted
@@ -28,6 +29,7 @@
 #include "nodes/groups/RtspDecodedInput.h"
 #include "nodes/groups/VideoSender.h"
 #include "nodes/io/Input.h"
+#include "nodes/sima/ImageTransform.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
@@ -49,6 +51,7 @@
 #include <unistd.h>
 
 #include <array>
+#include <bitset>
 #include <chrono>
 #include <cstdint>
 #include <future>
@@ -199,6 +202,7 @@ public:
     std::uint32_t source = 0;
     std::uint32_t time = 0;
     std::set<int> units; // the NAL unit types in it
+    std::string sps;     // its sequence parameter set
   };
   // The next picture, whole: its packets in their order and with one time, the last one marked.
   Picture next() {
@@ -220,11 +224,18 @@ public:
       picture.source = word(8);
       const int type = p[12] & 0x1f;
       for (std::size_t at = 13; type == 24 && at + 2 < static_cast<std::size_t>(size);) {
+        const std::size_t length = std::size_t{p[at]} << 8U | p[at + 1];
         picture.units.insert(p[at + 2] & 0x1f); // several units in one packet
-        at += 2U + (std::size_t{p[at]} << 8U | p[at + 1]);
+        if ((p[at + 2] & 0x1f) == 7) {
+          picture.sps.assign(p.begin() + at + 2, p.begin() + at + 2 + length);
+        }
+        at += 2U + length;
       }
       if (type != 24) {
         picture.units.insert(type == 28 ? p[13] & 0x1f : type);
+      }
+      if (type == 7) {
+        picture.sps.assign(p.begin() + 12, p.begin() + size);
       }
       if ((p[1] & 0x80U) != 0U) {
         return picture;
@@ -416,18 +427,20 @@ void again() {
 }
 
 // A frame of the program's, at `pts_ms` when that is stated.
-Sample frame(int width, int height, std::int64_t pts_ms = -1) {
+Sample frame(int width, int height, std::int64_t pts_ms = -1, bool rgb = false) {
   Sample out;
   out.kind = SampleKind::TensorSet;
-  out.tensors = {make_nv12_tensor(width, height, 128)};
+  out.tensors = {rgb ? from_cv_mat(cv::Mat(height, width, CV_8UC3, cv::Scalar(200, 90, 30)),
+                                   ImageSpec::PixelFormat::RGB, TensorMemory::CPU)
+                     : make_nv12_tensor(width, height, 128)};
   out.pts_ns = pts_ms < 0 ? -1 : pts_ms * 1'000'000;
   return out;
 }
 
-Graph pushes(const Graph& sender, const Graph* second = nullptr) {
+Graph pushes(const Graph& sender, const Graph* second = nullptr, bool rgb = false) {
   InputOptions options;
   options.payload_type = PayloadType::Image;
-  options.format = FormatTag::NV12;
+  options.format = rgb ? FormatTag::RGB : FormatTag::NV12;
   const auto input = nodes::Input("frames", options);
   Graph g;
   g.connect(input, sender);
@@ -438,15 +451,21 @@ Graph pushes(const Graph& sender, const Graph* second = nullptr) {
 }
 
 void pushed() {
-  for (const auto& [width, height] :
-       {std::pair{800, 600}, {854, 480}, {1366, 768}, {682, 382}, {1920, 1080}}) {
-    const std::string size = std::to_string(width) + "x" + std::to_string(height);
+  for (const auto& [width, height, rgb] : {std::tuple{800, 600, false},
+                                           {854, 480, false},
+                                           {1366, 768, false},
+                                           {682, 382, false},
+                                           {1920, 1080, false},
+                                           {854, 480, true},
+                                           {1280, 720, true}}) {
+    const std::string size =
+        std::to_string(width) + "x" + std::to_string(height) + (rgb ? " RGB" : "");
     Receiver receiver;
-    Run run = pushes(receiver.sender()).build(TensorList{make_nv12_tensor(width, height)});
+    Run run = pushes(receiver.sender(), nullptr, rgb).build(frame(width, height, -1, rgb).tensors);
     require(!run.can_pull() && run.can_push(), size + ": it takes frames and gives none");
     std::vector<std::uint32_t> times;
     const auto send = [&](std::int64_t pts_ms) {
-      require(run.push("frames", frame(width, height, pts_ms)), size + ": a push");
+      require(run.push("frames", frame(width, height, pts_ms, rgb)), size + ": a push");
       const Receiver::Picture picture = receiver.next();
       require(!times.empty() || picture.units.contains(5), size + ": a key picture first");
       times.push_back(picture.time);
@@ -466,8 +485,10 @@ void pushed() {
       }
       require(times[6] == 324'000'000U && times[5] < times[7] && times[7] < times[6],
               size + ": the Run's time, a frame's, and the Run's again");
-      require_neat_error([&] { (void)run.push("frames", frame(width - 2, height)); },
-                         error_codes::kInputShape, "was bound to by its seed or first push");
+      require_neat_error([&] { (void)run.push("frames", frame(width - 2, height, -1, rgb)); },
+                         error_codes::kInputShape,
+                         rgb ? "its size is fixed for a Run"
+                             : "was bound to by its seed or first push");
       send(3'600'040);
       require(times.back() == 324'003'600U, size + ": and goes on");
       const Result<TensorList> nothing = run.pull(0ms);
@@ -477,6 +498,33 @@ void pushed() {
     }
     run.stop();
     require(run.last_error().empty(), size + ": " + run.last_error());
+  }
+}
+
+void the_colour() {
+  Receiver receiver;
+  const Graph sender = receiver.sender();
+  Graph own;
+  own.add(nodes::ColorConvert({.output_format = ImageFormat::NV12,
+                               .color = {.matrix = ImageColorMatrix::Bt601},
+                               .surface = ImageSurfaceLayout::EncoderNv12}));
+  own.add(sender);
+  for (const auto& [line, height, rgb, matrix] : {std::tuple{&sender, 480, true, 6},
+                                                  {&sender, 720, true, 1},
+                                                  {&own, 720, true, 6},
+                                                  {&sender, 720, false, 0}}) {
+    Run run = pushes(*line, nullptr, rgb).build();
+    require(run.push("frames", frame(1280, height, -1, rgb)), "a push");
+    std::string bits;
+    for (const char byte : receiver.next().sps) {
+      bits += std::bitset<8>(static_cast<unsigned char>(byte)).to_string();
+    }
+    for (const int stated : {1, 6}) { // full range, described: primaries, transfer, matrix
+      const std::string one = std::bitset<8>(static_cast<unsigned>(stated)).to_string();
+      const bool found = bits.find("11" + one + one + one) != std::string::npos;
+      require(!bits.empty() && found == (stated == matrix),
+              "the colour of " + std::to_string(height));
+    }
   }
 }
 
@@ -509,8 +557,8 @@ void pushed_all() {
   }
 }
 
-// A stop whose time is over before everything is sent ends in order and counts what it left in
-// front of the encoder, which has one frame more here.
+// A stop whose time is over before everything is sent ends in order and counts what it left. The
+// one frame inside the encoder then is not counted: the runtime does not report it.
 void pushed_left() {
   constexpr std::size_t kFrames = 30;
   Receiver receiver;
@@ -531,7 +579,6 @@ void pushed_left() {
   const std::size_t arrived = pictures.get();
   require(arrived + left == kFrames || arrived + left + 1U == kFrames,
           std::to_string(arrived) + " arrived and " + std::to_string(left) + " were left");
-  std::cout << "left at the stop: " << left << "\n";
 }
 
 void pushed_fast() {
@@ -605,6 +652,8 @@ int main(int argc, char** argv) {
     pushed();
     std::cout << "[OK] pushed\n";
     if (backend() == RunBackend::Dataflow) {
+      the_colour();
+      std::cout << "[OK] the colour\n";
       pushed_all();
       std::cout << "[OK] pushed, all\n";
       pushed_left();

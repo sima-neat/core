@@ -392,7 +392,8 @@ std::optional<DataflowInputBinding> bind_dataflow_sender(const InputOptions& dec
     return binding;
   }
   if (binding->planes != DataflowInputBinding::Planes::Nv12) {
-    *why = "it feeds a VideoSender, whose encoder takes NV12 frames: push NV12";
+    *why = "it feeds a VideoSender, which takes NV12, RGB and BGR frames: push one of these, or "
+           "put nodes::ColorConvert in front of it";
     return std::nullopt;
   }
   // A size that is stated without a bound is the frames' size; else the item says it.

@@ -12,7 +12,8 @@
 //   camera -> decoder -+-> the Model, Outputs
 //                      +-- depth 1 (its Queues': theirs), drops the oldest --> media::VideoSender
 //
-//   pushed frame -> the Input's Feed (a copy in the encoder's layout) -> media::VideoSender+
+//   pushed NV12 -> the Input's Feed (a copy in the encoder's layout) -> media::VideoSender+
+//   pushed RGB, BGR -> Feed -> ColorConvert, or own Nodes (EV74) -> media::VideoSender+
 //
 // A sender that is slower than its camera loses frames of its own and holds nothing else back. An
 // Input that feeds senders feeds nothing else, and the Run's overflow policy is their links'.
@@ -50,6 +51,7 @@ struct DataflowSender {
   std::uint8_t level10 = 40;
   int width = 0, height = 0;        ///< the frame size its nodes state; 0: that of what feeds it
   std::optional<std::size_t> input; ///< the public Input that feeds it; none: a camera does
+  std::vector<std::size_t> stages;  ///< the program's own image Nodes between the Input and it
   DataflowQueues queues;            ///< in front of it
   bool drops = false;               ///< one of them drops frames
   bool drops_incoming = false; ///< the last of them drops the new frame; else the oldest one goes

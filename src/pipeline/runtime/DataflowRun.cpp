@@ -944,13 +944,12 @@ public:
         dropped += dataflow_senders_dropped(camera->senders, camera->session->report(), true);
       }
     }
-    for (const auto& port : ports_) { // what their links dropped is the Input's (inputs_dropped)
+    for (const auto& port : ports_) { // not sent; what their links dropped, inputs_dropped has
       if (!port->config().senders.empty() && port->bound()) {
         const df::SessionReport report = port->bound()->session.report();
         dropped += dataflow_senders_dropped(port->bound()->senders, report, false);
-        for (const df::LinkReport& link :
-             report.links) { // left at the stop, but for the encoder's own
-          dropped += stopped_.load(std::memory_order_acquire) ? link.pending : 0U;
+        for (const df::LinkReport& link : report.links) {
+          dropped += stopped_.load(std::memory_order_acquire) ? link.pending : 0U; // left there
         }
       }
     }

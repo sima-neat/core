@@ -92,7 +92,8 @@ DataflowPushOutcome push_frame(DataflowInputPort& port, const DataflowModelRoute
                                const DataflowPushItem& item) {
   const Tensor& tensor = item.tensors.front();
   refuse_short_storage(tensor, item.where);
-  if (item.may_wrap && !(item.commit_allocation && allocation_of(tensor, port.core()))) {
+  if (item.may_wrap && port.config().senders.empty() &&
+      !(item.commit_allocation && allocation_of(tensor, port.core()))) {
     enforce_device_visible_tensors_or_throw(item.tensors.first(1), item.where);
   }
   const std::uint64_t word = dataflow_frame_word(route, tensor, item.where);
@@ -226,6 +227,9 @@ DataflowPushOutcome DataflowInputPort::device_push_planes(const DataflowPushItem
   df::Extent extent;
   extent.rank = 1;
   extent.dims[0] = static_cast<std::int64_t>(b->slot_bytes);
+  if (!config_.senders.empty()) {
+    write_media_time(*b, pushed.proposal, loan);
+  }
   return publish_timed(
       [&] {
         if (!block) {

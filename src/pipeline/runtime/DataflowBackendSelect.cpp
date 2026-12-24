@@ -211,7 +211,7 @@ std::string unplanned_nodes(const DataflowInputConfig& input) {
       out += (out.empty() ? "" : ", ") + kind;
     }
   }
-  return out;
+  return out.empty() && input.unplanned ? "ColorConvert" : out; // a video sender's own
 }
 
 // The [NEAT] line of a Run that takes Dataflow: every input and the links of its Outputs.
@@ -380,7 +380,7 @@ CheckedPlan checked_plan(const Graph& graph, const RunOptions& opt, const Datafl
         input.model && !input.model->inputs.empty()
             ? bind_dataflow_item(dataflow_model_input_contract(*input.model, input.input), {}, &why,
                                  site)
-        : !input.senders.empty()
+        : input.copies_to_encoder() && !input.unplanned
             ? bind_dataflow_sender(input.input, seed.tensors, &why, site)
             : bind_dataflow_seed(input.model.get(), input.input, seed.tensors, &why, site));
     if (!why.empty()) {

@@ -11,6 +11,7 @@
 
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
+#include "nodes/sima/ImageTransform.h"
 #include "pipeline/GraphOptions.h"
 #include "pipeline/Run.h"
 #include "pipeline/internal/InputStreamStats.h"
@@ -228,6 +229,11 @@ struct DataflowInputConfig {
   bool matched_images = false;
   /// The video senders it feeds, in the place of everything above.
   std::vector<std::shared_ptr<const DataflowSender>> senders;
+  std::optional<ImageColorOptions> colour; ///< of their frames, where a ColorConvert makes them
+  /// No kernel makes the encoder's frames: a pushed one is copied into its layout.
+  bool copies_to_encoder() const noexcept {
+    return !senders.empty() && !model;
+  }
 };
 
 // An Output's match by capture time (OutputOptions::match_within), or its Combine

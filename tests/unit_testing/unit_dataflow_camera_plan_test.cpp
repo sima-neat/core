@@ -1339,7 +1339,7 @@ void sender_rows() {
     g.add(nodes::groups::VideoSender(VideoSenderOptions::Passthrough(RtspCodec::H264)));
     refused("sender: a camera's own stream", std::move(g), error_codes::kPipelineShape, "",
             "this backend sends the video that it encodes itself, on the hardware encoder, from a "
-            "camera's decoded frames or from NV12 frames pushed into an Input: connect them to a "
+            "camera's decoded frames or from frames pushed into an Input: connect them to a "
             "groups::VideoSender made with VideoSenderOptions::FromRaw, or end the graph in an "
             "Output and send what you pull in the program");
   }
@@ -1411,9 +1411,14 @@ void pushed_sender_rows() {
           "Input [camera] as declared",
           "raw 4:2:0 geometry must be positive and even, and its frames are 1365x768: crop or "
           "resize them to an even width and height");
-  refused("pushed: RGB", pushes(sender, 1280, 720, FormatTag::RGB), error_codes::kInputShape,
+  refused("pushed: GRAY8", pushes(sender, 1280, 720, FormatTag::GRAY8), error_codes::kInputShape,
           "Input [camera] as declared",
-          "it feeds a VideoSender, whose encoder takes NV12 frames: push NV12");
+          "it feeds a VideoSender, which takes NV12, RGB and BGR frames: push one of these, or put "
+          "nodes::ColorConvert in front of it");
+  for (const FormatTag format : {FormatTag::RGB, FormatTag::BGR}) {
+    planned("RGB or BGR", pushes(sender, 800, 600, format), to);
+    planned("RGB or BGR of any size", pushes(sender, 0, 0, format), "ColorConvert (planned then)");
+  }
   refused("pushed: an Output beside it",
           pushes(sender, 1280, 720, FormatTag::NV12, nodes::Output("frames")),
           error_codes::kPipelineShape, "node Input 'camera'",
@@ -1424,7 +1429,67 @@ void pushed_sender_rows() {
   refused("pushed: RequireDirect", pushes(nodes::groups::VideoSender(sender_options(direct))),
           error_codes::kOptionOutOfRange,
           "option SimaEncodeOptions::input_policy = RequireDirect of " + to,
-          "a pushed frame is copied into the encoder's memory: set EncoderInputPolicy::Compatible");
+          "a pushed frame is copied or converted for the encoder: set "
+          "EncoderInputPolicy::Compatible, or put nodes::ColorConvert with "
+          "ImageSurfaceLayout::EncoderNv12 in front of it");
+  const auto rgb_frames = [] {
+    InputOptions frames;
+    frames.payload_type = PayloadType::Image;
+    frames.format = FormatTag::RGB;
+    frames.width = 1280;
+    frames.height = 720;
+    return frames;
+  };
+  // The program's own Nodes in front of it.
+  const auto prepared = [&](ImageSurfaceLayout surface, bool beside) {
+    const auto resize = nodes::Resize({.width = 854, .height = 480});
+    const auto convert =
+        nodes::ColorConvert({.output_format = ImageFormat::NV12, .surface = surface});
+    Graph g;
+    g.connect(nodes::Input("camera", rgb_frames()), resize);
+    g.connect(resize, convert);
+    g.connect(convert, nodes::groups::VideoSender(sender_options(direct)));
+    if (beside) {
+      g.connect(resize, nodes::Output("small"));
+    }
+    return g;
+  };
+  planned("Nodes in front", prepared(ImageSurfaceLayout::EncoderNv12, false), to);
+  refused("pushed: another surface", prepared(ImageSurfaceLayout::Native, false),
+          error_codes::kPipelineShape, "node Preproc",
+          "a VideoSender takes its result: end in nodes::ColorConvert with ImageFormat::NV12 and "
+          "ImageSurfaceLayout::EncoderNv12");
+  refused("pushed: an Output beside a Node", prepared(ImageSurfaceLayout::EncoderNv12, true),
+          error_codes::kPipelineShape, "node Input 'camera'",
+          "it feeds a VideoSender and node Output 'small': give the VideoSender an Input of its "
+          "own, and push the frame into both");
+  // A caps string that repeats the other options says nothing new; any other is refused.
+  const auto stated = [&](const std::string& caps, int fps, const std::shared_ptr<Node>& to_node) {
+    InputOptions frames = rgb_frames();
+    frames.fps_n = fps;
+    frames.caps_override = caps;
+    Graph g;
+    const auto input = nodes::Input("camera", frames);
+    to_node ? g.connect(input, to_node) : g.connect(input, sender);
+    return g;
+  };
+  for (const auto& node : {std::shared_ptr<Node>(), nodes::Output("frames")}) {
+    for (const auto& [caps, fps] :
+         {std::pair{"video/x-raw,format=RGB,width=1280,height=720,framerate=25/1", 25},
+          {"video/x-raw, height=(int)720, width=(int)1280, format=(string)RGB", 0},
+          {"video/x-raw,framerate=(fraction)25/1", 0}}) {
+      (void)stated(caps, fps, node).validate();
+    }
+    for (const char* const caps :
+         {"video/x-raw,format=BGR", "video/x-raw,width=640", "video/x-raw,framerate=30/1",
+          "video/x-raw,format=RGB,interlace-mode=progressive", "image/jpeg"}) {
+      refused(std::string("pushed: ") + caps, stated(caps, 25, node),
+              error_codes::kOptionOutOfRange,
+              "option InputOptions::caps_override of Input [camera]",
+              "it is a GStreamer caps string, and this backend's inputs take the spec of what is "
+              "pushed");
+    }
+  }
   Graph dropping; // the Queue a graph of its own
   const auto frames = nodes::Input("camera");
   const auto queue = nodes::Queue(QueueOptions{3, OverflowPolicy::KeepLatest});

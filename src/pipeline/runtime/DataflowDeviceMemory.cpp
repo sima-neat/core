@@ -647,9 +647,10 @@ DataflowPushOutcome push(DataflowInputPort& port, const DataflowPushItem& pushed
   // GStreamer's guard of a device-visible route, by its own function: a CPU-backed tensor is
   // refused unless SIMA_ALLOW_INPUTSTREAM_CPU_TO_EV74_COPY allows the copy into the slot. Not
   // asked for a Tensor from this Run's alloc() that the push publishes as its slot (the funnel's
-  // own condition), nor for a cv::Mat (`may_wrap` false), which GStreamer copies unasked.
-  if (pushed.may_wrap && !(pushed.commit_allocation && item.size() == 1U &&
-                           allocation_of(item.front(), port.core()))) {
+  // own condition), a cv::Mat (`may_wrap` false) or a video sender's: GStreamer copies unasked.
+  if (pushed.may_wrap && port.config().senders.empty() &&
+      !(pushed.commit_allocation && item.size() == 1U &&
+        allocation_of(item.front(), port.core()))) {
     enforce_device_visible_tensors_or_throw(item, pushed.where);
   }
   const DataflowPushOutcome outcome = port.push(pushed, /*device_port=*/true);

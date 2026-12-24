@@ -136,36 +136,65 @@ df::Overflow link_overflow(const DataflowRunConfig& config, bool drops = false,
 }
 
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
+// The colour that a ColorConvert gives its frames, in the stream's numbers (ISO/IEC 23091-2).
+std::optional<df::media::VideoSender::Options::Colour>
+colour_of(const std::optional<ImageColorOptions>& made) {
+  if (made) {
+    const bool full = made->range == ImageYuvRange::Full;
+    switch (made->matrix) {
+    case ImageColorMatrix::Bt601:
+      return {{full, 6, 6, 6}};
+    case ImageColorMatrix::Bt709:
+      return {{full, 1, 1, 1}};
+    }
+  }
+  return std::nullopt; // not signalled
+}
+
 // The Net of an Input that feeds video senders: one Feed of frames in the encoder's layout and
 // a link to each sender with the Run's policy.
 DataflowNet compile_sender_net(const DataflowRunConfig& config, const DataflowInputConfig& in,
                                const DataflowInputBinding& binding, std::uint32_t stream,
-                               const BindSite& site) {
-  const df::Shape& shape = std::get<df::TensorSpec>(binding.spec.payload).shape;
+                               const std::shared_ptr<void>& loaded, const BindSite& site) {
+  const df::Shape& pushed = std::get<df::TensorSpec>(binding.spec.payload).shape;
+  const DataflowPulledTensor* const made = in.model ? &in.model->output : nullptr;
   const DataflowDecodedFrame frame = dataflow_encoder_frame(
-      static_cast<std::uint32_t>(shape.dims[1].max), static_cast<std::uint32_t>(shape.dims[0].max));
-  const df::PortSpec spec{
-      .payload =
-          df::TensorSpec{df::DType::UInt8, df::Shape::of({static_cast<std::int64_t>(frame.bytes)}),
-                         df::Dense{}},
-      .memory = df::MemoryKind::Ev74,
-      .capacity_hint = static_cast<std::uint32_t>(std::clamp(in.input.pool_max_buffers, 0, 4096)),
-      .geometry = 1,
-      .media = true};
+      static_cast<std::uint32_t>(made ? made->shape[1] : pushed.dims[1].max),
+      static_cast<std::uint32_t>(made ? made->shape[0] : pushed.dims[0].max));
+  df::PortSpec spec =
+      made ? binding.spec
+           : df::PortSpec{
+                 .payload = df::TensorSpec{df::DType::UInt8,
+                                           df::Shape::of({static_cast<std::int64_t>(frame.bytes)}),
+                                           df::Dense{}},
+                 .memory = df::MemoryKind::Ev74,
+                 .capacity_hint =
+                     static_cast<std::uint32_t>(std::clamp(in.input.pool_max_buffers, 0, 4096)),
+                 .geometry = 1};
+  spec.media = true;
   df::Net net;
   const auto feed = net.add<df::Feed>("input", spec, df::Feed::Options{.stream = {stream}});
+  DataflowHead frames{feed.out(),
+                      spec,
+                      {.depth = static_cast<std::uint32_t>(config.run.queue_depth) +
+                                (made ? in.model->stages.front().queue : 0U),
+                       .overflow = link_overflow(config),
+                       .stale_after = {}}};
+  if (made) {
+    frames = add_dataflow_route(net, *in.model, loaded, frames, {}, site.where, site.site,
+                                /*joined=*/false, /*media=*/true)
+                 .results;
+  }
   std::vector<DataflowSenderOp> senders;
   for (const auto& sender : in.senders) {
     senders.push_back(add_dataflow_sender(
         net, *sender,
-        {{}, spec, frame.width, frame.height, frame.pitch, frame.y_offset, frame.uv_offset},
-        std::nullopt, site.where));
-    const df::LinkPolicy link{.depth = static_cast<std::uint32_t>(config.run.queue_depth) +
-                                       sender->queues.depth(frame.bytes),
-                              .overflow = link_overflow(config),
-                              .stale_after = {}};
+        {{}, frames.spec, frame.width, frame.height, frame.pitch, frame.y_offset, frame.uv_offset},
+        colour_of(in.colour), site.where));
+    df::LinkPolicy link = frames.link;
+    link.depth += sender->queues.depth(frame.bytes);
     if (const df::Status status =
-            net.connect(feed.out(), {.op = senders.back().op, .index = 0}, link)) {
+            net.connect(frames.from, {.op = senders.back().op, .index = 0}, link)) {
       pipeline_internal::throw_dataflow_error(*status, site.where, {}, site.site);
     }
   }
@@ -180,7 +209,7 @@ DataflowNet compile_dataflow_net(const DataflowRunConfig& config, std::size_t in
   const DataflowInputConfig& in = config.inputs[input];
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
   if (!in.senders.empty()) {
-    return compile_sender_net(config, in, binding, stream, site);
+    return compile_sender_net(config, in, binding, stream, loaded, site);
   }
 #endif
   df::Net net;
@@ -300,8 +329,11 @@ void DataflowInputPort::load_route() {
     // refuses or a request the Kernels package refuses is the build's error.
     model_ = load_dataflow_model_route(*config_.model, run_.config.where.c_str());
     routes_ = 1;
-    feed_depths_ = {run_.config.feed_depth(run_.config.outputs[config_.outputs.front()],
-                                           config_.model->stages.front().queue)};
+    const std::uint32_t queue = config_.model->stages.front().queue;
+    feed_depths_ = {
+        config_.senders.empty()
+            ? run_.config.feed_depth(run_.config.outputs[config_.outputs.front()], queue)
+            : static_cast<std::uint32_t>(run_.config.run.queue_depth) + queue};
   }
   if (routes_ != 0U) {
     publish_times_ = std::make_unique<DataflowPublishTimes[]>(routes_);
@@ -345,7 +377,7 @@ void DataflowInputPort::bind_to(std::span<const Tensor> seed, const char* where,
   }
   std::optional<DataflowInputBinding> binding =
       config_.model && !config_.model->inputs.empty() ? std::nullopt
-      : !config_.senders.empty()
+      : config_.copies_to_encoder()
           ? bind_dataflow_sender(config_.input, seed, &why, {where, error_codes::kInputShape})
           : bind_dataflow_seed(config_.model.get(), config_.input, seed, &why,
                                {where, error_codes::kInputShape});
@@ -387,8 +419,8 @@ std::optional<DataflowInputBinding> bind_pushed(const DataflowInputConfig& input
                                                 std::span<const Tensor> item, std::string* why,
                                                 const char* where) {
   const DataflowBindSite site{where, error_codes::kInputCapacity};
-  return input.senders.empty() ? bind_dataflow_item(input.input, item, why, site)
-                               : bind_dataflow_sender(input.input, item, why, site);
+  return input.copies_to_encoder() ? bind_dataflow_sender(input.input, item, why, site)
+                                   : bind_dataflow_item(input.input, item, why, site);
 }
 } // namespace
 
@@ -527,8 +559,8 @@ DataflowInputPort::Bound* DataflowInputPort::bind_locked(DataflowInputBinding bi
   b->plan = std::move(plan);
   set_push_rules(*b);
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
-  if (!config_.senders.empty()) { // copied, never wrapped: the slot is in the encoder's layout
-    b->senders = std::move(net.senders);
+  b->senders = std::move(net.senders);
+  if (config_.copies_to_encoder()) { // never wrapped: the slot is in the encoder's layout
     b->sender_frame = net.frame;
     b->frame = &b->sender_frame;
     b->wraps = false;

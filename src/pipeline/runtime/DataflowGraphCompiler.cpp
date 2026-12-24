@@ -51,12 +51,14 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <iterator>
 #include <map>
 #include <optional>
 #include <set>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -133,14 +135,41 @@ struct __attribute__((visibility("hidden"))) DataflowGraphView {
 
 namespace {
 
+// A caps string without spaces and type marks, which say nothing.
+std::string plain_caps(std::string caps) {
+  for (const std::string_view mark : {" ", "(string)", "(int)", "(fraction)"}) {
+    for (std::size_t at = 0; (at = caps.find(mark, at)) != std::string::npos;) {
+      caps.erase(at, mark.size());
+    }
+  }
+  return caps;
+}
+
+// Whether the InputOptions::caps_override of `input` only repeats what its other options state, in
+// any order; it is then cleared, and a rate that they leave open becomes theirs.
+bool repeats_options(InputOptions& input) {
+  std::istringstream fields(plain_caps(input.caps_override));
+  for (std::string field; std::getline(fields, field, ',');) {
+    if (input.fps_n <= 0) {
+      std::sscanf(field.c_str(), "framerate=%d/%d", &input.fps_n, &input.fps_d);
+    }
+    if (input.payload_type != PayloadType::Image ||
+        (field != "video/x-raw" && field != "format=" + input.format.str() &&
+         field != "width=" + std::to_string(input.width) &&
+         field != "height=" + std::to_string(input.height) &&
+         field != "framerate=" + std::to_string(input.fps_n) + "/" + std::to_string(input.fps_d))) {
+      return false;
+    }
+  }
+  input.caps_override.clear();
+  return true;
+}
+
 // Whether `caps`, an InputOptions::caps_override, is the documented one of a frame of several
 // tensors: it says nothing that this backend does not do with such a frame anyway.
-bool states_tensor_list(std::string caps) {
-  std::erase(caps, ' ');
-  for (std::size_t at = 0; (at = caps.find("(string)")) != std::string::npos;) {
-    caps.erase(at, 8U);
-  }
-  return caps == "application/vnd.simaai.tensor,representation=tensor-set,storage=tensorbuffer";
+bool states_tensor_list(const std::string& caps) {
+  return plain_caps(caps) ==
+         "application/vnd.simaai.tensor,representation=tensor-set,storage=tensorbuffer";
 }
 
 // The Model's Graph that `fragment` of `vertices` is; none for another fragment.
@@ -331,7 +360,7 @@ std::string node_fact(const std::string& kind) {
       one_of({"SimaEncode", "H264EncodeSW", "H264EncodeSima", "H264Packetize", "H265Packetize",
               "JpegPacketize", "UdpOutput", "JpegRtpUdpSink"})) {
     return "this backend sends the video that it encodes itself, on the hardware encoder, from a "
-           "camera's decoded frames or from NV12 frames pushed into an Input: connect them to a "
+           "camera's decoded frames or from frames pushed into an Input: connect them to a "
            "groups::VideoSender made with VideoSenderOptions::FromRaw, or end the graph in an "
            "Output and send what you pull in the program";
   }
@@ -874,11 +903,15 @@ Qualification qualify(const DataflowGraphView& view) {
       return q;
     }
   }
-  // `sender` behind the public Input `input`, which feeds senders only, or the graph is declined.
+  // `sender` behind the public Input `input`, or behind image Nodes; all of these feed it only.
   const auto check_pushed_sender = [&](DataflowSender& sender, std::size_t input) {
     std::string other;
+    std::vector<std::size_t> line{input};
+    line.insert(line.end(), sender.stages.begin(), sender.stages.end());
+    line.push_back(sender.vertices.front());
     for (const auto& [source, to] : links) {
-      if (source == input && kind[to] != Kind::Sender) {
+      const auto at = std::ranges::find(line, source);
+      if (at != line.end() && to != at[1] && (kind[to] != Kind::Sender || at + 2 != line.end())) {
         other = "node " + text(to);
       }
     }
@@ -891,11 +924,21 @@ Qualification qualify(const DataflowGraphView& view) {
       decline("node " + text(input), "it feeds a VideoSender and " + other +
                                          ": give the VideoSender an Input of its own, and push the "
                                          "frame into both");
-    } else if (sender.encoder.input_policy == EncoderInputPolicy::RequireDirect) {
+    } else if (sender.encoder.input_policy == EncoderInputPolicy::RequireDirect &&
+               sender.stages.empty()) {
       q.declined = {error_codes::kOptionOutOfRange,
                     "option SimaEncodeOptions::input_policy = RequireDirect of " + sender.name,
-                    "a pushed frame is copied into the encoder's memory: set "
-                    "EncoderInputPolicy::Compatible"};
+                    "a pushed frame is copied or converted for the encoder: set "
+                    "EncoderInputPolicy::Compatible, or put nodes::ColorConvert with "
+                    "ImageSurfaceLayout::EncoderNv12 in front of it"};
+    } else if (!sender.stages.empty() &&
+               internal::ImageTransformAccess::policy(
+                   static_cast<const Preproc&>(*view.vertices[sender.stages.back()]))
+                       ->surface != ImageSurfaceLayout::EncoderNv12) {
+      decline(
+          "node " + text(sender.stages.back()),
+          "a VideoSender takes its result: end in nodes::ColorConvert with ImageFormat::NV12 and "
+          "ImageSurfaceLayout::EncoderNv12");
     } else if (sender.drops) {
       decline(sender.name, "the Queue in front of it drops frames (QueueOptions::overflow_policy): "
                            "let it block, and drop at the push (RunOptions::overflow_policy)");
@@ -907,28 +950,34 @@ Qualification qualify(const DataflowGraphView& view) {
   };
   for (DataflowSender& sender : q.senders) {
     std::vector<std::size_t> from;
-    for (const auto& [source, to] : links) {
-      if (to == sender.vertices.front()) {
-        from.push_back(source);
+    for (std::size_t at = sender.vertices.front();; at = from.front()) {
+      from.clear();
+      for (const auto& [source, to] : links) {
+        if (to == at) {
+          from.push_back(source);
+        }
       }
+      if (from.size() != 1U || !dataflow_image_node(*view.vertices[from.front()]) ||
+          sender.stages.size() == n) {
+        break;
+      }
+      sender.stages.insert(sender.stages.begin(), from.front());
     }
     if (from.size() == 1U && kind[from.front()] == Kind::In) {
       check_pushed_sender(sender, from.front());
-      if (q.declined) {
-        return q;
-      }
-      continue;
+    } else if (from.size() != 1U || kind[from.front()] != Kind::Camera || !sender.stages.empty()) {
+      decline(sender.name,
+              from.empty() ? std::string("it is connected to no camera and no Input")
+              : from.size() > 1U
+                  ? "it is fed by " + std::to_string(from.size()) +
+                        " nodes, and a sender's stream is one camera's or one Input's: "
+                        "give each a VideoSender with a channel of its own"
+                  : "it is behind node " +
+                        text(sender.stages.empty() ? from.front() : sender.stages.back()) +
+                        ", and this backend sends a camera's decoded frames and pushed "
+                        "ones: pull these, and push them into an Input that feeds it");
     }
-    if (from.size() != 1U || kind[from.front()] != Kind::Camera) {
-      decline(sender.name, from.empty() ? std::string("it is connected to no camera and no Input")
-                           : from.size() > 1U
-                               ? "it is fed by " + std::to_string(from.size()) +
-                                     " nodes, and a sender's stream is one camera's or one "
-                                     "Input's: give each a VideoSender with a channel of its own"
-                               : "it is behind node " + text(from.front()) +
-                                     ", and this backend sends a camera's decoded frames and "
-                                     "pushed NV12 frames: pull these, and push them into an Input "
-                                     "that feeds it");
+    if (q.declined) {
       return q;
     }
   }
@@ -1003,6 +1052,9 @@ Qualification qualify(const DataflowGraphView& view) {
   // one line of stages whose results go to Outputs and matches. False and the graph declined
   // otherwise.
   const auto walk_input = [&](std::size_t i) {
+    if (std::ranges::count(q.senders, std::optional(i), &DataflowSender::input) != 0) {
+      return true; // it feeds nothing else
+    }
     for (const std::size_t first : successors(q.inputs[i])) {
       if (realtime_at(q.inputs[i], first) != kNoEdge) {
         decline("node " + text(q.inputs[i]),
@@ -1014,9 +1066,6 @@ Qualification qualify(const DataflowGraphView& view) {
       if (kind[first] == Kind::Out) {
         q.producer[output_of[first]] = i;
         ++fed[first];
-        continue;
-      }
-      if (kind[first] == Kind::Sender) {
         continue;
       }
       Qualification::Model model{.input = i, .stages = {}, .outputs = {first}};
@@ -2858,7 +2907,11 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
         models.push_back(&model);
       }
     }
-    const std::vector<std::size_t>& stages = models.empty() ? q.stages : models.front()->stages;
+    const auto sender = std::ranges::find(q.senders, std::optional(i), &DataflowSender::input);
+    const bool sends = sender != q.senders.end();
+    const std::vector<std::size_t>& stages = sends            ? sender->stages
+                                             : models.empty() ? q.stages
+                                                              : models.front()->stages;
     const bool behind_model = !stages.empty(); // a Model or a Node is behind it
     // A model route's Input carries the Model's own options (Model::input_appsrc_options), not
     // the caller's.
@@ -2866,7 +2919,8 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
       return view.model_stage[stage] || view.vertices[stage]->kind() == "ModelFragment";
     });
     if (!input.input.caps_override.empty() && !of_model &&
-        !(behind_model && states_tensor_list(input.input.caps_override))) {
+        !(behind_model && states_tensor_list(input.input.caps_override)) &&
+        !repeats_options(input.input)) {
       // Refused as it is: whether the caps parse is GStreamer's to say, on GStreamer.
       why->subject = "option InputOptions::caps_override of Input " +
                      dataflow_names_text(config.inputs[i].names);
@@ -2920,7 +2974,8 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
         pipeline_internal::resolve_input_memory(input.input, route,
                                                 view.input_allocations[q.inputs[i]])
             .allocation);
-    if (!q.stages.empty()) {
+    if (!q.stages.empty() ||
+        (sends && (!stages.empty() || input.input.format.tag != FormatTag::NV12))) {
       input.node = !of_model || dataflow_image_node(*view.vertices[stages.front()]);
       input.ordered = view.ordered[q.inputs[i]];
       if (input.ordered && !seed.empty()) {
@@ -3018,10 +3073,36 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
 
 } // namespace
 
-bool plan_dataflow_input_route(DataflowInputConfig& input,
-                               const std::vector<std::shared_ptr<Node>>& route,
+bool plan_dataflow_input_route(DataflowInputConfig& input, std::vector<std::shared_ptr<Node>> route,
                                const GraphOptions& options, std::span<const Tensor> seed,
                                DataflowNotCarried* why) {
+  if (!input.senders.empty() && route.size() == 1U) { // the frames as they are, or made NV12 here
+    DataflowInputBinding pushed;
+    pushed.semantic = seed.empty() ? Semantic{} : seed.front().semantic;
+    const std::string format = dataflow_frame_format(input.input, pushed);
+    if (format != "RGB" && format != "BGR" && !(format.empty() && seed.empty())) {
+      return true; // as they are; bind_dataflow_sender refuses all but NV12
+    }
+    const int stated = input.input.max_height > 0 ? 0 : input.input.height;
+    const int height = seed.empty() ? stated : seed.front().height();
+    if (format.empty() || height <= 0) {
+      why->code = error_codes::kInputShape; // the first push says it
+      return false;
+    }
+    if (!seed.empty() && input.input.max_width >= seed.front().width() &&
+        input.input.max_height >= height) { // the first frame's size is that of all
+      input.input.width = seed.front().width();
+      input.input.height = height;
+      input.input.max_width = input.input.max_height = -1;
+    }
+    // The one place that chooses the colour, which the stream states: GStreamer's matrix for the
+    // size, and the full range, the only one that the kernel makes of RGB.
+    route.push_back(nodes::ColorConvert(
+        {.output_format = ImageFormat::NV12,
+         .color = {.matrix = height <= 576 ? ImageColorMatrix::Bt601 : ImageColorMatrix::Bt709,
+                   .range = ImageYuvRange::Full},
+         .surface = ImageSurfaceLayout::EncoderNv12}));
+  }
   if (input.node) { // an own Preproc may leave its input's size and format open
     try {
       if (!seed.empty()) {
@@ -3044,6 +3125,14 @@ bool plan_dataflow_input_route(DataflowInputConfig& input,
                   dataflow_names_text(input.names),
               error.what()};
       return false;
+    }
+  }
+  // Their colour is what the last ColorConvert makes; a Resize keeps the one it gets.
+  for (const auto& node : route) {
+    const auto* const image = dynamic_cast<const Preproc*>(node.get());
+    const auto* const policy = image ? internal::ImageTransformAccess::policy(*image) : nullptr;
+    if (policy && policy->mode == internal::ImageTransformMode::ColorConvert) {
+      input.colour = policy->colorimetry.empty() ? std::optional(policy->color) : std::nullopt;
     }
   }
   // The stages, from the contracts GStreamer's build compiles and lowers for the same nodes under
