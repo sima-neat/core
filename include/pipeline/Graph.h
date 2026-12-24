@@ -400,7 +400,8 @@ public:
 
   /// Save the Graph's Node list, options, and topology to a JSON file at `path`.
   void save(const std::string& path) const;
-  /// Reconstruct a Graph from a previously-saved JSON file.
+  /// Reconstruct a Graph from a previously-saved JSON file. Nodes keep the launch fragments
+  /// saved with them, so rebuild and re-save to pick up newer defaults such as the RTP packet size.
   static Graph load(const std::string& path);
 
   /**
