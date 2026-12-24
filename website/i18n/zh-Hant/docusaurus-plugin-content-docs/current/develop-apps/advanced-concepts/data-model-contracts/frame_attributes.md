@@ -37,6 +37,7 @@ if (run.pull("result", 1000, out) == simaai::neat::PullStatus::Ok) {
 - 鍵或值含有 NUL 位元組或無效的 UTF-8 時，會擲出代碼為 `misconfig.sample_attributes` 的 `NeatError`。該次 push 的內容完全不會排入佇列，下一次 push 可正常運作。
 - 傳回 `TensorList` 的 pull 不會給出屬性。
 - 您 push 的 `Tensor` 的前處理資訊（`Tensor::semantic.preprocess`）也以同樣方式隨該影格結果的張量輸出。若途中有影像 `Preproc`，則改為輸出該階段自身的資訊。
+- 您 push 的 `Tensor` 對自身的描述（布局、量化、色彩空間或偵測格式）會隨該影格傳回，即使建構 Run 時所用的張量有不同的描述也一樣。經過某個階段後，結果描述的是該階段產生的內容。
 - 在 Python 中，`run.run([sample])` 會傳回該影格的 `Sample`。已棄用的 `Run.pull` 只在 GStreamer 後端上傳回它。
 
 在 Dataflow 後端上：

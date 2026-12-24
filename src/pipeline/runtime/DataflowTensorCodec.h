@@ -607,6 +607,17 @@ struct PulledMessage {
   TensorEnvelope envelope;
 };
 
+// The media type, payload type, tag and format of a Sample whose first tensor says `first`.
+static inline void say_media(const Semantic& first, Sample& out) {
+  const bool image = first.image.has_value();
+  out.media_type = image ? "video/x-raw" : "application/vnd.simaai.tensor";
+  out.payload_type = image ? PayloadType::Image : PayloadType::Tensor;
+  if (image) {
+    out.payload_tag = pipeline_internal::pixel_format_token(first.image->format);
+    out.format = out.payload_tag;
+  }
+}
+
 // The pulled Sample, shaped as the GStreamer Input -> Output Run returns it
 // (fill_output_meta_minimal_from_sample): a TensorSet of the item's tensors, media type and payload
 // tag from the first tensor, identity from the stamp (SampleProjection). Every tensor carries the
@@ -622,14 +633,7 @@ static inline Sample make_sample(const DataflowInputBinding& binding, bool has_w
   out.kind = SampleKind::TensorSet;
   out.owned = owned;
   out.tensors = std::move(tensors);
-  const Semantic& first = binding.is_record() ? binding.fields.front().semantic : binding.semantic;
-  const bool image = first.image.has_value();
-  out.media_type = image ? "video/x-raw" : "application/vnd.simaai.tensor";
-  out.payload_type = image ? PayloadType::Image : PayloadType::Tensor;
-  if (image) {
-    out.payload_tag = pipeline_internal::pixel_format_token(first.image->format);
-    out.format = out.payload_tag;
-  }
+  say_media(binding.is_record() ? binding.fields.front().semantic : binding.semantic, out);
   if (binding.is_record()) {
     auto holder = owned ? nullptr : std::make_shared<df::Message>(message);
     out.tensors = record_fields(binding, message, holder, owned);

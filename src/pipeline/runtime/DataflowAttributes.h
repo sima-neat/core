@@ -4,8 +4,9 @@
 #endif
 
 // What a pushed item says beside its bytes and that the runtime's messages have no room for, on the
-// Dataflow backend: Sample::attributes, the other facts of a Sample that a pull gives back, and a
-// tensor's Semantic::preprocess. A message carries words of a fixed size, neither strings nor
+// Dataflow backend: Sample::attributes, the other facts of a Sample that a pull gives back, a
+// tensor's Semantic::preprocess, and its other facts where they are not those its Input is bound
+// to. A message carries words of a fixed size, neither strings nor
 // structures, so a Run keeps an Item here, and the message carries its key:
 //
 //   push ─ Item::of(), keep() ─> Item {frame_id, attributes, ..}  <─ find(), give() ─ pull
@@ -68,11 +69,22 @@ public:
     /// first tensor that has some, for all, as on GStreamer. Null: none has.
     std::shared_ptr<const PreprocessRuntimeMeta> preprocess;
 
-    /// Of `tensors`, pushed as `pushed` or (null) as a TensorList. Empty: nothing to keep.
+    /// What each tensor says of itself, for a pull of the tensors themselves; not of what a stage
+    /// made of them. Null: what their Input is bound to.
+    struct Own {
+      TensorLayout layout = TensorLayout::Unknown;
+      std::vector<TensorAxisSemantic> axis_semantics;
+      Semantic semantic; ///< without its preprocess, above
+    };
+    std::shared_ptr<const std::vector<Own>> own;
+
+    /// Of `tensors`, pushed as `pushed` or (null) as a TensorList; `own`: with what they say of
+    /// themselves. Empty: nothing to keep.
     static std::optional<Item> of(std::span<const Tensor> tensors, const Sample* pushed,
-                                  bool shared, std::int64_t frame_id);
-    /// Into what was pulled: `tensors`, and `sample` unless that is null.
-    void give(TensorList& tensors, Sample* sample) &&;
+                                  bool shared, bool own, std::int64_t frame_id);
+    /// Into what was pulled: `tensors` (`passed`: those that were pushed, not a stage's), and
+    /// `sample` unless that is null.
+    void give(TensorList& tensors, bool passed, Sample* sample) &&;
   };
 
   explicit DataflowAttributes(std::size_t inputs) : inputs_(inputs) {}

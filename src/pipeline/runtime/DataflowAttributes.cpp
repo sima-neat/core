@@ -24,7 +24,7 @@ std::int64_t ordinal_of(std::int64_t key) noexcept {
 
 std::optional<DataflowAttributes::Item>
 DataflowAttributes::Item::of(std::span<const Tensor> tensors, const Sample* pushed, bool shared,
-                             std::int64_t frame_id) {
+                             bool own, std::int64_t frame_id) {
   const auto facts = std::find_if(tensors.begin(), tensors.end(), [](const Tensor& tensor) {
     return tensor.semantic.preprocess.has_value();
   });
@@ -32,7 +32,7 @@ DataflowAttributes::Item::of(std::span<const Tensor> tensors, const Sample* push
       pushed && (!pushed->attributes.empty() || pushed->dts_ns >= 0 || pushed->duration_ns >= 0 ||
                  (shared && (!pushed->caps_string.empty() || pushed->output_index >= 0 ||
                              pushed->logical_output_index >= 0)));
-  if (!said && facts == tensors.end()) [[likely]] {
+  if (!said && !own && facts == tensors.end()) [[likely]] {
     return std::nullopt;
   }
   Item item{.frame_id = frame_id, .shared = shared};
@@ -49,10 +49,27 @@ DataflowAttributes::Item::of(std::span<const Tensor> tensors, const Sample* push
   if (facts != tensors.end()) {
     item.preprocess = std::make_shared<const PreprocessRuntimeMeta>(*facts->semantic.preprocess);
   }
+  if (own) {
+    auto all = std::make_shared<std::vector<Own>>();
+    for (const Tensor& tensor : tensors) {
+      all->push_back({tensor.layout, tensor.axis_semantics, tensor.semantic});
+      all->back().semantic.preprocess.reset();
+    }
+    item.own = std::move(all);
+  }
   return item;
 }
 
-void DataflowAttributes::Item::give(TensorList& tensors, Sample* sample) && {
+void DataflowAttributes::Item::give(TensorList& tensors, bool passed, Sample* sample) && {
+  for (std::size_t i = 0; passed && own && i < tensors.size(); ++i) {
+    std::optional<ImageSpec> bound = std::move(tensors[i].semantic.image);
+    tensors[i].layout = (*own)[i].layout;
+    tensors[i].axis_semantics = (*own)[i].axis_semantics;
+    tensors[i].semantic = (*own)[i].semantic;
+    if (bound && !tensors[i].semantic.image) { // dataflow_says_bound
+      tensors[i].semantic.image = ImageSpec{bound->format, ""};
+    }
+  }
   // The item's tensors share one envelope (a pulled Tensor's stamp and media facts).
   auto envelope = std::make_shared<TensorEnvelope>(*tensors.front().envelope);
   envelope->stamp.frame_id = frame_id;

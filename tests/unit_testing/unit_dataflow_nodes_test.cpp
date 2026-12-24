@@ -6,8 +6,8 @@
 // results kept than a stage has slots), single_calls (Graph::run's memory), declared (a shape and
 // no seed), first_item (neither), beside (an Output of the Input's own), combined (what a Node
 // gives and what is pushed, by frame_id), pushed_facts (Semantic::preprocess of a pushed tensor),
-// mistake (the same error on both backends), refused (what Dataflow does not carry says what to
-// do), every_node (any Node builds or says why).
+// own_facts (what else a pushed tensor says of itself), mistake (the same error on both backends),
+// refused (what Dataflow does not carry says what to do), every_node (any Node builds or says why).
 
 #include "builder/Node.h"
 #include "neat/nodes.h"
@@ -29,6 +29,7 @@
 #include <memory>
 #include <numeric>
 #include <set>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -60,10 +61,10 @@ Tensor int8(const Shape& shape, int frame) {
                              [](std::uint32_t n) { return static_cast<std::int8_t>(n); });
 }
 
-InputOptions declared(const Shape& shape) {
+InputOptions declared(const Shape& shape, TensorDType dtype = TensorDType::Int8) {
   InputOptions in;
   in.payload_type = PayloadType::Tensor;
-  in.dtype = TensorDType::Int8;
+  in.dtype = dtype;
   in.shape = shape;
   return in;
 }
@@ -511,6 +512,137 @@ void pushed_facts(sima_test::Reference& ref) {
   run.close();
 }
 
+// What a tensor says of itself, `all` of it or what a GStreamer buffer carries behind one Output.
+std::string said(const Tensor& t, bool all) {
+  const Semantic& s = t.semantic;
+  std::ostringstream out;
+  out << "layout " << static_cast<int>(t.layout);
+  if (s.quant && s.quant->axis < 0) {
+    out << " scale " << s.quant->scale << " " << s.quant->zero_point;
+  } else if (s.quant) {
+    out << " axis " << s.quant->axis;
+    for (std::size_t i = 0; i < s.quant->scales.size(); ++i) {
+      out << " " << s.quant->scales[i] << " " << s.quant->zero_points.at(i);
+    }
+  }
+  if (s.image) {
+    out << " image " << static_cast<int>(s.image->format) << " " << s.image->color_space;
+  }
+  if (all) {
+    for (const TensorAxisSemantic axis : t.axis_semantics) {
+      out << " " << static_cast<int>(axis);
+    }
+    out << " tess " << (s.tess ? s.tess->format : "") << " detection "
+        << (s.detection ? s.detection->format : "") << " feature "
+        << (s.feature ? s.feature->format : "") << " text " << (s.text ? s.text->encoding : "");
+  }
+  return out.str();
+}
+
+// Every frame comes back with what it said of itself, not with what the seed or the frame before it
+// said: alone, of several tensors, from each of two Outputs and as a field of a Combine. Behind a
+// Node it is the Node's. `kind` 0: numbers; 1: images; 2: what GStreamer carries only where it
+// hands on the pushed Sample.
+void own_facts(sima_test::Reference& ref) {
+  using Axis = TensorAxisSemantic;
+  const auto frame = [](int kind, int f) {
+    Tensor t = tensor<std::uint8_t>({8, 8, 3}, f, [](std::uint32_t n) { return n & 0xffU; });
+    Semantic& s = t.semantic;
+    if (kind == 1) {
+      s.image = ImageSpec{ImageSpec::PixelFormat::RGB, f % 3 == 0   ? "bt709"
+                                                       : f % 3 == 1 ? ""
+                                                                    : "bt601"};
+    } else if (kind == 2) {
+      t.axis_semantics = f % 2 == 0 ? std::vector{Axis::H, Axis::W, Axis::C} : std::vector<Axis>{};
+      s.tess.emplace().format = "T" + std::to_string(f);
+      s.detection = DetectionSpec{f % 2 == 0 ? "BBOX" : "BBOX_POSE"};
+      s.feature = f % 2 == 0 ? std::nullopt : std::optional(FeatureSpec{"F"});
+      s.text = f % 2 == 0 ? std::optional(TextSpec{}) : std::nullopt;
+    } else if (f % 4 != 3) { // one scale, two sets of them that differ in the last, none
+      s.quant = QuantSpec{0.5F, 1};
+      if (f % 4 != 0) {
+        *s.quant = {.axis = 2, .scales = {0.5F, 0.25F, 0.125F / f}, .zero_points = {1, 2, 3}};
+      }
+      t.layout = f % 4 == 1 ? TensorLayout::CHW : TensorLayout::HWC;
+    }
+    return t;
+  };
+  const OutputOptions every = OutputOptions::EveryFrame(8);
+  for (const int kind : {0, 1, 2}) {
+    for (const char* const route : {"one", "declared", "first", "several", "two", "combine"}) {
+      const std::string at = "own facts " + std::to_string(kind) + ", " + route + ": ";
+      const bool several = route == std::string("several");
+      const bool shaped = route == std::string("declared");
+      const bool shared = route == std::string("two") || route == std::string("combine");
+      if ((kind == 2 && !shared && !sima_test::on_dataflow()) || // refused, or not carried
+          (kind == 1 && (several || shaped) && !sima_test::on_dataflow())) {
+        continue;
+      }
+      std::vector<std::string> names{"a"};
+      const auto in =
+          nodes::Input("in", shaped ? declared({8, 8, 3}, TensorDType::UInt8) : InputOptions{});
+      Graph g;
+      if (route == std::string("combine")) {
+        const auto pair = nodes::Output("a", {.combine_policy = CombinePolicy::ByFrame});
+        g.connect(in, pair).connect(nodes::Input("other"), pair);
+      } else if (several) { // GStreamer takes them in an unnamed Graph only
+        g.add(nodes::Input()).add(nodes::Output(every));
+      } else {
+        g.connect(in, nodes::Output("a", every));
+      }
+      if (route == std::string("two")) {
+        g.connect(in, nodes::Output("b", every));
+        names.push_back("b");
+      }
+      const auto item = [&](int f) {
+        return several ? TensorList{frame(0, 3), frame(kind, f)} : TensorList{frame(kind, f)};
+      };
+      Run run = route == std::string("one") || shaped || several ? g.build(item(0)) : g.build();
+      for (int f = 0; f < 6; ++f) { // all wait before the first is pulled
+        const Sample s = stamped(item(f), f);
+        require(several ? run.push(s) : run.push("in", s), at + "push");
+        if (route == std::string("combine")) {
+          require(run.push("other", stamped({frame(kind, f + 1)}, f)), at + "push other");
+        }
+      }
+      for (int f = 0; f < 6; ++f) {
+        for (const std::string& name : names) {
+          Sample s;
+          require((several ? run.pull(20000, s) : run.pull(name, 20000, s)) == PullStatus::Ok,
+                  at + "pull");
+          const bool all = shared || sima_test::on_dataflow();
+          const Sample& mine = s.fields.empty() ? s : s.fields.at(0);
+          const Tensor got = tensors_from_sample(mine, true).back();
+          require(said(got, all) == said(frame(kind, f), all),
+                  at + "frame " + std::to_string(f) + " says " + said(got, all) + ", pushed " +
+                      said(frame(kind, f), all));
+          require(s.fields.empty() || said(tensors_from_sample(s.fields.at(1), true).at(0), all) ==
+                                          said(frame(kind, f + 1), all),
+                  at + "the other field's");
+          const std::string colour = got.semantic.image ? got.semantic.image->color_space : "";
+          require(shared || several ||
+                      mine.caps_string.ends_with("colorimetry=(string)" + colour) ==
+                          !colour.empty(),
+                  at + "caps " + mine.caps_string);
+          if (kind == 2 && !shared && !several) {
+            require_contains(mine.caps_string,
+                             f % 2 == 0 ? "format=(string)BBOX," : "format=(string)BBOX_POSE,", at);
+          }
+        }
+      }
+      run.close();
+    }
+  }
+  Run run = line({dequant()}).build(TensorList{int8({1, 8, 8, 4}, 0)});
+  Tensor scaled = int8({1, 8, 8, 4}, 1);
+  scaled.semantic.quant = QuantSpec{0.25F, 9};
+  const TensorList plain = run.run(TensorList{int8({1, 8, 8, 4}, 1)}, 20000);
+  require(said(run.run(TensorList{scaled}, 20000).at(0), true) == said(plain.at(0), true),
+          "own facts: a Node's result says what the Node made");
+  ref.equal("own facts, a Node", said(plain.at(0), false));
+  run.close();
+}
+
 // What a Node gives combined with what is pushed: into its own Input, then into another one.
 void combined(sima_test::Reference& ref) {
   for (const bool two : {false, true}) {
@@ -695,6 +827,7 @@ int main(int argc, char** argv) {
     row("beside", [&] { beside(ref); });
     row("combined", [&] { combined(ref); });
     row("pushed_facts", [&] { pushed_facts(ref); });
+    row("own_facts", [&] { own_facts(ref); });
     row("mistake", [&] { mistake(ref); });
     if (sima_test::on_dataflow()) {
       row("refused", refused);

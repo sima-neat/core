@@ -241,7 +241,15 @@ std::optional<DataflowInputBinding> bind_dataflow_input(const InputOptions& decl
     return std::nullopt;
   }
   if (!declared.shape.empty()) {
-    return bind_declared_shape(declared, why);
+    std::optional<DataflowInputBinding> binding = bind_declared_shape(declared, why);
+    if (binding && tensor) { // the seed: what it says of itself, with no image format of its own
+      binding->layout = tensor->layout;
+      binding->axis_semantics = tensor->axis_semantics;
+      binding->semantic = tensor->semantic;
+      binding->semantic.preprocess.reset();
+      binding->semantic.image.reset();
+    }
+    return binding;
   }
   const std::optional<ImageSpec::PixelFormat> fmt = image_format(declared, tensor);
   if (fmt == ImageSpec::PixelFormat::NV16) {
@@ -456,6 +464,50 @@ std::string dataflow_binding_mismatch(const DataflowInputBinding& binding, const
     }
   }
   return {};
+}
+
+namespace {
+
+// Whether both are empty, or equal in the members given: all that the spec has.
+template <class Spec, class... Member>
+bool same(const std::optional<Spec>& a, const std::optional<Spec>& b, Member... member) noexcept {
+  return a.has_value() == b.has_value() && (!a || (((*a).*member == (*b).*member) && ...));
+}
+
+bool same_image(const std::optional<ImageSpec>& said, const std::optional<ImageSpec>& bound) {
+  return said ? same(said, bound, &ImageSpec::format, &ImageSpec::color_space)
+              : !bound || bound->color_space.empty();
+}
+
+template <class Bound> bool says_bound(const Bound& bound, const Tensor& t) noexcept {
+  const Semantic& a = t.semantic;
+  const Semantic& b = bound.semantic;
+  return t.layout == bound.layout && t.axis_semantics == bound.axis_semantics &&
+         same_image(a.image, b.image) &&
+         same(a.quant, b.quant, &QuantSpec::scale, &QuantSpec::zero_point, &QuantSpec::axis,
+              &QuantSpec::scales, &QuantSpec::zero_points) &&
+         same(a.tess, b.tess, &TessSpec::slice_shape, &TessSpec::format, &TessSpec::axes,
+              &TessSpec::storage_bytes) &&
+         same(a.detection, b.detection, &DetectionSpec::format) &&
+         same(a.feature, b.feature, &FeatureSpec::format) &&
+         same(a.text, b.text, &TextSpec::encoding) &&
+         same(a.tokens, b.tokens, &TokensSpec::vocab_size) &&
+         same(a.audio, b.audio, &AudioSpec::sample_rate, &AudioSpec::channels,
+              &AudioSpec::interleaved) &&
+         same(a.byte_stream, b.byte_stream, &ByteStreamSpec::format,
+              &ByteStreamSpec::description) &&
+         same(a.encoded, b.encoded, &EncodedSpec::codec);
+}
+
+} // namespace
+
+bool dataflow_says_bound(const DataflowInputBinding& binding,
+                         std::span<const Tensor> item) noexcept {
+  if (!binding.is_record()) {
+    return says_bound(binding, item.front());
+  }
+  return std::equal(item.begin(), item.end(), binding.fields.begin(), binding.fields.end(),
+                    [](const Tensor& t, const auto& field) { return says_bound(field, t); });
 }
 
 std::optional<DataflowInputBinding> bind_dataflow_record(const InputOptions& declared,

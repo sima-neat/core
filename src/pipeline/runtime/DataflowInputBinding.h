@@ -129,6 +129,13 @@ std::string fix_dataflow_binding_at_bound(DataflowInputBinding& binding);
 // dataflow_record_mismatch's.
 std::string dataflow_binding_mismatch(const DataflowInputBinding& binding, const Tensor& tensor);
 
+// Whether every tensor of an item that fits `binding` says of itself (its layout, axes and
+// Semantic) what the binding does, which is what a pull of it says. Semantic::preprocess is no
+// binding's and is not asked. A tensor without an image spec has the image format of the binding,
+// and no colour space.
+bool dataflow_says_bound(const DataflowInputBinding& binding,
+                         std::span<const Tensor> item) noexcept;
+
 // "" when the item's `fields` fit the record `binding`; otherwise why they do not.
 std::string dataflow_record_mismatch(const DataflowInputBinding& binding,
                                      std::span<const Tensor> fields);

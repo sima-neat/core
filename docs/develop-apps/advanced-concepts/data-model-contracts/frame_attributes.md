@@ -51,6 +51,9 @@ if (run.pull("result", 1000, out) == simaai::neat::PullStatus::Ok) {
 - A pull that gives a `TensorList` gives no attributes.
 - The preprocess facts of a pushed `Tensor` (`Tensor::semantic.preprocess`) travel the same way, to
   the tensors of that frame's results. An image `Preproc` on the way gives its own instead.
+- What a pushed `Tensor` says of itself (its layout, quantization, colour space or detection format)
+  comes back with that frame, also when the Run was built with a tensor that says something else.
+  Behind a stage, the result says what that stage made.
 - In Python, `run.run([sample])` returns the `Sample` of the frame. `Run.pull`, which is
   deprecated, returns it on the GStreamer backend only.
 

@@ -828,14 +828,7 @@ Sample pulled_sample(const DataflowInputBinding& binding,
     out.logical_output_index = pulled->route.logical_index;
     out.route_slot = pulled->route.route_slot;
   } else {
-    // Shaped as codec::make_sample shapes a host input's leaf.
-    const bool image = binding.semantic.image.has_value();
-    out.media_type = image ? "video/x-raw" : "application/vnd.simaai.tensor";
-    out.payload_type = image ? PayloadType::Image : PayloadType::Tensor;
-    if (image) {
-      out.payload_tag = pipeline_internal::pixel_format_token(binding.semantic.image->format);
-      out.format = out.payload_tag;
-    }
+    codec::say_media(binding.semantic, out);
   }
   fill_pulled(binding, owned, message, envelope, out.tensors);
   pipeline_internal::apply_pulled_stamp(envelope->stamp, out);

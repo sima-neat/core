@@ -479,10 +479,14 @@ public:
       // allocates no list per pull.
       TensorList tensors = std::move(out.tensors);
       tensors.clear();
-      out =
-          item_sample(*bound, std::move(message), std::move(tensors),
-                      !slots_[o].match && !ports_[slots_[o].port]->fan_out() ? &caps_[o] : nullptr);
-      restore(id, o, 0, out.tensors, &out, taken);
+      out = item_sample(*bound, std::move(message), std::move(tensors));
+      restore(id, o, 0, !bound->binding.pulled, out.tensors, &out, taken);
+      // Of an Input's one Output, whose item a GStreamer pull reads from its buffer. Of several it
+      // is the pushed Sample itself (restore).
+      if (!bound->binding.pulled && !slots_[o].match && !ports_[slots_[o].port]->fan_out()) {
+        out.caps_string = caps_[o].of(out.tensors);
+        out.output_index = out.logical_output_index = out.route_slot = 0;
+      }
     }
     if (taken.lost_attributes || taken.apart) [[unlikely]] {
       return refused_pull(output, out, err, !taken.lost_attributes);
@@ -526,7 +530,7 @@ public:
     } else {
       const std::int64_t id = carried_frame_id(*bound, message);
       item_tensors(*bound, std::move(message), out);
-      restore(id, o, 0, out, nullptr, taken);
+      restore(id, o, 0, !bound->binding.pulled, out, nullptr, taken);
     }
     if (taken.lost_attributes || taken.apart) [[unlikely]] {
       return refused_pull(output, out, err, !taken.lost_attributes);
@@ -880,10 +884,8 @@ private:
   }
 
   // The same as a Sample; `tensors` (empty) lends its buffer.
-  // `caps`: of an Input's one Output, whose item a GStreamer pull reads from its buffer. Of the
-  // others (nullptr) it is the pushed Sample itself (restore).
-  Sample item_sample(const DataflowInputPort::Bound& bound, df::Message message, TensorList tensors,
-                     DataflowInputCaps* caps) const {
+  Sample item_sample(const DataflowInputPort::Bound& bound, df::Message message,
+                     TensorList tensors) const {
     // A Run of several inputs: the Run's push counter, which the message carries, unless its user
     // word is the frame_id or the key of its attributes.
     const std::int64_t orig =
@@ -896,10 +898,6 @@ private:
                                  streams_, owned_output(), std::move(message), std::move(tensors));
     if (orig >= 0) {
       out.orig_input_seq = orig;
-    }
-    if (caps && !bound.binding.pulled) {
-      out.caps_string = caps->of(out.tensors);
-      out.output_index = out.logical_output_index = out.route_slot = 0;
     }
     return out;
   }
@@ -950,8 +948,8 @@ private:
 
   // An item pulled from Output `o` (of a match: its branch), `id` its carried_frame_id: when that
   // is a key, puts what the item said back into its tensors and its Sample
-  // (DataflowAttributes::Item).
-  void restore(std::int64_t id, std::size_t o, std::size_t branch, TensorList& tensors,
+  // (DataflowAttributes::Item). `passed`: they are what was pushed, not a stage's.
+  void restore(std::int64_t id, std::size_t o, std::size_t branch, bool passed, TensorList& tensors,
                Sample* sample, Taken& taken) {
     if (!DataflowAttributes::is_key(id)) [[likely]] {
       return;
@@ -961,7 +959,11 @@ private:
       taken.lost_attributes = true;
       return;
     }
-    std::move(*item).give(tensors, sample);
+    const bool own = passed && item->own;
+    std::move(*item).give(tensors, passed, sample);
+    if (own && sample) { // the Sample's own words for the same facts
+      codec::say_media(tensors.front().semantic, *sample);
+    }
   }
 
   // Item `k` of a match: of a Combine, whether its number is the first one's.
@@ -993,8 +995,9 @@ private:
                          std::to_string(DataflowAttributes::kMost) +
                          " frames, and this one waited while more were pushed. Pull every Output "
                          "that the Input feeds, or push without Sample::attributes, dts_ns, "
-                         "duration_ns, caps_string and Semantic::preprocess. The next pull goes "
-                         "on"));
+                         "duration_ns, caps_string and Semantic::preprocess, and tensors that "
+                         "state the layout, quantization and colour space of the first. The next "
+                         "pull goes on"));
     return PullStatus::Error;
   }
 
@@ -1011,7 +1014,7 @@ private:
 #endif
     const std::int64_t id = carried_frame_id(*taken.match->bound[k], item);
     item_tensors(*taken.match->bound[k], std::move(item), out);
-    restore(id, o, k, out, nullptr, taken);
+    restore(id, o, k, !taken.match->bound[k]->binding.pulled, out, nullptr, taken);
   }
 
   Sample branch_sample(std::size_t o, Taken& taken, std::size_t k, df::Message item) {
@@ -1024,8 +1027,8 @@ private:
     }
 #endif
     const std::int64_t id = carried_frame_id(*taken.match->bound[k], item);
-    Sample out = item_sample(*taken.match->bound[k], std::move(item), {}, nullptr);
-    restore(id, o, k, out.tensors, &out, taken);
+    Sample out = item_sample(*taken.match->bound[k], std::move(item), {});
+    restore(id, o, k, !taken.match->bound[k]->binding.pulled, out.tensors, &out, taken);
     return out;
   }
 
@@ -1193,8 +1196,12 @@ private:
       return publish_item(port, pushed); // a Combine keeps that itself while the item waits
     }
     const bool stage = port.config().node || port.config().model != nullptr;
+    // What the tensors say of themselves, unless a pull says it already. (An item that finds its
+    // Input not bound yet may not be the one that binds it.)
+    const DataflowInputPort::Bound* const bound = port.bound();
+    const bool own = !stage && (!bound || !dataflow_says_bound(bound->binding, pushed.tensors));
     std::optional<DataflowAttributes::Item> item =
-        DataflowAttributes::Item::of(pushed.tensors, pushed.sample, port.fan_out(),
+        DataflowAttributes::Item::of(pushed.tensors, pushed.sample, port.fan_out(), own,
                                      codec::proposed_frame_id(pushed.proposal, stage));
     if (!item) [[likely]] {
       return publish_item(port, pushed);
@@ -2044,7 +2051,8 @@ private:
                              : -1;
     const std::int64_t id = at.frame_id; // a key: of an Input that joins the cameras' merge
     camera_item(camera, fetched, std::move(message), sample, list);
-    restore(id, o, 0, sample ? sample->tensors : *list, sample, taken);
+    restore(id, o, 0, !fetched.routed && !fetched.units, sample ? sample->tensors : *list, sample,
+            taken);
     if (taken.lost_attributes) [[unlikely]] {
       return sample ? refused_pull(output, *sample, err) : refused_pull(output, *list, err);
     }

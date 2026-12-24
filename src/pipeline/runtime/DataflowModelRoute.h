@@ -527,8 +527,8 @@ std::string dataflow_tensor_text(TensorDType dtype, const std::vector<std::int64
 // (caps_from_spec), of the item's first tensor.
 std::string dataflow_input_caps(std::span<const Tensor> item);
 
-// dataflow_input_caps of one Output's items, whose dtype and image format its Input is bound to:
-// the text is kept and made again when the shape or the detection format changes.
+// dataflow_input_caps of one Output's items, whose dtype its Input is bound to: the text is kept
+// and made again when the shape, the image spec or the detection format changes.
 class DataflowInputCaps {
 public:
   std::string of(std::span<const Tensor> item);
@@ -537,6 +537,7 @@ private:
   std::mutex mu_;
   std::vector<std::int64_t> shape_;
   std::string detection_;
+  std::optional<ImageSpec> image_;
   std::string text_;
 };
 

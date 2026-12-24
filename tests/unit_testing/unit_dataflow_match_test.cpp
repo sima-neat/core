@@ -151,6 +151,17 @@ void pairs() {
   push(run, "cloud", item(11, 280));
   require_same(next(run, kPair), "9 10",
                "an item without a partner is dropped, the next match follows");
+  // What an item says of itself comes back with it, not what the one before it said.
+  for (const int k : {12, 13, 14}) {
+    Tensor scaled = item(static_cast<float>(k), 400 + 100 * k);
+    scaled.semantic.quant = QuantSpec{1.0F / static_cast<float>(k), k};
+    push(run, "objects", scaled);
+    push(run, "cloud", item(static_cast<float>(k), 400 + 100 * k));
+    const Result<TensorList> match = run.pull("scene", kSoon);
+    require(match.ok() && match["objects"].semantic.quant &&
+                match["objects"].semantic.quant->zero_point == k && !match["cloud"].semantic.quant,
+            "each branch's item has its own quantization");
+  }
   run.close();
 }
 

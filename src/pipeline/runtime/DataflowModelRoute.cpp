@@ -249,10 +249,14 @@ std::string DataflowInputCaps::of(std::span<const Tensor> item) {
   static const std::string none;
   const std::string& detection = first.semantic.detection ? first.semantic.detection->format : none;
   std::lock_guard<std::mutex> lock(mu_);
-  if (text_.empty() || shape_ != first.shape || detection_ != detection) {
+  const std::optional<ImageSpec>& image = first.semantic.image;
+  if (text_.empty() || shape_ != first.shape || detection_ != detection ||
+      image_.has_value() != image.has_value() ||
+      (image && (image_->format != image->format || image_->color_space != image->color_space))) {
     text_ = dataflow_input_caps(item);
     shape_ = first.shape;
     detection_ = detection;
+    image_ = image;
   }
   return text_;
 }
