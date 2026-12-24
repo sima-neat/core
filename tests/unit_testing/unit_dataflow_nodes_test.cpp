@@ -364,6 +364,19 @@ void first_item(sima_test::Reference& ref) {
       "first item", dequant(), [](int f) { return TensorList{int8({1, 8, 8, 4}, f)}; }, ref, {},
       /*seeded=*/false);
   frames("first item, several tensors", voxelizer(), points, ref, {}, /*seeded=*/false);
+  // With attributes and no number of its own: every item takes the next one, the first item too.
+  Run run = line({dequant()}).build();
+  std::int64_t before = 0;
+  for (int f = 0; f < 3; ++f) {
+    Sample s = make_tensor_sample("in", int8({1, 8, 8, 4}, f));
+    s.attributes["frame"] = std::to_string(f);
+    require(run.push("in", s) && run.pull("out", 20000, s) == PullStatus::Ok,
+            "first item: numbers");
+    require(s.frame_id >= 0 && (f == 0 || s.frame_id == before + 1), "first item: one number each");
+    before = s.frame_id;
+    ref.equal("first item, attributes." + std::to_string(f), s.attributes["frame"]);
+  }
+  run.close();
 }
 
 // One declared Input that feeds a Node and an Output of its own.

@@ -1129,7 +1129,7 @@ private:
     }
     pushed.key = attributes_.keep(
         port.index(), attributes,
-        codec::proposed_frame_id(proposal, /*model_route=*/port.config().model != nullptr));
+        codec::proposed_frame_id(proposal, port.config().node || port.config().model != nullptr));
     try {
       if (push_item(port, pushed)) {
         return true;
