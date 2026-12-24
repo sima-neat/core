@@ -112,13 +112,6 @@ std::optional<MatchMistake> match_branches_mistake(const MatchSubject& of,
                      (branches.empty() ? "nothing" : "only " + names) + " reaches it",
                  "connect a second branch to " + quoted(of.name) + ", or remove match_within");
   }
-  if (of.model && std::all_of(branches.begin(), branches.end(), [&](const MatchBranch& branch) {
-        return branch.vertex == branches.front().vertex;
-      })) {
-    return shape(subject + " sets match_within, but all its inputs come from node " +
-                     branches.front().from,
-                 "connect a second branch, or remove match_within");
-  }
   if (branches.size() > kMaxBranches) {
     return shape(subject + " matches " + std::to_string(branches.size()) +
                  " branches, and a match takes at most " + std::to_string(kMaxBranches));

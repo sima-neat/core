@@ -720,9 +720,8 @@ void matched_model_rows(const std::string& package) {
       app.connect(one, named).connect(named, graph);
     }
     app.connect(graph, objects);
-    refused(app, kShape,
-            subject + " sets match_within, but all its inputs come from node Input 'one'",
-            "connect a second branch, or remove match_within");
+    // One tensor for all inputs, whose tensors are not alike.
+    refused(app, error_codes::kInputShape, "Input \"one\" ", "give each input an Input of its own");
   }
   {
     const auto scene = nodes::Output("scene", {.match_within = 20ms, .reuse_last = {}});

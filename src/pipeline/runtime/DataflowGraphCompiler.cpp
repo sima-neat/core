@@ -680,7 +680,7 @@ Qualification qualify(const DataflowGraphView& view) {
     }
     const auto at =
         std::upper_bound(match.edges.begin(), match.edges.end(), e) - match.edges.begin();
-    match.branches.insert(match.branches.begin() + at, {path.name, text(path.start), path.start});
+    match.branches.insert(match.branches.begin() + at, {path.name, text(path.start)});
     match.sources.insert(match.sources.begin() + at, {.vertex = path.start});
     match.edges.insert(match.edges.begin() + at, e);
     path.match = m;
@@ -2309,7 +2309,8 @@ void fit_matched_input(DataflowRunConfig& config, std::size_t i) {
                              "\" declares " + declared->text + ", and input \"" + branch.name +
                              "\" of " + MatchSubject{match.name, true}.text() + " takes " +
                              dataflow_tensor_text(takes.dtype, branch.shape),
-                         "remove the InputOptions: the Model declares them"});
+                         "remove the InputOptions: the Model declares them; and give each input an "
+                         "Input of its own"});
   };
   for (const DataflowMatchedConfig& component : config.matched) {
     for (const DataflowMatchConfig& match : component.matches) {

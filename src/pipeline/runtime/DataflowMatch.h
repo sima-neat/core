@@ -42,8 +42,7 @@ struct MatchSubject {
 struct MatchBranch {
   /// Of the last named Output or Input it passes before the matching Output; the Model's input.
   std::string name;
-  std::string from;       ///< the node it comes from, for messages
-  std::size_t vertex = 0; ///< that node
+  std::string from; ///< the node it comes from, for messages
 };
 
 inline bool sets_match(const OutputOptions& options) noexcept {
