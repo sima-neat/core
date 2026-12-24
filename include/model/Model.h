@@ -704,12 +704,19 @@ public:
      */
     simaai::neat::Sample pull(int timeout_ms = -1);
 #if defined(SIMA_WITH_OPENCV)
-    /// One-shot synchronous push+pull from `cv::Mat` inputs.
+    /// One-shot synchronous push+pull from `cv::Mat` inputs. See the recovery behavior on the
+    /// `TensorList` overload.
     simaai::neat::TensorList run(const std::vector<cv::Mat>& inputs, int timeout_ms = -1);
 #endif
-    /// One-shot synchronous push+pull from `Tensor` inputs.
+    /// One-shot synchronous push+pull from `Tensor` inputs. Each call submits before waiting.
+    /// After a timeout, a retry skips late outputs unless the Sample already has `input_seq`
+    /// or an output lacks a sequence. In those cases, drain outstanding outputs with `pull()`
+    /// first or rebuild if they never arrive. The default `-1` waits indefinitely, including
+    /// during recovery. A retry submits another input, so allow about twice normal inference
+    /// latency or drain pending output with `pull()` first.
     simaai::neat::TensorList run(const simaai::neat::TensorList& inputs, int timeout_ms = -1);
-    /// One-shot synchronous push+pull from `Sample` inputs.
+    /// One-shot synchronous push+pull from `Sample` inputs. See the recovery behavior documented
+    /// on the `TensorList` overload.
     simaai::neat::Sample run(const simaai::neat::Sample& inputs, int timeout_ms = -1);
 
     /// Start observing caller-owned push/pull code without consuming outputs. On a Runner from
