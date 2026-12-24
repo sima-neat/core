@@ -167,7 +167,12 @@ bool RemoteRuntime::is_managed_upload_path(const std::string& remote_path) {
 
 int RemoteRuntime::parse_launched_pid(const std::string& output) {
   constexpr const char* marker = "launched_pid=";
-  const std::size_t marker_pos = output.rfind(marker);
+  // The start script prints the record as a line of its own; the marker elsewhere in a line is
+  // not a record.
+  std::size_t marker_pos = output.rfind(marker);
+  while (marker_pos != std::string::npos && marker_pos > 0 && output[marker_pos - 1] != '\n') {
+    marker_pos = output.rfind(marker, marker_pos - 1);
+  }
   if (marker_pos == std::string::npos) {
     throw std::runtime_error("remote start output does not contain a launched PID");
   }
@@ -176,7 +181,12 @@ int RemoteRuntime::parse_launched_pid(const std::string& output) {
   while (end < output.size() && std::isdigit(static_cast<unsigned char>(output[end]))) {
     ++end;
   }
-  if (end == begin) {
+  // Output cut inside the line (for example after a timeout) could leave a shorter,
+  // valid-looking PID that belongs to another process, so the line must be complete. A
+  // terminal requested by the SSH configuration (RequestTTY) ends it with "\r\n".
+  const bool complete_line =
+      output.compare(end, 1, "\n") == 0 || output.compare(end, 2, "\r\n") == 0;
+  if (end == begin || !complete_line) {
     throw std::runtime_error("remote start output contains an invalid launched PID");
   }
   const long long parsed = std::stoll(output.substr(begin, end - begin));
@@ -245,6 +255,7 @@ std::vector<std::string> RemoteRuntime::ssh_base() const {
   }
   cmd.insert(cmd.end(), {"-o", "StrictHostKeyChecking=accept-new"});
   cmd.insert(cmd.end(), {"-o", "ConnectTimeout=" + std::to_string(kConnectTimeoutSec)});
+  cmd.insert(cmd.end(), {"-o", "ControlPath=none", "-o", "ForkAfterAuthentication=no"});
   cmd.push_back(endpoint());
   return cmd;
 }
@@ -258,6 +269,7 @@ std::vector<std::string> RemoteRuntime::scp_base() const {
   }
   cmd.insert(cmd.end(), {"-o", "StrictHostKeyChecking=accept-new"});
   cmd.insert(cmd.end(), {"-o", "ConnectTimeout=" + std::to_string(kConnectTimeoutSec)});
+  cmd.insert(cmd.end(), {"-o", "ControlPath=none", "-o", "ForkAfterAuthentication=no"});
   return cmd;
 }
 
@@ -338,8 +350,11 @@ int RemoteRuntime::start(const int queue, const std::string& remote_model_path,
   if (remote_model_options_path.has_value()) {
     ss << " --model-options " << SshRunner::shell_escape(*remote_model_options_path);
   }
-  ss << " 9>&- >/dev/null 2>&1 & " << "launched_pid=$!; " << "echo \"launched_pid=$launched_pid\"; "
-     << "for i in $(seq 1 200); do " << "owner_pid=$(cat \"$pidfile\" 2>/dev/null || true); "
+  // The leading newline ends any line that earlier output (for example a shell startup file)
+  // left open, so parse_launched_pid finds the record at a line start.
+  ss << " 9>&- >/dev/null 2>&1 & " << "launched_pid=$!; "
+     << "printf '\\nlaunched_pid=%s\\n' \"$launched_pid\"; " << "for i in $(seq 1 200); do "
+     << "owner_pid=$(cat \"$pidfile\" 2>/dev/null || true); "
      << "if [ \"$owner_pid\" = \"$launched_pid\" ]; then exit 0; fi; "
      << "if [ -n \"$owner_pid\" ] && kill -0 \"$owner_pid\" >/dev/null 2>&1 && "
      << "tr '\\0' ' ' < \"/proc/$owner_pid/cmdline\" 2>/dev/null | "
