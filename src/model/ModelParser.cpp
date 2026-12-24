@@ -77,6 +77,26 @@ ParsedKernelKind canonical_kernel_kind(const std::string& raw_kernel) {
   return ParsedKernelKind::Unknown;
 }
 
+// Materialized post-capable work; mirrors the route planner's materialized post graph kinds.
+// Address-only views (slice, reshape, unpack, pass-through) parse as Unknown.
+bool is_materialized_post_kernel_kind(ParsedKernelKind kind) {
+  switch (kind) {
+  case ParsedKernelKind::Cast:
+  case ParsedKernelKind::DetessDequant:
+  case ParsedKernelKind::Detessellate:
+  case ParsedKernelKind::Dequantize:
+  case ParsedKernelKind::BoxDecode:
+    return true;
+  case ParsedKernelKind::Unknown:
+  case ParsedKernelKind::Preproc:
+  case ParsedKernelKind::Quantize:
+  case ParsedKernelKind::Tessellate:
+  case ParsedKernelKind::QuantTess:
+    return false;
+  }
+  return false;
+}
+
 std::string canonical_dtype_for_signal(std::string raw) {
   for (char& c : raw) {
     c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
@@ -268,7 +288,8 @@ void parse_mpk_mla_io(const pipeline_internal::sima::MpkContract& contract, Pars
       out->outputs.physical.size() == 1U && out->outputs.logical.size() > 1U;
 }
 
-void parse_mpk_plugins(const pipeline_internal::sima::MpkContract& contract, ParsedModelInfo* out) {
+void parse_mpk_plugins(const pipeline_internal::sima::MpkContract& contract,
+                       const std::vector<bool>& view_only_host_plugins, ParsedModelInfo* out) {
   if (!out) {
     return;
   }
@@ -293,6 +314,13 @@ void parse_mpk_plugins(const pipeline_internal::sima::MpkContract& contract, Par
       last_mla_rank = rank_it->second;
     }
   }
+
+  const auto compute_feeding_tail =
+      out->last_mla_plugin_index >= 0
+          ? compute_feeding_tail_plugins(contract,
+                                         static_cast<std::size_t>(out->last_mla_plugin_index),
+                                         view_only_host_plugins)
+          : std::vector<bool>(contract.plugins.size(), false);
 
   out->plugins.reserve(out->execution_order.size());
   for (const std::size_t plugin_idx : out->execution_order) {
@@ -337,6 +365,17 @@ void parse_mpk_plugins(const pipeline_internal::sima::MpkContract& contract, Par
     const bool hint_cast = dtype_transition && !hint_pre_quant && !hint_post_dequant;
     const bool hint_pre_tess = dst.before_mla && in_rank >= 3 && out_rank > 0 && out_rank < in_rank;
     const bool hint_post_detess = dst.after_mla && in_rank > 0 && in_rank <= 2 && out_rank >= 3;
+
+    // Materialized work that feeds a compute plugin is inference, not post-processing.
+    // Address-only views are not skipped and keep their usual post signals.
+    if (dst.after_mla && compute_feeding_tail[plugin_idx] &&
+        is_materialized_post_kernel_kind(kind)) {
+      if (hint_cast ||
+          (kind == ParsedKernelKind::Cast && !hint_post_detess && !hint_post_dequant)) {
+        out->needs.inference_tail_cast = true;
+      }
+      continue;
+    }
 
     if (dst.before_mla) {
       bool emitted_pre_signal = false;
@@ -435,7 +474,7 @@ void parse_mpk_plugins(const pipeline_internal::sima::MpkContract& contract, Par
   }
   out->needs.post_detessellation = out->needs.tess_needed;
 
-  if (out->needs.pre_cast && !out->needs.post_cast) {
+  if (out->needs.pre_cast && !out->needs.post_cast && !out->needs.inference_tail_cast) {
     // Do not auto-heal cast symmetry at parse time; the route policy must decide.
     out->warnings.push_back(
         "model-parser: cast symmetry unresolved (pre_cast detected without post_cast)");
@@ -553,7 +592,7 @@ ParsedModelInfo parse_model_from_pack(const ModelPack& pack) {
 
   parse_mpk_execution_order(contract, &out);
   parse_mpk_mla_io(contract, &out);
-  parse_mpk_plugins(contract, &out);
+  parse_mpk_plugins(contract, pack.view_only_host_plugins(), &out);
   parse_mpk_edges(contract, &out);
   parse_mla_config_consistency(pack, &out);
 
@@ -585,7 +624,8 @@ bool parse_model_semantics_from_pack(const ModelPack& pack, ModelSemantics* out)
   out->has_post_cast_adapter = parsed.capabilities.has_post_cast;
   out->pre_cast_needed = parsed.needs.pre_cast;
   out->post_cast_needed = parsed.needs.post_cast;
-  out->cast_symmetry_ok = !out->pre_cast_needed || out->post_cast_needed;
+  out->cast_symmetry_ok =
+      !out->pre_cast_needed || out->post_cast_needed || parsed.needs.inference_tail_cast;
   out->output_physical_count = parsed.outputs.physical.size();
   out->output_logical_count = parsed.outputs.logical.size();
 

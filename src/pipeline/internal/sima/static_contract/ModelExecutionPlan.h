@@ -257,11 +257,17 @@ struct OpSpec {
   std::uint32_t batch_count = 1U;
 };
 
+// A host module whose every output is an address view of one of its inputs. It runs no command.
+inline bool
+is_alias_only_host_module(const std::vector<std::int32_t>& output_alias_input) noexcept {
+  return !output_alias_input.empty() &&
+         std::all_of(output_alias_input.begin(), output_alias_input.end(),
+                     [](std::int32_t input) { return input >= 0; });
+}
+
 inline bool is_alias_only_host_op(const OpSpec& op) noexcept {
   const auto* host = std::get_if<HostTvmOpConfig>(&op.config);
-  return op.kind == OpKind::HostTvm && host && !host->output_alias_input.empty() &&
-         std::all_of(host->output_alias_input.begin(), host->output_alias_input.end(),
-                     [](std::int32_t input) { return input >= 0; });
+  return op.kind == OpKind::HostTvm && host && is_alias_only_host_module(host->output_alias_input);
 }
 
 enum class BackendPortDirection { Input, Output };

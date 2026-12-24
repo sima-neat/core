@@ -7,8 +7,10 @@
 #include "model/internal/ModelPack.h"
 
 #include "pipeline/internal/RenderedStageQueryTypes.h"
+#include "pipeline/internal/sima/MpkContract.h"
 #include "pipeline/internal/sima/RouteGraph.h"
 
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <vector>
@@ -142,6 +144,8 @@ struct EgressTensorContract {
   std::vector<std::int64_t> logical_shape;
   std::string source_tensor_name;
   std::string source_stage;
+  // A model output an inference A65 produces beside a post stage; it keeps its own dtype.
+  bool bypasses_post = false;
 };
 
 struct RouteTensorBinding {
@@ -223,6 +227,8 @@ struct RouteCapability {
   bool has_external_detess = false;
   bool has_external_dequant = false;
   bool has_external_post_cast = false;
+  // A cast moved into inference still balances the ingress cast for cast symmetry.
+  bool inference_tail_cast = false;
   bool has_external_boxdecode = false;
   bool has_strict_boxdecode_route = false;
 
@@ -355,6 +361,16 @@ RouteCapability extract_route_capability(const ModelPack& pack);
 RouteSelection plan_route_selection(const Model::Options& options,
                                     const PreprocessPlannerResult& preprocess_plan,
                                     const RouteCapability& capability);
+
+// Non-compute plugins downstream of the last MLA (along MPK producer-to-consumer edges, through
+// views, CVU work or A65) whose outputs reach a compute input. A compute plugin is an MLA or an
+// A65 that runs a command; an A65 marked in `view_only_host_plugins`
+// (ModelPack::view_only_host_plugins) is an address view. Materialized post work in the result
+// is inference. The result has one entry per plugin and is all-false when the index is out of
+// range.
+std::vector<bool> compute_feeding_tail_plugins(const pipeline_internal::sima::MpkContract& contract,
+                                               std::size_t last_mla_plugin_index,
+                                               const std::vector<bool>& view_only_host_plugins);
 
 std::string route_capability_debug_string(const RouteCapability& capability);
 std::string route_selection_debug_string(const RouteSelection& selection);
