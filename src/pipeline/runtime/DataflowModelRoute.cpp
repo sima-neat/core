@@ -26,6 +26,7 @@
 #include "pipeline/internal/sima/StageRecipePreparation.h"
 #include "pipeline/runtime/DataflowDeviceMemory.h"
 #include "pipeline/runtime/DataflowInputBinding.h"
+#include "pipeline/runtime/DataflowRun.h"
 
 #include <simaai/scheduler/client/kernel.h>
 
@@ -2733,7 +2734,8 @@ std::shared_ptr<const DataflowModelRoute> plan_dataflow_route_stages(
     const si::SimaPluginStaticManifest& manifest, const InputOptions& declared,
     std::span<const Tensor> seed, const std::string& ev74_obstacle,
     pipeline_internal::DataflowNotCarried* why, const DataflowDecodedFrame* decoded,
-    std::span<const DataflowImageInput> images, bool node) {
+    std::span<const DataflowImageInput> images, bool node,
+    std::span<const std::shared_ptr<Node>> route) {
   const auto decline = [why](std::string subject, std::string fact) {
     why->subject = std::move(subject);
     why->fact = std::move(fact);
@@ -2756,7 +2758,15 @@ std::shared_ptr<const DataflowModelRoute> plan_dataflow_route_stages(
   auto planned = std::make_shared<DataflowModelRoute>();
   planned->node = node;
   std::size_t mla_stages = 0;
+  // Per Node with a contract (StageStaticSpec::compile_node_index): the Queues in front of it.
+  std::vector<DataflowQueues> queues(1);
+  for (const std::shared_ptr<Node>& vertex : route) {
+    if (!queues.back().add(*vertex) && dynamic_cast<const NodeContractProvider*>(vertex.get())) {
+      queues.emplace_back();
+    }
+  }
   for (std::size_t i = 0; i < manifest.stages.size(); ++i) {
+    const std::size_t at = planned->stages.size();
     const si::StageStaticSpec& stage = manifest.stages[i];
     const bool first = i == 0U;
     const bool last = i + 1U == manifest.stages.size();
@@ -2786,6 +2796,10 @@ std::shared_ptr<const DataflowModelRoute> plan_dataflow_route_stages(
         why->remedy = pipeline_internal::DataflowRemedy::BackendOrFirmware;
       }
       return decline(stage_subject(i, stage, manifest.model_id), std::move(fact));
+    }
+    if (const auto vertex = stage.compile_node_index; vertex && *vertex < queues.size()) {
+      DataflowModelStage& behind = planned->stages[at]; // the first one of that Node
+      behind.queue = std::exchange(queues[*vertex], {}).depth(behind.input_bytes);
     }
   }
   // Exactly one MLA stage, or one kernel stage alone (Model::preprocess() between the Input and
@@ -2861,7 +2875,7 @@ plan_dataflow_model_route(const std::vector<std::shared_ptr<Node>>& route,
   }
 #endif
   std::shared_ptr<const DataflowModelRoute> planned = plan_dataflow_route_stages(
-      *manifest, declared, seed, ev74_obstacle, why, decoded, images, node);
+      *manifest, declared, seed, ev74_obstacle, why, decoded, images, node, route);
   if (!planned && manifest->model_id.empty() && manifest->stages.size() == 1U) {
     // One Node of the program's own: named as the program knows it, not as a stage of a route.
     const auto node = std::find_if(route.begin(), route.end(), [](const auto& vertex) {
@@ -4456,7 +4470,9 @@ DataflowRoutePart add_dataflow_route(df::Net& net, const DataflowModelRoute& rou
     connect(results, fetch.in(), link);
   }
   for (std::size_t i = ops.size() - 1U; i > 0U; --i) {
-    connect(op(i - 1U).out(), op(i).in(), kDataflowRouteLink);
+    df::LinkPolicy link = kDataflowRouteLink;
+    link.depth = std::max(link.depth, route.stages[i].queue);
+    connect(op(i - 1U).out(), op(i).in(), link);
   }
   connect(head.from, op(0).in(), head.link);
   part.first = ops.front();

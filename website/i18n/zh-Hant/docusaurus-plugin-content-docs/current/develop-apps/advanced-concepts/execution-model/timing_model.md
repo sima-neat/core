@@ -108,6 +108,8 @@ graph.add(pyneat.nodes.queue(queue))
 
 不設定 `max_buffers` 即會使用預設的佇列上限。設為正值時，緩衝區數量會成為唯一的容量上限。`Block` 會等待空間，`KeepLatest` 會捨棄等待中最舊的緩衝區，`DropIncoming` 則會捨棄新的緩衝區。
 
+在 Dataflow 後端，未設定 `max_buffers` 時會保留 10 MB 可容納的項目數，最多 200 個，至少一個。`Queue` 的記憶體會在建構圖時配置。會捨棄影格的 `Queue` 只能在相機的處理鏈中執行。在其他位置，由於遺失的影格不會計數，`Graph::build` 會拒絕它。當 `RunOptions::overflow_policy` 為 `KeepLatest` 時，會先捨棄這類 `Queue` 中最舊的項目。GStreamer 後端會保留它，並在輸入端捨棄。
+
 ## 拉取時機
 
 `Run::pull(timeout)` 以 `Result<TensorList>` 傳回輸出邊界的下一個可用輸出。下方的結構化狀態超載則改為填入 `Sample`。

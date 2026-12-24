@@ -104,9 +104,9 @@ void DataflowAttributes::add_reader(std::size_t input, Reader reader) {
 std::int64_t DataflowAttributes::keep(std::size_t input, Item item) {
   Input& in = inputs_[input];
   std::lock_guard<std::mutex> lock(in.mu);
-  if (in.entries.size() >= kMost) {
-    in.entries.erase(std::next(in.entries.begin(), kMost / 4),
-                     std::next(in.entries.begin(), kMost / 4 * 3));
+  if (in.entries.size() >= most_) {
+    in.entries.erase(std::next(in.entries.begin(), most_ / 4),
+                     std::next(in.entries.begin(), most_ / 4 * 3));
   }
   in.entries.emplace_hint(in.entries.end(), in.ordinal + 1, std::move(item));
   ++in.ordinal;

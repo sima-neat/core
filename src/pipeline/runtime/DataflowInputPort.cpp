@@ -138,9 +138,11 @@ DataflowNet compile_dataflow_net(const DataflowRunConfig& config, std::size_t in
       overflow = df::Overflow::DropIncoming;
     }
     if (in.model) {
-      const DataflowRouteOutput result{"output", output.link_depth};
-      const df::LinkPolicy link{
-          .depth = config.feed_depth(output), .overflow = overflow, .stale_after = {}};
+      const std::vector<DataflowModelStage>& stages = in.model->stages;
+      const DataflowRouteOutput result{"output", output.depth(stages.back().output_bytes)};
+      const df::LinkPolicy link{.depth = config.feed_depth(output, stages.front().queue),
+                                .overflow = overflow,
+                                .stale_after = {}};
       const DataflowRoutePart part =
           add_dataflow_route(net, *in.model, loaded, {feed.out(), binding.spec, link}, {&result, 1},
                              site.where, site.site, !joined.empty());
@@ -159,9 +161,11 @@ DataflowNet compile_dataflow_net(const DataflowRunConfig& config, std::size_t in
     const df::OperatorRef<df::Fetch> fetch =
         net.add<df::Fetch>(k == 0U ? std::string("output") : "output" + std::to_string(k),
                            binding.spec, df::Fetch::Options{.retained = 1});
-    if (const df::Status status = net.connect(
-            feed.out(), fetch.in(),
-            df::LinkPolicy{.depth = output.link_depth, .overflow = overflow, .stale_after = {}})) {
+    if (const df::Status status =
+            net.connect(feed.out(), fetch.in(),
+                        df::LinkPolicy{.depth = output.depth(df::slot_bytes(binding.spec)),
+                                       .overflow = overflow,
+                                       .stale_after = {}})) {
       pipeline_internal::throw_dataflow_error(*status, site.where, {}, site.site);
     }
     fetches.push_back(fetch.index);
@@ -230,13 +234,17 @@ void DataflowInputPort::load_route() {
   if (!config_.models.empty()) { // loaded with their matches (add_dataflow_matches)
     routes_ = static_cast<std::uint32_t>(config_.models.size());
     first_route_link_ = static_cast<std::uint32_t>(config_.outputs.size());
-    feed_depth_ = static_cast<std::uint32_t>(run_.config.run.queue_depth);
+    for (const DataflowInputConfig::Results& behind : config_.models) {
+      feed_depths_.push_back(static_cast<std::uint32_t>(run_.config.run.queue_depth) +
+                             behind.model->stages.front().queue);
+    }
   } else if (config_.model) {
     // The route's model and kernels, loaded and checked at the build, where a file the MLA
     // refuses or a request the Kernels package refuses is the build's error.
     model_ = load_dataflow_model_route(*config_.model, run_.config.where.c_str());
     routes_ = 1;
-    feed_depth_ = run_.config.feed_depth(run_.config.outputs[config_.outputs.front()]);
+    feed_depths_ = {run_.config.feed_depth(run_.config.outputs[config_.outputs.front()],
+                                           config_.model->stages.front().queue)};
   }
   if (routes_ != 0U) {
     publish_times_ = std::make_unique<DataflowPublishTimes[]>(routes_);
@@ -442,7 +450,9 @@ DataflowInputPort::Bound* DataflowInputPort::bind_locked(DataflowInputBinding bi
   df::PlanReport plan = net.plan.report();
   df::Result<df::Session> session = std::move(net.plan).instantiate(df::SessionOptions{});
   if (const df::Error* error = df::failure(session)) {
-    pipeline_internal::throw_dataflow_error(*error, site.where, {}, site.site);
+    pipeline_internal::throw_dataflow_error(
+        *error, site.where, pipeline_internal::dataflow_queue_note(*error, run_.config.queues),
+        site.site);
   }
   auto b = std::make_unique<Bound>(std::move(binding), std::get<df::Session>(std::move(session)),
                                    net.feed, net.fetches);

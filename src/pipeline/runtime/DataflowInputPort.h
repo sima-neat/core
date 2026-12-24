@@ -635,7 +635,7 @@ private:
   std::unique_ptr<DataflowPublishTimes[]> publish_times_;
   std::uint32_t routes_ = 0;
   std::uint32_t first_route_link_ = 0;
-  std::uint32_t feed_depth_ = 1;
+  std::vector<std::uint32_t> feed_depths_; ///< per route: of the link to its first stage
 
   // The binding is written once under mu_ and read lock-free; cv_ wakes a pull that waits for it.
   std::mutex mu_;
@@ -722,7 +722,7 @@ inline DataflowPushOutcome DataflowInputPort::publish_timed(Send&& send, std::in
         const df::Link::Offer offer = result->outcome(first_route_link_ + m);
         const bool taken = offer == df::Link::Offer::Accepted;
         const bool evicts = (evicted && taken) || offer == df::Link::Offer::DroppedOldest;
-        publish_times_[m].settle(end, taken || evicts, evicts, feed_depth_);
+        publish_times_[m].settle(end, taken || evicts, evicts, feed_depths_[m]);
       }
     }
   }

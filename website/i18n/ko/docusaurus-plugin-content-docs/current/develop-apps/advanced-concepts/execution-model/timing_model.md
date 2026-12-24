@@ -108,6 +108,8 @@ graph.add(pyneat.nodes.queue(queue))
 
 `max_buffers`를 설정하지 않으면 기본 큐 제한을 사용합니다. 양수로 설정하면 버퍼 수가 유일한 용량 제한이 됩니다. `Block`은 빈 공간을 기다리고, `KeepLatest`는 대기 중인 가장 오래된 버퍼를 버리며, `DropIncoming`은 새 버퍼를 버립니다.
 
+Dataflow 백엔드에서 `max_buffers`를 설정하지 않으면 10 MB에 들어가는 만큼의 항목을 보관합니다(최대 200개, 최소 1개). `Queue`의 메모리는 그래프를 빌드할 때 할당됩니다. 버리는 `Queue`는 카메라 체인에서만 실행됩니다. 다른 곳에서는 손실된 프레임이 집계되지 않으므로 `Graph::build`가 거부합니다. `RunOptions::overflow_policy`가 `KeepLatest`이면 이러한 `Queue`의 가장 오래된 항목이 먼저 버려집니다. GStreamer 백엔드는 그 항목을 유지하고 입력에서 버립니다.
+
 ## 풀 타이밍
 
 `Run::pull(timeout)`은 출력 경계의 다음 사용 가능한 출력을 `Result<TensorList>`로 반환합니다. 아래의 구조화된 상태 오버로드는 대신 `Sample`을 채웁니다.

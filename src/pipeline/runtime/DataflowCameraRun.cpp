@@ -102,7 +102,7 @@ void require(df::Status status, const char* where) {
 // `chains` are the component's cameras (none for an encoded chain): a local camera's failure
 // (its CameraFault) is mapped as dataflow_camera_fault_error maps it, naming its node.
 void compile_and_start(DataflowCameraRun& run, const std::vector<std::size_t>& outputs,
-                       df::Net&& net, const char* where,
+                       df::Net&& net, const char* where, std::string_view queues,
                        std::span<const DataflowCameraConfig> chains = {});
 
 // The source's access units as a Fetch takes them: one UInt8 tensor, at most the stream's bound.
@@ -153,7 +153,7 @@ start_encoded(const DataflowRunConfig& config, const DataflowCameraConfig& camer
     run->fetches.push_back({output, fetch.index, false, 0U, /*units=*/true});
     require(net.connect(source.out(), fetch.in(), units_link(config, output)), where);
   }
-  compile_and_start(*run, outputs, std::move(net), where);
+  compile_and_start(*run, outputs, std::move(net), where, config.queues);
   return run;
 }
 
@@ -224,12 +224,12 @@ start_encoded_usb(const DataflowRunConfig& config, const DataflowCameraConfig& c
     run->fetches.push_back({output, fetch.index, false, 0U, /*units=*/true});
     require(net.connect(source.out(), fetch.in(), units_link(config, output)), where);
   }
-  compile_and_start(*run, outputs, std::move(net), where, std::span(&camera, 1));
+  compile_and_start(*run, outputs, std::move(net), where, config.queues, std::span(&camera, 1));
   return run;
 }
 
 void compile_and_start(DataflowCameraRun& run, const std::vector<std::size_t>& outputs,
-                       df::Net&& net, const char* where,
+                       df::Net&& net, const char* where, std::string_view queues,
                        std::span<const DataflowCameraConfig> chains) {
   // A local camera's error names its node: the camera whose source the error names, else the
   // first local camera. A MIPI camera's Pool fault states its numbers: the slots of its frames
@@ -296,7 +296,7 @@ void compile_and_start(DataflowCameraRun& run, const std::vector<std::size_t>& o
   df::Result<df::Session> instantiated =
       std::get<df::Plan>(std::move(plan)).instantiate(df::SessionOptions{});
   if (const df::Error* error = df::failure(instantiated)) {
-    fail(*error);
+    fail(*error, pipeline_internal::dataflow_queue_note(*error, queues));
   }
   // A failure from here on leaves the cameras with the Session's operators: the caller's `run`
   // goes as the error leaves, and with it the Session, whose stop and destruction release each
@@ -793,7 +793,7 @@ struct ComponentPlan {
     if (planned.matched) {
       add_matches();
     }
-    compile_and_start(*run, planned.outputs, std::move(net), where, planned.chains);
+    compile_and_start(*run, planned.outputs, std::move(net), where, config.queues, planned.chains);
     return std::move(run);
   }
 

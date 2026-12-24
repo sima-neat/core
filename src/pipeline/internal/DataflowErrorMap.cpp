@@ -178,6 +178,14 @@ std::string dataflow_error_text(const df::Error& error, std::string_view where) 
   return text;
 }
 
+std::string dataflow_queue_note(const df::Error& error, std::string_view queues) {
+  if (error.code != df::ErrorCode::ResourceExhausted || queues.empty()) {
+    return {};
+  }
+  return "The slots hold what waits in a Queue as well, and fewer need less memory: node " +
+         std::string(queues);
+}
+
 [[noreturn]] void throw_dataflow_error(const df::Error& error, std::string_view where,
                                        std::string_view detail, DataflowErrorSite site) {
   const DataflowErrorMapping mapping = map_dataflow_error(error);

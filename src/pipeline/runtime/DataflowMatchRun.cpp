@@ -149,7 +149,9 @@ void add_matched_model(df::Net& net, const DataflowRunConfig& config,
   }
   std::vector<DataflowRouteOutput> outputs;
   for (const std::size_t o : match.outputs) {
-    outputs.push_back({"output " + std::to_string(o), config.outputs[o].terminal_depth});
+    outputs.push_back({"output " + std::to_string(o),
+                       config.outputs[o].terminal_depth +
+                           config.outputs[o].queues.depth(model.stages.back().output_bytes)});
   }
   const DataflowRoutePart part =
       add_dataflow_route(net, model, load_dataflow_model_route(model, where),
@@ -178,8 +180,10 @@ std::uint32_t add_match(df::Net& net, const DataflowRunConfig& config,
   options.limit = to_ns(match.within);
   options.in_turn = match.in_turn();
   options.output = model ? df::TimeMatch::Output::Each : df::TimeMatch::Output::Set;
+  std::size_t bytes = 0; // of a whole match
   for (std::size_t k = 0; k < sources.size(); ++k) {
     const auto& reuse = match.branches[k].reuse;
+    bytes += df::slot_bytes(*sources[k].spec);
     options.inputs.push_back({.spec = *sources[k].spec,
                               .hold = reuse && df::slot_bytes(*sources[k].spec) <= kSmallItem
                                           ? kHeldReused
@@ -206,7 +210,7 @@ std::uint32_t add_match(df::Net& net, const DataflowRunConfig& config,
     if (!status) {
       status =
           net.connect(op.out(), fetch.in(),
-                      df::LinkPolicy{.depth = output.terminal_depth,
+                      df::LinkPolicy{.depth = output.terminal_depth + output.queues.depth(bytes),
                                      .overflow = output.terminal_drop ? df::Overflow::DropOldest
                                                                       : df::Overflow::Block,
                                      .stale_after = {}});
@@ -217,18 +221,22 @@ std::uint32_t add_match(df::Net& net, const DataflowRunConfig& config,
 
 // How many items `match` keeps of each branch that is pushed. A pushed item reaches the match at
 // once, and the results of a Model behind an Input come later: queue_depth items wait in front of
-// it, two are in each of its stages and one behind it. What is pushed at the same rate is as far
-// ahead, and a store that is full gives up its newest item. So the slowest Model of the match says
-// it for every pushed branch: queue_depth + 3 per stage, and never fewer than 16. A match in turn
-// keeps nothing itself: there it is the depth of the links beside the Model.
+// it, two are in each of its stages and one behind it, and what its Queues hold. What is pushed at
+// the same rate is as far ahead, and a store that is full gives up its newest item. So the slowest
+// Model of the match says it for every pushed branch: queue_depth + 3 per stage and its Queues, and
+// never fewer than 16. A match in turn keeps nothing itself: there it is the depth of the links
+// beside the Model.
 std::uint32_t held_of_pushed(const DataflowRunConfig& config, const DataflowMatchConfig& match) {
   std::size_t held = match.in_turn() ? static_cast<std::size_t>(config.run.queue_depth)
                                      : std::size_t{kDataflowMatchHeld};
   for (const DataflowMatchConfig::Branch& branch : match.branches) {
     if (branch.from == DataflowMatchConfig::From::InputModel) {
       const auto& behind = config.inputs[branch.source].models[branch.model];
-      held = std::max(held, static_cast<std::size_t>(config.run.queue_depth) +
-                                3U * behind.model->stages.size());
+      std::size_t ahead = static_cast<std::size_t>(config.run.queue_depth);
+      for (const DataflowModelStage& stage : behind.model->stages) {
+        ahead += 3U + stage.queue;
+      }
+      held = std::max(held, ahead);
     }
   }
   return static_cast<std::uint32_t>(held);
@@ -352,7 +360,8 @@ void add_dataflow_matches(
       const df::OperatorRef<df::Fetch> fetch =
           net.add<df::Fetch>(output_name(o), fed.binding.spec, df::Fetch::Options{.retained = 1});
       check(net.connect(feed.out(), fetch.in(),
-                        feed_link(output.link_depth, output.terminal_drop, false)),
+                        feed_link(output.depth(df::slot_bytes(fed.binding.spec)),
+                                  output.terminal_drop, false)),
             where);
       (in.models.empty() ? fed.fetches : fed.views.front().fetches).push_back(fetch.index);
     }
@@ -360,13 +369,15 @@ void add_dataflow_matches(
       const DataflowInputConfig::Results& behind = in.models[m];
       std::vector<DataflowRouteOutput> outputs;
       for (const std::size_t o : behind.outputs) {
-        outputs.push_back({output_name(o), config.outputs[o].link_depth});
+        outputs.push_back(
+            {output_name(o), config.outputs[o].depth(behind.model->stages.back().output_bytes)});
       }
       DataflowRoutePart part = add_dataflow_route(
           net, *behind.model, load_dataflow_model_route(*behind.model, where),
-          {feed.out(), fed.binding.spec, feed_link(model_depth, false, combined)}, outputs, where,
-          pipeline_internal::DataflowErrorSite::Build, /*joined=*/false, /*media=*/false, {},
-          " (" + name + (m == 0U ? "" : " " + std::to_string(m)) + ")");
+          {feed.out(), fed.binding.spec,
+           feed_link(model_depth + behind.model->stages.front().queue, false, combined)},
+          outputs, where, pipeline_internal::DataflowErrorSite::Build, /*joined=*/false,
+          /*media=*/false, {}, " (" + name + (m == 0U ? "" : " " + std::to_string(m)) + ")");
       DataflowInputBinding results = fed.binding;
       results.pulled = &behind.model->output;
       fed.views.push_back({std::move(results), std::move(part.fetches), std::move(part.results)});
@@ -384,12 +395,16 @@ void add_dataflow_matches(
         sources.push_back(
             {.from = df::OperatorRef<df::Feed>{fed.feed}.out(),
              .spec = &fed.binding.spec,
-             .link = feed_link(match.in_turn() ? held : depth, false, match.in_turn()),
+             .link = feed_link((match.in_turn() ? held : depth) +
+                                   branch.queues.depth(df::slot_bytes(fed.binding.spec)),
+                               false, match.in_turn()),
              .hold = branch.reuse ? kDataflowMatchHeld : held});
       } else {
         const DataflowHead& results = fed.views[branch.model + 1U].head;
+        df::LinkPolicy link = results.link;
+        link.depth = std::max(link.depth, branch.queues.depth(df::slot_bytes(results.spec)));
         sources.push_back(
-            {results.from, &results.spec, results.link, branch.reuse ? kDataflowMatchHeld : held});
+            {results.from, &results.spec, link, branch.reuse ? kDataflowMatchHeld : held});
       }
       names->push_back(branch.name);
     }
@@ -515,7 +530,8 @@ void start_dataflow_match(DataflowMatchRun* run, const DataflowRunConfig& config
   df::Result<df::Session> session =
       std::get<df::Plan>(std::move(plan)).instantiate(df::SessionOptions{});
   if (const df::Error* error = df::failure(session)) {
-    pipeline_internal::throw_dataflow_error(*error, where, {}, site);
+    pipeline_internal::throw_dataflow_error(
+        *error, where, pipeline_internal::dataflow_queue_note(*error, config.queues), site);
   }
   run->bind(*std::construct_at(&run->own, std::get<df::Session>(std::move(session))));
   if (const df::Status status = run->own.start()) {

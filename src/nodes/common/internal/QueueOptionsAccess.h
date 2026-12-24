@@ -9,9 +9,14 @@
 
 #include "nodes/common/Queue.h"
 
+#include <optional>
+
 namespace simaai::neat::nodes_internal {
 
 // QueueOptions{} for a Queue made without options (nodes::Queue()).
 QueueOptions queue_options(const Queue& queue);
+// Those of `node` when it is a Queue, the one of a loaded Graph (Graph::load) too, which knows
+// only its fragment: max_buffers is 0 where that gives no number.
+std::optional<QueueOptions> queue_of(const Node& node);
 
 } // namespace simaai::neat::nodes_internal

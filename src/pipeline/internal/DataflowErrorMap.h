@@ -51,6 +51,10 @@ DataflowErrorMapping map_dataflow_error(const df::Error& error) noexcept;
 // phase and its static text: the runtime gives the two no code of their own.
 bool dataflow_jpeg_refusal(const df::Error& error) noexcept;
 
+// The `detail` of an error that memory for a Run's slots does not suffice: `queues`, the graph's
+// Queue nodes, whose items those slots hold as well. Empty for another error and without a Queue.
+std::string dataflow_queue_note(const df::Error& error, std::string_view queues);
+
 // "<where>: <runtime message> (Dataflow backend)", the Core text of a runtime Error.
 std::string dataflow_error_text(const df::Error& error, std::string_view where);
 

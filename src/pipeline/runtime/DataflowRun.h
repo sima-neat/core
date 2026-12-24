@@ -17,6 +17,7 @@
 #include "pipeline/internal/OrderedPublicInputContract.h"
 #include "policy/OverflowPolicy.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -119,6 +120,19 @@ public:
 struct DataflowModelRoute;            // DataflowModelRoute.h
 struct DataflowCameraComponentConfig; // DataflowMediaSource.h
 
+// The Queue nodes that a link stands for: `A ─ Queue ─ B` is a link from A to B that holds what the
+// Queue holds: QueueOptions::max_buffers, or 200 items of up to 10 MB together, and at least one.
+struct DataflowQueues {
+  std::uint32_t stated = 0; ///< the max_buffers of those that state it, together
+  std::uint32_t open = 0;   ///< how many do not
+  /// Adds `node`; false: it is no Queue.
+  bool add(const Node& node);
+  std::uint32_t depth(std::size_t item_bytes) const noexcept {
+    const std::size_t fit = (std::size_t{10} << 20U) / std::max<std::size_t>(item_bytes, 1U);
+    return stated + open * static_cast<std::uint32_t>(std::clamp<std::size_t>(fit, 1U, 200U));
+  }
+};
+
 // One public Output of the graph: one Fetch, fed by one link from its Input's Feed, with the
 // Output's own depth and drop policy.
 struct DataflowOutputConfig {
@@ -127,6 +141,10 @@ struct DataflowOutputConfig {
   std::uint32_t ingress_depth = 1;  ///< RunOptions::queue_depth; 4 when it is <= 0
   std::uint32_t terminal_depth = 1; ///< OutputOptions::max_buffers; ingress_depth when it is <= 0
   std::uint32_t link_depth = 1;     ///< max(ingress_depth, terminal_depth)
+  DataflowQueues queues;            ///< in front of it, whose items its link holds as well:
+  std::uint32_t depth(std::size_t item_bytes) const noexcept {
+    return link_depth + queues.depth(item_bytes);
+  }
   /// OutputOptions::drop: this output's queue drops its oldest message for every push, blocking
   /// or not (appsink drop=true); otherwise DataflowRunConfig::link_policy applies to try_push only.
   bool terminal_drop = false;
@@ -209,6 +227,7 @@ struct DataflowMatchConfig {
     /// With a Model, of images that `model` prepares: their Input, the Preproc, an Output.
     std::vector<std::shared_ptr<Node>> images;
     std::string from_text; ///< with a Model: the Input or the camera, for messages
+    DataflowQueues queues; ///< in front of it
     bool of_camera() const {
       return from == From::Frames || from == From::Model;
     }
@@ -274,6 +293,8 @@ struct DataflowRunConfig {
   std::vector<std::string> input_names;  ///< every input's names (Run::input_names), sorted
   std::vector<std::string> output_names; ///< every output's names (Run::output_names), sorted
   std::string label;                     ///< the graph, for messages
+  std::string queues;                    ///< its Queue nodes, for messages
+  std::size_t queued = 0;                ///< what those hold together that state it
   /// The customer's call that builds the Run (Graph::build, or a Model's call), which names the
   /// errors of the build: a model the MLA refuses, a kernel request refused, a binding.
   std::string where = "Graph::build";
@@ -291,9 +312,10 @@ struct DataflowRunConfig {
   /// pool needs no slot for it. The link to the Output keeps its depth: the output's pool holds the
   /// results that the caller keeps.
   bool single_call = false;
-  /// The depth of the link from the Input to the first stage of the route to `output`.
-  std::uint32_t feed_depth(const DataflowOutputConfig& output) const noexcept {
-    return single_call ? 1U : output.link_depth;
+  /// The depth of the link from the Input to the first stage of the route to `output`, in front of
+  /// which Queues hold `queue` items.
+  std::uint32_t feed_depth(const DataflowOutputConfig& output, std::uint32_t queue) const noexcept {
+    return single_call ? 1U : output.link_depth + queue;
   }
 };
 

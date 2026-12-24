@@ -365,6 +365,7 @@ struct DataflowModelStage {
   /// output buffers: the port that holds them all (Mla::output_buffers).
   std::uint64_t input_bytes = 0;
   std::uint64_t output_bytes = 0;
+  std::uint32_t queue = 0; ///< how many items the Queue nodes in front of it hold (DataflowQueues)
   std::variant<Mla, Kernel, Wire> kind;
 };
 // DataflowModelStage::Mla's constructor exists for clang (see there); it must stay as cheap as the

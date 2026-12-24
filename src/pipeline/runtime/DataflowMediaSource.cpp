@@ -402,7 +402,7 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
       break;
     }
     case DataflowCameraNode::Queue: {
-      const QueueOptions options = nodes_internal::queue_options(static_cast<const Queue&>(*node));
+      const QueueOptions options = nodes_internal::queue_of(*node).value_or(QueueOptions{});
       if (options.overflow_policy != OverflowPolicy::Block) {
         return decline(
             "node " + text_of(*node),

@@ -42,6 +42,7 @@
 
 #include "pipeline/runtime/DataflowRun.h"
 
+#include "nodes/common/internal/QueueOptionsAccess.h"
 #include "nodes/io/internal/InputMemoryTarget.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/internal/DataflowErrorMap.h"
@@ -275,7 +276,7 @@ public:
       : core_(core), config_(std::move(config)),
         streams_(config_.inputs.empty() ? std::string("default")
                                         : config_.inputs.front().default_stream),
-        attributes_(config_.inputs.size()) {
+        attributes_(config_.inputs.size(), config_.queued) {
     stream_options_.max_input_bytes = config_.run.advanced.max_input_bytes;
   }
 
@@ -1020,10 +1021,10 @@ private:
         (output ? "Run::pull(\"" + std::string(*output) + "\")" : std::string("Run::pull")) +
             (apart ? std::string(": the items of this bundle are of different frames, an internal "
                                  "error of the Combine: stop the Run and report it")
-                   : ": the attributes of this output's frame are gone: an Input keeps those of at "
-                     "most " +
+                   : ": the attributes of this output's frame are gone: an Input keeps those of " +
                          std::to_string(DataflowAttributes::kMost) +
-                         " frames, and this one waited while more were pushed. Pull every Output "
+                         " frames beside what Queue nodes hold, and this one waited while more "
+                         "were pushed. Pull every Output "
                          "that the Input feeds, or push without Sample::attributes, dts_ns, "
                          "duration_ns, caps_string and Semantic::preprocess, and tensors that "
                          "state the layout, quantization and colour space of the first. The next "
@@ -2329,6 +2330,15 @@ private:
 };
 
 } // namespace
+
+bool DataflowQueues::add(const Node& node) {
+  const std::optional<QueueOptions> queue = nodes_internal::queue_of(node);
+  if (queue) {
+    stated += static_cast<std::uint32_t>(queue->max_buffers.value_or(0));
+    open += queue->max_buffers ? 0U : 1U;
+  }
+  return queue.has_value();
+}
 
 std::unique_ptr<DataflowRunState> make_dataflow_run_state(RunCore& core, DataflowRunConfig config,
                                                           std::span<const Tensor> seed) {

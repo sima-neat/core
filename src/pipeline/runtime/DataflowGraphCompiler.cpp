@@ -52,6 +52,7 @@
 #include <cstdint>
 #include <functional>
 #include <iterator>
+#include <optional>
 #include <set>
 #include <span>
 #include <stdexcept>
@@ -73,7 +74,8 @@ struct __attribute__((visibility("hidden"))) DataflowGraphView {
     std::string stream_id;            // the edge's stream identity, or its link options'
     int max_inflight_per_stream = -1; // GraphLinkOptions' (a RealtimeLatestByStream edge's caps)
     int max_inflight_total = -1;
-    std::string to_endpoint; // the name of what it enters: of a Model's Graph, the input
+    std::string to_endpoint;   // the name of what it enters: of a Model's Graph, the input
+    std::string from_endpoint; // and of what it leaves: of a Node without a name, its kind's
   };
   // A Model's Graph among the vertices (Model::graph()).
   struct ModelGraph {
@@ -238,7 +240,8 @@ DataflowGraphView DataflowGraphAccess::view(const Graph& graph) {
          edge.link_options.policy,
          edge.stream_id.empty() ? edge.link_options.stream_id : edge.stream_id,
          edge.link_options.max_inflight_per_stream, edge.link_options.max_inflight_total,
-         edge.endpoint ? edge.endpoint->to_endpoint : std::string()});
+         edge.endpoint ? edge.endpoint->to_endpoint : std::string(),
+         edge.endpoint ? edge.endpoint->from_endpoint : std::string()});
   }
   for (const auto& named : composition.named_fragments) {
     out.named_fragments.push_back({named.start, named.end, named.name, named.user_named});
@@ -386,6 +389,8 @@ struct Qualification {
     std::vector<std::size_t> outputs;
   };
   std::vector<Model> models;
+  std::vector<std::string> queue_texts; // every Queue node, for messages
+  std::size_t queued = 0;               // what those hold together that state it
   // A camera graph (DataflowCameraGraph.h, DataflowMediaSource.h): its chains, merges and
   // components; empty otherwise. Such a graph has no public Input but those of its merges and its
   // matches.
@@ -399,6 +404,7 @@ struct Qualification {
       std::size_t vertex = 0;
       DataflowMatchConfig::From from = DataflowMatchConfig::From::Input;
       std::size_t index = 0;
+      std::vector<std::shared_ptr<Node>> queues = {}; // in front of the match
     };
     std::size_t vertex = 0;            // the Output's, or the Model's first stage
     std::string name;                  // the Output's or the Model's, for messages
@@ -418,6 +424,9 @@ struct Qualification {
     }
   };
   std::vector<Match> matches;
+  // Per vertex: the Queues in front of it, which are no stages but the depth of its link. (Those in
+  // front of a match are its Sources'.)
+  std::vector<std::vector<std::shared_ptr<Node>>> queues;
   std::optional<MatchMistake> mistake; // the application's, thrown as it is
   // Whether `vertex` is an Output, or the first stage of a Model, that matches: what is connected
   // to it is a branch.
@@ -550,7 +559,7 @@ Qualification qualify(const DataflowGraphView& view) {
     return q;
   }
   const std::size_t n = view.vertices.size();
-  enum class Kind { None, In, Out, Fragment, Camera };
+  enum class Kind { None, In, Out, Fragment, Camera, Queue };
   std::vector<Kind> kind(n, Kind::None);
   std::vector<std::size_t> fragments;
   // A camera graph: its source and the nodes of the chain behind it (DataflowMediaSource.h).
@@ -581,6 +590,18 @@ Qualification qualify(const DataflowGraphView& view) {
     if (!node) {
       continue;
     }
+    const std::optional<QueueOptions> queue = nodes_internal::queue_of(*node);
+    if (queue) {
+      const std::optional<int> most = queue->max_buffers;
+      if (most && *most < 1) { // of a loaded Graph: nodes::Queue takes no such one
+        decline("node " + node_text(*node),
+                "QueueOptions::max_buffers in its text is no whole number above 0");
+        return q;
+      }
+      q.queue_texts.push_back(node_text(*node) + " (QueueOptions::max_buffers " +
+                              (most ? "= " + std::to_string(*most) : "unset") + ")");
+      q.queued += static_cast<std::size_t>(most.value_or(0));
+    }
     if (dynamic_cast<const Input*>(node.get())) {
       kind[vertex] = Kind::In;
     } else if (dynamic_cast<const Output*>(node.get())) {
@@ -602,6 +623,15 @@ Qualification qualify(const DataflowGraphView& view) {
                !fact.empty()) {
       decline("node " + node_text(*node), std::move(fact));
       return q;
+    } else if (queue) {
+      if (queue->overflow_policy == OverflowPolicy::KeepLatest ||
+          queue->overflow_policy == OverflowPolicy::DropIncoming) {
+        decline("node " + node_text(*node),
+                "it drops frames (QueueOptions::overflow_policy), and frames lost there are not "
+                "counted: let it block, and drop at the push (RunOptions::overflow_policy)");
+        return q;
+      }
+      kind[vertex] = Kind::Queue;
     } else if (dataflow_has_model_route() &&
                dynamic_cast<const NodeContractProvider*>(node.get())) {
       const auto* const image = dynamic_cast<const simaai::neat::Preproc*>(node.get());
@@ -640,12 +670,14 @@ Qualification qualify(const DataflowGraphView& view) {
     }
   }
   std::vector<bool> elide(n, false);
+  q.queues.resize(n);
   // A public endpoint's index in q.inputs / q.outputs; read only for public endpoints.
   std::vector<std::size_t> input_of(n);
   std::vector<std::size_t> output_of(n);
   for (std::size_t vertex = 0; vertex < n; ++vertex) {
     elide[vertex] = (kind[vertex] == Kind::In && explicit_in[vertex] > 0U) ||
-                    (kind[vertex] == Kind::Out && explicit_out[vertex] > 0U);
+                    (kind[vertex] == Kind::Out && explicit_out[vertex] > 0U) ||
+                    kind[vertex] == Kind::Queue;
     if (elide[vertex]) {
       continue;
     }
@@ -684,7 +716,10 @@ Qualification qualify(const DataflowGraphView& view) {
     std::string name;
     std::size_t realtime = kNoEdge;
     std::size_t match = kNoMatch;
-    std::size_t first = 0; // its first edge, which orders a Combine's branches, as on GStreamer
+    std::size_t first = 0;   // its first edge, which orders a Combine's branches, as on GStreamer
+    std::string leaves = {}; // what its last connection leaves, as GStreamer names a branch of a
+                             // Combine that has no name
+    std::vector<std::shared_ptr<Node>> queues = {}; // the Queues since `start`, or its match
   };
   const auto endpoint_name = [&](std::size_t vertex) {
     const Node* node = view.vertices[vertex].get();
@@ -702,6 +737,9 @@ Qualification qualify(const DataflowGraphView& view) {
               "its matches go on into " + match.subject().text() +
                   " (another match), and on this backend a match goes to Outputs only");
       return false;
+    }
+    if (path.name.empty() && match.policy != CombinePolicy::None) {
+      path.name = path.leaves;
     }
     const std::string from = path.name.empty() ? text(path.start) : "\"" + path.name + "\"";
     if (match.model) {
@@ -728,7 +766,8 @@ Qualification qualify(const DataflowGraphView& view) {
     const auto at =
         std::upper_bound(match.edges.begin(), match.edges.end(), e) - match.edges.begin();
     match.branches.insert(match.branches.begin() + at, {path.name, text(path.start)});
-    match.sources.insert(match.sources.begin() + at, {.vertex = path.start});
+    match.sources.insert(match.sources.begin() + at,
+                         {.vertex = path.start, .queues = std::exchange(path.queues, {})});
     match.edges.insert(match.edges.begin() + at, e);
     path.match = m;
     if (kind[path.start] != Kind::In) {
@@ -740,6 +779,9 @@ Qualification qualify(const DataflowGraphView& view) {
   std::vector<bool> visiting(n, false);
   std::function<bool(Path, std::size_t)> follow = [&](Path path, std::size_t e) {
     const auto& edge = view.edges[e];
+    if (!edge.from_endpoint.empty()) {
+      path.leaves = edge.from_endpoint;
+    }
     const auto matching =
         std::find_if(q.matches.begin(), q.matches.end(),
                      [&edge](const auto& match) { return match.vertex == edge.to; });
@@ -775,11 +817,13 @@ Qualification qualify(const DataflowGraphView& view) {
           match.outputs.end()) {
         match.outputs.push_back(output_of[to]);
       }
+      q.queues[to] = path.queues;
       return true;
     }
     if (!elide[to]) {
       links.emplace_back(path.start, to);
       link_realtime.push_back(path.realtime);
+      q.queues[to] = path.queues;
       return true;
     }
     if (visiting[to]) {
@@ -792,6 +836,10 @@ Qualification qualify(const DataflowGraphView& view) {
     }
     if (path.match == kNoMatch && !endpoint_name(to).empty()) {
       path.name = endpoint_name(to);
+    }
+    if (kind[to] == Kind::Queue) {
+      path.queues.push_back(view.vertices[to]);
+      path.name.clear(); // a branch from here is the Queue's, as on GStreamer
     }
     visiting[to] = true;
     for (const std::size_t next : outgoing[to]) {
@@ -1918,8 +1966,7 @@ std::optional<DataflowCameraConfig> plan_camera_chain(const DataflowGraphView& v
     return std::nullopt;
   }
   if (chain.frames_queue != kNoCameraVertex) {
-    camera->frames_queue = nodes_internal::queue_options(
-        static_cast<const Queue&>(*view.vertices[chain.frames_queue]));
+    camera->frames_queue = nodes_internal::queue_of(*view.vertices[chain.frames_queue]);
   }
   if (!chain.stages.empty()) {
     if (!plan_camera_route(view, chain.stages, chain.stage_outputs.front(), std::span(&*camera, 1),
@@ -2214,6 +2261,8 @@ bool plan_matched_model(const DataflowGraphView& view, const Qualification& q,
   }
   match.model_route = {nodes::Input(found.model->input)};
   for (const std::size_t stage : found.stages) {
+    match.model_route.insert(match.model_route.end(), q.queues[stage].begin(),
+                             q.queues[stage].end());
     match.model_route.push_back(view.vertices[stage]);
   }
   for (const std::size_t o : found.outputs) {
@@ -2275,6 +2324,9 @@ bool group_matches(const DataflowGraphView& view, const Qualification& q, Datafl
                                 .reuse = reused == options.reuse_last.end()
                                              ? std::nullopt
                                              : std::optional(reused->second)});
+      for (const std::shared_ptr<Node>& queue : source.queues) {
+        match.branches.back().queues.add(*queue);
+      }
       if (match.branches.back().of_camera()) {
         component.cameras.insert(source.index);
         continue;
@@ -2406,6 +2458,7 @@ bool plan_input_models(const DataflowGraphView& view, const Qualification& q,
     DataflowInputConfig::Results& behind = input.models.emplace_back();
     std::vector<std::shared_ptr<Node>> route{view.vertices[q.inputs[model->input]]};
     for (const std::size_t stage : model->stages) {
+      route.insert(route.end(), q.queues[stage].begin(), q.queues[stage].end());
       route.push_back(view.vertices[stage]);
     }
     for (const std::size_t vertex : model->outputs) {
@@ -2526,6 +2579,10 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
   if (!group_matches(view, q, config, why)) {
     return config;
   }
+  config.queued = q.queued;
+  for (const std::string& queue : q.queue_texts) {
+    config.queues += (config.queues.empty() ? "" : ", ") + queue;
+  }
   config.input_names = sorted_union(config.inputs);
   config.output_names = sorted_union(config.outputs);
   // The path GStreamer takes for the same graph: a connected or named graph is a graph Run, a plain
@@ -2592,6 +2649,9 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
     output.ingress_depth = ingress_depth;
     output.terminal_depth = static_cast<std::uint32_t>(output.output.max_buffers);
     output.link_depth = std::max(output.ingress_depth, output.terminal_depth);
+    for (const std::shared_ptr<Node>& queue : q.queues[q.outputs[o]]) {
+      output.queues.add(*queue);
+    }
     output.terminal_drop = output.output.drop;
     output.input = q.producer[o];
   }
@@ -2636,6 +2696,7 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
     // The Input and what it feeds, as the nodes of GStreamer's segment for it.
     std::vector<std::shared_ptr<Node>> route{view.vertices[q.inputs[i]]};
     for (const std::size_t stage : stages) {
+      route.insert(route.end(), q.queues[stage].begin(), q.queues[stage].end());
       route.push_back(view.vertices[stage]);
     }
     for (std::size_t o = 0; o < q.outputs.size(); ++o) {

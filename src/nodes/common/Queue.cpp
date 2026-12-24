@@ -2,9 +2,11 @@
 
 #include "nodes/common/internal/QueueOptionsAccess.h"
 
+#include <charconv>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -71,6 +73,33 @@ namespace simaai::neat::nodes_internal {
 QueueOptions queue_options(const Queue& queue) {
   const auto* configured = dynamic_cast<const nodes::ConfiguredQueue*>(&queue);
   return configured ? configured->options() : QueueOptions{};
+}
+
+std::optional<QueueOptions> queue_of(const Node& node) {
+  if (const auto* queue = dynamic_cast<const Queue*>(&node)) {
+    return queue_options(*queue);
+  }
+  if (node.kind() != "Queue") {
+    return std::nullopt;
+  }
+  const std::string fragment = node.backend_fragment(0);
+  if (!fragment.starts_with("queue name=")) {
+    return std::nullopt;
+  }
+  QueueOptions options; // as ConfiguredQueue::backend_fragment writes them
+  if (const auto at = fragment.find(" max-size-buffers="); at != std::string::npos) {
+    const char* const number = fragment.data() + at + std::string(" max-size-buffers=").size();
+    const char* const end = fragment.data() + fragment.size();
+    int most = 0;
+    const auto read = std::from_chars(number, end, most);
+    const bool whole = read.ec == std::errc{} && (read.ptr == end || *read.ptr == ' ');
+    options.max_buffers = whole ? most : 0;
+  }
+  if (const auto at = fragment.find(" leaky="); at != std::string::npos) {
+    options.overflow_policy =
+        fragment[at + 7U] == 'd' ? OverflowPolicy::KeepLatest : OverflowPolicy::DropIncoming;
+  }
+  return options;
 }
 
 } // namespace simaai::neat::nodes_internal

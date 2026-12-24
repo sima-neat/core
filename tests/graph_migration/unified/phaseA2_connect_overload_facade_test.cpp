@@ -6,6 +6,7 @@
 #include "test_main.h"
 #include "test_utils.h"
 
+#include <chrono>
 #include <memory>
 #include <type_traits>
 #include <utility>
@@ -18,8 +19,8 @@ void require_roundtrip(simaai::neat::Graph& app, const std::string& input,
   require(
       run.push(input, simaai::neat::TensorList{graph_phase3_test::make_rgb_tensor(32, 24, 0x61)}),
       label + ": push failed: " + run.last_error());
-  simaai::neat::TensorList tensors = run.pull_tensors(output, 5000);
-  graph_phase3_test::require_nonempty_tensor_output(tensors, label + ": pull_tensors");
+  simaai::neat::TensorList tensors = run.pull(output, std::chrono::milliseconds{5000}).value();
+  graph_phase3_test::require_nonempty_tensor_output(tensors, label + ": pull");
   run.close();
 }
 

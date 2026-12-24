@@ -102,7 +102,10 @@ std::optional<MatchMistake> match_branches_mistake(const MatchSubject& of,
     }
     if (std::any_of(branches.begin(), branches.begin() + static_cast<std::ptrdiff_t>(i),
                     [&](const MatchBranch& other) { return other.name == branch.name; })) {
-      return shape("two branches of " + subject + " are named " + quoted(branch.name),
+      return shape("two branches of " + subject + " are named " + quoted(branch.name) +
+                       (options.combine_policy == CombinePolicy::None
+                            ? "" // the words of the GStreamer backend for a Combine
+                            : " (duplicate Combine input endpoint '" + branch.name + "')"),
                    "give each its own nodes::Output(\"name\")");
     }
     names += (i == 0 ? "" : ", ") + quoted(branch.name);

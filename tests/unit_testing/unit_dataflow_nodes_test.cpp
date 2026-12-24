@@ -6,17 +6,21 @@
 // results kept than a stage has slots), single_calls (Graph::run's memory), declared (a shape and
 // no seed), first_item (neither), beside (an Output of the Input's own), combined (what a Node
 // gives and what is pushed, by frame_id), pushed_facts (Semantic::preprocess of a pushed tensor),
-// own_facts (what else a pushed tensor says of itself), mistake (the same error on both backends),
-// refused (what Dataflow does not carry says what to do), every_node (any Node builds or says why).
+// own_facts (what else a pushed tensor says of itself), queues, queue_limits, queue_overflow (Queue
+// nodes), unnamed (the branches of a Combine without a name), mistake (the same error on both
+// backends), refused (what Dataflow does not carry says what to do), every_node (any Node builds or
+// says why).
 
 #include "builder/Node.h"
 #include "neat/nodes.h"
+#include "nodes/common/Queue.h"
 #include "nodes/sima/Quant.h"
 #include "nodes/sima/Tess.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
 #include "support/backend_selection.h"
+#include "support/graph_validate.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -24,6 +28,8 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -704,6 +710,188 @@ void combined(sima_test::Reference& ref) {
   }
 }
 
+std::shared_ptr<Node> queue(std::optional<int> most,
+                            OverflowPolicy policy = OverflowPolicy::Block) {
+  QueueOptions options;
+  options.max_buffers = most;
+  options.overflow_policy = policy;
+  return nodes::Queue(options);
+}
+
+// What a Queue holds can be pushed ahead of the first pull, and it changes no byte. The Queue of a
+// Graph that was saved and loaded holds as much.
+void queues(sima_test::Reference& ref) {
+  CastOptions cast;
+  cast.direction = CastDirection::Fp32ToBf16;
+  for (const std::optional<int> most : {std::optional<int>{1}, std::optional<int>{8}, {}}) {
+    std::vector<std::pair<std::string, std::vector<std::shared_ptr<Node>>>> lines{
+        {"alone", {queue(most)}},
+        {"in front", {queue(most), dequant()}},
+        {"between", {dequant(), queue(most), nodes::Cast(cast)}}};
+    if (sima_test::on_dataflow()) { // behind the last Node GStreamer refuses the push
+      lines.push_back({"behind", {dequant(), queue(most)}});
+    }
+    for (const auto& [name, with] : lines) {
+      OutputOptions one;
+      one.max_buffers = 1;
+      RunOptions options;
+      options.queue_depth = 1;
+      std::vector<std::shared_ptr<Node>> without = with;
+      std::erase_if(without, [](const auto& node) { return node->kind() == "Queue"; });
+      Run plain = line(without, declared({1, 8, 8, 4}), one).build(options);
+      Graph g = line(with, declared({1, 8, 8, 4}), one);
+      if (name == "alone") {
+        const std::string file = std::filesystem::temp_directory_path() / "nodes_test_queues.json";
+        g.save(file);
+        g = Graph::load(file);
+        std::filesystem::remove(file);
+      }
+      Run run = g.build(options);
+      const std::string at = "queues " + name + ", " + (most ? std::to_string(*most) : "default");
+      // Between two Nodes GStreamer's Queue holds no more than the first one has buffers.
+      const int ahead = most.value_or(sima_test::on_dataflow() || name != "between" ? 100 : 8);
+      for (int f = 0; f < ahead; ++f) {
+        Tensor item = int8({1, 8, 8, 4}, f);
+        item.semantic.quant = QuantSpec{.scale = 0.5F + static_cast<float>(f)};
+        require(run.push("in", stamped({item}, f)), at + ": push ahead");
+      }
+      for (int f = 0; f < ahead; ++f) {
+        Sample s;
+        require(run.pull("out", 20000, s) == PullStatus::Ok && s.frame_id == 100 + f, at);
+        const std::string bytes = Kept::digest(tensors_from_sample(s, true));
+        require(bytes == Kept::digest(plain.run({int8({1, 8, 8, 4}, f)}, 20000)),
+                at + ": other bytes than without the Queue");
+        require(name != "alone" || tensors_from_sample(s, true).at(0).semantic.quant->scale ==
+                                       0.5F + static_cast<float>(f),
+                at + ": an item's own quantization");
+        if (f == 0 && name != "behind") {
+          ref.equal(at, bytes);
+        }
+      }
+      plain.close();
+      run.close();
+    }
+  }
+}
+
+// A branch of a Combine that nothing names has the name of the Node it comes from.
+// How many items a Queue holds: what it states, or 200 of 10 MB together and at least one: the
+// pushes taken with it and no pull, less those taken without it.
+void queue_limits() {
+  RunOptions options;
+  options.queue_depth = 1;
+  OutputOptions one;
+  one.max_buffers = 1;
+  const auto taken = [&](const Shape& shape, const std::vector<std::shared_ptr<Node>>& nodes) {
+    Run run = line(nodes, declared(shape), one).build(options);
+    const TensorList item{int8(shape, 0)};
+    int count = 0;
+    while (count < 1000 && run.try_push("in", item)) {
+      ++count;
+    }
+    return count;
+  };
+  struct Case {
+    std::optional<int> most;
+    Shape shape;
+    int holds;
+  };
+  const Shape small{1, 8, 8, 4};
+  for (const auto& [most, shape, holds] :
+       {Case{200, small, 200}, Case{1, small, 1}, Case{{}, small, 200},
+        Case{{}, {1, 1024, 1024, 2}, 5}, Case{{}, {1, 2048, 2048, 3}, 1}}) {
+    const int more = taken(shape, {queue(most)}) - taken(shape, {});
+    require(more == holds,
+            "a Queue holds " + std::to_string(more) + " items, not " + std::to_string(holds));
+  }
+}
+
+// More frames than fit and no pull before the end, in front of a stage: the frames come in their
+// order, what is missing was refused or counted, and after the last one the Run is closed.
+void queue_overflow(sima_test::Reference& ref) {
+  constexpr int kPushes = 80; // more than GStreamer's own queues take
+  for (const OverflowPolicy policy :
+       {OverflowPolicy::Block, OverflowPolicy::KeepLatest, OverflowPolicy::DropIncoming}) {
+    const std::string at = "queue overflow " + std::to_string(static_cast<int>(policy)) + ": ";
+    RunOptions options;
+    options.queue_depth = 2;
+    options.overflow_policy = policy;
+    OutputOptions two;
+    two.max_buffers = 2;
+    Run run = line({queue(3), dequant()}, declared({1, 8, 8, 4}), two).build(options);
+    MeasureScope scope = run.start_measurement();
+    std::vector<std::int64_t> taken, pulled;
+    for (int f = 0; f < kPushes; ++f) {
+      if (run.try_push("in", stamped({int8({1, 8, 8, 4}, f)}, f))) {
+        taken.push_back(100 + f);
+      }
+    }
+    run.close_input();
+    Sample s;
+    while (run.pull("out", 20000, s) == PullStatus::Ok) {
+      pulled.push_back(s.frame_id);
+    }
+    const std::uint64_t dropped = scope.stop().counters.inputs_dropped;
+    require(run.pull("out", 20000, s) == PullStatus::Closed, at + "the end");
+    require(std::adjacent_find(pulled.begin(), pulled.end(), std::greater_equal<>()) ==
+                pulled.end(),
+            at + "the order");
+    require(pulled.size() >= 3U && pulled.size() < kPushes, at + "frames are missing");
+    if (policy == OverflowPolicy::KeepLatest) {
+      require(taken.size() == kPushes && pulled.back() == taken.back(), at + "the newest");
+      ref.equal(at + "the newest", std::to_string(pulled.back()));
+    } else {
+      require(pulled == taken, at + "every accepted frame, no other");
+    }
+    require(policy == OverflowPolicy::Block || dropped == kPushes - pulled.size(),
+            at + "counted " + std::to_string(dropped) + " of " +
+                std::to_string(kPushes - pulled.size()));
+  }
+}
+
+void unnamed(sima_test::Reference& ref) {
+  GraphOptions options;
+  options.processcvu_requested_run_target = g_target;
+  const auto in = nodes::Input("in", declared({1, 8, 8, 4}));
+  const auto pair = [] {
+    return nodes::Output("pair", {.combine_policy = CombinePolicy::ByFrame});
+  };
+  for (const bool through_queue : {false, true}) {
+    Graph g(options);
+    const auto both = pair();
+    const auto floats = dequant();
+    const auto raw = queue(8);
+    g.connect(in, floats).connect(floats, both);
+    if (through_queue) {
+      g.connect(in, raw).connect(raw, both);
+    } else {
+      g.connect(in, both);
+    }
+    Run run = g.build();
+    require(run.push("in", stamped({int8({1, 8, 8, 4}, 1)}, 1)), "unnamed: push");
+    Sample s;
+    require(run.pull("pair", 20000, s) == PullStatus::Ok, "unnamed: pull");
+    for (const Sample& field : s.fields) {
+      ref.equal(
+          "unnamed." + std::to_string(through_queue) + "." + field.stream_label,
+          sima_test::bytes_digest(tensors_from_sample(field, true).at(0).copy_dense_bytes_tight()));
+    }
+    run.close();
+  }
+  Graph twice(options);
+  const auto both = pair();
+  const std::shared_ptr<Node> nodes[] = {dequant(), dequant()};
+  twice.connect(in, nodes[0]).connect(in, nodes[1]);
+  twice.connect(nodes[0], both).connect(nodes[1], both);
+  std::string error;
+  try {
+    (void)twice.build();
+  } catch (const std::exception& refused) {
+    error = refused.what();
+  }
+  require_contains(error, "duplicate Combine input endpoint 'dequant'", "two of one name");
+}
+
 std::string build_error(Graph g, const TensorList& seed) {
   try {
     (void)(seed.empty() ? g.build() : g.build(seed));
@@ -736,6 +924,41 @@ void refused() {
   OutputOptions drop;
   drop.drop = true;
   says(build_error(line({dequant()}, {}, drop), seed), "option OutputOptions::drop");
+
+  // Of a Queue validate() says the same.
+  const auto both = [&](Graph graph, const std::string& code, const std::string& text) {
+    require_contains(sima_test::validated(graph, code, text).repro_note, text, text);
+    says(build_error(std::move(graph), {}), text);
+  };
+  for (const OverflowPolicy policy : {OverflowPolicy::KeepLatest, OverflowPolicy::DropIncoming}) {
+    both(line({queue(1, policy), dequant()}), error_codes::kPipelineShape,
+         "frames lost there are not counted");
+  }
+  const auto deep = queue(2'000'000'000);
+  const std::string named = "QueueOptions::max_buffers = 2000000000";
+  both(line({deep}), error_codes::kOptionOutOfRange, named);
+  both(line({deep, dequant()}), error_codes::kOptionOutOfRange, named);
+  both(line({dequant(), deep}), error_codes::kOptionOutOfRange, named);
+  Graph matched;
+  const auto in = nodes::Input("in", declared({1, 8, 8, 4}));
+  const auto pair = nodes::Output("pair", {.combine_policy = CombinePolicy::ByFrame});
+  matched.connect(in, pair).connect(in, deep).connect(deep, pair);
+  both(std::move(matched), error_codes::kOptionOutOfRange, named);
+  // A Graph of a file that gives no number.
+  const std::string file = std::filesystem::temp_directory_path() / "nodes_test_refused.json";
+  line({queue(8)}).save(file);
+  std::stringstream text;
+  text << std::ifstream(file).rdbuf();
+  std::string broken = text.str();
+  broken.replace(broken.find("max-size-buffers=8"), 18, "max-size-buffers=x");
+  std::ofstream(file) << broken;
+  both(Graph::load(file), error_codes::kPipelineShape,
+       "QueueOptions::max_buffers in its text is no whole number");
+  std::filesystem::remove(file);
+  // Memory that does not suffice: 128 GiB.
+  const std::string memory = build_error(line({queue(1 << 29)}), seed);
+  require_contains(memory, "bytes in all", memory);
+  require_contains(memory, "Queue (QueueOptions::max_buffers = 536870912)", memory);
 
   Graph g = line({dequant()}, declared({1, 8, 8, 4}));
   Run run = g.build(seed);
@@ -850,8 +1073,12 @@ int main(int argc, char** argv) {
     row("combined", [&] { combined(ref); });
     row("pushed_facts", [&] { pushed_facts(ref); });
     row("own_facts", [&] { own_facts(ref); });
+    row("queues", [&] { queues(ref); });
+    row("queue_overflow", [&] { queue_overflow(ref); });
+    row("unnamed", [&] { unnamed(ref); });
     row("mistake", [&] { mistake(ref); });
     if (sima_test::on_dataflow()) {
+      row("queue_limits", queue_limits);
       row("refused", refused);
       row("every_node", every_node);
     }

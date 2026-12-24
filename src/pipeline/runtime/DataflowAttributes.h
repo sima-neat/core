@@ -19,8 +19,9 @@
 // An item can be dropped where the push does not see it, and an old one can outlive many newer
 // ones. But an Output gives an Input's items in the order of their pushes: an entry goes once every
 // Output that the Input feeds (every reader) has given an item pushed kLate items later. Where a
-// reader gives nothing while the policy drops, an Input keeps kMost entries: then the middle half
-// goes, since what still waits is the oldest (it filled the queues first) or the newest.
+// reader gives nothing while the policy drops, an Input keeps kMost entries, and as many more as
+// the graph's Queue nodes hold: then the middle half goes, since what still waits is the oldest (it
+// filled the queues first) or the newest.
 
 #include "pipeline/GraphOptions.h"
 #include "pipeline/TensorCore.h"
@@ -88,7 +89,9 @@ public:
     void give(TensorList& tensors, bool passed, Sample* sample) &&;
   };
 
-  explicit DataflowAttributes(std::size_t inputs) : inputs_(inputs) {}
+  /// `queued`: what the graph's Queue nodes hold, beside the kMost.
+  DataflowAttributes(std::size_t inputs, std::size_t queued)
+      : most_(kMost + queued), inputs_(inputs) {}
 
   static bool is_key(std::int64_t frame_id) noexcept {
     return frame_id < -1;
@@ -114,6 +117,7 @@ private:
   };
   Input& input_of(std::int64_t key) noexcept;
 
+  const std::size_t most_;
   std::vector<Input> inputs_;
 };
 

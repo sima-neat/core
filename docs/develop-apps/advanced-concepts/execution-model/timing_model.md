@@ -108,6 +108,8 @@ graph.add(pyneat.nodes.queue(queue))
 
 Leave `max_buffers` unset to use the default queue limits. Setting it to a positive value makes the buffer count the only capacity limit. `Block` waits for space, `KeepLatest` drops the oldest waiting buffer, and `DropIncoming` drops the new buffer.
 
+On the Dataflow backend, an unset `max_buffers` holds as many items as fit into 10 MB, at most 200 and at least one. The memory of a `Queue` is allocated when the graph is built. A `Queue` that drops runs only in a camera's chain. Elsewhere `Graph::build` refuses it, because the lost frames are not counted. When `RunOptions::overflow_policy` is `KeepLatest`, the oldest item of such a `Queue` is dropped first. The GStreamer backend keeps it and drops at the input.
+
 ## Pull timing
 
 `Run::pull(timeout)` returns the next available output of an output boundary as a `Result<TensorList>`. The structured status overload below fills a `Sample` instead.

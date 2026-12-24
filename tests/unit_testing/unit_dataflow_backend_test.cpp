@@ -39,7 +39,7 @@
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 
 #include "nodes/common/Output.h"
-#include "nodes/common/Queue.h"
+#include "nodes/common/VideoConvert.h"
 #include "nodes/io/Input.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
@@ -489,10 +489,10 @@ void build_errors() {
   {
     Graph g;
     g.add(nodes::Input());
-    g.add(nodes::Queue());
+    g.add(nodes::VideoConvert());
     g.add(nodes::Output());
     require_refused(g, error_codes::kPipelineShape,
-                    "Graph::build: node Queue is not carried by the Dataflow backend: the "
+                    "Graph::build: node VideoConvert is not carried by the Dataflow backend: the "
                     "backend runs Inputs, Outputs, cameras, Models and Nodes that run a "
                     "kernel.\n",
                     "Hint: To run this program on the GStreamer backend, ");

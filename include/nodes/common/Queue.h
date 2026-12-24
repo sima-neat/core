@@ -24,6 +24,11 @@ namespace simaai::neat {
  * Leaving `max_buffers` unset preserves GStreamer's default queue limits.
  * When set, the buffer count is the only active capacity limit.
  *
+ * On the Dataflow backend a Queue is the depth of the link between the Nodes around it. Unset, it
+ * holds as many items as fit into 10 MB, at most 200 and at least one. Their memory is allocated
+ * when the Graph is built: up to 10 MB per Queue, or `max_buffers` items. Away from a camera such a
+ * Queue waits (`Block`, `Auto`); one that drops is refused, as its lost frames are not counted.
+ *
  * Behind a camera's decoder (`RTSPInput` ... `SimaDecode`, or `RtspDecodedInput`) a Queue decides
  * what happens to the decoded frames the stages after it cannot take yet:
  *  - `OverflowPolicy::KeepLatest`: the oldest waiting frame is dropped and the newest kept (the
