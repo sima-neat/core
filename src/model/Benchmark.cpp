@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <functional>
@@ -153,28 +154,22 @@ TensorList make_shared_synthetic_benchmark_tensors(const std::vector<TensorSpec>
     sizes.push_back(synthetic_benchmark_input_bytes(spec));
   }
 
-  // Offsets and the total must be representable as both std::size_t and std::int64_t.
-  const std::uint64_t max_size = std::numeric_limits<std::size_t>::max();
-  const std::uint64_t max_signed = static_cast<std::uint64_t>(std::numeric_limits<int64_t>::max());
-  const auto max_total = static_cast<std::size_t>(std::min(max_size, max_signed));
-  const auto next_slot = [max_total](std::size_t end) {
-    if (end > max_total - (kSyntheticBenchmarkSlotAlignment - 1U)) {
+  // The largest whole number of slots that both std::size_t and the views' int64_t offsets hold.
+  constexpr std::size_t kMaxTotal =
+      static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) /
+      kSyntheticBenchmarkSlotAlignment * kSyntheticBenchmarkSlotAlignment;
+  std::vector<std::size_t> offsets;
+  offsets.reserve(sizes.size());
+  std::size_t total = 0;
+  for (const std::size_t size : sizes) {
+    if (size > kMaxTotal - total) {
       throw std::runtime_error("Model::benchmark: synthetic input byte size is too large");
     }
-    return (end + (kSyntheticBenchmarkSlotAlignment - 1U)) / kSyntheticBenchmarkSlotAlignment *
-           kSyntheticBenchmarkSlotAlignment;
-  };
-  std::vector<std::size_t> offsets(specs.size(), 0U);
-  std::size_t end = 0;
-  for (std::size_t i = 0; i < sizes.size(); ++i) {
-    const std::size_t offset = next_slot(end);
-    if (sizes[i] > max_total - offset) {
-      throw std::runtime_error("Model::benchmark: synthetic input byte size is too large");
-    }
-    offsets[i] = offset;
-    end = offset + sizes[i];
+    offsets.push_back(total);
+    const std::size_t slots =
+        (size + kSyntheticBenchmarkSlotAlignment - 1U) / kSyntheticBenchmarkSlotAlignment;
+    total += slots * kSyntheticBenchmarkSlotAlignment;
   }
-  const std::size_t total = next_slot(end);
 
   auto storage = make_cpu_owned_storage(total);
   auto map = storage->map(MapMode::Write);
