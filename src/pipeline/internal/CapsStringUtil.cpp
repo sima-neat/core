@@ -70,4 +70,29 @@ PayloadType payload_type_from_caps_string(std::string_view caps) {
                                                                          : PayloadType::Auto;
 }
 
+EncodedSpec::Codec codec_from_gst_caps(const GstCaps* caps) {
+  if (!caps || gst_caps_get_size(caps) == 0) {
+    return EncodedSpec::Codec::UNKNOWN;
+  }
+  const GstStructure* structure = gst_caps_get_structure(caps, 0);
+  const auto is = [](const char* value, const char* name) {
+    return value && g_ascii_strcasecmp(value, name) == 0;
+  };
+  const char* media = gst_structure_get_name(structure);
+  if (is(media, "application/x-rtp")) {
+    // H264-SVC and x-encoding-name=H264 are not H264.
+    const char* encoding = gst_structure_get_string(structure, "encoding-name");
+    return is(encoding, "H264")   ? EncodedSpec::Codec::RTP_H264
+           : is(encoding, "H265") ? EncodedSpec::Codec::RTP_H265
+                                  : EncodedSpec::Codec::UNKNOWN;
+  }
+  if (is(media, "video/x-h264")) {
+    return EncodedSpec::Codec::H264;
+  }
+  if (is(media, "video/x-h265")) {
+    return EncodedSpec::Codec::H265;
+  }
+  return is(media, "image/jpeg") ? EncodedSpec::Codec::JPEG : EncodedSpec::Codec::UNKNOWN;
+}
+
 } // namespace simaai::neat::pipeline_internal
