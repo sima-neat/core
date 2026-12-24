@@ -12,8 +12,6 @@
 #include "e2e_pipelines/obj_detection/yolov8_test_utils.h"
 #include "test_utils.h"
 
-#include <gst/gst.h>
-
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -722,20 +720,8 @@ void compare_runtime_vs_host_preproc_debug(const simaai::neat::Tensor& pre_tenso
 
 simaai::neat::PreprocessRuntimeMeta require_preprocess_meta(const simaai::neat::Tensor& tensor,
                                                             const std::string& label) {
-#if !SIMA_HAS_SIMAAI_POOL
-  (void)tensor;
-  skip_test_exception(label + ": simaai pool/meta unavailable");
-  return {};
-#else
-  const std::shared_ptr<void> holder = simaai::neat::pipeline_internal::holder_from_tensor(tensor);
-  require(holder != nullptr, label + ": missing tensor holder");
-  GstBuffer* buffer = simaai::neat::pipeline_internal::buffer_from_tensor_holder(holder);
-  require(buffer != nullptr, label + ": missing GstBuffer");
-  const auto meta = simaai::neat::read_simaai_preprocess_meta(buffer);
-  gst_buffer_unref(buffer);
-  require(meta.has_value(), label + ": missing preprocess metadata");
-  return *meta;
-#endif
+  require(tensor.semantic.preprocess.has_value(), label + ": missing preprocess metadata");
+  return *tensor.semantic.preprocess;
 }
 
 struct AccuracyResult {
