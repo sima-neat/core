@@ -221,6 +221,7 @@ void check_boxdecode_tensor_roundtrip(const simaai::neat::Tensor& tensor) {
   const auto pulled = sima_test::pull_sample(run, 1000);
   require(pulled.has_value(), format + " tensor pull timed out");
 
+  gst_init(nullptr, nullptr); // to read the text here: a Dataflow process does not start GStreamer
   const std::shared_ptr<GstCaps> caps(gst_caps_from_string(pulled->caps_string.c_str()),
                                       gst_caps_unref);
   const auto* structure = caps ? gst_caps_get_structure(caps.get(), 0) : nullptr;
