@@ -8,6 +8,7 @@
 //   beside        an Output, and a second sender to the same address behind a Queue: the Output's
 //                 frames as without them
 //   a slow Output a program that does not pull its Output holds its frames, and the sender goes on
+//   counted       a camera faster than the encoder: each frame arrives or is in outputs_dropped
 //   a camera away a camera that goes, for good or to come back, is told by the Run's events and is
 //                 no error of the Run
 //   refused       a stated size that is not the camera's; a receiver whose name nobody knows
@@ -139,11 +140,12 @@ std::vector<t::ScriptStep> camera_steps(std::uint32_t pictures = UINT32_MAX,
   return steps;
 }
 
-Graph camera(const t::ScriptServer& server, int reconnect_every_s = 0) {
+Graph camera(const t::ScriptServer& server, int reconnect_every_s = 0, bool may_drop = true) {
   nodes::groups::RtspDecodedInputOptions options;
   options.url = server.url("/camera");
   options.codec = nodes::groups::RtspCodec::MJPEG;
   options.reconnect_interval_sec = reconnect_every_s;
+  options.drop_on_latency = may_drop;
   return nodes::groups::RtspDecodedInput(options);
 }
 
@@ -212,6 +214,17 @@ public:
     }
   }
 
+  // The pictures that come until none did for `quiet`.
+  std::size_t count_until(std::chrono::seconds quiet) const {
+    const timeval wait{.tv_sec = quiet.count(), .tv_usec = 0};
+    require(::setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait)) == 0, "a time limit");
+    std::array<std::uint8_t, 2048> p{};
+    std::size_t pictures = 0;
+    while (::recv(fd_, p.data(), p.size(), 0) > 0) {
+      pictures += p[1] >> 7U; // the last packet of a picture
+    }
+    return pictures;
+  }
   // The stream of the next packet, when several come here.
   std::uint32_t next_source() const {
     std::array<std::uint8_t, 2048> p{};
@@ -299,6 +312,23 @@ void a_slow_output() {
   require(run.pull("newest", kSoon).ok(), "the Output's newest frame");
 }
 
+void counted() {
+  constexpr std::uint32_t kPictures = 100;
+  t::ScriptServer server(camera_steps(kPictures, 0ms));
+  Receiver receiver;
+  Graph g;
+  // Every picture reaches the decoder: the source drops none of its own when it is held up.
+  g.connect(camera(server, 0, /*may_drop=*/false),
+            receiver.sender(VideoSenderOptions::FromRaw({.fps = 20, .num_buffers = 1})));
+  Run run = g.build();
+  (void)receiver.next();
+  const std::size_t arrived = 1U + receiver.count_until(3s);
+  const std::uint64_t dropped = run_internal::stats(run).outputs_dropped;
+  require(arrived + dropped == kPictures, std::to_string(arrived) +
+                                              " of the camera's frames arrived and " +
+                                              std::to_string(dropped) + " are counted as dropped");
+}
+
 void a_camera_away() {
   for (const int reconnect_every_s : {0, 1}) {
     std::vector<t::ScriptStep> steps = camera_steps();
@@ -306,6 +336,11 @@ void a_camera_away() {
       film(stream, 5, 50ms, /*then_hold=*/false);
       stream.close();
     };
+    if (reconnect_every_s > 0) { // the camera again, on its next connection
+      for (const t::ScriptStep& step : camera_steps()) {
+        steps.push_back(step);
+      }
+    }
     t::ScriptServer server(std::move(steps));
     Receiver receiver;
     Graph g;
@@ -320,6 +355,9 @@ void a_camera_away() {
     require(event && event->status == (reconnect_every_s == 0 ? SourceStatus::Disconnected
                                                               : SourceStatus::Reconnecting),
             "the camera's event");
+    for (int k = 0; k < 5 && reconnect_every_s > 0; ++k) {
+      (void)receiver.next(); // the fifth, at the latest, is of the second connection
+    }
     require(run.last_error().empty(), "no error of the Run: " + run.last_error());
     run.stop();
     require(run.last_error().empty(), "nor after its stop: " + run.last_error());
@@ -376,6 +414,8 @@ int main(int argc, char** argv) {
     a_slow_output();
     std::cout << "[OK] a slow Output\n";
     if (backend() == RunBackend::Dataflow) {
+      counted();
+      std::cout << "[OK] counted\n";
       a_camera_away();
       std::cout << "[OK] a camera away\n";
       refused();

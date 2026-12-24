@@ -64,9 +64,9 @@ Load load_of(const df::Error& e) noexcept {
 //   Internal         origins Runner, Kernels: infra.accelerator_execution_failed.
 //   Origin Codecs (the camera's decoder): a JPEG it refuses (its chroma, its sampling:
 //                    dataflow_jpeg_refusal): misconfig.media_format; Internal, and InvalidArgument
-//                    while the Run runs: codec.decode_failed; ResourceExhausted (no decoder channel
-//                    or codec memory): resource.device_memory_exhausted; Unsupported (a size
-//                    change) as above.
+//                    while the Run runs: codec.decode_failed, or codec.encode_failed of a video
+//                    sender; ResourceExhausted (no channel or codec memory):
+//                    resource.device_memory_exhausted; Unsupported (a size change) as above.
 DataflowErrorMapping row(const df::Error& e) noexcept {
   const Load load = load_of(e);
   // The camera's decoder (soc::DecodeOp): a failure of the decoder is codec.decode_failed, as
@@ -77,7 +77,9 @@ DataflowErrorMapping row(const df::Error& e) noexcept {
     }
     if (e.code == df::ErrorCode::Internal ||
         (e.code == df::ErrorCode::InvalidArgument && e.phase == df::Phase::Process)) {
-      return {PullStatus::Error, error_codes::kDecodeFailed, true, true, ""};
+      const bool sender = std::string_view(e.message).starts_with("media::VideoSender");
+      return {PullStatus::Error, sender ? error_codes::kEncodeFailed : error_codes::kDecodeFailed,
+              true, true, ""};
     }
     if (e.code == df::ErrorCode::ResourceExhausted) {
       return {PullStatus::Error, error_codes::kDeviceMemoryExhausted, true, true, ""};

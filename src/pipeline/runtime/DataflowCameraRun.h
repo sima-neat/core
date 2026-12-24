@@ -277,6 +277,10 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
 std::string dataflow_sender_where(const DataflowCameraRun& run,
                                   const pipeline_internal::df::Error& error, std::string where);
 
+// The frames that the video senders of `run` dropped or did not send whole; `text`, when given,
+// gets a line about each sender.
+std::uint64_t dataflow_senders_dropped(const DataflowCameraRun& run, std::string* text = nullptr);
+
 // The camera whose frame a pull gives, from the Fetch's camera (DataflowCameraRun::Fetched::
 // camera) and the message's Stamp::stream: that camera, or behind the merge (kMerged) the camera of
 // that stream (one look-up); kMerged for a frame of no camera (a pushed Input's), which the first

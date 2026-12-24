@@ -113,6 +113,9 @@ public:
   // publishes it, or that the first operator's pairing drops, is no push's answer. Equal to
   // input_stats().dropped_frames once the Run is at rest.
   virtual std::uint64_t inputs_dropped() const = 0;
+  // RunStats::outputs_dropped: the frames dropped in front of Outputs, and those that the video
+  // senders dropped or did not send whole.
+  virtual std::uint64_t outputs_dropped() const = 0;
 };
 
 #pragma GCC visibility push(hidden)

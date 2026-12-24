@@ -106,6 +106,12 @@ void table() {
        error_codes::kRuntimePull, PullStatus::Closed, false, true},
       {"push: a device slot's write epoch did not end", error(C::Unretired, O::Runner, P::Process),
        error_codes::kAcceleratorExecutionFailed, PullStatus::Error, true, false},
+      {"a camera's decoder", error(C::Internal, O::Codecs, P::Process, kOperator),
+       error_codes::kDecodeFailed, PullStatus::Error, true, true},
+      {"a video sender's encoder",
+       error(C::Internal, O::Codecs, P::Process, kOperator,
+             "media::VideoSender: the hardware encoder failed"),
+       error_codes::kEncodeFailed, PullStatus::Error, true, true},
       {"an operator's failure", error(C::Internal, O::Dataflow, P::Process, kOperator),
        error_codes::kInternalPluginFailure, PullStatus::Error, true, true},
   };

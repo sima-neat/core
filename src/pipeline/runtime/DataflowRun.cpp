@@ -804,13 +804,45 @@ public:
   }
 
   std::string last_error() const override {
-    std::lock_guard<std::mutex> lock(error_mu_);
-    return last_error_ ? last_error_->message : std::string{};
+    const std::optional<PullError> error = last_error_detail();
+    return error ? error->message : std::string{};
   }
 
+  // What a pull or a push failed with; else what ended a camera that no Output is behind, only
+  // video senders: no pull says it.
   std::optional<PullError> last_error_detail() const override {
-    std::lock_guard<std::mutex> lock(error_mu_);
-    return last_error_;
+    std::unique_lock<std::mutex> lock(error_mu_);
+    std::optional<PullError> failed = last_error_;
+    lock.unlock();
+#if defined(SIMANEAT_DATAFLOW_CAMERA)
+    for (std::size_t k = 0; k < cameras_.size() && !failed; ++k) {
+      if (!config_.cameras[k]->outputs.empty() || config_.cameras[k]->matched) {
+        continue;
+      }
+      if (const DataflowCameraRun* camera = camera_run(k)) {
+        const std::optional<df::Error> error = camera->session->report().first_error;
+        if (PullError why;
+            error && camera_failure(*camera, *error, 0U, "Run", why) == PullStatus::Error) {
+          failed = std::move(why);
+        }
+      } else if (pending_[k]) {
+        failed = pending_[k]->failure();
+      }
+    }
+#endif
+    return failed;
+  }
+
+  std::uint64_t outputs_dropped() const override {
+    std::uint64_t dropped = core_.outputs_dropped.load(std::memory_order_relaxed);
+#if defined(SIMANEAT_DATAFLOW_CAMERA)
+    for (std::size_t k = 0; k < cameras_.size(); ++k) {
+      if (const DataflowCameraRun* camera = camera_run(k)) {
+        dropped += dataflow_senders_dropped(*camera);
+      }
+    }
+#endif
+    return dropped;
   }
 
   // Every input's Feed and every link, summed: the Run's input statistics. push_count is the
@@ -1817,6 +1849,7 @@ private:
       }
       std::string text;
       camera->session->report().to_text(text, camera->matched ? &camera->matched->plan : nullptr);
+      dataflow_senders_dropped(*camera, &text);
       print("[NEAT] Run::stop: camera component " + std::to_string(k), text);
     }
 #endif
@@ -2007,9 +2040,9 @@ private:
   PullStatus camera_failure(const DataflowCameraRun& camera, const df::Error& error,
                             std::uint32_t of, const std::string& where, PullError& failed) const {
     const DataflowDecodedFrame& frame = dataflow_camera_layout(camera, of);
-    return dataflow_camera_pull_failure(error, frame.width, frame.height,
-                                        dataflow_camera_codec(camera.cameras, of, error), where,
-                                        failed, resized());
+    return dataflow_camera_pull_failure(
+        error, frame.width, frame.height, dataflow_camera_codec(camera.cameras, of, error),
+        dataflow_sender_where(camera, error, where), failed, resized());
   }
   // What to do when a camera's frames get another size: GStreamer runs no match by capture time.
   pipeline_internal::DataflowRemedy resized() const {

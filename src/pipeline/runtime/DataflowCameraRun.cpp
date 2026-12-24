@@ -1430,6 +1430,30 @@ std::string dataflow_sender_where(const DataflowCameraRun& run, const df::Error&
   return where;
 }
 
+std::uint64_t dataflow_senders_dropped(const DataflowCameraRun& run, std::string* text) {
+  std::uint64_t all = 0;
+  const df::SessionReport report =
+      run.senders.empty() || !run.session ? df::SessionReport{} : run.session->report();
+  for (const df::LinkReport& link : report.links) {
+    for (const DataflowCameraRun::Sender& sender : run.senders) {
+      if (link.to_op != sender.op) {
+        continue;
+      }
+      const std::uint64_t unsent = sender.seen->unsent.load(std::memory_order_relaxed);
+      const std::uint64_t dropped = std::accumulate(
+          std::begin(link.stats.dropped_by), std::end(link.stats.dropped_by), std::uint64_t{0});
+      all += dropped + unsent;
+      if (text) {
+        *text += sender.text + ": " + std::to_string(link.delivered) + " frames encoded, " +
+                 std::to_string(unsent) + " of them not sent whole, " + std::to_string(dropped) +
+                 " dropped in front of the encoder" +
+                 (sender.seen->colour_signalled ? "\n" : ", colour not signalled\n");
+      }
+    }
+  }
+  return all;
+}
+
 std::uint32_t dataflow_frame_camera(const DataflowCameraRun& run, std::uint32_t camera,
                                     std::uint32_t stream) noexcept {
   if (camera != DataflowCameraRun::kMerged) {
