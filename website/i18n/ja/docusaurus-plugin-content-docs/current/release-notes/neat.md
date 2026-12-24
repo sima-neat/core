@@ -32,6 +32,10 @@ SiMa.ai Neat Library のリリースノート。
 
 - テンソル出力を DSP からアクセスできるメモリ（Modalix では CMA）に割り当てるには、`OutputOptions::placement` を `OutputPlacement::DSP` に設定します。`Model::RouteOptions::output` では、バッファリング、ドロップ、クロック同期も設定できます。
 
+### テンソル入力の検証 {#v070-tensor-input-validation}
+
+- 以前は Run が互換性のないテンソルを受け入れ、後で停止することがありました。入力仕様が確定すると、`Run::push`、`Run::try_push`、`Run::run` はメタデータが一致しないテンソルを `misconfig.input_shape` で直ちに拒否します。Run は動作を続け、拒否された入力はキューを占有しません。テンソルの仕様を変更する場合は再ビルドしてください。
+
 ### USB カメラ {#v070-usb-cameras}
 
 - `UsbCameraInput` で非圧縮の YUYV モードをキャプチャできるようになりました。`UsbCameraInputOptions::format` を `UsbCameraFormat::YUYV` に設定すると、`usb_camera_info()` が正確なモードを確認し、カメラの色行列、レンジ、カラリメトリを返します。フレームでモデルを実行するにはそれらを `PreprocOptions::input_color` に、H.264 用に NV12 へ変換するには `ColorConvertOptions::input_colorimetry` に渡します。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` を指定すると、エンコーダーの前段での CPU 変換を拒否します。既定値は引き続き MJPEG です。[USBカメラを使う](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv) を参照してください。

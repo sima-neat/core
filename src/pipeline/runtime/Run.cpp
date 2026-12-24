@@ -288,6 +288,7 @@ std::shared_ptr<runtime::RunCore> runtime::RunCore::start_single_pipeline(
     st->opt.queue_depth = session_build_resolve_build_opt(mode, opt).queue_depth;
   st->opt.overflow_policy = resolve_overflow_policy(opt);
   st->pipeline.stream_opt = stream_opt;
+  st->pipeline.built_tensor_input = st->pipeline.stream.tensor_input_spec();
   st->mode = mode;
   st->pipeline.tensor_input_opt_for_cv = tensor_input_opt_for_cv;
   st->pipeline.input_route_processor = std::move(input_route_processor);

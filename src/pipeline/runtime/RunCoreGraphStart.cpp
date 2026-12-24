@@ -1685,6 +1685,11 @@ std::shared_ptr<RunCore> start_graph_plan(ExecutionGraphPlan plan, RunCoreStartO
   core->mode = opt.mode;
   core->graph_options = std::move(opt.graph_options);
   core->graph_verbose_guard = std::move(opt.graph_verbose_guard);
+  for (const auto& endpoint : plan.input_endpoints) {
+    if (endpoint.segment < plan.pipeline_segments.size())
+      plan.pipeline_segments[endpoint.segment].stream_options.max_input_bytes =
+          opt.run_options.advanced.max_input_bytes;
+  }
   core->graph_execution().plan = std::move(plan);
 
   try {

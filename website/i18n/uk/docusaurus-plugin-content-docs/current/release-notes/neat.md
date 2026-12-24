@@ -32,6 +32,10 @@ sidebar_position: 3
 
 - Щоб виділити вихідний тензор у пам’яті, доступній DSP (CMA на Modalix), задайте `OutputOptions::placement` значення `OutputPlacement::DSP`. Параметр `Model::RouteOptions::output` також керує буферизацією, відкиданням кадрів і синхронізацією з годинником.
 
+### Перевірка тензорного входу {#v070-tensor-input-validation}
+
+- Раніше Run міг прийняти несумісний тензор і зупинитися пізніше. Коли специфікація входу вже відома, `Run::push`, `Run::try_push` і `Run::run` відразу відхиляють тензори з невідповідними метаданими з помилкою `misconfig.input_shape`. Run продовжує роботу, а відхилені дані не займають місця в черзі. Щоб змінити специфікацію тензора, перебудуйте Run.
+
 ### USB-камери {#v070-usb-cameras}
 
 - `UsbCameraInput` захоплює нестиснені режими YUYV. Задайте `UsbCameraInputOptions::format` значення `UsbCameraFormat::YUYV`; `usb_camera_info()` перевіряє точний режим і повертає матрицю кольорів, діапазон і колориметрію камери. Передайте їх у `PreprocOptions::input_color`, щоб запускати модель на кадрах, і в `ColorConvertOptions::input_colorimetry`, щоб перетворювати їх на NV12 для H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` забороняє будь-яке перетворення на CPU перед кодувальником. Типовим форматом лишається MJPEG. Див. [Використання USB-камери](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).

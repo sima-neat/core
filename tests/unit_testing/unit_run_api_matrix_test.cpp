@@ -188,7 +188,7 @@ void push_error_contract(const simaai::neat::Tensor& seed) {
   }
   require_submission_error(
       [&] { named.run(tensors, 1000); }, error_codes::kPipelineShape,
-      "Run::push: graph has no unambiguous default input; use push(name, ...). Available inputs: "
+      "Run::run: graph has no unambiguous default input; use push(name, ...). Available inputs: "
       "[alpha, zeta]");
   require(named.try_push("alpha", tensors), "a valid named push must still succeed");
   require(named.pull("out_alpha", 1000).has_value(), "named output must still be readable");
@@ -227,9 +227,9 @@ void run_submission_error_contract(const simaai::neat::Tensor& seed) {
   require_submission_error([&] { run.run(images, 1000); }, error_codes::kRuntimePush,
                            "Run::run: stream is closed");
   require_submission_error([&] { run.run(tensors, 1000); }, error_codes::kRuntimePush,
-                           "Run::push: stream is closed");
+                           "Run::run: stream is closed");
   require_submission_error([&] { run.run(samples, 1000); }, error_codes::kRuntimePush,
-                           "Run::push: stream is closed");
+                           "Run::run: stream is closed");
 }
 
 void run_refusal_preserves_terminal_error(const simaai::neat::Tensor& seed) {
