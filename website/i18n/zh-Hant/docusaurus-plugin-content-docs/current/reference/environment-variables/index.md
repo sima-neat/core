@@ -59,7 +59,7 @@ slug: /reference/environment-variables
 - `SIMA_ALLOW_GST_INIT=1` — 允許在已初始化時手動執行 `gst_init`。
 - `SIMA_GST_SUPPRESS_JSON_WARNINGS=0/1` — 抑制 JSON 警告訊息（預設為 true）。
 - `SIMA_GST_SUPPRESS_GOBJECT_ASSERTS=0/1` — 抑制 GLib 斷言日誌輸出（預設為啟用）。
-- `SIMA_GST_SUPPRESS_DEVICE_LOGS=0/1` — 停用裝置日誌（預設為啟用）。
+- `SIMA_GST_SUPPRESS_DEVICE_LOGS=0/1` — 停用裝置日誌（預設為啟用）。正常結束時仍留在 stdio 緩衝區中的輸出會不經過濾直接寫出。若結束時仍有子行程或複製的描述元讓 stdout 或 stderr 保持開啟，結束最多可能多花一秒，且未以換行結尾的最後一行可能會遺失。
 
 ## GStreamer 超時時間
 

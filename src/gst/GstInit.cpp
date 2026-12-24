@@ -19,6 +19,8 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <future>
 #include <mutex>
@@ -29,6 +31,7 @@
 #include <stdexcept>
 #include <thread>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 #include <limits.h>
 #include <dirent.h>
@@ -238,25 +241,61 @@ bool should_suppress_stdio_line(int target_fd, const std::string& line) {
 
 namespace {
 
-void start_stdio_filter(int target_fd, std::vector<std::unique_ptr<std::thread>>& threads) {
+// Never freed, so a forwarder that outlives the bounded exit wait never touches freed exit
+// state.
+struct StdioFilterExitState {
+  int orig_fd = -1; // guarded by mu; negative once the forwarder has finished
+  dev_t pipe_dev = 0;
+  ino_t pipe_ino = 0;
+  std::mutex mu;
+  std::condition_variable cv;
+};
+
+StdioFilterExitState* g_stdio_filter_exit_states[2] = {nullptr, nullptr};
+// Upper bound on the exit-time wait, so a stalled reader or stuck pipe cannot hang exit.
+constexpr std::chrono::milliseconds kStdioFilterExitDrainTimeout{1000};
+// Only the process that installed the filters restores them at exit; forked children skip it.
+pid_t g_stdio_filter_owner_pid = -1;
+
+void mark_stdio_forwarder_finished(StdioFilterExitState& state) {
+  int orig_fd = -1;
+  {
+    std::lock_guard<std::mutex> lock(state.mu);
+    orig_fd = std::exchange(state.orig_fd, -1);
+  }
+  state.cv.notify_all();
+  // Outside the lock: close can block (a lingering socket) and exit must not wait for it.
+  close(orig_fd);
+}
+
+StdioFilterExitState* start_stdio_filter(int target_fd) {
   int fds[2];
   if (pipe(fds) != 0)
-    return;
+    return nullptr;
   int orig_fd = dup(target_fd);
   if (orig_fd < 0) {
     close(fds[0]);
     close(fds[1]);
-    return;
+    return nullptr;
   }
   if (dup2(fds[1], target_fd) < 0) {
     close(orig_fd);
     close(fds[0]);
     close(fds[1]);
-    return;
+    return nullptr;
   }
   close(fds[1]);
 
-  threads.emplace_back(std::make_unique<std::thread>([read_fd = fds[0], orig_fd, target_fd]() {
+  auto* state = new StdioFilterExitState;
+  state->orig_fd = orig_fd;
+  struct stat st {};
+  if (fstat(target_fd, &st) == 0) {
+    state->pipe_dev = st.st_dev;
+    state->pipe_ino = st.st_ino;
+  }
+
+  const int read_fd = fds[0];
+  std::thread([read_fd, orig_fd, target_fd, state]() {
     std::string buffer;
     buffer.reserve(1024);
     char chunk[512];
@@ -297,17 +336,55 @@ void start_stdio_filter(int target_fd, std::vector<std::unique_ptr<std::thread>>
     }
     flush();
     close(read_fd);
-    close(orig_fd);
-  }));
-  threads.back()->detach();
+    mark_stdio_forwarder_finished(*state);
+  }).detach();
+  return state;
+}
+
+bool is_stdio_filter_pipe(int fd, const StdioFilterExitState& state) {
+  struct stat st {};
+  return fstat(fd, &st) == 0 && st.st_dev == state.pipe_dev && st.st_ino == state.pipe_ino;
+}
+
+// Registered at install time, so it runs before exit() flushes stdio: that flush then writes to
+// the restored descriptors, and the forwarders only have to pass on what the pipes already hold.
+void drain_stdio_filters_at_exit() {
+  if (getpid() != g_stdio_filter_owner_pid)
+    return;
+  // Silent on timeout: exit must neither hang nor print.
+  const auto deadline = std::chrono::steady_clock::now() + kStdioFilterExitDrainTimeout;
+
+  // Either descriptor may refer to either pipe, e.g. after the application's dup2(1, 2); one
+  // redirected elsewhere is left alone. Closing the last write end gives the forwarder EOF.
+  for (StdioFilterExitState* state : g_stdio_filter_exit_states) {
+    if (!state)
+      continue;
+    std::lock_guard<std::mutex> lock(state->mu);
+    if (state->orig_fd < 0)
+      continue;
+    for (int fd : {STDOUT_FILENO, STDERR_FILENO}) {
+      if (is_stdio_filter_pipe(fd, *state))
+        (void)dup2(state->orig_fd, fd);
+    }
+  }
+
+  for (StdioFilterExitState* state : g_stdio_filter_exit_states) {
+    if (!state)
+      continue;
+    std::unique_lock<std::mutex> lock(state->mu);
+    state->cv.wait_until(lock, deadline, [&] { return state->orig_fd < 0; });
+  }
 }
 
 void install_stdio_filters() {
   static std::once_flag once;
-  static std::vector<std::unique_ptr<std::thread>> threads;
-  std::call_once(once, [&]() {
-    start_stdio_filter(STDOUT_FILENO, threads);
-    start_stdio_filter(STDERR_FILENO, threads);
+  std::call_once(once, []() {
+    g_stdio_filter_exit_states[0] = start_stdio_filter(STDOUT_FILENO);
+    g_stdio_filter_exit_states[1] = start_stdio_filter(STDERR_FILENO);
+    if (g_stdio_filter_exit_states[0] || g_stdio_filter_exit_states[1]) {
+      g_stdio_filter_owner_pid = getpid();
+      (void)std::atexit(drain_stdio_filters_at_exit);
+    }
   });
 }
 
