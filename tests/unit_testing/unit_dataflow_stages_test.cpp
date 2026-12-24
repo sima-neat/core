@@ -43,6 +43,8 @@ Model::Options model_options() {
   Model::Options options;
   options.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
   options.preprocess.resize.mode = ResizeMode::Letterbox;
+  options.preprocess.layout_convert.enable = AutoFlag::On;
+  options.preprocess.layout_convert.perm = {0, 1, 2}; // stated, in every result's facts
   options.preprocess.input_max_width = 1920;
   options.preprocess.input_max_height = 1080;
   options.preprocess.input_max_depth = 3;
@@ -126,17 +128,6 @@ std::string digest(const TensorList& tensors) {
            sima_test::bytes_digest(t.copy_payload_bytes()) + ";";
   }
   return out;
-}
-
-std::string facts(const Tensor& t) {
-  require(t.semantic.preprocess.has_value(), "a stage's result has no Semantic::preprocess");
-  const PreprocessRuntimeMeta& m = *t.semantic.preprocess;
-  return m.resize_mode +
-         sima_test::text(std::vector<int>{m.original_width, m.original_height, m.resized_width,
-                                          m.resized_height, m.scaled_width, m.scaled_height,
-                                          m.pad_left, m.pad_top}) +
-         sima_test::text(
-             std::vector<double>{m.affine_m00, m.affine_m02, m.affine_m11, m.affine_m12});
 }
 
 std::string boxes_text(const BoxDecodeResult& result) {
@@ -336,7 +327,7 @@ void reuse(const Model& model) {
           "Preproc's results lay at " + std::to_string(places.size()) + " places");
 }
 
-void chain(const Model& model, Reference& ref) {
+void chain(Model& model, Reference& ref) {
   for (const auto& [width, height] : kPictures) {
     const std::string at = "chain." + std::to_string(width) + "x" + std::to_string(height);
     cv::Mat picture(height, width, CV_8UC3);
@@ -346,16 +337,26 @@ void chain(const Model& model, Reference& ref) {
     });
     const TensorList inputs = stages::Preproc({picture}, model);
     ref.equal(at + ".preproc", digest(inputs));
-    ref.equal(at + ".preproc.facts", facts(inputs.at(0)));
+    ref.equal(at + ".preproc.facts", sima_test::facts(inputs.at(0)));
     const Sample heads = stages::Infer(sample_from_tensors(inputs), model);
     const TensorList tensors = tensors_from_sample(heads, true);
     ref.equal(at + ".infer", digest(tensors));
-    ref.equal(at + ".infer.facts", facts(tensors.at(0)));
+    ref.equal(at + ".infer.facts", sima_test::facts(tensors.at(0)));
     ref.equal(at + ".infer.first", digest(stages::Infer(inputs, model))); // a list: the first head
     require(digest(stages::MLA(inputs, model)) == digest(tensors), at + ": MLA and Infer differ");
     ref.equal(at + ".boxes",
               boxes_text(stages::BoxDecodeResults(Sample{heads}, model, box_options()).at(0)));
-    ref.equal(at + ".wire", digest(tensors_from_sample(stages::Postprocess(heads, model), true)));
+    const TensorList wire = tensors_from_sample(stages::Postprocess(heads, model), true);
+    ref.equal(at + ".wire", digest(wire));
+    ref.equal(at + ".wire.facts", sima_test::facts(wire.at(0)));
+    // The Model by itself, and as a part of a program's Graph (whose Input states no axes).
+    const std::vector<cv::Mat> in = {picture};
+    ref.equal(at + ".model.facts", sima_test::facts(model.run(in, 20000).at(0)));
+    InputOptions image;
+    image.format = "BGR";
+    Graph g;
+    g.add(nodes::Input(image)).add(model.graph()).add(nodes::Output());
+    ref.equal(at + ".graph.facts", sima_test::facts(g.build(in).run(in, 20000).at(0)));
   }
 }
 
@@ -380,7 +381,7 @@ int main(int argc, char** argv) {
   return sima_test::run_test("unit_dataflow_stages_test", [&] {
     sima_test::select_backend(argc, argv);
     Reference ref = Reference::from_args(argc, argv);
-    const Model model = make_model();
+    Model model = make_model();
     const std::string only = sima_test::arg_value(argc, argv, "row");
     const auto row = [&](const std::string& name, const std::function<void()>& body) {
       if (only.empty() || only == name) {

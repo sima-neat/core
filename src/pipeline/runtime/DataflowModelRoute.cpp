@@ -1554,6 +1554,9 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
     // What GStreamer's pull leaves on every tensor behind this stage, for this frame size (a
     // route whose frames change size publishes each frame's own in its place).
     route.output.preprocess = preprocess_from_compact_facts(*facts);
+    if (declared.preprocess_meta) { // a Model's own Input says how the program declared the axes
+      route.output.preprocess->axis_perm = declared.preprocess_meta->axis_perm;
+    }
     route.preproc_facts = std::make_shared<const simaai::gst::TensorBufferPreprocessFacts>(*facts);
     route.output.frame_semantics = true;
   } catch (const std::exception& error) {
@@ -3605,6 +3608,7 @@ FrameGeometryOrWhy make_frame_geometry(const DataflowFrames& frames, std::uint64
   geometry->word = word;
   try {
     geometry->preprocess = preprocess_from_compact_facts(*facts);
+    geometry->preprocess.axis_perm = frames.bound_preprocess.axis_perm;
     DataflowModelStage stage = frames.preproc_stage;
     DataflowModelStage::Kernel& kernel = std::get<DataflowModelStage::Kernel>(stage.kind);
     kernel.parameters = std::move(request.parameters);

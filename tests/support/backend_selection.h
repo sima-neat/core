@@ -6,6 +6,7 @@
 // (--reference=<file>), the one on Dataflow reads it and compares what it pulls, key by key.
 
 #include "neat/runtime.h"
+#include "pipeline/TensorCore.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -99,6 +100,44 @@ template <class T> std::string text(const T& value) {
 
 template <class T> std::string text(const std::optional<T>& value) {
   return value ? text(*value) : std::string("none");
+}
+
+// Every field of a tensor's Semantic::preprocess, "none" without.
+inline std::string facts(const simaai::neat::Tensor& tensor) {
+  if (!tensor.semantic.preprocess) {
+    return "none";
+  }
+  const simaai::neat::PreprocessRuntimeMeta& m = *tensor.semantic.preprocess;
+  return m.resize_mode + "," + m.color_in + "," + m.color_out + "," + text(m.axis_perm) +
+         text(std::vector<int>{m.original_width,
+                               m.original_height,
+                               m.resized_width,
+                               m.resized_height,
+                               m.scaled_width,
+                               m.scaled_height,
+                               m.pad_left,
+                               m.pad_right,
+                               m.pad_top,
+                               m.pad_bottom,
+                               m.normalize,
+                               m.quantize,
+                               m.tessellate,
+                               m.roi_list_enabled,
+                               static_cast<int>(m.rois.size()),
+                               static_cast<int>(m.roi_affines.size()),
+                               m.roi_input_batch_size,
+                               m.roi_source_width,
+                               m.roi_source_height,
+                               m.roi_source_stride_bytes,
+                               m.roi_pad_value,
+                               m.roi_capacity,
+                               m.roi_valid_count,
+                               m.roi_input_count,
+                               m.roi_dropped_invalid,
+                               m.roi_dropped_overflow}) +
+         text(std::vector<double>{m.affine_m00, m.affine_m01, m.affine_m02, m.affine_m10,
+                                  m.affine_m11, m.affine_m12, m.affine_scale_x, m.affine_scale_y,
+                                  m.affine_offset_x, m.affine_offset_y});
 }
 
 // Bytes as the record keeps them: their count and an FNV-1a 64 digest.
