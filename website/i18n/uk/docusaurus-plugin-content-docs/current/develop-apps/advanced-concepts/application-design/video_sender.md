@@ -21,6 +21,76 @@ slug: /develop-apps/advanced-concepts/video_sender
 
 Якщо приймач працює за перенаправленням портів контейнера, передайте із застосунку відповідну адресу хоста та узгоджений `video_port_base`.
 
+## Передавання відео з камери на бекенді Dataflow {#dataflow-backend}
+
+Програма працює на бекенді Dataflow, якщо вона не [вибирає бекенд GStreamer](/develop-apps/contribute/architecture#pushpull-runtime-model). На бекенді Dataflow `VideoSender` передає декодовані кадри камери як H.264. Розділи після цього описують бекенд GStreamer.
+
+Створіть передавач за допомогою `VideoSenderOptions::FromRaw` і під’єднайте до нього камеру. Камера може одночасно живити `Output`, моделі та інші передавачі або лише цей передавач:
+
+```cpp
+namespace neat = simaai::neat;
+
+neat::nodes::groups::RtspDecodedInputOptions camera;
+camera.url = "rtsp://192.168.1.20/stream";
+
+neat::SimaEncodeOptions encode;
+encode.fps = 30;
+encode.bitrate_kbps = 4000;
+auto opt = neat::nodes::groups::VideoSenderOptions::FromRaw(encode);
+opt.host = "192.168.1.10";
+
+const neat::Graph source = neat::nodes::groups::RtspDecodedInput(camera);
+neat::Graph graph;
+graph.connect(source, neat::nodes::Output("frames"));
+graph.connect(source, neat::nodes::groups::VideoSender(opt));
+```
+
+```python
+camera = pyneat.RtspDecodedInputOptions()
+camera.url = "rtsp://192.168.1.20/stream"
+
+encode = pyneat.SimaEncodeOptions()
+encode.fps = 30
+encode.bitrate_kbps = 4000
+opt = pyneat.VideoSenderOptions.from_raw(encode)
+opt.host = "192.168.1.10"
+
+source = pyneat.groups.rtsp_decoded_input(camera)
+graph = pyneat.Graph()
+graph.connect(source, pyneat.nodes.output("frames"))
+graph.connect(source, pyneat.groups.video_sender(opt))
+```
+
+- Камера — це `RtspDecodedInput` або `CameraInput` (MIPI чи USB), що видає кадри `NV12`. Апаратний енкодер читає їх на місці, без копіювання, і кожне зображення передається одразу після кодування.
+- Відео має розмір кадрів камери. `H264RtpUdpFromRaw(width, height, fps)` має вказувати саме цей розмір.
+- Для 1280x720 і 1920x1080 рівень, занизький для частоти кадрів, підвищується. Для іншого розміру задайте відповідний `level`, наприклад `5.1` для 3840x2160 за 30 кадрів на секунду.
+- `async` не має ефекту.
+- У графі, що містить лише передавачі, немає чого отримувати через pull. Якщо енкодер зазнає збою, `Run::last_error()` повідомляє про це з кодом `codec.encode_failed`.
+
+### Відкинуті кадри, пам’ять і швидкість {#dataflow-sender-limits}
+
+Передавач ніколи не сповільнює камеру, моделі чи `Output`. Коли він відстає, він відкидає власний найстаріший кадр і передає найновіший. Щоб більше кадрів могли чекати, поставте перед ним `Queue`. Ця `Queue` також відкидає кадри незалежно від своєї політики: найстаріший кадр або, з `OverflowPolicy::DropIncoming`, новий.
+
+`MeasureReport::counters.outputs_dropped` охоплює кадри, які передавачі відкинули або не змогли передати повністю. З `SIMA_GRAPH_DEBUG=1` метод `Run::stop()` також виводить рядок для кожного передавача.
+
+Кожен передавач утримує в енкодері до `num_buffers` кадрів камери (2, якщо значення не задано, щонайбільше 16) і ще один, що чекає, або стільки, скільки вміщує його `Queue`. Кадр займає приблизно 1.5 MB за розміру 1280x720 і 12.5 MB за 3840x2160.
+
+Усі передавачі спільно використовують один апаратний енкодер. За порядком величини він кодує загалом близько 340 зображень на секунду за розміру 1280x720, тобто десять камер по 30 кадрів на секунду. Це виміряне значення, а не гарантія. Понад нього кожен передавач відкидає кадри.
+
+### Що відхиляє бекенд Dataflow {#dataflow-sender-refusals}
+
+`Graph::build` відхиляє наведене нижче з помилкою, що називає передавач або вузол. Помилка також пояснює, як вибрати бекенд GStreamer, який підтримує інші кодеки, `Passthrough`, кадри, передані через push, `sync` і `RequireDirect`.
+
+| Відхиляється | Що використати на бекенді Dataflow |
+| --- | --- |
+| Кодування H.265 або MJPEG | `SimaEncodeType::H264` |
+| `Passthrough` для кодованого потоку камери | `FromRaw` після декодованої камери, що кодує кадри знову |
+| Кадри, які ваша програма передає через push, і результати моделі чи вузла | Кодуйте й передавайте їх у своїй програмі |
+| Кадри `NV16` або `YUYV` | Камера або формат камери, що видає `NV12` |
+| Кілька камер в один передавач | Окремий `VideoSender` для кожної камери, кожен зі своїм `channel` |
+| `sync = true` | `sync = false`: кожне зображення передається одразу після кодування |
+| `EncoderInputPolicy::RequireDirect` | `EncoderInputPolicy::Compatible`, що на цьому бекенді ніколи не копіює кадри камери |
+
 ## Сирі кадри
 
 Використовуйте шлях сирих кадрів, коли вхід конвеєра до `VideoSender` — сирі відеокадри.

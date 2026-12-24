@@ -21,6 +21,76 @@ Insight's RTP/WebRTC viewer supports H.264 and H.265, and MJPEG (RTP/JPEG, paylo
 
 If the receiver runs behind container port remapping, pass the mapped host and a matching `video_port_base` from the app.
 
+## Send a camera's video on the Dataflow backend {#dataflow-backend}
+
+A program runs on the Dataflow backend unless it [selects the GStreamer backend](/develop-apps/contribute/architecture#pushpull-runtime-model). On the Dataflow backend a `VideoSender` sends the decoded frames of a camera as H.264. The sections after this one describe the GStreamer backend.
+
+Make the sender with `VideoSenderOptions::FromRaw` and connect the camera to it. The camera can feed `Output`s, models and other senders as well, or only the sender:
+
+```cpp
+namespace neat = simaai::neat;
+
+neat::nodes::groups::RtspDecodedInputOptions camera;
+camera.url = "rtsp://192.168.1.20/stream";
+
+neat::SimaEncodeOptions encode;
+encode.fps = 30;
+encode.bitrate_kbps = 4000;
+auto opt = neat::nodes::groups::VideoSenderOptions::FromRaw(encode);
+opt.host = "192.168.1.10";
+
+const neat::Graph source = neat::nodes::groups::RtspDecodedInput(camera);
+neat::Graph graph;
+graph.connect(source, neat::nodes::Output("frames"));
+graph.connect(source, neat::nodes::groups::VideoSender(opt));
+```
+
+```python
+camera = pyneat.RtspDecodedInputOptions()
+camera.url = "rtsp://192.168.1.20/stream"
+
+encode = pyneat.SimaEncodeOptions()
+encode.fps = 30
+encode.bitrate_kbps = 4000
+opt = pyneat.VideoSenderOptions.from_raw(encode)
+opt.host = "192.168.1.10"
+
+source = pyneat.groups.rtsp_decoded_input(camera)
+graph = pyneat.Graph()
+graph.connect(source, pyneat.nodes.output("frames"))
+graph.connect(source, pyneat.groups.video_sender(opt))
+```
+
+- The camera is an `RtspDecodedInput`, or a `CameraInput` (MIPI or USB), that gives `NV12` frames. The hardware encoder reads them in place, without a copy, and each picture is sent as soon as it is encoded.
+- The video has the size of the camera's frames. `H264RtpUdpFromRaw(width, height, fps)` must state that size.
+- A level that is too low for the frame rate is raised at 1280x720 and 1920x1080. For another size, set a `level` that fits it, such as `5.1` for 3840x2160 at 30 frames a second.
+- `async` has no effect.
+- A graph that has only senders has nothing to pull. If its encoder fails, `Run::last_error()` says so with `codec.encode_failed`.
+
+### Dropped frames, memory and rate {#dataflow-sender-limits}
+
+A sender never slows the camera, the models or the `Output`s. When it falls behind, it drops its own oldest frame and sends the newest. Put a `Queue` in front of it to let more frames wait. That `Queue` drops as well, whatever its policy: the oldest frame, or the new one with `OverflowPolicy::DropIncoming`.
+
+`MeasureReport::counters.outputs_dropped` includes the frames that senders dropped or could not send whole. With `SIMA_GRAPH_DEBUG=1`, `Run::stop()` also prints a line for each sender.
+
+Each sender holds up to `num_buffers` of the camera's frames in the encoder (2 when unset, 16 at most) and one that waits, or as many as its `Queue` holds. A frame takes about 1.5 MB at 1280x720 and 12.5 MB at 3840x2160.
+
+All senders share one hardware encoder. As an order of size, it encodes about 340 pictures a second at 1280x720 in total, which is ten cameras at 30 frames a second. This is a measured value, not a guarantee. Beyond it, each sender drops frames.
+
+### What the Dataflow backend refuses {#dataflow-sender-refusals}
+
+`Graph::build` refuses these with an error that names the sender or the node. The error also says how to select the GStreamer backend, which carries the other codecs, `Passthrough`, pushed frames, `sync` and `RequireDirect`.
+
+| Refused | Use instead on the Dataflow backend |
+| --- | --- |
+| H.265 or MJPEG encoding | `SimaEncodeType::H264` |
+| `Passthrough` of a camera's encoded stream | `FromRaw` behind the decoded camera, which encodes the frames again |
+| Frames that your program pushes, and results of a model or a node | Encode and send them in your program |
+| `NV16` or `YUYV` frames | A camera, or a camera format, that gives `NV12` |
+| Several cameras into one sender | A `VideoSender` for each camera, each with its own `channel` |
+| `sync = true` | `sync = false`: each picture is sent as soon as it is encoded |
+| `EncoderInputPolicy::RequireDirect` | `EncoderInputPolicy::Compatible`, which never copies a camera's frames on this backend |
+
 ## Raw Frames
 
 Use the raw path when the pipeline input to `VideoSender` is raw video frames.

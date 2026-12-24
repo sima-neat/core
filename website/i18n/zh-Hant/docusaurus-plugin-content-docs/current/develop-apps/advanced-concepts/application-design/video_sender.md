@@ -21,6 +21,76 @@ Insight 的 RTP/WebRTC 檢視器支援 H.264 與 H.265，v0.0.8 之後的版本�
 
 若接收器在容器連接埠重新對應之後執行，請從應用程式傳入對應的主機與相符的 `video_port_base`。
 
+## 在 Dataflow 後端傳送攝影機的視訊 {#dataflow-backend}
+
+除非程式[選擇 GStreamer 後端](/develop-apps/contribute/architecture#pushpull-runtime-model)，否則會在 Dataflow 後端上執行。在 Dataflow 後端，`VideoSender` 會將攝影機的已解碼影格以 H.264 傳送。本節之後的各節說明的是 GStreamer 後端。
+
+使用 `VideoSenderOptions::FromRaw` 建立傳送器，並將攝影機連接到它。攝影機可以同時連接 `Output`、模型與其他傳送器，也可以只連接傳送器：
+
+```cpp
+namespace neat = simaai::neat;
+
+neat::nodes::groups::RtspDecodedInputOptions camera;
+camera.url = "rtsp://192.168.1.20/stream";
+
+neat::SimaEncodeOptions encode;
+encode.fps = 30;
+encode.bitrate_kbps = 4000;
+auto opt = neat::nodes::groups::VideoSenderOptions::FromRaw(encode);
+opt.host = "192.168.1.10";
+
+const neat::Graph source = neat::nodes::groups::RtspDecodedInput(camera);
+neat::Graph graph;
+graph.connect(source, neat::nodes::Output("frames"));
+graph.connect(source, neat::nodes::groups::VideoSender(opt));
+```
+
+```python
+camera = pyneat.RtspDecodedInputOptions()
+camera.url = "rtsp://192.168.1.20/stream"
+
+encode = pyneat.SimaEncodeOptions()
+encode.fps = 30
+encode.bitrate_kbps = 4000
+opt = pyneat.VideoSenderOptions.from_raw(encode)
+opt.host = "192.168.1.10"
+
+source = pyneat.groups.rtsp_decoded_input(camera)
+graph = pyneat.Graph()
+graph.connect(source, pyneat.nodes.output("frames"))
+graph.connect(source, pyneat.groups.video_sender(opt))
+```
+
+- 攝影機是提供 `NV12` 影格的 `RtspDecodedInput` 或 `CameraInput`（MIPI 或 USB）。硬體編碼器會就地讀取影格而不複製，每個畫面編碼完成後立即傳送。
+- 視訊尺寸與攝影機影格相同。`H264RtpUdpFromRaw(width, height, fps)` 必須指定該尺寸。
+- 在 1280x720 與 1920x1080 時，若層級對影格率而言過低，會自動提高。其他尺寸請設定合適的 `level`，例如每秒 30 個影格的 3840x2160 使用 `5.1`。
+- `async` 沒有作用。
+- 只有傳送器的圖沒有可以 pull 的內容。如果編碼器失敗，`Run::last_error()` 會以 `codec.encode_failed` 回報。
+
+### 捨棄的影格、記憶體與速率 {#dataflow-sender-limits}
+
+傳送器絕不會拖慢攝影機、模型或 `Output`。當它落後時，會捨棄自己最舊的影格，並傳送最新的影格。若要讓更多影格等待，請在傳送器前面放置 `Queue`。無論採用何種策略，這個 `Queue` 也會捨棄影格：捨棄最舊的影格，若使用 `OverflowPolicy::DropIncoming` 則捨棄新的影格。
+
+`MeasureReport::counters.outputs_dropped` 包含傳送器捨棄或未能完整傳送的影格。設定 `SIMA_GRAPH_DEBUG=1` 時，`Run::stop()` 也會為每個傳送器輸出一行。
+
+每個傳送器最多會在編碼器中保留 `num_buffers` 個攝影機影格（未設定時為 2 個，最多 16 個），另外保留一個等待中的影格，或其 `Queue` 可容納的數量。一個影格在 1280x720 時約佔 1.5 MB，在 3840x2160 時約佔 12.5 MB。
+
+所有傳送器共用一個硬體編碼器。以數量級而言，在 1280x720 時，它每秒總共約可編碼 340 個畫面，相當於十台每秒 30 個影格的攝影機。這是測量值，並非保證值。超過此數量時，每個傳送器都會捨棄影格。
+
+### Dataflow 後端拒絕的項目 {#dataflow-sender-refusals}
+
+`Graph::build` 會拒絕下列項目，並在錯誤中指出傳送器或節點的名稱。錯誤也會說明如何選擇 GStreamer 後端，該後端支援其他編解碼器、`Passthrough`、push 的影格、`sync` 與 `RequireDirect`。
+
+| 遭拒絕的項目 | 在 Dataflow 後端上的替代方式 |
+| --- | --- |
+| H.265 或 MJPEG 編碼 | `SimaEncodeType::H264` |
+| 對攝影機的已編碼串流使用 `Passthrough` | 在已解碼的攝影機後面使用 `FromRaw`，它會重新編碼影格 |
+| 程式 push 的影格，以及模型或節點的結果 | 在您的程式中編碼並傳送 |
+| `NV16` 或 `YUYV` 影格 | 提供 `NV12` 的攝影機或攝影機格式 |
+| 多台攝影機連接到同一個傳送器 | 每台攝影機使用一個 `VideoSender`，各有自己的 `channel` |
+| `sync = true` | `sync = false`：每個畫面編碼完成後立即傳送 |
+| `EncoderInputPolicy::RequireDirect` | `EncoderInputPolicy::Compatible`，在此後端上絕不會複製攝影機的影格 |
+
 ## 原始影格
 
 當 `VideoSender` 的管線輸入為原始視訊影格時，請使用原始路徑。

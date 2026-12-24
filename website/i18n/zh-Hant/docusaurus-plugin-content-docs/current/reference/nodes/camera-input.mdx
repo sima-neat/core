@@ -218,6 +218,8 @@ node = pyneat.nodes.camera_input(opt, info)  # USB, info = pyneat.camera_info(op
 
 在 Dataflow 後端上，一個圖可以同時拉取 USB `MJPEG` 攝影機的 JPEG 與其解碼後的影格：在 `SimaDecode` 旁並列連接一個 `Output`，解碼後的影格則送到另一個 `Output` 或送入模型。與 `SimaDecode` 並列的 `Output` 會保留最新的圖片，數量最多為其 `max_buffers`，而且從不拖慢解碼器。該 `Output` 每能保留一張圖片，攝影機就多占用一個緩衝區，因此請將 `max_buffers` 設小（`OutputOptions::Latest()` 只保留一張）。每次拉取都會得到圖片的副本，因此程式保留的圖片不會占用攝影機的任何緩衝區。一張圖片與由它解碼出的影格，在 `Tensor::metadata()` 中帶有相同的 `stamp.frame_id` 與 `stamp.source_time`。若解碼後的影格送入多台攝影機的合併，與 `SimaDecode` 並列的 `Output` 會遭拒絕（`misconfig.pipeline_shape`）。
 
+在 Dataflow 後端，攝影機的 `NV12` 影格也可以連接到 `VideoSender`，由它以 H.264 傳送：請參閱[在 Dataflow 後端傳送攝影機的視訊](/develop-apps/advanced-concepts/video_sender#dataflow-backend)。
+
 在 Dataflow 後端上，若模型的輸入格式（`preprocess.color_convert.input_format`）符合攝影機的影格，模型會直接接收這些影格，不經轉換階段：
 
 | 攝影機影格 | 模型輸入格式 |

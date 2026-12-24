@@ -21,6 +21,76 @@ Insight의 RTP/WebRTC 뷰어는 H.264와 H.265를 지원하며, v0.0.8 이후 �
 
 수신기가 컨테이너 포트 매핑 뒤에서 실행되면 앱에서 매핑된 호스트와 그에 맞는 `video_port_base`를 전달합니다.
 
+## Dataflow 백엔드에서 카메라 비디오 전송 {#dataflow-backend}
+
+프로그램은 [GStreamer 백엔드를 선택](/develop-apps/contribute/architecture#pushpull-runtime-model)하지 않는 한 Dataflow 백엔드에서 실행됩니다. Dataflow 백엔드에서 `VideoSender`는 카메라의 디코딩된 프레임을 H.264로 전송합니다. 이 뒤의 섹션들은 GStreamer 백엔드를 설명합니다.
+
+`VideoSenderOptions::FromRaw`로 전송기를 만들고 카메라를 연결합니다. 카메라는 `Output`, 모델, 다른 전송기에도 함께 연결할 수 있고, 전송기에만 연결할 수도 있습니다.
+
+```cpp
+namespace neat = simaai::neat;
+
+neat::nodes::groups::RtspDecodedInputOptions camera;
+camera.url = "rtsp://192.168.1.20/stream";
+
+neat::SimaEncodeOptions encode;
+encode.fps = 30;
+encode.bitrate_kbps = 4000;
+auto opt = neat::nodes::groups::VideoSenderOptions::FromRaw(encode);
+opt.host = "192.168.1.10";
+
+const neat::Graph source = neat::nodes::groups::RtspDecodedInput(camera);
+neat::Graph graph;
+graph.connect(source, neat::nodes::Output("frames"));
+graph.connect(source, neat::nodes::groups::VideoSender(opt));
+```
+
+```python
+camera = pyneat.RtspDecodedInputOptions()
+camera.url = "rtsp://192.168.1.20/stream"
+
+encode = pyneat.SimaEncodeOptions()
+encode.fps = 30
+encode.bitrate_kbps = 4000
+opt = pyneat.VideoSenderOptions.from_raw(encode)
+opt.host = "192.168.1.10"
+
+source = pyneat.groups.rtsp_decoded_input(camera)
+graph = pyneat.Graph()
+graph.connect(source, pyneat.nodes.output("frames"))
+graph.connect(source, pyneat.groups.video_sender(opt))
+```
+
+- 카메라는 `NV12` 프레임을 제공하는 `RtspDecodedInput` 또는 `CameraInput`(MIPI 또는 USB)입니다. 하드웨어 인코더는 프레임을 복사하지 않고 그 자리에서 읽으며, 각 픽처는 인코딩되는 즉시 전송됩니다.
+- 비디오 크기는 카메라 프레임의 크기와 같습니다. `H264RtpUdpFromRaw(width, height, fps)`에는 그 크기를 지정해야 합니다.
+- 1280x720과 1920x1080에서는 프레임 속도에 비해 너무 낮은 레벨이 자동으로 올라갑니다. 다른 크기에서는 크기에 맞는 `level`을 설정하세요. 예를 들어 초당 30프레임의 3840x2160에는 `5.1`을 설정합니다.
+- `async`는 효과가 없습니다.
+- 전송기만 있는 그래프에는 pull할 항목이 없습니다. 인코더가 실패하면 `Run::last_error()`가 `codec.encode_failed`로 알려 줍니다.
+
+### 삭제된 프레임, 메모리, 속도 {#dataflow-sender-limits}
+
+전송기는 카메라, 모델, `Output`을 느리게 하지 않습니다. 처리가 늦어지면 자신의 가장 오래된 프레임을 삭제하고 최신 프레임을 전송합니다. 더 많은 프레임을 대기시키려면 전송기 앞에 `Queue`를 두세요. 이 `Queue`도 정책과 관계없이 프레임을 삭제합니다. 가장 오래된 프레임을 삭제하며, `OverflowPolicy::DropIncoming`이면 새 프레임을 삭제합니다.
+
+`MeasureReport::counters.outputs_dropped`에는 전송기가 삭제했거나 완전히 전송하지 못한 프레임이 포함됩니다. `SIMA_GRAPH_DEBUG=1`을 설정하면 `Run::stop()`이 전송기마다 한 줄을 출력합니다.
+
+각 전송기는 카메라 프레임을 인코더 안에 최대 `num_buffers`개(설정하지 않으면 2개, 최대 16개) 보관하고, 대기 중인 프레임 1개 또는 `Queue`가 보관하는 개수를 추가로 보관합니다. 프레임 하나는 1280x720에서 약 1.5 MB, 3840x2160에서 약 12.5 MB를 차지합니다.
+
+모든 전송기는 하나의 하드웨어 인코더를 공유합니다. 대략적인 규모로, 1280x720에서 모두 합해 초당 약 340개의 픽처를 인코딩하며, 이는 초당 30프레임 카메라 10대에 해당합니다. 이 값은 측정값이며 보장값이 아닙니다. 이를 넘으면 각 전송기가 프레임을 삭제합니다.
+
+### Dataflow 백엔드가 거부하는 항목 {#dataflow-sender-refusals}
+
+`Graph::build`는 다음 항목을 거부하며, 오류에 전송기 또는 노드의 이름을 표시합니다. 오류는 GStreamer 백엔드를 선택하는 방법도 알려 줍니다. GStreamer 백엔드는 다른 코덱, `Passthrough`, push한 프레임, `sync`, `RequireDirect`를 지원합니다.
+
+| 거부되는 항목 | Dataflow 백엔드에서 대신 사용할 방법 |
+| --- | --- |
+| H.265 또는 MJPEG 인코딩 | `SimaEncodeType::H264` |
+| 카메라의 인코딩된 스트림에 대한 `Passthrough` | 디코딩된 카메라 뒤의 `FromRaw`(프레임을 다시 인코딩합니다) |
+| 프로그램이 push하는 프레임, 모델이나 노드의 결과 | 프로그램에서 인코딩하여 전송 |
+| `NV16` 또는 `YUYV` 프레임 | `NV12`를 제공하는 카메라 또는 카메라 형식 |
+| 여러 카메라를 전송기 하나에 연결 | 카메라마다 고유한 `channel`을 가진 `VideoSender` |
+| `sync = true` | `sync = false`: 각 픽처는 인코딩되는 즉시 전송됩니다 |
+| `EncoderInputPolicy::RequireDirect` | `EncoderInputPolicy::Compatible`(이 백엔드에서는 카메라 프레임을 복사하지 않습니다) |
+
 ## 원본 프레임
 
 `VideoSender`에 대한 파이프라인 입력이 원본 비디오 프레임인 경우 원본 경로를 사용합니다. Neat는 안전한 인코더 입력을 자동으로 선택합니다.

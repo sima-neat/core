@@ -218,6 +218,8 @@ node = pyneat.nodes.camera_input(opt, info)  # USB, info = pyneat.camera_info(op
 
 Dataflow バックエンドでは、1 つのグラフで USB `MJPEG` カメラの JPEG とそのデコード済みフレームの両方を取り出せます。`SimaDecode` と並べて `Output` を接続し、デコード済みフレームは専用の `Output` かモデルに送ります。`SimaDecode` と並べた `Output` は最新の画像を `max_buffers` の数だけ保持し、デコーダーを遅らせることはありません。その `Output` が保持できる画像 1 枚につき、カメラはバッファーを 1 つ多く確保します。そのため `max_buffers` は小さくしてください（`OutputOptions::Latest()` は 1 枚を保持します）。pull するたびに画像のコピーが返されるため、プログラムが保持する画像はカメラのバッファーを占有しません。画像と、それからデコードされたフレームは、`Tensor::metadata()` に同じ `stamp.frame_id` と `stamp.source_time` を持ちます。デコード済みフレームを複数カメラのマージに送る場合、`SimaDecode` と並べた `Output` は拒否されます（`misconfig.pipeline_shape`）。
 
+Dataflow バックエンドでは、カメラの `NV12` フレームを `VideoSender` にも接続でき、H.264 として送信できます。[Dataflow バックエンドでカメラのビデオを送信する](/develop-apps/advanced-concepts/video_sender#dataflow-backend)を参照してください。
+
 Dataflow バックエンドでは、モデルの入力フォーマット（`preprocess.color_convert.input_format`）がカメラのフレームに合っていれば、モデルは変換段なしでカメラのフレームをそのまま受け取ります。
 
 | カメラのフレーム | モデルの入力フォーマット |

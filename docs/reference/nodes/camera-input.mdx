@@ -218,6 +218,8 @@ A refusal names what is not carried and how to select the other backend. Neither
 
 On the Dataflow backend one graph can pull both the JPEGs of a USB `MJPEG` camera and their decoded frames: connect an `Output` beside the `SimaDecode`, whose frames go to an `Output` of their own or into a model. The `Output` beside the `SimaDecode` keeps the newest pictures, as many as its `max_buffers`, and never slows the decoder. The camera holds one more buffer for each picture that `Output` can keep, so keep `max_buffers` small (`OutputOptions::Latest()` keeps one). Each pull gives a copy of the picture, so the pictures your program keeps hold none of the camera's buffers. A picture and the frame decoded from it carry the same `stamp.frame_id` and `stamp.source_time` in `Tensor::metadata()`. When the decoded frames go into a merge of several cameras, the `Output` beside the `SimaDecode` is refused (`misconfig.pipeline_shape`).
 
+On the Dataflow backend a camera's `NV12` frames can also go to a `VideoSender`, which sends them as H.264: see [Send a camera's video on the Dataflow backend](/develop-apps/advanced-concepts/video_sender#dataflow-backend).
+
 On the Dataflow backend a model takes a camera's frames as they come, with no conversion stage, when its input format (`preprocess.color_convert.input_format`) fits them:
 
 | Camera frames | Model input format |

@@ -57,6 +57,7 @@ SiMa.ai Neat Library 的版本資訊。
 - 在 Dataflow 後端上，若未設定 `preprocess.color_convert.input_format`，攝影機後方的模型會採用攝影機自身的格式。先前建置會拒絕這種模型。請參閱[各後端支援的內容](/reference/nodes/camera-input#backends)。
 - 每個攝影機影格，以及由它計算出的每個模型輸出，都附有以板子的單調時鐘表示的擷取時間。`Tensor::metadata()` 新增 `media.instant`（`stamp.source_time` 標記的是哪個時刻）、`media.exposure_ns` 與 `media.wall_ns`，可用來將攝影機與其他感測器融合。請參閱[影格時間與感測器融合](/reference/nodes/camera-input#frame-time)。
 - 攝影機不存在、正在使用中、USB 頻寬不足，或被要求使用它沒有的模式時，`Graph::build` 會以 `io.camera_not_found`、`io.open` 或 `misconfig.media_caps` 失敗。圖執行期間被拔除的攝影機，會以 `io.camera_not_found` 關閉其輸出。請參閱[失敗模式](/reference/nodes/camera-input#failures)。
+- 在 Dataflow 後端，`VideoSender` 會透過 RTP/UDP 將攝影機的影格以 H.264 傳送。請使用 `VideoSenderOptions::FromRaw` 建立它並連接攝影機，旁邊可以有 `Output` 或模型，也可以沒有。先前 `Graph::build` 會在該後端拒絕所有 `VideoSender`。落後的傳送器會捨棄自己最舊的影格，將其計入 `outputs_dropped`，而且絕不會拖慢模型。H.265、MJPEG 與已編碼的串流仍需要 GStreamer 後端。請參閱[在 Dataflow 後端傳送攝影機的視訊](/develop-apps/advanced-concepts/video_sender#dataflow-backend)。
 
 ### 棄用項目 {#v070-deprecations}
 

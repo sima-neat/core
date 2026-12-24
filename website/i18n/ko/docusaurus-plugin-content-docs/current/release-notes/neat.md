@@ -57,6 +57,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - Dataflow 백엔드에서 `preprocess.color_convert.input_format`을 설정하지 않은 모델은 카메라 뒤에서 카메라 자체의 형식을 받습니다. 이전에는 빌드가 이를 거부했습니다. [백엔드별 지원 범위](/reference/nodes/camera-input#backends)를 참조하세요.
 - 모든 카메라 프레임과 그 프레임으로 계산한 모든 모델 출력에는 보드의 단조 클록 기준 캡처 시각이 담깁니다. `Tensor::metadata()`에 `media.instant`(`stamp.source_time`이 나타내는 순간), `media.exposure_ns`, `media.wall_ns`가 추가되어 카메라를 다른 센서와 융합할 수 있습니다. [프레임 시각과 센서 융합](/reference/nodes/camera-input#frame-time)을 참조하세요.
 - 카메라가 없거나, 사용 중이거나, USB 대역폭이 부족하거나, 카메라에 없는 모드를 요청하면 `Graph::build`가 `io.camera_not_found`, `io.open` 또는 `misconfig.media_caps`로 실패합니다. 그래프 실행 중에 분리된 카메라는 `io.camera_not_found`로 출력을 닫습니다. [실패 유형](/reference/nodes/camera-input#failures)을 참조하세요.
+- Dataflow 백엔드에서 `VideoSender`가 카메라의 프레임을 H.264로 RTP/UDP를 통해 전송합니다. `VideoSenderOptions::FromRaw`로 만들고 카메라를 연결하세요. `Output`이나 모델은 함께 연결해도 되고 없어도 됩니다. 이전에는 `Graph::build`가 Dataflow 백엔드에서 모든 `VideoSender`를 거부했습니다. 처리가 늦어진 전송기는 자신의 가장 오래된 프레임을 삭제하고 `outputs_dropped`에 세며, 모델을 느리게 하지 않습니다. H.265, MJPEG, 이미 인코딩된 스트림에는 여전히 GStreamer 백엔드가 필요합니다. [Dataflow 백엔드에서 카메라 비디오 전송](/develop-apps/advanced-concepts/video_sender#dataflow-backend)을 참조하세요.
 
 ### 사용 중단 예정 {#v070-deprecations}
 
