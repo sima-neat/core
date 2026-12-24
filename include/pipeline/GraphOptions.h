@@ -66,8 +66,10 @@ struct GraphLinkOptions {
   /// Reserved for source compatibility. RealtimeLatestByStream always keeps one pending sample
   /// per stream, regardless of this value.
   int queue_depth = 16;
-  /// Optional stable stream id stamped on samples before realtime scheduling. Leave it empty to
-  /// derive identity from the source edge.
+  /// Optional stable stream id: Sample::stream_id of every sample behind this link, in place of its
+  /// own, and what realtime scheduling tells its streams by. Leave it empty to keep the sample's
+  /// own, or under realtime scheduling to derive identity from the source edge. On the GStreamer
+  /// backend a Default link sets it only when its source feeds several links.
   std::string stream_id;
   /// Only applies to realtime-by-stream links carrying raw decoder-backed samples.
   /// -1 uses the framework default (4); positive values set the per-stream raw-frame inflight cap.

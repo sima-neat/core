@@ -524,7 +524,10 @@ public:
       TensorList tensors = std::move(out.tensors);
       tensors.clear();
       out = item_sample(*bound, std::move(message), std::move(tensors));
-      if (restore(id, o, 0, !bound->binding.pulled, out.tensors, &out, taken)) {
+      const bool in_tensor =
+          restore(id, o, 0, !bound->binding.pulled, out.tensors, &out, taken);
+      name_stream(o, out.tensors, &out);
+      if (in_tensor) {
         out.kind = SampleKind::Tensor;
         out.tensor = std::move(out.tensors.front());
         out.tensors.clear();
@@ -579,6 +582,7 @@ public:
       const std::int64_t id = carried_frame_id(*bound, message);
       item_tensors(*bound, std::move(message), out);
       restore(id, o, 0, !bound->binding.pulled, out, nullptr, taken);
+      name_stream(o, out, nullptr);
     }
     if (taken.lost_attributes || taken.apart) [[unlikely]] {
       return refused_pull(output, out, err, !taken.lost_attributes);
@@ -1089,6 +1093,22 @@ private:
       codec::say_media(tensors.front().semantic, *sample);
     }
     return in_tensor;
+  }
+
+  // The stream_id that the link to Output `o` states, into what was pulled from it.
+  void name_stream(std::size_t o, TensorList& tensors, Sample* sample) const {
+    const std::string& name = config_.outputs[o].stream_id;
+    if (name.empty()) [[likely]] {
+      return;
+    }
+    auto envelope = std::make_shared<TensorEnvelope>(*tensors.front().envelope);
+    envelope->stamp.stream_name = name;
+    for (Tensor& tensor : tensors) {
+      tensor.envelope = envelope;
+    }
+    if (sample) {
+      sample->stream_id = name;
+    }
   }
 
   // Item `k` of a match: of a Combine, whether its number is the first one's.

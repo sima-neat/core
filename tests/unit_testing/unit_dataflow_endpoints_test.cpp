@@ -1009,9 +1009,16 @@ void refusals_name_a_way_out() {
     GraphLinkOptions link;
     link.stream_id = "cam0";
     g.connect(from, to, link);
-    require_refused(g, error_codes::kPipelineShape,
-                    "a link of it has a stream_id ('cam0'): set Sample::stream_id of what you "
-                    "push instead");
+    Run run = g.build(dataflow());
+    Stamp stamp;
+    stamp.stream_name = "mine";
+    const Tensor own =
+        Tensor::from_vector(std::vector<float>(16), {16}, TensorMemory::CPU).with_stamp(stamp);
+    require(run.push("in", {own}) && run.push("in", {own}), "push over a link with a stream_id");
+    require(pull_sample(run, "out", 2000, "link stream_id").stream_id == "cam0",
+            "the link's stream_id is every result's");
+    require(pull_one(run, "out", 2000ms, "link stream_id").stamp().stream_name == "cam0",
+            "of a TensorList too");
   }
   // Two Inputs that the program gave no name: not a name it never wrote.
   Graph g;

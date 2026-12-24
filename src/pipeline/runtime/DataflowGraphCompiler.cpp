@@ -817,7 +817,7 @@ Qualification qualify(const DataflowGraphView& view) {
         return false;
       }
       path.realtime = e;
-    } else if (!edge.stream_id.empty()) {
+    } else if (!edge.stream_id.empty() && (camera || !q.matches.empty())) {
       decline(kThisGraph, "a link of it has a stream_id ('" + edge.stream_id + "')" +
                               (camera ? "" : ": set Sample::stream_id of what you push instead"));
       return false;
@@ -2491,6 +2491,20 @@ void fit_matched_input(DataflowRunConfig& config, std::size_t i) {
   }
 }
 
+// The stream_id of the links from an Input to Output `vertex`: the last that states one. (A graph
+// with a camera or a match has none: qualify.)
+std::string link_stream(const DataflowGraphView& view, std::size_t vertex) {
+  for (std::size_t steps = 0; steps < view.edges.size(); ++steps) {
+    const auto edge = std::find_if(view.edges.begin(), view.edges.end(),
+                                   [vertex](const auto& link) { return link.to == vertex; });
+    if (edge == view.edges.end() || !edge->stream_id.empty()) {
+      return edge == view.edges.end() ? std::string() : edge->stream_id;
+    }
+    vertex = edge->from;
+  }
+  return {};
+}
+
 // The Models behind an Input that shares a Session (`models`), into `input.models`: each one's
 // route, and its own Outputs. All read the pushed item as it is, so their first stages must take
 // the same item, of the one size the Input declares, or else that of `seed`, the build's first
@@ -2625,6 +2639,9 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
   std::map<std::string, std::size_t> owners; // the vertex of each public Output name
   for (std::size_t o = 0; o < q.outputs.size(); ++o) {
     config.outputs[o].names = output_names(view, q.outputs[o]);
+    if (q.camera.empty() && q.matches.empty()) {
+      config.outputs[o].stream_id = link_stream(view, q.outputs[o]);
+    }
     for (const std::string& name : config.outputs[o].names) {
       if (const auto [owner, added] = owners.emplace(name, q.outputs[o]); !added) {
         throw_shared_output_name(name, view.vertices, owner->second, q.outputs[o]);

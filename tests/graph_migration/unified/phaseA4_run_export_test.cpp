@@ -6,6 +6,7 @@
 #include "test_main.h"
 #include "test_utils.h"
 
+#include <chrono>
 #include <nlohmann/json.hpp>
 
 #include <cstdlib>
@@ -92,7 +93,7 @@ RUN_TEST("graph_migration_phaseA4_run_export_test", [] {
   Run run = app.build();
   require(run.push("image", TensorList{graph_phase3_test::make_rgb_tensor(16, 16, 0x42)}),
           "named push failed: " + run.last_error());
-  TensorList tensors = run.pull_tensors("classes", 5000);
+  const TensorList tensors = run.pull("classes", std::chrono::milliseconds(5000)).value();
   graph_phase3_test::require_nonempty_tensor_output(tensors, "graph run export preflight pull");
 
   RunExportOptions opt;
