@@ -101,11 +101,11 @@ endfunction()
                                check=True, capture_output=True)
                 configs.append(json.loads(subprocess.check_output(
                     ['ctest', '--test-dir', str(build), '--show-only=json-v1']))['tests'])
-            expected = {'encoder_'+case+'_contract_test' for case in ('h264', 'h265', 'mjpeg', 'concurrent')}
+            expected = {'encoder_'+case+'_contract_test' for case in ('h264', 'h265', 'mjpeg', 'concurrent', 'fractional')}
             expected |= {'model_seeded_input_capacity_'+mode+'_test' for mode in
                          ('tensor', 'sample', 'defaults', 'unseeded', 'oversize_width', 'oversize_height')}
             self.assertEqual({test['name'] for test in configs[1]}, expected)
-            self.assertEqual(len(configs[1]), 10)
+            self.assertEqual(len(configs[1]), 11)
             for old, new in zip(*configs):
                 self.assertEqual(old['name'], new['name'])
                 self.assertEqual(old['properties'], new['properties'])

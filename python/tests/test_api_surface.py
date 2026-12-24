@@ -131,6 +131,7 @@ VIDEO_SENDER_OPTION_FIELDS = (
     "width",
     "height",
     "fps",
+    "fps_den",
     "video_port",
 )
 
@@ -2689,7 +2690,25 @@ def test_sima_encode_and_sender_options(codec):
   sender = pyneat.VideoSenderOptions.from_raw(encode)
   encode.fps = 60
   assert sender.width == 0 and sender.height == 0
-  assert sender.fps == 30 and sender.is_raw_input()
+  assert sender.fps == 30 and sender.fps_den == 1 and sender.is_raw_input()
+  ntsc = pyneat.SimaEncodeOptions()
+  ntsc.type = codec
+  ntsc.fps, ntsc.fps_den = 30000, 1001
+  ntsc_text = pyneat.groups.video_sender(pyneat.VideoSenderOptions.from_raw(ntsc)).describe_backend()
+  assert 'format=NV12,framerate=30000/1001' in ntsc_text
+  assert 'enc-frame-rate=30 ' in ntsc_text
+  for denominator in (0, -1):
+    ntsc.fps_den = denominator
+    with pytest.raises(pyneat.NeatError) as failure:
+      pyneat.nodes.sima_encode(ntsc)
+    _assert_option_error(failure.value, "misconfig.option_out_of_range",
+                         "SimaEncode: fps_den must be positive")
+  if codec != pyneat.SimaEncodeType.MJPEG:
+    ntsc.fps, ntsc.fps_den = 1, 100
+    with pytest.raises(pyneat.NeatError) as failure:
+      pyneat.VideoSenderOptions.from_raw(ntsc)
+    _assert_option_error(failure.value, "misconfig.option_out_of_range",
+                         "between 1000/65535 and 1000 fps for H.264/H.265")
   assert not sender.is_encoded_input()
   assert pyneat.SimaEncodeType.AVC == pyneat.SimaEncodeType.H264
   assert pyneat.SimaEncodeType.HEVC == pyneat.SimaEncodeType.H265
