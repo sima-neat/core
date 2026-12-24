@@ -155,24 +155,6 @@ void apply_yolov26_static_contract_overrides(BoxDecodeStaticContract* contract) 
   }
 }
 
-int logical_channel_depth(const BoxDecodeTensorStaticContract& tensor) {
-  if (tensor.slice_shape.size() >= 3U && tensor.slice_shape.back() > 0) {
-    return tensor.slice_shape.back();
-  }
-  if (tensor.input_shape.size() >= 3U && tensor.input_shape.back() > 0) {
-    return tensor.input_shape.back();
-  }
-  return 0;
-}
-
-int storage_aware_channel_depth(const BoxDecodeTensorStaticContract& tensor) {
-  if (tensor.source_storage_kind == BoxDecodeSourceStorageKind::PackedCBlock ||
-      tensor.source_storage_kind == BoxDecodeSourceStorageKind::PackedHwcC16) {
-    return tensor.input_shape.size() >= 3U ? tensor.input_shape.back() : 0;
-  }
-  return logical_channel_depth(tensor);
-}
-
 int infer_oriented_yolo_classes(const BoxDecodeStaticContract& contract) {
   if (contract.tensors.size() != 9)
     return 0;
@@ -183,8 +165,8 @@ int infer_oriented_yolo_classes(const BoxDecodeStaticContract& contract) {
     const auto& score = contract.tensors[h + 3];
     const auto& angle = contract.tensors[h + 6];
     if (box.input_shape.size() != 3 || score.input_shape.size() != 3 ||
-        angle.input_shape.size() != 3 || storage_aware_channel_depth(box) != box_channels ||
-        storage_aware_channel_depth(angle) != 1 || box.input_shape[0] <= 0 ||
+        angle.input_shape.size() != 3 || boxdecode_tensor_logical_depth(box) != box_channels ||
+        boxdecode_tensor_logical_depth(angle) != 1 || box.input_shape[0] <= 0 ||
         box.input_shape[1] <= 0 || box.input_shape[0] != score.input_shape[0] ||
         box.input_shape[1] != score.input_shape[1] || box.input_shape[0] != angle.input_shape[0] ||
         box.input_shape[1] != angle.input_shape[1])
@@ -208,7 +190,7 @@ int infer_oriented_yolo_classes(const BoxDecodeStaticContract& contract) {
     };
     if (conflicts(box, "bbox_") || conflicts(score, "class_logit_") || conflicts(angle, "angle_"))
       return 0;
-    const int c = storage_aware_channel_depth(score);
+    const int c = boxdecode_tensor_logical_depth(score);
     if (c < 1 || c > 256 || (h && c != classes))
       return 0;
     if (h && (contract.tensors[h - 1].input_shape[0] != 2 * box.input_shape[0] ||
@@ -308,28 +290,14 @@ std::optional<TensorHwc> tensor_hwc(const BoxDecodeTensorStaticContract& tensor)
   if (h <= 0 || w <= 0 || c <= 0) {
     return std::nullopt;
   }
-  int semantic_c = c;
-  if (tensor.slice_shape.size() >= 3U) {
-    const int slice_c = tensor.slice_shape[tensor.slice_shape.size() - 1U];
-    if (slice_c > 0 && slice_c <= c) {
-      semantic_c = slice_c;
-    }
-  }
-  return TensorHwc{h, w, c, semantic_c};
+  const int depth = boxdecode_tensor_logical_depth(tensor);
+  return TensorHwc{h, w, c, depth > 0 ? depth : c};
 }
 
 std::optional<TensorHwc> yolov5_head_hwc(const BoxDecodeTensorStaticContract& tensor) {
   auto head = tensor_hwc(tensor);
   if (!head.has_value()) {
     return std::nullopt;
-  }
-
-  if (tensor.source_storage_kind == BoxDecodeSourceStorageKind::PackedCBlock ||
-      tensor.source_storage_kind == BoxDecodeSourceStorageKind::PackedHwcC16) {
-    // Packed slice_shape describes a storage tile. The input shape remains the
-    // logical YOLO head geometry and channel depth.
-    head->semantic_c = storage_aware_channel_depth(tensor);
-    return head;
   }
 
   if (tensor.source_storage_kind == BoxDecodeSourceStorageKind::DenseHwcPhysical &&
@@ -422,9 +390,7 @@ int infer_named_class_depth(const BoxDecodeStaticContract& contract) {
     if (!tensor_name_is_class_role(tensor)) {
       continue;
     }
-    const int c = contract.decode_type == BoxDecodeType::YoloXSegPose
-                      ? storage_aware_channel_depth(tensor)
-                      : logical_channel_depth(tensor);
+    const int c = boxdecode_tensor_logical_depth(tensor);
     if (c <= 0) {
       continue;
     }
@@ -459,7 +425,7 @@ int infer_yolox_seg_pose_positional_class_depth(const BoxDecodeStaticContract& c
   }
   std::array<int, kTensors> depth{};
   for (std::size_t i = 0; i < kTensors; ++i) {
-    depth[i] = storage_aware_channel_depth(contract.tensors[i]);
+    depth[i] = boxdecode_tensor_logical_depth(contract.tensors[i]);
     if (depth[i] <= 0) {
       return 0;
     }
@@ -653,9 +619,7 @@ int infer_ssd_grouped_class_depth(const BoxDecodeStaticContract& contract) {
 int infer_packed_yolo_class_depth(const BoxDecodeStaticContract& contract) {
   std::optional<int> classes;
   for (const auto& tensor : contract.tensors) {
-    const int c = contract.decode_type == BoxDecodeType::YoloV5
-                      ? storage_aware_channel_depth(tensor)
-                      : logical_channel_depth(tensor);
+    const int c = boxdecode_tensor_logical_depth(tensor);
     if (c <= 0 || (c % 3) != 0) {
       return 0;
     }
@@ -695,6 +659,45 @@ bool decode_type_is_packed_yolo(BoxDecodeType type) {
 }
 
 int infer_raw_yolo_class_depth(const BoxDecodeStaticContract& contract);
+
+// Develop read packed decoded YOLO heads by their storage tile. An unset count keeps that
+// reading where it decodes the score head exactly, so no head develop decoded changes meaning.
+int infer_decoded_yolo_classes(const BoxDecodeStaticContract& contract) {
+  const auto classes = [](const BoxDecodeStaticContract& heads) {
+    if (const int named = infer_named_class_depth(heads); named > 0)
+      return named;
+    const int packed = infer_packed_yolo_class_depth(heads);
+    return packed > 0 ? packed : infer_raw_yolo_class_depth(heads);
+  };
+  const int depth = classes(contract);
+  auto tiled = contract;
+  for (auto& tensor : tiled.tensors)
+    if (tensor.input_shape.size() >= 3U && tensor.slice_shape.size() >= 3U &&
+        tensor.slice_shape.back() > 0)
+      tensor.input_shape.back() = tensor.slice_shape.back();
+  const int tile = classes(tiled);
+  const int coordinates = contract.decode_type_option == BoxDecodeTypeOption::Split3Interleaved ||
+                                  contract.decode_type_option == BoxDecodeTypeOption::Split3Grouped
+                              ? 2
+                              : 4;
+  const int anchors = std::any_of(contract.tensors.begin(), contract.tensors.end(),
+                                  [&](const auto& tensor) {
+                                    return boxdecode_tensor_logical_depth(tensor) == coordinates;
+                                  })
+                          ? 1
+                          : 3;
+  bool scores = false, exact = tile > 0;
+  for (const auto& tensor : contract.tensors) {
+    const int c = boxdecode_tensor_logical_depth(tensor);
+    if (c == anchors * tile || c == anchors * (tile + 1))
+      scores = true;
+    else if (c != anchors * coordinates)
+      exact = false;
+  }
+  if (exact && scores)
+    return tile;
+  return depth > 0 ? depth : contract.num_classes;
+}
 
 int detr_foreground_classes(std::int64_t first_depth, std::int64_t second_depth) {
   // The recipe admits either port order; if both depths are four, boxes come
@@ -780,13 +783,16 @@ int infer_boxdecode_num_classes_from_contract(const BoxDecodeStaticContract& con
     }
     return contract.num_classes;
   }
-  if (contract.decode_type == BoxDecodeType::YoloV5) {
-    // A packed raw head may legitimately have a class-like tensor name, but its
+  if (contract.decode_type == BoxDecodeType::YoloV5 ||
+      contract.decode_type == BoxDecodeType::YoloV7) {
+    // A combined raw head may legitimately have a class-like tensor name, but its
     // channel depth is 3 * (classes + 5), not the class count itself.
     if (const int classes = infer_packed_yolo_class_depth(contract); classes > 0) {
       return classes;
     }
   }
+  if (contract.decode_type == BoxDecodeType::Yolo)
+    return infer_decoded_yolo_classes(contract);
   if (const int named = infer_named_class_depth(contract); named > 0) {
     return named;
   }
@@ -953,15 +959,6 @@ void finalize_superpoint_contract(BoxDecodeStaticContract* contract, const char*
     throw std::invalid_argument(std::string(context ? context : "BoxDecode") +
                                 "(SuperPoint): exactly two inputs are required");
   }
-  auto logical_channels = [](const BoxDecodeTensorStaticContract& tensor) {
-    if (tensor.source_storage_kind == BoxDecodeSourceStorageKind::PackedCBlock ||
-        tensor.source_storage_kind == BoxDecodeSourceStorageKind::PackedHwcC16) {
-      return tensor.input_shape.size() >= 3U ? tensor.input_shape.back() : 0;
-    }
-    return tensor.slice_shape.size() >= 3U
-               ? tensor.slice_shape.back()
-               : (tensor.input_shape.size() >= 3U ? tensor.input_shape.back() : 0);
-  };
   int detector_index = -1;
   int descriptor_index = -1;
   auto name_matches = [](const BoxDecodeTensorStaticContract& tensor, const std::string& id) {
@@ -1023,7 +1020,7 @@ void finalize_superpoint_contract(BoxDecodeStaticContract* contract, const char*
   }
   if (detector_index < 0) {
     for (std::size_t i = 0; i < contract->tensors.size(); ++i) {
-      if (logical_channels(contract->tensors[i]) == 65) {
+      if (boxdecode_tensor_logical_depth(contract->tensors[i]) == 65) {
         if (detector_index >= 0) {
           throw std::invalid_argument(std::string(context ? context : "BoxDecode") +
                                       "(SuperPoint): ambiguous 65-channel detector inputs");
@@ -1043,7 +1040,8 @@ void finalize_superpoint_contract(BoxDecodeStaticContract* contract, const char*
   auto& descriptor = contract->tensors[static_cast<std::size_t>(descriptor_index)];
   detector.role = BoxDecodeTensorRole::DetectorLogits;
   descriptor.role = BoxDecodeTensorRole::DescriptorGrid;
-  if (logical_channels(detector) != 65 || logical_channels(descriptor) <= 0) {
+  if (boxdecode_tensor_logical_depth(detector) != 65 ||
+      boxdecode_tensor_logical_depth(descriptor) <= 0) {
     throw std::invalid_argument(std::string(context ? context : "BoxDecode") +
                                 "(SuperPoint): detector must have 65 channels and descriptor "
                                 "dimension must be positive");
@@ -1077,12 +1075,12 @@ void finalize_superpoint_contract(BoxDecodeStaticContract* contract, const char*
                                 "(SuperPoint): detector and descriptor input dtypes must each "
                                 "be INT8, BF16, or FP32");
   }
-  if (sp.descriptor_dim > 0 && sp.descriptor_dim != logical_channels(descriptor)) {
+  if (sp.descriptor_dim > 0 && sp.descriptor_dim != boxdecode_tensor_logical_depth(descriptor)) {
     throw std::invalid_argument(std::string(context ? context : "BoxDecode") +
                                 "(SuperPoint): descriptor dimension conflicts with tensor "
                                 "geometry");
   }
-  sp.descriptor_dim = logical_channels(descriptor);
+  sp.descriptor_dim = boxdecode_tensor_logical_depth(descriptor);
   if (sp.nms_radius < 0 || sp.border_margin < 0 || sp.cell_stride <= 0 ||
       sp.descriptor_stride <= 0 || sp.descriptor_dim <= 0) {
     throw std::invalid_argument(std::string(context ? context : "BoxDecode") +
@@ -1132,7 +1130,7 @@ void finalize_superpoint_decode_controls(SuperPointProfile profile, double nms_i
 int infer_raw_yolo_class_depth(const BoxDecodeStaticContract& contract) {
   int best = 0;
   for (const auto& tensor : contract.tensors) {
-    const int c = logical_channel_depth(tensor);
+    const int c = boxdecode_tensor_logical_depth(tensor);
     if (c <= 4) {
       continue;
     }

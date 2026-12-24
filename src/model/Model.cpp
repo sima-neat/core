@@ -846,14 +846,8 @@ std::optional<BoxDecodeHwcLocal> boxdecode_hwc_from_input_shape_local(
   if (h <= 0 || w <= 0 || c <= 0) {
     return std::nullopt;
   }
-  int semantic_c = c;
-  if (t.slice_shape.size() >= 3U) {
-    const int slice_c = t.slice_shape[t.slice_shape.size() - 1U];
-    if (slice_c > 0 && slice_c < semantic_c) {
-      semantic_c = slice_c;
-    }
-  }
-  return BoxDecodeHwcLocal{h, w, c, semantic_c};
+  const int depth = pipeline_internal::sima::boxdecode_tensor_logical_depth(t);
+  return BoxDecodeHwcLocal{h, w, c, depth > 0 ? depth : c};
 }
 
 bool boxdecode_reg_cls_pair_matches_local(

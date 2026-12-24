@@ -142,6 +142,10 @@ struct Contract {
   std::function<void(const TensorList&, const std::string&)> known_answer;
   // Answer on images[1], checked on the second run; empty when the row checks no answer there.
   std::function<void(const TensorList&, const std::string&)> second_answer;
+  // BoxDecode settings for a raw-head package, added to `configure`; empty when the row decodes
+  // nothing. With them the package decodes a person on images[0], also with a class count one
+  // below the class heads, and a class count one above them is refused.
+  std::function<void(Model::Options&)> decoder;
 };
 
 bool matches(const Tensor& t, const OutputSpec& spec) {
@@ -559,6 +563,15 @@ const std::map<std::string, Contract>& contracts() {
         },
         [](const TensorList& out, const std::string& image) {
           check_strongest_cell_class(out, image, 20, 16);
+        },
+        // README step 6: YOLOX decode with the Auto layout and NMS IoU 0.65. BoxDecode reads the
+        // heads interleaved per grid (box, objectness, classes), so the first class head is
+        // input 2.
+        [](Model::Options& opt) {
+          opt.decode_type = simaai::neat::BoxDecodeType::YoloX;
+          opt.nms_iou_threshold = 0.65f;
+          opt.score_threshold = 0.25f;
+          opt.top_k = 100;
         }}},
   };
   return table;
@@ -766,6 +779,40 @@ int main(int argc, char** argv) {
     if (contract.second_answer)
       contract.second_answer(second, contract.images[1]);
     check(all_bytes(first) == first_bytes, "the first output is unchanged after a second run");
+
+    if (contract.decoder) {
+      Model::Options decoded;
+      contract.configure(decoded);
+      contract.decoder(decoded);
+      // One class below the class-head depth decodes the first classes; one above is refused.
+      for (int classes : {decoded.num_classes, 79}) {
+        decoded.num_classes = classes;
+        const std::string name = "num_classes=" + std::to_string(classes);
+        const TensorList boxes =
+            Model(archive.string(), decoded).run(std::vector<cv::Mat>{images[0]}, timeout_ms);
+        check(boxes.size() == 1, name + " returns one BBOX tensor", std::to_string(boxes.size()));
+        if (boxes.size() == 1) {
+          const auto result = simaai::neat::decode_bbox_tensor(
+              boxes.front(), images[0].cols, images[0].rows, decoded.top_k, false);
+          const auto people = std::count_if(result.boxes.begin(), result.boxes.end(),
+                                            [](const auto& box) { return box.class_id == 0; });
+          check(people > 0, name + " finds a person", std::to_string(people) + " person boxes");
+        }
+      }
+      decoded.num_classes = 81;
+      try {
+        require_neat_error(
+            [&] {
+              Model wrong(archive.string(), decoded);
+              (void)wrong.run(std::vector<cv::Mat>{images[0]}, timeout_ms);
+            },
+            "misconfig.pipeline_shape",
+            "input 2 requires 81 channels for num_classes=81. Input 2 has 80 channels");
+        check(true, "num_classes=81 is refused");
+      } catch (const std::exception& e) {
+        check(false, "num_classes=81 is refused", e.what());
+      }
+    }
 
     if (id == "segformer_b0_ade_512")
       check_letterbox(archive.string(), opt, images[0]);

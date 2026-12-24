@@ -22,6 +22,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - C++ 및 Python의 `queue_depth` 기본값이 `-1`로 바뀌었습니다. 프리셋을 따르려면 설정하지 마세요. 4를 명시하면 `Realtime`의 2, `Reliable`의 8, 동기 실행의 1 대신 모두 4를 사용합니다. 깊이를 설정하지 않은 경우 분기 또는 이름이 지정된 입력이나 출력이 있는 비동기 그래프는 모든 출력이 공유하는 장치 기반 샘플 한도로 `Realtime` 4개(이전 6개), `Balanced` 6개, `Reliable` 10개(이전 6개)를 사용합니다. 이름 없는 단순 선형 그래프는 세그먼트별 한도를 유지합니다.
 - 이제 PyNeat에서 `Sample.tensor` 또는 `Sample.tensors`를 읽으면 텐서 메타데이터가 복사됩니다. 메타데이터를 수정한 후 텐서 또는 목록을 샘플에 다시 할당하세요. 텐서 데이터는 계속 공유됩니다.
 - JSON을 내보낼 때 들여쓰기가 1024를 초과하면 이제 `misconfig.option_out_of_range` 오류가 발생합니다. 이전에는 JSON이 손상되거나 프로세스가 중단될 수 있었습니다. 측정한 Run을 내보내면 각 플러그인이 해당 노드 아래에 한 번만 표시되므로 이 행들의 합계가 달라질 수 있습니다.
+- 이제 BoxDecode 헤드는 `decode_type`, `decode_type_option`, `num_classes`에 대해 해당 역할이 요구하는 채널 수를 가져야 합니다. 그렇지 않으면 파이프라인을 빌드할 때 `misconfig.pipeline_shape`가 발생합니다. 이전에는 이런 헤드가 잘못된 레이아웃으로 디코딩되었습니다. YOLOv6, YOLOX, CenterNet, YOLOv8/9/10(분할 포함)과 SSD300에서는 학습된 클래스 수보다 작은 `num_classes`가 계속 처음 클래스만 디코딩합니다. 디코딩된 `Yolo` 헤드에는 `num_classes`를 학습된 클래스 수로 설정하고 박스 헤드를 먼저 나열하세요. [역할 깊이](/reference/boxdecode_decode_types#role-depths)를 참고하세요.
 
 ### 그래프 출력 이름 {#v070-graph-outputs}
 
