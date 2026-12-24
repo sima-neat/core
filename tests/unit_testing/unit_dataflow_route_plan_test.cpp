@@ -789,7 +789,8 @@ void image(const Yolo& y) {
     accepts(a, "an NV12 bound of 1918x1078");
   }
   declines(pre_stage([](si::StageStaticSpec& s) { s.logical_outputs[0].dtype = "FP32"; }),
-           "the published tensor's dtype 'FP32' is not the kernel's",
+           "the published tensor's dtype 'FP32' is not the kernel's: set "
+           "PreprocOptions::output_dtype to \"INT8\" or \"BF16\"",
            "a published dtype other than the kernel's");
   declines(pre_stage([](si::StageStaticSpec& s) { s.logical_outputs[0].byte_offset = 64; }),
            "is not the kernel's whole output buffer", "a published view inside the buffer");
@@ -817,7 +818,10 @@ void boxdecode(const Yolo& y) {
   {
     Ask a = y.full;
     a.manifest = only(y.full.manifest, {2});
-    declines(a, "required resize-mode metadata is missing", "BoxDecode on heads without facts");
+    declines(a,
+             "required resize-mode metadata is missing: the model's input says nothing about the "
+             "image it was made from. Set Model::Options::boxdecode_original_width",
+             "BoxDecode on heads without facts");
     a.manifest = only(y.full.manifest, {1, 2, 2});
     declines(a, "it is not the route's last stage: BoxDecode publishes", "BoxDecode not last");
   }

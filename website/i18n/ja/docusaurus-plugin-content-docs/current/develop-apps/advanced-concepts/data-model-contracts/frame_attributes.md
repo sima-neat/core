@@ -41,7 +41,7 @@ if (run.pull("result", 1000, out) == simaai::neat::PullStatus::Ok) {
 Dataflow バックエンドでは次のとおりです。
 
 - 入力が 1 つのモデルの結果にも属性が付いてきます。[取得時刻による対応付け](/develop-apps/development-workflow/match-by-capture-time)では、結果の各フィールドがそれぞれのフレームの属性を持ち、Bundle は属性を持ちません。
-- `Input` は、まだ処理の途中にあるフレームの属性を最大 16,384 フレーム分保持します。`Output` が 1 つのフレームを保持している間にそれより多くのフレームが通過すると、その古いフレームの pull は、属性の欠けたフレームではなく、コード `runtime.pull` の `PullStatus::Error` を返します。次の pull は続けて動作します。これを避けるには、すべての `Output` を pull してください。
+- `Input` は、まだ処理の途中にあるフレームの属性を最大 16,384 フレーム分保持します。`Output` が 1 つのフレームを保持している間にそれより多くのフレームが通過すると、その古いフレームの pull は、属性の欠けたフレームではなく、コード `runtime.pull` の `PullStatus::Error` を返します。次の pull は続けて動作します。これを避けるには、すべての `Output` を pull してください。`duration_ns` または `dts_ns` を付けて push したフレームは、属性付きのフレームとして数えます。pull した `Sample` は、これらも同じように返します。
 
 ## キャプチャの有効化
 

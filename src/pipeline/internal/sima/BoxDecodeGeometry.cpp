@@ -402,7 +402,9 @@ select_frame_geometry(const BoxDecodeGeometryOptions& options, bool original_siz
                                            : options.resize == ResizeMode::Crop  ? "crop"
                                                                                  : "letterbox";
   if (require_resize_metadata && selected.resize.empty())
-    return invalid("required resize-mode metadata is missing");
+    return invalid("required resize-mode metadata is missing: the model's input says nothing about "
+                   "the image it was made from. Set Model::Options::boxdecode_original_width, "
+                   "boxdecode_original_height and boxdecode_resize_mode");
   if (!selected.resize.empty() && selected.resize != expected_resize)
     return invalid("preprocess resize mode differs from the checked decode geometry");
   if (!original_size_from_metadata) {

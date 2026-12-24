@@ -41,6 +41,7 @@ sidebar_position: 3
 ### Атрибути переданих кадрів на бекенді Dataflow {#v070-dataflow-attributes}
 
 - `Sample::attributes` кадру, який ви передаєте через push, на бекенді Dataflow надходять разом із цим кадром, як і на бекенді GStreamer. Раніше вони зникали без помилки. Див. [Атрибути кадру, який ви передаєте](/develop-apps/advanced-concepts/frame_attributes#pushed-frames).
+- `Sample`, який ви отримуєте через pull на бекенді Dataflow, має `duration_ns`, `dts_ns`, `caps_string` і `output_index`, як і на бекенді GStreamer. Раніше вони не були задані.
 
 ### Власні вузли обробки на бекенді Dataflow {#v070-dataflow-nodes}
 

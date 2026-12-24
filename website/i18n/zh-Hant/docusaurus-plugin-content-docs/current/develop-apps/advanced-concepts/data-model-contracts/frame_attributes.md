@@ -41,7 +41,7 @@ if (run.pull("result", 1000, out) == simaai::neat::PullStatus::Ok) {
 在 Dataflow 後端上：
 
 - 屬性也會隨單一輸入模型的結果一起輸出。在[依擷取時間匹配](/develop-apps/development-workflow/match-by-capture-time)中，結果的每個欄位帶有其自身影格的屬性，而 Bundle 沒有任何屬性。
-- 一個 `Input` 最多保留 16,384 個仍在途中的影格的屬性。如果某個 `Output` 保留著一個影格，而通過的影格超過此數，則 pull 該舊影格會傳回代碼為 `runtime.pull` 的 `PullStatus::Error`，而不是一個缺少屬性的影格。下一次 pull 會繼續運作。請 pull 每個 `Output` 以避免此情況。
+- 一個 `Input` 最多保留 16,384 個仍在途中的影格的屬性。如果某個 `Output` 保留著一個影格，而通過的影格超過此數，則 pull 該舊影格會傳回代碼為 `runtime.pull` 的 `PullStatus::Error`，而不是一個缺少屬性的影格。下一次 pull 會繼續運作。請 pull 每個 `Output` 以避免此情況。以 `duration_ns` 或 `dts_ns` push 的影格視為帶有屬性的影格：pull 到的 `Sample` 會以相同方式傳回這些值。
 
 ## 啟用擷取
 

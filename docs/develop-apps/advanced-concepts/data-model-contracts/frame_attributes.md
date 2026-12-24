@@ -60,7 +60,8 @@ On the Dataflow backend:
 - An `Input` keeps the attributes of at most 16,384 frames that are still on their way. When an
   `Output` holds a frame while more than that pass by, a pull of the old frame returns
   `PullStatus::Error` with the code `runtime.pull` instead of a frame without its attributes. The
-  next pull goes on. Pull every `Output` to avoid it.
+  next pull goes on. Pull every `Output` to avoid it. A frame pushed with a `duration_ns` or a
+  `dts_ns` counts as one with attributes: a pulled `Sample` gives these back in the same way.
 
 ## Enabling capture
 

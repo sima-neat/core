@@ -41,6 +41,7 @@ SiMa.ai Neat Library 的版本資訊。
 ### Dataflow 後端上所 push 影格的屬性 {#v070-dataflow-attributes}
 
 - 在 Dataflow 後端上，您 push 的影格的 `Sample::attributes` 會隨該影格一起輸出，與 GStreamer 後端相同。先前這些屬性會在沒有錯誤的情況下遺失。請參閱[您 push 的影格的屬性](/develop-apps/advanced-concepts/frame_attributes#pushed-frames)。
+- 在 Dataflow 後端上 pull 到的 `Sample` 具有 `duration_ns`、`dts_ns`、`caps_string` 和 `output_index`，與 GStreamer 後端相同。先前這些欄位未設定。
 
 ### 在 Dataflow 後端上執行您自己的處理節點 {#v070-dataflow-nodes}
 

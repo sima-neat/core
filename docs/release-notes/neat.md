@@ -41,6 +41,7 @@ Release notes for the SiMa.ai Neat Library.
 ### Pushed frame attributes on the Dataflow backend {#v070-dataflow-attributes}
 
 - `Sample::attributes` of a frame that you push come out with that frame on the Dataflow backend, as on the GStreamer backend. They used to be dropped without an error. See [Attributes of a frame you push](/develop-apps/advanced-concepts/frame_attributes#pushed-frames).
+- A `Sample` that you pull on the Dataflow backend has `duration_ns`, `dts_ns`, `caps_string` and `output_index`, as on the GStreamer backend. They used to be unset.
 
 ### Your own processing nodes on the Dataflow backend {#v070-dataflow-nodes}
 

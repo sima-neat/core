@@ -41,7 +41,7 @@ if (run.pull("result", 1000, out) == simaai::neat::PullStatus::Ok) {
 Dataflow 백엔드에서는 다음과 같습니다:
 
 - 입력이 하나인 모델의 결과에도 속성이 함께 나옵니다. [캡처 시각으로 매칭](/develop-apps/development-workflow/match-by-capture-time)에서는 결과의 각 필드가 자신의 프레임의 속성을 가지며, Bundle에는 속성이 없습니다.
-- `Input`은 아직 처리 중인 프레임을 최대 16,384개까지 그 속성을 보관합니다. `Output`이 한 프레임을 붙들고 있는 동안 그보다 많은 프레임이 지나가면, 그 오래된 프레임의 pull은 속성이 빠진 프레임 대신 코드가 `runtime.pull`인 `PullStatus::Error`를 반환합니다. 다음 pull은 계속 동작합니다. 이를 피하려면 모든 `Output`을 pull하세요.
+- `Input`은 아직 처리 중인 프레임을 최대 16,384개까지 그 속성을 보관합니다. `Output`이 한 프레임을 붙들고 있는 동안 그보다 많은 프레임이 지나가면, 그 오래된 프레임의 pull은 속성이 빠진 프레임 대신 코드가 `runtime.pull`인 `PullStatus::Error`를 반환합니다. 다음 pull은 계속 동작합니다. 이를 피하려면 모든 `Output`을 pull하세요. `duration_ns` 또는 `dts_ns`를 넣어 push한 프레임은 속성이 있는 프레임으로 셉니다. pull한 `Sample`은 이 값들도 같은 방식으로 돌려줍니다.
 
 ## 캡처 활성화
 

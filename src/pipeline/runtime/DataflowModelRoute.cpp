@@ -180,6 +180,9 @@ constexpr std::size_t kHeightAxis = 1, kWidthAxis = 2;
 // The channels of a BGR or RGB frame when nothing the build says gives them.
 constexpr std::int64_t kFrameChannels = 3;
 
+// What a program sets when a Preproc's data type is one its kernel or a pull does not have.
+constexpr const char* kPreprocDtypes = "set PreprocOptions::output_dtype to \"INT8\" or \"BF16\"";
+
 std::string dims_text(const std::vector<std::int64_t>& shape) {
   std::string out = "[";
   for (std::size_t i = 0; i < shape.size(); ++i) {
@@ -1455,7 +1458,10 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   const std::optional<TensorDType> out_dtype = dtype_of(request.outputs.front().dtype);
   const simaai::gst::TensorBufferPreprocessFacts* const facts =
       simaai::gst::tensor_buffer_preprocess_facts(request.facts);
-  if (!in_dtype || !out_dtype || !facts) {
+  if (!out_dtype) {
+    return std::string("no pulled tensor has the data type it writes: ") + kPreprocDtypes;
+  }
+  if (!in_dtype || !facts) {
     return "the frame's kernel request has no Core dtype or no preprocess facts";
   }
   DataflowModelStage planned;
@@ -1562,7 +1568,8 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
     if (published == TensorDType::Int8 && tensor.dtype == client::DType::UInt8) {
       tensor.dtype = client::DType::Int8;
     } else if (published != out_dtype) {
-      return "the published tensor's dtype '" + out.dtype + "' is not the kernel's";
+      return "the published tensor's dtype '" + out.dtype +
+             "' is not the kernel's: " + kPreprocDtypes;
     }
     if (out.byte_offset != 0 || out.shape.empty() ||
         (out.size_bytes != 0U && out.size_bytes != planned.output_bytes)) {
@@ -2659,8 +2666,11 @@ dataflow_model_manifest(const std::vector<std::shared_ptr<Node>>& route,
       const std::optional<si::SimaPluginStaticManifest> original = manifest;
       if (auto failure =
               si::prepare_kernel_stage_recipes(&*manifest, original, {}, {}, NameTransform{})) {
-        return decline("its kernel stages do not lower: " + failure->field + ": " +
-                       failure->message);
+        return decline(
+            "its kernel stages do not lower: " + failure->field + ": " + failure->message +
+            (failure->field == "outputs[0].dtype" && failure->message.starts_with("Preproc")
+                 ? std::string("; ") + kPreprocDtypes
+                 : std::string()));
       }
     } catch (const std::exception& error) {
       return decline(std::string("its kernel stages do not lower: ") + error.what());

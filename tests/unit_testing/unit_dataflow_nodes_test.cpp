@@ -378,6 +378,30 @@ void preproc(sima_test::Reference& ref) {
   frames("preproc, not normalized, the image's size", nodes::Preproc(options), image, ref);
 }
 
+// The default data type of PreprocOptions, and one that no pulled tensor has: refused when the
+// graph is built, with what to set instead.
+void preproc_data_types() {
+  if (!sima_test::on_dataflow()) {
+    return;
+  }
+  Tensor image =
+      tensor<std::uint8_t>({48, 64, 3}, 0, [](std::uint32_t n) { return std::uint8_t(n); });
+  image.layout = TensorLayout::HWC;
+  image.semantic.image.emplace().format = ImageSpec::PixelFormat::BGR;
+  for (const char* const dtype : {"INT16", "FP16"}) {
+    PreprocOptions options;
+    options.output_shape = {32, 32, 3};
+    options.tessellate = false;
+    options.output_dtype = dtype;
+    Graph g;
+    g.add(nodes::Input());
+    g.add(nodes::Preproc(options));
+    g.add(nodes::Output());
+    require_neat_error([&] { (void)g.build(TensorList{image}); }, error_codes::kPipelineShape,
+                       "set PreprocOptions::output_dtype to \"INT8\" or \"BF16\"");
+  }
+}
+
 void declared_input(sima_test::Reference& ref) {
   const InputOptions in = declared({1, 8, 8, 4});
   frames(
@@ -609,6 +633,7 @@ int main(int argc, char** argv) {
     row("voxelize", [&] { voxelize(ref); });
     row("track_klt", [&] { track_klt(ref); });
     row("preproc", [&] { preproc(ref); });
+    row("preproc data types", preproc_data_types);
     row("held", held);
     row("single_calls", [&] { single_calls(ref); });
     row("first_item", [&] { first_item(ref); });

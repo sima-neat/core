@@ -147,8 +147,8 @@ void refused_graphs() {
     require_neat_error([&] { (void)app.build(options); }, code, text);
   };
   refused(pair({}, CombinePolicy::RoundRobin), error_codes::kPipelineShape,
-          "Output \"pair\" has CombinePolicy::RoundRobin, which forwards the items of its inputs "
-          "one by one and does not run on the Dataflow backend");
+          "Output \"pair\" is not carried by the Dataflow backend: its CombinePolicy::RoundRobin "
+          "forwards the items of its inputs one by one");
   RunOptions newest;
   newest.overflow_policy = OverflowPolicy::KeepLatest;
   refused(pair(), error_codes::kOptionOutOfRange, "OutputOptions::Latest()", newest);

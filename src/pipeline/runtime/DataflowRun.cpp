@@ -411,7 +411,7 @@ public:
       throw std::runtime_error(error_util::decorate_error(
           error_codes::kRuntimePull,
           std::string(where) + ": raw-image ingress supports exactly one cv::Mat per inference "
-                               "item (the Dataflow backend carries one tensor per push)"));
+                               "item; push several as a TensorList, one Tensor::from_cv_mat each"));
     }
     validate_public_input(inputs.front(), port.config().input, stream_options_, where);
     // A Mat that is not continuous (a region of a larger Mat) is copied first, as GStreamer's

@@ -16,9 +16,18 @@
 // and a shared endpoint name; the pushed Stamp's identity, time, clock and flags on the result, by
 // every verb and form of a push.
 
+#include "graph/nodes/Map.h"
 #include "graphs/Fragments.h"
+#include "nodes/common/FileInput.h"
+#include "nodes/common/ImageDecode.h"
+#include "nodes/common/JpegDecode.h"
 #include "nodes/common/Output.h"
+#include "nodes/common/VideoConvert.h"
+#include "nodes/common/VideoScale.h"
+#include "nodes/groups/VideoSender.h"
 #include "nodes/io/Input.h"
+#include "nodes/io/UdpOutput.h"
+#include "nodes/sima/SimaEncode.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
@@ -767,8 +776,88 @@ void stamps_come_back() {
   }
 }
 
+// What the program gets to read: which Node or option it is, and a way out that this backend runs.
+void refusals_name_a_way_out() {
+  const auto refused = [](const std::shared_ptr<Node>& node, const char* subject,
+                          const char* fact) {
+    Graph g;
+    g.add(nodes::Input());
+    g.add(node);
+    g.add(nodes::Output());
+    require_neat_error([&] { (void)g.build(dataflow()); }, error_codes::kPipelineShape,
+                       std::string("Graph::build: node ") + subject +
+                           " is not carried by the Dataflow backend: " + fact);
+  };
+  InputOptions floats_in;
+  floats_in.shape = {16};
+  floats_in.dtype = TensorDType::Float32;
+  const char* const converts = "it is a GStreamer converter: a Model converts and resizes its "
+                               "input itself (Model::Options::preprocess)";
+  const char* const reads = "this backend reads no files and no HTTP streams: read them in the "
+                            "program (cv::imread for an image) and push each frame";
+  const char* const decodes = "this backend decodes the stream of a camera only: decode in the "
+                              "program (cv::imdecode for a JPEG) and push each frame";
+  const char* const sends = "this backend encodes and sends no video: end the graph in an Output";
+  refused(nodes::VideoConvert(), "VideoConvert", converts);
+  refused(nodes::VideoScale(), "VideoScale", converts);
+  refused(nodes::JpegDecode(), "JpegDecode", decodes);
+  refused(nodes::ImageDecode(), "ImageDecode", decodes);
+  refused(nodes::FileInput("a.jpg"), "FileInput 'a.jpg'", reads);
+  refused(nodes::SimaEncode(), "SimaEncode", sends);
+  refused(nodes::UdpOutput(), "UdpOutput", sends);
+  {
+    // A VideoSender by the name the program wrote, not by its first node's.
+    Graph g;
+    g.add(nodes::Input());
+    g.add(nodes::groups::VideoSender(
+        nodes::groups::VideoSenderOptions::H264RtpUdpFromRaw(64, 48, 30)));
+    require_neat_error([&] { (void)g.build(dataflow()); }, error_codes::kPipelineShape,
+                       std::string("node VideoSender is not carried by the Dataflow backend: ") +
+                           sends);
+  }
+  {
+    Graph g;
+    g.add(nodes::Input());
+    require_neat_error([&] { (void)g.build(dataflow()); }, error_codes::kPipelineShape,
+                       "it has no public Output: add nodes::Output() as its last node");
+  }
+  {
+    Graph g;
+    const std::size_t stage =
+        g.append_runtime_vertex_for_internal_graph_(graph::nodes::Map([](Sample&) {}, "stage"));
+    (void)stage;
+    require_neat_error([&] { (void)g.build(dataflow()); }, error_codes::kPipelineShape,
+                       "a GenAI model runs outside a graph on this backend: call run or stream");
+  }
+  {
+    Graph from("from");
+    from.add(nodes::Input("in", floats_in));
+    Graph to("to");
+    to.add(nodes::Output("out"));
+    Graph g;
+    GraphLinkOptions link;
+    link.stream_id = "cam0";
+    g.connect(from, to, link);
+    require_neat_error([&] { (void)g.build(dataflow()); }, error_codes::kPipelineShape,
+                       "a link of it has a stream_id ('cam0'): set Sample::stream_id of what you "
+                       "push instead");
+  }
+  // Two Inputs that the program gave no name: not a name it never wrote.
+  Graph g;
+  g.connect(nodes::Input(floats_in), nodes::Output("x"));
+  g.connect(nodes::Input(floats_in), nodes::Output("y"));
+  std::string said;
+  try {
+    (void)g.build(dataflow());
+  } catch (const std::exception& e) {
+    said = e.what();
+  }
+  require_contains(said, "the graph has 2 Inputs without a name: give each a name",
+                   "two Inputs without a name");
+}
+
 void graphs_not_carried() {
-  // Fan-in: two Inputs into one Output.
+  // Fan-in: two Inputs into one Output, which both backends refuse.
   {
     Graph g;
     g.add(nodes::Input("left"));
@@ -778,14 +867,17 @@ void graphs_not_carried() {
     g.connect("right", "combined");
     require_neat_error(
         [&] { (void)g.build(dataflow()); }, error_codes::kPipelineShape,
-        "is not carried by the Dataflow backend: it has more than one producer (fan-in)");
+        "Output \"combined\" is fed by several nodes, and nothing says which of their items belong "
+        "together.\nHint: set OutputOptions::combine_policy to CombinePolicy::ByFrame or "
+        "CombinePolicy::ByPts, or OutputOptions::match_within");
   }
   // A Combine that forwards the items one by one: ByFrame and ByPts run.
   {
     Graph join = graphs::Combine({"left", "right"}, "combined", CombinePolicy::RoundRobin);
     require_neat_error([&] { (void)join.build(dataflow()); }, error_codes::kPipelineShape,
-                       "CombinePolicy::RoundRobin, which forwards the items of its inputs one by "
-                       "one and does not run on the Dataflow backend");
+                       "Output \"combined\" is not carried by the Dataflow backend: its "
+                       "CombinePolicy::RoundRobin forwards the items of its inputs one by one: "
+                       "give each input an Output of its own");
   }
   // An Input that feeds nothing.
   {
@@ -842,5 +934,6 @@ RUN_BACKEND_TEST("unit_dataflow_endpoints_test", ([] {
                    caps_follow_the_frame();
                    alloc_on_named_inputs();
                    stamps_come_back();
+                   refusals_name_a_way_out();
                    graphs_not_carried();
                  }));

@@ -41,6 +41,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 ### Dataflow 백엔드에서 push한 프레임의 속성 {#v070-dataflow-attributes}
 
 - Dataflow 백엔드에서 push하는 프레임의 `Sample::attributes`가 GStreamer 백엔드에서처럼 그 프레임과 함께 나옵니다. 이전에는 오류 없이 사라졌습니다. [push하는 프레임의 속성](/develop-apps/advanced-concepts/frame_attributes#pushed-frames)을 참조하세요.
+- Dataflow 백엔드에서 pull한 `Sample`에 GStreamer 백엔드에서처럼 `duration_ns`, `dts_ns`, `caps_string`, `output_index`가 들어 있습니다. 이전에는 설정되지 않았습니다.
 
 ### Dataflow 백엔드에서 직접 배치한 처리 노드 {#v070-dataflow-nodes}
 

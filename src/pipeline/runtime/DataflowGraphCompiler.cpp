@@ -311,7 +311,50 @@ using pipeline_internal::DataflowNotCarried;
 // GStreamer's errors print a source).
 std::string node_text(const Node& node) {
   const std::string label = pipeline_internal::redact_gst_credentials(node.user_label());
-  return label.empty() ? node.kind() : node.kind() + " '" + label + "'";
+  // A VideoSender's first node has a kind of its own; the program placed the sender.
+  const std::string kind =
+      node.kind().starts_with("VideoSenderRawIngress") ? "VideoSender" : node.kind();
+  return label.empty() ? kind : kind + " '" + label + "'";
+}
+
+// Why this backend does not run a Node that is no stage, and what the program does instead.
+std::string node_fact(const std::string& kind) {
+  const auto one_of = [&kind](std::initializer_list<std::string_view> kinds) {
+    return std::find(kinds.begin(), kinds.end(), kind) != kinds.end();
+  };
+  if (kind.starts_with("VideoSenderRawIngress") ||
+      one_of({"SimaEncode", "H264EncodeSW", "H264EncodeSima", "H264Packetize", "H265Packetize",
+              "JpegPacketize", "UdpOutput", "JpegRtpUdpSink"})) {
+    return "this backend encodes and sends no video: end the graph in an Output, and encode or "
+           "send the frames that you pull in the program";
+  }
+  if (one_of({"FileInput", "StillImageInput", "HttpSource", "MultipartJpegDemux"})) {
+    return "this backend reads no files and no HTTP streams: read them in the program (cv::imread "
+           "for an image) and push each frame, Tensor::from_cv_mat, into an Input";
+  }
+  if (one_of({"ImageDecode", "JpegDecode", "JpegParse", "H264Decode", "H264Parse", "H265Parse",
+              "SimaDecode"})) {
+    return "this backend decodes the stream of a camera only: decode in the program "
+           "(cv::imdecode for a JPEG) and push each frame, Tensor::from_cv_mat, into an Input";
+  }
+  if (one_of({"VideoConvert", "VideoScale", "VideoRate", "CapsRaw"})) {
+    return "it is a GStreamer converter: a Model converts and resizes its input itself "
+           "(Model::Options::preprocess); without a Model, convert each frame before its push";
+  }
+  if (kind == "CustomNode") {
+    return "it is a GStreamer fragment, and this backend runs no GStreamer element";
+  }
+  return "the backend runs Inputs, Outputs, cameras, Models and Nodes that run a kernel";
+}
+
+// An Output that several nodes feed, and that says neither how it combines nor how it matches
+// them: refused by both backends.
+MatchMistake several_producers(const std::string& output) {
+  return {error_codes::kPipelineShape,
+          "Output \"" + output +
+              "\" is fed by several nodes, and nothing says which of their items belong together",
+          "set OutputOptions::combine_policy to CombinePolicy::ByFrame or CombinePolicy::ByPts, or "
+          "OutputOptions::match_within to match them by capture time; or give each its own Output"};
 }
 
 // The graph as a subject, for a fact that is no one node's.
@@ -408,8 +451,6 @@ const OutputOptions& match_options(const DataflowGraphView& view,
 // feeds anything beside its Model shares a Session (`models`).
 // Whether those nodes are stages this backend runs is the planner's question (derive_config).
 Qualification qualify(const DataflowGraphView& view) {
-  static constexpr const char* kRuns =
-      "the backend runs Inputs, Outputs, cameras, Models and Nodes that run a kernel";
   Qualification q;
   const auto decline = [&q](std::string subject, std::string fact) {
     q.declined.subject = std::move(subject);
@@ -428,11 +469,10 @@ Qualification qualify(const DataflowGraphView& view) {
         continue; // nothing to combine: a plain Output, as on GStreamer
       }
       if (policy == CombinePolicy::RoundRobin) {
-        q.mistake = {error_codes::kPipelineShape,
-                     "Output \"" + name +
-                         "\" has CombinePolicy::RoundRobin, which forwards the items of its inputs "
-                         "one by one and does not run on the Dataflow backend",
-                     "set_backend(RunBackend::GStreamer) (Python: pyneat.set_backend)"};
+        decline("Output \"" + name + "\"",
+                "its CombinePolicy::RoundRobin forwards the items of its inputs one by one: give "
+                "each input an Output of its own, or join their items with CombinePolicy::ByFrame "
+                "or CombinePolicy::ByPts");
         return q;
       }
       q.matches.push_back({.vertex = vertex, .name = name, .policy = policy});
@@ -495,8 +535,10 @@ Qualification qualify(const DataflowGraphView& view) {
     return q;
   }
   if (!view.runtime_stages.empty()) {
+    // The library's runtime stages are its GenAI ones.
     decline("runtime stage " + view.runtime_stages.front(),
-            std::string("it is a runtime stage: ") + kRuns);
+            "a GenAI model runs outside a graph on this backend: call run or stream of the "
+            "VisionLanguageModel or ASRModel itself");
     return q;
   }
   const std::size_t n = view.vertices.size();
@@ -566,11 +608,7 @@ Qualification qualify(const DataflowGraphView& view) {
       kind[vertex] = Kind::Fragment;
       fragments.push_back(vertex);
     } else {
-      decline("node " + node_text(*node),
-              node->kind() == "CustomNode"
-                  ? std::string("it is a GStreamer fragment, and this backend runs no GStreamer "
-                                "element")
-                  : kRuns);
+      decline("node " + node_text(*node), node_fact(node->kind()));
       return q;
     }
   }
@@ -616,7 +654,8 @@ Qualification qualify(const DataflowGraphView& view) {
     return q;
   }
   if (q.outputs.empty()) {
-    decline(kThisGraph, "it has no public Output");
+    decline(kThisGraph, "it has no public Output: add nodes::Output() as its last node, and pull "
+                        "from it");
     return q;
   }
 
@@ -711,7 +750,8 @@ Qualification qualify(const DataflowGraphView& view) {
       }
       path.realtime = e;
     } else if (!edge.stream_id.empty()) {
-      decline(kThisGraph, "a link of it has a stream_id ('" + edge.stream_id + "')");
+      decline(kThisGraph, "a link of it has a stream_id ('" + edge.stream_id + "')" +
+                              (camera ? "" : ": set Sample::stream_id of what you push instead"));
       return false;
     }
     const std::size_t to = edge.to;
@@ -810,7 +850,7 @@ Qualification qualify(const DataflowGraphView& view) {
       const auto links_in = std::count_if(
           links.begin(), links.end(), [vertex](const auto& link) { return link.second == vertex; });
       if (matched[output] || (vertex != match.vertex && links_in > (match.model ? 1 : 0))) {
-        decline("node " + text(vertex), "it has more than one producer (fan-in)");
+        q.mistake = several_producers(match_output_name(view, vertex));
         return q;
       }
       matched[output] = true;
@@ -1609,9 +1649,11 @@ Qualification qualify(const DataflowGraphView& view) {
   }
   for (std::size_t o = 0; o < q.outputs.size(); ++o) {
     if (!matched[o] && fed[q.outputs[o]] != 1U) {
-      decline("node " + text(q.outputs[o]), fed[q.outputs[o]] == 0U
-                                                ? "it is connected to no Input"
-                                                : "it has more than one producer (fan-in)");
+      if (fed[q.outputs[o]] == 0U) {
+        decline("node " + text(q.outputs[o]), "it is connected to no Input");
+      } else {
+        q.mistake = several_producers(match_output_name(view, q.outputs[o]));
+      }
       return q;
     }
   }
@@ -2436,6 +2478,20 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
     config.outputs[o].names = output_names(view, q.outputs[o]);
   }
   std::string shared = shared_name(config.inputs, "input");
+  // Inputs without a name share their default one, which the program never wrote.
+  if (const auto unnamed =
+          std::count_if(q.inputs.begin(), q.inputs.end(),
+                        [&](std::size_t vertex) {
+                          const auto* input =
+                              dynamic_cast<const Input*>(view.vertices[vertex].get());
+                          return input && input->endpoint_name().empty() &&
+                                 shared.find("'" + input->user_label() + "'") != std::string::npos;
+                        });
+      unnamed > 1) {
+    throw std::runtime_error("the graph has " + std::to_string(unnamed) +
+                             " Inputs without a name: give each a name, such as "
+                             "nodes::Input(\"left\"), and push to it by that name");
+  }
   if (shared.empty()) {
     shared = shared_name(config.outputs, "output");
   }
