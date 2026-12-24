@@ -2007,7 +2007,7 @@ if (NOT video_sender_adaptive_ingress_e2e_test IN_LIST PIPELINESESSION_TEST_BLAC
       COMMAND video_sender_adaptive_ingress_e2e_test --scenario encoder_${encoder_case})
     simaneat_append_ctest_env(${encoder_test_name})
     set_tests_properties(${encoder_test_name} PROPERTIES
-      LABELS "strict;e2e;codec;encoder;video_sender"
+      LABELS "strict;e2e;codec;encoder;video_sender;gstreamer"
       RESOURCE_LOCK "accelerator-device;udp"
       TIMEOUT 120)
   endforeach()
@@ -2024,7 +2024,7 @@ if (NOT video_sender_adaptive_ingress_e2e_test IN_LIST PIPELINESESSION_TEST_BLAC
         --height ${shape_height})
     simaneat_append_ctest_env(${shape_test_name})
     set_property(TEST ${shape_test_name} APPEND PROPERTY
-      LABELS "strict;long;e2e;codec;video_sender;arbitrary_shape;real_media")
+      LABELS "strict;long;e2e;codec;video_sender;arbitrary_shape;real_media;gstreamer")
     set_property(TEST ${shape_test_name} APPEND PROPERTY
       ENVIRONMENT "SIMA_TEST_IS_LONG=1")
     set_property(TEST ${shape_test_name} APPEND PROPERTY
@@ -3481,6 +3481,9 @@ if (NOT resnet50_modelpack_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   )
   append_pipeline_test_env(resnet50_modelpack_jpeg)
   append_pipeline_test_env(resnet50_modelpack_rtsp)
+  # It is served by Graph::run_rtsp, an RTSP server of GStreamer's, which the Dataflow backend
+  # refuses (unit_backend_setting_test).
+  set_property(TEST resnet50_modelpack_rtsp APPEND PROPERTY LABELS "gstreamer")
   set_property(TEST resnet50_modelpack_direct
     APPEND PROPERTY ENVIRONMENT "SIMA_RTSP_PORT_BASE=8557"
   )
@@ -3489,7 +3492,7 @@ if (NOT resnet50_modelpack_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   )
   set_property(TEST resnet50_modelpack_rtsp APPEND PROPERTY RESOURCE_LOCK "rtsp")
   set_property(TEST resnet50_modelpack_rtsp
-    APPEND PROPERTY ENVIRONMENT "SIMA_RTSP_PORT_BASE=8567"
+    APPEND PROPERTY ENVIRONMENT "SIMA_TEST_BACKEND=gstreamer" "SIMA_RTSP_PORT_BASE=8567"
   )
 endif()
 
@@ -4230,8 +4233,8 @@ if (SIMANEAT_DATAFLOW_LINKED)
     set_property(TEST ${_h0_test}_gstreamer APPEND PROPERTY LABELS "gstreamer")
   endforeach()
 endif()
-# Eight tests build or assert GStreamer's own objects, not a backend's behaviour (two more, below in the
-# list, each with its reason): they interpose gst_*
+# Eight tests build or assert GStreamer's own objects, not a backend's behaviour (those below in the
+# list say what they need of it): they interpose gst_*
 # calls, make GstBuffer/GstSample storage themselves, read a launch fragment or the element registry,
 # or require StorageKind::GstSample / a GstBuffer holder. Their one executable selects the GStreamer
 # backend (support/select_gstreamer_backend.cpp); the test sources are unchanged. What a customer sees
@@ -4252,7 +4255,16 @@ if (SIMANEAT_DATAFLOW_LINKED)
       caps_negotiation_matrix_regression_test
       # Inspects GStreamer's pipelines and the GstVideoMeta of each result. The same Nodes run on
       # both backends in unit_dataflow_image_nodes_test.
-      image_transform_ev_test)
+      image_transform_ev_test
+      # Encodes the frames that it pushes, and reads the encoded pictures from an Output. The Dataflow
+      # backend encodes a camera's frames only (unit_dataflow_video_sender_test).
+      video_sender_adaptive_ingress_e2e_test
+      # Served by Graph::run_rtsp, an RTSP server of GStreamer's, which the Dataflow backend refuses
+      # (unit_backend_setting_test).
+      rtsp_keyframe_frame_loss_test rtsp_pull_frame_test unit_graph_rtsp_port_range_test
+      # Its results go as a GstSample into a pipeline of its own that draws them. A Dataflow Run
+      # gives no GstSample; unit_dataflow_boxdecode_route_test compares the boxes on both.
+      core_scheduler_yolov8_render_integration_test)
     if (TARGET ${_gstreamer_only_test} AND TEST ${_gstreamer_only_test})
       target_sources(${_gstreamer_only_test} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/support/select_gstreamer_backend.cpp)
