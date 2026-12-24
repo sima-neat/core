@@ -898,7 +898,7 @@ void refused(const Model& model, const std::vector<cv::Mat>& images,
 void sample_format(const std::string& archive, const std::vector<cv::Mat>& images,
                    const std::vector<Frame>& expected) {
   const auto named = [&](ImageSpec::PixelFormat format) {
-    cv::Mat pixels = images[0];
+    cv::Mat pixels = images[0].clone(); // the rows after this one read the picture too
     if (format == ImageSpec::PixelFormat::RGB) {
       cv::cvtColor(images[0], pixels, cv::COLOR_BGR2RGB);
     }
