@@ -1166,7 +1166,7 @@ run.save_json(report, "run-after.json")
 | `run.stats` | 整個生命週期內的輸入、輸出、丟棄和延遲的高階計數器。 |
 | `run.graph_metrics.counters` | 匯出的執行或測量時間範圍的輸入、輸出和丟棄。 |
 | `run.graph_metrics.window` | 匯出包含 `MeasureReport` 時，所測量的時間範圍。 |
-| `run.node_metrics` / `run.plugin_metrics_unattributed` | 在啟用詳細計時時，哪些階段佔據了最多的執行時間。 |
+| `run.node_metrics` / `run.plugin_metrics_unattributed` | 在啟用詳細計時時，哪些階段佔據了最多的執行時間。 在 Dataflow 後端，`run.node_metrics` 為空。 |
 | `run.path_timing` | 在收集路徑計時資料時，邊緣/路徑的計時。 |
 | `run.graph_metrics.power` | 是否收集了功耗資料，或者是否跳過、停用或無法使用。 |
 

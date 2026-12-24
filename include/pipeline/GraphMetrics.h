@@ -82,7 +82,7 @@ struct GraphMetricsReport {
   std::string aggregation = "run_lifetime";
   std::string latency_semantics = "sum_element_residency";
   std::string throughput_counting = "all_pulled_outputs";
-  std::vector<GraphNodeMetrics> node_metrics;
+  std::vector<GraphNodeMetrics> node_metrics; ///< Per node; empty on the Dataflow backend.
 };
 
 GraphMetricsReport build_graph_metrics_report_run_lifetime(const Run& run,

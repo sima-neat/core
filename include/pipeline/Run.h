@@ -497,8 +497,9 @@ struct MeasureCounters {
   /// Frames an overflow policy dropped. Under `OverflowPolicy::KeepLatest` with several Outputs,
   /// the accepted frames that the Output which missed most did not get.
   std::uint64_t inputs_dropped = 0;
-  /// On the Dataflow backend: the results that an Output with OutputOptions::drop dropped, and those
-  /// that only one of several Outputs did not get. GStreamer does not count what an Output drops.
+  /// On the Dataflow backend: the results that an Output with OutputOptions::drop dropped, and
+  /// those that only one of several Outputs did not get. GStreamer does not count what an Output
+  /// drops.
   std::uint64_t outputs_dropped = 0;
 };
 
@@ -560,7 +561,7 @@ struct MeasureReport {
   std::vector<MeasurePluginLatency> plugin_latency_unattributed;
   std::vector<MeasureEdgeLatency> edge_latency;
   std::vector<MeasureEdgeLatency> edge_latency_unattributed;
-  std::vector<GraphNodeMetrics> node_metrics;
+  std::vector<GraphNodeMetrics> node_metrics; ///< Per node; empty on the Dataflow backend.
   MeasurePathTiming path_timing;
 
   std::string plugin_latency_status;  ///< off, collected, unavailable, or failed.

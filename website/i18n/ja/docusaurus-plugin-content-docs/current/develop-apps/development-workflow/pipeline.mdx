@@ -1154,7 +1154,7 @@ run.save_json(report, "run-after.json")
 | `run.stats` | ライフタイムにわたる入力、出力、ドロップ、および遅延の集計値（高レベルカウンター）。 |
 | `run.graph_metrics.counters` | エクスポートされた実行または測定ウィンドウにおける、入力、出力、およびドロップされたデータ。 |
 | `run.graph_metrics.window` | エクスポートに`MeasureReport`が含まれる期間を計測します。 |
-| `run.node_metrics` / `run.plugin_metrics_unattributed` | 詳細なタイミング計測を有効にしたとき、どのステージがランタイムの大部分を占めていましたか？ |
+| `run.node_metrics` / `run.plugin_metrics_unattributed` | 詳細なタイミング計測を有効にしたとき、どのステージがランタイムの大部分を占めていましたか？ Dataflow バックエンドでは `run.node_metrics` は空です。 |
 | `run.path_timing` | パスタイミングデータが収集されたときの、エッジ/パスのタイミング。 |
 | `run.graph_metrics.power` | 電源が収集されたか、スキップされたか、無効化されたか、または利用できなかったか。 |
 

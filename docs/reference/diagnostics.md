@@ -159,7 +159,7 @@ The export keeps scopes explicit:
 
 - `run.graph_metrics.throughput_fps` is the graph-level headline. `run.graph_metrics.power` is
   filled only by the deprecated `RunOptions::enable_board_power()`; use `TelemetryMonitor` instead.
-- `run.node_metrics[]` contains node/plugin latency only; node/plugin power is intentionally absent.
+- `run.node_metrics[]` contains node/plugin latency only; node/plugin power is intentionally absent. It is empty on the Dataflow backend.
 - `latency_semantics` and `aggregation` tell you whether values are run-lifetime or measured-window deltas.
 - `plugin_metrics_unattributed[]` preserves kernel/plugin rows that could not be mapped to exactly one node.
 

@@ -148,7 +148,7 @@ std::cout << report.to_text() << telemetry;
 내보내기는 범위를 명확하게 유지합니다.
 
 - `run.graph_metrics.throughput_fps`는 그래프 수준의 주요 지표입니다. `run.graph_metrics.power`는 더 이상 사용되지 않는 `RunOptions::enable_board_power()`를 사용할 때만 채워집니다. 대신 `TelemetryMonitor`를 사용하십시오.
-- `run.node_metrics[]`에는 노드/플러그인의 지연 시간만 포함되며, 노드/플러그인의 전력 소비량은 의도적으로 포함되지 않습니다.
+- `run.node_metrics[]`에는 노드/플러그인의 지연 시간만 포함되며, 노드/플러그인의 전력 소비량은 의도적으로 포함되지 않습니다. Dataflow 백엔드에서는 비어 있습니다.
 - `latency_semantics`와 `aggregation`은 값이 프로그램 실행 기간 동안의 값인지, 아니면 특정 시간 간격 동안 측정된 값인지 알려줍니다.
 - `plugin_metrics_unattributed[]`는 정확히 하나의 노드에 매핑되지 않은 커널/플러그인 행을 보존합니다.
 

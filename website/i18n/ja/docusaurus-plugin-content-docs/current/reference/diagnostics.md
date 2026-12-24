@@ -148,7 +148,7 @@ std::cout << report.to_text() << telemetry;
 エクスポートは、スコープを明確に保ちます。
 
 - `run.graph_metrics.throughput_fps`は、グラフ全体の主要な指標です。`run.graph_metrics.power`は、非推奨の`RunOptions::enable_board_power()`を使用した場合にのみ値が設定されます。代わりに`TelemetryMonitor`を使用してください。
-- `run.node_metrics[]` には、ノード/プラグインの遅延のみが含まれており、ノード/プラグインの消費電力は意図的に含まれていません。
+- `run.node_metrics[]` には、ノード/プラグインの遅延のみが含まれており、ノード/プラグインの消費電力は意図的に含まれていません。 Dataflow バックエンドでは空です。
 - `latency_semantics`と`aggregation`は、値がプログラム実行期間全体の値であるか、測定された特定の時間間隔における変化量であるかを示します。
 - `plugin_metrics_unattributed[]` は、正確に1つのノードにマッピングできなかったカーネル/プラグインの行を保持します。
 

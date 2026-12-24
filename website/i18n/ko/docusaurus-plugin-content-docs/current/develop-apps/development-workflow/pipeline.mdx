@@ -1169,7 +1169,7 @@ run.save_json(report, "run-after.json")
 | `run.stats` | 수명 주기 동안의 입력, 출력, 손실, 지연 시간 관련 고급 카운터. |
 | `run.graph_metrics.counters` | 내보낸 실행 또는 측정된 창에 대한 입력, 출력 및 삭제 항목입니다. |
 | `run.graph_metrics.window` | 내보내기에 `MeasureReport`가 포함될 때 측정되는 시간 범위를 의미합니다. |
-| `run.node_metrics` / `run.plugin_metrics_unattributed` | 자세한 타이밍 측정이 활성화되었을 때 런타임에서 어떤 단계가 가장 많은 시간을 소요했습니까? |
+| `run.node_metrics` / `run.plugin_metrics_unattributed` | 자세한 타이밍 측정이 활성화되었을 때 런타임에서 어떤 단계가 가장 많은 시간을 소요했습니까? Dataflow 백엔드에서는 `run.node_metrics`가 비어 있습니다. |
 | `run.path_timing` | 경로 타이밍 데이터가 수집된 시점의 엣지/경로 타이밍. |
 | `run.graph_metrics.power` | 전원이 수집되었는지, 건너뛰었는지, 비활성화되었는지, 또는 사용할 수 없는 상태였는지 여부. |
 

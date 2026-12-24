@@ -1184,7 +1184,7 @@ A run export is useful because it ties topology, runtime options, and measuremen
 | `run.stats` | Lifetime inputs, outputs, drops, and latency high-level counters. |
 | `run.graph_metrics.counters` | Inputs, outputs, and drops for the exported run or measured window. |
 | `run.graph_metrics.window` | The measured time window when the export includes a `MeasureReport`. |
-| `run.node_metrics` / `run.plugin_metrics_unattributed` | Which stages dominated runtime when detailed timing was enabled. |
+| `run.node_metrics` / `run.plugin_metrics_unattributed` | Which stages dominated runtime when detailed timing was enabled. `run.node_metrics` is empty on the Dataflow backend. |
 | `run.path_timing` | Edge/path timing when path timing data was collected. |
 | `run.graph_metrics.power` | Whether power was collected, skipped, disabled, or unavailable. |
 
