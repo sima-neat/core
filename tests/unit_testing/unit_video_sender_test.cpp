@@ -79,6 +79,16 @@ RUN_TEST(
       }
 
       {
+        // #1002: an unset profile follows neatencoder's own default, not baseline.
+        simaai::neat::SimaEncodeOptions encode;
+        for (const auto& opt : {VideoSenderOptions::H264RtpUdpFromRaw(1280, 720, 30),
+                                VideoSenderOptions::FromRaw(encode)}) {
+          require_contains(VideoSender(opt).describe_backend(), "enc-profile=main",
+                           "VideoSender default H.264 profile must be main");
+        }
+      }
+
+      {
         auto legacy = VideoSenderOptions::H264RtpUdpFromRaw(640, 360, 30);
         legacy.encoder.profile = "MAIN";
         legacy.encoder.level = "3.1";
@@ -321,6 +331,22 @@ RUN_TEST(
           require_neat_error([&] { (void)VideoSender(sender); },
                              simaai::neat::error_codes::kOptionOutOfRange,
                              "VideoSender: MJPEG does not accept legacy video encoder overrides");
+          // A profile is refused before and after the factory. After it, the default value
+          // cannot be told apart from an unset one, so it is accepted and not emitted.
+          sender = VideoSenderOptions::FromRaw(encode);
+          sender.encoder.profile = "baseline";
+          require_neat_error([&] { (void)VideoSender(sender); },
+                             simaai::neat::error_codes::kOptionOutOfRange,
+                             "VideoSender: MJPEG does not accept legacy video encoder overrides");
+          sender.encoder.profile = "main";
+          require(VideoSender(sender).describe_backend().find("enc-profile=") == std::string::npos,
+                  "JPEG sender at the default profile must emit none");
+          for (const char* profile : {"baseline", "main"}) {
+            encode.profile = profile;
+            require_neat_error([&] { (void)VideoSenderOptions::FromRaw(encode); },
+                               simaai::neat::error_codes::kOptionOutOfRange,
+                               "SimaEncode: MJPEG does not accept bitrate, rate control, profile");
+          }
         }
       }
       {
