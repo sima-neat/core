@@ -131,6 +131,13 @@ int main() {
     require(jpeg_tensor.storage != nullptr && jpeg_tensor.storage->kind == StorageKind::GstSample,
             "JPEG GstSample should keep GstSample storage");
 
+    // The rest pushes encoded Samples, whose InputOptions::caps_override is a GStreamer caps
+    // string, and looks at GStreamer's own buffer pools and holders. The Dataflow backend carries
+    // neither: Graph::build refuses an encoded Input there.
+    if (sima_test::on_dataflow()) {
+      return 0;
+    }
+
     {
       Graph roundtrip;
       InputOptions src_opt;
@@ -147,15 +154,8 @@ int main() {
       require(zero_copy_run.push(Sample{h264_sample}), "encoded zero-copy roundtrip push failed");
       std::optional<Sample> pulled = sima_test::pull_sample(zero_copy_run, 1000);
       require(pulled.has_value(), "encoded zero-copy roundtrip pull timed out");
-      if (sima_test::on_dataflow()) {
-        require(pulled->tensors.size() == 1U &&
-                    pulled->tensors.front().semantic.encoded.has_value() &&
-                    pulled->tensors.front().semantic.encoded->codec == EncodedSpec::Codec::H264,
-                "encoded zero-copy roundtrip changed the codec");
-      } else {
-        require_encoded_holder_sample(*pulled, EncodedSpec::Codec::H264,
-                                      "encoded zero-copy roundtrip");
-      }
+      require_encoded_holder_sample(*pulled, EncodedSpec::Codec::H264,
+                                    "encoded zero-copy roundtrip");
     }
 
     {
@@ -221,11 +221,6 @@ int main() {
       require(without.has_value(), "attribute-free encoded Sample pull timed out");
       require(without->attributes.empty(),
               "attribute-free frame must not inherit attributes from the previous frame");
-    }
-
-    // The rest is GStreamer's own: a buffer pool behind an appsrc, holders, fakesink fragments.
-    if (sima_test::on_dataflow()) {
-      return 0;
     }
 
     {

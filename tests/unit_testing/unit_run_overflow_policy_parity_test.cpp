@@ -422,8 +422,16 @@ void named_input_backpressure(simaai::neat::OverflowPolicy policy, Topology topo
     if (fanout)
       require_tensor_pair(run.pull("copy", std::chrono::milliseconds(2000)).value(), expected);
   };
-  for (int id = 0; id < accepted; ++id) {
-    drain(replace && id == accepted - 1 ? 128 : id);
+  // KeepLatest over the frames that wait at the Input. GStreamer's Queue nodes are queues of their
+  // own behind that place, and the newest frame of it is replaced. On Dataflow they are part of the
+  // same link, whose oldest frame goes: the pulls then begin at a later frame, and end at the
+  // newest.
+  const bool one_link = topology == Topology::QueuedFanout && sima_test::on_dataflow();
+  for (int id = replace && one_link ? 1 : 0; id < accepted; ++id) {
+    drain(replace && !one_link && id == accepted - 1 ? 128 : id);
+  }
+  if (replace && one_link) {
+    drain(128);
   }
   require(run.try_push(retry), "input must accept the timed-out sample after draining");
   run.close_input();

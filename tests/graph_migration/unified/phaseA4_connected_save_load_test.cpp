@@ -4,6 +4,7 @@
 #include "nodes/io/Input.h"
 #include "support/pull_sample.h"
 #include "test_main.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 #include <cstdlib>
@@ -105,6 +106,9 @@ RUN_TEST("graph_migration_phaseA4_connected_save_load_test", [] {
     simaai::neat::Graph loaded = simaai::neat::Graph::load(path.string());
     require(loaded.describe().find("combine=RoundRobin") != std::string::npos,
             "loaded connected graph should preserve RoundRobin CombinePolicy");
+    if (sima_test::on_dataflow()) {
+      return; // it runs no Combine that hands on its inputs' items one by one
+    }
 
     simaai::neat::Run run = loaded.build();
     simaai::neat::Sample left = graph_phase3_test::make_tensor_sample(910, "");

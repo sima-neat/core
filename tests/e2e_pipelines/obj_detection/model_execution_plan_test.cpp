@@ -317,13 +317,16 @@ int main(int argc, char** argv) {
       RunOptions run_options;
       run_options.output_memory = OutputMemory::ZeroCopy;
       auto run = graph.build(native_seed, run_options);
-      if (!gstreamer) { // no build plan to read the views from: the Model names them
-        const auto specs = native_model.output_specs();
+      if (!gstreamer) { // no build plan to read the views from: the Model's own plan names them
+        const json plan = parse_plan(native_model.execution_plan(native_seed, {}, run_options),
+                                     "the MLA-only Model's plan");
+        const json& views = plan.at("edges").back().at("tensors");
         const auto outputs = run.run(native_seed, 30000);
-        require(specs.size() > 1 && outputs.size() == specs.size(),
+        require(views.size() > 1 && outputs.size() == views.size(),
                 "MLA-only output must preserve every typed view instead of the raw carrier");
         for (std::size_t i = 0; i < outputs.size(); ++i) {
-          require(outputs[i].dtype == TensorDType::Int8 && outputs[i].shape == specs[i].shape,
+          require(outputs[i].dtype == TensorDType::Int8 && views[i].at("dtype") == "int8" &&
+                      outputs[i].shape == views[i].at("shape").get<std::vector<std::int64_t>>(),
                   "MLA-only output must preserve its native dtype and shape");
         }
         run.close();

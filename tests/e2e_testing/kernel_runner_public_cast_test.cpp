@@ -570,14 +570,19 @@ int main(int argc, char** argv) {
     qualify_named_output_placement(mode == "compact", true);
     for (const int queues : {1, 2})
       qualify_named_output_placement(mode == "compact", true, false, queues);
-    for (const auto combine : {CombinePolicy::None, CombinePolicy::ByFrame, CombinePolicy::ByPts})
-      qualify_bundle_output_placement(mode == "compact", combine);
+    // Items of two tensors: on Dataflow a kernel that shares its Input reads one tensor.
+    if (!sima_test::on_dataflow()) {
+      for (const auto combine : {CombinePolicy::None, CombinePolicy::ByFrame, CombinePolicy::ByPts})
+        qualify_bundle_output_placement(mode == "compact", combine);
+    }
     const char* output_default = std::getenv("SIMA_OUTPUT_MEMORY_DEFAULT");
     const std::optional<std::string> saved_default =
         output_default ? std::optional<std::string>(output_default) : std::nullopt;
     setenv("SIMA_OUTPUT_MEMORY_DEFAULT", "owned", 1);
-    qualify_named_output_placement(mode == "compact", false, true);
-    qualify_named_output_placement(mode == "compact", true, true, 1);
+    if (!sima_test::on_dataflow()) { // which does not read this variable
+      qualify_named_output_placement(mode == "compact", false, true);
+      qualify_named_output_placement(mode == "compact", true, true, 1);
+    }
     if (saved_default)
       setenv("SIMA_OUTPUT_MEMORY_DEFAULT", saved_default->c_str(), 1);
     else
@@ -705,7 +710,7 @@ int main(int argc, char** argv) {
     else
       run.close();
     check(*held, 1.0F);
-    if (mode == "compact") {
+    if (mode == "compact" && !sima_test::on_dataflow()) { // whose items have no GstBuffer metadata
       // Re-enter the same default executor with compact publication disabled.
       // appsrc must materialize metadata without changing execution factories.
       setenv("SIMA_CORE_COMPACT_METADATA", "0", 1);

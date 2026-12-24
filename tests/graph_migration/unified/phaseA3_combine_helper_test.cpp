@@ -236,7 +236,9 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
                             "CombinePolicy::None should fail for multiple producers");
   }
 
-  {
+  // RoundRobin hands on the items of its inputs one by one, in the order they arrive. The Dataflow
+  // backend refuses it (unit_dataflow_endpoints_test).
+  if (gstreamer) {
     simaai::neat::Graph rr = simaai::neat::graphs::Combine({"left", "right"}, "combined",
                                                            simaai::neat::CombinePolicy::RoundRobin);
     simaai::neat::Run run = rr.build();
@@ -265,7 +267,7 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
     run.close();
   }
 
-  {
+  if (gstreamer) {
     simaai::neat::Graph rr = simaai::neat::graphs::Combine({"left", "right"}, "combined",
                                                            simaai::neat::CombinePolicy::RoundRobin);
     simaai::neat::Run run = rr.build();
@@ -289,7 +291,7 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
     run.close();
   }
 
-  {
+  if (gstreamer) {
     simaai::neat::Graph rr = simaai::neat::graphs::Combine({"left", "right"}, "combined",
                                                            simaai::neat::CombinePolicy::RoundRobin);
     simaai::neat::Run run = rr.build();
@@ -323,7 +325,7 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
     run.close();
   }
 
-  {
+  if (gstreamer) {
     simaai::neat::Graph source_left("left");
     source_left.add(simaai::neat::nodes::Input("left"));
     simaai::neat::Graph source_right("right");
