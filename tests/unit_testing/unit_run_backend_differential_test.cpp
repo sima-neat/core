@@ -1163,18 +1163,14 @@ void compare_multi(const MultiVariant& v, const MultiOutcome& gst, const MultiOu
                          attributes_text(d.attributes));
     c.equal<std::string>(i, "attributes vs pushed", attributes_text(item.attributes),
                          attributes_text(d.attributes));
+    c.equal<int>(i, "kind", static_cast<int>(g.kind), static_cast<int>(d.kind));
+    c.equal<int>(i, "tensor slot", g.has_tensor, d.has_tensor);
+    c.equal<std::size_t>(i, "tensors slot", g.tensors, d.tensors);
     if (fan_out && item.verb == Verb::Sample) {
-      c.excluded(
-          i, "kind/tensor/tensors/media_type/payload_tag",
-          std::to_string(static_cast<int>(g.kind)) + "/" + std::to_string(g.has_tensor) + "/" +
-              std::to_string(g.tensors) + "/'" + g.media_type + "'/'" + g.payload_tag + "'",
-          std::to_string(static_cast<int>(d.kind)) + "/" + std::to_string(d.has_tensor) + "/" +
-              std::to_string(d.tensors) + "/'" + d.media_type + "'/'" + d.payload_tag + "'",
-          "GStreamer's FanOut returns the pushed Sample; Dataflow its projection (H0 3.5)");
+      c.excluded(i, "media_type/payload_tag", "'" + g.media_type + "'/'" + g.payload_tag + "'",
+                 "'" + d.media_type + "'/'" + d.payload_tag + "'",
+                 "GStreamer's FanOut returns the pushed Sample, which may name neither");
     } else {
-      c.equal<int>(i, "kind", static_cast<int>(g.kind), static_cast<int>(d.kind));
-      c.equal<int>(i, "tensor slot", g.has_tensor, d.has_tensor);
-      c.equal<std::size_t>(i, "tensors slot", g.tensors, d.tensors);
       c.equal<std::string>(i, "media_type", g.media_type, d.media_type);
       c.equal<std::string>(i, "payload_tag", g.payload_tag, d.payload_tag);
     }

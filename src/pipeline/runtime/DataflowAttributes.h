@@ -66,6 +66,9 @@ public:
     std::string caps_string;
     int output_index = -1;
     int logical_output_index = -1;
+    /// Pushed as a Sample of kind Tensor into an Input that feeds several Outputs: a pulled Sample
+    /// is one too, on GStreamer because it is the pushed one.
+    bool in_tensor = false;
     /// For the results of a route that has no image stage: those facts are the stage's own. Of the
     /// first tensor that has some, for all, as on GStreamer. Null: none has.
     std::shared_ptr<const PreprocessRuntimeMeta> preprocess;

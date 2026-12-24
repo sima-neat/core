@@ -4136,6 +4136,7 @@ if (SIMANEAT_DATAFLOW_LINKED)
       graph_migration_phase4_named_endpoint_api_test
       graph_migration_phaseA1_connected_fragment_import_test
       graph_migration_connect_shared_names_test
+      graph_migration_phaseA3_branch_helper_test
       graph_migration_phaseA3_combine_helper_test
       graph_migration_phaseA4_connected_introspection_test
       graph_migration_phaseA4_connected_save_load_test

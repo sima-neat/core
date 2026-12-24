@@ -485,6 +485,19 @@ void beside(sima_test::Reference& ref) {
           sima_test::bytes_digest(tensors_from_sample(s, true).at(0).copy_dense_bytes_tight()));
     }
   }
+  // Pushed in Sample::tensor, a frame comes back there; the Node's result is what it always is.
+  Sample one;
+  one.kind = SampleKind::Tensor;
+  one.tensor = int8({1, 8, 8, 4}, 1);
+  one.frame_id = 7;
+  require(run.push("in", one), "beside: push of Sample::tensor");
+  for (const char* name : {"floats", "raw"}) {
+    Sample s;
+    require(run.pull(name, 20000, s) == PullStatus::Ok && s.frame_id == 7, "beside: its pull");
+    ref.equal("beside.form." + std::string(name), sima_test::text(s.kind) +
+                                                      sima_test::text(s.tensor.has_value()) +
+                                                      sima_test::text(s.tensors.size()));
+  }
   run.close();
 }
 

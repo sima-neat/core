@@ -511,7 +511,11 @@ public:
       TensorList tensors = std::move(out.tensors);
       tensors.clear();
       out = item_sample(*bound, std::move(message), std::move(tensors));
-      restore(id, o, 0, !bound->binding.pulled, out.tensors, &out, taken);
+      if (restore(id, o, 0, !bound->binding.pulled, out.tensors, &out, taken)) {
+        out.kind = SampleKind::Tensor;
+        out.tensor = std::move(out.tensors.front());
+        out.tensors.clear();
+      }
       // Of an Input's one Output, whose item a GStreamer pull reads from its buffer. Of several it
       // is the pushed Sample itself (restore).
       if (!bound->binding.pulled && !slots_[o].match && !ports_[slots_[o].port]->fan_out()) {
@@ -979,22 +983,25 @@ private:
 
   // An item pulled from Output `o` (of a match: its branch), `id` its carried_frame_id: when that
   // is a key, puts what the item said back into its tensors and its Sample
-  // (DataflowAttributes::Item). `passed`: they are what was pushed, not a stage's.
-  void restore(std::int64_t id, std::size_t o, std::size_t branch, bool passed, TensorList& tensors,
+  // (DataflowAttributes::Item). `passed`: they are what was pushed, not a stage's. Returns whether
+  // it was pushed in a Sample's `tensor`.
+  bool restore(std::int64_t id, std::size_t o, std::size_t branch, bool passed, TensorList& tensors,
                Sample* sample, Taken& taken) {
     if (!DataflowAttributes::is_key(id)) [[likely]] {
-      return;
+      return false;
     }
     std::optional<DataflowAttributes::Item> item = attributes_.find(id, {o, branch});
     if (!item) {
       taken.lost_attributes = true;
-      return;
+      return false;
     }
     const bool own = passed && item->own;
+    const bool in_tensor = passed && item->in_tensor;
     std::move(*item).give(tensors, passed, sample);
     if (own && sample) { // the Sample's own words for the same facts
       codec::say_media(tensors.front().semantic, *sample);
     }
+    return in_tensor;
   }
 
   // Item `k` of a match: of a Combine, whether its number is the first one's.
@@ -1026,7 +1033,8 @@ private:
                          " frames beside what Queue nodes hold, and this one waited while more "
                          "were pushed. Pull every Output "
                          "that the Input feeds, or push without Sample::attributes, dts_ns, "
-                         "duration_ns, caps_string and Semantic::preprocess, and tensors that "
+                         "duration_ns, caps_string and Semantic::preprocess, in Sample::tensors, "
+                         "and tensors that "
                          "state the layout, quantization and colour space of the first. The next "
                          "pull goes on"));
     return PullStatus::Error;
@@ -1238,9 +1246,15 @@ private:
     const bool own = !stage && (!bound || !dataflow_says_bound(bound->binding, pushed.tensors));
     std::optional<DataflowAttributes::Item> item =
         DataflowAttributes::Item::of(pushed.tensors, pushed.sample, port.fan_out(), own);
-    if (!item) [[likely]] {
+    const bool in_tensor =
+        port.fan_out() && pushed.sample && pushed.sample->kind == SampleKind::Tensor;
+    if (!item && !in_tensor) [[likely]] {
       return publish_item(port, pushed);
     }
+    if (!item) {
+      item.emplace(); // the rest of what a pull gives is what it gives without
+    }
+    item->in_tensor = in_tensor;
     item->frame_id = codec::proposed_frame_id(pushed.proposal, stage);
     pushed.key = attributes_.keep(port.index(), std::move(*item));
     try {
