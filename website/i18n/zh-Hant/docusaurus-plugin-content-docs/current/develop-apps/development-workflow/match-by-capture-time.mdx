@@ -319,8 +319,8 @@ scores = run.pull_result("scores", 1000)
 </CodeTabs>
 
 - **`Input` 的名稱就是模型輸入的名稱。**`match.inputs()` 會列出這些名稱。沒有選項的 `Input` 會從模型取得形狀與型別；若宣告了其他張量，則會在建置時遭到拒絕。
-- **結果的時間是其中最舊項目的時間**，`frame_id` 和 `stream_name` 則來自您最先連接的分支。
-- **若要與一個已儲存的視角匹配，請重複使用它的項目**：`route.reuse_last = {{"encoding1", any_age}, {"descriptors1", any_age}}`，其中 `any_age = std::chrono::milliseconds::max()`。在 Python 中：`route.reuse_last = {"encoding1": None, "descriptors1": None}`。請先 push 這些項目，其時間不得晚於第一個影格的時間。在此之前 push 到其他輸入的內容不會產生結果，而逾時的 pull 會指出哪個輸入尚未提供項目。此時結果的 `frame_id` 來自第一個不在 `reuse_last` 中的分支。
+- **結果的時間是其中最舊項目的時間**，`frame_id`、`stream_name` 和[屬性](/develop-apps/advanced-concepts/frame_attributes#pushed-frames)則來自您最先連接的分支。
+- **若要與一個已儲存的視角匹配，請重複使用它的項目**：`route.reuse_last = {{"encoding1", any_age}, {"descriptors1", any_age}}`，其中 `any_age = std::chrono::milliseconds::max()`。在 Python 中：`route.reuse_last = {"encoding1": None, "descriptors1": None}`。請先 push 這些項目，其時間不得晚於第一個影格的時間。在此之前 push 到其他輸入的內容不會產生結果，而逾時的 pull 會指出哪個輸入尚未提供項目。此時結果的 `frame_id`、`stream_name` 和屬性來自第一個不在 `reuse_last` 中的分支。
 - **請 push 位於 `TensorMemory::DSP` 的張量**：模型不需複製即可讀取。位於 CPU 記憶體的張量會在 push 時遭到拒絕。
 - 若要不使用時間、一次 push 所有輸入，請使用 `Model::build`，且不要設定 `match_within`。
 

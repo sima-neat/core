@@ -2451,10 +2451,11 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
         return config;
       }
     }
+    // First, so that its other Models are checked against the tensor that a matching one gives it.
+    fit_matched_input(config, i);
     if (!models.empty() && !plan_input_models(view, q, models, config, input, why)) {
       return config;
     }
-    fit_matched_input(config, i);
     // A declared shape allows Run::alloc, whose slot the application holds while a push takes
     // another: the pool is sized for both.
     input.feed_loans = input.input.shape.empty() ? 1U : 2U;

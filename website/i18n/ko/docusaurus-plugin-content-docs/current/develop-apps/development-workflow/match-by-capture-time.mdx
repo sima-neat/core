@@ -319,8 +319,8 @@ scores = run.pull_result("scores", 1000)
 </CodeTabs>
 
 - **`Input`의 이름은 모델 입력의 이름과 같습니다.** `match.inputs()`가 그 목록을 알려 줍니다. 옵션이 없는 `Input`은 형상과 자료형을 모델에서 가져옵니다. 다른 텐서를 선언한 것은 빌드할 때 거부됩니다.
-- **결과의 시각은 가장 오래된 항목의 시각입니다.** `frame_id`와 `stream_name`은 가장 먼저 연결한 브랜치의 것입니다.
-- **저장해 둔 하나의 뷰와 매칭하려면 그 항목을 다시 사용하세요**: `route.reuse_last = {{"encoding1", any_age}, {"descriptors1", any_age}}`. 여기서 `any_age = std::chrono::milliseconds::max()`입니다. Python에서는 `route.reuse_last = {"encoding1": None, "descriptors1": None}`입니다. 이 항목들을 첫 프레임보다 늦지 않은 시각으로 먼저 push하세요. 그 전에 다른 입력에 push한 것에서는 결과가 나오지 않으며, 시간이 초과된 pull은 아직 항목을 주지 않은 입력의 이름을 알려 줍니다. 이때 결과의 `frame_id`는 `reuse_last`에 없는 첫 번째 브랜치의 것입니다.
+- **결과의 시각은 가장 오래된 항목의 시각입니다.** `frame_id`, `stream_name`, [속성](/develop-apps/advanced-concepts/frame_attributes#pushed-frames)은 가장 먼저 연결한 브랜치의 것입니다.
+- **저장해 둔 하나의 뷰와 매칭하려면 그 항목을 다시 사용하세요**: `route.reuse_last = {{"encoding1", any_age}, {"descriptors1", any_age}}`. 여기서 `any_age = std::chrono::milliseconds::max()`입니다. Python에서는 `route.reuse_last = {"encoding1": None, "descriptors1": None}`입니다. 이 항목들을 첫 프레임보다 늦지 않은 시각으로 먼저 push하세요. 그 전에 다른 입력에 push한 것에서는 결과가 나오지 않으며, 시간이 초과된 pull은 아직 항목을 주지 않은 입력의 이름을 알려 줍니다. 이때 결과의 `frame_id`, `stream_name`, 속성은 `reuse_last`에 없는 첫 번째 브랜치의 것입니다.
 - **`TensorMemory::DSP`에 있는 텐서를 push하세요.** 모델이 복사 없이 읽습니다. CPU 메모리에 있는 텐서는 push할 때 거부됩니다.
 - 시각 없이 모든 입력을 함께 push하려면 `match_within`을 설정하지 않고 `Model::build`를 사용하세요.
 

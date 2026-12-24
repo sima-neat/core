@@ -319,8 +319,8 @@ scores = run.pull_result("scores", 1000)
 </CodeTabs>
 
 - **An `Input` has the name of the model's input.** `match.inputs()` lists them. An `Input` without options takes the shape and type from the model; one that declares another tensor is refused at build.
-- **A result has the time of its oldest item**, and the `frame_id` and `stream_name` of the branch you connected first.
-- **To match against one stored view, use its items again**: `route.reuse_last = {{"encoding1", any_age}, {"descriptors1", any_age}}`, with `any_age = std::chrono::milliseconds::max()`. In Python: `route.reuse_last = {"encoding1": None, "descriptors1": None}`. Push these items first, with a time that is not later than the first frame's. What you push into the other inputs before that gives no result, and a pull that times out names the input that has given no item yet. The result then has the `frame_id` of the first branch that is not in `reuse_last`.
+- **A result has the time of its oldest item**, and the `frame_id`, `stream_name` and [attributes](/develop-apps/advanced-concepts/frame_attributes#pushed-frames) of the branch you connected first.
+- **To match against one stored view, use its items again**: `route.reuse_last = {{"encoding1", any_age}, {"descriptors1", any_age}}`, with `any_age = std::chrono::milliseconds::max()`. In Python: `route.reuse_last = {"encoding1": None, "descriptors1": None}`. Push these items first, with a time that is not later than the first frame's. What you push into the other inputs before that gives no result, and a pull that times out names the input that has given no item yet. The result then has the `frame_id`, `stream_name` and attributes of the first branch that is not in `reuse_last`.
 - **Push tensors in `TensorMemory::DSP`**: the model reads them without a copy. A push refuses a tensor in CPU memory.
 - To push all inputs together, without times, use `Model::build` and leave `match_within` unset.
 

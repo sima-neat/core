@@ -32,6 +32,7 @@
 #include <exception>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -238,6 +239,41 @@ void matched_inputs(Model& model) {
     check_result(run, expected[kFrames + f], first, first, "a reused item " + std::to_string(f));
   }
   run.close();
+
+  // The first input goes to an Output as well, where its items come out as pushed. A result has the
+  // attributes of the item that gives its frame_id: here not those of the branch connected first.
+  const Graph graph = model.graph(route);
+  const auto seen = nodes::Input(names[0]);
+  Graph app;
+  app.connect(nodes::Input(names[1]), graph);
+  app.connect(seen, graph).connect(seen, nodes::Output("seen"));
+  app.connect(graph, nodes::Output("results"));
+  Run both = app.build(RunOptions{});
+  const auto push = [&both](const std::string& name, const Tensor& tensor,
+                            const std::string& note) {
+    Sample sample = make_tensor_sample(name, tensor);
+    sample.frame_id = tensor.stamp().frame_id;
+    sample.pts_ns = tensor.stamp().source_time.ns;
+    sample.attributes = {{"note", note}};
+    require(both.push(name, sample), "a push into " + name);
+  };
+  push(names[1], at(frames[0][1], 0, 5, "kept"), "kept");
+  for (std::size_t f = 0; f < kFrames; ++f) {
+    const std::string what = "beside an Output, item " + std::to_string(f);
+    push(names[0], at(frames[f][0], 1000 * static_cast<std::int64_t>(f + 1U), 50, "first"), what);
+    const std::map<std::string, Bytes> outputs{{"seen", bytes_of({frames[f][0]})},
+                                               {"results", expected[kFrames + f]}};
+    for (const auto& [output, bytes] : outputs) {
+      Sample out;
+      PullError error;
+      require(both.pull(output, static_cast<int>(kTimeout.count()), out, &error) == PullStatus::Ok,
+              what + ", " + output + ": " + error.message);
+      require(out.attributes == decltype(out.attributes){{"note", what}} && out.frame_id == 50,
+              what + ", " + output + ": the frame_id and the attributes of the first input's item");
+      require(bytes_of(tensors_from_sample(out)) == bytes, what + ", " + output + ": its bytes");
+    }
+  }
+  both.close();
 }
 
 } // namespace
