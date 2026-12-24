@@ -5,7 +5,7 @@
 #include "graph/StageExecutor.h"
 #include "graph/nodes/StageNode.h"
 #include "pipeline/TensorAdapters.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 #include <chrono>
@@ -107,6 +107,7 @@ void require_pool_held(GstBufferPool* pool) {
 } // namespace
 
 RUN_TEST("hybrid_graph_fanout_test", [] {
+  sima_test::select_backend();
   simaai::neat::gst_init_once();
   namespace dma = simaai::scheduler::client::dma;
   dma::Error error;

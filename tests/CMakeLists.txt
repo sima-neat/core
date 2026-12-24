@@ -328,6 +328,27 @@ if (TARGET _pyneat_core)
   add_dependencies(compile_core_python_tests _pyneat_core)
 endif()
 
+# These tests are about the internal graph API (graph/GraphBuild.h, not installed) and the segments
+# GStreamer cuts a Graph into. Both exist on the GStreamer backend only, so each is one GStreamer row.
+set(SIMANEAT_GSTREAMER_ONLY_TESTS
+  stress_graph_execution_test
+  stress_graph_strict_sync_join_race_test
+  unit_graph_backpressure_timeout_test
+  unit_graph_internal_boundary_pts_test
+  unit_graph_run_option_validation_test
+  unit_graph_stop_sequencing_test
+)
+foreach(test
+    graph_deterministic_routing_regression_test
+    hybrid_graph_basic_test
+    hybrid_graph_bundle_test
+    hybrid_graph_fanout_test
+    hybrid_graph_multistream_scheduler_test
+    hybrid_graph_stage_model_test
+    stage_routing_regression_test)
+  list(APPEND SIMANEAT_GSTREAMER_ONLY_TESTS ${test} graph_migration_legacy_${test})
+endforeach()
+
 # ------------------------------------------------------------------------------
 # Helper: add strict test executable + ctest entry
 # ------------------------------------------------------------------------------
@@ -379,6 +400,10 @@ function(add_pipeline_test_strict name)
   endif()
 
   set_property(TEST ${name} APPEND PROPERTY LABELS "strict")
+
+  if (name IN_LIST SIMANEAT_GSTREAMER_ONLY_TESTS)
+    set_property(TEST ${name} APPEND PROPERTY ENVIRONMENT "SIMA_TEST_BACKEND=gstreamer")
+  endif()
 
   message(STATUS "  [tests] Added strict test executable: ${name}")
 

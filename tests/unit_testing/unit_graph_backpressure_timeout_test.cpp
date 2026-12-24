@@ -2,7 +2,7 @@
 #include "graph/GraphBuild.h"
 #include "graph/StageExecutor.h"
 #include "graph/nodes/StageNode.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 #include <chrono>
@@ -82,6 +82,7 @@ std::shared_ptr<simaai::neat::graph::Node> make_fanout_node() {
 } // namespace
 
 RUN_TEST("unit_graph_backpressure_timeout_test", [] {
+  sima_test::select_backend();
   simaai::neat::graph::Graph g;
   auto fan = g.add(make_fanout_node());
   auto sink_a = g.add(make_pass_node("sink_a"));

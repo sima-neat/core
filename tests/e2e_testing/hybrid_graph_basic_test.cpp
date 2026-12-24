@@ -6,7 +6,7 @@
 #include "nodes/common/Output.h"
 #include "nodes/common/VideoConvert.h"
 #include "pipeline/internal/TensorUtil.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 #include <gst/gst.h>
@@ -143,6 +143,7 @@ std::shared_ptr<simaai::neat::graph::Node> make_pass_node(const std::string& lab
 } // namespace
 
 RUN_TEST("hybrid_graph_basic_test", [] {
+  sima_test::select_backend();
   simaai::neat::graph::Graph g;
 
   auto pipe_in = g.add(std::make_shared<simaai::neat::graph::nodes::PipelineNode>(

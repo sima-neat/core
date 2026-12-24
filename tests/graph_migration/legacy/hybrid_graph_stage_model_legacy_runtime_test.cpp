@@ -4,7 +4,7 @@
 #include "model/Model.h"
 #include "asset_utils.h"
 #include "model_archive_fixture_utils.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 #include <cstring>
@@ -96,6 +96,7 @@ sima_test::ModelArchiveFixture make_fixture() {
 } // namespace
 
 RUN_TEST("graph_migration_legacy_hybrid_graph_stage_model_test", [] {
+  sima_test::select_backend();
   const auto fixture = make_fixture();
   const std::string tar = fixture.tar_path;
 

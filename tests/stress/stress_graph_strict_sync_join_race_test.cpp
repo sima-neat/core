@@ -3,7 +3,7 @@
 #include "graph/StrictSync.h"
 #include "graph/nodes/JoinBundle.h"
 #include "graph_test_utils.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 
 #include <algorithm>
 #include <atomic>
@@ -33,6 +33,7 @@ int clamp_iters(int value) {
 
 RUN_TEST(
     "stress_graph_strict_sync_join_race_test", ([] {
+      sima_test::select_backend();
       using simaai::neat::graph::Graph;
       using simaai::neat::graph::GraphRun;
       using simaai::neat::graph::GraphRunOptions;

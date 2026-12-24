@@ -3,7 +3,7 @@
 #include "graph/StageExecutor.h"
 #include "graph_test_utils.h"
 #include "graph/nodes/StageNode.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 
 #include <memory>
 #include <string>
@@ -103,6 +103,7 @@ RoutedFrames run_once(const std::vector<RouteCase>& cases) {
 } // namespace
 
 RUN_TEST("graph_migration_legacy_graph_deterministic_routing_regression_test", ([] {
+           sima_test::select_backend();
            const std::vector<RouteCase> cases = {
                RouteCase{.stream_id = "cpu-main", .port_name = "cpu", .to_mla = false},
                RouteCase{.stream_id = "mla-main", .port_name = "mla", .to_mla = true},

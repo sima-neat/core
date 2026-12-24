@@ -2,7 +2,7 @@
 #include "graph/GraphBuild.h"
 #include "graph/StageExecutor.h"
 #include "graph/nodes/StageNode.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 #include <memory>
@@ -47,6 +47,7 @@ std::shared_ptr<simaai::neat::graph::Node> make_pass_node(const std::string& lab
 } // namespace
 
 RUN_TEST("unit_graph_run_option_validation_test", [] {
+  sima_test::select_backend();
   simaai::neat::graph::Graph g;
   auto pass = g.add(make_pass_node("only"));
   (void)pass;

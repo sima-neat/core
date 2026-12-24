@@ -5,7 +5,7 @@
 #include "graph/nodes/StageNode.h"
 #include "nodes/common/Output.h"
 #include "nodes/common/VideoConvert.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 #include <atomic>
@@ -107,6 +107,7 @@ bool wait_for_entered(const std::shared_ptr<BlockState>& s, int timeout_ms) {
 } // namespace
 
 RUN_TEST("unit_graph_stop_sequencing_test", ([] {
+           sima_test::select_backend();
            using namespace simaai::neat;
 
            EnvVarGuard stop_timeout("SIMA_GRAPH_STOP_TIMEOUT_MS", "1");

@@ -9,7 +9,7 @@
 #include "pipeline/Graph.h"
 #include "pipeline/internal/Diagnostics.h"
 #include "pipeline/runtime/RunCore.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 #include <cstdint>
@@ -222,6 +222,7 @@ void public_input_timeline_survives_internal_boundary() {
 } // namespace
 
 RUN_TEST("unit_graph_internal_boundary_pts_test", ([] {
+           sima_test::select_backend();
            setenv("SIMA_GST_RUN_INSERT_BOUNDARIES", "1", 1);
            setenv("SIMA_GST_BOUNDARY_PROBES", "1", 1);
 

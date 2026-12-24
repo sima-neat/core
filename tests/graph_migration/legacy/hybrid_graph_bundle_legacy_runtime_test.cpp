@@ -4,7 +4,7 @@
 #include "graph/nodes/PipelineNode.h"
 #include "graph/nodes/StageNode.h"
 #include "nodes/common/Output.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 namespace {
@@ -58,6 +58,7 @@ std::shared_ptr<simaai::neat::graph::Node> make_bundle_node() {
 } // namespace
 
 RUN_TEST("graph_migration_legacy_hybrid_graph_bundle_test", [] {
+  sima_test::select_backend();
   simaai::neat::graph::Graph g;
 
   auto stage = g.add(make_bundle_node());

@@ -2,7 +2,7 @@
 #include "graph/GraphBuild.h"
 #include "graph/StageExecutor.h"
 #include "graph/nodes/StageNode.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 #include <memory>
@@ -86,6 +86,7 @@ struct RouteCase {
 } // namespace
 
 RUN_TEST("stage_routing_regression_test", ([] {
+           sima_test::select_backend();
            simaai::neat::graph::Graph g;
            const auto router = g.add(make_routing_node());
            const auto cpu_sink = g.add(make_pass_node("cpu_sink"));

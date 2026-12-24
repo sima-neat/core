@@ -3,7 +3,7 @@
 #include "graph/StageExecutor.h"
 #include "graph/nodes/StageNode.h"
 #include "graph/nodes/StreamScheduler.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 #include <deque>
@@ -126,6 +126,7 @@ private:
 } // namespace
 
 RUN_TEST("hybrid_graph_multistream_scheduler_test", [] {
+  sima_test::select_backend();
   simaai::neat::graph::Graph g;
 
   simaai::neat::graph::nodes::StreamSchedulerOptions opt;

@@ -2,7 +2,7 @@
 #include "graph/GraphBuild.h"
 #include "graph/StageExecutor.h"
 #include "graph/nodes/StageNode.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 #include <algorithm>
@@ -95,6 +95,7 @@ std::shared_ptr<simaai::neat::graph::Node> make_fanout_node() {
 } // namespace
 
 RUN_TEST("stress_graph_execution_test", [] {
+  sima_test::select_backend();
   const int iters = clamp_iters(env_int("SIMA_STRESS_ITERS", 200));
   const int cycles = std::max(1, iters / 40);
   const int frames_per_cycle = std::max(10, std::min(200, iters));
