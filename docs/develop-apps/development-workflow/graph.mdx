@@ -441,8 +441,8 @@ On the Dataflow backend, the default, a `Combine` takes one of these:
 
 | Branches | Which items meet |
 | --- | --- |
-| One `Input`, itself and through its models | Every item meets its own results, even when your numbers repeat or go back. The `Input` must declare its shape. |
-| Several `Input`s, each itself, through a model, or both | Items with equal numbers. When there is a model, every `Input` must declare its shape. |
+| One `Input`, itself and through its models and processing nodes | Every item meets its own results, even when your numbers repeat or go back. The `Input` must declare its shape. |
+| Several `Input`s, each itself, through a model or a processing node, or both | Items with equal numbers. When there is a model or a node, every `Input` must declare its shape. |
 | One camera's frames and the results of its model | Each frame meets its own result. A frame that the model did not take is left out. |
 
 Two cameras, or a camera and an `Input`, number their frames separately: match them with `match_within`.

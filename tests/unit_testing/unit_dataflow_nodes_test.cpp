@@ -4,8 +4,9 @@
 // elsewhere. Rows (--row=<name> runs one): dequant, casts, argmax, voxelize and track_klt (several
 // inputs and outputs, kernel constants), preproc (its input's size from the build), held (more
 // results kept than a stage has slots), declared (a shape and no seed), first_item (neither),
-// beside (an Output of the Input's own), mistake (the same error on both backends), refused (what
-// Dataflow does not carry says what to do), every_node (any Node builds or says why).
+// beside (an Output of the Input's own), combined (what a Node gives and what is pushed, by
+// frame_id), mistake (the same error on both backends), refused (what Dataflow does not carry says
+// what to do), every_node (any Node builds or says why).
 
 #include "builder/Node.h"
 #include "neat/nodes.h"
@@ -393,6 +394,42 @@ void beside(sima_test::Reference& ref) {
   run.close();
 }
 
+// What a Node gives combined with what is pushed: into its own Input, then into another one.
+void combined(sima_test::Reference& ref) {
+  for (const bool two : {false, true}) {
+    GraphOptions options;
+    options.processcvu_requested_run_target = g_target;
+    const auto in = nodes::Input("in", declared({1, 8, 8, 4}));
+    const auto other = two ? nodes::Input("other", declared({1, 8, 8, 4})) : in;
+    Graph floats;
+    floats.add(dequant());
+    floats.add(nodes::Output("floats"));
+    const auto raw = nodes::Output("raw");
+    const auto pair = nodes::Output("pair", {.combine_policy = CombinePolicy::ByFrame});
+    Graph g(options);
+    g.connect(in, floats).connect(other, raw).connect(floats, pair).connect(raw, pair);
+    Run run = g.build();
+    for (const int f : {0, 1, 3, 2}) { // the numbers go back once
+      if (two) {
+        require(run.push("other", stamped({int8({1, 8, 8, 4}, f + 7)}, f)), "combined: push other");
+      }
+      require(run.push("in", stamped({int8({1, 8, 8, 4}, f)}, f)), "combined: push");
+      Sample s;
+      require(run.pull("pair", 20000, s) == PullStatus::Ok && s.fields.size() == 2U,
+              "combined: pull");
+      for (const Sample& field : s.fields) {
+        ref.equal((two ? "combined, two inputs." : "combined.") + std::to_string(f) +
+                      field.stream_label,
+                  std::vector<std::string>{
+                      std::to_string(s.frame_id), std::to_string(field.frame_id), field.stream_id,
+                      sima_test::bytes_digest(
+                          tensors_from_sample(field, true).at(0).copy_dense_bytes_tight())});
+      }
+    }
+    run.close();
+  }
+}
+
 std::string build_error(Graph g, const TensorList& seed) {
   try {
     (void)(seed.empty() ? g.build() : g.build(seed));
@@ -534,6 +571,7 @@ int main(int argc, char** argv) {
     row("first_item", [&] { first_item(ref); });
     row("declared", [&] { declared_input(ref); });
     row("beside", [&] { beside(ref); });
+    row("combined", [&] { combined(ref); });
     row("mistake", [&] { mistake(ref); });
     if (sima_test::on_dataflow()) {
       row("refused", refused);
