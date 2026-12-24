@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -29,6 +30,8 @@ struct OrderedPublicInputContract {
   std::vector<PublicInputTensorSpec> inputs;
 };
 
+void validate_ordered_public_input(const OrderedPublicInputContract& contract,
+                                   std::span<const Tensor> tensors);
 void validate_ordered_public_input(const OrderedPublicInputContract& contract,
                                    const Sample& sample);
 void validate_ordered_public_input(const OrderedPublicInputContract& contract,

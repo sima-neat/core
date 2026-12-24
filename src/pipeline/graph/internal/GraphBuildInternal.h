@@ -258,6 +258,9 @@ void session_build_compile_contracts(BuildResult* build_result,
                                      std::vector<std::shared_ptr<Node>>* apply_nodes = nullptr);
 
 void session_build_apply_derived_input_contracts(std::vector<std::shared_ptr<Node>>* nodes);
+// Tells every Node behind the Input what it will read, as the build of `sample` does.
+void session_build_apply_input_contract(const std::vector<std::shared_ptr<Node>>& nodes,
+                                        const Sample& sample);
 
 InputStream
 session_build_run_input_stream_internal(const std::vector<std::shared_ptr<Node>>& nodes,

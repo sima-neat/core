@@ -38,6 +38,7 @@
 #include "pipeline/internal/InputStream.h"
 #include "pipeline/internal/SampleUtil.h"
 #include "pipeline/runtime/DataflowMatchRun.h"
+#include "pipeline/runtime/DataflowGraphCompiler.h"
 #include "pipeline/runtime/DataflowModelRoute.h"
 #include "pipeline/runtime/DataflowTensorCodec.h"
 #include "pipeline/runtime/RunAllocation.h"
@@ -214,13 +215,18 @@ DataflowInputPort::Bound::~Bound() = default;
 
 DataflowInputPort::DataflowInputPort(const DataflowPortContext& run, std::size_t index)
     : run_(run), index_(index), config_(run.config.inputs[index]),
-      stream_(run.streams.intern(config_.default_stream)),
-      device_(pipeline_internal::is_device_input_memory(
-                  pipeline_internal::legacy_input_memory_target(config_.input)) ||
-              (config_.model && !config_.model->inputs.empty())) {
+      stream_(run.streams.intern(config_.default_stream)) {
   for (const std::size_t o : config_.outputs) {
     lossy_block_ = lossy_block_ || run_.config.outputs[o].terminal_drop;
   }
+  load_route();
+}
+
+void DataflowInputPort::load_route() {
+  device_.store(pipeline_internal::is_device_input_memory(
+                    pipeline_internal::legacy_input_memory_target(config_.input)) ||
+                    (config_.model && !config_.model->inputs.empty()),
+                std::memory_order_relaxed);
   if (!config_.models.empty()) { // loaded with their matches (add_dataflow_matches)
     routes_ = static_cast<std::uint32_t>(config_.models.size());
     first_route_link_ = static_cast<std::uint32_t>(config_.outputs.size());
@@ -242,7 +248,29 @@ DataflowInputPort::DataflowInputPort(const DataflowPortContext& run, std::size_t
 // lent by alloc(), keep their pool alive on the runtime's retirement list.
 DataflowInputPort::~DataflowInputPort() = default;
 
-void DataflowInputPort::bind_at_build(std::span<const Tensor> seed) {
+void DataflowInputPort::plan_first(DataflowInputConfig& config, std::span<const Tensor> item,
+                                   const char* where) {
+  std::lock_guard<std::mutex> lock(plan_mu_);
+  if (!unplanned()) {
+    return; // another push's item was first
+  }
+  if (config.ordered) {
+    pipeline_internal::validate_ordered_public_input(*config.ordered, item);
+  }
+  pipeline_internal::DataflowNotCarried why;
+  if (!plan_dataflow_input_route(config, config.unplanned->route, config.unplanned->options, item,
+                                 &why)) {
+    pipeline_internal::throw_dataflow_not_carried(where, why);
+  }
+  load_route();
+  bind_to(item, where, /*at_build=*/false);
+  planned_.store(true, std::memory_order_release);
+}
+
+void DataflowInputPort::bind_to(std::span<const Tensor> seed, const char* where, bool at_build) {
+  if (at_build && config_.unplanned) {
+    return;
+  }
   std::string why;
   Tensor view;
   if (config_.model && !config_.model->inputs.empty()) {
@@ -253,26 +281,26 @@ void DataflowInputPort::bind_at_build(std::span<const Tensor> seed) {
   }
   if (config_.model && seed.size() == 1U &&
       &dataflow_model_input_view(*config_.model, seed.front(), view) == &view) {
-    // A seed without the leading unit axes of the first stage's tensor binds as that tensor.
+    // A seed without some unit axes of the first stage's tensor binds as that tensor.
     seed = std::span<const Tensor>(&view, 1);
   }
   std::optional<DataflowInputBinding> binding =
       config_.model && !config_.model->inputs.empty()
           ? std::nullopt
-          : bind_dataflow_item(config_.input, seed, &why,
-                               {run_.config.where.c_str(), error_codes::kInputShape});
+          : bind_dataflow_item(config_.input, seed, &why, {where, error_codes::kInputShape});
   if (!binding && why.empty() && seed.empty() && config_.model) {
     // A model route binds at the build from what its first stage takes, so that the model, its
     // kernels and the pools are the build's (a refusal is the build's error, never a push's).
     binding = bind_dataflow_item(dataflow_model_input_contract(*config_.model, config_.input), {},
-                                 &why, {run_.config.where.c_str(), error_codes::kInputShape});
+                                 &why, {where, error_codes::kInputShape});
   }
   if (!why.empty()) {
     pipeline_internal::throw_dataflow_not_carried(
-        run_.config.where, {error_codes::kInputShape,
-                            "Input " + dataflow_names_text(config_.names) +
-                                (seed.empty() ? " as declared" : " with this seed"),
-                            why});
+        where, {error_codes::kInputShape,
+                "Input " + dataflow_names_text(config_.names) +
+                    (seed.empty() ? " as declared"
+                                  : (at_build ? " with this seed" : " with this first item")),
+                why});
   }
   if (binding && config_.model && !seed.empty()) {
     // A seed the model's first stage does not take binds nothing here: the build's preflight
@@ -286,7 +314,9 @@ void DataflowInputPort::bind_at_build(std::span<const Tensor> seed) {
   }
   if (binding) {
     std::lock_guard<std::mutex> lock(mu_);
-    bind_locked(std::move(*binding), run_.config.where.c_str(), /*at_build=*/true);
+    if (at_build || !(run_.stopped.load(std::memory_order_relaxed) || closed())) {
+      bind_locked(std::move(*binding), where, at_build);
+    }
   }
 }
 

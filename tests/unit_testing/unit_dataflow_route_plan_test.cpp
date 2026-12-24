@@ -1202,7 +1202,7 @@ void invocations(const Invocations& v) {
   {
     Ask a = v.a65;
     a.manifest = only(v.a65.manifest, {2});
-    declines(a, "tensors the application pushes, one each",
+    declines(a, "is not the whole of a buffer of the stage",
              "the heads' dequantizations alone (views of one buffer)");
   }
 }

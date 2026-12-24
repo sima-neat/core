@@ -29,6 +29,9 @@ DataflowPushOutcome DataflowInputPort::device_push_packed(const DataflowPushItem
   const std::span<const Tensor> item = pushed.tensors;
   const char* const where = pushed.where;
   const bool block = pushed.block;
+  if (config_.ordered) {
+    pipeline_internal::validate_ordered_public_input(*config_.ordered, item);
+  }
   // The item is the model's inputs: one dense tensor each, of the input's dtype and bytes.
   check_dataflow_packed_item(route, item, where);
   // Core's rules over the whole item, by their own functions: the handoff's storage limit, asked
@@ -70,8 +73,8 @@ DataflowPushOutcome DataflowInputPort::device_push_packed(const DataflowPushItem
   if (const std::size_t copied = copy_dataflow_packed_item(route, item, loan.bytes());
       copied != item.size()) {
     dataflow_codec::throw_input_shape(
-        std::string(where) + ": the bytes of the model's input " + std::to_string(copied) + " (" +
-        route.inputs[copied].name +
+        std::string(where) + ": the bytes of " + config_.model->owner() + "'s input " +
+        std::to_string(copied) + " (" + route.inputs[copied].name +
         ") cannot be read by the CPU, which brings a frame's tensors into one buffer (Dataflow "
         "backend)");
   }
@@ -137,7 +140,7 @@ DataflowPushOutcome DataflowInputPort::device_push_joined(Bound& b, const Datafl
                    reinterpret_cast<std::uint8_t*>(loans[k].bytes().data()), feed.slot_bytes)) {
       give_back();
       dataflow_codec::throw_input_shape(
-          std::string(pushed.where) + ": the bytes of the model's input " +
+          std::string(pushed.where) + ": the bytes of " + config_.model->owner() + "'s input " +
           std::to_string(feed.item) + " (" + config_.model->inputs[feed.item].name +
           ") cannot be read by the CPU, which copies a tensor that is not device memory the "
           "route's first stage reads (Dataflow backend)");

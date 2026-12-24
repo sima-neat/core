@@ -1361,8 +1361,11 @@ the planner asks for the `NodeContractProvider` interface, never for a kind of n
 the contracts of the route's nodes as GStreamer's build does, with the seed (or a tensor of the
 Input's declared shape and dtype) as the ingress sample, and reads each stage's operator from the
 kernel request in the resulting manifest (`dataflow_model_manifest`). So a new kernel node needs a
-contract and a kernel request, and no change in the planner. A node whose stage has no kernel
-request, or whose contract does not compile without a tensor, is refused at the build.
+contract and a kernel request, and no change in the planner. One operator runs all the kernels of
+a stage: the tensors of a pushed frame lie in one buffer with the kernels' constants behind them,
+and the published tensors in another. A node whose stage has no kernel request is refused at the
+build. A node whose contract does not compile without a tensor, behind an Input that declares no
+shape and without a seed, is planned for the first item pushed (`DataflowInputPort::plan_first`).
 
 The TensorList verbs work on both runtimes; no `Run` verb takes or returns a single Tensor
 except `alloc`. `push(list)` and `push(name, list)` push one item: one tensor is a leaf,

@@ -617,10 +617,10 @@ DataflowPushOutcome DataflowInputPort::push_combined(const DataflowPushItem& ite
   if (route && item.tensors.size() == 1U) {
     pushed.tensors = {&dataflow_model_input_view(*route, item.tensors.front(), view), 1};
   }
-  if (device_ && item.may_wrap) {
+  if (device() && item.may_wrap) {
     enforce_device_visible_tensors_or_throw(pushed.tensors, item.where);
   }
-  return push(pushed, device_, 0U, /*combined=*/true);
+  return push(pushed, device(), 0U, /*combined=*/true);
 }
 
 DataflowPushOutcome DataflowInputPort::into_combine(Bound& b, const DataflowPushItem& pushed,

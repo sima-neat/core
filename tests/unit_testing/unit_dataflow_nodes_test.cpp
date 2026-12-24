@@ -1,10 +1,11 @@
 // Processing Nodes that a program puts into a Graph itself, without a Model: the same graph and the
 // same frames on both backends, compared with GStreamer's record (support/backend_selection.h).
 // The kernels run on the A65; --target=<GraphOptions::processcvu_requested_run_target> runs them
-// elsewhere. Rows (--row=<name> runs one): dequant, casts, voxelize and track_klt (several inputs
-// and outputs, kernel constants), declared (a shape and no seed), beside
-// (an Output of the Input's own), mistake (the same error on both backends), refused (what Dataflow
-// does not carry says what to do), every_node (any Node builds or says why).
+// elsewhere. Rows (--row=<name> runs one): dequant, casts, argmax, voxelize and track_klt (several
+// inputs and outputs, kernel constants), preproc (its input's size from the build), held (more
+// results kept than a stage has slots), declared (a shape and no seed), first_item (neither),
+// beside (an Output of the Input's own), mistake (the same error on both backends), refused (what
+// Dataflow does not carry says what to do), every_node (any Node builds or says why).
 
 #include "builder/Node.h"
 #include "neat/nodes.h"
@@ -93,10 +94,9 @@ Sample stamped(const TensorList& tensors, int frame) {
 
 using MakeFrame = std::function<TensorList(int frame)>;
 
-// The tensors a frame publishes, all of what a program can read of each but its place in memory,
-// which is each backend's own: the names and their order, the types, and the bytes. A kernel that
-// says how much of a tensor it filled (`filled`: the bytes of published tensor i of `all`) leaves
-// the rest as it was.
+// The tensors a frame publishes: their names, order and types, each one's place in the result, and
+// the bytes. A kernel that says how much of a tensor it filled (`filled`: the bytes of published
+// tensor i of `all`) leaves the rest as it was.
 using Filled = std::function<std::size_t(const TensorList& all, std::size_t i)>;
 void published(const std::string& at, const TensorList& all, sima_test::Reference& ref,
                const Filled& filled) {
@@ -106,11 +106,13 @@ void published(const std::string& at, const TensorList& all, sima_test::Referenc
     const std::string one = all.size() == 1U ? at : at + "." + std::to_string(i);
     ref.equal(one + ".tensor", sima_test::text(t.dtype) + sima_test::text(t.shape) +
                                    sima_test::text(t.layout) +
-                                   sima_test::text(t.semantic.quant.has_value()));
+                                   sima_test::text(t.semantic.quant.has_value()) +
+                                   (t.semantic.tess ? "tess " + t.semantic.tess->format : ""));
     if (all.size() > 1U) {
       ref.equal(one + ".route",
                 std::vector<std::string>{t.route.name, std::to_string(t.route.logical_index),
-                                         std::to_string(t.route.route_slot)});
+                                         std::to_string(t.route.route_slot),
+                                         std::to_string(t.byte_offset)});
     }
     std::vector<std::uint8_t> bytes = t.copy_dense_bytes_tight();
     if (filled) {
@@ -120,13 +122,26 @@ void published(const std::string& at, const TensorList& all, sima_test::Referenc
   }
 }
 
-std::vector<std::string> digests(const TensorList& all) {
-  std::vector<std::string> out;
-  for (const Tensor& t : all) {
-    out.push_back(sima_test::bytes_digest(t.copy_dense_bytes_tight()));
+// The results that a program keeps, each with its bytes at the pull: nothing may write them again.
+struct Kept {
+  std::vector<std::pair<TensorList, std::string>> results;
+
+  static std::string digest(const TensorList& all) {
+    std::string out;
+    for (const Tensor& t : all) {
+      out += sima_test::bytes_digest(t.copy_dense_bytes_tight());
+    }
+    return out;
   }
-  return out;
-}
+  void add(const TensorList& all) {
+    results.emplace_back(all, digest(all));
+  }
+  void check(const std::string& key) const {
+    for (const auto& [all, pulled] : results) {
+      require(digest(all) == pulled, key + ": a kept result changed");
+    }
+  }
+};
 
 // kFrames frames through `node`, `seeded` with the first one's like. Everything of a pulled Sample
 // is compared, but for its sequence number: a build's seed takes one on Dataflow. The program
@@ -136,8 +151,7 @@ void frames(const std::string& key, const std::shared_ptr<Node>& node, const Mak
             const Filled& filled = {}) {
   Graph g = line({node}, std::move(in));
   Run run = seeded ? g.build(make(9)) : g.build();
-  std::vector<TensorList> kept;
-  std::vector<std::vector<std::string>> pulled; // each kept tensor's bytes at its pull
+  Kept kept;
   Sample s;
   for (int f = 0; f < kFrames; ++f) {
     const std::string at = key + "." + std::to_string(f);
@@ -147,18 +161,16 @@ void frames(const std::string& key, const std::shared_ptr<Node>& node, const Mak
     ref.equal(at + ".sample", std::vector<std::string>{std::to_string(s.frame_id), s.stream_id,
                                                        s.stream_label, s.media_type, s.payload_tag,
                                                        sima_test::text(s.kind), s.caps_string});
-    kept.push_back(tensors_from_sample(s, true));
-    pulled.push_back(digests(kept.back()));
-    published(at, kept.back(), ref, filled);
+    kept.add(tensors_from_sample(s, true));
+    published(at, kept.results.back().first, ref, filled);
   }
-  for (std::size_t f = 0; f < kept.size(); ++f) {
-    require(digests(kept[f]) == pulled[f], key + ": a later frame wrote into kept tensors");
-  }
-  const TensorList last{kept.front().back()};
-  kept.clear();
+  kept.check(key);
+  Kept last;
+  last.add({kept.results.front().first.back()});
+  kept = {};
   s = {};
   run.close();
-  require(digests(last).back() == pulled.front().back(), key + ": a kept tensor outlives its Run");
+  last.check(key + ", its Run closed");
   std::cout << "[OK] " << key << "\n";
 }
 
@@ -196,6 +208,15 @@ void casts(sima_test::Reference& ref) {
   frames("cast to fp32", nodes::Cast(cast), bf16, ref);
 }
 
+// One tensor in and out, without a format of its own.
+void argmax(sima_test::Reference& ref) {
+  const auto scores = [](int f) {
+    return TensorList{tensor<float>(
+        {4, 6, 5}, f, [](std::uint32_t n) { return static_cast<float>(n * 2654435761U % 997U); })};
+  };
+  frames("argmax", nodes::SimaArgMax(), scores, ref);
+}
+
 Tensor named(const char* name, Tensor t, TensorLayout layout = TensorLayout::Unknown) {
   t.route.name = name;
   t.layout = layout;
@@ -203,7 +224,7 @@ Tensor named(const char* name, Tensor t, TensorLayout layout = TensorLayout::Unk
 }
 
 // Two inputs, three outputs; a frame's pillar count says how many rows of the first two hold one.
-void voxelize(sima_test::Reference& ref) {
+std::shared_ptr<Node> voxelizer() {
   SimaVoxelizeOptions options;
   options.voxel_size = {1.0F, 1.0F, 4.0F};
   options.point_cloud_range = {0.0F, 0.0F, -2.0F, 8.0F, 8.0F, 2.0F};
@@ -211,15 +232,56 @@ void voxelize(sima_test::Reference& ref) {
   options.max_pillars = 24;
   options.max_points_per_pillar = 8;
   options.target = g_target == "CPU" ? SimaKernelTarget::CPU : SimaKernelTarget::DSP;
-  const auto points = [](int f) {
-    return TensorList{
-        named("points",
-              tensor<float>({64, 4}, f,
-                            [](std::uint32_t n) { return static_cast<float>(n % 61U) * 0.125F; })),
-        named("point_count",
-              tensor<std::int32_t>({1}, f, [f](std::uint32_t) { return 64 - 5 * f; }))};
+  return nodes::SimaVoxelize(options);
+}
+
+TensorList points(int f) {
+  return {named("points", tensor<float>({64, 4}, f,
+                                        [](std::uint32_t n) {
+                                          return static_cast<float>(n % 61U) * 0.125F;
+                                        })),
+          named("point_count",
+                tensor<std::int32_t>({1}, f, [f](std::uint32_t) { return 64 - 5 * (f % 10); }))};
+}
+
+void voxelize(sima_test::Reference& ref) {
+  frames("voxelize", voxelizer(), points, ref);
+  // The documented Input of a Node of several tensors.
+  InputOptions in;
+  in.payload_type = PayloadType::Tensor;
+  in.caps_override = "application/vnd.simaai.tensor, representation=(string)tensor-set, "
+                     "storage=(string)tensorbuffer";
+  frames("voxelize, caps", voxelizer(), points, ref, in);
+}
+
+// A program that keeps every result: once the stage's slots are all kept, the next result waits
+// until one is given back, and no kept one changes.
+void held() {
+  constexpr std::size_t kMost = 40;
+  Run run = line({voxelizer()}).build(points(9));
+  Kept kept;
+  PullStatus status = PullStatus::Ok;
+  const auto pull = [&](int timeout_ms) {
+    Sample s;
+    status = run.pull("out", timeout_ms, s);
+    if (status == PullStatus::Ok) {
+      kept.add(tensors_from_sample(s, true));
+    }
   };
-  frames("voxelize", nodes::SimaVoxelize(options), points, ref);
+  for (int f = 0; f < static_cast<int>(kMost) && status == PullStatus::Ok; ++f) {
+    require(run.push("in", stamped(points(f), f)), "held: push");
+    pull(2000);
+  }
+  std::cout << "[held] " << kept.results.size() << " results kept\n";
+  require(kept.results.size() < kMost || !sima_test::on_dataflow(), "held: the slots are bounded");
+  if (status == PullStatus::Timeout) {
+    kept.check("held");
+    kept.results.erase(kept.results.begin());
+    pull(20000);
+  }
+  require(status == PullStatus::Ok, "held: a result given back lets the next one come");
+  kept.check("held");
+  run.close();
 }
 
 // Three inputs and the point count, a constant of the Node; with new features a second kernel, on
@@ -250,17 +312,42 @@ void track_klt(sima_test::Reference& ref) {
     const std::vector<std::uint8_t> bytes = all[i].copy_dense_bytes_tight();
     std::int32_t count = 0;
     std::memcpy(&count, bytes.data(), sizeof(count));
-    return i < 2U ? bytes.size() : 4U * (1U + 3U * static_cast<std::size_t>(count));
+    return i != 2U || all.size() == 2U ? bytes.size()
+                                       : 4U * (1U + 3U * static_cast<std::size_t>(count));
   };
-  for (const bool detect : {false, true}) {
+  // With both, the second kernel's output is published in front of the first one's last.
+  for (const auto& [detect, error] : {std::pair{false, false}, {true, false}, {true, true}}) {
     TrackKLTOptions options;
     options.width = 128;
     options.height = 96;
     options.num_points = 20;
     options.detect_new_features = detect;
-    frames(detect ? "track_klt, new features" : "track_klt", nodes::TrackKLT(options), inputs, ref,
-           {}, true, features);
+    options.publish_error = error;
+    frames(std::string("track_klt") + (detect ? ", new features" : "") + (error ? ", error" : ""),
+           nodes::TrackKLT(options), inputs, ref, {}, true, features);
   }
+}
+
+// The first image says the size and the format that the Node's options leave open.
+void preproc(sima_test::Reference& ref) {
+  if (g_target == "CPU") {
+    std::cout << "[SKIP] preproc: its kernel runs on the EV74 only\n";
+    return;
+  }
+  PreprocOptions options;
+  options.output_shape = {32, 32, 3};
+  options.output_dtype = "INT8";
+  options.q_scale = 1.0;
+  options.q_zp = 0;
+  options.tessellate = false;
+  const auto image = [](int f) {
+    Tensor t = tensor<std::uint8_t>({48, 64, 3}, f,
+                                    [](std::uint32_t n) { return static_cast<std::uint8_t>(n); });
+    t.layout = TensorLayout::HWC;
+    t.semantic.image.emplace().format = ImageSpec::PixelFormat::BGR;
+    return TensorList{t};
+  };
+  frames("preproc", nodes::Preproc(options), image, ref);
 }
 
 void declared_input(sima_test::Reference& ref) {
@@ -268,6 +355,14 @@ void declared_input(sima_test::Reference& ref) {
   frames(
       "declared", dequant(), [&](int f) { return TensorList{int8(in.shape, f)}; }, ref, in,
       /*seeded=*/false);
+}
+
+// The first item pushed says what the Node reads.
+void first_item(sima_test::Reference& ref) {
+  frames(
+      "first item", dequant(), [](int f) { return TensorList{int8({1, 8, 8, 4}, f)}; }, ref, {},
+      /*seeded=*/false);
+  frames("first item, several tensors", voxelizer(), points, ref, {}, /*seeded=*/false);
 }
 
 // One declared Input that feeds a Node and an Output of its own.
@@ -322,7 +417,6 @@ void refused() {
     require_contains(error, text, error);
     std::cout << "[refused] " << error << "\n";
   };
-  says(build_error(line({dequant()}), {}), "declare them with InputOptions::shape and dtype");
   says(build_error(line({dequant(), nodes::Custom("identity")}), seed),
        "it is a GStreamer fragment");
   InputOptions caps;
@@ -432,8 +526,12 @@ int main(int argc, char** argv) {
     };
     row("dequant", [&] { dequants(ref); });
     row("casts", [&] { casts(ref); });
+    row("argmax", [&] { argmax(ref); });
     row("voxelize", [&] { voxelize(ref); });
     row("track_klt", [&] { track_klt(ref); });
+    row("preproc", [&] { preproc(ref); });
+    row("held", held);
+    row("first_item", [&] { first_item(ref); });
     row("declared", [&] { declared_input(ref); });
     row("beside", [&] { beside(ref); });
     row("mistake", [&] { mistake(ref); });

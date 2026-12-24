@@ -89,6 +89,15 @@ void validate_ordered_public_input(const OrderedPublicInputContract& contract,
 }
 
 void validate_ordered_public_input(const OrderedPublicInputContract& contract,
+                                   std::span<const Tensor> tensors) {
+  if (tensors.size() != contract.inputs.size())
+    reject("expected " + std::to_string(contract.inputs.size()) + " tensors, got " +
+           std::to_string(tensors.size()));
+  for (std::size_t slot = 0; slot < tensors.size(); ++slot)
+    validate_member(contract.inputs[slot], tensors[slot], slot);
+}
+
+void validate_ordered_public_input(const OrderedPublicInputContract& contract,
                                    const Sample& sample) {
   // Match tensors_from_sample without allocating or modifying any route/owner.
   const auto visit = [&](auto&& self, const Sample& value, auto&& member) -> void {

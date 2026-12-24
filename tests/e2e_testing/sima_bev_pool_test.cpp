@@ -182,8 +182,7 @@ void retained_plan_handoff() {
         auto first = producer_run.run(bt::calibration_tensors(p.calibration), bt::kTimeoutMs);
         bt::require(first.size() == 1, "retained Plan output arity");
         held_plan = first.front();
-        bt::require(held_plan.storage && held_plan.storage->kind == neat::StorageKind::GstSample &&
-                        held_plan.storage->holder,
+        bt::require(sima_test::keeps_device_memory(held_plan),
                     "Plan handoff lost producer storage owner");
         c.plan = held_plan.copy_payload_bytes();
         // Both formats must describe the independent geometric point/cell map.

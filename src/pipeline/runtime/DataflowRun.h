@@ -14,6 +14,7 @@
 #include "pipeline/GraphOptions.h"
 #include "pipeline/Run.h"
 #include "pipeline/internal/InputStreamStats.h"
+#include "pipeline/internal/OrderedPublicInputContract.h"
 #include "policy/OverflowPolicy.h"
 
 #include <chrono>
@@ -140,6 +141,18 @@ struct DataflowInputConfig {
   /// A model route: the model's stages between this Input and its one Output (Feed -> one
   /// operator per stage -> Fetch). Null: the Input feeds its Outputs directly.
   std::shared_ptr<const DataflowModelRoute> model;
+  bool node = false; ///< `model` is of Nodes of the program's own, no Model's
+  /// A Node of the program's own behind an Input that has neither a declared shape nor a seed:
+  /// `model` is null until the first item is pushed, which it is planned for
+  /// (plan_dataflow_input_route, DataflowInputPort::plan_first).
+  struct Unplanned {
+    std::vector<std::shared_ptr<Node>> route; ///< the Input, its Nodes and its Output
+    GraphOptions options;                     ///< the Graph's
+  };
+  std::shared_ptr<const Unplanned> unplanned;
+  /// What such a Node says of the tensors of a frame (their names and shapes, in order), where it
+  /// says it: every push is checked against it, as on GStreamer.
+  std::optional<pipeline_internal::OrderedPublicInputContract> ordered;
   /// Whether the size the input is bound to (its seed's or first push's) is a capacity, as
   /// GStreamer's push check makes it (misconfig.input_capacity for a larger frame): a model
   /// route's input, and the Input of a linear Graph that declares no payload_type and no

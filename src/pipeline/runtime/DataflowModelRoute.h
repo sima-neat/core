@@ -67,8 +67,8 @@
 //       - out: the MLA's input buffer in front of the MLA stage; at the route's end the stage's
 //         output tensors in their order. A pull returns the published ones as GStreamer's does, a
 //         TensorList of views of the one pulled message (one storage, which each of them keeps).
-//         Where each tensor lies in it is Dataflow's own (GStreamer's stage arena places them by
-//         size: a documented difference).
+//         They lie in it as in GStreamer's stage arena, the largest first; behind the MLA stage
+//         in their order, which is Dataflow's own (a documented difference).
 //     A kernel that reads another's output, a private buffer or per-frame variants, and a kernel
 //     stage behind another one, are not carried.
 //   - A model of several inputs: Model::preprocess(), inference() and what follows, where the pre
@@ -380,8 +380,8 @@ struct DataflowModelRoute {
   /// the buffer; the binding's refusal of a tensor of other bytes says what the buffer is.
   /// 0: the buffer is the tensor.
   std::uint64_t input_padding = 0;
-  /// The first stage is a kernel: a tensor that differs from `input_shape` by leading unit axes
-  /// only is pushed as `input_shape` (GStreamer takes both). On the A65 (`ev74_input` false) it
+  /// The first stage is a kernel: a tensor that differs from `input_shape` by unit axes it leaves
+  /// out only is pushed as `input_shape` (GStreamer takes both). On the A65 (`ev74_input` false) it
   /// reads its input through the CPU's address, so a pushed device tensor is wrapped with one.
   bool kernel_input = false;
   /// The first stage is a kernel on the EV74: it reads by descriptor and reaches linux,cma only.
@@ -389,6 +389,11 @@ struct DataflowModelRoute {
   /// wrapped by its descriptor alone, and a TensorMemory::MLA tensor (the DMS heap) is copied into
   /// a slot, never handed on under the port's kind.
   bool ev74_input = false;
+  /// The stages are a Node of the program's own, no Model's: what messages call it.
+  bool node = false;
+  const char* owner() const noexcept {
+    return node ? "the Node" : "the model";
+  }
   /// The first stage is the image preproc, planned for one frame size: `input_shape` is that
   /// frame as the kernel takes it ([1, height, width, channels]), which the input's port is
   /// fixed at whatever its declaration's bounds allow; a pushed frame of another size, or with
@@ -415,6 +420,9 @@ struct DataflowModelRoute {
     std::vector<std::int64_t> shape;
     std::size_t bytes = 0;
     std::size_t offset = 0;
+    /// Not empty: the kernel reads the tensor in these strides (another order of its axes, or
+    /// padding), and a push brings `bytes` as they lie, of a tensor that has them.
+    std::vector<std::int64_t> strides_bytes;
   };
   /// A model of several inputs: one entry per input, in the model's declared order, which is the
   /// order of a pushed frame's tensors. The port is then one buffer of `input_bytes` bytes
@@ -450,13 +458,13 @@ bool dataflow_has_model_route() noexcept;
 // otherwise: plan_dataflow_route_stages of its manifest (dataflow_model_manifest,
 // DataflowRoutePlan.h), with the board's EV74 asked for a route with a kernel stage on the EV74
 // (soc::ev74_runs_kernels_firmware). The element-name prefix and suffix of `options`, when set,
-// name the stages as GStreamer's build names its elements.
+// name the stages as GStreamer's build names its elements. `node`: DataflowModelRoute::node.
 std::shared_ptr<const DataflowModelRoute>
 plan_dataflow_model_route(const std::vector<std::shared_ptr<Node>>& route,
                           const GraphOptions& options, const InputOptions& declared,
                           std::span<const Tensor> seed, pipeline_internal::DataflowNotCarried* why,
                           const DataflowDecodedFrame* decoded = nullptr,
-                          std::span<const DataflowImageInput> images = {});
+                          std::span<const DataflowImageInput> images = {}, bool node = false);
 
 // What one Run's operators are made with: the loaded model (soc::MlaModel) of an MLA stage and
 // the checked kernel (soc::Kernel) of a kernel stage, one per such stage. Throws NeatError when the
@@ -472,7 +480,7 @@ std::string bind_dataflow_model_input(const DataflowModelRoute& route, const Inp
 
 // What the route's first stage takes, as an Input's declaration that binds the input without a
 // seed: an image of the route's frame format bounded by its port's bound, or, in front of a
-// kernel stage (which takes a pushed tensor with leading unit axes as its own), that stage's
+// kernel stage (which takes a pushed tensor without some of its unit axes as its own), that stage's
 // tensor (its shape and dtype), in `declared`'s memory. `declared` itself otherwise: an image
 // stage planned for a declared frame size, an MLA stage first (a pushed tensor binds it as it is).
 InputOptions dataflow_model_input_contract(const DataflowModelRoute& route,
@@ -480,7 +488,7 @@ InputOptions dataflow_model_input_contract(const DataflowModelRoute& route,
 
 // `tensor` as the route's first stage takes it: `tensor` itself, or, on a route whose first stage
 // is a kernel, a view of the same storage with the stage's shape when the tensor's differs from it
-// by leading unit axes only (a dense, contiguous tensor); `view` holds it.
+// by unit axes that it leaves out only (a dense, contiguous tensor); `view` holds it.
 const Tensor& dataflow_model_input_view(const DataflowModelRoute& route, const Tensor& tensor,
                                         Tensor& view);
 

@@ -4,6 +4,7 @@
 #include "gst/GstHelpers.h"
 #include "pipeline/ErrorCodes.h"
 #include "test_utils.h"
+#include "support/backend_selection.h"
 #include "support/legacy_input_memory_policy.h"
 
 #include <neat.h>
@@ -1450,7 +1451,9 @@ BenchCase make_feature_histogram_batch_guard_case(int width, int height, int num
   c.node = simaai::neat::nodes::FeatureHistogram(opt);
   c.expected_outputs = {{opt.output_name, {opt.batch_size, 256}, simaai::neat::TensorDType::Int32}};
   c.expect_runtime_failure = true;
-  c.expected_error_substring = simaai::neat::error_codes::kMediaCaps;
+  // Dataflow refuses the push itself, by its shape.
+  c.expected_error_substring = sima_test::on_dataflow() ? simaai::neat::error_codes::kInputShape
+                                                        : simaai::neat::error_codes::kMediaCaps;
   return c;
 }
 
@@ -1753,7 +1756,8 @@ bool run_case(const BenchCase& c, int warmup, int iterations, int timeout_ms, in
   const ElementTimingLookup plugin_timing =
       lookup_element_timing_report(measure_report, c.graph_name);
   dump_timing_diag_if_requested(measure_report, c.graph_name, plugin_timing);
-  if (env_flag("SIMA_VISUAL_TPUT_REQUIRE_PROCESSCVU_TIMING", true)) {
+  // GStreamer's own measurement of its element.
+  if (!sima_test::on_dataflow() && env_flag("SIMA_VISUAL_TPUT_REQUIRE_PROCESSCVU_TIMING", true)) {
     require(plugin_timing.samples > 0U && plugin_timing.avg_ms > 0.0,
             c.name + ": processcvu element timing was not captured");
   }
@@ -1778,7 +1782,8 @@ bool run_case(const BenchCase& c, int warmup, int iterations, int timeout_ms, in
 int main() {
   try {
     verify_cpu_feature_selection_reference();
-    require(simaai::neat::element_exists("neatkernelrunner"),
+    sima_test::select_backend();
+    require(sima_test::on_dataflow() || simaai::neat::element_exists("neatkernelrunner"),
             "Missing SIMA processcvu plugin (neatkernelrunner).");
 
     const int warmup = env_int_local("SIMA_VISUAL_TPUT_WARMUP", 2);

@@ -11,7 +11,6 @@
 #include <simaai/scheduler/client/kernel.h>
 
 #include <algorithm>
-#include <array>
 #include <cctype>
 #include <limits>
 #include <stdexcept>
@@ -20,7 +19,6 @@
 namespace simaai::neat {
 namespace {
 namespace rt = ::simaai::scheduler::client;
-namespace scheduler = ::simaai::scheduler::client;
 namespace si = pipeline_internal::sima;
 namespace specs = si::specbuilders;
 rt::DType kernel_dtype(std::string token) {
@@ -181,7 +179,7 @@ bool SimaArgMax::compile_node_contract(const ContractCompileInput& input,
       rt::TensorSpec out{shape, rt::DType::Int32};
       auto added = si::kernel_lowering::add_kernel_member(
           *recipe, {"argmax", {in}, {out}, {{"axis", opt_.axis}, {"keepdims", opt_.keepdims}}},
-          {.inputs = {{index, 0}}, .outputs = {{index, 0}}});
+          {.inputs = {{index, 0}}, .outputs = {{index, 0, rt::TensorStagePortSource::Output}}});
       if (auto* failure = std::get_if<rt::Error>(&added))
         throw std::invalid_argument("SimaArgMax: " + std::string(failure->field) + ": " +
                                     failure->message);

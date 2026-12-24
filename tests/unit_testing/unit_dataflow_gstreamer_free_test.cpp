@@ -22,7 +22,7 @@
 //                   of each head described without GStreamer; a Graph Input -> SimaBoxDecode ->
 //                   Output with that seed, refused in the one not-carried form at its build and at
 //                   Graph::validate; a Graph Input -> SimaArgMax -> Output with FP32 scores,
-//                   refused the same way, the refusal naming the node and the set_backend call
+//                   which runs (refused where the build has no kernels)
 //   device tensors  where the build has device memory: Tensor::from_vector in EV74 and in MLA
 //                   memory, dsp(), mla(true), to(), their storage the runtime's
 //                   (StorageKind::DeviceHandle) with the bytes; cpu(), clone(), write and read maps
@@ -333,6 +333,21 @@ TensorList yolov8_heads() {
           head(4, 40, 40, 80, "cls_head_1"), head(5, 20, 20, 80, "cls_head_2")};
 }
 
+// Whether this build of the Dataflow backend has device memory: a device tensor is made, or the
+// build says it has none.
+bool device_memory() {
+  try {
+    (void)Tensor::from_vector(pattern(64, 1), {64}, TensorMemory::DSP);
+    return true;
+  } catch (const NeatError& e) {
+    if (std::string(e.what()).find("configured without the Runner's memory package") !=
+        std::string::npos) {
+      return false;
+    }
+    throw;
+  }
+}
+
 std::shared_ptr<Node> decode(const std::string& name) {
   return nodes::SimaBoxDecode(BoxDecodeType::YoloV8, 0.25, 0.45, 100, name, 1280, 720, 640, 640,
                               BoxDecodeTypeOption::Auto, BoxDecodeSourceStorage::DenseHwc);
@@ -400,8 +415,8 @@ void kernels() {
   }
   require(threw, "Input -> SimaBoxDecode -> Output: refused");
   untouched("a standalone decode Graph");
-  // A standalone ArgMax, as an application adds it behind an Input of FP32 scores: refused in the
-  // one not-carried form, naming the node and how to run the program on GStreamer.
+  // A standalone ArgMax, as an application adds it behind an Input of FP32 scores: it runs where
+  // the build has the kernels, and is refused with how to run the program on GStreamer where not.
   const TensorList scores{
       Tensor::from_vector(std::vector<float>{-5, 10, -5, 20, -7, -7}, {2, 3}, TensorMemory::CPU)};
   InputOptions tensor_input;
@@ -426,32 +441,26 @@ void kernels() {
     refused_argmax(e, "Graph::validate of a standalone ArgMax");
   }
   require(threw, "Graph::validate of a standalone ArgMax: refused");
-  threw = false;
-  try {
-    (void)argmax.build(scores, RunOptions{});
-  } catch (const NeatError& e) {
-    threw = true;
-    refused_argmax(e, "a standalone ArgMax");
-    require_contains(e.what(), "node SimaArgMax",
-                     "a standalone ArgMax: the refusal names the node");
-  }
-  require(threw, "Input -> SimaArgMax -> Output: refused");
-  untouched("a standalone ArgMax Graph");
-}
-
-// Whether this build of the Dataflow backend has device memory: a device tensor is made, or the
-// build says it has none.
-bool device_memory() {
-  try {
-    (void)Tensor::from_vector(pattern(64, 1), {64}, TensorMemory::DSP);
-    return true;
-  } catch (const NeatError& e) {
-    if (std::string(e.what()).find("configured without the Runner's memory package") !=
-        std::string::npos) {
-      return false;
+  if (device_memory()) {
+    Run run = argmax.build(scores, RunOptions{});
+    require(run.push(scores), "a standalone ArgMax: the push");
+    const Tensor top = pull_one(run, "a standalone ArgMax");
+    const std::vector<std::int32_t> want{1, 0};
+    std::vector<std::uint8_t> bytes(want.size() * sizeof(std::int32_t));
+    std::memcpy(bytes.data(), want.data(), bytes.size());
+    require(top.dtype == TensorDType::Int32 && bytes_of(top) == bytes,
+            "a standalone ArgMax: the index of each row's largest score");
+  } else {
+    threw = false;
+    try {
+      (void)argmax.build(scores, RunOptions{});
+    } catch (const NeatError& e) {
+      threw = true;
+      refused_argmax(e, "a standalone ArgMax");
     }
-    throw;
+    require(threw, "Input -> SimaArgMax -> Output: refused without the kernels");
   }
+  untouched("a standalone ArgMax Graph");
 }
 
 // A device tensor of the runtime's memory placed on `device` with `bytes`. A pulled one's storage

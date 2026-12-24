@@ -108,6 +108,8 @@ struct __attribute__((visibility("hidden"))) DataflowGraphView {
   // Per vertex: the memory a Model planned for the Input it made; Unspecified for any other vertex.
   std::vector<pipeline_internal::InputMemoryTarget> input_allocations;
   std::vector<bool> model_stage; // per vertex: a node of a Model's fragment (its provenance)
+  // Per vertex, an Input's: what the Node behind it says of a frame's tensors.
+  std::vector<std::optional<pipeline_internal::OrderedPublicInputContract>> ordered;
   std::vector<Edge> edges;
   struct Named {
     std::size_t start = 0;
@@ -126,6 +128,16 @@ struct __attribute__((visibility("hidden"))) DataflowGraphView {
 };
 
 namespace {
+
+// Whether `caps`, an InputOptions::caps_override, is the documented one of a frame of several
+// tensors: it says nothing that this backend does not do with such a frame anyway.
+bool states_tensor_list(std::string caps) {
+  std::erase(caps, ' ');
+  for (std::size_t at = 0; (at = caps.find("(string)")) != std::string::npos;) {
+    caps.erase(at, 8U);
+  }
+  return caps == "application/vnd.simaai.tensor,representation=tensor-set,storage=tensorbuffer";
+}
 
 // The Model's Graph that `fragment` of `vertices` is; none for another fragment.
 std::optional<DataflowGraphView::ModelGraph>
@@ -177,6 +189,7 @@ DataflowGraphView DataflowGraphAccess::view(const Graph& graph) {
     }
   }
   out.inputs.resize(composition.vertices.size());
+  out.ordered.resize(composition.vertices.size());
   out.input_allocations.reserve(composition.vertices.size());
   for (const auto& vertex : graph.composition_->vertices) {
     out.input_allocations.push_back(vertex.input_allocation);
@@ -185,6 +198,14 @@ DataflowGraphView DataflowGraphAccess::view(const Graph& graph) {
     if (dynamic_cast<const Input*>(composition.vertices[vertex].get())) {
       // The options compile_public_graph gives this Input.
       out.inputs[vertex] = pipeline_internal::public_input_options(composition, vertex);
+      if (!out.model_route) {
+        try {
+          out.ordered[vertex] =
+              pipeline_internal::ordered_public_input_contract(composition, vertex);
+        } catch (const std::exception&) {
+          // The Node's options are wrong: its contract says so when the route is planned.
+        }
+      }
     }
   }
   out.model_stage.assign(composition.vertices.size(), false);
@@ -2505,10 +2526,11 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
     const bool behind_model = !stages.empty(); // a Model or a Node is behind it
     // A model route's Input carries the Model's own options (Model::input_appsrc_options), not
     // the caller's.
-    if (!input.input.caps_override.empty() &&
-        std::none_of(stages.begin(), stages.end(), [&view](std::size_t stage) {
-          return view.model_stage[stage] || view.vertices[stage]->kind() == "ModelFragment";
-        })) {
+    const bool of_model = std::any_of(stages.begin(), stages.end(), [&view](std::size_t stage) {
+      return view.model_stage[stage] || view.vertices[stage]->kind() == "ModelFragment";
+    });
+    if (!input.input.caps_override.empty() && !of_model &&
+        !(behind_model && states_tensor_list(input.input.caps_override))) {
       // Refused as it is: whether the caps parse is GStreamer's to say, on GStreamer.
       why->subject = "option InputOptions::caps_override of Input " +
                      dataflow_names_text(config.inputs[i].names);
@@ -2557,18 +2579,20 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
                                                 view.input_allocations[q.inputs[i]])
             .allocation);
     if (!q.stages.empty()) {
-      // The model's stages, from the contracts GStreamer's build compiles and lowers for the
-      // same nodes under the same Graph options. The input's pool is where GStreamer puts it:
-      // Dms0 in front of a model fragment (Auto), or as declared.
-      input.model = plan_dataflow_model_route(route, view.options, input.input, seed, why);
-      if (!input.model) {
-        return config;
+      input.node = !of_model;
+      input.ordered = view.ordered[q.inputs[i]];
+      if (input.ordered && !seed.empty()) {
+        pipeline_internal::validate_ordered_public_input(*input.ordered, seed);
       }
-      if (input.model->ev74_input) {
-        // In front of a kernel on the EV74 the pool is linux,cma whatever was declared: the EV74
-        // reaches no other memory. A pushed tensor of the DMS heap is copied into a slot.
-        input.input.memory_policy = pipeline_internal::legacy_input_memory_policy(
-            pipeline_internal::InputMemoryTarget::Cma);
+      if (!plan_dataflow_input_route(input, route, view.options, seed, why)) {
+        if (of_model || !seed.empty() || !why->code ||
+            std::string_view(why->code) != error_codes::kInputShape) {
+          return config;
+        }
+        // A Node of the program's own whose contract needs the tensors it reads.
+        *why = {};
+        input.unplanned = std::make_shared<const DataflowInputConfig::Unplanned>(
+            DataflowInputConfig::Unplanned{route, view.options});
       }
       if (config.outputs[input.outputs.front()].terminal_drop) {
         why->subject = "option OutputOptions::drop behind a model or a kernel";
@@ -2655,6 +2679,34 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
 }
 
 } // namespace
+
+bool plan_dataflow_input_route(DataflowInputConfig& input,
+                               const std::vector<std::shared_ptr<Node>>& route,
+                               const GraphOptions& options, std::span<const Tensor> seed,
+                               DataflowNotCarried* why) {
+  if (input.node && !seed.empty()) { // an own Preproc may leave its input's size and format open
+    try {
+      session_build_apply_input_contract(route,
+                                         sample_from_tensors(TensorList(seed.begin(), seed.end())));
+    } catch (const std::exception& error) { // the Node says what the tensor lacks
+      *why = {error_codes::kInputShape,
+              "the tensor given to Input " + dataflow_names_text(input.names), error.what()};
+      return false;
+    }
+  }
+  // The stages, from the contracts GStreamer's build compiles and lowers for the same nodes under
+  // the same Graph options. The input's pool is where GStreamer puts it: Dms0 in front of a model
+  // fragment (Auto), or as declared.
+  input.model =
+      plan_dataflow_model_route(route, options, input.input, seed, why, nullptr, {}, input.node);
+  if (input.model && input.model->ev74_input) {
+    // In front of a kernel on the EV74 the pool is linux,cma whatever was declared: the EV74
+    // reaches no other memory. A pushed tensor of the DMS heap is copied into a slot.
+    input.input.memory_policy =
+        pipeline_internal::legacy_input_memory_policy(pipeline_internal::InputMemoryTarget::Cma);
+  }
+  return input.model != nullptr;
+}
 
 InputOptions dataflow_seed_input_options(const Graph& graph) {
   const DataflowGraphView view = DataflowGraphAccess::view(graph);

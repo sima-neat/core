@@ -200,9 +200,9 @@ def test_build_uses_the_selected_package_only():
     # Every test compiled against the runtime's headers takes the package's own definitions with them
     # (unit_dataflow_camera_open_test, unit_tensor_metadata_test's Dataflow row,
     # unit_dataflow_error_map_test, unit_dataflow_route_plan_test, unit_dataflow_match_plan_test,
-    # unit_dataflow_combine_frames_test): none sets them by hand.
+    # unit_dataflow_combine_frames_test, unit_dataflow_node_plan_test): none sets them by hand.
     defs = tests.count('$<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_COMPILE_DEFINITIONS>')
-    assert defs == 6
+    assert defs == 7
     assert tests.count('$<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_INCLUDE_DIRECTORIES>') == defs
     assert '"neat-dataflow (= ${NeatDataflow_DEBIAN_VERSION})"' in cmake
     for tree in ('tests/CMakeLists.txt', 'tests/qualification/CMakeLists.txt'):

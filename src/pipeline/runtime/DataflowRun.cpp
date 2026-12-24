@@ -423,7 +423,7 @@ public:
     // (a device input's slot is the device memory), or wraps it into a host input when the Mat
     // owns its memory (its view's holder keeps a reference to it; a Mat over memory it does not
     // own keeps nothing alive).
-    InputOptions view_options = port.config().input;
+    InputOptions view_options = port.input_options();
     view_options.memory_policy = pipeline_internal::legacy_input_memory_policy(
         pipeline_internal::InputMemoryTarget::SystemMemory);
     const Tensor tensor = tensor_from_cv_mat(image, view_options, where);
@@ -1152,6 +1152,12 @@ private:
         match->check_item(item, port);
       }
       DataflowMatchRun::check_frame_size(item.tensors.front(), port.config(), item.where);
+    }
+    if (port.unplanned()) [[unlikely]] {
+      if (port.closed() || stopped_.load(std::memory_order_acquire)) {
+        return settle(port, {}, item.block, item.where);
+      }
+      port.plan_first(config_.inputs[port.index()], item.tensors, item.where);
     }
     const DataflowPushOutcome outcome = combined        ? port.push_combined(item)
                                         : port.device() ? device_push(port, item)

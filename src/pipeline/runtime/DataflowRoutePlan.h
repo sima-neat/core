@@ -144,13 +144,13 @@ dataflow_model_manifest(const std::vector<std::shared_ptr<Node>>& route,
 // layout (its first stage must be the image preproc of NV12 frames, planned for that one frame);
 // `declared` and `seed` then say nothing of the frames. `images`: inputs of a Model of several that
 // take images: the first stage runs each one's preproc in place of the invocation that reads a
-// ready tensor, and writes the same bytes at the same place.
+// ready tensor, and writes the same bytes at the same place. `node`: DataflowModelRoute::node.
 __attribute__((visibility("default"))) std::shared_ptr<const DataflowModelRoute>
 plan_dataflow_route_stages(const pipeline_internal::sima::SimaPluginStaticManifest& manifest,
                            const InputOptions& declared, std::span<const Tensor> seed,
                            const std::string& ev74_obstacle,
                            pipeline_internal::DataflowNotCarried* why,
                            const DataflowDecodedFrame* decoded = nullptr,
-                           std::span<const DataflowImageInput> images = {});
+                           std::span<const DataflowImageInput> images = {}, bool node = false);
 
 } // namespace simaai::neat::runtime

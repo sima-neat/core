@@ -14,6 +14,10 @@
 //   forms        one frame pushed as a TensorList, as one Sample of its tensors and as a Bundle
 //                of one Sample per tensor: one output each, the frame's
 //   run          Model::run with the frame's tensors: the frame's output
+//   preprocess   Model::preprocess() alone between the Input and the Output: every tensor it
+//                publishes, its place in the pulled message included; alone with --row=preprocess
+//                it needs no MLA, and with --target=CPU (behind an Input in system memory) no
+//                device at all
 //   refused      what the Model refuses at a push, with its text: a tensor too few, one too many,
 //                a tensor of another shape, the frame's tensors in another order (where two
 //                inputs differ in shape); the Run takes the next frame after each. And a
@@ -66,12 +70,15 @@
 
 #include "model/Model.h"
 #include "model/internal/ModelInternal.h"
+#include "nodes/common/Output.h"
+#include "nodes/io/Input.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/GraphOptions.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/Run.h"
 #include "cli_utils.h"
 #include "support/backend_selection.h"
+#include "support/legacy_input_memory_policy.h"
 #include "support/stamp_rows.h"
 #include "test_main.h"
 #include "test_utils.h"
@@ -196,6 +203,46 @@ void frames(Fixture& fx, sima_test::Reference& ref) {
     }
   }
   runner.close();
+}
+
+// The first stage of a model of several inputs, whose kernels write a buffer each.
+void preprocess(const Fixture& fx, const std::string& target, sima_test::Reference& ref) {
+  const bool system_memory = target == "CPU";
+  Model model = model_of(fx);
+  GraphOptions options;
+  options.processcvu_requested_run_target = target;
+  InputOptions in;
+  in.payload_type = PayloadType::Tensor;
+  in.caps_override = "application/vnd.simaai.tensor, representation=(string)tensor-set, "
+                     "storage=(string)tensorbuffer";
+  if (system_memory) {
+    in.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+  }
+  Graph g(options);
+  g.add(nodes::Input("in", in));
+  g.add(model.preprocess());
+  g.add(nodes::Output("out"));
+  const TensorMemory memory = system_memory ? TensorMemory::CPU : TensorMemory::DSP;
+  Run run = g.build(frame_of(fx.specs, 0, memory));
+  std::vector<Sample> kept;
+  std::vector<std::string> pulled;
+  for (int set = 0; set < kSets; ++set) {
+    const std::string at = "preprocess." + std::to_string(set);
+    require(run.push("in", frame_of(fx.specs, set, memory)), at + ": push");
+    PullError error;
+    Sample& out = kept.emplace_back();
+    require(run.pull("out", kTimeoutMs, out, &error) == PullStatus::Ok, at + ": " + error.message);
+    std::string got = pulled.emplace_back(digest(out)) + out.stream_label + " " + out.caps_string;
+    for (const Tensor& tensor : tensors_from_sample(out, true)) {
+      got += " " + tensor.route.name + "@" + std::to_string(tensor.byte_offset);
+    }
+    std::cout << "[preprocess] " << got << "\n";
+    ref.equal(at, got);
+  }
+  for (std::size_t set = 0; set < kept.size(); ++set) {
+    require(digest(kept[set]) == pulled[set], "a later frame wrote into a kept output");
+  }
+  run.close();
 }
 
 void forms(const Fixture& fx) {
@@ -760,8 +807,7 @@ int main(int argc, char** argv) {
                      "several inputs: --model-package <X_mpk.tar.gz> or "
                      "SIMA_TEST_INPUTS_MODEL_PACKAGE");
   }
-  std::string only;
-  sima_test::get_arg(argc, argv, "--row", only);
+  const std::string only = sima_test::arg_value(argc, argv, "row");
   try {
     sima_test::select_backend(argc, argv);
   } catch (const std::exception& e) {
@@ -780,7 +826,7 @@ int main(int argc, char** argv) {
                   spec.dtypes.front() == TensorDType::Float32,
               "the test makes Float32 inputs of a fixed shape, and the model has another input");
     }
-    for (int set = 0; set < kSets; ++set) {
+    for (int set = 0; only != "preprocess" && set < kSets; ++set) {
       fx.frames.push_back(frame_of(fx.specs, set));
     }
     std::cout << "[inputs] " << fx.specs.size() << " inputs on " << sima_test::backend_name()
@@ -788,13 +834,16 @@ int main(int argc, char** argv) {
     // GStreamer: the comparison rows only (their record); Dataflow: every row.
     const bool every_row = sima_test::on_dataflow();
     const auto row = [&](const char* name, const std::function<void()>& body) {
-      if (!only.empty() && only != name && std::string(name) != "frames") {
+      if (!only.empty() && only != name &&
+          (std::string(name) != "frames" || only == "preprocess")) {
         return;
       }
       body();
       std::cout << "[row] " << name << " ok\n";
     };
     row("frames", [&] { frames(fx, ref); });
+    row("preprocess",
+        [&] { preprocess(fx, sima_test::arg_value(argc, argv, "target", "AUTO"), ref); });
     row("refused", [&] { refused(fx, ref); });
     if (every_row) {
       row("forms", [&] { forms(fx); });
@@ -830,7 +879,7 @@ int main(int argc, char** argv) {
       });
     }
     row("stamps", [&] { stamps(fx, ref); });
-    if (only.empty()) {
+    if (only.empty() || only == "preprocess") {
       ref.finish();
     }
   });

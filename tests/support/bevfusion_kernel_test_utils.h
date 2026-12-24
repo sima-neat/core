@@ -5,6 +5,7 @@
 // Graph/Node/Run API; numerical truth comes from the independent oracles in
 // bevfusion_kernel_reference.h, never from a provider call.
 #include <neat.h>
+#include "support/backend_selection.h"
 #include "support/legacy_input_memory_policy.h"
 
 #include "bevfusion_kernel_reference.h"
@@ -94,6 +95,7 @@ template <class Fn> int main_test(int argc, Fn&& fn) {
   std::cout << std::unitbuf;
   try {
     require(argc == 1, "canonical kernel suite takes no arguments; every scenario is required");
+    sima_test::select_backend();
     fn();
     return 0;
   } catch (const Failure& error) {
@@ -236,15 +238,17 @@ inline neat::Sample correlated_sample(const neat::TensorList& tensors, std::size
 }
 inline void check_correlation(const neat::Sample& output, std::size_t frame) {
   const auto expected = correlated_sample({}, frame);
-  require(output.frame_id == expected.frame_id && output.input_seq == expected.input_seq &&
-              output.orig_input_seq == expected.orig_input_seq &&
-              output.stream_id == expected.stream_id && output.pts_ns == expected.pts_ns &&
-              output.dts_ns == expected.dts_ns && output.duration_ns == expected.duration_ns,
+  // The Dataflow backend carries the item's Stamp, which has no field for the others.
+  require(output.frame_id == expected.frame_id && output.stream_id == expected.stream_id &&
+              output.pts_ns == expected.pts_ns &&
+              (sima_test::on_dataflow() ||
+               (output.input_seq == expected.input_seq &&
+                output.orig_input_seq == expected.orig_input_seq &&
+                output.dts_ns == expected.dts_ns && output.duration_ns == expected.duration_ns)),
           "borrowed output lost frame correlation");
   require(!output.owned, "ZeroCopy output unexpectedly became owned");
   for (const auto& tensor : neat::tensors_from_sample(output))
-    require(tensor.storage && tensor.storage->kind == neat::StorageKind::GstSample &&
-                tensor.storage->holder,
+    require(sima_test::keeps_device_memory(tensor),
             "borrowed output lost its retained producer owner");
 }
 template <class Check>

@@ -6,6 +6,8 @@
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "neat/nodes.h"
+#include "neat/runtime.h"
+#include "pipeline/Graph.h"
 #include "pipeline/internal/DataflowNotCarried.h"
 #include "pipeline/internal/sima/KernelStageRecipe.h"
 #include "pipeline/internal/sima/SimaPluginStaticManifest.h"
@@ -43,19 +45,28 @@ Tensor zeros(const char* name, const Shape& shape, TensorLayout layout = TensorL
   return t;
 }
 
+constexpr auto f32 = zeros<float>;
+constexpr auto i32 = zeros<std::int32_t>;
+constexpr auto i8 = zeros<std::int8_t>;
+constexpr auto u8 = zeros<std::uint8_t>;
+constexpr TensorLayout kAny = TensorLayout::Unknown, kHw = TensorLayout::HW,
+                       kHwc = TensorLayout::HWC, kChw = TensorLayout::CHW;
+
 Tensor image(const char* name) {
-  Tensor t = zeros<std::uint8_t>(name, {1, 48, 64}, TensorLayout::HW);
+  Tensor t = u8(name, {1, 48, 64}, kHw);
   t.axis_semantics = {TensorAxisSemantic::N, TensorAxisSemantic::H, TensorAxisSemantic::W};
   return t;
 }
 
-si::SimaPluginStaticManifest manifest_of(const std::shared_ptr<Node>& node,
+si::SimaPluginStaticManifest manifest_of(std::vector<std::shared_ptr<Node>> route,
                                          const TensorList& seed) {
   InputOptions in;
   in.payload_type = PayloadType::Tensor;
   pipeline_internal::DataflowNotCarried why;
-  auto manifest = runtime::dataflow_model_manifest({nodes::Input(in), node, nodes::Output()}, {},
-                                                   &why, nullptr, sample_from_tensors(seed));
+  route.insert(route.begin(), nodes::Input(in));
+  route.push_back(nodes::Output());
+  auto manifest =
+      runtime::dataflow_model_manifest(route, {}, &why, nullptr, sample_from_tensors(seed));
   require(manifest.has_value(), pipeline_internal::dataflow_not_carried_sentence(why));
   return *manifest;
 }
@@ -63,7 +74,7 @@ si::SimaPluginStaticManifest manifest_of(const std::shared_ptr<Node>& node,
 std::shared_ptr<const runtime::DataflowModelRoute>
 plan(const si::SimaPluginStaticManifest& manifest, const TensorList& seed, std::string& refusal) {
   pipeline_internal::DataflowNotCarried why;
-  auto route = runtime::plan_dataflow_route_stages(manifest, {}, seed, {}, &why);
+  auto route = runtime::plan_dataflow_route_stages(manifest, {}, seed, {}, &why, nullptr, {}, true);
   refusal = route ? "" : pipeline_internal::dataflow_not_carried_sentence(why);
   return route;
 }
@@ -83,6 +94,27 @@ void check_side(const std::vector<View>& side, std::uint64_t port, bool written,
   }
 }
 
+// A build ends in a Run or in an error whatever the first item is: none, the Node's own tensors,
+// one of them missing, another one.
+void any_first_item(const std::string& name, const std::shared_ptr<Node>& node,
+                    const TensorList& own) {
+  for (const TensorList& first : {TensorList{}, own, TensorList(own.begin() + 1, own.end()),
+                                  TensorList{i8("other", {1, 8, 2}, kAny)}}) {
+    Graph g;
+    g.add(nodes::Input("in"));
+    g.add(node);
+    g.add(nodes::Output("out"));
+    std::string end = "a Run";
+    try {
+      (void)(first.empty() ? g.build() : g.build(first));
+    } catch (const std::exception& error) {
+      end = error.what();
+    }
+    std::cout << "[build] " << name << ", " << first.size() << " tensors: " << end.substr(0, 240)
+              << "\n";
+  }
+}
+
 struct Expected {
   std::string kernels; ///< the kernels' operations, in order
   std::size_t published = 0;
@@ -92,7 +124,7 @@ struct Expected {
 void carried(const std::string& name, const std::shared_ptr<Node>& node, const TensorList& seed,
              const Expected& expected) {
   std::string refusal;
-  const si::SimaPluginStaticManifest manifest = manifest_of(node, seed);
+  const si::SimaPluginStaticManifest manifest = manifest_of({node}, seed);
   const auto route = plan(manifest, seed, refusal);
   require(route != nullptr, name + ": " + refusal);
   require(route->stages.size() == 1U, name + ": one operator");
@@ -143,6 +175,29 @@ void carried(const std::string& name, const std::shared_ptr<Node>& node, const T
             name + ": published tensor " + std::to_string(i));
   }
   std::cout << "[carried] " << name << ": " << route->text << "\n";
+  any_first_item(name, node, seed);
+}
+
+// A Node's options for the images of image().
+template <class Options> Options sized() {
+  Options options;
+  options.width = 64;
+  options.height = 48;
+  return options;
+}
+
+const TensorList& klt_frame() {
+  static const TensorList frame{image("prev_image"), image("cur_image"),
+                                i32("input_points", {1, 20, 2}, kHw)};
+  return frame;
+}
+
+std::shared_ptr<Node> tracker(bool detect, bool error) {
+  auto klt = sized<TrackKLTOptions>();
+  klt.num_points = 20;
+  klt.detect_new_features = detect;
+  klt.publish_error = error;
+  return nodes::TrackKLT(klt);
 }
 
 void every_node() {
@@ -151,24 +206,111 @@ void every_node() {
     const auto c = ref::voxelize_case(target);
     const auto points = static_cast<std::int64_t>(c.points.size() / 4U);
     carried("SimaVoxelize" + on, nodes::SimaVoxelize(c.options),
-            {zeros<float>("points", {points, 4}), zeros<std::int32_t>("point_count", {1})},
+            {f32("points", {points, 4}, kAny), i32("point_count", {1}, kAny)},
             {"voxelize", 3U, "decorated"});
+    const auto pillars = ref::pillar_scatter_case(target);
+    const auto rows = static_cast<std::int64_t>(pillars.coordinates.size() / 2U);
+    const auto channels = static_cast<std::int64_t>(pillars.features.size()) / rows;
+    carried("SimaPillarScatter" + on, nodes::SimaPillarScatter(pillars.options),
+            {i8("features", {rows, channels}, kAny), i32("coordinates", {rows, 2}, kAny),
+             i32("count", {1}, kAny)},
+            {"pillar_scatter", 1U, "canvas"});
   }
-  for (const bool detect : {false, true}) {
-    TrackKLTOptions klt;
-    klt.width = 64;
-    klt.height = 48;
-    klt.num_points = 20;
-    klt.detect_new_features = detect;
-    carried(detect ? "TrackKLT, new features" : "TrackKLT", nodes::TrackKLT(klt),
-            {image("prev_image"), image("cur_image"),
-             zeros<std::int32_t>("input_points", {1, 20, 2}, TensorLayout::HW)},
-            {detect ? "tracker, fast" : "tracker", detect ? 3U : 2U, "output_points"});
-  }
+  auto pool = ref::bev_pool_case(SimaKernelTarget::CPU);
+  pool.options.input_storage = SimaBEVPoolStorage::Contiguous;
+  carried("SimaBEVPool on the A65", nodes::SimaBEVPool(pool.options),
+          {i8("depth", {pool.cameras, pool.depth_bins, pool.rows, pool.columns}, kChw),
+           i8("context", {pool.cameras, pool.channels, pool.rows, pool.columns}, kChw),
+           u8("plan", {static_cast<std::int64_t>(pool.plan.size())}, kAny)},
+          {"bev_pool", 1U, "bev"});
+  const auto plan = ref::bev_pool_plan_case();
+  const auto cameras = static_cast<std::int64_t>(plan.calibration.camera2lidar.size());
+  carried("SimaBEVPoolPlan", nodes::SimaBEVPoolPlan(plan.options),
+          {f32("camera2lidar", {cameras, 4, 4}, kHwc),
+           f32("camera_intrinsics", {cameras, 4, 4}, kHwc),
+           f32("img_aug_matrix", {cameras, 4, 4}, kHwc), f32("lidar_aug_matrix", {4, 4}, kAny)},
+          {"bev_pool_plan", 1U, "plan"});
+  carried("SimaCenterHeadDecode",
+          nodes::SimaCenterHeadDecode(ref::centerhead_decode_case().options),
+          {f32("heatmap", {1, 8, 8, 3}, kHwc), f32("box", {1, 8, 8, 16}, kHwc),
+           f32("rot", {1, 8, 8, 4}, kHwc)},
+          {"centerhead_decode", 4U, "boxes"});
+  const TensorList scores{f32("scores", {8, 8, 5}, kHwc)};
+  carried("SimaArgMax", nodes::SimaArgMax({}), scores, {"argmax", 1U, "argmax_0"});
+  const TensorList picture{image("input_image")};
+  ResizeArgMaxOptions map;
+  map.output_width = 32;
+  map.output_height = 16;
+  carried("ResizeArgMax", nodes::ResizeArgMax(map), scores, {"resize_argmax", 1U, "class_map"});
+  carried("FeatureHistogram", nodes::FeatureHistogram(sized<FeatureHistogramOptions>()), picture,
+          {"histogram", 1U, "output_hist"});
+  carried("GriderFast", nodes::GriderFast(sized<GriderFastOptions>()), picture,
+          {"fast", 1U, "output_features"});
+  carried("TrackDescriptor", nodes::TrackDescriptor(sized<TrackDescriptorOptions>()), picture,
+          {"fast_brief", 2U, "output_features"});
+  carried("MetoakDepth", nodes::MetoakDepth(sized<MetoakDepthOptions>()),
+          {u8("y_src", {48, 64}, kAny), u8("u_src", {24, 32}, kAny), u8("v_src", {24, 32}, kAny),
+           zeros<std::uint16_t>("disp_src", {48, 64}), f32("bf_mm_src", {1}, kAny),
+           f32("proj_src", {3}, kAny)},
+          {"simor_depth_map", 3U, "depth_dst"});
+  const TensorList& frame = klt_frame();
+  carried("TrackKLT", tracker(false, false), frame, {"tracker", 2U, "output_points"});
+  carried("TrackKLT, new features", tracker(true, false), frame,
+          {"tracker, fast", 3U, "output_points"});
+  // The features, of the second kernel, are published in front of the first one's error.
+  carried("TrackKLT, new features and error", tracker(true, true), frame,
+          {"tracker, fast", 4U, "output_points"});
+}
+
+// Two Nodes in a row: the second one reads the whole of the one tensor the first one writes.
+void in_a_row() {
+  const auto planned = [](const std::vector<std::shared_ptr<Node>>& nodes, const Tensor& pushed) {
+    std::string refusal;
+    const auto route = plan(manifest_of(nodes, {pushed}), {pushed}, refusal);
+    require(!route || (route->stages.size() == nodes.size() &&
+                       route->stages[0].output_bytes == route->stages[1].input_bytes),
+            "two Nodes: a stage each, and one buffer between them");
+    return route ? std::string("carried") : refusal;
+  };
+  DequantOptions dequant;
+  dequant.q_scale = 20.0;
+  dequant.q_zp = 3;
+  const Tensor scores = i8("scores", {1, 8, 8, 5}, kHwc);
+  require(planned({nodes::Dequant(dequant), nodes::SimaArgMax({})}, scores) == "carried",
+          "Dequant and SimaArgMax");
+  const std::string text = planned(
+      {nodes::Dequant(dequant), nodes::FeatureHistogram(sized<FeatureHistogramOptions>())}, scores);
+  require_contains(text, "does not read the one whole tensor of the Node in front of it", text);
+}
+
+// Kernels of one stage run beside each other: a recipe in which that would be wrong is refused.
+void refused_recipes() {
+  const TensorList& frame = klt_frame();
+  const auto refused = [&](const std::function<void(si::KernelStageRecipe&)>& change,
+                           const std::string& text) {
+    si::SimaPluginStaticManifest manifest = manifest_of({tracker(true, false)}, frame);
+    auto recipe = std::make_shared<si::KernelStageRecipe>(*manifest.stages.front().native_kernel);
+    change(*recipe);
+    manifest.stages.front().native_kernel = std::move(recipe);
+    std::string refusal;
+    require(!plan(manifest, frame, refusal), "carried, and not to be: " + text);
+    require_contains(refusal, text, refusal);
+    std::cout << "[refused] " << refusal << "\n";
+  };
+  using Source = simaai::scheduler::client::TensorStagePortSource;
+  refused([](auto& recipe) { recipe.members[1].inputs[0].source = Source::Output; },
+          "reads another kernel's output");
+  refused([](auto& recipe) { recipe.members[1].outputs[0] = recipe.members[0].outputs[0]; },
+          "writes bytes that another tensor of the stage's kernels has");
 }
 
 } // namespace
 
 int main() {
-  return sima_test::run_test("unit_dataflow_node_plan_test", [] { every_node(); });
+  return sima_test::run_test("unit_dataflow_node_plan_test", [] {
+    set_backend(RunBackend::Dataflow);
+    every_node();
+    in_a_row();
+    refused_recipes();
+  });
 }

@@ -10,6 +10,7 @@
 #include "test_utils.h"
 
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -39,9 +40,11 @@ inline std::string arg_value(int argc, char** argv, const std::string& name,
 
 // Selects the process's backend from --backend=gstreamer|dataflow, as an application's first call
 // does, before anything is built. Without the argument nothing is selected, as in a program that
-// never calls set_backend: the process runs on the default backend.
-inline simaai::neat::RunBackend select_backend(int argc, char** argv) {
-  const std::string value = arg_value(argc, argv, "backend");
+// never calls set_backend: the process runs on the default backend. A test that takes no arguments
+// calls select_backend() and is told by the environment, SIMA_TEST_BACKEND.
+inline simaai::neat::RunBackend select_backend(int argc = 0, char** argv = nullptr) {
+  const char* const told = std::getenv("SIMA_TEST_BACKEND");
+  const std::string value = arg_value(argc, argv, "backend", told ? told : "");
   if (value.empty()) {
     return simaai::neat::backend();
   }
@@ -57,6 +60,14 @@ inline simaai::neat::RunBackend select_backend(int argc, char** argv) {
 
 inline bool on_dataflow() {
   return simaai::neat::backend() == simaai::neat::RunBackend::Dataflow;
+}
+
+// Whether a pulled tensor still lies in the device memory its producer wrote, and keeps it: a
+// GStreamer buffer, or a slot of a Dataflow pool.
+inline bool keeps_device_memory(const simaai::neat::Tensor& tensor) {
+  return tensor.storage && tensor.storage->holder &&
+         tensor.storage->kind == (on_dataflow() ? simaai::neat::StorageKind::DeviceHandle
+                                                : simaai::neat::StorageKind::GstSample);
 }
 
 inline const char* backend_name() {

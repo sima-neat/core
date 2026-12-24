@@ -584,7 +584,7 @@ std::shared_ptr<TensorBuffer> pulled_storage(const df::Message& message, const d
 
 namespace {
 
-// On a model route whose first stage is a kernel, a tensor without the leading unit axes of
+// On a model route whose first stage is a kernel, a tensor without some unit axes of
 // the stage's tensor is pushed as that tensor (GStreamer takes both): a view of the same storage
 // with the stage's shape, pushed in its place. nullopt when `item` is not such a tensor (the push
 // goes on with it and refuses it). Out of line and cold, so that a push of the stage's own shape,

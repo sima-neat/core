@@ -106,6 +106,14 @@ __attribute__((visibility("default"))) std::optional<DataflowRunConfig>
 plan_dataflow_run(const Graph& graph, const RunOptions& opt, const DataflowSeed& seed,
                   const char* where, pipeline_internal::DataflowNotCarried* why);
 
+// Plans what `input` feeds (`route`: the Input, its stages, its Output) into `input.model`, from
+// the tensors of `seed` where the declaration does not give them, and puts the input's pool where
+// the first stage reads it. False with `why` set when this backend does not carry it.
+bool plan_dataflow_input_route(DataflowInputConfig& input,
+                               const std::vector<std::shared_ptr<Node>>& route,
+                               const GraphOptions& options, std::span<const Tensor> seed,
+                               pipeline_internal::DataflowNotCarried* why);
+
 #endif // SIMANEAT_WITH_DATAFLOW
 
 #pragma GCC visibility pop

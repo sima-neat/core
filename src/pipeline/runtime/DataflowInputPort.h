@@ -227,7 +227,7 @@ public:
   /// slots are DMA-BUFs. Its pushes and pulls run in DataflowDeviceMemory.cpp, as do those of an
   /// input whose several tensors lie in one slot, in any memory.
   bool device() const noexcept {
-    return device_;
+    return device_.load(std::memory_order_relaxed);
   }
   /// The Run the input belongs to.
   const RunCore& core() const noexcept {
@@ -299,7 +299,26 @@ public:
   // Binds now when `seed` (one tensor: a leaf; several: a record), the declaration or, in front of
   // a model route, what the route's first stage takes gives the spec; otherwise the first push
   // binds. Throws NeatError when this backend cannot carry it.
-  void bind_at_build(std::span<const Tensor> seed);
+  void bind_at_build(std::span<const Tensor> seed) {
+    bind_to(seed, run_.config.where.c_str(), /*at_build=*/true);
+  }
+
+  // Whether what the input feeds waits for the first item to be planned
+  // (DataflowInputConfig::unplanned); then plan_first, before anything else is done with an item.
+  bool unplanned() const noexcept {
+    return config_.unplanned && !planned_.load(std::memory_order_acquire);
+  }
+  // The Input's options, whose memory the planning may still set.
+  InputOptions input_options() {
+    std::unique_lock<std::mutex> lock(plan_mu_, std::defer_lock);
+    if (unplanned()) {
+      lock.lock();
+    }
+    return config_.input;
+  }
+  // Plans it for `item`, as a build plans it for its seed, into `config` (the port's own), loads
+  // it and binds the input. Throws what a build with this seed throws; the next push plans again.
+  void plan_first(DataflowInputConfig& config, std::span<const Tensor> item, const char* where);
 
   // One item into the input: Core's checks, the binding (the input's first item binds it), then
   // the slot. A leaf is wrapped instead of copied when that is safe (DataflowInputPort.cpp,
@@ -529,6 +548,10 @@ private:
                                                       const DataflowInputBinding& binding,
                                                       const Tensor& tensor, df::WriteLoan& loan,
                                                       const char* where);
+  // Loads what the input feeds: the route's model and kernels, once it is planned.
+  void load_route();
+  // The binding of a build, or of the first item (`where`, not `at_build`) of an unplanned route.
+  void bind_to(std::span<const Tensor> seed, const char* where, bool at_build);
   Bound* bind_first(std::span<const Tensor> item, const char* where);
   // `where` names the call (Graph::build, `at_build`, or the first push) in the errors of the
   // input's Plan and Session, and of a binding the route's model does not take.
@@ -577,7 +600,10 @@ private:
   bool lossy_block_ = false;
   /// The bound input numbers its frames itself (Bound::pairs); set at bind, read by pulls.
   std::atomic<bool> frames_paired_{false};
-  const bool device_; ///< InputOptions::memory_policy resolved to Ev74 or Dms0
+  /// InputOptions::memory_policy resolved to Ev74 or Dms0, or several tensors in one slot.
+  std::atomic<bool> device_{false};
+  std::atomic<bool> planned_{false}; ///< plan_first did, once (under plan_mu_)
+  std::mutex plan_mu_;
   /// Bound to another's Session (bind_borrowed, bind_shared), at the build, before any push or
   /// read: a camera merge's (`merged_`), or a match's (`match_run_`).
   bool borrowed_ = false;

@@ -3,6 +3,7 @@
 // Public-API fixtures and independent numerical oracles. No provider headers,
 // physical route IDs, native numerical calls, or compatibility-copy paths.
 #include <neat.h>
+#include "support/backend_selection.h"
 #include "support/legacy_input_memory_policy.h"
 
 #include <algorithm>
@@ -70,6 +71,7 @@ template <class Fn> int main_test(int argc, Fn&& fn) {
   std::cout << std::unitbuf;
   try {
     require(argc == 1, "canonical EV test takes no arguments; every scenario is required");
+    sima_test::select_backend();
     fn();
     return 0;
   } catch (const Failure& error) {

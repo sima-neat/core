@@ -2711,6 +2711,11 @@ std::optional<OutputTensorOverride> build_public_terminal_output_override_with_f
   return std::nullopt;
 }
 
+void session_build_apply_input_contract(const std::vector<std::shared_ptr<Node>>& nodes,
+                                        const Sample& sample) {
+  apply_input_contract_to_nodes(nodes, input_contract_from_input(sample));
+}
+
 void session_build_apply_derived_input_contracts(std::vector<std::shared_ptr<Node>>* nodes) {
   if (!nodes || nodes->empty()) {
     return;
