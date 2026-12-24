@@ -10,6 +10,8 @@
 //   a Model           with --model, and nothing else then: a frame and the Model's result of it,
 //                     its boxes or its heads (one record), of the YOLOv8 package in SIMA_YOLO_TAR;
 //                     a slow program that keeps the last result Run::on_output gives has a new one
+//   two images        with --model as well, of the package in SIMA_TEST_TWO_IMAGES_PACKAGE: INT8,
+//                     `left` [1,96,128,3] and `right` [1,64,64,3]
 //
 // The camera is decoded, so it runs where the decoder is. Registered twice: the rows without a
 // Model, and --model as an end-to-end test, which fails without its package.
@@ -36,7 +38,10 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
 #include <functional>
+#include <iostream>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -99,11 +104,15 @@ std::string rtp_jpeg(std::uint32_t k, const std::string& scan) {
   return std::string("$\0", 2) + big_endian(static_cast<std::uint32_t>(packet.size()), 2) + packet;
 }
 
-// What a camera sends once it plays: 20 frames a second.
-void film(t::ScriptStream& stream) {
+// What a camera sends once it plays: 20 frames a second, `frames` of them.
+void film_of(t::ScriptStream& stream, std::uint32_t frames) {
   const std::string scan = jpeg_scan();
-  for (std::uint32_t k = 1; stream.send(rtp_jpeg(k, scan)) && stream.sleep(50ms); ++k) {
+  for (std::uint32_t k = 1; k <= frames && stream.send(rtp_jpeg(k, scan)) && stream.sleep(50ms);
+       ++k) {
   }
+}
+void film(t::ScriptStream& stream) {
+  film_of(stream, UINT32_MAX);
 }
 
 // A Motion JPEG camera; the build learns its size from its first picture.
@@ -386,6 +395,180 @@ void a_slow_program(const std::string& package) {
   }
 }
 
+Model two_images(const std::string& package, InputKind kind) {
+  Model::Options options;
+  options.preprocess.kind = kind;
+  if (kind == InputKind::Image) {
+    options.preprocess.normalize.enable = AutoFlag::On; // pixels / 255
+    options.preprocess.resize.enable = AutoFlag::On;
+    options.preprocess.resize.mode = ResizeMode::Stretch;
+  }
+  return Model(package, options);
+}
+
+// Two images of their inputs' sizes, pushed each into its Input, give what their pixels give as
+// ready tensors that Model::build takes together; each in the other's place, resized, they do not.
+void the_bytes_of_ready_tensors(const std::string& package) {
+  Model ready = two_images(package, InputKind::Tensor);
+  Model model = two_images(package, InputKind::Image);
+  const std::vector<std::string> names = ready.graph().inputs();
+  Stamp stamp;
+  stamp.source_time = {1000, ClockId::Monotonic};
+  std::vector<InputOptions> declared(2);
+  TensorList images;
+  TensorList tensors;
+  for (std::size_t i = 0; i < 2U; ++i) {
+    const std::vector<std::int64_t> shape = ready.input_specs().at(i).shape;
+    declared[i].payload_type = PayloadType::Image;
+    declared[i].format = FormatTag::RGB;
+    declared[i].height = static_cast<int>(shape.at(1));
+    declared[i].width = static_cast<int>(shape.at(2));
+    cv::Mat pixels(declared[i].height, declared[i].width, CV_8UC3);
+    std::vector<float> values;
+    for (int k = 0; k < declared[i].height * declared[i].width * 3; ++k) {
+      pixels.data[k] = static_cast<std::uint8_t>(k * (3U + i) + (k / 97) * 31U);
+      values.push_back(static_cast<float>(pixels.data[k]) / 255.0F);
+    }
+    images.push_back(Tensor::from_cv_mat(pixels, ImageSpec::PixelFormat::RGB, TensorMemory::DSP)
+                         .with_stamp(stamp));
+    tensors.push_back(Tensor::from_vector(values, shape, TensorMemory::DSP));
+  }
+  const TensorList expected = ready.run(tensors, static_cast<int>(kSoon / 1ms));
+  for (const bool swapped : {false, true}) {
+    const Graph graph = model.graph({.match_within = 0ms});
+    Graph app;
+    for (const std::size_t i : {0U, 1U}) {
+      app.connect(nodes::Input(names.at(i), declared[swapped ? 1U - i : i]), graph);
+    }
+    Run run = app.connect(graph, nodes::Output("both")).build();
+    for (const std::size_t i : {0U, 1U}) {
+      require(run.push(names[i], {images[swapped ? 1U - i : i]}), "push an image");
+    }
+    const Result<TensorList> both = run.pull("both", kSoon);
+    require(both.ok(), both.error().message);
+    const bool same = std::ranges::equal(*both, expected, {}, &Tensor::copy_payload_bytes,
+                                         &Tensor::copy_payload_bytes);
+    require(same != swapped, swapped ? "swapped" : "byte for byte");
+  }
+}
+
+// `left` and `right` into the Model of two images.
+Graph stereo(const Model& model, const Graph& left, const Graph& right,
+             std::chrono::milliseconds within = kLimit) {
+  const Graph graph = model.graph({.match_within = within});
+  const auto at_left = nodes::Output("left");
+  const auto at_right = nodes::Output("right");
+  Graph app;
+  app.connect(left, at_left).connect(at_left, graph);
+  app.connect(right, at_right).connect(at_right, graph);
+  app.connect(graph, nodes::Output("both", OutputOptions::EveryFrame(1)));
+  return app;
+}
+
+// Two cameras; the right one goes and comes back.
+void two_cameras(const Model& model) {
+  std::atomic<bool> missed{false};
+  std::vector<t::ScriptStep> steps = camera_that([](t::ScriptStream& stream) {
+    film_of(stream, 40);
+    stream.close();
+  });
+  for (t::ScriptStep& step : camera_that([&missed](t::ScriptStream& stream) {
+         for (int k = 0; k < 30 && !missed; ++k) {
+           (void)stream.sleep(50ms);
+         }
+         film(stream);
+       })) {
+    steps.push_back(std::move(step));
+  }
+  t::ScriptServer at_left(camera_that(film));
+  t::ScriptServer at_right(std::move(steps));
+  const Graph left = camera(at_left.url("/left"));
+  const Graph right = camera(at_right.url("/right"), 1);
+  Graph app = stereo(model, left, right);
+  app.connect(left, nodes::Output("left frames")).connect(right, nodes::Output("right frames"));
+  Run run = app.build();
+  std::vector<std::int64_t> lefts;
+  std::vector<std::int64_t> rights;
+  const auto see = [&run](const char* name, std::vector<std::int64_t>& into) {
+    while (const Result<TensorList> frame = run.pull(name, 0ms)) {
+      into.push_back(captured(frame->front()));
+    }
+  };
+  constexpr std::int64_t kApart = std::chrono::nanoseconds(kLimit).count();
+  int results = 0;
+  while (!missed || results < 20) {
+    const Result<TensorList> both = run.pull("both", missed ? 30000ms : 400ms);
+    see("left frames", lefts);
+    see("right frames", rights);
+    if (!both) {
+      require(!missed && results >= 10, "pairs until the camera went: " + both.error().message);
+      require_contains(both.error().message, "\"right\" gave its last item", "which camera went");
+      missed = true;
+      results = 0;
+      continue;
+    }
+    ++results;
+    const std::int64_t older = captured(both->front()); // of the two frames
+    for (const std::vector<std::int64_t>* frames : {&lefts, &rights}) {
+      require(std::ranges::any_of(
+                  *frames, [&](std::int64_t at) { return at >= older && at <= older + kApart; }),
+              "both frames within the limit");
+    }
+  }
+}
+
+void a_pair_that_ends(const Model& model) {
+  t::ScriptServer left(camera_that(film));
+  t::ScriptServer right(camera_that([](t::ScriptStream& stream) {
+    film_of(stream, 5);
+    stream.close();
+  }));
+  Run run = stereo(model, camera(left.url("/left")), camera(right.url("/right"))).build();
+  Result<TensorList> end = run.pull("both", kSoon);
+  while (end.ok()) {
+    end = run.pull("both", kSoon);
+  }
+  require(end.status() == PullStatus::Closed, "closed: " + end.error().message);
+  require_contains(end.error().message, "\"right\" ended: RTSP source ", "by its name");
+}
+
+void stops_under_load(const Model& model) {
+  std::ptrdiff_t after_first = 0;
+  for (int k = 0; k < 10; ++k) {
+    {
+      t::ScriptServer left(camera_that(film));
+      t::ScriptServer right(camera_that(film));
+      Run run = stereo(model, camera(left.url("/left")), camera(right.url("/right"))).build();
+      const Result<TensorList> held = run.pull("both", kSoon);
+      require(held.ok(), held.error().message);
+      std::this_thread::sleep_for(200ms); // nobody pulls: the results wait, and the frames
+      run.stop();
+      require(!held->front().copy_payload_bytes().empty(), "a result outlives the stop");
+    }
+    const std::ptrdiff_t open = std::ranges::count_if(
+        std::filesystem::directory_iterator("/proc/self/fd"), [](const auto& fd) {
+          std::error_code gone;
+          return read_symlink(fd.path(), gone).string().find("dmabuf") != std::string::npos;
+        });
+    after_first = k == 0 ? open : after_first;
+    require(open <= after_first, "every buffer is back");
+  }
+}
+
+// The frames of one camera have a time each: a limit of 0 pairs a frame with itself alone.
+void one_camera_into_both(const Model& model) {
+  t::ScriptServer server(camera_that(film));
+  const Graph source = camera(server.url("/camera"));
+  Run run = stereo(model, source, source, 0ms).build();
+  std::int64_t before = -1;
+  for (int k = 0; k < 10; ++k) {
+    const Result<TensorList> both = run.pull("both", kSoon);
+    require(both.ok(), both.error().message);
+    require(both->front().stamp().frame_id > before, "the next frame");
+    before = both->front().stamp().frame_id;
+  }
+}
+
 } // namespace
 
 RUN_BACKEND_TEST(
@@ -399,6 +582,16 @@ RUN_BACKEND_TEST(
         a_slow_program(package);
         for (const CombinePolicy policy : {CombinePolicy::ByFrame, CombinePolicy::ByPts}) {
           a_model_behind_the_camera(package, /*decoded=*/true, {.combine_policy = policy});
+        }
+        if (const char* images = std::getenv("SIMA_TEST_TWO_IMAGES_PACKAGE")) {
+          the_bytes_of_ready_tensors(images);
+          const Model model = two_images(images, InputKind::Image);
+          two_cameras(model);
+          a_pair_that_ends(model);
+          stops_under_load(model);
+          one_camera_into_both(model);
+        } else {
+          std::cout << "[SKIP] a Model of two images: no SIMA_TEST_TWO_IMAGES_PACKAGE\n";
         }
         return;
       }
