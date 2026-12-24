@@ -282,6 +282,7 @@ public:
   // body then cannot throw).
   void add_ports() {
     slots_.resize(config_.outputs.size());
+    caps_ = std::make_unique<DataflowInputCaps[]>(config_.outputs.size());
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
     // The cameras' streams are named before the Inputs'.
     std::vector<std::uint32_t> camera_streams;
@@ -477,8 +478,9 @@ public:
       // allocates no list per pull.
       TensorList tensors = std::move(out.tensors);
       tensors.clear();
-      out = item_sample(*bound, std::move(message), std::move(tensors),
-                        !slots_[o].match && !ports_[slots_[o].port]->fan_out());
+      out =
+          item_sample(*bound, std::move(message), std::move(tensors),
+                      !slots_[o].match && !ports_[slots_[o].port]->fan_out() ? &caps_[o] : nullptr);
       restore(id, o, 0, out.tensors, &out, taken);
     }
     if (taken.lost_attributes || taken.apart) [[unlikely]] {
@@ -877,10 +879,10 @@ private:
   }
 
   // The same as a Sample; `tensors` (empty) lends its buffer.
-  // `alone`: of an Input's one Output, whose item a GStreamer pull reads from its buffer. Of the
-  // others it is the pushed Sample itself (restore).
+  // `caps`: of an Input's one Output, whose item a GStreamer pull reads from its buffer. Of the
+  // others (nullptr) it is the pushed Sample itself (restore).
   Sample item_sample(const DataflowInputPort::Bound& bound, df::Message message, TensorList tensors,
-                     bool alone) const {
+                     DataflowInputCaps* caps) const {
     // A Run of several inputs: the Run's push counter, which the message carries, unless its user
     // word is the frame_id or the key of its attributes.
     const std::int64_t orig =
@@ -894,8 +896,8 @@ private:
     if (orig >= 0) {
       out.orig_input_seq = orig;
     }
-    if (alone && !bound.binding.pulled) {
-      out.caps_string = dataflow_input_caps(out.tensors.front());
+    if (caps && !bound.binding.pulled) {
+      out.caps_string = caps->of(out.tensors.front());
       out.output_index = out.logical_output_index = out.route_slot = 0;
     }
     return out;
@@ -1028,7 +1030,7 @@ private:
     }
 #endif
     const std::int64_t id = carried_frame_id(*taken.match->bound[k], item);
-    Sample out = item_sample(*taken.match->bound[k], std::move(item), {}, false);
+    Sample out = item_sample(*taken.match->bound[k], std::move(item), {}, nullptr);
     restore(id, o, k, out.tensors, &out, taken);
     return out;
   }
@@ -2257,6 +2259,7 @@ private:
   // push's and pull's endpoints when the graph has exactly one.
   std::vector<std::unique_ptr<DataflowInputPort>> ports_;
   std::vector<OutputSlot> slots_;
+  std::unique_ptr<DataflowInputCaps[]> caps_; // per Output
   DataflowInputPort* default_input_ = nullptr;
   std::size_t default_output_ = kNoEndpoint;
   // Per public Output (config_.outputs order): a pull found it closed and drained.

@@ -225,6 +225,15 @@ std::string dataflow_input_caps(const Tensor& first) {
   return caps.string("dtype", dtype).text();
 }
 
+std::string DataflowInputCaps::of(const Tensor& first) {
+  std::lock_guard<std::mutex> lock(mu_);
+  if (text_.empty() || shape_ != first.shape) {
+    text_ = dataflow_input_caps(first);
+    shape_ = first.shape;
+  }
+  return text_;
+}
+
 bool dataflow_has_model_route() noexcept {
 #if defined(SIMANEAT_WITH_DATAFLOW_SOC)
   return true;

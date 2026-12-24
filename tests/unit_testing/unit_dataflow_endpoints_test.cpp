@@ -659,6 +659,27 @@ void format_named_by_the_sample() {
   }
 }
 
+// The caps of a pulled Sample are its own item's when the frame size changes within a Run.
+void caps_follow_the_frame() {
+  InputOptions in;
+  in.format = FormatTag::RGB;
+  in.max_width = 64;
+  in.max_height = 48;
+  Graph g;
+  g.add(nodes::Input(in)).add(nodes::Output("out"));
+  Run run = g.build(TensorList{rgb(1, 64, 48)}, dataflow());
+  for (const auto& [w, h] : {std::pair{64, 48}, {32, 24}, {32, 24}, {24, 32}, {64, 48}}) {
+    require(run.push(TensorList{rgb(1, w, h)}), "a frame within the bound");
+    Sample out;
+    PullError error;
+    require(run.pull("out", 5000, out, &error) == PullStatus::Ok, error.message);
+    require_contains(out.caps_string,
+                     "width=(int)" + std::to_string(w) + ", height=(int)" + std::to_string(h),
+                     "the caps of a frame of another size than the one before");
+  }
+  run.close();
+}
+
 void alloc_on_named_inputs() {
   Graph g;
   g.output("a_out", g.input("a", {2, 4}, TensorDType::UInt8));
@@ -818,6 +839,7 @@ RUN_BACKEND_TEST("unit_dataflow_endpoints_test", ([] {
                    elided_boundaries();
                    seeds();
                    format_named_by_the_sample();
+                   caps_follow_the_frame();
                    alloc_on_named_inputs();
                    stamps_come_back();
                    graphs_not_carried();
