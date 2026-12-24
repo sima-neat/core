@@ -311,16 +311,19 @@ def test_dataflow_refuses_a_graph_it_does_not_carry():
   if _process_backend() != "dataflow":
     pytest.skip("the process runs on GStreamer (the child process of "
                 "test_the_surface_on_the_other_backend runs this on Dataflow)")
-  # Fan-in, two inputs into one output.
+  # Two inputs into one output that forwards their items in turn.
+  options = pn.OutputOptions()
+  options.combine_policy = pn.CombinePolicy.RoundRobin
   g = pn.Graph()
   g.add(pn.nodes.input("left"))
   g.add(pn.nodes.input("right"))
-  g.add(pn.nodes.output("combined"))
+  g.add(pn.nodes.output("combined", options))
   g.connect("left", "combined")
   g.connect("right", "combined")
   with pytest.raises(pn.NeatError) as exc:
     g.build(pn.RunOptions())
-  assert "is not carried by the Dataflow backend" in str(exc.value) and "fan-in" in str(exc.value)
+  assert "is not carried by the Dataflow backend" in str(exc.value)
+  assert "RoundRobin" in str(exc.value)
   assert "pyneat.set_backend(pyneat.RunBackend.GStreamer)" in str(exc.value)
 
 
