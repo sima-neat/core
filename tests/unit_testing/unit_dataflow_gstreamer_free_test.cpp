@@ -20,9 +20,9 @@
 //   kernels         the contracts of a standalone SimaBoxDecode and SimaArgMax compiled from an
 //                   ingress Sample (six YOLOv8 heads in CPU memory; one FP32 tensor), the carriers
 //                   of each head described without GStreamer; a Graph Input -> SimaBoxDecode ->
-//                   Output with that seed, refused in the one not-carried form at its build and at
-//                   Graph::validate; a Graph Input -> SimaArgMax -> Output with FP32 scores,
-//                   which runs (refused where the build has no kernels)
+//                   Output with that seed, refused in the one not-carried form at its build, and
+//                   Graph::validate saying what it did not check; a Graph Input -> SimaArgMax ->
+//                   Output with FP32 scores, which runs (refused where the build has no kernels)
 //   device tensors  where the build has device memory: Tensor::from_vector in EV74 and in MLA
 //                   memory, dsp(), mla(true), to(), their storage the runtime's
 //                   (StorageKind::DeviceHandle) with the bytes; cpu(), clone(), write and read maps
@@ -397,15 +397,11 @@ void kernels() {
   g.add(nodes::Input());
   g.add(decode("graph_decode"));
   g.add(nodes::Output());
+  const GraphReport decode_report = g.validate();
+  require_contains(decode_report.repro_note,
+                   "declares no shape, which SimaBoxDecode is checked with",
+                   "Graph::validate says that the decode is not checked without its heads");
   bool threw = false;
-  try {
-    (void)g.validate(ValidateOptions{});
-  } catch (const NeatError& e) {
-    threw = true;
-    require_contains(e.what(), "is not carried by the Dataflow backend", "Graph::validate");
-  }
-  require(threw, "Graph::validate of a standalone decode: refused");
-  threw = false;
   try {
     (void)g.build(heads, RunOptions{});
   } catch (const NeatError& e) {
@@ -431,16 +427,11 @@ void kernels() {
     require_contains(e.what(), "set_backend(simaai::neat::RunBackend::GStreamer)",
                      where + ": the refusal says how to run on GStreamer");
   };
-  // Graph::validate prerolls a GStreamer pipeline: refused on Dataflow for any graph, naming the
-  // validation; the build names the node.
-  threw = false;
-  try {
-    (void)argmax.validate(ValidateOptions{});
-  } catch (const NeatError& e) {
-    threw = true;
-    refused_argmax(e, "Graph::validate of a standalone ArgMax");
-  }
-  require(threw, "Graph::validate of a standalone ArgMax: refused");
+  const GraphReport argmax_report = argmax.validate();
+  require(argmax_report.error_code.empty(),
+          "Graph::validate of a standalone ArgMax: " + argmax_report.error_code + ": " +
+              argmax_report.repro_note);
+  untouched("Graph::validate");
   if (device_memory()) {
     Run run = argmax.build(scores, RunOptions{});
     require(run.push(scores), "a standalone ArgMax: the push");

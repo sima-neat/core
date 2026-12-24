@@ -139,7 +139,10 @@ struct BuildAdaptationSummary {
  * @ingroup diagnostics
  */
 struct GraphReport {
-  std::string pipeline_string; ///< The GStreamer launch string the framework produced.
+  /// GStreamer backend: the launch string the framework produced. Dataflow backend, from
+  /// `Graph::validate()`: the plan of a sound graph (each camera and input, its stages, its
+  /// outputs).
+  std::string pipeline_string;
   /**
    * @brief Canonical machine-triage code (see `pipeline/ErrorCodes.h`).
    *

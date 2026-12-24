@@ -234,7 +234,13 @@ print(report.to_json())
 </CodeTab>
 </CodeTabs>
 
-`ValidateOptions.parse_launch` 會檢查產生的管線字串。`ValidateOptions.enforce_names` 會捕捉未命名或非預期的元素。在變更圖的選項之前，請先使用報告；先有證據，再調整參數。
+`error_code` 為空表示圖沒有問題。在 Dataflow 後端，`validate()` 會建立與 `build()` 使用預設 `RunOptions` 時相同的執行計畫，且不會開啟任何攝影機或裝置：
+
+- `error_code` 是 `build()` 會擲出的代碼，`repro_note` 則說明需要變更什麼。
+- `pipeline_string` 是執行計畫：每個輸入或攝影機、其階段，以及其輸出。
+- 圖沒有問題時，`repro_note` 會說明哪些項目未經驗證，並列出每個未宣告形狀的 `Input`。含有這類 `Input` 的線性圖需要第一個影格：`Graph::build(inputs)`。
+
+在 GStreamer 後端，`validate()` 會啟動管線直到第一個影格。此時 `ValidateOptions.parse_launch` 會檢查產生的管線字串，`ValidateOptions.enforce_names` 會捕捉未命名或非預期的元素。在變更圖的選項之前，請先使用報告；先有證據，再調整參數。
 
 ## 組合圖
 

@@ -388,7 +388,8 @@ public:
    *
    * Runs structural contracts AND build-time adaptation against the input. Reports whether
    * the pipeline would accept this input shape/format and what conversions would be needed.
-   * Useful in CI to catch shape mismatches before deploying.
+   * Useful in CI to catch shape mismatches before deploying. On the Dataflow backend it reports
+   * what `build({input})` decides before it opens a device.
    */
   GraphReport validate(const ValidateOptions& opt, const cv::Mat& input) const;
 
@@ -414,6 +415,12 @@ public:
    * endpoint topology; each real pipeline segment receives mandatory launch validation when it
    * materializes.
    *
+   * On the Dataflow backend `error_code` is the one that `build()` with default `RunOptions` would
+   * throw (`misconfig.pipeline_shape` where that error has no code), and empty for a graph that the
+   * backend can run. `repro_note` then says what only a Run shows: cameras, servers and the device,
+   * and an Input that declares no shape, which needs a first frame. Nothing is opened, and the
+   * Graph and the process's backend stay as they are.
+   *
    * @return `GraphReport` carrying any contract failures, with `error_code` and `repro_note`.
    */
   GraphReport validate(const ValidateOptions& opt = {}) const;
@@ -433,7 +440,10 @@ public:
   /// Returns a hierarchical, human-readable view of the Nodes added so far.
   std::string describe(const GraphPrinter::Options& opt = {}) const;
   /**
-   * @brief Returns the GStreamer launch string the Graph would emit at `build()`.
+   * @brief Returns the GStreamer launch string of the Graph: what the GStreamer backend would run.
+   *
+   * It is the same text on the Dataflow backend, which runs no launch string. What that backend
+   * runs is `validate().pipeline_string`.
    *
    * Paste into `gst-launch-1.0` to reproduce the pipeline outside the framework — invaluable for
    * debugging caps issues or isolating "is this NEAT's bug or GStreamer's?"

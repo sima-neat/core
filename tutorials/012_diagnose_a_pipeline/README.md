@@ -21,7 +21,7 @@ By the end you will have validated a graph's contract, run a single measured fra
 
 ### Validate the contract {#step-validate-graph}
 
-`validate()` is a contract-level check that runs *before* `build()`. It exercises the node order, caps, and backend parse path without streaming any data, and returns a report carrying a canonical `error_code`. An empty/`ok` code means the graph is structurally sound; anything else buckets the failure (see the error taxonomy below) so you know where to look. Running this first means you never waste time debugging runtime behavior on a graph that was never going to build.
+`validate()` is a contract-level check that runs *before* `build()`. It checks the node order and the declared inputs, and whether the backend can run the graph, without streaming any data, and returns a report carrying a canonical `error_code`. An empty/`ok` code means the graph is structurally sound; anything else buckets the failure (see the error taxonomy below) so you know where to look. Running this first means you never waste time debugging runtime behavior on a graph that was never going to build.
 
 ### Run one measured frame {#step-run-with-measurement}
 

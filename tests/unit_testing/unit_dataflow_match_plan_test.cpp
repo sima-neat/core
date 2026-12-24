@@ -20,6 +20,7 @@
 #include "pipeline/runtime/DataflowMatchRun.h"
 #include "pipeline/runtime/DataflowMediaSource.h"
 #include "pipeline/runtime/DataflowModelRoute.h"
+#include "support/graph_validate.h"
 #include "test_main.h"
 #include "test_utils.h"
 #include "tracker_model_fixture.h"
@@ -60,12 +61,14 @@ runtime::DataflowRunConfig plan(const Graph& graph) {
       runtime::plan_dataflow_run(graph, RunOptions{}, {}, "Graph::build", &why);
   require(config.has_value(),
           "not planned: " + pipeline_internal::dataflow_not_carried_sentence(why));
+  (void)sima_test::validated(graph, "", "a planned graph");
   return std::move(*config);
 }
 
 std::string refusal(const Graph& graph) {
   pipeline_internal::DataflowNotCarried why;
   require(!runtime::plan_dataflow_run(graph, RunOptions{}, {}, "Graph::build", &why), "refused");
+  (void)sima_test::validated(graph, why.code ? why.code : error_codes::kPipelineShape, why.fact);
   return pipeline_internal::dataflow_not_carried_sentence(why);
 }
 
@@ -596,9 +599,30 @@ std::string mistake(const Graph& graph) {
   try {
     (void)plan(graph);
   } catch (const NeatError& e) {
+    (void)sima_test::validated(graph, e.report().error_code, e.what());
     return e.report().error_code + ": " + e.what();
   }
   return "planned";
+}
+
+// An Input that declares another tensor than the Model behind it reads: the build's error, which
+// validate() gives without a build.
+void declared_as_the_model_does_not_take(const std::string& package) {
+  InputOptions small;
+  small.shape = {4};
+  small.dtype = TensorDType::Float32;
+  const Graph model = tensor_model(package).graph();
+  Graph app;
+  app.connect(nodes::Input("in", small), model).connect(model, nodes::Output("objects"));
+  std::string code;
+  try {
+    (void)app.build();
+  } catch (const NeatError& e) {
+    code = e.report().error_code;
+    require_contains(e.what(), "the model's input is", "a declaration that does not fit");
+  }
+  require(code == error_codes::kInputShape, "a declaration that does not fit: " + code);
+  (void)sima_test::validated(app, code, "a declaration that does not fit");
 }
 
 // A Model whose RouteOptions match its inputs: an Input per input, or fewer, each a branch.
@@ -1182,6 +1206,7 @@ RUN_TEST("unit_dataflow_match_plan_test", ([] {
              app.connect(input("in"), tensor_model(package).graph(route(20ms)));
              require_contains(mistake(app), "sets match_within and has one input",
                               "a Model of one input");
+             declared_as_the_model_does_not_take(package);
            } else {
              std::cout << "[SKIP] a Model behind a camera or an Input: no SIMA_YOLO_TAR\n";
            }

@@ -2783,7 +2783,13 @@ InputOptions dataflow_seed_input_options(const Graph& graph) {
 std::optional<DataflowRunConfig> plan_dataflow_run(const Graph& graph, const RunOptions& opt,
                                                    const DataflowSeed& seed, const char* where,
                                                    DataflowNotCarried* why) {
-  const DataflowGraphView view = DataflowGraphAccess::view(graph);
+  DataflowGraphView view = DataflowGraphAccess::view(graph);
+  for (std::shared_ptr<Node>& node : view.vertices) {
+    // A Preproc keeps the first size and format it is given (plan_dataflow_input_route).
+    if (const auto* preproc = seed.trial ? dynamic_cast<const Preproc*>(node.get()) : nullptr) {
+      node = std::make_shared<Preproc>(*preproc);
+    }
+  }
   if (view.linear && (!seed.tensors.empty() || !seed.unsupported.empty())) {
     // A seeded build of a linear graph without an Input, or with a source, is the application's
     // mistake: GStreamer's build refuses it first, and so does this one, with its text.

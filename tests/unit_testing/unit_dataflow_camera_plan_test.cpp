@@ -79,6 +79,7 @@
 #include "pipeline/internal/RealtimeLinkOptions.h"
 #include "cli_utils.h"
 #include "support/backend_selection.h"
+#include "support/graph_validate.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -175,6 +176,7 @@ void refused(const std::string& row, Graph g, const std::string& code, const std
   std::string what;
   std::string report;
   const std::size_t before = camera().connections();
+  const std::string checked = sima_test::validated(g, code, row).to_json();
   try {
     (void)g.build(RunOptions{});
   } catch (const NeatError& e) {
@@ -190,7 +192,7 @@ void refused(const std::string& row, Graph g, const std::string& code, const std
                    (subject.empty() ? std::string() : "Graph::build: " + subject) +
                        " is not carried by the Dataflow backend: " + fact + kHint,
                    row + ": the refusal");
-  for (const std::string& text : {what, report}) {
+  for (const std::string& text : {what, report, checked}) {
     require(text.find(kPassword) == std::string::npos && text.find(kUser) == std::string::npos,
             row + ": a credential in: " + text);
   }

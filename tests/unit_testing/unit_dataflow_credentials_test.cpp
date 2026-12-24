@@ -77,6 +77,28 @@ void require_no_credentials(const std::string& text, const std::string& what) {
   require(text.find(kUser) == std::string::npos, what + ": the user appears in: " + text);
 }
 
+// Graph::validate() on Dataflow: a camera's plan and a refusal, no field with the credentials.
+void validate_without_credentials() {
+  nodes::groups::RtspDecodedInputOptions camera;
+  camera.url = kUrl;
+  camera.source_fps = 30;
+  Graph linear;
+  linear.add(nodes::groups::RtspDecodedInput(camera));
+  linear.add(nodes::Output());
+  Graph connected;
+  connected.connect(nodes::groups::RtspDecodedInput(camera), nodes::Output("frames"));
+  const Graph alone = rtsp_graph();
+  for (const Graph* g :
+       {static_cast<const Graph*>(&linear), static_cast<const Graph*>(&connected), &alone}) {
+    const GraphReport report = g->validate();
+    require_no_credentials(report.to_json(), "validate()");
+    if (report.error_code.empty()) {
+      require_contains(report.pipeline_string, kRedacted, "the plan names the camera");
+      require_contains(report.repro_note, "Not checked here: the cameras", "the note");
+    }
+  }
+}
+
 // Graph::describe() on either backend: the source named without its credentials.
 void describe_names_the_source_without_credentials() {
   const std::string text = rtsp_graph().describe();
@@ -137,6 +159,7 @@ RUN_BACKEND_TEST("unit_dataflow_credentials_test", ([] {
                    }
                    describe_backend_on_dataflow_without_credentials();
                    refusal_names_the_source_without_credentials();
+                   validate_without_credentials();
                    if (const char* url = std::getenv("SIMA_TEST_RTSP_CREDENTIALS_URL")) {
                      camera_run_without_credentials(url);
                    } else {

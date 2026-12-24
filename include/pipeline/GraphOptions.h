@@ -211,15 +211,18 @@ struct RtspServerOptions {
 /**
  * @brief Options for `Graph::validate()`.
  *
- * Validation runs structural contracts; with `parse_launch=true` it also asks GStreamer to
- * parse the generated pipeline string (catches plugin-availability issues). Final launch-name
- * integrity is mandatory during every build, independent of these options. With
- * `enforce_names=true`, validation additionally checks Node ownership/attribution for elements.
+ * Validation runs structural contracts; with `parse_launch=true` it also plans the graph for the
+ * process's backend. The Dataflow backend makes the plan that `Graph::build()` makes and opens
+ * nothing. The GStreamer backend parses the generated pipeline string (catches
+ * plugin-availability issues) and prerolls it. Final launch-name integrity is mandatory during
+ * every GStreamer build, independent of these options. With `enforce_names=true`, validation
+ * additionally checks Node ownership/attribution for elements.
  * @ingroup diagnostics
  */
 struct ValidateOptions {
-  bool parse_launch = true;  ///< Build the GStreamer pipeline string and verify element naming.
-  bool enforce_names = true; ///< Check optional element ownership; integrity is always enforced.
+  bool parse_launch = true;  ///< Plan a linear graph; `false` checks its contracts only.
+  bool enforce_names = true; ///< GStreamer backend: check optional element ownership; integrity is
+                             ///< always enforced.
 };
 
 /**

@@ -47,6 +47,7 @@
 #include "dmabuf_identity.h"
 #include "support/backend_selection.h"
 #include "support/legacy_input_memory_policy.h"
+#include "support/graph_validate.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -82,6 +83,12 @@ RunOptions dataflow(int queue_depth = 4, OverflowPolicy policy = OverflowPolicy:
   opt.queue_depth = queue_depth;
   opt.overflow_policy = policy;
   return opt;
+}
+
+// The build of `g`, and Graph::validate before it, refuse the graph with `code`.
+template <class... Texts> void require_refused(Graph& g, const char* code, const Texts&... texts) {
+  (void)sima_test::validated(g, code, "the refused graph");
+  require_neat_error([&] { (void)g.build(dataflow()); }, code, texts...);
 }
 
 std::int64_t ms_since(Clock::time_point t0) {
@@ -484,11 +491,11 @@ void build_errors() {
     g.add(nodes::Input());
     g.add(nodes::Queue());
     g.add(nodes::Output());
-    require_neat_error([&] { (void)g.build(dataflow()); }, error_codes::kPipelineShape,
-                       "Graph::build: node Queue is not carried by the Dataflow backend: the "
-                       "backend runs Inputs, Outputs, cameras, Models and Nodes that run a "
-                       "kernel.\n",
-                       "Hint: To run this program on the GStreamer backend, ");
+    require_refused(g, error_codes::kPipelineShape,
+                    "Graph::build: node Queue is not carried by the Dataflow backend: the "
+                    "backend runs Inputs, Outputs, cameras, Models and Nodes that run a "
+                    "kernel.\n",
+                    "Hint: To run this program on the GStreamer backend, ");
   }
   // A fan-out to two outputs builds (unit_dataflow_endpoints_test).
   {
@@ -509,16 +516,15 @@ void build_errors() {
     g.add(nodes::Input("right"));
     g.add(nodes::Output("out"));
     g.connect("left", "out");
-    require_neat_error([&] { (void)g.build(dataflow()); }, error_codes::kPipelineShape,
-                       "connected to no Output");
+    require_refused(g, error_codes::kPipelineShape, "connected to no Output");
   }
   // A graph with no Input.
   {
     Graph g;
     g.add(nodes::Output());
-    require_neat_error([&] { (void)g.build(dataflow()); }, error_codes::kPipelineShape,
-                       "this graph is not carried by the Dataflow backend: it has no public "
-                       "Input (a source graph).");
+    require_refused(g, error_codes::kPipelineShape,
+                    "this graph is not carried by the Dataflow backend: it has no public "
+                    "Input (a source graph).");
   }
   // A synchronous run (Graph::run): a Run driven once per call, its output the caller's own.
   {

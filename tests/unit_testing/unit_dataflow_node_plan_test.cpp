@@ -2,9 +2,12 @@
 // description the Node's contract records: no device, no model package. A Node is one row of the
 // table in main(): its kernels, and how many tensors it reads and publishes. What the planner owes
 // each of them is checked for all alike (check_ports): it knows no Node and no kernel by name.
+// First, in the process as it starts: what Graph::validate says of a graph that is sound, and that
+// it leaves nothing behind.
 
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
+#include "nodes/sima/Preproc.h"
 #include "neat/nodes.h"
 #include "neat/runtime.h"
 #include "pipeline/Graph.h"
@@ -14,12 +17,17 @@
 #include "pipeline/runtime/DataflowModelRoute.h"
 #include "pipeline/runtime/DataflowRoutePlan.h"
 #include "support/bevfusion_kernel_reference.h"
+#include "support/graph_validate.h"
 #include "test_main.h"
 #include "test_utils.h"
 
+#include <opencv2/core.hpp>
+
 #include <algorithm>
+#include <filesystem>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <numeric>
 #include <string>
@@ -304,11 +312,120 @@ void refused_recipes() {
           "writes bytes that another tensor of the stage's kernels has");
 }
 
+// What the process has open: a device, or the filter over stdout and stderr, would show here.
+std::map<std::string, std::string> open_files() {
+  std::map<std::string, std::string> files;
+  for (const auto& entry : std::filesystem::directory_iterator("/proc/self/fd")) {
+    std::error_code gone; // the directory's own descriptor
+    const std::string target = std::filesystem::read_symlink(entry.path(), gone).string();
+    if (!gone && target.find("/proc/") == std::string::npos) {
+      files[entry.path().filename()] = target;
+    }
+  }
+  return files;
+}
+
+Graph chain(const InputOptions& in, const std::shared_ptr<Node>& node = nullptr) {
+  Graph g;
+  g.add(nodes::Input(in));
+  if (node) {
+    g.add(node);
+  }
+  g.add(nodes::Output());
+  return g;
+}
+
+// What the program reads of a graph that can run: what was not looked at, and an Input that
+// declares too little.
+void validate_says_what_it_did_not_check() {
+  const auto note = [](const Graph& g, const char* row) {
+    return sima_test::validated(g, "", row).repro_note;
+  };
+  InputOptions floats;
+  floats.shape = {4};
+  floats.dtype = TensorDType::Float32;
+  const std::string sound =
+      "Graph::validate: the Dataflow backend finds no error in this graph. Not checked "
+      "here: the device's memory and firmware.";
+  require(note(chain(floats), "a declared Input") == sound,
+          note(chain(floats), "a declared Input"));
+  // Its build without a first frame is refused, as on GStreamer.
+  Graph open = chain({});
+  const std::string refused_later = note(open, "an open Input");
+  require_contains(refused_later,
+                   "The Input declares no shape: Graph::build() without a first frame refuses this "
+                   "graph.",
+                   "an open Input");
+  bool threw = false;
+  try {
+    (void)open.build();
+  } catch (const std::exception&) {
+    threw = true;
+  }
+  require(threw, "a linear graph with an open Input needs a first frame");
+  // Named endpoints: the first push binds the Input.
+  Graph named;
+  named.connect(nodes::Input("image"), nodes::Output("classes"));
+  require_contains(note(named, "a named open Input"),
+                   "Input [image] declares no shape: it is checked at its first push.",
+                   "a named open Input");
+  const cv::Mat frame(48, 64, CV_8UC3, cv::Scalar(0, 0, 0));
+  for (const Graph* g : {&open, &named}) {
+    const GraphReport report = g->validate({}, frame);
+    require(report.error_code.empty() &&
+                report.repro_note.find("declares no shape") == std::string::npos,
+            "with a frame: " + report.repro_note);
+  }
+  const GraphReport report = open.validate();
+  require(report.nodes.size() == 2U && report.nodes[0].kind == "Input" &&
+              report.nodes[1].kind == "Output" && report.nodes[1].index == 1,
+          "a linear graph's Nodes");
+  ValidateOptions contracts_only;
+  contracts_only.parse_launch = false;
+  require_contains(open.validate(contracts_only).repro_note, "skipped", "parse_launch = false");
+}
+
+// No device, no filter over the program's output, no fixed backend, and a build after it that is
+// the build without it.
+void validate_leaves_nothing() {
+  const auto before = open_files();
+  InputOptions scores;
+  scores.shape = {8, 8, 5};
+  scores.dtype = TensorDType::Float32;
+  (void)sima_test::validated(chain(scores, nodes::SimaArgMax({})), "", "a kernel Node");
+  PreprocOptions options;
+  options.output_shape = {32, 32, 3};
+  options.output_dtype = "INT8";
+  options.q_scale = 1.0;
+  options.q_zp = 0;
+  options.tessellate = false;
+  const auto preproc = std::make_shared<Preproc>(options);
+  const Graph kept = chain({}, preproc);
+  const auto plan_of = [](const Graph& g, int height, int width) {
+    const GraphReport report = g.validate({}, cv::Mat(height, width, CV_8UC3, cv::Scalar(0, 0, 0)));
+    require(report.error_code.empty(), "an own Preproc: " + report.repro_note);
+    return report.pipeline_string;
+  };
+  const std::string open_input = kept.validate().pipeline_string;
+  const std::string large = plan_of(kept, 48, 64);
+  require(preproc->options().input_shape == options.input_shape,
+          "the program's Preproc has taken the size of validate's frame");
+  require(kept.validate().pipeline_string == open_input, "the Input is as open as before");
+  const std::string small = plan_of(kept, 24, 32);
+  require(small != large && small == plan_of(chain({}, nodes::Preproc(options)), 24, 32),
+          "another size after it: the plan of a new graph");
+  require(open_files() == before, "validate opened a file or a device");
+  set_backend(RunBackend::GStreamer); // still the program's choice
+  set_backend(RunBackend::Dataflow);
+}
+
 } // namespace
 
 int main() {
   return sima_test::run_test("unit_dataflow_node_plan_test", [] {
     set_backend(RunBackend::Dataflow);
+    validate_leaves_nothing();
+    validate_says_what_it_did_not_check();
     every_node();
     in_a_row();
     refused_recipes();

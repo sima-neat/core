@@ -6,6 +6,7 @@
 #include "runtime_test_utils.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "support/backend_selection.h"
 #include "support/legacy_input_memory_policy.h"
 
 #include <opencv2/core.hpp>
@@ -74,6 +75,10 @@ RUN_TEST("stress_graph_validate_rtsp_churn_test", ([] {
                      "stress_graph_validate_rtsp_churn: empty pipeline string in validate report");
              require(!rep.repro_note.empty(),
                      "stress_graph_validate_rtsp_churn: empty repro note in validate report");
+           }
+
+           if (sima_test::on_dataflow()) {
+             return; // Graph::run_rtsp() is a GStreamer server
            }
 
            const fs::path image = sima_test::test_image_fixture_path();

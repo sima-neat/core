@@ -35,6 +35,7 @@
 #include "pipeline/Result.h"
 #include "support/backend_selection.h"
 #include "support/stamp_rows.h"
+#include "support/graph_validate.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -63,6 +64,12 @@ RunOptions dataflow(int queue_depth = 4, OverflowPolicy policy = OverflowPolicy:
   opt.queue_depth = queue_depth;
   opt.overflow_policy = policy;
   return opt;
+}
+
+// The build of `g`, and Graph::validate before it, refuse the graph with `code`.
+template <class... Texts> void require_refused(Graph& g, const char* code, const Texts&... texts) {
+  (void)sima_test::validated(g, code, "the refused graph");
+  require_neat_error([&] { (void)g.build(dataflow()); }, code, texts...);
 }
 
 std::int64_t ms_since(Clock::time_point t0) {
@@ -834,9 +841,9 @@ void refusals_name_a_way_out() {
     g.add(nodes::Input());
     g.add(node);
     g.add(nodes::Output());
-    require_neat_error([&] { (void)g.build(dataflow()); }, error_codes::kPipelineShape,
-                       std::string("Graph::build: node ") + subject +
-                           " is not carried by the Dataflow backend: " + fact);
+    require_refused(g, error_codes::kPipelineShape,
+                    std::string("Graph::build: node ") + subject +
+                        " is not carried by the Dataflow backend: " + fact);
   };
   InputOptions floats_in;
   floats_in.shape = {16};
@@ -866,23 +873,23 @@ void refusals_name_a_way_out() {
     g.add(nodes::Input());
     g.add(nodes::groups::VideoSender(
         nodes::groups::VideoSenderOptions::H264RtpUdpFromRaw(64, 48, 30)));
-    require_neat_error([&] { (void)g.build(dataflow()); }, error_codes::kPipelineShape,
-                       std::string("node VideoSender is not carried by the Dataflow backend: ") +
-                           sends);
+    require_refused(g, error_codes::kPipelineShape,
+                    std::string("node VideoSender is not carried by the Dataflow backend: ") +
+                        sends);
   }
   {
     Graph g;
     g.add(nodes::Input());
-    require_neat_error([&] { (void)g.build(dataflow()); }, error_codes::kPipelineShape,
-                       "it has no public Output: add nodes::Output() as its last node");
+    require_refused(g, error_codes::kPipelineShape,
+                    "it has no public Output: add nodes::Output() as its last node");
   }
   {
     Graph g;
     const std::size_t stage =
         g.append_runtime_vertex_for_internal_graph_(graph::nodes::Map([](Sample&) {}, "stage"));
     (void)stage;
-    require_neat_error([&] { (void)g.build(dataflow()); }, error_codes::kPipelineShape,
-                       "a GenAI model runs outside a graph on this backend: call run or stream");
+    require_refused(g, error_codes::kPipelineShape,
+                    "a GenAI model runs outside a graph on this backend: call run or stream");
   }
   {
     Graph from("from");
@@ -893,14 +900,16 @@ void refusals_name_a_way_out() {
     GraphLinkOptions link;
     link.stream_id = "cam0";
     g.connect(from, to, link);
-    require_neat_error([&] { (void)g.build(dataflow()); }, error_codes::kPipelineShape,
-                       "a link of it has a stream_id ('cam0'): set Sample::stream_id of what you "
-                       "push instead");
+    require_refused(g, error_codes::kPipelineShape,
+                    "a link of it has a stream_id ('cam0'): set Sample::stream_id of what you "
+                    "push instead");
   }
   // Two Inputs that the program gave no name: not a name it never wrote.
   Graph g;
   g.connect(nodes::Input(floats_in), nodes::Output("x"));
   g.connect(nodes::Input(floats_in), nodes::Output("y"));
+  // The build's error has no code: validate gives the one of a graph's shape.
+  (void)sima_test::validated(g, error_codes::kPipelineShape, "two Inputs without a name");
   std::string said;
   try {
     (void)g.build(dataflow());
@@ -929,10 +938,10 @@ void graphs_not_carried() {
   // A Combine that forwards the items one by one: ByFrame and ByPts run.
   {
     Graph join = graphs::Combine({"left", "right"}, "combined", CombinePolicy::RoundRobin);
-    require_neat_error([&] { (void)join.build(dataflow()); }, error_codes::kPipelineShape,
-                       "Output \"combined\" is not carried by the Dataflow backend: its "
-                       "CombinePolicy::RoundRobin forwards the items of its inputs one by one: "
-                       "give each input an Output of its own");
+    require_refused(join, error_codes::kPipelineShape,
+                    "Output \"combined\" is not carried by the Dataflow backend: its "
+                    "CombinePolicy::RoundRobin forwards the items of its inputs one by one: "
+                    "give each input an Output of its own");
   }
   // An Input that feeds nothing.
   {
@@ -941,8 +950,7 @@ void graphs_not_carried() {
     g.add(nodes::Input("right"));
     g.add(nodes::Output("out"));
     g.connect("left", "out");
-    require_neat_error([&] { (void)g.build(dataflow()); }, error_codes::kPipelineShape,
-                       "connected to no Output");
+    require_refused(g, error_codes::kPipelineShape, "connected to no Output");
   }
   // Two Outputs sharing one public name.
   {

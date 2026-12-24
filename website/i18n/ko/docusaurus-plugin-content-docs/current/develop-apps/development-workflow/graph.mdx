@@ -243,7 +243,13 @@ print(report.to_json())
 </CodeTab>
 </CodeTabs>
 
-`ValidateOptions.parse_launch`는 생성된 파이프라인 문자열을 확인합니다. `ValidateOptions.enforce_names`는 이름이 지정되지 않았거나 예상치 못한 요소를 감지합니다. 그래프 옵션을 변경하기 전에 보고서를 참조하십시오. 먼저 증거를 확인하고, 그 후에 세부 설정을 조정하십시오.
+`error_code`가 비어 있으면 그래프에 문제가 없다는 뜻입니다. Dataflow 백엔드에서 `validate()`는 `build()`가 기본 `RunOptions`로 만드는 것과 같은 실행 계획을 만들며, 카메라나 디바이스를 열지 않습니다.
+
+- `error_code`는 `build()`가 던질 코드이며, 무엇을 바꿔야 하는지는 `repro_note`에 나옵니다.
+- `pipeline_string`은 실행 계획입니다. 각 입력 또는 카메라, 그 스테이지, 그 출력을 보여 줍니다.
+- 문제가 없는 그래프의 `repro_note`는 검증하지 않은 항목을 알려 줍니다. 형상을 선언하지 않은 `Input`도 각각 이름으로 알려 줍니다. 그런 `Input`이 있는 선형 그래프에는 첫 프레임이 필요합니다: `Graph::build(inputs)`.
+
+GStreamer 백엔드에서 `validate()`는 첫 프레임까지 파이프라인을 시작합니다. 이때 `ValidateOptions.parse_launch`는 생성된 파이프라인 문자열을 확인하고, `ValidateOptions.enforce_names`는 이름이 지정되지 않았거나 예상치 못한 요소를 감지합니다. 그래프 옵션을 변경하기 전에 보고서를 참조하십시오. 먼저 증거를 확인하고, 그 후에 세부 설정을 조정하십시오.
 
 ## 그래프 작성
 

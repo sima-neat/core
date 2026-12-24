@@ -2,6 +2,7 @@
 #include "graphs/Fragments.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
+#include "support/pull_sample.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -56,8 +57,10 @@ RUN_TEST("graph_migration_phaseA4_connected_save_load_test", [] {
     require(run.push("image",
                      simaai::neat::TensorList{graph_phase3_test::make_rgb_tensor(32, 24, 0x71)}),
             "loaded connected push failed: " + run.last_error());
-    simaai::neat::TensorList tensors = run.pull_tensors("classes", 5000);
-    graph_phase3_test::require_nonempty_tensor_output(tensors, "loaded connected pull_tensors");
+    const auto pulled = sima_test::pull_sample(run, "classes", 5000);
+    require(pulled.has_value(), "loaded connected pull timed out: " + run.last_error());
+    graph_phase3_test::require_nonempty_tensor_output(
+        simaai::neat::tensors_from_sample(*pulled, true), "loaded connected pull");
     run.close();
   }
 
@@ -78,7 +81,7 @@ RUN_TEST("graph_migration_phaseA4_connected_save_load_test", [] {
     simaai::neat::Sample right = graph_phase3_test::make_tensor_sample(900, "right-stream");
     require(run.push("left", left), "loaded combine left push failed: " + run.last_error());
     require(run.push("right", right), "loaded combine right push failed: " + run.last_error());
-    auto out = run.pull("combined", 5000);
+    auto out = sima_test::pull_sample(run, "combined", 5000);
     require(out.has_value(), "loaded combine pull timed out: " + run.last_error());
     require(out->kind == simaai::neat::SampleKind::Bundle,
             "loaded combine output should be a bundle");
@@ -108,9 +111,9 @@ RUN_TEST("graph_migration_phaseA4_connected_save_load_test", [] {
     simaai::neat::Sample right = graph_phase3_test::make_tensor_sample(911, "");
     require(run.push("left", left), "loaded round-robin left push failed: " + run.last_error());
     require(run.push("right", right), "loaded round-robin right push failed: " + run.last_error());
-    auto first = run.pull("combined", 5000);
+    auto first = sima_test::pull_sample(run, "combined", 5000);
     require(first.has_value(), "loaded round-robin first pull timed out: " + run.last_error());
-    auto second = run.pull("combined", 5000);
+    auto second = sima_test::pull_sample(run, "combined", 5000);
     require(second.has_value(), "loaded round-robin second pull timed out: " + run.last_error());
     require(first->kind != simaai::neat::SampleKind::Bundle,
             "loaded round-robin should forward original samples");

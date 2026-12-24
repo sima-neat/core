@@ -731,7 +731,11 @@ void Preproc::materialize_config_from_input_contract(const InputContract& contra
                         "quantized; they will be ignored.");
   }
 
-  auto holder = config_holder_ ? config_holder_ : std::make_shared<PreprocConfigHolder>();
+  // A holder of its own: a copy of this Node keeps what it has.
+  auto holder = std::make_shared<PreprocConfigHolder>();
+  if (config_holder_) {
+    holder->image_transform = config_holder_->image_transform;
+  }
   holder->config = build_preproc_json(opt_);
   enforce_preproc_output_dtype_policy(&opt_, &holder->config);
   holder->has_config = true;

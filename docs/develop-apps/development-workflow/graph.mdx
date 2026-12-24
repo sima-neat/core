@@ -248,7 +248,13 @@ print(report.to_json())
 </CodeTab>
 </CodeTabs>
 
-`ValidateOptions.parse_launch` checks the generated pipeline string. `ValidateOptions.enforce_names` catches unnamed or unexpected elements. Use the report before changing graph options; evidence first, knobs later.
+An empty `error_code` means that the graph is sound. On the Dataflow backend, `validate()` makes the plan that `build()` makes with default `RunOptions`, and opens no camera and no device:
+
+- `error_code` is the code that `build()` would throw, and `repro_note` says what to change.
+- `pipeline_string` is the plan: each input or camera, its stages, and its outputs.
+- `repro_note` of a sound graph says what was not checked. It names each `Input` that declares no shape. A linear graph with such an `Input` needs a first frame: `Graph::build(inputs)`.
+
+On the GStreamer backend, `validate()` starts the pipeline up to its first frame. There `ValidateOptions.parse_launch` checks the generated pipeline string, and `ValidateOptions.enforce_names` catches unnamed or unexpected elements. Use the report before changing graph options; evidence first, knobs later.
 
 ## Composing graphs
 

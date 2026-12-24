@@ -217,7 +217,13 @@ print(report.to_json())
 </CodeTab>
 </CodeTabs>
 
-`ValidateOptions.parse_launch` は、生成されたパイプライン文字列をチェックします。`ValidateOptions.enforce_names` は、名前が付けられていない、または予期しない要素を検出します。グラフのオプションを変更する前に、レポートを参照してください。まずは証拠を確認し、その後で調整を行います。
+`error_code` が空であれば、グラフは健全です。Dataflow バックエンドでは、`validate()` は `build()` がデフォルトの `RunOptions` で作るのと同じ実行計画を作り、カメラもデバイスも開きません。
+
+- `error_code` は `build()` が送出するコードです。何を変更すべきかは `repro_note` に示されます。
+- `pipeline_string` は実行計画です。各入力またはカメラ、そのステージ、その出力を示します。
+- 健全なグラフの `repro_note` は、検証していない項目を示します。形状を宣言していない `Input` もそれぞれ名前で示します。そのような `Input` を持つ線形グラフには、最初のフレームが必要です：`Graph::build(inputs)`。
+
+GStreamer バックエンドでは、`validate()` は最初のフレームまでパイプラインを起動します。このとき `ValidateOptions.parse_launch` は、生成されたパイプライン文字列をチェックし、`ValidateOptions.enforce_names` は、名前が付けられていない、または予期しない要素を検出します。グラフのオプションを変更する前に、レポートを参照してください。まずは証拠を確認し、その後で調整を行います。
 
 ## グラフの作成
 

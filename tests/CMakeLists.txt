@@ -4125,17 +4125,23 @@ if (SIMANEAT_DATAFLOW_LINKED)
       graph_migration_phase1_graph_api_surface_test
       graph_migration_phaseA0_endpoint_semantics_test
       graph_migration_phase3_lifecycle_backpressure_test
+      graph_migration_phase3_negative_diagnostics_test
       graph_migration_phase3_public_graph_branching_test
       graph_migration_phase4_named_endpoint_api_test
       graph_migration_phaseA1_connected_fragment_import_test
       graph_migration_connect_shared_names_test
       graph_migration_phaseA3_combine_helper_test
+      graph_migration_phaseA4_connected_introspection_test
+      graph_migration_phaseA4_connected_save_load_test
+      graph_migration_phaseC_model_endpoint_exposure_test
+      graph_validate_report_regression_test
       gst_data_adapter_runtime_regression_test
       unit_pipeline_internal_build_test
       unit_public_output_appsink_contract_test
       unit_graph_api_surface_test
       pull_timeout_regression_test
       unit_error_code_taxonomy_test
+      stress_graph_validate_rtsp_churn_test
       stress_run_async_pressure_test
       async_stream_test
       rtsp_reconnect_test

@@ -9,6 +9,7 @@
 // (DataflowGraphCompiler.cpp).
 
 #include "pipeline/GraphOptions.h"
+#include "pipeline/GraphReport.h"
 #include "pipeline/Run.h"
 #include "pipeline/TensorCore.h"
 #include "pipeline/internal/DataflowNotCarried.h"
@@ -78,6 +79,11 @@ struct __attribute__((visibility("hidden"))) DataflowGraphAccess {
                                         const Sample& seed, const char* where);
   static std::shared_ptr<RunCore> build(const Graph& graph, const RunOptions& opt, RunMode mode,
                                         const std::vector<cv::Mat>& seed, const char* where);
+
+  // Graph::validate on Dataflow: whether build() with the default RunOptions, and with `seed` when
+  // it is given, plans this graph, and what it plans; the code and the text of its refusal
+  // otherwise. Opens nothing and leaves the Graph and its Nodes as they are. Any thread.
+  static GraphReport validate(const Graph& graph, const cv::Mat* seed, const char* where);
 };
 
 #pragma GCC visibility push(hidden)
@@ -87,7 +93,8 @@ struct __attribute__((visibility("hidden"))) DataflowGraphAccess {
 struct DataflowSeed {
   std::span<const Tensor> tensors;     ///< empty: no seed
   std::string unsupported;             ///< a seed this backend cannot carry
-  std::shared_ptr<const Tensor> named; ///< `tensors`, with the format that only its Sample says
+  std::shared_ptr<const Tensor> owned; ///< `tensors`, when they are not the caller's
+  bool trial = false; ///< nothing is built: a Preproc of the program keeps its size and format
 };
 
 // The options of the graph's public Input when it qualifies with exactly one; InputOptions{}

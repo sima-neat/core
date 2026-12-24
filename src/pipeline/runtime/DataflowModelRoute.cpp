@@ -2815,9 +2815,6 @@ std::shared_ptr<const DataflowModelRoute> plan_dataflow_route_stages(
   planned->output.beyond_leaf = planned->output.frame_semantics || planned->output.format.empty() ||
                                 !planned->output.more.empty();
   planned->output.caps = dataflow_output_caps(planned->output);
-  // A model route's process keeps the output a GStreamer Run of it would give: the drivers' lines
-  // off stdout and stderr (Core's filter, which GStreamer's initialisation installs elsewhere).
-  pipeline_internal::ux::install_device_log_filters();
   return planned;
 }
 
@@ -4056,6 +4053,9 @@ bool copy_dataflow_planar_frame(const DataflowModelRoute& route, const Tensor& t
 
 std::shared_ptr<void> load_dataflow_model_route(const DataflowModelRoute& route,
                                                 const char* where) {
+  // A model route's process keeps the output a GStreamer Run of it would give: the drivers' lines
+  // off stdout and stderr (Core's filter, which GStreamer's initialisation installs elsewhere).
+  pipeline_internal::ux::install_device_log_filters();
   auto loaded = std::make_shared<LoadedRoute>();
   loaded->models.resize(route.stages.size());
 #if defined(SIMANEAT_WITH_DATAFLOW_SOC_KERNELS)

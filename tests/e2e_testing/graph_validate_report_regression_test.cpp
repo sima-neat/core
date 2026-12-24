@@ -5,6 +5,7 @@
 #include "nodes/io/internal/InputMemoryTarget.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "support/backend_selection.h"
 #include "support/legacy_input_memory_policy.h"
 
 #include <opencv2/core.hpp>
@@ -89,12 +90,23 @@ RUN_TEST(
         ValidateOptions opt;
         opt.parse_launch = false;
         const GraphReport rep = with_input.validate(opt);
-        require(rep.error_code == error_codes::kPipelineShape,
-                "validate() without input should set misconfig.pipeline_shape");
-        require(rep.pipeline_string == "<input required>",
-                "validate() without input frame should reject Input appsrc pipelines");
-        require_contains(rep.repro_note, "Input() is present",
-                         "validate() missing-input diagnostic mismatch");
+        if (sima_test::on_dataflow()) {
+          // Nothing prerolls there: the graph is sound, and the note says what a build needs.
+          require(rep.error_code.empty(),
+                  "validate() without input on Dataflow: " + rep.repro_note);
+          const GraphReport planned = with_input.validate();
+          require(planned.error_code.empty(),
+                  "validate() without input on Dataflow: " + planned.repro_note);
+          require_contains(planned.repro_note, "Graph::build(inputs)",
+                           "validate() without input should name the build with a first frame");
+        } else {
+          require(rep.error_code == error_codes::kPipelineShape,
+                  "validate() without input should set misconfig.pipeline_shape");
+          require(rep.pipeline_string == "<input required>",
+                  "validate() without input frame should reject Input appsrc pipelines");
+          require_contains(rep.repro_note, "Input() is present",
+                           "validate() missing-input diagnostic mismatch");
+        }
       }
 
       // Parse/launch failure path should include deterministic repro diagnostics.
@@ -111,16 +123,23 @@ RUN_TEST(
         opt.enforce_names = false;
         const GraphReport rep = broken_parse.validate(opt);
 
-        require(rep.error_code == error_codes::kPluginMissing,
-                "validate(parse failure): expected build.plugin_missing error code");
-        require(!rep.pipeline_string.empty(),
-                "validate(parse failure): expected non-empty pipeline string");
         require(!rep.repro_note.empty(),
                 "validate(parse failure): missing parse-launch failure diagnostic");
-        require_contains(rep.repro_note, "required GStreamer element is not installed",
-                         "validate(parse failure): missing actionable plugin diagnostic");
-        require_contains(rep.repro_gst_launch, "gst-launch-1.0 -v",
-                         "validate(parse failure): missing gst-launch reproduction command");
+        if (sima_test::on_dataflow()) {
+          // A launch fragment is not carried there, whatever element it names.
+          require(rep.error_code == error_codes::kPipelineShape,
+                  "validate(custom fragment): expected misconfig.pipeline_shape, got " +
+                      rep.error_code);
+        } else {
+          require(rep.error_code == error_codes::kPluginMissing,
+                  "validate(parse failure): expected build.plugin_missing error code");
+          require(!rep.pipeline_string.empty(),
+                  "validate(parse failure): expected non-empty pipeline string");
+          require_contains(rep.repro_note, "required GStreamer element is not installed",
+                           "validate(parse failure): missing actionable plugin diagnostic");
+          require_contains(rep.repro_gst_launch, "gst-launch-1.0 -v",
+                           "validate(parse failure): missing gst-launch reproduction command");
+        }
         require(!rep.nodes.empty(),
                 "validate(parse failure): expected node attribution in the report");
         require(rep.to_json().find("user:secret") == std::string::npos,
@@ -141,8 +160,9 @@ RUN_TEST(
         const cv::Mat input(2, 2, CV_8UC3, cv::Scalar(0, 0, 0));
         const GraphReport rep = broken_parse.validate(opt, input);
 
-        require(rep.error_code == error_codes::kPluginMissing,
-                "validate(input parse failure): expected build.plugin_missing error code");
+        require(rep.error_code == (sima_test::on_dataflow() ? error_codes::kPipelineShape
+                                                            : error_codes::kPluginMissing),
+                "validate(input parse failure): unexpected error code " + rep.error_code);
         require(!rep.nodes.empty(),
                 "validate(input parse failure): expected node attribution in the report");
         require(rep.to_json().find("user:secret") == std::string::npos,
@@ -167,6 +187,10 @@ RUN_TEST(
         const auto report = planned.validate(ValidateOptions{}, input);
         require(report.error_code.empty(),
                 "validate(input) must use planned system memory: " + report.repro_note);
+      }
+
+      if (sima_test::on_dataflow()) {
+        return; // what follows prerolls launch fragments
       }
 
       // Live source validate() should time out in PAUSED and report deterministically.

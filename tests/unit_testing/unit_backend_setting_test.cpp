@@ -9,8 +9,8 @@
 //              takes the setting (a graph Dataflow does not carry fails with the not-carried
 //              error, which names set_backend), and fixes it even though it failed: the other
 //              value is then refused with the rule, the same value accepted; the calls that only
-//              the GStreamer backend carries (Graph::validate, Graph::run_rtsp, the source
-//              Graph::run()) fail on Dataflow at the call; a Run that Dataflow carries runs.
+//              the GStreamer backend carries (Graph::run_rtsp, the source Graph::run()) fail on
+//              Dataflow at the call; a Run that Dataflow carries runs.
 //   gstreamer  set_backend(GStreamer) before the first build gives GStreamer: the build fixes it,
 //              Dataflow is then refused, and a graph Dataflow does not carry (a Queue node) runs.
 //   race       threads setting both values while another builds that graph: after the build
@@ -159,11 +159,6 @@ void dataflow_case() {
   require(backend() == RunBackend::Dataflow, "the same value is accepted, and nothing changes");
 
   // The GStreamer backend's own calls fail at the call.
-  require_neat_error([] { (void)input_output().validate(ValidateOptions{}); },
-                     error_codes::kPipelineShape,
-                     "Graph::validate: the validation of this graph is not carried by the Dataflow "
-                     "backend: it prerolls the graph as a GStreamer pipeline.\n" +
-                         std::string(kHint));
   require_neat_error([] { (void)input_output().run_rtsp(RtspServerOptions{}); },
                      error_codes::kPipelineShape,
                      "Graph::run_rtsp: this graph's RTSP server is not carried by the Dataflow "

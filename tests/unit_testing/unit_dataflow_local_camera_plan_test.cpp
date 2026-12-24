@@ -38,6 +38,7 @@
 #include "pipeline/GraphOptions.h"
 #include "pipeline/NeatError.h"
 #include "support/backend_selection.h"
+#include "support/graph_validate.h"
 #include "test_utils.h"
 
 #include <dlfcn.h>
@@ -79,6 +80,7 @@ void fails(const std::string& row, Graph g, const std::string& code,
 // Refused in the not-carried form: "<subject> is not carried by the Dataflow backend: <fact>."
 void refused(const std::string& row, Graph g, const std::string& code, const std::string& subject,
              const std::string& fact) {
+  (void)sima_test::validated(g, code, row);
   fails(row, std::move(g), code,
         {"Graph::build: " + subject + " is not carried by the Dataflow backend: " + fact + kHint});
 }
@@ -101,6 +103,7 @@ bool camera_library() {
 // runtime's text without its class name. With it the open finds a camera or not: the build either
 // runs or fails naming that node with one of the camera's codes, never a planner refusal.
 void carried(const std::string& row, Graph g, const std::string& subject) {
+  (void)sima_test::validated(g, "", row); // the camera is the build's to find
   if (!camera_library()) {
     fails(row, std::move(g), error_codes::kPluginMissing,
           {"Graph::build: " + subject +

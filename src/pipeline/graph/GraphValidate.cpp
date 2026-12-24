@@ -14,6 +14,7 @@
 #include "gst/GstBusWatch.h"
 #include "gst/GstHelpers.h"
 
+#include "neat/runtime.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/GraphReport.h"
 #include "pipeline/ErrorCodes.h"
@@ -26,6 +27,7 @@
 #include "pipeline/internal/SimaaiGuard.h"
 #include "pipeline/internal/SyncBuild.h"
 #include "pipeline/internal/TensorUtil.h"
+#include "pipeline/runtime/DataflowGraphCompiler.h"
 #include "pipeline/runtime/ExecutionGraphPlan.h"
 #include "builder/Node.h"
 #include "builder/OutputSpec.h"
@@ -111,20 +113,39 @@ int resolve_validate_timeout_ms(const ValidateOptions& opt, int default_timeout_
   return std::max(10, env_int("SIMA_GST_VALIDATE_TIMEOUT_MS", default_timeout_ms));
 }
 
-// Graph::validate prerolls the graph's GStreamer pipeline: the GStreamer backend's call only.
-void require_validate_backend(const char* where) {
-  pipeline_internal::require_gstreamer_backend(
-      where, {error_codes::kPipelineShape, "the validation of this graph",
-              "it prerolls the graph as a GStreamer pipeline"});
+// Whether the process runs on Dataflow, whose validate opens nothing and does not fix the backend.
+// The GStreamer backend prerolls the graph's pipeline: fixed by it, and GStreamer started.
+bool on_dataflow() {
+  if (backend() == RunBackend::Dataflow) {
+    return true;
+  }
+  (void)pipeline_internal::use_backend();
+  gst_init_once();
+  return false;
+}
+
+// The Dataflow backend's report; `nodes` are a linear graph's, in order.
+GraphReport validate_on_dataflow(const Graph& graph, const cv::Mat* seed, const char* where,
+                                 const std::vector<std::shared_ptr<Node>>& nodes = {}) {
+  GraphReport report = runtime::DataflowGraphAccess::validate(graph, seed, where);
+  for (std::size_t i = 0; i < nodes.size(); ++i) {
+    NodeReport& node = report.nodes.emplace_back();
+    node.index = static_cast<int>(i);
+    node.kind = nodes[i]->kind();
+    node.user_label = pipeline_internal::redact_gst_credentials(nodes[i]->user_label());
+  }
+  return report;
 }
 
 } // namespace
 
 GraphReport Graph::validate(const ValidateOptions& opt) const {
-  require_validate_backend("Graph::validate");
-  gst_init_once();
+  const bool dataflow = on_dataflow();
 
   if (composition_ && !composition_->is_linear()) {
+    if (dataflow) {
+      return validate_on_dataflow(*this, nullptr, "Graph::validate");
+    }
     GraphReport rep;
     try {
       const runtime::ExecutionGraphPlan plan =
@@ -152,7 +173,9 @@ GraphReport Graph::validate(const ValidateOptions& opt) const {
   GraphReport rep;
 
   try {
-    throw_if_input_appsrc_present(nodes, "Graph::validate");
+    if (!dataflow) { // nothing to preroll without a frame
+      throw_if_input_appsrc_present(nodes, "Graph::validate");
+    }
   } catch (const NeatError& e) {
     rep.pipeline_string = "<input required>";
     rep.error_code = e.report().error_code;
@@ -167,7 +190,7 @@ GraphReport Graph::validate(const ValidateOptions& opt) const {
 
   {
     const std::vector<std::shared_ptr<Node>> validate_nodes =
-        session_build_materialize_model_bound_nodes(nodes, false);
+        dataflow ? nodes : session_build_materialize_model_bound_nodes(nodes, false);
     ValidationContext ctx;
     ctx.mode = ValidationContext::Mode::Validate;
     ctx.strict = true;
@@ -189,6 +212,9 @@ GraphReport Graph::validate(const ValidateOptions& opt) const {
     rep.pipeline_string = "<parse_launch disabled>";
     rep.repro_note = "validate(parse_launch=false): skipped.";
     return rep;
+  }
+  if (dataflow) {
+    return validate_on_dataflow(*this, nullptr, "Graph::validate", nodes);
   }
 
   const bool insert_boundaries =
@@ -303,8 +329,10 @@ GraphReport Graph::validate(const ValidateOptions& opt) const {
 }
 
 GraphReport Graph::validate(const ValidateOptions& opt, const cv::Mat& input) const {
-  require_validate_backend("Graph::validate(input)");
-  gst_init_once();
+  const bool dataflow = on_dataflow();
+  if (dataflow && composition_ && !composition_->is_linear()) {
+    return validate_on_dataflow(*this, &input, "Graph::validate(input)");
+  }
 
   const auto nodes = linear_nodes_snapshot("Graph::validate(input)");
   enforce_caps_behavior(nodes, "Graph::validate(input)");
@@ -328,7 +356,7 @@ GraphReport Graph::validate(const ValidateOptions& opt, const cv::Mat& input) co
 
   {
     const std::vector<std::shared_ptr<Node>> validate_nodes =
-        session_build_materialize_model_bound_nodes(nodes, true);
+        dataflow ? nodes : session_build_materialize_model_bound_nodes(nodes, true);
     ValidationContext ctx;
     ctx.mode = ValidationContext::Mode::Validate;
     ctx.strict = true;
@@ -350,6 +378,9 @@ GraphReport Graph::validate(const ValidateOptions& opt, const cv::Mat& input) co
     rep.pipeline_string = "<parse_launch disabled>";
     rep.repro_note = "validate(input, parse_launch=false): skipped.";
     return rep;
+  }
+  if (dataflow) {
+    return validate_on_dataflow(*this, &input, "Graph::validate(input)", nodes);
   }
 
   const bool insert_boundaries =

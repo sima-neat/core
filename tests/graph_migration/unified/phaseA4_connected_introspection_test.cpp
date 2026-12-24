@@ -2,6 +2,7 @@
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "pipeline/ErrorCodes.h"
+#include "support/backend_selection.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -46,8 +47,16 @@ RUN_TEST("graph_migration_phaseA4_connected_introspection_test", [] {
     const simaai::neat::GraphReport report = app.validate();
     require(report.error_code.empty(),
             "connected validate should pass, got " + report.error_code + ": " + report.repro_note);
-    require_contains_local(report.pipeline_string, "ExecutionGraphPlan",
-                           "connected validate report plan");
+    // Each backend's report gives its own plan.
+    if (sima_test::on_dataflow()) {
+      require_contains_local(report.pipeline_string,
+                             "Dataflow: ", "connected validate report plan");
+      require_contains_local(report.pipeline_string, "image", "connected validate report input");
+      require_contains_local(report.pipeline_string, "classes", "connected validate report output");
+    } else {
+      require_contains_local(report.pipeline_string, "ExecutionGraphPlan",
+                             "connected validate report plan");
+    }
   }
 
   {

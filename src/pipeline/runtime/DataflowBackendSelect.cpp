@@ -25,6 +25,7 @@
 #include "pipeline/PowerTelemetry.h"
 #include "pipeline/graph/internal/GraphBuildInternal.h"
 #include "pipeline/internal/BackendSetting.h"
+#include "pipeline/internal/CredentialRedaction.h"
 #include "pipeline/internal/DataflowNotCarried.h"
 #include "pipeline/internal/EnvUtil.h"
 #include "pipeline/internal/ErrorUtil.h"
@@ -157,12 +158,61 @@ DataflowSeed seed_from_sample(const Sample& sample) {
     auto named = std::make_shared<Tensor>(seed.tensors.front());
     named->semantic.image = ImageSpec{*format, ""};
     seed.tensors = std::span<const Tensor>(named.get(), 1);
-    seed.named = std::move(named);
+    seed.owned = std::move(named);
   }
   return seed;
 }
 
+#if defined(SIMA_WITH_OPENCV)
+// The seed of a build with images: GStreamer's own checks and texts (Graph::build_seeded_internal).
+DataflowSeed seed_from_images(const Graph& graph, const std::vector<cv::Mat>& images) {
+  if (images.empty()) {
+    throw std::runtime_error("Graph::build(inputs): empty image list");
+  }
+  for (std::size_t i = 0; i < images.size(); ++i) {
+    if (images[i].empty()) {
+      throw std::runtime_error("Graph::build(inputs): empty image input at index " +
+                               std::to_string(i));
+    }
+  }
+  DataflowSeed seed;
+  if (images.size() != 1U) {
+    seed.unsupported = "it is " + std::to_string(images.size()) +
+                       " images (a record) where a cv::Mat seed is one image";
+    return seed;
+  }
+  // The seed only binds the spec: a CPU view, whatever the Input's memory policy. A seed that is
+  // not continuous (a region of a larger Mat) is copied first, as the push copies it
+  // (DataflowRun.cpp): its rows then are the view's whole storage.
+  InputOptions input = dataflow_seed_input_options(graph);
+  input.memory_policy = pipeline_internal::legacy_input_memory_policy(
+      pipeline_internal::InputMemoryTarget::SystemMemory);
+  struct View {
+    cv::Mat image;
+    Tensor tensor;
+  };
+  auto view = std::make_shared<View>();
+  view->image = images.front().isContinuous() ? images.front() : images.front().clone();
+  view->tensor = tensor_from_cv_mat(view->image, input, "Graph::build(inputs)");
+  seed.tensors = std::span<const Tensor>(&view->tensor, 1);
+  seed.owned = std::shared_ptr<const Tensor>(view, &view->tensor);
+  return seed;
+}
+#endif
+
 #if defined(SIMANEAT_WITH_DATAFLOW)
+
+// The Nodes of the program's own behind an Input that says no shape, whose kernels its first push
+// plans (DataflowInputConfig::unplanned): "SimaArgMax". Empty: none.
+std::string unplanned_nodes(const DataflowInputConfig& input) {
+  std::string out;
+  for (std::size_t i = 1; input.unplanned && i < input.unplanned->route.size(); ++i) {
+    if (const std::string kind = input.unplanned->route[i]->kind(); kind != "Output") {
+      out += (out.empty() ? "" : ", ") + kind;
+    }
+  }
+  return out;
+}
 
 // The [NEAT] line of a Run that takes Dataflow: every input and the links of its Outputs.
 std::string describe_choice(const DataflowRunConfig& config,
@@ -193,7 +243,8 @@ std::string describe_choice(const DataflowRunConfig& config,
     const DataflowInputConfig& input = config.inputs[i];
     out += (out.empty() ? "" : "; ") + std::string("input ") + dataflow_names_text(input.names) +
            (bindings[i] ? " " + bindings[i]->text : " bound by its first push") + " -> " +
-           (input.model && input.models.empty() ? input.model->text + " -> " : std::string());
+           (input.model && input.models.empty() ? input.model->text + " -> " : std::string()) +
+           (input.unplanned ? unplanned_nodes(input) + " (planned then) -> " : std::string());
     for (const DataflowInputConfig::Results& behind : input.models) {
       out += "[" + behind.model->text + "], ";
     }
@@ -234,16 +285,44 @@ struct SeedForms {
   std::size_t items = 1; ///< the seed's, each pushed on its own
 };
 
-std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, RunMode mode,
-                                    const DataflowSeed& seed, const char* where,
-                                    const SeedForms& forms = {}) {
-  // What is not carried names the customer's call: the Model's (ModelRouteOrigin) when a Model's
-  // own build made the Graph. A mistake both backends refuse keeps GStreamer's text and `where`.
-  const std::shared_ptr<const pipeline_internal::ModelRouteOrigin> origin =
-      DataflowGraphAccess::model_origin(graph);
-  BuildProgress progress(graph, !seed.tensors.empty() || !seed.unsupported.empty(),
-                         origin && origin->record_plan && forms.gstreamer_build);
-  const std::string call = origin ? origin->call : std::string(where ? where : "Graph::build");
+// What a build decides before it opens anything, and Graph::validate reports: the plan, and per
+// input the spec that a seed or its declaration gives now (none: its first push gives it).
+struct CheckedPlan {
+  DataflowRunConfig config;
+  std::vector<std::optional<DataflowInputBinding>> bindings;
+};
+
+// A link's depth within what a link holds, or the refusal at `call` that names the `option` it
+// comes from and, in `fact`, how it does. One call for each option that gives a link its depth.
+void require_link_depth(const std::string& call, std::size_t depth, const std::string& option,
+                        const std::string& fact) {
+  if (depth > pipeline_internal::df::kMaxLinkDepth) {
+    decline(call.c_str(), {error_codes::kOptionOutOfRange, option,
+                           fact + ", " + std::to_string(depth) + ", and a link holds at most " +
+                               std::to_string(pipeline_internal::df::kMaxLinkDepth) + " items"});
+  }
+}
+
+// The spec that a declaration or a seed gives `input`, against what the Model or the Nodes behind
+// it read: the error of the Run's own bind (DataflowInputPort::bind_locked).
+void require_route_input(const DataflowInputConfig& input,
+                         const std::optional<DataflowInputBinding>& given,
+                         const std::string& call) {
+  if (!given || !input.model || !input.model->inputs.empty()) {
+    return;
+  }
+  DataflowInputBinding binding = *given;
+  if (const std::string why = bind_dataflow_model_input(*input.model, input.input, binding);
+      !why.empty()) {
+    pipeline_internal::error_util::throw_session_error(error_codes::kInputShape,
+                                                       call + ": " + why + " (Dataflow backend)");
+  }
+}
+
+// The plan of `graph`, or the error that refuses it. `where` is the entry, `call` the customer's
+// call that the error names. No device is touched.
+CheckedPlan checked_plan(const Graph& graph, const RunOptions& opt, const DataflowSeed& seed,
+                         const char* where, const std::string& call) {
   if (!seed.tensors.empty()) {
     // A seed above its Input's declared capacity (InputOptions::max_width, max_height, max_depth)
     // is the seed's mistake, which GStreamer's build refuses with its capacity text before
@@ -257,39 +336,23 @@ std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, R
   if (!planned) {
     decline(call.c_str(), declined);
   }
-  planned->where = call;
-  if (mode == RunMode::Sync && planned->run.output_memory == OutputMemory::Auto) {
-    // Graph::run's synchronous Run (driven once per call by Run::run, an asynchronous Run here):
-    // its outputs are the caller's own, as a synchronous Run's Auto gives them on GStreamer.
-    planned->run.output_memory = OutputMemory::Owned;
-  }
-  if (mode == RunMode::Sync && forms.items == 1U && planned->outputs.size() == 1U) {
-    planned->single_call = true;
-    for (DataflowInputConfig& input : planned->inputs) {
-      input.input.pool_max_buffers = 0; // slots for more items on their way than one
-    }
-  }
-  const DataflowRunConfig& config = *planned;
-  for (const DataflowOutputConfig& output : config.outputs) {
-    if (output.link_depth > pipeline_internal::df::kMaxLinkDepth) {
-      decline(call.c_str(),
-              {error_codes::kOptionOutOfRange,
-               "option RunOptions::queue_depth = " + std::to_string(output.ingress_depth) +
-                   " with OutputOptions::max_buffers = " + std::to_string(output.terminal_depth),
-               "the link from an Input to its Output is as deep as the larger of the two, " +
-                   std::to_string(output.link_depth) + ", and a link holds at most " +
-                   std::to_string(pipeline_internal::df::kMaxLinkDepth) + " items"});
-    }
+  CheckedPlan checked{std::move(*planned), {}};
+  checked.config.where = call;
+  for (const DataflowOutputConfig& output : checked.config.outputs) {
+    require_link_depth(
+        call, output.link_depth,
+        "option RunOptions::queue_depth = " + std::to_string(output.ingress_depth) +
+            " with OutputOptions::max_buffers = " + std::to_string(output.terminal_depth),
+        "the link from an Input to its Output is as deep as the larger of the two");
   }
   // Each input's spec, when a seed or the declaration gives it now; a declaration or a seed that
   // binds none is decided here, before a Run exists.
   std::string why;
-  std::vector<std::optional<DataflowInputBinding>> bindings;
-  for (const DataflowInputConfig& input : config.inputs) {
+  for (const DataflowInputConfig& input : checked.config.inputs) {
     // A model of several inputs binds what its route takes, one buffer of a frame's tensors,
     // whatever the seed's tensors are (the preflight pushes them).
     const DataflowBindSite site{call.c_str(), error_codes::kInputShape};
-    bindings.push_back(
+    checked.bindings.push_back(
         input.model && !input.model->inputs.empty()
             ? bind_dataflow_item(dataflow_model_input_contract(*input.model, input.input), {}, &why,
                                  site)
@@ -300,7 +363,45 @@ std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, R
                                  (seed.tensors.empty() ? " as declared" : " with this seed"),
                              why});
     }
-    if (!bindings.back() && !config.graph_run) {
+    if (seed.tensors.empty()) { // a build learns it of a seed from the seed's push (preflight)
+      require_route_input(input, checked.bindings.back(), call);
+    }
+  }
+  return checked;
+}
+
+// Whether a build without a seed refuses `input` of `config`, whose spec nothing gives yet: a plain
+// linear Run, as GStreamer's.
+bool needs_seed(const DataflowRunConfig& config,
+                const std::optional<DataflowInputBinding>& binding) {
+  return !binding && !config.graph_run;
+}
+
+std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, RunMode mode,
+                                    const DataflowSeed& seed, const char* where,
+                                    const SeedForms& forms = {}) {
+  // What is not carried names the customer's call: the Model's (ModelRouteOrigin) when a Model's
+  // own build made the Graph. A mistake both backends refuse keeps GStreamer's text and `where`.
+  const std::shared_ptr<const pipeline_internal::ModelRouteOrigin> origin =
+      DataflowGraphAccess::model_origin(graph);
+  BuildProgress progress(graph, !seed.tensors.empty() || !seed.unsupported.empty(),
+                         origin && origin->record_plan && forms.gstreamer_build);
+  const std::string call = origin ? origin->call : std::string(where ? where : "Graph::build");
+  CheckedPlan checked = checked_plan(graph, opt, seed, where, call);
+  if (mode == RunMode::Sync && checked.config.run.output_memory == OutputMemory::Auto) {
+    // Graph::run's synchronous Run (driven once per call by Run::run, an asynchronous Run here):
+    // its outputs are the caller's own, as a synchronous Run's Auto gives them on GStreamer.
+    checked.config.run.output_memory = OutputMemory::Owned;
+  }
+  if (mode == RunMode::Sync && forms.items == 1U && checked.config.outputs.size() == 1U) {
+    checked.config.single_call = true;
+    for (DataflowInputConfig& input : checked.config.inputs) {
+      input.input.pool_max_buffers = 0; // slots for more items on their way than one
+    }
+  }
+  const DataflowRunConfig& config = checked.config;
+  for (const std::optional<DataflowInputBinding>& binding : checked.bindings) {
+    if (needs_seed(config, binding)) {
       // GStreamer's build of a plain linear Run starts its one pipeline segment with the seed
       // and refuses to build without one: the same mistake, the same error. (A declaration that
       // gives the input's spec binds it here instead.)
@@ -382,9 +483,52 @@ std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, R
   if (origin && origin->record_plan && forms.gstreamer_build) {
     core->dataflow_plan_ = session_build_segment_plan(forms.gstreamer_build);
   }
-  trace_choice(where, "dataflow", describe_choice(config, bindings));
+  trace_choice(where, "dataflow", describe_choice(config, checked.bindings));
   progress.done();
   return core;
+}
+
+// What Graph::validate says of a graph that a build plans: that nothing is wrong with it, what only
+// a Run shows, and each Input that declares too little to be checked here.
+std::string sound_note(const DataflowRunConfig& config, const CheckedPlan& checked,
+                       const std::string& call) {
+  std::string note = call +
+                     ": the Dataflow backend finds no error in this graph. Not checked here: " +
+                     (config.cameras.empty() ? "" : "the cameras and servers, ") +
+                     "the device's memory and firmware.";
+  for (std::size_t i = 0; i < config.inputs.size(); ++i) {
+    if (checked.bindings[i]) {
+      continue;
+    }
+    const std::vector<std::string>& names = config.inputs[i].names;
+    note += (names.empty() ? "\nThe Input" : "\nInput " + dataflow_names_text(names)) +
+            " declares no shape" +
+            (config.inputs[i].unplanned
+                 ? ", which " + unplanned_nodes(config.inputs[i]) + " is checked with: "
+                 : std::string(": ")) +
+            (needs_seed(config, checked.bindings[i])
+                 ? "Graph::build() without a first frame refuses this graph. Build it with one, "
+                   "Graph::build(inputs), or declare the shape and dtype in InputOptions."
+                 : "it is checked at its first push. To check it earlier, build the graph with a "
+                   "first frame, Graph::build(inputs), or declare the shape and dtype in "
+                   "InputOptions.");
+  }
+  return note;
+}
+
+// Graph::validate: what a build with `seed` and the default RunOptions decides, and nothing of it
+// is built. Throws what that build throws.
+GraphReport validate_impl(const Graph& graph, DataflowSeed seed, const char* where) {
+  seed.trial = true;
+  const CheckedPlan checked = checked_plan(graph, RunOptions{}, seed, where, where);
+  const DataflowRunConfig& config = checked.config;
+  for (std::size_t i = 0; i < config.inputs.size(); ++i) { // a seed's: see checked_plan
+    require_route_input(config.inputs[i], checked.bindings[i], where);
+  }
+  GraphReport report;
+  report.pipeline_string = "Dataflow: " + describe_choice(config, checked.bindings);
+  report.repro_note = sound_note(config, checked, where);
+  return report;
 }
 
 #else
@@ -392,6 +536,9 @@ std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, R
 // No runtime in this build: dispatch fails before it asks for a build.
 template <class... Args> std::shared_ptr<RunCore> build_impl(const Args&...) {
   return nullptr;
+}
+template <class... Args> GraphReport validate_impl(const Args&...) {
+  return {};
 }
 
 #endif // SIMANEAT_WITH_DATAFLOW
@@ -479,34 +626,7 @@ std::shared_ptr<RunCore> DataflowGraphAccess::build(const Graph& graph, const Ru
                                                     const char* where) {
   return dispatch(graph, where, [&]() -> std::shared_ptr<RunCore> {
 #if defined(SIMA_WITH_OPENCV)
-    // GStreamer's own checks and texts (Graph::build_seeded_internal).
-    if (seed.empty()) {
-      throw std::runtime_error("Graph::build(inputs): empty image list");
-    }
-    for (std::size_t i = 0; i < seed.size(); ++i) {
-      if (seed[i].empty()) {
-        throw std::runtime_error("Graph::build(inputs): empty image input at index " +
-                                 std::to_string(i));
-      }
-    }
-    DataflowSeed s;
-    if (seed.size() != 1U) {
-      s.unsupported = "it is " + std::to_string(seed.size()) +
-                      " images (a record) where a cv::Mat seed is one image";
-      return build_impl(graph, opt, mode, s, where);
-    }
-    // The seed only binds the spec: a CPU view, whatever the Input's memory policy. A seed that is
-    // not continuous (a region of a larger Mat) is copied first, as the push copies it
-    // (DataflowRun.cpp): its rows then are the view's whole storage.
-    InputOptions input = dataflow_seed_input_options(graph);
-    input.memory_policy = pipeline_internal::legacy_input_memory_policy(
-        pipeline_internal::InputMemoryTarget::SystemMemory);
-    cv::Mat dense;
-    const cv::Mat& image =
-        seed.front().isContinuous() ? seed.front() : (dense = seed.front().clone());
-    const Tensor view = tensor_from_cv_mat(image, input, "Graph::build(inputs)");
-    s.tensors = std::span<const Tensor>(&view, 1);
-    return build_impl(graph, opt, mode, s, where,
+    return build_impl(graph, opt, mode, seed_from_images(graph, seed), where,
                       {[&seed](DataflowRunState& run, const char* at) {
                          return run.push(std::nullopt, seed, true, at);
                        },
@@ -515,6 +635,28 @@ std::shared_ptr<RunCore> DataflowGraphAccess::build(const Graph& graph, const Ru
     throw std::runtime_error("Graph::build(inputs): this build has no OpenCV");
 #endif
   });
+}
+
+GraphReport DataflowGraphAccess::validate(const Graph& graph, const cv::Mat* seed,
+                                          const char* where) {
+  GraphReport report;
+  try {
+    DataflowSeed s;
+#if defined(SIMA_WITH_OPENCV)
+    if (seed) {
+      s = seed_from_images(graph, {*seed});
+    }
+#endif
+    report = validate_impl(graph, std::move(s), where);
+  } catch (const NeatError& e) {
+    report = e.report();
+  } catch (const std::exception& e) {
+    report.error_code = error_codes::kPipelineShape;
+    report.repro_note = e.what();
+  }
+  report.pipeline_string = pipeline_internal::redact_gst_credentials(report.pipeline_string);
+  report.repro_note = pipeline_internal::redact_gst_credentials(report.repro_note);
+  return report;
 }
 
 } // namespace simaai::neat::runtime

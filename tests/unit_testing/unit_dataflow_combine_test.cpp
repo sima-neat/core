@@ -14,6 +14,7 @@
 #include "pipeline/Result.h"
 #include "support/backend_selection.h"
 #include "support/legacy_input_memory_policy.h"
+#include "support/graph_validate.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -144,6 +145,9 @@ void the_limit() {
 void refused_graphs() {
   const auto refused = [](Graph app, const char* code, const char* text,
                           const RunOptions& options = {}) {
+    if (options.overflow_policy == RunOptions{}.overflow_policy) {
+      (void)sima_test::validated(app, code, text);
+    }
     require_neat_error([&] { (void)app.build(options); }, code, text);
   };
   refused(pair({}, CombinePolicy::RoundRobin), error_codes::kPipelineShape,
