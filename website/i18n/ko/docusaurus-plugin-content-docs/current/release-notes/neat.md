@@ -41,6 +41,10 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.
 - C++과 PyNeat의 `InputOptions::memory_policy`와 `InputMemoryPolicy`는 사용이 권장되지 않으며 향후 릴리스에서 제거됩니다. 새 그래프에서는 입력 메모리 할당을 Core에 맡기세요. 기존 재정의와 저장된 그래프는 마이그레이션 기간 동안 계속 지원됩니다.
 
+### 수정 사항 {#v070-fixes}
+
+- 이제 `Model::benchmark`는 입력이 16개를 초과하는 모델에서도 실행됩니다. 이전에는 첫 번째 입력 푸시에서 `tensor-set envelope exceeds GStreamer's memory-slot limit` 오류와 함께 중단되었습니다.
+
 ## 0.6.2 {#v062}
 
 ### 호환성에 영향을 주는 변경 {#v062-breaking}
