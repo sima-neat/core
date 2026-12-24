@@ -1329,7 +1329,8 @@ with one link and one Fetch per output it feeds. A fan-out (one `Graph::input` h
 to several `Graph::output`s, or a `graphs::Branch`) publishes each item once, and every
 output leases the same slot. `push` waits for room on every link without dropping (an
 output with `OutputOptions::drop` evicts its oldest item instead, also when that is the result of
-a Model or a node); on a graph of named or
+a Model or a node, or the frame of a camera; the encoded units of an RTSP camera drop to a keyframe
+at their source instead, since a stream with holes does not decode); on a graph of named or
 connected endpoints it waits at most 5 s and then returns `false` with nothing published, as on
 GStreamer, and on a plain linear `Input -> ... -> Output` Run until there is room or the Run is
 closed or stopped. `try_push` applies the

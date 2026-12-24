@@ -96,7 +96,8 @@ void require(df::Status status, const char* where) {
 // pull one unit as the source gives it: an H.264 or H.265 access unit
 // (RtspSource::Options::parameter_set_interval, set at the open), or one JPEG picture. Each
 // Output's link is Block and as deep as the Output's: a slow puller holds the source back until its
-// queue drops to a keyframe, as GStreamer's appsink behind h264parse. The component's Fetches are
+// queue drops to a keyframe, as GStreamer's appsink behind h264parse; with OutputOptions::drop too:
+// units left out in between would not decode, and RtspSource takes no other link. The component's Fetches are
 // put in its Outputs' order (`outputs`, DataflowCameraRun::fetches): a pull finds its own at its
 // Output's place, and every Output has one (else an internal error).
 // `chains` are the component's cameras (none for an encoded chain): a local camera's failure
@@ -114,11 +115,21 @@ df::PortSpec units_spec(const media::StreamDescription& d) {
                       .media = true};
 }
 
-// An Output's link from the source's units: Block, as deep as the Output's.
-df::LinkPolicy units_link(const DataflowRunConfig& config, std::size_t output) {
-  return df::LinkPolicy{.depth = config.outputs[output].ahead(),
-                        .overflow = df::Overflow::Block,
-                        .stale_after = {}};
+// An Output's link that loses nothing: Block, as deep as the Output's. An RTSP camera's units have
+// no other.
+df::LinkPolicy units_link(const DataflowOutputConfig& output) {
+  return df::LinkPolicy{
+      .depth = output.ahead(), .overflow = df::Overflow::Block, .stale_after = {}};
+}
+
+// An Output's link from pictures: with OutputOptions::drop the newest max_buffers of them, whatever
+// the nodes in front of it hold, so that a slow puller never holds the camera back. Otherwise
+// `lossless`.
+df::LinkPolicy output_link(const DataflowOutputConfig& output, const df::LinkPolicy& lossless) {
+  return output.terminal_drop ? df::LinkPolicy{.depth = output.terminal_depth,
+                                               .overflow = df::Overflow::DropOldest,
+                                               .stale_after = {}}
+                              : lossless;
 }
 
 std::unique_ptr<DataflowCameraRun>
@@ -151,7 +162,7 @@ start_encoded(const DataflowRunConfig& config, const DataflowCameraConfig& camer
         net.add<df::Fetch>(one ? std::string("output") : "output" + std::to_string(output), units,
                            df::Fetch::Options{.retained = 1});
     run->fetches.push_back({output, fetch.index, false, 0U, /*units=*/true});
-    require(net.connect(source.out(), fetch.in(), units_link(config, output)), where);
+    require(net.connect(source.out(), fetch.in(), units_link(config.outputs[output])), where);
   }
   compile_and_start(*run, outputs, std::move(net), where, config.queues);
   return run;
@@ -218,11 +229,12 @@ start_encoded_usb(const DataflowRunConfig& config, const DataflowCameraConfig& c
   run->cameras.push_back({camera.codec, source.index, source.index, camera.bus});
   const bool one = camera.frame_outputs.size() == 1U;
   for (const std::size_t output : camera.frame_outputs) {
+    const DataflowOutputConfig& own = config.outputs[output];
     const auto fetch =
         net.add<df::Fetch>(one ? std::string("output") : "output" + std::to_string(output), units,
                            df::Fetch::Options{.retained = 1});
     run->fetches.push_back({output, fetch.index, false, 0U, /*units=*/true});
-    require(net.connect(source.out(), fetch.in(), units_link(config, output)), where);
+    require(net.connect(source.out(), fetch.in(), output_link(own, units_link(own))), where);
   }
   compile_and_start(*run, outputs, std::move(net), where, config.queues, std::span(&camera, 1));
   return run;
@@ -814,12 +826,6 @@ struct ComponentPlan {
   std::string fetch_name(std::size_t output) const {
     return planned.outputs.size() == 1U ? std::string("output") : "output" + std::to_string(output);
   }
-  // The merged frames' link into an Output: as deep as its own, and Block.
-  df::LinkPolicy output_link(std::size_t output) const {
-    return df::LinkPolicy{.depth = config.outputs[output].ahead(),
-                          .overflow = df::Overflow::Block,
-                          .stale_after = {}};
-  }
   std::string merge_text() const {
     return "the merge of " + std::to_string(n) + " cameras";
   }
@@ -1169,7 +1175,7 @@ struct ComponentPlan {
                           usb_tap ? df::LinkPolicy{.depth = config.outputs[output].terminal_depth,
                                                    .overflow = df::Overflow::DropOldest,
                                                    .stale_after = {}}
-                                  : units_link(config, output)),
+                                  : units_link(config.outputs[output])),
               where);
     }
     if (decoders[k]) {
@@ -1179,11 +1185,12 @@ struct ComponentPlan {
     }
     // The decoder's frames to its own Outputs through the frames link the chain's Queue decides.
     for (const std::size_t output : camera.frame_outputs) {
+      const DataflowOutputConfig& own = config.outputs[output];
       const auto fetch = net.add<df::Fetch>(fetch_name(output), specs[k].frames,
                                             df::Fetch::Options{.retained = 1});
       run->fetches.push_back({output, fetch.index, false, static_cast<std::uint32_t>(k)});
       require(net.connect(frames_out[k], fetch.in(),
-                          frames_link(camera, config.outputs[output].ahead())),
+                          output_link(own, frames_link(camera, own.ahead()))),
               where);
     }
     for (const DataflowSender& sender : camera.senders) {
@@ -1354,10 +1361,11 @@ struct ComponentPlan {
               where);
     }
     for (const std::size_t output : merged->frame_outputs) {
+      const DataflowOutputConfig& own = config.outputs[output];
       const auto fetch =
           net.add<df::Fetch>(fetch_name(output), merged_frames, df::Fetch::Options{.retained = 1});
       run->fetches.push_back({output, fetch.index, false, DataflowCameraRun::kMerged});
-      require(net.connect(merge.out(), fetch.in(), output_link(output)), where);
+      require(net.connect(merge.out(), fetch.in(), output_link(own, units_link(own))), where);
     }
     return {merge.out(), std::move(merged_frames), kDataflowRouteLink};
   }
@@ -1372,7 +1380,9 @@ struct ComponentPlan {
     }
     std::vector<DataflowRouteOutput> fetched;
     for (const std::size_t output : outputs) {
-      fetched.push_back({fetch_name(output), config.outputs[output].ahead()});
+      const DataflowOutputConfig& own = config.outputs[output];
+      fetched.push_back({fetch_name(output), own.terminal_drop ? own.terminal_depth : own.ahead(),
+                         own.terminal_drop});
     }
     DataflowRoutePart part = add_dataflow_route(
         net, *route.model, route.loaded, head, fetched, where,

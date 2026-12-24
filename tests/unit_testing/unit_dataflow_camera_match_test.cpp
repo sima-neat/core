@@ -6,6 +6,8 @@
 //   nobody pulls      a match whose Output is full does not hold the camera, and stop() ends a pull
 //   the times         an item on another clock is refused before the first frame came
 //   what a pull says  the silent branch by its name; the branch whose end ended the match
+//   a late program    OutputOptions::Latest() behind the camera (its frames, with --model a
+//                     Model's results) gives the newest item; the Output beside it loses none
 //   a camera away     lost and back: the match goes on; not there at the build: its error
 //   a Model           with --model, and nothing else then: a frame and the Model's result of it,
 //                     its boxes or its heads (one record), of the YOLOv8 package in SIMA_YOLO_TAR;
@@ -329,6 +331,42 @@ void a_camera_away() {
                      error_codes::kRtspConnectionFailed, "could not connect to the RTSP source");
 }
 
+// `source` gives 40 items and then none. A program that pulls "late" only then gets the newest, of
+// `source` or of the Model behind it.
+void a_late_program(const Graph& source, const Model* model = nullptr) {
+  const auto late_output = nodes::Output("late", OutputOptions::Latest());
+  const auto every_output = nodes::Output("every", OutputOptions::EveryFrame(2));
+  Graph app;
+  if (model) {
+    app.connect(source, *model).connect(*model, late_output).connect(*model, every_output);
+  } else {
+    app.connect(source, late_output).connect(source, every_output);
+  }
+  Run run = app.build();
+  MeasureScope measured = run.start_measurement();
+  std::int64_t items = 0;
+  std::int64_t last = -1;
+  for (Result<TensorList> next = run.pull("every", kSoon); next.ok();
+       next = run.pull("every", 2000ms)) {
+    const std::int64_t number = next->front().stamp().frame_id;
+    require(items++ == 0 || number == last + 1, "\"every\" loses nothing");
+    last = number;
+  }
+  require(items >= 30, "the camera did not wait for \"late\": " + std::to_string(items));
+  const Result<TensorList> late = run.pull("late", kSoon);
+  require(late.ok(), late.error().message);
+  require(late->front().stamp().frame_id == last, "the newest item");
+  require(run.pull("late", 0ms).status() == PullStatus::Timeout, "and only that one");
+  const std::uint64_t dropped = measured.stop().counters.outputs_dropped;
+  require(dropped >= static_cast<std::uint64_t>(items) / 2U, // but those before the measurement
+          "the older ones are counted: " + std::to_string(dropped));
+}
+
+void film_of_40(t::ScriptStream& stream) {
+  film_of(stream, 40);
+  stream.hold();
+}
+
 // `decoded`: the Model gives its boxes, one tensor; else its heads, several. `options_of_scene`:
 // match_within = 0, or a Combine, which gives the same.
 void a_model_behind_the_camera(const std::string& package, bool decoded,
@@ -580,6 +618,14 @@ RUN_BACKEND_TEST(
         a_model_behind_the_camera(package, /*decoded=*/true, {.match_within = 0ms});
         a_model_behind_the_camera(package, /*decoded=*/false, {.match_within = 0ms});
         a_slow_program(package);
+        {
+          Model::Options options;
+          options.preprocess.kind = InputKind::Image;
+          options.preprocess.color_convert.input_format = PreprocessColorFormat::NV12;
+          const Model model(package, options);
+          t::ScriptServer server(camera_that(film_of_40));
+          a_late_program(camera(server.url("/camera")), &model);
+        }
         for (const CombinePolicy policy : {CombinePolicy::ByFrame, CombinePolicy::ByPts}) {
           a_model_behind_the_camera(package, /*decoded=*/true, {.combine_policy = policy});
         }
@@ -600,4 +646,6 @@ RUN_BACKEND_TEST(
       a_silent_camera();
       a_camera_that_ends();
       a_camera_away();
+      t::ScriptServer server(camera_that(film_of_40));
+      a_late_program(camera(server.url("/camera")));
     }));
