@@ -478,7 +478,10 @@ Tensor from_picture(Tensor t, int width) {
 // it; a frame without any gets none. Of several tensors the first that has facts gives them to all.
 void pushed_facts(sima_test::Reference& ref) {
   const auto frame = [](std::size_t count, int f) {
-    TensorList all(count, int8({1, 8, 8, 4}, f));
+    TensorList all;
+    while (all.size() < count) { // each with memory of its own: GStreamer takes no buffer twice
+      all.push_back(int8({1, 8, 8, 4}, f));
+    }
     if (f % 2 == 0) {
       all.back() = from_picture(all.back(), 1000 + f);
     }
