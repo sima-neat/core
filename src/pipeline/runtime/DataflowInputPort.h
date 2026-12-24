@@ -18,6 +18,7 @@
 #include "pipeline/runtime/DataflowDeviceMemory.h"
 #include "pipeline/runtime/DataflowInputBinding.h"
 #include "pipeline/runtime/DataflowRun.h"
+#include "pipeline/runtime/DataflowSender.h"
 #include "pipeline/runtime/DataflowTensorCodec.h"
 #include "pipeline/runtime/RunAllocation.h"
 #include "pipeline/runtime/RunCore.h"
@@ -225,7 +226,7 @@ public:
     return lossy_block_;
   }
   bool fan_out() const noexcept {
-    return config_.outputs.size() + config_.match_links > 1U;
+    return config_.outputs.size() + config_.match_links + config_.senders.size() > 1U;
   }
   /// The input's dropped frames are read from the Session's report and not counted from its
   /// pushes' answers: an input under KeepLatest. Its Feeds drop frames that no push's answer
@@ -554,9 +555,14 @@ public:
     /// far (DataflowDeviceMemory.h). Null on every other route. Fixed at bind.
     std::shared_ptr<dataflow_device::MappedWraps> mapped_wraps;
     /// A pushed Input of a camera merge: each frame is copied in the decoders' layout of the
-    /// merge's frame spec, with its geometry and media rows (copy_into_frame). Null otherwise.
-    /// Fixed at bind.
+    /// merge's frame spec, with its geometry and media rows (copy_into_frame). In front of video
+    /// senders: in the encoder's layout, `sender_frame`. Null otherwise. Fixed at bind.
     const DataflowDecodedFrame* frame = nullptr;
+    DataflowDecodedFrame sender_frame;
+#if defined(SIMANEAT_DATAFLOW_CAMERA)
+    std::vector<DataflowSenderOp> senders;
+#endif
+    std::int64_t bound_ns = dataflow_now_ns();
     /// What Plan::compile decided: the operators' names in the Session's report. Cold, last.
     df::PlanReport plan;
   };
@@ -581,6 +587,11 @@ private:
                                                       const DataflowInputBinding& binding,
                                                       const Tensor& tensor, df::WriteLoan& loan,
                                                       const char* where);
+  // The time of a frame for video senders, in its media row: the source_time that `proposal`
+  // states, or else how long the input is bound (a program that states it for some frames only
+  // mixes the two). A time that goes back is sent as it is; one in the 90 kHz tick of the frame
+  // before gets the next tick, or a viewer would take the two for one picture.
+  void write_media_time(const Bound& bound, const Stamp& proposal, df::WriteLoan& loan);
   // Loads what the input feeds: the route's model and kernels, once it is planned.
   void load_route();
   // The binding of a build, or of the first item (`where`, not `at_build`) of an unplanned route.
@@ -655,6 +666,9 @@ private:
   std::uint32_t routes_ = 0;
   std::uint32_t first_route_link_ = 0;
   std::vector<std::uint32_t> feed_depths_; ///< per route: of the link to its first stage
+  std::mutex time_mu_; ///< write_media_time: the last frame's tick as stated, and as sent
+  std::int64_t stated_tick_ = -1;
+  std::int64_t sent_tick_ = -1;
 
   // The binding is written once under mu_ and read lock-free; cv_ wakes a pull that waits for it.
   std::mutex mu_;
@@ -843,6 +857,9 @@ inline DataflowPushOutcome DataflowInputPort::publish(Bound& b, const DataflowPu
     loan = std::get<df::WriteLoan>(std::move(allocated));
   }
   const auto send = [&](const auto& extent) {
+    if (!config_.senders.empty()) [[unlikely]] {
+      write_media_time(b, item.proposal, loan);
+    }
     return publish_timed(
         [&] {
           if (!block) {

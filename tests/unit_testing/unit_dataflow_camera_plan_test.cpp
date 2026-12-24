@@ -44,7 +44,7 @@
 //              beside an Output, behind a Queue, per camera of a merge, two to one address, through
 //              GraphLinkPolicy::RealtimeLatestByStream; every refusal: other codecs, options of
 //              GStreamer's pipeline, options the encoder has not, what is not one line of nodes, a
-//              sender fed by two cameras, by pushed frames, by encoded units or by NV16 frames
+//              sender fed by two cameras, by encoded units or by NV16 frames
 //   decoder    a build of libsima_neat with no video decoder on Dataflow refuses the camera's
 //              decoder, last, after everything else was checked
 //   model      (--model-package, SIMA_TEST_PREPROC_MODEL_PACKAGE or SIMA_YOLO_TAR: a YOLOv8
@@ -1291,9 +1291,7 @@ void sender_rows() {
          "soon as it is encoded: leave it false");
   SimaEncodeOptions direct;
   direct.input_policy = EncoderInputPolicy::RequireDirect;
-  option("RequireDirect", sender_options(direct), "SimaEncodeOptions::input_policy = RequireDirect",
-         "it is a check of GStreamer's pipeline, and this backend encodes every camera's frames in "
-         "place: set EncoderInputPolicy::Compatible");
+  carried("sender: RequireDirect", sends(sender_options(direct)));
   for (const SimaEncodeType type : {SimaEncodeType::H265, SimaEncodeType::MJPEG}) {
     SimaEncodeOptions other;
     other.type = type;
@@ -1329,22 +1327,8 @@ void sender_rows() {
     g.connect(nodes::groups::RtspDecodedInput(options()), sender, live);
     g.connect(nodes::groups::RtspDecodedInput(options()), sender, live);
     refused("sender: two cameras into one", std::move(g), error_codes::kPipelineShape, to,
-            "it is fed by 2 nodes, and a sender's stream is one camera's: give each camera a "
-            "VideoSender with a channel of its own");
-  }
-  {
-    InputOptions frames;
-    frames.payload_type = PayloadType::Image;
-    frames.format = FormatTag::NV12;
-    frames.width = 1280;
-    frames.height = 720;
-    Graph g;
-    g.add(nodes::Input(frames));
-    g.add(nodes::groups::VideoSender(sender_options()));
-    refused(
-        "sender: pushed frames", std::move(g), error_codes::kPipelineShape, to,
-        "it is behind node Input 'mysrc', and this backend sends the decoded frames of a camera: "
-        "connect it to one, or encode and send your frames in the program");
+            "it is fed by 2 nodes, and a sender's stream is one camera's or one Input's: "
+            "give each a VideoSender with a channel of its own");
   }
   {
     nodes::groups::RtspEncodedInputOptions encoded;
@@ -1355,9 +1339,9 @@ void sender_rows() {
     g.add(nodes::groups::VideoSender(VideoSenderOptions::Passthrough(RtspCodec::H264)));
     refused("sender: a camera's own stream", std::move(g), error_codes::kPipelineShape, "",
             "this backend sends the video that it encodes itself, on the hardware encoder, from a "
-            "camera's decoded frames: connect them to a groups::VideoSender made with "
-            "VideoSenderOptions::FromRaw, or end the graph in an Output and send what you pull in "
-            "the program");
+            "camera's decoded frames or from NV12 frames pushed into an Input: connect them to a "
+            "groups::VideoSender made with VideoSenderOptions::FromRaw, or end the graph in an "
+            "Output and send what you pull in the program");
   }
   {
     nodes::groups::RtspEncodedInputOptions encoded;
@@ -1378,6 +1362,81 @@ void sender_rows() {
           error_codes::kPipelineShape, to,
           "the encoder takes NV12 frames (4:2:0), and node SimaDecode gives NV16: use a camera or "
           "a camera format that gives NV12");
+}
+
+// Frames that the program pushes into `sender`, and into what is `beside` it.
+Graph pushes(const Graph& sender, int width = 1280, int height = 720,
+             FormatTag format = FormatTag::NV12, const std::shared_ptr<Node>& beside = {}) {
+  InputOptions frames;
+  frames.payload_type = PayloadType::Image;
+  frames.format = format;
+  frames.width = width;
+  frames.height = height;
+  const auto input = nodes::Input("camera", frames);
+  Graph g;
+  g.connect(input, sender);
+  if (beside) {
+    g.connect(input, beside);
+  }
+  return g;
+}
+
+void pushed_sender_rows() {
+  const std::string to = "VideoSender to 127.0.0.1:9000";
+  const Graph sender = nodes::groups::VideoSender(sender_options());
+  const auto queued = [&sender](OverflowPolicy policy) {
+    Graph g;
+    g.add(nodes::Queue(QueueOptions{3, policy}));
+    g.add(sender);
+    return g;
+  };
+  const auto planned = [](const std::string& row, const Graph& g, const std::string& senders) {
+    require_contains(g.validate().pipeline_string, " -> " + senders, "pushed: " + row);
+  };
+  for (const auto& [width, height] :
+       {std::pair{800, 600}, {854, 480}, {1366, 768}, {682, 382}, {1920, 1080}, {0, 0}}) {
+    planned(std::to_string(width) + "x" + std::to_string(height), pushes(sender, width, height),
+            to);
+  }
+  planned("nodes placed by hand", pushes(by_hand(nodes::H264EncodeSima(1280, 720, 30))),
+          "VideoSender to 127.0.0.1:5000");
+  planned("a Queue", pushes(queued(OverflowPolicy::Block)), to);
+  Graph two;
+  const auto input = nodes::Input("camera");
+  two.connect(input, sender);
+  two.connect(input, nodes::groups::VideoSender(sender_options({}, 1)));
+  planned("two senders", two, to + ", VideoSender to 127.0.0.1:9001");
+
+  refused("pushed: an odd size", pushes(sender, 1365, 768), error_codes::kInputShape,
+          "Input [camera] as declared",
+          "raw 4:2:0 geometry must be positive and even, and its frames are 1365x768: crop or "
+          "resize them to an even width and height");
+  refused("pushed: RGB", pushes(sender, 1280, 720, FormatTag::RGB), error_codes::kInputShape,
+          "Input [camera] as declared",
+          "it feeds a VideoSender, whose encoder takes NV12 frames: push NV12");
+  refused("pushed: an Output beside it",
+          pushes(sender, 1280, 720, FormatTag::NV12, nodes::Output("frames")),
+          error_codes::kPipelineShape, "node Input 'camera'",
+          "it feeds a VideoSender and node Output 'frames': give the VideoSender an Input of its "
+          "own, and push the frame into both");
+  SimaEncodeOptions direct;
+  direct.input_policy = EncoderInputPolicy::RequireDirect;
+  refused("pushed: RequireDirect", pushes(nodes::groups::VideoSender(sender_options(direct))),
+          error_codes::kOptionOutOfRange,
+          "option SimaEncodeOptions::input_policy = RequireDirect of " + to,
+          "a pushed frame is copied into the encoder's memory: set EncoderInputPolicy::Compatible");
+  Graph dropping; // the Queue a graph of its own
+  const auto frames = nodes::Input("camera");
+  const auto queue = nodes::Queue(QueueOptions{3, OverflowPolicy::KeepLatest});
+  dropping.connect(frames, queue);
+  dropping.connect(queue, sender);
+  const auto drops = [&to](Graph g) {
+    refused("pushed: a Queue that drops", std::move(g), error_codes::kPipelineShape, to,
+            "the Queue in front of it drops frames (QueueOptions::overflow_policy): let it block, "
+            "and drop at the push (RunOptions::overflow_policy)");
+  };
+  drops(pushes(queued(OverflowPolicy::KeepLatest)));
+  drops(std::move(dropping));
 }
 
 // The graphs of the example programs: a camera's Branch into a sender and a Model, and, with debug
@@ -1767,6 +1826,7 @@ int main(int argc, char** argv) {
     option_rows();
     accepted();
     sender_rows();
+    pushed_sender_rows();
     if (archive.empty()) {
       std::cout << "[SKIP] model: no YOLOv8 package (--model-package, "
                    "SIMA_TEST_PREPROC_MODEL_PACKAGE or SIMA_YOLO_TAR)\n";

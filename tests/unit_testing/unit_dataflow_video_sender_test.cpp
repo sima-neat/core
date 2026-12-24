@@ -13,6 +13,11 @@
 //                 no error of the Run
 //   refused       a stated size that is not the camera's; a receiver whose name nobody knows
 //   again         started and stopped several times
+//   pushed        NV12 frames of the program's, of each size: whole pictures at the times that the
+//                 frames state; nothing to pull; a frame of another size takes nothing with it
+//   pushed, all   what was pushed before close_input() leaves before a stop, also with nobody there
+//   pushed, left  a stop that is given no time ends, and says what did not leave
+//   pushed fast   under each overflow policy, a frame arrives at both senders or is counted
 //
 // The camera is decoded and its frames are encoded, so it runs where both are. The rows of what
 // arrives hold on both backends (--backend).
@@ -22,6 +27,7 @@
 #include "nodes/common/Queue.h"
 #include "nodes/groups/RtspDecodedInput.h"
 #include "nodes/groups/VideoSender.h"
+#include "nodes/io/Input.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
@@ -45,6 +51,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <future>
 #include <iostream>
 #include <optional>
 #include <set>
@@ -75,6 +82,17 @@ static_assert(level(40, 1920, 1080, 90) == 51 && level(40, 1920, 1080, 91) == 52
 static_assert(level(40, 1280, 720, 60) == 40 && level(40, 1280, 720, 61) == 42);
 static_assert(level(40, 1280, 720, 120) == 42 && level(40, 1280, 720, 121) == 50);
 static_assert(level(51, 1920, 1080, 30) == 51 && level(41, 640, 480, 200) == 41);
+
+// The layout that the encoder reads: the pitch, the rows in front of the chroma plane, the size.
+constexpr bool laid_out(std::uint32_t width, std::uint32_t height, std::uint32_t pitch,
+                        std::uint32_t rows) {
+  const runtime::DataflowDecodedFrame f = runtime::dataflow_encoder_frame(width, height);
+  return f.pitch == pitch && f.y_offset == 0U && f.uv_offset == std::uint64_t{pitch} * rows &&
+         f.bytes == f.uv_offset * 3U / 2U;
+}
+static_assert(laid_out(800, 600, 832, 600) && laid_out(854, 480, 896, 480));
+static_assert(laid_out(1366, 768, 1408, 768) && laid_out(682, 382, 704, 384));
+static_assert(laid_out(1920, 1080, 1920, 1080) && laid_out(64, 2, 64, 8));
 
 std::string big_endian(std::uint32_t value, int bytes) {
   std::string out;
@@ -371,7 +389,7 @@ void refused() {
   stated.connect(camera(server),
                  receiver.sender(VideoSenderOptions::H264RtpUdpFromRaw(1280, 720, 20)));
   require_neat_error([&] { (void)stated.build(); }, error_codes::kMediaCaps,
-                     "states 1280x720 frames, and its camera gives 640x480");
+                     "states 1280x720 frames, and its frames are 640x480");
   t::ScriptServer other(camera_steps());
   VideoSenderOptions nowhere = VideoSenderOptions::FromRaw({});
   nowhere.host = "nowhere.invalid";
@@ -394,6 +412,167 @@ void again() {
     g.connect(camera(server), receiver.sender());
     Run run = g.build();
     require(receiver.next().units.contains(5), "each run starts with a key picture");
+  }
+}
+
+// A frame of the program's, at `pts_ms` when that is stated.
+Sample frame(int width, int height, std::int64_t pts_ms = -1) {
+  Sample out;
+  out.kind = SampleKind::TensorSet;
+  out.tensors = {make_nv12_tensor(width, height, 128)};
+  out.pts_ns = pts_ms < 0 ? -1 : pts_ms * 1'000'000;
+  return out;
+}
+
+Graph pushes(const Graph& sender, const Graph* second = nullptr) {
+  InputOptions options;
+  options.payload_type = PayloadType::Image;
+  options.format = FormatTag::NV12;
+  const auto input = nodes::Input("frames", options);
+  Graph g;
+  g.connect(input, sender);
+  if (second) {
+    g.connect(input, *second);
+  }
+  return g;
+}
+
+void pushed() {
+  for (const auto& [width, height] :
+       {std::pair{800, 600}, {854, 480}, {1366, 768}, {682, 382}, {1920, 1080}}) {
+    const std::string size = std::to_string(width) + "x" + std::to_string(height);
+    Receiver receiver;
+    Run run = pushes(receiver.sender()).build(TensorList{make_nv12_tensor(width, height)});
+    require(!run.can_pull() && run.can_push(), size + ": it takes frames and gives none");
+    std::vector<std::uint32_t> times;
+    const auto send = [&](std::int64_t pts_ms) {
+      require(run.push("frames", frame(width, height, pts_ms)), size + ": a push");
+      const Receiver::Picture picture = receiver.next();
+      require(!times.empty() || picture.units.contains(5), size + ": a key picture first");
+      times.push_back(picture.time);
+    };
+    for (const std::int64_t pts_ms : {1000, 1040, 1040, 1100, 1050}) {
+      send(pts_ms);
+    }
+    require(times[1] - times[0] == 3600U && times[3] - times[0] == 9000U &&
+                times[4] - times[0] == 4500U,
+            size + ": the frames' own times, of 90 kHz, also one that goes back");
+    if (backend() == RunBackend::Dataflow) {
+      require(times[0] == 90'000U && times[2] == times[1] + 1U, size + ": each its own time");
+      // Without a time of its own a frame has the Run's: how long it takes frames.
+      for (const std::int64_t pts_ms :
+           {std::int64_t{-1}, std::int64_t{3'600'000}, std::int64_t{-1}}) {
+        send(pts_ms);
+      }
+      require(times[6] == 324'000'000U && times[5] < times[7] && times[7] < times[6],
+              size + ": the Run's time, a frame's, and the Run's again");
+      require_neat_error([&] { (void)run.push("frames", frame(width - 2, height)); },
+                         error_codes::kInputShape, "was bound to by its seed or first push");
+      send(3'600'040);
+      require(times.back() == 324'003'600U, size + ": and goes on");
+      const Result<TensorList> nothing = run.pull(0ms);
+      require(nothing.status() == PullStatus::Error, size + ": nothing to pull");
+      require_contains(nothing.error().message, "this graph has no Output, only video senders",
+                       size + ": nothing to pull");
+    }
+    run.stop();
+    require(run.last_error().empty(), size + ": " + run.last_error());
+  }
+}
+
+// The pictures that come to `receiver` from now on, counted while they come: none is lost there.
+std::future<std::size_t> counting(const Receiver& receiver) {
+  return std::async(std::launch::async, [&receiver] { return receiver.count_until(3s); });
+}
+
+void pushed_all() {
+  constexpr std::size_t kFrames = 60;
+  for (const bool there : {true, false}) {
+    std::optional<Receiver> receiver(std::in_place);
+    Run run = pushes(receiver->sender()).build();
+    std::future<std::size_t> pictures;
+    if (there) {
+      pictures = counting(*receiver);
+    } else {
+      receiver.reset(); // its port is closed from here on
+    }
+    for (std::size_t k = 0; k < kFrames; ++k) {
+      require(run.push("frames", frame(kWidth, kHeight)), "a push waits for room");
+    }
+    run.close_input();
+    run.stop();
+    require(run.last_error().empty(), "no error of the Run: " + run.last_error());
+    const RunStats stats = run_internal::stats(run);
+    require(stats.inputs_dropped == 0U && stats.outputs_dropped == 0U, "nothing dropped");
+    const std::size_t arrived = there ? pictures.get() : kFrames;
+    require(arrived == kFrames, std::to_string(arrived) + " of the pushed frames arrived");
+  }
+}
+
+// A stop whose time is over before everything is sent ends in order and counts what it left in
+// front of the encoder, which has one frame more here.
+void pushed_left() {
+  constexpr std::size_t kFrames = 30;
+  Receiver receiver;
+  RunOptions options;
+  options.queue_depth = static_cast<int>(kFrames);
+  Run run = pushes(receiver.sender(VideoSenderOptions::FromRaw({.fps = 20, .num_buffers = 1})))
+                .build(options);
+  std::future<std::size_t> pictures = counting(receiver);
+  for (std::size_t k = 0; k < kFrames; ++k) {
+    require(run.push("frames", frame(1920, 1080)), "a push");
+  }
+  run.close_input();
+  require(setenv("SIMA_PIPELINE_STREAM_STOP_TIMEOUT_MS", "1", 1) == 0, "setenv");
+  run.stop();
+  require(unsetenv("SIMA_PIPELINE_STREAM_STOP_TIMEOUT_MS") == 0, "unsetenv");
+  require(run.last_error().empty(), "no error of the Run: " + run.last_error());
+  const std::uint64_t left = run_internal::stats(run).outputs_dropped;
+  const std::size_t arrived = pictures.get();
+  require(arrived + left == kFrames || arrived + left + 1U == kFrames,
+          std::to_string(arrived) + " arrived and " + std::to_string(left) + " were left");
+  std::cout << "left at the stop: " << left << "\n";
+}
+
+void pushed_fast() {
+  constexpr std::size_t kFrames = 100;
+  for (const OverflowPolicy policy :
+       {OverflowPolicy::Block, OverflowPolicy::KeepLatest, OverflowPolicy::DropIncoming}) {
+    for (const std::size_t senders : {1U, 2U}) {
+      Receiver receiver;
+      const auto one = VideoSenderOptions::FromRaw({.fps = 20, .num_buffers = 1});
+      const Graph sender = receiver.sender(one);
+      const Graph second = receiver.sender(one);
+      RunOptions options;
+      options.queue_depth = 1;
+      options.overflow_policy = policy;
+      Run run = pushes(sender, senders == 2U ? &second : nullptr).build(options);
+      std::future<std::size_t> pictures = counting(receiver);
+      const Sample pushed = frame(kWidth, kHeight);
+      std::size_t taken = 0;
+      for (std::size_t k = 0; k < kFrames; ++k) {
+        taken += run.try_push("frames", pushed) ? 1U : 0U;
+      }
+      run.close_input();
+      run.stop();
+      const RunStats stats = run_internal::stats(run);
+      const std::size_t arrived = pictures.get();
+      const std::string row = std::to_string(senders) + " senders: " + std::to_string(arrived) +
+                              " pictures of " + std::to_string(taken) + " frames, dropped " +
+                              std::to_string(stats.inputs_dropped) + " and " +
+                              std::to_string(stats.outputs_dropped);
+      if (senders == 1U) {
+        const bool evicts = policy == OverflowPolicy::KeepLatest;
+        require(
+            arrived + (evicts ? stats.inputs_dropped : 0U) == taken &&
+                stats.outputs_dropped == 0U && (!evicts || taken == kFrames) &&
+                (policy != OverflowPolicy::DropIncoming || taken + stats.inputs_dropped == kFrames),
+            row);
+      } else {
+        require(arrived <= 2U * taken && (policy != OverflowPolicy::Block || arrived == 2U * taken),
+                row);
+      }
+    }
   }
 }
 
@@ -423,5 +602,15 @@ int main(int argc, char** argv) {
     }
     again();
     std::cout << "[OK] again\n";
+    pushed();
+    std::cout << "[OK] pushed\n";
+    if (backend() == RunBackend::Dataflow) {
+      pushed_all();
+      std::cout << "[OK] pushed, all\n";
+      pushed_left();
+      std::cout << "[OK] pushed, left\n";
+      pushed_fast();
+      std::cout << "[OK] pushed fast\n";
+    }
   });
 }

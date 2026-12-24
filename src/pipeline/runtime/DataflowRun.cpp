@@ -701,10 +701,14 @@ public:
     // against one deadline, and the ones that timed out once more against a second one.
     const auto budget = std::chrono::milliseconds(
         std::max(1, pipeline_internal::env_int("SIMA_PIPELINE_STREAM_STOP_TIMEOUT_MS", 2000)));
+    auto deadline = std::chrono::steady_clock::now() + budget;
     std::vector<df::Session*> pending;
     for (const auto& port : ports_) {
       if (df::Session* const session = port->own_session()) {
         pending.push_back(session);
+        if (!port->config().senders.empty() && port->closed()) {
+          (void)session->drain(deadline); // what was pushed is sent: no pull waits for it
+        }
       }
     }
     for (const auto& run : match_runs_) {
@@ -716,7 +720,6 @@ public:
       }
     }
     for (int round = 0; round < 2 && !pending.empty(); ++round) {
-      const auto deadline = std::chrono::steady_clock::now() + budget;
       std::vector<df::Session*> timed_out;
       for (df::Session* session : pending) {
         const df::Status status = session->stop(deadline);
@@ -733,6 +736,7 @@ public:
                      status->message);
       }
       pending = std::move(timed_out);
+      deadline = std::chrono::steady_clock::now() + budget;
     }
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
     // Each component's Session: RtspSource sends TEARDOWN (at most 200 ms) and closes; DecodeOp
@@ -828,13 +832,21 @@ public:
     return error ? error->message : std::string{};
   }
 
-  // What a pull or a push failed with; else what ended a camera that no Output is behind, only
-  // video senders: no pull says it.
+  // What a pull or a push failed with; else what ended a video sender of an Input, or a camera that
+  // no Output is behind, only video senders: no pull says it.
   std::optional<PullError> last_error_detail() const override {
     std::unique_lock<std::mutex> lock(error_mu_);
     std::optional<PullError> failed = last_error_;
     lock.unlock();
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
+    for (const auto& port : ports_) {
+      const DataflowInputPort::Bound* const bound =
+          failed || port->config().senders.empty() ? nullptr : port->bound();
+      const auto error = bound ? bound->session.report().first_error : std::nullopt;
+      if (error && pipeline_internal::map_dataflow_error(*error).status == PullStatus::Error) {
+        failed = error_of(*error, dataflow_sender_where(bound->senders, *error, "Run"));
+      }
+    }
     for (std::size_t k = 0; k < cameras_.size() && !failed; ++k) {
       if (!config_.cameras[k]->outputs.empty() || config_.cameras[k]->matched) {
         continue;
@@ -929,7 +941,17 @@ public:
     for (std::size_t k = 0; k < cameras_.size(); ++k) {
       const DataflowCameraRun* const camera = camera_run(k);
       if (camera && !camera->senders.empty() && camera->session) {
-        dropped += dataflow_senders_dropped(camera->senders, camera->session->report());
+        dropped += dataflow_senders_dropped(camera->senders, camera->session->report(), true);
+      }
+    }
+    for (const auto& port : ports_) { // what their links dropped is the Input's (inputs_dropped)
+      if (!port->config().senders.empty() && port->bound()) {
+        const df::SessionReport report = port->bound()->session.report();
+        dropped += dataflow_senders_dropped(port->bound()->senders, report, false);
+        for (const df::LinkReport& link :
+             report.links) { // left at the stop, but for the encoder's own
+          dropped += stopped_.load(std::memory_order_acquire) ? link.pending : 0U;
+        }
       }
     }
 #endif
@@ -1346,8 +1368,8 @@ private:
 
   // One item into `port`, with what the runtime's message has no room for (DataflowAttributes).
   bool push_item(DataflowInputPort& port, DataflowPushItem pushed) {
-    if (port.match_run() && port.match_run()->combine) {
-      return publish_item(port, pushed); // a Combine keeps that itself while the item waits
+    if ((port.match_run() && port.match_run()->combine) || !port.config().senders.empty()) {
+      return publish_item(port, pushed); // a Combine keeps that itself; of a sender nobody pulls
     }
     const bool stage = port.config().node || port.config().model != nullptr;
     // What the tensors say of themselves, unless a pull says it already. (An item that finds its
@@ -1422,15 +1444,18 @@ private:
     DataflowPushOutcome outcome = dataflow_device::push(port, pushed);
     if (const df::Error* error = df::failure(outcome.answer);
         error && error->code == df::ErrorCode::Unretired) {
-      const std::string text = pipeline_internal::dataflow_error_text(*error, item.where);
-      PullError latched;
-      latched.code = pipeline_internal::map_dataflow_error(*error).code;
-      latched.message = text;
-      latched.report = error_util::make_report(latched.code, text);
       std::lock_guard<std::mutex> lock(error_mu_);
-      last_error_ = std::move(latched);
+      last_error_ = error_of(*error, item.where);
     }
     return outcome;
+  }
+
+  static PullError error_of(const df::Error& error, const std::string& where) {
+    PullError out;
+    out.code = pipeline_internal::map_dataflow_error(error).code;
+    out.message = pipeline_internal::dataflow_error_text(error, where);
+    out.report = error_util::make_report(out.code, out.message);
+    return out;
   }
 
   // What a port answered a push, as Core returns and counts it (push_verdict): the one place the
@@ -1451,8 +1476,9 @@ private:
     if (v.accepted) {
       core_.inputs_enqueued.fetch_add(1, std::memory_order_relaxed);
       core_.inputs_pushed.fetch_add(1, std::memory_order_relaxed);
-      if (!port.match_run() || port.match_run()->matches.empty()) {
-        // of a match, no push alone makes an output
+      if ((!port.match_run() || port.match_run()->matches.empty()) &&
+          port.config().senders.empty()) {
+        // of a match, no push alone makes an output; of a video sender, none does
         core_.outputs_ready.fetch_add(v.outputs_ready, std::memory_order_relaxed);
       }
       const DataflowPushTiming& t = outcome.timing;
@@ -1881,11 +1907,15 @@ private:
       }
       const DataflowInputConfig& input = port->config();
       std::string head = "[NEAT] Run::stop: input " + dataflow_names_text(input.names);
-      const std::string text = port->report_text();
+      std::string text = port->report_text();
       if (text.empty()) {
         std::fprintf(stderr, "%s: never bound\n", head.c_str());
         continue;
       }
+#if defined(SIMANEAT_DATAFLOW_CAMERA)
+      dataflow_senders_dropped(port->bound()->senders, port->bound()->session.report(), true,
+                               &text);
+#endif
       head += ", outputs";
       for (const std::size_t o : input.outputs) {
         head += " " + dataflow_names_text(config_.outputs[o].names);
@@ -1927,7 +1957,7 @@ private:
       }
       std::string text;
       camera->session->report().to_text(text, camera->matched ? &camera->matched->plan : nullptr);
-      dataflow_senders_dropped(camera->senders, camera->session->report(), &text);
+      dataflow_senders_dropped(camera->senders, camera->session->report(), true, &text);
       print("[NEAT] Run::stop: camera component " + std::to_string(k), text);
     }
 #endif

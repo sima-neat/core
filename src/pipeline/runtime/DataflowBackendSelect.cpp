@@ -264,6 +264,9 @@ std::string describe_choice(const DataflowRunConfig& config,
     if (input.match_links != 0U) {
       out += input.outputs.empty() ? "match" : "match, ";
     }
+    for (const auto& sender : input.senders) {
+      out += (&sender == &input.senders.front() ? "" : ", ") + sender->name;
+    }
     for (std::size_t k = 0; k < input.outputs.size(); ++k) {
       const DataflowOutputConfig& output = config.outputs[input.outputs[k]];
       out += (k == 0 ? "" : ", ") + std::string("output ") + dataflow_names_text(output.names) +
@@ -377,6 +380,8 @@ CheckedPlan checked_plan(const Graph& graph, const RunOptions& opt, const Datafl
         input.model && !input.model->inputs.empty()
             ? bind_dataflow_item(dataflow_model_input_contract(*input.model, input.input), {}, &why,
                                  site)
+        : !input.senders.empty()
+            ? bind_dataflow_sender(input.input, seed.tensors, &why, site)
             : bind_dataflow_seed(input.model.get(), input.input, seed.tensors, &why, site));
     if (!why.empty()) {
       decline(call.c_str(), {error_codes::kInputShape,

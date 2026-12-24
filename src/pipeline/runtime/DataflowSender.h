@@ -4,7 +4,7 @@
 #endif
 
 // A video sender on the Dataflow backend: the line of nodes that groups::VideoSender adds, or the
-// same nodes placed by hand, run as one operator that ends a camera's branch as an Output does.
+// same nodes placed by hand, run as one operator that ends a camera's or an Input's branch.
 //
 //   Queue* -> [VideoSenderRawIngress] -> SimaEncode (H.264) | H264EncodeSima
 //     -> H264Parse -> H264Packetize -> UdpOutput
@@ -12,10 +12,14 @@
 //   camera -> decoder -+-> the Model, Outputs
 //                      +-- depth 1 (its Queues': theirs), drops the oldest --> media::VideoSender
 //
-// A sender that is slower than its camera loses frames of its own and holds nothing else back.
+//   pushed frame -> the Input's Feed (a copy in the encoder's layout) -> media::VideoSender+
+//
+// A sender that is slower than its camera loses frames of its own and holds nothing else back. An
+// Input that feeds senders feeds nothing else, and the Run's overflow policy is their links'.
 
 #include "nodes/sima/SimaEncode.h"
 #include "pipeline/internal/DataflowNotCarried.h"
+#include "pipeline/runtime/DataflowRoutePlan.h"
 #include "pipeline/runtime/DataflowRun.h"
 
 // Cameras and video senders are built together: where the runtime has the media operators and the
@@ -44,9 +48,11 @@ struct DataflowSender {
   SimaEncodeOptions encoder;     ///< its H.264 options, as the program set them
   std::uint8_t profile_idc = 66; ///< the numbers of its profile and its level (10 x the level)
   std::uint8_t level10 = 40;
-  int width = 0, height = 0;   ///< the frame size its nodes state; 0: the camera's
-  DataflowQueues queues;       ///< in front of it
-  bool drops_incoming = false; ///< the last of them does; else the oldest frame goes
+  int width = 0, height = 0;        ///< the frame size its nodes state; 0: that of what feeds it
+  std::optional<std::size_t> input; ///< the public Input that feeds it; none: a camera does
+  DataflowQueues queues;            ///< in front of it
+  bool drops = false;               ///< one of them drops frames
+  bool drops_incoming = false; ///< the last of them drops the new frame; else the oldest one goes
 };
 
 // An edge of the Graph; `plain`: without a link policy and a stream id.
@@ -75,6 +81,14 @@ constexpr std::uint8_t dataflow_sender_level(std::uint8_t stated, std::uint32_t 
   return least > stated ? static_cast<std::uint8_t>(least) : stated;
 }
 
+// The frames of `width` x `height` as the encoder reads them: rows of a multiple of 64 bytes, and
+// the chroma plane behind a multiple of 8 luma rows.
+constexpr DataflowDecodedFrame dataflow_encoder_frame(std::uint32_t width, std::uint32_t height) {
+  const std::uint32_t pitch = (width + 63U) / 64U * 64U;
+  const std::uint64_t luma = std::uint64_t{pitch} * ((height + 7U) / 8U * 8U);
+  return {width, height, pitch, 0U, luma, luma + luma / 2U};
+}
+
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
 // A sender in a Session.
 struct DataflowSenderOp {
@@ -96,11 +110,11 @@ DataflowSenderOp add_dataflow_sender(
 std::string dataflow_sender_where(std::span<const DataflowSenderOp> senders,
                                   const pipeline_internal::df::Error& error, std::string where);
 
-// The frames that `senders`, of the Session that `report` is of, dropped or did not send whole;
-// `text`, when given, gets a line about each sender.
+// The frames that `senders`, of the Session that `report` is of, did not send whole, and, with
+// `links`, that they dropped; `text`, when given, gets a line about each sender.
 std::uint64_t dataflow_senders_dropped(std::span<const DataflowSenderOp> senders,
                                        const pipeline_internal::df::SessionReport& report,
-                                       std::string* text = nullptr);
+                                       bool links, std::string* text = nullptr);
 #endif
 
 #pragma GCC visibility pop

@@ -112,6 +112,13 @@ inline std::optional<DataflowInputBinding> bind_dataflow_item(const InputOptions
              : bind_dataflow_input(declared, item.empty() ? nullptr : item.data(), why, site);
 }
 
+// bind_dataflow_item for an Input that feeds video senders: NV12 frames of one size, the first
+// one's where the declaration leaves it open.
+std::optional<DataflowInputBinding> bind_dataflow_sender(const InputOptions& declared,
+                                                         std::span<const Tensor> item,
+                                                         std::string* why,
+                                                         const DataflowBindSite& site);
+
 // The format of the frames an Input of `declared` takes, as a Model names it ("BGR"): the declared
 // one, else that of the item `binding` was made from. "": neither says it.
 std::string dataflow_frame_format(const InputOptions& declared,

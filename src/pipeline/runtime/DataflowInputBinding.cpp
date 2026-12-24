@@ -383,6 +383,38 @@ std::optional<DataflowInputBinding> bind_dataflow_input(const InputOptions& decl
   return binding;
 }
 
+std::optional<DataflowInputBinding> bind_dataflow_sender(const InputOptions& declared,
+                                                         std::span<const Tensor> item,
+                                                         std::string* why,
+                                                         const DataflowBindSite& site) {
+  std::optional<DataflowInputBinding> binding = bind_dataflow_item(declared, item, why, site);
+  if (!binding) {
+    return binding;
+  }
+  if (binding->planes != DataflowInputBinding::Planes::Nv12) {
+    *why = "it feeds a VideoSender, whose encoder takes NV12 frames: push NV12";
+    return std::nullopt;
+  }
+  // A size that is stated without a bound is the frames' size; else the item says it.
+  InputOptions one = declared;
+  if (declared.width <= 0 || declared.height <= 0 || declared.max_width > 0 ||
+      declared.max_height > 0) {
+    if (item.empty()) {
+      return std::nullopt; // the first push says it
+    }
+    one.width = item.front().width();
+    one.height = item.front().height();
+    one.max_width = one.max_height = 0;
+  }
+  if (one.width % 2 != 0 || one.height % 2 != 0) {
+    *why = "raw 4:2:0 geometry must be positive and even, and its frames are " +
+           std::to_string(one.width) + "x" + std::to_string(one.height) +
+           ": crop or resize them to an even width and height";
+    return std::nullopt;
+  }
+  return bind_dataflow_item(one, item, why, site);
+}
+
 std::string dataflow_frame_format(const InputOptions& declared,
                                   const DataflowInputBinding& binding) {
   std::optional<ImageSpec::PixelFormat> format = pixel_format(declared.format.tag);

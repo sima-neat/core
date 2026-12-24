@@ -123,6 +123,7 @@ public:
 
 struct DataflowModelRoute;            // DataflowModelRoute.h
 struct DataflowCameraComponentConfig; // DataflowMediaSource.h
+struct DataflowSender;                // DataflowSender.h
 
 // The Queue nodes that a link stands for: `A ─ Queue ─ B` is a link from A to B that holds what the
 // Queue holds: QueueOptions::max_buffers, or 200 items of up to 10 MB together, and at least one.
@@ -225,6 +226,8 @@ struct DataflowInputConfig {
   bool matched_on_ev74 = false;
   /// They prepare its items, which are images of the one size it declares.
   bool matched_images = false;
+  /// The video senders it feeds, in the place of everything above.
+  std::vector<std::shared_ptr<const DataflowSender>> senders;
 };
 
 // An Output's match by capture time (OutputOptions::match_within), or its Combine

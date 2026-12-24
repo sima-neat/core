@@ -331,9 +331,9 @@ std::string node_fact(const std::string& kind) {
       one_of({"SimaEncode", "H264EncodeSW", "H264EncodeSima", "H264Packetize", "H265Packetize",
               "JpegPacketize", "UdpOutput", "JpegRtpUdpSink"})) {
     return "this backend sends the video that it encodes itself, on the hardware encoder, from a "
-           "camera's decoded frames: connect them to a groups::VideoSender made with "
-           "VideoSenderOptions::FromRaw, or end the graph in an Output and send what you pull in "
-           "the program";
+           "camera's decoded frames or from NV12 frames pushed into an Input: connect them to a "
+           "groups::VideoSender made with VideoSenderOptions::FromRaw, or end the graph in an "
+           "Output and send what you pull in the program";
   }
   if (one_of({"FileInput", "StillImageInput", "HttpSource", "MultipartJpegDemux"})) {
     return "this backend reads no files and no HTTP streams: read them in the program (cv::imread "
@@ -430,7 +430,8 @@ struct Qualification {
   // Per vertex: the Queues in front of it, which are no stages but the depth of its link. (Those in
   // front of a match are its Sources'.)
   std::vector<std::vector<std::shared_ptr<Node>>> queues;
-  std::vector<DataflowSender> senders; // each fed by one camera (CameraChain::senders)
+  // Each fed by one camera (CameraChain::senders), or by one public Input (DataflowSender::input).
+  std::vector<DataflowSender> senders;
   std::optional<MatchMistake> mistake; // the application's, thrown as it is
   // Whether `vertex` is an Output, or the first stage of a Model, that matches: what is connected
   // to it is a branch.
@@ -873,23 +874,61 @@ Qualification qualify(const DataflowGraphView& view) {
       return q;
     }
   }
-  for (const DataflowSender& sender : q.senders) {
+  // `sender` behind the public Input `input`, which feeds senders only, or the graph is declined.
+  const auto check_pushed_sender = [&](DataflowSender& sender, std::size_t input) {
+    std::string other;
+    for (const auto& [source, to] : links) {
+      if (source == input && kind[to] != Kind::Sender) {
+        other = "node " + text(to);
+      }
+    }
+    for (const Qualification::Match& match : q.matches) {
+      if (std::ranges::count(match.sources, input, &Qualification::Match::Source::vertex) != 0) {
+        other = match.subject().text();
+      }
+    }
+    if (!other.empty()) {
+      decline("node " + text(input), "it feeds a VideoSender and " + other +
+                                         ": give the VideoSender an Input of its own, and push the "
+                                         "frame into both");
+    } else if (sender.encoder.input_policy == EncoderInputPolicy::RequireDirect) {
+      q.declined = {error_codes::kOptionOutOfRange,
+                    "option SimaEncodeOptions::input_policy = RequireDirect of " + sender.name,
+                    "a pushed frame is copied into the encoder's memory: set "
+                    "EncoderInputPolicy::Compatible"};
+    } else if (sender.drops) {
+      decline(sender.name, "the Queue in front of it drops frames (QueueOptions::overflow_policy): "
+                           "let it block, and drop at the push (RunOptions::overflow_policy)");
+    }
+#if !defined(SIMANEAT_DATAFLOW_CAMERA)
+    decline(sender.name, "this build of the Dataflow backend has no video encoder");
+#endif
+    sender.input = input_of[input];
+  };
+  for (DataflowSender& sender : q.senders) {
     std::vector<std::size_t> from;
     for (const auto& [source, to] : links) {
       if (to == sender.vertices.front()) {
         from.push_back(source);
       }
     }
+    if (from.size() == 1U && kind[from.front()] == Kind::In) {
+      check_pushed_sender(sender, from.front());
+      if (q.declined) {
+        return q;
+      }
+      continue;
+    }
     if (from.size() != 1U || kind[from.front()] != Kind::Camera) {
-      decline(sender.name, from.empty() ? std::string("it is connected to no camera")
+      decline(sender.name, from.empty() ? std::string("it is connected to no camera and no Input")
                            : from.size() > 1U
                                ? "it is fed by " + std::to_string(from.size()) +
-                                     " nodes, and a sender's stream is one camera's: give each "
-                                     "camera a VideoSender with a channel of its own"
+                                     " nodes, and a sender's stream is one camera's or one "
+                                     "Input's: give each a VideoSender with a channel of its own"
                                : "it is behind node " + text(from.front()) +
-                                     ", and this backend sends the decoded frames of a camera: "
-                                     "connect it to one, or encode and send your frames in the "
-                                     "program");
+                                     ", and this backend sends a camera's decoded frames and "
+                                     "pushed NV12 frames: pull these, and push them into an Input "
+                                     "that feeds it");
       return q;
     }
   }
@@ -975,6 +1014,9 @@ Qualification qualify(const DataflowGraphView& view) {
       if (kind[first] == Kind::Out) {
         q.producer[output_of[first]] = i;
         ++fed[first];
+        continue;
+      }
+      if (kind[first] == Kind::Sender) {
         continue;
       }
       Qualification::Model model{.input = i, .stages = {}, .outputs = {first}};
@@ -2844,6 +2886,11 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
       // as on GStreamer.
       input.input.width = 0;
       input.input.height = 0;
+    }
+    for (const DataflowSender& sender : q.senders) {
+      if (sender.input == i) {
+        input.senders.push_back(std::make_shared<const DataflowSender>(sender));
+      }
     }
     // The Input and what it feeds, as the nodes of GStreamer's segment for it.
     std::vector<std::shared_ptr<Node>> route{view.vertices[q.inputs[i]]};

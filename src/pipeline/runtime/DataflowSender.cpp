@@ -80,8 +80,9 @@ DataflowNotCarried read_options(std::span<const std::shared_ptr<Node>> vertices,
       sender.width = sized->width();
       sender.height = sized->height();
     } else if (sender.queues.add(*node)) {
-      sender.drops_incoming =
-          nodes_internal::queue_of(*node)->overflow_policy == OverflowPolicy::DropIncoming;
+      const OverflowPolicy policy = nodes_internal::queue_of(*node)->overflow_policy;
+      sender.drops_incoming = policy == OverflowPolicy::DropIncoming;
+      sender.drops |= sender.drops_incoming || policy == OverflowPolicy::KeepLatest;
     }
   }
   // H264Parse's options and config_interval need nothing: every IDR picture is sent with its
@@ -91,11 +92,6 @@ DataflowNotCarried read_options(std::span<const std::shared_ptr<Node>> vertices,
     return bad("VideoSenderOptions::sync", "it paces the packets by GStreamer's pipeline clock, "
                                            "and this backend sends each frame as soon as it is "
                                            "encoded: leave it false");
-  }
-  if (encoder.input_policy == EncoderInputPolicy::RequireDirect) {
-    return bad("SimaEncodeOptions::input_policy = RequireDirect",
-               "it is a check of GStreamer's pipeline, and this backend encodes every camera's "
-               "frames in place: set EncoderInputPolicy::Compatible");
   }
   static const std::map<std::string, std::uint8_t> profiles{
       {"baseline", 66}, {"BASELINE", 66}, {"main", 77}, {"MAIN", 77}, {"high", 100}, {"HIGH", 100}};
@@ -178,9 +174,9 @@ DataflowSenderOp add_dataflow_sender(df::Net& net, const DataflowSender& sender,
     pipeline_internal::error_util::throw_session_error(
         error_codes::kMediaCaps,
         std::string(where) + ": " + sender.name + " states " + std::to_string(sender.width) + "x" +
-            std::to_string(sender.height) + " frames, and its camera gives " +
+            std::to_string(sender.height) + " frames, and its frames are " +
             std::to_string(frame.width) + "x" + std::to_string(frame.height) + ".",
-        {}, "Use VideoSenderOptions::FromRaw, which takes the size of the camera's frames.");
+        {}, "Use VideoSenderOptions::FromRaw, which takes the size of its frames.");
   }
   const SimaEncodeOptions& encoder = sender.encoder;
   VideoSender::Options options;
@@ -205,7 +201,7 @@ DataflowSenderOp add_dataflow_sender(df::Net& net, const DataflowSender& sender,
   if (const df::Status refused = VideoSender::check(options)) {
     pipeline_internal::throw_dataflow_not_carried(
         where, {error_codes::kOptionOutOfRange, sender.name,
-                std::string("its encoder refuses the camera's frames (") + refused->message + ")"});
+                std::string("its encoder refuses its frames (") + refused->message + ")"});
   }
   std::string text = sender.name + " (" + std::to_string(frame.width) + "x" +
                      std::to_string(frame.height) +
@@ -228,7 +224,8 @@ std::string dataflow_sender_where(std::span<const DataflowSenderOp> senders, con
 }
 
 std::uint64_t dataflow_senders_dropped(std::span<const DataflowSenderOp> senders,
-                                       const df::SessionReport& report, std::string* text) {
+                                       const df::SessionReport& report, bool links,
+                                       std::string* text) {
   std::uint64_t all = 0;
   for (const df::LinkReport& link : report.links) {
     for (const DataflowSenderOp& sender : senders) {
@@ -238,7 +235,7 @@ std::uint64_t dataflow_senders_dropped(std::span<const DataflowSenderOp> senders
       const std::uint64_t unsent = sender.seen->unsent.load(std::memory_order_relaxed);
       const std::uint64_t dropped = std::accumulate(
           std::begin(link.stats.dropped_by), std::end(link.stats.dropped_by), std::uint64_t{0});
-      all += dropped + unsent;
+      all += (links ? dropped : 0U) + unsent;
       if (text) {
         *text += sender.text + ": " + std::to_string(link.delivered) + " frames encoded, " +
                  std::to_string(unsent) + " of them not sent whole, " + std::to_string(dropped) +
