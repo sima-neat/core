@@ -51,6 +51,9 @@ DataflowPushOutcome DataflowInputPort::device_push_packed(const DataflowPushItem
     // stopped before it.
     return {};
   }
+  if (pushed.check) {
+    return {.stage = DataflowPushOutcome::Stage::Waits};
+  }
   if (!block) {
     // Room first: a refused try_push reads no tensor.
     if (const df::Status refusal = device_full(*b)) {

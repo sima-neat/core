@@ -390,7 +390,14 @@ public:
     DataflowInputPort::enforce_transferable(msgs, where);
     if (msgs.kind == SampleKind::Bundle) {
       // Core pushes a Bundle as one item per field, stopping at the first refusal
-      // (RunCore::push_samples).
+      // (RunCore::push_samples). An item the input does not take fails the call before the first
+      // one is queued: of several, each is checked first.
+      if (msgs.fields.size() > 1U) {
+        std::optional<DataflowInputBinding> first;
+        for (const Sample& field : msgs.fields) {
+          (void)push_sample_item(port, field, block, where, &first);
+        }
+      }
       for (const Sample& field : msgs.fields) {
         if (!push_sample_item(port, field, block, where)) {
           return false;
@@ -1143,8 +1150,9 @@ private:
   }
 
   // One item of a Sample push: its tensors (one, or several as a record) and its identity.
-  bool push_sample_item(DataflowInputPort& port, const Sample& item, bool block,
-                        const char* where) {
+  // `check`: only what refuses an item (DataflowPushItem::check).
+  bool push_sample_item(DataflowInputPort& port, const Sample& item, bool block, const char* where,
+                        std::optional<DataflowInputBinding>* check = nullptr) {
     const Stamp proposal = pipeline_internal::stamp_from_sample(item);
     // What GStreamer's graph ingress keeps as orig_input_seq without counting the push: a pushed
     // orig_input_seq, else a pushed input_seq (stamp_public_graph_ingress_sample). Read in a Run of
@@ -1154,9 +1162,10 @@ private:
                                                              : -1;
     DataflowPushItem pushed{.proposal = proposal,
                             .where = where,
-                            .block = block,
+                            .block = block || check != nullptr, // a check asks for no room
                             .pushed_seq = pushed_seq,
-                            .sample = &item};
+                            .sample = &item,
+                            .check = check};
     if (sample_has_tensor_list(item)) {
       pushed.tensors = item.tensors;
     } else if (item.tensor.has_value()) {
@@ -1167,11 +1176,14 @@ private:
     std::optional<Tensor> named;
     if (const auto format = dataflow_sample_format(item, pushed.tensors)) {
       const DataflowInputPort::Bound* const bound = port.bound();
+      const DataflowInputBinding* const binding = bound             ? &bound->binding
+                                                  : check && *check ? &**check
+                                                                    : nullptr;
       const DataflowInputConfig& input = port.config();
       const std::string built =
           input.model && input.model->frame_input
               ? input.model->frame_format
-              : dataflow_frame_format(input.input, bound ? bound->binding : DataflowInputBinding{});
+              : dataflow_frame_format(input.input, binding ? *binding : DataflowInputBinding{});
       const char* const given = pipeline_internal::pixel_format_token(*format);
       if (!built.empty() && built != given) {
         throw_input_shape(
@@ -1181,13 +1193,13 @@ private:
             " frames (a Model in a Graph: set its preprocess.color_convert.input_format to " +
             given + ")");
       }
-      if (built.empty() && !bound) { // the first item binds the input: with its format
+      if (built.empty() && !binding) { // the first item binds the input: with its format
         named = pushed.tensors.front();
         named->semantic.image = ImageSpec{*format, ""};
         pushed.tensors = std::span<const Tensor>(&*named, 1);
       }
     }
-    return push_item(port, pushed);
+    return check ? publish_item(port, pushed) : push_item(port, pushed);
   }
 
   // One item into `port`, with what the runtime's message has no room for (DataflowAttributes).
@@ -1239,6 +1251,12 @@ private:
     const DataflowPushOutcome outcome = combined        ? port.push_combined(item)
                                         : port.device() ? device_push(port, item)
                                                         : port.push(item);
+    if (item.check) [[unlikely]] {
+      if (combined) {
+        match->check_item(item, port);
+      }
+      return true;
+    }
     return settle(port, outcome, item.block, item.where);
   }
 
@@ -1248,7 +1266,7 @@ private:
   [[gnu::noinline, gnu::cold]] DataflowPushOutcome device_push(DataflowInputPort& port,
                                                                const DataflowPushItem& item) {
     DataflowPushItem pushed = item;
-    if ((pushed.lent = lends_)) {
+    if ((pushed.lent = lends_ && !item.check)) {
       for (const Tensor& tensor : item.tensors) {
         lent_.push_back(tensor.storage);
       }

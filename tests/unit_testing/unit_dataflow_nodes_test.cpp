@@ -434,6 +434,22 @@ void first_item(sima_test::Reference& ref) {
     require(!sima_test::on_dataflow() || f >= 3 || s.attributes["frame"] == std::to_string(f),
             "first item: its attributes");
   }
+  // Several items in one call, checked before the first one is queued: the same numbers.
+  Sample several;
+  several.kind = SampleKind::Bundle;
+  for (int f = 0; f < 3; ++f) {
+    several.fields.push_back(make_tensor_sample("in", int8({1, 8, 8, 4}, f)));
+  }
+  require(run.push("in", several) && run.push("in", several) && run.push("in", several.fields[0]),
+          "first item: a push of several items");
+  for (int f = 0; f < 7; ++f) {
+    Sample s;
+    require(run.pull("out", 20000, s) == PullStatus::Ok, "first item: a pull of several items");
+    require(s.frame_id == before + 1,
+            "first item: one number each, of several in one push: " + std::to_string(s.frame_id) +
+                " after " + std::to_string(before));
+    before = s.frame_id;
+  }
   run.close();
 }
 

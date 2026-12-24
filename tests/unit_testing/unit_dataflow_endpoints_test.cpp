@@ -34,6 +34,7 @@
 #include "pipeline/NeatError.h"
 #include "pipeline/Result.h"
 #include "support/backend_selection.h"
+#include "support/legacy_input_memory_policy.h"
 #include "support/stamp_rows.h"
 #include "support/graph_validate.h"
 #include "test_main.h"
@@ -307,6 +308,63 @@ void two_inputs_two_outputs() {
   require(run.pull("right_out", 2000ms).status() == PullStatus::Closed, "right Closed");
   require(run.running(), "a Run of several outputs does not stop itself at a closed output");
   run.close();
+}
+
+// Of several Samples in one push, one that the input does not take fails the call before any is
+// queued: whatever the input feeds or is bound by, waiting or not, on a named input or the only
+// one.
+void refused_pushes() {
+  const auto sample = [](const Tensor& t, std::int64_t frame_id) {
+    Sample s = sample_from_tensors(TensorList{t});
+    s.frame_id = frame_id;
+    return s;
+  };
+  InputOptions tensors;
+  tensors.payload_type = PayloadType::Tensor;
+  InputOptions declared = tensors;
+  declared.dtype = TensorDType::Float32;
+  declared.shape = {2, 3};
+  InputOptions device = declared;
+  device.memory_policy = sima_test::legacy_input_policy::Cma;
+  struct Row {
+    std::string what;
+    std::vector<std::string> outputs;
+    InputOptions input;
+    TensorMemory memory = TensorMemory::CPU;
+  };
+  for (const Row& row :
+       {Row{"one Output", {"a"}, declared}, Row{"two Outputs", {"a", "b"}, declared},
+        Row{"bound by its first push", {"a"}, tensors},
+        Row{"device memory", {"a"}, device, TensorMemory::DSP}}) {
+    Graph g;
+    const auto in = nodes::Input("in", row.input);
+    for (const std::string& name : row.outputs) {
+      g.connect(in, nodes::Output(name, OutputOptions::EveryFrame(8)));
+    }
+    Run run = g.build(dataflow());
+    const auto good = [&row, &sample](std::int64_t frame_id) {
+      return sample(Tensor::from_vector(std::vector<float>(6, 1.0F), {2, 3}, row.memory), frame_id);
+    };
+    const Sample bad = sample(Tensor::from_vector(std::vector<float>(7, 1.0F), {7}, row.memory), 2);
+    MeasureScope scope = run.start_measurement();
+    for (const auto& push : std::vector<std::function<bool(const Sample&)>>{
+             [&run](const Sample& s) { return run.push(s); },
+             [&run](const Sample& s) { return run.try_push(s); },
+             [&run](const Sample& s) { return run.push("in", s); },
+             [&run](const Sample& s) { return run.try_push("in", s); }}) {
+      require_runtime_error([&] { (void)push(make_bundle_sample({good(1), bad, good(3)})); },
+                            {"misconfig.input_shape"}, row.what + ": the second Sample");
+    }
+    require(run.push("in", make_bundle_sample({good(4), good(5)})), row.what + ": a good Bundle");
+    for (const std::string& name : row.outputs) {
+      require(pull_sample(run, name, 2000, row.what).frame_id == 4 &&
+                  pull_sample(run, name, 2000, row.what).frame_id == 5 &&
+                  poll(run, name) == PullStatus::Timeout,
+              row.what + ": \"" + name + "\" gets the good Bundle and nothing before it");
+    }
+    require(scope.stop().counters.inputs_pushed == 2U, row.what + ": two items pushed");
+    run.close();
+  }
 }
 
 void fan_out_by_handle_reuse() {
@@ -984,6 +1042,7 @@ void graphs_not_carried() {
 RUN_BACKEND_TEST("unit_dataflow_endpoints_test", ([] {
                    require(sima_test::on_dataflow(), "run with --backend=dataflow");
                    two_inputs_two_outputs();
+                   refused_pushes();
                    fan_out_by_handle_reuse();
                    fan_out_blocking_push_waits_for_every_link();
                    fan_out_try_push_policies();

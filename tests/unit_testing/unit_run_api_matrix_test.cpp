@@ -777,4 +777,72 @@ RUN_TEST(
                 "empty image input at index 0"),
             run_api_case("empty_input_build", "Graph::build should reject empty cv::Mat input"));
       }
+
+      // A named Input: a push of several Samples of which one is refused leaves none of them
+      // queued.
+      {
+        InputOptions src_opt;
+        src_opt.payload_type = PayloadType::Tensor;
+        src_opt.dtype = TensorDType::Float32;
+        src_opt.shape = {4};
+        Graph graph;
+        graph.connect(nodes::Input("in", src_opt),
+                      nodes::Output("out", OutputOptions::EveryFrame(8)));
+        Run run = graph.build();
+        const auto tensor = [](float value, std::int64_t size) {
+          return Tensor::from_vector(std::vector<float>(static_cast<std::size_t>(size), value),
+                                     {size}, TensorMemory::CPU);
+        };
+        const auto sample = [](const Tensor& t, std::int64_t frame_id) {
+          Sample s = sample_from_tensors(TensorList{t});
+          s.frame_id = frame_id;
+          return s;
+        };
+        const Sample refused =
+            make_bundle_sample({sample(tensor(1, 4), 1), sample(tensor(2, 5), 2)});
+        for (const bool wait : {true, false}) {
+          require(sima_test::throws_with(
+                      [&] { (void)(wait ? run.push("in", refused) : run.try_push("in", refused)); },
+                      "shape"),
+                  run_api_case("bundle_refused", "a Sample of another shape should be refused"));
+        }
+        require(
+            run.push("in", make_bundle_sample({sample(tensor(3, 4), 3), sample(tensor(4, 4), 4)})),
+            run_api_case("bundle_pushed", "a Bundle of good Samples should be accepted"));
+        for (const std::int64_t frame_id : {3, 4}) {
+          Sample out;
+          require(run.pull("out", 2000, out) == PullStatus::Ok && out.frame_id == frame_id,
+                  run_api_case("bundle_refused_whole",
+                               "no Sample of a refused Bundle should be queued; frame_id=" +
+                                   std::to_string(out.frame_id)));
+        }
+      }
+
+      // Nor does it say what an Input takes that its first item says: a smaller first one may
+      // follow.
+      {
+        InputOptions src_opt;
+        src_opt.payload_type = PayloadType::Image;
+        src_opt.format = FormatTag::RGB;
+        src_opt.max_width = 64;
+        Graph graph;
+        graph.connect(nodes::Input("in", src_opt),
+                      nodes::Output("out", OutputOptions::EveryFrame(8)));
+        Run run = graph.build();
+        const auto image = [](int width, int height) {
+          return sample_from_tensors(
+              TensorList{Tensor::from_cv_mat(cv::Mat(height, width, CV_8UC3, cv::Scalar::all(7)),
+                                             ImageSpec::PixelFormat::RGB, TensorMemory::CPU)});
+        };
+        require(
+            sima_test::throws_with(
+                [&] { (void)run.push("in", make_bundle_sample({image(64, 48), image(97, 48)})); },
+                "capacity"),
+            run_api_case("bundle_refused", "an image above max_width should be refused"));
+        Sample out;
+        require(run.push("in", image(32, 24)) && run.pull("out", 2000, out) == PullStatus::Ok &&
+                    tensors_from_sample(out, true).at(0).copy_dense_bytes_tight().size() ==
+                        32U * 24U * 3U,
+                run_api_case("bundle_refused_unbound", "a refused Bundle should bind no Input"));
+      }
     }));

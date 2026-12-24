@@ -106,7 +106,9 @@ void what_waits() {
       "\"right\" has not given frame 7; 2 frames of \"left\" and 1 frame of \"right\" wait");
   require_push(run, item(-1), error_codes::kInputShape,
                "Run::push(\"left\"): JoinBundle: missing frame_id for strict ByFrame combine");
-  push(run, "left", item(8, 5)); // takes the place of the first
+  require_push(run, make_bundle_sample({item(20), item(-1)}), error_codes::kInputShape,
+               "JoinBundle: missing frame_id"); // and leaves nothing of the first
+  push(run, "left", item(8, 5));                // takes the place of the first
   push(run, "right", item(8));
   require(value_of(pull(run).fields[0]) == 5, "the later item of a frame_id");
   run.close_input();

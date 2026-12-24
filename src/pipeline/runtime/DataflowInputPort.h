@@ -59,7 +59,8 @@ struct DataflowPushOutcome {
     Unbound, ///< no binding, and the input is closed or the Run stopped: nothing was asked
     Alloc,   ///< Session::alloc refused the slot (`answer` holds the error)
     Publish, ///< Session::push or push_waiting answered (`answer`)
-    Waits,   ///< taken: the item waits for the rest of its frame (a Combine's Input)
+    Waits,   ///< taken: the item waits for the rest of its frame (a Combine's Input); or only
+             ///< checked (DataflowPushItem::check)
   };
   Stage stage = Stage::Unbound;
   df::Result<df::PublishResult> answer;
@@ -182,6 +183,12 @@ struct DataflowPushItem {
   /// The Run holds the tensors' storages until the item's output was pulled (one_call), so a
   /// wrap of Core's own device memory need not.
   bool lent = false;
+  /// Set: the push only checks the item. What the input does not take throws as ever; for the rest
+  /// the push ends as Stage::Waits, and nothing is queued, counted, numbered or bound. The items of
+  /// one call are checked first, all of them. Of an input that no item has bound yet this holds the
+  /// first one's binding, which the others are checked against. (An input whose Nodes are planned
+  /// by its first item is planned by it here.)
+  std::optional<DataflowInputBinding>* check = nullptr;
 };
 
 // What the ports of one Run share; it outlives them and does not change while they run.
@@ -568,6 +575,12 @@ private:
   // GStreamer has no seed capacity and renegotiates (DataflowInputConfig::seed_is_capacity off):
   // misconfig.input_shape in the not-carried form, which names the GStreamer backend.
   [[noreturn]] void refuse_other_spec(const char* where, const std::string& why) const;
+  // A leaf that is not known yet against the input's binding and capacity (Bound). Throws.
+  void check_leaf(const DataflowInputBinding& binding, const InputStreamOptions& capacity,
+                  const Tensor& tensor, const char* where) const;
+  // DataflowPushItem::check of an input that no item has bound yet: binds nothing.
+  void check_unbound(std::span<const Tensor> item, std::optional<DataflowInputBinding>& first,
+                     const char* where) const;
   df::Status still_full(Bound& bound);
   // A device input's validated geometry that `item` repeats, of a device tensor or of a CPU
   // tensor (DataflowDeviceMemory.cpp); nullptr otherwise. For a device tensor it asks Core's
@@ -889,13 +902,15 @@ inline DataflowPushOutcome DataflowInputPort::push(const DataflowPushItem& pushe
     if (run_.stopped.load(std::memory_order_acquire) || closed()) {
       return {};
     }
+    if (pushed.check) [[unlikely]] {
+      check_unbound(item, *pushed.check, where);
+      return {.stage = DataflowPushOutcome::Stage::Waits};
+    }
     b = bind_first(item, where);
     if (!b) {
       return {};
     }
   }
-  df::Stamp stamp = dataflow_codec::runtime_stamp(pushed.proposal, run_.streams, stream_,
-                                                  config_.model != nullptr, pushed.key);
   bool wrappable = false;
   if (item.size() > 1U || b->binding.is_record()) {
     if (const std::string why = dataflow_record_mismatch(b->binding, item); !why.empty()) {
@@ -904,17 +919,7 @@ inline DataflowPushOutcome DataflowInputPort::push(const DataflowPushItem& pushe
   } else {
     const Tensor& tensor = item.front();
     if (!known) {
-      if (declared.shape.empty()) {
-        // A frame wider, taller or deeper than the bound capacity: GStreamer's
-        // misconfig.input_capacity and text (InputStreamUtil.cpp, validate_public_geometry).
-        validate_public_input(tensor, declared, b->capacity, where);
-      }
-      if (const std::string why = dataflow_binding_mismatch(b->binding, tensor); !why.empty()) {
-        if (declared.shape.empty() && !config_.seed_is_capacity) {
-          refuse_other_spec(where, why);
-        }
-        dataflow_codec::throw_input_shape(std::string(where) + ": " + why);
-      }
+      check_leaf(b->binding, b->capacity, tensor, where);
       if (validated_.empty() && DataflowLeafGeometry::keepable(tensor)) {
         std::lock_guard<std::mutex> lock(mu_);
         validated_.remember(tensor,
@@ -926,6 +931,12 @@ inline DataflowPushOutcome DataflowInputPort::push(const DataflowPushItem& pushe
         !allocation && pushed.may_wrap && b->wraps &&
         (known ? known->wrappable : dataflow_wrap_layout(b->binding, b->slot_bytes, tensor));
   }
+  if (pushed.check) [[unlikely]] {
+    return {.stage = DataflowPushOutcome::Stage::Waits};
+  }
+  // From here on the item is taken: a frame without a number takes the next one of the process.
+  df::Stamp stamp = dataflow_codec::runtime_stamp(pushed.proposal, run_.streams, stream_,
+                                                  config_.model != nullptr, pushed.key);
   if (run_.run_seq) {
     // A Run of several inputs (GStreamer's graph ingress, stamp_public_graph_ingress_sample): the
     // pushed value, or the next of the Run's push counter, which its inputs share (one relaxed

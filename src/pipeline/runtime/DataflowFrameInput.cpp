@@ -180,6 +180,9 @@ DataflowPushOutcome DataflowInputPort::device_push_planes(const DataflowPushItem
       return {};
     }
   }
+  if (pushed.check) {
+    return {.stage = DataflowPushOutcome::Stage::Waits};
+  }
   df::Stamp stamp = dataflow_codec::runtime_stamp(pushed.proposal, run_.streams, stream_,
                                                   /*model_route=*/true, pushed.key);
   stamp.user = frame_word;

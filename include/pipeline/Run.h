@@ -735,8 +735,10 @@ public:
   bool try_push(const TensorList& inputs);
   /// Non-blocking named-ingress variant.
   bool try_push(std::string_view input_name, const TensorList& inputs);
-  /// Push a Sample with its metadata. A bundle is submitted in order and can be partially
-  /// accepted. Submit one sample per call when retrying individual inputs.
+  /// Push a Sample with its metadata. A bundle is submitted in order. A sample that the input does
+  /// not take fails the call before any of them is queued (GStreamer backend: a named input); a
+  /// full input or a close can still leave the bundle partially accepted. Submit one sample per
+  /// call when retrying individual inputs.
   bool push(const Sample& msgs);
   /// Push full `Sample` inputs into a named graph ingress. Use for multi-input graphs.
   bool push(std::string_view input_name, const Sample& msgs);

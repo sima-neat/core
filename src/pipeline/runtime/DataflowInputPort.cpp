@@ -385,6 +385,42 @@ InputStreamOptions dataflow_bound_capacity(const InputStreamOptions& run,
 }
 } // namespace
 
+void DataflowInputPort::check_leaf(const DataflowInputBinding& binding,
+                                   const InputStreamOptions& capacity, const Tensor& tensor,
+                                   const char* where) const {
+  const InputOptions& declared = config_.input;
+  if (declared.shape.empty()) {
+    // A frame wider, taller or deeper than the bound capacity: GStreamer's
+    // misconfig.input_capacity and text (InputStreamUtil.cpp, validate_public_geometry).
+    validate_public_input(tensor, declared, capacity, where);
+  }
+  if (const std::string why = dataflow_binding_mismatch(binding, tensor); !why.empty()) {
+    if (declared.shape.empty() && !config_.seed_is_capacity) {
+      refuse_other_spec(where, why);
+    }
+    throw_input_shape(std::string(where) + ": " + why);
+  }
+}
+
+void DataflowInputPort::check_unbound(std::span<const Tensor> item,
+                                      std::optional<DataflowInputBinding>& first,
+                                      const char* where) const {
+  if (!first) {
+    // Where it binds nothing, its own push says so, before anything is queued.
+    std::string why;
+    first = bind_dataflow_item(config_.input, item, &why, {where, error_codes::kInputCapacity});
+  } else if (item.size() > 1U || first->is_record()) {
+    if (const std::string why = dataflow_record_mismatch(*first, item); !why.empty()) {
+      throw_input_shape(std::string(where) + ": " + why);
+    }
+  } else {
+    check_leaf(*first,
+               config_.seed_is_capacity ? dataflow_bound_capacity(run_.stream_options, *first)
+                                        : run_.stream_options,
+               item.front(), where);
+  }
+}
+
 DataflowInputPort::Bound* DataflowInputPort::bind_locked(DataflowInputBinding binding,
                                                          const char* where, bool at_build) {
   const BindSite site{where, at_build ? pipeline_internal::DataflowErrorSite::Build

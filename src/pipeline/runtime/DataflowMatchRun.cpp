@@ -716,14 +716,20 @@ DataflowPushOutcome DataflowInputPort::into_combine(Bound& b, const DataflowPush
 
 void DataflowMatchRun::check_item(const DataflowPushItem& pushed, DataflowInputPort& port) {
   const std::vector<std::string>& input_names = port.config().names;
+  if (combine) { // of a check: the push itself asks when it has the Combine's item (into_combine)
+    (void)combine_key(pushed, combine->by_pts, input_names);
+    return;
+  }
   bool by_time = false;
   for (const Match& match : matches) {
     if (!match.config->in_turn()) {
       by_time = true;
     } else if (match.config->takes(port.index())) {
       (void)combine_key(pushed, match.config->policy == CombinePolicy::ByPts, input_names);
-      port.tensor_samples.store(pushed.sample && pushed.sample->kind == SampleKind::Tensor,
-                                std::memory_order_relaxed);
+      if (!pushed.check) {
+        port.tensor_samples.store(pushed.sample && pushed.sample->kind == SampleKind::Tensor,
+                                  std::memory_order_relaxed);
+      }
     }
   }
   if (!by_time) {
@@ -734,7 +740,7 @@ void DataflowMatchRun::check_item(const DataflowPushItem& pushed, DataflowInputP
   if (item != ClockId::None &&
       (expected == item ||
        (expected == ClockId::None &&
-        (clock.compare_exchange_strong(expected, item, std::memory_order_relaxed) ||
+        (pushed.check || clock.compare_exchange_strong(expected, item, std::memory_order_relaxed) ||
          expected == item)))) {
     return;
   }
