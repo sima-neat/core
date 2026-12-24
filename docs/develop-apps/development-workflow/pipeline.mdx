@@ -285,7 +285,7 @@ When you combine streams, preserve the matching key that the graph expects. `Com
 | Seeded build should catch first-sample errors early | `startup_preflight = true` | Keeps seeded build honest. Disable only when first-sample failures can surface later through `pull(...)` or `last_error()`. |
 | Source buffer lifetime is short | `advanced.copy_input = true` | Protects input memory that may disappear after `push(...)`. |
 | Input size needs a guardrail | `advanced.max_input_bytes` | Rejects oversized input before it enters the graph. |
-| Measure input drops | `inputs_dropped`, `on_input_drop` | The counter records overflow-policy drops. The callback reports frames discarded during input format changes. |
+| Measure input drops | `inputs_dropped`, `on_input_drop` | The counter records overflow-policy drops. With `OverflowPolicy::KeepLatest` and several Outputs, it is the number of accepted frames that the Output which missed most did not get. The callback reports frames discarded during input format changes. |
 | You need build-time evidence | `run_export` | Writes a run snapshot when the run is built. |
 
 ### Retain and release DMA-BUF outputs

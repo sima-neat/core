@@ -690,8 +690,7 @@ std::optional<df::SessionReport> DataflowInputPort::report() const {
     bool blocks = false;
     for (const df::LinkReport& link : report.links) {
       blocks = blocks || link.policy.overflow == df::Overflow::Block;
-      report.dropped_frames += link.stats.dropped_oldest() + link.stats.dropped_incoming() +
-                               link.stats.dropped_stale() + link.stats.failed();
+      report.dropped_frames += messages_dropped(link);
     }
     if (!blocks && !report.feeds.empty()) {
       report.dropped_frames += report.feeds.front().flow.refused;

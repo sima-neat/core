@@ -150,7 +150,8 @@ struct PushVerdict {
 //            is accepted when one link took the message (each that did has one more item ready),
 //            and an eviction, or a refusal while another link took it, is that Output's drop. When
 //            no link took it the push is refused, and a drop of the input when a DropIncoming link
-//            refused it.
+//            refused it. KeepLatest's evictions are the input's drops (frames_dropped), not the
+//            Outputs'.
 PushVerdict push_verdict(const DataflowPushOutcome& outcome, const PushPolicy& policy) noexcept {
   PushVerdict v;
   if (outcome.stage == DataflowPushOutcome::Stage::Unbound) {
@@ -204,7 +205,7 @@ PushVerdict push_verdict(const DataflowPushOutcome& outcome, const PushPolicy& p
     }
     v.accepted = true;
     v.outputs_ready = result.accepted();
-    v.outputs_dropped = evicted + refused_incoming;
+    v.outputs_dropped = refused_incoming + (policy.lossy_block ? evicted : 0U);
     return v;
   }
   // A frame on several Feeds that the first one's link took and another's evicted for: the
@@ -235,12 +236,25 @@ PushVerdict push_verdict(const DataflowPushOutcome& outcome, const PushPolicy& p
 
 // The frames an input dropped, by its Session's report: the report's dropped messages, or for a
 // Feed per tensor behind links that drop the frames, not each Feed's messages
-// (DataflowInputPort::paired_frames_dropped). One expression for the input statistics'
-// dropped_frames and for the Run's inputs_dropped, which therefore agree whenever both are read
-// with the Run at rest.
+// (DataflowInputPort::paired_frames_dropped). Of an input that feeds several Outputs, each of
+// which misses frames of its own: what the one that missed most missed, so that no frame counts
+// twice. One expression for the input statistics' dropped_frames and for the Run's
+// inputs_dropped, which therefore agree whenever both are read with the Run at rest.
 std::uint64_t frames_dropped(const DataflowInputPort& port, const df::SessionReport& report) {
-  const std::optional<std::uint64_t> frames = port.paired_frames_dropped(report);
-  return frames ? *frames : report.dropped_frames;
+  if (const std::optional<std::uint64_t> frames = port.paired_frames_dropped(report)) {
+    return *frames;
+  }
+  if (!port.fan_out()) {
+    return report.dropped_frames;
+  }
+  std::uint64_t sum = 0;
+  std::uint64_t most = 0;
+  for (const df::LinkReport& link : report.links) {
+    const std::uint64_t dropped = messages_dropped(link);
+    sum += dropped;
+    most = std::max(most, dropped);
+  }
+  return report.dropped_frames - sum + most; // the rest never reached a link: every Output's
 }
 
 constexpr std::size_t kNoEndpoint = static_cast<std::size_t>(-1);

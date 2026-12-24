@@ -191,6 +191,12 @@ struct DataflowPushItem {
   std::optional<DataflowInputBinding>* check = nullptr;
 };
 
+// The messages a link dropped, as SessionReport::dropped_frames sums them over the links.
+inline std::uint64_t messages_dropped(const df::LinkReport& link) noexcept {
+  return link.stats.dropped_oldest() + link.stats.dropped_incoming() + link.stats.dropped_stale() +
+         link.stats.failed();
+}
+
 // What the ports of one Run share; it outlives them and does not change while they run.
 struct DataflowPortContext {
   RunCore& core;
@@ -225,14 +231,11 @@ public:
   /// pushes' answers: an input under KeepLatest. Its Feeds drop frames that no push's answer
   /// names: at the flow limit's admission the frame whose slot an alloc takes and the one a
   /// waiting frame evicts when a pull publishes it, and with a Feed per tensor what the first
-  /// operator's pairing drops (paired_frames_dropped). Not where an Output drops, nor for an
-  /// input of one Feed that feeds several Outputs: those drops are the Outputs', counted by
-  /// the push.
+  /// operator's pairing drops (paired_frames_dropped). Not where an Output drops.
   bool counts_frames_dropped() const noexcept {
     // A merge's drops are its component's (DataflowRun::input_stats reads them there).
-    return merged_ || (!lossy_block_ &&
-                       (frames_paired_.load(std::memory_order_relaxed) ||
-                        (run_.config.link_policy == OverflowPolicy::KeepLatest && !fan_out())));
+    return merged_ || (!lossy_block_ && (frames_paired_.load(std::memory_order_relaxed) ||
+                                         run_.config.link_policy == OverflowPolicy::KeepLatest));
   }
   /// A device input: InputOptions::memory_policy resolved to Ev74 or Dms0, so its port's
   /// slots are DMA-BUFs. Its pushes and pulls run in DataflowDeviceMemory.cpp, as do those of an

@@ -440,6 +440,38 @@ void named_input_backpressure(simaai::neat::OverflowPolicy policy, Topology topo
           "only policy drops count as dropped inputs");
 }
 
+// KeepLatest with two Outputs of which one is never read: the frames that it does not get are
+// dropped inputs, each counted once, and no Output's drops.
+void fan_out_drops_are_the_inputs() {
+  using namespace simaai::neat;
+  InputOptions input;
+  input.payload_type = PayloadType::Tensor;
+  input.format = FormatTag::FP32;
+  const auto source = nodes::Input("in", input);
+  Graph graph;
+  graph.connect(source, nodes::Output("read", OutputOptions::EveryFrame(1)));
+  graph.connect(source, nodes::Output("left", OutputOptions::EveryFrame(1)));
+  RunOptions options;
+  options.queue_depth = 1;
+  options.overflow_policy = OverflowPolicy::KeepLatest;
+  Run run = graph.build(options);
+  auto measurement = run.start_measurement();
+  constexpr std::uint64_t kFrames = 40;
+  for (std::uint64_t i = 0; i < kFrames; ++i) {
+    const Tensor frame =
+        Tensor::from_vector(std::vector<float>(8, static_cast<float>(i)), {8}, TensorMemory::CPU);
+    require(run.try_push("in", TensorList{frame}), "KeepLatest accepts every frame");
+    (void)run.pull("read", std::chrono::milliseconds(5));
+  }
+  const auto counters = measurement.stop().counters;
+  require(counters.inputs_enqueued == kFrames, "every frame was accepted");
+  require(counters.inputs_dropped > 0U && counters.inputs_dropped < kFrames,
+          "an Output that is not read drops inputs, each once: " +
+              std::to_string(counters.inputs_dropped));
+  require(counters.outputs_dropped == 0U,
+          "no drop of an Output: " + std::to_string(counters.outputs_dropped));
+}
+
 } // namespace
 
 RUN_TEST("unit_run_overflow_policy_parity_test", ([] {
@@ -461,6 +493,7 @@ RUN_TEST("unit_run_overflow_policy_parity_test", ([] {
                runner_try_push_preserves_policy_and_ownership(policy, tensor_list);
              }
            }
+           fan_out_drops_are_the_inputs();
            runner_rejects_extra_tensor_inputs();
            for (auto policy :
                 {OverflowPolicy::Block, OverflowPolicy::DropIncoming, OverflowPolicy::KeepLatest}) {

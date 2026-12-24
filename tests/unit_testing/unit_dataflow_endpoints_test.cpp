@@ -470,6 +470,36 @@ void fan_out_try_push_policies() {
     require(drain(run, "b") == std::vector<std::int64_t>({3, 4, 5, 6}), "b keeps the newest four");
     run.close();
   }
+  // Under KeepLatest the drops are the input's: the accepted frames that the Output which missed
+  // most did not get.
+  struct Row {
+    std::string what;
+    int depth_a;
+    int depth_b;
+    bool read_b;
+    std::uint64_t dropped;
+  };
+  for (const Row& row : {Row{"both keep one", 1, 1, false, 19}, Row{"b keeps six", 2, 6, false, 18},
+                         Row{"b is read", 1, 1, true, 19}}) {
+    Graph g = fan_out(out_options(row.depth_a), out_options(row.depth_b));
+    Run run = g.build(dataflow(1, OverflowPolicy::KeepLatest));
+    MeasureScope scope = run.start_measurement();
+    for (int i = 1; i <= 20; ++i) {
+      require(run.try_push({framed(rgb(static_cast<std::uint8_t>(i)), i)}), row.what);
+      if (row.read_b) {
+        require(pull_one(run, "b", 2000ms, row.what).stamp().frame_id == i, row.what);
+      }
+    }
+    const MeasureReport report = scope.stop();
+    const MeasureCounters& c = report.counters;
+    require(c.inputs_dropped == row.dropped && c.outputs_dropped == 0U &&
+                report.input.dropped_frames == row.dropped && c.inputs_pushed == 20U,
+            row.what + ": " + std::to_string(row.dropped) + " expected, got inputs_dropped " +
+                std::to_string(c.inputs_dropped) + ", outputs_dropped " +
+                std::to_string(c.outputs_dropped) + ", dropped_frames " +
+                std::to_string(report.input.dropped_frames));
+    run.close();
+  }
 }
 
 // Output drop = true beside a blocking output, under Block: the blocking push evicts on the lossy

@@ -494,6 +494,8 @@ struct MeasureCounters {
   std::uint64_t inputs_pushed = 0;
   std::uint64_t outputs_ready = 0;
   std::uint64_t outputs_pulled = 0;
+  /// Frames an overflow policy dropped. Under `OverflowPolicy::KeepLatest` with several Outputs,
+  /// the accepted frames that the Output which missed most did not get.
   std::uint64_t inputs_dropped = 0;
   std::uint64_t outputs_dropped = 0;
 };
