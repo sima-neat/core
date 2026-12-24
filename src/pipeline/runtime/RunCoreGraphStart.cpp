@@ -998,15 +998,17 @@ void start_stage_workers(const std::shared_ptr<RunCore>& core) {
           }
         }
       }
-      // The stage releases what it still holds before downstream sees completion.
+      // The stage releases what it still holds before downstream sees completion. A teardown
+      // failure is a graph error: it requests a stop, so completion is not signalled below.
       if (st.exec) {
         try {
           st.exec->stop();
+        } catch (const NeatError& e) {
+          core->graph_request_stop(e);
         } catch (const std::exception& e) {
-          if (simaai::neat::graph::graph_debug_enabled()) {
-            std::fprintf(stderr, "[GRAPH] stage_stop_error node=%zu err=%s\n",
-                         static_cast<std::size_t>(st.node_id), e.what());
-          }
+          core->graph_request_stop(e.what());
+        } catch (...) {
+          core->graph_request_stop("A graph stage raised an unknown exception while stopping.");
         }
       }
       if (input_drained && !core->graph_stop_requested()) {

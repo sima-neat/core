@@ -144,7 +144,8 @@ public:
   virtual void request_stop() {}
 
   /// Tear down. Called once on the stage's worker thread after its last `on_input` and, when
-  /// its input drained, before downstream sees the stage complete.
+  /// its input drained, before downstream sees the stage complete. An exception thrown here
+  /// ends the run with an error, like one thrown from `on_input`.
   virtual void stop() {}
 
   /**
