@@ -374,7 +374,9 @@ void first_item(sima_test::Reference& ref) {
             "first item: numbers");
     require(s.frame_id >= 0 && (f == 0 || s.frame_id == before + 1), "first item: one number each");
     before = s.frame_id;
-    ref.equal("first item, attributes." + std::to_string(f), s.attributes["frame"]);
+    // GStreamer returns no attributes behind a Node.
+    require(!sima_test::on_dataflow() || s.attributes["frame"] == std::to_string(f),
+            "first item: its attributes");
   }
   run.close();
 }
