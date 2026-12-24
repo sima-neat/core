@@ -11,6 +11,7 @@
 #include "gst/GstHelpers.h"
 #include "pipeline/internal/contract/CompiledNodeContract.h"
 #include "pipeline/internal/contract/ContractFacts.h"
+#include "pipeline/internal/contract/KernelPreparationError.h"
 #include "pipeline/internal/EnvUtil.h"
 #include "pipeline/internal/TensorMath.h"
 #include "pipeline/internal/sima/stagesemantics/ProcessCvuStageSemantics.h"
@@ -811,6 +812,7 @@ bool Preproc::compile_node_contract(const ContractCompileInput& input, CompiledN
     }
     return true;
   } catch (const std::exception& ex) {
+    internal::keep_kernel_preparation_error(ex, input);
     if (err) {
       *err = ex.what();
     }

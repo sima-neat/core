@@ -6,6 +6,7 @@
 #include "model/internal/ModelPack.h"
 
 #include "nodes/sima/Preproc.h"
+#include "pipeline/internal/contract/KernelPreparationError.h"
 #include "pipeline/internal/packedio/PackedIoAdapter.h"
 #include "pipeline/internal/sima/CompiledProcessCvuContractQuery.h"
 #include "pipeline/internal/sima/PluginContractSubsets.h"
@@ -2930,7 +2931,8 @@ std::uint64_t checked_preproc_packed_output_size_bytes(const ProcessCvuStagePayl
   // Resolve it before facts are published or used to allocate an arena. Reuse
   // the canonical image policy so batch, channel encoding and tile padding have
   // exactly the same authority as the later retained executable. This cold check
-  // opens no device/session and does not alter any compiler/external carrier.
+  // runs no kernel and does not alter any compiler/external carrier, but the EV74
+  // check may query the CVU firmware.
   auto checked_payload = payload;
   checked_payload.primary_output_name = output_name;
   checked_payload.graph_name = canonical_transform_operation(checked_payload.graph_name);
@@ -2947,16 +2949,16 @@ std::uint64_t checked_preproc_packed_output_size_bytes(const ProcessCvuStagePayl
     checked_payload.input_color = ImageColorOptions{};
   auto policy = kernel_lowering::PreprocFrameAdapter::check_policy(checked_payload);
   if (const auto* failure = std::get_if<::simaai::scheduler::client::Error>(&policy)) {
-    throw std::invalid_argument("processcvu Preproc storage: " + failure->field + ": " +
-                                failure->message);
+    throw ::simaai::neat::internal::KernelPreparationError(
+        "processcvu Preproc storage: " + failure->field + ": " + failure->message, *failure);
   }
   const auto& checked =
       *std::get<std::shared_ptr<const kernel_lowering::PreprocFrameAdapter::CheckedPolicy>>(policy);
   auto inspection = ::simaai::scheduler::client::inspect_kernel(
       kernel_lowering::PreprocFrameAdapter::checked_executable(checked));
   if (const auto* failure = std::get_if<::simaai::scheduler::client::Error>(&inspection)) {
-    throw std::invalid_argument("processcvu Preproc storage: " + failure->field + ": " +
-                                failure->message);
+    throw ::simaai::neat::internal::KernelPreparationError(
+        "processcvu Preproc storage: " + failure->field + ": " + failure->message, *failure);
   }
   const auto requirements =
       std::get<::simaai::scheduler::client::KernelInspection>(inspection).output_requirements();
@@ -8171,13 +8173,15 @@ CompiledProcessCvuContract build_image_transform_compiled_contract_from_options(
   payload.resolved_exec_backend = "EV74";
   auto checked = Adapter::check_policy(payload);
   if (const auto* failure = std::get_if<rt::Error>(&checked))
-    throw std::invalid_argument("Image transform " + failure->field + ": " + failure->message);
+    throw ::simaai::neat::internal::KernelPreparationError(
+        "Image transform " + failure->field + ": " + failure->message, *failure);
   const auto& policy = *std::get<std::shared_ptr<const Adapter::CheckedPolicy>>(checked);
   if (!raw)
     return compiled;
   auto inspected = rt::inspect_kernel(Adapter::checked_executable(policy));
   if (const auto* failure = std::get_if<rt::Error>(&inspected))
-    throw std::invalid_argument("Image transform " + failure->field + ": " + failure->message);
+    throw ::simaai::neat::internal::KernelPreparationError(
+        "Image transform " + failure->field + ": " + failure->message, *failure);
   const auto& kernel = std::get<rt::KernelInspection>(inspected);
   auto& runtime = compiled.runtime_contract;
   runtime.plugin_kind = "processcvu";

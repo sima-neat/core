@@ -6,6 +6,7 @@
 #include "pipeline/internal/contract/CompiledNodeContractQuery.h"
 #include "pipeline/internal/contract/CompiledKernelTensor.h"
 #include "pipeline/internal/contract/ContractFacts.h"
+#include "pipeline/internal/contract/KernelPreparationError.h"
 #include "pipeline/internal/sima/KernelTensorLayout.h"
 #include "pipeline/internal/sima/KernelStageRecipe.h"
 #include "pipeline/internal/sima/StaticSpecBuilders.h"
@@ -131,12 +132,14 @@ bool compile_bev_contract(const std::string& node_kind, const std::string& eleme
   auto checked = ::simaai::scheduler::client::check_kernel(
       {plan.operation, plan.target, plan.inputs, plan.outputs, plan.parameters});
   if (const auto* failure = std::get_if<rt::Error>(&checked))
-    throw std::invalid_argument(node_kind + ": " + plan.operation +
-                                " admission failed: " + failure->field + ": " + failure->message);
+    throw internal::KernelPreparationError(node_kind + ": " + plan.operation +
+                                               " admission failed: " + failure->field + ": " +
+                                               failure->message,
+                                           *failure);
   auto executable = std::get<rt::KernelExecutable>(std::move(checked));
   auto inspected = ::simaai::scheduler::client::inspect_kernel(executable);
   if (const auto* failure = std::get_if<rt::Error>(&inspected))
-    throw std::invalid_argument(node_kind + ": " + failure->message);
+    throw internal::KernelPreparationError(node_kind + ": " + failure->message, *failure);
   const auto contract = std::get<rt::KernelInspection>(std::move(inspected));
   if (contract.target() != plan.target ||
       contract.input_requirements().size() != plan.inputs.size() ||
@@ -225,6 +228,7 @@ bool compile_bev_node(const NodeType& node, const Options& options,
                                 node.contract_definition(), upstream, ingress.has_value(), plan,
                                 out, error);
   } catch (const std::exception& exception) {
+    internal::keep_kernel_preparation_error(exception, input);
     if (error)
       *error = exception.what();
     return false;

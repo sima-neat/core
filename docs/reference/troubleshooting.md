@@ -373,7 +373,7 @@ Read `resolved_preprocess_plan().effective.normalize` and compare it with the mo
 ### 24. `The EV74 firmware does not match the Neat Library that this application uses.` {#firmware-mismatch}
 
 :::info Cause
-The EV74 firmware and the Neat Library packages come from different releases, for example because only one of them was updated. The error also appears when the firmware is replaced while the application runs. The `Reason` line gives the detail. With packages from release 0.6, the message can still be `The kernel execution failed.` with `runtime-field: firmware`. For a model or graph with `Preproc`, the message can instead contain `processcvu Preproc storage:` followed by the same detail.
+The EV74 firmware and the Neat Library packages come from different releases, for example because only one of them was updated. The error can also appear when the firmware is replaced while the application runs. The `Reason` line gives the detail. With packages from release 0.6, the message can still be `The kernel execution failed.` with `runtime-field: firmware`.
 :::
 
 :::tip Fix
