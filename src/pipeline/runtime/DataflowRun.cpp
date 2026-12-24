@@ -459,7 +459,16 @@ public:
       for (const cv::Mat& image : inputs) {
         tensors.push_back(view(image));
       }
-      return push(input, tensors, block, where);
+      if (const pipeline_internal::InputRouteProcessorPtr& route = input_route()) {
+        tensors = route->process_tensors(tensors, where).tensors;
+      }
+      // Copied unasked into a device input, as one Mat is (`may_wrap` below).
+      const Stamp none;
+      return push_item(port, DataflowPushItem{.tensors = tensors,
+                                              .proposal = none,
+                                              .where = where,
+                                              .block = block,
+                                              .may_wrap = false});
     }
     if (inputs.size() != 1U) {
       throw std::runtime_error(error_util::decorate_error(

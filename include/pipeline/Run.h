@@ -497,9 +497,9 @@ struct MeasureCounters {
   /// Frames an overflow policy dropped. Under `OverflowPolicy::KeepLatest` with several Outputs,
   /// the accepted frames that the Output which missed most did not get.
   std::uint64_t inputs_dropped = 0;
-  /// On the Dataflow backend: the results that an Output with OutputOptions::drop dropped, and
-  /// those that only one of several Outputs did not get. GStreamer does not count what an Output
-  /// drops.
+  /// On the Dataflow backend: the results that an Output with OutputOptions::drop dropped, those
+  /// that only one of several Outputs did not get, and the frames that a VideoSender dropped or
+  /// could not send whole. GStreamer does not count what an Output drops.
   std::uint64_t outputs_dropped = 0;
 };
 
