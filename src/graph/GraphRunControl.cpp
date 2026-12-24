@@ -1,4 +1,5 @@
 #include "internal/GraphRunState.h"
+#include "pipeline/internal/InputDropReport.h"
 
 #include <stdexcept>
 
@@ -428,6 +429,18 @@ bool GraphRun::running() const {
   return state_ && !state_->stop_requested();
 }
 
+namespace {
+
+// The name a legacy push records for its ingress in measurements and drop reports.
+std::string legacy_input_name(NodeId node_id, PortId port, bool has_port) {
+  std::string name = "graph_input.n" + std::to_string(node_id);
+  if (has_port)
+    name += ".p" + std::to_string(port);
+  return name;
+}
+
+} // namespace
+
 bool GraphRun::push_state(const std::shared_ptr<State>& state, NodeId node_id, PortId port,
                           bool has_port, const Sample& sample) {
   if (!state) {
@@ -442,18 +455,31 @@ bool GraphRun::push_state(const std::shared_ptr<State>& state, NodeId node_id, P
                                           state->core->graph_options.router_options());
   if (ok) {
     state->core->record_graph_sample_entry(sample, entry_at);
-  } else {
-    state->core->inputs_dropped.fetch_add(1, std::memory_order_relaxed);
+    return true;
   }
-  return ok;
+  state->core->inputs_dropped.fetch_add(1, std::memory_order_relaxed);
+  // Callers stop at the first refused sample, so this is the end of their push.
+  if (const auto& on_input_drop = state->core->graph_options.pipeline.on_input_drop) {
+    std::string name;
+    try {
+      name = legacy_input_name(node_id, port, has_port);
+    } catch (...) {
+      // Out of memory: a missing stream or port stays empty.
+    }
+    pipeline_internal::report_input_drop(on_input_drop, pipeline_internal::describe_dropped_input(
+                                                            sample, "graph_push_rejected", name));
+  }
+  return false;
 }
 
 bool GraphRun::push(NodeId node_id, const Sample& samples) {
   if (samples.empty()) {
     throw std::runtime_error("GraphRun::push: empty sample list");
   }
+  // An on_input_drop callback may stop this GraphRun; keep the state alive for the push.
+  const auto state = state_;
   for (const auto& sample : samples) {
-    if (!push_state(state_, node_id, kInvalidPort, false, sample)) {
+    if (!push_state(state, node_id, kInvalidPort, false, sample)) {
       return false;
     }
   }
@@ -464,8 +490,10 @@ bool GraphRun::push(NodeId node_id, PortId port, const Sample& samples) {
   if (samples.empty()) {
     throw std::runtime_error("GraphRun::push: empty sample list");
   }
+  // An on_input_drop callback may stop this GraphRun; keep the state alive for the push.
+  const auto state = state_;
   for (const auto& sample : samples) {
-    if (!push_state(state_, node_id, port, true, sample)) {
+    if (!push_state(state, node_id, port, true, sample)) {
       return false;
     }
   }

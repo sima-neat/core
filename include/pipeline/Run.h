@@ -240,32 +240,69 @@ struct RunOptions {
   }
 
   /**
-   * @brief Optional callback for frames discarded while the input stream changes format.
+   * @brief Optional callback for inputs the Run drops before processing them.
    *
-   * Useful for telemetry — log the drop reason, update a counter, etc. Callback runs on the
-   * pushing thread; keep it short.
+   * Called once per dropped input, with an `InputDropInfo` whose `reason` is one of:
+   * - `"overflow_drop_incoming"`: `try_push` refused the input because the input queue was full
+   *   and `overflow_policy` is `DropIncoming`.
+   * - `"overflow_keep_latest"`: `try_push` evicted the oldest waiting input to make room, under
+   *   `KeepLatest`. The record describes the evicted input, not its replacement.
+   * - `"graph_push_rejected"`: a legacy `graph::GraphRun::push` refused the sample, for example
+   *   on a timeout or a stopped run.
+   * - `"pending_regime_cancelled"`: an input waiting for an input-format change was discarded
+   *   because the next input returned to the current format.
+   * - `"pending_regime_overwrite"`: an input waiting for an input-format change was replaced by
+   *   a newer one.
+   *
+   * The overflow and `graph_push_rejected` drops are also counted in
+   * `MeasureCounters::inputs_dropped`. A blocking `Run::push` never causes an overflow drop. A
+   * `GraphRun::push` stops at its first refused sample, and the samples after it are neither
+   * pushed nor reported. Drops inside the Run (between internal pipelines, or at an `Output`
+   * that drops) and inputs discarded while the Run shuts down are not reported.
+   *
+   * The callback runs synchronously, without any Run lock held:
+   * - For `try_push` and `GraphRun::push` drops, on the pushing thread after the call has tried
+   *   its inputs, before the call returns or throws. The callback may push to, pull from, close
+   *   or stop the Run; it must not drop inputs without bound by pushing again.
+   * - For format-change drops, on the thread that feeds the Run's input; in an asynchronous Run,
+   *   a worker thread the Run owns. There the callback must not push to the Run (not even with
+   *   `try_push`), must not stop, close or destroy it, and must not wait for work that needs
+   *   that thread.
+   *
+   * Callbacks can run concurrently; synchronize shared state. A callback of another thread's
+   * `try_push` can still be running when `close()` returns. An exception thrown by the callback
+   * is logged and does not change the push result.
    */
   std::function<void(const struct InputDropInfo&)> on_input_drop;
 };
 
 /**
- * @brief Diagnostic record for a dropped input frame.
+ * @brief Diagnostic record for a dropped input.
  *
- * Passed to the `on_input_drop` callback in `RunOptions`. Contains enough info to identify
- * which frame was dropped and why, for telemetry and post-mortem analysis.
+ * Passed to the `on_input_drop` callback in `RunOptions`. It says why the input was dropped and
+ * carries the identity the input itself had. A field the Run cannot describe stays empty or -1.
  * @ingroup diagnostics
  */
 struct InputDropInfo {
-  SampleKind kind = SampleKind::Unknown; ///< What kind of sample was dropped (image, tensor, etc.).
-  std::string media_type;                ///< MIME-style media type of the dropped sample.
-  std::string format;                    ///< Format token (e.g., `"NV12"`, `"FP32"`).
-  int width = -1;                        ///< Frame width in pixels (-1 if not applicable).
-  int height = -1;                       ///< Frame height in pixels (-1 if not applicable).
-  int depth = -1;                        ///< Channel depth (-1 if not applicable).
-  int64_t frame_id = -1;                 ///< Source-assigned frame ID, if any.
-  std::string stream_id;                 ///< Stream identifier (multi-stream pipelines).
-  std::string port_name;                 ///< Ingress port name (multi-input models).
-  std::string reason; ///< Why the pending input was discarded during a format change.
+  /// Kind of the input as the Run queued it: a `TensorList` or a list of tensor images becomes a
+  /// `TensorSet` Sample, a pushed Sample keeps its own kind, a single raw image on a
+  /// single-pipeline Run is `Tensor`, and an opaque `push_holder` input is `Unknown`.
+  SampleKind kind = SampleKind::Unknown;
+  std::string media_type; ///< MIME-style media type of the dropped input.
+  std::string format;     ///< Format token (e.g., `"NV12"`, `"FP32"`).
+  int width = -1;         ///< Frame width in pixels (-1 if not applicable).
+  int height = -1;        ///< Frame height in pixels (-1 if not applicable).
+  int depth = -1;         ///< Channel depth (-1 if not applicable).
+  /// The `Sample::frame_id` the dropped input carried, or -1 when it has none, such as a pushed
+  /// `TensorList`. To tell dropped inputs apart, push Samples with distinct `frame_id` values.
+  int64_t frame_id = -1;
+  /// The input's `stream_id`. A `try_push` drop of an input without one reports the name of the
+  /// input it was pushed to (`"default"` for an unnamed input), and a `GraphRun::push` drop
+  /// reports `"graph_input.n<node>"`, with `".p<port>"` for a push to a port.
+  std::string stream_id;
+  /// The input's `port_name`, filled like `stream_id` when the input has none.
+  std::string port_name;
+  std::string reason; ///< Why the input was dropped; see `RunOptions::on_input_drop`.
 };
 
 /**
@@ -490,6 +527,10 @@ struct MeasureInputStats {
   std::uint64_t push_failures = 0;
   std::uint64_t pull_count = 0;
   std::uint64_t poll_count = 0;
+  /// Inputs held back for an input-format change, when the Run executes directly as a single
+  /// pipeline. Each is later replaced by a newer input or cancelled (both reported to
+  /// `RunOptions::on_input_drop`), or released when the Run closes. Graph-backed Runs report 0.
+  /// Overflow drops are counted in `MeasureCounters::inputs_dropped` instead.
   std::uint64_t dropped_frames = 0;
   std::uint64_t renegotiations = 0;
   std::uint64_t alloc_grows = 0;

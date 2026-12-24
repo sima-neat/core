@@ -36,6 +36,12 @@ sidebar_position: 3
 
 - `UsbCameraInput` захоплює нестиснені режими YUYV. Задайте `UsbCameraInputOptions::format` значення `UsbCameraFormat::YUYV`; `usb_camera_info()` перевіряє точний режим і повертає матрицю кольорів, діапазон і колориметрію камери. Передайте їх у `PreprocOptions::input_color`, щоб запускати модель на кадрах, і в `ColorConvertOptions::input_colorimetry`, щоб перетворювати їх на NV12 для H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` забороняє будь-яке перетворення на CPU перед кодувальником. Типовим форматом лишається MJPEG. Див. [Використання USB-камери](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
 
+### Повідомлення про відкинуті вхідні дані {#v070-input-drops}
+
+- `RunOptions::on_input_drop` тепер також повідомляє про вхідні дані, які `try_push` відкидає, коли вхідна черга заповнена: `overflow_drop_incoming` для відхиленого входу й `overflow_keep_latest` для старішого входу, який він замінив. Зразки, які відхиляє застарілий `GraphRun::push`, повідомляються як `graph_push_rejected`. `MeasureCounters::inputs_dropped` не змінився.
+- Кожне повідомлення містить тип, `frame_id`, `stream_id` і `port_name` відкинутого входу. Повідомлення про вхідні дані, відкинуті під час зміни формату, більше не позначають кожен вхід як `TensorSet`. Список тензорів не має ідентифікатора кадру й повідомляє `-1`; щоб визначити кожен відкинутий вхід, надсилайте зразки з різними значеннями `frame_id`.
+- Виняток зі зворотного виклику записується в журнал і більше не зупиняє запуск; у PyNeat він передається в `sys.unraisablehook`. Де виконується зворотний виклик, див. у розділі [Модель багатопоточності](/develop-apps/advanced-concepts/threading).
+
 ### Застарілі API {#v070-deprecations}
 
 - Поле `RunAdvancedOptions::prepare_output_cpu_visible` у C++ і PyNeat застаріло. Його вилучать у версії 1.0. Залишайте це поле без налаштування. Core забезпечує видимість даних для CPU під час відображення вихідних тензорів у пам’ять.

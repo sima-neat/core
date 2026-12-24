@@ -36,6 +36,12 @@ Release notes for the SiMa.ai Neat Library.
 
 - `UsbCameraInput` captures uncompressed YUYV modes. Set `UsbCameraInputOptions::format` to `UsbCameraFormat::YUYV`; `usb_camera_info()` checks the exact mode and returns the camera's color matrix, range and colorimetry. Pass them to `PreprocOptions::input_color` to run a model on the frames, and to `ColorConvertOptions::input_colorimetry` to convert them to NV12 for H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` refuses any CPU conversion in front of the encoder. MJPEG stays the default. See [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
 
+### Input drop reports {#v070-input-drops}
+
+- `RunOptions::on_input_drop` now also reports inputs that `try_push` drops when the input queue is full: `overflow_drop_incoming` for a refused input and `overflow_keep_latest` for the older input it replaced. Samples that a legacy `GraphRun::push` refuses are reported as `graph_push_rejected`. `MeasureCounters::inputs_dropped` is unchanged.
+- Each report carries the dropped input's kind, `frame_id`, `stream_id` and `port_name`. Reports for inputs discarded during an input-format change no longer label every input `TensorSet`. A tensor list has no frame ID and reports `-1`; to identify each dropped input, push samples with distinct `frame_id` values.
+- An exception from the callback is logged and no longer stops the run; in PyNeat it goes to `sys.unraisablehook`. See [Threading Model](/develop-apps/advanced-concepts/threading) for where the callback runs.
+
 ### Deprecations {#v070-deprecations}
 
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.

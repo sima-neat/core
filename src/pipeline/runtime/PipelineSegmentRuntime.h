@@ -49,6 +49,8 @@ struct InputItem {
   // the downstream buffer.
   std::vector<std::shared_ptr<void>> holder_loans;
   Sample msg;
+  // The caller's port_name when an input route rebuilt `msg`; on_input_drop reports it.
+  std::string drop_port;
 };
 
 namespace runtime {
@@ -66,6 +68,8 @@ struct RuntimePipelineQueueMsg {
   Sample sample;
   std::size_t edge_index = static_cast<std::size_t>(-1);
   bool sanitized = false;
+  // The caller's port_name when an input route rebuilt `sample`; on_input_drop reports it.
+  std::string drop_port;
 };
 
 struct IdentitySeqKey {
