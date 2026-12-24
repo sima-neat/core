@@ -7,6 +7,7 @@
 #include "nodes/common/Queue.h"
 #include "nodes/common/VideoConvert.h"
 #include "nodes/common/VideoScale.h"
+#include "nodes/groups/internal/ProducibleOutputCaps.h"
 #include "nodes/sima/H264Parse.h"
 #include "nodes/groups/internal/VideoInputSourceFps.h"
 #include "nodes/sima/SimaDecode.h"
@@ -75,6 +76,7 @@ simaai::neat::Graph VideoInputGroup(const VideoInputGroupOptions& opt) {
     nodes.push_back(nodes::VideoScale());
 
   if (caps_enabled(opt.output_caps)) {
+    require_producible_output_caps(opt);
     const auto& c = opt.output_caps;
     nodes.push_back(nodes::CapsRaw(c.format, c.width, c.height, c.fps, c.memory));
   }

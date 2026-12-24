@@ -67,9 +67,15 @@ struct RtspDecodedInputOptions {
   struct OutputCaps {
     bool enable = false;                 ///< If false, no caps filter is inserted.
     FormatSpec format = FormatTag::NV12; ///< Pixel format the group should advertise.
-    int width = -1;                      ///< Output width (-1 = leave unspecified).
-    int height = -1;                     ///< Output height (-1 = leave unspecified).
-    int fps = -1;                        ///< Output frame rate (-1 = leave unspecified).
+    /// Output width (-1 = leave unspecified). Without `use_videoscale` it must match
+    /// the declared decode size (`dec_width`/`dec_height`; H.264 also `h264_width`/`h264_height`).
+    int width = -1;
+    /// Output height (-1 = leave unspecified). Without `use_videoscale` it must match
+    /// the declared decode size (`dec_width`/`dec_height`; H.264 also `h264_width`/`h264_height`).
+    int height = -1;
+    /// Output frame rate (-1 = leave unspecified). Without `use_videorate` it must match
+    /// the source rate (`source_fps` or the declared decoder fps).
+    int fps = -1;
     simaai::neat::CapsMemory memory = simaai::neat::CapsMemory::Any; ///< Buffer memory domain.
   } output_caps; ///< Optional explicit output caps applied at the group's tail.
 

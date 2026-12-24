@@ -10,7 +10,7 @@
  * invariant by construction instead of by review.
  *
  * FPS resolution deliberately stays out of this header. The builder validates
- * conflicting FPS options and throws; the spec reports a non-validating hint.
+ * conflicting FPS options and throws; the spec refuses unproducible output_caps.
  * Unifying them would change when that throw fires, which is a behavior change
  * rather than a deduplication.
  */
