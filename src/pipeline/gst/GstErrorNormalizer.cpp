@@ -875,8 +875,11 @@ NormalizedDiagnostic kernel_runner_failure(RawGstError raw) {
     add_fact(out, key, find_structured_detail(out.raw, {key}).value_or(""));
   // Access contention is not necessarily exhausted execution capacity. Preserve
   // the provider cause without guessing from its category; serialization is
-  // failure-only, bounded and credential-redacted.
-  if (allocation_failed || firmware_mismatch || category == "invalid_request" ||
+  // failure-only, bounded and credential-redacted. A device failure names the
+  // cause that the user can fix, for example no access to the EV74 driver.
+  const bool device_failed = category == "execution_failed" &&
+                             find_structured_detail(out.raw, {"runtime-field"}) == "device";
+  if (device_failed || allocation_failed || firmware_mismatch || category == "invalid_request" ||
       category == "invalid_binding" || category == "resource_busy")
     add_fact(out, "Reason", sanitize_gst_diagnostic_text(out.raw.message));
   out.actions = {action};

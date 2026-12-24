@@ -653,6 +653,14 @@ RUN_TEST(
         require((text.find("The EV74 firmware does not match the Neat Library that this "
                            "application uses.") != std::string::npos) == c.mismatch,
                 name + ": wrong title");
+        // A device that cannot be opened names the cause, without the credential.
+        if (std::string(c.field) == "device") {
+          require_code(diagnostic, error_codes::kAcceleratorExecutionFailed);
+          require_contains(text, "Reason: the provider names the operation",
+                           name + ": the device cause was hidden");
+          require(text.find("firmware-secret") == std::string::npos,
+                  name + ": leaked a credential");
+        }
         if (!c.mismatch)
           continue;
         require_code(diagnostic, error_codes::kKernelUnsupported);
@@ -1656,6 +1664,15 @@ RUN_TEST(
                 "typed pull propagation should preserve the original error code");
         require(pull_error.message == once,
                 "typed pull propagation should not duplicate the bracketed prefix");
+
+        for (const auto* code : {error_codes::kKernelRequest, error_codes::kKernelUnsupported,
+                                 error_codes::kKernelBinding, error_codes::kKernelDependency}) {
+          PullError kernel_error;
+          const auto message = error_util::decorate_error(code, "A kernel was refused.");
+          error_util::set_pull_error(&kernel_error, error_codes::kRuntimeElementFailed, message);
+          require(kernel_error.code == code && kernel_error.message == message,
+                  std::string(code) + ": pull propagation lost the kernel error code");
+        }
 
         PullError third_party_error;
         error_util::set_pull_error(&third_party_error, error_codes::kRuntimeElementFailed,
