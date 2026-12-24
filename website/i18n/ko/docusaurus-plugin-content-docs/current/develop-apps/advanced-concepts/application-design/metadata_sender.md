@@ -13,11 +13,13 @@ slug: /develop-apps/advanced-concepts/metadata_sender
 
 - 기본 호스트: `127.0.0.1`
 - 기본 메타데이터 포트: `9100`
-- 채널 포트 규칙: `metadata_port_base + channel`
+- 채널 포트 규칙: `metadata_port_base + channel`, 1부터 65535까지
 - 기본 전송 모드: 논블로킹(`MSG_DONTWAIT`)
 - 페이로드 인코딩: UTF-8 JSON 텍스트
 - 필수 최상위 필드: `type`, `data`
 - 최대 논리적 페이로드: 65,507바이트
+
+`metadata_port_base + channel`이 1부터 65535까지의 범위를 벗어나면 모든 전송이 실패하고 아무것도 전송되지 않습니다. C++에서는 `send_raw_json()`과 `send_metadata()`가 `false`를 반환하고 `err`에 이유가 담깁니다. Python에서는 이 메서드들이 `RuntimeError`를 발생시킵니다.
 
 `MetadataSender`는 각 UDP 페이로드를 1200바이트 이하로 유지합니다. 최대 1200바이트까지의 JSON 페이로드는 변경되지 않은 하나의 데이터그램으로 유지됩니다. 더 큰 페이로드는 다음 12바이트 이진 헤더를 사용하여 청크로 분할됩니다.
 

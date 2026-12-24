@@ -41,6 +41,10 @@ SiMa.ai Neat Library 的版本資訊。
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。
 - C++ 和 PyNeat 的 `InputOptions::memory_policy` 和 `InputMemoryPolicy` 已棄用，將於未來版本移除。在新圖中，請讓 Core 選擇如何配置輸入記憶體。移轉期間仍支援現有的覆寫設定和已儲存的圖。
 
+### 修正 {#v070-fixes}
+
+- 當 `metadata_port_base + channel` 超出 1 到 65535 的範圍時，`MetadataSender` 不再將中繼資料傳送到其他連接埠。現在每次傳送到這類連接埠都會傳回 `false`，`err` 會說明原因，而 PyNeat 的傳送方法會引發 `RuntimeError`。建立傳送器的行為不變。
+
 ## 0.6.2 {#v062}
 
 ### 重大變更 {#v062-breaking}

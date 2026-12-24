@@ -41,6 +41,10 @@ Release notes for the SiMa.ai Neat Library.
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.
 - `InputOptions::memory_policy` and `InputMemoryPolicy` are deprecated in C++ and PyNeat and will be removed in a future release. Leave input allocation to Core in new graphs. Existing overrides and saved graphs remain supported during migration.
 
+### Fixes {#v070-fixes}
+
+- `MetadataSender` no longer sends metadata to another port when `metadata_port_base + channel` is outside 1 to 65535. Each send to such a port now returns `false` with the reason in `err`, and the PyNeat send methods raise `RuntimeError`. Creating the sender is unchanged.
+
 ## 0.6.2 {#v062}
 
 ### Breaking changes {#v062-breaking}

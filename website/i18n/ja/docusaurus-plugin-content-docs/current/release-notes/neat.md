@@ -41,6 +41,10 @@ SiMa.ai Neat Library のリリースノート。
 - C++ と PyNeat の `RunAdvancedOptions::prepare_output_cpu_visible` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。出力テンソルのマッピング時に、Core が CPU からのアクセスに必要な同期を行います。
 - `InputOptions::memory_policy` と `InputMemoryPolicy` は C++ と PyNeat で非推奨になり、将来のリリースで削除されます。新しいグラフの入力メモリ割り当ては Core に任せてください。既存の明示的な設定と保存済みグラフは移行期間中もサポートされます。
 
+### 修正 {#v070-fixes}
+
+- `MetadataSender` は、`metadata_port_base + channel` が 1～65535 の範囲外の場合に、メタデータを別のポートへ送信しなくなりました。そのようなポートへの各送信は `false` を返し、`err` に理由が設定されます。PyNeat の送信メソッドは `RuntimeError` を送出します。送信側の作成は変わりません。
+
 ## 0.6.2 {#v062}
 
 ### 互換性に影響する変更 {#v062-breaking}

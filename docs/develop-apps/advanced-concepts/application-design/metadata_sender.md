@@ -13,11 +13,15 @@ Use `MetadataSender` when an external viewer, recorder, or service accepts UTF-8
 
 - Default host: `127.0.0.1`
 - Default metadata port base: `9100`
-- Channel port rule: `metadata_port_base + channel`
+- Channel port rule: `metadata_port_base + channel`, from 1 to 65535
 - Default send mode: nonblocking (`MSG_DONTWAIT`)
 - Payload encoding: UTF-8 JSON text
 - Required top-level fields: `type`, `data`
 - Maximum logical payload: 65,507 bytes
+
+If `metadata_port_base + channel` is outside 1 to 65535, each send fails and
+nothing is sent. In C++, `send_raw_json()` and `send_metadata()` return `false`
+and `err` gives the reason. In Python, they raise `RuntimeError`.
 
 `MetadataSender` keeps each UDP payload at or below 1200 bytes. JSON payloads
 up to 1200 bytes remain one unchanged datagram. Larger payloads are split into
