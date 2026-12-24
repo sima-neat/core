@@ -8,9 +8,10 @@
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "runtime_test_utils.h"
-#include "test_main.h"
 #include "test_utils.h"
+#include "support/backend_selection.h"
 #include "support/legacy_input_memory_policy.h"
+#include "support/pull_sample.h"
 
 #include <opencv2/core.hpp>
 
@@ -95,6 +96,12 @@ RUN_TEST(
     "unit_run_api_matrix_test", ([] {
       using namespace simaai::neat;
 
+      // On Dataflow this runs the calls of a Run whose graph is an Input and an Output. A source or
+      // an element that ends or fails on its own is a GStreamer fragment here, a holder is a
+      // GstBuffer, and build_seeded_internal() is internal.
+      sima_test::select_backend();
+      const bool gstreamer = !sima_test::on_dataflow();
+
       const Tensor seed = make_color_tensor(64, 48, ImageSpec::PixelFormat::RGB, 0x58);
 
       // Closed/default behavior.
@@ -120,15 +127,14 @@ RUN_TEST(
         require_contains(err.message, "closed",
                          run_api_case("closed_pull_error_msg",
                                       "Run::pull closed message should include context"));
-        TensorList closed_tensors = closed.pull_tensors(10);
-        require(closed_tensors.empty(),
+        require(closed.pull(std::chrono::milliseconds(10)).status() == PullStatus::Closed,
                 run_api_case("closed_pull_tensors",
-                             "Run::pull_tensors should return empty on closed run"));
+                             "Run::pull(milliseconds) should report a closed run"));
       }
 
       // A finite source that has produced all queued output ends normally. Keep the Closed
       // status while exposing the stable source-ended reason to callers.
-      {
+      if (gstreamer) {
         Graph source_graph;
         source_graph.custom("videotestsrc is-live=true num-buffers=3 pattern=black",
                             InputRole::Source);
@@ -162,7 +168,7 @@ RUN_TEST(
 
       // Connected graphs execute a finite source in a child pipeline. Drain every source producer
       // and preserve the same source-ended closure after all queued graph outputs are consumed.
-      {
+      if (gstreamer) {
         Graph source_graph;
         const auto source =
             nodes::Custom("videotestsrc is-live=true num-buffers=3 pattern=black ! "
@@ -204,7 +210,7 @@ RUN_TEST(
       // A push-backed pipeline that reaches EOS while its public input is still open must expose
       // the stable unexpected-EOS code. Do not infer this from input/output counts: valid
       // rate-changing pipelines may intentionally drop or duplicate buffers.
-      {
+      if (gstreamer) {
         Run eos_run = make_async_drop_run(seed);
         require(eos_run.push(TensorList{seed}),
                 run_api_case("unexpected_eos_push_1", "first test input should be accepted"));
@@ -240,6 +246,9 @@ RUN_TEST(
       // A queued output survives downstream EOS. A producer blocked on the full input queue
       // wakes even when the input worker cannot drain it.
       for (bool close_input : {false, true}) {
+        if (!gstreamer) {
+          break;
+        }
         auto run = make_async_rgb_run_with_copy_input(seed, 1);
         auto core = run_internal::core(run);
         require(run.push(TensorList{seed}), "first input must be accepted");
@@ -291,7 +300,7 @@ RUN_TEST(
       // Once the application has closed its input, a lower output count is not evidence of a
       // failure. This simulates a cardinality-changing element that accepts an input but reaches
       // normal EOS without forwarding one output per accepted input.
-      {
+      if (gstreamer) {
         Run cardinality_run = make_async_drop_run(seed);
         require(cardinality_run.push(TensorList{seed}),
                 run_api_case("cardinality_eos_push", "test input should be accepted"));
@@ -331,7 +340,7 @@ RUN_TEST(
       }
 
       // An asynchronous stage error must reach the caller even if no later input is pushed.
-      {
+      if (gstreamer) {
         Run run = make_async_rgb_run_with_copy_input(seed);
         require(run.push(TensorList{seed}),
                 run_api_case("async_error_seed_push", "initial input should be accepted"));
@@ -363,10 +372,9 @@ RUN_TEST(
       {
         Run run = sima_test::make_async_rgb_run(seed, 32, 32);
 
-        auto no_output = run.pull_tensors(120);
-        require(no_output.empty(),
+        require(run.pull(std::chrono::milliseconds(120)).status() == PullStatus::Timeout,
                 run_api_case("active_pull_tensors_timeout",
-                             "pull_tensors should timeout on empty output queue"));
+                             "Run::pull(milliseconds) should timeout on empty output queue"));
 
         Sample tmp;
         PullError err;
@@ -379,34 +387,34 @@ RUN_TEST(
         require_contains(err.message, "runtime.pull",
                          run_api_case("active_pull_timeout_error_msg",
                                       "Run::pull timeout should include runtime.pull code"));
-        require(run.pull_tensors(120).empty(),
+        require(run.pull(std::chrono::milliseconds(120)).status() == PullStatus::Timeout,
                 run_api_case("active_pull_tensors_timeout_repeat",
-                             "Run::pull_tensors should stay empty on timeout"));
+                             "Run::pull(milliseconds) should stay a timeout"));
 
         require(run.push(TensorList{seed}),
                 run_api_case("active_push_tensor", "Run::push(Tensor) should succeed"));
-        auto matched = run.pull_tensors(1000);
-        require(matched.size() == 1, run_api_case("active_pull_tensors_hit",
-                                                  "pull_tensors should return one RGB payload"));
+        auto matched = run.pull(std::chrono::milliseconds(1000)).value();
+        require(matched.size() == 1,
+                run_api_case("active_pull_tensors_hit", "Run::pull should return one RGB payload"));
 
         require(run.push(TensorList{seed}),
                 run_api_case("active_push_tensor_for_miss",
                              "Run::push(Tensor) should succeed before tag miss"));
-        auto miss = run.pull_tensors(1000);
+        auto miss = run.pull(std::chrono::milliseconds(1000)).value();
         require(miss.size() == 1, run_api_case("active_pull_tensors_second_hit",
-                                               "pull_tensors should return one tensor again"));
+                                               "Run::pull should return one tensor again"));
 
         {
           const TensorList single_input = {seed};
           require(run.push(single_input),
                   run_api_case("active_push_tensor_list", "Run::push(TensorList) should succeed"));
-          TensorList list_out = run.pull_tensors(1000);
+          TensorList list_out = run.pull(std::chrono::milliseconds(1000)).value();
           require(list_out.size() == 1,
                   run_api_case("active_pull_tensors",
-                               "Run::pull_tensors should return one tensor for single-output run"));
-          require(list_out.front().shape == seed.shape,
-                  run_api_case("active_pull_tensors_shape",
-                               "Run::pull_tensors should preserve tensor shape"));
+                               "Run::pull should return one tensor for single-output run"));
+          require(
+              list_out.front().shape == seed.shape,
+              run_api_case("active_pull_tensors_shape", "Run::pull should preserve tensor shape"));
 
           TensorList roundtrip = run.run(single_input, 1000);
           require(roundtrip.size() == 1,
@@ -452,7 +460,7 @@ RUN_TEST(
           throw std::runtime_error(run_api_case("active_try_push_sample_copy_throw",
                                                 std::string("unexpected throw: ") + e.what()));
         }
-        auto copy_out = run.pull(1000);
+        auto copy_out = sima_test::pull_sample(run, 1000);
         require(copy_out.has_value() && !tensors_from_sample(*copy_out, true).empty(),
                 run_api_case("active_try_push_sample_copy_output",
                              "Run::try_push(Sample copy) should produce tensor output"));
@@ -472,7 +480,7 @@ RUN_TEST(
           auto input = image_msg.tensors.front().storage->map(MapMode::Write);
           std::memset(input.data, 0x91, input.size_bytes);
         }
-        auto image_out = run.pull(1000);
+        auto image_out = sima_test::pull_sample(run, 1000);
         require(image_out.has_value(), "CPU image Sample output missing");
         require(image_out->pts_ns == image_msg.pts_ns && image_out->dts_ns == image_msg.dts_ns &&
                     image_out->duration_ns == image_msg.duration_ns,
@@ -540,8 +548,9 @@ RUN_TEST(
         require(!run.can_push() && run.can_pull(), "queued output must survive input close");
         require(!run.push(TensorList{seed}), "closed input must refuse new frames");
         require_contains(run.last_error(), "input is closed", "late push should explain refusal");
-        require(run.pull(1000).has_value(), "late push diagnostic must allow output drain");
-        require(!run.pull(1000).has_value() && !run.can_pull(),
+        require(sima_test::pull_sample(run, 1000).has_value(),
+                "late push diagnostic must allow output drain");
+        require(!sima_test::pull_sample(run, 1000).has_value() && !run.can_pull(),
                 "drained output must stop advertising more samples");
       }
 
@@ -552,13 +561,12 @@ RUN_TEST(
         require(holder_run.push(TensorList{seed}),
                 run_api_case("active_holder_seed_push",
                              "Run::push(TensorList) should seed holder path"));
-        auto first_samples = holder_run.pull_samples(1000);
-        require(
-            first_samples.size() == 1,
-            run_api_case("active_holder_seed_pull", "Run::pull_samples should return one sample"));
+        auto first_sample = sima_test::pull_sample(holder_run, 1000);
+        require(first_sample.has_value(),
+                run_api_case("active_holder_seed_pull", "Run::pull should return one sample"));
         require(holder_run.last_error().empty(),
                 run_api_case("active_holder_seed_pull_last_error",
-                             "Run::pull_samples drain poll should not leave a timeout error"));
+                             "Run::pull drain poll should not leave a timeout error"));
         Sample drain_probe;
         PullError drain_err;
         const PullStatus drain_status = holder_run.pull(0, drain_probe, &drain_err);
@@ -568,54 +576,55 @@ RUN_TEST(
         require(drain_err.code.empty() && drain_err.message.empty(),
                 run_api_case("active_holder_zero_timeout_poll_error",
                              "Run::pull(0) should behave like a benign non-blocking poll"));
-        const Sample first = first_samples.front();
-        const TensorList first_tensors = tensors_from_sample(first, true);
-        require(!first_tensors.empty() && first_tensors.front().storage != nullptr &&
-                    first_tensors.front().storage->holder != nullptr,
-                run_api_case("active_holder_seed",
-                             "TensorList seed path should produce a holder-backed tensor"));
+        if (gstreamer) {
+          const Sample first = *first_sample;
+          const TensorList first_tensors = tensors_from_sample(first, true);
+          require(!first_tensors.empty() && first_tensors.front().storage != nullptr &&
+                      first_tensors.front().storage->holder != nullptr,
+                  run_api_case("active_holder_seed",
+                               "TensorList seed path should produce a holder-backed tensor"));
 
-        const std::shared_ptr<void> holder = first_tensors.front().storage->holder;
-        try {
-          require(holder_run.try_push_holder(holder),
-                  run_api_case("active_try_push_holder",
-                               "Run::try_push_holder should accept valid holder"));
-        } catch (const std::exception& e) {
-          throw std::runtime_error(run_api_case("active_try_push_holder_throw",
-                                                std::string("unexpected throw: ") + e.what()));
+          const std::shared_ptr<void> holder = first_tensors.front().storage->holder;
+          try {
+            require(holder_run.try_push_holder(holder),
+                    run_api_case("active_try_push_holder",
+                                 "Run::try_push_holder should accept valid holder"));
+          } catch (const std::exception& e) {
+            throw std::runtime_error(run_api_case("active_try_push_holder_throw",
+                                                  std::string("unexpected throw: ") + e.what()));
+          }
+          auto pushed_holder_out = sima_test::pull_sample(holder_run, 1000);
+          require(pushed_holder_out.has_value() &&
+                      !tensors_from_sample(*pushed_holder_out, true).empty(),
+                  run_api_case("active_try_push_holder_output",
+                               "Run::try_push_holder should produce output"));
+
+          require(
+              holder_run.push_holder(holder),
+              run_api_case("active_push_holder", "Run::push_holder should accept valid holder"));
+          auto holder_roundtrip = sima_test::pull_sample(holder_run, 1000);
+          require(
+              holder_roundtrip.has_value() && !tensors_from_sample(*holder_roundtrip, true).empty(),
+              run_api_case("active_push_holder_output", "Run::push_holder should produce output"));
+
+          holder_run.stop();
+          require(!holder_run.try_push_holder(holder),
+                  run_api_case("holder_stale_after_stop",
+                               "Run::try_push_holder should fail after stop"));
         }
-        auto pushed_holder_out = holder_run.pull(1000);
-        require(pushed_holder_out.has_value() &&
-                    !tensors_from_sample(*pushed_holder_out, true).empty(),
-                run_api_case("active_try_push_holder_output",
-                             "Run::try_push_holder should produce output"));
-
-        require(holder_run.push_holder(holder),
-                run_api_case("active_push_holder", "Run::push_holder should accept valid holder"));
-        auto holder_roundtrip = holder_run.pull_samples(1000);
-        require(
-            holder_roundtrip.size() == 1 &&
-                !tensors_from_sample(holder_roundtrip.front(), true).empty(),
-            run_api_case("active_push_holder_output", "Run::push_holder should produce output"));
-
-        holder_run.stop();
-        require(
-            !holder_run.try_push_holder(holder),
-            run_api_case("holder_stale_after_stop", "Run::try_push_holder should fail after stop"));
       }
 
       // A present-but-disabled preprocess metadata template is an explicit no-op. Holder-only
       // forwarding must not treat it as a failed metadata attach.
-      {
+      if (gstreamer) {
         Run disabled_meta_run = make_async_rgb_run_with_copy_input(seed, 1, true);
         require(disabled_meta_run.push(TensorList{seed}),
                 run_api_case("disabled_preprocess_meta_seed_push",
                              "Run::push(TensorList) should seed disabled-meta holder path"));
-        auto first_samples = disabled_meta_run.pull_samples(1000);
-        require(first_samples.size() == 1,
-                run_api_case("disabled_preprocess_meta_seed_pull",
-                             "Run::pull_samples should return one sample"));
-        const TensorList first_tensors = tensors_from_sample(first_samples.front(), true);
+        auto first_sample = sima_test::pull_sample(disabled_meta_run, 1000);
+        require(first_sample.has_value(), run_api_case("disabled_preprocess_meta_seed_pull",
+                                                       "Run::pull should return one sample"));
+        const TensorList first_tensors = tensors_from_sample(*first_sample, true);
         require(!first_tensors.empty() && first_tensors.front().storage != nullptr &&
                     first_tensors.front().storage->holder != nullptr,
                 run_api_case("disabled_preprocess_meta_holder",
@@ -630,7 +639,7 @@ RUN_TEST(
               run_api_case("disabled_preprocess_meta_try_push_holder_throw",
                            std::string("unexpected throw for disabled template: ") + e.what()));
         }
-        auto holder_out = disabled_meta_run.pull(1000);
+        auto holder_out = sima_test::pull_sample(disabled_meta_run, 1000);
         require(holder_out.has_value() && !tensors_from_sample(*holder_out, true).empty(),
                 run_api_case("disabled_preprocess_meta_try_push_holder_output",
                              "disabled-meta holder push should produce output"));
@@ -643,11 +652,10 @@ RUN_TEST(
         require(holder_sample_run.push(TensorList{seed}),
                 run_api_case("active_holder_sample_seed_push",
                              "Run::push(TensorList) should seed holder sample path"));
-        auto first_samples = holder_sample_run.pull_samples(1000);
-        require(first_samples.size() == 1,
-                run_api_case("active_holder_sample_seed_pull",
-                             "Run::pull_samples should return one sample"));
-        const Sample first = first_samples.front();
+        auto first_sample = sima_test::pull_sample(holder_sample_run, 1000);
+        require(first_sample.has_value(), run_api_case("active_holder_sample_seed_pull",
+                                                       "Run::pull should return one sample"));
+        const Sample first = *first_sample;
         const TensorList first_tensors = tensors_from_sample(first, true);
         require(!first_tensors.empty() && first_tensors.front().storage != nullptr &&
                     first_tensors.front().storage->holder != nullptr,
@@ -662,21 +670,22 @@ RUN_TEST(
           throw std::runtime_error(run_api_case("active_try_push_sample_holder_throw",
                                                 std::string("unexpected throw: ") + e.what()));
         }
-        auto holder_sample_out = holder_sample_run.pull(1000);
+        auto holder_sample_out = sima_test::pull_sample(holder_sample_run, 1000);
         require(holder_sample_out.has_value() &&
                     !tensors_from_sample(*holder_sample_out, true).empty(),
                 run_api_case("active_try_push_sample_holder_output",
                              "Run::try_push(Sample holder) should produce output"));
 
         require(
-            sima_test::throws_with([&]() { (void)holder_sample_run.try_push_holder({}); },
-                                   "missing holder"),
+            !gstreamer ||
+                sima_test::throws_with([&]() { (void)holder_sample_run.try_push_holder({}); },
+                                       "missing holder"),
             run_api_case("active_null_holder", "Run::try_push_holder should reject null holder"));
         holder_sample_run.stop();
       }
 
       // Sync contract: run() only, no push/pull.
-      {
+      if (gstreamer) {
         Graph graph;
         InputOptions src_opt;
         src_opt.payload_type = simaai::neat::PayloadType::Tensor;

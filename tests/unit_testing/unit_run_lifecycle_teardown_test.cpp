@@ -15,7 +15,9 @@
 #include "runtime_test_utils.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "support/backend_selection.h"
 #include "support/legacy_input_memory_policy.h"
+#include "support/pull_sample.h"
 
 #include <gst/app/gstappsink.h>
 #include <gst/gst.h>
@@ -292,7 +294,7 @@ void realtime_graph_close_releases_runtime() {
             "lifetime regression must exercise the production realtime-link callbacks");
   }
   require(run.push("image", TensorList{seed}), "realtime lifetime: input was not accepted");
-  auto sample = run.pull("output", 2000);
+  auto sample = sima_test::pull_sample(run, "output", 2000);
   require(sample.has_value(), "realtime lifetime: output was not delivered");
   run.close();
   run.close();
@@ -313,7 +315,7 @@ void lazy_failure_after_completed_run_closes_on_assertion(bool explicit_close) {
     // earlier in the same process (the original test runs ResNet BGR before ResNet GRAY8).
     Run prior = sima_test::make_async_rgb_run(seed, 2, 2);
     require(prior.try_push(TensorList{seed}), "prior CPU sub-run must accept work");
-    const auto output = prior.pull(2000);
+    const auto output = sima_test::pull_sample(prior, 2000);
     require(output.has_value(), "prior CPU sub-run must complete before lazy rejection");
     auto observed = run_internal::core(prior);
     prior.close();
@@ -516,7 +518,7 @@ void input_thread_timeout_hands_off_stream_close() {
   auto core = std::const_pointer_cast<runtime::RunCore>(run_internal::core(run));
 
   require(run.try_push(TensorList{seed}), "input thread handoff: warmup push failed");
-  (void)run.pull(2000);
+  (void)sima_test::pull_sample(run, 2000);
 
   std::unique_lock<std::mutex> timing_lock(core->latency_mu);
   const std::uint64_t enqueued_before = core->inputs_enqueued.load(std::memory_order_acquire);
@@ -566,7 +568,7 @@ void concurrent_stop_has_one_thread_owner() {
   auto core = std::const_pointer_cast<runtime::RunCore>(run_internal::core(run));
 
   require(run.try_push(TensorList{seed}), "concurrent stop: warmup push failed");
-  (void)run.pull(2000);
+  (void)sima_test::pull_sample(run, 2000);
 
   std::unique_lock<std::mutex> timing_lock(core->latency_mu);
   const std::uint64_t enqueued_before = core->inputs_enqueued.load(std::memory_order_acquire);
@@ -629,7 +631,8 @@ void composite_child_handoff_preserves_measurement_node_metrics() {
   Run run = graph.build(TensorList{seed});
   MeasureScope scope = run.start_measurement();
   require(run.push("image", TensorList{seed}), "composite handoff: measured push failed");
-  require(run.pull("output", 4000).has_value(), "composite handoff: measured pull failed");
+  require(sima_test::pull_sample(run, "output", 4000).has_value(),
+          "composite handoff: measured pull failed");
 
   auto core = std::const_pointer_cast<runtime::RunCore>(run_internal::core(run));
   require(core->graph_execution_ != nullptr, "composite handoff: run is not composite");
@@ -692,15 +695,20 @@ void composite_child_handoff_preserves_measurement_node_metrics() {
 RUN_TEST("unit_run_lifecycle_teardown_test", ([] {
            using namespace simaai::neat;
 
+           sima_test::select_backend();
+           const bool gstreamer = !sima_test::on_dataflow();
+
            // CPU lifecycle is independent of the full-production MLA startup
            // prerequisite. The isolated installed-startup consumers exercise
            // that policy without this supported manual-initialization profile.
            EnvVarGuard manual_init("SIMA_ALLOW_GST_INIT", "1");
-           gst_init(nullptr, nullptr);
-           gst_init_once();
+           if (gstreamer) {
+             gst_init(nullptr, nullptr);
+             gst_init_once();
+           }
            // CTest can suppress initial system discovery. Load only Core's
            // selected real system-plugin cohort after its path setup.
-           if (const char* paths = g_getenv("GST_PLUGIN_SYSTEM_PATH_1_0")) {
+           if (const char* paths = gstreamer ? g_getenv("GST_PLUGIN_SYSTEM_PATH_1_0") : nullptr) {
              gchar** directories = g_strsplit(paths, G_SEARCHPATH_SEPARATOR_S, -1);
              for (gchar** directory = directories; *directory; ++directory) {
                if (**directory)
@@ -744,7 +752,7 @@ RUN_TEST("unit_run_lifecycle_teardown_test", ([] {
            std::thread consumer([&] {
              try {
                while (keep_running.load(std::memory_order_relaxed)) {
-                 auto out = run.pull(20);
+                 auto out = sima_test::pull_sample(run, 20);
                  if (out.has_value()) {
                    pulls.fetch_add(1, std::memory_order_relaxed);
                  }
@@ -789,6 +797,10 @@ RUN_TEST("unit_run_lifecycle_teardown_test", ([] {
            (void)pushes.load(std::memory_order_relaxed);
            (void)pulls.load(std::memory_order_relaxed);
 
+           // From here on: the threads, callbacks and pipelines behind a GStreamer Run.
+           if (!gstreamer) {
+             return;
+           }
            detached_stream_stop_retains_runtime_until_cleanup();
            detached_stream_close_keeps_measurement_reads_safe();
            input_thread_timeout_hands_off_stream_close();

@@ -4,6 +4,7 @@
 #include "nodes/io/Input.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/NeatError.h"
+#include "support/pull_sample.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -61,8 +62,8 @@ RUN_TEST("graph_migration_phase3_public_graph_branching_test", [] {
 
     require(run.push(simaai::neat::Sample{graph_phase3_test::make_tensor_sample(1, "branching")}),
             "multi-output public Graph should accept default push from the single input");
-    auto pulled_a = run.pull("left", 5000);
-    auto pulled_b = run.pull("right", 5000);
+    auto pulled_a = sima_test::pull_sample(run, "left", 5000);
+    auto pulled_b = sima_test::pull_sample(run, "right", 5000);
     require(pulled_a.has_value(), "named pull for first public Graph output timed out");
     require(pulled_b.has_value(), "named pull for second public Graph output timed out");
     require(pulled_a->stream_id == "branching", "first branch stream_id mismatch");
@@ -80,13 +81,13 @@ RUN_TEST("graph_migration_phase3_public_graph_branching_test", [] {
     require(run.push("input",
                      simaai::neat::Sample{graph_phase3_test::make_tensor_sample(1, "auto-names")}),
             "auto-named input push failed");
-    auto pulled = run.pull("output", 5000);
+    auto pulled = sima_test::pull_sample(run, "output", 5000);
     require(pulled.has_value(), "auto-named output pull timed out");
     require(pulled->stream_id == "auto-names", "auto-named branch stream_id mismatch");
 
     bool unknown_threw = false;
     try {
-      (void)run.pull("missing", 1);
+      (void)sima_test::pull_sample(run, "missing", 1);
     } catch (const std::exception& e) {
       unknown_threw = true;
       require_contains(std::string(e.what()), "Available outputs",
@@ -108,7 +109,7 @@ RUN_TEST("graph_migration_phase3_public_graph_branching_test", [] {
     require(run.push("camera", simaai::neat::Sample{graph_phase3_test::make_tensor_sample(
                                    2, "explicit-node")}),
             "explicit Input(name) push failed");
-    auto pulled = run.pull("labels", 5000);
+    auto pulled = sima_test::pull_sample(run, "labels", 5000);
     require(pulled.has_value(), "explicit Output(name) pull timed out");
     require(pulled->stream_id == "explicit-node", "explicit node endpoint stream_id mismatch");
 
@@ -165,8 +166,8 @@ RUN_TEST("graph_migration_phase3_public_graph_branching_test", [] {
     require(
         run.push("image_b", simaai::neat::Sample{graph_phase3_test::make_tensor_sample(0, "b")}),
         "named push to second public Graph input failed");
-    auto pulled_a = run.pull("classes_a", 5000);
-    auto pulled_b = run.pull("classes_b", 5000);
+    auto pulled_a = sima_test::pull_sample(run, "classes_a", 5000);
+    auto pulled_b = sima_test::pull_sample(run, "classes_b", 5000);
     require(pulled_a.has_value(), "named pull from first output timed out");
     require(pulled_b.has_value(), "named pull from second output timed out");
     require(pulled_a->stream_id == "a", "first named branch stream_id mismatch");
@@ -222,7 +223,7 @@ RUN_TEST("graph_migration_phase3_public_graph_branching_test", [] {
           run.push(input, simaai::neat::Sample{graph_phase3_test::make_tensor_sample(frame, id)}),
           "push failed for " + id);
       for (const std::string& name : names) {
-        auto pulled = run.pull(name, 5000);
+        auto pulled = sima_test::pull_sample(run, name, 5000);
         require(pulled.has_value(), "pull timed out on " + name + " for " + id);
         require(pulled->stream_id == id, "wrong frame on " + name);
       }
@@ -258,7 +259,7 @@ RUN_TEST("graph_migration_phase3_public_graph_branching_test", [] {
     simaai::neat::Run run = app.build();
     require(run.push("b", simaai::neat::Sample{graph_phase3_test::make_tensor_sample(1, "second")}),
             "push to the second input failed");
-    auto pulled = run.pull("output_2", 5000);
+    auto pulled = sima_test::pull_sample(run, "output_2", 5000);
     require(pulled.has_value(), "pull from the second unnamed output timed out");
     require(pulled->stream_id == "second", "second unnamed pair stream_id mismatch");
     run.stop();
@@ -279,7 +280,7 @@ RUN_TEST("graph_migration_phase3_public_graph_branching_test", [] {
               what + ": push failed on " + branch_inputs[branch]);
     }
     for (std::size_t branch = 0; branch < branch_names.size(); ++branch) {
-      auto pulled = run.pull(branch_names[branch], 5000);
+      auto pulled = sima_test::pull_sample(run, branch_names[branch], 5000);
       require(pulled.has_value(), what + ": pull timed out on " + branch_names[branch]);
       require(pulled->stream_id == branch_inputs[branch] && pulled->tensors.size() == 1U &&
                   pulled->tensors.front().copy_payload_bytes() ==

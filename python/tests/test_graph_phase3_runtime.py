@@ -51,7 +51,7 @@ def test_graph_connect_tensor_runtime_smoke():
     run = app.build()
     try:
         assert run.push([arr], layout=pyneat.TensorLayout.HWC, image_format=pyneat.PixelFormat.RGB)
-        out = run.pull_tensors(5000)
+        out = run.pull_result(5000).value()
         assert len(out) >= 1
     finally:
         run.close()
@@ -79,7 +79,7 @@ def test_graph_named_endpoint_runtime_smoke():
             layout=pyneat.TensorLayout.HWC,
             image_format=pyneat.PixelFormat.RGB,
         )
-        out = run.pull_tensors("classes", 5000)
+        out = run.pull_result("classes", 5000).value()
         assert len(out) >= 1
     finally:
         run.close()
@@ -145,7 +145,7 @@ def test_graph_named_input_rejects_frame_over_seed_capacity():
             )
         assert excinfo.value.error_code == "misconfig.input_capacity"
         assert run.push([frame(2, 320, 240)])
-        out = run.pull_tensors(5000)
+        out = run.pull_result(5000).value()
         assert len(out) == 1
         assert np.array_equal(out[0].to_numpy(), np.full((240, 320, 3), 2, dtype=np.uint8))
     finally:
@@ -190,7 +190,7 @@ def test_run_export_runtime_smoke(tmp_path):
             layout=pyneat.TensorLayout.HWC,
             image_format=pyneat.PixelFormat.RGB,
         )
-        out = run.pull_tensors("classes", 5000)
+        out = run.pull_result("classes", 5000).value()
         assert len(out) >= 1
 
         export_opt = pyneat.RunExportOptions()
@@ -234,7 +234,7 @@ def test_graph_named_output_auto_suffix_runtime_smoke():
             image_format=pyneat.PixelFormat.RGB,
         )
         for name in ("classes_0", "classes_1", "classes_2"):
-            out = run.pull_tensors(name, 5000)
+            out = run.pull_result(name, 5000).value()
             assert len(out) >= 1
     finally:
         run.close()
@@ -262,7 +262,7 @@ def test_graph_add_model_resnet_runtime_smoke():
     run = graph.build([img])
     try:
         assert run.push([img])
-        out = run.pull_tensors(20000)
+        out = run.pull_result(20000).value()
         assert len(out) >= 1
     finally:
         run.close()

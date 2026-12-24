@@ -1,5 +1,7 @@
 #include "pipeline/internal/sima/BoxDecodeKernelAdmission.h"
+#include "support/backend_selection.h"
 #include "support/legacy_input_memory_policy.h"
+#include "support/pull_sample.h"
 #ifndef SIMA_NEAT_INTERNAL
 #define SIMA_NEAT_INTERNAL 1
 #endif
@@ -751,7 +753,7 @@ void benchmark_style_tensorlist_push_must_collect_latency_for_every_output() {
   for (int i = 0; i < kSamples; ++i) {
     require(run.push(TensorList{make_rgb_input(i)}),
             "benchmark-style TensorList push should succeed");
-    require_measured_output(run.pull(kTimeoutMs), "benchmark-style TensorList");
+    require_measured_output(sima_test::pull_sample(run, kTimeoutMs), "benchmark-style TensorList");
   }
   const MeasureReport report = scope.stop();
   run.close();
@@ -785,7 +787,7 @@ void keyed_sample_push_is_a_control_that_collects_exact_latency_samples() {
   MeasureScope scope = run.start_measurement(make_fast_measure_options());
   for (int i = 0; i < kSamples; ++i) {
     require(run.push(Sample{make_keyed_sample(i)}), "keyed Sample push should succeed");
-    require_measured_output(run.pull(kTimeoutMs), "keyed Sample");
+    require_measured_output(sima_test::pull_sample(run, kTimeoutMs), "keyed Sample");
   }
   const MeasureReport report = scope.stop();
   run.close();
@@ -832,7 +834,7 @@ void logical_batch_size_controls_inference_throughput() {
   MeasureScope scope = run.start_measurement(make_fast_measure_options(kLogicalBatch));
   for (int i = 0; i < kSamples; ++i) {
     require(run.push(Sample{make_keyed_sample(i)}), "batched keyed Sample push should succeed");
-    require_measured_output(run.pull(kTimeoutMs), "batched keyed Sample");
+    require_measured_output(sima_test::pull_sample(run, kTimeoutMs), "batched keyed Sample");
   }
   const MeasureReport report = scope.stop();
   run.close();
@@ -859,13 +861,15 @@ void graph_sample_timing_counters_are_measurement_window_deltas() {
   // must report measured-window deltas, not inherit run-lifetime counters.
   require(run.push(TensorList{make_rgb_input(100)}),
           "pre-measure unkeyed TensorList push should succeed");
-  require_measured_output(run.pull(kTimeoutMs), "pre-measure unkeyed TensorList");
+  require_measured_output(sima_test::pull_sample(run, kTimeoutMs),
+                          "pre-measure unkeyed TensorList");
 
   MeasureScope scope = run.start_measurement(make_fast_measure_options());
   for (int i = 0; i < kSamples; ++i) {
     require(run.push(Sample{make_keyed_sample(200 + i)}),
             "measured keyed Sample push should succeed");
-    require_measured_output(run.pull(kTimeoutMs), "measured keyed counter-delta Sample");
+    require_measured_output(sima_test::pull_sample(run, kTimeoutMs),
+                            "measured keyed counter-delta Sample");
   }
   const MeasureReport report = scope.stop();
   run.close();
@@ -900,7 +904,8 @@ void composite_close_preserves_active_measurement_node_metrics() {
   MeasureScope scope = run.start_measurement(make_fast_measure_options());
   require(run.push("image", TensorList{make_rgb_input(1)}),
           "composite measured push should succeed");
-  require_measured_output(run.pull("output", kTimeoutMs), "composite measured pull");
+  require_measured_output(sima_test::pull_sample(run, "output", kTimeoutMs),
+                          "composite measured pull");
 
   run.close();
   const MeasureReport report = scope.stop();
@@ -1066,7 +1071,7 @@ void measurement_boolean_flags_make_profiling_explicit() {
   Run run = make_benchmark_style_rgb_run(seed);
   MeasureScope scope = run.start_measurement();
   require(run.push(TensorList{make_rgb_input(1)}), "e2e-only measured push should succeed");
-  require_measured_output(run.pull(kTimeoutMs), "e2e-only measured pull");
+  require_measured_output(sima_test::pull_sample(run, kTimeoutMs), "e2e-only measured pull");
   const MeasureReport report = scope.stop();
   run.close();
   require(report.plugin_latency_status == "off" && report.plugin_latency_source == "none",
@@ -1085,6 +1090,7 @@ void measurement_boolean_flags_make_profiling_explicit() {
 } // namespace
 
 RUN_TEST("unit_benchmark_measurement_contract_test", ([] {
+           sima_test::select_backend();
            std::vector<std::string> failures;
            const auto run_case = [&](std::string name, const std::function<void()>& fn) {
              try {
@@ -1107,8 +1113,10 @@ RUN_TEST("unit_benchmark_measurement_contract_test", ([] {
                     graph_sample_timing_counters_are_measurement_window_deltas);
            run_case("composite_close_preserves_active_measurement_node_metrics",
                     composite_close_preserves_active_measurement_node_metrics);
-           run_case("internal_graph_run_measurement",
-                    internal_graph_run_measurement_collects_e2e_latency_and_throughput);
+           if (!sima_test::on_dataflow()) { // which alone carries the internal graph API
+             run_case("internal_graph_run_measurement",
+                      internal_graph_run_measurement_collects_e2e_latency_and_throughput);
+           }
            run_case("model_benchmark_projection",
                     model_benchmark_projection_uses_same_window_reports);
            run_case("model_benchmark_projection_without_power",

@@ -2,6 +2,7 @@
 #include "graphs/Fragments.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
+#include "support/pull_sample.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -69,12 +70,12 @@ RUN_TEST("graph_migration_phaseA3_branch_helper_test", [] {
                                   11, "branch-helper")}),
             "Branch helper push failed: " + run.last_error());
 
-    auto preview_sample = run.pull("preview", 5000);
+    auto preview_sample = sima_test::pull_sample(run, "preview", 5000);
     require(preview_sample.has_value(), "Branch helper preview pull timed out");
     require(preview_sample->stream_id == "branch-helper",
             "Branch helper preview stream_id mismatch");
 
-    auto model_sample = run.pull("model", 5000);
+    auto model_sample = sima_test::pull_sample(run, "model", 5000);
     require(model_sample.has_value(), "Branch helper model pull timed out");
     require(model_sample->stream_id == "branch-helper", "Branch helper model stream_id mismatch");
     require(preview_sample->tensor.has_value() && model_sample->tensor.has_value(),

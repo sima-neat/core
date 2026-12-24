@@ -9,6 +9,7 @@
 #include "test_utils.h"
 
 #if defined(SIMA_WITH_OPENCV)
+#include <chrono>
 #include <opencv2/core.hpp>
 #endif
 
@@ -67,14 +68,14 @@ simaai::neat::TensorList run_lazy_connected_model(simaai::neat::Model& model,
       run.push("image", simaai::neat::TensorList{simaai::neat::from_cv_mat(
                             seedless_first_input, input_format, simaai::neat::TensorMemory::DSP)});
   require(first_pushed, label + ": first lazy push failed: " + run.last_error());
-  simaai::neat::TensorList first = run.pull_tensors("classes", 20000);
+  simaai::neat::TensorList first = run.pull("classes", std::chrono::milliseconds(20000)).value();
   graph_phase3_test::require_nonempty_tensor_output(first, label + ": first lazy output");
 
   const bool second_pushed =
       run.push("image", simaai::neat::TensorList{simaai::neat::from_cv_mat(
                             second_input, input_format, simaai::neat::TensorMemory::DSP)});
   require(second_pushed, label + ": second lazy push failed: " + run.last_error());
-  simaai::neat::TensorList second = run.pull_tensors("classes", 20000);
+  simaai::neat::TensorList second = run.pull("classes", std::chrono::milliseconds(20000)).value();
   graph_phase3_test::require_nonempty_tensor_output(second, label + ": second lazy output");
   const std::string last_error = run.last_error();
   require(last_error.find("incomplete input spec") == std::string::npos,

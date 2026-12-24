@@ -108,7 +108,7 @@ def test_run_pull_status_distinguishes_timeout_output_and_closed(named):
     status, sample, error = pull(0)
     assert status == pn.PullStatus.Timeout
     assert isinstance(sample, pn.Sample) and isinstance(error, pn.PullError)
-    assert run.pull("frames", 0) is None
+    assert run.pull_result("frames", 0).status == pn.PullStatus.Timeout
 
     # The producer must acquire the GIL while pull_status is blocked.
     sender = threading.Timer(0.05, lambda: run.push([tensor]))
@@ -123,14 +123,15 @@ def test_run_pull_status_distinguishes_timeout_output_and_closed(named):
     status, _, error = run.pull_status("missing", 0)
     assert status == pn.PullStatus.Error
     assert error.code == "runtime.pull" and "unknown output" in error.message
-    with pytest.raises(RuntimeError, match="unknown output"):
-      run.pull("missing", 0)
+    result = run.pull_result("missing", 0)
+    assert result.status == pn.PullStatus.Error
+    assert result.error.code == "runtime.pull" and "unknown output" in result.error.message
 
     run.close_input()
     status, _, error = pull(2000)
     assert status == pn.PullStatus.Closed
     assert error.message
-    assert run.pull("frames", 0) is None
+    assert run.pull_result("frames", 0).status == pn.PullStatus.Closed
   finally:
     if sender is not None:
       sender.join(timeout=3)

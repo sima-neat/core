@@ -1,4 +1,5 @@
 #include "yolov8_variant_route_matrix_common.inc"
+#include "support/pull_sample.h"
 
 namespace {
 
@@ -43,11 +44,18 @@ simaai::neat::Model::Options graph_image_model_options() {
   return opt;
 }
 
-simaai::neat::Sample require_one_graph_output(const simaai::neat::Sample& outputs,
-                                              const std::string& where) {
-  require(outputs.size() == 1U,
-          where + ": expected exactly one output sample, got " + std::to_string(outputs.size()));
-  return outputs.front();
+simaai::neat::Sample pull_one_graph_output(simaai::neat::Run& run, int timeout_ms,
+                                           const std::string& where) {
+  auto output = sima_test::pull_sample(run, timeout_ms);
+  require(output.has_value() && !sima_test::pull_sample(run, 0).has_value(),
+          where + ": expected exactly one output sample");
+  return std::move(*output);
+}
+
+simaai::neat::TensorList image_tensors(
+    const cv::Mat& image,
+    simaai::neat::ImageSpec::PixelFormat format = simaai::neat::ImageSpec::PixelFormat::BGR) {
+  return {simaai::neat::Tensor::from_cv_mat(image, format, simaai::neat::TensorMemory::CPU)};
 }
 
 void require_tensor_contract_equivalent(const simaai::neat::Sample& expected,
@@ -100,15 +108,15 @@ simaai::neat::Sample run_graph_with_ingress(const PreparedIngress& ingress,
       require(static_cast<bool>(run), where + ": build(tensor) failed");
       require(run.push(simaai::neat::TensorList{ingress.tensor_input}),
               where + ": push(tensor) failed");
-      auto out = require_one_graph_output(run.pull_samples(pull_timeout_ms), where);
+      auto out = pull_one_graph_output(run, pull_timeout_ms, where);
       run.close();
       return out;
     }
 
     auto run = g.build(std::vector<cv::Mat>{ingress.image_input}, opt);
     require(static_cast<bool>(run), where + ": build(image) failed");
-    require(run.push(std::vector<cv::Mat>{ingress.image_input}), where + ": push(image) failed");
-    auto out = require_one_graph_output(run.pull_samples(pull_timeout_ms), where);
+    require(run.push(image_tensors(ingress.image_input)), where + ": push(image) failed");
+    auto out = pull_one_graph_output(run, pull_timeout_ms, where);
     run.close();
     return out;
   };
@@ -155,7 +163,7 @@ simaai::neat::Sample run_graph_connected_model_sample(const cv::Mat& img_bgr,
       "Graph::connect(Input+model, Output)", default_model_run_timeout_ms());
 }
 
-simaai::neat::Sample run_graph_image_add_model_sample(const cv::Mat& img_bgr,
+simaai::neat::Sample run_graph_image_add_model_sample(const simaai::neat::TensorList& image,
                                                       simaai::neat::Model& model) {
   auto opt = graph_model_run_options();
   auto run_once = [&](int timeout_ms) -> simaai::neat::Sample {
@@ -163,10 +171,10 @@ simaai::neat::Sample run_graph_image_add_model_sample(const cv::Mat& img_bgr,
     g.add(simaai::neat::nodes::Input());
     g.add(model);
     g.add(simaai::neat::nodes::Output());
-    auto run = g.build(std::vector<cv::Mat>{img_bgr}, opt);
+    auto run = g.build(image, opt);
     require(static_cast<bool>(run), "image Graph::add(model): build failed");
-    require(run.push(std::vector<cv::Mat>{img_bgr}), "image Graph::add(model): push failed");
-    auto out = require_one_graph_output(run.pull_samples(timeout_ms), "image Graph::add(model)");
+    require(run.push(image), "image Graph::add(model): push failed");
+    auto out = pull_one_graph_output(run, timeout_ms, "image Graph::add(model)");
     run.close();
     return out;
   };
@@ -189,8 +197,8 @@ simaai::neat::Sample run_graph_explicit_stage_fragments_sample(const cv::Mat& im
     g.add(simaai::neat::nodes::Output());
     auto run = g.build(std::vector<cv::Mat>{img_bgr}, opt);
     require(static_cast<bool>(run), "stage-fragment Graph: build failed");
-    require(run.push(std::vector<cv::Mat>{img_bgr}), "stage-fragment Graph: push failed");
-    auto out = require_one_graph_output(run.pull_samples(timeout_ms), "stage-fragment Graph");
+    require(run.push(image_tensors(img_bgr)), "stage-fragment Graph: push failed");
+    auto out = pull_one_graph_output(run, timeout_ms, "stage-fragment Graph");
     run.close();
     return out;
   };
@@ -218,18 +226,18 @@ simaai::neat::Sample run_graph_lifetime_sample(const cv::Mat& img_bgr, const fs:
     require(static_cast<bool>(run), "Graph::add(model) lifetime: build(tensor) failed");
     require(run.push(simaai::neat::TensorList{ingress.tensor_input}),
             "Graph::add(model) lifetime: push(tensor) failed");
-    auto out = require_one_graph_output(run.pull_samples(default_model_run_timeout_ms()),
-                                        "Graph::add(model) lifetime");
+    auto out =
+        pull_one_graph_output(run, default_model_run_timeout_ms(), "Graph::add(model) lifetime");
     run.close();
     return out;
   }
 
   auto run = g.build(std::vector<cv::Mat>{ingress.image_input}, opt);
   require(static_cast<bool>(run), "Graph::add(model) lifetime: build(image) failed");
-  require(run.push(std::vector<cv::Mat>{ingress.image_input}),
+  require(run.push(image_tensors(ingress.image_input)),
           "Graph::add(model) lifetime: push(image) failed");
-  auto out = require_one_graph_output(run.pull_samples(default_model_run_timeout_ms()),
-                                      "Graph::add(model) lifetime");
+  auto out =
+      pull_one_graph_output(run, default_model_run_timeout_ms(), "Graph::add(model) lifetime");
   run.close();
   return out;
 }
@@ -251,17 +259,17 @@ void run_repeated_build_check(const cv::Mat& img_bgr, simaai::neat::Model& model
               "Graph repeated build iteration " + std::to_string(i) + ": build(tensor) failed");
       require(run.push(simaai::neat::TensorList{ingress.tensor_input}),
               "Graph repeated build iteration " + std::to_string(i) + ": push(tensor) failed");
-      out = require_one_graph_output(run.pull_samples(default_model_run_timeout_ms()),
-                                     "Graph repeated build iteration " + std::to_string(i));
+      out = pull_one_graph_output(run, default_model_run_timeout_ms(),
+                                  "Graph repeated build iteration " + std::to_string(i));
       run.close();
     } else {
       auto run = g.build(std::vector<cv::Mat>{ingress.image_input}, opt);
       require(static_cast<bool>(run),
               "Graph repeated build iteration " + std::to_string(i) + ": build(image) failed");
-      require(run.push(std::vector<cv::Mat>{ingress.image_input}),
+      require(run.push(image_tensors(ingress.image_input)),
               "Graph repeated build iteration " + std::to_string(i) + ": push(image) failed");
-      out = require_one_graph_output(run.pull_samples(default_model_run_timeout_ms()),
-                                     "Graph repeated build iteration " + std::to_string(i));
+      out = pull_one_graph_output(run, default_model_run_timeout_ms(),
+                                  "Graph repeated build iteration " + std::to_string(i));
       run.close();
     }
 
@@ -386,7 +394,7 @@ int main(int argc, char** argv) {
 
           simaai::neat::Model image_model(tar.string(), graph_image_model_options());
           const simaai::neat::Sample image_sample =
-              run_graph_image_add_model_sample(img_bgr, image_model);
+              run_graph_image_add_model_sample(image_tensors(img_bgr), image_model);
           const AccuracyResult image_acc = run_framework_boxdecode_accuracy(
               image_sample, image_model, img_bgr, BoxDecodeRunMode::NoModel);
           require(image_acc.ok, "Image Graph::add(model) accuracy failed: " + image_acc.note);
@@ -399,8 +407,8 @@ int main(int argc, char** argv) {
           rgb_options.preprocess.color_convert.input_format =
               simaai::neat::PreprocessColorFormat::RGB;
           simaai::neat::Model rgb_model(tar.string(), rgb_options);
-          const simaai::neat::Sample rgb_sample =
-              run_graph_image_add_model_sample(img_rgb, rgb_model);
+          const simaai::neat::Sample rgb_sample = run_graph_image_add_model_sample(
+              image_tensors(img_rgb, simaai::neat::ImageSpec::PixelFormat::RGB), rgb_model);
           const AccuracyResult rgb_acc = run_framework_boxdecode_accuracy(
               rgb_sample, rgb_model, img_bgr, BoxDecodeRunMode::NoModel);
           require(rgb_acc.ok, "RGB image Graph::add(model) accuracy failed: " + rgb_acc.note);

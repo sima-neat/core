@@ -3,6 +3,7 @@
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "pipeline/RunExport.h"
+#include "support/pull_sample.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -54,7 +55,7 @@ void push_one(simaai::neat::Run& run, const std::string& input, int frame,
 }
 
 void pull_one(simaai::neat::Run& run, const std::string& output) {
-  auto sample = run.pull(output, 5000);
+  auto sample = sima_test::pull_sample(run, output, 5000);
   require(sample.has_value(), "pull timed out on " + output + ": " + run.last_error());
 }
 

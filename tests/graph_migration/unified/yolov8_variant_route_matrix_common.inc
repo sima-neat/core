@@ -1877,11 +1877,10 @@ simaai::neat::Sample run_canonical_standalone_boxdecode_sample_local(
       require(runner.push(input_tensorlist),
               "standalone BoxDecode: runner push failed at frame " +
                   std::to_string(frame_idx));
-      const auto outputs = runner.pull_samples(pull_timeout_ms);
-      require(outputs.size() == 1U,
-              "standalone BoxDecode: expected exactly 1 output sample at frame " +
-                  std::to_string(frame_idx) + ", got " + std::to_string(outputs.size()));
-      last_sample = outputs.front();
+      const auto status = runner.pull(pull_timeout_ms, last_sample);
+      require(status == simaai::neat::PullStatus::Ok,
+              "standalone BoxDecode: expected an output sample at frame " +
+                  std::to_string(frame_idx) + ": " + runner.last_error());
     }
     runner.close();
     return last_sample;

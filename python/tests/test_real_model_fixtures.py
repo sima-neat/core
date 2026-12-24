@@ -140,7 +140,7 @@ def test_standalone_preproc_matches_graph_and_preserves_batch_outputs():
   run = graph.build([image])
   try:
     assert run.push([image])
-    expected, = run.pull_tensors(10000)
+    expected, = run.pull_result(10000).value()
     reference = bytes(expected.copy_payload_bytes())
   finally:
     run.close()

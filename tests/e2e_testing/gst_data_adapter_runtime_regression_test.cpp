@@ -41,17 +41,20 @@ RUN_TEST("gst_data_adapter_runtime_regression_test", ([] {
            }
            require(tensor_run.push(TensorList{seed_tensor}),
                    "GstDataAdapter tensor path push failed");
-           auto tensor_out = tensor_run.pull_tensors(1000);
-           require(!tensor_out.empty(), "GstDataAdapter tensor path pull timed out");
+           auto tensor_out = tensor_run.pull(std::chrono::milliseconds(1000));
+           require(tensor_out.ok() && !tensor_out.value().empty(),
+                   "GstDataAdapter tensor path pull timed out");
            tensor_run.stop();
 
            // Raw video (cv::Mat) path through runtime adapter.
            cv::Mat rgb(48, 64, CV_8UC3, cv::Scalar(70, 60, 50));
            Run mat_run = graph.build(std::vector<cv::Mat>{rgb}, run_opt);
-           require(mat_run.push(std::vector<cv::Mat>{rgb}),
+           require(mat_run.push(TensorList{
+                       Tensor::from_cv_mat(rgb, ImageSpec::PixelFormat::RGB, TensorMemory::CPU)}),
                    "GstDataAdapter cv::Mat path push failed");
-           auto mat_out = mat_run.pull_tensors(1000);
-           require(!mat_out.empty(), "GstDataAdapter cv::Mat path pull timed out");
+           auto mat_out = mat_run.pull(std::chrono::milliseconds(1000));
+           require(mat_out.ok() && !mat_out.value().empty(),
+                   "GstDataAdapter cv::Mat path pull timed out");
            mat_run.stop();
 
            // Error path: empty frame should fail deterministically.

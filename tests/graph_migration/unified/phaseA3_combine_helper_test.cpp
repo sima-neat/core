@@ -3,7 +3,8 @@
 #include "nodes/common/Caps.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
+#include "support/pull_sample.h"
 #include "test_utils.h"
 
 #include <chrono>
@@ -70,7 +71,7 @@ void require_strict_combine_error(simaai::neat::Run& run, const std::string& inp
     std::this_thread::sleep_for(std::chrono::milliseconds(25));
   }
 
-  auto out = run.pull("combined", 100);
+  auto out = sima_test::pull_sample(run, "combined", 100);
   require(!out.has_value(), label + ": strict combine should not emit an output");
   require_contains(run.last_error(), needle, label + ": runtime error mismatch");
 }
@@ -78,6 +79,8 @@ void require_strict_combine_error(simaai::neat::Run& run, const std::string& inp
 } // namespace
 
 RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
+  sima_test::select_backend();
+  const bool gstreamer = !sima_test::on_dataflow();
   {
     require_throws_contains(
         [] { (void)simaai::neat::graphs::Combine({"left", "left"}, "combined"); },
@@ -93,7 +96,7 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
     simaai::neat::Sample sample = sample_with_pts(987654321, "cam-pass", 0x55);
     sample.frame_id = 777;
     require(run.push("image", sample), "Input->Output push failed: " + run.last_error());
-    auto out = run.pull("out", 5000);
+    auto out = sima_test::pull_sample(run, "out", 5000);
     require(out.has_value(), "Input->Output pull timed out: " + run.last_error());
     require(out->pts_ns == 987654321, "Input->Output should preserve pts_ns");
     require(out->frame_id == 777, "Input->Output should preserve frame_id");
@@ -109,7 +112,7 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
             "Combine ByFrame left push failed: " + run.last_error());
     require(run.push("right", simaai::neat::Sample{sample_with_frame(101, "cam-right", 0x22)}),
             "Combine ByFrame right push failed: " + run.last_error());
-    auto out = run.pull("combined", 5000);
+    auto out = sima_test::pull_sample(run, "combined", 5000);
     require(out.has_value(), "Combine ByFrame pull timed out");
     require_bundle_fields(*out, "Combine ByFrame");
     require(out->frame_id == 101, "Combine ByFrame should preserve frame_id");
@@ -124,7 +127,9 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
                                                              simaai::neat::CombinePolicy::ByFrame);
     simaai::neat::Graph passthrough;
     passthrough.add(simaai::neat::nodes::Input("combined"));
-    passthrough.custom("identity");
+    if (gstreamer) {
+      passthrough.custom("identity");
+    }
     passthrough.add(simaai::neat::nodes::Output("out"));
     simaai::neat::Graph app;
     app.connect(join, passthrough);
@@ -137,7 +142,7 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
       require(run.push("right", simaai::neat::Sample{sample_with_frame(frame, "cam-right", 0x32)}),
               "Drained Combine ByFrame right push failed at frame " + std::to_string(frame) + ": " +
                   run.last_error());
-      auto out = run.pull("out", 5000);
+      auto out = sima_test::pull_sample(run, "out", 5000);
       require(out.has_value(), "Drained Combine ByFrame pull timed out at frame " +
                                    std::to_string(frame) + ": " + run.last_error());
       require_bundle_fields(*out, "Drained Combine ByFrame");
@@ -159,7 +164,9 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
                                                              simaai::neat::CombinePolicy::ByFrame);
     simaai::neat::Graph passthrough;
     passthrough.add(simaai::neat::nodes::Input("combined"));
-    passthrough.custom("identity");
+    if (gstreamer) {
+      passthrough.custom("identity");
+    }
     passthrough.add(simaai::neat::nodes::Output("out"));
     simaai::neat::Graph app;
     app.connect(right, join);
@@ -170,7 +177,7 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
             "Connected Combine left push failed: " + run.last_error());
     require(run.push("right", simaai::neat::Sample{sample_with_frame(7, "cam-right", 0x52)}),
             "Connected Combine right push failed: " + run.last_error());
-    auto out = run.pull("out", 5000);
+    auto out = sima_test::pull_sample(run, "out", 5000);
     require(out.has_value(), "Connected Combine pull timed out: " + run.last_error());
     require(out->kind == simaai::neat::SampleKind::Bundle && out->fields.size() == 2U,
             "Connected Combine should emit a two-field bundle");
@@ -187,11 +194,46 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
             "Combine ByPts left push failed: " + run.last_error());
     require(run.push("right", simaai::neat::Sample{sample_with_pts(123456, "cam-right", 0x44)}),
             "Combine ByPts right push failed: " + run.last_error());
-    auto out = run.pull("combined", 5000);
+    auto out = sima_test::pull_sample(run, "combined", 5000);
     require(out.has_value(), "Combine ByPts pull timed out: " + run.last_error());
     require_bundle_fields(*out, "Combine ByPts");
     require(out->pts_ns == 123456, "Combine ByPts should preserve pts_ns");
     run.close();
+  }
+
+  {
+    simaai::neat::Graph join = simaai::neat::graphs::Combine({"left", "right"}, "combined",
+                                                             simaai::neat::CombinePolicy::ByFrame);
+    simaai::neat::Run run = join.build();
+    simaai::neat::Sample sample = sample_with_pts(777777, "cam-left", 0x50);
+    sample.frame_id = -1;
+    require_strict_combine_error(run, "left", std::move(sample),
+                                 "missing frame_id for strict ByFrame combine",
+                                 "Combine ByFrame must not fall back to PTS");
+    run.close();
+  }
+
+  {
+    simaai::neat::Graph join = simaai::neat::graphs::Combine({"left", "right"}, "combined",
+                                                             simaai::neat::CombinePolicy::ByPts);
+    simaai::neat::Run run = join.build();
+    simaai::neat::Sample sample = sample_with_frame(303, "cam-left", 0x60);
+    sample.pts_ns = -1;
+    require_strict_combine_error(run, "left", std::move(sample),
+                                 "missing pts_ns for strict ByPts combine",
+                                 "Combine ByPts must not fall back to frame_id");
+    run.close();
+  }
+
+  {
+    simaai::neat::Graph join;
+    join.add(simaai::neat::nodes::Input("left"));
+    join.add(simaai::neat::nodes::Input("right"));
+    join.add(simaai::neat::nodes::Output("combined"));
+    join.connect("left", "combined");
+    join.connect("right", "combined");
+    require_throws_contains([&] { (void)join.build(); }, "CombinePolicy::ByFrame",
+                            "CombinePolicy::None should fail for multiple producers");
   }
 
   {
@@ -205,9 +247,9 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
     require(run.push("right", simaai::neat::Sample{std::move(right)}),
             "Combine RoundRobin right push failed: " + run.last_error());
 
-    auto first = run.pull("combined", 5000);
+    auto first = sima_test::pull_sample(run, "combined", 5000);
     require(first.has_value(), "Combine RoundRobin first pull timed out: " + run.last_error());
-    auto second = run.pull("combined", 5000);
+    auto second = sima_test::pull_sample(run, "combined", 5000);
     require(second.has_value(), "Combine RoundRobin second pull timed out: " + run.last_error());
     // The inputs are pushed separately, so either sample can reach the scheduler first.
     if (first->stream_id != "left")
@@ -232,10 +274,10 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
     require(run.push("right", simaai::neat::Sample{sample_with_frame(222, "cam-right", 0x78)}),
             "Combine RoundRobin right original stream push failed: " + run.last_error());
 
-    auto first = run.pull("combined", 5000);
+    auto first = sima_test::pull_sample(run, "combined", 5000);
     require(first.has_value(),
             "Combine RoundRobin original-stream first pull timed out: " + run.last_error());
-    auto second = run.pull("combined", 5000);
+    auto second = sima_test::pull_sample(run, "combined", 5000);
     require(second.has_value(),
             "Combine RoundRobin original-stream second pull timed out: " + run.last_error());
     if (first->stream_id != "cam-left")
@@ -260,10 +302,10 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
     require(run.push("right", simaai::neat::Sample{std::move(right)}),
             "Combine RoundRobin right no-key push failed: " + run.last_error());
 
-    auto first = run.pull("combined", 5000);
+    auto first = sima_test::pull_sample(run, "combined", 5000);
     require(first.has_value(),
             "Combine RoundRobin no-key first pull timed out: " + run.last_error());
-    auto second = run.pull("combined", 5000);
+    auto second = sima_test::pull_sample(run, "combined", 5000);
     require(second.has_value(),
             "Combine RoundRobin no-key second pull timed out: " + run.last_error());
     if (first->stream_id != "left")
@@ -297,20 +339,22 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
     app.connect(source_right, rr);
     app.connect(rr, sink);
 
-    const std::string backend = app.describe_backend(false);
-    require_contains(backend, "StreamScheduler",
-                     "Connected RoundRobin should lower through StreamScheduler");
-    require(backend.find("JoinBundle") == std::string::npos,
-            "Connected RoundRobin must not lower through JoinBundle");
+    if (gstreamer) { // the stages of its lowering
+      const std::string backend = app.describe_backend(false);
+      require_contains(backend, "StreamScheduler",
+                       "Connected RoundRobin should lower through StreamScheduler");
+      require(backend.find("JoinBundle") == std::string::npos,
+              "Connected RoundRobin must not lower through JoinBundle");
+    }
 
     simaai::neat::Run run = app.build();
     require(run.push("left", simaai::neat::Sample{sample_with_frame(211, "", 0x73)}),
             "Connected RoundRobin left push failed: " + run.last_error());
     require(run.push("right", simaai::neat::Sample{sample_with_frame(212, "", 0x74)}),
             "Connected RoundRobin right push failed: " + run.last_error());
-    auto first = run.pull("out", 5000);
+    auto first = sima_test::pull_sample(run, "out", 5000);
     require(first.has_value(), "Connected RoundRobin first pull timed out: " + run.last_error());
-    auto second = run.pull("out", 5000);
+    auto second = sima_test::pull_sample(run, "out", 5000);
     require(second.has_value(), "Connected RoundRobin second pull timed out: " + run.last_error());
     if (first->stream_id != "left")
       std::swap(first, second);
@@ -323,7 +367,7 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
     run.close();
   }
 
-  {
+  if (gstreamer) {
     // Regression: a source/branch/round-robin chain must use the logical Branch/Combine endpoint
     // names after public boundary elision.  Otherwise physically identical source tails such as
     // CapsRaw collapse to duplicate fan-in names ("capsraw", "capsraw", ...).
@@ -371,7 +415,7 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
                      "Branched source RoundRobin should keep stream1 scheduler input");
   }
 
-  {
+  if (gstreamer) {
     // Logical endpoint names are part of edge identity even when both paths share the same
     // FanOut source node, target node, physical ports, and link options.
     simaai::neat::Graph source("shared_source");
@@ -397,40 +441,5 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
                      "Endpoint-distinct edges should retain RoundRobin fan-in");
     require_contains(backend, ":left_in", "RoundRobin should retain the left logical endpoint");
     require_contains(backend, ":right_in", "RoundRobin should retain the right logical endpoint");
-  }
-
-  {
-    simaai::neat::Graph join = simaai::neat::graphs::Combine({"left", "right"}, "combined",
-                                                             simaai::neat::CombinePolicy::ByFrame);
-    simaai::neat::Run run = join.build();
-    simaai::neat::Sample sample = sample_with_pts(777777, "cam-left", 0x50);
-    sample.frame_id = -1;
-    require_strict_combine_error(run, "left", std::move(sample),
-                                 "missing frame_id for strict ByFrame combine",
-                                 "Combine ByFrame must not fall back to PTS");
-    run.close();
-  }
-
-  {
-    simaai::neat::Graph join = simaai::neat::graphs::Combine({"left", "right"}, "combined",
-                                                             simaai::neat::CombinePolicy::ByPts);
-    simaai::neat::Run run = join.build();
-    simaai::neat::Sample sample = sample_with_frame(303, "cam-left", 0x60);
-    sample.pts_ns = -1;
-    require_strict_combine_error(run, "left", std::move(sample),
-                                 "missing pts_ns for strict ByPts combine",
-                                 "Combine ByPts must not fall back to frame_id");
-    run.close();
-  }
-
-  {
-    simaai::neat::Graph join;
-    join.add(simaai::neat::nodes::Input("left"));
-    join.add(simaai::neat::nodes::Input("right"));
-    join.add(simaai::neat::nodes::Output("combined"));
-    join.connect("left", "combined");
-    join.connect("right", "combined");
-    require_throws_contains([&] { (void)join.build(); }, "CombinePolicy::ByFrame",
-                            "CombinePolicy::None should fail for multiple producers");
   }
 });

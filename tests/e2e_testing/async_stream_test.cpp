@@ -2,6 +2,7 @@
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "support/legacy_input_memory_policy.h"
+#include "support/pull_sample.h"
 
 #include "test_utils.h"
 
@@ -100,7 +101,10 @@ int main() {
     auto run = p.build(std::vector<cv::Mat>{img}, run_opt);
 
     for (int i = 0; i < iters; ++i) {
-      require(run.push(std::vector<cv::Mat>{img}), "async push failed");
+      require(
+          run.push(simaai::neat::TensorList{simaai::neat::Tensor::from_cv_mat(
+              img, simaai::neat::ImageSpec::PixelFormat::RGB, simaai::neat::TensorMemory::CPU)}),
+          "async push failed");
     }
     run.close_input();
 
@@ -108,13 +112,12 @@ int main() {
     bool checked = false;
     std::string err;
     while (true) {
-      auto outs = run.pull_samples(20000);
-      if (outs.empty())
+      const auto out = sima_test::pull_sample(run, 20000);
+      if (!out)
         break;
-      outputs += static_cast<int>(outs.size());
+      ++outputs;
       if (!checked) {
-        const auto& out = outs.front();
-        const auto tensors = simaai::neat::tensors_from_sample(out, true);
+        const auto tensors = simaai::neat::tensors_from_sample(*out, true);
         require(tensors.size() == 1U, "expected one output tensor");
         require(compare_rgb_tensor(img, tensors.front(), err), err);
         checked = true;

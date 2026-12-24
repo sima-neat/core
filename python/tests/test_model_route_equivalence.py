@@ -85,7 +85,7 @@ def _route_outputs(make_model, image, convert):
   run = graph.build([_rgb_tensor(image)])
   try:
     assert run.push([_rgb_tensor(image)])
-    outputs["Graph"] = convert(run.pull_tensors(TIMEOUT_MS))
+    outputs["Graph"] = convert(run.pull_result(TIMEOUT_MS).value())
   finally:
     run.close()
   del model

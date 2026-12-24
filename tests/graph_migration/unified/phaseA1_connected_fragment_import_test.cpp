@@ -4,6 +4,7 @@
 #include "test_main.h"
 #include "test_utils.h"
 
+#include <chrono>
 #include <functional>
 #include <string>
 
@@ -69,7 +70,7 @@ RUN_TEST("graph_migration_phaseA1_connected_fragment_import_test", [] {
     require(
         run.push("raw", simaai::neat::TensorList{graph_phase3_test::make_rgb_tensor(32, 24, 0x51)}),
         "graph-name endpoint inference push failed: " + run.last_error());
-    simaai::neat::TensorList tensors = run.pull_tensors("classes", 5000);
+    simaai::neat::TensorList tensors = run.pull("classes", std::chrono::milliseconds(5000)).value();
     graph_phase3_test::require_nonempty_tensor_output(tensors,
                                                       "graph-name endpoint inference output");
     run.close();
@@ -88,7 +89,7 @@ RUN_TEST("graph_migration_phaseA1_connected_fragment_import_test", [] {
     const bool pushed = run.push(
         "image", simaai::neat::TensorList{graph_phase3_test::make_rgb_tensor(32, 24, 0x52)});
     require(pushed, "connected fragment import push failed: " + run.last_error());
-    simaai::neat::TensorList tensors = run.pull_tensors("classes", 5000);
+    simaai::neat::TensorList tensors = run.pull("classes", std::chrono::milliseconds(5000)).value();
     graph_phase3_test::require_nonempty_tensor_output(tensors,
                                                       "connected fragment import pull_tensors");
     run.close();

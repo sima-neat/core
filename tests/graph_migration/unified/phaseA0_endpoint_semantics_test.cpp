@@ -5,6 +5,7 @@
 #include "test_main.h"
 #include "test_utils.h"
 
+#include <chrono>
 #include <functional>
 #include <string>
 
@@ -34,7 +35,7 @@ RUN_TEST("graph_migration_phaseA0_endpoint_semantics_test", [] {
     require(run.push("image",
                      simaai::neat::TensorList{graph_phase3_test::make_rgb_tensor(32, 24, 0x31)}),
             "local endpoint TensorList push failed");
-    simaai::neat::TensorList tensors = run.pull_tensors("classes", 5000);
+    simaai::neat::TensorList tensors = run.pull("classes", std::chrono::milliseconds(5000)).value();
     graph_phase3_test::require_nonempty_tensor_output(tensors, "local endpoint pull_tensors");
     run.close();
   }

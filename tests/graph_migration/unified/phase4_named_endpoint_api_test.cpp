@@ -1,10 +1,12 @@
 #include "graph_migration/common/phase3_graph_test_utils.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
+#include "support/pull_sample.h"
 #include "test_main.h"
 #include "test_utils.h"
 
 #include <algorithm>
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -51,8 +53,8 @@ RUN_TEST("graph_migration_phase4_named_endpoint_api_test", [] {
     require(run.push("image",
                      simaai::neat::TensorList{graph_phase3_test::make_rgb_tensor(32, 24, 0x41)}),
             "linear named TensorList push failed");
-    simaai::neat::TensorList tensors = run.pull_tensors("classes", 5000);
-    graph_phase3_test::require_nonempty_tensor_output(tensors, "linear named pull_tensors");
+    simaai::neat::TensorList tensors = run.pull("classes", std::chrono::milliseconds(5000)).value();
+    graph_phase3_test::require_nonempty_tensor_output(tensors, "linear named pull");
     run.close();
   }
 
@@ -67,17 +69,16 @@ RUN_TEST("graph_migration_phase4_named_endpoint_api_test", [] {
     require(run.try_push("image", simaai::neat::TensorList{graph_phase3_test::make_rgb_tensor(
                                       32, 24, 0x42)}),
             "connected named try_push(TensorList) failed");
-    simaai::neat::TensorList tensors = run.pull_tensors("classes", 5000);
-    graph_phase3_test::require_nonempty_tensor_output(
-        tensors, "connected named pull_tensors after try_push");
+    simaai::neat::TensorList tensors = run.pull("classes", std::chrono::milliseconds(5000)).value();
+    graph_phase3_test::require_nonempty_tensor_output(tensors,
+                                                      "connected named pull after try_push");
 
     require(run.push("image", simaai::neat::Sample{graph_phase3_test::make_tensor_sample(
                                   7, "named-sample")}),
             "connected named Sample push failed");
-    simaai::neat::Sample samples = run.pull_samples("classes", 5000);
-    require(samples.size() == 1U, "connected named pull_samples expected one sample");
-    require(samples.front().stream_id == "named-sample",
-            "connected named pull_samples stream_id mismatch");
+    const auto sample = sima_test::pull_sample(run, "classes", 5000);
+    require(sample.has_value(), "connected named Sample pull timed out");
+    require(sample->stream_id == "named-sample", "connected named Sample stream_id mismatch");
     run.close();
   }
 
@@ -105,7 +106,7 @@ RUN_TEST("graph_migration_phase4_named_endpoint_api_test", [] {
             "multi-output named fragment push failed");
     const std::vector<std::string> suffixed_outputs({"classes_0", "classes_1", "classes_2"});
     for (const std::string& name : suffixed_outputs) {
-      auto sample = run.pull(name, 5000);
+      auto sample = sima_test::pull_sample(run, name, 5000);
       require(sample.has_value(), "multi-output named fragment pull timed out for " + name);
       require(sample->stream_id == "auto-suffix",
               "multi-output named fragment stream_id mismatch for " + name);
@@ -122,8 +123,10 @@ RUN_TEST("graph_migration_phase4_named_endpoint_api_test", [] {
 
     simaai::neat::Run run = app.build();
     const cv::Mat mat(24, 32, CV_8UC3, cv::Scalar(3, 5, 7));
-    require(run.push("frame", std::vector<cv::Mat>{mat}), "connected named cv::Mat push failed");
-    simaai::neat::TensorList tensors = run.pull_tensors("pixels", 5000);
+    require(run.push("frame", simaai::neat::TensorList{simaai::neat::Tensor::from_cv_mat(
+                                  mat, simaai::neat::TensorMemory::CPU)}),
+            "connected named cv::Mat push failed");
+    simaai::neat::TensorList tensors = run.pull("pixels", std::chrono::milliseconds(5000)).value();
     graph_phase3_test::require_nonempty_tensor_output(tensors, "connected named cv::Mat output");
     run.close();
   }

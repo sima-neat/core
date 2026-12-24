@@ -10,13 +10,13 @@
 #include "pipeline/runtime/RunInternal.h"
 #include "nodes/io/Input.h"
 #include "nodes/common/Output.h"
-#include "test_main.h"
 #include "test_utils.h"
 #include <opencv2/core.hpp>
 #include <atomic>
 #include <cstdlib>
 #include <limits>
 #include <new>
+#include "support/backend_selection.h"
 #include "support/legacy_input_memory_policy.h"
 
 namespace {
@@ -49,7 +49,7 @@ void queue_contract() {
   run_options.advanced.copy_input = true;
   Run run = graph.build(TensorList{seed}, run_options);
   require(run.try_push(TensorList{seed}), "warm input refused");
-  require(!run.pull_tensors(2000).empty(), "warm output missing");
+  require(!run.pull(std::chrono::milliseconds(2000)).value().empty(), "warm output missing");
   auto core = std::const_pointer_cast<runtime::RunCore>(run_internal::core(run));
   std::unique_lock gate(core->latency_mu);
   require(run.try_push(TensorList{seed}), "gate input refused");
@@ -83,8 +83,10 @@ void queue_contract() {
     require(core->pipeline.in_queue.size() == 1, "pending work lost");
   }
   gate.unlock();
-  require(!run.pull_tensors(2000).empty(), "gate output missing after rejection");
-  require(!run.pull_tensors(2000).empty(), "pending output missing after rejection");
+  require(!run.pull(std::chrono::milliseconds(2000)).value().empty(),
+          "gate output missing after rejection");
+  require(!run.pull(std::chrono::milliseconds(2000)).value().empty(),
+          "pending output missing after rejection");
   require(!run.run(TensorList{seed}, 2000).empty(), "same Run did not recover after rejection");
   run.stop();
 }
@@ -116,7 +118,7 @@ void aggregate_queue_contract() {
             "mixed input traversal lost independent member types");
   };
   require(run.try_push(seed), "mixed warm input refused");
-  check_output(run.pull_tensors(2000));
+  check_output(run.pull(std::chrono::milliseconds(2000)).value());
   auto core = std::const_pointer_cast<runtime::RunCore>(run_internal::core(run));
   std::unique_lock gate(core->latency_mu);
   require(run.try_push(seed), "mixed gate input refused");
@@ -147,8 +149,8 @@ void aggregate_queue_contract() {
     require(core->pipeline.in_queue.size() == 1, "invalid later member evicted pending input");
   }
   gate.unlock();
-  check_output(run.pull_tensors(2000));
-  check_output(run.pull_tensors(2000));
+  check_output(run.pull(std::chrono::milliseconds(2000)).value());
+  check_output(run.pull(std::chrono::milliseconds(2000)).value());
   check_output(run.run(seed, 2000));
   run.stop();
 }
@@ -176,7 +178,7 @@ void named_input_seed_capacity() {
       error_codes::kInputCapacity);
   const Tensor valid = make_color_tensor(64, 48, ImageSpec::PixelFormat::RGB, 0x5C);
   require(run.push(TensorList{valid}), "Run refused a valid frame after a capacity rejection");
-  const TensorList output = run.pull_tensors(2000);
+  const TensorList output = run.pull(std::chrono::milliseconds(2000)).value();
   require(output.size() == 1 &&
               output.front().copy_dense_bytes_tight() == valid.copy_dense_bytes_tight(),
           "valid frame did not round-trip after a capacity rejection");
@@ -204,8 +206,11 @@ void named_input_closed_capacity() {
 
 } // namespace
 RUN_TEST("unit_input_metadata_admission_test", ([] {
-           queue_contract();
-           aggregate_queue_contract();
+           sima_test::select_backend();
+           if (!sima_test::on_dataflow()) { // they hold the input worker of a GStreamer Run
+             queue_contract();
+             aggregate_queue_contract();
+           }
            named_input_seed_capacity();
            named_input_closed_capacity();
          }));

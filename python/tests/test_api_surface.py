@@ -1450,7 +1450,7 @@ def test_infer_only_skips_unused_physical_decoder_contract():
   run = graph.build([frame])
   try:
     assert run.push([frame])
-    assert run.pull(timeout_ms=10000) is not None
+    assert run.pull_result(timeout_ms=10000).value()
   finally:
     run.close()
   with pytest.raises(pyneat.NeatError) as failure:
@@ -2081,8 +2081,7 @@ def test_graph_video_push_uses_input_format_without_image_semantic():
   run = graph.build([tensor])
   try:
     assert run.push([tensor])
-    out = run.pull(1000)
-    assert out is not None
+    assert run.pull_result(1000).value()
   finally:
     run.close_input()
     run.close()

@@ -2,9 +2,10 @@
 #include "nodes/io/Input.h"
 #include "pipeline/Graph.h"
 #include "pipeline/graph/internal/GraphTestHooks.h"
-#include "test_main.h"
 #include "test_utils.h"
+#include "support/backend_selection.h"
 #include "support/legacy_input_memory_policy.h"
+#include "support/pull_sample.h"
 
 #include <chrono>
 #include <sstream>
@@ -36,6 +37,7 @@ void require_timeout_window(const char* op_name, int measured_ms, int timeout_ms
 RUN_TEST("pull_timeout_regression_test", [] {
   using namespace simaai::neat;
 
+  sima_test::select_backend();
   Graph graph;
   InputOptions input_opt;
   input_opt.payload_type = simaai::neat::PayloadType::Image;
@@ -56,17 +58,18 @@ RUN_TEST("pull_timeout_regression_test", [] {
   const int timeout_ms = 120;
   {
     const auto t0 = std::chrono::steady_clock::now();
-    auto out = run.pull(timeout_ms);
+    auto out = sima_test::pull_sample(run, timeout_ms);
     const auto t1 = std::chrono::steady_clock::now();
     require(!out.has_value(), "pull() should timeout with no pending output");
     require_timeout_window("pull()", elapsed_ms(t0, t1), timeout_ms);
   }
   {
     const auto t0 = std::chrono::steady_clock::now();
-    TensorList out = run.pull_tensors(timeout_ms);
+    const auto out = run.pull(std::chrono::milliseconds(timeout_ms));
     const auto t1 = std::chrono::steady_clock::now();
-    require(out.empty(), "pull_tensors() should timeout with no pending output");
-    require_timeout_window("pull_tensors()", elapsed_ms(t0, t1), timeout_ms);
+    require(out.status() == PullStatus::Timeout,
+            "pull(milliseconds) should timeout with no pending output");
+    require_timeout_window("pull(milliseconds)", elapsed_ms(t0, t1), timeout_ms);
   }
 
   for (int i = 0; i < 5; ++i) {
@@ -82,6 +85,9 @@ RUN_TEST("pull_timeout_regression_test", [] {
 
   run.stop();
 
+  if (sima_test::on_dataflow()) {
+    return; // the rest needs an element that delays, and the prefill of a GStreamer Run
+  }
   Graph delayed;
   delayed.add(nodes::Input(input_opt));
   delayed.custom("identity sleep-time=500000");

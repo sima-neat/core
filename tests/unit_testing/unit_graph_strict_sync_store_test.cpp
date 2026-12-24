@@ -6,6 +6,7 @@
 #include "test_main.h"
 #include "udp_test_utils.h"
 #include "support/legacy_input_memory_policy.h"
+#include "support/pull_sample.h"
 
 #include <atomic>
 #include <chrono>
@@ -153,7 +154,7 @@ RUN_TEST(
         int pulled = 0;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
         while (std::chrono::steady_clock::now() < deadline && pulled < send_count) {
-          auto out = run->pull(120);
+          auto out = sima_test::pull_sample(*run, 120);
           if (out.has_value()) {
             ++pulled;
           }

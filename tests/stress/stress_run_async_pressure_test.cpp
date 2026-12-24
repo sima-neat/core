@@ -4,6 +4,7 @@
 #include "test_main.h"
 #include "test_utils.h"
 #include "support/legacy_input_memory_policy.h"
+#include "support/pull_sample.h"
 
 #include <algorithm>
 #include <atomic>
@@ -89,7 +90,7 @@ RUN_TEST("stress_run_async_pressure_test", [] {
     try {
       const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
       while (std::chrono::steady_clock::now() < deadline) {
-        auto out = run.pull(100);
+        auto out = sima_test::pull_sample(run, 100);
         if (out.has_value()) {
           ++pulled;
         }

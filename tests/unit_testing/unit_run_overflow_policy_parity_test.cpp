@@ -12,8 +12,8 @@
 #include "pipeline/runtime/RunInternal.h"
 #include "pipeline/runtime/RunCore.h"
 #include "pipeline/Graph.h"
-#include "test_main.h"
 #include "test_utils.h"
+#include "support/backend_selection.h"
 #include "support/legacy_input_memory_policy.h"
 
 #include <opencv2/core.hpp>
@@ -101,7 +101,10 @@ PolicyProbeResult probe_policy(simaai::neat::OverflowPolicy policy, PushPath pat
     bool ok = false;
     switch (path) {
     case PushPath::Mat:
-      ok = run.try_push(std::vector<cv::Mat>{mat_seed});
+      ok = sima_test::on_dataflow() // which takes a Mat as the tensor made of it
+               ? run.try_push(TensorList{
+                     Tensor::from_cv_mat(mat_seed, ImageSpec::PixelFormat::RGB, TensorMemory::CPU)})
+               : run.try_push(std::vector<cv::Mat>{mat_seed});
       break;
     case PushPath::Tensor:
       ok = run.try_push(TensorList{seed});
@@ -135,7 +138,8 @@ void require_policy_parity(simaai::neat::OverflowPolicy policy, bool expect_back
   const auto mat = probe_policy(policy, PushPath::Mat);
   const auto tensor = probe_policy(policy, PushPath::Tensor);
   const auto sample = probe_policy(policy, PushPath::Sample);
-  const auto holder = probe_policy(policy, PushPath::Holder);
+  // A holder is a GstBuffer, so that path is GStreamer's alone.
+  const auto holder = sima_test::on_dataflow() ? sample : probe_policy(policy, PushPath::Holder);
 
   if (expect_backpressure_false) {
     require(mat.saw_false, "Mat path did not report policy backpressure");
@@ -413,9 +417,9 @@ void named_input_backpressure(simaai::neat::OverflowPolicy policy, Topology topo
   require(std::chrono::steady_clock::now() - submit_start < std::chrono::seconds(1),
           "try_push must return without waiting for input space");
   const auto drain = [&](int expected) {
-    require_tensor_pair(run.pull_tensors("out", 2000), expected);
+    require_tensor_pair(run.pull("out", std::chrono::milliseconds(2000)).value(), expected);
     if (fanout)
-      require_tensor_pair(run.pull_tensors("copy", 2000), expected);
+      require_tensor_pair(run.pull("copy", std::chrono::milliseconds(2000)).value(), expected);
   };
   for (int id = 0; id < accepted; ++id) {
     drain(replace && id == accepted - 1 ? 128 : id);
@@ -441,18 +445,25 @@ void named_input_backpressure(simaai::neat::OverflowPolicy policy, Topology topo
 RUN_TEST("unit_run_overflow_policy_parity_test", ([] {
            using namespace simaai::neat;
 
+           sima_test::select_backend();
            require_policy_parity(OverflowPolicy::Block, true, false);
            require_policy_parity(OverflowPolicy::DropIncoming, true, true);
            require_policy_parity(OverflowPolicy::KeepLatest, false, true);
            for (auto policy :
                 {OverflowPolicy::Block, OverflowPolicy::DropIncoming, OverflowPolicy::KeepLatest}) {
              named_input_backpressure(policy, Topology::Linear);
-             named_input_backpressure(policy, Topology::QueuedFanout);
              if (policy == OverflowPolicy::KeepLatest)
                named_input_backpressure(policy, Topology::DirectFanout);
+             if (sima_test::on_dataflow()) {
+               continue; // the rest looks into the queue of a GStreamer Run
+             }
              for (bool tensor_list : {false, true}) {
                runner_try_push_preserves_policy_and_ownership(policy, tensor_list);
              }
            }
            runner_rejects_extra_tensor_inputs();
+           for (auto policy :
+                {OverflowPolicy::Block, OverflowPolicy::DropIncoming, OverflowPolicy::KeepLatest}) {
+             named_input_backpressure(policy, Topology::QueuedFanout);
+           }
          }));

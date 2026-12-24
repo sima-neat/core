@@ -10,6 +10,7 @@
 #include "test_main.h"
 #include "test_utils.h"
 #include "support/legacy_input_memory_policy.h"
+#include "support/pull_sample.h"
 
 namespace {
 
@@ -45,7 +46,7 @@ RUN_TEST("graph_migration_phase3_metrics_report_test", [] {
   auto report_scope = run.start_measurement(report_opt);
   require(run.push(simaai::neat::Sample{graph_phase3_test::make_tensor_sample(7, "metrics")}),
           "metrics Graph push failed");
-  auto out = run.pull(5000);
+  auto out = sima_test::pull_sample(run, 5000);
   require(out.has_value(), "metrics Graph pull produced no sample");
   graph_phase3_test::require_sample_tensor_output(*out, "metrics Graph output");
   const simaai::neat::MeasureReport report = report_scope.stop();
@@ -157,7 +158,7 @@ RUN_TEST("graph_migration_phase3_metrics_report_test", [] {
     simaai::neat::MeasureScope node_measure = timing_run.start_measurement(node_measure_opt);
     require(timing_run.push(simaai::neat::TensorList{seed}),
             "timing Graph measured-window push failed");
-    auto measured_sample = timing_run.pull(5000);
+    auto measured_sample = sima_test::pull_sample(timing_run, 5000);
     require(measured_sample.has_value(), "timing Graph measured-window pull produced no sample");
     const simaai::neat::MeasureReport measured_report = node_measure.stop();
     require(!measured_report.node_metrics.empty(),

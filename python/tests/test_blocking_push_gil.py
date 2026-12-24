@@ -97,7 +97,7 @@ def _exercise_blocking_push(call_shape: str) -> None:
     def consume_after_delay() -> None:
       consumer_started.set()
       time.sleep(0.2)
-      consumer_output.append(run.pull("output", 5000))
+      consumer_output.append(run.pull_result("output", 5000).value())
 
     consumer = threading.Thread(target=consume_after_delay)
     consumer.start()

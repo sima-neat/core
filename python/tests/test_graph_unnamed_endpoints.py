@@ -27,7 +27,7 @@ def test_unnamed_fan_out_outputs_get_unique_names():
         for value in range(1, 11):
             assert run.push("in", [_frame(value)])
             for name in names:
-                out = run.pull_tensors(name, 5000)
+                out = run.pull_result(name, 5000).value()
                 assert len(out) == 1
                 assert int(out[0].to_numpy().flat[0]) == value
     finally:
@@ -56,12 +56,12 @@ def test_saved_unnamed_outputs_drain_every_accepted_frame(graph_name, tmp_path):
         assert accepted
         for value in accepted:
             for name in names:
-                out = run.pull_tensors(name, 5000)
+                out = run.pull_result(name, 5000).value()
                 assert len(out) == 1
                 assert int(out[0].to_numpy().flat[0]) == value
         assert run.push("in", [_frame(11)])
         for name in names:
-            out = run.pull_tensors(name, 5000)
+            out = run.pull_result(name, 5000).value()
             assert len(out) == 1
             assert int(out[0].to_numpy().flat[0]) == 11
         assert not run.last_error()
@@ -102,7 +102,7 @@ def _check_branch_values(graph):
         for value, name in enumerate(["first", "second"], start=1):
             assert run.push(name, [_frame(value)])
         for value, name in enumerate(names, start=1):
-            out = run.pull_tensors(name, 5000)
+            out = run.pull_result(name, 5000).value()
             assert len(out) == 1
             assert int(out[0].to_numpy().flat[0]) == value
     finally:

@@ -1,7 +1,7 @@
 #include "pipeline/Graph.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 #include "support/legacy_input_memory_policy.h"
 
 #include <opencv2/core.hpp>
@@ -35,6 +35,11 @@ Run build(bool preflight, const char* stage = nullptr) {
   return graph.build(std::vector<cv::Mat>{image}, options);
 }
 
+// The Input is RGB. A Mat names no format, so the tensor made of it does.
+TensorList tensors(const cv::Mat& mat) {
+  return {Tensor::from_cv_mat(mat, ImageSpec::PixelFormat::RGB, TensorMemory::CPU)};
+}
+
 void expect_output(Run& run, const cv::Mat& input) {
   Sample sample;
   const auto status = run.pull(1000, sample);
@@ -50,7 +55,7 @@ void expect_output(Run& run, const cv::Mat& input) {
 
 void exchange(Run& run, unsigned char value) {
   const cv::Mat input(image.rows, image.cols, image.type(), cv::Scalar(value, 20, 30));
-  require(run.push(std::vector<cv::Mat>{input}), "Input rejected");
+  require(run.push(tensors(input)), "Input rejected");
   expect_output(run, input);
 }
 
@@ -63,6 +68,7 @@ void close(Run& run) {
 } // namespace
 
 RUN_TEST("unit_inputstream_idle_resume_test", ([] {
+           sima_test::select_backend();
            for (bool preflight : {false, true}) {
              std::cerr << "case: idle/resume, preflight=" << preflight << '\n';
              auto run = build(preflight);
@@ -74,11 +80,14 @@ RUN_TEST("unit_inputstream_idle_resume_test", ([] {
              exchange(run, 80);
              close(run);
            }
+           if (sima_test::on_dataflow()) {
+             return; // the other stages are GStreamer elements
+           }
            {
              std::cerr << "case: delayed output after pull timeout\n";
              auto run = build(/*preflight=*/false, "identity sleep-time=500000");
              const cv::Mat first(image.rows, image.cols, image.type(), cv::Scalar(40, 20, 30));
-             require(run.push(std::vector<cv::Mat>{first}), "Delayed input rejected");
+             require(run.push(tensors(first)), "Delayed input rejected");
              Sample sample;
              require(run.pull(50, sample) == PullStatus::Timeout,
                      "Delayed input should time out the first pull");
@@ -91,13 +100,12 @@ RUN_TEST("unit_inputstream_idle_resume_test", ([] {
            {
              std::cerr << "case: intentional discard\n";
              auto run = build(/*preflight=*/false, "valve drop=true");
-             require(run.push(std::vector<cv::Mat>{image}), "Discard input rejected");
+             require(run.push(tensors(image)), "Discard input rejected");
              Sample sample;
              require(run.pull(450, sample) == PullStatus::Timeout,
                      "Discarded input should time out only the pull");
              require(run.running() && run.last_error().empty(), "Discarded input failed the Run");
-             require(run.push(std::vector<cv::Mat>{image}),
-                     "Run rejected input after pull timeout");
+             require(run.push(tensors(image)), "Run rejected input after pull timeout");
              close(run);
            }
          }));

@@ -6,6 +6,7 @@
 #include "test_main.h"
 #include "test_utils.h"
 #include "support/legacy_input_memory_policy.h"
+#include "support/pull_sample.h"
 
 #include <gst/gst.h>
 
@@ -217,7 +218,7 @@ void check_boxdecode_tensor_roundtrip(const simaai::neat::Tensor& tensor) {
   graph.add(nodes::Output(OutputOptions::Latest()));
   Run run = graph.build(inputs);
   require(run.push(inputs), format + " tensor push failed");
-  const auto pulled = run.pull(1000);
+  const auto pulled = sima_test::pull_sample(run, 1000);
   require(pulled.has_value(), format + " tensor pull timed out");
 
   const std::shared_ptr<GstCaps> caps(gst_caps_from_string(pulled->caps_string.c_str()),

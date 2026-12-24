@@ -1451,7 +1451,8 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   set_property(TEST unit_dataflow_node_plan_test APPEND PROPERTY LABELS "unit;dataflow")
 endif()
 
-# The delivery-mode flag is cached; exercise the same contract in separate processes.
+# The delivery-mode flag is cached; exercise the same contract in separate processes. It chooses how
+# an appsink delivers, so the second row is the GStreamer backend's.
 if (TARGET unit_inputstream_idle_resume_test)
   set_tests_properties(unit_inputstream_idle_resume_test PROPERTIES
     TIMEOUT 30)
@@ -1463,7 +1464,8 @@ if (TARGET unit_inputstream_idle_resume_test)
   set_tests_properties(unit_inputstream_idle_resume_callbacks_test PROPERTIES
     TIMEOUT 30 LABELS "strict;unit;gstreamer")
   set_property(TEST unit_inputstream_idle_resume_callbacks_test APPEND PROPERTY ENVIRONMENT
-    "SIMA_INPUTSTREAM_USE_APPSINK_CALLBACKS=1" "SIMA_INPUTSTREAM_PREFLIGHT_RUN=")
+    "SIMA_INPUTSTREAM_USE_APPSINK_CALLBACKS=1" "SIMA_INPUTSTREAM_PREFLIGHT_RUN="
+    "SIMA_TEST_BACKEND=gstreamer")
 endif()
 
 if (TARGET unit_genai_server_port_in_use_regression_test)
@@ -4105,17 +4107,7 @@ target_link_libraries(unit_sima_plugins_test PRIVATE SimaScheduler::frontend)
 # sources) fails at its build with the not-carried error, and a deprecated Run form fails at its
 # call, so a block of such a test that builds one or calls one fails there; the list of those
 # failures is what the Dataflow backend has left to carry. The second process shows that the
-# GStreamer backend still passes the same test. Not registered a second time:
-# unit_run_overflow_policy_parity_test, unit_run_lifecycle_teardown_test and
-# unit_run_api_matrix_test assert GStreamer internals (buffer holders, pipeline_handle(),
-# RunCore's input worker and stream_close_state, bus messages) and fail on Dataflow by
-# construction; the public contracts behind them are checked on Dataflow by
-# unit_dataflow_backend_test, unit_dataflow_endpoints_test, unit_run_torture_test and
-# unit_run_backend_differential_test.
-# unit_input_metadata_admission_test (#1677, develop's) pulls with the deprecated
-# Run::pull_tensors(int), which Dataflow refuses by design; its _gstreamer twin keeps develop's rows
-# running here, and the #1677 contract on Dataflow is unit_run_backend_differential_test's
-# seed-capacity row.
+# GStreamer backend still passes the same test.
 # rtsp_reconnect_test (#1460: RTSP source loss, reconnect, SourceEvents) opens with an MJPEG camera
 # (RtspEncodedInput, codec MJPEG), whose encoded units Dataflow carries to an Output; one backend
 # guard in the test skips, on Dataflow only, the two phases built on nodes::Custom
@@ -4125,8 +4117,9 @@ target_link_libraries(unit_sima_plugins_test PRIVATE SimaScheduler::frontend)
 # 8: on Dataflow the one link holds max(queue_depth, max_buffers) = 50 messages, the deeper of
 # GStreamer's input queue and appsink (DataflowGraphCompiler.cpp, derive_config).
 # Some tests are both: what a customer uses, and what GStreamer alone has (launch strings, custom
-# fragments, elements, caps counters, GstBuffer metadata). The second part stands in the test behind
-# sima_test::on_dataflow() and runs in the _gstreamer twin, which runs the first part too.
+# fragments, elements, caps counters, buffer holders, RunCore's input worker, GstBuffer metadata).
+# The second part stands in the test behind sima_test::on_dataflow() and runs in the _gstreamer
+# twin, which runs the first part too.
 if (SIMANEAT_DATAFLOW_LINKED)
   foreach(_h0_test
       graph_migration_phase1_graph_api_surface_test
@@ -4153,10 +4146,15 @@ if (SIMANEAT_DATAFLOW_LINKED)
       preproc_dynamic_renegotiate_test
       preproc_standalone_test
       stage_chain_cache_admission_test
+      unit_benchmark_measurement_contract_test
       unit_encoded_sample_test
       unit_graph_build_input_strategy_test
       unit_graph_last_pipeline_regression_test
-      unit_inputstream_dynamic_policy_matrix_test)
+      unit_inputstream_dynamic_policy_matrix_test
+      unit_inputstream_idle_resume_test
+      unit_run_api_matrix_test
+      unit_run_lifecycle_teardown_test
+      unit_run_overflow_policy_parity_test)
     if (NOT TEST ${_h0_test} OR NOT TARGET ${_h0_test})
       continue()
     endif()

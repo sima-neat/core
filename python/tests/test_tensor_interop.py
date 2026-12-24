@@ -216,7 +216,7 @@ def test_run_push_copies_read_only_and_reversed_arrays():
   try:
     for source in (_read_only_frame(), *(view(image) for view in _REVERSED_VIEWS.values())):
       assert run.push([source], copy=True, image_format=pn.PixelFormat.RGB)
-      result, = run.pull_tensors(5000)
+      result, = run.pull_result(5000).value()
       np.testing.assert_array_equal(result.to_numpy(copy=True), source)
   finally:
     run.close()
