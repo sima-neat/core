@@ -49,6 +49,7 @@ struct CameraChain {
   std::vector<std::size_t> outputs;       ///< Outputs fed from the chain's end
   std::vector<std::size_t> stages;        ///< a lone chain's Model stages behind it, in order
   std::vector<std::size_t> stage_outputs; ///< the Outputs behind those stages
+  std::vector<std::size_t> senders;       ///< the video senders of its frames, in a merge as well
   std::uint32_t merge = kNoCameraMerge;   ///< its merge (CameraGraph::merges), decoded chains only
   std::uint32_t merge_input = 0;          ///< its input's place in that merge
   /// Its edge's stream id into the merge (GStreamer's "stream<i>" when the edge has none); "" if

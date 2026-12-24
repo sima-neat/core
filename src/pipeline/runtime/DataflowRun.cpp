@@ -1415,9 +1415,12 @@ private:
       if (default_output_ == kNoEndpoint) {
         error_util::set_pull_error(
             err, error_codes::kRuntimePull,
-            "Run::pull: graph has no unambiguous default output; use pull(name, ...). Available "
-            "outputs: " +
-                dataflow_names_text(config_.output_names));
+            config_.outputs.empty()
+                ? "Run::pull: this graph has no Output, only video senders: there is nothing to "
+                  "pull"
+                : "Run::pull: graph has no unambiguous default output; use pull(name, ...). "
+                  "Available outputs: " +
+                      dataflow_names_text(config_.output_names));
       }
       return default_output_;
     }

@@ -906,6 +906,20 @@ if (SIMANEAT_DATAFLOW_LINKED AND TARGET NeatDataflow::test_support AND
     "strict;e2e;dataflow;modalix-only;codec")
 endif()
 
+# A camera's frames sent as H.264 over RTP: the scripted RTSP server's camera, decoded and encoded,
+# so it runs where the decoder and the encoder are.
+if (SIMANEAT_DATAFLOW_LINKED AND TARGET NeatDataflow::test_support AND
+    NOT unit_dataflow_video_sender_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  add_pipeline_test(unit_dataflow_video_sender_test
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_video_sender_test.cpp
+    ARGS --backend=dataflow
+    LOCK_ACCELERATOR)
+  target_link_libraries(unit_dataflow_video_sender_test PRIVATE NeatDataflow::test_support)
+  set_tests_properties(unit_dataflow_video_sender_test PROPERTIES TIMEOUT 180)
+  set_property(TEST unit_dataflow_video_sender_test APPEND PROPERTY LABELS
+    "unit;dataflow;modalix-only;codec")
+endif()
+
 # Matching by capture time with a Model behind a pushed Input, public API only. An end-to-end test:
 # CI prepares its YOLOv8 package (tools/ci/partition_devkit_e2e.py), and it fails without one.
 if (SIMANEAT_DATAFLOW_LINKED AND

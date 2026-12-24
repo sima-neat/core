@@ -16,8 +16,10 @@
 //             connected), a YUYV and an NV12 camera merged into an Output, a MIPI camera merged
 //             with a USB or an IP camera, a "MJPEG" camera's JPEGs to an Output beside its
 //             SimaDecode (a tap: from the camera, from a Queue behind it, through graphs::Branch;
-//             in front of a Model: unit_dataflow_camera_plan_test)
-//   refused   a MIPI format other than NV12; a camera and a public Input (the source named by its
+//             in front of a Model: unit_dataflow_camera_plan_test), a video sender behind a MIPI
+//             camera, a USB camera of NV12 frames and one whose JPEGs are decoded (4:2:0)
+//   refused   a video sender behind a camera of YUYV frames; a MIPI format other than NV12; a
+//   camera and a public Input (the source named by its
 //             kind); a SimaDecode behind a USB camera of format NV12 or YUYV; a pushed Input in a
 //             merge with a YUYV camera (not the first); a "MJPEG" camera's tap whose decoder's
 //             frames go into a merge, and its JPEGs to Outputs at two places with no decoder (as an
@@ -29,6 +31,7 @@
 #include "nodes/common/Output.h"
 #include "nodes/common/Queue.h"
 #include "nodes/groups/RtspDecodedInput.h"
+#include "nodes/groups/VideoSender.h"
 #include "nodes/io/CameraInput.h"
 #include "nodes/io/Input.h"
 #include "nodes/io/UsbCameraInput.h"
@@ -206,6 +209,17 @@ Graph merged(std::initializer_list<CameraInputOptions> cameras) {
   return g;
 }
 
+// The camera's frames sent as H.264; `decoder`, when given, is in front of the sender.
+Graph sent(const CameraInputOptions& camera, const std::shared_ptr<Node>& decoder = {}) {
+  Graph g;
+  g.add(nodes::CameraInput(camera));
+  if (decoder) {
+    g.add(decoder);
+  }
+  g.add(nodes::groups::VideoSender(nodes::groups::VideoSenderOptions::FromRaw({})));
+  return g;
+}
+
 std::string node(const CameraInputOptions& opt) {
   return "node CameraInput '" + opt.camera_name.value_or(opt.buffer_name) + "'";
 }
@@ -303,6 +317,8 @@ void carried_rows() {
       std::cout << "[OK] " << row << " (camera library present: " << what << ")\n";
     }
   }
+  carried("MIPI: into a video sender", sent(mipi()), node(mipi()));
+  opens_usb("USB: NV12 into a video sender", sent(usb()), kId);
   opens_usb("USB: NV12 to an Output", to_output(nodes::CameraInput(usb())), kId);
   opens_usb("USB: NV16 to an Output", to_output(nodes::CameraInput(usb("NV16"))), kId);
   opens_usb("USB: nv12 in lower case", to_output(nodes::CameraInput(usb("nv12"))), kId);
@@ -364,6 +380,8 @@ void carried_rows() {
     g.add(nodes::SimaDecode(decode));
     g.add(nodes::Output());
     opens_usb("USB: MJPEG into a SimaDecode", std::move(g), kId);
+    opens_usb("USB: MJPEG into a SimaDecode and a video sender",
+              sent(usb("MJPEG"), nodes::SimaDecode(decode)), kId);
   }
   {
     SimaDecodeOptions decode;
@@ -510,6 +528,10 @@ void refused_rows() {
             node(opt),
             "it captures RGB888 frames, and a MIPI camera on this backend gives NV12 frames");
   }
+  refused("USB: YUYV into a video sender", sent(usb("YUYV")), error_codes::kPipelineShape,
+          "VideoSender to 127.0.0.1:9000",
+          "the encoder takes NV12 frames (4:2:0), and node CameraInput '" + std::string(kId) +
+              "' gives YUYV: use a camera or a camera format that gives NV12");
   {
     // A "MJPEG" camera into the Input of a graph that passes it to an Output: the Input is a
     // public boundary inside the graph, elided, so the camera's JPEGs go to that Output (carried;

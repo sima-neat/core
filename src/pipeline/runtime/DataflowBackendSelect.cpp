@@ -219,11 +219,20 @@ std::string describe_choice(const DataflowRunConfig& config,
                             const std::vector<std::optional<DataflowInputBinding>>& bindings) {
   std::string out;
   for (const auto& component : config.cameras) {
+    for (const DataflowCameraConfig& camera : component->chains) {
+      for (const DataflowSender& sender : camera.senders) {
+        out += (out.empty() ? "" : "; ") + std::string("camera ") + camera.source_text + " -> " +
+               sender.name;
+      }
+    }
     if (component->matched) {
       for (const DataflowCameraConfig& camera : component->chains) {
         out += (out.empty() ? "" : "; ") + std::string("camera ") + camera.source_text +
                (camera.model_route.empty() ? "" : " -> model route") + " -> match";
       }
+      continue;
+    }
+    if (component->outputs.empty()) {
       continue;
     }
     const DataflowCameraConfig& camera = component->chains.front();

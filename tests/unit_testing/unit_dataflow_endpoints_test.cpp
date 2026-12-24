@@ -951,7 +951,10 @@ void refusals_name_a_way_out() {
                             "program (cv::imread for an image) and push each frame";
   const char* const decodes = "this backend decodes the stream of a camera only: decode in the "
                               "program (cv::imdecode for a JPEG) and push each frame";
-  const char* const sends = "this backend encodes and sends no video: end the graph in an Output";
+  const char* const sends =
+      "this backend sends the video that it encodes itself, on the hardware encoder, from a "
+      "camera's decoded frames: connect them to a groups::VideoSender made with "
+      "VideoSenderOptions::FromRaw, or end the graph in an Output";
   refused(nodes::VideoConvert(), "VideoConvert", converts);
   refused(nodes::VideoScale(), "VideoScale", converts);
   refused(nodes::VideoRate(), "VideoRate",
@@ -961,17 +964,22 @@ void refusals_name_a_way_out() {
   refused(nodes::JpegDecode(), "JpegDecode", decodes);
   refused(nodes::ImageDecode(), "ImageDecode", decodes);
   refused(nodes::FileInput("a.jpg"), "FileInput 'a.jpg'", reads);
-  refused(nodes::SimaEncode(), "SimaEncode", sends);
+  refused(nodes::SimaEncode(), "SimaEncode",
+          "this backend encodes video to send it, in one line of nodes, and right behind node "
+          "SimaEncode it takes a H264Parse and nothing else: use groups::VideoSender");
   refused(nodes::UdpOutput(), "UdpOutput", sends);
   {
-    // A VideoSender by the name the program wrote, not by its first node's.
+    // A VideoSender by where it sends to.
     Graph g;
     g.add(nodes::Input());
     g.add(nodes::groups::VideoSender(
         nodes::groups::VideoSenderOptions::H264RtpUdpFromRaw(64, 48, 30)));
-    require_refused(g, error_codes::kPipelineShape,
-                    std::string("node VideoSender is not carried by the Dataflow backend: ") +
-                        sends);
+    require_refused(
+        g, error_codes::kPipelineShape,
+        "Graph::build: VideoSender to 127.0.0.1:9000 is not carried by the Dataflow "
+        "backend: it is behind node Input 'mysrc', and this backend sends the decoded frames "
+        "of a camera: connect it to one, or encode and send your frames in the "
+        "program");
   }
   {
     Graph g;

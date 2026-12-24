@@ -174,6 +174,11 @@ void thrown() {
               "the site's action ends the text: " + what);
     }
   }
+  // A build that finds no memory says what takes slots: Queues, and frames inside encoders.
+  const df::Error memory =
+      error(df::ErrorCode::ResourceExhausted, df::Origin::Runner, df::Phase::Prepare);
+  require_contains(pipeline_internal::dataflow_queue_note(memory, "a sender (num_buffers = 16)"),
+                   "fewer need less memory: node a sender (num_buffers = 16)", "what to lower");
   // On a running Session only what the backend does not implement names the backend action.
   const df::Error lost_job = error(df::ErrorCode::Internal, df::Origin::Runner, df::Phase::Process,
                                    kOperator, "the device did not finish the job");

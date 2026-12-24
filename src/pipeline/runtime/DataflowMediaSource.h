@@ -28,6 +28,7 @@
 #include "nodes/common/Queue.h"
 #include "pipeline/GraphOptions.h"
 #include "pipeline/internal/DataflowNotCarried.h"
+#include "pipeline/runtime/DataflowSender.h"
 
 #include <cstdint>
 #include <memory>
@@ -181,6 +182,7 @@ struct DataflowCameraConfig {
   /// behind its Model's last stage.
   std::vector<std::size_t> frame_outputs;
   std::vector<std::size_t> route_outputs;
+  std::vector<DataflowSender> senders; ///< of its decoded frames
   /// A decoded chain's tap: the Outputs that take its access units (an IP camera's H.264 or Motion
   /// JPEG units, a USB camera's JPEG pictures) beside the decoder (indexes into the Run's
   /// outputs), and the parameter_set_interval of those units as GStreamer's chain hands them on

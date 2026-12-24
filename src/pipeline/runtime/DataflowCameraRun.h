@@ -47,6 +47,8 @@
 
 #include "pipeline/internal/DataflowRuntime.h"
 
+#include "dataflow/media/video_sender.h"
+
 namespace simaai::neat::runtime {
 
 #pragma GCC visibility push(hidden)
@@ -142,6 +144,14 @@ struct DataflowCameraRun {
   /// Each camera of the component (its chains, in order): what a failed pull names of it
   /// (dataflow_camera_codec).
   std::vector<DataflowCameraCodec> cameras;
+  /// Each video sender of its cameras (media::VideoSender).
+  struct Sender {
+    std::string name;
+    std::string text;     ///< with its frames' size and how many of them its encoder holds
+    std::uint32_t op = 0; ///< its operator index
+    std::shared_ptr<pipeline_internal::df::media::VideoSender::Options::Seen> seen;
+  };
+  std::vector<Sender> senders;
   /// The frame rate the caps text of a pulled frame states, frames per 1000 s (the options' rate,
   /// else the stream's); 0 when neither says one.
   std::uint32_t framerate_milli = 0;
@@ -262,6 +272,10 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
                       std::span<const std::uint32_t> streams,
                       std::vector<DataflowOpenedCamera> sessions,
                       std::vector<std::optional<DataflowLateCamera>> late = {});
+
+// "<where>: <the sender's name>" when `error` is of a video sender of `run`; else `where`.
+std::string dataflow_sender_where(const DataflowCameraRun& run,
+                                  const pipeline_internal::df::Error& error, std::string where);
 
 // The camera whose frame a pull gives, from the Fetch's camera (DataflowCameraRun::Fetched::
 // camera) and the message's Stamp::stream: that camera, or behind the merge (kMerged) the camera of

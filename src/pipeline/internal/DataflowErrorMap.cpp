@@ -182,7 +182,8 @@ std::string dataflow_queue_note(const df::Error& error, std::string_view queues)
   if (error.code != df::ErrorCode::ResourceExhausted || queues.empty()) {
     return {};
   }
-  return "The slots hold what waits in a Queue as well, and fewer need less memory: node " +
+  return "The slots hold what waits in a Queue or is inside a video encoder as well, and fewer "
+         "need less memory: node " +
          std::string(queues);
 }
 
