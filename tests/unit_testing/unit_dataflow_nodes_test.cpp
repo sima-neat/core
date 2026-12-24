@@ -505,6 +505,23 @@ void beside(sima_test::Reference& ref) {
     }
   }
   run.close();
+  // An Input that declares no shape takes that of the build's first tensor.
+  InputOptions open;
+  open.payload_type = PayloadType::Tensor;
+  Graph undeclared(options);
+  Graph source;
+  source.add(nodes::Input("in", open));
+  undeclared.connect(source, floats);
+  undeclared.connect(source, raw);
+  Run seeded = undeclared.build(TensorList{int8({1, 8, 8, 4}, 9)});
+  require(seeded.push("in", stamped({int8({1, 8, 8, 4}, 2)}, 2)), "beside: push, seeded");
+  for (const char* name : {"floats", "raw"}) {
+    Sample s;
+    require(seeded.pull(name, 20000, s) == PullStatus::Ok, std::string("beside: seeded ") + name);
+    ref.equal(std::string("beside.seeded.") + name,
+              sima_test::bytes_digest(tensors_from_sample(s, true).at(0).copy_dense_bytes_tight()));
+  }
+  seeded.close();
 }
 
 // A tensor with the preprocess facts of an earlier stage, as a program carries them on.

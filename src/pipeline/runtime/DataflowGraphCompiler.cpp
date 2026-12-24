@@ -2493,11 +2493,19 @@ void fit_matched_input(DataflowRunConfig& config, std::size_t i) {
 
 // The Models behind an Input that shares a Session (`models`), into `input.models`: each one's
 // route, and its own Outputs. All read the pushed item as it is, so their first stages must take
-// the same item, of the one size the Input declares. False with `why` set otherwise.
+// the same item, of the one size the Input declares, or else that of `seed`, the build's first
+// item. False with `why` set otherwise.
 bool plan_input_models(const DataflowGraphView& view, const Qualification& q,
                        const std::vector<const Qualification::Model*>& models,
                        const DataflowRunConfig& config, DataflowInputConfig& input,
-                       DataflowNotCarried* why) {
+                       std::span<const Tensor> seed, DataflowNotCarried* why) {
+  InputOptions& declares = input.input;
+  if (seed.size() == 1U && !seed.front().is_composite() && declares.shape.empty() &&
+      declares.width <= 0 && declares.height <= 0 && declares.max_width <= 0 &&
+      declares.max_height <= 0) {
+    declares.shape = seed.front().shape;
+    declares.dtype = seed.front().dtype;
+  }
   const std::string name = "Input " + dataflow_names_text(input.names);
   const auto refuse = [&](std::string subject, std::string fact, const char* code) {
     *why = {code, std::move(subject), std::move(fact)};
@@ -2518,7 +2526,7 @@ bool plan_input_models(const DataflowGraphView& view, const Qualification& q,
       behind.outputs.push_back(static_cast<std::size_t>(
           std::find(q.outputs.begin(), q.outputs.end(), vertex) - q.outputs.begin()));
     }
-    behind.model = plan_dataflow_model_route(route, view.options, input.input, {}, why);
+    behind.model = plan_dataflow_model_route(route, view.options, input.input, seed, why);
     if (!behind.model) {
       return false;
     }
@@ -2797,7 +2805,7 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
     }
     // First, so that its other Models are checked against the tensor that a matching one gives it.
     fit_matched_input(config, i);
-    if (!models.empty() && !plan_input_models(view, q, models, config, input, why)) {
+    if (!models.empty() && !plan_input_models(view, q, models, config, input, seed, why)) {
       return config;
     }
     // A declared shape allows Run::alloc, whose slot the application holds while a push takes
@@ -2850,13 +2858,15 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
           !(first_binds && fact.empty())) {
         const std::string name = input.names.empty() ? std::string() : input.names.front();
         why->subject = "Input \"" + name + "\"";
-        why->fact = !fact.empty()
-                        ? fact
-                        : std::string("it declares no shape, and an Input ") +
-                              (q.matches.empty() ? "of a Model and other branches" : "of a match") +
-                              " is bound when the graph is built: declare it with "
-                              "nodes::Input(\"" +
-                              name + "\", options) or Graph::input(name, shape, dtype, max_shape)";
+        why->fact =
+            !fact.empty()
+                ? fact
+                : std::string("it declares no shape, and an Input ") +
+                      (q.matches.empty() ? "of a Model and other branches" : "of a match") +
+                      " is bound when the graph is built: declare it with "
+                      "nodes::Input(\"" +
+                      name + "\", options) or Graph::input(name, shape, dtype, max_shape)" +
+                      (q.matches.empty() ? ", or build the graph with its first tensor" : "");
         why->code = error_codes::kInputShape;
         return config;
       }
