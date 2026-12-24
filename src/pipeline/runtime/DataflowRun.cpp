@@ -89,11 +89,6 @@
 #include <opencv2/core/mat.hpp>
 #endif
 
-// A camera graph's Run (DataflowCameraRun.h): where the build has the camera's decoder.
-#if defined(SIMANEAT_WITH_DATAFLOW_MEDIA) && defined(SIMANEAT_WITH_DATAFLOW_SOC_DECODE)
-#define SIMANEAT_DATAFLOW_CAMERA 1
-#endif
-
 namespace simaai::neat::runtime {
 
 namespace {
@@ -931,9 +926,10 @@ public:
       }
     }
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
-    for (std::size_t k = 0; k < cameras_.size(); ++k) { // a sender's links lead to no Output
-      if (const DataflowCameraRun* camera = camera_run(k)) {
-        dropped += dataflow_senders_dropped(*camera);
+    for (std::size_t k = 0; k < cameras_.size(); ++k) {
+      const DataflowCameraRun* const camera = camera_run(k);
+      if (camera && !camera->senders.empty() && camera->session) {
+        dropped += dataflow_senders_dropped(camera->senders, camera->session->report());
       }
     }
 #endif
@@ -1931,7 +1927,7 @@ private:
       }
       std::string text;
       camera->session->report().to_text(text, camera->matched ? &camera->matched->plan : nullptr);
-      dataflow_senders_dropped(*camera, &text);
+      dataflow_senders_dropped(camera->senders, camera->session->report(), &text);
       print("[NEAT] Run::stop: camera component " + std::to_string(k), text);
     }
 #endif
@@ -2124,7 +2120,7 @@ private:
     const DataflowDecodedFrame& frame = dataflow_camera_layout(camera, of);
     return dataflow_camera_pull_failure(
         error, frame.width, frame.height, dataflow_camera_codec(camera.cameras, of, error),
-        dataflow_sender_where(camera, error, where), failed, resized());
+        dataflow_sender_where(camera.senders, error, where), failed, resized());
   }
   // What to do when a camera's frames get another size: GStreamer runs no match by capture time.
   pipeline_internal::DataflowRemedy resized() const {

@@ -7,9 +7,12 @@
 #include "nodes/sima/H264EncodeSima.h"
 #include "nodes/sima/H264Packetize.h"
 #include "pipeline/ErrorCodes.h"
+#include "pipeline/internal/ErrorUtil.h"
 
 #include <algorithm>
+#include <iterator>
 #include <map>
+#include <numeric>
 #include <optional>
 
 namespace simaai::neat::runtime {
@@ -161,5 +164,91 @@ std::vector<DataflowSender> dataflow_senders(std::span<const std::shared_ptr<Nod
   }
   return out;
 }
+
+#if defined(SIMANEAT_DATAFLOW_CAMERA)
+namespace df = pipeline_internal::df;
+using df::media::VideoSender;
+
+DataflowSenderOp add_dataflow_sender(df::Net& net, const DataflowSender& sender,
+                                     const df::soc::DecodeOp::FrameSpec& frame,
+                                     const std::optional<VideoSender::Options::Colour>& colour,
+                                     const char* where) {
+  if (sender.width > 0 && (static_cast<std::uint32_t>(sender.width) != frame.width ||
+                           static_cast<std::uint32_t>(sender.height) != frame.height)) {
+    pipeline_internal::error_util::throw_session_error(
+        error_codes::kMediaCaps,
+        std::string(where) + ": " + sender.name + " states " + std::to_string(sender.width) + "x" +
+            std::to_string(sender.height) + " frames, and its camera gives " +
+            std::to_string(frame.width) + "x" + std::to_string(frame.height) + ".",
+        {}, "Use VideoSenderOptions::FromRaw, which takes the size of the camera's frames.");
+  }
+  const SimaEncodeOptions& encoder = sender.encoder;
+  VideoSender::Options options;
+  options.frame = frame;
+  options.fps = static_cast<std::uint32_t>(encoder.fps);
+  options.bitrate_kbps = static_cast<std::uint32_t>(encoder.bitrate_kbps.value_or(4000));
+  options.gop = static_cast<std::uint32_t>(encoder.gop_length.value_or(0));
+  options.idr_interval = static_cast<std::uint32_t>(encoder.idr_interval.value_or(0));
+  options.profile = static_cast<VideoSender::Options::Profile>(sender.profile_idc);
+  options.level10 = dataflow_sender_level(sender.level10, frame.width, frame.height, encoder.fps);
+  options.constant_bitrate = encoder.rate_control == "cbr";
+  options.host = sender.host;
+  options.port = sender.port;
+  options.payload_type = sender.payload_type;
+  if (encoder.num_buffers > 0) {
+    options.jobs = std::min<std::uint32_t>(static_cast<std::uint32_t>(encoder.num_buffers),
+                                           VideoSender::kMaxJobs);
+  }
+  options.blocks = &df::runner::block_source();
+  options.seen = std::make_shared<VideoSender::Options::Seen>();
+  options.colour = colour;
+  if (const df::Status refused = VideoSender::check(options)) {
+    pipeline_internal::throw_dataflow_not_carried(
+        where, {error_codes::kOptionOutOfRange, sender.name,
+                std::string("its encoder refuses the camera's frames (") + refused->message + ")"});
+  }
+  std::string text = sender.name + " (" + std::to_string(frame.width) + "x" +
+                     std::to_string(frame.height) +
+                     ", num_buffers = " + std::to_string(options.jobs);
+  if (encoder.num_buffers > static_cast<int>(options.jobs)) {
+    text += ", at most, for " + std::to_string(encoder.num_buffers);
+  }
+  const auto op = net.add<VideoSender>(sender.name, options);
+  return {sender.name, text + ")", op.index, options.seen};
+}
+
+std::string dataflow_sender_where(std::span<const DataflowSenderOp> senders, const df::Error& error,
+                                  std::string where) {
+  for (const DataflowSenderOp& sender : senders) {
+    if (sender.op == error.op) {
+      where += ": " + sender.name;
+    }
+  }
+  return where;
+}
+
+std::uint64_t dataflow_senders_dropped(std::span<const DataflowSenderOp> senders,
+                                       const df::SessionReport& report, std::string* text) {
+  std::uint64_t all = 0;
+  for (const df::LinkReport& link : report.links) {
+    for (const DataflowSenderOp& sender : senders) {
+      if (link.to_op != sender.op) {
+        continue;
+      }
+      const std::uint64_t unsent = sender.seen->unsent.load(std::memory_order_relaxed);
+      const std::uint64_t dropped = std::accumulate(
+          std::begin(link.stats.dropped_by), std::end(link.stats.dropped_by), std::uint64_t{0});
+      all += dropped + unsent;
+      if (text) {
+        *text += sender.text + ": " + std::to_string(link.delivered) + " frames encoded, " +
+                 std::to_string(unsent) + " of them not sent whole, " + std::to_string(dropped) +
+                 " dropped in front of the encoder" +
+                 (sender.seen->colour_signalled ? "\n" : ", colour not signalled\n");
+      }
+    }
+  }
+  return all;
+}
+#endif
 
 } // namespace simaai::neat::runtime

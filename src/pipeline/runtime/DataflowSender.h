@@ -18,6 +18,15 @@
 #include "pipeline/internal/DataflowNotCarried.h"
 #include "pipeline/runtime/DataflowRun.h"
 
+// Cameras and video senders are built together: where the runtime has the media operators and the
+// codec package.
+#if defined(SIMANEAT_WITH_DATAFLOW_MEDIA) && defined(SIMANEAT_WITH_DATAFLOW_SOC_DECODE)
+#define SIMANEAT_DATAFLOW_CAMERA 1
+#include "pipeline/internal/DataflowRuntime.h"
+
+#include "dataflow/media/video_sender.h"
+#endif
+
 #include <span>
 #include <string>
 #include <vector>
@@ -65,6 +74,34 @@ constexpr std::uint8_t dataflow_sender_level(std::uint8_t stated, std::uint32_t 
   }
   return least > stated ? static_cast<std::uint8_t>(least) : stated;
 }
+
+#if defined(SIMANEAT_DATAFLOW_CAMERA)
+// A sender in a Session.
+struct DataflowSenderOp {
+  std::string name;
+  std::string text;     ///< with its frames' size and how many of them its encoder holds
+  std::uint32_t op = 0; ///< its operator index
+  std::shared_ptr<pipeline_internal::df::media::VideoSender::Options::Seen> seen;
+};
+
+// Adds `sender` to `net` for frames laid out as `frame`, of the colour `colour` when it is known;
+// the caller connects it. Throws NeatError.
+DataflowSenderOp add_dataflow_sender(
+    pipeline_internal::df::Net& net, const DataflowSender& sender,
+    const pipeline_internal::df::soc::DecodeOp::FrameSpec& frame,
+    const std::optional<pipeline_internal::df::media::VideoSender::Options::Colour>& colour,
+    const char* where);
+
+// "<where>: <the sender's name>" when `error` is of one of `senders`; else `where`.
+std::string dataflow_sender_where(std::span<const DataflowSenderOp> senders,
+                                  const pipeline_internal::df::Error& error, std::string where);
+
+// The frames that `senders`, of the Session that `report` is of, dropped or did not send whole;
+// `text`, when given, gets a line about each sender.
+std::uint64_t dataflow_senders_dropped(std::span<const DataflowSenderOp> senders,
+                                       const pipeline_internal::df::SessionReport& report,
+                                       std::string* text = nullptr);
+#endif
 
 #pragma GCC visibility pop
 

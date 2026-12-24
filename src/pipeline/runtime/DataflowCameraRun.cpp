@@ -44,7 +44,6 @@ std::string dataflow_merge_layouts(std::span<const DataflowDecodedFrame> frames,
 
 #include <chrono>
 #include <exception>
-#include <numeric>
 #include <optional>
 #include <string>
 #include <system_error>
@@ -270,7 +269,8 @@ void compile_and_start(DataflowCameraRun& run, const std::vector<std::size_t>& o
         throw_dataflow_camera_fault(error, where, "node " + chains[k].source_text);
       }
     }
-    ::simaai::neat::runtime::fail(error, dataflow_sender_where(run, error, where).c_str(), detail);
+    ::simaai::neat::runtime::fail(error, dataflow_sender_where(run.senders, error, where).c_str(),
+                                  detail);
   };
   std::vector<DataflowCameraRun::Fetched> ordered;
   ordered.reserve(outputs.size());
@@ -808,7 +808,7 @@ struct ComponentPlan {
       add_matches();
     }
     std::string queues = config.queues;
-    for (const DataflowCameraRun::Sender& sender : run->senders) {
+    for (const DataflowSenderOp& sender : run->senders) {
       queues += (queues.empty() ? "" : ", ") + sender.text;
     }
     compile_and_start(*run, planned.outputs, std::move(net), where, queues, planned.chains);
@@ -1208,45 +1208,12 @@ struct ComponentPlan {
   void add_sender(std::size_t k, const DataflowSender& sender,
                   const media::ParameterSetFacts& sets) {
     const DecodeOp::FrameSpec& frame = specs[k];
-    if (sender.width > 0 && (static_cast<std::uint32_t>(sender.width) != frame.width ||
-                             static_cast<std::uint32_t>(sender.height) != frame.height)) {
-      pipeline_internal::error_util::throw_session_error(
-          error_codes::kMediaCaps,
-          std::string(where) + ": " + sender.name + " states " + std::to_string(sender.width) +
-              "x" + std::to_string(sender.height) + " frames, and its camera gives " +
-              std::to_string(frame.width) + "x" + std::to_string(frame.height) + ".",
-          {}, "Use VideoSenderOptions::FromRaw, which takes the size of the camera's frames.");
-    }
-    const SimaEncodeOptions& encoder = sender.encoder;
-    media::VideoSender::Options options;
-    options.frame = frame;
-    options.fps = static_cast<std::uint32_t>(encoder.fps);
-    options.bitrate_kbps = static_cast<std::uint32_t>(encoder.bitrate_kbps.value_or(4000));
-    options.gop = static_cast<std::uint32_t>(encoder.gop_length.value_or(0));
-    options.idr_interval = static_cast<std::uint32_t>(encoder.idr_interval.value_or(0));
-    options.profile = static_cast<media::VideoSender::Options::Profile>(sender.profile_idc);
-    options.level10 = dataflow_sender_level(sender.level10, frame.width, frame.height, encoder.fps);
-    options.constant_bitrate = encoder.rate_control == "cbr";
-    options.host = sender.host;
-    options.port = sender.port;
-    options.payload_type = sender.payload_type;
-    if (encoder.num_buffers > 0) {
-      options.jobs = std::min<std::uint32_t>(static_cast<std::uint32_t>(encoder.num_buffers),
-                                             media::VideoSender::kMaxJobs);
-    }
-    options.blocks = &df::runner::block_source();
-    options.seen = std::make_shared<media::VideoSender::Options::Seen>();
+    std::optional<media::VideoSender::Options::Colour> colour;
     if (sets.colour_described) {
-      options.colour = {.full_range = sets.full_range,
-                        .primaries = sets.colour_primaries,
-                        .transfer = sets.transfer_characteristics,
-                        .matrix = sets.matrix_coefficients};
-    }
-    if (const df::Status refused = media::VideoSender::check(options)) {
-      pipeline_internal::throw_dataflow_not_carried(
-          where,
-          {error_codes::kOptionOutOfRange, sender.name,
-           std::string("its encoder refuses the camera's frames (") + refused->message + ")"});
+      colour = {.full_range = sets.full_range,
+                .primaries = sets.colour_primaries,
+                .transfer = sets.transfer_characteristics,
+                .matrix = sets.matrix_coefficients};
     }
     const std::int64_t bytes = std::get<df::TensorSpec>(frame.frames.payload).shape.dims[0].max;
     const df::LinkPolicy link{
@@ -1254,15 +1221,10 @@ struct ComponentPlan {
                                            df::kMaxLinkDepth),
         .overflow = sender.drops_incoming ? df::Overflow::DropIncoming : df::Overflow::DropOldest,
         .stale_after = {}};
-    const auto op = net.add<media::VideoSender>(sender.name, options);
-    std::string text = sender.name + " (" + std::to_string(frame.width) + "x" +
-                       std::to_string(frame.height) +
-                       ", num_buffers = " + std::to_string(options.jobs);
-    if (encoder.num_buffers > static_cast<int>(options.jobs)) {
-      text += ", at most, for " + std::to_string(encoder.num_buffers);
-    }
-    run->senders.push_back({sender.name, text + ")", op.index, options.seen});
-    require(net.connect(frames_out[k], df::InputRef{.op = op.index, .index = 0}, link), where);
+    run->senders.push_back(add_dataflow_sender(net, sender, frame, colour, where));
+    require(
+        net.connect(frames_out[k], df::InputRef{.op = run->senders.back().op, .index = 0}, link),
+        where);
   }
 
   // The link of a camera's frames into an Output or a route, `depth` deep unless its Queue says
@@ -1432,40 +1394,6 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
   return ComponentPlan(config, component, ports, descriptions, streams, std::move(sessions),
                        std::move(late))
       .start();
-}
-
-std::string dataflow_sender_where(const DataflowCameraRun& run, const df::Error& error,
-                                  std::string where) {
-  for (const DataflowCameraRun::Sender& sender : run.senders) {
-    if (sender.op == error.op) {
-      where += ": " + sender.name;
-    }
-  }
-  return where;
-}
-
-std::uint64_t dataflow_senders_dropped(const DataflowCameraRun& run, std::string* text) {
-  std::uint64_t all = 0;
-  const df::SessionReport report =
-      run.senders.empty() || !run.session ? df::SessionReport{} : run.session->report();
-  for (const df::LinkReport& link : report.links) {
-    for (const DataflowCameraRun::Sender& sender : run.senders) {
-      if (link.to_op != sender.op) {
-        continue;
-      }
-      const std::uint64_t unsent = sender.seen->unsent.load(std::memory_order_relaxed);
-      const std::uint64_t dropped = std::accumulate(
-          std::begin(link.stats.dropped_by), std::end(link.stats.dropped_by), std::uint64_t{0});
-      all += dropped + unsent;
-      if (text) {
-        *text += sender.text + ": " + std::to_string(link.delivered) + " frames encoded, " +
-                 std::to_string(unsent) + " of them not sent whole, " + std::to_string(dropped) +
-                 " dropped in front of the encoder" +
-                 (sender.seen->colour_signalled ? "\n" : ", colour not signalled\n");
-      }
-    }
-  }
-  return all;
 }
 
 std::uint32_t dataflow_frame_camera(const DataflowCameraRun& run, std::uint32_t camera,
