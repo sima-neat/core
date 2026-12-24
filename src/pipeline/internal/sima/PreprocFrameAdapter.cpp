@@ -371,13 +371,18 @@ PreprocFrameAdapter::checked_initial_preprocess_facts(
                                            adapter.policy_->initial_executable, nullptr);
   if (std::holds_alternative<Error>(local) || !upstream)
     return local;
-  const auto decoded = compact_image_provenance(*upstream);
+  return facts_behind(std::get<Publication>(local), *upstream);
+}
+
+Result<PreprocFrameAdapter::Facts>
+PreprocFrameAdapter::facts_behind(const Facts& own,
+                                  const simaai::gst::TensorBufferPreprocessFacts& upstream) {
+  const auto decoded = compact_image_provenance(upstream);
   if (const auto* error = std::get_if<Error>(&decoded))
     return *error;
   const auto& provenance = std::get<CompactImageProvenance>(decoded);
-  return compose_publication(std::get<Publication>(local), upstream->affine, provenance.roi,
-                             provenance.width, provenance.height, upstream->has_roi,
-                             upstream->color_in);
+  return compose_publication(own, upstream.affine, provenance.roi, provenance.width,
+                             provenance.height, upstream.has_roi, upstream.color_in);
 }
 
 // A validated borrowed list, used only during this bind. Variants retain their
@@ -1222,26 +1227,16 @@ rt::Result<GstVideoInfo> PreprocFrameAdapter::parse_caps(const GstCaps* caps) co
         mode && std::string_view(mode) != "progressive")
       return invalid("input.caps", "image frontends require progressive video");
     if (planes(info.finfo->format) > 1 || info.finfo->format == GST_VIDEO_FORMAT_YUY2) {
-      const auto& authored = *input_color;
-      if (auto failure =
-              accepts_color(*policy_, gst_structure_get_string(structure, "colorimetry")))
+      if (auto failure = accepts_color(*policy_, gst_structure_get_string(structure, "colorimetry"),
+                                       gst_structure_get_string(structure, "chroma-site")))
         return *failure;
-      if (const auto* text = gst_structure_get_string(structure, "chroma-site")) {
-        const auto site = gst_video_chroma_site_from_string(text);
-        if (site == GST_VIDEO_CHROMA_SITE_UNKNOWN || (site & GST_VIDEO_CHROMA_SITE_ALT_LINE) ||
-            bool(site & GST_VIDEO_CHROMA_SITE_H_COSITED) !=
-                (authored.input_siting[0] == ImageChromaSiting::Cosited) ||
-            bool(site & GST_VIDEO_CHROMA_SITE_V_COSITED) !=
-                (authored.input_siting[1] == ImageChromaSiting::Cosited))
-          return invalid("input.chroma-site",
-                         "unsupported or contradictory explicit source chroma siting");
-      }
     }
   }
   return info;
 }
 
-Status PreprocFrameAdapter::accepts_color(const CheckedPolicy& policy, const char* text) {
+Status PreprocFrameAdapter::accepts_color(const CheckedPolicy& policy, const char* text,
+                                          const char* chroma_site) {
   const auto* transform = policy.prepared->image_transform.get();
   const auto& authored = transform ? transform->color : *policy.prepared->input_color;
   GstVideoColorimetry color{};
@@ -1252,6 +1247,16 @@ Status PreprocFrameAdapter::accepts_color(const CheckedPolicy& policy, const cha
     if (!known || !gst_video_colorimetry_is_equal(&expected, &color))
       return invalid("input.colorimetry",
                      "source color metadata differs from authored interpretation");
+  }
+  if (chroma_site) {
+    const auto site = gst_video_chroma_site_from_string(chroma_site);
+    if (site == GST_VIDEO_CHROMA_SITE_UNKNOWN || (site & GST_VIDEO_CHROMA_SITE_ALT_LINE) ||
+        bool(site & GST_VIDEO_CHROMA_SITE_H_COSITED) !=
+            (authored.input_siting[0] == ImageChromaSiting::Cosited) ||
+        bool(site & GST_VIDEO_CHROMA_SITE_V_COSITED) !=
+            (authored.input_siting[1] == ImageChromaSiting::Cosited))
+      return invalid("input.chroma-site",
+                     "unsupported or contradictory explicit source chroma siting");
   }
   if (!text)
     return {};

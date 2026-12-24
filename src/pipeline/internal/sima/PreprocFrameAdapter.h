@@ -37,6 +37,10 @@ public:
   static rt::Result<simaai::gst::TensorBufferPreprocessFactsOwner> checked_initial_preprocess_facts(
       std::shared_ptr<const CheckedPolicy>,
       const simaai::gst::TensorBufferPreprocessFacts* upstream = nullptr);
+  using Facts = simaai::gst::TensorBufferPreprocessFactsOwner;
+  // The facts `own` of an image Node whose input states `upstream`, as bind publishes them.
+  static rt::Result<Facts> facts_behind(const Facts& own,
+                                        const simaai::gst::TensorBufferPreprocessFacts& upstream);
   // The stage as one kernel request at one frame geometry, for a backend that runs it
   // without a frame adapter (Dataflow, at a size fixed when the input binds): the request the
   // geometry variant gives the Kernels package for such a frame (bind's cold path with no ROI
@@ -57,8 +61,9 @@ public:
   static rt::Result<FixedFrame> checked_fixed_frame(std::shared_ptr<const CheckedPolicy>,
                                                     std::size_t width, std::size_t height,
                                                     std::span<const FramePlane> planes);
-  // What parse_caps asks of the colour that a planar or YUYV frame states ("": it states none).
-  static rt::Status accepts_color(const CheckedPolicy&, const char* colorimetry);
+  // What parse_caps asks of the colour that a planar or YUYV frame states (null: it states none).
+  static rt::Status accepts_color(const CheckedPolicy&, const char* colorimetry,
+                                  const char* chroma_site = nullptr);
   // The capacity envelope of the checked policy: the largest frame the stage takes (width,
   // height), which input_specs holds every frame against.
   static std::pair<std::size_t, std::size_t> checked_envelope(const CheckedPolicy&);

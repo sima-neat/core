@@ -1,12 +1,15 @@
 // Nodes whose result is an image (ColorConvert, Resize) and Normalization, alone between an Input
-// and an Output, on the EV74: what Dataflow refuses, then the same frames on both backends, the
-// pulled Samples compared with GStreamer's record (support/backend_selection.h).
+// and an Output and one behind the other, on the EV74: what Dataflow refuses, then the same frames
+// on both backends, the pulled Samples compared with GStreamer's record
+// (support/backend_selection.h).
 
+#include "dataflow/dataflow.h"
 #include "neat/nodes.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "support/backend_selection.h"
 
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <string>
@@ -18,6 +21,7 @@ using sima_test::text;
 using Pixel = ImageSpec::PixelFormat;
 using Bytes = std::vector<std::uint8_t>;
 using Axes = std::vector<std::int64_t>;
+using Nodes = std::vector<std::shared_ptr<Node>>;
 
 // Frame `f` of a pattern in EV74 memory, its rows `pad` bytes longer than their pixels.
 Tensor frame(Pixel format, int w, int h, int f = 0, int pad = 0, const std::string& color = "") {
@@ -73,11 +77,16 @@ std::string description(const Sample& s, const Tensor& t) {
   return out;
 }
 
-Run start(const std::shared_ptr<Node>& node, const InputOptions& in, const Tensor* seed) {
+Run start(const Nodes& chain, const InputOptions& in, const Tensor* seed,
+          OutputPlacement placement = OutputPlacement::Auto) {
   Graph g;
   g.add(nodes::Input("in", in));
-  g.add(node);
-  g.add(nodes::Output("out"));
+  for (const std::shared_ptr<Node>& node : chain) {
+    g.add(node);
+  }
+  OutputOptions out;
+  out.placement = placement;
+  g.add(nodes::Output("out", out));
   return seed ? g.build(TensorList{*seed}) : g.build();
 }
 Sample through(Run& run, const Tensor& pushed, const std::string& at) {
@@ -88,10 +97,10 @@ Sample through(Run& run, const Tensor& pushed, const std::string& at) {
   return s;
 }
 
-// Every frame through `node`. The program keeps the results to the end: none is written again.
-void frames(const std::string& key, const std::shared_ptr<Node>& node, const TensorList& pushed,
+// Every frame through the Nodes. The program keeps the results to the end: none is written again.
+void frames(const std::string& key, const Nodes& chain, const TensorList& pushed,
             sima_test::Reference& ref, const InputOptions& in = {}, bool seeded = true) {
-  Run run = start(node, in, seeded ? &pushed.front() : nullptr);
+  Run run = start(chain, in, seeded ? &pushed.front() : nullptr);
   std::vector<std::pair<Sample, Bytes>> kept;
   for (std::size_t f = 0; f < pushed.size(); ++f) {
     const std::string at = key + "." + std::to_string(f);
@@ -125,31 +134,85 @@ void both(sima_test::Reference& ref) {
     }
     for (const To to : {To::RGB, To::BGR, To::GRAY8, To::NV12, To::I420, To::NV16}) {
       if (!yuv || to != To::GRAY8) {
-        frames(name + text(to), convert(to), same, ref);
+        frames(name + text(to), {convert(to)}, same, ref);
       }
     }
-    frames(name + "an encoder", convert(To::NV12, ImageSurfaceLayout::EncoderNv12), same, ref);
+    frames(name + "an encoder", {convert(To::NV12, ImageSurfaceLayout::EncoderNv12)}, same, ref);
     if (!yuv) {
-      frames(name + "normalized", nodes::Normalization(), same, ref);
+      frames(name + "normalized", {nodes::Normalization()}, same, ref);
     }
     same = {same[0], frame(from, 32, 24), same[1], frame(from, 128, 96)};
-    frames(name + "a size", resize(128), same, ref);
+    frames(name + "a size", {resize(128)}, same, ref);
     same.pop_back();
-    frames(name + "a first push", resize(), same, ref, {}, false);
+    frames(name + "a first push", {resize()}, same, ref, {}, false);
   }
   const TensorList pushed{frame(Pixel::RGB, 86, 62)};
-  frames("declared", convert(To::NV12), pushed, ref, {.shape = {62, 86, 3}}, false);
+  frames("declared", {convert(To::NV12)}, pushed, ref, {.shape = {62, 86, 3}}, false);
+}
+
+// Nodes one behind the other: each reads the buffer that the one in front of it writes, and the
+// facts are the pushed frame's, of whatever size.
+void chains(sima_test::Reference& ref) {
+  using To = ImageFormat;
+  for (const Pixel from : {Pixel::RGB, Pixel::GRAY8, Pixel::NV12}) {
+    const TensorList sized{frame(from, 86, 62), frame(from, 32, 24), frame(from, 86, 62, 1, 10),
+                           frame(from, 128, 96)};
+    const TensorList same{frame(from, 86, 62), frame(from, 86, 62, 1), frame(from, 86, 62, 2, 10)};
+    const auto encoder = convert(To::NV12, ImageSurfaceLayout::EncoderNv12);
+    const std::string name = "chain, " + text(from) + ": ";
+    frames(name + "resize, convert", {resize(128), convert(To::BGR)}, sized, ref);
+    frames(name + "resize, Queue, resize", {resize(128), nodes::Queue(), resize(64)}, sized, ref);
+    frames(name + "encoder, RGB", {resize(128), encoder, convert(To::RGB)}, sized, ref);
+    frames(name + "convert, resize", {convert(To::NV12), resize(128)}, same, ref);
+    frames(name + "RGB, GRAY8", {convert(To::RGB), convert(To::GRAY8)}, same, ref);
+    frames(name + "RGB, normalized", {convert(To::RGB), nodes::Normalization()}, same, ref);
+    frames(name + "a first push", {resize(), convert(To::RGB)}, same, ref, {}, false);
+  }
+}
+
+// Dataflow alone: GStreamer's caps do not let a Node that reads a gray tensor follow an image Node.
+// The histogram of an NV12 frame's luma counts the pixels of the GRAY8 image.
+void gray_tensor() {
+  const Tensor pushed = frame(Pixel::NV12, 640, 360);
+  Nodes chain{convert(ImageFormat::RGB), convert(ImageFormat::GRAY8)};
+  Run image = start(chain, {}, &pushed);
+  std::vector<std::int32_t> expected(256);
+  for (const std::uint8_t pixel : content(through(image, pushed, "gray").tensors[0])) {
+    ++expected[pixel];
+  }
+  FeatureHistogramOptions histogram;
+  histogram.width = 640;
+  histogram.height = 360;
+  chain.push_back(nodes::FeatureHistogram(histogram));
+  Run run = start(chain, {}, &pushed);
+  const Bytes counted = content(through(run, pushed, "histogram").tensors[0]);
+  require(counted.size() == expected.size() * sizeof(expected[0]) &&
+              std::memcmp(counted.data(), expected.data(), counted.size()) == 0,
+          "the histogram counts the GRAY8 image's pixels");
+}
+
+// OutputOptions::placement DSP: the same pixels, in memory that the DSP reaches.
+void placement() {
+  const Tensor pushed = frame(Pixel::RGB, 86, 62);
+  Run plain = start({convert(ImageFormat::NV12)}, {}, &pushed);
+  Run dsp = start({convert(ImageFormat::NV12)}, {}, &pushed, OutputPlacement::DSP);
+  const Tensor placed = through(dsp, pushed, "placement").tensors[0];
+  const auto* const slot =
+      static_cast<const simaai::dataflow::Message*>(placed.storage->holder.get());
+  require(slot && slot->block().kind == simaai::dataflow::MemoryKind::Ev74, "EV74 memory");
+  require(content(placed) == content(through(plain, pushed, "plain").tensors[0]),
+          "placement: the same pixels");
 }
 
 void refused(const std::function<void()>& call, const std::string& why) {
   require_neat_error(call, error_codes::kInputShape, why);
 }
 // Dataflow: `bad` is refused, where GStreamer's Run ends, and the Run takes `good` after it.
-void goes_on(const std::shared_ptr<Node>& node, const Tensor& good, const Tensor& bad,
-             const std::string& why, int max = 0) {
+void goes_on(const Nodes& chain, const Tensor& good, const Tensor& bad, const std::string& why,
+             int max = 0) {
   InputOptions in;
   in.max_width = in.max_height = max;
-  Run run = start(node, in, &good);
+  Run run = start(chain, in, &good);
   through(run, good, why);
   refused([&] { run.push("in", TensorList{bad}); }, why);
   through(run, good, why);
@@ -159,11 +222,17 @@ void refusals() {
   const Tensor rgb = frame(Pixel::RGB, 64, 48), large = frame(Pixel::RGB, 96, 80);
   const Tensor nv12 = frame(Pixel::NV12, 64, 48), bt601 = frame(Pixel::NV12, 64, 48, 0, 0, "bt601");
   const auto limited = convert(ImageFormat::NV12, {}, ImageYuvRange::Limited);
-  goes_on(convert(ImageFormat::NV12), rgb, large, "fixed for a Run: put a Resize in front", 128);
-  goes_on(resize(), rgb, large, "exceeds the prepared maximum of 64x48", 128);
-  goes_on(convert(ImageFormat::RGB), nv12, bt601, "a frame of colour bt601");
-  refused([&] { start(convert(ImageFormat::GRAY8), {}, &nv12); }, "convert to RGB, then RGB");
-  refused([&] { start(limited, {}, &rgb); }, "set color.range to Full");
+  goes_on({convert(ImageFormat::NV12)}, rgb, large, "fixed for a Run: put a Resize in front", 128);
+  goes_on({resize()}, rgb, large, "exceeds the prepared maximum of 64x48", 128);
+  goes_on({convert(ImageFormat::RGB)}, nv12, bt601, "a frame of colour bt601");
+  refused([&] { start({convert(ImageFormat::GRAY8)}, {}, &nv12); }, "convert to RGB, then RGB");
+  refused([&] { start({limited}, {}, &rgb); }, "set color.range to Full");
+  // A chain: what its first Node refuses, and two Nodes that read one image's colour differently.
+  goes_on({resize(), convert(ImageFormat::NV12)}, rgb, large, "maximum of 64x48", 128);
+  const auto other =
+      nodes::Resize({.width = 48, .height = 32, .color = {.range = ImageYuvRange::Limited}});
+  require_neat_error([&] { start({convert(ImageFormat::NV12), other}, {}, &rgb); },
+                     error_codes::kPipelineShape, "set the same color options in both");
 }
 
 } // namespace
@@ -175,6 +244,11 @@ int main(int argc, char** argv) {
     }
     sima_test::Reference ref = sima_test::Reference::from_args(argc, argv);
     both(ref);
+    chains(ref);
     ref.finish();
+    if (sima_test::on_dataflow()) {
+      placement();
+      gray_tensor();
+    }
   });
 }

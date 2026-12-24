@@ -1271,6 +1271,11 @@ if (SIMANEAT_DATAFLOW_LINKED AND
     SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_image_nodes_test.cpp
     ARGS ${_pair_args})
   set_tests_properties(unit_dataflow_image_nodes_test PROPERTIES TIMEOUT 300)
+  target_compile_definitions(unit_dataflow_image_nodes_test PRIVATE
+    $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_COMPILE_DEFINITIONS>)
+  target_include_directories(unit_dataflow_image_nodes_test SYSTEM PRIVATE
+    $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_INCLUDE_DIRECTORIES>)
+  target_link_libraries(unit_dataflow_image_nodes_test PRIVATE $<TARGET_FILE:NeatDataflow::dataflow>)
   set_property(TEST unit_dataflow_image_nodes_test APPEND PROPERTY LABELS "e2e;dataflow")
   simaneat_add_backend_pair(unit_dataflow_image_nodes_test)
 endif()

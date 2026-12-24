@@ -325,6 +325,7 @@ struct DataflowFrames {
   bool transform = false;    ///< the stage is a Resize, ColorConvert or Normalization
   /// The Input's capacity: `max_*`, or a larger one that it declares in front of such a stage.
   std::int64_t capacity_width = 0, capacity_height = 0;
+  std::vector<Adapter::Facts> behind; ///< the own facts of the image Nodes behind the stage
 
   struct Geometry {
     std::uint64_t word = 0;
@@ -1231,6 +1232,11 @@ void describe_image(const client::TensorStageImagePublication& image,
   }
 }
 
+// The image that a stage gives the one behind it; null: `stage` is none, or gives no image.
+const client::TensorStageImagePublication* image_of(const si::StageStaticSpec* stage) {
+  return stage && stage->native_kernel ? stage->native_kernel->image_publication.get() : nullptr;
+}
+
 // The frames an image stage is planned for: what the build says of the input's size.
 struct PlannedFrame {
   /// The Input declares the frame's size: every frame has it. Otherwise width and height are a
@@ -1364,13 +1370,14 @@ std::string planned_frame(const InputOptions& declared, std::span<const Tensor> 
 std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool last,
                              const si::StageStaticSpec* next, const InputOptions& declared,
                              std::span<const Tensor> seed, const DataflowDecodedFrame* decoded,
-                             DataflowModelRoute& route) {
+                             const si::StageStaticSpec* before, DataflowModelRoute& route) {
   using Adapter = si::kernel_lowering::PreprocFrameAdapter;
+  const client::TensorStageImagePublication* const front = image_of(before);
   const si::KernelStageRecipe& recipe = *stage.native_kernel;
   const si::ProcessCvuStagePayload& payload = stage.processcvu;
-  if (!recipe.frame_adapter_factory || payload.graph_name != "preproc" || !first) {
+  if (!recipe.frame_adapter_factory || payload.graph_name != "preproc" || (!first && !front)) {
     return "it is an image stage with per-frame geometry that is not the image preproc at the "
-           "route's front";
+           "route's front or behind a Node whose result is an image";
   }
   std::string format = upper(payload.input_img_type);
   // A camera's frames: a Model that reads NV12 or NV16 frames takes a camera of either, and one
@@ -1396,12 +1403,14 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
       format = own;
     }
   }
-  route.frame_format = format;
+  if (first) {
+    route.frame_format = format;
+  }
   const bool transform = payload.image_transform != nullptr; // a Resize, ColorConvert, ...
   const bool planar = format == "NV12" || (transform && format == "I420" && !decoded);
   // NV16 frames come from a camera's decoder only (a 4:2:2 Motion JPEG camera): its frame is one
   // buffer of two planes, as an NV12 decoder's.
-  const bool nv16 = format == "NV16" && decoded;
+  const bool nv16 = format == "NV16" && (decoded || front);
   // YUYV frames come from a USB camera only: one packed plane at the camera's pitch.
   const bool yuyv = camera_yuyv && dataflow_yuyv_format(format);
   if (format != "RGB" && format != "BGR" && !planar && !nv16 && !yuyv &&
@@ -1433,7 +1442,12 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
     return "it has several outputs, variants, constants or private buffers";
   }
   PlannedFrame frame;
-  if (decoded && decoded->width > 0) {
+  if (front) { // its result, of one size whatever the frame that was pushed
+    frame.fixed = true;
+    frame.width = front->width;
+    frame.height = front->height;
+    frame.from = "the result of the Node in front";
+  } else if (decoded && decoded->width > 0) {
     // A camera's frames: one size, the stream's, known once the camera is connected.
     frame.fixed = true;
     frame.width = decoded->width;
@@ -1452,6 +1466,20 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   }
   const std::shared_ptr<const Adapter::CheckedPolicy> policy =
       std::get<std::shared_ptr<const Adapter::CheckedPolicy>>(std::move(checked));
+  if (const char* given = front ? gst_video_format_to_string(front->format) : nullptr;
+      given && format != given) {
+    return "it reads " + format + " frames and the Node in front of it gives " + given + " frames";
+  }
+  if (transform && front && front->planes.size() > 1U) {
+    std::string color, site; // as the Node in front states them in GStreamer's caps
+    si::image_color_caps(*front, before->processcvu, [&](std::string_view field, const char* text) {
+      (field == "colorimetry" ? color : site) = text;
+    });
+    if (const auto error = Adapter::accepts_color(*policy, color.c_str(), site.c_str())) {
+      return "it reads another colour than the Node in front of it gives (" + color + ", chroma " +
+             site + "; " + error->message + "): set the same color options in both";
+    }
+  }
   // The frame's request at one size, rows not padded: a slot of the input's pool holds exactly
   // the frame, and a wrapped frame is one whose rows are tight. A camera decoder's rows are its
   // pitch.
@@ -1466,6 +1494,9 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
       for (std::size_t i = 0; i < planes.size(); ++i) {
         planes[i] = {static_cast<std::size_t>(at[i]), camera.pitch};
       }
+    }
+    for (std::size_t i = 0; front && i < planes.size(); ++i) {
+      planes[i] = {front->planes[i].byte_offset, static_cast<std::size_t>(front->planes[i].stride)};
     }
     return Adapter::checked_fixed_frame(policy, static_cast<std::size_t>(width),
                                         static_cast<std::size_t>(height), planes);
@@ -1566,6 +1597,20 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   const std::vector<PortNeeds> out_needs = needs_of(plain->outputs());
   const std::optional<TensorDType> in_dtype = dtype_of(request.inputs.front().dtype);
   const std::optional<TensorDType> out_dtype = dtype_of(request.outputs.front().dtype);
+  if (front && transform) {
+    // The facts are the pushed frame's, as GStreamer's image Nodes compose them; a Model's own
+    // preproc behind an image states that image's.
+    if (route.frames) {
+      route.frames->behind.push_back(request.facts);
+    }
+    auto composed = Adapter::facts_behind(request.facts, *route.preproc_facts);
+    if (const auto* error = std::get_if<client::Error>(&composed)) {
+      return error->field + ": " + error->message;
+    }
+    request.facts = std::get<Adapter::Facts>(std::move(composed));
+  } else if (front) {
+    route.output.frames = nullptr;
+  }
   const simaai::gst::TensorBufferPreprocessFacts* const facts =
       simaai::gst::tensor_buffer_preprocess_facts(request.facts);
   if (!out_dtype) {
@@ -1584,8 +1629,8 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   kernel.output = request.outputs.front();
   kernel.parameters = std::move(request.parameters);
   if (const auto image = Adapter::checked_image_publication(*policy);
-      image &&
-      (written > 1U || stage.physical_outputs.front().size_bytes != planned.output_bytes)) {
+      image && (written > 1U || (next && next->native_kernel) ||
+                stage.physical_outputs.front().size_bytes != planned.output_bytes)) {
     // The image's surface as one buffer, its padding included: each plane a view at its place.
     planned.output_bytes = stage.physical_outputs.front().size_bytes;
     for (std::size_t i = 0; i < written; ++i) {
@@ -1597,7 +1642,14 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   if (const std::string why = pad_to_mla_input(next, out_needs.front(), planned); !why.empty()) {
     return why;
   }
-  if (yuyv) {
+  if (front) {
+    // The buffer that the Node in front writes, each plane read where it lies.
+    for (std::size_t i = 0; i < planes; ++i) {
+      kernel.packed_inputs.push_back(
+          {request.inputs[i], front->planes[i].byte_offset, in_needs[i].storage_bytes});
+    }
+    planned.input_bytes = route.stages.back().output_bytes;
+  } else if (yuyv) {
     // A YUYV camera's frame: one port of bytes, the camera's buffer, its one packed plane at 0.
     kernel.packed_inputs.push_back({request.inputs[0], 0U, in_needs[0].storage_bytes});
     planned.input_bytes = camera.bytes;
@@ -1645,13 +1697,15 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
     planned.input_bytes = in_needs.front().storage_bytes;
     route.frame_shape = kernel.input.shape;
   }
-  route.input_bytes = planned.input_bytes;
-  route.input_dtype = *in_dtype;
-  route.kernel_input = true;
-  route.ev74_input = true;
-  route.frame_input = true;
-  if (frame.fixed) {
-    route.input_shape = route.frame_shape;
+  if (first) {
+    route.input_bytes = planned.input_bytes;
+    route.input_dtype = *in_dtype;
+    route.kernel_input = true;
+    route.ev74_input = true;
+    route.frame_input = true;
+    if (frame.fixed) {
+      route.input_shape = route.frame_shape;
+    }
   }
   try {
     // What GStreamer's pull leaves on every tensor behind this stage, for this frame size (a
@@ -1662,6 +1716,9 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
     }
     route.preproc_facts = std::make_shared<const simaai::gst::TensorBufferPreprocessFacts>(*facts);
     route.output.frame_semantics = true;
+    if (route.output.frames) {
+      route.frames->bound_preprocess = *route.output.preprocess;
+    }
   } catch (const std::exception& error) {
     return error.what();
   }
@@ -1912,7 +1969,8 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
   // for every frame. A decode whose original size is explicit, behind frames of a changing size:
   // its request too, of which each frame's kernel is a variant. Not the bound's: where the explicit
   // size is not the bound's that one has no transform, and so no variant that takes a frame's.
-  const bool own_request = program.frame_independent || (route.frames && !program.size_from_frame);
+  const bool own_request =
+      program.frame_independent || (route.output.frames && !program.size_from_frame);
   auto fixed = own_request ? client::Result<si::BoxDecodeFrameGeometry>(si::BoxDecodeFrameGeometry{
                                  .cold = true, .request = program.request})
                            : si::boxdecode_geometry_for_frames(recipe, compact);
@@ -2047,7 +2105,7 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
   }
   decode.output_bytes = aligned(end);
   kernel.parameters = std::move(request.parameters);
-  if (route.frames && !program.frame_independent) {
+  if (route.output.frames && !program.frame_independent) {
     // Frames of a changing size: the frame's geometry is its stamp's user word (the MLA's
     // buffer does not tell it); each geometry's kernel is a variant of this one (DataflowFrames).
     kernel.variants = DataflowModelStage::Kernel::Variants::DecodeByWord;
@@ -2088,9 +2146,10 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
       program.task +
       (facts ? " for " + std::to_string(facts->original_width) + "x" +
                    std::to_string(facts->original_height) + " " + facts->resize_mode + " frames" +
-                   (route.frames ? " at the bound, a kernel per frame size by the stamp's user "
-                                   "word"
-                                 : "")
+                   (route.output.frames
+                        ? " at the bound, a kernel per frame size by the stamp's user "
+                          "word"
+                        : "")
              : std::string()) +
       "; " + std::to_string(kernel.packed_inputs.size()) + " heads in the " +
       std::to_string(decode.input_bytes) + " bytes: " + heads + "; " +
@@ -2098,7 +2157,7 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
       std::to_string(decode.output_bytes) + " bytes; " + parameters_text(kernel.parameters) +
       ") -> wire " + recipe.output_format + " (Core's serializer on the Worker): output " +
       out.dtype + " " + dims_text(out.shape) + " " + std::to_string(out.size_bytes) + " bytes";
-  if (route.frames && !program.frame_independent) {
+  if (route.output.frames && !program.frame_independent) {
     // Frames of a changing size: the kernel planned here is the operator's own, at the port's
     // bound; each frame size is checked by the same function (DataflowFrames).
     route.frames->decode = stage.native_kernel;
@@ -2116,7 +2175,8 @@ struct PlanInput {
   std::span<const Tensor> seed;
   const std::string& ev74_obstacle;
   const DataflowDecodedFrame* decoded =
-      nullptr; ///< a camera decoder's frames (DataflowRoutePlan.h)
+      nullptr;                                 ///< a camera decoder's frames (DataflowRoutePlan.h)
+  const si::StageStaticSpec* before = nullptr; ///< the stage in front of the planned one
 };
 
 #if defined(SIMANEAT_WITH_DATAFLOW_SOC_KERNELS)
@@ -2384,7 +2444,7 @@ std::string place_behind_kernel(const si::StageStaticSpec& stage,
   const client::TensorSpec& read = reader.input;
   if (reads.size() != 1U || reads.front().port.source != client::TensorStagePortSource::Input ||
       reads.front().port.byte_offset != 0U || writer.made.size() != 1U ||
-      !writer.packed_outputs.empty() || read.shape != writer.output.shape ||
+      writer.packed_outputs.size() > 1U || read.shape != writer.output.shape ||
       read.dtype != writer.output.dtype ||
       !((lies_dense(read) && lies_dense(writer.output)) ||
         reader.made.front()->inputs().front().payload ==
@@ -2687,13 +2747,14 @@ std::string plan_kernel_stage(const si::StageStaticSpec& stage, bool first, bool
   }
   const bool images =
       recipe.frame_adapter_factory || recipe.image_publication || stage.image_publication;
-  if (!first && (images || recipe.boxdecode_program) &&
+  if (!first && ((images && !image_of(in.before)) || recipe.boxdecode_program) &&
       std::holds_alternative<DataflowModelStage::Kernel>(route.stages.back().kind)) {
     return "it reads the tensors of the kernel stage in front of it: run the two Nodes in Graphs "
            "of their own";
   }
   if (images) {
-    return plan_frame_stage(stage, first, last, next, in.declared, in.seed, in.decoded, route);
+    return plan_frame_stage(stage, first, last, next, in.declared, in.seed,
+                            first ? in.decoded : nullptr, in.before, route);
   }
   if (recipe.boxdecode_program) {
     return plan_boxdecode_stage(stage, first, last, in.seed, route);
@@ -2865,7 +2926,7 @@ std::shared_ptr<const DataflowModelRoute> plan_dataflow_route_stages(
   const std::string route_subject = "the model route" + of_model + " (" +
                                     std::to_string(manifest.stages.size()) + " stages: " + kinds +
                                     ")";
-  const PlanInput in{declared, seed, ev74_obstacle, decoded};
+  PlanInput in{declared, seed, ev74_obstacle, decoded};
   auto planned = std::make_shared<DataflowModelRoute>();
   planned->node = node;
   std::size_t mla_stages = 0;
@@ -2885,6 +2946,7 @@ std::shared_ptr<const DataflowModelRoute> plan_dataflow_route_stages(
     const bool last = i + 1U == manifest.stages.size();
     std::string fact;
     bool board = false;
+    in.before = first ? nullptr : &manifest.stages[i - 1U];
     if (stage.payload_kind == si::StagePayloadKind::ProcessMla) {
       ++mla_stages;
       fact = plan_mla_stage(stage, first ? nullptr : &manifest.stages[i - 1U],
@@ -3748,6 +3810,14 @@ FrameGeometryOrWhy make_frame_geometry(const DataflowFrames& frames, std::uint64
   }
   const std::shared_ptr<df::soc::Kernel> preproc =
       std::get<std::shared_ptr<df::soc::Kernel>>(std::move(made));
+  for (const Adapter::Facts& own : frames.behind) {
+    const auto* const upstream = simaai::gst::tensor_buffer_preprocess_facts(request.facts);
+    auto composed = upstream ? Adapter::facts_behind(own, *upstream) : Adapter::Facts{};
+    if (const auto* error = std::get_if<client::Error>(&composed)) {
+      return error->field + ": " + error->message;
+    }
+    request.facts = std::get<Adapter::Facts>(std::move(composed));
+  }
   const simaai::gst::TensorBufferPreprocessFacts* const facts =
       simaai::gst::tensor_buffer_preprocess_facts(request.facts);
   const std::size_t planes = request.inputs.size();

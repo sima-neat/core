@@ -307,6 +307,12 @@ DataflowGraphAccess::input_route(const Graph& graph) {
 
 namespace {
 
+// A Resize, ColorConvert or Normalization of the program's own.
+bool own_image_node(const Node& node) {
+  const auto* const preproc = dynamic_cast<const Preproc*>(&node);
+  return preproc && internal::ImageTransformAccess::policy(*preproc);
+}
+
 namespace df = pipeline_internal::df;
 using pipeline_internal::DataflowNotCarried;
 
@@ -2728,13 +2734,13 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
                                                 view.input_allocations[q.inputs[i]])
             .allocation);
     if (!q.stages.empty()) {
-      input.node = !of_model;
+      input.node = !of_model || own_image_node(*view.vertices[stages.front()]);
       input.ordered = view.ordered[q.inputs[i]];
       if (input.ordered && !seed.empty()) {
         pipeline_internal::validate_ordered_public_input(*input.ordered, seed);
       }
       if (!plan_dataflow_input_route(input, route, view.options, seed, why)) {
-        if (of_model || !seed.empty() || !why->code ||
+        if (!input.node || !seed.empty() || !why->code ||
             std::string_view(why->code) != error_codes::kInputShape) {
           return config;
         }
@@ -2842,9 +2848,8 @@ bool plan_dataflow_input_route(DataflowInputConfig& input,
         std::vector<std::shared_ptr<Node>> nodes = route;
         session_build_apply_derived_input_contracts(&nodes);
         if (std::any_of(route.begin(), route.end(), [](const auto& node) {
-              const auto* const image = dynamic_cast<const Preproc*>(node.get());
-              return image && internal::ImageTransformAccess::policy(*image) &&
-                     image->options().input_width() <= 0;
+              return own_image_node(*node) &&
+                     static_cast<const Preproc&>(*node).options().input_width() <= 0;
             })) {
           why->code = error_codes::kInputShape; // the first push says the size and the format
           return false;

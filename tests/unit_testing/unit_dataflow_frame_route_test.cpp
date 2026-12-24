@@ -56,6 +56,9 @@
 //   nv12             a model that reads NV12 frames: the frame's two planes as two views of the
 //                    input's one buffer; a frame of the declared bound's size (wrapped) and a
 //                    smaller one (copied to the port's offsets).
+//   behind_image     the whole route behind a Resize (frames of a changing size) and behind a
+//                    ColorConvert (NV12 frames) of the program's own: boxes and geometry are those
+//                    of the image which that Node gives.
 //   nv12_642x482     NV12 frames whose chroma plane begins at a byte that is not a multiple of 64
 //                    (642x482): on Dataflow either the frames equal GStreamer's or the build fails
 //                    naming the GStreamer backend as the remedy; the row prints which (board only:
@@ -72,6 +75,7 @@
 #include "model/Model.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
+#include "nodes/sima/ImageTransform.h"
 #include "nodes/sima/SimaBoxDecode.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
@@ -223,13 +227,17 @@ RunOptions on() {
 }
 
 // The route up to `stages` of the model's stages (1: preprocess, 2: and inference, 3: and
-// postprocess), behind an Input with `in` (null: one that declares nothing).
-Graph route_graph(const Model& model, int stages = 3, const InputOptions* in = nullptr) {
+// postprocess), behind an Input with `in` (null: one that declares nothing) and `front`.
+Graph route_graph(const Model& model, int stages = 3, const InputOptions* in = nullptr,
+                  const std::shared_ptr<Node>& front = nullptr) {
   OutputOptions out;
   out.max_buffers = 4;
   out.sync = false;
   Graph g;
   g.add(in ? nodes::Input(*in) : nodes::Input());
+  if (front) {
+    g.add(front);
+  }
   g.add(model.preprocess());
   if (stages >= 2) {
     g.add(model.inference());
@@ -995,6 +1003,32 @@ void nv12_frames(sima_test::Reference& ref, const std::string& archive,
   }
 }
 
+void behind_image(sima_test::Reference& ref, const Model& model, const std::vector<cv::Mat>& images,
+                  std::size_t real) {
+  const auto behind = [&](const std::string& row, const std::shared_ptr<Node>& front,
+                          const std::vector<TensorList>& pushed, const cv::Mat& given) {
+    const std::vector<Frame> got =
+        run_frames(route_graph(model, 3, nullptr, front), pushed, on(), row);
+    compare(ref, got, std::vector<TensorList>(pushed.size(), TensorList{bgr(given)}), true, row);
+    int boxes = 0;
+    for (const Frame& frame : got) {
+      boxes += wire_count(frame.bytes[0]);
+    }
+    require(real == 0U || boxes > 0, row + ": the real images give boxes");
+  };
+  std::vector<TensorList> yuv;
+  for (const cv::Mat& image : images) {
+    yuv.push_back({nv12(image)});
+  }
+  const auto smaller = nodes::Resize(
+      {.width = 960, .height = 540, .max_input_width = kWidth, .max_input_height = kHeight});
+  const bool rgb = g_decode.frame_format == ImageSpec::PixelFormat::RGB;
+  const auto packed =
+      nodes::ColorConvert({.output_format = rgb ? ImageFormat::RGB : ImageFormat::BGR});
+  behind("behind a Resize", smaller, sized_frames(images), resized(images[0], 960, 540));
+  behind("behind a ColorConvert", packed, yuv, images[0]);
+}
+
 // NV12 frames of 642x482: the chroma plane begins at byte 309444 of the frame, not a multiple
 // of 64. The rule for a frame the Dataflow backend may not carry: it works, its frames
 // matching GStreamer's, or the Run's build fails with an error that names the GStreamer backend as
@@ -1169,6 +1203,7 @@ int main(int argc, char** argv) {
       row("sample_format", [&] { sample_format(archive, images, expected); });
     }
     row("nv12", [&] { nv12_frames(ref, archive, images); });
+    row("behind_image", [&] { behind_image(ref, model, images, real); });
     row("nv12_642x482", [&] { nv12_unaligned(ref, archive, images); });
     if (g_decode.task == sima_test::DecodeTask::Oriented) {
       row("scales", [&] { scales(ref, model, images); });

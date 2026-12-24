@@ -31,6 +31,8 @@
 //   device graph    Input in EV74 and in DMS0 memory -> Output: a device tensor pushed (its
 //                   DMA-BUF backs the slot), a CPU tensor pushed (copied, with the compatibility
 //                   copy allowed); the pulled tensors are DeviceHandle storage with the bytes
+//   an image Node   Input -> ColorConvert -> Output: describe_backend, a build with a frame, a push
+//                   and a pull of the NV12 image (refused where the EV74 lacks its kernel)
 //   camera          --camera=<rtsp url> (a camera that serves): RtspDecodedInput -> Output, ten
 //                   frames pulled in each form, ten taken by Graph::run's tensor callback (the
 //                   callback then returns false), and with --camera-model=<YOLOv8 package> the
@@ -56,6 +58,7 @@
 #include "nodes/io/Input.h"
 #include "nodes/groups/RtspDecodedInput.h"
 #include "nodes/io/RTSPInput.h"
+#include "nodes/sima/ImageTransform.h"
 #include "nodes/sima/SimaArgMax.h"
 #include "nodes/sima/SimaBoxDecode.h"
 #include "pipeline/Graph.h"
@@ -643,6 +646,24 @@ void model_form(const std::string& what, const std::function<void()>& form) {
   untouched(what);
 }
 
+void image_node() {
+  const Tensor pushed = rgb(64, 48, 0x21, TensorMemory::DSP);
+  InputOptions in = image_input(InputMemoryPolicy::Auto);
+  in.width = 64;
+  in.height = 48;
+  Graph g;
+  g.add(nodes::Input(in));
+  g.add(nodes::ColorConvert({.output_format = ImageFormat::NV12}));
+  g.add(nodes::Output());
+  model_form("an image Node", [&] {
+    (void)g.describe_backend();
+    Run run = g.build(TensorList{pushed});
+    require(run.push(TensorList{pushed}), "a frame into an image Node");
+    require(pull_one(run, "an image Node").planes.size() == 2U, "an NV12 image");
+    run.close();
+  });
+}
+
 // A 1280x720 BGR cv::Mat region of a larger Mat (not continuous) into a Model of an image view:
 // Model::Runner::run, Runner::push + pull and Model::run after a continuous frame, and Model::build
 // seeded with the region, each give the outputs the region's clone gives the same call. Where the
@@ -842,6 +863,7 @@ int main(int argc, char** argv) {
       device_tensors();
       device_graph(sima_test::legacy_input_policy::Cma, DeviceType::DSP);
       device_graph(sima_test::legacy_input_policy::Dms0, DeviceType::MLA);
+      image_node();
     } else {
       std::cout << "[skipped] device tensors and device graphs: this build has no device memory\n";
     }
