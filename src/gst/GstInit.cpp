@@ -270,8 +270,7 @@ void mark_stdio_forwarder_finished(StdioFilterExitState& state) {
   close(orig_fd);
 }
 
-StdioFilterExitState* start_stdio_filter(int target_fd,
-                                         std::vector<std::unique_ptr<std::thread>>& threads) {
+StdioFilterExitState* start_stdio_filter(int target_fd) {
   int fds[2];
   if (pipe(fds) != 0)
     return nullptr;
@@ -298,7 +297,7 @@ StdioFilterExitState* start_stdio_filter(int target_fd,
   }
 
   const int read_fd = fds[0];
-  threads.emplace_back(std::make_unique<std::thread>([read_fd, orig_fd, target_fd, state]() {
+  std::thread([read_fd, orig_fd, target_fd, state]() {
     std::string buffer;
     buffer.reserve(1024);
     char chunk[512];
@@ -340,8 +339,7 @@ StdioFilterExitState* start_stdio_filter(int target_fd,
     flush();
     close(read_fd);
     mark_stdio_forwarder_finished(*state);
-  }));
-  threads.back()->detach();
+  }).detach();
   return state;
 }
 
@@ -382,10 +380,9 @@ void drain_stdio_filters_at_exit() {
 
 void install_stdio_filters() {
   static std::once_flag once;
-  static std::vector<std::unique_ptr<std::thread>> threads;
-  std::call_once(once, [&]() {
-    g_stdio_filter_exit_states[0] = start_stdio_filter(STDOUT_FILENO, threads);
-    g_stdio_filter_exit_states[1] = start_stdio_filter(STDERR_FILENO, threads);
+  std::call_once(once, []() {
+    g_stdio_filter_exit_states[0] = start_stdio_filter(STDOUT_FILENO);
+    g_stdio_filter_exit_states[1] = start_stdio_filter(STDERR_FILENO);
     if (g_stdio_filter_exit_states[0] || g_stdio_filter_exit_states[1]) {
       g_stdio_filter_owner_pid = getpid();
       (void)std::atexit(drain_stdio_filters_at_exit);
