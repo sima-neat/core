@@ -2253,11 +2253,13 @@ Sample run_sync_once_typed(Run& runner, const InputT& input, int timeout_ms) {
   } else if constexpr (std::is_same_v<std::decay_t<InputT>, simaai::neat::Tensor>) {
     return sample_from_tensors(runner.run(TensorList{input}, timeout_ms));
   } else {
-    Sample outputs = runner.run(Sample{input}, timeout_ms);
+    // `input` is already a batch; Run::run returns that item's output unchanged,
+    // so a Bundle keeps its fields.
+    Sample outputs = runner.run(input, timeout_ms);
     if (outputs.empty()) {
       throw std::runtime_error("Graph::run(input): Sample run returned no outputs");
     }
-    return std::move(outputs.front());
+    return outputs;
   }
 }
 
@@ -2407,6 +2409,9 @@ Sample run_sync_cached_input(const std::vector<std::shared_ptr<Node>>& nodes,
       const auto memory =
           pipeline_internal::resolve_input_memory(input_options, nodes, planned_allocation);
       return infer_input_spec(input_options, input, "Graph::run(input)", memory.allocation);
+    } else if constexpr (std::is_same_v<std::decay_t<InputT>, Sample>) {
+      // A Sample is the caller's one-item batch; its item describes the stream.
+      return infer_input_spec(input_options, input.front(), "Graph::run(input)");
     } else {
       return infer_input_spec(input_options, input, "Graph::run(input)");
     }
@@ -2971,12 +2976,10 @@ Sample Graph::run(const Sample& inputs, const RunOptions& opt) {
   }
   if (inputs.size() == 1U) {
     const auto nodes = linear_nodes_snapshot("Graph::run(inputs)");
-    Sample out = run_sync_cached_input(
-        nodes, nodes_version_, last_pipeline_, run_cache_, inputs.front(), opt,
-        RunInputKind::Sample, [this, &input = inputs.front()](const RunOptions& run_opt) {
-          return build_seeded_internal(Sample{input}, RunMode::Sync, run_opt);
-        });
-    return Sample{std::move(out)};
+    return run_sync_cached_input(nodes, nodes_version_, last_pipeline_, run_cache_, inputs, opt,
+                                 RunInputKind::Sample, [this, &inputs](const RunOptions& run_opt) {
+                                   return build_seeded_internal(inputs, RunMode::Sync, run_opt);
+                                 });
   }
   Run runner = build_seeded_internal(inputs, RunMode::Sync, opt);
   return runner.run(inputs, resolved_input_timeout_ms(opt));
