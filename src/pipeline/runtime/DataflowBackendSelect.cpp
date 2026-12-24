@@ -452,8 +452,9 @@ std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, R
   // What run_to_json and the run exports draw of the Run's topology: the plan GStreamer's build
   // compiles for the same Graph and seed, kept as it keeps it for a Run of one pipeline segment.
   // A plan that does not compile leaves the topology empty, as for a Run without one. Compiled
-  // before the cameras open: their sources' labels come from it.
+  // before the cameras open: their sources' labels come from it. It asks nothing of GStreamer.
   try {
+    const SessionBuildWithoutGstreamer without_gstreamer;
     std::optional<Sample> plan_seed;
     if (!seed.tensors.empty() && !DataflowGraphAccess::connected(graph)) {
       plan_seed = pipeline_internal::sample_from_tensors_for_input(

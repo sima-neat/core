@@ -3,13 +3,17 @@
 #include "gst/internal/ElementCapability.h"
 #include "nodes/groups/internal/VideoSenderRawIngress.h"
 #include "nodes/sima/internal/SimaEncode.h"
+#include "pipeline/graph/internal/GraphBuildInternal.h"
 
 namespace simaai::neat::pipeline_internal {
 
 simaai::neat::internal::InputSpecSpecializationContext
 discover_input_spec_specialization_context() {
   simaai::neat::internal::InputSpecSpecializationContext context;
+  // Without GStreamer (SessionBuildWithoutGstreamer) its registry is not asked: yes, the installed
+  // encoder's answer, as element_exists answers there.
   const bool layout_aware =
+      session_build_without_gstreamer() ||
       simaai::neat::internal::element_boolean_capability("neatencoder", "input-layout-aware")
           .value_or(false);
   context.set_capability(nodes::groups::internal::kNeatEncoderInputLayoutAwareCapability,

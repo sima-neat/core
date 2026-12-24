@@ -17,6 +17,7 @@
 //                   form) of a source graph that is not a camera's, refused in its own not-carried
 //                   form, and of the camera's chain with the default (reconnect off), taken to the
 //                   build (the camera is lost at once and Graph::run returns)
+//   video sender    Graph::describe_backend of a VideoSender, alone and connected behind an Input
 //   kernels         the contracts of a standalone SimaBoxDecode and SimaArgMax compiled from an
 //                   ingress Sample (six YOLOv8 heads in CPU memory; one FP32 tensor), the carriers
 //                   of each head described without GStreamer; a Graph Input -> SimaBoxDecode ->
@@ -57,6 +58,7 @@
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "nodes/groups/RtspDecodedInput.h"
+#include "nodes/groups/VideoSender.h"
 #include "nodes/io/RTSPInput.h"
 #include "nodes/sima/ImageTransform.h"
 #include "nodes/sima/SimaArgMax.h"
@@ -316,6 +318,26 @@ void refusals() {
   std::cout << "[INFO] Graph::run of a camera's chain, reconnect off: "
             << (returned ? "returned (camera lost, Run closed)" : "refused (no decoder)") << "\n";
   untouched("refusals");
+}
+
+// The text of a Graph with a hardware encoder: what the encoder can take is not asked of GStreamer.
+void video_sender() {
+  const Graph sender =
+      nodes::groups::VideoSender(nodes::groups::VideoSenderOptions::FromRaw(SimaEncodeOptions{}));
+  InputOptions nv12 = image_input(InputMemoryPolicy::Auto);
+  nv12.format = FormatTag::NV12;
+  nv12.width = 1280;
+  nv12.height = 720;
+  Graph line;
+  line.add(nodes::Input(nv12));
+  line.add(sender);
+  require_contains(line.describe_backend(), "neatencoder", "a sender behind an Input");
+  Graph source;
+  source.add(nodes::Input(nv12));
+  Graph connected;
+  connected.connect(source, sender);
+  require(!connected.describe_backend().empty(), "a connected sender");
+  untouched("video sender");
 }
 
 // ---- standalone kernels ---------------------------------------------------------------------
@@ -856,6 +878,7 @@ int main(int argc, char** argv) {
     cpu_tensors();
     host_graph();
     refusals();
+    video_sender();
     kernels();
     stage_decode();
     if (device_memory()) {
