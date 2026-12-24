@@ -86,7 +86,7 @@ void DataflowAttributes::Item::give(TensorList& tensors, bool passed, Sample* sa
   sample->attributes = std::move(attributes);
   sample->dts_ns = dts_ns;
   sample->duration_ns = duration_ns;
-  if (shared) {
+  if (shared && passed) { // a stage's result has its own
     sample->caps_string = std::move(caps_string);
     sample->output_index = output_index;
     sample->logical_output_index = logical_output_index;
