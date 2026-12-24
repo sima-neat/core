@@ -657,14 +657,18 @@ void Preproc::materialize_config_from_input_contract(const InputContract& contra
                             opt_.output_img_type == "NV16";
     if (yuv_output && opt_.pad_value != 0)
       throw std::invalid_argument("YUV image padding uses yuv_padding; pad_value must remain zero");
-    if (format != "YUY2" && !yuv_output &&
-        (policy->color.range != ImageYuvRange::Full ||
-         policy->color.input_siting !=
-             std::array{ImageChromaSiting::Centered, ImageChromaSiting::Centered} ||
-         policy->color.output_siting !=
-             std::array{ImageChromaSiting::Centered, ImageChromaSiting::Centered}))
+    const bool yuv_input = format == "NV12" || format == "I420" || format == "NV16";
+    if (yuv_input && opt_.output_img_type == "GRAY8")
+      throw std::invalid_argument("ColorConvert has no kernel from " + format +
+                                  " to GRAY8: convert to RGB, then RGB to GRAY8 (two nodes)");
+    constexpr std::array kCentered{ImageChromaSiting::Centered, ImageChromaSiting::Centered};
+    if (format != "YUY2" && !(yuv_input && yuv_output) &&
+        (policy->color.range != ImageYuvRange::Full || policy->color.output_siting != kCentered ||
+         (!yuv_output && policy->color.input_siting != kCentered)))
       throw std::invalid_argument(
-          "RGB/GRAY output supports only legacy full-range centered YUV interpretation");
+          "an image is converted from " + format + " to " + opt_.output_img_type +
+          " in full range with centered chroma only: set color.range to Full and the color "
+          "options' sitings to Centered");
     if (policy->surface == ImageSurfaceLayout::EncoderNv12 && opt_.output_img_type != "NV12")
       throw std::invalid_argument("EncoderNv12 surface requires NV12 output");
   }

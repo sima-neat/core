@@ -5,9 +5,12 @@
 
 #include "builder/NodeContractProvider.h"
 #include "nodes/common/Output.h"
+#include "nodes/sima/Preproc.h"
+#include "nodes/sima/internal/ImageTransformPolicy.h"
 #include "pipeline/DetectionTypes.h"
 #include "pipeline/FeatureTypes.h"
 #include "pipeline/ErrorCodes.h"
+#include "pipeline/internal/CapsBridge.h"
 #include "pipeline/internal/CapsText.h"
 #include "pipeline/internal/DataflowErrorMap.h"
 #include "pipeline/internal/DataflowNotCarried.h"
@@ -316,9 +319,12 @@ struct DataflowFrames {
   /// The stage's capacity envelope. The bound is below it where the Input's capacity is (its
   /// declared bound, or the seed's size: GStreamer's rule, resolve_shape_limits).
   std::int64_t envelope_width = 0, envelope_height = 0;
-  std::int64_t channels = 0; ///< of an RGB or BGR frame (0: NV12)
-  bool nv12 = false;
-  std::string format; ///< the frames' format, for messages
+  std::int64_t channels = 0; ///< of a packed frame (0: NV12, I420)
+  bool planar = false;       ///< NV12 or I420
+  std::string format;        ///< the frames' format, for messages
+  bool transform = false;    ///< the stage is a Resize, ColorConvert or Normalization
+  /// The Input's capacity: `max_*`, or a larger one that it declares in front of such a stage.
+  std::int64_t capacity_width = 0, capacity_height = 0;
 
   struct Geometry {
     std::uint64_t word = 0;
@@ -1165,6 +1171,66 @@ std::optional<TessSpec> published_tiles(const client::TensorSpec& tensor,
   return tess;
 }
 
+// Where the planes of a frame of `format` begin, one behind the other, and their pitches, its rows
+// tight; a packed format has `channels` bytes a pixel.
+std::vector<si::kernel_lowering::PreprocFrameAdapter::FramePlane>
+tight_planes(std::string_view format, std::int64_t width, std::int64_t height,
+             std::int64_t channels) {
+  const auto w = static_cast<std::size_t>(width), luma = w * static_cast<std::size_t>(height);
+  if (format == "NV12" || format == "NV16") {
+    return {{0U, w}, {luma, w}};
+  }
+  if (format == "I420") {
+    return {{0U, w}, {luma, w / 2U}, {luma + luma / 4U, w / 2U}};
+  }
+  return {{0U, w * static_cast<std::size_t>(channels)}};
+}
+
+// A UInt8 tensor with the planes of an NV12 or I420 (`format`) frame, and its name in messages.
+bool is_planar_frame(const Tensor& tensor, std::string_view format) {
+  const Plane* const luma = tensor.try_plane(PlaneRole::Y);
+  return tensor.dtype == TensorDType::UInt8 && luma && luma->shape.size() >= 2U &&
+         (format == "I420" ? tensor.is_i420() : tensor.is_nv12());
+}
+std::string planar_text(const std::string& format) {
+  return "an " + format + " frame (a UInt8 tensor with a Y" +
+         (format == "I420" ? ", a U and a V plane)" : " and a UV plane)");
+}
+
+// A stage's image as GStreamer's pull hands it out (TensorAdapters.cpp from_gst_video_sample).
+void describe_image(const client::TensorStageImagePublication& image,
+                    const si::ProcessCvuStagePayload& payload, DataflowPulledTensor& pulled) {
+  const ImageSpec::PixelFormat format = pipeline_internal::pixel_format_from_gst(image.format);
+  const bool colours = image.format == GST_VIDEO_FORMAT_RGB || image.format == GST_VIDEO_FORMAT_BGR;
+  const std::int64_t pitch = image.planes.front().stride;
+  pulled.image = ImageSpec{format, ""};
+  pipeline_internal::CapsText caps("video/x-raw");
+  caps.string("format", pipeline_internal::pixel_format_token(format))
+      .integer("width", static_cast<std::int32_t>(image.width))
+      .integer("height", static_cast<std::int32_t>(image.height));
+  si::image_color_caps(image, payload, [&](const char* field, const char* text) {
+    caps.string(field, text);
+    if (std::string_view(field) == "colorimetry") {
+      pulled.image->color_space = text;
+    }
+  });
+  pulled.caps = caps.text();
+  pulled.byte_offset = 0;
+  pulled.layout = colours ? TensorLayout::HWC : TensorLayout::HW;
+  using Axes = std::vector<std::int64_t>;
+  pulled.shape = colours ? Axes{image.height, image.width, 3} : Axes{image.height, image.width};
+  pulled.strides_bytes = colours ? Axes{pitch, 3, 1} : Axes{pitch, 1};
+  constexpr PlaneRole kRoles[] = {PlaneRole::Y, PlaneRole::U, PlaneRole::V};
+  const std::size_t planes = image.planes.size();
+  for (std::size_t i = 0; planes > 1U && i < planes; ++i) {
+    Plane& plane = pulled.planes.emplace_back();
+    plane.role = i == 1U && planes == 2U ? PlaneRole::UV : kRoles[i];
+    plane.shape = {image.planes[i].visible_rows, image.planes[i].visible_row_bytes};
+    plane.strides_bytes = {image.planes[i].stride, 1};
+    plane.byte_offset = static_cast<std::int64_t>(image.planes[i].byte_offset);
+  }
+}
+
 // The frames an image stage is planned for: what the build says of the input's size.
 struct PlannedFrame {
   /// The Input declares the frame's size: every frame has it. Otherwise width and height are a
@@ -1181,12 +1247,21 @@ struct PlannedFrame {
 // only bounds it (max_width and max_height, or a shape with dynamic axes and max_shape) and a
 // build that says nothing leave it to each frame. A seed is an example of a frame, not a
 // declaration: it must be a frame the stage takes, and fixes nothing. "" and `frame` set, or
-// why the stage cannot be planned for such an input. `nv12`: the model's frames are NV12.
-std::string planned_frame(const InputOptions& declared, std::span<const Tensor> seed, bool nv12,
+// why the stage cannot be planned for such an input. `format`: the frames `route` reads.
+std::string planned_frame(const InputOptions& declared, std::span<const Tensor> seed,
+                          const std::string& format, const DataflowModelRoute& route,
                           PlannedFrame& frame) {
+  const bool planar = format == "NV12" || format == "I420", gray = format == "GRAY8";
+  const std::string reads = std::string(" where ") + route.owner() + " reads ";
   // [height, width, channels], or with a batch axis of 1 in front; -1: a dynamic axis.
-  const auto of_shape = [](const std::vector<std::int64_t>& shape, std::int64_t& height,
-                           std::int64_t& width, std::int64_t& channels) {
+  const auto of_shape = [gray](const std::vector<std::int64_t>& shape, std::int64_t& height,
+                               std::int64_t& width, std::int64_t& channels) {
+    if (gray && shape.size() == 2U) { // a GRAY8 image names no channel
+      height = shape[0];
+      width = shape[1];
+      channels = 1;
+      return true;
+    }
     const std::size_t lead = shape.size() == 4U && shape[0] == 1 ? 1U : 0U;
     if (shape.size() != 3U + lead) {
       return false;
@@ -1201,25 +1276,23 @@ std::string planned_frame(const InputOptions& declared, std::span<const Tensor> 
       return "the seed is several tensors: the stage reads one frame";
     }
     const Tensor& tensor = seed.front();
-    if (nv12) {
+    if (planar) {
       const Plane* const luma = tensor.try_plane(PlaneRole::Y);
-      if (tensor.dtype != TensorDType::UInt8 || !tensor.is_nv12() || !luma ||
-          luma->shape.size() < 2U || luma->shape[0] <= 0 || luma->shape[1] <= 0) {
-        return "the seed is not an NV12 frame (a UInt8 tensor with a Y and a UV plane) where the "
-               "model reads NV12 frames";
+      if (!is_planar_frame(tensor, format) || luma->shape[0] <= 0 || luma->shape[1] <= 0) {
+        return "the seed is not " + planar_text(format) + reads + format + " frames";
       }
       frame.seed_height = luma->shape[0];
       frame.seed_width = luma->shape[1];
     } else {
       if (tensor.is_composite()) {
-        return "the seed is a planar image (NV12, I420) where the model reads packed frames";
+        return "the seed is a planar image (NV12, I420)" + reads + "packed frames";
       }
       std::int64_t channels = 0;
       // Packed: its layout says HWC, or it says none and its axes say height, width, channels
       // (a Model's own dummy frame).
       using Axis = TensorAxisSemantic;
       const bool packed =
-          tensor.layout == TensorLayout::HWC ||
+          tensor.layout == TensorLayout::HWC || (gray && tensor.layout == TensorLayout::HW) ||
           (tensor.layout == TensorLayout::Unknown &&
            (tensor.axis_semantics == std::vector<Axis>{Axis::H, Axis::W, Axis::C} ||
             tensor.axis_semantics == std::vector<Axis>{Axis::N, Axis::H, Axis::W, Axis::C}));
@@ -1229,7 +1302,7 @@ std::string planned_frame(const InputOptions& declared, std::span<const Tensor> 
         return "the seed is not a packed UInt8 image of shape [height, width, channels] (or with "
                "a batch axis of 1 in front)";
       }
-      if (!tensor.is_contiguous()) {
+      if (!tensor.is_contiguous() && !route.node) {
         return "the seed's rows are padded (its row stride is not width x channels) where the "
                "stage reads frames whose rows are tight";
       }
@@ -1238,11 +1311,11 @@ std::string planned_frame(const InputOptions& declared, std::span<const Tensor> 
   }
   if (!declared.shape.empty()) {
     std::int64_t height = 0, width = 0, channels = 0;
-    if (nv12 || declared.dtype != TensorDType::UInt8 ||
+    if (planar || declared.dtype != TensorDType::UInt8 ||
         !of_shape(declared.shape, height, width, channels) || channels <= 0) {
-      return nv12 ? "the Input declares a tensor shape where the model reads NV12 frames (two "
-                    "planes): declare the image's format and size instead"
-                  : "the Input's declared shape is not a UInt8 frame [height, width, channels]";
+      return planar ? "the Input declares a tensor shape" + reads + format +
+                          " frames (planes): declare the image's format and size instead"
+                    : "the Input's declared shape is not a UInt8 frame [height, width, channels]";
     }
     frame.channels = channels;
     if (height > 0 && width > 0) {
@@ -1264,7 +1337,7 @@ std::string planned_frame(const InputOptions& declared, std::span<const Tensor> 
     frame.from = "each frame's own size";
     return {};
   }
-  if (declared.width > 0 && declared.height > 0 && !nv12) {
+  if (declared.width > 0 && declared.height > 0 && !planar) {
     frame.fixed = true;
     frame.width = declared.width;
     frame.height = declared.height;
@@ -1299,9 +1372,6 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
     return "it is an image stage with per-frame geometry that is not the image preproc at the "
            "route's front";
   }
-  if (payload.image_transform || recipe.image_publication || stage.image_publication) {
-    return "it is an image frontend (it publishes image planes)";
-  }
   std::string format = upper(payload.input_img_type);
   // A camera's frames: a Model that reads NV12 or NV16 frames takes a camera of either, and one
   // that reads NV12, NV16 or YUYV frames a YUYV camera, the request made for the camera's own
@@ -1327,13 +1397,19 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
     }
   }
   route.frame_format = format;
-  const bool nv12 = format == "NV12";
+  const bool transform = payload.image_transform != nullptr; // a Resize, ColorConvert, ...
+  const bool planar = format == "NV12" || (transform && format == "I420" && !decoded);
   // NV16 frames come from a camera's decoder only (a 4:2:2 Motion JPEG camera): its frame is one
   // buffer of two planes, as an NV12 decoder's.
   const bool nv16 = format == "NV16" && decoded;
   // YUYV frames come from a USB camera only: one packed plane at the camera's pitch.
   const bool yuyv = camera_yuyv && dataflow_yuyv_format(format);
-  if (format != "RGB" && format != "BGR" && !nv12 && !nv16 && !yuyv) {
+  if (format != "RGB" && format != "BGR" && !planar && !nv16 && !yuyv &&
+      !(transform && format == "GRAY8")) {
+    if (transform) {
+      return "it reads " + format +
+             " frames, where a pushed image is RGB, BGR, GRAY8, NV12 or I420: " + kNv16AsNv12;
+    }
     return "it reads " + (format.empty() ? std::string("an unnamed format") : format) +
            " frames: only packed RGB and BGR frames and NV12 frames run (I420 and NV16 are other "
            "plane layouts, GRAY another packing)";
@@ -1347,10 +1423,13 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
     return "it has a batch of " + std::to_string(payload.batch_size) +
            " (an ROI list or a batched model)";
   }
-  if (recipe.members.size() != 1U || recipe.members.front().outputs.size() != 1U ||
+  // One tensor; of a Node whose result is an image, one per plane.
+  const std::size_t written =
+      recipe.image_publication ? recipe.image_publication->planes.size() : 1U;
+  if (recipe.members.size() != 1U || recipe.members.front().outputs.size() != written ||
       !recipe.resolver_factories.empty() || !recipe.constant_data.empty() ||
       !recipe.private_buffers.empty() || !recipe.private_outputs.empty() ||
-      stage.logical_outputs.size() != 1U) {
+      stage.logical_outputs.size() != written) {
     return "it has several outputs, variants, constants or private buffers";
   }
   PlannedFrame frame;
@@ -1363,7 +1442,8 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   } else if (decoded) {
     // A camera not yet connected (DataflowDecodedFrame): planned at the stage's envelope, below,
     // its frame at the decoder's tight layout; the connection plans it again at its size.
-  } else if (const std::string why = planned_frame(declared, seed, nv12, frame); !why.empty()) {
+  } else if (const std::string why = planned_frame(declared, seed, format, route, frame);
+             !why.empty()) {
     return why;
   }
   auto checked = Adapter::check_policy(*request_payload);
@@ -1379,35 +1459,39 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   // it (DecodeOp::FrameSpec), as GStreamer's video meta states them to the stage's bind.
   DataflowDecodedFrame camera;
   const auto request_at = [&](std::int64_t width, std::int64_t height) {
+    std::vector<Adapter::FramePlane> planes =
+        tight_planes(format, width, height, frame.channels > 0 ? frame.channels : kFrameChannels);
     if (decoded) {
-      return Adapter::checked_fixed_frame(
-          policy, static_cast<std::size_t>(width), static_cast<std::size_t>(height), camera.pitch,
-          std::array<std::size_t, 2>{static_cast<std::size_t>(camera.y_offset),
-                                     static_cast<std::size_t>(camera.uv_offset)});
+      const std::uint64_t at[2] = {camera.y_offset, camera.uv_offset};
+      for (std::size_t i = 0; i < planes.size(); ++i) {
+        planes[i] = {static_cast<std::size_t>(at[i]), camera.pitch};
+      }
     }
-    return Adapter::checked_fixed_frame(
-        policy, static_cast<std::size_t>(width), static_cast<std::size_t>(height),
-        static_cast<std::size_t>(
-            nv12 ? width : width * (frame.channels > 0 ? frame.channels : kFrameChannels)));
+    return Adapter::checked_fixed_frame(policy, static_cast<std::size_t>(width),
+                                        static_cast<std::size_t>(height), planes);
   };
   const auto [envelope_width, envelope_height] = Adapter::checked_envelope(*policy);
+  std::int64_t declared_width = 0, declared_height = 0;
   if (!frame.fixed) {
     // The port's bound: the Input's capacity as GStreamer's build resolves it (InputPolicy.cpp
     // resolve_shape_limits: the declared bound, else the declared or the seed's size), inside
-    // the stage's capacity envelope; the envelope when the build says nothing.
-    if (frame.width <= 0) {
+    // the stage's capacity envelope; the envelope when the build says nothing. A Resize says its
+    // own largest input (ResizeOptions, else the seed's size): that is its envelope.
+    declared_width = frame.width;
+    declared_height = frame.height;
+    if (frame.width <= 0 && !transform) {
       frame.width = frame.seed_width;
     }
-    if (frame.height <= 0) {
+    if (frame.height <= 0 && !transform) {
       frame.height = frame.seed_height;
     }
-    const auto bound = [nv12, nv16, yuyv](std::int64_t declared_bound, std::size_t envelope) {
+    const auto bound = [planar, nv16, yuyv](std::int64_t declared_bound, std::size_t envelope) {
       std::int64_t value = static_cast<std::int64_t>(envelope);
       if (declared_bound > 0 && declared_bound < value) {
         value = declared_bound;
       }
-      return nv12 || nv16 || yuyv ? value & ~std::int64_t{1}
-                                  : value; // a YUV frame's sizes are even
+      return planar || nv16 || yuyv ? value & ~std::int64_t{1}
+                                    : value; // a YUV frame's sizes are even
     };
     frame.width = bound(frame.width, envelope_width);
     frame.height = bound(frame.height, envelope_height);
@@ -1461,20 +1545,20 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
            ") is not one the stage takes: " + error->field + ": " + error->message;
   }
   Adapter::FixedFrame& request = std::get<Adapter::FixedFrame>(fixed);
-  const std::size_t planes = nv12 || nv16 ? 2U : 1U;
-  if (request.inputs.size() != planes || request.outputs.size() != 1U ||
-      request.inputs.front().shape.size() != 4U) {
+  const std::size_t planes = request.inputs.size();
+  if (planes != (nv16 ? 2U : tight_planes(format, 2, 2, 1).size()) ||
+      request.outputs.size() != written || request.inputs.front().shape.size() != 4U) {
     return "the frame's kernel request has other tensors than the frame's planes";
   }
-  if (!nv12 && frame.channels > 0 && request.inputs.front().shape[3] != frame.channels) {
+  if (!planar && frame.channels > 0 && request.inputs.front().shape[3] != frame.channels) {
     return std::string(frame.seed_width > 0 ? "the seed" : "the Input's declaration") + " has " +
-           std::to_string(frame.channels) + " channels where the model's " + format +
+           std::to_string(frame.channels) + " channels where " + route.owner() + "'s " + format +
            " input has " + std::to_string(request.inputs.front().shape[3]);
   }
   std::string unsupported;
   const std::shared_ptr<df::soc::Kernel> plain = plain_kernel(
       make_request_kernel("preproc", true, request.inputs, request.outputs, request.parameters),
-      planes, 1U, unsupported);
+      planes, written, unsupported);
   if (!plain) {
     return unsupported;
   }
@@ -1499,6 +1583,16 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   kernel.made = {plain};
   kernel.output = request.outputs.front();
   kernel.parameters = std::move(request.parameters);
+  if (const auto image = Adapter::checked_image_publication(*policy);
+      image &&
+      (written > 1U || stage.physical_outputs.front().size_bytes != planned.output_bytes)) {
+    // The image's surface as one buffer, its padding included: each plane a view at its place.
+    planned.output_bytes = stage.physical_outputs.front().size_bytes;
+    for (std::size_t i = 0; i < written; ++i) {
+      kernel.packed_outputs.push_back(
+          {request.outputs[i], image->planes[i].byte_offset, out_needs[i].storage_bytes});
+    }
+  }
   const std::uint64_t tensor_bytes = planned.output_bytes;
   if (const std::string why = pad_to_mla_input(next, out_needs.front(), planned); !why.empty()) {
     return why;
@@ -1528,15 +1622,18 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
     }
     route.frame_shape = {static_cast<std::int64_t>(planned.input_bytes)};
     route.planar_input = true;
-  } else if (nv12) {
+  } else if (planar) {
     // One port of bytes, the frame at the bound as it is: the luma plane at 0, the chroma
-    // plane behind its rows. A smaller frame's planes are written to the same two offsets.
+    // plane (I420: both) behind its rows. A smaller frame's planes are written to the same offsets.
     const std::size_t luma = static_cast<std::size_t>(frame.width * frame.height);
-    kernel.packed_inputs.push_back({request.inputs[0], 0U, in_needs[0].storage_bytes});
-    kernel.packed_inputs.push_back({request.inputs[1], luma, in_needs[1].storage_bytes});
     planned.input_bytes = luma + luma / 2U;
-    if (kernel.packed_inputs[0].bytes > luma || kernel.packed_inputs[1].bytes > luma / 2U) {
-      return "the NV12 frame's planes do not lie in the frame's bytes";
+    const std::vector<Adapter::FramePlane> at = tight_planes(format, frame.width, frame.height, 1);
+    for (std::size_t i = 0; i < planes; ++i) {
+      kernel.packed_inputs.push_back({request.inputs[i], at[i].offset, in_needs[i].storage_bytes});
+      if (kernel.packed_inputs[i].bytes >
+          (i + 1U < planes ? at[i + 1U].offset : planned.input_bytes) - at[i].offset) {
+        return "the " + format + " frame's planes do not lie in the frame's bytes";
+      }
     }
     // Where the chroma plane begins in the frame's buffer (luma bytes) is checked against the
     // kernel's plane alignment by soc::KernelOp when the Run is built (a packing the kernel's
@@ -1571,24 +1668,36 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   if (!frame.fixed) {
     // Each frame is run by its geometry's kernel: an RGB or BGR frame's extent on the bounded port
     // says its geometry; an NV12 frame's byte port does not, its stamp's user word does.
-    kernel.variants = nv12 ? DataflowModelStage::Kernel::Variants::ImageByWord
-                           : DataflowModelStage::Kernel::Variants::ImageByExtent;
+    kernel.variants = planar ? DataflowModelStage::Kernel::Variants::ImageByWord
+                             : DataflowModelStage::Kernel::Variants::ImageByExtent;
     auto frames = std::make_shared<DataflowFrames>();
     frames->policy = policy;
     frames->preproc_stage = planned;
     frames->bound_preprocess = *route.output.preprocess;
     frames->max_width = frame.width;
     frames->max_height = frame.height;
-    frames->envelope_width = static_cast<std::int64_t>(envelope_width);
-    frames->envelope_height = static_cast<std::int64_t>(envelope_height);
-    frames->channels = nv12 ? 0 : kernel.input.shape[3];
-    frames->nv12 = nv12;
+    const bool open = transform && declared_width > 0 && declared_height > 0;
+    frames->capacity_width = open ? declared_width : frame.width;
+    frames->capacity_height = open ? declared_height : frame.height;
+    // A Node of one size is asked for every frame within the capacity, and says its size.
+    const bool one_size = transform && !payload.image_transform->dynamic_input();
+    frames->envelope_width =
+        one_size ? frames->capacity_width : static_cast<std::int64_t>(envelope_width);
+    frames->envelope_height =
+        one_size ? frames->capacity_height : static_cast<std::int64_t>(envelope_height);
+    frames->channels = planar ? 0 : kernel.input.shape[3];
+    frames->planar = planar;
     frames->format = format;
+    frames->transform = transform;
     route.output.frames = frames.get();
     route.frames = std::move(frames);
   }
   const si::LogicalTensorStaticSpec& out = stage.logical_outputs.front();
-  if (last) {
+  if (const auto image = Adapter::checked_image_publication(*policy); last && image) {
+    describe_pulled(stage, out, TensorDType::UInt8, route.output);
+    describe_image(*image, *request_payload, route.output);
+    route.output.sample_label = route.output.route.name;
+  } else if (last) {
     // Without normalize, PreprocOptions::output_dtype "INT8" is the name of the image's own bytes,
     // 0 to 255, which the kernel writes as UInt8 (PreprocFrameAdapter.cpp): a pull gives them
     // under the published name, as GStreamer's.
@@ -1631,13 +1740,14 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
                          format + " frames, " + frame.from
                    : format + " frames of a size that may change with each push, up to " +
                          std::to_string(frame.width) + "x" + std::to_string(frame.height) +
-                         (nv12 ? " (the port's frame: its planes are two views of the port's "
-                                 "bytes)"
-                               : "") +
+                         (planar ? " (the port's frame: its planes are " +
+                                       std::string(planes == 2U ? "two" : "three") +
+                                       " views of the port's bytes)"
+                                 : "") +
                          ", a kernel per frame size; at the bound") +
       "; " + parameters_text(kernel.parameters) + "): " + std::to_string(planned.input_bytes) +
       " -> " + std::to_string(tensor_bytes) + " bytes" +
-      (kernel.packed_outputs.empty()
+      (kernel.packed_outputs.empty() || recipe.image_publication
            ? std::string()
            : " at the front of the MLA's input buffer of " + std::to_string(planned.output_bytes)) +
       (last ? ", output " + out.dtype + " " + dims_text(out.shape) + " " +
@@ -2838,7 +2948,9 @@ std::shared_ptr<const DataflowModelRoute> plan_dataflow_route_stages(
   // One tensor whose stage says no format in its caps has no TessSpec, as on GStreamer.
   planned->output.beyond_leaf = planned->output.frame_semantics || planned->output.format.empty() ||
                                 !planned->output.more.empty();
-  planned->output.caps = dataflow_output_caps(planned->output);
+  if (!planned->output.image) {
+    planned->output.caps = dataflow_output_caps(planned->output);
+  }
   return planned;
 }
 
@@ -2885,6 +2997,11 @@ plan_dataflow_model_route(const std::vector<std::shared_ptr<Node>>& route,
       return dynamic_cast<const NodeContractProvider*>(vertex.get()) != nullptr;
     });
     why->subject = "node " + (*node)->kind();
+    const auto* const image = dynamic_cast<const Preproc*>(node->get());
+    if (const auto* policy = image ? internal::ImageTransformAccess::policy(*image) : nullptr) {
+      constexpr const char* kNames[] = {"node Resize", "node ColorConvert", "node Normalization"};
+      why->subject = kNames[static_cast<std::size_t>(policy->mode)];
+    }
   }
   return planned;
 }
@@ -2918,7 +3035,7 @@ std::string bind_dataflow_model_input(const DataflowModelRoute& route, const Inp
   // The kernel reads the bytes as frames of the Model's format, whatever they are.
   const std::string frames = dataflow_frame_format(declared, binding);
   if (route.frame_input && !frames.empty() && frames != route.frame_format) {
-    return frames + " frames where the model reads " + route.frame_format +
+    return frames + " frames where " + route.owner() + " reads " + route.frame_format +
            " frames: declare and push " + route.frame_format +
            " frames, or set the Model's preprocess.color_convert.input_format to " + frames;
   }
@@ -2932,7 +3049,7 @@ std::string bind_dataflow_model_input(const DataflowModelRoute& route, const Inp
   // refuses that tensor by the same count of bytes).
   const std::string expected =
       input + " is " +
-      (route.planar_input ? std::string("an NV12 frame in ")
+      (route.planar_input ? "an " + route.frame_format + " frame in "
        : !route.inputs.empty()
            ? "its " + std::to_string(route.inputs.size()) + " tensors in one buffer of "
        : route.frames              ? "a frame of up to " + dims_text(want) + " in "
@@ -2944,14 +3061,12 @@ std::string bind_dataflow_model_input(const DataflowModelRoute& route, const Inp
                  std::to_string(route.input_padding) + " of the MLA's padding)"
            : std::string());
   const bool planes = binding.planes != DataflowInputBinding::Planes::None;
-  if (binding.is_record() ||
-      (planes && !(route.planar_input && binding.planes == DataflowInputBinding::Planes::Nv12))) {
+  if (binding.is_record() || (planes && !route.planar_input)) {
     return "an item of several tensors or planes where one dense tensor is expected; " + expected;
   }
   if (route.planar_input && !planes) {
-    return "a dense tensor where the model reads NV12 frames (a tensor with a Y and a UV "
-           "plane); " +
-           expected;
+    return "a dense tensor where " + std::string(route.owner()) + " reads " +
+           planar_text(route.frame_format) + "; " + expected;
   }
   // An A65 kernel reads through the CPU's address, in any memory.
   if (binding.spec.memory == df::MemoryKind::Host && (!route.kernel_input || route.ev74_input)) {
@@ -2993,12 +3108,16 @@ std::string bind_dataflow_model_input(const DataflowModelRoute& route, const Inp
     auto* spec = std::get_if<df::TensorSpec>(&binding.spec.payload);
     bool fits = spec && std::holds_alternative<df::Dense>(spec->layout) && spec->shape.rank != 0 &&
                 spec->shape.rank <= want.size();
-    const std::size_t lead = fits ? want.size() - spec->shape.rank : 0U;
+    // A GRAY8 image names no channel.
+    const std::size_t tail = fits && spec->shape.rank == 2U && want.back() == 1 ? 1U : 0U;
+    const std::size_t lead = fits ? want.size() - spec->shape.rank - tail : 0U;
     for (std::size_t i = 0; fits && i < want.size(); ++i) {
       // A changing size: the item's own height and width (a seed's, a first push's) bind
       // nothing; its other axes must be the frame's.
       const bool sized = route.frames && (i == kHeightAxis || i == kWidthAxis);
-      fits = i < lead ? want[i] == 1 : sized || spec->shape.dims[i - lead].contains(want[i]);
+      fits = i < lead || i + tail >= want.size()
+                 ? want[i] == 1
+                 : sized || spec->shape.dims[i - lead].contains(want[i]);
     }
     if (!fits) {
       return std::string(route.frames ? "a tensor that is not a frame the model's image stage "
@@ -3069,6 +3188,11 @@ void apply_dataflow_frame_semantics(const DataflowPulledTensor& pulled, Tensor& 
   }
   if (pulled.detection) {
     tensor.semantic.detection = pulled.detection;
+  }
+  if (pulled.image) {
+    tensor.semantic.image = pulled.image;
+    tensor.planes = pulled.planes;
+    tensor.route = {}; // a video frame's buffer names no tensor
   }
 }
 
@@ -3314,9 +3438,11 @@ const Tensor& dataflow_model_input_view(const DataflowModelRoute& route, const T
   }
   const std::vector<std::int64_t>& want = route.frames ? route.frame_shape : route.input_shape;
   if (!route.kernel_input || route.planar_input || tensor.shape.size() >= want.size() ||
-      tensor.shape.empty() || !tensor.is_dense() || !tensor.is_contiguous()) {
+      tensor.shape.empty() || !tensor.is_dense() ||
+      (!tensor.is_contiguous() && !(route.node && route.frame_input))) {
     return tensor;
   }
+  const bool padded = !tensor.is_contiguous(); // a frame's rows: copied into the slot tight
   // From the last axis: the tensor's own, or a unit axis that it leaves out.
   view = tensor;
   view.shape.assign(want.size(), 1);
@@ -3339,6 +3465,9 @@ const Tensor& dataflow_model_input_view(const DataflowModelRoute& route, const T
   std::int64_t stride = dtype_size(tensor.dtype);
   view.strides_bytes.assign(view.shape.size(), 0);
   for (std::size_t i = view.shape.size(); i-- > 0U;) {
+    if (padded && i == kHeightAxis) {
+      stride = tensor.strides_bytes[tensor.shape.size() == 2U ? 0U : tensor.shape.size() - 3U];
+    }
     view.strides_bytes[i] = stride;
     stride *= std::max<std::int64_t>(view.shape[i], 1);
   }
@@ -3607,7 +3736,7 @@ FrameGeometryOrWhy make_frame_geometry(const DataflowFrames& frames, std::uint64
   }
   auto fixed = Adapter::checked_fixed_frame(
       frames.policy, static_cast<std::size_t>(width), static_cast<std::size_t>(height),
-      static_cast<std::size_t>(frames.nv12 ? width : width * frames.channels));
+      tight_planes(frames.format, width, height, frames.channels));
   if (const auto* error = std::get_if<client::Error>(&fixed)) {
     return error->field + ": " + error->message;
   }
@@ -3621,8 +3750,8 @@ FrameGeometryOrWhy make_frame_geometry(const DataflowFrames& frames, std::uint64
       std::get<std::shared_ptr<df::soc::Kernel>>(std::move(made));
   const simaai::gst::TensorBufferPreprocessFacts* const facts =
       simaai::gst::tensor_buffer_preprocess_facts(request.facts);
-  const std::size_t planes = frames.nv12 ? 2U : 1U;
-  if (!facts || request.inputs.size() != planes || preproc->inputs().size() != planes) {
+  const std::size_t planes = request.inputs.size();
+  if (!facts || preproc->inputs().size() != planes) {
     return std::string("the frame's kernel request has other tensors than the frame's planes");
   }
   auto geometry = std::make_shared<DataflowFrames::Geometry>();
@@ -3633,8 +3762,8 @@ FrameGeometryOrWhy make_frame_geometry(const DataflowFrames& frames, std::uint64
     DataflowModelStage stage = frames.preproc_stage;
     DataflowModelStage::Kernel& kernel = std::get<DataflowModelStage::Kernel>(stage.kind);
     kernel.parameters = std::move(request.parameters);
-    if (frames.nv12) {
-      // The planes at the port's two offsets, each as long as this frame's.
+    if (frames.planar) {
+      // The planes at the port's offsets, each as long as this frame's.
       for (std::size_t i = 0; i < planes; ++i) {
         kernel.packed_inputs[i].tensor = request.inputs[i];
         kernel.packed_inputs[i].bytes = df::slot_bytes(preproc->inputs()[i]);
@@ -3946,6 +4075,7 @@ private:
 std::uint64_t dataflow_frame_word(const DataflowModelRoute& route, const Tensor& tensor,
                                   const char* where) {
   const DataflowFrames& frames = *route.frames;
+  const char* const image_stage = route.node ? "the Node" : "the model's image preproc stage";
   const auto refuse = [where](const std::string& why) {
     pipeline_internal::error_util::throw_session_error(error_codes::kInputShape,
                                                        std::string(where) + ": " + why);
@@ -3956,25 +4086,33 @@ std::uint64_t dataflow_frame_word(const DataflowModelRoute& route, const Tensor&
     refuse("simaai::neat::Tensor image format mismatch");
   }
   std::int64_t width = 0, height = 0;
-  if (frames.nv12) {
-    const Plane* const luma = tensor.try_plane(PlaneRole::Y);
-    if (tensor.dtype != TensorDType::UInt8 || !tensor.is_nv12() || !luma ||
-        luma->shape.size() < 2U) {
-      refuse("a tensor that is not an NV12 frame (UInt8, a Y and a UV plane) where the model "
-             "reads NV12 frames (Dataflow backend)");
+  if (frames.planar) {
+    if (!is_planar_frame(tensor, frames.format)) {
+      refuse("a tensor that is not " + planar_text(frames.format) + " where " + route.owner() +
+             " reads " + frames.format + " frames (Dataflow backend)");
     }
+    if (frames.transform) { // GStreamer checks the colour in the frame's caps
+      const std::string& color = tensor.semantic.image ? tensor.semantic.image->color_space : "";
+      if (const auto error = DataflowFrames::Adapter::accepts_color(
+              *frames.policy, color.empty() ? nullptr : color.c_str())) {
+        refuse("a frame of colour " + color + " where the Node reads another (" + error->message +
+               "): set color.range and color.matrix in the Node's options to the frame's");
+      }
+    }
+    const Plane* const luma = tensor.try_plane(PlaneRole::Y);
     height = luma->shape[0];
     width = luma->shape[1];
   } else {
     const std::size_t rank = tensor.shape.size();
     const std::size_t lead = rank == 4U ? 1U : 0U;
     if (tensor.is_composite() || tensor.dtype != TensorDType::UInt8 || !tensor.is_dense() ||
-        (rank != 3U && rank != 4U) || (rank == 4U && tensor.shape[0] != 1) ||
-        tensor.shape[lead + 2U] != frames.channels) {
+        (rank != 3U && rank != 4U && (rank != 2U || frames.channels != 1)) ||
+        (rank == 4U && tensor.shape[0] != 1) ||
+        (rank != 2U && tensor.shape[lead + 2U] != frames.channels)) {
       refuse("a tensor that is not a packed UInt8 " + frames.format +
              " frame of shape [height, width, " + std::to_string(frames.channels) +
-             "] (or with a batch axis of 1 in front), which is what the model's image preproc "
-             "stage reads (Dataflow backend)");
+             "] (or with a batch axis of 1 in front), which is what " + image_stage +
+             " reads (Dataflow backend)");
     }
     height = tensor.shape[lead];
     width = tensor.shape[lead + 1U];
@@ -3994,17 +4132,21 @@ std::uint64_t dataflow_frame_word(const DataflowModelRoute& route, const Tensor&
                                                         static_cast<int>(capacity)),
         {}, pipeline_internal::shape_limit_fix_hint(axis, static_cast<int>(actual)));
   };
-  if (width > frames.max_width) {
-    above("width", width, frames.max_width);
+  if (width > frames.capacity_width) {
+    above("width", width, frames.capacity_width);
   }
-  if (height > frames.max_height) {
-    above("height", height, frames.max_height);
+  if (height > frames.capacity_height) {
+    above("height", height, frames.capacity_height);
   }
   if (width <= 0 || height <= 0 || width > frames.envelope_width ||
       height > frames.envelope_height) {
-    refuse("a frame of " + std::to_string(width) + "x" + std::to_string(height) +
-           " where the model's image preproc stage takes frames up to " +
-           std::to_string(frames.envelope_width) + "x" + std::to_string(frames.envelope_height) +
+    if (frames.transform && width > 0 && height > 0) {
+      refuse(pipeline_internal::resize_bound_exceeded_message(width, height, frames.envelope_width,
+                                                              frames.envelope_height));
+    }
+    refuse("a frame of " + std::to_string(width) + "x" + std::to_string(height) + " where " +
+           image_stage + " takes frames up to " + std::to_string(frames.envelope_width) + "x" +
+           std::to_string(frames.envelope_height) +
            " (the capacity it is prepared for): push frames within that size (Dataflow "
            "backend)");
   }
@@ -4020,58 +4162,66 @@ std::uint64_t dataflow_frame_word(const DataflowModelRoute& route, const Tensor&
   }
   if (const std::string* why = std::get_if<std::string>(&found)) {
     refuse("a " + std::to_string(width) + "x" + std::to_string(height) + " " + frames.format +
-           " frame is not one the model's image preproc stage takes: " + *why +
-           " (Dataflow backend)");
+           " frame is not one " + image_stage + " takes: " + *why + " (Dataflow backend)");
   }
   frames.passed.store(word, std::memory_order_relaxed);
   return word;
 }
 
 bool dataflow_planar_frame_wraps(const DataflowModelRoute& route, const Tensor& tensor) {
-  const DataflowFrames& frames = *route.frames;
-  const Plane* const luma = tensor.try_plane(PlaneRole::Y);
-  const Plane* const chroma = tensor.try_plane(PlaneRole::UV);
-  const auto tight = [](const Plane& plane, std::int64_t rows, std::int64_t row_bytes) {
-    return plane.shape.size() >= 2U && plane.shape[0] == rows && plane.shape[1] == row_bytes &&
-           (plane.strides_bytes.empty() || plane.strides_bytes[0] == row_bytes) &&
-           (plane.strides_bytes.size() < 2U || plane.strides_bytes[1] == 1);
+  const std::vector<DataflowModelStage::View>& views =
+      std::get<DataflowModelStage::Kernel>(route.frames->preproc_stage.kind).packed_inputs;
+  const auto same = [&](PlaneRole role, const DataflowModelStage::View& view) {
+    const Plane* const plane = tensor.try_plane(role);
+    const std::int64_t rows = view.tensor.shape[1];
+    const std::int64_t row_bytes = view.tensor.shape[2] * view.tensor.shape[3];
+    return plane && plane->byte_offset == static_cast<std::int64_t>(view.offset) &&
+           plane->shape.size() >= 2U && plane->shape[0] == rows && plane->shape[1] == row_bytes &&
+           (plane->strides_bytes.empty() || plane->strides_bytes[0] == row_bytes) &&
+           (plane->strides_bytes.size() < 2U || plane->strides_bytes[1] == 1);
   };
-  const std::int64_t width = frames.max_width, height = frames.max_height;
-  return luma && chroma && tensor.byte_offset == 0 && luma->byte_offset == 0 &&
-         tight(*luma, height, width) && tight(*chroma, height / 2, width) &&
-         chroma->byte_offset == width * height;
+  return tensor.byte_offset == 0 && same(PlaneRole::Y, views[0]) &&
+         (views.size() == 2U ? same(PlaneRole::UV, views[1])
+                             : same(PlaneRole::U, views[1]) && same(PlaneRole::V, views[2]));
 }
 
 bool copy_dataflow_planar_frame(const DataflowModelRoute& route, const Tensor& tensor,
                                 std::span<std::byte> slot) {
   const DataflowFrames& frames = *route.frames;
-  std::optional<Nv12Mapped> mapped;
+  // The port's offsets (the frame at the bound as it is); this frame's rows tight at each.
+  const std::vector<DataflowModelStage::View>& views =
+      std::get<DataflowModelStage::Kernel>(frames.preproc_stage.kind).packed_inputs;
+  std::size_t next = 0;
+  const auto copy = [&](const std::uint8_t* from, std::int64_t stride, int row_bytes, int rows) {
+    const std::size_t at = views[next].offset, row = static_cast<std::size_t>(row_bytes);
+    const std::size_t end = ++next < views.size() ? views[next].offset : slot.size();
+    if (!from || row_bytes <= 0 || rows <= 0 || end > slot.size() || end < at ||
+        end - at < row * static_cast<std::size_t>(rows)) {
+      return false;
+    }
+    auto* const to = reinterpret_cast<std::uint8_t*>(slot.data()) + at;
+    for (std::size_t r = 0; r < static_cast<std::size_t>(rows); ++r) {
+      std::memcpy(to + r * row, from + r * static_cast<std::size_t>(stride), row);
+    }
+    return true;
+  };
   try {
-    mapped = tensor.map_nv12_read();
+    if (frames.format == "I420") {
+      const std::optional<I420Mapped> mapped = tensor.map_i420_read();
+      return mapped && [&](const I420View& v) {
+        return copy(v.y, v.y_stride, v.width, v.height) &&
+               copy(v.u, v.u_stride, v.width / 2, v.height / 2) &&
+               copy(v.v, v.v_stride, v.width / 2, v.height / 2);
+      }(mapped->view);
+    }
+    const std::optional<Nv12Mapped> mapped = tensor.map_nv12_read();
+    return mapped && [&](const Nv12View& v) {
+      return copy(v.y, v.y_stride, v.width, v.height) &&
+             copy(v.uv, v.uv_stride, v.width, v.height / 2);
+    }(mapped->view);
   } catch (const std::exception&) {
     return false;
   }
-  if (!mapped) {
-    return false;
-  }
-  const Nv12View& view = mapped->view;
-  const auto width = static_cast<std::size_t>(view.width);
-  const auto height = static_cast<std::size_t>(view.height);
-  // The port's two offsets (the frame at the bound as it is); this frame's rows tight at each.
-  const std::size_t chroma_at = static_cast<std::size_t>(frames.max_width * frames.max_height);
-  if (!view.y || !view.uv || width == 0U || height == 0U || width * height > chroma_at ||
-      slot.size() < chroma_at || slot.size() - chroma_at < width * (height / 2U)) {
-    return false;
-  }
-  auto* const to = reinterpret_cast<std::uint8_t*>(slot.data());
-  for (std::size_t row = 0; row < height; ++row) {
-    std::memcpy(to + row * width, view.y + row * static_cast<std::size_t>(view.y_stride), width);
-  }
-  for (std::size_t row = 0; row < height / 2U; ++row) {
-    std::memcpy(to + chroma_at + row * width,
-                view.uv + row * static_cast<std::size_t>(view.uv_stride), width);
-  }
-  return true;
 }
 
 #endif // SIMANEAT_WITH_DATAFLOW_SOC_KERNELS

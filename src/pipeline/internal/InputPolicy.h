@@ -80,6 +80,14 @@ validate_shape_limits(const InputStreamOptions::ResolvedShapeLimits& limits);
 // Stable, actionable diagnostics shared by graph preflight and runtime input admission.
 std::string shape_limit_exceeded_message(const std::string& where, const std::string& dimension,
                                          int actual, int limit);
+inline std::string resize_bound_exceeded_message(std::int64_t width, std::int64_t height,
+                                                 std::int64_t max_width, std::int64_t max_height) {
+  return "Resize input " + std::to_string(width) + "x" + std::to_string(height) +
+         " exceeds the prepared maximum of " + std::to_string(max_width) + "x" +
+         std::to_string(max_height) +
+         ". Set ResizeOptions.max_input_width or max_input_height before building the graph. "
+         "Unset limits use the first prepared input dimensions.";
+}
 std::string shape_limit_fix_hint(const std::string& dimension, int required_minimum);
 
 int default_depth_for_image_format(const std::string& fmt, int fallback = -1);

@@ -342,11 +342,10 @@ std::string node_fact(const std::string& kind) {
            "(cv::imdecode for a JPEG) and push each frame, Tensor::from_cv_mat, into an Input";
   }
   if (one_of({"VideoConvert", "VideoScale", "CapsRaw"})) {
-    return "it is a GStreamer converter: a Model converts and resizes its input itself "
-           "(Model::Options::preprocess); without a Model, nodes::Preproc does both on the EV74 "
-           "for RGB, BGR and NV12 frames in DSP memory (PreprocOptions: output_shape, "
-           "output_img_type, output_dtype \"INT8\", normalize and tessellate false); convert "
-           "frames of other formats before their push";
+    return std::string(kind == "CapsRaw" ? "it states the format and size of a GStreamer stream"
+                                         : "it is a GStreamer converter") +
+           ": use nodes::ColorConvert to change the format and nodes::Resize to change the size; "
+           "both run on the EV74";
   }
   if (kind == "VideoRate") {
     return "it limits the frame rate with a GStreamer element: set the rate at the camera "
@@ -635,14 +634,6 @@ Qualification qualify(const DataflowGraphView& view) {
       kind[vertex] = Kind::Queue;
     } else if (dataflow_has_model_route() &&
                dynamic_cast<const NodeContractProvider*>(node.get())) {
-      const auto* const image = dynamic_cast<const simaai::neat::Preproc*>(node.get());
-      if (image && internal::ImageTransformAccess::policy(*image)) {
-        decline("node " + node_text(*node),
-                "it is a Resize, ColorConvert or Normalization of the program's own, which this "
-                "backend does not run: a Model resizes, converts and normalizes its input in its "
-                "own preprocess (Model::Options::preprocess)");
-        return q;
-      }
       // A Node that describes what it runs, a Model's or the program's own: a stage.
       kind[vertex] = Kind::Fragment;
       fragments.push_back(vertex);
@@ -2842,13 +2833,28 @@ bool plan_dataflow_input_route(DataflowInputConfig& input,
                                const std::vector<std::shared_ptr<Node>>& route,
                                const GraphOptions& options, std::span<const Tensor> seed,
                                DataflowNotCarried* why) {
-  if (input.node && !seed.empty()) { // an own Preproc may leave its input's size and format open
+  if (input.node) { // an own Preproc may leave its input's size and format open
     try {
-      session_build_apply_input_contract(route,
-                                         sample_from_tensors(TensorList(seed.begin(), seed.end())));
+      if (!seed.empty()) {
+        session_build_apply_input_contract(
+            route, sample_from_tensors(TensorList(seed.begin(), seed.end())));
+      } else { // what the Input declares
+        std::vector<std::shared_ptr<Node>> nodes = route;
+        session_build_apply_derived_input_contracts(&nodes);
+        if (std::any_of(route.begin(), route.end(), [](const auto& node) {
+              const auto* const image = dynamic_cast<const Preproc*>(node.get());
+              return image && internal::ImageTransformAccess::policy(*image) &&
+                     image->options().input_width() <= 0;
+            })) {
+          why->code = error_codes::kInputShape; // the first push says the size and the format
+          return false;
+        }
+      }
     } catch (const std::exception& error) { // the Node says what the tensor lacks
-      *why = {error_codes::kInputShape,
-              "the tensor given to Input " + dataflow_names_text(input.names), error.what()};
+      *why = {seed.empty() ? error_codes::kPipelineShape : error_codes::kInputShape,
+              (seed.empty() ? "a frame as declared by Input " : "the tensor given to Input ") +
+                  dataflow_names_text(input.names),
+              error.what()};
       return false;
     }
   }
@@ -2857,6 +2863,11 @@ bool plan_dataflow_input_route(DataflowInputConfig& input,
   // fragment (Auto), or as declared.
   input.model =
       plan_dataflow_model_route(route, options, input.input, seed, why, nullptr, {}, input.node);
+  if (input.model && input.model->frame_input && !input.model->input_shape.empty() &&
+      !input.input.shape.empty()) { // a pushed frame gets the stage's batch axis before its check
+    input.input.shape = input.model->input_shape;
+    input.input.max_shape.clear();
+  }
   if (input.model && input.model->ev74_input) {
     // In front of a kernel on the EV74 the pool is linux,cma whatever was declared: the EV74
     // reaches no other memory. A pushed tensor of the DMS heap is copied into a slot.

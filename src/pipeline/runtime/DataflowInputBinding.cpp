@@ -253,7 +253,8 @@ std::optional<DataflowInputBinding> bind_dataflow_input(const InputOptions& decl
   }
   const std::optional<ImageSpec::PixelFormat> fmt = image_format(declared, tensor);
   if (fmt == ImageSpec::PixelFormat::NV16) {
-    *why = "it is an NV16 input, where an image input is NV12, I420 or a packed format";
+    *why = std::string("it is an NV16 input, which this backend takes from cameras only: ") +
+           kNv16AsNv12;
     return std::nullopt;
   }
   const bool nv12 = fmt == ImageSpec::PixelFormat::NV12;

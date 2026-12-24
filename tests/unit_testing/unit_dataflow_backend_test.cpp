@@ -493,7 +493,7 @@ void build_errors() {
     g.add(nodes::Output());
     require_refused(g, error_codes::kPipelineShape,
                     "Graph::build: node VideoConvert is not carried by the Dataflow backend: it is "
-                    "a GStreamer converter: a Model converts and resizes its input itself ",
+                    "a GStreamer converter: use nodes::ColorConvert to change the format ",
                     "Hint: To run this program on the GStreamer backend, ");
   }
   // A fan-out to two outputs builds (unit_dataflow_endpoints_test).

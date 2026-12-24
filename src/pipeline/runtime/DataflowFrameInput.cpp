@@ -221,7 +221,7 @@ DataflowPushOutcome DataflowInputPort::device_push_planes(const DataflowPushItem
   } else if (!copy_dataflow_planar_frame(route, frame, loan.bytes())) {
     dataflow_codec::throw_input_shape(
         std::string(where) +
-        ": the NV12 frame's planes could not be read for the copy (Dataflow backend)");
+        ": the frame's planes could not be read for the copy (Dataflow backend)");
   }
   df::Extent extent;
   extent.rank = 1;

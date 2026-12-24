@@ -2016,35 +2016,9 @@ apply_kernel_publication_views(const StageStaticSpec& stage,
     if (payload.image_fps_num > 0)
       gst_caps_set_simple(source, "framerate", GST_TYPE_FRACTION, payload.image_fps_num,
                           payload.image_fps_den, nullptr);
-    if (payload.image_transform && published.planes.size() > 1) {
-      GstVideoColorimetry color{};
-      color.range = payload.image_transform->color.range == ImageYuvRange::Full
-                        ? GST_VIDEO_COLOR_RANGE_0_255
-                        : GST_VIDEO_COLOR_RANGE_16_235;
-      color.matrix = payload.image_transform->color.matrix == ImageColorMatrix::Bt601
-                         ? GST_VIDEO_COLOR_MATRIX_BT601
-                         : GST_VIDEO_COLOR_MATRIX_BT709;
-      if (!payload.image_transform->colorimetry.empty())
-        gst_video_colorimetry_from_string(&color, payload.image_transform->colorimetry.c_str());
-      gchar* name = gst_video_colorimetry_to_string(&color);
-      if (name) {
-        gst_caps_set_simple(source, "colorimetry", G_TYPE_STRING, name, nullptr);
-        g_free(name);
-      }
-      const auto& siting = payload.image_transform->color.output_siting;
-      auto site = GST_VIDEO_CHROMA_SITE_UNKNOWN;
-      if (siting[0] == ImageChromaSiting::Cosited)
-        site = GstVideoChromaSite(site | GST_VIDEO_CHROMA_SITE_H_COSITED);
-      if (siting[1] == ImageChromaSiting::Cosited)
-        site = GstVideoChromaSite(site | GST_VIDEO_CHROMA_SITE_V_COSITED);
-      if (site == GST_VIDEO_CHROMA_SITE_UNKNOWN)
-        site = GST_VIDEO_CHROMA_SITE_NONE;
-      gchar* chroma = gst_video_chroma_site_to_string(site);
-      if (chroma) {
-        gst_caps_set_simple(source, "chroma-site", G_TYPE_STRING, chroma, nullptr);
-        g_free(chroma);
-      }
-    }
+    image_color_caps(published, payload, [source](const char* field, const char* text) {
+      gst_caps_set_simple(source, field, G_TYPE_STRING, text, nullptr);
+    });
   }
   if (!source && !processcvu_primary_output_uses_packed_caps_from_payload_local(payload) &&
       contract->logical_outputs.size() == 1 && contract->output_order.size() <= 1) {
@@ -2313,6 +2287,40 @@ prepare_kernel_stage_recipes(SimaPluginStaticManifest* manifest,
   }
   *manifest = std::move(candidate);
   return {};
+}
+
+void image_color_caps(const ::simaai::scheduler::client::TensorStageImagePublication& published,
+                      const ProcessCvuStagePayload& payload,
+                      const std::function<void(const char* field, const char* text)>& set) {
+  if (!payload.image_transform || published.planes.size() < 2)
+    return;
+  GstVideoColorimetry color{};
+  color.range = payload.image_transform->color.range == ImageYuvRange::Full
+                    ? GST_VIDEO_COLOR_RANGE_0_255
+                    : GST_VIDEO_COLOR_RANGE_16_235;
+  color.matrix = payload.image_transform->color.matrix == ImageColorMatrix::Bt601
+                     ? GST_VIDEO_COLOR_MATRIX_BT601
+                     : GST_VIDEO_COLOR_MATRIX_BT709;
+  if (!payload.image_transform->colorimetry.empty())
+    gst_video_colorimetry_from_string(&color, payload.image_transform->colorimetry.c_str());
+  gchar* name = gst_video_colorimetry_to_string(&color);
+  if (name) {
+    set("colorimetry", name);
+    g_free(name);
+  }
+  const auto& siting = payload.image_transform->color.output_siting;
+  auto site = GST_VIDEO_CHROMA_SITE_UNKNOWN;
+  if (siting[0] == ImageChromaSiting::Cosited)
+    site = GstVideoChromaSite(site | GST_VIDEO_CHROMA_SITE_H_COSITED);
+  if (siting[1] == ImageChromaSiting::Cosited)
+    site = GstVideoChromaSite(site | GST_VIDEO_CHROMA_SITE_V_COSITED);
+  if (site == GST_VIDEO_CHROMA_SITE_UNKNOWN)
+    site = GST_VIDEO_CHROMA_SITE_NONE;
+  gchar* chroma = gst_video_chroma_site_to_string(site);
+  if (chroma) {
+    set("chroma-site", chroma);
+    g_free(chroma);
+  }
 }
 
 ::simaai::scheduler::client::Status

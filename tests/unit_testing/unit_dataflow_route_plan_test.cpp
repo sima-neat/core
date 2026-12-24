@@ -54,7 +54,6 @@
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "nodes/sima/Preproc.h"
-#include "nodes/sima/internal/ImageTransformPolicy.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/GraphOptions.h"
@@ -734,11 +733,6 @@ void image(const Yolo& y) {
     a.manifest.stages[0].logical_outputs.resize(1);
     declines(a, "is an image stage with per-frame geometry", "the image preproc behind the MLA");
   }
-  declines(pre_stage([](si::StageStaticSpec& s) {
-             s.processcvu.image_transform =
-                 std::make_shared<const internal::ImageTransformPolicy>();
-           }),
-           "is an image frontend", "an image frontend");
   declines(pre_stage([](si::StageStaticSpec& s) { s.processcvu.input_img_type = "I420"; }),
            "only packed RGB and BGR frames and NV12 frames", "I420 frames");
   declines(pre_stage([](si::StageStaticSpec& s) { s.processcvu.batch_size = 2; }),

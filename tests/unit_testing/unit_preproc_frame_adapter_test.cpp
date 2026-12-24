@@ -840,7 +840,9 @@ void decoder_fixed_frame_request() {
       // Dataflow: the fixed frame at the decoder's pitch and plane offsets.
       const auto policy = take(PreprocProbe::check_policy(cfg));
       const auto fixed = take(lower::PreprocFrameAdapter::checked_fixed_frame(
-          policy, size.width, size.height, size.pitch, std::array<std::size_t, 2>{0, uv_offset}));
+          policy, size.width, size.height,
+          std::array<lower::PreprocFrameAdapter::FramePlane, 2>{
+              {{0, size.pitch}, {uv_offset, size.pitch}}}));
       require(bound.inputs.size() == 2 && fixed.inputs.size() == 2,
               (row + ": two planes on both paths").c_str());
       // The packet each path gives the EV74 for the same buffers (the planes of one buffer at
@@ -904,7 +906,7 @@ void decoder_fixed_frame_request() {
   cfg->input_img_type = "NV16";
   const auto policy = take(PreprocProbe::check_policy(cfg));
   const auto overlap = lower::PreprocFrameAdapter::checked_fixed_frame(
-      policy, 8, 8, 16, std::array<std::size_t, 2>{0, 16 * 4});
+      policy, 8, 8, std::array<lower::PreprocFrameAdapter::FramePlane, 2>{{{0, 16}, {16 * 4, 16}}});
   const auto* error = std::get_if<rt::Error>(&overlap);
   require(error && error->field == "input.planes", "an overlapping chroma plane was admitted");
   std::cout << "Decoder NV12/NV16 fixed frame request equals bind's PASS\n";

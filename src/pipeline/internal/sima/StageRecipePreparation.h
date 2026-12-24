@@ -11,8 +11,10 @@
 
 namespace simaai::scheduler::client {
 struct TensorStagePublication;
-}
+struct TensorStageImagePublication;
+} // namespace simaai::scheduler::client
 
+#include <functional>
 #include <optional>
 #include <string>
 
@@ -41,6 +43,12 @@ bool resolve_graph_processcvu_tiled_channel_encoding(const std::string&, bool c1
     SimaPluginStaticManifest*, const std::optional<SimaPluginStaticManifest>& original_manifest,
     const std::vector<PipelineElementSpec>&, const std::vector<std::string>& model_source_paths,
     const NameTransform&);
+
+// The colour fields of the caps of a planar image that a stage publishes (none of a packed one's);
+// a fact that the stage does not know is "unknown" (0). Needs no gst_init.
+void image_color_caps(const ::simaai::scheduler::client::TensorStageImagePublication&,
+                      const ProcessCvuStagePayload&,
+                      const std::function<void(const char* field, const char* text)>& set);
 
 // Freeze public metadata only after the final allocation bindings exist.
 ::simaai::scheduler::client::Status finalize_stage_publications(SimaPluginStaticManifest*);

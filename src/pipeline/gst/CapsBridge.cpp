@@ -14,7 +14,6 @@
 #include <vector>
 
 namespace simaai::neat::pipeline_internal {
-namespace {
 
 simaai::neat::ImageSpec::PixelFormat pixel_format_from_gst(GstVideoFormat fmt) {
   switch (fmt) {
@@ -36,6 +35,8 @@ simaai::neat::ImageSpec::PixelFormat pixel_format_from_gst(GstVideoFormat fmt) {
     return simaai::neat::ImageSpec::PixelFormat::UNKNOWN;
   }
 }
+
+namespace {
 
 TensorDType dtype_from_tensor_format(const std::string& fmt) {
   std::string s;

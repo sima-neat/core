@@ -831,6 +831,9 @@ Sample pulled_sample(const DataflowInputBinding& binding,
     codec::say_media(binding.semantic, out);
   }
   fill_pulled(binding, owned, message, envelope, out.tensors);
+  if (binding.pulled && binding.pulled->image) {
+    codec::say_media(out.tensors.front().semantic, out);
+  }
   pipeline_internal::apply_pulled_stamp(envelope->stamp, out);
   return out;
 }

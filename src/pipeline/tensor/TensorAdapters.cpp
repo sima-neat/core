@@ -31,6 +31,7 @@
 #include "pipeline/TensorAdapters.h"
 
 #include "pipeline/EncodedSampleUtil.h"
+#include "pipeline/internal/CapsBridge.h"
 #include "pipeline/internal/GstDiagnosticsUtil.h"
 #include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/TensorUtil.h" // make_gst_sample_storage()
@@ -54,6 +55,7 @@
 namespace simaai::neat {
 
 using simaai::neat::pipeline_internal::dtype_bytes;
+using simaai::neat::pipeline_internal::pixel_format_from_gst;
 using simaai::neat::pipeline_internal::upper_copy;
 
 namespace {
@@ -61,27 +63,6 @@ namespace {
 //==============================================================================
 // Small helpers
 //==============================================================================
-
-ImageSpec::PixelFormat pixel_format_from_gst(GstVideoFormat fmt) {
-  switch (fmt) {
-  case GST_VIDEO_FORMAT_RGB:
-    return ImageSpec::PixelFormat::RGB;
-  case GST_VIDEO_FORMAT_BGR:
-    return ImageSpec::PixelFormat::BGR;
-  case GST_VIDEO_FORMAT_GRAY8:
-    return ImageSpec::PixelFormat::GRAY8;
-  case GST_VIDEO_FORMAT_NV12:
-    return ImageSpec::PixelFormat::NV12;
-  case GST_VIDEO_FORMAT_YUY2:
-    return simaai::neat::ImageSpec::PixelFormat::YUYV;
-  case GST_VIDEO_FORMAT_NV16:
-    return ImageSpec::PixelFormat::NV16;
-  case GST_VIDEO_FORMAT_I420:
-    return ImageSpec::PixelFormat::I420;
-  default:
-    return ImageSpec::PixelFormat::UNKNOWN;
-  }
-}
 
 /**
  * Create a 2D plane descriptor.

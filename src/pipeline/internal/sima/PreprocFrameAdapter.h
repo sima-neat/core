@@ -9,6 +9,7 @@
 #include <atomic>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <simaai/scheduler/client/frame_adapter.h>
 namespace simaai::neat::pipeline_internal::sima::kernel_lowering {
@@ -36,26 +37,28 @@ public:
   static rt::Result<simaai::gst::TensorBufferPreprocessFactsOwner> checked_initial_preprocess_facts(
       std::shared_ptr<const CheckedPolicy>,
       const simaai::gst::TensorBufferPreprocessFacts* upstream = nullptr);
-  // The stage as one kernel request at one packed frame geometry, for a backend that runs it
+  // The stage as one kernel request at one frame geometry, for a backend that runs it
   // without a frame adapter (Dataflow, at a size fixed when the input binds): the request the
   // geometry variant gives the Kernels package for such a frame (bind's cold path with no ROI
   // metadata and no video meta: the same input_specs, static_parameters, parameters and
-  // prepare_publication), checked, with the facts published with every frame of it. `row_stride`
-  // is the frame's row pitch in bytes: of the one plane of a packed format, or of both planes of
-  // an NV12 or NV16 frame held as one buffer. `planes`, for such a frame, are where its luma and
-  // chroma planes begin in that buffer (a decoder's layout, as its video meta states it); unset:
-  // the chroma plane follows the luma plane at once. Cold; opens no session and retains no frame
-  // or adapter state.
+  // prepare_publication), checked, with the facts published with every frame of it. `planes`: where
+  // each of the format's planes begins in the frame's one buffer, in order, and its row pitch (a
+  // decoder's layout, as its video meta states it). A ColorConvert or Normalization takes the one
+  // size it is prepared for. Cold; opens no session and retains no frame or adapter state.
+  struct FramePlane {
+    std::size_t offset = 0, pitch = 0;
+  };
   struct FixedFrame {
     std::vector<rt::TensorSpec> inputs, outputs;
     std::vector<rt::Parameter> parameters;
     rt::KernelExecutable executable;
     simaai::gst::TensorBufferPreprocessFactsOwner facts;
   };
-  static rt::Result<FixedFrame>
-  checked_fixed_frame(std::shared_ptr<const CheckedPolicy>, std::size_t width, std::size_t height,
-                      std::size_t row_stride,
-                      std::optional<std::array<std::size_t, 2>> planes = std::nullopt);
+  static rt::Result<FixedFrame> checked_fixed_frame(std::shared_ptr<const CheckedPolicy>,
+                                                    std::size_t width, std::size_t height,
+                                                    std::span<const FramePlane> planes);
+  // What parse_caps asks of the colour that a planar or YUYV frame states ("": it states none).
+  static rt::Status accepts_color(const CheckedPolicy&, const char* colorimetry);
   // The capacity envelope of the checked policy: the largest frame the stage takes (width,
   // height), which input_specs holds every frame against.
   static std::pair<std::size_t, std::size_t> checked_envelope(const CheckedPolicy&);

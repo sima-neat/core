@@ -1264,6 +1264,17 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   simaneat_add_backend_pair(unit_dataflow_nodes_test)
 endif()
 
+if (SIMANEAT_DATAFLOW_LINKED AND
+    NOT unit_dataflow_image_nodes_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  simaneat_backend_pair_args(unit_dataflow_image_nodes_test _pair_args)
+  add_pipeline_test(unit_dataflow_image_nodes_test LOCK_ACCELERATOR
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_image_nodes_test.cpp
+    ARGS ${_pair_args})
+  set_tests_properties(unit_dataflow_image_nodes_test PROPERTIES TIMEOUT 300)
+  set_property(TEST unit_dataflow_image_nodes_test APPEND PROPERTY LABELS "e2e;dataflow")
+  simaneat_add_backend_pair(unit_dataflow_image_nodes_test)
+endif()
+
 # the MLA-only model route on the Dataflow backend (Feed -> MlaOp -> Fetch), against GStreamer's
 # record (simaneat_add_backend_pair), on the public API only. It needs the MLA and a compiled model
 # (--mla-model, SIMA_RESNET50_TAR or SIMA_TEST_MLA_ONLY_MODEL). The row `padding` runs once more,

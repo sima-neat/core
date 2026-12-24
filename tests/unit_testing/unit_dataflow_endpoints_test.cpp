@@ -945,8 +945,8 @@ void refusals_name_a_way_out() {
   floats_in.shape = {16};
   floats_in.dtype = TensorDType::Float32;
   const char* const converts =
-      "it is a GStreamer converter: a Model converts and resizes its input itself "
-      "(Model::Options::preprocess); without a Model, nodes::Preproc does both on the EV74";
+      "it is a GStreamer converter: use nodes::ColorConvert to change the format and "
+      "nodes::Resize to change the size; both run on the EV74";
   const char* const reads = "this backend reads no files and no HTTP streams: read them in the "
                             "program (cv::imread for an image) and push each frame";
   const char* const decodes = "this backend decodes the stream of a camera only: decode in the "

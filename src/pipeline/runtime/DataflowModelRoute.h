@@ -125,11 +125,14 @@
 //         error below the envelope.
 //     An NV12 frame is one port of bytes, the two planes views of it at fixed offsets
 //     (soc::KernelOp::Options::Packing): a frame of the port's size, its chroma plane behind its
-//     luma plane, is wrapped; a smaller one is copied to those offsets. I420 and the other planar
-//     formats, an image frontend and a batched (ROI) stage are not carried (the plan says so);
+//     luma plane, is wrapped; a smaller one is copied to those offsets. A batched (ROI) stage is
+//     not carried (the plan says so);
 //     a frame with ROI metadata is refused at the push, and an upstream stage's preprocess
 //     metadata without an ROI is not read (as GStreamer's stage does not read it on a frame that
 //     is not the build's seed).
+//   - A Resize, ColorConvert or Normalization of the program's own: the same kernel, for GRAY8 and
+//     I420 frames too. An image is one buffer, each plane an output of the kernel at the offset the
+//     stage publishes. A Resize takes each frame's size up to its bound, the others one size.
 //   - Model::postprocess() of a detection model (BoxDecode) behind the MLA stage, at the route's
 //     end: the Kernels package's "boxdecode" on the A65 as one kernel operator whose inputs are
 //     the heads, views at their byte offsets of the MLA stage's one output port (one output
@@ -253,7 +256,11 @@ struct DataflowPulledTensor {
   /// The tensor is a BoxDecode stage's wire (a detection's, or SuperPoint's feature points, which
   /// has no `detection`): its caps are the generic tensor-set's with the wire's format.
   bool wire = false;
-  /// `tess`, `preprocess` or `detection` is set: the pull calls apply_dataflow_frame_semantics.
+  /// The result is an image: its format and colour as GStreamer's caps state it (range:matrix:
+  /// transfer:primaries, 0: not known), and its planes in the stage's buffer (none: packed).
+  std::optional<ImageSpec> image;
+  std::vector<Plane> planes;
+  /// One of `tess`, `preprocess`, `detection`, `image`: apply_dataflow_frame_semantics is called.
   bool frame_semantics = false;
   /// The route's frames have a size that changes between pushes: `preprocess` above is the
   /// port's bound's, and the pull publishes each frame's own from this table by the pulled
@@ -413,7 +420,7 @@ struct DataflowModelRoute {
   /// (dataflow_device::push), and takes the frames' own push. Null: one frame size.
   std::shared_ptr<DataflowFrames> frames;
   std::vector<std::int64_t> frame_shape;
-  /// `frames`, and the frames are NV12: the port is one buffer of bytes with the planes at
+  /// `frames`, and the frames are NV12 or I420: the port is one buffer of bytes with the planes at
   /// fixed offsets, and a pushed frame is brought to it by dataflow_planar_frame.
   bool planar_input = false;
   /// `inputs` are the model's heads, which the application pushes in the model's order.

@@ -785,52 +785,49 @@ PreprocFrameAdapter::instantiate(std::shared_ptr<const CheckedPolicy> policy) {
   return result;
 }
 
-rt::Result<PreprocFrameAdapter::FixedFrame> PreprocFrameAdapter::checked_fixed_frame(
-    std::shared_ptr<const CheckedPolicy> policy, std::size_t width, std::size_t height,
-    std::size_t row_stride, std::optional<std::array<std::size_t, 2>> planes_at) {
+rt::Result<PreprocFrameAdapter::FixedFrame>
+PreprocFrameAdapter::checked_fixed_frame(std::shared_ptr<const CheckedPolicy> policy,
+                                         std::size_t width, std::size_t height,
+                                         std::span<const FramePlane> at) {
   if (!policy || !policy->initial_executable)
     return invalid("preproc.policy", "checked immutable image policy is required");
   PreprocFrameAdapter adapter(std::move(policy));
   const auto& checked = *adapter.policy_;
-  // NV12 and NV16: two planes, the chroma plane of half the rows (NV12) or of all of them (NV16).
-  const bool semi_planar = checked.envelope.format == GST_VIDEO_FORMAT_NV12 ||
-                           checked.envelope.format == GST_VIDEO_FORMAT_NV16;
-  if ((planes(checked.envelope.format) != 1 && !semi_planar) || checked.image_publication ||
-      checked.prepared->image_transform)
-    return invalid("input.format", "a fixed frame request is one packed plane, or an NV12 or NV16 "
-                                   "frame, into one tensor");
+  const GstVideoFormat format = checked.envelope.format;
+  if (at.size() != planes(format))
+    return invalid("input.format", "a frame has an offset and a pitch per plane of its format");
   if (std::size_t(checked.prepared->batch_size) != checked.initial_geometry.batch)
     return invalid("input.batch", "a fixed frame request has no ROI capacity");
+  if (const auto& [w, h] =
+          std::pair(checked.initial_geometry.width, checked.initial_geometry.height);
+      checked.prepared->image_transform && !checked.prepared->image_transform->dynamic_input() &&
+      (width != w || height != h))
+    return invalid("input.geometry",
+                   "it is prepared for " + std::to_string(w) + "x" + std::to_string(h) +
+                       " frames, and its size is fixed for a Run: put a Resize in front, or build "
+                       "a Run per size");
   auto described = describe_geometry(checked.initial_geometry, width, height);
   if (auto* error = std::get_if<Error>(&described))
     return *error;
   auto geometry = std::get<Geometry>(described);
-  if (semi_planar) {
-    // bind's plane overrides for a frame held as one buffer: both planes at the luma's row
-    // pitch, each where the buffer's layout puts it (bind's video meta offsets), the frame's
-    // bytes up to the end of its last plane row (bind's span of the planes).
-    const std::size_t chroma_rows =
-        checked.envelope.format == GST_VIDEO_FORMAT_NV16 ? height : height / 2U;
-    if (height == 0 || (width & 1U) != 0U ||
-        (checked.envelope.format == GST_VIDEO_FORMAT_NV12 && (height & 1U) != 0U) ||
-        row_stride < width || row_stride > SIZE_MAX / height / 2U)
+  // bind's plane overrides for a frame held as one buffer: each plane where the buffer's layout
+  // puts it (bind's video meta offsets), at its pitch, the frame's bytes up to the end of its last
+  // plane's rows (bind's span of the planes).
+  const bool halved = format == GST_VIDEO_FORMAT_NV12 || format == GST_VIDEO_FORMAT_I420;
+  geometry.frame_bytes = 0;
+  for (std::size_t i = 0; i < at.size(); ++i) {
+    const std::size_t rows = i && halved ? height / 2U : height;
+    const std::size_t row =
+        i && format == GST_VIDEO_FORMAT_I420 ? width / 2U : width * channels(format);
+    if (height == 0 || (at.size() > 1U && (width & 1U)) || (halved && (height & 1U)) ||
+        at[i].pitch < row || at[i].pitch > SIZE_MAX / height / 4U)
       return invalid("input.stride", "source row span is invalid");
-    const std::array<std::size_t, 2> at =
-        planes_at.value_or(std::array<std::size_t, 2>{0U, row_stride * height});
-    if (at[0] > SIZE_MAX / 2U || at[1] > SIZE_MAX / 2U || at[0] + row_stride * height > at[1])
+    if (at[i].offset > SIZE_MAX / 2U || at[i].offset < geometry.frame_bytes)
       return invalid("input.planes",
                      "the chroma plane does not begin behind the luma plane's rows");
-    geometry.strides[0] = geometry.strides[1] = row_stride;
-    geometry.offsets[0] = at[0];
-    geometry.offsets[1] = at[1];
-    geometry.frame_bytes = at[1] + row_stride * chroma_rows;
-  } else if (row_stride != geometry.strides[0]) {
-    // bind's row pitch override.
-    if (height == 0 || row_stride < width * channels(geometry.format) ||
-        row_stride > SIZE_MAX / height)
-      return invalid("input.stride", "source row span is invalid");
-    geometry.strides[0] = row_stride;
-    geometry.frame_bytes = row_stride * height;
+    geometry.offsets[i] = at[i].offset;
+    geometry.strides[i] = at[i].pitch;
+    geometry.frame_bytes = at[i].offset + at[i].pitch * rows;
   }
   FixedFrame frame;
   auto specs = adapter.input_specs(geometry);
@@ -1226,30 +1223,9 @@ rt::Result<GstVideoInfo> PreprocFrameAdapter::parse_caps(const GstCaps* caps) co
       return invalid("input.caps", "image frontends require progressive video");
     if (planes(info.finfo->format) > 1 || info.finfo->format == GST_VIDEO_FORMAT_YUY2) {
       const auto& authored = *input_color;
-      if (policy_->prepared->image_transform &&
-          !policy_->prepared->image_transform->colorimetry.empty()) {
-        GstVideoColorimetry expected{};
-        gst_video_colorimetry_from_string(&expected,
-                                          policy_->prepared->image_transform->colorimetry.c_str());
-        if (!gst_structure_has_field(structure, "colorimetry") ||
-            !gst_video_colorimetry_is_equal(&expected, &info.colorimetry))
-          return invalid("input.colorimetry",
-                         "source color metadata differs from authored interpretation");
-      }
-      if (const auto* text = gst_structure_get_string(structure, "colorimetry")) {
-        GstVideoColorimetry color{};
-        if (!gst_video_colorimetry_from_string(&color, text))
-          return invalid("input.colorimetry", "malformed explicit video colorimetry");
-        const auto range = authored.range == ImageYuvRange::Full ? GST_VIDEO_COLOR_RANGE_0_255
-                                                                 : GST_VIDEO_COLOR_RANGE_16_235;
-        const auto matrix = authored.matrix == ImageColorMatrix::Bt601
-                                ? GST_VIDEO_COLOR_MATRIX_BT601
-                                : GST_VIDEO_COLOR_MATRIX_BT709;
-        if ((color.range != GST_VIDEO_COLOR_RANGE_UNKNOWN && color.range != range) ||
-            (color.matrix != GST_VIDEO_COLOR_MATRIX_UNKNOWN && color.matrix != matrix))
-          return invalid("input.colorimetry",
-                         "explicit source range/matrix contradicts image policy");
-      }
+      if (auto failure =
+              accepts_color(*policy_, gst_structure_get_string(structure, "colorimetry")))
+        return *failure;
       if (const auto* text = gst_structure_get_string(structure, "chroma-site")) {
         const auto site = gst_video_chroma_site_from_string(text);
         if (site == GST_VIDEO_CHROMA_SITE_UNKNOWN || (site & GST_VIDEO_CHROMA_SITE_ALT_LINE) ||
@@ -1263,6 +1239,32 @@ rt::Result<GstVideoInfo> PreprocFrameAdapter::parse_caps(const GstCaps* caps) co
     }
   }
   return info;
+}
+
+Status PreprocFrameAdapter::accepts_color(const CheckedPolicy& policy, const char* text) {
+  const auto* transform = policy.prepared->image_transform.get();
+  const auto& authored = transform ? transform->color : *policy.prepared->input_color;
+  GstVideoColorimetry color{};
+  const bool known = text && gst_video_colorimetry_from_string(&color, text);
+  if (transform && !transform->colorimetry.empty()) {
+    GstVideoColorimetry expected{};
+    gst_video_colorimetry_from_string(&expected, transform->colorimetry.c_str());
+    if (!known || !gst_video_colorimetry_is_equal(&expected, &color))
+      return invalid("input.colorimetry",
+                     "source color metadata differs from authored interpretation");
+  }
+  if (!text)
+    return {};
+  if (!known)
+    return invalid("input.colorimetry", "malformed explicit video colorimetry");
+  const auto range = authored.range == ImageYuvRange::Full ? GST_VIDEO_COLOR_RANGE_0_255
+                                                           : GST_VIDEO_COLOR_RANGE_16_235;
+  const auto matrix = authored.matrix == ImageColorMatrix::Bt601 ? GST_VIDEO_COLOR_MATRIX_BT601
+                                                                 : GST_VIDEO_COLOR_MATRIX_BT709;
+  if ((color.range != GST_VIDEO_COLOR_RANGE_UNKNOWN && color.range != range) ||
+      (color.matrix != GST_VIDEO_COLOR_MATRIX_UNKNOWN && color.matrix != matrix))
+    return invalid("input.colorimetry", "explicit source range/matrix contradicts image policy");
+  return {};
 }
 
 Status PreprocFrameAdapter::accepts_caps(const GstCaps* caps) const {

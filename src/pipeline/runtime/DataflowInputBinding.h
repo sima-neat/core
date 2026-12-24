@@ -81,6 +81,8 @@ struct DataflowBindSite {
   const char* capacity_code = nullptr;
 };
 
+inline constexpr const char* kNv16AsNv12 =
+    "push an NV16 frame as NV12, without every second chroma row";
 // The input's binding from its declaration and, when given, a tensor (a seed or the first push).
 // nullopt with `why` set when this backend does not carry it: the fact about the item, in the
 // present tense (DataflowNotCarried::fact, the input its subject). A declared shape

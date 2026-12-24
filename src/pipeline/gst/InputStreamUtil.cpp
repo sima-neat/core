@@ -1793,7 +1793,7 @@ InputGeometry describe_tensor_geometry_or_throw(const simaai::neat::Tensor& inpu
           input.strides_bytes.back() != static_cast<int64_t>(dtype_bytes(input.dtype))) {
         throw std::invalid_argument(std::string(tag) + ": packed video element stride mismatch");
       }
-      if (packed_video_has_batch) {
+      if (packed_batch > 1) { // a batch of one is the frame, whose rows may be padded
         const int64_t expected_frame_stride = expected_stride * static_cast<int64_t>(h);
         if (input.strides_bytes.empty()) {
           // Empty strides denote compact row-major storage.
