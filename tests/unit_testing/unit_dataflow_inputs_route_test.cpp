@@ -11,8 +11,8 @@
 // Rows:
 //   frames       four frames of other inputs in rotation, 24 pushes, each through Runner::run:
 //                every output tensor's dtype, shape and bytes, per frame
-//   forms        one frame pushed as a TensorList, as one Sample of its tensors, as a Bundle of
-//                one Sample per tensor and as a cv::Mat per input: one output each, the frame's
+//   forms        one frame pushed as a TensorList, as one Sample of its tensors and as a Bundle
+//                of one Sample per tensor: one output each, the frame's
 //   run          Model::run with the frame's tensors: the frame's output
 //   preprocess   Model::preprocess() alone between the Input and the Output: every tensor it
 //                publishes, its place in the pulled message included; alone with --row=preprocess
@@ -38,6 +38,11 @@
 //                frames: a refused frame leaves nothing behind (as many outputs as accepted
 //                pushes, each the accepted frame's, in order)
 //   two_runners  two Runners of the Model alive at once, frames in turn: each output its frame's
+// On either backend:
+//   mats         a frame pushed and run as a cv::Mat per input, a region of a larger Mat among
+//                them, whose Input is in device memory: the frame's output, and a Mat too few is
+//                refused. By a Runner built from the tensors, which makes tensors of the Mats
+//                itself, and by one built from a Sample, whose Run takes the Mats
 // And on either backend (what a dropping policy leaves is compared by its relations, not by its
 // counts, which follow the timing):
 //   drop_incoming  RunOptions{queue_depth 1, DropIncoming}: 1,200 frames, each stamped with its
@@ -282,28 +287,45 @@ void forms(const Fixture& fx) {
   }
   require(runner.push(bundle), "push(Bundle of a Sample per tensor)");
   check(3, "a Bundle of one Sample per tensor");
-  std::vector<cv::Mat> images;
+  runner.close();
+}
+
+void mats(const Fixture& fx) {
+  Model model = model_of(fx);
   const std::vector<InputOptions> inputs = model.input_appsrc_options_list(true);
+  std::vector<cv::Mat> images;
   for (std::size_t i = 0; i < inputs.size(); ++i) {
     const InputOptions& in = inputs[i];
     const std::vector<std::uint8_t> bytes = fx.frames[1][i].copy_dense_bytes_tight();
     if (in.depth > CV_CN_MAX ||
         static_cast<std::size_t>(in.width) * in.height * in.depth * sizeof(float) != bytes.size()) {
-      std::cout << "[forms] no cv::Mat holds input " << i << "\n";
-      break;
+      std::cout << "[mats] no cv::Mat holds input " << i << "\n";
+      return;
     }
     images.emplace_back(in.height, in.width, CV_32FC(in.depth));
     std::memcpy(images.back().data, bytes.data(), bytes.size());
   }
-  if (images.size() == inputs.size()) {
-    require(runner.push(images), "push(a cv::Mat per input)");
-    check(1, "a cv::Mat per input, in the model's order");
-    images.pop_back();
-    const std::string text = thrown([&] { (void)runner.push(images); });
-    require_contains(text, "expected exactly " + std::to_string(inputs.size()), "a Mat too few");
-    require_contains(text, "got " + std::to_string(images.size()), "a Mat too few");
-  }
-  runner.close();
+  std::vector<cv::Mat> region = images;
+  cv::Mat larger(images[0].rows + 2, images[0].cols + 2, images[0].type());
+  region[0] = larger(cv::Rect(1, 1, images[0].cols, images[0].rows));
+  images[0].copyTo(region[0]);
+  std::vector<cv::Mat> fewer(images.begin(), images.end() - 1);
+  const auto check = [&](Model::Runner runner, const std::string& built) {
+    require(runner.push(images), built + "push(a cv::Mat per input)");
+    require(digest(pulled(runner)) == fx.outputs[1],
+            built + "a cv::Mat per input is another frame");
+    require(runner.push(region), built + "push(a region of a larger cv::Mat)");
+    require(digest(pulled(runner)) == fx.outputs[1], built + "a region is another frame");
+    require(digest(runner.run(images, kTimeoutMs)) == fx.outputs[1],
+            built + "run(a cv::Mat per input) gives another frame's output");
+    const std::string text = thrown([&] { (void)runner.push(fewer); });
+    require_contains(text, "expected exactly " + std::to_string(images.size()),
+                     built + "a Mat too few");
+    require_contains(text, "got " + std::to_string(fewer.size()), built + "a Mat too few");
+    runner.close();
+  };
+  check(model.build(fx.frames[0]), "built from the tensors: ");
+  check(model.build(sample_from_tensors(fx.frames[0])), "built from a Sample: ");
 }
 
 void run_once(const Fixture& fx) {
@@ -868,6 +890,7 @@ int main(int argc, char** argv) {
     row("preprocess",
         [&] { preprocess(fx, sima_test::arg_value(argc, argv, "target", "AUTO"), ref); });
     row("refused", [&] { refused(fx, ref); });
+    row("mats", [&] { mats(fx); });
     if (every_row) {
       row("forms", [&] { forms(fx); });
       row("run", [&] { run_once(fx); });
@@ -902,7 +925,8 @@ int main(int argc, char** argv) {
       });
     }
     row("stamps", [&] { stamps(fx, ref); });
-    if (only.empty() || only == "preprocess") {
+    // GStreamer records what one row alone gives, too; Dataflow meets every record in a full run.
+    if (!every_row || only.empty() || only == "preprocess") {
       ref.finish();
     }
   });
