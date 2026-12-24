@@ -3,10 +3,12 @@
 // The kernels run on the A65; --target=<GraphOptions::processcvu_requested_run_target> runs them
 // elsewhere. Rows (--row=<name> runs one): dequant, casts, declared (a shape and no seed), beside
 // (an Output of the Input's own), mistake (the same error on both backends), refused (what Dataflow
-// does not carry says what to do).
+// does not carry says what to do), every_node (any Node builds or says why).
 
 #include "builder/Node.h"
 #include "neat/nodes.h"
+#include "nodes/sima/Quant.h"
+#include "nodes/sima/Tess.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
@@ -20,6 +22,7 @@
 #include <memory>
 #include <numeric>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -228,6 +231,69 @@ void refused() {
   run.close();
 }
 
+// Every processing Node alone between an Input and an Output, with options and tensors it may not
+// take: the build gives a Run or a NeatError, whatever the Node.
+void every_node() {
+  ResizeOptions resize;
+  resize.width = 32;
+  resize.height = 24;
+  ResizeOptions bounded = resize;
+  bounded.max_input_width = 128;
+  bounded.max_input_height = 96;
+  const std::vector<std::pair<const char*, std::function<std::shared_ptr<Node>()>>> all{
+      {"Preproc", [] { return nodes::Preproc(); }},
+      {"Resize", [&] { return nodes::Resize(resize); }},
+      {"Resize with bounds", [&] { return nodes::Resize(bounded); }},
+      {"ColorConvert", [] { return nodes::ColorConvert(); }},
+      {"Normalization", [] { return nodes::Normalization(); }},
+      {"Cast", [] { return nodes::Cast(); }},
+      {"CastTess", [] { return nodes::CastTess(); }},
+      {"Quant", [] { return nodes::Quant(); }},
+      {"QuantTess", [] { return nodes::QuantTess(); }},
+      {"Tess", [] { return nodes::Tess(); }},
+      {"Dequant", [] { return nodes::Dequant(); }},
+      {"Detess", [] { return nodes::Detess(); }},
+      {"DetessCast", [] { return nodes::DetessCast(); }},
+      {"DetessDequant", [] { return nodes::DetessDequant(); }},
+      {"SimaArgMax", [] { return nodes::SimaArgMax(); }},
+      {"ResizeArgMax", [] { return nodes::ResizeArgMax({}); }},
+      {"SimaBoxDecode",
+       [] { return nodes::SimaBoxDecode(BoxDecodeOptions(BoxDecodeType::YoloV8)); }},
+      {"SimaVoxelize", [] { return nodes::SimaVoxelize({}); }},
+      {"SimaPillarScatter", [] { return nodes::SimaPillarScatter({}); }},
+      {"SimaBEVPool", [] { return nodes::SimaBEVPool({}); }},
+      {"SimaBEVPoolPlan", [] { return nodes::SimaBEVPoolPlan({}); }},
+      {"SimaCenterHeadDecode", [] { return nodes::SimaCenterHeadDecode({}); }},
+      {"FeatureHistogram", [] { return nodes::FeatureHistogram(); }},
+      {"GriderFast", [] { return nodes::GriderFast(); }},
+      {"TrackDescriptor", [] { return nodes::TrackDescriptor(); }},
+      {"TrackKLT", [] { return nodes::TrackKLT(); }},
+      {"MetoakDepth", [] { return nodes::MetoakDepth(); }},
+      {"VideoConvert", [] { return nodes::VideoConvert(); }},
+      {"VideoScale", [] { return nodes::VideoScale(); }},
+  };
+  const Tensor image = tensor<std::uint8_t>(
+      {48, 64, 3}, 0, [](std::uint32_t n) { return static_cast<std::uint8_t>(n); });
+  const std::vector<std::pair<const char*, TensorList>> seeds{
+      {"no seed", {}},
+      {"an image", {image}},
+      {"INT8", {int8({1, 8, 8, 4}, 0)}},
+      {"three tensors", {image, image, int8({1, 8, 2}, 0)}}};
+  for (const auto& [name, make] : all) {
+    std::shared_ptr<Node> node;
+    try {
+      node = make();
+    } catch (const std::exception& error) {
+      std::cout << "[options] " << name << ": " << error.what() << "\n";
+      continue;
+    }
+    for (const auto& [seeded, seed] : seeds) {
+      std::cout << "[build] " << name << ", " << seeded << ": "
+                << build_error(line({node}), seed).substr(0, 300) << "\n";
+    }
+  }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -254,6 +320,7 @@ int main(int argc, char** argv) {
     row("mistake", [&] { mistake(ref); });
     if (sima_test::on_dataflow()) {
       row("refused", refused);
+      row("every_node", every_node);
     }
     ref.finish();
   });

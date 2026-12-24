@@ -22,6 +22,7 @@
 #include "nodes/io/internal/CameraInputUsb.h"
 #include "nodes/io/internal/InputMemoryTarget.h"
 #include "nodes/sima/Preproc.h"
+#include "nodes/sima/internal/ImageTransformPolicy.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/graph/internal/GraphBuildInternal.h"
@@ -519,6 +520,14 @@ Qualification qualify(const DataflowGraphView& view) {
       return q;
     } else if (dataflow_has_model_route() &&
                dynamic_cast<const NodeContractProvider*>(node.get())) {
+      const auto* const image = dynamic_cast<const simaai::neat::Preproc*>(node.get());
+      if (image && internal::ImageTransformAccess::policy(*image)) {
+        decline("node " + node_text(*node),
+                "it is a Resize, ColorConvert or Normalization of the program's own, which this "
+                "backend does not run: a Model resizes, converts and normalizes its input in its "
+                "own preprocess (Model::Options::preprocess)");
+        return q;
+      }
       // A Node that describes what it runs, a Model's or the program's own: a stage.
       kind[vertex] = Kind::Fragment;
       fragments.push_back(vertex);

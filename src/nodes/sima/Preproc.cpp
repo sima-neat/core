@@ -809,6 +809,8 @@ bool Preproc::compile_node_contract(const ContractCompileInput& input, CompiledN
     if (config_holder_ && config_holder_->image_transform) {
       const auto& p = *config_holder_->image_transform;
       if (p.dynamic_input()) {
+        if (compile_opt.input_shape.size() < 2U)
+          throw std::invalid_argument("the size of the input image is not known");
         if (p.max_input_width > 0)
           compile_opt.input_shape[1] = p.max_input_width;
         if (p.max_input_height > 0)
