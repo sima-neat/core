@@ -387,6 +387,9 @@ struct ProcessCvuStagePayload {
   std::vector<std::string> runtime_output_logical_layout_list;
   std::vector<double> dq_scale_list;
   std::vector<int> dq_zp_list;
+  // Per-member canonical transform operation when one stage mixes operations
+  // (egress cast + dequant). Empty: every member uses graph_name.
+  std::vector<std::string> member_operations;
 
   std::vector<double> channel_mean;
   std::vector<double> channel_stddev;

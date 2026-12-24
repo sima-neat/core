@@ -1580,11 +1580,17 @@ static ExecutionPlan build_execution_plan_from_model_plan(
       cohort.maximum_members = command.maximum_members;
       cohort.first_rank = command.topological_rank;
     } else if (cohort.engine != command.engine || cohort.role != command.role ||
-               cohort.implementation_id != command.implementation_id ||
+               physical_cohort_operation(cohort.implementation_id, cohort.role) !=
+                   physical_cohort_operation(command.implementation_id, command.role) ||
                cohort.batch_size != command.batch_size ||
                cohort.maximum_members != command.maximum_members) {
       throw std::runtime_error(
           "ModelPack: one render cohort contains incompatible physical commands");
+    }
+    if (cohort.implementation_id != command.implementation_id) {
+      // Egress cast + dequant share one cohort; it renders as one dequant stage
+      // whose cast members are named per member in its contract.
+      cohort.implementation_id = "dequant";
     }
     cohort.first_rank = std::min(cohort.first_rank, command.topological_rank);
     cohort.commands.push_back(command.id);

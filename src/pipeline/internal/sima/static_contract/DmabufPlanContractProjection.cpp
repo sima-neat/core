@@ -435,10 +435,15 @@ bool project_terminal_mla_publications(const ModelExecutionPlan& plan,
 }
 
 struct PhysicalCvuCohortView {
+  // The stage's operation. A mixed egress cohort (cast + dequant) is a
+  // dequant stage whose cast members are named in member_rules.
   const TransformOperationRule* rule = nullptr;
   std::string implementation_id;
   std::uint32_t batch_size = 0U;
   std::vector<const PhysicalCommandMember*> members;
+  // Exact rule of each member, parallel to members.
+  std::vector<const TransformOperationRule*> member_rules;
+  bool mixed = false;
 };
 
 std::optional<PhysicalCvuCohortView> resolve_physical_cvu_cohort(
@@ -450,35 +455,49 @@ std::optional<PhysicalCvuCohortView> resolve_physical_cvu_cohort(
   }
   PhysicalCvuCohortView result;
   std::optional<PhysicalCohortId> cohort_id;
+  std::optional<std::string> cohort_operation;
   std::uint32_t maximum_members = 0U;
+  std::vector<std::pair<const PhysicalCommandMember*, const TransformOperationRule*>> members;
   for (const auto command_id : command_ids) {
     if (command_id >= physical_plan.commands.size()) {
       fail(error, "ProcessCVU projection references a missing physical command");
       return std::nullopt;
     }
     const auto& command = physical_plan.commands[command_id];
-    if (command.id != command_id || command.engine != PhysicalEngine::Cvu ||
-        command.implementation_id.empty() || command.members.empty() ||
-        command.maximum_members == 0U || command.members.size() > command.maximum_members ||
+    const auto* command_rule = transform_operation(command.implementation_id);
+    const auto operation = physical_cohort_operation(command.implementation_id, command.role);
+    if (command.id != command_id || command.engine != PhysicalEngine::Cvu || !command_rule ||
+        command.members.empty() || command.maximum_members == 0U ||
+        command.members.size() > command.maximum_members ||
         (cohort_id.has_value() && *cohort_id != command.cohort_id) ||
-        (!result.implementation_id.empty() &&
-         result.implementation_id != command.implementation_id) ||
+        (cohort_operation.has_value() && *cohort_operation != operation) ||
         (result.batch_size != 0U && result.batch_size != command.batch_size) ||
         (maximum_members != 0U && maximum_members != command.maximum_members)) {
       fail(error, "ProcessCVU projection references an incompatible physical cohort");
       return std::nullopt;
     }
     cohort_id = command.cohort_id;
+    cohort_operation = operation;
     maximum_members = command.maximum_members;
     result.batch_size = command.batch_size;
-    result.implementation_id = command.implementation_id;
     for (const auto& member : command.members)
-      result.members.push_back(&member);
+      members.emplace_back(&member, command_rule);
   }
 
-  result.rule = transform_operation(result.implementation_id);
-  std::sort(result.members.begin(), result.members.end(),
-            [](const auto* left, const auto* right) { return left->ordinal < right->ordinal; });
+  std::sort(members.begin(), members.end(), [](const auto& left, const auto& right) {
+    return left.first->ordinal < right.first->ordinal;
+  });
+  for (const auto& [member, member_rule] : members) {
+    result.members.push_back(member);
+    result.member_rules.push_back(member_rule);
+  }
+  result.mixed = std::any_of(
+      result.member_rules.begin(), result.member_rules.end(),
+      [&](const auto* member_rule) { return member_rule != result.member_rules.front(); });
+  result.rule = members.empty() ? nullptr
+                : result.mixed  ? transform_operation("dequant")
+                                : result.member_rules.front();
+  result.implementation_id = result.rule ? std::string(result.rule->operation) : std::string{};
   if (result.members.empty() || !result.rule ||
       std::adjacent_find(result.members.begin(), result.members.end(),
                          [](const auto* left, const auto* right) {
@@ -490,11 +509,13 @@ std::optional<PhysicalCvuCohortView> resolve_physical_cvu_cohort(
     return std::nullopt;
   }
 
-  for (const auto* member : result.members) {
+  for (std::size_t member_index = 0; member_index < result.members.size(); ++member_index) {
+    const auto* member = result.members[member_index];
+    const auto* member_rule = result.member_rules[member_index];
     if (member->semantic_chain.size() + (member->pad_output_channels ? 1U : 0U) !=
-            result.rule->semantic_pattern_length() ||
+            member_rule->semantic_pattern_length() ||
         (member->pad_output_channels &&
-         (result.rule->operation != "quanttess" || member->semantic_chain.size() != 1U)) ||
+         (member_rule->operation != "quanttess" || member->semantic_chain.size() != 1U)) ||
         member->outer_inputs.size() != 1U || member->outer_outputs.size() != 1U ||
         std::any_of(member->semantic_chain.begin(), member->semantic_chain.end(),
                     [&](const auto op_id) {
@@ -505,7 +526,7 @@ std::optional<PhysicalCvuCohortView> resolve_physical_cvu_cohort(
     }
     for (std::size_t index = 0; index < member->semantic_chain.size(); ++index) {
       const auto& op = plan.ops()[member->semantic_chain[index]];
-      const auto expected = index == 0U ? result.rule->first : *result.rule->second;
+      const auto expected = index == 0U ? member_rule->first : *member_rule->second;
       if (op.kind != expected || op.processor != "EV74" || op.inputs.size() != 1U ||
           op.outputs.size() != 1U ||
           (index > 0U && !resolve_exact_private_ordered_relation_path(
@@ -1134,6 +1155,16 @@ std::optional<CompiledProcessCvuContract> build_dmabuf_plan_processcvu_command_c
     }
     if (dequant && !append_qparams(dequant->channel_params)) {
       return std::nullopt;
+    }
+    if (cohort->mixed) {
+      // Mixed egress stage: name each member's operation, and keep the
+      // per-member quantization arrays aligned with neutral cast entries.
+      const auto operation = cohort->member_rules[index]->operation;
+      authored.member_operations.emplace_back(operation);
+      if (operation == "cast") {
+        authored.q_scale_list.push_back(1.0);
+        authored.q_zp_list.push_back(0);
+      }
     }
   }
 
