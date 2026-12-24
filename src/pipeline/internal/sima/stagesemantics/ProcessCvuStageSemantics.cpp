@@ -2930,7 +2930,8 @@ std::uint64_t checked_preproc_packed_output_size_bytes(const ProcessCvuStagePayl
   // Resolve it before facts are published or used to allocate an arena. Reuse
   // the canonical image policy so batch, channel encoding and tile padding have
   // exactly the same authority as the later retained executable. This cold check
-  // opens no device/session and does not alter any compiler/external carrier.
+  // runs no kernel and does not alter any compiler/external carrier, but the EV74
+  // check may query the CVU firmware.
   auto checked_payload = payload;
   checked_payload.primary_output_name = output_name;
   checked_payload.graph_name = canonical_transform_operation(checked_payload.graph_name);
