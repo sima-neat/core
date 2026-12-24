@@ -522,6 +522,10 @@ std::vector<DataflowJoinedInput> dataflow_joined_inputs(const DataflowModelRoute
 // "Float32 [1,512,128]": a tensor in messages.
 std::string dataflow_tensor_text(TensorDType dtype, const std::vector<std::int64_t>& shape);
 
+// Sample::caps_string of an item no stage changed, `first` its first tensor: the caps GStreamer's
+// Input gives its buffer (caps_from_spec).
+std::string dataflow_input_caps(const Tensor& first);
+
 // The branches of a match in front of such a route (Model::RouteOptions::match_within): the first
 // operator has an input port per branch, in their order, on the match's outputs, and pairs their
 // messages as they come. Its output has the first one's stamp, and the oldest capture time of those

@@ -32,19 +32,19 @@
 //   stream_id; input_seq; pts_ns when InputOptions::do_timestamp is false; orig_input_seq for the
 //   items that push none; the attributes, also against the pushed ones (an item pushed without
 //   has none); media_type and payload_tag (the backend shapes the Dataflow Sample as
-//   GStreamer's); on the new surface (Run::pull(milliseconds) -> Result<TensorList>): the list's
-//   size, each tensor's dtype, shape, format and bytes, Stamp::frame_id, Stamp::stream_name,
-//   Stamp::seq, and Stamp::source_time when do_timestamp is false (the nanoseconds; the clock is
-//   the pushed one on Dataflow and always SensorLocal on GStreamer); the Closed status
-//   after close_input and the drained queue.
+//   GStreamer's); dts_ns, duration_ns (also against the pushed ones), caps_string and output_index
+//   (those of the output; behind a fan-out those of the pushed Sample); on the new surface
+//   (Run::pull(milliseconds) -> Result<TensorList>): the list's size, each tensor's dtype, shape,
+//   format and bytes, Stamp::frame_id, Stamp::stream_name, Stamp::seq, and Stamp::source_time when
+//   do_timestamp is false (the nanoseconds; the clock is the pushed one on Dataflow and always
+//   SensorLocal on GStreamer); the Closed status after close_input and the drained queue.
 // Excluded explicitly, each with its reason (never silently); the Dataflow side is still checked
 // to hold the documented "not carried" value, and both values are printed:
 //   - pts_ns / Stamp::source_time when do_timestamp is true: GStreamer's appsrc stamps running time
 //     over the pushed value; Dataflow keeps the pushed value (c3.md section 4 row 4, c2.md
 //     section 4 row 2).
-//   - stream_label, dts_ns, duration_ns, caps_string: GStreamer fills them from caps and buffer
-//     meta; Dataflow has no caps and no meta map (c3.md section 4 row 5, APPLICATION_MODEL 2.1).
-//     Dataflow: empty / -1.
+//   - stream_label: GStreamer fills it from its meta map; Dataflow has none (c3.md section 4 row 5,
+//     APPLICATION_MODEL 2.1). Dataflow: empty.
 //   - orig_input_seq of an item pushed with orig_input_seq set: GStreamer keeps the pushed value;
 //     the runtime's Stamp has no field for it, so Dataflow gives input_seq (c2.md section 3.6,
 //     section 4 row 5). On GStreamer's graph path (the connected variants) the items after it lag
@@ -110,6 +110,10 @@ struct Item {
   ClockId clock = ClockId::SensorLocal; // of pts_ns (Stamped verb only: a Sample names none)
   StampFlags flags = StampFlags::None;  // Stamped verb only
   SampleAttributes attributes = {};     // Sample verb only
+  /// Sample verb only: what a pull gives back beside the identity.
+  std::int64_t dts_ns = -1, duration_ns = -1;
+  std::string caps_string = {};
+  int output_index = -1;
 };
 
 std::vector<Item> sequence(bool vary_shapes) {
@@ -129,6 +133,12 @@ std::vector<Item> sequence(bool vary_shapes) {
   items[1].attributes = {{"trace", "a-1"}, {"note", "caf\u00e9 \U0001F600"}};
   items[4].attributes = {{"trace", "a-4"}, {"empty", ""}};
   items[5].attributes = {{"trace", "a-5"}};
+  items[1].duration_ns = 33;
+  items[4].dts_ns = 900;
+  items[4].duration_ns = 34;
+  items[4].caps_string = "video/x-raw, format=(string)RGB, width=(int)8, height=(int)8";
+  items[4].output_index = 3;
+  items[7].duration_ns = 35; // without attributes
   if (!vary_shapes) {
     for (Item& item : items) {
       item.w = 64;
@@ -187,6 +197,7 @@ struct Observed {
   std::int64_t frame_id = -1, pts_ns = -1, dts_ns = -1, duration_ns = -1;
   std::int64_t input_seq = -1, orig_input_seq = -1;
   std::string stream_id, stream_label, media_type, payload_tag, caps_string;
+  int output_index = -1, logical_output_index = -1;
   SampleAttributes attributes;
   // New surface.
   std::size_t list_size = 0;
@@ -258,6 +269,10 @@ bool push_item(Run& run, const Variant& v, const Item& item, const Tensor& t) {
     s.pts_ns = item.pts_ns;
     s.orig_input_seq = item.orig_seq;
     s.attributes = item.attributes;
+    s.dts_ns = item.dts_ns;
+    s.duration_ns = item.duration_ns;
+    s.caps_string = item.caps_string;
+    s.output_index = s.logical_output_index = item.output_index;
     return v.connected ? run.push("image", Sample{s}) : run.push(Sample{s});
   }
   case Verb::Stamped: {
@@ -316,6 +331,8 @@ Observed pull_one(Run& run, const Variant& v) {
   o.media_type = s.media_type;
   o.payload_tag = s.payload_tag;
   o.caps_string = s.caps_string;
+  o.output_index = s.output_index;
+  o.logical_output_index = s.logical_output_index;
   o.attributes = s.attributes;
   for (const Tensor& t : tensors_from_sample(s, true)) {
     o.leaves.push_back(observe(t));
@@ -378,6 +395,7 @@ void save(sima_test::Archive& a, const Observed& o) {
   a.put_number(o.fields).put_number(o.frame_id).put_number(o.pts_ns).put_number(o.dts_ns);
   a.put_number(o.duration_ns).put_number(o.input_seq).put_number(o.orig_input_seq);
   a.put(o.stream_id).put(o.stream_label).put(o.media_type).put(o.payload_tag).put(o.caps_string);
+  a.put_number(o.output_index).put_number(o.logical_output_index);
   a.put_number(o.attributes.size());
   for (const auto& [key, value] : o.attributes) {
     a.put(key).put(value);
@@ -417,6 +435,8 @@ Observed load_observed(sima_test::Archive& a) {
   o.media_type = a.get();
   o.payload_tag = a.get();
   o.caps_string = a.get();
+  o.output_index = a.get_number<int>();
+  o.logical_output_index = a.get_number<int>();
   for (auto left = a.get_number<std::size_t>(); left > 0U; --left) {
     const std::string key = a.get();
     o.attributes[key] = a.get();
@@ -547,6 +567,17 @@ std::string attributes_text(const SampleAttributes& attributes) {
     out += (out.size() == 1U ? "" : ", ") + key + "=" + value;
   }
   return out + "}";
+}
+
+void compare_buffer_facts(Comparison& c, std::size_t i, const Item& item, const Observed& g,
+                          const Observed& d) {
+  c.equal<std::int64_t>(i, "dts_ns", g.dts_ns, d.dts_ns);
+  c.equal<std::int64_t>(i, "dts_ns vs pushed", item.dts_ns, d.dts_ns);
+  c.equal<std::int64_t>(i, "duration_ns", g.duration_ns, d.duration_ns);
+  c.equal<std::int64_t>(i, "duration_ns vs pushed", item.duration_ns, d.duration_ns);
+  c.equal<std::string>(i, "caps_string", g.caps_string, d.caps_string);
+  c.equal<int>(i, "output_index", g.output_index, d.output_index);
+  c.equal<int>(i, "logical_output_index", g.logical_output_index, d.logical_output_index);
 }
 
 void print_row(const char* backend, std::size_t i, const Observed& o, bool new_pull) {
@@ -756,16 +787,10 @@ void compare(const Variant& v, const Outcome& gst, const Outcome& df, Comparison
     }
     c.equal<std::string>(i, "media_type", g.media_type, d.media_type);
     c.equal<std::string>(i, "payload_tag", g.payload_tag, d.payload_tag);
-    c.excluded(
-        i, "stream_label/dts_ns/duration_ns/caps_string",
-        "'" + g.stream_label + "'/" + std::to_string(g.dts_ns) + "/" +
-            std::to_string(g.duration_ns) + "/caps:" + std::to_string(g.caps_string.size()) + "B",
-        "'" + d.stream_label + "'/" + std::to_string(d.dts_ns) + "/" +
-            std::to_string(d.duration_ns) + "/caps:" + std::to_string(d.caps_string.size()) + "B",
-        "no caps, no meta map on Dataflow, c3.md 4 row 5");
-    c.check(i, "Dataflow carries no stream_label, dts_ns, duration_ns or caps",
-            d.stream_label.empty() && d.dts_ns == -1 && d.duration_ns == -1 &&
-                d.caps_string.empty());
+    c.excluded(i, "stream_label", "'" + g.stream_label + "'", "'" + d.stream_label + "'",
+               "GStreamer fills it from its meta map, c3.md 4 row 5");
+    c.check(i, "Dataflow carries no stream_label", d.stream_label.empty());
+    compare_buffer_facts(c, i, item, g, d);
     c.equal<std::string>(i, "attributes", attributes_text(g.attributes),
                          attributes_text(d.attributes));
     c.equal<std::string>(i, "attributes vs pushed", attributes_text(item.attributes),
@@ -800,7 +825,7 @@ void compare(const Variant& v, const Outcome& gst, const Outcome& df, Comparison
 //     pull returns the pushed Sample itself; Dataflow returns the Sample projection of the message
 //     (a leaf is a TensorSet of one tensor) as on every other graph. An item pushed as
 //     a TensorList is a TensorSet on both, compared; the payload is compared for every item.
-//   - stream_label, dts_ns, duration_ns, caps_string, as for one endpoint.
+//   - stream_label, as for one endpoint.
 //   - fan-out: input_seq, orig_input_seq and Stamp::seq from the item that pushes its own
 //     orig_input_seq on: GStreamer's ingress takes it as input_seq and its counter does not advance
 //     for that item, so later items lag (RunPush.cpp:276-287); the runtime's Stamp carries neither
@@ -907,6 +932,8 @@ Observed pull_named(Run& run, bool new_pull, const std::string& output) {
   o.media_type = s.media_type;
   o.payload_tag = s.payload_tag;
   o.caps_string = s.caps_string;
+  o.output_index = s.output_index;
+  o.logical_output_index = s.logical_output_index;
   o.attributes = s.attributes;
   for (const Tensor& t : tensors_from_sample(s, true)) {
     o.leaves.push_back(observe(t));
@@ -945,6 +972,10 @@ MultiOutcome run_multi(const MultiVariant& v) {
         s.pts_ns = item.pts_ns;
         s.orig_input_seq = item.orig_seq;
         s.attributes = item.attributes;
+        s.dts_ns = item.dts_ns;
+        s.duration_ns = item.duration_ns;
+        s.caps_string = item.caps_string;
+        s.output_index = s.logical_output_index = item.output_index;
         pushed = run.push(input, Sample{s});
         break;
       }
@@ -1124,16 +1155,10 @@ void compare_multi(const MultiVariant& v, const MultiOutcome& gst, const MultiOu
       c.equal<std::int64_t>(i, "Dataflow orig_input_seq = the Run's push counter", expected_orig,
                             d.orig_input_seq);
     }
-    c.excluded(
-        i, "stream_label/dts_ns/duration_ns/caps_string",
-        "'" + g.stream_label + "'/" + std::to_string(g.dts_ns) + "/" +
-            std::to_string(g.duration_ns) + "/caps:" + std::to_string(g.caps_string.size()) + "B",
-        "'" + d.stream_label + "'/" + std::to_string(d.dts_ns) + "/" +
-            std::to_string(d.duration_ns) + "/caps:" + std::to_string(d.caps_string.size()) + "B",
-        "no caps, no meta map on Dataflow, c3.md 4 row 5");
-    c.check(i, "Dataflow carries no stream_label, dts_ns, duration_ns or caps",
-            d.stream_label.empty() && d.dts_ns == -1 && d.duration_ns == -1 &&
-                d.caps_string.empty());
+    c.excluded(i, "stream_label", "'" + g.stream_label + "'", "'" + d.stream_label + "'",
+               "GStreamer fills it from its meta map, c3.md 4 row 5");
+    c.check(i, "Dataflow carries no stream_label", d.stream_label.empty());
+    compare_buffer_facts(c, i, item, g, d);
     c.equal<std::string>(i, "attributes", attributes_text(g.attributes),
                          attributes_text(d.attributes));
     c.equal<std::string>(i, "attributes vs pushed", attributes_text(item.attributes),
@@ -1381,6 +1406,43 @@ std::string unnamed_outputs(sima_test::Reference& ref) {
   return {};
 }
 
+// Sample::caps_string of a pulled item states the item: its element type and shape, or its image.
+std::string caps_of_an_item(sima_test::Reference& ref) {
+  const auto of = [](TensorDType dtype, std::vector<std::int64_t> shape, std::size_t bytes) {
+    Tensor out = Tensor::from_vector(std::vector<std::uint8_t>(bytes, 7),
+                                     {static_cast<std::int64_t>(bytes)}, TensorMemory::CPU);
+    out.dtype = dtype;
+    out.shape = std::move(shape);
+    out.strides_bytes.clear();
+    return out;
+  };
+  std::vector<Tensor> items = {
+      of(TensorDType::UInt8, {7}, 7),
+      of(TensorDType::Int8, {3, 7}, 21),
+      of(TensorDType::UInt16, {2, 3, 7}, 84),
+      of(TensorDType::Int16, {1, 2, 3, 7}, 84),
+      of(TensorDType::Int32, {1, 7}, 28),
+      of(TensorDType::BFloat16, {3, 7}, 42),
+      of(TensorDType::Float32, {5}, 20),
+      make_color_tensor(64, 48, ImageSpec::PixelFormat::BGR, 9),
+  };
+  for (std::size_t i = 0; i < items.size(); ++i) {
+    const std::string key = "caps/" + std::to_string(i);
+    Graph graph;
+    graph.add(nodes::Input());
+    graph.add(nodes::Output());
+    Run run = graph.build(TensorList{items[i]});
+    Sample out;
+    PullError error;
+    if (!run.push(TensorList{items[i]}) || run.pull(5000, out, &error) != PullStatus::Ok) {
+      return key + ": no output: " + error.message;
+    }
+    ref.equal(key, out.caps_string + " output " + std::to_string(out.output_index));
+    run.close();
+  }
+  return {};
+}
+
 int main(int argc, char** argv) {
   try {
     sima_test::select_backend(argc, argv);
@@ -1494,6 +1556,10 @@ int main(int argc, char** argv) {
     }
     std::cout << "== unnamed outputs (#1782)\n";
     if (const std::string why = unnamed_outputs(ref); !why.empty()) {
+      failures.push_back(why);
+    }
+    std::cout << "== caps of an item\n";
+    if (const std::string why = caps_of_an_item(ref); !why.empty()) {
       failures.push_back(why);
     }
     for (const std::string& f : failures) {

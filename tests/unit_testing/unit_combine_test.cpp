@@ -2,7 +2,7 @@
 // same bundles, in the same order, with the same fields, names, identity and attributes. The run
 // on GStreamer records what it pulls and the run on Dataflow compares
 // (support/backend_selection.h). Not compared, and why:
-//   - a Bundle's own stream_id, pts_ns and orig_input_seq: GStreamer takes them from one of the
+//   - a Bundle's own stream_id, times and orig_input_seq: GStreamer takes them from one of the
 //     items, now this one, now that one; Dataflow always from the first;
 //   - input_seq: each Input counts its own on Dataflow, the Run counts one on GStreamer
 //     (orig_input_seq is the Run's count on both).
@@ -73,13 +73,15 @@ void push(Run& run, const char* input, const Sample& sample) {
 
 std::string text_of(const Sample& field) {
   const Tensor& tensor = field.tensor ? *field.tensor : field.tensors.front();
-  std::string out = "kind " + sima_test::text(field.kind) + " tensors " +
-                    std::to_string(field.tensors.size()) + " label " + field.stream_label +
-                    " port " + field.port_name + " stream " + field.stream_id + " frame " +
-                    std::to_string(field.frame_id) + " pts " + std::to_string(field.pts_ns) +
-                    " orig_seq " + std::to_string(field.orig_input_seq) + " shape " +
-                    sima_test::text(tensor.shape) + " bytes " +
-                    sima_test::bytes_digest(tensor.copy_payload_bytes());
+  std::string out =
+      "kind " + sima_test::text(field.kind) + " tensors " + std::to_string(field.tensors.size()) +
+      " label " + field.stream_label + " port " + field.port_name + " stream " + field.stream_id +
+      " frame " + std::to_string(field.frame_id) + " pts " + std::to_string(field.pts_ns) +
+      " orig_seq " + std::to_string(field.orig_input_seq) + " shape " +
+      sima_test::text(tensor.shape) + " bytes " +
+      sima_test::bytes_digest(tensor.copy_payload_bytes()) + " times " +
+      std::to_string(field.dts_ns) + "/" + std::to_string(field.duration_ns) + " caps '" +
+      field.caps_string + "' output " + std::to_string(field.output_index);
   for (const auto& [key, value] : field.attributes) {
     out += " " + key + "=" + value;
   }
@@ -201,7 +203,12 @@ void attributes(sima_test::Reference& reference) {
   };
   push(run, "left", item(1, 1, "A", -1, left(1)));
   push(run, "left", item(2, 2, "A", -1, left(2)));
-  push(run, "left", item(3, 3, "A"));
+  Sample facts = item(3, 3, "A"); // what else an item says, without attributes
+  facts.dts_ns = 300;
+  facts.duration_ns = 33;
+  facts.caps_string = "application/vnd.simaai.tensor, rank=(int)1";
+  facts.output_index = 2;
+  push(run, "left", facts);
   push(run, "left", item(4, 4, "A"));
   complete(reference, "attributes", run,
            {item(14, 4, "B"),               // on neither

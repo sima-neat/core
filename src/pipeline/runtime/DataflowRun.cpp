@@ -477,7 +477,8 @@ public:
       // allocates no list per pull.
       TensorList tensors = std::move(out.tensors);
       tensors.clear();
-      out = item_sample(*bound, std::move(message), std::move(tensors));
+      out = item_sample(*bound, std::move(message), std::move(tensors),
+                        !slots_[o].match && !ports_[slots_[o].port]->fan_out());
       restore(id, o, 0, out.tensors, &out, taken);
     }
     if (taken.lost_attributes || taken.apart) [[unlikely]] {
@@ -876,8 +877,10 @@ private:
   }
 
   // The same as a Sample; `tensors` (empty) lends its buffer.
-  Sample item_sample(const DataflowInputPort::Bound& bound, df::Message message,
-                     TensorList tensors) const {
+  // `alone`: of an Input's one Output, whose item a GStreamer pull reads from its buffer. Of the
+  // others it is the pushed Sample itself (restore).
+  Sample item_sample(const DataflowInputPort::Bound& bound, df::Message message, TensorList tensors,
+                     bool alone) const {
     // A Run of several inputs: the Run's push counter, which the message carries, unless its user
     // word is the frame_id or the key of its attributes.
     const std::int64_t orig =
@@ -890,6 +893,10 @@ private:
                                  streams_, owned_output(), std::move(message), std::move(tensors));
     if (orig >= 0) {
       out.orig_input_seq = orig;
+    }
+    if (alone && !bound.binding.pulled) {
+      out.caps_string = dataflow_input_caps(out.tensors.front());
+      out.output_index = out.logical_output_index = out.route_slot = 0;
     }
     return out;
   }
@@ -931,7 +938,7 @@ private:
     }
   }
 
-  // The frame_id a message carries, or the key of its attributes in its place. `bound`: what reads
+  // The frame_id a message carries, or the key of its facts in its place. `bound`: what reads
   // the message.
   static std::int64_t carried_frame_id(const DataflowInputPort::Bound& bound,
                                        const df::Message& message) {
@@ -939,15 +946,15 @@ private:
   }
 
   // An item pulled from Output `o` (of a match: its branch), `id` its carried_frame_id: when that
-  // is a key, puts the item's own frame_id back into its tensors, and into its Sample with its
-  // attributes.
+  // is a key, puts the item's own frame_id back into its tensors, and into its Sample with what
+  // the pushed one said (DataflowAttributes::Facts).
   void restore(std::int64_t id, std::size_t o, std::size_t branch, TensorList& tensors,
                Sample* sample, Taken& taken) {
     if (!DataflowAttributes::is_key(id)) [[likely]] {
       return;
     }
     std::int64_t frame_id = -1;
-    if (!attributes_.find(id, {o, branch}, frame_id, sample ? &sample->attributes : nullptr)) {
+    if (!attributes_.find(id, {o, branch}, frame_id, sample)) {
       taken.lost_attributes = true;
       return;
     }
@@ -990,8 +997,8 @@ private:
                      "most " +
                          std::to_string(DataflowAttributes::kMost) +
                          " frames, and this one waited while more were pushed. Pull every Output "
-                         "that the Input feeds, or push without Sample::attributes. The next pull "
-                         "goes on"));
+                         "that the Input feeds, or push without Sample::attributes, dts_ns, "
+                         "duration_ns and caps_string. The next pull goes on"));
     return PullStatus::Error;
   }
 
@@ -1021,7 +1028,7 @@ private:
     }
 #endif
     const std::int64_t id = carried_frame_id(*taken.match->bound[k], item);
-    Sample out = item_sample(*taken.match->bound[k], std::move(item), {});
+    Sample out = item_sample(*taken.match->bound[k], std::move(item), {}, false);
     restore(id, o, k, out.tensors, &out, taken);
     return out;
   }
@@ -1078,6 +1085,8 @@ private:
     if (DataflowAttributes::is_key(set.stamp().frame_id)) {
       out.frame_id = out.fields.front().frame_id; // a match has its first branch's frame_id
     }
+    out.dts_ns = out.fields.front().dts_ns;
+    out.duration_ns = out.fields.front().duration_ns;
     out.orig_input_seq = DataflowInputPort::orig_input_seq(set);
     return out;
   }
@@ -1157,11 +1166,15 @@ private:
     } else {
       throw_input_shape(std::string(where) + ": the Sample carries no tensor");
     }
-    if (attributes.empty() || (port.match_run() && port.match_run()->combine)) [[likely]] {
-      return push_item(port, pushed); // a Combine keeps them itself while the item waits
+    if (port.match_run() && port.match_run()->combine) {
+      return push_item(port, pushed); // a Combine keeps its facts itself while the item waits
+    }
+    auto facts = DataflowAttributes::Facts::of(item, attributes, port.fan_out());
+    if (facts.empty()) [[likely]] {
+      return push_item(port, pushed);
     }
     pushed.key = attributes_.keep(
-        port.index(), attributes,
+        port.index(), std::move(facts),
         codec::proposed_frame_id(proposal, port.config().node || port.config().model != nullptr));
     try {
       if (push_item(port, pushed)) {

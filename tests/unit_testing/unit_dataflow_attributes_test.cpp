@@ -1,7 +1,7 @@
 // Sample::attributes on the Dataflow backend, on the public API only: a frame's attributes come out
 // with that frame, whatever is dropped, matched, reused or pulled late; a Run keeps a bounded
-// number of them; and an item without attributes gets none. What both backends do alike is
-// compared by unit_run_backend_differential_test.
+// number of them; and an item without attributes gets none. Its duration goes the same way. What
+// both backends do alike is compared by unit_run_backend_differential_test.
 
 #include "nodes/common/Output.h"
 #include "nodes/groups/HttpMjpegDecodedInput.h"
@@ -73,6 +73,7 @@ Sample item(std::int64_t n, bool with_attributes = true, std::int64_t frame_id =
   sample.tensor =
       Tensor::from_vector(std::vector<float>(4, static_cast<float>(n)), {4}, TensorMemory::CPU);
   sample.frame_id = frame_id;
+  sample.duration_ns = n + 1;
   if (with_attributes) {
     sample.attributes = attributes_of(n);
   }
@@ -100,6 +101,7 @@ std::int64_t next(Run& run, const std::string& output, int timeout_ms = kSoonMs)
   require(status == PullStatus::Ok, "pull(\"" + output + "\"): " + error.message);
   const std::int64_t n = number_of(out);
   require(out.attributes == attributes_of(n), "item " + std::to_string(n) + " has its attributes");
+  require(out.duration_ns == n + 1, "item " + std::to_string(n) + " has its duration");
   return n;
 }
 

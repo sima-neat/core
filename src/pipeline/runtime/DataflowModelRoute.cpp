@@ -188,10 +188,41 @@ std::string dims_text(const std::vector<std::int64_t>& shape) {
   return out + "]";
 }
 
+// The rank, each dim and the shape of a tensor's caps.
+void append_shape(pipeline_internal::CapsText& caps, const std::vector<std::int64_t>& shape) {
+  caps.integer("rank", static_cast<std::int32_t>(shape.size()));
+  std::string csv;
+  for (std::size_t i = 0; i < shape.size(); ++i) {
+    caps.integer("dim" + std::to_string(i), static_cast<std::int32_t>(shape[i]));
+    csv += (i == 0U ? "" : ",") + std::to_string(shape[i]);
+  }
+  caps.string("shape", csv);
+}
+
 } // namespace
 
 std::string dataflow_tensor_text(TensorDType dtype, const std::vector<std::int64_t>& shape) {
   return dtype_text(dtype) + (" " + dims_text(shape));
+}
+
+std::string dataflow_input_caps(const Tensor& first) {
+  if (first.semantic.image) {
+    pipeline_internal::CapsText caps("video/x-raw");
+    caps.string("format", pipeline_internal::pixel_format_token(first.semantic.image->format))
+        .integer("width", first.width())
+        .integer("height", first.height());
+    if (!first.semantic.image->color_space.empty()) {
+      caps.string("colorimetry", first.semantic.image->color_space);
+    }
+    return caps.text();
+  }
+  const std::string dtype = normalize_tensor_caps_format(upper(dtype_text(first.dtype)));
+  pipeline_internal::CapsText caps("application/vnd.simaai.tensor");
+  caps.string("format", dtype)
+      .string("representation", "tensor-set")
+      .string("storage", "tensorbuffer");
+  append_shape(caps, first.shape);
+  return caps.string("dtype", dtype).text();
 }
 
 bool dataflow_has_model_route() noexcept {
@@ -2633,15 +2664,8 @@ namespace {
 std::string dataflow_output_caps(const DataflowPulledTensor& out) {
   pipeline_internal::CapsText caps("application/vnd.simaai.tensor");
   if (out.more.empty() && !out.format.empty() && !out.wire && !out.shape.empty()) {
-    caps.string("format", out.format)
-        .string("dtype", out.format)
-        .integer("rank", static_cast<std::int32_t>(out.shape.size()));
-    std::string csv;
-    for (std::size_t i = 0; i < out.shape.size(); ++i) {
-      caps.integer("dim" + std::to_string(i), static_cast<std::int32_t>(out.shape[i]));
-      csv += (i == 0U ? "" : ",") + std::to_string(out.shape[i]);
-    }
-    caps.string("shape", csv);
+    caps.string("format", out.format).string("dtype", out.format);
+    append_shape(caps, out.shape);
   } else {
     caps.string("representation", "tensor-set").string("storage", "tensorbuffer");
     if (out.wire && !out.format.empty()) {

@@ -22,6 +22,37 @@ std::int64_t ordinal_of(std::int64_t key) noexcept {
 
 } // namespace
 
+DataflowAttributes::Facts DataflowAttributes::Facts::of(const Sample& pushed,
+                                                        const SampleAttributes& attributes,
+                                                        bool shared) {
+  Facts facts{.attributes = attributes,
+              .dts_ns = pushed.dts_ns,
+              .duration_ns = pushed.duration_ns,
+              .shared = shared};
+  if (shared) {
+    facts.caps_string = pushed.caps_string;
+    facts.output_index = pushed.output_index;
+    facts.logical_output_index = pushed.logical_output_index;
+  }
+  return facts;
+}
+
+bool DataflowAttributes::Facts::empty() const noexcept {
+  return attributes.empty() && dts_ns < 0 && duration_ns < 0 && caps_string.empty() &&
+         output_index < 0 && logical_output_index < 0;
+}
+
+void DataflowAttributes::Facts::give(Sample& pulled) const {
+  pulled.attributes = attributes;
+  pulled.dts_ns = dts_ns;
+  pulled.duration_ns = duration_ns;
+  if (shared) {
+    pulled.caps_string = caps_string;
+    pulled.output_index = output_index;
+    pulled.logical_output_index = logical_output_index;
+  }
+}
+
 DataflowAttributes::Input& DataflowAttributes::input_of(std::int64_t key) noexcept {
   return inputs_[static_cast<std::size_t>((key - kFirst) >> kOrdinalBits)];
 }
@@ -30,15 +61,14 @@ void DataflowAttributes::add_reader(std::size_t input, Reader reader) {
   inputs_[input].readers.emplace_back(reader, 0);
 }
 
-std::int64_t DataflowAttributes::keep(std::size_t input, const SampleAttributes& attributes,
-                                      std::int64_t frame_id) {
+std::int64_t DataflowAttributes::keep(std::size_t input, Facts facts, std::int64_t frame_id) {
   Input& in = inputs_[input];
   std::lock_guard<std::mutex> lock(in.mu);
   if (in.entries.size() >= kMost) {
     in.entries.erase(std::next(in.entries.begin(), kMost / 4),
                      std::next(in.entries.begin(), kMost / 4 * 3));
   }
-  in.entries.emplace_hint(in.entries.end(), in.ordinal + 1, Entry{attributes, frame_id});
+  in.entries.emplace_hint(in.entries.end(), in.ordinal + 1, Entry{std::move(facts), frame_id});
   ++in.ordinal;
   return kFirst + (static_cast<std::int64_t>(input) << kOrdinalBits) + in.ordinal;
 }
@@ -50,7 +80,7 @@ void DataflowAttributes::forget(std::int64_t key) noexcept {
 }
 
 bool DataflowAttributes::find(std::int64_t key, Reader reader, std::int64_t& frame_id,
-                              SampleAttributes* attributes) {
+                              Sample* pulled) {
   Input& in = input_of(key);
   const std::int64_t ordinal = ordinal_of(key);
   std::lock_guard<std::mutex> lock(in.mu);
@@ -58,8 +88,8 @@ bool DataflowAttributes::find(std::int64_t key, Reader reader, std::int64_t& fra
   const bool found = entry != in.entries.end();
   if (found) {
     frame_id = entry->second.frame_id;
-    if (attributes) {
-      *attributes = entry->second.attributes;
+    if (pulled) {
+      entry->second.facts.give(*pulled);
     }
   }
   std::int64_t all_gave = ordinal;

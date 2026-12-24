@@ -3,10 +3,11 @@
 #error "Internal header. Not part of the public API."
 #endif
 
-// Sample::attributes on the Dataflow backend. The runtime's messages carry words of a fixed size,
-// not strings, so a Run keeps a pushed item's attributes here, and the item carries their key:
+// Sample::attributes, and the other facts of a pushed Sample that a pull gives back (Facts), on the
+// Dataflow backend. The runtime's messages carry words of a fixed size, not strings, so a Run keeps
+// a pushed item's facts here, and the item carries their key:
 //
-//   push(Sample) ─ keep() ─> entry {attributes, frame_id}  <─ find() ─ pull(int, Sample&)
+//   push(Sample) ─ keep() ─> entry {facts, frame_id}  <─ find() ─ pull(int, Sample&)
 //                    └ key ─> Stamp::frame_id ─> every operator ─> the pulled message ┘
 //
 // The key takes the place of the item's frame_id, which the pull puts back. It is below -1, which
@@ -25,6 +26,7 @@
 #include <cstdint>
 #include <map>
 #include <mutex>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -45,6 +47,23 @@ public:
     bool operator==(const Reader&) const = default;
   };
 
+  /// What an item brought besides its identity and its tensors: what a GStreamer buffer carries,
+  /// and where GStreamer hands on the pushed Sample itself (`shared`: its Input feeds more than one
+  /// Output, or a match), what that Sample says of an output.
+  struct Facts {
+    SampleAttributes attributes;
+    std::int64_t dts_ns = -1;
+    std::int64_t duration_ns = -1;
+    bool shared = false;
+    std::string caps_string;
+    int output_index = -1;
+    int logical_output_index = -1;
+
+    static Facts of(const Sample& pushed, const SampleAttributes& attributes, bool shared);
+    bool empty() const noexcept;
+    void give(Sample& pulled) const;
+  };
+
   explicit DataflowAttributes(std::size_t inputs) : inputs_(inputs) {}
 
   static bool is_key(std::int64_t frame_id) noexcept {
@@ -55,17 +74,17 @@ public:
   void add_reader(std::size_t input, Reader reader);
 
   /// Before the publish: the key for the item's frame_id. `frame_id`: what a pull gives.
-  std::int64_t keep(std::size_t input, const SampleAttributes& attributes, std::int64_t frame_id);
+  std::int64_t keep(std::size_t input, Facts facts, std::int64_t frame_id);
   /// The push of `key` was refused.
   void forget(std::int64_t key) noexcept;
 
-  /// `reader` has pulled the item `key`: its frame_id and, when asked for, its attributes. False:
-  /// the entry is gone.
-  bool find(std::int64_t key, Reader reader, std::int64_t& frame_id, SampleAttributes* attributes);
+  /// `reader` has pulled the item `key`: its frame_id, and its facts into `pulled` unless that is
+  /// null. False: the entry is gone.
+  bool find(std::int64_t key, Reader reader, std::int64_t& frame_id, Sample* pulled);
 
 private:
   struct Entry {
-    SampleAttributes attributes;
+    Facts facts;
     std::int64_t frame_id = -1;
   };
   struct Input {

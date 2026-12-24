@@ -534,7 +534,7 @@ struct WaitingItem final : DataflowCombine::Item {
   const DataflowModelRoute* planar = nullptr; ///< a Model's of NV12 frames: its port is their bytes
   bool tensor_sample = false;                 ///< pushed as a Sample of kind Tensor
   DataflowInputPort* port = nullptr;
-  SampleAttributes attributes;
+  DataflowAttributes::Facts facts;
   DataflowAttributes* table = nullptr; ///< where they go when the frame does
 
   // As DataflowInputPort::publish: the storage the tensor came in when that is safe, else a copy.
@@ -576,12 +576,12 @@ struct WaitingItem final : DataflowCombine::Item {
   // Not at the push: the table forgets by the order of the pulls, which is that of whole frames.
   void leave(DataflowCombine::Slot& out) const override {
     port->tensor_samples.store(tensor_sample, std::memory_order_relaxed);
-    if (!attributes.empty()) {
-      out.stamp.frame_id = table->keep(port->index(), attributes, stamp.frame_id);
+    if (!facts.empty()) {
+      out.stamp.frame_id = table->keep(port->index(), facts, stamp.frame_id);
     }
   }
   void stay(const DataflowCombine::Slot& out) const noexcept override {
-    if (!attributes.empty()) {
+    if (!facts.empty()) {
       table->forget(out.stamp.frame_id);
     }
   }
@@ -667,7 +667,7 @@ DataflowPushOutcome DataflowInputPort::into_combine(Bound& b, const DataflowPush
                                                     const df::Stamp& stamp, bool wrappable) {
   using Answer = DataflowCombine::Answer;
   DataflowCombine& combine = *match_run_->combine;
-  // The program's own number: the stamp's frame_id may become a key of its attributes.
+  // The program's own number: the stamp's frame_id may become a key of its facts.
   const std::int64_t key = combine_key(pushed, combine.by_pts, config_.names);
   auto item = std::make_shared<WaitingItem>();
   item->tensors.assign(pushed.tensors.begin(), pushed.tensors.end());
@@ -678,7 +678,8 @@ DataflowPushOutcome DataflowInputPort::into_combine(Bound& b, const DataflowPush
   item->bytes = df::slot_bytes(b.binding.spec);
   if (pushed.sample) {
     item->tensor_sample = pushed.sample->kind == SampleKind::Tensor;
-    item->attributes = pushed.sample->attributes;
+    item->facts =
+        DataflowAttributes::Facts::of(*pushed.sample, pushed.sample->attributes, /*shared=*/true);
     item->table = match_run_->attributes;
   }
   item->wrappable = wrappable;
