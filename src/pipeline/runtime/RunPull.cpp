@@ -195,7 +195,7 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
       clear_graph_output_loan_stall(core, node_id);
       out = std::move(queued->sample);
       try {
-        core.graph_finish_sink_pull(out, delivery);
+        core.graph_finish_sink_pull(out, delivery, queued->release_credits_on_pull);
       } catch (const std::exception& e) {
         out = Sample{};
         pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull,
@@ -829,6 +829,7 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
     st->pipeline.out_cv.notify_one();
     if (st->push_sample_policy != runtime::PushSamplePolicy::PreserveSample) {
       pipeline_internal::release_realtime_frame_credits_for_sample(out, "async-output-pull");
+      pipeline_internal::detach_realtime_frame_credits(out);
     }
     return PullStatus::Ok;
   }
