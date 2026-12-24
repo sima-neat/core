@@ -1545,8 +1545,14 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   }
   const si::LogicalTensorStaticSpec& out = stage.logical_outputs.front();
   if (last) {
+    // Without normalize, PreprocOptions::output_dtype "INT8" is the name of the image's own bytes,
+    // 0 to 255, which the kernel writes as UInt8 (PreprocFrameAdapter.cpp): a pull gives them
+    // under the published name, as GStreamer's.
+    client::TensorSpec tensor = kernel.output;
     const std::optional<TensorDType> published = dtype_of(out.dtype);
-    if (!published || *published != *out_dtype) {
+    if (published == TensorDType::Int8 && tensor.dtype == client::DType::UInt8) {
+      tensor.dtype = client::DType::Int8;
+    } else if (published != out_dtype) {
       return "the published tensor's dtype '" + out.dtype + "' is not the kernel's";
     }
     if (out.byte_offset != 0 || out.shape.empty() ||
@@ -1555,14 +1561,14 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
              std::to_string(out.byte_offset) + ") is not the kernel's whole output buffer of " +
              std::to_string(planned.output_bytes) + " bytes";
     }
-    describe_pulled(stage, out, *out_dtype, route.output);
+    describe_pulled(stage, out, *published, route.output);
     route.output.sample_label =
         payload.primary_output_name.empty() ? route.output.stage_key : payload.primary_output_name;
     if (std::holds_alternative<client::MlaTiled>(kernel.output.layout)) {
       // No caps format, the checked tile description, and no strides on the pulled tensor
       // whatever the manifest's logical output states (a tiled tensor is read through its
       // storage).
-      route.output.tess = published_tiles(kernel.output, out, planned.output_bytes);
+      route.output.tess = published_tiles(tensor, out, planned.output_bytes);
       if (!route.output.tess) {
         return "it publishes its tiled output as another view than its packed storage "
                "(publication relation " +

@@ -371,6 +371,11 @@ void preproc(sima_test::Reference& ref) {
     return TensorList{t};
   };
   frames("preproc", nodes::Preproc(options), image, ref);
+  // Without normalize "INT8" names the image's own bytes, 0 to 255, resized or not.
+  options.normalize = false;
+  frames("preproc, not normalized", nodes::Preproc(options), image, ref);
+  options.output_shape = {48, 64, 3};
+  frames("preproc, not normalized, the image's size", nodes::Preproc(options), image, ref);
 }
 
 void declared_input(sima_test::Reference& ref) {

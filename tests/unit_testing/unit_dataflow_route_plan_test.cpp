@@ -35,7 +35,8 @@
 // several; each decline of a head whose buffer the manifest does not name), `boxdecode`, `kernel`
 // (a canonical transform), `decoded` (a camera decoder's NV12 frames: the preproc on the decoder's
 // pitch and plane offsets), `yuyv_color` (a USB camera's YUYV frames: the preproc request takes the
-// camera's colour, or the input_color a program's Preproc states), `padding` (a kernel stage's
+// camera's colour, or the input_color a program's Preproc states), `preproc_int8` (what a program's
+// Preproc with output_dtype "INT8" publishes, normalized or not), `padding` (a kernel stage's
 // tensor in an MLA buffer that is longer than it: the routes that plan, and each decline of a
 // tensor that is not such a view), `invocations` (the YOLOv8 package with BoxDecode off: a post
 // stage of six dequantizations behind the MLA, on the A65 and on the EV74; each decline of a stage
@@ -493,6 +494,51 @@ void yuyv_color(const std::string& yolo) {
   std::cout << "[accepted] a YUYV camera's frames: the camera's colour " << camera_color
             << ", another camera's " << other_color << ", the program's input_color " << stated
             << "\n";
+}
+
+// A program's Preproc with output_dtype "INT8": normalized, the kernel's INT8; without normalize
+// the name of the image's own bytes, which the kernel writes as UInt8 and a pull gives as INT8.
+void preproc_int8() {
+  for (const bool normalize : {true, false}) {
+    for (const bool tiled : {false, true}) {
+      const std::string what = std::string("a Preproc with output_dtype INT8") +
+                               (normalize ? ", normalized" : "") + (tiled ? ", tiled" : "");
+      PreprocOptions options;
+      options.output_shape = {32, 64, 3};
+      options.output_dtype = "INT8";
+      options.normalize = normalize;
+      options.tessellate = tiled;
+      if (tiled) {
+        options.set_slice_shape({32, 32, 3});
+      }
+      Graph graph;
+      graph.add(nodes::Input());
+      graph.add(nodes::Preproc(options));
+      graph.add(nodes::Output());
+      pipeline_internal::DataflowNotCarried why;
+      TensorList frame{bgr(64, 48)};
+      frame.front().semantic.image.emplace().format = ImageSpec::PixelFormat::BGR;
+      const std::optional<runtime::DataflowRunConfig> config =
+          runtime::plan_dataflow_run(graph, RunOptions{}, {.tensors = frame}, "preproc_int8", &why);
+      const auto route = config ? config->inputs.at(0).model : nullptr;
+      check(static_cast<bool>(route),
+            what + ": declined: " + pipeline_internal::dataflow_not_carried_sentence(why));
+      if (!route) {
+        continue;
+      }
+      const auto& kernel =
+          std::get<runtime::DataflowModelStage::Kernel>(route->stages.front().kind);
+      check(kernel.output.dtype == (normalize ? client::DType::Int8 : client::DType::UInt8),
+            what + ": the kernel's own dtype");
+      const runtime::DataflowPulledTensor& out = route->output;
+      check(out.dtype == TensorDType::Int8 && out.size_bytes == 32U * 64U * 3U,
+            what + ": a pull gives INT8");
+      check(tiled ? out.tess && out.tess->format.starts_with("MLA_TILED_INT8")
+                  : out.format == "EVXX_INT8",
+            what + ": and names its format so");
+      std::cout << "[accepted] " << what << "\n";
+    }
+  }
 }
 
 // The pool of the Input a Model made (Model::graph with its Input): the one the Model planned from
@@ -1715,6 +1761,7 @@ int main(int argc, char** argv) {
               "the canonical-transform model's manifest has three stages");
       row("planned_pool", [&] { planned_pool(model); });
     }
+    row("preproc_int8", preproc_int8);
     const Ask* const r = resnet ? &*resnet : nullptr;
     {
       // The same package with BoxDecode off and its tensors in and out: a post stage of six
