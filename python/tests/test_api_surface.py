@@ -2261,6 +2261,7 @@ def test_udp_destination_accepts_resolvable_host(host):
     run.close()
 
 
+@pytest.mark.gstreamer
 def test_udp_resolution_uses_the_typed_sink():
   options = pyneat.UdpOutputOptions()
   options.host = "127.0.0.1"

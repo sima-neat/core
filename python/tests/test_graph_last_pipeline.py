@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 import pyneat
 
@@ -19,6 +20,7 @@ def _named_graph():
     return graph
 
 
+@pytest.mark.gstreamer
 def test_last_pipeline_is_populated_for_named_endpoints():
     # A graph with named endpoints must report the launch string of its pipeline, just like an
     # unnamed one, and keep it across push/pull and close.

@@ -85,6 +85,7 @@ def test_graph_named_endpoint_runtime_smoke():
         run.close()
 
 
+@pytest.mark.gstreamer
 def test_graph_open_input_caps_error_surfaces_on_pull():
     _require_phase3_runtime()
 

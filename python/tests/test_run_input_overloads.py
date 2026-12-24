@@ -137,6 +137,7 @@ def test_run_pull_status_distinguishes_timeout_output_and_closed(named):
     run.close()
 
 
+@pytest.mark.gstreamer
 def test_run_pull_status_reports_one_source_eos_while_other_input_runs():
   graph = pn.Graph()
   graph.connect(
