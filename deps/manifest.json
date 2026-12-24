@@ -6,7 +6,7 @@
   "dataflow": {
     "repository": "sima-neat/scheduler",
     "branch": "feature/neat-dataflow",
-    "spec": "d55587f4657c"
+    "spec": "79bf02d2a262"
   },
   "llima": {
     "branch": "3.1.0-prep",
