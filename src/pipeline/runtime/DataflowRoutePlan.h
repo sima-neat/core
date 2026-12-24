@@ -57,6 +57,7 @@ struct DataflowDecodedFrame {
   Format format = Format::NV12;
   ImageColorMatrix matrix = ImageColorMatrix::Bt601;
   ImageYuvRange range = ImageYuvRange::Full;
+  std::string colorimetry; ///< a YUYV camera's, as its caps state it; empty: unknown
   bool operator==(const DataflowDecodedFrame&) const = default;
 };
 

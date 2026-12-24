@@ -17,6 +17,7 @@
 #include "pipeline/runtime/DataflowGraphCompiler.h"
 
 #include "builder/NodeContractProvider.h"
+#include "model/internal/ModelManagedPreprocEnvelope.h"
 #include "model/internal/ModelRouteRetarget.h"
 #include "nodes/io/Input.h"
 #include "nodes/io/internal/CameraInputUsb.h"
@@ -307,12 +308,6 @@ DataflowGraphAccess::input_route(const Graph& graph) {
 
 namespace {
 
-// A Resize, ColorConvert or Normalization of the program's own.
-bool own_image_node(const Node& node) {
-  const auto* const preproc = dynamic_cast<const Preproc*>(&node);
-  return preproc && internal::ImageTransformAccess::policy(*preproc);
-}
-
 namespace df = pipeline_internal::df;
 using pipeline_internal::DataflowNotCarried;
 
@@ -593,6 +588,10 @@ Qualification qualify(const DataflowGraphView& view) {
     }
     kind[sender.vertices.front()] = Kind::Sender;
   }
+  const auto drops = [&view](std::size_t queue) {
+    const OverflowPolicy policy = nodes_internal::queue_of(*view.vertices[queue])->overflow_policy;
+    return policy == OverflowPolicy::KeepLatest || policy == OverflowPolicy::DropIncoming;
+  };
   // The frames of the camera chain a vertex is in: its decoder's, up the edges into it (NV12
   // when no decoder is above it).
   const auto chain_frames = [&view](std::size_t vertex) -> std::string_view {
@@ -650,8 +649,7 @@ Qualification qualify(const DataflowGraphView& view) {
       decline("node " + node_text(*node), std::move(fact));
       return q;
     } else if (queue) {
-      if (queue->overflow_policy == OverflowPolicy::KeepLatest ||
-          queue->overflow_policy == OverflowPolicy::DropIncoming) {
+      if (drops(vertex)) {
         decline("node " + node_text(*node),
                 "it drops frames (QueueOptions::overflow_policy), and frames lost there are not "
                 "counted: let it block, and drop at the push (RunOptions::overflow_policy)");
@@ -1277,8 +1275,17 @@ Qualification qualify(const DataflowGraphView& view) {
             return false;
           }
         }
-        if (after.size() == 1U && kind[after.front()] == Kind::Fragment) {
-          stage = after.front();
+        // Blocking Queues between the program's own Node and the next stage: that link's depth.
+        std::vector<std::size_t> next = after;
+        while (dataflow_image_node(*view.vertices[stage]) && next.size() == 1U &&
+               role_of(next.front()) == DataflowCameraNode::Queue && !drops(next.front()) &&
+               stages.size() < n) {
+          stages.push_back(next.front());
+          next = successors(stages.back());
+        }
+        if (next.size() == 1U && kind[next.front()] == Kind::Fragment &&
+            realtime_at(stages.back(), next.front()) == kNoEdge) {
+          stage = next.front();
           continue;
         }
         const bool outputs_only =
@@ -1297,9 +1304,9 @@ Qualification qualify(const DataflowGraphView& view) {
                       ? std::string("it is a stage that is not behind the camera's "
                                     "decoder in the one chain from the camera to its Output")
                   : role_of(odd) == DataflowCameraNode::Queue
-                      ? std::string("it stands between a Model's stages, and the Queue that "
-                                    "decides what happens to a camera's decoded frames stands "
-                                    "right behind the decoder")
+                      ? std::string("it drops frames, or stands behind a Model's stage or the last "
+                                    "Node, and the Queue that decides what happens to a camera's "
+                                    "decoded frames stands right behind the decoder")
                       : std::string("it stands where a camera's chain on this backend has none "
                                     "(RTSPInput, Queue, the depacketizer, Queue, JpegParse or a "
                                     "caps fixup, the decoder, a Queue, a Model's stages, "
@@ -1910,6 +1917,9 @@ std::string text_of(const DataflowGraphView& view, std::size_t vertex) {
 // `stage` becomes the preproc of the same Model set to `format`, for a camera NV12, which is asked
 // for each camera's own format (plan_frame_stage).
 std::string frames_read(std::shared_ptr<Node>& stage, const std::string& format) {
+  if (dataflow_image_node(*stage)) {
+    return format; // of any camera
+  }
   const auto* const preproc = dynamic_cast<const Preproc*>(stage.get());
   if (!preproc) {
     return {};
@@ -1946,6 +1956,37 @@ bool reads_camera(const std::string& reads, const DataflowCameraConfig& camera) 
   return reads == "NV12" || reads == "NV16" || (camera.yuyv && dataflow_yuyv_format(reads));
 }
 
+// The frames of `camera` for `route` before it is connected, which plans the camera's own size: of
+// the size its options state, else of the size the first resize gives, which it takes whatever its
+// options, else 640x480, with `route` cut in front of a Node that may read one size only.
+DataflowDecodedFrame expected_frames(const DataflowCameraConfig& camera,
+                                     std::vector<std::shared_ptr<Node>>& route) {
+  int width = camera.stated_width, height = camera.stated_height;
+  for (std::size_t i = 1; width <= 0 && i + 1U < route.size(); ++i) {
+    const auto* const node = dynamic_cast<const Preproc*>(route[i].get());
+    if (!node && !nodes_internal::queue_of(*route[i])) {
+      route.erase(route.begin() + static_cast<std::ptrdiff_t>(i), route.end() - 1);
+    }
+    const auto* const policy = node ? internal::ImageTransformAccess::policy(*node) : nullptr;
+    if (node && (!policy || policy->dynamic_input())) {
+      const auto model = internal::model_managed_preproc_max_input_shape(node->options());
+      const auto within = [](int size, int most) { // a YUV frame's sizes are even
+        return most > 0 && size > most ? most & ~1 : (size + 1) & ~1;
+      };
+      width =
+          within(node->options().output_width(), policy ? policy->max_input_width : model.width);
+      height =
+          within(node->options().output_height(), policy ? policy->max_input_height : model.height);
+    }
+  }
+  const auto w = static_cast<std::uint32_t>(width > 0 ? width : 640);
+  const auto h = static_cast<std::uint32_t>(width > 0 ? height : 480);
+  const std::uint64_t luma = std::uint64_t{w} * h;
+  const std::uint64_t bytes = camera.yuyv || camera.yuv422 ? luma * 2U : luma + luma / 2U;
+  return {
+      w, h, camera.yuyv ? w * 2U : w, 0U, camera.yuyv ? 0U : luma, bytes, camera_format(camera)};
+}
+
 // The Model's route behind a camera's decoder, or behind a merge: an Input of the decoder's frames,
 // the stages, the Output (`output`), planned for the decoder's frames into `route`; false and
 // `why` when Dataflow does not carry it. `cameras`: the cameras in front (one, or the merge's).
@@ -1956,7 +1997,13 @@ bool reads_camera(const std::string& reads, const DataflowCameraConfig& camera) 
 bool plan_camera_route(const DataflowGraphView& view, std::span<const std::size_t> stages,
                        std::size_t output, std::span<const DataflowCameraConfig> cameras,
                        std::vector<std::shared_ptr<Node>>& route, DataflowNotCarried* why) {
-  const InputOptions frames = camera_frames_input();
+  InputOptions frames = camera_frames_input();
+  if (cameras.size() == 1U) { // the rate the program asks of it, which an image result states
+    const int den = static_cast<int>(cameras.front().local_fps_den);
+    frames.fps_n =
+        den > 0 ? static_cast<int>(cameras.front().local_fps_num) : cameras.front().stated_fps;
+    frames.fps_d = std::max(den, 1);
+  }
   route = {nodes::Input(frames)};
   for (const std::size_t stage : stages) {
     route.push_back(view.vertices[stage]);
@@ -1986,6 +2033,20 @@ bool plan_camera_route(const DataflowGraphView& view, std::span<const std::size_
                : "Leave preprocess.color_convert.input_format unset in the Model's options, which "
                  "takes the camera's own format, or set it to PreprocessColorFormat::NV12."});
     }
+  }
+  if (dataflow_image_node(*route[1])) {
+    for (const DataflowCameraConfig& camera : cameras) {
+      std::vector<std::shared_ptr<Node>> early = route;
+      const DataflowDecodedFrame frame = expected_frames(camera, early);
+      if (!plan_dataflow_model_route(early, view.options, frames, {}, why, &frame)) {
+        if (camera.stated_width <= 0 && why->subject.starts_with("a camera's ")) { // no size yet
+          why->subject =
+              std::string("a camera's ") + dataflow_frame_format_name(frame.format) + " frame";
+        }
+        return false;
+      }
+    }
+    return true;
   }
   return static_cast<bool>(
       plan_dataflow_model_route(route, view.options, frames, {}, why, &camera_frames));
@@ -2725,8 +2786,8 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
         why->subject =
             "option OutputOptions::placement = DSP of Output " + dataflow_names_text(output.names);
         why->fact = "this backend places there the results of a Node of the program's own only, "
-                    "with RunOptions::output_memory Auto or ZeroCopy: copy the pulled tensor with "
-                    "Tensor::dsp()";
+                    "not behind a camera, with RunOptions::output_memory Auto or ZeroCopy: copy "
+                    "the pulled tensor with Tensor::dsp()";
         why->code = error_codes::kOptionOutOfRange;
         return config;
       }
@@ -2813,7 +2874,7 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
                                                 view.input_allocations[q.inputs[i]])
             .allocation);
     if (!q.stages.empty()) {
-      input.node = !of_model || own_image_node(*view.vertices[stages.front()]);
+      input.node = !of_model || dataflow_image_node(*view.vertices[stages.front()]);
       input.ordered = view.ordered[q.inputs[i]];
       if (input.ordered && !seed.empty()) {
         pipeline_internal::validate_ordered_public_input(*input.ordered, seed);
@@ -2923,7 +2984,7 @@ bool plan_dataflow_input_route(DataflowInputConfig& input,
         std::vector<std::shared_ptr<Node>> nodes = route;
         session_build_apply_derived_input_contracts(&nodes);
         if (std::any_of(route.begin(), route.end(), [](const auto& node) {
-              return own_image_node(*node) &&
+              return dataflow_image_node(*node) &&
                      static_cast<const Preproc&>(*node).options().input_width() <= 0;
             })) {
           why->code = error_codes::kInputShape; // the first push says the size and the format

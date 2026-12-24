@@ -5,8 +5,10 @@
 
 #include "builder/NodeContractProvider.h"
 #include "nodes/common/Output.h"
+#include "nodes/common/internal/QueueOptionsAccess.h"
 #include "nodes/sima/Preproc.h"
 #include "nodes/sima/internal/ImageTransformPolicy.h"
+#include "pipeline/graph/internal/GraphBuildInternal.h"
 #include "pipeline/DetectionTypes.h"
 #include "pipeline/FeatureTypes.h"
 #include "pipeline/ErrorCodes.h"
@@ -1209,6 +1211,9 @@ void describe_image(const client::TensorStageImagePublication& image,
   caps.string("format", pipeline_internal::pixel_format_token(format))
       .integer("width", static_cast<std::int32_t>(image.width))
       .integer("height", static_cast<std::int32_t>(image.height));
+  if (payload.image_fps_num > 0) {
+    caps.fraction("framerate", payload.image_fps_num, payload.image_fps_den);
+  }
   si::image_color_caps(image, payload, [&](const char* field, const char* text) {
     caps.string(field, text);
     if (std::string_view(field) == "colorimetry") {
@@ -1387,8 +1392,12 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   si::ProcessCvuStagePayload camera_payload;
   const si::ProcessCvuStagePayload* request_payload = &payload;
   const bool camera_yuyv = decoded && decoded->format == DataflowDecodedFrame::Format::YUYV;
-  if (decoded &&
-      (format == "NV12" || format == "NV16" || (camera_yuyv && dataflow_yuyv_format(format)))) {
+  const bool transform = payload.image_transform != nullptr; // a Resize, ColorConvert, ...
+  if (transform && camera_yuyv && dataflow_yuyv_format(format)) {
+    format = dataflow_frame_format_name(decoded->format);
+  } else if (decoded && !transform &&
+             (format == "NV12" || format == "NV16" ||
+              (camera_yuyv && dataflow_yuyv_format(format)))) {
     const char* const own = dataflow_frame_format_name(decoded->format);
     if (format != own || camera_yuyv) {
       camera_payload = payload;
@@ -1406,7 +1415,6 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   if (first) {
     route.frame_format = format;
   }
-  const bool transform = payload.image_transform != nullptr; // a Resize, ColorConvert, ...
   const bool planar = format == "NV12" || (transform && format == "I420" && !decoded);
   // NV16 frames come from a camera's decoder only (a 4:2:2 Motion JPEG camera): its frame is one
   // buffer of two planes, as an NV12 decoder's.
@@ -1470,14 +1478,20 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
       given && format != given) {
     return "it reads " + format + " frames and the Node in front of it gives " + given + " frames";
   }
-  if (transform && front && front->planes.size() > 1U) {
-    std::string color, site; // as the Node in front states them in GStreamer's caps
-    si::image_color_caps(*front, before->processcvu, [&](std::string_view field, const char* text) {
-      (field == "colorimetry" ? color : site) = text;
-    });
-    if (const auto error = Adapter::accepts_color(*policy, color.c_str(), site.c_str())) {
-      return "it reads another colour than the Node in front of it gives (" + color + ", chroma " +
-             site + "; " + error->message + "): set the same color options in both";
+  // The colour that the Node in front states in GStreamer's caps, or a connected YUYV camera.
+  const bool stated = decoded && !decoded->colorimetry.empty();
+  if (transform && (stated || (front && front->planes.size() > 1U))) {
+    std::string color = stated ? decoded->colorimetry : std::string(), site;
+    if (front) {
+      si::image_color_caps(*front, before->processcvu,
+                           [&](std::string_view field, const char* text) {
+                             (field == "colorimetry" ? color : site) = text;
+                           });
+    }
+    if (const auto error =
+            Adapter::accepts_color(*policy, color.c_str(), front ? site.c_str() : nullptr)) {
+      return "it reads another colour than " + frame.from + " (" + color + "; " + error->message +
+             (front ? "): set the same color options in both" : "): set its color options to that");
     }
   }
   // The frame's request at one size, rows not padded: a slot of the input's pool holds exactly
@@ -2767,6 +2781,14 @@ std::string plan_kernel_stage(const si::StageStaticSpec& stage, bool first, bool
 
 namespace {
 
+std::string image_node_text(const Preproc& node) {
+  constexpr const char* kNames[] = {"node Resize", "node ColorConvert", "node Normalization"};
+  const auto* const policy = internal::ImageTransformAccess::policy(node);
+  const std::string label = node.user_label();
+  return kNames[static_cast<std::size_t>(policy->mode)] +
+         (label.empty() ? std::string() : " '" + label + "'");
+}
+
 // The tensors the route's first stage reads, for the contracts of the nodes that take their shape,
 // dtype and geometry from them, as GStreamer's build compiles them: the build's seed, else a tensor
 // as the Input declares it. None: the Input declares no shape.
@@ -2795,12 +2817,75 @@ std::optional<Sample> route_ingress(const InputOptions& declared, std::span<cons
   return sample_from_tensors({std::move(tensor)});
 }
 
+// What an image Node says of a camera's frame it does not take, with what the program can change.
+std::string image_node_fact(const Preproc& node, const std::string& fact) {
+  std::string text = image_node_text(node) + ": " + fact;
+  if (fact.find("fixed per run") != std::string::npos) {
+    text += "; it keeps the " + std::to_string(node.options().input_width()) + "x" +
+            std::to_string(node.options().input_height()) + " " + node.options().input_img_type +
+            " frames that another Graph gave it: make a new Node for this Graph";
+  } else if (fact.find("BoxAverage") != std::string::npos) {
+    text += ": resize in two steps, or set another ResizeOptions::interpolation";
+  } else if (fact.find("chroma grid") != std::string::npos) {
+    text += ": put a ColorConvert to RGB in front of it, or keep the camera's shape";
+  }
+  return text;
+}
+
+// Sets the image Nodes of a route, as copies (such a Node keeps the first format and size it is
+// given), to the camera's frames. What a Node says of frames it does not take, or nothing.
+std::string read_camera(std::vector<std::shared_ptr<Node>>& route,
+                        const DataflowDecodedFrame& camera) {
+  InputOptions frames = dynamic_cast<const Input&>(*route.front()).options();
+  frames.format = camera.format == DataflowDecodedFrame::Format::YUYV
+                      ? "YUY2"
+                      : dataflow_frame_format_name(camera.format);
+  frames.width = static_cast<int>(camera.width);
+  frames.height = static_cast<int>(camera.height);
+  std::vector<std::shared_ptr<Node>> images{route.front() = nodes::Input(frames)};
+  for (std::size_t i = 1; i < route.size(); ++i) {
+    if (!dataflow_image_node(*route[i])) {
+      continue; // a Queue, or what reads the last Node's image
+    }
+    const auto own = std::make_shared<Preproc>(static_cast<const Preproc&>(*route[i]));
+    images.push_back(route[i] = own);
+    std::string error;
+    try {
+      session_build_apply_derived_input_contracts(&images);
+      CompiledNodeContract compiled;
+      (void)own->compile_node_contract({}, &compiled, &error);
+    } catch (const std::exception& refused) {
+      error = refused.what();
+    }
+    if (!error.empty()) {
+      return image_node_fact(*own, error);
+    }
+  }
+  return {};
+}
+
 } // namespace
 
+bool dataflow_image_node(const Node& node) {
+  const auto* const preproc = dynamic_cast<const Preproc*>(&node);
+  return preproc && internal::ImageTransformAccess::policy(*preproc);
+}
+
 std::optional<si::SimaPluginStaticManifest>
-dataflow_model_manifest(const std::vector<std::shared_ptr<Node>>& route,
+dataflow_model_manifest(const std::vector<std::shared_ptr<Node>>& nodes,
                         const GraphOptions& options, pipeline_internal::DataflowNotCarried* why,
                         const DataflowDecodedFrame* decoded, const std::optional<Sample>& ingress) {
+  std::vector<std::shared_ptr<Node>> route = nodes;
+  if (decoded && route.size() > 1U && dataflow_image_node(*route[1])) {
+    if (std::string fact = read_camera(route, *decoded); !fact.empty()) {
+      *why = {error_codes::kPipelineShape,
+              "a camera's " + std::to_string(decoded->width) + "x" +
+                  std::to_string(decoded->height) + " " +
+                  dataflow_frame_format_name(decoded->format) + " frame",
+              std::move(fact)};
+      return std::nullopt;
+    }
+  }
   const auto decline = [why](std::string fact) {
     why->subject = "this graph";
     why->fact = std::move(fact);
@@ -3022,6 +3107,7 @@ plan_dataflow_model_route(const std::vector<std::shared_ptr<Node>>& route,
                           std::span<const Tensor> seed, pipeline_internal::DataflowNotCarried* why,
                           const DataflowDecodedFrame* decoded,
                           std::span<const DataflowImageInput> images, bool node) {
+  node = node || (decoded && route.size() > 1U && dataflow_image_node(*route[1]));
   std::optional<si::SimaPluginStaticManifest> manifest =
       dataflow_model_manifest(route, options, why, decoded, route_ingress(declared, seed));
   if (!manifest) {
@@ -3060,9 +3146,8 @@ plan_dataflow_model_route(const std::vector<std::shared_ptr<Node>>& route,
     });
     why->subject = "node " + (*node)->kind();
     const auto* const image = dynamic_cast<const Preproc*>(node->get());
-    if (const auto* policy = image ? internal::ImageTransformAccess::policy(*image) : nullptr) {
-      constexpr const char* kNames[] = {"node Resize", "node ColorConvert", "node Normalization"};
-      why->subject = kNames[static_cast<std::size_t>(policy->mode)];
+    if (image && dataflow_image_node(*image)) {
+      why->subject = image_node_text(*image);
     }
   }
   return planned;
@@ -4382,13 +4467,16 @@ std::string dataflow_layout_route_fact(const DataflowModelRoute& route,
     return "its route has " + std::to_string(layout.stages.size()) + " stages and the first " +
            "camera's " + std::to_string(route.stages.size());
   }
-  for (std::size_t i = 1; i < route.stages.size(); ++i) {
+  for (std::size_t i = route.node ? 0U : 1U; i < route.stages.size(); ++i) {
     const DataflowModelStage& lead = route.stages[i];
     const DataflowModelStage& own = layout.stages[i];
     const std::string stage = "stage " + lead.key + ": ";
-    if (lead.kind.index() != own.kind.index() || lead.input_bytes != own.input_bytes ||
+    const bool behind = i > 0U; // the first reads each camera's frames as they are
+    if (lead.kind.index() != own.kind.index() || (behind && lead.input_bytes != own.input_bytes) ||
         lead.output_bytes != own.output_bytes) {
-      return stage + "it is another stage for these frames than for the first camera's";
+      return stage + (behind ? "it is another stage for these frames than for the first camera's"
+                             : "it gives another image than for the first camera's: "
+                               "put a Resize or a ColorConvert in front");
     }
     const auto* kernel = std::get_if<DataflowModelStage::Kernel>(&lead.kind);
     if (!kernel) {
@@ -4396,10 +4484,10 @@ std::string dataflow_layout_route_fact(const DataflowModelRoute& route,
     }
     const auto& mine = std::get<DataflowModelStage::Kernel>(own.kind);
     bool same = kernel->operation == mine.operation && kernel->ev74 == mine.ev74 &&
-                kernel->packed_inputs.size() == mine.packed_inputs.size() &&
+                (!behind || kernel->packed_inputs.size() == mine.packed_inputs.size()) &&
                 kernel->packed_outputs.size() == mine.packed_outputs.size() &&
                 kernel->made.size() == mine.made.size();
-    for (std::size_t v = 0; same && v < kernel->packed_inputs.size(); ++v) {
+    for (std::size_t v = 0; same && behind && v < kernel->packed_inputs.size(); ++v) {
       same = kernel->packed_inputs[v].offset == mine.packed_inputs[v].offset;
     }
     for (std::size_t v = 0; same && v < kernel->packed_outputs.size(); ++v) {
@@ -4411,9 +4499,9 @@ std::string dataflow_layout_route_fact(const DataflowModelRoute& route,
     for (std::size_t v = 0; same && v < kernel->made.size(); ++v) {
       const std::shared_ptr<df::soc::Kernel>& a = kernel->made[v];
       const std::shared_ptr<df::soc::Kernel>& b = mine.made[v];
-      same = a && b && a->inputs().size() == b->inputs().size() &&
+      same = a && b && (!behind || a->inputs().size() == b->inputs().size()) &&
              a->outputs().size() == b->outputs().size();
-      for (std::size_t t = 0; same && t < a->inputs().size(); ++t) {
+      for (std::size_t t = 0; same && behind && t < a->inputs().size(); ++t) {
         same = a->inputs()[t] == b->inputs()[t];
       }
       for (std::size_t t = 0; same && t < a->outputs().size(); ++t) {

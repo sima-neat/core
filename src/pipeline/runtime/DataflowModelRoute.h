@@ -471,6 +471,9 @@ bool dataflow_has_model_route() noexcept;
 // Whether two frames' preprocess facts are the same to a decode.
 bool same_decode_facts(const PreprocessRuntimeMeta& a, const PreprocessRuntimeMeta& b);
 
+// Whether `node` is a Resize, ColorConvert or Normalization of the program's own.
+bool dataflow_image_node(const Node& node);
+
 // The stages of `route` when every stage is one this backend can carry; null with `why`
 // otherwise: plan_dataflow_route_stages of its manifest (dataflow_model_manifest,
 // DataflowRoutePlan.h), with the board's EV74 asked for a route with a kernel stage on the EV74
@@ -620,8 +623,8 @@ add_dataflow_route(pipeline_internal::df::Net& net, const DataflowModelRoute& ro
 // operators of `route` (add_dataflow_model_ops with layouts): the same stages, and a BoxDecode
 // kernel of the same tensors (only its parameters, the image's size and geometry, are the
 // layout's); otherwise what of it differs, its subject the stage.
-std::string dataflow_layout_route_fact(const DataflowModelRoute& route,
-                                       const DataflowModelRoute& layout);
+__attribute__((visibility("default"))) std::string
+dataflow_layout_route_fact(const DataflowModelRoute& route, const DataflowModelRoute& layout);
 
 // The pulled tensor's Semantic behind an image preproc stage or a BoxDecode stage
 // (`pulled.frame_semantics`): the tiled output's storage description in Semantic::tess, the

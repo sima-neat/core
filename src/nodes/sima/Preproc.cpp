@@ -631,7 +631,7 @@ void Preproc::materialize_config_from_input_contract(const InputContract& contra
       throw std::invalid_argument("YUYV ColorConvert requires centered input chroma siting");
     if ((policy->max_input_width > 0 && contract.width > policy->max_input_width) ||
         (policy->max_input_height > 0 && contract.height > policy->max_input_height))
-      throw std::invalid_argument("Resize input exceeds its authored capacity envelope");
+      throw std::invalid_argument("Resize input exceeds ResizeOptions::max_input_width/height");
     if (config_holder_->has_config && opt_.input_img_type != format)
       throw std::invalid_argument(
           "Image transform input format is fixed per run; reprepare the graph");

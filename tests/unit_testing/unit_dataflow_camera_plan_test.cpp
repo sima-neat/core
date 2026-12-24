@@ -1444,10 +1444,11 @@ void model_rows(const std::string& archive) {
     g.add(nv12.inference());
     g.add(nv12.postprocess());
     g.add(nodes::Output());
-    refused("model: a Queue between the model's stages", std::move(g), error_codes::kPipelineShape,
-            "node Queue",
-            "it stands between a Model's stages, and the Queue that decides what happens to a "
-            "camera's decoded frames stands right behind the decoder");
+    refused(
+        "model: a Queue between the model's stages", std::move(g), error_codes::kPipelineShape,
+        "node Queue",
+        "it drops frames, or stands behind a Model's stage or the last Node, and the Queue that "
+        "decides what happens to a camera's decoded frames stands right behind the decoder");
   }
   carried("model: the default chain of 2 cameras into an NV12 YOLOv8 (a merge)",
           merged(2, detector(&nv12)), "SimaDecode", 2U, AfterBuild::Lost);

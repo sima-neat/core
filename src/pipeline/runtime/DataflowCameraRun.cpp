@@ -718,7 +718,8 @@ DecodeOp::Options decoder_options(const DataflowCameraConfig& camera,
 // A camera's frame: its layout as `frames` states it, its format as its chain gives it, and a
 // YUYV camera's colour as the probe read it (`info`, CameraInfo::color).
 DataflowDecodedFrame decoded_frame(const DecodeOp::FrameSpec& frames,
-                                   const DataflowCameraConfig& camera, const CameraInfo& info) {
+                                   const DataflowCameraConfig& camera, const CameraInfo& info,
+                                   bool own_nodes) {
   DataflowDecodedFrame out{frames.width,
                            frames.height,
                            frames.pitch,
@@ -730,6 +731,7 @@ DataflowDecodedFrame decoded_frame(const DecodeOp::FrameSpec& frames,
     out.format = DataflowDecodedFrame::Format::YUYV;
     out.matrix = info.color.matrix;
     out.range = info.color.range;
+    out.colorimetry = own_nodes ? info.colorimetry : std::string();
   } else if (camera.yuv422) {
     out.format = DataflowDecodedFrame::Format::NV16;
   }
@@ -935,7 +937,9 @@ struct ComponentPlan {
   void describe_frames() {
     std::vector<DataflowDecodedFrame> layouts;
     for (std::size_t k = 0; k < n; ++k) {
-      layouts.push_back(decoded_frame(specs[k], planned.chains[k], sessions[k].usb_info));
+      const auto& route = merged ? merged->model_route : planned.chains[k].model_route;
+      layouts.push_back(decoded_frame(specs[k], planned.chains[k], sessions[k].usb_info,
+                                      route.size() > 1U && dataflow_image_node(*route[1])));
     }
     // In front of a merge's Model the layouts are as many as its operators keep kernels; an Output
     // keeps none.
@@ -1065,7 +1069,7 @@ struct ComponentPlan {
                "node " + planned.chains[c].decoder_text,
                "it gives " + std::to_string(frame.width) + "x" + std::to_string(frame.height) +
                    " " + dataflow_frame_format_name(frame.format) +
-                   " frames, which the Model does not take behind this merge: " + std::move(fact)});
+                   " frames, which do not go behind this merge: " + std::move(fact)});
         }
       }
     }

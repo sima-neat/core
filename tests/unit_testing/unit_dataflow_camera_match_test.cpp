@@ -8,6 +8,8 @@
 //   what a pull says  the silent branch by its name; the branch whose end ended the match
 //   a late program    OutputOptions::Latest() behind the camera (its frames, with --model a
 //                     Model's results) gives the newest item; the Output beside it loses none
+//   image Nodes       the program's own Resize and ColorConvert of a camera's frames, of one camera
+//                     and of two in a merge; what the camera's size does not allow is its open's
 //   a camera away     lost and back: the match goes on; not there at the build: its error
 //   a Model           with --model, and nothing else then: a frame and the Model's result of it,
 //                     its boxes or its heads (one record), of the YOLOv8 package in SIMA_YOLO_TAR;
@@ -19,6 +21,7 @@
 // Model, and --model as an end-to-end test, which fails without its package.
 
 #include "model/Model.h"
+#include "neat/nodes.h"
 #include "nodes/common/Output.h"
 #include "nodes/groups/RtspDecodedInput.h"
 #include "nodes/io/Input.h"
@@ -44,9 +47,11 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -367,6 +372,52 @@ void film_of_40(t::ScriptStream& stream) {
   stream.hold();
 }
 
+void image_nodes() {
+  std::vector<t::ScriptStep> connections;
+  for (int k = 0; k < 4; ++k) {
+    std::ranges::move(camera_that(film), std::back_inserter(connections));
+    connections.push_back({"TEARDOWN", reply(""), "", /*close=*/true, ""});
+  }
+  t::ScriptServer server(std::move(connections)), second(camera_that(film));
+  const auto small = nodes::Resize({.width = 64, .height = 48});
+  Graph g = camera(server.url("/camera"));
+  g.add(nodes::ColorConvert({.output_format = ImageFormat::RGB}));
+  g.add(nodes::Queue());
+  g.add(small);
+  g.add(nodes::Output());
+  for (int build = 0; build < 2; ++build) { // the picture is one colour: RGB 200, 120, 40
+    Run run = g.build();
+    for (int k = 0; k < 5; ++k) {
+      const Result<TensorList> image = run.pull(kSoon);
+      require(image.ok(), image.error().message);
+      const std::vector<std::uint8_t> bytes = image->front().copy_dense_bytes_tight();
+      require(bytes.size() == 64U * 48U * 3U && std::abs(bytes[0] - 200) < 12 &&
+                  std::abs(bytes[1] - 120) < 12 && std::abs(bytes[2] - 40) < 12,
+              "the camera's picture at 64x48");
+    }
+  }
+  Graph into, both;
+  into.add(nodes::Input("frame"));
+  into.add(small);
+  into.add(nodes::Output("small"));
+  both.connect(camera(server.url("/camera")), into);
+  both.connect(camera(second.url("/camera")), into);
+  Run run = both.build();
+  std::set<std::uint32_t> streams;
+  for (int k = 0; k < 40 && streams.size() < 2U; ++k) {
+    const Result<TensorList> image = run.pull("small", kSoon);
+    require(image.ok(), image.error().message);
+    streams.insert(image->front().stamp().stream);
+  }
+  require(streams.size() == 2U, "both cameras' pictures");
+  run.stop();
+  Graph tiny = camera(server.url("/camera"));
+  tiny.add(nodes::Resize({16, 12, ResizeInterpolation::BoxAverage}));
+  tiny.add(nodes::Output());
+  require_neat_error([&] { (void)tiny.build(); }, error_codes::kPipelineShape,
+                     "a camera's 160x120 NV12 frame");
+}
+
 // `decoded`: the Model gives its boxes, one tensor; else its heads, several. `options_of_scene`:
 // match_within = 0, or a Combine, which gives the same.
 void a_model_behind_the_camera(const std::string& package, bool decoded,
@@ -645,6 +696,7 @@ RUN_BACKEND_TEST(
       nobody_pulls();
       a_silent_camera();
       a_camera_that_ends();
+      image_nodes();
       a_camera_away();
       t::ScriptServer server(camera_that(film_of_40));
       a_late_program(camera(server.url("/camera")));

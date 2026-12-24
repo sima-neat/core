@@ -2,6 +2,8 @@
 // description the Node's contract records: no device, no model package. A Node is one row of the
 // table in main(): its kernels, and how many tensors it reads and publishes. What the planner owes
 // each of them is checked for all alike (check_ports): it knows no Node and no kernel by name.
+// Then the Nodes whose result is an image behind cameras (behind_cameras): which frames each reads,
+// what the camera's size decides, one Node behind several cameras, and a merge.
 // First, in the process as it starts: what Graph::validate says of a graph that is sound, and that
 // it leaves nothing behind.
 
@@ -312,6 +314,104 @@ void refused_recipes() {
           "writes bytes that another tensor of the stage's kernels has");
 }
 
+// The program's own image Nodes planned for a camera's frames of 30000/1001 a second.
+std::shared_ptr<const runtime::DataflowModelRoute>
+behind(const runtime::DataflowDecodedFrame& camera, std::vector<std::shared_ptr<Node>> route,
+       std::string& refusal) {
+  InputOptions in{.payload_type = PayloadType::Image, .format = FormatTag::NV12};
+  in.fps_n = 30000;
+  in.fps_d = 1001;
+  route.insert(route.begin(), nodes::Input(in));
+  route.push_back(nodes::Output());
+  pipeline_internal::DataflowNotCarried why;
+  const auto manifest = runtime::dataflow_model_manifest(route, {}, &why, &camera);
+  auto planned = manifest ? runtime::plan_dataflow_route_stages(*manifest, in, {}, {}, &why,
+                                                                &camera, {}, true, route)
+                          : nullptr;
+  refusal = planned ? "" : pipeline_internal::dataflow_not_carried_sentence(why);
+  return planned;
+}
+
+void behind_cameras() {
+  using To = ImageFormat;
+  using Camera = runtime::DataflowDecodedFrame;
+  using Nodes = std::vector<std::shared_ptr<Node>>;
+  const auto carries = [](const Camera& camera, const Nodes& nodes, const std::string& caps) {
+    std::string why;
+    const auto route = behind(camera, nodes, why);
+    require(route != nullptr, caps + ": " + why);
+    require_contains(route->output.caps, caps, "caps");
+    const auto& kernel = std::get<runtime::DataflowModelStage::Kernel>(route->stages[0].kind);
+    require(route->input_bytes == camera.bytes &&
+                kernel.packed_inputs.back().offset == camera.uv_offset,
+            caps + ": it reads the camera's own buffer");
+    return route;
+  };
+  const auto refuses = [](const Camera& camera, const Nodes& nodes, const std::string& text) {
+    std::string why;
+    require(!behind(camera, nodes, why), "carried, and not to be: " + text);
+    require_contains(why, text, why);
+  };
+  const auto to = [](To format, ImageYuvRange range = ImageYuvRange::Full) {
+    return nodes::ColorConvert({.output_format = format, .color = {.range = range}});
+  };
+  const auto size = [](int width, int height, ResizeFit fit = ResizeFit::Stretch,
+                       ResizeInterpolation by = ResizeInterpolation::Bilinear, int max = 0) {
+    const ResizeOptions o{width, height, by, fit, max, max};
+    return nodes::Resize(o);
+  };
+  // A decoder's 1080p frames, 4:2:0 and 4:2:2, an ISP's, small ones, and a USB camera's YUYV.
+  const Camera hd{1920, 1080, 2048, 0, 2228224, 3342336};
+  const Camera hd422{1920, 1080, 2048, 0, 2228224, 4456448, Camera::Format::NV16};
+  const Camera isp{1920, 1080, 1920, 0, 2073600, 3110400}, small{320, 240, 320, 0, 76800, 115200};
+  Camera yuyv{640, 480, 1280, 0, 0, 614400, Camera::Format::YUYV};
+  const std::string sized = "width=(int)64, height=(int)48";
+  for (const Camera& camera : {hd, hd422, isp}) {
+    carries(camera, {to(To::RGB)},
+            "RGB, width=(int)1920, height=(int)1080, framerate=(fraction)30000/1001");
+    const auto two = carries(camera, {size(64, 48), nodes::Queue(QueueOptions{5}), to(To::BGR)},
+                             "BGR, " + sized);
+    require(two->stages[1].queue == 5U, "a Queue between two Nodes is the depth of their link");
+    carries(camera, {to(To::RGB), size(64, 48, ResizeFit::Cover)}, "format=(string)RGB, " + sized);
+    refuses(camera, {to(To::GRAY8)}, "node ColorConvert: ColorConvert has no kernel from");
+    refuses(camera, {nodes::Normalization()}, "use ColorConvert first");
+    refuses(camera, {size(64, 48, ResizeFit::Cover)}, "requires RGB, BGR or Gray");
+  }
+  carries(yuyv, {to(To::NV12)}, "format=(string)NV12, width=(int)640, height=(int)480");
+  refuses(yuyv, {size(64, 48)}, "a camera's 640x480 YUYV frame is not carried by");
+  // A YUYV camera's colour, once it is connected, is the one that the Node converts from.
+  yuyv.colorimetry = "2:4:5:1"; // limited range
+  carries(yuyv, {to(To::RGB, ImageYuvRange::Limited)}, "format=(string)RGB, width=(int)640");
+  refuses(yuyv, {to(To::RGB)}, "another colour than the camera's frames (2:4:5:1");
+  // What the camera's size decides: the refusal names it, and what to change.
+  for (const auto& [node, text] :
+       {std::pair{size(64, 48, {}, ResizeInterpolation::BoxAverage), "resize in two steps"},
+        {size(64, 48, {}, ResizeInterpolation::Bilinear, 640),
+         "exceeds ResizeOptions::max_input_width"},
+        {size(224, 224, ResizeFit::Contain), "put a ColorConvert to RGB in front of it"}}) {
+    carries(small, {node}, "format=(string)NV12, width=(int)");
+    refuses(hd, {node}, text);
+  }
+  // One Node behind one camera after another stays as the program made it. One that has read
+  // another Graph's frames keeps their size.
+  const auto node = std::static_pointer_cast<Preproc>(to(To::RGB));
+  for (const Camera& camera : {hd, small, hd422}) {
+    carries(camera, {node}, "format=(string)RGB");
+    require(node->options().input_width() <= 0, "the program's own Node has taken a size");
+  }
+  node->apply_input_contract(
+      {.media_type = "video/x-raw", .format = "RGB", .width = 64, .height = 48}, nullptr);
+  refuses(hd, {node}, "a camera's 1920x1080 NV12 frame is not carried by");
+  refuses(hd, {node}, "it keeps the 64x48 RGB frames that another Graph gave it: make a new Node");
+  // Two cameras of unlike frames in a merge: carried where every camera's image is alike.
+  const auto merged = [&](const Nodes& nodes, const Camera& other) {
+    return runtime::dataflow_layout_route_fact(*carries(hd, nodes, ""), *carries(other, nodes, ""));
+  };
+  require(merged({size(64, 48), to(To::RGB)}, small).empty(), "a merge of two sizes, resized");
+  require(merged({to(To::RGB)}, isp).empty(), "a merge of one size, converted");
+  require_contains(merged({to(To::RGB)}, small), "put a Resize or a ColorConvert", "two sizes");
+}
+
 // What the process has open: a device, or the filter over stdout and stderr, would show here.
 std::map<std::string, std::string> open_files() {
   std::map<std::string, std::string> files;
@@ -429,5 +529,6 @@ int main() {
     every_node();
     in_a_row();
     refused_recipes();
+    behind_cameras();
   });
 }

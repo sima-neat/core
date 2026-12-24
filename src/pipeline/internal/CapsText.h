@@ -12,6 +12,7 @@
 // other byte as a backslash and three octal digits.
 
 #include <cstdint>
+#include <numeric>
 #include <string>
 #include <string_view>
 
@@ -30,6 +31,13 @@ public:
   CapsText& integer(std::string_view field, std::int32_t value) {
     open(field, "int");
     text_ += std::to_string(value);
+    return *this;
+  }
+
+  CapsText& fraction(std::string_view field, std::int32_t num, std::int32_t den) {
+    open(field, "fraction");
+    text_ +=
+        std::to_string(num / std::gcd(num, den)) + "/" + std::to_string(den / std::gcd(num, den));
     return *this;
   }
 

@@ -147,7 +147,10 @@ void both(sima_test::Reference& ref) {
     frames(name + "a first push", {resize()}, same, ref, {}, false);
   }
   const TensorList pushed{frame(Pixel::RGB, 86, 62)};
-  frames("declared", {convert(To::NV12)}, pushed, ref, {.shape = {62, 86, 3}}, false);
+  InputOptions declared{.shape = {62, 86, 3}}; // and its rate, which the result's caps state
+  declared.fps_n = 30000;
+  declared.fps_d = 1001;
+  frames("declared", {convert(To::NV12)}, pushed, ref, declared, false);
 }
 
 // Nodes one behind the other: each reads the buffer that the one in front of it writes, and the

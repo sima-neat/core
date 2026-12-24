@@ -26,7 +26,10 @@
 //             IP camera's); UsbCameraInput, GStreamer's node, by name; a local camera's own queue
 //             with leaky_queue = false in front of a merge (a Block link: the queue mapping), while
 //             leaky_queue = true and insert_queue = false are carried there (KeepLatest)
+//   image nodes  the program's own Resize and ColorConvert: a Queue between two; an IP
+//             camera that states no size (its connection tells what a Node does not take of it)
 #include "graphs/Fragments.h"
+#include "neat/nodes.h"
 #include "nodes/common/JpegParse.h"
 #include "nodes/common/Output.h"
 #include "nodes/common/Queue.h"
@@ -52,6 +55,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -754,9 +758,67 @@ void refused_rows() {
   }
 }
 
+using Nodes = std::vector<std::shared_ptr<Node>>;
+Graph chain(Graph source, const Nodes& nodes, const OutputOptions& out = {}) {
+  for (const std::shared_ptr<Node>& node : nodes) {
+    source.add(node);
+  }
+  source.add(nodes::Output("out", out));
+  return source;
+}
+
+void image_node_rows() {
+  const auto small = [] { return nodes::Resize({.width = 64, .height = 48}); };
+  const auto rgb = [] { return nodes::ColorConvert({.output_format = ImageFormat::RGB}); };
+  const auto usb_camera = [](const char* format) {
+    Graph g;
+    g.add(nodes::CameraInput(usb(format)));
+    return g;
+  };
+  QueueOptions keep;
+  keep.max_buffers = 2;
+  Graph two = chain(usb_camera("NV12"), {small(), nodes::Queue(keep), rgb()});
+  (void)sima_test::validated(two, "", "image Nodes: a Queue between two");
+  opens_usb("image Nodes: a Queue between two", std::move(two), kId);
+  opens_usb("image Nodes: YUYV frames", chain(usb_camera("YUYV"), {rgb(), small()}), kId);
+  nodes::groups::RtspDecodedInputOptions rtsp;
+  rtsp.url = "rtsp://127.0.0.1:9/cam";
+  const auto gray = nodes::ColorConvert({.output_format = ImageFormat::GRAY8});
+  FeatureHistogramOptions whole;
+  whole.width = 1280;
+  whole.height = 720;
+  for (const Nodes& nodes :
+       {Nodes{nodes::Resize({64, 48, ResizeInterpolation::BoxAverage})},
+        Nodes{nodes::Resize({224, 224, ResizeInterpolation::Bilinear, ResizeFit::Contain})},
+        Nodes{nodes::Resize({.width = 640, .height = 480, .max_input_width = 320})},
+        Nodes{rgb(), gray, nodes::FeatureHistogram(whole)}}) {
+    (void)sima_test::validated(chain(nodes::groups::RtspDecodedInput(rtsp), nodes), "",
+                               "image Nodes: a camera of unknown size");
+  }
+  const std::string queue =
+      "it drops frames, or stands behind a Model's stage or the last Node, and "
+      "the Queue that decides what happens to a camera's decoded frames "
+      "stands right behind the decoder";
+  refused("image Nodes: a Queue behind the last",
+          chain(usb_camera("NV12"), {small(), nodes::Queue(keep)}), error_codes::kPipelineShape,
+          "node Queue", queue);
+  keep.overflow_policy = OverflowPolicy::KeepLatest;
+  refused("image Nodes: a Queue that drops between two",
+          chain(usb_camera("NV12"), {small(), nodes::Queue(keep), rgb()}),
+          error_codes::kPipelineShape, "node Queue", queue);
+  OutputOptions dsp;
+  dsp.placement = OutputPlacement::DSP;
+  refused("image Nodes: placement DSP", chain(usb_camera("NV12"), {small()}, dsp),
+          error_codes::kOptionOutOfRange, "option OutputOptions::placement = DSP of Output [out]",
+          "this backend places there the results of a Node of the program's own only, not behind a "
+          "camera, with RunOptions::output_memory Auto or ZeroCopy: copy the pulled tensor with "
+          "Tensor::dsp()");
+}
+
 } // namespace
 
 RUN_BACKEND_TEST("unit_dataflow_local_camera_plan_test", ([] {
                    carried_rows();
                    refused_rows();
+                   image_node_rows();
                  }));
