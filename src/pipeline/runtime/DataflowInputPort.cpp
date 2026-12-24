@@ -110,9 +110,7 @@ DataflowNet compile_dataflow_net(const DataflowRunConfig& config, std::size_t in
   const DataflowInputConfig& in = config.inputs[input];
   df::Net net;
   std::vector<DataflowJoinedInput> joined;
-  const bool evicts =
-      in.outputs.size() == 1U && (config.outputs[in.outputs.front()].terminal_drop ||
-                                  config.link_policy == OverflowPolicy::KeepLatest);
+  const bool evicts = in.outputs.size() == 1U && config.link_policy == OverflowPolicy::KeepLatest;
   if (in.model && in.outputs.size() == 1U && !config.run.advanced.copy_input &&
       !(evicts && in.model->frames)) {
     joined = dataflow_joined_inputs(*in.model, loaded, binding.spec.memory);
@@ -132,14 +130,15 @@ DataflowNet compile_dataflow_net(const DataflowRunConfig& config, std::size_t in
   for (std::size_t k = 0; k < in.outputs.size(); ++k) {
     const DataflowOutputConfig& output = config.outputs[in.outputs[k]];
     df::Overflow overflow = df::Overflow::Block;
-    if (output.terminal_drop || config.link_policy == OverflowPolicy::KeepLatest) {
+    if ((output.terminal_drop && !in.model) || config.link_policy == OverflowPolicy::KeepLatest) {
       overflow = df::Overflow::DropOldest;
     } else if (config.link_policy == OverflowPolicy::DropIncoming && joined.empty()) {
       overflow = df::Overflow::DropIncoming;
     }
     if (in.model) {
       const std::vector<DataflowModelStage>& stages = in.model->stages;
-      const DataflowRouteOutput result{"output", output.depth(stages.back().output_bytes)};
+      const DataflowRouteOutput result{"output", output.depth(stages.back().output_bytes),
+                                       output.terminal_drop};
       const df::LinkPolicy link{.depth = config.feed_depth(output, stages.front().queue),
                                 .overflow = overflow,
                                 .stale_after = {}};
@@ -221,7 +220,7 @@ DataflowInputPort::DataflowInputPort(const DataflowPortContext& run, std::size_t
     : run_(run), index_(index), config_(run.config.inputs[index]),
       stream_(run.streams.intern(config_.default_stream)) {
   for (const std::size_t o : config_.outputs) {
-    lossy_block_ = lossy_block_ || run_.config.outputs[o].terminal_drop;
+    lossy_block_ = lossy_block_ || (run_.config.outputs[o].terminal_drop && !config_.routed());
   }
   load_route();
 }
@@ -705,6 +704,13 @@ std::optional<df::SessionReport> DataflowInputPort::report() const {
     if (!blocks && !report.feeds.empty()) {
       report.dropped_frames += report.feeds.front().flow.refused;
     }
+  } else if (config_.routed() && run_.config.outputs[config_.outputs.front()].terminal_drop) {
+    // What that Output drops of the results is its own (DataflowRun::outputs_dropped).
+    const std::uint32_t fetch = b->fetches.front().op;
+    std::erase_if(report.links, [&report, fetch](const df::LinkReport& row) {
+      report.dropped_frames -= row.to_op == fetch ? messages_dropped(row) : 0U;
+      return row.to_op == fetch;
+    });
   }
   return report;
 }

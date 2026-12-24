@@ -60,10 +60,9 @@
 //                    are the result's: push, try_push and run.
 //   policies         try_push under KeepLatest and DropIncoming: what the input's queue lets
 //                    through runs through every stage.
-//   declined         what stays off this backend: OutputOptions::drop behind a model, and, on a
-//                    board whose EV74 runs the stock firmware, a kernel stage placed on the EV74
-//                    (the default placement of the pre stage, and an explicit one of the post
-//                    stage): explicit Dataflow fails at the build.
+//   declined         what stays off this backend: on a board whose EV74 runs the stock firmware, a
+//                    kernel stage placed on the EV74 (the default placement of the pre stage, and
+//                    an explicit one of the post stage): explicit Dataflow fails at the build.
 //   ev74             the kernel stages on the EV74, four placements (the default one: pre on the
 //                    EV74, post on the A65; EV74 + A65 asked; A65 + EV74; both on the EV74): every
 //                    field and every byte of 64 frames against GStreamer's with both stages on
@@ -200,11 +199,10 @@ struct Route {
   }
 
   // `named`: named endpoints, a graph Run (built without a seed too; a plain linear Run is not).
-  Graph graph(const InputOptions& in, int max_buffers = 4, bool drop = false,
+  Graph graph(const InputOptions& in, int max_buffers = 4,
               const GraphOptions& options = placement(), bool named = false) const {
     OutputOptions out;
     out.max_buffers = max_buffers;
-    out.drop = drop;
     out.sync = false;
     Graph g(options);
     g.add(named ? nodes::Input("in", in) : nodes::Input(in));
@@ -600,7 +598,7 @@ void partial(const Route& route, const std::string& archive, sima_test::Referenc
 // What a push of `tensor` does: "accepted" with an output pulled, or the error's text.
 std::string push_outcome(const Route& route, const InputOptions& in, const Tensor& tensor,
                          const TensorList* seed) {
-  Graph g = route.graph(in, 4, false, placement(), /*named=*/seed == nullptr);
+  Graph g = route.graph(in, 4, placement(), /*named=*/seed == nullptr);
   std::string outcome;
   try {
     Run run = seed ? g.build(*seed, on()) : g.build(on());
@@ -1019,14 +1017,11 @@ void policies(const Route& route) {
 
 void declined(const Route& route, bool ev74) {
   const TensorList seed{route.tensor(0)};
-  // The code: an option's for OutputOptions::drop, the board's for a stage on an EV74 that does
-  // not run the Kernels firmware.
-  const auto refused = [&](const GraphOptions& options, bool drop, const char* text,
-                           const char* what) {
-    const std::string code =
-        drop ? error_codes::kOptionOutOfRange : error_codes::kDispatcherUnavailable;
+  // The code: the board's, for a stage on an EV74 that does not run the Kernels firmware.
+  const auto refused = [&](const GraphOptions& options, const char* text, const char* what) {
+    const std::string code = error_codes::kDispatcherUnavailable;
     try {
-      Graph g = route.graph(route.input(), 2, drop, options);
+      Graph g = route.graph(route.input(), 2, options);
       (void)g.build(seed, on());
     } catch (const NeatError& error) {
       require(error.report().error_code == code,
@@ -1040,18 +1035,12 @@ void declined(const Route& route, bool ev74) {
   if (!ev74) {
     // The EV74 runs the stock firmware: a kernel stage placed there keeps the route off this
     // backend. The default placement puts the pre stage on the EV74.
-    refused(GraphOptions{}, false, "sima-neat-native-cvu-fw", "the default placement");
+    refused(GraphOptions{}, "sima-neat-native-cvu-fw", "the default placement");
     // The pre stage on the A65 and the post stage asked onto the EV74.
-    refused(placed("A65", "EV74"), false, "is not carried by the Dataflow backend on this board",
+    refused(placed("A65", "EV74"), "is not carried by the Dataflow backend on this board",
             "post_run_target EV74");
-    refused(placed("EV74", "EV74"), false, "is not carried by the Dataflow backend on this board",
+    refused(placed("EV74", "EV74"), "is not carried by the Dataflow backend on this board",
             "both on the EV74");
-  }
-  // OutputOptions::drop behind a model.
-  refused(on_a65(), true, "OutputOptions::drop behind a model", "OutputOptions::drop");
-  if (ev74) {
-    refused(GraphOptions{}, true, "OutputOptions::drop behind a model",
-            "OutputOptions::drop, the default placement");
   }
 }
 
@@ -1076,7 +1065,7 @@ void on_ev74(const Route& route, bool ev74, sima_test::Reference& ref) {
   if (!sima_test::on_dataflow()) {
     // The reference of every placement: GStreamer with both kernel stages on the A65.
     const std::vector<Frame> gst =
-        run_frames(route.graph(route.input(), 4, false, on_a65()), inputs, kFrames);
+        run_frames(route.graph(route.input(), 4, on_a65()), inputs, kFrames);
     for (const Placement& p : placements) {
       compare(ref, gst, std::string("ev74 ") + p.name);
     }
@@ -1085,13 +1074,13 @@ void on_ev74(const Route& route, bool ev74, sima_test::Reference& ref) {
   for (const Placement& p : placements) {
     const std::string row = std::string("ev74 ") + p.name;
     const std::vector<Frame> df =
-        run_frames(route.graph(route.input(), 4, false, p.options), inputs, kFrames);
+        run_frames(route.graph(route.input(), 4, p.options), inputs, kFrames);
     compare(ref, df, row);
     // A TensorMemory::MLA tensor (the DMS heap) gives the output of the same bytes in EV74 memory,
     // whatever the first stage's target: wrapped where the first stage reads either heap, copied
     // into a slot of the input's pool in front of a kernel on the EV74.
     {
-      Graph g = route.graph(route.input(), 4, false, p.options);
+      Graph g = route.graph(route.input(), 4, p.options);
       Run run = g.build(inputs[0], on());
       for (int i = 0; i < 2 * kPatterns; ++i) {
         const unsigned image_index = static_cast<unsigned>(i % kPatterns);

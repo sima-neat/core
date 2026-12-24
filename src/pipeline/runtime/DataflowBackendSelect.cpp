@@ -244,9 +244,9 @@ std::string describe_choice(const DataflowRunConfig& config,
             : frames == OverflowPolicy::DropIncoming ? "drop incoming"
                                                      : "block") +
            (camera.frames_queue ? " (Queue)" : " (default)") + " depth " +
-           std::to_string(dataflow_camera_frames_depth(camera, output.link_depth)) +
+           std::to_string(dataflow_camera_frames_depth(camera, output.ahead())) +
            (camera.model_route.empty() ? std::string() : " -> model route") +
-           " -> output link depth " + std::to_string(output.link_depth);
+           " -> output link depth " + std::to_string(output.ahead());
   }
   for (std::size_t i = 0; i < config.inputs.size(); ++i) {
     const DataflowInputConfig& input = config.inputs[i];
@@ -263,10 +263,13 @@ std::string describe_choice(const DataflowRunConfig& config,
     for (std::size_t k = 0; k < input.outputs.size(); ++k) {
       const DataflowOutputConfig& output = config.outputs[input.outputs[k]];
       out += (k == 0 ? "" : ", ") + std::string("output ") + dataflow_names_text(output.names) +
-             " link depth " + std::to_string(output.link_depth) + " (max of queue_depth " +
-             std::to_string(output.ingress_depth) + ", max_buffers " +
-             std::to_string(output.terminal_depth) + ")" +
-             (output.queues.depth(1) > 0U ? " and its Queue's" : "") +
+             " link depth " +
+             (output.terminal_drop
+                  ? std::to_string(output.terminal_depth) + " (max_buffers)"
+                  : std::to_string(output.ahead()) + " (max of queue_depth " +
+                        std::to_string(output.ingress_depth) + ", max_buffers " +
+                        std::to_string(output.terminal_depth) + ")" +
+                        (output.queues.depth(1) > 0U ? " and its Queue's" : "")) +
              (output.terminal_drop                                 ? " drop oldest (Output drop)"
               : config.link_policy == OverflowPolicy::KeepLatest   ? " try_push keep latest"
               : config.link_policy == OverflowPolicy::DropIncoming ? " try_push drop incoming"
@@ -349,13 +352,14 @@ CheckedPlan checked_plan(const Graph& graph, const RunOptions& opt, const Datafl
   CheckedPlan checked{std::move(*planned), {}};
   checked.config.where = call;
   for (const DataflowOutputConfig& output : checked.config.outputs) {
+    const std::uint32_t depth = std::max(output.ingress_depth, output.terminal_depth);
     require_link_depth(
-        call, output.link_depth,
+        call, depth,
         "option RunOptions::queue_depth = " + std::to_string(output.ingress_depth) +
             " with OutputOptions::max_buffers = " + std::to_string(output.terminal_depth),
         "the link from an Input to its Output is as deep as the larger of the two");
     if (checked.config.queued != 0U) { // no link holds more than this
-      require_link_depth(call, output.link_depth + checked.config.queued,
+      require_link_depth(call, depth + checked.config.queued,
                          "node " + checked.config.queues,
                          "a link holds what the Queue nodes on it hold and its own depth");
     }

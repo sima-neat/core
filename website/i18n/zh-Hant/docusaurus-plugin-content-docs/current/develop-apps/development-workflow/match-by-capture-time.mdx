@@ -399,7 +399,7 @@ objects = run.pull_result("objects", 1000)
 
 - **一個 `preprocess` 適用於所有影像輸入。** 請勿設定 `color_convert.input_format`，以及 `resize` 的寬度與高度：如此每個輸入就會接收自己影像的格式，並使用自己的大小。
 - **較慢的模型會略過影格。** 模型執行期間，每部攝影機只有最新的影格會在模型前方等待：數量為 `CameraInputOptions::queue_depth`，預設為 2；IP 攝影機則為一個。較舊的影格會被捨棄。
-- **較慢的程式會取得較舊的結果**，因為結果會等待程式：在這類模型後方，`OutputOptions::Latest()` 會遭到拒絕。如果只需要最新的結果，請保留 `run.on_output("objects", callback)` 在其專用執行緒上交給您的最後一個結果。
+- **較慢的程式會取得較舊的結果**，因為結果會等待程式。如果只需要最新的結果，請為模型後方的 `Output` 設定 `OutputOptions::Latest()`：較舊的結果會被丟棄，並計入 `MeasureCounters::outputs_dropped`。
 - **push 的影像必須是其 `Input` 所宣告的大小**，並位於 `TensorMemory::DSP`：模型不需複製即可讀取，而其他大小的影像會在 push 時遭到拒絕。
 - 在 `reuse_last` 中某個輸入的第一個項目之前到達的影格，不會產生結果。
 - 結果帶有其影格的擷取時間與 `frame_id`。以 `Sample` 取得時沒有持續時間：`duration_ns` 為 -1。

@@ -116,7 +116,7 @@ df::PortSpec units_spec(const media::StreamDescription& d) {
 
 // An Output's link from the source's units: Block, as deep as the Output's.
 df::LinkPolicy units_link(const DataflowRunConfig& config, std::size_t output) {
-  return df::LinkPolicy{.depth = config.outputs[output].link_depth,
+  return df::LinkPolicy{.depth = config.outputs[output].ahead(),
                         .overflow = df::Overflow::Block,
                         .stale_after = {}};
 }
@@ -816,7 +816,7 @@ struct ComponentPlan {
   }
   // The merged frames' link into an Output: as deep as its own, and Block.
   df::LinkPolicy output_link(std::size_t output) const {
-    return df::LinkPolicy{.depth = config.outputs[output].link_depth,
+    return df::LinkPolicy{.depth = config.outputs[output].ahead(),
                           .overflow = df::Overflow::Block,
                           .stale_after = {}};
   }
@@ -1183,7 +1183,7 @@ struct ComponentPlan {
                                             df::Fetch::Options{.retained = 1});
       run->fetches.push_back({output, fetch.index, false, static_cast<std::uint32_t>(k)});
       require(net.connect(frames_out[k], fetch.in(),
-                          frames_link(camera, config.outputs[output].link_depth)),
+                          frames_link(camera, config.outputs[output].ahead())),
               where);
     }
     for (const DataflowSender& sender : camera.senders) {
@@ -1268,7 +1268,7 @@ struct ComponentPlan {
     const DataflowCameraConfig& camera = planned.chains[k];
     std::uint32_t depth = 1;
     if (!into_match(DataflowMatchConfig::From::Model, k)) {
-      depth = config.outputs[camera.route_outputs.front()].link_depth;
+      depth = config.outputs[camera.route_outputs.front()].ahead();
     }
     return {frames_out[k], specs[k].frames, frames_link(camera, depth)};
   }
@@ -1372,7 +1372,7 @@ struct ComponentPlan {
     }
     std::vector<DataflowRouteOutput> fetched;
     for (const std::size_t output : outputs) {
-      fetched.push_back({fetch_name(output), config.outputs[output].link_depth});
+      fetched.push_back({fetch_name(output), config.outputs[output].ahead()});
     }
     DataflowRoutePart part = add_dataflow_route(
         net, *route.model, route.loaded, head, fetched, where,

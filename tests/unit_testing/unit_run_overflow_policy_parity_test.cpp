@@ -6,6 +6,7 @@
 #include "nodes/common/Output.h"
 #include "nodes/common/Queue.h"
 #include "nodes/io/Input.h"
+#include "nodes/sima/Dequant.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/Run.h"
@@ -472,6 +473,120 @@ void fan_out_drops_are_the_inputs() {
           "no drop of an Output: " + std::to_string(counters.outputs_dropped));
 }
 
+// OutputOptions::drop keeps the newest max_buffers results for a program that pulls late, whatever
+// queue_depth is and whatever stands in front of the Output. On Dataflow every frame is counted
+// once: pulled, or dropped at the Input or at the Output.
+void dropping_output_keeps_the_newest() {
+  using namespace simaai::neat;
+  struct Row {
+    const char* what;
+    bool kernel;
+    int newest; // max_buffers
+    int queue_depth;
+    int queue = 0;       // a Queue node in front of the Output
+    bool beside = false; // another Output beside it, which keeps every result
+    bool tries = false;  // try_push under KeepLatest
+  };
+  constexpr int kFrames = 20;
+  for (const Row& row : {
+           Row{.what = "behind the Input", .kernel = false, .newest = 1, .queue_depth = 4},
+           Row{.what = "behind a kernel", .kernel = true, .newest = 1, .queue_depth = 4},
+           Row{.what = "three", .kernel = true, .newest = 3, .queue_depth = 4},
+           Row{.what = "more than wait", .kernel = true, .newest = 6, .queue_depth = 2},
+           Row{.what = "a Queue", .kernel = false, .newest = 1, .queue_depth = 4, .queue = 8},
+           Row{.what = "KeepLatest", .kernel = true, .newest = 3, .queue_depth = 4, .tries = true},
+           Row{.what = "two of the Input",
+               .kernel = false,
+               .newest = 1,
+               .queue_depth = 4,
+               .beside = true},
+           Row{.what = "two of a kernel",
+               .kernel = true,
+               .newest = 1,
+               .queue_depth = 4,
+               .beside = true},
+       }) {
+    if (!sima_test::on_dataflow() && row.kernel && row.beside) {
+      continue; // GStreamer gives an older result there than the newest
+    }
+    GraphOptions placement;
+    placement.processcvu_requested_run_target = "CPU";
+    Graph graph(placement);
+    InputOptions input;
+    input.payload_type = PayloadType::Tensor;
+    input.dtype = TensorDType::Int8;
+    input.shape = {1, 8, 8, 4};
+    input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+    OutputOptions newest;
+    newest.max_buffers = row.newest;
+    newest.drop = true;
+    std::shared_ptr<Node> from = nodes::Input("in", input);
+    const auto next = [&](std::shared_ptr<Node> node) {
+      graph.connect(from, node);
+      from = std::move(node);
+    };
+    if (row.kernel) {
+      DequantOptions dequant;
+      dequant.q_scale = 20.0;
+      dequant.q_zp = 3;
+      next(nodes::Dequant(dequant));
+    }
+    if (row.beside) {
+      graph.connect(from, nodes::Output("every", OutputOptions::EveryFrame(kFrames)));
+    }
+    if (row.queue != 0) {
+      next(nodes::Queue(QueueOptions{.max_buffers = row.queue}));
+    }
+    next(nodes::Output("newest", newest));
+    RunOptions options;
+    options.queue_depth = row.queue_depth;
+    options.overflow_policy = row.tries ? OverflowPolicy::KeepLatest : OverflowPolicy::Block;
+    Run run = graph.build(options);
+    auto measurement = run.start_measurement();
+    for (int i = 0; i < kFrames; ++i) {
+      Sample frame = sample_from_tensors(
+          {Tensor::from_vector(std::vector<std::int8_t>(256, static_cast<std::int8_t>(i)),
+                               {1, 8, 8, 4}, TensorMemory::CPU)});
+      frame.frame_id = i;
+      require(row.tries ? run.try_push("in", frame) : run.push("in", frame),
+              std::string(row.what) + ": every frame is taken");
+    }
+    const auto dropped = [&run] {
+      const auto stats = run_internal::stats(run);
+      return stats.inputs_dropped + stats.outputs_dropped;
+    };
+    const std::uint64_t others = kFrames - row.newest;
+    if (sima_test::on_dataflow()) {
+      const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+      while (dropped() < others && std::chrono::steady_clock::now() < end) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
+    }
+    std::vector<std::int64_t> pulled;
+    Sample out;
+    while ((pulled.empty() || pulled.back() != kFrames - 1) &&
+           run.pull("newest", 5000, out) == PullStatus::Ok) {
+      require(pulled.empty() || pulled.back() < out.frame_id, std::string(row.what) + ": in order");
+      pulled.push_back(out.frame_id);
+    }
+    require(!pulled.empty() && pulled.back() == kFrames - 1,
+            std::string(row.what) + ": the last frame is there");
+    for (int i = 0; row.beside && i < kFrames; ++i) {
+      require(run.pull("every", 5000, out) == PullStatus::Ok && out.frame_id == i,
+              std::string(row.what) + ": the Output beside it loses nothing");
+    }
+    if (sima_test::on_dataflow()) {
+      const auto counters = measurement.stop().counters;
+      require(pulled.size() == static_cast<std::size_t>(row.newest) &&
+                  counters.inputs_dropped + counters.outputs_dropped == others &&
+                  (row.tries || counters.inputs_dropped == 0U),
+              std::string(row.what) + ": pulled " + std::to_string(pulled.size()) +
+                  ", inputs_dropped " + std::to_string(counters.inputs_dropped) +
+                  ", outputs_dropped " + std::to_string(counters.outputs_dropped));
+    }
+  }
+}
+
 } // namespace
 
 RUN_TEST("unit_run_overflow_policy_parity_test", ([] {
@@ -494,6 +609,7 @@ RUN_TEST("unit_run_overflow_policy_parity_test", ([] {
              }
            }
            fan_out_drops_are_the_inputs();
+           dropping_output_keeps_the_newest();
            runner_rejects_extra_tensor_inputs();
            for (auto policy :
                 {OverflowPolicy::Block, OverflowPolicy::DropIncoming, OverflowPolicy::KeepLatest}) {

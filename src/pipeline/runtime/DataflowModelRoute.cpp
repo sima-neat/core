@@ -4692,6 +4692,7 @@ DataflowRoutePart add_dataflow_route(df::Net& net, const DataflowModelRoute& rou
     part.fetches.push_back(fetch.index);
     df::LinkPolicy link = kDataflowRouteLink;
     link.depth = output.depth;
+    link.overflow = output.drop ? df::Overflow::DropOldest : link.overflow;
     connect(results, fetch.in(), link);
   }
   for (std::size_t i = ops.size() - 1U; i > 0U; --i) {

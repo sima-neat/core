@@ -833,18 +833,6 @@ public:
     return failed;
   }
 
-  std::uint64_t outputs_dropped() const override {
-    std::uint64_t dropped = core_.outputs_dropped.load(std::memory_order_relaxed);
-#if defined(SIMANEAT_DATAFLOW_CAMERA)
-    for (std::size_t k = 0; k < cameras_.size(); ++k) {
-      if (const DataflowCameraRun* camera = camera_run(k)) {
-        dropped += dataflow_senders_dropped(*camera);
-      }
-    }
-#endif
-    return dropped;
-  }
-
   // Every input's Feed and every link, summed: the Run's input statistics. push_count is the
   // pushes that returned true (settle's count), not the Feeds' published messages: a try_push
   // that a full DropIncoming link refused is published and dropped, and one that a dropping Feed
@@ -905,7 +893,59 @@ public:
     return dropped;
   }
 
+  // An Input's own link to an Output drops on a push, which counts it (settle). Any other link's
+  // drops, behind a Model, a camera or a match, are in the report of the Output's Session.
+  std::uint64_t outputs_dropped() const override {
+    std::uint64_t dropped = core_.outputs_dropped.load(std::memory_order_relaxed);
+    for (std::size_t o = 0; o < config_.outputs.size(); ++o) {
+      const auto [session, fetch] = config_.outputs[o].terminal_drop ? results_of(o) : Results{};
+      if (session) {
+        for (const df::LinkReport& link : session->report().links) {
+          dropped += link.to_op == fetch ? messages_dropped(link) : 0U;
+        }
+      }
+    }
+#if defined(SIMANEAT_DATAFLOW_CAMERA)
+    for (std::size_t k = 0; k < cameras_.size(); ++k) { // a sender's links lead to no Output
+      if (const DataflowCameraRun* camera = camera_run(k)) {
+        dropped += dataflow_senders_dropped(*camera);
+      }
+    }
+#endif
+    return dropped;
+  }
+
 private:
+  // The Session that gives output `o` its results, and its Fetch there; none for an Output that an
+  // Input feeds itself, or while there is no Session.
+  struct Results {
+    const df::Session* session = nullptr;
+    std::uint32_t fetch = 0;
+  };
+  Results results_of(std::size_t o) const {
+    const OutputSlot& slot = slots_[o];
+    if (slot.match) {
+      const DataflowMatchRun& run = *slot.match;
+      if (run.combine && !run.combine->started()) {
+        return {};
+      }
+      const DataflowMatchRun::Fetched& fetched = run.outputs[slot.link];
+      const bool pushed = fetched.match == DataflowMatchRun::kNoMatch && !fetched.times;
+      return pushed ? Results{} : Results{run.session, fetched.fetch.op};
+    }
+#if defined(SIMANEAT_DATAFLOW_CAMERA)
+    if (slot.component != kNoEndpoint) {
+      const DataflowCameraRun* const camera = camera_run(slot.component);
+      return camera && camera->session
+                 ? Results{&*camera->session, camera->fetches[slot.link].fetch}
+                 : Results{};
+    }
+#endif
+    const DataflowInputPort& port = *ports_[slot.port];
+    const DataflowInputPort::Bound* const bound = port.config().routed() ? port.bound() : nullptr;
+    return bound ? Results{&bound->session, bound->fetches[slot.link].op} : Results{};
+  }
+
   // What take() knows of a message besides the message: when the pull began waiting for it, and
   // when its item was published.
   struct Taken {

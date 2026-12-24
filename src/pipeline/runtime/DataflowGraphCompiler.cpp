@@ -2326,16 +2326,6 @@ bool plan_matched_model(const DataflowGraphView& view, const Qualification& q,
   }
   for (const std::size_t o : found.outputs) {
     match.model_route.push_back(view.vertices[q.outputs[o]]);
-    if (static_cast<const Output&>(*match.model_route.back()).options().drop) {
-      throw_match_mistake("Graph::build",
-                          {error_codes::kOptionOutOfRange,
-                           "node " + text_of(view, q.outputs[o]) + " behind " +
-                               found.subject().text() +
-                               " sets OutputOptions::drop, as OutputOptions::Latest() does, and "
-                               "the results of a Model do not drop",
-                           "set OutputOptions::EveryFrame(1), and keep the last result that "
-                           "Run::on_output gives when only the newest counts"});
-    }
   }
   match.graph_options = view.options;
   match.model = plan_dataflow_match_model(match, frames, "Graph::build", why);
@@ -2527,11 +2517,6 @@ bool plan_input_models(const DataflowGraphView& view, const Qualification& q,
       }
       behind.outputs.push_back(static_cast<std::size_t>(
           std::find(q.outputs.begin(), q.outputs.end(), vertex) - q.outputs.begin()));
-      if (config.outputs[behind.outputs.back()].terminal_drop) {
-        return refuse("option OutputOptions::drop behind a model or a kernel",
-                      "it makes the route's last link drop frames, which Core does not count",
-                      error_codes::kOptionOutOfRange);
-      }
     }
     behind.model = plan_dataflow_model_route(route, view.options, input.input, {}, why);
     if (!behind.model) {
@@ -2721,7 +2706,6 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
     }
     output.ingress_depth = ingress_depth;
     output.terminal_depth = static_cast<std::uint32_t>(output.output.max_buffers);
-    output.link_depth = std::max(output.ingress_depth, output.terminal_depth);
     for (const std::shared_ptr<Node>& queue : q.queues[q.outputs[o]]) {
       output.queues.add(*queue);
     }
@@ -2810,12 +2794,6 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
         input.unplanned = std::make_shared<const DataflowInputConfig::Unplanned>(
             DataflowInputConfig::Unplanned{route, view.options});
       }
-      if (config.outputs[input.outputs.front()].terminal_drop) {
-        why->subject = "option OutputOptions::drop behind a model or a kernel";
-        why->fact = "it makes the route's last link drop frames, which Core does not count";
-        why->code = error_codes::kOptionOutOfRange;
-        return config;
-      }
     }
     // First, so that its other Models are checked against the tensor that a matching one gives it.
     fit_matched_input(config, i);
@@ -2837,7 +2815,7 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
     bool lossy = false;
     bool lossless = input.match_links > 0U;
     for (const std::size_t o : input.outputs) {
-      (config.outputs[o].terminal_drop ? lossy : lossless) = true;
+      (config.outputs[o].terminal_drop && !input.routed() ? lossy : lossless) = true;
     }
     if (lossy && lossless && config.link_policy != OverflowPolicy::Block) {
       why->subject = "Input " + dataflow_names_text(input.names);

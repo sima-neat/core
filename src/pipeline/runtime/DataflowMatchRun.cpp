@@ -150,8 +150,9 @@ void add_matched_model(df::Net& net, const DataflowRunConfig& config,
   std::vector<DataflowRouteOutput> outputs;
   for (const std::size_t o : match.outputs) {
     outputs.push_back({"output " + std::to_string(o),
-                       config.outputs[o].terminal_depth +
-                           config.outputs[o].queues.depth(model.stages.back().output_bytes)});
+                       config.outputs[o].depth(model.stages.back().output_bytes,
+                                               config.outputs[o].terminal_depth),
+                       config.outputs[o].terminal_drop});
   }
   const DataflowRoutePart part =
       add_dataflow_route(net, model, load_dataflow_model_route(model, where),
@@ -210,7 +211,7 @@ std::uint32_t add_match(df::Net& net, const DataflowRunConfig& config,
     if (!status) {
       status =
           net.connect(op.out(), fetch.in(),
-                      df::LinkPolicy{.depth = output.terminal_depth + output.queues.depth(bytes),
+                      df::LinkPolicy{.depth = output.depth(bytes, output.terminal_depth),
                                      .overflow = output.terminal_drop ? df::Overflow::DropOldest
                                                                       : df::Overflow::Block,
                                      .stale_after = {}});
@@ -370,7 +371,8 @@ void add_dataflow_matches(
       std::vector<DataflowRouteOutput> outputs;
       for (const std::size_t o : behind.outputs) {
         outputs.push_back(
-            {output_name(o), config.outputs[o].depth(behind.model->stages.back().output_bytes)});
+            {output_name(o), config.outputs[o].depth(behind.model->stages.back().output_bytes),
+             config.outputs[o].terminal_drop});
       }
       DataflowRoutePart part = add_dataflow_route(
           net, *behind.model, load_dataflow_model_route(*behind.model, where),

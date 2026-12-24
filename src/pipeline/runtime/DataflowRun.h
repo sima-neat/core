@@ -113,7 +113,8 @@ public:
   // publishes it, or that the first operator's pairing drops, is no push's answer. Equal to
   // input_stats().dropped_frames once the Run is at rest.
   virtual std::uint64_t inputs_dropped() const = 0;
-  // RunStats::outputs_dropped: the frames dropped in front of Outputs, and those that the video
+  // RunStats::outputs_dropped: the results that Outputs with OutputOptions::drop dropped, each at
+  // its own link, what an Output of a fan-out missed alone (settle), and the frames that the video
   // senders dropped or did not send whole.
   virtual std::uint64_t outputs_dropped() const = 0;
 };
@@ -143,14 +144,24 @@ struct DataflowOutputConfig {
   std::vector<std::string> names;   ///< its public names (Graph::outputs()), sorted
   std::uint32_t ingress_depth = 1;  ///< RunOptions::queue_depth; 4 when it is <= 0
   std::uint32_t terminal_depth = 1; ///< OutputOptions::max_buffers; ingress_depth when it is <= 0
-  std::uint32_t link_depth = 1;     ///< max(ingress_depth, terminal_depth)
-  DataflowQueues queues;            ///< in front of it, whose items its link holds as well:
-  std::uint32_t depth(std::size_t item_bytes) const noexcept {
-    return link_depth + queues.depth(item_bytes);
-  }
   /// OutputOptions::drop: this output's queue drops its oldest message for every push, blocking
   /// or not (appsink drop=true); otherwise DataflowRunConfig::link_policy applies to try_push only.
   bool terminal_drop = false;
+  DataflowQueues queues; ///< in front of it
+  /// The items that wait in front of the first stage of its route, or without one of itself.
+  std::uint32_t ahead() const noexcept {
+    return terminal_drop ? ingress_depth : std::max(ingress_depth, terminal_depth);
+  }
+  /// The items that its own link holds, the one rule for every graph: with drop the newest
+  /// max_buffers and no more, whatever queue_depth and the Queue nodes in front of it hold, as an
+  /// appsink that never blocks keeps those empty. Otherwise all that may wait there: `link`, the
+  /// larger of queue_depth and max_buffers, and what the Queue nodes hold.
+  std::uint32_t depth(std::size_t item_bytes) const noexcept {
+    return depth(item_bytes, ahead());
+  }
+  std::uint32_t depth(std::size_t item_bytes, std::uint32_t link) const noexcept {
+    return terminal_drop ? terminal_depth : link + queues.depth(item_bytes);
+  }
   /// The index of the Input that feeds it (DataflowRunConfig::inputs); none for the Output of a
   /// camera or of a match.
   std::size_t input = 0;
@@ -200,6 +211,11 @@ struct DataflowInputConfig {
   /// Its Models there; `model` is then the first one, whose first stage says what a push writes:
   /// the others read the same.
   std::vector<Results> models;
+  /// Whether `outputs` are behind the stages of `model`: such an Output drops the results that the
+  /// last stage gives it. The Input feeds them itself otherwise, and the push drops.
+  bool routed() const noexcept {
+    return models.empty() && (model || unplanned);
+  }
   /// Models that match their inputs (DataflowMatchConfig::model) read its items: on the A65 through
   /// the CPU's address, on the EV74 by descriptor.
   bool matched_on_a65 = false;
@@ -318,7 +334,7 @@ struct DataflowRunConfig {
   /// The depth of the link from the Input to the first stage of the route to `output`, in front of
   /// which Queues hold `queue` items.
   std::uint32_t feed_depth(const DataflowOutputConfig& output, std::uint32_t queue) const noexcept {
-    return single_call ? 1U : output.link_depth + queue;
+    return single_call ? 1U : output.ahead() + queue;
   }
 };
 

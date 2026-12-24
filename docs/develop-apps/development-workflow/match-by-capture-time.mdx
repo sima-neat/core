@@ -399,7 +399,7 @@ objects = run.pull_result("objects", 1000)
 
 - **One `preprocess` serves every image input.** Leave `color_convert.input_format` and the width and height of `resize` unset: each input then takes the format of its own images and has its own size.
 - **A slow model skips frames.** While it works, only the newest frames of each camera wait in front of it: `CameraInputOptions::queue_depth` of them, 2 by default, and one of an IP camera. Older ones are dropped.
-- **A slow program gets old results**, because they wait for it: `OutputOptions::Latest()` is refused behind such a model. When only the newest counts, keep the last result that `run.on_output("objects", callback)` gives you on its own thread.
+- **A slow program gets old results**, because they wait for it. When only the newest counts, give the `Output` behind the model `OutputOptions::Latest()`: older results are then dropped, and `MeasureCounters::outputs_dropped` counts them.
 - **A pushed image has the size its `Input` declares**, and is in `TensorMemory::DSP`: the model reads it without a copy, and a push of another size is refused.
 - A frame that comes before the first item of an input in `reuse_last` gives no result.
 - A result has the capture time and the `frame_id` of its frame. As a `Sample` it has no duration: `duration_ns` is -1.

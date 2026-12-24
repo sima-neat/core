@@ -540,7 +540,7 @@ void pushed_model_rows(const std::string& package) {
     const auto source = frames();
     Graph app = beside(source, model);
     app.connect(model, nodes::Output("own", OutputOptions::Latest()));
-    require_contains(refusal(app), "option OutputOptions::drop behind a model", "a Model's Output");
+    require(plan(app).inputs.at(0).models.size() == 1U, "a Model's Output that drops");
   }
   {
     const auto source = frames();
@@ -1088,9 +1088,10 @@ void camera_image_rows(const std::string& package) {
           "Graph::build: input \"search\" of model \"tracker\" takes a ready tensor, and "
           "CameraInput",
           "set preprocess.kind = InputKind::Image");
-  refused(mistake(behind(model, camera("cam0"), pushed, OutputOptions::Latest())),
-          "behind model \"tracker\" sets OutputOptions::drop, as OutputOptions::Latest() does",
-          "set OutputOptions::EveryFrame(1), and keep the last result that Run::on_output gives");
+  require(plan(behind(model, camera("cam0"), pushed, OutputOptions::Latest()))
+              .outputs.at(0)
+              .terminal_drop,
+          "a program that wants only the newest result");
   Model::Options rgb = options;
   rgb.preprocess.color_convert.input_format = PreprocessColorFormat::RGB;
   refused(mistake(behind(Model(package, rgb), camera("cam0"), pushed)),

@@ -1022,9 +1022,6 @@ void refused() {
   InputOptions caps;
   caps.caps_override = "application/vnd.simaai.tensor";
   says(build_error(line({dequant()}, caps), seed), "option InputOptions::caps_override");
-  OutputOptions drop;
-  drop.drop = true;
-  says(build_error(line({dequant()}, {}, drop), seed), "option OutputOptions::drop");
 
   // Of a Queue validate() says the same.
   const auto both = [&](Graph graph, const std::string& code, const std::string& text) {

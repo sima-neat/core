@@ -37,9 +37,10 @@
 //                    ones and of noise: every output byte is the same. The model's tensor alone
 //                    is refused. (A model whose buffer is its tensor has no padding: the row
 //                    says so.)
-//   declined         what stays off this backend: OutputOptions::drop behind a model, and the
-//                    model's preprocessing in front of its inference (explicit Dataflow fails at
-//                    the build; nothing runs).
+//   newest           OutputOptions::Latest(): a program that pulls after eight frames gets the
+//                    last one, and the seven others count as outputs_dropped.
+//   declined         what stays off this backend: the model's preprocessing in front of its
+//                    inference (explicit Dataflow fails at the build; nothing runs).
 
 #include "model/Model.h"
 #include "nodes/common/Output.h"
@@ -48,6 +49,8 @@
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/Result.h"
+#include "pipeline/runtime/RunCore.h"
+#include "pipeline/runtime/RunInternal.h"
 #include "cli_utils.h"
 #include "support/backend_selection.h"
 #include "test_main.h"
@@ -628,15 +631,30 @@ void padding(const Route& route) {
             << outputs[0].size() << " bytes each)\n";
 }
 
-void declined(const Route& route, const std::string& archive) {
-  const TensorList seed{route.tensor(0)};
-  // OutputOptions::drop behind a model.
-  require_neat_error(
-      [&] {
-        Graph g = route.graph(route.input(), 2, /*drop=*/true);
-        (void)g.build(seed, on());
-      },
-      error_codes::kOptionOutOfRange, "OutputOptions::drop behind a model");
+void newest(const Route& route) {
+  constexpr int kFrames = 8;
+  Graph g = route.graph(route.input(), 1, /*drop=*/true);
+  Run run = g.build({route.tensor(0)}, on());
+  auto measurement = run.start_measurement();
+  for (int i = 0; i < kFrames; ++i) {
+    Sample frame = sample_from_tensors({route.tensor(static_cast<unsigned>(i % kPatterns))});
+    frame.frame_id = i;
+    require(run.push(frame), "newest: push");
+  }
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+  while (run_internal::stats(run).outputs_dropped + 1U < kFrames &&
+         std::chrono::steady_clock::now() < end) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  Sample out;
+  require(run.pull(5000, out) == PullStatus::Ok && out.frame_id == kFrames - 1,
+          "newest: the last frame, not " + std::to_string(out.frame_id));
+  const auto counters = measurement.stop().counters;
+  require(counters.outputs_dropped == kFrames - 1 && counters.inputs_dropped == 0U,
+          "newest: outputs_dropped " + std::to_string(counters.outputs_dropped));
+}
+
+void declined(const std::string& archive) {
   // The model's preprocessing in front of its inference: stages this backend does not run yet.
   // Explicit Dataflow fails at the build, naming what it does not take; nothing runs.
   Model full(archive);
@@ -728,7 +746,8 @@ int main(int argc, char** argv) {
     row("owned", [&] { owned(route); });
     row("alloc", [&] { alloc(route); });
     row("padding", [&] { padding(route); });
-    row("declined", [&] { declined(route, archive); });
+    row("newest", [&] { newest(route); });
+    row("declined", [&] { declined(archive); });
     if (only.empty() || only == "differential") {
       ref.finish();
     }

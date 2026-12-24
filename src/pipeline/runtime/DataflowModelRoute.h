@@ -593,10 +593,12 @@ inline constexpr pipeline_internal::df::LinkPolicy kDataflowRouteLink{
 //   head ── its link ─> first stage ── 1 ─> ... ── 1 ─> last stage ─┬─ depth ─> Fetch, per Output
 //                                                                   └─ `results`: a match
 //
-// Every link behind the head's waits for room: nothing a stage produced is dropped.
+// Every link behind the head's waits for room, so nothing a stage produced is dropped, but for the
+// one into an Output that drops.
 struct DataflowRouteOutput {
   std::string name; ///< its Fetch's
   std::uint32_t depth = 1;
+  bool drop = false; ///< OutputOptions::drop: its link keeps the newest `depth` results
 };
 struct DataflowRoutePart {
   std::uint32_t first = 0;            ///< the first stage's operator
