@@ -690,6 +690,55 @@ void caps_follow_the_frame() {
   run.close();
 }
 
+// A tensor that says its detection format: the caps say it too, beside the tensor's dtype, as
+// GStreamer's do. An item of several tensors, and a format GStreamer has no name for, say the
+// dtype.
+void caps_say_the_detection_format() {
+  const auto boxes = [](TensorDType dtype, const std::string& format) {
+    Tensor t =
+        dtype == TensorDType::UInt8
+            ? Tensor::from_vector(std::vector<std::uint8_t>(232, 7), {232}, TensorMemory::CPU)
+            : Tensor::from_vector(std::vector<float>(232, 7.0F), {232}, TensorMemory::CPU);
+    if (!format.empty()) {
+      t.semantic.detection = DetectionSpec{format};
+    }
+    return t;
+  };
+  struct Case {
+    TensorDType dtype;
+    std::string says, format, caps_dtype;
+    std::size_t tensors = 1;
+  };
+  const auto bytes = TensorDType::UInt8, floats = TensorDType::Float32;
+  for (const Case& c : std::vector<Case>{
+           {bytes, "", "UINT8", "UINT8"},
+           {bytes, "BBOX", "BBOX", "UINT8"},
+           {bytes, "bbox_pose", "BBOX_POSE", "UINT8"},
+           {bytes, "BBOX_SEGMENTATION", "BBOX_SEGMENTATION", "UINT8"},
+           {bytes, "BBOX_SEGMENTATION_POSE", "BBOX_SEGMENTATION_POSE", "UINT8"},
+           {bytes, "BBOX_OBB_V1", "UINT8", "UINT8"},
+           {bytes, "BBOX", "UINT8", "UINT8", 2},
+           {floats, "", "EVXX_FLOAT32", "EVXX_FLOAT32"},
+           {floats, "BBOX", "BBOX", "FP32"},
+       }) {
+    const TensorList item(c.tensors, boxes(c.dtype, c.says));
+    Graph g;
+    g.add(nodes::Input()).add(nodes::Output("out"));
+    Run run = g.build(item, dataflow());
+    for (int push = 0; push < 2; ++push) {
+      const std::string what = c.says + " push " + std::to_string(push);
+      require(run.push(item), what);
+      const Sample out = pull_sample(run, "out", 5000, what.c_str());
+      require_contains(out.caps_string, "format=(string)" + c.format + ",", what);
+      require_contains(out.caps_string, "dtype=(string)" + c.caps_dtype, what);
+      const auto& detection = out.tensors.front().semantic.detection;
+      require((detection ? detection->format : std::string()) == c.says, what + ": its label");
+      require(bytes_of(out.tensors.front()) == bytes_of(item.front()), what + ": its bytes");
+    }
+    run.close();
+  }
+}
+
 void alloc_on_named_inputs() {
   Graph g;
   g.output("a_out", g.input("a", {2, 4}, TensorDType::UInt8));
@@ -938,6 +987,7 @@ RUN_BACKEND_TEST("unit_dataflow_endpoints_test", ([] {
                    seeds();
                    format_named_by_the_sample();
                    caps_follow_the_frame();
+                   caps_say_the_detection_format();
                    alloc_on_named_inputs();
                    stamps_come_back();
                    refusals_name_a_way_out();

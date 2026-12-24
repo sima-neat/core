@@ -202,13 +202,22 @@ void append_shape(pipeline_internal::CapsText& caps, const std::vector<std::int6
   caps.string("shape", csv);
 }
 
+// The `format` of the caps of an item of one tensor that says its detection format, when it is one
+// FormatTag names; "" otherwise: the caps say the dtype
+// (tensor_envelope_spec_from_sample_or_throw).
+std::string detection_caps_format(std::span<const Tensor> item) {
+  const auto& detection = item.front().semantic.detection;
+  return item.size() == 1U && detection ? format_tag_name(FormatSpec(detection->format).tag) : "";
+}
+
 } // namespace
 
 std::string dataflow_tensor_text(TensorDType dtype, const std::vector<std::int64_t>& shape) {
   return dtype_text(dtype) + (" " + dims_text(shape));
 }
 
-std::string dataflow_input_caps(const Tensor& first) {
+std::string dataflow_input_caps(std::span<const Tensor> item) {
+  const Tensor& first = item.front();
   if (first.semantic.image) {
     pipeline_internal::CapsText caps("video/x-raw");
     caps.string("format", pipeline_internal::pixel_format_token(first.semantic.image->format))
@@ -219,20 +228,31 @@ std::string dataflow_input_caps(const Tensor& first) {
     }
     return caps.text();
   }
-  const std::string dtype = normalize_tensor_caps_format(upper(dtype_text(first.dtype)));
+  std::string dtype = upper(dtype_text(first.dtype));
+  std::string format = detection_caps_format(item);
+  if (format.empty()) {
+    format = dtype = normalize_tensor_caps_format(dtype);
+  } else if (first.dtype == TensorDType::Float32 || first.dtype == TensorDType::BFloat16) {
+    // Beside a format that is no dtype GStreamer writes the short name of the dtype.
+    dtype = first.dtype == TensorDType::Float32 ? "FP32" : "BF16";
+  }
   pipeline_internal::CapsText caps("application/vnd.simaai.tensor");
-  caps.string("format", dtype)
+  caps.string("format", format)
       .string("representation", "tensor-set")
       .string("storage", "tensorbuffer");
   append_shape(caps, first.shape);
   return caps.string("dtype", dtype).text();
 }
 
-std::string DataflowInputCaps::of(const Tensor& first) {
+std::string DataflowInputCaps::of(std::span<const Tensor> item) {
+  const Tensor& first = item.front();
+  static const std::string none;
+  const std::string& detection = first.semantic.detection ? first.semantic.detection->format : none;
   std::lock_guard<std::mutex> lock(mu_);
-  if (text_.empty() || shape_ != first.shape) {
-    text_ = dataflow_input_caps(first);
+  if (text_.empty() || shape_ != first.shape || detection_ != detection) {
+    text_ = dataflow_input_caps(item);
     shape_ = first.shape;
+    detection_ = detection;
   }
   return text_;
 }

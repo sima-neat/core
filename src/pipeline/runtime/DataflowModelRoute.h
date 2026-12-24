@@ -523,19 +523,20 @@ std::vector<DataflowJoinedInput> dataflow_joined_inputs(const DataflowModelRoute
 // "Float32 [1,512,128]": a tensor in messages.
 std::string dataflow_tensor_text(TensorDType dtype, const std::vector<std::int64_t>& shape);
 
-// Sample::caps_string of an item no stage changed, `first` its first tensor: the caps GStreamer's
-// Input gives its buffer (caps_from_spec).
-std::string dataflow_input_caps(const Tensor& first);
+// Sample::caps_string of an item no stage changed: the caps GStreamer's Input gives its buffer
+// (caps_from_spec), of the item's first tensor.
+std::string dataflow_input_caps(std::span<const Tensor> item);
 
 // dataflow_input_caps of one Output's items, whose dtype and image format its Input is bound to:
-// the text is kept and made again when the shape changes.
+// the text is kept and made again when the shape or the detection format changes.
 class DataflowInputCaps {
 public:
-  std::string of(const Tensor& first);
+  std::string of(std::span<const Tensor> item);
 
 private:
   std::mutex mu_;
   std::vector<std::int64_t> shape_;
+  std::string detection_;
   std::string text_;
 };
 

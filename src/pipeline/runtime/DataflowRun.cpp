@@ -897,7 +897,7 @@ private:
       out.orig_input_seq = orig;
     }
     if (caps && !bound.binding.pulled) {
-      out.caps_string = caps->of(out.tensors.front());
+      out.caps_string = caps->of(out.tensors);
       out.output_index = out.logical_output_index = out.route_slot = 0;
     }
     return out;
