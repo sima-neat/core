@@ -11,8 +11,8 @@
 // Rows:
 //   frames       four frames of other inputs in rotation, 24 pushes, each through Runner::run:
 //                every output tensor's dtype, shape and bytes, per frame
-//   forms        one frame pushed as a TensorList, as one Sample of its tensors and as a Bundle
-//                of one Sample per tensor: one output each, the frame's
+//   forms        one frame pushed as a TensorList, as one Sample of its tensors, as a Bundle of
+//                one Sample per tensor and as a cv::Mat per input: one output each, the frame's
 //   run          Model::run with the frame's tensors: the frame's output
 //   preprocess   Model::preprocess() alone between the Input and the Output: every tensor it
 //                publishes, its place in the pulled message included; alone with --row=preprocess
@@ -82,6 +82,8 @@
 #include "support/stamp_rows.h"
 #include "test_main.h"
 #include "test_utils.h"
+
+#include <opencv2/core.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -245,6 +247,18 @@ void preprocess(const Fixture& fx, const std::string& target, sima_test::Referen
   run.close();
 }
 
+// The text of what `call` throws, without the lines that follow its first (a hint names the
+// backend); "" when it does not throw.
+std::string thrown(const std::function<void()>& call) {
+  try {
+    call();
+  } catch (const std::exception& error) {
+    const std::string text = error.what();
+    return text.substr(0, text.find('\n'));
+  }
+  return {};
+}
+
 void forms(const Fixture& fx) {
   Model model = model_of(fx);
   Model::Runner runner = model.build(fx.frames[0]);
@@ -268,6 +282,27 @@ void forms(const Fixture& fx) {
   }
   require(runner.push(bundle), "push(Bundle of a Sample per tensor)");
   check(3, "a Bundle of one Sample per tensor");
+  std::vector<cv::Mat> images;
+  const std::vector<InputOptions> inputs = model.input_appsrc_options_list(true);
+  for (std::size_t i = 0; i < inputs.size(); ++i) {
+    const InputOptions& in = inputs[i];
+    const std::vector<std::uint8_t> bytes = fx.frames[1][i].copy_dense_bytes_tight();
+    if (in.depth > CV_CN_MAX ||
+        static_cast<std::size_t>(in.width) * in.height * in.depth * sizeof(float) != bytes.size()) {
+      std::cout << "[forms] no cv::Mat holds input " << i << "\n";
+      break;
+    }
+    images.emplace_back(in.height, in.width, CV_32FC(in.depth));
+    std::memcpy(images.back().data, bytes.data(), bytes.size());
+  }
+  if (images.size() == inputs.size()) {
+    require(runner.push(images), "push(a cv::Mat per input)");
+    check(1, "a cv::Mat per input, in the model's order");
+    images.pop_back();
+    const std::string text = thrown([&] { (void)runner.push(images); });
+    require_contains(text, "expected exactly " + std::to_string(inputs.size()), "a Mat too few");
+    require_contains(text, "got " + std::to_string(images.size()), "a Mat too few");
+  }
   runner.close();
 }
 
@@ -278,18 +313,6 @@ void run_once(const Fixture& fx) {
                 fx.outputs[static_cast<std::size_t>(set)],
             "Model::run's output is not its inputs'");
   }
-}
-
-// The text of what `call` throws, without the lines that follow its first (a hint names the
-// backend); "" when it does not throw.
-std::string thrown(const std::function<void()>& call) {
-  try {
-    call();
-  } catch (const std::exception& error) {
-    const std::string text = error.what();
-    return text.substr(0, text.find('\n'));
-  }
-  return {};
 }
 
 void refused(const Fixture& fx, sima_test::Reference& ref) {

@@ -440,31 +440,43 @@ public:
     if (const pipeline_internal::InputRouteProcessorPtr& route = input_route()) [[unlikely]] {
       route->validate_images(inputs, where); // the Model's own refusal of images it does not take
     }
-    if (inputs.size() != 1U) {
-      throw std::runtime_error(error_util::decorate_error(
-          error_codes::kRuntimePull,
-          std::string(where) + ": raw-image ingress supports exactly one cv::Mat per inference "
-                               "item; push several as a TensorList, one Tensor::from_cv_mat each"));
-    }
-    validate_public_input(inputs.front(), port.config().input, stream_options_, where);
-    // A Mat that is not continuous (a region of a larger Mat) is copied first, as GStreamer's
-    // ingress copies it (InputStream::try_push): its rows then are the push's whole storage. A
-    // continuous Mat is pushed as it is.
-    cv::Mat dense;
-    const cv::Mat& image =
-        inputs.front().isContinuous() ? inputs.front() : (dense = inputs.front().clone());
-    // A CPU view of the Mat, whatever the Input's memory policy: the push copies it into the slot
+    // A CPU view of a Mat, whatever the Input's memory policy: the push copies it into the slot
     // (a device input's slot is the device memory), or wraps it into a host input when the Mat
     // owns its memory (its view's holder keeps a reference to it; a Mat over memory it does not
-    // own keeps nothing alive).
+    // own keeps nothing alive). A Mat that is not continuous (a region of a larger Mat) is copied
+    // first, as GStreamer's ingress copies it (InputStream::try_push): its rows then are the push's
+    // whole storage.
     InputOptions view_options = port.input_options();
     view_options.memory_policy = pipeline_internal::legacy_input_memory_policy(
         pipeline_internal::InputMemoryTarget::SystemMemory);
-    const Tensor tensor = tensor_from_cv_mat(image, view_options, where);
+    const auto view = [&](const cv::Mat& image) {
+      return tensor_from_cv_mat(image.isContinuous() ? image : image.clone(), view_options, where);
+    };
+    if (port.config().model && !port.config().model->inputs.empty()) {
+      // A Model of several inputs: a Mat for each, in the Model's order, checked as such a list of
+      // tensors is (check_dataflow_packed_item).
+      TensorList tensors;
+      for (const cv::Mat& image : inputs) {
+        tensors.push_back(view(image));
+      }
+      return push(input, tensors, block, where);
+    }
+    if (inputs.size() != 1U) {
+      throw std::runtime_error(error_util::decorate_error(
+          error_codes::kRuntimePull,
+          std::string(where) +
+              ": raw-image ingress supports exactly one cv::Mat per inference "
+              "item, and this push has " +
+              std::to_string(inputs.size()) +
+              "; push several as a TensorList, one Tensor::from_cv_mat each"));
+    }
+    const cv::Mat& image = inputs.front();
+    validate_public_input(image, port.config().input, stream_options_, where);
+    const Tensor tensor = view(image);
     // A device input wraps no CPU view; there `may_wrap` false marks a cv::Mat, which GStreamer's
     // ingress copies into device memory without its CPU-tensor guard, an image or a CV_32F matrix
     // alike (it converts the Mat by the Input's memory policy).
-    const bool may_wrap = !port.device() && image.u != nullptr;
+    const bool may_wrap = !port.device() && (image.u != nullptr || !image.isContinuous());
     const Stamp none;
     return push_item(port, DataflowPushItem{.tensors = std::span<const Tensor>(&tensor, 1),
                                             .proposal = none,
