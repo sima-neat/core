@@ -216,7 +216,8 @@ DataflowInputPort::DataflowInputPort(const DataflowPortContext& run, std::size_t
     : run_(run), index_(index), config_(run.config.inputs[index]),
       stream_(run.streams.intern(config_.default_stream)),
       device_(pipeline_internal::is_device_input_memory(
-          pipeline_internal::legacy_input_memory_target(config_.input))) {
+                  pipeline_internal::legacy_input_memory_target(config_.input)) ||
+              (config_.model && !config_.model->inputs.empty())) {
   for (const std::size_t o : config_.outputs) {
     lossy_block_ = lossy_block_ || run_.config.outputs[o].terminal_drop;
   }

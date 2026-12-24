@@ -224,7 +224,8 @@ public:
                         (run_.config.link_policy == OverflowPolicy::KeepLatest && !fan_out())));
   }
   /// A device input: InputOptions::memory_policy resolved to Ev74 or Dms0, so its port's
-  /// slots are DMA-BUFs. Its pushes and pulls run in DataflowDeviceMemory.cpp.
+  /// slots are DMA-BUFs. Its pushes and pulls run in DataflowDeviceMemory.cpp, as do those of an
+  /// input whose several tensors lie in one slot, in any memory.
   bool device() const noexcept {
     return device_;
   }

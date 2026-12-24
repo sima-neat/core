@@ -658,10 +658,10 @@ std::string plan_mla_stage(const si::StageStaticSpec& stage, const si::StageStat
     const std::string reads = "it reads " + std::to_string(stage.physical_inputs.size()) +
                               " input buffers (" + std::to_string(stage.logical_inputs.size()) +
                               " tensors)";
-    // Planned by plan_pre_invocations: both sides packed, one invocation per input.
+    // Planned by plan_general_stage: its output tensors in the MLA's one input buffer.
     const auto* const pre =
         first ? nullptr : std::get_if<DataflowModelStage::Kernel>(&route.stages.back().kind);
-    if (!pre || pre->more.empty() || pre->packed_outputs.empty() || route.inputs.empty()) {
+    if (!pre || pre->packed_outputs.empty() || route.inputs.empty()) {
       return reads +
              (first ? " that the application pushes"
                     : " behind stage '" + stage_key_of(*prev) + "' (" + stage_kind_text(*prev) +
@@ -1071,55 +1071,27 @@ std::string place_in_mla_output(const si::StageStaticSpec& stage,
   return {};
 }
 
-// A kernel stage's one input tensor (`planned`, as its own port; `needs`: what the kernel asks of
-// it) behind the MLA stage `mla`: the bytes of the MLA's output port at the place the manifest
-// gives the tensor (the MLA output buffer the stage's input buffer is in and where it begins in
-// it, mla_source; the tensor in that, the kernel's port in the tensor; the buffer's own place in
-// the port). The whole port from its first byte: the port stays the tensor's own.
-// Otherwise (a buffer longer than the tensor: the MLA's padding, or a strided view that ends
-// before the buffer does; one of several output buffers) the stage's input port becomes the MLA's
-// port as bytes and the tensor a view of it (soc::KernelOp::Options::Packing): the kernel reads
-// its tensor's bytes and no others, so what the MLA leaves in its padding reaches nobody. "" or
-// the fact about the stage that this backend does not carry.
-std::string view_of_mla_output(const si::StageStaticSpec& stage,
-                               const client::TensorStageMember& member, const PortNeeds& needs,
-                               const DataflowModelStage& mla, DataflowModelStage& planned) {
-  const std::uint64_t bytes = planned.input_bytes;
-  const si::PhysicalBufferStaticSpec* const carrier =
-      stage.physical_inputs.empty() ? nullptr : &stage.physical_inputs.front();
-  const std::optional<MlaSource> within = mla_source(mla, carrier);
-  if (!within) {
-    return "it reads" + no_mla_source_text(mla, carrier);
+// The tile description a stage publishes with a tiled output, as the application reads its packed
+// storage of `bytes` (StageRecipePreparation.cpp apply_kernel_publication_views). Nothing: `out` is
+// not `tensor` in its packed storage, or the tensor's layout has no such description.
+std::optional<TessSpec> published_tiles(const client::TensorSpec& tensor,
+                                        const si::LogicalTensorStaticSpec& out,
+                                        std::uint64_t bytes) {
+  const auto* const tiled = std::get_if<client::MlaTiled>(&tensor.layout);
+  const char* const dtype = tensor.dtype == client::DType::BFloat16 ? "BF16"
+                            : tensor.dtype == client::DType::Int8   ? "INT8"
+                            : tensor.dtype == client::DType::UInt8  ? "UINT8"
+                                                                    : nullptr;
+  if (!tiled || !dtype || out.publication_relation != si::PublicationViewRelation::PackedStorage) {
+    return std::nullopt;
   }
-  const std::uint64_t buffer = within->bytes;
-  std::int64_t at = within->at;
-  if (!stage.logical_inputs.empty() && at >= 0) {
-    const std::int64_t in_carrier = stage.logical_inputs.front().byte_offset;
-    at = in_carrier < 0 ? -1 : at + in_carrier;
-  }
-  // In its buffer, then in the port.
-  const std::uint64_t offset =
-      at < 0 ? buffer + 1U : static_cast<std::uint64_t>(at) + member.inputs.front().byte_offset;
-  if (within->offset == 0U && offset == 0U && bytes == mla.output_bytes && within->bytes >= bytes) {
-    return {};
-  }
-  if (bytes == 0U || offset > buffer || bytes > buffer - offset) {
-    return "its input tensor of " + std::to_string(bytes) + " bytes at offset " +
-           (at < 0 ? std::string("(negative)") : std::to_string(offset)) + " does not lie in " +
-           mla_buffer_text(mla, *within) + " that the MLA stage '" + mla.key + "' writes";
-  }
-  const std::uint64_t in_port = within->offset + offset;
-  if (needs.alignment_bytes == 0U || kSlotAlignment % needs.alignment_bytes != 0U ||
-      in_port % needs.alignment_bytes != 0U) {
-    return "its input tensor asks for an alignment of " + std::to_string(needs.alignment_bytes) +
-           " bytes, which a view at offset " + std::to_string(in_port) +
-           " of the MLA's output buffer (a buffer of bytes) does not have";
-  }
-  DataflowModelStage::Kernel& kernel = std::get<DataflowModelStage::Kernel>(planned.kind);
-  kernel.packed_inputs.push_back(
-      {kernel.input, static_cast<std::size_t>(in_port), static_cast<std::size_t>(bytes)});
-  planned.input_bytes = mla.output_bytes;
-  return {};
+  TessSpec tess;
+  tess.format = std::string("MLA_TILED_") + dtype +
+                (tiled->channels == client::MlaTiled::Channels::Compact ? "_COMPACT" : "_PAD16");
+  tess.slice_shape.assign(tiled->tile_shape.begin(), tiled->tile_shape.end());
+  tess.axes.assign(tiled->axes.begin(), tiled->axes.end());
+  tess.storage_bytes = bytes;
+  return tess;
 }
 
 // The frames an image stage is planned for: what the build says of the input's size.
@@ -1553,28 +1525,16 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
     describe_pulled(stage, out, *out_dtype, route.output);
     route.output.sample_label =
         payload.primary_output_name.empty() ? route.output.stage_key : payload.primary_output_name;
-    if (const auto* tiled = std::get_if<client::MlaTiled>(&kernel.output.layout)) {
-      // The publication of a tiled tensor as its packed storage (StageRecipePreparation.cpp
-      // apply_kernel_publication_views): no caps format, the checked tile description, and no
-      // strides on the pulled tensor whatever the manifest's logical output states (a tiled
-      // tensor is read through its storage).
-      const char* const dtype = kernel.output.dtype == client::DType::BFloat16 ? "BF16"
-                                : kernel.output.dtype == client::DType::Int8   ? "INT8"
-                                : kernel.output.dtype == client::DType::UInt8  ? "UINT8"
-                                                                               : nullptr;
-      if (!dtype || out.publication_relation != si::PublicationViewRelation::PackedStorage) {
+    if (std::holds_alternative<client::MlaTiled>(kernel.output.layout)) {
+      // No caps format, the checked tile description, and no strides on the pulled tensor
+      // whatever the manifest's logical output states (a tiled tensor is read through its
+      // storage).
+      route.output.tess = published_tiles(kernel.output, out, planned.output_bytes);
+      if (!route.output.tess) {
         return "it publishes its tiled output as another view than its packed storage "
                "(publication relation " +
                std::to_string(static_cast<int>(out.publication_relation)) + ")";
       }
-      TessSpec tess;
-      tess.format =
-          std::string("MLA_TILED_") + dtype +
-          (tiled->channels == client::MlaTiled::Channels::Compact ? "_COMPACT" : "_PAD16");
-      tess.slice_shape.assign(tiled->tile_shape.begin(), tiled->tile_shape.end());
-      tess.axes.assign(tiled->axes.begin(), tiled->axes.end());
-      tess.storage_bytes = planned.output_bytes;
-      route.output.tess = std::move(tess);
       route.output.format.clear();
       route.output.strides_bytes.clear();
     } else {
@@ -1903,354 +1863,427 @@ struct PlanInput {
 
 #if defined(SIMANEAT_WITH_DATAFLOW_SOC_KERNELS)
 
-// A kernel stage of several invocations in front of the MLA stage `next`, the route's first: the
-// pre stage of a model of several inputs, one canonical transform per input tensor, each of one
-// input and one output, independent of the others (DataflowModelRoute.h); "" or the fact about it
-// that this backend does not carry. The operator's input port is the pushed frame: each input
-// tensor at a multiple of kSlotAlignment of one buffer, in the model's declared order (the order
-// of a pushed frame's tensors: an input buffer of the stage names its place there). Its output
-// port is the MLA's one input buffer (lay_out_mla_inputs).
-std::string plan_pre_invocations(const si::StageStaticSpec& stage, const si::StageStaticSpec* next,
-                                 DataflowModelRoute& route) {
-  const si::KernelStageRecipe& recipe = *stage.native_kernel;
+// One tensor of one kernel of a stage: which kernel, which tensor of the stage it is
+// (TensorStageMember's port), the tensor as the kernel's request states it, and what the kernel
+// asks of its bytes.
+struct KernelTensor {
+  std::size_t kernel = 0;
+  client::TensorStagePort port;
+  client::TensorSpec tensor;
+  PortNeeds needs;
+};
+
+// "its kernel tracker (1 of 2)": kernel `m` of the stage, for a fact.
+std::string kernel_text(const si::KernelStageRecipe& recipe, std::size_t m) {
   const std::size_t n = recipe.members.size();
-  const std::string runs = "it runs " + std::to_string(n) + " kernel invocations per frame";
-  if (!next || next->payload_kind != si::StagePayloadKind::ProcessMla) {
-    return runs + " and the MLA stage is not behind it (the pre stage of a model of several "
-                  "inputs runs in front of Model::inference())";
+  return "its kernel " + (m < recipe.requests.size() ? recipe.requests[m].operation : "") +
+         (n == 1U ? "" : " (" + std::to_string(m + 1U) + " of " + std::to_string(n) + ")");
+}
+
+// Appends the view of a kernel's tensor `one` at `offset` of a port of bytes, whose slots begin at
+// a multiple of kSlotAlignment; "" or why the kernel cannot have it there.
+std::string add_view(const si::KernelStageRecipe& recipe, const KernelTensor& one,
+                     std::size_t offset, std::vector<DataflowModelStage::View>& side) {
+  const std::size_t alignment = one.needs.alignment_bytes;
+  if (alignment == 0U || kSlotAlignment % alignment != 0U || offset % alignment != 0U) {
+    return kernel_text(recipe, one.kernel) + " asks for an alignment of " +
+           std::to_string(alignment) + " bytes, which a tensor at " + std::to_string(offset) +
+           " of a buffer of bytes does not have";
   }
-  if (recipe.requests.size() != n) {
-    return "it has no recorded kernel request for every invocation (not a canonical transform)";
-  }
-  if (!recipe.resolver_factories.empty() || !recipe.constant_data.empty() ||
-      !recipe.private_buffers.empty() || !recipe.private_outputs.empty()) {
-    return runs + " with per-frame variants, constants or private buffers; only independent "
-                  "invocations from the stage's inputs to its outputs are carried";
-  }
-  if (stage.logical_inputs.size() != n || stage.physical_inputs.size() != n ||
-      stage.logical_outputs.size() != n || stage.physical_outputs.size() != n) {
-    return runs + " over " + std::to_string(stage.logical_inputs.size()) + " input tensors in " +
-           std::to_string(stage.physical_inputs.size()) + " buffers and " +
-           std::to_string(stage.logical_outputs.size()) + " output tensors in " +
-           std::to_string(stage.physical_outputs.size()) +
-           " buffers: each invocation reads one input buffer and writes one output buffer";
-  }
-  // Per invocation: which pushed tensor it reads (the model's declared index), which output
-  // buffer of the stage it writes, and its kernel's bytes of both.
-  struct Member {
-    std::size_t pushed = 0, input = 0, buffer = 0;
-    std::size_t in_bytes = 0, out_bytes = 0;
-    TensorDType dtype = TensorDType::UInt8;
-  };
-  std::vector<Member> members(n);
-  std::vector<std::shared_ptr<df::soc::Kernel>> made(n); // each invocation's kernel
-  std::vector<std::size_t> reader(n, n), writer(n, n);
-  for (std::size_t m = 0; m < n; ++m) {
-    const client::TensorStageMember& member = recipe.members[m];
-    const si::KernelStageRecipe::Request& request = recipe.requests[m];
-    const std::string which = "invocation " + std::to_string(m) + " of " + std::to_string(n);
-    if (member.inputs.size() != 1U || member.outputs.size() != 1U || request.inputs.size() != 1U ||
-        request.outputs.size() != 1U) {
-      return which + " has " + std::to_string(member.inputs.size()) + " inputs and " +
-             std::to_string(member.outputs.size()) +
-             " outputs; a stage of several invocations runs kernels of one input and one output";
-    }
-    if (member.inputs.front().source != client::TensorStagePortSource::Input ||
-        member.outputs.front().source != client::TensorStagePortSource::Output ||
-        !member.dependencies.empty() || member.resolve_factory) {
-      return which + " reads another invocation's output (or a constant, or per-frame variants); "
-                     "only independent invocations from the stage's inputs to its outputs are "
-                     "carried";
-    }
-    const std::size_t t_in = member.inputs.front().tensor;
-    const std::size_t t_out = member.outputs.front().tensor;
-    if (t_in >= n || t_out >= n || member.inputs.front().byte_offset != 0U ||
-        member.outputs.front().byte_offset != 0U) {
-      return which + " reads or writes inside a shared buffer (an offset view)";
-    }
-    const si::LogicalInputStaticSpec& in = stage.logical_inputs[t_in];
-    const si::LogicalTensorStaticSpec& out = stage.logical_outputs[t_out];
-    if (in.physical_index < 0 || static_cast<std::size_t>(in.physical_index) >= n ||
-        in.byte_offset != 0 || in.materialization_kind != si::TensorMaterializationKind::Direct ||
-        out.physical_index < 0 || static_cast<std::size_t>(out.physical_index) >= n ||
-        out.byte_offset != 0) {
-      return which + " reads or writes a tensor that is not the whole of a buffer of the stage";
-    }
-    Member& planned = members[m];
-    planned.input = static_cast<std::size_t>(in.physical_index);
-    planned.buffer = static_cast<std::size_t>(out.physical_index);
-    // The buffer's source is the pushed tensor: its index among the model's inputs.
-    const int declared = stage.physical_inputs[planned.input].source_physical_index;
-    planned.pushed = declared < 0 ? planned.input : static_cast<std::size_t>(declared);
-    if (planned.pushed >= n || reader[planned.pushed] != n || writer[planned.buffer] != n) {
-      return which +
-             " reads an input, or writes an output buffer, that another invocation "
-             "reads or writes (or the stage's input buffers are not the model's " +
-             std::to_string(n) + " inputs, one each)";
-    }
-    reader[planned.pushed] = m;
-    writer[planned.buffer] = m;
-    // Core's own fact about the application's tensor first, before the Kernels package's.
-    if (!std::holds_alternative<client::Contiguous>(request.inputs.front().layout)) {
-      return which + " reads a strided or tiled tensor from the application";
-    }
-    std::string unsupported;
-    const std::shared_ptr<df::soc::Kernel> contract =
-        plain_kernel(make_request_kernel(request.operation, recipe.target != client::Hardware::A65,
-                                         request.inputs, request.outputs, request.parameters),
-                     1U, 1U, unsupported);
-    if (!contract) {
-      return which + ": " + unsupported;
-    }
-    made[m] = contract;
-    const std::optional<TensorDType> in_dtype = dtype_of(request.inputs.front().dtype);
-    if (!in_dtype || !dtype_of(request.outputs.front().dtype)) {
-      return which + ": a tensor's dtype has no Core dtype";
-    }
-    const PortNeeds needs = needs_of(contract->inputs().front());
-    const PortNeeds wants = needs_of(contract->outputs().front());
-    if (needs.alignment_bytes == 0U || kSlotAlignment % needs.alignment_bytes != 0U ||
-        wants.alignment_bytes == 0U || kSlotAlignment % wants.alignment_bytes != 0U) {
-      return which + "'s tensors ask for an alignment of " +
-             std::to_string(std::max(needs.alignment_bytes, wants.alignment_bytes)) +
-             " bytes, which a view of a buffer of bytes does not have";
-    }
-    planned.dtype = *in_dtype;
-    planned.in_bytes = needs.storage_bytes;
-    planned.out_bytes = wants.storage_bytes;
-    if (planned.in_bytes == 0U ||
-        planned.in_bytes != stage.physical_inputs[planned.input].size_bytes ||
-        planned.out_bytes == 0U ||
-        planned.out_bytes != stage.physical_outputs[planned.buffer].size_bytes) {
-      return which + " reads " + std::to_string(planned.in_bytes) + " and writes " +
-             std::to_string(planned.out_bytes) + " bytes, and its buffers of the stage have " +
-             std::to_string(stage.physical_inputs[planned.input].size_bytes) + " and " +
-             std::to_string(stage.physical_outputs[planned.buffer].size_bytes);
-    }
-  }
-  MlaInputLayout handed;
-  if (const std::string why = lay_out_mla_inputs(stage, *next, handed); !why.empty()) {
-    return "the MLA stage '" + stage_key_of(*next) + "' behind it does not read its outputs as " +
-           "ranges of one buffer: " + why;
-  }
-  // The pushed frame: the model's inputs in their declared order.
-  std::vector<std::size_t> pushed_at(n, 0U);
-  std::size_t input_bytes = 0;
-  for (std::size_t j = 0; j < n; ++j) {
-    pushed_at[j] = input_bytes;
-    input_bytes = aligned(input_bytes + members[reader[j]].in_bytes);
-  }
-  DataflowModelStage planned;
-  planned.key = stage_key_of(stage);
-  planned.input_bytes = input_bytes;
-  planned.output_bytes = handed.bytes;
-  DataflowModelStage::Kernel& kernel = planned.kind.emplace<DataflowModelStage::Kernel>();
-  kernel.ev74 = recipe.target != client::Hardware::A65;
-  kernel.operation = recipe.requests.front().operation;
-  kernel.input = recipe.requests.front().inputs.front();
-  kernel.output = recipe.requests.front().outputs.front();
-  kernel.parameters = recipe.requests.front().parameters;
-  kernel.made = made;
-  for (std::size_t m = 0; m < n; ++m) {
-    const si::KernelStageRecipe::Request& request = recipe.requests[m];
-    kernel.packed_inputs.push_back(
-        {request.inputs.front(), pushed_at[members[m].pushed], members[m].in_bytes});
-    kernel.packed_outputs.push_back(
-        {request.outputs.front(), handed.buffer_at[members[m].buffer], members[m].out_bytes});
-    if (m > 0U) {
-      kernel.more.push_back({request.operation, request.parameters});
-    }
-  }
-  route.input_bytes = input_bytes;
-  route.input_dtype = TensorDType::UInt8;
-  route.input_shape = {static_cast<std::int64_t>(input_bytes)};
-  route.kernel_input = true;
-  route.ev74_input = kernel.ev74;
-  route.inputs.clear();
-  for (std::size_t j = 0; j < n; ++j) {
-    const Member& member = members[reader[j]];
-    const si::LogicalInputStaticSpec& in =
-        stage.logical_inputs[recipe.members[reader[j]].inputs.front().tensor];
-    route.inputs.push_back({in.logical_name.empty() ? "input" + std::to_string(j) : in.logical_name,
-                            member.dtype, in.shape, member.in_bytes, pushed_at[j]});
-  }
-  route.text += "kernel stage " + planned.key + " (" + std::to_string(n) + " invocations of " +
-                kernel.operation + " on the " + target_text(recipe.target) + "): the model's " +
-                std::to_string(n) + " inputs in one buffer of " + std::to_string(input_bytes) +
-                " bytes";
-  for (std::size_t j = 0; j < n; ++j) {
-    route.text += (j == 0U ? ": " : "; ") + route.inputs[j].name + " " +
-                  dims_text(route.inputs[j].shape) + " " + std::to_string(route.inputs[j].bytes) +
-                  " bytes at " + std::to_string(route.inputs[j].offset);
-  }
-  route.text += " -> " + std::to_string(n) + " outputs in the MLA's input buffer of " +
-                std::to_string(handed.bytes) + " bytes";
-  route.stages.push_back(std::move(planned));
+  side.push_back({one.tensor, offset, one.needs.storage_bytes});
   return {};
 }
 
-// A kernel stage of several invocations (`recipe.members`, each with its recorded request) behind
-// the MLA stage, at the route's end, as one route stage; "" or the fact about it that this backend
-// does not carry. Each invocation is a canonical transform of one input and one output, independent
-// of the others: its input a view of the MLA's output port at the place the manifest gives (the MLA
-// output buffer the stage's input buffer is in and where it begins in it, mla_source; the tensor
-// in that, the kernel's port in the tensor; the buffer's own place in the port), its output one
-// of the stage's published tensors. The operator's input port is the MLA's port as
-// bytes; its output port is the published tensors one behind the other in their logical order,
-// each at a multiple of kSlotAlignment (DataflowModelRoute.h).
-std::string plan_invocations(const si::StageStaticSpec& stage, bool first, bool last,
-                             const si::StageStaticSpec* next, DataflowModelRoute& route) {
-  const si::KernelStageRecipe& recipe = *stage.native_kernel;
-  const std::size_t n = recipe.members.size();
-  const std::string runs = "it runs " + std::to_string(n) + " kernel invocations per frame";
-  if (first) {
-    return plan_pre_invocations(stage, next, route);
+// The bytes of a dense tensor of `tensor`'s shape and dtype.
+std::uint64_t dense_bytes(const client::TensorSpec& tensor) {
+  std::uint64_t bytes = pipeline_internal::dtype_bytes(*dtype_of(tensor.dtype));
+  for (const std::int64_t dim : tensor.shape) {
+    bytes *= static_cast<std::uint64_t>(dim);
   }
-  if (route.stages.empty() ||
-      !std::holds_alternative<DataflowModelStage::Mla>(route.stages.back().kind)) {
-    return runs + " behind another kernel stage (a stage of several invocations runs beside the "
-                  "MLA stage)";
+  return bytes;
+}
+
+// The kernels of a stage, each made of its recorded request, with all their tensors in the
+// kernels' order. They run beside each other, which is right in any order: none reads what another
+// writes (refused here), and no two write the same bytes (place_outputs). `pushed`: the stage reads
+// the application's tensors.
+std::string make_stage_kernels(const si::KernelStageRecipe& recipe, bool pushed,
+                               DataflowModelStage::Kernel& kernel, std::vector<KernelTensor>& reads,
+                               std::vector<KernelTensor>& writes) {
+  if (recipe.members.empty()) {
+    return "it runs no kernel invocation";
   }
-  if (!last) {
-    return runs + " and is not the route's last stage";
+  if (recipe.requests.size() != recipe.members.size()) {
+    return "its contract records no kernel request, which this backend builds the kernel from";
   }
-  if (recipe.requests.size() != n) {
-    return "it has no recorded kernel request for every invocation (not a canonical transform)";
+  if (!recipe.resolver_factories.empty() || !recipe.private_buffers.empty() ||
+      !recipe.private_outputs.empty()) {
+    return "it has per-frame variants or private buffers";
   }
-  if (!recipe.resolver_factories.empty() || !recipe.constant_data.empty() ||
-      !recipe.private_buffers.empty() || !recipe.private_outputs.empty()) {
-    return runs + " with per-frame variants, constants or private buffers; only independent "
-                  "invocations from the stage's inputs to its outputs are carried";
-  }
-  const DataflowModelStage& mla = route.stages.back();
-  const std::uint64_t buffer = mla.output_bytes;
-  const std::size_t outputs = stage.logical_outputs.size();
-  if (outputs != n) {
-    return runs + " and publishes " + std::to_string(outputs) +
-           " tensors: each invocation writes one published tensor";
-  }
-  // The published tensors' places in the output buffer, in their logical order.
-  std::vector<std::size_t> placed(outputs, 0U);
-  std::size_t output_bytes = 0;
-  std::vector<std::size_t> writer(outputs, n); // which invocation writes each published tensor
-  std::vector<std::shared_ptr<df::soc::Kernel>> contracts(n); // each invocation's kernel
-  for (std::size_t m = 0; m < n; ++m) {
+  for (std::size_t m = 0; m < recipe.members.size(); ++m) {
     const client::TensorStageMember& member = recipe.members[m];
-    const si::KernelStageRecipe::Request& request = recipe.requests[m];
-    const std::string which = "invocation " + std::to_string(m) + " of " + std::to_string(n);
-    if (member.inputs.size() != 1U || member.outputs.size() != 1U || request.inputs.size() != 1U ||
-        request.outputs.size() != 1U) {
-      return which + " has " + std::to_string(member.inputs.size()) + " inputs and " +
-             std::to_string(member.outputs.size()) +
-             " outputs; a stage of several invocations runs kernels of one input and one output";
+    si::KernelStageRecipe::Request request = recipe.requests[m];
+    if (member.inputs.size() != request.inputs.size() ||
+        member.outputs.size() != request.outputs.size() || member.resolve_factory) {
+      return kernel_text(recipe, m) + " is not the one its request states";
     }
-    if (member.inputs.front().source != client::TensorStagePortSource::Input ||
-        member.outputs.front().source != client::TensorStagePortSource::Output ||
-        !member.dependencies.empty() || member.resolve_factory) {
-      return which + " reads another invocation's output (or a constant, or per-frame variants); "
-                     "only independent invocations from the stage's inputs to its outputs are "
-                     "carried";
+    for (const auto* const side : {&request.inputs, &request.outputs}) {
+      if (!std::ranges::all_of(*side, [](const client::TensorSpec& tensor) {
+            return dtype_of(tensor.dtype).has_value();
+          })) {
+        return kernel_text(recipe, m) + ": a tensor's dtype has no Core dtype";
+      }
     }
-    const std::size_t t_out = member.outputs.front().tensor;
-    if (t_out >= outputs || writer[t_out] != n || member.outputs.front().byte_offset != 0U) {
-      return which + " writes inside a shared buffer or a tensor another invocation writes";
+    for (client::TensorSpec& tensor : request.inputs) {
+      // A pushed tensor stated with the strides of a dense tensor is that dense tensor: the
+      // kernel's own port then, which takes a device tensor without a copy.
+      const auto* const strided = std::get_if<client::Strided>(&tensor.layout);
+      if (pushed && strided &&
+          std::ranges::equal(
+              strided->strides_bytes,
+              pipeline_internal::contiguous_strides_bytes(
+                  tensor.shape, static_cast<std::int64_t>(
+                                    pipeline_internal::dtype_bytes(*dtype_of(tensor.dtype)))))) {
+        tensor.layout = client::Contiguous{};
+      }
     }
-    writer[t_out] = m;
     std::string unsupported;
-    contracts[m] =
-        plain_kernel(make_request_kernel(request.operation, recipe.target != client::Hardware::A65,
-                                         request.inputs, request.outputs, request.parameters),
-                     1U, 1U, unsupported);
-    if (!contracts[m]) {
-      return which + ": " + unsupported;
+    std::shared_ptr<df::soc::Kernel> made =
+        plain_kernel(make_request_kernel(request.operation, kernel.ev74, request.inputs,
+                                         request.outputs, request.parameters),
+                     request.inputs.size(), request.outputs.size(), unsupported,
+                     /*host_tasks=*/true);
+    if (!made) {
+      return kernel_text(recipe, m) + ": " + unsupported;
     }
-    if (!dtype_of(request.inputs.front().dtype) || !dtype_of(request.outputs.front().dtype)) {
-      return which + ": a tensor's dtype has no Core dtype";
+    for (std::size_t i = 0; i < request.inputs.size(); ++i) {
+      if (member.inputs[i].source == client::TensorStagePortSource::Output) {
+        return kernel_text(recipe, m) + " reads another kernel's output";
+      }
+      reads.push_back(
+          {m, member.inputs[i], std::move(request.inputs[i]), needs_of(made->inputs()[i])});
     }
+    for (std::size_t i = 0; i < request.outputs.size(); ++i) {
+      writes.push_back(
+          {m, member.outputs[i], std::move(request.outputs[i]), needs_of(made->outputs()[i])});
+    }
+    kernel.made.push_back(std::move(made));
   }
-  for (std::size_t t = 0; t < outputs; ++t) {
-    const si::LogicalTensorStaticSpec& out = stage.logical_outputs[t];
-    const std::size_t m = writer[t];
-    const std::uint64_t kernel_bytes = df::slot_bytes(contracts[m]->outputs().front());
-    const std::optional<TensorDType> published = dtype_of(out.dtype);
-    if (!published || *published != *dtype_of(recipe.requests[m].outputs.front().dtype)) {
-      return "the published tensor " + std::to_string(t) + " (" + out.logical_name +
-             ") has the dtype '" + out.dtype + "', not its invocation's";
-    }
-    if (out.byte_offset < 0 || out.size_bytes == 0U || out.shape.empty() ||
-        static_cast<std::uint64_t>(out.byte_offset) > kernel_bytes ||
-        out.size_bytes > kernel_bytes - static_cast<std::uint64_t>(out.byte_offset)) {
-      return "the published tensor " + std::to_string(t) + " (" + out.logical_name +
-             ") does not lie in its invocation's output";
-    }
-    placed[t] = output_bytes;
-    output_bytes = aligned(output_bytes + static_cast<std::size_t>(kernel_bytes));
-  }
-  DataflowModelStage planned;
-  planned.key = stage_key_of(stage);
-  planned.input_bytes = buffer;
-  planned.output_bytes = output_bytes;
-  DataflowModelStage::Kernel& kernel = planned.kind.emplace<DataflowModelStage::Kernel>();
-  kernel.ev74 = recipe.target != client::Hardware::A65;
   kernel.operation = recipe.requests.front().operation;
-  kernel.input = recipe.requests.front().inputs.front();
-  kernel.output = recipe.requests.front().outputs.front();
   kernel.parameters = recipe.requests.front().parameters;
-  kernel.made = contracts;
-  for (std::size_t m = 0; m < n; ++m) {
-    const client::TensorStageMember& member = recipe.members[m];
-    const si::KernelStageRecipe::Request& request = recipe.requests[m];
-    const PortNeeds needs = needs_of(contracts[m]->inputs().front());
-    const std::string which = "invocation " + std::to_string(m) + " of " + std::to_string(n);
-    MlaPlace place;
+  kernel.input = reads.empty() ? client::TensorSpec{} : reads.front().tensor;
+  kernel.output = writes.empty() ? client::TensorSpec{} : writes.front().tensor;
+  return {};
+}
+
+// The input port of the route's first stage. One kernel's one dense tensor: the port is that
+// tensor. Otherwise one buffer: every tensor the application pushes, in its declared order, and
+// behind them the constants the kernels read, each at a multiple of kSlotAlignment.
+std::string place_pushed(const si::StageStaticSpec& stage, const std::vector<KernelTensor>& reads,
+                         DataflowModelStage& planned, DataflowModelRoute& route) {
+  using Source = client::TensorStagePortSource;
+  const si::KernelStageRecipe& recipe = *stage.native_kernel;
+  DataflowModelStage::Kernel& kernel = std::get<DataflowModelStage::Kernel>(planned.kind);
+  route.kernel_input = true;
+  route.ev74_input = kernel.ev74;
+  const std::size_t n = stage.logical_inputs.size();
+  if (reads.size() == 1U && n <= 1U && recipe.constant_data.empty() &&
+      reads.front().port.byte_offset == 0U && reads.front().port.source == Source::Input &&
+      std::holds_alternative<client::Contiguous>(reads.front().tensor.layout)) {
+    planned.input_bytes = reads.front().needs.storage_bytes;
+    route.input_bytes = planned.input_bytes;
+    route.input_dtype = *dtype_of(reads.front().tensor.dtype);
+    route.input_shape = reads.front().tensor.shape;
+    return {};
+  }
+  // Which tensor of the stage each pushed tensor is: a model's stage names the model's input in
+  // the tensor's buffer, a Node's own buffers are in the order of its inputs.
+  std::vector<std::size_t> pushed(n, n);
+  for (std::size_t t = 0; t < n; ++t) {
+    const si::LogicalInputStaticSpec& in = stage.logical_inputs[t];
+    const auto p = static_cast<std::size_t>(in.physical_index);
+    if (in.physical_index < 0 || p >= stage.physical_inputs.size() || in.byte_offset != 0 ||
+        in.materialization_kind != si::TensorMaterializationKind::Direct) {
+      return "its input tensor " + std::to_string(t) + " (" + in.logical_name +
+             ") is not the whole of a buffer of the stage";
+    }
+    const int declared = stage.physical_inputs[p].source_physical_index;
+    const std::size_t j = declared < 0 ? p : static_cast<std::size_t>(declared);
+    if (j >= n || pushed[j] != n) {
+      return "its input buffers are not the " + std::to_string(n) +
+             " tensors the application pushes, one each";
+    }
+    pushed[j] = t;
+  }
+  std::vector<const DataflowModelRoute::PackedInput*> tensors(n);
+  std::size_t end = 0;
+  route.inputs.reserve(n);
+  for (const std::size_t t : pushed) {
+    const si::LogicalInputStaticSpec& in = stage.logical_inputs[t];
+    const auto reader = std::ranges::find_if(reads, [t](const KernelTensor& read) {
+      return read.port.source == Source::Input && read.port.tensor == t;
+    });
+    if (reader == reads.end()) {
+      return "none of its kernels reads its input tensor " + std::to_string(t) + " (" +
+             in.logical_name + ")";
+    }
+    const auto bytes = static_cast<std::size_t>(
+        stage.physical_inputs[static_cast<std::size_t>(in.physical_index)].size_bytes);
+    route.inputs.push_back(
+        {in.logical_name.empty() ? "input" + std::to_string(route.inputs.size()) : in.logical_name,
+         *dtype_of(reader->tensor.dtype), in.shape, bytes, end});
+    tensors[t] = &route.inputs.back();
+    end = aligned(end + bytes);
+  }
+  route.constants = {recipe.constant_data, end};
+  end = aligned(end + recipe.constant_data.size());
+  for (const KernelTensor& read : reads) {
+    const bool constant = read.port.source == Source::Constant;
+    if (!constant && read.port.tensor >= n) {
+      return kernel_text(recipe, read.kernel) + " reads an input tensor the stage does not have";
+    }
+    // A push brings the bytes of a dense tensor: a strided one is another order of its axes.
+    if (read.needs.storage_bytes != dense_bytes(read.tensor)) {
+      return kernel_text(recipe, read.kernel) +
+             " reads a padded or tiled tensor from the application";
+    }
+    const std::size_t held =
+        constant ? recipe.constant_data.size() : tensors[read.port.tensor]->bytes;
+    if (read.port.byte_offset > held || read.needs.storage_bytes > held - read.port.byte_offset) {
+      return kernel_text(recipe, read.kernel) + " reads " +
+             std::to_string(read.needs.storage_bytes) + " bytes at " +
+             std::to_string(read.port.byte_offset) + " of a tensor of " + std::to_string(held);
+    }
+    const std::size_t place = constant ? route.constants.offset : tensors[read.port.tensor]->offset;
     if (const std::string why =
-            place_in_mla_output(stage, member.inputs.front(), needs, mla, place);
+            add_view(recipe, read, place + read.port.byte_offset, kernel.packed_inputs);
+        !why.empty()) {
+      return why;
+    }
+    if (!constant) {
+      kernel.packed_inputs.back().item =
+          static_cast<std::size_t>(tensors[read.port.tensor] - route.inputs.data());
+    }
+  }
+  planned.input_bytes = end;
+  route.input_bytes = end;
+  route.input_dtype = TensorDType::UInt8;
+  route.input_shape = {static_cast<std::int64_t>(end)};
+  return {};
+}
+
+// The input port of a stage behind the MLA stage `mla`: the MLA's output port, each tensor a view
+// of it at the place the manifest gives (place_in_mla_output), so that what the MLA leaves in its
+// padding reaches no kernel. One tensor that is the whole port: the port is that tensor.
+std::string place_behind_mla(const si::StageStaticSpec& stage,
+                             const std::vector<KernelTensor>& reads, const DataflowModelStage& mla,
+                             DataflowModelStage& planned) {
+  DataflowModelStage::Kernel& kernel = std::get<DataflowModelStage::Kernel>(planned.kind);
+  planned.input_bytes = mla.output_bytes;
+  for (const KernelTensor& read : reads) {
+    const std::string which = kernel_text(*stage.native_kernel, read.kernel);
+    if (read.port.source != client::TensorStagePortSource::Input) {
+      return which + " reads a constant beside the MLA's output";
+    }
+    MlaPlace place;
+    if (const std::string why = place_in_mla_output(stage, read.port, read.needs, mla, place);
         !why.empty()) {
       return which + why;
     }
-    const PortNeeds wants = needs_of(contracts[m]->outputs().front());
-    const std::size_t out_at = placed[member.outputs.front().tensor];
-    if (wants.alignment_bytes == 0U || kSlotAlignment % wants.alignment_bytes != 0U) {
-      return which + "'s output tensor asks for an alignment of " +
-             std::to_string(wants.alignment_bytes) +
-             " bytes, which a view of a buffer of bytes does not have";
-    }
-    kernel.packed_inputs.push_back({request.inputs.front(), place.offset, needs.storage_bytes});
-    kernel.packed_outputs.push_back(
-        {request.outputs.front(), out_at, static_cast<std::size_t>(wants.storage_bytes)});
-    if (m > 0U) {
-      kernel.more.push_back({request.operation, request.parameters});
+    if (reads.size() > 1U || place.offset != 0U || read.needs.storage_bytes != mla.output_bytes) {
+      kernel.packed_inputs.push_back({read.tensor, place.offset, read.needs.storage_bytes});
     }
   }
-  // The published tensors: GStreamer's tensor-set of the stage, in logical order, each a view of
-  // the one pulled message at its place there; the generic caps, no format.
-  for (std::size_t t = 0; t < outputs; ++t) {
+  return {};
+}
+
+// An output tensor of a stage: its place in the stage's output port, its bytes, and the tensor as
+// a kernel writes it (null: none does).
+struct StageOutput {
+  std::size_t offset = 0;
+  std::uint64_t bytes = 0;
+  const client::TensorSpec* tensor = nullptr;
+};
+
+// The output port of a stage. One kernel's one tensor: the port is that tensor (in front of the MLA
+// stage `mla` with the MLA's padding behind it, pad_to_mla_input). Otherwise one buffer: the MLA's
+// input buffer (lay_out_mla_inputs), or, at the route's end (`mla` null), the stage's output
+// tensors one behind the other, each at a multiple of kSlotAlignment.
+std::string place_outputs(const si::StageStaticSpec& stage, const std::vector<KernelTensor>& writes,
+                          const si::StageStaticSpec* mla, DataflowModelStage& planned,
+                          std::vector<StageOutput>& outputs) {
+  const si::KernelStageRecipe& recipe = *stage.native_kernel;
+  DataflowModelStage::Kernel& kernel = std::get<DataflowModelStage::Kernel>(planned.kind);
+  for (std::size_t w = 0; w < writes.size(); ++w) {
+    const KernelTensor& write = writes[w];
+    const std::string which = kernel_text(recipe, write.kernel);
+    const std::size_t begin = write.port.byte_offset, end = begin + write.needs.storage_bytes;
+    if (write.port.source != client::TensorStagePortSource::Output ||
+        write.port.tensor >= writes.size()) {
+      return which + " writes a tensor that is no output of the stage";
+    }
+    for (std::size_t v = 0; v < w; ++v) {
+      if (writes[v].port.tensor == write.port.tensor &&
+          begin < writes[v].port.byte_offset + writes[v].needs.storage_bytes &&
+          writes[v].port.byte_offset < end) {
+        return which + " writes bytes that another tensor of the stage's kernels has";
+      }
+    }
+    if (outputs.size() <= write.port.tensor) {
+      outputs.resize(write.port.tensor + 1U);
+    }
+    StageOutput& output = outputs[write.port.tensor];
+    output.bytes = std::max<std::uint64_t>(output.bytes, end);
+    output.tensor = output.tensor ? output.tensor : &write.tensor;
+  }
+  if (writes.size() == 1U && writes.front().port.byte_offset == 0U) {
+    planned.output_bytes = writes.front().needs.storage_bytes;
+    return pad_to_mla_input(mla, writes.front().needs, planned);
+  }
+  MlaInputLayout handed;
+  if (mla) {
+    if (const std::string why = lay_out_mla_inputs(stage, *mla, handed); !why.empty()) {
+      return "the MLA stage '" + stage_key_of(*mla) +
+             "' behind it does not read its outputs as ranges of one buffer: " + why;
+    }
+    for (std::size_t k = 0; k < outputs.size(); ++k) {
+      const auto out = std::ranges::find_if(
+          stage.logical_outputs, [k](const si::LogicalTensorStaticSpec& tensor) {
+            return tensor.backend_output_index == static_cast<int>(k);
+          });
+      const std::size_t p = out == stage.logical_outputs.end() || out->physical_index < 0
+                                ? handed.buffer_at.size()
+                                : static_cast<std::size_t>(out->physical_index);
+      if (p >= handed.buffer_at.size() || out->byte_offset != 0 ||
+          outputs[k].bytes != stage.physical_outputs[p].size_bytes) {
+        return "its output tensor " + std::to_string(k) +
+               " is not the whole of a buffer that the MLA stage reads";
+      }
+      outputs[k].offset = handed.buffer_at[p];
+    }
+    planned.output_bytes = handed.bytes;
+  } else {
+    for (StageOutput& output : outputs) {
+      output.offset = static_cast<std::size_t>(planned.output_bytes);
+      planned.output_bytes = aligned(output.offset + static_cast<std::size_t>(output.bytes));
+    }
+  }
+  for (const KernelTensor& write : writes) {
+    if (const std::string why =
+            add_view(recipe, write, outputs[write.port.tensor].offset + write.port.byte_offset,
+                     kernel.packed_outputs);
+        !why.empty()) {
+      return why;
+    }
+  }
+  return {};
+}
+
+// What the route's last stage publishes, as GStreamer's publication describes it: each published
+// tensor a view of the one pulled message, in the stage's order.
+std::string publish_outputs(const si::StageStaticSpec& stage,
+                            const std::vector<StageOutput>& outputs, DataflowPulledTensor& front) {
+  if (stage.logical_outputs.empty()) {
+    return "it publishes no tensor";
+  }
+  // The visual Nodes and the transforms are GStreamer's processcvu elements, whose one dense tensor
+  // has a format in its caps and whose output has a name of its own; every other kernel stage gives
+  // the generic tensor-set and the first tensor's name (StageRecipePreparation.cpp
+  // finalize_processcvu_publication, build_kernel_stage_publication).
+  const bool processcvu = stage.payload_kind == si::StagePayloadKind::ProcessCvu;
+  for (std::size_t t = 0; t < stage.logical_outputs.size(); ++t) {
     const si::LogicalTensorStaticSpec& out = stage.logical_outputs[t];
-    DataflowPulledTensor& pulled = t == 0U ? route.output : route.output.more.emplace_back();
-    describe_pulled(stage, out, *dtype_of(out.dtype), pulled);
-    pulled.byte_offset = static_cast<std::int64_t>(placed[t]) + out.byte_offset;
+    const std::string which =
+        "the published tensor " + std::to_string(t) + " (" + out.logical_name + ")";
+    const std::size_t k =
+        out.backend_output_index < 0 ? t : static_cast<std::size_t>(out.backend_output_index);
+    if (k >= outputs.size() || !outputs[k].tensor || out.byte_offset < 0 || out.size_bytes == 0U ||
+        out.shape.empty() || static_cast<std::uint64_t>(out.byte_offset) > outputs[k].bytes ||
+        out.size_bytes > outputs[k].bytes - static_cast<std::uint64_t>(out.byte_offset)) {
+      return which + " does not lie in what the kernels write";
+    }
+    const client::TensorSpec& tensor = *outputs[k].tensor;
+    const std::optional<TensorDType> dtype = dtype_of(tensor.dtype);
+    if (dtype_of(out.dtype) != dtype) {
+      return which + " has the dtype '" + out.dtype + "', not the kernel's";
+    }
+    DataflowPulledTensor& pulled = t == 0U ? front : front.more.emplace_back();
+    describe_pulled(stage, out, *dtype, pulled);
+    pulled.byte_offset += static_cast<std::int64_t>(outputs[k].offset);
     pulled.route.physical_byte_offset = pulled.byte_offset;
-    if (t > 0U) {
-      pulled.preprocess = route.output.preprocess;
-      pulled.frame_semantics = route.output.frame_semantics;
-      pulled.frames = route.output.frames;
+    if (std::holds_alternative<client::MlaTiled>(tensor.layout) ||
+        std::holds_alternative<client::MlaCBlocked>(tensor.layout)) {
+      pulled.tess = published_tiles(tensor, out, outputs[k].bytes);
+      if (!pulled.tess) {
+        return which + " is tiled, and is not published as its packed storage";
+      }
+      pulled.strides_bytes.clear();
+      pulled.frame_semantics = true;
+    } else if (std::holds_alternative<client::Strided>(tensor.layout) && out.stride_bytes.empty()) {
+      return which + " is strided, and its strides are not published";
+    } else if (processcvu && stage.logical_outputs.size() == 1U) {
+      pulled.format = kernel_caps_format_of(out.dtype, stage.processcvu.output_dtype);
+    }
+    if (t > 0U) { // what an image preproc in front of the MLA publishes with every frame
+      pulled.preprocess = front.preprocess;
+      pulled.frame_semantics = pulled.frame_semantics || front.frame_semantics;
+      pulled.frames = front.frames;
     }
   }
-  route.output.format.clear();
-  // TensorStagePublication::output_name (finalize_processcvu_publication).
-  route.output.sample_label = stage.processcvu.primary_output_name.empty()
-                                  ? route.output.stage_key
-                                  : stage.processcvu.primary_output_name;
-  route.text += " -> kernel stage " + planned.key + " (" + std::to_string(n) + " invocations of " +
-                kernel.operation + " on the " + target_text(recipe.target) +
-                "): " + std::to_string(n) + " views of the MLA's output buffer of " +
-                std::to_string(buffer) + " -> " + std::to_string(n) + " outputs in one buffer of " +
-                std::to_string(output_bytes) + " bytes";
-  for (std::size_t t = 0; t < outputs; ++t) {
-    const si::LogicalTensorStaticSpec& out = stage.logical_outputs[t];
-    route.text += (t == 0U ? ": " : "; ") + out.dtype + " " + dims_text(out.shape) + " " +
-                  std::to_string(out.size_bytes) + " bytes at " + std::to_string(placed[t]);
+  const std::string& name = processcvu ? stage.processcvu.primary_output_name
+                                       : stage.logical_outputs.front().logical_name;
+  front.sample_label = name.empty() ? front.stage_key : name;
+  return {};
+}
+
+// A kernel stage as one operator, whatever kernels it runs and however many tensors they read and
+// write: a Model's transforms, and a processing Node of the program's own. All of it is read from
+// the stage's checked recipe (each kernel's request, which tensor of the stage each of its ports
+// is) and the stage's published tensors. No kernel and no Node is named: a new one needs no line
+// here.
+std::string plan_general_stage(const si::StageStaticSpec& stage, const si::StageStaticSpec* next,
+                               DataflowModelRoute& route) {
+  const si::KernelStageRecipe& recipe = *stage.native_kernel;
+  const bool first = route.stages.empty();
+  const bool to_mla = next && next->payload_kind == si::StagePayloadKind::ProcessMla;
+  DataflowModelStage planned;
+  planned.key = stage_key_of(stage);
+  DataflowModelStage::Kernel& kernel = planned.kind.emplace<DataflowModelStage::Kernel>();
+  kernel.ev74 = recipe.target != client::Hardware::A65;
+  std::vector<KernelTensor> reads, writes;
+  std::vector<StageOutput> outputs;
+  std::string why = make_stage_kernels(recipe, first, kernel, reads, writes);
+  if (why.empty()) {
+    why = first ? place_pushed(stage, reads, planned, route)
+                : place_behind_mla(stage, reads, route.stages.back(), planned);
   }
+  if (why.empty()) {
+    why = place_outputs(stage, writes, to_mla ? next : nullptr, planned, outputs);
+  }
+  if (why.empty() && !next) {
+    why = publish_outputs(stage, outputs, route.output);
+  }
+  if (!why.empty()) {
+    return why;
+  }
+  const auto views = [](const std::vector<DataflowModelStage::View>& side) {
+    std::string text;
+    for (const DataflowModelStage::View& view : side) {
+      text += (text.empty() ? " (" : ", ") + std::to_string(view.bytes) + " at " +
+              std::to_string(view.offset);
+    }
+    return text.empty() ? text : text + ")";
+  };
+  route.text += (first ? "kernel stage " : " -> kernel stage ") + planned.key + " (";
+  for (std::size_t m = 0; m < recipe.requests.size(); ++m) {
+    const std::string parameters = parameters_text(recipe.requests[m].parameters);
+    route.text += (m == 0U ? "" : ", ") + recipe.requests[m].operation +
+                  (parameters.empty() ? "" : "; " + parameters);
+  }
+  route.text += std::string(" on the ") + target_text(recipe.target) +
+                "): " + std::to_string(planned.input_bytes) + " bytes" +
+                views(kernel.packed_inputs) + " -> " + std::to_string(planned.output_bytes) +
+                " bytes" + views(kernel.packed_outputs);
   route.stages.push_back(std::move(planned));
   return {};
 }
@@ -2259,12 +2292,14 @@ std::string plan_invocations(const si::StageStaticSpec& stage, bool first, bool 
 
 bool same_decode_facts(const PreprocessRuntimeMeta& a, const PreprocessRuntimeMeta& b);
 
-// The preprocs of `images` in place of the invocations of the planned pre stage that read those
-// inputs as ready tensors; "" or why one does not go there. What the MLA reads stays as it is, so a
-// preproc writes exactly the tensor of the invocation it replaces.
+// The preprocs of `images` in place of the kernels of the planned pre stage that read those inputs
+// as ready tensors; "" or why one does not go there. What the MLA reads stays as it is, so a
+// preproc writes exactly the tensor of the kernel it replaces.
 std::string take_images(std::span<const DataflowImageInput> images, DataflowModelRoute& route) {
   auto* const pre = std::get_if<DataflowModelStage::Kernel>(&route.stages.front().kind);
-  if (!pre || pre->more.empty() || !pre->ev74) {
+  if (!pre || !pre->ev74 || pre->made.size() < 2U ||
+      pre->packed_inputs.size() != pre->made.size() ||
+      pre->packed_outputs.size() != pre->made.size()) {
     return "it is not one kernel per input on the EV74, which prepares the images: leave "
            "processcvu.pre_run_target at AUTO";
   }
@@ -2273,10 +2308,11 @@ std::string take_images(std::span<const DataflowImageInput> images, DataflowMode
     const DataflowModelRoute::PackedInput& input = route.inputs[image.item];
     const DataflowModelStage& alone = image.route->stages.front();
     const auto& preproc = std::get<DataflowModelStage::Kernel>(alone.kind);
-    const std::size_t k = static_cast<std::size_t>(
-        std::find_if(pre->packed_inputs.begin(), pre->packed_inputs.end(),
-                     [&input](const auto& view) { return view.offset == input.offset; }) -
-        pre->packed_inputs.begin());
+    auto read = pre->packed_inputs.begin();
+    std::size_t k = 0;
+    while (read->item != image.item) {
+      read += static_cast<std::ptrdiff_t>(pre->made[k++]->inputs().size());
+    }
     const DataflowModelStage::View& written = pre->packed_outputs[k];
     if (preproc.output != written.tensor || alone.output_bytes != written.bytes) {
       return "the image preproc of input \"" + input.name + "\" writes " +
@@ -2284,19 +2320,20 @@ std::string take_images(std::span<const DataflowImageInput> images, DataflowMode
              " bytes where the MLA reads " + dims_text(written.tensor.shape) + " in " +
              std::to_string(written.bytes) + " bytes of another layout or type";
     }
-    DataflowModelStage::Invocation request{preproc.operation, preproc.parameters};
     if (k == 0U) {
-      pre->operation = std::move(request.operation);
-      pre->parameters = std::move(request.parameters);
-    } else {
-      pre->more[k - 1U] = std::move(request);
+      pre->operation = preproc.operation;
+      pre->parameters = preproc.parameters;
     }
     pre->made[k] = preproc.made.front();
-    pre->planes[k] =
-        preproc.packed_inputs.empty()
-            ? std::vector<DataflowModelStage::View>{{preproc.input, 0U,
-                                                     static_cast<std::size_t>(alone.input_bytes)}}
-            : preproc.packed_inputs;
+    std::vector<DataflowModelStage::View> planes = preproc.packed_inputs;
+    if (planes.empty()) {
+      planes = {{preproc.input, 0U, static_cast<std::size_t>(alone.input_bytes)}};
+    }
+    for (DataflowModelStage::View& plane : planes) {
+      plane.offset += input.offset;
+      plane.item = image.item;
+    }
+    pre->packed_inputs.insert(pre->packed_inputs.erase(read), planes.begin(), planes.end());
     one_geometry = one_geometry && same_decode_facts(*image.route->output.preprocess,
                                                      *images.front().route->output.preprocess);
     route.text += "; input " + input.name + " from images by " + image.route->text;
@@ -2313,14 +2350,11 @@ std::string take_images(std::span<const DataflowImageInput> images, DataflowMode
 // as a route stage; "" or the fact about it that this backend does not carry. `board` is set
 // when that fact is the board's: the stage is placed on the EV74 and the EV74 does not run the
 // Kernels firmware (`in.ev74_obstacle` says what it runs). `next` is the stage behind it (null
-// at the route's end). A canonical transform beside the MLA stage has its one tensor of that side
-// in the MLA's buffer: the whole buffer, or, where the MLA's buffer is longer, a view of it
-// (view_of_mla_output behind the MLA, pad_to_mla_input in front of it).
+// at the route's end).
 std::string plan_kernel_stage(const si::StageStaticSpec& stage, bool first, bool last,
                               const si::StageStaticSpec* next, const PlanInput& in,
                               DataflowModelRoute& route, bool& board) {
   const si::KernelStageRecipe& recipe = *stage.native_kernel;
-  const std::string key = stage_key_of(stage);
   board = false;
 #if !defined(SIMANEAT_WITH_DATAFLOW_SOC_KERNELS)
   (void)recipe;
@@ -2348,134 +2382,7 @@ std::string plan_kernel_stage(const si::StageStaticSpec& stage, bool first, bool
   if (recipe.boxdecode_program) {
     return plan_boxdecode_stage(stage, first, last, in.seed, route);
   }
-  if (recipe.members.size() > 1U) {
-    return plan_invocations(stage, first, last, next, route);
-  }
-  if (recipe.members.empty()) {
-    return "it runs no kernel invocation";
-  }
-  if (recipe.requests.size() != recipe.members.size()) {
-    return "it has no recorded kernel request (not a canonical transform)";
-  }
-  if (!recipe.resolver_factories.empty() || !recipe.constant_data.empty() ||
-      !recipe.private_buffers.empty() || !recipe.private_outputs.empty()) {
-    return "it has per-frame variants, constants or private buffers";
-  }
-  const client::TensorStageMember& member = recipe.members.front();
-  const si::KernelStageRecipe::Request& request = recipe.requests.front();
-  if (member.inputs.size() != 1U || member.outputs.size() != 1U || request.inputs.size() != 1U ||
-      request.outputs.size() != 1U) {
-    return "it has " + std::to_string(member.inputs.size()) + " inputs and " +
-           std::to_string(member.outputs.size()) +
-           " outputs: a kernel of several inputs or outputs";
-  }
-  // Behind the MLA stage the input may begin inside the MLA's buffer (view_of_mla_output); the
-  // application's tensor and the stage's output begin at their buffers' first byte.
-  if ((first && member.inputs.front().byte_offset != 0U) ||
-      member.outputs.front().byte_offset != 0U ||
-      member.inputs.front().source != client::TensorStagePortSource::Input ||
-      member.outputs.front().source != client::TensorStagePortSource::Output ||
-      !member.dependencies.empty()) {
-    return "it reads or writes inside a shared buffer (an offset view)";
-  }
-  if (stage.logical_inputs.size() > 1U || stage.physical_inputs.size() > 1U ||
-      stage.logical_outputs.size() != 1U || stage.input_bindings.size() > 1U) {
-    return "it has " + std::to_string(stage.logical_inputs.size()) + " input tensors and " +
-           std::to_string(stage.logical_outputs.size()) + " published tensors";
-  }
-  // Core's own fact about the application's tensor first, before the Kernels package's.
-  if (first && !std::holds_alternative<client::Contiguous>(request.inputs.front().layout)) {
-    return "it reads a strided or tiled tensor from the application";
-  }
-  std::string unsupported;
-  const std::shared_ptr<df::soc::Kernel> contract =
-      plain_kernel(make_request_kernel(request.operation, ev74, request.inputs, request.outputs,
-                                       request.parameters),
-                   1U, 1U, unsupported);
-  if (!contract) {
-    return unsupported;
-  }
-  const std::optional<TensorDType> in_dtype = dtype_of(request.inputs.front().dtype);
-  const std::optional<TensorDType> out_dtype = dtype_of(request.outputs.front().dtype);
-  if (!in_dtype || !out_dtype) {
-    return "a tensor's dtype has no Core dtype";
-  }
-  DataflowModelStage planned;
-  planned.key = key;
-  planned.input_bytes = df::slot_bytes(contract->inputs().front());
-  planned.output_bytes = df::slot_bytes(contract->outputs().front());
-  DataflowModelStage::Kernel& kernel = planned.kind.emplace<DataflowModelStage::Kernel>();
-  kernel.ev74 = ev74;
-  kernel.operation = request.operation;
-  kernel.made = {contract};
-  kernel.input = request.inputs.front();
-  kernel.output = request.outputs.front();
-  kernel.parameters = request.parameters;
-  const std::uint64_t in_tensor_bytes = planned.input_bytes;
-  const std::uint64_t out_tensor_bytes = planned.output_bytes;
-  if (!first && std::holds_alternative<DataflowModelStage::Mla>(route.stages.back().kind)) {
-    if (const std::string why = view_of_mla_output(
-            stage, member, needs_of(contract->inputs().front()), route.stages.back(), planned);
-        !why.empty()) {
-      return why;
-    }
-  }
-  if (const std::string why =
-          pad_to_mla_input(next, needs_of(contract->outputs().front()), planned);
-      !why.empty()) {
-    return why;
-  }
-  if (first) {
-    route.input_bytes = planned.input_bytes;
-    route.input_dtype = *in_dtype;
-    route.input_shape = kernel.input.shape;
-    route.kernel_input = true;
-    route.ev74_input = ev74;
-  }
-  const si::LogicalTensorStaticSpec& out = stage.logical_outputs.front();
-  if (last) {
-    const std::optional<TensorDType> published = dtype_of(out.dtype);
-    if (!published || *published != *out_dtype) {
-      return "the published tensor's dtype '" + out.dtype + "' is not the kernel's";
-    }
-    if (out.byte_offset < 0 || out.size_bytes == 0U || out.shape.empty() ||
-        static_cast<std::uint64_t>(out.byte_offset) > planned.output_bytes ||
-        out.size_bytes > planned.output_bytes - static_cast<std::uint64_t>(out.byte_offset)) {
-      return "the published output does not lie in the kernel's output buffer";
-    }
-    if (first && !std::holds_alternative<client::Contiguous>(kernel.output.layout)) {
-      // Alone on the route (Model::preprocess() between the Input and the Output), the stage
-      // publishes the tensor it would hand the MLA. A dense one is described as any kernel
-      // stage's published tensor; a tiled one is published as its packed storage, which this
-      // stage's plan does not describe.
-      return "it publishes a tiled or strided tensor as the route's output (a transform into the "
-             "MLA's layout alone on the route)";
-    }
-    describe_pulled(stage, out, *out_dtype, route.output);
-    route.output.format = kernel_caps_format_of(out.dtype, stage.processcvu.output_dtype);
-    // TensorStagePublication::output_name (finalize_processcvu_publication).
-    route.output.sample_label = stage.processcvu.primary_output_name.empty()
-                                    ? route.output.stage_key
-                                    : stage.processcvu.primary_output_name;
-  }
-  route.text +=
-      std::string(route.text.empty() ? "" : " -> ") + "kernel stage " + key + " (" +
-      kernel.operation + " on the " + target_text(recipe.target) +
-      (kernel.parameters.empty() ? std::string() : "; " + parameters_text(kernel.parameters)) +
-      "): " + std::to_string(in_tensor_bytes) +
-      (kernel.packed_inputs.empty()
-           ? std::string()
-           : " at " + std::to_string(kernel.packed_inputs.front().offset) +
-                 " of the MLA's output buffer of " + std::to_string(planned.input_bytes)) +
-      " -> " + std::to_string(out_tensor_bytes) + " bytes" +
-      (kernel.packed_outputs.empty()
-           ? std::string()
-           : " at the front of the MLA's input buffer of " + std::to_string(planned.output_bytes)) +
-      (last ? ", output " + out.dtype + " " + dims_text(out.shape) + " " +
-                  std::to_string(out.size_bytes) + " bytes at " + std::to_string(out.byte_offset)
-            : std::string());
-  route.stages.push_back(std::move(planned));
-  return {};
+  return plan_general_stage(stage, next, route);
 #endif
 }
 
@@ -2695,7 +2602,7 @@ std::shared_ptr<const DataflowModelRoute> plan_dataflow_route_stages(
   }
   // Each stage reads the buffer the stage in front writes. Beside the MLA stage a kernel stage's
   // port was brought to the MLA's buffer where that is the kernel's tensor and the MLA's padding
-  // (pad_to_mla_input, view_of_mla_output), so what differs here is neither.
+  // (pad_to_mla_input, place_behind_mla), so what differs here is neither.
   for (std::size_t i = 0; i + 1U < planned->stages.size(); ++i) {
     if (planned->stages[i].output_bytes != planned->stages[i + 1U].input_bytes) {
       return decline(route_subject,
@@ -2826,9 +2733,8 @@ std::string bind_dataflow_model_input(const DataflowModelRoute& route, const Inp
            "plane); " +
            expected;
   }
-  // An A65 kernel reads its one tensor through the CPU's address, in any memory.
-  if (binding.spec.memory == df::MemoryKind::Host &&
-      (!route.kernel_input || route.ev74_input || !route.inputs.empty())) {
+  // An A65 kernel reads through the CPU's address, in any memory.
+  if (binding.spec.memory == df::MemoryKind::Host && (!route.kernel_input || route.ev74_input)) {
     return "an input in system memory (InputOptions::memory_policy SystemMemory, or "
            "use_simaai_pool = false) in front of a model: the MLA takes device memory";
   }
@@ -3128,6 +3034,10 @@ std::size_t copy_dataflow_packed_item(const DataflowModelRoute& route, std::span
       return i;
     }
   }
+  if (!route.constants.bytes.empty()) {
+    std::memcpy(slot.data() + route.constants.offset, route.constants.bytes.data(),
+                route.constants.bytes.size());
+  }
   return item.size();
 }
 
@@ -3332,58 +3242,6 @@ df::Result<std::shared_ptr<df::soc::Kernel>> make_request_kernel(
   return df::soc::Kernel::make(operation,
                                ev74 ? df::soc::Kernel::Target::Ev74 : df::soc::Kernel::Target::A65,
                                ins, outs, given);
-}
-
-// The soc::Kernel of invocation `i` of a kernel stage of several (Kernel::more): its request, its
-// tensors packed_inputs[i] and packed_outputs[i]. Throws NeatError as make_kernel does.
-std::shared_ptr<df::soc::Kernel> make_invocation(const DataflowModelStage& stage, std::size_t i,
-                                                 const char* where) {
-  const DataflowModelStage::Kernel& request = std::get<DataflowModelStage::Kernel>(stage.kind);
-  if (request.planes.contains(i)) {
-    return request.made[i];
-  }
-  const std::string& operation = i == 0U ? request.operation : request.more[i - 1U].operation;
-  const std::vector<client::Parameter>& given =
-      i == 0U ? request.parameters : request.more[i - 1U].parameters;
-  const std::string name = "kernel stage " + stage.key + " (invocation " + std::to_string(i) +
-                           " of " + std::to_string(request.more.size() + 1U) + ", " + operation +
-                           ")";
-  const std::optional<df::TensorSpec> input = runtime_tensor(request.packed_inputs[i].tensor);
-  const std::optional<df::TensorSpec> output = runtime_tensor(request.packed_outputs[i].tensor);
-  if (!input || !output) {
-    pipeline_internal::error_util::throw_session_error(
-        error_codes::kPipelineShape,
-        std::string(where) + ": " + name +
-            " has a tensor the Dataflow runtime does not describe (Dataflow backend)");
-  }
-  std::vector<df::soc::KernelParameter> parameters;
-  for (const client::Parameter& parameter : given) {
-    parameters.push_back(runtime_parameter(parameter));
-  }
-  // The plan made it (DataflowModelStage::Kernel::made); otherwise it is made here.
-  df::Result<std::shared_ptr<df::soc::Kernel>> made =
-      i < request.made.size() && request.made[i]
-          ? df::Result<std::shared_ptr<df::soc::Kernel>>(request.made[i])
-          : df::soc::Kernel::make(operation,
-                                  request.ev74 ? df::soc::Kernel::Target::Ev74
-                                               : df::soc::Kernel::Target::A65,
-                                  {&*input, 1}, {&*output, 1}, parameters);
-  if (const df::Error* error = df::failure(made)) {
-    pipeline_internal::throw_dataflow_error(*error, where, name,
-                                            pipeline_internal::DataflowErrorSite::Build);
-  }
-  std::shared_ptr<df::soc::Kernel> kernel =
-      std::get<std::shared_ptr<df::soc::Kernel>>(std::move(made));
-  if (df::slot_bytes(kernel->inputs().front()) != request.packed_inputs[i].bytes ||
-      df::slot_bytes(kernel->outputs().front()) != request.packed_outputs[i].bytes) {
-    pipeline_internal::error_util::throw_session_error(
-        error_codes::kPipelineShape,
-        std::string(where) + ": " + name + " does not have the " +
-            std::to_string(request.packed_inputs[i].bytes) + " and " +
-            std::to_string(request.packed_outputs[i].bytes) +
-            " bytes of the stage Core lowered for GStreamer (Dataflow backend)");
-  }
-  return kernel;
 }
 
 // The soc::Kernel of a kernel stage. Throws NeatError when the Kernels package refuses the
@@ -3944,13 +3802,11 @@ std::shared_ptr<void> load_dataflow_model_route(const DataflowModelRoute& route,
     } else if (std::holds_alternative<DataflowModelStage::Kernel>(stage.kind)) {
 #if defined(SIMANEAT_WITH_DATAFLOW_SOC_KERNELS)
       const DataflowModelStage::Kernel& request = std::get<DataflowModelStage::Kernel>(stage.kind);
-      if (request.more.empty()) {
+      if (request.made.size() < 2U) {
         loaded->kernels[i] = make_kernel(stage, where, pipeline_internal::DataflowErrorSite::Build);
       } else {
-        for (std::size_t k = 0; k <= request.more.size(); ++k) {
-          loaded->invocations[i].push_back(make_invocation(stage, k, where));
-        }
-        loaded->kernels[i] = loaded->invocations[i].front();
+        loaded->invocations[i] = request.made;
+        loaded->kernels[i] = request.made.front();
       }
 #else
       pipeline_internal::error_util::throw_session_error(
@@ -3980,24 +3836,24 @@ std::vector<DataflowJoinedInput> dataflow_joined_inputs(const DataflowModelRoute
   const auto* const pre = route.inputs.empty() || route.stages.empty()
                               ? nullptr
                               : std::get_if<DataflowModelStage::Kernel>(&route.stages.front().kind);
-  if (!pre || pre->more.empty() || memory == df::MemoryKind::Host || !loaded_route) {
+  if (!pre || pre->made.size() != route.inputs.size() || memory == df::MemoryKind::Host ||
+      !loaded_route) {
     return ports;
   }
   const auto loaded = std::static_pointer_cast<LoadedRoute>(loaded_route);
+  if (loaded->invocations.front().empty()) {
+    return ports;
+  }
   const std::vector<std::shared_ptr<df::soc::Kernel>>& kernels = loaded->invocations.front();
   for (std::size_t k = 0; k < kernels.size(); ++k) {
-    // The pushed tensor an invocation reads: the one whose place in the packed form is its view's.
-    const std::size_t at = pre->packed_inputs[k].offset;
-    const auto pushed = std::find_if(
-        route.inputs.begin(), route.inputs.end(),
-        [at](const DataflowModelRoute::PackedInput& input) { return input.offset == at; });
-    if (pushed == route.inputs.end() || kernels[k]->inputs().size() != 1U ||
-        df::slot_bytes(kernels[k]->inputs().front()) != pushed->bytes) {
+    const std::size_t item = pre->packed_inputs[k].item; // the pushed tensor the kernel reads
+    if (kernels[k]->inputs().size() != 1U ||
+        df::slot_bytes(kernels[k]->inputs().front()) != route.inputs[item].bytes) {
       return {};
     }
     df::PortSpec spec = kernels[k]->inputs().front();
     spec.memory = pre->ev74 ? df::MemoryKind::Ev74 : memory;
-    ports.push_back({std::move(spec), static_cast<std::size_t>(pushed - route.inputs.begin())});
+    ports.push_back({std::move(spec), item});
   }
 #else
   (void)route;
@@ -4027,7 +3883,6 @@ std::string dataflow_layout_route_fact(const DataflowModelRoute& route,
     }
     const auto& mine = std::get<DataflowModelStage::Kernel>(own.kind);
     bool same = kernel->operation == mine.operation && kernel->ev74 == mine.ev74 &&
-                kernel->more.size() == mine.more.size() &&
                 kernel->packed_inputs.size() == mine.packed_inputs.size() &&
                 kernel->packed_outputs.size() == mine.packed_outputs.size() &&
                 kernel->made.size() == mine.made.size();
@@ -4151,11 +4006,11 @@ std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowMo
     produced.media = media;
     // The pre stage of a model of several inputs with a Feed per input (dataflow_joined_inputs):
     // its input side is not packed, each kernel reads its own port's buffer.
-    const bool joins = (joined || branches) && i == 0U && !request.more.empty();
+    const bool joins = (joined || branches) && i == 0U && !route.inputs.empty();
     if (!request.ev74) {
       const bool host_out =
           !last && std::holds_alternative<DataflowModelStage::Wire>(route.stages[i + 1U].kind);
-      options.inputs.assign(joins ? request.more.size() + 1U : 1U, carried.memory);
+      options.inputs.assign(joins ? route.inputs.size() : 1U, carried.memory);
       options.outputs = {host_out ? df::MemoryKind::Host : df::MemoryKind::Dms0};
       produced.memory = options.outputs.front();
     }
@@ -4163,20 +4018,10 @@ std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowMo
       options.paired = true;
       options.reused = branches->reused;
       options.joined.ports = branches->ports;
-      for (std::size_t k = 0; k <= request.more.size(); ++k) {
-        const auto port = static_cast<std::uint32_t>(
-            std::find_if(branches->items.begin(), branches->items.end(),
-                         [&](std::size_t item) {
-                           return route.inputs[item].offset == request.packed_inputs[k].offset;
-                         }) -
-            branches->items.begin());
-        const auto image = request.planes.find(k);
-        for (std::size_t p = 0; p < (image == request.planes.end() ? 1U : image->second.size());
-             ++p) {
-          options.joined.views.push_back(
-              {.port = port,
-               .offset = image == request.planes.end() ? 0U : image->second[p].offset});
-        }
+      for (const DataflowModelStage::View& view : request.packed_inputs) {
+        const auto port = std::ranges::find(branches->items, view.item) - branches->items.begin();
+        options.joined.views.push_back({.port = static_cast<std::uint32_t>(port),
+                                        .offset = view.offset - route.inputs[view.item].offset});
       }
       if (!request.ev74) {
         options.inputs.assign(branches->ports.size(), carried.memory);
@@ -4260,7 +4105,7 @@ std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowMo
     carried = produced;
     // A stage of several invocations: one operator runs each one's kernel per message, in order.
     operators.push_back(
-        request.more.empty()
+        loaded->invocations[i].empty()
             ? net.add<df::soc::KernelOp>(stage.key + suffix, kernel, std::move(options)).index
             : net.add<df::soc::KernelOp>(stage.key + suffix, loaded->invocations[i],
                                          std::move(options))

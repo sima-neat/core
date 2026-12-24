@@ -6,6 +6,7 @@
 #include "pipeline/internal/contract/CompiledNodeContractQuery.h"
 #include "pipeline/internal/contract/CompiledKernelTensor.h"
 #include "pipeline/internal/contract/ContractFacts.h"
+#include "pipeline/internal/sima/CanonicalKernelLowering.h"
 #include "pipeline/internal/sima/KernelTensorLayout.h"
 #include "pipeline/internal/sima/KernelStageRecipe.h"
 #include "pipeline/internal/sima/StaticSpecBuilders.h"
@@ -128,16 +129,21 @@ bool compile_bev_contract(const std::string& node_kind, const std::string& eleme
       plan.outputs.size() != plan.published.size())
     throw std::logic_error(node_kind + ": request builder changed port arity");
 
-  auto checked = ::simaai::scheduler::client::check_kernel(
-      {plan.operation, plan.target, plan.inputs, plan.outputs, plan.parameters});
-  if (const auto* failure = std::get_if<rt::Error>(&checked))
+  auto recipe = std::make_shared<si::KernelStageRecipe>();
+  recipe->target = plan.target;
+  // A port offset is relative to its bound input: the logical input's
+  // byte_offset already places the tensor in its carrier.
+  si::kernel_lowering::MemberPorts ports;
+  for (std::size_t index = 0; index < plan.inputs.size(); ++index)
+    ports.inputs.push_back({index, 0, rt::TensorStagePortSource::Input});
+  for (std::size_t index = 0; index < plan.outputs.size(); ++index)
+    ports.outputs.push_back({index, 0, rt::TensorStagePortSource::Output});
+  auto added = si::kernel_lowering::add_kernel_member(
+      *recipe, {plan.operation, plan.inputs, plan.outputs, plan.parameters}, std::move(ports));
+  if (const auto* failure = std::get_if<rt::Error>(&added))
     throw std::invalid_argument(node_kind + ": " + plan.operation +
                                 " admission failed: " + failure->field + ": " + failure->message);
-  auto executable = std::get<rt::KernelExecutable>(std::move(checked));
-  auto inspected = ::simaai::scheduler::client::inspect_kernel(executable);
-  if (const auto* failure = std::get_if<rt::Error>(&inspected))
-    throw std::invalid_argument(node_kind + ": " + failure->message);
-  const auto contract = std::get<rt::KernelInspection>(std::move(inspected));
+  const auto contract = std::get<rt::KernelInspection>(std::move(added));
   if (contract.target() != plan.target ||
       contract.input_requirements().size() != plan.inputs.size() ||
       contract.output_requirements().size() != plan.outputs.size())
@@ -146,8 +152,6 @@ bool compile_bev_contract(const std::string& node_kind, const std::string& eleme
   CompiledKernelContract compiled;
   auto& runtime = compiled.runtime_contract;
   runtime.plugin_kind = "kernel";
-  ::simaai::scheduler::client::TensorStageMember member;
-  member.executable = std::move(executable);
   for (std::size_t index = 0; index < upstream.logical_outputs.size(); ++index) {
     const auto& source = upstream.logical_outputs[index];
     const auto physical = std::find_if(
@@ -160,9 +164,6 @@ bool compile_bev_contract(const std::string& node_kind, const std::string& eleme
                                            contract.input_requirements()[index].storage_bytes,
                                            ingress, &binding_error))
       throw std::invalid_argument(node_kind + ": " + binding_error);
-    // A port offset is relative to its bound input: the logical input's
-    // byte_offset already places the tensor in its carrier.
-    member.inputs.push_back({index, 0, ::simaai::scheduler::client::TensorStagePortSource::Input});
   }
   for (std::size_t index = 0; index < plan.outputs.size(); ++index) {
     const auto& published = plan.published[index];
@@ -187,12 +188,7 @@ bool compile_bev_contract(const std::string& node_kind, const std::string& eleme
     runtime.logical_outputs.push_back(std::move(logical));
     runtime.output_order.push_back(
         specs::build_output_route_static_spec(i, i, i, published.name, published.name));
-    member.outputs.push_back(
-        {index, 0, ::simaai::scheduler::client::TensorStagePortSource::Output});
   }
-  auto recipe = std::make_shared<si::KernelStageRecipe>();
-  recipe->target = plan.target;
-  recipe->members.push_back(std::move(member));
   compiled.recipe = std::move(recipe);
 
   output->node_kind = node_kind;

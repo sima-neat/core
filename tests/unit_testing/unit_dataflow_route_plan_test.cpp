@@ -617,15 +617,10 @@ void mla(const Yolo& y) {
            "is not published in the stage's logical order", "heads out of order");
   {
     // Six heads read by a kernel stage that is not BoxDecode's program: the stage is planned as
-    // any kernel stage, which runs canonical transforms of one input and one output only (the
-    // decode is one invocation of six inputs, or several invocations without recorded requests).
+    // any kernel stage, from its recorded requests, which a decode does not have.
     Ask a = y.full;
-    si::KernelStageRecipe& decode = recipe_of(a.manifest, 2);
-    decode.boxdecode_program.reset();
-    declines(a,
-             decode.members.size() > 1U ? "not a canonical transform"
-                                        : "a kernel of several inputs or outputs",
-             "six heads read by another kernel");
+    recipe_of(a.manifest, 2).boxdecode_program.reset();
+    declines(a, "records no kernel request", "six heads read by another kernel");
   }
 }
 
@@ -1089,38 +1084,26 @@ void kernel(const Yolo& y, const Ask* resnet) {
         change(a.manifest.stages[0], recipe);
         return a;
       };
-  // Two invocations in the pre stage go to the pre stage of a model of several inputs (one
-  // invocation per input in front of the MLA; the several-inputs rows below plan it). Here:
-  // without a request for the second invocation, and with one for a model of one input.
   declines(pre([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
              r.members.push_back(r.members.front());
            }),
-           "has no recorded kernel request for every invocation",
-           "two kernel invocations, one request");
+           "records no kernel request", "two kernel invocations, one request");
   declines(pre([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
              r.members.push_back(r.members.front());
              r.requests.push_back(r.requests.front());
            }),
-           "each invocation reads one input buffer and writes one output buffer",
-           "two kernel invocations over a model of one input");
+           "writes bytes that another tensor of the stage's kernels has",
+           "two kernel invocations that write one tensor");
   declines(pre([](si::StageStaticSpec&, si::KernelStageRecipe& r) { r.requests.clear(); }),
-           "has no recorded kernel request", "no recorded request");
-  declines(pre([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
-             r.constant_data.push_back(std::byte{0});
-           }),
-           "has per-frame variants, constants or private buffers", "a kernel with constants");
+           "records no kernel request", "no recorded request");
   declines(pre([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
              r.members[0].inputs.push_back(r.members[0].inputs.front());
            }),
-           "a kernel of several inputs or outputs", "a kernel of two inputs");
+           "is not the one its request states", "a kernel of another input than its request");
   declines(pre([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
              r.members[0].inputs[0].byte_offset = 64;
            }),
-           "reads or writes inside a shared buffer", "a kernel reading an offset view");
-  declines(pre([](si::StageStaticSpec& s, si::KernelStageRecipe&) {
-             s.logical_outputs.push_back(s.logical_outputs.front());
-           }),
-           "published tensors", "a kernel stage of two published tensors");
+           " bytes at 64 of a tensor of ", "a kernel reading past the pushed tensor");
   {
     // As for the decode: the kernel is planned from its request, not the recorded executable.
     Ask a = *resnet;
@@ -1136,15 +1119,15 @@ void kernel(const Yolo& y, const Ask* resnet) {
   declines(pre([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
              r.requests[0].inputs[0].layout = client::Strided{};
            }),
-           "reads a strided or tiled tensor from the application", "a strided first input");
+           "the Kernels package refused the request", "a first input with no strides stated");
   {
     Ask a = *resnet;
     si::StageStaticSpec& post = a.manifest.stages[2];
     post.logical_outputs[0].dtype = post.logical_outputs[0].dtype == "INT8" ? "FP32" : "INT8";
-    declines(a, "the published tensor's dtype", "a published dtype other than the kernel's");
+    declines(a, "not the kernel's", "a published dtype other than the kernel's");
     a = *resnet;
     a.manifest.stages[2].logical_outputs[0].byte_offset = 1 << 30;
-    declines(a, "does not lie in the kernel's output buffer", "a published output outside");
+    declines(a, "does not lie in what the kernels write", "a published output outside");
   }
 }
 
@@ -1168,31 +1151,37 @@ void invocations(const Invocations& v) {
         edit(a.manifest.stages[2], recipe_of(a.manifest, 2));
         return a;
       };
+  accepts(change([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
+            r.members[3].dependencies.push_back(1);
+          }),
+          "an invocation ordered behind another whose output it does not read");
   declines(change([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
-             r.members[3].dependencies.push_back(1);
+             r.constant_data.push_back(std::byte{0});
+             r.members[3].inputs[0].source = client::TensorStagePortSource::Constant;
            }),
-           "reads another invocation's output", "an invocation that depends on another");
+           "reads a constant beside the MLA's output", "an invocation reading a constant");
   declines(change([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
              r.members[2].inputs[0].source = client::TensorStagePortSource::Output;
            }),
-           "reads another invocation's output", "an invocation reading the stage's output");
+           "reads another kernel's output", "an invocation reading the stage's output");
   declines(change([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
              r.members[1].inputs.push_back(r.members[1].inputs.front());
            }),
-           "runs kernels of one input and one output", "an invocation of two inputs");
+           "is not the one its request states", "an invocation of two inputs");
   declines(change([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
              r.members[4].outputs[0].tensor = r.members[3].outputs[0].tensor;
            }),
-           "a tensor another invocation writes", "two invocations writing one tensor");
+           "writes bytes that another tensor of the stage's kernels has",
+           "two invocations writing one tensor");
   declines(change([](si::StageStaticSpec&, si::KernelStageRecipe& r) { r.requests.pop_back(); }),
-           "no recorded kernel request for every invocation", "a request missing");
+           "records no kernel request", "a request missing");
   declines(change([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
              r.private_buffers.push_back(si::PhysicalBufferStaticSpec{});
            }),
-           "per-frame variants, constants or private buffers", "a private buffer");
-  declines(
+           "per-frame variants or private buffers", "a private buffer");
+  accepts(
       change([](si::StageStaticSpec& s, si::KernelStageRecipe&) { s.logical_outputs.pop_back(); }),
-      "each invocation writes one published tensor", "five published tensors for six");
+      "five published tensors of six written");
   const bool one_buffer = v.a65.manifest.stages[1].physical_outputs.size() == 1U;
   declines(change([](si::StageStaticSpec& s, si::KernelStageRecipe&) {
              s.physical_inputs[3].source_byte_offset = 1 << 30;
@@ -1209,11 +1198,12 @@ void invocations(const Invocations& v) {
              const std::string& was = s.logical_outputs[2].dtype;
              s.logical_outputs[2].dtype = was == "int8" || was == "INT8" ? "float32" : "int8";
            }),
-           "not its invocation's", "a published dtype other than the kernel's");
+           "not the kernel's", "a published dtype other than the kernel's");
   {
     Ask a = v.a65;
     a.manifest = only(v.a65.manifest, {2});
-    declines(a, "the MLA stage is not behind it", "a stage of several invocations alone");
+    declines(a, "tensors the application pushes, one each",
+             "the heads' dequantizations alone (views of one buffer)");
   }
 }
 
@@ -1308,7 +1298,7 @@ void inputs(const Inputs& v) {
   accepts(v.ev74, "several inputs: the pre stage on the EV74");
   accepts(v.a65, "several inputs: the pre stage on the A65");
   accepts(v.pre_inf, "several inputs: preprocess and inference");
-  declines(v.pre, "the MLA stage is not behind it", "the pre stage of several inputs alone");
+  accepts(v.pre, "several inputs: preprocess alone");
   declines(v.inf, "that the application pushes", "an MLA stage of several inputs first");
   const auto change =
       [&v](const std::function<void(si::StageStaticSpec&, si::KernelStageRecipe&)>& edit) {
@@ -1317,41 +1307,34 @@ void inputs(const Inputs& v) {
         return a;
       };
   declines(change([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
-             r.members[1].dependencies.push_back(0);
-           }),
-           "reads another invocation's output", "a pre invocation that depends on another");
-  declines(change([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
              r.members[0].inputs.push_back(r.members[0].inputs.front());
            }),
-           "runs kernels of one input and one output", "a pre invocation of two inputs");
+           "is not the one its request states", "a pre invocation of two inputs");
   declines(change([](si::StageStaticSpec&, si::KernelStageRecipe& r) { r.requests.pop_back(); }),
-           "no recorded kernel request for every invocation", "a pre request missing");
+           "records no kernel request", "a pre request missing");
   declines(change([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
              r.private_buffers.push_back(si::PhysicalBufferStaticSpec{});
            }),
-           "per-frame variants, constants or private buffers", "a private buffer in front");
-  declines(change([](si::StageStaticSpec& s, si::KernelStageRecipe&) {
-             s.physical_inputs.push_back(s.physical_inputs.front());
-           }),
-           "each invocation reads one input buffer and writes one output buffer",
-           "one input buffer more than invocations");
+           "per-frame variants or private buffers", "a private buffer in front");
   declines(change([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
              r.members[1].inputs[0].tensor = r.members[0].inputs[0].tensor;
            }),
-           "that another invocation reads or writes", "two invocations reading one input");
+           "none of its kernels reads its input tensor", "two invocations reading one input");
   declines(change([](si::StageStaticSpec& s, si::KernelStageRecipe&) {
              s.physical_inputs[1].source_physical_index =
                  s.physical_inputs[0].source_physical_index;
            }),
-           "that another invocation reads or writes", "two stage inputs of one model input");
+           "tensors the application pushes, one each", "two stage inputs of one model input");
   declines(change([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
              r.members[1].outputs[0].byte_offset = 64;
            }),
-           "reads or writes inside a shared buffer", "an invocation writing at an offset");
+           "is not the whole of a buffer that the MLA stage reads",
+           "an invocation writing at an offset");
   declines(change([](si::StageStaticSpec& s, si::KernelStageRecipe&) {
              s.physical_outputs[1].size_bytes += 64;
            }),
-           "and its buffers of the stage have", "an output buffer longer than the kernel writes");
+           "is not the whole of a buffer that the MLA stage reads",
+           "an output buffer longer than the kernel writes");
   const auto change_mla = [&v](const std::function<void(si::StageStaticSpec&)>& edit) {
     Ask a = v.ev74;
     edit(a.manifest.stages[1]);
@@ -1594,12 +1577,15 @@ void buffers(const Buffers& m) {
         }
       };
       only_one(r.members);
+      r.members[0].inputs[0].tensor = 0;
+      r.members[0].outputs[0].tensor = 0;
       only_one(r.requests);
       only_one(s.logical_inputs);
       only_one(s.physical_inputs);
       only_one(s.logical_outputs);
       only_one(s.physical_outputs);
       only_one(s.input_bindings);
+      s.logical_outputs[0].backend_output_index = 0;
       accepts(a, "several buffers: one cast behind the model, of buffer " + std::to_string(keep));
       a.manifest.stages[2].physical_inputs[0].model_carrier_id.reset();
       declines(a, "none of the " + std::to_string(n) + " output buffers the MLA stage",

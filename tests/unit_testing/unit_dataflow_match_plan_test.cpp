@@ -32,6 +32,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -827,20 +828,21 @@ void image_rows(const std::string& package) {
     const runtime::DataflowRunConfig config = plan(app);
     const runtime::DataflowMatchConfig& match = config.matched.at(0).matches.at(0);
     const Pre& stage = pre(config);
-    require(stage.planes.size() == (both ? 2U : 1U) && stage.ev74, "a preproc per image input");
+    require(stage.ev74, "the EV74 prepares the images");
     for (std::size_t k = 0; k < stage.packed_outputs.size(); ++k) {
       // The MLA reads what it reads of ready tensors, where it reads it.
       const auto& written = stage.packed_outputs[k];
       const auto& before = pre(alone).packed_outputs[k];
       require(written.offset == before.offset && written.tensor == before.tensor,
               "the same output");
-      const std::string name = match.model->inputs.at(k).name;
-      const auto planes = stage.planes.find(k);
-      const std::size_t views = planes == stage.planes.end() ? 0U : planes->second.size();
-      require(views == (k == 0U ? 2U : k == 1U && both ? 1U : 0U), "the planes of " + name);
-      require(k != 0U || planes->second[1].offset == 1280U * 720U, "the chroma plane's place");
-      const std::string& runs = k == 0U ? stage.operation : stage.more[k - 1U].operation;
-      require((runs == "preproc") == (views != 0U), "what prepares " + name + ": " + runs);
+      const auto& input = match.model->inputs.at(k);
+      std::vector<runtime::DataflowModelStage::View> reads;
+      std::ranges::copy_if(stage.packed_inputs, std::back_inserter(reads),
+                           [k](const auto& view) { return view.item == k; });
+      require(reads.size() == (k == 0U ? 2U : 1U), "the planes of " + input.name);
+      require(k != 0U || reads[1].offset - input.offset == 1280U * 720U, "the chroma plane");
+      const bool image = reads[0].tensor != pre(alone).packed_inputs[k].tensor;
+      require(image == (k == 0U || (k == 1U && both)), "what is read of " + input.name);
     }
     for (const auto& branch : match.branches) {
       const runtime::DataflowInputConfig& in = config.inputs.at(branch.source);

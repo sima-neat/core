@@ -3,10 +3,10 @@
 #error "Internal header. Not part of the public API."
 #endif
 
-// A model route on the Dataflow backend: one Input, the stages of a Model between it and one
-// Output. GStreamer builds it as appsrc ! [neatkernelrunner !] neatprocessmla [! neatkernelrunner]
-// ! appsink; here it is Feed -> [soc::KernelOp ->] soc::MlaOp [-> soc::KernelOp] -> Fetch, one
-// operator per stage:
+// A model route on the Dataflow backend: one Input, the stages of a Model (or one processing Node
+// of the program's own) between it and one Output. GStreamer builds it as appsrc !
+// [neatkernelrunner !] neatprocessmla [! neatkernelrunner] ! appsink; here it is Feed ->
+// [soc::KernelOp ->] soc::MlaOp [-> soc::KernelOp] -> Fetch, one operator per stage:
 //   - Model::inference() of an MLA-only model: the MLA stage alone. The tensors a model publishes
 //     in its output buffer may be several, each at its byte offset (the heads of a detection
 //     model): when the MLA stage is the route's last, a pull returns them as GStreamer's does, a
@@ -52,19 +52,25 @@
 //     The model's outputs do not depend on those bytes: unit_dataflow_mla_route_test, row
 //     padding, pushes the same tensor in front of paddings of zeros, of ones and of noise and
 //     compares every output byte.
-//   - A post stage of several kernel invocations behind the MLA stage, at the route's end: one
-//     canonical transform per tensor of the MLA's buffer (the six dequantizations of a YOLO model's
-//     heads when its BoxDecode is off), each of one input and one output, independent of the
-//     others. It is one operator that runs every invocation per message (soc::KernelOp of several
-//     kernels), on the A65 or on the EV74 as the Graph places the stage: its input port is the
-//     MLA's output buffer as bytes, each invocation's input a view of it at the offset the manifest
-//     gives; its output port one buffer of the stage's published tensors in their logical order,
-//     each at a multiple of 64 bytes. A pull returns them as GStreamer's does, a TensorList of
-//     views of the one pulled message (one storage), the generic tensor-set's caps with no format.
-//     Where each tensor lies in that storage is Dataflow's own (GStreamer's stage arena places them
-//     by size: a documented difference). An invocation that reads another's output, a private
-//     buffer, constants or per-frame variants, and such a stage anywhere but behind the MLA, are
-//     not carried.
+//   - A kernel stage in general (plan_general_stage): the canonical transforms of a model, however
+//     many (the six dequantizations of a YOLO model's heads when its BoxDecode is off), and a
+//     processing Node that the program puts into the Graph itself, alone between the Input and
+//     the Output. The stage's checked recipe says everything: the request each kernel is made of
+//     (KernelStageRecipe::requests), which tensor of the stage each of its ports is, the constants
+//     it reads. It is one operator that runs every kernel once per message (soc::KernelOp), on the
+//     A65 or on the EV74 as the stage is placed. A side of one tensor is that tensor; a side of
+//     several is one buffer with each tensor at a multiple of 64 bytes, of which the kernels read
+//     and write views:
+//       - in: the tensors of one push in their declared order and the stage's constants behind
+//         them (DataflowModelRoute::inputs, constants); behind the MLA stage its output port, each
+//         tensor at the offset the manifest gives;
+//       - out: the MLA's input buffer in front of the MLA stage; at the route's end the stage's
+//         output tensors in their order. A pull returns the published ones as GStreamer's does, a
+//         TensorList of views of the one pulled message (one storage, which each of them keeps).
+//         Where each tensor lies in it is Dataflow's own (GStreamer's stage arena places them by
+//         size: a documented difference).
+//     A kernel that reads another's output, a private buffer or per-frame variants, and a kernel
+//     stage behind another one, are not carried.
 //   - A model of several inputs: Model::preprocess(), inference() and what follows, where the pre
 //     stage is one canonical transform per input tensor (a cast or a quantization of each), each
 //     of one input and one output, independent of the others. One push is one frame: its tensors,
@@ -99,8 +105,7 @@
 //                          place there, and each invocation reads a view of it. One message is
 //                          one frame.
 //     Not carried: an MLA stage of several input buffers that the application pushes itself (no
-//     pre stage in front), a pre stage of several invocations alone on the route, an invocation
-//     that reads another's output, and a batched model.
+//     pre stage in front).
 //   - Model::preprocess() of a model whose pre stage is the image preproc (the Kernels package's
 //     "preproc", EV74 only: resize, colour, normalize, quantize and tessellate an RGB or BGR
 //     frame, or an NV12 one), alone or in front of the stages above. GStreamer runs it
@@ -182,7 +187,6 @@
 #include <simaai/scheduler/client/tensor.h>
 
 #include <cstdint>
-#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -282,6 +286,9 @@ struct DataflowModelStage {
   struct View {
     ::simaai::scheduler::client::TensorSpec tensor;
     std::size_t offset = 0, bytes = 0;
+    /// Which of the route's `inputs` it lies in, where the application pushes several: the ready
+    /// tensor itself, or a plane of the image pushed in its place.
+    std::size_t item = 0;
   };
   // A range of a port's one buffer.
   struct Range {
@@ -319,14 +326,8 @@ struct DataflowModelStage {
   // operation's name, its tensors, its parameters. A packed side lists every tensor of the side
   // in the kernel's order, each a view of the port's `input_bytes` or `output_bytes`; `input` or
   // `output` is then not read. An empty list: the side is its one tensor.
-  // A stage of several invocations (behind the MLA stage, or in front of it for a model of
-  // several inputs): this is the first one's request, and `more` the others', in the stage's
-  // order; each invocation has one input and one output, so invocation i's tensors are
-  // packed_inputs[i] and packed_outputs[i] (both sides are packed).
-  struct Invocation {
-    std::string operation;
-    std::vector<::simaai::scheduler::client::Parameter> parameters;
-  };
+  // A stage of several kernels (`made`): this is the first one's request, and a packed side lists
+  // the first kernel's tensors, then the second's, and so on.
   struct Kernel {
     // Which kernel runs a message (soc::KernelOp::Options::Variants): the stage's one kernel
     // (None); or, on a route whose frames change size, the image stage's or the BoxDecode kernel
@@ -339,12 +340,7 @@ struct DataflowModelStage {
     ::simaai::scheduler::client::TensorSpec input, output;
     std::vector<::simaai::scheduler::client::Parameter> parameters;
     std::vector<View> packed_inputs, packed_outputs;
-    /// Of several invocations, one that reads an image in place of its ready tensor (`made` has its
-    /// kernel): the image's planes in the message of its port. packed_inputs says no more than
-    /// which input it is.
-    std::map<std::size_t, std::vector<View>> planes;
     Variants variants = Variants::None;
-    std::vector<Invocation> more;
     // The kernels the plan made of these requests (soc::Kernel::make: the runtime's own Kernels,
     // whose ports the plan read), one per invocation in the stage's order; the Run's operator
     // runs them. Empty: made when the route is loaded.
@@ -426,6 +422,12 @@ struct DataflowModelRoute {
   /// the seed, and every push takes the packed push (DataflowInputPort::device_push_packed).
   /// Empty: one input.
   std::vector<PackedInput> inputs;
+  /// `inputs`, and the first stage's kernels read constants of the stage beside them: their bytes,
+  /// which every push writes into its slot behind the tensors, and where.
+  struct Constants {
+    std::vector<std::byte> bytes;
+    std::size_t offset = 0;
+  } constants;
   /// A model of several inputs with BoxDecode behind the MLA and no image preproc in front, whose
   /// decode takes its image geometry from the frames' preprocess facts (Semantic::preprocess of a
   /// pushed tensor, as Model::benchmark's inputs carry them): the facts of the build's seed, which

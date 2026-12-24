@@ -1373,6 +1373,20 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   set_property(TEST unit_dataflow_route_plan_test APPEND PROPERTY LABELS "e2e;dataflow")
 endif()
 
+# The Dataflow plan of every kernel Node of a program's own: no device and no package.
+if (SIMANEAT_DATAFLOW_LINKED AND
+    NOT unit_dataflow_node_plan_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  add_pipeline_test(unit_dataflow_node_plan_test
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_node_plan_test.cpp)
+  target_compile_definitions(unit_dataflow_node_plan_test PRIVATE SIMANEAT_WITH_DATAFLOW=1)
+  target_include_directories(unit_dataflow_node_plan_test PRIVATE
+    $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_INCLUDE_DIRECTORIES>)
+  target_compile_definitions(unit_dataflow_node_plan_test PRIVATE
+    $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_COMPILE_DEFINITIONS>)
+  set_tests_properties(unit_dataflow_node_plan_test PROPERTIES TIMEOUT 60)
+  set_property(TEST unit_dataflow_node_plan_test APPEND PROPERTY LABELS "unit;dataflow")
+endif()
+
 # The delivery-mode flag is cached; exercise the same contract in separate processes.
 if (TARGET unit_inputstream_idle_resume_test)
   set_tests_properties(unit_inputstream_idle_resume_test PROPERTIES

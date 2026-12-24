@@ -179,12 +179,10 @@ bool SimaArgMax::compile_node_contract(const ContractCompileInput& input,
       else
         shape.erase(shape.begin() + axis);
       rt::TensorSpec out{shape, rt::DType::Int32};
-      const std::array parameters{
-          ::simaai::scheduler::client::Parameter{"axis", opt_.axis},
-          ::simaai::scheduler::client::Parameter{"keepdims", opt_.keepdims}};
-      auto checked =
-          scheduler::check_kernel({"argmax", rt::Hardware::A65, {&in, 1}, {&out, 1}, parameters});
-      if (auto* failure = std::get_if<rt::Error>(&checked))
+      auto added = si::kernel_lowering::add_kernel_member(
+          *recipe, {"argmax", {in}, {out}, {{"axis", opt_.axis}, {"keepdims", opt_.keepdims}}},
+          {.inputs = {{index, 0}}, .outputs = {{index, 0}}});
+      if (auto* failure = std::get_if<rt::Error>(&added))
         throw std::invalid_argument("SimaArgMax: " + std::string(failure->field) + ": " +
                                     failure->message);
       std::uint64_t bytes = sizeof(std::int32_t);
@@ -194,10 +192,7 @@ bool SimaArgMax::compile_node_contract(const ContractCompileInput& input,
           throw std::invalid_argument("SimaArgMax output byte size overflows");
         bytes *= static_cast<std::uint64_t>(dimension);
       }
-      auto inspected = scheduler::inspect_kernel(std::get<rt::KernelExecutable>(checked));
-      if (const auto* failure = std::get_if<rt::Error>(&inspected))
-        throw std::invalid_argument("SimaArgMax: " + failure->message);
-      const auto contract = std::get<rt::KernelInspection>(std::move(inspected));
+      const auto contract = std::get<rt::KernelInspection>(std::move(added));
       if (contract.output_requirements().front().storage_bytes != bytes)
         throw std::invalid_argument("SimaArgMax output projection differs from checked storage");
       std::string binding_error;
@@ -214,8 +209,6 @@ bool SimaArgMax::compile_node_contract(const ContractCompileInput& input,
           opt_.keepdims ? source.layout : "", name, name, name, 0, bytes));
       runtime.output_order.push_back(specs::build_output_route_static_spec(
           static_cast<int>(index), static_cast<int>(index), static_cast<int>(index), name, name));
-      recipe->members.push_back(
-          {std::get<rt::KernelExecutable>(std::move(checked)), {{index, 0}}, {{index, 0}}, {}});
     }
     compiled.recipe = std::move(recipe);
     output->node_kind = kind();

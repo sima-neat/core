@@ -5,6 +5,7 @@
 // one input never calls it.
 #if defined(SIMANEAT_WITH_DATAFLOW)
 
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/InputStreamUtil.h"
@@ -32,12 +33,13 @@ DataflowPushOutcome DataflowInputPort::device_push_packed(const DataflowPushItem
   check_dataflow_packed_item(route, item, where);
   // Core's rules over the whole item, by their own functions: the handoff's storage limit, asked
   // of the item's representative (first) tensor as GStreamer's push asks it of a frame its
-  // Model's input checks passed; the cross-Run rule; and GStreamer's guard of a device-visible
-  // route (a CPU-backed tensor is refused unless SIMA_ALLOW_INPUTSTREAM_CPU_TO_EV74_COPY allows
-  // the copy).
+  // Model's input checks passed; the cross-Run rule; and, in front of a port in device memory,
+  // GStreamer's guard of a device-visible route (a CPU-backed tensor is refused unless
+  // SIMA_ALLOW_INPUTSTREAM_CPU_TO_EV74_COPY allows the copy).
   validate_public_input(item.front(), InputOptions{}, run_.stream_options, where);
   dataflow_device::enforce_transferable(item, where);
-  if (pushed.may_wrap) {
+  if (pushed.may_wrap && pipeline_internal::is_device_input_memory(
+                             pipeline_internal::legacy_input_memory_target(config_.input))) {
     enforce_device_visible_tensors_or_throw(item, where);
   }
   Bound* const b = bound();
