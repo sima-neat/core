@@ -887,7 +887,9 @@ void placement(sima_test::Reference& ref) {
     } catch (const std::exception& e) {
       error = e.what();
     }
-    require_contains(error, sima_test::on_dataflow() ? "OutputOptions::placement" : "DSP placement",
+    require_contains(error,
+                     sima_test::on_dataflow() && !nodes.empty() ? "OutputOptions::placement"
+                                                                : "DSP placement",
                      "a placement that is not given is refused");
   }
 }

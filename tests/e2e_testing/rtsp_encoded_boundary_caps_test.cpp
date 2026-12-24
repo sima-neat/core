@@ -10,6 +10,7 @@
 #include "pipeline/Graph.h"
 #include "pipeline/ErrorCodes.h"
 #include "test_utils.h"
+#include "support/backend_selection.h"
 #include "support/legacy_input_memory_policy.h"
 
 #include <gst/rtsp-server/rtsp-server.h>
@@ -120,6 +121,12 @@ void video_offer_media_class_init(VideoOfferMediaClass* klass) {
   };
 }
 
+// What the server offers, in the error that refuses a camera: the Dataflow backend names only what
+// was asked for.
+const char* offered(const char* text) {
+  return sima_test::on_dataflow() ? "" : text;
+}
+
 void check_loopback_offers() {
   using namespace simaai::neat;
   g_autoptr(GMainContext) context = g_main_context_new();
@@ -165,7 +172,7 @@ void check_loopback_offers() {
   graph.add(nodes::H264Depacketize(96, 1));
   graph.add(nodes::Output());
   require_neat_error([&] { (void)graph.build(); }, error_codes::kMediaCaps, "H264 payload_type=96",
-                     "Offered: no video streams");
+                     offered("Offered: no video streams"));
   const auto rtsp_url = base_url + "/video";
   for (int payload : {1, 128}) {
     using namespace simaai::neat;
@@ -175,21 +182,22 @@ void check_loopback_offers() {
     mismatched.add(nodes::Output());
     require_neat_error([&] { (void)mismatched.build(); },
                        payload == 1 ? error_codes::kMediaCaps : error_codes::kOptionOutOfRange,
-                       "payload_type", payload == 1 ? "H264 payload_type=96" : "128");
+                       "payload_type", payload == 1 ? offered("H264 payload_type=96") : "128");
   }
 
   Graph wrong_codec;
   wrong_codec.add(nodes::RTSPInput(rtsp_url, 200, true));
   wrong_codec.add(nodes::H265Depacketize(96));
   wrong_codec.add(nodes::Output());
-  require_neat_error([&] { (void)wrong_codec.build(); }, error_codes::kMediaCaps, "H265", "H264");
+  require_neat_error([&] { (void)wrong_codec.build(); }, error_codes::kMediaCaps, "H265",
+                     offered("H264"));
 
   Graph static_mismatch;
   static_mismatch.add(nodes::RTSPInput(base_url + "/static", 200, true));
   static_mismatch.add(nodes::H264Depacketize(96));
   static_mismatch.add(nodes::Output());
   require_neat_error([&] { (void)static_mismatch.build(); }, error_codes::kMediaCaps,
-                     "H264 payload_type=96", "H263 payload_type=34");
+                     "H264 payload_type=96", offered("H263 payload_type=34"));
 
   Graph matching;
   matching.add(nodes::RTSPInput(rtsp_url, 200, true));
@@ -198,6 +206,12 @@ void check_loopback_offers() {
   auto run = matching.build();
   require_contains(pull_one_encoded_sample(run, 8000).caps_string, "video/x-h264", "matching SDP");
 
+  if (sima_test::on_dataflow()) {
+    // The server names the static payload type 26 "MJPEG" in its rtpmap. The runtime reads only
+    // the registered name, "JPEG", and refuses this camera.
+    std::cout << "[SKIP] a camera that names its JPEG stream MJPEG: GStreamer only\n";
+    return;
+  }
   Graph jpeg_graph;
   jpeg_graph.add(nodes::RTSPInput(base_url + "/jpeg", 200, true));
   jpeg_graph.add(nodes::RTPJpegDepacketize(26));

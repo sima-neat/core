@@ -377,8 +377,15 @@ void options_without_a_counterpart() {
   refused(InputOptions{}, sync, dataflow(), "option OutputOptions::sync");
   OutputOptions placed;
   placed.placement = OutputPlacement::DSP;
-  refused(InputOptions{}, placed, dataflow(),
-          "option OutputOptions::placement = DSP of Output [y]");
+  require_neat_error(
+      [&] {
+        Graph g;
+        g.add(nodes::Input("x", InputOptions{}));
+        g.add(nodes::Output("y", placed));
+        (void)g.build(TensorList{rgb(8, 8, 1)}, dataflow());
+      },
+      error_codes::kPipelineShape,
+      "Output 'y': DSP placement requires a Core-allocated tensor output");
   OutputOptions unbounded;
   unbounded.max_buffers = 0;
   refused(InputOptions{}, unbounded, dataflow(), "option OutputOptions::max_buffers = 0");

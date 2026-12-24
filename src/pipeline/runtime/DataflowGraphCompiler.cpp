@@ -371,7 +371,7 @@ std::string node_fact(const std::string& kind) {
 MatchMistake several_producers(const std::string& output) {
   return {error_codes::kPipelineShape,
           "Output \"" + output +
-              "\" is fed by several nodes, and nothing says which of their items belong together",
+              "\" has multiple producers, and nothing says which of their items belong together",
           "set OutputOptions::combine_policy to CombinePolicy::ByFrame or CombinePolicy::ByPts, or "
           "OutputOptions::match_within to match them by capture time; or give each its own Output"};
 }
@@ -2620,15 +2620,16 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
   }
   const std::string shared = shared_input_name(config.inputs);
   // Inputs without a name share their default one, which the program never wrote.
-  if (const auto unnamed =
-          std::count_if(q.inputs.begin(), q.inputs.end(),
-                        [&](std::size_t vertex) {
-                          const auto* input =
-                              dynamic_cast<const Input*>(view.vertices[vertex].get());
-                          return input && input->endpoint_name().empty() &&
-                                 shared.find("'" + input->user_label() + "'") != std::string::npos;
+  std::size_t unnamed = 0;
+  for (std::size_t i = 0; i < q.inputs.size(); ++i) {
+    const auto* input = dynamic_cast<const Input*>(view.vertices[q.inputs[i]].get());
+    const bool counts = input && input->endpoint_name().empty() &&
+                        std::ranges::any_of(config.inputs[i].names, [&](const std::string& name) {
+                          return shared.find("'" + name + "'") != std::string::npos;
                         });
-      unnamed > 1) {
+    unnamed += counts ? 1U : 0U;
+  }
+  if (unnamed > 1) {
     throw std::runtime_error("the graph has " + std::to_string(unnamed) +
                              " Inputs without a name: give each a name, such as "
                              "nodes::Input(\"left\"), and push to it by that name");
@@ -2707,6 +2708,14 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
       const std::vector<std::size_t>* behind = &q.stages;
       for (const Qualification::Model& model : q.models) {
         behind = std::ranges::count(model.outputs, q.outputs[o]) != 0 ? &model.stages : behind;
+      }
+      if (behind->empty() && q.camera.empty() && !q.matching(q.outputs[o])) {
+        // It gives what the program pushed. GStreamer refuses it too.
+        throw_match_mistake(config.where,
+                            {error_codes::kPipelineShape,
+                             "Output '" + (output.names.empty() ? "output" : output.names.front()) +
+                                 "': DSP placement requires a Core-allocated tensor output",
+                             "use Tensor::dsp() to copy an imported output"});
       }
       if (behind->empty() || !q.camera.empty() || q.matching(q.outputs[o]) ||
           config.run.output_memory == OutputMemory::Owned ||

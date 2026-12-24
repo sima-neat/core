@@ -1896,7 +1896,7 @@ RUN_TEST(
       {
         t::ScriptServer server(handshake(kAudioSdp));
         fails("no H.264", camera(server.url("/cam", userinfo())), error_codes::kMediaCaps,
-              "The RTSP server offers no H.264 video stream of RTP payload type 96.",
+              "The RTSP server offers no H.264 video stream: requested H264 payload_type=96.",
               {"Confirm that the RTSP mount serves H.264 video, not only audio or another codec, "
                "and that the camera's payload_type option is the one its stream has.",
                "Verify the host, port, and mount path of the camera's stream."},
@@ -1908,7 +1908,7 @@ RUN_TEST(
         runtime::DataflowCameraConfig config = camera(server.url("/cam", userinfo()));
         config.payload_type = 97;
         fails("another payload type", config, error_codes::kMediaCaps,
-              "The RTSP server offers no H.264 video stream of RTP payload type 97.",
+              "The RTSP server offers no H.264 video stream: requested H264 payload_type=97.",
               {"Confirm that the RTSP mount serves H.264 video, not only audio or another codec, "
                "and that the camera's payload_type option is the one its stream has.",
                "Verify the host, port, and mount path of the camera's stream."},
@@ -1924,7 +1924,7 @@ RUN_TEST(
         const bool h265 = codec == Codec::H265;
         fails(h265 ? "no H.265" : "no Motion JPEG", config, error_codes::kMediaCaps,
               std::string("The RTSP server offers no ") + (h265 ? "H.265" : "Motion JPEG") +
-                  " video stream of RTP payload type 96.",
+                  " video stream: requested " + (h265 ? "H265" : "JPEG") + " payload_type=96.",
               {std::string("Confirm that the RTSP mount serves ") +
                    (h265 ? "H.265" : "Motion JPEG") +
                    " video, not only audio or another codec, and that the camera's payload_type "

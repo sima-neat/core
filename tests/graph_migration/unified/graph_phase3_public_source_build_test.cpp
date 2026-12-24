@@ -210,6 +210,19 @@ void ambiguous_input_is_refused() {
   simaai::neat::Graph ambiguous_inputs;
   ambiguous_inputs.connect(input_a, sink_a);
   ambiguous_inputs.connect(input_b, sink_b);
+  if (sima_test::on_dataflow()) {
+    // Refused at the build, which says what to name. GStreamer builds it, and then only its first
+    // Input can be pushed into by name.
+    std::string said;
+    try {
+      (void)ambiguous_inputs.build();
+    } catch (const std::exception& e) {
+      said = e.what();
+    }
+    require_contains(said, "2 Inputs without a name: give each a name, such as nodes::Input(",
+                     "the build should name the ambiguous inputs");
+    return;
+  }
   simaai::neat::Run ambiguous_input_run = ambiguous_inputs.build();
   bool push_threw = false;
   try {

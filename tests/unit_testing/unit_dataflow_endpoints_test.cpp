@@ -1047,7 +1047,7 @@ void graphs_not_carried() {
     g.connect("right", "combined");
     require_neat_error(
         [&] { (void)g.build(dataflow()); }, error_codes::kPipelineShape,
-        "Output \"combined\" is fed by several nodes, and nothing says which of their items belong "
+        "Output \"combined\" has multiple producers, and nothing says which of their items belong "
         "together.\nHint: set OutputOptions::combine_policy to CombinePolicy::ByFrame or "
         "CombinePolicy::ByPts, or OutputOptions::match_within");
   }
