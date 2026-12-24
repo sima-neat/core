@@ -147,13 +147,18 @@ DataflowSeed seed_from_sample(const Sample& sample) {
   }
   if (sample_has_tensor_list(sample)) {
     seed.tensors = sample.tensors;
-    return seed;
-  }
-  if (sample.tensor.has_value()) {
+  } else if (sample.tensor.has_value()) {
     seed.tensors = std::span<const Tensor>(&*sample.tensor, 1);
+  } else {
+    seed.unsupported = "it is a Sample without a tensor";
     return seed;
   }
-  seed.unsupported = "it is a Sample without a tensor";
+  if (const auto format = dataflow_sample_format(sample, seed.tensors)) {
+    auto named = std::make_shared<Tensor>(seed.tensors.front());
+    named->semantic.image = ImageSpec{*format, ""};
+    seed.tensors = std::span<const Tensor>(named.get(), 1);
+    seed.named = std::move(named);
+  }
   return seed;
 }
 

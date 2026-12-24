@@ -1166,6 +1166,29 @@ private:
     } else {
       throw_input_shape(std::string(where) + ": the Sample carries no tensor");
     }
+    std::optional<Tensor> named;
+    if (const auto format = dataflow_sample_format(item, pushed.tensors)) {
+      const DataflowInputPort::Bound* const bound = port.bound();
+      const DataflowInputConfig& input = port.config();
+      const std::string built =
+          input.model && input.model->frame_input
+              ? input.model->frame_format
+              : dataflow_frame_format(input.input, bound ? bound->binding : DataflowInputBinding{});
+      const char* const given = pipeline_internal::pixel_format_token(*format);
+      if (!built.empty() && built != given) {
+        throw_input_shape(
+            std::string(where) + ": " + given +
+            " frames (the Sample's format) where the Run reads " + built + " frames: push " +
+            built + " frames, or build a Run for " + given +
+            " frames (a Model in a Graph: set its preprocess.color_convert.input_format to " +
+            given + ")");
+      }
+      if (built.empty() && !bound) { // the first item binds the input: with its format
+        named = pushed.tensors.front();
+        named->semantic.image = ImageSpec{*format, ""};
+        pushed.tensors = std::span<const Tensor>(&*named, 1);
+      }
+    }
     if (port.match_run() && port.match_run()->combine) {
       return push_item(port, pushed); // a Combine keeps its facts itself while the item waits
     }

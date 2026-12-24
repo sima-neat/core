@@ -85,8 +85,9 @@ struct __attribute__((visibility("hidden"))) DataflowGraphAccess {
 // The seed of a seeded build: the Run's representative input, which binds the (one) input's spec.
 // A view of the caller's tensors, which outlive the build.
 struct DataflowSeed {
-  std::span<const Tensor> tensors; ///< empty: no seed
-  std::string unsupported;         ///< a seed this backend cannot carry
+  std::span<const Tensor> tensors;     ///< empty: no seed
+  std::string unsupported;             ///< a seed this backend cannot carry
+  std::shared_ptr<const Tensor> named; ///< `tensors`, with the format that only its Sample says
 };
 
 // The options of the graph's public Input when it qualifies with exactly one; InputOptions{}

@@ -10,6 +10,7 @@
 // Session, no slot.
 
 #include "nodes/io/Input.h"
+#include "pipeline/GraphOptions.h"
 #include "pipeline/TensorCore.h"
 #include "pipeline/internal/DataflowRuntime.h"
 
@@ -113,6 +114,12 @@ inline std::optional<DataflowInputBinding> bind_dataflow_item(const InputOptions
 // one, else that of the item `binding` was made from. "": neither says it.
 std::string dataflow_frame_format(const InputOptions& declared,
                                   const DataflowInputBinding& binding);
+
+// RGB or BGR when only `sample` says it: its payload_tag, else its format, over a tensor of packed
+// three-channel bytes without an ImageSpec. nullopt otherwise: the tensor's own format counts, and
+// no other image format has a frame of the same shape.
+std::optional<ImageSpec::PixelFormat> dataflow_sample_format(const Sample& sample,
+                                                             std::span<const Tensor> item);
 
 // Fixes every bounded axis of a dense leaf `binding` at its bound (a model's input has one size)
 // and describes it again. "" when done; otherwise why the spec is not valid.

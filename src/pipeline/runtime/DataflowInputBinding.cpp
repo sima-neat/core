@@ -383,6 +383,21 @@ std::string dataflow_frame_format(const InputOptions& declared,
   return format ? pipeline_internal::pixel_format_token(*format) : "";
 }
 
+std::optional<ImageSpec::PixelFormat> dataflow_sample_format(const Sample& sample,
+                                                             std::span<const Tensor> item) {
+  if (item.size() != 1U || item.front().semantic.image ||
+      item.front().dtype != TensorDType::UInt8 || item.front().shape.size() < 3U ||
+      item.front().shape.back() != 3) {
+    return std::nullopt;
+  }
+  const std::string& name = sample.payload_tag.empty() ? sample.format : sample.payload_tag;
+  if (name.size() != 3U) { // every spelling of the two; a longer name is not copied to be parsed
+    return std::nullopt;
+  }
+  const FormatTag tag = FormatSpec(name).tag;
+  return tag == FormatTag::RGB || tag == FormatTag::BGR ? pixel_format(tag) : std::nullopt;
+}
+
 std::string fix_dataflow_binding_at_bound(DataflowInputBinding& binding) {
   auto* spec = std::get_if<df::TensorSpec>(&binding.spec.payload);
   if (!spec || spec->shape.fixed()) {

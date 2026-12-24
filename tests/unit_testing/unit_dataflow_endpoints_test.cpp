@@ -11,9 +11,10 @@
 // link refuses, KeepLatest never refused, Output drop beside a blocking output under Block, the
 // mix the runtime cannot serve refused at build); stop with a push blocked on one link of a
 // fan-out; per-endpoint pull timeouts; on_output per output; the counters across endpoints; public
-// boundaries elided as GStreamer elides them (a Branch helper, connected fragments); seeds; alloc
-// on a named input; the errors of fan-in and Combine and a shared endpoint name; the pushed
-// Stamp's identity, time, clock and flags on the result, by every verb and form of a push.
+// boundaries elided as GStreamer elides them (a Branch helper, connected fragments); seeds; a
+// frame format that only the Sample names; alloc on a named input; the errors of fan-in and Combine
+// and a shared endpoint name; the pushed Stamp's identity, time, clock and flags on the result, by
+// every verb and form of a push.
 
 #include "graphs/Fragments.h"
 #include "nodes/common/Output.h"
@@ -568,6 +569,96 @@ void seeds() {
   }
 }
 
+// A frame's format said only by its Sample, over a tensor without an ImageSpec: the first frame
+// binds the input as that format, and a later frame of another one is refused as a tensor that
+// says so itself is. Every other name (a dtype, an encoded or planar format, none) is not read,
+// and a tensor's own ImageSpec counts before its Sample's name.
+void format_named_by_the_sample() {
+  using Format = ImageSpec::PixelFormat;
+  const auto named = [](const std::string& format, bool spec = false) {
+    Sample s;
+    s.kind = SampleKind::TensorSet;
+    s.tensors = {rgb(3)};
+    if (!spec) {
+      s.tensors.front().semantic.image.reset();
+    }
+    s.format = format;
+    s.frame_id = 1;
+    return s;
+  };
+  const auto pulled = [](Run& run, const char* output, Format want, const std::string& what) {
+    Sample out;
+    PullError error;
+    require(run.pull(output, 5000, out, &error) == PullStatus::Ok, what + ": " + error.message);
+    require(out.tensors.size() == 1U && out.tensors.front().semantic.image &&
+                out.tensors.front().semantic.image->format == want,
+            what + ": the frame comes back in its format, not " + out.format);
+  };
+  const auto refused = [](const std::function<void()>& push) {
+    require_neat_error(push, error_codes::kInputShape, "BGR frames (the Sample's format)");
+    require_neat_error(push, error_codes::kInputShape, "push RGB frames");
+  };
+  Sample tagged = named("");
+  tagged.payload_tag = "BGR";
+  Sample one = named("BGR");
+  one.kind = SampleKind::Tensor;
+  one.tensor = one.tensors.front();
+  one.tensors.clear();
+  for (const Sample& first : {named("BGR"), named("bgr"), tagged, one}) {
+    Graph g;
+    g.add(nodes::Input()).add(nodes::Output("out"));
+    Run run = g.build(first, dataflow());
+    require(run.push(first), "a frame like the seed");
+    pulled(run, "out", Format::BGR, "seed named by its Sample");
+    run.close();
+  }
+  {
+    Graph g;
+    g.add(nodes::Input()).add(nodes::Output("out"));
+    Run run = g.build(TensorList{rgb(1)}, dataflow());
+    refused([&] { (void)run.push(named("BGR")); });
+    refused([&] { (void)run.try_push(tagged); });
+    for (const char* other : {"RGB", "rgb", "", "UINT8", "BBOX", "H264", "NV12", "ENCODED"}) {
+      require(run.push(named(other)), std::string("a Sample that says '") + other + "'");
+      pulled(run, "out", Format::RGB, std::string("a Sample that says '") + other + "'");
+    }
+    require(run.push(named("BGR", /*spec=*/true)), "the tensor says RGB itself");
+    pulled(run, "out", Format::RGB, "the tensor's own format counts");
+    run.close();
+  }
+  {
+    // Named inputs: each bound by its first push.
+    Graph g;
+    g.output("a_out", g.input("a"));
+    g.output("b_out", g.input("b"));
+    Run run = g.build(dataflow());
+    require(run.push("a", named("RGB")) && run.push("b", named("BGR")), "first pushes");
+    pulled(run, "a_out", Format::RGB, "input a");
+    pulled(run, "b_out", Format::BGR, "input b");
+    refused([&] { (void)run.push("a", named("BGR")); });
+    run.close();
+  }
+  {
+    // Inputs of a Combine, which bind by their declaration.
+    InputOptions in;
+    in.payload_type = PayloadType::Image;
+    in.format = FormatTag::RGB;
+    in.width = 32;
+    in.height = 24;
+    in.depth = 3;
+    OutputOptions pair;
+    pair.combine_policy = CombinePolicy::ByFrame;
+    Graph g;
+    const auto out = nodes::Output("pair", pair);
+    g.connect(nodes::Input("a", in), out);
+    g.connect(nodes::Input("b", in), out);
+    Run run = g.build(dataflow());
+    require(run.push("a", named("RGB")), "a Combine's input");
+    refused([&] { (void)run.push("b", named("BGR")); });
+    run.close();
+  }
+}
+
 void alloc_on_named_inputs() {
   Graph g;
   g.output("a_out", g.input("a", {2, 4}, TensorDType::UInt8));
@@ -726,6 +817,7 @@ RUN_BACKEND_TEST("unit_dataflow_endpoints_test", ([] {
                    on_output_per_endpoint();
                    elided_boundaries();
                    seeds();
+                   format_named_by_the_sample();
                    alloc_on_named_inputs();
                    stamps_come_back();
                    graphs_not_carried();
