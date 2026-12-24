@@ -163,6 +163,7 @@ void rows() {
 std::shared_ptr<Node> camera(const std::string& name) {
   CameraInputOptions options;
   options.camera_name = name;
+  options.buffer_name = name; // two cameras of one buffer_name do not merge
   return nodes::CameraInput(options);
 }
 

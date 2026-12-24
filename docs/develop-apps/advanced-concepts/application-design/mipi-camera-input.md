@@ -253,7 +253,7 @@ neat::TensorList frame = run.pull("left", std::chrono::milliseconds(5000)).value
 
 When the second camera starts, the first one may lose its frames once, for a fraction of a second. This happens on both backends.
 
-To run one model on both cameras, connect each `CameraInput` to the same model graph, as [Several cameras into one model](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend) describes; each result's `Sample::stream_id` names its camera. On the Dataflow backend the cameras may differ in size and format, and may be USB or IP cameras too.
+To run one model on both cameras, connect each `CameraInput` to the same model graph, as [Several cameras into one model](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend) describes; each result's `Sample::stream_id` names its camera. On the Dataflow backend the cameras may differ in size and format, and may be USB or IP cameras too. Give each `CameraInput` a `buffer_name` of its own; two cameras of one name into one model are refused at build.
 
 For one model that takes a frame of each camera, such as a stereo model, see [Use two cameras with one model](/develop-apps/development-workflow/match-by-capture-time#two-cameras).
 

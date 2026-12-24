@@ -799,6 +799,8 @@ The cameras may differ in frame size, pixel format and bus: IP cameras, MIPI cam
 
 Cameras connected to one `Output` without a model may differ in the same ways, up to 64 cameras. Each pulled frame is described by its own camera: its size, format, `Sample::caps_string` and frame duration.
 
+Give each `CameraInput` a `CameraInputOptions::buffer_name` of its own (the default is `camera`): `Graph::build` refuses two cameras of one name into one model or one `Output`, on both backends.
+
 Two behaviors differ from the GStreamer backend:
 
 - A camera that comes back after a reconnect or a stall is served once ahead of the others, and then in turn. The GStreamer backend keeps the camera's old count of turns, so a camera that comes back from a long outage can be preferred over the others for a long time.

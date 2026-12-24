@@ -1547,6 +1547,23 @@ Qualification qualify(const DataflowGraphView& view) {
                              std::to_string(kDataflowMergeInputs));
         return q;
       }
+      // Sources of one buffer_name that meet are the application's mistake on both backends
+      // (validate_unique_source_buffer_names): each frame carries it as the name of its camera. An
+      // IP camera has none, and in a match the branch names the frame.
+      const auto source_of = [&](std::size_t k) { return q.camera.chains[merge.chains[k]].source; };
+      for (std::size_t i = 0; i < merge.chains.size(); ++i) {
+        const std::string name = view.vertices[source_of(i)]->buffer_name_hint(0);
+        for (std::size_t k = 0; !name.empty() && k < i; ++k) {
+          if (view.vertices[source_of(k)]->buffer_name_hint(0) == name) {
+            q.mistake = {error_codes::kPipelineShape,
+                         "duplicate source buffer_name '" + name + "': the frames of " +
+                             text(source_of(k)) + " and " + text(source_of(i)) + " meet in " +
+                             subject + ", and each frame carries it as the name of its camera",
+                         "give each camera a CameraInputOptions::buffer_name of its own"};
+            return q;
+          }
+        }
+      }
       std::vector<std::string> ids;
       for (const std::uint32_t c : merge.chains) {
         ids.push_back(q.camera.chains[c].stream_id);

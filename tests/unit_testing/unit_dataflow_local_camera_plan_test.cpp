@@ -43,6 +43,7 @@
 
 #include <dlfcn.h>
 
+#include <chrono>
 #include <initializer_list>
 #include <iostream>
 #include <memory>
@@ -139,7 +140,9 @@ void merges(const std::string& row, Graph g) {
   } catch (const std::exception& e) {
     what = e.what();
   }
-  require(what.find("the merge of 2 cameras") == std::string::npos, row + ": " + what);
+  require(what.find("the merge of 2 cameras") == std::string::npos &&
+              what.find("buffer_name") == std::string::npos,
+          row + ": " + what);
   std::cout << "[OK] " << row << "\n";
 }
 
@@ -167,6 +170,9 @@ CameraInputOptions usb(const std::string& format = "NV12", const std::string& id
   CameraInputOptions opt;
   opt.transport = CameraTransport::USB;
   opt.camera_name = id;
+  if (id != kId) {
+    opt.buffer_name = id; // two cameras of one buffer_name do not merge
+  }
   opt.width = 640;
   opt.height = 480;
   opt.format = format;
@@ -442,6 +448,60 @@ void carried_rows() {
   }
 }
 
+// Two cameras of one buffer_name whose frames meet: refused as on GStreamer, before any camera is
+// looked for, whatever else tells the two apart. Where they do not meet, or meet in a match, whose
+// branches have names of their own, one name is fine.
+void same_buffer_name() {
+  const std::string text = "duplicate source buffer_name 'camera': the frames of CameraInput '";
+  const auto refuses = [&text](const std::string& row, Graph g) {
+    (void)sima_test::validated(g, error_codes::kPipelineShape, row);
+    fails(row, std::move(g), error_codes::kPipelineShape,
+          {text, "give each camera a", "buffer_name"});
+  };
+  refuses("two cameras of the default buffer_name in one merge", merged({mipi(), mipi()}));
+  {
+    CameraInputOptions left = usb("NV12", "usb-a");
+    CameraInputOptions right = usb("NV12", "usb-b");
+    left.buffer_name = right.buffer_name = "camera";
+    refuses("two cameras of one buffer_name and two IDs in one merge", merged({left, right}));
+  }
+  refuses("two of three cameras, on two buses", merged({mipi(), mipi("cam1"), usb()}));
+  {
+    GraphLinkOptions link;
+    link.policy = GraphLinkPolicy::RealtimeLatestByStream;
+    const Graph into = detector();
+    Graph g;
+    for (const char* stream : {"left", "right"}) { // a name of the link's, not the camera's
+      link.stream_id = stream;
+      Graph chain;
+      chain.add(nodes::CameraInput(mipi()));
+      g.connect(chain, into, link);
+    }
+    refuses("two cameras of one buffer_name and two stream ids", std::move(g));
+  }
+  const auto accepts = [](const std::string& row, const Graph& g) {
+    (void)sima_test::validated(g, "", row);
+    std::cout << "[OK] " << row << "\n";
+  };
+  {
+    Graph g;
+    g.connect(nodes::CameraInput(mipi()), nodes::Output("a"));
+    g.connect(nodes::CameraInput(mipi()), nodes::Output("b"));
+    accepts("two cameras of one buffer_name, an Output each", g);
+  }
+  {
+    OutputOptions options;
+    options.match_within = std::chrono::milliseconds(20);
+    const auto scene = nodes::Output("scene", options);
+    Graph g;
+    for (const char* name : {"left", "right"}) {
+      const auto branch = nodes::Output(name);
+      g.connect(nodes::CameraInput(mipi()), branch).connect(branch, scene);
+    }
+    accepts("two cameras of one buffer_name in a match", g);
+  }
+}
+
 void refused_rows() {
   {
     CameraInputOptions opt = mipi();
@@ -646,6 +706,7 @@ void refused_rows() {
             "merge (GraphLinkPolicy::RealtimeLatestByStream), and the merge keeps each camera's "
             "newest frame: set leaky_queue = true");
   }
+  same_buffer_name();
   // A size no camera gives (0 or odd), on either bus: refused from the options before any camera is
   // opened, with or without the camera library, in the same words.
   const auto odd_size = [](const std::string& row, const CameraInputOptions& opt) {

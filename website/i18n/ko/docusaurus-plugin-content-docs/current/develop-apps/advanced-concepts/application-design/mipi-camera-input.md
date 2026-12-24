@@ -253,7 +253,7 @@ neat::TensorList frame = run.pull("left", std::chrono::milliseconds(5000)).value
 
 두 번째 카메라가 시작되면 첫 번째 카메라가 잠깐(1초 미만) 한 번 프레임을 잃을 수 있습니다. 두 백엔드 모두에서 일어납니다.
 
-두 카메라에서 하나의 모델을 실행하려면 각 `CameraInput`을 같은 모델 그래프에 연결하십시오([여러 카메라를 하나의 모델로 연결하기](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend) 참조). 각 결과의 `Sample::stream_id`는 해당 카메라를 나타냅니다. Dataflow 백엔드에서는 카메라마다 크기와 형식이 달라도 되며, USB 카메라나 IP 카메라를 함께 사용할 수도 있습니다.
+두 카메라에서 하나의 모델을 실행하려면 각 `CameraInput`을 같은 모델 그래프에 연결하십시오([여러 카메라를 하나의 모델로 연결하기](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend) 참조). 각 결과의 `Sample::stream_id`는 해당 카메라를 나타냅니다. Dataflow 백엔드에서는 카메라마다 크기와 형식이 달라도 되며, USB 카메라나 IP 카메라를 함께 사용할 수도 있습니다. 각 `CameraInput`에 고유한 `buffer_name`을 지정하십시오. 이름이 같은 카메라 두 대를 하나의 모델에 연결하면 빌드할 때 거부됩니다.
 
 스테레오 모델처럼 각 카메라의 프레임을 하나씩 함께 받는 모델은 [카메라 두 대를 하나의 모델에 사용하기](/develop-apps/development-workflow/match-by-capture-time#two-cameras)를 참조하십시오.
 

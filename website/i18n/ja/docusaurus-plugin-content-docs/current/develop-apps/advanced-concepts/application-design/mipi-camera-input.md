@@ -253,7 +253,7 @@ neat::TensorList frame = run.pull("left", std::chrono::milliseconds(5000)).value
 
 2 台目のカメラが起動すると、1 台目のカメラのフレームが、1 秒未満の間 1 回だけ失われることがあります。これはどちらのバックエンドでも起こります。
 
-1 つのモデルで両方のカメラを処理するには、[複数のカメラを 1 つのモデルに接続する](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend)で説明しているように、各 `CameraInput` を同じモデルグラフに接続します。各結果の `Sample::stream_id` がそのカメラを示します。Dataflow バックエンドでは、カメラごとにサイズとフォーマットが異なっていてもよく、USB カメラや IP カメラを混在させることもできます。
+1 つのモデルで両方のカメラを処理するには、[複数のカメラを 1 つのモデルに接続する](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend)で説明しているように、各 `CameraInput` を同じモデルグラフに接続します。各結果の `Sample::stream_id` がそのカメラを示します。Dataflow バックエンドでは、カメラごとにサイズとフォーマットが異なっていてもよく、USB カメラや IP カメラを混在させることもできます。各 `CameraInput` には固有の `buffer_name` を設定してください。同じ名前の 2 台のカメラを 1 つのモデルに接続すると、ビルド時に拒否されます。
 
 ステレオモデルのように、各カメラのフレームを 1 つずつ受け取るモデルについては、[2 台のカメラを 1 つのモデルで使う](/develop-apps/development-workflow/match-by-capture-time#two-cameras)を参照してください。
 

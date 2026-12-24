@@ -782,6 +782,8 @@ C++ 和 Python 都會在 `GraphLinkOptions` 上公開這些欄位，該欄位會
 
 不經模型而連接到同一個 `Output` 的攝影機也可以有上述差異，最多 64 台。每個拉取的影格都由其所屬攝影機描述：大小、格式、`Sample::caps_string` 與影格時長。
 
+請為每個 `CameraInput` 設定各自的 `CameraInputOptions::buffer_name`（預設為 `camera`）：若將兩台同名的攝影機接入同一個模型或同一個 `Output`，兩種後端的 `Graph::build` 都會拒絕。
+
 有兩項行為與 GStreamer 後端不同：
 
 - 在重新連線或停頓後恢復的攝影機，會比其他攝影機先處理一次，之後再依序輪流。GStreamer 後端會保留該攝影機先前的輪次計數，因此從長時間中斷恢復的攝影機，可能會在很長一段時間內優先於其他攝影機。

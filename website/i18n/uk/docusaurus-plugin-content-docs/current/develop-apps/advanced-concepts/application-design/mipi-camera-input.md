@@ -253,7 +253,7 @@ neat::TensorList frame = run.pull("left", std::chrono::milliseconds(5000)).value
 
 Коли запускається друга камера, перша може один раз втратити кадри на частку секунди. Це відбувається на обох бекендах.
 
-Щоб запустити одну модель на обох камерах, під’єднайте кожен `CameraInput` до того самого графа моделі, як описано в розділі [Кілька камер в одну модель](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend); `Sample::stream_id` кожного результату називає його камеру. На бекенді Dataflow камери можуть відрізнятися розміром і форматом, а також бути USB- чи IP-камерами.
+Щоб запустити одну модель на обох камерах, під’єднайте кожен `CameraInput` до того самого графа моделі, як описано в розділі [Кілька камер в одну модель](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend); `Sample::stream_id` кожного результату називає його камеру. На бекенді Dataflow камери можуть відрізнятися розміром і форматом, а також бути USB- чи IP-камерами. Задайте кожному `CameraInput` власне ім’я `buffer_name`: дві камери з одним ім’ям, під’єднані до однієї моделі, відхиляються під час побудови.
 
 Якщо одна модель приймає по кадру з кожної камери, як стереомодель, див. [Використовуйте дві камери з однією моделлю](/develop-apps/development-workflow/match-by-capture-time#two-cameras).
 

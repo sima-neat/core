@@ -253,7 +253,7 @@ neat::TensorList frame = run.pull("left", std::chrono::milliseconds(5000)).value
 
 第二台攝影機啟動時，第一台攝影機可能會遺失一次影格，時間不到一秒。兩個後端都會發生。
 
-若要以同一個模型處理兩台相機，請如[將多台攝影機接入同一個模型](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend)所述，將每個 `CameraInput` 連接到同一個模型圖；每個結果的 `Sample::stream_id` 會標示其相機。在 Dataflow 後端上，這些相機的大小與格式可以不同，也可以是 USB 或 IP 攝影機。
+若要以同一個模型處理兩台相機，請如[將多台攝影機接入同一個模型](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend)所述，將每個 `CameraInput` 連接到同一個模型圖；每個結果的 `Sample::stream_id` 會標示其相機。在 Dataflow 後端上，這些相機的大小與格式可以不同，也可以是 USB 或 IP 攝影機。請為每個 `CameraInput` 設定各自的 `buffer_name`；若將兩台同名的攝影機接入同一個模型，建立時會被拒絕。
 
 若一個模型要同時接收每台相機的一個影格（例如立體視覺模型），請參閱[以一個模型使用兩部攝影機](/develop-apps/development-workflow/match-by-capture-time#two-cameras)。
 
