@@ -24,14 +24,15 @@ std::int64_t ordinal_of(std::int64_t key) noexcept {
 
 std::optional<DataflowAttributes::Item>
 DataflowAttributes::Item::of(std::span<const Tensor> tensors, const Sample* pushed, bool shared,
-                             bool own) {
+                             bool own, bool numbers) {
   const auto facts = std::find_if(tensors.begin(), tensors.end(), [](const Tensor& tensor) {
     return tensor.semantic.preprocess.has_value();
   });
   const bool said =
-      pushed && (!pushed->attributes.empty() || pushed->dts_ns >= 0 || pushed->duration_ns >= 0 ||
-                 (shared && (!pushed->caps_string.empty() || pushed->output_index >= 0 ||
-                             pushed->logical_output_index >= 0)));
+      pushed &&
+      (numbers || !pushed->attributes.empty() || pushed->dts_ns >= 0 || pushed->duration_ns >= 0 ||
+       (shared && (!pushed->caps_string.empty() || pushed->output_index >= 0 ||
+                   pushed->logical_output_index >= 0)));
   if (!said && !own && facts == tensors.end()) [[likely]] {
     return std::nullopt;
   }
@@ -40,6 +41,11 @@ DataflowAttributes::Item::of(std::span<const Tensor> tensors, const Sample* push
     item.attributes = pushed->attributes;
     item.dts_ns = pushed->dts_ns;
     item.duration_ns = pushed->duration_ns;
+    if (numbers) { // one missing takes the other's, as on GStreamer
+      item.input_seq = pushed->input_seq >= 0 ? pushed->input_seq : pushed->orig_input_seq;
+      item.orig_input_seq =
+          pushed->orig_input_seq >= 0 ? pushed->orig_input_seq : pushed->input_seq;
+    }
     if (shared) {
       item.caps_string = pushed->caps_string;
       item.output_index = pushed->output_index;
@@ -86,6 +92,10 @@ void DataflowAttributes::Item::give(TensorList& tensors, bool passed, Sample* sa
   sample->attributes = std::move(attributes);
   sample->dts_ns = dts_ns;
   sample->duration_ns = duration_ns;
+  if (input_seq >= 0) {
+    sample->input_seq = input_seq;
+    sample->orig_input_seq = orig_input_seq;
+  }
   if (shared && passed) { // a stage's result has its own
     sample->caps_string = std::move(caps_string);
     sample->output_index = output_index;

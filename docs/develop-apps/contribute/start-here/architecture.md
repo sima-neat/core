@@ -1385,10 +1385,10 @@ published without a copy on the Dataflow runtime, CPU memory on GStreamer. Count
 matched by capture time (`OutputOptions::match_within`) each branch is an item of its own. The `Sample`
 surface is a projection of it (`to_sample`, `to_tensor`): `input_seq = seq - 1`,
 `orig_input_seq = input_seq`, and `pts_ns` from `source_time`. In a Run of several inputs
-`orig_input_seq` is instead the Run's push counter, as on GStreamer's graph path, where a pushed
-`orig_input_seq` (or `input_seq`) takes its place. Otherwise a pushed `input_seq` or
-`orig_input_seq` has no field in the stamp and is not carried on the Dataflow runtime, and
-GStreamer records no `publish_time`.
+`orig_input_seq` is instead the Run's push counter, as on GStreamer's graph path. The `input_seq`
+and `orig_input_seq` of a pushed Sample come back in the pulled Sample on both backends (when it
+states one of them, both have that value); `Stamp::seq` counts on. GStreamer records no
+`publish_time`.
 
 Under a dropping policy (`OverflowPolicy::KeepLatest`, `OverflowPolicy::DropIncoming`) a
 measurement's input statistics (`MeasureReport::input`) do not count the same things on the two

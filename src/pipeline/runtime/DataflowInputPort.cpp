@@ -604,6 +604,14 @@ DataflowInputPort::Bound* DataflowInputPort::wait_bound_slow(df::Deadline deadli
   return bound();
 }
 
+bool DataflowInputPort::numbers_apart(const DataflowPushItem& item) const noexcept {
+  return item.pushed_seq >= 0 && item.sample &&
+         ((item.sample->input_seq >= 0 && item.sample->input_seq != item.pushed_seq) ||
+          static_cast<std::uint64_t>(item.pushed_seq) >= kPushedNumber - 1U ||
+          (config_.model &&
+           (config_.model->frames || run_.config.link_policy == OverflowPolicy::KeepLatest)));
+}
+
 void DataflowInputPort::mark_closed() {
   {
     std::lock_guard<std::mutex> lock(mu_);

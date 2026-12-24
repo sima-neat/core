@@ -171,8 +171,8 @@ struct DataflowPushItem {
   /// False: copied even when it could be wrapped (a cv::Mat over memory it does not own; on a
   /// device input a cv::Mat, which GStreamer's ingress copies unasked).
   bool may_wrap = true;
-  /// The item's own orig_input_seq (a Sample push), -1 for none: read in a Run of several
-  /// inputs only, where the message carries it, or else the Run's push count, in its stamp's
+  /// The item's own number (a Sample's orig_input_seq, else its input_seq), -1 for none. The
+  /// message carries it, or else in a Run of several inputs the Run's push count, in its stamp's
   /// user word.
   std::int64_t pushed_seq = -1;
   /// Of an item with more to say than a message has room for: the key of that
@@ -411,11 +411,20 @@ public:
   static df::Result<df::Message> pull(Bound& b, std::size_t link, df::Deadline deadline) noexcept {
     return b.session.pull(b.fetches[link], deadline);
   }
-  // Sample::orig_input_seq of `message` in a Run of several inputs: its stamp's user word, which
-  // the push set to the value plus one; -1 in a Run of one input, whose pushes leave the word 0.
+  // Sample::orig_input_seq of `message`: its stamp's user word, which the push set to the value
+  // plus one; -1 where there is none, or where the word says something else (bit 63).
   static std::int64_t orig_input_seq(const df::Message& message) noexcept {
-    return static_cast<std::int64_t>(message.stamp().user) - 1;
+    return static_cast<std::int64_t>(message.stamp().user & ~kPushedNumber) - 1;
   }
+  // Whether that is the number the program pushed: then the item's input_seq too.
+  static bool number_was_pushed(const df::Message& message) noexcept {
+    return message.stamp().user >> 62U == 1U;
+  }
+  static constexpr std::uint64_t kPushedNumber = std::uint64_t{1} << 62;
+  // Whether a pushed Sample's numbers go beside the message (DataflowAttributes::Item): two unlike
+  // ones, one that the word has no room for, or a word that a Model needs for something else: for
+  // the size of a frame, or, of several Feeds behind links that drop, for the frame_id.
+  bool numbers_apart(const DataflowPushItem& item) const noexcept;
 
   bool closed() const noexcept {
     return closed_.load(std::memory_order_acquire);
@@ -940,13 +949,12 @@ inline DataflowPushOutcome DataflowInputPort::push(const DataflowPushItem& pushe
   // From here on the item is taken: a frame without a number takes the next one of the process.
   df::Stamp stamp = dataflow_codec::runtime_stamp(pushed.proposal, run_.streams, stream_,
                                                   config_.model != nullptr, pushed.key);
-  if (run_.run_seq) {
-    // A Run of several inputs (GStreamer's graph ingress, stamp_public_graph_ingress_sample): the
-    // pushed value, or the next of the Run's push counter, which its inputs share (one relaxed
-    // increment; a refused push consumes a number, as there).
-    stamp.user =
-        1U + (pushed.pushed_seq >= 0 ? static_cast<std::uint64_t>(pushed.pushed_seq)
-                                     : run_.run_seq->fetch_add(1, std::memory_order_relaxed));
+  if (pushed.pushed_seq >= 0) { // as GStreamer's graph ingress (stamp_public_graph_ingress_sample)
+    stamp.user = kPushedNumber | (1U + static_cast<std::uint64_t>(pushed.pushed_seq));
+  } else if (run_.run_seq) {
+    // A Run of several inputs: the next of the Run's push counter, which its inputs share (one
+    // relaxed increment; a refused push consumes a number, as there).
+    stamp.user = 1U + run_.run_seq->fetch_add(1, std::memory_order_relaxed);
   }
   if (device_port && frame_word != 0U) {
     // A model route (a Run of one input, so the word is not the Run's counter) whose frames

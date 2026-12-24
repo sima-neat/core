@@ -12,7 +12,8 @@
 // unambiguous default input/output"). Each input binds by its declaration, the seed (a graph of
 // one input), or its own first push; a pull waits for its own input's binding. In a Run of several
 // inputs, Sample::orig_input_seq is the Run's push counter, as on GStreamer's graph path;
-// input_seq and Stamp::seq count each input's pushes.
+// input_seq and Stamp::seq count each input's pushes. A number that a Sample is pushed with
+// takes the place of both of its own.
 //
 // Verbs:
 //   push      waits for room on each link of the input and never drops, as GStreamer's input
@@ -993,10 +994,11 @@ private:
   // The same as a Sample; `tensors` (empty) lends its buffer.
   Sample item_sample(const DataflowInputPort::Bound& bound, df::Message message,
                      TensorList tensors) const {
-    // A Run of several inputs: the Run's push counter, which the message carries, unless its user
-    // word is the frame_id or the key of its attributes.
+    // The pushed number, or of several inputs the Run's push counter, which the message carries,
+    // unless its user word is the frame_id or the key of its attributes.
     const std::int64_t orig =
         bound.binding.frame_id_in_user ? -1 : DataflowInputPort::orig_input_seq(message);
+    const bool pushed = orig >= 0 && DataflowInputPort::number_was_pushed(message);
     Sample out =
         bound.device
             ? dataflow_device::pulled_sample(bound.binding, streams_, owned_output(),
@@ -1005,6 +1007,7 @@ private:
                                  streams_, owned_output(), std::move(message), std::move(tensors));
     if (orig >= 0) {
       out.orig_input_seq = orig;
+      out.input_seq = pushed ? orig : out.input_seq;
     }
     return out;
   }
@@ -1259,8 +1262,7 @@ private:
                         std::optional<DataflowInputBinding>* check = nullptr) {
     const Stamp proposal = pipeline_internal::stamp_from_sample(item);
     // What GStreamer's graph ingress keeps as orig_input_seq without counting the push: a pushed
-    // orig_input_seq, else a pushed input_seq (stamp_public_graph_ingress_sample). Read in a Run of
-    // several inputs only.
+    // orig_input_seq, else a pushed input_seq (stamp_public_graph_ingress_sample).
     const std::int64_t pushed_seq = item.orig_input_seq >= 0 ? item.orig_input_seq
                                     : item.input_seq >= 0    ? item.input_seq
                                                              : -1;
@@ -1316,8 +1318,8 @@ private:
     // Input not bound yet may not be the one that binds it.)
     const DataflowInputPort::Bound* const bound = port.bound();
     const bool own = !stage && (!bound || !dataflow_says_bound(bound->binding, pushed.tensors));
-    std::optional<DataflowAttributes::Item> item =
-        DataflowAttributes::Item::of(pushed.tensors, pushed.sample, port.fan_out(), own);
+    std::optional<DataflowAttributes::Item> item = DataflowAttributes::Item::of(
+        pushed.tensors, pushed.sample, port.fan_out(), own, port.numbers_apart(pushed));
     const bool in_tensor =
         port.fan_out() && pushed.sample && pushed.sample->kind == SampleKind::Tensor;
     if (!item && !in_tensor) [[likely]] {

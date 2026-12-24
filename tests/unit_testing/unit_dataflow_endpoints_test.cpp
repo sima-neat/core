@@ -294,10 +294,15 @@ void two_inputs_two_outputs() {
     s.orig_input_seq = 500;
     require(run.push("left", Sample{s}), "a Sample with its own orig_input_seq");
     require(run.push("right", {floats(5.0F)}), "a counted push");
-    require(pull_sample(run, "left_out", 2000, "pushed orig").orig_input_seq == 500,
-            "the pushed orig_input_seq is kept");
+    const Sample first = pull_sample(run, "left_out", 2000, "pushed orig");
+    require(first.orig_input_seq == 500 && first.input_seq == 500,
+            "the pushed orig_input_seq is kept, and is the input_seq that the push left out");
     require(pull_sample(run, "right_out", 2000, "counted").orig_input_seq == 8,
             "the counter skipped the push that carried its own orig_input_seq");
+    s.input_seq = 7;
+    require(run.push("left", Sample{s}), "a Sample with two unlike numbers");
+    const Sample both = pull_sample(run, "left_out", 2000, "two numbers");
+    require(both.orig_input_seq == 500 && both.input_seq == 7, "both are kept");
   }
   // close_input closes every input: what is queued stays, then each output is Closed.
   require(run.push("left", {framed(rgb(40), 40)}), "queued before close_input");

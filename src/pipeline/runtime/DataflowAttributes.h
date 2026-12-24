@@ -62,6 +62,9 @@ public:
     SampleAttributes attributes;
     std::int64_t dts_ns = -1;
     std::int64_t duration_ns = -1;
+    /// Its numbers, where the message does not carry them (DataflowInputPort::numbers_apart).
+    std::int64_t input_seq = -1;
+    std::int64_t orig_input_seq = -1;
     bool shared = false;
     std::string caps_string;
     int output_index = -1;
@@ -83,10 +86,10 @@ public:
     std::shared_ptr<const std::vector<Own>> own;
 
     /// Of `tensors`, pushed as `pushed` or (null) as a TensorList; `own`: with what they say of
-    /// themselves. Empty: nothing to keep. The caller gives it the frame_id: to ask for the next
-    /// one of the process takes it, so only for an item that is kept.
+    /// themselves; `numbers`: with the Sample's. Empty: nothing to keep. The caller gives it the
+    /// frame_id: to ask for the next one of the process takes it, so only for an item that is kept.
     static std::optional<Item> of(std::span<const Tensor> tensors, const Sample* pushed,
-                                  bool shared, bool own);
+                                  bool shared, bool own, bool numbers);
     /// Into what was pulled: `tensors` (`passed`: those that were pushed, not a stage's), and
     /// `sample` unless that is null.
     void give(TensorList& tensors, bool passed, Sample* sample) &&;

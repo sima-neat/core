@@ -1177,6 +1177,14 @@ void identity_round_trip_and_names() {
   require(third->frame_id == -1 && third->stream_id == "cam-b", "frame_id -1 stays unset");
   require(first->input_seq == 0 && second->input_seq == 1 && third->input_seq == 2,
           "input_seq is contiguous per Run");
+  // A Sample's own number stays its own, as when one Run's output is pushed into another.
+  Sample numbered = tagged(9, "", -1, 4);
+  numbered.input_seq = 41;
+  require(run.push("image", numbered), "a Sample with an input_seq");
+  const auto kept = pull_sample(run, 2000, "classes");
+  require(kept && kept->input_seq == 41 && kept->orig_input_seq == 41 &&
+              kept->tensors.front().stamp().seq == 4U,
+          "input_seq comes back, and the stamp counts on");
   require(first->kind == SampleKind::TensorSet && first->payload_tag == "RGB" &&
               first->media_type == "video/x-raw",
           "the pulled Sample's shape and tags");
