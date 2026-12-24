@@ -18,6 +18,7 @@
 #include "pipeline/internal/contract/ContractCompiler.h"
 #include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/EnvUtil.h"
+#include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/RenderedMlaContractQuery.h"
 #include "pipeline/internal/SampleUtil.h"
 #include "pipeline/internal/StageSourceSegmentName.h"
@@ -2663,6 +2664,43 @@ TensorList Preproc(const std::vector<cv::Mat>& inputs, const simaai::neat::Model
     throw std::invalid_argument("Preproc ROI-list: inputs must not be empty when ROIs are set");
   }
   return PreprocRoiList(inputs, model, rois);
+}
+
+static Sample PreprocSample(const Sample& input, const Model& model) {
+  const Tensor& image = require_single_tensor(input, "Preproc input");
+  const auto format =
+      image.semantic.image ? image.semantic.image->format : ImageSpec::PixelFormat::UNKNOWN;
+  const auto view = image.map_cv_mat_view(format);
+  if (!view) {
+    pipeline_internal::error_util::throw_session_error(
+        error_codes::kInputShape,
+        "stages::Preproc: a Sample's tensor has to be a BGR, RGB or GRAY8 image "
+        "(Tensor::from_cv_mat). Convert another frame first, for example an NV12 one with "
+        "Tensor::to_cv_mat_copy(ImageSpec::PixelFormat::BGR)");
+  }
+  Sample out = tensor_as_sample(
+      internal::preproc_tensor(view->mat, model, internal::PreprocOutput::Retained, format));
+  out.frame_id = input.frame_id;
+  out.stream_id = input.stream_id;
+  out.input_seq = input.input_seq;
+  out.orig_input_seq = input.orig_input_seq;
+  out.pts_ns = input.pts_ns;
+  out.dts_ns = input.dts_ns;
+  out.duration_ns = input.duration_ns;
+  out.attributes = input.attributes;
+  return out;
+}
+
+Sample Preproc(const Sample& inputs, const simaai::neat::Model& model) {
+  if (inputs.kind != SampleKind::Bundle) {
+    return PreprocSample(inputs, model);
+  }
+  Sample out;
+  out.reserve(inputs.size());
+  for (const auto& input : inputs) {
+    out.push_back(PreprocSample(input, model));
+  }
+  return out;
 }
 
 simaai::neat::Sample InferSample(const simaai::neat::Sample& input,

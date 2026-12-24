@@ -6,7 +6,9 @@
 //   late     a call that timed out, and those behind it (Dataflow: GStreamer gives them its result)
 //   reuse    twenty calls in turn: the memory of their inputs and results, the last two kept
 //            (Dataflow: on GStreamer one kept result of Infer makes the next call wait for it)
-//   chain    Preproc, Infer, MLA, BoxDecode and Postprocess of pictures (EV74 and MLA)
+//   not_images  a Sample that Preproc does not read is refused with what to do (no device needed)
+//   chain    Preproc (of a cv::Mat and of Samples), Infer, MLA, BoxDecode and Postprocess of
+//            pictures (EV74 and MLA)
 //   refused  what Dataflow does not carry names the stage and what to do
 // The model: a YOLOv8, INT8 (--model-package, SIMA_TEST_BOXDECODE_MODEL_PACKAGE, SIMA_YOLO_TAR).
 
@@ -327,6 +329,45 @@ void reuse(const Model& model) {
           "Preproc's results lay at " + std::to_string(places.size()) + " places");
 }
 
+// Preproc of Samples: the bytes of the cv::Mat form, a Sample for each, with what it said of
+// itself.
+void samples(const cv::Mat& picture, const Model& model, const std::string& want,
+             const std::string& at) {
+  Sample in = sample_from_tensors(
+      TensorList{Tensor::from_cv_mat(picture, ImageSpec::PixelFormat::BGR, TensorMemory::CPU)});
+  in.frame_id = 7;
+  in.stream_id = "left";
+  in.input_seq = 3;
+  in.orig_input_seq = 2;
+  in.pts_ns = 1000;
+  in.dts_ns = 900;
+  in.duration_ns = 33;
+  in.attributes["lane"] = "2";
+  Sample next = in;
+  next.frame_id = 8;
+  const auto same = [&](const Sample& out, std::int64_t frame_id) {
+    require(digest(tensors_from_sample(out, true)) == want, at + ": other bytes from a Sample");
+    require(out.frame_id == frame_id && out.stream_id == "left" && out.input_seq == 3 &&
+                out.orig_input_seq == 2 && out.pts_ns == 1000 && out.dts_ns == 900 &&
+                out.duration_ns == 33 && out.attributes == in.attributes,
+            at + ": a Sample's identity");
+  };
+  same(stages::Preproc(in, model), 7);
+  const Sample both = stages::Preproc(make_bundle_sample({in, next}), model);
+  require(both.kind == SampleKind::Bundle && both.size() == 2U, at + ": a Bundle for a Bundle");
+  same(both.fields[0], 7);
+  same(both.fields[1], 8);
+}
+
+// What Preproc does not read of a Sample says what to do; it asks nothing of a device.
+void not_images(const Model& model) {
+  Sample tensor = sample_from_tensors(
+      TensorList{Tensor::from_vector(std::vector<float>(12), {2, 2, 3}, TensorMemory::CPU)});
+  const std::string why = error_of([&] { (void)stages::Preproc(tensor, model); });
+  require(why.find("to_cv_mat_copy") != why.npos, "a tensor that is no image: " + why);
+  require(!error_of([&] { (void)stages::Preproc(Sample{}, model); }).empty(), "an empty Sample");
+}
+
 void chain(Model& model, Reference& ref) {
   for (const auto& [width, height] : kPictures) {
     const std::string at = "chain." + std::to_string(width) + "x" + std::to_string(height);
@@ -338,6 +379,7 @@ void chain(Model& model, Reference& ref) {
     const TensorList inputs = stages::Preproc({picture}, model);
     ref.equal(at + ".preproc", digest(inputs));
     ref.equal(at + ".preproc.facts", sima_test::facts(inputs.at(0)));
+    samples(picture, model, digest(inputs), at);
     const Sample heads = stages::Infer(sample_from_tensors(inputs), model);
     const TensorList tensors = tensors_from_sample(heads, true);
     ref.equal(at + ".infer", digest(tensors));
@@ -391,6 +433,7 @@ int main(int argc, char** argv) {
     };
     row("heads", [&] { heads(model, ref); });
     row("calls", [&] { calls(model); });
+    row("not_images", [&] { not_images(model); });
     row("chain", [&] { chain(model, ref); });
     if (sima_test::on_dataflow()) {
       row("reuse", [&] { reuse(model); });
