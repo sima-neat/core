@@ -31,6 +31,7 @@
 #include <stdexcept>
 #include <thread>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 #include <limits.h>
 #include <dirent.h>
@@ -243,12 +244,11 @@ namespace {
 // Never freed, so a forwarder that outlives the bounded exit wait never touches freed exit
 // state.
 struct StdioFilterExitState {
-  int orig_fd = -1;
+  int orig_fd = -1; // guarded by mu; negative once the forwarder has finished
   dev_t pipe_dev = 0;
   ino_t pipe_ino = 0;
   std::mutex mu;
   std::condition_variable cv;
-  bool finished = false; // guarded by mu
 };
 
 StdioFilterExitState* g_stdio_filter_exit_states[2] = {nullptr, nullptr};
@@ -261,9 +261,7 @@ void mark_stdio_forwarder_finished(StdioFilterExitState& state) {
   int orig_fd = -1;
   {
     std::lock_guard<std::mutex> lock(state.mu);
-    orig_fd = state.orig_fd;
-    state.orig_fd = -1;
-    state.finished = true;
+    orig_fd = std::exchange(state.orig_fd, -1);
   }
   state.cv.notify_all();
   // Outside the lock: close can block (a lingering socket) and exit must not wait for it.
@@ -362,7 +360,7 @@ void drain_stdio_filters_at_exit() {
     if (!state)
       continue;
     std::lock_guard<std::mutex> lock(state->mu);
-    if (state->finished)
+    if (state->orig_fd < 0)
       continue;
     for (int fd : {STDOUT_FILENO, STDERR_FILENO}) {
       if (is_stdio_filter_pipe(fd, *state))
@@ -374,7 +372,7 @@ void drain_stdio_filters_at_exit() {
     if (!state)
       continue;
     std::unique_lock<std::mutex> lock(state->mu);
-    state->cv.wait_until(lock, deadline, [&] { return state->finished; });
+    state->cv.wait_until(lock, deadline, [&] { return state->orig_fd < 0; });
   }
 }
 
