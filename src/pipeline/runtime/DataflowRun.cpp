@@ -342,6 +342,9 @@ public:
   bool push(std::optional<std::string_view> input, const TensorList& inputs, bool block,
             const char* where) override {
     DataflowInputPort& port = input_for_push(input, where);
+    if (port.closed()) [[unlikely]] { // before the item is looked at, as GStreamer's named push
+      return settle(port, {}, block, where);
+    }
     if (inputs.empty()) {
       throw_input_shape(std::string(where) + ": an empty tensor list");
     }
@@ -375,6 +378,9 @@ public:
   bool push(std::optional<std::string_view> input, const Sample& msgs, bool block,
             const char* where) override {
     DataflowInputPort& port = input_for_push(input, where);
+    if (port.closed()) [[unlikely]] { // before the item is looked at, as GStreamer's named push
+      return settle(port, {}, block, where);
+    }
     check_attributes(msgs, where);
     if (const pipeline_internal::InputRouteProcessorPtr& route = input_route()) [[unlikely]] {
       // As the TensorList push: the Model's own checks make the forms of a frame (one Sample of
@@ -412,6 +418,9 @@ public:
             const char* where) override {
 #if defined(SIMA_WITH_OPENCV)
     DataflowInputPort& port = input_for_push(input, where);
+    if (port.closed()) [[unlikely]] { // before the item is looked at, as GStreamer's named push
+      return settle(port, {}, block, where);
+    }
     if (const pipeline_internal::InputRouteProcessorPtr& route = input_route()) [[unlikely]] {
       route->validate_images(inputs, where); // the Model's own refusal of images it does not take
     }

@@ -312,7 +312,7 @@ void two_inputs_two_outputs() {
 
 // Of several Samples in one push, one that the input does not take fails the call before any is
 // queued: whatever the input feeds or is bound by, waiting or not, on a named input or the only
-// one.
+// one. After close_input every push answers false, before the item is looked at.
 void refused_pushes() {
   const auto sample = [](const Tensor& t, std::int64_t frame_id) {
     Sample s = sample_from_tensors(TensorList{t});
@@ -326,6 +326,7 @@ void refused_pushes() {
   declared.shape = {2, 3};
   InputOptions device = declared;
   device.memory_policy = sima_test::legacy_input_policy::Cma;
+  const Tensor other = Tensor::from_vector(std::vector<float>(7, 1.0F), {7}, TensorMemory::CPU);
   struct Row {
     std::string what;
     std::vector<std::string> outputs;
@@ -363,6 +364,13 @@ void refused_pushes() {
               row.what + ": \"" + name + "\" gets the good Bundle and nothing before it");
     }
     require(scope.stop().counters.inputs_pushed == 2U, row.what + ": two items pushed");
+    run.close_input();
+    for (const Sample& s : {good(6), bad, make_bundle_sample({bad, good(7)})}) {
+      require(!run.push(s) && !run.try_push("in", s), row.what + ": a Sample after close_input");
+    }
+    require(!run.push({other}) && !run.try_push("in", {other}),
+            row.what + ": a list after close_input");
+    require_contains(run.last_error(), "input is closed", row.what);
     run.close();
   }
 }

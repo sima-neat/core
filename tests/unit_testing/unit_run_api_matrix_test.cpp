@@ -779,7 +779,7 @@ RUN_TEST(
       }
 
       // A named Input: a push of several Samples of which one is refused leaves none of them
-      // queued.
+      // queued, and after close_input() every push answers false, whatever its size.
       {
         InputOptions src_opt;
         src_opt.payload_type = PayloadType::Tensor;
@@ -816,6 +816,17 @@ RUN_TEST(
                                "no Sample of a refused Bundle should be queued; frame_id=" +
                                    std::to_string(out.frame_id)));
         }
+        run.close_input();
+        for (const std::int64_t size : {4, 5}) {
+          const TensorList list{tensor(5, size)};
+          require(!run.push("in", list) && !run.try_push("in", list) &&
+                      !run.push("in", sample(list.front(), 5)) &&
+                      !run.try_push("in", make_bundle_sample({sample(list.front(), 5)})),
+                  run_api_case("push_after_close", "a closed input should answer false for size " +
+                                                       std::to_string(size)));
+        }
+        require_contains(run.last_error(), "input is closed",
+                         run_api_case("push_after_close", "last_error should say why"));
       }
 
       // Nor does it say what an Input takes that its first item says: a smaller first one may

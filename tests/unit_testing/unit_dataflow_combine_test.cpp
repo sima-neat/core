@@ -114,6 +114,8 @@ void what_waits() {
   run.close_input();
   require_pull(run, PullStatus::Closed,
                "stream closed: 1 frame of \"left\" and 1 frame of \"right\" found no partner");
+  require(!run.push("left", item(-1)) && !run.try_push("left", item(9)),
+          "a push after close_input");
   const std::uint64_t dropped = scope.stop().counters.inputs_dropped;
   require(dropped == 3U, "the replaced item and the two left over: " + std::to_string(dropped));
 
