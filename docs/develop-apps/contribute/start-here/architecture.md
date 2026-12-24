@@ -2247,7 +2247,8 @@ in `GstSimaHostMeta.frame-id` across the PCIe/card round trip. The bit pattern
 is opaque and must be restored unchanged in the public completion. The runtime
 owns the model-to-queue registry and aggregates each queue's results; the
 card-side `pcie-pipeline-builder` remains one process and one model graph per
-queue.
+queue. It selects `RunBackend::GStreamer` when it starts, because the Dataflow
+backend has no PCIe source or sink.
 
 The card transport carries an opaque logical correlation token in the
 legacy-named `GstSimaMeta.pcie-buffer-id` field. It encodes the unsigned 32-bit

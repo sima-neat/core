@@ -27,6 +27,8 @@ LLM, VLM 및 ASR 모델에는 [PCIe GenAI API](/develop-apps/development-workflo
 5. `run()` 또는 `pull()`는 출력 텐서를 호스트로 반환합니다.
 6. `close()`는 카드 측 파이프라인을 중지하고 큐를 해제합니다.
 
+카드 측 파이프라인은 GStreamer 백엔드에서 실행됩니다. 호스트 애플리케이션은 백엔드를 선택할 필요가 없습니다.
+
 모델 아카이브는 `build()` 중에 전송됩니다. 추론 페이로드 및 결과는 PCIe 데이터 전송을 사용합니다.
 
 ## 연결 구성

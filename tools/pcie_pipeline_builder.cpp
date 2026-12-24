@@ -1043,6 +1043,9 @@ int run_builder(const CliOptions& opt) {
 int main(int argc, char** argv) {
   try {
     CliOptions opt = parse_cli(argc, argv);
+    // The Dataflow backend has no PCIe source or sink, and ManagedPipeline watches the GStreamer
+    // pipeline itself.
+    simaai::neat::set_backend(simaai::neat::RunBackend::GStreamer);
     simaai::neat::gst_init_once();
     return run_builder(opt);
   } catch (const PciePipelineError& e) {

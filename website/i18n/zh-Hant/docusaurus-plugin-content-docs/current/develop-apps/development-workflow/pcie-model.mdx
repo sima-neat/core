@@ -28,6 +28,8 @@ LLM、VLM 與 ASR 模型請使用 [PCIe GenAI API](/develop-apps/development-wor
 5. `run()` 或 `pull()` 會將輸出張量傳回主機。
 6. `close()` 會停止卡端的管線並釋放佇列。
 
+卡端的管線在 GStreamer 後端上執行。主機應用程式不需要選擇後端。
+
 模型封存檔會在 `build()` 期間傳輸。推論負載和結果會使用 PCIe 資料傳輸。
 
 ## 設定連線

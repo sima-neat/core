@@ -39,6 +39,9 @@ queue:
 5. `run()` or `pull()` returns the output tensors to the host.
 6. `close()` stops the card-side pipeline and releases the queue.
 
+The card-side pipeline runs on the GStreamer backend. The host application has
+no backend to select.
+
 The model archive is transferred during `build()`. Inference payloads and
 results use the PCIe data transport.
 
