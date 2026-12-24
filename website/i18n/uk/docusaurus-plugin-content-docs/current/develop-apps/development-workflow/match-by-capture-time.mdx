@@ -404,6 +404,92 @@ objects = run.pull_result("objects", 1000)
 - Кадр, що надійшов до першого елемента входу з `reuse_last`, результату не дає.
 - Результат має час захоплення та `frame_id` свого кадру. Як `Sample` він не має тривалості: `duration_ns` дорівнює -1.
 
+### Використовуйте дві камери з однією моделлю {#two-cameras}
+
+Модель, що приймає два зображення, наприклад стереомодель, потребує двох кадрів одного моменту. Під’єднайте камеру до кожного входу зображень і задайте в `match_within`, наскільки можуть відрізнятися два часи захоплення:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+Model::Options images;
+images.preprocess.kind = InputKind::Image;
+images.preprocess.normalize.enable = AutoFlag::On; // as the model was trained
+Model stereo(package, images);
+const Graph match = stereo.graph({.match_within = 20ms});
+
+CameraInputOptions left_camera;
+left_camera.camera_name = "cam0"; // the names `cam -l` lists
+CameraInputOptions right_camera;
+right_camera.camera_name = "cam1";
+const auto left = nodes::Output("left"); // the names of the model's inputs
+const auto right = nodes::Output("right");
+
+Graph app;
+app.connect(nodes::CameraInput(left_camera), left).connect(left, match);
+app.connect(nodes::CameraInput(right_camera), right).connect(right, match);
+app.connect(match, nodes::Output("depth"));
+Run run = app.build();
+
+while (true) {
+  const Result<TensorList> depth = run.pull("depth", 1000ms);
+  if (depth) {
+    std::cout << "captured at " << depth->front().stamp().source_time.ns << " ns\n";
+    continue;
+  }
+  std::cerr << depth.error().message << "\n"; // names the camera that sends nothing
+  if (depth.status() != PullStatus::Timeout) {
+    break; // a camera has ended
+  }
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+images = pyneat.ModelOptions()
+images.preprocess.kind = pyneat.InputKind.Image
+images.preprocess.normalize.enable = pyneat.AutoFlag.On  # as the model was trained
+stereo = pyneat.Model(package, images)
+route = pyneat.ModelRouteOptions()
+route.match_within_ms = 20
+match = stereo.graph(route)
+
+left_camera = pyneat.CameraInputOptions()
+left_camera.camera_name = "cam0"  # the names `cam -l` lists
+right_camera = pyneat.CameraInputOptions()
+right_camera.camera_name = "cam1"
+left = pyneat.nodes.output("left")  # the names of the model's inputs
+right = pyneat.nodes.output("right")
+
+app = pyneat.Graph()
+app.connect(pyneat.nodes.camera_input(left_camera), left).connect(left, match)
+app.connect(pyneat.nodes.camera_input(right_camera), right).connect(right, match)
+app.connect(match, pyneat.nodes.output("depth"))
+run = app.build()
+
+while True:
+  depth = run.pull_result("depth", 1000)
+  if depth.ok:
+    print("captured at", depth.value()[0].stamp.source_time.ns, "ns")
+    continue
+  print(depth.error.message)  # names the camera that sends nothing
+  if depth.status != pyneat.PullStatus.Timeout:
+    break  # a camera has ended
+```
+
+</CodeTab>
+</CodeTabs>
+
+- **Якою має бути межа.** Дві камери 30 fps, що працюють незалежно, розходяться щонайбільше на половину періоду, тобто на 16.7 ms: межа 20 ms дає результат для кожної пари кадрів. Для іншої частоти візьміть половину її періоду й додайте кілька мілісекунд. Для камер, які запускає спільний сигнал, достатньо кількох мілісекунд.
+- **Менша межа дає менше результатів.** Незалежні камери повільно зсуваються одна відносно одної. Поки вони розходяться більше ніж на межу, результатів немає, і це може тривати кілька хвилин.
+- **Те, що рухається між двома кадрами**, видно у двох місцях: за швидкості 1 m/s різниця сягає 17 mm. Менша межа не зближує кадри в часі, це робить лише спільний запуск.
+- **Камера, яка нічого не надсилає**, зупиняє результати, а кадри іншої камери відкидаються. Кадр ніколи не поєднується зі старим. Pull, час очікування якого минув, називає цю камеру, а результати відновлюються самі, коли вона знову надсилає кадри. Камера MIPI або USB, яка мовчить дві секунди, вважається завершеною, і `Output` закривається: зберіть граф знову. Камера IP [під’єднується повторно](#when-no-result-comes) згідно зі своїми параметрами.
+- **Камери можуть відрізнятися** розміром і форматом та бути камерами MIPI, USB або IP. Модель читає обидва кадри без копіювання.
+- **Рамки стосуються одного зображення.** Якщо рамки моделі декодуються в графі, обидва зображення повинні мати однаковий розмір, і обидва входи теж; інші `Graph::build` відхиляє. Без `decode_type` ви отримуєте тензори моделі для будь-яких двох зображень.
+- Одну камеру також можна під’єднати до обох входів. З `match_within = 0ms` кожен результат тоді належить одному кадру.
+
 ## Читайте результат за назвою гілки
 
 `result["cloud"]` — це елемент гілки `cloud`. Для іншої назви генерується виняток `std::out_of_range` (у Python — `KeyError`), текст якого перелічує гілки. Список, тобто `*result` у C++ і `result.value()` у Python, містить елементи в тому порядку, у якому ви під’єднали гілки.

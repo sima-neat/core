@@ -24,7 +24,7 @@ SiMa.ai Neat Library のリリースノート。
 ### 取得時刻による対応付け {#v070-match-by-capture-time}
 
 - `Output` は、ブランチを取得時刻で対応付けられるようになりました。`OutputOptions::match_within`（Python では `match_within_ms`）を設定し、2 つから 8 つのブランチを接続して、各結果を `result["cloud"]` のようにブランチ名で読み取ります。ブランチは、push する入力、カメラのフレーム、またはカメラか入力の後ろにあるモデルの結果です。`OutputOptions::reuse_last` には、位置のように最後の項目を再利用するブランチを指定します。対応付けは Dataflow バックエンドで動作し、GStreamer バックエンドでは `Graph::build` が拒否します。[取得時刻でブランチを対応付ける](/develop-apps/development-workflow/match-by-capture-time)を参照してください。
-- 複数の入力を持つモデルも、同じ方法で入力を対応付けられます。`Model::RouteOptions::match_within`（Python では `match_within_ms`）を設定し、`Model::graph(route)` の各入力に `Input` を接続すると、モデルは実行のたびに各入力から項目を 1 つずつ読み取ります。`reuse_last` には、最後の項目を再利用する入力を指定します。画像入力は、カメラのフレームや push した画像も受け取り、モデルがそれらを前処理します。[モデルの入力を対応付ける](/develop-apps/development-workflow/match-by-capture-time#model-inputs)を参照してください。
+- 複数の入力を持つモデルも、同じ方法で入力を対応付けられます。`Model::RouteOptions::match_within`（Python では `match_within_ms`）を設定し、`Model::graph(route)` の各入力に `Input` を接続すると、モデルは実行のたびに各入力から項目を 1 つずつ読み取ります。`reuse_last` には、最後の項目を再利用する入力を指定します。画像入力は、カメラのフレームや push した画像も受け取り、モデルがそれらを前処理します。 2 台のカメラを、1 つのモデルの 2 つの画像入力に接続できます。[2 台のカメラを 1 つのモデルで使う](/develop-apps/development-workflow/match-by-capture-time#two-cameras)を参照してください。[モデルの入力を対応付ける](/develop-apps/development-workflow/match-by-capture-time#model-inputs)を参照してください。
 
 ### 出力の配置 {#v070-output-placement}
 

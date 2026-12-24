@@ -404,6 +404,92 @@ objects = run.pull_result("objects", 1000)
 - `reuse_last` の入力に最初の項目が届く前のフレームからは、結果が得られません。
 - 結果は、そのフレームの取得時刻と `frame_id` を持ちます。`Sample` としての結果に長さはなく、`duration_ns` は -1 です。
 
+### 2 台のカメラを 1 つのモデルで使う {#two-cameras}
+
+ステレオモデルのように 2 つの画像を受け取るモデルには、同じ瞬間の 2 つのフレームが必要です。画像入力ごとにカメラを 1 台接続し、2 つの取得時刻の差をどこまで許すかを `match_within` に設定します。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+Model::Options images;
+images.preprocess.kind = InputKind::Image;
+images.preprocess.normalize.enable = AutoFlag::On; // as the model was trained
+Model stereo(package, images);
+const Graph match = stereo.graph({.match_within = 20ms});
+
+CameraInputOptions left_camera;
+left_camera.camera_name = "cam0"; // the names `cam -l` lists
+CameraInputOptions right_camera;
+right_camera.camera_name = "cam1";
+const auto left = nodes::Output("left"); // the names of the model's inputs
+const auto right = nodes::Output("right");
+
+Graph app;
+app.connect(nodes::CameraInput(left_camera), left).connect(left, match);
+app.connect(nodes::CameraInput(right_camera), right).connect(right, match);
+app.connect(match, nodes::Output("depth"));
+Run run = app.build();
+
+while (true) {
+  const Result<TensorList> depth = run.pull("depth", 1000ms);
+  if (depth) {
+    std::cout << "captured at " << depth->front().stamp().source_time.ns << " ns\n";
+    continue;
+  }
+  std::cerr << depth.error().message << "\n"; // names the camera that sends nothing
+  if (depth.status() != PullStatus::Timeout) {
+    break; // a camera has ended
+  }
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+images = pyneat.ModelOptions()
+images.preprocess.kind = pyneat.InputKind.Image
+images.preprocess.normalize.enable = pyneat.AutoFlag.On  # as the model was trained
+stereo = pyneat.Model(package, images)
+route = pyneat.ModelRouteOptions()
+route.match_within_ms = 20
+match = stereo.graph(route)
+
+left_camera = pyneat.CameraInputOptions()
+left_camera.camera_name = "cam0"  # the names `cam -l` lists
+right_camera = pyneat.CameraInputOptions()
+right_camera.camera_name = "cam1"
+left = pyneat.nodes.output("left")  # the names of the model's inputs
+right = pyneat.nodes.output("right")
+
+app = pyneat.Graph()
+app.connect(pyneat.nodes.camera_input(left_camera), left).connect(left, match)
+app.connect(pyneat.nodes.camera_input(right_camera), right).connect(right, match)
+app.connect(match, pyneat.nodes.output("depth"))
+run = app.build()
+
+while True:
+  depth = run.pull_result("depth", 1000)
+  if depth.ok:
+    print("captured at", depth.value()[0].stamp.source_time.ns, "ns")
+    continue
+  print(depth.error.message)  # names the camera that sends nothing
+  if depth.status != pyneat.PullStatus.Timeout:
+    break  # a camera has ended
+```
+
+</CodeTab>
+</CodeTabs>
+
+- **制限の決め方。** 同期せずに動作する 2 台の 30 fps カメラでは、時刻の差は最大で周期の半分、16.7 ms です。20 ms に設定すると、フレームのすべての組から結果が得られます。別のフレームレートでは、周期の半分に数ミリ秒を加えてください。共通の信号でトリガーするカメラなら、数ミリ秒で十分です。
+- **制限を小さくすると、結果が減ります。** 同期していないカメラの時刻の差は、ゆっくりと変化します。差が制限より大きい間は結果が得られず、それが数分続くこともあります。
+- **2 つのフレームの間に動いたもの**は、別々の位置に写ります。1 m/s で動く場合、最大で 17 mm ずれます。制限を小さくしてもフレームの時刻は近づきません。近づけられるのは、共通のトリガーだけです。
+- **フレームを送らないカメラ**があると結果は止まり、もう 1 台のカメラのフレームは破棄されます。フレームが古いフレームと組になることはありません。タイムアウトした pull はそのカメラの名前を示し、カメラが再び送り始めると、結果も自動的に再開します。MIPI カメラまたは USB カメラが 2 秒間何も送らないと、そのカメラは終了したとみなされ、`Output` も閉じます。その場合は、グラフをもう一度ビルドしてください。IP カメラは、オプションに従って[再接続します](#when-no-result-comes)。
+- **カメラごとにサイズとフォーマットが異なっていてもかまいません。** MIPI、USB、IP のどのカメラも使用できます。モデルは両方のフレームをコピーせずに読み取ります。
+- **ボックスは 1 つの画像を基準にします。** モデルのボックスをグラフ内でデコードする場合は、2 つの画像が同じサイズで、2 つの入力も同じサイズでなければなりません。それ以外は `Graph::build` が拒否します。`decode_type` を設定しなければ、どの 2 つの画像からでもモデルのテンソルが得られます。
+- 1 台のカメラを両方の入力に接続することもできます。`match_within = 0ms` に設定すると、各結果は 1 つのフレームから得られます。
+
 ## 結果をブランチ名で読み取る
 
 `result["cloud"]` はブランチ `cloud` の項目です。別の名前を指定すると `std::out_of_range`（Python では `KeyError`）が送出され、そのメッセージにブランチの一覧が示されます。リスト（C++ では `*result`、Python では `result.value()`）には、ブランチを接続した順に項目が並びます。

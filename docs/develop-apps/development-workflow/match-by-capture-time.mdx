@@ -404,6 +404,92 @@ objects = run.pull_result("objects", 1000)
 - A frame that comes before the first item of an input in `reuse_last` gives no result.
 - A result has the capture time and the `frame_id` of its frame. As a `Sample` it has no duration: `duration_ns` is -1.
 
+### Use two cameras with one model {#two-cameras}
+
+A model that takes two images, such as a stereo model, needs two frames of the same moment. Connect a camera to each image input, and set `match_within` to how far apart the two capture times may be:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+Model::Options images;
+images.preprocess.kind = InputKind::Image;
+images.preprocess.normalize.enable = AutoFlag::On; // as the model was trained
+Model stereo(package, images);
+const Graph match = stereo.graph({.match_within = 20ms});
+
+CameraInputOptions left_camera;
+left_camera.camera_name = "cam0"; // the names `cam -l` lists
+CameraInputOptions right_camera;
+right_camera.camera_name = "cam1";
+const auto left = nodes::Output("left"); // the names of the model's inputs
+const auto right = nodes::Output("right");
+
+Graph app;
+app.connect(nodes::CameraInput(left_camera), left).connect(left, match);
+app.connect(nodes::CameraInput(right_camera), right).connect(right, match);
+app.connect(match, nodes::Output("depth"));
+Run run = app.build();
+
+while (true) {
+  const Result<TensorList> depth = run.pull("depth", 1000ms);
+  if (depth) {
+    std::cout << "captured at " << depth->front().stamp().source_time.ns << " ns\n";
+    continue;
+  }
+  std::cerr << depth.error().message << "\n"; // names the camera that sends nothing
+  if (depth.status() != PullStatus::Timeout) {
+    break; // a camera has ended
+  }
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+images = pyneat.ModelOptions()
+images.preprocess.kind = pyneat.InputKind.Image
+images.preprocess.normalize.enable = pyneat.AutoFlag.On  # as the model was trained
+stereo = pyneat.Model(package, images)
+route = pyneat.ModelRouteOptions()
+route.match_within_ms = 20
+match = stereo.graph(route)
+
+left_camera = pyneat.CameraInputOptions()
+left_camera.camera_name = "cam0"  # the names `cam -l` lists
+right_camera = pyneat.CameraInputOptions()
+right_camera.camera_name = "cam1"
+left = pyneat.nodes.output("left")  # the names of the model's inputs
+right = pyneat.nodes.output("right")
+
+app = pyneat.Graph()
+app.connect(pyneat.nodes.camera_input(left_camera), left).connect(left, match)
+app.connect(pyneat.nodes.camera_input(right_camera), right).connect(right, match)
+app.connect(match, pyneat.nodes.output("depth"))
+run = app.build()
+
+while True:
+  depth = run.pull_result("depth", 1000)
+  if depth.ok:
+    print("captured at", depth.value()[0].stamp.source_time.ns, "ns")
+    continue
+  print(depth.error.message)  # names the camera that sends nothing
+  if depth.status != pyneat.PullStatus.Timeout:
+    break  # a camera has ended
+```
+
+</CodeTab>
+</CodeTabs>
+
+- **What the limit should be.** Two 30 fps cameras that run freely are up to half a period apart, 16.7 ms: 20 ms gives a result for every pair of frames. At another rate, take half its period and a few milliseconds more. For cameras that a common signal triggers, a few milliseconds are enough.
+- **A smaller limit gives fewer results.** Free-running cameras drift slowly against each other. While they are further apart than the limit, no result comes, which can last for minutes.
+- **What moves between the two frames** is seen at two places: at 1 m/s, up to 17 mm apart. A smaller limit does not bring the frames closer together, only a common trigger does.
+- **A camera that sends nothing** stops the results, and the other camera's frames are dropped. A frame is never paired with an old one. A pull that times out names the silent camera, and the results go on by themselves when it sends again. A MIPI or USB camera that stays silent for two seconds has ended, and so has the `Output`: build the graph again. An IP camera [reconnects](#when-no-result-comes) as its options say.
+- **The cameras may differ** in size and format, and may be MIPI, USB or IP cameras. The model reads both frames without a copy.
+- **Boxes refer to one image.** When the model's boxes are decoded in the graph, both images need the same size, and both inputs too; `Graph::build` refuses others. Without `decode_type` you get the model's tensors for any two images.
+- One camera can also feed both inputs. With `match_within = 0ms`, each result is then of one frame.
+
 ## Read a result by branch name
 
 `result["cloud"]` is the item of the branch `cloud`. Another name throws `std::out_of_range` (Python: `KeyError`), and the text lists the branches. The list, `*result` in C++ and `result.value()` in Python, holds the items in the order you connected the branches.

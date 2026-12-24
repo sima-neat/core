@@ -24,7 +24,7 @@ SiMa.ai Neat Library 的版本資訊。
 ### 依擷取時間匹配 {#v070-match-by-capture-time}
 
 - `Output` 可以依擷取時間匹配其分支。請設定 `OutputOptions::match_within`（Python 為 `match_within_ms`），連接二到八個分支，並依分支名稱讀取每個結果：`result["cloud"]`。分支可以是您 push 資料的輸入、攝影機的影格，或攝影機或輸入後方模型的結果。`OutputOptions::reuse_last` 用於指定會重複使用最後一個項目的分支，例如位置。匹配在 Dataflow 後端上執行；在 GStreamer 後端上，`Graph::build` 會拒絕它。請參閱[依擷取時間匹配分支](/develop-apps/development-workflow/match-by-capture-time)。
-- 具有多個輸入的模型也能以相同方式匹配其輸入。請設定 `Model::RouteOptions::match_within`（Python 為 `match_within_ms`），並將 `Input` 連接到 `Model::graph(route)` 的每個輸入，模型每次執行時就會從每個輸入讀取一個項目。`reuse_last` 用於指定會重複使用最後一個項目的輸入。影像輸入也可以接收攝影機的影格或您 push 的影像，並由模型準備。請參閱[匹配模型的輸入](/develop-apps/development-workflow/match-by-capture-time#model-inputs)。
+- 具有多個輸入的模型也能以相同方式匹配其輸入。請設定 `Model::RouteOptions::match_within`（Python 為 `match_within_ms`），並將 `Input` 連接到 `Model::graph(route)` 的每個輸入，模型每次執行時就會從每個輸入讀取一個項目。`reuse_last` 用於指定會重複使用最後一個項目的輸入。影像輸入也可以接收攝影機的影格或您 push 的影像，並由模型準備。兩部攝影機可以連接到同一個模型的兩個影像輸入；請參閱[以一個模型使用兩部攝影機](/develop-apps/development-workflow/match-by-capture-time#two-cameras)。請參閱[匹配模型的輸入](/develop-apps/development-workflow/match-by-capture-time#model-inputs)。
 
 ### 輸出配置 {#v070-output-placement}
 

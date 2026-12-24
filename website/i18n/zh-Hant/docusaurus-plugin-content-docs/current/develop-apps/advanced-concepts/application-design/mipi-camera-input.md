@@ -255,6 +255,8 @@ neat::TensorList frame = run.pull("left", std::chrono::milliseconds(5000)).value
 
 若要以同一個模型處理兩台相機，請如[將多台攝影機接入同一個模型](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend)所述，將每個 `CameraInput` 連接到同一個模型圖；每個結果的 `Sample::stream_id` 會標示其相機。在 Dataflow 後端上，這些相機的大小與格式可以不同，也可以是 USB 或 IP 攝影機。
 
+若一個模型要同時接收每台相機的一個影格（例如立體視覺模型），請參閱[以一個模型使用兩部攝影機](/develop-apps/development-workflow/match-by-capture-time#two-cameras)。
+
 ## 選擇正確的記憶體模式
 
 本節適用於 GStreamer 後端。在 Dataflow 後端上，相機會直接擷取到裝置記憶體而不複製，`allow_cpu_fallback` 沒有作用。

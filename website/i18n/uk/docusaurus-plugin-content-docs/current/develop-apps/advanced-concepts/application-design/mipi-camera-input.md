@@ -255,6 +255,8 @@ neat::TensorList frame = run.pull("left", std::chrono::milliseconds(5000)).value
 
 Щоб запустити одну модель на обох камерах, під’єднайте кожен `CameraInput` до того самого графа моделі, як описано в розділі [Кілька камер в одну модель](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend); `Sample::stream_id` кожного результату називає його камеру. На бекенді Dataflow камери можуть відрізнятися розміром і форматом, а також бути USB- чи IP-камерами.
 
+Якщо одна модель приймає по кадру з кожної камери, як стереомодель, див. [Використовуйте дві камери з однією моделлю](/develop-apps/development-workflow/match-by-capture-time#two-cameras).
+
 ## Вибір правильного режиму пам’яті
 
 Цей розділ стосується бекенду GStreamer. На бекенді Dataflow камера захоплює кадри в пам’ять пристрою без копіювання, а `allow_cpu_fallback` ні на що не впливає.

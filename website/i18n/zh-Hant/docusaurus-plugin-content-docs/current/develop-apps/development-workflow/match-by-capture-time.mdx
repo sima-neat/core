@@ -404,6 +404,92 @@ objects = run.pull_result("objects", 1000)
 - 在 `reuse_last` 中某個輸入的第一個項目之前到達的影格，不會產生結果。
 - 結果帶有其影格的擷取時間與 `frame_id`。以 `Sample` 取得時沒有持續時間：`duration_ns` 為 -1。
 
+### 以一個模型使用兩部攝影機 {#two-cameras}
+
+接收兩張影像的模型（例如立體視覺模型）需要同一時刻的兩個影格。請將一部攝影機連接到每個影像輸入，並以 `match_within` 設定兩個擷取時間最多可以相差多少：
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+Model::Options images;
+images.preprocess.kind = InputKind::Image;
+images.preprocess.normalize.enable = AutoFlag::On; // as the model was trained
+Model stereo(package, images);
+const Graph match = stereo.graph({.match_within = 20ms});
+
+CameraInputOptions left_camera;
+left_camera.camera_name = "cam0"; // the names `cam -l` lists
+CameraInputOptions right_camera;
+right_camera.camera_name = "cam1";
+const auto left = nodes::Output("left"); // the names of the model's inputs
+const auto right = nodes::Output("right");
+
+Graph app;
+app.connect(nodes::CameraInput(left_camera), left).connect(left, match);
+app.connect(nodes::CameraInput(right_camera), right).connect(right, match);
+app.connect(match, nodes::Output("depth"));
+Run run = app.build();
+
+while (true) {
+  const Result<TensorList> depth = run.pull("depth", 1000ms);
+  if (depth) {
+    std::cout << "captured at " << depth->front().stamp().source_time.ns << " ns\n";
+    continue;
+  }
+  std::cerr << depth.error().message << "\n"; // names the camera that sends nothing
+  if (depth.status() != PullStatus::Timeout) {
+    break; // a camera has ended
+  }
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+images = pyneat.ModelOptions()
+images.preprocess.kind = pyneat.InputKind.Image
+images.preprocess.normalize.enable = pyneat.AutoFlag.On  # as the model was trained
+stereo = pyneat.Model(package, images)
+route = pyneat.ModelRouteOptions()
+route.match_within_ms = 20
+match = stereo.graph(route)
+
+left_camera = pyneat.CameraInputOptions()
+left_camera.camera_name = "cam0"  # the names `cam -l` lists
+right_camera = pyneat.CameraInputOptions()
+right_camera.camera_name = "cam1"
+left = pyneat.nodes.output("left")  # the names of the model's inputs
+right = pyneat.nodes.output("right")
+
+app = pyneat.Graph()
+app.connect(pyneat.nodes.camera_input(left_camera), left).connect(left, match)
+app.connect(pyneat.nodes.camera_input(right_camera), right).connect(right, match)
+app.connect(match, pyneat.nodes.output("depth"))
+run = app.build()
+
+while True:
+  depth = run.pull_result("depth", 1000)
+  if depth.ok:
+    print("captured at", depth.value()[0].stamp.source_time.ns, "ns")
+    continue
+  print(depth.error.message)  # names the camera that sends nothing
+  if depth.status != pyneat.PullStatus.Timeout:
+    break  # a camera has ended
+```
+
+</CodeTab>
+</CodeTabs>
+
+- **如何選擇限制。** 兩部各自運作的 30 fps 攝影機最多相差半個週期，即 16.7 ms：設為 20 ms 時，每一對影格都會產生結果。若為其他影格率，請取其週期的一半再加上幾毫秒。若攝影機由共同的訊號觸發，幾毫秒就足夠。
+- **限制越小，結果越少。** 各自運作的攝影機，其時間差會緩慢變化。當時間差大於限制時，就不會有結果，這種情況可能持續數分鐘。
+- **在兩個影格之間移動的物體**會出現在兩個位置：以 1 m/s 移動時，最多相差 17 mm。縮小限制並不會讓兩個影格的時間更接近，只有共同觸發才可以。
+- **不傳送影格的攝影機**會使結果停止，另一部攝影機的影格則會被捨棄。影格絕不會與舊的影格配對。逾時的 pull 會指出該攝影機的名稱；當它再次傳送影格時，結果會自動恢復。MIPI 或 USB 攝影機若兩秒沒有傳送影格，即視為已結束，`Output` 也會關閉：請重新建置圖。IP 攝影機則會依其選項[重新連線](#when-no-result-comes)。
+- **兩部攝影機可以不同**，包括大小與格式，也可以是 MIPI、USB 或 IP 攝影機。模型不需複製即可讀取兩個影格。
+- **方框以一張影像為準。** 若模型的方框在圖中解碼，兩張影像的大小必須相同，兩個輸入的大小也必須相同；否則 `Graph::build` 會拒絕。若未設定 `decode_type`，則任何兩張影像都能取得模型的張量。
+- 一部攝影機也可以連接到兩個輸入。設定 `match_within = 0ms` 時，每個結果都來自同一個影格。
+
 ## 依分支名稱讀取結果
 
 `result["cloud"]` 是分支 `cloud` 的項目。使用其他名稱會擲出 `std::out_of_range`（Python 為 `KeyError`），其文字會列出各分支。清單（C++ 為 `*result`，Python 為 `result.value()`）依您連接分支的順序存放項目。
