@@ -1201,11 +1201,11 @@ private:
     const DataflowInputPort::Bound* const bound = port.bound();
     const bool own = !stage && (!bound || !dataflow_says_bound(bound->binding, pushed.tensors));
     std::optional<DataflowAttributes::Item> item =
-        DataflowAttributes::Item::of(pushed.tensors, pushed.sample, port.fan_out(), own,
-                                     codec::proposed_frame_id(pushed.proposal, stage));
+        DataflowAttributes::Item::of(pushed.tensors, pushed.sample, port.fan_out(), own);
     if (!item) [[likely]] {
       return publish_item(port, pushed);
     }
+    item->frame_id = codec::proposed_frame_id(pushed.proposal, stage);
     pushed.key = attributes_.keep(port.index(), std::move(*item));
     try {
       if (publish_item(port, pushed)) {

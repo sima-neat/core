@@ -417,18 +417,21 @@ void first_item(sima_test::Reference& ref) {
       "first item", dequant(), [](int f) { return TensorList{int8({1, 8, 8, 4}, f)}; }, ref, {},
       /*seeded=*/false);
   frames("first item, several tensors", voxelizer(), points, ref, {}, /*seeded=*/false);
-  // With attributes and no number of its own: every item takes the next one, the first item too.
+  // Without a number of its own, with attributes and then without: every item takes the next one of
+  // the process, the first item too, and no more than that one.
   Run run = line({dequant()}).build();
   std::int64_t before = 0;
-  for (int f = 0; f < 3; ++f) {
+  for (int f = 0; f < 6; ++f) {
     Sample s = make_tensor_sample("in", int8({1, 8, 8, 4}, f));
-    s.attributes["frame"] = std::to_string(f);
+    if (f < 3) {
+      s.attributes["frame"] = std::to_string(f);
+    }
     require(run.push("in", s) && run.pull("out", 20000, s) == PullStatus::Ok,
             "first item: numbers");
     require(s.frame_id >= 0 && (f == 0 || s.frame_id == before + 1), "first item: one number each");
     before = s.frame_id;
     // GStreamer returns no attributes behind a Node.
-    require(!sima_test::on_dataflow() || s.attributes["frame"] == std::to_string(f),
+    require(!sima_test::on_dataflow() || f >= 3 || s.attributes["frame"] == std::to_string(f),
             "first item: its attributes");
   }
   run.close();

@@ -681,8 +681,10 @@ DataflowPushOutcome DataflowInputPort::into_combine(Bound& b, const DataflowPush
   }
   const bool own =
       !config_.model && !config_.node && !dataflow_says_bound(b.binding, pushed.tensors);
-  item->facts = DataflowAttributes::Item::of(pushed.tensors, pushed.sample, /*shared=*/true, own,
-                                             stamp.frame_id);
+  item->facts = DataflowAttributes::Item::of(pushed.tensors, pushed.sample, /*shared=*/true, own);
+  if (item->facts) {
+    item->facts->frame_id = stamp.frame_id;
+  }
   item->table = match_run_->attributes;
   item->wrappable = wrappable;
   for (Tensor& tensor : item->tensors) {

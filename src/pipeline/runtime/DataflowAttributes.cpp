@@ -24,7 +24,7 @@ std::int64_t ordinal_of(std::int64_t key) noexcept {
 
 std::optional<DataflowAttributes::Item>
 DataflowAttributes::Item::of(std::span<const Tensor> tensors, const Sample* pushed, bool shared,
-                             bool own, std::int64_t frame_id) {
+                             bool own) {
   const auto facts = std::find_if(tensors.begin(), tensors.end(), [](const Tensor& tensor) {
     return tensor.semantic.preprocess.has_value();
   });
@@ -35,7 +35,7 @@ DataflowAttributes::Item::of(std::span<const Tensor> tensors, const Sample* push
   if (!said && !own && facts == tensors.end()) [[likely]] {
     return std::nullopt;
   }
-  Item item{.frame_id = frame_id, .shared = shared};
+  Item item{.shared = shared};
   if (pushed) {
     item.attributes = pushed->attributes;
     item.dts_ns = pushed->dts_ns;
