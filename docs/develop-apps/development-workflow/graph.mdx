@@ -691,7 +691,7 @@ Both C++ and Python expose these fields on `GraphLinkOptions`, which is passed t
 | `policy` | The link needs latest-frame freshness per stream. |
 | `queue_depth` | Compatibility field. `RealtimeLatestByStream` reserves it and always retains one pending sample per stream. |
 | `stream_id` | The upstream fragment does not stamp `Sample::stream_id`, but this link represents one stable stream. |
-| `max_inflight_per_stream` | A realtime-by-stream link carries raw decoder-backed samples and needs an explicit downstream admission cap per stream. The field default is `-1`; Core uses `4`. Fused source lowering applies the resolved value to the corresponding mux stream. |
+| `max_inflight_per_stream` | A realtime-by-stream link carries raw decoder-backed samples and needs an explicit downstream admission cap per stream. The field default is `-1`; Core uses `4`. Fused source lowering applies the resolved value to the corresponding mux stream. Otherwise, when the graph starts, Core sizes the zero-copy output buffers of the fragment that feeds this link for the frames the link can hold. A higher cap can therefore raise the accelerator output memory of that fragment. |
 | `max_inflight_total` | A realtime-by-stream link needs a hard global cap across streams. The field default is `-1`; without an env override, Core derives `min(max_inflight_per_stream * stream_count, 8)`. |
 
 :::caution Upgrade preview applications and saved graphs

@@ -40,6 +40,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
@@ -1698,6 +1699,576 @@ void require_owned_sibling_bypasses_dsp_loan_gate(int depth, int expected) {
           "releasing a DSP loan must recover the queued output");
 }
 
+// Starts a graph whose producer fragments feed RealtimeLatestByStream links, then checks that the
+// compiled topology keeps each producer a separate graph-internal segment with a loan gate.
+struct RealtimeLoanGraph {
+  enum class Producers {
+    Inputs,  // Two pushed Input + Queue fragments joined into one Output.
+    Mixed,   // A seeded Input + Queue and a self-driven videotestsrc + Queue, joined the same way.
+    Combine, // Two videotestsrc + Queue fragments joined by a RoundRobin graphs::Combine.
+    FanOut,  // One seeded Input + Queue fragment feeding "detections" and "preview".
+  };
+
+  static simaai::neat::GraphLinkOptions realtime(int per_stream = -1, int total = -1) {
+    simaai::neat::GraphLinkOptions options;
+    options.policy = simaai::neat::GraphLinkPolicy::RealtimeLatestByStream;
+    options.max_inflight_per_stream = per_stream;
+    options.max_inflight_total = total;
+    return options;
+  }
+
+  struct Spec {
+    simaai::neat::RunPreset preset = simaai::neat::RunPreset::Realtime;
+    std::optional<int> depth{};
+    simaai::neat::RunMode mode = simaai::neat::RunMode::Async;
+    Producers producers = Producers::Inputs;
+    // The first producer's edge, or the FanOut's "detections" branch.
+    simaai::neat::GraphLinkOptions link = realtime();
+    // The second producer's edge; defaults to link.
+    std::optional<simaai::neat::GraphLinkOptions> second_link{};
+    simaai::neat::OutputOptions preview = simaai::neat::OutputOptions::Latest();
+    simaai::neat::GraphLinkOptions preview_link{};
+  };
+
+  ScopedEnv synchronous_teardown{"SIMA_GST_TEARDOWN_DEFER_NO_FLUSH", "0"};
+  ScopedEnv no_async_teardown{"SIMA_GST_TEARDOWN_ASYNC", "0"};
+  std::shared_ptr<simaai::neat::runtime::RunCore> parent;
+  std::vector<std::shared_ptr<simaai::neat::runtime::RunCore>> producers;
+
+  ~RealtimeLoanGraph() {
+    if (parent)
+      parent->close();
+  }
+
+  void start(const Spec& spec) {
+    using namespace simaai::neat;
+    using Kind = runtime::DownstreamTarget::Kind;
+    constexpr auto latest = GraphLinkPolicy::RealtimeLatestByStream;
+    gst_init(nullptr, nullptr);
+
+    // Two sources joined directly into one Output are fused into one mux and leave no producer
+    // segment, so each direct fan-in keeps a pushed producer.
+    const auto make_producer = [&](const std::string& name, bool pushed) {
+      Graph producer(name);
+      if (pushed) {
+        producer.add(nodes::Input(name));
+      } else {
+        producer.add(nodes::Custom("videotestsrc num-buffers=1 pattern=black ! "
+                                   "video/x-raw,format=RGB,width=32,height=24,framerate=30/1",
+                                   InputRole::Source));
+      }
+      producer.add(nodes::Queue());
+      if (spec.producers == Producers::Combine)
+        producer.add(nodes::Output(name));
+      return producer;
+    };
+
+    Graph app;
+    Graph detections("detections");
+    if (spec.producers != Producers::Combine)
+      detections.add(nodes::Output("detections", OutputOptions::EveryFrame(4)));
+    const auto connect = [&](const Graph& from, const Graph& to, const GraphLinkOptions& link) {
+      if (link.policy == GraphLinkPolicy::Default)
+        app.connect(from, to);
+      else
+        app.connect(from, to, link);
+    };
+    const auto first = make_producer("left", spec.producers != Producers::Combine);
+    if (spec.producers == Producers::FanOut) {
+      Graph preview("preview");
+      preview.add(nodes::Output("preview", spec.preview));
+      connect(first, detections, spec.link);
+      connect(first, preview, spec.preview_link);
+    } else {
+      const auto second = make_producer("right", spec.producers == Producers::Inputs);
+      if (spec.producers == Producers::Combine)
+        detections = graphs::Combine({"left", "right"}, "detections", CombinePolicy::RoundRobin);
+      connect(first, detections, spec.link);
+      connect(second, detections, spec.second_link.value_or(spec.link));
+    }
+
+    RunOptions options;
+    options.preset = spec.preset;
+    options.output_memory = OutputMemory::ZeroCopy;
+    if (spec.depth)
+      options.queue_depth = *spec.depth;
+    const auto frame =
+        sample_from_tensors({make_color_tensor(32, 24, ImageSpec::PixelFormat::RGB, 0x29)});
+    std::optional<Sample> seed;
+    if (spec.producers == Producers::Mixed || spec.producers == Producers::FanOut)
+      seed = frame;
+    auto plan = runtime::compile_public_graph(app, options, seed);
+    runtime::RunCoreStartOptions start_options;
+    start_options.run_options = options;
+    start_options.mode = spec.mode;
+    start_options.graph_options =
+        runtime::graph_runtime_options_from_run_options(options, {}, spec.mode);
+    start_options.allow_startup_preflight = false;
+    start_options.seed = std::move(seed);
+    parent = runtime::RunCore::start(std::move(plan), std::move(start_options));
+    if (!parent || !parent->graph_execution_ || parent->graph_execution().plan.edges.empty())
+      throw std::runtime_error("fixture bypassed graph startup or produced no runtime edges");
+    if (spec.producers == Producers::Inputs) {
+      // Two pushed producers have no default input to seed; each first push builds its segment.
+      for (const char* name : {"left", "right"})
+        if (!parent->push_named_samples(name, frame))
+          throw std::runtime_error(std::string("first push to ") + name + " failed");
+      for (int i = 0; i < 2; ++i) {
+        Sample delivered;
+        PullError error;
+        if (parent->pull_named_output("detections", 5000, delivered, &error) != PullStatus::Ok)
+          throw std::runtime_error("first pushed frame was not delivered: " + error.message);
+      }
+    }
+
+    const auto& execution = parent->graph_execution();
+    const auto& compiled = execution.plan;
+    std::optional<graph::NodeId> fanout;
+    std::optional<graph::NodeId> scheduler;
+    std::ostringstream topology;
+    topology << "stages=";
+    for (const auto& stage : compiled.stage_nodes) {
+      if (!stage.node)
+        continue;
+      topology << stage.node->kind() << "(" << stage.node_id << ") ";
+      if (stage.node->kind() == "FanOut")
+        fanout = stage.node_id;
+      if (stage.node->kind() == "StreamScheduler")
+        scheduler = stage.node_id;
+    }
+    topology << "edges=";
+    for (const auto& edge : compiled.edges)
+      topology << "[" << edge.from << "->" << edge.to
+               << (edge.link_options.policy == latest ? " realtime] " : " default] ");
+    topology << "links=";
+    for (const auto& link : execution.realtime_links)
+      topology << static_cast<int>(link->downstream().kind) << ":" << link->downstream().index
+               << " ";
+    const auto check = [&](bool ok, const std::string& message) {
+      if (!ok)
+        throw std::runtime_error(message + "; found " + topology.str());
+    };
+
+    for (const auto& pipe : execution.pipelines) {
+      if (!pipe || !pipe->seg.boundary.graph_internal_output)
+        continue;
+      check(pipe->run_core && pipe->run_core->holder_loan_gate,
+            "internal producer did not start with a holder loan gate");
+      check(pipe->seg.output_edges.size() == 1U, "expected one lowered producer edge");
+      const auto& edge = compiled.edges.at(pipe->seg.output_edges.front());
+      if (spec.producers == Producers::FanOut) {
+        check(fanout && edge.to == *fanout && edge.link_options.policy == GraphLinkPolicy::Default,
+              "expected a Default producer-to-FanOut trunk");
+      } else {
+        check(edge.link_options.policy == latest, "expected a realtime producer edge");
+        if (spec.producers == Producers::Combine)
+          check(scheduler && edge.to == *scheduler, "producer edge must enter StreamScheduler");
+      }
+      producers.push_back(pipe->run_core);
+    }
+    const std::size_t producer_count = spec.producers == Producers::FanOut ? 1U : 2U;
+    check(producers.size() == producer_count,
+          "expected " + std::to_string(producer_count) + " internal producers");
+    check(fanout.has_value() == (spec.producers == Producers::FanOut), "unexpected FanOut");
+
+    // Each producer edge, or FanOut branch, reaches the link its policy asks for.
+    std::size_t expected_links = 0;
+    switch (spec.producers) {
+    case Producers::Inputs:
+    case Producers::Mixed:
+      expected_links = 1;
+      break;
+    case Producers::Combine:
+      // One link per scheduler input port, plus the scheduler's own realtime edge to its Output.
+      expected_links = 3;
+      break;
+    case Producers::FanOut:
+      expected_links =
+          (spec.link.policy == latest ? 1U : 0U) + (spec.preview_link.policy == latest ? 1U : 0U);
+      for (const auto& [name, policy] : {std::pair{"detections", spec.link.policy},
+                                         std::pair{"preview", spec.preview_link.policy}}) {
+        const auto output = compiled.named_outputs.find(name);
+        check(output != compiled.named_outputs.end() &&
+                  std::count_if(compiled.edges.begin(), compiled.edges.end(),
+                                [&](const auto& edge) {
+                                  return edge.from == *fanout && edge.to == output->second.node &&
+                                         edge.link_options.policy == policy;
+                                }) == 1,
+              std::string("unexpected FanOut branch policy for ") + name);
+      }
+      break;
+    }
+    check(execution.realtime_links.size() == expected_links,
+          "expected " + std::to_string(expected_links) + " realtime links");
+    std::size_t scheduler_links = 0;
+    std::size_t sink_links = 0;
+    for (const auto& link : execution.realtime_links) {
+      const auto& target = link->downstream();
+      if (target.kind == Kind::StageGroup && scheduler &&
+          execution.stage_groups.at(target.index).node_id == *scheduler)
+        ++scheduler_links;
+      else if (target.kind == Kind::GraphSink)
+        ++sink_links;
+    }
+    const std::size_t expected_scheduler_links = spec.producers == Producers::Combine ? 2U : 0U;
+    check(scheduler_links == expected_scheduler_links &&
+              sink_links == expected_links - expected_scheduler_links,
+          "expected " + std::to_string(expected_scheduler_links) +
+              " realtime links into StreamScheduler and the rest into the graph sink");
+    if (spec.mode == RunMode::Sync)
+      check(parent->graph_options.edge_queue == 1U, "Sync must resolve an edge queue of one");
+    // The link publishes a frame before it counts it, so a pulled startup frame may be uncounted.
+    if (spec.producers == Producers::Inputs)
+      wait_for("counting both startup frames", [&] { return stats().scheduled == 2U; });
+  }
+
+  // A device frame as the first producer emits it. Frames pushed through an Input carry its name
+  // as stream id, which the realtime link needs to key the frame's admission credit.
+  static simaai::neat::Sample pushed_frame(int id) {
+    auto sample = make_legacy_device_gst_sample(id);
+    sample.stream_id = "left";
+    return sample;
+  }
+
+  void inject(simaai::neat::Sample sample) const {
+    auto& pipeline = producers.front()->pipeline;
+    {
+      std::lock_guard lock(pipeline.out_mu);
+      pipeline.out_queue.push_back(std::move(sample));
+    }
+    pipeline.out_cv.notify_all();
+  }
+
+  bool output_empty() const {
+    auto& pipeline = producers.front()->pipeline;
+    std::lock_guard lock(pipeline.out_mu);
+    return pipeline.out_queue.empty();
+  }
+
+  simaai::neat::runtime::RealtimeLatestLink::Stats stats() const {
+    return parent->graph_execution().realtime_links.front()->stats();
+  }
+
+  std::string state() const {
+    const auto& gate = producers.front()->holder_loan_gate;
+    const auto link = stats();
+    std::ostringstream message;
+    message << "gate inflight=" << gate->inflight() << ", credit_limit=" << gate->credit_limit()
+            << ", out_queue.empty=" << output_empty() << ", link offered=" << link.offered
+            << ", scheduled=" << link.scheduled << ", overwritten=" << link.overwritten
+            << ", ready=" << link.ready << ", credit_inflight=" << link.credit_inflight
+            << ", credit_limit=" << link.credit_limit
+            << ", no_credit_skips=" << link.no_credit_skips
+            << ", dispatch_failed=" << link.dispatch_failed
+            << ", credit_registered=" << link.credit_registered
+            << ", released_by_output=" << link.credit_released_by_output
+            << ", released_without_output=" << link.credit_released_without_output
+            << ", missing_key=" << link.credit_missing_key;
+    return message.str();
+  }
+
+  template <class Predicate> void wait_for(const std::string& step, Predicate&& ready) const {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!ready()) {
+      if (std::chrono::steady_clock::now() >= deadline)
+        throw std::runtime_error(step + " timed out, " + state());
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+};
+
+// Each producer's loan window covers what its realtime links can hold of it, while the public
+// output gate keeps its own formula. Failing rows are collected and reported together.
+void require_realtime_links_size_producer_loan_windows() {
+  using namespace simaai::neat;
+  using Fixture = RealtimeLoanGraph;
+  using Producers = Fixture::Producers;
+  // Expected windows use the total cap Core derives, not one set by the environment.
+  ScopedEnv derived_total("SIMA_GRAPH_REALTIME_CREDIT_MAX_INFLIGHT_GLOBAL", nullptr);
+  std::vector<std::string> failures;
+
+  const auto check = [&](const std::string& row, int expected, const Fixture::Spec& spec = {}) {
+    const std::string prefix = "row " + row + ": ";
+    try {
+      Fixture fixture;
+      fixture.start(spec);
+      for (std::size_t i = 0; i < fixture.producers.size(); ++i) {
+        const auto& producer = fixture.producers[i];
+        const auto& stream = producer->pipeline.stream_opt;
+        const int arity = stream.holder_loan_per_sample_arity;
+        const int credits = producer->holder_loan_gate->credit_limit();
+        if (!stream.holder_loan_credits_auto || stream.copy_output || arity < 1 ||
+            stream.holder_loan_sample_window != expected || credits != expected * arity ||
+            stream.holder_loan_credits != expected * arity) {
+          std::ostringstream failure;
+          failure << prefix << "expected window " << expected << " got "
+                  << stream.holder_loan_sample_window << ", credits " << credits << " expected "
+                  << expected * arity << ", configured credits " << stream.holder_loan_credits
+                  << ", arity " << arity << ", producer " << i << ", automatic "
+                  << stream.holder_loan_credits_auto << ", copy " << stream.copy_output;
+          failures.push_back(failure.str());
+        }
+      }
+
+      const auto& parent = fixture.parent;
+      auto public_stream =
+          session_build_make_stream_options(parent->graph_options.pipeline, spec.mode);
+      public_stream.public_output_contract = true;
+      session_build_finalize_public_zero_copy_holder_loan_credits(public_stream);
+      const auto& actual = parent->pipeline.stream_opt;
+      const int public_credits =
+          parent->holder_loan_gate ? parent->holder_loan_gate->credit_limit() : 0;
+      if (actual.holder_loan_sample_window != public_stream.holder_loan_sample_window ||
+          actual.holder_loan_credits != public_stream.holder_loan_credits ||
+          public_credits != public_stream.holder_loan_credits) {
+        std::ostringstream failure;
+        failure << prefix << "expected public window " << public_stream.holder_loan_sample_window
+                << " got " << actual.holder_loan_sample_window << ", credits " << public_credits
+                << " expected " << public_stream.holder_loan_credits;
+        failures.push_back(failure.str());
+      }
+    } catch (const std::exception& error) {
+      failures.push_back(prefix + error.what());
+    }
+  };
+
+  // Rows of the plan's table. Two pushed producers into one Output is both row 1 and row 10.
+  check("1/10", 6);
+  for (const int depth : {2, 3, 4})
+    check("2 d" + std::to_string(depth), 6, {.depth = depth});
+  check("3 Balanced", 6, {.preset = RunPreset::Balanced});
+  check("3 Reliable", 10, {.preset = RunPreset::Reliable});
+  check("4 PS1", 4, {.link = Fixture::realtime(1)});
+  check("4 PS2", 4, {.link = Fixture::realtime(2)});
+  check("5", 4, {.link = Fixture::realtime(4, 2)});
+  check("6", 8, {.depth = 4, .link = Fixture::realtime(6, 24)});
+  check("7", 6, {.link = Fixture::realtime(4091, 4)});
+  check("8", 10, {.link = Fixture::realtime(4091)});
+  {
+    ScopedEnv no_global("SIMA_GRAPH_REALTIME_CREDIT_MAX_INFLIGHT_GLOBAL", "0");
+    // A retention the output pool cannot hold keeps the tune's window; one that fits is used.
+    check("9", 4, {.link = Fixture::realtime(4091)});
+    check("9 fits", 4032, {.link = Fixture::realtime(4030)});
+    check("9 over", 4, {.link = Fixture::realtime(4031)});
+  }
+  check("9a total 4", 6, {.link = Fixture::realtime(INT_MAX, 4)});
+  check("9a total 8", 10, {.link = Fixture::realtime(INT_MAX, 8)});
+  check("9b", 4, {.link = Fixture::realtime(INT_MAX)});
+  check("11", 4, {.link = Fixture::realtime(2), .second_link = Fixture::realtime(4)});
+
+  check("13", 11, {.producers = Producers::FanOut});
+  check("14", 11, {.producers = Producers::FanOut, .preview = OutputOptions::EveryFrame(16)});
+  check("15", 14, {.producers = Producers::FanOut, .preview_link = Fixture::realtime()});
+  check("16 Balanced", 15, {.preset = RunPreset::Balanced, .producers = Producers::FanOut});
+  check("16 Reliable", 23, {.preset = RunPreset::Reliable, .producers = Producers::FanOut});
+  check("17", 4, {.producers = Producers::FanOut, .link = GraphLinkOptions{}});
+  check("18", 256, {.depth = 0});
+  check("19", 6, {.mode = RunMode::Sync, .producers = Producers::Mixed});
+  check("20", 6, {.producers = Producers::Mixed});
+  check("21", 6, {.producers = Producers::Combine});
+
+  if (!failures.empty()) {
+    std::ostringstream message;
+    message << "Realtime producer loan window failures";
+    for (const auto& failure : failures)
+      message << "\n" << failure;
+    throw std::runtime_error(message.str());
+  }
+}
+
+// With the link's per-stream cap admitted to an unpulled sink, the producer keeps pulling: newer
+// frames replace the link's pending sample instead of waiting on the producer's loan gate.
+void require_full_realtime_link_keeps_producer_pulling() {
+  using namespace simaai::neat;
+  // Expected windows use the total cap Core derives, not one set by the environment.
+  ScopedEnv derived_total("SIMA_GRAPH_REALTIME_CREDIT_MAX_INFLIGHT_GLOBAL", nullptr);
+  RealtimeLoanGraph fixture;
+  fixture.start({});
+  const auto& gate = fixture.producers.front()->holder_loan_gate;
+  const auto& execution = fixture.parent->graph_execution();
+  const auto& sink = execution.sinks.at(execution.plan.named_outputs.at("detections").node);
+  // Counters include the frames that built both producers.
+  const auto before = fixture.stats();
+  const auto offered = [&] { return fixture.stats().offered - before.offered; };
+  const auto scheduled = [&] { return fixture.stats().scheduled - before.scheduled; };
+  const auto overwritten = [&] { return fixture.stats().overwritten - before.overwritten; };
+
+  for (int id = 1; id <= 4; ++id) {
+    fixture.inject(RealtimeLoanGraph::pushed_frame(id));
+    fixture.wait_for("admitting frame " + std::to_string(id), [&] {
+      return scheduled() == static_cast<std::uint64_t>(id) && gate->inflight() == id &&
+             fixture.output_empty() && sink->size() == static_cast<std::size_t>(id);
+    });
+  }
+
+  // Keep all four admitted frames in the sink while newer offers replace the pending frame.
+  for (int id = 5; id <= 7; ++id) {
+    fixture.inject(RealtimeLoanGraph::pushed_frame(id));
+    fixture.wait_for("pending frame " + std::to_string(id), [&] {
+      return offered() == static_cast<std::uint64_t>(id) && scheduled() == 4U &&
+             overwritten() == static_cast<std::uint64_t>(id - 5) && gate->inflight() == 5 &&
+             fixture.output_empty() && sink->size() == 4U;
+    });
+  }
+
+  for (const int expected : {1, 2, 3, 4, 7}) {
+    Sample output;
+    PullError error;
+    const PullStatus status = fixture.parent->pull_named_output("detections", 5000, output, &error);
+    if (status != PullStatus::Ok || output.frame_id != expected) {
+      std::ostringstream failure;
+      failure << "expected frame " << expected << " got " << output.frame_id << ", pull status "
+              << static_cast<int>(status) << ", " << error.message << ", " << fixture.state();
+      throw std::runtime_error(failure.str());
+    }
+  }
+  fixture.wait_for("releasing all producer loans", [&] { return gate->inflight() == 0; });
+}
+
+// Several stream_id values on one producer edge each get a lane, but the producer keeps the window
+// sized at graph start for one key; the FanOut link carries only these keys.
+void require_multiplexed_stream_ids_keep_static_window() {
+  using namespace simaai::neat;
+  // Expected windows use the total cap Core derives, not one set by the environment.
+  ScopedEnv derived_total("SIMA_GRAPH_REALTIME_CREDIT_MAX_INFLIGHT_GLOBAL", nullptr);
+  RealtimeLoanGraph fixture;
+  fixture.start({.producers = RealtimeLoanGraph::Producers::FanOut});
+  const auto& producer = fixture.producers.front();
+  const auto& stream = producer->pipeline.stream_opt;
+  const int window = stream.holder_loan_sample_window;
+  const int credits = producer->holder_loan_gate->credit_limit();
+  const auto before = fixture.stats();
+
+  for (int id = 1; id <= 2; ++id) {
+    auto sample = make_legacy_device_gst_sample(id);
+    sample.stream_id = id == 1 ? "a" : "b";
+    fixture.inject(std::move(sample));
+    fixture.wait_for("scheduling multiplexed frame " + std::to_string(id), [&] {
+      return fixture.stats().scheduled - before.scheduled == static_cast<std::uint64_t>(id) &&
+             fixture.output_empty();
+    });
+  }
+
+  // Two per-key lanes of 4 and a global lane recomputed for two streams: min(4 * 2, 8).
+  const auto link = fixture.stats();
+  if (link.credit_limit != 4U + 4U + 8U || stream.holder_loan_sample_window != window ||
+      producer->holder_loan_gate->credit_limit() != credits || credits != window) {
+    std::ostringstream failure;
+    failure << "two stream keys must give 4 + 4 + 8 link credits and keep the startup window "
+            << window << ", current window " << stream.holder_loan_sample_window
+            << ", startup credits " << credits << ", " << fixture.state();
+    throw std::runtime_error(failure.str());
+  }
+  for (const auto& [id, key] : {std::pair{1, "a"}, std::pair{2, "b"}}) {
+    Sample output;
+    require(fixture.parent->pull_named_output("detections", 5000, output) == PullStatus::Ok &&
+                output.frame_id == id && output.stream_id == key,
+            "the scheduled samples must be the injected multiplexed frames");
+  }
+}
+
+// A sample with two device holders uses one window slot and two holder credits.
+void require_holder_arity_scales_realtime_window() {
+  using namespace simaai::neat;
+  // Expected windows use the total cap Core derives, not one set by the environment.
+  ScopedEnv derived_total("SIMA_GRAPH_REALTIME_CREDIT_MAX_INFLIGHT_GLOBAL", nullptr);
+  RealtimeLoanGraph fixture;
+  fixture.start({});
+  const auto before = fixture.stats();
+  auto sample = RealtimeLoanGraph::pushed_frame(1);
+  auto second = make_legacy_device_gst_sample(2);
+  sample.tensors.push_back(std::move(second.tensors.front()));
+  require(pipeline_internal::count_distinct_device_gstsample_holders(sample) == 2,
+          "the fixture sample must carry two distinct device holders");
+
+  fixture.inject(std::move(sample));
+  fixture.wait_for("offering the two-holder sample", [&] {
+    return fixture.stats().scheduled - before.scheduled == 1U && fixture.output_empty();
+  });
+
+  const auto& producer = fixture.producers.front();
+  const auto& stream = producer->pipeline.stream_opt;
+  // The loan raises the gate's limit and leaves the build-time options unchanged.
+  if (stream.holder_loan_sample_window != 6 || producer->holder_loan_gate->credit_limit() != 12) {
+    std::ostringstream failure;
+    failure << "expected window 6 and 12 credits, got window " << stream.holder_loan_sample_window
+            << ", configured arity " << stream.holder_loan_per_sample_arity << " and credits "
+            << stream.holder_loan_credits << ", " << fixture.state();
+    throw std::runtime_error(failure.str());
+  }
+  Sample output;
+  require(fixture.parent->pull_named_output("detections", 5000, output) == PullStatus::Ok &&
+              output.frame_id == 1 && output.tensors.size() == 2U,
+          "the scheduled sample must be the injected two-holder frame");
+}
+
+// A raised window grows an accelerator stage's output pool by the same amount, keeps a larger
+// reservation, and the largest window graph start sets still fits at 64 execution slots.
+void require_realtime_window_fits_kernel_runner_budget() {
+  using namespace simaai::neat;
+  ScopedEnv output_default("SIMA_OUTPUT_MEMORY_DEFAULT", nullptr);
+  RunOptions options;
+  options.preset = RunPreset::Realtime;
+  options.output_memory = OutputMemory::ZeroCopy;
+  options.queue_depth = 2;
+  auto stream = session_build_make_stream_options(options, RunMode::Async);
+  BuildResult build;
+  session_build_initialize_kernel_runner_budget(&build, nullptr);
+  require(build.kernel_runner_capacity == 4, "expected four kernel-runner execution slots");
+
+  const auto reserve = [&](int window) {
+    stream.holder_loan_sample_window = window;
+    session_build_reserve_kernel_runner_outputs(build, stream);
+    return build.kernel_runner_output_pool_capacity;
+  };
+
+  require(reserve(4) == 9U, "depth two must initially reserve nine output carriers");
+  require(reserve(6) == 11U, "six retained frames must raise the pool from nine to eleven");
+  options.queue_depth = 4;
+  stream = session_build_make_stream_options(options, RunMode::Async);
+  require(stream.holder_loan_sample_window == 6 && reserve(6) == 11U && reserve(6) == 11U,
+          "depth four must keep its eleven-carrier reservation");
+  require(reserve(11) == 16U, "eleven retained frames must reserve sixteen output carriers");
+  build.kernel_runner_output_pool_capacity = 20;
+  require(reserve(6) == 20U, "a larger existing output reservation must survive tuning");
+  require(build.kernel_runner_capacity == 4, "retention must preserve execution concurrency");
+
+  build.kernel_runner_capacity = 64;
+  constexpr int max_window = 4097 - 64 - 1;
+  require(reserve(max_window) == 4097U,
+          "the largest realtime window must fit at maximum execution capacity");
+  bool rejected = false;
+  try {
+    (void)reserve(max_window + 1);
+  } catch (const std::runtime_error& error) {
+    rejected = std::string(error.what()).find("kernel-runner.output-pool") != std::string::npos;
+  }
+  require(rejected, "one frame above the largest window must fail with kernel-runner.output-pool");
+}
+
+// The window floor only applies to automatic credits on zero-copy outputs.
+void require_realtime_window_tune_guards() {
+  using namespace simaai::neat;
+  InputStreamOptions manual;
+  manual.copy_output = false;
+  manual.holder_loan_credits_auto = false;
+  manual.holder_loan_credits = 3;
+  manual.holder_loan_sample_window = 1;
+  session_build_tune_internal_zero_copy_holder_window(manual, 6U, true);
+  require(manual.holder_loan_credits == 3 && manual.holder_loan_sample_window == 1,
+          "internal tuning must preserve manual holder credits and window");
+
+  InputStreamOptions copied;
+  copied.copy_output = true;
+  copied.preserve_framework_output = false;
+  copied.holder_loan_credits_auto = true;
+  copied.holder_loan_sample_window = 1;
+  copied.holder_loan_credits = 0;
+  session_build_tune_internal_zero_copy_holder_window(copied, 6U, true);
+  require(copied.holder_loan_sample_window == 1 && copied.holder_loan_credits == 0,
+          "copied outputs must not acquire automatic holder credits or a larger window");
+}
+
 template <class Cleanup> struct ScopeExit {
   Cleanup cleanup;
   ~ScopeExit() {
@@ -2470,6 +3041,12 @@ RUN_TEST(
     "unit_graph_internal_zero_copy_fallback_test", ([] {
       require_native_retention_pool_policy();
       require_child_holder_window_uses_parent_policy();
+      require_realtime_links_size_producer_loan_windows();
+      require_full_realtime_link_keeps_producer_pulling();
+      require_multiplexed_stream_ids_keep_static_window();
+      require_holder_arity_scales_realtime_window();
+      require_realtime_window_fits_kernel_runner_budget();
+      require_realtime_window_tune_guards();
       require_terminal_transport_defers_public_loans();
       require_child_eos_drains_queued_output();
       require_shared_arena_budget();
