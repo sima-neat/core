@@ -135,7 +135,6 @@ void passthrough_rtp_follows_sample_pts() {
 GstSegment offset_time_segment() {
   GstSegment segment;
   gst_segment_init(&segment, GST_FORMAT_TIME);
-  segment.rate = 2.0;
   segment.applied_rate = 0.5;
   segment.flags = GST_SEGMENT_FLAG_RESET;
   segment.start = 1000;
@@ -148,96 +147,122 @@ GstSegment offset_time_segment() {
   return segment;
 }
 
-// Runs a probe on `event` the way a pad would and returns the event left in the probe info.
-GstEvent* run_probe(
-    GstEvent* event,
-    GstPadProbeCallback probe = simaai::neat::pipeline_internal::rewrite_segment_to_pts_timeline,
-    gpointer element = nullptr) {
+// Runs the sink-pad probe of `element` on `event` the way a pad would and returns the event left
+// in the probe info.
+GstEvent* run_probe(GstEvent* event, GstElement* element) {
   GstPadProbeInfo info{};
   info.type = GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM;
   info.data = event;
-  require(probe(nullptr, &info, element) == GST_PAD_PROBE_OK, "probe must let the event through");
+  require(simaai::neat::pipeline_internal::move_segment_to_pts_timeline(nullptr, &info, element) ==
+              GST_PAD_PROBE_OK,
+          "probe must let the event through");
   return GST_PAD_PROBE_INFO_EVENT(&info);
 }
 
-void segment_helper_zeroes_the_timeline() {
-  simaai::neat::gst_init_once();
-  using simaai::neat::pipeline_internal::pts_timeline_segment;
-
-  const GstSegment shifted = offset_time_segment();
-  const GstSegment zeroed = pts_timeline_segment(shifted);
-  require(zeroed.start == 0 && zeroed.time == 0 && zeroed.base == 0 && zeroed.offset == 0,
-          "TIME segment must start from zero");
-  require(zeroed.position == 5000 && zeroed.stop == 9000, "position and stop must be kept");
-  GstSegment clipped;
-  gst_segment_init(&clipped, GST_FORMAT_TIME);
+// Segments whose running time already is the PTS, or that are not measured at all.
+std::vector<GstSegment> segments_left_alone() {
+  GstSegment zero;
+  gst_segment_init(&zero, GST_FORMAT_TIME);
+  GstSegment clipped = zero;
   clipped.stop = 9000;
   clipped.position = 5000;
   clipped.time = 2000;
-  const GstSegment untouched = pts_timeline_segment(clipped);
-  require(gst_segment_is_equal(&clipped, &untouched),
-          "a segment already on the PTS timeline must be left alone");
-  require(zeroed.format == GST_FORMAT_TIME && zeroed.rate == 2.0 && zeroed.applied_rate == 0.5 &&
-              zeroed.flags == GST_SEGMENT_FLAG_RESET && zeroed.duration == 7000,
-          "format, rates, flags and duration must be kept");
-
-  GstSegment zero;
-  gst_segment_init(&zero, GST_FORMAT_TIME);
-  const GstSegment zero_out = pts_timeline_segment(zero);
-  require(gst_segment_is_equal(&zero_out, &zero), "zero TIME segment must be unchanged");
-
+  // A live stream: a non-zero start with the same running time behind it.
+  const GstSegment aligned = shifted_timeline_fixture::edit_segment(GST_SECOND, GST_SECOND);
+  GstSegment fast = offset_time_segment();
+  fast.rate = 2.0;
   GstSegment bytes;
   gst_segment_init(&bytes, GST_FORMAT_BYTES);
   bytes.start = 10;
   bytes.stop = 20;
-  const GstSegment bytes_out = pts_timeline_segment(bytes);
-  require(gst_segment_is_equal(&bytes_out, &bytes), "non-TIME segment must be unchanged");
+  return {zero, clipped, aligned, fast, bytes};
+}
+
+void segment_helper_moves_only_shifted_segments() {
+  simaai::neat::gst_init_once();
+  using simaai::neat::pipeline_internal::pts_timeline_segment;
+
+  const GstSegment shifted = offset_time_segment();
+  require(simaai::neat::pipeline_internal::running_time_ahead_of_pts(shifted) == -2000,
+          "base 3000 behind start 1000 + offset 4000 is 2000 behind the PTS");
+  const GstSegment zeroed = pts_timeline_segment(shifted, /*is_sink=*/false);
+  require(zeroed.start == 0 && zeroed.time == 0 && zeroed.base == 0 && zeroed.offset == 0,
+          "a payloader's TIME segment must start from zero");
+  require(zeroed.position == 5000 && zeroed.stop == 9000, "position and stop must be kept");
+  require(zeroed.format == GST_FORMAT_TIME && zeroed.rate == 1.0 && zeroed.applied_rate == 0.5 &&
+              zeroed.flags == GST_SEGMENT_FLAG_RESET && zeroed.duration == 7000,
+          "format, rates, flags and duration must be kept");
+
+  GstSegment rebased_expected = shifted;
+  rebased_expected.base = 5000;
+  const GstSegment rebased = pts_timeline_segment(shifted, /*is_sink=*/true);
+  require(gst_segment_is_equal(&rebased, &rebased_expected),
+          "a sink's segment must keep its clip range and move only the base");
+
+  for (const GstSegment& segment : segments_left_alone()) {
+    for (const bool is_sink : {false, true}) {
+      const GstSegment out = pts_timeline_segment(segment, is_sink);
+      require(gst_segment_is_equal(&out, &segment),
+              "a segment already on the PTS timeline must be left alone");
+    }
+  }
 }
 
 void segment_probe_replaces_only_shifted_time_segments() {
   simaai::neat::gst_init_once();
+  // identity stands in for a payloader: any element that is not a sink.
+  for (const char* factory : {"identity", "fakesink"}) {
+    const std::string name = factory;
+    GstElement* element = gst_element_factory_make(factory, nullptr);
+    require(element != nullptr, name + " is not available");
+    const bool is_sink = name == "fakesink";
 
-  GstSegment zero;
-  gst_segment_init(&zero, GST_FORMAT_TIME);
-  GstSegment bytes;
-  gst_segment_init(&bytes, GST_FORMAT_BYTES);
-  bytes.start = 10;
-  for (const GstSegment& untouched : {zero, bytes}) {
-    GstEvent* event = gst_event_new_segment(&untouched);
-    require(run_probe(event) == event, "segment that needs no rewrite must keep its event");
-    gst_event_unref(event);
+    for (const GstSegment& untouched : segments_left_alone()) {
+      GstEvent* event = gst_event_new_segment(&untouched);
+      require(run_probe(event, element) == event,
+              name + ": segment that needs no rewrite must keep its event");
+      gst_event_unref(event);
+    }
+    GstEvent* eos = gst_event_new_eos();
+    require(run_probe(eos, element) == eos,
+            name + ": non-segment event must pass through untouched");
+    gst_event_unref(eos);
+
+    const GstSegment shifted = offset_time_segment();
+    GstEvent* original = gst_event_new_segment(&shifted);
+    const guint32 seqnum = gst_event_get_seqnum(original);
+    gst_event_ref(original); // keep it alive to observe that its other reference is dropped
+    GstEvent* replaced = run_probe(original, element);
+    require(replaced != original, name + ": shifted TIME segment must be replaced");
+    require(gst_event_get_seqnum(replaced) == seqnum, name + ": replacement must keep the seqnum");
+    const GstSegment* out = nullptr;
+    gst_event_parse_segment(replaced, &out);
+    const GstSegment expected =
+        simaai::neat::pipeline_internal::pts_timeline_segment(shifted, is_sink);
+    require(out && gst_segment_is_equal(out, &expected),
+            name + ": replacement must carry the segment on the PTS timeline");
+    gst_event_unref(replaced);
+    // A payloader holds the upstream event for its source pad until it goes away.
+    gst_object_unref(element);
+    require(GST_MINI_OBJECT_REFCOUNT_VALUE(original) == 1,
+            name + ": the original event must be released");
+    gst_event_unref(original);
   }
-
-  GstEvent* eos = gst_event_new_eos();
-  require(run_probe(eos) == eos, "non-segment event must pass through untouched");
-  gst_event_unref(eos);
-
-  const GstSegment shifted = offset_time_segment();
-  GstEvent* original = gst_event_new_segment(&shifted);
-  const guint32 seqnum = gst_event_get_seqnum(original);
-  gst_event_ref(original); // keep it alive to observe that the probe drops its own reference
-  GstEvent* replaced = run_probe(original);
-  require(replaced != original, "shifted TIME segment must be replaced");
-  require(GST_MINI_OBJECT_REFCOUNT_VALUE(original) == 1, "probe must release the original event");
-  require(gst_event_get_seqnum(replaced) == seqnum, "replacement must keep the seqnum");
-  const GstSegment* out = nullptr;
-  gst_event_parse_segment(replaced, &out);
-  require(out && out->start == 0 && out->time == 0 && out->base == 0 && out->offset == 0,
-          "replacement must carry the zeroed segment");
-  gst_event_unref(original);
-  gst_event_unref(replaced);
 }
 
-// Sends a shifted segment to `sink` and requires the pad to hold a zero-based one afterwards.
-void require_shifted_segment_zeroed(GstPad* sink, const std::string& label) {
+// Sends a shifted segment to `sink` and requires the pad to hold one on the PTS timeline
+// afterwards: zero-based on a payloader, with the start kept on an element that is a sink.
+void require_shifted_segment_moved(GstElement* element, GstPad* sink, const std::string& label) {
   const GstSegment shifted = shifted_timeline_fixture::edit_segment(GST_SECOND, 0);
   gst_pad_send_event(sink, gst_event_new_segment(&shifted));
   GstEvent* sticky = gst_pad_get_sticky_event(sink, GST_EVENT_SEGMENT, 0);
   require(sticky != nullptr, label + ": no segment reached the payloader");
   const GstSegment* seen = nullptr;
   gst_event_parse_segment(sticky, &seen);
-  require(seen && seen->start == 0 && seen->time == 0 && seen->base == 0,
-          label + ": payloader saw a shifted segment");
+  const GstClockTime start =
+      GST_OBJECT_FLAG_IS_SET(element, GST_ELEMENT_FLAG_SINK) ? GST_SECOND : 0;
+  require(seen && seen->start == start && seen->time == start && seen->base == start,
+          label + ": the element saw a segment that is off the PTS timeline");
   gst_event_unref(sticky);
 }
 
@@ -245,14 +270,11 @@ void require_shifted_segment_zeroed(GstPad* sink, const std::string& label) {
 void sink_ts_offset_follows_the_segment() {
   simaai::neat::gst_init_once();
   using shifted_timeline_fixture::edit_segment;
-  using simaai::neat::pipeline_internal::rewrite_sink_segment_to_pts_timeline;
   GstElement* sink = gst_element_factory_make("fakesink", nullptr);
   require(sink != nullptr, "fakesink is not available");
   auto offset_after = [&](GstClockTime start, GstClockTime base) {
     const GstSegment segment = edit_segment(start, base);
-    GstEvent* left =
-        run_probe(gst_event_new_segment(&segment), rewrite_sink_segment_to_pts_timeline, sink);
-    gst_event_unref(left);
+    gst_event_unref(run_probe(gst_event_new_segment(&segment), sink));
     gint64 offset = 0;
     g_object_get(sink, "ts-offset", &offset, nullptr);
     return offset;
@@ -260,17 +282,19 @@ void sink_ts_offset_follows_the_segment() {
   const gint64 preset = 12345;
   g_object_set(sink, "ts-offset", preset, nullptr);
   require(offset_after(0, 0) == preset, "a zero-based stream must keep the offset that was set");
+  require(offset_after(GST_SECOND, GST_SECOND) == preset,
+          "an aligned stream must keep the offset that was set");
   require(offset_after(2070 * GST_MSECOND, 0) == -2070 * static_cast<gint64>(GST_MSECOND),
           "a segment starting at 2.07 s needs an offset of -2.07 s");
   require(offset_after(70 * GST_MSECOND, GST_SECOND) == 930 * static_cast<gint64>(GST_MSECOND),
           "the next edit (start 0.07 s, base 1 s) needs an offset of +0.93 s");
-  require(offset_after(0, 0) == 0,
-          "a zero-based segment after a shifted one must reset the offset");
+  require(offset_after(GST_SECOND, GST_SECOND) == 0,
+          "an aligned segment after a shifted one must reset the offset");
   gst_object_unref(sink);
 }
 
 // The payloader is found by factory, whatever its element name or nesting.
-void attached_probe_zeroes_segment_on_any_payloader() {
+void attached_probe_moves_segment_on_any_payloader() {
   simaai::neat::gst_init_once();
   // A stand-in keeps the sink's factory name available whichever Scheduler is installed.
   const jpeg_rtp_udp_sink_fixture::RestoreRegistry restore_registry;
@@ -288,7 +312,7 @@ void attached_probe_zeroes_segment_on_any_payloader() {
     GstPad* sink = gst_element_get_static_pad(pay, "sink");
     gst_element_set_state(pipeline, GST_STATE_PAUSED);
     gst_pad_send_event(sink, gst_event_new_stream_start("t"));
-    require_shifted_segment_zeroed(sink, factory);
+    require_shifted_segment_moved(pay, sink, factory);
     if (std::string(factory) == simaai::neat::internal::kJpegRtpUdpSinkFactory) {
       gint64 offset = 0;
       g_object_get(pay, "ts-offset", &offset, nullptr);
@@ -437,8 +461,10 @@ GstPadProbeReturn note_segment(GstPad*, GstPadProbeInfo* info, gpointer run) {
   return GST_PAD_PROBE_OK;
 }
 
-// Sends the frames of `edits` through the shift element and `tail_format` (one %d: the port).
-JpegRun run_jpeg_through(const std::vector<Edit>& edits, const std::string& tail_format) {
+// Sends the frames of `edits` through the shift element and `tail_format` (one %d: the port),
+// and reads until `expected` frames arrived.
+JpegRun run_jpeg_through(const std::vector<Edit>& edits, const std::string& tail_format,
+                         std::size_t expected) {
   shifted_timeline_fixture::set_edits(edits);
   const std::size_t frames = edit_pts(edits).size();
   sima_test::UdpReceiver receiver(0);
@@ -457,7 +483,7 @@ JpegRun run_jpeg_through(const std::vector<Edit>& edits, const std::string& tail
     gst_object_unref(after);
   }
   gst_element_set_state(pipeline, GST_STATE_PLAYING);
-  run.rtp = marker_rtp_timestamps(receiver, frames, &run.at);
+  run.rtp = marker_rtp_timestamps(receiver, expected, &run.at);
   if (GstElement* sink = gst_bin_get_by_name(GST_BIN(pipeline), "snk")) {
     g_object_get(sink, "ts-offset", &run.ts_offset, nullptr);
     gst_object_unref(sink);
@@ -483,9 +509,12 @@ void require_sent_promptly(const std::vector<shifted_timeline_fixture::Produced>
 }
 
 // RTP follows the PTS of every frame of `edits` through rtpjpegpay (upstream segments restored
-// behind it) and through the combined sink when registered. Returns the stock payloader's RTP.
+// behind it) and through the combined sink when registered. The combined sink clips to its
+// segment and sends only the frames from `sink_first_frame` on. Returns the stock payloader's
+// RTP.
 std::vector<std::uint32_t> require_jpeg_rtp_follows_pts(const std::vector<Edit>& edits, bool sync,
-                                                        const std::string& label) {
+                                                        const std::string& label,
+                                                        std::size_t sink_first_frame = 0) {
   simaai::neat::gst_init_once();
   // Decided before any stand-in is registered: the real sink exists only with a Scheduler that
   // ships it.
@@ -498,7 +527,7 @@ std::vector<std::uint32_t> require_jpeg_rtp_follows_pts(const std::vector<Edit>&
   const auto pts = edit_pts(edits);
 
   const JpegRun stock = run_jpeg_through(
-      edits, "rtpjpegpay timestamp-offset=0 ! identity name=after ! udpsink" + send);
+      edits, "rtpjpegpay timestamp-offset=0 ! identity name=after ! udpsink" + send, pts.size());
   require_rtp_follows_pts(stock.rtp, pts, label + " rtpjpegpay");
   require(stock.segments_after.size() == edits.size(),
           label + ": the element behind the payloader saw " +
@@ -511,10 +540,14 @@ std::vector<std::uint32_t> require_jpeg_rtp_follows_pts(const std::vector<Edit>&
     require_sent_promptly(stock.produced, stock.at, label + " rtpjpegpay");
 
   if (real_sink) {
+    const std::vector<std::int64_t> sink_pts(
+        pts.begin() + static_cast<std::ptrdiff_t>(sink_first_frame), pts.end());
     const JpegRun combined =
-        run_jpeg_through(edits, std::string(simaai::neat::internal::kJpegRtpUdpSinkFactory) +
-                                    " name=snk timestamp-offset=0" + send);
-    require_rtp_follows_pts(combined.rtp, pts, label + " neatjpegudpsink");
+        run_jpeg_through(edits,
+                         std::string(simaai::neat::internal::kJpegRtpUdpSinkFactory) +
+                             " name=snk timestamp-offset=0" + send,
+                         sink_pts.size());
+    require_rtp_follows_pts(combined.rtp, sink_pts, label + " neatjpegudpsink");
     require(combined.ts_offset ==
                 static_cast<gint64>(edits.back().base) - static_cast<gint64>(edits.back().start),
             label + ": neatjpegudpsink ts-offset is " + std::to_string(combined.ts_offset));
@@ -538,16 +571,29 @@ void jpeg_rtp_follows_pts_across_edits() {
   require(static_cast<std::int32_t>(rtp[3] - rtp[2]) < 0, "rtp must step back at the second edit");
 }
 
+// A live stream's segment: a non-zero start that is already on the PTS timeline.
+void jpeg_rtp_follows_aligned_pts() {
+  require_jpeg_rtp_follows_pts({{GST_SECOND, GST_SECOND, GST_SECOND, kJpegFrames}}, false,
+                               "aligned");
+}
+
 // A zero-based segment after a shifted one must reach the next element as it is.
 void jpeg_rtp_follows_pts_after_zero_based_segment() {
   require_jpeg_rtp_follows_pts({{2 * GST_SECOND, 0, 2 * GST_SECOND, 3}, {0, 0, 0, 3}}, false,
                                "zero-based after shifted");
 }
 
-// A trimmed file's pre-roll: the first frames lie before the segment start.
+// A trimmed file's pre-roll: six frames from 900 ms in a segment that starts at 1 s, so three
+// lie before the start. Which of them are sent is what it was without the probes:
+// - rtpjpegpay does not clip, and its packets carry no duration, so the udpsink behind it (which
+//   gets the upstream segment back) does not clip them either: all six go out, each with its PTS.
+// - the combined sink clips the frames that end before its segment starts: the last three go
+//   out, the first of them at 1 s, 90000 ticks.
 void jpeg_rtp_follows_pts_before_segment_start() {
-  require_jpeg_rtp_follows_pts({{GST_SECOND, 0, 900 * GST_MSECOND, kJpegFrames}}, false,
-                               "pre-roll");
+  const auto rtp = require_jpeg_rtp_follows_pts({{GST_SECOND, 0, 900 * GST_MSECOND, 6}}, false,
+                                                "pre-roll", /*sink_first_frame=*/3);
+  require(rtp.size() == 6 && rtp[0] == 81000 && rtp[3] == 90000,
+          "pre-roll: rtpjpegpay must send all six frames from 81000 ticks on");
 }
 
 // With a one second offset between PTS and running time, a synchronized sender sends at once.
@@ -600,7 +646,7 @@ void require_built_payloader_zeroes_segment(const std::vector<GstElement*>& pipe
   } else {
     gst_pad_send_event(sink, gst_event_new_stream_start("t"));
   }
-  require_shifted_segment_zeroed(sink, label);
+  require_shifted_segment_moved(payloader, sink, label);
   gst_object_unref(sink);
   gst_object_unref(payloader);
 }
@@ -729,10 +775,11 @@ void core_h265_sender_rtp_follows_shifted_pts() {
 
 RUN_TEST("unit_video_sender_rtp_timestamp_regression_test", ([] {
            passthrough_rtp_follows_sample_pts();
-           segment_helper_zeroes_the_timeline();
+           segment_helper_moves_only_shifted_segments();
            segment_probe_replaces_only_shifted_time_segments();
            jpeg_rtp_follows_shifted_pts();
            jpeg_rtp_follows_pts_across_edits();
+           jpeg_rtp_follows_aligned_pts();
            jpeg_rtp_follows_pts_after_zero_based_segment();
            jpeg_rtp_follows_pts_before_segment_start();
            synchronized_jpeg_sender_sends_without_waiting();
@@ -741,6 +788,6 @@ RUN_TEST("unit_video_sender_rtp_timestamp_regression_test", ([] {
            input_fed_sender_zeroes_segment();
            fused_fan_in_sender_zeroes_segment();
            sink_ts_offset_follows_the_segment();
-           attached_probe_zeroes_segment_on_any_payloader();
+           attached_probe_moves_segment_on_any_payloader();
            elements_after_payloader_see_the_upstream_segment();
          }));
