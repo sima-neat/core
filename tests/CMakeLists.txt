@@ -4216,8 +4216,8 @@ if (SIMANEAT_DATAFLOW_LINKED)
     set_property(TEST ${_h0_test}_gstreamer APPEND PROPERTY LABELS "gstreamer")
   endforeach()
 endif()
-# Eight tests build or assert GStreamer's own objects, not a backend's behaviour (a ninth, below in the
-# list, asserts its caps renegotiation): they interpose gst_*
+# Eight tests build or assert GStreamer's own objects, not a backend's behaviour (two more, below in the
+# list, each with its reason): they interpose gst_*
 # calls, make GstBuffer/GstSample storage themselves, read a launch fragment or the element registry,
 # or require StorageKind::GstSample / a GstBuffer holder. Their one executable selects the GStreamer
 # backend (support/select_gstreamer_backend.cpp); the test sources are unchanged. What a customer sees
@@ -4235,7 +4235,10 @@ if (SIMANEAT_DATAFLOW_LINKED)
       # stability_frames hold before it. What a customer sees of a size change (the frame accepted
       # or refused, its code, the output's size and bytes) is compared on both backends by
       # unit_run_backend_differential_test (seed-capacity rows).
-      caps_negotiation_matrix_regression_test)
+      caps_negotiation_matrix_regression_test
+      # Inspects GStreamer's pipelines and the GstVideoMeta of each result. The same Nodes run on
+      # both backends in unit_dataflow_image_nodes_test.
+      image_transform_ev_test)
     if (TARGET ${_gstreamer_only_test} AND TEST ${_gstreamer_only_test})
       target_sources(${_gstreamer_only_test} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/support/select_gstreamer_backend.cpp)
