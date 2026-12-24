@@ -23,6 +23,8 @@
 //                   Output with that seed, refused in the one not-carried form at its build, and
 //                   Graph::validate saying what it did not check; a Graph Input -> SimaArgMax ->
 //                   Output with FP32 scores, which runs (refused where the build has no kernels)
+//   stage decode    where SIMA_YOLO_TAR names a YOLOv8 package: stages::BoxDecode of INT8 heads the
+//                   program made, by itself (no Run of the Model before it)
 //   device tensors  where the build has device memory: Tensor::from_vector in EV74 and in MLA
 //                   memory, dsp(), mla(true), to(), their storage the runtime's
 //                   (StorageKind::DeviceHandle) with the bytes; cpu(), clone(), write and read maps
@@ -58,6 +60,7 @@
 #include "nodes/sima/SimaBoxDecode.h"
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
+#include "pipeline/StageRun.h"
 #include "pipeline/TensorCore.h"
 #include "pipeline/internal/TensorMath.h"
 #include "pipeline/internal/contract/CompiledNodeContractQuery.h"
@@ -454,6 +457,47 @@ void kernels() {
   untouched("a standalone ArgMax Graph");
 }
 
+// The box decode of a Model called as a stage: heads of low scores, so no box is expected.
+void stage_decode() {
+  const char* const package = std::getenv("SIMA_YOLO_TAR");
+  if (!package || !*package) {
+    std::cout << "[skipped] a stage decode: SIMA_YOLO_TAR names no package\n";
+    return;
+  }
+  Model::Options options;
+  options.decode_type = BoxDecodeType::YoloV8;
+  const Model model(package, options);
+  PreprocessRuntimeMeta facts; // 1280x720 letterboxed into 640x640
+  facts.original_width = 1280;
+  facts.original_height = 720;
+  facts.resized_width = facts.resized_height = facts.scaled_width = 640;
+  facts.scaled_height = 360;
+  facts.pad_top = facts.pad_bottom = 140;
+  facts.resize_mode = "letterbox";
+  facts.affine_m00 = facts.affine_m11 = facts.affine_scale_x = facts.affine_scale_y = 2.0;
+  facts.affine_m12 = facts.affine_offset_y = -280.0;
+  TensorList heads;
+  for (int i = 0; i < 6; ++i) {
+    const std::int64_t side = std::int64_t{80} >> (i % 3);
+    const std::int64_t channels = i < 3 ? 64 : 80;
+    Tensor t = Tensor::from_vector(
+        std::vector<std::int8_t>(static_cast<std::size_t>(side * side * channels),
+                                 std::int8_t{-128}),
+        {side, side, channels}, TensorMemory::CPU);
+    t.route.logical_index = t.route.route_slot = i;
+    t.semantic.preprocess = facts;
+    heads.push_back(std::move(t));
+  }
+  stages::BoxDecodeOptions decode(BoxDecodeType::YoloV8);
+  decode.detection_threshold = 0.5;
+  decode.nms_iou_threshold = 0.5;
+  decode.top_k = 100;
+  const BoxDecodeResultList boxes =
+      stages::BoxDecodeResults(Sample{sample_from_tensors(heads)}, model, decode);
+  require(boxes.size() == 1U && boxes.front().boxes.empty(), "a stage decode of empty heads");
+  untouched("a stage decode");
+}
+
 // A device tensor of the runtime's memory placed on `device` with `bytes`. A pulled one's storage
 // is placed (the tensor itself is labelled CPU, as a GStreamer Run labels a pulled DMA-BUF tensor).
 void device_tensor(const Tensor& t, DeviceType device, const std::vector<std::uint8_t>& bytes,
@@ -792,6 +836,7 @@ int main(int argc, char** argv) {
     host_graph();
     refusals();
     kernels();
+    stage_decode();
     if (device_memory()) {
       untouched("the device memory probe");
       device_tensors();

@@ -11,6 +11,7 @@
 #include "neat/runtime.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
+#include "pipeline/graph/internal/GraphBuildInternal.h"
 #include "nodes/io/internal/InputMemoryTarget.h"
 #include "pipeline/internal/DataflowNotCarried.h"
 #include "pipeline/internal/PipelineBuild.h"
@@ -3140,7 +3141,13 @@ Sample BoxDecodeSample(const simaai::neat::Sample& input, const simaai::neat::Mo
   auto node = simaai::neat::nodes::SimaBoxDecode(
       model, static_cast<const simaai::neat::BoxDecodeOptions&>(opt), "", route_tess_needed,
       route_quant_needed, original_width, original_height);
-  (void)node->backend_fragment(0);
+  {
+    std::optional<SessionBuildWithoutGstreamer> without_gstreamer;
+    if (backend() == RunBackend::Dataflow) {
+      without_gstreamer.emplace(); // the check asks GStreamer's registry for the element
+    }
+    (void)node->backend_fragment(0);
+  }
   std::vector<std::shared_ptr<Node>> group{node};
   log_stage_group_nodes("BoxDecode", group);
   if (const auto req = collect_preprocess_meta_requirement(group, "boxdecode")) {
