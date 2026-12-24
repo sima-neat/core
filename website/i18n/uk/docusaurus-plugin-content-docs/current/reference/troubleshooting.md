@@ -368,6 +368,24 @@ case simaai::neat::PullStatus::Error:
 Прочитайте `resolved_preprocess_plan().effective.normalize` і порівняйте з попередньою обробкою, на якій навчалася модель. Для моделі, навченої на сирих пікселях `0–255`, задайте `preprocess.normalize.enable` як `Off` або, якщо використовуєте `preprocess.transforms`, задайте `enable` як `Off` у перетворенні `Normalize`; з фіксованою арифметикою джерела задайте `preprocess.rescale_factor` як `1`. Для інших статистик задайте `normalize.mean` і `normalize.stddev` або пресет.
 :::
 
+## Версії мікропрограми та пакетів
+
+### 24. `The EV74 firmware does not match the Neat Library that this application uses.` {#firmware-mismatch}
+
+:::info Причина
+Мікропрограма EV74 і пакети Neat Library належать до різних випусків, наприклад тому, що оновлено лише щось одне. Помилка виникає також, якщо замінити мікропрограму під час роботи застосунку. Подробиці наведено в рядку `Reason`. З мікропрограмою або пакетами випуску 0.6 повідомлення все ще може бути `The kernel execution failed.` з `runtime-field: firmware`. Для моделі або графа з `Preproc` повідомлення може натомість містити `processcvu Preproc storage:` і ті самі подробиці після нього.
+:::
+
+:::tip Виправлення
+Зупиніть застосунок. Встановіть на DevKit повний набір Core, який містить відповідні одна одній мікропрограму та пакети:
+
+<ShellCommand prompt="devkit">
+sima-cli neat install core@v%%release.core%%
+</ShellCommand>
+
+Потім знову запустіть застосунок. Не встановлюйте мікропрограму або пакети середовища виконання окремо. Про встановлення без доступу до мережі див. [Встановлення або оновлення Neat Library](/getting-started/neat-library/install-or-update/).
+:::
+
 ## Перехід з іншого стеку
 
 - **«Де мій `.engine` / `.blob` / `.dlc` / `.hef`?»** — Neat завантажує архів моделі `.tar.gz`; це еквівалентний скомпільований артефакт.

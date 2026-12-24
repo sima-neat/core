@@ -23,6 +23,14 @@ Release notes for the SiMa.ai Neat Library.
 - PyNeat now copies tensor metadata when you read `Sample.tensor` or `Sample.tensors`. After editing metadata, assign the tensor or list back to the sample. The tensor data remains shared.
 - JSON exports now reject indentation above 1024 with `misconfig.option_out_of_range`. Larger values could previously corrupt the JSON or crash the process. A measured Run export now lists each plugin once under its node, so totals calculated from these rows can change.
 
+### EV74 firmware {#v070-ev74-firmware}
+
+- Update the Neat Library and the EV74 firmware together: install the complete Core bundle. The Neat Library now reads the layout of EV74 requests from the firmware. See [Install or Update Neat Library](/getting-started/neat-library/install-or-update/).
+- Neat Library 0.6 refuses the 0.7 firmware. To go back to 0.6, install the complete Core bundle of that release.
+- For now, Neat Library 0.7 can still use 0.6 firmware for operations whose version has not changed. `Preproc` has changed and needs the 0.7 firmware.
+- On a DevKit, preparing a model or graph with EV74 stages now contacts the EV74, also in `Graph::validate()`. The application needs access to `/dev/cvu` and `/dev/dma_heap/linux,cma`, and matching firmware. A computer without an EV74 does not need them.
+- When Neat finds firmware that does not match, the kernel error is now `misconfig.kernel_unsupported` instead of `infra.accelerator_execution_failed`, and it tells you to install the complete Core bundle. See [Troubleshooting](/reference/troubleshooting#firmware-mismatch).
+
 ### Graph output names {#v070-graph-outputs}
 
 - Pull from every name in `Run::output_names()` to keep fan-out branches draining. Connecting an unnamed output before its input can now make `output` refer to a different branch. Use a distinct `Output("name")` on each branch for stable routing. Duplicate explicit names now fail at build even when a branch was connected downstream first.

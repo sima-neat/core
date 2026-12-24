@@ -614,6 +614,56 @@ RUN_TEST(
         require_code(classify_gst_error(std::move(raw)), error_codes::kKernelBinding);
       }
 
+      // A firmware mismatch is recognized by Runner's field or Kernels' rule. The
+      // same field with another category, and a kernel that failed, keep their text.
+      struct FirmwareCase {
+        const char* category;
+        const char* field;
+        const char* rule;
+        bool mismatch;
+      };
+      for (const auto& c : {
+               FirmwareCase{"execution_failed", "capability", "", true},
+               FirmwareCase{"execution_failed", "schema", "", true},
+               FirmwareCase{"execution_failed", "transport_epoch", "", true},
+               FirmwareCase{"execution_failed", "layout", "", true},
+               FirmwareCase{"unsupported_implementation", "schema", "", true},
+               FirmwareCase{"unsupported_target", "simaai_preproc_params.version",
+                            "ev74.packet_schema.operation_unavailable", true},
+               FirmwareCase{"execution_failed", "firmware", "", false},
+               FirmwareCase{"execution_failed", "device", "", false},
+               FirmwareCase{"retirement_unknown", "recovery", "", false},
+               FirmwareCase{"retirement_unknown", "layout", "", false},
+               FirmwareCase{"invalid_request", "layout", "", false},
+               FirmwareCase{"unsupported_implementation", "layout", "", false},
+               FirmwareCase{"unsupported_target", "prepared.ev74", "", false},
+           }) {
+        auto raw = raw_error("neatkernelrunner", "gst-stream-error-quark", GST_STREAM_ERROR_FAILED,
+                             "the provider names the operation; password=firmware-secret");
+        raw.details["neat-diagnostic-id"] = "neatkernelrunner.failure";
+        raw.details["runtime-category"] = c.category;
+        raw.details["runtime-field"] = c.field;
+        if (*c.rule)
+          raw.details["kernel-rule"] = c.rule;
+        const auto diagnostic = classify_gst_error(std::move(raw));
+        const auto text = render_diagnostic_body(diagnostic, false);
+        const std::string name = std::string(c.category) + "/" + c.field;
+        require((diagnostic.diagnostic_id == "neatkernelrunner.firmware_mismatch") == c.mismatch,
+                name + ": wrong firmware mismatch classification");
+        require((text.find("The EV74 firmware does not match the Neat Library that this "
+                           "application uses.") != std::string::npos) == c.mismatch,
+                name + ": wrong title");
+        if (!c.mismatch)
+          continue;
+        require_code(diagnostic, error_codes::kKernelUnsupported);
+        require_contains(text, "install the complete Core bundle", name + ": missing fix");
+        require_contains(text, "Reason: the provider names the operation",
+                         name + ": the provider's reason was hidden");
+        require(text.find("firmware-secret") == std::string::npos &&
+                    text.find("retirement or recovery") == std::string::npos,
+                name + ": leaked a credential or suggested device recovery");
+      }
+
       {
         const auto diagnostic = classify_gst_error(
             raw_error("neatdecoder", "gst-resource-error-quark", GST_RESOURCE_ERROR_NO_SPACE_LEFT,

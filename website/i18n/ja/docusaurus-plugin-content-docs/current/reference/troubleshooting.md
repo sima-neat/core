@@ -365,6 +365,24 @@ case simaai::neat::PullStatus::Error:
 `resolved_preprocess_plan().effective.normalize` を読み、モデルの学習時の前処理と比較してください。`0–255` の生のピクセルで学習したモデルでは、`preprocess.normalize.enable` を `Off` にします。`preprocess.transforms` を使う場合は `Normalize` 変換の `enable` を `Off` にし、固定のソース演算では `preprocess.rescale_factor` を `1` にします。別の統計値を使う場合は、`normalize.mean` と `normalize.stddev`、またはプリセットを設定してください。
 :::
 
+## ファームウェアとパッケージのバージョン
+
+### 24. `The EV74 firmware does not match the Neat Library that this application uses.` {#firmware-mismatch}
+
+:::info 原因
+EV74 ファームウェアと Neat Library のパッケージが、異なるリリースのものです。たとえば、どちらか一方だけを更新した場合に起こります。アプリケーションの実行中にファームウェアを置き換えた場合にも、このエラーが発生します。詳細は `Reason` 行に表示されます。リリース 0.6 のファームウェアまたはパッケージでは、`runtime-field: firmware` を伴う `The kernel execution failed.` がこれまでどおり表示されることがあります。`Preproc` を含むモデルやグラフでは、代わりに `processcvu Preproc storage:` とそれに続く同じ詳細がメッセージに含まれることがあります。
+:::
+
+:::tip 修正
+アプリケーションを停止します。DevKit で、対応するファームウェアとパッケージを含む Core の完全なバンドルをインストールします。
+
+<ShellCommand prompt="devkit">
+sima-cli neat install core@v%%release.core%%
+</ShellCommand>
+
+その後、アプリケーションを再起動してください。ファームウェアやランタイムパッケージを個別にインストールしないでください。オフラインインストールについては、[Neat Library のインストールまたは更新](/getting-started/neat-library/install-or-update/)を参照してください。
+:::
+
 ## 別のスタックから来た
 
 - **「私の`.engine` / `.blob` / `.dlc` / `.hef`はどこにあるの？」** — Neatは、`.tar.gz`形式のモデルアーカイブを読み込みます。これは、コンパイルされたアーティファクトに相当します。

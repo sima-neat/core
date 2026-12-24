@@ -368,6 +368,24 @@ The normalization does not match the model's training. With `preprocess.normaliz
 Read `resolved_preprocess_plan().effective.normalize` and compare it with the model's training preprocessing. For a model trained on raw `0–255` pixels, set `preprocess.normalize.enable` to `Off`, or `enable` to `Off` on the `Normalize` transform if you use `preprocess.transforms`; with fixed source arithmetic, set `preprocess.rescale_factor` to `1`. For other statistics, set `normalize.mean` and `normalize.stddev` or a preset.
 :::
 
+## Firmware and package versions
+
+### 24. `The EV74 firmware does not match the Neat Library that this application uses.` {#firmware-mismatch}
+
+:::info Cause
+The EV74 firmware and the Neat Library packages come from different releases, for example because only one of them was updated. The error also appears when the firmware is replaced while the application runs. The `Reason` line gives the detail. With firmware or packages from release 0.6, the message can still be `The kernel execution failed.` with `runtime-field: firmware`. For a model or graph with `Preproc`, the message can instead contain `processcvu Preproc storage:` followed by the same detail.
+:::
+
+:::tip Fix
+Stop the application. On the DevKit, install the complete Core bundle, which contains matching firmware and packages:
+
+<ShellCommand prompt="devkit">
+sima-cli neat install core@v%%release.core%%
+</ShellCommand>
+
+Then start the application again. Do not install firmware or runtime packages one by one. For offline installation, see [Install or Update Neat Library](/getting-started/neat-library/install-or-update/).
+:::
+
 ## Coming from another stack
 
 - **"Where's my `.engine` / `.blob` / `.dlc` / `.hef`?"** — Neat loads a `.tar.gz` model archive; that's the equivalent compiled artifact.
