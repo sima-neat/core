@@ -370,7 +370,7 @@ case simaai::neat::PullStatus::Error:
 ### 24. `The EV74 firmware does not match the Neat Library that this application uses.` {#firmware-mismatch}
 
 :::info 原因
-EV74 韌體與 Neat Library 套件來自不同的版本，例如只更新了其中一項。在應用程式執行期間更換韌體，也會出現此錯誤。`Reason` 行會提供詳細資訊。使用 0.6 版的韌體或套件時，訊息仍可能是 `The kernel execution failed.`，並附有 `runtime-field: firmware`。對於含有 `Preproc` 的模型或圖，訊息可能改為包含 `processcvu Preproc storage:`，後面接著相同的詳細資訊。
+EV74 韌體與 Neat Library 套件來自不同的版本，例如只更新了其中一項。在應用程式執行期間更換韌體，也會出現此錯誤。`Reason` 行會提供詳細資訊。使用 0.6 版的套件時，訊息仍可能是 `The kernel execution failed.`，並附有 `runtime-field: firmware`。對於含有 `Preproc` 的模型或圖，訊息可能改為包含 `processcvu Preproc storage:`，後面接著相同的詳細資訊。
 :::
 
 :::tip 修復
