@@ -22,6 +22,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - C++ 및 Python의 `queue_depth` 기본값이 `-1`로 바뀌었습니다. 프리셋을 따르려면 설정하지 마세요. 4를 명시하면 `Realtime`의 2, `Reliable`의 8, 동기 실행의 1 대신 모두 4를 사용합니다. 깊이를 설정하지 않은 경우 분기 또는 이름이 지정된 입력이나 출력이 있는 비동기 그래프는 모든 출력이 공유하는 장치 기반 샘플 한도로 `Realtime` 4개(이전 6개), `Balanced` 6개, `Reliable` 10개(이전 6개)를 사용합니다. 이름 없는 단순 선형 그래프는 세그먼트별 한도를 유지합니다.
 - 이제 PyNeat에서 `Sample.tensor` 또는 `Sample.tensors`를 읽으면 텐서 메타데이터가 복사됩니다. 메타데이터를 수정한 후 텐서 또는 목록을 샘플에 다시 할당하세요. 텐서 데이터는 계속 공유됩니다.
 - JSON을 내보낼 때 들여쓰기가 1024를 초과하면 이제 `misconfig.option_out_of_range` 오류가 발생합니다. 이전에는 JSON이 손상되거나 프로세스가 중단될 수 있었습니다. 측정한 Run을 내보내면 각 플러그인이 해당 노드 아래에 한 번만 표시되므로 이 행들의 합계가 달라질 수 있습니다.
+- 이제 비동기 `Run` 또는 `Model::Runner`에서 이전 `push()` 호출의 출력을 가져오지 않은 동안 `run()`은 그 출력 중 하나를 반환하는 대신 `std::runtime_error`(PyNeat에서는 `RuntimeError`)를 발생시킵니다. 먼저 그 출력을 가져오거나, 입력을 `push()`로 제출하고 그 출력을 `pull()`하세요.
 
 ### 그래프 출력 이름 {#v070-graph-outputs}
 
@@ -35,6 +36,10 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 ### USB 카메라 {#v070-usb-cameras}
 
 - `UsbCameraInput`이 압축되지 않은 YUYV 모드를 캡처합니다. `UsbCameraInputOptions::format`을 `UsbCameraFormat::YUYV`로 설정하면 `usb_camera_info()`가 정확한 모드를 확인하고 카메라의 색 행렬, 범위, 색도 정보를 반환합니다. 프레임으로 모델을 실행하려면 이를 `PreprocOptions::input_color`에, H.264용 NV12로 변환하려면 `ColorConvertOptions::input_colorimetry`에 전달하세요. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect`는 인코더 앞의 CPU 변환을 거부합니다. 기본값은 계속 MJPEG입니다. [USB 카메라 사용하기](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)를 참조하세요.
+
+### 시간 초과 복구 {#v070-timeout-recovery}
+
+- 비동기 `run()` 호출이 시간 초과되면 재시도 시 해당 호출의 결과가 반환됩니다. 복구 중 건너뛴 늦은 결과는 `outputs_dropped`에 포함됩니다. 입력에 이미 `input_seq`가 있다면 재시도하기 전에 `pull()`로 늦은 결과를 가져오세요.
 
 ### 사용 중단 예정 {#v070-deprecations}
 

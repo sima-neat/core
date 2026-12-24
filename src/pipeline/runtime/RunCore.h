@@ -196,8 +196,20 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   bool push_named_samples(std::string_view input_name, const Sample& msgs, bool block = true);
   PullStatus pull(int timeout_ms, Sample& out, PullError* err = nullptr,
                   bool acquire_output_loan = true, bool defer_source_stop = false);
+  PullStatus pull_impl(int timeout_ms, Sample& out, PullError* err, bool acquire_output_loan,
+                       bool defer_source_stop, std::uint64_t run_sequence_count);
   PullStatus pull_named_output(std::string_view output_name, int timeout_ms, Sample& out,
                                PullError* err = nullptr);
+  // A default-route item left this Run without run() returning it: the app pulled its output
+  // (`pulled`), or Core dropped the input or its output. `item` is null when the departing input's
+  // number is not known (a queued input before numbering, or a frame InputStream discarded during
+  // a format change). Settles one push() or, for a pull, one output a timed-out run() owes
+  // (RunPull.cpp).
+  // Drop sites must call it before the output that replaces the dropped one can be pulled.
+  void settle_departed_item(const Sample* item, bool pulled);
+  // An output queue dropped `output`. Behind a public Run that is the queue run() pulls from, so
+  // the number is kept for run()'s check; it then settles like any other drop.
+  void settle_dropped_output(const Sample& output);
   std::optional<Sample> pull_optional(int timeout_ms = -1);
   bool attach_public_output_loan(Sample& sample, std::string* err = nullptr);
 
@@ -324,10 +336,35 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   std::atomic<std::uint64_t> outputs_ready{0};
   std::atomic<std::uint64_t> outputs_pulled{0};
   std::atomic<std::uint64_t> outputs_dropped{0};
+  // Upper bound on late default outputs. Caller-provided sequences cannot be correlated safely.
+  std::atomic<std::uint64_t> run_outputs_owed{0};
   std::atomic<std::int64_t> next_public_graph_input_seq{0};
-
   std::string error;
   std::atomic<bool> push_refused_after_close{false};
+  std::atomic<bool> caller_supplied_sequence{false};
+  // run() refuses while outputs of push() calls are unpulled (RunPull.cpp). Every default-route
+  // item that leaves without run() returning it goes through settle_departed_item().
+  std::atomic<std::int64_t> newest_push_seq{-1}; // graph Runs; single-pipeline Runs derive it
+  std::atomic<std::int64_t> highest_pulled_seq{-1};
+  // Highest number dropped by the queue run() pulls from (settle_dropped_output).
+  std::atomic<std::int64_t> highest_dropped_seq{-1};
+  std::atomic<std::uint64_t> push_items_settled{0};
+  std::atomic<std::uint64_t> core_drops{0};    // Core drops settled by position, see the check
+  std::atomic<std::int64_t> run_inputs_end{0}; // numbers below it belong to run() calls
+  std::atomic<bool> unnumbered_output_pulled{false};
+  struct RunMark {
+    std::uint64_t enqueued = 0, settled = 0, dropped = 0;
+  };
+  RunMark last_run_mark; // Only the thread that calls run() reads or writes it.
+  // Set by Run::Run: only a core behind a public Run settles pushes. Graph segment children and
+  // GraphRun cores never do; a child that takes its graph's default input or ends at its default
+  // Output forwards its input evictions, format-change discards and output-queue drops to that
+  // graph's core.
+  std::atomic<bool> owned_by_run{false};
+  // Set by ensure_graph_pipeline_built, before the child is published, on a child that takes the
+  // graph's default input or ends at its default Output: that child's input evictions,
+  // format-change discards and output-queue drops settle on the graph's core.
+  std::weak_ptr<RunCore> default_output_owner;
   std::optional<PullError> terminal_error_detail;
   std::string diag_sysinfo;
 #pragma GCC diagnostic push
@@ -362,6 +399,7 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   std::atomic<bool> closed{false};
   bool diag_enabled = false;
   std::atomic<bool> diag_logged{false};
+  std::int64_t first_input_seq = 0;
 };
 
 void initialize_run_identity(RunCore& core);

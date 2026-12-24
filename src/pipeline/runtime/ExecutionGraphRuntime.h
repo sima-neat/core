@@ -50,6 +50,7 @@ struct RuntimeStageQueueMsg {
 struct RuntimeSinkQueueMsg {
   Sample sample;
   std::size_t edge_index = invalid_edge_index();
+  bool release_credits_on_pull = true;
 };
 
 enum class FusedEncodedOutputEnqueueResult {
@@ -95,11 +96,22 @@ public:
     }
   }
 
+  // Called with each output the queue discards under OutputOptions::drop (the oldest one it
+  // replaced, or an incoming one it refused). A replaced output is reported before its replacement
+  // can be pulled, so a pull of the newest output sees the settlement. The observer runs with the
+  // queue locked and must not use the queue. Set before any producer starts; never changed after.
+  void set_drop_observer(std::function<void(const Sample&)> observer) {
+    drop_observer_ = std::move(observer);
+  }
+
 private:
+  friend FusedEncodedOutputEnqueueResult
+  enqueue_graph_sink_output(GraphSinkQueue&, const OutputOptions&, RuntimeSinkQueueMsg&&, int);
   Delivery delivery_;
   bool has_output_options_ = false;
   OutputOptions output_options_{};
   std::atomic<std::size_t> producers_remaining_{0};
+  std::function<void(const Sample&)> drop_observer_;
 };
 
 inline FusedEncodedOutputEnqueueResult enqueue_graph_sink_output(GraphSinkQueue& queue,
@@ -118,12 +130,20 @@ inline FusedEncodedOutputEnqueueResult enqueue_graph_sink_output(GraphSinkQueue&
 
   using graph::runtime::QueueOffer;
   std::optional<RuntimeSinkQueueMsg> evicted;
-  const auto result = queue.offer(std::move(message), &evicted);
+  // Report the replaced output while the queue is locked: run() may follow the pull of the newest
+  // output. The observer only updates counters and never touches the queue.
+  const auto result =
+      queue.offer(std::move(message), &evicted, [&queue](const RuntimeSinkQueueMsg& replaced) {
+        if (queue.drop_observer_)
+          queue.drop_observer_(replaced.sample);
+      });
   if (result == QueueOffer::Closed)
     return FusedEncodedOutputEnqueueResult::Closed;
   if (result == QueueOffer::Full) {
     pipeline_internal::release_realtime_frame_credits_for_sample(message.sample,
                                                                  "graph-sink-latest-drop-incoming");
+    if (queue.drop_observer_)
+      queue.drop_observer_(message.sample);
     return FusedEncodedOutputEnqueueResult::DroppedIncoming;
   }
   if (result == QueueOffer::ReplacedOldest) {
@@ -371,6 +391,9 @@ struct ExecutionGraphRuntime {
   std::vector<std::unique_ptr<PipelineSegmentRuntime>> pipelines;
   std::vector<std::unique_ptr<StageRuntime>> stages;
   std::vector<StageGroup> stage_groups;
+  // A stage may emit default outputs out of push order: it runs several instances, or it is not
+  // one of Core's order-keeping routing stages. Set before any worker starts; read-only afterwards.
+  bool stage_may_reorder_outputs = false;
   std::vector<std::unique_ptr<RealtimeLatestLink>> realtime_links;
   // Detached workers still access graph-owned pipeline children after stop() returns.
   std::atomic<bool> has_detached_workers{false};

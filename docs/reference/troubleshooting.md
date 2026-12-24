@@ -368,6 +368,18 @@ The normalization does not match the model's training. With `preprocess.normaliz
 Read `resolved_preprocess_plan().effective.normalize` and compare it with the model's training preprocessing. For a model trained on raw `0–255` pixels, set `preprocess.normalize.enable` to `Off`, or `enable` to `Off` on the `Normalize` transform if you use `preprocess.transforms`; with fixed source arithmetic, set `preprocess.rescale_factor` to `1`. For other statistics, set `normalize.mean` and `normalize.stddev` or a preset.
 :::
 
+### 24. `Run::run: outputs of earlier push() calls have not been pulled`
+
+:::info Cause
+`run(...)` pushes one input and returns the next output in order. An earlier `push(...)` on the same `Run` or runner still has an output that was not pulled, so `run(...)` would return that output instead of its own. It refuses before submitting anything.
+:::
+
+:::tip Fix
+Pull the pending outputs, then call `run(...)` again. Or submit the input with `push(...)` and `pull(...)` its output yourself.
+
+An input that produced no output, for example one that a filtering node dropped, keeps `run(...)` refused until you pull the output of a later pushed input. If the pushed Samples carry their own `input_seq` (on a graph, also `orig_input_seq`), if outputs carry no input sequence, or if a graph stage runs several instances, the `Run` counts pushed inputs instead. Each one is settled when you pull its output, or when the `Run` drops the input or its output from one of its own queues, for example a `KeepLatest` input queue or a `Latest()` output queue. Drops inside a pipeline element, such as the appsink of a `Latest()` output, and replacements on a `RealtimeLatestByStream` link are not seen: after one of them, or after an input that produced no output, rebuild the `Run`. For Samples forwarded from another `Run`, clear `input_seq` and `orig_input_seq` before the first push to avoid counting.
+:::
+
 ## Coming from another stack
 
 - **"Where's my `.engine` / `.blob` / `.dlc` / `.hef`?"** — Neat loads a `.tar.gz` model archive; that's the equivalent compiled artifact.

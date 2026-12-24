@@ -176,8 +176,8 @@ struct RunOptions {
    * @brief Output-wait timeout for input-mode `Graph::run()` and supported seeded build preflight.
    *
    * In milliseconds; `-1` selects framework defaults (and legacy env-var fallback).
-   * `Run::run()` and `Model::run()` use their per-call `timeout_ms` instead; `-1` means
-   * unlimited, as in `Run::pull(-1)`.
+   * `Run::run()` and `Model::run()` use their per-call `timeout_ms` instead.
+   * With `-1`, the call's own output wait is unlimited.
    */
   int input_timeout_ms = -1;
   /**
@@ -752,11 +752,21 @@ public:
   Sample pull_samples(int timeout_ms = -1);
   /// Pull samples from a named graph output (preserves per-sample metadata).
   Sample pull_samples(std::string_view output_name, int timeout_ms = -1);
-  /// One-shot synchronous push+pull from `cv::Mat` inputs.
+  /// One-shot synchronous push+pull from `cv::Mat` inputs. See the recovery behavior on the
+  /// `TensorList` overload.
   TensorList run(const std::vector<cv::Mat>& inputs, int timeout_ms = -1);
   /// One-shot synchronous push+pull from `Tensor` inputs.
+  /// On an Async Run, each call submits before waiting. After a timeout, a retry skips late
+  /// outputs unless the Sample already has `input_seq` or an output lacks a sequence. In those
+  /// cases, drain outstanding outputs with `pull()` first or rebuild if they never arrive.
+  /// A retry submits another input, so allow about twice normal inference latency or drain
+  /// with `pull()` first. The default `-1` waits indefinitely, including during recovery.
+  /// Use a finite timeout for graphs that can drop input.
+  /// While outputs of earlier `push()` calls have not been pulled, every overload throws
+  /// `std::runtime_error` without submitting. Pull them first.
   TensorList run(const TensorList& inputs, int timeout_ms = -1);
-  /// One-shot synchronous push+pull from `Sample` inputs.
+  /// One-shot synchronous push+pull from `Sample` inputs. See the recovery behavior on the
+  /// `TensorList` overload.
   Sample run(const Sample& inputs, int timeout_ms = -1);
 
   /// Start observing a caller-owned push/pull interval without consuming outputs.

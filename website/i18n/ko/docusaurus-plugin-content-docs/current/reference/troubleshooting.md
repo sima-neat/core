@@ -366,6 +366,18 @@ case simaai::neat::PullStatus::Error:
 `resolved_preprocess_plan().effective.normalize`를 읽고 모델 학습 시의 전처리와 비교하십시오. `0–255` 원시 픽셀로 학습된 모델에서는 `preprocess.normalize.enable`을 `Off`로 설정하십시오. `preprocess.transforms`를 사용하면 `Normalize` 변환의 `enable`을 `Off`로 설정하고, 고정 소스 연산에서는 `preprocess.rescale_factor`를 `1`로 설정하십시오. 다른 통계값이 필요하면 `normalize.mean`과 `normalize.stddev` 또는 프리셋을 설정하십시오.
 :::
 
+### 24. `Run::run: outputs of earlier push() calls have not been pulled`
+
+:::info 원인
+`run(...)`은 입력 하나를 푸시하고 순서상 다음 출력을 반환합니다. 같은 `Run` 또는 러너에 대한 이전 `push(...)`의 출력이 아직 pull되지 않았으므로 `run(...)`은 자신의 출력이 아닌 그 출력을 반환하게 됩니다. 그래서 아무것도 제출하지 않고 거부합니다.
+:::
+
+:::tip 수정
+대기 중인 출력을 pull한 다음 `run(...)`을 다시 호출하십시오. 또는 입력을 `push(...)`로 제출하고 그 출력을 직접 `pull(...)`하십시오.
+
+출력을 생성하지 않은 입력(예: 필터링 노드가 버린 입력)은 그 이후에 푸시한 입력의 출력을 pull할 때까지 `run(...)`을 계속 거부하게 합니다. 푸시하는 Sample에 자체 `input_seq`(그래프에서는 `orig_input_seq`도)가 있거나, 출력에 입력 시퀀스가 없거나, 그래프 스테이지가 여러 인스턴스로 실행되면 `Run`은 대신 푸시한 입력을 셉니다. 각 입력은 해당 출력을 pull하거나, `Run`이 자체 큐에서 그 입력 또는 출력을 버릴 때(예: `KeepLatest` 입력 큐나 `Latest()` 출력 큐) 처리된 것으로 계산됩니다. 파이프라인 요소 내부에서 버려지는 경우(예: `Latest()` 출력의 appsink)와 `RealtimeLatestByStream` 링크에서의 교체는 감지되지 않습니다. 이런 경우나 출력을 생성하지 않은 입력이 있은 후에는 `Run`을 다시 빌드하십시오. 다른 `Run`에서 전달하는 Sample의 경우 카운팅을 피하려면 첫 푸시 전에 `input_seq`와 `orig_input_seq`를 지우십시오.
+:::
+
 ## 다른 스택에서 왔습니다.
 
 - **"내 `.engine` / `.blob` / `.dlc` / `.hef`는 어디에 있나요?"** — Neat은 `.tar.gz` 모델 아카이브를 로드합니다. 이는 컴파일된 아티팩트와 동일합니다.
