@@ -72,6 +72,16 @@ void JoinBundle::set_ports(const StagePorts& ports) {
   }
 }
 
+void JoinBundle::set_emitter(StageEmitter* emitter) {
+  emitter_ = emitter;
+}
+
+void JoinBundle::report_dropped_(std::size_t count) {
+  if (count == 0 || emitter_ == nullptr)
+    return;
+  emitter_->report_dropped_inputs(static_cast<std::uint64_t>(count));
+}
+
 std::string JoinBundle::make_key_(const Sample& sample) const {
   const std::string stream = sample.stream_id.empty() ? "stream0" : sample.stream_id;
   const std::string prefix = opt_.include_stream_id_in_key ? stream + "|" : std::string{};
@@ -128,6 +138,7 @@ void JoinBundle::evict_expired_(std::int64_t now) {
     }
     if (it->second.last_seen_ns >= deadline)
       break;
+    report_dropped_(it->second.samples.size());
     pending_.erase(it);
     order_.pop_front();
   }
@@ -139,7 +150,11 @@ void JoinBundle::evict_oldest_() {
   while (pending_.size() > opt_.max_pending_keys && !order_.empty()) {
     const std::string key = order_.front();
     order_.pop_front();
-    pending_.erase(key);
+    auto it = pending_.find(key);
+    if (it != pending_.end()) {
+      report_dropped_(it->second.samples.size());
+      pending_.erase(it);
+    }
   }
 }
 
@@ -168,7 +183,9 @@ void JoinBundle::on_input(StageMsg&& msg, std::vector<StageOutMsg>& out) {
   const std::string key = make_key_(msg.sample);
 
   auto& entry = pending_[key];
-  entry.samples[msg.in_port] = std::move(msg.sample);
+  const bool inserted = entry.samples.insert_or_assign(msg.in_port, std::move(msg.sample)).second;
+  if (!inserted)
+    report_dropped_(1);
   entry.last_seen_ns = ts;
   touch_key_(key);
 
@@ -234,6 +251,18 @@ void JoinBundle::on_input(StageMsg&& msg, std::vector<StageOutMsg>& out) {
 void JoinBundle::on_tick(std::int64_t now_ns, std::vector<StageOutMsg>& /*out*/) {
   evict_expired_(now_ns);
   evict_oldest_();
+}
+
+void JoinBundle::stop() {
+  std::size_t dropped = 0;
+  for (const auto& entry : pending_) {
+    dropped += entry.second.samples.size();
+  }
+  pending_.clear();
+  order_.clear();
+  // On a stopped run these samples were only waiting for a partner still in flight.
+  if (emitter_ != nullptr && !emitter_->stop_requested())
+    report_dropped_(dropped);
 }
 
 std::shared_ptr<simaai::neat::graph::Node> JoinBundleNode(std::vector<std::string> inputs,

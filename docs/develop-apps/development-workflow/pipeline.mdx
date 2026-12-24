@@ -293,7 +293,7 @@ When you combine streams, preserve the matching key that the graph expects. `Com
 | Seeded build should catch first-sample errors early | `startup_preflight = true` | Keeps seeded build honest. Disable only when first-sample failures can surface later through `pull(...)` or `last_error()`. |
 | Source buffer lifetime is short | `advanced.copy_input = true` | Protects input memory that may disappear after `push(...)`. |
 | Input size needs a guardrail | `advanced.max_input_bytes` | Rejects oversized input before it enters the graph. |
-| Measure input drops | `inputs_dropped`, `on_input_drop` | The counter records overflow-policy drops. The callback reports frames discarded during input format changes. |
+| Measure input drops | `inputs_dropped`, `on_input_drop` | The counter records overflow-policy drops and samples a `ByFrame` or `ByPts` combine, or the input join of a multi-input `Model`, discards without delivering. The callback reports frames discarded during input format changes. |
 | You need build-time evidence | `run_export` | Writes a run snapshot when the run is built. |
 
 ### Retain and release DMA-BUF outputs
@@ -518,7 +518,7 @@ Backpressure means the graph cannot accept or emit data as fast as the app wants
 
 - `queue_depth` sets the capacity of each runtime queue that uses this default. Several queues and processing stages can hold frames at the same time. With the default `-1`, synchronous runs use depth 1 and asynchronous runs use 2 for `Realtime`, 4 for `Balanced` and 8 for `Reliable`. An explicit depth such as 4 overrides the default in either mode.
 - `push()` waits for space. `try_push()` applies `overflow_policy` when the input queue is full.
-- `inputs_enqueued` counts accepted submissions. `inputs_dropped` counts samples discarded by the policy. A retryable `Block` refusal increments neither counter.
+- `inputs_enqueued` counts accepted submissions. `inputs_dropped` counts samples discarded by the policy, plus samples a `ByFrame` or `ByPts` combine, or the input join of a multi-input `Model`, discards without delivering (evicted, replaced by a same-key sample, or still unmatched when all of its inputs have ended). A retryable `Block` refusal increments neither counter.
 
 A depth of `0` removes the queue limit, so memory use and latency can grow without bound. Values below `-1` fail with `misconfig.option_out_of_range`.
 
@@ -1362,7 +1362,7 @@ If throughput is low or outputs disappear, check these first:
 5. Are you holding zero-copy or runtime-backed outputs too long?
 6. Are queues too shallow for jitter, or too deep to expose backpressure?
 7. Is the overload policy explicit?
-8. Does the measurement report show policy drops in `inputs_dropped`?
+8. Does the measurement report show drops in `inputs_dropped`?
 9. Does every expected `stream_id` produce output in the measured window?
 10. Are logs, decoding checks, file I/O, or report export inside the hot loop?
 

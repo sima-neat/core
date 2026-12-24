@@ -100,6 +100,8 @@
 #include "pipeline/internal/JsonIndent.h"
 #include "pipeline/internal/TensorMath.h"
 #include "pipeline/internal/TensorUtil.h"
+#include "pipeline/runtime/RunCore.h"
+#include "model/internal/ModelInternal.h"
 #include "pipeline/FormatSpec.h"
 #include "pipeline/EncodedSampleUtil.h"
 #include "neat/version.h"
@@ -1337,6 +1339,38 @@ void run_python_source(Graph& graph, std::string_view operation) {
   ActiveSourceGraph active(graph, operation);
   nb::gil_scoped_release release;
   graph.run();
+}
+
+// Run teardown waits for Core worker threads. A worker that drops the last reference to a
+// buffer Python owns (a zero-copy DLPack import) needs the GIL to release it, so these waits run
+// without the GIL. The Run handle is read and changed only while the GIL is held; the calls below
+// take its core first, which also keeps the core alive when another thread closes the same Run.
+template <typename Teardown>
+void teardown_run_core_without_gil(std::shared_ptr<simaai::neat::runtime::RunCore> core,
+                                   Teardown teardown) {
+  if (!core) {
+    return;
+  }
+  nb::gil_scoped_release release;
+  // Declared after the release so the last reference is dropped before the GIL is taken again.
+  const std::shared_ptr<simaai::neat::runtime::RunCore> owned = std::move(core);
+  teardown(*owned);
+}
+
+void close_run_input_without_gil(Run& run) {
+  teardown_run_core_without_gil(simaai::neat::run_internal::core(run),
+                                [](simaai::neat::runtime::RunCore& core) { core.close_input(); });
+}
+
+void stop_run_without_gil(Run& run) {
+  teardown_run_core_without_gil(simaai::neat::run_internal::core(run),
+                                [](simaai::neat::runtime::RunCore& core) { core.stop(); });
+}
+
+// Matches Run::close(): the handle is empty from here on, for this and every other thread.
+void close_run_without_gil(Run& run) {
+  teardown_run_core_without_gil(simaai::neat::run_internal::release_core(run),
+                                [](simaai::neat::runtime::RunCore& core) { core.close(); });
 }
 
 void set_python_tensor_callback(Graph& graph, nb::object callback) {
@@ -3599,7 +3633,7 @@ NB_MODULE(_pyneat_core, m) {
             return run.try_push(tensor_batch_from_python_input(input, copy, layout, image_format));
           },
           "input"_a, "copy"_a = false, "layout"_a = nb::none(), "image_format"_a = nb::none())
-      .def("close_input", &Run::close_input)
+      .def("close_input", &close_run_input_without_gil)
       .def("poll_source_event", &Run::poll_source_event)
       .def("pull_status", &pull_status<std::string, int>, "name"_a, "timeout_ms"_a = -1,
            pull_status_doc)
@@ -3748,8 +3782,8 @@ NB_MODULE(_pyneat_core, m) {
             }
           },
           "report"_a, "path"_a, "options"_a = GraphRunExportOptions{})
-      .def("stop", &Run::stop)
-      .def("close", &Run::close);
+      .def("stop", &stop_run_without_gil)
+      .def("close", &close_run_without_gil);
 
   m.def(
       "run_to_json",
@@ -5736,8 +5770,13 @@ NB_MODULE(_pyneat_core, m) {
            static_cast<MeasureScope (simaai::neat::Model::Runner::*)(const MeasureOptions&)>(
                &simaai::neat::Model::Runner::start_measurement),
            "options"_a = MeasureOptions{})
-      .def("close_input", &simaai::neat::Model::Runner::close_input)
-      .def("close", &simaai::neat::Model::Runner::close);
+      .def("close_input",
+           [](simaai::neat::Model::Runner& runner) {
+             close_run_input_without_gil(simaai::neat::internal::ModelAccess::run(runner));
+           })
+      .def("close", [](simaai::neat::Model::Runner& runner) {
+        close_run_without_gil(simaai::neat::internal::ModelAccess::run(runner));
+      });
 
   nb::class_<simaai::neat::BenchmarkOptions>(m, "BenchmarkOptions")
       .def(nb::init<>())

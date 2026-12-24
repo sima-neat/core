@@ -473,6 +473,8 @@ render_inputs_graph = pyneat.graphs.combine(
 - Python 寫法：`pyneat.CombinePolicy.None_`、`ByFrame` 或 `ByPts`。
 
 沒有隱藏的後備機制。使用 `ByFrame` 時，缺少框架 ID 會導致錯誤。使用 `ByPts` 時，缺少時間戳會導致錯誤。這可防止 Neat 在不知不覺中組合錯誤的樣本。
+
+尚未等到配對樣本的樣本會留在合併中等待，並持續佔用記憶體。等待中的鍵超過 4,096 個時，最舊的會被捨棄；其餘的會在合併的所有輸入結束時被捨棄。每個被捨棄的樣本都會計入 `inputs_dropped`，此數值在輸出到達串流結尾後即為最終值。
 :::
 
 ### 完整的分支與合併範例

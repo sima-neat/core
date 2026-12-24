@@ -4,8 +4,128 @@
 
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
+
+namespace {
+
+// Samples discarded without a bundle are reported through the stage emitter.
+void check_unmatched_samples_are_reported() {
+  using simaai::neat::graph::PortId;
+  using simaai::neat::graph::StageEmitter;
+  using simaai::neat::graph::StageMsg;
+  using simaai::neat::graph::StageOutMsg;
+  using simaai::neat::graph::StagePorts;
+  using simaai::neat::graph::nodes::JoinBundle;
+  using simaai::neat::graph::nodes::JoinBundleOptions;
+
+  const PortId encoded_port = 11;
+  const PortId meta_port = 12;
+  const PortId out_port = 19;
+
+  struct DropRecorder final : StageEmitter {
+    bool emit(StageOutMsg) override {
+      return true;
+    }
+    bool stop_requested() const override {
+      return stopping;
+    }
+    void report_dropped_inputs(std::uint64_t count) override {
+      dropped += count;
+    }
+    std::uint64_t dropped = 0;
+    bool stopping = false;
+  };
+
+  auto make_join = [&](JoinBundleOptions opt, DropRecorder& rec) {
+    opt.inputs = {"encoded", "meta"};
+    auto join = std::make_unique<JoinBundle>(opt);
+    StagePorts ports;
+    ports.in["encoded"] = encoded_port;
+    ports.in["meta"] = meta_port;
+    ports.out["bundle"] = out_port;
+    join->set_ports(ports);
+    join->set_emitter(&rec);
+    return join;
+  };
+  auto push = [&](JoinBundle& join, PortId port, int fid, std::vector<StageOutMsg>& out) {
+    StageMsg msg;
+    msg.in_port = port;
+    msg.sample = sima_test::make_tensor_sample(fid, "drop");
+    join.on_input(std::move(msg), out);
+  };
+
+  // Capacity eviction counts one per evicted sample.
+  {
+    DropRecorder rec;
+    JoinBundleOptions opt;
+    opt.max_pending_keys = 2;
+    auto join = make_join(opt, rec);
+    std::vector<StageOutMsg> out;
+    for (int fid = 0; fid < 5; ++fid)
+      push(*join, encoded_port, fid, out);
+    require(out.empty(), "unmatched samples must not emit a bundle");
+    require(rec.dropped == 3, "capacity eviction should report one drop per sample");
+  }
+
+  // Timeout eviction through on_tick counts one per evicted sample.
+  {
+    DropRecorder rec;
+    JoinBundleOptions opt;
+    opt.timeout_ms = 1000000;
+    auto join = make_join(opt, rec);
+    std::vector<StageOutMsg> out;
+    push(*join, encoded_port, 1, out);
+    push(*join, encoded_port, 2, out);
+    push(*join, meta_port, 2, out); // completes key 2
+    require(out.size() == 1, "matched pair should emit one bundle");
+    require(rec.dropped == 0, "a matched bundle must not report drops");
+    join->on_tick(std::numeric_limits<int64_t>::max() / 2, out);
+    require(rec.dropped == 1, "timeout eviction should report one drop per sample");
+    join->stop();
+    require(rec.dropped == 1, "nothing is pending after timeout eviction");
+  }
+
+  // A same-port sample replacing a pending key counts one drop.
+  {
+    DropRecorder rec;
+    auto join = make_join({}, rec);
+    std::vector<StageOutMsg> out;
+    push(*join, encoded_port, 7, out);
+    push(*join, encoded_port, 7, out);
+    require(rec.dropped == 1, "overwriting a pending sample should report one drop");
+  }
+
+  // stop() counts everything still pending, once.
+  {
+    DropRecorder rec;
+    auto join = make_join({}, rec);
+    std::vector<StageOutMsg> out;
+    push(*join, encoded_port, 1, out);
+    push(*join, encoded_port, 2, out);
+    push(*join, meta_port, 2, out); // matched, not pending
+    push(*join, meta_port, 3, out);
+    require(rec.dropped == 0, "no drops before stop");
+    join->stop();
+    require(rec.dropped == 2, "stop should report every still-pending sample");
+    join->stop();
+    require(rec.dropped == 2, "a second stop should report nothing more");
+  }
+
+  // stop() on a stopping run releases pending samples without reporting them.
+  {
+    DropRecorder rec;
+    auto join = make_join({}, rec);
+    std::vector<StageOutMsg> out;
+    push(*join, encoded_port, 1, out);
+    rec.stopping = true;
+    join->stop();
+    require(rec.dropped == 0, "stop on a stopping run should report no drops");
+  }
+}
+
+} // namespace
 
 RUN_TEST("unit_graph_join_bundle_test", ([] {
            using simaai::neat::graph::PortId;
@@ -174,4 +294,6 @@ RUN_TEST("unit_graph_join_bundle_test", ([] {
              require(out.empty(),
                      "JoinBundle should evict timed-out pending key before complete bundle");
            }
+
+           check_unmatched_samples_are_reported();
          }));
