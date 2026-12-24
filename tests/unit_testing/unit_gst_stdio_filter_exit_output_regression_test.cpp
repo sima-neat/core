@@ -166,51 +166,27 @@ void install_filter() {
   std::exit(0);
 }
 
-std::vector<std::string> split_lines(const std::string& text) {
-  std::vector<std::string> lines;
-  std::size_t pos = 0;
-  while (pos < text.size()) {
-    const std::size_t nl = text.find('\n', pos);
-    if (nl == std::string::npos) {
-      lines.push_back(text.substr(pos));
-      break;
-    }
-    lines.push_back(text.substr(pos, nl - pos));
-    pos = nl + 1;
-  }
-  return lines;
-}
-
 void check_stream(const std::string& name, const char* prefix, const std::string& text,
                   std::vector<std::string>& problems) {
   // Only this test's own lines count; stray lines from other libraries are ignored.
   const std::string own_prefix = std::string(prefix) + "-";
-  std::vector<std::string> own;
-  for (const std::string& line : split_lines(text)) {
-    if (line.compare(0, own_prefix.size(), own_prefix) == 0)
-      own.push_back(line);
+  std::istringstream in(text);
+  std::string line;
+  int own = 0;
+  int first_bad = 0;
+  while (std::getline(in, line)) {
+    if (line.compare(0, own_prefix.size(), own_prefix) != 0)
+      continue;
+    ++own;
+    if (first_bad == 0 && line != line_text(prefix, own))
+      first_bad = own;
   }
-  std::size_t cursor = 0;
-  int missing = 0;
-  int first_missing = 0;
-  for (int i = 1; i <= kLines; ++i) {
-    if (cursor < own.size() && own[cursor] == line_text(prefix, i)) {
-      ++cursor;
-    } else {
-      if (missing == 0)
-        first_missing = i;
-      ++missing;
-    }
-  }
-  if (missing > 0) {
-    problems.push_back(name + ": " + std::to_string(missing) + " of " + std::to_string(kLines) +
-                       " lines missing or out of order; first missing line " +
-                       std::to_string(first_missing) + " (" + std::to_string(text.size()) +
-                       " bytes arrived)");
-  } else if (own.size() != static_cast<std::size_t>(kLines)) {
-    problems.push_back(name + ": unexpected extra or duplicated lines (" +
-                       std::to_string(own.size()) + " lines)");
-  }
+  if (first_bad != 0)
+    problems.push_back(name + ": line " + std::to_string(first_bad) +
+                       " is missing, duplicated or out of order");
+  if (own != kLines)
+    problems.push_back(name + ": " + std::to_string(own) + " of " + std::to_string(kLines) +
+                       " lines arrived (" + std::to_string(text.size()) + " bytes)");
   const std::string tail = kTail;
   if (text.size() < tail.size() || text.compare(text.size() - tail.size(), tail.size(), tail) != 0)
     problems.push_back(name + ": unterminated last token missing at the end");
