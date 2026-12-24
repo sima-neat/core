@@ -11,6 +11,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 ### 호환성에 영향을 주는 변경 {#v070-breaking}
 
+- 이제 프레임 크기의 `semantic_segmentation` 맵은 `Letterbox` 패딩을 제외합니다. 프레임 크기를 고정하고 텐서 스트라이드를 따르며 다음 처리 전에 `Output`을 통해 맵을 가져오세요. 맵에 윈도우가 필요한 경우(패딩이 있는 `Letterbox`는 보통 그렇습니다), 이제 전처리 메타데이터가 다른 크기나 배치 또는 전체 프레임이 아닌 관심 영역을 나타내는 프레임은 어긋난 맵을 반환하는 대신 `misconfig.input_shape`로 실패합니다. 이러한 프레임에는 두 치수를 모두 0으로 설정해 캔버스를 요청하거나 `Stretch`를 활성화하세요. ABI 8에서 `ResizeArgMax`의 비공개 레이아웃이 변경되므로 일치하는 헤더로 다시 빌드하세요.
 - 이제 모델 또는 그래프 옵션이나 `SIMA_PROCESSCVU_RUN_TARGET`에 인식할 수 없는 ProcessCVU 대상을 지정하면 `misconfig.option_out_of_range` 오류가 발생합니다. 잘못된 값을 `AUTO`, `CPU` 또는 `DSP`로 바꾸십시오.
 - Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `UsbCameraInputOptions`, `UsbCameraInfo`, `PreprocOptions`, `ColorConvertOptions`, `SimaEncodeOptions`에 필드가 추가되었습니다. `usb_camera_info()`가 더 커진 `UsbCameraInfo`를 값으로 반환하므로 MJPEG 카메라만 사용하는 C++ 애플리케이션도 영향을 받습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요. 소스 코드는 변경할 필요가 없습니다. ABI 7 바이너리(0.6.2)를 재사용하거나 호환용 심볼릭 링크를 추가하지 마세요.
 - `SimaBEVPool`은 항상 밀집 NHWC `[1,nX,nY,nZ*C]` 텐서를 출력하며, BEV 모델은 이를 입력으로 바로 받습니다. `SimaBEVPoolOptions::output_storage`와 `pyneat.SimaBEVPoolOptions.output_storage`는 이들이 선택하던 NCHW 출력과 함께 제거되었습니다. NCHW가 필요하면 bev를 직접 전치하세요. bev의 채널은 축 3에서 축소하세요(예: `SimaArgMaxOptions::axis = 3`). `SimaBEVPoolOptions`의 레이아웃은 ABI 8(`libsima_neat.so.8`)에서 변경됩니다. 일치하는 헤더로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
@@ -19,27 +20,98 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - `Run::push`와 `Run::try_push`는 명시적인 입력, 입력 경계 및 실행 수명 주기 오류에 대해 이제 `NeatError`를 발생시킵니다. 이전 `[runtime.pull]` 접두사와 비교하는 대신 `misconfig.input_shape`, `misconfig.pipeline_shape` 또는 새 코드 `runtime.push`를 사용하십시오. 백프레셔, 입력 종료 시 false를 반환하는 동작 및 풀 동작은 바뀌지 않습니다.
 - `Run::run`과 `Model::Runner::run`은 입력 검증과 제출에 같은 `NeatError` 코드를 사용합니다. 예를 들어 `close_input()` 이후 제출이 거부되고 더 구체적인 원인이 없으면 `runtime.push`를 사용합니다. Python에서 이 오류는 `RuntimeError`만 잡는 대신 `pyneat.NeatError`를 잡고 `error_code`에 따라 분기하십시오. 출력 대기와 시간 초과는 바뀌지 않습니다.
 - 잘못된 추론 종료 단계 선택, 전처리 설정(모델 관리형 `Preproc`의 출력 데이터 유형 포함), 비디오 그룹 `RtspEncodedInput`, `RtspDecodedInput`, `HttpMjpegDecodedInput`, `VideoSender`와 팩터리 `SimaEncode`, `RTSPInput`, `HttpSource`, `MultipartJpegDemux`의 옵션은 이제 기존 검증 시점에 `NeatError`를 발생시킵니다. `normalize_multipart_header_capture()`는 여전히 `std::invalid_argument`를 발생시킵니다. `Graph::load`는 크기가 홀수인 저장된 `VideoSender`를 `io.parse`로 거부합니다. Python에서 `RuntimeError` 또는 `ValueError`만 잡는 코드를 `pyneat.NeatError`로 바꾸고 `error_code`에 따라 분기하십시오. C++에서는 이러한 오류를 `std::invalid_argument` 대신 `NeatError`로 잡고 `report().error_code`를 읽으십시오. [오류 코드 카탈로그](/reference/error-codes)를 참조하십시오.
+- `ImageInputGroup`은 정지 이미지를 출력 형식의 크로마 그리드에 맞춥니다. NV12와 I420은 너비와 높이가 짝수여야 하고, NV16과 YUYV는 너비가 짝수여야 합니다. 필요한 치수를 지정하지 않았거나, `output_caps.format`이 `Auto`이거나, 출력 caps가 꺼져 있으면 그룹은 디코딩된 이미지를 반복하기 전에 한 번만 크기를 조정하므로 640x427 사진이 640x426으로 전달될 수 있습니다. 좌표와 저장하는 프레임에는 전달된 크기를 사용하세요. RGB, BGR, GRAY8은 어떤 크기든 그대로 유지합니다. SiMa 디코더 경로에 필요한 NV12를 포함해, 형식이 허용하지 않는 양의 홀수를 `output_caps.width` 또는 `output_caps.height`에 지정하면 이제 그룹을 생성할 때 `misconfig.caps` 오류가 발생합니다. 출력 크기나 프레임 레이트가 없을 때의 두 SiMa 디코더 오류도 이제 `misconfig.caps`를 발생시킵니다. Python에서는 이 오류가 이제 `RuntimeError`가 아니라 `pyneat.NeatError`이므로 `except RuntimeError`로는 더 이상 잡히지 않습니다. `ImageInputGroupOutputSpec`(`pyneat.groups.image_input_output_spec`)은 형식을 고정하는 설정이 없으면 형식을 보고하지 않습니다. `use_videoconvert`가 켜져 있고 형식이 고정되지 않으면 이제 그룹은 NV12, I420, NV16, YUYV, RGB, BGR, GRAY8만 출력합니다. PNG의 RGBA 같은 다른 형식이 필요하면 `use_videoconvert`를 `false`로 설정하고 그룹 뒤에서 변환하세요.
+- 원시 `NV12`, `NV16`, `I420` 프레임은 이제 버퍼에 있는 모든 크로마 행과 열을 기술합니다. 서브샘플링되는 축의 길이가 홀수이면 올림합니다(예: UV 평면 `[214, 640]`, 640x427 `NV12`의 경우). `Tensor::validate()`는 크기가 형식의 그리드를 벗어난 프레임, 즉 너비가 홀수이거나 `NV12`와 `I420`에서 높이가 홀수인 프레임을 유효하지 않다고 보고합니다. 크기가 홀수인 프레임을 이러한 평면보다 작은 버퍼에서 래핑하면 `misconfig.input_shape` 오류가 발생합니다.
+- 애플리케이션에서 데이터를 받는 `Input`은 입력 단계에서 0을 포함한 `pts_ns` 또는 `dts_ns` 값을 그대로 유지하며, 더 이상 파이프라인 실행 시간을 다른 타임스탬프로 추가하지 않습니다. 이 동작은 원시 프레임과 인코딩된 데이터에 모두 적용됩니다. `InputOptions::do_timestamp`가 활성화되어 있으면 두 타임스탬프가 모두 없는 프레임에만 두 값을 설정합니다. 입력이 프레임을 `appsrc`에 넘기는 시점에 파이프라인 실행 시간을 얻을 수 있으면 그 시간을, 그렇지 않으면 라이브가 아닌 입력(`InputOptions::is_live` false)에서는 프레임이 입력 큐를 떠날 때까지 얻을 수 있는 경우 그 시점의 실행 시간을 사용합니다. 맨 처음 프레임은 그보다 먼저 큐를 떠나 타임스탬프 없이 남을 수 있습니다. 첫 프레임이 넘겨지면서 타임스탬프를 받을 때 아직 큐에서 대기 중인 프레임은 그 프레임보다 늦은 시간을 받지 않습니다. 비동기 입력에서는 이 전달이 `Run::push`보다 늦을 수 있으므로, 캡처 시각이 필요하면 `pts_ns`를 전달하세요. 소스의 DTS를 알고 있으면 전달하고, 모르면 설정하지 마세요. 이 변경은 파서를 통과한 뒤의 메타데이터 보존이나 후속 단계의 타임스탬프 순서를 보장하지 않습니다.
 - C++ 및 Python의 `queue_depth` 기본값이 `-1`로 바뀌었습니다. 프리셋을 따르려면 설정하지 마세요. 4를 명시하면 `Realtime`의 2, `Reliable`의 8, 동기 실행의 1 대신 모두 4를 사용합니다. 깊이를 설정하지 않은 경우 분기 또는 이름이 지정된 입력이나 출력이 있는 비동기 그래프는 모든 출력이 공유하는 장치 기반 샘플 한도로 `Realtime` 4개(이전 6개), `Balanced` 6개, `Reliable` 10개(이전 6개)를 사용합니다. 이름 없는 단순 선형 그래프는 세그먼트별 한도를 유지합니다.
 - 이제 PyNeat에서 `Sample.tensor` 또는 `Sample.tensors`를 읽으면 텐서 메타데이터가 복사됩니다. 메타데이터를 수정한 후 텐서 또는 목록을 샘플에 다시 할당하세요. 텐서 데이터는 계속 공유됩니다.
+- 배치 모델에서 `Model::benchmark`는 이제 `fps`와 마찬가지로 개별 추론을 셉니다. `BenchmarkOptions::num_samples`, `BenchmarkReport::throughput_samples`, `energy_joules`는 배치 슬롯 하나를 추론 하나로 세며, 각 패스는 최소 `num_samples`개의 추론을 측정하고 `min_duration_ms`가 경과할 때까지 배치 단위로 제출합니다. `min_duration_ms = 0`처럼 `num_samples`가 패스를 끝내는 경우, 배치 모델은 이전보다 약 1/배치 크기만큼의 배치를 제출합니다. `min_duration_ms`가 끝내는 패스에서는 배치 수가 줄지 않을 수 있습니다. 지연 시간과 `fps` 계산 방식은 바뀌지 않습니다. `MeasureOptions::logical_batch_size`의 기본값이 이제 0(자동)이므로 `Model::build()`로 만든 `Model::Runner`는 `throughput_inferences_per_s`를 배치 속도에 `compiled_batch_size()`를 곱한 값으로 보고합니다. 자동 값을 사용하려면 C++ 애플리케이션과 Python 바인딩을 일치하는 헤더로 다시 빌드하세요. 이전 헤더로 빌드한 코드는 1을 전달합니다. 단, 사용 중단된 `start_measurement(bool)` 오버로드는 이미 자동 값을 사용합니다. ABI는 8로 유지됩니다. 배치 크기 1의 수치는 바뀌지 않으며, 출력되는 벤치마크 요약은 이제 개수를 추론으로 표시하고, `MeasureReport::to_text()`는 `Compiled batch size` 대신 `Logical batch size`를 출력합니다. 계속 K개 배치를 측정하려면 K × `compiled_batch_size()`개 샘플을 요청하고, `energy_joules`를 배치 크기로 나누지 마세요. 출력 하나를 추론 하나로 세려면 `logical_batch_size`를 1로 설정하세요.
+- `VideoInputGroupOptions`에 ABI 8(`libsima_neat.so.8`)에서 `source_fps` 필드가 추가되었습니다. C++ 애플리케이션, 플러그인, Python 바인딩을 일치하는 헤더로 다시 빌드하세요. 프레임 레이트를 선언하지 않는 MP4(`framerate=0/1`)를 열려면 이 필드를 설정하세요. 이제 caps 오류에는 실패한 단계 앞 단계가 현재 제공하는 caps가 알려진 경우 표시되며, 비디오 디코더의 인코딩된 입력이 프레임 레이트를 선언하지 않으면 `source_fps`를 안내합니다.
+- 이제 `OutputMemory::Owned` pull의 스토리지와 매핑이 생산자 버퍼보다 짧을 수 있습니다([소유 출력](#v070-owned-outputs) 참조). 생산자 버퍼 크기에 의존하지 말고 텐서 뷰를 통해 읽으세요.
+- `format`이 `INT16`, `FP64`, `EVXX_BF16`처럼 데이터 타입을 지정하는 텐서 caps는 이제 `UInt8` 바이트 대신 해당 타입의 텐서를 만듭니다(예: `from_gst_sample`의 결과). `data_type`은 이제 `EVXX_BF16`, `EVXX_FP32`, `EVXX_FP64`, `EVXX_FLOAT64`도 받으며 그 밖의 이름은 이전과 같이 읽습니다. 두 필드가 모두 있으면 `data_type`이 우선하고, 알 수 없는 이름은 계속 바이트로 읽습니다.
+- 이제 Model은 이미지 입력을 기본적으로 정규화합니다. `preprocess.normalize.enable`을 `Auto`로 두고 `has_explicit_stats`로 표시한 통계값도 프리셋도 없으면, 양자화 전에 픽셀을 255로 나눈 다음 `normalize.mean`과 `normalize.stddev`(직접 설정하지 않으면 0과 1)를 사용합니다. 이전에는 `[0, 255]`로 유지되었습니다. 고정 소스 연산에서는 대신 `rescale_factor`가 스케일을 결정합니다. 직접 지정한 계수 `1`은 `Auto`에서도 원시 픽셀을 유지하며, 계수가 없을 때만 `1/255`가 사용됩니다. 프리셋이나 `has_explicit_stats`로 표시한 통계값과 함께 고정 소스 연산을 사용하면 여전히 `rescale_factor`를 명시해야 합니다. `has_explicit_stats`로 표시한 통계값, 프리셋, 텐서 입력은 변경되지 않습니다. 원시 `[0, 255]` 픽셀로 학습한 모델에는 `preprocess.normalize.enable = AutoFlag::Off`(`pyneat.AutoFlag.Off`)를 설정하거나, `preprocess.transforms`를 사용하는 경우 `Normalize` 변환의 `enable`을 `Off`로 설정하세요. 저장된 그래프에는 요청한 `Auto`가 저장되어 있으므로, 원시 픽셀 모델에서는 `Off`를 설정하고 다시 저장하세요. [Preproc 노드](/reference/nodes/preproc#normalization)를 참조하세요.
+- Neat CLI는 명령에 맞지 않는 옵션을 거부합니다. `--offline`과 `--json`은 상태 조회에만 사용하고, `--yes`(또는 `-y`), `--channel`, `--tag`, `--core-only`, `--insight-only`는 업데이트에만 사용하세요. 구성 요소 선택 옵션은 최대 하나만 지정하세요.
 - JSON을 내보낼 때 들여쓰기가 1024를 초과하면 이제 `misconfig.option_out_of_range` 오류가 발생합니다. 이전에는 JSON이 손상되거나 프로세스가 중단될 수 있었습니다. 측정한 Run을 내보내면 각 플러그인이 해당 노드 아래에 한 번만 표시되므로 이 행들의 합계가 달라질 수 있습니다.
+- 이제 `DequantOptions(model)`로 모델의 컴파일된 스케일과 제로 포인트를 사용하는, 정상 동작하는 `Dequant` 노드를 만들 수 있습니다. C++에서는 `DequantOptions`에 출력 이름을 키로 하는 `q_scale_by_output`과 `q_zp_by_output`이 추가되었습니다. 서로 다른 이름의 출력이 여러 개인 모델은 이 필드에 기본값을 채우고, 출력이 하나인 모델은 `q_scale`과 `q_zp`에 기본값을 채웁니다. PyNeat에서는 `DequantOptions.q_scale`과 `DequantOptions.q_zp`에 숫자, 출력 이름을 키로 하는 딕셔너리, 또는 모델 값으로 되돌리는 `None`을 지정할 수 있습니다. 숫자를 지정하면 모든 출력에서 해당 파라미터가 변경되고, 이름별 값을 지정하면 해당 출력만 변경됩니다. 잘못된 값, 알 수 없는 출력 이름, 또는 같은 파라미터의 스칼라 값과 이름별 값에 서로 충돌하는 변경을 적용하면 코드가 `misconfig.option_out_of_range`인 `NeatError`가 발생합니다. 독립형 `Dequant`는 업스트림 양자화 메타데이터 대신 명시적으로 설정한 `q_scale`과 `q_zp` 쌍을 사용합니다. ABI 8 (`libsima_neat.so.8`)에서 C++ 레이아웃이 변경되므로 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인 및 Python 바인딩을 다시 빌드하세요.
+- `CameraInputOptions`에 카메라 제어 필드 6개가 추가되어 ABI 8(`libsima_neat.so.8`)에서 레이아웃이 바뀝니다. C++ 애플리케이션, 플러그인, Python 바인딩을 일치하는 헤더로 다시 빌드하세요. 필드를 이름으로 대입하거나 기존 필드만 초기화하는 코드는 그대로 컴파일됩니다.
+
+### Neat CLI 상태 {#v070-cli-status}
+
+- SDK와 DevKit의 상태 JSON에 PyNeat 및 Insight의 `versionState`가 추가됩니다. 이 필드로 `installed`, `missing`, `unknown`을 구분하세요. PyNeat 상태가 `importFailed` 또는 `importTimedOut`이면 `version`은 `null`로 유지하고, 알려진 패키지 버전은 `metadataVersion`에 표시합니다. `metadataOnly` 상태에서는 가져오기를 확인하지 않았습니다.
+- Core와 Insight에서 비교할 수 있는 태그가 없으면 `updateAvailable`이 `null`이고, 텍스트 상태 출력은 해당 구성 요소를 업데이트가 필요한 것으로 표시하지 않습니다. Insight는 디렉터리가 없으면 `venv`가 `null`입니다. Insight가 없으면 업데이트 계획에 신규 설치로 표시됩니다. 지정된 채널이나 알려진 채널이 없으면 기본적으로 `main`을 사용합니다.
 
 ### 그래프 출력 이름 {#v070-graph-outputs}
 
 - 팬아웃의 각 분기에서 데이터가 계속 빠져나가도록 `Run::output_names()`에 있는 모든 이름으로 출력을 가져오세요. 입력보다 먼저 이름 없는 출력을 연결하면 `output`이 이전과 다른 분기를 가리킬 수 있습니다. 라우팅을 일정하게 유지하려면 각 분기에 서로 다른 `Output("name")`을 사용하세요. 이제 다운스트림부터 분기를 연결해도 명시적인 이름이 중복되면 빌드가 실패합니다.
 - 연결된 그래프를 저장하면 자동으로 생성된 출력 이름이 명시적인 이름으로 기록됩니다. 불러온 후에는 `Graph::outputs()`가 이 이름을 노드 순서대로 나열합니다. 나중에 결합할 프래그먼트는 저장하기 전에 이름이 중복되지 않도록 지정하세요.
+- 개방된 모델 집계 출력의 기본 이름은 이제 MPK 매니페스트 최상위의 `name`을 사용하며, 필드가 없거나 비어 있으면 아카이브의 기본 파일 이름을 사용합니다. `Model::Options::name_suffix`로 기본 이름을 사용하는 인스턴스를 계속 구분할 수 있으며, `Model::RouteOptions::buffer_name`은 계속 기본 이름보다 우선합니다. 개별적으로 공개된 출력과 `tensor.route.name`은 변경되지 않습니다.
+- `Graph::inputs()`와 `Graph::outputs()`는 경로에 입력 또는 출력 노드가 이미 있는 쪽의 모델 포트 힌트를 더 이상 표시하지 않습니다. 저장 시 래퍼가 제공한 입력 이름을 해석하여 보존합니다. 명시적으로 이름을 재정의하지 않은 단일 모델 집계 출력에 대한 이전 저장 연결도 계속 불러올 수 있습니다.
+
+### 모델을 포함한 저장된 그래프 {#v070-saved-model-graphs}
+
+- `Graph::load()`는 `source_path`의 아카이브와 저장된 옵션으로 모델 노드를 다시 구성합니다. 생성된 노드의 옵션, 레이블, 실행 텍스트는 파일에 저장된 값을 사용하지 않습니다. 로더는 아카이브가 원본과 동일한지 확인하지 않으므로 원본을 보관하세요. 모델의 구조화된 오류가 발생하면 진단과 복구 지침을 유지하면서 실패한 프래그먼트를 표시합니다. Core가 동일한 노드를 다시 구성할 수 없다면 그래프를 다시 만들고 저장하세요. 형식 지정 설정이 필요한 독립형 노드는 코드에서 다시 만들어야 할 수 있습니다.
+- `Model` 프래그먼트가 있는 그래프는 이를 포함하는 그래프의 `kernel_runner_a65_workers`가 기본값과 다를 때 해당 값을 저장합니다. 값이 없으면 `2`를 사용합니다. 모델 프래그먼트가 없는 그래프에서는 이 설정을 저장하지 않습니다.
+- 0.7.0 이전에 저장된 파일에는 모델 옵션 `num_classes`, `decode_type_option`, `semantic_segmentation`, `advanced_execution`, 경로 옵션 `advanced_execution`, 이를 소유하는 그래프의 실행 설정이 빠져 있을 수 있습니다. 빠진 설정은 기본값으로 불러오므로, 그래프에서 이 중 하나라도 설정한다면 코드에서 한 번 다시 만든 뒤 다시 저장하세요.
+
+### 그래프 출력 가져오기 시간 제한 {#v070-graph-pull-timeout}
+
+- `Run::pull`과 `pyneat.Run.pull`은 첫 번째 푸시 전에도 출력 세그먼트를 빌드하는 시간과 샘플을 기다리는 시간에 하나의 `timeout_ms` 한도를 적용합니다. `SIMA_GRAPH_BUILD_TIMEOUT_MS`는 더 이상 출력 가져오기에 영향을 주지 않습니다. 시작에 시간이 더 필요하면 더 긴 시간 제한을 지정하세요. 제한 없이 기다리려면 `-1`을 지정하세요. 첫 번째 출력 가져오기에는 다운스트림 세그먼트를 빌드하는 과정이 포함될 수 있습니다. 시간 제한을 지정한 호출의 결과가 비어 있어도 반드시 스트림이 끝났다는 뜻은 아닙니다.
+- 그래프 출력 가져오기는 출력의 마지막 샘플이 아직 대기열에 있는 동안 더 이상 `Closed`를 보고하지 않으며, 보유 중인 제로 카피 출력 때문에 그 샘플이 지연될 때도 마찬가지입니다. 샘플은 계속 가져올 수 있으며 `Closed`보다 먼저 전달됩니다. `-1`을 지정한 가져오기는 이전 제로 카피 출력이 해제되거나 `stop()`이 호출될 때까지 기다립니다. 차단하는 가져오기 전에 가져오기에 전달하는 `Sample`을 포함해 이전 출력을 해제하세요.
 
 ### 출력 배치 {#v070-output-placement}
 
 - 텐서 출력을 DSP에서 접근할 수 있는 메모리(Modalix에서는 CMA)에 할당하려면 `OutputOptions::placement`를 `OutputPlacement::DSP`로 설정하세요. `Model::RouteOptions::output`으로 버퍼링, 프레임 삭제, 클록 동기화도 설정할 수 있습니다.
 
+### 소유 출력 {#v070-owned-outputs}
+
+- `OutputMemory::Owned` pull은 생산자 버퍼 전체 대신 각 수치 텐서 뷰의 바이트 범위를 복사합니다. 오프셋과 스트라이드 뷰 내부의 패딩은 유지되며, 병합된 뷰 범위 사이의 빈 공간은 0으로 채워집니다. 이미지, 인코딩된 데이터, 바이트 스트림, 타일 또는 불투명 레이아웃 및 기타 비수치 출력은 계속 모든 바이트를 유지합니다.
+
+### MIPI 카메라 {#v070-mipi-cameras}
+
+- 이제 `CameraInputOptions`와 `pyneat.CameraInputOptions`로 `CameraInput` 그래프가 시작될 때 MIPI 카메라에 노출, 게인, 화이트 밸런스 설정을 요청할 수 있습니다: `auto_exposure`, `auto_white_balance`, `exposure_time_us`, `analogue_gain`, `digital_gain`, `color_gains`(빨강, 파랑). 설정하지 않은 필드는 libcamera의 동작을 유지합니다. 그래프가 실행되는 동안에는 설정을 변경하거나 다시 읽을 수 없습니다. 수동 값을 쓰려면 해당 자동 모드를 `false`로 설정해야 하며, 그렇지 않으면 `misconfig.option_out_of_range`가 발생합니다. [카메라 제어](/reference/nodes/camera-input#camera-controls)를 참조하세요.
+
 ### USB 카메라 {#v070-usb-cameras}
 
 - `UsbCameraInput`이 압축되지 않은 YUYV 모드를 캡처합니다. `UsbCameraInputOptions::format`을 `UsbCameraFormat::YUYV`로 설정하면 `usb_camera_info()`가 정확한 모드를 확인하고 카메라의 색 행렬, 범위, 색도 정보를 반환합니다. 프레임으로 모델을 실행하려면 이를 `PreprocOptions::input_color`에, H.264용 NV12로 변환하려면 `ColorConvertOptions::input_colorimetry`에 전달하세요. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect`는 인코더 앞의 CPU 변환을 거부합니다. 기본값은 계속 MJPEG입니다. [USB 카메라 사용하기](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)를 참조하세요.
+
+### NV12 이미지 입력 {#v070-nv12-image-inputs}
+
+- `Tensor::from_cv_mat`는 이제 행을 쌓은 `CV_8UC1` NV12 이미지를 받고, `pyneat.Tensor.from_numpy`는 같은 레이아웃의 2차원 `uint8` 배열을 받습니다. `ImageSpec::PixelFormat::NV12` 또는 `image_format=pyneat.PixelFormat.NV12`를 전달하고 이 텐서를 시드로 빌드하면 디코더를 시작할 필요가 없습니다. [NV12 이미지 입력에 시드 제공하기](/develop-apps/development-workflow/graph#seed-nv12-without-a-decoder)를 참조하세요.
+- 더 넓은 `cv::Mat`의 한 영역처럼 행 패딩이 있는 이미지의 뷰도 이제 시드나 푸시할 프레임으로 사용할 수 있습니다. 빌드와 푸시는 보이는 바이트만 복사합니다. 이전에는 이런 뷰가 `storage too small for video input` 오류로 거부되었습니다. NV12 영역은 저장된 모든 행을 포함하고, 짝수 열에서 시작하는 짝수 너비여야 합니다. 그 밖의 NV12 영역은 거부되거나 오류 없이 잘못된 색을 만들 수 있습니다.
+- PyNeat에서 `image_format=pyneat.PixelFormat.NV12`로 가져온 2차원 배열은 이제 평면이 없는 `[H*3/2, W]` 대신 Y 평면과 UV 평면을 가진 `[H, W]` 형태입니다. 이런 텐서는 `to_numpy()`나 DLPack 내보내기를 지원하지 않으므로 `copy_payload_bytes()`와 평면의 오프셋 및 스트라이드로 읽으세요. 이전의 텐서는 빌드하거나 실행할 수 없었습니다.
+
+### PyNeat 바인딩 {#v070-pyneat-request-lists}
+
+- 이제 PyNeat는 `GenerationRequest`와 `ChatMessage`의 리스트에 추가한 항목도 제출합니다. 이전에 반영되지 않던 편집이 결과를 바꾸거나 검증 오류를 일으킬 수 있습니다. 요청의 항목 구성을 변경하지 않고 편집하려면 `list(request.images)`로 별도 리스트를 만드세요.
+- 이제 PyNeat에서 `Graph.set_tensor_callback`, `Graph.validate(options, [frame])`, 시드 없는 `Model.build(run_options=...)`, 그리고 4개의 `ERROR_KERNEL_*` 상수를 사용할 수 있습니다.
+
+### GenAI 서버 {#v070-genai-server}
+
+- 이제 서버는 스트림이 시작되기 전에 요청을 검사하여 잘못된 JSON, 본문의 원시 NUL 바이트, JSON 객체가 아닌 본문, 문자열이 아닌 `model`, 사용할 수 없는 `messages` 또는 `prompt`, 0~65535 범위의 정수가 아닌 토큰 한도에 대해 HTTP 400을 반환합니다(`null` 한도는 생략한 것으로 간주합니다). 이전에는 텍스트 경로와 `/stop`의 잘못된 JSON에 HTTP 500이 반환되었고, 유효한 본문 뒤에 원시 NUL이 있는 캐시 요청이 그대로 실행되었으며, `-5`나 `"64"` 같은 한도가 허용되었고, 빈 사용자 메시지로 끝나는 채팅 요청에도 그대로 답변이 반환되었습니다. Ollama 호환 경로에서 `options.num_predict`의 `-1`과 `-2`, 그리고 `"options": null`은 계속 허용되며 자체 한도를 설정하지 않습니다.
+- 클라이언트 연결이 끊긴 스트림은 다음 쓰기가 실패할 때 취소되므로, 다음 요청이 더 이상 버려진 응답을 기다리지 않습니다.
+- 이제 `GenAIServer::stop()`은 전체 응답을 기다리지 않고 활성 스트림을 취소합니다. 채팅 및 텍스트 완성 스트림은 `request_cancelled` 오류 이벤트와 `[DONE]`으로 끝납니다. 오디오 스트림은 `finish_reason: "interrupted"`가 있는 `audio.transcription.done` 또는 `audio.translation.done` 이벤트와 `[DONE]`으로 끝나고, Ollama 호환 `/api/*` 스트림은 `"done": true`와 `"done_reason": "interrupted"`가 있는 마지막 줄로 끝납니다. 워밍업 중에 `stop()`을 호출하면 `start()`는 예외를 발생시키고 `serve()`는 수신 대기하지 않고 반환됩니다.
+- 프롬프트가 응답 공간을 남기지 않으면 Ollama 호환 스트림은 `"done": true`와 `"code": "context_length_exceeded"`가 있는 마지막 줄로 끝납니다.
+
+### 비디오 디코딩 {#v070-video-decoding}
+
+- `SimaDecode`가 `Input`을 통해 들어오는 패킷화된 H.264(`avc`, `avc3`) 및 H.265(`hvc1`, `hev1`) 액세스 유닛을 디코딩합니다. 예를 들어 디코더와 `VideoSender`로 분기된 MP4 소스가 여기에 해당합니다. Neat가 디코더 앞에 `h264parse` 또는 `h265parse`를 넣습니다. 이전에는 이러한 그래프가 `misconfig.media_caps`로 실패했습니다. [MP4 파일 분기하기](/develop-apps/advanced-concepts/video_sender#fan-out-an-mp4-file)를 참조하세요.
+
+### BoxDecode 좌표 {#v070-boxdecode}
+
+- 호환 커널을 사용하면 [BoxDecode](/reference/boxdecode_decode_types#crop-coordinate-mapping)가 YOLO 포즈와 세그멘테이션, 91클래스 다중 클래스 SSD(Stretch만 해당)에서 단일 ROI의 결과를 원본 픽셀 좌표로 변환합니다. YOLO 마스크는 모델 그리드에 남습니다. 수정 사항: 프레임별 기하 정보를 읽는 프로필(Segment Anything과 SuperPoint를 제외한 모든 프로필)은 프레임에 사용할 수 있는 아핀 변환이 없거나(크기 정보만 있는 메타데이터의 기본 항등 변환 포함) 디코더가 이를 사용할 수 없으면, 잘못 이동한 결과를 반환하지 않고 중앙이 아닌 레터박스를 거부합니다. 포즈, 세그멘테이션, 91클래스 SSD에서는 선택한 ROI나 전체 이미지가 모델 캔버스의 같은 위치에 크기 조정 없이 배치된 경우에만 항등 아핀 변환을 사용합니다. 그렇지 않으면 이를 무시합니다. 중앙에 배치된 전체 프레임은 전체 프레임 매핑을 유지하고, 그 밖의 프레임은 거부합니다. 이제 모든 SSD 프로필은 그래프를 빌드할 때 `ResizeMode::Stretch`가 필요합니다.
 
 ### 사용 중단 예정 {#v070-deprecations}
 
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.
 - C++과 PyNeat의 `InputOptions::memory_policy`와 `InputMemoryPolicy`는 사용이 권장되지 않으며 향후 릴리스에서 제거됩니다. 새 그래프에서는 입력 메모리 할당을 Core에 맡기세요. 기존 재정의와 저장된 그래프는 마이그레이션 기간 동안 계속 지원됩니다.
+- C++과 PyNeat의 `PreprocOptions::next_cpu`는 사용이 권장되지 않으며 `builder/NextCpuPolicy.h`의 C++ 헬퍼와 함께 1.0에서 제거됩니다. 이제 이 필드의 기본값은 비어 있습니다. 이 필드는 설정하지 마세요. Core가 연결된 노드를 기준으로 출력 메모리를 결정합니다. 설정한 값은 기존 효과를 유지하며, Core는 프로세스당 한 번 경고를 출력하고 PyNeat는 비어 있지 않은 값을 대입할 때마다 `DeprecationWarning`을 발생시킵니다. `"APU"` 또는 `"CPU"` 설정을 제거하면 독립 실행형 `Preproc`는 `SystemMemory` 대신 입력의 메모리를 보고하며, 입력에 메모리 정보가 없으면 `SimaAI`를 보고합니다. CPU에서 출력을 읽는 동작은 이전과 같습니다. 여러 `Preproc` 브랜치가 같은 입력으로 들어가면 이들이 보고하는 메모리가 일치해야 하며, 그렇지 않으면 입력 메모리 불일치로 그래프 빌드가 실패합니다. 이 브랜치들의 입력이 서로 다른 메모리에 있으면 대체 방법이 마련될 때까지 모든 브랜치에 `"APU"` 또는 `"CPU"`를 그대로 두고, 그렇지 않으면 모든 브랜치에서 함께 제거하세요.
+- `nodes::groups::InferOptions`의 `preproc_next_cpu`, `num_buffers_cvu`, `num_buffers_mla`, `queue_max_buffers`, `queue_max_time_ns`, `queue_leaky`, `sync_mode` 필드는 사용이 권장되지 않으며 1.0에서 제거됩니다. 모델 경로가 자체 버퍼와 큐를 정하므로 이 필드들은 처음부터 효과가 없었습니다. 이제 `nodes::groups::preprocessing()`과 `nodes::groups::infer()`는 변경한 필드의 이름을 담은 경고를 출력합니다. 이 필드들은 기본값으로 두세요.
+- `SIMA_MLA_NEXT_CPU`를 환경 변수 참조에서 제거했습니다. 이 변수는 어떤 릴리스에서도 효과가 없었습니다.
+
+### 수정 사항 {#v070-fixes}
+
+- 한 실행의 서로 다른 제로 카피 출력을 여러 스레드에서 가져올 때 Core가 자동 대여 크레딧 한도를 올리는 과정에서 더 이상 경합이 발생하지 않습니다. 이 경합으로 한도가 너무 낮게 남아 불필요한 대기가 생길 수 있었습니다.
+- 그래프 팬아웃에서 한 브랜치를 pull해도 다른 브랜치가 아직 읽고 있는 텐서 스토리지를 더 이상 다시 쓰지 않습니다. pull한 제로 카피 Sample은 이제 자체 텐서에 출력 대여(loan)를 보유합니다. 크레딧은 프레임당 하나가 아니라 사용하는 서로 다른 제로 카피 버퍼마다 하나이며, 같은 버퍼를 pull한 브랜치끼리 공유합니다. 크레딧을 유지하려면 `Tensor`를 보유하거나 `Tensor::map`으로 매핑하세요. `TensorBuffer::holder`의 복사본이나 `TensorBuffer::map`으로 만든 매핑은 크레딧 유지를 보장하지 않지만, 그 메모리는 계속 생산자의 버퍼 풀을 차지합니다. `SIMA_INPUTSTREAM_DROP_HOLDER_AFTER_PUSH`는 제거되었습니다.
 
 ## 0.6.2 {#v062}
 
