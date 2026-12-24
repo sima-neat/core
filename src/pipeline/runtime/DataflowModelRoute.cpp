@@ -1717,11 +1717,13 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
   }
   // The request for such frames, as GStreamer's resolver selects it (its own reading of the facts
   // and its selection; BoxDecodeGeometry.h). A decode that reads no image geometry: its request,
-  // for every frame.
-  auto fixed = program.frame_independent
-                   ? client::Result<si::BoxDecodeFrameGeometry>(
-                         si::BoxDecodeFrameGeometry{.cold = true, .request = program.request})
-                   : si::boxdecode_geometry_for_frames(recipe, compact);
+  // for every frame. A decode whose original size is explicit, behind frames of a changing size:
+  // its request too, of which each frame's kernel is a variant. Not the bound's: where the explicit
+  // size is not the bound's that one has no transform, and so no variant that takes a frame's.
+  const bool own_request = program.frame_independent || (route.frames && !program.size_from_frame);
+  auto fixed = own_request ? client::Result<si::BoxDecodeFrameGeometry>(si::BoxDecodeFrameGeometry{
+                                 .cold = true, .request = program.request})
+                           : si::boxdecode_geometry_for_frames(recipe, compact);
   if (const auto* error = std::get_if<client::Error>(&fixed)) {
     const bool seeded = route.seed_facts.has_value();
     route.seed_facts.reset();
@@ -3613,6 +3615,9 @@ FrameGeometryOrWhy make_frame_geometry(const DataflowFrames& frames, std::uint64
 void seed_dataflow_frames(DataflowFrames& frames, std::shared_ptr<df::soc::Kernel> preproc,
                           std::shared_ptr<df::soc::Kernel> decode) {
   frames.decode_kernel = decode;
+  if (frames.decode && !frames.decode->boxdecode_program->size_from_frame) {
+    return; // an explicit original size: the decode is loaded for no frame (plan_boxdecode_stage)
+  }
   auto bound = std::make_shared<DataflowFrames::Geometry>();
   bound->word = DataflowFrames::frame_word(frames.max_width, frames.max_height);
   bound->preprocess = frames.bound_preprocess;

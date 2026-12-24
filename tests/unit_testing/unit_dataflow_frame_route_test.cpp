@@ -40,6 +40,9 @@
 //   declared         an Input that declares the frame's size runs the route at that size and
 //                    refuses another; one that declares a bound (max_width, max_height) takes
 //                    frames up to it.
+//   original_size    SimaBoxDecode with an explicit original size of 1280x720, behind an Input that
+//                    declares a larger bound: a frame of that size gives the wire it gives without
+//                    the argument, and a frame of another size boxes in 1280x720.
 //   refused          Dataflow: a frame above the Run's capacity (the seed's size: GStreamer's
 //                    error), one above the stage's capacity (the same error, on a Run seeded at
 //                    the stage's capacity), one with ROI metadata, one of
@@ -65,6 +68,7 @@
 #include "model/Model.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
+#include "nodes/sima/SimaBoxDecode.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
@@ -757,6 +761,40 @@ void declared(sima_test::Reference& ref, const Model& model, const std::vector<c
   }
 }
 
+void original_size(sima_test::Reference& ref, const Model& model,
+                   const std::vector<cv::Mat>& images, const std::vector<Frame>& expected) {
+  InputOptions in;
+  in.payload_type = PayloadType::Image;
+  in.format = g_decode.input_format;
+  in.max_width = 1920;
+  in.max_height = 1080;
+  Graph g;
+  g.add(nodes::Input(in));
+  g.add(model.preprocess());
+  g.add(model.inference());
+  g.add(nodes::SimaBoxDecode(model, BoxDecodeOptions(g_decode.options.decode_type), "",
+                             std::nullopt, std::nullopt, kWidth, kHeight));
+  g.add(nodes::Output());
+  // An oriented-box decode takes no frame of another size than the explicit one.
+  const bool oriented = g_decode.task == sima_test::DecodeTask::Oriented;
+  const TensorList whole{bgr(images[0])};
+  const TensorList half{bgr(resized(images[0], kWidth / 2, kHeight / 2))};
+  const std::vector<Frame> got = run_frames(std::move(g),
+                                            oriented ? std::vector<TensorList>{whole, whole}
+                                                     : std::vector<TensorList>{whole, half, whole},
+                                            on(), "original_size");
+  require(got.front().bytes[0] == expected[0].bytes[0] &&
+              got.back().bytes[0] == expected[0].bytes[0],
+          "original_size: a frame of the explicit size gives the wire it gives without it:" +
+              boxes_text(got.front().bytes[0]));
+  for (std::size_t i = 0; i < got.size(); ++i) {
+    require(sima_test::wire_in_frame(g_decode.task, got[i].bytes[0], kTopK, kWidth, kHeight),
+            "original_size: every box lies in the explicit size");
+    ref.equal("original_size: frame " + std::to_string(i),
+              sima_test::bytes_digest(got[i].bytes[0]) + boxes_text(got[i].bytes[0]));
+  }
+}
+
 void refused(const Model& model, const std::vector<cv::Mat>& images,
              const std::vector<Frame>& expected) {
   const TensorList whole{bgr(images[0])};
@@ -1063,6 +1101,7 @@ int main(int argc, char** argv) {
       row("free_running", [&] { free_running(model, images, expected); });
     }
     row("declared", [&] { declared(ref, model, images); });
+    row("original_size", [&] { original_size(ref, model, images, expected); });
     if (dataflow) {
       row("refused", [&] { refused(model, images, expected); });
     }
