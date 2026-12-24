@@ -394,9 +394,13 @@ std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, R
                          origin && origin->record_plan && forms.gstreamer_build);
   const std::string call = origin ? origin->call : std::string(where ? where : "Graph::build");
   CheckedPlan checked = checked_plan(graph, opt, seed, where, call);
-  if (mode == RunMode::Sync && checked.config.run.output_memory == OutputMemory::Auto) {
+  if (mode == RunMode::Sync && checked.config.run.output_memory == OutputMemory::Auto &&
+      std::ranges::all_of(checked.config.outputs, [](const DataflowOutputConfig& output) {
+        return output.output.placement == OutputPlacement::Auto;
+      })) {
     // Graph::run's synchronous Run (driven once per call by Run::run, an asynchronous Run here):
-    // its outputs are the caller's own, as a synchronous Run's Auto gives them on GStreamer.
+    // its outputs are the caller's own, as a synchronous Run's Auto gives them on GStreamer, and
+    // not where a copy would leave the memory that an Output asked for.
     checked.config.run.output_memory = OutputMemory::Owned;
   }
   if (mode == RunMode::Sync && forms.items == 1U && checked.config.outputs.size() == 1U) {

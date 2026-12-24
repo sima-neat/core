@@ -394,6 +394,8 @@ struct DataflowModelRoute {
   bool ev74_input = false;
   /// The stages are a Node of the program's own, no Model's: what messages call it.
   bool node = false;
+  /// An Output of these Nodes sets OutputPlacement::DSP: the last one writes linux,cma memory.
+  bool dsp_output = false;
   const char* owner() const noexcept {
     return node ? "the Node" : "the model";
   }

@@ -28,7 +28,7 @@ Release notes for the SiMa.ai Neat Library.
 
 ### Output placement {#v070-output-placement}
 
-- Set `OutputOptions::placement` to `OutputPlacement::DSP` to allocate a tensor output in DSP-accessible memory (CMA on Modalix). `Model::RouteOptions::output` also configures buffering, dropping, and clock sync. The Dataflow backend, the default, refuses this placement and clock sync at `Graph::build`; use the GStreamer backend for them.
+- Set `OutputOptions::placement` to `OutputPlacement::DSP` to allocate a tensor output in DSP-accessible memory (CMA on Modalix). `Model::RouteOptions::output` also configures buffering, dropping, and clock sync. The Dataflow backend, the default, allocates the results of a processing Node of the Graph there. It refuses this placement behind a Model or a camera, and clock sync, at `Graph::build`; use the GStreamer backend for them.
 
 ### USB cameras {#v070-usb-cameras}
 

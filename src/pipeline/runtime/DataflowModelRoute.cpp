@@ -4,6 +4,7 @@
 #include "pipeline/runtime/DataflowModelRoute.h"
 
 #include "builder/NodeContractProvider.h"
+#include "nodes/common/Output.h"
 #include "pipeline/DetectionTypes.h"
 #include "pipeline/FeatureTypes.h"
 #include "pipeline/ErrorCodes.h"
@@ -2764,6 +2765,8 @@ std::shared_ptr<const DataflowModelRoute> plan_dataflow_route_stages(
     if (!queues.back().add(*vertex) && dynamic_cast<const NodeContractProvider*>(vertex.get())) {
       queues.emplace_back();
     }
+    const auto* const output = dynamic_cast<const Output*>(vertex.get());
+    planned->dsp_output |= output && output->options().placement == OutputPlacement::DSP;
   }
   for (std::size_t i = 0; i < manifest.stages.size(); ++i) {
     const std::size_t at = planned->stages.size();
@@ -4268,7 +4271,8 @@ std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowMo
     }
 #if defined(SIMANEAT_WITH_DATAFLOW_SOC_KERNELS)
     if (const auto* wire = std::get_if<DataflowModelStage::Wire>(&stage.kind)) {
-      df::PortSpec produced = byte_port(stage.output_bytes, df::MemoryKind::Dms0);
+      df::PortSpec produced = byte_port(
+          stage.output_bytes, route.dsp_output ? df::MemoryKind::Ev74 : df::MemoryKind::Dms0);
       produced.media = media;
       operators.push_back(
           net.add<BoxDecodeWireOp>(stage.key + suffix, carried, produced, *wire).index);
@@ -4303,9 +4307,10 @@ std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowMo
       options.inputs.assign(joins ? route.inputs.size() : 1U, carried.memory);
       const auto* const next =
           last ? nullptr : std::get_if<DataflowModelStage::Kernel>(&route.stages[i + 1U].kind);
-      options.outputs = {host_out             ? df::MemoryKind::Host
-                         : next && next->ev74 ? df::MemoryKind::Ev74
-                                              : df::MemoryKind::Dms0};
+      const bool dsp = next ? next->ev74 : last && route.dsp_output;
+      options.outputs = {host_out ? df::MemoryKind::Host
+                         : dsp    ? df::MemoryKind::Ev74
+                                  : df::MemoryKind::Dms0};
       produced.memory = options.outputs.front();
     }
     if (joins && branches) {

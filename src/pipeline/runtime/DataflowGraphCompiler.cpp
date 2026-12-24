@@ -2635,13 +2635,24 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
       unbounded("OutputOptions::max_buffers", output.output.max_buffers);
       return config;
     }
-    if (output.output.placement != OutputPlacement::Auto) {
-      why->subject =
-          "option OutputOptions::placement = DSP of Output " + dataflow_names_text(output.names);
-      why->fact = "it asks for the output in memory the DSP reaches, and this backend's Outputs "
-                  "hand over the memory their route writes";
-      why->code = error_codes::kOptionOutOfRange;
-      return config;
+    if (output.output.placement != OutputPlacement::Auto) { // DataflowModelRoute::dsp_output
+      const std::vector<std::size_t>* behind = &q.stages;
+      for (const Qualification::Model& model : q.models) {
+        behind = std::ranges::count(model.outputs, q.outputs[o]) != 0 ? &model.stages : behind;
+      }
+      if (behind->empty() || !q.camera.empty() || q.matching(q.outputs[o]) ||
+          config.run.output_memory == OutputMemory::Owned ||
+          std::ranges::any_of(*behind, [&view](std::size_t stage) {
+            return view.model_stage[stage] || view.vertices[stage]->kind() == "ModelFragment";
+          })) {
+        why->subject =
+            "option OutputOptions::placement = DSP of Output " + dataflow_names_text(output.names);
+        why->fact = "this backend places there the results of a Node of the program's own only, "
+                    "with RunOptions::output_memory Auto or ZeroCopy: copy the pulled tensor with "
+                    "Tensor::dsp()";
+        why->code = error_codes::kOptionOutOfRange;
+        return config;
+      }
     }
     if (output.output.sync) {
       why->subject = "option OutputOptions::sync";

@@ -7,11 +7,12 @@
 // no seed), first_item (neither), beside (an Output of the Input's own), combined (what a Node
 // gives and what is pushed, by frame_id), pushed_facts (Semantic::preprocess of a pushed tensor),
 // own_facts (what else a pushed tensor says of itself), queues, queue_limits, queue_overflow (Queue
-// nodes), unnamed (the branches of a Combine without a name), mistake (the same error on both
-// backends), refused (what Dataflow does not carry says what to do), every_node (any Node builds or
-// says why).
+// nodes), placement (OutputOptions::placement), unnamed (the branches of a Combine without a name),
+// mistake (the same error on both backends), refused (what Dataflow does not carry says what to
+// do), every_node (any Node builds or says why).
 
 #include "builder/Node.h"
+#include "dataflow/dataflow.h"
 #include "neat/nodes.h"
 #include "nodes/common/Queue.h"
 #include "nodes/sima/Quant.h"
@@ -774,7 +775,87 @@ void queues(sima_test::Reference& ref) {
   }
 }
 
-// A branch of a Combine that nothing names has the name of the Node it comes from.
+// OutputOptions::placement DSP behind a Node of the program's own: each Output that asks for it
+// gets memory that the DSP reaches, with the bytes it gets without, also in a Graph::run and beside
+// an Output that does not ask.
+void placement(sima_test::Reference& ref) {
+  OutputOptions dsp;
+  dsp.placement = OutputPlacement::DSP;
+  const auto placed = [&](const std::string& at, const TensorList& all, const std::string& bytes) {
+    require(all.size() == 1U, at + ": one tensor");
+    if (sima_test::on_dataflow()) { // of the slot that the tensor holds
+      const auto* slot =
+          static_cast<const simaai::dataflow::Message*>(all[0].storage->holder.get());
+      require(slot && slot->block().kind == simaai::dataflow::MemoryKind::Ev74,
+              at + ": not in memory that the DSP reaches");
+    }
+    require(Kept::digest(all) == bytes, at + ": other bytes than without the placement");
+  };
+  const auto item = [](int f) { return TensorList{int8({1, 8, 8, 4}, f)}; };
+  const InputOptions in = declared({1, 8, 8, 4});
+  Run plain = line({dequant()}, in).build();
+  const auto bytes = [&](int f) { return Kept::digest(plain.run(item(f), 20000)); };
+
+  for (const bool queued : {false, true}) {
+    const std::string at = queued ? "placement behind a Queue" : "placement";
+    std::vector<std::shared_ptr<Node>> nodes{dequant()};
+    if (queued) {
+      nodes.push_back(queue(2));
+    }
+    RunOptions options;
+    options.output_memory = queued ? OutputMemory::ZeroCopy : OutputMemory::Auto;
+    Run run = line(nodes, in, dsp).build(options);
+    Kept kept;
+    for (int f = 0; f < kFrames; ++f) {
+      require(run.push("in", item(f)), at + ": push");
+      Sample s;
+      require(run.pull("out", 20000, s) == PullStatus::Ok, at + ": " + run.last_error());
+      kept.add(tensors_from_sample(s, true));
+      placed(at, kept.results.back().first, bytes(f));
+    }
+    kept.check(at);
+    ref.equal(at, kept.results.back().second);
+  }
+  placed("placement in Graph::run", line({dequant()}, in, dsp).run(item(1)), bytes(1));
+
+  GraphOptions options;
+  options.processcvu_requested_run_target = g_target;
+  Graph both(options);
+  const auto input = nodes::Input("in", in);
+  const auto node = dequant();
+  both.connect(input, node).connect(node, nodes::Output("dsp", dsp));
+  both.connect(node, nodes::Output("any"));
+  Run run = both.build();
+  require(run.push("in", item(2)), "placement of one Output: push");
+  Sample s;
+  require(run.pull("dsp", 20000, s) == PullStatus::Ok, run.last_error());
+  placed("placement of one Output", tensors_from_sample(s, true), bytes(2));
+  require(run.pull("any", 20000, s) == PullStatus::Ok, run.last_error());
+  require(Kept::digest(tensors_from_sample(s, true)) == bytes(2), "the Output beside it");
+
+  // No Node behind it, or a copy of the program's own: refused by the build or its first frame.
+  RunOptions owned;
+  owned.output_memory = OutputMemory::Owned;
+  for (const auto& [nodes, with] :
+       {std::pair{std::vector<std::shared_ptr<Node>>{}, RunOptions{}},
+        std::pair{std::vector<std::shared_ptr<Node>>{dequant()}, owned}}) {
+    std::string error;
+    try {
+      Run refused = line(nodes, in, dsp).build(item(0), with);
+      Sample none;
+      PullError why;
+      if (!refused.push("in", item(0)) ||
+          refused.pull("out", 20000, none, &why) != PullStatus::Ok) {
+        error = refused.last_error() + why.message;
+      }
+    } catch (const std::exception& e) {
+      error = e.what();
+    }
+    require_contains(error, sima_test::on_dataflow() ? "OutputOptions::placement" : "DSP placement",
+                     "a placement that is not given is refused");
+  }
+}
+
 // How many items a Queue holds: what it states, or 200 of 10 MB together and at least one: the
 // pushes taken with it and no pull, less those taken without it.
 void queue_limits() {
@@ -849,6 +930,7 @@ void queue_overflow(sima_test::Reference& ref) {
   }
 }
 
+// A branch of a Combine that nothing names has the name of the Node it comes from.
 void unnamed(sima_test::Reference& ref) {
   GraphOptions options;
   options.processcvu_requested_run_target = g_target;
@@ -1075,6 +1157,7 @@ int main(int argc, char** argv) {
     row("own_facts", [&] { own_facts(ref); });
     row("queues", [&] { queues(ref); });
     row("queue_overflow", [&] { queue_overflow(ref); });
+    row("placement", [&] { placement(ref); });
     row("unnamed", [&] { unnamed(ref); });
     row("mistake", [&] { mistake(ref); });
     if (sima_test::on_dataflow()) {

@@ -28,7 +28,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 ### 출력 배치 {#v070-output-placement}
 
-- 텐서 출력을 DSP에서 접근할 수 있는 메모리(Modalix에서는 CMA)에 할당하려면 `OutputOptions::placement`를 `OutputPlacement::DSP`로 설정하세요. `Model::RouteOptions::output`으로 버퍼링, 프레임 삭제, 클록 동기화도 설정할 수 있습니다. 기본값인 Dataflow 백엔드는 이 배치와 클록 동기화를 `Graph::build`에서 거부합니다. 사용하려면 GStreamer 백엔드를 선택하세요.
+- 텐서 출력을 DSP에서 접근할 수 있는 메모리(Modalix에서는 CMA)에 할당하려면 `OutputOptions::placement`를 `OutputPlacement::DSP`로 설정하세요. `Model::RouteOptions::output`으로 버퍼링, 프레임 삭제, 클록 동기화도 설정할 수 있습니다. 기본값인 Dataflow 백엔드는 Graph의 처리 Node 결과를 이 메모리에 할당합니다. Model 또는 카메라 뒤에서의 이 배치와 클록 동기화는 `Graph::build`에서 거부합니다. 이를 사용하려면 GStreamer 백엔드를 선택하세요.
 
 ### USB 카메라 {#v070-usb-cameras}
 

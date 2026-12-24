@@ -28,7 +28,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 ### 輸出配置 {#v070-output-placement}
 
-- 將 `OutputOptions::placement` 設為 `OutputPlacement::DSP`，即可在 DSP 可存取的記憶體（Modalix 上為 CMA）配置輸出張量。`Model::RouteOptions::output` 也可設定緩衝、丟棄與時脈同步。預設的 Dataflow 後端會在 `Graph::build` 時拒絕此配置與時脈同步；若需使用，請改用 GStreamer 後端。
+- 將 `OutputOptions::placement` 設為 `OutputPlacement::DSP`，即可在 DSP 可存取的記憶體（Modalix 上為 CMA）配置輸出張量。`Model::RouteOptions::output` 也可設定緩衝、丟棄與時脈同步。預設的 Dataflow 後端會將 Graph 中處理 Node 的結果配置於該記憶體。若此配置位於 Model 或攝影機之後，或使用時脈同步，則會在 `Graph::build` 時拒絕；若需使用，請改用 GStreamer 後端。
 
 ### USB 攝影機 {#v070-usb-cameras}
 

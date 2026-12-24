@@ -28,7 +28,7 @@ SiMa.ai Neat Library のリリースノート。
 
 ### 出力の配置 {#v070-output-placement}
 
-- テンソル出力を DSP からアクセスできるメモリ（Modalix では CMA）に割り当てるには、`OutputOptions::placement` を `OutputPlacement::DSP` に設定します。`Model::RouteOptions::output` では、バッファリング、ドロップ、クロック同期も設定できます。デフォルトの Dataflow バックエンドは、この配置とクロック同期を `Graph::build` で拒否します。使用するには GStreamer バックエンドを選択してください。
+- テンソル出力を DSP からアクセスできるメモリ（Modalix では CMA）に割り当てるには、`OutputOptions::placement` を `OutputPlacement::DSP` に設定します。`Model::RouteOptions::output` では、バッファリング、ドロップ、クロック同期も設定できます。デフォルトの Dataflow バックエンドは、Graph の処理 Node の結果をこのメモリに割り当てます。Model またはカメラの後段でのこの配置とクロック同期は、`Graph::build` で拒否します。これらを使用するには GStreamer バックエンドを選択してください。
 
 ### USB カメラ {#v070-usb-cameras}
 
