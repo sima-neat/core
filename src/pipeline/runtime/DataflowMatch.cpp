@@ -190,6 +190,67 @@ std::optional<MatchMistake> model_build_mistake(const MatchSubject& model,
   return match_options_mistake(model, options, false);
 }
 
+MatchMistake images_not_prepared(const ModelInputUse& use, const std::string& format) {
+  return shape(use.text() + " takes a ready tensor, and " + quoted(use.from) + " gives " + format +
+                   " images",
+               "set preprocess.kind = InputKind::Image (and the statistics the model was trained "
+               "with) to let the Model prepare them");
+}
+
+MatchMistake images_into_tensor(const ModelInputUse& use, const std::string& takes,
+                                std::span<const std::string> images) {
+  return shape(quoted(use.from) + " gives images, and " + use.text() + " is " + takes,
+               "connect it to an image input: " + quoted_list(images));
+}
+
+MatchMistake no_images(const MatchSubject& model) {
+  return shape(model.text() + " is set to prepare images, and no image reaches it",
+               "connect a camera or an Input with format, width and height, or set "
+               "preprocess.kind = InputKind::Tensor");
+}
+
+MatchMistake images_undeclared(const ModelInputUse& use) {
+  return shape("Input " + quoted(use.from) +
+                   " does not say whether it gives images or ready "
+                   "tensors, and " +
+                   use.text() + " takes either",
+               "declare format, width and height for images, or shape and dtype for a tensor");
+}
+
+MatchMistake images_of_other_format(const ModelInputUse& use, const std::string& set,
+                                    const std::string& format) {
+  return shape(use.text() + " is set to " + set + " images, and " + quoted(use.from) + " gives " +
+                   format,
+               "leave preprocess.color_convert.input_format unset: each input then takes its own");
+}
+
+MatchMistake images_of_other_size(const ModelInputUse& use, const std::string& set,
+                                  const std::string& takes) {
+  return shape("preprocess.resize is " + set + ", and image " + use.text() + " is " + takes,
+               "leave width and height unset: each input then has its own size");
+}
+
+MatchMistake images_refused(const ModelInputUse& use, std::string fact) {
+  while (fact.ends_with('.')) {
+    fact.pop_back();
+  }
+  return shape(use.text() + " cannot take the images of " + quoted(use.from) + ": " + fact,
+               "change the InputOptions, or the Model's preprocess options (input_max_width and "
+               "input_max_height say the largest image)");
+}
+
+MatchMistake several_images(const MatchSubject& model) {
+  return shape(model.text() + " prepares images for several inputs",
+               "connect a camera or an Input to each input of Model::graph(route) and build that "
+               "Graph");
+}
+
+MatchMistake several_images_on_gstreamer(const MatchSubject& model) {
+  return shape(model.text() + " prepares images for several inputs, which runs on the Dataflow "
+                              "backend",
+               "remove set_backend(RunBackend::GStreamer) (Python: pyneat.set_backend)");
+}
+
 MatchMistake match_on_gstreamer(const MatchSubject& of, const OutputOptions& options) {
   if (!options.match_within) {
     return option(of.text() + " sets reuse_last without match_within");

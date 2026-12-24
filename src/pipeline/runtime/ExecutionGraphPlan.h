@@ -94,6 +94,11 @@ struct FragmentBoundaryHints {
   pipeline_internal::InputRouteProcessorPtr input_route_processor;
   bool tensor_mode = false;
   bool bundled_fan_in = false;
+  /// Of a Model of several inputs with image settings, per input: the Preproc of an image connected
+  /// to it, null where it takes a ready tensor only. Empty: the Model prepares none.
+  std::vector<std::shared_ptr<Node>> image_inputs;
+  int image_width = 0; ///< preprocess.resize as set; 0: unset
+  int image_height = 0;
 };
 
 struct FragmentPlan {

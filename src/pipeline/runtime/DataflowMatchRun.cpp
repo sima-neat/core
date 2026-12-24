@@ -641,7 +641,7 @@ void DataflowMatchRun::check_item(const DataflowPushItem& pushed, DataflowInputP
 
 void DataflowMatchRun::check_frame_size(const Tensor& frame, const DataflowInputConfig& input,
                                         const char* where) {
-  if (!input.model || !input.model->frame_input) {
+  if (!input.matched_images && !(input.model && input.model->frame_input)) {
     return;
   }
   // [height, width] of an NV12 frame's luma, [height, width, channels] of another, or that with a
@@ -651,8 +651,9 @@ void DataflowMatchRun::check_frame_size(const Tensor& frame, const DataflowInput
   const std::size_t rank = pushed.size();
   const std::size_t lead = rank == 4U ? 1U : 0U;
   // The frame the route was built for ([1, height, width, channels]); an NV12 route's port is
-  // bytes, and its Input declares the size (plan_input_models).
-  const std::vector<std::int64_t>& built = input.model->input_shape;
+  // bytes, and its Input declares the size (plan_input_models), as that of a matching Model does.
+  static const std::vector<std::int64_t> kDeclared;
+  const std::vector<std::int64_t>& built = input.model ? input.model->input_shape : kDeclared;
   const auto declared = [&](std::size_t axis) {
     return built.size() == 4U ? built[1U + axis]
                               : std::int64_t{axis == 0U ? input.input.height : input.input.width};
@@ -667,7 +668,10 @@ void DataflowMatchRun::check_frame_size(const Tensor& frame, const DataflowInput
       error_codes::kInputShape,
       call_text(where, input.names) + "a frame of " + size(pushed[lead], pushed[lead + 1U]) +
           " where the Input declares " + size(declared(0), declared(1)) +
-          ", and the frames that a Model and other branches share have one size",
+          (input.matched_images
+               ? ", and the images of a Model that matches its inputs have one size"
+               : ", and the frames that a Model and other branches share have one "
+                 "size"),
       {}, "resize the frame before the push");
 }
 

@@ -108,6 +108,13 @@ struct __attribute__((visibility("hidden"))) DataflowLayoutRoute {
 __attribute__((visibility("default"))) std::string
 dataflow_merge_layouts(std::span<const DataflowDecodedFrame> frames, DataflowMergeLayouts& out);
 
+// An input of a Model of several that images are connected to: which of its inputs, and the route
+// of the image preproc alone, planned for the images' format and size.
+struct __attribute__((visibility("hidden"))) DataflowImageInput {
+  std::size_t item = 0;
+  std::shared_ptr<const DataflowModelRoute> route;
+};
+
 // The stage manifest of `route` (the nodes of GStreamer's segment: the Input, the model's stage
 // nodes, the Output) as GStreamer's build compiles, renders and lowers it under `options`: each
 // stage's contract and, for a kernel stage, its checked kernel recipe. nullopt with `why` when the
@@ -135,12 +142,15 @@ dataflow_model_manifest(const std::vector<std::shared_ptr<Node>>& route,
 // file, no system state is read, and nothing is loaded (the kernel requests are the manifest's,
 // checked by the Kernels package). `decoded`: the route takes a camera decoder's frames of that
 // layout (its first stage must be the image preproc of NV12 frames, planned for that one frame);
-// `declared` and `seed` then say nothing of the frames.
+// `declared` and `seed` then say nothing of the frames. `images`: inputs of a Model of several that
+// take images: the first stage runs each one's preproc in place of the invocation that reads a
+// ready tensor, and writes the same bytes at the same place.
 __attribute__((visibility("default"))) std::shared_ptr<const DataflowModelRoute>
 plan_dataflow_route_stages(const pipeline_internal::sima::SimaPluginStaticManifest& manifest,
                            const InputOptions& declared, std::span<const Tensor> seed,
                            const std::string& ev74_obstacle,
                            pipeline_internal::DataflowNotCarried* why,
-                           const DataflowDecodedFrame* decoded = nullptr);
+                           const DataflowDecodedFrame* decoded = nullptr,
+                           std::span<const DataflowImageInput> images = {});
 
 } // namespace simaai::neat::runtime

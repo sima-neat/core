@@ -61,16 +61,23 @@ bool apply_dmabuf_plan_processcvu_command_projection(
     ::simaai::neat::CompiledRuntimeContract* runtime,
     ::simaai::neat::CompiledExposedView* exposed_view, std::string* error = nullptr);
 
-// A model-managed preprocessor can replace only the checked ingress prefix.
-std::optional<std::vector<PhysicalCommandId>>
-resolve_model_managed_preproc_ingress_commands(const ModelExecutionPlan& plan,
-                                               const PhysicalExecutionPlan& physical_plan,
-                                               std::string* error = nullptr);
+// A model-managed preprocessor can replace only the checked ingress prefix: its commands, and its
+// ops from the public input to the first MLA.
+struct ModelManagedPreprocIngress {
+  std::vector<PhysicalCommandId> commands;
+  std::vector<OpId> ops;
+};
+
+// `model_input`: which input of a model of several; none asks for the one input of a model.
+std::optional<ModelManagedPreprocIngress> resolve_model_managed_preproc_ingress_commands(
+    const ModelExecutionPlan& plan, const PhysicalExecutionPlan& physical_plan,
+    std::string* error = nullptr, std::optional<std::size_t> model_input = {});
 
 bool project_model_managed_preproc_contract(const ModelExecutionPlan& plan,
                                             const PhysicalExecutionPlan& physical_plan,
                                             ::simaai::neat::CompiledProcessCvuContract* contract,
                                             std::vector<PhysicalCommandId>* absorbed_command_ids,
-                                            std::string* error = nullptr);
+                                            std::string* error = nullptr,
+                                            std::optional<std::size_t> model_input = {});
 
 } // namespace simaai::neat::pipeline_internal::sima::static_contract

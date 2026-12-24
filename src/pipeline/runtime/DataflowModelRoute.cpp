@@ -1316,7 +1316,7 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
     frame.fixed = true;
     frame.width = decoded->width;
     frame.height = decoded->height;
-    frame.from = "the camera's frames";
+    frame.from = declared.width > 0 ? "the Input's declaration" : "the camera's frames";
   } else if (decoded) {
     // A camera not yet connected (DataflowDecodedFrame): planned at the stage's envelope, below,
     // its frame at the decoder's tight layout; the connection plans it again at its size.
@@ -2257,6 +2257,58 @@ std::string plan_invocations(const si::StageStaticSpec& stage, bool first, bool 
 
 #endif // SIMANEAT_WITH_DATAFLOW_SOC_KERNELS
 
+bool same_decode_facts(const PreprocessRuntimeMeta& a, const PreprocessRuntimeMeta& b);
+
+// The preprocs of `images` in place of the invocations of the planned pre stage that read those
+// inputs as ready tensors; "" or why one does not go there. What the MLA reads stays as it is, so a
+// preproc writes exactly the tensor of the invocation it replaces.
+std::string take_images(std::span<const DataflowImageInput> images, DataflowModelRoute& route) {
+  auto* const pre = std::get_if<DataflowModelStage::Kernel>(&route.stages.front().kind);
+  if (!pre || pre->more.empty() || !pre->ev74) {
+    return "it is not one kernel per input on the EV74, which prepares the images: leave "
+           "processcvu.pre_run_target at AUTO";
+  }
+  bool one_geometry = true;
+  for (const DataflowImageInput& image : images) {
+    const DataflowModelRoute::PackedInput& input = route.inputs[image.item];
+    const DataflowModelStage& alone = image.route->stages.front();
+    const auto& preproc = std::get<DataflowModelStage::Kernel>(alone.kind);
+    const std::size_t k = static_cast<std::size_t>(
+        std::find_if(pre->packed_inputs.begin(), pre->packed_inputs.end(),
+                     [&input](const auto& view) { return view.offset == input.offset; }) -
+        pre->packed_inputs.begin());
+    const DataflowModelStage::View& written = pre->packed_outputs[k];
+    if (preproc.output != written.tensor || alone.output_bytes != written.bytes) {
+      return "the image preproc of input \"" + input.name + "\" writes " +
+             dims_text(preproc.output.shape) + " in " + std::to_string(alone.output_bytes) +
+             " bytes where the MLA reads " + dims_text(written.tensor.shape) + " in " +
+             std::to_string(written.bytes) + " bytes of another layout or type";
+    }
+    DataflowModelStage::Invocation request{preproc.operation, preproc.parameters};
+    if (k == 0U) {
+      pre->operation = std::move(request.operation);
+      pre->parameters = std::move(request.parameters);
+    } else {
+      pre->more[k - 1U] = std::move(request);
+    }
+    pre->made[k] = preproc.made.front();
+    pre->planes[k] =
+        preproc.packed_inputs.empty()
+            ? std::vector<DataflowModelStage::View>{{preproc.input, 0U,
+                                                     static_cast<std::size_t>(alone.input_bytes)}}
+            : preproc.packed_inputs;
+    one_geometry = one_geometry && same_decode_facts(*image.route->output.preprocess,
+                                                     *images.front().route->output.preprocess);
+    route.text += "; input " + input.name + " from images by " + image.route->text;
+  }
+  if (one_geometry) { // of the results, and of a box decode behind the MLA
+    route.preproc_facts = images.front().route->preproc_facts;
+    route.output.preprocess = images.front().route->output.preprocess;
+    route.output.frame_semantics = true;
+  }
+  return {};
+}
+
 // One kernel stage of the manifest (its checked recipe, as prepare_kernel_stage_recipes left it)
 // as a route stage; "" or the fact about it that this backend does not carry. `board` is set
 // when that fact is the board's: the stage is placed on the EV74 and the EV74 does not run the
@@ -2572,7 +2624,8 @@ std::string dataflow_output_caps(const DataflowPulledTensor& out) {
 std::shared_ptr<const DataflowModelRoute> plan_dataflow_route_stages(
     const si::SimaPluginStaticManifest& manifest, const InputOptions& declared,
     std::span<const Tensor> seed, const std::string& ev74_obstacle,
-    pipeline_internal::DataflowNotCarried* why, const DataflowDecodedFrame* decoded) {
+    pipeline_internal::DataflowNotCarried* why, const DataflowDecodedFrame* decoded,
+    std::span<const DataflowImageInput> images) {
   const auto decline = [why](std::string subject, std::string fact) {
     why->subject = std::move(subject);
     why->fact = std::move(fact);
@@ -2611,6 +2664,9 @@ std::shared_ptr<const DataflowModelRoute> plan_dataflow_route_stages(
       } else {
         fact = plan_kernel_stage(stage, first, last, last ? nullptr : &manifest.stages[i + 1U], in,
                                  *planned, board);
+        if (first && fact.empty() && !images.empty()) {
+          fact = take_images(images, *planned);
+        }
       }
     } else {
       fact = "it is neither an MLA stage nor a kernel stage";
@@ -2664,7 +2720,8 @@ std::shared_ptr<const DataflowModelRoute>
 plan_dataflow_model_route(const std::vector<std::shared_ptr<Node>>& route,
                           const GraphOptions& options, const InputOptions& declared,
                           std::span<const Tensor> seed, pipeline_internal::DataflowNotCarried* why,
-                          const DataflowDecodedFrame* decoded) {
+                          const DataflowDecodedFrame* decoded,
+                          std::span<const DataflowImageInput> images) {
   std::optional<si::SimaPluginStaticManifest> manifest =
       dataflow_model_manifest(route, options, why, decoded, route_ingress(declared, seed));
   if (!manifest) {
@@ -2695,7 +2752,7 @@ plan_dataflow_model_route(const std::vector<std::shared_ptr<Node>>& route,
   }
 #endif
   std::shared_ptr<const DataflowModelRoute> planned =
-      plan_dataflow_route_stages(*manifest, declared, seed, ev74_obstacle, why, decoded);
+      plan_dataflow_route_stages(*manifest, declared, seed, ev74_obstacle, why, decoded, images);
   if (!planned && manifest->model_id.empty() && manifest->stages.size() == 1U) {
     // One Node of the program's own: named as the program knows it, not as a stage of a route.
     const auto node = std::find_if(route.begin(), route.end(), [](const auto& vertex) {
@@ -3282,6 +3339,9 @@ df::Result<std::shared_ptr<df::soc::Kernel>> make_request_kernel(
 std::shared_ptr<df::soc::Kernel> make_invocation(const DataflowModelStage& stage, std::size_t i,
                                                  const char* where) {
   const DataflowModelStage::Kernel& request = std::get<DataflowModelStage::Kernel>(stage.kind);
+  if (request.planes.contains(i)) {
+    return request.made[i];
+  }
   const std::string& operation = i == 0U ? request.operation : request.more[i - 1U].operation;
   const std::vector<client::Parameter>& given =
       i == 0U ? request.parameters : request.more[i - 1U].parameters;
@@ -4103,11 +4163,20 @@ std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowMo
       options.paired = true;
       options.reused = branches->reused;
       options.joined.ports = branches->ports;
-      for (const DataflowJoinedInput& kernel :
-           dataflow_joined_inputs(route, loaded_route, input.memory)) {
-        const auto port = std::find(branches->items.begin(), branches->items.end(), kernel.item);
-        options.joined.views.push_back(
-            {.port = static_cast<std::uint32_t>(port - branches->items.begin()), .offset = 0U});
+      for (std::size_t k = 0; k <= request.more.size(); ++k) {
+        const auto port = static_cast<std::uint32_t>(
+            std::find_if(branches->items.begin(), branches->items.end(),
+                         [&](std::size_t item) {
+                           return route.inputs[item].offset == request.packed_inputs[k].offset;
+                         }) -
+            branches->items.begin());
+        const auto image = request.planes.find(k);
+        for (std::size_t p = 0; p < (image == request.planes.end() ? 1U : image->second.size());
+             ++p) {
+          options.joined.views.push_back(
+              {.port = port,
+               .offset = image == request.planes.end() ? 0U : image->second[p].offset});
+        }
       }
       if (!request.ev74) {
         options.inputs.assign(branches->ports.size(), carried.memory);

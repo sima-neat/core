@@ -3831,7 +3831,8 @@ std::vector<std::shared_ptr<Node>> ModelPack::to_nodes(ModelStage stage) const {
 }
 
 CompiledProcessCvuContract
-ModelPack::project_model_managed_preproc_contract(const PreprocOptions& options) const {
+ModelPack::project_model_managed_preproc_contract(const PreprocOptions& options,
+                                                  std::optional<std::size_t> model_input) const {
   prepare_for_execution();
   if (!options.model_managed_contract || !dmabuf_fragment_source_) {
     throw std::runtime_error(
@@ -3846,7 +3847,7 @@ ModelPack::project_model_managed_preproc_contract(const PreprocOptions& options)
   std::string projection_error;
   if (!pipeline_internal::sima::static_contract::project_model_managed_preproc_contract(
           dmabuf_fragment_source_->execution, dmabuf_fragment_source_->physical, &compiled,
-          &absorbed, &projection_error)) {
+          &absorbed, &projection_error, model_input)) {
     throw std::runtime_error("ModelPack: model-managed graph-200 ingress projection failed: " +
                              projection_error);
   }
@@ -3882,12 +3883,12 @@ ModelPack::infer_block(const std::string& upstream_name,
         pipeline_internal::sima::static_contract::resolve_model_managed_preproc_ingress_commands(
             dmabuf_fragment_source_->execution, dmabuf_fragment_source_->physical,
             &absorption_error);
-    if (!absorbed || absorbed->empty()) {
+    if (!absorbed) {
       throw std::runtime_error("ModelPack::infer_block: graph-200 ingress absorption failed: " +
                                absorption_error);
     }
     std::unordered_set<pipeline_internal::sima::static_contract::PhysicalCommandId> remaining(
-        absorbed->begin(), absorbed->end());
+        absorbed->commands.begin(), absorbed->commands.end());
     for (const auto& stage : plan.pre) {
       for (const auto id : stage.physical_command_ids) {
         remaining.erase(id);

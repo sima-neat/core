@@ -334,10 +334,12 @@ bool preproc_output_dtype_is_quantized(const std::string& raw) {
 std::string route_mla_input_dtype_from_diagnostics(const internal::PreprocessPlannerResult& plan);
 const pipeline_internal::sima::MpkPluginIoContract*
 find_pre_mla_processcvu_stage(const internal::ModelPack& pack,
-                              std::initializer_list<const char*> preferred_families);
+                              std::initializer_list<const char*> preferred_families,
+                              const internal::IngressTensorContract* of_input = nullptr);
 PreprocOptions make_preproc_options_from_typed_adapter(
     const Model& model, const internal::PreprocessPlannerResult& plan, const InputInfo* input,
-    const std::string& element_name, const std::string& upstream_name, bool sync);
+    const std::string& element_name, const std::string& upstream_name, bool sync,
+    std::optional<std::size_t> model_input = {});
 QuantOptions make_quant_options_from_typed_adapter(
     const Model& model, const internal::PreprocessPlannerResult& plan, const InputInfo* input,
     const std::string& element_name, bool sync, const internal::OrderedRouteOp* route_op = nullptr,
@@ -918,7 +920,8 @@ bool boxdecode_type_expects_grouped_yolo_dfl_local(BoxDecodeType type) {
 
 const pipeline_internal::sima::MpkPluginIoContract*
 find_pre_mla_processcvu_stage(const internal::ModelPack& pack,
-                              std::initializer_list<const char*> preferred_families) {
+                              std::initializer_list<const char*> preferred_families,
+                              const internal::IngressTensorContract* of_input) {
   const auto& mpk_opt = pack.mpk_contract();
   if (!mpk_opt.has_value()) {
     return nullptr;
@@ -949,6 +952,12 @@ find_pre_mla_processcvu_stage(const internal::ModelPack& pack,
       if (upper_copy(stage.processor) == "MLA") {
         continue;
       }
+      if (of_input && std::none_of(of_input->branch_ops.begin(), of_input->branch_ops.end(),
+                                   [&stage](const internal::OrderedRouteOp& op) {
+                                     return op.plugin_name == stage.name;
+                                   })) {
+        continue;
+      }
       if (pipeline_internal::sima::canonical_processcvu_family_from_kernel(stage.kernel) !=
           wanted) {
         continue;
@@ -966,8 +975,10 @@ find_pre_mla_processcvu_stage(const internal::ModelPack& pack,
   return nullptr;
 }
 
-void populate_effective_model_managed_contract_fields(internal::PreprocessPlannerResult* plan,
-                                                      const internal::ModelPack& pack) {
+// `of_input`: the input of a Model of several whose stages these are; null: of one.
+void populate_effective_model_managed_contract_fields(
+    internal::PreprocessPlannerResult* plan, const internal::ModelPack& pack,
+    const internal::IngressTensorContract* of_input = nullptr) {
   if (!plan) {
     return;
   }
@@ -976,7 +987,8 @@ void populate_effective_model_managed_contract_fields(internal::PreprocessPlanne
   auto& effective = plan->resolved_plan.effective;
 
   if (flags.tess_needed) {
-    const auto* tess_stage = find_pre_mla_processcvu_stage(pack, {"quanttess", "tess", "preproc"});
+    const auto* tess_stage =
+        find_pre_mla_processcvu_stage(pack, {"quanttess", "tess", "preproc"}, of_input);
     if (tess_stage) {
       const auto sd = dims_from_slice_shape(tess_stage->slice_shape);
       int ch =
@@ -1002,7 +1014,7 @@ void populate_effective_model_managed_contract_fields(internal::PreprocessPlanne
 
   if (flags.quant_needed) {
     const auto* quant_stage =
-        find_pre_mla_processcvu_stage(pack, {"quanttess", "quant", "preproc"});
+        find_pre_mla_processcvu_stage(pack, {"quanttess", "quant", "preproc"}, of_input);
     if (quant_stage && quant_stage->quant.has_value()) {
       if (!quant_stage->quant->scales.empty() && quant_stage->quant->scales.front() > 0.0) {
         effective.quantize.scale = quant_stage->quant->scales.front();
@@ -5528,8 +5540,9 @@ void populate_model_managed_preproc_options(PreprocOptions* opt,
 // node's own placements keep the legacy upward rounding.
 std::shared_ptr<const CompiledProcessCvuContract>
 project_model_managed_preproc(const internal::ModelPack& pack, const PreprocOptions& opt,
-                              const internal::PreprocessPlannerResult& plan) {
-  auto compiled = pack.project_model_managed_preproc_contract(opt);
+                              const internal::PreprocessPlannerResult& plan,
+                              std::optional<std::size_t> model_input = {}) {
+  auto compiled = pack.project_model_managed_preproc_contract(opt, model_input);
   const auto& resize = plan.resolved_plan.effective.resize;
   compiled.payload.letterbox_nearest_extent = resize.enable == AutoFlag::On &&
                                               resize.mode == ResizeMode::Letterbox &&
@@ -5585,7 +5598,8 @@ CastTessOptions make_model_managed_casttess_options_base(const Model& model, boo
 
 PreprocOptions make_preproc_options_from_typed_adapter(
     const Model& model, const internal::PreprocessPlannerResult& plan, const InputInfo* input,
-    const std::string& element_name, const std::string& upstream_name, bool sync) {
+    const std::string& element_name, const std::string& upstream_name, bool sync,
+    std::optional<std::size_t> model_input) {
   PreprocOptions opt = make_model_managed_preproc_options_base(model, sync);
   opt.element_name = element_name;
   opt.node_name = element_name.empty() ? opt.node_name : element_name;
@@ -5595,8 +5609,53 @@ PreprocOptions make_preproc_options_from_typed_adapter(
   populate_model_managed_preproc_options(&opt, plan, input);
   const auto& selected_pack =
       sync ? internal::ModelAccess::pack_for_sync(model) : internal::ModelAccess::pack(model);
-  opt.compiled_contract = project_model_managed_preproc(selected_pack, opt, plan);
+  opt.compiled_contract = project_model_managed_preproc(selected_pack, opt, plan, model_input);
   return opt;
+}
+
+// What an image connected to input `index` of a Model of several inputs goes through: the Preproc
+// of the Model's image settings at that input's own size, which writes what the package's own
+// quantize, cast and tessellate of the input write. Null for an input that takes no image.
+std::shared_ptr<Node>
+image_input_preproc(const Model& model, internal::PreprocessPlannerResult plan, std::size_t index) {
+  const internal::IngressTensorContract input =
+      normalized_ingress_contracts(plan.session_route_plan)[index];
+  const std::vector<std::int64_t>& shape = input.logical_shape;
+  if (shape.size() != 4U || shape[0] != 1 || shape[1] < 2 || shape[2] < 2 || shape[3] != 3 ||
+      input.branch_ops.empty()) {
+    return nullptr;
+  }
+  const auto& pack = internal::ModelAccess::pack(model);
+  auto& route = plan.session_route_plan;
+  auto& resolved = plan.resolved_plan;
+  auto& effective = resolved.effective;
+  const auto runs = [&input](std::initializer_list<internal::OrderedRouteOp::Kind> kinds) {
+    return std::any_of(input.branch_ops.begin(), input.branch_ops.end(), [&kinds](const auto& op) {
+      return std::find(kinds.begin(), kinds.end(), op.kind) != kinds.end();
+    });
+  };
+  using Kind = internal::OrderedRouteOp::Kind;
+  route.pre_chain = {internal::SessionPreStageOp::Preproc};
+  route.preproc_context.pre_quant_needed = runs({Kind::Quant, Kind::QuantTess});
+  route.preproc_context.pre_tess_needed = runs({Kind::Tess, Kind::QuantTess, Kind::CastTess});
+  route.ingress_contracts = {input};
+  resolved.ingress_contracts = {resolved.ingress_contracts[index]};
+  populate_effective_model_managed_contract_fields(&plan, pack, &input);
+  effective.resize.width = static_cast<int>(shape[2]);
+  effective.resize.height = static_cast<int>(shape[1]);
+  const auto last = std::find_if(
+      pack.mpk_contract()->plugins.begin(), pack.mpk_contract()->plugins.end(),
+      [&input](const auto& stage) { return stage.name == input.branch_ops.back().plugin_name; });
+  if (last != pack.mpk_contract()->plugins.end() && !last->output_tensors.empty()) {
+    resolved.mla_contract.format = last->output_tensors.front().dtype;
+  }
+  // As plan_preprocess has them for an image; the tensor route has set them for its tensors.
+  plan.modelpack_format = "RGB";
+  plan.modelpack_max_width = effective.input_max_width > 0 ? effective.input_max_width : 1920;
+  plan.modelpack_max_height = effective.input_max_height > 0 ? effective.input_max_height : 1080;
+  plan.modelpack_max_depth = effective.input_max_depth > 0 ? effective.input_max_depth : 3;
+  return nodes::Preproc(make_preproc_options_from_typed_adapter(model, plan, nullptr, {}, {},
+                                                                /*sync=*/false, index));
 }
 
 QuantOptions make_quant_options_from_typed_adapter(const Model& model,
@@ -7430,14 +7489,18 @@ const Model::RouteOptions& Model::default_route_options() {
   return opt;
 }
 
-// `model`: the name its package gives it.
+// `model`: the name its package gives it; `prepares_several`: images of several inputs.
 Model::RouteOptions route_options_for_model_runner(Model::RouteOptions opt,
-                                                   const std::string& model) {
+                                                   const std::string& model,
+                                                   bool prepares_several) {
   OutputOptions match;
   match.match_within = opt.match_within;
   match.reuse_last = opt.reuse_last;
   if (const auto mistake = runtime::model_build_mistake({model, true}, match)) {
     runtime::throw_match_mistake("Model::build", *mistake);
+  }
+  if (prepares_several) {
+    runtime::throw_match_mistake("Model::build", runtime::several_images({model, true}));
   }
   opt.include_input = true;
   opt.include_output = true;
@@ -7680,8 +7743,9 @@ Model::Runner Model::build(const simaai::neat::RunOptions& run_opt) {
 
 Model::Runner Model::build(const Model::RouteOptions& opt,
                            const simaai::neat::RunOptions& run_opt) {
-  const Model::RouteOptions build_opt =
-      route_options_for_model_runner(opt, impl_->pack.logical_package_name());
+  const Model::RouteOptions build_opt = route_options_for_model_runner(
+      opt, impl_->pack.logical_package_name(),
+      impl_->preprocess_plan.session_route_plan.prepares_several_inputs);
   const bool tensor_mode = pipeline_requires_tensor_input(impl_->preprocess_plan);
   const auto ingress_contracts =
       normalized_ingress_contracts(impl_->preprocess_plan.session_route_plan);
@@ -7746,8 +7810,9 @@ Model::Runner Model::build_with_model_options(const simaai::neat::TensorList& in
                                               const Model::RouteOptions& opt,
                                               const simaai::neat::RunOptions& run_opt,
                                               const Model::Options& model_opt) {
-  const Model::RouteOptions build_opt =
-      route_options_for_model_runner(opt, impl_->pack.logical_package_name());
+  const Model::RouteOptions build_opt = route_options_for_model_runner(
+      opt, impl_->pack.logical_package_name(),
+      impl_->preprocess_plan.session_route_plan.prepares_several_inputs);
   if (inputs.empty()) {
     throw std::runtime_error("Model::build: empty tensor list");
   }
@@ -7812,8 +7877,9 @@ Model::Runner Model::build_with_model_options(const simaai::neat::TensorList& in
 
 Model::Runner Model::build(const simaai::neat::Sample& inputs, const Model::RouteOptions& opt,
                            const simaai::neat::RunOptions& run_opt) {
-  const Model::RouteOptions build_opt =
-      route_options_for_model_runner(opt, impl_->pack.logical_package_name());
+  const Model::RouteOptions build_opt = route_options_for_model_runner(
+      opt, impl_->pack.logical_package_name(),
+      impl_->preprocess_plan.session_route_plan.prepares_several_inputs);
   if (inputs.empty()) {
     throw std::runtime_error("Model::build: empty sample list");
   }
@@ -7866,8 +7932,9 @@ Model::Runner Model::build(const simaai::neat::Sample& inputs, const Model::Rout
 #if defined(SIMA_WITH_OPENCV)
 Model::Runner Model::build(const std::vector<cv::Mat>& inputs, const Model::RouteOptions& opt,
                            const simaai::neat::RunOptions& run_opt) {
-  const Model::RouteOptions build_opt =
-      route_options_for_model_runner(opt, impl_->pack.logical_package_name());
+  const Model::RouteOptions build_opt = route_options_for_model_runner(
+      opt, impl_->pack.logical_package_name(),
+      impl_->preprocess_plan.session_route_plan.prepares_several_inputs);
   if (inputs.empty()) {
     throw std::runtime_error("Model::build: empty image list");
   }
@@ -8307,6 +8374,10 @@ Model::Runner ModelAccess::build_benchmark_runner(Model& model, const TensorList
 
 void ModelAccess::check_inputs(const Model& model, const TensorList& inputs, const char* where) {
   const auto& plan = model.impl_->preprocess_plan;
+  if (plan.session_route_plan.prepares_several_inputs) {
+    runtime::throw_match_mistake(
+        where, runtime::several_images({model.impl_->pack.logical_package_name(), true}));
+  }
   const auto ingress_contracts = normalized_ingress_contracts(plan.session_route_plan);
   if (pipeline_requires_tensor_input(plan)) {
     check_model_tensor_inputs(inputs, ingress_contracts, where);
@@ -8892,6 +8963,12 @@ Graph ModelAccess::build_stage_graph_fragment(const Model& model, Model::Stage s
   // historical Model::preprocess()/inference()/postprocess() contract without
   // needing an internal preparation call.  Introspection paths continue to
   // use the semantic-only builders directly and remain lazy.
+  if (stage == Model::Stage::Preprocess &&
+      model.impl_->preprocess_plan.session_route_plan.prepares_several_inputs) {
+    runtime::throw_match_mistake(
+        "Model::preprocess",
+        runtime::several_images({model.impl_->pack.logical_package_name(), true}));
+  }
   model.impl_->pack.prepare_for_execution();
   Graph graph = graph_from_nodes(ModelAccess::build_public_stage_fragment_nodes(model, stage));
   const auto range_end =
@@ -8951,6 +9028,22 @@ Graph ModelAccess::build_graph_fragment(const Model& model, Model::RouteOptions 
         make_unique_endpoint_names(std::move(fragment_hints.ingress_endpoint_names), "ifm");
   }
   const auto& route_plan = model.impl_->preprocess_plan.session_route_plan;
+  if (route_plan.prepares_several_inputs) {
+    for (std::size_t i = 0; i < normalized_ingress_contracts(route_plan).size(); ++i) {
+      fragment_hints.image_inputs.push_back(
+          image_input_preproc(model, model.impl_->preprocess_plan, i));
+    }
+    // The size the settings ask for, of the last Resize transform when they are transforms.
+    const PreprocessOptions& set = model.impl_->options.preprocess;
+    fragment_hints.image_width = set.transforms.empty() ? set.resize.width : 0;
+    fragment_hints.image_height = set.transforms.empty() ? set.resize.height : 0;
+    for (const auto& transform : set.transforms) {
+      if (transform.type == TransformType::Resize) {
+        fragment_hints.image_width = transform.resize.width;
+        fragment_hints.image_height = transform.resize.height;
+      }
+    }
+  }
   fragment_hints.egress_endpoint_names =
       model_route_exposes_individual_outputs(route_plan, opt)
           ? egress_names_from_contracts(route_plan)

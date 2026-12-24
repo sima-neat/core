@@ -265,7 +265,8 @@ public:
               std::shared_ptr<const ModelLineageBinding> model_lineage = nullptr,
               bool absorb_model_managed_preproc = false) const;
   CompiledProcessCvuContract
-  project_model_managed_preproc_contract(const PreprocOptions& options) const;
+  project_model_managed_preproc_contract(const PreprocOptions& options,
+                                         std::optional<std::size_t> model_input = {}) const;
   // Resolve and validate the physical DMA-BUF execution contract. Descriptive
   // model APIs intentionally stay semantic-only until this boundary is crossed.
   void prepare_for_execution() const;

@@ -3435,7 +3435,10 @@ SessionRoutePlan build_route_plan(const Model::Options& options, const ModelSema
   out.preproc_context.tess_needed = false;
   out.preproc_context.pre_cast_needed = semantics.pre_cast_needed;
 
-  const bool user_requested_preproc = generic_preproc_requested(options.preprocess);
+  out.prepares_several_inputs =
+      out.ingress_contracts.size() > 1U && generic_preproc_requested(options.preprocess);
+  const bool user_requested_preproc =
+      !out.prepares_several_inputs && generic_preproc_requested(options.preprocess);
   out.use_preproc = user_requested_preproc;
   out.boxdecode_selected = user_requested_boxdecode(options);
 

@@ -162,6 +162,8 @@ struct DataflowInputConfig {
   /// the CPU's address, on the EV74 by descriptor.
   bool matched_on_a65 = false;
   bool matched_on_ev74 = false;
+  /// They prepare its items, which are images of the one size it declares.
+  bool matched_images = false;
 };
 
 // An Output's match by capture time (OutputOptions::match_within), or its Combine
@@ -183,6 +185,7 @@ struct DataflowMatchConfig {
     std::optional<std::chrono::milliseconds> reuse;
     std::size_t item = 0; ///< with a Model: which of its inputs (DataflowModelRoute::inputs)
     std::vector<std::int64_t> shape; ///< of that input, as Model::input_specs() states it
+    bool image = false;              ///< with a Model: it gives images, which `model` prepares
     bool of_camera() const {
       return from == From::Frames || from == From::Model;
     }

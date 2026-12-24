@@ -70,7 +70,36 @@ MatchMistake matched_results_matched(const MatchSubject& model, const MatchSubje
 // The same in a build of the Model alone, whose push brings all inputs together.
 std::optional<MatchMistake> model_build_mistake(const MatchSubject& model,
                                                 const OutputOptions& options);
-// The same on the GStreamer backend.
+// An input of a Model of several, what is connected to it, and what the input takes.
+struct ModelInputUse {
+  MatchSubject model;
+  std::string input;
+  std::string from; ///< the Input or the camera
+  std::string text() const {
+    return "input \"" + input + "\" of " + model.text();
+  }
+};
+// Images (`format`) into an input of a Model whose preprocess settings prepare none, or into a
+// tensor input, `takes`, of one that prepares those of `images`.
+MatchMistake images_not_prepared(const ModelInputUse& use, const std::string& format);
+MatchMistake images_into_tensor(const ModelInputUse& use, const std::string& takes,
+                                std::span<const std::string> images);
+// A Model set to prepare images that no image reaches, and one whose Input does not say what it
+// gives.
+MatchMistake no_images(const MatchSubject& model);
+MatchMistake images_undeclared(const ModelInputUse& use);
+// Images of another format than preprocess.color_convert.input_format says, and an image input of
+// another size than preprocess.resize says ("640x640").
+MatchMistake images_of_other_format(const ModelInputUse& use, const std::string& set,
+                                    const std::string& format);
+MatchMistake images_of_other_size(const ModelInputUse& use, const std::string& set,
+                                  const std::string& takes);
+// Images that `fact` keeps from the Model.
+MatchMistake images_refused(const ModelInputUse& use, std::string fact);
+// A Model that prepares images of several inputs where its inputs come together, and on GStreamer.
+MatchMistake several_images(const MatchSubject& model);
+MatchMistake several_images_on_gstreamer(const MatchSubject& model);
+// A match on the GStreamer backend.
 MatchMistake match_on_gstreamer(const MatchSubject& subject, const OutputOptions& options);
 
 [[noreturn]] void throw_match_mistake(std::string_view where, const MatchMistake& mistake);

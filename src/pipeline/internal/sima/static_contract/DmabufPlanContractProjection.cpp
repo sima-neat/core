@@ -2102,36 +2102,44 @@ bool apply_dmabuf_plan_processcvu_command_projection(
   return true;
 }
 
-std::optional<std::vector<PhysicalCommandId>>
-resolve_model_managed_preproc_ingress_commands(const ModelExecutionPlan& plan,
-                                               const PhysicalExecutionPlan& physical_plan,
-                                               std::string* error) {
+std::optional<ModelManagedPreprocIngress> resolve_model_managed_preproc_ingress_commands(
+    const ModelExecutionPlan& plan, const PhysicalExecutionPlan& physical_plan, std::string* error,
+    const std::optional<std::size_t> model_input) {
   const auto mla_inputs = plan.backend_ports(0U, BackendPortDirection::Input);
   const auto* first_mla = plan.mla_stage(0U);
-  if (!first_mla || mla_inputs.size() != 1U || plan.model_inputs().size() != 1U) {
+  if (!first_mla || (model_input ? *model_input >= plan.model_inputs().size()
+                                 : mla_inputs.size() != 1U || plan.model_inputs().size() != 1U)) {
     fail(error,
          "model-managed preproc absorption requires exactly one public input and one first-MLA "
          "IFM");
     return std::nullopt;
   }
+  const ValueId public_input = plan.model_inputs()[model_input.value_or(0U)];
 
   std::vector<OpId> reversed_ops;
   ValueId cursor = mla_inputs.front().value_id;
-  for (std::size_t remaining = plan.ops().size() + 1U; remaining > 0U; --remaining) {
-    const auto* producer = producer_of(plan, cursor);
-    if (!producer || (producer->kind != OpKind::Cast && producer->kind != OpKind::Quantize &&
-                      producer->kind != OpKind::Tessellate)) {
+  for (const auto& ifm : mla_inputs) {
+    reversed_ops.clear();
+    cursor = ifm.value_id;
+    for (std::size_t remaining = plan.ops().size() + 1U; remaining > 0U; --remaining) {
+      const auto* producer = producer_of(plan, cursor);
+      if (!producer || (producer->kind != OpKind::Cast && producer->kind != OpKind::Quantize &&
+                        producer->kind != OpKind::Tessellate)) {
+        break;
+      }
+      if (producer->inputs.size() != 1U || producer->outputs.size() != 1U ||
+          producer->outputs.front() != cursor) {
+        fail(error, "model-managed preproc absorption found a non-linear ingress transform");
+        return std::nullopt;
+      }
+      reversed_ops.push_back(producer->id);
+      cursor = producer->inputs.front();
+    }
+    if (cursor == public_input) {
       break;
     }
-    if (producer->inputs.size() != 1U || producer->outputs.size() != 1U ||
-        producer->outputs.front() != cursor) {
-      fail(error, "model-managed preproc absorption found a non-linear ingress transform");
-      return std::nullopt;
-    }
-    reversed_ops.push_back(producer->id);
-    cursor = producer->inputs.front();
   }
-  if (reversed_ops.empty() || cursor != plan.model_inputs().front()) {
+  if (reversed_ops.empty() || cursor != public_input) {
     fail(error,
          "model-managed preproc absorption has no exact transform chain from the public input "
          "to the first MLA");
@@ -2190,14 +2198,21 @@ resolve_model_managed_preproc_ingress_commands(const ModelExecutionPlan& plan,
   std::unordered_set<OpId> wanted_ops(reversed_ops.begin(), reversed_ops.end());
   for (const auto command_id : commands) {
     const auto& command = physical_plan.commands[command_id];
+    // The command of a model of several inputs has a member for each of them.
+    const auto member = std::find_if(
+        command.members.begin(), command.members.end(), [&](const PhysicalCommandMember& one) {
+          return std::any_of(one.semantic_chain.begin(), one.semantic_chain.end(),
+                             [&](const OpId op) { return wanted_ops.contains(op); });
+        });
     if (command.engine != PhysicalEngine::Cvu || command.role != PhysicalCommandRole::Ingress ||
-        command.members.size() != 1U || command.inputs.size() != 1U ||
-        command.outputs.size() != 1U || command.members.front().semantic_chain.empty()) {
+        member == command.members.end() ||
+        (!model_input && (command.members.size() != 1U || command.inputs.size() != 1U ||
+                          command.outputs.size() != 1U))) {
       fail(error,
            "model-managed preproc absorption requires singleton strict CVU Ingress commands");
       return std::nullopt;
     }
-    for (const auto semantic : command.members.front().semantic_chain) {
+    for (const auto semantic : member->semantic_chain) {
       if (wanted_ops.erase(semantic) != 1U) {
         fail(error, "model-managed preproc absorption command contains an unrelated semantic op");
         return std::nullopt;
@@ -2211,24 +2226,26 @@ resolve_model_managed_preproc_ingress_commands(const ModelExecutionPlan& plan,
   if (error) {
     error->clear();
   }
-  return commands;
+  return ModelManagedPreprocIngress{std::move(commands), std::move(reversed_ops)};
 }
 
 bool project_model_managed_preproc_contract(const ModelExecutionPlan& plan,
                                             const PhysicalExecutionPlan& physical_plan,
                                             ::simaai::neat::CompiledProcessCvuContract* contract,
                                             std::vector<PhysicalCommandId>* absorbed_command_ids,
-                                            std::string* error) {
+                                            std::string* error,
+                                            const std::optional<std::size_t> model_input) {
   if (!contract || !absorbed_command_ids) {
     return fail(error, "model-managed preproc projection received a null contract/output");
   }
-  auto commands = resolve_model_managed_preproc_ingress_commands(plan, physical_plan, error);
-  if (!commands) {
+  auto ingress =
+      resolve_model_managed_preproc_ingress_commands(plan, physical_plan, error, model_input);
+  if (!ingress) {
     return false;
   }
 
-  const auto mla_inputs = plan.backend_ports(0U, BackendPortDirection::Input);
-  const auto* target = mla_inputs.size() == 1U ? plan.value(mla_inputs.front().value_id) : nullptr;
+  // What the absorbed prefix hands to the first MLA.
+  const auto* target = plan.value(plan.ops()[ingress->ops.back()].outputs.front());
   if (!target || !target->logical_dtype || !target->logical_shape || !target->storage_binding) {
     return fail(error,
                 "model-managed preproc target has no exact typed first-MLA storage contract");
@@ -2239,17 +2256,15 @@ bool project_model_managed_preproc_contract(const ModelExecutionPlan& plan,
   const QuantizeOpConfig* quant = nullptr;
   const TessellateOpConfig* tess = nullptr;
   const OpSpec* tess_op = nullptr;
-  for (const auto command_id : *commands) {
-    for (const auto op_id : physical_plan.commands[command_id].members.front().semantic_chain) {
-      const auto& op = plan.ops()[op_id];
-      if (op.kind == OpKind::Quantize) {
-        has_quant = true;
-        quant = std::get_if<QuantizeOpConfig>(&op.config);
-      } else if (op.kind == OpKind::Tessellate) {
-        has_tess = true;
-        tess = std::get_if<TessellateOpConfig>(&op.config);
-        tess_op = &op;
-      }
+  for (const auto op_id : ingress->ops) {
+    const auto& op = plan.ops()[op_id];
+    if (op.kind == OpKind::Quantize) {
+      has_quant = true;
+      quant = std::get_if<QuantizeOpConfig>(&op.config);
+    } else if (op.kind == OpKind::Tessellate) {
+      has_tess = true;
+      tess = std::get_if<TessellateOpConfig>(&op.config);
+      tess_op = &op;
     }
   }
   if ((contract->payload.tessellate == 1) != has_tess) {
@@ -2523,7 +2538,7 @@ bool project_model_managed_preproc_contract(const ModelExecutionPlan& plan,
   contract->exposed_view = std::move(exposed_view);
 
   contract->physical_command_role = PhysicalCommandRole::Ingress;
-  *absorbed_command_ids = std::move(*commands);
+  *absorbed_command_ids = std::move(ingress->commands);
   if (error) {
     error->clear();
   }

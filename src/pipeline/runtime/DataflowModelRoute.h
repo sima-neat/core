@@ -182,6 +182,7 @@
 #include <simaai/scheduler/client/tensor.h>
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -338,6 +339,10 @@ struct DataflowModelStage {
     ::simaai::scheduler::client::TensorSpec input, output;
     std::vector<::simaai::scheduler::client::Parameter> parameters;
     std::vector<View> packed_inputs, packed_outputs;
+    /// Of several invocations, one that reads an image in place of its ready tensor (`made` has its
+    /// kernel): the image's planes in the message of its port. packed_inputs says no more than
+    /// which input it is.
+    std::map<std::size_t, std::vector<View>> planes;
     Variants variants = Variants::None;
     std::vector<Invocation> more;
     // The kernels the plan made of these requests (soc::Kernel::make: the runtime's own Kernels,
@@ -448,7 +453,8 @@ std::shared_ptr<const DataflowModelRoute>
 plan_dataflow_model_route(const std::vector<std::shared_ptr<Node>>& route,
                           const GraphOptions& options, const InputOptions& declared,
                           std::span<const Tensor> seed, pipeline_internal::DataflowNotCarried* why,
-                          const DataflowDecodedFrame* decoded = nullptr);
+                          const DataflowDecodedFrame* decoded = nullptr,
+                          std::span<const DataflowImageInput> images = {});
 
 // What one Run's operators are made with: the loaded model (soc::MlaModel) of an MLA stage and
 // the checked kernel (soc::Kernel) of a kernel stage, one per such stage. Throws NeatError when the

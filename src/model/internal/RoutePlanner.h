@@ -307,6 +307,9 @@ struct RouteMaterializationPlan {
   };
 
   bool use_preproc = false;
+  /// Image settings on a Model of several inputs. Its route takes a ready tensor per input; the
+  /// inputs that get images are known when the Graph is built (ModelAccess::build_graph_fragment).
+  bool prepares_several_inputs = false;
   std::vector<RouteRegion> pre_regions;
   std::vector<RouteRegion> post_regions;
   bool boxdecode_selected = false;

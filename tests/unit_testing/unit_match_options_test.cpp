@@ -1,7 +1,9 @@
 // How a match by capture time is set up (OutputOptions::match_within, reuse_last): each mistake's
 // error, code and text, at Graph::build; save and load. Registered on both backends: GStreamer
-// refuses the match itself, and leaves every other graph alone.
+// refuses the match itself and images for several inputs of a Model, and leaves every other graph
+// alone.
 
+#include "model/Model.h"
 #include "nodes/common/Output.h"
 #include "nodes/groups/RtspEncodedInput.h"
 #include "nodes/io/CameraInput.h"
@@ -12,6 +14,7 @@
 #include "support/backend_selection.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "tracker_model_fixture.h"
 
 #include <unistd.h>
 
@@ -201,6 +204,19 @@ void on_gstreamer() {
           "remove set_backend(RunBackend::GStreamer) (Python: pyneat.set_backend)");
   refused(scene_of({"objects"}, {.reuse_last = {{"objects", 5ms}}}), error_codes::kOptionOutOfRange,
           "Output \"scene\" sets reuse_last without match_within.");
+  Model::Options images;
+  images.preprocess.kind = InputKind::Image;
+  Graph app;
+  app.add(Model(sima_test::tracker_package(), images).graph());
+  app.save(file().string());
+  Graph loaded = Graph::load(file().string());
+  std::filesystem::remove(file());
+  for (Graph* graph : {&app, &loaded}) {
+    refused(std::move(*graph), error_codes::kPipelineShape,
+            "model \"tracker\" prepares images for several inputs, which runs on the Dataflow "
+            "backend.",
+            "remove set_backend(RunBackend::GStreamer) (Python: pyneat.set_backend)");
+  }
 }
 
 } // namespace

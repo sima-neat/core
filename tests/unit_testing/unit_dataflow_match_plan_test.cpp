@@ -3,7 +3,7 @@
 // order, which matches and cameras share a Session, the Outputs, what is refused, and that a graph
 // without a match has none. No Session is made and no camera is opened. The rows with a Model run
 // with a YOLOv8 package (SIMA_YOLO_TAR), one with a package of a Model of several inputs
-// (SIMA_TEST_INPUTS_MODEL_PACKAGE).
+// (SIMA_TEST_INPUTS_MODEL_PACKAGE); those of images into such a Model with a package made here.
 
 #include "neat/runtime.h"
 #include "model/Model.h"
@@ -12,6 +12,7 @@
 #include "nodes/groups/RtspEncodedInput.h"
 #include "nodes/io/CameraInput.h"
 #include "nodes/io/Input.h"
+#include "nodes/sima/Preproc.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
@@ -20,6 +21,7 @@
 #include "pipeline/runtime/DataflowModelRoute.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "tracker_model_fixture.h"
 
 #include <unistd.h>
 
@@ -781,6 +783,184 @@ void matched_model_rows(const std::string& package) {
                    "a second Graph of the Model");
 }
 
+InputOptions images(FormatTag format, int width, int height) {
+  InputOptions options;
+  options.payload_type = PayloadType::Image;
+  options.format = format;
+  options.width = width;
+  options.height = height;
+  return options;
+}
+
+// Images pushed into inputs of a Model that matches them: each input's own preproc in place of the
+// step that reads its ready tensor.
+void image_rows(const std::string& package) {
+  Model::Options options;
+  options.preprocess.kind = InputKind::Image;
+  Model model(package, options);
+  const Model tensors = tensor_model(package);
+  const auto behind = [](const Model& of, const std::map<std::string, InputOptions>& declared,
+                         std::optional<std::chrono::milliseconds> within = 20ms) {
+    const Graph graph = of.graph(route(within));
+    Graph app;
+    for (const std::string& name : graph.inputs()) {
+      const auto found = declared.find(name);
+      app.connect(found == declared.end() ? nodes::Input(name) : nodes::Input(name, found->second),
+                  graph);
+    }
+    app.connect(graph, nodes::Output("scores"));
+    return app;
+  };
+  InputOptions ready;
+  ready.shape = {1, 128, 128, 3};
+  ready.dtype = TensorDType::Float32;
+  const InputOptions nv12 = images(FormatTag::NV12, 1280, 720);
+  const InputOptions rgb = images(FormatTag::RGB, 320, 240);
+  const std::string tracker = "model \"tracker\"";
+  using Pre = runtime::DataflowModelStage::Kernel;
+  const auto pre = [](const runtime::DataflowRunConfig& config) -> const Pre& {
+    return std::get<Pre>(config.matched.at(0).matches.at(0).model->stages.front().kind);
+  };
+  const runtime::DataflowRunConfig alone = plan(behind(tensors, {{"template", ready}}));
+  for (const bool both : {true, false}) {
+    const Graph app = behind(model, {{"search", nv12}, {"template", both ? rgb : ready}});
+    const runtime::DataflowRunConfig config = plan(app);
+    const runtime::DataflowMatchConfig& match = config.matched.at(0).matches.at(0);
+    const Pre& stage = pre(config);
+    require(stage.planes.size() == (both ? 2U : 1U) && stage.ev74, "a preproc per image input");
+    for (std::size_t k = 0; k < stage.packed_outputs.size(); ++k) {
+      // The MLA reads what it reads of ready tensors, where it reads it.
+      const auto& written = stage.packed_outputs[k];
+      const auto& before = pre(alone).packed_outputs[k];
+      require(written.offset == before.offset && written.tensor == before.tensor,
+              "the same output");
+      const std::string name = match.model->inputs.at(k).name;
+      const auto planes = stage.planes.find(k);
+      const std::size_t views = planes == stage.planes.end() ? 0U : planes->second.size();
+      require(views == (k == 0U ? 2U : k == 1U && both ? 1U : 0U), "the planes of " + name);
+      require(k != 0U || planes->second[1].offset == 1280U * 720U, "the chroma plane's place");
+      const std::string& runs = k == 0U ? stage.operation : stage.more[k - 1U].operation;
+      require((runs == "preproc") == (views != 0U), "what prepares " + name + ": " + runs);
+    }
+    for (const auto& branch : match.branches) {
+      const runtime::DataflowInputConfig& in = config.inputs.at(branch.source);
+      require(branch.image == in.matched_images && in.matched_on_ev74 &&
+                  in.input.shape.empty() == branch.image,
+              "what " + branch.name + " gives");
+    }
+    // Of one image size, the results say it.
+    const auto& facts = match.model->output.preprocess;
+    require(facts.has_value() != both && (both || facts->original_width == 1280), "the image size");
+  }
+  if (const char* one_input = std::getenv("SIMA_YOLO_TAR")) {
+    // An Input that also feeds a Model of its own: a tensor of the size this one takes, or images.
+    for (const bool image : {false, true}) {
+      const Model own =
+          image ? detector(one_input, PreprocessColorFormat::NV12) : tensor_model(one_input);
+      const auto search = image ? nodes::Input("search", nv12) : nodes::Input("search");
+      const Graph graph = (image ? model : tensors).graph(route(20ms));
+      Graph app;
+      app.connect(search, graph).connect(search, own).connect(search, nodes::Output("seen"));
+      app.connect(nodes::Input("template", ready), graph).connect(nodes::Input("mask"), graph);
+      app.connect(graph, nodes::Output("scores")).connect(own, nodes::Output("objects"));
+      const runtime::DataflowRunConfig config = plan(app);
+      const auto& in = config.inputs.at(config.matched.at(0).matches.at(0).branches.at(0).source);
+      require(config.matched.size() == 1U && in.models.size() == 1U && in.match_links == 2U &&
+                  in.outputs.size() == 1U && in.matched_images == image,
+              "one Session for both Models and the Output");
+    }
+    const Graph graph = tensors.graph(route(20ms));
+    const Model own = tensor_model(one_input);
+    const auto small = nodes::Input("template");
+    Graph app;
+    app.connect(small, graph).connect(small, own).connect(nodes::Input("search"), graph);
+    app.connect(nodes::Input("mask"), graph).connect(graph, nodes::Output("scores"));
+    app.connect(own, nodes::Output("objects"));
+    require_contains(refusal(app), "what it declares does not fit its Model", "two sizes");
+  }
+
+  const auto refused = [&](const std::string& text, const std::string& fact,
+                           const std::string& hint) {
+    require_contains(text, fact, fact);
+    require_contains(text, "Hint: " + hint, fact);
+  };
+  const auto with = [&](const auto& set) {
+    Model::Options changed = options;
+    set(changed);
+    return Model(package, changed);
+  };
+  refused(mistake(behind(tensors, {{"search", nv12}, {"template", ready}})),
+          "Graph::build: input \"search\" of " + tracker +
+              " takes a ready tensor, and "
+              "\"search\" gives NV12 images.",
+          "set preprocess.kind = InputKind::Image (and the statistics the model was trained with) "
+          "to let the Model prepare them");
+  InputOptions large = ready;
+  large.shape = {1, 640, 640, 3};
+  refused(mistake(behind(model, {{"search", large}, {"template", ready}})),
+          "Graph::build: " + tracker + " is set to prepare images, and no image reaches it.",
+          "connect a camera or an Input with format, width and height, or set preprocess.kind = "
+          "InputKind::Tensor");
+  for (const InputOptions& open : {InputOptions{}, images(FormatTag::NV12, 0, 0)}) {
+    refused(mistake(behind(model, {{"search", nv12}, {"template", open}})),
+            "Graph::build: Input \"template\" does not say whether it gives images or ready "
+            "tensors, and input \"template\" of " +
+                tracker + " takes either.",
+            "declare format, width and height for images, or shape and dtype for a tensor");
+  }
+  const Model fixed = with([](Model::Options& set) {
+    set.preprocess.color_convert.input_format = PreprocessColorFormat::NV12;
+  });
+  refused(mistake(behind(fixed, {{"search", nv12}, {"template", rgb}})),
+          "Graph::build: input \"template\" of " + tracker +
+              " is set to NV12 images, and "
+              "\"template\" gives RGB.",
+          "leave preprocess.color_convert.input_format unset: each input then takes its own");
+  const Model sized = with([](Model::Options& set) {
+    set.preprocess.resize.width = 640;
+    set.preprocess.resize.height = 640;
+  });
+  refused(mistake(behind(sized, {{"search", nv12}, {"template", rgb}})),
+          "Graph::build: preprocess.resize is 640x640, and image input \"template\" of " + tracker +
+              " is 128x128.",
+          "leave width and height unset: each input then has its own size");
+  refused(mistake(behind(model, {{"search", nv12}, {"template", ready}, {"mask", rgb}})),
+          "Graph::build: \"mask\" gives images, and input \"mask\" of " + tracker +
+              " is "
+              "Float32 [1,1,1,64].",
+          "connect it to an image input: \"search\", \"template\"");
+  refused(
+      mistake(behind(model, {{"search", images(FormatTag::I420, 640, 480)}, {"template", ready}})),
+      "Graph::build: input \"search\" of " + tracker +
+          " cannot take the images of "
+          "\"search\": ",
+      "");
+  const std::string several = tracker + " prepares images for several inputs.";
+  const std::string connect = "connect a camera or an Input to each input of Model::graph(route) "
+                              "and build that Graph";
+  require_neat_error([&] { (void)model.build(); }, error_codes::kPipelineShape,
+                     "Model::build: " + several, connect);
+  require_neat_error([&] { (void)model.preprocess(); }, error_codes::kPipelineShape,
+                     "Model::preprocess: " + several, connect);
+  Graph together;
+  together.add(model.graph());
+  refused(mistake(together), "Graph::build: " + several, connect);
+  // Prepared by a Preproc of the program's own: refused with what to do.
+  const Graph graph = tensors.graph(route(20ms));
+  Graph own;
+  own.connect(nodes::Input("search", nv12), nodes::Preproc(PreprocOptions{}));
+  const auto prepared = nodes::Output("search");
+  Graph app;
+  app.connect(own, prepared).connect(prepared, graph);
+  app.connect(nodes::Input("template"), graph).connect(nodes::Input("mask"), graph);
+  app.connect(graph, nodes::Output("scores"));
+  require_contains(refusal(app),
+                   "it comes from node Preproc, and the inputs that a Model matches take on this "
+                   "backend what is pushed into Inputs: connect the images here, and let the Model "
+                   "prepare them (Model::Options::preprocess)",
+                   "a Preproc in front of the Model");
+}
+
 } // namespace
 
 RUN_TEST("unit_dataflow_match_plan_test", ([] {
@@ -802,4 +982,7 @@ RUN_TEST("unit_dataflow_match_plan_test", ([] {
              several_inputs_rows(package);
              matched_model_rows(package);
            }
+           const std::string tracker = sima_test::tracker_package();
+           matched_model_rows(tracker);
+           image_rows(tracker);
          }));

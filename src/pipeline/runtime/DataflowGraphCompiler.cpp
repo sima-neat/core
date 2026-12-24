@@ -82,6 +82,10 @@ struct __attribute__((visibility("hidden"))) DataflowGraphView {
     std::vector<TensorConstraint> specs; // of the inputs
     InputOptions input;  // the first one's, which the Model's own build gives its Input
     OutputOptions match; // RouteOptions::match_within and reuse_last
+    // FragmentBoundaryHints': per input the Preproc of an image, and preprocess.resize as set.
+    std::vector<std::shared_ptr<Node>> image_inputs;
+    int image_width = 0;
+    int image_height = 0;
   };
   std::vector<ModelGraph> model_graphs;
   bool model_route = false; // Graph::input_route_processor_
@@ -144,6 +148,9 @@ model_graph(const FragmentPlan& fragment, std::span<const std::shared_ptr<Node>>
   }
   out.match.match_within = route.match_within;
   out.match.reuse_last = route.reuse_last;
+  out.image_inputs = hints.image_inputs;
+  out.image_width = hints.image_width;
+  out.image_height = hints.image_height;
   return out;
 }
 
@@ -251,9 +258,11 @@ void DataflowGraphAccess::refuse_match(const Graph& graph, const char* where) {
   const auto composition = graph.composition_view_for_internal_compile();
   for (const auto& fragment : composition.fragments) {
     if (const auto model = model_graph(fragment, composition.vertices);
-        model && sets_match(model->match)) {
+        model && (sets_match(model->match) || !model->image_inputs.empty())) {
+      const MatchSubject subject{model->model, true};
       throw_match_mistake(where ? where : "Graph::build",
-                          match_on_gstreamer({model->model, true}, model->match));
+                          sets_match(model->match) ? match_on_gstreamer(subject, model->match)
+                                                   : several_images_on_gstreamer(subject));
     }
   }
 }
@@ -432,6 +441,9 @@ Qualification qualify(const DataflowGraphView& view) {
     if (model.match.match_within) {
       model_matches = true;
       q.matches.push_back({.vertex = model.vertex, .name = model.model, .model = &model});
+    } else if (!model.image_inputs.empty()) {
+      q.mistake = several_images({model.model, true});
+      return q;
     }
   }
   // A Graph whose Model processes its own input. A Model's own build of a model whose inputs
@@ -848,10 +860,13 @@ Qualification qualify(const DataflowGraphView& view) {
         }
         const std::string branch = match.branch_text(match.branches[k].name);
         if (match.model) {
+          const bool prepared = view.vertices[source.vertex]->kind() == "Preproc";
           decline(branch, "it comes from node " + match.branches[k].from +
                               ", and the inputs that a Model matches take on this backend what is "
-                              "pushed into Inputs: pull these items, and push them with their "
-                              "stamp");
+                              "pushed into Inputs: " +
+                              (prepared ? "connect the images here, and let the Model prepare them "
+                                          "(Model::Options::preprocess)"
+                                        : "pull these items, and push them with their stamp"));
           return false;
         }
         const std::vector<CameraChain>& chains = q.camera.chains;
@@ -1704,11 +1719,11 @@ std::string text_of(const DataflowGraphView& view, std::size_t vertex) {
   return view.vertices[vertex] ? node_text(*view.vertices[vertex]) : std::string("an empty vertex");
 }
 
-// The format of the frames that `stage`, the first stage of a Model behind a camera, reads; "" for
-// a stage that reads a ready tensor. A Model whose options leave the format unset reads the frames
-// its camera gives: `stage` becomes the preproc of the same Model set to NV12, which is asked for
-// each camera's own format (plan_frame_stage).
-std::string camera_frames_read(std::shared_ptr<Node>& stage) {
+// The format of the frames that `stage`, the first stage of a Model, reads; "" for a stage that
+// reads a ready tensor. A Model whose options leave the format unset reads the frames it is given:
+// `stage` becomes the preproc of the same Model set to `format`, for a camera NV12, which is asked
+// for each camera's own format (plan_frame_stage).
+std::string frames_read(std::shared_ptr<Node>& stage, const std::string& format) {
   const auto* const preproc = dynamic_cast<const Preproc*>(stage.get());
   if (!preproc) {
     return {};
@@ -1717,7 +1732,7 @@ std::string camera_frames_read(std::shared_ptr<Node>& stage) {
   if (options.compiled_contract && options.model_lineage &&
       options.model_lineage->preproc_input_format_unset) {
     auto contract = std::make_shared<CompiledProcessCvuContract>(*options.compiled_contract);
-    options.input_img_type = contract->payload.input_img_type = "NV12";
+    options.input_img_type = contract->payload.input_img_type = format;
     options.compiled_contract = std::move(contract);
     stage = nodes::Preproc(options);
   }
@@ -1744,7 +1759,7 @@ bool plan_camera_route(const DataflowGraphView& view, std::span<const std::size_
     route.push_back(view.vertices[stage]);
   }
   route.push_back(view.vertices[output]);
-  const std::string reads = camera_frames_read(route[1]);
+  const std::string reads = frames_read(route[1], "NV12");
   // The frames of the first camera of NV16 or YUYV frames, else NV12. The camera is not yet
   // connected: its frames' size and a YUYV camera's colour are known once it is, and the route is
   // planned again for them (plan_camera_component).
@@ -2000,12 +2015,102 @@ std::int64_t elements(const std::vector<std::int64_t>& shape) {
   return count;
 }
 
+// The format of the images that an Input of `input` declares; "" when it declares none.
+std::string declared_images(const InputOptions& input) {
+  const bool image =
+      input.payload_type == PayloadType::Image || input.payload_type == PayloadType::Auto;
+  return image && input.shape.empty() ? dataflow_frame_format(input, {}) : std::string();
+}
+
+// The route that prepares the images of `declared`, an Input's options, for the input of `use`
+// (`preproc`: the Model's, for that input). Throws the build's mistake for images it does not take;
+// null with `why` set for a board that does not run it.
+std::shared_ptr<const DataflowModelRoute>
+plan_image_input(const DataflowGraphView& view, const DataflowGraphView::ModelGraph& model,
+                 const ModelInputUse& use, std::shared_ptr<Node> preproc,
+                 const InputOptions& declared, DataflowNotCarried* why) {
+  const std::string format = declared_images(declared);
+  if (declared.width <= 0 || declared.height <= 0) {
+    throw_match_mistake("Graph::build", images_undeclared(use));
+  }
+  const std::string reads = frames_read(preproc, format);
+  if (reads != format) {
+    throw_match_mistake("Graph::build", images_of_other_format(use, reads, format));
+  }
+  const auto size = [](int width, int height) {
+    return std::to_string(width) + "x" + std::to_string(height);
+  };
+  const PreprocOptions& target = static_cast<const Preproc&>(*preproc).options();
+  if ((model.image_width > 0 && model.image_width != target.output_width()) ||
+      (model.image_height > 0 && model.image_height != target.output_height())) {
+    throw_match_mistake("Graph::build",
+                        images_of_other_size(use, size(model.image_width, model.image_height),
+                                             size(target.output_width(), target.output_height())));
+  }
+  // An NV12 Input's frames, both planes tight: of the one size it declares.
+  DataflowDecodedFrame nv12;
+  nv12.width = nv12.pitch = static_cast<std::uint32_t>(declared.width);
+  nv12.height = static_cast<std::uint32_t>(declared.height);
+  nv12.uv_offset = std::uint64_t{nv12.pitch} * nv12.height;
+  nv12.bytes = nv12.uv_offset + nv12.uv_offset / 2U;
+  auto route =
+      plan_dataflow_model_route({nodes::Input(declared), preproc, nodes::Output()}, view.options,
+                                declared, {}, why, format == "NV12" ? &nv12 : nullptr);
+  if (!route && why->remedy == pipeline_internal::DataflowRemedy::Backend) {
+    throw_match_mistake("Graph::build", images_refused(use, why->fact));
+  }
+  return route;
+}
+
 // The Model of `found` behind its match into `match`: its route, which of its inputs each branch
 // is, and a branch that is used once first. False with `why` set when Dataflow does not carry it.
 bool plan_matched_model(const DataflowGraphView& view, const Qualification& q,
-                        const Qualification::Match& found, DataflowMatchConfig& match,
-                        DataflowNotCarried* why) {
+                        const DataflowRunConfig& config, const Qualification::Match& found,
+                        DataflowMatchConfig& match, DataflowNotCarried* why) {
   const std::vector<std::string>& inputs = found.model->inputs;
+  const std::vector<std::shared_ptr<Node>>& preprocs = found.model->image_inputs;
+  std::vector<DataflowImageInput> images;
+  for (DataflowMatchConfig::Branch& branch : match.branches) {
+    branch.item = static_cast<std::size_t>(std::find(inputs.begin(), inputs.end(), branch.name) -
+                                           inputs.begin());
+    const std::vector<std::string>& names = config.inputs[branch.source].names;
+    const ModelInputUse use{found.subject(), branch.name, names.empty() ? "" : names.front()};
+    const InputOptions& declared = *view.inputs[q.inputs[branch.source]];
+    const std::string format = declared_images(declared);
+    const bool takes_images = branch.item < preprocs.size() && preprocs[branch.item];
+    if (format.empty()) {
+      if (takes_images && declared.shape.empty()) {
+        throw_match_mistake("Graph::build", images_undeclared(use));
+      }
+      continue;
+    }
+    if (preprocs.empty()) {
+      throw_match_mistake("Graph::build", images_not_prepared(use, format));
+    }
+    if (!takes_images) {
+      std::vector<std::string> prepared;
+      for (std::size_t i = 0; i < preprocs.size() && i < inputs.size(); ++i) {
+        if (preprocs[i]) {
+          prepared.push_back(inputs[i]);
+        }
+      }
+      const std::vector<TensorConstraint>& specs = found.model->specs;
+      const std::string takes =
+          branch.item < specs.size() && !specs[branch.item].dtypes.empty()
+              ? dataflow_tensor_text(specs[branch.item].dtypes.front(), specs[branch.item].shape)
+              : "a ready tensor";
+      throw_match_mistake("Graph::build", images_into_tensor(use, takes, prepared));
+    }
+    branch.image = true;
+    images.push_back({branch.item, plan_image_input(view, *found.model, use, preprocs[branch.item],
+                                                    declared, why)});
+    if (!images.back().route) {
+      return false;
+    }
+  }
+  if (!preprocs.empty() && images.empty()) {
+    throw_match_mistake("Graph::build", no_images(found.subject()));
+  }
   std::vector<std::shared_ptr<Node>> route{nodes::Input(found.model->input)};
   for (const std::size_t stage : found.stages) {
     route.push_back(view.vertices[stage]);
@@ -2018,16 +2123,20 @@ bool plan_matched_model(const DataflowGraphView& view, const Qualification& q,
       return false;
     }
   }
-  match.model = plan_dataflow_model_route(route, view.options, found.model->input, {}, why);
+  match.model = plan_dataflow_model_route(route, view.options, found.model->input, {}, why,
+                                          /*decoded=*/nullptr, images);
   if (!match.model) {
+    if (!images.empty() && why->remedy == pipeline_internal::DataflowRemedy::Backend) {
+      throw_match_mistake("Graph::build", {why->code ? why->code : error_codes::kPipelineShape,
+                                           why->subject + ": " + why->fact,
+                                           {}});
+    }
     return false;
   }
   if (match.model->inputs.size() != inputs.size()) {
     throw_match_mistake("Graph::build", model_without_common_stage(found.subject()));
   }
   for (DataflowMatchConfig::Branch& branch : match.branches) {
-    branch.item = static_cast<std::size_t>(std::find(inputs.begin(), inputs.end(), branch.name) -
-                                           inputs.begin());
     // The route's shape has the same bytes, not always the same rank.
     const DataflowModelRoute::PackedInput& takes = match.model->inputs[branch.item];
     branch.shape = takes.shape;
@@ -2080,7 +2189,7 @@ bool group_matches(const DataflowGraphView& view, const Qualification& q, Datafl
       }
       component.inputs.insert(match.branches.back().source);
     }
-    if (found.model && !plan_matched_model(view, q, found, match, why)) {
+    if (found.model && !plan_matched_model(view, q, config, found, match, why)) {
       return false;
     }
     const auto in_common = [](const std::set<std::size_t>& a, const std::set<std::size_t>& b) {
@@ -2124,9 +2233,9 @@ bool group_matches(const DataflowGraphView& view, const Qualification& q, Datafl
   return true;
 }
 
-// Input `i` as a branch of Models that match their inputs: what it declares, or the tensor the
-// Model's input takes when it declares none. Throws the build's misconfig.input_shape for one that
-// is not that tensor.
+// Input `i` as a branch of Models that match their inputs: what it declares (images, or the tensor
+// the Model's input takes), or that tensor when it declares none. Throws the build's
+// misconfig.input_shape for one that is not that tensor.
 void fit_matched_input(DataflowRunConfig& config, std::size_t i) {
   DataflowInputConfig& input = config.inputs[i];
   const auto fit = [&](const DataflowMatchConfig& match,
@@ -2137,6 +2246,10 @@ void fit_matched_input(DataflowRunConfig& config, std::size_t i) {
     input.input.memory_policy = pipeline_internal::legacy_input_memory_policy(
         input.matched_on_ev74 ? pipeline_internal::InputMemoryTarget::Cma
                               : pipeline_internal::InputMemoryTarget::Dms0);
+    if (branch.image) {
+      input.matched_images = true;
+      return; // of the size it declares (plan_image_input)
+    }
     std::string fact;
     std::optional<DataflowInputBinding> declared = bind_dataflow_input(
         input.input, nullptr, &fact, {config.where.c_str(), error_codes::kInputShape});
