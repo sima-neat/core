@@ -97,11 +97,11 @@ void require(df::Status status, const char* where) {
 // (RtspSource::Options::parameter_set_interval, set at the open), or one JPEG picture. Each
 // Output's link is Block and as deep as the Output's: a slow puller holds the source back until its
 // queue drops to a keyframe, as GStreamer's appsink behind h264parse; with OutputOptions::drop too:
-// units left out in between would not decode, and RtspSource takes no other link. The component's Fetches are
-// put in its Outputs' order (`outputs`, DataflowCameraRun::fetches): a pull finds its own at its
-// Output's place, and every Output has one (else an internal error).
-// `chains` are the component's cameras (none for an encoded chain): a local camera's failure
-// (its CameraFault) is mapped as dataflow_camera_fault_error maps it, naming its node.
+// units left out in between would not decode, and RtspSource takes no other link. The component's
+// Fetches are put in its Outputs' order (`outputs`, DataflowCameraRun::fetches): a pull finds its
+// own at its Output's place, and every Output has one (else an internal error). `chains` are the
+// component's cameras (none for an encoded chain): a local camera's failure (its CameraFault) is
+// mapped as dataflow_camera_fault_error maps it, naming its node.
 void compile_and_start(DataflowCameraRun& run, const std::vector<std::size_t>& outputs,
                        df::Net&& net, const char* where, std::string_view queues,
                        std::span<const DataflowCameraConfig> chains = {});

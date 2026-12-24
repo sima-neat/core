@@ -524,8 +524,7 @@ public:
       TensorList tensors = std::move(out.tensors);
       tensors.clear();
       out = item_sample(*bound, std::move(message), std::move(tensors));
-      const bool in_tensor =
-          restore(id, o, 0, !bound->binding.pulled, out.tensors, &out, taken);
+      const bool in_tensor = restore(id, o, 0, !bound->binding.pulled, out.tensors, &out, taken);
       name_stream(o, out.tensors, &out);
       if (in_tensor) {
         out.kind = SampleKind::Tensor;

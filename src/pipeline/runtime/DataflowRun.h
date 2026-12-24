@@ -147,7 +147,8 @@ struct DataflowOutputConfig {
   /// OutputOptions::drop: this output's queue drops its oldest message for every push, blocking
   /// or not (appsink drop=true); otherwise DataflowRunConfig::link_policy applies to try_push only.
   bool terminal_drop = false;
-  /// GraphLinkOptions::stream_id of the link that leads here: every result's. Empty: the item's own.
+  /// GraphLinkOptions::stream_id of the link that leads here: every result's. Empty: the item's
+  /// own.
   std::string stream_id;
   DataflowQueues queues; ///< in front of it
   /// The items that wait in front of the first stage of its route, or without one of itself.

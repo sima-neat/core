@@ -238,19 +238,19 @@ std::string describe_choice(const DataflowRunConfig& config,
     const DataflowCameraConfig& camera = component->chains.front();
     const DataflowOutputConfig& output = config.outputs[component->outputs.front()];
     const OverflowPolicy frames = dataflow_camera_frames_policy(camera);
-    out += (out.empty() ? "" : "; ") + std::string("camera ") + camera.source_text +
-           " -> decoder " + camera.stream_name + " -> frames " +
-           (frames == OverflowPolicy::KeepLatest     ? "keep latest"
-            : frames == OverflowPolicy::DropIncoming ? "drop incoming"
-                                                     : "block") +
-           (camera.frames_queue ? " (Queue)" : " (default)") + " depth " +
-           std::to_string(dataflow_camera_frames_depth(camera, output.ahead())) +
-           (camera.model_route.empty() ? std::string() : " -> model route") +
-           " -> output link depth " +
-           (output.terminal_drop &&
-                    !(camera.encoded && camera.bus == DataflowCameraConfig::Bus::Rtsp)
-                ? std::to_string(output.terminal_depth) + " drop oldest (Output drop)"
-                : std::to_string(output.ahead()));
+    out +=
+        (out.empty() ? "" : "; ") + std::string("camera ") + camera.source_text + " -> decoder " +
+        camera.stream_name + " -> frames " +
+        (frames == OverflowPolicy::KeepLatest     ? "keep latest"
+         : frames == OverflowPolicy::DropIncoming ? "drop incoming"
+                                                  : "block") +
+        (camera.frames_queue ? " (Queue)" : " (default)") + " depth " +
+        std::to_string(dataflow_camera_frames_depth(camera, output.ahead())) +
+        (camera.model_route.empty() ? std::string() : " -> model route") +
+        " -> output link depth " +
+        (output.terminal_drop && !(camera.encoded && camera.bus == DataflowCameraConfig::Bus::Rtsp)
+             ? std::to_string(output.terminal_depth) + " drop oldest (Output drop)"
+             : std::to_string(output.ahead()));
   }
   for (std::size_t i = 0; i < config.inputs.size(); ++i) {
     const DataflowInputConfig& input = config.inputs[i];
@@ -268,12 +268,11 @@ std::string describe_choice(const DataflowRunConfig& config,
       const DataflowOutputConfig& output = config.outputs[input.outputs[k]];
       out += (k == 0 ? "" : ", ") + std::string("output ") + dataflow_names_text(output.names) +
              " link depth " +
-             (output.terminal_drop
-                  ? std::to_string(output.terminal_depth) + " (max_buffers)"
-                  : std::to_string(output.ahead()) + " (max of queue_depth " +
-                        std::to_string(output.ingress_depth) + ", max_buffers " +
-                        std::to_string(output.terminal_depth) + ")" +
-                        (output.queues.depth(1) > 0U ? " and its Queue's" : "")) +
+             (output.terminal_drop ? std::to_string(output.terminal_depth) + " (max_buffers)"
+                                   : std::to_string(output.ahead()) + " (max of queue_depth " +
+                                         std::to_string(output.ingress_depth) + ", max_buffers " +
+                                         std::to_string(output.terminal_depth) + ")" +
+                                         (output.queues.depth(1) > 0U ? " and its Queue's" : "")) +
              (output.terminal_drop                                 ? " drop oldest (Output drop)"
               : config.link_policy == OverflowPolicy::KeepLatest   ? " try_push keep latest"
               : config.link_policy == OverflowPolicy::DropIncoming ? " try_push drop incoming"
@@ -363,8 +362,7 @@ CheckedPlan checked_plan(const Graph& graph, const RunOptions& opt, const Datafl
             " with OutputOptions::max_buffers = " + std::to_string(output.terminal_depth),
         "the link from an Input to its Output is as deep as the larger of the two");
     if (checked.config.queued != 0U) { // no link holds more than this
-      require_link_depth(call, depth + checked.config.queued,
-                         "node " + checked.config.queues,
+      require_link_depth(call, depth + checked.config.queued, "node " + checked.config.queues,
                          "a link holds what the Queue nodes on it hold and its own depth");
     }
   }

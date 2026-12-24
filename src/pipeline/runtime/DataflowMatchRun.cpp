@@ -370,9 +370,9 @@ void add_dataflow_matches(
       const DataflowInputConfig::Results& behind = in.models[m];
       std::vector<DataflowRouteOutput> outputs;
       for (const std::size_t o : behind.outputs) {
-        outputs.push_back(
-            {output_name(o), config.outputs[o].depth(behind.model->stages.back().output_bytes),
-             config.outputs[o].terminal_drop});
+        outputs.push_back({output_name(o),
+                           config.outputs[o].depth(behind.model->stages.back().output_bytes),
+                           config.outputs[o].terminal_drop});
       }
       DataflowRoutePart part = add_dataflow_route(
           net, *behind.model, load_dataflow_model_route(*behind.model, where),
