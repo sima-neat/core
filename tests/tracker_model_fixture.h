@@ -13,48 +13,73 @@
 
 namespace sima_test {
 
-// The package of a Model of two images of unlike sizes and a mask, as the compiler states it: each
-// input quantized, the MLA, its one result cast. Nothing is run.
-inline std::string tracker_package() {
-  using Shape = std::vector<std::int64_t>;
-  const std::vector<std::pair<std::string, Shape>> inputs = {
-      {"search", {1, 640, 640, 3}}, {"template", {1, 128, 128, 3}}, {"mask", {1, 1, 1, 64}}};
-  nlohmann::json mpk = {{"name", "tracker"}, {"sequence", 1}, {"model_sdk_version", "3.0.0"}};
-  std::vector<std::pair<std::string, std::int64_t>> mla_inputs;
-  for (const auto& [name, shape] : inputs) {
-    const int i = static_cast<int>(mla_inputs.size());
+// A package as the compiler states it, of a Model whose inputs are quantized for the MLA and whose
+// Float32 results are cast behind it. Nothing is run.
+inline std::string
+image_model_package(const std::string& name,
+                    const std::vector<std::pair<std::string, std::vector<std::int64_t>>>& inputs,
+                    const std::vector<std::vector<std::int64_t>>& results) {
+  using Nodes = std::vector<std::pair<std::string, std::int64_t>>;
+  nlohmann::json mpk = {{"name", name}, {"sequence", 1}, {"model_sdk_version", "3.0.0"}};
+  const auto add = [&mpk](const std::string& plugin, const std::string& kernel,
+                          const nlohmann::json& params, const Nodes& in, const Nodes& out) {
+    const int sequence = static_cast<int>(mpk["plugins"].size()) + 1;
+    mpk["plugins"].push_back(sam_test::sam_plugin(plugin, sequence, kernel, params, in, out));
+  };
+  Nodes mla_inputs;
+  for (const auto& [input, shape] : inputs) {
     const std::int64_t count = sam_test::sam_numel(shape);
-    mla_inputs.push_back({"quantize_" + std::to_string(i), count});
-    mpk["input_nodes"].push_back({{"name", name}, {"type", "buffer"}, {"size", count * 4}});
-    mpk["plugins"].push_back(
-        sam_test::sam_plugin(mla_inputs.back().first, i + 1, "quantization_transform",
-                             {{"channel_params", {nlohmann::json{255.0, -128}}},
-                              {"num_bits", 8},
-                              {"rounding", "TONEAREST"},
-                              {"output_data_type", "int8"},
-                              {"input_shapes", {shape}},
-                              {"output_shapes", {shape}}},
-                             {{name, count * 4}}, {mla_inputs.back()}));
+    mla_inputs.push_back({"quantize_" + std::to_string(mla_inputs.size()), count});
+    mpk["input_nodes"].push_back({{"name", input}, {"type", "buffer"}, {"size", count * 4}});
+    add(mla_inputs.back().first, "quantization_transform",
+        {{"channel_params", {nlohmann::json{255.0, -128}}},
+         {"num_bits", 8},
+         {"rounding", "TONEAREST"},
+         {"output_data_type", "int8"},
+         {"input_shapes", {shape}},
+         {"output_shapes", {shape}}},
+        {{input, count * 4}}, {mla_inputs.back()});
   }
-  const Shape scores = {1, 32, 32, 16};
-  const std::int64_t count = sam_test::sam_numel(scores);
-  mpk["plugins"].push_back(
-      sam_test::sam_plugin("MLA_0", 4, "", {}, mla_inputs, {{"MLA_0", count * 2}}));
-  mpk["plugins"].back()["resources"]["executable"] = "tracker_stage1_mla.elf";
-  mpk["plugins"].push_back(sam_test::sam_plugin("cast_0", 5, "cast_transform",
-                                                {{"in_dtype", "bfloat16"},
-                                                 {"out_dtype", "float32"},
-                                                 {"input_shapes", {scores}},
-                                                 {"output_shapes", {scores}}},
-                                                {{"MLA_0", count * 2}}, {{"scores", count * 4}}));
-  const std::string root = make_model_archive_fixture("tracker_" + std::to_string(::getpid()),
-                                                      {{"etc/tracker_mpk.json", mpk.dump()}}, false)
-                               .root_dir;
+  Nodes heads;
+  for (const auto& shape : results) {
+    heads.push_back({results.size() == 1U ? "MLA_0" : "MLA_0_" + std::to_string(heads.size()),
+                     sam_test::sam_numel(shape) * 2});
+  }
+  add("MLA_0", "", {}, mla_inputs, heads);
+  mpk["plugins"].back()["resources"]["executable"] = name + "_stage1_mla.elf";
+  Nodes casts;
+  Nodes passed;
+  for (std::size_t i = 0; i < heads.size(); ++i) {
+    casts.push_back({"result_" + std::to_string(i), heads[i].second * 2});
+    passed.push_back({"pass_through_out_" + std::to_string(i), casts[i].second});
+    add("cast_" + std::to_string(i), "cast_transform",
+        {{"in_dtype", "bfloat16"},
+         {"out_dtype", "float32"},
+         {"input_shapes", {results[i]}},
+         {"output_shapes", {results[i]}}},
+        {heads[i]}, {casts[i]});
+  }
+  if (heads.size() > 1U) { // what orders several results
+    add("PassThrough", "pass_through", nlohmann::json::object(), casts, passed);
+  }
+  const std::string root =
+      make_model_archive_fixture(name + "_" + std::to_string(::getpid()),
+                                 {{"etc/" + name + "_mpk.json", mpk.dump()}}, false)
+          .root_dir;
   write_mpk_topology_elfs(root, mpk.dump());
-  if (std::system(("cd '" + root + "' && tar -czf tracker.tar.gz etc share").c_str()) != 0) {
-    throw std::runtime_error("tracker_package: failed to archive");
+  const std::string archive = name + ".tar.gz"; // whose name is the Model's
+  if (std::system(("cd '" + root + "' && tar -czf " + archive + " etc share").c_str()) != 0) {
+    throw std::runtime_error("image_model_package: failed to archive");
   }
-  return root + "/tracker.tar.gz"; // whose name is the Model's
+  return root + "/" + archive;
+}
+
+// Of two images of unlike sizes and a mask.
+inline std::string tracker_package() {
+  return image_model_package(
+      "tracker",
+      {{"search", {1, 640, 640, 3}}, {"template", {1, 128, 128, 3}}, {"mask", {1, 1, 1, 64}}},
+      {{1, 32, 32, 16}});
 }
 
 } // namespace sima_test

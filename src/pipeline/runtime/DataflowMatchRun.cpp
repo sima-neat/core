@@ -5,6 +5,7 @@
 
 #include "pipeline/runtime/DataflowMatchRun.h"
 
+#include "nodes/sima/SimaBoxDecode.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/internal/DataflowErrorMap.h"
 #include "pipeline/internal/ErrorUtil.h"
@@ -45,6 +46,44 @@ void check(const df::Status& status, const char* where) {
   }
 }
 
+// Boxes are in the pixels of one image. Refuses a box decode behind images that are not alike,
+// which would map them by one image without saying which.
+void check_boxes(const DataflowMatchConfig& match, std::span<const DataflowImageInput> images,
+                 const char* where) {
+  const bool boxes = std::ranges::any_of(match.model_route, [](const std::shared_ptr<Node>& node) {
+    const auto* decode = dynamic_cast<const SimaBoxDecode*>(node.get());
+    return decode && decode->decode_type_internal() != BoxDecodeType::SuperPoint; // points: of none
+  });
+  if (!boxes || images.empty()) {
+    return;
+  }
+  const PreprocessRuntimeMeta& first = *images.front().route->output.preprocess;
+  bool alike = true;
+  bool one_size = true;
+  std::string sizes;
+  std::string resized;
+  for (const DataflowImageInput& image : images) {
+    const PreprocessRuntimeMeta& facts = *image.route->output.preprocess;
+    const auto branch =
+        std::ranges::find(match.branches, image.item, &DataflowMatchConfig::Branch::item);
+    const auto text = [&](int width, int height) {
+      return (&image == &images.front()  ? ""
+              : &image == &images.back() ? " and "
+                                         : ", ") +
+             std::to_string(width) + "x" + std::to_string(height) + " (\"" + branch->name + "\")";
+    };
+    sizes += text(facts.original_width, facts.original_height);
+    resized += text(facts.resized_width, facts.resized_height);
+    alike = alike && same_decode_facts(facts, first);
+    one_size = one_size && facts.original_width == first.original_width &&
+               facts.original_height == first.original_height;
+  }
+  if (!alike) {
+    throw_match_mistake(
+        where, boxes_of_several_images({match.name, true}, one_size ? resized : sizes, one_size));
+  }
+}
+
 } // namespace
 
 std::shared_ptr<const DataflowModelRoute>
@@ -80,6 +119,7 @@ plan_dataflow_match_model(const DataflowMatchConfig& match,
       return nullptr;
     }
   }
+  check_boxes(match, images, where);
   auto model =
       plan_dataflow_model_route(match.model_route, match.graph_options, options(match.model_route),
                                 {}, why, /*decoded=*/nullptr, images);

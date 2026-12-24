@@ -231,6 +231,15 @@ MatchMistake images_refused(const ModelInputUse& use, std::string fact) {
                "input_max_height say the largest image)");
 }
 
+MatchMistake boxes_of_several_images(const MatchSubject& model, const std::string& images,
+                                     bool resized) {
+  return shape("the boxes of " + model.text() +
+                   " can refer to one image size, and its images are " +
+                   (resized ? "resized to " : "") + images,
+               std::string(resized ? "" : "give both the same size, or ") +
+                   "decode the boxes from the Model's tensors yourself");
+}
+
 MatchMistake several_images(const MatchSubject& model) {
   return shape(model.text() + " prepares images for several inputs",
                "connect a camera or an Input to each input of Model::graph(route) and build that "

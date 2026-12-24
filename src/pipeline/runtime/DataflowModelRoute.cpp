@@ -2343,8 +2343,6 @@ std::string plan_general_stage(const si::StageStaticSpec& stage, const si::Stage
 
 #endif // SIMANEAT_WITH_DATAFLOW_SOC_KERNELS
 
-bool same_decode_facts(const PreprocessRuntimeMeta& a, const PreprocessRuntimeMeta& b);
-
 // The preprocs of `images` in place of the kernels of the planned pre stage that read those inputs
 // as ready tensors; "" or why one does not go there. What the MLA reads stays as it is, so a
 // preproc writes exactly the tensor of the kernel it replaces.
@@ -3049,10 +3047,7 @@ bool copy_dataflow_planar_frame(const DataflowModelRoute&, const Tensor&, std::s
 
 #endif
 
-namespace {
-
-// Whether two frames' preprocess facts are the same to a decode: what compact_facts_from_preprocess
-// keeps.
+// What compact_facts_from_preprocess keeps.
 bool same_decode_facts(const PreprocessRuntimeMeta& a, const PreprocessRuntimeMeta& b) {
   return a.original_width == b.original_width && a.original_height == b.original_height &&
          a.resized_width == b.resized_width && a.resized_height == b.resized_height &&
@@ -3064,8 +3059,6 @@ bool same_decode_facts(const PreprocessRuntimeMeta& a, const PreprocessRuntimeMe
          a.affine_m10 == b.affine_m10 && a.affine_m11 == b.affine_m11 &&
          a.affine_m12 == b.affine_m12;
 }
-
-} // namespace
 
 void check_dataflow_packed_item(const DataflowModelRoute& route, std::span<const Tensor> item,
                                 const char* where) {

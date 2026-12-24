@@ -95,6 +95,10 @@ MatchMistake images_of_other_size(const ModelInputUse& use, const std::string& s
                                   const std::string& takes);
 // Images that `fact` keeps from the Model.
 MatchMistake images_refused(const ModelInputUse& use, std::string fact);
+// Boxes behind images that are not alike: `images` lists their sizes, or, for images of one size,
+// what each is `resized` to.
+MatchMistake boxes_of_several_images(const MatchSubject& model, const std::string& images,
+                                     bool resized);
 // A Model that prepares images of several inputs where its inputs come together, and on GStreamer.
 MatchMistake several_images(const MatchSubject& model);
 MatchMistake several_images_on_gstreamer(const MatchSubject& model);

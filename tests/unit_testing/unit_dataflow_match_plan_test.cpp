@@ -1082,6 +1082,92 @@ void camera_image_rows(const std::string& package) {
           "connect it to an image input: \"search\", \"template\"");
 }
 
+// A Model of two images, `left` and `right`, and what is drawn from both: boxes, or tensors.
+void two_image_rows() {
+  using Frame = runtime::DataflowDecodedFrame;
+  const std::vector<std::vector<std::int64_t>> heads = {{1, 80, 80, 64}, {1, 40, 40, 64},
+                                                        {1, 20, 20, 64}, {1, 80, 80, 80},
+                                                        {1, 40, 40, 80}, {1, 20, 20, 80}};
+  const std::vector<std::int64_t> large = {1, 640, 640, 3};
+  Model::Options tensors;
+  tensors.preprocess.kind = InputKind::Image;
+  Model::Options boxes = tensors;
+  boxes.decode_type = BoxDecodeType::YoloV8;
+  boxes.decode_type_option = BoxDecodeTypeOption::GroupedByRoleProbability;
+  boxes.score_threshold = 0.5F;
+  boxes.top_k = 100;
+  const std::string alike =
+      sima_test::image_model_package("alike", {{"left", large}, {"right", large}}, heads);
+  const std::string unlike = sima_test::image_model_package(
+      "unlike", {{"left", large}, {"right", {1, 320, 320, 3}}}, heads);
+  const auto behind = [](const std::string& package, const Model::Options& options,
+                         const std::shared_ptr<Node>& left, const std::shared_ptr<Node>& right) {
+    const Graph graph = Model(package, options).graph(route(20ms));
+    Graph app;
+    for (const auto& [name, source] : {std::pair("left", left), std::pair("right", right)}) {
+      const auto named = nodes::Output(name);
+      app.connect(source, named).connect(named, graph);
+    }
+    app.connect(graph, nodes::Output("objects"));
+    return app;
+  };
+  const auto pushed = [](int width, int height) {
+    static int count = 0;
+    return nodes::Input("image " + std::to_string(++count), images(FormatTag::NV12, width, height));
+  };
+  const auto refused = [](const std::string& text, const std::string& sizes,
+                          const std::string& hint) {
+    require_contains(text, "Graph::build: the boxes of model \"", sizes);
+    require_contains(text, "\" can refer to one image size, and its images are " + sizes + ".",
+                     sizes);
+    require_contains(text, "Hint: " + hint, sizes);
+  };
+  const std::string yourself = "decode the boxes from the Model's tensors yourself";
+
+  // Boxes of images of one size are in the pixels of either.
+  const runtime::DataflowRunConfig same =
+      plan(behind(alike, boxes, pushed(1280, 720), pushed(1280, 720)));
+  const auto& output = same.matched.at(0).matches.at(0).model->output;
+  require(output.wire && output.preprocess && output.preprocess->original_width == 1280,
+          "the boxes of both images");
+  refused(mistake(behind(alike, boxes, pushed(1920, 1080), pushed(1280, 720))),
+          "1920x1080 (\"left\") and 1280x720 (\"right\")",
+          "give both the same size, or " + yourself);
+  refused(mistake(behind(unlike, boxes, pushed(1280, 720), pushed(1280, 720))),
+          "resized to 640x640 (\"left\") and 320x320 (\"right\")", yourself);
+  // The tensors are refused for no size.
+  const auto drawn = plan(behind(unlike, tensors, pushed(1920, 1080), pushed(1280, 720)));
+  require(!drawn.matched.at(0).matches.at(0).model->output.preprocess, "of no one image");
+
+  // Cameras say their size when they are connected; the check is made then.
+  const runtime::DataflowRunConfig stereo =
+      plan(behind(alike, boxes, camera("cam0"), usb_camera("usb-0")));
+  require(stereo.matched.size() == 1U && stereo.cameras.at(0)->chains.size() == 2U, "one Session");
+  const runtime::DataflowMatchConfig& match = stereo.matched[0].matches.at(0);
+  require_text(text(stereo, match), "alike(left@0 right@1)->[objects]");
+  const Frame small{640, 480, 640, 0, 307200, 460800};
+  const Frame wide{1280, 720, 1280, 0, 921600, 1382400};
+  pipeline_internal::DataflowNotCarried why;
+  const auto connect = [&](const Frame& left, const Frame& right) {
+    return runtime::plan_dataflow_match_model(match, std::vector{left, right}, "Graph::build",
+                                              &why);
+  };
+  require(connect(wide, wide) != nullptr, "two cameras of one size");
+  std::string text_of;
+  try {
+    (void)connect(small, wide);
+  } catch (const NeatError& e) {
+    text_of = e.what();
+  }
+  refused(text_of, "640x480 (\"left\") and 1280x720 (\"right\")", "give both the same size");
+
+  // One camera into both.
+  const auto one = camera("cam0");
+  const runtime::DataflowRunConfig twice = plan(behind(unlike, tensors, one, one));
+  require(twice.cameras.at(0)->chains.size() == 1U, "opened once");
+  require_text(text(twice, twice.matched.at(0).matches.at(0)), "unlike(left@0 right@0)->[objects]");
+}
+
 } // namespace
 
 RUN_TEST("unit_dataflow_match_plan_test", ([] {
@@ -1107,4 +1193,5 @@ RUN_TEST("unit_dataflow_match_plan_test", ([] {
            matched_model_rows(tracker);
            image_rows(tracker);
            camera_image_rows(tracker);
+           two_image_rows();
          }));

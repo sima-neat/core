@@ -454,6 +454,9 @@ struct DataflowModelRoute {
 // True when this build can run a model route at all (dataflow::soc is in it).
 bool dataflow_has_model_route() noexcept;
 
+// Whether two frames' preprocess facts are the same to a decode.
+bool same_decode_facts(const PreprocessRuntimeMeta& a, const PreprocessRuntimeMeta& b);
+
 // The stages of `route` when every stage is one this backend can carry; null with `why`
 // otherwise: plan_dataflow_route_stages of its manifest (dataflow_model_manifest,
 // DataflowRoutePlan.h), with the board's EV74 asked for a route with a kernel stage on the EV74
