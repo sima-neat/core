@@ -293,7 +293,7 @@ result = model.run([tensor], timeout_ms=2000)
 
 In Python, pass a list or tuple of inputs. `model.run([tensor])` means “one model input.” It does not add a batch dimension.
 
-`model.run(...)` is one-shot-style, not rebuild-every-call. The first call lazily builds and caches an internal runner; later calls reuse that runner and push/pull through it. Use explicit `model.build(...)` when you need route options, runtime options, measurement, close/drain control, or a producer/consumer loop.
+`model.run(...)` is one-shot-style, not rebuild-every-call. The first call lazily builds and caches an internal runner; later calls reuse that runner and push/pull through it. On a route that preprocesses images, the runner accepts one image format, and a call in another format, such as RGB after BGR, rebuilds it. If your frames alternate between formats, use one `Model` per format to avoid the rebuilds. Use explicit `model.build(...)` when you need route options, runtime options, measurement, close/drain control, or a producer/consumer loop.
 
 C++ builds with OpenCV support also expose `model.run(std::vector<cv::Mat>{frame}, timeout_ms)`. Use the explicit `Tensor::from_cv_mat(...)` path when the example must state pixel format or memory ownership.
 

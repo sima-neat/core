@@ -1614,27 +1614,12 @@ std::string input_info_debug_string(const InputInfo* input) {
   return oss.str();
 }
 
-struct InputKey {
-  std::string media_type;
-  std::string format;
-  int width = 0;
-  int height = 0;
-  int depth = 0;
-};
-
-bool operator==(const InputKey& a, const InputKey& b) {
-  return a.media_type == b.media_type && a.format == b.format && a.width == b.width &&
-         a.height == b.height && a.depth == b.depth;
-}
-
-InputKey input_key_from_appsrc(const InputOptions& opt) {
-  InputKey key;
-  key.media_type = resolve_input_media_type(opt);
-  key.format = upper_copy(opt.format);
-  key.width = opt.width;
-  key.height = opt.height;
-  key.depth = opt.depth;
-  return key;
+void warn_image_format_rebuild_once() {
+  static std::once_flag warned;
+  std::call_once(warned, []() {
+    std::fprintf(stderr, "[WARN] Model::run rebuilt its runner because the image format changed. "
+                         "If frames alternate between formats, use one Model per format.\n");
+  });
 }
 
 #if defined(SIMA_WITH_OPENCV)
@@ -4599,11 +4584,12 @@ struct Model::Impl {
 
   mutable std::mutex sync_mu;
   mutable bool sync_ready = false;
-  mutable InputKey sync_key{};
   mutable Runner sync_runner{};
   // The original image size a fixed-size runner serves (see
   // internal::fixed_boxdecode_original_size); unset for every other route.
   mutable std::optional<std::pair<int, int>> sync_original_size;
+  // The image format sync_runner was built for; empty on a tensor route.
+  mutable std::string sync_image_format;
 
   template <typename Inputs> auto run_sync(Model& model, const Inputs& inputs, int timeout_ms) {
     std::lock_guard<std::mutex> lock(sync_mu);
@@ -4615,7 +4601,10 @@ struct Model::Impl {
     else if constexpr (std::is_same_v<Inputs, simaai::neat::Sample>)
       original_size = internal::ModelAccess::fixed_boxdecode_original_size(
           model, tensors_from_sample(inputs, false));
-    if (sync_ready && original_size && original_size != sync_original_size) {
+    // Preprocessing is built for one image format; another format gets its own runner.
+    const std::string image_format = internal::ModelAccess::runner_image_format(model, inputs);
+    const bool format_changed = !image_format.empty() && image_format != sync_image_format;
+    if (sync_ready && ((original_size && original_size != sync_original_size) || format_changed)) {
       sync_ready = false;
       sync_runner = Runner{};
     }
@@ -4623,6 +4612,11 @@ struct Model::Impl {
       sync_runner = model.build(inputs);
       sync_ready = true;
       sync_original_size = original_size;
+      // Warn once a runner exists for a format other than the last one that built. A failed
+      // build keeps sync_image_format, so it does not use up the once-per-process warning.
+      if (format_changed && !sync_image_format.empty())
+        warn_image_format_rebuild_once();
+      sync_image_format = image_format;
     }
     try {
       return sync_runner.run(inputs, timeout_ms);
@@ -8339,6 +8333,30 @@ ModelAccess::fixed_boxdecode_original_size(const Model& model, const TensorList&
                        tensor.semantic.preprocess->original_height};
   return std::nullopt;
 }
+
+std::string ModelAccess::runner_image_format(const Model& model, const TensorList& inputs) {
+  if (pipeline_requires_tensor_input(model.impl_->preprocess_plan))
+    return {};
+  return input_info_from_tensor(inputs.front(), true).format;
+}
+
+std::string ModelAccess::runner_image_format(const Model& model, const Sample& inputs) {
+  // A Bundle may have no fields; build(inputs) rejects any count but one.
+  if (pipeline_requires_tensor_input(model.impl_->preprocess_plan) || inputs.size() != 1U)
+    return {};
+  return input_info_from_image_sample(inputs.front()).format;
+}
+
+#if defined(SIMA_WITH_OPENCV)
+std::string ModelAccess::runner_image_format(const Model& model,
+                                             const std::vector<cv::Mat>& inputs) {
+  const auto& plan = model.impl_->preprocess_plan;
+  if (pipeline_requires_tensor_input(plan))
+    return {};
+  const InputInfo info = input_info_from_mat(inputs.front());
+  return resolve_preproc_input_format(plan, &info);
+}
+#endif
 
 bool ModelAccess::stage_cache_has_dynamic_boxdecode_geometry(const Model& model) {
   const auto& impl = *model.impl_;
