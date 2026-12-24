@@ -36,6 +36,10 @@ SiMa.ai Neat Library 的版本資訊。
 
 - `UsbCameraInput` 可擷取未壓縮的 YUYV 模式。將 `UsbCameraInputOptions::format` 設為 `UsbCameraFormat::YUYV`；`usb_camera_info()` 會檢查確切的模式，並傳回攝影機的色彩矩陣、範圍和色度資訊。將它們傳給 `PreprocOptions::input_color` 以對影格執行模型，並傳給 `ColorConvertOptions::input_colorimetry` 以轉換為 H.264 所需的 NV12。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` 會拒絕編碼器前的任何 CPU 轉換。預設格式仍為 MJPEG。請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)。
 
+### 修正 {#v070-fixes}
+
+- 在 OpenSSH 早於 9.0 的主機（例如 Ubuntu 22.04）上，PCIe `Model::build()` 現在可以載入檔名含有空格或其他特殊字元的模型封存檔。卡上的副本會將 ASCII 字母、數字、`.`、`_` 與 `-` 以外的字元替換為 `_`，過長的名稱會從開頭截短，並保留副檔名。
+
 ### 棄用項目 {#v070-deprecations}
 
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。

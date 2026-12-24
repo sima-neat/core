@@ -147,14 +147,32 @@ std::string RemoteRuntime::pid_path(const int queue) const {
 std::string RemoteRuntime::unique_remote_upload_path(const std::string& local_path) {
   static std::atomic<std::uint64_t> sequence{0};
   const fs::path local(local_path);
-  const std::string filename = local.filename().string();
+  std::string filename = local.filename().string();
   if (filename.empty()) {
     throw std::invalid_argument("local upload path must have a filename");
   }
+  // OpenSSH clients before 9.0 send the scp destination through the card's shell, which splits
+  // and expands it; SFTP takes it literally. Only ASCII letters, digits, '.', '_' and '-' mean
+  // the same to both, so every other byte becomes '_'.
+  for (char& c : filename) {
+    const bool safe = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                      c == '.' || c == '_' || c == '-';
+    if (!safe) {
+      c = '_';
+    }
+  }
   const auto timestamp = std::chrono::steady_clock::now().time_since_epoch().count();
-  return std::string(kRemoteModelDir) + "/sima-neat-pcie-" +
-         std::to_string(static_cast<long long>(getpid())) + "-" + std::to_string(timestamp) + "-" +
-         std::to_string(sequence.fetch_add(1, std::memory_order_relaxed)) + "-" + filename;
+  const std::string prefix = "sima-neat-pcie-" + std::to_string(static_cast<long long>(getpid())) +
+                             "-" + std::to_string(timestamp) + "-" +
+                             std::to_string(sequence.fetch_add(1, std::memory_order_relaxed)) + "-";
+  // The card's file system allows 255-byte names. The prefix is under 80 bytes, so dropping
+  // leading filename bytes always fits and keeps the .tar.gz or .json suffix.
+  constexpr std::size_t kMaxRemoteBasename = 255;
+  const std::size_t budget = kMaxRemoteBasename - prefix.size();
+  if (filename.size() > budget) {
+    filename.erase(0, filename.size() - budget);
+  }
+  return std::string(kRemoteModelDir) + "/" + prefix + filename;
 }
 
 bool RemoteRuntime::is_managed_upload_path(const std::string& remote_path) {

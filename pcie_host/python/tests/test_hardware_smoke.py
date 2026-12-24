@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
+import shutil
 import struct
 import threading
 import time
@@ -395,6 +396,24 @@ def test_tensor_run_yolov8():
 
     _run_sync_push_pull(push_once, pull_once, sync_iterations)
     _run_async_push_pull(push_once, pull_once, async_iterations, runtime.close)
+  finally:
+    if runtime is not None:
+      runtime.close()
+
+
+def test_tensor_run_yolov8_shell_character_name(tmp_path):
+  model = tmp_path / "model (1) ;'$x&.tar.gz"
+  shutil.copyfile(_require_file_env("SIMAPCIE_YOLOV8_MODEL"), model)
+  runtime = None
+
+  try:
+    runtime = pcie.Model(str(model), pcie.ModelOptions(), _connection())
+    runtime.build(_readiness_timeout_ms())
+    info = runtime.info()
+    assert runtime.push(_make_inputs(info))
+    outputs = runtime.pull(_pull_timeout_ms())
+    assert outputs is not None
+    _assert_outputs_match_metadata(outputs, info.outputs)
   finally:
     if runtime is not None:
       runtime.close()
