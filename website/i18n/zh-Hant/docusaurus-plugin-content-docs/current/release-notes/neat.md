@@ -22,6 +22,7 @@ SiMa.ai Neat Library 的版本資訊。
 - C++ 和 Python 的 `queue_depth` 預設值現為 `-1`。若要沿用預設組態，請勿設定此值。明確指定 4 時，現在在 `Realtime` 下為 4（先前為 2）、在 `Reliable` 下為 4（先前為 8），同步執行也為 4（先前為 1）。未設定深度時，具有分支或具名輸入／輸出的非同步圖形會由所有輸出共用裝置記憶體樣本上限：`Realtime` 為 4 個（先前為 6 個）、`Balanced` 為 6 個、`Reliable` 為 10 個（先前為 6 個）。沒有名稱的簡單線性圖形維持區段本身的視窗。
 - 現在讀取 `Sample.tensor` 或 `Sample.tensors` 時，PyNeat 會複製張量的中繼資料。編輯中繼資料後，請將張量或清單指派回樣本的欄位。張量資料仍會共用。
 - 匯出 JSON 時，縮排超過 1024 現在會傳回 `misconfig.option_out_of_range`。先前這可能導致 JSON 損毀或程序當機。匯出 Run 的量測結果時，每個外掛程式現在只會在所屬節點下列出一次，因此這些列的總和可能會改變。
+- 圖上的有限 `Run::pull(timeout_ms)` 現在會將延遲建置的輸出管線啟動時間計入 `timeout_ms`，且在該管線啟動期間 `pull(0)` 會立即傳回。先前啟動可能在逾時之外再花費最多 5 秒。對於第一個輸出，請再次 pull 或使用較長的逾時。`SIMA_GRAPH_BUILD_TIMEOUT_MS` 已移除。
 
 ### 圖形輸出名稱 {#v070-graph-outputs}
 
@@ -35,6 +36,10 @@ SiMa.ai Neat Library 的版本資訊。
 ### USB 攝影機 {#v070-usb-cameras}
 
 - `UsbCameraInput` 可擷取未壓縮的 YUYV 模式。將 `UsbCameraInputOptions::format` 設為 `UsbCameraFormat::YUYV`；`usb_camera_info()` 會檢查確切的模式，並傳回攝影機的色彩矩陣、範圍和色度資訊。將它們傳給 `PreprocOptions::input_color` 以對影格執行模型，並傳給 `ColorConvertOptions::input_colorimetry` 以轉換為 H.264 所需的 NV12。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` 會拒絕編碼器前的任何 CPU 轉換。預設格式仍為 MJPEG。請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)。
+
+### Python 訊號 {#v070-python-signals}
+
+- 在 PyNeat 中，阻塞式 pull、run 呼叫和單一管線的 push 呼叫等待執行階段時，訊號處理常式現在也會執行。使用 Python 預設處理常式時，在等待期間按 Ctrl+C 會引發 `KeyboardInterrupt`。已連接圖的 `push()` 仍會等到輸入獲得接受或推送逾時。
 
 ### 棄用項目 {#v070-deprecations}
 

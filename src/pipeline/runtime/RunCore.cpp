@@ -1496,7 +1496,10 @@ std::optional<RuntimeSinkQueueMsg>
 RunCore::graph_pull_msg(graph::NodeId node_id, int timeout_ms,
                         std::chrono::steady_clock::time_point* reserved_stamp) {
   auto& execution = graph_execution();
-  int wait_ms = timeout_ms >= 0 ? timeout_ms : -1;
+  const bool has_timeout = (timeout_ms >= 0);
+  int wait_ms = has_timeout ? timeout_ms : -1;
+  // Lazy startup and the output wait share one finite deadline.
+  std::optional<std::chrono::steady_clock::time_point> deadline;
   const bool direct_sink =
       execution.direct_sink_nodes.find(node_id) != execution.direct_sink_nodes.end();
   auto it_pipe = execution.node_to_pipeline.find(node_id);
@@ -1506,24 +1509,35 @@ RunCore::graph_pull_msg(graph::NodeId node_id, int timeout_ms,
       if (wait_ms == 0) {
         return std::nullopt;
       }
-      // Building the output segment and waiting for its first sample share one budget.
-      const auto deadline =
-          wait_ms > 0 ? std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms)
-                      : std::chrono::steady_clock::time_point{};
       if (simaai::neat::graph::graph_debug_enabled()) {
         std::fprintf(stderr, "[GRAPH] pull_wait_for_build seg=%zu\n",
                      static_cast<std::size_t>(pipe.seg.id));
       }
-      const auto ready_or_stopped = [&] {
+      if (has_timeout)
+        deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+      const auto ready = [&] {
         return pipe.transport.built.load(std::memory_order_acquire) ||
                pipe.transport.completion_forwarded.load(std::memory_order_acquire) ||
                graph_stop_requested();
       };
       std::unique_lock<std::mutex> lock(pipe.transport.mu);
-      if (wait_ms > 0) {
-        pipe.transport.cv.wait_until(lock, deadline, ready_or_stopped);
+      if (!run_internal::wait_interrupt_active()) {
+        if (deadline)
+          pipe.transport.cv.wait_until(lock, *deadline, ready);
+        else
+          pipe.transport.cv.wait(lock, ready);
       } else {
-        pipe.transport.cv.wait(lock, ready_or_stopped);
+        for (;;) {
+          const auto check_at =
+              std::chrono::steady_clock::now() + run_internal::kWaitInterruptSlice;
+          const auto wake_at = deadline ? std::min(*deadline, check_at) : check_at;
+          if (pipe.transport.cv.wait_until(lock, wake_at, ready) ||
+              (deadline && std::chrono::steady_clock::now() >= *deadline))
+            break;
+          run_internal::check_wait_interrupt(lock);
+          if (stop_started.load() || (deadline && std::chrono::steady_clock::now() >= *deadline))
+            return std::nullopt;
+        }
       }
       if (!pipe.transport.built.load(std::memory_order_acquire)) {
         if (simaai::neat::graph::graph_debug_enabled()) {
@@ -1533,8 +1547,8 @@ RunCore::graph_pull_msg(graph::NodeId node_id, int timeout_ms,
         return std::nullopt;
       }
       lock.unlock();
-      if (wait_ms > 0) {
-        wait_ms = timeout_ms_until(deadline, std::chrono::steady_clock::now());
+      if (deadline) {
+        wait_ms = timeout_ms_until(*deadline, std::chrono::steady_clock::now());
       }
     }
   }
@@ -1547,9 +1561,55 @@ RunCore::graph_pull_msg(graph::NodeId node_id, int timeout_ms,
   }
 
   RuntimeSinkQueueMsg queued;
-  const bool popped =
-      reserved_stamp ? it->second->pop_with_restore_reservation(queued, *reserved_stamp, wait_ms)
-                     : it->second->pop(queued, wait_ms);
+  const auto pop = [&](int pop_timeout_ms) {
+    return reserved_stamp
+               ? it->second->pop_with_restore_reservation(queued, *reserved_stamp, pop_timeout_ms)
+               : it->second->pop(queued, pop_timeout_ms);
+  };
+  bool popped = false;
+  if (wait_ms == 0 || !run_internal::wait_interrupt_active()) {
+    popped = pop(wait_ms);
+  } else {
+    if (has_timeout && !deadline)
+      deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms);
+    bool first_slice = true;
+    for (;;) {
+      auto slice = run_internal::kWaitInterruptSlice;
+      if (deadline) {
+        if (first_slice) {
+          slice = std::min(slice, std::chrono::milliseconds(wait_ms));
+        } else {
+          const auto now = std::chrono::steady_clock::now();
+          if (now >= *deadline)
+            break;
+          slice = std::min(slice, std::chrono::ceil<std::chrono::milliseconds>(*deadline - now));
+        }
+      }
+      popped = pop(static_cast<int>(slice.count()));
+      first_slice = false;
+      if (popped)
+        break;
+      // A closed sink still waits for a reserved output, which its consumer may put back.
+      if (it->second->drained())
+        break;
+      if (deadline && std::chrono::steady_clock::now() >= *deadline)
+        break;
+      run_internal::check_pull_interrupt([&] {
+        if (reserved_stamp || it->second->delivery() != GraphSinkQueue::Delivery::Owned)
+          return false;
+        popped = it->second->try_pop_if(queued, [&](const RuntimeSinkQueueMsg& msg) {
+          return !stop_started.load() &&
+                 (!deadline || std::chrono::steady_clock::now() < *deadline) &&
+                 !run_internal::sample_needs_owned_copy(msg.sample);
+        });
+        return popped;
+      });
+      if (popped)
+        break;
+      if (stop_started.load())
+        return std::nullopt;
+    }
+  }
   if (!popped) {
     // Nonblocking graph pulls are frequently used as opportunistic drain probes. An empty queue
     // with timeout=0 is an expected no-data result, not a diagnostic event.

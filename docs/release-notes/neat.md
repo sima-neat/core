@@ -22,6 +22,7 @@ Release notes for the SiMa.ai Neat Library.
 - The C++ and Python default for `queue_depth` is now `-1`. Leave it unset for preset behavior. An explicit 4 now gives 4 instead of 2 for `Realtime`, 8 for `Reliable` or 1 for synchronous runs. With the depth unset, asynchronous graphs with branches or named inputs or outputs use a shared limit on device-backed samples held across all outputs of 4 for `Realtime` (was 6), 6 for `Balanced` and 10 for `Reliable` (was 6). Simple unnamed linear graphs keep their segment-local window.
 - PyNeat now copies tensor metadata when you read `Sample.tensor` or `Sample.tensors`. After editing metadata, assign the tensor or list back to the sample. The tensor data remains shared.
 - JSON exports now reject indentation above 1024 with `misconfig.option_out_of_range`. Larger values could previously corrupt the JSON or crash the process. A measured Run export now lists each plugin once under its node, so totals calculated from these rows can change.
+- A finite `Run::pull(timeout_ms)` on a graph now counts the startup of a lazily built output pipeline against `timeout_ms`, and `pull(0)` returns at once while that pipeline starts. Before, startup could take up to 5 s beyond the timeout. Pull again or use a longer timeout for the first output. `SIMA_GRAPH_BUILD_TIMEOUT_MS` is removed.
 
 ### Graph output names {#v070-graph-outputs}
 
@@ -35,6 +36,10 @@ Release notes for the SiMa.ai Neat Library.
 ### USB cameras {#v070-usb-cameras}
 
 - `UsbCameraInput` captures uncompressed YUYV modes. Set `UsbCameraInputOptions::format` to `UsbCameraFormat::YUYV`; `usb_camera_info()` checks the exact mode and returns the camera's color matrix, range and colorimetry. Pass them to `PreprocOptions::input_color` to run a model on the frames, and to `ColorConvertOptions::input_colorimetry` to convert them to NV12 for H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` refuses any CPU conversion in front of the encoder. MJPEG stays the default. See [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
+
+### Python signals {#v070-python-signals}
+
+- In PyNeat, signal handlers now run while blocking pull, run and single-pipeline push calls wait for the runtime. With the default Python handler, Ctrl+C raises `KeyboardInterrupt` during the wait. A connected graph's `push()` still waits until admission or its push timeout.
 
 ### Deprecations {#v070-deprecations}
 

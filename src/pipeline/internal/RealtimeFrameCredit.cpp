@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <mutex>
 #include <unordered_map>
@@ -104,7 +105,9 @@ std::atomic<std::uint64_t>& credit_namespace_counter() {
 }
 
 bool credit_debug_enabled() {
-  return env_bool("SIMA_GRAPH_REALTIME_CREDIT_DEBUG", false);
+  // This per-frame switch has no verbose-topic or debug-profile rule.
+  bool enabled = false;
+  return parse_bool_literal(std::getenv("SIMA_GRAPH_REALTIME_CREDIT_DEBUG"), &enabled) && enabled;
 }
 
 std::atomic<int>& credit_miss_debug_logs() {

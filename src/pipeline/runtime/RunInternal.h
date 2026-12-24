@@ -4,6 +4,8 @@
 #include "pipeline/internal/SampleUtil.h"
 #include "pipeline/internal/TensorUtil.h"
 
+#include <functional>
+
 namespace simaai::neat {
 
 namespace run_internal {
@@ -13,6 +15,34 @@ inline constexpr char kInputClosedMessage[] = "Run::push: input is closed";
 void validate_image_inputs(const std::vector<cv::Mat>& inputs, const char* where);
 void validate_original_images(const Run& run, const std::vector<cv::Mat>& inputs,
                               const char* where);
+
+// Lets a binding end a blocking pull or push on this thread: `check` runs between wait slices and
+// throws to end the wait. It must not throw a std::exception, which Graph::run() retries.
+using TryFinishPull = std::function<bool()>;
+class WaitInterruptScope {
+public:
+  explicit WaitInterruptScope(void (*check)());
+  WaitInterruptScope(void* context, void (*check)(void*, const TryFinishPull&));
+  ~WaitInterruptScope();
+  WaitInterruptScope(const WaitInterruptScope&) = delete;
+  WaitInterruptScope& operator=(const WaitInterruptScope&) = delete;
+
+private:
+  friend void check_pull_interrupt(const TryFinishPull&);
+  WaitInterruptScope* previous_;
+  void (*check_)() = nullptr;
+  void* context_ = nullptr;
+  void (*check_pull_)(void*, const TryFinishPull&) = nullptr;
+};
+
+inline constexpr std::chrono::milliseconds kWaitInterruptSlice{200};
+// True while this thread has an interrupt check. Only then is a blocking wait split into
+// kWaitInterruptSlice waits; otherwise it waits once for the caller's timeout.
+bool wait_interrupt_active();
+// A binding can keep its interpreter lock if a single result is ready without waiting.
+void check_pull_interrupt(const TryFinishPull& try_finish);
+void check_wait_interrupt();
+void check_wait_interrupt(std::unique_lock<std::mutex>& lock);
 
 RunStats stats(const Run& run);
 InputStreamStats input_stats(const Run& run);
