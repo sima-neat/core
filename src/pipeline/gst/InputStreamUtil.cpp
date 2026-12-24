@@ -2,6 +2,7 @@
 #include "InputStreamUtil.h"
 
 #include "pipeline/GraphOptions.h"
+#include "pipeline/internal/CapsText.h"
 #include "pipeline/internal/GstDiagnosticsUtil.h"
 #include "pipeline/internal/TensorMath.h"
 #include "pipeline/internal/TensorBufferEnvelope.h"
@@ -1372,15 +1373,10 @@ std::string caps_string_from_spec(const SampleSpec& spec) {
     const auto append = [&](const char* field, const std::string& value) {
       if (value.empty())
         return;
-      // Use GStreamer's string escaping without constructing/parsing a caps
-      // object on every frame. The object cache uses the same interpretation.
-      GValue text = G_VALUE_INIT;
-      g_value_init(&text, G_TYPE_STRING);
-      g_value_set_static_string(&text, value.c_str());
-      gchar* escaped = gst_value_serialize(&text);
-      oss << ',' << field << "=(string)" << escaped;
-      g_free(escaped);
-      g_value_unset(&text);
+      // GStreamer's string escaping without a caps object on every frame, and without GStreamer,
+      // which a Dataflow process does not initialise. The object cache uses the same
+      // interpretation.
+      oss << ',' << pipeline_internal::CapsText("").string(field, value).text().substr(2);
     };
     append("colorimetry", spec.video->colorimetry);
     append("chroma-site", spec.video->chroma_site);

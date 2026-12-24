@@ -1426,6 +1426,8 @@ std::string caps_of_an_item(sima_test::Reference& ref) {
       of(TensorDType::Float32, {5}, 20),
       make_color_tensor(64, 48, ImageSpec::PixelFormat::BGR, 9),
   };
+  items.push_back(items.back()); // a seed that names its colour space
+  items.back().semantic.image->color_space = "bt709";
   for (std::size_t i = 0; i < items.size(); ++i) {
     const std::string key = "caps/" + std::to_string(i);
     Graph graph;
