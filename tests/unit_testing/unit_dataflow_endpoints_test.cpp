@@ -23,6 +23,7 @@
 #include "nodes/common/JpegDecode.h"
 #include "nodes/common/Output.h"
 #include "nodes/common/VideoConvert.h"
+#include "nodes/common/VideoRate.h"
 #include "nodes/common/VideoScale.h"
 #include "nodes/groups/VideoSender.h"
 #include "nodes/io/Input.h"
@@ -791,8 +792,9 @@ void refusals_name_a_way_out() {
   InputOptions floats_in;
   floats_in.shape = {16};
   floats_in.dtype = TensorDType::Float32;
-  const char* const converts = "it is a GStreamer converter: a Model converts and resizes its "
-                               "input itself (Model::Options::preprocess)";
+  const char* const converts =
+      "it is a GStreamer converter: a Model converts and resizes its input itself "
+      "(Model::Options::preprocess); without a Model, nodes::Preproc does both on the EV74";
   const char* const reads = "this backend reads no files and no HTTP streams: read them in the "
                             "program (cv::imread for an image) and push each frame";
   const char* const decodes = "this backend decodes the stream of a camera only: decode in the "
@@ -800,6 +802,10 @@ void refusals_name_a_way_out() {
   const char* const sends = "this backend encodes and sends no video: end the graph in an Output";
   refused(nodes::VideoConvert(), "VideoConvert", converts);
   refused(nodes::VideoScale(), "VideoScale", converts);
+  refused(nodes::VideoRate(), "VideoRate",
+          "it limits the frame rate with a GStreamer element: set the rate at the camera "
+          "(CameraInputOptions::framerate_num and framerate_den), or pull only the newest frame "
+          "(OutputOptions::Latest())");
   refused(nodes::JpegDecode(), "JpegDecode", decodes);
   refused(nodes::ImageDecode(), "ImageDecode", decodes);
   refused(nodes::FileInput("a.jpg"), "FileInput 'a.jpg'", reads);

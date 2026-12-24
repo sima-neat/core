@@ -337,9 +337,17 @@ std::string node_fact(const std::string& kind) {
     return "this backend decodes the stream of a camera only: decode in the program "
            "(cv::imdecode for a JPEG) and push each frame, Tensor::from_cv_mat, into an Input";
   }
-  if (one_of({"VideoConvert", "VideoScale", "VideoRate", "CapsRaw"})) {
+  if (one_of({"VideoConvert", "VideoScale", "CapsRaw"})) {
     return "it is a GStreamer converter: a Model converts and resizes its input itself "
-           "(Model::Options::preprocess); without a Model, convert each frame before its push";
+           "(Model::Options::preprocess); without a Model, nodes::Preproc does both on the EV74 "
+           "for RGB, BGR and NV12 frames in DSP memory (PreprocOptions: output_shape, "
+           "output_img_type, output_dtype \"INT8\", normalize and tessellate false); convert "
+           "frames of other formats before their push";
+  }
+  if (kind == "VideoRate") {
+    return "it limits the frame rate with a GStreamer element: set the rate at the camera "
+           "(CameraInputOptions::framerate_num and framerate_den), or pull only the newest frame "
+           "(OutputOptions::Latest())";
   }
   if (kind == "CustomNode") {
     return "it is a GStreamer fragment, and this backend runs no GStreamer element";
