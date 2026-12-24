@@ -12,7 +12,8 @@
 //              the GStreamer backend carries (Graph::run_rtsp, the source Graph::run()) fail on
 //              Dataflow at the call; a Run that Dataflow carries runs.
 //   gstreamer  set_backend(GStreamer) before the first build gives GStreamer: the build fixes it,
-//              Dataflow is then refused, and a graph Dataflow does not carry (a Queue node) runs.
+//              Dataflow is then refused, and a graph Dataflow does not carry (a Queue that drops)
+//              runs.
 //   race       threads setting both values while another builds that graph: after the build
 //              the other value is refused, and the build ran on the backend the process is fixed
 //              to (on Dataflow it fails with the not-carried error, on GStreamer it builds).
@@ -69,11 +70,15 @@ Graph no_input() {
   return g;
 }
 
-// Input -> Queue -> Output: GStreamer runs it (built with a seed, as GStreamer's linear Run of an
-// Input with a declared shape needs); Dataflow refuses the Queue node at the build.
-Graph with_queue() {
-  Graph g = input_output_with([](Graph& graph) { graph.add(nodes::Queue()); });
-  return g;
+// Input -> Queue -> Output with a Queue that drops: GStreamer runs it (built with a seed, as
+// GStreamer's linear Run of an Input with a declared shape needs); Dataflow refuses such a Queue
+// at the build.
+Graph with_dropping_queue() {
+  return input_output_with([](Graph& graph) {
+    QueueOptions options;
+    options.overflow_policy = OverflowPolicy::KeepLatest;
+    graph.add(nodes::Queue(options));
+  });
 }
 
 Tensor bytes4(std::uint8_t tag) {
@@ -105,7 +110,7 @@ void default_case() {
   // too late for this process.
   bool refused = false;
   try {
-    (void)with_queue().build(TensorList{bytes4(1)});
+    (void)with_dropping_queue().build(TensorList{bytes4(1)});
   } catch (const NeatError& e) {
     const std::string text = e.what();
     refused = text.find("node Queue is not carried by the Dataflow backend") != std::string::npos &&
@@ -181,7 +186,7 @@ void gstreamer_case(bool selected = true) {
     set_backend(RunBackend::GStreamer);
   }
   require(backend() == RunBackend::GStreamer, "GStreamer before the first build");
-  Graph g = with_queue();
+  Graph g = with_dropping_queue();
   Run run = g.build(TensorList{bytes4(1)});
   if (selected) {
     require_neat_error([] { set_backend(RunBackend::Dataflow); }, error_codes::kOptionOutOfRange,
@@ -242,7 +247,7 @@ void race_case() {
   std::this_thread::sleep_for(std::chrono::milliseconds(1));
   std::string build_error;
   {
-    Graph g = with_queue();
+    Graph g = with_dropping_queue();
     try {
       Run run = g.build(TensorList{bytes4(1)});
       run.close();

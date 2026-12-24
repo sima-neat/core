@@ -485,16 +485,15 @@ void push_outside_declared_shape_rejected() {
 }
 
 void build_errors() {
-  // a node that runs no kernel.
+  // a converter of GStreamer's.
   {
     Graph g;
     g.add(nodes::Input());
     g.add(nodes::VideoConvert());
     g.add(nodes::Output());
     require_refused(g, error_codes::kPipelineShape,
-                    "Graph::build: node VideoConvert is not carried by the Dataflow backend: the "
-                    "backend runs Inputs, Outputs, cameras, Models and Nodes that run a "
-                    "kernel.\n",
+                    "Graph::build: node VideoConvert is not carried by the Dataflow backend: it is "
+                    "a GStreamer converter: a Model converts and resizes its input itself ",
                     "Hint: To run this program on the GStreamer backend, ");
   }
   // A fan-out to two outputs builds (unit_dataflow_endpoints_test).
