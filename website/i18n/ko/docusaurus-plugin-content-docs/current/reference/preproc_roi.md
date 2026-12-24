@@ -10,6 +10,8 @@ sidebar_position: 7
 
 이 방법은 2차 분류기, 검출기 캐스케이드, 추적기 또는 소스 이미지의 일괄 처리에서 동적 작물 목록이 생성되는 모든 흐름에 적합합니다.
 
+ROI 목록은 GStreamer 백엔드에서 동작합니다. 기본값인 Dataflow 백엔드는 목록을 거부합니다. 영역마다 그 영역만의 이미지 `image(cv::Rect(x, y, width, height))`를 목록 없이 전달하여 `stages::Preproc`을 호출하거나, 프로그램이 첫 `Model`을 만들기 전에 `set_backend(RunBackend::GStreamer)`를 호출하세요. 영역만의 이미지에서 디코딩한 상자는 그 영역의 좌표로 표시됩니다.
+
 ## 최소 예제
 
 C++:

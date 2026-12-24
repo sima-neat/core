@@ -45,6 +45,7 @@ sidebar_position: 3
 ### Власні вузли обробки на бекенді Dataflow {#v070-dataflow-nodes}
 
 - Вузол обробки, який ви самі додаєте до `Graph`, працює на бекенді Dataflow: власні `Preproc` і `SimaBoxDecode` навколо `Model::inference()` або вузол між `Input` і `Output`, наприклад `Dequant`, `Cast`, `SimaVoxelize`, `SimaPillarScatter`, `SimaBEVPool`, `SimaCenterHeadDecode`, `ResizeArgMax` чи `TrackKLT`. Вузол може читати й публікувати кілька тензорів. Раніше такі графи відхилялися під час `Graph::build`. Вузол без моделі бере форму й тип даних тензора зі збирання: викличте `Graph::build(inputs)` або оголосіть `InputOptions::shape` і `dtype`; у графі з іменованим `Input` їх може дати й перший надісланий елемент. Два вузли поспіль, з яких другий читає не один цілий тензор першого, і вузол, для якого бекенд не має ядра, відхиляються під час `Graph::build` з помилкою, яка вказує, що саме відхилено.
+- `stages::Preproc`, `Infer`, `MLA`, `BoxDecode` і `Postprocess` працюють на бекенді Dataflow, також із виходами моделі, які створила ваша програма. `stages::BoxDecode` зберігає один підготовлений запуск для кожного розміру зображення, щонайбільше 16. Список ділянок інтересу, як і раніше, відхиляється: див. [Списки ROI для Preproc](/reference/preproc_roi).
 
 ### Камери на бекенді Dataflow {#v070-dataflow-cameras}
 

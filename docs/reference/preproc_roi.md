@@ -10,6 +10,8 @@ Use a Preproc ROI list when your application already has one or more image windo
 
 This is the right tool for second-stage classifiers, detector cascades, trackers, or any flow where a batch of source images yields a dynamic list of crops.
 
+ROI lists run on the GStreamer backend. The Dataflow backend, the default, refuses a list: call `stages::Preproc` once per region with the region's own image, `image(cv::Rect(x, y, width, height))`, and no list, or call `set_backend(RunBackend::GStreamer)` before the program creates its first `Model`. Boxes decoded from a region's own image are in that region's coordinates.
+
 ## Minimal example
 
 C++:

@@ -45,6 +45,7 @@ SiMa.ai Neat Library のリリースノート。
 ### Dataflow バックエンドでの独自の処理ノード {#v070-dataflow-nodes}
 
 - 自分で `Graph` に置いた処理ノードが、Dataflow バックエンドで動作するようになりました。`Model::inference()` の前後に置いた独自の `Preproc` と `SimaBoxDecode`、または `Input` と `Output` の間に置いた `Dequant`、`Cast`、`SimaVoxelize`、`SimaPillarScatter`、`SimaBEVPool`、`SimaCenterHeadDecode`、`ResizeArgMax`、`TrackKLT` などのノードです。1 つのノードが複数のテンソルを読み取り、公開することもできます。以前は、これらのグラフは `Graph::build` で拒否されていました。モデルのないノードは、テンソルの形状とデータ型をビルドから受け取ります。`Graph::build(inputs)` を呼び出すか、`InputOptions::shape` と `dtype` を宣言してください。名前付きの `Input` があるグラフでは、最初にプッシュした項目から受け取ることもできます。2 つ続けたノードの 2 つ目が、1 つ目の 1 つのテンソル全体以外を読む場合、およびバックエンドに対応するカーネルがないノードは、`Graph::build` で拒否され、エラーが該当箇所を示します。
+- `stages::Preproc`、`Infer`、`MLA`、`BoxDecode`、`Postprocess` が Dataflow バックエンドで動作します。プログラムが作成したヘッドも使用できます。`stages::BoxDecode` は画像サイズごとに準備済みの実行を 1 つ、最大 16 個まで保持します。関心領域のリストは引き続き拒否されます。[Preproc ROI リスト](/reference/preproc_roi)を参照してください。
 
 ### Dataflow バックエンドのカメラ {#v070-dataflow-cameras}
 

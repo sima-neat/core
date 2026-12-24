@@ -45,6 +45,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 ### Dataflow 백엔드에서 직접 배치한 처리 노드 {#v070-dataflow-nodes}
 
 - `Graph`에 직접 배치한 처리 노드가 Dataflow 백엔드에서 동작합니다. `Model::inference()` 앞뒤에 직접 둔 `Preproc`과 `SimaBoxDecode`, 또는 `Input`과 `Output` 사이의 `Dequant`, `Cast`, `SimaVoxelize`, `SimaPillarScatter`, `SimaBEVPool`, `SimaCenterHeadDecode`, `ResizeArgMax`, `TrackKLT` 같은 노드가 해당됩니다. 노드 하나가 여러 텐서를 읽고 게시할 수도 있습니다. 이전에는 이러한 그래프가 `Graph::build`에서 거부되었습니다. 모델이 없는 노드는 텐서의 형상과 데이터 타입을 빌드에서 받습니다. `Graph::build(inputs)`를 호출하거나 `InputOptions::shape`와 `dtype`을 선언하세요. 이름이 있는 `Input`을 쓰는 그래프에서는 처음 푸시한 항목에서 받을 수도 있습니다. 연달아 둔 두 노드에서 두 번째가 첫 번째의 온전한 텐서 하나가 아닌 것을 읽는 경우, 백엔드에 해당 커널이 없는 노드는 `Graph::build`에서 거부되며, 오류가 해당 위치를 알려 줍니다.
+- `stages::Preproc`, `Infer`, `MLA`, `BoxDecode`, `Postprocess`가 Dataflow 백엔드에서 동작합니다. 프로그램이 직접 만든 헤드도 사용할 수 있습니다. `stages::BoxDecode`는 이미지 크기마다 준비된 실행을 하나씩, 최대 16개까지 유지합니다. 관심 영역 목록은 여전히 거부됩니다. [Preproc ROI 목록](/reference/preproc_roi)을 참조하세요.
 
 ### Dataflow 백엔드의 카메라 {#v070-dataflow-cameras}
 
