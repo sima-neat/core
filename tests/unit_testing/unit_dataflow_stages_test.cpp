@@ -1,0 +1,303 @@
+// simaai::neat::stages:: on both backends: a detection model's stages, each called by itself, and
+// GStreamer's results (support/backend_selection.h) compared with Dataflow's, byte for byte.
+//   heads    the box decode of heads the program made (A65 only, no device needed): pictures of
+//            four sizes, flat, shaped and pitched heads, in host and in device memory
+//   calls    the retained Runs: threads, mistakes, a Model that is gone, many picture sizes
+//   chain    Preproc, Infer, MLA, BoxDecode and Postprocess of pictures (EV74 and MLA)
+//   refused  what Dataflow does not carry names the stage and what to do
+// The model: a YOLOv8, INT8 (--model-package, SIMA_TEST_BOXDECODE_MODEL_PACKAGE, SIMA_YOLO_TAR).
+
+#include "model/Model.h"
+#include "pipeline/StageRun.h"
+#include "support/backend_selection.h"
+#include "test_main.h"
+#include "test_utils.h"
+
+#include <opencv2/core.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <functional>
+#include <iostream>
+#include <random>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using namespace simaai::neat;
+using sima_test::Reference;
+
+std::string g_package;
+
+Model make_model() {
+  Model::Options options;
+  options.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
+  options.preprocess.resize.mode = ResizeMode::Letterbox;
+  options.preprocess.input_max_width = 1920;
+  options.preprocess.input_max_height = 1080;
+  options.preprocess.input_max_depth = 3;
+  options.decode_type = BoxDecodeType::YoloV8;
+  options.score_threshold = 0.5F;
+  options.nms_iou_threshold = 0.5F;
+  options.top_k = 100;
+  return Model(g_package, options);
+}
+
+stages::BoxDecodeOptions box_options() {
+  stages::BoxDecodeOptions options(BoxDecodeType::YoloV8);
+  options.detection_threshold = 0.5;
+  options.nms_iou_threshold = 0.5;
+  options.top_k = 100;
+  return options;
+}
+
+// What the image preproc says of a picture of this size letterboxed into 640x640.
+PreprocessRuntimeMeta letterbox(int width, int height) {
+  constexpr int kCanvas = 640;
+  const double scale = std::min(1.0 * kCanvas / width, 1.0 * kCanvas / height);
+  PreprocessRuntimeMeta m;
+  m.original_width = width;
+  m.original_height = height;
+  m.resized_width = m.resized_height = kCanvas;
+  m.scaled_width = static_cast<int>(std::lround(width * scale));
+  m.scaled_height = static_cast<int>(std::lround(height * scale));
+  m.pad_left = (kCanvas - m.scaled_width) / 2;
+  m.pad_right = kCanvas - m.scaled_width - m.pad_left;
+  m.pad_top = (kCanvas - m.scaled_height) / 2;
+  m.pad_bottom = kCanvas - m.scaled_height - m.pad_top;
+  m.resize_mode = "letterbox";
+  m.affine_m00 = m.affine_scale_x = static_cast<double>(width) / m.scaled_width;
+  m.affine_m11 = m.affine_scale_y = static_cast<double>(height) / m.scaled_height;
+  m.affine_m02 = m.affine_offset_x = -m.pad_left * m.affine_m00;
+  m.affine_m12 = m.affine_offset_y = -m.pad_top * m.affine_m11;
+  return m;
+}
+
+enum class Lies { Flat, Shaped, Pitched }; // Pitched: 96 channels apart, the unused ones loud
+
+// The model's six heads with a few boxes in them, as a program makes them.
+TensorList make_heads(unsigned seed, const PreprocessRuntimeMeta& meta, Lies lies = Lies::Shaped,
+                      TensorMemory memory = TensorMemory::CPU) {
+  std::mt19937 random(seed);
+  TensorList heads;
+  for (int i = 0; i < 6; ++i) {
+    const std::int64_t side = std::int64_t{80} >> (i % 3);
+    const std::int64_t channels = i < 3 ? 64 : 80;
+    const std::int64_t pitch = lies == Lies::Pitched ? 96 : channels;
+    std::vector<std::int8_t> values(static_cast<std::size_t>(side * side * pitch), 127);
+    for (std::int64_t at = 0; at < side * side * channels; ++at) {
+      const auto r = static_cast<int>(random() % 256U);
+      const bool box = i < 3 || random() % 2000U == 0U; // a class score above the others
+      values[static_cast<std::size_t>(at / channels * pitch + at % channels)] =
+          static_cast<std::int8_t>(box ? r - 128 : r % 40 - 128);
+    }
+    Tensor head = Tensor::from_vector(values, {1, side * side * pitch}, memory);
+    if (lies != Lies::Flat) {
+      head.shape = {side, side, channels};
+      head.strides_bytes = {side * pitch, pitch, 1};
+    }
+    head.semantic.preprocess = meta;
+    head.route.logical_index = head.route.route_slot = i;
+    head.route.name = head.route.segment_name = "MLA_0_ofm_unpack_transform_" + std::to_string(i);
+    heads.push_back(std::move(head));
+  }
+  return heads;
+}
+
+std::string digest(const TensorList& tensors) {
+  std::string out;
+  for (const Tensor& t : tensors) {
+    out += sima_test::text(t.dtype) + sima_test::text(t.shape) +
+           (t.semantic.detection ? t.semantic.detection->format : "") + " " +
+           sima_test::bytes_digest(t.copy_payload_bytes()) + ";";
+  }
+  return out;
+}
+
+std::string facts(const Tensor& t) {
+  require(t.semantic.preprocess.has_value(), "a stage's result has no Semantic::preprocess");
+  const PreprocessRuntimeMeta& m = *t.semantic.preprocess;
+  return m.resize_mode +
+         sima_test::text(std::vector<int>{m.original_width, m.original_height, m.resized_width,
+                                          m.resized_height, m.scaled_width, m.scaled_height,
+                                          m.pad_left, m.pad_top}) +
+         sima_test::text(
+             std::vector<double>{m.affine_m00, m.affine_m02, m.affine_m11, m.affine_m12});
+}
+
+std::string boxes_text(const BoxDecodeResult& result) {
+  std::string out = std::to_string(result.boxes.size());
+  for (const Box& b : result.boxes) {
+    out += sima_test::text(std::vector<float>{b.x1, b.y1, b.x2, b.y2, b.score}) +
+           std::to_string(b.class_id);
+  }
+  return out;
+}
+
+std::string error_of(const std::function<void()>& call) {
+  try {
+    call();
+  } catch (const std::exception& error) {
+    return error.what();
+  }
+  return {};
+}
+
+const std::vector<std::pair<int, int>> kPictures = {
+    {1280, 720}, {1920, 1080}, {640, 640}, {500, 700}};
+
+void heads(const Model& model, Reference& ref) {
+  for (const auto& [width, height] : kPictures) {
+    const std::string at = std::to_string(width) + "x" + std::to_string(height);
+    std::string first;
+    for (const Lies lies : {Lies::Flat, Lies::Shaped, Lies::Pitched}) {
+      for (const TensorMemory memory : {TensorMemory::CPU, TensorMemory::DSP}) {
+        if (lies == Lies::Pitched && memory == TensorMemory::DSP && !sima_test::on_dataflow()) {
+          continue; // GStreamer reads such a head as if it were packed
+        }
+        const TensorList in =
+            make_heads(static_cast<unsigned>(width), letterbox(width, height), lies, memory);
+        std::string wire;
+        const std::string why = error_of([&] { wire = digest(stages::Postprocess(in, model)); });
+        if (lies == Lies::Flat) { // a model with an output buffer per head takes none
+          ref.equal("flat." + at + std::to_string(static_cast<int>(memory)), why);
+          if (!why.empty()) {
+            continue;
+          }
+        }
+        first = first.empty() ? wire : first;
+        require(why.empty() && wire == first,
+                at + ": other boxes from heads of another shape or memory " + why);
+        if (sima_test::on_dataflow()) { // GStreamer takes a stage's own heads only
+          const BoxDecodeResultList boxes =
+              stages::BoxDecodeResults(Sample{sample_from_tensors(in)}, model, box_options());
+          require(boxes.size() == 1U && !boxes[0].boxes.empty(), at + ": no boxes");
+        }
+      }
+    }
+    ref.equal("heads." + at, first);
+  }
+}
+
+void calls(const Model& shared) {
+  const TensorList in[] = {make_heads(1, letterbox(1280, 720)), make_heads(2, letterbox(500, 700))};
+  std::string want[2];
+  {
+    const Model gone = make_model(); // its Runs are retained behind it
+    want[0] = digest(stages::Postprocess(in[0], gone));
+    want[1] = digest(stages::Postprocess(in[1], gone));
+  }
+  const auto good = [&](const std::string& when) {
+    for (int i = 0; i < 2; ++i) {
+      require(digest(stages::Postprocess(in[i], shared)) == want[i], "other boxes " + when);
+    }
+  };
+  good("after the Model that built the Runs is gone");
+
+  std::atomic<int> wrong{0};
+  std::vector<std::jthread> threads;
+  for (int t = 0; t < 4; ++t) {
+    threads.emplace_back([&, t] {
+      for (int i = 0; i < 10; ++i) {
+        std::string got;
+        (void)error_of([&] { got = digest(stages::Postprocess(in[t % 2], shared)); });
+        wrong += got == want[t % 2] ? 0 : 1;
+      }
+    });
+  }
+  threads.clear(); // joins them
+  require(wrong == 0, std::to_string(wrong) + " of 40 calls from four threads went wrong");
+
+  TensorList few = in[0];
+  few.pop_back();
+  require(!error_of([&] { stages::Postprocess(few, shared); }).empty(), "five heads were taken");
+  good("after a call with a head too few");
+
+  if (sima_test::on_dataflow()) { // GStreamer decodes such heads to wrong boxes
+    Graph graph;
+    graph.add(nodes::Input(InputOptions{})).add(shared.postprocess()).add(nodes::Output());
+    Run run = graph.build(in[0]);
+    const TensorList other(in[0].rbegin(), in[0].rend());
+    require(error_of([&] { run.push(other); }).find("in another order") != std::string::npos,
+            "heads in another order were taken");
+  }
+
+  // More geometries than Runs are retained; the results of the first ones are kept meanwhile.
+  std::vector<std::pair<TensorList, std::string>> kept(20);
+  for (int width = 600; auto& [boxes, was] : kept) {
+    boxes = stages::Postprocess(make_heads(3, letterbox(width += 16, 480)), shared);
+    was = digest(boxes);
+  }
+  for (const auto& [boxes, was] : kept) {
+    require(digest(boxes) == was, "a kept result changed after its Run was let go");
+  }
+  good("after other Runs took the place of theirs");
+}
+
+void chain(const Model& model, Reference& ref) {
+  for (const auto& [width, height] : kPictures) {
+    const std::string at = "chain." + std::to_string(width) + "x" + std::to_string(height);
+    cv::Mat picture(height, width, CV_8UC3);
+    picture.forEach<cv::Vec3b>([](cv::Vec3b& pixel, const int* at) {
+      pixel = {static_cast<uchar>(at[1]), static_cast<uchar>(at[0]),
+               static_cast<uchar>((at[1] / 40 + at[0] / 40) % 2 * 255)};
+    });
+    const TensorList inputs = stages::Preproc({picture}, model);
+    ref.equal(at + ".preproc", digest(inputs));
+    ref.equal(at + ".preproc.facts", facts(inputs.at(0)));
+    const Sample heads = stages::Infer(sample_from_tensors(inputs), model);
+    const TensorList tensors = tensors_from_sample(heads, true);
+    ref.equal(at + ".infer", digest(tensors));
+    ref.equal(at + ".infer.facts", facts(tensors.at(0)));
+    ref.equal(at + ".infer.first", digest(stages::Infer(inputs, model))); // a list: the first head
+    require(digest(stages::MLA(inputs, model)) == digest(tensors), at + ": MLA and Infer differ");
+    ref.equal(at + ".boxes",
+              boxes_text(stages::BoxDecodeResults(Sample{heads}, model, box_options()).at(0)));
+    ref.equal(at + ".wire", digest(tensors_from_sample(stages::Postprocess(heads, model), true)));
+  }
+}
+
+void refused(const Model& model) {
+  const std::string why = error_of([&] {
+    stages::Preproc({cv::Mat(720, 1280, CV_8UC3)}, model, {PreprocessRoi{0, 10, 20, 300, 200}});
+  });
+  require(why.find("cv::Rect", why.find("stages::Preproc")) != why.npos, "regions: " + why);
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+  g_package = sima_test::arg_value(argc, argv, "model-package");
+  for (const char* name : {"SIMA_TEST_BOXDECODE_MODEL_PACKAGE", "SIMA_YOLO_TAR"}) {
+    const char* const value = std::getenv(name);
+    g_package = g_package.empty() && value ? value : g_package;
+  }
+  if (g_package.empty()) {
+    return skip_test("unit_dataflow_stages_test needs a YOLOv8 package: SIMA_YOLO_TAR");
+  }
+  return sima_test::run_test("unit_dataflow_stages_test", [&] {
+    sima_test::select_backend(argc, argv);
+    Reference ref = Reference::from_args(argc, argv);
+    const Model model = make_model();
+    const std::string only = sima_test::arg_value(argc, argv, "row");
+    const auto row = [&](const std::string& name, const std::function<void()>& body) {
+      if (only.empty() || only == name) {
+        body();
+        std::cout << "[row] " << name << " ok\n";
+      }
+    };
+    row("heads", [&] { heads(model, ref); });
+    row("calls", [&] { calls(model); });
+    row("chain", [&] { chain(model, ref); });
+    if (sima_test::on_dataflow()) {
+      row("refused", [&] { refused(model); });
+    }
+    if (only.empty() || only == "heads" || only == "chain") {
+      ref.finish();
+    }
+  });
+}

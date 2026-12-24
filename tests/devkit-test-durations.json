@@ -131,6 +131,8 @@
     "unit_dataflow_inputs_route_test_dataflow": 49.0,
     "unit_dataflow_boxdecode_route_test": 6.0,
     "unit_dataflow_boxdecode_route_test_dataflow": 6.0,
+    "unit_dataflow_stages_test": 10.0,
+    "unit_dataflow_stages_test_dataflow": 10.0,
     "unit_dataflow_frame_route_test": 12.0,
     "unit_dataflow_frame_route_test_dataflow": 9.0,
     "unit_dataflow_model_entry_test": 10.0,

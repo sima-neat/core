@@ -209,6 +209,7 @@ namespace simaai::neat::runtime {
 #pragma GCC visibility push(hidden)
 
 struct DataflowInputBinding;
+struct DataflowBindSite;
 
 // The frames of a route whose image preproc takes a size that changes between pushes: Core's
 // side table from the push to the stages and to the pull. The push states a frame's geometry in
@@ -411,6 +412,8 @@ struct DataflowModelRoute {
   /// `frames`, and the frames are NV12: the port is one buffer of bytes with the planes at
   /// fixed offsets, and a pushed frame is brought to it by dataflow_planar_frame.
   bool planar_input = false;
+  /// `inputs` are the model's heads, which the application pushes in the model's order.
+  bool pushed_heads = false;
   /// One input of a model of several: what the pushed tensor is (its dtype and exact bytes; its
   /// shape as the model states it, for messages) and where its bytes lie in the input port's one
   /// buffer.
@@ -491,9 +494,15 @@ InputOptions dataflow_model_input_contract(const DataflowModelRoute& route,
 
 // `tensor` as the route's first stage takes it: `tensor` itself, or, on a route whose first stage
 // is a kernel, a view of the same storage with the stage's shape when the tensor's differs from it
-// by unit axes that it leaves out only (a dense, contiguous tensor); `view` holds it.
+// by unit axes that it leaves out only (a dense, contiguous tensor), or, in front of an MLA, a
+// tiled tensor's packed bytes; `view` holds it.
 const Tensor& dataflow_model_input_view(const DataflowModelRoute& route, const Tensor& tensor,
                                         Tensor& view);
+
+// bind_dataflow_item of a build's seed or a first item, as `route` (null: no route) takes it.
+std::optional<DataflowInputBinding>
+bind_dataflow_seed(const DataflowModelRoute* route, const InputOptions& declared,
+                   std::span<const Tensor> seed, std::string* why, const DataflowBindSite& site);
 
 // A route of several inputs (`route.inputs`) whose pushed tensors each reach their kernel in a
 // buffer of their own, without the copy into one buffer: the first operator (the pre stage of one

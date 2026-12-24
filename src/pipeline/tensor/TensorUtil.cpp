@@ -2044,7 +2044,8 @@ simaai::neat::Tensor tensor_view_from_sample_memory(const simaai::neat::Tensor& 
 }
 
 std::shared_ptr<void> holder_from_tensor(const simaai::neat::Tensor& tensor) {
-  if (!tensor.storage)
+  // A device tensor of the Dataflow backend holds its memory with no GStreamer object.
+  if (!tensor.storage || tensor.storage->kind == simaai::neat::StorageKind::DeviceHandle)
     return nullptr;
   return tensor.storage->holder;
 }

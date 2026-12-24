@@ -330,7 +330,7 @@ struct Description {
       invalid("tensor has no storage");
     const auto& storage = *tensor.storage;
     if (storage.kind != StorageKind::CpuOwned && storage.kind != StorageKind::CpuExternal &&
-        storage.kind != StorageKind::GstSample)
+        storage.kind != StorageKind::GstSample && storage.kind != StorageKind::DeviceHandle)
       return ineligible("unsupported tensor storage kind");
     validate_shape_strides(tensor.shape, tensor.strides_bytes);
     if (!tensor.axis_semantics_match_shape())
@@ -341,7 +341,8 @@ struct Description {
       invalid("tensor dtype has no byte-width authority");
     if (storage.size_bytes == 0)
       return ineligible("storage has no declared capacity authority");
-    if (storage.kind != StorageKind::GstSample && !storage.data)
+    if (storage.kind != StorageKind::GstSample && storage.kind != StorageKind::DeviceHandle &&
+        !storage.data)
       return ineligible("CPU storage has no direct metadata-describable payload");
 
     Json segments = Json::array();

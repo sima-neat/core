@@ -1601,6 +1601,22 @@ std::string carried_decodes_text() {
   return out;
 }
 
+// One tensor of one kernel of a stage: which kernel, which tensor of the stage it is
+// (TensorStageMember's port), the tensor as the kernel's request states it, and what the kernel
+// asks of its bytes.
+struct KernelTensor {
+  std::size_t kernel = 0;
+  client::TensorStagePort port;
+  client::TensorSpec tensor;
+  PortNeeds needs;
+};
+
+std::size_t dense_bytes(const client::TensorSpec& tensor); // defined below
+
+// The input port of a route's first stage: the tensors the application pushes (defined below).
+std::string place_pushed(const si::StageStaticSpec& stage, const std::vector<KernelTensor>& reads,
+                         DataflowModelStage& planned, DataflowModelRoute& route);
+
 // A kernel request's tensor as the runtime states it (defined with the kernels' making, below).
 std::optional<df::TensorSpec> runtime_tensor(const client::TensorSpec& tensor);
 
@@ -1634,23 +1650,22 @@ KernelObjectBytes kernel_object_bytes(const client::TensorSpec& tensor) {
   return held;
 }
 
-// The BoxDecode stage behind the MLA stage, at the route's end, as two route stages: the Kernels
-// package's "boxdecode" with its heads as views of the MLA stage's output port (which holds the
-// model's one output buffer or its several) and its outputs as views of one small buffer, and
-// Core's wire serializer behind it; "" or the fact about it that this backend does not carry. The
-// request, the heads' places, the serializer and the published tensor's description are the stage's
-// own (KernelStageRecipe::BoxDecodeProgram, the manifest); the original image size and the resize
-// mode are those of the frames the route's image preproc was planned for. The stage in front is the
-// MLA stage when there is one (the planner declines two kernel stages in a row, and the wire
-// serializer is a route's last stage).
+// The BoxDecode stage at the route's end, behind the MLA stage or first, as two route stages: the
+// Kernels package's "boxdecode" with its heads as views of the MLA stage's output port (which holds
+// the model's one output buffer or its several), or of the port the application's heads are pushed
+// into (place_pushed), and its outputs as views of one small buffer, and Core's wire serializer
+// behind it; "" or the fact about it that this backend does not carry. The request, the heads'
+// places, the serializer and the published tensor's description are the stage's own
+// (KernelStageRecipe::BoxDecodeProgram, the manifest); the original image size and the resize mode
+// are those of the frames the route's image preproc was planned for. The stage in front is the MLA
+// stage when there is one (the planner declines two kernel stages in a row, and the wire serializer
+// is a route's last stage).
 std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, bool last,
                                  std::span<const Tensor> seed, DataflowModelRoute& route) {
   const si::KernelStageRecipe& recipe = *stage.native_kernel;
   const si::KernelStageRecipe::BoxDecodeProgram& program = *recipe.boxdecode_program;
-  if (first || !last) {
-    return "it is not the route's last stage behind the model's MLA stage: BoxDecode runs "
-           "there only (its kernel reads the heads in the MLA's output buffer), not on heads the "
-           "application pushes";
+  if (!last) {
+    return "it is not the route's last stage: BoxDecode publishes the boxes the application pulls";
   }
   if (!carried_decode(program.profile, program.task)) {
     return "it decodes profile '" + program.profile + "', task '" + program.task +
@@ -1688,11 +1703,12 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
   const PreprocessRuntimeMeta* facts =
       route.output.preprocess ? &*route.output.preprocess : nullptr;
   // No image preproc in front, and the decode takes its geometry from each frame's facts: a model
-  // of several inputs states them with its tensors, and the build's seed fixes them for the Run
-  // (DataflowModelRoute::seed_facts; a frame that states others is refused at its push).
+  // of several inputs, or an application that pushes the heads, states them with its tensors, and
+  // the build's seed fixes them for the Run (DataflowModelRoute::seed_facts; a frame that states
+  // others is refused at its push).
   const simaai::gst::TensorBufferPreprocessFacts* compact = route.preproc_facts.get();
   std::optional<simaai::gst::TensorBufferPreprocessFacts> seeded_compact;
-  if (!facts && program.size_from_frame && !route.inputs.empty() && !seed.empty() &&
+  if (!facts && program.size_from_frame && (first || !route.inputs.empty()) && !seed.empty() &&
       seed.front().semantic.preprocess && !seed.front().semantic.preprocess->has_roi_list()) {
     route.seed_facts = *seed.front().semantic.preprocess;
     facts = &*route.seed_facts;
@@ -1735,10 +1751,56 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
   DataflowModelStage::Kernel& kernel = decode.kind.emplace<DataflowModelStage::Kernel>();
   kernel.operation = request.operation;
   kernel.made = {plain};
-  // The heads: each the kernel's tensor where the manifest places it in the MLA's output port.
-  const DataflowModelStage& mla = route.stages.back();
-  decode.input_bytes = mla.output_bytes;
-  for (std::size_t i = 0; i < member.inputs.size(); ++i) {
+  // The heads: each the kernel's tensor where the manifest places it in the MLA's output port, or
+  // the tensor the application pushes.
+  if (first) {
+    route.pushed_heads = true;
+    // A head whose pixels are pitched for more channels than it has: the tensor of them all.
+    std::vector<KernelTensor> heads;
+    for (std::size_t i = 0; i < member.inputs.size(); ++i) {
+      heads.push_back({0, member.inputs[i], request.inputs[i], in_needs[i]});
+      if (member.inputs[i].tensor < stage.logical_inputs.size()) {
+        KernelTensor& head = heads.back();
+        head.tensor.shape = stage.logical_inputs[head.port.tensor].shape;
+        head.tensor.layout = client::Contiguous{};
+        head.needs.storage_bytes = std::max(in_needs[i].storage_bytes, dense_bytes(head.tensor));
+      }
+    }
+    if (std::string why = place_pushed(stage, heads, decode, route); !why.empty()) {
+      return why;
+    }
+    for (std::size_t i = 0; i < kernel.packed_inputs.size(); ++i) {
+      kernel.packed_inputs[i].tensor = request.inputs[i];
+      kernel.packed_inputs[i].bytes = in_needs[i].storage_bytes;
+    }
+    for (std::size_t i = 0; i < seed.size() && i < route.inputs.size(); ++i) {
+      if (!seed[i].is_dense() || seed[i].is_contiguous()) {
+        continue;
+      }
+      // The kernel reads a pitched head as it lies, or packed: its request says which.
+      const client::TensorSpec& read = request.inputs[i];
+      const auto* const pitch = std::get_if<client::Strided>(&read.layout);
+      DataflowModelRoute::PackedInput& input = route.inputs[i];
+      input.shape = seed[i].shape;
+      input.strides_bytes = seed[i].strides_bytes;
+      input.bytes = static_cast<std::size_t>(dtype_size(seed[i].dtype));
+      bool lies = pitch && input.shape.size() >= read.shape.size();
+      for (std::size_t d = input.shape.size(), r = read.shape.size(); d-- > 0U;) {
+        input.bytes += static_cast<std::size_t>((input.shape[d] - 1) * input.strides_bytes[d]);
+        lies = lies && (r == 0U || input.strides_bytes[d] == pitch->strides_bytes[--r]);
+      }
+      if (!lies && in_needs[i].storage_bytes != dense_bytes(read)) {
+        return "its kernel reads head " + std::to_string(i) + " with other strides than it has";
+      }
+      if (!lies) {
+        input = {input.name, input.dtype, read.shape, dense_bytes(read), input.offset, {}};
+      }
+    }
+  } else {
+    decode.input_bytes = route.stages.back().output_bytes;
+  }
+  for (std::size_t i = 0; !first && i < member.inputs.size(); ++i) {
+    const DataflowModelStage& mla = route.stages.back();
     const client::TensorStagePort& port = member.inputs[i];
     if (port.source != client::TensorStagePortSource::Input ||
         port.tensor >= stage.logical_inputs.size()) {
@@ -1865,16 +1927,6 @@ struct PlanInput {
 
 #if defined(SIMANEAT_WITH_DATAFLOW_SOC_KERNELS)
 
-// One tensor of one kernel of a stage: which kernel, which tensor of the stage it is
-// (TensorStageMember's port), the tensor as the kernel's request states it, and what the kernel
-// asks of its bytes.
-struct KernelTensor {
-  std::size_t kernel = 0;
-  client::TensorStagePort port;
-  client::TensorSpec tensor;
-  PortNeeds needs;
-};
-
 // "its kernel tracker (1 of 2)": kernel `m` of the stage, for a fact.
 std::string kernel_text(const si::KernelStageRecipe& recipe, std::size_t m) {
   const std::size_t n = recipe.members.size();
@@ -1897,8 +1949,8 @@ std::string add_view(const si::KernelStageRecipe& recipe, const KernelTensor& on
 }
 
 // The bytes of a dense tensor of `tensor`'s shape and dtype.
-std::uint64_t dense_bytes(const client::TensorSpec& tensor) {
-  std::uint64_t bytes = pipeline_internal::dtype_bytes(*dtype_of(tensor.dtype));
+std::size_t dense_bytes(const client::TensorSpec& tensor) {
+  std::size_t bytes = pipeline_internal::dtype_bytes(*dtype_of(tensor.dtype));
   for (const std::int64_t dim : tensor.shape) {
     bytes *= static_cast<std::uint64_t>(dim);
   }
@@ -2007,6 +2059,18 @@ std::string place_pushed(const si::StageStaticSpec& stage, const std::vector<Ker
   // Which tensor of the stage each pushed tensor is: a model's stage names the model's input in
   // the tensor's buffer. A Node's are the pushed ones in their order, wherever in a buffer of the
   // program's each of them lies: a push brings the tensors, not the buffer.
+  // Behind the model's MLA the source index of every buffer is 0: heads in a buffer each are told
+  // apart by their carriers, and are pushed in the stage's order, which is the MLA's.
+  bool heads = n > 1U;
+  for (std::size_t p = 0; p < stage.physical_inputs.size(); ++p) {
+    const auto carrier = stage.physical_inputs.begin() + static_cast<std::ptrdiff_t>(p);
+    heads = heads && carrier->source_physical_index == 0 && carrier->source_byte_offset == 0 &&
+            carrier->model_carrier_id &&
+            std::none_of(stage.physical_inputs.begin(), carrier, [&](const auto& other) {
+              return other.model_carrier_id == carrier->model_carrier_id;
+            });
+  }
+  route.pushed_heads = route.pushed_heads || heads;
   std::vector<std::size_t> pushed(n, n);
   for (std::size_t t = 0; t < n; ++t) {
     const si::LogicalInputStaticSpec& in = stage.logical_inputs[t];
@@ -2017,9 +2081,9 @@ std::string place_pushed(const si::StageStaticSpec& stage, const std::vector<Ker
       return "its input tensor " + std::to_string(t) + " (" + in.logical_name +
              ") is not the whole of a buffer of the stage";
     }
-    const int declared = stage.physical_inputs[p].source_physical_index;
+    const int declared = heads ? -1 : stage.physical_inputs[p].source_physical_index;
     const std::size_t j = route.node ? t : declared < 0 ? p : static_cast<std::size_t>(declared);
-    if (j >= n || pushed[j] != n) {
+    if (j >= n || pushed[j] != n || (heads && p != t)) {
       return "its input buffers are not the " + std::to_string(n) +
              " tensors the application pushes, one each";
     }
@@ -2650,7 +2714,7 @@ std::shared_ptr<const DataflowModelRoute> plan_dataflow_route_stages(
   // the Output: the image preproc, or a canonical transform of the application's tensor), or the
   // program's own Nodes.
   if (mla_stages != 1U && !(mla_stages == 0U && planned->kernel_input &&
-                            (planned->stages.size() == 1U || planned->node))) {
+                            (manifest.stages.size() == 1U || planned->node))) {
     return decline(route_subject, "it is a route with " + std::to_string(mla_stages) +
                                       " MLA stages: a route has exactly one MLA stage, or is "
                                       "one kernel stage alone");
@@ -3076,6 +3140,18 @@ void check_dataflow_packed_item(const DataflowModelRoute& route, std::span<const
            " takes its " + std::to_string(n) + " inputs (" + names +
            ") in one push, in that order");
   }
+  // Heads that say they are the model's in another order would decode to wrong results.
+  std::uint64_t said = 0;
+  bool moved = false;
+  for (std::size_t i = 0; route.pushed_heads && i < n && n < 64U; ++i) {
+    const auto head = static_cast<std::size_t>(item[i].route.logical_index);
+    said |= head < n ? std::uint64_t{1} << head : 0U;
+    moved = moved || head != i;
+  }
+  if (moved && said == (std::uint64_t{1} << n) - 1U) {
+    refuse("the item's tensors are the model's heads in another order than the model's "
+           "(Tensor::route.logical_index)");
+  }
   for (std::size_t i = 0; i < n; ++i) {
     const DataflowModelRoute::PackedInput& input = route.inputs[i];
     const Tensor& tensor = item[i];
@@ -3133,6 +3209,17 @@ std::size_t copy_dataflow_packed_item(const DataflowModelRoute& route, std::span
 
 const Tensor& dataflow_model_input_view(const DataflowModelRoute& route, const Tensor& tensor,
                                         Tensor& view) {
+  if (!route.kernel_input && tensor.has_tiled_storage()) {
+    // An MLA reads its input buffer as it is: a tiled tensor is pushed as its packed bytes.
+    const std::int64_t element = dtype_size(tensor.dtype);
+    view = tensor;
+    view.shape = {static_cast<std::int64_t>(tensor.semantic.tess->storage_bytes) / element};
+    view.strides_bytes = {element};
+    view.layout = TensorLayout::Unknown;
+    view.axis_semantics.clear();
+    view.semantic.tess.reset();
+    return view;
+  }
   const std::vector<std::int64_t>& want = route.frames ? route.frame_shape : route.input_shape;
   if (!route.kernel_input || route.planar_input || tensor.shape.size() >= want.size() ||
       tensor.shape.empty() || !tensor.is_dense() || !tensor.is_contiguous()) {
@@ -3172,6 +3259,16 @@ const Tensor& dataflow_model_input_view(const DataflowModelRoute& route, const T
     view.axis_semantics.clear();
   }
   return view;
+}
+
+std::optional<DataflowInputBinding>
+bind_dataflow_seed(const DataflowModelRoute* route, const InputOptions& declared,
+                   std::span<const Tensor> seed, std::string* why, const DataflowBindSite& site) {
+  Tensor view;
+  if (route && seed.size() == 1U) {
+    seed = {&dataflow_model_input_view(*route, seed.front(), view), 1};
+  }
+  return bind_dataflow_item(declared, seed, why, site);
 }
 
 #if defined(SIMANEAT_WITH_DATAFLOW_SOC)

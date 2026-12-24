@@ -771,10 +771,9 @@ void boxdecode(const Yolo& y) {
   {
     Ask a = y.full;
     a.manifest = only(y.full.manifest, {2});
-    declines(a, "is not the route's last stage behind the model's MLA stage",
-             "BoxDecode on pushed heads");
+    declines(a, "required resize-mode metadata is missing", "BoxDecode on heads without facts");
     a.manifest = only(y.full.manifest, {1, 2, 2});
-    declines(a, "is not the route's last stage behind the model's MLA stage", "BoxDecode not last");
+    declines(a, "it is not the route's last stage: BoxDecode publishes", "BoxDecode not last");
   }
   // The decode families: a (profile, task) pair runs once a device row has shown its wire
   // byte-equal to GStreamer's; the stage's shape is the same for all of them.
@@ -1202,6 +1201,18 @@ void invocations(const Invocations& v) {
   {
     Ask a = v.a65;
     a.manifest = only(v.a65.manifest, {2});
+    if (!one_buffer) { // each is pushed at the place where the MLA stage publishes it
+      accepts(a, "the heads' dequantizations alone (a buffer each)");
+      const auto route = plan_dataflow_route_stages(a.manifest, a.declared, a.seed, "", nullptr);
+      for (std::size_t i = 0; route && i < n; ++i) {
+        const auto& head = v.a65.manifest.stages[1].logical_outputs[i];
+        check(route->inputs.at(i).name == head.logical_name, "another head at a place");
+      }
+      auto& buffers = a.manifest.stages[0].physical_inputs;
+      buffers[4].model_carrier_id = buffers[1].model_carrier_id;
+      declines(a, "are not the 6 tensors the application pushes", "two heads of one carrier");
+      return;
+    }
     declines(a, "is not the whole of a buffer of the stage",
              "the heads' dequantizations alone (views of one buffer)");
   }

@@ -1321,6 +1321,18 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   simaneat_add_backend_pair(unit_dataflow_boxdecode_route_test)
 endif()
 
+# simaai::neat::stages:: on both backends; it needs what unit_dataflow_boxdecode_route_test does.
+if (SIMANEAT_DATAFLOW_LINKED AND
+    NOT unit_dataflow_stages_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  simaneat_backend_pair_args(unit_dataflow_stages_test _pair_args)
+  add_pipeline_test(unit_dataflow_stages_test LOCK_ACCELERATOR
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_stages_test.cpp
+    ARGS ${_pair_args})
+  set_tests_properties(unit_dataflow_stages_test PROPERTIES TIMEOUT 300)
+  set_property(TEST unit_dataflow_stages_test APPEND PROPERTY LABELS "e2e;dataflow")
+  simaneat_add_backend_pair(unit_dataflow_stages_test)
+endif()
+
 # Frames of a size that changes between pushes, and NV12 frames, on the Dataflow backend:
 # the routes of a detection model with the image preproc in front, against GStreamer's record
 # for the same pushes (simaneat_add_backend_pair). Needs the EV74 on the Kernels firmware and a

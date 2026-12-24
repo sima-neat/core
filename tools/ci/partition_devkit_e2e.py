@@ -26,6 +26,7 @@ RESNET50_TESTS = {
     'unit_dataflow_mla_route_test',
     'unit_dataflow_model_route_test',
     'unit_dataflow_route_plan_test',
+    'unit_dataflow_stages_test',
     'unit_run_stage_key_test',
 }
 # CTest names that read SIMA_YOLO_TAR.

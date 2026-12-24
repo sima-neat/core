@@ -57,6 +57,14 @@ public:
     return value;
   }
 
+  // Drops every retained value (their destruction, too, outside the lock).
+  void clear() {
+    std::unordered_map<Key, Entry, Hash> retired;
+    std::lock_guard lock(mutex_);
+    recent_.clear();
+    retired.swap(entries_);
+  }
+
   std::size_t size() const {
     std::lock_guard lock(mutex_);
     return entries_.size();

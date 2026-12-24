@@ -281,7 +281,7 @@ std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, R
         input.model && !input.model->inputs.empty()
             ? bind_dataflow_item(dataflow_model_input_contract(*input.model, input.input), {}, &why,
                                  site)
-            : bind_dataflow_item(input.input, seed.tensors, &why, site));
+            : bind_dataflow_seed(input.model.get(), input.input, seed.tensors, &why, site));
     if (!why.empty()) {
       decline(call.c_str(), {error_codes::kInputShape,
                              "Input " + dataflow_names_text(input.names) +

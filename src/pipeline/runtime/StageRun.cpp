@@ -8,8 +8,11 @@
 #include "nodes/io/Input.h"
 #include "nodes/sima/Preproc.h"
 #include "nodes/sima/SimaBoxDecode.h"
+#include "neat/runtime.h"
+#include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "nodes/io/internal/InputMemoryTarget.h"
+#include "pipeline/internal/DataflowNotCarried.h"
 #include "pipeline/internal/PipelineBuild.h"
 #include "pipeline/internal/contract/ContractApply.h"
 #include "pipeline/internal/contract/ContractCompiler.h"
@@ -274,8 +277,8 @@ collect_preprocess_meta_requirement(const std::vector<std::shared_ptr<Node>>& gr
   return out;
 }
 
-PreprocessRuntimeMeta enforce_required_preprocess_meta(const simaai::neat::Tensor& input,
-                                                       const StagePreprocessMetaRequirement& req) {
+PreprocessRuntimeMeta buffer_preprocess_meta(const simaai::neat::Tensor& input,
+                                             const StagePreprocessMetaRequirement& req) {
   const std::shared_ptr<void> holder = pipeline_internal::holder_from_tensor(input);
   if (!holder) {
     throw std::runtime_error(
@@ -293,6 +296,19 @@ PreprocessRuntimeMeta enforce_required_preprocess_meta(const simaai::neat::Tenso
   if (validation_error.has_value()) {
     throw std::runtime_error(stage_meta_error_message(req, *validation_error));
   }
+  return meta;
+}
+
+PreprocessRuntimeMeta enforce_required_preprocess_meta(const simaai::neat::Tensor& input,
+                                                       const StagePreprocessMetaRequirement& req) {
+  // On Dataflow the tensor itself carries the facts.
+  const bool dataflow = backend() == RunBackend::Dataflow;
+  if (dataflow && !input.semantic.preprocess) {
+    throw std::runtime_error(
+        stage_meta_error_message(req, "the input's first tensor has no Semantic::preprocess"));
+  }
+  const PreprocessRuntimeMeta meta =
+      dataflow ? *input.semantic.preprocess : buffer_preprocess_meta(input, req);
   auto fail_mismatch = [&](const char* field, const char* op) {
     std::ostringstream oss;
     oss << "invalid preprocess metadata field '" << field << "': expected op '" << op
@@ -652,7 +668,8 @@ const simaai::neat::Tensor* find_gst_sample_backed_tensor_for_memory_view(const 
 
   const simaai::neat::Tensor* first_backed = nullptr;
   for (const auto& tensor : sample.tensors) {
-    if (!tensor.planes.empty() || !tensor_is_gst_sample_backed(tensor)) {
+    const bool device = tensor.storage && tensor.storage->kind == StorageKind::DeviceHandle;
+    if (!tensor.planes.empty() || !(device || tensor_is_gst_sample_backed(tensor))) {
       continue;
     }
     if (!first_backed) {
@@ -858,6 +875,9 @@ int64_t tensor_primary_segment_size(const simaai::neat::Tensor& tensor) {
 }
 
 int64_t tensor_sample_memory_size(const simaai::neat::Tensor& tensor, int memory_index) {
+  if (tensor.storage && tensor.storage->kind == StorageKind::DeviceHandle) {
+    return static_cast<int64_t>(tensor.storage->size_bytes);
+  }
   const std::shared_ptr<void> holder = pipeline_internal::holder_from_tensor(tensor);
   if (!holder) {
     return 0;
@@ -1046,6 +1066,9 @@ const Tensor& resolve_preproc_selected_tensor(const Sample& sample, const Prepro
 Tensor own_preproc_output(const Tensor& tensor) {
   // Release the cached producer's buffer while keeping the result usable by Infer and MLA.
   auto owned = pipeline_internal::transfer_to_device(tensor, {DeviceType::DSP, 0}, nullptr);
+  if (backend() == RunBackend::Dataflow) {
+    return owned; // the tensor carries what GStreamer's buffer states of it
+  }
   auto* buffer = gst_sample_get_buffer(static_cast<GstSample*>(owned.storage->holder.get()));
   std::string error;
   if (!pipeline_internal::attach_tensor_set_meta_from_tensors(buffer, {owned}, &error)) {
@@ -1717,6 +1740,10 @@ InputOptions appsrc_for_tensor_wire(const simaai::neat::Tensor& input, const Wir
   if (opt.width <= 0 || opt.height <= 0) {
     throw std::runtime_error("StageRun: tensor input missing width/height");
   }
+  if (backend() == RunBackend::Dataflow) {
+    // Sizes of GStreamer's caps, not a bound of the tensor: the Run is built for the tensor itself.
+    opt.width = opt.height = opt.depth = -1;
+  }
   opt.buffer_name = pipeline_internal::tensor_wire_source_segment_name(input, wire.buffer_name);
   return opt;
 }
@@ -2180,7 +2207,16 @@ Sample push_and_pull_tensor_preferring_holder(Run& runner, const simaai::neat::T
 }
 
 std::shared_ptr<Run> get_or_build(const StageKey& key, const std::function<Run()>& builder) {
-  return g_cache.get_or_build(key, [&] { return std::make_shared<Run>(builder()); });
+  return g_cache.get_or_build(key, [&] {
+    auto run = std::make_shared<Run>(builder());
+    if (backend() == RunBackend::Dataflow) {
+      // At exit the retained Runs close ahead of the static objects that their builds made.
+      static std::once_flag closed_at_exit[static_cast<std::size_t>(StageKind::BoxDecode) + 1U];
+      std::call_once(closed_at_exit[static_cast<std::size_t>(key.kind)],
+                     [] { (void)std::atexit([] { g_cache.clear(); }); });
+    }
+    return run;
+  });
 }
 
 PreprocessAffine compute_roi_affine_and_geometry(PreprocessRuntimeMeta* meta,
@@ -2485,6 +2521,13 @@ TensorList PreprocRoiList(const std::vector<cv::Mat>& inputs, const simaai::neat
   }
   const PreprocSourceBatchGeometry source_geom =
       validate_preproc_roi_list_request(inputs, rois, "Preproc ROI-list");
+  if (backend() == RunBackend::Dataflow) {
+    pipeline_internal::throw_dataflow_not_carried(
+        "stages::Preproc", {error_codes::kPipelineShape, "a list of regions of interest",
+                            "the image preproc runs one region per call there: pass each region's "
+                            "own cv::Mat, input(cv::Rect(x, y, width, height)), and no list (boxes "
+                            "decoded from it are then in that region's coordinates)"});
+  }
 
   const auto resolved_preproc = model.resolved_preprocess_plan();
   InputOptions src_opt =
@@ -2946,7 +2989,9 @@ Sample Postprocess(const simaai::neat::Sample& input, const simaai::neat::Model&
   key.box_opt.yolox_seg_pose.pose_classes = box_model_opt.yolox_seg_pose.pose_classes;
 
   const auto geometry_policy =
-      simaai::neat::internal::ModelAccess::stage_cache_has_dynamic_boxdecode_geometry(model)
+      // A Dataflow Run decodes the frames of the one geometry it was built with.
+      backend() != RunBackend::Dataflow &&
+              simaai::neat::internal::ModelAccess::stage_cache_has_dynamic_boxdecode_geometry(model)
           ? pipeline_internal::StageInputCacheGeometryPolicy::DynamicOriginalSize
           : pipeline_internal::StageInputCacheGeometryPolicy::Exact;
   const auto source_identity =
