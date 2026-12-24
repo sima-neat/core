@@ -30,3 +30,11 @@ function(simaneat_add_test)
     add_test(NAME "${GUARD_NAME}" COMMAND ${GUARD_COMMAND})
   endif()
 endfunction()
+
+# For a CPU-only test executable: it prepares EV74 packets in the SDK's own layout and
+# never opens the EV74. Does nothing with a Scheduler package without this target.
+function(simaneat_offline_schema_test target)
+  if (TARGET SimaScheduler::offline_schema_test)
+    target_link_libraries(${target} PRIVATE SimaScheduler::offline_schema_test)
+  endif()
+endfunction()
