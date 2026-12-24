@@ -41,6 +41,10 @@ Release notes for the SiMa.ai Neat Library.
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.
 - `InputOptions::memory_policy` and `InputMemoryPolicy` are deprecated in C++ and PyNeat and will be removed in a future release. Leave input allocation to Core in new graphs. Existing overrides and saved graphs remain supported during migration.
 
+### Fixes {#v070-fixes}
+
+- `Model::benchmark` now runs models with more than 16 inputs. It used to stop at its first input push with `tensor-set envelope exceeds GStreamer's memory-slot limit`.
+
 ## 0.6.2 {#v062}
 
 ### Breaking changes {#v062-breaking}
