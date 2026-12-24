@@ -35,6 +35,7 @@ Release notes for the SiMa.ai Neat Library.
 ### USB cameras {#v070-usb-cameras}
 
 - `UsbCameraInput` captures uncompressed YUYV modes. Set `UsbCameraInputOptions::format` to `UsbCameraFormat::YUYV`; `usb_camera_info()` checks the exact mode and returns the camera's color matrix, range and colorimetry. Pass them to `PreprocOptions::input_color` to run a model on the frames, and to `ColorConvertOptions::input_colorimetry` to convert them to NV12 for H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` refuses any CPU conversion in front of the encoder. MJPEG stays the default. See [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
+- `build()` now fails with `misconfig.media_format`, before the pipeline starts, when a `SimaDecode` cannot decode a `UsbCameraInput`'s JPEGs to its `out_format`. Set `out_format` to `usb_camera_info().decoded_format` and keep `raw_output` on. See [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input).
 
 ### Deprecations {#v070-deprecations}
 

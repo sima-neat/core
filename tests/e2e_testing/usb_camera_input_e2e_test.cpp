@@ -12,9 +12,11 @@
 #include "nodes/sima/ImageTransform.h"
 #include "nodes/sima/Preproc.h"
 #include "nodes/sima/SimaDecode.h"
+#include "pipeline/ErrorCodes.h"
 #include "pipeline/FormatSpec.h"
 #include "pipeline/Graph.h"
 #include "pipeline/GraphOptions.h"
+#include "pipeline/NeatError.h"
 #include "test_utils.h"
 #include "udp_test_utils.h"
 
@@ -192,6 +194,42 @@ int main() {
       require_contains(sample->caps_string, "height=(int)1080", "decoded height");
     }
     run.stop();
+    // The other layout before a model is refused at build, before the camera streams.
+    {
+      const auto model_path = sima_test::resolve_yolov8s_tar();
+      require(!model_path.empty(), "missing model archive; set SIMA_YOLO_TAR or install yolo_v8s");
+      const bool nv16 = info.decoded_format == simaai::neat::FormatTag::NV16;
+      simaai::neat::Model::Options model_options;
+      model_options.preprocess.kind = simaai::neat::InputKind::Image;
+      model_options.preprocess.enable = simaai::neat::AutoFlag::On;
+      model_options.preprocess.color_convert.input_format =
+          nv16 ? simaai::neat::PreprocessColorFormat::NV12
+               : simaai::neat::PreprocessColorFormat::NV16;
+      model_options.preprocess.input_max_width = 1920;
+      model_options.preprocess.input_max_height = 1080;
+      const simaai::neat::Model model(model_path, model_options);
+      auto mismatched = decode;
+      mismatched.out_format = nv16 ? simaai::neat::FormatTag::NV12 : simaai::neat::FormatTag::NV16;
+      simaai::neat::Graph graph("usb_camera_decode_mismatch");
+      graph.add(UsbCameraInput(opt, info));
+      graph.add(simaai::neat::nodes::SimaDecode(mismatched));
+      graph.add(model);
+      graph.add(simaai::neat::nodes::Output());
+      try {
+        (void)graph.build();
+        return fail_test("a SimaDecode set to the other layout must fail at build");
+      } catch (const simaai::neat::NeatError& e) {
+        require(e.report().error_code == simaai::neat::error_codes::kMediaFormat,
+                "mismatch error code: " + e.report().error_code);
+        // Only the build-time check names the camera; the decoder's own refusal does not.
+        require_contains(
+            e.what(), "cannot decode the JPEG frames of UsbCameraInput '" + std::string(id) + "'",
+            "the mismatch is refused at build");
+        require_contains(e.what(),
+                         nv16 ? "Received format: JPEG 4:2:2" : "Received format: JPEG 4:2:0",
+                         "the camera's sampling");
+      }
+    }
     opt.framerate_num = 1000;
     try {
       (void)UsbCameraInput(opt);
