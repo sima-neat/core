@@ -1014,9 +1014,14 @@ void camera_image_rows(const std::string& package) {
     const auto connected = runtime::plan_dataflow_match_model(
         match, std::vector<Frame>{frame, {}, {}}, "Graph::build", &why);
     require(connected != nullptr, pipeline_internal::dataflow_not_carried_sentence(why));
-    const auto& planes = std::get<Pre>(connected->stages.front().kind).planes;
-    require(planes.size() == 1U && planes.at(0).size() == (chroma ? 2U : 1U) &&
-                planes.at(0).back().offset == chroma,
+    std::vector<std::size_t> planes; // where they lie in the camera's frame
+    for (const auto& view : std::get<Pre>(connected->stages.front().kind).packed_inputs) {
+      if (view.item == 0U) {
+        planes.push_back(view.offset - connected->inputs.at(0).offset);
+      }
+    }
+    require(planes ==
+                (chroma ? std::vector<std::size_t>{0U, chroma} : std::vector<std::size_t>{0U}),
             "the planes of the camera's frame");
     const auto& facts = connected->output.preprocess;
     require(facts && facts->original_width == 640 && facts->original_height == 480,
