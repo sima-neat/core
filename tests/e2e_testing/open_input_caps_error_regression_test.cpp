@@ -4,7 +4,7 @@
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 #include <chrono>
@@ -148,6 +148,7 @@ void check_pull_only_destruction_is_safe() {
 } // namespace
 
 RUN_TEST("open_input_caps_error_regression_test", ([] {
+           sima_test::select_backend();
            const Tensor frame = make_color_tensor(320, 240, ImageSpec::PixelFormat::RGB, 0x40);
            Run run = build_failing_run(frame);
 

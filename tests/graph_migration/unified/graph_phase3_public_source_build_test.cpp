@@ -1,14 +1,20 @@
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "pipeline/Graph.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
+#include "support/pull_sample.h"
 #include "test_utils.h"
 
 #if defined(SIMA_WITH_OPENCV)
 #include <opencv2/core.hpp>
 #endif
 
-RUN_TEST("graph_migration_phase3_public_source_build_test", [] {
+using sima_test::pull_sample;
+
+namespace {
+
+// Sources given as launch fragments, which the GStreamer backend alone carries.
+void custom_source_builds() {
   simaai::neat::Graph graph;
   graph.custom("videotestsrc num-buffers=3 is-live=false pattern=black ! "
                "video/x-raw,format=RGB,width=32,height=24,framerate=1/1",
@@ -16,7 +22,7 @@ RUN_TEST("graph_migration_phase3_public_source_build_test", [] {
   graph.add(simaai::neat::nodes::Output());
 
   simaai::neat::Run run = graph.build();
-  auto out = run.pull(5000);
+  auto out = pull_sample(run, 5000);
   require(out.has_value(), "public Graph source build produced no sample");
   require(out->kind != simaai::neat::SampleKind::Unknown,
           "public Graph source build returned unknown sample");
@@ -35,13 +41,22 @@ RUN_TEST("graph_migration_phase3_public_source_build_test", [] {
   app.connect(source, sink);
 
   simaai::neat::Run connected = app.build();
-  auto connected_out = connected.pull(5000);
+  auto connected_out = pull_sample(connected, 5000);
   require(connected_out.has_value(), "public Graph connect build produced no sample");
   require(connected_out->kind != simaai::neat::SampleKind::Unknown,
           "public Graph connect build returned unknown sample");
 
   connected.stop();
+}
 
+#if defined(SIMA_WITH_OPENCV)
+simaai::neat::TensorList as_tensors(const cv::Mat& bgr) {
+  return {simaai::neat::Tensor::from_cv_mat(bgr, simaai::neat::ImageSpec::PixelFormat::BGR,
+                                            simaai::neat::TensorMemory::CPU)};
+}
+#endif
+
+void pushed_builds() {
   simaai::neat::Graph push_input;
   push_input.add(simaai::neat::nodes::Input());
   simaai::neat::Graph push_sink;
@@ -54,7 +69,7 @@ RUN_TEST("graph_migration_phase3_public_source_build_test", [] {
       make_color_tensor(32, 24, simaai::neat::ImageSpec::PixelFormat::RGB, 0x5A);
   require(push_run.push(simaai::neat::TensorList{push_tensor}),
           "connected Graph default TensorList push should succeed");
-  auto pushed_out = push_run.pull(5000);
+  auto pushed_out = pull_sample(push_run, 5000);
   require(pushed_out.has_value(), "connected Graph default TensorList push produced no output");
   push_run.stop();
 
@@ -63,7 +78,7 @@ RUN_TEST("graph_migration_phase3_public_source_build_test", [] {
       make_color_tensor(32, 24, simaai::neat::ImageSpec::PixelFormat::RGB, 0x61);
   require(seeded_tensor_build.push(simaai::neat::TensorList{seeded_push_tensor}),
           "connected Graph seeded TensorList build should accept a later push");
-  auto seeded_tensor_out = seeded_tensor_build.pull(5000);
+  auto seeded_tensor_out = pull_sample(seeded_tensor_build, 5000);
   require(seeded_tensor_out.has_value(),
           "connected Graph seeded TensorList build produced no later output");
   seeded_tensor_build.stop();
@@ -75,7 +90,7 @@ RUN_TEST("graph_migration_phase3_public_source_build_test", [] {
       simaai::neat::sample_from_tensors(simaai::neat::TensorList{seeded_push_tensor});
   require(seeded_sample_build.push(simaai::neat::Sample{later_sample}),
           "connected Graph seeded Sample build should accept a later push");
-  auto seeded_sample_out = seeded_sample_build.pull(5000);
+  auto seeded_sample_out = pull_sample(seeded_sample_build, 5000);
   require(seeded_sample_out.has_value(),
           "connected Graph seeded Sample build produced no later output");
   seeded_sample_build.stop();
@@ -105,17 +120,16 @@ RUN_TEST("graph_migration_phase3_public_source_build_test", [] {
 
   simaai::neat::Run cv_run = cv_app.build();
   const cv::Mat cv_frame(24, 32, CV_8UC3, cv::Scalar(7, 31, 59));
-  require(cv_run.push(std::vector<cv::Mat>{cv_frame}),
-          "connected Graph default cv::Mat push should succeed");
-  auto cv_out = cv_run.pull(5000);
+  require(cv_run.push(as_tensors(cv_frame)), "connected Graph default cv::Mat push should succeed");
+  auto cv_out = pull_sample(cv_run, 5000);
   require(cv_out.has_value(), "connected Graph default cv::Mat push produced no output");
   cv_run.stop();
 
   simaai::neat::Run seeded_cv_build = cv_app.build(std::vector<cv::Mat>{cv_frame});
   const cv::Mat later_cv_frame(24, 32, CV_8UC3, cv::Scalar(19, 73, 127));
-  require(seeded_cv_build.push(std::vector<cv::Mat>{later_cv_frame}),
+  require(seeded_cv_build.push(as_tensors(later_cv_frame)),
           "connected Graph seeded cv::Mat build should accept a later push");
-  auto seeded_cv_out = seeded_cv_build.pull(5000);
+  auto seeded_cv_out = pull_sample(seeded_cv_build, 5000);
   require(seeded_cv_out.has_value(), "connected Graph seeded cv::Mat build produced no output");
   seeded_cv_build.stop();
 
@@ -132,7 +146,9 @@ RUN_TEST("graph_migration_phase3_public_source_build_test", [] {
   require(!cv_graph_tensors.empty(),
           "connected Graph::run(cv::Mat) default path produced no tensors");
 #endif
+}
 
+void spliced_and_ambiguous_custom_sources() {
   simaai::neat::Graph fragment_source;
   fragment_source.custom("videotestsrc num-buffers=3 is-live=false pattern=white ! "
                          "video/x-raw,format=RGB,width=32,height=24,framerate=1/1",
@@ -146,7 +162,7 @@ RUN_TEST("graph_migration_phase3_public_source_build_test", [] {
   spliced.add(std::move(fragment_sink));
 
   simaai::neat::Run spliced_run = spliced.build();
-  auto spliced_out = spliced_run.pull(5000);
+  auto spliced_out = pull_sample(spliced_run, 5000);
   require(spliced_out.has_value(), "public Graph add(Graph) build produced no sample");
   require(spliced_out->kind != simaai::neat::SampleKind::Unknown,
           "public Graph add(Graph) build returned unknown sample");
@@ -178,7 +194,15 @@ RUN_TEST("graph_migration_phase3_public_source_build_test", [] {
   require_contains(pull_error.message, "no unambiguous default output",
                    "ambiguous output diagnostic should name default output ambiguity");
   ambiguous_output_run.stop();
+}
 
+void ambiguous_input_is_refused() {
+  simaai::neat::Graph sink_a;
+  sink_a.add(simaai::neat::nodes::Output());
+  simaai::neat::Graph sink_b;
+  sink_b.add(simaai::neat::nodes::Output());
+  const simaai::neat::Tensor push_tensor =
+      make_color_tensor(32, 24, simaai::neat::ImageSpec::PixelFormat::RGB, 0x5A);
   simaai::neat::Graph input_a;
   input_a.add(simaai::neat::nodes::Input());
   simaai::neat::Graph input_b;
@@ -199,4 +223,15 @@ RUN_TEST("graph_migration_phase3_public_source_build_test", [] {
   }
   require(push_threw, "ambiguous connected Graph input should fail closed");
   ambiguous_input_run.stop();
+}
+
+} // namespace
+
+RUN_TEST("graph_migration_phase3_public_source_build_test", [] {
+  if (!sima_test::on_dataflow()) {
+    custom_source_builds();
+    spliced_and_ambiguous_custom_sources();
+  }
+  pushed_builds();
+  ambiguous_input_is_refused();
 });

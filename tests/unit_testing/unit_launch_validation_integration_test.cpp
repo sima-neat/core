@@ -4,7 +4,7 @@
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 #include <opencv2/imgcodecs.hpp>
@@ -51,6 +51,7 @@ void require_pipeline_shape(const simaai::neat::NeatError& error, const std::str
 
 RUN_TEST(
     "unit_launch_validation_integration_test", ([] {
+      sima_test::select_backend();
       using namespace simaai::neat;
       const cv::Mat input(8, 8, CV_8UC3, cv::Scalar(17, 31, 47));
 

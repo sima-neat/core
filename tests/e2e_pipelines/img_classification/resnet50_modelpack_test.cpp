@@ -11,6 +11,7 @@
 #include "asset_utils.h"
 #include "cli_utils.h"
 #include "rtsp_port_utils.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 #include <opencv2/imgcodecs.hpp>
@@ -583,9 +584,11 @@ static simaai::neat::Tensor run_direct_infer(const simaai::neat::Model& model, c
 static void require_output_heap(const simaai::neat::Tensor& tensor,
                                 simaai::scheduler::client::dma::HeapKind expected) {
   namespace dma = simaai::scheduler::client::dma;
-  require(tensor.storage && tensor.storage->kind == simaai::neat::StorageKind::GstSample &&
-              tensor.storage->holder,
+  require(sima_test::keeps_device_memory(tensor),
           "placement check requires the original zero-copy output");
+  if (sima_test::on_dataflow()) {
+    return; // no GstSample that tells its heap; the caller checks the result
+  }
   auto* sample = static_cast<GstSample*>(tensor.storage->holder.get());
   auto* buffer = gst_sample_get_buffer(sample);
   const int memory_index =
@@ -845,6 +848,7 @@ int main(int argc, char** argv) {
       "n01443537_goldfish.JPEG";
   constexpr int kGoldfishId = 1; // ILSVRC2012 0-based index for "goldfish"
 
+  sima_test::select_backend();
   const bool default_no_args = (argc <= 1);
   const bool use_goldfish = sima_test::has_flag(argc, argv, "--goldfish") || default_no_args;
   const bool only_direct = sima_test::has_flag(argc, argv, "--only-direct");

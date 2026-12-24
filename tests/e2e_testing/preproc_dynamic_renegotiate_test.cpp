@@ -9,6 +9,8 @@
 
 #include "e2e_pipelines/e2e_utils.h"
 #include "gst/GstHelpers.h"
+#include "support/backend_selection.h"
+#include "support/pull_sample.h"
 #include "test_utils.h"
 #include "pipeline/runtime/RunInternal.h"
 
@@ -179,7 +181,10 @@ int main() {
   try {
     using namespace simaai::neat;
 
-    require(simaai::neat::element_exists("neatkernelrunner"),
+    // On GStreamer a new size renegotiates the caps, which is counted and shown in the Preproc's
+    // config. A customer sees the outputs, which both backends must give.
+    const bool gstreamer = !sima_test::on_dataflow();
+    require(!gstreamer || simaai::neat::element_exists("neatkernelrunner"),
             "Missing SIMA preproc plugin (neatkernelrunner).");
 
     fs::path root = find_repo_root();
@@ -336,12 +341,12 @@ int main() {
         const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
                                    deadline - std::chrono::steady_clock::now())
                                    .count();
-        Sample outs = run.pull_samples(static_cast<int>(std::max<int64_t>(1, remaining)));
-        for (auto& out : outs) {
+        if (auto out =
+                sima_test::pull_sample(run, static_cast<int>(std::max<int64_t>(1, remaining)))) {
           const std::string label = "candidate#" + std::to_string(inspected);
           inspected++;
-          if (output_matches_image(img, out, label, false)) {
-            return std::move(out);
+          if (output_matches_image(img, *out, label, false)) {
+            return std::move(*out);
           }
           std::cerr << "[DRAIN] preproc: ignoring non-matching queued output while waiting for "
                     << img.name << "\n";
@@ -352,23 +357,26 @@ int main() {
     };
 
     require(run.push(TensorList{make_rgb_tensor(images[0].rgb)}), "preproc: first push failed");
-    Sample outs1 = run.pull_samples(5000);
-    require(outs1.size() == 1, "preproc: expected one output sample");
-    Sample out1 = std::move(outs1.front());
-    check_image(images[0], out1);
-    require(run_internal::input_stats(run).renegotiations == 0,
-            "preproc: unexpected renegotiation on first frame");
+    const auto out1 = sima_test::pull_sample(run, 5000);
+    require(out1.has_value() && !sima_test::pull_sample(run, 0).has_value(),
+            "preproc: expected one output sample");
+    check_image(images[0], *out1);
+    std::string input_fmt0;
+    if (gstreamer) {
+      require(run_internal::input_stats(run).renegotiations == 0,
+              "preproc: unexpected renegotiation on first frame");
 
-    require(preproc->config_path().empty(),
-            "preproc: standalone config_path should be empty with typed processcvu payloads");
-    const json* cfg0_ptr = preproc->config_json();
-    require(cfg0_ptr != nullptr, "preproc: config json missing");
-    const json cfg0 = *cfg0_ptr;
-    const int input_w0 = json_input_width(cfg0);
-    const int input_h0 = json_input_height(cfg0);
-    const std::string input_fmt0 = json_string(cfg0, "input_img_type");
-    require(input_w0 > 0 && input_h0 > 0, "preproc: invalid input dims in json");
-    require(!input_fmt0.empty(), "preproc: missing input_img_type in json");
+      require(preproc->config_path().empty(),
+              "preproc: standalone config_path should be empty with typed processcvu payloads");
+      const json* cfg0_ptr = preproc->config_json();
+      require(cfg0_ptr != nullptr, "preproc: config json missing");
+      const json cfg0 = *cfg0_ptr;
+      const int input_w0 = json_input_width(cfg0);
+      const int input_h0 = json_input_height(cfg0);
+      input_fmt0 = json_string(cfg0, "input_img_type");
+      require(input_w0 > 0 && input_h0 > 0, "preproc: invalid input dims in json");
+      require(!input_fmt0.empty(), "preproc: missing input_img_type in json");
+    }
 
     std::uint64_t expected_reneg = 0;
     for (size_t i = 1; i < images.size(); ++i) {
@@ -378,6 +386,9 @@ int main() {
               "preproc: push new size #2 failed");
 
       (void)pull_matching_image(images[i], 5000);
+      if (!gstreamer) {
+        continue;
+      }
 
       expected_reneg++;
       require(wait_for_reneg(run, expected_reneg, 1000),
@@ -394,10 +405,10 @@ int main() {
               "preproc: input_img_type changed on dims-only renegotiation");
     }
 
-    require(run_internal::input_stats(run).renegotiations == expected_reneg,
+    require(!gstreamer || run_internal::input_stats(run).renegotiations == expected_reneg,
             "preproc: unexpected renegotiation count");
 
-    {
+    if (gstreamer) { // the format, too, is read back from the config
       PreprocOptions fmt_opt = pre_opt;
 
       Graph p2;

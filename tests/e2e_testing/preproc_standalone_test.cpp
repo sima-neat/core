@@ -5,6 +5,7 @@
 #include "support/legacy_input_memory_policy.h"
 
 #include "gst/GstHelpers.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 #include <neat.h>
 #include <gstsimaaitensorbuffer_meta.h>
@@ -222,6 +223,8 @@ void dynamic_preproc(const std::string& mode, bool benchmark) {
 
 int main(int argc, char** argv) {
   try {
+    sima_test::select_backend();
+    const bool gstreamer = !sima_test::on_dataflow();
     std::string mode = "native";
     bool dynamic = false, benchmark_dynamic = false;
     for (int i = 1; i < argc; ++i) {
@@ -237,7 +240,7 @@ int main(int argc, char** argv) {
     }
     setenv("SIMA_CORE_COMPACT_METADATA", mode == "compact" ? "1" : "0", 1);
     setenv("SIMA_GST_RUN_INSERT_BOUNDARIES", "0", 1);
-    require(simaai::neat::element_exists("neatkernelrunner"),
+    require(!gstreamer || simaai::neat::element_exists("neatkernelrunner"),
             "Missing SIMA preproc plugin (neatkernelrunner).");
 
     if (dynamic) {
@@ -304,8 +307,8 @@ int main(int argc, char** argv) {
 
     auto run = p.build(simaai::neat::TensorList{tensor_rgb}, run_opt);
     std::cerr << "[preproc pipeline] " << p.last_pipeline() << "\n";
-    require(p.last_pipeline().find("neatkernelrunner") != std::string::npos &&
-                p.last_pipeline().find("neatprocesscvu") == std::string::npos,
+    require(!gstreamer || (p.last_pipeline().find("neatkernelrunner") != std::string::npos &&
+                           p.last_pipeline().find("neatprocesscvu") == std::string::npos),
             "Preproc did not select the default Runtime execution route");
     simaai::neat::TensorList outs;
     std::optional<simaai::neat::Sample> held;
@@ -332,31 +335,32 @@ int main(int argc, char** argv) {
               "Preproc Sample timing mismatch");
       outs = simaai::neat::tensors_from_sample(result);
       require(outs.size() == 1, "Preproc output count");
-      const auto& storage = outs.front().storage;
-      require(storage && storage->kind == simaai::neat::StorageKind::GstSample && storage->holder,
-              "Preproc lost zero-copy owner");
-      auto* buffer = gst_sample_get_buffer(static_cast<GstSample*>(storage->holder.get()));
-      std::string error;
-      auto publication = simaai::gst::tensor_buffer_publication(buffer, &error);
-      if (bool(publication) != (mode == "compact") || !outs.front().semantic.preprocess) {
-        std::cerr << "[preproc metadata] iteration=" << i << " compact=" << bool(publication)
-                  << " geometry=" << bool(outs.front().semantic.preprocess)
-                  << " canonical=" << simaai::gst::tensor_buffer_has_canonical_meta(buffer)
-                  << " error=" << error << "\n";
-        if (auto* legacy_meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta")) {
-          gchar* text = gst_structure_to_string(gst_custom_meta_get_structure(legacy_meta));
-          std::cerr << "[preproc dynamic] " << (text ? text : "") << "\n";
-          g_free(text);
+      require(sima_test::keeps_device_memory(outs.front()), "Preproc lost zero-copy owner");
+      if (gstreamer) {
+        const auto& storage = outs.front().storage;
+        auto* buffer = gst_sample_get_buffer(static_cast<GstSample*>(storage->holder.get()));
+        std::string error;
+        auto publication = simaai::gst::tensor_buffer_publication(buffer, &error);
+        if (bool(publication) != (mode == "compact") || !outs.front().semantic.preprocess) {
+          std::cerr << "[preproc metadata] iteration=" << i << " compact=" << bool(publication)
+                    << " geometry=" << bool(outs.front().semantic.preprocess)
+                    << " canonical=" << simaai::gst::tensor_buffer_has_canonical_meta(buffer)
+                    << " error=" << error << "\n";
+          if (auto* legacy_meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta")) {
+            gchar* text = gst_structure_to_string(gst_custom_meta_get_structure(legacy_meta));
+            std::cerr << "[preproc dynamic] " << (text ? text : "") << "\n";
+            g_free(text);
+          }
         }
-      }
-      require(error.empty() && bool(publication) == (mode == "compact"),
-              "Preproc publication mode");
-      const auto* frame = simaai::gst::tensor_buffer_frame_metadata(buffer, &error);
-      require(error.empty() && bool(frame) == (mode == "compact"),
-              "Preproc frame publication mode");
-      if (frame) {
-        require(frame->preprocess && !gst_buffer_get_custom_meta(buffer, "GstSimaMeta"),
-                "Preproc full compact facts missing");
+        require(error.empty() && bool(publication) == (mode == "compact"),
+                "Preproc publication mode");
+        const auto* frame = simaai::gst::tensor_buffer_frame_metadata(buffer, &error);
+        require(error.empty() && bool(frame) == (mode == "compact"),
+                "Preproc frame publication mode");
+        if (frame) {
+          require(frame->preprocess && !gst_buffer_get_custom_meta(buffer, "GstSimaMeta"),
+                  "Preproc full compact facts missing");
+        }
       }
       require(outs.front().semantic.preprocess &&
                   outs.front().semantic.preprocess->original_width == img.cols &&

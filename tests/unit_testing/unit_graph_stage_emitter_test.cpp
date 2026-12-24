@@ -7,7 +7,7 @@
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/TensorCore.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 #include <atomic>
@@ -191,6 +191,7 @@ void release_stage(const std::shared_ptr<StreamState>& state) {
 } // namespace
 
 RUN_TEST("unit_graph_stage_emitter_test", [] {
+  sima_test::select_backend();
   // A finite source can finish while an asynchronous stage still owns accepted work. The graph
   // output must remain open until that stage drains and forwards every sample.
   {

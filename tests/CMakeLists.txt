@@ -348,6 +348,33 @@ foreach(test
     stage_routing_regression_test)
   list(APPEND SIMANEAT_GSTREAMER_ONLY_TESTS ${test} graph_migration_legacy_${test})
 endforeach()
+# These are about GStreamer itself, so each is one GStreamer row too. What a customer uses of the same
+# paths has its own rows on Dataflow, named here where that is not evident.
+list(APPEND SIMANEAT_GSTREAMER_ONLY_TESTS
+  # The graph is made of GStreamer elements (custom(), VideoConvert), and the elements are the subject.
+  open_input_caps_error_regression_test       # a caps failure inside a custom fragment
+  stress_graph_lifecycle_test                 # videotestsrc and videoconvert, built and stopped
+  unit_graph_sink_segment_error_test          # a fragment that ends in its own sink element
+  unit_framestream_test                       # a source fragment read through set_tensor_callback
+  file_read_test                              # filesrc, jpegdec and imagefreeze fragments
+  mjpeg_422_decode_e2e_test                   # a jpegenc fragment; the GstVideoMeta of its output
+  decoder_quality_compare_test                # neatdecoder against GStreamer's software decoder
+  h265_decode_resnet50_e2e_test               # a parser fragment, read through pad probes
+  # The launch string and the properties of the elements in it.
+  graph_naming_pipeline_integration_test
+  output_appsink_policy_test
+  unit_gst_parse_launch_audit_test
+  unit_launch_validation_integration_test
+  unit_realtime_source_queue_test
+  # The errors, objects and threads behind a GStreamer Run.
+  graph_rtsp_lifecycle_regression_test        # the RTSP server's signals and pad probes
+  stress_run_try_push_holder_race_test        # push_holder() takes a GstBuffer
+  unit_graph_build_ownership_test             # who unrefs elements, pads and buses
+  unit_graph_stage_emitter_test               # the stage runtime of the internal graph API
+  unit_inputappsrc_stop_race_test             # the appsrc input worker
+  unit_plugin_failure_messages_test           # the texts of failing elements
+  hybrid_graph_rtsp_resnet50_tput_test        # the internal graph API behind an RTSP server
+)
 
 # ------------------------------------------------------------------------------
 # Helper: add strict test executable + ctest entry
@@ -1878,6 +1905,7 @@ add_pipeline_test(kernel_runner_public_cast_test
   ARGS native LOCK_ACCELERATOR)
 target_link_libraries(kernel_runner_public_cast_test PRIVATE SimaScheduler::frontend)
 set_tests_properties(kernel_runner_public_cast_test PROPERTIES LABELS "strict;e2e;runtime;kernel-runner")
+# Compact metadata is published on a GstBuffer, so these two rows are the GStreamer backend's.
 foreach(mode compact)
   simaneat_add_test(NAME kernel_runner_public_preproc_${mode}_test COMMAND preproc_standalone_test ${mode})
   simaneat_append_ctest_env(kernel_runner_public_preproc_${mode}_test)
@@ -1887,6 +1915,8 @@ foreach(mode compact)
   simaneat_append_ctest_env(kernel_runner_public_cast_${mode}_test)
   set_tests_properties(kernel_runner_public_cast_${mode}_test PROPERTIES
     TIMEOUT 60 LABELS "strict;e2e;runtime;kernel-runner" RESOURCE_LOCK "accelerator-device")
+  set_property(TEST kernel_runner_public_preproc_${mode}_test kernel_runner_public_cast_${mode}_test
+    APPEND PROPERTY ENVIRONMENT "SIMA_TEST_BACKEND=gstreamer")
 endforeach()
 
 set_tests_properties(detessdequant_output_pool_test PROPERTIES
@@ -3386,6 +3416,11 @@ if (NOT resnet50_modelpack_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
     NAME resnet50_modelpack_direct
     COMMAND resnet50_modelpack_test --goldfish --only-direct --memory-policy
   )
+  # The heap behind an output is read from its GstSample, which a Dataflow Run does not give.
+  simaneat_add_test(
+    NAME resnet50_modelpack_direct_gstreamer
+    COMMAND resnet50_modelpack_test --goldfish --only-direct --memory-policy
+  )
   simaneat_add_test(
     NAME resnet50_modelpack_jpeg
     COMMAND resnet50_modelpack_test --goldfish --only-jpeg
@@ -3395,11 +3430,17 @@ if (NOT resnet50_modelpack_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
     COMMAND resnet50_modelpack_test --goldfish --only-rtsp
   )
 
-  foreach(test resnet50_modelpack_direct resnet50_modelpack_jpeg resnet50_modelpack_rtsp)
+  foreach(test resnet50_modelpack_direct resnet50_modelpack_direct_gstreamer
+      resnet50_modelpack_jpeg resnet50_modelpack_rtsp)
     set_property(TEST ${test} APPEND PROPERTY LABELS "e2e;img_classification")
     set_property(TEST ${test} APPEND PROPERTY RESOURCE_LOCK "accelerator-device")
   endforeach()
   append_pipeline_test_env(resnet50_modelpack_direct)
+  append_pipeline_test_env(resnet50_modelpack_direct_gstreamer)
+  set_property(TEST resnet50_modelpack_direct_gstreamer APPEND PROPERTY LABELS "gstreamer")
+  set_property(TEST resnet50_modelpack_direct_gstreamer
+    APPEND PROPERTY ENVIRONMENT "SIMA_TEST_BACKEND=gstreamer" "SIMA_RTSP_PORT_BASE=8557"
+  )
   append_pipeline_test_env(resnet50_modelpack_jpeg)
   append_pipeline_test_env(resnet50_modelpack_rtsp)
   set_property(TEST resnet50_modelpack_direct
@@ -3740,6 +3781,7 @@ foreach(test
     model_unique_names_test
     model_execution_plan_test
     resnet50_modelpack_direct
+    resnet50_modelpack_direct_gstreamer
     resnet50_modelpack_jpeg
     resnet50_modelpack_rtsp
     h265_rtsp_resnet50_e2e_test
@@ -4082,6 +4124,9 @@ target_link_libraries(unit_sima_plugins_test PRIVATE SimaScheduler::frontend)
 # async_stream_test pushes queue_depth (50) frames before its first pull, with Output max_buffers =
 # 8: on Dataflow the one link holds max(queue_depth, max_buffers) = 50 messages, the deeper of
 # GStreamer's input queue and appsink (DataflowGraphCompiler.cpp, derive_config).
+# Some tests are both: what a customer uses, and what GStreamer alone has (launch strings, custom
+# fragments, elements, caps counters, GstBuffer metadata). The second part stands in the test behind
+# sima_test::on_dataflow() and runs in the _gstreamer twin, which runs the first part too.
 if (SIMANEAT_DATAFLOW_LINKED)
   foreach(_h0_test
       graph_migration_phase1_graph_api_surface_test
@@ -4101,7 +4146,17 @@ if (SIMANEAT_DATAFLOW_LINKED)
       stress_run_async_pressure_test
       async_stream_test
       rtsp_reconnect_test
-      unit_input_metadata_admission_test)
+      unit_input_metadata_admission_test
+      graph_migration_phase3_public_source_build_test
+      kernel_runner_public_cast_test
+      model_execution_plan_test
+      preproc_dynamic_renegotiate_test
+      preproc_standalone_test
+      stage_chain_cache_admission_test
+      unit_encoded_sample_test
+      unit_graph_build_input_strategy_test
+      unit_graph_last_pipeline_regression_test
+      unit_inputstream_dynamic_policy_matrix_test)
     if (NOT TEST ${_h0_test} OR NOT TARGET ${_h0_test})
       continue()
     endif()

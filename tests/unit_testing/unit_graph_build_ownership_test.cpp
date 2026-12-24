@@ -7,7 +7,7 @@
 #include "pipeline/graph/internal/GraphTestHooks.h"
 #include "pipeline/internal/sima/KernelStageRecipe.h"
 #include "pipeline/internal/sima/StaticSpecBuilders.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 #include "support/legacy_input_memory_policy.h"
 
@@ -232,6 +232,7 @@ void cold_rejection_releases_graph_and_recipe(bool reject_output_span,
 } // namespace
 
 RUN_TEST("unit_graph_build_ownership_test", ([] {
+           sima_test::select_backend();
            // This tests cold ownership, not full platform/provider startup. Use the
            // supported manual-init profile, then retain Core metadata/element setup.
            g_setenv("SIMA_ALLOW_GST_INIT", "1", TRUE);

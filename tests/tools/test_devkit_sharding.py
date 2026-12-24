@@ -183,7 +183,8 @@ def test_fixtures_are_prepared_only_for_selected_tests(monkeypatch):
         'SIMA_RF_DETR_BACKBONE_TAR': '/fixtures/rf_detr_small_w8a16_w16a16_backbone_mpk.tar.gz',
         'SIMA_RF_DETR_DECODER_TAR': '/fixtures/rf_detr_small_w8a16_w16a16_decoder_mpk.tar.gz',
     }
-    for name in ('model_inputs_stamp_test', 'model_inputs_stamp_test_dataflow'):
+    for name in ('model_inputs_stamp_test', 'model_inputs_stamp_test_dataflow',
+                 'model_inputs_stamp_test_gstreamer'):
         calls.clear()
         env = {}
         partitioner.prepare_selected_fixtures([name], env, '/tmp')

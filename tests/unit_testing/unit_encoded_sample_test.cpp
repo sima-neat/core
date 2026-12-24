@@ -8,6 +8,8 @@
 #include "gst/GstInit.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
+#include "support/backend_selection.h"
+#include "support/pull_sample.h"
 #include "test_utils.h"
 #include "support/legacy_input_memory_policy.h"
 
@@ -143,10 +145,17 @@ int main() {
       zero_copy_opt.output_memory = simaai::neat::OutputMemory::ZeroCopy;
       Run zero_copy_run = roundtrip.build(Sample{h264_sample}, zero_copy_opt);
       require(zero_copy_run.push(Sample{h264_sample}), "encoded zero-copy roundtrip push failed");
-      std::optional<Sample> pulled = zero_copy_run.pull(1000);
+      std::optional<Sample> pulled = sima_test::pull_sample(zero_copy_run, 1000);
       require(pulled.has_value(), "encoded zero-copy roundtrip pull timed out");
-      require_encoded_holder_sample(*pulled, EncodedSpec::Codec::H264,
-                                    "encoded zero-copy roundtrip");
+      if (sima_test::on_dataflow()) {
+        require(pulled->tensors.size() == 1U &&
+                    pulled->tensors.front().semantic.encoded.has_value() &&
+                    pulled->tensors.front().semantic.encoded->codec == EncodedSpec::Codec::H264,
+                "encoded zero-copy roundtrip changed the codec");
+      } else {
+        require_encoded_holder_sample(*pulled, EncodedSpec::Codec::H264,
+                                      "encoded zero-copy roundtrip");
+      }
     }
 
     {
@@ -163,7 +172,7 @@ int main() {
       owned_opt.output_memory = simaai::neat::OutputMemory::Owned;
       Run owned_run = roundtrip.build(Sample{h264_sample}, owned_opt);
       require(owned_run.push(Sample{h264_sample}), "encoded owned roundtrip push failed");
-      std::optional<Sample> pulled = owned_run.pull(1000);
+      std::optional<Sample> pulled = sima_test::pull_sample(owned_run, 1000);
       require(pulled.has_value(), "encoded owned roundtrip pull timed out");
       require(pulled->tensors.size() == 1U, "encoded owned output should expose one tensor");
       require(pulled->tensors.front().storage != nullptr, "encoded owned output missing storage");
@@ -200,7 +209,7 @@ int main() {
       Run run = roundtrip.build(Sample{attributed}, owned_opt);
 
       require(run.push(Sample{attributed}), "attributed encoded Sample push failed");
-      const std::optional<Sample> with_attributes = run.pull(1000);
+      const std::optional<Sample> with_attributes = sima_test::pull_sample(run, 1000);
       require(with_attributes.has_value(), "attributed encoded Sample pull timed out");
       require(with_attributes->attributes == attributed.attributes,
               "Graph/Run owned encoded roundtrip must preserve Sample attributes");
@@ -208,10 +217,15 @@ int main() {
       Sample without_attributes = h264_sample;
       without_attributes.attributes.clear();
       require(run.push(Sample{without_attributes}), "attribute-free encoded Sample push failed");
-      const std::optional<Sample> without = run.pull(1000);
+      const std::optional<Sample> without = sima_test::pull_sample(run, 1000);
       require(without.has_value(), "attribute-free encoded Sample pull timed out");
       require(without->attributes.empty(),
               "attribute-free frame must not inherit attributes from the previous frame");
+    }
+
+    // The rest is GStreamer's own: a buffer pool behind an appsrc, holders, fakesink fragments.
+    if (sima_test::on_dataflow()) {
+      return 0;
     }
 
     {

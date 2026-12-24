@@ -5,7 +5,7 @@
 #include "pipeline/NeatError.h"
 #include "pipeline/graph/internal/GraphBuildInternal.h"
 #include "gst/internal/GstLaunchBindings.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 #include <gst/gst.h>
@@ -37,6 +37,7 @@ private:
 
 RUN_TEST(
     "unit_gst_parse_launch_audit_test", ([] {
+      sima_test::select_backend();
       using namespace simaai::neat;
       gst_init_once();
 

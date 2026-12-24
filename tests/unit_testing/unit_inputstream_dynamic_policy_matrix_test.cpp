@@ -6,7 +6,7 @@
 #include "nodes/io/Input.h"
 #include "pipeline/Graph.h"
 #include "pipeline/runtime/RunInternal.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 #include "support/legacy_input_memory_policy.h"
 
@@ -92,7 +92,7 @@ RUN_TEST("unit_inputstream_dynamic_policy_matrix_test", ([] {
              Run run = graph.build(std::vector<cv::Mat>{make_bgr(16, 16)}, run_opt);
              (void)run.run(std::vector<cv::Mat>{make_bgr(16, 16)}, 1000);
              (void)run.run(std::vector<cv::Mat>{make_bgr(48, 48)}, 1000);
-             require(wait_for_reneg(run, 1, 1000),
+             require(sima_test::on_dataflow() || wait_for_reneg(run, 1, 1000),
                      "bounded dynamic: expected renegotiation up to max bounds");
 
              bool threw = false;
@@ -110,8 +110,9 @@ RUN_TEST("unit_inputstream_dynamic_policy_matrix_test", ([] {
            }
 
            // 2) Elastic mode: default guard applied, growth allowed under guard and blocked above
-           // guard.
-           {
+           // guard. On Dataflow a frame stays within the declared bound or, without one, the
+           // seed's.
+           if (!sima_test::on_dataflow()) {
              sima_test::ScopedEnvVar elastic_mb("SIMA_INPUTSTREAM_ELASTIC_MAX_MB", "1");
 
              InputOptions src_opt;
@@ -146,8 +147,8 @@ RUN_TEST("unit_inputstream_dynamic_policy_matrix_test", ([] {
              require(threw_guard, "elastic mode: expected byte-guard failure for oversized frame");
            }
 
-           // 3) caps_override path: deterministic renegotiation block reason.
-           {
+           // 3) caps_override path: deterministic renegotiation block reason. Caps are GStreamer's.
+           if (!sima_test::on_dataflow()) {
              InputOptions src_opt;
              src_opt.payload_type = simaai::neat::PayloadType::Image;
              src_opt.format = simaai::neat::FormatTag::BGR;

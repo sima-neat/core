@@ -10,7 +10,8 @@
 #include "pipeline/Graph.h"
 #include "pipeline/runtime/RunCore.h"
 #include "runtime_test_utils.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
+#include "support/pull_sample.h"
 #include "test_utils.h"
 
 #include <string>
@@ -75,7 +76,8 @@ void seedless_named_build_clears_stale_value() {
   require(g.last_pipeline().empty(),
           "seedless: last_pipeline() kept a stale string: " + g.last_pipeline());
   require(run.push("image", TensorList{seed_tensor()}), "seedless: push failed");
-  require(run.pull("out", 5000).has_value(), "seedless: pull timed out: " + run.last_error());
+  require(sima_test::pull_sample(run, "out", 5000).has_value(),
+          "seedless: pull timed out: " + run.last_error());
   require(g.last_pipeline().empty(),
           "seedless: a later push must not fill last_pipeline(): " + g.last_pipeline());
 }
@@ -118,6 +120,9 @@ void named_sync_run_returns_output() {
   require(g.run(TensorList{seed_tensor()}).size() == 1U, "named sync run: tensor first");
   require(g.run(TensorList{seed_tensor()}).size() == 1U, "named sync run: tensor second");
   require(g.run(sample).size() == 1U, "named sync run: sample");
+  if (sima_test::on_dataflow()) {
+    return; // the internal sync Run below is GStreamer's
+  }
 
   Run run = g.build_seeded_internal(TensorList{seed_tensor()}, RunMode::Sync, RunOptions{});
   require(sima_test::throws_with([&] { (void)run.push("in", TensorList{seed_tensor()}); },
@@ -130,8 +135,10 @@ void named_sync_run_returns_output() {
 } // namespace
 
 RUN_TEST("unit_graph_last_pipeline_regression_test", ([] {
-           source_build_publishes_launch_string();
-           seedless_named_build_clears_stale_value();
-           multi_segment_build_reports_empty();
+           if (!sima_test::on_dataflow()) { // a Dataflow Run has no launch string
+             source_build_publishes_launch_string();
+             seedless_named_build_clears_stale_value();
+             multi_segment_build_reports_empty();
+           }
            named_sync_run_returns_output();
          }));

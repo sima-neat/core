@@ -8,6 +8,8 @@
 #include <simaai/scheduler/client/tensor_buffer.h>
 #include <simaai/scheduler/client/dma_memory.h>
 #include <gst/gst.h>
+#include "support/backend_selection.h"
+#include "support/pull_sample.h"
 #include "support/legacy_input_memory_policy.h"
 
 #include <algorithm>
@@ -46,6 +48,8 @@ void check(const Tensor& tensor, float value) {
 }
 // Read-only transport inspection: all preparation is performed by public Graph::build.
 void require_prepared_runners(Run& run, unsigned expected) {
+  if (sima_test::on_dataflow())
+    return; // no elements
   const auto core = run_internal::core(run);
   require(bool(core), "Run lost its Core owner");
   auto* pipeline = core->pipeline.stream.pipeline_handle();
@@ -79,9 +83,10 @@ void require_prepared_runners(Run& run, unsigned expected) {
 void require_publication(const Tensor& tensor, bool compact,
                          simaai::scheduler::client::dma::HeapKind expected =
                              simaai::scheduler::client::dma::HeapKind::MlaDms) {
+  require(sima_test::keeps_device_memory(tensor), "output lost its zero-copy owner");
+  if (sima_test::on_dataflow())
+    return; // no GstBuffer whose metadata could be published
   const auto& storage = tensor.storage;
-  require(storage && storage->kind == StorageKind::GstSample && storage->holder,
-          "output lost zero-copy GstSample owner");
   auto* buffer = gst_sample_get_buffer(static_cast<GstSample*>(storage->holder.get()));
   namespace dma = simaai::scheduler::client::dma;
   require(gst_buffer_n_memory(buffer) == 1, "A65 Cast output lost its single carrier");
@@ -174,13 +179,13 @@ void qualify_named_output_placement(bool compact, bool shared, bool auto_owned =
   options.output_memory = auto_owned ? OutputMemory::Auto : OutputMemory::ZeroCopy;
   auto run = graph.build(TensorList{input}, options);
   require(run.push("image", TensorList{input}), "named input push");
-  const auto output = run.pull_tensors("features", 5000);
-  const auto other = run.pull_tensors("other", 5000);
+  const auto output = run.pull("features", std::chrono::milliseconds(5000)).value();
+  const auto other = run.pull("other", std::chrono::milliseconds(5000)).value();
   require(output.size() == 1 && other.size() == 1, "named output counts");
   require_publication(output.front(), compact && queue_fragments == 0,
                       simaai::scheduler::client::dma::HeapKind::Cma);
   if (queue_fragments == 2) {
-    const auto queued = run.pull_tensors("queued_other", 5000);
+    const auto queued = run.pull("queued_other", std::chrono::milliseconds(5000)).value();
     require(queued.size() == 1, "queued fan-out output count");
     require_publication(queued.front(), false, simaai::scheduler::client::dma::HeapKind::Cma);
     check(queued.front(), 1.5F);
@@ -249,8 +254,11 @@ void qualify_bundle_output_placement(bool compact, CombinePolicy combine) {
   sample.frame_id = 7;
   sample.pts_ns = 7000;
   require(run.push("image", sample), "bundle input push");
-  const auto tensors = run.pull_tensors("0", 5000);
-  const auto other = run.pull_tensors("other", 5000);
+  // As a Sample: Run::pull(milliseconds) gives one tensor per combined branch, not every one.
+  const auto combined = sima_test::pull_sample(run, "0", 5000);
+  require(combined.has_value(), "aggregate Output pull timed out");
+  const auto tensors = tensors_from_sample(*combined);
+  const auto other = run.pull("other", std::chrono::milliseconds(5000)).value();
   require(tensors.size() == (combine == CombinePolicy::None ? 2U : 4U) && other.size() == 2U,
           "aggregate Output must preserve every tensor regardless of its label");
   for (const auto& tensor : tensors) {
@@ -526,6 +534,7 @@ void measure(Run& run, const std::string& mode, const MeasurementOptions& option
 
 int main(int argc, char** argv) {
   try {
+    sima_test::select_backend();
     const std::string mode = argc > 1 ? argv[1] : "native";
     require(mode == "native" || mode == "compact", "invalid metadata mode");
     MeasurementOptions measurement;
@@ -602,7 +611,8 @@ int main(int argc, char** argv) {
     // window is depth; actual provider pool credits can constrain overlap.
     options.queue_depth = static_cast<int>(std::max<std::size_t>(2, measurement.depth));
     auto run = graph.build(TensorList{make_input(1.0F)}, options);
-    require(graph.last_pipeline().find("neatkernelrunner") != std::string::npos,
+    require(sima_test::on_dataflow() ||
+                graph.last_pipeline().find("neatkernelrunner") != std::string::npos,
             "Graph did not select the default Runtime factory");
     require_prepared_runners(run, 1);
     std::optional<Tensor> held;
@@ -661,22 +671,23 @@ int main(int argc, char** argv) {
         }
       }
       check(result.front(), value);
-      const auto& storage = result.front().storage;
-      require(storage && storage->kind == StorageKind::GstSample && storage->holder,
-              "zero-copy output lost GstSample owner");
-      auto* sample = static_cast<GstSample*>(storage->holder.get());
-      auto* buffer = gst_sample_get_buffer(sample);
-      std::string error;
-      auto publication = simaai::gst::tensor_buffer_publication(buffer, &error);
-      require(error.empty(), "malformed output publication");
-      require(bool(publication) == (mode == "compact"), "unexpected publication mode");
-      const auto* frame = simaai::gst::tensor_buffer_frame_metadata(buffer, &error);
-      require(error.empty(), "malformed current-frame publication");
-      require(bool(frame) == (mode == "compact"),
-              "full compact frame negotiation did not take effect");
-      if (frame)
-        require(!gst_buffer_get_custom_meta(buffer, "GstSimaMeta"),
-                "full compact retained legacy dynamic metadata");
+      require(sima_test::keeps_device_memory(result.front()), "zero-copy output lost its owner");
+      if (!sima_test::on_dataflow()) {
+        const auto& storage = result.front().storage;
+        auto* sample = static_cast<GstSample*>(storage->holder.get());
+        auto* buffer = gst_sample_get_buffer(sample);
+        std::string error;
+        auto publication = simaai::gst::tensor_buffer_publication(buffer, &error);
+        require(error.empty(), "malformed output publication");
+        require(bool(publication) == (mode == "compact"), "unexpected publication mode");
+        const auto* frame = simaai::gst::tensor_buffer_frame_metadata(buffer, &error);
+        require(error.empty(), "malformed current-frame publication");
+        require(bool(frame) == (mode == "compact"),
+                "full compact frame negotiation did not take effect");
+        if (frame)
+          require(!gst_buffer_get_custom_meta(buffer, "GstSimaMeta"),
+                  "full compact retained legacy dynamic metadata");
+      }
       if (!held) {
         held = result.front();
         held_sample = output_sample;

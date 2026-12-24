@@ -11,6 +11,7 @@
 #include "dmabuf_test_utils.h"
 #include "resnet50_test_utils.h"
 #include "owned_output_test_utils.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 #include <algorithm>
@@ -538,6 +539,7 @@ void run_async(const std::string& model_path,
 
 int main() {
   try {
+    sima_test::select_backend();
     const std::string model_path = sima_test::resolve_resnet50_tar();
     require(!model_path.empty(),
             "ResNet50 model pack not found; set SIMA_MODEL_TAR or SIMA_RESNET50_TAR");

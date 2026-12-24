@@ -5,13 +5,14 @@
 #include "nodes/io/Input.h"
 #include "pipeline/Graph.h"
 #include "runtime_test_utils.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 #include "support/legacy_input_memory_policy.h"
 
 #include <opencv2/core.hpp>
 
 RUN_TEST("graph_naming_pipeline_integration_test", ([] {
+           sima_test::select_backend();
            using namespace simaai::neat;
 
            GraphOptions sopt;

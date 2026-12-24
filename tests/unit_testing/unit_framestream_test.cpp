@@ -1,5 +1,6 @@
 #include "pipeline/Graph.h"
 
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 #include <gst/gst.h>
@@ -11,6 +12,7 @@ using namespace simaai::neat::nodes;
 
 int main() {
   try {
+    sima_test::select_backend();
     simaai::neat::Graph p;
     p.custom("videotestsrc num-buffers=1", simaai::neat::InputRole::Source);
     p.add(VideoConvert());

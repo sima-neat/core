@@ -10,6 +10,7 @@
 #include "pipeline/EncodedSampleUtil.h"
 #include "pipeline/Graph.h"
 #include "pipeline/internal/InputStreamUtil.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 #include "support/legacy_input_memory_policy.h"
 
@@ -115,6 +116,7 @@ void race_graph_stop_with_sink_segment_watch() {
 
 int main() {
   try {
+    sima_test::select_backend();
     gst_init_once();
     check_acquired_pipeline_ref_outlives_stop();
     race_graph_stop_with_sink_segment_watch();

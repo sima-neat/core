@@ -17,6 +17,7 @@
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/Graph.h"
 #include "rtsp_port_utils.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 #include <algorithm>
@@ -450,6 +451,7 @@ static std::vector<Nv12Frame> decode_h264_file_frames(const std::filesystem::pat
 
 int main(int argc, char** argv) {
   try {
+    sima_test::select_backend();
     simaai::neat::gst_init_once();
 
     if (!simaai::neat::element_exists("rtspsrc") || !simaai::neat::element_exists("rtph264depay") ||

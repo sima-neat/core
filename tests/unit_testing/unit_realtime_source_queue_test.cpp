@@ -7,7 +7,7 @@
 #include "pipeline/Graph.h"
 #include "pipeline/runtime/RunCore.h"
 #include "pipeline/runtime/RunInternal.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 #include <gst/gst.h>
@@ -56,6 +56,7 @@ void check_queue(GstElement* pipeline, const char* name, guint buffers, guint by
 } // namespace
 
 RUN_TEST("unit_realtime_source_queue_test", ([] {
+           sima_test::select_backend();
            using namespace simaai::neat;
            for (const auto preset : {RunPreset::Realtime, RunPreset::Reliable}) {
              GraphOptions graph_options;

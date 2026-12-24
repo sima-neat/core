@@ -14,6 +14,7 @@
 
 #include "asset_utils.h"
 #include "cli_utils.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 #include <nlohmann/json.hpp>
@@ -24,6 +25,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <unordered_set>
 #include <iostream>
@@ -245,8 +247,12 @@ int main(int argc, char** argv) {
     simaai::neat::Model model(tar_gz);
 
     simaai::neat::RunOptions inspection_options;
-    inspection_options.startup_preflight = true; // execution_plan must override this.
+    inspection_options.startup_preflight = true;      // execution_plan must override this.
+    const bool gstreamer = !sima_test::on_dataflow(); // has elements and pads to observe
     auto inspected = [&](const auto& query, const std::string& label) {
+      if (!gstreamer) {
+        return parse_plan(query(), label);
+      }
       GraphObservation observation;
       const auto owned_plan = query();
       observation.verify_closed(false);
@@ -266,7 +272,10 @@ int main(int argc, char** argv) {
             "a seed shaped like the Model input should not change the plan");
 
     {
-      GraphObservation observation;
+      std::optional<GraphObservation> observation;
+      if (gstreamer) {
+        observation.emplace();
+      }
       simaai::neat::RunOptions execution_options;
       execution_options.startup_preflight = false;
       auto runner = model.build(seed, {}, execution_options);
@@ -280,11 +289,15 @@ int main(int argc, char** argv) {
                               *diag->build_plan, planned.at("model").at("name")),
                           "subsequent runner");
       };
-      require(prepared_plan() == planned, "inspection must match the next prepared graph");
+      require(!gstreamer || prepared_plan() == planned,
+              "inspection must match the next prepared graph");
       require(!runner.run(seed, 30000).empty(), "subsequent real model execution must succeed");
-      require(prepared_plan() == planned, "execution must retain the inspected prepared graph");
+      require(!gstreamer || prepared_plan() == planned,
+              "execution must retain the inspected prepared graph");
       runner.close();
-      observation.verify_closed(true);
+      if (observation) {
+        observation->verify_closed(true);
+      }
     }
 
     require(simaai::neat::ExecutionPlan{}.to_json(-1) == "{}",
@@ -304,6 +317,19 @@ int main(int argc, char** argv) {
       RunOptions run_options;
       run_options.output_memory = OutputMemory::ZeroCopy;
       auto run = graph.build(native_seed, run_options);
+      if (!gstreamer) { // no build plan to read the views from: the Model names them
+        const auto specs = native_model.output_specs();
+        const auto outputs = run.run(native_seed, 30000);
+        require(specs.size() > 1 && outputs.size() == specs.size(),
+                "MLA-only output must preserve every typed view instead of the raw carrier");
+        for (std::size_t i = 0; i < outputs.size(); ++i) {
+          require(outputs[i].dtype == TensorDType::Int8 && outputs[i].shape == specs[i].shape,
+                  "MLA-only output must preserve its native dtype and shape");
+        }
+        run.close();
+        std::cout << "[OK] model_execution_plan_test passed\n";
+        return 0;
+      }
       const auto core = run_internal::core(run);
       const auto diag = core->pipeline.stream.diag_ctx();
       require(diag && diag->build_plan && diag->build_plan->rendered_manifest,

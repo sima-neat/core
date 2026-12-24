@@ -4,7 +4,7 @@
 #include "pipeline/StageRun.h"
 #include "pipeline/internal/StageInputCacheIdentity.h"
 #include "pipeline/internal/PreprocTensor.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 
 #include <nlohmann/json.hpp>
 #include <opencv2/imgcodecs.hpp>
@@ -117,8 +117,10 @@ void check_executor_image_format(const std::string& archive, Model::Options opti
        {PreprocessColorFormat::Auto, PreprocessColorFormat::RGB, PreprocessColorFormat::BGR}) {
     options.preprocess.color_convert.input_format = hint;
     auto model = std::make_shared<Model>(archive, options);
-    graph::nodes::StageModelExecutor executor({.model = model, .do_mla = false});
-    for (const auto& image : {bgr_input, rgb_input}) {
+    // The executor belongs to the internal graph API, which GStreamer alone carries.
+    for (const auto& image :
+         sima_test::on_dataflow() ? TensorList{} : TensorList{bgr_input, rgb_input}) {
+      graph::nodes::StageModelExecutor executor({.model = model, .do_mla = false});
       std::vector<graph::StageOutMsg> outputs;
       executor.on_input({.sample = sample_from_tensors({image})}, outputs);
       require(outputs.size() == 1 && outputs[0].sample.tensor.has_value(),
@@ -183,6 +185,11 @@ RUN_TEST(
       options.nms_iou_threshold = 0.5F;
       options.top_k = 100;
       check_executor_image_format(archive, options);
+      if (sima_test::on_dataflow()) {
+        // From here on the subject is GStreamer's stage cache: its key and its compilations. The
+        // stage calls themselves are compared on both backends by unit_dataflow_stages_test.
+        return;
+      }
       Model model(archive, options);
 
       require(setenv("SIMA_GRAPH_BUILD_TIMING", "1", 1) == 0, "could not enable build diagnostic");

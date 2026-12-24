@@ -12,7 +12,8 @@
 #include "pipeline/graph/internal/GraphBuildInternal.h"
 #include "pipeline/internal/InputPolicy.h"
 #include "pipeline/runtime/ExecutionGraphPlan.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
+#include "support/pull_sample.h"
 #include "test_utils.h"
 #include "support/legacy_input_memory_policy.h"
 
@@ -125,8 +126,10 @@ void check_generic_rank_four_input() {
     input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
     Graph graph;
     graph.add(nodes::Input(input));
-    graph.custom("capsfilter caps=\"application/vnd.simaai.tensor,rank=(int)4,dim0=(int)1,"
-                 "dim1=(int)2,dim2=(int)3,dim3=(int)4\"");
+    if (!sima_test::on_dataflow()) { // the caps GStreamer negotiates for the shape
+      graph.custom("capsfilter caps=\"application/vnd.simaai.tensor,rank=(int)4,dim0=(int)1,"
+                   "dim1=(int)2,dim2=(int)3,dim3=(int)4\"");
+    }
     graph.add(nodes::Output());
     auto sample = [&] { return sample_from_tensors(TensorList{tensor}); };
     auto run = envelope ? graph.build(sample()) : graph.build(TensorList{tensor});
@@ -142,7 +145,7 @@ void check_generic_rank_four_input() {
     }
     require(envelope ? run.try_push(sample()) : run.try_push(TensorList{tensor}),
             "generic try_push must use the same rank contract");
-    require(run.pull(2000).has_value(), "generic try_push output missing");
+    require(sima_test::pull_sample(run, 2000).has_value(), "generic try_push output missing");
     run.close();
   }
 }

@@ -1,6 +1,7 @@
 // 4:2:2 MJPEG on hardware: the same solid-colour frame encoded as 4:2:2 and as 4:2:0 MJPEG
 // must decode zero-copy in the stream's own sampling (NV16 and NV12) with matching pixels.
 #include <neat.h>
+#include "support/backend_selection.h"
 #include <gst/gst.h>
 #include <gst/video/video.h>
 
@@ -15,12 +16,6 @@ using namespace simaai::neat;
 constexpr int kWidth = 640;
 constexpr int kHeight = 480;
 constexpr int kFrames = 3;
-
-void require(bool ok, const std::string& message) {
-  if (!ok) {
-    throw std::runtime_error(message);
-  }
-}
 
 struct Means {
   double y = 0, u = 0, v = 0;
@@ -94,6 +89,7 @@ Means decode(const std::string& raw_format, FormatTag source_format) {
 
 int main() {
   try {
+    sima_test::select_backend();
     const Means yuv422 = decode("Y42B", FormatTag::NV16);
     const Means yuv420 = decode("I420", FormatTag::NV12);
     std::cout << "4:2:2 Y/U/V=" << yuv422.y << "/" << yuv422.u << "/" << yuv422.v

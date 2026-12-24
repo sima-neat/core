@@ -4,7 +4,7 @@
 #include "graph_migration/common/phase3_graph_test_utils.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 #include "pipeline/runtime/RunInternal.h"
 
@@ -87,7 +87,9 @@ RUN_TEST("graph_migration_phase3_lifecycle_backpressure_test", [] {
     simaai::neat::RunOptions opt;
     opt.queue_depth = 1;
     opt.overflow_policy = simaai::neat::OverflowPolicy::DropIncoming;
-    auto app = slow_input_output_graph();
+    // The slow branch is a launch fragment, which GStreamer alone carries. On Dataflow the outputs
+    // that nobody pulls hold the branch.
+    auto app = sima_test::on_dataflow() ? input_output_graph() : slow_input_output_graph();
     simaai::neat::Run run = app.build(opt);
     bool saw_reject = false;
     for (int i = 0; i < 512; ++i) {

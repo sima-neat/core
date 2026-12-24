@@ -115,8 +115,8 @@ def partition(groups, weights):
     return [sorted(b) for b in bins]
 
 
-# (variable, Model Browser id, variant, CTest names that read it, each on Dataflow as well when it
-# has a <name>_dataflow). A package with components maps
+# (variable, Model Browser id, variant, CTest names that read it, each on the other backend
+# as well when it has a <name>_dataflow or a <name>_gstreamer). A package with components maps
 # each component to its own variable; one download prepares all of them. A component with '/' is
 # another file in the package ZIP.
 FIXTURES = (
@@ -162,7 +162,7 @@ def prepare_fixture(model_id, variant, output, components=()):
 
 def prepare_selected_fixtures(selected, env, output):
     """Prepare each fixture a selected test reads, unless its variables are already set."""
-    readers = {name.removesuffix('_dataflow') for name in selected}
+    readers = {name.removesuffix('_dataflow').removesuffix('_gstreamer') for name in selected}
     for target, model_id, variant, consumers in FIXTURES:
         if not consumers & readers:
             continue

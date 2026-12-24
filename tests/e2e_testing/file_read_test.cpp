@@ -4,6 +4,7 @@
 #include "nodes/sima/SimaDecode.h"
 
 #include "cli_utils.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 #include <opencv2/opencv.hpp>
@@ -307,6 +308,7 @@ static int run_video_frames(const std::string& video_path, int nframes) {
 
 int main(int argc, char** argv) {
   try {
+    sima_test::select_backend();
     frt_dbg_log("file_read_test: enter");
     if (frt_env_flag("SIMA_FILE_READ_TEST_DEBUG")) {
       std::cerr << "[DBG " << frt_now_ms() << "] argv:";

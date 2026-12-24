@@ -8,6 +8,7 @@
 #include "nodes/sima/SimaDecode.h"
 #include "gst/GstHelpers.h"
 #include "gst/GstInit.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 #include "support/legacy_input_memory_policy.h"
 
@@ -241,6 +242,7 @@ static void test_neatencoder_dynamic_caps() {
 
 int main() {
   try {
+    sima_test::select_backend();
     simaai::neat::gst_init_once();
 
     bool ran_any = false;

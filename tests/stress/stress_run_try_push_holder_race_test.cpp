@@ -1,7 +1,7 @@
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "pipeline/Graph.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 #include "support/legacy_input_memory_policy.h"
 
@@ -30,6 +30,7 @@ int clamp_iters(int value) {
 } // namespace
 
 RUN_TEST("stress_run_try_push_holder_race_test", ([] {
+           sima_test::select_backend();
            using namespace simaai::neat;
 
            const int iters = clamp_iters(env_int("SIMA_STRESS_ITERS", 200));

@@ -7,7 +7,7 @@
 #include "pipeline/NeatError.h"
 #include "pipeline/Graph.h"
 #include "runtime_test_utils.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 #include <gst/app/gstappsink.h>
@@ -113,6 +113,7 @@ void check_preparing_client_shutdown(simaai::neat::RtspServerHandle& handle,
 } // namespace
 
 RUN_TEST("graph_rtsp_lifecycle_regression_test", ([] {
+           sima_test::select_backend();
            using namespace simaai::neat;
            namespace fs = std::filesystem;
 

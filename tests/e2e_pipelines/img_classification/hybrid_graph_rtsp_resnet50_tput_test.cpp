@@ -22,6 +22,7 @@
 #include "asset_utils.h"
 #include "cli_utils.h"
 #include "rtsp_port_utils.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 #include <algorithm>
@@ -449,6 +450,7 @@ static Top1Result argmax_from_sample(const simaai::neat::Sample& sample) {
 
 int main(int argc, char** argv) {
   try {
+    sima_test::select_backend();
     std::cout.setf(std::ios::unitbuf);
     if (!simaai::neat::element_exists("appsrc") || !simaai::neat::element_exists("appsink") ||
         !simaai::neat::element_exists("rtspsrc") || !simaai::neat::element_exists("rtph264depay") ||

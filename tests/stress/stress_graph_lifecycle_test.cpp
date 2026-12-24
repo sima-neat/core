@@ -2,7 +2,7 @@
 #include "nodes/common/Output.h"
 #include "nodes/common/VideoConvert.h"
 #include "pipeline/Graph.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 #include <algorithm>
@@ -26,6 +26,7 @@ int clamp_iters(int value) {
 } // namespace
 
 RUN_TEST("stress_graph_lifecycle_test", [] {
+  sima_test::select_backend();
   const int iters = clamp_iters(env_int("SIMA_STRESS_ITERS", 100));
 
   for (int i = 0; i < iters; ++i) {

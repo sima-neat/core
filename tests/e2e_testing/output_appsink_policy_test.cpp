@@ -1,5 +1,6 @@
 #include "pipeline/Graph.h"
 
+#include "support/backend_selection.h"
 #include "test_utils.h"
 
 #include <chrono>
@@ -11,6 +12,7 @@ using namespace simaai::neat::nodes;
 
 int main() {
   try {
+    sima_test::select_backend();
     // Explicit one-buffer policy: latest frame, no clock sync.
     {
       simaai::neat::Graph p;

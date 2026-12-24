@@ -8,7 +8,7 @@
 #include "pipeline/NeatError.h"
 #include "pipeline/runtime/RunCore.h"
 #include "pipeline/runtime/RunInternal.h"
-#include "test_main.h"
+#include "support/backend_selection.h"
 #include "test_utils.h"
 #include "support/legacy_input_memory_policy.h"
 
@@ -132,6 +132,7 @@ void reject_then_stop_pending_work() {
 } // namespace
 
 RUN_TEST("unit_inputappsrc_stop_race_test", ([] {
+           sima_test::select_backend();
            for (int i = 0; i < 5; ++i)
              reject_then_stop_pending_work();
          }));
