@@ -2409,6 +2409,14 @@ RUN_TEST(
                         "its frame size changed mid-stream from the 1280x720 frames this Run was "
                         "built for.") != std::string::npos,
                 "camera ends: back at another size: " + resized.code + " " + resized.message);
+        // Of a graph that GStreamer does not run, the hint is to build it again.
+        const auto again = pipeline_internal::DataflowRemedy::BuildAgain;
+        PullError rebuilt;
+        (void)runtime::dataflow_camera_pull_failure(decoder_size, 1280, 720, kH264, "Run::pull",
+                                                    rebuilt, again);
+        require(rebuilt.message.find("Hint: Build the Graph again") != std::string::npos &&
+                    size_change.message.find("GStreamer") != std::string::npos,
+                "camera ends: another size, and what to do: " + rebuilt.message);
         PullError silent;
         require(ended(m::Fault::UdpSilent, 3, 4000, silent) == PullStatus::Closed &&
                     silent.code == error_codes::kRtspConnectionFailed &&

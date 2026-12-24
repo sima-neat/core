@@ -38,6 +38,8 @@ enum class DataflowRemedy : unsigned char {
   BackendOrFirmware,
   /// A deprecated Run form called on the Dataflow backend: it works on the GStreamer backend.
   DeprecatedForm,
+  /// A Run that no longer fits what its cameras give, of a graph that runs on this backend alone.
+  BuildAgain,
 };
 
 // What the Dataflow backend does not carry. Empty `subject`: nothing, the answer of a planner that

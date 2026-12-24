@@ -185,7 +185,9 @@ struct DataflowMatchConfig {
     std::optional<std::chrono::milliseconds> reuse;
     std::size_t item = 0; ///< with a Model: which of its inputs (DataflowModelRoute::inputs)
     std::vector<std::int64_t> shape; ///< of that input, as Model::input_specs() states it
-    bool image = false;              ///< with a Model: it gives images, which `model` prepares
+    /// With a Model, of images that `model` prepares: their Input, the Preproc, an Output.
+    std::vector<std::shared_ptr<Node>> images;
+    std::string from_text; ///< with a Model: the Input or the camera, for messages
     bool of_camera() const {
       return from == From::Frames || from == From::Model;
     }
@@ -197,6 +199,10 @@ struct DataflowMatchConfig {
   std::vector<Branch> branches;
   std::vector<std::size_t> outputs;                ///< DataflowRunConfig::outputs
   std::shared_ptr<const DataflowModelRoute> model; ///< null: an Output's match
+  /// Of `model`: its nodes (an Input, the stages, the Outputs) and the Graph's options, to plan it
+  /// again for its cameras' frames once they are connected (plan_dataflow_match_model).
+  std::vector<std::shared_ptr<Node>> model_route;
+  GraphOptions graph_options;
 
   /// A Combine of what is pushed. Nothing drops on the way into its match, so the k-th items of
   /// its branches belong together. A camera drops: its Combine is a match of equal capture times.

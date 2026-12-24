@@ -27,11 +27,15 @@ std::string dataflow_backend_action(DataflowRemedy remedy) {
   if (remedy == DataflowRemedy::DeprecatedForm) {
     return std::string("The deprecated form works on the GStreamer backend: ") + kSelectGStreamer;
   }
+  if (remedy == DataflowRemedy::BuildAgain) {
+    return "Build the Graph again: the new Run takes the frames as the camera gives them now.";
+  }
   std::string action =
       std::string("To run this program on the GStreamer backend, ") + kSelectGStreamer;
   switch (remedy) {
   case DataflowRemedy::Backend:
   case DataflowRemedy::DeprecatedForm:
+  case DataflowRemedy::BuildAgain:
     break;
   case DataflowRemedy::BackendOrFirmware:
     action += " Or select the Kernels firmware on the board (package simaai-kernels-firmware) "

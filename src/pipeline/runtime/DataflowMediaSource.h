@@ -608,16 +608,17 @@ dataflow_local_camera_on_event(std::shared_ptr<pipeline_internal::SourceEvents> 
 //                                       decorates its sources' close
 //                                       (RunCore::graph_pipeline_completed), a linear Run's not
 //                                       (InputStream's source close detail is handed as it is)
-//   Resized (back at another size)      Error: the mid-stream size change
+//   Resized (back at another size)      Error: the mid-stream size change, whose hint is `resized`
 //   dataflow_camera_pull_failure
 //                                       gives, from the `width` x `height` the Run was built for
 //   a stream that stopped being carried Error: the code dataflow_camera_pull_failure gives it for
 //   (media::Failure::InvalidStream:     the camera's `codec`, PullError::source the label,
 //   no keyframe, units too large, a     message "<where>: RTSP source <label>: <the fault's text>"
 //   format not carried)
-PullStatus dataflow_camera_end(DataflowCameraEnd& end, std::uint32_t width, std::uint32_t height,
-                               DataflowCameraConfig::Codec codec, const std::string& where,
-                               bool graph_run, PullError& out);
+PullStatus dataflow_camera_end(
+    DataflowCameraEnd& end, std::uint32_t width, std::uint32_t height,
+    DataflowCameraConfig::Codec codec, const std::string& where, bool graph_run, PullError& out,
+    pipeline_internal::DataflowRemedy resized = pipeline_internal::DataflowRemedy::Backend);
 
 // Whether a camera Output's first end answer (`end`, from dataflow_camera_end) stops its Run:
 // Run::running() as GStreamer's, by the Run's shape (`graph_run`, DataflowRunConfig::graph_run).
@@ -643,9 +644,10 @@ bool dataflow_camera_end_stops_run(bool graph_run, PullStatus end);
 // the `width` x `height` the Run was built for; a JPEG the decoder refuses (its chroma, its
 // sampling) misconfig.media_format; the decoder's failures codec.decode_failed; the rest the row's
 // code.
-PullStatus dataflow_camera_pull_failure(const simaai::dataflow::Error& error, std::uint32_t width,
-                                        std::uint32_t height, DataflowCameraConfig::Codec codec,
-                                        const std::string& where, PullError& out);
+PullStatus dataflow_camera_pull_failure(
+    const simaai::dataflow::Error& error, std::uint32_t width, std::uint32_t height,
+    DataflowCameraConfig::Codec codec, const std::string& where, PullError& out,
+    pipeline_internal::DataflowRemedy resized = pipeline_internal::DataflowRemedy::Backend);
 
 // A camera of a component (one Session) as a failed pull names it: its codec and its RtspSource's
 // and DecodeOp's operator indices, which a failure's Error::op names.

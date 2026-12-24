@@ -191,7 +191,7 @@ std::optional<MatchMistake> model_build_mistake(const MatchSubject& model,
 }
 
 MatchMistake images_not_prepared(const ModelInputUse& use, const std::string& format) {
-  return shape(use.text() + " takes a ready tensor, and " + quoted(use.from) + " gives " + format +
+  return shape(use.text() + " takes a ready tensor, and " + use.from + " gives " + format +
                    " images",
                "set preprocess.kind = InputKind::Image (and the statistics the model was trained "
                "with) to let the Model prepare them");
@@ -199,7 +199,7 @@ MatchMistake images_not_prepared(const ModelInputUse& use, const std::string& fo
 
 MatchMistake images_into_tensor(const ModelInputUse& use, const std::string& takes,
                                 std::span<const std::string> images) {
-  return shape(quoted(use.from) + " gives images, and " + use.text() + " is " + takes,
+  return shape(use.from + " gives images, and " + use.text() + " is " + takes,
                "connect it to an image input: " + quoted_list(images));
 }
 
@@ -210,7 +210,7 @@ MatchMistake no_images(const MatchSubject& model) {
 }
 
 MatchMistake images_undeclared(const ModelInputUse& use) {
-  return shape("Input " + quoted(use.from) +
+  return shape("Input " + use.from +
                    " does not say whether it gives images or ready "
                    "tensors, and " +
                    use.text() + " takes either",
@@ -219,8 +219,7 @@ MatchMistake images_undeclared(const ModelInputUse& use) {
 
 MatchMistake images_of_other_format(const ModelInputUse& use, const std::string& set,
                                     const std::string& format) {
-  return shape(use.text() + " is set to " + set + " images, and " + quoted(use.from) + " gives " +
-                   format,
+  return shape(use.text() + " is set to " + set + " images, and " + use.from + " gives " + format,
                "leave preprocess.color_convert.input_format unset: each input then takes its own");
 }
 
@@ -234,8 +233,8 @@ MatchMistake images_refused(const ModelInputUse& use, std::string fact) {
   while (fact.ends_with('.')) {
     fact.pop_back();
   }
-  return shape(use.text() + " cannot take the images of " + quoted(use.from) + ": " + fact,
-               "change the InputOptions, or the Model's preprocess options (input_max_width and "
+  return shape(use.text() + " cannot take the images of " + use.from + ": " + fact,
+               "change the images, or the Model's preprocess options (input_max_width and "
                "input_max_height say the largest image)");
 }
 

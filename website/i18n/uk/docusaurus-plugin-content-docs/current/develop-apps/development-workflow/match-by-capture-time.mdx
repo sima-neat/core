@@ -324,6 +324,86 @@ scores = run.pull_result("scores", 1000)
 - **Передавайте тензори в `TensorMemory::DSP`**: модель читає їх без копіювання. Тензор у пам’яті CPU під час push відхиляється.
 - Щоб передати всі входи разом, без часу, використовуйте `Model::build` і не задавайте `match_within`.
 
+### Доручіть моделі підготовку зображень {#model-images}
+
+Вхід такої моделі може приймати й зображення: кадри камери або зображення, які ви передаєте через push в `Input`, що оголошує `format`, `width` і `height`. Модель готує їх згідно з `Model::Options::preprocess` для розміру й типу цього входу. Інші входи, як і раніше, приймають готові тензори.
+
+Ця програма знаходить у кадрах камери об’єкти, які називає текст. Два тензори тексту передаються один раз і використовуються для кожного кадру:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+Model::Options images;
+images.preprocess.kind = InputKind::Image;
+images.preprocess.preset = NormalizePreset::COCO_YOLO; // as the model was trained
+Model detector(package, images);
+
+constexpr auto any_age = std::chrono::milliseconds::max();
+Model::RouteOptions route;
+route.match_within = 0ms; // one camera: no other time to compare
+route.reuse_last = {{"text_embeddings", any_age}, {"prompt_mask", any_age}};
+const Graph detect = detector.graph(route);
+
+CameraInputOptions camera_options;
+camera_options.camera_name = "cam0";
+const auto frames = nodes::Output("images"); // the name of the model's input
+
+Graph app;
+app.connect(nodes::CameraInput(camera_options), frames).connect(frames, detect);
+app.connect(nodes::Input("text_embeddings"), detect);
+app.connect(nodes::Input("prompt_mask"), detect);
+app.connect(detect, nodes::Output("objects"));
+Run run = app.build();
+
+// embeddings, mask: tensors in TensorMemory::DSP. Time 0 is before every frame.
+run.push("text_embeddings", {stamped(embeddings, 0)});
+run.push("prompt_mask", {stamped(mask, 0)});
+const Result<TensorList> objects = run.pull("objects", 1000ms);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+images = pyneat.ModelOptions()
+images.preprocess.kind = pyneat.InputKind.Image
+images.preprocess.preset = pyneat.NormalizePreset.COCO_YOLO  # as the model was trained
+detector = pyneat.Model(package, images)
+
+route = pyneat.ModelRouteOptions()
+route.match_within_ms = 0  # one camera: no other time to compare
+route.reuse_last = {"text_embeddings": None, "prompt_mask": None}
+detect = detector.graph(route)
+
+camera_options = pyneat.CameraInputOptions()
+camera_options.camera_name = "cam0"
+frames = pyneat.nodes.output("images")  # the name of the model's input
+
+app = pyneat.Graph()
+app.connect(pyneat.nodes.camera_input(camera_options), frames).connect(frames, detect)
+app.connect(pyneat.nodes.input("text_embeddings"), detect)
+app.connect(pyneat.nodes.input("prompt_mask"), detect)
+app.connect(detect, pyneat.nodes.output("objects"))
+run = app.build()
+
+# Time 0 is before every frame.
+dsp = pyneat.TensorMemory.DSP
+run.push("text_embeddings", [stamped(embeddings, 0, memory=dsp)])
+run.push("prompt_mask", [stamped(mask, 0, memory=dsp)])
+objects = run.pull_result("objects", 1000)
+```
+
+</CodeTab>
+</CodeTabs>
+
+- **Один `preprocess` діє для всіх входів зображень.** Не задавайте `color_convert.input_format` та ширину й висоту в `resize`: тоді кожен вхід приймає формат власних зображень і має власний розмір.
+- **Повільна модель пропускає кадри.** Поки вона працює, перед нею чекають лише найновіші кадри кожної камери: їх `CameraInputOptions::queue_depth`, за замовчуванням 2, а для камери IP один. Старіші відкидаються.
+- **Повільна програма отримує застарілі результати**, бо вони чекають на неї: `OutputOptions::Latest()` за такою моделлю відхиляється. Якщо важливий лише найновіший, зберігайте останній результат, який `run.on_output("objects", callback)` передає вам у власному потоці.
+- **Зображення, яке ви передаєте, має розмір, оголошений його `Input`**, і міститься в `TensorMemory::DSP`: модель читає його без копіювання, а зображення іншого розміру під час push відхиляється.
+- Кадр, що надійшов до першого елемента входу з `reuse_last`, результату не дає.
+- Результат має час захоплення та `frame_id` свого кадру. Як `Sample` він не має тривалості: `duration_ns` дорівнює -1.
+
 ## Читайте результат за назвою гілки
 
 `result["cloud"]` — це елемент гілки `cloud`. Для іншої назви генерується виняток `std::out_of_range` (у Python — `KeyError`), текст якого перелічує гілки. Список, тобто `*result` у C++ і `result.value()` у Python, містить елементи в тому порядку, у якому ви під’єднали гілки.
@@ -432,6 +512,7 @@ run = app.build()
 | Вхід, камера або її модель | до 16 |
 | Кожен вхід і моделі за ним, якщо в зіставленні є модель за входом | до `queue_depth` + 3 × кількість етапів цієї моделі, щонайменше 16 |
 | Камера з частотою понад 30 кадрів за секунду або її модель | до 32 |
+| Камера перед моделлю, усі інші входи якої є в `reuse_last` | до 2 |
 | Гілка з `reuse_last`, елементи якої не більші за 4 KiB | до 256 |
 
 Частота кадрів — це та, яку вказано в параметрах камери або в її потоці. Камера, що не вказує частоти, вважається повільною.
@@ -458,6 +539,8 @@ its rate x (how old the slow branch's items are when they arrive + the time betw
 | --- | --- | --- |
 | 1920x1080 NV12 | 50 MB | 100 MB |
 | 3840x2160 NV12 | 199 MB | 398 MB |
+
+Перед моделлю, усі інші входи якої є в `reuse_last`, камера потребує 6 MB для 1920x1080 і 25 MB для 3840x2160.
 
 Кадри входу рахуються так само: кількість збережених елементів із таблиці вище, помножена на розмір одного кадру. Для 1920x1080 BGR і 16 елементів це 100 MB. Кожне збільшення `queue_depth` на одиницю додає до трьох кадрів.
 
@@ -486,12 +569,13 @@ its rate x (how old the slow branch's items are when they arrive + the time betw
 
 - **Її немає під час збірки**: `Graph::build` завершується з власною помилкою камери, також коли для камери задано `reconnect_interval_sec`.
 - **Вона зникла під час роботи програми**: камера IP під’єднується знову згідно зі своїми параметрами, а pull, час очікування якого вичерпано, називає її гілку. `run.poll_source_event()` повідомляє про стан камери.
+- **Вона повернулася з іншим розміром кадру**: pull завершується з помилкою `misconfig.pipeline_shape`. Зберіть граф знову, щоб приймати новий розмір.
 - **Вона завершилася остаточно**: коли отримано її останні результати, `Output` закривається. Помилка має власний код камери, а її повідомлення починається з гілки: `"frames" ended: RTSP source ...`.
 
 ## Обмеження цієї версії
 
 - Гілкою не може бути закодований потік камери, кілька камер, об’єднаних в одну модель, або модель за іншою моделлю. `Graph::build` їх відхиляє й пояснює причину.
-- [Входи моделі](#model-inputs) зіставляються з того, що ви передаєте через push. Спершу отримайте через pull кадри камери або результати іншої моделі, а потім передайте їх з їхнім штампом.
+- [Входи моделі](#model-inputs) зіставляються з кадрів камер і з того, що ви передаєте через push. Спершу отримайте через pull результати іншої моделі, а потім передайте їх з їхнім штампом.
 - Результати моделі з кількома входами не можуть бути гілкою зіставлення. Отримайте їх через pull і передайте через push у вхід зіставлення з їхнім штампом.
 - Камера не може бути водночас у зіставленні та у зв’язку `GraphLinkPolicy::RealtimeLatestByStream` того самого графа.
 - Якщо результати моделі камери надходять також до окремого `Output`, отримуйте через pull і їх: якщо він заповнений, модель зупиняється, а з нею і гілка зіставлення.

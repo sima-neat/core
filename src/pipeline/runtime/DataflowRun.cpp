@@ -1768,9 +1768,10 @@ private:
     if (ended) {
       const DataflowDecodedFrame& frame =
           dataflow_camera_layout(*cameras_[k], static_cast<std::uint32_t>(ended->source));
-      const PullStatus end = dataflow_camera_end(
-          *camera_ends_[k][ended->source], frame.width, frame.height,
-          config_.cameras[k]->chains[ended->source].codec, where, /*graph_run=*/false, answer);
+      const PullStatus end =
+          dataflow_camera_end(*camera_ends_[k][ended->source], frame.width, frame.height,
+                              config_.cameras[k]->chains[ended->source].codec, where,
+                              /*graph_run=*/false, answer, resized());
       const std::string prefix = where + ": ";
       const std::size_t at = answer.message.find(prefix);
       const std::string why = at == std::string::npos ? answer.message // GStreamer's lost camera
@@ -1798,7 +1799,7 @@ private:
                : config_.cameras[k]->chains[own_chain(k, o).value_or(0U)].codec;
     return dataflow_camera_end(end_of(k, o, camera), camera ? camera->frame.width : 0U,
                                camera ? camera->frame.height : 0U, codec, where, config_.graph_run,
-                               answer);
+                               answer, resized());
   }
 
   // Output `o`'s answer when its camera ended (output_end), and Run::running() as GStreamer's by
@@ -1855,12 +1856,21 @@ private:
 
   // What a pull of `camera`'s Session that gave `error` returns, its PullError in `failed`; `of`:
   // the camera it is about, or kMerged.
-  static PullStatus camera_failure(const DataflowCameraRun& camera, const df::Error& error,
-                                   std::uint32_t of, const std::string& where, PullError& failed) {
+  PullStatus camera_failure(const DataflowCameraRun& camera, const df::Error& error,
+                            std::uint32_t of, const std::string& where, PullError& failed) const {
     const DataflowDecodedFrame& frame = dataflow_camera_layout(camera, of);
     return dataflow_camera_pull_failure(error, frame.width, frame.height,
                                         dataflow_camera_codec(camera.cameras, of, error), where,
-                                        failed);
+                                        failed, resized());
+  }
+  // What to do when a camera's frames get another size: GStreamer runs no match by capture time.
+  pipeline_internal::DataflowRemedy resized() const {
+    const bool by_time = std::ranges::any_of(config_.matched, [](const auto& component) {
+      return std::ranges::count(component.matches, CombinePolicy::None,
+                                &DataflowMatchConfig::policy) != 0;
+    });
+    return by_time ? pipeline_internal::DataflowRemedy::BuildAgain
+                   : pipeline_internal::DataflowRemedy::Backend;
   }
   PullStatus camera_failed(PullError failed, PullError* err) {
     if (err) {

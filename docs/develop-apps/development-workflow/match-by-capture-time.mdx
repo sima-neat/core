@@ -324,6 +324,86 @@ scores = run.pull_result("scores", 1000)
 - **Push tensors in `TensorMemory::DSP`**: the model reads them without a copy. A push refuses a tensor in CPU memory.
 - To push all inputs together, without times, use `Model::build` and leave `match_within` unset.
 
+### Let the model prepare images {#model-images}
+
+An input of such a model can also take images: the frames of a camera, or the images you push into an `Input` that declares `format`, `width` and `height`. The model prepares them as `Model::Options::preprocess` says, for the size and type of that input. The other inputs take ready tensors as before.
+
+This program finds the objects that a text names, in the frames of a camera. The two tensors of the text are pushed once and used for every frame:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+Model::Options images;
+images.preprocess.kind = InputKind::Image;
+images.preprocess.preset = NormalizePreset::COCO_YOLO; // as the model was trained
+Model detector(package, images);
+
+constexpr auto any_age = std::chrono::milliseconds::max();
+Model::RouteOptions route;
+route.match_within = 0ms; // one camera: no other time to compare
+route.reuse_last = {{"text_embeddings", any_age}, {"prompt_mask", any_age}};
+const Graph detect = detector.graph(route);
+
+CameraInputOptions camera_options;
+camera_options.camera_name = "cam0";
+const auto frames = nodes::Output("images"); // the name of the model's input
+
+Graph app;
+app.connect(nodes::CameraInput(camera_options), frames).connect(frames, detect);
+app.connect(nodes::Input("text_embeddings"), detect);
+app.connect(nodes::Input("prompt_mask"), detect);
+app.connect(detect, nodes::Output("objects"));
+Run run = app.build();
+
+// embeddings, mask: tensors in TensorMemory::DSP. Time 0 is before every frame.
+run.push("text_embeddings", {stamped(embeddings, 0)});
+run.push("prompt_mask", {stamped(mask, 0)});
+const Result<TensorList> objects = run.pull("objects", 1000ms);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+images = pyneat.ModelOptions()
+images.preprocess.kind = pyneat.InputKind.Image
+images.preprocess.preset = pyneat.NormalizePreset.COCO_YOLO  # as the model was trained
+detector = pyneat.Model(package, images)
+
+route = pyneat.ModelRouteOptions()
+route.match_within_ms = 0  # one camera: no other time to compare
+route.reuse_last = {"text_embeddings": None, "prompt_mask": None}
+detect = detector.graph(route)
+
+camera_options = pyneat.CameraInputOptions()
+camera_options.camera_name = "cam0"
+frames = pyneat.nodes.output("images")  # the name of the model's input
+
+app = pyneat.Graph()
+app.connect(pyneat.nodes.camera_input(camera_options), frames).connect(frames, detect)
+app.connect(pyneat.nodes.input("text_embeddings"), detect)
+app.connect(pyneat.nodes.input("prompt_mask"), detect)
+app.connect(detect, pyneat.nodes.output("objects"))
+run = app.build()
+
+# Time 0 is before every frame.
+dsp = pyneat.TensorMemory.DSP
+run.push("text_embeddings", [stamped(embeddings, 0, memory=dsp)])
+run.push("prompt_mask", [stamped(mask, 0, memory=dsp)])
+objects = run.pull_result("objects", 1000)
+```
+
+</CodeTab>
+</CodeTabs>
+
+- **One `preprocess` serves every image input.** Leave `color_convert.input_format` and the width and height of `resize` unset: each input then takes the format of its own images and has its own size.
+- **A slow model skips frames.** While it works, only the newest frames of each camera wait in front of it: `CameraInputOptions::queue_depth` of them, 2 by default, and one of an IP camera. Older ones are dropped.
+- **A slow program gets old results**, because they wait for it: `OutputOptions::Latest()` is refused behind such a model. When only the newest counts, keep the last result that `run.on_output("objects", callback)` gives you on its own thread.
+- **A pushed image has the size its `Input` declares**, and is in `TensorMemory::DSP`: the model reads it without a copy, and a push of another size is refused.
+- A frame that comes before the first item of an input in `reuse_last` gives no result.
+- A result has the capture time and the `frame_id` of its frame. As a `Sample` it has no duration: `duration_ns` is -1.
+
 ## Read a result by branch name
 
 `result["cloud"]` is the item of the branch `cloud`. Another name throws `std::out_of_range` (Python: `KeyError`), and the text lists the branches. The list, `*result` in C++ and `result.value()` in Python, holds the items in the order you connected the branches.
@@ -432,6 +512,7 @@ A match keeps some items of each branch while it waits for the others:
 | An input, a camera or its model | up to 16 |
 | Every input, and the models behind them, in a match with a model behind an input | up to `queue_depth` + 3 x the stages of that model, at least 16 |
 | A camera above 30 frames per second, or its model | up to 32 |
+| A camera in front of a model whose other inputs are all in `reuse_last` | up to 2 |
 | A branch of `reuse_last` with items of at most 4 KiB | up to 256 |
 
 The frame rate is the one the camera's options or its stream state. A camera that states none counts as a slow one.
@@ -458,6 +539,8 @@ The items of a match stay in the buffers of the input or camera that delivered t
 | --- | --- | --- |
 | 1920x1080 NV12 | 50 MB | 100 MB |
 | 3840x2160 NV12 | 199 MB | 398 MB |
+
+In front of a model whose other inputs are all in `reuse_last`, a camera needs 6 MB for 1920x1080 and 25 MB for 3840x2160.
 
 An input's frames count the same way: the items kept, from the table above, times the size of one frame. For 1920x1080 BGR and 16 items that is 100 MB. Each step of `queue_depth` adds up to three more frames.
 
@@ -486,12 +569,13 @@ A camera of a match behaves as it does without one:
 
 - **It is not there at the build**: `Graph::build` fails with the camera's own error, also when the camera has `reconnect_interval_sec` set.
 - **It is lost while the program runs**: an IP camera reconnects as its options say, and a pull that times out names its branch. `run.poll_source_event()` reports the camera.
+- **It comes back with another frame size**: the pull fails with `misconfig.pipeline_shape`. Build the graph again to take the new size.
 - **It ends for good**: once its last results are pulled, the `Output` is closed. The error has the camera's own code, and its message starts with the branch: `"frames" ended: RTSP source ...`.
 
 ## Limits in this version
 
 - A branch is not a camera's encoded stream, cameras joined into one model, or a model behind another model. `Graph::build` refuses them and says why.
-- The [inputs of a model](#model-inputs) are matched from what you push. Pull a camera's frames or another model's results first, and push them with their stamp.
+- The [inputs of a model](#model-inputs) are matched from cameras and from what you push. Pull another model's results first, and push them with their stamp.
 - The results of a model of several inputs are not a branch of a match. Pull them, and push them into an input of the match with their stamp.
 - A camera cannot be in a match and also in a `GraphLinkPolicy::RealtimeLatestByStream` link of the same graph.
 - When the results of a camera's model also go to an `Output` of their own, pull that one too: a full one stops the model, and with it the match's branch.

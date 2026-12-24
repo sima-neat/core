@@ -8,7 +8,8 @@
 //   what a pull says  the silent branch by its name; the branch whose end ended the match
 //   a camera away     lost and back: the match goes on; not there at the build: its error
 //   a Model           with --model, and nothing else then: a frame and the Model's result of it,
-//                     its boxes or its heads (one record), of the YOLOv8 package in SIMA_YOLO_TAR
+//                     its boxes or its heads (one record), of the YOLOv8 package in SIMA_YOLO_TAR;
+//                     a slow program that keeps the last result Run::on_output gives has a new one
 //
 // The camera is decoded, so it runs where the decoder is. Registered twice: the rows without a
 // Model, and --model as an end-to-end test, which fails without its package.
@@ -37,6 +38,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -360,6 +362,30 @@ void a_model_behind_the_camera(const std::string& package, bool decoded,
           "a Bundle of the frame and its result");
 }
 
+void a_slow_program(const std::string& package) {
+  Model::Options options;
+  options.preprocess.kind = InputKind::Image;
+  options.preprocess.color_convert.input_format = PreprocessColorFormat::NV12;
+  const Model model(package, options);
+  t::ScriptServer server(camera_that(film));
+  Graph app;
+  app.connect(camera(server.url("/camera")), model);
+  app.connect(model, nodes::Output("objects", OutputOptions::EveryFrame(1)));
+  std::mutex mutex;
+  std::int64_t newest = 0; // of the last result: when its frame was captured
+  Run run = app.build();
+  run.on_output("objects", [&](const TensorList& objects) {
+    const std::lock_guard lock(mutex);
+    newest = captured(objects.front());
+  });
+  for (int k = 0; k < 2; ++k) {
+    const std::int64_t busy_since = now_ns();
+    std::this_thread::sleep_for(3s);
+    const std::lock_guard lock(mutex);
+    require(newest > busy_since + 1'000'000'000, "a result of a frame captured meanwhile");
+  }
+}
+
 } // namespace
 
 RUN_BACKEND_TEST(
@@ -370,6 +396,7 @@ RUN_BACKEND_TEST(
         require(!package.empty(), "--model needs a YOLOv8 package");
         a_model_behind_the_camera(package, /*decoded=*/true, {.match_within = 0ms});
         a_model_behind_the_camera(package, /*decoded=*/false, {.match_within = 0ms});
+        a_slow_program(package);
         for (const CombinePolicy policy : {CombinePolicy::ByFrame, CombinePolicy::ByPts}) {
           a_model_behind_the_camera(package, /*decoded=*/true, {.combine_policy = policy});
         }

@@ -1222,7 +1222,7 @@ struct ComponentPlan {
     run->matched = std::make_unique<DataflowMatchRun>();
     add_dataflow_matches(
         run->matched.get(), net, config, config.matched[*planned.matched], ports,
-        [this](const DataflowMatchConfig::Branch& branch) {
+        [this](const DataflowMatchConfig& match, const DataflowMatchConfig::Branch& branch) {
           const std::size_t k = branch.source;
           // The camera's rate, as its options or its stream state it (describe_chain).
           const bool fast = run->chains[k].framerate_milli > 30'000U;
@@ -1230,8 +1230,10 @@ struct ComponentPlan {
           if (branch.from == DataflowMatchConfig::From::Model) {
             return DataflowMatchSource{results[k].from, &results[k].spec, results[k].link, hold};
           }
+          // In front of a Model one frame waits, the newest: one that waits longer is only older.
           return DataflowMatchSource{frames_out[k], &specs[k].frames,
-                                     frames_link(planned.chains[k], kWaiting), hold};
+                                     frames_link(planned.chains[k], match.model ? 1U : kWaiting),
+                                     hold, &run->layouts.layouts[run->layouts.of[k]]};
         });
   }
 

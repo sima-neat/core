@@ -74,7 +74,7 @@ std::optional<MatchMistake> model_build_mistake(const MatchSubject& model,
 struct ModelInputUse {
   MatchSubject model;
   std::string input;
-  std::string from; ///< the Input or the camera
+  std::string from; ///< the Input, quoted, or the camera's node
   std::string text() const {
     return "input \"" + input + "\" of " + model.text();
   }

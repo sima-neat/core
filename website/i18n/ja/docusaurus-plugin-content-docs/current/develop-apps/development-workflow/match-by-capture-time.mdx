@@ -324,6 +324,86 @@ scores = run.pull_result("scores", 1000)
 - **`TensorMemory::DSP` のテンソルを push してください。**モデルはコピーせずに読み取ります。CPU メモリのテンソルは push で拒否されます。
 - 時刻を使わずにすべての入力をまとめて push するには、`match_within` を設定せずに `Model::build` を使用します。
 
+### モデルに画像を前処理させる {#model-images}
+
+このようなモデルの入力は、画像も受け取れます。カメラのフレーム、または `format`、`width`、`height` を宣言した `Input` に push する画像です。モデルは `Model::Options::preprocess` に従い、その入力のサイズと型に合わせて画像を前処理します。ほかの入力は、これまでどおり前処理済みのテンソルを受け取ります。
+
+次のプログラムは、テキストで指定した物体をカメラのフレームから見つけます。テキストの 2 つのテンソルは一度だけ push し、すべてのフレームで使用します。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+Model::Options images;
+images.preprocess.kind = InputKind::Image;
+images.preprocess.preset = NormalizePreset::COCO_YOLO; // as the model was trained
+Model detector(package, images);
+
+constexpr auto any_age = std::chrono::milliseconds::max();
+Model::RouteOptions route;
+route.match_within = 0ms; // one camera: no other time to compare
+route.reuse_last = {{"text_embeddings", any_age}, {"prompt_mask", any_age}};
+const Graph detect = detector.graph(route);
+
+CameraInputOptions camera_options;
+camera_options.camera_name = "cam0";
+const auto frames = nodes::Output("images"); // the name of the model's input
+
+Graph app;
+app.connect(nodes::CameraInput(camera_options), frames).connect(frames, detect);
+app.connect(nodes::Input("text_embeddings"), detect);
+app.connect(nodes::Input("prompt_mask"), detect);
+app.connect(detect, nodes::Output("objects"));
+Run run = app.build();
+
+// embeddings, mask: tensors in TensorMemory::DSP. Time 0 is before every frame.
+run.push("text_embeddings", {stamped(embeddings, 0)});
+run.push("prompt_mask", {stamped(mask, 0)});
+const Result<TensorList> objects = run.pull("objects", 1000ms);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+images = pyneat.ModelOptions()
+images.preprocess.kind = pyneat.InputKind.Image
+images.preprocess.preset = pyneat.NormalizePreset.COCO_YOLO  # as the model was trained
+detector = pyneat.Model(package, images)
+
+route = pyneat.ModelRouteOptions()
+route.match_within_ms = 0  # one camera: no other time to compare
+route.reuse_last = {"text_embeddings": None, "prompt_mask": None}
+detect = detector.graph(route)
+
+camera_options = pyneat.CameraInputOptions()
+camera_options.camera_name = "cam0"
+frames = pyneat.nodes.output("images")  # the name of the model's input
+
+app = pyneat.Graph()
+app.connect(pyneat.nodes.camera_input(camera_options), frames).connect(frames, detect)
+app.connect(pyneat.nodes.input("text_embeddings"), detect)
+app.connect(pyneat.nodes.input("prompt_mask"), detect)
+app.connect(detect, pyneat.nodes.output("objects"))
+run = app.build()
+
+# Time 0 is before every frame.
+dsp = pyneat.TensorMemory.DSP
+run.push("text_embeddings", [stamped(embeddings, 0, memory=dsp)])
+run.push("prompt_mask", [stamped(mask, 0, memory=dsp)])
+objects = run.pull_result("objects", 1000)
+```
+
+</CodeTab>
+</CodeTabs>
+
+- **1 つの `preprocess` がすべての画像入力に適用されます。** `color_convert.input_format` と、`resize` の幅と高さは設定しないでください。各入力は、自分の画像の形式を受け取り、自分のサイズを使います。
+- **処理の遅いモデルはフレームを飛ばします。** モデルの処理中は、各カメラの最新のフレームだけがその手前で待ちます。その数は `CameraInputOptions::queue_depth` で、デフォルトは 2 です。IP カメラでは 1 つです。それより古いフレームは破棄されます。
+- **処理の遅いプログラムが受け取る結果は古くなります。** 結果がプログラムを待つためです。`OutputOptions::Latest()` は、このようなモデルの後ろでは拒否されます。最新の結果だけが必要な場合は、`run.on_output("objects", callback)` が専用のスレッドで渡す結果のうち、最後のものを保持してください。
+- **push する画像は、`Input` が宣言したサイズ**で、`TensorMemory::DSP` に置きます。モデルはコピーせずに読み取ります。別のサイズの画像は push で拒否されます。
+- `reuse_last` の入力に最初の項目が届く前のフレームからは、結果が得られません。
+- 結果は、そのフレームの取得時刻と `frame_id` を持ちます。`Sample` としての結果に長さはなく、`duration_ns` は -1 です。
+
 ## 結果をブランチ名で読み取る
 
 `result["cloud"]` はブランチ `cloud` の項目です。別の名前を指定すると `std::out_of_range`（Python では `KeyError`）が送出され、そのメッセージにブランチの一覧が示されます。リスト（C++ では `*result`、Python では `result.value()`）には、ブランチを接続した順に項目が並びます。
@@ -432,6 +512,7 @@ run = app.build()
 | 入力、カメラ、またはカメラのモデル | 最大 16 個 |
 | すべての入力と、その後ろにあるモデル（入力の後ろにモデルがある対応付けの場合） | 最大で `queue_depth` + 3 × そのモデルのステージ数、最低 16 個 |
 | 毎秒 30 フレームを超えるカメラ、またはそのモデル | 最大 32 個 |
+| ほかの入力がすべて `reuse_last` にあるモデルの手前のカメラ | 最大 2 個 |
 | 項目が 4 KiB 以下の `reuse_last` のブランチ | 最大 256 個 |
 
 フレームレートは、カメラのオプションまたはストリームが示す値です。レートを示さないカメラは、遅いカメラとして扱われます。
@@ -458,6 +539,8 @@ its rate x (how old the slow branch's items are when they arrive + the time betw
 | --- | --- | --- |
 | 1920x1080 NV12 | 50 MB | 100 MB |
 | 3840x2160 NV12 | 199 MB | 398 MB |
+
+ほかの入力がすべて `reuse_last` にあるモデルの手前では、カメラに必要な量は 1920x1080 で 6 MB、3840x2160 で 25 MB です。
 
 入力のフレームも同じように数えます。上の表の保持する項目数に、1 フレームのサイズを掛けた量です。1920x1080 の BGR で 16 項目なら 100 MB です。`queue_depth` を 1 増やすごとに、最大 3 フレーム増えます。
 
@@ -486,12 +569,13 @@ MIPI カメラのバッファーは最大 128 個です。デフォルトのオ�
 
 - **ビルド時にカメラがない場合**：カメラに `reconnect_interval_sec` が設定されていても、`Graph::build` はカメラ自身のエラーで失敗します。
 - **プログラムの実行中にカメラが失われた場合**：IP カメラはオプションに従って再接続し、タイムアウトした pull はそのブランチの名前を示します。`run.poll_source_event()` はカメラの状態を報告します。
+- **カメラが別のフレームサイズで戻った場合**：pull は `misconfig.pipeline_shape` で失敗します。新しいサイズを使うには、グラフをもう一度ビルドしてください。
 - **カメラが完全に終了した場合**：最後の結果が pull されると、`Output` はクローズされます。エラーはカメラ自身のコードを持ち、メッセージはブランチから始まります：`"frames" ended: RTSP source ...`。
 
 ## このバージョンの制限
 
 - カメラのエンコード済みストリーム、1 つのモデルに合流させた複数のカメラ、別のモデルの後ろにあるモデルは、ブランチにできません。`Graph::build` はこれらを拒否し、理由を示します。
-- [モデルの入力](#model-inputs)は、push した項目どうしで対応付けられます。カメラのフレームや別のモデルの結果は、先に pull し、そのスタンプを付けて push してください。
+- [モデルの入力](#model-inputs)は、カメラと push した項目から対応付けられます。別のモデルの結果は、先に pull し、そのスタンプを付けて push してください。
 - 複数の入力を持つモデルの結果は、対応付けのブランチにできません。結果を pull し、そのスタンプを付けて対応付けの入力に push してください。
 - カメラは、対応付けと、同じグラフの `GraphLinkPolicy::RealtimeLatestByStream` のリンクの両方に接続できません。
 - カメラのモデルの結果を専用の `Output` にも送る場合は、そちらも pull してください。いっぱいになるとモデルが停止し、対応付けのブランチも停止します。

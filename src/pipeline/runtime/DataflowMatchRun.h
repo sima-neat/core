@@ -81,7 +81,9 @@ struct DataflowMatchRun {
     std::shared_ptr<const std::vector<std::string>> names; ///< its branches'
     /// Per branch: what a pull reads its items by; null for a camera's.
     std::vector<const DataflowInputPort::Bound*> bound;
-    /// With a Model: what a pull reads its results by, until bind makes the Bound of it.
+    /// With a Model: as it runs (`config`'s, or planned again for its cameras' frames), and what
+    /// a pull reads its results by, until bind makes the Bound of it.
+    std::shared_ptr<const DataflowModelRoute> model;
     DataflowInputBinding results;
   };
   static constexpr std::size_t kNoMatch = static_cast<std::size_t>(-1);
@@ -151,11 +153,20 @@ struct DataflowMatchSource {
   const df::PortSpec* spec = nullptr;
   df::LinkPolicy link;
   std::uint32_t hold = 0;
+  const DataflowDecodedFrame* frame = nullptr; ///< of a camera's frames: their layout
 };
 /// The items a match may keep of a branch while the others are behind: half a second of 30 a
 /// second; of a camera above that rate twice as many, so that they reach back as far.
 inline constexpr std::uint32_t kDataflowMatchHeld = 16;
 inline constexpr std::uint32_t kDataflowMatchHeldFast = 32;
+
+// The Model of `match`, the images of its branches prepared: `cameras` are a camera's frames per
+// branch, those of a camera that is not connected of their format alone. Null with `why` when
+// Dataflow does not carry it; throws, naming `where`, for images the Model's input does not take.
+__attribute__((visibility("default"))) std::shared_ptr<const DataflowModelRoute>
+plan_dataflow_match_model(const DataflowMatchConfig& match,
+                          std::span<const DataflowDecodedFrame> cameras, const char* where,
+                          pipeline_internal::DataflowNotCarried* why);
 
 // Adds the matches of `matched` to `run` and `net`: a Feed per Input, its Models, the matches, and
 // a Fetch per Output. `camera` gives what feeds a camera's branch. Throws NeatError, naming
@@ -163,7 +174,8 @@ inline constexpr std::uint32_t kDataflowMatchHeldFast = 32;
 void add_dataflow_matches(
     DataflowMatchRun* run, df::Net& net, const DataflowRunConfig& config,
     const DataflowMatchedConfig& matched, std::span<const std::unique_ptr<DataflowInputPort>> ports,
-    const std::function<DataflowMatchSource(const DataflowMatchConfig::Branch&)>& camera);
+    const std::function<DataflowMatchSource(const DataflowMatchConfig&,
+                                            const DataflowMatchConfig::Branch&)>& camera);
 
 // Plans and starts the Session of `matched`, a group of Inputs alone, and binds their ports to it.
 // Throws NeatError, naming `where`.

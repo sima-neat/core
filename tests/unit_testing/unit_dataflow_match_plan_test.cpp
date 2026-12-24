@@ -17,6 +17,7 @@
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/runtime/DataflowGraphCompiler.h"
+#include "pipeline/runtime/DataflowMatchRun.h"
 #include "pipeline/runtime/DataflowMediaSource.h"
 #include "pipeline/runtime/DataflowModelRoute.h"
 #include "test_main.h"
@@ -762,10 +763,9 @@ void matched_model_rows(const std::string& package) {
           "input \"" + names[0] + "\" of " + subject + " takes ");
   Graph frames;
   frames.connect(camera("cam0"), nodes::Output(names[0]));
-  require_contains(refusal(with_first(frames)),
+  require_contains(mistake(with_first(frames)),
                    "input \"" + names[0] + "\" of " + subject +
-                       " is not carried by the Dataflow "
-                       "backend: it comes from node CameraInput",
+                       " takes a ready tensor, and CameraInput",
                    "a camera's frames");
   require_neat_error([&] { (void)model.build(route(20ms)); }, kShape,
                      "Model::build: " + subject +
@@ -844,8 +844,8 @@ void image_rows(const std::string& package) {
     }
     for (const auto& branch : match.branches) {
       const runtime::DataflowInputConfig& in = config.inputs.at(branch.source);
-      require(branch.image == in.matched_images && in.matched_on_ev74 &&
-                  in.input.shape.empty() == branch.image,
+      require(branch.images.empty() != in.matched_images && in.matched_on_ev74 &&
+                  in.input.shape.empty() == in.matched_images,
               "what " + branch.name + " gives");
     }
     // Of one image size, the results say it.
@@ -956,9 +956,124 @@ void image_rows(const std::string& package) {
   app.connect(graph, nodes::Output("scores"));
   require_contains(refusal(app),
                    "it comes from node Preproc, and the inputs that a Model matches take on this "
-                   "backend what is pushed into Inputs: connect the images here, and let the Model "
+                   "backend a camera's frames and what is pushed into Inputs: connect the images "
+                   "here, and let the Model "
                    "prepare them (Model::Options::preprocess)",
                    "a Preproc in front of the Model");
+}
+
+// Cameras into image inputs of a Model that matches them, beside pushed tensors.
+void camera_image_rows(const std::string& package) {
+  using Frame = runtime::DataflowDecodedFrame;
+  Model::Options options;
+  options.preprocess.kind = InputKind::Image;
+  const Model model(package, options);
+  InputOptions ready;
+  ready.shape = {1, 128, 128, 3};
+  ready.dtype = TensorDType::Float32;
+  // `search` and `at_template` in front of the Model's inputs: a camera, or an Input, reused.
+  const auto pushed = nodes::Input("template", ready);
+  const auto behind = [&pushed](const Model& of, const std::shared_ptr<Node>& search,
+                                const std::shared_ptr<Node>& at_template,
+                                const OutputOptions& scores = {}) {
+    Model::RouteOptions matched = route(20ms);
+    matched.reuse_last["mask"] = std::chrono::milliseconds::max();
+    if (at_template == pushed) {
+      matched.reuse_last["template"] = std::chrono::milliseconds::max();
+    }
+    const Graph graph = of.graph(matched);
+    const auto named = nodes::Output("search");
+    Graph app;
+    app.connect(search, named).connect(named, graph);
+    if (at_template == pushed) {
+      app.connect(pushed, graph);
+    } else {
+      const auto other = nodes::Output("template");
+      app.connect(at_template, other).connect(other, graph);
+    }
+    app.connect(nodes::Input("mask"), graph).connect(graph, nodes::Output("scores", scores));
+    return app;
+  };
+  using Pre = runtime::DataflowModelStage::Kernel;
+  for (const auto& [source, frame, chroma] :
+       {std::tuple(camera("cam0"), Frame{640, 480, 768, 0, 368640, 552960}, 368640U),
+        {usb_camera("usb-0", "NV16"),
+         {640, 480, 640, 0, 307200, 614400, Frame::Format::NV16},
+         307200U},
+        {usb_camera("usb-0", "YUYV"), {640, 480, 1280, 0, 0, 614400, Frame::Format::YUYV}, 0U}}) {
+    const runtime::DataflowRunConfig config = plan(behind(model, source, pushed));
+    require(config.matched.size() == 1U && config.cameras.size() == 1U &&
+                config.cameras[0]->matched == 0U && config.cameras[0]->chains.size() == 1U,
+            "one Session with the camera");
+    const runtime::DataflowMatchConfig& match = config.matched[0].matches.at(0);
+    require_text(text(config, match), "tracker(search@0 template* mask*)->[scores]");
+    // Once the camera is connected: planned for its frames, read where the camera wrote them.
+    pipeline_internal::DataflowNotCarried why;
+    const auto connected = runtime::plan_dataflow_match_model(
+        match, std::vector<Frame>{frame, {}, {}}, "Graph::build", &why);
+    require(connected != nullptr, pipeline_internal::dataflow_not_carried_sentence(why));
+    const auto& planes = std::get<Pre>(connected->stages.front().kind).planes;
+    require(planes.size() == 1U && planes.at(0).size() == (chroma ? 2U : 1U) &&
+                planes.at(0).back().offset == chroma,
+            "the planes of the camera's frame");
+    const auto& facts = connected->output.preprocess;
+    require(facts && facts->original_width == 640 && facts->original_height == 480,
+            "the camera's size");
+    require(connected->stages.size() == match.model->stages.size() &&
+                connected->stages.front().output_bytes == match.model->stages.front().output_bytes,
+            "the rest as it was planned");
+  }
+  const runtime::DataflowRunConfig stereo = plan(behind(model, camera("cam0"), camera("cam1")));
+  require(stereo.cameras.size() == 1U && stereo.cameras[0]->chains.size() == 2U,
+          "two cameras, one Session");
+  require_text(text(stereo, stereo.matched.at(0).matches.at(0)),
+               "tracker(search@0 template@1 mask*)->[scores]");
+  {
+    // Beside the Model: the camera's own Output, and what else an Input feeds.
+    const auto cam = camera("cam0");
+    const auto pair = nodes::Output("pair", {.match_within = 20ms, .reuse_last = {}});
+    Graph app = behind(model, cam, pushed);
+    app.connect(cam, nodes::Output("seen")).connect(pushed, nodes::Output("echo"));
+    app.connect(pushed, pair).connect(input("x"), pair);
+    const runtime::DataflowRunConfig config = plan(app);
+    require(config.cameras.size() == 1U && config.cameras[0]->outputs.size() == 1U &&
+                config.matched.size() == 1U && config.outputs.size() == 4U,
+            "one Session, with the camera's own Output");
+    Graph combined = behind(model, cam, pushed);
+    const auto both =
+        nodes::Output("both", OutputOptions{.combine_policy = CombinePolicy::ByFrame});
+    combined.connect(pushed, both).connect(input("x"), both);
+    require_contains(mistake(combined),
+                     "Input \"template\" feeds something else beside the Combine \"both\"",
+                     "a Combine of an Input that feeds the Model");
+  }
+
+  const auto refused = [](const std::string& text, const std::string& fact,
+                          const std::string& hint) {
+    require_contains(text, fact, fact);
+    require_contains(text, "Hint: " + hint, fact);
+  };
+  refused(mistake(behind(tensor_model(package), camera("cam0"), pushed)),
+          "Graph::build: input \"search\" of model \"tracker\" takes a ready tensor, and "
+          "CameraInput",
+          "set preprocess.kind = InputKind::Image");
+  refused(mistake(behind(model, camera("cam0"), pushed, OutputOptions::Latest())),
+          "behind model \"tracker\" sets OutputOptions::drop, as OutputOptions::Latest() does",
+          "set OutputOptions::EveryFrame(1), and keep the last result that Run::on_output gives");
+  Model::Options rgb = options;
+  rgb.preprocess.color_convert.input_format = PreprocessColorFormat::RGB;
+  refused(mistake(behind(Model(package, rgb), camera("cam0"), pushed)),
+          "Graph::build: input \"search\" of model \"tracker\" is set to RGB images, and "
+          "CameraInput",
+          "leave preprocess.color_convert.input_format unset: each input then takes its own");
+  const Graph graph = model.graph(route(20ms));
+  Graph masked;
+  const auto mask = nodes::Output("mask");
+  masked.connect(nodes::Input("search", images(FormatTag::RGB, 320, 240)), graph);
+  masked.connect(nodes::Input("template", ready), graph);
+  masked.connect(camera("cam0"), mask).connect(mask, graph).connect(graph, nodes::Output("scores"));
+  refused(mistake(masked), "input \"mask\" of model \"tracker\" is Float32 [1,1,1,64]",
+          "connect it to an image input: \"search\", \"template\"");
 }
 
 } // namespace
@@ -985,4 +1100,5 @@ RUN_TEST("unit_dataflow_match_plan_test", ([] {
            const std::string tracker = sima_test::tracker_package();
            matched_model_rows(tracker);
            image_rows(tracker);
+           camera_image_rows(tracker);
          }));

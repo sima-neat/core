@@ -324,6 +324,86 @@ scores = run.pull_result("scores", 1000)
 - **請 push 位於 `TensorMemory::DSP` 的張量**：模型不需複製即可讀取。位於 CPU 記憶體的張量會在 push 時遭到拒絕。
 - 若要不使用時間、一次 push 所有輸入，請使用 `Model::build`，且不要設定 `match_within`。
 
+### 讓模型準備影像 {#model-images}
+
+這類模型的輸入也可以接收影像：攝影機的影格，或您 push 到已宣告 `format`、`width` 和 `height` 的 `Input` 的影像。模型會依照 `Model::Options::preprocess`，按該輸入的大小與型別準備影像。其他輸入仍接收準備好的張量。
+
+以下程式會在攝影機的影格中找出文字所指定的物件。文字的兩個張量只 push 一次，並用於每個影格：
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+Model::Options images;
+images.preprocess.kind = InputKind::Image;
+images.preprocess.preset = NormalizePreset::COCO_YOLO; // as the model was trained
+Model detector(package, images);
+
+constexpr auto any_age = std::chrono::milliseconds::max();
+Model::RouteOptions route;
+route.match_within = 0ms; // one camera: no other time to compare
+route.reuse_last = {{"text_embeddings", any_age}, {"prompt_mask", any_age}};
+const Graph detect = detector.graph(route);
+
+CameraInputOptions camera_options;
+camera_options.camera_name = "cam0";
+const auto frames = nodes::Output("images"); // the name of the model's input
+
+Graph app;
+app.connect(nodes::CameraInput(camera_options), frames).connect(frames, detect);
+app.connect(nodes::Input("text_embeddings"), detect);
+app.connect(nodes::Input("prompt_mask"), detect);
+app.connect(detect, nodes::Output("objects"));
+Run run = app.build();
+
+// embeddings, mask: tensors in TensorMemory::DSP. Time 0 is before every frame.
+run.push("text_embeddings", {stamped(embeddings, 0)});
+run.push("prompt_mask", {stamped(mask, 0)});
+const Result<TensorList> objects = run.pull("objects", 1000ms);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+images = pyneat.ModelOptions()
+images.preprocess.kind = pyneat.InputKind.Image
+images.preprocess.preset = pyneat.NormalizePreset.COCO_YOLO  # as the model was trained
+detector = pyneat.Model(package, images)
+
+route = pyneat.ModelRouteOptions()
+route.match_within_ms = 0  # one camera: no other time to compare
+route.reuse_last = {"text_embeddings": None, "prompt_mask": None}
+detect = detector.graph(route)
+
+camera_options = pyneat.CameraInputOptions()
+camera_options.camera_name = "cam0"
+frames = pyneat.nodes.output("images")  # the name of the model's input
+
+app = pyneat.Graph()
+app.connect(pyneat.nodes.camera_input(camera_options), frames).connect(frames, detect)
+app.connect(pyneat.nodes.input("text_embeddings"), detect)
+app.connect(pyneat.nodes.input("prompt_mask"), detect)
+app.connect(detect, pyneat.nodes.output("objects"))
+run = app.build()
+
+# Time 0 is before every frame.
+dsp = pyneat.TensorMemory.DSP
+run.push("text_embeddings", [stamped(embeddings, 0, memory=dsp)])
+run.push("prompt_mask", [stamped(mask, 0, memory=dsp)])
+objects = run.pull_result("objects", 1000)
+```
+
+</CodeTab>
+</CodeTabs>
+
+- **一個 `preprocess` 適用於所有影像輸入。** 請勿設定 `color_convert.input_format`，以及 `resize` 的寬度與高度：如此每個輸入就會接收自己影像的格式，並使用自己的大小。
+- **較慢的模型會略過影格。** 模型執行期間，每部攝影機只有最新的影格會在模型前方等待：數量為 `CameraInputOptions::queue_depth`，預設為 2；IP 攝影機則為一個。較舊的影格會被捨棄。
+- **較慢的程式會取得較舊的結果**，因為結果會等待程式：在這類模型後方，`OutputOptions::Latest()` 會遭到拒絕。如果只需要最新的結果，請保留 `run.on_output("objects", callback)` 在其專用執行緒上交給您的最後一個結果。
+- **push 的影像必須是其 `Input` 所宣告的大小**，並位於 `TensorMemory::DSP`：模型不需複製即可讀取，而其他大小的影像會在 push 時遭到拒絕。
+- 在 `reuse_last` 中某個輸入的第一個項目之前到達的影格，不會產生結果。
+- 結果帶有其影格的擷取時間與 `frame_id`。以 `Sample` 取得時沒有持續時間：`duration_ns` 為 -1。
+
 ## 依分支名稱讀取結果
 
 `result["cloud"]` 是分支 `cloud` 的項目。使用其他名稱會擲出 `std::out_of_range`（Python 為 `KeyError`），其文字會列出各分支。清單（C++ 為 `*result`，Python 為 `result.value()`）依您連接分支的順序存放項目。
@@ -432,6 +512,7 @@ run = app.build()
 | 輸入、攝影機或其模型 | 最多 16 個 |
 | 匹配中有輸入後方的模型時，每個輸入及其後方的模型 | 最多 `queue_depth` + 3 × 該模型的階段數，至少 16 個 |
 | 每秒超過 30 個影格的攝影機，或其模型 | 最多 32 個 |
+| 其他輸入全都在 `reuse_last` 中的模型，其前方的攝影機 | 最多 2 個 |
 | 項目不超過 4 KiB 的 `reuse_last` 分支 | 最多 256 個 |
 
 影格率是攝影機的選項或其串流所指明的值。未指明影格率的攝影機視為較慢的攝影機。
@@ -458,6 +539,8 @@ its rate x (how old the slow branch's items are when they arrive + the time betw
 | --- | --- | --- |
 | 1920x1080 NV12 | 50 MB | 100 MB |
 | 3840x2160 NV12 | 199 MB | 398 MB |
+
+若模型的其他輸入全都在 `reuse_last` 中，其前方的攝影機在 1920x1080 時需要 6 MB，在 3840x2160 時需要 25 MB。
 
 輸入的影格以相同方式計算：上表中保留的項目數，乘以一個影格的大小。以 1920x1080 BGR 和 16 個項目計算，就是 100 MB。`queue_depth` 每增加 1，最多會多出三個影格。
 
@@ -486,12 +569,13 @@ MIPI 攝影機最多有 128 個緩衝區。使用預設選項時，每秒不超�
 
 - **建置時攝影機不存在**：`Graph::build` 會以攝影機自己的錯誤失敗，即使該攝影機已設定 `reconnect_interval_sec` 也一樣。
 - **程式執行期間失去攝影機**：IP 攝影機會依其選項重新連線，而逾時的 pull 會指出其分支。`run.poll_source_event()` 會回報攝影機的狀態。
+- **攝影機以不同的影格大小恢復**：pull 會以 `misconfig.pipeline_shape` 失敗。請重新建置圖，以採用新的大小。
 - **攝影機永久結束**：最後的結果被 pull 之後，`Output` 便會關閉。錯誤帶有攝影機自己的代碼，其訊息以分支開頭：`"frames" ended: RTSP source ...`。
 
 ## 此版本的限制
 
 - 攝影機的編碼串流、合併到同一個模型的多部攝影機，或位於另一個模型後方的模型，都不能作為分支。`Graph::build` 會拒絕它們並說明原因。
-- [模型的輸入](#model-inputs)會以您 push 的項目進行匹配。請先 pull 攝影機的影格或另一個模型的結果，再以其戳記 push。
+- [模型的輸入](#model-inputs)會以攝影機的影格和您 push 的項目進行匹配。請先 pull 另一個模型的結果，再以其戳記 push。
 - 具有多個輸入的模型，其結果不能作為匹配的分支。請 pull 這些結果，再以其戳記 push 到匹配的輸入。
 - 攝影機不能同時位於匹配和同一個圖的 `GraphLinkPolicy::RealtimeLatestByStream` 連結中。
 - 當攝影機模型的結果也送往自己的 `Output` 時，也請從那裡 pull：若它已滿，模型就會停止，匹配的分支也會隨之停止。

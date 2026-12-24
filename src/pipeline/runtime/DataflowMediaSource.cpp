@@ -964,15 +964,14 @@ PullStatus pull_error(const char* code, const std::string& text, const std::stri
 
 // The camera's frames no longer the `width` x `height` the Run was built for.
 PullStatus size_changed(std::uint32_t width, std::uint32_t height, const std::string& where,
-                        PullError& out) {
+                        pipeline_internal::DataflowRemedy remedy, PullError& out) {
   const DataflowNotCarried what{error_codes::kPipelineShape, "the camera's stream",
                                 "its frame size changed mid-stream from the " +
                                     std::to_string(width) + "x" + std::to_string(height) +
                                     " frames this Run was built for"};
-  return pull_error(
-      error_codes::kPipelineShape,
-      where + ": " + pipeline_internal::dataflow_not_carried_sentence(what) + ".",
-      pipeline_internal::dataflow_backend_action(pipeline_internal::DataflowRemedy::Backend), out);
+  return pull_error(error_codes::kPipelineShape,
+                    where + ": " + pipeline_internal::dataflow_not_carried_sentence(what) + ".",
+                    pipeline_internal::dataflow_backend_action(remedy), out);
 }
 
 // The stream's end as GStreamer's Run gives it.
@@ -1000,7 +999,8 @@ const char* stream_failure_code(const simaai::dataflow::Error& error,
 
 PullStatus dataflow_camera_pull_failure(const simaai::dataflow::Error& error, std::uint32_t width,
                                         std::uint32_t height, DataflowCameraConfig::Codec codec,
-                                        const std::string& where, PullError& out) {
+                                        const std::string& where, PullError& out,
+                                        pipeline_internal::DataflowRemedy resized) {
   const std::string message = error.message && *error.message ? error.message : "runtime error";
   const auto set = [&](const char* code, const std::string& text, const std::string& hint) {
     return pull_error(code, text, hint, out);
@@ -1036,7 +1036,7 @@ PullStatus dataflow_camera_pull_failure(const simaai::dataflow::Error& error, st
   if (error.origin == simaai::dataflow::Origin::Codecs &&
       error.code == simaai::dataflow::ErrorCode::Unsupported &&
       !pipeline_internal::dataflow_jpeg_refusal(error)) {
-    return size_changed(width, height, where, out);
+    return size_changed(width, height, where, resized, out);
   }
   return set(mapping.code, pipeline_internal::dataflow_error_text(error, where), mapping.hint);
 }
@@ -1255,7 +1255,8 @@ DataflowCameraConfig::Codec dataflow_camera_codec(std::span<const DataflowCamera
 
 PullStatus dataflow_camera_end(DataflowCameraEnd& end, std::uint32_t width, std::uint32_t height,
                                DataflowCameraConfig::Codec codec, const std::string& where,
-                               bool graph_run, PullError& out) {
+                               bool graph_run, PullError& out,
+                               pipeline_internal::DataflowRemedy resized) {
   std::unique_lock<std::mutex> lock(end.mu);
   if (!end.disconnected) {
     return source_ended(where, out);
@@ -1274,7 +1275,7 @@ PullStatus dataflow_camera_end(DataflowCameraEnd& end, std::uint32_t width, std:
   }
   if (end.why == media::Fault::Resized) {
     lock.unlock();
-    return size_changed(width, height, where, out);
+    return size_changed(width, height, where, resized, out);
   }
   const char* reason = media::fault_text(end.why);
   const simaai::dataflow::Error fault =
