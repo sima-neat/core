@@ -12,8 +12,8 @@
 // unambiguous default input/output"). Each input binds by its declaration, the seed (a graph of
 // one input), or its own first push; a pull waits for its own input's binding. In a Run of several
 // inputs, Sample::orig_input_seq is the Run's push counter, as on GStreamer's graph path;
-// input_seq and Stamp::seq count each input's pushes. A number that a Sample is pushed with
-// takes the place of both of its own.
+// input_seq and Stamp::seq count each input's pushes. The input_seq that a Sample is pushed with
+// takes the place of both, its orig_input_seq only that of the orig_input_seq.
 //
 // Verbs:
 //   push      waits for room on each link of the input and never drops, as GStreamer's input
@@ -1022,7 +1022,7 @@ private:
     // unless its user word is the frame_id or the key of its attributes.
     const std::int64_t orig =
         bound.binding.frame_id_in_user ? -1 : DataflowInputPort::orig_input_seq(message);
-    const bool pushed = orig >= 0 && DataflowInputPort::number_was_pushed(message);
+    const bool input_seq = orig >= 0 && DataflowInputPort::is_input_seq(message);
     Sample out =
         bound.device
             ? dataflow_device::pulled_sample(bound.binding, streams_, owned_output(),
@@ -1031,7 +1031,7 @@ private:
                                  streams_, owned_output(), std::move(message), std::move(tensors));
     if (orig >= 0) {
       out.orig_input_seq = orig;
-      out.input_seq = pushed ? orig : out.input_seq;
+      out.input_seq = input_seq ? orig : out.input_seq;
     }
     return out;
   }

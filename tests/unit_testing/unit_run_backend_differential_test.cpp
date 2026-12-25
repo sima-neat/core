@@ -29,9 +29,9 @@
 //   the pull status; Sample::kind and its payload slots (tensor / tensors / fields, and how many);
 //   per tensor: dtype, shape, image format and every byte (also against what was pushed);
 //   frame_id (-1 for push(TensorList) on GStreamer, so input_seq is the sequence key);
-//   stream_id; input_seq; pts_ns when InputOptions::do_timestamp is false; orig_input_seq for the
-//   items that push none; the attributes, also against the pushed ones (an item pushed without
-//   has none); media_type and payload_tag (the backend shapes the Dataflow Sample as
+//   stream_id; input_seq; pts_ns when InputOptions::do_timestamp is false; orig_input_seq, the
+//   pushed one of an item that has it; the attributes, also against the pushed ones (an item
+//   pushed without has none); media_type and payload_tag (the backend shapes the Dataflow Sample as
 //   GStreamer's); dts_ns, duration_ns (also against the pushed ones), caps_string and output_index
 //   (those of the output; behind a fan-out those of the pushed Sample); on the new surface
 //   (Run::pull(milliseconds) -> Result<TensorList>): the list's size, each tensor's dtype, shape,
@@ -45,11 +45,9 @@
 //     section 4 row 2).
 //   - stream_label: GStreamer fills it from its meta map; Dataflow has none (c3.md section 4 row 5,
 //     APPLICATION_MODEL 2.1). Dataflow: empty.
-//   - orig_input_seq of an item pushed with orig_input_seq set: GStreamer keeps the pushed value;
-//     the runtime's Stamp has no field for it, so Dataflow gives input_seq (c2.md section 3.6,
-//     section 4 row 5). On GStreamer's graph path (the connected variants) the items after it lag
-//     by one as well: its ingress counter does not advance for an item that carried its own
-//     orig_input_seq (RunPush.cpp:278-287).
+//   - orig_input_seq after an item pushed with its own, on GStreamer's graph path (the connected
+//     variants): its ingress counter does not advance for that item, so those after it lag by one
+//     (RunPush.cpp, stamp_public_graph_ingress_sample). Dataflow: input_seq.
 //   - Stamp::publish_time (GStreamer: unset; Dataflow: the publish instant, Monotonic);
 //     Stamp::flags (not carried by GStreamer's Sample); the numeric Stamp::stream (per Run,
 //     assigned in a different order; the name is the identity): c2.md section 4 rows 1, 3, 4.
@@ -769,21 +767,15 @@ void compare(const Variant& v, const Outcome& gst, const Outcome& df, Comparison
     if (item.orig_seq >= 0) {
       pushed_orig_seen = true;
     }
-    if (item.orig_seq < 0 && !(v.connected && pushed_orig_seen)) {
+    c.equal<std::int64_t>(i, "Dataflow orig_input_seq: the pushed one, else input_seq",
+                          item.orig_seq >= 0 ? item.orig_seq : d.input_seq, d.orig_input_seq);
+    if (item.orig_seq >= 0 || !(v.connected && pushed_orig_seen)) {
       c.equal<std::int64_t>(i, "orig_input_seq", g.orig_input_seq, d.orig_input_seq);
-    } else if (item.orig_seq < 0) {
+    } else {
       c.excluded(i, "orig_input_seq (after a pushed one, graph path)",
                  std::to_string(g.orig_input_seq), std::to_string(d.orig_input_seq),
                  "GStreamer's graph ingress counter skips an item that carried its own "
-                 "orig_input_seq (RunPush.cpp:278-287), so later items lag; c2.md 3.6");
-      c.equal<std::int64_t>(i, "Dataflow orig_input_seq = input_seq", d.input_seq,
-                            d.orig_input_seq);
-    } else {
-      c.excluded(i, "orig_input_seq (pushed)", std::to_string(g.orig_input_seq),
-                 std::to_string(d.orig_input_seq),
-                 "no Stamp field for a pushed orig_input_seq, c2.md 3.6");
-      c.equal<std::int64_t>(i, "Dataflow orig_input_seq = input_seq (documented)", d.input_seq,
-                            d.orig_input_seq);
+                 "orig_input_seq (stamp_public_graph_ingress_sample), so later items lag");
     }
     c.equal<std::string>(i, "media_type", g.media_type, d.media_type);
     c.equal<std::string>(i, "payload_tag", g.payload_tag, d.payload_tag);
@@ -826,10 +818,12 @@ void compare(const Variant& v, const Outcome& gst, const Outcome& df, Comparison
 //     (a leaf is a TensorSet of one tensor) as on every other graph. An item pushed as
 //     a TensorList is a TensorSet on both, compared; the payload is compared for every item.
 //   - stream_label, as for one endpoint.
-//   - fan-out: input_seq, orig_input_seq and Stamp::seq from the item that pushes its own
-//     orig_input_seq on: GStreamer's ingress takes it as input_seq and its counter does not advance
-//     for that item, so later items lag (RunPush.cpp:276-287); the runtime's Stamp carries neither
-//     (c2.md 3.6). Before that item they are compared; the Dataflow side is checked throughout.
+//   - fan-out: input_seq and Stamp::seq from the item that pushes its own orig_input_seq on, and
+//     orig_input_seq after it: a pull returns the pushed Sample itself, whose input_seq GStreamer's
+//     ingress set to that orig_input_seq, and its counter does not advance for the item, so later
+//     ones lag (RunPush.cpp, stamp_public_graph_ingress_sample). On every other graph GStreamer
+//     counts the item's input_seq, and Dataflow does so here too. Before that item they are
+//     compared; the Dataflow side is checked throughout.
 enum class Topology { TwoByTwo, FanOut };
 
 struct MultiVariant {
@@ -1070,14 +1064,13 @@ void compare_multi(const MultiVariant& v, const MultiOutcome& gst, const MultiOu
     const Item& item = items[i];
     pushed_orig_seen = pushed_orig_seen || item.orig_seq >= 0;
     // GStreamer's sequence fields: in the fan-out (one input, no pipeline segment) comparable
-    // before any pushed orig_input_seq; in the two-by-two variant always (each segment numbers
-    // input_seq itself, orig_input_seq is the Run's counter on both backends).
+    // before any pushed orig_input_seq, and that one itself; in the two-by-two variant always (each
+    // segment numbers input_seq itself, orig_input_seq is the Run's counter on both backends).
     const bool seq_comparable = !fan_out || !pushed_orig_seen;
-    const bool orig_comparable = !fan_out || !pushed_orig_seen;
-    const char* seq_reason =
-        "GStreamer's ingress takes a pushed orig_input_seq as input_seq and "
-        "skips it in its counter (RunPush.cpp:276-287); the runtime's Stamp has "
-        "no field for it";
+    const bool orig_comparable = seq_comparable || item.orig_seq >= 0;
+    const char* seq_reason = "in a fan-out GStreamer's ingress takes a pushed orig_input_seq as "
+                             "input_seq too and skips the item in its counter "
+                             "(stamp_public_graph_ingress_sample)";
     const char* orig_reason = seq_reason;
     const Observed& g = gst.pulls[k].seen;
     const Observed& d = df.pulls[k].seen;
@@ -1149,8 +1142,8 @@ void compare_multi(const MultiVariant& v, const MultiOutcome& gst, const MultiOu
     }
     c.equal<std::int64_t>(i, "Dataflow input_seq per input", expected_seq, d.input_seq);
     if (fan_out) {
-      c.equal<std::int64_t>(i, "Dataflow orig_input_seq = input_seq (one input)", d.input_seq,
-                            d.orig_input_seq);
+      c.equal<std::int64_t>(i, "Dataflow orig_input_seq: the pushed one, else input_seq",
+                            item.orig_seq >= 0 ? item.orig_seq : d.input_seq, d.orig_input_seq);
     } else {
       c.equal<std::int64_t>(i, "Dataflow orig_input_seq = the Run's push counter", expected_orig,
                             d.orig_input_seq);

@@ -416,11 +416,21 @@ public:
   static std::int64_t orig_input_seq(const df::Message& message) noexcept {
     return static_cast<std::int64_t>(message.stamp().user & ~kPushedNumber) - 1;
   }
-  // Whether that is the number the program pushed: then the item's input_seq too.
-  static bool number_was_pushed(const df::Message& message) noexcept {
+  // Whether that is the input_seq the program pushed, too. An orig_input_seq pushed alone is not:
+  // the item keeps its count as the input_seq.
+  static bool is_input_seq(const df::Message& message) noexcept {
     return message.stamp().user >> 62U == 1U;
   }
   static constexpr std::uint64_t kPushedNumber = std::uint64_t{1} << 62;
+  // The word of an item that was pushed with a number; 0 for one it has no room for.
+  static std::uint64_t number_word(const DataflowPushItem& item) noexcept {
+    const auto number = static_cast<std::uint64_t>(item.pushed_seq);
+    if (number >= kPushedNumber - 1U) {
+      return 0U; // numbers_apart
+    }
+    const bool input_seq = item.sample && item.sample->input_seq == item.pushed_seq;
+    return (input_seq ? kPushedNumber : 0U) | (1U + number);
+  }
   // Whether a pushed Sample's numbers go beside the message (DataflowAttributes::Item): two unlike
   // ones, one that the word has no room for, or a word that a Model needs for something else: for
   // the size of a frame, or, of several Feeds behind links that drop, for the frame_id.
@@ -950,7 +960,7 @@ inline DataflowPushOutcome DataflowInputPort::push(const DataflowPushItem& pushe
   df::Stamp stamp = dataflow_codec::runtime_stamp(pushed.proposal, run_.streams, stream_,
                                                   config_.model != nullptr, pushed.key);
   if (pushed.pushed_seq >= 0) { // as GStreamer's graph ingress (stamp_public_graph_ingress_sample)
-    stamp.user = kPushedNumber | (1U + static_cast<std::uint64_t>(pushed.pushed_seq));
+    stamp.user = number_word(pushed);
   } else if (run_.run_seq) {
     // A Run of several inputs: the next of the Run's push counter, which its inputs share (one
     // relaxed increment; a refused push consumes a number, as there).

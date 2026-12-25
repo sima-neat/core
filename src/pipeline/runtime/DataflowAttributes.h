@@ -62,7 +62,8 @@ public:
     SampleAttributes attributes;
     std::int64_t dts_ns = -1;
     std::int64_t duration_ns = -1;
-    /// Its numbers, where the message does not carry them (DataflowInputPort::numbers_apart).
+    /// Its numbers, where the message does not carry them (DataflowInputPort::numbers_apart); -1:
+    /// not pushed, the message's count holds.
     std::int64_t input_seq = -1;
     std::int64_t orig_input_seq = -1;
     bool shared = false;

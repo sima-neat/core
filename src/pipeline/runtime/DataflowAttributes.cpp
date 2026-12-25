@@ -41,8 +41,8 @@ DataflowAttributes::Item::of(std::span<const Tensor> tensors, const Sample* push
     item.attributes = pushed->attributes;
     item.dts_ns = pushed->dts_ns;
     item.duration_ns = pushed->duration_ns;
-    if (numbers) { // one missing takes the other's, as on GStreamer
-      item.input_seq = pushed->input_seq >= 0 ? pushed->input_seq : pushed->orig_input_seq;
+    if (numbers) { // an orig_input_seq alone leaves the input_seq to the count, as on GStreamer
+      item.input_seq = pushed->input_seq;
       item.orig_input_seq =
           pushed->orig_input_seq >= 0 ? pushed->orig_input_seq : pushed->input_seq;
     }
@@ -94,6 +94,8 @@ void DataflowAttributes::Item::give(TensorList& tensors, bool passed, Sample* sa
   sample->duration_ns = duration_ns;
   if (input_seq >= 0) {
     sample->input_seq = input_seq;
+  }
+  if (orig_input_seq >= 0) {
     sample->orig_input_seq = orig_input_seq;
   }
   if (shared && passed) { // a stage's result has its own
