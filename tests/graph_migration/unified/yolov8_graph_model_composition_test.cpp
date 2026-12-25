@@ -54,8 +54,9 @@ simaai::neat::Sample pull_one_graph_output(simaai::neat::Run& run, int timeout_m
 
 simaai::neat::TensorList image_tensors(
     const cv::Mat& image,
-    simaai::neat::ImageSpec::PixelFormat format = simaai::neat::ImageSpec::PixelFormat::BGR) {
-  return {simaai::neat::Tensor::from_cv_mat(image, format, simaai::neat::TensorMemory::CPU)};
+    simaai::neat::ImageSpec::PixelFormat format = simaai::neat::ImageSpec::PixelFormat::BGR,
+    simaai::neat::TensorMemory memory = simaai::neat::TensorMemory::CPU) {
+  return {simaai::neat::Tensor::from_cv_mat(image, format, memory)};
 }
 
 void require_tensor_contract_equivalent(const simaai::neat::Sample& expected,
@@ -393,8 +394,11 @@ int main(int argc, char** argv) {
                     << connected_acc.note << "\"\n";
 
           simaai::neat::Model image_model(tar.string(), graph_image_model_options());
-          const simaai::neat::Sample image_sample =
-              run_graph_image_add_model_sample(image_tensors(img_bgr), image_model);
+          // A tensor that builds a Graph in front of an EV74 stage lies in EV74 memory.
+          const simaai::neat::Sample image_sample = run_graph_image_add_model_sample(
+              image_tensors(img_bgr, simaai::neat::ImageSpec::PixelFormat::BGR,
+                            simaai::neat::TensorMemory::DSP),
+              image_model);
           const AccuracyResult image_acc = run_framework_boxdecode_accuracy(
               image_sample, image_model, img_bgr, BoxDecodeRunMode::NoModel);
           require(image_acc.ok, "Image Graph::add(model) accuracy failed: " + image_acc.note);
@@ -408,7 +412,9 @@ int main(int argc, char** argv) {
               simaai::neat::PreprocessColorFormat::RGB;
           simaai::neat::Model rgb_model(tar.string(), rgb_options);
           const simaai::neat::Sample rgb_sample = run_graph_image_add_model_sample(
-              image_tensors(img_rgb, simaai::neat::ImageSpec::PixelFormat::RGB), rgb_model);
+              image_tensors(img_rgb, simaai::neat::ImageSpec::PixelFormat::RGB,
+                            simaai::neat::TensorMemory::DSP),
+              rgb_model);
           const AccuracyResult rgb_acc = run_framework_boxdecode_accuracy(
               rgb_sample, rgb_model, img_bgr, BoxDecodeRunMode::NoModel);
           require(rgb_acc.ok, "RGB image Graph::add(model) accuracy failed: " + rgb_acc.note);

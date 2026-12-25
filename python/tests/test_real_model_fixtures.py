@@ -1275,7 +1275,7 @@ def test_yolo_tensor_frames_of_two_inputs_keep_their_image_geometry():
                                cv2.cvtColor(_people_bgr(), cv2.COLOR_BGR2RGB))
   sizes = [(1280, 720), (720, 1280), (1920, 1080), (640, 480), (800, 800)]
 
-  def frame(number, size):
+  def frame(number, size, pixels=pixels):
     tensor = pyneat.Tensor.from_numpy(pixels, copy=True)
     semantic = tensor.semantic
     semantic.preprocess = _letterbox_facts(*size)
@@ -1320,11 +1320,12 @@ def test_yolo_tensor_frames_of_two_inputs_keep_their_image_geometry():
     graph.connect(decode, branch)
     graph.connect(branch, pair)
   run = graph.build()
+  batch = pixels[np.newaxis]  # the declared shape
   try:
     for number in range(2 * len(sizes)):
       left, right = number % len(sizes), (number + 2) % len(sizes)
-      run.push("left_in", [frame(number, sizes[left])])
-      run.push("right_in", [frame(number, sizes[right])])
+      run.push("left_in", [frame(number, sizes[left], batch)])
+      run.push("right_in", [frame(number, sizes[right], batch)])
       status, got, _ = run.pull_status("pair", timeout_ms=30000)
       assert status == pyneat.PullStatus.Ok
       assert got.frame_id == number
