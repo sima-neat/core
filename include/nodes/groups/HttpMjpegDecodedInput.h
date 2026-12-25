@@ -72,8 +72,8 @@ struct HttpMjpegDecodedInputOptions {
   /// Declared source stream FPS; feeds caps repair and decoder FPS. Required (or `dec_fps`)
   /// unless `header_capture` is set: HTTP multipart MJPEG carries no frame rate.
   int source_fps = -1;
-  bool use_videorate = false; ///< Insert `videorate` after decode to enforce an output FPS.
-  int video_rate_fps = -1;    ///< FPS requested from `videorate`; `-1` = use `source_fps`.
+  bool use_videorate = false; ///< Insert `VideoRate` after decode to limit the output FPS.
+  int video_rate_fps = -1;    ///< The most frames per second; `-1` = use `source_fps`.
 
   /// Optional per-frame capture of selected multipart part headers.
   ///

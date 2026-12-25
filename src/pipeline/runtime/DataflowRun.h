@@ -159,6 +159,7 @@ struct DataflowOutputConfig {
   /// GraphLinkOptions::stream_id of the link that leads here: every result's. Empty: the item's
   /// own.
   std::string stream_id;
+  int fps = 0; ///< of a camera or its Model: the most frames per second (a VideoRate); 0: all
   DataflowQueues queues; ///< in front of it
   /// The items that wait in front of the first stage of its route, or without one of itself.
   std::uint32_t ahead() const noexcept {
@@ -264,6 +265,7 @@ struct DataflowMatchConfig {
     std::size_t model = 0; ///< InputModel: which of its Input's (DataflowInputConfig::models)
     /// OutputOptions::reuse_last: how old its last item may be; none: each item is used once.
     std::optional<std::chrono::milliseconds> reuse;
+    int fps = 0;          ///< of a camera: the most frames per second (a VideoRate); 0: all
     std::size_t item = 0; ///< with a Model: which of its inputs (DataflowModelRoute::inputs)
     std::vector<std::int64_t> shape; ///< of that input, as Model::input_specs() states it
     /// With a Model, of images that `model` prepares: their Input, the Preproc, an Output.

@@ -113,6 +113,12 @@ df::LinkPolicy units_link(const DataflowOutputConfig& output) {
       .depth = output.ahead(), .overflow = df::Overflow::Block, .stale_after = {}};
 }
 
+// `link`, which takes at most `fps` frames per second of a camera; 0: all.
+df::LinkPolicy limited(df::LinkPolicy link, int fps) {
+  link.min_period = std::chrono::nanoseconds{fps > 0 ? 1'000'000'000 / fps : 0};
+  return link;
+}
+
 // An Output's link from pictures or units: with OutputOptions::drop the newest max_buffers of them,
 // whatever the nodes in front of it hold, so that a slow puller never holds the camera back.
 // Otherwise `lossless`.
@@ -869,7 +875,7 @@ struct ComponentPlan {
     std::string fact =
         dataflow_camera_size_check(camera, descriptions[k].width, descriptions[k].height);
     // A late camera has not said its rate: its description is another camera's.
-    if (fact.empty() && camera.caps.fps_num > 0 && !is_late(k)) {
+    if (fact.empty() && std::max(camera.caps.fps_num, camera.limit_fps) > 0 && !is_late(k)) {
       fact = dataflow_camera_rate_check(camera, units_caps(k));
     }
     if (!fact.empty()) {
@@ -1148,6 +1154,10 @@ struct ComponentPlan {
   // The caps of the access units that an IP or a USB camera's decoder gets, as on GStreamer.
   std::string units_caps(std::size_t k) const {
     const DataflowCameraConfig& camera = planned.chains[k];
+    if (camera.local && !camera.local_units) {
+      return "framerate=(fraction)" + std::to_string(camera.local_fps_num) + "/" +
+             std::to_string(camera.local_fps_den);
+    }
     if (sessions[k].file) {
       const DataflowUnitReader::Video& video = sessions[k].file->video();
       return "framerate=(fraction)" + std::to_string(video.fps_num) + "/" +
@@ -1252,8 +1262,9 @@ struct ComponentPlan {
       const auto fetch = net.add<df::Fetch>(fetch_name(output), specs[k].frames,
                                             df::Fetch::Options{.retained = 1});
       run->fetches.push_back({output, fetch.index, false, static_cast<std::uint32_t>(k)});
+      run->fetches.back().fps = own.fps;
       require(net.connect(frames_out[k], fetch.in(),
-                          output_link(own, frames_link(camera, own.ahead()))),
+                          limited(output_link(own, frames_link(camera, own.ahead())), own.fps)),
               where);
     }
     for (const DataflowSender& sender : camera.senders) {
@@ -1284,9 +1295,9 @@ struct ComponentPlan {
         .overflow = sender.drops_incoming ? df::Overflow::DropIncoming : df::Overflow::DropOldest,
         .stale_after = {}};
     run->senders.push_back(add_dataflow_sender(net, sender, frame, colour, where));
-    require(
-        net.connect(frames_out[k], df::InputRef{.op = run->senders.back().op, .index = 0}, link),
-        where);
+    require(net.connect(frames_out[k], df::InputRef{.op = run->senders.back().op, .index = 0},
+                        limited(link, sender.limit_fps)),
+            where);
   }
 
   // The link of a camera's frames into an Output or a route, `depth` deep unless its Queue says
@@ -1305,7 +1316,7 @@ struct ComponentPlan {
     if (!into_match(DataflowMatchConfig::From::Model, k)) {
       depth = config.outputs[camera.route_outputs.front()].ahead();
     }
-    return {frames_out[k], specs[k].frames, frames_link(camera, depth)};
+    return {frames_out[k], specs[k].frames, limited(frames_link(camera, depth), camera.model_fps)};
   }
 
   // Whether camera `k`'s frames, or its Model's results, are a branch of a match.
@@ -1338,9 +1349,10 @@ struct ComponentPlan {
             return DataflowMatchSource{results[k].from, &results[k].spec, results[k].link, hold};
           }
           // In front of a Model one frame waits, the newest: one that waits longer is only older.
-          return DataflowMatchSource{frames_out[k], &specs[k].frames,
-                                     frames_link(planned.chains[k], match.model ? 1U : kWaiting),
-                                     hold, &run->layouts.layouts[run->layouts.of[k]]};
+          return DataflowMatchSource{
+              frames_out[k], &specs[k].frames,
+              limited(frames_link(planned.chains[k], match.model ? 1U : kWaiting), branch.fps),
+              hold, &run->layouts.layouts[run->layouts.of[k]]};
         });
   }
 
@@ -1380,7 +1392,10 @@ struct ComponentPlan {
     constexpr df::LinkPolicy kWaiting{
         .depth = 1, .overflow = df::Overflow::DropOldest, .stale_after = {}};
     for (std::size_t k = 0; k < n; ++k) {
-      require(net.connect(frames_out[k], merge.in(static_cast<std::uint32_t>(k)), kWaiting), where);
+      const int fps = run->chains[k].merged_fps = planned.chains[k].merge_fps;
+      require(net.connect(frames_out[k], merge.in(static_cast<std::uint32_t>(k)),
+                          limited(kWaiting, fps)),
+              where);
     }
     for (std::size_t j = 0; j < pushed; ++j) {
       const auto feed = net.add<df::Feed>("input" + std::to_string(j), frames, df::Feed::Options{});
@@ -1418,6 +1433,7 @@ struct ComponentPlan {
         route.layouts, camera == DataflowCameraRun::kMerged ? "" : name("", camera));
     for (std::size_t o = 0; o < outputs.size(); ++o) {
       run->fetches.push_back({outputs[o], part.fetches[o], true, camera});
+      run->fetches.back().fps = camera < n ? planned.chains[camera].model_fps : 0;
     }
     return std::move(part.results);
   }
@@ -1476,7 +1492,7 @@ const DataflowDecodedFrame& dataflow_camera_layout(const DataflowCameraRun& run,
   return camera < run.layouts.of.size() ? run.layouts.layouts[run.layouts.of[camera]] : run.frame;
 }
 
-std::string dataflow_camera_caps(const DataflowCameraRun& run, std::uint32_t camera) {
+std::string dataflow_camera_caps(const DataflowCameraRun& run, std::uint32_t camera, int fps) {
   if (run.encoded) {
     return run.chains.front().units.caps;
   }
@@ -1484,7 +1500,10 @@ std::string dataflow_camera_caps(const DataflowCameraRun& run, std::uint32_t cam
   const DataflowDecodedFrame& frame = dataflow_camera_layout(run, camera);
   std::uint64_t num = own ? run.chains[camera].caps_fps_num : run.caps_fps_num;
   std::uint64_t den = own ? run.chains[camera].caps_fps_den : run.caps_fps_den;
-  if (den == 0U) {
+  if (fps > 0) {
+    num = static_cast<std::uint64_t>(fps);
+    den = 1U;
+  } else if (den == 0U) {
     num = own ? run.chains[camera].framerate_milli : run.framerate_milli;
     den = 1000U;
     const std::uint64_t g = num == 0U ? den : std::gcd(num, den);
@@ -1514,16 +1533,17 @@ const char* dataflow_encoded_media_type(EncodedSpec::Codec codec) noexcept {
   }
 }
 
-std::int64_t dataflow_camera_frame_duration(const DataflowCameraRun& run,
-                                            std::uint32_t camera) noexcept {
-  if (!run.cameras.empty()) {
+std::int64_t dataflow_camera_frame_duration(const DataflowCameraRun& run, std::uint32_t camera,
+                                            int fps) noexcept {
+  if (fps <= 0 && !run.cameras.empty()) {
     const DataflowCameraCodec& of = run.cameras[camera < run.cameras.size() ? camera : 0U];
     if (!dataflow_picture_states_duration(of.codec, of.bus)) {
       return -1;
     }
   }
-  const std::uint32_t milli =
-      camera < run.chains.size() ? run.chains[camera].framerate_milli : run.framerate_milli;
+  const std::uint32_t milli = fps > 0                      ? static_cast<std::uint32_t>(fps) * 1000U
+                              : camera < run.chains.size() ? run.chains[camera].framerate_milli
+                                                           : run.framerate_milli;
   return milli == 0U ? -1 : static_cast<std::int64_t>(1'000'000'000'000ULL / milli);
 }
 

@@ -77,6 +77,7 @@ struct DataflowCameraRun {
     /// A pull copies its message out of the source's slot (a USB camera's tap beside its
     /// decoder): the slot goes back to the camera at the pull, whatever OutputMemory says.
     bool copied = false;
+    int fps = 0; ///< the rate its frames are limited to (a VideoRate); 0: the camera's
   };
   std::vector<Fetched> fetches;
   std::uint32_t source = 0;      ///< the first camera's RtspSource operator index (its report row)
@@ -126,6 +127,7 @@ struct DataflowCameraRun {
     std::uint32_t framerate_milli = 0;
     std::uint32_t caps_fps_num = 0;
     std::uint32_t caps_fps_den = 0;
+    int merged_fps = 0; ///< Fetched::fps of its frames behind the merge
     /// A YUYV camera's colorimetry as the probe negotiated it (CameraInfo::colorimetry), which the
     /// caps text of its pulled frames states as UsbCameraInput's does; empty for another camera.
     std::string colorimetry;
@@ -290,17 +292,19 @@ const DataflowDecodedFrame& dataflow_camera_layout(const DataflowCameraRun& run,
 // width=(int)W, height=(int)H, framerate=(fraction)N/D"): its layout's format and size, its own
 // rate; a YUYV camera's frame as UsbCameraInput states it (dataflow_usb_yuyv_caps: format YUY2,
 // its colorimetry); or for a chain that ends encoded its access units' (DataflowCameraRun::caps).
+// `fps`: the rate they are limited to, when above 0.
 std::string dataflow_camera_caps(const DataflowCameraRun& run,
-                                 std::uint32_t camera = DataflowCameraRun::kMerged);
+                                 std::uint32_t camera = DataflowCameraRun::kMerged, int fps = 0);
 // An encoded chain's codec as a pull states it (DataflowCameraConfig::codec): the media type (a
 // GStreamer pull of h264parse's units states no payload tag). H.264 only; a second codec adds its
 // cases.
 const char* dataflow_encoded_media_type(EncodedSpec::Codec codec) noexcept;
-// A frame's duration from the frame rate of camera `camera` (kMerged: the run's own), ns; -1 when
-// no rate is known or its pictures state none (dataflow_picture_states_duration).
-std::int64_t
-dataflow_camera_frame_duration(const DataflowCameraRun& run,
-                               std::uint32_t camera = DataflowCameraRun::kMerged) noexcept;
+// A frame's duration from the frame rate of camera `camera` (kMerged: the run's own), or from the
+// rate `fps` they are limited to, when above 0, ns; -1 when no rate is known or, without a limit,
+// its pictures state none (dataflow_picture_states_duration).
+std::int64_t dataflow_camera_frame_duration(const DataflowCameraRun& run,
+                                            std::uint32_t camera = DataflowCameraRun::kMerged,
+                                            int fps = 0) noexcept;
 
 #pragma GCC visibility pop
 

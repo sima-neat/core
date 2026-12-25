@@ -67,6 +67,7 @@ struct DataflowSender {
   std::vector<std::size_t> stages;  ///< the program's own image Nodes between the Input and it
   DataflowQueues queues;            ///< in front of it
   bool drops = false;               ///< one of them drops frames
+  int limit_fps = 0;                ///< the most frames per second that a VideoRate leaves; 0: all
   bool drops_incoming = false; ///< the last of them drops the new frame; else the oldest one goes
 };
 

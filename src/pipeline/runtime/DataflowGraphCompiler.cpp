@@ -387,9 +387,8 @@ std::string node_fact(const std::string& kind) {
            "both run on the EV74";
   }
   if (kind == "VideoRate") {
-    return "it limits the frame rate with a GStreamer element: set the rate at the camera "
-           "(CameraInputOptions::framerate_num and framerate_den), or pull only the newest frame "
-           "(OutputOptions::Latest())";
+    return "it limits a camera's decoded frames, right behind the decoder (or its Queue): push "
+           "fewer frames, or pull only the newest one (OutputOptions::Latest())";
   }
   if (kind == "CustomNode") {
     return "it is a GStreamer fragment, and this backend runs no GStreamer element";
@@ -444,6 +443,7 @@ struct Qualification {
       DataflowMatchConfig::From from = DataflowMatchConfig::From::Input;
       std::size_t index = 0;
       std::vector<std::shared_ptr<Node>> queues = {}; // in front of the match
+      int fps = 0;                                    // DataflowMatchConfig::Branch::fps
     };
     std::size_t vertex = 0;            // the Output's, or the Model's first stage
     std::string name;                  // the Output's or the Model's, for messages
@@ -600,7 +600,7 @@ Qualification qualify(const DataflowGraphView& view) {
     return q;
   }
   const std::size_t n = view.vertices.size();
-  enum class Kind { None, In, Out, Fragment, Camera, Caps, Queue, Sender };
+  enum class Kind { None, In, Out, Fragment, Camera, Caps, Rate, Queue, Sender };
   std::vector<Kind> kind(n, Kind::None);
   std::vector<std::size_t> fragments;
   // A camera graph: its source and the nodes of the chain behind it (DataflowMediaSource.h).
@@ -630,13 +630,14 @@ Qualification qualify(const DataflowGraphView& view) {
     return policy == OverflowPolicy::KeepLatest || policy == OverflowPolicy::DropIncoming;
   };
   // The decoder (or the CameraInput) above a vertex, up the edges into it; n when there is none.
-  // `right_behind`: with nothing but connections between the two, and no other node into them.
-  const auto decoder_above = [&view, n](std::size_t vertex, bool right_behind) {
+  // With `passed`: right behind it, with nothing between the two but connections, Queues and the
+  // nodes of a frame rate, which go into `passed`, and no other node into them.
+  const auto decoder_above = [&view, n](std::size_t vertex,
+                                        std::vector<std::size_t>* passed = nullptr) {
     for (std::size_t hops = 0; hops < n; ++hops) {
       const auto into = [vertex](const auto& edge) { return edge.to == vertex; };
       const auto in = std::find_if(view.edges.begin(), view.edges.end(), into);
-      if (in == view.edges.end() ||
-          (right_behind && std::count_if(in, view.edges.end(), into) != 1)) {
+      if (in == view.edges.end() || (passed && std::count_if(in, view.edges.end(), into) != 1)) {
         break;
       }
       vertex = in->from;
@@ -645,8 +646,10 @@ Qualification qualify(const DataflowGraphView& view) {
                     above->kind() == "CameraInput")) {
         return vertex;
       }
-      if (right_behind && !dynamic_cast<const Input*>(above) &&
-          !dynamic_cast<const Output*>(above)) {
+      if (passed && above && (nodes_internal::queue_of(*above) || dataflow_rate_node(*above))) {
+        passed->push_back(vertex);
+      } else if (passed && !dynamic_cast<const Input*>(above) &&
+                 !dynamic_cast<const Output*>(above)) {
         break;
       }
     }
@@ -654,10 +657,35 @@ Qualification qualify(const DataflowGraphView& view) {
   };
   // The frames of the camera chain a vertex is in: its decoder's (NV12 when it has none).
   const auto chain_frames = [&](std::size_t vertex) -> std::string_view {
-    const std::size_t decoder = decoder_above(vertex, /*right_behind=*/false);
+    const std::size_t decoder = decoder_above(vertex);
     return decoder < n ? dataflow_camera_frames(*view.vertices[decoder]) : "NV12";
   };
-  std::vector<std::size_t> caps_behind(n, kNoCameraVertex); // a decoder's (CameraChain::caps)
+  std::vector<std::map<std::size_t, bool>> caps_behind(n); // a decoder's (CameraChain::caps)
+  std::vector<int> limit(n, 0); // the rate that a CapsRaw behind a VideoRate limits a camera to
+  // Whether `vertex` is a VideoRate or a CapsRaw that this backend carries: behind a camera's
+  // decoder, or a VideoRate, and a CapsRaw behind that, behind a CameraInput that gives frames.
+  const auto carried_rate_node = [&](std::size_t vertex) {
+    const Node& node = *view.vertices[vertex];
+    std::vector<std::size_t> passed;
+    const std::size_t decoder =
+        camera && dataflow_rate_node(node) ? decoder_above(vertex, &passed) : n;
+    if (decoder == n) {
+      return false;
+    }
+    const auto* const usb =
+        simaai::neat::internal::camera::usb_camera_input_options(*view.vertices[decoder]);
+    if (node.kind() == "VideoRate") {
+      return !usb || dataflow_local_camera_format(*usb) != "MJPEG";
+    }
+    const bool limits = std::ranges::any_of(
+        passed, [&view](std::size_t v) { return view.vertices[v]->kind() == "VideoRate"; });
+    if (!limits && view.vertices[decoder]->kind() == "CameraInput") {
+      return false;
+    }
+    limit[vertex] = limits ? std::max(dataflow_camera_caps(node)->fps_num, 0) : 0;
+    caps_behind[decoder].emplace(vertex, limits);
+    return true;
+  };
   for (std::size_t vertex = 0; vertex < n; ++vertex) {
     const auto& node = view.vertices[vertex];
     if (!node || sending[vertex]) {
@@ -693,18 +721,13 @@ Qualification qualify(const DataflowGraphView& view) {
                })) {
       decline("node " + node_text(*node), node_fact(node->kind())); // no MP4 or MOV file's chain
       return q;
+    } else if (carried_rate_node(vertex)) {
+      kind[vertex] = node->kind() == "VideoRate" ? Kind::Rate : Kind::Caps;
     } else if (camera && dataflow_camera_node(*node) != DataflowCameraNode::None) {
       kind[vertex] = Kind::Camera;
       if (dataflow_camera_node(*node) == DataflowCameraNode::Source) {
         sources.push_back(vertex);
       }
-    } else if (const std::size_t decoder = camera && dataflow_camera_caps(*node)
-                                               ? decoder_above(vertex, /*right_behind=*/true)
-                                               : n;
-               decoder < n && view.vertices[decoder]->kind() != "CameraInput" &&
-               caps_behind[decoder] == kNoCameraVertex) {
-      kind[vertex] = Kind::Caps;
-      caps_behind[decoder] = vertex;
     } else if (std::string fact =
                    camera ? dataflow_camera_node_fact(*node, chain_frames(vertex)) : std::string();
                !fact.empty()) {
@@ -755,7 +778,8 @@ Qualification qualify(const DataflowGraphView& view) {
   for (std::size_t vertex = 0; vertex < n; ++vertex) {
     elide[vertex] = (kind[vertex] == Kind::In && explicit_in[vertex] > 0U) ||
                     (kind[vertex] == Kind::Out && explicit_out[vertex] > 0U) ||
-                    kind[vertex] == Kind::Queue || kind[vertex] == Kind::Caps;
+                    kind[vertex] == Kind::Queue || kind[vertex] == Kind::Caps ||
+                    kind[vertex] == Kind::Rate;
     if (elide[vertex]) {
       continue;
     }
@@ -780,10 +804,12 @@ Qualification qualify(const DataflowGraphView& view) {
   // Every edge leaving a vertex that is not elided, followed through the elided boundaries it
   // enters, to the endpoint it reaches.
   // In a camera graph a link may pass one GraphLinkPolicy::RealtimeLatestByStream edge (several
-  // cameras into one consumer: a merge); `link_realtime` keeps that edge per link (kNoEdge: none).
+  // cameras into one consumer: a merge); `link_realtime` keeps that edge per link (kNoEdge: none),
+  // and `link_fps` the frame rate that a VideoRate limits it to (0: none).
   constexpr std::size_t kNoEdge = static_cast<std::size_t>(-1);
   std::vector<std::pair<std::size_t, std::size_t>> links;
   std::vector<std::size_t> link_realtime;
+  std::vector<int> link_fps;
   // The Outputs and Inputs a link passes, and where it starts, name it as a branch of a match
   // (`name`: the last one's). Once in a matching Output (`match`, into q.matches), it is a branch
   // of that match: no link of its own from an Input, and from a camera or a Model a link to the
@@ -798,6 +824,7 @@ Qualification qualify(const DataflowGraphView& view) {
     std::string leaves = {}; // what its last connection leaves, as GStreamer names a branch of a
                              // Combine that has no name
     std::vector<std::shared_ptr<Node>> queues = {}; // the Queues since `start`, or its match
+    int fps = 0;                                    // link_fps
   };
   const auto endpoint_name = [&](std::size_t vertex) {
     const Node* node = view.vertices[vertex].get();
@@ -844,13 +871,15 @@ Qualification qualify(const DataflowGraphView& view) {
     const auto at =
         std::upper_bound(match.edges.begin(), match.edges.end(), e) - match.edges.begin();
     match.branches.insert(match.branches.begin() + at, {path.name, text(path.start)});
-    match.sources.insert(match.sources.begin() + at,
-                         {.vertex = path.start, .queues = std::exchange(path.queues, {})});
+    match.sources.insert(
+        match.sources.begin() + at,
+        {.vertex = path.start, .queues = std::exchange(path.queues, {}), .fps = path.fps});
     match.edges.insert(match.edges.begin() + at, e);
     path.match = m;
     if (kind[path.start] != Kind::In) {
       links.emplace_back(path.start, match.vertex);
       link_realtime.push_back(kNoEdge);
+      link_fps.push_back(path.fps);
     }
     return true;
   };
@@ -901,6 +930,7 @@ Qualification qualify(const DataflowGraphView& view) {
     if (!elide[to]) {
       links.emplace_back(path.start, to);
       link_realtime.push_back(path.realtime);
+      link_fps.push_back(path.fps);
       q.queues[to] = path.queues;
       return true;
     }
@@ -915,7 +945,12 @@ Qualification qualify(const DataflowGraphView& view) {
     if (path.match == kNoMatch && !endpoint_name(to).empty()) {
       path.name = endpoint_name(to);
     }
-    if (kind[to] == Kind::Queue || kind[to] == Kind::Caps) {
+    if (limit[to] > 0 && path.fps > 0 && path.fps != limit[to]) {
+      decline("node " + text(to), "a VideoRate in front of it states another rate: set one");
+      return false;
+    }
+    path.fps = std::max(path.fps, limit[to]);
+    if (kind[to] == Kind::Queue || kind[to] == Kind::Caps || kind[to] == Kind::Rate) {
       path.name.clear(); // a branch from here is this node's, as on GStreamer
     }
     if (kind[to] == Kind::Queue) {
@@ -932,8 +967,15 @@ Qualification qualify(const DataflowGraphView& view) {
   };
   for (std::size_t e = 0; e < view.edges.size(); ++e) {
     const std::size_t from = view.edges[e].from;
+    std::vector<std::size_t> passed; // a camera's Queue, itself behind a VideoRate
+    int fps = 0;
+    if (kind[from] == Kind::Camera && decoder_above(from, &passed) < n) {
+      for (const std::size_t above : passed) {
+        fps = std::max(fps, limit[above]);
+      }
+    }
     if (!elide[from] && !sending[from] &&
-        !follow(Path{.start = from, .name = endpoint_name(from), .first = e}, e)) {
+        !follow(Path{.start = from, .name = endpoint_name(from), .first = e, .fps = fps}, e)) {
       return q;
     }
   }
@@ -1212,6 +1254,7 @@ Qualification qualify(const DataflowGraphView& view) {
         source.index = static_cast<std::size_t>(chain - chains.begin());
         if (!chain->stages.empty() && source.vertex == chain->stages.back()) {
           source.from = From::Model;
+          source.fps = chain->fps_to(chain->stages.front());
         } else if (source.vertex == (chain->frames_queue != kNoCameraVertex ? chain->frames_queue
                                                                             : chain->decoder)) {
           source.from = From::Frames;
@@ -1657,7 +1700,6 @@ Qualification qualify(const DataflowGraphView& view) {
         } else if (role == DataflowCameraNode::Decoder) {
           at = At::Decoded;
           chain.decoder = next;
-          chain.caps = caps_behind[next];
         }
         vertex = next;
       }
@@ -1678,6 +1720,12 @@ Qualification qualify(const DataflowGraphView& view) {
       if (tail.empty()) {
         decline("node " + text(vertex), "it is connected to no Output");
         return q;
+      }
+      chain.caps = caps_behind[chain.decoder];
+      for (std::size_t l = 0; l < links.size(); ++l) {
+        if (links[l].first == vertex) {
+          chain.fps.emplace(links[l].second, link_fps[l]);
+        }
       }
       for (const std::size_t next : tail) {
         if (kind[next] == Kind::Sender) { // through a RealtimeLatestByStream link too: no merge
@@ -2270,9 +2318,10 @@ std::optional<DataflowCameraConfig> plan_camera_chain(const DataflowGraphView& v
   if (!camera) {
     return std::nullopt;
   }
-  if (chain.caps != kNoCameraVertex &&
-      !state_dataflow_camera_caps(*view.vertices[chain.caps], *camera, why)) {
-    return std::nullopt;
+  for (const auto& [caps, limits] : chain.caps) {
+    if (!state_dataflow_camera_caps(*view.vertices[caps], limits, *camera, why)) {
+      return std::nullopt;
+    }
   }
   if (chain.frames_queue != kNoCameraVertex) {
     camera->frames_queue = nodes_internal::queue_of(*view.vertices[chain.frames_queue]);
@@ -2316,12 +2365,13 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
                                     q.outputs.begin());
   };
   // Fed by a camera or its Model: an Output of theirs, or a match, whose Outputs are the match's.
-  const auto add_outputs = [&](const std::vector<std::size_t>& vertices,
+  const auto add_outputs = [&](const CameraChain& chain, const std::vector<std::size_t>& vertices,
                                std::vector<std::size_t>& outputs,
                                DataflowCameraComponentConfig& planned) {
     for (const std::size_t vertex : vertices) {
       if (!q.matching(vertex)) {
         outputs.push_back(output_index(vertex));
+        config.outputs[outputs.back()].fps = chain.fps_to(vertex);
         planned.outputs.push_back(output_index(vertex));
       }
     }
@@ -2368,7 +2418,7 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
         }
         // A tap beside the decoder: the source runs with the tap's interval.
         camera->parameter_set_interval = camera->units_parameter_set_interval;
-        add_outputs(chain.unit_outputs, camera->unit_outputs, planned);
+        add_outputs(chain, chain.unit_outputs, camera->unit_outputs, planned);
       }
       for (const std::size_t sender : chain.senders) {
         if (q.senders[sender].forwards) {
@@ -2399,10 +2449,14 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
           return;
         }
         camera->senders.push_back(q.senders[sender]);
+        camera->senders.back().limit_fps = chain.fps_to(q.senders[sender].vertices.front());
       }
-      add_outputs(chain.outputs, camera->frame_outputs, planned);
-      add_outputs(chain.stage_outputs, camera->route_outputs, planned);
+      add_outputs(chain, chain.outputs, camera->frame_outputs, planned);
+      add_outputs(chain, chain.stage_outputs, camera->route_outputs, planned);
+      camera->model_fps = chain.stages.empty() ? 0 : chain.fps_to(chain.stages.front());
       if (chain.merge != kNoCameraMerge) {
+        const CameraMerge& merge = q.camera.merges[chain.merge];
+        camera->merge_fps = chain.fps_to((merge.stages.empty() ? merge.outputs : merge.stages)[0]);
         camera->stream_name = chain.stream_id;
       } else if (!chain.units_stream_id.empty()) {
         camera->frames_label = std::exchange(camera->stream_name, chain.units_stream_id);
@@ -2669,7 +2723,8 @@ bool group_matches(const DataflowGraphView& view, const Qualification& q, Datafl
                                 .source = source.index,
                                 .reuse = reused == options.reuse_last.end()
                                              ? std::nullopt
-                                             : std::optional(reused->second)});
+                                             : std::optional(reused->second),
+                                .fps = source.fps});
       for (const std::shared_ptr<Node>& queue : source.queues) {
         match.branches.back().queues.add(*queue);
       }

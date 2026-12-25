@@ -89,6 +89,9 @@ std::string dataflow_camera_node_fact(const Node& node, std::string_view frames)
 // node, and for the CapsRaw of a loaded Graph (Graph::load), which knows only its fragment.
 std::optional<OutputSpec> dataflow_camera_caps(const Node& node);
 
+// Whether `node` is of a frame rate behind a decoder: a VideoRate, or such a CapsRaw.
+bool dataflow_rate_node(const Node& node);
+
 // The frames a camera chain's decoder node gives: "NV16" for a Motion JPEG SimaDecode with
 // out_format = NV16 (a 4:2:2 camera) or a USB CameraInput of format "NV16", "YUYV" for a USB
 // CameraInput of format "YUYV", "NV12" otherwise.
@@ -186,8 +189,13 @@ struct DataflowCameraConfig {
   int stated_width = 0;
   int stated_height = 0;
   std::string stated_by;
-  /// What the CapsRaw behind the decoder states (0 or below: nothing), for check_camera.
+  /// What the CapsRaws behind the decoder state (0 or below: nothing), for check_camera.
   OutputSpec caps;
+  /// The highest rate that a CapsRaw behind a VideoRate limits frames to; 0: none.
+  int limit_fps = 0;
+  /// The most frames per second that go into its Model and into its merge; 0: all.
+  int model_fps = 0;
+  int merge_fps = 0;
   /// The frame rate the options state (the decoder's dec_fps, else H264Depacketize's h264_fps,
   /// else caps.fps_num), for the caps text of a pulled frame; 0 when none.
   int stated_fps = 0;
@@ -275,9 +283,10 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
                      std::span<const std::size_t> vertices, const std::string& prefix,
                      const std::string& suffix, pipeline_internal::DataflowNotCarried* why);
 
-// Takes what `caps`, the CapsRaw right behind the decoder of `camera`, states into it. False and
-// `why` for another format than the decoder's; the frames are in its memory either way.
-bool state_dataflow_camera_caps(const Node& caps, DataflowCameraConfig& camera,
+// Takes what `caps`, a CapsRaw behind the decoder of `camera`, states into it; `limits`: its rate
+// is that of a VideoRate in front of it. False and `why` for another format than the decoder's; the
+// frames are in its memory either way.
+bool state_dataflow_camera_caps(const Node& caps, bool limits, DataflowCameraConfig& camera,
                                 pipeline_internal::DataflowNotCarried* why);
 
 // How a camera's pulled frames name themselves when not by their stream's name (DataflowCameraRun::
@@ -314,7 +323,8 @@ std::string dataflow_camera_size_check(const DataflowCameraConfig& camera, std::
 inline constexpr const char* kDataflowCameraSizeHint =
     "State the camera's own frame size and rate (30 for 30000/1001) in the options, or none.";
 // The same for the rate the CapsRaw behind the decoder states: any less than 1 from the frames',
-// which is that of `units_caps`, the decoder's input caps as on GStreamer, else the options'.
+// which is that of `units_caps`, the decoder's input caps as on GStreamer, else the options'; and
+// for the camera's limit_fps, which is not above it.
 std::string dataflow_camera_rate_check(const DataflowCameraConfig& camera,
                                        const std::string& units_caps);
 

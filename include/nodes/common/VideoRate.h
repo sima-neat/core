@@ -3,9 +3,10 @@
  * @ingroup nodes_common
  * @brief `VideoRate` Node — limit framerate by dropping frames.
  *
- * Wraps GStreamer's `videorate`. Combine with a downstream caps filter that pins
- * `framerate=…/1` to select the output rate. Always uses drop-only mode, which
- * preserves input timestamps and does not duplicate frames.
+ * Combine with a downstream `CapsRaw` whose `fps` selects the output rate; without one, every
+ * frame passes. Preserves input timestamps and does not duplicate frames. On the GStreamer
+ * backend it is `videorate` in drop-only mode. The Dataflow backend carries it right behind a
+ * camera's or a video file's decoder (or its `Queue`), or a `CameraInput` that gives frames.
  */
 #pragma once
 

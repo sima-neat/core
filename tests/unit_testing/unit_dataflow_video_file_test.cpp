@@ -10,6 +10,9 @@
 //   combined     a Combine ByFrame and ByPts of two branches: every picture with itself; with
 //                --model, and nothing else then, with a Model's result of it (the YOLOv8 package in
 //                SIMA_YOLO_TAR)
+//   limited      a VideoRate behind the decoder: as many pictures, and as steady; on Dataflow also
+//                the same ones on two Outputs and in a Combine of two branches, and every picture
+//                on an Output beside it
 //   together     four films at once in one process
 //   ends         a Run closed, stopped or dropped at any time, its Graph built again
 //   dataflow     what Dataflow says of a film whose size changes, of one whose reading fails and
@@ -19,7 +22,9 @@
 
 #include "model/Model.h"
 #include "neat/nodes.h"
+#include "nodes/common/Caps.h"
 #include "nodes/common/Output.h"
+#include "nodes/common/VideoRate.h"
 #include "nodes/groups/VideoInputGroup.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
@@ -35,6 +40,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <numeric>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -225,6 +231,92 @@ void combined(CombinePolicy policy, const Model* model = nullptr) {
   std::cout << "[OK] a Combine\n";
 }
 
+Graph& limit_to(int fps, Graph& graph) {
+  graph.add(nodes::VideoRate());
+  graph.add(nodes::CapsRaw("NV12", -1, -1, fps));
+  return graph;
+}
+
+// The numbers of the film's pictures, 29.97 per second, that a limit of `fps` leaves on one Output.
+std::vector<int> limited(int fps, sima_test::Reference& reference) {
+  const std::string row = "limited to " + std::to_string(fps);
+  Graph graph;
+  graph.add(film("numbers.mp4"));
+  limit_to(fps, graph).add(nodes::Output());
+  Run run = graph.build();
+  std::vector<int> pictures;
+  int step = 0; // the longest
+  pull_all(run, "", [&](const Sample& sample) {
+    if (pictures.empty()) {
+      reference.equal(row + ": the first", facts(sample) + " " + sample.caps_string);
+    } else {
+      step = std::max(step, number_of(sample) - pictures.back());
+    }
+    pictures.push_back(number_of(sample));
+  });
+  reference.equal(row + ": pictures", pictures.size());
+  reference.equal(row + ": the longest step", step);
+  std::cout << "[OK] " << row << ": " << pictures.size() << " pictures\n";
+  return pictures;
+}
+
+// The same on two Outputs and in a Combine of two branches: `expected` everywhere, and every
+// picture on an Output in front of the limit. Dataflow only: on GStreamer the limited branch gets
+// caps without a frame rate, and videorate refuses them.
+void limited_branches(int fps, const std::vector<int>& expected) {
+  const std::string row = "branches limited to " + std::to_string(fps);
+  const Graph source = film("numbers.mp4");
+  Graph limit("limit");
+  limit_to(fps, limit);
+  const auto left = nodes::Output("left");
+  const auto right = nodes::Output("right");
+  Graph graph;
+  graph.connect(source, nodes::Output("every"));
+  graph.connect(source, limit);
+  graph.connect(limit, nodes::Output("one")).connect(limit, nodes::Output("two"));
+  graph.connect(limit, left).connect(limit, right);
+  const auto pair = nodes::Output("pair", {.combine_policy = CombinePolicy::ByFrame});
+  graph.connect(left, pair).connect(right, pair);
+  Run run = graph.build();
+  // The Outputs are read beside each other: none of them drops, and a full one holds the film.
+  std::vector<int> pictures[3];
+  std::vector<std::string> failures(4);
+  std::vector<std::thread> programs;
+  const auto reads = [&](std::size_t at, auto read) {
+    programs.emplace_back([&failure = failures[at], read] {
+      try {
+        read();
+      } catch (const std::exception& e) {
+        failure = e.what();
+      }
+    });
+  };
+  reads(3, [&] { every_picture(run, "every", kPictures); });
+  for (const std::size_t k : {0U, 1U}) {
+    reads(k, [&, k] {
+      pull_all(run, k == 0U ? "one" : "two",
+               [&](const Sample& sample) { pictures[k].push_back(number_of(sample)); });
+    });
+  }
+  reads(2, [&] {
+    pull_all(run, "pair", [&](const Sample& bundle) {
+      const int number = number_of(bundle.fields.at(0));
+      require(number == number_of(bundle.fields.at(1)), row + ": a pair is of one picture");
+      pictures[2].push_back(number);
+    });
+  });
+  for (std::thread& program : programs) {
+    program.join();
+  }
+  for (const std::string& failure : failures) {
+    require(failure.empty(), row + ": " + failure);
+  }
+  for (const std::vector<int>& got : pictures) {
+    require(got == expected, row + ": the same pictures everywhere");
+  }
+  std::cout << "[OK] " << row << "\n";
+}
+
 void together() {
   std::vector<Run> runs;
   for (int k = 0; k < 4; ++k) {
@@ -365,6 +457,17 @@ int main(int argc, char** argv) {
     outputs();
     combined(CombinePolicy::ByFrame);
     combined(CombinePolicy::ByPts);
+    for (const int fps : {20, 15, 10}) {
+      const std::vector<int> pictures = limited(fps, reference);
+      if (sima_test::on_dataflow()) {
+        limited_branches(fps, pictures);
+      }
+    }
+    if (sima_test::on_dataflow()) {
+      std::vector<int> all(kPictures);
+      std::iota(all.begin(), all.end(), 0);
+      limited_branches(30, all); // 30 of 30000/1001
+    }
     together();
     ends();
     if (sima_test::on_dataflow()) {

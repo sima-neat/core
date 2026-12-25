@@ -2214,7 +2214,8 @@ private:
   // A camera's branch of a match as the item of a pull (camera_item).
   static DataflowCameraRun::Fetched fetched_of(const DataflowMatchConfig::Branch& branch) noexcept {
     return {.routed = branch.from == DataflowMatchConfig::From::Model,
-            .camera = static_cast<std::uint32_t>(branch.source)};
+            .camera = static_cast<std::uint32_t>(branch.source),
+            .fps = branch.fps};
   }
 
   // What a pull of `camera`'s Session that gave `error` returns, its PullError in `failed`; `of`:
@@ -2382,13 +2383,16 @@ private:
     // The camera whose frame this is (behind a merge: its stream's), which describes it.
     const std::uint32_t of =
         dataflow_frame_camera(camera, fetched.camera, message.stamp().stream.value);
+    const bool merged = fetched.camera == DataflowCameraRun::kMerged && of < camera.chains.size();
+    const int fps = merged ? camera.chains[of].merged_fps : fetched.fps;
+    const std::int64_t duration = dataflow_camera_frame_duration(camera, of, fps);
     if (sample) {
       TensorList tensors = std::move(sample->tensors);
       tensors.clear();
       if (fetched.routed) {
-        *sample = dataflow_device::pulled_sample(camera.route_of(fetched.camera).binding, streams_,
-                                                 owned, std::move(message), std::move(tensors),
-                                                 dataflow_camera_frame_duration(camera, of));
+        *sample =
+            dataflow_device::pulled_sample(camera.route_of(fetched.camera).binding, streams_, owned,
+                                           std::move(message), std::move(tensors), duration);
       } else {
         Sample& out = *sample;
         out = Sample{};
@@ -2402,10 +2406,10 @@ private:
                               ? "YUY2"
                               : dataflow_frame_format_name(format);
         out.format = out.payload_tag;
-        out.caps_string = dataflow_camera_caps(camera, of);
+        out.caps_string = dataflow_camera_caps(camera, of, fps);
         out.tensors = std::move(tensors);
         Tensor& frame = out.tensors.emplace_back();
-        camera_frame(camera, of, owned, message, frame);
+        camera_frame(camera, of, owned, message, duration, frame);
         const Stamp& stamp = frame.stamp();
         pipeline_internal::apply_pulled_stamp(stamp, out);
         const std::string& label =
@@ -2422,19 +2426,19 @@ private:
       }
       sample->pts_ns = pts;
       sample->dts_ns = -1;
-      // A file states each frame's own duration; a camera's frames last its rate's period.
-      sample->duration_ns = row && row->duration > 0 && !camera.cameras.empty() &&
+      // A file states each frame's own duration; a camera's frames, and the frames that a VideoRate
+      // leaves, last their rate's period.
+      sample->duration_ns = fps <= 0 && row && row->duration > 0 && !camera.cameras.empty() &&
                                     camera.cameras[of < camera.cameras.size() ? of : 0].bus ==
                                         DataflowCameraConfig::Bus::File
                                 ? row->duration
-                                : dataflow_camera_frame_duration(camera, of);
+                                : duration;
     } else if (fetched.routed) {
       dataflow_device::pulled_tensors(camera.route_of(fetched.camera).binding, streams_, owned,
-                                      std::move(message), *list,
-                                      dataflow_camera_frame_duration(camera, of));
+                                      std::move(message), *list, duration);
     } else {
       list->clear();
-      camera_frame(camera, of, owned, message, list->emplace_back());
+      camera_frame(camera, of, owned, message, duration, list->emplace_back());
     }
   }
 
@@ -2443,9 +2447,9 @@ private:
   // `of` gives it (dataflow_frame_camera). The frames of a camera that names no stream
   // (DataflowCameraFramesName::unnamed) carry none, as GStreamer's carry no stream id.
   void camera_frame(const DataflowCameraRun& camera, std::uint32_t of, bool owned,
-                    const df::Message& message, Tensor& out) const {
+                    const df::Message& message, std::int64_t duration, Tensor& out) const {
     dataflow_device::pulled_camera_frame(dataflow_camera_layout(camera, of), owned, message, out);
-    out.envelope = camera_envelope(message, dataflow_camera_frame_duration(camera, of),
+    out.envelope = camera_envelope(message, duration,
                                    of < camera.chains.size() && camera.chains[of].name.unnamed);
   }
 

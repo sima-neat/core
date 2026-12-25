@@ -5,6 +5,9 @@
 //                     of one camera; the camera's own Output beside them
 //   a Combine         ByFrame and ByPts of two branches of the camera: a frame with itself, and the
 //                     Bundle's own times, number, name and counts are its first field's
+//   a limit           a VideoRate behind the camera: 1000 frames in two Combines, ByFrame and
+//                     ByPts, none of them missing; beside it every frame; a match with another
+//                     camera
 //   B-frames          a camera that sends pictures before those that are shown first: every picture
 //                     in a Combine, one after the other, and a match with a second such camera
 //   nobody pulls      a match whose Output is full does not hold the camera, and stop() ends a pull
@@ -26,7 +29,9 @@
 
 #include "model/Model.h"
 #include "neat/nodes.h"
+#include "nodes/common/Caps.h"
 #include "nodes/common/Output.h"
+#include "nodes/common/VideoRate.h"
 #include "nodes/groups/RtspDecodedInput.h"
 #include "nodes/io/Input.h"
 #include "pipeline/ErrorCodes.h"
@@ -282,6 +287,98 @@ void a_combine(CombinePolicy policy) {
     before = bundle.pts_ns;
   }
   require(before < 3'600'000'000'000, "the video's time: " + std::to_string(before));
+}
+
+// `source`'s frames, at most `fps` per second.
+Graph limited(const Graph& source, int fps, Graph& app) {
+  Graph limit("limit");
+  limit.add(nodes::VideoRate());
+  limit.add(nodes::CapsRaw("NV12", -1, -1, fps));
+  app.connect(source, limit);
+  return limit;
+}
+
+void a_limit() {
+  constexpr int kPairs = 1000;
+  // 20 frames a second by their own times, each sent as soon as the program is at most three
+  // behind: a busy host makes this test slow, and loses no frame.
+  std::atomic<std::uint32_t> pulled{0};
+  t::ScriptServer server(camera_that([&pulled](t::ScriptStream& stream) {
+    const std::string scan = jpeg_scan();
+    for (std::uint32_t k = 1; stream.send(rtp_jpeg(k, scan)); ++k) {
+      while (k >= pulled + 4U) {
+        if (!stream.sleep(1ms)) {
+          return;
+        }
+      }
+    }
+  }));
+  const Graph source = camera(server.url("/camera"));
+  Graph app;
+  const Graph limit = limited(source, 10, app);
+  const auto left = nodes::Output("left");
+  const auto right = nodes::Output("right");
+  app.connect(limit, left).connect(limit, right);
+  for (const CombinePolicy policy : {CombinePolicy::ByFrame, CombinePolicy::ByPts}) {
+    const auto pair = nodes::Output(policy == CombinePolicy::ByFrame ? "by frame" : "by pts",
+                                    {.combine_policy = policy});
+    app.connect(left, pair).connect(right, pair);
+  }
+  app.connect(source, nodes::Output("every"));
+  Run run = app.build();
+  MeasureScope counted = run.start_measurement();
+  const auto pulls = [&run](const std::string& output) {
+    Sample sample;
+    PullError error;
+    require(run.pull(output, static_cast<int>(kSoon / 1ms), sample, &error) == PullStatus::Ok,
+            output + ": " + error.message);
+    return sample;
+  };
+  std::int64_t id = -1;
+  std::int64_t every = -1;
+  for (int k = 0; k < kPairs; ++k) {
+    const Sample pair = pulls("by frame");
+    require(pair.fields.at(0).frame_id == pair.fields.at(1).frame_id &&
+                (k == 0 || pair.frame_id == id + 2),
+            "every second frame, with itself: " + std::to_string(pair.frame_id) + " behind " +
+                std::to_string(id));
+    id = pair.frame_id;
+    const Sample other = pulls("by pts");
+    require(other.pts_ns == pair.pts_ns && other.fields.at(0).pts_ns == other.fields.at(1).pts_ns,
+            "the same ones by their times");
+    require(pair.fields.at(0).duration_ns == 100'000'000 &&
+                pair.fields.at(0).caps_string.find("framerate=(fraction)10/1") != std::string::npos,
+            "a Sample says the limit: " + pair.fields.at(0).caps_string);
+    for (int n = 0; n < 2; ++n) {
+      const Sample frame = pulls("every");
+      require(every < 0 || frame.frame_id == every + 1, "every frame beside the limit");
+      every = frame.frame_id;
+      ++pulled;
+    }
+  }
+  require(counted.stop().counters.outputs_dropped == 0U, "a frame that is not due is no drop");
+}
+
+void a_limited_match() {
+  t::ScriptServer server(camera_that(film));
+  t::ScriptServer second(camera_that(film));
+  const auto frames = nodes::Output("frames");
+  const auto others = nodes::Output("others");
+  const auto scene = nodes::Output("scene", {.match_within = kLimit});
+  Graph app;
+  app.connect(limited(camera(server.url("/camera")), 10, app), frames).connect(frames, scene);
+  app.connect(camera(second.url("/camera")), others).connect(others, scene);
+  Run run = app.build();
+  std::int64_t before = 0;
+  for (int k = 0; k < 20; ++k) {
+    const Result<TensorList> matched = run.pull("scene", kSoon);
+    require(matched.ok(), matched.error().message);
+    const std::int64_t at = captured(matched["frames"]);
+    require(at > before && std::abs(captured(matched["others"]) - at) <=
+                               std::chrono::nanoseconds(kLimit).count(),
+            "the next frame of the limited camera, with one of the other camera");
+    before = at;
+  }
 }
 
 // tests/assets/video/b_frames.h264 again and again, 20 pictures a second: each GOP is the pictures
@@ -822,6 +919,8 @@ RUN_BACKEND_TEST(
       what_meets();
       a_combine(CombinePolicy::ByFrame);
       a_combine(CombinePolicy::ByPts);
+      a_limit();
+      a_limited_match();
       b_frames();
       nobody_pulls();
       a_silent_camera();

@@ -1800,6 +1800,17 @@ void caps_filter_rows() {
                                 " is not the camera's rate: its frames are stated at " + refused +
                                 " frames per second");
   }
+  for (const int fps : {15, 30, 31}) { // a VideoRate's: no more than the camera gives
+    t::ScriptServer server(played(rated(kSdp, "30"), held));
+    nodes::groups::RtspDecodedInputOptions o = stating(server.url("/cam", userinfo()), -1, -1, -1);
+    o.use_videorate = true;
+    o.video_rate_fps = fps;
+    built("a limit of " + std::to_string(fps), lone_of(o), server,
+          fps <= 30 ? ""
+                    : "option CapsRaw fps" + by_caps +
+                          "31 is above the camera's rate: its frames are stated at 30 frames per "
+                          "second");
+  }
   for (const int fps : {30, 25}) {
     // In front of a Queue(KeepLatest), and behind the program's own decoder on a branch of the
     // units: the same check.

@@ -9,9 +9,9 @@
 //             installed (...)" (build.plugin_missing, the not-carried form); with it, the camera's
 //             own outcome naming its node. A USB camera is looked for and not found: the probe's
 //             "CameraInput: no USB camera with ID '<id>'". MIPI and USB to an Output, a capture
-//             buffer count, allow_cpu_fallback, a lower-case nv12, YUYV, a Queue node behind the
-//             camera (it decides instead of the node's own queue), insert_queue = false, a
-//             lower-case USB format, two cameras in two components and in one merge, a USB and an
+//             buffer count, allow_cpu_fallback, a lower-case nv12, YUYV, a VideoRate, a Queue node
+//             behind the camera (it decides instead of the node's own queue), insert_queue = false,
+//             a lower-case USB format, two cameras in two components and in one merge, a USB and an
 //             IP camera in one merge (the local camera is opened before any IP camera is
 //             connected), a YUYV and an NV12 camera merged into an Output, a MIPI camera merged
 //             with a USB or an IP camera, a "MJPEG" camera's JPEGs to an Output beside its
@@ -30,9 +30,11 @@
 //             camera that states no size (its connection tells what a Node does not take of it)
 #include "graphs/Fragments.h"
 #include "neat/nodes.h"
+#include "nodes/common/Caps.h"
 #include "nodes/common/JpegParse.h"
 #include "nodes/common/Output.h"
 #include "nodes/common/Queue.h"
+#include "nodes/common/VideoRate.h"
 #include "nodes/groups/RtspDecodedInput.h"
 #include "nodes/groups/VideoSender.h"
 #include "nodes/io/CameraInput.h"
@@ -263,6 +265,20 @@ void carried_rows() {
     g.add(nodes::Output());
     carried("MIPI: a Queue node behind it, policy " + std::to_string(static_cast<int>(policy)),
             std::move(g), node(mipi()));
+  }
+  {
+    // A frame rate behind the camera, and a size with it.
+    const auto limited = [](const CameraInputOptions& opt, const char* format) {
+      Graph g;
+      g.add(nodes::CameraInput(opt));
+      g.add(nodes::VideoRate());
+      g.add(nodes::CapsRaw(format, 1920, 1080, 15));
+      g.add(nodes::Output());
+      return g;
+    };
+    carried("MIPI: a VideoRate behind it", limited(mipi(), "NV12"), node(mipi()));
+    opens_usb("USB: a VideoRate behind a camera of NV12 frames", limited(usb("NV12"), "NV12"), kId);
+    opens_usb("USB: a VideoRate behind a YUYV camera", limited(usb("YUYV"), "YUY2"), kId);
   }
   {
     CameraInputOptions opt = mipi();

@@ -15,7 +15,8 @@
 //              Output, H264Depacketize then H264ParseAu(-1) to an Output; an encoded chain of
 //              H.265 or Motion JPEG (no decoder) refused
 //   nodes      the GStreamer-only nodes RtspDecodedInputOptions adds (videoconvert, videoscale,
-//              videorate, a fragment)
+//              a fragment)
+//   rates      a VideoRate behind a decoder or a CameraInput, and where it is refused
 //   caps       a caps filter right behind the decoder (output_caps, or a CapsRaw of the program's,
 //              behind a graphs::Branch of the units too) carried, also in front of a Queue, each
 //              value stated or left open and of any memory; one that asks for another format than
@@ -86,6 +87,7 @@
 #include "nodes/common/FileInput.h"
 #include "nodes/common/Output.h"
 #include "nodes/common/Queue.h"
+#include "nodes/common/VideoRate.h"
 #include "nodes/common/VideoTrackSelect.h"
 #include "nodes/groups/HttpMjpegDecodedInput.h"
 #include "nodes/groups/RtspDecodedInput.h"
@@ -843,12 +845,6 @@ void node_rows() {
           "it scales the decoded frames with GStreamer's videoscale "
           "(the group's option use_videoscale adds it), " +
               as_they_are);
-  RtspDecodedInputOptions rate = options();
-  rate.use_videorate = true;
-  refused("nodes: use_videorate", decoded(rate), error_codes::kPipelineShape, "node VideoRate",
-          "it changes the frame rate with GStreamer's videorate "
-          "(the group's option use_videorate adds it), " +
-              as_they_are);
   RtspDecodedInputOptions fragment = options();
   fragment.extra_fragment = "identity";
   refused("nodes: extra_fragment", decoded(fragment), error_codes::kPipelineShape,
@@ -869,9 +865,10 @@ Graph chained(const std::vector<std::shared_ptr<Node>>& chain) {
 // A caps filter right behind the decoder: carried, its format compared here; its size and rate are
 // compared once the camera has said its own (unit_dataflow_camera_open_test).
 void caps_rows() {
-  const std::string filter = "it is a GStreamer caps filter on the decoded frames "
-                             "(the group's option output_caps adds it, and use_videorate), "
-                             "and the backend hands on the decoder's NV12 frames as they are";
+  const std::string filter =
+      "it is a GStreamer caps filter on the decoded frames (the group's options output_caps and "
+      "use_videorate add it), carried right behind a decoder or a VideoRate only, and the backend "
+      "hands on the decoder's NV12 frames as they are";
   const auto with_caps = [](FormatSpec format, int width, int height, int fps,
                             CapsMemory memory = CapsMemory::Any) {
     RtspDecodedInputOptions o = options();
@@ -938,10 +935,12 @@ void caps_rows() {
           "option format = I420 of node CapsRaw (the group's option output_caps)",
           "it asks for I420 frames, and the backend hands on the decoder's NV12 frames as they "
           "are");
-  refused("caps: a second CapsRaw", chain({nodes::CapsRaw("NV12"), nodes::CapsRaw("NV12", 1280)}),
-          error_codes::kPipelineShape, "node CapsRaw", filter);
-  refused("caps: a CapsRaw behind a Queue", chain({nodes::Queue(), nodes::CapsRaw("NV12")}),
-          error_codes::kPipelineShape, "node CapsRaw", filter);
+  carried("caps: a second CapsRaw", chain({nodes::CapsRaw("NV12"), nodes::CapsRaw("NV12", 1280)}));
+  refused("caps: a second CapsRaw of another width",
+          chain({nodes::CapsRaw("NV12", 640), nodes::CapsRaw("NV12", 1280)}),
+          error_codes::kMediaCaps, "node CapsRaw (the group's option output_caps)",
+          "another CapsRaw of this camera states another size or rate");
+  carried("caps: a CapsRaw behind a Queue", chain({nodes::Queue(), nodes::CapsRaw("NV12")}));
   refused("caps: a CapsRaw in front of the decoder",
           chained({nodes::RTSPInput(camera().url()), nodes::H264Depacketize(),
                    nodes::CapsRaw("NV12"), nodes::SimaDecode()}),
@@ -956,6 +955,102 @@ void caps_rows() {
           "it scales the decoded frames with GStreamer's videoscale "
           "(the group's option use_videoscale adds it), and the backend hands on the "
           "decoder's NV12 frames as they are");
+}
+
+// A frame rate behind a camera: carried right behind its decoder, on either side of its Queue, and
+// behind a CameraInput that gives frames; in front of whatever takes them.
+void rate_rows() {
+  const auto chain = [](std::vector<std::shared_ptr<Node>> behind) {
+    std::vector<std::shared_ptr<Node>> nodes{nodes::RTSPInput(camera().url()),
+                                             nodes::H264Depacketize(), nodes::SimaDecode()};
+    nodes.insert(nodes.end(), behind.begin(), behind.end());
+    return chained(nodes);
+  };
+  const auto rate = [](int fps) { return nodes::CapsRaw("NV12", -1, -1, fps); };
+  const auto newest = [] { return nodes::Queue(QueueOptions{1, OverflowPolicy::KeepLatest}); };
+  RtspDecodedInputOptions group = options();
+  group.use_videorate = true;
+  carried("rates: use_videorate", decoded(group));
+  group.video_rate_fps = 15;
+  carried("rates: video_rate_fps", decoded(group));
+  carried("rates: no rate stated", chain({nodes::VideoRate()}));
+  carried("rates: in front of the Queue", chain({nodes::VideoRate(), rate(15), newest()}));
+  carried("rates: behind the Queue", chain({newest(), nodes::VideoRate(), rate(15)}));
+  carried("rates: the Queue between the two", chain({nodes::VideoRate(), newest(), rate(15)}));
+  carried("rates: the decoder's rate stated in front",
+          chain({rate(30), nodes::VideoRate(), rate(15)}));
+  carried("rates: the same rate twice",
+          chain({nodes::VideoRate(), rate(15), newest(), nodes::VideoRate(), rate(15)}));
+  refused("rates: two rates",
+          chain({nodes::VideoRate(), rate(15), newest(), nodes::VideoRate(), rate(10)}),
+          error_codes::kPipelineShape, "node CapsRaw",
+          "a VideoRate in front of it states another rate: set one");
+  // Every frame to one Output, and two rates beside it.
+  {
+    const Graph source = nodes::groups::RtspDecodedInput(options());
+    Graph g;
+    g.connect(source, nodes::Output("every"));
+    for (const int fps : {15, 10}) {
+      Graph limited("limited" + std::to_string(fps));
+      limited.add(nodes::VideoRate());
+      limited.add(rate(fps));
+      g.connect(source, limited);
+      g.connect(limited, nodes::Output("at" + std::to_string(fps)));
+    }
+    carried("rates: beside every frame", std::move(g));
+  }
+  group.output_caps.enable = true;
+  group.output_caps.width = 1280;
+  group.output_caps.height = 720;
+  carried("rates: two limited cameras in a merge", merged(2, detector(), nullptr, group),
+          "SimaDecode", 2U, AfterBuild::Lost);
+  {
+    // Its units to an Output, its limited frames into a detector and an Output.
+    Graph units("units");
+    units.add(nodes::Input("units"));
+    units.add(nodes::Output("units_out"));
+    Graph decode("decode");
+    decode.connect(nodes::Input("decode"), nodes::SimaDecode());
+    decode.add(nodes::VideoRate());
+    decode.add(rate(15));
+    decode.add(nodes::Output("frames_out"));
+    Graph split = graphs::Branch("encoded", {"units", "decode"});
+    Graph frames = graphs::Branch("decoded", {"detector_frame", "preview"});
+    Graph preview("preview");
+    preview.add(nodes::Input("preview"));
+    preview.add(nodes::Output("previewed"));
+    nodes::groups::RtspEncodedInputOptions o;
+    o.url = camera().url();
+    o.source_fps = 30;
+    Graph g;
+    g.connect(nodes::groups::RtspEncodedInput(o), split);
+    g.connect(split, units);
+    g.connect(split, decode);
+    g.connect(decode, frames);
+    g.connect(frames, detector());
+    g.connect(frames, preview);
+    carried("rates: on a Branch of the units, into a Branch", std::move(g));
+  }
+  const std::string where =
+      "it limits the rate of a camera's decoded frames (the group's option use_videorate adds "
+      "it): put it right behind the decoder or its Queue, and the CapsRaw that states the "
+      "rate behind it";
+  refused("rates: in front of the decoder",
+          chained({nodes::RTSPInput(camera().url()), nodes::H264Depacketize(), nodes::VideoRate(),
+                   nodes::SimaDecode()}),
+          error_codes::kPipelineShape, "node VideoRate", where);
+  CameraInputOptions jpegs;
+  jpegs.transport = CameraTransport::USB;
+  jpegs.camera_name = "usb-1-1:1.0";
+  jpegs.format = "MJPEG";
+  refused("rates: the JPEGs of a USB camera",
+          chained({nodes::CameraInput(jpegs), nodes::VideoRate(), rate(15)}),
+          error_codes::kPipelineShape, "node VideoRate", where);
+  refused("rates: another format", chain({nodes::VideoRate(), nodes::CapsRaw("I420", -1, -1, 15)}),
+          error_codes::kMediaCaps,
+          "option format = I420 of node CapsRaw (the group's option output_caps)",
+          "it asks for I420 frames, and the backend hands on the decoder's NV12 frames as they "
+          "are");
 }
 
 // The other codecs' chains (step B): RtspDecodedInput's H.265 and Motion JPEG chains, NV12 and, for
@@ -2136,11 +2231,7 @@ void http_rows() {
           "it scales the decoded frames with GStreamer's videoscale (the group's option "
           "use_videoscale adds it)" +
               as_they_are);
-  refused("http: use_videorate", one_with([](Options& o) { o.use_videorate = true; }),
-          error_codes::kPipelineShape, "node VideoRate",
-          "it changes the frame rate with GStreamer's videorate (the group's option use_videorate "
-          "adds it)" +
-              as_they_are);
+  carried_http("http: use_videorate", one_with([](Options& o) { o.use_videorate = true; }));
   refused("http: extra_fragment", one_with([](Options& o) { o.extra_fragment = "identity"; }),
           error_codes::kPipelineShape, "node CustomNode 'identity'",
           "it is a GStreamer fragment (the group's option extra_fragment adds it)");
@@ -2557,6 +2648,7 @@ int main(int argc, char** argv) {
     total_rows();
     node_rows();
     caps_rows();
+    rate_rows();
     codec_rows();
     option_rows();
     accepted();

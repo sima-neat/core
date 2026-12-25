@@ -986,9 +986,8 @@ void refusals_name_a_way_out() {
   refused(nodes::VideoConvert(), "VideoConvert", converts);
   refused(nodes::VideoScale(), "VideoScale", converts);
   refused(nodes::VideoRate(), "VideoRate",
-          "it limits the frame rate with a GStreamer element: set the rate at the camera "
-          "(CameraInputOptions::framerate_num and framerate_den), or pull only the newest frame "
-          "(OutputOptions::Latest())");
+          "it limits a camera's decoded frames, right behind the decoder (or its Queue): push "
+          "fewer frames, or pull only the newest one (OutputOptions::Latest())");
   refused(nodes::JpegDecode(), "JpegDecode", decodes);
   refused(nodes::ImageDecode(), "ImageDecode", decodes);
   // Encoded pictures that the program pushes: the parser of each codec (H.265 has none but a

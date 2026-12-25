@@ -22,6 +22,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -42,8 +43,15 @@ struct CameraChain {
   std::vector<std::size_t> nodes;
   std::size_t parser = kNoCameraVertex;  ///< H264Parse / H264ParseAu: its options are read
   std::size_t decoder = kNoCameraVertex; ///< SimaDecode / H264Decode; none: the chain ends encoded
-  /// The CapsRaw right behind the decoder: a check of its frames, and no part of the Session.
-  std::size_t caps = kNoCameraVertex;
+  /// Every CapsRaw behind the decoder: a check of its frames, and no part of the Session; true when
+  /// it stands behind a VideoRate, and its rate limits them.
+  std::map<std::size_t, bool> caps;
+  /// Per vertex that the decoded frames enter: the most frames per second that a VideoRate leaves
+  /// of them; 0: all.
+  std::map<std::size_t, int> fps;
+  [[nodiscard]] int fps_to(std::size_t vertex) const {
+    return fps.contains(vertex) ? fps.at(vertex) : 0;
+  }
   /// The one Queue behind the decoder, which decides what happens to its frames;
   /// decoded chains only.
   std::size_t frames_queue = kNoCameraVertex;

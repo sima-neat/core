@@ -251,6 +251,8 @@ std::string describe_choice(const DataflowRunConfig& config,
                                                   : "block") +
         (camera.frames_queue ? " (Queue)" : " (default)") + " depth " +
         std::to_string(dataflow_camera_frames_depth(camera, output.ahead())) +
+        (camera.limit_fps > 0 ? ", at most " + std::to_string(camera.limit_fps) + " per second"
+                              : std::string()) +
         (camera.model_route.empty() ? std::string() : " -> model route") +
         " -> output link depth " +
         (output.terminal_drop ? std::to_string(output.terminal_depth) + " drop oldest (Output drop)"
