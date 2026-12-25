@@ -2459,6 +2459,12 @@ foreach(target ${PERF_TARGETS})
       ${CMAKE_CURRENT_SOURCE_DIR}/e2e_pipelines
       ${CMAKE_CURRENT_SOURCE_DIR}/e2e_pipelines/obj_detection
   )
+  if (target MATCHES "^perf_runtime_graph_(fanout|join_bundle)_test$")
+    # They measure the runtime graph of GStreamer segments and stage nodes (graph::build), which the
+    # Dataflow backend refuses.
+    target_sources(${target} PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/support/select_gstreamer_backend.cpp)
+  endif()
   if (target STREQUAL "perf_yolov8s_boxdecode_test")
     target_sources(${target}
       PRIVATE
