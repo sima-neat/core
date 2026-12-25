@@ -360,10 +360,11 @@ std::string node_fact(const std::string& kind) {
   if (kind.starts_with("VideoSenderRawIngress") ||
       one_of({"SimaEncode", "H264EncodeSW", "H264EncodeSima", "H264Packetize", "H265Packetize",
               "JpegPacketize", "UdpOutput", "JpegRtpUdpSink"})) {
-    return "this backend sends the video that it encodes itself, on the hardware encoder, from a "
-           "camera's decoded frames or from frames pushed into an Input: connect them to a "
-           "groups::VideoSender made with VideoSenderOptions::FromRaw, or end the graph in an "
-           "Output and send what you pull in the program";
+    return "this backend sends a camera's own H.264 stream (groups::RtspEncodedInput into a "
+           "groups::VideoSender made with VideoSenderOptions::Passthrough) and the video that it "
+           "encodes itself, on the hardware encoder, from a camera's decoded frames or from frames "
+           "pushed into an Input (VideoSenderOptions::FromRaw): use one of these, or end the graph "
+           "in an Output and send what you pull in the program";
   }
   if (one_of({"FileInput", "StillImageInput", "HttpSource", "MultipartJpegDemux"})) {
     return "this backend reads no files and no HTTP streams: read them in the program (cv::imread "
@@ -984,7 +985,15 @@ Qualification qualify(const DataflowGraphView& view) {
       }
       sender.stages.insert(sender.stages.begin(), from.front());
     }
-    if (from.size() == 1U && kind[from.front()] == Kind::In) {
+    if (sender.forwards && from.size() == 1U &&
+        (kind[from.front()] != Kind::Camera || !sender.stages.empty())) {
+      decline(sender.name,
+              "it forwards a camera's encoded stream, and node " +
+                  text(sender.stages.empty() ? from.front() : sender.stages.back()) +
+                  " is no camera: connect it to the camera's groups::RtspEncodedInput, or push "
+                  "frames, not encoded, into an Input and send them with "
+                  "VideoSenderOptions::FromRaw");
+    } else if (from.size() == 1U && kind[from.front()] == Kind::In) {
       check_pushed_sender(sender, from.front());
     } else if (from.size() != 1U || kind[from.front()] != Kind::Camera || !sender.stages.empty()) {
       decline(sender.name,
@@ -1307,7 +1316,9 @@ Qualification qualify(const DataflowGraphView& view) {
     // and a decoded chain may hand its access units to Outputs beside the decoder (a tap, as
     // graphs::Branch behind RtspEncodedInput does), from any node after the depacketizer:
     //   ... H264Depacketize -> (Queue | H264CapsFixup)* -> { Output+, the decoder's line }
-    // (RTPJpegDepacketize the same; a tap beside an H.265 decoder is refused). A USB CameraInput
+    // (RTPJpegDepacketize the same; a tap beside an H.265 decoder is refused). From the same places
+    // the units go to the video senders that forward them, beside a decoder, Outputs or neither. A
+    // USB CameraInput
     // of format "MJPEG" stands where the depacketizer does: CameraInput -> Queue* -> the decoder,
     // its tap from the camera or a Queue.
     // Every Output is fed by one camera, or by one merge: several decoded chains joined by
@@ -1432,6 +1443,13 @@ Qualification qualify(const DataflowGraphView& view) {
         return true;
       }
     };
+    // The sender at `vertex`, as CameraChain::senders names it.
+    const auto sender_at = [&q](std::size_t vertex) {
+      return static_cast<std::size_t>(
+          std::ranges::find(q.senders, vertex,
+                            [](const DataflowSender& sender) { return sender.vertices.front(); }) -
+          q.senders.begin());
+    };
     // Each decoded chain's links into a merge: the chain, the vertex it feeds, the realtime edge;
     // or a public Input's (`input`, its index in q.inputs; kNoEdge for a chain's).
     struct Feed {
@@ -1472,6 +1490,21 @@ Qualification qualify(const DataflowGraphView& view) {
       // The chain up to its decoder: one line.
       for (std::size_t steps = 0; at != At::Decoded && at != At::Encoded; ++steps) {
         std::vector<std::size_t> next_all = successors(vertex);
+        if (at == At::Depacketized) {
+          // The senders of the units, through a RealtimeLatestByStream link too: a sender takes
+          // every unit at once, and leaves out units of its own when the network is slower.
+          const std::size_t senders = std::erase_if(next_all, [&](std::size_t v) {
+            const bool forwards = kind[v] == Kind::Sender && q.senders[sender_at(v)].forwards;
+            if (forwards) {
+              chain.senders.push_back(sender_at(v));
+            }
+            return forwards;
+          });
+          if (next_all.empty() && senders > 0U) {
+            at = At::Encoded;
+            break;
+          }
+        }
         if (at == At::Depacketized && next_all.size() > 1U && chain.unit_outputs.empty()) {
           // A tap: Outputs on the units, and one other node, the line on to the decoder.
           std::vector<std::size_t> taps;
@@ -1517,9 +1550,15 @@ Qualification qualify(const DataflowGraphView& view) {
           return q;
         }
         const std::size_t next = next_all.front();
-        if (realtime_at(vertex, next) != kNoEdge) {
-          decline("node " + text(next), kMergeFact);
-          return q;
+        if (const std::size_t edge = realtime_at(vertex, next); edge != kNoEdge) {
+          if (at != At::Depacketized || role_of(next) != DataflowCameraNode::Decoder) {
+            decline("node " + text(next), kMergeFact);
+            return q;
+          }
+          // In front of the decoder it names the stream. No unit is dropped there, which would
+          // damage every picture up to the next keyframe: a decoder that is late makes the source
+          // go on at a keyframe.
+          chain.units_stream_id = view.edges[edge].stream_id;
         }
         if (kind[next] == Kind::Out) {
           decline("node " + text(vertex),
@@ -1560,10 +1599,12 @@ Qualification qualify(const DataflowGraphView& view) {
         }
         if (!fits) {
           decline("node " + text(next),
-                  kind[next] == Kind::Sender
-                      ? "it is fed a camera's encoded stream, and this backend sends its decoded "
-                        "frames: connect it to a groups::RtspDecodedInput"
-                  : role == DataflowCameraNode::Decoder && at == At::Source
+                  kind[next] == Kind::Sender && at == At::Depacketized
+                      ? "it is fed a camera's encoded stream, and it encodes decoded frames: "
+                        "connect it to a groups::RtspDecodedInput, or make it with "
+                        "VideoSenderOptions::Passthrough to send that stream as it is"
+                  : (kind[next] == Kind::Sender || role == DataflowCameraNode::Decoder) &&
+                          at == At::Source
                       ? std::string("it is fed the camera's RTP packets, with no depacketizer "
                                     "(H264Depacketize, H265Depacketize or RTPJpegDepacketize) "
                                     "in front of it")
@@ -1605,10 +1646,14 @@ Qualification qualify(const DataflowGraphView& view) {
       }
       for (const std::size_t next : tail) {
         if (kind[next] == Kind::Sender) { // through a RealtimeLatestByStream link too: no merge
-          const auto at = std::ranges::find(q.senders, next, [](const DataflowSender& sender) {
-            return sender.vertices.front();
-          });
-          chain.senders.push_back(static_cast<std::size_t>(at - q.senders.begin()));
+          chain.senders.push_back(sender_at(next));
+          if (const DataflowSender& sender = q.senders[chain.senders.back()]; sender.forwards) {
+            decline(sender.name, "it forwards a camera's encoded stream, and node " + text(vertex) +
+                                     " gives decoded frames: connect it to the camera's "
+                                     "groups::RtspEncodedInput, or make it with "
+                                     "VideoSenderOptions::FromRaw");
+            return q;
+          }
           continue;
         }
         if (const std::size_t edge = realtime_at(vertex, next); edge != kNoEdge) {
@@ -1725,9 +1770,11 @@ Qualification qualify(const DataflowGraphView& view) {
       chain.merge = m;
       chain.merge_input = static_cast<std::uint32_t>(merge.chains.size());
       // GStreamer's name for a branch without one (fused_stream_ids_csv), by its place among every
-      // edge into the merge (a pushed Input's included).
-      chain.stream_id =
-          edge.stream_id.empty() ? "stream" + std::to_string(place(feed)) : edge.stream_id;
+      // edge into the merge (a pushed Input's included). The link into its decoder may have named
+      // the stream already.
+      chain.stream_id = !edge.stream_id.empty()          ? edge.stream_id
+                        : !chain.units_stream_id.empty() ? chain.units_stream_id
+                                                         : "stream" + std::to_string(place(feed));
       merge.chains.push_back(feed.chain);
       merge.counts.push_back(true);
       GraphLinkOptions link;
@@ -2289,7 +2336,20 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
         add_outputs(chain.unit_outputs, camera->unit_outputs, planned);
       }
       for (const std::size_t sender : chain.senders) {
-        if (camera->yuyv || camera->yuv422) {
+        if (q.senders[sender].forwards) {
+          if (camera->codec != DataflowCameraConfig::Codec::H264) {
+            const bool h265 = camera->codec == DataflowCameraConfig::Codec::H265;
+            *why = {nullptr, q.senders[sender].name,
+                    "it forwards H.264, and node " + camera->source_text + " gives " +
+                        (h265 ? "H.265" : "Motion JPEG") +
+                        ": set the camera to H.264, or send its decoded frames "
+                        "(VideoSenderOptions::FromRaw)"};
+            return;
+          }
+          // A viewer that joins late needs them at the next keyframe, whatever interval an Output
+          // of the units asks.
+          camera->parameter_set_interval = -1;
+        } else if (camera->yuyv || camera->yuv422) {
           *why = {nullptr, q.senders[sender].name,
                   std::string("the encoder takes NV12 frames (4:2:0), and node ") +
                       camera->decoder_text + " gives " + (camera->yuyv ? "YUYV" : "NV16") +
@@ -2302,6 +2362,8 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
       add_outputs(chain.stage_outputs, camera->route_outputs, planned);
       if (chain.merge != kNoCameraMerge) {
         camera->stream_name = chain.stream_id;
+      } else if (!chain.units_stream_id.empty()) {
+        camera->frames_label = std::exchange(camera->stream_name, chain.units_stream_id);
       }
       planned.chains.push_back(std::move(*camera));
     }

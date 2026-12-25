@@ -293,7 +293,7 @@ std::string dataflow_local_camera_format(const CameraInputOptions& opt) {
 DataflowCameraFramesName dataflow_camera_frames_name(const DataflowCameraConfig& camera,
                                                      bool merged) {
   if (!camera.local) {
-    return {};
+    return {.label = camera.frames_label};
   }
   if (camera.local_units) {
     DataflowCameraFramesName units;

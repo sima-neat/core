@@ -223,6 +223,11 @@ std::string describe_choice(const DataflowRunConfig& config,
       for (const DataflowSender& sender : camera.senders) {
         out += (out.empty() ? "" : "; ") + std::string("camera ") + camera.source_text + " -> " +
                sender.name;
+        // An Output of the units gets what the sender needs, whatever its own nodes ask.
+        if (sender.forwards &&
+            !(camera.encoded ? camera.frame_outputs : camera.unit_outputs).empty()) {
+          out += " (parameter sets at every keyframe, in the camera's encoded Output too)";
+        }
       }
     }
     if (component->matched) {

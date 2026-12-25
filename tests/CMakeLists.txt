@@ -920,6 +920,32 @@ if (SIMANEAT_DATAFLOW_LINKED AND TARGET NeatDataflow::test_support AND
     "unit;dataflow;modalix-only;codec")
 endif()
 
+# A camera's own H.264 stream sent over RTP as it is, from the scripted RTSP server's camera to a
+# socket, once on each backend; beside a decoder where that is.
+if (SIMANEAT_DATAFLOW_LINKED AND TARGET NeatDataflow::test_support AND
+    NOT unit_dataflow_camera_forward_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  add_pipeline_test(unit_dataflow_camera_forward_test
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_camera_forward_test.cpp
+    ARGS --backend=dataflow)
+  target_link_libraries(unit_dataflow_camera_forward_test PRIVATE NeatDataflow::test_support)
+  set_tests_properties(unit_dataflow_camera_forward_test PROPERTIES TIMEOUT 180)
+  set_property(TEST unit_dataflow_camera_forward_test APPEND PROPERTY LABELS "unit;dataflow")
+  simaneat_add_test(NAME unit_dataflow_camera_forward_test_gstreamer
+    COMMAND unit_dataflow_camera_forward_test --backend=gstreamer)
+  simaneat_append_ctest_env(unit_dataflow_camera_forward_test_gstreamer)
+  set_tests_properties(unit_dataflow_camera_forward_test_gstreamer PROPERTIES TIMEOUT 180)
+  set_property(TEST unit_dataflow_camera_forward_test_gstreamer APPEND PROPERTY LABELS
+    "strict;unit;dataflow")
+  foreach(_backend dataflow gstreamer)
+    set(_name unit_dataflow_camera_forward_test_decoder_${_backend})
+    simaneat_add_test(NAME ${_name}
+      COMMAND unit_dataflow_camera_forward_test --backend=${_backend} --decoder)
+    simaneat_append_ctest_env(${_name})
+    set_tests_properties(${_name} PROPERTIES TIMEOUT 180 RESOURCE_LOCK "accelerator-device")
+    set_property(TEST ${_name} APPEND PROPERTY LABELS "strict;unit;dataflow;modalix-only;codec")
+  endforeach()
+endif()
+
 # Matching by capture time with a Model behind a pushed Input, public API only. An end-to-end test:
 # CI prepares its YOLOv8 package (tools/ci/partition_devkit_e2e.py), and it fails without one.
 if (SIMANEAT_DATAFLOW_LINKED AND

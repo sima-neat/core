@@ -20,35 +20,22 @@ namespace {
 
 using pipeline_internal::DataflowNotCarried;
 
-// The nodes of the sender around `encoder`; `fact` set when they are not one line.
-std::vector<std::size_t> sender_line(std::span<const std::shared_ptr<Node>> vertices,
-                                     std::span<const DataflowSenderEdge> edges, std::size_t encoder,
-                                     std::string& fact) {
-  // The only edge that `end` of an edge is `vertex` of; null for none and for several.
-  const auto only = [edges](std::size_t DataflowSenderEdge::*end, std::size_t vertex) {
-    const auto is = [&](const DataflowSenderEdge& edge) { return edge.*end == vertex; };
-    const auto at = std::find_if(edges.begin(), edges.end(), is);
-    return std::count_if(edges.begin(), edges.end(), is) == 1 ? &*at : nullptr;
-  };
-  std::vector<std::size_t> line{encoder};
-  for (const char* const kind : {"H264Parse", "H264Packetize", "UdpOutput"}) {
-    const DataflowSenderEdge* const next = only(&DataflowSenderEdge::from, line.back());
-    if (!next || !next->plain || !only(&DataflowSenderEdge::to, next->to) ||
-        vertices[next->to]->kind() != kind) {
-      fact = "this backend encodes video to send it, in one line of nodes, and right behind node " +
-             vertices[line.back()]->kind() + " it takes a " + kind +
-             " and nothing else: use groups::VideoSender, put a Queue or a link's options in front "
-             "of it, and connect what else needs the frames to the camera";
-      return line;
-    }
-    line.push_back(next->to);
-  }
-  // In front of the encoder: its raw input, then the Queues whose frames go nowhere else. An inner
-  // Input of a connected Graph on the way to a Queue is passed.
+// The only edge that `end` of an edge is `vertex` of; null for none and for several.
+const DataflowSenderEdge* only_edge(std::span<const DataflowSenderEdge> edges,
+                                    std::size_t DataflowSenderEdge::*end, std::size_t vertex) {
+  const auto is = [&](const DataflowSenderEdge& edge) { return edge.*end == vertex; };
+  const auto at = std::find_if(edges.begin(), edges.end(), is);
+  return std::count_if(edges.begin(), edges.end(), is) == 1 ? &*at : nullptr;
+}
+
+// Puts in front of `line` the raw input of its encoder and the Queues whose items go nowhere else.
+// An inner Input of a connected Graph on the way to a Queue is passed.
+void add_front(std::span<const std::shared_ptr<Node>> vertices,
+               std::span<const DataflowSenderEdge> edges, std::vector<std::size_t>& line) {
   std::vector<std::size_t> passed;
-  for (const DataflowSenderEdge* in = only(&DataflowSenderEdge::to, encoder);
-       in && in->plain && only(&DataflowSenderEdge::from, in->from);
-       in = only(&DataflowSenderEdge::to, in->from)) {
+  for (const DataflowSenderEdge* in = only_edge(edges, &DataflowSenderEdge::to, line.front());
+       in && in->plain && only_edge(edges, &DataflowSenderEdge::from, in->from);
+       in = only_edge(edges, &DataflowSenderEdge::to, in->from)) {
     const Node& node = *vertices[in->from];
     passed.insert(passed.begin(), in->from);
     if (node.kind().starts_with("VideoSenderRawIngress") || nodes_internal::queue_of(node)) {
@@ -58,6 +45,46 @@ std::vector<std::size_t> sender_line(std::span<const std::shared_ptr<Node>> vert
       break;
     }
   }
+}
+
+// The nodes of the sender around `encoder`; `fact` set when they are not one line.
+std::vector<std::size_t> sender_line(std::span<const std::shared_ptr<Node>> vertices,
+                                     std::span<const DataflowSenderEdge> edges, std::size_t encoder,
+                                     std::string& fact) {
+  std::vector<std::size_t> line{encoder};
+  for (const char* const kind : {"H264Parse", "H264Packetize", "UdpOutput"}) {
+    const DataflowSenderEdge* const next = only_edge(edges, &DataflowSenderEdge::from, line.back());
+    if (!next || !next->plain || !only_edge(edges, &DataflowSenderEdge::to, next->to) ||
+        vertices[next->to]->kind() != kind) {
+      fact = "this backend encodes video to send it, in one line of nodes, and right behind node " +
+             vertices[line.back()]->kind() + " it takes a " + kind +
+             " and nothing else: use groups::VideoSender, put a Queue or a link's options in front "
+             "of it, and connect what else needs the frames to the camera";
+      return line;
+    }
+    line.push_back(next->to);
+  }
+  add_front(vertices, edges, line);
+  return line;
+}
+
+// The nodes of the sender that forwards access units, around its `packetizer`; empty when its
+// packets go elsewhere than into one UdpOutput.
+std::vector<std::size_t> forwarding_line(std::span<const std::shared_ptr<Node>> vertices,
+                                         std::span<const DataflowSenderEdge> edges,
+                                         std::size_t packetizer) {
+  const DataflowSenderEdge* const out = only_edge(edges, &DataflowSenderEdge::from, packetizer);
+  if (!out || !out->plain || !only_edge(edges, &DataflowSenderEdge::to, out->to) ||
+      vertices[out->to]->kind() != "UdpOutput") {
+    return {};
+  }
+  std::vector<std::size_t> line{packetizer, out->to};
+  const DataflowSenderEdge* const in = only_edge(edges, &DataflowSenderEdge::to, packetizer);
+  if (in && in->plain && only_edge(edges, &DataflowSenderEdge::from, in->from) &&
+      vertices[in->from]->kind() == "H264Parse") {
+    line.insert(line.begin(), in->from);
+  }
+  add_front(vertices, edges, line);
   return line;
 }
 
@@ -87,12 +114,22 @@ DataflowNotCarried read_options(std::span<const std::shared_ptr<Node>> vertices,
   }
   // H264Parse's options and config_interval need nothing: every IDR picture is sent with its
   // parameter sets, and each picture whole.
-  const SimaEncodeOptions& encoder = sender.encoder;
   if (static_cast<const UdpOutput&>(*vertices[sender.vertices.back()]).options().sync) {
-    return bad("VideoSenderOptions::sync", "it paces the packets by GStreamer's pipeline clock, "
-                                           "and this backend sends each frame as soon as it is "
-                                           "encoded: leave it false");
+    return bad("VideoSenderOptions::sync",
+               std::string("it paces the packets by GStreamer's pipeline clock, and this backend "
+                           "sends each ") +
+                   (sender.forwards ? "access unit as soon as the camera gave it"
+                                    : "frame as soon as it is encoded") +
+                   ": leave it false");
   }
+  if (sender.forwards) {
+    if (payload_type < 0 || payload_type > 127) {
+      return bad("H264Packetize::PayloadType", "RTP takes the types 0 to 127");
+    }
+    sender.payload_type = static_cast<std::uint8_t>(payload_type);
+    return {};
+  }
+  const SimaEncodeOptions& encoder = sender.encoder;
   static const std::map<std::string, std::uint8_t> profiles{
       {"baseline", 66}, {"BASELINE", 66}, {"main", 77}, {"MAIN", 77}, {"high", 100}, {"HIGH", 100}};
   static const std::map<std::string, std::uint8_t> levels{{"4.0", 40}, {"4.1", 41}, {"4.2", 42},
@@ -130,6 +167,23 @@ std::vector<DataflowSender> dataflow_senders(std::span<const std::shared_ptr<Nod
                                              std::span<const DataflowSenderEdge> edges,
                                              DataflowNotCarried* why) {
   std::vector<DataflowSender> out;
+  std::vector<bool> placed(vertices.size(), false);
+  const auto add = [&](DataflowSender sender) {
+    const UdpOutputOptions& to =
+        static_cast<const UdpOutput&>(*vertices[sender.vertices.back()]).options();
+    sender.host = to.host; // a Graph takes no UdpOutput without a host and a port
+    sender.port = static_cast<std::uint16_t>(to.port);
+    const auto same = std::count_if(out.begin(), out.end(), [&to](const DataflowSender& other) {
+      return other.host == to.host && other.port == to.port;
+    });
+    sender.name = "VideoSender " + (same > 0 ? std::to_string(same + 1) + " " : std::string()) +
+                  "to " + to.host + ":" + std::to_string(to.port);
+    *why = read_options(vertices, sender);
+    for (const std::size_t vertex : sender.vertices) {
+      placed[vertex] = true;
+    }
+    out.push_back(std::move(sender));
+  };
   for (std::size_t vertex = 0; vertex < vertices.size() && !*why; ++vertex) {
     const std::optional<SimaEncodeOptions> encoder = encoder_options(vertices[vertex].get());
     if (!encoder) {
@@ -146,17 +200,24 @@ std::vector<DataflowSender> dataflow_senders(std::span<const std::shared_ptr<Nod
       *why = {nullptr, "node " + vertices[vertex]->kind(), std::move(fact)};
       return out;
     }
-    const UdpOutputOptions& to =
-        static_cast<const UdpOutput&>(*vertices[sender.vertices.back()]).options();
-    sender.host = to.host; // a Graph takes no UdpOutput without a host and a port
-    sender.port = static_cast<std::uint16_t>(to.port);
-    const auto same = std::count_if(out.begin(), out.end(), [&to](const DataflowSender& other) {
-      return other.host == to.host && other.port == to.port;
-    });
-    sender.name = "VideoSender " + (same > 0 ? std::to_string(same + 1) + " " : std::string()) +
-                  "to " + to.host + ":" + std::to_string(to.port);
-    *why = read_options(vertices, sender);
-    out.push_back(std::move(sender));
+    add(std::move(sender));
+  }
+  // The packetizers that are left have no encoder in front of them.
+  for (std::size_t vertex = 0; vertex < vertices.size() && !*why; ++vertex) {
+    const std::string kind = vertices[vertex] && !placed[vertex] ? vertices[vertex]->kind() : "";
+    const bool h265 = kind == "H265Packetize";
+    if (h265 || kind == "JpegPacketize" || kind == "JpegRtpUdpSink") {
+      *why = {nullptr,
+              std::string("VideoSenderOptions::Passthrough(RtspCodec::") +
+                  (h265 ? "H265)" : "MJPEG)"),
+              "this backend forwards a camera's H.264 stream only: connect the camera's "
+              "groups::RtspDecodedInput to a groups::VideoSender made with "
+              "VideoSenderOptions::FromRaw"};
+    } else if (kind == "H264Packetize") {
+      if (std::vector<std::size_t> line = forwarding_line(vertices, edges, vertex); !line.empty()) {
+        add({.vertices = std::move(line), .forwards = true});
+      }
+    }
   }
   return out;
 }
@@ -210,7 +271,26 @@ DataflowSenderOp add_dataflow_sender(df::Net& net, const DataflowSender& sender,
     text += ", at most, for " + std::to_string(encoder.num_buffers);
   }
   const auto op = net.add<VideoSender>(sender.name, options);
-  return {sender.name, text + ")", op.index, options.seen};
+  return {sender.name, text + ")", op.index, {options.seen, &options.seen->unsent}, options.seen};
+}
+
+DataflowSenderOp add_dataflow_sender(df::Net& net, const DataflowSender& sender,
+                                     const df::PortSpec& units) {
+  const std::int64_t bytes = std::get<df::TensorSpec>(units.payload).shape.dims[0].max;
+  df::media::UnitSender::Options options;
+  options.units = units;
+  options.host = sender.host;
+  options.port = sender.port;
+  options.payload_type = sender.payload_type;
+  // What waits while the network is slower than the camera; Queues in front of it may ask more.
+  options.waiting = std::clamp<std::uint32_t>(sender.queues.depth(static_cast<std::size_t>(bytes)),
+                                              options.waiting, df::media::UnitSender::kMaxWaiting);
+  options.unsent = std::make_shared<std::atomic<std::uint64_t>>(0U);
+  const auto op = net.add<df::media::UnitSender>(sender.name, options);
+  return {sender.name,
+          sender.name + " (the camera's stream, " + std::to_string(options.waiting) +
+              " access units may wait)",
+          op.index, options.unsent, nullptr};
 }
 
 std::string dataflow_sender_where(std::span<const DataflowSenderOp> senders, const df::Error& error,
@@ -232,11 +312,14 @@ std::uint64_t dataflow_senders_dropped(std::span<const DataflowSenderOp> senders
       if (link.to_op != sender.op) {
         continue;
       }
-      const std::uint64_t unsent = sender.seen->unsent.load(std::memory_order_relaxed);
+      const std::uint64_t unsent = sender.unsent->load(std::memory_order_relaxed);
       const std::uint64_t dropped = std::accumulate(
           std::begin(link.stats.dropped_by), std::end(link.stats.dropped_by), std::uint64_t{0});
       all += (links ? dropped : 0U) + unsent;
-      if (text) {
+      if (text && !sender.seen) {
+        *text += sender.text + ": " + std::to_string(link.delivered) + " access units, " +
+                 std::to_string(unsent) + " of them not sent whole\n";
+      } else if (text) {
         *text += sender.text + ": " + std::to_string(link.delivered) + " frames encoded, " +
                  std::to_string(unsent) + " of them not sent whole, " + std::to_string(dropped) +
                  " dropped in front of the encoder" +

@@ -9,9 +9,9 @@
 //
 //   chain       one camera's nodes in graph order, from its source (RTSPInput) through its
 //               depacketiser, parser, caps fixups and queues to its decoder, and what it feeds
-//               directly: Outputs of its units (an encoded tap), Outputs of its end, or a Model's
-//               stages. A chain may start at a public Input (pushed units) or end before a decoder
-//               (encoded units to an Output).
+//               directly: Outputs of its units (an encoded tap) and video senders that forward
+//               them, Outputs of its end, or a Model's stages. A chain may start at a public Input
+//               (pushed units) or end before a decoder (encoded units to an Output).
 //   merge       N decoded chains (and pushed Inputs) into one consumer: one frame size, the caps
 //               of the edges' GraphLinkOptions, the Model's stages and Outputs behind it.
 //   component   what one Session runs: a camera with its own Outputs, or every chain of a merge.
@@ -51,9 +51,11 @@ struct CameraChain {
   std::vector<std::size_t> outputs;       ///< Outputs fed from the chain's end
   std::vector<std::size_t> stages;        ///< a lone chain's Model stages behind it, in order
   std::vector<std::size_t> stage_outputs; ///< the Outputs behind those stages
-  std::vector<std::size_t> senders;       ///< the video senders of its frames, in a merge as well
-  std::uint32_t merge = kNoCameraMerge;   ///< its merge (CameraGraph::merges), decoded chains only
-  std::uint32_t merge_input = 0;          ///< its input's place in that merge
+  /// The video senders of its frames, and those that forward its units; in a merge as well.
+  std::vector<std::size_t> senders;
+  std::string units_stream_id;          ///< that of the link into its decoder; "": none
+  std::uint32_t merge = kNoCameraMerge; ///< its merge (CameraGraph::merges), decoded chains only
+  std::uint32_t merge_input = 0;        ///< its input's place in that merge
   /// Its edge's stream id into the merge (GStreamer's "stream<i>" when the edge has none); "" if
   /// not merged.
   std::string stream_id;

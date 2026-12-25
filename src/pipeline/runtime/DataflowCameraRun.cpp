@@ -131,6 +131,29 @@ df::LinkPolicy output_link(const DataflowOutputConfig& output, const df::LinkPol
                               : lossless;
 }
 
+// `queues`, and the senders of `run`.
+std::string sender_texts(std::string queues, const DataflowCameraRun& run) {
+  for (const DataflowSenderOp& sender : run.senders) {
+    queues += (queues.empty() ? "" : ", ") + sender.text;
+  }
+  return queues;
+}
+
+// The units of `camera` from `source` to its senders that forward them. Their links are Block, as
+// an RTSP camera's are: a sender takes each unit at once, so none of them fills.
+void add_unit_senders(DataflowCameraRun& run, df::Net& net, const DataflowCameraConfig& camera,
+                      df::OutputRef source, const df::PortSpec& units, const char* where) {
+  for (const DataflowSender& sender : camera.senders) {
+    if (sender.forwards) {
+      run.senders.push_back(add_dataflow_sender(net, sender, units));
+      require(net.connect(
+                  source, df::InputRef{.op = run.senders.back().op, .index = 0},
+                  df::LinkPolicy{.depth = 4, .overflow = df::Overflow::Block, .stale_after = {}}),
+              where);
+    }
+  }
+}
+
 std::unique_ptr<DataflowCameraRun>
 start_encoded(const DataflowRunConfig& config, const DataflowCameraConfig& camera,
               const DataflowStreamDescription& d, media::RtspSession&& session,
@@ -163,7 +186,8 @@ start_encoded(const DataflowRunConfig& config, const DataflowCameraConfig& camer
     run->fetches.push_back({output, fetch.index, false, 0U, /*units=*/true});
     require(net.connect(source.out(), fetch.in(), units_link(config.outputs[output])), where);
   }
-  compile_and_start(*run, outputs, std::move(net), where, config.queues);
+  add_unit_senders(*run, net, camera, source.out(), units, where);
+  compile_and_start(*run, outputs, std::move(net), where, sender_texts(config.queues, *run));
   return run;
 }
 
@@ -807,11 +831,8 @@ struct ComponentPlan {
     if (planned.matched) {
       add_matches();
     }
-    std::string queues = config.queues;
-    for (const DataflowSenderOp& sender : run->senders) {
-      queues += (queues.empty() ? "" : ", ") + sender.text;
-    }
-    compile_and_start(*run, planned.outputs, std::move(net), where, queues, planned.chains);
+    compile_and_start(*run, planned.outputs, std::move(net), where,
+                      sender_texts(config.queues, *run), planned.chains);
     return std::move(run);
   }
 
@@ -1210,8 +1231,11 @@ struct ComponentPlan {
               where);
     }
     for (const DataflowSender& sender : camera.senders) {
-      add_sender(k, sender, sets);
+      if (!sender.forwards) {
+        add_sender(k, sender, sets);
+      }
     }
+    add_unit_senders(*run, net, camera, *source_out, units, where);
   }
 
   // Camera `k`'s frames to a receiver, encoded in place. Its link drops, whatever the program's

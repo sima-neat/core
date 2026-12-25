@@ -144,7 +144,7 @@ struct DataflowCameraRun {
   /// Each camera of the component (its chains, in order): what a failed pull names of it
   /// (dataflow_camera_codec).
   std::vector<DataflowCameraCodec> cameras;
-  /// Each video sender of its cameras (media::VideoSender).
+  /// Each video sender of its cameras (media::VideoSender, media::UnitSender).
   std::vector<DataflowSenderOp> senders;
   /// The frame rate the caps text of a pulled frame states, frames per 1000 s (the options' rate,
   /// else the stream's); 0 when neither says one.

@@ -49,7 +49,11 @@
 //              beside an Output, behind a Queue, per camera of a merge, two to one address, through
 //              GraphLinkPolicy::RealtimeLatestByStream; every refusal: other codecs, options of
 //              GStreamer's pipeline, options the encoder has not, what is not one line of nodes, a
-//              sender fed by two cameras, by encoded units or by NV16 frames
+//              sender fed by two cameras or by NV16 frames
+//   forwards   a groups::VideoSender of a camera's own H.264 (Passthrough): alone, beside an Output
+//              of the units, a decoder or both, behind a Queue or a live link, per camera of a
+//              merge as the example programs have it; every refusal: H.265, Motion JPEG, sync,
+//              decoded frames, pushed units, two cameras
 //   decoder    a build of libsima_neat with no video decoder on Dataflow refuses the camera's
 //              decoder, last, after everything else was checked
 //   model      (--model-package, SIMA_TEST_PREPROC_MODEL_PACKAGE or SIMA_YOLO_TAR: a YOLOv8
@@ -1435,31 +1439,6 @@ void sender_rows() {
             "it is fed by 2 nodes, and a sender's stream is one camera's or one Input's: "
             "give each a VideoSender with a channel of its own");
   }
-  {
-    nodes::groups::RtspEncodedInputOptions encoded;
-    encoded.url = camera().url();
-    encoded.source_fps = 30;
-    Graph g;
-    g.add(nodes::groups::RtspEncodedInput(encoded));
-    g.add(nodes::groups::VideoSender(VideoSenderOptions::Passthrough(RtspCodec::H264)));
-    refused("sender: a camera's own stream", std::move(g), error_codes::kPipelineShape, "",
-            "this backend sends the video that it encodes itself, on the hardware encoder, from a "
-            "camera's decoded frames or from frames pushed into an Input: connect them to a "
-            "groups::VideoSender made with VideoSenderOptions::FromRaw, or end the graph in an "
-            "Output and send what you pull in the program");
-  }
-  {
-    nodes::groups::RtspEncodedInputOptions encoded;
-    encoded.url = camera().url();
-    encoded.source_fps = 30;
-    Graph g;
-    g.add(nodes::groups::RtspEncodedInput(encoded));
-    g.add(nodes::groups::VideoSender(sender_options()));
-    refused("sender: undecoded units", std::move(g), error_codes::kPipelineShape,
-            "node VideoSender",
-            "it is fed a camera's encoded stream, and this backend sends its decoded frames: "
-            "connect it to a groups::RtspDecodedInput");
-  }
   RtspDecodedInputOptions mjpeg422 = options();
   mjpeg422.codec = RtspCodec::MJPEG;
   mjpeg422.out_format = FormatTag::NV16;
@@ -1467,6 +1446,181 @@ void sender_rows() {
           error_codes::kPipelineShape, to,
           "the encoder takes NV12 frames (4:2:0), and node SimaDecode gives NV16: use a camera or "
           "a camera format that gives NV12");
+}
+
+// ---- video senders that forward a camera's own stream ------------------------------------------
+
+nodes::groups::RtspEncodedInputOptions encoded_options(RtspCodec codec = RtspCodec::H264) {
+  nodes::groups::RtspEncodedInputOptions o;
+  o.url = camera().url();
+  o.codec = codec;
+  o.source_fps = 30;
+  return o;
+}
+
+Graph forwards(int channel = 0, bool sync = false, RtspCodec codec = RtspCodec::H264) {
+  VideoSenderOptions o = VideoSenderOptions::Passthrough(codec);
+  o.channel = channel;
+  o.sync = sync;
+  return nodes::groups::VideoSender(o);
+}
+
+GraphLinkOptions live_link(int stream) {
+  GraphLinkOptions live;
+  live.policy = GraphLinkPolicy::RealtimeLatestByStream;
+  live.queue_depth = 3;
+  live.stream_id = "stream" + std::to_string(stream);
+  return live;
+}
+
+// The graph of the example programs that send the camera's stream to a viewer: through a
+// graphs::Branch or straight from the source, a decoder, into `into`, and a sender per camera.
+Graph viewers(std::size_t cameras, const Graph& into, bool branched) {
+  Graph g;
+  for (std::size_t k = 0; k < cameras; ++k) {
+    const GraphLinkOptions live = live_link(static_cast<int>(k));
+    const Graph source = nodes::groups::RtspEncodedInput(encoded_options());
+    Graph decoder("decode");
+    decoder.connect(nodes::Input("decode"), nodes::SimaDecode());
+    Graph video("video");
+    video.connect(nodes::Input("video"), forwards(static_cast<int>(k)));
+    if (branched) {
+      const Graph branch = graphs::Branch("encoded", {"decode", "video"});
+      g.connect(source, branch);
+      g.connect(branch, decoder, live);
+      g.connect(branch, video, live);
+    } else {
+      g.connect(source, decoder);
+      g.connect(source, video, live);
+    }
+    g.connect(decoder, into, live);
+  }
+  return g;
+}
+
+void forwarding_rows() {
+  const std::string to = "VideoSender to 127.0.0.1:9000";
+  const std::string kSets = " (parameter sets at every keyframe, in the camera's encoded Output "
+                            "too)";
+  const auto planned = [](const std::string& row, const Graph& g, const std::string& senders,
+                          const std::string& without = {}) {
+    const std::string text = g.validate().pipeline_string;
+    require_contains(text, " -> " + senders, "forwards: " + row);
+    require(without.empty() || text.find(without) == std::string::npos, row + ": " + text);
+    std::cout << "[OK] forwards: " << row << "\n";
+  };
+  const Graph source = nodes::groups::RtspEncodedInput(encoded_options());
+  const auto beside = [&source](const Graph& sender, const GraphLinkOptions& link = {}) {
+    Graph g;
+    g.connect(source, sender, link);
+    g.connect(source, nodes::Output("units"));
+    return g;
+  };
+  Graph alone;
+  alone.connect(source, forwards());
+  planned("alone", alone, to, kSets);
+  Graph two;
+  two.connect(source, forwards());
+  two.connect(source, forwards(1), live_link(0));
+  planned("two of one camera", two, to + "; camera ");
+  const std::string source_node = "RTSPInput '" + camera().redacted() + "'";
+  planned("beside an Output of the units", beside(forwards()), to + kSets);
+  carried("forwards: beside an Output of the units", beside(forwards()), source_node);
+  carried("forwards: through a live link", beside(forwards(), live_link(0)), source_node);
+  for (const OverflowPolicy policy :
+       {OverflowPolicy::Block, OverflowPolicy::KeepLatest, OverflowPolicy::DropIncoming}) {
+    Graph queued;
+    queued.add(nodes::Queue(QueueOptions{30, policy}));
+    queued.add(forwards());
+    carried("forwards: a Queue in front of it", beside(queued), source_node);
+  }
+  {
+    Graph by_hand;
+    by_hand.add(nodes::H264Packetize());
+    by_hand.add(nodes::UdpOutput());
+    planned("nodes placed by hand, with no parser", beside(by_hand),
+            "VideoSender to 127.0.0.1:5000" + kSets);
+  }
+  {
+    // The decoded frames to an Output and to a sender that encodes them, the units to an Output.
+    const auto decode = nodes::SimaDecode();
+    Graph g = beside(forwards());
+    g.connect(source, decode);
+    g.connect(decode, nodes::Output("frames"));
+    g.connect(decode, nodes::groups::VideoSender(sender_options({}, 1)));
+    carried("forwards: beside a decoder, Outputs and a sender that encodes", std::move(g));
+  }
+  for (const bool branched : {true, false}) {
+    const std::string how = branched ? ", through a Branch" : ", from the source";
+    carried("forwards: beside a decoder" + how, viewers(1, detector(), branched));
+    carried("forwards: one for each camera of a merge" + how, viewers(3, detector(), branched),
+            "SimaDecode", 3U);
+  }
+
+  const auto refuse = [](const std::string& row, Graph g, const std::string& subject,
+                         const std::string& fact) {
+    refused("forwards: " + row, std::move(g), error_codes::kPipelineShape, subject, fact);
+  };
+  refused("forwards: sync", beside(forwards(0, true)), error_codes::kOptionOutOfRange,
+          "option VideoSenderOptions::sync of " + to,
+          "it paces the packets by GStreamer's pipeline clock, and this backend sends each access "
+          "unit as soon as the camera gave it: leave it false");
+  for (const RtspCodec codec : {RtspCodec::H265, RtspCodec::MJPEG}) {
+    const bool h265 = codec == RtspCodec::H265;
+    Graph g;
+    g.connect(nodes::groups::RtspEncodedInput(encoded_options(codec)), forwards(0, false, codec));
+    refuse(h265 ? "H.265" : "Motion JPEG", std::move(g),
+           std::string("VideoSenderOptions::Passthrough(RtspCodec::") + (h265 ? "H265)" : "MJPEG)"),
+           "this backend forwards a camera's H.264 stream only: connect the camera's "
+           "groups::RtspDecodedInput to a groups::VideoSender made with "
+           "VideoSenderOptions::FromRaw");
+  }
+  {
+    Graph g;
+    g.connect(nodes::groups::RtspDecodedInput(options()), forwards());
+    refuse("decoded frames", std::move(g), to,
+           "it forwards a camera's encoded stream, and node SimaDecode gives decoded frames: "
+           "connect it to the camera's groups::RtspEncodedInput, or make it with "
+           "VideoSenderOptions::FromRaw");
+  }
+  {
+    Graph g;
+    g.connect(source, nodes::groups::VideoSender(sender_options()));
+    refuse("a sender that encodes, fed the units", std::move(g), "node VideoSender",
+           "it is fed a camera's encoded stream, and it encodes decoded frames: connect it to a "
+           "groups::RtspDecodedInput, or make it with VideoSenderOptions::Passthrough to send that "
+           "stream as it is");
+  }
+  {
+    InputOptions units;
+    units.payload_type = PayloadType::Encoded;
+    units.format = FormatTag::H264;
+    Graph g;
+    g.connect(nodes::Input("units", units), forwards());
+    refuse("units that the program pushes", std::move(g), to,
+           "it forwards a camera's encoded stream, and node Input 'units' is no camera: connect it "
+           "to the camera's groups::RtspEncodedInput, or push frames, not encoded, into an Input "
+           "and send them with VideoSenderOptions::FromRaw");
+  }
+  {
+    const Graph sender = forwards();
+    Graph g;
+    g.connect(source, sender, live_link(0));
+    g.connect(nodes::groups::RtspEncodedInput(encoded_options()), sender, live_link(1));
+    refuse("two cameras into one", std::move(g), to,
+           "it is fed by 2 nodes, and a sender's stream is one camera's or one Input's: give each "
+           "a VideoSender with a channel of its own");
+  }
+  {
+    Graph g;
+    Graph units;
+    units.add(nodes::Output("units"));
+    g.connect(source, units, live_link(0));
+    refuse("a live link of units elsewhere", std::move(g), "node Output 'units'",
+           "it is fed through a GraphLinkPolicy::RealtimeLatestByStream link, which on this "
+           "backend joins cameras' decoded frames (a decoder, or the Queue right behind it) into "
+           "one Model's first stage or one Output");
+  }
 }
 
 // Frames that the program pushes into `sender`, and into what is `beside` it.
@@ -1997,6 +2151,7 @@ int main(int argc, char** argv) {
     option_rows();
     accepted();
     sender_rows();
+    forwarding_rows();
     pushed_sender_rows();
     if (archive.empty()) {
       std::cout << "[SKIP] model: no YOLOv8 package (--model-package, "

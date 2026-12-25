@@ -177,6 +177,9 @@ struct DataflowCameraConfig {
   /// (Sample::stream_id, stream_label, segment_name, Stamp::stream_name): SimaDecodeOptions::
   /// decoder_name, or "n<vertex>_decoder", with the Graph's element-name prefix and suffix.
   std::string stream_name;
+  /// The stream_label of its frames when the link into the decoder names their stream: the
+  /// decoder's name; empty: the stream's.
+  std::string frames_label;
   std::string decoder_text; ///< the decoder as a text names it
   /// The Model's stages behind the decoder as GStreamer's segment holds them (an Input of NV12
   /// frames, the stages, the Output) and the Graph's options: the route planned again for the
@@ -189,12 +192,15 @@ struct DataflowCameraConfig {
   /// behind its Model's last stage.
   std::vector<std::size_t> frame_outputs;
   std::vector<std::size_t> route_outputs;
-  std::vector<DataflowSender> senders; ///< of its decoded frames
+  /// Of its decoded frames, or (DataflowSender::forwards) of its access units: the source then
+  /// runs with a parameter_set_interval of -1, also for an Output of the units.
+  std::vector<DataflowSender> senders;
   /// A decoded chain's tap: the Outputs that take its access units (an IP camera's H.264 or Motion
   /// JPEG units, a USB camera's JPEG pictures) beside the decoder (indexes into the Run's
   /// outputs), and the parameter_set_interval of those units as GStreamer's chain hands them on
   /// (H264Depacketize's h264parse: X < 0 -> 0, X -> X; a JPEG has none). With a tap the source
-  /// runs with that interval: the decoder restarts from the parameter sets it holds.
+  /// runs with that interval, unless a sender forwards the units: the decoder restarts from the
+  /// parameter sets it holds.
   std::vector<std::size_t> unit_outputs;
   std::int32_t units_parameter_set_interval = 0;
 };

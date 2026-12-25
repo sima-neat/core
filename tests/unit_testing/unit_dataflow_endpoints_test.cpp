@@ -964,9 +964,11 @@ void refusals_name_a_way_out() {
   const char* const decodes = "this backend decodes the stream of a camera only: decode in the "
                               "program (cv::imdecode for a JPEG) and push each frame";
   const char* const sends =
-      "this backend sends the video that it encodes itself, on the hardware encoder, from a "
-      "camera's decoded frames or from frames pushed into an Input: connect them to a "
-      "groups::VideoSender made with VideoSenderOptions::FromRaw, or end the graph in an Output";
+      "this backend sends a camera's own H.264 stream (groups::RtspEncodedInput into a "
+      "groups::VideoSender made with VideoSenderOptions::Passthrough) and the video that it "
+      "encodes itself, on the hardware encoder, from a camera's decoded frames or from frames "
+      "pushed into an Input (VideoSenderOptions::FromRaw): use one of these, or end the graph in "
+      "an Output";
   refused(nodes::VideoConvert(), "VideoConvert", converts);
   refused(nodes::VideoScale(), "VideoScale", converts);
   refused(nodes::VideoRate(), "VideoRate",

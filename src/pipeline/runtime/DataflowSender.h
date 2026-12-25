@@ -5,18 +5,26 @@
 
 // A video sender on the Dataflow backend: the line of nodes that groups::VideoSender adds, or the
 // same nodes placed by hand, run as one operator that ends a camera's or an Input's branch.
+// One encodes frames (VideoSenderOptions::FromRaw); one forwards a camera's own H.264
+// (VideoSenderOptions::Passthrough).
 //
 //   Queue* -> [VideoSenderRawIngress] -> SimaEncode (H.264) | H264EncodeSima
 //     -> H264Parse -> H264Packetize -> UdpOutput
+//   Queue* -> [H264Parse] -> H264Packetize -> UdpOutput
 //
 //   camera -> decoder -+-> the Model, Outputs
 //                      +-- depth 1 (its Queues': theirs), drops the oldest --> media::VideoSender
 //
+//   camera -+-> decoder -> ...
+//           +-- blocks --> media::UnitSender, which takes every access unit at once
+//
 //   pushed NV12 -> the Input's Feed (a copy in the encoder's layout) -> media::VideoSender+
 //   pushed RGB, BGR -> Feed -> ColorConvert, or own Nodes (EV74) -> media::VideoSender+
 //
-// A sender that is slower than its camera loses frames of its own and holds nothing else back. An
-// Input that feeds senders feeds nothing else, and the Run's overflow policy is their links'.
+// A sender that is slower than its camera loses frames of its own and holds nothing else back: one
+// that encodes in front of the encoder, one that forwards when more units wait for the network than
+// it keeps. An Input that feeds senders feeds nothing else, and the Run's overflow policy is their
+// links'.
 
 #include "nodes/sima/SimaEncode.h"
 #include "pipeline/internal/DataflowNotCarried.h"
@@ -29,9 +37,12 @@
 #define SIMANEAT_DATAFLOW_CAMERA 1
 #include "pipeline/internal/DataflowRuntime.h"
 
+#include "dataflow/media/unit_sender.h"
 #include "dataflow/media/video_sender.h"
 #endif
 
+#include <atomic>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -46,6 +57,7 @@ struct DataflowSender {
   std::string host;
   std::uint16_t port = 0;
   std::uint8_t payload_type = 96;
+  bool forwards = false;         ///< a camera's access units as they are: no encoder, no size
   SimaEncodeOptions encoder;     ///< its H.264 options, as the program set them
   std::uint8_t profile_idc = 66; ///< the numbers of its profile and its level (10 x the level)
   std::uint8_t level10 = 40;
@@ -64,7 +76,8 @@ struct DataflowSenderEdge {
   bool plain = true;
 };
 
-// Every sender among `vertices`, one per hardware encoder; `why` set when one is not carried.
+// Every sender among `vertices`: one per hardware encoder, then one per packetizer that has none in
+// front of it; `why` set when one is not carried.
 std::vector<DataflowSender> dataflow_senders(std::span<const std::shared_ptr<Node>> vertices,
                                              std::span<const DataflowSenderEdge> edges,
                                              pipeline_internal::DataflowNotCarried* why);
@@ -97,6 +110,8 @@ struct DataflowSenderOp {
   std::string name;
   std::string text;     ///< with its frames' size and how many of them its encoder holds
   std::uint32_t op = 0; ///< its operator index
+  std::shared_ptr<const std::atomic<std::uint64_t>> unsent; ///< taken, and not sent whole
+  /// What its encoder said; null: it forwards.
   std::shared_ptr<pipeline_internal::df::media::VideoSender::Options::Seen> seen;
 };
 
@@ -108,12 +123,17 @@ DataflowSenderOp add_dataflow_sender(
     const std::optional<pipeline_internal::df::media::VideoSender::Options::Colour>& colour,
     const char* where);
 
+// Adds `sender`, which forwards, to `net` for the access units that the port `units` describes; the
+// caller connects it.
+DataflowSenderOp add_dataflow_sender(pipeline_internal::df::Net& net, const DataflowSender& sender,
+                                     const pipeline_internal::df::PortSpec& units);
+
 // "<where>: <the sender's name>" when `error` is of one of `senders`; else `where`.
 std::string dataflow_sender_where(std::span<const DataflowSenderOp> senders,
                                   const pipeline_internal::df::Error& error, std::string where);
 
-// The frames that `senders`, of the Session that `report` is of, did not send whole, and, with
-// `links`, that they dropped; `text`, when given, gets a line about each sender.
+// The frames and access units that `senders`, of the Session that `report` is of, did not send
+// whole, and, with `links`, that they dropped; `text`, when given, gets a line about each sender.
 std::uint64_t dataflow_senders_dropped(std::span<const DataflowSenderOp> senders,
                                        const pipeline_internal::df::SessionReport& report,
                                        bool links, std::string* text = nullptr);
