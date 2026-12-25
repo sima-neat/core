@@ -288,12 +288,12 @@ graph.add(pyneat.nodes.output("frames"))
 </CodeTab>
 </CodeTabs>
 
-H.265의 경우 `RtspDecodedInput(...)`은 `source_fps`를 파싱된 caps와 디코더 `dec-fps`에 모두 사용합니다. RTSP caps에 유효한 프레임 속도가 없으면 설정해야 합니다. 둘 다 없으면 디코더 시작이 실패합니다. Neat는 RTSP URL을 탐색하여 이 값을 알아내지 않습니다. 이 값은 소스 주기를 선언하며 속도 변환을 요청하지 않습니다. 출력 주기를 바꾸려면 `use_videorate`를 활성화하고 `video_rate_fps`를 설정합니다. 속도 변환은 초과 프레임을 버리고 소스 타임스탬프를 유지합니다. `nodes::VideoRate()`와 `pyneat.nodes.video_rate()` 팩토리는 인수를 받지 않으며 소스 그룹에서 삽입할 때도 항상 `drop-only=true`를 사용합니다. 출력 속도를 높이기 위해 프레임을 복제하지 않습니다.
+H.265의 경우 `RtspDecodedInput(...)`은 `source_fps`를 파싱된 caps와 디코더 `dec-fps`에 모두 사용합니다. RTSP caps에 유효한 프레임 속도가 없으면 설정해야 합니다. 둘 다 없으면 디코더 시작이 실패합니다. Neat는 RTSP URL을 탐색하여 이 값을 알아내지 않습니다. 이 값은 소스 주기를 선언하며 속도 변환을 요청하지 않습니다. 출력 주기를 바꾸려면 `use_videorate`를 활성화하고 `video_rate_fps`를 설정합니다. 속도 변환은 초과 프레임을 버리고 소스 타임스탬프를 유지합니다. `nodes::VideoRate()`와 `pyneat.nodes.video_rate()` 팩토리는 인수를 받지 않으며 소스 그룹에서 삽입할 때도 항상 `drop-only=true`를 사용합니다. 출력 속도를 높이기 위해 프레임을 복제하지 않습니다. 두 백엔드 모두에서 실행됩니다. [카메라의 프레임 속도 제한](/develop-apps/development-workflow/pipeline#limit-camera-frame-rate)을 참조하세요.
 
 HTTP 멀티파트 MJPEG의 경우, `HttpMjpegDecodedInput(...)`을 사용하십시오. HTTP 멀티파트 MJPEG는 RTP가 아니므로 RTSP 디패킷화 대신 `HttpSource -> MultipartJpegDemux -> JpegParse ->
 SimaDecode(MJPEG)`를 사용합니다.
 
-Dataflow 백엔드에서는 최신 화면이 디코더로 전달되므로 느린 모델이 카메라를 기다리게 하지 않으며, 각 프레임은 화면이 도착한 시각을 담습니다. `timeout_seconds`는 각 연결 시도와 각 무응답 시간의 한도이고, `retries`는 `Graph::build`에서의 추가 시도 횟수입니다. 그래프 실행 중에 연결이 끊긴 카메라의 출력은 `Error`와 `io.open`으로 끝납니다. 이 백엔드는 `header_capture`, `use_videoconvert`, `use_videoscale`, `use_videorate`, `extra_fragment`를 거부합니다.
+Dataflow 백엔드에서는 최신 화면이 디코더로 전달되므로 느린 모델이 카메라를 기다리게 하지 않으며, 각 프레임은 화면이 도착한 시각을 담습니다. `timeout_seconds`는 각 연결 시도와 각 무응답 시간의 한도이고, `retries`는 `Graph::build`에서의 추가 시도 횟수입니다. 그래프 실행 중에 연결이 끊긴 카메라의 출력은 `Error`와 `io.open`으로 끝납니다. 이 백엔드는 `header_capture`, `use_videoconvert`, `use_videoscale`, `extra_fragment`를 거부합니다.
 
 ## 소스 소유 및 싱크 그룹
 

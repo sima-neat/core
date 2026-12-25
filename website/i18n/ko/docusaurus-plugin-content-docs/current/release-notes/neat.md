@@ -62,6 +62,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - Dataflow 백엔드에서 `VideoSender`가 카메라의 프레임을 H.264로 RTP/UDP를 통해 전송합니다. `VideoSenderOptions::FromRaw`로 만들고 카메라를 연결하세요. `Output`이나 모델은 함께 연결해도 되고 없어도 됩니다. 이전에는 `Graph::build`가 Dataflow 백엔드에서 모든 `VideoSender`를 거부했습니다. 처리가 늦어진 전송기는 자신의 가장 오래된 프레임을 삭제하고 `outputs_dropped`에 세며, 모델을 느리게 하지 않습니다. H.265나 MJPEG로 인코딩하려면 여전히 GStreamer 백엔드가 필요합니다. [카메라 비디오 전송](/develop-apps/advanced-concepts/video_sender#dataflow-camera)을 참조하세요.
 - `VideoSenderOptions::Passthrough`로 만든 `VideoSender`는 Dataflow 백엔드에서 IP 카메라 자체의 H.264 또는 H.265 스트림을 디코더와 인코더 없이 그대로 전송합니다. 카메라의 `RtspEncodedInput`을 연결하세요. 디코더와 모델은 함께 연결해도 되고 없어도 됩니다. 이전에는 `Graph::build`가 이를 거부했습니다. MJPEG 스트림에는 여전히 GStreamer 백엔드가 필요합니다. [카메라 스트림을 그대로 전송](/develop-apps/advanced-concepts/video_sender#dataflow-camera-stream)을 참조하세요.
 - Dataflow 백엔드에서 `VideoSender`는 프로그램이 push하는 프레임도 전송합니다. `NV12`, `RGB`, `BGR` 프레임의 `Input`을 연결하고, 필요하면 그 사이에 직접 `Resize`와 `ColorConvert`를 두세요. `RGB`와 `BGR`은 EV74가 변환하며 스트림에 그 색상이 표시됩니다. `close_input()` 다음에 `stop()`을 호출하면 대기 중인 프레임이 전송됩니다. 이전에는 `Graph::build`가 이러한 `Input`을 거부했습니다. [프로그램이 push하는 프레임 전송](/develop-apps/advanced-concepts/video_sender#dataflow-pushed-frames)을 참조하세요.
+- `use_videorate`와 `video_rate_fps`, 그리고 `nodes::VideoRate()`와 그 뒤의 `CapsRaw`는 Dataflow 백엔드에서 카메라나 비디오 파일의 프레임 속도를 제한합니다. 제한 뒤에 있는 모든 것은 같은 프레임을 받습니다. 이전에는 `Graph::build`가 이를 거부했습니다. [카메라의 프레임 속도 제한](/develop-apps/development-workflow/pipeline#limit-camera-frame-rate)을 참조하세요.
 
 ### Dataflow 백엔드의 비디오 파일 {#v070-dataflow-video-files}
 

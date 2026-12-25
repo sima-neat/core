@@ -62,6 +62,7 @@ SiMa.ai Neat Library 的版本資訊。
 - 在 Dataflow 後端，`VideoSender` 會透過 RTP/UDP 將攝影機的影格以 H.264 傳送。請使用 `VideoSenderOptions::FromRaw` 建立它並連接攝影機，旁邊可以有 `Output` 或模型，也可以沒有。先前 `Graph::build` 會在該後端拒絕所有 `VideoSender`。落後的傳送器會捨棄自己最舊的影格，將其計入 `outputs_dropped`，而且絕不會拖慢模型。編碼 H.265 或 MJPEG 仍需要 GStreamer 後端。請參閱[傳送攝影機的視訊](/develop-apps/advanced-concepts/video_sender#dataflow-camera)。
 - 使用 `VideoSenderOptions::Passthrough` 建立的 `VideoSender`，會在 Dataflow 後端原樣傳送 IP 攝影機自身的 H.264 或 H.265 串流，不經過解碼器或編碼器。請將攝影機的 `RtspEncodedInput` 連接到它，旁邊可以有解碼器與模型，也可以沒有。先前 `Graph::build` 會拒絕它。MJPEG 串流仍需要 GStreamer 後端。請參閱[原樣傳送攝影機的串流](/develop-apps/advanced-concepts/video_sender#dataflow-camera-stream)。
 - 在 Dataflow 後端，`VideoSender` 也會傳送程式 push 的影格。請將 `NV12`、`RGB` 或 `BGR` 影格的 `Input` 連接到它，並可視需要在兩者之間放置自己的 `Resize` 與 `ColorConvert`。`RGB` 與 `BGR` 由 EV74 轉換，串流會標示其色彩。先呼叫 `close_input()` 再呼叫 `stop()`，即可傳送仍在等待的影格。先前 `Graph::build` 會拒絕這樣的 `Input`。請參閱[傳送程式 push 的影格](/develop-apps/advanced-concepts/video_sender#dataflow-pushed-frames)。
+- `use_videorate` 搭配 `video_rate_fps`，以及 `nodes::VideoRate()` 搭配其後方的 `CapsRaw`，可在 Dataflow 後端限制攝影機或影片檔案的影格率。限制後方的所有項目都會取得相同的影格。先前 `Graph::build` 會拒絕它們。請參閱[限制攝影機的影格率](/develop-apps/development-workflow/pipeline#limit-camera-frame-rate)。
 
 ### Dataflow 後端的影片檔案 {#v070-dataflow-video-files}
 

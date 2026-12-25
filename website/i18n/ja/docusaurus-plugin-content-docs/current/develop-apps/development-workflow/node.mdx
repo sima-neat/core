@@ -288,12 +288,12 @@ graph.add(pyneat.nodes.output("frames"))
 </CodeTab>
 </CodeTabs>
 
-H.265の場合、`RtspDecodedInput(...)`は、解析されたcapsとデコーダーの`dec-fps`の両方に対して`source_fps`を使用します。RTSP capsに有効なフレームレートが含まれていない場合は、これを設定してください。どちらの値も設定されていない場合、デコーダーの起動に失敗します。Neatは、この値を調べるためにRTSP URLをプローブしません。ソースのフレームレートを宣言し、レート変換を要求しません。出力フレームレートを変更するには、`use_videorate`を有効にし、`video_rate_fps`を設定します。 レート変換は余分なフレームを破棄し、ソースのタイムスタンプを保持します。`nodes::VideoRate()` および `pyneat.nodes.video_rate()` ファクトリーは引数を取らず、ソースグループによって挿入された場合も含めて、常に `drop-only=true` を使用します。出力レートを上げるためにフレームを複製することはありません。
+H.265の場合、`RtspDecodedInput(...)`は、解析されたcapsとデコーダーの`dec-fps`の両方に対して`source_fps`を使用します。RTSP capsに有効なフレームレートが含まれていない場合は、これを設定してください。どちらの値も設定されていない場合、デコーダーの起動に失敗します。Neatは、この値を調べるためにRTSP URLをプローブしません。ソースのフレームレートを宣言し、レート変換を要求しません。出力フレームレートを変更するには、`use_videorate`を有効にし、`video_rate_fps`を設定します。 レート変換は余分なフレームを破棄し、ソースのタイムスタンプを保持します。`nodes::VideoRate()` および `pyneat.nodes.video_rate()` ファクトリーは引数を取らず、ソースグループによって挿入された場合も含めて、常に `drop-only=true` を使用します。出力レートを上げるためにフレームを複製することはありません。どちらのバックエンドでも動作します。[カメラのフレームレートを制限する](/develop-apps/development-workflow/pipeline#limit-camera-frame-rate)を参照してください。
 
 HTTP multipart MJPEGの場合は、`HttpMjpegDecodedInput(...)`を使用します。HTTP multipart MJPEGはRTPではないため、RTSPデパケタイズではなく、`HttpSource -> MultipartJpegDemux -> JpegParse ->
 SimaDecode(MJPEG)`を使用します。
 
-Dataflow バックエンドでは最新の画像がデコーダーに渡されるため、遅いモデルがカメラを待たせることはなく、各フレームには画像が到着した時刻が付きます。`timeout_seconds` は接続の各試行と各無通信時間の上限で、`retries` は `Graph::build` での追加の試行回数です。グラフの実行中に失われたカメラの出力は `Error` と `io.open` で終わります。このバックエンドは `header_capture`、`use_videoconvert`、`use_videoscale`、`use_videorate`、`extra_fragment` を拒否します。
+Dataflow バックエンドでは最新の画像がデコーダーに渡されるため、遅いモデルがカメラを待たせることはなく、各フレームには画像が到着した時刻が付きます。`timeout_seconds` は接続の各試行と各無通信時間の上限で、`retries` は `Graph::build` での追加の試行回数です。グラフの実行中に失われたカメラの出力は `Error` と `io.open` で終わります。このバックエンドは `header_capture`、`use_videoconvert`、`use_videoscale`、`extra_fragment` を拒否します。
 
 ## ソースが所有し、シンクが処理するグループ
 

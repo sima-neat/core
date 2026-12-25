@@ -1350,7 +1350,18 @@ except pyneat.NeatError as error:
 | パラメーターセットまたはピクチャのない H.265 カメラ | 最初の pull で `runtime.element_failed`、または `Graph::build` で `misconfig.media_format` | `Graph::build` で `codec.invalid_stream` |
 | 入力フォーマットが未設定または `NV12` の Model に 4:2:2 Motion JPEG カメラを接続 | 結果なしで動作します | 動作します。Model の前処理が `NV16` フレームを読み取ります |
 
-`RtspDecodedInputOptions::output_caps`、またはデコーダーのすぐ後ろに置いた独自の `CapsRaw` は、デコードされたフレームがどのようなものかを示します。Dataflow バックエンドではこれは確認であり、何も変換しません。`format` はグラフのビルド時にデコーダーのフォーマットと比較され、`width`、`height`、`fps` はカメラが最初に応答したときに 1 回だけ比較されます。指定しなかった値は比較されません。`fps` は、ストリームのレートとの差が毎秒 1 フレーム未満であれば適合します。したがって `30` は 30000/1001 に適合します。ストリームのレートは、そのパラメーターセットに示されたレートです。Motion JPEG の場合と、H.264 のパラメーターセットにレートがない場合は、SDP の `a=framerate` です。ストリームがレートを示さないときは、オプション (`source_fps`、`h264_fps`、`dec_fps`) で指定したレートになり、それもなければどの `fps` も適合します。オプションはストリームのレートを置き換えません。ストリームが 25 を示すカメラでは、`source_fps = 30` と `output_caps.fps = 30` の組み合わせは、GStreamer バックエンドと同じく失敗します。異なる場合、`Graph::build` は `misconfig.media_caps` で失敗し、メッセージに両方の値が示されます。カメラがビルドの後に応答した場合は、pull がそのエラーを返します。`use_videoscale`、`use_videoconvert`、`use_videorate` はフレームを変換するため、GStreamer バックエンドが必要です。
+`RtspDecodedInputOptions::output_caps`、またはデコーダーのすぐ後ろに置いた独自の `CapsRaw` は、デコードされたフレームがどのようなものかを示します。Dataflow バックエンドではこれは確認であり、何も変換しません。`format` はグラフのビルド時にデコーダーのフォーマットと比較され、`width`、`height`、`fps` はカメラが最初に応答したときに 1 回だけ比較されます。指定しなかった値は比較されません。`fps` は、ストリームのレートとの差が毎秒 1 フレーム未満であれば適合します。したがって `30` は 30000/1001 に適合します。ストリームのレートは、そのパラメーターセットに示されたレートです。Motion JPEG の場合と、H.264 のパラメーターセットにレートがない場合は、SDP の `a=framerate` です。ストリームがレートを示さないときは、オプション (`source_fps`、`h264_fps`、`dec_fps`) で指定したレートになり、それもなければどの `fps` も適合します。オプションはストリームのレートを置き換えません。ストリームが 25 を示すカメラでは、`source_fps = 30` と `output_caps.fps = 30` の組み合わせは、GStreamer バックエンドと同じく失敗します。異なる場合、`Graph::build` は `misconfig.media_caps` で失敗し、メッセージに両方の値が示されます。カメラがビルドの後に応答した場合は、pull がそのエラーを返します。`use_videoscale` と `use_videoconvert` はフレームを変換するため、GStreamer バックエンドが必要です。
+
+### カメラのフレームレートを制限する {#limit-camera-frame-rate}
+
+`use_videorate` と `video_rate_fps` を設定するか、デコーダーの後ろに `nodes::VideoRate()` と、希望する `fps` を指定した `CapsRaw` を置きます。Dataflow バックエンドでは、フレームは次のように制限されます。
+
+- フレーム自身の時刻で決まります。毎秒 30 フレームのうち 15 フレームは、1 つおきのフレームです。カメラの時刻が少し揺れても同じです。最初のフレームは必ず残ります。
+- 制限の後ろにあるものは、すべて同じフレームを受け取ります。そのため Combine では必ず相手が見つかります。制限の前で分かれた分岐は、すべてのフレームを受け取ります。
+- 残らないフレームはコピーされず、ドロップとしても数えられません。
+- pull したフレームは `pts_ns` と `frame_id` を保ちます。`duration_ns` と `caps_string` は制限後のレートを示します。
+
+制限は、デコーダーのすぐ後ろ（その `Queue` の前または後ろ）か、デコード済みフレームを出力する `CameraInput` の後ろに置きます。ビデオファイルでも使えます。プログラムが push する `Input` の後ろやモデルの後ろなど、それ以外の場所では `Graph::build` が拒否します。カメラのレートを上回る制限は、上で説明したとおり `misconfig.media_caps` で失敗します。
 
 `buffer_mode` は GStreamer の RTP ジッターバッファーのモードを選択します。Dataflow バックエンドはフレームの時刻を RTP タイムスタンプだけから取得します。これはモード `none` に相当します。`none` と空の既定値を受け付け (動作は同じです)、その他のモードは `Graph::build` で拒否します。
 

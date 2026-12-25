@@ -62,6 +62,7 @@ SiMa.ai Neat Library のリリースノート。
 - Dataflow バックエンドの `VideoSender` は、カメラのフレームを H.264 として RTP/UDP で送信します。`VideoSenderOptions::FromRaw` で作成し、カメラを接続します。`Output` やモデルは、並べて接続しても、なくてもかまいません。以前は `Graph::build` が Dataflow バックエンドですべての `VideoSender` を拒否していました。遅れたセンダーは自身の最も古いフレームを破棄し、それを `outputs_dropped` に数え、モデルを遅くすることはありません。H.265 または MJPEG のエンコードには、引き続き GStreamer バックエンドが必要です。[カメラのビデオを送信する](/develop-apps/advanced-concepts/video_sender#dataflow-camera)を参照してください。
 - `VideoSenderOptions::Passthrough` で作成した `VideoSender` は、Dataflow バックエンドで IP カメラ自身の H.264 または H.265 ストリームを、デコーダーもエンコーダーも使わずにそのまま送信します。カメラの `RtspEncodedInput` を接続します。デコーダーやモデルは、並べて接続しても、なくてもかまいません。以前は `Graph::build` がこれを拒否していました。MJPEG のストリームには、引き続き GStreamer バックエンドが必要です。[カメラのストリームをそのまま送信する](/develop-apps/advanced-concepts/video_sender#dataflow-camera-stream)を参照してください。
 - Dataflow バックエンドの `VideoSender` は、プログラムが push するフレームも送信します。`NV12`、`RGB`、`BGR` フレームの `Input` を接続し、必要であれば間に独自の `Resize` と `ColorConvert` を置きます。`RGB` と `BGR` は EV74 が変換し、ストリームにその色が示されます。`close_input()` の後に `stop()` を呼び出すと、待機中のフレームが送信されます。以前は `Graph::build` がこのような `Input` を拒否していました。[プログラムが push するフレームを送信する](/develop-apps/advanced-concepts/video_sender#dataflow-pushed-frames)を参照してください。
+- `use_videorate` と `video_rate_fps`、または `nodes::VideoRate()` とその後ろの `CapsRaw` は、Dataflow バックエンドでカメラやビデオファイルのフレームレートを制限します。制限の後ろにあるものは、すべて同じフレームを受け取ります。以前は `Graph::build` がこれらを拒否していました。[カメラのフレームレートを制限する](/develop-apps/development-workflow/pipeline#limit-camera-frame-rate)を参照してください。
 
 ### Dataflow バックエンドでのビデオファイル {#v070-dataflow-video-files}
 
