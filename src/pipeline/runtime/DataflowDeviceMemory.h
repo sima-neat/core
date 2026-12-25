@@ -80,6 +80,12 @@ std::shared_ptr<TensorBuffer>
 make_device_storage(const Device& target, std::size_t bytes,
                     const std::function<void(std::byte* data, std::size_t size)>& fill);
 
+// A copy of the pulled slot that `slot` leases (pulled_storage), which ends the lease once the
+// caller drops `slot`: in memory of the same device, or in plain memory with `plain`. Its size,
+// placement and segments are what the slot's storage says, so that a tensor's views hold and the
+// next stage takes either alike. Null when `slot` leases none.
+std::shared_ptr<TensorBuffer> copy_of_slot(const TensorBuffer& slot, bool plain);
+
 // prewarm_runtime() in a process on this backend: the device memory's one-time setup that the first
 // device tensor or device pool would do otherwise (the Runner's capability probe and the heap's
 // first allocation), with one page allocated and freed. Nothing when this build has no device

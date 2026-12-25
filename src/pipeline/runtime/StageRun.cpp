@@ -35,6 +35,7 @@
 #include "pipeline/internal/TensorUtil.h"
 #include "pipeline/internal/TensorMath.h"
 #include "pipeline/TessellatedTensor.h"
+#include "pipeline/runtime/RunCore.h"
 
 #include <algorithm>
 #include <cctype>
@@ -56,11 +57,15 @@
 namespace simaai::neat::stages {
 using simaai::neat::pipeline_internal::upper_copy;
 namespace {
-Sample run_single_sample(Run& runner, const Sample& input, int timeout_ms, const char* where) {
+Sample run_single_sample(Run& runner, const Sample& input, int timeout_ms, const char* where,
+                         bool last_stage = false) {
   Sample outputs = runner.run(Sample{input}, timeout_ms);
   if (outputs.size() != 1) {
     throw std::runtime_error(std::string(where ? where : "StageRun") +
                              ": expected exactly 1 sample output");
+  }
+  if (const auto core = run_internal::core(runner); core && core->dataflow_) {
+    core->dataflow_->keepable(outputs.front(), last_stage);
   }
   return std::move(outputs.front());
 }
@@ -3069,7 +3074,7 @@ Sample Postprocess(const simaai::neat::Sample& input, const simaai::neat::Model&
 
   const int timeout_ms = default_timeout_ms();
   log_stage_tensor_stats("Postprocess: staged input", stage_input);
-  Sample out = run_single_sample(*runner, stage_input, timeout_ms, "Postprocess");
+  Sample out = run_single_sample(*runner, stage_input, timeout_ms, "Postprocess", true);
   propagate_preprocess_meta_to_sample_if_missing(selected_tensor, &out);
   tag_detection_format_in_sample(out);
   tag_feature_format_in_sample(out);

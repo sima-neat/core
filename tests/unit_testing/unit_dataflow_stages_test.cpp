@@ -3,6 +3,7 @@
 //   heads    the box decode of heads the program made (A65 only, no device needed): pictures of
 //            four sizes, flat, shaped and pitched heads, in host and in device memory
 //   calls    the retained Runs: threads, mistakes, a Model that is gone, many picture sizes
+//   keep     every result of Infer kept, and decoded afterwards (MLA)
 //   late     a call that timed out, and those behind it (Dataflow: GStreamer gives them its result)
 //   reuse    twenty calls in turn: the memory of their inputs and results, the last two kept
 //            (Dataflow: on GStreamer one kept result of Infer makes the next call wait for it)
@@ -187,6 +188,16 @@ void heads(const Model& model, Reference& ref) {
   }
 }
 
+// The DMA-BUFs this process holds.
+std::size_t dma_bufs() {
+  std::size_t count = 0;
+  for (const auto& entry : std::filesystem::directory_iterator("/proc/self/fd")) {
+    std::error_code gone; // the directory's own descriptor
+    count += std::filesystem::read_symlink(entry, gone).string().starts_with("/dmabuf") ? 1U : 0U;
+  }
+  return count;
+}
+
 void calls(const Model& shared) {
   // The last is another picture of the first one's size, so both are served by one Run.
   const TensorList in[] = {make_heads(1, letterbox(1280, 720)), make_heads(2, letterbox(500, 700)),
@@ -206,6 +217,7 @@ void calls(const Model& shared) {
   good("after the Model that built the Runs is gone");
 
   std::atomic<int> wrong{0};
+  const Model fresh = make_model(); // its first calls are those of the threads
   // On GStreamer two calls of one Run at a time may each get the other's result.
   const int pictures = sima_test::on_dataflow() ? 3 : 2;
   std::vector<std::jthread> threads;
@@ -213,7 +225,7 @@ void calls(const Model& shared) {
     threads.emplace_back([&, t] {
       for (int i = 0; i < 10; ++i) {
         std::string got;
-        (void)error_of([&] { got = digest(stages::Postprocess(in[t % pictures], shared)); });
+        (void)error_of([&] { got = digest(stages::Postprocess(in[t % pictures], fresh)); });
         wrong += got == want[t % pictures] ? 0 : 1;
       }
     });
@@ -235,23 +247,24 @@ void calls(const Model& shared) {
             "heads in another order were taken");
   }
 
-  // Many geometries take no Run (and its threads) of their own; the first results are kept
-  // meanwhile, as many as one Run lends.
+  // As many results are kept as the program likes, of pictures of many sizes and of one (GStreamer
+  // stops at its third result of one size). Many sizes take no Run (and its threads) of their own.
   const auto threads_now = [] {
     return std::distance(std::filesystem::directory_iterator("/proc/self/task"), {});
   };
   const auto before = threads_now();
+  const std::size_t memory = dma_bufs();
   std::vector<std::pair<TensorList, std::string>> kept;
-  for (int i = 0; i < 20; ++i) {
-    TensorList boxes = stages::Postprocess(make_heads(3, letterbox(616 + 16 * i, 480)), shared);
+  for (int i = 0; i < (sima_test::on_dataflow() ? 40 : 20); ++i) {
+    const int width = i < 20 ? 616 + 16 * i : 1280;
+    TensorList boxes = stages::Postprocess(make_heads(3, letterbox(width, 480)), shared);
     std::string was = digest(boxes);
-    if (kept.size() < 6U) {
-      kept.emplace_back(std::move(boxes), std::move(was));
-    }
+    kept.emplace_back(std::move(boxes), std::move(was));
   }
   for (const auto& [boxes, was] : kept) {
     require(digest(boxes) == was, "a kept result changed");
   }
+  require(!sima_test::on_dataflow() || dma_bufs() <= memory, "kept boxes took device memory");
   const auto after = threads_now();
   require(!sima_test::on_dataflow() || after <= before,
           "pictures of other sizes took a Run of their own: " + std::to_string(before) +
@@ -298,16 +311,6 @@ void late() {
   require(wrong == 0, std::to_string(wrong) + " calls got the result of another");
 }
 
-// The DMA-BUFs this process holds.
-std::size_t dma_bufs() {
-  std::size_t count = 0;
-  for (const auto& entry : std::filesystem::directory_iterator("/proc/self/fd")) {
-    std::error_code gone; // the directory's own descriptor
-    count += std::filesystem::read_symlink(entry, gone).string().starts_with("/dmabuf") ? 1U : 0U;
-  }
-  return count;
-}
-
 // The chain twenty times, everything of its last two calls kept: no kept result stops a call or
 // changes, and after the first calls no device memory is taken any more.
 void reuse(const Model& model) {
@@ -340,6 +343,62 @@ void reuse(const Model& model) {
                                         std::to_string(after_four) + " after four");
   require(places.size() <= 4U,
           "Preproc's results lay at " + std::to_string(places.size()) + " places");
+}
+
+// Every result of the MLA kept, by three threads at a time: more than one Run has room to lend. The
+// first ones are lent and the others copied: each keeps its bytes and its facts, and is decoded
+// like the first one, by the same Run.
+void keep() {
+  const Model model = make_model();
+  std::vector<Tensor> inputs;
+  for (unsigned seed = 0; seed < 3U; ++seed) {
+    std::mt19937 random(seed);
+    std::vector<std::int8_t> values(std::size_t{640} * 640U * 3U);
+    std::ranges::generate(values, [&random] { return static_cast<std::int8_t>(random()); });
+    inputs.push_back(Tensor::from_vector(values, {640, 640, 3}, TensorMemory::DSP));
+    inputs.back().semantic.preprocess = letterbox(1280, 720);
+  }
+  const auto says = [](const TensorList& heads) {
+    std::string out = digest(heads);
+    for (const Tensor& head : heads) {
+      out += sima_test::text(head.strides_bytes) + std::to_string(head.byte_offset) +
+             head.route.name + std::to_string(head.route.logical_index) + sima_test::facts(head) +
+             std::to_string(head.storage == heads.front().storage);
+    }
+    return out;
+  };
+  constexpr std::size_t kEach = 8;
+  std::vector<TensorList> kept(3U * kEach);
+  std::vector<std::string> was(kept.size());
+  std::vector<std::string> why(3);
+  std::vector<std::jthread> threads;
+  for (std::size_t t = 0; t < 3U; ++t) {
+    threads.emplace_back([&, t] {
+      why[t] = error_of([&] {
+        for (std::size_t i = t; i < kept.size(); i += 3U) {
+          kept[i] = tensors_from_sample(
+              stages::Infer(sample_from_tensors(TensorList{inputs[t]}), model), true);
+          was[i] = says(kept[i]);
+        }
+      });
+    });
+  }
+  threads.clear(); // joins them
+  for (std::size_t i = 0; i < kept.size(); ++i) {
+    require(why[i % 3U].empty(), "a kept result stopped a call: " + why[i % 3U]);
+    require(says(kept[i]) == was[i] && was[i] == was[i % 3U],
+            "kept result " + std::to_string(i) + " changed, or differs from an earlier one");
+  }
+  std::string boxes;
+  std::ptrdiff_t runs = 0; // the threads once the first heads were decoded
+  for (const TensorList& heads : kept) {
+    const std::string now = digest(stages::Postprocess(heads, model));
+    const auto count = std::distance(std::filesystem::directory_iterator("/proc/self/task"), {});
+    boxes = &heads < &kept[3] ? boxes + now : boxes;
+    require(boxes.find(now) != boxes.npos, "a kept result gave other boxes");
+    runs = runs == 0 ? count : runs;
+    require(count <= runs, "a copied result took a Run of its own");
+  }
 }
 
 // Preproc of Samples: the bytes of the cv::Mat form, a Sample for each, with what it said of
@@ -450,6 +509,7 @@ int main(int argc, char** argv) {
     row("chain", [&] { chain(model, ref); });
     if (sima_test::on_dataflow()) {
       row("reuse", [&] { reuse(model); });
+      row("keep", [&] { keep(); });
       row("late", late);
       row("refused", [&] { refused(model); });
     }

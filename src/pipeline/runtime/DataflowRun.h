@@ -88,6 +88,12 @@ public:
   // wait for the turn does not. Null, and nothing, on any other Run.
   [[nodiscard]] virtual std::shared_ptr<void> one_call(int& timeout_ms) = 0;
 
+  // Of a Run whose caller may keep every result (the stages'): makes `result`, just pulled from its
+  // one Output, a copy where lending it would leave the Output's pool one free slot or none, so
+  // that no number of kept results stops the Run. `last`: no stage reads it; then a small one is
+  // always copied, into plain memory.
+  virtual void keepable(Sample& result, bool last) = 0;
+
   virtual void close_input() = 0;
   virtual void stop() = 0;
 

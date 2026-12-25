@@ -638,6 +638,24 @@ public:
             }};
   }
 
+  void keepable(Sample& result, bool last) override {
+    if (result.tensors.empty() || !result.tensors.front().storage) {
+      return;
+    }
+    // The tensors of one pulled message share its slot.
+    const std::shared_ptr<TensorBuffer> slot = result.tensors.front().storage;
+    constexpr std::size_t kSmall = std::size_t{64} << 10U; // a copy is cheaper than the report
+    const bool small = last && slot->size_bytes <= kSmall;
+    if (!small && free_results() >= 2U) {
+      return; // of all lent results the one pulled last saw two slots free beside them
+    }
+    if (const auto own = dataflow_device::copy_of_slot(*slot, small)) {
+      for (Tensor& tensor : result.tensors) {
+        tensor.storage = tensor.storage == slot ? own : tensor.storage;
+      }
+    }
+  }
+
   void preflight(const std::function<bool()>& push_seed, int timeout_ms,
                  const char* where) override {
     const auto failed = [where](const std::string& code, const std::string& detail) {
@@ -1828,6 +1846,22 @@ private:
       }
     }
     return {};
+  }
+
+  // The free slots of the pool that the one Output of a Run of one Input is given messages from.
+  std::uint64_t free_results() const {
+    const std::optional<df::SessionReport> report = ports_.front()->report();
+    if (report && !report->fetches.empty()) {
+      const auto link =
+          std::ranges::find(report->links, report->fetches.front().op, &df::LinkReport::to_op);
+      for (const df::PoolReport& pool : report->pools) {
+        if (link != report->links.end() && pool.op == link->from_op &&
+            pool.port == link->from_port) {
+          return pool.capacity - std::min(pool.in_flight, pool.capacity);
+        }
+      }
+    }
+    return 0;
   }
 
   // The instant the item behind a pulled message was published into its input: a model route's

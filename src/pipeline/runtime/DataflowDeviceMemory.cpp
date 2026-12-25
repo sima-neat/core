@@ -295,6 +295,25 @@ bool device_memory(const TensorBuffer& storage, DeviceMemory& out) {
          gst_device_memory(storage, out);
 }
 
+std::shared_ptr<TensorBuffer> copy_of_slot(const TensorBuffer& slot, bool plain) {
+  const SlotMapper* const lease = slot.map_fn.target<SlotMapper>();
+  if (!lease) {
+    return nullptr;
+  }
+  const std::span<const std::byte> bytes{static_cast<const std::byte*>(lease->data), lease->size};
+  const df::MemoryKind kind = static_cast<const df::Message*>(slot.holder.get())->block().kind;
+  if (plain || kind == df::MemoryKind::Host) {
+    return codec::owned_copy(bytes);
+  }
+  auto own = make_device_storage(device_of(kind), bytes.size(), [&bytes](std::byte* to, auto) {
+    std::memcpy(to, bytes.data(), bytes.size());
+  });
+  own->device = slot.device;
+  own->sima_mem_target_flags = slot.sima_mem_target_flags;
+  own->sima_segments = slot.sima_segments;
+  return own;
+}
+
 void prewarm_device_memory() noexcept {
 #if defined(SIMANEAT_WITH_DATAFLOW_DEVICE_MEMORY)
   static const auto page = static_cast<std::size_t>(::sysconf(_SC_PAGESIZE));
