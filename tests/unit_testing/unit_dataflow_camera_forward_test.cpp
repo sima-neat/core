@@ -18,8 +18,10 @@
 //   again          started and stopped several times
 //   decoder        (--decoder, where the hardware decoder is) beside a decoder, whose frames come
 //                  in the same time, through graphs::Branch and live links as in the examples;
-//                  and two cameras into one Output, each to its own viewer, the second one late;
-//                  and "nobody pulls" beside a decoder
+//                  a live link into the decoder and a slow reader behind it: on Dataflow it gets
+//                  pictures of the camera only, and a decoder that is late goes on at a key
+//                  picture; and two cameras into one Output, each to its own viewer, the second one
+//                  late; and "nobody pulls" beside a decoder
 
 #include "graphs/Fragments.h"
 #include "neat/runtime.h"
@@ -51,9 +53,11 @@
 #include <cstdlib>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -143,14 +147,29 @@ std::string pps() { // CAVLC, and the slices may switch the deblocking filter of
       0x68);
 }
 
+// The luma of one half of a block that picture `k` marks as its own, or of a block with no mark.
+constexpr std::uint32_t kNoMark = 250;
+constexpr std::uint32_t mark(std::uint32_t k, bool upper) {
+  return upper ? 16U + k : 235U - k;
+}
+
 // Picture `k` in one slice. A key picture is grey with four rows of raw samples of its own below:
-// 31 KB, more than 20 packets. The others repeat the one before, a few bytes.
+// 31 KB, more than 20 packets. The others repeat the one before, some 400 bytes. In the last row
+// the key picture marks the first block and each picture behind it the next one: a decoder that
+// missed one shows a hole, or marks of two keys (shown).
 std::string picture(std::uint32_t k) {
   const std::uint32_t frame = k % kKeyEvery;
+  const auto marked = [k](std::uint32_t sample) {
+    return sample < 256U ? mark(k, sample < 128U) : 128U;
+  };
   Bits b;
   if (frame != 0U) {
     b.ue(0).ue(5).ue(0).u(frame, 4).u(0, 3).ue(k / kKeyEvery).ue(1);
-    return b.ue(kColumns * kRows).nal(0x41);
+    b.ue(kColumns * (kRows - 1U) + frame).ue(30).align();
+    for (std::uint32_t sample = 0; sample < 384U; ++sample) {
+      b.u(marked(sample), 8);
+    }
+    return b.ue(kColumns - frame - 1U).nal(0x41);
   }
   b.ue(0).ue(7).ue(0).u(0, 4).ue(k / kKeyEvery % 2U).u(0, 2).ue(0).ue(1);
   for (std::uint32_t block = 0; block < kColumns * (kRows - 4U); ++block) {
@@ -159,7 +178,10 @@ std::string picture(std::uint32_t k) {
   for (std::uint32_t block = 0; block < kColumns * 4U; ++block) {
     b.ue(25).align();
     for (std::uint32_t sample = 0; sample < 384U; ++sample) {
-      b.u(16U + (block + sample + k) % 200U, 8);
+      b.u(block < kColumns * 3U    ? 16U + (block + sample + k) % 200U
+          : block == kColumns * 3U ? marked(sample)
+                                   : kNoMark,
+          8);
     }
   }
   return b.nal(0x65);
@@ -174,6 +196,27 @@ const std::vector<std::string>& pictures() {
     return out;
   }();
   return all;
+}
+
+// Which of the camera's pictures a decoded `frame` shows; none: one that the camera never had.
+std::optional<std::uint32_t> shown(const Tensor& frame) {
+  const std::vector<std::uint8_t> nv12 = frame.copy_nv12_contiguous();
+  require(nv12.size() == kWidth * kHeight * 3U / 2U, "a decoded NV12 picture of the camera's size");
+  const auto luma = [&nv12](std::uint32_t block, bool upper) -> std::uint32_t {
+    return nv12[((kRows - 1U) * 16U + (upper ? 4U : 12U)) * kWidth + block * 16U + 8U];
+  };
+  const std::uint32_t key = luma(0, true) - 16U;
+  std::uint32_t marks = 0;
+  while (marks < kKeyEvery && luma(marks, true) == mark(key + marks, true) &&
+         luma(marks, false) == mark(key + marks, false)) {
+    ++marks;
+  }
+  for (std::uint32_t block = marks; block < kKeyEvery; ++block) {
+    if (luma(block, true) != kNoMark || luma(block, false) != kNoMark) {
+      return std::nullopt;
+    }
+  }
+  return marks > 0U && key % kKeyEvery == 0U ? std::optional(key + marks - 1U) : std::nullopt;
 }
 
 // Which picture `slice` is, or a failure: it is none of the camera's.
@@ -229,6 +272,9 @@ Run start(Graph& g) {
   return run;
 }
 
+// How many pictures the camera has sent.
+std::atomic<std::uint32_t> sent{0};
+
 // `count` pictures at 30 fps over RTP, interleaved on channel 0: a large one in FU-A packets.
 void film(t::ScriptStream& stream, std::uint32_t count) {
   std::uint32_t sequence = 0;
@@ -258,6 +304,7 @@ void film(t::ScriptStream& stream, std::uint32_t count) {
     if (!stream.send(bytes) || !stream.sleep(33ms)) {
       return;
     }
+    sent = k + 1U;
   }
 }
 
@@ -634,10 +681,85 @@ void beside_a_decoder() {
     require(frame.tensors.at(0).width() == kWidth && frame.tensors.at(0).height() == kHeight &&
                 frame.pts_ns > before && frame.stream_id == "stream0",
             "the camera's frames, in order, of the stream that the link names: " + frame.stream_id);
+    require(backend() == RunBackend::GStreamer || shown(frame.tensors.at(0)),
+            "a picture of the camera");
     before = frame.pts_ns;
     (void)viewer.next();
   }
   stopped(run, "beside a decoder");
+}
+
+// A live link into the decoder, and a reader of its frames three times slower than the camera: at
+// an Output, behind a second live link as a detector is, or behind a Queue that keeps every frame,
+// which holds the decoder back: only there is the link itself late.
+enum class Reader { Output, Live, Holds };
+
+void a_slow_reader(const std::string& row, Reader reader) {
+  GraphLinkOptions live;
+  live.policy = GraphLinkPolicy::RealtimeLatestByStream;
+  live.stream_id = "stream0";
+  sent = 0;
+  t::ScriptServer server(camera_steps());
+  Graph decoder("decode");
+  decoder.add(nodes::Input("decode"));
+  decoder.add(nodes::SimaDecode());
+  if (reader == Reader::Holds) {
+    decoder.add(nodes::Queue(QueueOptions{4, OverflowPolicy::Block}));
+  }
+  Graph g;
+  const Viewer viewer;
+  const Graph branch = graphs::Branch("encoded", {"decode", "video"});
+  Graph video("video");
+  video.connect(nodes::Input("video"), viewer.sender());
+  g.connect(camera(server), branch);
+  g.connect(branch, decoder, live);
+  g.connect(branch, video, live);
+  if (reader == Reader::Live) {
+    Graph into("into");
+    into.connect(nodes::Input("frame"), nodes::Output("frames", OutputOptions::Latest()));
+    g.connect(decoder, into, live);
+  } else {
+    g.connect(decoder, nodes::Output("frames", OutputOptions::EveryFrame(4)));
+  }
+  Run run = start(g);
+  std::optional<std::uint32_t> last;
+  std::int64_t before = -1;
+  std::uint32_t gaps = 0;
+  std::uint32_t inside = 0; // gaps that do not end at a key picture
+  std::uint32_t foreign = 0;
+  std::uint32_t behind = 0;
+  constexpr int kPulls = 60;
+  for (int n = 0; n < kPulls; ++n) {
+    std::this_thread::sleep_for(100ms);
+    Sample frame;
+    PullError error;
+    require(run.pull("frames", kSoonMs, frame, &error) == PullStatus::Ok,
+            row + ": a decoded frame: " + error.message);
+    require(frame.pts_ns > before && frame.stream_id == "stream0", row + ": the frames in order");
+    const std::optional<std::uint32_t> k = shown(frame.tensors.at(0));
+    if (!k) {
+      ++foreign;
+    } else if (last) {
+      const std::uint32_t ahead = (*k + kPictures - *last) % kPictures;
+      gaps += ahead == 1U ? 0U : 1U;
+      inside += ahead == 1U || *k % kKeyEvery == 0U ? 0U : 1U;
+    }
+    if (k) {
+      behind = (sent.load() + kPictures - *k) % kPictures;
+    }
+    last = k;
+    before = frame.pts_ns;
+  }
+  std::cout << "[" << row << "] " << kPulls << " frames of " << sent.load() << " pictures, " << gaps
+            << " gaps (" << inside << " inside a group of pictures), " << foreign
+            << " not the camera's, the last " << behind << " pictures behind\n";
+  if (backend() == RunBackend::Dataflow) { // GStreamer's link leaves out single units
+    require(foreign == 0U, row + ": every frame is a picture of the camera");
+    require(reader != Reader::Holds || (gaps > 0U && inside == 0U),
+            row + ": it leaves pictures out, and goes on at a key picture");
+    require(behind < 90U, row + ": the frames are recent");
+  }
+  require(run.last_error().empty(), row + ": it runs: " + run.last_error());
 }
 
 void two_into_one() {
@@ -699,6 +821,12 @@ int main(int argc, char** argv) {
   using Row = std::pair<const char*, void (*)()>;
   const std::vector<Row> rows =
       decoder ? std::vector<Row>{{"beside a decoder", beside_a_decoder},
+                                 {"a slow reader",
+                                  [] { a_slow_reader("a slow reader", Reader::Output); }},
+                                 {"a slow detector",
+                                  [] { a_slow_reader("a slow detector", Reader::Live); }},
+                                 {"a late decoder",
+                                  [] { a_slow_reader("a late decoder", Reader::Holds); }},
                                  {"two into one", two_into_one},
                                  {"nobody pulls, beside a decoder", [] { nobody_pulls(true); }}}
               : std::vector<Row>{{"alone", alone},

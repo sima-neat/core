@@ -799,6 +799,15 @@ Dataflow 後端會在建構時拒絕下列圖，錯誤會指出 Dataflow 後端�
 - 連結到偵測器的應用程式 `Input` 未宣告與攝影機相同大小的 NV12 影格；
 - 連結到偵測器的應用程式 `Input`，而與它並列的攝影機具有不同的影格排列，或提供 `NV16` 或 `YUYV` 影格。
 
+### 接入攝影機解碼器的即時連結 {#a-live-link-into-a-cameras-decoder}
+
+同時把攝影機本身的串流傳送給檢視器的程式，常以 `RealtimeLatestByStream` 連結將 `RtspEncodedInput` 接到解碼器。兩種後端處理此連結的方式不同：
+
+- 在 Dataflow 後端，連結會設定 `stream_id`，本身不會捨棄任何內容。緩慢的模型或讀取端不會拖住解碼器：它會取得最近的解碼影格，較舊的影格則被捨棄；除非解碼器後方有採用 `OverflowPolicy::Block` 的 `Queue`，才會保留每個影格。當解碼器本身落後時，攝影機來源會捨棄存取單元，並從關鍵影格繼續。您拉取的每個影格都是完整的畫面，且依序到達。
+- 在 GStreamer 後端，解碼器落後時，連結可能會捨棄個別存取單元，使下一個關鍵影格之前的畫面受損。
+- `max_inflight_per_stream` 與 `max_inflight_total` 計算的是解碼後的影格，因此對此連結沒有作用。
+- 將 `RtspEncodedInputOptions::drop_on_latency` 設為 `false` 時，Dataflow 後端的來源不會捨棄任何內容，落後解碼器的影格會越來越舊。
+
 ## 從單一串流擴展到多個串流
 
 多串流圖在進行調整之前，需要先確認其識別性。保留 `stream_id` 和 `frame_id`，以便執行階段指標、合併策略和丟棄報告能夠區分不同的串流。

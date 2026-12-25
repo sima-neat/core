@@ -816,6 +816,15 @@ The Dataflow backend refuses these graphs at build, with an error that names the
 - an application `Input` linked into the detector that does not declare NV12 frames of the cameras' size;
 - an application `Input` linked into the detector beside cameras of different frame layouts, or beside cameras that give `NV16` or `YUYV` frames.
 
+### A live link into a camera's decoder {#a-live-link-into-a-cameras-decoder}
+
+A program that also sends a camera's own stream to a viewer often connects `RtspEncodedInput` to its decoder through a `RealtimeLatestByStream` link. The two backends treat that link differently:
+
+- On the Dataflow backend the link sets the `stream_id` and leaves nothing out itself. A slow model or reader does not hold the decoder back: it gets recent decoded frames, and older ones are left out, unless a `Queue` with `OverflowPolicy::Block` behind the decoder keeps every frame. When the decoder itself is late, the camera's source leaves out access units and goes on at a keyframe. Every frame you pull is a whole picture, and the frames come in order.
+- On the GStreamer backend the link can leave out single access units when the decoder is late, which damages the pictures up to the next keyframe.
+- `max_inflight_per_stream` and `max_inflight_total` count decoded frames, so they have no effect on this link.
+- With `RtspEncodedInputOptions::drop_on_latency` set to `false`, the source on the Dataflow backend leaves nothing out, and the frames of a late decoder get older and older.
+
 ## Scale from one stream to many
 
 A multistream graph needs identity before it needs tuning. Preserve `stream_id` and `frame_id` so runtime metrics, combine policies, and drop reports can tell one stream from another.
