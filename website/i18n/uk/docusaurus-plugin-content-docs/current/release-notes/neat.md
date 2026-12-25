@@ -63,6 +63,10 @@ sidebar_position: 3
 - `VideoSender`, створений за допомогою `VideoSenderOptions::Passthrough(RtspCodec::H264)`, передає на бекенді Dataflow власний потік H.264 IP-камери без змін, без декодера й енкодера. Під’єднайте до нього `RtspEncodedInput` камери, з декодером і моделлю поруч або без них. Раніше `Graph::build` відхиляв його. Для потоків H.265 і MJPEG, як і раніше, потрібен бекенд GStreamer. Див. [Передавання потоку камери без змін](/develop-apps/advanced-concepts/video_sender#dataflow-camera-stream).
 - На бекенді Dataflow `VideoSender` також передає кадри, які ваша програма надсилає через push. Під’єднайте до нього `Input` кадрів `NV12`, `RGB` або `BGR`, за потреби з власними `Resize` і `ColorConvert` між ними. `RGB` і `BGR` перетворює EV74, а потік указує їхній колір. `close_input()`, а потім `stop()` передають кадри, що ще чекають. Раніше `Graph::build` відхиляв такий `Input`. Див. [Передавання кадрів, які ваша програма надсилає через push](/develop-apps/advanced-concepts/video_sender#dataflow-pushed-frames).
 
+### Відеофайли на бекенді Dataflow {#v070-dataflow-video-files}
+
+- `VideoInputGroup` читає відео H.264 з файлу MP4 або MOV на бекенді Dataflow. Кожне зображення потрапляє до вашого `Output` або моделі один раз, у порядку показу, хоч би як повільно ви виконували pull, якщо тільки ви не просите лише найновіше через `OutputOptions::Latest()` або чергу `KeepLatest`; після цього pull завершується з `Closed` та `io.source_ended`. Раніше `Graph::build` відхиляв це. Файл, який декодер не може прийняти (інший кодек, 10-бітне відео), відхиляється в `Graph::build` із командою `ffmpeg`, яка створює придатний файл. Щоб прочитати інший контейнер, скопіюйте його відео у файл MP4: `ffmpeg -i input -c copy output.mp4`.
+
 ### Застарілі API {#v070-deprecations}
 
 - Поле `RunAdvancedOptions::prepare_output_cpu_visible` у C++ і PyNeat застаріло. Його вилучать у версії 1.0. Залишайте це поле без налаштування. Core забезпечує видимість даних для CPU під час відображення вихідних тензорів у пам’ять.

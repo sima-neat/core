@@ -2057,6 +2057,12 @@ private:
         DataflowCameraOnEvent on_event;
         if (chain.bus == DataflowCameraConfig::Bus::Rtsp) {
           on_event.rtsp = dataflow_camera_on_event(core_.source_events, std::move(end));
+        } else if (chain.bus == DataflowCameraConfig::Bus::File) {
+          on_event.file = [end = std::move(end)](const std::string& why) {
+            const std::lock_guard<std::mutex> lock(end->mu);
+            end->disconnected = true;
+            end->read_failure = why;
+          };
         } else if (chain.bus == DataflowCameraConfig::Bus::Usb) {
           on_event.usb = dataflow_local_camera_on_event<df::media::UvcSource::Event>(
               core_.source_events, std::move(end));
@@ -2412,7 +2418,12 @@ private:
       }
       sample->pts_ns = pts;
       sample->dts_ns = -1;
-      sample->duration_ns = dataflow_camera_frame_duration(camera, of);
+      // A file states each frame's own duration; a camera's frames last its rate's period.
+      sample->duration_ns = row && row->duration > 0 && !camera.cameras.empty() &&
+                                    camera.cameras[of < camera.cameras.size() ? of : 0].bus ==
+                                        DataflowCameraConfig::Bus::File
+                                ? row->duration
+                                : dataflow_camera_frame_duration(camera, of);
     } else if (fetched.routed) {
       dataflow_device::pulled_tensors(camera.route_of(fetched.camera).binding, streams_, owned,
                                       std::move(message), *list,

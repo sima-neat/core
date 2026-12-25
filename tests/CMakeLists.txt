@@ -1057,6 +1057,44 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   set_property(TEST unit_dataflow_attributes_test APPEND PROPERTY LABELS "unit;dataflow")
 endif()
 
+# The H.264 video of an MP4 or MOV file on the Dataflow backend. Its reader alone, with no decoder and
+# no device; then nodes::groups::VideoInputGroup through the hardware decoder, against GStreamer's
+# record.
+if (SIMANEAT_DATAFLOW_LINKED AND
+    NOT unit_dataflow_media_reader_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  add_pipeline_test(unit_dataflow_media_reader_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_media_reader_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/pipeline/runtime/DataflowMediaReader.cpp)
+  target_compile_definitions(unit_dataflow_media_reader_test PRIVATE
+    SIMANEAT_WITH_DATAFLOW=1 SIMANEAT_WITH_DATAFLOW_MEDIA=1
+    $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_COMPILE_DEFINITIONS>)
+  target_include_directories(unit_dataflow_media_reader_test SYSTEM PRIVATE
+    $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_INCLUDE_DIRECTORIES>)
+  target_link_libraries(unit_dataflow_media_reader_test PRIVATE
+    PkgConfig::AVFORMAT $<TARGET_FILE:NeatDataflow::dataflow>)
+  set_property(TEST unit_dataflow_media_reader_test APPEND PROPERTY LABELS "unit;dataflow")
+endif()
+if (SIMANEAT_DATAFLOW_LINKED AND
+    NOT unit_dataflow_video_file_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  simaneat_backend_pair_args(unit_dataflow_video_file_test _pair_args)
+  add_pipeline_test(unit_dataflow_video_file_test LOCK_ACCELERATOR
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_video_file_test.cpp
+    ARGS ${_pair_args})
+  set_tests_properties(unit_dataflow_video_file_test PROPERTIES TIMEOUT 180)
+  set_property(TEST unit_dataflow_video_file_test APPEND PROPERTY LABELS
+    "unit;dataflow;modalix-only;codec")
+  simaneat_add_backend_pair(unit_dataflow_video_file_test)
+  # The same program with a Model behind the file; CI prepares its YOLOv8 package
+  # (tools/ci/partition_devkit_e2e.py).
+  simaneat_add_test(NAME dataflow_video_file_model_test
+    COMMAND unit_dataflow_video_file_test --backend=dataflow --model)
+  simaneat_append_ctest_env(dataflow_video_file_model_test)
+  set_tests_properties(dataflow_video_file_model_test PROPERTIES
+    TIMEOUT 180 RESOURCE_LOCK "accelerator-device")
+  set_property(TEST dataflow_video_file_model_test APPEND PROPERTY LABELS
+    "strict;e2e;dataflow;modalix-only;codec")
+endif()
+
 # CombinePolicy::ByFrame and ByPts of pushed Inputs: the same bundles on both backends, what the
 # Dataflow backend adds (limits, counts, texts), and its frames that wait, against the runtime alone.
 if (SIMANEAT_DATAFLOW_LINKED AND NOT unit_combine_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
@@ -4003,6 +4041,12 @@ install(
         "${CMAKE_SOURCE_DIR}/tests/assets/preproc_dynamic/lichtenstein_512.png"
   DESTINATION share/sima-neat/test-assets/tests/assets/preproc_dynamic
   COMPONENT extras
+)
+install(
+  DIRECTORY "${CMAKE_SOURCE_DIR}/tests/assets/video/"
+  DESTINATION share/sima-neat/test-assets/tests/assets/video
+  COMPONENT extras
+  FILES_MATCHING PATTERN "*.mp4"
 )
 install(
   DIRECTORY "${CMAKE_SOURCE_DIR}/tests/assets/ssd-contract/"

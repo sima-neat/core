@@ -63,6 +63,10 @@ SiMa.ai Neat Library のリリースノート。
 - `VideoSenderOptions::Passthrough(RtspCodec::H264)` で作成した `VideoSender` は、Dataflow バックエンドで IP カメラ自身の H.264 ストリームを、デコーダーもエンコーダーも使わずにそのまま送信します。カメラの `RtspEncodedInput` を接続します。デコーダーやモデルは、並べて接続しても、なくてもかまいません。以前は `Graph::build` がこれを拒否していました。H.265 と MJPEG のストリームには、引き続き GStreamer バックエンドが必要です。[カメラのストリームをそのまま送信する](/develop-apps/advanced-concepts/video_sender#dataflow-camera-stream)を参照してください。
 - Dataflow バックエンドの `VideoSender` は、プログラムが push するフレームも送信します。`NV12`、`RGB`、`BGR` フレームの `Input` を接続し、必要であれば間に独自の `Resize` と `ColorConvert` を置きます。`RGB` と `BGR` は EV74 が変換し、ストリームにその色が示されます。`close_input()` の後に `stop()` を呼び出すと、待機中のフレームが送信されます。以前は `Graph::build` がこのような `Input` を拒否していました。[プログラムが push するフレームを送信する](/develop-apps/advanced-concepts/video_sender#dataflow-pushed-frames)を参照してください。
 
+### Dataflow バックエンドでのビデオファイル {#v070-dataflow-video-files}
+
+- `VideoInputGroup` は、Dataflow バックエンドで MP4 または MOV ファイルの H.264 ビデオを読み取ります。どれだけゆっくり pull しても、すべての画像が表示順に 1 回ずつ `Output` またはモデルに届きます（`OutputOptions::Latest()` または `KeepLatest` のキューで最新の画像だけを求めた場合を除きます）。その後、pull は `Closed` と `io.source_ended` で終わります。以前は `Graph::build` がこれを拒否していました。デコーダーが扱えないファイル（別のコーデック、10 ビットビデオ）は `Graph::build` で拒否され、扱えるファイルを作る `ffmpeg` コマンドが示されます。別のコンテナーを読み取るには、そのビデオを MP4 ファイルにコピーします：`ffmpeg -i input -c copy output.mp4`。
+
 ### 非推奨 {#v070-deprecations}
 
 - C++ と PyNeat の `RunAdvancedOptions::prepare_output_cpu_visible` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。出力テンソルのマッピング時に、Core が CPU からのアクセスに必要な同期を行います。

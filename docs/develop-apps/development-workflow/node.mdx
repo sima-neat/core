@@ -82,7 +82,7 @@ Use this map before you open the full API reference.
 | --- | --- | --- |
 | App pushes tensors, images, or samples | `nodes::Input("name", options)` | `pyneat.nodes.input("name", options)` |
 | App pulls a full sample | `nodes::Output("name", options)` | `pyneat.nodes.output("name", options)` |
-| Read frames from a file | `nodes::FileInput(...)` plus decode nodes, or `nodes::groups::VideoInputGroup(...)` | `pyneat.nodes.file_input(...)` plus decode nodes, or `pyneat.groups.video_input(...)` |
+| Read frames from a file (the Dataflow backend reads the H.264 video of an MP4 or MOV file, with `VideoInputGroup`) | `nodes::FileInput(...)` plus decode nodes, or `nodes::groups::VideoInputGroup(...)` | `pyneat.nodes.file_input(...)` plus decode nodes, or `pyneat.groups.video_input(...)` |
 | Stream a still image with `run_rtsp()` | `nodes::StillImageInput(...)` | `pyneat.nodes.still_image_input(...)` |
 | Read a MIPI/libcamera camera, or a USB (UVC) camera on the Dataflow backend | `nodes::CameraInput(...)` | `pyneat.nodes.camera_input(...)` |
 | Read a USB (UVC) MJPEG or YUYV camera on the GStreamer backend | `nodes::UsbCameraInput(...)` | `pyneat.nodes.usb_camera_input(...)` |
@@ -363,7 +363,7 @@ Use source-owned groups when the graph should read media by itself. Build those 
 | Need | Group | Key fields to set first | Common follow-up fields |
 | --- | --- | --- | --- |
 | Still image fixture | `nodes::groups::ImageInputGroup(...)` / `pyneat.groups.image_input(...)` | `path` | `use_videorate` with `fps`, `imagefreeze_num_buffers`, `output_caps` |
-| Video file | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`, `output_caps`, `sync_mode` |
+| Video file (H.264 in MP4 or MOV, on both backends) | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`, `output_caps`, `sync_mode` |
 | Live MIPI/libcamera camera | `nodes::CameraInput(...)` / `pyneat.nodes.camera_input(...)` | `width`, `height`, `framerate_num`, `format`; optional `camera_name` | `allow_cpu_fallback`, queue fields, `buffer_name` |
 | Live RTSP encoded H.264, H.265, or MJPEG stream | `nodes::groups::RtspEncodedInput(...)` / `pyneat.groups.rtsp_encoded_input(...)` | `url`, `codec` when not H.264 | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, RTP payload type |
 | Live RTSP decoded H.264, H.265, or MJPEG stream | `nodes::groups::RtspDecodedInput(...)` / `pyneat.groups.rtsp_decoded_input(...)` | `url`, `codec` when not H.264 | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, decoded width/height, `out_format`, `output_caps` |

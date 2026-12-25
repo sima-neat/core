@@ -1685,7 +1685,7 @@ void caps_filter_rows() {
     o.output_caps.fps = fps;
     return o;
   };
-  const std::string caps = "RtspDecodedInputOptions::output_caps";
+  const std::string caps = "the group's option output_caps";
   const std::string the_hint = std::string("Hint: ") + runtime::kDataflowCameraSizeHint;
   // The build of `g` for `server`'s camera: carried when `text` is empty, else refused with `text`.
   const auto built = [&](const std::string& row, Graph graph, t::ScriptServer& server,
@@ -2251,7 +2251,7 @@ RUN_TEST(
              PullStatus::Closed, error_codes::kSourceEnded,
              "Run::pull: input source reached end of stream"},
             {"a size change", size, PullStatus::Error, error_codes::kPipelineShape,
-             "Run::pull: the camera's stream is not carried by the Dataflow backend: its frame "
+             "Run::pull: the stream is not carried by the Dataflow backend: its frame "
              "size changed mid-stream from the 1280x720 frames this Run was built for."},
             {"a decoder failure", decoder, PullStatus::Error, error_codes::kDecodeFailed,
              "Run::pull: DecodeOp: the decoder failed"},
@@ -2640,7 +2640,7 @@ RUN_TEST(
                     bye.source.empty(),
                 "camera ends: the server's end: " + bye.code + " " + bye.message);
         // Today's mid-stream size change (the "a size change" row of pull errors): Error,
-        // pipeline.shape, "Run::pull: the camera's stream is not carried by the Dataflow backend:
+        // pipeline.shape, "Run::pull: the stream is not carried by the Dataflow backend:
         // its frame size changed mid-stream from the 1280x720 frames this Run was built for."
         PullError size_change;
         rt::Error decoder_size = rt::make_error(rt::ErrorCode::Unsupported, rt::Phase::Process,
@@ -2654,7 +2654,7 @@ RUN_TEST(
                     resized.code == error_codes::kPipelineShape &&
                     resized.code == size_change.code && resized.message == size_change.message &&
                     resized.message.find(
-                        "Run::pull: the camera's stream is not carried by the Dataflow backend: "
+                        "Run::pull: the stream is not carried by the Dataflow backend: "
                         "its frame size changed mid-stream from the 1280x720 frames this Run was "
                         "built for.") != std::string::npos,
                 "camera ends: back at another size: " + resized.code + " " + resized.message);

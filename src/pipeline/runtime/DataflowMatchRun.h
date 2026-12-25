@@ -148,7 +148,8 @@ struct DataflowMatchRun {
   std::vector<Match> matches;
   std::vector<Fetched> outputs;
   std::vector<std::unique_ptr<DataflowInputPort::Bound>> views; ///< of the Inputs with Models
-  /// Of the capture times: a camera's (Monotonic), else the first pushed item's.
+  /// Of the capture times: a camera's (Monotonic), a file's (SensorLocal), else the first pushed
+  /// item's.
   std::atomic<ClockId> clock{ClockId::None};
 };
 

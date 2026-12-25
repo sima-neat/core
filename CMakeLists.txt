@@ -647,8 +647,14 @@ if (HTTPLIB_FOUND)
   list(APPEND SIMANEAT_PRIVATE_LIBRARIES PkgConfig::HTTPLIB)
 endif()
 if (SimaLMM_FOUND)
-  pkg_check_modules(AVFORMAT REQUIRED IMPORTED_TARGET libavformat)
-  list(APPEND SIMANEAT_PRIVATE_LIBRARIES SimaLMM::sima_lmm_runtime PkgConfig::AVFORMAT)
+  list(APPEND SIMANEAT_PRIVATE_LIBRARIES SimaLMM::sima_lmm_runtime)
+endif()
+# libavformat reads the MP4 and MOV files of the Dataflow backend, and LLiMa's media.
+set(SIMANEAT_WITH_AVFORMAT FALSE)
+if (SimaLMM_FOUND OR SIMANEAT_DATAFLOW_LINKED)
+  set(SIMANEAT_WITH_AVFORMAT TRUE)
+  pkg_check_modules(AVFORMAT REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil)
+  list(APPEND SIMANEAT_PRIVATE_LIBRARIES PkgConfig::AVFORMAT)
 endif()
 
 if (GST_FOUND)
@@ -1101,7 +1107,10 @@ set(SIMANEAT_CORE_DEBIAN_DEPENDS
   "libcpp-httplib0.18"
 )
 if (SimaLMM_FOUND)
-  list(APPEND SIMANEAT_CORE_DEBIAN_DEPENDS "sima-lmm-core (= ${SimaLMM_DEBIAN_VERSION})" "libavformat61")
+  list(APPEND SIMANEAT_CORE_DEBIAN_DEPENDS "sima-lmm-core (= ${SimaLMM_DEBIAN_VERSION})")
+endif()
+if (SIMANEAT_WITH_AVFORMAT)
+  list(APPEND SIMANEAT_CORE_DEBIAN_DEPENDS "libavformat61")
 endif()
 # The Neat Dataflow runtime, exactly the package this build linked (it brings the codec glue and
 # recommends the codec package itself).
@@ -1121,7 +1130,7 @@ set(SIMANEAT_DEV_DEBIAN_DEPENDS
   "nlohmann-json3-dev"
   "libyaml-cpp-dev"
 )
-if (SimaLMM_FOUND)
+if (SIMANEAT_WITH_AVFORMAT)
   list(APPEND SIMANEAT_DEV_DEBIAN_DEPENDS "libavformat-dev")
 endif()
 string(JOIN ", " CPACK_DEBIAN_DEV_PACKAGE_DEPENDS ${SIMANEAT_DEV_DEBIAN_DEPENDS})

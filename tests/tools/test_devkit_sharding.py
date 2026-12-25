@@ -373,6 +373,7 @@ def test_every_dataflow_registration_is_in_a_ci_lane():
     cmake = (ROOT / 'tests/CMakeLists.txt').read_text()
     names = re.findall(r'simaneat_add_test\(NAME (\S*dataflow\S*)', cmake)
     assert 'dataflow_camera_model_match_test' in names
+    assert 'dataflow_video_file_model_test' in names
     for name in names:
         if f'set_property(TEST {name} PROPERTY ${{' in cmake:
             continue  # a pair's second half: every property is copied from the first

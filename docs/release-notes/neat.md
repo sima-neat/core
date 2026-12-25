@@ -63,6 +63,10 @@ Release notes for the SiMa.ai Neat Library.
 - A `VideoSender` made with `VideoSenderOptions::Passthrough(RtspCodec::H264)` sends an IP camera's own H.264 stream as it is on the Dataflow backend, with no decoder and no encoder. Connect the camera's `RtspEncodedInput` to it, with or without a decoder and a model beside it. `Graph::build` used to refuse it. H.265 and MJPEG streams still need the GStreamer backend. See [Send a camera's stream as it is](/develop-apps/advanced-concepts/video_sender#dataflow-camera-stream).
 - A `VideoSender` also sends the frames that your program pushes on the Dataflow backend. Connect an `Input` of `NV12`, `RGB` or `BGR` frames to it, with your own `Resize` and `ColorConvert` between them if you need them. The EV74 converts `RGB` and `BGR`, and the stream states their color. `close_input()` and then `stop()` send the frames that still wait. `Graph::build` used to refuse such an `Input`. See [Send frames that your program pushes](/develop-apps/advanced-concepts/video_sender#dataflow-pushed-frames).
 
+### Video files on the Dataflow backend {#v070-dataflow-video-files}
+
+- `VideoInputGroup` reads the H.264 video of an MP4 or MOV file on the Dataflow backend. Every picture reaches your `Output` or model once, in display order, however slowly you pull, unless you ask for the newest one with `OutputOptions::Latest()` or a `KeepLatest` queue; then the pull ends with `Closed` and `io.source_ended`. `Graph::build` used to refuse it. A file that the decoder cannot take (another codec, 10-bit video) is refused at `Graph::build` with the `ffmpeg` command that makes one it can. To read another container, copy its video into an MP4 file: `ffmpeg -i input -c copy output.mp4`.
+
 ### Deprecations {#v070-deprecations}
 
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.

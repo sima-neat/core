@@ -6,6 +6,8 @@
 #include "nodes/common/Queue.h"
 #include "nodes/common/internal/QueueOptionsAccess.h"
 #include "nodes/common/EncodedCapsFixup.h"
+#include "nodes/common/FileInput.h"
+#include "nodes/common/VideoTrackSelect.h"
 #include "nodes/io/RTSPInput.h"
 #include "nodes/io/internal/CameraInputUsb.h"
 #include "nodes/rtp/H264CapsFixup.h"
@@ -47,7 +49,9 @@ namespace simaai::neat::runtime {
 namespace {
 
 using pipeline_internal::DataflowNotCarried;
-constexpr const char* kOutputCaps = " (RtspDecodedInputOptions::output_caps)";
+constexpr const char* kOutputCaps = " (the group's option output_caps)";
+constexpr const char* kLoaded =
+    "it comes from a saved Graph, which keeps no options of a source: build it in the program";
 
 // A node as a refusal names it (DataflowGraphCompiler.cpp's node_text): its kind and its label, a
 // source's label without its credentials.
@@ -207,13 +211,14 @@ DataflowCameraNode dataflow_camera_node(const Node& node) {
   const std::string kind = node.kind();
   // A local camera (MIPI or USB) is its chain's source; UsbCameraInput, GStreamer's USB node, is
   // not (the qualifier refuses it by name).
-  if (kind == "RTSPInput" || kind == "CameraInput") {
+  if (kind == "RTSPInput" || kind == "CameraInput" || kind == "FileInput") {
     return DataflowCameraNode::Source;
   }
   if (kind == "Queue") {
     return DataflowCameraNode::Queue;
   }
-  if (kind == "H264Depacketize" || kind == "H265Depacketize" || kind == "RTPJpegDepacketize") {
+  if (kind == "H264Depacketize" || kind == "H265Depacketize" || kind == "RTPJpegDepacketize" ||
+      kind == "VideoTrackSelect") {
     return DataflowCameraNode::Depacketize;
   }
   // A Motion JPEG chain's JpegParse and EncodedCapsFixup: the source's JPEG units are already
@@ -238,26 +243,26 @@ std::string dataflow_camera_node_fact(const Node& node, std::string_view frames)
   }
   if (kind == "VideoConvert") {
     return std::string("it converts the decoded frames with GStreamer's videoconvert "
-                       "(RtspDecodedInputOptions::use_videoconvert adds it), and ") +
+                       "(the group's option use_videoconvert adds it), and ") +
            as_they_are(frames);
   }
   if (kind == "VideoScale") {
     return std::string("it scales the decoded frames with GStreamer's videoscale "
-                       "(RtspDecodedInputOptions::use_videoscale adds it), and ") +
+                       "(the group's option use_videoscale adds it), and ") +
            as_they_are(frames);
   }
   if (kind == "VideoRate") {
     return std::string("it changes the frame rate with GStreamer's videorate "
-                       "(RtspDecodedInputOptions::use_videorate adds it), and ") +
+                       "(the group's option use_videorate adds it), and ") +
            as_they_are(frames);
   }
   if (kind == "CapsRaw") {
     return std::string("it is a GStreamer caps filter on the decoded frames "
-                       "(RtspDecodedInputOptions::output_caps adds it, and use_videorate), and ") +
+                       "(the group's option output_caps adds it, and use_videorate), and ") +
            as_they_are(frames);
   }
   if (kind == "CustomNode") {
-    return "it is a GStreamer fragment (RtspDecodedInputOptions::extra_fragment adds it)";
+    return "it is a GStreamer fragment (the group's option extra_fragment adds it)";
   }
   return {};
 }
@@ -379,12 +384,23 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
     }
     switch (role) {
     case DataflowCameraNode::Source: {
-      const auto source = std::static_pointer_cast<const RTSPInput>(node);
+      out.source_text = text_of(*node);
+      out.source_vertex = vertex;
+      if (node->kind() == "FileInput") {
+        out.bus = DataflowCameraConfig::Bus::File;
+        out.file = std::dynamic_pointer_cast<const FileInput>(node);
+        if (!out.file) {
+          return decline("node " + out.source_text, kLoaded);
+        }
+        break;
+      }
+      const auto source = std::dynamic_pointer_cast<const RTSPInput>(node);
+      if (!source) {
+        return decline("node " + out.source_text, kLoaded);
+      }
       out.source = source;
-      out.source_text = text_of(*source);
       out.source_url = pipeline_internal::redact_gst_credentials(source->url());
       out.source_element = element_name("n" + std::to_string(vertex) + "_rtspsrc");
-      out.source_vertex = vertex;
       const std::string& url = source->url();
       const std::size_t scheme_end = url.find("://");
       if (scheme_end == std::string::npos) {
@@ -440,6 +456,11 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
       // The chain's one depacketizer decides its codec (the compiler admits one, in front of
       // the decoder).
       const std::string kind = node->kind();
+      if (out.file) {
+        const auto* const track = dynamic_cast<const VideoTrackSelect*>(node.get());
+        out.video_track = track ? track->video_pad_index() : 0;
+        break;
+      }
       int payload_type = 0;
       if (kind == "H265Depacketize") {
         const auto& depay = static_cast<const H265Depacketize&>(*node);
@@ -503,6 +524,9 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
       break;
     }
     case DataflowCameraNode::Parse: {
+      if (out.file) {
+        break; // the reader hands on whole access units, each keyframe with its parameter sets
+      }
       // A second h264parse behind H264Depacketize's: access units in, access units out; only its
       // config-interval changes the bytes (the mapping below). Another framing is not carried.
       parser = &static_cast<const H264Parse&>(*node);
@@ -562,7 +586,8 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
                                      "videoconvert, and ") +
                              as_they_are(out.yuv422 ? "NV16" : "NV12") +
                              " (set SimaDecodeOptions::raw_output, or RtspDecodedInputOptions::"
-                             "decoder_raw_output, to true: the default)");
+                             "decoder_raw_output, to true: the default; VideoInputGroup clears it "
+                             "for output_caps in system memory)");
         }
         out.tuning = tuning_of(o.decoder_tuning);
         out.output_buffers = o.num_buffers > 0 ? static_cast<std::uint32_t>(o.num_buffers) : 0U;
@@ -799,7 +824,7 @@ void redact_dataflow_camera_plan(ExecutionGraphPlan& plan) {
 
 OverflowPolicy dataflow_camera_frames_policy(const DataflowCameraConfig& camera) {
   if (!camera.frames_queue) {
-    return OverflowPolicy::KeepLatest;
+    return camera.file ? OverflowPolicy::Block : OverflowPolicy::KeepLatest;
   }
   switch (camera.frames_queue->overflow_policy) {
   case OverflowPolicy::KeepLatest:
@@ -1021,7 +1046,7 @@ PullStatus pull_error(const char* code, const std::string& text, const std::stri
 // The camera's frames no longer the `width` x `height` the Run was built for.
 PullStatus size_changed(std::uint32_t width, std::uint32_t height, const std::string& where,
                         pipeline_internal::DataflowRemedy remedy, PullError& out) {
-  const DataflowNotCarried what{error_codes::kPipelineShape, "the camera's stream",
+  const DataflowNotCarried what{error_codes::kPipelineShape, "the stream",
                                 "its frame size changed mid-stream from the " +
                                     std::to_string(width) + "x" + std::to_string(height) +
                                     " frames this Run was built for"};
@@ -1316,6 +1341,13 @@ PullStatus dataflow_camera_end(DataflowCameraEnd& end, std::uint32_t width, std:
   std::unique_lock<std::mutex> lock(end.mu);
   if (!end.disconnected) {
     return source_ended(where, out);
+  }
+  if (end.bus == DataflowCameraConfig::Bus::File) {
+    const PullStatus status =
+        pull_error(error_codes::kIoOpen,
+                   where + ": node " + end.node + ": " + end.read_failure + ".", {}, out);
+    out.source = end.label;
+    return status;
   }
   if (end.bus != DataflowCameraConfig::Bus::Rtsp) {
     // A local camera unplugged, failing or silent: no reconnect, its stream closes (decided).

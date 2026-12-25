@@ -3,7 +3,7 @@
 #error "Internal header. Not part of the public API."
 #endif
 
-// An IP camera on the Dataflow backend: the chain of
+// A camera, or an MP4 or MOV file, on the Dataflow backend. For an IP camera: the chain of
 // nodes nodes::groups::RtspDecodedInput adds (or the same nodes added by hand), read as the native
 // path runs it:
 //
@@ -17,6 +17,11 @@
 //
 //   media::RtspSource (the RTSP session, the H.264 access units) -> soc::DecodeOp (NV12 frames in
 //   EV74 memory) -> [the model route] -> the Output's Fetch
+//
+// A file (nodes::groups::VideoInputGroup) is one more source of the same chain: its FileInput
+// stands where RTSPInput does and its VideoTrackSelect where the depacketizer does, and
+// DataflowMediaReader.h reads it. Behind the decoder nothing differs from a camera, but that no
+// frame is dropped unless the program asks for it (dataflow_camera_frames_policy).
 //
 // Here: which nodes belong to such a chain, what each node's options become (each one carried,
 // accepted with no effect because it names GStreamer's mechanics, or refused in the one form of
@@ -41,6 +46,7 @@
 #include <vector>
 
 namespace simaai::neat {
+class FileInput;
 class RTSPInput;
 struct CameraInputOptions;
 } // namespace simaai::neat
@@ -54,11 +60,12 @@ struct ExecutionGraphPlan; // ExecutionGraphPlan.h
 // What a node is in a camera's chain.
 enum class DataflowCameraNode : unsigned char {
   None,        ///< not a node of the chain
-  Source,      ///< RTSPInput
+  Source,      ///< RTSPInput, CameraInput or FileInput
   Queue,       ///< Queue: a thread boundary on GStreamer, nothing here
-  Depacketize, ///< H264Depacketize, H265Depacketize or RTPJpegDepacketize
+  Depacketize, ///< H264Depacketize, H265Depacketize or RTPJpegDepacketize; a file's
+               ///< VideoTrackSelect
   CapsFixup,   ///< H264CapsFixup; a Motion JPEG chain's JpegParse and EncodedCapsFixup
-  Parse,       ///< H264Parse (H264ParseAu): a chain that ends encoded only
+  Parse,       ///< H264Parse (H264ParseAu): a chain that ends encoded, or a file's
   Decoder,     ///< SimaDecode, or the deprecated H264Decode
 };
 DataflowCameraNode dataflow_camera_node(const Node& node);
@@ -89,13 +96,17 @@ struct DataflowCameraConfig {
   /// both its source and the node whose frames go on (decoder_text names it): it has no `source`,
   /// URL, reconnect or tuning; codec Jpeg and yuv422 are a USB camera's decoder's. A USB camera of
   /// format "MJPEG" (`local_units`) is the source of a chain that goes on as an IP camera's.
-  enum class Bus : unsigned char { Rtsp, Mipi, Usb };
+  /// File: no camera, an MP4 or MOV file (`file`).
+  enum class Bus : unsigned char { Rtsp, Mipi, Usb, File };
   Bus bus = Bus::Rtsp;
   /// A local camera's CameraInput node: its options (and CameraInfo, capture buffer count) are read
   /// from it when the camera is opened at the build, as an IP camera's URL from `source`.
   std::shared_ptr<const Node> local;
   /// The source node: its URL is read from it when the session is opened, and kept nowhere else.
   std::shared_ptr<const RTSPInput> source;
+  /// A file's FileInput, and which of its video tracks is read (VideoTrackSelect), from 0.
+  std::shared_ptr<const FileInput> file;
+  int video_track = 0;
   std::string source_text; ///< the source as a text names it, its credentials removed
   std::string source_url;  ///< its URL, its credentials removed (an error's Source)
   /// The name GStreamer gives the source's element (an error's Stage): "n<vertex>_rtspsrc", with
@@ -238,8 +249,8 @@ struct DataflowCameraComponentConfig {
 
 // What a camera Run does with the decoded frames its stages cannot take yet: the
 // policy of the Queue behind the decoder (KeepLatest; Block, which Auto is for a Queue;
-// DropIncoming), and KeepLatest without one. The frames' link is that Queue's max_buffers deep when
-// it sets one, else `output_depth`.
+// DropIncoming), and KeepLatest without one (a file: Block). The frames' link is that Queue's
+// max_buffers deep when it sets one, else `output_depth`.
 OverflowPolicy dataflow_camera_frames_policy(const DataflowCameraConfig& camera);
 std::uint32_t dataflow_camera_frames_depth(const DataflowCameraConfig& camera,
                                            std::uint32_t output_depth);
@@ -580,6 +591,8 @@ struct DataflowCameraEnd {
   std::uint32_t largest_datagram = 0;
   /// A local camera's Disconnected: the static text of its source's `why`.
   const char* local_why = nullptr;
+  /// A file whose reading failed (`disconnected`): why.
+  std::string read_failure;
   /// A local camera's node as a text names it ("CameraInput '<id>'", DataflowCameraConfig::
   /// source_text): its warning and its Output's end name the node beside the label.
   std::string node;
@@ -619,7 +632,8 @@ dataflow_local_camera_on_event(std::shared_ptr<pipeline_internal::SourceEvents> 
 
 // The terminal answer of a camera Output's pull once its stream has ended and drained, from what
 // its source said (`end`), naming `where`, in `out`, by the Run's shape (`graph_run`):
-//   no Disconnected (the server's BYE)  Closed, io.source_ended
+//   no Disconnected (the server's BYE, a file's end)  Closed, io.source_ended
+//   a file whose reading failed         Error, io.open, PullError::source the label
 //   a local camera's Disconnected       Closed, io.camera_not_found, PullError::source the label,
 //                                       message "<where>: camera <label> (<node>): <why>" (a graph
 //                                       Run's starts with "[io.camera_not_found] ")
@@ -679,7 +693,7 @@ struct DataflowCameraCodec {
   DataflowCameraConfig::Codec codec = DataflowCameraConfig::Codec::H264;
   std::uint32_t source = 0;
   std::uint32_t decoder = 0;
-  DataflowCameraConfig::Bus bus = DataflowCameraConfig::Bus::Rtsp; ///< a local camera's: MIPI, USB
+  DataflowCameraConfig::Bus bus = DataflowCameraConfig::Bus::Rtsp; ///< its source's
 };
 
 // The codec of the camera a failed pull names (the `codec` of dataflow_camera_pull_failure and

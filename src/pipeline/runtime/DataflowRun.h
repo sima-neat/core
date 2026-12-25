@@ -318,6 +318,7 @@ struct DataflowMatchedConfig {
   std::set<std::size_t> inputs;  ///< DataflowRunConfig::inputs
   std::set<std::size_t> cameras; ///< the graph's chains (CameraGraph::chains), its component's
   std::vector<DataflowMatchConfig> matches;
+  bool files = false; ///< the cameras are files: their pictures' times are the files' own
 };
 
 // What DataflowGraphCompiler decided for a qualifying graph of public Inputs and Outputs, each

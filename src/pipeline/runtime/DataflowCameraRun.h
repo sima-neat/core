@@ -31,6 +31,7 @@
 #include "nodes/io/CameraInput.h"
 #include "pipeline/runtime/DataflowInputBinding.h"
 #include "pipeline/runtime/DataflowMatchRun.h"
+#include "pipeline/runtime/DataflowMediaReader.h"
 #include "pipeline/runtime/DataflowMediaSource.h"
 #include "pipeline/runtime/DataflowRoutePlan.h"
 #include "pipeline/runtime/DataflowRun.h"
@@ -198,20 +199,28 @@ struct DataflowCameraOnEvent {
   std::function<void(const pipeline_internal::df::media::RtspSource::Event&)> rtsp;
   std::function<void(const pipeline_internal::df::media::UvcSource::Event&)> usb;
   std::function<void(const pipeline_internal::df::media::CameraSource::Event&)> mipi;
+  std::function<void(const std::string&)> file; ///< the reading failed: why
 };
 
 // A camera as the build opened it, which its component's source takes: an IP camera's RTSP
 // session, a MIPI camera acquired and configured, or a USB camera's checked options (the UvcSource
-// opens the node). None of them: a camera whose units are pushed, or a late camera.
+// opens the node); or a file, open. None of them: a camera whose units are pushed, or a late
+// camera.
 struct DataflowOpenedCamera {
   std::optional<pipeline_internal::df::media::RtspSession> rtsp;
   std::optional<pipeline_internal::df::media::CameraSource::Camera> mipi;
   std::optional<pipeline_internal::df::media::UvcSource::Options> usb;
+  std::unique_ptr<DataflowMediaReader> file;
+  std::function<void(const std::string&)> file_failed; ///< DataflowCameraOnEvent::file
   /// A USB camera as the probe resolved it: a YUYV camera's colour and colorimetry; an MJPEG
   /// camera's colorimetry is its mode's (capture_facts), for its JPEGs' caps.
   CameraInfo usb_info;
   [[nodiscard]] bool opened() const noexcept {
-    return rtsp || mipi || usb;
+    return rtsp || mipi || usb || file;
+  }
+  /// The stream of access units as an IP camera or a file describes it; null: neither.
+  [[nodiscard]] const pipeline_internal::df::media::StreamDescription* stream() const noexcept {
+    return rtsp ? &rtsp->description() : file ? &file->video().description : nullptr;
   }
 };
 
@@ -232,7 +241,7 @@ struct DataflowStreamDescription {
   std::uint8_t chroma_format = 1;    ///< 1 4:2:0, 2 4:2:2 (a Motion JPEG stream of type 0 or 64)
 };
 DataflowStreamDescription
-dataflow_stream_description(const pipeline_internal::df::media::RtspSession::Description& d);
+dataflow_stream_description(const pipeline_internal::df::media::StreamDescription& d);
 
 // Component `component` of the camera graph (DataflowRunConfig::cameras) planned from its cameras'
 // stream descriptions and started (at the build, or on a pending camera's opener when it

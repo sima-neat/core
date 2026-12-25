@@ -82,7 +82,7 @@ graph.add(pyneat.groups.video_input(vopt))
 | --- | --- | --- |
 | Застосунок надсилає тензори, зображення або зразки | `nodes::Input("name", options)` | `pyneat.nodes.input("name", options)` |
 | Застосунок отримує повний зразок | `nodes::Output("name", options)` | `pyneat.nodes.output("name", options)` |
-| Зчитати кадри з файлу | `nodes::FileInput(...)` плюс вузли декодування або `nodes::groups::VideoInputGroup(...)` | `pyneat.nodes.file_input(...)` плюс вузли декодування або `pyneat.groups.video_input(...)` |
+| Зчитати кадри з файлу (бекенд Dataflow читає відео H.264 з файлу MP4 або MOV за допомогою `VideoInputGroup`) | `nodes::FileInput(...)` плюс вузли декодування або `nodes::groups::VideoInputGroup(...)` | `pyneat.nodes.file_input(...)` плюс вузли декодування або `pyneat.groups.video_input(...)` |
 | Передати нерухоме зображення через `run_rtsp()` | `nodes::StillImageInput(...)` | `pyneat.nodes.still_image_input(...)` |
 | Зчитати дані з камери MIPI/libcamera або, на бекенді Dataflow, з камери USB (UVC) | `nodes::CameraInput(...)` | `pyneat.nodes.camera_input(...)` |
 | Зчитати дані з камери USB (UVC) MJPEG або YUYV на бекенді GStreamer | `nodes::UsbCameraInput(...)` | `pyneat.nodes.usb_camera_input(...)` |
@@ -310,7 +310,7 @@ SimaDecode(MJPEG)` замість депакетизації RTSP.
 | Потрібно | Група | Основні поля, які слід задати насамперед | Поширені поля для подальшого налаштування |
 | --- | --- | --- | --- |
 | Статичне зображення для тестування | `nodes::groups::ImageInputGroup(...)` / `pyneat.groups.image_input(...)` | `path` | `use_videorate` з `fps`, `imagefreeze_num_buffers`, `output_caps` |
-| Відеофайл | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`, `output_caps`, `sync_mode` |
+| Відеофайл (H.264 у MP4 або MOV, на обох бекендах) | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`, `output_caps`, `sync_mode` |
 | Камера MIPI/libcamera реального часу | `nodes::CameraInput(...)` / `pyneat.nodes.camera_input(...)` | `width`, `height`, `framerate_num`, `format`; необов’язково `camera_name` | `allow_cpu_fallback`, поля черги, `buffer_name` |
 | Закодований потік RTSP H.264, H.265 або MJPEG реального часу | `nodes::groups::RtspEncodedInput(...)` / `pyneat.groups.rtsp_encoded_input(...)` | `url`, `codec`, якщо не H.264 | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, тип корисних даних RTP |
 | Декодований потік RTSP H.264, H.265 або MJPEG реального часу | `nodes::groups::RtspDecodedInput(...)` / `pyneat.groups.rtsp_decoded_input(...)` | `url`, `codec`, якщо не H.264 | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, декодовані ширина/висота, `out_format`, `output_caps` |

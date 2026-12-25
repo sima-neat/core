@@ -320,7 +320,7 @@ void add_dataflow_matches(
     return df::LinkPolicy{.depth = depth, .overflow = overflow, .stale_after = {}};
   };
   if (!matched.cameras.empty()) {
-    run->clock = ClockId::Monotonic; // every camera's capture times are
+    run->clock = matched.files ? ClockId::SensorLocal : ClockId::Monotonic;
   }
   const auto depth = static_cast<std::uint32_t>(config.run.queue_depth);
   const auto output_name = [](std::size_t o) { return "output " + std::to_string(o); };

@@ -56,6 +56,7 @@
 #include "model/Model.h"
 #include "neat/runtime.h"
 #include "nodes/common/FileInput.h"
+#include "nodes/io/HttpSource.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "nodes/groups/RtspDecodedInput.h"
@@ -289,23 +290,30 @@ void refusals() {
     require(close_s < 2.0, "a camera's chain, camera pending: closed in " +
                                std::to_string(close_s) + " s (bound 2 s)");
   }
-  // Graph::run of a source graph that is not a camera's: refused before anything is built.
-  Graph file;
-  file.add(nodes::FileInput("/nonexistent/c.mp4"));
-  file.add(nodes::Output());
-  file.set_tensor_callback([](const Tensor&) { return false; });
-  threw = false;
-  try {
-    file.run();
-  } catch (const NeatError& e) {
-    threw = true;
-    require_contains(e.what(),
-                     "Graph::run: this source graph is not carried by the Dataflow backend: it has "
-                     "no public Input: its frames come from its source node, and its tensor "
-                     "callback takes each output",
-                     "Graph::run of a file source");
+  // Graph::run of a source graph that is neither a camera's nor a file's, refused before anything
+  // is built, and of a file's bytes, refused by the build.
+  for (const auto& [source, fact] :
+       {std::pair{
+            nodes::HttpSource({.location = "http://127.0.0.1:1/video"}),
+            "Graph::run: this source graph is not carried by the Dataflow backend: it has no "
+            "public Input: its frames come from its source node, and its tensor callback takes "
+            "each output"},
+        std::pair{nodes::FileInput("/nonexistent/c.mp4"),
+                  "Graph::run: node FileInput '/nonexistent/c.mp4' is not carried by the Dataflow "
+                  "backend: this backend reads the H.264 video of MP4 and MOV files"}}) {
+    Graph graph;
+    graph.add(source);
+    graph.add(nodes::Output());
+    graph.set_tensor_callback([](const Tensor&) { return false; });
+    threw = false;
+    try {
+      graph.run();
+    } catch (const NeatError& e) {
+      threw = true;
+      require_contains(e.what(), fact, "Graph::run of a source");
+    }
+    require(threw, "Graph::run of a source: refused");
   }
-  require(threw, "Graph::run of a file source: refused");
   // Graph::run of a camera's chain: taken to the build, never the source-graph refusal. In a build
   // without the decoder the build refuses the decoder. With it, the build returns; with the default
   // (interval 0: reconnect off) the camera is lost at once (one Disconnected),

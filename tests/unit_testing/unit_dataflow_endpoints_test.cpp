@@ -965,10 +965,16 @@ void refusals_name_a_way_out() {
   const char* const converts =
       "it is a GStreamer converter: use nodes::ColorConvert to change the format and "
       "nodes::Resize to change the size; both run on the EV74";
-  const char* const reads = "this backend reads no files and no HTTP streams: read them in the "
-                            "program (cv::imread for an image) and push each frame";
-  const char* const decodes = "this backend decodes the stream of a camera only: decode in the "
-                              "program (cv::imdecode for a JPEG) and push each frame";
+  const char* const reads =
+      "this backend reads the H.264 video of MP4 and MOV files (nodes::groups::VideoInputGroup), "
+      "no "
+      "other file and no HTTP stream: put another video file's H.264 into an MP4 file (ffmpeg -i "
+      "input -c copy output.mp4), or read an image in the program (cv::imread) and push it, "
+      "Tensor::from_cv_mat, into an Input";
+  const char* const decodes =
+      "this backend decodes the stream of a camera and the H.264 video of an MP4 or MOV file "
+      "(nodes::groups::VideoInputGroup) only: decode in the program (cv::imdecode for a JPEG) and "
+      "push each frame, Tensor::from_cv_mat, into an Input";
   const char* const sends =
       "this backend sends a camera's own H.264 stream (groups::RtspEncodedInput into a "
       "groups::VideoSender made with VideoSenderOptions::Passthrough) and the video that it "

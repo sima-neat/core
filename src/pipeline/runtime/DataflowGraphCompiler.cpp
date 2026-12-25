@@ -368,13 +368,16 @@ std::string node_fact(const std::string& kind) {
            "in an Output and send what you pull in the program";
   }
   if (one_of({"FileInput", "StillImageInput", "HttpSource", "MultipartJpegDemux"})) {
-    return "this backend reads no files and no HTTP streams: read them in the program (cv::imread "
-           "for an image) and push each frame, Tensor::from_cv_mat, into an Input";
+    return "this backend reads the H.264 video of MP4 and MOV files (nodes::groups::"
+           "VideoInputGroup), no other file and no HTTP stream: put another video file's H.264 "
+           "into an MP4 file (ffmpeg -i input -c copy output.mp4), or read an image in the program "
+           "(cv::imread) and push it, Tensor::from_cv_mat, into an Input";
   }
   if (one_of({"ImageDecode", "JpegDecode", "JpegParse", "H264Decode", "H264Parse", "H265Parse",
               "SimaDecode"})) {
-    return "this backend decodes the stream of a camera only: decode in the program "
-           "(cv::imdecode for a JPEG) and push each frame, Tensor::from_cv_mat, into an Input";
+    return "this backend decodes the stream of a camera and the H.264 video of an MP4 or MOV file "
+           "(nodes::groups::VideoInputGroup) only: decode in the program (cv::imdecode for a JPEG) "
+           "and push each frame, Tensor::from_cv_mat, into an Input";
   }
   if (one_of({"VideoConvert", "VideoScale", "CapsRaw"})) {
     return std::string(kind == "CapsRaw" ? "it states the format and size of a GStreamer stream"
@@ -681,6 +684,13 @@ Qualification qualify(const DataflowGraphView& view) {
       decline("node " + node_text(*node),
               "it is the GStreamer backend's USB camera node; on this backend use "
               "nodes::CameraInput with CameraTransport::USB and the same camera ID");
+      return q;
+    } else if (node->kind() == "FileInput" &&
+               std::ranges::none_of(view.edges, [&](const DataflowGraphView::Edge& edge) {
+                 const Node* const next = view.vertices[edge.to].get();
+                 return edge.from == vertex && next && next->kind() == "VideoTrackSelect";
+               })) {
+      decline("node " + node_text(*node), node_fact(node->kind())); // no MP4 or MOV file's chain
       return q;
     } else if (camera && dataflow_camera_node(*node) != DataflowCameraNode::None) {
       kind[vertex] = Kind::Camera;
@@ -1487,9 +1497,20 @@ Qualification qualify(const DataflowGraphView& view) {
       } else if (local_units) {
         at = At::Depacketized;
       }
+      const bool file = view.vertices[source]->kind() == "FileInput";
       // The chain up to its decoder: one line.
       for (std::size_t steps = 0; at != At::Decoded && at != At::Encoded; ++steps) {
         std::vector<std::size_t> next_all = successors(vertex);
+        const auto taker = std::ranges::find_if(next_all, [&](std::size_t v) {
+          return kind[v] == Kind::Out || kind[v] == Kind::Sender;
+        });
+        if (file && taker != next_all.end()) {
+          decline("node " + text(*taker),
+                  "it is fed the encoded video of a file, and this backend hands on a file's "
+                  "decoded frames only: put it behind the decoder (nodes::groups::VideoInputGroup "
+                  "ends in one)");
+          return q;
+        }
         if (at == At::Depacketized) {
           // The senders of the units, through a RealtimeLatestByStream link too: a sender takes
           // every unit at once, and leaves out units of its own when the network is slower.
@@ -1579,7 +1600,7 @@ Qualification qualify(const DataflowGraphView& view) {
           return q;
         }
         const DataflowCameraNode role = role_of(next);
-        if (role == DataflowCameraNode::Decoder && chain.parser != kNoCameraVertex) {
+        if (role == DataflowCameraNode::Decoder && chain.parser != kNoCameraVertex && !file) {
           // A parser in front of the decoder: the decoded chain's units are the decoder's
           // contract (every keyframe with its parameter sets), not a parser's.
           decline("node " + text(chain.parser),
@@ -2366,6 +2387,21 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
         camera->frames_label = std::exchange(camera->stream_name, chain.units_stream_id);
       }
       planned.chains.push_back(std::move(*camera));
+    }
+    if (planned.matched) {
+      const auto file = std::ranges::find(planned.chains, DataflowCameraConfig::Bus::File,
+                                          &DataflowCameraConfig::bus);
+      bool& files = config.matched[*planned.matched].files;
+      files = file != planned.chains.end();
+      if (files && !std::ranges::all_of(planned.chains, [](const DataflowCameraConfig& c) {
+            return c.bus == DataflowCameraConfig::Bus::File;
+          })) {
+        *why = {nullptr, "node " + file->source_text,
+                "its pictures have the times of the file, and it is matched together with a "
+                "camera, whose frames have the time of their capture: give each an Output of its "
+                "own, and pair what you pull in the program"};
+        return;
+      }
     }
     if (component.merge != kNoCameraMerge) {
       const CameraMerge& merge = q.camera.merges[component.merge];

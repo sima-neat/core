@@ -82,7 +82,7 @@ graph.add(pyneat.groups.video_input(vopt))
 |---|---|---|
 | アプリケーションがテンソル、画像、またはサンプルをプッシュする | `nodes::Input("name", options)` | `pyneat.nodes.input("name", options)` |
 | アプリケーションが完全なサンプルをプルする | `nodes::Output("name", options)` | `pyneat.nodes.output("name", options)` |
-| ファイルからフレームを読み取る | `nodes::FileInput(...)`とデコードノード、または`nodes::groups::VideoInputGroup(...)` | `pyneat.nodes.file_input(...)`とデコードノード、または`pyneat.groups.video_input(...)` |
+| ファイルからフレームを読み取る（Dataflow バックエンドは、`VideoInputGroup` で MP4 または MOV ファイルの H.264 ビデオを読み取ります） | `nodes::FileInput(...)`とデコードノード、または`nodes::groups::VideoInputGroup(...)` | `pyneat.nodes.file_input(...)`とデコードノード、または`pyneat.groups.video_input(...)` |
 | `run_rtsp()` で静止画を配信する | `nodes::StillImageInput(...)` | `pyneat.nodes.still_image_input(...)` |
 | MIPI/libcameraカメラ、またはDataflowバックエンドでUSB（UVC）カメラを読み取る | `nodes::CameraInput(...)` | `pyneat.nodes.camera_input(...)` |
 | GStreamerバックエンドでUSB（UVC）のMJPEGカメラまたはYUYVカメラを読み取る | `nodes::UsbCameraInput(...)` | `pyneat.nodes.usb_camera_input(...)` |
@@ -300,7 +300,7 @@ SimaDecode(MJPEG)`を使用します。
 | 必要性 | グループ | 最初に設定する主要なフィールド | 一般的な後続フィールド |
 |---|---|---|---|
 | 静止画像 | `nodes::groups::ImageInputGroup(...)` / `pyneat.groups.image_input(...)` | `path` | `use_videorate`と`fps`、`imagefreeze_num_buffers`、`output_caps` |
-| ビデオファイル | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`、`output_caps`、`sync_mode` |
+| ビデオファイル（MP4 または MOV の H.264、両方のバックエンド） | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`、`output_caps`、`sync_mode` |
 | ライブMIPI/libcameraカメラ | `nodes::CameraInput(...)` / `pyneat.nodes.camera_input(...)` | `width`、`height`、`framerate_num`、`format`; オプションで`camera_name` | `allow_cpu_fallback`、キューフィールド、`buffer_name` |
 | ライブRTSPエンコードされたH.264、H.265、またはMJPEGストリーム | `nodes::groups::RtspEncodedInput(...)` / `pyneat.groups.rtsp_encoded_input(...)` | `url`、H.264でない場合は`codec` | `source_fps`、`latency_ms`、`tcp`、`drop_on_latency`、`buffer_mode`、RTPペイロードタイプ |
 | ライブRTSPデコードされたH.264、H.265、またはMJPEGストリーム | `nodes::groups::RtspDecodedInput(...)` / `pyneat.groups.rtsp_decoded_input(...)` | `url`、H.264でない場合は`codec` | `source_fps`、`latency_ms`、`tcp`、`drop_on_latency`、`buffer_mode`、デコードされた幅/高さ、`out_format`、`output_caps` |

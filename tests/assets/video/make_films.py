@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Makes the films of this folder (needs ffmpeg with libx264 and libx265).
+
+Each picture shows its own number: 8 blocks across the top, the highest bit first, white for 1 and
+black for 0, over a grey that differs from picture to picture. A test reads the number back from the
+decoded frame. The films hold generated pictures only.
+"""
+
+import pathlib
+import random
+import subprocess
+
+HERE = pathlib.Path(__file__).resolve().parent
+RATE = "30000/1001"
+X264 = ["-c:v", "libx264", "-x264-params", "keyint=24:min-keyint=24:scenecut=0:bframes=3:b-adapt=0"]
+
+
+def pictures(first: int, count: int, width: int, height: int) -> bytes:
+    out = bytearray()
+    for number in range(first, first + count):
+        block = b"".join(bytes([235 if number >> bit & 1 else 16]) * (width // 8)
+                         for bit in range(7, -1, -1))
+        rest = bytes([64 + number]) * width
+        out += block * (height // 4) + rest * (height - height // 4)
+        out += bytes([128]) * (width * height // 2)
+    return bytes(out)
+
+
+def ffmpeg(*args: str, data: bytes = b"") -> None:
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *args], input=data, check=True, cwd=HERE)
+
+
+def encode(name: str, *options: str, first: int = 0, count: int = 60, width: int = 640,
+           height: int = 360) -> None:
+    ffmpeg("-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{width}x{height}", "-r", RATE, "-i",
+           "-", *X264, *options, name, data=pictures(first, count, width, height))
+
+
+def without_header_sets(name: str) -> None:
+    """Empties the avcC box (no SPS, no PPS) and fills its place with a free box."""
+    path = HERE / name
+    data = path.read_bytes()
+    at = data.index(b"avcC") - 4
+    size = int.from_bytes(data[at:at + 4], "big")
+    kept = data[at + 8:at + 13] + b"\xe0\x00"
+    rest = size - 8 - len(kept)
+    box = (8 + len(kept)).to_bytes(4, "big") + b"avcC" + kept
+    box += rest.to_bytes(4, "big") + b"free" + bytes(rest - 8)
+    path.write_bytes(data[:at] + box + data[at + size:])
+
+
+def main() -> None:
+    encode("numbers.mp4")
+    ffmpeg("-i", "numbers.mp4", "-c", "copy", "-movflags", "frag_keyframe+empty_moov",
+           "fragmented.mp4")
+    encode("other.mp4", first=100)
+    ffmpeg("-f", "lavfi", "-i", "sine=duration=2", "-i", "other.mp4", "-i", "numbers.mp4", "-map",
+           "0", "-map", "1", "-map", "2", "-c:v", "copy", "-b:a", "16k", "audio_two_videos.mp4")
+    ffmpeg("-i", "numbers.mp4", "-c", "copy", "-movflags", "faststart", "cut.mp4")
+    data = (HERE / "cut.mp4").read_bytes()
+    (HERE / "cut.mp4").write_bytes(data[:len(data) * 3 // 4])
+    encode("sets_in_band.mp4", "-bsf:v", "dump_extra", "-tag:v", "avc3", count=24)
+    encode("smaller.mp4", first=24, count=24, width=320, height=240)
+    (HERE / "films.txt").write_text("file sets_in_band.mp4\nfile smaller.mp4\n")
+    ffmpeg("-f", "concat", "-i", "films.txt", "-c", "copy", "size_change.mp4")
+    without_header_sets("sets_in_band.mp4")
+    encode("ten_bit.mp4", "-pix_fmt", "yuv420p10le", count=8)
+    encode("interlaced.mp4", "-flags", "+ildct+ilme", count=24, height=480)
+    # The last picture is noise, larger than the decoder's bound for one unit of this size.
+    noise = random.Random(1).randbytes(128 * 128 * 3 // 2)
+    ffmpeg("-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "128x128", "-r", RATE, "-i", "-", "-c:v",
+           "libx264", "-bf", "0", "-qp", "1", "large_unit.mp4",
+           data=pictures(0, 8, 128, 128) + noise)
+    encode("h265.mp4", "-c:v", "libx265", "-x265-params", "log-level=error", count=8)
+    for name in ("other.mp4", "smaller.mp4", "films.txt"):
+        (HERE / name).unlink()
+
+
+if __name__ == "__main__":
+    main()

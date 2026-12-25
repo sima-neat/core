@@ -74,6 +74,7 @@ rtsp_decoder_direct.nv12
 
 # Media and downloaded assets
 *.mp4
+!tests/assets/video/*.mp4
 *.mov
 *.mkv
 *.avi

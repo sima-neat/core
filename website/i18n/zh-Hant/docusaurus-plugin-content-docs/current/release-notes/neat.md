@@ -63,6 +63,10 @@ SiMa.ai Neat Library 的版本資訊。
 - 使用 `VideoSenderOptions::Passthrough(RtspCodec::H264)` 建立的 `VideoSender`，會在 Dataflow 後端原樣傳送 IP 攝影機自身的 H.264 串流，不經過解碼器或編碼器。請將攝影機的 `RtspEncodedInput` 連接到它，旁邊可以有解碼器與模型，也可以沒有。先前 `Graph::build` 會拒絕它。H.265 與 MJPEG 串流仍需要 GStreamer 後端。請參閱[原樣傳送攝影機的串流](/develop-apps/advanced-concepts/video_sender#dataflow-camera-stream)。
 - 在 Dataflow 後端，`VideoSender` 也會傳送程式 push 的影格。請將 `NV12`、`RGB` 或 `BGR` 影格的 `Input` 連接到它，並可視需要在兩者之間放置自己的 `Resize` 與 `ColorConvert`。`RGB` 與 `BGR` 由 EV74 轉換，串流會標示其色彩。先呼叫 `close_input()` 再呼叫 `stop()`，即可傳送仍在等待的影格。先前 `Graph::build` 會拒絕這樣的 `Input`。請參閱[傳送程式 push 的影格](/develop-apps/advanced-concepts/video_sender#dataflow-pushed-frames)。
 
+### Dataflow 後端的影片檔案 {#v070-dataflow-video-files}
+
+- `VideoInputGroup` 會在 Dataflow 後端讀取 MP4 或 MOV 檔案中的 H.264 視訊。無論您 pull 得多慢，每張畫面都會依顯示順序送達您的 `Output` 或模型一次，除非您以 `OutputOptions::Latest()` 或 `KeepLatest` 佇列只要求最新的畫面；之後 pull 會以 `Closed` 與 `io.source_ended` 結束。以往 `Graph::build` 會拒絕它。解碼器無法處理的檔案（其他編解碼器、10 位元視訊）會在 `Graph::build` 時被拒絕，並附上可產生合用檔案的 `ffmpeg` 命令。若要讀取其他容器，請將其視訊複製到 MP4 檔案：`ffmpeg -i input -c copy output.mp4`。
+
 ### 棄用項目 {#v070-deprecations}
 
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。

@@ -63,6 +63,10 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - `VideoSenderOptions::Passthrough(RtspCodec::H264)`로 만든 `VideoSender`는 Dataflow 백엔드에서 IP 카메라 자체의 H.264 스트림을 디코더와 인코더 없이 그대로 전송합니다. 카메라의 `RtspEncodedInput`을 연결하세요. 디코더와 모델은 함께 연결해도 되고 없어도 됩니다. 이전에는 `Graph::build`가 이를 거부했습니다. H.265와 MJPEG 스트림에는 여전히 GStreamer 백엔드가 필요합니다. [카메라 스트림을 그대로 전송](/develop-apps/advanced-concepts/video_sender#dataflow-camera-stream)을 참조하세요.
 - Dataflow 백엔드에서 `VideoSender`는 프로그램이 push하는 프레임도 전송합니다. `NV12`, `RGB`, `BGR` 프레임의 `Input`을 연결하고, 필요하면 그 사이에 직접 `Resize`와 `ColorConvert`를 두세요. `RGB`와 `BGR`은 EV74가 변환하며 스트림에 그 색상이 표시됩니다. `close_input()` 다음에 `stop()`을 호출하면 대기 중인 프레임이 전송됩니다. 이전에는 `Graph::build`가 이러한 `Input`을 거부했습니다. [프로그램이 push하는 프레임 전송](/develop-apps/advanced-concepts/video_sender#dataflow-pushed-frames)을 참조하세요.
 
+### Dataflow 백엔드의 비디오 파일 {#v070-dataflow-video-files}
+
+- `VideoInputGroup`은 Dataflow 백엔드에서 MP4 또는 MOV 파일의 H.264 비디오를 읽습니다. 아무리 천천히 pull해도 모든 화면이 표시 순서대로 한 번씩 `Output` 또는 모델에 도달합니다(`OutputOptions::Latest()` 또는 `KeepLatest` 큐로 최신 화면만 요청한 경우는 제외). 그다음 pull은 `Closed`와 `io.source_ended`로 끝납니다. 이전에는 `Graph::build`가 이를 거부했습니다. 디코더가 처리할 수 없는 파일(다른 코덱, 10비트 비디오)은 `Graph::build`에서 거부되며, 처리할 수 있는 파일을 만드는 `ffmpeg` 명령이 표시됩니다. 다른 컨테이너를 읽으려면 비디오를 MP4 파일로 복사하세요: `ffmpeg -i input -c copy output.mp4`.
+
 ### 사용 중단 예정 {#v070-deprecations}
 
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.

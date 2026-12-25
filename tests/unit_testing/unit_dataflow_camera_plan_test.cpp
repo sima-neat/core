@@ -54,6 +54,11 @@
 //              of the units, a decoder or both, behind a Queue or a live link, per camera of a
 //              merge as the example programs have it; every refusal: H.265, Motion JPEG, sync,
 //              decoded frames, pushed units, two cameras
+//   file       the video of a file (groups::VideoInputGroup): into Outputs, a Combine, a sender
+//   that
+//              encodes and a Model, beside a camera, with the group's options, planned up to the
+//              opening of the file; every refusal: a converter, a fragment, another format, the
+//              file's bytes or its encoded video to a node, a Graph loaded from a file
 //   decoder    a build of libsima_neat with no video decoder on Dataflow refuses the camera's
 //              decoder, last, after everything else was checked
 //   model      (--model-package, SIMA_TEST_PREPROC_MODEL_PACKAGE or SIMA_YOLO_TAR: a YOLOv8
@@ -76,10 +81,13 @@
 #include "nodes/common/Caps.h"
 #include "nodes/common/JpegParse.h"
 #include "nodes/io/CameraInput.h"
+#include "nodes/common/FileInput.h"
 #include "nodes/common/Output.h"
 #include "nodes/common/Queue.h"
+#include "nodes/common/VideoTrackSelect.h"
 #include "nodes/groups/RtspDecodedInput.h"
 #include "nodes/groups/RtspEncodedInput.h"
+#include "nodes/groups/VideoInputGroup.h"
 #include "nodes/groups/VideoSender.h"
 #include "nodes/io/Input.h"
 #include "nodes/io/RTSPInput.h"
@@ -98,6 +106,7 @@
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/internal/RealtimeLinkOptions.h"
+#include "asset_utils.h"
 #include "cli_utils.h"
 #include "support/backend_selection.h"
 #include "support/graph_validate.h"
@@ -112,9 +121,11 @@
 
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <thread>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <functional>
 #include <optional>
 #include <iostream>
@@ -820,25 +831,25 @@ void node_rows() {
   refused("nodes: use_videoconvert", decoded(convert), error_codes::kPipelineShape,
           "node VideoConvert",
           "it converts the decoded frames with GStreamer's videoconvert "
-          "(RtspDecodedInputOptions::use_videoconvert adds it), " +
+          "(the group's option use_videoconvert adds it), " +
               as_they_are);
   RtspDecodedInputOptions scale = options();
   scale.use_videoscale = true;
   refused("nodes: use_videoscale", decoded(scale), error_codes::kPipelineShape, "node VideoScale",
           "it scales the decoded frames with GStreamer's videoscale "
-          "(RtspDecodedInputOptions::use_videoscale adds it), " +
+          "(the group's option use_videoscale adds it), " +
               as_they_are);
   RtspDecodedInputOptions rate = options();
   rate.use_videorate = true;
   refused("nodes: use_videorate", decoded(rate), error_codes::kPipelineShape, "node VideoRate",
           "it changes the frame rate with GStreamer's videorate "
-          "(RtspDecodedInputOptions::use_videorate adds it), " +
+          "(the group's option use_videorate adds it), " +
               as_they_are);
   RtspDecodedInputOptions fragment = options();
   fragment.extra_fragment = "identity";
   refused("nodes: extra_fragment", decoded(fragment), error_codes::kPipelineShape,
           "node CustomNode 'identity'",
-          "it is a GStreamer fragment (RtspDecodedInputOptions::extra_fragment adds it)");
+          "it is a GStreamer fragment (the group's option extra_fragment adds it)");
 }
 
 // `chain` of nodes, then an Output.
@@ -855,7 +866,7 @@ Graph chained(const std::vector<std::shared_ptr<Node>>& chain) {
 // compared once the camera has said its own (unit_dataflow_camera_open_test).
 void caps_rows() {
   const std::string filter = "it is a GStreamer caps filter on the decoded frames "
-                             "(RtspDecodedInputOptions::output_caps adds it, and use_videorate), "
+                             "(the group's option output_caps adds it, and use_videorate), "
                              "and the backend hands on the decoder's NV12 frames as they are";
   const auto with_caps = [](FormatSpec format, int width, int height, int fps,
                             CapsMemory memory = CapsMemory::Any) {
@@ -884,13 +895,13 @@ void caps_rows() {
     carried("caps: output_caps NV16 behind an NV16 decoder", decoded(o));
     o.output_caps.format = FormatTag::NV12;
     refused("caps: output_caps NV12 behind an NV16 decoder", decoded(o), error_codes::kMediaCaps,
-            "option format = NV12 of node CapsRaw (RtspDecodedInputOptions::output_caps)",
+            "option format = NV12 of node CapsRaw (the group's option output_caps)",
             "it asks for NV12 frames, and the backend hands on the decoder's NV16 frames as they "
             "are");
   }
   refused("caps: output_caps I420", decoded(with_caps(FormatTag::I420, 1280, 720, 30)),
           error_codes::kMediaCaps,
-          "option format = I420 of node CapsRaw (RtspDecodedInputOptions::output_caps)",
+          "option format = I420 of node CapsRaw (the group's option output_caps)",
           "it asks for I420 frames, and the backend hands on the decoder's NV12 frames as they "
           "are");
   carried("caps: a CapsRaw of the program's", chain({nodes::CapsRaw("NV12", 1280, 720)}));
@@ -920,7 +931,7 @@ void caps_rows() {
   carried("caps: behind a decoder on a Branch of the units", branch("NV12"));
   refused("caps: I420 behind a decoder on a Branch of the units", branch("I420"),
           error_codes::kMediaCaps,
-          "option format = I420 of node CapsRaw (RtspDecodedInputOptions::output_caps)",
+          "option format = I420 of node CapsRaw (the group's option output_caps)",
           "it asks for I420 frames, and the backend hands on the decoder's NV12 frames as they "
           "are");
   refused("caps: a second CapsRaw", chain({nodes::CapsRaw("NV12"), nodes::CapsRaw("NV12", 1280)}),
@@ -939,7 +950,7 @@ void caps_rows() {
   refused("caps: use_videoscale and output_caps", decoded(scale), error_codes::kPipelineShape,
           "node VideoScale",
           "it scales the decoded frames with GStreamer's videoscale "
-          "(RtspDecodedInputOptions::use_videoscale adds it), and the backend hands on the "
+          "(the group's option use_videoscale adds it), and the backend hands on the "
           "decoder's NV12 frames as they are");
 }
 
@@ -987,7 +998,7 @@ void codec_rows() {
   refused("codecs: Motion JPEG, NV16, use_videoconvert", decoded(mjpeg422_convert),
           error_codes::kPipelineShape, "node VideoConvert",
           "it converts the decoded frames with GStreamer's videoconvert "
-          "(RtspDecodedInputOptions::use_videoconvert adds it), and the backend hands on the "
+          "(the group's option use_videoconvert adds it), and the backend hands on the "
           "decoder's NV16 frames as they are");
   {
     SimaDecodeOptions jpeg;
@@ -1165,11 +1176,13 @@ void option_rows() {
   }
   RtspDecodedInputOptions converted = options();
   converted.decoder_raw_output = false;
-  refused("options: decoder_raw_output = false", decoded(converted), error_codes::kOptionOutOfRange,
-          "option SimaDecodeOptions::raw_output = false",
-          "it converts the decoded frames with GStreamer's videoconvert, " + as_they_are +
-              " (set SimaDecodeOptions::raw_output, or RtspDecodedInputOptions::"
-              "decoder_raw_output, to true: the default)");
+  refused(
+      "options: decoder_raw_output = false", decoded(converted), error_codes::kOptionOutOfRange,
+      "option SimaDecodeOptions::raw_output = false",
+      "it converts the decoded frames with GStreamer's videoconvert, " + as_they_are +
+          " (set SimaDecodeOptions::raw_output, or RtspDecodedInputOptions::"
+          "decoder_raw_output, to true: the default; VideoInputGroup clears it for output_caps in "
+          "system memory)");
   RtspDecodedInputOptions i420 = options();
   i420.out_format = FormatTag::I420;
   refused("options: out_format = I420", decoded(i420), error_codes::kOptionOutOfRange,
@@ -1794,8 +1807,184 @@ Graph example(const Model& detect, CombinePolicy debug, const GraphLinkOptions& 
   return g;
 }
 
+// ---- the video of a file --------------------------------------------------------------------
+
+nodes::groups::VideoInputGroupOptions no_film() {
+  nodes::groups::VideoInputGroupOptions o;
+  o.path = "/nonexistent/film.mp4";
+  return o;
+}
+
+Graph played(const nodes::groups::VideoInputGroupOptions& o) {
+  Graph g;
+  g.add(nodes::groups::VideoInputGroup(o));
+  g.add(nodes::Output());
+  return g;
+}
+
+// A graph the backend carries whose file is not there: validate() finds nothing, and the build
+// comes as far as opening the file (or, in a build of libsima_neat with no decoder, as far as
+// that).
+void carried_file(const std::string& row, Graph g) {
+  (void)sima_test::validated(g, "", row);
+  try {
+    (void)g.build(RunOptions{});
+  } catch (const NeatError& e) {
+    const std::string what = e.what();
+    const bool undecoded = what.find(decoder_fact()) != std::string::npos;
+    require(undecoded || (e.report().error_code == error_codes::kFileNotFound &&
+                          what.find("Graph::build: node FileInput '/nonexistent/film.mp4': there "
+                                    "is no such file.") != std::string::npos),
+            row + ": " + e.report().error_code + " " + what);
+    std::cout << "[OK] " << row << "\n";
+    return;
+  }
+  require(false, row + ": built without its file");
+}
+
+void file_rows() {
+  const auto one_with = [](auto set) {
+    nodes::groups::VideoInputGroupOptions o = no_film();
+    set(o);
+    return played(o);
+  };
+  using Options = nodes::groups::VideoInputGroupOptions;
+  carried_file("file: VideoInputGroup", played(no_film()));
+  carried_file("file: sync_mode", one_with([](Options& o) { o.sync_mode = true; }));
+  carried_file("file: no Queue, the parser's other settings", one_with([](Options& o) {
+                 o.insert_queue = false;
+                 o.parse_enforce_au = false;
+                 o.parse_config_interval = -1;
+               }));
+  carried_file("file: another video track",
+               one_with([](Options& o) { o.demux_video_pad_index = 3; }));
+  carried_file("file: output_caps", one_with([](Options& o) {
+                 o.output_caps.enable = true;
+                 o.output_caps.width = 640;
+               }));
+  {
+    Graph g;
+    const Graph film = nodes::groups::VideoInputGroup(no_film());
+    g.connect(film, nodes::Output("a"));
+    g.connect(film, nodes::Output("b", OutputOptions::Latest()));
+    carried_file("file: two Outputs", std::move(g));
+  }
+  for (const CombinePolicy policy : {CombinePolicy::ByFrame, CombinePolicy::ByPts}) {
+    Graph g;
+    const Graph film = nodes::groups::VideoInputGroup(no_film());
+    const auto left = nodes::Output("left");
+    const auto right = nodes::Output("right");
+    const auto both = nodes::Output("both", {.combine_policy = policy});
+    g.connect(film, left).connect(film, right).connect(left, both).connect(right, both);
+    carried_file("file: Combine " + std::to_string(static_cast<int>(policy)), std::move(g));
+  }
+  {
+    Graph g;
+    g.connect(nodes::groups::VideoInputGroup(no_film()),
+              nodes::groups::VideoSender(sender_options()));
+    carried_file("file: a groups::VideoSender that encodes", std::move(g));
+  }
+  {
+    Graph g;
+    g.connect(nodes::groups::VideoInputGroup(no_film()), nodes::Output("film"));
+    g.connect(nodes::groups::RtspDecodedInput(options()), nodes::Output("camera"));
+    const std::size_t before = camera().connections();
+    carried_file("file: a camera beside it", std::move(g));
+    require(camera().connections() == before, "file: the camera was connected without the file");
+  }
+
+  const std::string as_they_are =
+      ", and the backend hands on the decoder's NV12 frames as they are";
+  refused("file: use_videoconvert", one_with([](Options& o) { o.use_videoconvert = true; }),
+          error_codes::kPipelineShape, "node VideoConvert",
+          "it converts the decoded frames with GStreamer's videoconvert (the group's option "
+          "use_videoconvert adds it)" +
+              as_they_are);
+  refused("file: use_videoscale", one_with([](Options& o) { o.use_videoscale = true; }),
+          error_codes::kPipelineShape, "node VideoScale",
+          "it scales the decoded frames with GStreamer's videoscale (the group's option "
+          "use_videoscale adds it)" +
+              as_they_are);
+  refused("file: extra_fragment", one_with([](Options& o) { o.extra_fragment = "identity"; }),
+          error_codes::kPipelineShape, "node CustomNode 'identity'",
+          "it is a GStreamer fragment (the group's option extra_fragment adds it)");
+  refused(
+      "file: output_caps I420", one_with([](Options& o) {
+        o.output_caps.enable = true;
+        o.output_caps.format = FormatTag::I420;
+      }),
+      error_codes::kMediaCaps,
+      "option format = I420 of node CapsRaw (the group's option output_caps)",
+      "it asks for I420 frames, and the backend hands on the decoder's NV12 frames as they are");
+  refused("file: output_caps in system memory", one_with([](Options& o) {
+            o.output_caps.enable = true;
+            o.output_caps.memory = CapsMemory::SystemMemory;
+          }),
+          error_codes::kOptionOutOfRange, "option SimaDecodeOptions::raw_output = false",
+          "it converts the decoded frames with GStreamer's videoconvert, and the backend hands on "
+          "the decoder's NV12 frames as they are (set SimaDecodeOptions::raw_output, or "
+          "RtspDecodedInputOptions::decoder_raw_output, to true: the default; VideoInputGroup "
+          "clears it for output_caps in system memory)");
+  const std::string source = "node FileInput '/nonexistent/film.mp4'";
+  refused("file: its bytes to a parser",
+          chained({nodes::FileInput(no_film().path), nodes::H264Parse(), nodes::SimaDecode()}),
+          error_codes::kPipelineShape, source,
+          "this backend reads the H.264 video of MP4 and MOV files (nodes::groups::"
+          "VideoInputGroup), no other file and no HTTP stream: put another video file's H.264 into "
+          "an MP4 file (ffmpeg -i input -c copy output.mp4), or read an image in the program "
+          "(cv::imread) and push it, Tensor::from_cv_mat, into an Input");
+  refused("file: its encoded video to an Output",
+          chained({nodes::FileInput(no_film().path), nodes::VideoTrackSelect(0),
+                   nodes::H264ParseAu(1)}),
+          error_codes::kPipelineShape, "",
+          "it is fed the encoded video of a file, and this backend hands on a file's decoded "
+          "frames only: put it behind the decoder (nodes::groups::VideoInputGroup ends in one)");
+  // Two films meet by their own times; a camera's frames have none of these.
+  for (const bool camera_beside : {false, true}) {
+    const auto film = nodes::Output("film");
+    const auto other = nodes::Output("other");
+    const auto pair = nodes::Output("pair", {.match_within = std::chrono::milliseconds(20)});
+    Graph g;
+    g.connect(nodes::groups::VideoInputGroup(no_film()), film).connect(film, pair);
+    g.connect(camera_beside ? nodes::groups::RtspDecodedInput(options())
+                            : nodes::groups::VideoInputGroup(no_film()),
+              other)
+        .connect(other, pair);
+    if (camera_beside) {
+      refused("file: matched with a camera", std::move(g), error_codes::kPipelineShape, source,
+              "its pictures have the times of the file, and it is matched together with a camera, "
+              "whose frames have the time of their capture: give each an Output of its own, and "
+              "pair what you pull in the program");
+    } else {
+      carried_file("file: two films matched by their times", std::move(g));
+    }
+  }
+  {
+    std::filesystem::create_directories(sima_test::test_tmp_root());
+    const std::string saved = (sima_test::test_tmp_root() / "film_graph.json").string();
+    played(no_film()).save(saved);
+    refused("file: a loaded Graph", Graph::load(saved), error_codes::kOptionOutOfRange, source,
+            "it comes from a saved Graph, which keeps no options of a source: build it in the "
+            "program");
+    decoded(options()).save(saved);
+    refused("shape: a loaded Graph of a camera", Graph::load(saved), error_codes::kOptionOutOfRange,
+            "",
+            "it comes from a saved Graph, which keeps no options of a source: build it in the "
+            "program");
+  }
+}
+
 void model_rows(const std::string& archive) {
   const Model nv12(archive, model_options(PreprocessColorFormat::NV12));
+  {
+    Graph g;
+    g.add(nodes::groups::VideoInputGroup(no_film()));
+    g.add(nv12.preprocess());
+    g.add(nv12.inference());
+    g.add(nv12.postprocess());
+    g.add(nodes::Output());
+    carried_file("model: an NV12 YOLOv8 behind a file", std::move(g));
+  }
   carried("model: an NV12 YOLOv8 behind the camera", camera_into(nv12));
   carried("model: a sender beside it", example(nv12, CombinePolicy::None));
   carried("model: a sender beside it, debug frames by capture time",
@@ -2153,6 +2342,7 @@ int main(int argc, char** argv) {
     sender_rows();
     forwarding_rows();
     pushed_sender_rows();
+    file_rows();
     if (archive.empty()) {
       std::cout << "[SKIP] model: no YOLOv8 package (--model-package, "
                    "SIMA_TEST_PREPROC_MODEL_PACKAGE or SIMA_YOLO_TAR)\n";
