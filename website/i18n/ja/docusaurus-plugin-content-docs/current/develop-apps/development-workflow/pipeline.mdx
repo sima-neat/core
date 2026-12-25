@@ -1352,6 +1352,8 @@ except pyneat.NeatError as error:
 
 `RtspDecodedInputOptions::output_caps`、またはデコーダーのすぐ後ろに置いた独自の `CapsRaw` は、デコードされたフレームがどのようなものかを示します。Dataflow バックエンドではこれは確認であり、何も変換しません。`format` はグラフのビルド時にデコーダーのフォーマットと比較され、`width`、`height`、`fps` はカメラが最初に応答したときに 1 回だけ比較されます。指定しなかった値は比較されません。`fps` は、ストリームのレートとの差が毎秒 1 フレーム未満であれば適合します。したがって `30` は 30000/1001 に適合し、レートを示さないストリームにはどの値も適合します。異なる場合、`Graph::build` は `misconfig.media_caps` で失敗し、メッセージに両方の値が示されます。カメラがビルドの後に応答した場合は、pull がそのエラーを返します。`use_videoscale`、`use_videoconvert`、`use_videorate` はフレームを変換するため、GStreamer バックエンドが必要です。
 
+`buffer_mode` は GStreamer の RTP ジッターバッファーのモードを選択します。Dataflow バックエンドはフレームの時刻を RTP タイムスタンプだけから取得します。これはモード `none` に相当します。`none` と空の既定値を受け付け (動作は同じです)、その他のモードは `Graph::build` で拒否します。
+
 ## カメラのエンコード済みストリームを取得する
 
 `codec = RtspCodec::H264` の `RtspEncodedInput` を `Output` に接続すると、デコード済みフレームの代わりにカメラの H.264 アクセスユニットを受け取れます。1 回の pull は Annex-B バイトストリーム形式のアクセスユニットを 1 つ返します。`Sample::payload_type` は `PayloadType::Encoded`、テンソルの `semantic.encoded->codec` は `EncodedSpec::Codec::H264` です。同じグラフが両方のバックエンドで動作し、同じバイトを返します。

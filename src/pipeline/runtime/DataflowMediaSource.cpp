@@ -403,10 +403,11 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
                            "://', and the backend reads a camera at an rtsp:// URL (RTSP with "
                            "RTP on its TCP connection)");
       }
-      if (!source->buffer_mode().empty()) {
+      if (!source->buffer_mode().empty() && source->buffer_mode() != "none") {
         return decline("option RTSPInput::buffer_mode = '" + source->buffer_mode() + "'",
                        "it selects a mode of GStreamer's RTP jitter buffer (rtspsrc's "
-                       "buffer-mode)");
+                       "buffer-mode), and this backend takes the frames' times from RTP alone "
+                       "('none')");
       }
       out.tcp = source->tcp();
       // Reconnect as on GStreamer: an interval above 0

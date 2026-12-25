@@ -76,7 +76,7 @@ public:
   bool drop_on_latency() const {
     return drop_on_latency_;
   }
-  /// Buffer-mode label passed through to `rtspsrc` (empty = default).
+  /// Buffer-mode label passed through to `rtspsrc` (empty = default; on Dataflow `none` or empty).
   const std::string& buffer_mode() const {
     return buffer_mode_;
   }

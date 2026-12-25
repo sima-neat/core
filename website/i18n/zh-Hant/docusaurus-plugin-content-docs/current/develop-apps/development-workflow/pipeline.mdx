@@ -1364,6 +1364,8 @@ except pyneat.NeatError as error:
 
 `RtspDecodedInputOptions::output_caps`，或您自行放在解碼器正後方的 `CapsRaw`，用來說明解碼後的影格為何。在 Dataflow 後端，這是一項檢查，不會轉換任何內容。`format` 會在建置圖時與解碼器的格式比對；`width`、`height` 與 `fps` 則在攝影機第一次回應時比對一次。未指定的值不會比對。`fps` 與串流的影格率相差不到每秒一個影格即為相符，因此 `30` 符合 30000/1001；串流未說明影格率時，任何值都相符。若不相符，`Graph::build` 會以 `misconfig.media_caps` 失敗，訊息會列出兩個值；若攝影機在建置之後才回應，則由 pull 傳回該錯誤。`use_videoscale`、`use_videoconvert` 與 `use_videorate` 會轉換影格，需要使用 GStreamer 後端。
 
+`buffer_mode` 用來選擇 GStreamer RTP 抖動緩衝區的模式。Dataflow 後端只從 RTP 時間戳記取得影格的時間，也就是 `none` 模式：它接受 `none` 與空白的預設值（兩者行為相同），並在 `Graph::build` 時拒絕其他模式。
+
 ## 取得攝影機的編碼串流
 
 將 `codec = RtspCodec::H264` 的 `RtspEncodedInput` 連接到 `Output`，即可收到攝影機的 H.264 存取單元，而不是解碼後的影格。每次 pull 回傳一個 Annex-B 位元組串流格式的存取單元：`Sample::payload_type` 為 `PayloadType::Encoded`，張量的 `semantic.encoded->codec` 為 `EncodedSpec::Codec::H264`。同一個圖在兩個後端都能執行，並給出相同的位元組。

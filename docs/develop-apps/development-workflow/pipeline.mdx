@@ -1382,6 +1382,8 @@ Where the two backends differ:
 
 `RtspDecodedInputOptions::output_caps`, or a `CapsRaw` of your own right behind the decoder, states what the decoded frames are. On the Dataflow backend it is a check and converts nothing. `format` is compared with the decoder's when the graph is built; `width`, `height` and `fps` are compared once, when the camera first answers. Values you leave open are not compared. `fps` fits when it is less than one frame per second away from the stream's rate, so `30` fits 30000/1001, and a stream that states no rate takes any. A difference fails `Graph::build` with `misconfig.media_caps` and a message with both values; when the camera answers only after the build, the pull returns that error. `use_videoscale`, `use_videoconvert` and `use_videorate` convert frames and need the GStreamer backend.
 
+`buffer_mode` selects a mode of GStreamer's RTP jitter buffer. The Dataflow backend takes the frames' times from the RTP timestamps alone, which is the mode `none`: it accepts `none` and the empty default, which do the same there, and refuses the other modes at `Graph::build`.
+
 ## Pull a camera's encoded stream
 
 Connect an `RtspEncodedInput` with `codec = RtspCodec::H264` to an `Output` to receive the camera's H.264 access units instead of decoded frames. Each pull returns one access unit in Annex-B byte-stream form: `Sample::payload_type` is `PayloadType::Encoded` and the tensor's `semantic.encoded->codec` is `EncodedSpec::Codec::H264`. The same graph runs on both backends and gives the same bytes.

@@ -1122,7 +1122,10 @@ void option_rows() {
   mode.buffer_mode = "slave";
   refused("options: buffer_mode", decoded(mode), error_codes::kOptionOutOfRange,
           "option RTSPInput::buffer_mode = 'slave'",
-          "it selects a mode of GStreamer's RTP jitter buffer (rtspsrc's buffer-mode)");
+          "it selects a mode of GStreamer's RTP jitter buffer (rtspsrc's buffer-mode), and this "
+          "backend takes the frames' times from RTP alone ('none')");
+  mode.buffer_mode = "none";
+  carried("options: buffer_mode = none", decoded(mode));
   RtspDecodedInputOptions tls = options();
   tls.url = "rtsps://" + std::string(kUser) + ":" + kPassword + "@127.0.0.1:1/cam";
   refused("options: an rtsps URL", decoded(tls), error_codes::kOptionOutOfRange,
