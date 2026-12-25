@@ -632,6 +632,8 @@ RUN_TEST(
                             "ev74.packet_schema.operation_unavailable", true},
                FirmwareCase{"execution_failed", "firmware", "", false},
                FirmwareCase{"execution_failed", "device", "", false},
+               FirmwareCase{"execution_failed", "allocation", "", false},
+               FirmwareCase{"execution_failed", "query_config", "", false},
                FirmwareCase{"retirement_unknown", "recovery", "", false},
                FirmwareCase{"retirement_unknown", "layout", "", false},
                FirmwareCase{"invalid_request", "layout", "", false},
@@ -653,23 +655,19 @@ RUN_TEST(
         require((text.find("The EV74 firmware does not match the Neat Library that this "
                            "application uses.") != std::string::npos) == c.mismatch,
                 name + ": wrong title");
-        // A device that cannot be opened names the cause, without the credential.
-        if (std::string(c.field) == "device") {
-          require_code(diagnostic, error_codes::kAcceleratorExecutionFailed);
-          require_contains(text, "Reason: the provider names the operation",
-                           name + ": the device cause was hidden");
-          require(text.find("firmware-secret") == std::string::npos,
-                  name + ": leaked a credential");
-        }
-        if (!c.mismatch)
-          continue;
-        require_code(diagnostic, error_codes::kKernelUnsupported);
-        require_contains(text, "install the complete Core bundle", name + ": missing fix");
+        // Every failure names its cause, without the credential.
         require_contains(text, "Reason: the provider names the operation",
                          name + ": the provider's reason was hidden");
-        require(text.find("firmware-secret") == std::string::npos &&
-                    text.find("retirement or recovery") == std::string::npos,
-                name + ": leaked a credential or suggested device recovery");
+        require(text.find("firmware-secret") == std::string::npos, name + ": leaked a credential");
+        if (!c.mismatch) {
+          if (std::string(c.category) == "execution_failed")
+            require_code(diagnostic, error_codes::kAcceleratorExecutionFailed);
+          continue;
+        }
+        require_code(diagnostic, error_codes::kKernelUnsupported);
+        require_contains(text, "install the complete Core bundle", name + ": missing fix");
+        require(text.find("retirement or recovery") == std::string::npos,
+                name + ": suggested device recovery");
       }
 
       {

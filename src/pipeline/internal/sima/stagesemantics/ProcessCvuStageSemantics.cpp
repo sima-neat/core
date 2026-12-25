@@ -2957,8 +2957,8 @@ std::uint64_t checked_preproc_packed_output_size_bytes(const ProcessCvuStagePayl
   auto inspection = ::simaai::scheduler::client::inspect_kernel(
       kernel_lowering::PreprocFrameAdapter::checked_executable(checked));
   if (const auto* failure = std::get_if<::simaai::scheduler::client::Error>(&inspection)) {
-    throw ::simaai::neat::internal::KernelPreparationError(
-        "processcvu Preproc storage: " + failure->field + ": " + failure->message, *failure);
+    throw std::invalid_argument("processcvu Preproc storage: " + failure->field + ": " +
+                                failure->message);
   }
   const auto requirements =
       std::get<::simaai::scheduler::client::KernelInspection>(inspection).output_requirements();
@@ -8180,8 +8180,7 @@ CompiledProcessCvuContract build_image_transform_compiled_contract_from_options(
     return compiled;
   auto inspected = rt::inspect_kernel(Adapter::checked_executable(policy));
   if (const auto* failure = std::get_if<rt::Error>(&inspected))
-    throw ::simaai::neat::internal::KernelPreparationError(
-        "Image transform " + failure->field + ": " + failure->message, *failure);
+    throw std::invalid_argument("Image transform " + failure->field + ": " + failure->message);
   const auto& kernel = std::get<rt::KernelInspection>(inspected);
   auto& runtime = compiled.runtime_contract;
   runtime.plugin_kind = "processcvu";

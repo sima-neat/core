@@ -87,8 +87,10 @@ const auto kFirmware = error(client::ErrorCode::ExecutionFailed, "capability",
 const auto kNoAccess =
     error(client::ErrorCode::ExecutionFailed, "device",
           "cannot open CVU driver: no access; source=rtsp://user:device-secret@host/path");
-const auto kTimeout =
-    error(client::ErrorCode::Timeout, "schema", "the EV74 did not answer the layout request");
+const auto kNoHeap =
+    error(client::ErrorCode::ExecutionFailed, "allocation", "CMA DMA allocation failed");
+const auto kNoAnswer = error(client::ErrorCode::RetirementUnknown, "recovery",
+                             "the EV74 did not answer the layout request");
 const auto kInvalid =
     error(client::ErrorCode::InvalidRequest, "outputs[0].shape", "the output is too large");
 const auto kUnsupported =
@@ -130,9 +132,12 @@ void require_presentation(const std::function<void()>& call, const std::string& 
   require_absent(text, "device-secret", name);
   require_absent(text, contract_advice, name);
 
-  refusal = kTimeout;
-  text = neat_error(call, error_codes::kOutputTimeout, name + " timeout");
-  require_absent(text, contract_advice, name);
+  for (const auto& failure : {kNoHeap, kNoAnswer}) {
+    refusal = failure;
+    text = neat_error(call, error_codes::kAcceleratorExecutionFailed, name + " " + failure.field);
+    require_contains(text, "Reason: " + failure.field + ": " + failure.message, name);
+    require_absent(text, contract_advice, name);
+  }
 
   for (const auto& mistake : {kInvalid, kUnsupported}) {
     refusal = mistake;

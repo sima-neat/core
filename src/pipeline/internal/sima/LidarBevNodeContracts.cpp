@@ -139,7 +139,7 @@ bool compile_bev_contract(const std::string& node_kind, const std::string& eleme
   auto executable = std::get<rt::KernelExecutable>(std::move(checked));
   auto inspected = ::simaai::scheduler::client::inspect_kernel(executable);
   if (const auto* failure = std::get_if<rt::Error>(&inspected))
-    throw internal::KernelPreparationError(node_kind + ": " + failure->message, *failure);
+    throw std::invalid_argument(node_kind + ": " + failure->message);
   const auto contract = std::get<rt::KernelInspection>(std::move(inspected));
   if (contract.target() != plan.target ||
       contract.input_requirements().size() != plan.inputs.size() ||
