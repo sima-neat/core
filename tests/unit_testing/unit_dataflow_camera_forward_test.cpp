@@ -12,9 +12,11 @@
 //   two cameras    each to its own viewer
 //   nobody there   a closed port at the viewer's address is no error, and holds nothing back
 //   a camera away  a camera that comes back is sent on, from a key picture
+//   a late camera  one that does not answer at the build is sent once it does
 //   again          started and stopped several times
 //   decoder        (--decoder, where the hardware decoder is) beside a decoder, whose frames come
-//                  in the same time, through graphs::Branch and live links as in the examples
+//                  in the same time, through graphs::Branch and live links as in the examples;
+//                  and two cameras into one Output, each to its own viewer, the second one late
 
 #include "graphs/Fragments.h"
 #include "neat/runtime.h"
@@ -542,6 +544,19 @@ void a_camera_away() {
   stopped(run, "a camera away");
 }
 
+void a_late_camera() {
+  t::ScriptServer server(camera_steps(), /*close_after_script=*/false, /*listening=*/false);
+  Viewer viewer;
+  Graph g;
+  g.connect(camera(server, 1), viewer.sender());
+  Run run = start(g);
+  server.listen_now();
+  for (int k = 0; k < 15; ++k) {
+    (void)viewer.next();
+  }
+  stopped(run, "a late camera");
+}
+
 void again() {
   for (int k = 0; k < 5; ++k) {
     t::ScriptServer server(camera_steps());
@@ -587,6 +602,50 @@ void beside_a_decoder() {
   stopped(run, "beside a decoder");
 }
 
+void two_into_one() {
+  t::ScriptServer one(camera_steps());
+  // The cameras are silent until the graph is built, and answer once. GStreamer's build of a merge
+  // outlasts the reconnect interval, and opens them again: there both are up at the build, and none
+  // reconnects.
+  const bool is_late = backend() == RunBackend::Dataflow;
+  t::ScriptServer late(camera_steps(), /*close_after_script=*/false, /*listening=*/!is_late);
+  std::array<Viewer, 2> viewers;
+  Graph into("into");
+  into.connect(nodes::Input("frame"), nodes::Output("frames", OutputOptions::Latest()));
+  Graph g;
+  for (std::size_t k = 0; k < viewers.size(); ++k) {
+    GraphLinkOptions live;
+    live.policy = GraphLinkPolicy::RealtimeLatestByStream;
+    live.stream_id = "stream" + std::to_string(k);
+    const Graph source = camera(k == 0U ? one : late, is_late ? 1 : 0);
+    Graph decoder("decode");
+    decoder.connect(nodes::Input("decode"), nodes::SimaDecode());
+    g.connect(source, decoder);
+    g.connect(source, viewers.at(k).sender(), live);
+    g.connect(decoder, into, live);
+  }
+  Run run = start(g);
+  for (int k = 0; k < 5; ++k) {
+    (void)viewers[0].next();
+  }
+  if (is_late) {
+    late.listen_now();
+  }
+  for (int k = 0; k < 15; ++k) {
+    (void)viewers[1].next();
+  }
+  std::set<std::string> streams;
+  for (int k = 0; k < 200 && streams.size() < 2U; ++k) {
+    Sample frame;
+    PullError error;
+    require(run.pull("frames", kSoonMs, frame, &error) == PullStatus::Ok,
+            "a frame of the cameras: " + error.message);
+    streams.insert(frame.stream_id);
+  }
+  require(streams == std::set<std::string>{"stream0", "stream1"}, "the frames of both cameras");
+  require(run.last_error().empty(), "no error of the Run: " + run.last_error());
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -600,12 +659,14 @@ int main(int argc, char** argv) {
       std::ranges::find(argv, argv + argc, std::string_view("--decoder"),
                         [](const char* arg) { return std::string_view(arg); }) != argv + argc;
   using Row = std::pair<const char*, void (*)()>;
-  const std::vector<Row> rows = decoder ? std::vector<Row>{{"beside a decoder", beside_a_decoder}}
+  const std::vector<Row> rows = decoder ? std::vector<Row>{{"beside a decoder", beside_a_decoder},
+                                                           {"two into one", two_into_one}}
                                         : std::vector<Row>{{"alone", alone},
                                                            {"beside units", beside_units},
                                                            {"two cameras", two_cameras},
                                                            {"nobody there", nobody_there},
                                                            {"a camera away", a_camera_away},
+                                                           {"a late camera", a_late_camera},
                                                            {"again", again}};
   return sima_test::run_test("unit_dataflow_camera_forward_test", [&] {
     for (const auto& [name, row] : rows) {
