@@ -57,14 +57,18 @@ std::string caps_media_type(std::string_view caps) {
 }
 
 bool valid_input_caps(const std::string& caps) {
-  gst_init_once();
-  GstCapsPtr parsed(gst_caps_from_string(caps.c_str()));
-  if (!parsed || !gst_caps_is_fixed(parsed.get())) {
-    return false;
+  std::string name;
+  if (simaai::neat::backend() == RunBackend::Dataflow) { // starts no GStreamer
+    name = CapsTextRead::fixed(caps) ? CapsTextRead::media_type(caps) : std::string();
+  } else {
+    gst_init_once();
+    GstCapsPtr parsed(gst_caps_from_string(caps.c_str()));
+    if (parsed && gst_caps_is_fixed(parsed.get())) {
+      name = gst_structure_get_name(gst_caps_get_structure(parsed.get(), 0));
+    }
   }
-  const std::string_view name = gst_structure_get_name(gst_caps_get_structure(parsed.get(), 0));
   const auto slash = name.find('/');
-  return slash != std::string_view::npos && slash != 0 && slash + 1 < name.size();
+  return slash != std::string::npos && slash != 0 && slash + 1 < name.size();
 }
 
 PayloadType payload_type_from_caps_string(std::string_view caps) {

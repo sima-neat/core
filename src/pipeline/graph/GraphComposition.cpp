@@ -45,12 +45,7 @@ void validate_endpoint_options(const Node& node) {
       throw_session_error(error_codes::kOptionOutOfRange,
                           "InputOptions.pool_min_buffers and pool_max_buffers must be >= 0");
     }
-    // A process whose backend is fixed to Dataflow never parses GStreamer caps: its compiler
-    // refuses an Input's caps_override in its own words (and a Model's own Inputs carry it for
-    // GStreamer only). Unfixed or GStreamer: the caps are checked here.
-    if (!opt.caps_override.empty() &&
-        pipeline_internal::fixed_backend() != std::optional<RunBackend>(RunBackend::Dataflow) &&
-        !pipeline_internal::valid_input_caps(opt.caps_override)) {
+    if (!opt.caps_override.empty() && !pipeline_internal::valid_input_caps(opt.caps_override)) {
       throw_session_error(error_codes::kCaps,
                           "Invalid InputOptions.caps_override: " + opt.caps_override, {},
                           "Provide fixed GStreamer caps with one media type such as video/x-raw.");

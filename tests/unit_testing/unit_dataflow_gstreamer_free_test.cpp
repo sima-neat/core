@@ -9,14 +9,15 @@
 //   host graph      Input -> Output with CPU tensors: a seeded build, a push of a TensorList and of
 //                   a Sample, try_push, the pull of a Sample and of a TensorList, Graph::run; a
 //                   cv::Mat region of a larger Mat as a Run's seed and through Run::run
-//   refusals        an InputOptions::caps_override (refused unparsed), an RTSP source and a
-//                   camera's whole chain (RtspDecodedInput: decoded, and converted with
-//                   videoconvert), each in the one not-carried form; with a decoder in the build
-//                   the decoded chain's build with an interval returns with the camera pending (a
-//                   pull answers Timeout, the Run closes promptly); Graph::run (the tensor callback
-//                   form) of a source graph that is not a camera's, refused in its own not-carried
-//                   form, and of the camera's chain with the default (reconnect off), taken to the
-//                   build (the camera is lost at once and Graph::run returns)
+//   refusals        an InputOptions::caps_override (read without GStreamer: one that is not fixed
+//                   refused by Graph::add, another at the build), an RTSP source and a camera's
+//                   whole chain (RtspDecodedInput: decoded, and converted with videoconvert), each
+//                   in the one not-carried form; with a decoder in the build the decoded chain's
+//                   build with an interval returns with the camera pending (a pull answers Timeout,
+//                   the Run closes promptly); Graph::run (the tensor callback form) of a source
+//                   graph that is not a camera's, refused in its own not-carried form, and of the
+//                   camera's chain with the default (reconnect off), taken to the build (the camera
+//                   is lost at once and Graph::run returns)
 //   video sender    Graph::describe_backend of a VideoSender, alone and connected behind an Input
 //   kernels         the contracts of a standalone SimaBoxDecode and SimaArgMax compiled from an
 //                   ingress Sample (six YOLOv8 heads in CPU memory; one FP32 tensor), the carriers
@@ -224,7 +225,19 @@ void refused(Graph&& g, const std::string& subject) {
 
 void refusals() {
   InputOptions caps = image_input(InputMemoryPolicy::Auto);
-  caps.caps_override = "video/x-raw,format=(string";
+  for (const char* const invalid : {"video/x-raw,format=(string", "ANY", "bogus_value",
+                                    "video/x-raw,format=(string){RGB,BGR}"}) {
+    caps.caps_override = invalid;
+    std::string said;
+    try {
+      (void)input_output(caps);
+    } catch (const NeatError& e) {
+      said = e.what();
+    }
+    require_contains(said, std::string("Invalid InputOptions.caps_override: ") + invalid,
+                     "caps that are not fixed, judged without GStreamer");
+  }
+  caps.caps_override = "video/x-raw,format=(string)GRAY8";
   refused(input_output(caps), "option InputOptions::caps_override");
   Graph rtsp;
   rtsp.add(nodes::RTSPInput("rtsp://127.0.0.1:18554/cam"));

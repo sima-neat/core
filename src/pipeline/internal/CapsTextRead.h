@@ -4,9 +4,9 @@
 #endif
 
 // The media type of a caps string (the name of its first structure) as gst_caps_from_string reads
-// it, worked out without GStreamer, for a process on the Dataflow backend: ""
-// when GStreamer would not parse the string (or parses ANY, EMPTY or NONE). The grammar is
-// GStreamer's: structures separated by ';', each a name (a letter, then letters, digits and
+// it, and whether the caps are fixed, worked out without GStreamer, for a process on the Dataflow
+// backend: "" when GStreamer would not parse the string (or parses ANY, EMPTY or NONE). The grammar
+// is GStreamer's: structures separated by ';', each a name (a letter, then letters, digits and
 // /-_.:+, or a quoted string), optional caps features in parentheses, then ", field=value" pairs;
 // a value optionally typed "(type)", then a list {..}, an array <..>, a range [..], a quoted
 // string or a word of letters, digits and _-+/:. A typed value must read as its type (the int,
@@ -26,34 +26,44 @@ namespace simaai::neat::pipeline_internal {
 class CapsTextRead {
 public:
   static std::string media_type(std::string_view caps) {
-    if (caps == "ANY" || caps == "EMPTY" || caps == "NONE") {
-      return {};
-    }
     CapsTextRead in(caps);
-    std::string first;
-    for (bool more = true; more;) {
-      std::string name;
-      if (!in.structure(&name)) {
-        return {};
-      }
-      if (first.empty()) {
-        first = name;
-      }
-      in.gap();
-      more = in.take(';');
-      if (more) {
-        in.space();
-        if (in.done()) {
-          break; // a trailing ';'
-        }
-      }
-    }
-    in.gap();
-    return in.done() ? first : std::string();
+    return in.read();
+  }
+  // Whether the caps are fixed (gst_caps_is_fixed): one structure without a list, a range or the
+  // features ANY.
+  static bool fixed(std::string_view caps) {
+    CapsTextRead in(caps);
+    return !in.read().empty() && in.structures_ == 1U && !in.open_;
   }
 
 private:
   explicit CapsTextRead(std::string_view text) : text_(text) {}
+
+  std::string read() {
+    if (text_ == "ANY" || text_ == "EMPTY" || text_ == "NONE") {
+      return {};
+    }
+    std::string first;
+    for (bool more = true; more;) {
+      std::string name;
+      if (!structure(&name)) {
+        return {};
+      }
+      if (++structures_ == 1U) {
+        first = name;
+      }
+      gap();
+      more = take(';');
+      if (more) {
+        space();
+        if (done()) {
+          break; // a trailing ';'
+        }
+      }
+    }
+    gap();
+    return done() ? first : std::string();
+  }
 
   static bool word_char(char c) {
     const auto u = static_cast<unsigned char>(c);
@@ -151,6 +161,7 @@ private:
       const std::string_view features =
           text_.substr(at_, close == std::string_view::npos ? std::string_view::npos : close - at_);
       at_ = close == std::string_view::npos ? text_.size() : close + 1;
+      open_ = open_ || features == "ANY";
       if (!features.empty()) {
         // Features separated by ',', a backslash taking the next character as it is; spaces may
         // lead a feature, none may be in one (GStreamer judges the space character only).
@@ -224,6 +235,7 @@ private:
       }
       space();
     }
+    open_ = open_ || peek() == '[' || peek() == '{';
     if (take('[')) {
       return items(']', type, true);
     }
@@ -426,6 +438,8 @@ private:
 
   std::string_view text_;
   std::size_t at_ = 0;
+  std::size_t structures_ = 0;
+  bool open_ = false; // a list, a range or the features ANY was read
 };
 
 } // namespace simaai::neat::pipeline_internal

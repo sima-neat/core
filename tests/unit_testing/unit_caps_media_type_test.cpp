@@ -4,7 +4,8 @@
 // GStreamer parses nothing (or ANY, EMPTY, NONE): for the caps strings Core's sources, tests and
 // docs use, every prefix of each (so every way a string can be cut short), and the malformed and
 // edge cases of GStreamer's grammar below. The reference is GStreamer's, so this process starts
-// GStreamer itself; it runs on no backend.
+// GStreamer itself; it runs on no backend. Whether the caps are fixed (CapsTextRead::fixed, which
+// InputOptions::caps_override must be) is compared with gst_caps_is_fixed for the same strings.
 
 #include "gst/GstInit.h"
 #include "pipeline/internal/CapsTextRead.h"
@@ -32,6 +33,15 @@ std::string gstreamer_media_type(const std::string& caps) {
   }
   gst_caps_unref(parsed);
   return out;
+}
+
+bool gstreamer_fixed(const std::string& caps) {
+  GstCaps* parsed = gst_caps_from_string(caps.c_str());
+  const bool fixed = parsed && gst_caps_is_fixed(parsed);
+  if (parsed) {
+    gst_caps_unref(parsed);
+  }
+  return fixed;
 }
 
 // Core's own caps strings (sources, tests, docs), the malformed ones included.
@@ -144,6 +154,15 @@ const std::vector<std::string> kEdges = {
     "video/x-raw,w=(int){1,a}",
     "video/x-raw,w={(int)1,(string)a}",
     "video/x-raw,w={1,{2,3}}",
+    "video/x-raw,w=<1,{2,3}>",
+    "video/x-raw,w=<1,2>",
+    "video/x-raw,w=<[1,2],3>",
+    "video/x-raw,w={1}",
+    "video/x-raw,format=(string){RGB,BGR}",
+    "video/x-raw(ANY),w=1",
+    "video/x-raw(ANY)",
+    "video/x-raw;bogus_value",
+    "bogus_value",
     "video/x-raw,w=< >",
     "video/x-raw,w=<1\\ >",
     "video/x-raw,w=[1,2]",
@@ -176,6 +195,9 @@ RUN_TEST("unit_caps_media_type_test", ([] {
                  simaai::neat::pipeline_internal::CapsTextRead::media_type(caps);
              require(gst == read,
                      "[" + caps + "]: GStreamer '" + gst + "', without it '" + read + "'");
+             const bool fixed = gstreamer_fixed(caps);
+             require(fixed == simaai::neat::pipeline_internal::CapsTextRead::fixed(caps),
+                     "[" + caps + "]: GStreamer finds it " + (fixed ? "" : "not ") + "fixed");
              named += gst.empty() ? 0U : 1U;
            }
            std::cout << "[same] " << cases.size() << " caps strings, " << named
