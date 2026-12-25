@@ -441,6 +441,9 @@ Graph pushes(const Graph& sender, const Graph* second = nullptr, bool rgb = fals
   InputOptions options;
   options.payload_type = PayloadType::Image;
   options.format = rgb ? FormatTag::RGB : FormatTag::NV12;
+  if (backend() == RunBackend::GStreamer) {
+    options.fps_n = 20; // the sender's: GStreamer converts no frames of an unstated rate to it
+  }
   const auto input = nodes::Input("frames", options);
   Graph g;
   g.connect(input, sender);
