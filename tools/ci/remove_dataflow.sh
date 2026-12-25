@@ -43,6 +43,10 @@ wheels() {  # venv<TAB>pyneat version, for each venv that has pyneat
 our_wheel() { [[ $(tr '_-' '..' <<<"$1") == *feature.neat.dataflow* ]]; }
 
 echo "remove_dataflow: machine ${RUNNER_NAME:-$(hostname)}, user $(id -un)"
+# A DevKit that dropped out of an earlier job says here whether it restarted, and what its kernel said last.
+echo "remove_dataflow: up since $(uptime -s 2>/dev/null || echo unknown); kernel log before this boot:"
+{ (as_root journalctl -k -b -1 -n 25 --no-pager -o short-iso) 2>/dev/null || true; } |
+  awk '/^remove_dataflow: FAILED/ {next} {print "  " $0; n++} END {if (!n) print "  (none kept)"}'
 before=$(present)
 echo "remove_dataflow: installed before (package, dpkg status, version):"
 if [[ -n "${before}" ]]; then sed 's/^/  /' <<<"${before}"; else echo "  (no neat-dataflow* or sima-neat* package)"; fi
