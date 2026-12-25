@@ -646,8 +646,10 @@ public:
     const std::shared_ptr<TensorBuffer> slot = result.tensors.front().storage;
     constexpr std::size_t kSmall = std::size_t{64} << 10U; // a copy is cheaper than the report
     const bool small = last && slot->size_bytes <= kSmall;
-    if (!small && free_results() >= 2U) {
-      return; // of all lent results the one pulled last saw two slots free beside them
+    // Of all the results that are lent at a time, the one pulled last saw a slot free beside the
+    // others. So a later call always gets one: from a result that is being copied, at the latest.
+    if (!small && free_results() > 0U) {
+      return;
     }
     if (const auto own = dataflow_device::copy_of_slot(*slot, small)) {
       for (Tensor& tensor : result.tensors) {

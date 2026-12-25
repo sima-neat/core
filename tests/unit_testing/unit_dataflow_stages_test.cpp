@@ -3,6 +3,7 @@
 //   heads    the box decode of heads the program made (A65 only, no device needed): pictures of
 //            four sizes, flat, shaped and pitched heads, in host and in device memory
 //   calls    the retained Runs: threads, mistakes, a Model that is gone, many picture sizes
+//   first    the first stage calls of new Models, made by several threads at once (MLA)
 //   keep     every result of Infer kept, and decoded afterwards (MLA)
 //   late     a call that timed out, and those behind it (Dataflow: GStreamer gives them its result)
 //   reuse    twenty calls in turn: the memory of their inputs and results, the last two kept
@@ -24,6 +25,7 @@
 #include <opencv2/core.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <deque>
@@ -31,6 +33,7 @@
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <latch>
 #include <random>
 #include <set>
 #include <string>
@@ -347,6 +350,36 @@ void reuse(const Model& model) {
           "Preproc's results lay at " + std::to_string(places.size()) + " places");
 }
 
+// The first stage calls of a new Model, made by four threads at once: a Model prepares its stages
+// in the first call that asks for them, and the others wait for all of it.
+void first_calls() {
+  const Tensor input = Tensor::from_vector(std::vector<std::int8_t>(std::size_t{640} * 640U * 3U),
+                                           {640, 640, 3}, TensorMemory::DSP);
+  const TensorList heads = make_heads(1, letterbox(1280, 720));
+  std::set<std::string> results[2];
+  for (int round = 0; round < 5; ++round) {
+    const Model model = make_model();
+    std::latch ready(4);
+    std::array<std::string, 4> why, got;
+    std::vector<std::jthread> threads;
+    for (std::size_t t = 0; t < why.size(); ++t) {
+      threads.emplace_back([&, t] {
+        ready.arrive_and_wait();
+        why[t] = error_of([&] {
+          got[t] = digest(t % 2U == 0U ? stages::MLA(TensorList{input}, model)
+                                       : stages::Postprocess(heads, model));
+        });
+      });
+    }
+    threads.clear(); // joins them
+    for (std::size_t t = 0; t < why.size(); ++t) {
+      require(why[t].empty(), "round " + std::to_string(round) + ": " + why[t]);
+      results[t % 2U].insert(got[t]);
+    }
+  }
+  require(results[0].size() == 1U && results[1].size() == 1U, "a first call gave another result");
+}
+
 // Every result of the MLA kept, by three threads at a time: more than one Run has room to lend. The
 // first ones are lent and the others copied: each keeps its bytes and its facts, and is decoded
 // like the first one, by the same Run.
@@ -617,6 +650,7 @@ int main(int argc, char** argv) {
     };
     row("heads", [&] { heads(model, ref); });
     row("calls", [&] { calls(model); });
+    row("first", first_calls);
     row("not_images", [&] { not_images(model); });
     row("chain", [&] { chain(model, ref); });
     row("regions", [&] { regions(ref); });
