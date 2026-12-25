@@ -848,6 +848,15 @@ std::string dataflow_usb_yuyv_caps(std::uint32_t width, std::uint32_t height, st
 std::int64_t dataflow_encoded_unit_duration(const simaai::dataflow::media::StreamDescription& d,
                                             EncodedSpec::Codec codec, std::int64_t otherwise);
 
+// Whether a source's encoded pictures state how long they last, which their decoded frames repeat:
+// not the Motion JPEG of a network camera (rtpjpegdepay, multipartdemux and jpegparse state none,
+// whatever rate the caps say); v4l2src gives a USB camera's its period.
+constexpr bool dataflow_picture_states_duration(DataflowCameraConfig::Codec codec,
+                                                DataflowCameraConfig::Bus bus) noexcept {
+  return codec != DataflowCameraConfig::Codec::Jpeg ||
+         (bus != DataflowCameraConfig::Bus::Rtsp && bus != DataflowCameraConfig::Bus::Http);
+}
+
 // The codec of an encoded pull's units (EncodedSpec), from the camera's.
 EncodedSpec::Codec dataflow_encoded_codec(DataflowCameraConfig::Codec codec) noexcept;
 

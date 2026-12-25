@@ -2987,6 +2987,14 @@ RUN_TEST(
                 "codecs: rtpjpegdepay's caps: " + caps(j, JPEG, -1, false));
         require(runtime::dataflow_encoded_unit_duration(j, JPEG, 7) == -1,
                 "codecs: a JPEG's duration (none, with an SDP rate too)");
+        // So a network camera's decoded Motion JPEG frames have none; a USB camera's and a file's
+        // have, and every H.264 frame.
+        using Bus = runtime::DataflowCameraConfig::Bus;
+        const auto states = runtime::dataflow_picture_states_duration;
+        require(!states(Codec::Jpeg, Bus::Rtsp) && !states(Codec::Jpeg, Bus::Http) &&
+                    states(Codec::Jpeg, Bus::Usb) && states(Codec::Jpeg, Bus::File) &&
+                    states(Codec::H264, Bus::Rtsp) && states(Codec::H265, Bus::Rtsp),
+                "codecs: whose decoded frames have a duration");
         // A USB camera's JPEG pictures: GStreamer's UsbCameraInput caps of a webcam's 1280x720
         // MJPEG mode (v4l2src's fields behind its capsfilter), and with no colorimetry stated.
         const std::string usb = runtime::dataflow_usb_jpeg_caps(1280, 720, 30, 1, "2:4:7:1");

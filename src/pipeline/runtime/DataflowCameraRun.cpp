@@ -1516,6 +1516,12 @@ const char* dataflow_encoded_media_type(EncodedSpec::Codec codec) noexcept {
 
 std::int64_t dataflow_camera_frame_duration(const DataflowCameraRun& run,
                                             std::uint32_t camera) noexcept {
+  if (!run.cameras.empty()) {
+    const DataflowCameraCodec& of = run.cameras[camera < run.cameras.size() ? camera : 0U];
+    if (!dataflow_picture_states_duration(of.codec, of.bus)) {
+      return -1;
+    }
+  }
   const std::uint32_t milli =
       camera < run.chains.size() ? run.chains[camera].framerate_milli : run.framerate_milli;
   return milli == 0U ? -1 : static_cast<std::int64_t>(1'000'000'000'000ULL / milli);

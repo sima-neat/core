@@ -141,6 +141,16 @@ std::string facts(const Sample& sample) {
          sample.caps_string;
 }
 
+// multipartdemux and jpegparse give a picture no duration, so its frame has none, whatever the rate
+// in its caps says.
+void lasts_unknown(const Sample& sample, const std::string& row) {
+  require(sample.duration_ns == -1, row + ": lasts " + std::to_string(sample.duration_ns));
+  if (sima_test::on_dataflow()) {
+    const auto media = frame_of(sample).metadata().media;
+    require(media && media->duration_ns == -1, row + ": the Tensor's duration");
+  }
+}
+
 PullStatus pull(Run& run, const std::string& output, Sample& sample, PullError& error) {
   return output.empty() ? run.pull(kSoon, sample, &error) : run.pull(output, kSoon, sample, &error);
 }
@@ -162,6 +172,7 @@ int to_the_end(Run& run, int last, const std::string& row, std::chrono::millisec
     const int number = number_of(sample);
     require(sima_test::on_dataflow() ? number > before : number == before + 1,
             row + ": picture " + std::to_string(number) + " behind " + std::to_string(before));
+    lasts_unknown(sample, row);
     if (sima_test::on_dataflow()) {
       const Stamp& stamp = frame_of(sample).stamp();
       require(sample.pts_ns > time && stamp.source_time.ns == sample.pts_ns &&
@@ -213,6 +224,7 @@ void streams(sima_test::Reference& reference) {
     require(pull(run, "", sample, error) == PullStatus::Ok, std::string(name) + error.message);
     require(sima_test::keeps_device_memory(frame_of(sample)),
             std::string(name) + ": the decoder's memory");
+    lasts_unknown(sample, name);
     reference.equal(name, facts(sample));
     int before = number_of(sample);
     sample = {};

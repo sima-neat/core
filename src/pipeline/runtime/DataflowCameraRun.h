@@ -297,7 +297,7 @@ std::string dataflow_camera_caps(const DataflowCameraRun& run,
 // cases.
 const char* dataflow_encoded_media_type(EncodedSpec::Codec codec) noexcept;
 // A frame's duration from the frame rate of camera `camera` (kMerged: the run's own), ns; -1 when
-// no rate is known.
+// no rate is known or its pictures state none (dataflow_picture_states_duration).
 std::int64_t
 dataflow_camera_frame_duration(const DataflowCameraRun& run,
                                std::uint32_t camera = DataflowCameraRun::kMerged) noexcept;
