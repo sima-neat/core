@@ -67,6 +67,10 @@ Release notes for the SiMa.ai Neat Library.
 
 - `VideoInputGroup` reads the H.264 video of an MP4 or MOV file on the Dataflow backend. Every picture reaches your `Output` or model once, in display order, however slowly you pull, unless you ask for the newest one with `OutputOptions::Latest()` or a `KeepLatest` queue; then the pull ends with `Closed` and `io.source_ended`. `Graph::build` used to refuse it. A file that the decoder cannot take (another codec, 10-bit video) is refused at `Graph::build` with the `ffmpeg` command that makes one it can. To read another container, copy its video into an MP4 file: `ffmpeg -i input -c copy output.mp4`.
 
+### HTTP cameras on the Dataflow backend {#v070-dataflow-http-cameras}
+
+- `HttpMjpegDecodedInput` reads an HTTP or HTTPS Motion JPEG camera on the Dataflow backend. The newest picture goes on, so a slow model never holds the camera back. `Graph::build` used to refuse it. A camera that does not answer, a login that is rejected, or an address that is no multipart stream fails `Graph::build` with what to check. `header_capture` and the options that add a GStreamer converter still need the GStreamer backend. See [Nodes and node groups](/develop-apps/development-workflow/node).
+
 ### Deprecations {#v070-deprecations}
 
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.

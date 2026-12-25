@@ -355,6 +355,14 @@ For HTTP multipart MJPEG, use `HttpMjpegDecodedInput(...)`. HTTP multipart
 MJPEG is not RTP, so it uses `HttpSource -> MultipartJpegDemux -> JpegParse ->
 SimaDecode(MJPEG)` rather than RTSP depacketization.
 
+On the Dataflow backend the newest picture goes on to the decoder, so a slow
+model never holds the camera back, and each frame carries the time at which its
+picture arrived. `timeout_seconds` bounds each attempt to connect and each
+silence, and `retries` counts further attempts at `Graph::build`. A camera that
+is lost while the graph runs ends its output with `Error` and `io.open`. This
+backend refuses `header_capture`, `use_videoconvert`, `use_videoscale`,
+`use_videorate`, and `extra_fragment`.
+
 
 ## Source-owned and sink groups
 
@@ -367,7 +375,7 @@ Use source-owned groups when the graph should read media by itself. Build those 
 | Live MIPI/libcamera camera | `nodes::CameraInput(...)` / `pyneat.nodes.camera_input(...)` | `width`, `height`, `framerate_num`, `format`; optional `camera_name` | `allow_cpu_fallback`, queue fields, `buffer_name` |
 | Live RTSP encoded H.264, H.265, or MJPEG stream | `nodes::groups::RtspEncodedInput(...)` / `pyneat.groups.rtsp_encoded_input(...)` | `url`, `codec` when not H.264 | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, RTP payload type |
 | Live RTSP decoded H.264, H.265, or MJPEG stream | `nodes::groups::RtspDecodedInput(...)` / `pyneat.groups.rtsp_decoded_input(...)` | `url`, `codec` when not H.264 | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, decoded width/height, `out_format`, `output_caps` |
-| HTTP multipart MJPEG stream | `nodes::groups::HttpMjpegDecodedInput(...)` / `pyneat.groups.http_mjpeg_decoded_input(...)` | `url`, `source_fps` | `out_format`, `decoder_next_element`, decoded width/height/FPS, `output_caps` |
+| HTTP multipart MJPEG stream (on both backends) | `nodes::groups::HttpMjpegDecodedInput(...)` / `pyneat.groups.http_mjpeg_decoded_input(...)` | `url`, `source_fps` | `out_format`, `decoder_next_element`, decoded width/height/FPS, `output_caps` |
 | Raw or encoded H.264/H.265/MJPEG video output | `nodes::groups::VideoSender(...)` / `pyneat.groups.video_sender(...)` | `VideoSenderOptions::FromRaw(encode_options)` or `Passthrough(codec)` | `host`, `channel`, `video_port_base`, encoder/RTP options |
 | RTP/H.264 over UDP output | `nodes::groups::UdpH264OutputGroup(...)` / `pyneat.groups.udp_h264_output_group(...)` | destination host/port when the defaults are not right | `h264_caps`, `payload_type`, `config_interval` |
 

@@ -67,6 +67,10 @@ SiMa.ai Neat Library のリリースノート。
 
 - `VideoInputGroup` は、Dataflow バックエンドで MP4 または MOV ファイルの H.264 ビデオを読み取ります。どれだけゆっくり pull しても、すべての画像が表示順に 1 回ずつ `Output` またはモデルに届きます（`OutputOptions::Latest()` または `KeepLatest` のキューで最新の画像だけを求めた場合を除きます）。その後、pull は `Closed` と `io.source_ended` で終わります。以前は `Graph::build` がこれを拒否していました。デコーダーが扱えないファイル（別のコーデック、10 ビットビデオ）は `Graph::build` で拒否され、扱えるファイルを作る `ffmpeg` コマンドが示されます。別のコンテナーを読み取るには、そのビデオを MP4 ファイルにコピーします：`ffmpeg -i input -c copy output.mp4`。
 
+### Dataflow バックエンドでの HTTP カメラ {#v070-dataflow-http-cameras}
+
+- `HttpMjpegDecodedInput` は、Dataflow バックエンドで HTTP または HTTPS の Motion JPEG カメラを読み取ります。最新の画像が渡されるため、遅いモデルがカメラを待たせることはありません。以前は `Graph::build` がこれを拒否していました。応答しないカメラ、拒否されたログイン、マルチパートストリームではないアドレスは、確認すべき内容とともに `Graph::build` で失敗します。`header_capture` と、GStreamer のコンバーターを追加するオプションには、引き続き GStreamer バックエンドが必要です。[ノードとノードグループ](/develop-apps/development-workflow/node)を参照してください。
+
 ### 非推奨 {#v070-deprecations}
 
 - C++ と PyNeat の `RunAdvancedOptions::prepare_output_cpu_visible` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。出力テンソルのマッピング時に、Core が CPU からのアクセスに必要な同期を行います。

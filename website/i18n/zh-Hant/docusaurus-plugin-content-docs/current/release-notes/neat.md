@@ -67,6 +67,10 @@ SiMa.ai Neat Library 的版本資訊。
 
 - `VideoInputGroup` 會在 Dataflow 後端讀取 MP4 或 MOV 檔案中的 H.264 視訊。無論您 pull 得多慢，每張畫面都會依顯示順序送達您的 `Output` 或模型一次，除非您以 `OutputOptions::Latest()` 或 `KeepLatest` 佇列只要求最新的畫面；之後 pull 會以 `Closed` 與 `io.source_ended` 結束。以往 `Graph::build` 會拒絕它。解碼器無法處理的檔案（其他編解碼器、10 位元視訊）會在 `Graph::build` 時被拒絕，並附上可產生合用檔案的 `ffmpeg` 命令。若要讀取其他容器，請將其視訊複製到 MP4 檔案：`ffmpeg -i input -c copy output.mp4`。
 
+### Dataflow 後端的 HTTP 攝影機 {#v070-dataflow-http-cameras}
+
+- `HttpMjpegDecodedInput` 會在 Dataflow 後端讀取 HTTP 或 HTTPS Motion JPEG 攝影機。送出的是最新的畫面，因此緩慢的模型絕不會拖住攝影機。以往 `Graph::build` 會拒絕它。攝影機沒有回應、登入遭拒，或位址不是多部分串流時，`Graph::build` 會失敗並說明應檢查的項目。`header_capture` 以及會加入 GStreamer 轉換器的選項仍需要 GStreamer 後端。請參閱[節點與節點群組](/develop-apps/development-workflow/node)。
+
 ### 棄用項目 {#v070-deprecations}
 
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。

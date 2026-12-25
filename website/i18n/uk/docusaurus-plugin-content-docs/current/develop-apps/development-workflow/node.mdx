@@ -302,6 +302,8 @@ graph.add(pyneat.nodes.output("frames"))
 Для HTTP multipart MJPEG використовуйте `HttpMjpegDecodedInput(...)`. HTTP multipart MJPEG не є RTP, тому використовується `HttpSource -> MultipartJpegDemux -> JpegParse ->
 SimaDecode(MJPEG)` замість депакетизації RTSP.
 
+На бекенді Dataflow до декодера передається найновіше зображення, тому повільна модель ніколи не затримує камеру, а кожен кадр містить час, коли надійшло його зображення. `timeout_seconds` обмежує кожну спробу з'єднання та кожну паузу без даних, а `retries` задає кількість додаткових спроб у `Graph::build`. Вихід камери, втраченої під час роботи графа, завершується з `Error` та `io.open`. Цей бекенд відхиляє `header_capture`, `use_videoconvert`, `use_videoscale`, `use_videorate` та `extra_fragment`.
+
 
 ## Групи з власним джерелом і групи-приймачі
 
@@ -314,7 +316,7 @@ SimaDecode(MJPEG)` замість депакетизації RTSP.
 | Камера MIPI/libcamera реального часу | `nodes::CameraInput(...)` / `pyneat.nodes.camera_input(...)` | `width`, `height`, `framerate_num`, `format`; необов’язково `camera_name` | `allow_cpu_fallback`, поля черги, `buffer_name` |
 | Закодований потік RTSP H.264, H.265 або MJPEG реального часу | `nodes::groups::RtspEncodedInput(...)` / `pyneat.groups.rtsp_encoded_input(...)` | `url`, `codec`, якщо не H.264 | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, тип корисних даних RTP |
 | Декодований потік RTSP H.264, H.265 або MJPEG реального часу | `nodes::groups::RtspDecodedInput(...)` / `pyneat.groups.rtsp_decoded_input(...)` | `url`, `codec`, якщо не H.264 | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, декодовані ширина/висота, `out_format`, `output_caps` |
-| Потік HTTP multipart MJPEG | `nodes::groups::HttpMjpegDecodedInput(...)` / `pyneat.groups.http_mjpeg_decoded_input(...)` | `url`, `source_fps` | `out_format`, `decoder_next_element`, декодовані ширина/висота/FPS, `output_caps` |
+| Потік HTTP multipart MJPEG (на обох бекендах) | `nodes::groups::HttpMjpegDecodedInput(...)` / `pyneat.groups.http_mjpeg_decoded_input(...)` | `url`, `source_fps` | `out_format`, `decoder_next_element`, декодовані ширина/висота/FPS, `output_caps` |
 | Вихід сирого або закодованого відео H.264/H.265/MJPEG | `nodes::groups::VideoSender(...)` / `pyneat.groups.video_sender(...)` | `VideoSenderOptions::FromRaw(encode_options)` або `Passthrough(codec)` | `host`, `channel`, `video_port_base`, параметри енкодера/RTP |
 | Вихід RTP/H.264 через UDP | `nodes::groups::UdpH264OutputGroup(...)` / `pyneat.groups.udp_h264_output_group(...)` | цільовий хост/порт, коли значення за замовчуванням не підходять | `h264_caps`, `payload_type`, `config_interval` |
 
