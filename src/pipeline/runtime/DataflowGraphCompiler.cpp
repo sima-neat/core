@@ -594,7 +594,7 @@ Qualification qualify(const DataflowGraphView& view) {
     return q;
   }
   const std::size_t n = view.vertices.size();
-  enum class Kind { None, In, Out, Fragment, Camera, Queue, Sender };
+  enum class Kind { None, In, Out, Fragment, Camera, Caps, Queue, Sender };
   std::vector<Kind> kind(n, Kind::None);
   std::vector<std::size_t> fragments;
   // A camera graph: its source and the nodes of the chain behind it (DataflowMediaSource.h).
@@ -623,24 +623,35 @@ Qualification qualify(const DataflowGraphView& view) {
     const OverflowPolicy policy = nodes_internal::queue_of(*view.vertices[queue])->overflow_policy;
     return policy == OverflowPolicy::KeepLatest || policy == OverflowPolicy::DropIncoming;
   };
-  // The frames of the camera chain a vertex is in: its decoder's, up the edges into it (NV12
-  // when no decoder is above it).
-  const auto chain_frames = [&view](std::size_t vertex) -> std::string_view {
-    for (std::size_t hops = 0; hops < view.vertices.size(); ++hops) {
-      const auto in = std::find_if(view.edges.begin(), view.edges.end(),
-                                   [vertex](const auto& edge) { return edge.to == vertex; });
-      if (in == view.edges.end()) {
+  // The decoder (or the CameraInput) above a vertex, up the edges into it; n when there is none.
+  // `right_behind`: with nothing but connections between the two, and no other node into them.
+  const auto decoder_above = [&view, n](std::size_t vertex, bool right_behind) {
+    for (std::size_t hops = 0; hops < n; ++hops) {
+      const auto into = [vertex](const auto& edge) { return edge.to == vertex; };
+      const auto in = std::find_if(view.edges.begin(), view.edges.end(), into);
+      if (in == view.edges.end() ||
+          (right_behind && std::count_if(in, view.edges.end(), into) != 1)) {
         break;
       }
       vertex = in->from;
-      const std::shared_ptr<Node>& above = view.vertices[vertex];
+      const Node* const above = view.vertices[vertex].get();
       if (above && (dataflow_camera_node(*above) == DataflowCameraNode::Decoder ||
                     above->kind() == "CameraInput")) {
-        return dataflow_camera_frames(*above);
+        return vertex;
+      }
+      if (right_behind && !dynamic_cast<const Input*>(above) &&
+          !dynamic_cast<const Output*>(above)) {
+        break;
       }
     }
-    return "NV12";
+    return n;
   };
+  // The frames of the camera chain a vertex is in: its decoder's (NV12 when it has none).
+  const auto chain_frames = [&](std::size_t vertex) -> std::string_view {
+    const std::size_t decoder = decoder_above(vertex, /*right_behind=*/false);
+    return decoder < n ? dataflow_camera_frames(*view.vertices[decoder]) : "NV12";
+  };
+  std::vector<std::size_t> caps_behind(n, kNoCameraVertex); // a decoder's (CameraChain::caps)
   for (std::size_t vertex = 0; vertex < n; ++vertex) {
     const auto& node = view.vertices[vertex];
     if (!node || sending[vertex]) {
@@ -674,6 +685,13 @@ Qualification qualify(const DataflowGraphView& view) {
       if (dataflow_camera_node(*node) == DataflowCameraNode::Source) {
         sources.push_back(vertex);
       }
+    } else if (const std::size_t decoder = camera && dataflow_camera_caps(*node)
+                                               ? decoder_above(vertex, /*right_behind=*/true)
+                                               : n;
+               decoder < n && view.vertices[decoder]->kind() != "CameraInput" &&
+               caps_behind[decoder] == kNoCameraVertex) {
+      kind[vertex] = Kind::Caps;
+      caps_behind[decoder] = vertex;
     } else if (std::string fact =
                    camera ? dataflow_camera_node_fact(*node, chain_frames(vertex)) : std::string();
                !fact.empty()) {
@@ -724,7 +742,7 @@ Qualification qualify(const DataflowGraphView& view) {
   for (std::size_t vertex = 0; vertex < n; ++vertex) {
     elide[vertex] = (kind[vertex] == Kind::In && explicit_in[vertex] > 0U) ||
                     (kind[vertex] == Kind::Out && explicit_out[vertex] > 0U) ||
-                    kind[vertex] == Kind::Queue;
+                    kind[vertex] == Kind::Queue || kind[vertex] == Kind::Caps;
     if (elide[vertex]) {
       continue;
     }
@@ -884,9 +902,11 @@ Qualification qualify(const DataflowGraphView& view) {
     if (path.match == kNoMatch && !endpoint_name(to).empty()) {
       path.name = endpoint_name(to);
     }
+    if (kind[to] == Kind::Queue || kind[to] == Kind::Caps) {
+      path.name.clear(); // a branch from here is this node's, as on GStreamer
+    }
     if (kind[to] == Kind::Queue) {
       path.queues.push_back(view.vertices[to]);
-      path.name.clear(); // a branch from here is the Queue's, as on GStreamer
     }
     visiting[to] = true;
     for (const std::size_t next : outgoing[to]) {
@@ -1561,6 +1581,7 @@ Qualification qualify(const DataflowGraphView& view) {
         } else if (role == DataflowCameraNode::Decoder) {
           at = At::Decoded;
           chain.decoder = next;
+          chain.caps = caps_behind[next];
         }
         vertex = next;
       }
@@ -2165,6 +2186,10 @@ std::optional<DataflowCameraConfig> plan_camera_chain(const DataflowGraphView& v
   std::optional<DataflowCameraConfig> camera =
       plan_dataflow_camera(nodes, chain.nodes, view.element_prefix, view.element_suffix, why);
   if (!camera) {
+    return std::nullopt;
+  }
+  if (chain.caps != kNoCameraVertex &&
+      !state_dataflow_camera_caps(*view.vertices[chain.caps], *camera, why)) {
     return std::nullopt;
   }
   if (chain.frames_queue != kNoCameraVertex) {

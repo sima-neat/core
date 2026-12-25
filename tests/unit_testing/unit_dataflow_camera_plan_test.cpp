@@ -15,7 +15,12 @@
 //              Output, H264Depacketize then H264ParseAu(-1) to an Output; an encoded chain of
 //              H.265 or Motion JPEG (no decoder) refused
 //   nodes      the GStreamer-only nodes RtspDecodedInputOptions adds (videoconvert, videoscale,
-//              videorate, a caps filter, a fragment)
+//              videorate, a fragment)
+//   caps       a caps filter right behind the decoder (output_caps, or a CapsRaw of the program's,
+//              behind a graphs::Branch of the units too) carried, also in front of a Queue, each
+//              value stated or left open and of any memory; one that asks for another format than
+//              the decoder's, a second one, one behind a Queue, behind a CameraInput, in front of
+//              the decoder or behind a converter refused
 //   codecs     H.265 and Motion JPEG chains (NV12; Motion JPEG NV16) carried; H.265 NV16,
 //              Motion JPEG I420, a video conversion behind an NV16 decoder, a
 //              SimaDecode of single JPEG images, a decoder or parser of another codec than the
@@ -64,6 +69,7 @@
 //              and their joined debug frames go on to the camera
 #include "graphs/Fragments.h"
 #include "model/Model.h"
+#include "nodes/common/Caps.h"
 #include "nodes/common/JpegParse.h"
 #include "nodes/io/CameraInput.h"
 #include "nodes/common/Output.h"
@@ -824,17 +830,113 @@ void node_rows() {
           "it changes the frame rate with GStreamer's videorate "
           "(RtspDecodedInputOptions::use_videorate adds it), " +
               as_they_are);
-  RtspDecodedInputOptions caps = options();
-  caps.output_caps.enable = true;
-  refused("nodes: output_caps", decoded(caps), error_codes::kPipelineShape, "node CapsRaw",
-          "it is a GStreamer caps filter on the decoded frames "
-          "(RtspDecodedInputOptions::output_caps adds it, and use_videorate), " +
-              as_they_are);
   RtspDecodedInputOptions fragment = options();
   fragment.extra_fragment = "identity";
   refused("nodes: extra_fragment", decoded(fragment), error_codes::kPipelineShape,
           "node CustomNode 'identity'",
           "it is a GStreamer fragment (RtspDecodedInputOptions::extra_fragment adds it)");
+}
+
+// `chain` of nodes, then an Output.
+Graph chained(const std::vector<std::shared_ptr<Node>>& chain) {
+  Graph g;
+  for (const std::shared_ptr<Node>& node : chain) {
+    g.add(node);
+  }
+  g.add(nodes::Output());
+  return g;
+}
+
+// A caps filter right behind the decoder: carried, its format compared here; its size and rate are
+// compared once the camera has said its own (unit_dataflow_camera_open_test).
+void caps_rows() {
+  const std::string filter = "it is a GStreamer caps filter on the decoded frames "
+                             "(RtspDecodedInputOptions::output_caps adds it, and use_videorate), "
+                             "and the backend hands on the decoder's NV12 frames as they are";
+  const auto with_caps = [](FormatSpec format, int width, int height, int fps,
+                            CapsMemory memory = CapsMemory::Any) {
+    RtspDecodedInputOptions o = options();
+    o.output_caps.enable = true;
+    o.output_caps.format = format;
+    o.output_caps.width = width;
+    o.output_caps.height = height;
+    o.output_caps.fps = fps;
+    o.output_caps.memory = memory;
+    return o;
+  };
+  const auto chain = [](std::vector<std::shared_ptr<Node>> behind) {
+    std::vector<std::shared_ptr<Node>> nodes{nodes::RTSPInput(camera().url()),
+                                             nodes::H264Depacketize(), nodes::SimaDecode()};
+    nodes.insert(nodes.end(), behind.begin(), behind.end());
+    return chained(nodes);
+  };
+  carried("caps: output_caps, its format alone", decoded(with_caps(FormatTag::NV12, -1, -1, -1)));
+  carried("caps: output_caps, every value",
+          decoded(with_caps(FormatTag::NV12, 1280, 720, 30, CapsMemory::SystemMemory)));
+  {
+    RtspDecodedInputOptions o = with_caps(FormatTag::NV16, -1, -1, -1);
+    o.codec = RtspCodec::MJPEG;
+    o.out_format = FormatTag::NV16;
+    carried("caps: output_caps NV16 behind an NV16 decoder", decoded(o));
+    o.output_caps.format = FormatTag::NV12;
+    refused("caps: output_caps NV12 behind an NV16 decoder", decoded(o), error_codes::kMediaCaps,
+            "option format = NV12 of node CapsRaw (RtspDecodedInputOptions::output_caps)",
+            "it asks for NV12 frames, and the backend hands on the decoder's NV16 frames as they "
+            "are");
+  }
+  refused("caps: output_caps I420", decoded(with_caps(FormatTag::I420, 1280, 720, 30)),
+          error_codes::kMediaCaps,
+          "option format = I420 of node CapsRaw (RtspDecodedInputOptions::output_caps)",
+          "it asks for I420 frames, and the backend hands on the decoder's NV12 frames as they "
+          "are");
+  carried("caps: a CapsRaw of the program's", chain({nodes::CapsRaw("NV12", 1280, 720)}));
+  carried("caps: a CapsRaw in front of a Queue",
+          chain({nodes::CapsRaw("NV12", 1280),
+                 nodes::Queue(QueueOptions{1, OverflowPolicy::KeepLatest})}));
+  // A branch of the units into the program's own decoder and filter, the other branch encoded.
+  const auto branch = [](const std::string& format) {
+    nodes::groups::RtspEncodedInputOptions o;
+    o.url = camera().url();
+    o.source_fps = 30;
+    Graph units("units");
+    units.add(nodes::Input("units"));
+    units.add(nodes::Output("units_out"));
+    Graph frames("decode");
+    frames.add(nodes::Input("decode"));
+    frames.add(nodes::SimaDecode());
+    frames.add(nodes::CapsRaw(format, 1280, 720, 30));
+    frames.add(nodes::Output("frames"));
+    Graph split = graphs::Branch("encoded", {"units", "decode"});
+    Graph g;
+    g.connect(nodes::groups::RtspEncodedInput(o), split);
+    g.connect(split, units);
+    g.connect(split, frames);
+    return g;
+  };
+  carried("caps: behind a decoder on a Branch of the units", branch("NV12"));
+  refused("caps: I420 behind a decoder on a Branch of the units", branch("I420"),
+          error_codes::kMediaCaps,
+          "option format = I420 of node CapsRaw (RtspDecodedInputOptions::output_caps)",
+          "it asks for I420 frames, and the backend hands on the decoder's NV12 frames as they "
+          "are");
+  refused("caps: a second CapsRaw", chain({nodes::CapsRaw("NV12"), nodes::CapsRaw("NV12", 1280)}),
+          error_codes::kPipelineShape, "node CapsRaw", filter);
+  refused("caps: a CapsRaw behind a Queue", chain({nodes::Queue(), nodes::CapsRaw("NV12")}),
+          error_codes::kPipelineShape, "node CapsRaw", filter);
+  refused("caps: a CapsRaw in front of the decoder",
+          chained({nodes::RTSPInput(camera().url()), nodes::H264Depacketize(),
+                   nodes::CapsRaw("NV12"), nodes::SimaDecode()}),
+          error_codes::kPipelineShape, "node CapsRaw", filter);
+  refused("caps: a CapsRaw behind a USB CameraInput",
+          chained({nodes::CameraInput(CameraInputOptions{}), nodes::CapsRaw("NV12")}),
+          error_codes::kPipelineShape, "node CapsRaw", filter);
+  RtspDecodedInputOptions scale = with_caps(FormatTag::NV12, 640, 360, -1);
+  scale.use_videoscale = true;
+  refused("caps: use_videoscale and output_caps", decoded(scale), error_codes::kPipelineShape,
+          "node VideoScale",
+          "it scales the decoded frames with GStreamer's videoscale "
+          "(RtspDecodedInputOptions::use_videoscale adds it), and the backend hands on the "
+          "decoder's NV12 frames as they are");
 }
 
 // The other codecs' chains (step B): RtspDecodedInput's H.265 and Motion JPEG chains, NV12 and, for
@@ -1887,6 +1989,7 @@ int main(int argc, char** argv) {
     pushed_rows();
     total_rows();
     node_rows();
+    caps_rows();
     codec_rows();
     option_rows();
     accepted();

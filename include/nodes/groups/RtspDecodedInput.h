@@ -63,7 +63,9 @@ struct RtspDecodedInputOptions {
   bool use_videoconvert = false; ///< Insert `videoconvert` after decode for format adaptation.
   bool use_videoscale = false;   ///< Insert `videoscale` after decode for resolution adaptation.
 
-  /// Optional explicit output caps applied at the group's tail.
+  /// Optional explicit output caps applied at the group's tail. On the Dataflow backend a check
+  /// that converts nothing: another format, another size or an `fps` one or more away from the
+  /// stream's is `misconfig.media_caps` once the camera has answered (the format at the build).
   struct OutputCaps {
     bool enable = false;                 ///< If false, no caps filter is inserted.
     FormatSpec format = FormatTag::NV12; ///< Pixel format the group should advertise.

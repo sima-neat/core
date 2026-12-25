@@ -841,12 +841,16 @@ struct ComponentPlan {
           where, {error_codes::kOptionOutOfRange, "node " + camera.decoder_text,
                   "it is fed pushed units, which this backend does not carry yet"});
     }
-    if (const std::string size =
-            dataflow_camera_size_check(camera, descriptions[k].width, descriptions[k].height);
-        !size.empty()) {
-      pipeline_internal::error_util::throw_session_error(error_codes::kMediaCaps,
-                                                         std::string(where) + ": " + size + ".", {},
-                                                         kDataflowCameraSizeHint);
+    const DataflowStreamDescription& d = descriptions[k];
+    std::string wrong = dataflow_camera_size_check(camera, d.width, d.height);
+    const char* const hint = wrong.empty() ? kDataflowCameraRateHint : kDataflowCameraSizeHint;
+    // A late camera has not said its rate: its description is another camera's.
+    if (wrong.empty() && !is_late(k)) {
+      wrong = dataflow_camera_rate_check(camera, d.framerate_milli);
+    }
+    if (!wrong.empty()) {
+      pipeline_internal::error_util::throw_session_error(
+          error_codes::kMediaCaps, std::string(where) + ": " + wrong + ".", {}, hint);
     }
   }
 

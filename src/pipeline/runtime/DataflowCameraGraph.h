@@ -42,7 +42,9 @@ struct CameraChain {
   std::vector<std::size_t> nodes;
   std::size_t parser = kNoCameraVertex;  ///< H264Parse / H264ParseAu: its options are read
   std::size_t decoder = kNoCameraVertex; ///< SimaDecode / H264Decode; none: the chain ends encoded
-  /// The one Queue right behind the decoder, which decides what happens to its frames;
+  /// The CapsRaw right behind the decoder: a check of its frames, and no part of the Session.
+  std::size_t caps = kNoCameraVertex;
+  /// The one Queue behind the decoder, which decides what happens to its frames;
   /// decoded chains only.
   std::size_t frames_queue = kNoCameraVertex;
   std::vector<std::size_t> unit_outputs;  ///< Outputs fed from the units, before parser and decoder

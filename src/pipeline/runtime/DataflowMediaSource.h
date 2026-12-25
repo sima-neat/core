@@ -42,6 +42,7 @@
 namespace simaai::neat {
 class RTSPInput;
 struct CameraInputOptions;
+struct OutputSpec;
 } // namespace simaai::neat
 
 namespace simaai::neat::runtime {
@@ -67,6 +68,10 @@ DataflowCameraNode dataflow_camera_node(const Node& node);
 // caps filter, a GStreamer fragment), naming the chain's `frames` (dataflow_camera_frames of its
 // decoder); empty for any other node.
 std::string dataflow_camera_node_fact(const Node& node, std::string_view frames);
+
+// What a CapsRaw states, each value it leaves open as OutputSpec's default; nullopt for another
+// node, and for the CapsRaw of a loaded Graph (Graph::load), which knows only its fragment.
+std::optional<OutputSpec> dataflow_camera_caps(const Node& node);
 
 // The frames a camera chain's decoder node gives: "NV16" for a Motion JPEG SimaDecode with
 // out_format = NV16 (a 4:2:2 camera) or a USB CameraInput of format "NV16", "YUYV" for a USB
@@ -159,8 +164,12 @@ struct DataflowCameraConfig {
   int stated_width = 0;
   int stated_height = 0;
   std::string stated_by;
-  /// The frame rate the options state (the decoder's dec_fps, else H264Depacketize's h264_fps),
-  /// for the caps text of a pulled frame; 0 when none.
+  /// What the CapsRaw behind the decoder states (0 or below: nothing), for check_camera.
+  int caps_width = 0;
+  int caps_height = 0;
+  int caps_fps = 0;
+  /// The frame rate the options state (the decoder's dec_fps, else H264Depacketize's h264_fps,
+  /// else caps_fps), for the caps text of a pulled frame; 0 when none.
   int stated_fps = 0;
   /// A local camera's frame rate as its options ask it (framerate_num / framerate_den), for the
   /// caps text (that fraction) and each frame's duration; 0 / 0 for an IP camera.
@@ -240,6 +249,11 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
                      std::span<const std::size_t> vertices, const std::string& prefix,
                      const std::string& suffix, pipeline_internal::DataflowNotCarried* why);
 
+// Takes what `caps`, the CapsRaw right behind the decoder of `camera`, states into it. False and
+// `why` for another format than the decoder's; the frames are in its memory either way.
+bool state_dataflow_camera_caps(const Node& caps, DataflowCameraConfig& camera,
+                                pipeline_internal::DataflowNotCarried* why);
+
 // How a camera's pulled frames name themselves when not by their stream's name (DataflowCameraRun::
 // Chain). GStreamer stamps the frames of a CameraInput (a MIPI camera's, a USB camera's YUYV
 // frames) at its source with the node's buffer name and no stream id, and its pull reads
@@ -273,6 +287,13 @@ std::string dataflow_camera_size_check(const DataflowCameraConfig& camera, std::
                                        std::uint32_t height);
 inline constexpr const char* kDataflowCameraSizeHint =
     "State the camera's own frame size in the options, or none: the frames keep the camera's size.";
+// The same for the frame rate of the CapsRaw behind the decoder, a whole number: any that is less
+// than 1 from `framerate_milli` (0: the stream states none, and every rate is right).
+std::string dataflow_camera_rate_check(const DataflowCameraConfig& camera,
+                                       std::uint32_t framerate_milli);
+inline constexpr const char* kDataflowCameraRateHint =
+    "State the camera's own rate as a whole number (30 for 30000/1001), or none: the frames keep "
+    "the camera's rate.";
 
 // What run_to_json and the run exports draw of a camera Run's topology (the plan GStreamer's build
 // compiles for the Graph) names the source without its credentials: each RTSPInput of `plan` is

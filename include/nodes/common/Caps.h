@@ -33,6 +33,8 @@ Custom(std::string fragment, simaai::neat::InputRole role = simaai::neat::InputR
 
 /**
  * @brief Generic caps filter — pin a format / dimensions / fps / memory at this point.
+ * On the Dataflow backend: right behind a camera's decoder, a check of its frames, as
+ * `RtspDecodedInputOptions::output_caps`.
  * @param format Caps `format` string (e.g., `"NV12"`, `"RGB"`).
  * @param width  Width in pixels, or `-1` to leave unconstrained.
  * @param height Height in pixels, or `-1` to leave unconstrained.
