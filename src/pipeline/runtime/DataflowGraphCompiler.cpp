@@ -27,7 +27,6 @@
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/graph/internal/GraphBuildInternal.h"
-#include "pipeline/internal/CredentialRedaction.h"
 #include "pipeline/internal/DataflowNotCarried.h"
 #include "pipeline/internal/InputPolicy.h"
 #include "pipeline/internal/InputRouteProcessor.h"
@@ -346,7 +345,7 @@ using pipeline_internal::DataflowNotCarried;
 // credentials in it never reach a refusal (`user:password@` becomes `<redacted>@`, as
 // GStreamer's errors print a source).
 std::string node_text(const Node& node) {
-  const std::string label = pipeline_internal::redact_gst_credentials(node.user_label());
+  const std::string label = dataflow_node_label(node);
   // A VideoSender's first node has a kind of its own; the program placed the sender.
   const std::string kind =
       node.kind().starts_with("VideoSenderRawIngress") ? "VideoSender" : node.kind();
@@ -369,9 +368,11 @@ std::string node_fact(const std::string& kind) {
   }
   if (one_of({"FileInput", "StillImageInput", "HttpSource", "MultipartJpegDemux"})) {
     return "this backend reads the H.264 video of MP4 and MOV files (nodes::groups::"
-           "VideoInputGroup), no other file and no HTTP stream: put another video file's H.264 "
-           "into an MP4 file (ffmpeg -i input -c copy output.mp4), or read an image in the program "
-           "(cv::imread) and push it, Tensor::from_cv_mat, into an Input";
+           "VideoInputGroup) and the Motion JPEG of an HTTP camera (nodes::groups::"
+           "HttpMjpegDecodedInput), each up to its decoder, no other file and no other HTTP "
+           "address: put another video file's H.264 into an MP4 file (ffmpeg -i input -c copy "
+           "output.mp4), or read an image in the program (cv::imread) and push it, "
+           "Tensor::from_cv_mat, into an Input";
   }
   if (one_of({"ImageDecode", "JpegDecode", "JpegParse", "H264Decode", "H264Parse", "H265Parse",
               "SimaDecode"})) {
@@ -1329,6 +1330,8 @@ Qualification qualify(const DataflowGraphView& view) {
     //   ... H264Depacketize -> (Queue | H264CapsFixup)* -> { Output+, the decoder's line }
     // (RTPJpegDepacketize the same; a tap beside an H.265 decoder is refused). From the same places
     // the units go to the video senders that forward them, beside a decoder, Outputs or neither.
+    // A file's chain is FileInput -> Queue* -> VideoTrackSelect, an HTTP camera's HttpSource ->
+    // Queue* -> MultipartJpegDemux, and each goes on to the decoder only (no tap).
     // A USB CameraInput of format "MJPEG" stands where the depacketizer does: CameraInput -> Queue*
     // -> the decoder, its tap from the camera or a Queue.
     // Every Output is fed by one camera, or by one merge: several decoded chains joined by
@@ -1498,17 +1501,21 @@ Qualification qualify(const DataflowGraphView& view) {
         at = At::Depacketized;
       }
       const bool file = view.vertices[source]->kind() == "FileInput";
+      const bool http = view.vertices[source]->kind() == "HttpSource";
       // The chain up to its decoder: one line.
       for (std::size_t steps = 0; at != At::Decoded && at != At::Encoded; ++steps) {
         std::vector<std::size_t> next_all = successors(vertex);
         const auto taker = std::ranges::find_if(next_all, [&](std::size_t v) {
           return kind[v] == Kind::Out || kind[v] == Kind::Sender;
         });
-        if (file && taker != next_all.end()) {
+        if ((file || http) && taker != next_all.end()) {
           decline("node " + text(*taker),
-                  "it is fed the encoded video of a file, and this backend hands on a file's "
-                  "decoded frames only: put it behind the decoder (nodes::groups::VideoInputGroup "
-                  "ends in one)");
+                  file ? "it is fed the encoded video of a file, and this backend hands on a "
+                         "file's decoded frames only: put it behind the decoder (nodes::groups::"
+                         "VideoInputGroup ends in one)"
+                       : "it is fed the JPEG pictures of an HTTP camera, and this backend hands on "
+                         "that camera's decoded frames only: put it behind the decoder "
+                         "(nodes::groups::HttpMjpegDecodedInput ends in one)");
           return q;
         }
         if (at == At::Depacketized) {
@@ -1608,14 +1615,21 @@ Qualification qualify(const DataflowGraphView& view) {
                                             dataflow_camera_frames(*view.vertices[next])));
           return q;
         }
+        const std::string next_kind = view.vertices[next]->kind();
+        const bool own = file == (next_kind == "VideoTrackSelect") &&
+                         http == (next_kind == "MultipartJpegDemux"); // of this source
         const bool fits = role == DataflowCameraNode::Queue ||
-                          (role == DataflowCameraNode::Depacketize && at == At::Source) ||
+                          (role == DataflowCameraNode::Depacketize && at == At::Source && own) ||
                           (role == DataflowCameraNode::CapsFixup && at == At::Depacketized) ||
                           (role == DataflowCameraNode::Parse && at == At::Depacketized &&
                            chain.parser == kNoCameraVertex) ||
                           (role == DataflowCameraNode::Decoder && at == At::Depacketized);
         if (!fits && local_units) {
           decline("node " + text(next), kUsbJpegFact);
+          return q;
+        }
+        if (!fits && http && at == At::Source) {
+          decline("node " + text(source), node_fact("HttpSource"));
           return q;
         }
         if (!fits) {

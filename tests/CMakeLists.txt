@@ -1057,8 +1057,8 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   set_property(TEST unit_dataflow_attributes_test APPEND PROPERTY LABELS "unit;dataflow")
 endif()
 
-# The H.264 video of an MP4 or MOV file on the Dataflow backend. Its reader alone, with no decoder and
-# no device; then nodes::groups::VideoInputGroup through the hardware decoder, against GStreamer's
+# The H.264 video of an MP4 or MOV file on the Dataflow backend. Its reader, and that of an HTTP
+# camera, alone, with no decoder and no device; then nodes::groups::VideoInputGroup through the hardware decoder, against GStreamer's
 # record.
 if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_media_reader_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
@@ -1093,6 +1093,20 @@ if (SIMANEAT_DATAFLOW_LINKED AND
     TIMEOUT 180 RESOURCE_LOCK "accelerator-device")
   set_property(TEST dataflow_video_file_model_test APPEND PROPERTY LABELS
     "strict;e2e;dataflow;modalix-only;codec")
+endif()
+
+# The Motion JPEG of an HTTP camera (nodes::groups::HttpMjpegDecodedInput), a server inside the test,
+# through the hardware decoder, against GStreamer's record.
+if (SIMANEAT_DATAFLOW_LINKED AND
+    NOT unit_dataflow_http_camera_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  simaneat_backend_pair_args(unit_dataflow_http_camera_test _pair_args)
+  add_pipeline_test(unit_dataflow_http_camera_test LOCK_ACCELERATOR
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_http_camera_test.cpp
+    ARGS ${_pair_args})
+  set_tests_properties(unit_dataflow_http_camera_test PROPERTIES TIMEOUT 180)
+  set_property(TEST unit_dataflow_http_camera_test APPEND PROPERTY LABELS
+    "unit;dataflow;modalix-only;codec")
+  simaneat_add_backend_pair(unit_dataflow_http_camera_test)
 endif()
 
 # CombinePolicy::ByFrame and ByPts of pushed Inputs: the same bundles on both backends, what the

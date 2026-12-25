@@ -38,6 +38,7 @@ std::string dataflow_merge_layouts(std::span<const DataflowDecodedFrame> frames,
 #include "pipeline/runtime/DataflowMediaSource.h"
 #include "pipeline/runtime/DataflowModelRoute.h"
 #include "nodes/common/FileInput.h"
+#include "nodes/io/HttpSource.h"
 #include "nodes/io/internal/CameraInputUsb.h"
 #include "nodes/io/internal/InputMemoryTarget.h"
 #include "nodes/io/internal/UvcCamera.h"
@@ -577,12 +578,18 @@ std::vector<DataflowCameraComponent> start_dataflow_cameras(
     }
   }
   // Every IP camera at once, bounded, from one start; each thread keeps its session or its error.
+  // An HTTP camera's bounds are its own options' (DataflowHttpReader).
   const auto start = std::chrono::steady_clock::now();
   std::vector<std::optional<df::Error>> errors(n);
   std::vector<std::exception_ptr> thrown(n);
   dataflow_open_cameras(n, [&](std::size_t k) {
     try {
       const DataflowCameraConfig& camera = *cameras[k].config;
+      if (camera.http) {
+        sessions[k].file = std::make_unique<DataflowHttpReader>(camera.http->options(),
+                                                                camera.source_text, config.where);
+        sessions[k].file_failed = std::move(on_events[k].file);
+      }
       if (camera.bus != DataflowCameraConfig::Bus::Rtsp) {
         return;
       }
@@ -925,10 +932,10 @@ struct ComponentPlan {
           stream422 ? "JPEG 4:2:2" : "JPEG 4:2:0",
           {"Configure the connected stages to use a supported media format.",
            "Add an explicit media-format conversion stage when the formats differ.",
-           stream422 ? "Use out_format = NV16 for this 4:2:2 camera (RtspDecodedInputOptions::"
-                       "out_format or SimaDecodeOptions::out_format)."
-                     : "Use out_format = NV12 for this 4:2:0 camera (RtspDecodedInputOptions::"
-                       "out_format or SimaDecodeOptions::out_format)."});
+           stream422 ? "Use out_format = NV16 for this 4:2:2 camera (the group's option "
+                       "out_format, or SimaDecodeOptions::out_format)."
+                     : "Use out_format = NV12 for this 4:2:0 camera (the group's option "
+                       "out_format, or SimaDecodeOptions::out_format)."});
     }
     decoders.push_back(decoder_options(camera, d));
     decoders.back()->live = !camera.file;
@@ -1142,7 +1149,7 @@ struct ComponentPlan {
   std::string units_caps(std::size_t k) const {
     const DataflowCameraConfig& camera = planned.chains[k];
     if (sessions[k].file) {
-      const DataflowMediaReader::Video& video = sessions[k].file->video();
+      const DataflowUnitReader::Video& video = sessions[k].file->video();
       return "framerate=(fraction)" + std::to_string(video.fps_num) + "/" +
              std::to_string(video.fps_den);
     }
@@ -1181,11 +1188,14 @@ struct ComponentPlan {
       source_out = source.out();
       units_to_decoder.depth = 1;
     } else if (sessions[k].file) {
-      const auto source =
-          net.add<DataflowFileSource>(name("file", k), std::move(sessions[k].file), streams[k],
-                                      std::move(sessions[k].file_failed));
+      const auto source = net.add<DataflowMediaSource>(name(camera.http ? "camera" : "file", k),
+                                                       std::move(sessions[k].file), streams[k],
+                                                       std::move(sessions[k].file_failed));
       source_index = source.index;
       source_out = source.out();
+      if (camera.http) { // the newest JPEG: each one is a picture of its own
+        units_to_decoder = {.depth = 1, .overflow = df::Overflow::DropOldest, .stale_after = {}};
+      }
     } else {
       const auto source =
           sessions[k].rtsp

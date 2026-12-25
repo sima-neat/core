@@ -1,4 +1,4 @@
-// The H.264 video of an MP4 or MOV file on the Dataflow backend (DataflowMediaReader.h).
+// The video of a file and of an HTTP camera on the Dataflow backend (DataflowMediaReader.h).
 
 #include "pipeline/runtime/DataflowMediaReader.h"
 
@@ -6,15 +6,19 @@
 // Dataflow runtime requires them (CMakeLists.txt).
 #if defined(SIMANEAT_WITH_DATAFLOW_MEDIA) && __has_include(<libavformat/avformat.h>)
 
+#include "nodes/io/HttpSource.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/internal/ErrorUtil.h"
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -29,6 +33,7 @@ extern "C" {
 #include <libavcodec/bsf.h>
 #include <libavcodec/packet.h>
 #include <libavformat/avformat.h>
+#include <libavformat/avio.h>
 #include <libavutil/dict.h>
 #include <libavutil/error.h>
 #include <libavutil/mathematics.h>
@@ -70,23 +75,35 @@ void DataflowMediaReader::Delete::operator()(AVPacket* packet) const noexcept {
   av_packet_free(&packet);
 }
 
-DataflowMediaReader::DataflowMediaReader(const std::string& path, int video_track, std::string node,
-                                         std::string where)
-    : node_(std::move(node)), where_(std::move(where)) {
-  open_file(path);
-  select_track(video_track);
-  open_video();
-}
+DataflowUnitReader::DataflowUnitReader(std::string node, std::string where)
+    : node_(std::move(node)), where_(std::move(where)) {}
 
-void DataflowMediaReader::refuse(const char* code, const std::string& fact,
-                                 const char* hint) const {
+void DataflowUnitReader::refuse(const char* code, const std::string& fact, const char* hint) const {
   pipeline_internal::error_util::throw_session_error(
       code, where_ + ": node " + node_ + ": " + fact + ".", {}, hint);
 }
 
-DataflowMediaReader::Read DataflowMediaReader::fail(std::string why) {
+DataflowUnitReader::Read DataflowUnitReader::fail(std::string why) {
   failure_ = std::move(why);
   return Read::Failed;
+}
+
+DataflowUnitReader::Read DataflowUnitReader::next() {
+  if (stopping_) {
+    return Read::Stopped;
+  }
+  if (!failure_.empty()) {
+    return Read::Failed;
+  }
+  return std::exchange(first_kept_, false) ? Read::Unit : read();
+}
+
+DataflowMediaReader::DataflowMediaReader(const std::string& path, int video_track, std::string node,
+                                         std::string where)
+    : DataflowUnitReader(std::move(node), std::move(where)) {
+  open_file(path);
+  select_track(video_track);
+  open_video();
 }
 
 void DataflowMediaReader::open_file(const std::string& path) {
@@ -322,18 +339,253 @@ DataflowMediaReader::Read DataflowMediaReader::finish_unit() {
   return Read::Unit;
 }
 
-DataflowMediaReader::Read DataflowMediaReader::next() {
+DataflowMediaReader::Read DataflowMediaReader::read() {
+  const Read read = read_unit();
+  return read == Read::Unit ? finish_unit() : read;
+}
+
+// ---- an HTTP camera -----------------------------------------------------------------------------
+
+namespace {
+
+constexpr std::size_t kHttpRead = 32768; // libavformat's own buffer
+/// The largest JPEG taken while the camera's frame size is not known: that of the decoder's
+/// largest frame, 4096x2304.
+constexpr std::size_t kLargestJpeg = std::size_t{4096} * 2304 * 3 / 2;
+constexpr const char* kCheckCamera =
+    "Check the URL, and that the camera answers from the DevKit. A login goes in front of the host "
+    "in the URL (user:password@host). ssl_strict = false accepts a certificate that does not "
+    "verify.";
+
+std::int64_t steady_ns() {
+  return std::chrono::nanoseconds(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+std::string jpeg_text(const StreamDescription& jpeg) {
+  return std::to_string(jpeg.width) + "x" + std::to_string(jpeg.height) +
+         (jpeg.chroma_format == 2U ? " 4:2:2" : " 4:2:0");
+}
+
+} // namespace
+
+void DataflowHttpReader::Close::operator()(AVIOContext* stream) const noexcept {
+  avio_closep(&stream);
+}
+
+DataflowHttpReader::DataflowHttpReader(const HttpSourceOptions& options, std::string node,
+                                       std::string where)
+    : DataflowUnitReader(std::move(node), std::move(where)),
+      timeout_(std::max(options.timeout_seconds, 0)) {
+  // A camera that does not answer may be starting; any answer is final.
+  for (int left = options.retries; !open(options); left -= left > 0 ? 1 : 0) {
+    if (left == 0) {
+      refuse(error_codes::kIoOpen, failure_, kCheckCamera);
+    }
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+  }
+  opened_ = first_kept_ = true;
+}
+
+// One attempt, up to the first JPEG in unit_. False and failure_: the camera did not answer.
+bool DataflowHttpReader::open(const HttpSourceOptions& options) {
+  failure_.clear();
+  picture_ = at_ = end_ = 0;
+  begun_ = false;
+  deadline_ = std::chrono::steady_clock::now() + timeout_;
+  AVDictionary* settings = nullptr;
+  av_dict_set(&settings, "protocol_whitelist", "http,https,tcp,tls,httpproxy", 0);
+  av_dict_set(&settings, "timeout", "2147483647", 0); // us: interrupted() has the deadline
+  av_dict_set(&settings, "seekable", "0", 0);         // no Range in the request
+  av_dict_set(&settings, "icy", "0", 0);
+  av_dict_set(&settings, "tls_verify", options.ssl_strict ? "1" : "0", 0);
+  if (!options.user_agent.empty()) {
+    av_dict_set(&settings, "user_agent", options.user_agent.c_str(), 0);
+  }
+  const AVIOInterruptCB interrupt{interrupted, this};
+  AVIOContext* stream = nullptr;
+  const int rc =
+      avio_open2(&stream, options.location.c_str(), AVIO_FLAG_READ, &interrupt, &settings);
+  av_dict_free(&settings);
+  stream_.reset(stream);
+  if (rc < 0) {
+    if (rc == AVERROR_PROTOCOL_NOT_FOUND) {
+      refuse(error_codes::kIoOpen, "the libavformat of this system reads no https:// address",
+             "Install a libavformat with TLS, or give the camera's http:// address.");
+    }
+    if (rc != AVERROR_EXIT && rc < -4096) { // no system error: what the server answered
+      refuse(error_codes::kIoOpen, "it cannot be read (" + av_text(rc) + ")", kCheckCamera);
+    }
+    fail(rc == AVERROR_EXIT ? silent() : "it does not answer (" + av_text(rc) + ")");
+    return false;
+  }
+  // As GStreamer's multipartdemux: the answer starts with a boundary.
+  Read got = Read::Unit;
+  while (got == Read::Unit && at_ + 2 > end_) {
+    got = receive();
+    while (at_ < end_ && std::isspace(std::to_integer<unsigned char>(data_[at_])) != 0) {
+      ++at_;
+    }
+  }
+  if (got == Read::Unit && (data_[at_] != std::byte{'-'} || data_[at_ + 1] != std::byte{'-'})) {
+    refuse(
+        error_codes::kMediaFormat, "its answer is no multipart stream (multipart/x-mixed-replace)",
+        "Give the URL of the camera's Motion JPEG stream, not that of a page or of one picture.");
+  }
+  got = got == Read::Unit ? read() : got;
+  if (got == Read::End) {
+    refuse(error_codes::kMediaFormat, "its stream ended without a JPEG picture", kCheckCamera);
+  }
+  if (got == Read::Failed && stream_->error == 0) { // the connection holds: its pictures
+    refuse(error_codes::kMediaFormat, failure_, kCheckCamera);
+  }
+  return got == Read::Unit;
+}
+
+bool DataflowHttpReader::late() const noexcept {
+  return timeout_.count() > 0 && std::chrono::steady_clock::now() >= deadline_;
+}
+
+std::string DataflowHttpReader::silent() const {
+  return "it sent nothing for " + std::to_string(timeout_.count()) + " s (timeout_seconds)";
+}
+
+int DataflowHttpReader::interrupted(void* self) noexcept {
+  const auto* const reader = static_cast<const DataflowHttpReader*>(self);
+  return reader->stopping_ || reader->late() ? 1 : 0;
+}
+
+DataflowHttpReader::Read DataflowHttpReader::receive() {
+  // What is still needed goes to the front: a picture in progress, or the bytes not looked at.
+  if (const std::size_t from = std::min(begun_ ? picture_ : at_, end_); from > 0) {
+    std::memmove(data_.data(), data_.data() + from, end_ - from);
+    picture_ = 0;
+    at_ -= from;
+    end_ -= from;
+  }
+  if (data_.size() < end_ + kHttpRead) {
+    data_.resize(end_ + kHttpRead);
+  }
+  if (opened_) { // the build's deadline is one for the whole attempt
+    deadline_ = std::chrono::steady_clock::now() + timeout_;
+  }
+  const int got = avio_read_partial(
+      stream_.get(), reinterpret_cast<unsigned char*>(data_.data() + end_), kHttpRead);
   if (stopping_) {
     return Read::Stopped;
   }
-  if (!failure_.empty()) {
-    return Read::Failed;
+  if (got <= 0) {
+    // The end of an answer that states no length is EIO there, as if the length were not reached.
+    const bool end =
+        got == 0 || got == AVERROR_EOF || (got == AVERROR(EIO) && avio_size(stream_.get()) < 0);
+    return end      ? Read::End
+           : late() ? fail(silent())
+                    : fail("its connection was lost (" + av_text(got) + ")");
   }
-  if (std::exchange(first_kept_, false)) {
+  received_ = steady_ns();
+  end_ += static_cast<std::size_t>(got);
+  return Read::Unit;
+}
+
+// Goes on from at_ to the end of a JPEG: true when it is whole, [picture_, at_). What is outside of
+// a JPEG, and one that the next cuts off, is passed over.
+bool DataflowHttpReader::find_picture() {
+  const auto byte = [this](std::size_t i) { return std::to_integer<unsigned>(data_[i]); };
+  for (;;) {
+    if (!begun_) {
+      while (at_ + 3 <= end_ &&
+             (byte(at_) != 0xFFU || byte(at_ + 1) != 0xD8U || byte(at_ + 2) != 0xFFU)) {
+        ++at_;
+      }
+      if (at_ + 3 > end_) {
+        return false;
+      }
+      begun_ = true;
+      scan_ = false;
+      picture_ = at_;
+      at_ += 2;
+      arrival_ = std::max(received_, arrival_ + 1); // two of one read: the times still rise
+    }
+    if (!scan_) { // a header segment, by its length
+      if (at_ + 4 > end_) {
+        return false;
+      }
+      const unsigned marker = byte(at_) == 0xFFU ? byte(at_ + 1) : 0U;
+      const std::size_t length = byte(at_ + 2) << 8U | byte(at_ + 3);
+      if (marker == 0xFFU) {
+        ++at_; // a fill byte
+      } else if (marker < 0xC0U || (marker >= 0xD0U && marker <= 0xD9U) || length < 2) {
+        begun_ = false; // no JPEG, or the start of the next
+      } else {
+        scan_ = marker == 0xDAU;
+        at_ += 2 + length;
+      }
+      continue;
+    }
+    // The picture's data, in which a marker is a restart (or a stuffed 0), the end, or a new start.
+    while (at_ < end_ && byte(at_) != 0xFFU) {
+      ++at_;
+    }
+    if (at_ + 2 > end_) {
+      return false;
+    }
+    const unsigned marker = byte(at_ + 1);
+    begun_ = marker != 0xD8U && marker != 0xD9U;
+    if (marker == 0xD9U) {
+      at_ += 2;
+      return true;
+    }
+    at_ += !begun_ ? 0 : marker == 0xFFU ? 1 : 2;
+  }
+}
+
+DataflowHttpReader::Read DataflowHttpReader::read() {
+  StreamDescription& video = video_.description;
+  for (;;) {
+    const bool whole = find_picture();
+    const std::size_t size = whole ? at_ - picture_ : begun_ ? end_ - picture_ : 0;
+    if (const std::size_t most = video.width > 0U ? video.max_unit_bytes : kLargestJpeg;
+        size > most) {
+      return fail("one of its pictures has more than the " + std::to_string(most) +
+                  " bytes that the decoder takes; lower the camera's JPEG quality");
+    }
+    if (!whole) {
+      if (const Read got = receive(); got != Read::Unit) {
+        return got;
+      }
+      continue;
+    }
+    unit_.bytes = std::span(data_).subspan(picture_, size);
+    const df::Result<StreamDescription> described =
+        df::media::UnitParser::describe_stream(MediaRow::Codec::Jpeg, unit_.bytes);
+    if (const df::Error* const error = df::failure(described)) {
+      if (error->code != df::ErrorCode::Unsupported) {
+        continue; // its header does not read: passed over, as jpegparse does
+      }
+      return fail("the decoder does not take its JPEGs: set the camera to baseline JPEG (not "
+                  "progressive) with 4:2:0 or 4:2:2 color");
+    }
+    const StreamDescription& jpeg = std::get<StreamDescription>(described);
+    if (video.width == 0U) {
+      video = jpeg;
+    }
+    // Refused here: a decoder that fails ends every camera of its Session.
+    if (jpeg.width != video.width || jpeg.height != video.height ||
+        jpeg.chroma_format != video.chroma_format) {
+      return fail("its pictures changed from " + jpeg_text(video) + " to " + jpeg_text(jpeg) +
+                  "; build the Graph again for the new ones");
+    }
+    unit_.row = {
+        .pts = arrival_,
+        .wall =
+            std::chrono::nanoseconds(std::chrono::system_clock::now().time_since_epoch()).count() -
+            (steady_ns() - arrival_),
+        .codec = MediaRow::Codec::Jpeg,
+        .flags = MediaRow::kKeyframe,
+        .coded_width = static_cast<std::uint16_t>(jpeg.coded_width),
+        .coded_height = static_cast<std::uint16_t>(jpeg.coded_height),
+        .instant = MediaRow::Instant::Arrival};
     return Read::Unit;
   }
-  const Read read = read_unit();
-  return read == Read::Unit ? finish_unit() : read;
 }
 
 df::PortSpec dataflow_units_spec(const StreamDescription& description) {
@@ -344,48 +596,48 @@ df::PortSpec dataflow_units_spec(const StreamDescription& description) {
                       .media = true};
 }
 
-DataflowFileSource::DataflowFileSource(std::unique_ptr<DataflowMediaReader> reader,
-                                       std::uint32_t stream,
-                                       std::function<void(const std::string&)> on_failure)
+DataflowMediaSource::DataflowMediaSource(std::unique_ptr<DataflowUnitReader> reader,
+                                         std::uint32_t stream,
+                                         std::function<void(const std::string&)> on_failure)
     : reader_(std::move(reader)), stream_{stream}, on_failure_(std::move(on_failure)),
       units_(dataflow_units_spec(reader_->video().description)) {}
 
-DataflowFileSource::~DataflowFileSource() {
-  DataflowFileSource::stop();
+DataflowMediaSource::~DataflowMediaSource() {
+  DataflowMediaSource::stop();
 }
 
-df::OperatorSpec DataflowFileSource::describe() {
+df::OperatorSpec DataflowMediaSource::describe() {
   df::OperatorSpec spec;
   spec.outputs.push_back({.name = "units", .spec = &units_, .stream = stream_, .source = &port_});
   spec.drive = df::Drive::Application;
   return spec;
 }
 
-df::Status DataflowFileSource::start(df::StartContext&) {
+df::Status DataflowMediaSource::start(df::StartContext&) {
   try {
-    thread_ = std::thread([this] { read_file(); });
+    thread_ = std::thread([this] { read_units(); });
   } catch (const std::system_error&) {
     return df::make_error(df::ErrorCode::ResourceExhausted, df::Phase::Start,
-                          "the system refused the thread that reads the file");
+                          "the system refused the thread that reads the video");
   }
   pthread_setname_np(thread_.native_handle(), "neat-media");
   return {};
 }
 
-df::Result<df::InFlight> DataflowFileSource::process(df::Step&) noexcept {
-  return df::make_error(df::ErrorCode::Internal, df::Phase::Process, "a file source has no input");
+df::Result<df::InFlight> DataflowMediaSource::process(df::Step&) noexcept {
+  return df::make_error(df::ErrorCode::Internal, df::Phase::Process, "a media source has no input");
 }
 
 // The Session closed the port before this: a thread that waits there is on its way out.
-void DataflowFileSource::stop() noexcept {
+void DataflowMediaSource::stop() noexcept {
   reader_->stop();
   if (thread_.joinable()) {
     thread_.join();
   }
 }
 
-void DataflowFileSource::read_file() {
-  using Read = DataflowMediaReader::Read;
+void DataflowMediaSource::read_units() {
+  using Read = DataflowUnitReader::Read;
   for (std::int64_t frame_id = 0;; ++frame_id) {
     const Read read = reader_->next();
     if (read == Read::Stopped) {
@@ -398,7 +650,7 @@ void DataflowFileSource::read_file() {
       (void)port_.finish();
       return;
     }
-    const DataflowMediaReader::Unit& unit = reader_->unit();
+    const DataflowUnitReader::Unit& unit = reader_->unit();
     df::Result<df::WriteLoan> slot = port_.alloc(df::Acquire::Block);
     if (df::failure(slot) != nullptr) {
       return; // the Session stops, or failed elsewhere
@@ -409,10 +661,12 @@ void DataflowFileSource::read_file() {
     df::Stamp stamp;
     stamp.stream = stream_;
     stamp.frame_id = frame_id;
-    // The file's own time, as GStreamer's pull says it. A match needs it to rise from picture to
-    // picture as they are shown.
+    // The file's own time, as GStreamer's pull says it, or the arrival of a camera's picture. A
+    // match needs it to rise from picture to picture as they are shown.
     if (unit.row.pts >= 0) {
-      stamp.source_time = {unit.row.pts, df::ClockId::SensorLocal};
+      stamp.source_time = {unit.row.pts, unit.row.instant == MediaRow::Instant::Arrival
+                                             ? df::ClockId::Monotonic
+                                             : df::ClockId::SensorLocal};
     }
     const auto extent = df::Extent::of({static_cast<std::int64_t>(unit.bytes.size())});
     if (df::failure(port_.push(std::move(loan), stamp, extent)) != nullptr) {

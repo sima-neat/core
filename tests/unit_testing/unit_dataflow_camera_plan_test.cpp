@@ -58,6 +58,8 @@
 //              that encodes and a Model, beside a camera, with the group's options, planned up to
 //              the opening of the file; every refusal: a converter, a fragment, another format, the
 //              file's bytes or its encoded video to a node, a Graph loaded from a file
+//   http       an HTTP camera (groups::HttpMjpegDecodedInput): its options, its nodes by hand, its
+//              consumers, planned up to the connection; every refusal
 //   decoder    a build of libsima_neat with no video decoder on Dataflow refuses the camera's
 //              decoder, last, after everything else was checked
 //   model      (--model-package, SIMA_TEST_PREPROC_MODEL_PACKAGE or SIMA_YOLO_TAR: a YOLOv8
@@ -79,15 +81,18 @@
 #include "model/Model.h"
 #include "nodes/common/Caps.h"
 #include "nodes/common/JpegParse.h"
+#include "nodes/common/MultipartJpegDemux.h"
 #include "nodes/io/CameraInput.h"
 #include "nodes/common/FileInput.h"
 #include "nodes/common/Output.h"
 #include "nodes/common/Queue.h"
 #include "nodes/common/VideoTrackSelect.h"
+#include "nodes/groups/HttpMjpegDecodedInput.h"
 #include "nodes/groups/RtspDecodedInput.h"
 #include "nodes/groups/RtspEncodedInput.h"
 #include "nodes/groups/VideoInputGroup.h"
 #include "nodes/groups/VideoSender.h"
+#include "nodes/io/HttpSource.h"
 #include "nodes/io/Input.h"
 #include "nodes/io/RTSPInput.h"
 #include "nodes/io/UdpOutput.h"
@@ -1179,9 +1184,8 @@ void option_rows() {
       "options: decoder_raw_output = false", decoded(converted), error_codes::kOptionOutOfRange,
       "option SimaDecodeOptions::raw_output = false",
       "it converts the decoded frames with GStreamer's videoconvert, " + as_they_are +
-          " (set SimaDecodeOptions::raw_output, or RtspDecodedInputOptions::"
-          "decoder_raw_output, to true: the default; VideoInputGroup clears it for output_caps in "
-          "system memory)");
+          " (set SimaDecodeOptions::raw_output, or the group's option decoder_raw_output, to true: "
+          "the default; VideoInputGroup clears it for output_caps in system memory)");
   RtspDecodedInputOptions i420 = options();
   i420.out_format = FormatTag::I420;
   refused("options: out_format = I420", decoded(i420), error_codes::kOptionOutOfRange,
@@ -1843,6 +1847,13 @@ Graph example(const Model& detect, CombinePolicy debug, const GraphLinkOptions& 
   return g;
 }
 
+constexpr const char* kReads =
+    "this backend reads the H.264 video of MP4 and MOV files (nodes::groups::VideoInputGroup) and "
+    "the Motion JPEG of an HTTP camera (nodes::groups::HttpMjpegDecodedInput), each up to its "
+    "decoder, no other file and no other HTTP address: put another video file's H.264 into an MP4 "
+    "file (ffmpeg -i input -c copy output.mp4), or read an image in the program (cv::imread) and "
+    "push it, Tensor::from_cv_mat, into an Input";
+
 // ---- the video of a file --------------------------------------------------------------------
 
 nodes::groups::VideoInputGroupOptions no_film() {
@@ -1959,16 +1970,12 @@ void file_rows() {
           error_codes::kOptionOutOfRange, "option SimaDecodeOptions::raw_output = false",
           "it converts the decoded frames with GStreamer's videoconvert, and the backend hands on "
           "the decoder's NV12 frames as they are (set SimaDecodeOptions::raw_output, or "
-          "RtspDecodedInputOptions::decoder_raw_output, to true: the default; VideoInputGroup "
+          "the group's option decoder_raw_output, to true: the default; VideoInputGroup "
           "clears it for output_caps in system memory)");
   const std::string source = "node FileInput '/nonexistent/film.mp4'";
   refused("file: its bytes to a parser",
           chained({nodes::FileInput(no_film().path), nodes::H264Parse(), nodes::SimaDecode()}),
-          error_codes::kPipelineShape, source,
-          "this backend reads the H.264 video of MP4 and MOV files (nodes::groups::"
-          "VideoInputGroup), no other file and no HTTP stream: put another video file's H.264 into "
-          "an MP4 file (ffmpeg -i input -c copy output.mp4), or read an image in the program "
-          "(cv::imread) and push it, Tensor::from_cv_mat, into an Input");
+          error_codes::kPipelineShape, source, kReads);
   refused("file: its encoded video to an Output",
           chained({nodes::FileInput(no_film().path), nodes::VideoTrackSelect(0),
                    nodes::H264ParseAu(1)}),
@@ -2008,6 +2015,183 @@ void file_rows() {
             "it comes from a saved Graph, which keeps no options of a source: build it in the "
             "program");
   }
+}
+
+// ---- an HTTP camera -------------------------------------------------------------------------
+
+// No server: the loopback's port 1 refuses the connection.
+nodes::groups::HttpMjpegDecodedInputOptions no_camera() {
+  nodes::groups::HttpMjpegDecodedInputOptions o;
+  o.url = std::string("http://") + kUser + ":" + kPassword + "@127.0.0.1:1/cam?pwd=" + kPassword;
+  o.source_fps = 30;
+  o.retries = 0;
+  return o;
+}
+
+Graph watched(const nodes::groups::HttpMjpegDecodedInputOptions& o) {
+  Graph g;
+  g.add(nodes::groups::HttpMjpegDecodedInput(o));
+  g.add(nodes::Output());
+  return g;
+}
+
+// A graph the backend carries whose camera is not there, as carried_file.
+void carried_http(const std::string& row, Graph g) {
+  (void)sima_test::validated(g, "", row);
+  try {
+    (void)g.build(RunOptions{});
+  } catch (const NeatError& e) {
+    const std::string what = e.what();
+    const bool undecoded = what.find(decoder_fact()) != std::string::npos;
+    require(undecoded ||
+                (e.report().error_code == error_codes::kIoOpen &&
+                 what.find("Graph::build: node HttpSource 'http://<redacted>@127.0.0.1:1': it does "
+                           "not answer (Connection refused).") != std::string::npos),
+            row + ": " + e.report().error_code + " " + what);
+    const std::string report = e.report().to_json();
+    require((what + report).find(kPassword) == std::string::npos &&
+                (what + report).find(kUser) == std::string::npos,
+            row + ": a credential in " + report);
+    std::cout << "[OK] " << row << "\n";
+    return;
+  }
+  require(false, row + ": built without its camera");
+}
+
+void http_rows() {
+  using Options = nodes::groups::HttpMjpegDecodedInputOptions;
+  const auto one_with = [](auto set) {
+    Options o = no_camera();
+    set(o);
+    return watched(o);
+  };
+  const auto source = [] { return nodes::HttpSource({.location = no_camera().url, .retries = 0}); };
+  carried_http("http: HttpMjpegDecodedInput", watched(no_camera()));
+  carried_http("http: every option with nothing to do here", one_with([](Options& o) {
+                 o.is_live = false;
+                 o.do_timestamp = false;
+                 o.multipart_boundary = "frame";
+                 o.multipart_single_stream = true;
+                 o.insert_queue = false;
+                 o.sync_mode = true;
+                 o.sima_allocator_type = 1;
+                 o.decoder_next_element = "CPU";
+               }));
+  carried_http("http: every option that is carried", one_with([](Options& o) {
+                 o.timeout_seconds = 0;
+                 o.user_agent = "a test";
+                 o.ssl_strict = false;
+                 o.out_format = FormatTag::NV16;
+                 o.decoder_name = "eyes";
+                 o.dec_width = 1280;
+                 o.dec_height = 720;
+                 o.dec_fps = 30;
+                 o.num_buffers = 6;
+                 o.output_caps.enable = true;
+                 o.output_caps.format = FormatTag::NV16;
+                 o.output_caps.width = 1280;
+                 o.output_caps.height = 720;
+                 o.output_caps.fps = 30;
+               }));
+  SimaDecodeOptions decode;
+  decode.type = SimaDecodeType::MJPEG;
+  carried_http("http: the nodes by hand",
+               chained({source(), nodes::MultipartJpegDemux(), nodes::SimaDecode(decode)}));
+  carried_http("http: a Queue that keeps the newest picture",
+               chained({source(), nodes::MultipartJpegDemux(),
+                        nodes::Queue(QueueOptions{1, OverflowPolicy::KeepLatest}),
+                        nodes::SimaDecode(decode)}));
+  {
+    Graph g;
+    const Graph from = nodes::groups::HttpMjpegDecodedInput(no_camera());
+    g.connect(from, nodes::Output("a", OutputOptions::Latest()));
+    g.connect(from, nodes::groups::VideoSender(sender_options()));
+    carried_http("http: an Output and a groups::VideoSender that encodes", std::move(g));
+  }
+  {
+    const auto left = nodes::Output("left");
+    const auto right = nodes::Output("right");
+    const auto pair = nodes::Output("pair", {.match_within = std::chrono::milliseconds(20)});
+    Graph g;
+    g.connect(nodes::groups::HttpMjpegDecodedInput(no_camera()), left).connect(left, pair);
+    g.connect(nodes::groups::HttpMjpegDecodedInput(no_camera()), right).connect(right, pair);
+    carried_http("http: two cameras matched by their times", std::move(g));
+  }
+  {
+    Graph g;
+    g.connect(nodes::groups::HttpMjpegDecodedInput(no_camera()), nodes::Output("http"));
+    g.connect(nodes::groups::RtspDecodedInput(options()), nodes::Output("rtsp"));
+    carried_http("http: an RTSP camera beside it", std::move(g));
+  }
+
+  const std::string as_they_are =
+      ", and the backend hands on the decoder's NV12 frames as they are";
+  refused("http: use_videoconvert", one_with([](Options& o) { o.use_videoconvert = true; }),
+          error_codes::kPipelineShape, "node VideoConvert",
+          "it converts the decoded frames with GStreamer's videoconvert (the group's option "
+          "use_videoconvert adds it)" +
+              as_they_are);
+  refused("http: use_videoscale", one_with([](Options& o) { o.use_videoscale = true; }),
+          error_codes::kPipelineShape, "node VideoScale",
+          "it scales the decoded frames with GStreamer's videoscale (the group's option "
+          "use_videoscale adds it)" +
+              as_they_are);
+  refused("http: use_videorate", one_with([](Options& o) { o.use_videorate = true; }),
+          error_codes::kPipelineShape, "node VideoRate",
+          "it changes the frame rate with GStreamer's videorate (the group's option use_videorate "
+          "adds it)" +
+              as_they_are);
+  refused("http: extra_fragment", one_with([](Options& o) { o.extra_fragment = "identity"; }),
+          error_codes::kPipelineShape, "node CustomNode 'identity'",
+          "it is a GStreamer fragment (the group's option extra_fragment adds it)");
+  refused("http: header_capture",
+          one_with([](Options& o) { o.header_capture.headers = {"Image-Index"}; }),
+          error_codes::kOptionOutOfRange, "option MultipartJpegDemuxOptions::header_capture",
+          "it puts headers of the parts into Sample::attributes "
+          "(HttpMjpegDecodedInputOptions::header_capture sets it), and this backend reads no "
+          "part's headers");
+  refused("http: decoder_raw_output = false",
+          one_with([](Options& o) { o.decoder_raw_output = false; }),
+          error_codes::kOptionOutOfRange, "option SimaDecodeOptions::raw_output = false",
+          "it converts the decoded frames with GStreamer's videoconvert, and the backend hands on "
+          "the decoder's NV12 frames as they are (set SimaDecodeOptions::raw_output, or the "
+          "group's option decoder_raw_output, to true: the default; VideoInputGroup clears it for "
+          "output_caps in system memory)");
+  refused("http: another scheme", one_with([](Options& o) { o.url = "rtsp://127.0.0.1/cam"; }),
+          error_codes::kOptionOutOfRange, "node HttpSource",
+          "its URL is no http:// or https:// address");
+  refused("http: no scheme", one_with([](Options& o) { o.url = "127.0.0.1/cam"; }),
+          error_codes::kOptionOutOfRange, "node HttpSource",
+          "its URL is no http:// or https:// address");
+  refused("http: a Queue that keeps the oldest pictures",
+          chained({source(), nodes::MultipartJpegDemux(),
+                   nodes::Queue(QueueOptions{1, OverflowPolicy::DropIncoming}),
+                   nodes::SimaDecode(decode)}),
+          error_codes::kOptionOutOfRange, "",
+          "it keeps the oldest pictures (QueueOptions::overflow_policy DropIncoming), and this "
+          "backend hands the newest one of an HTTP camera to the decoder: use KeepLatest");
+  refused("http: its pictures to an Output",
+          chained({source(), nodes::MultipartJpegDemux(), nodes::JpegParse()}),
+          error_codes::kPipelineShape, "",
+          "it is fed the JPEG pictures of an HTTP camera, and this backend hands on that camera's "
+          "decoded frames only: put it behind the decoder (nodes::groups::HttpMjpegDecodedInput "
+          "ends in one)");
+  refused("http: a page, no multipart stream",
+          chained({source(), nodes::JpegParse(), nodes::SimaDecode(decode)}),
+          error_codes::kPipelineShape, "", kReads);
+  refused("http: an RTSP camera's packets to MultipartJpegDemux",
+          chained({nodes::RTSPInput(camera().url()), nodes::MultipartJpegDemux(),
+                   nodes::SimaDecode(decode)}),
+          error_codes::kPipelineShape, "",
+          "it stands where a camera's chain on this backend has none (RTSPInput, Queue, the "
+          "depacketizer, Queue, JpegParse or a caps fixup, the decoder, a Queue, a Model's stages, "
+          "Outputs)");
+  std::filesystem::create_directories(sima_test::test_tmp_root());
+  const std::string saved = (sima_test::test_tmp_root() / "http_graph.json").string();
+  watched(no_camera()).save(saved);
+  refused("http: a loaded Graph", Graph::load(saved), error_codes::kOptionOutOfRange, "",
+          "it comes from a saved Graph, which keeps no options of a source: build it in the "
+          "program");
 }
 
 void model_rows(const std::string& archive) {
@@ -2353,6 +2537,7 @@ void model_rows(const std::string& archive) {
 
 int main(int argc, char** argv) {
   std::string archive;
+  ::unsetenv("http_proxy"); // a proxy of the machine's is not asked
   sima_test::get_arg(argc, argv, "--model-package", archive);
   for (const char* name : {"SIMA_TEST_PREPROC_MODEL_PACKAGE", "SIMA_YOLO_TAR"}) {
     if (const char* staged = std::getenv(name); archive.empty() && staged) {
@@ -2379,6 +2564,7 @@ int main(int argc, char** argv) {
     forwarding_rows();
     pushed_sender_rows();
     file_rows();
+    http_rows();
     if (archive.empty()) {
       std::cout << "[SKIP] model: no YOLOv8 package (--model-package, "
                    "SIMA_TEST_PREPROC_MODEL_PACKAGE or SIMA_YOLO_TAR)\n";

@@ -23,6 +23,10 @@
 // DataflowMediaReader.h reads it. Behind the decoder nothing differs from a camera, but that no
 // frame is dropped unless the program asks for it (dataflow_camera_frames_policy).
 //
+// An HTTP camera (nodes::groups::HttpMjpegDecodedInput) is one too: its HttpSource stands where
+// RTSPInput does and its MultipartJpegDemux where the depacketizer does. DataflowMediaReader.h
+// reads it, and the newest of its JPEGs goes on to the decoder, as a USB camera's.
+//
 // Here: which nodes belong to such a chain, what each node's options become (each one carried,
 // accepted with no effect because it names GStreamer's mechanics, or refused in the one form of
 // DataflowNotCarried.h), and whether this build and this board have a decoder. The camera's URL is
@@ -47,6 +51,7 @@
 
 namespace simaai::neat {
 class FileInput;
+class HttpSource;
 class RTSPInput;
 struct CameraInputOptions;
 } // namespace simaai::neat
@@ -60,15 +65,19 @@ struct ExecutionGraphPlan; // ExecutionGraphPlan.h
 // What a node is in a camera's chain.
 enum class DataflowCameraNode : unsigned char {
   None,        ///< not a node of the chain
-  Source,      ///< RTSPInput, CameraInput or FileInput
+  Source,      ///< RTSPInput, CameraInput, FileInput or HttpSource
   Queue,       ///< Queue: a thread boundary on GStreamer, nothing here
   Depacketize, ///< H264Depacketize, H265Depacketize or RTPJpegDepacketize; a file's
-               ///< VideoTrackSelect
+               ///< VideoTrackSelect, an HTTP camera's MultipartJpegDemux
   CapsFixup,   ///< H264CapsFixup; a Motion JPEG chain's JpegParse and EncodedCapsFixup
   Parse,       ///< H264Parse (H264ParseAu): a chain that ends encoded, or a file's
   Decoder,     ///< SimaDecode, or the deprecated H264Decode
 };
 DataflowCameraNode dataflow_camera_node(const Node& node);
+
+// The label of a node as a text names it, without credentials: of an HttpSource its server alone,
+// for the rest of its URL may hold a login too.
+std::string dataflow_node_label(const Node& node);
 
 // In a graph with a camera: the fact of a node that is a media or video node the camera's chain
 // does not carry (another codec's depacketiser, a parser of pushed bytes, a video conversion, a
@@ -96,8 +105,8 @@ struct DataflowCameraConfig {
   /// both its source and the node whose frames go on (decoder_text names it): it has no `source`,
   /// URL, reconnect or tuning; codec Jpeg and yuv422 are a USB camera's decoder's. A USB camera of
   /// format "MJPEG" (`local_units`) is the source of a chain that goes on as an IP camera's.
-  /// File: no camera, an MP4 or MOV file (`file`).
-  enum class Bus : unsigned char { Rtsp, Mipi, Usb, File };
+  /// File: no camera, an MP4 or MOV file (`file`). Http: a camera's Motion JPEG over HTTP (`http`).
+  enum class Bus : unsigned char { Rtsp, Mipi, Usb, File, Http };
   Bus bus = Bus::Rtsp;
   /// A local camera's CameraInput node: its options (and CameraInfo, capture buffer count) are read
   /// from it when the camera is opened at the build, as an IP camera's URL from `source`.
@@ -107,6 +116,8 @@ struct DataflowCameraConfig {
   /// A file's FileInput, and which of its video tracks is read (VideoTrackSelect), from 0.
   std::shared_ptr<const FileInput> file;
   int video_track = 0;
+  /// An HTTP camera's node: its URL is read from it when the camera is opened, as `source`'s.
+  std::shared_ptr<const HttpSource> http;
   std::string source_text; ///< the source as a text names it, its credentials removed
   std::string source_url;  ///< its URL, its credentials removed (an error's Source)
   /// The name GStreamer gives the source's element (an error's Stage): "n<vertex>_rtspsrc", with
@@ -308,8 +319,9 @@ std::string dataflow_camera_rate_check(const DataflowCameraConfig& camera,
                                        const std::string& units_caps);
 
 // What run_to_json and the run exports draw of a camera Run's topology (the plan GStreamer's build
-// compiles for the Graph) names the source without its credentials: each RTSPInput of `plan` is
-// replaced by a copy whose URL has them removed, and every label of the plan is redacted.
+// compiles for the Graph) names the source without its credentials: each RTSPInput and
+// HttpSource of `plan` is replaced by a copy whose URL has them removed, and every label of the
+// plan is redacted.
 void redact_dataflow_camera_plan(ExecutionGraphPlan& plan);
 
 // The label GStreamer's start gives the camera source at Graph vertex `source_vertex` in its
@@ -591,7 +603,7 @@ struct DataflowCameraEnd {
   std::uint32_t largest_datagram = 0;
   /// A local camera's Disconnected: the static text of its source's `why`.
   const char* local_why = nullptr;
-  /// A file whose reading failed (`disconnected`): why.
+  /// A file or an HTTP camera whose reading failed (`disconnected`): why.
   std::string read_failure;
   /// A local camera's node as a text names it ("CameraInput '<id>'", DataflowCameraConfig::
   /// source_text): its warning and its Output's end name the node beside the label.
@@ -633,7 +645,7 @@ dataflow_local_camera_on_event(std::shared_ptr<pipeline_internal::SourceEvents> 
 // The terminal answer of a camera Output's pull once its stream has ended and drained, from what
 // its source said (`end`), naming `where`, in `out`, by the Run's shape (`graph_run`):
 //   no Disconnected (the server's BYE, a file's end)  Closed, io.source_ended
-//   a file whose reading failed         Error, io.open, PullError::source the label
+//   a file, an HTTP camera not read     Error, io.open, PullError::source the label
 //   a local camera's Disconnected       Closed, io.camera_not_found, PullError::source the label,
 //                                       message "<where>: camera <label> (<node>): <why>" (a graph
 //                                       Run's starts with "[io.camera_not_found] ")

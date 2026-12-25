@@ -2057,7 +2057,7 @@ private:
         DataflowCameraOnEvent on_event;
         if (chain.bus == DataflowCameraConfig::Bus::Rtsp) {
           on_event.rtsp = dataflow_camera_on_event(core_.source_events, std::move(end));
-        } else if (chain.bus == DataflowCameraConfig::Bus::File) {
+        } else if (chain.file || chain.http) {
           on_event.file = [end = std::move(end)](const std::string& why) {
             const std::lock_guard<std::mutex> lock(end->mu);
             end->disconnected = true;

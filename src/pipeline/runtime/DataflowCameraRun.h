@@ -210,7 +210,7 @@ struct DataflowOpenedCamera {
   std::optional<pipeline_internal::df::media::RtspSession> rtsp;
   std::optional<pipeline_internal::df::media::CameraSource::Camera> mipi;
   std::optional<pipeline_internal::df::media::UvcSource::Options> usb;
-  std::unique_ptr<DataflowMediaReader> file;
+  std::unique_ptr<DataflowUnitReader> file;            ///< a file, or an HTTP camera
   std::function<void(const std::string&)> file_failed; ///< DataflowCameraOnEvent::file
   /// A USB camera as the probe resolved it: a YUYV camera's colour and colorimetry; an MJPEG
   /// camera's colorimetry is its mode's (capture_facts), for its JPEGs' caps.
@@ -218,7 +218,7 @@ struct DataflowOpenedCamera {
   [[nodiscard]] bool opened() const noexcept {
     return rtsp || mipi || usb || file;
   }
-  /// The stream of access units as an IP camera or a file describes it; null: neither.
+  /// The stream of access units as an IP camera (RTSP, HTTP) or a file describes it; null: neither.
   [[nodiscard]] const pipeline_internal::df::media::StreamDescription* stream() const noexcept {
     return rtsp ? &rtsp->description() : file ? &file->video().description : nullptr;
   }

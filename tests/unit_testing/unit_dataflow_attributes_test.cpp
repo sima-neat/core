@@ -174,10 +174,11 @@ void the_capturing_source_is_refused() {
     (void)app.build(options(4, OverflowPolicy::Block));
   } catch (const NeatError& e) {
     std::cout << "  " << e.what() << "\n";
-    require(e.report().error_code == error_codes::kPipelineShape, "the code");
+    require(e.report().error_code == error_codes::kOptionOutOfRange, "the code");
+    require_contains(e.what(), "option MultipartJpegDemuxOptions::header_capture", "the option");
     return;
   }
-  throw std::runtime_error("HttpMjpegDecodedInput is refused");
+  throw std::runtime_error("header_capture is refused");
 }
 
 void drops_never_mix_items() {

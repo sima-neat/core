@@ -7,7 +7,9 @@
 #include "nodes/common/internal/QueueOptionsAccess.h"
 #include "nodes/common/EncodedCapsFixup.h"
 #include "nodes/common/FileInput.h"
+#include "nodes/common/MultipartJpegDemux.h"
 #include "nodes/common/VideoTrackSelect.h"
+#include "nodes/io/HttpSource.h"
 #include "nodes/io/RTSPInput.h"
 #include "nodes/io/internal/CameraInputUsb.h"
 #include "nodes/rtp/H264CapsFixup.h"
@@ -56,7 +58,7 @@ constexpr const char* kLoaded =
 // A node as a refusal names it (DataflowGraphCompiler.cpp's node_text): its kind and its label, a
 // source's label without its credentials.
 std::string text_of(const Node& node) {
-  const std::string label = pipeline_internal::redact_gst_credentials(node.user_label());
+  const std::string label = dataflow_node_label(node);
   return label.empty() ? node.kind() : node.kind() + " '" + label + "'";
 }
 
@@ -207,18 +209,27 @@ std::optional<DataflowCameraConfig> plan_local_camera(const std::shared_ptr<Node
 
 } // namespace
 
+std::string dataflow_node_label(const Node& node) {
+  std::string label = pipeline_internal::redact_gst_credentials(node.user_label());
+  if (const std::size_t host = label.find("://");
+      node.kind() == "HttpSource" && host != std::string::npos) {
+    label.resize(std::min(label.find_first_of("/?#", host + 3), label.size()));
+  }
+  return label;
+}
+
 DataflowCameraNode dataflow_camera_node(const Node& node) {
   const std::string kind = node.kind();
   // A local camera (MIPI or USB) is its chain's source; UsbCameraInput, GStreamer's USB node, is
   // not (the qualifier refuses it by name).
-  if (kind == "RTSPInput" || kind == "CameraInput" || kind == "FileInput") {
+  if (kind == "RTSPInput" || kind == "CameraInput" || kind == "FileInput" || kind == "HttpSource") {
     return DataflowCameraNode::Source;
   }
   if (kind == "Queue") {
     return DataflowCameraNode::Queue;
   }
   if (kind == "H264Depacketize" || kind == "H265Depacketize" || kind == "RTPJpegDepacketize" ||
-      kind == "VideoTrackSelect") {
+      kind == "VideoTrackSelect" || kind == "MultipartJpegDemux") {
     return DataflowCameraNode::Depacketize;
   }
   // A Motion JPEG chain's JpegParse and EncodedCapsFixup: the source's JPEG units are already
@@ -394,6 +405,19 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
         }
         break;
       }
+      if (node->kind() == "HttpSource") {
+        out.bus = DataflowCameraConfig::Bus::Http;
+        out.http = std::dynamic_pointer_cast<const HttpSource>(node);
+        if (!out.http) {
+          return decline("node " + out.source_text, kLoaded);
+        }
+        const std::string& url = out.http->options().location;
+        const std::string scheme = lower_trimmed(std::string_view(url).substr(0, url.find("://")));
+        if (scheme != "http" && scheme != "https") {
+          return decline("node HttpSource", "its URL is no http:// or https:// address");
+        }
+        break;
+      }
       const auto source = std::dynamic_pointer_cast<const RTSPInput>(node);
       if (!source) {
         return decline("node " + out.source_text, kLoaded);
@@ -441,7 +465,14 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
     }
     case DataflowCameraNode::Queue: {
       const QueueOptions options = nodes_internal::queue_of(*node).value_or(QueueOptions{});
-      if (options.overflow_policy != OverflowPolicy::Block) {
+      if (options.overflow_policy != OverflowPolicy::Block &&
+          !(out.http && options.overflow_policy == OverflowPolicy::KeepLatest)) {
+        if (out.http) {
+          return decline("node " + text_of(*node),
+                         "it keeps the oldest pictures (QueueOptions::overflow_policy "
+                         "DropIncoming), and this backend hands the newest one of an HTTP camera "
+                         "to the decoder: use KeepLatest");
+        }
         return decline(
             "node " + text_of(*node),
             std::string("it drops data (QueueOptions::overflow_policy ") +
@@ -459,6 +490,17 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
       if (out.file) {
         const auto* const track = dynamic_cast<const VideoTrackSelect*>(node.get());
         out.video_track = track ? track->video_pad_index() : 0;
+        break;
+      }
+      if (out.http) { // DataflowHttpReader needs neither the boundary nor the parts' types
+        const auto* const demux = dynamic_cast<const MultipartJpegDemux*>(node.get());
+        if (demux && !demux->capture_headers().empty()) {
+          return decline("option MultipartJpegDemuxOptions::header_capture",
+                         "it puts headers of the parts into Sample::attributes "
+                         "(HttpMjpegDecodedInputOptions::header_capture sets it), and this backend "
+                         "reads no part's headers");
+        }
+        out.codec = Codec::Jpeg;
         break;
       }
       int payload_type = 0;
@@ -585,7 +627,7 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
                          std::string("it converts the decoded frames with GStreamer's "
                                      "videoconvert, and ") +
                              as_they_are(out.yuv422 ? "NV16" : "NV12") +
-                             " (set SimaDecodeOptions::raw_output, or RtspDecodedInputOptions::"
+                             " (set SimaDecodeOptions::raw_output, or the group's option "
                              "decoder_raw_output, to true: the default; VideoInputGroup clears it "
                              "for output_caps in system memory)");
         }
@@ -670,7 +712,10 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
     out.parameter_set_interval = -1;
     return out;
   }
-  out.stated_fps = decoder_fps > 0 ? decoder_fps : depacketize_fps;
+  // An HTTP camera states no rate: its EncodedCapsFixup's is the only one.
+  out.stated_fps = decoder_fps > 0 ? decoder_fps
+                   : out.http      ? std::max(out.caps_fixup_fps, 0)
+                                   : depacketize_fps;
   // A tap's units and an encoded chain's: the parser's config-interval as GStreamer's
   // chain runs it; H265Depacketize's h265parse runs with config-interval=-1; a JPEG has none.
   out.units_parameter_set_interval = out.codec == Codec::H265   ? -1
@@ -806,6 +851,10 @@ void redact_dataflow_camera_plan(ExecutionGraphPlan& plan) {
           pipeline_internal::redact_gst_credentials(source->url()), source->latency_ms(),
           source->tcp(), source->drop_on_latency(), source->buffer_mode(),
           source->reconnect_interval_sec(), source->reconnect_attempts());
+    } else if (const auto* http = dynamic_cast<const HttpSource*>(node.get())) {
+      HttpSourceOptions options = http->options();
+      options.location = pipeline_internal::redact_gst_credentials(std::move(options.location));
+      node = std::make_shared<HttpSource>(std::move(options));
     }
   };
   for (PipelineSegmentPlan& segment : plan.pipeline_segments) {
@@ -1365,7 +1414,7 @@ PullStatus dataflow_camera_end(DataflowCameraEnd& end, std::uint32_t width, std:
   if (!end.disconnected) {
     return source_ended(where, out);
   }
-  if (end.bus == DataflowCameraConfig::Bus::File) {
+  if (end.bus == DataflowCameraConfig::Bus::File || end.bus == DataflowCameraConfig::Bus::Http) {
     const PullStatus status =
         pull_error(error_codes::kIoOpen,
                    where + ": node " + end.node + ": " + end.read_failure + ".", {}, out);

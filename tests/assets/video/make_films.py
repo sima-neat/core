@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Makes the films of this folder (needs ffmpeg with libx264 and libx265).
+"""Makes the films of this folder (needs ffmpeg with libx264 and libx265, and Pillow).
 
 Each picture shows its own number: 8 blocks across the top, the highest bit first, white for 1 and
 black for 0, over a grey that differs from picture to picture. A test reads the number back from the
 decoded frame. The films hold generated pictures only.
 """
 
+import io
 import pathlib
 import random
 import subprocess
+
+from PIL import Image
 
 HERE = pathlib.Path(__file__).resolve().parent
 RATE = "30000/1001"
@@ -34,6 +37,18 @@ def encode(name: str, *options: str, first: int = 0, count: int = 60, width: int
            height: int = 360) -> None:
     ffmpeg("-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{width}x{height}", "-r", RATE, "-i",
            "-", *X264, *options, name, data=pictures(first, count, width, height))
+
+
+def jpegs(name: str, count: int, subsampling: str) -> None:
+    """A camera's Motion JPEG: baseline JPEGs, one after another."""
+    width, height = 320, 240
+    films = pictures(0, count, width, height)
+    out = io.BytesIO()
+    for number in range(count):
+        luma = Image.frombytes("L", (width, height), films[number * width * height * 3 // 2:])
+        grey = Image.new("L", (width, height), 128)
+        Image.merge("YCbCr", (luma, grey, grey)).save(out, "JPEG", subsampling=subsampling)
+    (HERE / name).write_bytes(out.getvalue())
 
 
 def without_header_sets(name: str) -> None:
@@ -77,6 +92,8 @@ def main() -> None:
     ffmpeg("-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "128x128", "-r", RATE, "-i", "-", "-c:v",
            "libx264", "-bf", "0", "-qp", "1", "large_unit.mp4",
            data=pictures(0, 8, 128, 128) + noise)
+    jpegs("numbers.mjpeg", 48, "4:2:0")
+    jpegs("numbers_422.mjpeg", 8, "4:2:2")
     encode("h265.mp4", "-c:v", "libx265", "-x265-params", "log-level=error", count=8)
     for name in ("other.mp4", "smaller.mp4", "films.txt"):
         (HERE / name).unlink()

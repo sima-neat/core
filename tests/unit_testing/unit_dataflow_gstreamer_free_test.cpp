@@ -290,14 +290,13 @@ void refusals() {
     require(close_s < 2.0, "a camera's chain, camera pending: closed in " +
                                std::to_string(close_s) + " s (bound 2 s)");
   }
-  // Graph::run of a source graph that is neither a camera's nor a file's, refused before anything
-  // is built, and of a file's bytes, refused by the build.
+  // Graph::run of an HTTP address that is no camera's stream, and of a file's bytes: refused by the
+  // build.
   for (const auto& [source, fact] :
        {std::pair{
             nodes::HttpSource({.location = "http://127.0.0.1:1/video"}),
-            "Graph::run: this source graph is not carried by the Dataflow backend: it has no "
-            "public Input: its frames come from its source node, and its tensor callback takes "
-            "each output"},
+            "Graph::run: node Output is not carried by the Dataflow backend: it is fed the JPEG "
+            "pictures of an HTTP camera"},
         std::pair{nodes::FileInput("/nonexistent/c.mp4"),
                   "Graph::run: node FileInput '/nonexistent/c.mp4' is not carried by the Dataflow "
                   "backend: this backend reads the H.264 video of MP4 and MOV files"}}) {
