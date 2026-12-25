@@ -1194,6 +1194,65 @@ def test_benchmark_boxdecode_image_route_uses_provided_image_geometry(tmp_path):
     model.benchmark(_benchmark_options([image], original_width=640, original_height=640))
 
 
+def _letterbox_facts(width: int, height: int, *, at_top: bool = False):
+  """The preprocess facts of an image letterboxed onto 640x640, in the middle or at the top."""
+  facts = pyneat.PreprocessRuntimeMeta()
+  scale = min(640 / width, 640 / height)
+  scaled_w, scaled_h = round(width * scale), round(height * scale)
+  facts.original_width, facts.original_height = width, height
+  facts.resized_width = facts.resized_height = 640
+  facts.scaled_width, facts.scaled_height = scaled_w, scaled_h
+  facts.pad_left = (640 - scaled_w) // 2
+  facts.pad_top = 0 if at_top else (640 - scaled_h) // 2
+  facts.pad_right = 640 - scaled_w - facts.pad_left
+  facts.pad_bottom = 640 - scaled_h - facts.pad_top
+  facts.resize_mode = "letterbox"
+  facts.affine_m00 = facts.affine_scale_x = width / scaled_w
+  facts.affine_m11 = facts.affine_scale_y = height / scaled_h
+  facts.affine_m02 = facts.affine_offset_x = -facts.pad_left * width / scaled_w
+  facts.affine_m12 = facts.affine_offset_y = -facts.pad_top * height / scaled_h
+  return facts
+
+
+def test_yolo_tensor_frame_is_decoded_in_its_own_image_geometry():
+  image = _people_bgr()
+  height, width = image.shape[:2]
+  assert width > height, "the letterbox has bars above and below"
+  pixels = _cpu_quantize_input(_image_input_model(_env_path("SIMA_YOLO_TAR")),
+                               cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
+
+  def frame(facts):
+    tensor = pyneat.Tensor.from_numpy(pixels, copy=True)
+    semantic = tensor.semantic
+    semantic.preprocess = facts
+    tensor.semantic = semantic
+    return tensor
+
+  def boxes(seed, facts):
+    opt = pyneat.ModelOptions()
+    opt.preprocess.kind = pyneat.InputKind.Tensor
+    opt.preprocess.enable = pyneat.AutoFlag.Off
+    opt.decode_type = pyneat.BoxDecodeType.YoloV8
+    opt.score_threshold, opt.top_k = 0.49, 100
+    opt.boxdecode_original_width, opt.boxdecode_original_height = width, height
+    runner = pyneat.Model(str(_env_path("SIMA_YOLO_TAR")), opt).build([frame(seed)])
+    try:
+      output, = runner.run([frame(facts)], timeout_ms=30000)
+      return bytes(output.copy_payload_bytes())
+    finally:
+      runner.close()
+
+  middle, top = _letterbox_facts(width, height), _letterbox_facts(width, height, at_top=True)
+  expected = boxes(top, top)
+  assert expected != boxes(middle, middle)
+  # The build's seed must not decide where another frame's boxes are.
+  try:
+    assert boxes(middle, top) == expected
+  except pyneat.NeatError as error:
+    assert pyneat.backend() == pyneat.RunBackend.Dataflow
+    assert "another image geometry than those of the build's seed" in str(error)
+
+
 def test_benchmark_tensor_route_takes_real_tensors_and_rejects_mismatches():
   preproc_model = _image_input_model(_env_path("SIMA_YOLO_TAR"))
   model = _tensor_input_model(_env_path("SIMA_YOLO_TAR"), pyneat.BoxDecodeType.YoloV8, top_k=100)

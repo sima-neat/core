@@ -450,13 +450,14 @@ struct DataflowModelRoute {
     std::vector<std::byte> bytes;
     std::size_t offset = 0;
   } constants;
-  /// A model of several inputs with BoxDecode behind the MLA and no image preproc in front, whose
-  /// decode takes its image geometry from the frames' preprocess facts (Semantic::preprocess of a
-  /// pushed tensor, as Model::benchmark's inputs carry them): the facts of the build's seed, which
-  /// fixed the Run's decode kernel. A pushed frame states the same facts or is refused at its push
-  /// (check_dataflow_packed_item); GStreamer's stage selects a kernel per frame. Unset on every
+  /// A route with a BoxDecode and no image preproc in front, whose frames bring their image
+  /// geometry (Semantic::preprocess of a pushed tensor, as Model::benchmark's inputs carry it): the
+  /// facts of the build's seed, if it has some, and the geometry that they gave the Run's decode
+  /// kernel. A pushed frame whose facts give another one is refused at its push
+  /// (check_dataflow_decode_facts); GStreamer's stage selects a kernel per frame. Null on every
   /// other route.
-  std::optional<PreprocessRuntimeMeta> seed_facts;
+  struct DecodeFacts;
+  std::shared_ptr<const DecodeFacts> decode_facts;
   /// The compact preprocess facts the route's image preproc publishes with every frame (what
   /// `output.preprocess` is converted from): what a BoxDecode stage behind it reads, as GStreamer's
   /// resolver reads them from each frame's buffer. Unset: no image preproc stage.
@@ -686,11 +687,15 @@ bool copy_dataflow_planar_frame(const DataflowModelRoute& route, const Tensor& t
 // A route of several inputs (`route.inputs`), before a push of `item`: throws NeatError
 // (misconfig.input_shape) unless the item is one dense tensor per input, in the model's order,
 // each of its input's dtype and exact bytes. With the Model's own input checks in front (a Run a
-// Model built) those have refused such an item already, with GStreamer's texts. On a route whose
-// decode geometry is its seed's (`route.seed_facts`): the not-carried error for a frame that
-// states other preprocess facts, or none.
+// Model built) those have refused such an item already, with GStreamer's texts.
 void check_dataflow_packed_item(const DataflowModelRoute& route, std::span<const Tensor> item,
                                 const char* where);
+
+// On a route whose decode takes the image geometry of its frames (`route.decode_facts`), before a
+// push of a frame whose first tensor is `tensor`: GStreamer's refusal of its preprocess facts, or
+// the not-carried error when they give the decode another geometry than the build's.
+void check_dataflow_decode_facts(const DataflowModelRoute& route, const Tensor& tensor,
+                                 const char* where);
 
 // The tensors of `item` (one that check_dataflow_packed_item passed) into `slot`, a slot of the
 // route's input port, each at its input's offset. Bytes of the slot between two inputs are not

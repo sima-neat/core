@@ -1417,6 +1417,10 @@ private:
       }
       port.plan_first(config_.inputs[port.index()], item.tensors, item.where);
     }
+    const DataflowModelRoute* const route = port.config().model.get();
+    if (route && route->decode_facts && !combined) [[unlikely]] {
+      check_dataflow_decode_facts(*route, item.tensors.front(), item.where);
+    }
     const DataflowPushOutcome outcome = combined        ? port.push_combined(item)
                                         : port.device() ? device_push(port, item)
                                                         : port.push(item);

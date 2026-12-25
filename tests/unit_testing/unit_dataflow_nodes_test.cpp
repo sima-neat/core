@@ -6,10 +6,10 @@
 // results kept than a stage has slots), single_calls (Graph::run's memory), declared (a shape and
 // no seed), first_item (neither), beside (an Output of the Input's own), combined (what a Node
 // gives and what is pushed, by frame_id), pushed_facts (Semantic::preprocess of a pushed tensor),
-// own_facts (what else a pushed tensor says of itself), queues, queue_limits, queue_overflow (Queue
-// nodes), placement (OutputOptions::placement), unnamed (the branches of a Combine without a name),
-// mistake (the same error on both backends), refused (what Dataflow does not carry says what to
-// do), every_node (any Node builds or says why).
+// own_facts (what else a pushed tensor says of itself), decode (BoxDecode of pushed heads), queues,
+// queue_limits, queue_overflow (Queue nodes), placement (OutputOptions::placement), unnamed (the
+// branches of a Combine without a name), mistake (the same error on both backends), refused (what
+// Dataflow does not carry says what to do), every_node (any Node builds or says why).
 
 #include "builder/Node.h"
 #include "dataflow/dataflow.h"
@@ -577,6 +577,80 @@ void pushed_facts(sima_test::Reference& ref) {
   run.close();
 }
 
+// What a letterbox of a 1280x720 image into 640x640 leaves with a frame, `pad_top` rows above it.
+void letterboxed(Tensor& t, int pad_top) {
+  PreprocessRuntimeMeta& m = t.semantic.preprocess.emplace();
+  m.original_width = 1280;
+  m.original_height = 720;
+  m.resized_width = m.resized_height = m.scaled_width = 640;
+  m.scaled_height = 360;
+  m.pad_top = pad_top;
+  m.pad_bottom = 280 - pad_top;
+  m.resize_mode = "letterbox";
+  m.affine_m00 = m.affine_scale_x = m.affine_m11 = m.affine_scale_y = 2.0;
+  m.affine_m12 = m.affine_offset_y = -2.0 * pad_top;
+}
+
+// The six heads of a YOLOv8 with a few boxes of two classes, from an image letterboxed so.
+TensorList yolo_heads(int pad_top) {
+  TensorList all;
+  for (const std::int64_t grid : {80, 40, 20}) {
+    all.push_back(
+        tensor<float>({grid, grid, 64}, 0, [](std::uint32_t n) { return n % 13 * 0.2F; }));
+  }
+  for (const std::uint32_t grid : {80U, 40U, 20U}) {
+    const std::uint32_t row = grid * 80U * 7U; // tensor() counts in sevens
+    all.push_back(tensor<float>({grid, grid, 80}, 0, [grid, row](std::uint32_t n) {
+      return n == grid / 4U * row + grid / 2U * 560U             ? 2.0F
+             : n == grid / 2U * row + grid / 4U * 560U + 5U * 7U ? 1.0F
+                                                                 : -12.0F;
+    }));
+  }
+  for (Tensor& t : all) {
+    letterboxed(t, pad_top);
+  }
+  return all;
+}
+
+// The decode as a step of its own: the boxes lie where the pushed heads say that their image lay in
+// the canvas, although the Node states the image's size. A Run of Dataflow keeps the geometry of
+// its seed and refuses heads of another one, which GStreamer decodes in theirs.
+void decode(sima_test::Reference& ref) {
+  const auto run = [] {
+    return line(
+        {nodes::SimaBoxDecode(BoxDecodeType::YoloV8, 0.4, 0.5, 20, "", 1280, 720, 640, 640)});
+  };
+  const auto wire = [](Run& of, int pad_top) {
+    Sample s;
+    PullError error;
+    require(of.push("in", stamped(yolo_heads(pad_top), 0)), "decode: push");
+    require(of.pull("out", 20000, s, &error) == PullStatus::Ok, "decode: " + error.message);
+    return sima_test::bytes_digest(tensors_from_sample(s, true).at(0).copy_dense_bytes_tight());
+  };
+  std::vector<std::string> own;
+  for (const int pad_top : {140, 0}) {
+    Run seeded = run().build(yolo_heads(pad_top));
+    own.push_back(wire(seeded, pad_top));
+    ref.equal("decode." + std::to_string(pad_top), own.back());
+    seeded.close();
+  }
+  require(own[0] != own[1], "decode: the image's place in the canvas moves the boxes");
+  Run centred = run().build(yolo_heads(140));
+  std::string moved;
+  try {
+    moved = wire(centred, 0);
+  } catch (const NeatError& error) {
+    require(sima_test::on_dataflow() && error.report().error_code == error_codes::kInputShape,
+            error.what());
+    require_contains(error.what(), "another image geometry than those of the build's seed",
+                     "decode");
+    moved = own[1];
+  }
+  require(moved == own[1], "decode: heads of another geometry gave boxes in that of the seed");
+  require(wire(centred, 140) == own[0], "decode: the Run goes on");
+  centred.close();
+}
+
 // What a tensor says of itself, `all` of it or what a GStreamer buffer carries behind one Output.
 std::string said(const Tensor& t, bool all) {
   const Semantic& s = t.semantic;
@@ -1027,6 +1101,17 @@ void mistake(sima_test::Reference& ref) {
   const std::string error = build_error(line({dequant()}), {wide});
   require_contains(error, "Dequant requires INT8 input and FP32 output", "INT16 into Dequant");
   ref.equal("mistake", error);
+
+  InputOptions narrow; // a declared width above its own maximum
+  narrow.payload_type = PayloadType::Image;
+  narrow.format = FormatTag::RGB;
+  narrow.width = 100;
+  narrow.max_width = 64;
+  Tensor image = tensor<std::uint8_t>({48, 64, 3}, 0, [](std::uint32_t) { return 0; });
+  image.semantic.image = ImageSpec{ImageSpec::PixelFormat::RGB, ""};
+  const std::string wide_input = build_error(line({}, narrow), {image});
+  require_contains(wide_input, "input width seed exceeds max_width (100 > 64)", "a narrow Input");
+  ref.equal("mistake.width", wide_input);
 }
 
 void refused() {
@@ -1101,17 +1186,6 @@ void every_node() {
   resize.height = 24;
   ResizeOptions bounded = resize;
   bounded.max_input_width = 128;
-
-  InputOptions narrow; // a declared width above its own maximum
-  narrow.payload_type = PayloadType::Image;
-  narrow.format = FormatTag::RGB;
-  narrow.width = 100;
-  narrow.max_width = 64;
-  Tensor image = tensor<std::uint8_t>({48, 64, 3}, 0, [](std::uint32_t) { return 0; });
-  image.semantic.image = ImageSpec{ImageSpec::PixelFormat::RGB, ""};
-  const std::string wide_input = build_error(line({}, narrow), {image});
-  require_contains(wide_input, "input width seed exceeds max_width (100 > 64)", "a narrow Input");
-  ref.equal("mistake.width", wide_input);
   bounded.max_input_height = 96;
   const std::vector<std::pair<const char*, std::function<std::shared_ptr<Node>()>>> all{
       {"Preproc", [] { return nodes::Preproc(); }},
@@ -1201,6 +1275,7 @@ int main(int argc, char** argv) {
     row("combined", [&] { combined(ref); });
     row("pushed_facts", [&] { pushed_facts(ref); });
     row("own_facts", [&] { own_facts(ref); });
+    row("decode", [&] { decode(ref); });
     row("queues", [&] { queues(ref); });
     row("queue_overflow", [&] { queue_overflow(ref); });
     row("placement", [&] { placement(ref); });

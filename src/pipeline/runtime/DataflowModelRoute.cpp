@@ -362,6 +362,12 @@ struct DataflowFrames {
   mutable std::atomic<std::uint64_t> passed{0};
 };
 
+struct DataflowModelRoute::DecodeFacts {
+  std::shared_ptr<const si::KernelStageRecipe> recipe;
+  std::optional<PreprocessRuntimeMeta> seed; ///< of the build
+  si::BoxDecodeFrameGeometry geometry;       ///< that the decode kernel was made with
+};
+
 #endif // SIMANEAT_WITH_DATAFLOW_SOC_KERNELS
 
 namespace {
@@ -1965,17 +1971,15 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
   // for such a frame.
   const PreprocessRuntimeMeta* facts =
       route.output.preprocess ? &*route.output.preprocess : nullptr;
-  // No image preproc in front, and the decode takes its geometry from each frame's facts: a model
-  // of several inputs, or an application that pushes the heads, states them with its tensors, and
-  // the build's seed fixes them for the Run (DataflowModelRoute::seed_facts; a frame that states
-  // others is refused at its push).
+  // No image preproc in front: the application states the geometry with the tensors that it pushes,
+  // and the build's seed fixes it for the Run (DataflowModelRoute::decode_facts).
   const simaai::gst::TensorBufferPreprocessFacts* compact = route.preproc_facts.get();
   std::optional<simaai::gst::TensorBufferPreprocessFacts> seeded_compact;
-  if (!facts && program.size_from_frame && (first || !route.inputs.empty()) && !seed.empty() &&
-      seed.front().semantic.preprocess && !seed.front().semantic.preprocess->has_roi_list()) {
-    route.seed_facts = *seed.front().semantic.preprocess;
-    facts = &*route.seed_facts;
-    seeded_compact = compact_facts_from_preprocess(*route.seed_facts);
+  const bool pushed_facts = !facts && !program.frame_independent;
+  const bool seeded = pushed_facts && !seed.empty() && seed.front().semantic.preprocess;
+  if (seeded) {
+    facts = &*seed.front().semantic.preprocess;
+    seeded_compact = compact_facts_from_preprocess(*facts);
     compact = &*seeded_compact;
   }
   // The request for such frames, as GStreamer's resolver selects it (its own reading of the facts
@@ -1989,8 +1993,6 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
                                  .cold = true, .request = program.request})
                            : si::boxdecode_geometry_for_frames(recipe, compact);
   if (const auto* error = std::get_if<client::Error>(&fixed)) {
-    const bool seeded = route.seed_facts.has_value();
-    route.seed_facts.reset();
     return (facts ? std::string(seeded ? "the frames the build's seed states ("
                                        : "the frames of the route's image preproc (") +
                         std::to_string(facts->original_width) + "x" +
@@ -2000,6 +2002,12 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
                                 "at the build fixes the decode's image geometry (here the "
                                 "geometry comes with each frame): ")) +
            error->message;
+  }
+  if (pushed_facts) {
+    route.decode_facts =
+        std::make_shared<const DataflowModelRoute::DecodeFacts>(DataflowModelRoute::DecodeFacts{
+            stage.native_kernel, seeded ? seed.front().semantic.preprocess : std::nullopt,
+            std::get<si::BoxDecodeFrameGeometry>(fixed)});
   }
   si::KernelStageRecipe::Request& request = std::get<si::BoxDecodeFrameGeometry>(fixed).request;
   std::string unsupported;
@@ -3528,16 +3536,45 @@ void check_dataflow_packed_item(const DataflowModelRoute& route, std::span<const
              (as_it_lies ? " with the strides " + dims_text(input.strides_bytes) : std::string()));
     }
   }
-  if (route.seed_facts) {
-    const std::optional<PreprocessRuntimeMeta>& stated = item.front().semantic.preprocess;
-    if (!stated || !same_decode_facts(*stated, *route.seed_facts)) {
-      pipeline_internal::throw_dataflow_not_carried(
-          where, {error_codes::kInputShape, "this frame",
-                  "its first tensor does not state the preprocess facts of the build's seed "
-                  "(Semantic::preprocess), which fixed the decode's image geometry: the route "
-                  "has no image preproc stage in front"});
-    }
+}
+
+void check_dataflow_decode_facts(const DataflowModelRoute& route, const Tensor& tensor,
+                                 const char* where) {
+#if defined(SIMANEAT_WITH_DATAFLOW_SOC_KERNELS)
+  if (!route.decode_facts) {
+    return;
   }
+  const DataflowModelRoute::DecodeFacts& planned = *route.decode_facts;
+  const std::optional<PreprocessRuntimeMeta>& stated = tensor.semantic.preprocess;
+  if (stated ? planned.seed && same_decode_facts(*stated, *planned.seed) : !planned.seed) {
+    return;
+  }
+  std::optional<simaai::gst::TensorBufferPreprocessFacts> compact;
+  if (stated) {
+    compact = compact_facts_from_preprocess(*stated);
+  }
+  const auto taken =
+      si::boxdecode_geometry_for_frames(*planned.recipe, compact ? &*compact : nullptr);
+  if (const auto* error = std::get_if<client::Error>(&taken)) {
+    pipeline_internal::error_util::throw_session_error(error_codes::kInputShape,
+                                                       std::string(where) + ": " + error->message);
+  }
+  // A frame that lies whole in the middle of the canvas is mapped as one that states nothing.
+  const auto moved = [](const std::optional<PreprocessRuntimeMeta>& facts) {
+    return facts && (facts->has_roi_list() || facts->resize_mode == "crop" ||
+                     std::abs(facts->pad_left - facts->pad_right) > 1 ||
+                     std::abs(facts->pad_top - facts->pad_bottom) > 1);
+  };
+  const auto& geometry = std::get<si::BoxDecodeFrameGeometry>(taken);
+  if (geometry.image_size != planned.geometry.image_size ||
+      (geometry.model_to_original != planned.geometry.model_to_original &&
+       (moved(stated) || moved(planned.seed)))) {
+    pipeline_internal::throw_dataflow_not_carried(
+        where, {error_codes::kInputShape, "this frame",
+                "the preprocess facts of its first tensor (Semantic::preprocess) give the decode "
+                "another image geometry than those of the build's seed, which it was made for"});
+  }
+#endif
 }
 
 namespace {
