@@ -48,7 +48,8 @@ struct ResizeOptions {
 };
 
 /// Color conversion preserves the fixed geometry negotiated for this run.
-/// GRAY8 output requires GRAY8 input; RGB/GRAY-to-YUV requires full/centered color policy.
+/// GRAY8 output requires RGB, BGR or GRAY8 input; RGB/GRAY-to-YUV requires full/centered color
+/// policy.
 struct ColorConvertOptions {
   ImageFormat output_format = ImageFormat::RGB;
   ImageColorOptions color;

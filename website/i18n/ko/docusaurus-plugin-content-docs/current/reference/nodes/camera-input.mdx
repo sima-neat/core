@@ -212,7 +212,7 @@ node = pyneat.nodes.camera_input(opt, info)  # USB, info = pyneat.camera_info(op
 | MIPI, 다른 원시 형식 | `Graph::build`에서 거부됩니다(`misconfig.option_out_of_range`). 이 백엔드에서 MIPI 카메라는 `NV12` 프레임을 제공합니다. | 카메라가 그 형식을 제공하면 지원합니다. |
 | USB, `NV12` 또는 `NV16` | 지원합니다. 카메라의 JPEG가 `CameraInput` 안에서 디코딩되므로, 카메라 뒤에 `SimaDecode`를 두면 거부됩니다. | `Graph::build`에서 거부됩니다(`misconfig.pipeline_shape`). 같은 카메라 ID로 `nodes::UsbCameraInput`을 사용하세요. |
 | USB, `MJPEG` | 지원합니다. 프레임마다 JPEG 사진 하나를 `Output`이나 `SimaDecode`(유형 `MJPEG`)로 보내거나(그 사이에 `Queue`를 둘 수 있습니다), 이 표 아래에 설명한 대로 둘 다로 보냅니다. 모델이나 그 밖의 노드로 보내면 `Graph::build`에서 거부됩니다(`misconfig.pipeline_shape`). | `nodes::UsbCameraInput`을 사용하세요. |
-| USB, `YUYV` | 지원합니다. 패킹된 4:2:2 프레임을 `Output`으로 보내거나, 입력 형식이 `NV12`, `NV16` 또는 `YUYV`인 모델로 보냅니다. 짝수 너비만 지원합니다. 카메라 뒤에 디코더를 두면 거부됩니다(`misconfig.pipeline_shape`). | `nodes::UsbCameraInput`을 사용하세요([YUYV 캡처](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)). |
+| USB, `YUYV` | 지원합니다. 패킹된 4:2:2 프레임을 `Output`, 입력 형식이 `NV12`, `NV16` 또는 `YUYV`인 모델, 또는 RGB, BGR이나 NV12로 변환하는 `ColorConvert`로 보냅니다. 짝수 너비만 지원합니다. 카메라 뒤에 디코더를 두면 거부됩니다(`misconfig.pipeline_shape`). | `nodes::UsbCameraInput`을 사용하세요([YUYV 캡처](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)). |
 
 거부 메시지는 지원되지 않는 항목과 다른 백엔드를 선택하는 방법을 알려 줍니다. 어느 백엔드도 다른 백엔드로 대신 전환하지 않습니다.
 
@@ -229,7 +229,7 @@ Dataflow 백엔드에서는 모델의 입력 형식(`preprocess.color_convert.in
 
 입력 형식을 설정하지 않은(`PreprocessColorFormat::Auto`) 모델은 각 카메라 자체의 형식을 읽습니다. 모델이 이미지를 전처리해야 하므로 `preprocess.kind`를 `InputKind::Image`로 설정하거나 프리셋을 설정하세요. GStreamer 백엔드에서는 입력 형식을 카메라의 형식으로 설정하세요.
 
-모델의 전처리는 `NV12`와 `NV16` 프레임을 BT.601 전체 범위로 읽습니다. `YUYV` 카메라의 프레임은 카메라 자체의 색 정보, 즉 `camera_info().color`가 보고하는 값으로 읽습니다. `YUYV` 카메라 뒤에 직접 둔 `Preproc` 노드도 마찬가지입니다. 단, `PreprocOptions::input_color`를 설정하면 설정한 색 정보로 프레임을 읽습니다.
+모델의 전처리는 `NV12`와 `NV16` 프레임을 BT.601 전체 범위로 읽습니다. `YUYV` 카메라의 프레임은 카메라 자체의 색 정보, 즉 `camera_info().color`가 보고하는 값으로 읽습니다. `YUYV` 카메라 뒤에 직접 둔 `Preproc` 노드도 마찬가지입니다. 단, `PreprocOptions::input_color`를 설정하면 설정한 색 정보로 프레임을 읽습니다. `Resize`, `ColorConvert`, `Normalization`도 카메라 뒤에서 동작하지만 색상 정보는 자체 옵션에서 가져옵니다. [카메라 뒤에서](/develop-apps/advanced-concepts/image-transforms#behind-a-camera)를 참조하세요.
 
 Dataflow 백엔드에서는 각 프레임에 캡처 시각도 담깁니다. [프레임 시각과 센서 융합](#frame-time)을 참조하세요. GStreamer 백엔드에서는 `Tensor::metadata()`에 `media`가 없습니다.
 

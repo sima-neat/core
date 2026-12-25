@@ -212,7 +212,7 @@ node = pyneat.nodes.camera_input(opt, info)  # USB, info = pyneat.camera_info(op
 | MIPI，其他原始格式 | 在 `Graph::build` 時遭拒絕（`misconfig.option_out_of_range`）：在此後端上，MIPI 攝影機只提供 `NV12` 影格。 | 攝影機提供該格式時支援。 |
 | USB，`NV12` 或 `NV16` | 支援：攝影機的 JPEG 在 `CameraInput` 內解碼，因此接在攝影機後方的 `SimaDecode` 會遭拒絕。 | 在 `Graph::build` 時遭拒絕（`misconfig.pipeline_shape`）：請以相同的攝影機 ID 使用 `nodes::UsbCameraInput`。 |
 | USB，`MJPEG` | 支援：每個影格一張 JPEG 圖片，送到 `Output`、送到類型為 `MJPEG` 的 `SimaDecode`（兩者之間可以有 `Queue`），或同時送到兩者，如本表下方所述。送入模型或其他任何節點時，會在 `Graph::build` 時遭拒絕（`misconfig.pipeline_shape`）。 | 請使用 `nodes::UsbCameraInput`。 |
-| USB，`YUYV` | 支援：封裝的 4:2:2 影格送到 `Output`，或送入輸入格式為 `NV12`、`NV16` 或 `YUYV` 的模型。寬度須為偶數。接在攝影機後方的解碼器會遭拒絕（`misconfig.pipeline_shape`）。 | 請使用 `nodes::UsbCameraInput`（[擷取 YUYV](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)）。 |
+| USB，`YUYV` | 支援：封裝的 4:2:2 影格送到 `Output`，送入輸入格式為 `NV12`、`NV16` 或 `YUYV` 的模型，或送入轉為 RGB、BGR 或 NV12 的 `ColorConvert`。寬度須為偶數。接在攝影機後方的解碼器會遭拒絕（`misconfig.pipeline_shape`）。 | 請使用 `nodes::UsbCameraInput`（[擷取 YUYV](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)）。 |
 
 拒絕訊息會指出哪些內容不受支援，以及如何選擇另一個後端。兩個後端都不會自動改用另一個後端。
 
@@ -229,7 +229,7 @@ node = pyneat.nodes.camera_input(opt, info)  # USB, info = pyneat.camera_info(op
 
 未設定輸入格式（`PreprocessColorFormat::Auto`）的模型會讀取每台攝影機自身的格式。模型必須負責準備影像：請將 `preprocess.kind` 設為 `InputKind::Image`，或設定預設組合。在 GStreamer 後端上，請將輸入格式設為攝影機的格式。
 
-模型的前處理會將 `NV12` 與 `NV16` 影格視為 BT.601 全範圍讀取。`YUYV` 攝影機的影格則以攝影機自身的色彩讀取，也就是 `camera_info().color` 回報的色彩。在 `YUYV` 攝影機後方自行加入的 `Preproc` 節點也是如此；若您設定了 `PreprocOptions::input_color`，則會以您設定的色彩讀取影格。
+模型的前處理會將 `NV12` 與 `NV16` 影格視為 BT.601 全範圍讀取。`YUYV` 攝影機的影格則以攝影機自身的色彩讀取，也就是 `camera_info().color` 回報的色彩。在 `YUYV` 攝影機後方自行加入的 `Preproc` 節點也是如此；若您設定了 `PreprocOptions::input_color`，則會以您設定的色彩讀取影格。`Resize`、`ColorConvert` 與 `Normalization` 也能接在攝影機之後執行，但會從本身的選項取得色彩：請參閱[接在攝影機之後](/develop-apps/advanced-concepts/image-transforms#behind-a-camera)。
 
 在 Dataflow 後端上，每個影格也附有擷取時間：請參閱[影格時間與感測器融合](#frame-time)。在 GStreamer 後端上，`Tensor::metadata()` 沒有 `media`。
 

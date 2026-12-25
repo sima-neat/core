@@ -43,8 +43,9 @@ Python exposes the same option types and `pyneat.nodes.resize`,
   `(x - float(mean * 255)) * float(1 / (stddev * 255))`, followed by the existing
   Preproc BF16 truncation. Standard deviations must be positive and finite.
 
-GRAY8 output currently requires GRAY8 input; RGB/YUV-to-luma conversion is not
-provided. Convert YUV to RGB or BGR before normalization. NV12 and I420 require even
+GRAY8 output requires RGB, BGR, or GRAY8 input. To get GRAY8 from YUV, use two
+nodes: YUV to RGB, then RGB to GRAY8. Convert YUV to RGB or BGR before
+normalization. NV12 and I420 require even
 width and height; NV16 requires even width and has full-height chroma. YUV
 letterbox placement must meet the same chroma grid. Explicit source colorimetry
 and chroma siting must agree with the authored policy. Interlaced and DV/alternate-line chroma are rejected. These
@@ -57,6 +58,107 @@ EV74 bounds each source and output dimension to 4096 pixels. `BoxAverage` admits
 at most eight touched component cells per axis, including chroma phase and
 siting; a nonaligned eight-to-one reduction can therefore be rejected. Unsupported
 geometry fails preparation rather than changing the interpolation or using A65.
+
+## On the Dataflow backend {#dataflow-backend}
+
+These nodes run on both backends: alone, one behind the other, and in front of a model or
+another processing node. The image you pull has the same planes, strides, color and caps.
+Behind a camera they read the camera's own frames. On the Dataflow backend, the default,
+two things differ:
+
+- `ColorConvert` and `Normalization` refuse a frame of another size or color at the push,
+  with `misconfig.input_shape`, and the `Run` goes on. On GStreamer the push is accepted
+  and the `Run` ends with `shape_change_requires_rebuild`. For frames of several sizes,
+  put a `Resize` in front.
+- A pushed NV16 frame is refused. Push it as NV12, without every second row of its chroma
+  plane.
+
+On both backends, a model behind a `Resize` gives its boxes in the pixels of the resized
+image, not of the frame you pushed.
+
+### Behind a camera {#behind-a-camera}
+
+Put the nodes behind `RtspDecodedInput`, `CameraInput`, or a decoder of your own:
+
+```cpp
+simaai::neat::nodes::groups::RtspDecodedInputOptions camera;
+camera.url = "rtsp://192.168.1.20/stream";
+
+simaai::neat::ResizeOptions size;
+size.width = 640;
+size.height = 360;
+
+simaai::neat::ColorConvertOptions color;
+color.output_format = simaai::neat::ImageFormat::RGB;
+
+simaai::neat::Graph graph;
+graph.add(simaai::neat::nodes::groups::RtspDecodedInput(camera));
+graph.add(simaai::neat::nodes::Resize(size));
+graph.add(simaai::neat::nodes::ColorConvert(color));
+graph.add(simaai::neat::nodes::Output());
+```
+
+The first node reads the frame where the decoder or the camera wrote it, without a copy.
+It takes these frames:
+
+| Camera frames | First node |
+| --- | --- |
+| `NV12` or `NV16` | `Resize` with `Stretch` or `Contain`; `ColorConvert` to RGB, BGR, NV12, I420, or NV16 |
+| `YUYV` (USB) | `ColorConvert` to RGB, BGR, or NV12 |
+
+The Dataflow backend refuses the following. The first five rows are limits of the nodes
+themselves, on both backends.
+
+| Refused | Use instead |
+| --- | --- |
+| `ColorConvert` from a camera's frames to GRAY8 | Two nodes: to RGB, then to GRAY8. |
+| `Normalization`, or `Resize` with `Cover`, on `NV12` or `NV16` frames; `Resize` or `Normalization` on `YUYV` frames | A `ColorConvert` to RGB or BGR in front. |
+| `Contain` when a bar beside the picture has an odd size, such as 1920x1080 into 224x224 | A `ColorConvert` to RGB in front, or a size with the camera's aspect ratio. |
+| `BoxAverage` to less than an eighth of the camera's width or height | Two `Resize` nodes, or another interpolation. |
+| A frame larger than `max_input_width` or `max_input_height` | A larger maximum, or none. |
+| A `Queue` that drops frames between two nodes | A `Queue` that blocks, or the dropping `Queue` right behind the decoder. |
+| An encoder or a `VideoSender` behind these nodes | The GStreamer backend. |
+
+A camera whose size your options state is checked by `Graph::validate` and `Graph::build`
+before it is opened. An `RtspDecodedInput` without `dec_width` and `dec_height` is checked
+when the camera answers: the error then names the camera's frame, the node, and what to
+change. The GStreamer backend needs both sizes for these nodes.
+
+The caps of an image behind one camera state a frame rate only when the camera's options
+state it, such as `dec_fps` or `CameraInputOptions::framerate_num`.
+
+- **Several builds.** Each build sets the nodes to the camera's frames again, so you can
+  build the same graph a second time for another camera size. Only a node that pushed
+  frames have already fixed keeps its size.
+- **Several cameras.** Cameras of different sizes can be merged in front of a `Resize`; all
+  results have its size. In front of a `ColorConvert` all cameras need one size. A camera
+  that comes back with another frame size ends, and the others go on.
+- **A model behind the nodes.** Set its `preprocess.color_convert.input_format` to what the
+  last node gives: `NV12` behind a `Resize` of `NV12` frames; `RGB` or unset behind a
+  `ColorConvert` to RGB. The boxes are in the pixels of the image that the model reads, not
+  of the camera's frame.
+
+### The color of a camera's picture {#camera-color}
+
+On both backends, the nodes take the color from their own options, not from the camera. The
+default is BT.601, full range. Most IP cameras send limited range, where black is 16 and
+white is 235. Converted to RGB with the default, such a picture has less contrast: black
+becomes dark gray, and white becomes light gray.
+
+From `NV12` and `NV16` to RGB or BGR, only full range exists today;
+`ImageYuvRange::Limited` is refused. You can do this instead:
+
+- Set the camera to full range, if it has that setting.
+- If a model needs normalized RGB, correct the range in the `Normalization` behind the
+  `ColorConvert`: a `mean` of 16/255 and a `stddev` of 219/255 for every channel turn black
+  into 0 and white into 1.
+- For a USB camera, capture `YUYV` and pass `camera_info(options).color` to
+  `ColorConvertOptions::color`. From `YUYV`, limited range is converted correctly. A color
+  other than the camera's is refused when the camera is opened.
+
+If the camera uses BT.709, set `ImageColorOptions::matrix` to `ImageColorMatrix::Bt709`.
+The caps of a YUV result state the color in the node's options, also when the camera sends
+another one.
 
 ## Frame rate
 

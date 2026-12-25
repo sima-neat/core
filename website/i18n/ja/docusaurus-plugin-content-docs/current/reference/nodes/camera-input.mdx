@@ -212,7 +212,7 @@ node = pyneat.nodes.camera_input(opt, info)  # USB, info = pyneat.camera_info(op
 | MIPI、その他の RAW フォーマット | `Graph::build` で拒否されます（`misconfig.option_out_of_range`）。このバックエンドでは、MIPI カメラは `NV12` フレームを出力します。 | カメラが提供していれば対応します。 |
 | USB、`NV12` または `NV16` | 対応します。カメラの JPEG は `CameraInput` の内部でデコードされるため、カメラの後ろに置いた `SimaDecode` は拒否されます。 | `Graph::build` で拒否されます（`misconfig.pipeline_shape`）。同じカメラ ID で `nodes::UsbCameraInput` を使ってください。 |
 | USB、`MJPEG` | 対応します。1 フレームにつき JPEG 画像 1 枚を、`Output`、タイプ `MJPEG` の `SimaDecode`（間に `Queue` を置くこともできます）、またはその両方に送ります。両方に送る方法はこの表の下で説明します。モデルやその他のノードに送ると、`Graph::build` で拒否されます（`misconfig.pipeline_shape`）。 | `nodes::UsbCameraInput` を使ってください。 |
-| USB、`YUYV` | 対応します。パックされた 4:2:2 フレームを `Output` に送るか、入力フォーマットが `NV12`、`NV16`、`YUYV` のいずれかのモデルに送ります。幅は偶数のみです。カメラの後ろに置いたデコーダーは拒否されます（`misconfig.pipeline_shape`）。 | `nodes::UsbCameraInput` を使ってください（[YUYVをキャプチャーする](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)）。 |
+| USB、`YUYV` | 対応します。パックされた 4:2:2 フレームを `Output`、入力フォーマットが `NV12`、`NV16`、`YUYV` のいずれかのモデル、または RGB、BGR、NV12 への `ColorConvert` に送ります。幅は偶数のみです。カメラの後ろに置いたデコーダーは拒否されます（`misconfig.pipeline_shape`）。 | `nodes::UsbCameraInput` を使ってください（[YUYVをキャプチャーする](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)）。 |
 
 拒否のメッセージは、扱えないものと、もう一方のバックエンドを選択する方法を示します。どちらのバックエンドも、もう一方のバックエンドにフォールバックすることはありません。
 
@@ -229,7 +229,7 @@ Dataflow バックエンドでは、モデルの入力フォーマット（`prep
 
 入力フォーマットを設定していない（`PreprocessColorFormat::Auto`）モデルは、各カメラ自身のフォーマットを読み取ります。モデルが画像を前処理する必要があるため、`preprocess.kind` を `InputKind::Image` に設定するか、プリセットを設定してください。GStreamer バックエンドでは、入力フォーマットをカメラのフォーマットに設定してください。
 
-モデルの前処理は、`NV12` と `NV16` のフレームを BT.601 フルレンジとして読み取ります。`YUYV` カメラのフレームは、カメラ自身の色、つまり `camera_info().color` が示す色で読み取ります。`YUYV` カメラの後ろに置いた独自の `Preproc` ノードも同じです。ただし `PreprocOptions::input_color` を設定した場合は、設定した色でフレームを読み取ります。
+モデルの前処理は、`NV12` と `NV16` のフレームを BT.601 フルレンジとして読み取ります。`YUYV` カメラのフレームは、カメラ自身の色、つまり `camera_info().color` が示す色で読み取ります。`YUYV` カメラの後ろに置いた独自の `Preproc` ノードも同じです。ただし `PreprocOptions::input_color` を設定した場合は、設定した色でフレームを読み取ります。`Resize`、`ColorConvert`、`Normalization` もカメラの後ろで動作しますが、色は自身のオプションから取得します。[カメラの後ろに置く](/develop-apps/advanced-concepts/image-transforms#behind-a-camera)を参照してください。
 
 Dataflow バックエンドでは、各フレームはキャプチャー時刻も持ちます。[フレーム時刻とセンサーフュージョン](#frame-time)を参照してください。GStreamer バックエンドでは、`Tensor::metadata()` に `media` はありません。
 

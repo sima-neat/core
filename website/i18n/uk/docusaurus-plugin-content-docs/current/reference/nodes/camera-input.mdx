@@ -212,7 +212,7 @@ node = pyneat.nodes.camera_input(opt, info)  # USB, info = pyneat.camera_info(op
 | MIPI, інший необроблений формат | Відхиляється під час `Graph::build` (`misconfig.option_out_of_range`): на цьому бекенді камера MIPI видає кадри `NV12`. | Так, якщо камера його пропонує. |
 | USB, `NV12` або `NV16` | Так: JPEG камери декодуються всередині `CameraInput`, тому `SimaDecode` після камери відхиляється. | Відхиляється під час `Graph::build` (`misconfig.pipeline_shape`): використовуйте `nodes::UsbCameraInput` з тим самим ідентифікатором камери. |
 | USB, `MJPEG` | Так: одне зображення JPEG на кадр, до `Output`, до `SimaDecode` типу `MJPEG` (між ними можна поставити `Queue`) або до обох, як описано під цією таблицею. До моделі чи будь-якого іншого вузла — відхиляється під час `Graph::build` (`misconfig.pipeline_shape`). | Використовуйте `nodes::UsbCameraInput`. |
-| USB, `YUYV` | Так: упаковані кадри 4:2:2 до `Output` або до моделі, вхідний формат якої `NV12`, `NV16` або `YUYV`. Лише парна ширина. Декодер після камери відхиляється (`misconfig.pipeline_shape`). | Використовуйте `nodes::UsbCameraInput` ([Захоплення YUYV](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)). |
+| USB, `YUYV` | Так: упаковані кадри 4:2:2 до `Output` до моделі, вхідний формат якої `NV12`, `NV16` або `YUYV`, або до `ColorConvert` у RGB, BGR чи NV12. Лише парна ширина. Декодер після камери відхиляється (`misconfig.pipeline_shape`). | Використовуйте `nodes::UsbCameraInput` ([Захоплення YUYV](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)). |
 
 Повідомлення про відхилення називає те, що не підтримується, і пояснює, як вибрати інший бекенд. Жоден бекенд не перемикається на інший автоматично.
 
@@ -229,7 +229,7 @@ node = pyneat.nodes.camera_input(opt, info)  # USB, info = pyneat.camera_info(op
 
 Модель, вхідний формат якої не задано (`PreprocessColorFormat::Auto`), читає власний формат кожної камери. Модель має готувати зображення: задайте `preprocess.kind` значення `InputKind::Image` або задайте пресет. На бекенді GStreamer задайте вхідний формат такий, як у камери.
 
-Попередня обробка моделі читає кадри `NV12` і `NV16` як BT.601 з повним діапазоном. Кадри камери `YUYV` вона читає з власним кольором камери, який повідомляє `camera_info().color`. Ваш власний вузол `Preproc` після камери `YUYV` робить те саме, якщо ви не задали `PreprocOptions::input_color`; якщо задали, він читає кадри з указаним кольором.
+Попередня обробка моделі читає кадри `NV12` і `NV16` як BT.601 з повним діапазоном. Кадри камери `YUYV` вона читає з власним кольором камери, який повідомляє `camera_info().color`. Ваш власний вузол `Preproc` після камери `YUYV` робить те саме, якщо ви не задали `PreprocOptions::input_color`; якщо задали, він читає кадри з указаним кольором. `Resize`, `ColorConvert` і `Normalization` також працюють за камерою, але беруть колір із власних параметрів: див. [За камерою](/develop-apps/advanced-concepts/image-transforms#behind-a-camera).
 
 На бекенді Dataflow кожен кадр також несе час свого захоплення: див. [Час кадру й злиття даних сенсорів](#frame-time). На бекенді GStreamer `Tensor::metadata()` не містить `media`.
 

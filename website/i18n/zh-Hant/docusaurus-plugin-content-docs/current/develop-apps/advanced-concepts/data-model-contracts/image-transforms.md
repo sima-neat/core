@@ -39,7 +39,7 @@ Python 提供相同的選項型別，以及 `pyneat.nodes.resize`、
   `(x - float(mean * 255)) * float(1 / (stddev * 255))`，接著執行現有的
   Preproc BF16 截斷。標準差必須為有限正值。
 
-目前 GRAY8 輸出需要 GRAY8 輸入；不提供 RGB/YUV 轉亮度的轉換。
+GRAY8 輸出需要 RGB、BGR 或 GRAY8 輸入。若要從 YUV 取得 GRAY8，請使用兩個節點：先將 YUV 轉為 RGB，再將 RGB 轉為 GRAY8。
 請先將 YUV 轉成 RGB 或 BGR，再進行正規化。NV12 和 I420 的寬度與高度必須為偶數；
 NV16 的寬度必須為偶數，色度則為完整高度。YUV letterbox 的放置位置必須符合相同的
 色度網格。明確指定的來源色度學與色度取樣位置必須與設定的原則一致。
@@ -50,6 +50,91 @@ NV16 的寬度必須為偶數，色度則為完整高度。YUV letterbox 的放�
 EV74 將來源與輸出的每個維度限制為 4096 像素。`BoxAverage` 允許每軸最多觸及
 八個分量單元，包含色度相位和取樣位置；因此，未對齊的八比一縮小可能會被拒絕。
 不支援的幾何尺寸會使準備階段失敗，而不是變更插值方式或改用 A65。
+
+## 在 Dataflow 後端上 {#dataflow-backend}
+
+這些節點在兩種後端上都能執行：單獨使用、前後相接，或放在模型或其他處理節點之前。
+取出的影像具有相同的平面、步幅、色彩與 caps。接在攝影機之後時，它們會讀取攝影機本身的影格。
+在預設的 Dataflow 後端上有兩點不同：
+
+- `ColorConvert` 與 `Normalization` 會在推入時以 `misconfig.input_shape` 拒絕尺寸或色彩不同的影格，
+  而 `Run` 會繼續執行。在 GStreamer 上，推入會被接受，之後 `Run` 會以
+  `shape_change_requires_rebuild` 結束。若影格有多種尺寸，請在前面放置 `Resize`。
+- 推入的 NV16 影格會被拒絕。請將其作為 NV12 推入，並略去色度平面中每兩列的其中一列。
+
+在兩種後端上，位於 `Resize` 之後的模型所輸出的方框，都以縮放後影像的像素為單位，而非所推入的影格。
+
+### 接在攝影機之後 {#behind-a-camera}
+
+將節點放在 `RtspDecodedInput`、`CameraInput` 或您自己的解碼器之後：
+
+```cpp
+simaai::neat::nodes::groups::RtspDecodedInputOptions camera;
+camera.url = "rtsp://192.168.1.20/stream";
+
+simaai::neat::ResizeOptions size;
+size.width = 640;
+size.height = 360;
+
+simaai::neat::ColorConvertOptions color;
+color.output_format = simaai::neat::ImageFormat::RGB;
+
+simaai::neat::Graph graph;
+graph.add(simaai::neat::nodes::groups::RtspDecodedInput(camera));
+graph.add(simaai::neat::nodes::Resize(size));
+graph.add(simaai::neat::nodes::ColorConvert(color));
+graph.add(simaai::neat::nodes::Output());
+```
+
+第一個節點直接在解碼器或攝影機寫入影格的位置讀取，不進行複製。它接受下列影格：
+
+| 攝影機影格 | 第一個節點 |
+| --- | --- |
+| `NV12` 或 `NV16` | 使用 `Stretch` 或 `Contain` 的 `Resize`；轉為 RGB、BGR、NV12、I420 或 NV16 的 `ColorConvert` |
+| `YUYV`（USB） | 轉為 RGB、BGR 或 NV12 的 `ColorConvert` |
+
+Dataflow 後端會拒絕下列情況。前五列是節點本身的限制，在兩種後端上都相同。
+
+| 遭拒絕的情況 | 改用 |
+| --- | --- |
+| 將攝影機影格轉為 GRAY8 的 `ColorConvert` | 兩個節點：先轉為 RGB，再轉為 GRAY8。 |
+| 對 `NV12` 或 `NV16` 影格使用 `Normalization` 或採用 `Cover` 的 `Resize`；對 `YUYV` 影格使用 `Resize` 或 `Normalization` | 在前面放置轉為 RGB 或 BGR 的 `ColorConvert`。 |
+| 影像旁的填補邊為奇數大小時的 `Contain`，例如將 1920x1080 放入 224x224 | 在前面放置轉為 RGB 的 `ColorConvert`，或使用與攝影機相同長寬比的尺寸。 |
+| 使用 `BoxAverage` 縮小到不足攝影機寬度或高度的八分之一 | 兩個 `Resize` 節點，或其他插值方式。 |
+| 影格大於 `max_input_width` 或 `max_input_height` | 設定更大的最大值，或不設定。 |
+| 兩個節點之間會丟棄影格的 `Queue` | 會阻塞的 `Queue`，或將會丟棄影格的 `Queue` 緊接在解碼器之後。 |
+| 這些節點之後的編碼器或 `VideoSender` | GStreamer 後端。 |
+
+若您的選項指明了攝影機的尺寸，`Graph::validate` 與 `Graph::build` 會在開啟攝影機之前檢查。
+未設定 `dec_width` 與 `dec_height` 的 `RtspDecodedInput` 則在攝影機回應時檢查：此時錯誤會指出攝影機的影格、節點，以及需要變更的內容。
+在 GStreamer 後端上，這些節點需要設定這兩個尺寸。
+
+只有在攝影機的選項指明影格率（例如 `dec_fps` 或 `CameraInputOptions::framerate_num`）時，單一攝影機之後影像的 caps 才會記載影格率。
+
+- **多次建置。** 每次建置都會重新依攝影機的影格設定節點，因此同一個圖可以針對另一種攝影機尺寸再次建置。
+  只有已被推入的影格固定尺寸的節點，才會保留其尺寸。
+- **多部攝影機。** 不同尺寸的攝影機可以在 `Resize` 之前合併；所有結果都具有其設定的尺寸。
+  在 `ColorConvert` 之前，所有攝影機的尺寸必須相同。以不同影格尺寸重新連線的攝影機會結束，其他攝影機則繼續執行。
+- **節點之後的模型。** 請依最後一個節點的輸出設定模型的 `preprocess.color_convert.input_format`：
+  在縮放 `NV12` 影格的 `Resize` 之後設為 `NV12`；在轉為 RGB 的 `ColorConvert` 之後設為 `RGB` 或不設定。
+  方框以模型所讀取影像的像素為單位，而非攝影機的影格。
+
+### 攝影機影像的色彩 {#camera-color}
+
+在兩種後端上，節點都從本身的選項取得色彩，而不是從攝影機取得。預設為 BT.601 完整範圍。
+大多數 IP 攝影機傳送有限範圍，其中黑色為 16，白色為 235。以預設值轉為 RGB 時，這類影像的對比會降低：
+黑色變成深灰色，白色變成淺灰色。
+
+從 `NV12` 與 `NV16` 轉為 RGB 或 BGR 目前只有完整範圍；`ImageYuvRange::Limited` 會被拒絕。您可以改用下列做法：
+
+- 若攝影機有此設定，請將其設為完整範圍。
+- 若模型需要正規化的 RGB，請在 `ColorConvert` 之後的 `Normalization` 中修正範圍：
+  每個通道的 `mean` 設為 16/255、`stddev` 設為 219/255，黑色即為 0，白色即為 1。
+- 對於 USB 攝影機，請擷取 `YUYV`，並將 `camera_info(options).color` 傳給 `ColorConvertOptions::color`。
+  從 `YUYV` 轉換時，有限範圍會正確轉換。與攝影機不同的色彩會在開啟攝影機時遭拒絕。
+
+若攝影機使用 BT.709，請將 `ImageColorOptions::matrix` 設為 `ImageColorMatrix::Bt709`。
+YUV 結果的 caps 會記載節點選項中的色彩，即使攝影機傳送的是另一種色彩。
 
 ## 影格率
 

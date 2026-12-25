@@ -212,7 +212,7 @@ node = pyneat.nodes.camera_input(opt, info)  # USB, info = pyneat.camera_info(op
 | MIPI, another raw format | Refused at `Graph::build` (`misconfig.option_out_of_range`): a MIPI camera gives `NV12` frames on this backend. | Yes, when the camera offers it. |
 | USB, `NV12` or `NV16` | Yes: the camera's JPEGs are decoded inside `CameraInput`, so a `SimaDecode` behind the camera is refused. | Refused at `Graph::build` (`misconfig.pipeline_shape`): use `nodes::UsbCameraInput` with the same camera ID. |
 | USB, `MJPEG` | Yes: one JPEG picture per frame, to an `Output`, to a `SimaDecode` of type `MJPEG` (a `Queue` between them is allowed), or to both, as described below this table. Into a model or any other node, refused at `Graph::build` (`misconfig.pipeline_shape`). | Use `nodes::UsbCameraInput`. |
-| USB, `YUYV` | Yes: packed 4:2:2 frames to an `Output`, or into a model whose input format is `NV12`, `NV16` or `YUYV`. Even width only. A decoder behind the camera is refused (`misconfig.pipeline_shape`). | Use `nodes::UsbCameraInput` ([Capture YUYV](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)). |
+| USB, `YUYV` | Yes: packed 4:2:2 frames to an `Output`, into a model whose input format is `NV12`, `NV16` or `YUYV`, or into a `ColorConvert` to RGB, BGR or NV12. Even width only. A decoder behind the camera is refused (`misconfig.pipeline_shape`). | Use `nodes::UsbCameraInput` ([Capture YUYV](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)). |
 
 A refusal names what is not carried and how to select the other backend. Neither backend falls back to the other.
 
@@ -229,7 +229,7 @@ On the Dataflow backend a model takes a camera's frames as they come, with no co
 
 A model whose input format is not set (`PreprocessColorFormat::Auto`) reads each camera's own format. The model must prepare images: set `preprocess.kind` to `InputKind::Image`, or a preset. On the GStreamer backend, set the input format to the camera's.
 
-The model's preprocessing reads `NV12` and `NV16` frames as BT.601 full range. It reads a `YUYV` camera's frames with the camera's own color, the one `camera_info().color` reports. A `Preproc` node of your own behind a `YUYV` camera does the same, unless you set `PreprocOptions::input_color`: then it reads the frames with the color you set.
+The model's preprocessing reads `NV12` and `NV16` frames as BT.601 full range. It reads a `YUYV` camera's frames with the camera's own color, the one `camera_info().color` reports. A `Preproc` node of your own behind a `YUYV` camera does the same, unless you set `PreprocOptions::input_color`: then it reads the frames with the color you set. `Resize`, `ColorConvert` and `Normalization` run behind a camera too, but take the color from their own options: see [Behind a camera](/develop-apps/advanced-concepts/image-transforms#behind-a-camera).
 
 On the Dataflow backend each frame also carries its capture time: see [Frame time and sensor fusion](#frame-time). On the GStreamer backend `Tensor::metadata()` has no `media`.
 

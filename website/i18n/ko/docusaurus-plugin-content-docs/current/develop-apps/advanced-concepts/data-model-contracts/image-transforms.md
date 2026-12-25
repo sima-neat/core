@@ -42,8 +42,8 @@ Python에서도 동일한 옵션 타입과 `pyneat.nodes.resize`,
   연산은 `(x - float(mean * 255)) * float(1 / (stddev * 255))`이며,
   이후 기존 Preproc BF16 절삭을 적용합니다. 표준편차는 양수이면서 유한해야 합니다.
 
-현재 GRAY8 출력에는 GRAY8 입력이 필요하며, RGB/YUV에서 휘도로의 변환은
-제공하지 않습니다. 정규화 전에 YUV를 RGB 또는 BGR로 변환하세요. NV12와 I420은
+GRAY8 출력에는 RGB, BGR 또는 GRAY8 입력이 필요합니다. YUV에서 GRAY8을 얻으려면 두 노드를
+사용하세요. 먼저 YUV를 RGB로, 그다음 RGB를 GRAY8로 변환합니다. 정규화 전에 YUV를 RGB 또는 BGR로 변환하세요. NV12와 I420은
 너비와 높이가 모두 짝수여야 합니다. NV16은 너비가 짝수여야 하며 색차 평면의 높이는
 전체 이미지 높이와 같습니다. YUV 레터박스 배치도 동일한 색차 격자에 맞아야 합니다.
 명시적인 소스 색도 정보와 색차 샘플 위치는 작성된 정책과 일치해야 합니다.
@@ -57,6 +57,99 @@ EV74는 소스와 출력의 각 차원을 4096픽셀로 제한합니다. `BoxAve
 색차 위상과 샘플 위치를 포함하여 축마다 최대 8개의 구성 요소 셀에 걸치는 경우를
 허용합니다. 따라서 정렬되지 않은 8:1 축소는 거부될 수 있습니다. 지원되지 않는
 크기는 보간 방식을 변경하거나 A65를 사용하는 대신 준비 단계에서 실패합니다.
+
+## Dataflow 백엔드에서 {#dataflow-backend}
+
+이 노드들은 두 백엔드 모두에서 동작합니다. 단독으로, 연달아, 또는 모델이나 다른 처리 노드
+앞에 둘 수 있습니다. 가져온 이미지의 평면, 스트라이드, 색상, caps는 같습니다. 카메라 뒤에서는
+카메라의 프레임을 그대로 읽습니다. 기본값인 Dataflow 백엔드에서는 두 가지가 다릅니다.
+
+- `ColorConvert`와 `Normalization`은 크기나 색상이 다른 프레임을 푸시할 때
+  `misconfig.input_shape`로 거부하고, `Run`은 계속 동작합니다. GStreamer에서는 푸시가
+  받아들여지고 `Run`이 `shape_change_requires_rebuild`로 끝납니다. 여러 크기의 프레임에는
+  앞에 `Resize`를 두세요.
+- 푸시한 NV16 프레임은 거부됩니다. 색차 평면의 행을 하나씩 건너뛰어 NV12로 푸시하세요.
+
+두 백엔드 모두에서 `Resize` 뒤의 모델은 푸시한 프레임이 아니라 크기가 조정된 이미지의 픽셀
+좌표로 박스를 제공합니다.
+
+### 카메라 뒤에서 {#behind-a-camera}
+
+`RtspDecodedInput`, `CameraInput` 또는 직접 둔 디코더 뒤에 노드를 배치하세요.
+
+```cpp
+simaai::neat::nodes::groups::RtspDecodedInputOptions camera;
+camera.url = "rtsp://192.168.1.20/stream";
+
+simaai::neat::ResizeOptions size;
+size.width = 640;
+size.height = 360;
+
+simaai::neat::ColorConvertOptions color;
+color.output_format = simaai::neat::ImageFormat::RGB;
+
+simaai::neat::Graph graph;
+graph.add(simaai::neat::nodes::groups::RtspDecodedInput(camera));
+graph.add(simaai::neat::nodes::Resize(size));
+graph.add(simaai::neat::nodes::ColorConvert(color));
+graph.add(simaai::neat::nodes::Output());
+```
+
+첫 번째 노드는 디코더나 카메라가 프레임을 기록한 위치에서 복사 없이 읽습니다. 다음 프레임을
+받습니다.
+
+| 카메라 프레임 | 첫 번째 노드 |
+| --- | --- |
+| `NV12` 또는 `NV16` | `Stretch` 또는 `Contain`을 사용하는 `Resize`; RGB, BGR, NV12, I420 또는 NV16으로 변환하는 `ColorConvert` |
+| `YUYV`(USB) | RGB, BGR 또는 NV12로 변환하는 `ColorConvert` |
+
+Dataflow 백엔드는 다음을 거부합니다. 처음 다섯 행은 노드 자체의 제한이며 두 백엔드에서 같습니다.
+
+| 거부되는 경우 | 대신 사용할 방법 |
+| --- | --- |
+| 카메라 프레임을 GRAY8로 변환하는 `ColorConvert` | 두 노드: 먼저 RGB로, 그다음 GRAY8로 변환합니다. |
+| `NV12` 또는 `NV16` 프레임에 대한 `Normalization` 또는 `Cover`를 사용하는 `Resize`; `YUYV` 프레임에 대한 `Resize` 또는 `Normalization` | 앞에 RGB 또는 BGR로 변환하는 `ColorConvert`를 둡니다. |
+| 1920x1080을 224x224에 넣을 때처럼 이미지 옆 여백의 크기가 홀수인 `Contain` | 앞에 RGB로 변환하는 `ColorConvert`를 두거나, 카메라와 가로세로 비율이 같은 크기를 사용합니다. |
+| 카메라 너비나 높이의 8분의 1보다 작게 줄이는 `BoxAverage` | 두 개의 `Resize` 노드 또는 다른 보간 방식을 사용합니다. |
+| `max_input_width` 또는 `max_input_height`보다 큰 프레임 | 최대값을 늘리거나 설정하지 않습니다. |
+| 두 노드 사이에서 프레임을 버리는 `Queue` | 블로킹하는 `Queue`를 사용하거나, 프레임을 버리는 `Queue`를 디코더 바로 뒤에 둡니다. |
+| 이 노드들 뒤의 인코더 또는 `VideoSender` | GStreamer 백엔드를 사용합니다. |
+
+옵션에 카메라 크기를 지정하면 `Graph::validate`와 `Graph::build`가 카메라를 열기 전에 확인합니다.
+`dec_width`와 `dec_height`가 없는 `RtspDecodedInput`은 카메라가 응답할 때 확인합니다. 이때 오류는
+카메라의 프레임, 노드, 변경할 내용을 알려 줍니다. GStreamer 백엔드에서는 이 노드들에 두 크기가 모두
+필요합니다.
+
+카메라 하나 뒤의 이미지 caps는 `dec_fps` 또는 `CameraInputOptions::framerate_num`처럼 카메라 옵션에
+프레임 레이트를 지정한 경우에만 프레임 레이트를 나타냅니다.
+
+- **여러 번의 빌드.** 빌드할 때마다 노드를 카메라의 프레임에 맞게 다시 설정하므로, 같은 그래프를 다른
+  카메라 크기로 다시 빌드할 수 있습니다. 푸시한 프레임이 이미 크기를 고정한 노드만 그 크기를 유지합니다.
+- **여러 카메라.** 크기가 다른 카메라를 `Resize` 앞에서 병합할 수 있으며, 모든 결과는 그 크기를 가집니다.
+  `ColorConvert` 앞에서는 모든 카메라의 크기가 같아야 합니다. 다른 프레임 크기로 돌아온 카메라는
+  종료되고 나머지는 계속 동작합니다.
+- **노드 뒤의 모델.** 모델의 `preprocess.color_convert.input_format`을 마지막 노드의 출력에 맞게
+  설정하세요. `NV12` 프레임의 `Resize` 뒤에서는 `NV12`, RGB로 변환하는 `ColorConvert` 뒤에서는 `RGB`로
+  설정하거나 설정하지 않습니다. 박스는 카메라 프레임이 아니라 모델이 읽는 이미지의 픽셀 좌표입니다.
+
+### 카메라 영상의 색상 {#camera-color}
+
+두 백엔드 모두에서 노드는 카메라가 아니라 자체 옵션에서 색상 정보를 가져옵니다. 기본값은 BT.601 전체
+범위입니다. 대부분의 IP 카메라는 검은색이 16이고 흰색이 235인 제한 범위를 보냅니다. 기본값으로 RGB로
+변환하면 이런 영상은 대비가 낮아집니다. 검은색은 짙은 회색이 되고 흰색은 밝은 회색이 됩니다.
+
+`NV12`와 `NV16`에서 RGB 또는 BGR로의 변환은 현재 전체 범위만 제공되며, `ImageYuvRange::Limited`는
+거부됩니다. 대신 다음과 같이 할 수 있습니다.
+
+- 카메라에 해당 설정이 있으면 전체 범위로 설정하세요.
+- 모델에 정규화된 RGB가 필요하면 `ColorConvert` 뒤의 `Normalization`에서 범위를 보정하세요. 모든 채널에
+  `mean` 16/255와 `stddev` 219/255를 사용하면 검은색은 0, 흰색은 1이 됩니다.
+- USB 카메라는 `YUYV`로 캡처하고 `camera_info(options).color`를 `ColorConvertOptions::color`에
+  전달하세요. `YUYV`에서는 제한 범위가 올바르게 변환됩니다. 카메라와 다른 색상 설정은 카메라를 열 때
+  거부됩니다.
+
+카메라가 BT.709를 사용하면 `ImageColorOptions::matrix`를 `ImageColorMatrix::Bt709`로 설정하세요.
+YUV 결과의 caps는 카메라가 다른 색상을 보내더라도 노드 옵션의 색상을 나타냅니다.
 
 ## 프레임 레이트
 
