@@ -2,8 +2,9 @@
 // same bundles, in the same order, with the same fields, names, identity and attributes. The run
 // on GStreamer records what it pulls and the run on Dataflow compares
 // (support/backend_selection.h). Not compared, and why:
-//   - a Bundle's own stream_id, times and orig_input_seq: GStreamer takes them from one of the
-//     items, now this one, now that one; Dataflow always from the first;
+//   - a Bundle's own stream_id, times and orig_input_seq of items that differ in them: GStreamer
+//     takes them from one of the items, now this one, now that one; Dataflow always from the first
+//     (one Input on both branches: no difference, and they are compared);
 //   - input_seq: each Input counts its own on Dataflow, the Run counts one on GStreamer
 //     (orig_input_seq is the Run's count on both).
 // What only Dataflow does (its limits, counts and texts): unit_dataflow_combine_test.
@@ -88,8 +89,21 @@ std::string text_of(const Sample& field) {
   return out;
 }
 
-// The next `n` bundles of `run`, field by field.
-void compare(sima_test::Reference& reference, const std::string& row, Run& run, int n) {
+// What a Bundle and its first field say of themselves.
+std::string own_facts(const Sample& bundle) {
+  const Sample& first = bundle.fields.front();
+  const auto facts = [](const Sample& of) {
+    return " stream " + of.stream_id + " frame " + std::to_string(of.frame_id) + " times " +
+           std::to_string(of.pts_ns) + "/" + std::to_string(of.dts_ns) + "/" +
+           std::to_string(of.duration_ns) + " seq " + std::to_string(of.input_seq) + "/" +
+           std::to_string(of.orig_input_seq);
+  };
+  return "bundle" + facts(bundle) + ", its first field" + facts(first);
+}
+
+// The next `n` bundles of `run`, field by field; with `own` also what the Bundle says of itself.
+void compare(sima_test::Reference& reference, const std::string& row, Run& run, int n,
+             bool own = false) {
   for (int i = 0; i < n; ++i) {
     const std::string at = row + ", bundle " + std::to_string(i);
     Sample bundle;
@@ -99,6 +113,9 @@ void compare(sima_test::Reference& reference, const std::string& row, Run& run, 
     reference.equal(at, "kind " + sima_test::text(bundle.kind) + " frame " +
                             std::to_string(bundle.frame_id) + " fields " +
                             std::to_string(bundle.fields.size()));
+    if (own) {
+      reference.equal(at + ", its own", own_facts(bundle));
+    }
     for (std::size_t k = 0; k < bundle.fields.size(); ++k) {
       reference.equal(at + ", field " + std::to_string(k), text_of(bundle.fields[k]));
     }
@@ -279,13 +296,16 @@ void one_input_twice(sima_test::Reference& reference) {
     Run run = app.build();
     int k = 0;
     for (const int number : {5, 7, 6, 5}) { // back, and again
-      push(run, "in",
-           item(static_cast<float>(++k), number, "A", number,
-                k == 3 ? SampleAttributes{} : SampleAttributes{{"k", std::to_string(k)}}));
+      Sample pushed =
+          item(static_cast<float>(++k), number, "A", number,
+               k == 3 ? SampleAttributes{} : SampleAttributes{{"k", std::to_string(k)}});
+      pushed.dts_ns = number - 1;
+      pushed.duration_ns = 33;
+      push(run, "in", pushed);
       compare(reference,
               std::string(by_frame ? "one input twice" : "one input twice, by pts_ns") + ", item " +
                   std::to_string(k),
-              run, 1);
+              run, 1, /*own=*/true);
     }
   }
 }

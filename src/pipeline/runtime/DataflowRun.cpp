@@ -1255,9 +1255,18 @@ private:
     if (DataflowAttributes::is_key(set.stamp().frame_id)) {
       out.frame_id = out.fields.front().frame_id; // a match has its first branch's frame_id
     }
-    out.dts_ns = out.fields.front().dts_ns;
-    out.duration_ns = out.fields.front().duration_ns;
+    const Sample& first = out.fields.front();
+    out.dts_ns = first.dts_ns;
+    out.duration_ns = first.duration_ns;
     out.orig_input_seq = DataflowInputPort::orig_input_seq(set);
+    if (taken.match->config->policy != CombinePolicy::None) {
+      // A Combine's sample says what its first branch says, as the sample of GStreamer's join.
+      out.stream_id = first.stream_id;
+      out.frame_id = first.frame_id;
+      out.pts_ns = first.pts_ns;
+      out.input_seq = first.input_seq;
+      out.orig_input_seq = first.orig_input_seq;
+    }
     return out;
   }
 

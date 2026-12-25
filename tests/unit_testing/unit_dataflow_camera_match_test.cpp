@@ -3,6 +3,8 @@
 //
 //   what meets        frames and pushed items at most the limit apart, no frame twice; two matches
 //                     of one camera; the camera's own Output beside them
+//   a Combine         ByFrame and ByPts of two branches of the camera: a frame with itself, and the
+//                     Bundle's own times, number, name and counts are its first field's
 //   nobody pulls      a match whose Output is full does not hold the camera, and stop() ends a pull
 //   the times         an item on another clock is refused before the first frame came
 //   what a pull says  the silent branch by its name; the branch whose end ended the match
@@ -243,6 +245,42 @@ void what_meets() {
   require(run.pull("preview", kSoon).ok(), "the camera's own Output goes on");
 }
 
+// A Combine of the camera's frames with themselves. The Bundle says what its first field says, as
+// GStreamer's join gives it: a program that sends its pts_ns beside the camera's video sends the
+// video's own time, which starts at 0, and not the host's.
+void a_combine(CombinePolicy policy) {
+  t::ScriptServer server(camera_that(film));
+  const Graph source = camera(server.url("/camera"));
+  const auto left = nodes::Output("left");
+  const auto right = nodes::Output("right");
+  const auto pair = nodes::Output("pair", {.combine_policy = policy});
+  Graph app;
+  app.connect(source, left).connect(source, right).connect(left, pair).connect(right, pair);
+  Run run = app.build();
+  std::int64_t before = -1;
+  for (int k = 0; k < 10; ++k) {
+    Sample bundle;
+    PullError error;
+    require(run.pull("pair", static_cast<int>(kSoon / 1ms), bundle, &error) == PullStatus::Ok,
+            error.message);
+    require(bundle.fields.size() == 2U, "a Bundle of both branches");
+    const auto facts = [](const Sample& of) {
+      return of.stream_id + " frame " + std::to_string(of.frame_id) + " times " +
+             std::to_string(of.pts_ns) + "/" + std::to_string(of.dts_ns) + "/" +
+             std::to_string(of.duration_ns) + " seq " + std::to_string(of.input_seq) + "/" +
+             std::to_string(of.orig_input_seq);
+    };
+    const std::string first = facts(bundle.fields[0]);
+    require(facts(bundle) == first,
+            "the Bundle says '" + facts(bundle) + "', its first field '" + first + "'");
+    require(facts(bundle.fields[1]) == first, "and so does the other field");
+    require(bundle.pts_ns > before && !bundle.stream_id.empty() && bundle.frame_id >= 0,
+            "a later frame of a named camera: " + first);
+    before = bundle.pts_ns;
+  }
+  require(before < 3'600'000'000'000, "the video's time: " + std::to_string(before));
+}
+
 void nobody_pulls() {
   t::ScriptServer server(camera_that(film));
   const Graph source = camera(server.url("/camera"));
@@ -458,6 +496,9 @@ void a_model_behind_the_camera(const std::string& package, bool decoded,
           error.message);
   require(bundle.fields.size() == 2U && bundle.fields[0].pts_ns == bundle.fields[1].pts_ns,
           "a Bundle of the frame and its result");
+  require(options_of_scene.combine_policy == CombinePolicy::None ||
+              bundle.pts_ns == bundle.fields[0].pts_ns,
+          "a Combine's Bundle has the frame's time");
 }
 
 void a_slow_program(const std::string& package) {
@@ -693,6 +734,8 @@ RUN_BACKEND_TEST(
         return;
       }
       what_meets();
+      a_combine(CombinePolicy::ByFrame);
+      a_combine(CombinePolicy::ByPts);
       nobody_pulls();
       a_silent_camera();
       a_camera_that_ends();
