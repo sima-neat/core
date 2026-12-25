@@ -10,7 +10,7 @@ sidebar_position: 7
 
 這對於第二階段的分類器、偵測器串聯、追蹤器，或任何從一批原始影像產生動態裁剪清單的工作流程來說，都是一個理想的工具。
 
-ROI 清單在 GStreamer 後端上執行。預設的 Dataflow 後端會拒絕清單：請針對每個區域以該區域自己的影像 `image(cv::Rect(x, y, width, height))` 且不帶清單呼叫一次 `stages::Preproc`，或在程式建立第一個 `Model` 之前呼叫 `set_backend(RunBackend::GStreamer)`。從區域自己的影像解碼出的方框以該區域的座標表示。
+ROI 清單可在兩種後端上執行。在預設的 Dataflow 後端上，單次呼叫可傳入任意數量的 RGB 或 BGR 影像區域；GRAY8 影像會遭拒絕。在 GStreamer 後端上，單次呼叫最多可傳入 50 個區域。
 
 ## 最簡示例
 

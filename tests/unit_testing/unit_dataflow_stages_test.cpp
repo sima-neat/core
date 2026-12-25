@@ -10,6 +10,8 @@
 //   not_images  a Sample that Preproc does not read is refused with what to do (no device needed)
 //   chain    Preproc (of a cv::Mat and of Samples), Infer, MLA, BoxDecode and Postprocess of
 //            pictures (EV74 and MLA)
+//   regions  Preproc of lists of regions, inside, across and beyond the image's edges (EV74), and
+//            the decode of one in the image's coordinates (MLA)
 //   refused  what Dataflow does not carry names the stage and what to do
 // The model: a YOLOv8, INT8 (--model-package, SIMA_TEST_BOXDECODE_MODEL_PACKAGE, SIMA_YOLO_TAR).
 
@@ -474,11 +476,121 @@ void chain(Model& model, Reference& ref) {
   }
 }
 
+void regions(Reference& ref) {
+  constexpr int kWidth = 1280, kHeight = 720, kPad = 90;
+  Model::Options options = model_options();
+  options.preprocess.resize.enable = AutoFlag::On;
+  options.preprocess.resize.width = options.preprocess.resize.height = 640;
+  options.preprocess.resize.pad_value = kPad;
+  const Model model(g_package, options);
+  options.preprocess.input_max_width = 2000;
+  options.preprocess.input_max_height = 1200;
+  const Model large(g_package, options); // for the regions as images
+  std::vector<cv::Mat> images;
+  for (const int seed : {3, 8}) {
+    images.emplace_back(kHeight, kWidth, CV_8UC3);
+    images.back().forEach<cv::Vec3b>([seed](cv::Vec3b& pixel, const int* at) {
+      pixel = {static_cast<uchar>(at[1] / seed), static_cast<uchar>(at[0] / seed),
+               static_cast<uchar>(at[0] * at[1] / 997)};
+    });
+  }
+  const std::string whole = sima_test::facts(stages::Preproc({images[0]}, model).at(0));
+  // The region as an image of its own, the resize's pad value where it leaves its image.
+  const auto alone = [&](const PreprocessRoi& roi) {
+    constexpr int kBorder = 500;
+    cv::Mat wide(kHeight + 2 * kBorder, kWidth + 2 * kBorder, CV_8UC3, cv::Scalar::all(kPad));
+    images[static_cast<std::size_t>(roi.batch_index)].copyTo(
+        wide(cv::Rect(kBorder, kBorder, kWidth, kHeight)));
+    return wide(cv::Rect(kBorder + roi.x, kBorder + roi.y, roi.width, roi.height)).clone();
+  };
+  // Each image whole; inside; across the left, right, upper and lower edge and two corners; around
+  // the image, larger than the Model's largest one; outside it; one again; a few pixels.
+  const std::vector<PreprocessRoi> rois = {
+      {0, 0, 0, kWidth, kHeight}, {1, 0, 0, kWidth, kHeight}, {0, 100, 60, 320, 200},
+      {1, 100, 60, 320, 200},     {0, 333, 77, 101, 203},     {0, -40, 200, 160, 120},
+      {0, 1200, 200, 160, 120},   {0, 500, -30, 160, 120},    {1, 500, 660, 160, 120},
+      {0, -50, -20, 100, 100},    {1, 1230, 690, 100, 100},   {0, -400, -300, 2000, 1200},
+      {0, 1300, 300, 64, 64},     {0, 100, 60, 320, 200},     {0, 7, 9, 2, 2}};
+  const TensorList out = stages::Preproc(images, model, rois);
+  require(out.size() == rois.size(), "a tensor for each region");
+  for (std::size_t i = 0; i < rois.size(); ++i) {
+    const std::string at = "regions." + std::to_string(i);
+    ref.equal(at, digest({out[i]}));
+    ref.equal(at + ".facts", sima_test::facts(out[i]));
+    ref.equal(at + ".roi",
+              sima_test::text(std::vector<int>{out[i].semantic.preprocess->rois.at(0).batch_index,
+                                               out[i].semantic.preprocess->rois.at(0).x,
+                                               out[i].semantic.preprocess->rois.at(0).y,
+                                               out[i].semantic.preprocess->rois.at(0).width,
+                                               out[i].semantic.preprocess->rois.at(0).height}));
+    ref.equal(at + ".route", out[i].route.name + "," + out[i].route.segment_name + "," +
+                                 std::to_string(out[i].route.logical_index) + "," +
+                                 sima_test::text(out[i].strides_bytes));
+    require(digest({out[i]}) == digest(stages::Preproc({alone(rois[i])}, large)),
+            at + ": other bytes than the region's own image");
+    const auto& meta = *out[i].semantic.preprocess;
+    require(meta.original_width == kWidth && meta.original_height == kHeight &&
+                std::abs(meta.affine_m00 * meta.pad_left + meta.affine_m02 - rois[i].x) < 1e-6 &&
+                std::abs(meta.affine_m11 * meta.pad_top + meta.affine_m12 - rois[i].y) < 1e-6,
+            at + ": the facts do not lead back to the image");
+  }
+  require(sima_test::facts(stages::Preproc({images[0]}, model).at(0)) == whole,
+          "a list of regions changed what an image says of itself");
+  const auto boxes = [&](const Tensor& tensor) {
+    return digest(stages::Postprocess(stages::MLA(TensorList{tensor}, model), model));
+  };
+  const std::string first = boxes(out[2]);
+  ref.equal("regions.boxes", first);
+  ref.equal("regions.boxes.outside", boxes(out[9]));
+
+  // As many results at once as the kernel's own list holds, called for by several threads, each
+  // with regions of its own (on GStreamer two calls of one Run may get each other's result).
+  const Model fresh(g_package, options);
+  std::vector<std::string> why(sima_test::on_dataflow() ? 3U : 1U);
+  std::vector<std::jthread> threads;
+  for (std::size_t t = 0; t < why.size(); ++t) {
+    threads.emplace_back([&, t] {
+      std::vector<PreprocessRoi> many;
+      for (std::size_t i = 0; i < 50U; ++i) {
+        many.push_back(rois[2U + (i + t) % 8U]);
+      }
+      why[t] = error_of([&] {
+        const TensorList got = stages::Preproc(images, fresh, many);
+        require(got.size() == many.size(), "fewer results than regions");
+        for (std::size_t i = 0; i < got.size(); ++i) {
+          const Tensor& want = out[2U + (i + t) % 8U];
+          require(digest({got[i]}) == digest({want}) &&
+                      sima_test::facts(got[i]) == sima_test::facts(want),
+                  "region " + std::to_string(i) + " of " + std::to_string(t));
+        }
+      });
+    });
+  }
+  threads.clear(); // joins them
+  for (const std::string& text : why) {
+    require(text.empty(), "lists of several threads: " + text);
+  }
+
+  // GStreamer's checks, in its words; no region, no result.
+  const auto mistake = [&](const PreprocessRoi& roi) {
+    return error_of([&] { (void)stages::Preproc(images, model, {roi}); });
+  };
+  ref.equal("regions.index", mistake({2, 0, 0, 10, 10}));
+  ref.equal("regions.empty", mistake({0, 0, 0, 0, 10}));
+  require(stages::Preproc(images, model, {}).empty(), "a result without a region");
+}
+
 void refused(const Model& model) {
-  const std::string why = error_of([&] {
-    stages::Preproc({cv::Mat(720, 1280, CV_8UC3)}, model, {PreprocessRoi{0, 10, 20, 300, 200}});
-  });
-  require(why.find("cv::Rect", why.find("stages::Preproc")) != why.npos, "regions: " + why);
+  const cv::Mat image(720, 1280, CV_8UC3, cv::Scalar::all(1));
+  const auto why = [&](const cv::Mat& picture, const PreprocessRoi& roi, const Model& by) {
+    return error_of([&] { (void)stages::Preproc({picture}, by, {roi}); });
+  };
+  Model::Options crop = model_options();
+  crop.preprocess.resize.mode = ResizeMode::Crop;
+  std::string text = why(image, {0, 10, 20, 300, 200}, Model(g_package, crop));
+  require(text.find("Crop cannot be combined") != text.npos, "a crop of a region: " + text);
+  text = why(cv::Mat(720, 1280, CV_8UC1, cv::Scalar(1)), {0, 10, 20, 300, 200}, model);
+  require(text.find("GRAY8 input format") != text.npos, "a gray image: " + text);
 }
 
 } // namespace
@@ -507,13 +619,14 @@ int main(int argc, char** argv) {
     row("calls", [&] { calls(model); });
     row("not_images", [&] { not_images(model); });
     row("chain", [&] { chain(model, ref); });
+    row("regions", [&] { regions(ref); });
     if (sima_test::on_dataflow()) {
       row("reuse", [&] { reuse(model); });
       row("keep", [&] { keep(); });
       row("late", late);
       row("refused", [&] { refused(model); });
     }
-    if (only.empty() || only == "heads" || only == "chain") {
+    if (only.empty() || only == "heads" || only == "chain" || only == "regions") {
       ref.finish();
     }
   });

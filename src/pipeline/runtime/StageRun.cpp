@@ -13,7 +13,6 @@
 #include "pipeline/Graph.h"
 #include "pipeline/graph/internal/GraphBuildInternal.h"
 #include "nodes/io/internal/InputMemoryTarget.h"
-#include "pipeline/internal/DataflowNotCarried.h"
 #include "pipeline/internal/PipelineBuild.h"
 #include "pipeline/internal/contract/ContractApply.h"
 #include "pipeline/internal/contract/ContractCompiler.h"
@@ -52,6 +51,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace simaai::neat::stages {
@@ -2447,13 +2447,31 @@ TensorList Tensors(const simaai::neat::Sample& sample) {
   return collect_tensors_from_sample(sample, "Tensors");
 }
 
-Tensor internal::preproc_tensor(const cv::Mat& input, const Model& model, PreprocOutput output,
-                                ImageSpec::PixelFormat image_format) {
+namespace {
+
+// The Model's image stage for BGR, RGB or GRAY8 frames like `input`: its retained Run, and what it
+// publishes.
+struct ImageStage {
+  std::shared_ptr<Run> run;
+  PreprocOutputInfo info;
+  std::optional<int> pad_value; ///< none: the Model prepares no image
+};
+
+// `largest`: the frames change size from call to call, up to this one (Dataflow); else all have
+// the size of `input`.
+ImageStage image_stage(const cv::Mat& input, const Model& model,
+                       ImageSpec::PixelFormat image_format, std::optional<cv::Size> largest = {}) {
   const auto resolved_preproc = model.resolved_preprocess_plan();
   InputOptions src_opt =
       appsrc_for_mat(input, resolved_preproc.effective.color_convert.input_format, image_format);
   auto group =
       simaai::neat::internal::ModelAccess::build_preprocess_nodes_for_input(model, src_opt, true);
+  if (largest) { // which may be more than the Model's own largest image, as a list's regions may
+    src_opt.width = largest->width;
+    src_opt.height = largest->height;
+    group = clone_preproc_group_with_roi_capacity(group, 1, 1, largest->height, largest->width,
+                                                  input.channels());
+  }
   src_opt.buffer_name = rendered_stage_query::primary_input_buffer_name_from_runtime_contract(
       stage_preproc_contract(group).runtime_contract);
   log_stage_group_nodes("Preproc", group);
@@ -2477,7 +2495,11 @@ Tensor internal::preproc_tensor(const cv::Mat& input, const Model& model, Prepro
   key.kind = StageKind::Preproc;
   key.model_id = simaai::neat::internal::ModelAccess::stage_cache_identity(model);
   key.input = make_input_key(src_opt);
-
+  if (largest) {
+    key.preproc_roi_capacity = 1; // regions, one a call
+    src_opt.max_width = std::exchange(src_opt.width, -1);
+    src_opt.max_height = std::exchange(src_opt.height, -1);
+  }
   auto build_runner = [&]() {
     RunOptions opt = stage_run_defaults();
     Graph p;
@@ -2493,14 +2515,21 @@ Tensor internal::preproc_tensor(const cv::Mat& input, const Model& model, Prepro
     return p.build_seeded_internal(std::vector<cv::Mat>{input}, RunMode::Sync, opt);
   };
 
-  auto runner = get_or_build(key, build_runner);
+  auto run = get_or_build(key, build_runner);
+  ImageStage stage{std::move(run), preproc_info, {}};
+  if (src_opt.preprocess_meta) {
+    stage.pad_value = src_opt.preprocess_meta->pad_value;
+  }
+  return stage;
+}
 
+Tensor run_image_stage(const ImageStage& stage, const cv::Mat& input) {
   const int timeout_ms = default_timeout_ms();
-  Sample out = sample_from_tensors(runner->run(std::vector<cv::Mat>{input}, timeout_ms));
+  Sample out = sample_from_tensors(stage.run->run(std::vector<cv::Mat>{input}, timeout_ms));
   log_stage_output_sample("Preproc: output sample", out);
-  Tensor tensor = resolve_preproc_selected_tensor(out, preproc_info);
+  Tensor tensor = resolve_preproc_selected_tensor(out, stage.info);
   log_stage_tensor_holder_state("Preproc: selected logical view", tensor);
-  apply_preproc_output_override(tensor, preproc_info);
+  apply_preproc_output_override(tensor, stage.info);
   if (stage_debug_enabled()) {
     const std::shared_ptr<void> out_holder = pipeline_internal::holder_from_tensor(tensor);
     if (out_holder) {
@@ -2520,8 +2549,71 @@ Tensor internal::preproc_tensor(const cv::Mat& input, const Model& model, Prepro
       }
     }
   }
-  tensor = require_supported_tessellated_dtype(std::move(tensor), "Preproc");
+  return require_supported_tessellated_dtype(std::move(tensor), "Preproc");
+}
 
+// `roi` of `image`, `pad` where it lies outside.
+cv::Mat region_of(const cv::Mat& image, const PreprocessRoi& roi, int pad) {
+  const cv::Rect region(roi.x, roi.y, roi.width, roi.height);
+  const cv::Rect inside = region & cv::Rect(0, 0, image.cols, image.rows);
+  if (inside == region) {
+    return image(region);
+  }
+  cv::Mat out(region.size(), image.type(), cv::Scalar::all(pad));
+  if (!inside.empty()) {
+    image(inside).copyTo(out(inside - region.tl()));
+  }
+  return out;
+}
+
+// Dataflow: one call of the image stage a region, with the region as its frame. The kernel reads
+// no pixel beside a region, so this is what a list gives.
+TensorList preproc_regions(const std::vector<cv::Mat>& inputs, const Model& model,
+                           const std::vector<PreprocessRoi>& rois,
+                           const PreprocSourceBatchGeometry& source) {
+  const PreprocessOptions options = model.resolved_preprocess_plan().effective;
+  (void)preproc_source_batch_format(
+      appsrc_for_mat(inputs.front(), options.color_convert.input_format), source,
+      "Preproc ROI-list");
+  if (options.resize.mode == ResizeMode::Crop) {
+    throw std::invalid_argument("Preproc ROI-list: ResizeMode::Crop cannot be combined with ROIs");
+  }
+  cv::Size largest(source.width, source.height); // a region may reach beyond the image
+  for (const PreprocessRoi& roi : rois) {
+    largest = {std::max(largest.width, roi.width), std::max(largest.height, roi.height)};
+  }
+  const ImageStage stage =
+      image_stage(inputs.front(), model, ImageSpec::PixelFormat::UNKNOWN, largest);
+  if (!stage.pad_value) {
+    throw std::runtime_error("Preproc ROI-list: model has no enabled preprocess plan");
+  }
+  TensorList out;
+  out.reserve(rois.size());
+  for (const PreprocessRoi& roi : rois) {
+    const cv::Mat& image = inputs[static_cast<std::size_t>(roi.batch_index)];
+    Tensor tensor =
+        own_preproc_output(run_image_stage(stage, region_of(image, roi, *stage.pad_value)));
+    // The stage's facts are those of the region as an image: they become the region's in its image.
+    PreprocessRuntimeMeta& meta = tensor.semantic.preprocess.value();
+    meta.original_width = meta.roi_source_width = source.width;
+    meta.original_height = meta.roi_source_height = source.height;
+    meta.roi_input_batch_size = static_cast<int>(inputs.size());
+    meta.roi_source_stride_bytes = static_cast<int>(source.row_bytes);
+    meta.roi_pad_value = *stage.pad_value;
+    meta.rois = {roi};
+    meta.roi_affines = {{meta.affine_m00, meta.affine_m01, meta.affine_m02 + roi.x, meta.affine_m10,
+                         meta.affine_m11, meta.affine_m12 + roi.y}};
+    meta = scalar_preprocess_meta_for_roi(meta, 0U);
+    out.push_back(std::move(tensor));
+  }
+  return out;
+}
+
+} // namespace
+
+Tensor internal::preproc_tensor(const cv::Mat& input, const Model& model, PreprocOutput output,
+                                ImageSpec::PixelFormat image_format) {
+  Tensor tensor = run_image_stage(image_stage(input, model, image_format), input);
   return output == PreprocOutput::Retained ? own_preproc_output(tensor) : std::move(tensor);
 }
 
@@ -2533,11 +2625,7 @@ TensorList PreprocRoiList(const std::vector<cv::Mat>& inputs, const simaai::neat
   const PreprocSourceBatchGeometry source_geom =
       validate_preproc_roi_list_request(inputs, rois, "Preproc ROI-list");
   if (backend() == RunBackend::Dataflow) {
-    pipeline_internal::throw_dataflow_not_carried(
-        "stages::Preproc", {error_codes::kPipelineShape, "a list of regions of interest",
-                            "the image preproc runs one region per call there: pass each region's "
-                            "own cv::Mat, input(cv::Rect(x, y, width, height)), and no list (boxes "
-                            "decoded from it are then in that region's coordinates)"});
+    return preproc_regions(inputs, model, rois, source_geom);
   }
 
   const auto resolved_preproc = model.resolved_preprocess_plan();
