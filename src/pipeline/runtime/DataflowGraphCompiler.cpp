@@ -1317,10 +1317,9 @@ Qualification qualify(const DataflowGraphView& view) {
     // graphs::Branch behind RtspEncodedInput does), from any node after the depacketizer:
     //   ... H264Depacketize -> (Queue | H264CapsFixup)* -> { Output+, the decoder's line }
     // (RTPJpegDepacketize the same; a tap beside an H.265 decoder is refused). From the same places
-    // the units go to the video senders that forward them, beside a decoder, Outputs or neither. A
-    // USB CameraInput
-    // of format "MJPEG" stands where the depacketizer does: CameraInput -> Queue* -> the decoder,
-    // its tap from the camera or a Queue.
+    // the units go to the video senders that forward them, beside a decoder, Outputs or neither.
+    // A USB CameraInput of format "MJPEG" stands where the depacketizer does: CameraInput -> Queue*
+    // -> the decoder, its tap from the camera or a Queue.
     // Every Output is fed by one camera, or by one merge: several decoded chains joined by
     // GraphLinkPolicy::RealtimeLatestByStream links into one Model's first stage or one Output
     // (CameraMerge), whose chains are one component.

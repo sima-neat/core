@@ -253,9 +253,8 @@ std::string describe_choice(const DataflowRunConfig& config,
         std::to_string(dataflow_camera_frames_depth(camera, output.ahead())) +
         (camera.model_route.empty() ? std::string() : " -> model route") +
         " -> output link depth " +
-        (output.terminal_drop && !(camera.encoded && camera.bus == DataflowCameraConfig::Bus::Rtsp)
-             ? std::to_string(output.terminal_depth) + " drop oldest (Output drop)"
-             : std::to_string(output.ahead()));
+        (output.terminal_drop ? std::to_string(output.terminal_depth) + " drop oldest (Output drop)"
+                              : std::to_string(output.ahead()));
   }
   for (std::size_t i = 0; i < config.inputs.size(); ++i) {
     const DataflowInputConfig& input = config.inputs[i];

@@ -94,9 +94,9 @@ void require(df::Status status, const char* where) {
 // A chain that ends encoded (DataflowCameraConfig::encoded): camera -> a Fetch per Output, each
 // pull one unit as the source gives it: an H.264 or H.265 access unit
 // (RtspSource::Options::parameter_set_interval, set at the open), or one JPEG picture. Each
-// Output's link is Block and as deep as the Output's: a slow puller holds the source back until its
-// queue drops to a keyframe, as GStreamer's appsink behind h264parse; with OutputOptions::drop too:
-// units left out in between would not decode, and RtspSource takes no other link. The component's
+// Output's link is output_link: a slow puller holds the source back until its queue drops to a
+// keyframe, as GStreamer's appsink behind h264parse; with OutputOptions::drop the Output keeps the
+// newest units, which may begin between keyframes, and holds nothing back. The component's
 // Fetches are put in its Outputs' order (`outputs`, DataflowCameraRun::fetches): a pull finds its
 // own at its Output's place, and every Output has one (else an internal error). `chains` are the
 // component's cameras (none for an encoded chain): a local camera's failure (its CameraFault) is
@@ -114,16 +114,15 @@ df::PortSpec units_spec(const media::StreamDescription& d) {
                       .media = true};
 }
 
-// An Output's link that loses nothing: Block, as deep as the Output's. An RTSP camera's units have
-// no other.
+// An Output's link that loses nothing: Block, as deep as the Output's.
 df::LinkPolicy units_link(const DataflowOutputConfig& output) {
   return df::LinkPolicy{
       .depth = output.ahead(), .overflow = df::Overflow::Block, .stale_after = {}};
 }
 
-// An Output's link from pictures: with OutputOptions::drop the newest max_buffers of them, whatever
-// the nodes in front of it hold, so that a slow puller never holds the camera back. Otherwise
-// `lossless`.
+// An Output's link from pictures or units: with OutputOptions::drop the newest max_buffers of them,
+// whatever the nodes in front of it hold, so that a slow puller never holds the camera back.
+// Otherwise `lossless`.
 df::LinkPolicy output_link(const DataflowOutputConfig& output, const df::LinkPolicy& lossless) {
   return output.terminal_drop ? df::LinkPolicy{.depth = output.terminal_depth,
                                                .overflow = df::Overflow::DropOldest,
@@ -184,7 +183,8 @@ start_encoded(const DataflowRunConfig& config, const DataflowCameraConfig& camer
         net.add<df::Fetch>(one ? std::string("output") : "output" + std::to_string(output), units,
                            df::Fetch::Options{.retained = 1});
     run->fetches.push_back({output, fetch.index, false, 0U, /*units=*/true});
-    require(net.connect(source.out(), fetch.in(), units_link(config.outputs[output])), where);
+    const DataflowOutputConfig& own = config.outputs[output];
+    require(net.connect(source.out(), fetch.in(), output_link(own, units_link(own))), where);
   }
   add_unit_senders(*run, net, camera, source.out(), units, where);
   compile_and_start(*run, outputs, std::move(net), where, sender_texts(config.queues, *run));
@@ -1196,23 +1196,24 @@ struct ComponentPlan {
       run->decoder = decoder_index;
     }
     // A tap: the source's port fans out to the decoder and to these Fetches, one message shared
-    // by every link (no copy of the units). An IP camera's tap link is Block, as deep as the
-    // Output's (units_link): a slow puller holds the source back, as GStreamer's tee. A USB
-    // camera's keeps the newest pictures, as many as the Output's max_buffers (DropOldest): the
+    // by every link (no copy of the units). An IP camera's tap link is output_link: without
+    // OutputOptions::drop a slow puller holds the source back, as GStreamer's tee. A USB
+    // camera's always keeps the newest pictures, the Output's max_buffers of them (DropOldest): the
     // decoder never waits for the tap, and each pull copies its picture out of the camera's slot,
     // so a program that keeps pictures holds none of them (its Fetch retains none). The source's
     // slots count the tap's as the Plan counts every link: its depth and the one in a pull.
     const bool usb_tap = sessions[k].usb.has_value();
     for (const std::size_t output : camera.unit_outputs) {
+      const DataflowOutputConfig& own = config.outputs[output];
       const auto fetch = net.add<df::Fetch>(fetch_name(output), units,
                                             df::Fetch::Options{.retained = usb_tap ? 0U : 1U});
       run->fetches.push_back({output, fetch.index, false, static_cast<std::uint32_t>(k),
                               /*units=*/true, /*copied=*/usb_tap});
       require(net.connect(*source_out, fetch.in(),
-                          usb_tap ? df::LinkPolicy{.depth = config.outputs[output].terminal_depth,
+                          usb_tap ? df::LinkPolicy{.depth = own.terminal_depth,
                                                    .overflow = df::Overflow::DropOldest,
                                                    .stale_after = {}}
-                                  : units_link(config.outputs[output])),
+                                  : output_link(own, units_link(own))),
               where);
     }
     if (decoders[k]) {

@@ -10,13 +10,16 @@
 //   beside units   an Output of the units and a second sender: the Output's units are the same
 //                  pictures, and the RTP times are their times
 //   two cameras    each to its own viewer
+//   nobody pulls   an Output of the units that drops (OutputOptions::Latest) holds nothing back:
+//                  the viewer goes on, and a pull then gives a recent unit
 //   nobody there   a closed port at the viewer's address is no error, and holds nothing back
 //   a camera away  a camera that comes back is sent on, from a key picture
 //   a late camera  one that does not answer at the build is sent once it does
 //   again          started and stopped several times
 //   decoder        (--decoder, where the hardware decoder is) beside a decoder, whose frames come
 //                  in the same time, through graphs::Branch and live links as in the examples;
-//                  and two cameras into one Output, each to its own viewer, the second one late
+//                  and two cameras into one Output, each to its own viewer, the second one late;
+//                  and "nobody pulls" beside a decoder
 
 #include "graphs/Fragments.h"
 #include "neat/runtime.h"
@@ -509,6 +512,41 @@ void two_cameras() {
   stopped(run, "two cameras");
 }
 
+// `decode`: also a decoder, whose frames are pulled.
+void nobody_pulls(bool decode) {
+  t::ScriptServer server(camera_steps());
+  Viewer viewer;
+  const Graph source = camera(server);
+  Graph g;
+  g.connect(source, viewer.sender());
+  g.connect(source, nodes::Output("units", OutputOptions::Latest()));
+  if (decode) {
+    Graph decoder;
+    decoder.add(nodes::SimaDecode());
+    g.connect(source, decoder);
+    g.connect(decoder, nodes::Output("frames", OutputOptions::EveryFrame(4)));
+  }
+  Run run = start(g);
+  std::uint32_t shown = 0;
+  for (int k = 0; k < 75; ++k) {
+    shown = viewer.next().k;
+    if (decode) {
+      Sample frame;
+      PullError error;
+      require(run.pull("frames", kSoonMs, frame, &error) == PullStatus::Ok,
+              "a decoded frame beside units that nobody pulls: " + error.message);
+    }
+  }
+  const std::uint32_t k = pulled(run).first;
+  require((k + 15U + kPictures - shown) % kPictures < 100U,
+          "a recent unit: picture " + std::to_string(k) + ", and the viewer has " +
+              std::to_string(shown));
+  require(run.last_error().empty(), "nobody pulls: it runs: " + run.last_error());
+  if (backend() == RunBackend::Dataflow) { // GStreamer does not count them
+    require(run_internal::stats(run).outputs_dropped >= 60U, "the units dropped are counted");
+  }
+}
+
 void nobody_there() {
   t::ScriptServer server(camera_steps());
   const Graph source = camera(server);
@@ -659,15 +697,18 @@ int main(int argc, char** argv) {
       std::ranges::find(argv, argv + argc, std::string_view("--decoder"),
                         [](const char* arg) { return std::string_view(arg); }) != argv + argc;
   using Row = std::pair<const char*, void (*)()>;
-  const std::vector<Row> rows = decoder ? std::vector<Row>{{"beside a decoder", beside_a_decoder},
-                                                           {"two into one", two_into_one}}
-                                        : std::vector<Row>{{"alone", alone},
-                                                           {"beside units", beside_units},
-                                                           {"two cameras", two_cameras},
-                                                           {"nobody there", nobody_there},
-                                                           {"a camera away", a_camera_away},
-                                                           {"a late camera", a_late_camera},
-                                                           {"again", again}};
+  const std::vector<Row> rows =
+      decoder ? std::vector<Row>{{"beside a decoder", beside_a_decoder},
+                                 {"two into one", two_into_one},
+                                 {"nobody pulls, beside a decoder", [] { nobody_pulls(true); }}}
+              : std::vector<Row>{{"alone", alone},
+                                 {"beside units", beside_units},
+                                 {"two cameras", two_cameras},
+                                 {"nobody pulls", [] { nobody_pulls(false); }},
+                                 {"nobody there", nobody_there},
+                                 {"a camera away", a_camera_away},
+                                 {"a late camera", a_late_camera},
+                                 {"again", again}};
   return sima_test::run_test("unit_dataflow_camera_forward_test", [&] {
     for (const auto& [name, row] : rows) {
       row();

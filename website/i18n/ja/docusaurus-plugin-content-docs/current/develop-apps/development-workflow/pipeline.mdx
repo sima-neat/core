@@ -1377,3 +1377,5 @@ Dataflow バックエンドは、1 つのチェーン内の異なる 2 つの間
 `codec = RtspCodec::H265` または `RtspCodec::MJPEG` の `RtspEncodedInput` も同じ方法で `Output` に接続でき、`RTSPInput` の後に `RTPJpegDepacketize` を置いた構成も同様です。各 pull は H.265 のアクセスユニット 1 つ（`EncodedSpec::Codec::H265`、すべてのキーフレームの前に VPS、SPS、PPS が付きます）または JPEG 画像 1 枚（`EncodedSpec::Codec::JPEG`）を返し、バイト列と `Sample::caps_string` は両方のバックエンドで同じです。Dataflow バックエンドでは、以下で説明するデコード用のブランチは H.264 でのみ使用できます。
 
 アクセスユニットを受け取りながらストリームのデコードも行うには、`RtspEncodedInput` の後ろに `graphs::Branch` を置きます。一方のブランチはアクセスユニットを受け取る `Output` へ、もう一方は `SimaDecode` を通ってデコード済みフレームを受け取る `Output` へつなぎます。両方の Output はカメラへの 1 つの接続から得られ、アクセスユニットはデコード側のブランチがない場合と同じです。
+
+古いものを破棄するアクセスユニットの `Output`（`OutputOptions::Latest()`）はカメラを待たせることがなく、遅れて pull したデータはキーフレームとキーフレームの間から始まることがあります。デコードは次のキーフレームから始めてください。
