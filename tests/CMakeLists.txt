@@ -2465,6 +2465,12 @@ foreach(target ${PERF_TARGETS})
     target_sources(${target} PRIVATE
       ${CMAKE_CURRENT_SOURCE_DIR}/support/select_gstreamer_backend.cpp)
   endif()
+  if (target MATCHES "^perf_runtime_codec_(mjpeg|h264|h265)_decode_test$")
+    # They measure the decoder element of GStreamer on pictures that the program pushes. The Dataflow
+    # backend decodes the stream of a camera only.
+    target_sources(${target} PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/support/select_gstreamer_backend.cpp)
+  endif()
   if (target STREQUAL "perf_yolov8s_boxdecode_test")
     target_sources(${target}
       PRIVATE
@@ -3532,6 +3538,10 @@ if (NOT resnet50_modelpack_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
     APPEND PROPERTY ENVIRONMENT "SIMA_TEST_BACKEND=gstreamer" "SIMA_RTSP_PORT_BASE=8557"
   )
   append_pipeline_test_env(resnet50_modelpack_jpeg)
+  # Its frames come from nodes::groups::ImageInputGroup, a source of GStreamer's that reads a file,
+  # which the Dataflow backend refuses (unit_dataflow_endpoints_test). resnet50_modelpack_direct pushes
+  # the same image into the same model on Dataflow.
+  set_property(TEST resnet50_modelpack_jpeg APPEND PROPERTY LABELS "gstreamer")
   append_pipeline_test_env(resnet50_modelpack_rtsp)
   # It is served by Graph::run_rtsp, an RTSP server of GStreamer's, which the Dataflow backend
   # refuses (unit_backend_setting_test).
@@ -3540,7 +3550,7 @@ if (NOT resnet50_modelpack_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
     APPEND PROPERTY ENVIRONMENT "SIMA_RTSP_PORT_BASE=8557"
   )
   set_property(TEST resnet50_modelpack_jpeg
-    APPEND PROPERTY ENVIRONMENT "SIMA_RTSP_PORT_BASE=8557"
+    APPEND PROPERTY ENVIRONMENT "SIMA_TEST_BACKEND=gstreamer" "SIMA_RTSP_PORT_BASE=8557"
   )
   set_property(TEST resnet50_modelpack_rtsp APPEND PROPERTY RESOURCE_LOCK "rtsp")
   set_property(TEST resnet50_modelpack_rtsp
@@ -4317,6 +4327,19 @@ if (SIMANEAT_DATAFLOW_LINKED)
       # Its results go as a GstSample into a pipeline of its own that draws them. A Dataflow Run
       # gives no GstSample; unit_dataflow_boxdecode_route_test compares the boxes on both.
       core_scheduler_yolov8_render_integration_test
+      # They push H.264, H.265 or JPEG pictures into an Input that decodes them, or read them from a
+      # video file through a parser. The Dataflow backend decodes the stream of a camera only
+      # (unit_dataflow_endpoints_test for FileInput, H264Parse, H265 fragments, JpegParse and
+      # SimaDecode).
+      unit_neatdecoder_keepalive_test decoder_dynamic_caps_test codec_decode_accuracy_test
+      h265_decode_determinism_test
+      # Encodes a frame that it pushes, and reads the encoded picture from an Output
+      # (unit_dataflow_endpoints_test for H264EncodeSima).
+      unit_neatencoder_keepalive_test
+      # nodes::groups::ImageInputGroup: GStreamer reads a still image from a file, repeats it, and in
+      # one of its tests encodes and decodes it again. The Dataflow backend reads no files
+      # (unit_dataflow_endpoints_test for the group). Its executable runs three tests.
+      unit_image_group_runtime_test
       # A sender's ownership of the buffers of GStreamer's pool, and a UdpOutput without a sender. The
       # Dataflow backend refuses both graphs (unit_dataflow_camera_plan_test for the Motion JPEG
       # sender, unit_dataflow_endpoints_test for JpegDecode and UdpOutput).
@@ -4324,6 +4347,12 @@ if (SIMANEAT_DATAFLOW_LINKED)
     if (TARGET ${_gstreamer_only_test} AND TEST ${_gstreamer_only_test})
       target_sources(${_gstreamer_only_test} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/support/select_gstreamer_backend.cpp)
+      set_property(TEST ${_gstreamer_only_test} APPEND PROPERTY LABELS "gstreamer")
+    endif()
+  endforeach()
+  # The other tests of unit_image_group_runtime_test's executable.
+  foreach(_gstreamer_only_test image_group_encoder_runtime_test image_group_force_png_runtime_test)
+    if (TEST ${_gstreamer_only_test})
       set_property(TEST ${_gstreamer_only_test} APPEND PROPERTY LABELS "gstreamer")
     endif()
   endforeach()

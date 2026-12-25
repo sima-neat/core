@@ -18,16 +18,22 @@
 
 #include "graph/nodes/Map.h"
 #include "graphs/Fragments.h"
+#include "nodes/common/Caps.h"
 #include "nodes/common/FileInput.h"
 #include "nodes/common/ImageDecode.h"
 #include "nodes/common/JpegDecode.h"
+#include "nodes/common/JpegParse.h"
 #include "nodes/common/Output.h"
 #include "nodes/common/VideoConvert.h"
 #include "nodes/common/VideoRate.h"
 #include "nodes/common/VideoScale.h"
+#include "nodes/groups/ImageInputGroup.h"
 #include "nodes/groups/VideoSender.h"
 #include "nodes/io/Input.h"
 #include "nodes/io/UdpOutput.h"
+#include "nodes/sima/H264EncodeSima.h"
+#include "nodes/sima/H264Parse.h"
+#include "nodes/sima/SimaDecode.h"
 #include "nodes/sima/SimaEncode.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
@@ -977,10 +983,31 @@ void refusals_name_a_way_out() {
           "(OutputOptions::Latest())");
   refused(nodes::JpegDecode(), "JpegDecode", decodes);
   refused(nodes::ImageDecode(), "ImageDecode", decodes);
+  // Encoded pictures that the program pushes: the parser of each codec (H.265 has none but a
+  // fragment) and the decoder.
+  refused(nodes::H264Parse(), "H264Parse", decodes);
+  refused(nodes::JpegParse(), "JpegParse", decodes);
+  refused(nodes::SimaDecode(), "SimaDecode", decodes);
+  refused(nodes::Custom("h265parse"), "CustomNode 'h265parse'",
+          "it is a GStreamer fragment, and this backend runs no GStreamer element");
   refused(nodes::FileInput("a.jpg"), "FileInput 'a.jpg'", reads);
+  {
+    nodes::groups::ImageInputGroupOptions image;
+    image.path = "a.jpg";
+    Graph g;
+    g.add(nodes::groups::ImageInputGroup(image));
+    g.add(nodes::Output());
+    require_refused(g, error_codes::kPipelineShape,
+                    std::string("node FileInput 'a.jpg' is not carried by the Dataflow backend: ") +
+                        reads,
+                    "To run this program on the GStreamer backend");
+  }
   refused(nodes::SimaEncode(), "SimaEncode",
           "this backend encodes video to send it, in one line of nodes, and right behind node "
           "SimaEncode it takes a H264Parse and nothing else: use groups::VideoSender");
+  refused(nodes::H264EncodeSima(640, 480, 30), "H264EncodeSima",
+          "this backend encodes video to send it, in one line of nodes, and right behind node "
+          "H264EncodeSima it takes a H264Parse and nothing else: use groups::VideoSender");
   refused(nodes::UdpOutput(), "UdpOutput", sends);
   {
     Graph g;

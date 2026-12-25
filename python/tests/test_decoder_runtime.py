@@ -1,8 +1,12 @@
 """Installed-runtime decoder checks requiring Modalix and packaged fixtures."""
 
 import pyneat
+import pytest
 
 
+# It pushes JPEG pictures into a decoder, which the Dataflow backend refuses: that backend decodes the
+# stream of a camera only.
+@pytest.mark.gstreamer
 def test_mjpeg_422_i420_retained_output():
   import json
   from pathlib import Path
