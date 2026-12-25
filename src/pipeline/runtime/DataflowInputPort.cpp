@@ -834,7 +834,8 @@ std::optional<df::SessionReport> DataflowInputPort::report() const {
     if (!blocks && !report.feeds.empty()) {
       report.dropped_frames += report.feeds.front().flow.refused;
     }
-  } else if (config_.routed() && run_.config.outputs[config_.outputs.front()].terminal_drop) {
+  } else if (config_.routed() && !config_.outputs.empty() &&
+             run_.config.outputs[config_.outputs.front()].terminal_drop) {
     // What that Output drops of the results is its own (DataflowRun::outputs_dropped).
     const std::uint32_t fetch = b->fetches.front().op;
     std::erase_if(report.links, [&report, fetch](const df::LinkReport& row) {

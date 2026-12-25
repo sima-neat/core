@@ -517,6 +517,7 @@ void the_colour() {
                                                   {&own, 720, true, 6},
                                                   {&sender, 720, false, 0}}) {
     Run run = pushes(*line, nullptr, rgb).build();
+    MeasureScope measured = run.start_measurement();
     require(run.push("frames", frame(1280, height, -1, rgb)), "a push");
     std::string bits;
     for (const char byte : receiver.next().sps) {
@@ -528,6 +529,7 @@ void the_colour() {
       require(!bits.empty() && found == (stated == matrix),
               "the colour of " + std::to_string(height));
     }
+    require(measured.stop().counters.inputs_pushed == 1U, "a measurement without an Output");
   }
 }
 
