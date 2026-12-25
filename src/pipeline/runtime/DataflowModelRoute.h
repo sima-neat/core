@@ -507,7 +507,7 @@ InputOptions dataflow_model_input_contract(const DataflowModelRoute& route,
 // `tensor` as the route's first stage takes it: `tensor` itself, or, on a route whose first stage
 // is a kernel, a view of the same storage with the stage's shape when the tensor's differs from it
 // by unit axes that it leaves out only (a dense, contiguous tensor), or, in front of an MLA, a
-// tiled tensor's packed bytes; `view` holds it.
+// tiled tensor's packed bytes or the bytes of a byte stream; `view` holds it.
 const Tensor& dataflow_model_input_view(const DataflowModelRoute& route, const Tensor& tensor,
                                         Tensor& view);
 

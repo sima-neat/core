@@ -674,6 +674,26 @@ def test_yolo_mla_group_matches_explicit_preprocess_plus_inference_structure():
   assert all(dtype == pyneat.TensorDType.Int8 for dtype in explicit_dtypes)
 
 
+def test_yolo_mla_group_refuses_a_short_byte_stream():
+  model_tar = _env_path("SIMA_YOLO_TAR")
+  model = _image_input_model(model_tar)
+  _name, expected_bytes = _mla_input_byte_stream_contract(model_tar)
+
+  graph = pyneat.Graph()
+  graph.add(pyneat.nodes.input(_mla_byte_stream_input_options(model_tar)))
+  graph.add(pyneat.groups.mla(model))
+  graph.add(pyneat.nodes.output())
+  short = pyneat.Tensor.from_numpy(
+      np.zeros((expected_bytes - 16,), dtype=np.int8),
+      copy=True,
+      byte_format=pyneat.ByteFormat.Raw,
+  )
+  with pytest.raises(
+      pyneat.NeatError, match=f"expected {expected_bytes} bytes, got {expected_bytes - 16} bytes"
+  ):
+    graph.build([short])
+
+
 def test_yolo_mla_group_rejects_image_input_with_byte_stream_contract_message():
   image = _decode_rgb_image(_fixture_image_path(Path("tests/images/people.jpg")))
   model_tar = _env_path("SIMA_YOLO_TAR")

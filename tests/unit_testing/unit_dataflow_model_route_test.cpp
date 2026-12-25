@@ -38,6 +38,8 @@
 //                    (MLA -> kernel): both backends, the same bytes. The second is not run for
 //                    a model whose MLA input buffer is longer than its INT8 tensor (a buffer
 //                    rounded up to 16 bytes): neither backend takes that tensor there.
+//   byte_stream      the MLA alone fed with a byte stream of its input buffer: the results of the
+//                    model's own tensor; one too short is refused.
 //   input_contract   which tensors the route takes: TensorMemory::DSP and MLA tensors, with and
 //                    without the batch axis, seeded and not; a CPU tensor is refused with
 //                    GStreamer's guard message; a tensor of another dtype or size is refused.
@@ -591,6 +593,86 @@ void partial(const Route& route, const std::string& archive, sima_test::Referenc
     }
     compare(ref, run_frames(graph(), inputs, 16), "partial MLA -> kernel");
   }
+}
+
+// ---- a byte stream --------------------------------------------------------------------------
+
+// The MLA alone, fed with the bytes of its input buffer: a tensor that says nothing but that gives
+// the results of the model's own tensor, and one too short is refused, at the build with the count
+// and behind it.
+void byte_stream(const Route& route, const std::string& archive) {
+  if (padded_mla_input(route.elements)) {
+    std::cout << "[byte_stream] not run for this model (its MLA input buffer is longer than its "
+                 "tensor)\n";
+    return;
+  }
+  Model::Options o;
+  o.preprocess.kind = InputKind::Tensor;
+  o.preprocess.enable = AutoFlag::Off;
+  o.inference_terminal.mla_only = true;
+  const Model mla(archive, o);
+  const auto graph = [&](bool bytes) {
+    InputOptions in = bytes ? InputOptions{} : mla.input_appsrc_options(true);
+    in.payload_type = PayloadType::Tensor;
+    in.format = bytes ? FormatTag::ByteStream : FormatTag::INT8;
+    if (!bytes) {
+      in.dtype = TensorDType::Int8;
+    }
+    Graph g;
+    g.add(nodes::Input(in)).add(mla.inference()).add(nodes::Output());
+    return g;
+  };
+  const auto values = [&](unsigned seed, std::size_t count) {
+    std::vector<std::int8_t> out(count);
+    for (std::size_t i = 0; i < count; ++i) {
+      out[i] = static_cast<std::int8_t>((i * 31U + seed * 77U) % 251U);
+    }
+    return out;
+  };
+  const auto stream = [&](const std::vector<std::int8_t>& bytes) {
+    const auto count = static_cast<std::int64_t>(bytes.size());
+    Tensor tensor = Tensor::from_vector(bytes, {count}, TensorMemory::MLA);
+    tensor.layout = TensorLayout::Unknown;
+    tensor.semantic.byte_stream.emplace();
+    return TensorList{tensor};
+  };
+  const auto refusal = [](const std::function<void()>& call) {
+    try {
+      call();
+    } catch (const std::exception& error) {
+      return std::string(error.what());
+    }
+    return std::string();
+  };
+
+  Run typed = graph(false).build(
+      {Tensor::from_vector(values(0, route.elements), route.shape, TensorMemory::MLA)}, on());
+  Run raw = graph(true).build(stream(values(0, route.elements)), on());
+  for (unsigned i = 0; i < 8U; ++i) {
+    const std::vector<std::int8_t> bytes = values(i, route.elements);
+    require(typed.push({Tensor::from_vector(bytes, route.shape, TensorMemory::MLA)}),
+            "byte_stream: push the tensor");
+    require(raw.push(stream(bytes)), "byte_stream: push the bytes");
+    const Tensor want = pull_ok(typed, "byte_stream: tensor").front();
+    const Tensor got = pull_ok(raw, "byte_stream: bytes").front();
+    require(got.shape == want.shape && got.dtype == want.dtype && bytes_of(got) == bytes_of(want),
+            "byte_stream: other results from the bytes than from the tensor");
+  }
+  typed.close();
+
+  const TensorList few = stream(values(0, route.elements - 16U));
+  require_contains(refusal([&] { (void)graph(true).build(few, on()); }),
+                   "expected " + std::to_string(route.elements) + " bytes, got " +
+                       std::to_string(route.elements - 16U) + " bytes",
+                   "byte_stream: too short at the build");
+  const std::string late = refusal([&] {
+    require(raw.push(few), "the push returned false");
+    const auto out = raw.pull(std::chrono::milliseconds(5000));
+    require(static_cast<bool>(out), out ? "" : out.error().message);
+  });
+  std::cout << "[byte_stream] too short after the build: " << late << "\n";
+  require(!late.empty(), "byte_stream: too short after the build was taken");
+  raw.close();
 }
 
 // ---- input contract ----------------------------------------------------------------------------
@@ -1157,6 +1239,7 @@ int main(int argc, char** argv) {
     row("differential", [&] { differential(route, ref); });
     row("reference", [&] { reference(route, archive, dequant); });
     row("partial", [&] { partial(route, archive, ref); });
+    row("byte_stream", [&] { byte_stream(route, archive); });
     if (!sima_test::on_dataflow()) {
       // GStreamer: the comparison rows' records (and the reference row, checked on its own).
       row("ev74", [&] { on_ev74(route, ev74, ref); });

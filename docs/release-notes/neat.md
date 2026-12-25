@@ -49,6 +49,7 @@ Release notes for the SiMa.ai Neat Library.
 - `Resize`, `ColorConvert` and `Normalization` that you place in a `Graph` run on the Dataflow backend: behind an `Input` or a camera, one behind the other, and in front of a model. They used to be refused at `Graph::build`. See [Resize, color conversion, and normalization](/develop-apps/advanced-concepts/image-transforms#dataflow-backend).
 - A `Queue` between the nodes of a `Graph` runs on the Dataflow backend. It holds `QueueOptions::max_buffers` items or, unset, up to 10 MB and at most 200 items. A branch of a Combine that has no name gets its node's name, as on the GStreamer backend.
 - `stages::Preproc`, `Infer`, `MLA`, `BoxDecode` and `Postprocess` run on the Dataflow backend, also with heads that your program made. Tensors that you push into a box decode without an image stage in front are decoded in the image geometry that each frame states (`Semantic::preprocess`), and the geometry may change from frame to frame; a frame that does not state what the decode needs is refused at the push. A list of regions of interest is still refused: see [Preproc ROI Lists](/reference/preproc_roi).
+- `groups::mla(model)` directly behind an `Input` takes the MLA's input buffer as a byte stream (`ByteFormat::Raw`) on the Dataflow backend too. A tensor of another size is refused at `Graph::build` with the number of bytes that the model needs.
 
 ### Cameras on the Dataflow backend {#v070-dataflow-cameras}
 

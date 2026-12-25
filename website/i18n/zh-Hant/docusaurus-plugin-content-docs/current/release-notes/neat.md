@@ -49,6 +49,7 @@ SiMa.ai Neat Library 的版本資訊。
 - 您放入 `Graph` 的 `Resize`、`ColorConvert` 與 `Normalization` 可在 Dataflow 後端上執行：接在 `Input` 或攝影機之後、前後相接，以及放在模型之前。先前它們會在 `Graph::build` 時遭拒絕。請參閱[調整大小、色彩轉換與正規化](/develop-apps/advanced-concepts/image-transforms#dataflow-backend)。
 - `Graph` 節點之間的 `Queue` 可在 Dataflow 後端執行。它會保留 `QueueOptions::max_buffers` 個項目；未設定時最多保留 10 MB 且最多 200 個項目。沒有名稱的 Combine 分支會使用其節點的名稱，與 GStreamer 後端相同。
 - `stages::Preproc`、`Infer`、`MLA`、`BoxDecode` 與 `Postprocess` 可在 Dataflow 後端上執行，也可使用您的程式自行建立的輸出頭。若邊界框解碼前方沒有影像階段，您推送的張量會依每個影格所述的影像幾何（`Semantic::preprocess`）解碼，且該幾何可隨影格變動；未說明解碼所需資訊的影格會在推送時遭拒絕。感興趣區域清單仍會遭拒絕：請參閱 [Preproc ROI 清單](/reference/preproc_roi)。
+- 直接位於 `Input` 後方的 `groups::mla(model)`，在 Dataflow 後端上同樣接受以位元組串流（`ByteFormat::Raw`）表示的 MLA 輸入緩衝區。大小不符的張量會在 `Graph::build` 時遭拒絕，並指出模型所需的位元組數。
 
 ### Dataflow 後端上的攝影機 {#v070-dataflow-cameras}
 

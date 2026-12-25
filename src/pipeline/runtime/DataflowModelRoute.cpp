@@ -3565,6 +3565,20 @@ const Tensor& dataflow_model_input_view(const DataflowModelRoute& route, const T
     view.semantic.tess.reset();
     return view;
   }
+  if (!route.kernel_input && tensor.semantic.byte_stream && tensor.shape.size() == 1U &&
+      dtype_size(tensor.dtype) == 1U) {
+    // So is a stream of bytes, whose count the binding's check holds against the buffer.
+    const std::int64_t element = dtype_size(route.input_dtype);
+    if (element <= 0 || tensor.shape.front() % element != 0 || !tensor.is_contiguous()) {
+      return tensor;
+    }
+    view = tensor;
+    view.dtype = route.input_dtype;
+    view.shape = {tensor.shape.front() / element};
+    view.strides_bytes = {element};
+    view.semantic.byte_stream.reset();
+    return view;
+  }
   const std::vector<std::int64_t>& want = route.frames ? route.frame_shape : route.input_shape;
   if (!route.kernel_input || route.planar_input || tensor.shape.size() >= want.size() ||
       tensor.shape.empty() || !tensor.is_dense() ||

@@ -603,10 +603,10 @@ namespace {
 
 // On a model route whose first stage is a kernel, a tensor without some unit axes of
 // the stage's tensor is pushed as that tensor (GStreamer takes both), and in front of an MLA a
-// tiled one as its packed bytes: a view of the same storage, pushed in its place. nullopt when
-// `item` is not such a tensor (the push goes on with it and refuses it). Out of line and cold, so
-// that a push of the stage's own shape, and every push on every other route, neither builds nor
-// destroys a Tensor for it.
+// tiled one as its packed bytes and a byte stream as the MLA's buffer: a view of the same storage,
+// pushed in its place. nullopt when `item` is not such a tensor (the push goes on with it and
+// refuses it). Out of line and cold, so that a push of the stage's own shape, and every push on
+// every other route, neither builds nor destroys a Tensor for it.
 [[gnu::noinline, gnu::cold]] std::optional<DataflowPushOutcome>
 push_as_stage_tensor(DataflowInputPort& port, const DataflowModelRoute& route,
                      const DataflowPushItem& item) {
@@ -630,7 +630,8 @@ DataflowPushOutcome push(DataflowInputPort& port, const DataflowPushItem& pushed
       route && (route->kernel_input
                     ? !route->inputs.empty() || (item.size() == 1U && item.front().shape.size() !=
                                                                           route->input_shape.size())
-                    : item.size() == 1U && item.front().has_tiled_storage())) [[unlikely]] {
+                    : item.size() == 1U && (item.front().has_tiled_storage() ||
+                                            item.front().semantic.byte_stream))) [[unlikely]] {
     if (!route->inputs.empty()) {
       // A model of several inputs: every push is one frame's tensors into one slot.
       return port.device_push_packed(pushed);
