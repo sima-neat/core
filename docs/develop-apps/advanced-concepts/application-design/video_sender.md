@@ -23,7 +23,7 @@ If the receiver runs behind container port remapping, pass the mapped host and a
 
 ## Send video on the Dataflow backend {#dataflow-backend}
 
-A program runs on the Dataflow backend unless it [selects the GStreamer backend](/develop-apps/contribute/architecture#pushpull-runtime-model). On the Dataflow backend a `VideoSender` sends the decoded frames of a camera, or the frames that your program pushes, as H.264. It also sends a camera's own H.264 stream as it is. The sections after this one describe the GStreamer backend.
+A program runs on the Dataflow backend unless it [selects the GStreamer backend](/develop-apps/contribute/architecture#pushpull-runtime-model). On the Dataflow backend a `VideoSender` sends the decoded frames of a camera, or the frames that your program pushes, as H.264. It also sends a camera's own H.264 or H.265 stream as it is. The sections after this one describe the GStreamer backend.
 
 ### Send a camera's video {#dataflow-camera}
 
@@ -71,7 +71,7 @@ graph.connect(source, pyneat.groups.video_sender(opt))
 
 ### Send a camera's stream as it is {#dataflow-camera-stream}
 
-An IP camera already gives H.264. To show it in a viewer, send that stream without decoding and encoding it again: make the sender with `VideoSenderOptions::Passthrough` and connect the camera's `RtspEncodedInput` to it. A decoder, a model behind it and `Output`s can stand beside the sender:
+An IP camera already gives H.264 or H.265. To show it in a viewer, send that stream without decoding and encoding it again: make the sender with `VideoSenderOptions::Passthrough` and connect the camera's `RtspEncodedInput` to it. A decoder, a model behind it and `Output`s can stand beside the sender:
 
 ```cpp
 namespace neat = simaai::neat;
@@ -110,8 +110,8 @@ graph.connect(source, decoder)
 graph.connect(decoder, pyneat.nodes.output("frames"))  # or your model
 ```
 
-- **Codec.** The camera gives H.264. Forwarding H.265 or MJPEG needs the GStreamer backend.
-- **What the viewer gets.** Each access unit as the camera made it, as soon as it arrives, with the camera's own time as its RTP time. Every keyframe has its SPS and PPS in front, so a viewer that joins later sees a picture from the next keyframe on. An `Output` of the same access units gets them there too, whatever `h264_parse_config_interval` says.
+- **Codec.** The camera gives H.264 or H.265, and `Passthrough` names the same codec. For an H.265 camera, also set `RtspEncodedInputOptions::codec` and the decoder's `SimaDecodeOptions::type` to H.265; an `Output` of its access units cannot stand beside a decoder. Forwarding MJPEG needs the GStreamer backend.
+- **What the viewer gets.** Each access unit as the camera made it, as soon as it arrives, with the camera's own time as its RTP time. Every keyframe has its SPS and PPS (for H.265 also its VPS) in front, so a viewer that joins later sees a picture from the next keyframe on. An `Output` of the same access units gets them there too, whatever `h264_parse_config_interval` says.
 - **A network slower than the camera.** The sender never slows the camera or the decoder. Up to 16 access units wait, or as many as a `Queue` in front of the sender holds (256 at most). Beyond that, the sender leaves out the newest one until there is room, and a new keyframe replaces all that wait. The viewer then sees errors until the next keyframe. `MeasureReport::counters.outputs_dropped` counts the access units that were not sent whole.
 - `async` has no effect. A link with `GraphLinkPolicy::RealtimeLatestByStream` in front of the sender is accepted and drops nothing.
 
@@ -213,7 +213,7 @@ With the receiver on the same board, no packet was lost, and 300 frames of 1280x
 | Refused | Use instead on the Dataflow backend |
 | --- | --- |
 | H.265 or MJPEG encoding | `SimaEncodeType::H264` |
-| `Passthrough` of H.265 or MJPEG | A camera set to H.264, or `FromRaw` behind the decoded camera, which encodes the frames again |
+| `Passthrough` of MJPEG | A camera set to H.264 or H.265, or `FromRaw` behind the decoded camera, which encodes the frames again |
 | `Passthrough` of access units that your program pushes | Push decoded frames, and send them with `FromRaw` |
 | Results of a model, and a camera's frames behind image nodes such as `Resize` | Pull them, and push the pictures to send into an `Input` that feeds the sender |
 | An `Input` that feeds a sender and also a model or an `Output` | An `Input` for the senders alone: push each frame into both |
