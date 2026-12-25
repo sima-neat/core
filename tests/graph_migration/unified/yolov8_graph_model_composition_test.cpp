@@ -198,7 +198,9 @@ simaai::neat::Sample run_graph_explicit_stage_fragments_sample(const cv::Mat& im
     g.add(simaai::neat::nodes::Output());
     auto run = g.build(std::vector<cv::Mat>{img_bgr}, opt);
     require(static_cast<bool>(run), "stage-fragment Graph: build failed");
-    require(run.push(image_tensors(img_bgr)), "stage-fragment Graph: push failed");
+    require(run.push(image_tensors(img_bgr, simaai::neat::ImageSpec::PixelFormat::BGR,
+                                   simaai::neat::TensorMemory::DSP)),
+            "stage-fragment Graph: push failed");
     auto out = pull_one_graph_output(run, timeout_ms, "stage-fragment Graph");
     run.close();
     return out;
