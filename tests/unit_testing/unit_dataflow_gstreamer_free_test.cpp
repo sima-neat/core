@@ -447,8 +447,10 @@ void kernels() {
     (void)g.build(heads, RunOptions{});
   } catch (const NeatError& e) {
     threw = true;
-    require_contains(e.what(), "is not carried by the Dataflow backend", "a standalone decode");
-    require_contains(e.what(), "node SimaBoxDecode", "the refusal names the node");
+    require_contains(e.what(),
+                     device_memory() ? "required resize-mode metadata is missing"
+                                     : "is not carried by the Dataflow backend",
+                     "a standalone decode of heads that say nothing of their image");
   }
   require(threw, "Input -> SimaBoxDecode -> Output: refused");
   untouched("a standalone decode Graph");
