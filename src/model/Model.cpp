@@ -4821,6 +4821,8 @@ struct Model::Impl {
   }
 
   const internal::ModelPack& pack_for_sync() const {
+    static std::mutex first; // calls of several threads may be the Model's first
+    std::lock_guard<std::mutex> lock(first);
     if (!sync_pack.has_value()) {
       sync_pack = pack.clone_with_buffers(1, 1);
     }

@@ -3627,6 +3627,8 @@ void ModelPack::init_from_config(const std::string& tar_gz, Config cfg) {
 }
 
 void ModelPack::ensure_dmabuf_execution_plan() const {
+  static std::mutex first; // calls of several threads may be the Model's first
+  std::lock_guard<std::mutex> lock(first);
   if (dmabuf_fragment_source_)
     return;
   if (!mpk_contract_.has_value() || !mpk_package_.has_value()) {
