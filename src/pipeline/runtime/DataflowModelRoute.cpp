@@ -1845,11 +1845,11 @@ struct CarriedDecode {
   std::string_view profile, task;
 };
 constexpr CarriedDecode kCarriedDecodes[] = {
-    {"yolo_dfl_v1", "detection"},      {"yolo_dfl_obb_v1", "detection"},
-    {"yolo26_obb_v1", "detection"},    {"yolo26_v1", "detection"},
-    {"yolox_v1", "detection"},         {"yolo26_v1", "pose"},
-    {"yolo26_v1", "segmentation"},     {"detr_v1", "detection"},
-    {"magicleap_demo_v1", "features"},
+    {"yolo_dfl_v1", "detection"},       {"yolo_dfl_obb_v1", "detection"},
+    {"yolo26_obb_v1", "detection"},     {"yolo26_v1", "detection"},
+    {"yolox_v1", "detection"},          {"yolo26_v1", "pose"},
+    {"yolo26_v1", "segmentation"},      {"detr_v1", "detection"},
+    {"ssd_multiclass_v1", "detection"}, {"magicleap_demo_v1", "features"},
 };
 
 bool carried_decode(std::string_view profile, std::string_view task) {
@@ -2026,6 +2026,11 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
       if (member.inputs[i].tensor < stage.logical_inputs.size()) {
         KernelTensor& head = heads.back();
         head.tensor.shape = stage.logical_inputs[head.port.tensor].shape;
+        if (std::holds_alternative<client::MlaCBlocked>(head.tensor.layout)) {
+          // As the MLA leaves it, padded blocks of channels: its bytes, read as they lie.
+          const std::size_t one = pipeline_internal::dtype_bytes(*dtype_of(head.tensor.dtype));
+          head.tensor.shape = {static_cast<std::int64_t>(in_needs[i].storage_bytes / one)};
+        }
         head.tensor.layout = client::Contiguous{};
         head.needs.storage_bytes = std::max(in_needs[i].storage_bytes, dense_bytes(head.tensor));
       }

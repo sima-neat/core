@@ -1292,6 +1292,18 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   simaneat_add_backend_pair(unit_run_backend_differential_test)
 endif()
 
+# SSD decodes of heads that the test makes, on both backends; on the A65 alone.
+if (SIMANEAT_DATAFLOW_LINKED AND
+    NOT unit_dataflow_decode_families_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  simaneat_backend_pair_args(unit_dataflow_decode_families_test _pair_args)
+  add_pipeline_test(unit_dataflow_decode_families_test
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_decode_families_test.cpp
+    ARGS ${_pair_args})
+  set_tests_properties(unit_dataflow_decode_families_test PROPERTIES TIMEOUT 300)
+  set_property(TEST unit_dataflow_decode_families_test APPEND PROPERTY LABELS "unit;dataflow")
+  simaneat_add_backend_pair(unit_dataflow_decode_families_test)
+endif()
+
 # Processing Nodes that a program adds itself, without a Model (Dequant, Cast), on both backends:
 # GStreamer's record compared by the Dataflow run (simaneat_add_backend_pair). Their kernels run on
 # the A65.
