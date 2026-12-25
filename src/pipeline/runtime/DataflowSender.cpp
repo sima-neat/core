@@ -71,13 +71,14 @@ std::vector<std::size_t> sender_line(std::span<const std::shared_ptr<Node>> vert
 }
 
 // The nodes of the sender that forwards access units, around its `packetizer`; empty when its
-// packets go elsewhere than into one UdpOutput. `parser`: the kind of its codec's.
+// packets go elsewhere than into one UdpOutput; a Graph that was loaded from a file has none, only
+// its text. `parser`: the kind of its codec's.
 std::vector<std::size_t> forwarding_line(std::span<const std::shared_ptr<Node>> vertices,
                                          std::span<const DataflowSenderEdge> edges,
                                          std::size_t packetizer, std::string_view parser) {
   const DataflowSenderEdge* const out = only_edge(edges, &DataflowSenderEdge::from, packetizer);
   if (!out || !out->plain || !only_edge(edges, &DataflowSenderEdge::to, out->to) ||
-      vertices[out->to]->kind() != "UdpOutput") {
+      !dynamic_cast<const UdpOutput*>(vertices[out->to].get())) {
     return {};
   }
   std::vector<std::size_t> line{packetizer, out->to};

@@ -1639,6 +1639,19 @@ void forwarding_rows() {
            "and send them with VideoSenderOptions::FromRaw");
   }
   {
+    const std::string file =
+        std::filesystem::temp_directory_path() / "camera_plan_test_sender.json";
+    alone.save(file);
+    refuse(
+        "a Graph loaded from a file", Graph::load(file), "node H264Packetize",
+        "this backend sends a camera's own H.264 or H.265 stream (groups::RtspEncodedInput into a "
+        "groups::VideoSender made with VideoSenderOptions::Passthrough) and the video that it "
+        "encodes itself, on the hardware encoder, from a camera's decoded frames or from frames "
+        "pushed into an Input (VideoSenderOptions::FromRaw): use one of these, or end the graph "
+        "in an Output and send what you pull in the program");
+    std::filesystem::remove(file);
+  }
+  {
     const Graph sender = forwards();
     Graph g;
     g.connect(source, sender, live_link(0));
