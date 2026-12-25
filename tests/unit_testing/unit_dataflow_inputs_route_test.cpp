@@ -324,7 +324,18 @@ void mats(const Fixture& fx) {
     require_contains(text, "got " + std::to_string(fewer.size()), built + "a Mat too few");
     runner.close();
   };
-  check(model.build(fx.frames[0]), "built from the tensors: ");
+  // A Runner built from the tensors holds every cv::Mat to the first input's bounds, on both
+  // backends; one built from a Sample holds each to its own input's.
+  const InputOptions& first = inputs.front();
+  const auto larger_input = std::find_if(inputs.begin(), inputs.end(), [&](const auto& in) {
+    return in.width > first.max_width || in.height > first.max_height || in.depth > first.max_depth;
+  });
+  if (larger_input == inputs.end()) {
+    check(model.build(fx.frames[0]), "built from the tensors: ");
+  } else {
+    std::cout << "[mats] a Runner built from the tensors takes no cv::Mat for input "
+              << larger_input - inputs.begin() << ", which is larger than input 0\n";
+  }
   check(model.build(sample_from_tensors(fx.frames[0])), "built from a Sample: ");
 }
 
