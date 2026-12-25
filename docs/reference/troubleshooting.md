@@ -102,7 +102,7 @@ The source image is smaller than the model's input resolution, so preprocess wou
 :::
 
 :::tip Fix
-Feed a source image at least as large as the model input (e.g. ≥ 640×640 for YOLOv8), or update `neat-ev74-firmware` to a build with the upsample kernel.
+Feed a source image at least as large as the model input (e.g. ≥ 640×640 for YOLOv8), or install the complete current Core bundle, whose EV74 firmware can upsample. Do not update the firmware alone.
 *(Message originates in the EV74 preprocess plugin/firmware.)*
 :::
 

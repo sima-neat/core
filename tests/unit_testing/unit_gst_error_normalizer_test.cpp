@@ -628,7 +628,7 @@ RUN_TEST(
                FirmwareCase{"execution_failed", "transport_epoch", "", true},
                FirmwareCase{"execution_failed", "layout", "", true},
                FirmwareCase{"unsupported_implementation", "schema", "", true},
-               FirmwareCase{"unsupported_target", "simaai_preproc_params.version",
+               FirmwareCase{"unsupported_target", "preproc.version",
                             "ev74.packet_schema.operation_unavailable", true},
                FirmwareCase{"execution_failed", "firmware", "", false},
                FirmwareCase{"execution_failed", "device", "", false},
@@ -660,8 +660,18 @@ RUN_TEST(
                          name + ": the provider's reason was hidden");
         require(text.find("firmware-secret") == std::string::npos, name + ": leaked a credential");
         if (!c.mismatch) {
-          if (std::string(c.category) == "execution_failed")
+          if (std::string(c.category) == "execution_failed") {
             require_code(diagnostic, error_codes::kAcceleratorExecutionFailed);
+            const std::string field = c.field;
+            const bool no_access = field == "device" || field == "allocation";
+            require_contains(text,
+                             no_access ? "The application cannot use the EV74."
+                                       : "The kernel execution failed.",
+                             name + ": wrong title for a device failure");
+            require((text.find("can access /dev/cvu and /dev/dma_heap/linux,cma") !=
+                     std::string::npos) == no_access,
+                    name + ": wrong advice for a device failure");
+          }
           continue;
         }
         require_code(diagnostic, error_codes::kKernelUnsupported);

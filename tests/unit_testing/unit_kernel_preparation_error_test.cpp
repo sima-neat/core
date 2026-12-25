@@ -25,6 +25,7 @@
 
 #include <dlfcn.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <functional>
@@ -33,21 +34,28 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
 using namespace simaai::neat;
 namespace client = simaai::scheduler::client;
 
-// The answer to every EV74 request while it is set.
+// The answer to every EV74 request while it is set, and the one that replaces it after
+// the first request.
 std::optional<client::Error> refusal;
+std::optional<client::Error> next_refusal;
 } // namespace
 
 // This definition comes before the one of the Scheduler library, so no EV74 is needed.
 namespace simaai::scheduler::client {
 Result<KernelExecutable> check_kernel(const KernelRequest& request) {
-  if (refusal && request.target == Hardware::EV74)
-    return *refusal;
+  if (refusal && request.target == Hardware::EV74) {
+    const auto answer = *refusal;
+    if (next_refusal)
+      refusal = std::exchange(next_refusal, std::nullopt);
+    return answer;
+  }
   using Check = Result<KernelExecutable> (*)(const KernelRequest&);
   static const auto next = reinterpret_cast<Check>(
       dlsym(RTLD_NEXT, "_ZN6simaai9scheduler6client12check_kernelERKNS1_13KernelRequestE"));
@@ -84,6 +92,11 @@ client::Error error(client::ErrorCode code, const char* field, const char* messa
 
 const auto kFirmware = error(client::ErrorCode::ExecutionFailed, "capability",
                              "the EV74 firmware has preproc version 8, this library needs 9");
+// How Runner reports one operation of another version: only the rule tells it from a
+// request that no target supports.
+const auto kOperation =
+    error(client::ErrorCode::UnsupportedTarget, "preproc.version",
+          "unsupported operation semantic revision", "ev74.packet_schema.operation_unavailable");
 const auto kNoAccess =
     error(client::ErrorCode::ExecutionFailed, "device",
           "cannot open CVU driver: no access; source=rtsp://user:device-secret@host/path");
@@ -119,15 +132,18 @@ void require_presentation(const std::function<void()>& call, const std::string& 
                           const std::string& name) {
   constexpr const char* contract_advice = "correct the reported stage contract";
 
-  refusal = kFirmware;
-  auto text = neat_error(call, error_codes::kKernelUnsupported, name + " firmware");
-  require_contains(text, "The EV74 firmware does not match the Neat Library", name);
-  require_contains(text, "install the complete Core bundle", name);
-  require_contains(text, "Reason: capability: the EV74 firmware has preproc version 8", name);
-  require_absent(text, contract_advice, name);
+  for (const auto& mismatch : {kFirmware, kOperation}) {
+    refusal = mismatch;
+    const auto text =
+        neat_error(call, error_codes::kKernelUnsupported, name + " " + mismatch.field);
+    require_contains(text, "The EV74 firmware does not match the Neat Library", name);
+    require_contains(text, "install the complete Core bundle", name);
+    require_contains(text, "Reason: " + mismatch.field + ": " + mismatch.message, name);
+    require_absent(text, contract_advice, name);
+  }
 
   refusal = kNoAccess;
-  text = neat_error(call, error_codes::kAcceleratorExecutionFailed, name + " device");
+  auto text = neat_error(call, error_codes::kAcceleratorExecutionFailed, name + " device");
   require_contains(text, "Reason: device: cannot open CVU driver: no access", name);
   require_absent(text, "device-secret", name);
   require_absent(text, contract_advice, name);
@@ -174,13 +190,28 @@ void graph_builds() {
       [&] { (void)graph_of(nodes::Preproc(preproc)).build(std::vector<cv::Mat>{image}); },
       "processcvu Preproc storage: ", "Preproc");
 
-  // A fused graph collects the errors of its branches.
+  // A fused graph collects the errors of its branches; the first cause is kept.
   refusal = kFirmware;
+  next_refusal = kInvalid;
   const auto fused = session_test::compile_fused_realtime_contracts_for_test(
-      {nodes::Output()}, {{nodes::Preproc(preproc)}}, {}, {});
+      {nodes::Output()}, {{nodes::Preproc(preproc)}, {nodes::Preproc(preproc)}}, {}, {});
   refusal.reset();
   const auto& cause = fused.manifest_diagnostics.preparation_error;
   require(cause && cause->field == "capability", "a fused branch lost its structured error");
+  const auto& errors = fused.manifest_diagnostics.errors;
+  require(std::any_of(
+              errors.begin(), errors.end(),
+              [](const auto& text) { return text.find(kInvalid.message) != std::string::npos; }),
+          "the second fused branch did not fail with its own error");
+
+  // The same rule for the nodes of one graph.
+  std::optional<client::Error> kept;
+  ContractCompileInput input;
+  input.preparation_error = &kept;
+  for (const auto& failure : {kNoHeap, kInvalid})
+    internal::keep_kernel_preparation_error(internal::KernelPreparationError("node", failure),
+                                            input);
+  require(kept && kept->field == "allocation", "a later node replaced the first kernel error");
 
   ResizeOptions resize;
   resize.width = 32;

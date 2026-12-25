@@ -859,6 +859,14 @@ NormalizedDiagnostic kernel_runner_failure(RawGstError raw) {
     code = error_codes::kAcceleratorExecutionFailed;
     title = "The kernel execution failed.";
     action = "Inspect the device cause and follow the documented retirement or recovery procedure.";
+    const auto field = find_structured_detail(raw, {"runtime-field"});
+    if (field == "device" || field == "allocation") {
+      // Runner's fields for an EV74 driver or heap that it could not use: no kernel ran.
+      title = "The application cannot use the EV74.";
+      action = "Check that the application can access /dev/cvu and /dev/dma_heap/linux,cma, and "
+               "that contiguous (CMA) memory is free. If the Reason asks for recovery, use the "
+               "platform-approved recovery procedure.";
+    }
   } else if (category == "timeout") {
     code = error_codes::kOutputTimeout;
     title = "The kernel did not complete within the observation timeout.";
