@@ -25,6 +25,7 @@
 // source names it without its credentials. Nothing here touches GStreamer, the network or a device.
 
 #include "builder/Node.h"
+#include "builder/OutputSpec.h"
 #include "nodes/common/Queue.h"
 #include "pipeline/GraphOptions.h"
 #include "pipeline/internal/DataflowNotCarried.h"
@@ -42,7 +43,6 @@
 namespace simaai::neat {
 class RTSPInput;
 struct CameraInputOptions;
-struct OutputSpec;
 } // namespace simaai::neat
 
 namespace simaai::neat::runtime {
@@ -165,11 +165,9 @@ struct DataflowCameraConfig {
   int stated_height = 0;
   std::string stated_by;
   /// What the CapsRaw behind the decoder states (0 or below: nothing), for check_camera.
-  int caps_width = 0;
-  int caps_height = 0;
-  int caps_fps = 0;
+  OutputSpec caps;
   /// The frame rate the options state (the decoder's dec_fps, else H264Depacketize's h264_fps,
-  /// else caps_fps), for the caps text of a pulled frame; 0 when none.
+  /// else caps.fps_num), for the caps text of a pulled frame; 0 when none.
   int stated_fps = 0;
   /// A local camera's frame rate as its options ask it (framerate_num / framerate_den), for the
   /// caps text (that fraction) and each frame's duration; 0 / 0 for an IP camera.
@@ -286,14 +284,11 @@ DataflowCameraFramesName dataflow_camera_frames_name(const DataflowCameraConfig&
 std::string dataflow_camera_size_check(const DataflowCameraConfig& camera, std::uint32_t width,
                                        std::uint32_t height);
 inline constexpr const char* kDataflowCameraSizeHint =
-    "State the camera's own frame size in the options, or none: the frames keep the camera's size.";
-// The same for the frame rate of the CapsRaw behind the decoder, a whole number: any that is less
-// than 1 from `framerate_milli` (0: the stream states none, and every rate is right).
+    "State the camera's own frame size and rate (30 for 30000/1001) in the options, or none.";
+// The same for the rate the CapsRaw behind the decoder states: any less than 1 from the frames',
+// which is that of `units_caps`, the decoder's input caps as on GStreamer, else the options'.
 std::string dataflow_camera_rate_check(const DataflowCameraConfig& camera,
-                                       std::uint32_t framerate_milli);
-inline constexpr const char* kDataflowCameraRateHint =
-    "State the camera's own rate as a whole number (30 for 30000/1001), or none: the frames keep "
-    "the camera's rate.";
+                                       const std::string& units_caps);
 
 // What run_to_json and the run exports draw of a camera Run's topology (the plan GStreamer's build
 // compiles for the Graph) names the source without its credentials: each RTSPInput of `plan` is

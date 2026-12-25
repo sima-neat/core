@@ -1651,6 +1651,21 @@ const std::string kSdpNoRate = "v=0\r\ns=x\r\nt=0 0\r\na=control:*\r\nm=video 0 
                                "sprop-parameter-sets=Z0LAH9oBQBbk,aM48gA==\r\n"
                                "a=control:stream=0\r\n";
 
+// The same camera with an SPS that states 25 frames a second, and one that states 30000/1001.
+std::string with_sps(const std::string& sps) {
+  const std::string none = "Z0LAH9oBQBbk";
+  std::string sdp = kSdpNoRate;
+  return sdp.replace(sdp.find(none), none.size(), sps);
+}
+const std::string kSdp25 = with_sps("Z0LAH9oBQBboQAAAAwBAAAAMoQ==");
+const std::string kSdp2997 = with_sps("Z0LAH9oBQBboQAAA+kAAOpgh");
+// An H.265 camera whose parameter sets state no frame rate.
+const std::string kH265SdpNoRate =
+    "v=0\r\ns=x\r\nt=0 0\r\na=control:*\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H265/90000\r\n"
+    "a=fmtp:96 sprop-vps=QAEMAf//AWAAAAMAkAAAAwAAAwBakoCQ;"
+    "sprop-sps=QgEBAWAAAAMAkAAAAwAAAwBaoAUCAeFlkqSTK8BaACA=;sprop-pps=RAHBcrRiQA==\r\n"
+    "a=control:stream=0\r\n";
+
 // `sdp` with its stream's a=framerate stated as `rate`.
 std::string rated(std::string sdp, const std::string& rate) {
   sdp.insert(sdp.rfind("a=control:"), "a=framerate:" + rate + "\r\n");
@@ -1671,11 +1686,10 @@ void caps_filter_rows() {
     return o;
   };
   const std::string caps = "RtspDecodedInputOptions::output_caps";
-  const std::string size_hint = std::string("Hint: ") + runtime::kDataflowCameraSizeHint;
-  const std::string rate_hint = std::string("Hint: ") + runtime::kDataflowCameraRateHint;
+  const std::string the_hint = std::string("Hint: ") + runtime::kDataflowCameraSizeHint;
   // The build of `g` for `server`'s camera: carried when `text` is empty, else refused with `text`.
   const auto built = [&](const std::string& row, Graph graph, t::ScriptServer& server,
-                         const std::string& text, const std::string& hint) {
+                         const std::string& text) {
     std::string what;
     std::string code;
     try {
@@ -1697,7 +1711,7 @@ void caps_filter_rows() {
     } else {
       require(code == error_codes::kMediaCaps &&
                   what.find(": " + text + ".") != std::string::npos &&
-                  what.find(hint) != std::string::npos && what.find(kUser) == std::string::npos,
+                  what.find(the_hint) != std::string::npos && what.find(kUser) == std::string::npos,
               row + ": " + code + " " + what);
     }
     std::cout << "[OK] caps filter, " << row << "\n";
@@ -1710,59 +1724,90 @@ void caps_filter_rows() {
     int height;
     int fps;
     std::string text;
-    std::string hint;
   };
   const std::vector<Row> rows = {
-      {"its size and rate", rated(kSdp, "30"), 1280, 720, 30, "", ""},
-      {"30 for 30000/1001", rated(kSdp, "29.97"), 1280, 720, 30, "", ""},
-      {"29 for 30000/1001", rated(kSdp, "29.97"), -1, -1, 29, "", ""},
-      {"25 for 30000/1001", rated(kSdp, "29.97"), 1280, 720, 25,
+      {"its size and rate", rated(kSdp, "30"), 1280, 720, 30, ""},
+      {"30 for 30000/1001", kSdp2997, 1280, 720, 30, ""},
+      {"29 for 30000/1001", kSdp2997, -1, -1, 29, ""},
+      {"25 for 30000/1001", kSdp2997, 1280, 720, 25,
        "option CapsRaw fps" + by_caps +
-           "25 is not the camera's rate: its stream states 29.97 frames per second",
-       rate_hint},
+           "25 is not the camera's rate: its frames are stated at 29.97 frames per second"},
       {"29 for 30", rated(kSdp, "30"), -1, -1, 29,
        "option CapsRaw fps" + by_caps +
-           "29 is not the camera's rate: its stream states 30 frames per second",
-       rate_hint},
+           "29 is not the camera's rate: its frames are stated at 30 frames per second"},
       {"another size", rated(kSdp, "30"), 1920, 1080, 30,
        "option CapsRaw width, height" + by_caps +
-           "1920x1080 is not the camera's frame size: its frames are 1280x720",
-       size_hint},
-      {"its width alone", kSdp, 1280, -1, -1, "", ""},
-      {"its height alone", kSdp, -1, 720, -1, "", ""},
+           "1920x1080 is not the camera's frame size: its frames are 1280x720"},
+      {"its width alone", kSdp, 1280, -1, -1, ""},
+      {"its height alone", kSdp, -1, 720, -1, ""},
       {"another width alone", kSdp, 1920, -1, -1,
        "option CapsRaw width" + by_caps +
-           "1920 is not the camera's frame size: its frames are 1280x720",
-       size_hint},
+           "1920 is not the camera's frame size: its frames are 1280x720"},
       {"another height alone", kSdp, -1, 1080, -1,
        "option CapsRaw height" + by_caps +
-           "1080 is not the camera's frame size: its frames are 1280x720",
-       size_hint},
+           "1080 is not the camera's frame size: its frames are 1280x720"},
       {"its width and another height", kSdp, 1280, 1080, -1,
        "option CapsRaw width, height" + by_caps +
-           "1280x1080 is not the camera's frame size: its frames are 1280x720",
-       size_hint},
-      {"0 as open values", rated(kSdp, "30"), 0, 0, 0, "", ""},
+           "1280x1080 is not the camera's frame size: its frames are 1280x720"},
+      {"0 as open values", rated(kSdp, "30"), 0, 0, 0, ""},
   };
   for (const Row& row : rows) {
     t::ScriptServer server(played(row.sdp, held));
     built(row.what,
           lone_of(stating(server.url("/cam", userinfo()), row.width, row.height, row.fps)), server,
-          row.text, row.hint);
+          row.text);
   }
-  {
-    // A stream that states no rate: nothing to compare, every stated rate is carried.
-    t::ScriptServer server(played(kSdpNoRate, held));
-    built("a stream that states no rate",
-          lone_of(stating(server.url("/cam", userinfo()), 1280, 720, 25)), server, "", "");
+  // The rate compared is the one GStreamer's decoder is told: the SPS's; the SDP's when an H.264
+  // SPS states no whole one (h265parse does not read it); else the options'. A rate the options
+  // state beside the filter does not stand for the stream's.
+  struct Rates {
+    const char* what;
+    std::string sdp;
+    int source_fps;
+    int dec_fps;
+    int fps;
+    const char* refused; // the frames' rate in the refusal; empty: carried
+  };
+  const std::vector<Rates> rates = {
+      {"30 stated twice, an SPS of 25", kSdp25, 30, -1, 30, "25"},
+      {"30 stated twice, an SDP of 25", rated(kSdpNoRate, "25"), 30, -1, 30, "25"},
+      {"30 stated twice, no rate in the stream", kSdpNoRate, 30, -1, 30, ""},
+      {"30 beside a dec_fps of 25, no rate in the stream", kSdpNoRate, -1, 25, 30, "25"},
+      {"25 alone, no rate in the stream", kSdpNoRate, -1, -1, 25, ""},
+      {"25 alone, an SPS of 25", kSdp25, -1, -1, 25, ""},
+      {"25 alone, an SPS of 30", kSdp, -1, -1, 25, "30"},
+      {"30 alone, an SPS of 30 and an SDP of 25", rated(kSdp, "25"), -1, -1, 30, ""},
+      {"25 alone, an SPS of 30 and an SDP of 25", rated(kSdp, "25"), -1, -1, 25, "30"},
+      {"30 stated twice, an SPS of 30000/1001", kSdp2997, 30, -1, 30, ""},
+      {"H.265, 25 alone, an SPS of 30", kH265Sdp, -1, -1, 25, "30"},
+      {"H.265, 30 stated twice, an SDP of 25", rated(kH265SdpNoRate, "25"), 30, -1, 30, ""},
+      {"H.265, 30 alone, an SDP of 25", rated(kH265SdpNoRate, "25"), -1, -1, 30, ""},
+      {"H.265, 30 beside a dec_fps of 25", rated(kH265SdpNoRate, "25"), -1, 25, 30, "25"},
+  };
+  for (const Rates& row : rates) {
+    t::ScriptServer server(played(row.sdp, held));
+    nodes::groups::RtspDecodedInputOptions o =
+        stating(server.url("/cam", userinfo()), -1, -1, row.fps);
+    if (std::string(row.what).starts_with("H.265")) {
+      o.codec = nodes::groups::RtspCodec::H265;
+    }
+    o.source_fps = row.source_fps;
+    o.dec_fps = row.dec_fps;
+    const std::string refused = row.refused;
+    built(row.what, lone_of(o), server,
+          refused.empty() ? ""
+                          : "option CapsRaw fps" + by_caps + std::to_string(row.fps) +
+                                " is not the camera's rate: its frames are stated at " + refused +
+                                " frames per second");
   }
   for (const int fps : {30, 25}) {
     // In front of a Queue(KeepLatest), and behind the program's own decoder on a branch of the
     // units: the same check.
     const std::string text =
-        fps == 30 ? ""
-                  : "option CapsRaw fps" + by_caps +
-                        "25 is not the camera's rate: its stream states 30 frames per second";
+        fps == 30
+            ? ""
+            : "option CapsRaw fps" + by_caps +
+                  "25 is not the camera's rate: its frames are stated at 30 frames per second";
     {
       t::ScriptServer server(played(rated(kSdp, "30"), held));
       Graph g;
@@ -1770,8 +1815,7 @@ void caps_filter_rows() {
           nodes::groups::RtspDecodedInput(stating(server.url("/cam", userinfo()), 1280, 720, fps)));
       g.add(nodes::Queue(QueueOptions{1, OverflowPolicy::KeepLatest}));
       g.add(nodes::Output("camera"));
-      built("in front of a Queue(KeepLatest), " + std::to_string(fps), std::move(g), server, text,
-            rate_hint);
+      built("in front of a Queue(KeepLatest), " + std::to_string(fps), std::move(g), server, text);
     }
     {
       t::ScriptServer server(played(rated(kSdp, "30"), held));
@@ -1790,8 +1834,7 @@ void caps_filter_rows() {
       g.connect(nodes::groups::RtspEncodedInput(o), split);
       g.connect(split, units);
       g.connect(split, frames);
-      built("behind a Branch of the units, " + std::to_string(fps), std::move(g), server, text,
-            rate_hint);
+      built("behind a Branch of the units, " + std::to_string(fps), std::move(g), server, text);
     }
   }
   {
@@ -1805,19 +1848,20 @@ void caps_filter_rows() {
     Sample sample;
     PullError err;
     const PullStatus status = run.pull("camera", 10000, sample, &err);
-    require(status == PullStatus::Error && err.code == error_codes::kMediaCaps &&
-                err.message.find("option CapsRaw fps" + by_caps +
-                                 "25 is not the camera's rate: its stream states 30 frames per "
-                                 "second.") != std::string::npos &&
-                err.message.find(kUser) == std::string::npos,
-            "caps filter, a pending camera: the pull answers " +
-                std::to_string(static_cast<int>(status)) + " " + err.code + " " + err.message);
+    require(
+        status == PullStatus::Error && err.code == error_codes::kMediaCaps &&
+            err.message.find("option CapsRaw fps" + by_caps +
+                             "25 is not the camera's rate: its frames are stated at 30 frames per "
+                             "second.") != std::string::npos &&
+            err.message.find(kUser) == std::string::npos,
+        "caps filter, a pending camera: the pull answers " +
+            std::to_string(static_cast<int>(status)) + " " + err.code + " " + err.message);
     std::cout << "[OK] caps filter, a pending camera at another rate\n";
   }
   {
     // A late camera of a merge has not said its rate: the description it is planned with is
     // another camera's, whose 25 frames/s are no answer for its 30.
-    t::ScriptServer answered(played(rated(kSdp, "25"), held));
+    t::ScriptServer answered(played(kSdp25, held));
     LateCamera late(LateCamera::Mode::Refuse);
     nodes::groups::RtspDecodedInputOptions o = stating(late.url("/cam", userinfo()), 1280, 720, 30);
     o.reconnect_interval_sec = 1;

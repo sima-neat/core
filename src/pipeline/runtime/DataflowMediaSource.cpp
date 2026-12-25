@@ -3,7 +3,6 @@
 
 #include "pipeline/runtime/DataflowMediaSource.h"
 
-#include "builder/OutputSpec.h"
 #include "nodes/common/Queue.h"
 #include "nodes/common/internal/QueueOptionsAccess.h"
 #include "nodes/common/EncodedCapsFixup.h"
@@ -48,6 +47,7 @@ namespace simaai::neat::runtime {
 namespace {
 
 using pipeline_internal::DataflowNotCarried;
+constexpr const char* kOutputCaps = " (RtspDecodedInputOptions::output_caps)";
 
 // A node as a refusal names it (DataflowGraphCompiler.cpp's node_text): its kind and its label, a
 // source's label without its credentials.
@@ -61,8 +61,6 @@ std::string text_of(const Node& node) {
 std::string as_they_are(std::string_view frames) {
   return "the backend hands on the decoder's " + std::string(frames) + " frames as they are";
 }
-
-constexpr const char* kOutputCaps = " (RtspDecodedInputOptions::output_caps)";
 
 std::string lower_trimmed(std::string_view text) {
   while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) {
@@ -272,18 +270,15 @@ std::optional<OutputSpec> dataflow_camera_caps(const Node& node) {
 
 bool state_dataflow_camera_caps(const Node& caps, DataflowCameraConfig& camera,
                                 DataflowNotCarried* why) {
-  const OutputSpec stated = dataflow_camera_caps(caps).value_or(OutputSpec{});
+  camera.caps = dataflow_camera_caps(caps).value_or(OutputSpec{});
   const char* const frames = camera.yuv422 ? "NV16" : "NV12";
-  if (!stated.format.empty() && stated.format != frames) {
+  if (!camera.caps.format.empty() && camera.caps.format != frames) {
     *why = {error_codes::kMediaCaps,
-            "option format = " + stated.format + " of node " + text_of(caps) + kOutputCaps,
-            "it asks for " + stated.format + " frames, and " + as_they_are(frames)};
+            "option format = " + camera.caps.format + " of node " + text_of(caps) + kOutputCaps,
+            "it asks for " + camera.caps.format + " frames, and " + as_they_are(frames)};
     return false;
   }
-  camera.caps_width = stated.width;
-  camera.caps_height = stated.height;
-  camera.caps_fps = stated.fps_num;
-  camera.stated_fps = camera.stated_fps > 0 ? camera.stated_fps : camera.caps_fps;
+  camera.stated_fps = camera.stated_fps > 0 ? camera.stated_fps : camera.caps.fps_num;
   return true;
 }
 
@@ -697,8 +692,8 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
 
 std::string dataflow_camera_size_check(const DataflowCameraConfig& camera, std::uint32_t width,
                                        std::uint32_t height) {
-  const int w = camera.caps_width;
-  const int h = camera.caps_height;
+  const int w = camera.caps.width;
+  const int h = camera.caps.height;
   std::string stated;
   if ((w > 0 && !std::cmp_equal(w, width)) || (h > 0 && !std::cmp_equal(h, height))) {
     const std::string both = w > 0 && h > 0 ? "x" + std::to_string(h) : "";
@@ -716,15 +711,20 @@ std::string dataflow_camera_size_check(const DataflowCameraConfig& camera, std::
 }
 
 std::string dataflow_camera_rate_check(const DataflowCameraConfig& camera,
-                                       std::uint32_t framerate_milli) {
-  if (camera.caps_fps <= 0 || framerate_milli == 0U ||
-      std::abs(std::int64_t{camera.caps_fps} * 1000 - std::int64_t{framerate_milli}) < 1000) {
+                                       const std::string& units_caps) {
+  double num = 0.0;
+  double den = 1.0;
+  const std::size_t at = std::min(units_caps.find("framerate="), units_caps.size());
+  std::sscanf(units_caps.c_str() + at, "framerate=(fraction)%lf/%lf", &num, &den);
+  const double fps = num > 0.0 ? num / den : camera.stated_fps;
+  if (std::abs(camera.caps.fps_num - fps) < 1.0) {
     return {};
   }
   char rate[32];
-  std::snprintf(rate, sizeof rate, "%g", framerate_milli / 1000.0);
-  return std::string("option CapsRaw fps") + kOutputCaps + " = " + std::to_string(camera.caps_fps) +
-         " is not the camera's rate: its stream states " + rate + " frames per second";
+  std::snprintf(rate, sizeof rate, "%g", fps);
+  return std::string("option CapsRaw fps") + kOutputCaps + " = " +
+         std::to_string(camera.caps.fps_num) +
+         " is not the camera's rate: its frames are stated at " + rate + " frames per second";
 }
 
 std::string dataflow_camera_source_label(const ExecutionGraphPlan& plan,

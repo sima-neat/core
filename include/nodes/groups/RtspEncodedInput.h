@@ -31,8 +31,7 @@ struct RtspEncodedInputOptions {
   int latency_ms = 200;        ///< Jitter-buffer latency in milliseconds.
   bool tcp = true;             ///< If true, request the RTSP TCP transport.
   bool drop_on_latency = true; ///< Ask `rtspsrc` to drop late buffers instead of stalling.
-  std::string buffer_mode;     ///< Optional `rtspsrc` buffer-mode value; empty = default. The
-                               ///< Dataflow backend takes `none`, which it does, or empty.
+  std::string buffer_mode;     ///< Optional `rtspsrc` mode, empty = default; Dataflow: `none`.
   bool insert_queue = true;    ///< Insert queues around depacketize/parse.
   bool sync_mode = false;      ///< If true, sink elements run in sync (real-time) mode.
   int h264_payload_type = 96;  ///< Deprecated; use `payload_type`. RTP payload type for H.264.

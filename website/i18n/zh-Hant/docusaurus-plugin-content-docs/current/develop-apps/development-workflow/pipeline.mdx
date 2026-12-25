@@ -1362,7 +1362,7 @@ except pyneat.NeatError as error:
 | 沒有參數集或沒有畫面的 H.265 攝影機 | 第一次 pull 時 `runtime.element_failed`，或 `Graph::build` 時 `misconfig.media_format` | `Graph::build` 時 `codec.invalid_stream` |
 | 輸入格式未設定或為 `NV12` 的 Model，由 4:2:2 Motion JPEG 攝影機提供畫面 | 可執行但沒有結果 | 可執行：Model 的前處理會讀取 `NV16` 影格 |
 
-`RtspDecodedInputOptions::output_caps`，或您自行放在解碼器正後方的 `CapsRaw`，用來說明解碼後的影格為何。在 Dataflow 後端，這是一項檢查，不會轉換任何內容。`format` 會在建置圖時與解碼器的格式比對；`width`、`height` 與 `fps` 則在攝影機第一次回應時比對一次。未指定的值不會比對。`fps` 與串流的影格率相差不到每秒一個影格即為相符，因此 `30` 符合 30000/1001；串流未說明影格率時，任何值都相符。若不相符，`Graph::build` 會以 `misconfig.media_caps` 失敗，訊息會列出兩個值；若攝影機在建置之後才回應，則由 pull 傳回該錯誤。`use_videoscale`、`use_videoconvert` 與 `use_videorate` 會轉換影格，需要使用 GStreamer 後端。
+`RtspDecodedInputOptions::output_caps`，或您自行放在解碼器正後方的 `CapsRaw`，用來說明解碼後的影格為何。在 Dataflow 後端，這是一項檢查，不會轉換任何內容。`format` 會在建置圖時與解碼器的格式比對；`width`、`height` 與 `fps` 則在攝影機第一次回應時比對一次。未指定的值不會比對。`fps` 與串流的影格率相差不到每秒一個影格即為相符，因此 `30` 符合 30000/1001。串流的影格率以其參數集所載為準；若為 Motion JPEG，或 H.264 參數集未載明影格率，則採用 SDP 的 `a=framerate`。串流未說明影格率時，採用您的選項所指定的值（`source_fps`、`h264_fps` 或 `dec_fps`）；若也未指定，任何 `fps` 都相符。選項不會取代串流的影格率：攝影機的串流標示為 25 時，`source_fps = 30` 搭配 `output_caps.fps = 30` 會失敗，與 GStreamer 後端相同。若不相符，`Graph::build` 會以 `misconfig.media_caps` 失敗，訊息會列出兩個值；若攝影機在建置之後才回應，則由 pull 傳回該錯誤。`use_videoscale`、`use_videoconvert` 與 `use_videorate` 會轉換影格，需要使用 GStreamer 後端。
 
 `buffer_mode` 用來選擇 GStreamer RTP 抖動緩衝區的模式。Dataflow 後端只從 RTP 時間戳記取得影格的時間，也就是 `none` 模式：它接受 `none` 與空白的預設值（兩者行為相同），並在 `Graph::build` 時拒絕其他模式。
 

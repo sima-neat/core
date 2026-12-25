@@ -841,16 +841,16 @@ struct ComponentPlan {
           where, {error_codes::kOptionOutOfRange, "node " + camera.decoder_text,
                   "it is fed pushed units, which this backend does not carry yet"});
     }
-    const DataflowStreamDescription& d = descriptions[k];
-    std::string wrong = dataflow_camera_size_check(camera, d.width, d.height);
-    const char* const hint = wrong.empty() ? kDataflowCameraRateHint : kDataflowCameraSizeHint;
+    std::string fact =
+        dataflow_camera_size_check(camera, descriptions[k].width, descriptions[k].height);
     // A late camera has not said its rate: its description is another camera's.
-    if (wrong.empty() && !is_late(k)) {
-      wrong = dataflow_camera_rate_check(camera, d.framerate_milli);
+    if (fact.empty() && camera.caps.fps_num > 0 && !is_late(k)) {
+      fact = dataflow_camera_rate_check(camera, units_caps(k));
     }
-    if (!wrong.empty()) {
-      pipeline_internal::error_util::throw_session_error(
-          error_codes::kMediaCaps, std::string(where) + ": " + wrong + ".", {}, hint);
+    if (!fact.empty()) {
+      pipeline_internal::error_util::throw_session_error(error_codes::kMediaCaps,
+                                                         std::string(where) + ": " + fact + ".", {},
+                                                         kDataflowCameraSizeHint);
     }
   }
 
@@ -1105,14 +1105,22 @@ struct ComponentPlan {
     const std::int64_t frame_duration =
         dataflow_camera_frame_duration(*run, static_cast<std::uint32_t>(k));
     units.codec = dataflow_encoded_codec(camera.codec);
+    units.caps = units_caps(k);
     if (sessions[k].usb) {
-      units.caps = usb_jpeg_caps(*sessions[k].usb, sessions[k].usb_info.colorimetry);
       units.duration_ns = frame_duration;
     } else {
       const media::StreamDescription& d = sessions[k].rtsp->description();
-      units.caps = dataflow_encoded_caps(d, units.codec, camera.caps_fixup_fps);
       units.duration_ns = dataflow_encoded_unit_duration(d, units.codec, frame_duration);
     }
+  }
+
+  // The caps of the access units that an IP or a USB camera's decoder gets, as on GStreamer.
+  std::string units_caps(std::size_t k) const {
+    const DataflowCameraConfig& camera = planned.chains[k];
+    return sessions[k].usb
+               ? usb_jpeg_caps(*sessions[k].usb, sessions[k].usb_info.colorimetry)
+               : dataflow_encoded_caps(sessions[k].rtsp->description(),
+                                       dataflow_encoded_codec(camera.codec), camera.caps_fixup_fps);
   }
 
   void add_camera(std::size_t k) {

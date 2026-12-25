@@ -81,8 +81,7 @@ struct RtspDecodedInputOptions {
   RtspCodec codec =
       RtspCodec::H264;         ///< RTSP codec path to build. Default preserves H.264 behavior.
   bool drop_on_latency = true; ///< Ask `rtspsrc` to drop late buffers instead of stalling.
-  std::string buffer_mode;     ///< Optional `rtspsrc` buffer-mode value; empty = default. The
-                               ///< Dataflow backend takes `none`, which it does, or empty.
+  std::string buffer_mode;     ///< Optional `rtspsrc` mode, empty = default; Dataflow: `none`.
   int mjpeg_payload_type = 26; ///< Deprecated; use `payload_type`. RTP payload type for MJPEG.
   int dec_width = -1;          ///< Decoded frame width override; `-1` = upstream-defined.
   int dec_height = -1;         ///< Decoded frame height override; `-1` = upstream-defined.
