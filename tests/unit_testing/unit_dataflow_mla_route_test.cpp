@@ -583,7 +583,9 @@ void padding(const Route& route) {
     const TensorList seed{route.tensor(0)};
     const std::string outcome = push_outcome(route, route.input(), route.tensor(1), &seed);
     require(outcome != "accepted", "padding: the model's tensor alone is refused");
-    require_contains(outcome, "in a buffer of " + std::to_string(buffer) + " bytes",
+    require_contains(outcome,
+                     "expected " + std::to_string(buffer) + " bytes, got " +
+                         std::to_string(route.bytes) + " bytes",
                      "padding: the refusal says what the buffer is: " + outcome);
     std::cout << "[padding] the model's tensor alone: " << outcome << "\n";
   }
