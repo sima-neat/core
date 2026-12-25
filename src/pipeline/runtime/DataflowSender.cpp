@@ -108,6 +108,7 @@ DataflowNotCarried read_options(std::span<const std::shared_ptr<Node>> vertices,
     } else if (const auto raw = nodes::groups::internal::video_sender_raw_ingress_config(*node)) {
       sender.width = raw->width;
       sender.height = raw->height;
+      sender.convert_vertex = vertex;
     } else if (const auto* const sized = dynamic_cast<const H264EncodeSima*>(node.get())) {
       sender.width = sized->width();
       sender.height = sized->height();
@@ -200,6 +201,7 @@ std::vector<DataflowSender> dataflow_senders(std::span<const std::shared_ptr<Nod
       fact = "this backend encodes H.264 only: set SimaEncodeOptions::type to SimaEncodeType::H264";
     } else {
       sender.vertices = sender_line(vertices, edges, vertex, fact);
+      sender.encoder_vertex = sender.convert_vertex = vertex;
     }
     if (!fact.empty()) {
       *why = {nullptr, "node " + vertices[vertex]->kind(), std::move(fact)};

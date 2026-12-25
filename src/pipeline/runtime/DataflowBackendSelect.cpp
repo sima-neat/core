@@ -429,6 +429,7 @@ std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, R
     // not where a copy would leave the memory that an Output asked for.
     checked.config.run.output_memory = OutputMemory::Owned;
   }
+  checked.config.sync = mode == RunMode::Sync;
   if (mode == RunMode::Sync && forms.items == 1U && checked.config.outputs.size() == 1U) {
     checked.config.single_call = true;
     for (DataflowInputConfig& input : checked.config.inputs) {

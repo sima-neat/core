@@ -134,12 +134,11 @@ plan_dataflow_match_model(const DataflowMatchConfig& match,
 namespace {
 
 // The Model `model` of `match` behind its TimeMatch `op`: each output of the match into the Model's
-// input port of that branch, and the Model's results into a Fetch per Output, added to `fetched`.
+// input port of that branch, and the Model's results into a Fetch per Output, added to `run`.
 void add_matched_model(df::Net& net, const DataflowRunConfig& config,
                        const DataflowMatchConfig& match, const DataflowModelRoute& model,
                        std::size_t index, std::span<const DataflowMatchSource> sources,
-                       df::OperatorRef<df::TimeMatch> op,
-                       std::vector<DataflowMatchRun::Fetched>& fetched) {
+                       df::OperatorRef<df::TimeMatch> op, DataflowMatchRun& run) {
   const char* const where = config.where.c_str();
   DataflowRouteBranches branches;
   for (std::size_t k = 0; k < sources.size(); ++k) {
@@ -155,7 +154,7 @@ void add_matched_model(df::Net& net, const DataflowRunConfig& config,
                        config.outputs[o].terminal_drop});
   }
   const DataflowRoutePart part =
-      add_dataflow_route(net, model, load_dataflow_model_route(model, where),
+      add_dataflow_route(net, model, match.model_nodes, load_dataflow_model_route(model, where),
                          {op.out(0), branches.ports.front(), kDataflowRouteLink}, outputs, where,
                          pipeline_internal::DataflowErrorSite::Build, /*joined=*/false,
                          /*media=*/false, {}, " (" + match.name + ")", &branches);
@@ -165,18 +164,19 @@ void add_matched_model(df::Net& net, const DataflowRunConfig& config,
         where);
   }
   for (std::size_t k = 0; k < outputs.size(); ++k) {
-    fetched.push_back({.output = match.outputs[k],
-                       .match = index,
-                       .fetch = df::OperatorRef<df::Fetch>{part.fetches[k]}});
+    run.outputs.push_back({.output = match.outputs[k],
+                           .match = index,
+                           .fetch = df::OperatorRef<df::Fetch>{part.fetches[k]}});
   }
+  run.timed.insert(run.timed.end(), part.timed.begin(), part.timed.end());
 }
 
 // The match `match` behind `sources` (per branch) into `net`: its TimeMatch, whose index it gives,
-// its Model `model` behind it (null: none), and a Fetch per Output, added to `fetched`.
+// its Model `model` behind it (null: none), and a Fetch per Output, added to `run`.
 std::uint32_t add_match(df::Net& net, const DataflowRunConfig& config,
                         const DataflowMatchConfig& match, const DataflowModelRoute* model,
                         std::size_t index, std::span<const DataflowMatchSource> sources,
-                        std::vector<DataflowMatchRun::Fetched>& fetched, df::Status& status) {
+                        DataflowMatchRun& run, df::Status& status) {
   df::TimeMatch::Options options;
   options.limit = to_ns(match.within);
   options.in_turn = match.in_turn();
@@ -198,7 +198,7 @@ std::uint32_t add_match(df::Net& net, const DataflowRunConfig& config,
   }
   if (model) {
     if (!status) {
-      add_matched_model(net, config, match, *model, index, sources, op, fetched);
+      add_matched_model(net, config, match, *model, index, sources, op, run);
     }
     return op.index;
   }
@@ -207,7 +207,7 @@ std::uint32_t add_match(df::Net& net, const DataflowRunConfig& config,
     const df::OperatorRef<df::Fetch> fetch =
         net.add<df::Fetch>("output " + std::to_string(o), df::TimeMatch::set_spec(),
                            df::Fetch::Options{.retained = 1});
-    fetched.push_back({.output = o, .match = index, .fetch = fetch});
+    run.outputs.push_back({.output = o, .match = index, .fetch = fetch});
     if (!status) {
       status =
           net.connect(op.out(), fetch.in(),
@@ -375,11 +375,12 @@ void add_dataflow_matches(
                            config.outputs[o].terminal_drop});
       }
       DataflowRoutePart part = add_dataflow_route(
-          net, *behind.model, load_dataflow_model_route(*behind.model, where),
+          net, *behind.model, behind.nodes, load_dataflow_model_route(*behind.model, where),
           {feed.out(), fed.binding.spec,
            feed_link(model_depth + behind.model->stages.front().queue, false, combined)},
           outputs, where, pipeline_internal::DataflowErrorSite::Build, /*joined=*/false,
           /*media=*/false, {}, " (" + name + (m == 0U ? "" : " " + std::to_string(m)) + ")");
+      run->timed.insert(run->timed.end(), part.timed.begin(), part.timed.end());
       DataflowInputBinding results = fed.binding;
       results.pulled = &behind.model->output;
       fed.views.push_back({std::move(results), std::move(part.fetches), std::move(part.results)});
@@ -426,8 +427,8 @@ void add_dataflow_matches(
         pipeline_internal::throw_dataflow_not_carried(where, not_carried);
       }
     }
-    const std::uint32_t op = add_match(net, config, match, model.get(), run->matches.size(),
-                                       sources, run->outputs, status);
+    const std::uint32_t op =
+        add_match(net, config, match, model.get(), run->matches.size(), sources, *run, status);
     check(status, where);
     run->matches.push_back({.config = &match,
                             .op = op,
@@ -456,6 +457,7 @@ void DataflowMatchRun::clear() {
   feds.clear();
   matches.clear();
   outputs.clear();
+  timed.clear();
 }
 
 void DataflowMatchRun::bind(df::Session& running) {

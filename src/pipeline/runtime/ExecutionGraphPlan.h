@@ -542,6 +542,13 @@ ExecutionGraphPlan build_execution_plan_from_compiled(const graph::Graph& graph,
 ExecutionGraphPlan compile_runtime_graph(const graph::Graph& graph,
                                          const RuntimeCompileOptions& opt);
 
+// Whether a Run of `plan` is one pipeline segment and no graph Run: a linear Graph without named
+// endpoints, or a synchronous (`sync`) one, which Run::run drives.
+inline bool runs_as_one_segment(const ExecutionGraphPlan& plan, bool sync) {
+  return plan.linear_compat && plan.pipeline_segments.size() == 1U && plan.stage_nodes.empty() &&
+         plan.edges.empty() && (sync || (plan.named_inputs.empty() && plan.named_outputs.empty()));
+}
+
 ExecutionGraphPlan compile_graph_run_plan(const graph::Graph& graph,
                                           const graph::GraphRunOptions& opt);
 

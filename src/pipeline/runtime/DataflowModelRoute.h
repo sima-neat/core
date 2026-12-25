@@ -185,6 +185,7 @@
 #include "pipeline/internal/DataflowRuntime.h"
 #include "pipeline/internal/sima/SimaPluginStaticManifest.h"
 #include "pipeline/runtime/DataflowRoutePlan.h"
+#include "pipeline/runtime/DataflowRun.h"
 
 #include <simaai/scheduler/client/host_task.h>
 #include <simaai/scheduler/client/parameters.h>
@@ -374,6 +375,9 @@ struct DataflowModelStage {
   std::uint64_t input_bytes = 0;
   std::uint64_t output_bytes = 0;
   std::uint32_t queue = 0; ///< how many items the Queue nodes in front of it hold (DataflowQueues)
+  /// Which Node of the route it is a stage of: 0 the first one behind the Input, Queues left out.
+  std::size_t node = 0;
+  const char* work = ""; ///< what it does, for a report's reader (DataflowNodeTime::work)
   std::variant<Mla, Kernel, Wire> kind;
 };
 // DataflowModelStage::Mla's constructor exists for clang (see there); it must stay as cheap as the
@@ -606,19 +610,26 @@ struct DataflowRouteOutput {
 };
 struct DataflowRoutePart {
   std::uint32_t first = 0;            ///< the first stage's operator
+  std::vector<DataflowTimedOp> timed; ///< every stage's
   std::vector<std::uint32_t> fetches; ///< per Output
   DataflowHead results;
 };
-// Adds it to `net`. `joined` and what follows as add_dataflow_model_ops takes them; with
-// `branches`, `head` is the first one, and the caller connects the others to `first`.
+// Adds it to `net`. `nodes`: the Graph's vertices of the route's Nodes (DataflowInputConfig::
+// nodes). `joined` and what follows as add_dataflow_model_ops takes them; with `branches`, `head`
+// is the first one, and the caller connects the others to `first`.
 // Throws NeatError, naming `where` at `site`.
 DataflowRoutePart
 add_dataflow_route(pipeline_internal::df::Net& net, const DataflowModelRoute& route,
-                   const std::shared_ptr<void>& loaded, const DataflowHead& head,
-                   std::span<const DataflowRouteOutput> outputs, const char* where,
-                   pipeline_internal::DataflowErrorSite site, bool joined = false,
-                   bool media = false, std::span<const DataflowLayoutRoute> layouts = {},
+                   std::span<const std::size_t> nodes, const std::shared_ptr<void>& loaded,
+                   const DataflowHead& head, std::span<const DataflowRouteOutput> outputs,
+                   const char* where, pipeline_internal::DataflowErrorSite site,
+                   bool joined = false, bool media = false,
+                   std::span<const DataflowLayoutRoute> layouts = {},
                    const std::string& suffix = {}, const DataflowRouteBranches* branches = nullptr);
+
+// The work of `ops` in `session` so far, added to `out`.
+void add_node_times(const pipeline_internal::df::Session& session,
+                    std::span<const DataflowTimedOp> ops, std::vector<DataflowNodeTime>& out);
 
 // "" when `layout`, the route planned for another layout of a merge's cameras, runs behind the
 // operators of `route` (add_dataflow_model_ops with layouts): the same stages, and a BoxDecode

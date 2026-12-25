@@ -2331,6 +2331,7 @@ std::optional<DataflowCameraConfig> plan_camera_chain(const DataflowGraphView& v
                            camera->model_route, why)) {
       return std::nullopt;
     }
+    camera->model_nodes = chain.stages;
     camera->graph_options = view.options;
   }
   if (chain.merge != kNoCameraMerge && camera->frames_queue &&
@@ -2492,6 +2493,7 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
                                merged.model_route, why)) {
           return;
         }
+        merged.model_nodes = merge.stages;
         merged.graph_options = view.options;
       }
       // Cameras of unlike frames (format, size, a MIPI camera's ISP layout beside a decoder's)
@@ -2674,6 +2676,7 @@ bool plan_matched_model(const DataflowGraphView& view, const Qualification& q,
     match.model_route.insert(match.model_route.end(), q.queues[stage].begin(),
                              q.queues[stage].end());
     match.model_route.push_back(view.vertices[stage]);
+    match.model_nodes.push_back(stage);
   }
   for (const std::size_t o : found.outputs) {
     match.model_route.push_back(view.vertices[q.outputs[o]]);
@@ -2883,6 +2886,7 @@ bool plan_input_models(const DataflowGraphView& view, const Qualification& q,
   const auto geometries = std::make_shared<DataflowDecodeGeometries>();
   for (const Qualification::Model* model : models) {
     DataflowInputConfig::Results& behind = input.models.emplace_back();
+    behind.nodes = model->stages;
     std::vector<std::shared_ptr<Node>> route{view.vertices[q.inputs[model->input]]};
     for (const std::size_t stage : model->stages) {
       route.insert(route.end(), q.queues[stage].begin(), q.queues[stage].end());
@@ -2970,6 +2974,7 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
                                 const Qualification& q, const RunOptions& opt,
                                 std::span<const Tensor> seed, DataflowNotCarried* why) {
   DataflowRunConfig config;
+  config.nodes = view.vertices;
   const std::vector<std::string> listed_inputs = graph.inputs();
   config.inputs.resize(q.inputs.size());
   config.outputs.resize(q.outputs.size());
@@ -3017,7 +3022,7 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
   config.input_names = sorted_union(config.inputs);
   config.output_names = sorted_union(config.outputs);
   // The path GStreamer takes for the same graph: a connected or named graph is a graph Run, a plain
-  // linear Run one pipeline segment (RunCore::start, through is_simple_linear_plan).
+  // linear Run one pipeline segment (RunCore::start, through runs_as_one_segment).
   const bool graph_path =
       !view.linear || !config.input_names.empty() || !config.output_names.empty();
   config.graph_run = graph_path;
@@ -3169,6 +3174,10 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
                       [&](const auto& source) { return source.vertex == q.inputs[i]; })) {
         route.push_back(view.vertices[match.vertex]);
       }
+    }
+    input.nodes = stages;
+    if (sends) { // plan_dataflow_input_route may put a ColorConvert behind them
+      input.nodes.push_back(sender->convert_vertex);
     }
     // Where the input's pool lives, by the function GStreamer's build asks
     // (GraphBuildInput.cpp, ExecutionGraphCompiler.cpp resolve_pipeline_input_memory): an explicit

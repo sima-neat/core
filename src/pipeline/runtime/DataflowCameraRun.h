@@ -149,6 +149,7 @@ struct DataflowCameraRun {
   std::vector<DataflowCameraCodec> cameras;
   /// Each video sender of its cameras (media::VideoSender, media::UnitSender).
   std::vector<DataflowSenderOp> senders;
+  std::vector<DataflowTimedOp> timed; ///< the operators whose work is a node's; not the matches'
   /// The frame rate the caps text of a pulled frame states, frames per 1000 s (the options' rate,
   /// else the stream's); 0 when neither says one.
   std::uint32_t framerate_milli = 0;

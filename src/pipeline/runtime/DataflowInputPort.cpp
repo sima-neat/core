@@ -102,6 +102,7 @@ struct DataflowNet {
   std::vector<DataflowJoinedInput> joined; ///< a Feed per input: each one's port and item
   std::vector<std::uint32_t> feeds;        ///< and its operator index, in the same order
   bool pairs = false;                      ///< the Feeds' links drop (DataflowInputPort::Bound)
+  std::vector<DataflowTimedOp> timed;      ///< the operators whose work is a node's
   DataflowDecodedFrame frame = {};         ///< in front of video senders: the encoder's layout
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
   std::vector<DataflowSenderOp> senders = {};
@@ -180,10 +181,13 @@ DataflowNet compile_sender_net(const DataflowRunConfig& config, const DataflowIn
                                 (made ? in.model->stages.front().queue : 0U),
                        .overflow = link_overflow(config),
                        .stale_after = {}}};
+  std::vector<DataflowTimedOp> timed;
   if (made) {
-    frames = add_dataflow_route(net, *in.model, loaded, frames, {}, site.where, site.site,
-                                /*joined=*/false, /*media=*/true)
-                 .results;
+    DataflowRoutePart part =
+        add_dataflow_route(net, *in.model, in.nodes, loaded, frames, {}, site.where, site.site,
+                           /*joined=*/false, /*media=*/true);
+    frames = std::move(part.results);
+    timed = std::move(part.timed);
   }
   std::vector<DataflowSenderOp> senders;
   for (const auto& sender : in.senders) {
@@ -191,6 +195,7 @@ DataflowNet compile_sender_net(const DataflowRunConfig& config, const DataflowIn
         net, *sender,
         {{}, frames.spec, frame.width, frame.height, frame.pitch, frame.y_offset, frame.uv_offset},
         colour_of(in.colour), site.where));
+    timed.push_back({senders.back().op, sender->encoder_vertex, kDataflowSending});
     df::LinkPolicy link = frames.link;
     link.depth += sender->queues.depth(frame.bytes);
     if (const df::Status status =
@@ -198,8 +203,11 @@ DataflowNet compile_sender_net(const DataflowRunConfig& config, const DataflowIn
       pipeline_internal::throw_dataflow_error(*status, site.where, {}, site.site);
     }
   }
-  return {
-      compile_net(std::move(net), site), feed.index, {}, {}, {}, false, frame, std::move(senders)};
+  return {.plan = compile_net(std::move(net), site),
+          .feed = feed.index,
+          .timed = std::move(timed),
+          .frame = frame,
+          .senders = std::move(senders)};
 }
 #endif
 
@@ -231,6 +239,7 @@ DataflowNet compile_dataflow_net(const DataflowRunConfig& config, std::size_t in
             : net.add<df::Feed>("input" + std::to_string(k), joined[k].spec, feed_options).index);
   }
   std::vector<std::uint32_t> fetches;
+  std::vector<DataflowTimedOp> timed;
   for (std::size_t k = 0; k < in.outputs.size(); ++k) {
     const DataflowOutputConfig& output = config.outputs[in.outputs[k]];
     const df::Overflow overflow =
@@ -242,9 +251,9 @@ DataflowNet compile_dataflow_net(const DataflowRunConfig& config, std::size_t in
       const df::LinkPolicy link{.depth = config.feed_depth(output, stages.front().queue),
                                 .overflow = overflow,
                                 .stale_after = {}};
-      const DataflowRoutePart part =
-          add_dataflow_route(net, *in.model, loaded, {feed.out(), binding.spec, link}, {&result, 1},
-                             site.where, site.site, !joined.empty());
+      DataflowRoutePart part =
+          add_dataflow_route(net, *in.model, in.nodes, loaded, {feed.out(), binding.spec, link},
+                             {&result, 1}, site.where, site.site, !joined.empty());
       for (std::size_t f = 1; f < feeds.size(); ++f) {
         if (const df::Status status = net.connect(
                 df::OperatorRef<df::Feed>{feeds[f]}.out(),
@@ -254,6 +263,7 @@ DataflowNet compile_dataflow_net(const DataflowRunConfig& config, std::size_t in
         }
       }
       fetches.push_back(part.fetches.front());
+      timed = std::move(part.timed);
       continue;
     }
     // Operator names are the Plan's own (Plan::fetch(name)); Core addresses its Fetches by index.
@@ -275,7 +285,8 @@ DataflowNet compile_dataflow_net(const DataflowRunConfig& config, std::size_t in
                      std::move(fetches),
                      std::move(joined),
                      std::move(feeds),
-                     pairs};
+                     pairs,
+                     std::move(timed)};
 }
 
 } // namespace
@@ -557,6 +568,7 @@ DataflowInputPort::Bound* DataflowInputPort::bind_locked(DataflowInputBinding bi
   auto b = std::make_unique<Bound>(std::move(binding), std::get<df::Session>(std::move(session)),
                                    net.feed, net.fetches);
   b->plan = std::move(plan);
+  b->timed = std::move(net.timed);
   set_push_rules(*b);
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
   b->senders = std::move(net.senders);

@@ -910,8 +910,7 @@ void composite_close_preserves_active_measurement_node_metrics() {
   run.close();
   const MeasureReport report = scope.stop();
 
-  // The Dataflow backend gives no rows per node.
-  require(sima_test::on_dataflow() || !report.node_metrics.empty(),
+  require(!report.node_metrics.empty(),
           "closing a composite Run must preserve child node metrics until its active "
           "MeasureScope stops");
 }

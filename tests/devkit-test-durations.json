@@ -137,6 +137,8 @@
     "unit_dataflow_frame_route_test_dataflow": 9.0,
     "unit_dataflow_model_entry_test": 10.0,
     "unit_dataflow_model_entry_test_dataflow": 6.0,
+    "unit_node_metrics_test": 10.0,
+    "unit_node_metrics_test_dataflow": 10.0,
     "unit_run_held_outputs_test": 10.0,
     "unit_run_held_outputs_test_dataflow": 10.0,
     "unit_dataflow_mla_route_padding_test": 5.0,

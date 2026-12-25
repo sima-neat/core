@@ -149,11 +149,6 @@ std::uint64_t edge_port_key(NodeId id, PortId port) {
   return (static_cast<std::uint64_t>(id) << 32) | static_cast<std::uint64_t>(port);
 }
 
-bool is_simple_linear_plan(const ExecutionGraphPlan& plan) {
-  return plan.linear_compat && plan.pipeline_segments.size() == 1U && plan.stage_nodes.empty() &&
-         plan.edges.empty();
-}
-
 std::size_t runtime_node_count(const ExecutionGraphPlan& plan) {
   std::size_t count = plan.node_labels.size();
   const auto bump = [&count](NodeId id) {
@@ -1746,8 +1741,7 @@ std::shared_ptr<RunCore> RunCore::start(ExecutionGraphPlan plan, RunCoreStartOpt
 
   // Run::run feeds a graph-backed Run through push(), which a sync Run refuses, so a sync
   // single-segment plan starts as a pipeline segment even when its endpoints are named.
-  const bool named = !plan.named_inputs.empty() || !plan.named_outputs.empty();
-  if (is_simple_linear_plan(plan) && (opt.mode == RunMode::Sync || !named)) {
+  if (runs_as_one_segment(plan, opt.mode == RunMode::Sync)) {
     if (!plan.node_labels.empty())
       opt.source_monitor.label = plan.node_labels.front();
     auto export_plan = std::make_unique<ExecutionGraphPlan>(plan);

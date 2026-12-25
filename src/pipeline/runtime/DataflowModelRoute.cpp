@@ -486,6 +486,44 @@ std::string stage_kind_text(const si::StageStaticSpec& stage) {
   return stage.kernel_kind.empty() ? stage.plugin_kind : stage.kernel_kind;
 }
 
+// What stage `made` of `node` does, for a report's reader (DataflowModelStage::work).
+const char* stage_work(const DataflowModelStage& made, const Node* node) {
+  if (std::holds_alternative<DataflowModelStage::Mla>(made.kind)) {
+    return "inference";
+  }
+  if (std::holds_alternative<DataflowModelStage::Wire>(made.kind)) {
+    return "result formatting";
+  }
+  const auto* const image = dynamic_cast<const Preproc*>(node);
+  if (const auto* policy = image ? internal::ImageTransformAccess::policy(*image) : nullptr) {
+    switch (policy->mode) {
+    case internal::ImageTransformMode::Resize:
+      return "resizing";
+    case internal::ImageTransformMode::ColorConvert:
+      return "color conversion";
+    case internal::ImageTransformMode::Normalization:
+      return "normalization";
+    }
+  }
+  constexpr std::array<std::pair<std::string_view, const char*>, 11> kWork{{
+      {"preproc", "preprocessing"},
+      {"boxdecode", "box decoding"},
+      {"quant", "quantization"},
+      {"quanttess", "quantization"},
+      {"dequant", "dequantization"},
+      {"detessdequant", "dequantization"},
+      {"cast", "type conversion"},
+      {"casttess", "type conversion"},
+      {"detesscast", "type conversion"},
+      {"tess", "layout conversion"},
+      {"detess", "layout conversion"},
+  }};
+  const std::string& operation = std::get<DataflowModelStage::Kernel>(made.kind).operation;
+  const auto* const known =
+      std::ranges::find(kWork, operation, &decltype(kWork)::value_type::first);
+  return known != kWork.end() ? known->second : "processing";
+}
+
 // A stage as an error names it: its place in the route, its name, its kind and target, its
 // model: "stage 2 'detess_dequant_0' (kernel detessdequant on the EV74) of model yolo11n".
 std::string stage_subject(std::size_t index, const si::StageStaticSpec& stage,
@@ -3035,9 +3073,15 @@ std::shared_ptr<const DataflowModelRoute> plan_dataflow_route_stages(
   std::size_t mla_stages = 0;
   // Per Node with a contract (StageStaticSpec::compile_node_index): the Queues in front of it.
   std::vector<DataflowQueues> queues(1);
+  std::vector<const Node*> nodes;  // the Queues left out
+  std::vector<std::size_t> places; // per Node with a contract: its place among them
   for (const std::shared_ptr<Node>& vertex : route) {
-    if (!queues.back().add(*vertex) && dynamic_cast<const NodeContractProvider*>(vertex.get())) {
-      queues.emplace_back();
+    if (!queues.back().add(*vertex)) {
+      if (dynamic_cast<const NodeContractProvider*>(vertex.get())) {
+        queues.emplace_back();
+        places.push_back(nodes.size());
+      }
+      nodes.push_back(vertex.get());
     }
     const auto* const output = dynamic_cast<const Output*>(vertex.get());
     planned->dsp_output |= output && output->options().placement == OutputPlacement::DSP;
@@ -3078,6 +3122,14 @@ std::shared_ptr<const DataflowModelRoute> plan_dataflow_route_stages(
     if (const auto vertex = stage.compile_node_index; vertex && *vertex < queues.size()) {
       DataflowModelStage& behind = planned->stages[at]; // the first one of that Node
       behind.queue = std::exchange(queues[*vertex], {}).depth(behind.input_bytes);
+    }
+    const std::size_t place = stage.compile_node_index && *stage.compile_node_index < places.size()
+                                  ? places[*stage.compile_node_index]
+                                  : 0U;
+    for (std::size_t made = at; made < planned->stages.size(); ++made) {
+      planned->stages[made].node = place == 0U ? nodes.size() : place - 1U; // the Input is first
+      planned->stages[made].work =
+          stage_work(planned->stages[made], place == 0U ? nullptr : nodes[place]);
     }
   }
   // Exactly one MLA stage, or one kernel stage alone (Model::preprocess() between the Input and
@@ -4814,14 +4866,34 @@ std::vector<std::uint32_t> add_dataflow_model_ops(df::Net&, const DataflowModelR
 
 #endif // SIMANEAT_WITH_DATAFLOW_SOC
 
-DataflowRoutePart add_dataflow_route(df::Net& net, const DataflowModelRoute& route,
-                                     const std::shared_ptr<void>& loaded, const DataflowHead& head,
-                                     std::span<const DataflowRouteOutput> outputs,
-                                     const char* where, pipeline_internal::DataflowErrorSite site,
-                                     bool joined, bool media,
-                                     std::span<const DataflowLayoutRoute> layouts,
-                                     const std::string& suffix,
-                                     const DataflowRouteBranches* branches) {
+void add_node_times(const df::Session& session, std::span<const DataflowTimedOp> ops,
+                    std::vector<DataflowNodeTime>& out) {
+  if (ops.empty()) {
+    return;
+  }
+  const df::SessionReport report = session.report(); // its operators are in the order of their work
+  for (const df::OperatorReport& at : report.operators) {
+    for (const DataflowTimedOp& timed : ops) {
+      if (timed.op == at.op) {
+        const df::WorkTime& work = at.work_time;
+        out.push_back({.vertex = timed.vertex,
+                       .work = timed.work,
+                       .samples = work.count,
+                       .total_ns = static_cast<std::uint64_t>(work.total_ns),
+                       .min_ns = static_cast<std::uint64_t>(work.min_ns),
+                       .max_ns = static_cast<std::uint64_t>(work.max_ns)});
+      }
+    }
+  }
+}
+
+DataflowRoutePart
+add_dataflow_route(df::Net& net, const DataflowModelRoute& route,
+                   std::span<const std::size_t> nodes, const std::shared_ptr<void>& loaded,
+                   const DataflowHead& head, std::span<const DataflowRouteOutput> outputs,
+                   const char* where, pipeline_internal::DataflowErrorSite site, bool joined,
+                   bool media, std::span<const DataflowLayoutRoute> layouts,
+                   const std::string& suffix, const DataflowRouteBranches* branches) {
   const auto connect = [&](df::OutputRef from, df::InputRef to, const df::LinkPolicy& link) {
     if (const df::Status status = net.connect(from, to, link)) {
       pipeline_internal::throw_dataflow_error(*status, where, {}, site);
@@ -4851,6 +4923,11 @@ DataflowRoutePart add_dataflow_route(df::Net& net, const DataflowModelRoute& rou
   }
   connect(head.from, op(0).in(), head.link);
   part.first = ops.front();
+  for (std::size_t i = 0; i < ops.size(); ++i) {
+    if (const DataflowModelStage& stage = route.stages[i]; stage.node < nodes.size()) {
+      part.timed.push_back({ops[i], nodes[stage.node], stage.work});
+    }
+  }
   part.results = {results, std::move(produced), kDataflowRouteLink};
   return part;
 }

@@ -9,6 +9,7 @@
 #include "pipeline/runtime/RunInternal.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "support/backend_selection.h"
 #include "support/legacy_input_memory_policy.h"
 #include "support/pull_sample.h"
 
@@ -27,6 +28,7 @@ simaai::neat::RunOptions deprecated_board_power_options() {
 } // namespace
 
 RUN_TEST("graph_migration_phase3_metrics_report_test", [] {
+  sima_test::select_backend(); // GStreamer, by the environment (tests/CMakeLists.txt)
   simaai::neat::Graph input;
   input.add(simaai::neat::nodes::Input());
   simaai::neat::Graph output;

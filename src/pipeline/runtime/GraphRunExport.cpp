@@ -23,6 +23,7 @@
 #include "pipeline/internal/Diagnostics.h"
 #include "pipeline/graph/internal/GraphTestHooks.h"
 #include "pipeline/runtime/CustomerGraphView.h"
+#include "pipeline/runtime/DataflowRun.h"
 #include "pipeline/runtime/ExecutionGraphPlan.h"
 #include "pipeline/runtime/ExecutionGraphRuntime.h"
 #include "pipeline/runtime/GraphMetricJson.h"
@@ -1353,7 +1354,11 @@ json measure_report_to_json(const MeasureReport& report, bool include_node_metri
   json graph_metrics;
   graph_metrics["measurement_scope"] = "measured_window";
   graph_metrics["aggregation"] = "measured_window";
-  graph_metrics["latency_semantics"] = "sum_element_residency_delta";
+  const std::string latency_semantics =
+      report.path_timing.status == runtime::kDataflowPathTiming
+          ? std::string(runtime::kDataflowLatencySemantics) + "_delta"
+          : "sum_element_residency_delta";
+  graph_metrics["latency_semantics"] = latency_semantics;
   graph_metrics["throughput_counting"] = "all_pulled_outputs";
   graph_metrics["window"] =
       runtime::window_json("measured_window", report.elapsed_s, report.options.duration_ms,
@@ -1433,7 +1438,7 @@ json measure_report_to_json(const MeasureReport& report, bool include_node_metri
 
   if (include_node_metrics) {
     out["node_metrics"] =
-        node_metrics_to_json(report.node_metrics, "measured_window", "sum_element_residency_delta",
+        node_metrics_to_json(report.node_metrics, "measured_window", latency_semantics,
                              include_empty_node_metrics, include_plugin_metrics);
   }
 

@@ -531,6 +531,8 @@ struct MeasureInputStats {
   double avg_copy_us = 0.0;
   double avg_push_us = 0.0;
   double avg_pull_wait_us = 0.0;
+  /// GStreamer backend: making Tensors of a pulled sample, in a Run without named endpoints. Always
+  /// 0 on the Dataflow backend, which has no such step.
   double avg_decode_us = 0.0;
 };
 
@@ -561,7 +563,7 @@ struct MeasureReport {
   std::vector<MeasurePluginLatency> plugin_latency_unattributed;
   std::vector<MeasureEdgeLatency> edge_latency;
   std::vector<MeasureEdgeLatency> edge_latency_unattributed;
-  std::vector<GraphNodeMetrics> node_metrics; ///< Per node; empty on the Dataflow backend.
+  std::vector<GraphNodeMetrics> node_metrics; ///< Per node of the Graph, on both backends.
   MeasurePathTiming path_timing;
 
   std::string plugin_latency_status;  ///< off, collected, unavailable, or failed.

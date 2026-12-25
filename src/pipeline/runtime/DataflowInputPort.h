@@ -571,6 +571,7 @@ public:
     std::int64_t bound_ns = dataflow_now_ns();
     /// What Plan::compile decided: the operators' names in the Session's report. Cold, last.
     df::PlanReport plan;
+    std::vector<DataflowTimedOp> timed; ///< the operators whose work is a node's
   };
 
 private:

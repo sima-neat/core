@@ -55,6 +55,7 @@ YOLOV8S_TESTS = {
     'unit_dataflow_preproc_route_test',
     'unit_dataflow_pushed_model_match_test',
     'unit_dataflow_route_plan_test',
+    'unit_node_metrics_test',
     'unit_run_held_outputs_test',
     'yolov8_boxdecode_model_benchmark_test',
     'yolov8_dynamic_boxdecode_geometry_async_test',

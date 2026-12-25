@@ -147,6 +147,7 @@ struct DataflowMatchRun {
   std::map<std::size_t, Fed> feds;          ///< by Input (DataflowRunConfig::inputs), until bind
   std::vector<Match> matches;
   std::vector<Fetched> outputs;
+  std::vector<DataflowTimedOp> timed; ///< the operators whose work is a node's
   std::vector<std::unique_ptr<DataflowInputPort::Bound>> views; ///< of the Inputs with Models
   /// Of the capture times: a camera's (Monotonic), a file's (SensorLocal), else the first pushed
   /// item's.

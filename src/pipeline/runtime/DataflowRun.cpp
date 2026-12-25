@@ -977,6 +977,38 @@ public:
     return dropped;
   }
 
+  bool sync() const override {
+    return config_.sync;
+  }
+
+  std::vector<DataflowNodeTime> node_times() const override {
+    std::vector<DataflowNodeTime> out;
+    for (const auto& port : ports_) {
+      if (const auto* const bound = port->borrowed() ? nullptr : port->bound()) {
+        add_node_times(bound->session, bound->timed, out);
+      }
+    }
+    for (const auto& run : match_runs_) {
+      if (!run->combine || run->combine->started()) {
+        add_node_times(*run->session, run->timed, out);
+      }
+    }
+#if defined(SIMANEAT_DATAFLOW_CAMERA)
+    for (std::size_t k = 0; k < cameras_.size(); ++k) {
+      if (const DataflowCameraRun* const camera = camera_run(k); camera && camera->session) {
+        add_node_times(*camera->session, camera->timed, out);
+        if (camera->matched) {
+          add_node_times(*camera->session, camera->matched->timed, out);
+        }
+      }
+    }
+#endif
+    for (DataflowNodeTime& time : out) {
+      time.node = config_.nodes[time.vertex].get();
+    }
+    return out;
+  }
+
 private:
   // The Session that gives output `o` its results, and its Fetch there; none for an Output that an
   // Input feeds itself, or while there is no Session.

@@ -32,6 +32,7 @@
 #include "nodes/sima/ImageTransform.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
+#include "pipeline/GraphMetrics.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/Result.h"
 #include "pipeline/runtime/DataflowSender.h"
@@ -268,6 +269,17 @@ private:
   std::uint32_t sequence_ = 0;
 };
 
+// The steps that a Run's nodes have a time for (GraphNodeMetrics::elements).
+std::multiset<std::string> steps(const Run& run) {
+  std::multiset<std::string> names;
+  for (const GraphNodeMetrics& node : build_graph_metrics_report_run_lifetime(run).node_metrics) {
+    for (const GraphElementMetrics& element : node.elements) {
+      names.insert(element.name);
+    }
+  }
+  return names;
+}
+
 void alone() {
   t::ScriptServer server(camera_steps());
   Receiver receiver;
@@ -323,6 +335,11 @@ void beside() {
     streams.insert(receiver.next_source());
   }
   require(streams.size() == 2U, "two streams at one address");
+  if (backend() == RunBackend::Dataflow) {
+    require(steps(run) == std::multiset<std::string>{"decoding", "encoding and sending",
+                                                     "encoding and sending"},
+            "a time for the decoder and for each sender");
+  }
   run.stop();
   require(run.last_error().empty(), "a stop is no error: " + run.last_error());
 }
@@ -530,6 +547,11 @@ void the_colour() {
               "the colour of " + std::to_string(height));
     }
     require(measured.stop().counters.inputs_pushed == 1U, "a measurement without an Output");
+    std::multiset<std::string> expected{"encoding and sending"};
+    if (rgb) {
+      expected.insert("color conversion");
+    }
+    require(steps(run) == expected, "a time for the conversion and for the sender");
   }
 }
 

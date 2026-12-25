@@ -1220,6 +1220,7 @@ struct ComponentPlan {
     if (decoders[k]) {
       const auto decoder = net.add<DecodeOp>(name("decoder", k), *decoders[k]);
       decoder_index = decoder.index;
+      run->timed.push_back({decoder.index, camera.decoder_vertex, "decoding"});
       frames_out.push_back(decoder.out());
     } else {
       frames_out.push_back(*source_out);
@@ -1295,6 +1296,7 @@ struct ComponentPlan {
         .overflow = sender.drops_incoming ? df::Overflow::DropIncoming : df::Overflow::DropOldest,
         .stale_after = {}};
     run->senders.push_back(add_dataflow_sender(net, sender, frame, colour, where));
+    run->timed.push_back({run->senders.back().op, sender.encoder_vertex, kDataflowSending});
     require(net.connect(frames_out[k], df::InputRef{.op = run->senders.back().op, .index = 0},
                         limited(link, sender.limit_fps)),
             where);
@@ -1428,13 +1430,17 @@ struct ComponentPlan {
                          own.terminal_drop});
     }
     DataflowRoutePart part = add_dataflow_route(
-        net, *route.model, route.loaded, head, fetched, where,
-        pipeline_internal::DataflowErrorSite::Build, /*joined=*/false, /*media=*/true,
-        route.layouts, camera == DataflowCameraRun::kMerged ? "" : name("", camera));
+        net, *route.model,
+        camera == DataflowCameraRun::kMerged ? merged->model_nodes
+                                             : planned.chains[camera].model_nodes,
+        route.loaded, head, fetched, where, pipeline_internal::DataflowErrorSite::Build,
+        /*joined=*/false, /*media=*/true, route.layouts,
+        camera == DataflowCameraRun::kMerged ? "" : name("", camera));
     for (std::size_t o = 0; o < outputs.size(); ++o) {
       run->fetches.push_back({outputs[o], part.fetches[o], true, camera});
       run->fetches.back().fps = camera < n ? planned.chains[camera].model_fps : 0;
     }
+    run->timed.insert(run->timed.end(), part.timed.begin(), part.timed.end());
     return std::move(part.results);
   }
 

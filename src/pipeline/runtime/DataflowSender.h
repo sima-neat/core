@@ -53,6 +53,8 @@ namespace simaai::neat::runtime {
 
 struct DataflowSender {
   std::vector<std::size_t> vertices; ///< its nodes, the one its branch ends at first
+  std::size_t encoder_vertex = 0;    ///< of them, the encoder's
+  std::size_t convert_vertex = 0;    ///< and the one that takes RGB frames; else the encoder's
   std::string name;                  ///< "VideoSender to <host>:<port>", no other sender's
   std::string host;
   std::uint16_t port = 0;
@@ -107,6 +109,9 @@ constexpr DataflowDecodedFrame dataflow_encoder_frame(std::uint32_t width, std::
 }
 
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
+// What a sender that encodes does with a frame (DataflowNodeTime::work): until it is sent.
+inline constexpr const char* kDataflowSending = "encoding and sending";
+
 // A sender in a Session.
 struct DataflowSenderOp {
   std::string name;

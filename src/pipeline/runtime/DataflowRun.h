@@ -39,6 +39,24 @@ namespace simaai::neat::runtime {
 
 struct RunCore;
 
+// GraphMetricsReport::latency_semantics of this backend's Runs: a node's time is the sum of its
+// operators' (DataflowNodeTime).
+inline constexpr const char* kDataflowLatencySemantics = "sum_operator_residency";
+// MeasurePathTiming::status of a measurement of such a Run, by which its export knows it.
+inline constexpr const char* kDataflowPathTiming = "unavailable_on_dataflow";
+
+// An operator's work for a node of the Graph (dataflow::WorkTime): from the moment it takes a
+// message, or had finished the one before, until its result is handed on.
+struct DataflowNodeTime {
+  std::size_t vertex = 0;     ///< the node's: its id among the Graph's public nodes
+  const char* work = nullptr; ///< what the operator does: "inference"
+  const Node* node = nullptr; ///< the Run's
+  std::uint64_t samples = 0;
+  std::uint64_t total_ns = 0;
+  std::uint64_t min_ns = 0;
+  std::uint64_t max_ns = 0;
+};
+
 // Default visibility on purpose: RunCore (default visibility) holds it by value of a unique_ptr,
 // and a hidden field type there is a -Wattributes warning. It declares no runtime type.
 class DataflowRunState {
@@ -125,9 +143,21 @@ public:
   // its own link, what an Output of a fan-out missed alone (settle), and the frames that the video
   // senders dropped or did not send whole.
   virtual std::uint64_t outputs_dropped() const = 0;
+  // How long each operator that works for a node of the Graph worked on its messages, since the
+  // build; also after a stop. None for a node whose operator only waits or hands on.
+  virtual std::vector<DataflowNodeTime> node_times() const = 0;
+  // Whether it is RunMode::Sync's (DataflowRunConfig::sync).
+  virtual bool sync() const = 0;
 };
 
 #pragma GCC visibility push(hidden)
+
+// An operator of a Session whose work is a node's (DataflowNodeTime).
+struct DataflowTimedOp {
+  std::uint32_t op = 0;
+  std::size_t vertex = 0;
+  const char* work = nullptr;
+};
 
 struct DataflowModelRoute;            // DataflowModelRoute.h
 struct DataflowCameraComponentConfig; // DataflowMediaSource.h
@@ -194,6 +224,8 @@ struct DataflowInputConfig {
   /// A model route: the model's stages between this Input and its one Output (Feed -> one
   /// operator per stage -> Fetch). Null: the Input feeds its Outputs directly.
   std::shared_ptr<const DataflowModelRoute> model;
+  /// The Graph's vertices of the Nodes of `model`, in order (DataflowModelStage::node).
+  std::vector<std::size_t> nodes;
   bool node = false; ///< `model` is of Nodes of the program's own, no Model's
   /// Of the pushed frames, where a decode behind the Input has no image stage in front. Else null.
   std::shared_ptr<DataflowDecodeGeometries> geometries;
@@ -221,6 +253,7 @@ struct DataflowInputConfig {
   /// A Model behind an Input that shares its Session, and the Outputs of its results.
   struct Results {
     std::shared_ptr<const DataflowModelRoute> model;
+    std::vector<std::size_t> nodes;   ///< as DataflowInputConfig::nodes
     std::vector<std::size_t> outputs; ///< DataflowRunConfig::outputs, beside its matches
   };
   /// Its Models there; `model` is then the first one, whose first stage says what a push writes:
@@ -286,6 +319,7 @@ struct DataflowMatchConfig {
   /// Of `model`: its nodes (an Input, the stages, the Outputs) and the Graph's options, to plan it
   /// again for its cameras' frames once they are connected (plan_dataflow_match_model).
   std::vector<std::shared_ptr<Node>> model_route;
+  std::vector<std::size_t> model_nodes; ///< as DataflowInputConfig::nodes
   GraphOptions graph_options;
 
   /// A Combine of what is pushed. Nothing drops on the way into its match, so the k-th items of
@@ -335,11 +369,12 @@ struct DataflowRunConfig {
   std::vector<std::shared_ptr<const DataflowCameraComponentConfig>> cameras;
   /// The matches by capture time; every Input of one is bound at the build, in its Session.
   std::vector<DataflowMatchedConfig> matched;
-  std::vector<std::string> input_names;  ///< every input's names (Run::input_names), sorted
-  std::vector<std::string> output_names; ///< every output's names (Run::output_names), sorted
-  std::string label;                     ///< the graph, for messages
-  std::string queues;                    ///< its Queue nodes, for messages
-  std::size_t queued = 0;                ///< what those hold together that state it
+  std::vector<std::string> input_names;     ///< every input's names (Run::input_names), sorted
+  std::vector<std::string> output_names;    ///< every output's names (Run::output_names), sorted
+  std::vector<std::shared_ptr<Node>> nodes; ///< the Graph's, by vertex (DataflowNodeTime)
+  std::string label;                        ///< the graph, for messages
+  std::string queues;                       ///< its Queue nodes, for messages
+  std::size_t queued = 0;                   ///< what those hold together that state it
   /// The customer's call that builds the Run (Graph::build, or a Model's call), which names the
   /// errors of the build: a model the MLA refuses, a kernel request refused, a binding.
   std::string where = "Graph::build";
@@ -357,6 +392,8 @@ struct DataflowRunConfig {
   /// pool needs no slot for it. The link to the Output keeps its depth: the output's pool holds the
   /// results that the caller keeps.
   bool single_call = false;
+  /// RunMode::Sync: GStreamer runs a linear graph as one pipeline segment then, named or not.
+  bool sync = false;
   /// The depth of the link from the Input to the first stage of the route to `output`, in front of
   /// which Queues hold `queue` items.
   std::uint32_t feed_depth(const DataflowOutputConfig& output, std::uint32_t queue) const noexcept {

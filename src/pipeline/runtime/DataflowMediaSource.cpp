@@ -611,6 +611,7 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
     }
     case DataflowCameraNode::Decoder: {
       out.decoder_text = text_of(*node);
+      out.decoder_vertex = vertex;
       std::string element;
       if (const auto* decode = dynamic_cast<const SimaDecode*>(node.get())) {
         const SimaDecodeOptions& o = decode->options();
@@ -821,10 +822,7 @@ std::string dataflow_camera_source_label(const ExecutionGraphPlan& plan,
   if (plan.node_labels.empty()) {
     return {};
   }
-  const bool one_segment = plan.linear_compat && plan.pipeline_segments.size() == 1U &&
-                           plan.stage_nodes.empty() && plan.edges.empty() &&
-                           plan.named_inputs.empty() && plan.named_outputs.empty();
-  if (one_segment) {
+  if (runs_as_one_segment(plan, /*sync=*/false)) {
     return plan.node_labels.front();
   }
   // populate_node_labels: a node without a label is "node<id>".

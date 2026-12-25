@@ -374,6 +374,10 @@ list(APPEND SIMANEAT_GSTREAMER_ONLY_TESTS
   unit_inputappsrc_stop_race_test             # the appsrc input worker
   unit_plugin_failure_messages_test           # the texts of failing elements
   hybrid_graph_rtsp_resnet50_tput_test        # the internal graph API behind an RTSP server
+  # What a measurement says of GStreamer's elements (VideoConvert); unit_node_metrics_test compares
+  # the rows per node of both backends.
+  graph_migration_phase3_metrics_report_test
+  unit_measurement_consistency_test
 )
 
 # ------------------------------------------------------------------------------
@@ -1549,6 +1553,20 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   set_tests_properties(unit_dataflow_model_entry_test PROPERTIES TIMEOUT 600)
   set_property(TEST unit_dataflow_model_entry_test APPEND PROPERTY LABELS "e2e;dataflow")
   simaneat_add_backend_pair(unit_dataflow_model_entry_test)
+endif()
+
+# The time per node of a measurement: the same rows as GStreamer's, from its record
+# (simaneat_add_backend_pair). Needs the EV74 on the Kernels firmware and a compiled YOLOv8
+# detection package (--model-package, SIMA_TEST_BOXDECODE_MODEL_PACKAGE or SIMA_YOLO_TAR).
+if (SIMANEAT_DATAFLOW_LINKED AND
+    NOT unit_node_metrics_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  simaneat_backend_pair_args(unit_node_metrics_test _pair_args)
+  add_pipeline_test(unit_node_metrics_test LOCK_ACCELERATOR
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_node_metrics_test.cpp
+    ARGS ${_pair_args})
+  set_tests_properties(unit_node_metrics_test PROPERTIES TIMEOUT 300)
+  set_property(TEST unit_node_metrics_test APPEND PROPERTY LABELS "e2e;dataflow")
+  simaneat_add_backend_pair(unit_node_metrics_test)
 endif()
 
 # The Dataflow backend's model-route planner as a pure function: every decline it can return,

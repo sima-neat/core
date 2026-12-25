@@ -6,6 +6,7 @@
 #include "pipeline/Run.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "support/backend_selection.h"
 #include "support/legacy_input_memory_policy.h"
 
 #include <algorithm>
@@ -238,6 +239,9 @@ void require_single_flight_consistency(const TrialStats& stats, int trial) {
 
 RUN_TEST("unit_measurement_consistency_test", ([] {
            using namespace simaai::neat;
+
+           // GStreamer, by the environment (tests/CMakeLists.txt).
+           sima_test::select_backend();
 
            const Tensor input = make_rgb_input(0);
            Run run = make_single_flight_run(input);

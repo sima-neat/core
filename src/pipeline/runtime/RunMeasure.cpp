@@ -7,6 +7,7 @@
 #include "TraceAttribution.h"
 #include "gst/TraceIdentity.h"
 #include "pipeline/GraphMetrics.h"
+#include "pipeline/runtime/DataflowRun.h"
 
 #include <algorithm>
 #include <atomic>
@@ -300,6 +301,8 @@ NodeLatencySummary delta_latency_summary(const NodeLatencySummary& before,
 
 std::vector<GraphNodeMetrics> delta_node_metrics(const GraphMetricsReport& before,
                                                  const GraphMetricsReport& after) {
+  // There a node that no operator works for has no elements, and keeps its row.
+  const bool dataflow = after.latency_semantics == runtime::kDataflowLatencySemantics;
   using NodeKey = std::pair<std::size_t, RuntimeNodeId>;
   std::map<NodeKey, GraphNodeMetrics> before_by_node;
   for (const GraphNodeMetrics& node : before.node_metrics) {
@@ -338,8 +341,8 @@ std::vector<GraphNodeMetrics> delta_node_metrics(const GraphMetricsReport& befor
       delta.elements.push_back(std::move(element_delta));
     }
 
-    if (delta.latency.samples > 0 || delta.latency.total_ms > 0.0 || !delta.element_names.empty() ||
-        !delta.elements.empty()) {
+    if (dataflow || delta.latency.samples > 0 || delta.latency.total_ms > 0.0 ||
+        !delta.element_names.empty() || !delta.elements.empty()) {
       out.push_back(std::move(delta));
     }
   }
@@ -382,6 +385,31 @@ struct MeasureScope::Impl {
   MeasureReport cached{};
   std::vector<MeasurePluginLatencyPercentiles> cached_plugin_percentiles;
   std::vector<MeasurePluginLatencyPercentiles> cached_plugin_percentiles_unattributed;
+
+  // Of a Run on the Dataflow backend: says which of the asked traces it has not, and what to read
+  // in their place.
+  void decline_traces(bool plugins, bool messages) {
+    if (plugins) {
+      plugin_latency_status = "unavailable";
+      plugin_latency_source = "none";
+      warnings.push_back("include_plugin_latency: this Run is on the Dataflow backend, which has "
+                         "no GStreamer plugins and no LTTng trace of them. Read node_metrics: the "
+                         "time that each node's operators worked, which is always counted.");
+    }
+    if (messages) {
+      message_latency_status = "unavailable";
+      message_latency_source = "none";
+      warnings.push_back("include_message_latency: this Run is on the Dataflow backend, which "
+                         "records no message trace, so there are no edge and no path times. Read "
+                         "node_metrics for each node's work and end_to_end for the whole way.");
+    }
+    if (options.include_edge_latency) {
+      warnings.push_back("include_edge_latency: this Run is on the Dataflow backend, which does "
+                         "not measure the time a message waits between two nodes. Read "
+                         "node_metrics for each node's work and end_to_end for the whole way: "
+                         "what end_to_end has more is waiting.");
+    }
+  }
 };
 
 void MeasureScope::disable_lttng_trace_identity_noexcept(Impl* impl) {
@@ -689,7 +717,13 @@ MeasureReport MeasureScope::stop() {
   } else {
     pipeline_internal::set_graph_queue_timing_enabled(impl_->core, false);
   }
-  if (!impl_->options.include_message_latency) {
+  if (impl_->core && impl_->core->dataflow_) {
+    report.path_timing.available = false;
+    report.path_timing.status = runtime::kDataflowPathTiming;
+    report.path_timing.source = "none";
+    report.path_timing.reason =
+        "This Run is on the Dataflow backend, which records no message trace.";
+  } else if (!impl_->options.include_message_latency) {
     report.path_timing.available = false;
     report.path_timing.status = report.edge_latency.empty() ? "unavailable_message_trace_disabled"
                                                             : "diagnostic_aggregate_only";
@@ -760,10 +794,15 @@ MeasureScope run_internal::start_measurement_on_core(std::shared_ptr<runtime::Ru
     impl->message_latency_source = "none";
   }
 
-  const bool effective_plugin_lttng = opt.include_plugin_latency &&
+  const bool traced = !impl->core->dataflow_;
+  if (!traced) {
+    impl->decline_traces(opt.include_plugin_latency && plugin_source != MetricsTraceSource::Off,
+                         opt.include_message_latency && message_source != MetricsTraceSource::Off);
+  }
+  const bool effective_plugin_lttng = traced && opt.include_plugin_latency &&
                                       plugin_source != MetricsTraceSource::Off &&
                                       trace_source_requests_lttng(plugin_source);
-  const bool effective_message_lttng = opt.include_message_latency &&
+  const bool effective_message_lttng = traced && opt.include_message_latency &&
                                        message_source != MetricsTraceSource::Off &&
                                        trace_source_requests_lttng(message_source);
   const bool need_lttng = effective_plugin_lttng || effective_message_lttng;

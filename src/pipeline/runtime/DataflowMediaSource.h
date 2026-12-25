@@ -210,11 +210,13 @@ struct DataflowCameraConfig {
   /// The stream_label of its frames when the link into the decoder names their stream: the
   /// decoder's name; empty: the stream's.
   std::string frames_label;
-  std::string decoder_text; ///< the decoder as a text names it
+  std::string decoder_text;       ///< the decoder as a text names it
+  std::size_t decoder_vertex = 0; ///< its vertex in the Graph
   /// The Model's stages behind the decoder as GStreamer's segment holds them (an Input of NV12
   /// frames, the stages, the Output) and the Graph's options: the route planned again for the
   /// decoder's frames once the camera is connected. Empty: the camera feeds its Output.
   std::vector<std::shared_ptr<Node>> model_route;
+  std::vector<std::size_t> model_nodes; ///< those stages' vertices in the Graph
   GraphOptions graph_options;
   /// The options of the Queue right behind the decoder; none when the chain has no Queue there.
   std::optional<QueueOptions> frames_queue;
@@ -243,6 +245,7 @@ struct DataflowCameraMergeConfig {
   /// The Model's stages behind the merge as a lone camera's (DataflowCameraConfig::model_route);
   /// empty: the merged frames go to Outputs.
   std::vector<std::shared_ptr<Node>> model_route;
+  std::vector<std::size_t> model_nodes; ///< those stages' vertices in the Graph
   GraphOptions graph_options;
   std::vector<std::size_t> frame_outputs; ///< Outputs of the merged frames
   std::vector<std::size_t> route_outputs; ///< Outputs behind the Model's last stage
@@ -337,7 +340,7 @@ void redact_dataflow_camera_plan(ExecutionGraphPlan& plan);
 // The label GStreamer's start gives the camera source at Graph vertex `source_vertex` in its
 // SourceEvents (Run::poll_source_event) and in a lost camera's PullError::source, from the same
 // plan: RunCoreGraphStart.cpp, RunCore::start for a Run of one pipeline segment
-// (is_simple_linear_plan: source_monitor.label = plan.node_labels.front()); otherwise the source's
+// (runs_as_one_segment: source_monitor.label = plan.node_labels.front()); otherwise the source's
 // own: the branch of a fused realtime ingress it starts (branch_labels: node_labels.at
 // (branch.source_node)), else the segment that holds it (source_monitor.label =
 // node_labels.at(segment.node_ids.front())), a label left empty named "node<id>" as
