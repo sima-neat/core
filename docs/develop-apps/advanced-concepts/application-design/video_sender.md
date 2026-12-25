@@ -23,7 +23,7 @@ If the receiver runs behind container port remapping, pass the mapped host and a
 
 ## Send video on the Dataflow backend {#dataflow-backend}
 
-A program runs on the Dataflow backend unless it [selects the GStreamer backend](/develop-apps/contribute/architecture#pushpull-runtime-model). On the Dataflow backend a `VideoSender` sends the decoded frames of a camera, or the frames that your program pushes, as H.264. The sections after this one describe the GStreamer backend.
+A program runs on the Dataflow backend unless it [selects the GStreamer backend](/develop-apps/contribute/architecture#pushpull-runtime-model). On the Dataflow backend a `VideoSender` sends the decoded frames of a camera, or the frames that your program pushes, as H.264. It also sends a camera's own H.264 stream as it is. The sections after this one describe the GStreamer backend.
 
 ### Send a camera's video {#dataflow-camera}
 
@@ -68,6 +68,52 @@ graph.connect(source, pyneat.groups.video_sender(opt))
 - A level that is too low for the frame rate is raised at 1280x720 and 1920x1080. For another size, set a `level` that fits it, such as `5.1` for 3840x2160 at 30 frames a second.
 - `async` has no effect.
 - A graph that has only senders has nothing to pull. If its encoder fails, `Run::last_error()` says so with `codec.encode_failed`.
+
+### Send a camera's stream as it is {#dataflow-camera-stream}
+
+An IP camera already gives H.264. To show it in a viewer, send that stream without decoding and encoding it again: make the sender with `VideoSenderOptions::Passthrough` and connect the camera's `RtspEncodedInput` to it. A decoder, a model behind it and `Output`s can stand beside the sender:
+
+```cpp
+namespace neat = simaai::neat;
+
+neat::nodes::groups::RtspEncodedInputOptions camera;
+camera.url = "rtsp://192.168.1.20/stream";
+
+auto opt = neat::nodes::groups::VideoSenderOptions::Passthrough(
+    neat::nodes::groups::RtspCodec::H264);
+opt.host = "192.168.1.10";
+
+const neat::Graph source = neat::nodes::groups::RtspEncodedInput(camera);
+neat::Graph decoder;
+decoder.add(neat::nodes::SimaDecode());
+
+neat::Graph graph;
+graph.connect(source, neat::nodes::groups::VideoSender(opt));
+graph.connect(source, decoder);
+graph.connect(decoder, neat::nodes::Output("frames")); // or your model
+```
+
+```python
+camera = pyneat.RtspEncodedInputOptions()
+camera.url = "rtsp://192.168.1.20/stream"
+
+opt = pyneat.VideoSenderOptions.passthrough(pyneat.RtspCodec.H264)
+opt.host = "192.168.1.10"
+
+source = pyneat.groups.rtsp_encoded_input(camera)
+decoder = pyneat.Graph()
+decoder.add(pyneat.nodes.sima_decode())
+
+graph = pyneat.Graph()
+graph.connect(source, pyneat.groups.video_sender(opt))
+graph.connect(source, decoder)
+graph.connect(decoder, pyneat.nodes.output("frames"))  # or your model
+```
+
+- **Codec.** The camera gives H.264. Forwarding H.265 or MJPEG needs the GStreamer backend.
+- **What the viewer gets.** Each access unit as the camera made it, as soon as it arrives, with the camera's own time as its RTP time. Every keyframe has its SPS and PPS in front, so a viewer that joins later sees a picture from the next keyframe on. An `Output` of the same access units gets them there too, whatever `h264_parse_config_interval` says.
+- **A network slower than the camera.** The sender never slows the camera or the decoder. Up to 16 access units wait, or as many as a `Queue` in front of the sender holds (256 at most). Beyond that, the sender leaves out the newest one until there is room, and a new keyframe replaces all that wait. The viewer then sees errors until the next keyframe. `MeasureReport::counters.outputs_dropped` counts the access units that were not sent whole.
+- `async` has no effect. A link with `GraphLinkPolicy::RealtimeLatestByStream` in front of the sender is accepted and drops nothing.
 
 ### Send frames that your program pushes {#dataflow-pushed-frames}
 
@@ -162,12 +208,13 @@ With the receiver on the same board, no packet was lost, and 300 frames of 1280x
 
 ### What the Dataflow backend refuses {#dataflow-sender-refusals}
 
-`Graph::build` refuses these with an error that names the sender or the node. The error also says how to select the GStreamer backend, which carries the other codecs, `Passthrough` and `sync`.
+`Graph::build` refuses these with an error that names the sender or the node. The error also says how to select the GStreamer backend, which carries the other codecs and `sync`.
 
 | Refused | Use instead on the Dataflow backend |
 | --- | --- |
 | H.265 or MJPEG encoding | `SimaEncodeType::H264` |
-| `Passthrough` of a camera's encoded stream | `FromRaw` behind the decoded camera, which encodes the frames again |
+| `Passthrough` of H.265 or MJPEG | A camera set to H.264, or `FromRaw` behind the decoded camera, which encodes the frames again |
+| `Passthrough` of access units that your program pushes | Push decoded frames, and send them with `FromRaw` |
 | Results of a model, and a camera's frames behind image nodes such as `Resize` | Pull them, and push the pictures to send into an `Input` that feeds the sender |
 | An `Input` that feeds a sender and also a model or an `Output` | An `Input` for the senders alone: push each frame into both |
 | A `Queue` that drops between an `Input` and a sender | A `Queue` that blocks, and `RunOptions::overflow_policy` to drop at the push |

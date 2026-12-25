@@ -23,7 +23,7 @@ Insight의 RTP/WebRTC 뷰어는 H.264와 H.265를 지원하며, v0.0.8 이후 �
 
 ## Dataflow 백엔드에서 비디오 전송 {#dataflow-backend}
 
-프로그램은 [GStreamer 백엔드를 선택](/develop-apps/contribute/architecture#pushpull-runtime-model)하지 않는 한 Dataflow 백엔드에서 실행됩니다. Dataflow 백엔드에서 `VideoSender`는 카메라의 디코딩된 프레임이나 프로그램이 push하는 프레임을 H.264로 전송합니다. 이 뒤의 섹션들은 GStreamer 백엔드를 설명합니다.
+프로그램은 [GStreamer 백엔드를 선택](/develop-apps/contribute/architecture#pushpull-runtime-model)하지 않는 한 Dataflow 백엔드에서 실행됩니다. Dataflow 백엔드에서 `VideoSender`는 카메라의 디코딩된 프레임이나 프로그램이 push하는 프레임을 H.264로 전송합니다. 카메라 자체의 H.264 스트림을 그대로 전송할 수도 있습니다. 이 뒤의 섹션들은 GStreamer 백엔드를 설명합니다.
 
 ### 카메라 비디오 전송 {#dataflow-camera}
 
@@ -68,6 +68,52 @@ graph.connect(source, pyneat.groups.video_sender(opt))
 - 1280x720과 1920x1080에서는 프레임 속도에 비해 너무 낮은 레벨이 자동으로 올라갑니다. 다른 크기에서는 크기에 맞는 `level`을 설정하세요. 예를 들어 초당 30프레임의 3840x2160에는 `5.1`을 설정합니다.
 - `async`는 효과가 없습니다.
 - 전송기만 있는 그래프에는 pull할 항목이 없습니다. 인코더가 실패하면 `Run::last_error()`가 `codec.encode_failed`로 알려 줍니다.
+
+### 카메라 스트림을 그대로 전송 {#dataflow-camera-stream}
+
+IP 카메라는 이미 H.264를 제공합니다. 뷰어에 표시하려면 디코딩하고 다시 인코딩하지 말고 그 스트림을 전송하세요. `VideoSenderOptions::Passthrough`로 전송기를 만들고 카메라의 `RtspEncodedInput`을 연결합니다. 디코더, 그 뒤의 모델, `Output`을 전송기와 함께 연결할 수 있습니다.
+
+```cpp
+namespace neat = simaai::neat;
+
+neat::nodes::groups::RtspEncodedInputOptions camera;
+camera.url = "rtsp://192.168.1.20/stream";
+
+auto opt = neat::nodes::groups::VideoSenderOptions::Passthrough(
+    neat::nodes::groups::RtspCodec::H264);
+opt.host = "192.168.1.10";
+
+const neat::Graph source = neat::nodes::groups::RtspEncodedInput(camera);
+neat::Graph decoder;
+decoder.add(neat::nodes::SimaDecode());
+
+neat::Graph graph;
+graph.connect(source, neat::nodes::groups::VideoSender(opt));
+graph.connect(source, decoder);
+graph.connect(decoder, neat::nodes::Output("frames")); // or your model
+```
+
+```python
+camera = pyneat.RtspEncodedInputOptions()
+camera.url = "rtsp://192.168.1.20/stream"
+
+opt = pyneat.VideoSenderOptions.passthrough(pyneat.RtspCodec.H264)
+opt.host = "192.168.1.10"
+
+source = pyneat.groups.rtsp_encoded_input(camera)
+decoder = pyneat.Graph()
+decoder.add(pyneat.nodes.sima_decode())
+
+graph = pyneat.Graph()
+graph.connect(source, pyneat.groups.video_sender(opt))
+graph.connect(source, decoder)
+graph.connect(decoder, pyneat.nodes.output("frames"))  # or your model
+```
+
+- **코덱.** 카메라는 H.264를 제공해야 합니다. H.265나 MJPEG를 그대로 전송하려면 GStreamer 백엔드가 필요합니다.
+- **뷰어가 받는 것.** 카메라가 만든 각 액세스 유닛을 도착하는 즉시, 카메라 자체의 시각을 RTP 시각으로 하여 전송합니다. 모든 키프레임 앞에 SPS와 PPS가 있으므로 나중에 접속한 뷰어도 다음 키프레임부터 화면을 볼 수 있습니다. 같은 액세스 유닛을 받는 `Output`도 `h264_parse_config_interval` 값과 관계없이 같은 위치에서 SPS와 PPS를 받습니다.
+- **카메라보다 느린 네트워크.** 전송기는 카메라나 디코더를 느리게 하지 않습니다. 최대 16개, 또는 전송기 앞의 `Queue`가 담는 수(최대 256개)만큼의 액세스 유닛이 대기합니다. 이를 넘으면 자리가 날 때까지 가장 새로운 것을 전송에서 제외하며, 새 키프레임은 대기 중인 모든 것을 대체합니다. 그러면 뷰어의 화면은 다음 키프레임까지 깨져 보입니다. `MeasureReport::counters.outputs_dropped`는 완전히 전송되지 않은 액세스 유닛을 셉니다.
+- `async`는 효과가 없습니다. 전송기 앞의 `GraphLinkPolicy::RealtimeLatestByStream` 링크는 허용되며 아무것도 삭제하지 않습니다.
 
 ### 프로그램이 push하는 프레임 전송 {#dataflow-pushed-frames}
 
@@ -162,12 +208,13 @@ push한 프레임은 먼저 복사되거나 변환됩니다. Modalix 보드 하�
 
 ### Dataflow 백엔드가 거부하는 항목 {#dataflow-sender-refusals}
 
-`Graph::build`는 다음 항목을 거부하며, 오류에 전송기 또는 노드의 이름을 표시합니다. 오류는 GStreamer 백엔드를 선택하는 방법도 알려 줍니다. GStreamer 백엔드는 다른 코덱, `Passthrough`, `sync`를 지원합니다.
+`Graph::build`는 다음 항목을 거부하며, 오류에 전송기 또는 노드의 이름을 표시합니다. 오류는 GStreamer 백엔드를 선택하는 방법도 알려 줍니다. GStreamer 백엔드는 다른 코덱과 `sync`를 지원합니다.
 
 | 거부되는 항목 | Dataflow 백엔드에서 대신 사용할 방법 |
 | --- | --- |
 | H.265 또는 MJPEG 인코딩 | `SimaEncodeType::H264` |
-| 카메라의 인코딩된 스트림에 대한 `Passthrough` | 디코딩된 카메라 뒤의 `FromRaw`(프레임을 다시 인코딩합니다) |
+| H.265 또는 MJPEG의 `Passthrough` | H.264로 설정한 카메라, 또는 디코딩된 카메라 뒤의 `FromRaw`(프레임을 다시 인코딩합니다) |
+| 프로그램이 push하는 액세스 유닛의 `Passthrough` | 디코딩된 프레임을 push하고 `FromRaw`로 전송 |
 | 모델의 결과, `Resize` 같은 이미지 노드 뒤의 카메라 프레임 | 결과나 프레임을 pull하고, 전송할 픽처를 전송기에 연결된 `Input`에 push |
 | 전송기와 함께 모델이나 `Output`에도 연결된 `Input` | 전송기 전용 `Input`: 각 프레임을 두 곳에 모두 push |
 | `Input`과 전송기 사이에서 프레임을 삭제하는 `Queue` | 블록하는 `Queue`, push할 때 삭제하려면 `RunOptions::overflow_policy` |

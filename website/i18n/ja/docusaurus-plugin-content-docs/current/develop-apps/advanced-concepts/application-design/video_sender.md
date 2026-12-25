@@ -23,7 +23,7 @@ Insight の RTP/WebRTC ビューアーは H.264 と H.265 をサポートし、v
 
 ## Dataflow バックエンドでビデオを送信する {#dataflow-backend}
 
-プログラムは、[GStreamer バックエンドを選択](/develop-apps/contribute/architecture#pushpull-runtime-model)しない限り Dataflow バックエンドで動作します。Dataflow バックエンドの `VideoSender` は、カメラのデコード済みフレーム、またはプログラムが push するフレームを H.264 として送信します。この後のセクションは GStreamer バックエンドについて説明しています。
+プログラムは、[GStreamer バックエンドを選択](/develop-apps/contribute/architecture#pushpull-runtime-model)しない限り Dataflow バックエンドで動作します。Dataflow バックエンドの `VideoSender` は、カメラのデコード済みフレーム、またはプログラムが push するフレームを H.264 として送信します。カメラ自身の H.264 ストリームをそのまま送信することもできます。この後のセクションは GStreamer バックエンドについて説明しています。
 
 ### カメラのビデオを送信する {#dataflow-camera}
 
@@ -68,6 +68,52 @@ graph.connect(source, pyneat.groups.video_sender(opt))
 - 1280x720 と 1920x1080 では、フレームレートに対して低すぎるレベルが引き上げられます。ほかのサイズでは、サイズに合う `level` を設定してください。たとえば 3840x2160、毎秒 30 フレームでは `5.1` です。
 - `async` は効果がありません。
 - センダーだけのグラフには、pull するものがありません。エンコーダーが失敗した場合は、`Run::last_error()` が `codec.encode_failed` で知らせます。
+
+### カメラのストリームをそのまま送信する {#dataflow-camera-stream}
+
+IP カメラは最初から H.264 を出力します。ビューアーに表示するには、デコードと再エンコードをせずにそのストリームを送信します。`VideoSenderOptions::Passthrough` でセンダーを作成し、カメラの `RtspEncodedInput` を接続します。デコーダー、その後ろのモデル、`Output` をセンダーと並べて接続できます。
+
+```cpp
+namespace neat = simaai::neat;
+
+neat::nodes::groups::RtspEncodedInputOptions camera;
+camera.url = "rtsp://192.168.1.20/stream";
+
+auto opt = neat::nodes::groups::VideoSenderOptions::Passthrough(
+    neat::nodes::groups::RtspCodec::H264);
+opt.host = "192.168.1.10";
+
+const neat::Graph source = neat::nodes::groups::RtspEncodedInput(camera);
+neat::Graph decoder;
+decoder.add(neat::nodes::SimaDecode());
+
+neat::Graph graph;
+graph.connect(source, neat::nodes::groups::VideoSender(opt));
+graph.connect(source, decoder);
+graph.connect(decoder, neat::nodes::Output("frames")); // or your model
+```
+
+```python
+camera = pyneat.RtspEncodedInputOptions()
+camera.url = "rtsp://192.168.1.20/stream"
+
+opt = pyneat.VideoSenderOptions.passthrough(pyneat.RtspCodec.H264)
+opt.host = "192.168.1.10"
+
+source = pyneat.groups.rtsp_encoded_input(camera)
+decoder = pyneat.Graph()
+decoder.add(pyneat.nodes.sima_decode())
+
+graph = pyneat.Graph()
+graph.connect(source, pyneat.groups.video_sender(opt))
+graph.connect(source, decoder)
+graph.connect(decoder, pyneat.nodes.output("frames"))  # or your model
+```
+
+- **コーデック。** カメラは H.264 を出力する必要があります。H.265 または MJPEG の転送には GStreamer バックエンドが必要です。
+- **ビューアーが受け取るもの。** カメラが作成した各アクセスユニットを、到着後すぐに、カメラ自身の時刻を RTP 時刻として送信します。すべてのキーフレームの前に SPS と PPS が付くため、後から参加したビューアーも次のキーフレームから表示できます。同じアクセスユニットを受け取る `Output` でも、`h264_parse_config_interval` の値にかかわらず、同じ位置に SPS と PPS が付きます。
+- **カメラより遅いネットワーク。** センダーがカメラやデコーダーを遅くすることはありません。最大 16 個、またはセンダーの前の `Queue` が保持する数（最大 256）のアクセスユニットが待機します。それを超えると、空きができるまで最も新しいものを送信対象から外します。新しいキーフレームは、待機中のすべてを置き換えます。その場合、ビューアーの表示は次のキーフレームまで乱れます。`MeasureReport::counters.outputs_dropped` は、完全には送信されなかったアクセスユニットを数えます。
+- `async` は効果がありません。センダーの前の `GraphLinkPolicy::RealtimeLatestByStream` のリンクは受け付けられ、何も破棄しません。
 
 ### プログラムが push するフレームを送信する {#dataflow-pushed-frames}
 
@@ -162,12 +208,13 @@ push したフレームは、先にコピーまたは変換されます。1 台�
 
 ### Dataflow バックエンドが拒否するもの {#dataflow-sender-refusals}
 
-`Graph::build` は次のものを拒否し、エラーでセンダーまたはノードの名前を示します。エラーには GStreamer バックエンドの選択方法も示されます。GStreamer バックエンドは、ほかのコーデック、`Passthrough`、`sync` に対応しています。
+`Graph::build` は次のものを拒否し、エラーでセンダーまたはノードの名前を示します。エラーには GStreamer バックエンドの選択方法も示されます。GStreamer バックエンドは、ほかのコーデックと `sync` に対応しています。
 
 | 拒否されるもの | Dataflow バックエンドでの代替 |
 | --- | --- |
 | H.265 または MJPEG のエンコード | `SimaEncodeType::H264` |
-| カメラのエンコード済みストリームの `Passthrough` | デコードしたカメラの後ろに置く `FromRaw`（フレームを再エンコードします） |
+| H.265 または MJPEG の `Passthrough` | H.264 に設定したカメラ、またはデコードしたカメラの後ろに置く `FromRaw`（フレームを再エンコードします） |
+| プログラムが push するアクセスユニットの `Passthrough` | デコード済みフレームを push し、`FromRaw` で送信する |
 | モデルの結果、および `Resize` などの画像ノードの後ろのカメラのフレーム | それらを pull し、送信するピクチャをセンダーに接続した `Input` に push する |
 | センダーと、モデルまたは `Output` の両方に接続した `Input` | センダー専用の `Input`。各フレームを両方に push する |
 | `Input` とセンダーの間にある、フレームを破棄する `Queue` | ブロックする `Queue`。push 時の破棄には `RunOptions::overflow_policy` を使う |

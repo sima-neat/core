@@ -23,7 +23,7 @@ slug: /develop-apps/advanced-concepts/video_sender
 
 ## Передавання відео на бекенді Dataflow {#dataflow-backend}
 
-Програма працює на бекенді Dataflow, якщо вона не [вибирає бекенд GStreamer](/develop-apps/contribute/architecture#pushpull-runtime-model). На бекенді Dataflow `VideoSender` передає як H.264 декодовані кадри камери або кадри, які ваша програма надсилає через push. Розділи після цього описують бекенд GStreamer.
+Програма працює на бекенді Dataflow, якщо вона не [вибирає бекенд GStreamer](/develop-apps/contribute/architecture#pushpull-runtime-model). На бекенді Dataflow `VideoSender` передає як H.264 декодовані кадри камери або кадри, які ваша програма надсилає через push. Він також передає власний потік H.264 камери без змін. Розділи після цього описують бекенд GStreamer.
 
 ### Передавання відео з камери {#dataflow-camera}
 
@@ -68,6 +68,52 @@ graph.connect(source, pyneat.groups.video_sender(opt))
 - Для 1280x720 і 1920x1080 рівень, занизький для частоти кадрів, підвищується. Для іншого розміру задайте відповідний `level`, наприклад `5.1` для 3840x2160 за 30 кадрів на секунду.
 - `async` не має ефекту.
 - У графі, що містить лише передавачі, немає чого отримувати через pull. Якщо енкодер зазнає збою, `Run::last_error()` повідомляє про це з кодом `codec.encode_failed`.
+
+### Передавання потоку камери без змін {#dataflow-camera-stream}
+
+IP-камера вже видає H.264. Щоб показати його в програмі перегляду, передавайте цей потік без декодування й повторного кодування: створіть передавач за допомогою `VideoSenderOptions::Passthrough` і під’єднайте до нього `RtspEncodedInput` камери. Поруч із передавачем можуть бути декодер, модель за ним і `Output`:
+
+```cpp
+namespace neat = simaai::neat;
+
+neat::nodes::groups::RtspEncodedInputOptions camera;
+camera.url = "rtsp://192.168.1.20/stream";
+
+auto opt = neat::nodes::groups::VideoSenderOptions::Passthrough(
+    neat::nodes::groups::RtspCodec::H264);
+opt.host = "192.168.1.10";
+
+const neat::Graph source = neat::nodes::groups::RtspEncodedInput(camera);
+neat::Graph decoder;
+decoder.add(neat::nodes::SimaDecode());
+
+neat::Graph graph;
+graph.connect(source, neat::nodes::groups::VideoSender(opt));
+graph.connect(source, decoder);
+graph.connect(decoder, neat::nodes::Output("frames")); // or your model
+```
+
+```python
+camera = pyneat.RtspEncodedInputOptions()
+camera.url = "rtsp://192.168.1.20/stream"
+
+opt = pyneat.VideoSenderOptions.passthrough(pyneat.RtspCodec.H264)
+opt.host = "192.168.1.10"
+
+source = pyneat.groups.rtsp_encoded_input(camera)
+decoder = pyneat.Graph()
+decoder.add(pyneat.nodes.sima_decode())
+
+graph = pyneat.Graph()
+graph.connect(source, pyneat.groups.video_sender(opt))
+graph.connect(source, decoder)
+graph.connect(decoder, pyneat.nodes.output("frames"))  # or your model
+```
+
+- **Кодек.** Камера видає H.264. Для передавання H.265 або MJPEG без змін потрібен бекенд GStreamer.
+- **Що отримує програма перегляду.** Кожен блок доступу таким, яким його створила камера, одразу після надходження, з власним часом камери як часом RTP. Перед кожним ключовим кадром є SPS і PPS, тому програма перегляду, що під’єдналася пізніше, бачить зображення з наступного ключового кадру. `Output` тих самих блоків доступу теж отримує їх там, незалежно від `h264_parse_config_interval`.
+- **Мережа, повільніша за камеру.** Передавач ніколи не сповільнює камеру чи декодер. Чекати можуть до 16 блоків доступу або стільки, скільки вміщує `Queue` перед передавачем (щонайбільше 256). Понад це передавач пропускає найновіший блок, доки не з’явиться місце, а новий ключовий кадр замінює всі, що чекають. Тоді програма перегляду показує помилки до наступного ключового кадру. `MeasureReport::counters.outputs_dropped` рахує блоки доступу, які не було передано повністю.
+- `async` не має ефекту. З’єднання з `GraphLinkPolicy::RealtimeLatestByStream` перед передавачем приймається й нічого не відкидає.
 
 ### Передавання кадрів, які ваша програма надсилає через push {#dataflow-pushed-frames}
 
@@ -162,12 +208,13 @@ run.stop()
 
 ### Що відхиляє бекенд Dataflow {#dataflow-sender-refusals}
 
-`Graph::build` відхиляє наведене нижче з помилкою, що називає передавач або вузол. Помилка також пояснює, як вибрати бекенд GStreamer, який підтримує інші кодеки, `Passthrough` і `sync`.
+`Graph::build` відхиляє наведене нижче з помилкою, що називає передавач або вузол. Помилка також пояснює, як вибрати бекенд GStreamer, який підтримує інші кодеки та `sync`.
 
 | Відхиляється | Що використати на бекенді Dataflow |
 | --- | --- |
 | Кодування H.265 або MJPEG | `SimaEncodeType::H264` |
-| `Passthrough` для кодованого потоку камери | `FromRaw` після декодованої камери, що кодує кадри знову |
+| `Passthrough` для H.265 або MJPEG | Камера, налаштована на H.264, або `FromRaw` після декодованої камери, що кодує кадри знову |
+| `Passthrough` для блоків доступу, які ваша програма надсилає через push | Надсилайте через push декодовані кадри й передавайте їх за допомогою `FromRaw` |
 | Результати моделі та кадри камери за вузлами зображень, як-от `Resize` | Отримайте їх через pull і надсилайте зображення для передавання в `Input`, що живить передавач |
 | `Input`, що живить передавач, а також модель або `Output` | Окремий `Input` лише для передавачів: надсилайте кожен кадр в обидва |
 | `Queue`, що відкидає кадри, між `Input` і передавачем | `Queue`, що блокує, і `RunOptions::overflow_policy`, щоб відкидати під час push |

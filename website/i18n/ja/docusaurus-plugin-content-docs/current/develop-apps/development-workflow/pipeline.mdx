@@ -1368,6 +1368,8 @@ except pyneat.NeatError as error:
 
 Dataflow バックエンドは秒数をカメラの RTP タイムスタンプで数えるため、実行のたびに同じアクセスユニットを返します。GStreamer はジッターバッファが計算する到着時刻で数えるため、キーフレーム間隔がちょうど整数秒の場合、実行ごとに異なるキーフレームを選ぶことがあります。
 
+Dataflow バックエンドでは、[同じストリームをそのまま送信する](/develop-apps/advanced-concepts/video_sender#dataflow-camera-stream) `VideoSender` が、すべてのキーフレームの前に SPS と PPS を必要とします。そのため、並べて接続した `Output` でも、間隔の設定にかかわらず同じ位置に付きます。
+
 Dataflow バックエンドは、1 つのチェーン内の異なる 2 つの間隔（0 より大きい間隔の `H264Depacketize` の後に別の間隔の `H264Parse`）と、AVC フレーミングまたは NAL アラインメントを要求する `H264ParseOptions` を拒否します。エラーは、プログラムを GStreamer バックエンドで実行するよう案内します。
 
 各 pull の `Sample::caps_string` は、GStreamer の `h264parse` がカメラのストリームに与える caps テキストです。例: `video/x-h264, stream-format=(string)byte-stream, alignment=(string)au, ..., profile=(string)high, level=(string)4`。カメラの SPS が示すサイズ、フレームレート、ピクセルアスペクト比、クロマフォーマット、ビット深度、カラリメトリ、プロファイル、レベルが、両方のバックエンドで同じ順序、同じ名前で入ります。`Sample::stream_label` は空です。

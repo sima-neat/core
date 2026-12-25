@@ -23,7 +23,7 @@ Insight 的 RTP/WebRTC 檢視器支援 H.264 與 H.265，v0.0.8 之後的版本�
 
 ## 在 Dataflow 後端傳送視訊 {#dataflow-backend}
 
-除非程式[選擇 GStreamer 後端](/develop-apps/contribute/architecture#pushpull-runtime-model)，否則會在 Dataflow 後端上執行。在 Dataflow 後端，`VideoSender` 會將攝影機的已解碼影格或程式 push 的影格以 H.264 傳送。本節之後的各節說明的是 GStreamer 後端。
+除非程式[選擇 GStreamer 後端](/develop-apps/contribute/architecture#pushpull-runtime-model)，否則會在 Dataflow 後端上執行。在 Dataflow 後端，`VideoSender` 會將攝影機的已解碼影格或程式 push 的影格以 H.264 傳送。它也能原樣傳送攝影機自身的 H.264 串流。本節之後的各節說明的是 GStreamer 後端。
 
 ### 傳送攝影機的視訊 {#dataflow-camera}
 
@@ -68,6 +68,52 @@ graph.connect(source, pyneat.groups.video_sender(opt))
 - 在 1280x720 與 1920x1080 時，若層級對影格率而言過低，會自動提高。其他尺寸請設定合適的 `level`，例如每秒 30 個影格的 3840x2160 使用 `5.1`。
 - `async` 沒有作用。
 - 只有傳送器的圖沒有可以 pull 的內容。如果編碼器失敗，`Run::last_error()` 會以 `codec.encode_failed` 回報。
+
+### 原樣傳送攝影機的串流 {#dataflow-camera-stream}
+
+IP 攝影機本來就輸出 H.264。若要在檢視器中顯示，請直接傳送該串流，不必解碼後再重新編碼：使用 `VideoSenderOptions::Passthrough` 建立傳送器，並將攝影機的 `RtspEncodedInput` 連接到它。傳送器旁邊可以有解碼器、解碼器後面的模型以及 `Output`：
+
+```cpp
+namespace neat = simaai::neat;
+
+neat::nodes::groups::RtspEncodedInputOptions camera;
+camera.url = "rtsp://192.168.1.20/stream";
+
+auto opt = neat::nodes::groups::VideoSenderOptions::Passthrough(
+    neat::nodes::groups::RtspCodec::H264);
+opt.host = "192.168.1.10";
+
+const neat::Graph source = neat::nodes::groups::RtspEncodedInput(camera);
+neat::Graph decoder;
+decoder.add(neat::nodes::SimaDecode());
+
+neat::Graph graph;
+graph.connect(source, neat::nodes::groups::VideoSender(opt));
+graph.connect(source, decoder);
+graph.connect(decoder, neat::nodes::Output("frames")); // or your model
+```
+
+```python
+camera = pyneat.RtspEncodedInputOptions()
+camera.url = "rtsp://192.168.1.20/stream"
+
+opt = pyneat.VideoSenderOptions.passthrough(pyneat.RtspCodec.H264)
+opt.host = "192.168.1.10"
+
+source = pyneat.groups.rtsp_encoded_input(camera)
+decoder = pyneat.Graph()
+decoder.add(pyneat.nodes.sima_decode())
+
+graph = pyneat.Graph()
+graph.connect(source, pyneat.groups.video_sender(opt))
+graph.connect(source, decoder)
+graph.connect(decoder, pyneat.nodes.output("frames"))  # or your model
+```
+
+- **編解碼器。** 攝影機須輸出 H.264。轉送 H.265 或 MJPEG 需要 GStreamer 後端。
+- **檢視器收到的內容。** 每個存取單元都保持攝影機產生時的樣子，到達後立即傳送，並以攝影機自身的時間作為 RTP 時間。每個關鍵影格之前都有 SPS 與 PPS，因此稍後加入的檢視器能從下一個關鍵影格開始看到畫面。接收相同存取單元的 `Output` 也會在該處收到它們，無論 `h264_parse_config_interval` 如何設定。
+- **比攝影機慢的網路。** 傳送器絕不會拖慢攝影機或解碼器。最多有 16 個存取單元等待，或等於傳送器前面的 `Queue` 所容納的數量（最多 256 個）。超過時，傳送器會略過最新的存取單元，直到有空位為止；新的關鍵影格則會取代所有等待中的單元。此時檢視器的畫面會有錯誤，直到下一個關鍵影格。`MeasureReport::counters.outputs_dropped` 會計算未能完整傳送的存取單元。
+- `async` 沒有作用。傳送器前面可以使用 `GraphLinkPolicy::RealtimeLatestByStream` 連結，它不會捨棄任何內容。
 
 ### 傳送程式 push 的影格 {#dataflow-pushed-frames}
 
@@ -162,12 +208,13 @@ push 的影格會先經過複製或轉換。一片 Modalix 開發板以每個串
 
 ### Dataflow 後端拒絕的項目 {#dataflow-sender-refusals}
 
-`Graph::build` 會拒絕下列項目，並在錯誤中指出傳送器或節點的名稱。錯誤也會說明如何選擇 GStreamer 後端，該後端支援其他編解碼器、`Passthrough` 與 `sync`。
+`Graph::build` 會拒絕下列項目，並在錯誤中指出傳送器或節點的名稱。錯誤也會說明如何選擇 GStreamer 後端，該後端支援其他編解碼器與 `sync`。
 
 | 遭拒絕的項目 | 在 Dataflow 後端上的替代方式 |
 | --- | --- |
 | H.265 或 MJPEG 編碼 | `SimaEncodeType::H264` |
-| 對攝影機的已編碼串流使用 `Passthrough` | 在已解碼的攝影機後面使用 `FromRaw`，它會重新編碼影格 |
+| 對 H.265 或 MJPEG 使用 `Passthrough` | 設定為 H.264 的攝影機，或在已解碼的攝影機後面使用 `FromRaw`，它會重新編碼影格 |
+| 對程式 push 的存取單元使用 `Passthrough` | push 已解碼的影格，並以 `FromRaw` 傳送 |
 | 模型的結果，以及位於 `Resize` 等影像節點之後的攝影機影格 | 將其 pull 出來，再把要傳送的畫面 push 到連接傳送器的 `Input` |
 | 同時連接傳送器與模型或 `Output` 的 `Input` | 傳送器專用的 `Input`：將每個影格 push 到兩者 |
 | 位於 `Input` 與傳送器之間且會捨棄影格的 `Queue` | 會阻擋等待的 `Queue`，並以 `RunOptions::overflow_policy` 在 push 時捨棄 |
