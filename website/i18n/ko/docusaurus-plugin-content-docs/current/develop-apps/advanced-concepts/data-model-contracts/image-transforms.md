@@ -70,6 +70,9 @@ EV74는 소스와 출력의 각 차원을 4096픽셀로 제한합니다. `BoxAve
   앞에 `Resize`를 두세요.
 - 푸시한 NV16 프레임은 거부됩니다. 색차 평면의 행을 하나씩 건너뛰어 NV12로 푸시하세요.
 
+`Input`과 `VideoSender` 사이에 두면 푸시하는 프레임을 전송할 수 있게 준비합니다.
+[프로그램이 push하는 프레임 전송](/develop-apps/advanced-concepts/video_sender#dataflow-pushed-frames)을 참조하세요.
+
 두 백엔드 모두에서 `Resize` 뒤의 모델은 푸시한 프레임이 아니라 크기가 조정된 이미지의 픽셀
 좌표로 박스를 제공합니다.
 
@@ -113,7 +116,7 @@ Dataflow 백엔드는 다음을 거부합니다. 처음 다섯 행은 노드 자
 | 카메라 너비나 높이의 8분의 1보다 작게 줄이는 `BoxAverage` | 두 개의 `Resize` 노드 또는 다른 보간 방식을 사용합니다. |
 | `max_input_width` 또는 `max_input_height`보다 큰 프레임 | 최대값을 늘리거나 설정하지 않습니다. |
 | 두 노드 사이에서 프레임을 버리는 `Queue` | 블로킹하는 `Queue`를 사용하거나, 프레임을 버리는 `Queue`를 디코더 바로 뒤에 둡니다. |
-| 이 노드들 뒤의 인코더 또는 `VideoSender` | GStreamer 백엔드를 사용합니다. |
+| 이 노드들 뒤의 인코더 또는 `VideoSender` | 이미지를 가져와 `VideoSender`에 연결된 `Input`에 푸시하거나 GStreamer 백엔드를 사용합니다. |
 
 옵션에 카메라 크기를 지정하면 `Graph::validate`와 `Graph::build`가 카메라를 열기 전에 확인합니다.
 `dec_width`와 `dec_height`가 없는 `RtspDecodedInput`은 카메라가 응답할 때 확인합니다. 이때 오류는

@@ -37,6 +37,8 @@ EV74 では入力と出力の各寸法が 4096 ピクセル以下に制限され
 - `ColorConvert` と `Normalization` は、サイズまたは色が異なるフレームをプッシュ時に `misconfig.input_shape` で拒否し、`Run` は動作を続けます。GStreamer ではプッシュは受け付けられ、`Run` は `shape_change_requires_rebuild` で終了します。複数のサイズのフレームには、前に `Resize` を置いてください。
 - プッシュした NV16 フレームは拒否されます。クロマプレーンの行を 1 行おきに省き、NV12 としてプッシュしてください。
 
+`Input` と `VideoSender` の間に置くと、push するフレームを送信用に準備します。[プログラムが push するフレームを送信する](/develop-apps/advanced-concepts/video_sender#dataflow-pushed-frames)を参照してください。
+
 どちらのバックエンドでも、`Resize` の後ろのモデルは、プッシュしたフレームではなく、リサイズ後の画像のピクセル座標でボックスを返します。
 
 ### カメラの後ろに置く {#behind-a-camera}
@@ -78,7 +80,7 @@ Dataflow バックエンドは次のものを拒否します。最初の 5 行�
 | カメラの幅または高さの 8 分の 1 より小さくする `BoxAverage` | 2 つの `Resize` ノード、または別の補間方法を使います。 |
 | `max_input_width` または `max_input_height` より大きいフレーム | 最大値を大きくするか、設定しません。 |
 | 2 つのノードの間にある、フレームを破棄する `Queue` | ブロックする `Queue` を使うか、破棄する `Queue` をデコーダーの直後に置きます。 |
-| これらのノードの後ろのエンコーダーまたは `VideoSender` | GStreamer バックエンドを使います。 |
+| これらのノードの後ろのエンコーダーまたは `VideoSender` | 画像をプルし、`VideoSender` に接続した `Input` にプッシュするか、GStreamer バックエンドを使います。 |
 
 オプションでサイズを指定したカメラは、開く前に `Graph::validate` と `Graph::build` が確認します。`dec_width` と `dec_height` のない `RtspDecodedInput` は、カメラが応答したときに確認されます。その場合のエラーは、カメラのフレーム、ノード、変更すべき内容を示します。GStreamer バックエンドでは、これらのノードに両方のサイズが必要です。
 

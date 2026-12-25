@@ -21,9 +21,11 @@ Insight 的 RTP/WebRTC 檢視器支援 H.264 與 H.265，v0.0.8 之後的版本�
 
 若接收器在容器連接埠重新對應之後執行，請從應用程式傳入對應的主機與相符的 `video_port_base`。
 
-## 在 Dataflow 後端傳送攝影機的視訊 {#dataflow-backend}
+## 在 Dataflow 後端傳送視訊 {#dataflow-backend}
 
-除非程式[選擇 GStreamer 後端](/develop-apps/contribute/architecture#pushpull-runtime-model)，否則會在 Dataflow 後端上執行。在 Dataflow 後端，`VideoSender` 會將攝影機的已解碼影格以 H.264 傳送。本節之後的各節說明的是 GStreamer 後端。
+除非程式[選擇 GStreamer 後端](/develop-apps/contribute/architecture#pushpull-runtime-model)，否則會在 Dataflow 後端上執行。在 Dataflow 後端，`VideoSender` 會將攝影機的已解碼影格或程式 push 的影格以 H.264 傳送。本節之後的各節說明的是 GStreamer 後端。
+
+### 傳送攝影機的視訊 {#dataflow-camera}
 
 使用 `VideoSenderOptions::FromRaw` 建立傳送器，並將攝影機連接到它。攝影機可以同時連接 `Output`、模型與其他傳送器，也可以只連接傳送器：
 
@@ -67,29 +69,112 @@ graph.connect(source, pyneat.groups.video_sender(opt))
 - `async` 沒有作用。
 - 只有傳送器的圖沒有可以 pull 的內容。如果編碼器失敗，`Run::last_error()` 會以 `codec.encode_failed` 回報。
 
+### 傳送程式 push 的影格 {#dataflow-pushed-frames}
+
+將 `Input` 連接到傳送器，並逐一 push 每個畫面：
+
+```cpp
+namespace neat = simaai::neat;
+
+neat::InputOptions frames;
+frames.payload_type = neat::PayloadType::Image;
+frames.format = neat::FormatTag::RGB;
+frames.width = 1280;
+frames.height = 720;
+frames.fps_n = 30; // only the GStreamer backend needs it
+
+neat::SimaEncodeOptions encode;
+encode.fps = 30;
+encode.bitrate_kbps = 4000;
+auto opt = neat::nodes::groups::VideoSenderOptions::FromRaw(encode);
+opt.host = "192.168.1.10";
+
+neat::Graph graph;
+graph.connect(neat::nodes::Input("video", frames), neat::nodes::groups::VideoSender(opt));
+neat::Run run = graph.build();
+
+cv::Mat picture(720, 1280, CV_8UC3);
+while (draw_next(picture)) { // your function: fills the RGB picture, false at the end
+  const auto frame = neat::Tensor::from_cv_mat(picture, neat::ImageSpec::PixelFormat::RGB);
+  if (!run.push("video", neat::TensorList{frame})) {
+    break;
+  }
+}
+run.close_input();
+run.stop();
+```
+
+```python
+frames = pyneat.InputOptions()
+frames.payload_type = pyneat.PayloadType.Image
+frames.format = pyneat.Format.RGB
+frames.width = 1280
+frames.height = 720
+frames.fps_n = 30  # only the GStreamer backend needs it
+
+encode = pyneat.SimaEncodeOptions()
+encode.fps = 30
+encode.bitrate_kbps = 4000
+opt = pyneat.VideoSenderOptions.from_raw(encode)
+opt.host = "192.168.1.10"
+
+graph = pyneat.Graph()
+graph.connect(pyneat.nodes.input("video", frames), pyneat.groups.video_sender(opt))
+run = graph.build()
+
+for picture in pictures():  # your generator: RGB arrays of shape (720, 1280, 3), uint8
+    if not run.push("video", [picture], copy=True, image_format=pyneat.PixelFormat.RGB):
+        break
+run.close_input()
+run.stop()
+```
+
+- **格式。** 請 push `NV12`、`RGB` 或 `BGR` 影格。`NV12` 會複製一次到編碼器的配置。`RGB` 與 `BGR` 會在 EV74 上轉換為 `NV12`。若為 `GRAY8` 等其他格式，請在傳送器前面放置 `ColorConvert`。
+- **尺寸。** 視訊的寬度與高度必須為偶數。尺寸在一個 `Run` 中固定不變：以 `Input` 指定的尺寸為準，若未指定則為第一個影格的尺寸。尺寸不同的影格會在 push 時以 `misconfig.input_shape` 遭拒絕，而 `Run` 會繼續執行。若要傳送其他尺寸，請建置另一個 `Run`。
+- **自己的影像節點。** 您可以在 `Input` 與傳送器之間放置 `Resize` 與 `ColorConvert`。最後一個節點必須是轉換為 `ImageFormat::NV12` 且使用 `ImageSurfaceLayout::EncoderNv12` 的 `ColorConvert`。
+- **多個傳送器。** 一個 `Input` 可以連接多個傳送器，但不能連接其他項目。若也要將影格交給模型或 `Output`，請將影格 push 到第二個 `Input`。
+- **時間。** 影格的 RTP 時間為其 `Sample::pts_ns`。若未指定，`Run` 會為它加上 push 的時間。請為所有影格指定時間，或全部不指定，因為這兩個時鐘的起點不同。`encode.fps` 不會控制影格的傳送節奏。編碼器會依此值分配位元率，因此請將它設為您 push 的速率。
+- **程式比編碼器快。** `push` 會等待空位，因此不會捨棄影格。如果 `Run` 已停止，或未能及時取得空位，它會傳回 `false`。`try_push` 不會等待：由 [`RunOptions::overflow_policy`](/develop-apps/advanced-concepts/timing_model) 決定拒絕新的影格或捨棄最舊的影格。只有一個傳送器時，`MeasureReport::counters.inputs_dropped` 會計算捨棄的影格。若有多個傳送器並使用會捨棄影格的策略，某個傳送器可能會缺少另一個傳送器所傳送的影格。
+- **結束。** 先呼叫 `close_input()`，再呼叫 `stop()`。`stop()` 會先傳送仍在等待的影格，最多兩秒。若未呼叫 `close_input()`，它會捨棄這些影格。
+- **色彩。** `RGB` 與 `BGR` 會成為全範圍（full range）的 `NV12`，576 行以下使用 BT.601 矩陣，超過則使用 BT.709。H.264 串流會標示矩陣與範圍，因此檢視器可以顯示正確的色彩。若要選擇矩陣，請使用自己的 `ColorConvert` 並設定 `color.matrix`。此時串流會標示該矩陣，但若您設定了 `input_colorimetry`，則不會標示色彩。對於您 push 的 `NV12`，串流不會標示任何色彩，因為只有您的程式知道。此時檢視器通常會假設為有限範圍（limited range）。
+- **GStreamer 後端。** 只要 `Input` 以 `InputOptions::fps_n` 指定影格率，同一個程式也能在該後端執行。若未指定，則不會傳送任何畫面。Dataflow 後端不需要此設定。
+
+`level`、`async` 與 `Run::last_error()` 的運作方式與攝影機的視訊相同。
+
 ### 捨棄的影格、記憶體與速率 {#dataflow-sender-limits}
 
-傳送器絕不會拖慢攝影機、模型或 `Output`。當它落後時，會捨棄自己最舊的影格，並傳送最新的影格。若要讓更多影格等待，請在傳送器前面放置 `Queue`。無論採用何種策略，這個 `Queue` 也會捨棄影格：捨棄最舊的影格，若使用 `OverflowPolicy::DropIncoming` 則捨棄新的影格。
+攝影機的傳送器絕不會拖慢攝影機、模型或 `Output`。當它落後時，會捨棄自己最舊的影格，並傳送最新的影格。若要讓更多影格等待，請在傳送器前面放置 `Queue`。無論採用何種策略，這個 `Queue` 也會捨棄影格：捨棄最舊的影格，若使用 `OverflowPolicy::DropIncoming` 則捨棄新的影格。push 影格的傳送器則改為遵循 `RunOptions::overflow_policy`。
 
 `MeasureReport::counters.outputs_dropped` 包含傳送器捨棄或未能完整傳送的影格。設定 `SIMA_GRAPH_DEBUG=1` 時，`Run::stop()` 也會為每個傳送器輸出一行。
 
-每個傳送器最多會在編碼器中保留 `num_buffers` 個攝影機影格（未設定時為 2 個，最多 16 個），另外保留一個等待中的影格，或其 `Queue` 可容納的數量。一個影格在 1280x720 時約佔 1.5 MB，在 3840x2160 時約佔 12.5 MB。
+每個傳送器最多會在編碼器中保留 `num_buffers` 個影格（未設定時為 2 個，最多 16 個）。攝影機的影格另有一個等待，或等待其 `Queue` 可容納的數量。對於 push 的影格，`RunOptions::queue_depth` 設定可等待的數量，`Queue` 則會再加上自己的容量。一個影格在 1280x720 時約佔 1.5 MB，在 3840x2160 時約佔 12.5 MB。
 
-所有傳送器共用一個硬體編碼器。以數量級而言，在 1280x720 時，它每秒總共約可編碼 340 個畫面，相當於十台每秒 30 個影格的攝影機。這是測量值，並非保證值。超過此數量時，每個傳送器都會捨棄影格。
+所有傳送器共用一個硬體編碼器。以數量級而言，在 1280x720 時，它每秒總共約可編碼 340 個畫面，相當於十台每秒 30 個影格的攝影機。這是測量值，並非保證值。超過此數量時，每個攝影機的傳送器都會捨棄影格。
+
+push 的影格會先經過複製或轉換。一片 Modalix 開發板以每個串流每秒 30 個影格傳送了下列串流。這同樣是數量級，並非保證值：
+
+| push 的影格 | 1920x1080 | 1280x720 |
+| --- | --- | --- |
+| `NV12` | 4 個串流 | 8 個串流 |
+| `RGB` | 2 個串流 | 4 個串流 |
+
+接收端位於同一片開發板時，沒有遺失任何封包，而且不間斷 push 的 300 個 1280x720 影格全部送達。
 
 ### Dataflow 後端拒絕的項目 {#dataflow-sender-refusals}
 
-`Graph::build` 會拒絕下列項目，並在錯誤中指出傳送器或節點的名稱。錯誤也會說明如何選擇 GStreamer 後端，該後端支援其他編解碼器、`Passthrough`、push 的影格、`sync` 與 `RequireDirect`。
+`Graph::build` 會拒絕下列項目，並在錯誤中指出傳送器或節點的名稱。錯誤也會說明如何選擇 GStreamer 後端，該後端支援其他編解碼器、`Passthrough` 與 `sync`。
 
 | 遭拒絕的項目 | 在 Dataflow 後端上的替代方式 |
 | --- | --- |
 | H.265 或 MJPEG 編碼 | `SimaEncodeType::H264` |
 | 對攝影機的已編碼串流使用 `Passthrough` | 在已解碼的攝影機後面使用 `FromRaw`，它會重新編碼影格 |
-| 程式 push 的影格，以及模型或節點的結果 | 在您的程式中編碼並傳送 |
+| 模型的結果，以及位於 `Resize` 等影像節點之後的攝影機影格 | 將其 pull 出來，再把要傳送的畫面 push 到連接傳送器的 `Input` |
+| 同時連接傳送器與模型或 `Output` 的 `Input` | 傳送器專用的 `Input`：將每個影格 push 到兩者 |
+| 位於 `Input` 與傳送器之間且會捨棄影格的 `Queue` | 會阻擋等待的 `Queue`，並以 `RunOptions::overflow_policy` 在 push 時捨棄 |
 | `NV16` 或 `YUYV` 影格 | 提供 `NV12` 的攝影機或攝影機格式 |
-| 多台攝影機連接到同一個傳送器 | 每台攝影機使用一個 `VideoSender`，各有自己的 `channel` |
+| 多台攝影機或多個 `Input` 連接到同一個傳送器 | 各使用一個 `VideoSender`，並各有自己的 `channel` |
 | `sync = true` | `sync = false`：每個畫面編碼完成後立即傳送 |
-| `EncoderInputPolicy::RequireDirect` | `EncoderInputPolicy::Compatible`，在此後端上絕不會複製攝影機的影格 |
+| 對 push 的影格使用 `EncoderInputPolicy::RequireDirect` | `EncoderInputPolicy::Compatible`，或在傳送器前面放置自己的 `ColorConvert` 並使用 `ImageSurfaceLayout::EncoderNv12` |
 
 ## 原始影格
 

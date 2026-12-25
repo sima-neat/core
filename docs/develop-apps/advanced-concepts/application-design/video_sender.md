@@ -21,9 +21,11 @@ Insight's RTP/WebRTC viewer supports H.264 and H.265, and MJPEG (RTP/JPEG, paylo
 
 If the receiver runs behind container port remapping, pass the mapped host and a matching `video_port_base` from the app.
 
-## Send a camera's video on the Dataflow backend {#dataflow-backend}
+## Send video on the Dataflow backend {#dataflow-backend}
 
-A program runs on the Dataflow backend unless it [selects the GStreamer backend](/develop-apps/contribute/architecture#pushpull-runtime-model). On the Dataflow backend a `VideoSender` sends the decoded frames of a camera as H.264. The sections after this one describe the GStreamer backend.
+A program runs on the Dataflow backend unless it [selects the GStreamer backend](/develop-apps/contribute/architecture#pushpull-runtime-model). On the Dataflow backend a `VideoSender` sends the decoded frames of a camera, or the frames that your program pushes, as H.264. The sections after this one describe the GStreamer backend.
+
+### Send a camera's video {#dataflow-camera}
 
 Make the sender with `VideoSenderOptions::FromRaw` and connect the camera to it. The camera can feed `Output`s, models and other senders as well, or only the sender:
 
@@ -67,29 +69,112 @@ graph.connect(source, pyneat.groups.video_sender(opt))
 - `async` has no effect.
 - A graph that has only senders has nothing to pull. If its encoder fails, `Run::last_error()` says so with `codec.encode_failed`.
 
+### Send frames that your program pushes {#dataflow-pushed-frames}
+
+Connect an `Input` to the sender and push each picture:
+
+```cpp
+namespace neat = simaai::neat;
+
+neat::InputOptions frames;
+frames.payload_type = neat::PayloadType::Image;
+frames.format = neat::FormatTag::RGB;
+frames.width = 1280;
+frames.height = 720;
+frames.fps_n = 30; // only the GStreamer backend needs it
+
+neat::SimaEncodeOptions encode;
+encode.fps = 30;
+encode.bitrate_kbps = 4000;
+auto opt = neat::nodes::groups::VideoSenderOptions::FromRaw(encode);
+opt.host = "192.168.1.10";
+
+neat::Graph graph;
+graph.connect(neat::nodes::Input("video", frames), neat::nodes::groups::VideoSender(opt));
+neat::Run run = graph.build();
+
+cv::Mat picture(720, 1280, CV_8UC3);
+while (draw_next(picture)) { // your function: fills the RGB picture, false at the end
+  const auto frame = neat::Tensor::from_cv_mat(picture, neat::ImageSpec::PixelFormat::RGB);
+  if (!run.push("video", neat::TensorList{frame})) {
+    break;
+  }
+}
+run.close_input();
+run.stop();
+```
+
+```python
+frames = pyneat.InputOptions()
+frames.payload_type = pyneat.PayloadType.Image
+frames.format = pyneat.Format.RGB
+frames.width = 1280
+frames.height = 720
+frames.fps_n = 30  # only the GStreamer backend needs it
+
+encode = pyneat.SimaEncodeOptions()
+encode.fps = 30
+encode.bitrate_kbps = 4000
+opt = pyneat.VideoSenderOptions.from_raw(encode)
+opt.host = "192.168.1.10"
+
+graph = pyneat.Graph()
+graph.connect(pyneat.nodes.input("video", frames), pyneat.groups.video_sender(opt))
+run = graph.build()
+
+for picture in pictures():  # your generator: RGB arrays of shape (720, 1280, 3), uint8
+    if not run.push("video", [picture], copy=True, image_format=pyneat.PixelFormat.RGB):
+        break
+run.close_input()
+run.stop()
+```
+
+- **Formats.** Push `NV12`, `RGB` or `BGR` frames. `NV12` is copied once into the encoder's layout. `RGB` and `BGR` are converted to `NV12` on the EV74. For another format, such as `GRAY8`, put a `ColorConvert` in front of the sender.
+- **Size.** The width and height of the video must be even. The size is fixed for a `Run`: the one that the `Input` states, or else that of the first frame. A frame of another size is refused at the push with `misconfig.input_shape`, and the `Run` goes on. To send another size, build another `Run`.
+- **Your own image nodes.** You can put `Resize` and `ColorConvert` between the `Input` and the sender. The last node must be a `ColorConvert` to `ImageFormat::NV12` with `ImageSurfaceLayout::EncoderNv12`.
+- **Several senders.** One `Input` can feed several senders, but nothing else. To also give the frames to a model or an `Output`, push them into a second `Input`.
+- **Time.** The RTP time of a frame is its `Sample::pts_ns`. Without one, the `Run` gives it the time of the push. State the time of all frames or of none, because the two clocks start at different points. `encode.fps` does not pace the frames. The encoder spreads the bitrate over it, so set it to the rate at which you push.
+- **A program faster than the encoder.** `push` waits for room, so no frame is dropped. It returns `false` if the `Run` has stopped or no room came in time. `try_push` does not wait: [`RunOptions::overflow_policy`](/develop-apps/advanced-concepts/timing_model) decides whether it refuses the new frame or drops the oldest one. With one sender, `MeasureReport::counters.inputs_dropped` counts the dropped frames. With several senders and a policy that drops, one sender can miss a frame that another one sends.
+- **End.** Call `close_input()` and then `stop()`. `stop()` first sends the frames that still wait, for up to two seconds. Without `close_input()` it drops them.
+- **Color.** `RGB` and `BGR` become full-range `NV12`, with the BT.601 matrix up to 576 lines and BT.709 above. The H.264 stream states the matrix and the range, so a viewer can show the right colors. To choose the matrix, use your own `ColorConvert` and set `color.matrix`. The stream then states that one, but no color if you set `input_colorimetry`. For `NV12` that you push it states none, because only your program knows it. Viewers then usually assume limited range.
+- **GStreamer backend.** The same program runs there if the `Input` states its frame rate with `InputOptions::fps_n`. Without it, no picture is sent. The Dataflow backend does not need it.
+
+`level`, `async` and `Run::last_error()` work as for a camera's video.
+
 ### Dropped frames, memory and rate {#dataflow-sender-limits}
 
-A sender never slows the camera, the models or the `Output`s. When it falls behind, it drops its own oldest frame and sends the newest. Put a `Queue` in front of it to let more frames wait. That `Queue` drops as well, whatever its policy: the oldest frame, or the new one with `OverflowPolicy::DropIncoming`.
+A camera's sender never slows the camera, the models or the `Output`s. When it falls behind, it drops its own oldest frame and sends the newest. Put a `Queue` in front of it to let more frames wait. That `Queue` drops as well, whatever its policy: the oldest frame, or the new one with `OverflowPolicy::DropIncoming`. A sender of pushed frames follows `RunOptions::overflow_policy` instead.
 
 `MeasureReport::counters.outputs_dropped` includes the frames that senders dropped or could not send whole. With `SIMA_GRAPH_DEBUG=1`, `Run::stop()` also prints a line for each sender.
 
-Each sender holds up to `num_buffers` of the camera's frames in the encoder (2 when unset, 16 at most) and one that waits, or as many as its `Queue` holds. A frame takes about 1.5 MB at 1280x720 and 12.5 MB at 3840x2160.
+Each sender holds up to `num_buffers` frames in the encoder (2 when unset, 16 at most). One more of a camera's frames waits, or as many as its `Queue` holds. For pushed frames, `RunOptions::queue_depth` sets how many can wait, and a `Queue` adds its own. A frame takes about 1.5 MB at 1280x720 and 12.5 MB at 3840x2160.
 
-All senders share one hardware encoder. As an order of size, it encodes about 340 pictures a second at 1280x720 in total, which is ten cameras at 30 frames a second. This is a measured value, not a guarantee. Beyond it, each sender drops frames.
+All senders share one hardware encoder. As an order of size, it encodes about 340 pictures a second at 1280x720 in total, which is ten cameras at 30 frames a second. This is a measured value, not a guarantee. Beyond it, each camera's sender drops frames.
+
+Pushed frames are copied or converted first. One Modalix board sent these at 30 frames a second each, also as an order of size and not a guarantee:
+
+| Pushed frames | 1920x1080 | 1280x720 |
+| --- | --- | --- |
+| `NV12` | 4 streams | 8 streams |
+| `RGB` | 2 streams | 4 streams |
+
+With the receiver on the same board, no packet was lost, and 300 frames of 1280x720 that were pushed without a pause all arrived.
 
 ### What the Dataflow backend refuses {#dataflow-sender-refusals}
 
-`Graph::build` refuses these with an error that names the sender or the node. The error also says how to select the GStreamer backend, which carries the other codecs, `Passthrough`, pushed frames, `sync` and `RequireDirect`.
+`Graph::build` refuses these with an error that names the sender or the node. The error also says how to select the GStreamer backend, which carries the other codecs, `Passthrough` and `sync`.
 
 | Refused | Use instead on the Dataflow backend |
 | --- | --- |
 | H.265 or MJPEG encoding | `SimaEncodeType::H264` |
 | `Passthrough` of a camera's encoded stream | `FromRaw` behind the decoded camera, which encodes the frames again |
-| Frames that your program pushes, and results of a model or a node | Encode and send them in your program |
+| Results of a model, and a camera's frames behind image nodes such as `Resize` | Pull them, and push the pictures to send into an `Input` that feeds the sender |
+| An `Input` that feeds a sender and also a model or an `Output` | An `Input` for the senders alone: push each frame into both |
+| A `Queue` that drops between an `Input` and a sender | A `Queue` that blocks, and `RunOptions::overflow_policy` to drop at the push |
 | `NV16` or `YUYV` frames | A camera, or a camera format, that gives `NV12` |
-| Several cameras into one sender | A `VideoSender` for each camera, each with its own `channel` |
+| Several cameras or `Input`s into one sender | A `VideoSender` for each, with its own `channel` |
 | `sync = true` | `sync = false`: each picture is sent as soon as it is encoded |
-| `EncoderInputPolicy::RequireDirect` | `EncoderInputPolicy::Compatible`, which never copies a camera's frames on this backend |
+| `EncoderInputPolicy::RequireDirect` for pushed frames | `EncoderInputPolicy::Compatible`, or your own `ColorConvert` with `ImageSurfaceLayout::EncoderNv12` in front of the sender |
 
 ## Raw Frames
 

@@ -62,6 +62,9 @@ EV74 將來源與輸出的每個維度限制為 4096 像素。`BoxAverage` 允�
   `shape_change_requires_rebuild` 結束。若影格有多種尺寸，請在前面放置 `Resize`。
 - 推入的 NV16 影格會被拒絕。請將其作為 NV12 推入，並略去色度平面中每兩列的其中一列。
 
+放在 `Input` 與 `VideoSender` 之間時，它們會準備您推入的影格：請參閱
+[傳送程式 push 的影格](/develop-apps/advanced-concepts/video_sender#dataflow-pushed-frames)。
+
 在兩種後端上，位於 `Resize` 之後的模型所輸出的方框，都以縮放後影像的像素為單位，而非所推入的影格。
 
 ### 接在攝影機之後 {#behind-a-camera}
@@ -103,7 +106,7 @@ Dataflow 後端會拒絕下列情況。前五列是節點本身的限制，在�
 | 使用 `BoxAverage` 縮小到不足攝影機寬度或高度的八分之一 | 兩個 `Resize` 節點，或其他插值方式。 |
 | 影格大於 `max_input_width` 或 `max_input_height` | 設定更大的最大值，或不設定。 |
 | 兩個節點之間會丟棄影格的 `Queue` | 會阻塞的 `Queue`，或將會丟棄影格的 `Queue` 緊接在解碼器之後。 |
-| 這些節點之後的編碼器或 `VideoSender` | GStreamer 後端。 |
+| 這些節點之後的編碼器或 `VideoSender` | 取出影像並推入連接 `VideoSender` 的 `Input`，或使用 GStreamer 後端。 |
 
 若您的選項指明了攝影機的尺寸，`Graph::validate` 與 `Graph::build` 會在開啟攝影機之前檢查。
 未設定 `dec_width` 與 `dec_height` 的 `RtspDecodedInput` 則在攝影機回應時檢查：此時錯誤會指出攝影機的影格、節點，以及需要變更的內容。

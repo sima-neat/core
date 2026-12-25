@@ -21,9 +21,11 @@ Insight の RTP/WebRTC ビューアーは H.264 と H.265 をサポートし、v
 
 受信側がコンテナのポート再割り当てを使用する場合は、アプリから割り当て後のホストと対応する `video_port_base` を渡してください。
 
-## Dataflow バックエンドでカメラのビデオを送信する {#dataflow-backend}
+## Dataflow バックエンドでビデオを送信する {#dataflow-backend}
 
-プログラムは、[GStreamer バックエンドを選択](/develop-apps/contribute/architecture#pushpull-runtime-model)しない限り Dataflow バックエンドで動作します。Dataflow バックエンドの `VideoSender` は、カメラのデコード済みフレームを H.264 として送信します。この後のセクションは GStreamer バックエンドについて説明しています。
+プログラムは、[GStreamer バックエンドを選択](/develop-apps/contribute/architecture#pushpull-runtime-model)しない限り Dataflow バックエンドで動作します。Dataflow バックエンドの `VideoSender` は、カメラのデコード済みフレーム、またはプログラムが push するフレームを H.264 として送信します。この後のセクションは GStreamer バックエンドについて説明しています。
+
+### カメラのビデオを送信する {#dataflow-camera}
 
 `VideoSenderOptions::FromRaw` でセンダーを作成し、カメラを接続します。カメラは `Output`、モデル、ほかのセンダーにも同時に接続できます。センダーだけに接続することもできます。
 
@@ -67,29 +69,112 @@ graph.connect(source, pyneat.groups.video_sender(opt))
 - `async` は効果がありません。
 - センダーだけのグラフには、pull するものがありません。エンコーダーが失敗した場合は、`Run::last_error()` が `codec.encode_failed` で知らせます。
 
+### プログラムが push するフレームを送信する {#dataflow-pushed-frames}
+
+`Input` をセンダーに接続し、ピクチャを 1 つずつ push します。
+
+```cpp
+namespace neat = simaai::neat;
+
+neat::InputOptions frames;
+frames.payload_type = neat::PayloadType::Image;
+frames.format = neat::FormatTag::RGB;
+frames.width = 1280;
+frames.height = 720;
+frames.fps_n = 30; // only the GStreamer backend needs it
+
+neat::SimaEncodeOptions encode;
+encode.fps = 30;
+encode.bitrate_kbps = 4000;
+auto opt = neat::nodes::groups::VideoSenderOptions::FromRaw(encode);
+opt.host = "192.168.1.10";
+
+neat::Graph graph;
+graph.connect(neat::nodes::Input("video", frames), neat::nodes::groups::VideoSender(opt));
+neat::Run run = graph.build();
+
+cv::Mat picture(720, 1280, CV_8UC3);
+while (draw_next(picture)) { // your function: fills the RGB picture, false at the end
+  const auto frame = neat::Tensor::from_cv_mat(picture, neat::ImageSpec::PixelFormat::RGB);
+  if (!run.push("video", neat::TensorList{frame})) {
+    break;
+  }
+}
+run.close_input();
+run.stop();
+```
+
+```python
+frames = pyneat.InputOptions()
+frames.payload_type = pyneat.PayloadType.Image
+frames.format = pyneat.Format.RGB
+frames.width = 1280
+frames.height = 720
+frames.fps_n = 30  # only the GStreamer backend needs it
+
+encode = pyneat.SimaEncodeOptions()
+encode.fps = 30
+encode.bitrate_kbps = 4000
+opt = pyneat.VideoSenderOptions.from_raw(encode)
+opt.host = "192.168.1.10"
+
+graph = pyneat.Graph()
+graph.connect(pyneat.nodes.input("video", frames), pyneat.groups.video_sender(opt))
+run = graph.build()
+
+for picture in pictures():  # your generator: RGB arrays of shape (720, 1280, 3), uint8
+    if not run.push("video", [picture], copy=True, image_format=pyneat.PixelFormat.RGB):
+        break
+run.close_input()
+run.stop()
+```
+
+- **フォーマット。** `NV12`、`RGB`、`BGR` のフレームを push します。`NV12` はエンコーダーのレイアウトに 1 回コピーされます。`RGB` と `BGR` は EV74 で `NV12` に変換されます。`GRAY8` などほかのフォーマットでは、センダーの前に `ColorConvert` を置いてください。
+- **サイズ。** ビデオの幅と高さは偶数でなければなりません。サイズは `Run` の間は固定です。`Input` に指定したサイズ、指定がなければ最初のフレームのサイズになります。サイズの異なるフレームは push 時に `misconfig.input_shape` で拒否され、`Run` は動作を続けます。別のサイズを送信するには、別の `Run` をビルドしてください。
+- **独自の画像ノード。** `Input` とセンダーの間に `Resize` と `ColorConvert` を置けます。最後のノードは、`ImageSurfaceLayout::EncoderNv12` を指定した `ImageFormat::NV12` への `ColorConvert` でなければなりません。
+- **複数のセンダー。** 1 つの `Input` は複数のセンダーに接続できますが、ほかのものには接続できません。フレームをモデルや `Output` にも渡すには、2 つ目の `Input` に push してください。
+- **時刻。** フレームの RTP 時刻は `Sample::pts_ns` です。指定がない場合は、`Run` が push の時刻を付けます。2 つの時計は起点が異なるため、時刻はすべてのフレームに指定するか、どのフレームにも指定しないでください。`encode.fps` はフレームの送信間隔を調整しません。エンコーダーはこの値をもとにビットレートを配分するため、push するレートに合わせてください。
+- **エンコーダーより速いプログラム。** `push` は空きを待つため、フレームは破棄されません。`Run` が停止しているか、時間内に空きができなかった場合は `false` を返します。`try_push` は待ちません。新しいフレームを拒否するか、最も古いフレームを破棄するかは [`RunOptions::overflow_policy`](/develop-apps/advanced-concepts/timing_model) が決めます。センダーが 1 つの場合、`MeasureReport::counters.inputs_dropped` が破棄されたフレームを数えます。センダーが複数あり、破棄するポリシーを使う場合は、あるセンダーが送信するフレームが別のセンダーでは抜けることがあります。
+- **終了。** `close_input()` を呼び出してから `stop()` を呼び出します。`stop()` はまず、待機中のフレームを最大 2 秒かけて送信します。`close_input()` を呼び出さない場合、それらは破棄されます。
+- **色。** `RGB` と `BGR` はフルレンジの `NV12` になります。マトリクスは 576 ラインまでは BT.601、それを超えると BT.709 です。H.264 ストリームにはマトリクスとレンジが示されるため、ビューアーは正しい色を表示できます。マトリクスを選ぶには、独自の `ColorConvert` を使い、`color.matrix` を設定してください。その場合、ストリームにはそのマトリクスが示されますが、`input_colorimetry` を設定すると色は示されません。push した `NV12` の色はプログラムだけが知っているため、ストリームには何も示されません。その場合、ビューアーは通常リミテッドレンジとみなします。
+- **GStreamer バックエンド。** `Input` に `InputOptions::fps_n` でフレームレートを指定すれば、同じプログラムが動作します。指定しない場合、ピクチャは 1 つも送信されません。Dataflow バックエンドでは不要です。
+
+`level`、`async`、`Run::last_error()` の動作は、カメラのビデオの場合と同じです。
+
 ### フレームの破棄、メモリ、レート {#dataflow-sender-limits}
 
-センダーがカメラ、モデル、`Output` を遅くすることはありません。処理が遅れると、センダーは自身の最も古いフレームを破棄し、最新のフレームを送信します。より多くのフレームを待機させるには、センダーの前に `Queue` を置きます。この `Queue` も、ポリシーにかかわらずフレームを破棄します。破棄されるのは最も古いフレームで、`OverflowPolicy::DropIncoming` の場合は新しいフレームです。
+カメラのセンダーがカメラ、モデル、`Output` を遅くすることはありません。処理が遅れると、センダーは自身の最も古いフレームを破棄し、最新のフレームを送信します。より多くのフレームを待機させるには、センダーの前に `Queue` を置きます。この `Queue` も、ポリシーにかかわらずフレームを破棄します。破棄されるのは最も古いフレームで、`OverflowPolicy::DropIncoming` の場合は新しいフレームです。push したフレームのセンダーは、代わりに `RunOptions::overflow_policy` に従います。
 
 `MeasureReport::counters.outputs_dropped` は、センダーが破棄したフレームと、完全には送信できなかったフレームも含みます。`SIMA_GRAPH_DEBUG=1` を設定すると、`Run::stop()` がセンダーごとに 1 行を出力します。
 
-各センダーは、カメラのフレームをエンコーダー内に最大 `num_buffers` 個（未設定の場合は 2 個、最大 16 個）保持し、さらに待機中の 1 個、または `Queue` が保持する個数を保持します。1 フレームは、1280x720 で約 1.5 MB、3840x2160 で約 12.5 MB です。
+各センダーは、エンコーダー内に最大 `num_buffers` 個（未設定の場合は 2 個、最大 16 個）のフレームを保持します。カメラのフレームは、さらに 1 個、または `Queue` が保持する個数が待機します。push したフレームでは、待機できる個数を `RunOptions::queue_depth` で設定し、`Queue` があればその分が加わります。1 フレームは、1280x720 で約 1.5 MB、3840x2160 で約 12.5 MB です。
 
-すべてのセンダーが 1 つのハードウェアエンコーダーを共有します。目安として、1280x720 では合計で毎秒約 340 ピクチャをエンコードします。これは毎秒 30 フレームのカメラ 10 台分です。これは測定値であり、保証値ではありません。これを超えると、各センダーがフレームを破棄します。
+すべてのセンダーが 1 つのハードウェアエンコーダーを共有します。目安として、1280x720 では合計で毎秒約 340 ピクチャをエンコードします。これは毎秒 30 フレームのカメラ 10 台分です。これは測定値であり、保証値ではありません。これを超えると、カメラの各センダーがフレームを破棄します。
+
+push したフレームは、先にコピーまたは変換されます。1 台の Modalix ボードは、次のストリームをそれぞれ毎秒 30 フレームで送信しました。これも目安であり、保証値ではありません。
+
+| push したフレーム | 1920x1080 | 1280x720 |
+| --- | --- | --- |
+| `NV12` | 4 ストリーム | 8 ストリーム |
+| `RGB` | 2 ストリーム | 4 ストリーム |
+
+受信側が同じボード上にある場合、パケットの損失はなく、間を置かずに push した 1280x720 の 300 フレームはすべて届きました。
 
 ### Dataflow バックエンドが拒否するもの {#dataflow-sender-refusals}
 
-`Graph::build` は次のものを拒否し、エラーでセンダーまたはノードの名前を示します。エラーには GStreamer バックエンドの選択方法も示されます。GStreamer バックエンドは、ほかのコーデック、`Passthrough`、push したフレーム、`sync`、`RequireDirect` に対応しています。
+`Graph::build` は次のものを拒否し、エラーでセンダーまたはノードの名前を示します。エラーには GStreamer バックエンドの選択方法も示されます。GStreamer バックエンドは、ほかのコーデック、`Passthrough`、`sync` に対応しています。
 
 | 拒否されるもの | Dataflow バックエンドでの代替 |
 | --- | --- |
 | H.265 または MJPEG のエンコード | `SimaEncodeType::H264` |
 | カメラのエンコード済みストリームの `Passthrough` | デコードしたカメラの後ろに置く `FromRaw`（フレームを再エンコードします） |
-| プログラムが push するフレーム、およびモデルやノードの結果 | プログラム内でエンコードして送信する |
+| モデルの結果、および `Resize` などの画像ノードの後ろのカメラのフレーム | それらを pull し、送信するピクチャをセンダーに接続した `Input` に push する |
+| センダーと、モデルまたは `Output` の両方に接続した `Input` | センダー専用の `Input`。各フレームを両方に push する |
+| `Input` とセンダーの間にある、フレームを破棄する `Queue` | ブロックする `Queue`。push 時の破棄には `RunOptions::overflow_policy` を使う |
 | `NV16` または `YUYV` フレーム | `NV12` を出力するカメラまたはカメラフォーマット |
-| 複数のカメラを 1 つのセンダーに接続 | カメラごとに、固有の `channel` を持つ `VideoSender` |
+| 複数のカメラまたは `Input` を 1 つのセンダーに接続 | それぞれに、固有の `channel` を持つ `VideoSender` |
 | `sync = true` | `sync = false`：各ピクチャはエンコードが終わるとすぐに送信されます |
-| `EncoderInputPolicy::RequireDirect` | `EncoderInputPolicy::Compatible`（このバックエンドではカメラのフレームをコピーしません） |
+| push したフレームに対する `EncoderInputPolicy::RequireDirect` | `EncoderInputPolicy::Compatible`、またはセンダーの前に置いた、`ImageSurfaceLayout::EncoderNv12` を指定した独自の `ColorConvert` |
 
 ## 生のフレーム
 

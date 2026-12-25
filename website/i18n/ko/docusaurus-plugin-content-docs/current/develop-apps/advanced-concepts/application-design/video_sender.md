@@ -21,9 +21,11 @@ Insight의 RTP/WebRTC 뷰어는 H.264와 H.265를 지원하며, v0.0.8 이후 �
 
 수신기가 컨테이너 포트 매핑 뒤에서 실행되면 앱에서 매핑된 호스트와 그에 맞는 `video_port_base`를 전달합니다.
 
-## Dataflow 백엔드에서 카메라 비디오 전송 {#dataflow-backend}
+## Dataflow 백엔드에서 비디오 전송 {#dataflow-backend}
 
-프로그램은 [GStreamer 백엔드를 선택](/develop-apps/contribute/architecture#pushpull-runtime-model)하지 않는 한 Dataflow 백엔드에서 실행됩니다. Dataflow 백엔드에서 `VideoSender`는 카메라의 디코딩된 프레임을 H.264로 전송합니다. 이 뒤의 섹션들은 GStreamer 백엔드를 설명합니다.
+프로그램은 [GStreamer 백엔드를 선택](/develop-apps/contribute/architecture#pushpull-runtime-model)하지 않는 한 Dataflow 백엔드에서 실행됩니다. Dataflow 백엔드에서 `VideoSender`는 카메라의 디코딩된 프레임이나 프로그램이 push하는 프레임을 H.264로 전송합니다. 이 뒤의 섹션들은 GStreamer 백엔드를 설명합니다.
+
+### 카메라 비디오 전송 {#dataflow-camera}
 
 `VideoSenderOptions::FromRaw`로 전송기를 만들고 카메라를 연결합니다. 카메라는 `Output`, 모델, 다른 전송기에도 함께 연결할 수 있고, 전송기에만 연결할 수도 있습니다.
 
@@ -67,29 +69,112 @@ graph.connect(source, pyneat.groups.video_sender(opt))
 - `async`는 효과가 없습니다.
 - 전송기만 있는 그래프에는 pull할 항목이 없습니다. 인코더가 실패하면 `Run::last_error()`가 `codec.encode_failed`로 알려 줍니다.
 
+### 프로그램이 push하는 프레임 전송 {#dataflow-pushed-frames}
+
+`Input`을 전송기에 연결하고 픽처를 하나씩 push합니다.
+
+```cpp
+namespace neat = simaai::neat;
+
+neat::InputOptions frames;
+frames.payload_type = neat::PayloadType::Image;
+frames.format = neat::FormatTag::RGB;
+frames.width = 1280;
+frames.height = 720;
+frames.fps_n = 30; // only the GStreamer backend needs it
+
+neat::SimaEncodeOptions encode;
+encode.fps = 30;
+encode.bitrate_kbps = 4000;
+auto opt = neat::nodes::groups::VideoSenderOptions::FromRaw(encode);
+opt.host = "192.168.1.10";
+
+neat::Graph graph;
+graph.connect(neat::nodes::Input("video", frames), neat::nodes::groups::VideoSender(opt));
+neat::Run run = graph.build();
+
+cv::Mat picture(720, 1280, CV_8UC3);
+while (draw_next(picture)) { // your function: fills the RGB picture, false at the end
+  const auto frame = neat::Tensor::from_cv_mat(picture, neat::ImageSpec::PixelFormat::RGB);
+  if (!run.push("video", neat::TensorList{frame})) {
+    break;
+  }
+}
+run.close_input();
+run.stop();
+```
+
+```python
+frames = pyneat.InputOptions()
+frames.payload_type = pyneat.PayloadType.Image
+frames.format = pyneat.Format.RGB
+frames.width = 1280
+frames.height = 720
+frames.fps_n = 30  # only the GStreamer backend needs it
+
+encode = pyneat.SimaEncodeOptions()
+encode.fps = 30
+encode.bitrate_kbps = 4000
+opt = pyneat.VideoSenderOptions.from_raw(encode)
+opt.host = "192.168.1.10"
+
+graph = pyneat.Graph()
+graph.connect(pyneat.nodes.input("video", frames), pyneat.groups.video_sender(opt))
+run = graph.build()
+
+for picture in pictures():  # your generator: RGB arrays of shape (720, 1280, 3), uint8
+    if not run.push("video", [picture], copy=True, image_format=pyneat.PixelFormat.RGB):
+        break
+run.close_input()
+run.stop()
+```
+
+- **형식.** `NV12`, `RGB`, `BGR` 프레임을 push하세요. `NV12`는 인코더의 레이아웃으로 한 번 복사됩니다. `RGB`와 `BGR`은 EV74에서 `NV12`로 변환됩니다. `GRAY8` 같은 다른 형식에는 전송기 앞에 `ColorConvert`를 두세요.
+- **크기.** 비디오의 너비와 높이는 짝수여야 합니다. 크기는 `Run` 동안 고정됩니다. `Input`에 지정한 크기이며, 지정하지 않으면 첫 프레임의 크기입니다. 크기가 다른 프레임은 push할 때 `misconfig.input_shape`로 거부되고 `Run`은 계속 동작합니다. 다른 크기를 전송하려면 다른 `Run`을 빌드하세요.
+- **직접 둔 이미지 노드.** `Input`과 전송기 사이에 `Resize`와 `ColorConvert`를 둘 수 있습니다. 마지막 노드는 `ImageSurfaceLayout::EncoderNv12`를 지정한 `ImageFormat::NV12`로의 `ColorConvert`여야 합니다.
+- **여러 전송기.** `Input` 하나를 여러 전송기에 연결할 수 있지만, 다른 것에는 연결할 수 없습니다. 프레임을 모델이나 `Output`에도 전달하려면 두 번째 `Input`에 push하세요.
+- **시간.** 프레임의 RTP 시간은 `Sample::pts_ns`입니다. 지정하지 않으면 `Run`이 push한 시간을 부여합니다. 두 시계의 시작점이 다르므로 모든 프레임에 시간을 지정하거나 어느 프레임에도 지정하지 마세요. `encode.fps`는 프레임의 전송 간격을 조절하지 않습니다. 인코더는 이 값을 기준으로 비트레이트를 배분하므로 push하는 속도로 설정하세요.
+- **인코더보다 빠른 프로그램.** `push`는 자리가 날 때까지 기다리므로 프레임이 삭제되지 않습니다. `Run`이 중지되었거나 제때 자리가 나지 않으면 `false`를 반환합니다. `try_push`는 기다리지 않습니다. 새 프레임을 거부할지 가장 오래된 프레임을 삭제할지는 [`RunOptions::overflow_policy`](/develop-apps/advanced-concepts/timing_model)가 정합니다. 전송기가 하나이면 `MeasureReport::counters.inputs_dropped`가 삭제된 프레임을 셉니다. 전송기가 여러 개이고 프레임을 삭제하는 정책을 쓰면, 한 전송기가 전송하는 프레임이 다른 전송기에서는 빠질 수 있습니다.
+- **종료.** `close_input()`을 호출한 다음 `stop()`을 호출하세요. `stop()`은 먼저 대기 중인 프레임을 최대 2초 동안 전송합니다. `close_input()`을 호출하지 않으면 그 프레임들은 삭제됩니다.
+- **색상.** `RGB`와 `BGR`은 전체 범위(full range)의 `NV12`가 됩니다. 행렬은 576줄까지 BT.601, 그보다 크면 BT.709입니다. H.264 스트림에 행렬과 범위가 표시되므로 뷰어가 올바른 색상을 표시할 수 있습니다. 행렬을 선택하려면 직접 둔 `ColorConvert`에 `color.matrix`를 설정하세요. 그러면 스트림에 그 행렬이 표시되지만, `input_colorimetry`를 설정하면 색상이 표시되지 않습니다. push한 `NV12`의 색상은 프로그램만 알고 있으므로 스트림에 표시되지 않습니다. 이때 뷰어는 보통 제한 범위(limited range)로 간주합니다.
+- **GStreamer 백엔드.** `Input`에 `InputOptions::fps_n`으로 프레임 속도를 지정하면 같은 프로그램이 동작합니다. 지정하지 않으면 픽처가 전송되지 않습니다. Dataflow 백엔드에서는 필요하지 않습니다.
+
+`level`, `async`, `Run::last_error()`는 카메라 비디오에서와 같이 동작합니다.
+
 ### 삭제된 프레임, 메모리, 속도 {#dataflow-sender-limits}
 
-전송기는 카메라, 모델, `Output`을 느리게 하지 않습니다. 처리가 늦어지면 자신의 가장 오래된 프레임을 삭제하고 최신 프레임을 전송합니다. 더 많은 프레임을 대기시키려면 전송기 앞에 `Queue`를 두세요. 이 `Queue`도 정책과 관계없이 프레임을 삭제합니다. 가장 오래된 프레임을 삭제하며, `OverflowPolicy::DropIncoming`이면 새 프레임을 삭제합니다.
+카메라의 전송기는 카메라, 모델, `Output`을 느리게 하지 않습니다. 처리가 늦어지면 자신의 가장 오래된 프레임을 삭제하고 최신 프레임을 전송합니다. 더 많은 프레임을 대기시키려면 전송기 앞에 `Queue`를 두세요. 이 `Queue`도 정책과 관계없이 프레임을 삭제합니다. 가장 오래된 프레임을 삭제하며, `OverflowPolicy::DropIncoming`이면 새 프레임을 삭제합니다. push한 프레임의 전송기는 대신 `RunOptions::overflow_policy`를 따릅니다.
 
 `MeasureReport::counters.outputs_dropped`에는 전송기가 삭제했거나 완전히 전송하지 못한 프레임이 포함됩니다. `SIMA_GRAPH_DEBUG=1`을 설정하면 `Run::stop()`이 전송기마다 한 줄을 출력합니다.
 
-각 전송기는 카메라 프레임을 인코더 안에 최대 `num_buffers`개(설정하지 않으면 2개, 최대 16개) 보관하고, 대기 중인 프레임 1개 또는 `Queue`가 보관하는 개수를 추가로 보관합니다. 프레임 하나는 1280x720에서 약 1.5 MB, 3840x2160에서 약 12.5 MB를 차지합니다.
+각 전송기는 인코더 안에 프레임을 최대 `num_buffers`개(설정하지 않으면 2개, 최대 16개) 보관합니다. 카메라의 프레임은 1개가 더 대기하거나 `Queue`가 보관하는 개수만큼 대기합니다. push한 프레임은 `RunOptions::queue_depth`가 대기할 수 있는 개수를 정하며, `Queue`가 있으면 그 개수가 더해집니다. 프레임 하나는 1280x720에서 약 1.5 MB, 3840x2160에서 약 12.5 MB를 차지합니다.
 
-모든 전송기는 하나의 하드웨어 인코더를 공유합니다. 대략적인 규모로, 1280x720에서 모두 합해 초당 약 340개의 픽처를 인코딩하며, 이는 초당 30프레임 카메라 10대에 해당합니다. 이 값은 측정값이며 보장값이 아닙니다. 이를 넘으면 각 전송기가 프레임을 삭제합니다.
+모든 전송기는 하나의 하드웨어 인코더를 공유합니다. 대략적인 규모로, 1280x720에서 모두 합해 초당 약 340개의 픽처를 인코딩하며, 이는 초당 30프레임 카메라 10대에 해당합니다. 이 값은 측정값이며 보장값이 아닙니다. 이를 넘으면 카메라의 각 전송기가 프레임을 삭제합니다.
+
+push한 프레임은 먼저 복사되거나 변환됩니다. Modalix 보드 하나가 다음 스트림을 각각 초당 30프레임으로 전송했습니다. 이 값도 대략적인 규모이며 보장값이 아닙니다.
+
+| push한 프레임 | 1920x1080 | 1280x720 |
+| --- | --- | --- |
+| `NV12` | 스트림 4개 | 스트림 8개 |
+| `RGB` | 스트림 2개 | 스트림 4개 |
+
+수신기가 같은 보드에 있을 때 패킷 손실은 없었고, 쉬지 않고 push한 1280x720 프레임 300개가 모두 도착했습니다.
 
 ### Dataflow 백엔드가 거부하는 항목 {#dataflow-sender-refusals}
 
-`Graph::build`는 다음 항목을 거부하며, 오류에 전송기 또는 노드의 이름을 표시합니다. 오류는 GStreamer 백엔드를 선택하는 방법도 알려 줍니다. GStreamer 백엔드는 다른 코덱, `Passthrough`, push한 프레임, `sync`, `RequireDirect`를 지원합니다.
+`Graph::build`는 다음 항목을 거부하며, 오류에 전송기 또는 노드의 이름을 표시합니다. 오류는 GStreamer 백엔드를 선택하는 방법도 알려 줍니다. GStreamer 백엔드는 다른 코덱, `Passthrough`, `sync`를 지원합니다.
 
 | 거부되는 항목 | Dataflow 백엔드에서 대신 사용할 방법 |
 | --- | --- |
 | H.265 또는 MJPEG 인코딩 | `SimaEncodeType::H264` |
 | 카메라의 인코딩된 스트림에 대한 `Passthrough` | 디코딩된 카메라 뒤의 `FromRaw`(프레임을 다시 인코딩합니다) |
-| 프로그램이 push하는 프레임, 모델이나 노드의 결과 | 프로그램에서 인코딩하여 전송 |
+| 모델의 결과, `Resize` 같은 이미지 노드 뒤의 카메라 프레임 | 결과나 프레임을 pull하고, 전송할 픽처를 전송기에 연결된 `Input`에 push |
+| 전송기와 함께 모델이나 `Output`에도 연결된 `Input` | 전송기 전용 `Input`: 각 프레임을 두 곳에 모두 push |
+| `Input`과 전송기 사이에서 프레임을 삭제하는 `Queue` | 블록하는 `Queue`, push할 때 삭제하려면 `RunOptions::overflow_policy` |
 | `NV16` 또는 `YUYV` 프레임 | `NV12`를 제공하는 카메라 또는 카메라 형식 |
-| 여러 카메라를 전송기 하나에 연결 | 카메라마다 고유한 `channel`을 가진 `VideoSender` |
+| 여러 카메라나 `Input`을 전송기 하나에 연결 | 각각 고유한 `channel`을 가진 `VideoSender` |
 | `sync = true` | `sync = false`: 각 픽처는 인코딩되는 즉시 전송됩니다 |
-| `EncoderInputPolicy::RequireDirect` | `EncoderInputPolicy::Compatible`(이 백엔드에서는 카메라 프레임을 복사하지 않습니다) |
+| push한 프레임에 대한 `EncoderInputPolicy::RequireDirect` | `EncoderInputPolicy::Compatible`, 또는 전송기 앞에 직접 둔 `ImageSurfaceLayout::EncoderNv12`의 `ColorConvert` |
 
 ## 원본 프레임
 

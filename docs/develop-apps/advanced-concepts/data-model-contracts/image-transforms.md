@@ -73,6 +73,9 @@ two things differ:
 - A pushed NV16 frame is refused. Push it as NV12, without every second row of its chroma
   plane.
 
+Between an `Input` and a `VideoSender` they prepare the frames that you push: see
+[Send frames that your program pushes](/develop-apps/advanced-concepts/video_sender#dataflow-pushed-frames).
+
 On both backends, a model behind a `Resize` gives its boxes in the pixels of the resized
 image, not of the frame you pushed.
 
@@ -117,7 +120,7 @@ themselves, on both backends.
 | `BoxAverage` to less than an eighth of the camera's width or height | Two `Resize` nodes, or another interpolation. |
 | A frame larger than `max_input_width` or `max_input_height` | A larger maximum, or none. |
 | A `Queue` that drops frames between two nodes | A `Queue` that blocks, or the dropping `Queue` right behind the decoder. |
-| An encoder or a `VideoSender` behind these nodes | The GStreamer backend. |
+| An encoder or a `VideoSender` behind these nodes | Pull the images and push them into an `Input` that feeds a `VideoSender`, or use the GStreamer backend. |
 
 A camera whose size your options state is checked by `Graph::validate` and `Graph::build`
 before it is opened. An `RtspDecodedInput` without `dec_width` and `dec_height` is checked
