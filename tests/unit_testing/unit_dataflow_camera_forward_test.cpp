@@ -1,9 +1,10 @@
-// A camera's own H.264 stream sent to a viewer as it is (VideoSenderOptions::Passthrough), on the
-// public API and on both backends (--backend): an RTSP camera on 127.0.0.1 (the runtime's scripted
-// server) whose pictures the test writes itself, groups::VideoSender, and a socket of the test as
-// the viewer. The camera states its parameter sets in its SDP only; for GStreamer it also sends
-// them with each key picture, because a sender there that misses the first one never starts
-// otherwise.
+// A camera's own H.264 or H.265 stream sent to a viewer as it is (VideoSenderOptions::Passthrough),
+// on the public API and on both backends (--backend): an RTSP camera on 127.0.0.1 (the runtime's
+// scripted server) whose pictures the test writes itself, groups::VideoSender, and a socket of the
+// test as the viewer. The camera states its parameter sets in its SDP only; for GStreamer it also
+// sends them with each key picture, because a sender there that misses the first one never starts
+// otherwise. Each row runs with an H.264 camera and then with an H.265 one; beside a decoder with
+// the H.264 one only.
 //
 //   alone          a graph with a sender and no Output: every picture arrives as the camera sent
 //                  it, in order; each key picture with the parameter sets in front; nothing to pull
@@ -65,6 +66,7 @@ namespace {
 
 using namespace simaai::neat;
 using namespace std::chrono_literals;
+using nodes::groups::RtspCodec;
 using nodes::groups::VideoSenderOptions;
 namespace t = simaai::dataflow::test;
 
@@ -73,6 +75,12 @@ constexpr int kWidth = 320;
 constexpr int kHeight = 240;
 constexpr std::uint32_t kKeyEvery = 10;
 constexpr std::uint32_t kPictures = 200; // different from each other; the camera then repeats them
+
+RtspCodec codec = RtspCodec::H264; // the camera's, for the rows that run
+
+bool h265() {
+  return codec == RtspCodec::H265;
+}
 
 // ---- the camera's pictures ---------------------------------------------------------------------
 
@@ -101,9 +109,9 @@ public:
     return u(0, static_cast<int>((8U - used_ % 8U) % 8U));
   }
   // The unit: its header, and its bits with a stop bit and emulation prevention.
-  std::string nal(int header) {
+  std::string nal(std::string header) {
     u(1, 1).align();
-    std::string out(1, static_cast<char>(header));
+    std::string out = std::move(header);
     int zeros = 0;
     for (const char byte : bytes_) {
       if (zeros == 2 && static_cast<unsigned char>(byte) <= 3U) {
@@ -139,12 +147,34 @@ std::string sps() { // Constrained Baseline, level 3, one reference, no reorderi
       .u(1, 1)
       .u(1, 1)
       .u(0, 2)
-      .nal(0x67);
+      .nal("\x67");
 }
 
 std::string pps() { // CAVLC, and the slices may switch the deblocking filter off
   return Bits().ue(0).ue(0).u(0, 2).ue(0).ue(0).ue(0).u(0, 3).ue(0).ue(0).ue(0).u(1, 1).u(0, 2).nal(
-      0x68);
+      "\x68");
+}
+
+// The parameter sets of the camera's codec, in their order. H.265: Main, level 3, blocks of 16, one
+// reference, no reordering.
+const std::vector<std::string>& parameter_sets() {
+  static const std::vector<std::string> h264_sets{sps(), pps()};
+  static const std::vector<std::string> h265_sets = [] {
+    const auto profile = [](Bits& b) -> Bits& {
+      return b.u(1, 8).u(0x60000000, 32).u(0b1001, 4).u(0, 32).u(0, 12).u(90, 8);
+    };
+    Bits vps;
+    profile(vps.u(0, 4).u(3, 2).u(0, 9).u(1, 1).u(0xFFFF, 16));
+    vps.u(1, 1).ue(1).ue(0).ue(0).u(0, 6).ue(0).u(0, 2);
+    Bits sps;
+    profile(sps.u(0, 7).u(1, 1)).ue(0).ue(1).ue(kWidth).ue(kHeight).u(0, 1).ue(0).ue(0).ue(4);
+    sps.u(1, 1).ue(1).ue(0).ue(0).ue(0).ue(1).ue(0).ue(2).ue(0).ue(0).u(0, 4);
+    sps.ue(1).ue(1).ue(0).ue(0).u(1, 1).u(0, 5);
+    Bits pps;
+    pps.ue(0).ue(0).u(0, 7).ue(0).ue(0).ue(0).u(0, 3).ue(0).ue(0).u(0, 10).ue(0).u(0, 2);
+    return std::vector<std::string>{vps.nal("\x40\x01"), sps.nal("\x42\x01"), pps.nal("\x44\x01")};
+  }();
+  return h265() ? h265_sets : h264_sets;
 }
 
 // The luma of one half of a block that picture `k` marks as its own, or of a block with no mark.
@@ -169,7 +199,7 @@ std::string picture(std::uint32_t k) {
     for (std::uint32_t sample = 0; sample < 384U; ++sample) {
       b.u(marked(sample), 8);
     }
-    return b.ue(kColumns - frame - 1U).nal(0x41);
+    return b.ue(kColumns - frame - 1U).nal("\x41");
   }
   b.ue(0).ue(7).ue(0).u(0, 4).ue(k / kKeyEvery % 2U).u(0, 2).ue(0).ue(1);
   for (std::uint32_t block = 0; block < kColumns * (kRows - 4U); ++block) {
@@ -184,18 +214,38 @@ std::string picture(std::uint32_t k) {
           8);
     }
   }
-  return b.nal(0x65);
+  return b.nal("\x65");
+}
+
+// Picture `k` of the H.265 camera: a slice header, and bytes of its own that are no picture, for a
+// viewer that compares them; as large as the H.264 ones.
+std::string h265_picture(std::uint32_t k) {
+  const bool key = k % kKeyEvery == 0U;
+  Bits b;
+  b.u(1, 1);
+  if (key) {
+    b.u(0, 1).ue(0).ue(2);
+  } else {
+    b.ue(0).ue(1).u(k % kKeyEvery, 8).u(1, 1).u(0, 1).ue(0);
+  }
+  b.ue(0).u(1, 1).align();
+  for (std::uint32_t byte = 0; byte < (key ? 31'000U : 400U); ++byte) {
+    b.u((byte + k) % kPictures, 8);
+  }
+  return b.nal(key ? "\x26\x01" : "\x02\x01");
 }
 
 const std::vector<std::string>& pictures() {
-  static const std::vector<std::string> all = [] {
+  const auto all = [](std::string (*make)(std::uint32_t)) {
     std::vector<std::string> out;
     for (std::uint32_t k = 0; k < kPictures; ++k) {
-      out.push_back(picture(k));
+      out.push_back(make(k));
     }
     return out;
-  }();
-  return all;
+  };
+  static const std::vector<std::string> h264_pictures = all(picture);
+  static const std::vector<std::string> h265_pictures = all(h265_picture);
+  return h265() ? h265_pictures : h264_pictures;
 }
 
 // Which of the camera's pictures a decoded `frame` shows; none: one that the camera never had.
@@ -221,18 +271,10 @@ std::optional<std::uint32_t> shown(const Tensor& frame) {
 
 // Which picture `slice` is, or a failure: it is none of the camera's.
 std::uint32_t which(std::string_view slice, const std::string& where) {
-  static const std::map<std::string_view, std::uint32_t> known = [] {
-    std::map<std::string_view, std::uint32_t> out;
-    for (std::uint32_t k = 0; k < kPictures; ++k) {
-      out.emplace(pictures()[k], k);
-    }
-    require(out.size() == kPictures, "the camera's pictures differ");
-    return out;
-  }();
-  const auto at = known.find(slice);
-  require(at != known.end(), where + ": a slice of " + std::to_string(slice.size()) +
-                                 " bytes is none of the camera's");
-  return at->second;
+  const auto at = std::ranges::find(pictures(), slice);
+  require(at != pictures().end(), where + ": a slice of " + std::to_string(slice.size()) +
+                                      " bytes is none of the camera's");
+  return static_cast<std::uint32_t>(at - pictures().begin());
 }
 
 // ---- the camera --------------------------------------------------------------------------------
@@ -275,7 +317,7 @@ Run start(Graph& g) {
 // How many pictures the camera has sent.
 std::atomic<std::uint32_t> sent{0};
 
-// `count` pictures at 30 fps over RTP, interleaved on channel 0: a large one in FU-A packets.
+// `count` pictures at 30 fps over RTP, interleaved on channel 0: a large one in fragments.
 void film(t::ScriptStream& stream, std::uint32_t count) {
   std::uint32_t sequence = 0;
   const auto packet = [&](std::uint32_t k, bool last, std::string_view payload) {
@@ -288,18 +330,23 @@ void film(t::ScriptStream& stream, std::uint32_t count) {
     const std::string& slice = pictures()[k % kPictures];
     std::string bytes;
     if (k % kKeyEvery == 0U && backend() == RunBackend::GStreamer) {
-      bytes = packet(k, false, sps()) + packet(k, false, pps());
+      for (const std::string& set : parameter_sets()) {
+        bytes += packet(k, false, set);
+      }
     }
     if (slice.size() <= 1400U) {
       bytes = packet(k, true, slice);
     }
-    for (std::size_t at = 1; slice.size() > 1400U && at < slice.size(); at += 1398U) {
-      const bool last = at + 1398U >= slice.size();
-      const int mark = (at == 1U ? 0x80 : 0) | (last ? 0x40 : 0);
-      bytes += packet(k, last,
-                      std::string{static_cast<char>((slice[0] & 0x60) | 28),
-                                  static_cast<char>((slice[0] & 0x1f) | mark)} +
-                          slice.substr(at, 1398U));
+    const std::size_t header = h265() ? 2U : 1U;
+    for (std::size_t at = header; slice.size() > 1400U && at < slice.size(); at += 1397U) {
+      const bool last = at + 1397U >= slice.size();
+      const int mark = (at == header ? 0x80 : 0) | (last ? 0x40 : 0);
+      const std::string front =
+          h265() ? std::string{static_cast<char>((slice[0] & 0x81) | 49 << 1), slice[1],
+                               static_cast<char>((slice[0] >> 1 & 0x3f) | mark)}
+                 : std::string{static_cast<char>((slice[0] & 0x60) | 28),
+                               static_cast<char>((slice[0] & 0x1f) | mark)};
+      bytes += packet(k, last, front + slice.substr(at, 1397U));
     }
     if (!stream.send(bytes) || !stream.sleep(33ms)) {
       return;
@@ -314,14 +361,20 @@ std::vector<t::ScriptStep> camera_steps(std::uint32_t count = UINT32_MAX) {
            (body.empty() ? "" : "Content-Length: " + std::to_string(body.size()) + "\r\n") +
            "\r\n" + body;
   };
+  const std::vector<std::string>& sets = parameter_sets();
+  const std::string format =
+      h265()
+          ? "a=rtpmap:96 H265/90000\r\na=framerate:30\r\na=fmtp:96 sprop-vps=" + base64(sets[0]) +
+                ";sprop-sps=" + base64(sets[1]) + ";sprop-pps=" + base64(sets[2])
+          : "a=rtpmap:96 H264/90000\r\na=framerate:30\r\na=fmtp:96 packetization-mode=1;"
+            "profile-level-id=42C01E;sprop-parameter-sets=" +
+                base64(sets[0]) + "," + base64(sets[1]);
   std::vector<t::ScriptStep> steps = {
       {"OPTIONS", reply("Public: OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN\r\n"), "", false, ""},
       {"DESCRIBE",
        reply("Content-Type: application/sdp\r\n",
-             "v=0\r\ns=x\r\nt=0 0\r\na=control:*\r\nm=video 0 RTP/AVP 96\r\n"
-             "a=rtpmap:96 H264/90000\r\na=framerate:30\r\n"
-             "a=fmtp:96 packetization-mode=1;profile-level-id=42C01E;sprop-parameter-sets=" +
-                 base64(sps()) + "," + base64(pps()) + "\r\na=control:stream=0\r\n"),
+             "v=0\r\ns=x\r\nt=0 0\r\na=control:*\r\nm=video 0 RTP/AVP 96\r\n" + format +
+                 "\r\na=control:stream=0\r\n"),
        "", false, ""},
       {"SETUP",
        reply("Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\nSession: s1;timeout=60\r\n"), "",
@@ -339,6 +392,7 @@ std::vector<t::ScriptStep> camera_steps(std::uint32_t count = UINT32_MAX) {
 Graph camera(const t::ScriptServer& server, int reconnect_every_s = 0) {
   nodes::groups::RtspEncodedInputOptions options;
   options.url = server.url("/camera");
+  options.codec = codec;
   options.tcp = true;
   options.source_fps = 30;
   options.reconnect_interval_sec = reconnect_every_s;
@@ -368,7 +422,7 @@ public:
   }
 
   Graph sender() const {
-    VideoSenderOptions options = VideoSenderOptions::Passthrough(nodes::groups::RtspCodec::H264);
+    VideoSenderOptions options = VideoSenderOptions::Passthrough(codec);
     options.host = "127.0.0.1";
     options.video_port_base = port_;
     return nodes::groups::VideoSender(options);
@@ -394,7 +448,8 @@ public:
         }
         return value;
       };
-      require((number(0, 2) & 0xC07FU) == 0x8060U, "RTP of payload type 96");
+      require((number(0, 2) & 0xC07FU) == (h265() ? 0x8062U : 0x8060U),
+              "RTP of payload type 96, and 98 for H.265");
       require(!started_ || number(2, 2) == ((sequence_ + 1U) & 0xffffU), "no packet is missing");
       require(!started_ || number(8, 4) == source_, "one stream");
       require(units.empty() || number(4, 4) == time, "one time for a picture");
@@ -407,19 +462,23 @@ public:
     }
     const std::uint32_t k = which(units.back(), "the viewer");
     const std::set<std::string> front(units.begin(), units.end() - 1);
-    const std::size_t sets = front.count(sps()) + front.count(pps());
-    require(sets == (k % kKeyEvery == 0U ? 2U : 0U) &&
+    const std::vector<std::string>& wanted = parameter_sets();
+    const auto sets = static_cast<std::size_t>(std::ranges::count_if(
+        wanted, [&front](const std::string& set) { return front.contains(set); }));
+    // GStreamer repeats them each second, also where that is no key picture.
+    const bool repeated = backend() == RunBackend::GStreamer && sets == wanted.size();
+    require((repeated || sets == (k % kKeyEvery == 0U ? wanted.size() : 0U)) &&
                 std::ranges::count_if(front,
-                                      [](const auto& unit) {
-                                        return (unit[0] & 0x1f) == 9; // an access unit delimiter
+                                      [](const auto& unit) { // an access unit delimiter
+                                        return h265() ? unit[0] == 35 << 1 : (unit[0] & 0x1f) == 9;
                                       }) +
                         sets ==
                     front.size(),
             "each key picture has the parameter sets in front, no other has: picture " +
                 std::to_string(k) + " in " + std::to_string(units.size()) + " units");
-    // GStreamer leaves out pictures of its source when the machine is slow.
+    // GStreamer leaves out pictures of its source when the machine is slow, also the first one.
     const std::uint32_t ahead = (k + kPictures - last_) % kPictures;
-    require(!seen_     ? k % kKeyEvery == 0U
+    require(!seen_     ? k % kKeyEvery == 0U || backend() == RunBackend::GStreamer
             : !follows ? true
                        : ahead == 1U || (backend() == RunBackend::GStreamer && ahead - 1U < 60U),
             "picture " + std::to_string(k) + " behind " + std::to_string(last_));
@@ -429,17 +488,23 @@ public:
   }
 
 private:
-  // The units, or the part of one, in an RTP payload (RFC 6184: single, STAP-A, FU-A).
+  // The units, or the part of one, in an RTP payload (RFC 6184: single, STAP-A, FU-A; RFC 7798:
+  // single, aggregation packet, fragmentation unit).
   static void add(std::vector<std::string>& units, std::string_view payload) {
-    const int type = payload[0] & 0x1f;
-    if (type == 28) {
-      if ((payload[1] & 0x80) != 0) {
-        units.emplace_back(1, static_cast<char>((payload[0] & 0x60) | (payload[1] & 0x1f)));
+    const std::size_t header = h265() ? 2U : 1U;
+    const int type = h265() ? payload[0] >> 1 & 0x3f : payload[0] & 0x1f;
+    if (type == (h265() ? 49 : 28)) {
+      const char part = payload[header];
+      if ((part & 0x80) != 0) {
+        units.push_back(
+            h265() ? std::string{static_cast<char>((payload[0] & 0x81) | (part & 0x3f) << 1),
+                                 payload[1]}
+                   : std::string(1, static_cast<char>((payload[0] & 0x60) | (part & 0x1f))));
       }
       require(!units.empty(), "a unit starts with its first part");
-      units.back() += payload.substr(2);
-    } else if (type == 24) {
-      for (payload.remove_prefix(1); payload.size() > 2U;) {
+      units.back() += payload.substr(header + 1U);
+    } else if (type == (h265() ? 48 : 24)) {
+      for (payload.remove_prefix(header); payload.size() > 2U;) {
         const std::size_t size = static_cast<std::size_t>(static_cast<unsigned char>(payload[0]))
                                      << 8U |
                                  static_cast<unsigned char>(payload[1]);
@@ -504,8 +569,12 @@ std::pair<std::uint32_t, std::int64_t> pulled(Run& run) {
   const std::size_t slice = bytes.rfind(std::string_view("\0\0\1", 3)) + 3U;
   const std::uint32_t k = which(bytes.substr(slice), "the Output");
   if (backend() == RunBackend::Dataflow && k % kKeyEvery == 0U) {
-    require(bytes.find(sps()) < bytes.find(pps()) && bytes.find(pps()) < slice,
-            "a key picture beside a sender has the parameter sets");
+    std::size_t behind = 0;
+    for (const std::string& set : parameter_sets()) {
+      const std::size_t at = bytes.find(set, behind);
+      require(at < slice, "a key picture beside a sender has the parameter sets");
+      behind = at + set.size();
+    }
   }
   return {k, unit.pts_ns};
 }
@@ -839,9 +908,15 @@ int main(int argc, char** argv) {
                                  {"a late camera", a_late_camera},
                                  {"again", again}};
   return sima_test::run_test("unit_dataflow_camera_forward_test", [&] {
-    for (const auto& [name, row] : rows) {
-      row();
-      std::cout << "[OK] " << name << "\n";
+    for (const RtspCodec each : {RtspCodec::H264, RtspCodec::H265}) {
+      if (decoder && each == RtspCodec::H265) {
+        break; // the H.265 camera's pictures are none for a decoder
+      }
+      codec = each;
+      for (const auto& [name, row] : rows) {
+        row();
+        std::cout << "[OK] " << (h265() ? "H.265: " : "H.264: ") << name << "\n";
+      }
     }
   });
 }

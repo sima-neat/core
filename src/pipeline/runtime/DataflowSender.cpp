@@ -1,6 +1,7 @@
 #include "pipeline/runtime/DataflowSender.h"
 
 #include "nodes/common/internal/QueueOptionsAccess.h"
+#include "nodes/groups/internal/VideoSenderPacketize.h"
 #include "nodes/groups/internal/VideoSenderRawIngress.h"
 #include "nodes/io/Input.h"
 #include "nodes/io/UdpOutput.h"
@@ -14,6 +15,7 @@
 #include <map>
 #include <numeric>
 #include <optional>
+#include <string_view>
 
 namespace simaai::neat::runtime {
 namespace {
@@ -69,10 +71,10 @@ std::vector<std::size_t> sender_line(std::span<const std::shared_ptr<Node>> vert
 }
 
 // The nodes of the sender that forwards access units, around its `packetizer`; empty when its
-// packets go elsewhere than into one UdpOutput.
+// packets go elsewhere than into one UdpOutput. `parser`: the kind of its codec's.
 std::vector<std::size_t> forwarding_line(std::span<const std::shared_ptr<Node>> vertices,
                                          std::span<const DataflowSenderEdge> edges,
-                                         std::size_t packetizer) {
+                                         std::size_t packetizer, std::string_view parser) {
   const DataflowSenderEdge* const out = only_edge(edges, &DataflowSenderEdge::from, packetizer);
   if (!out || !out->plain || !only_edge(edges, &DataflowSenderEdge::to, out->to) ||
       vertices[out->to]->kind() != "UdpOutput") {
@@ -81,7 +83,7 @@ std::vector<std::size_t> forwarding_line(std::span<const std::shared_ptr<Node>> 
   std::vector<std::size_t> line{packetizer, out->to};
   const DataflowSenderEdge* const in = only_edge(edges, &DataflowSenderEdge::to, packetizer);
   if (in && in->plain && only_edge(edges, &DataflowSenderEdge::from, in->from) &&
-      vertices[in->from]->kind() == "H264Parse") {
+      vertices[in->from]->kind() == parser) {
     line.insert(line.begin(), in->from);
   }
   add_front(vertices, edges, line);
@@ -100,6 +102,8 @@ DataflowNotCarried read_options(std::span<const std::shared_ptr<Node>> vertices,
     const std::shared_ptr<Node>& node = vertices[vertex];
     if (const auto* const packets = dynamic_cast<const H264Packetize*>(node.get())) {
       payload_type = packets->pt();
+    } else if (const auto type = nodes::groups::internal::h265_packetize_payload_type(*node)) {
+      payload_type = *type;
     } else if (const auto raw = nodes::groups::internal::video_sender_raw_ingress_config(*node)) {
       sender.width = raw->width;
       sender.height = raw->height;
@@ -112,7 +116,7 @@ DataflowNotCarried read_options(std::span<const std::shared_ptr<Node>> vertices,
       sender.drops |= sender.drops_incoming || policy == OverflowPolicy::KeepLatest;
     }
   }
-  // H264Parse's options and config_interval need nothing: every IDR picture is sent with its
+  // The parser's options and config_interval need nothing: every keyframe is sent with its
   // parameter sets, and each picture whole.
   if (static_cast<const UdpOutput&>(*vertices[sender.vertices.back()]).options().sync) {
     return bad("VideoSenderOptions::sync",
@@ -205,18 +209,23 @@ std::vector<DataflowSender> dataflow_senders(std::span<const std::shared_ptr<Nod
   // The packetizers that are left have no encoder in front of them.
   for (std::size_t vertex = 0; vertex < vertices.size() && !*why; ++vertex) {
     const std::string kind = vertices[vertex] && !placed[vertex] ? vertices[vertex]->kind() : "";
-    const bool h265 = kind == "H265Packetize";
-    if (h265 || kind == "JpegPacketize" || kind == "JpegRtpUdpSink") {
-      *why = {nullptr,
-              std::string("VideoSenderOptions::Passthrough(RtspCodec::") +
-                  (h265 ? "H265)" : "MJPEG)"),
-              "this backend forwards a camera's H.264 stream only: connect the camera's "
+    if (kind == "JpegPacketize" || kind == "JpegRtpUdpSink") {
+      *why = {nullptr, "VideoSenderOptions::Passthrough(RtspCodec::MJPEG)",
+              "this backend forwards a camera's H.264 or H.265 stream: connect the camera's "
               "groups::RtspDecodedInput to a groups::VideoSender made with "
               "VideoSenderOptions::FromRaw"};
-    } else if (kind == "H264Packetize") {
-      if (std::vector<std::size_t> line = forwarding_line(vertices, edges, vertex); !line.empty()) {
-        add({.vertices = std::move(line), .forwards = true});
-      }
+      continue;
+    }
+    const bool h265 = kind == "H265Packetize";
+    if (!h265 && kind != "H264Packetize") {
+      continue;
+    }
+    std::vector<std::size_t> line =
+        forwarding_line(vertices, edges, vertex, h265 ? "H265Parse" : "H264Parse");
+    if (!line.empty()) {
+      add({.vertices = std::move(line),
+           .forwards = true,
+           .codec = h265 ? EncodedSpec::Codec::H265 : EncodedSpec::Codec::H264});
     }
   }
   return out;
@@ -279,6 +288,8 @@ DataflowSenderOp add_dataflow_sender(df::Net& net, const DataflowSender& sender,
   const std::int64_t bytes = std::get<df::TensorSpec>(units.payload).shape.dims[0].max;
   df::media::UnitSender::Options options;
   options.units = units;
+  options.codec = sender.codec == EncodedSpec::Codec::H265 ? df::MediaRow::Codec::H265
+                                                           : df::MediaRow::Codec::H264;
   options.host = sender.host;
   options.port = sender.port;
   options.payload_type = sender.payload_type;

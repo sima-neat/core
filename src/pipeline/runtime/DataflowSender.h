@@ -5,12 +5,12 @@
 
 // A video sender on the Dataflow backend: the line of nodes that groups::VideoSender adds, or the
 // same nodes placed by hand, run as one operator that ends a camera's or an Input's branch.
-// One encodes frames (VideoSenderOptions::FromRaw); one forwards a camera's own H.264
+// One encodes frames (VideoSenderOptions::FromRaw); one forwards a camera's own H.264 or H.265
 // (VideoSenderOptions::Passthrough).
 //
 //   Queue* -> [VideoSenderRawIngress] -> SimaEncode (H.264) | H264EncodeSima
 //     -> H264Parse -> H264Packetize -> UdpOutput
-//   Queue* -> [H264Parse] -> H264Packetize -> UdpOutput
+//   Queue* -> [H264Parse] -> H264Packetize -> UdpOutput, and the same nodes for H.265
 //
 //   camera -> decoder -+-> the Model, Outputs
 //                      +-- depth 1 (its Queues': theirs), drops the oldest --> media::VideoSender
@@ -57,7 +57,8 @@ struct DataflowSender {
   std::string host;
   std::uint16_t port = 0;
   std::uint8_t payload_type = 96;
-  bool forwards = false;         ///< a camera's access units as they are: no encoder, no size
+  bool forwards = false; ///< a camera's access units as they are: no encoder, no size
+  EncodedSpec::Codec codec = EncodedSpec::Codec::H264; ///< H264, or H265 when it forwards
   SimaEncodeOptions encoder;     ///< its H.264 options, as the program set them
   std::uint8_t profile_idc = 66; ///< the numbers of its profile and its level (10 x the level)
   std::uint8_t level10 = 40;

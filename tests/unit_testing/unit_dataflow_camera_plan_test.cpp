@@ -50,14 +50,13 @@
 //              GraphLinkPolicy::RealtimeLatestByStream; every refusal: other codecs, options of
 //              GStreamer's pipeline, options the encoder has not, what is not one line of nodes, a
 //              sender fed by two cameras or by NV16 frames
-//   forwards   a groups::VideoSender of a camera's own H.264 (Passthrough): alone, beside an Output
-//              of the units, a decoder or both, behind a Queue or a live link, per camera of a
-//              merge as the example programs have it; every refusal: H.265, Motion JPEG, sync,
-//              decoded frames, pushed units, two cameras
+//   forwards   a groups::VideoSender of a camera's own H.264 or H.265 (Passthrough): alone, beside
+//              an Output of the units, a decoder or both, behind a Queue or a live link, per
+//              camera of a merge as the example programs have it; every refusal: another codec
+//              than the camera's, Motion JPEG, sync, decoded frames, pushed units, two cameras
 //   file       the video of a file (groups::VideoInputGroup): into Outputs, a Combine, a sender
-//   that
-//              encodes and a Model, beside a camera, with the group's options, planned up to the
-//              opening of the file; every refusal: a converter, a fragment, another format, the
+//              that encodes and a Model, beside a camera, with the group's options, planned up to
+//              the opening of the file; every refusal: a converter, a fragment, another format, the
 //              file's bytes or its encoded video to a node, a Graph loaded from a file
 //   decoder    a build of libsima_neat with no video decoder on Dataflow refuses the camera's
 //              decoder, last, after everything else was checked
@@ -1488,15 +1487,18 @@ GraphLinkOptions live_link(int stream) {
 
 // The graph of the example programs that send the camera's stream to a viewer: through a
 // graphs::Branch or straight from the source, a decoder, into `into`, and a sender per camera.
-Graph viewers(std::size_t cameras, const Graph& into, bool branched) {
+Graph viewers(std::size_t cameras, const Graph& into, bool branched,
+              RtspCodec codec = RtspCodec::H264) {
+  SimaDecodeOptions decode;
+  decode.type = codec == RtspCodec::H265 ? SimaDecodeType::H265 : SimaDecodeType::H264;
   Graph g;
   for (std::size_t k = 0; k < cameras; ++k) {
     const GraphLinkOptions live = live_link(static_cast<int>(k));
-    const Graph source = nodes::groups::RtspEncodedInput(encoded_options());
+    const Graph source = nodes::groups::RtspEncodedInput(encoded_options(codec));
     Graph decoder("decode");
-    decoder.connect(nodes::Input("decode"), nodes::SimaDecode());
+    decoder.connect(nodes::Input("decode"), nodes::SimaDecode(decode));
     Graph video("video");
-    video.connect(nodes::Input("video"), forwards(static_cast<int>(k)));
+    video.connect(nodes::Input("video"), forwards(static_cast<int>(k), false, codec));
     if (branched) {
       const Graph branch = graphs::Branch("encoded", {"decode", "video"});
       g.connect(source, branch);
@@ -1568,6 +1570,17 @@ void forwarding_rows() {
     carried("forwards: beside a decoder" + how, viewers(1, detector(), branched));
     carried("forwards: one for each camera of a merge" + how, viewers(3, detector(), branched),
             "SimaDecode", 3U);
+    carried("forwards: H.265, beside a decoder" + how,
+            viewers(1, detector(), branched, RtspCodec::H265));
+  }
+  {
+    const Graph h265 = nodes::groups::RtspEncodedInput(encoded_options(RtspCodec::H265));
+    Graph g;
+    g.connect(h265, forwards(0, false, RtspCodec::H265));
+    planned("H.265, alone", g, to, kSets);
+    g.connect(h265, forwards(1, false, RtspCodec::H265), live_link(0));
+    g.connect(h265, nodes::Output("units"));
+    carried("forwards: H.265, two and an Output of the units", std::move(g), source_node);
   }
 
   const auto refuse = [](const std::string& row, Graph g, const std::string& subject,
@@ -1578,16 +1591,26 @@ void forwarding_rows() {
           "option VideoSenderOptions::sync of " + to,
           "it paces the packets by GStreamer's pipeline clock, and this backend sends each access "
           "unit as soon as the camera gave it: leave it false");
-  for (const RtspCodec codec : {RtspCodec::H265, RtspCodec::MJPEG}) {
-    const bool h265 = codec == RtspCodec::H265;
+  const auto fed = [](RtspCodec camera, RtspCodec sender) {
     Graph g;
-    g.connect(nodes::groups::RtspEncodedInput(encoded_options(codec)), forwards(0, false, codec));
-    refuse(h265 ? "H.265" : "Motion JPEG", std::move(g),
-           std::string("VideoSenderOptions::Passthrough(RtspCodec::") + (h265 ? "H265)" : "MJPEG)"),
-           "this backend forwards a camera's H.264 stream only: connect the camera's "
-           "groups::RtspDecodedInput to a groups::VideoSender made with "
-           "VideoSenderOptions::FromRaw");
-  }
+    g.connect(nodes::groups::RtspEncodedInput(encoded_options(camera)), forwards(0, false, sender));
+    return g;
+  };
+  refuse("Motion JPEG", fed(RtspCodec::MJPEG, RtspCodec::MJPEG),
+         "VideoSenderOptions::Passthrough(RtspCodec::MJPEG)",
+         "this backend forwards a camera's H.264 or H.265 stream: connect the camera's "
+         "groups::RtspDecodedInput to a groups::VideoSender made with "
+         "VideoSenderOptions::FromRaw");
+  const std::string gives = ", and node " + source_node + " gives ";
+  const std::string same = ": give VideoSenderOptions::Passthrough the camera's codec";
+  refuse("H.265 of an H.264 camera", fed(RtspCodec::H264, RtspCodec::H265), to,
+         "it forwards H.265" + gives + "H.264" + same);
+  refuse("H.264 of an H.265 camera", fed(RtspCodec::H265, RtspCodec::H264), to,
+         "it forwards H.264" + gives + "H.265" + same);
+  refuse("H.265 of a Motion JPEG camera", fed(RtspCodec::MJPEG, RtspCodec::H265), to,
+         "it forwards H.265" + gives +
+             "Motion JPEG: set the camera to H.264 or H.265, or send its decoded frames "
+             "(VideoSenderOptions::FromRaw)");
   {
     Graph g;
     g.connect(nodes::groups::RtspDecodedInput(options()), forwards());

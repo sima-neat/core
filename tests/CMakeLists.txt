@@ -920,8 +920,8 @@ if (SIMANEAT_DATAFLOW_LINKED AND TARGET NeatDataflow::test_support AND
     "unit;dataflow;modalix-only;codec")
 endif()
 
-# A camera's own H.264 stream sent over RTP as it is, from the scripted RTSP server's camera to a
-# socket, once on each backend; beside a decoder where that is.
+# A camera's own H.264 or H.265 stream sent over RTP as it is, from the scripted RTSP server's camera
+# to a socket, once on each backend; beside a decoder where that is.
 if (SIMANEAT_DATAFLOW_LINKED AND TARGET NeatDataflow::test_support AND
     NOT unit_dataflow_camera_forward_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   add_pipeline_test(unit_dataflow_camera_forward_test

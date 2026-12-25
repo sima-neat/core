@@ -976,7 +976,7 @@ void refusals_name_a_way_out() {
       "(nodes::groups::VideoInputGroup) only: decode in the program (cv::imdecode for a JPEG) and "
       "push each frame, Tensor::from_cv_mat, into an Input";
   const char* const sends =
-      "this backend sends a camera's own H.264 stream (groups::RtspEncodedInput into a "
+      "this backend sends a camera's own H.264 or H.265 stream (groups::RtspEncodedInput into a "
       "groups::VideoSender made with VideoSenderOptions::Passthrough) and the video that it "
       "encodes itself, on the hardware encoder, from a camera's decoded frames or from frames "
       "pushed into an Input (VideoSenderOptions::FromRaw): use one of these, or end the graph in "

@@ -1,6 +1,7 @@
 #include "nodes/groups/VideoSender.h"
 
 #include "gst/GstHelpers.h"
+#include "nodes/groups/internal/VideoSenderPacketize.h"
 #include "nodes/groups/internal/VideoSenderRawIngress.h"
 #include "nodes/io/UdpOutput.h"
 #include "nodes/io/internal/JpegRtpUdpSink.h"
@@ -11,6 +12,7 @@
 #include "nodes/sima/H264Parse.h"
 
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -84,6 +86,9 @@ public:
     out.note = "RTP H265 payload";
     return out;
   }
+  int payload_type() const {
+    return payload_type_;
+  }
 
 private:
   int payload_type_ = 98;
@@ -132,6 +137,11 @@ void require_positive(int value, const char* name) {
 }
 
 } // namespace
+
+std::optional<int> internal::h265_packetize_payload_type(const Node& node) {
+  const auto* const packetizer = dynamic_cast<const H265PacketizeNode*>(&node);
+  return packetizer ? std::optional(packetizer->payload_type()) : std::nullopt;
+}
 
 VideoSenderOptions VideoSenderOptions::FromRaw(SimaEncodeOptions encode) {
   simaai::neat::internal::validate_encode_options(encode);

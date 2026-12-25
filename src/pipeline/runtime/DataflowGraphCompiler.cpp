@@ -361,8 +361,8 @@ std::string node_fact(const std::string& kind) {
   if (kind.starts_with("VideoSenderRawIngress") ||
       one_of({"SimaEncode", "H264EncodeSW", "H264EncodeSima", "H264Packetize", "H265Packetize",
               "JpegPacketize", "UdpOutput", "JpegRtpUdpSink"})) {
-    return "this backend sends a camera's own H.264 stream (groups::RtspEncodedInput into a "
-           "groups::VideoSender made with VideoSenderOptions::Passthrough) and the video that it "
+    return "this backend sends a camera's own H.264 or H.265 stream (groups::RtspEncodedInput into "
+           "a groups::VideoSender made with VideoSenderOptions::Passthrough) and the video that it "
            "encodes itself, on the hardware encoder, from a camera's decoded frames or from frames "
            "pushed into an Input (VideoSenderOptions::FromRaw): use one of these, or end the graph "
            "in an Output and send what you pull in the program";
@@ -2358,13 +2358,20 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
       }
       for (const std::size_t sender : chain.senders) {
         if (q.senders[sender].forwards) {
-          if (camera->codec != DataflowCameraConfig::Codec::H264) {
-            const bool h265 = camera->codec == DataflowCameraConfig::Codec::H265;
+          const EncodedSpec::Codec gives = dataflow_encoded_codec(camera->codec);
+          if (const EncodedSpec::Codec sends = q.senders[sender].codec; sends != gives) {
+            const auto name = [](EncodedSpec::Codec codec) {
+              return codec == EncodedSpec::Codec::H264   ? "H.264"
+                     : codec == EncodedSpec::Codec::H265 ? "H.265"
+                                                         : "Motion JPEG";
+            };
             *why = {nullptr, q.senders[sender].name,
-                    "it forwards H.264, and node " + camera->source_text + " gives " +
-                        (h265 ? "H.265" : "Motion JPEG") +
-                        ": set the camera to H.264, or send its decoded frames "
-                        "(VideoSenderOptions::FromRaw)"};
+                    std::string("it forwards ") + name(sends) + ", and node " +
+                        camera->source_text + " gives " + name(gives) +
+                        (gives == EncodedSpec::Codec::JPEG
+                             ? ": set the camera to H.264 or H.265, or send its decoded frames "
+                               "(VideoSenderOptions::FromRaw)"
+                             : ": give VideoSenderOptions::Passthrough the camera's codec")};
             return;
           }
           // A viewer that joins late needs them at the next keyframe, whatever interval an Output
