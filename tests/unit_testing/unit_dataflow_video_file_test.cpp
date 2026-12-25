@@ -132,6 +132,17 @@ std::string facts(const Sample& sample) {
          sample.media_type + " " + sample.payload_tag;
 }
 
+// The caps without their frame rate: GStreamer's decoder rounds a film's rate up to a whole number
+// (30/1 for these films), Dataflow states the film's own.
+std::string caps_of(const Sample& sample) {
+  std::string caps = sample.caps_string;
+  const std::string rate =
+      std::string(", framerate=(fraction)") + (sima_test::on_dataflow() ? "30000/1001" : "30/1");
+  const std::size_t at = caps.find(rate);
+  require(at != std::string::npos, "the frame rate in " + caps);
+  return caps.erase(at, rate.size());
+}
+
 void films(sima_test::Reference& reference) {
   struct Film {
     const char* name;
@@ -156,7 +167,7 @@ void films(sima_test::Reference& reference) {
       before = number;
       reference.equal(key + " " + std::to_string(at), facts(sample));
       if (at++ == 0) {
-        reference.equal(key + " caps", sample.caps_string);
+        reference.equal(key + " caps", caps_of(sample));
         require(sima_test::keeps_device_memory(frame_of(sample)), key + ": the decoder's memory");
       }
     });
