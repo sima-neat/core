@@ -197,6 +197,16 @@ void masks_pose(int points) {
     rejected = true;
   }
   require(rejected, "oversized combined point count admitted");
+  // The headerless wire has no extent fields, so it must never carry another mask size.
+  malformed = specs;
+  malformed[4] = {{capacity, 144, 192}, k::DType::UInt8};
+  rejected = false;
+  try {
+    (void)core::prepare_boxdecode_publication(F::MasksPose, malformed);
+  } catch (const std::invalid_argument&) {
+    rejected = true;
+  }
+  require(rejected, "headerless combined wire admitted masks that are not 160x160");
 }
 void rcnn() {
   const std::array<k::TensorSpec, 5> specs{{{{8, 4}, k::DType::Float32},
@@ -398,12 +408,125 @@ void masks_v1(std::int64_t capacity, std::int64_t height, std::int64_t width) {
   }
   require(rejected, "V1 masks must be UInt8 [K,H,W]");
 }
+// The V1 seg+pose prefix: header, records, poses and alignment padding. The
+// producer writes the masks after it in place; the prefix task never reads them.
+void masks_pose_v1(std::int64_t capacity, std::int64_t height, std::int64_t width,
+                   std::int64_t points) {
+  const std::array<k::TensorSpec, 6> specs{{{{capacity, 4}, k::DType::Int32},
+                                            {{capacity}, k::DType::Float32},
+                                            {{capacity}, k::DType::Int32},
+                                            {{1}, k::DType::Int32},
+                                            {{capacity, height, width}, k::DType::UInt8},
+                                            {{capacity, points, 3}, k::DType::Float32}}};
+  Fixture f(F::MasksPoseV1, specs);
+  const std::size_t poses_offset = (64 + capacity * 24 + 15) / 16 * 16;
+  const std::size_t masks_offset = (poses_offset + capacity * 204 + 15) / 16 * 16;
+  const std::size_t total = masks_offset + capacity * height * width;
+  require(f.plan.bytes == masks_offset && f.storage.size() == 5 &&
+              f.storage[4].size() == std::size_t(capacity * points * 12),
+          "V1 seg+pose prefix extent or task inputs");
+  // The whole wire follows the prefix, so check_guard covers every mask byte.
+  f.output.assign(total, std::byte{0x5a});
+  for (const std::int64_t count : {capacity, std::int64_t{1}, std::int64_t{0}}) {
+    write(f.storage[3].data(), std::int32_t(count));
+    for (std::int64_t i = 0; i < count; ++i) {
+      for (int q = 0; q < 4; ++q)
+        write(f.storage[0].data() + i * 16 + q * 4, std::int32_t(5 * i + q));
+      write(f.storage[1].data() + i * 4, .625f);
+      write(f.storage[2].data() + i * 4, std::int32_t(i + 1));
+      for (std::int64_t point = 0; point < points; ++point) {
+        auto* to = f.storage[4].data() + (i * points + point) * 12;
+        write(to, float(100 * i + point));
+        write(to + 4, float(200 * i + point));
+        write(to + 8, .75f);
+      }
+    }
+    require(!f.run(), "valid V1 seg+pose prefix rejected");
+    const auto header = read<simaai::neat::SegmentationPoseHeaderV1>(f.output.data());
+    require(header.magic == 0x3150534d && header.version == 1 && header.header_bytes == 64 &&
+                header.total_bytes == total && header.count == count &&
+                header.capacity == capacity && header.mask_height == height &&
+                header.mask_width == width && header.pose_keypoints == 17 &&
+                header.records_offset == 64 && header.record_stride == 24 &&
+                header.poses_offset == poses_offset && header.pose_stride == 204 &&
+                header.masks_offset == masks_offset && header.mask_stride == height * width &&
+                header.flags == 0 && header.reserved == 0,
+            "V1 seg+pose header mismatch");
+    require(!std::memcmp(f.output.data(), "MSP1", 4), "V1 seg+pose magic bytes changed");
+    for (std::int64_t i = 0; i < count; ++i) {
+      const auto* row = f.output.data() + 64 + i * 24;
+      for (int q = 0; q < 4; ++q)
+        require(read<std::int32_t>(row + q * 4) == 5 * i + q, "V1 seg+pose box mismatch");
+      require(read<float>(row + 16) == .625f && read<std::int32_t>(row + 20) == i + 1,
+              "V1 seg+pose score/class mismatch");
+      const auto* pose = f.output.data() + poses_offset + i * 204;
+      for (std::int64_t point = 0; point < points; ++point)
+        require(read<std::uint32_t>(pose + point * 12) == 100 * i + point &&
+                    read<std::uint32_t>(pose + point * 12 + 4) == 200 * i + point &&
+                    read<float>(pose + point * 12 + 8) == .75f,
+                "V1 seg+pose keypoint mismatch");
+      require(std::all_of(pose + points * 12, pose + 204, [](auto b) { return b == std::byte{}; }),
+              "V1 seg+pose unused keypoints must be zero");
+    }
+    const auto zero = [](auto b) { return b == std::byte{}; };
+    require(std::all_of(f.output.begin() + 64 + count * 24, f.output.begin() + poses_offset, zero),
+            "stale V1 seg+pose records or padding");
+    require(std::all_of(f.output.begin() + poses_offset + count * 204,
+                        f.output.begin() + masks_offset, zero),
+            "stale V1 seg+pose poses or padding");
+    f.check_guard();
+  }
+  const auto before = f.output;
+  write(f.storage[3].data(), std::int32_t(capacity + 1));
+  require(bool(f.run()) && f.output == before, "invalid V1 seg+pose count modified the prefix");
+  write(f.storage[3].data(), std::int32_t{1});
+  for (float bad : {-1.f, std::numeric_limits<float>::quiet_NaN(), 4294967296.f}) {
+    write(f.storage[4].data(), bad);
+    require(bool(f.run()) && f.output == before, "invalid V1 seg+pose coordinate modified wire");
+  }
+}
+void masks_pose_v1_rejects() {
+  const std::array<k::TensorSpec, 6> valid{{{{3, 4}, k::DType::Int32},
+                                            {{3}, k::DType::Float32},
+                                            {{3}, k::DType::Int32},
+                                            {{1}, k::DType::Int32},
+                                            {{3, 144, 192}, k::DType::UInt8},
+                                            {{3, 13, 3}, k::DType::Float32}}};
+  const auto rejected = [](std::span<const k::TensorSpec> specs) {
+    try {
+      (void)core::prepare_boxdecode_publication(F::MasksPoseV1, specs);
+    } catch (const std::invalid_argument&) {
+      return true;
+    }
+    return false;
+  };
+  require(!rejected(valid), "valid V1 seg+pose contract rejected");
+  require(rejected(std::span(valid).first(5)), "V1 seg+pose without keypoints admitted");
+  const auto with = [&](std::size_t index, k::TensorSpec spec) {
+    auto specs = valid;
+    specs[index] = std::move(spec);
+    return rejected(specs);
+  };
+  require(with(4, {{3, 144, 192}, k::DType::Int8}) && with(4, {{3, 144 * 192}, k::DType::UInt8}) &&
+              with(4, {{2, 144, 192}, k::DType::UInt8}),
+          "V1 seg+pose masks must be UInt8 [K,H,W]");
+  require(with(4, {{3, 32767, 65536}, k::DType::UInt8}),
+          "V1 seg+pose masks beyond the uint32 header extent admitted");
+  require(with(5, {{3, 18, 3}, k::DType::Float32}) && with(5, {{3, 0, 3}, k::DType::Float32}),
+          "V1 seg+pose requires 1..17 keypoints");
+}
 int main() {
   try {
     oriented();
     masks_v1(1, 720, 1280);
     masks_v1(1, 1, 1);
     masks_v1(3, 427, 640);
+    masks_v1(3, 144, 192);
+    for (int points : {1, 13, 17})
+      masks_pose_v1(3, 144, 192, points);
+    masks_pose_v1(1, 1, 1, 17);
+    masks_pose_v1(4, 192, 144, 17);
+    masks_pose_v1_rejects();
     rcnn();
     for (int points : {1, 13, 17})
       masks_pose(points);

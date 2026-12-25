@@ -78,8 +78,8 @@ opt.top_k = 100;
 | Detection | `decode_bbox(...)` | `pyneat.decode_bbox(...)` | `[N, 6]` float32 boxes: `x1, y1, x2, y2, score, class_id` |
 | Oriented detection | `decode_obb(...)` | `pyneat.decode_obb(...)` | Owned geometry `[N, 5]` float32 (`cx, cy, width, height, angle_radians`), scores `[N]` float32, class IDs `[N]` int32 |
 | Pose | `decode_pose(...)` | `pyneat.decode_pose(...)` | boxes `[N, 6]` and keypoints `[N, 17, 3]` float32: `x, y, visibility` |
-| YOLO segmentation | `decode_segmentation(...)` | `pyneat.decode_segmentation(...)` | boxes `[N, 6]` float32 and model-grid masks `[N, 160, 160]` uint8 |
-| YOLOX segmentation + pose | `decode_segmentation_pose(...)` | `pyneat.decode_segmentation_pose(...)` | boxes `[N, 6]` float32, model-grid masks `[N, 160, 160]` uint8, keypoints `[N, 17, 3]` float32 |
+| YOLO segmentation | `decode_segmentation(...)` | `pyneat.decode_segmentation(...)` | boxes `[N, 6]` float32 and model-grid masks `[N, H, W]` uint8 at the mask prototype size, such as `[N, 160, 160]` or `[N, 144, 192]` |
+| YOLOX segmentation + pose | `decode_segmentation_pose(...)` | `pyneat.decode_segmentation_pose(...)` | boxes `[N, 6]` float32, model-grid masks `[N, H, W]` uint8 at the mask prototype size, such as `[N, 160, 160]` or `[N, 144, 192]`, keypoints `[N, 17, 3]` float32 |
 | Segment Anything | `decode_segmentation(...)` | `pyneat.decode_segmentation(...)` | boxes `[N, 6]` float32 and masks `[N, H, W]` uint8 at the original image size; N is 1 for a prompt decoder |
 | SuperPoint | `decode_superpoint(...)` | `pyneat.decode_superpoint(...)` | keypoints `[N,2]`, scores `[N]`, descriptors `[N,D]` |
 
@@ -577,8 +577,8 @@ input space. The appended YOLO mask planes still use the model grid; see
 
 ### Combined segmentation + pose payload
 
-`yolox-seg-pose` emits a single buffer carrying three regions. Every region is
-strided by the same slot count, `top_k`:
+`yolox-seg-pose` emits a single buffer. With 160×160 masks it has no versioned header and
+carries three regions after the count. Every region is strided by the same slot count, `top_k`:
 
 | Region | Offset | Stride | Contents |
 | --- | --- | --- | --- |
@@ -587,8 +587,13 @@ strided by the same slot count, `top_k`:
 | masks | `4 + 24*top_k` | `mask_w * mask_h` | `uint8`, one plane per slot |
 | poses | `4 + (24 + mask_w*mask_h)*top_k` | 204 | 17 x `{uint32 x, uint32 y, float32 visibility}` |
 
-Use `decode_segmentation_pose(...)` to get boxes, masks and keypoints. Row `i` in each
-tensor describes the same detection. Place the masks as in
+With any other mask size, the buffer starts with
+[`SegmentationPoseHeaderV1`](/reference/cppapi/structs/simaai-neat-segmentationposeheaderv1)
+(magic `MSP1`) from `pipeline/DetectionTypes.h`. The boxes, keypoints and masks follow in that
+order. Take their offsets, strides and the mask size from the header.
+
+Use `decode_segmentation_pose(...)` to get boxes, masks and keypoints from either layout.
+Row `i` in each tensor describes the same detection. Place the masks as in
 [Overlay YOLO masks](#overlay-yolo-masks). Use `decode_bbox(...)` or `BoxDecodeResults(...)`
 if you only need boxes.
 
@@ -618,14 +623,20 @@ options.yolox_seg_pose.pose_classes = [0, 5]
 
 ### Versioned masks payload {#versioned-masks-payload}
 
-Segment Anything uses a versioned header instead of the leading count. Identify the
-payload by its header, not by the mask dimensions. Its layout is
+Segment Anything always uses a versioned header instead of the leading count. YOLO segmentation
+uses the same header when its masks are not 160×160. Identify the payload by its header (magic
+`MAS1`), not by the mask dimensions. Its layout is
 [`SegmentationMasksHeaderV1`](/reference/cppapi/structs/simaai-neat-segmentationmasksheaderv1)
 in `pipeline/DetectionTypes.h`: the header, then `RawBox` records, then one `uint8` mask per
-record, 0 or 255. Read it with `decode_segmentation`, which returns the boxes and masks and rejects
+record. Read it with `decode_segmentation`, which returns the boxes and masks and rejects
 a malformed header or extent. New tensors carry the `BBOX_SEGMENTATION` tag. Both
 `decode_segmentation` and `decode_bbox` also recognize older `BBOX` tensors by the mask header.
-`SimaRender` does not accept it.
+
+The header does not tell you what the masks mean; the decode type does. YOLO masks are on the
+model grid with soft values from 0 to 255. Segment Anything masks have the source image size and
+are 0 or 255.
+
+`SimaRender` does not accept versioned payloads, so it draws YOLO masks only when they are 160×160.
 
 ## When `model.run` returns raw heads
 
@@ -854,13 +865,15 @@ The earlier BoxDecode options introduced ABI 6. The source-arithmetic options in
 or positive, non-overlapping strided storage (including planar CHW views).
 FP32 addresses and strides must be four-byte aligned; channel-blocked FP32 and
 UINT8 are rejected. No implicit lossy FP32 conversion is added. The prototype
-has its own dtype and per-tensor INT8 quantization; the roles of each detection
-head must still agree on dtype. Core preserves these per-port facts for Kernels
+has its own dtype and per-tensor INT8 quantization. Within each detection head, the
+box, score and mask-coefficient inputs must agree on dtype; the keypoint input can
+independently be INT8, BF16 or FP32. Core preserves these per-port facts for Kernels
 admission rather than applying the first head's dtype or quantization to every port.
 The three detection levels have strides 8, 16 and 32 in both axes. The model
 width and height must be multiples of 32; they need not be equal. The prototype
-remains 160×160×32 and does not resize silently with model dimensions. For rectangular
-canvases the 160×160 mask grid has different spacing on each axis.
+has 32 channels and covers the whole model canvas. Its height and width set the mask size:
+a 768×576 (width × height) model with a stride-4 prototype gives masks `[N, 144, 192]`.
+If the grid and the canvas have different aspect ratios, the mask spacing differs between the axes.
 
 Use preprocess metadata for off-center padding or crop coordinates. The affine
 maps **model to original** coordinates; shear, rotation and ROI lists with more than one slot are

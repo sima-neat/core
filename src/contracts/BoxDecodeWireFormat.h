@@ -19,7 +19,10 @@ enum class BoxDecodeWireFormat {
   LegacyFeaturePointsV0,
   // SegmentationMasksHeaderV1 prefix (header, records, padding). The fifth
   // input spec describes masks the producer writes in place after the prefix.
-  MasksV1
+  MasksV1,
+  // SegmentationPoseHeaderV1 prefix (header, records, poses, padding). As with
+  // MasksV1, the fifth input spec describes masks written in place after it.
+  MasksPoseV1
 };
 
 constexpr const char* boxdecode_output_format(BoxDecodeWireFormat wire) {
@@ -35,6 +38,7 @@ constexpr const char* boxdecode_output_format(BoxDecodeWireFormat wire) {
   case BoxDecodeWireFormat::MasksV1:
     return kDetectionFormatBboxSegmentation;
   case BoxDecodeWireFormat::MasksPose:
+  case BoxDecodeWireFormat::MasksPoseV1:
     return kDetectionFormatBboxSegmentationPose;
   case BoxDecodeWireFormat::FeaturePointsV1:
     return kFeatureFormatPointsV1;

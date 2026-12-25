@@ -111,17 +111,18 @@ static_assert(offsetof(OrientedBoxRecordV1, class_id) == 24);
 static_assert(offsetof(OrientedBoxRecordV1, reserved) == 28);
 
 /**
- * @brief Versioned, little-endian header for source-size masks.
+ * @brief Versioned, little-endian header for masks that are not headerless 160×160.
  *
  * Segment Anything decoding (`BoxDecodeType::MobileSam`, `EdgeTamSeg`, `EdgeTamTrack`,
  * `EfficientSam` and an EfficientSAM3 prompt decoder with one record; an EfficientSAM3 concept
- * image model with up to `top_k`) publishes its masks at the original image size. The
- * payload keeps the segmentation tag; `decode_segmentation` and `decode_bbox`
+ * image model with up to `top_k`) publishes its masks at the original image size. YOLO
+ * segmentation uses the same layout, with soft 0–255 values, when the model's mask prototypes are
+ * not 160×160. The payload keeps the segmentation tag; `decode_segmentation` and `decode_bbox`
  * recognize it by `magic`. Layout: this header, then `capacity` BBOX records of
  * `record_stride` bytes (int32 x, y, width, height; float32 score; int32 class_id) at
  * `records_offset`, then `capacity` UInt8 masks of `mask_stride` bytes
- * (`mask_height × mask_width`, 0 or 255) at `masks_offset`. `count` records are valid; the
- * headerless format (uint32 count, records, 160×160 masks) is unchanged.
+ * (`mask_height × mask_width`; Segment Anything writes 0 or 255) at `masks_offset`. `count` records
+ * are valid; the headerless format (uint32 count, records, 160×160 masks) is unchanged.
  */
 struct SegmentationMasksHeaderV1 {
   std::uint32_t magic = 0x3153414d; ///< "MAS1" little-endian.
@@ -153,6 +154,55 @@ static_assert(offsetof(SegmentationMasksHeaderV1, masks_offset) == 36);
 static_assert(offsetof(SegmentationMasksHeaderV1, mask_stride) == 40);
 static_assert(offsetof(SegmentationMasksHeaderV1, flags) == 44);
 
+/**
+ * @brief Versioned, little-endian header for masks and keypoints with a non-160×160 mask size.
+ *
+ * YOLOX segmentation+pose decoding publishes this layout when the model's mask prototypes are not
+ * 160×160. The payload keeps the segmentation+pose tag; `decode_segmentation_pose` and
+ * `decode_bbox` recognize it by `magic`. Layout: this header, then `capacity` BBOX records at
+ * `records_offset` (as in `SegmentationMasksHeaderV1`), then `capacity` pose rows of
+ * `pose_stride` bytes (17 × uint32 x, uint32 y, float32 visibility) at `poses_offset`, then
+ * `capacity` UInt8 masks of `mask_stride` bytes at `masks_offset`. `count` records are valid.
+ * The 160×160 payload stays headerless (uint32 count, records, masks, poses).
+ */
+struct SegmentationPoseHeaderV1 {
+  std::uint32_t magic = 0x3150534d; ///< "MSP1" little-endian.
+  std::uint16_t version = 1;
+  std::uint16_t header_bytes = 64;
+  std::uint32_t total_bytes = 64;
+  std::uint32_t count = 0;
+  std::uint32_t capacity = 0;
+  std::uint32_t mask_height = 0;
+  std::uint32_t mask_width = 0;
+  std::uint32_t pose_keypoints = 17;
+  std::uint32_t records_offset = 64;
+  std::uint32_t record_stride = 24;
+  std::uint32_t poses_offset = 0; ///< Records end rounded up to 16 bytes.
+  std::uint32_t pose_stride = 204;
+  std::uint32_t masks_offset = 0; ///< Poses end rounded up to 16 bytes.
+  std::uint32_t mask_stride = 0;  ///< mask_height * mask_width.
+  std::uint32_t flags = 0;
+  std::uint32_t reserved = 0; ///< Must be zero.
+};
+static_assert(sizeof(SegmentationPoseHeaderV1) == 64);
+static_assert(offsetof(SegmentationPoseHeaderV1, magic) == 0);
+static_assert(offsetof(SegmentationPoseHeaderV1, version) == 4);
+static_assert(offsetof(SegmentationPoseHeaderV1, header_bytes) == 6);
+static_assert(offsetof(SegmentationPoseHeaderV1, total_bytes) == 8);
+static_assert(offsetof(SegmentationPoseHeaderV1, count) == 12);
+static_assert(offsetof(SegmentationPoseHeaderV1, capacity) == 16);
+static_assert(offsetof(SegmentationPoseHeaderV1, mask_height) == 20);
+static_assert(offsetof(SegmentationPoseHeaderV1, mask_width) == 24);
+static_assert(offsetof(SegmentationPoseHeaderV1, pose_keypoints) == 28);
+static_assert(offsetof(SegmentationPoseHeaderV1, records_offset) == 32);
+static_assert(offsetof(SegmentationPoseHeaderV1, record_stride) == 36);
+static_assert(offsetof(SegmentationPoseHeaderV1, poses_offset) == 40);
+static_assert(offsetof(SegmentationPoseHeaderV1, pose_stride) == 44);
+static_assert(offsetof(SegmentationPoseHeaderV1, masks_offset) == 48);
+static_assert(offsetof(SegmentationPoseHeaderV1, mask_stride) == 52);
+static_assert(offsetof(SegmentationPoseHeaderV1, flags) == 56);
+static_assert(offsetof(SegmentationPoseHeaderV1, reserved) == 60);
+
 /// Owned dense CPU results. Geometry is FP32[N,5] cx,cy,w,h,angle (raw radians),
 /// scores FP32[N], class_ids INT32[N]. Parsing never clamps, rounds or remaps geometry.
 struct OrientedDecodeTensors {
@@ -169,9 +219,9 @@ OrientedDecodeTensorList decode_obb(const TensorList& tensors);
 inline constexpr int64_t kDecodedPoseKeypoints = 17;
 /// Number of values per keypoint: x, y, visibility.
 inline constexpr int64_t kDecodedPoseColumns = 3;
-/// Width of each BoxDecode instance mask.
+/// Mask width of the headerless payload. Versioned payloads carry their own `mask_width`.
 inline constexpr int64_t kDecodedMaskWidth = 160;
-/// Height of each BoxDecode instance mask.
+/// Mask height of the headerless payload. Versioned payloads carry their own `mask_height`.
 inline constexpr int64_t kDecodedMaskHeight = 160;
 
 /**
@@ -191,8 +241,9 @@ struct PoseDecodeTensors {
  *
  * `boxes` is a dense CPU float32 tensor of shape `[N, 6]` with the same columns
  * as `decode_bbox`. With preprocess metadata, box coordinates are in source-image pixels.
- * `masks` is dense CPU uint8, with one mask plane per box row. YOLO uses `[N, 160, 160]`
- * soft values (0–255) on the model canvas, including letterbox padding. To place a mask on
+ * `masks` is dense CPU uint8, with one mask plane per box row. YOLO uses `[N, H, W]`
+ * at the model's mask prototype size, such as `[N, 160, 160]` or `[N, 144, 192]`, with soft
+ * values (0–255) on the model canvas, including letterbox padding. To place a mask on
  * the source image, use `semantic.preprocess` of the corresponding packed tensor passed to
  * `decode_segmentation` when present: map cell centers to the model canvas (see the size
  * rules of `PreprocessRuntimeMeta`), then apply that frame's model-to-original affine. Segment
@@ -211,8 +262,8 @@ struct SegmentationDecodeTensors {
  * `PoseDecodeTensors`. All three are parallel: row `i` of each describes the same
  * detection.
  *
- * The wire layout is boxes, then masks, then poses, every region strided by the
- * same slot count.
+ * The headerless 160×160 wire layout is boxes, then masks, then poses, every region strided by
+ * the same slot count. Other mask sizes use `SegmentationPoseHeaderV1`.
  *
  * Keypoint rows are copied through verbatim: this decoder does not zero, mask, or
  * otherwise interpret them. Zeroing is the backend's, driven by the `pose_classes`
@@ -251,7 +302,7 @@ bool detection_format_is_bbox_family(const std::string& format);
  * @brief Decode a combined segmentation + pose BoxDecode payload.
  *
  * Same contract as `decode_segmentation_tensor` and `decode_pose_tensor`, for a
- * payload that carries both extension regions.
+ * payload that carries both extension regions, headerless or with `SegmentationPoseHeaderV1`.
  */
 SegmentationPoseDecodeTensors decode_segmentation_pose_tensor(const simaai::neat::Tensor& tensor,
                                                               int img_w = 0, int img_h = 0,
@@ -341,13 +392,13 @@ PoseDecodeTensorList decode_pose(const simaai::neat::TensorList& pose_tensors, i
 /**
  * @brief Decode one BoxDecode segmentation payload into boxes and masks tensors.
  *
- * The ordinary YOLO payload is `uint32 count + top_k × BBOX + top_k × 160 × 160
+ * The 160×160 YOLO payload is `uint32 count + top_k × BBOX + top_k × 160 × 160
  * uint8 masks`. See `SegmentationDecodeTensors` for box and mask coordinates. The
  * `img_w` and `img_h` bounds clamp boxes; they do not resample masks.
  *
- * A payload that starts with the `SegmentationMasksHeaderV1` magic (Segment Anything) is
- * validated against that header instead. Its records are returned even when the box is
- * empty, so the score and mask index stay available.
+ * A payload that starts with the `SegmentationMasksHeaderV1` magic (Segment Anything,
+ * or YOLO masks of another size) is validated against that header instead. Its records are returned
+ * even when the box is empty, so the score and mask index stay available.
  */
 SegmentationDecodeTensors decode_segmentation_tensor(const simaai::neat::Tensor& tensor,
                                                      int img_w = 0, int img_h = 0, int top_k = 0,
