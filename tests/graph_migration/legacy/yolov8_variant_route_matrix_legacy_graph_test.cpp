@@ -24,6 +24,7 @@
 #include "nodes/sima/Cast.h"
 #include "nodes/sima/Preproc.h"
 #include "nodes/sima/SimaBoxDecode.h"
+#include "support/pull_sample.h"
 #include "test_utils.h"
 
 #include <nlohmann/json.hpp>
@@ -3141,12 +3142,14 @@ simaai::neat::Sample run_preproc_probe_sample_local(const cv::Mat& img_bgr,
   run_opt.output_memory = simaai::neat::OutputMemory::Owned;
   run_opt.queue_depth = 1;
   auto run = p.build(std::vector<cv::Mat>{img_bgr}, run_opt);
-  require(run.push(std::vector<cv::Mat>{img_bgr}), "preproc_probe: push failed");
-  simaai::neat::Sample outs = run.pull_samples(default_model_run_timeout_ms());
-  require(outs.size() == 1U, "preproc_probe: expected exactly 1 output sample");
-  simaai::neat::Sample out = outs.front();
+  require(
+      run.push(simaai::neat::TensorList{simaai::neat::Tensor::from_cv_mat(
+          img_bgr, simaai::neat::ImageSpec::PixelFormat::BGR, simaai::neat::TensorMemory::CPU)}),
+      "preproc_probe: push failed");
+  auto out = sima_test::pull_sample(run, default_model_run_timeout_ms());
+  require(out.has_value(), "preproc_probe: expected an output sample");
   run.close();
-  return out;
+  return std::move(*out);
 }
 
 PreprocOpenCvParityResult run_preproc_vs_opencv_parity_once_local(const cv::Mat& img_bgr) {
@@ -4307,19 +4310,17 @@ simaai::neat::Sample run_standalone_boxdecode_sample_local(const simaai::neat::S
     require(static_cast<bool>(runner), "postrun_boxdecode: runner build failed");
     require(runner.push(simaai::neat::Sample{stage_input}),
             "postrun_boxdecode: runner push failed");
-    simaai::neat::Sample outs;
+    std::optional<simaai::neat::Sample> output;
     try {
-      outs = runner.pull_samples(pull_timeout_ms);
+      output = sima_test::pull_sample(runner, pull_timeout_ms);
     } catch (const std::exception& ex) {
       throw std::runtime_error("postrun_boxdecode attempt=" + std::to_string(attempt) +
                                ": pull failed: " + ex.what() + "\nlast-error:\n" +
                                runner.last_error());
     }
-    require(outs.size() == 1U, "postrun_boxdecode attempt=" + std::to_string(attempt) +
-                                   ": expected exactly 1 sample, got " +
-                                   std::to_string(outs.size()) + "\nlast-error:\n" +
-                                   runner.last_error());
-    return outs.front();
+    require(output.has_value(), "postrun_boxdecode attempt=" + std::to_string(attempt) +
+                                    ": expected a sample\nlast-error:\n" + runner.last_error());
+    return std::move(*output);
   };
 
   try {
