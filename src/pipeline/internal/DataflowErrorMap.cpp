@@ -63,7 +63,8 @@ Load load_of(const df::Error& e) noexcept {
 //                    DataflowRun.cpp, settle), or a lost device.
 //   Internal         origins Runner, Kernels: infra.accelerator_execution_failed.
 //   Origin Codecs (the camera's decoder): a JPEG it refuses (its chroma, its sampling:
-//                    dataflow_jpeg_refusal): misconfig.media_format; Internal, and InvalidArgument
+//                    dataflow_jpeg_refusal), a stream it makes no picture of
+//                    (dataflow_no_picture): misconfig.media_format; Internal, and InvalidArgument
 //                    while the Run runs: codec.decode_failed, or codec.encode_failed of a video
 //                    sender; ResourceExhausted (no channel or codec memory):
 //                    resource.device_memory_exhausted; Unsupported (a size change) as above.
@@ -74,6 +75,10 @@ DataflowErrorMapping row(const df::Error& e) noexcept {
   if (e.origin == df::Origin::Codecs) {
     if (dataflow_jpeg_refusal(e)) {
       return {PullStatus::Error, error_codes::kMediaFormat, true, false, ""};
+    }
+    if (dataflow_no_picture(e)) {
+      return {PullStatus::Error, error_codes::kMediaFormat, true, false,
+              "Set the camera to progressive video."};
     }
     if (e.code == df::ErrorCode::Internal ||
         (e.code == df::ErrorCode::InvalidArgument && e.phase == df::Phase::Process)) {
@@ -166,6 +171,11 @@ bool dataflow_jpeg_refusal(const df::Error& error) noexcept {
   const std::string_view text = error.message;
   return text.starts_with("DecodeOp: this JPEG is not carried") ||
          text.starts_with("DecodeOp: the JPEG's chroma");
+}
+
+bool dataflow_no_picture(const df::Error& error) noexcept {
+  return error.origin == df::Origin::Codecs && error.message != nullptr &&
+         std::string_view(error.message).starts_with("DecodeOp: the decoder made no picture");
 }
 
 DataflowErrorMapping map_dataflow_error(const df::Error& error) noexcept {

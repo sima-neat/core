@@ -1116,7 +1116,8 @@ PullStatus dataflow_camera_pull_failure(const simaai::dataflow::Error& error, st
   }
   if (error.origin == simaai::dataflow::Origin::Codecs &&
       error.code == simaai::dataflow::ErrorCode::Unsupported &&
-      !pipeline_internal::dataflow_jpeg_refusal(error)) {
+      !pipeline_internal::dataflow_jpeg_refusal(error) &&
+      !pipeline_internal::dataflow_no_picture(error)) {
     return size_changed(width, height, where, resized, out);
   }
   return set(mapping.code, pipeline_internal::dataflow_error_text(error, where), mapping.hint);
@@ -1320,18 +1321,40 @@ bool dataflow_camera_end_stops_run(bool graph_run, PullStatus end) {
   return !graph_run && (end == PullStatus::Closed || end == PullStatus::Error);
 }
 
-DataflowCameraConfig::Codec dataflow_camera_codec(std::span<const DataflowCameraCodec> cameras,
+const DataflowCameraCodec* dataflow_failed_camera(std::span<const DataflowCameraCodec> cameras,
                                                   std::uint32_t camera,
                                                   const simaai::dataflow::Error& error) noexcept {
   if (camera < cameras.size()) {
-    return cameras[camera].codec;
+    return &cameras[camera];
   }
   for (const DataflowCameraCodec& c : cameras) {
     if (error.op == c.source || error.op == c.decoder) {
-      return c.codec;
+      return &c;
     }
   }
-  return cameras.empty() ? DataflowCameraConfig::Codec::H264 : cameras.front().codec;
+  return cameras.empty() ? nullptr : &cameras.front();
+}
+
+DataflowCameraConfig::Codec dataflow_camera_codec(std::span<const DataflowCameraCodec> cameras,
+                                                  std::uint32_t camera,
+                                                  const simaai::dataflow::Error& error) noexcept {
+  const DataflowCameraCodec* const failed = dataflow_failed_camera(cameras, camera, error);
+  return failed ? failed->codec : DataflowCameraConfig::Codec::H264;
+}
+
+PullStatus dataflow_file_without_picture(const DataflowCameraCodec& file, const std::string& where,
+                                         PullError& out) {
+  return pull_error(
+      error_codes::kMediaFormat,
+      where + ": node " + file.file +
+          (file.frames_only ? ": the decoder made no picture of its video."
+                            : ": its video is interlaced, and the decoder takes progressive video "
+                              "only."),
+      file.frames_only ? "Encode the file again: ffmpeg -i input -c:v libx264 -pix_fmt yuv420p "
+                         "output.mp4"
+                       : "Encode the file again: ffmpeg -i input -vf yadif -c:v libx264 -pix_fmt "
+                         "yuv420p output.mp4",
+      out);
 }
 
 PullStatus dataflow_camera_end(DataflowCameraEnd& end, std::uint32_t width, std::uint32_t height,

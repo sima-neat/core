@@ -5,6 +5,8 @@
 //                     of one camera; the camera's own Output beside them
 //   a Combine         ByFrame and ByPts of two branches of the camera: a frame with itself, and the
 //                     Bundle's own times, number, name and counts are its first field's
+//   B-frames          a camera that sends pictures before those that are shown first: every picture
+//                     in a Combine, one after the other, and a match with a second such camera
 //   nobody pulls      a match whose Output is full does not hold the camera, and stop() ends a pull
 //   the times         an item on another clock is refused before the first frame came
 //   what a pull says  the silent branch by its name; the branch whose end ended the match
@@ -47,6 +49,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <iterator>
@@ -279,6 +282,89 @@ void a_combine(CombinePolicy policy) {
     before = bundle.pts_ns;
   }
   require(before < 3'600'000'000'000, "the video's time: " + std::to_string(before));
+}
+
+// tests/assets/video/b_frames.h264 again and again, 20 pictures a second: each GOP is the pictures
+// 0 2 1 4 3 6 5 8 7, one slice each.
+void film_of_b_frames(t::ScriptStream& stream) {
+  std::ifstream file(sima_test::test_shared_asset_path("tests/assets/video/b_frames.h264"),
+                     std::ios::binary);
+  const std::string bytes{std::istreambuf_iterator<char>(file), {}};
+  const std::string start("\0\0\1", 3);
+  std::vector<std::string> nals;
+  for (std::size_t at = bytes.find(start); at != std::string::npos;) {
+    const std::size_t next = bytes.find(start, at + 3U);
+    std::string nal = bytes.substr(at + 3U, next == std::string::npos ? next : next - at - 3U);
+    nal.erase(nal.find_last_not_of('\0') + 1U); // the next start code's first zero
+    nals.push_back(std::move(nal));
+    at = next;
+  }
+  std::uint32_t packets = 0;
+  std::uint32_t pictures = 0;
+  while (!nals.empty()) {
+    for (const std::string& nal : nals) {
+      const int type = nal[0] & 0x1f;
+      const bool slice = type == 1 || type == 5;
+      const std::uint32_t k = pictures % 9U;
+      const std::uint32_t shown = pictures - k + (k == 0U ? 0U : k % 2U == 1U ? k + 1U : k - 1U);
+      const std::string packet = "\x80" + std::string(1, slice ? '\xe0' : '\x60') +
+                                 big_endian(++packets & 0xffffU, 2) + big_endian(shown * 4500U, 4) +
+                                 big_endian(7U, 4) + nal;
+      if (!stream.send(std::string("$\0", 2) +
+                       big_endian(static_cast<std::uint32_t>(packet.size()), 2) + packet)) {
+        return;
+      }
+      if (slice) {
+        ++pictures;
+        if (!stream.sleep(50ms)) {
+          return;
+        }
+      }
+    }
+  }
+}
+
+void b_frames() {
+  const std::string media =
+      "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1\r\n";
+  t::ScriptServer server(camera_that(film_of_b_frames, media));
+  t::ScriptServer second(camera_that(film_of_b_frames, media));
+  const Graph source = camera(server.url("/camera"), 0, RtspCodec::H264);
+  const auto left = nodes::Output("left");
+  const auto right = nodes::Output("right");
+  const auto pair = nodes::Output("pair", {.combine_policy = CombinePolicy::ByFrame});
+  const auto frames = nodes::Output("frames");
+  const auto others = nodes::Output("others");
+  const auto scene = nodes::Output("scene", {.match_within = kLimit});
+  Graph app;
+  app.connect(source, left).connect(source, right).connect(left, pair).connect(right, pair);
+  app.connect(source, frames).connect(frames, scene);
+  app.connect(camera(second.url("/camera"), 0, RtspCodec::H264), others).connect(others, scene);
+  Run run = app.build();
+  std::int64_t id = -1;
+  std::int64_t pts = -1;
+  for (int k = 0; k < 30; ++k) { // more than three GOPs
+    Sample bundle;
+    PullError error;
+    require(run.pull("pair", static_cast<int>(kSoon / 1ms), bundle, &error) == PullStatus::Ok,
+            error.message);
+    require(k == 0 || (bundle.frame_id == id + 1 && bundle.pts_ns > pts),
+            "every picture: frame " + std::to_string(bundle.frame_id) + " at " +
+                std::to_string(bundle.pts_ns) + " behind " + std::to_string(id) + " at " +
+                std::to_string(pts));
+    id = bundle.frame_id;
+    pts = bundle.pts_ns;
+  }
+  std::int64_t before = 0;
+  for (int k = 0; k < 10; ++k) {
+    const Result<TensorList> matched = run.pull("scene", kSoon);
+    require(matched.ok(), matched.error().message);
+    const std::int64_t at = captured(matched["frames"]);
+    require(at > before && std::abs(captured(matched["others"]) - at) <=
+                               std::chrono::nanoseconds(kLimit).count(),
+            "the next picture, with one of the other camera");
+    before = at;
+  }
 }
 
 void nobody_pulls() {
@@ -736,6 +822,7 @@ RUN_BACKEND_TEST(
       what_meets();
       a_combine(CombinePolicy::ByFrame);
       a_combine(CombinePolicy::ByPts);
+      b_frames();
       nobody_pulls();
       a_silent_camera();
       a_camera_that_ends();

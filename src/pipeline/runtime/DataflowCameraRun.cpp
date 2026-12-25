@@ -1204,7 +1204,8 @@ struct ComponentPlan {
     } else {
       frames_out.push_back(*source_out);
     }
-    run->cameras.push_back({camera.codec, source_index, decoder_index, camera.bus});
+    run->cameras.push_back({camera.codec, source_index, decoder_index, camera.bus,
+                            camera.file ? camera.source_text : std::string(), sets.frames_only});
     if (k == 0U) {
       run->source = source_index;
       run->decoder = decoder_index;

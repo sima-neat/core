@@ -4046,7 +4046,7 @@ install(
   DIRECTORY "${CMAKE_SOURCE_DIR}/tests/assets/video/"
   DESTINATION share/sima-neat/test-assets/tests/assets/video
   COMPONENT extras
-  FILES_MATCHING PATTERN "*.mp4"
+  FILES_MATCHING PATTERN "*.mp4" PATTERN "*.h264"
 )
 install(
   DIRECTORY "${CMAKE_SOURCE_DIR}/tests/assets/ssd-contract/"

@@ -2231,6 +2231,11 @@ RUN_TEST(
             "DecodeOp: this JPEG is not carried: use baseline 8-bit 4:2:0 (Y 2x2, Cb 1x1, Cr 1x1) "
             "or 4:2:2 (Y 2x1, Cb 1x1, Cr 1x1)");
         sampling.origin = rt::Origin::Codecs;
+        rt::Error interlaced = rt::make_error(
+            rt::ErrorCode::Unsupported, rt::Phase::Process,
+            "DecodeOp: the decoder made no picture of the stream: is it interlaced? Only "
+            "progressive video is decoded");
+        interlaced.origin = rt::Origin::Codecs;
         const Row rows[] = {
             {"a silent camera", m::make_fault_error(m::Fault::Silence, rt::Phase::Process),
              PullStatus::Error, error_codes::kRtspConnectionFailed,
@@ -2276,6 +2281,10 @@ RUN_TEST(
              "Run::pull: DecodeOp: the JPEG's chroma is not Options::chroma", Codec::Jpeg},
             {"a JPEG not carried", sampling, PullStatus::Error, error_codes::kMediaFormat,
              "Run::pull: DecodeOp: this JPEG is not carried", Codec::Jpeg},
+            {"an interlaced camera", interlaced, PullStatus::Error, error_codes::kMediaFormat,
+             "is it interlaced? Only progressive video is decoded (Dataflow backend)\nHint: Set "
+             "the "
+             "camera to progressive video."},
         };
         for (const Row& row : rows) {
           PullError out;

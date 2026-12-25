@@ -51,6 +51,10 @@ DataflowErrorMapping map_dataflow_error(const df::Error& error) noexcept;
 // phase and its static text: the runtime gives the two no code of their own.
 bool dataflow_jpeg_refusal(const df::Error& error) noexcept;
 
+// Whether `error` is the decoder's that it made no picture of a whole stream (soc::DecodeOp: an
+// interlaced one), read as dataflow_jpeg_refusal reads its own: misconfig.media_format too.
+bool dataflow_no_picture(const df::Error& error) noexcept;
+
 // The `detail` of an error that memory for a Run's slots does not suffice: `queues`, the graph's
 // Queue nodes, whose items those slots hold as well. Empty for another error and without a Queue.
 std::string dataflow_queue_note(const df::Error& error, std::string_view queues);

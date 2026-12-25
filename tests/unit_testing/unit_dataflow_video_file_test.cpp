@@ -4,7 +4,7 @@
 //   films        every picture once, in display order, each Sample's fields the same on both
 //                backends, then the end of the stream; also of a fragmented file, one with audio
 //                and two videos, one whose parameter sets are in the stream, one that is cut off
-//                and one that is interlaced
+//                and one that is marked as if it were interlaced
 //   slow         a program slower than the film gets every picture
 //   outputs      two Outputs, one of them OutputOptions::Latest(): its last picture is the film's
 //   combined     a Combine ByFrame and ByPts of two branches: every picture with itself; with
@@ -12,8 +12,8 @@
 //                SIMA_YOLO_TAR)
 //   together     four films at once in one process
 //   ends         a Run closed, stopped or dropped at any time, its Graph built again
-//   dataflow     what Dataflow says of a film whose size changes, of one whose reading fails (the
-//                film beside it goes on) and of a file it refuses
+//   dataflow     what Dataflow says of a film whose size changes, of one whose reading fails and
+//                of one that is interlaced (the film beside them goes on) and of a file it refuses
 //
 // The films are tests/assets/video (make_films.py): each picture shows its own number.
 
@@ -116,14 +116,17 @@ void every_picture(Run& run, const std::string& output, int count, int first = 0
 }
 
 // What a Sample says of its picture. Its stream is the decoder's name, whose last number counts the
-// process's builds.
+// process's builds. Its tensor's own time is not in it: only Dataflow gives one, the time in the
+// film.
 std::string facts(const Sample& sample) {
   const Tensor& frame = frame_of(sample);
-  const Stamp& stamp = frame.stamp();
+  if (sima_test::on_dataflow()) {
+    const TimePoint& time = frame.stamp().source_time;
+    require(time.ns == sample.pts_ns && time.clock == ClockId::SensorLocal, "the time in the film");
+  }
   return std::to_string(number_of(sample)) + ": pts " + std::to_string(sample.pts_ns) + " for " +
-         std::to_string(sample.duration_ns) + ", time " + std::to_string(stamp.source_time.ns) +
-         " on clock " + sima_test::text(stamp.source_time.clock) + ", frame " +
-         std::to_string(sample.frame_id) + " of '" +
+         std::to_string(sample.duration_ns) + ", frame " + std::to_string(sample.frame_id) +
+         " of '" +
          sample.stream_id.substr(0, sample.stream_id.find_last_not_of("0123456789") + 1U) + "', " +
          std::to_string(frame.width()) + "x" + std::to_string(frame.height()) + " " +
          sample.media_type + " " + sample.payload_tag;
@@ -138,7 +141,8 @@ void films(sima_test::Reference& reference) {
   for (const auto& [name, track, first] :
        {Film{"numbers.mp4", 0, 0}, Film{"fragmented.mp4", 0, 0},
         Film{"audio_two_videos.mp4", 0, 100}, Film{"audio_two_videos.mp4", 1, 0},
-        Film{"sets_in_band.mp4", 0, 0}, Film{"cut.mp4", 0, 0}, Film{"interlaced.mp4", 0, 0}}) {
+        Film{"sets_in_band.mp4", 0, 0}, Film{"cut.mp4", 0, 0},
+        Film{"marked_interlaced.mp4", 0, 0}}) {
     const std::string key = std::string(name) + " " + std::to_string(track);
     Run run = played(name, track).build();
     int at = 0;
@@ -305,6 +309,19 @@ void dataflow_says() {
           std::to_string(next) + " pictures, then " + error.code + ": " + error.message);
   require_contains(error.message, "access unit 8 has ", "why the reading failed");
   every_picture(both, "numbers", kPictures);
+  // The decoder makes no picture of an interlaced film, which its header does not tell apart.
+  Graph interlaced;
+  interlaced.connect(film("interlaced.mp4"), nodes::Output("interlaced"));
+  interlaced.connect(film("numbers.mp4"), nodes::Output("numbers"));
+  Run two = interlaced.build();
+  status = two.pull("interlaced", kSoon, sample, &error);
+  require(status == PullStatus::Error && error.code == error_codes::kMediaFormat, error.message);
+  require_contains(error.message,
+                   "interlaced.mp4': its video is interlaced, and the decoder takes "
+                   "progressive video only",
+                   "why there is no picture");
+  require_contains(error.message, "ffmpeg -i input -vf yadif", "and what to do");
+  every_picture(two, "numbers", kPictures);
   require_neat_error([] { (void)played("h265.mp4").build(); }, error_codes::kMediaFormat,
                      "the file's video is hevc, and VideoInputGroup decodes H.264");
   require_neat_error([] { (void)played("missing.mp4").build(); }, error_codes::kFileNotFound,

@@ -694,7 +694,20 @@ struct DataflowCameraCodec {
   std::uint32_t source = 0;
   std::uint32_t decoder = 0;
   DataflowCameraConfig::Bus bus = DataflowCameraConfig::Bus::Rtsp; ///< its source's
+  std::string file = {};   ///< a file's node as a text names it; empty: a camera
+  bool frames_only = true; ///< a file's: its header rules out interlaced video
 };
+
+// What a pull returns when the decoder made no picture of a file (dataflow_no_picture):
+// misconfig.media_format, naming the file and what to do.
+PullStatus dataflow_file_without_picture(const DataflowCameraCodec& file, const std::string& where,
+                                         PullError& out);
+
+// The camera a failed pull names: `camera` (the component's camera the Fetch takes) when it is one
+// of `cameras`, else the one whose source or decoder `error` names, else the first; null: none.
+const DataflowCameraCodec* dataflow_failed_camera(std::span<const DataflowCameraCodec> cameras,
+                                                  std::uint32_t camera,
+                                                  const simaai::dataflow::Error& error) noexcept;
 
 // The codec of the camera a failed pull names (the `codec` of dataflow_camera_pull_failure and
 // dataflow_camera_end): `camera` (the component's camera the Fetch takes) when it is one of

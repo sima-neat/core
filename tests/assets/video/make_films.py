@@ -66,6 +66,12 @@ def main() -> None:
     without_header_sets("sets_in_band.mp4")
     encode("ten_bit.mp4", "-pix_fmt", "yuv420p10le", count=8)
     encode("interlaced.mp4", "-flags", "+ildct+ilme", count=24, height=480)
+    # Its header allows interlaced pictures, and each one is a whole frame.
+    encode("marked_interlaced.mp4", "-x264-params", X264[-1] + ":fake-interlaced=1", count=24,
+           height=480)
+    # A camera's stream, no film: each picture one slice, in the order I0 P2 B1 P4 B3 P6 B5 P8 B7.
+    encode("b_frames.h264", "-x264-params", "keyint=9:min-keyint=9:scenecut=0:bframes=1:b-adapt=0:"
+           "slices=1", "-f", "h264", count=18, width=160, height=120)
     # The last picture is noise, larger than the decoder's bound for one unit of this size.
     noise = random.Random(1).randbytes(128 * 128 * 3 // 2)
     ffmpeg("-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "128x128", "-r", RATE, "-i", "-", "-c:v",

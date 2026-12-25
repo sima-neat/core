@@ -2221,6 +2221,10 @@ private:
   // the camera it is about, or kMerged.
   PullStatus camera_failure(const DataflowCameraRun& camera, const df::Error& error,
                             std::uint32_t of, const std::string& where, PullError& failed) const {
+    const DataflowCameraCodec* const one = dataflow_failed_camera(camera.cameras, of, error);
+    if (one && !one->file.empty() && pipeline_internal::dataflow_no_picture(error)) {
+      return dataflow_file_without_picture(*one, where, failed);
+    }
     const DataflowDecodedFrame& frame = dataflow_camera_layout(camera, of);
     return dataflow_camera_pull_failure(
         error, frame.width, frame.height, dataflow_camera_codec(camera.cameras, of, error),
