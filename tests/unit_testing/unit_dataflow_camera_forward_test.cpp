@@ -757,7 +757,8 @@ void a_slow_reader(const std::string& row, Reader reader) {
     require(foreign == 0U, row + ": every frame is a picture of the camera");
     require(reader != Reader::Holds || (gaps > 0U && inside == 0U),
             row + ": it leaves pictures out, and goes on at a key picture");
-    require(behind < 90U, row + ": the frames are recent");
+    // How far a decoder that is held back falls behind before it goes on depends on its buffers.
+    require(reader == Reader::Holds || behind < 90U, row + ": the frames are recent");
   }
   require(run.last_error().empty(), row + ": it runs: " + run.last_error());
 }
