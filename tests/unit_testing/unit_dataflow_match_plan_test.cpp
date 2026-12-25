@@ -37,6 +37,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <sstream>
 #include <string>
 #include <tuple>
@@ -1186,6 +1187,37 @@ void two_image_rows() {
     text_of = e.what();
   }
   refused(text_of, "640x480 (\"left\") and 1280x720 (\"right\")", "give both the same size");
+
+  // Of ready tensors, the boxes are in the one image size that the build knows: a pushed tensor
+  // that says where its own image lies is refused. The decode behind an image stage reads that
+  // stage's word, and the tensors behind a Model without a decode are in no image.
+  Model::Options ready = boxes;
+  ready.preprocess.kind = InputKind::Tensor;
+  ready.boxdecode_original_width = 1280;
+  ready.boxdecode_original_height = 720;
+  Tensor lies = Tensor::from_vector(std::vector<float>(4), {4}, TensorMemory::CPU);
+  const Tensor silent = lies;
+  lies.semantic.preprocess.emplace().original_width = 1920;
+  const auto check = [](const runtime::DataflowInputConfig& in, const Tensor& tensor) {
+    runtime::DataflowMatchRun::check_geometry(std::span(&tensor, 1U), in, "Run::push");
+  };
+  const auto fixed = plan(behind(alike, ready, nodes::Input("a"), nodes::Input("b")));
+  require(fixed.inputs.size() == 2U, "two Inputs");
+  for (const runtime::DataflowInputConfig& in : fixed.inputs) {
+    check(in, silent);
+    require_neat_error([&] { check(in, lies); }, error_codes::kInputShape,
+                       "model \"alike\", which matches its inputs, places all boxes in the one "
+                       "image size it was built with",
+                       "decode the boxes from the Model's tensors yourself");
+  }
+  Model::Options plain = tensors;
+  plain.preprocess.kind = InputKind::Tensor;
+  for (const auto& config :
+       {plan(behind(alike, plain, nodes::Input("a"), nodes::Input("b"))), same}) {
+    for (const runtime::DataflowInputConfig& in : config.inputs) {
+      check(in, lies);
+    }
+  }
 
   // One camera into both.
   const auto one = camera("cam0");

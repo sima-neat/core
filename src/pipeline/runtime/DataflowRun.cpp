@@ -1446,6 +1446,7 @@ private:
         match->check_item(item, port);
       }
       DataflowMatchRun::check_frame_size(item.tensors.front(), port.config(), item.where);
+      DataflowMatchRun::check_geometry(item.tensors, port.config(), item.where);
     }
     if (port.unplanned()) [[unlikely]] {
       if (port.closed() || stopped_.load(std::memory_order_acquire)) {

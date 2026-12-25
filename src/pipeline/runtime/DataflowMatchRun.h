@@ -124,6 +124,12 @@ struct DataflowMatchRun {
   static void check_frame_size(const Tensor& frame, const DataflowInputConfig& input,
                                const char* where);
 
+  // Refuses tensors that say where their image lies (Semantic::preprocess) in front of a Model that
+  // matches its inputs and decodes boxes: it would map them by the geometry of the build.
+  __attribute__((visibility("default"))) static void
+  check_geometry(std::span<const Tensor> tensors, const DataflowInputConfig& input,
+                 const char* where);
+
   // Why a pull of `match` found nothing in `waited_ms`, from what its branches gave so far.
   std::string timeout_reason(const Fetched& output, int waited_ms) const;
   // The branch whose end ended `match`; null when none has ended.

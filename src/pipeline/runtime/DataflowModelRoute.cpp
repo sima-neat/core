@@ -1977,6 +1977,7 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
   // No image preproc in front: the application states the geometry with the tensors that it pushes
   // (DataflowDecodeGeometry.h).
   const bool pushed_facts = !facts && geometries && !program.frame_independent;
+  route.fixed_decode = !facts && !geometries && !program.frame_independent;
   // The request for such frames, as GStreamer's resolver selects it (its own reading of the facts
   // and its selection; BoxDecodeGeometry.h). A decode that reads no image geometry: its request,
   // for every frame. One of pushed facts: its request, of which each geometry's kernel is a

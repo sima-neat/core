@@ -825,6 +825,24 @@ void DataflowMatchRun::check_frame_size(const Tensor& frame, const DataflowInput
       {}, "resize the frame before the push");
 }
 
+void DataflowMatchRun::check_geometry(std::span<const Tensor> tensors,
+                                      const DataflowInputConfig& input, const char* where) {
+  if (input.fixed_decode.empty() || std::ranges::none_of(tensors, [](const Tensor& tensor) {
+        return tensor.semantic.preprocess.has_value();
+      })) {
+    return;
+  }
+  pipeline_internal::error_util::throw_session_error(
+      error_codes::kInputShape,
+      call_text(where, input.names) +
+          "the tensor says where its image lies (semantic.preprocess), and " +
+          MatchSubject{input.fixed_decode, true}.text() +
+          ", which matches its inputs, places all boxes in the one image size it was built with.",
+      {},
+      "decode the boxes from the Model's tensors yourself, or clear semantic.preprocess if every "
+      "image has that size");
+}
+
 std::string DataflowMatchRun::timeout_reason(const Fetched& output, int waited_ms) const {
   const Match& match = matches[output.match];
   if (match.config->model) {

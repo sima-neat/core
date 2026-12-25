@@ -456,6 +456,9 @@ struct DataflowModelRoute {
   /// decode among those of the Input (DataflowDecodeGeometries). Null on every other route.
   struct PushedDecode;
   std::shared_ptr<const PushedDecode> pushed_decode;
+  /// Its decode maps every frame's boxes by the geometry of the build: no image preproc is in
+  /// front, and none comes with a frame.
+  bool fixed_decode = false;
   /// The compact preprocess facts the route's image preproc publishes with every frame (what
   /// `output.preprocess` is converted from): what a BoxDecode stage behind it reads, as GStreamer's
   /// resolver reads them from each frame's buffer. Unset: no image preproc stage.

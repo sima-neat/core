@@ -236,6 +236,8 @@ struct DataflowInputConfig {
   bool matched_on_ev74 = false;
   /// They prepare its items, which are images of the one size it declares.
   bool matched_images = false;
+  /// One of them, by its name, that decodes boxes and takes no image geometry from its items.
+  std::string fixed_decode;
   /// The video senders it feeds, in the place of everything above.
   std::vector<std::shared_ptr<const DataflowSender>> senders;
   std::optional<ImageColorOptions> colour; ///< of their frames, where a ColorConvert makes them

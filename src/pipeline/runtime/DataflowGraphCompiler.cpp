@@ -2684,6 +2684,9 @@ void fit_matched_input(DataflowRunConfig& config, std::size_t i) {
                        const DataflowMatchConfig::Branch& branch) {
     const DataflowModelRoute::PackedInput& takes = match.model->inputs[branch.item];
     (match.model->ev74_input ? input.matched_on_ev74 : input.matched_on_a65) = true;
+    if (match.model->fixed_decode) {
+      input.fixed_decode = match.name;
+    }
     // A device pool whatever was declared: the kernels read its slots in place.
     input.input.memory_policy = pipeline_internal::legacy_input_memory_policy(
         input.matched_on_ev74 ? pipeline_internal::InputMemoryTarget::Cma
