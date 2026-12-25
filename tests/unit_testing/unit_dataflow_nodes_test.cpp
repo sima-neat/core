@@ -714,6 +714,40 @@ void decode_geometries(sima_test::Reference& ref) {
   }
 }
 
+// More frames wait in front of the decode than the Run keeps geometries for, each of a geometry of
+// its own.
+void decode_waiting() {
+  constexpr int kFrames = 28;
+  const auto heads = [](int f) { return yolo_heads(14 * (f % 20), 1 + f / 20); };
+  Run one = decode_line(false).build();
+  std::vector<std::string> boxes;
+  for (int f = 0; f < kFrames; ++f) {
+    require(one.push("in", stamped(heads(f), f)), "decode waiting: push");
+    boxes.push_back(pull_boxes(one));
+  }
+  one.close();
+  // The decode waits for room behind it, and the frames in a queue in front of it.
+  OutputOptions few;
+  few.max_buffers = 1;
+  RunOptions options;
+  options.queue_depth = 1;
+  QueueOptions queue;
+  queue.max_buffers = kFrames;
+  Run run = line({nodes::Queue(queue),
+                  nodes::SimaBoxDecode(BoxDecodeType::YoloV8, 0.4, 0.5, 20, "", 0, 0, 640, 640)},
+                 {}, few)
+                .build(options);
+  for (int f = 0; f < kFrames; ++f) {
+    require(run.push("in", stamped(heads(f), f)), "decode waiting: push");
+  }
+  for (int f = 0; f < kFrames; ++f) {
+    std::int64_t frame = -1;
+    require(pull_boxes(run, &frame) == boxes[static_cast<std::size_t>(f)] && frame == 100 + f,
+            "decode waiting: frame " + std::to_string(f) + " in the boxes of another geometry");
+  }
+  run.close();
+}
+
 // Heads that do not say what the decode needs, with GStreamer's sentence. Dataflow refuses the
 // push, and the Run goes on.
 void decode_refused() {
@@ -1442,6 +1476,7 @@ int main(int argc, char** argv) {
     row("decode", [&] {
       decode(ref);
       decode_geometries(ref);
+      decode_waiting();
       decode_refused();
       decode_threads();
     });

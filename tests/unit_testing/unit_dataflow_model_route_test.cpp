@@ -631,7 +631,8 @@ void byte_stream(const Route& route, const std::string& archive) {
   };
   const auto stream = [&](const std::vector<std::int8_t>& bytes) {
     const auto count = static_cast<std::int64_t>(bytes.size());
-    Tensor tensor = Tensor::from_vector(bytes, {count}, TensorMemory::MLA);
+    Tensor tensor = Tensor::from_vector(std::vector<std::uint8_t>(bytes.begin(), bytes.end()),
+                                        {count}, TensorMemory::MLA);
     tensor.layout = TensorLayout::Unknown;
     tensor.semantic.byte_stream.emplace();
     return TensorList{tensor};

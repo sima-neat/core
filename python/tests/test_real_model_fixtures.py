@@ -1328,6 +1328,7 @@ def test_yolo_tensor_frames_of_two_inputs_keep_their_image_geometry():
       status, got, _ = run.pull_status("pair", timeout_ms=30000)
       assert status == pyneat.PullStatus.Ok
       assert got.frame_id == number
+      assert got.orig_input_seq == 2 * number  # the first branch's, of the Run's count of pushes
       assert [boxes(field) for field in got.fields] == [alone[left], alone[right]]
   finally:
     run.close()
