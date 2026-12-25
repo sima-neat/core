@@ -196,8 +196,9 @@ GstStateChangeReturn begin_teardown(GstElement* pipeline, bool flush) {
     return GST_STATE_CHANGE_SUCCESS;
   stop_rtsp_reconnect(pipeline);
   if (flush) {
+    // No FLUSH_STOP: it starts the task of a source again whose stream has ended or failed, and an
+    // HTTP source then opens a new connection that the NULL transition cancels.
     gst_element_send_event(pipeline, gst_event_new_flush_start());
-    gst_element_send_event(pipeline, gst_event_new_flush_stop(TRUE));
   }
   return gst_element_set_state(pipeline, GST_STATE_NULL);
 }

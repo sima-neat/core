@@ -72,11 +72,9 @@ namespace simaai::neat {
 // tears down cleanly via stack unwinding — no manual `gst_object_unref` cleanup
 // needed at call sites.
 struct Graph::PreparedSource {
+  std::shared_ptr<pipeline_internal::DiagCtx> diag; // outlives pipeline, as in BuiltState
   pipeline_internal::GstPipelinePtr pipeline;       // PAUSED on return; non-null
   pipeline_internal::GstSinkPtr sink;               // empty if has_sink == false
-  std::shared_ptr<pipeline_internal::DiagCtx> diag; // typed: needed by APIs below;
-                                                    // converts implicitly to
-                                                    // shared_ptr<void> for BuiltState
   RunOptions merged_opt;
   InputStreamOptions stream_opt;
   bool has_sink = false;
@@ -86,9 +84,9 @@ struct Graph::PreparedSource {
 namespace {
 
 struct PreparedSourcePipeline {
-  pipeline_internal::GstPipelinePtr pipeline; // PAUSED on return; non-null
-  pipeline_internal::GstSinkPtr sink;         // empty if has_sink == false
-  std::shared_ptr<pipeline_internal::DiagCtx> diag;
+  std::shared_ptr<pipeline_internal::DiagCtx> diag; // outlives pipeline, as in BuiltState
+  pipeline_internal::GstPipelinePtr pipeline;       // PAUSED on return; non-null
+  pipeline_internal::GstSinkPtr sink;               // empty if has_sink == false
   RunOptions merged_opt;
   InputStreamOptions stream_opt;
   bool has_sink = false;
@@ -962,9 +960,9 @@ PreparedSourcePipeline prepare_source_pipeline_from_nodes(
   set_state_or_throw(pipeline.get(), GST_STATE_PAUSED, where, br.diag, snapshot_wait_override_ms);
 
   return PreparedSourcePipeline{
+      /*diag=*/br.diag,
       /*pipeline=*/std::move(pipeline),
       /*sink=*/std::move(sink),
-      /*diag=*/br.diag,
       /*merged_opt=*/std::move(merged_opt),
       /*stream_opt=*/std::move(stream_opt),
       /*has_sink=*/has_sink,
@@ -986,9 +984,9 @@ Graph::PreparedSource Graph::prepare_source_(RunMode mode, const RunOptions& opt
       /*public_output_contract=*/true, last_pipeline_, where);
 
   return PreparedSource{
+      /*diag=*/std::move(src.diag),
       /*pipeline=*/std::move(src.pipeline),
       /*sink=*/std::move(src.sink),
-      /*diag=*/std::move(src.diag),
       /*merged_opt=*/std::move(src.merged_opt),
       /*stream_opt=*/std::move(src.stream_opt),
       /*has_sink=*/src.has_sink,

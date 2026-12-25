@@ -258,7 +258,8 @@ void streams(sima_test::Reference& reference) {
 }
 
 // How a stream that stops ends: the pictures in front of it, then the last pull's answer.
-std::string ending(const std::string& answer, bool stays) {
+// The camera is asked at most `most` times: closing never opens a connection.
+std::string ending(const std::string& answer, bool stays, std::size_t most) {
   const HttpServer server([&](const Client& client) {
     if (client.send(answer) && stays) {
       client.wait();
@@ -267,6 +268,7 @@ std::string ending(const std::string& answer, bool stays) {
   HttpMjpegDecodedInputOptions o = options(server.url());
   o.timeout_seconds = 2;
   o.retries = 0;
+  std::string how;
   try {
     Run run = shown(o).build();
     Sample sample;
@@ -275,13 +277,16 @@ std::string ending(const std::string& answer, bool stays) {
     while (status == PullStatus::Ok) {
       status = pull(run, "", sample, error);
     }
-    return std::string(status == PullStatus::Closed  ? "Closed "
-                       : status == PullStatus::Error ? "Error "
-                                                     : "Timeout ") +
-           error.code + " " + error.message;
+    how = std::string(status == PullStatus::Closed  ? "Closed "
+                      : status == PullStatus::Error ? "Error "
+                                                    : "Timeout ") +
+          error.code + " " + error.message;
   } catch (const NeatError& e) {
-    return "build: " + e.report().error_code + " " + e.what();
+    how = "build: " + e.report().error_code + " " + e.what();
   }
+  const std::size_t asked = server.requests().size();
+  require(asked <= most, "the camera is asked " + std::to_string(asked) + " times: " + how);
+  return how;
 }
 
 void ends(sima_test::Reference& reference) {
@@ -291,13 +296,15 @@ void ends(sima_test::Reference& reference) {
   }
   std::string sized = whole;
   sized.insert(sized.find("\r\n") + 2, "Content-Length: 1000000\r\n");
-  reference.note("a connection that breaks", ending(sized, false));
-  reference.note("silence", ending(whole, true));
-  reference.note("a last picture cut off", ending(whole + pictures()[8].substr(0, 900), false));
+  // GStreamer's source asks once more after an error, whatever `retries` says; FFmpeg after a 401.
+  const std::size_t kAgain = sima_test::on_dataflow() ? 1 : 2;
+  reference.note("a connection that breaks", ending(sized, false, kAgain));
+  reference.note("silence", ending(whole, true, kAgain));
+  reference.note("a last picture cut off", ending(whole + pictures()[8].substr(0, 900), false, 1));
   reference.note("a login that is asked for",
                  ending("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"cam\"\r\n"
                         "Content-Length: 0\r\nConnection: close\r\n\r\n",
-                        false));
+                        false, 2));
   std::cout << "[OK] ends\n";
 }
 
