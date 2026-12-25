@@ -1,6 +1,6 @@
-// BoxDecode of SSD heads that the test makes, on both backends: every byte of the wire and its
-// tags, compared with GStreamer's record (support/backend_selection.h). No device: the decodes run
-// on the A65, and the models are packages without a program for the MLA. Rows:
+// BoxDecode of SSD and SuperPoint heads that the test makes, on both backends: every byte of the
+// wire and its tags, compared with GStreamer's record (support/backend_selection.h). No device: the
+// decodes run on the A65, and the models are packages without a program for the MLA. Rows:
 //   nodes   SimaBoxDecode as a step of its own, of FP32 heads, each frame's image of its own size
 //   models  stages::Postprocess and stages::BoxDecode of a model whose heads are INT8 in the MLA's
 //           channel blocks, given as stages::Infer gives them: views of one buffer
@@ -11,6 +11,7 @@
 #include "model_archive_fixture_utils.h"
 #include "neat/nodes.h"
 #include "nodes/sima/SimaBoxDecode.h"
+#include "pipeline/FeatureTypes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/StageRun.h"
 #include "support/backend_selection.h"
@@ -50,6 +51,7 @@ struct Family {
   int classes = 0;          ///< of one anchor or cell
   bool softmax = false;     ///< else a sigmoid of each class
   BoxDecodeOptions decode{BoxDecodeType::Ssd};
+  bool none = false; ///< the last class says "nothing here", which the others are weighed against
 };
 
 // An SSD of 91 classes: SSD-MobileNet v1 and v2, or TorchVision's SSDlite (`lite`).
@@ -67,8 +69,33 @@ Family ssd(bool lite) {
   return family;
 }
 
+// SuperPoint, profile A65V1: 64 pixels and "none" per cell, and a descriptor of 256 values.
+Family superpoint(const char* name, TensorDType descriptors, SuperPointOutputFormat wire) {
+  Family family{name,
+                160,
+                120,
+                1,
+                {{15, 20, 65}, {15, 20, 256}},
+                {true, false},
+                65,
+                true,
+                BoxDecodeOptions{BoxDecodeType::SuperPoint},
+                true};
+  family.decode.superpoint.profile = SuperPointProfile::A65V1;
+  family.decode.superpoint.descriptor_output_dtype = descriptors;
+  family.decode.superpoint.output_format = wire;
+  return family;
+}
+
 std::vector<Family> families() {
-  std::vector<Family> all{ssd(false), ssd(true)};
+  using Wire = SuperPointOutputFormat;
+  std::vector<Family> all{
+      ssd(false),
+      ssd(true),
+      superpoint("superpoint fp32", TensorDType::Float32, Wire::FeaturePointsV1),
+      superpoint("superpoint bf16", TensorDType::BFloat16, Wire::FeaturePointsV1),
+      superpoint("superpoint int8", TensorDType::Int8, Wire::FeaturePointsV1),
+      superpoint("superpoint legacy", TensorDType::Int8, Wire::LegacyA65InterleavedV0)};
   for (Family& family : all) {
     family.decode.detection_threshold = 0.5;
     family.decode.top_k = kTopK;
@@ -76,8 +103,8 @@ std::vector<Family> families() {
   return all;
 }
 
-// The head values of case `c`. A score of 0 is 0.5 after a sigmoid, and two equal ones far above
-// the rest are 0.5 each after a softmax: the threshold.
+// The head values of case `c`. A score of 0 is 0.5 after a sigmoid, and against a "nothing here" of
+// 0; two equal ones far above the rest are 0.5 each after a softmax: the threshold.
 struct Values {
   enum Kind { Few, None, Many, Ties, AtThreshold, NotFinite, kKinds };
 
@@ -135,6 +162,9 @@ TensorList float_heads(const Family& family, int c) {
     const auto classes = static_cast<std::size_t>(family.classes);
     for (std::size_t i = 0; family.scores[h] && i < values.size(); i += classes) {
       make.scores(&values[i], classes, family.softmax);
+      if (family.none) {
+        values[i + classes - 1U] = 0.0F;
+      }
     }
     for (std::size_t i = 0; !family.scores[h] && i < values.size(); ++i) {
       values[i] = make.any(make.one_in(50) ? 40.0F : 3.0F);
@@ -155,6 +185,9 @@ std::uint32_t compare(const std::string& at, const Tensor& t, Reference& ref) {
                 (t.semantic.feature ? " feature " + t.semantic.feature->format : ""));
   ref.equal(at + ".facts", sima_test::facts(t));
   ref.equal(at + ".wire", sima_test::bytes_digest(wire));
+  if (t.semantic.feature) {
+    return static_cast<std::uint32_t>(decode_superpoint_tensor(t).scores.shape.at(0));
+  }
   std::uint32_t n = 0;
   std::memcpy(&n, wire.data(), sizeof n);
   return n;
@@ -193,6 +226,7 @@ void nodes_row(Reference& ref) {
       }
       require(s.frame_id == 100 + c, at + ": another frame's boxes");
       ref.equal(at + ".tag", s.payload_tag);
+      tag_feature_format_in_sample(s); // as a strict pull does
       counts.push_back(compare(at, tensors_from_sample(s, true).at(0), ref));
     }
     run.close();
@@ -310,10 +344,13 @@ TensorList mla_heads(const Family& family, int c) {
   const auto kind = make.kind;
   std::vector<std::int8_t> bytes;
   for (std::size_t h = 0; h < family.heads.size(); ++h) {
+    const std::int64_t row = in_blocks(family.heads[h]) / family.heads[h][0];
     for (std::int64_t i = 0; i < in_blocks(family.heads[h]); ++i) {
       const auto any = static_cast<int>(make.random() % 256U) - 128;
       const bool high = kind != Values::None && make.one_in(kind == Values::Many ? 50 : 8000);
-      const int score = !high                         ? any / 4 - 90
+      const bool none = family.none && i % row >= row / 80 * 64; // its channel's block, the last
+      const int score = none                          ? 60
+                        : !high                       ? any / 4 - 90
                         : kind == Values::AtThreshold ? 60 // 0: this scale's zero point
                         : kind == Values::Ties        ? 80
                                                       : 60 + (any + 128) / 4;
@@ -349,7 +386,12 @@ void models_row(Reference& ref) {
     options.preprocess.resize.mode = ResizeMode::Stretch;
     options.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
     options.decode_type = family.decode.decode_type;
-    options.num_classes = family.classes;
+    options.superpoint = family.decode.superpoint;
+    if (family.channels == 1) {
+      options.preprocess.color_convert.output_format = PreprocessColorFormat::GRAY8;
+    } else {
+      options.num_classes = family.classes;
+    }
     options.score_threshold = static_cast<float>(family.decode.detection_threshold);
     options.nms_iou_threshold = static_cast<float>(family.decode.nms_iou_threshold);
     options.top_k = kTopK;

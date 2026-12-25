@@ -1292,7 +1292,7 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   simaneat_add_backend_pair(unit_run_backend_differential_test)
 endif()
 
-# SSD decodes of heads that the test makes, on both backends; on the A65 alone.
+# SSD and SuperPoint decodes of heads that the test makes, on both backends; on the A65 alone.
 if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_decode_families_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   simaneat_backend_pair_args(unit_dataflow_decode_families_test _pair_args)

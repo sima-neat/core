@@ -55,6 +55,7 @@
 #include "nodes/io/Input.h"
 #include "nodes/sima/Preproc.h"
 #include "pipeline/ErrorCodes.h"
+#include "pipeline/FeatureTypes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/GraphOptions.h"
 #include "pipeline/NeatError.h"
@@ -852,11 +853,20 @@ void boxdecode(const Yolo& y) {
             r.output_format = "BBOX_SEGMENTATION";
           }),
           "the decode family yolo26_v1/segmentation with its wire tag BBOX_SEGMENTATION");
+  for (const char* wire : {kFeatureFormatPointsV1, kFeatureFormatLegacyA65V0}) {
+    accepts(decode([wire](si::StageStaticSpec&, si::KernelStageRecipe& r) {
+              r.boxdecode_program->profile = "a65_v1";
+              r.boxdecode_program->task = "features";
+              r.output_format = wire;
+            }),
+            std::string("the decode family a65_v1/features with its wire tag ") + wire);
+  }
   declines(decode([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
              r.output_format = "BBOX_UNKNOWN";
            }),
            "it publishes another wire than BBOX, BBOX_POSE, BBOX_SEGMENTATION, "
-           "BBOX_SEGMENTATION_POSE, BBOX_OBB_V1 or FEATURE_POINTS_V1 ('BBOX_UNKNOWN')",
+           "BBOX_SEGMENTATION_POSE, BBOX_OBB_V1, FEATURE_POINTS_V1 or "
+           "FEATURE_POINTS_LEGACY_A65_V0 ('BBOX_UNKNOWN')",
            "a wire tag outside the box family");
   for (const char* profile :
        {"ssd_v1", "yolov5_v1", "yolov6_v1", "yolov7_v1", "yolox_seg_pose_v1"}) {

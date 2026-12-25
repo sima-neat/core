@@ -1845,11 +1845,17 @@ struct CarriedDecode {
   std::string_view profile, task;
 };
 constexpr CarriedDecode kCarriedDecodes[] = {
-    {"yolo_dfl_v1", "detection"},       {"yolo_dfl_obb_v1", "detection"},
-    {"yolo26_obb_v1", "detection"},     {"yolo26_v1", "detection"},
-    {"yolox_v1", "detection"},          {"yolo26_v1", "pose"},
-    {"yolo26_v1", "segmentation"},      {"detr_v1", "detection"},
-    {"ssd_multiclass_v1", "detection"}, {"magicleap_demo_v1", "features"},
+    {"yolo_dfl_v1", "detection"},
+    {"yolo_dfl_obb_v1", "detection"},
+    {"yolo26_obb_v1", "detection"},
+    {"yolo26_v1", "detection"},
+    {"yolox_v1", "detection"},
+    {"yolo26_v1", "pose"},
+    {"yolo26_v1", "segmentation"},
+    {"detr_v1", "detection"},
+    {"ssd_multiclass_v1", "detection"},
+    {"magicleap_demo_v1", "features"},
+    {"a65_v1", "features"},
 };
 
 bool carried_decode(std::string_view profile, std::string_view task) {
@@ -1943,16 +1949,18 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
     return "it decodes profile '" + program.profile + "', task '" + program.task +
            "': the BoxDecode stage runs the decode families " + carried_decodes_text() + " only";
   }
-  // SuperPoint's decode publishes feature points (Semantic::feature on a strict pull, as
-  // GStreamer's).
+  // SuperPoint's decode publishes feature points in either of its two wires (Semantic::feature on
+  // a strict pull, as GStreamer's).
   // The box family (BBOX, BBOX_POSE, BBOX_SEGMENTATION, BBOX_SEGMENTATION_POSE: the tag the
   // recipe's wire format names, contracts::boxdecode_output_format) is published as the recipe
   // states it.
-  const bool features = recipe.output_format == kFeatureFormatPointsV1;
+  const bool features = recipe.output_format == kFeatureFormatPointsV1 ||
+                        recipe.output_format == kFeatureFormatLegacyA65V0;
   if (!program.write || (!detection_format_is_bbox_family(recipe.output_format) &&
                          recipe.output_format != kDetectionFormatBboxObbV1 && !features)) {
     return "it publishes another wire than BBOX, BBOX_POSE, BBOX_SEGMENTATION, "
-           "BBOX_SEGMENTATION_POSE, BBOX_OBB_V1 or FEATURE_POINTS_V1 ('" +
+           "BBOX_SEGMENTATION_POSE, BBOX_OBB_V1, FEATURE_POINTS_V1 or "
+           "FEATURE_POINTS_LEGACY_A65_V0 ('" +
            recipe.output_format + "')";
   }
   // The decode is the recipe's first member (BoxDecodeProgram::member) when no detess member is
