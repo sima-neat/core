@@ -7,6 +7,8 @@
 #include "builder/OutputSpec.h"
 #include "pipeline/GraphOptions.h"
 
+#include <simaai/scheduler/client/error.h>
+
 #include <optional>
 #include <string>
 #include <vector>
@@ -61,6 +63,9 @@ struct ContractCompileInput {
   // supplies initial geometry; actual frame metadata remains authoritative.
   const CompiledProcessCvuContract* upstream_preprocess = nullptr;
   std::shared_ptr<const internal::ModelFragmentCompileContext> model_fragments;
+  // Borrowed output. A provider returns its failure as text; this keeps the first
+  // structured kernel error (see KernelPreparationError.h).
+  std::optional<::simaai::scheduler::client::Error>* preparation_error = nullptr;
   bool strict = true;
   std::string processcvu_requested_run_target = "AUTO";
   ProcessCvuOptions processcvu;

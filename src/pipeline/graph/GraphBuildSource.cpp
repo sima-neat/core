@@ -1215,6 +1215,8 @@ void append_manifest_diagnostics(BuildResult* dst, const BuildResult& src) {
   dst->manifest_diagnostics.warnings.insert(dst->manifest_diagnostics.warnings.end(),
                                             src.manifest_diagnostics.warnings.begin(),
                                             src.manifest_diagnostics.warnings.end());
+  if (!dst->manifest_diagnostics.preparation_error)
+    dst->manifest_diagnostics.preparation_error = src.manifest_diagnostics.preparation_error;
 }
 
 void append_model_source_paths(BuildResult* dst, const BuildResult& src) {

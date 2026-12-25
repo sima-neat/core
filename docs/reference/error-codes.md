@@ -122,7 +122,7 @@ The same values are available in both language APIs:
 | `misconfig.tensor_dtype_missing` | A tensor contract omits its data type or format. | Declare a supported data type in the upstream tensor contract. |
 | `misconfig.option_out_of_range` | A model, preprocessing, or Node option has an unsupported value. | Use a supported value or range shown by the diagnostic. |
 | `misconfig.kernel_request` | The kernel request violates the operation contract. | Correct the reported tensor specification or parameter before preparing the stage. |
-| `misconfig.kernel_unsupported` | The kernel implementation or execution target does not support the request. | Choose a supported implementation, target, and format with matching runtime and firmware. |
+| `misconfig.kernel_unsupported` | The kernel implementation or execution target does not support the request, or the EV74 firmware does not match the Neat Library. | Choose a supported implementation, target, and format with matching runtime and firmware. If the firmware does not match, see [Troubleshooting](/reference/troubleshooting#firmware-mismatch). |
 
 ## Build failures
 
