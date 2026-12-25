@@ -788,6 +788,12 @@ encode.quality = 80
 graph.add(pyneat.nodes.sima_encode(encode))
 ```
 
+The Dataflow backend runs `SimaEncode` only inside a
+[`groups::VideoSender`](../advanced-concepts/application-design/video_sender.md#dataflow-sender-refusals).
+A graph that reads the encoded frames needs the GStreamer backend: call
+`set_backend(RunBackend::GStreamer)` (Python: `pyneat.set_backend(pyneat.RunBackend.GStreamer)`)
+before the program builds its first `Graph` or constructs its first `Model`.
+
 Resolution is taken from the input frames when encoding starts. The encoder does
 not resize them. Start a new run to encode a different resolution.
 Input dimensions must be positive and even.

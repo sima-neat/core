@@ -4290,7 +4290,11 @@ if (SIMANEAT_DATAFLOW_LINKED)
       rtsp_keyframe_frame_loss_test rtsp_pull_frame_test unit_graph_rtsp_port_range_test
       # Its results go as a GstSample into a pipeline of its own that draws them. A Dataflow Run
       # gives no GstSample; unit_dataflow_boxdecode_route_test compares the boxes on both.
-      core_scheduler_yolov8_render_integration_test)
+      core_scheduler_yolov8_render_integration_test
+      # A sender's ownership of the buffers of GStreamer's pool, and a UdpOutput without a sender. The
+      # Dataflow backend refuses both graphs (unit_dataflow_camera_plan_test for the Motion JPEG
+      # sender, unit_dataflow_endpoints_test for JpegDecode and UdpOutput).
+      unit_video_sender_passthrough_drain_test udp_output_loopback_integration_test)
     if (TARGET ${_gstreamer_only_test} AND TEST ${_gstreamer_only_test})
       target_sources(${_gstreamer_only_test} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/support/select_gstreamer_backend.cpp)

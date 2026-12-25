@@ -729,6 +729,8 @@ encode.quality = 80
 graph.add(pyneat.nodes.sima_encode(encode))
 ```
 
+Dataflow 後端只會在 [`groups::VideoSender`](../advanced-concepts/application-design/video_sender.md#dataflow-sender-refusals) 內執行 `SimaEncode`。讀取編碼後影格的圖需要 GStreamer 後端：請在程式建置第一個 `Graph` 或建構第一個 `Model` 之前呼叫 `set_backend(RunBackend::GStreamer)`（Python：`pyneat.set_backend(pyneat.RunBackend.GStreamer)`）。
+
 編碼開始時會從輸入影格取得解析度。編碼器不會縮放影格；要編碼不同解析度，請開始新的執行。
 輸入尺寸必須為正偶數。
 `nodes::SimaEncode()` 與 `pyneat.nodes.sima_encode()` 使用預設 H.264 設定。

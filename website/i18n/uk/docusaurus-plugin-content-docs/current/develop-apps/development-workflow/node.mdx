@@ -733,6 +733,8 @@ encode.quality = 80
 graph.add(pyneat.nodes.sima_encode(encode))
 ```
 
+Бекенд Dataflow виконує `SimaEncode` лише всередині [`groups::VideoSender`](../advanced-concepts/application-design/video_sender.md#dataflow-sender-refusals). Граф, який читає закодовані кадри, потребує бекенда GStreamer: викличте `set_backend(RunBackend::GStreamer)` (у Python: `pyneat.set_backend(pyneat.RunBackend.GStreamer)`) до того, як програма збере свій перший `Graph` або створить свій перший `Model`.
+
 Роздільність береться з вхідних кадрів на початку кодування. Енкодер їх не масштабує.
 Для кодування іншої роздільності почніть новий запуск.
 Розміри входу мають бути додатними й парними.
