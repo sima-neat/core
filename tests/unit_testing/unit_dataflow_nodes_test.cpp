@@ -1101,6 +1101,17 @@ void every_node() {
   resize.height = 24;
   ResizeOptions bounded = resize;
   bounded.max_input_width = 128;
+
+  InputOptions narrow; // a declared width above its own maximum
+  narrow.payload_type = PayloadType::Image;
+  narrow.format = FormatTag::RGB;
+  narrow.width = 100;
+  narrow.max_width = 64;
+  Tensor image = tensor<std::uint8_t>({48, 64, 3}, 0, [](std::uint32_t) { return 0; });
+  image.semantic.image = ImageSpec{ImageSpec::PixelFormat::RGB, ""};
+  const std::string wide_input = build_error(line({}, narrow), {image});
+  require_contains(wide_input, "input width seed exceeds max_width (100 > 64)", "a narrow Input");
+  ref.equal("mistake.width", wide_input);
   bounded.max_input_height = 96;
   const std::vector<std::pair<const char*, std::function<std::shared_ptr<Node>()>>> all{
       {"Preproc", [] { return nodes::Preproc(); }},

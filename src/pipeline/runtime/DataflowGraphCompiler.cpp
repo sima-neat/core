@@ -35,6 +35,7 @@
 #include "pipeline/internal/ModelRouteOrigin.h"
 #include "pipeline/internal/PublicInputContract.h"
 #include "pipeline/internal/RealtimeLinkOptions.h"
+#include "pipeline/internal/SampleUtil.h"
 #include "pipeline/internal/contract/PluginCompiledContracts.h"
 #include "pipeline/runtime/DataflowCameraGraph.h"
 #include "pipeline/runtime/DataflowMatch.h"
@@ -2974,13 +2975,21 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
         pipeline_internal::resolve_input_memory(input.input, route,
                                                 view.input_allocations[q.inputs[i]])
             .allocation);
+    if (!seed.empty()) {
+      // What GStreamer's build asks of its seed, in its form for this Input: named inputs first.
+      if (const auto& ordered = view.ordered[q.inputs[i]]) {
+        pipeline_internal::validate_ordered_public_input(*ordered, seed);
+      }
+      const TensorList tensors(seed.begin(), seed.end());
+      session_build_validate_seed(
+          route, input.input,
+          view.origin ? sample_from_tensors(tensors)
+                      : pipeline_internal::sample_from_tensors_for_input(tensors, input.input));
+    }
     if (!q.stages.empty() ||
         (sends && (!stages.empty() || input.input.format.tag != FormatTag::NV12))) {
       input.node = !of_model || dataflow_image_node(*view.vertices[stages.front()]);
       input.ordered = view.ordered[q.inputs[i]];
-      if (input.ordered && !seed.empty()) {
-        pipeline_internal::validate_ordered_public_input(*input.ordered, seed);
-      }
       if (!plan_dataflow_input_route(input, route, view.options, seed, why)) {
         if (!input.node || !seed.empty() || !why->code ||
             std::string_view(why->code) != error_codes::kInputShape) {
@@ -3119,6 +3128,8 @@ bool plan_dataflow_input_route(DataflowInputConfig& input, std::vector<std::shar
           return false;
         }
       }
+    } catch (const NeatError&) { // GStreamer's own error for the Node's options
+      throw;
     } catch (const std::exception& error) { // the Node says what the tensor lacks
       *why = {seed.empty() ? error_codes::kPipelineShape : error_codes::kInputShape,
               (seed.empty() ? "a frame as declared by Input " : "the tensor given to Input ") +

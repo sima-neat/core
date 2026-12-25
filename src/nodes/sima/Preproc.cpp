@@ -10,6 +10,7 @@
 #include "model/internal/ModelManagedPreprocEnvelope.h"
 #include "model/internal/ModelPack.h"
 #include "gst/GstHelpers.h"
+#include "pipeline/NeatError.h"
 #include "pipeline/internal/contract/CompiledNodeContract.h"
 #include "pipeline/internal/contract/ContractFacts.h"
 #include "pipeline/internal/EnvUtil.h"
@@ -753,6 +754,8 @@ void Preproc::apply_input_contract(const InputContract& contract, std::string* e
     if (err) {
       err->clear();
     }
+  } catch (const NeatError&) { // an option: it keeps its error code
+    throw;
   } catch (const std::exception& ex) {
     if (err) {
       *err = ex.what();

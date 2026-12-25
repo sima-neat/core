@@ -697,6 +697,12 @@ def test_yolo_mla_group_rejects_image_input_with_byte_stream_contract_message():
 
   assert f"expected {expected_bytes} bytes, got {got_bytes} bytes" in str(exc.value)
 
+  # An image of exactly as many bytes, which says no format, is no byte stream either.
+  exact = pyneat.Tensor.from_numpy(np.zeros((640, 640, 3), dtype=np.uint8), copy=True)
+  assert len(exact.copy_payload_bytes()) == expected_bytes
+  with pytest.raises(pyneat.NeatError, match="inference-only expects"):
+    graph.build([exact])
+
 
 def test_yolo_boxdecode_real_fixture_path_is_runtime_usable(tmp_path):
   image = _decode_rgb_image(_fixture_image_path(Path("tests/images/people.jpg")))
@@ -765,6 +771,30 @@ def test_yolo_model_run_respects_input_format():
     detect(bgr, pyneat.PixelFormat.BGR)
   assert error.value.error_code == "misconfig.media_caps"
   assert "Input tensor is BGR. Preprocessing expects RGB." in str(error.value)
+
+
+@pytest.mark.parametrize("model_format,image_format,name", [
+    (pyneat.PreprocessColorFormat.RGB, pyneat.PixelFormat.BGR, "BGR"),
+    (pyneat.PreprocessColorFormat.BGR, pyneat.PixelFormat.RGB, "RGB"),
+    (pyneat.PreprocessColorFormat.NV12, pyneat.PixelFormat.RGB, "RGB"),
+    (pyneat.PreprocessColorFormat.RGB, pyneat.PixelFormat.GRAY8, "GRAY8"),
+])
+def test_yolo_model_build_refuses_another_input_format(model_format, image_format, name):
+  opt = pyneat.ModelOptions()
+  opt.preprocess.kind = pyneat.InputKind.Image
+  opt.preprocess.preset = pyneat.NormalizePreset.COCO_YOLO
+  opt.preprocess.color_convert.input_format = model_format
+  opt.decode_type = pyneat.BoxDecodeType.YoloV8
+  model = pyneat.Model(str(_env_path("SIMA_YOLO_TAR")), opt)
+  shape = (480, 640) if name == "GRAY8" else (480, 640, 3)
+  tensor = pyneat.Tensor.from_numpy(np.zeros(shape, dtype=np.uint8), copy=True,
+                                    image_format=image_format)
+  for item in (tensor, _sample_from_tensor(tensor)):
+    with pytest.raises(pyneat.NeatError) as error:
+      model.build([item])
+    assert error.value.error_code == "misconfig.media_caps"
+    expected = model_format.name
+    assert f"Input tensor is {name}. Preprocessing expects {expected}." in str(error.value)
 
 
 def test_tensor_input_model_uses_quantize_frontend_contract():

@@ -262,6 +262,16 @@ void session_build_apply_derived_input_contracts(std::vector<std::shared_ptr<Nod
 void session_build_apply_input_contract(const std::vector<std::shared_ptr<Node>>& nodes,
                                         const Sample& sample);
 
+// The errors with which the seeded build refuses `seed` before it compiles anything: a tensor that
+// is not what the Input declares, an image of another format than a BoxDecode's Model is set to
+// (session_build_validate_model_image, what session_build_materialize_model_bound_nodes finds),
+// anything but the MLA's own bytes in front of a bare MLA stage, and a declared size above its own
+// maximum.
+void session_build_validate_model_image(const std::vector<std::shared_ptr<Node>>& nodes,
+                                        const InputOptions& seeded_input);
+void session_build_validate_seed(const std::vector<std::shared_ptr<Node>>& nodes,
+                                 const InputOptions& input, const Sample& seed);
+
 InputStream
 session_build_run_input_stream_internal(const std::vector<std::shared_ptr<Node>>& nodes,
                                         const std::shared_ptr<void>& guard, const void* owner,

@@ -2712,6 +2712,17 @@ void session_build_apply_input_contract(const std::vector<std::shared_ptr<Node>>
   apply_input_contract_to_nodes(nodes, input_contract_from_input(sample));
 }
 
+void session_build_validate_seed(const std::vector<std::shared_ptr<Node>>& nodes,
+                                 const InputOptions& input, const Sample& seed) {
+  const InputOptions options = pipeline_internal::normalize_shape_bounds(input);
+  const SampleSpec spec = infer_input_spec(options, seed, "Graph::build(input)");
+  session_build_validate_model_image(
+      nodes, pipeline_internal::complete_input_options_from_seed_spec(options, spec));
+  validate_inference_only_ingress_or_throw(nodes, spec);
+  validate_shape_limits_or_throw(pipeline_internal::resolve_shape_limits(options, spec),
+                                 "Graph::build(input)");
+}
+
 void session_build_apply_derived_input_contracts(std::vector<std::shared_ptr<Node>>* nodes) {
   if (!nodes || nodes->empty()) {
     return;

@@ -133,6 +133,22 @@ GraphReport make_error_report(const std::shared_ptr<DiagCtx>& diag, const std::s
 
 using internal::node_model_lineage_binding;
 
+void require_model_image_format(const FormatSpec& image, PreprocessColorFormat model) {
+  const auto expected = internal::preprocess_color_format_name(model);
+  // Compare format tags: the input spells packed 4:2:2 YUYV, the plan YUY2.
+  if (image != FormatSpec(expected)) {
+    throw_session_error_simple(error_codes::kMediaCaps, "Input tensor is " + image.str() +
+                                                            ". Preprocessing expects " + expected +
+                                                            ".");
+  }
+}
+
+// Whether `input` describes the image that the first Node behind it, a Model's Preproc, reads.
+bool seeds_model_image(const InputOptions& input, const Node& first) {
+  return dynamic_cast<const Preproc*>(&first) && input.payload_type == PayloadType::Image &&
+         input.caps_override.empty() && !input.format.empty();
+}
+
 struct MaterializedLineageState {
   std::shared_ptr<Model> effective_model;
   bool changed = false;
@@ -3244,6 +3260,25 @@ BuildResult build_pipeline_full(const std::vector<std::shared_ptr<Node>>& nodes,
   return br;
 }
 
+void session_build_validate_model_image(const std::vector<std::shared_ptr<Node>>& nodes,
+                                        const InputOptions& seeded_input) {
+  const auto* model = nodes.size() > 1U ? node_model_lineage_binding(nodes[1]) : nullptr;
+  if (!model || model->preproc_input_format == PreprocessColorFormat::Auto ||
+      !seeds_model_image(seeded_input, *nodes[1])) {
+    return;
+  }
+  for (const auto& node : nodes) {
+    const auto* binding = node_model_lineage_binding(node);
+    const auto* box = dynamic_cast<const SimaBoxDecode*>(node.get());
+    if (box && binding && binding->lineage_key == model->lineage_key &&
+        binding->requested_post == internal::RequestedPostRouteKind::BoxDecode &&
+        internal::boxdecode_request_changes_model(binding->base_options,
+                                                  box->decode_type_internal())) {
+      require_model_image_format(seeded_input.format, model->preproc_input_format);
+    }
+  }
+}
+
 std::vector<std::shared_ptr<Node>>
 session_build_materialize_model_bound_nodes(const std::vector<std::shared_ptr<Node>>& nodes,
                                             bool sync_mode, const InputOptions* seeded_input) {
@@ -3347,9 +3382,7 @@ session_build_materialize_model_bound_nodes(const std::vector<std::shared_ptr<No
     case internal::ModelLineageStageRole::Preprocess: {
       bool built = false;
       // The seed describes the image consumed by Preproc only when it directly follows Input.
-      if (i == 1 && seeded_input && dynamic_cast<const Preproc*>(nodes[i].get()) &&
-          seeded_input->payload_type == PayloadType::Image && seeded_input->caps_override.empty() &&
-          !seeded_input->format.empty()) {
+      if (i == 1 && seeded_input && seeds_model_image(*seeded_input, *nodes[i])) {
         const auto configured_format =
             effective_model.resolved_preprocess_plan().effective.color_convert.input_format;
         if (configured_format == PreprocessColorFormat::Auto) {
@@ -3357,14 +3390,7 @@ session_build_materialize_model_bound_nodes(const std::vector<std::shared_ptr<No
               effective_model, *seeded_input, sync_mode);
           built = true;
         } else {
-          const auto input_format = seeded_input->format.str();
-          const auto expected_format = internal::preprocess_color_format_name(configured_format);
-          // Compare format tags: the input spells packed 4:2:2 YUYV, the plan YUY2.
-          if (seeded_input->format != FormatSpec(expected_format)) {
-            const std::string message = "Input tensor is " + input_format +
-                                        ". Preprocessing expects " + expected_format + ".";
-            throw_session_error_simple(error_codes::kMediaCaps, message);
-          }
+          require_model_image_format(seeded_input->format, configured_format);
         }
       }
       if (!built)

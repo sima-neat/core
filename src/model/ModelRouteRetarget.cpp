@@ -179,6 +179,13 @@ bool requested_post_route_supported(RequestedPostRouteKind kind) {
   return kind == RequestedPostRouteKind::Auto || kind == RequestedPostRouteKind::BoxDecode;
 }
 
+bool boxdecode_request_changes_model(const Model::Options& options,
+                                     BoxDecodeType requested_decode_type) {
+  return (requested_decode_type != BoxDecodeType::Unspecified &&
+          options.decode_type != requested_decode_type) ||
+         !has_exact_boxdecode_terminal(options.inference_terminal);
+}
+
 std::shared_ptr<Model> build_effective_model_for_requested_post(const ModelLineageBinding& binding,
                                                                 BoxDecodeType requested_decode_type,
                                                                 bool* changed, std::string* err) {
@@ -195,15 +202,10 @@ std::shared_ptr<Model> build_effective_model_for_requested_post(const ModelLinea
       requested_post_route_from_stage_kind(ModelAccess::resolved_post_kind(*model));
   const RequestedPostRouteKind requested = binding.requested_post;
   if (requested == RequestedPostRouteKind::Auto || requested == current) {
-    const bool boxdecode_type_changed = requested == RequestedPostRouteKind::BoxDecode &&
-                                        requested_decode_type != BoxDecodeType::Unspecified &&
-                                        base_opt.decode_type != requested_decode_type;
-    const bool boxdecode_terminal_changed =
-        requested == RequestedPostRouteKind::BoxDecode &&
-        !has_exact_boxdecode_terminal(base_opt.inference_terminal);
-    if (boxdecode_type_changed || boxdecode_terminal_changed) {
+    if (requested == RequestedPostRouteKind::BoxDecode &&
+        boxdecode_request_changes_model(base_opt, requested_decode_type)) {
       Model::Options opt = base_opt;
-      if (boxdecode_type_changed) {
+      if (requested_decode_type != BoxDecodeType::Unspecified) {
         opt.decode_type = requested_decode_type;
       }
       select_exact_boxdecode_terminal(&opt);

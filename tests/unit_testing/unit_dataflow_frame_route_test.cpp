@@ -49,10 +49,11 @@
 //                    another channel count and a CPU frame are each refused at the push, and the
 //                    Run goes on. A frame with an upstream stage's preprocess metadata without an
 //                    ROI is taken, its metadata not read: the bare frame's wire, as on GStreamer.
-//   sample_format    Dataflow: frames whose format only the Sample says, over a tensor without an
-//                    ImageSpec: the first frame is read in that format (the picture as RGB and as
-//                    BGR gives the same boxes), a frame of the other one is refused, and a Model's
-//                    result pushed into a second Graph is taken.
+//   sample_format    frames whose format only the Sample says (the tensor has no ImageSpec).
+//                    A Model without a set format reads the first frame in its own: the picture
+//                    as RGB and as BGR gives the same boxes. One that is set to BGR refuses an
+//                    RGB one. A Model's result pushed into a second Graph is taken. Dataflow: a
+//                    later frame of the other format is refused and the Run goes on.
 //   nv12             a model that reads NV12 frames: the frame's two planes as two views of the
 //                    input's one buffer; a frame of the declared bound's size (wrapped) and a
 //                    smaller one (copied to the port's offsets).
@@ -920,32 +921,45 @@ void sample_format(const std::string& archive, const std::vector<cv::Mat>& image
     require(keep(out.tensors).bytes[0] == expected[0].bytes[0],
             std::string("sample_format: ") + what + " gives the picture's boxes");
   };
-  const auto refused = [](const std::function<void()>& call) {
+  const auto refused = [](const char* what, const char* code, const char* text,
+                          const std::function<void()>& call) {
     try {
       call();
     } catch (const NeatError& error) {
-      require(error.report().error_code == error_codes::kInputShape,
-              std::string("sample_format: an input-shape error: ") + error.what());
-      require_contains(error.what(), "color_convert.input_format to RGB",
-                       std::string("sample_format: ") + error.what());
+      require(error.report().error_code == code,
+              std::string("sample_format: the error code: ") + error.what());
+      require_contains(error.what(), text, std::string("sample_format: ") + error.what());
+      std::cout << "[refused] " << what << ": " << error.what() << "\n";
       return;
     }
-    throw std::runtime_error("sample_format: RGB frames were taken where BGR ones are read");
+    throw std::runtime_error(std::string("sample_format: taken: ") + what);
   };
-  Model by_rgb(archive, image_options());
-  same(by_rgb.run(as_rgb, 20000), "Model::run of RGB frames");
+  Model any(archive, image_options(PreprocessColorFormat::Auto));
+  same(any.run(as_rgb, 20000), "Model::run of RGB frames");
+  // A Model that is set to BGR does not take the format of its first frame.
+  const char* const set = "Input tensor is RGB. Preprocessing expects BGR.";
   Model by_bgr(archive, image_options());
-  same(by_bgr.run(as_bgr, 20000), "Model::run of BGR frames");
-  refused([&] { (void)by_bgr.run(as_rgb, 20000); });
+  refused("Model::run, the first frame", error_codes::kMediaCaps, set,
+          [&] { (void)by_bgr.run(as_rgb, 20000); });
   const Model model(archive, image_options());
-  Graph g = route_graph(model);
-  Run run = g.build(as_bgr, on());
-  refused([&] { (void)run.push(as_rgb); });
-  require(run.push(as_bgr), "sample_format: the Run goes on");
-  require(pull_frame(run, true, "sample_format").bytes[0] == expected[0].bytes[0],
-          "sample_format: the frame after the refusal");
+  refused("Graph::build", error_codes::kMediaCaps, set, [&] {
+    Graph other = route_graph(model);
+    (void)other.build(as_rgb, on());
+  });
+  same(by_bgr.run(as_bgr, 20000), "Model::run of BGR frames");
+  if (sima_test::on_dataflow()) { // a later frame, which ends the Run on GStreamer
+    const char* const later = "color_convert.input_format to RGB";
+    refused("Model::run, a later frame", error_codes::kInputShape, later,
+            [&] { (void)by_bgr.run(as_rgb, 20000); });
+    Graph g = route_graph(model);
+    Run run = g.build(as_bgr, on());
+    refused("push", error_codes::kInputShape, later, [&] { (void)run.push(as_rgb); });
+    require(run.push(as_bgr), "sample_format: the Run goes on");
+    require(pull_frame(run, true, "sample_format").bytes[0] == expected[0].bytes[0],
+            "sample_format: the frame after the refusal");
+    run.close();
+  }
   // What a Model gives, pushed into another Graph.
-  run.close();
   const Sample boxes = by_bgr.run(as_bgr, 20000);
   Graph next;
   next.add(nodes::Input()).add(nodes::Output());
@@ -954,11 +968,6 @@ void sample_format(const std::string& archive, const std::vector<cv::Mat>& image
   require(pull_frame(second, true, "sample_format").bytes[0] == expected[0].bytes[0],
           "sample_format: and comes back");
   second.close();
-  // The first frame, in front of a Model that reads the other format.
-  refused([&] {
-    Graph other = route_graph(model);
-    (void)other.build(as_rgb, on());
-  });
 }
 
 void nv12_frames(sima_test::Reference& ref, const std::string& archive,
@@ -1200,8 +1209,8 @@ int main(int argc, char** argv) {
     row("original_size", [&] { original_size(ref, model, images, expected); });
     if (dataflow) {
       row("refused", [&] { refused(model, images, expected); });
-      row("sample_format", [&] { sample_format(archive, images, expected); });
     }
+    row("sample_format", [&] { sample_format(archive, images, expected); });
     row("nv12", [&] { nv12_frames(ref, archive, images); });
     row("behind_image", [&] { behind_image(ref, model, images, real); });
     row("nv12_642x482", [&] { nv12_unaligned(ref, archive, images); });
