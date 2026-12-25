@@ -179,6 +179,9 @@ struct DataflowPushItem {
   /// Of an item with more to say than a message has room for: the key of that
   /// (DataflowAttributes::keep); 0 for none.
   std::int64_t key = 0;
+  /// Of a frame in front of a decode that takes the frames' own image geometry: that one, whose
+  /// word the message carries in the place of the number (DataflowDecodeGeometry.h).
+  std::shared_ptr<const DataflowDecodeGeometry> geometry = nullptr;
   /// A Sample push's: a Combine reads its kind and its facts, which wait with it.
   const Sample* sample = nullptr;
   /// The Run holds the tensors' storages until the item's output was pulled (one_call), so a
@@ -436,7 +439,8 @@ public:
   }
   // Whether a pushed Sample's numbers go beside the message (DataflowAttributes::Item): two unlike
   // ones, one that the word has no room for, or a word that a Model needs for something else: for
-  // the size of a frame, or, of several Feeds behind links that drop, for the frame_id.
+  // the size of a frame, its image geometry, or, of several Feeds behind links that drop, the
+  // frame_id.
   bool numbers_apart(const DataflowPushItem& item) const noexcept;
 
   bool closed() const noexcept {
@@ -988,6 +992,9 @@ inline DataflowPushOutcome DataflowInputPort::push(const DataflowPushItem& pushe
     // A model route (a Run of one input, so the word is not the Run's counter) whose frames
     // change size states the frame's geometry here, for its stages and its pull.
     stamp.user = frame_word;
+  }
+  if (pushed.geometry) [[unlikely]] {
+    stamp.user = pushed.geometry->word;
   }
   if (combined) {
     return into_combine(*b, pushed, stamp, wrappable);

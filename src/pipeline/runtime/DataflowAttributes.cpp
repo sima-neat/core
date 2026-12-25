@@ -66,6 +66,19 @@ DataflowAttributes::Item::of(std::span<const Tensor> tensors, const Sample* push
   return item;
 }
 
+void DataflowAttributes::Item::hold(std::optional<Item>& item,
+                                    std::shared_ptr<const DataflowDecodeGeometry> geometry,
+                                    std::int64_t number) {
+  if (!item && number < 0) {
+    return; // it says nothing: the geometry of those stays (DataflowDecodeGeometry.h)
+  }
+  if (!item) {
+    item.emplace();
+  }
+  item->geometry = std::move(geometry);
+  item->orig_input_seq = number;
+}
+
 void DataflowAttributes::Item::give(TensorList& tensors, bool passed, Sample* sample) && {
   for (std::size_t i = 0; passed && own && i < tensors.size(); ++i) {
     std::optional<ImageSpec> bound = std::move(tensors[i].semantic.image);

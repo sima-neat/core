@@ -6,7 +6,8 @@
 // results kept than a stage has slots), single_calls (Graph::run's memory), declared (a shape and
 // no seed), first_item (neither), beside (an Output of the Input's own), combined (what a Node
 // gives and what is pushed, by frame_id), pushed_facts (Semantic::preprocess of a pushed tensor),
-// own_facts (what else a pushed tensor says of itself), decode (BoxDecode of pushed heads), queues,
+// own_facts (what else a pushed tensor says of itself), decode (BoxDecode of pushed heads, each
+// frame in the image geometry that it states), queues,
 // queue_limits, queue_overflow (Queue nodes), placement (OutputOptions::placement), unnamed (the
 // branches of a Combine without a name), mistake (the same error on both backends), refused (what
 // Dataflow does not carry says what to do), every_node (any Node builds or says why).
@@ -26,6 +27,7 @@
 #include "test_utils.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <deque>
@@ -33,11 +35,13 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <numeric>
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -577,78 +581,238 @@ void pushed_facts(sima_test::Reference& ref) {
   run.close();
 }
 
-// What a letterbox of a 1280x720 image into 640x640 leaves with a frame, `pad_top` rows above it.
-void letterboxed(Tensor& t, int pad_top) {
+// What a letterbox of a 1280x720 image, or of one `larger` times that, into 640x640 leaves with a
+// frame, `pad_top` rows above it.
+void letterboxed(Tensor& t, int pad_top, int larger = 1) {
   PreprocessRuntimeMeta& m = t.semantic.preprocess.emplace();
-  m.original_width = 1280;
-  m.original_height = 720;
+  m.original_width = 1280 * larger;
+  m.original_height = 720 * larger;
   m.resized_width = m.resized_height = m.scaled_width = 640;
   m.scaled_height = 360;
   m.pad_top = pad_top;
   m.pad_bottom = 280 - pad_top;
   m.resize_mode = "letterbox";
-  m.affine_m00 = m.affine_scale_x = m.affine_m11 = m.affine_scale_y = 2.0;
-  m.affine_m12 = m.affine_offset_y = -2.0 * pad_top;
+  m.affine_m00 = m.affine_scale_x = m.affine_m11 = m.affine_scale_y = 2.0 * larger;
+  m.affine_m12 = m.affine_offset_y = -2.0 * larger * pad_top;
 }
 
 // The six heads of a YOLOv8 with a few boxes of two classes, from an image letterboxed so.
-TensorList yolo_heads(int pad_top) {
-  TensorList all;
-  for (const std::int64_t grid : {80, 40, 20}) {
-    all.push_back(
-        tensor<float>({grid, grid, 64}, 0, [](std::uint32_t n) { return n % 13 * 0.2F; }));
-  }
-  for (const std::uint32_t grid : {80U, 40U, 20U}) {
-    const std::uint32_t row = grid * 80U * 7U; // tensor() counts in sevens
-    all.push_back(tensor<float>({grid, grid, 80}, 0, [grid, row](std::uint32_t n) {
-      return n == grid / 4U * row + grid / 2U * 560U             ? 2.0F
-             : n == grid / 2U * row + grid / 4U * 560U + 5U * 7U ? 1.0F
-                                                                 : -12.0F;
-    }));
-  }
+TensorList yolo_heads(int pad_top, int larger = 1) {
+  static const TensorList heads = [] {
+    TensorList all;
+    for (const std::int64_t grid : {80, 40, 20}) {
+      all.push_back(
+          tensor<float>({grid, grid, 64}, 0, [](std::uint32_t n) { return n % 13 * 0.2F; }));
+    }
+    for (const std::uint32_t grid : {80U, 40U, 20U}) {
+      const std::uint32_t row = grid * 80U * 7U; // tensor() counts in sevens
+      all.push_back(tensor<float>({grid, grid, 80}, 0, [grid, row](std::uint32_t n) {
+        return n == grid / 4U * row + grid / 2U * 560U             ? 2.0F
+               : n == grid / 2U * row + grid / 4U * 560U + 5U * 7U ? 1.0F
+                                                                   : -12.0F;
+      }));
+    }
+    return all;
+  }();
+  TensorList all = heads;
   for (Tensor& t : all) {
-    letterboxed(t, pad_top);
+    letterboxed(t, pad_top, larger);
   }
   return all;
 }
 
-// The decode as a step of its own: the boxes lie where the pushed heads say that their image lay in
-// the canvas, although the Node states the image's size. A Run of Dataflow keeps the geometry of
-// its seed and refuses heads of another one, which GStreamer decodes in theirs.
+// The decode as a step of its own; `size`: the Node states the image's.
+Graph decode_line(bool size, OutputOptions out = {}) {
+  return line({nodes::SimaBoxDecode(BoxDecodeType::YoloV8, 0.4, 0.5, 20, "", size ? 1280 : 0,
+                                    size ? 720 : 0, 640, 640)},
+              {}, out);
+}
+
+std::string pull_boxes(Run& run, std::int64_t* frame_id = nullptr, std::int64_t* number = nullptr) {
+  Sample s;
+  PullError error;
+  require(run.pull("out", 20000, s, &error) == PullStatus::Ok, "decode: " + error.message);
+  if (frame_id) {
+    *frame_id = s.frame_id;
+  }
+  if (number) {
+    *number = s.orig_input_seq;
+  }
+  return sima_test::bytes_digest(tensors_from_sample(s, true).at(0).copy_dense_bytes_tight());
+}
+
+// The boxes lie where the pushed heads say that their image lay in the canvas, although the Node
+// states the image's size, and whatever the build's seed said.
 void decode(sima_test::Reference& ref) {
-  const auto run = [] {
-    return line(
-        {nodes::SimaBoxDecode(BoxDecodeType::YoloV8, 0.4, 0.5, 20, "", 1280, 720, 640, 640)});
-  };
-  const auto wire = [](Run& of, int pad_top) {
-    Sample s;
-    PullError error;
-    require(of.push("in", stamped(yolo_heads(pad_top), 0)), "decode: push");
-    require(of.pull("out", 20000, s, &error) == PullStatus::Ok, "decode: " + error.message);
-    return sima_test::bytes_digest(tensors_from_sample(s, true).at(0).copy_dense_bytes_tight());
-  };
   std::vector<std::string> own;
   for (const int pad_top : {140, 0}) {
-    Run seeded = run().build(yolo_heads(pad_top));
-    own.push_back(wire(seeded, pad_top));
+    Run seeded = decode_line(true).build(yolo_heads(pad_top));
+    require(seeded.push("in", stamped(yolo_heads(pad_top), 0)), "decode: push");
+    own.push_back(pull_boxes(seeded));
     ref.equal("decode." + std::to_string(pad_top), own.back());
     seeded.close();
   }
   require(own[0] != own[1], "decode: the image's place in the canvas moves the boxes");
-  Run centred = run().build(yolo_heads(140));
-  std::string moved;
-  try {
-    moved = wire(centred, 0);
-  } catch (const NeatError& error) {
-    require(sima_test::on_dataflow() && error.report().error_code == error_codes::kInputShape,
-            error.what());
-    require_contains(error.what(), "another image geometry than those of the build's seed",
-                     "decode");
-    moved = own[1];
+  Run centred = decode_line(true).build(yolo_heads(140));
+  for (const int pad_top : {0, 140}) {
+    require(centred.push("in", stamped(yolo_heads(pad_top), 0)), "decode: push");
+    require(pull_boxes(centred) == own[pad_top == 0],
+            "decode: heads of another geometry gave boxes in that of the seed");
   }
-  require(moved == own[1], "decode: heads of another geometry gave boxes in that of the seed");
-  require(wire(centred, 140) == own[0], "decode: the Run goes on");
   centred.close();
+}
+
+// Geometry `g` of 20: another place in the canvas, and, unless the Node states it (`size`), another
+// image size.
+TensorList geometry_heads(int g, bool size = false) {
+  return yolo_heads(14 * g, size ? 1 : 1 + g % 3);
+}
+
+// One Run, built without a seed, decodes frames of more geometries than it keeps kernels for, some
+// of them waiting at once, and gives each its own boxes and its own number.
+void decode_geometries(sima_test::Reference& ref) {
+  constexpr int kGeometries = 20;
+  constexpr int kWaiting = 3;
+  for (const bool size : {true, false}) {
+    const std::string at = std::string("decode, ") + (size ? "" : "no ") + "size stated";
+    Run run = decode_line(size).build();
+    std::vector<std::string> boxes;
+    for (int round = 0; round < 3; ++round) {
+      std::deque<int> waiting;
+      const auto pull = [&] {
+        std::int64_t frame = -1, number = -1;
+        const std::string got = pull_boxes(run, &frame, &number);
+        const int g = waiting.front();
+        waiting.pop_front();
+        require(frame == 100 + g && number == 7000 + g,
+                at + ": frame " + std::to_string(frame) + ", number " + std::to_string(number) +
+                    " in the place of " + std::to_string(g));
+        if (round == 0) {
+          boxes.push_back(got);
+          ref.equal(at + "." + std::to_string(g), got);
+        }
+        require(got == boxes[static_cast<std::size_t>(g)],
+                at + ": geometry " + std::to_string(g) + " in the boxes of another one");
+      };
+      for (int k = 0; k < kGeometries; ++k) {
+        const int g = round == 1 ? kGeometries - 1 - k : k;
+        Sample s = stamped(geometry_heads(g, size), g);
+        s.orig_input_seq = 7000 + g;
+        require(run.push("in", s), at + ": push");
+        waiting.push_back(g);
+        if (waiting.size() > kWaiting) {
+          pull();
+        }
+      }
+      while (!waiting.empty()) {
+        pull();
+      }
+    }
+    require(std::set<std::string>(boxes.begin(), boxes.end()).size() == boxes.size(),
+            at + ": two geometries gave the same boxes");
+    run.close();
+  }
+}
+
+// Heads that do not say what the decode needs, with GStreamer's sentence. Dataflow refuses the
+// push, and the Run goes on.
+void decode_refused() {
+  const auto refused = [](const TensorList& heads, const char* why) {
+    Run run = decode_line(false).build();
+    std::string said;
+    try {
+      Sample s;
+      PullError error;
+      (void)run.push("in", stamped(heads, 0));
+      (void)run.pull("out", 20000, s, &error);
+      said = error.message;
+    } catch (const std::exception& error) {
+      said = error.what();
+    }
+    require_contains(said, why, "decode refused: " + said);
+    if (sima_test::on_dataflow()) {
+      require(run.push("in", stamped(geometry_heads(1), 1)), "decode refused: push");
+      std::int64_t frame = -1;
+      (void)pull_boxes(run, &frame);
+      require(frame == 101, "decode refused: the Run goes on");
+    }
+    run.close();
+  };
+  TensorList silent = yolo_heads(0);
+  for (Tensor& t : silent) {
+    t.semantic.preprocess.reset();
+  }
+  refused(silent, "required resize-mode metadata is missing");
+  TensorList other = yolo_heads(0);
+  for (Tensor& t : other) {
+    t.semantic.preprocess->pad_bottom -= 40;
+  }
+  refused(other, "preprocess destination dimensions differ from the checked model");
+}
+
+// Pushes of several threads, each of geometries of its own and of shared ones; and pushes that
+// drop, whose dropped frames were the only ones of their geometry.
+void decode_threads() {
+  constexpr int kThreads = 4;
+  constexpr int kEach = 24;
+  std::map<int, std::string> boxes;
+  {
+    Run run = decode_line(false).build();
+    for (int g = 0; g < 20; ++g) {
+      require(run.push("in", stamped(geometry_heads(g), g)), "decode threads: push");
+      boxes[g] = pull_boxes(run);
+    }
+    run.close();
+  }
+  for (const OverflowPolicy policy : {OverflowPolicy::Block, OverflowPolicy::KeepLatest}) {
+    const bool drops = policy == OverflowPolicy::KeepLatest;
+    const std::string at = drops ? "decode threads, dropping" : "decode threads";
+    RunOptions options;
+    options.overflow_policy = policy;
+    options.queue_depth = 2;
+    Run run = decode_line(false).build(options);
+    std::atomic<int> refused{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < kThreads; ++t) {
+      threads.emplace_back([&, t] {
+        for (int k = 0; k < kEach; ++k) {
+          const int g = (k % 3 == 0 ? k : t * 5 + k) % 20;
+          const Sample s = stamped(geometry_heads(g), g);
+          if (drops) {
+            refused += run.try_push("in", s) ? 0 : 1;
+          } else {
+            require(run.push("in", s), at + ": push");
+          }
+        }
+      });
+    }
+    const auto check = [&] {
+      std::int64_t frame = -1;
+      const std::string got = pull_boxes(run, &frame);
+      require(got == boxes.at(static_cast<int>(frame - 100)),
+              at + ": frame " + std::to_string(frame) + " in the boxes of another geometry");
+    };
+    if (!drops) {
+      for (int n = 0; n < kThreads * kEach; ++n) {
+        check();
+      }
+    }
+    for (std::thread& thread : threads) {
+      thread.join();
+    }
+    if (drops) {
+      run.close_input();
+      int pulled = 0;
+      for (Sample s; run.pull("out", 20000, s) == PullStatus::Ok; ++pulled) {
+        const auto all = tensors_from_sample(s, true).at(0).copy_dense_bytes_tight();
+        require(sima_test::bytes_digest(all) == boxes.at(static_cast<int>(s.frame_id - 100)),
+                at + ": frame " + std::to_string(s.frame_id) + " in the boxes of another geometry");
+      }
+      require(pulled > 0 && pulled <= kThreads * kEach - refused, at + ": pulled");
+      std::cout << "[" << at << "] " << pulled << " pulled, " << refused << " refused\n";
+    }
+    run.close();
+  }
 }
 
 // What a tensor says of itself, `all` of it or what a GStreamer buffer carries behind one Output.
@@ -1275,7 +1439,12 @@ int main(int argc, char** argv) {
     row("combined", [&] { combined(ref); });
     row("pushed_facts", [&] { pushed_facts(ref); });
     row("own_facts", [&] { own_facts(ref); });
-    row("decode", [&] { decode(ref); });
+    row("decode", [&] {
+      decode(ref);
+      decode_geometries(ref);
+      decode_refused();
+      decode_threads();
+    });
     row("queues", [&] { queues(ref); });
     row("queue_overflow", [&] { queue_overflow(ref); });
     row("placement", [&] { placement(ref); });

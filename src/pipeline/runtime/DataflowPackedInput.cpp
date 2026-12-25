@@ -60,8 +60,11 @@ DataflowPushOutcome DataflowInputPort::device_push_packed(const DataflowPushItem
       return {DataflowPushOutcome::Stage::Alloc, *refusal};
     }
   }
-  const df::Stamp stamp = dataflow_codec::runtime_stamp(pushed.proposal, run_.streams, stream_,
-                                                        /*model_route=*/true, pushed.key);
+  df::Stamp stamp = dataflow_codec::runtime_stamp(pushed.proposal, run_.streams, stream_,
+                                                  /*model_route=*/true, pushed.key);
+  if (pushed.geometry) {
+    stamp.user = pushed.geometry->word;
+  }
   if (!b->joined.empty()) {
     return device_push_joined(*b, pushed, stamp);
   }

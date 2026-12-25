@@ -216,7 +216,7 @@ DataflowNet compile_dataflow_net(const DataflowRunConfig& config, std::size_t in
   std::vector<DataflowJoinedInput> joined;
   const bool evicts = in.outputs.size() == 1U && config.link_policy == OverflowPolicy::KeepLatest;
   if (in.model && in.outputs.size() == 1U && !config.run.advanced.copy_input &&
-      !(evicts && in.model->frames)) {
+      !(evicts && (in.model->frames || in.geometries))) { // the word is the frame's geometry
     joined = dataflow_joined_inputs(*in.model, loaded, binding.spec.memory);
   }
   const df::Feed::Options feed_options{
@@ -730,8 +730,8 @@ bool DataflowInputPort::numbers_apart(const DataflowPushItem& item) const noexce
   return item.pushed_seq >= 0 && item.sample &&
          ((item.sample->input_seq >= 0 && item.sample->input_seq != item.pushed_seq) ||
           static_cast<std::uint64_t>(item.pushed_seq) >= kPushedNumber - 1U ||
-          (config_.model &&
-           (config_.model->frames || run_.config.link_policy == OverflowPolicy::KeepLatest)));
+          (config_.model && (config_.model->frames || config_.geometries ||
+                             run_.config.link_policy == OverflowPolicy::KeepLatest)));
 }
 
 void DataflowInputPort::mark_closed() {

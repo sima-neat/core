@@ -935,8 +935,9 @@ void boxdecode(const Yolo& y) {
            }),
            "are not ones the decode takes", "frames the decode does not take");
   {
-    // Without the image preproc in front, the frames' geometry is the decode's own when it
-    // takes neither each frame's size nor its resize mode.
+    // Without the image preproc in front each pushed frame's own facts give its geometry, where
+    // they reach the decode; otherwise it is the decode's own when it takes neither each frame's
+    // size nor its resize mode.
     Ask a = y.full;
     a.manifest = only(y.full.manifest, {1, 2});
     const auto& program = *y.full.manifest.stages[2].native_kernel->boxdecode_program;
@@ -945,6 +946,14 @@ void boxdecode(const Yolo& y) {
     } else {
       accepts(a, "BoxDecode of a fixed original size without the image preproc");
     }
+    pipeline_internal::DataflowNotCarried why;
+    const auto pushed = plan_dataflow_route_stages(
+        a.manifest, a.declared, a.seed, a.ev74_obstacle, &why, nullptr, {}, false, {},
+        std::make_shared<runtime::DataflowDecodeGeometries>());
+    check(pushed &&
+              std::get<runtime::DataflowModelStage::Kernel>(pushed->stages.at(1).kind).variants ==
+                  runtime::DataflowModelStage::Kernel::Variants::DecodeByWord,
+          "BoxDecode of pushed tensors: a decode per frame's geometry" + why.fact);
   }
   {
     // Another kernel's executable under the decode's request: the route plans the kernel from

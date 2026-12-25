@@ -1246,11 +1246,71 @@ def test_yolo_tensor_frame_is_decoded_in_its_own_image_geometry():
   expected = boxes(top, top)
   assert expected != boxes(middle, middle)
   # The build's seed must not decide where another frame's boxes are.
+  assert boxes(middle, top) == expected
+
+
+def test_yolo_tensor_frames_of_two_inputs_keep_their_image_geometry():
+  """Of each of two Models, what is pushed says where its boxes lie, also where a Combine waits."""
+  pixels = _cpu_quantize_input(_image_input_model(_env_path("SIMA_YOLO_TAR")),
+                               cv2.cvtColor(_people_bgr(), cv2.COLOR_BGR2RGB))
+  sizes = [(1280, 720), (720, 1280), (1920, 1080), (640, 480), (800, 800)]
+
+  def frame(number, size):
+    tensor = pyneat.Tensor.from_numpy(pixels, copy=True)
+    semantic = tensor.semantic
+    semantic.preprocess = _letterbox_facts(*size)
+    tensor.semantic = semantic
+    sample = pyneat.make_tensor_sample("in", tensor)
+    sample.frame_id, sample.stream_id = number, "cam"
+    return sample
+
+  def detector():
+    return _tensor_input_model(_env_path("SIMA_YOLO_TAR"), pyneat.BoxDecodeType.YoloV8, top_k=100)
+
+  def boxes(sample):
+    return bytes(_sample_tensors(sample)[0].copy_payload_bytes())
+
+  alone = []
+  for size in sizes:
+    graph = pyneat.Graph()
+    graph.add(pyneat.nodes.input("in"))
+    graph.add(detector())
+    graph.add(pyneat.nodes.output("out"))
+    run = graph.build([_sample_tensors(frame(0, size))[0]])
+    try:
+      run.push("in", [frame(0, size)])
+      status, got, _ = run.pull_status("out", timeout_ms=30000)
+      assert status == pyneat.PullStatus.Ok
+      alone.append(boxes(got))
+    finally:
+      run.close()
+
+  assert len(set(alone)) == len(sizes)
+
+  declared = pyneat.InputOptions()
+  declared.payload_type = pyneat.PayloadType.Tensor
+  declared.shape, declared.dtype = [1, 640, 640, 3], pyneat.TensorDType.Float32
+  options = pyneat.OutputOptions()
+  options.combine_policy = pyneat.CombinePolicy.ByFrame
+  pair = pyneat.nodes.output("pair", options)
+  graph = pyneat.Graph()
+  for name in ("left", "right"):
+    decode, branch = detector(), pyneat.nodes.output(name)
+    graph.connect(pyneat.nodes.input(name + "_in", declared), decode)
+    graph.connect(decode, branch)
+    graph.connect(branch, pair)
+  run = graph.build()
   try:
-    assert boxes(middle, top) == expected
-  except pyneat.NeatError as error:
-    assert pyneat.backend() == pyneat.RunBackend.Dataflow
-    assert "another image geometry than those of the build's seed" in str(error)
+    for number in range(2 * len(sizes)):
+      left, right = number % len(sizes), (number + 2) % len(sizes)
+      run.push("left_in", [frame(number, sizes[left])])
+      run.push("right_in", [frame(number, sizes[right])])
+      status, got, _ = run.pull_status("pair", timeout_ms=30000)
+      assert status == pyneat.PullStatus.Ok
+      assert got.frame_id == number
+      assert [boxes(field) for field in got.fields] == [alone[left], alone[right]]
+  finally:
+    run.close()
 
 
 def test_benchmark_tensor_route_takes_real_tensors_and_rejects_mismatches():

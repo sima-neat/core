@@ -27,6 +27,7 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <random>
 #include <set>
 #include <string>
@@ -234,16 +235,28 @@ void calls(const Model& shared) {
             "heads in another order were taken");
   }
 
-  // More geometries than Runs are retained; the results of the first ones are kept meanwhile.
-  std::vector<std::pair<TensorList, std::string>> kept(20);
-  for (int width = 600; auto& [boxes, was] : kept) {
-    boxes = stages::Postprocess(make_heads(3, letterbox(width += 16, 480)), shared);
-    was = digest(boxes);
+  // Many geometries take no Run (and its threads) of their own; the first results are kept
+  // meanwhile, as many as one Run lends.
+  const auto threads_now = [] {
+    return std::distance(std::filesystem::directory_iterator("/proc/self/task"), {});
+  };
+  const auto before = threads_now();
+  std::vector<std::pair<TensorList, std::string>> kept;
+  for (int i = 0; i < 20; ++i) {
+    TensorList boxes = stages::Postprocess(make_heads(3, letterbox(616 + 16 * i, 480)), shared);
+    std::string was = digest(boxes);
+    if (kept.size() < 6U) {
+      kept.emplace_back(std::move(boxes), std::move(was));
+    }
   }
   for (const auto& [boxes, was] : kept) {
-    require(digest(boxes) == was, "a kept result changed after its Run was let go");
+    require(digest(boxes) == was, "a kept result changed");
   }
-  good("after other Runs took the place of theirs");
+  const auto after = threads_now();
+  require(!sima_test::on_dataflow() || after <= before,
+          "pictures of other sizes took a Run of their own: " + std::to_string(before) +
+              " threads, then " + std::to_string(after));
+  good("after pictures of many other sizes");
 }
 
 // A call that times out leaves its picture inside the retained Run: a later call, or one that

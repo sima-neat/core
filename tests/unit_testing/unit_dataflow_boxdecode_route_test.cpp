@@ -14,8 +14,9 @@
 // was written with. Another decode family's package runs with --opts=<file>, the package's option
 // set in the qualification harness's form (decode_type, thresholds, preprocess, frame_format):
 // the wire then has that task's size and layout (support/boxdecode_wire.h), the frames say the
-// set's format, and the `declined` row, which is about the YOLOv8 options, is left out. Frames:
-// generated ones, and in front of them the real images, which are what gives boxes: those of
+// set's format, and the `pushed_tensors` row, which is about the YOLOv8 options, is left out.
+// Frames: generated ones, and in front of them the real images, which are what gives boxes: those
+// of
 // --frames-dir <dir> (or SIMA_TEST_BOXDECODE_FRAMES), raw 1280x720 BGR files named img<N>.bgr, or
 // tests/images/people.jpg (without --opts).
 // Rows:
@@ -41,10 +42,10 @@
 //                    buffers, and after the Run is closed, does not change.
 //   refused          with an Input that declares the frame's size, a frame of another size is
 //                    refused at the push with a text that says so, and the Run goes on.
-//   declined         what stays off this backend at the build: the route without the image
-//                    preproc in front (the decode's image geometry would come with each frame).
-// On a board whose EV74 runs the stock firmware every row but `declined` is one check: the build
-// is refused, naming the firmware.
+//   pushed_tensors   the route without the image preproc in front: what that stage makes of images
+//                    of several sizes, pushed into one Run, gives each image its own boxes.
+// On a board whose EV74 runs the stock firmware the test is one check: the build is refused, naming
+// the firmware.
 
 #include "model/Model.h"
 #include "nodes/common/Output.h"
@@ -614,50 +615,42 @@ void refused(const Model& model, const std::vector<TensorList>& inputs) {
   run.close();
 }
 
-void declined(const std::string& archive, const Model& model,
-              const std::vector<TensorList>& inputs) {
-  // The MLA and BoxDecode without the image preproc: no stage fixes the image the boxes are
-  // decoded for. The input is the MLA's tessellated INT8 tensor, as the MLA-only model takes it.
-  Model::Options alone;
-  alone.preprocess.kind = InputKind::Tensor;
-  alone.preprocess.enable = AutoFlag::Off;
-  alone.inference_terminal.mla_only = true;
-  const Model mla(archive, alone);
-  const auto specs = mla.input_specs();
-  require(specs.size() == 1U, "declined: the model has one input");
-  std::size_t bytes = 1;
-  for (const auto dim : specs.front().shape) {
-    require(dim > 0, "declined: the model's MLA input shape is fixed");
-    bytes *= static_cast<std::size_t>(dim);
+// The MLA and BoxDecode without the image preproc, in one Run: the image preproc's own tensor of
+// each frame, pushed, gives the boxes of the whole route, wherever that frame's image lies in the
+// canvas.
+void pushed_tensors(const std::string& archive, const Model& model,
+                    const std::vector<TensorList>& inputs) {
+  const std::vector<TensorList> images{
+      inputs[0], {frame(kHeight, kHeight, 1)}, {frame(kWidth / 2, kHeight, 2)}};
+  std::vector<TensorList> prepared;
+  std::vector<std::vector<std::uint8_t>> expected;
+  for (const TensorList& image : images) {
+    Graph g;
+    g.add(nodes::Input());
+    g.add(model.preprocess());
+    g.add(output());
+    Run run = g.build(image, on());
+    prepared.push_back(run.run(image, 30000));
+    require(prepared.back().at(0).semantic.preprocess.has_value(),
+            "pushed_tensors: the image preproc says where the image lies");
+    expected.push_back(run_frames(model, {image}, on(), 1, "pushed_tensors")[0].bytes[0]);
+    run.close();
   }
   Model::Options o = image_options();
   o.preprocess.kind = InputKind::Tensor;
   o.preprocess.enable = AutoFlag::Off;
   const Model heads(archive, o);
-  InputOptions in = mla.input_appsrc_options(true);
-  in.payload_type = PayloadType::Tensor;
-  in.format = FormatTag::INT8;
-  in.dtype = TensorDType::Int8;
   Graph g;
-  g.add(nodes::Input(in));
+  g.add(nodes::Input());
   g.add(heads.inference());
   g.add(heads.postprocess());
   g.add(output());
-  const TensorList seed{Tensor::from_vector(std::vector<std::int8_t>(bytes, 0), specs.front().shape,
-                                            TensorMemory::MLA)};
-  bool built = true;
-  try {
-    (void)g.build(seed, on());
-  } catch (const NeatError& error) {
-    require(error.report().error_code == error_codes::kPipelineShape,
-            std::string("declined: a build error: ") + error.what());
-    require_contains(error.what(), "no image preproc stage in front",
-                     std::string("declined: ") + error.what());
-    std::cout << "[declined] the MLA and BoxDecode without the image preproc: " << error.what()
-              << "\n";
-    built = false;
+  Run run = g.build(prepared[0], on());
+  for (const std::size_t i : {0U, 1U, 2U, 1U, 0U}) {
+    require(run.run(prepared[i], 30000).at(0).copy_dense_bytes_tight() == expected[i],
+            "pushed_tensors: image " + std::to_string(i) + " has the boxes of the whole route");
   }
-  require(!built, "declined: BoxDecode without the image preproc does not build on Dataflow");
+  run.close();
 }
 
 } // namespace
@@ -733,7 +726,7 @@ int main(int argc, char** argv) {
     row("one_result", [&] { one_result(model, inputs, real); });
     row("refused", [&] { refused(model, inputs); });
     if (!g_decode.from_file) {
-      row("declined", [&] { declined(archive, model, inputs); });
+      row("pushed_tensors", [&] { pushed_tensors(archive, model, inputs); });
     }
     if (only.empty()) {
       ref.finish();

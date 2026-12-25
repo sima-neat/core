@@ -1088,6 +1088,14 @@ if (SIMANEAT_DATAFLOW_LINKED AND
     $<TARGET_FILE:NeatDataflow::dataflow>)
   set_property(TEST unit_dataflow_combine_frames_test APPEND PROPERTY LABELS "unit;dataflow")
 endif()
+if (SIMANEAT_DATAFLOW_LINKED AND
+    NOT unit_dataflow_decode_geometry_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  add_pipeline_test(unit_dataflow_decode_geometry_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_decode_geometry_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/pipeline/runtime/DataflowDecodeGeometry.cpp)
+  target_compile_definitions(unit_dataflow_decode_geometry_test PRIVATE SIMANEAT_WITH_DATAFLOW=1)
+  set_property(TEST unit_dataflow_decode_geometry_test APPEND PROPERTY LABELS "unit;dataflow")
+endif()
 
 # Matching by capture time (OutputOptions::match_within, reuse_last): what the options and the
 # branches may be, on both backends; what the graph compiler plans; and matches of pushed items.

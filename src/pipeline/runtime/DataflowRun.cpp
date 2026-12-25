@@ -1257,7 +1257,8 @@ private:
     }
     out.dts_ns = out.fields.front().dts_ns;
     out.duration_ns = out.fields.front().duration_ns;
-    out.orig_input_seq = DataflowInputPort::orig_input_seq(set);
+    const std::int64_t number = DataflowInputPort::orig_input_seq(set);
+    out.orig_input_seq = number >= 0 ? number : out.fields.front().orig_input_seq;
     if (taken.match->config->policy != CombinePolicy::None) {
       // A Combine's sample says what its first branch says, as the sample of GStreamer's join.
       const Sample& first = out.fields.front();
@@ -1371,13 +1372,18 @@ private:
         pushed.tensors = std::span<const Tensor>(&*named, 1);
       }
     }
-    return check ? publish_item(port, pushed) : push_item(port, pushed);
+    return push_item(port, pushed);
   }
 
   // One item into `port`, with what the runtime's message has no room for (DataflowAttributes).
   bool push_item(DataflowInputPort& port, DataflowPushItem pushed) {
-    if ((port.match_run() && port.match_run()->combine) || !port.config().senders.empty()) {
-      return publish_item(port, pushed); // a Combine keeps that itself; of a sender nobody pulls
+    if (!admit(port, pushed)) {
+      return settle(port, {}, pushed.block, pushed.where);
+    }
+    // A Combine keeps that itself; of a sender nobody pulls.
+    if (pushed.check || (port.match_run() && port.match_run()->combine) ||
+        !port.config().senders.empty()) {
+      return publish_item(port, pushed);
     }
     const bool stage = port.config().node || port.config().model != nullptr;
     // What the tensors say of themselves, unless a pull says it already. (An item that finds its
@@ -1386,6 +1392,9 @@ private:
     const bool own = !stage && (!bound || !dataflow_says_bound(bound->binding, pushed.tensors));
     std::optional<DataflowAttributes::Item> item = DataflowAttributes::Item::of(
         pushed.tensors, pushed.sample, port.fan_out(), own, port.numbers_apart(pushed));
+    if (pushed.geometry) [[unlikely]] {
+      DataflowAttributes::Item::hold(item, pushed.geometry, pushed.pushed_seq);
+    }
     const bool in_tensor =
         port.fan_out() && pushed.sample && pushed.sample->kind == SampleKind::Tensor;
     if (!item && !in_tensor) [[likely]] {
@@ -1409,27 +1418,37 @@ private:
     return false;
   }
 
-  // One item into `port` (DataflowInputPort::push, inlined here once; a device input's is
-  // device_push), and its outcome.
-  bool publish_item(DataflowInputPort& port, const DataflowPushItem& item) {
-    DataflowMatchRun* const match = port.match_run();
-    const bool combined = match && match->combine;
-    if (match) [[unlikely]] {
-      if (!combined) {
+  // What an item is asked, and what an input learns of its first one, before anything is kept of
+  // it. False: the input is closed.
+  bool admit(DataflowInputPort& port, DataflowPushItem& item) {
+    if (DataflowMatchRun* const match = port.match_run()) [[unlikely]] {
+      if (!match->combine) {
         match->check_item(item, port);
       }
       DataflowMatchRun::check_frame_size(item.tensors.front(), port.config(), item.where);
     }
     if (port.unplanned()) [[unlikely]] {
       if (port.closed() || stopped_.load(std::memory_order_acquire)) {
-        return settle(port, {}, item.block, item.where);
+        return false;
       }
       port.plan_first(config_.inputs[port.index()], item.tensors, item.where);
     }
-    const DataflowModelRoute* const route = port.config().model.get();
-    if (route && route->decode_facts && !combined) [[unlikely]] {
-      check_dataflow_decode_facts(*route, item.tensors.front(), item.where);
+    if (DataflowDecodeGeometries* const geometries = port.config().geometries.get()) [[unlikely]] {
+      item.geometry = geometries->find(item.tensors, item.where);
+      if (item.pushed_seq < 0 && !item.check && config_.inputs.size() > 1U) {
+        // The Run's push count, which its messages carry (DataflowPortContext::run_seq).
+        item.pushed_seq =
+            static_cast<std::int64_t>(run_seq_.fetch_add(1, std::memory_order_relaxed));
+      }
     }
+    return true;
+  }
+
+  // One item into `port` (DataflowInputPort::push, inlined here once; a device input's is
+  // device_push), and its outcome.
+  bool publish_item(DataflowInputPort& port, const DataflowPushItem& item) {
+    DataflowMatchRun* const match = port.match_run();
+    const bool combined = match && match->combine;
     const DataflowPushOutcome outcome = combined        ? port.push_combined(item)
                                         : port.device() ? device_push(port, item)
                                                         : port.push(item);

@@ -701,6 +701,9 @@ DataflowPushOutcome DataflowInputPort::into_combine(Bound& b, const DataflowPush
       !config_.model && !config_.node && !dataflow_says_bound(b.binding, pushed.tensors);
   item->facts = DataflowAttributes::Item::of(pushed.tensors, pushed.sample, /*shared=*/true, own,
                                              numbers_apart(pushed));
+  if (pushed.geometry) {
+    DataflowAttributes::Item::hold(item->facts, pushed.geometry, pushed.pushed_seq);
+  }
   if (item->facts) {
     item->facts->frame_id = stamp.frame_id;
   }

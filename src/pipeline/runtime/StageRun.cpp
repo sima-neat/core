@@ -3031,12 +3031,13 @@ Sample Postprocess(const simaai::neat::Sample& input, const simaai::neat::Model&
   key.box_opt.superpoint = box_model_opt.superpoint;
   key.box_opt.yolox_seg_pose.pose_classes = box_model_opt.yolox_seg_pose.pose_classes;
 
+  using GeometryPolicy = pipeline_internal::StageInputCacheGeometryPolicy;
   const auto geometry_policy =
-      // A Dataflow Run decodes the frames of the one geometry it was built with.
-      backend() != RunBackend::Dataflow &&
-              simaai::neat::internal::ModelAccess::stage_cache_has_dynamic_boxdecode_geometry(model)
-          ? pipeline_internal::StageInputCacheGeometryPolicy::DynamicOriginalSize
-          : pipeline_internal::StageInputCacheGeometryPolicy::Exact;
+      !simaai::neat::internal::ModelAccess::stage_cache_has_dynamic_boxdecode_geometry(model)
+          ? GeometryPolicy::Exact
+      // A Dataflow Run looks up every pushed frame's whole image geometry.
+      : backend() == RunBackend::Dataflow ? GeometryPolicy::FramePassthrough
+                                          : GeometryPolicy::DynamicOriginalSize;
   const auto source_identity =
       pipeline_internal::stage_input_cache_identity(stage_input, nullptr, geometry_policy);
   if (source_identity) {

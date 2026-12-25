@@ -37,6 +37,7 @@
 #include "pipeline/internal/RealtimeLinkOptions.h"
 #include "pipeline/internal/SampleUtil.h"
 #include "pipeline/internal/contract/PluginCompiledContracts.h"
+#include "pipeline/runtime/DataflowDecodeGeometry.h"
 #include "pipeline/runtime/DataflowCameraGraph.h"
 #include "pipeline/runtime/DataflowMatch.h"
 #include "pipeline/runtime/RunCore.h"
@@ -2764,6 +2765,7 @@ bool plan_input_models(const DataflowGraphView& view, const Qualification& q,
     *why = {code, std::move(subject), std::move(fact)};
     return false;
   };
+  const auto geometries = std::make_shared<DataflowDecodeGeometries>();
   for (const Qualification::Model* model : models) {
     DataflowInputConfig::Results& behind = input.models.emplace_back();
     std::vector<std::shared_ptr<Node>> route{view.vertices[q.inputs[model->input]]};
@@ -2779,7 +2781,8 @@ bool plan_input_models(const DataflowGraphView& view, const Qualification& q,
       behind.outputs.push_back(static_cast<std::size_t>(
           std::find(q.outputs.begin(), q.outputs.end(), vertex) - q.outputs.begin()));
     }
-    behind.model = plan_dataflow_model_route(route, view.options, input.input, seed, why);
+    behind.model = plan_dataflow_model_route(route, view.options, input.input, seed, why, nullptr,
+                                             {}, false, geometries);
     if (!behind.model) {
       return false;
     }
@@ -2797,6 +2800,7 @@ bool plan_input_models(const DataflowGraphView& view, const Qualification& q,
     }
   }
   input.model = input.models.front().model;
+  input.geometries = geometries->empty() ? nullptr : geometries;
   input.match_links += input.models.size();
   std::string fact;
   const std::optional<DataflowInputBinding> declared = bind_dataflow_input(
@@ -3235,8 +3239,10 @@ bool plan_dataflow_input_route(DataflowInputConfig& input, std::vector<std::shar
   // The stages, from the contracts GStreamer's build compiles and lowers for the same nodes under
   // the same Graph options. The input's pool is where GStreamer puts it: Dms0 in front of a model
   // fragment (Auto), or as declared.
-  input.model =
-      plan_dataflow_model_route(route, options, input.input, seed, why, nullptr, {}, input.node);
+  const auto geometries = std::make_shared<DataflowDecodeGeometries>();
+  input.model = plan_dataflow_model_route(route, options, input.input, seed, why, nullptr, {},
+                                          input.node, geometries);
+  input.geometries = geometries->empty() ? nullptr : geometries;
   if (input.model && input.model->frame_input && !input.model->input_shape.empty() &&
       !input.input.shape.empty()) { // a pushed frame gets the stage's batch axis before its check
     input.input.shape = input.model->input_shape;

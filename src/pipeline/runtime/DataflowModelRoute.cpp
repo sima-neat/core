@@ -30,6 +30,7 @@
 #include "pipeline/internal/sima/KernelStageRecipe.h"
 #include "pipeline/internal/sima/PreprocFrameAdapter.h"
 #include "pipeline/internal/sima/StageRecipePreparation.h"
+#include "pipeline/runtime/DataflowDecodeGeometry.h"
 #include "pipeline/runtime/DataflowDeviceMemory.h"
 #include "pipeline/runtime/DataflowInputBinding.h"
 #include "pipeline/runtime/DataflowRun.h"
@@ -362,10 +363,10 @@ struct DataflowFrames {
   mutable std::atomic<std::uint64_t> passed{0};
 };
 
-struct DataflowModelRoute::DecodeFacts {
+struct DataflowModelRoute::PushedDecode {
   std::shared_ptr<const si::KernelStageRecipe> recipe;
-  std::optional<PreprocessRuntimeMeta> seed; ///< of the build
-  si::BoxDecodeFrameGeometry geometry;       ///< that the decode kernel was made with
+  std::shared_ptr<DataflowDecodeGeometries> geometries; ///< the Input's
+  std::size_t index = 0;                                ///< of the decode there
 };
 
 #endif // SIMANEAT_WITH_DATAFLOW_SOC_KERNELS
@@ -1930,7 +1931,9 @@ KernelObjectBytes kernel_object_bytes(const client::TensorSpec& tensor) {
 // stage when there is one (the planner declines two kernel stages in a row, and the wire serializer
 // is a route's last stage).
 std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, bool last,
-                                 std::span<const Tensor> seed, DataflowModelRoute& route) {
+                                 std::span<const Tensor> seed,
+                                 const std::shared_ptr<DataflowDecodeGeometries>& geometries,
+                                 DataflowModelRoute& route) {
   const si::KernelStageRecipe& recipe = *stage.native_kernel;
   const si::KernelStageRecipe::BoxDecodeProgram& program = *recipe.boxdecode_program;
   if (!last) {
@@ -1971,30 +1974,22 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
   // for such a frame.
   const PreprocessRuntimeMeta* facts =
       route.output.preprocess ? &*route.output.preprocess : nullptr;
-  // No image preproc in front: the application states the geometry with the tensors that it pushes,
-  // and the build's seed fixes it for the Run (DataflowModelRoute::decode_facts).
-  const simaai::gst::TensorBufferPreprocessFacts* compact = route.preproc_facts.get();
-  std::optional<simaai::gst::TensorBufferPreprocessFacts> seeded_compact;
-  const bool pushed_facts = !facts && !program.frame_independent;
-  const bool seeded = pushed_facts && !seed.empty() && seed.front().semantic.preprocess;
-  if (seeded) {
-    facts = &*seed.front().semantic.preprocess;
-    seeded_compact = compact_facts_from_preprocess(*facts);
-    compact = &*seeded_compact;
-  }
+  // No image preproc in front: the application states the geometry with the tensors that it pushes
+  // (DataflowDecodeGeometry.h).
+  const bool pushed_facts = !facts && geometries && !program.frame_independent;
   // The request for such frames, as GStreamer's resolver selects it (its own reading of the facts
   // and its selection; BoxDecodeGeometry.h). A decode that reads no image geometry: its request,
-  // for every frame. A decode whose original size is explicit, behind frames of a changing size:
+  // for every frame. One of pushed facts: its request, of which each geometry's kernel is a
+  // variant. A decode whose original size is explicit, behind frames of a changing size:
   // its request too, of which each frame's kernel is a variant. Not the bound's: where the explicit
   // size is not the bound's that one has no transform, and so no variant that takes a frame's.
-  const bool own_request =
-      program.frame_independent || (route.output.frames && !program.size_from_frame);
+  const bool own_request = program.frame_independent || pushed_facts ||
+                           (route.output.frames && !program.size_from_frame);
   auto fixed = own_request ? client::Result<si::BoxDecodeFrameGeometry>(si::BoxDecodeFrameGeometry{
                                  .cold = true, .request = program.request})
-                           : si::boxdecode_geometry_for_frames(recipe, compact);
+                           : si::boxdecode_geometry_for_frames(recipe, route.preproc_facts.get());
   if (const auto* error = std::get_if<client::Error>(&fixed)) {
-    return (facts ? std::string(seeded ? "the frames the build's seed states ("
-                                       : "the frames of the route's image preproc (") +
+    return (facts ? "the frames of the route's image preproc (" +
                         std::to_string(facts->original_width) + "x" +
                         std::to_string(facts->original_height) + ", resize mode '" +
                         facts->resize_mode + "') are not ones the decode takes: "
@@ -2002,12 +1997,6 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
                                 "at the build fixes the decode's image geometry (here the "
                                 "geometry comes with each frame): ")) +
            error->message;
-  }
-  if (pushed_facts) {
-    route.decode_facts =
-        std::make_shared<const DataflowModelRoute::DecodeFacts>(DataflowModelRoute::DecodeFacts{
-            stage.native_kernel, seeded ? seed.front().semantic.preprocess : std::nullopt,
-            std::get<si::BoxDecodeFrameGeometry>(fixed)});
   }
   si::KernelStageRecipe::Request& request = std::get<si::BoxDecodeFrameGeometry>(fixed).request;
   std::string unsupported;
@@ -2131,6 +2120,10 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
     // Frames of a changing size: the frame's geometry is its stamp's user word (the MLA's
     // buffer does not tell it); each geometry's kernel is a variant of this one (DataflowFrames).
     kernel.variants = DataflowModelStage::Kernel::Variants::DecodeByWord;
+  } else if (pushed_facts) {
+    kernel.variants = DataflowModelStage::Kernel::Variants::DecodeByWord; // the push's word
+    route.pushed_decode = std::make_shared<const DataflowModelRoute::PushedDecode>(
+        DataflowModelRoute::PushedDecode{stage.native_kernel, geometries, geometries->add()});
   }
   // The wire, as the stage publishes it: one UINT8 tensor of the serializer's bytes.
   const si::LogicalTensorStaticSpec& out = stage.logical_outputs.front();
@@ -2172,7 +2165,8 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
                         ? " at the bound, a kernel per frame size by the stamp's user "
                           "word"
                         : "")
-             : std::string()) +
+       : pushed_facts ? ", a kernel per image geometry that the pushed tensors state"
+                      : "") +
       "; " + std::to_string(kernel.packed_inputs.size()) + " heads in the " +
       std::to_string(decode.input_bytes) + " bytes: " + heads + "; " +
       std::to_string(kernel.packed_outputs.size()) + " outputs in " +
@@ -2199,6 +2193,7 @@ struct PlanInput {
   const DataflowDecodedFrame* decoded =
       nullptr;                                 ///< a camera decoder's frames (DataflowRoutePlan.h)
   const si::StageStaticSpec* before = nullptr; ///< the stage in front of the planned one
+  const std::shared_ptr<DataflowDecodeGeometries>& geometries;
 };
 
 #if defined(SIMANEAT_WITH_DATAFLOW_SOC_KERNELS)
@@ -2779,7 +2774,7 @@ std::string plan_kernel_stage(const si::StageStaticSpec& stage, bool first, bool
                             first ? in.decoded : nullptr, in.before, route);
   }
   if (recipe.boxdecode_program) {
-    return plan_boxdecode_stage(stage, first, last, in.seed, route);
+    return plan_boxdecode_stage(stage, first, last, in.seed, in.geometries, route);
   }
   return plan_general_stage(stage, next, route);
 #endif
@@ -3000,7 +2995,8 @@ std::shared_ptr<const DataflowModelRoute> plan_dataflow_route_stages(
     std::span<const Tensor> seed, const std::string& ev74_obstacle,
     pipeline_internal::DataflowNotCarried* why, const DataflowDecodedFrame* decoded,
     std::span<const DataflowImageInput> images, bool node,
-    std::span<const std::shared_ptr<Node>> route) {
+    std::span<const std::shared_ptr<Node>> route,
+    const std::shared_ptr<DataflowDecodeGeometries>& geometries) {
   const auto decline = [why](std::string subject, std::string fact) {
     why->subject = std::move(subject);
     why->fact = std::move(fact);
@@ -3019,7 +3015,7 @@ std::shared_ptr<const DataflowModelRoute> plan_dataflow_route_stages(
   const std::string route_subject = "the model route" + of_model + " (" +
                                     std::to_string(manifest.stages.size()) + " stages: " + kinds +
                                     ")";
-  PlanInput in{declared, seed, ev74_obstacle, decoded};
+  PlanInput in{declared, seed, ev74_obstacle, decoded, nullptr, geometries};
   auto planned = std::make_shared<DataflowModelRoute>();
   planned->node = node;
   std::size_t mla_stages = 0;
@@ -3114,7 +3110,8 @@ plan_dataflow_model_route(const std::vector<std::shared_ptr<Node>>& route,
                           const GraphOptions& options, const InputOptions& declared,
                           std::span<const Tensor> seed, pipeline_internal::DataflowNotCarried* why,
                           const DataflowDecodedFrame* decoded,
-                          std::span<const DataflowImageInput> images, bool node) {
+                          std::span<const DataflowImageInput> images, bool node,
+                          const std::shared_ptr<DataflowDecodeGeometries>& geometries) {
   node = node || (decoded && route.size() > 1U && dataflow_image_node(*route[1]));
   std::optional<si::SimaPluginStaticManifest> manifest =
       dataflow_model_manifest(route, options, why, decoded, route_ingress(declared, seed));
@@ -3146,7 +3143,7 @@ plan_dataflow_model_route(const std::vector<std::shared_ptr<Node>>& route,
   }
 #endif
   std::shared_ptr<const DataflowModelRoute> planned = plan_dataflow_route_stages(
-      *manifest, declared, seed, ev74_obstacle, why, decoded, images, node, route);
+      *manifest, declared, seed, ev74_obstacle, why, decoded, images, node, route, geometries);
   if (!planned && manifest->model_id.empty() && manifest->stages.size() == 1U) {
     // One Node of the program's own: named as the program knows it, not as a stage of a route.
     const auto node = std::find_if(route.begin(), route.end(), [](const auto& vertex) {
@@ -3482,19 +3479,6 @@ bool copy_dataflow_planar_frame(const DataflowModelRoute&, const Tensor&, std::s
 
 #endif
 
-// What compact_facts_from_preprocess keeps.
-bool same_decode_facts(const PreprocessRuntimeMeta& a, const PreprocessRuntimeMeta& b) {
-  return a.original_width == b.original_width && a.original_height == b.original_height &&
-         a.resized_width == b.resized_width && a.resized_height == b.resized_height &&
-         a.scaled_width == b.scaled_width && a.scaled_height == b.scaled_height &&
-         a.pad_left == b.pad_left && a.pad_right == b.pad_right && a.pad_top == b.pad_top &&
-         a.pad_bottom == b.pad_bottom && a.resize_mode == b.resize_mode &&
-         a.roi_list_enabled == b.roi_list_enabled && a.affine_m00 == b.affine_m00 &&
-         a.affine_m01 == b.affine_m01 && a.affine_m02 == b.affine_m02 &&
-         a.affine_m10 == b.affine_m10 && a.affine_m11 == b.affine_m11 &&
-         a.affine_m12 == b.affine_m12;
-}
-
 void check_dataflow_packed_item(const DataflowModelRoute& route, std::span<const Tensor> item,
                                 const char* where) {
   const auto refuse = [where](const std::string& why) {
@@ -3536,45 +3520,6 @@ void check_dataflow_packed_item(const DataflowModelRoute& route, std::span<const
              (as_it_lies ? " with the strides " + dims_text(input.strides_bytes) : std::string()));
     }
   }
-}
-
-void check_dataflow_decode_facts(const DataflowModelRoute& route, const Tensor& tensor,
-                                 const char* where) {
-#if defined(SIMANEAT_WITH_DATAFLOW_SOC_KERNELS)
-  if (!route.decode_facts) {
-    return;
-  }
-  const DataflowModelRoute::DecodeFacts& planned = *route.decode_facts;
-  const std::optional<PreprocessRuntimeMeta>& stated = tensor.semantic.preprocess;
-  if (stated ? planned.seed && same_decode_facts(*stated, *planned.seed) : !planned.seed) {
-    return;
-  }
-  std::optional<simaai::gst::TensorBufferPreprocessFacts> compact;
-  if (stated) {
-    compact = compact_facts_from_preprocess(*stated);
-  }
-  const auto taken =
-      si::boxdecode_geometry_for_frames(*planned.recipe, compact ? &*compact : nullptr);
-  if (const auto* error = std::get_if<client::Error>(&taken)) {
-    pipeline_internal::error_util::throw_session_error(error_codes::kInputShape,
-                                                       std::string(where) + ": " + error->message);
-  }
-  // A frame that lies whole in the middle of the canvas is mapped as one that states nothing.
-  const auto moved = [](const std::optional<PreprocessRuntimeMeta>& facts) {
-    return facts && (facts->has_roi_list() || facts->resize_mode == "crop" ||
-                     std::abs(facts->pad_left - facts->pad_right) > 1 ||
-                     std::abs(facts->pad_top - facts->pad_bottom) > 1);
-  };
-  const auto& geometry = std::get<si::BoxDecodeFrameGeometry>(taken);
-  if (geometry.image_size != planned.geometry.image_size ||
-      (geometry.model_to_original != planned.geometry.model_to_original &&
-       (moved(stated) || moved(planned.seed)))) {
-    pipeline_internal::throw_dataflow_not_carried(
-        where, {error_codes::kInputShape, "this frame",
-                "the preprocess facts of its first tensor (Semantic::preprocess) give the decode "
-                "another image geometry than those of the build's seed, which it was made for"});
-  }
-#endif
 }
 
 namespace {
@@ -3905,6 +3850,31 @@ std::string no_geometry_text(const FrameGeometryOrWhy& found) {
   return not_carried ? not_carried->fact : std::string();
 }
 
+// The decode kernel `base` for frames of `geometry`: the variant the stage binds for them, with
+// their values ("image_size", or "image_geometry" with the model-to-original transform as well);
+// `base` itself where it binds none.
+df::Result<std::shared_ptr<df::soc::Kernel>>
+decode_variant(const std::shared_ptr<df::soc::Kernel>& base,
+               const si::BoxDecodeFrameGeometry& geometry) {
+  if (geometry.variant.empty()) {
+    return base;
+  }
+  using Scalar = df::soc::KernelParameter::Scalar;
+  std::vector<df::soc::KernelParameter> values;
+  values.push_back(
+      {"image_size", std::vector<Scalar>{Scalar{std::int64_t{geometry.image_size[0]}},
+                                         Scalar{std::int64_t{geometry.image_size[1]}}}});
+  if (geometry.model_to_original) {
+    // The FP32 values the resolver hands the variant, each widened once.
+    std::vector<Scalar> transform;
+    for (const float value : *geometry.model_to_original) {
+      transform.push_back(Scalar{static_cast<double>(value)});
+    }
+    values.push_back({"model_to_original", std::move(transform)});
+  }
+  return base->with(geometry.variant, values);
+}
+
 // What Core derives from one frame geometry, by the functions the plan used for the port's
 // bound: the image stage's request for it and the facts it publishes
 // (PreprocFrameAdapter::checked_fixed_frame), what the BoxDecode stage runs for frames of it
@@ -3990,29 +3960,12 @@ FrameGeometryOrWhy make_frame_geometry(const DataflowFrames& frames, std::uint64
         }
         return "the decode does not take such frames: " + error->message;
       }
-      const si::BoxDecodeFrameGeometry& selected = std::get<si::BoxDecodeFrameGeometry>(decode);
-      const std::shared_ptr<df::soc::Kernel>& base = frames.decode_kernel;
-      geometry->decode = base;
-      if (!selected.variant.empty()) {
-        using Scalar = df::soc::KernelParameter::Scalar;
-        std::vector<df::soc::KernelParameter> values;
-        values.push_back(
-            {"image_size", std::vector<Scalar>{Scalar{std::int64_t{selected.image_size[0]}},
-                                               Scalar{std::int64_t{selected.image_size[1]}}}});
-        if (selected.model_to_original) {
-          // The FP32 values the resolver hands the variant, each widened once.
-          std::vector<Scalar> transform;
-          for (const float value : *selected.model_to_original) {
-            transform.push_back(Scalar{static_cast<double>(value)});
-          }
-          values.push_back({"model_to_original", std::move(transform)});
-        }
-        df::Result<std::shared_ptr<df::soc::Kernel>> varied = base->with(selected.variant, values);
-        if (const df::Error* error = df::failure(varied)) {
-          return std::string("the decode does not take such frames: ") + error->message;
-        }
-        geometry->decode = std::get<std::shared_ptr<df::soc::Kernel>>(std::move(varied));
+      auto varied =
+          decode_variant(frames.decode_kernel, std::get<si::BoxDecodeFrameGeometry>(decode));
+      if (const df::Error* error = df::failure(varied)) {
+        return std::string("the decode does not take such frames: ") + error->message;
       }
+      geometry->decode = std::get<std::shared_ptr<df::soc::Kernel>>(std::move(varied));
     }
   } catch (const std::exception& error) {
     return std::string(error.what());
@@ -4100,6 +4053,37 @@ std::shared_ptr<const PreprocessRuntimeMeta> frame_facts(const DataflowFrames* f
   return std::shared_ptr<const PreprocessRuntimeMeta>(geometry, &geometry->preprocess);
 }
 
+// The decode kernel `base` for pushed frames that say `facts` (DataflowDecodeGeometries::Make).
+std::shared_ptr<void> pushed_decode_kernel(const si::KernelStageRecipe& recipe,
+                                           const std::shared_ptr<df::soc::Kernel>& base,
+                                           const std::optional<PreprocessRuntimeMeta>& facts,
+                                           const char* where) {
+  const auto refuse = [where](const std::string& why) {
+    pipeline_internal::error_util::throw_session_error(error_codes::kInputShape,
+                                                       std::string(where) + ": " + why);
+  };
+  std::optional<simaai::gst::TensorBufferPreprocessFacts> compact;
+  if (facts) {
+    compact = compact_facts_from_preprocess(*facts);
+  }
+  const auto geometry = si::boxdecode_geometry_for_frames(recipe, compact ? &*compact : nullptr);
+  if (const auto* error = std::get_if<client::Error>(&geometry)) {
+    refuse(error->message);
+  }
+  auto varied = decode_variant(base, std::get<si::BoxDecodeFrameGeometry>(geometry));
+  if (const df::Error* error = df::failure(varied)) {
+    refuse("the decode does not take such frames: " + std::string(error->message));
+  }
+  return std::get<std::shared_ptr<df::soc::Kernel>>(std::move(varied));
+}
+
+df::Error no_frame_kernel() noexcept {
+  df::Error error = df::make_error(df::ErrorCode::InvalidArgument, df::Phase::Process,
+                                   "no kernel for a frame's geometry, which its push had made");
+  error.origin = df::Origin::Core;
+  return error;
+}
+
 // A variant's kernel for the Worker (soc::KernelOp::Options::Variants::make): the table's, which
 // the frame's push made; made again when the table let it go meanwhile (a geometry its push
 // passed, so a failure here is only out of memory: its text is the operator's, below).
@@ -4112,10 +4096,7 @@ frame_kernel(const DataflowFrames& frames, std::uint64_t word, bool decode) noex
     }
   } catch (...) {
   }
-  df::Error error = df::make_error(df::ErrorCode::InvalidArgument, df::Phase::Process,
-                                   "no kernel for a frame's geometry, which its push had made");
-  error.origin = df::Origin::Core;
-  return error;
+  return no_frame_kernel();
 }
 
 #endif // SIMANEAT_WITH_DATAFLOW_SOC_KERNELS
@@ -4458,6 +4439,12 @@ std::shared_ptr<void> load_dataflow_model_route(const DataflowModelRoute& route,
 #if defined(SIMANEAT_WITH_DATAFLOW_SOC_KERNELS)
   if (route.frames) {
     seed_dataflow_frames(*route.frames, loaded->kernels.front(), std::move(decode));
+  } else if (route.pushed_decode) {
+    const DataflowModelRoute::PushedDecode& pushed = *route.pushed_decode;
+    pushed.geometries->set(pushed.index,
+                           [recipe = pushed.recipe, decode](const auto& facts, const char* call) {
+                             return pushed_decode_kernel(*recipe, decode, facts, call);
+                           });
   }
 #endif
   return loaded;
@@ -4739,6 +4726,15 @@ std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowMo
       }
       options.variants.make = [kernels](std::uint64_t key, const df::Extent&)
           -> df::Result<std::shared_ptr<df::soc::Kernel>> { return kernels[key]; };
+    } else if (request.variants == Variants::DecodeByWord && route.pushed_decode) {
+      options.variants.keyed = true; // the key is the stamp's user word (DataflowDecodeGeometry.h)
+      options.variants.make = [decode = route.pushed_decode](std::uint64_t word, const df::Extent&)
+          -> df::Result<std::shared_ptr<df::soc::Kernel>> {
+        if (auto kernel = decode->geometries->kernel(decode->index, word)) {
+          return std::static_pointer_cast<df::soc::Kernel>(std::move(kernel));
+        }
+        return no_frame_kernel();
+      };
     } else if (request.variants != Variants::None) {
       const bool decode = request.variants == Variants::DecodeByWord;
       options.variants.keyed = true; // the key is the stamp's user word (dataflow_frame_word)

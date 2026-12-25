@@ -16,6 +16,7 @@
 #include "pipeline/Run.h"
 #include "pipeline/internal/InputStreamStats.h"
 #include "pipeline/internal/OrderedPublicInputContract.h"
+#include "pipeline/runtime/DataflowDecodeGeometry.h"
 #include "policy/OverflowPolicy.h"
 
 #include <algorithm>
@@ -187,6 +188,8 @@ struct DataflowInputConfig {
   /// operator per stage -> Fetch). Null: the Input feeds its Outputs directly.
   std::shared_ptr<const DataflowModelRoute> model;
   bool node = false; ///< `model` is of Nodes of the program's own, no Model's
+  /// Of the pushed frames, where a decode behind the Input has no image stage in front. Else null.
+  std::shared_ptr<DataflowDecodeGeometries> geometries;
   /// A Node of the program's own behind an Input that has neither a declared shape nor a seed:
   /// `model` is null until the first item is pushed, which it is planned for
   /// (plan_dataflow_input_route, DataflowInputPort::plan_first).

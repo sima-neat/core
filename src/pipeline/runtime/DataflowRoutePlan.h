@@ -17,6 +17,7 @@
 #include "pipeline/TensorCore.h"
 #include "pipeline/internal/DataflowNotCarried.h"
 #include "pipeline/internal/sima/SimaPluginStaticManifest.h"
+#include "pipeline/runtime/DataflowDecodeGeometry.h"
 
 #include <algorithm>
 #include <cctype>
@@ -147,6 +148,8 @@ dataflow_model_manifest(const std::vector<std::shared_ptr<Node>>& route,
 // take images: the first stage runs each one's preproc in place of the invocation that reads a
 // ready tensor, and writes the same bytes at the same place. `node`: DataflowModelRoute::node.
 // `route`: the nodes the manifest is of, whose Queues give the stages' DataflowModelStage::queue.
+// `geometries`: the Input's, where the pushed frames' own facts reach the decode; null: a decode
+// with no image preproc in front has its request's geometry.
 __attribute__((visibility("default"))) std::shared_ptr<const DataflowModelRoute>
 plan_dataflow_route_stages(const pipeline_internal::sima::SimaPluginStaticManifest& manifest,
                            const InputOptions& declared, std::span<const Tensor> seed,
@@ -154,6 +157,7 @@ plan_dataflow_route_stages(const pipeline_internal::sima::SimaPluginStaticManife
                            pipeline_internal::DataflowNotCarried* why,
                            const DataflowDecodedFrame* decoded = nullptr,
                            std::span<const DataflowImageInput> images = {}, bool node = false,
-                           std::span<const std::shared_ptr<Node>> route = {});
+                           std::span<const std::shared_ptr<Node>> route = {},
+                           const std::shared_ptr<DataflowDecodeGeometries>& geometries = {});
 
 } // namespace simaai::neat::runtime

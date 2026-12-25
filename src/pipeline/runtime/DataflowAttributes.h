@@ -41,6 +41,8 @@ namespace simaai::neat::runtime {
 
 #pragma GCC visibility push(hidden)
 
+struct DataflowDecodeGeometry; // DataflowDecodeGeometry.h
+
 class DataflowAttributes {
 public:
   static constexpr std::size_t kMost = 16384;
@@ -76,6 +78,8 @@ public:
     /// For the results of a route that has no image stage: those facts are the stage's own. Of the
     /// first tensor that has some, for all, as on GStreamer. Null: none has.
     std::shared_ptr<const PreprocessRuntimeMeta> preprocess;
+    /// The geometry that the message's word names, which its decode asks for.
+    std::shared_ptr<const DataflowDecodeGeometry> geometry;
 
     /// What each tensor says of itself, for a pull of the tensors themselves; not of what a stage
     /// made of them. Null: what their Input is bound to.
@@ -91,6 +95,9 @@ public:
     /// frame_id: to ask for the next one of the process takes it, so only for an item that is kept.
     static std::optional<Item> of(std::span<const Tensor> tensors, const Sample* pushed,
                                   bool shared, bool own, bool numbers);
+    /// With `geometry`, whose word the message carries in the place of `number` (-1: none).
+    static void hold(std::optional<Item>& item,
+                     std::shared_ptr<const DataflowDecodeGeometry> geometry, std::int64_t number);
     /// Into what was pulled: `tensors` (`passed`: those that were pushed, not a stage's), and
     /// `sample` unless that is null.
     void give(TensorList& tensors, bool passed, Sample* sample) &&;

@@ -160,8 +160,9 @@
 //     resolver evens out) is refused, at the build when it is the declared size or the port's
 //     bound, at its push otherwise (the Run goes on). The other decode families, a
 //     non-oriented decode that takes each frame's affine (a crop, an off-centre
-//     letterbox, an explicit transform), tiled heads (detess members), and a decode that takes
-//     each frame's size without the image preproc in front are not carried (the plan says so).
+//     letterbox, an explicit transform) behind the image preproc, and tiled heads (detess members)
+//     are not carried (the plan says so). Without the image preproc in front the decode takes each
+//     pushed frame's own geometry (DataflowDecodeGeometry.h).
 // Here: what the route's stages are, read from what Core compiles and lowers for the same nodes on
 // GStreamer (the rendered stage manifest and its checked kernel recipes), and what the input's
 // port does with them: load the model and make the kernels, check the input's binding against
@@ -452,12 +453,9 @@ struct DataflowModelRoute {
   } constants;
   /// A route with a BoxDecode and no image preproc in front, whose frames bring their image
   /// geometry (Semantic::preprocess of a pushed tensor, as Model::benchmark's inputs carry it): the
-  /// facts of the build's seed, if it has some, and the geometry that they gave the Run's decode
-  /// kernel. A pushed frame whose facts give another one is refused at its push
-  /// (check_dataflow_decode_facts); GStreamer's stage selects a kernel per frame. Null on every
-  /// other route.
-  struct DecodeFacts;
-  std::shared_ptr<const DecodeFacts> decode_facts;
+  /// decode among those of the Input (DataflowDecodeGeometries). Null on every other route.
+  struct PushedDecode;
+  std::shared_ptr<const PushedDecode> pushed_decode;
   /// The compact preprocess facts the route's image preproc publishes with every frame (what
   /// `output.preprocess` is converted from): what a BoxDecode stage behind it reads, as GStreamer's
   /// resolver reads them from each frame's buffer. Unset: no image preproc stage.
@@ -469,9 +467,6 @@ struct DataflowModelRoute {
 // True when this build can run a model route at all (dataflow::soc is in it).
 bool dataflow_has_model_route() noexcept;
 
-// Whether two frames' preprocess facts are the same to a decode.
-bool same_decode_facts(const PreprocessRuntimeMeta& a, const PreprocessRuntimeMeta& b);
-
 // Whether `node` is a Resize, ColorConvert or Normalization of the program's own.
 bool dataflow_image_node(const Node& node);
 
@@ -480,12 +475,14 @@ bool dataflow_image_node(const Node& node);
 // DataflowRoutePlan.h), with the board's EV74 asked for a route with a kernel stage on the EV74
 // (soc::ev74_runs_kernels_firmware). The element-name prefix and suffix of `options`, when set,
 // name the stages as GStreamer's build names its elements. `node`: DataflowModelRoute::node.
+// `geometries`: the Input's, where the pushed frames' own facts reach the decode.
 std::shared_ptr<const DataflowModelRoute>
 plan_dataflow_model_route(const std::vector<std::shared_ptr<Node>>& route,
                           const GraphOptions& options, const InputOptions& declared,
                           std::span<const Tensor> seed, pipeline_internal::DataflowNotCarried* why,
                           const DataflowDecodedFrame* decoded = nullptr,
-                          std::span<const DataflowImageInput> images = {}, bool node = false);
+                          std::span<const DataflowImageInput> images = {}, bool node = false,
+                          const std::shared_ptr<DataflowDecodeGeometries>& geometries = {});
 
 // What one Run's operators are made with: the loaded model (soc::MlaModel) of an MLA stage and
 // the checked kernel (soc::Kernel) of a kernel stage, one per such stage. Throws NeatError when the
@@ -690,12 +687,6 @@ bool copy_dataflow_planar_frame(const DataflowModelRoute& route, const Tensor& t
 // Model built) those have refused such an item already, with GStreamer's texts.
 void check_dataflow_packed_item(const DataflowModelRoute& route, std::span<const Tensor> item,
                                 const char* where);
-
-// On a route whose decode takes the image geometry of its frames (`route.decode_facts`), before a
-// push of a frame whose first tensor is `tensor`: GStreamer's refusal of its preprocess facts, or
-// the not-carried error when they give the decode another geometry than the build's.
-void check_dataflow_decode_facts(const DataflowModelRoute& route, const Tensor& tensor,
-                                 const char* where);
 
 // The tensors of `item` (one that check_dataflow_packed_item passed) into `slot`, a slot of the
 // route's input port, each at its input's offset. Bytes of the slot between two inputs are not
