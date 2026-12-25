@@ -148,14 +148,32 @@ std::cout << report.to_text() << telemetry;
 匯出的內容會明確指定範圍：
 
 - `run.graph_metrics.throughput_fps` 是圖層級的標題。`run.graph_metrics.power` 僅由已棄用的 `RunOptions::enable_board_power()` 填入；請改用 `TelemetryMonitor`。
-- `run.node_metrics[]` 僅包含節點/外掛程式的延遲資訊；節點/外掛程式的耗電量資訊則刻意省略。 在 Dataflow 後端為空。
-- `latency_semantics` 和 `aggregation` 告訴您，這些值是代表整個執行期間的資料，還是代表特定時間窗口內的增量變化。
+- `run.node_metrics[]` 包含圖中每個節點的工作時間，不包含耗電量。請參閱[各節點的時間](#time-per-node)。
+- `latency_semantics` 說明節點時間的含義，`aggregation` 說明這些值涵蓋整個執行期間還是測量時間範圍。
 - `plugin_metrics_unattributed[]` 會保留無法明確對應到單一節點的「核心/外掛」資料列。
 
 對於要測量的時間範圍，請使用 `Run::start_measurement()`，並將傳回的 `MeasureReport` 傳遞給
 `run_to_json(run, report, ...)` / `save_run_json(run, report, ...)`。由於無法在沒有時間範圍內局部計數器的情況下精確地減去累計的最小值/最大值計數器，因此標記為不可用的測量時間範圍節點為 `min_ms`/`max_ms`。
 
 重要提示：目前的 DVT 板可以驗證選項設定和 JSON 結構，但其功率讀數不被視為數值上可靠。SOM 硬體是預期的用於功率數值驗證的平台。
+
+### 各節點的時間 {#time-per-node}
+
+`node_metrics` 對圖中的每個節點各有一列，兩種後端的 ID 與標籤相同。連接後一起執行的節點共用一列：`public_node_ids` 列出這些節點，`elements` 則區分各自的工作。每列時間涵蓋的內容取決於後端：
+
+| | GStreamer 後端 | Dataflow 後端 |
+| --- | --- | --- |
+| 一個樣本 | 一個影格通過節點中一個 GStreamer 元素的時間 | 一個影格通過節點中一個步驟的時間：從步驟取得影格，到其結果就緒為止 |
+| `elements` | GStreamer 元素的名稱 | 步驟執行的工作：`preprocessing`, `inference`, `quantization`, `dequantization`, `type conversion`, `layout conversion`, `result formatting`, `box decoding`, `resizing`, `color conversion`, `normalization`, `processing`, `decoding`, `encoding and sending` |
+| `latency_semantics` | `sum_element_residency`；測量時間範圍內為 `sum_element_residency_delta` | `sum_operator_residency`；測量時間範圍內為 `sum_operator_residency_delta` |
+
+在 Dataflow 後端：
+
+- 步驟的時間包含在 EV74 或 MLA 上的處理，也包含在那裡等待其他工作的時間。不包含在步驟前方佇列中等待的時間。
+- 各步驟會同時處理不同的影格，因此各列的總和不是兩個結果之間的時間。請與同一份報告的端對端延遲比較。
+- 自成一列的 `Input`、`Output` 或 `Queue` 沒有樣本。攝影機的解碼器是步驟 `decoding`。
+- `Output` 或 `Combine` 等待配對影格的時間，以及將攝影機串流切分為影格的步驟，不在任何一列中。端對端延遲包含這些時間。
+- `MeasureOptions::include_plugin_latency`、`include_message_latency` 和 `include_edge_latency` 需要 GStreamer 後端。要求這些項目的測量會提供警告和狀態 `unavailable`，但仍包含節點列和端對端延遲。
 
 ## 常見問題 → 解決方案
 

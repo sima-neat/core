@@ -72,6 +72,10 @@ SiMa.ai Neat Library のリリースノート。
 
 - `HttpMjpegDecodedInput` は、Dataflow バックエンドで HTTP または HTTPS の Motion JPEG カメラを読み取ります。最新の画像が渡されるため、遅いモデルがカメラを待たせることはありません。以前は `Graph::build` がこれを拒否していました。応答しないカメラ、拒否されたログイン、マルチパートストリームではないアドレスは、確認すべき内容とともに `Graph::build` で失敗します。`header_capture` と、GStreamer のコンバーターを追加するオプションには、引き続き GStreamer バックエンドが必要です。[ノードとノードグループ](/develop-apps/development-workflow/node)を参照してください。
 
+### Dataflow バックエンドでのノードごとの時間 {#v070-dataflow-node-times}
+
+- `MeasureReport::node_metrics`、保存した実行の `run.node_metrics`、`build_graph_metrics_report_run_lifetime` に、Dataflow バックエンドでも各ノードの時間が入ります。行は GStreamer バックエンドと同じです。以前は空でした。[ノードごとの時間](/reference/diagnostics#time-per-node)を参照してください。
+
 ### 非推奨 {#v070-deprecations}
 
 - C++ と PyNeat の `RunAdvancedOptions::prepare_output_cpu_visible` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。出力テンソルのマッピング時に、Core が CPU からのアクセスに必要な同期を行います。

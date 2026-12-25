@@ -159,8 +159,8 @@ The export keeps scopes explicit:
 
 - `run.graph_metrics.throughput_fps` is the graph-level headline. `run.graph_metrics.power` is
   filled only by the deprecated `RunOptions::enable_board_power()`; use `TelemetryMonitor` instead.
-- `run.node_metrics[]` contains node/plugin latency only; node/plugin power is intentionally absent. It is empty on the Dataflow backend.
-- `latency_semantics` and `aggregation` tell you whether values are run-lifetime or measured-window deltas.
+- `run.node_metrics[]` has the time that each node of the Graph worked, and no power. See [Time per node](#time-per-node).
+- `latency_semantics` states what a node's time is, and `aggregation` whether the values cover the whole run or the measured window.
 - `plugin_metrics_unattributed[]` preserves kernel/plugin rows that could not be mapped to exactly one node.
 
 For a measured window, use `Run::start_measurement()` and pass the returned `MeasureReport` to
@@ -171,6 +171,24 @@ exactly without window-local counters.
 Power note: the current DVT board can validate option plumbing and JSON shape, but its wattage
 readings are not treated as numerically reliable. SOM hardware is the intended platform for
 power-number validation.
+
+### Time per node {#time-per-node}
+
+`node_metrics` has one row per node of the Graph, with the same ids and labels on both backends. Nodes that you connect and that run together share a row: its `public_node_ids` names them, and its `elements` tell their work apart. What a row's time covers depends on the backend:
+
+| | GStreamer backend | Dataflow backend |
+| --- | --- | --- |
+| One sample | A frame's way through a GStreamer element of the node | A frame's way through one step of the node, from the moment the step takes the frame until the step's result is ready |
+| `elements` | The names of the GStreamer elements | What the steps do: `preprocessing`, `inference`, `quantization`, `dequantization`, `type conversion`, `layout conversion`, `result formatting`, `box decoding`, `resizing`, `color conversion`, `normalization`, `processing`, `decoding`, `encoding and sending` |
+| `latency_semantics` | `sum_element_residency`, or `sum_element_residency_delta` in a measured window | `sum_operator_residency`, or `sum_operator_residency_delta` in a measured window |
+
+On the Dataflow backend:
+
+- A step's time includes its turn on the EV74 or the MLA, also when it waits there for other work. It does not include the wait in the queue in front of the step.
+- Steps run at the same time on different frames, so the sum of the rows is not the time between two results. Compare it with the end-to-end latency of the same report.
+- An `Input`, an `Output` or a `Queue` with a row of its own has no samples. A camera's decoder is the step `decoding`.
+- An `Output` or a `Combine` that waits for a partner frame, and the step that splits a camera's stream into frames, are in no row. The end-to-end latency has them.
+- `MeasureOptions::include_plugin_latency`, `include_message_latency` and `include_edge_latency` need the GStreamer backend. A measurement that asks for them gives a warning and the status `unavailable`, and still has the rows and the end-to-end latency.
 
 ## Common failures → fixes
 

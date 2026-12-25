@@ -72,6 +72,10 @@ sidebar_position: 3
 
 - `HttpMjpegDecodedInput` читає камеру HTTP або HTTPS Motion JPEG на бекенді Dataflow. Передається найновіше зображення, тому повільна модель ніколи не затримує камеру. Раніше `Graph::build` відхиляв це. Камера, яка не відповідає, відхилений вхід або адреса, що не є потоком multipart, завершують `Graph::build` помилкою з підказкою, що перевірити. Для `header_capture` та опцій, які додають перетворювач GStreamer, і надалі потрібен бекенд GStreamer. Див. [Вузли та групи вузлів](/develop-apps/development-workflow/node).
 
+### Час за вузлами на бекенді Dataflow {#v070-dataflow-node-times}
+
+- `MeasureReport::node_metrics`, `run.node_metrics` збереженого запуску та `build_graph_metrics_report_run_lifetime` містять час кожного вузла і на бекенді Dataflow, з тими самими рядками, що й на бекенді GStreamer. Раніше вони були порожні. Див. [Час за вузлами](/reference/diagnostics#time-per-node).
+
 ### Застарілі API {#v070-deprecations}
 
 - Поле `RunAdvancedOptions::prepare_output_cpu_visible` у C++ і PyNeat застаріло. Його вилучать у версії 1.0. Залишайте це поле без налаштування. Core забезпечує видимість даних для CPU під час відображення вихідних тензорів у пам’ять.

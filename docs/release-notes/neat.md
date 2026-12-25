@@ -72,6 +72,10 @@ Release notes for the SiMa.ai Neat Library.
 
 - `HttpMjpegDecodedInput` reads an HTTP or HTTPS Motion JPEG camera on the Dataflow backend. The newest picture goes on, so a slow model never holds the camera back. `Graph::build` used to refuse it. A camera that does not answer, a login that is rejected, or an address that is no multipart stream fails `Graph::build` with what to check. `header_capture` and the options that add a GStreamer converter still need the GStreamer backend. See [Nodes and node groups](/develop-apps/development-workflow/node).
 
+### Time per node on the Dataflow backend {#v070-dataflow-node-times}
+
+- `MeasureReport::node_metrics`, `run.node_metrics` of a saved run and `build_graph_metrics_report_run_lifetime` have the time of each node on the Dataflow backend, with the same rows as on the GStreamer backend. They used to be empty. See [Time per node](/reference/diagnostics#time-per-node).
+
 ### Deprecations {#v070-deprecations}
 
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.

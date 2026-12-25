@@ -148,8 +148,8 @@ std::cout << report.to_text() << telemetry;
 エクスポートは、スコープを明確に保ちます。
 
 - `run.graph_metrics.throughput_fps`は、グラフ全体の主要な指標です。`run.graph_metrics.power`は、非推奨の`RunOptions::enable_board_power()`を使用した場合にのみ値が設定されます。代わりに`TelemetryMonitor`を使用してください。
-- `run.node_metrics[]` には、ノード/プラグインの遅延のみが含まれており、ノード/プラグインの消費電力は意図的に含まれていません。 Dataflow バックエンドでは空です。
-- `latency_semantics`と`aggregation`は、値がプログラム実行期間全体の値であるか、測定された特定の時間間隔における変化量であるかを示します。
+- `run.node_metrics[]` には、グラフの各ノードが動作した時間が入ります。消費電力は含まれません。[ノードごとの時間](#time-per-node)を参照してください。
+- `latency_semantics` はノードの時間が何を表すかを示し、`aggregation` は値が実行全体のものか、測定ウィンドウのものかを示します。
 - `plugin_metrics_unattributed[]` は、正確に1つのノードにマッピングできなかったカーネル/プラグインの行を保持します。
 
 測定対象のウィンドウについては、`Run::start_measurement()` を使用し、返された `MeasureReport` を
@@ -157,6 +157,24 @@ std::cout << report.to_text() << telemetry;
 `min_ms` / `max_ms` は、ウィンドウローカルカウンターなしで累積最小/最大カウンターを正確に減算できないため、利用不可とマークされます。
 
 補足：現在のDVTボードは、オプションの配線とJSONの形式を検証できますが、そのワット数測定値は数値的に信頼できるものとして扱われません。電力数値の検証には、SOMハードウェアを意図したプラットフォームとして使用してください。
+
+### ノードごとの時間 {#time-per-node}
+
+`node_metrics` には、グラフのノードごとに1行が入ります。ID とラベルは両方のバックエンドで同じです。接続されて一緒に動作するノードは1つの行を共有します。その `public_node_ids` がノードを示し、`elements` がそれぞれの処理を区別します。行の時間が何を含むかは、バックエンドによって異なります。
+
+| | GStreamer バックエンド | Dataflow バックエンド |
+| --- | --- | --- |
+| 1サンプル | フレームがノードの GStreamer エレメント1つを通過する時間 | フレームがノードのステップ1つを通過する時間。ステップがフレームを受け取ってから、その結果ができるまで |
+| `elements` | GStreamer エレメントの名前 | ステップの処理内容: `preprocessing`, `inference`, `quantization`, `dequantization`, `type conversion`, `layout conversion`, `result formatting`, `box decoding`, `resizing`, `color conversion`, `normalization`, `processing`, `decoding`, `encoding and sending` |
+| `latency_semantics` | `sum_element_residency`、測定ウィンドウでは `sum_element_residency_delta` | `sum_operator_residency`、測定ウィンドウでは `sum_operator_residency_delta` |
+
+Dataflow バックエンドでは、次のようになります。
+
+- ステップの時間には、EV74 または MLA での処理が含まれます。そこで他の処理を待つ時間も含まれます。ステップの前のキューで待つ時間は含まれません。
+- 複数のステップが別々のフレームを同時に処理するため、行の合計は2つの結果の間隔とは一致しません。同じレポートのエンドツーエンド遅延と比較してください。
+- 単独の行を持つ `Input`、`Output`、`Queue` にはサンプルがありません。カメラのデコーダーはステップ `decoding` です。
+- `Output` や `Combine` が相手のフレームを待つ時間と、カメラのストリームをフレームに分割するステップは、どの行にも含まれません。これらはエンドツーエンド遅延に含まれます。
+- `MeasureOptions::include_plugin_latency`、`include_message_latency`、`include_edge_latency` には GStreamer バックエンドが必要です。これらを指定した測定は警告とステータス `unavailable` を返しますが、ノードの行とエンドツーエンド遅延は得られます。
 
 ## よくある不具合とその修正方法
 

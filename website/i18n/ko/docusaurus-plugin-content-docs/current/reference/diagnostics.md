@@ -148,13 +148,31 @@ std::cout << report.to_text() << telemetry;
 내보내기는 범위를 명확하게 유지합니다.
 
 - `run.graph_metrics.throughput_fps`는 그래프 수준의 주요 지표입니다. `run.graph_metrics.power`는 더 이상 사용되지 않는 `RunOptions::enable_board_power()`를 사용할 때만 채워집니다. 대신 `TelemetryMonitor`를 사용하십시오.
-- `run.node_metrics[]`에는 노드/플러그인의 지연 시간만 포함되며, 노드/플러그인의 전력 소비량은 의도적으로 포함되지 않습니다. Dataflow 백엔드에서는 비어 있습니다.
-- `latency_semantics`와 `aggregation`은 값이 프로그램 실행 기간 동안의 값인지, 아니면 특정 시간 간격 동안 측정된 값인지 알려줍니다.
+- `run.node_metrics[]`에는 그래프의 각 노드가 작업한 시간이 들어 있으며, 전력은 포함되지 않습니다. [노드별 시간](#time-per-node)을 참조하십시오.
+- `latency_semantics`는 노드의 시간이 무엇을 뜻하는지, `aggregation`은 값이 전체 실행에 대한 것인지 측정 구간에 대한 것인지 알려줍니다.
 - `plugin_metrics_unattributed[]`는 정확히 하나의 노드에 매핑되지 않은 커널/플러그인 행을 보존합니다.
 
 측정된 시간 간격의 경우, `Run::start_measurement()`를 사용하고 반환된 `MeasureReport`를 `run_to_json(run, report, ...)` / `save_run_json(run, report, ...)`에 전달합니다. 측정된 시간 간격 노드의 `min_ms`/`max_ms`는 누적 최소/최대 카운터를 정확하게 뺄 수 없기 때문에 사용할 수 없도록 표시됩니다(시간 간격 내 로컬 카운터가 없으면 불가능).
 
 참고: 현재 DVT 보드는 옵션 파이프라인 및 JSON 형식을 검증할 수 있지만, 전력량 측정값은 수치적으로 신뢰할 수 있는 것으로 간주되지 않습니다. SOM 하드웨어가 전력 관련 데이터의 검증을 위한 의도된 플랫폼입니다.
+
+### 노드별 시간 {#time-per-node}
+
+`node_metrics`에는 그래프의 노드마다 한 행이 있으며, ID와 레이블은 두 백엔드에서 같습니다. 연결되어 함께 실행되는 노드는 한 행을 공유합니다. 행의 `public_node_ids`가 노드를 나타내고 `elements`가 각 작업을 구분합니다. 행의 시간이 무엇을 포함하는지는 백엔드에 따라 다릅니다.
+
+| | GStreamer 백엔드 | Dataflow 백엔드 |
+| --- | --- | --- |
+| 샘플 하나 | 프레임이 노드의 GStreamer 요소 하나를 통과하는 시간 | 프레임이 노드의 단계 하나를 통과하는 시간. 단계가 프레임을 받은 순간부터 결과가 준비될 때까지 |
+| `elements` | GStreamer 요소의 이름 | 단계가 하는 일: `preprocessing`, `inference`, `quantization`, `dequantization`, `type conversion`, `layout conversion`, `result formatting`, `box decoding`, `resizing`, `color conversion`, `normalization`, `processing`, `decoding`, `encoding and sending` |
+| `latency_semantics` | `sum_element_residency`, 측정 구간에서는 `sum_element_residency_delta` | `sum_operator_residency`, 측정 구간에서는 `sum_operator_residency_delta` |
+
+Dataflow 백엔드에서는 다음과 같습니다.
+
+- 단계의 시간에는 EV74 또는 MLA에서의 처리가 포함되며, 그곳에서 다른 작업을 기다리는 시간도 포함됩니다. 단계 앞의 큐에서 기다리는 시간은 포함되지 않습니다.
+- 여러 단계가 서로 다른 프레임을 동시에 처리하므로 행의 합은 두 결과 사이의 시간이 아닙니다. 같은 보고서의 종단 간 지연 시간과 비교하십시오.
+- 자체 행이 있는 `Input`, `Output`, `Queue`에는 샘플이 없습니다. 카메라의 디코더는 `decoding` 단계입니다.
+- `Output`이나 `Combine`이 짝이 되는 프레임을 기다리는 시간과 카메라 스트림을 프레임으로 나누는 단계는 어느 행에도 없습니다. 이 시간은 종단 간 지연 시간에 포함됩니다.
+- `MeasureOptions::include_plugin_latency`, `include_message_latency`, `include_edge_latency`에는 GStreamer 백엔드가 필요합니다. 이를 요청한 측정은 경고와 상태 `unavailable`을 제공하며, 노드 행과 종단 간 지연 시간은 그대로 제공합니다.
 
 ## 일반적인 문제점 → 해결 방법
 
