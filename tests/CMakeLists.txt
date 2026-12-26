@@ -661,6 +661,7 @@ set(UNIT_TESTS
   unit_sima_plugins_test
   unit_bevfusion_kernel_requests_test
   unit_bevfusion_kernel_nodes_test
+  unit_kernel_preparation_error_test
   unit_internal_edge_contract_resolver_test
   unit_terminal_output_contract_query_test
   unit_tensor_set_meta_route_contract_test

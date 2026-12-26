@@ -139,6 +139,8 @@ All source images in a ROI-list call must have matching width, height, OpenCV ty
 
 For Python, pass `image_format=pyneat.PixelFormat.BGR` for `cv2.imread` images, `RGB` for RGB arrays, or `GRAY8` for HW grayscale arrays. CHW tensors are rejected by `pyneat.stages.preproc`; convert them to HWC before calling the stage.
 
+EV74 firmware from release 0.7 checks each new ROI list before it runs. If the list changes on every call, each call adds one short exchange with the firmware. Repeating the last list does not.
+
 ## Output semantics
 
 `stages::Preproc(images, model, rois)` returns:

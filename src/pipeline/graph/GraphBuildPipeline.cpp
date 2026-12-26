@@ -23,6 +23,7 @@
 #include "pipeline/internal/GstErrorNormalizer.h"
 #include "pipeline/internal/SegmentBuildPlan.h"
 #include "pipeline/internal/UxLogging.h"
+#include "pipeline/internal/contract/KernelPreparationError.h"
 #include "pipeline/internal/sima/ContractRender.h"
 #include "pipeline/internal/sima/StageMemoryPolicy.h"
 #include "pipeline/internal/sima/StageRecipePreparation.h"
@@ -764,13 +765,8 @@ ExplicitBindingIndex validate_explicit_bindings_or_throw(
   return explicit_by_name;
 }
 
-void throw_kernel_preparation_error(const simaai::scheduler::client::Error& failure,
-                                    const char* where, const std::string& pipeline_string) {
-  // Application factories used to execute directly at this cold boundary.
-  // Preserve their original exception type and message across Scheduler's
-  // result API; declared validation/provider errors still use NeatError below.
-  if (failure.application_exception)
-    std::rethrow_exception(failure.application_exception);
+pipeline_internal::NormalizedDiagnostic
+kernel_preparation_diagnostic(const simaai::scheduler::client::Error& failure, const char* where) {
   // Cold failures use the same canonical presentation as plugin bus errors.
   // Do not collapse malformed requests and absent capabilities into graph shape.
   pipeline_internal::RawGstError raw;
@@ -787,7 +783,12 @@ void throw_kernel_preparation_error(const simaai::scheduler::client::Error& fail
     raw.details.emplace("kernel-rule", failure.rule_id);
   if (failure.operation_index)
     raw.details.emplace("operation-index", std::to_string(*failure.operation_index));
-  const auto diagnostic = pipeline_internal::classify_gst_error(std::move(raw));
+  return pipeline_internal::classify_gst_error(std::move(raw));
+}
+
+[[noreturn]] void
+throw_kernel_preparation_diagnostic(const pipeline_internal::NormalizedDiagnostic& diagnostic,
+                                    const std::string& pipeline_string) {
   session_build_throw_session_error_simple(
       diagnostic.error_code,
       pipeline_internal::render_diagnostic_body(
@@ -795,8 +796,21 @@ void throw_kernel_preparation_error(const simaai::scheduler::client::Error& fail
       "", pipeline_string);
 }
 
+void throw_kernel_preparation_error(const simaai::scheduler::client::Error& failure,
+                                    const char* where, const std::string& pipeline_string) {
+  // Application factories used to execute directly at this cold boundary.
+  // Preserve their original exception type and message across Scheduler's
+  // result API; declared validation/provider errors still use NeatError below.
+  if (failure.application_exception)
+    std::rethrow_exception(failure.application_exception);
+  throw_kernel_preparation_diagnostic(kernel_preparation_diagnostic(failure, where),
+                                      pipeline_string);
+}
+
 void prepare_stage_contracts(BuildResult& build, const char* where) {
   if (!build.manifest_diagnostics.errors.empty()) {
+    if (const auto& failure = build.manifest_diagnostics.preparation_error)
+      internal::throw_if_device_preparation_error(*failure, where, build.pipeline_string);
     std::ostringstream message;
     message << (where ? where : "Graph::build") << ": contract compilation failed";
     for (const auto& error : build.manifest_diagnostics.errors) {
@@ -2949,6 +2963,19 @@ void session_build_attach_encoded_caps_fixups(GstElement* pipeline,
                                               const NameTransform& name_transform,
                                               const std::vector<int>* node_indices) {
   attach_encoded_caps_fixups(pipeline, nodes, name_transform, node_indices);
+}
+
+void internal::throw_if_device_preparation_error(const simaai::scheduler::client::Error& failure,
+                                                 const char* where,
+                                                 const std::string& pipeline_string) {
+  const auto diagnostic = kernel_preparation_diagnostic(failure, where);
+  const auto& code = diagnostic.error_code;
+  const bool request_is_wrong = code == error_codes::kKernelRequest ||
+                                code == error_codes::kKernelBinding ||
+                                (code == error_codes::kKernelUnsupported &&
+                                 diagnostic.diagnostic_id != "neatkernelrunner.firmware_mismatch");
+  if (!request_is_wrong)
+    throw_kernel_preparation_diagnostic(diagnostic, pipeline_string);
 }
 
 namespace session_test {

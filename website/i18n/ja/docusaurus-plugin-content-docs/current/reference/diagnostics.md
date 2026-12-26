@@ -35,7 +35,7 @@ sidebar_position: 9
 | `misconfig.tensor_dtype_missing` | テンソルコントラクトにdtype/フォーマットがありません。| 上流のコントラクトでサポートされているテンソルのdtypeを宣言してください。|
 | `misconfig.option_out_of_range` | モデル、前処理、またはノードの設定値が未対応 | 診断に示された対応値または範囲を使用してください。 |
 | `misconfig.kernel_request` | カーネル要求が演算の契約を満たしていません。 | ステージを準備する前に、報告されたテンソル仕様またはパラメーターを修正してください。 |
-| `misconfig.kernel_unsupported` | カーネル実装または実行ターゲットが要求に対応していません。 | ランタイムとファームウェアのバージョンを揃え、対応する実装、ターゲット、形式を選んでください。 |
+| `misconfig.kernel_unsupported` | カーネル実装または実行ターゲットが要求に対応していないか、EV74 ファームウェアが Neat Library と一致していません。 | ランタイムとファームウェアのバージョンを揃え、対応する実装、ターゲット、形式を選んでください。ファームウェアが一致しない場合は、[トラブルシューティング](/reference/troubleshooting#firmware-mismatch)を参照してください。 |
 | `build.parse_launch` | `gst_parse_launch` の失敗は、それ以上の詳細な分類ができません。| 詳細については、添付されているレポートでパーサーのコンテキストを確認してください。|
 | `build.pipeline_syntax` | カスタム GStreamer フラグメントの構文が無効です。 | フラグメントを修正し、検証します。 `gst-launch-1.0` |
 | `build.plugin_missing` | 必要な GStreamer 要素またはコーデックプラグインがインストールされていません | インストールまたは置き換えを行い、`gst-inspect-1.0` で確認してください |
