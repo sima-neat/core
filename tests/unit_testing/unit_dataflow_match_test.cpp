@@ -441,6 +441,7 @@ void two_matches() {
   app.connect(left, both).connect(right, both).connect(right, third).connect(cloud, third);
   app.connect(right, raw);
   Run run = app.build(options(64));
+  MeasureScope counted = run.start_measurement();
   constexpr int kItems = 12; // fewer than a branch keeps while another one is behind
   const auto push_all = [&run](const char* input) {
     for (int k = 1; k <= kItems; ++k) {
@@ -463,6 +464,8 @@ void two_matches() {
     }
     require(run.pull(output, kSoon).status() == PullStatus::Closed, "then the end");
   }
+  const std::uint64_t ready = counted.stop().counters.outputs_ready;
+  require(ready == 3U * kItems, "every result of every Output counts: " + std::to_string(ready));
   const Result<TensorList> none = run.pull("raw", 0ms);
   require_neat_error([&] { (void)none["raw"]; }, error_codes::kRuntimePull, "no value (Closed)");
   require_neat_error([&] { (void)run.pull("raw", 0ms)["raw"]; }, error_codes::kRuntimePull,

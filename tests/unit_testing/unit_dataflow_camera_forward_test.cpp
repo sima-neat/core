@@ -1148,6 +1148,10 @@ void one_tap(const std::string& row, Sets sets) {
   auto frames = std::async(std::launch::async, [&] { return frames_of(run, row, kCount); });
   const Pictures seen = units_of(run, "units", sets, row, kCount);
   one_stream(seen, frames.get(), row);
+  const std::uint64_t ready = run_internal::stats(run).outputs_ready;
+  std::cout << "[" << row << "] outputs_ready " << ready << "\n";
+  require(ready >= 2U * kCount || backend() == RunBackend::GStreamer,
+          row + ": what was pulled was ready: " + std::to_string(ready));
   stopped(run, row);
 }
 

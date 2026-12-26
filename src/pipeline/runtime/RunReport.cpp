@@ -15,7 +15,7 @@ RunStats runtime::RunCore::stats() const {
   // the pushes' answers (DataflowRunState::inputs_dropped). GStreamer: the counter as it is.
   out.inputs_dropped = dataflow_ ? dataflow_->inputs_dropped() : inputs_dropped.load();
   out.inputs_pushed = inputs_pushed.load();
-  out.outputs_ready = outputs_ready.load();
+  out.outputs_ready = dataflow_ ? dataflow_->outputs_ready() : outputs_ready.load();
   out.outputs_pulled = outputs_pulled.load();
   out.outputs_dropped = dataflow_ ? dataflow_->outputs_dropped() : outputs_dropped.load();
   {

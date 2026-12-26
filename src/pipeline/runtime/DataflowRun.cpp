@@ -680,6 +680,7 @@ public:
     core_.inputs_enqueued.store(0, std::memory_order_relaxed);
     core_.inputs_pushed.store(0, std::memory_order_relaxed);
     core_.outputs_ready.store(0, std::memory_order_relaxed);
+    preflight_ready_ = outputs_ready();
     core_.outputs_pulled.store(0, std::memory_order_relaxed);
     polls_.store(0, std::memory_order_relaxed);
     for (std::atomic<std::uint64_t>* sum : {&alloc_ns_, &copy_ns_, &publish_ns_, &pull_wait_ns_}) {
@@ -945,6 +946,30 @@ public:
     return dropped;
   }
 
+  // Whether a push into `port` counts what it gives the Outputs (settle). It does not beside a
+  // match, where no push alone makes a result, nor into a merge of cameras.
+  static bool counts_results(const DataflowInputPort& port) noexcept {
+    return port.match_run() ? port.match_run()->matches.empty() : !port.borrowed();
+  }
+
+  // What the pushes count, and for every other Output what its Session's report says reached it.
+  std::uint64_t outputs_ready() const override {
+    std::uint64_t ready = core_.outputs_ready.load(std::memory_order_relaxed);
+    for (std::size_t o = 0; o < config_.outputs.size(); ++o) {
+      const OutputSlot& slot = slots_[o];
+      const bool reported = slot.component != kNoEndpoint ||
+                            (slot.match ? slot.match->combine || !slot.match->matches.empty()
+                                        : !counts_results(*ports_[slot.port]));
+      const auto [session, fetch] = reported ? results_of(o, /*pushed_too=*/true) : Results{};
+      if (session) {
+        for (const df::LinkReport& link : session->report().links) {
+          ready += link.to_op == fetch ? link.stats.accepted : 0U;
+        }
+      }
+    }
+    return ready - preflight_ready_;
+  }
+
   // An Input's own link to an Output drops on a push, which counts it (settle). Any other link's
   // drops, behind a Model, a camera or a match, are in the report of the Output's Session.
   std::uint64_t outputs_dropped() const override {
@@ -1010,13 +1035,13 @@ public:
   }
 
 private:
-  // The Session that gives output `o` its results, and its Fetch there; none for an Output that an
-  // Input feeds itself, or while there is no Session.
+  // The Session that gives output `o` its results, and its Fetch there; none while there is no
+  // Session, or without `pushed_too` for an Output that an Input feeds itself.
   struct Results {
     const df::Session* session = nullptr;
     std::uint32_t fetch = 0;
   };
-  Results results_of(std::size_t o) const {
+  Results results_of(std::size_t o, bool pushed_too = false) const {
     const OutputSlot& slot = slots_[o];
     if (slot.match) {
       const DataflowMatchRun& run = *slot.match;
@@ -1025,7 +1050,7 @@ private:
       }
       const DataflowMatchRun::Fetched& fetched = run.outputs[slot.link];
       const bool pushed = fetched.match == DataflowMatchRun::kNoMatch && !fetched.times;
-      return pushed ? Results{} : Results{run.session, fetched.fetch.op};
+      return pushed && !pushed_too ? Results{} : Results{run.session, fetched.fetch.op};
     }
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
     if (slot.component != kNoEndpoint) {
@@ -1036,7 +1061,8 @@ private:
     }
 #endif
     const DataflowInputPort& port = *ports_[slot.port];
-    const DataflowInputPort::Bound* const bound = port.config().routed() ? port.bound() : nullptr;
+    const DataflowInputPort::Bound* const bound =
+        pushed_too || port.config().routed() ? port.bound() : nullptr;
     return bound ? Results{&bound->session, bound->fetches[slot.link].op} : Results{};
   }
 
@@ -1560,9 +1586,7 @@ private:
     if (v.accepted) {
       core_.inputs_enqueued.fetch_add(1, std::memory_order_relaxed);
       core_.inputs_pushed.fetch_add(1, std::memory_order_relaxed);
-      if ((!port.match_run() || port.match_run()->matches.empty()) &&
-          port.config().senders.empty()) {
-        // of a match, no push alone makes an output; of a video sender, none does
+      if (counts_results(port) && port.config().senders.empty()) { // a sender gives none
         core_.outputs_ready.fetch_add(v.outputs_ready, std::memory_order_relaxed);
       }
       const DataflowPushTiming& t = outcome.timing;
@@ -2593,6 +2617,7 @@ private:
 
   std::atomic<bool> stopped_{false};
   std::atomic<std::uint64_t> polls_{0};
+  std::uint64_t preflight_ready_ = 0; // the seed's results in the report (outputs_ready)
   // The input statistics' sums, ns (input_stats): of the accepted pushes' slots, copies and
   // publishes (settle), and of the pulls' waits (count_pulled).
   std::atomic<std::uint64_t> alloc_ns_{0};

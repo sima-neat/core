@@ -139,6 +139,8 @@ public:
   // publishes it, or that the first operator's pairing drops, is no push's answer. Equal to
   // input_stats().dropped_frames once the Run is at rest.
   virtual std::uint64_t inputs_dropped() const = 0;
+  // RunStats::outputs_ready: the results that reached the Outputs' queues.
+  virtual std::uint64_t outputs_ready() const = 0;
   // RunStats::outputs_dropped: the results that Outputs with OutputOptions::drop dropped, each at
   // its own link, what an Output of a fan-out missed alone (settle), and the frames that the video
   // senders dropped or did not send whole.
