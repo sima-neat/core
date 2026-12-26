@@ -5,14 +5,18 @@
 // with a YOLOv8 package (SIMA_YOLO_TAR), one with a package of a Model of several inputs
 // (SIMA_TEST_INPUTS_MODEL_PACKAGE); those of images into such a Model with a package made here.
 
+#include "graphs/Fragments.h"
 #include "neat/runtime.h"
 #include "model/Model.h"
 #include "nodes/common/Output.h"
+#include "nodes/common/Queue.h"
 #include "nodes/groups/RtspDecodedInput.h"
 #include "nodes/groups/RtspEncodedInput.h"
 #include "nodes/io/CameraInput.h"
 #include "nodes/io/Input.h"
 #include "nodes/sima/Preproc.h"
+#include "nodes/sima/SimaArgMax.h"
+#include "nodes/sima/SimaVoxelize.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
@@ -72,6 +76,8 @@ std::string refusal(const Graph& graph) {
   (void)sima_test::validated(graph, why.code ? why.code : error_codes::kPipelineShape, why.fact);
   return pipeline_internal::dataflow_not_carried_sentence(why);
 }
+
+std::string mistake(const Graph& graph);
 
 // "scene(objects cloud*)->[scene]": a match, its branches (* reused, @0 the frames of its
 // component's first camera, %0 its Model's results, :0 those of the first Model behind an Input)
@@ -182,6 +188,62 @@ Graph ip_camera() {
   nodes::groups::RtspDecodedInputOptions options;
   options.url = "rtsp://127.0.0.1:1/camera";
   return nodes::groups::RtspDecodedInput(options);
+}
+
+// A Combine in front of processing Nodes, one line: its branches in the order in which it names
+// them, planned at the build when every Input declares its tensor, else with the first whole frame.
+void combine_node_rows() {
+  SimaVoxelizeOptions options;
+  options.voxel_size = {1.F, 1.F, 4.F};
+  options.point_cloud_range = {0.F, 0.F, -2.F, 8.F, 8.F, 2.F};
+  options.max_pillars = 4;
+  options.max_points_per_pillar = 2;
+  options.target = SimaKernelTarget::CPU;
+  const auto points = [](std::vector<std::int64_t> shape, std::vector<std::int64_t> most = {}) {
+    InputOptions of;
+    of.payload_type = PayloadType::Tensor;
+    of.dtype = shape.empty() ? of.dtype : TensorDType::Float32;
+    of.shape = std::move(shape);
+    of.max_shape = std::move(most);
+    return of;
+  };
+  InputOptions count;
+  count.payload_type = PayloadType::Tensor;
+  count.dtype = TensorDType::Int32;
+  count.shape = {1};
+  const auto add_line = [&](Graph& app, const std::string& name, const InputOptions& cloud) {
+    Graph join = graphs::Combine({name + "points", name + "count"}, name + "in");
+    Graph first(name + "count"), second(name + "points"), node(name + "voxels");
+    first.add(nodes::Input(name + "count", count));
+    second.add(nodes::Input(name + "points", cloud));
+    node.add(nodes::Input(name + "in")).add(nodes::Queue()).add(nodes::SimaVoxelize(options));
+    node.add(nodes::Output(name + "out"));
+    app.connect(first, join);
+    app.connect(second, join);
+    app.connect(join, node);
+  };
+  for (const InputOptions& cloud : {points({16, 4}), points({-1, 4}, {16, 4}), points({})}) {
+    const bool declared = !cloud.shape.empty();
+    Graph app;
+    add_line(app, "", cloud);
+    const runtime::DataflowRunConfig config = plan(app);
+    require(config.matched.size() == 1U && config.matched[0].matches.size() == 1U, "one Session");
+    const runtime::DataflowMatchConfig& match = config.matched[0].matches[0];
+    require_text(text(config, match), "in(points count)->[out]");
+    require(match.node && (match.model != nullptr) == declared, "planned when all is declared");
+    for (const runtime::DataflowInputConfig& in : config.inputs) {
+      const std::string& name = in.names.front();
+      require(in.matched_by_node && in.matched_on_a65 && in.matched_on_ev74 == !declared,
+              "which core reads " + name);
+      require(name == "count" || !declared || in.input.shape == std::vector<std::int64_t>{16, 4},
+              "a declared bound is the size");
+    }
+  }
+  // Two such lines of Inputs of their own are two Sessions.
+  Graph app;
+  add_line(app, "a_", points({16, 4}));
+  add_line(app, "b_", points({}));
+  require(plan(app).matched.size() == 2U, "two lines");
 }
 
 void camera_rows() {
@@ -557,8 +619,31 @@ void pushed_model_rows(const std::string& package) {
     Graph app;
     app.connect(frames(), scene).connect(input("cloud"), scene);
     app.connect(scene, model).connect(model, objects);
-    require_contains(refusal(app), "on this backend a match goes to Outputs only",
+    require_contains(mistake(app),
+                     "Output \"scene\" matches by capture time, and its matches go on",
                      "a match in front of a Model");
+  }
+  {
+    const auto pair = nodes::Output("pair", {.combine_policy = CombinePolicy::ByFrame});
+    Graph app;
+    app.connect(input("cloud"), pair).connect(input("count"), pair);
+    app.connect(pair, model).connect(model, objects);
+    require_contains(refusal(app),
+                     "it is a Model's, and on this backend what Output \"pair\" gives goes to "
+                     "Outputs and into Nodes that run a kernel: pull it from an Output, and push "
+                     "its tensors into an Input in front of the Model",
+                     "a Combine in front of a Model");
+  }
+  {
+    const auto pair = nodes::Output("pair", {.combine_policy = CombinePolicy::ByFrame});
+    const auto node = nodes::SimaArgMax({});
+    Graph app;
+    app.connect(input("cloud"), pair).connect(input("count"), pair).connect(pair, node);
+    app.connect(node, model).connect(model, objects);
+    require_contains(refusal(app),
+                     "which takes the matches of Output \"pair\": pull the results of that Node, "
+                     "and push them into an Input in front of the Model",
+                     "a Model behind a Node of a Combine");
   }
 }
 
@@ -1206,7 +1291,7 @@ void two_image_rows() {
   for (const runtime::DataflowInputConfig& in : fixed.inputs) {
     check(in, silent);
     require_neat_error([&] { check(in, lies); }, error_codes::kInputShape,
-                       "model \"alike\", which matches its inputs, places all boxes in the one "
+                       "model \"alike\", whose inputs are matched, places all boxes in the one "
                        "image size it was built with",
                        "decode the boxes from the Model's tensors yourself");
   }
@@ -1231,6 +1316,7 @@ void two_image_rows() {
 RUN_TEST("unit_dataflow_match_plan_test", ([] {
            set_backend(RunBackend::Dataflow);
            rows();
+           combine_node_rows();
            camera_rows();
            if (const char* package = std::getenv("SIMA_YOLO_TAR")) {
              camera_format_rows(package);

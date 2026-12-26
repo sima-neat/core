@@ -94,7 +94,8 @@ struct Rig {
     for (std::size_t i = 0; i < inputs; ++i) {
       names.push_back("in" + std::to_string(i));
     }
-    combine.emplace(names, false, [this, depth](const char*) { return start(depth); }, limits);
+    const auto make = [this, depth](const char*, DataflowCombine::Items) { return start(depth); };
+    combine.emplace(names, false, make, limits);
   }
   DataflowCombine::Feeds start(std::uint32_t depth) {
     ++starts;

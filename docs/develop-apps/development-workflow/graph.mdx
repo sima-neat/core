@@ -465,6 +465,16 @@ With several inputs, a frame waits in ordinary memory until every input has give
 
 Use `match_within` when the branches come from sensors or cameras, each with its own capture time. Use `ByFrame` when your program numbers the items itself and equal numbers belong together. `CombinePolicy::RoundRobin` runs on the GStreamer backend only.
 
+#### A processing node behind a `Combine` {#combine-into-node}
+
+What a `Combine` of two or more `Input`s gives can go on into a processing node that reads several tensors, such as `nodes::SimaVoxelize`, and into more nodes in a line behind it. Each item is one tensor, and the first node reads the items of one frame in the order in which the `Combine` names its inputs.
+
+- **Whose identity a result has:** on the Dataflow backend, the `frame_id`, the `stream_id` and the attributes of the first input that the `Combine` names, and the oldest capture time of the items. On the GStreamer backend, the `frame_id`, the `stream_id` and the times of the item that arrived last, and no attributes.
+- **When the tensors are checked:** by `Graph::build` when every `Input` declares its shape, otherwise by the push that completes the first frame.
+- **What else the matches feed:** on the Dataflow backend nothing, neither an `Output` nor a second node. The results of the last node go to `Output`s.
+
+To use the matches of `match_within` in a node, end them in an `Output`, and push what you pull into a `Graph` with that node.
+
 ### Complete branching and merging example
 
 Now put the pieces together. The input image is split into two paths. One path goes through the model and produces bounding boxes. The other path keeps the original image available for a later render stage.

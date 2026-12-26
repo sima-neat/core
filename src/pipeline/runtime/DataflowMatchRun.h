@@ -26,6 +26,10 @@
 //
 // Nothing is copied on the way: a kernel of the pre stage reads the slot its Input's push wrote.
 //
+// A Node of the program's own behind a Combine is behind its match in the same way, in the place of
+// the pre stage; its k-th tensor is the Combine's k-th input. Its kernel is made for the tensors it
+// reads: at the build when every Input declares its own, else for those of the first whole frame.
+//
 // What is here is the matches' part of that Session: the Feeds and the Models behind them, the
 // TimeMatches and the Fetches behind them, and what a push and a pull read of them. A group of
 // Inputs alone is a Session of its own (start_dataflow_match). A group with a camera is part of the
@@ -81,8 +85,8 @@ struct DataflowMatchRun {
     std::shared_ptr<const std::vector<std::string>> names; ///< its branches'
     /// Per branch: what a pull reads its items by; null for a camera's.
     std::vector<const DataflowInputPort::Bound*> bound;
-    /// With a Model: as it runs (`config`'s, or planned again for its cameras' frames), and what
-    /// a pull reads its results by, until bind makes the Bound of it.
+    /// With a Model or Nodes: as they run (`config`'s, or planned again for its cameras' frames, or
+    /// `nodes`), and what a pull reads their results by, until bind makes the Bound of it.
     std::shared_ptr<const DataflowModelRoute> model;
     DataflowInputBinding results;
   };
@@ -124,8 +128,12 @@ struct DataflowMatchRun {
   static void check_frame_size(const Tensor& frame, const DataflowInputConfig& input,
                                const char* where);
 
-  // Refuses tensors that say where their image lies (Semantic::preprocess) in front of a Model that
-  // matches its inputs and decodes boxes: it would map them by the geometry of the build.
+  // Refuses an item of several tensors in front of a Node behind a match.
+  static void check_one_tensor(std::span<const Tensor> tensors, const DataflowInputConfig& input,
+                               const char* where);
+
+  // Refuses tensors that say where their image lies (Semantic::preprocess) in front of a Model or a
+  // Node that decodes boxes behind a match: it would map them by the geometry of the build.
   __attribute__((visibility("default"))) static void
   check_geometry(std::span<const Tensor> tensors, const DataflowInputConfig& input,
                  const char* where);
@@ -142,9 +150,12 @@ struct DataflowMatchRun {
     df::Session own;
   };
   std::unique_ptr<DataflowCombine> combine; ///< of a Combine of several Inputs alone
-  DataflowAttributes* attributes = nullptr; ///< a Combine's: the Run's table
-  df::PlanReport plan;                      ///< its operators' names in its report
-  std::map<std::size_t, Fed> feds;          ///< by Input (DataflowRunConfig::inputs), until bind
+  /// The Nodes behind it, where its first whole frame planned them; kept for another attempt.
+  std::shared_ptr<const DataflowModelRoute> nodes;
+  std::unique_ptr<DataflowPublishTimes> times; ///< of its frames, with Nodes behind it
+  DataflowAttributes* attributes = nullptr;    ///< a Combine's: the Run's table
+  df::PlanReport plan;                         ///< its operators' names in its report
+  std::map<std::size_t, Fed> feds;             ///< by Input (DataflowRunConfig::inputs), until bind
   std::vector<Match> matches;
   std::vector<Fetched> outputs;
   std::vector<DataflowTimedOp> timed; ///< the operators whose work is a node's
@@ -174,6 +185,12 @@ inline constexpr std::uint32_t kDataflowMatchHeldFast = 32;
 __attribute__((visibility("default"))) std::shared_ptr<const DataflowModelRoute>
 plan_dataflow_match_model(const DataflowMatchConfig& match,
                           std::span<const DataflowDecodedFrame> cameras, const char* where,
+                          pipeline_internal::DataflowNotCarried* why);
+
+// The Nodes behind `match`, a Combine, for `tensors`, one of each branch. Null with `why` when
+// Dataflow does not carry them; throws what the Nodes themselves say of the tensors.
+std::shared_ptr<const DataflowModelRoute>
+plan_dataflow_match_nodes(const DataflowMatchConfig& match, std::span<const Tensor> tensors,
                           pipeline_internal::DataflowNotCarried* why);
 
 // Adds the matches of `matched` to `run` and `net`: a Feed per Input, its Models, the matches, and

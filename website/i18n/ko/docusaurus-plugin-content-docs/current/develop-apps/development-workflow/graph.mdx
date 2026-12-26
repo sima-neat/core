@@ -456,6 +456,16 @@ render_inputs_graph = pyneat.graphs.combine(
 
 브랜치가 각자의 캡처 시각을 가진 센서나 카메라에서 오면 `match_within`을 사용합니다. 프로그램이 직접 항목에 번호를 매기고 같은 번호끼리 짝이 되면 `ByFrame`을 사용합니다. `CombinePolicy::RoundRobin`은 GStreamer 백엔드에서만 동작합니다.
 
+#### `Combine` 뒤의 처리 노드 {#combine-into-node}
+
+둘 이상의 `Input`을 묶은 `Combine`이 내보내는 것은 `nodes::SimaVoxelize`처럼 여러 텐서를 읽는 처리 노드로, 그리고 그 뒤에 한 줄로 이어지는 노드로 전달할 수 있습니다. 각 항목은 텐서 하나이며, 첫 번째 노드는 한 프레임의 항목을 `Combine`이 입력 이름을 나열한 순서대로 읽습니다.
+
+- **결과가 이어받는 식별 정보:** Dataflow 백엔드에서는 `Combine`이 첫 번째로 나열한 입력의 `frame_id`, `stream_id`, 속성과 항목들 중 가장 오래된 캡처 시각입니다. GStreamer 백엔드에서는 마지막에 도착한 항목의 `frame_id`, `stream_id`, 시각이며, 속성은 없습니다.
+- **텐서를 검사하는 시점:** 모든 `Input`이 형상을 선언하면 `Graph::build`에서, 그렇지 않으면 첫 프레임을 완성하는 push에서 검사합니다.
+- **짝이 된 항목의 다른 목적지:** Dataflow 백엔드에서는 없습니다. `Output`으로도, 두 번째 노드로도 보낼 수 없습니다. 마지막 노드의 결과는 `Output`으로 갑니다.
+
+`match_within`으로 매칭한 항목을 노드에서 사용하려면 `Output`에서 끝내고, pull한 것을 그 노드가 있는 `Graph`에 push하세요.
+
 ### 분기 및 병합 예제 완료
 
 이제 모든 조각을 합쳐 보세요. 입력 이미지는 두 개의 경로로 분할됩니다. 한 경로는 모델을 거쳐 바운딩 박스를 생성합니다. 다른 경로는 원본 이미지를 보존하여 후속 렌더링 단계에서 사용할 수 있도록 합니다.

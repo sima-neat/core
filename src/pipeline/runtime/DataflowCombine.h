@@ -33,6 +33,7 @@
 #include <functional>
 #include <list>
 #include <mutex>
+#include <span>
 #include <unordered_map>
 
 namespace simaai::neat::runtime {
@@ -64,6 +65,7 @@ public:
     virtual void stay(const Slot&) const noexcept {}
     std::size_t bytes = 0;
   };
+  using Items = std::span<const std::shared_ptr<const Item>>; ///< of a frame, per input
   struct Feeds {
     df::Session* session = nullptr;
     std::vector<df::FeedRef> of; ///< per input
@@ -82,10 +84,11 @@ public:
   };
 
   // `inputs`: their names. `make` makes the Session, at the latest when the first frame is whole:
-  // every input has then given an item, which says what it carries. It may throw, and is then
-  // asked again. Of the inputs' Feeds the last one's links must be the first to be full.
+  // every input has then given an item, which says what it carries: it is given that frame's (none
+  // by `start`). It may throw, and is then asked again. Of the inputs' Feeds the last one's links
+  // must be the first to be full.
   DataflowCombine(std::vector<std::string> inputs, bool pts,
-                  std::function<Feeds(const char* where)> make, const Limits& limits)
+                  std::function<Feeds(const char* where, Items frame)> make, const Limits& limits)
       : by_pts(pts), names_(std::move(inputs)), make_(std::move(make)), limits_(limits),
         last_(names_.size()) {}
 
@@ -94,7 +97,7 @@ public:
               df::Deadline room, const char* where);
   // Makes the Session: at the build, or in the push that makes the first frame whole. False when a
   // close or a stop came first.
-  bool start(const char* where);
+  bool start(const char* where, Items frame = {});
   // Whether there is a Session, waited for until `deadline`, a close or a stop.
   bool wait_started(df::Deadline deadline);
   bool started() const noexcept {
@@ -131,7 +134,7 @@ private:
   std::size_t missing(const Frame& frame) const;
 
   const std::vector<std::string> names_;
-  const std::function<Feeds(const char*)> make_;
+  const std::function<Feeds(const char*, Items)> make_;
   const Limits limits_;
 
   mutable std::mutex mu_;

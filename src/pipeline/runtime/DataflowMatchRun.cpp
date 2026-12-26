@@ -132,9 +132,56 @@ plan_dataflow_match_model(const DataflowMatchConfig& match,
 }
 
 namespace {
+// The one of the Nodes behind `match` that takes its tensors.
+std::string first_node(const DataflowMatchConfig& match) {
+  const auto first = std::ranges::find_if(match.model_route, [](const std::shared_ptr<Node>& node) {
+    return dynamic_cast<const NodeContractProvider*>(node.get()) != nullptr;
+  });
+  return "node " + (*first)->kind();
+}
+} // namespace
 
-// The Model `model` of `match` behind its TimeMatch `op`: each output of the match into the Model's
-// input port of that branch, and the Model's results into a Fetch per Output, added to `run`.
+std::shared_ptr<const DataflowModelRoute>
+plan_dataflow_match_nodes(const DataflowMatchConfig& match, std::span<const Tensor> tensors,
+                          pipeline_internal::DataflowNotCarried* why) {
+  std::shared_ptr<const DataflowModelRoute> route =
+      plan_dataflow_model_route(match.model_route, match.graph_options,
+                                static_cast<const Input&>(*match.model_route.front()).options(),
+                                tensors, why, /*decoded=*/nullptr, {}, /*node=*/true);
+  if (!route) {
+    return nullptr;
+  }
+  const auto decline = [&](std::string fact) {
+    *why = {nullptr, first_node(match), std::move(fact)};
+    return nullptr;
+  };
+  const std::string given =
+      MatchSubject{match.name}.text() + " gives " + std::to_string(tensors.size());
+  if (route->inputs.size() != tensors.size()) {
+    const std::size_t takes = std::max<std::size_t>(route->inputs.size(), 1U);
+    return decline("it takes " + (takes == 1U ? "one tensor" : std::to_string(takes) + " tensors") +
+                   ", and " + given);
+  }
+  if (!route->constants.bytes.empty()) {
+    return decline("its kernel reads constants beside its inputs, which " +
+                   MatchSubject{match.name}.text() +
+                   " does not give: connect it to one Input that takes all of its tensors");
+  }
+  for (std::size_t k = 0; k < tensors.size(); ++k) {
+    const DataflowModelRoute::PackedInput& takes = route->inputs[k];
+    if (takes.dtype != tensors[k].dtype || takes.bytes != tensors[k].dense_bytes_tight()) {
+      return decline("it reads " + dataflow_tensor_text(takes.dtype, takes.shape) + " from \"" +
+                     match.branches[k].name + "\", which gives " +
+                     dataflow_tensor_text(tensors[k].dtype, tensors[k].shape));
+    }
+  }
+  return route;
+}
+
+namespace {
+
+// The Model, or the Nodes, `model` of `match` behind its TimeMatch `op`: each output of the match
+// into the input port of that branch, and the results into a Fetch per Output, added to `run`.
 void add_matched_model(df::Net& net, const DataflowRunConfig& config,
                        const DataflowMatchConfig& match, const DataflowModelRoute& model,
                        std::size_t index, std::span<const DataflowMatchSource> sources,
@@ -153,26 +200,28 @@ void add_matched_model(df::Net& net, const DataflowRunConfig& config,
                                                config.outputs[o].terminal_depth),
                        config.outputs[o].terminal_drop});
   }
+  df::LinkPolicy into = kDataflowRouteLink;
+  into.depth = std::max(into.depth, model.stages.front().queue);
   const DataflowRoutePart part =
       add_dataflow_route(net, model, match.model_nodes, load_dataflow_model_route(model, where),
-                         {op.out(0), branches.ports.front(), kDataflowRouteLink}, outputs, where,
+                         {op.out(0), branches.ports.front(), into}, outputs, where,
                          pipeline_internal::DataflowErrorSite::Build, /*joined=*/false,
                          /*media=*/false, {}, " (" + match.name + ")", &branches);
   for (std::uint32_t k = 1; k < sources.size(); ++k) {
-    check(
-        net.connect(op.out(k), df::OperatorRef<df::Operator>{part.first}.in(k), kDataflowRouteLink),
-        where);
+    check(net.connect(op.out(k), df::OperatorRef<df::Operator>{part.first}.in(k), into), where);
   }
   for (std::size_t k = 0; k < outputs.size(); ++k) {
     run.outputs.push_back({.output = match.outputs[k],
                            .match = index,
-                           .fetch = df::OperatorRef<df::Fetch>{part.fetches[k]}});
+                           .fetch = df::OperatorRef<df::Fetch>{part.fetches[k]},
+                           .bound = nullptr,
+                           .times = run.times.get()});
   }
   run.timed.insert(run.timed.end(), part.timed.begin(), part.timed.end());
 }
 
 // The match `match` behind `sources` (per branch) into `net`: its TimeMatch, whose index it gives,
-// its Model `model` behind it (null: none), and a Fetch per Output, added to `run`.
+// its Model or Nodes `model` behind it (null: none), and a Fetch per Output, added to `run`.
 std::uint32_t add_match(df::Net& net, const DataflowRunConfig& config,
                         const DataflowMatchConfig& match, const DataflowModelRoute* model,
                         std::size_t index, std::span<const DataflowMatchSource> sources,
@@ -286,11 +335,15 @@ const char* clock_name(ClockId clock) {
   return "ClockId::?";
 }
 
+std::string call_of(const std::string& where, const std::vector<std::string>& input_names) {
+  return where.substr(0, where.find('(')) +
+         (input_names.empty() ? "" : "(" + quoted(input_names.front()) + ")");
+}
+
 // A push of the application's, for messages: Run::push("cloud"): . `where` is "Run::push", also as
 // "Run::push(name)".
 std::string call_text(const std::string& where, const std::vector<std::string>& input_names) {
-  return where.substr(0, where.find('(')) +
-         (input_names.empty() ? "" : "(" + quoted(input_names.front()) + ")") + ": ";
+  return call_of(where, input_names) + ": ";
 }
 
 // The rows of `match` in the Session's report, in its branches' order.
@@ -415,7 +468,7 @@ void add_dataflow_matches(
         match.model && sources.front().frame && std::ranges::count_if(match.branches, once) == 1) {
       sources.front().hold = kHeldAlone; // plan_matched_model puts that branch first
     }
-    std::shared_ptr<const DataflowModelRoute> model = match.model;
+    std::shared_ptr<const DataflowModelRoute> model = match.model ? match.model : run->nodes;
     if (model && std::ranges::any_of(sources, &DataflowMatchSource::frame)) {
       std::vector<DataflowDecodedFrame> frames;
       for (const DataflowMatchSource& source : sources) {
@@ -495,7 +548,7 @@ void DataflowMatchRun::bind(df::Session& running) {
       match.bound.push_back(
           branch.of_camera() ? nullptr : bound.at(branch.source)[results ? branch.model + 1U : 0U]);
     }
-    if (!match.config->model) {
+    if (!match.model) {
       continue;
     }
     DataflowInputPort::Bound* const results =
@@ -626,6 +679,42 @@ std::int64_t combine_key(const DataflowPushItem& item, bool by_pts,
 }
 } // namespace
 
+namespace {
+// The Nodes behind `match`, a Combine, for its first whole frame, `frame`, of the Inputs `inputs`.
+std::shared_ptr<const DataflowModelRoute>
+plan_first_frame(const DataflowMatchConfig& match, const std::vector<std::size_t>& inputs,
+                 DataflowCombine::Items frame,
+                 std::span<const std::unique_ptr<DataflowInputPort>> ports, const char* where) {
+  std::vector<Tensor> tensors;
+  for (const DataflowMatchConfig::Branch& branch : match.branches) {
+    const auto k = std::ranges::find(inputs, branch.source) - inputs.begin();
+    const Tensor& given =
+        static_cast<const WaitingItem&>(*frame[static_cast<std::size_t>(k)]).tensors.front();
+    tensors.push_back(given.is_contiguous() ? given : given.clone()); // as its slot holds it
+  }
+  pipeline_internal::DataflowNotCarried why;
+  std::shared_ptr<const DataflowModelRoute> nodes = plan_dataflow_match_nodes(match, tensors, &why);
+  for (std::size_t k = 0; nodes && k < match.branches.size(); ++k) {
+    // A port of a size up to a bound (InputOptions::max_*) would bring items that the kernel reads
+    // too much of.
+    const DataflowInputBinding& binding = ports[match.branches[k].source]->bound()->binding;
+    const auto* const spec = std::get_if<df::TensorSpec>(&binding.spec.payload);
+    if (!spec || df::slot_bytes(binding.spec) != nodes->inputs[k].bytes ||
+        !std::all_of(spec->shape.dims.begin(), spec->shape.dims.begin() + spec->shape.rank,
+                     [](const df::Dim& dim) { return dim.fixed(); })) {
+      why = {error_codes::kInputShape, "Input " + quoted(match.branches[k].name),
+             "it gives " + binding.text + ", and " + first_node(match) +
+                 " takes tensors of one size: declare that shape, without a larger bound"};
+      nodes = nullptr;
+    }
+  }
+  if (!nodes) {
+    pipeline_internal::throw_dataflow_not_carried(where, why);
+  }
+  return nodes;
+}
+} // namespace
+
 void make_dataflow_combine(DataflowMatchRun* run, const DataflowRunConfig& config,
                            const DataflowMatchedConfig& matched,
                            std::span<const std::unique_ptr<DataflowInputPort>> ports,
@@ -643,10 +732,18 @@ void make_dataflow_combine(DataflowMatchRun* run, const DataflowRunConfig& confi
                     : config.inputs[i].names.empty() ? "input " + std::to_string(i)
                                                      : config.inputs[i].names.front());
   }
-  const bool at_build = match.of_models(); // which is loaded there
-  const auto make = [&config, &matched, ports, run, inputs, at_build](const char* where) {
+  if (match.node) {
+    run->times = std::make_unique<DataflowPublishTimes>();
+  }
+  const bool at_build = match.of_models() || match.model; // which is loaded there
+  const auto make = [&config, &matched, ports, run, inputs,
+                     at_build](const char* where, DataflowCombine::Items frame) {
     using Site = pipeline_internal::DataflowErrorSite;
     run->clear();
+    if (const DataflowMatchConfig& joined = matched.matches.front();
+        joined.node && !joined.model && !run->nodes) {
+      run->nodes = plan_first_frame(joined, inputs, frame, ports, where);
+    }
     start_dataflow_match(run, config, matched, ports, where,
                          at_build ? Site::Build : Site::FirstPush);
     DataflowCombine::Feeds feeds{.session = run->session, .of = {}};
@@ -719,9 +816,17 @@ DataflowPushOutcome DataflowInputPort::into_combine(Bound& b, const DataflowPush
           !b.binding.is_record() && dataflow_wrap_layout(b.binding, b.slot_bytes, tensor);
     }
   }
+  DataflowPublishTimes* const times = match_run_->times.get();
+  if (times) { // of the frame, if this item makes it whole
+    times->claim(dataflow_now_ns());
+  }
   DataflowCombine::Pushed answer =
       combine.push(branch_, key, item, pushed.block,
                    pushed.block ? push_deadline() : df::Deadline{}, pushed.where);
+  if (const auto* const sent = std::get_if<df::PublishResult>(&answer.session);
+      times && answer.answer == Answer::Sent && sent && sent->published()) {
+    times->settle(dataflow_now_ns(), /*entered=*/true, /*evicted=*/false, 0U);
+  }
   if (answer.answer == Answer::Full && pushed.block) {
     pipeline_internal::error_util::throw_session_error(
         error_codes::kInputCapacity, call_text(pushed.where, config_.names) + answer.why + ".", {},
@@ -827,6 +932,20 @@ void DataflowMatchRun::check_frame_size(const Tensor& frame, const DataflowInput
       {}, "resize the frame before the push");
 }
 
+void DataflowMatchRun::check_one_tensor(std::span<const Tensor> tensors,
+                                        const DataflowInputConfig& input, const char* where) {
+  if (!input.matched_by_node || tensors.size() < 2U) {
+    return;
+  }
+  pipeline_internal::throw_dataflow_not_carried(
+      call_of(where, input.names),
+      {error_codes::kInputShape,
+       "branch " + (input.names.empty() ? std::string("of an Input") : quoted(input.names.front())),
+       "it gives " + std::to_string(tensors.size()) +
+           " tensors, and a Node behind a match takes one of each branch: give each tensor "
+           "an Input of its own"});
+}
+
 void DataflowMatchRun::check_geometry(std::span<const Tensor> tensors,
                                       const DataflowInputConfig& input, const char* where) {
   if (input.fixed_decode.empty() || std::ranges::none_of(tensors, [](const Tensor& tensor) {
@@ -837,9 +956,8 @@ void DataflowMatchRun::check_geometry(std::span<const Tensor> tensors,
   pipeline_internal::error_util::throw_session_error(
       error_codes::kInputShape,
       call_text(where, input.names) +
-          "the tensor says where its image lies (semantic.preprocess), and " +
-          MatchSubject{input.fixed_decode, true}.text() +
-          ", which matches its inputs, places all boxes in the one image size it was built with.",
+          "the tensor says where its image lies (semantic.preprocess), and " + input.fixed_decode +
+          ", whose inputs are matched, places all boxes in the one image size it was built with.",
       {},
       "decode the boxes from the Model's tensors yourself, or clear semantic.preprocess if every "
       "image has that size");

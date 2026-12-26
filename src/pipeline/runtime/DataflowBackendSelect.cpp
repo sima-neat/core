@@ -294,7 +294,7 @@ std::string describe_choice(const DataflowRunConfig& config,
       for (const DataflowMatchConfig::Branch& branch : match.branches) {
         out += " " + branch.name + (branch.reuse ? " (reused)" : "");
       }
-      out += match.model ? " -> model route" : "";
+      out += match.node ? " -> node route" : match.model ? " -> model route" : "";
     }
   }
   return out;

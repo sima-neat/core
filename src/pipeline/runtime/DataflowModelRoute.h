@@ -477,6 +477,10 @@ bool dataflow_has_model_route() noexcept;
 // Whether `node` is a Resize, ColorConvert or Normalization of the program's own.
 bool dataflow_image_node(const Node& node);
 
+// A tensor as an Input of `declared` gives it (an axis of any size: at its bound), to plan what
+// reads it. None: it declares no shape.
+std::optional<Tensor> dataflow_declared_tensor(const InputOptions& declared);
+
 // The stages of `route` when every stage is one this backend can carry; null with `why`
 // otherwise: plan_dataflow_route_stages of its manifest (dataflow_model_manifest,
 // DataflowRoutePlan.h), with the board's EV74 asked for a route with a kernel stage on the EV74

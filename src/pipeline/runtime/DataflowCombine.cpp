@@ -152,8 +152,8 @@ DataflowCombine::Pushed DataflowCombine::store(std::size_t k, std::int64_t key,
   return {Answer::Waits, {}, {}};
 }
 
-bool DataflowCombine::start(const char* where) {
-  Feeds feeds = make_(where);
+bool DataflowCombine::start(const char* where, Items frame) {
+  Feeds feeds = make_(where, frame);
   std::unique_lock<std::mutex> lock(mu_);
   feeds_ = std::move(feeds);
   started_.store(true, std::memory_order_release);
@@ -170,7 +170,7 @@ bool DataflowCombine::start(const char* where) {
 DataflowCombine::Pushed
 DataflowCombine::publish(const std::vector<std::shared_ptr<const Item>>& items, bool block,
                          df::Deadline room, const char* where) {
-  if (!started() && !start(where)) {
+  if (!started() && !start(where, items)) {
     return {};
   }
   std::vector<Slot> slots;

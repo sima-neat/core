@@ -267,12 +267,15 @@ struct DataflowInputConfig {
     return models.empty() && (model || unplanned);
   }
   /// Models that match their inputs (DataflowMatchConfig::model) read its items: on the A65 through
-  /// the CPU's address, on the EV74 by descriptor.
+  /// the CPU's address, on the EV74 by descriptor. Both: Nodes that are not planned yet.
   bool matched_on_a65 = false;
   bool matched_on_ev74 = false;
   /// They prepare its items, which are images of the one size it declares.
   bool matched_images = false;
-  /// One of them, by its name, that decodes boxes and takes no image geometry from its items.
+  /// A Node behind a match reads its items: one tensor each.
+  bool matched_by_node = false;
+  /// What takes its items (MatchSubject::text, "node X"), where that decodes boxes and takes no
+  /// image geometry from them.
   std::string fixed_decode;
   /// The video senders it feeds, in the place of everything above.
   std::vector<std::shared_ptr<const DataflowSender>> senders;
@@ -287,7 +290,8 @@ struct DataflowInputConfig {
 // (OutputOptions::combine_policy; of several Inputs, which feed nothing else): its branches, in the
 // order they were connected, and the Outputs its results go to (the Output itself, or those behind
 // it). Or a Model's match of its inputs (Model::RouteOptions::match_within): the Model runs on
-// each, and its results go to the Outputs.
+// each, and its results go to the Outputs. Or a Combine in front of Nodes of the program's own,
+// which run as such a Model does: branch k is the first one's k-th tensor.
 struct DataflowMatchConfig {
   /// What gives a branch's items: an Input, the results of a Model behind an Input, a camera's
   /// frames, or the results of a camera's Model.
@@ -316,10 +320,14 @@ struct DataflowMatchConfig {
   CombinePolicy policy = CombinePolicy::None; ///< ByFrame, ByPts: a Combine
   /// With a Model the first one is used once: its item gives the results' frame_id and stream.
   std::vector<Branch> branches;
-  std::vector<std::size_t> outputs;                ///< DataflowRunConfig::outputs
-  std::shared_ptr<const DataflowModelRoute> model; ///< null: an Output's match
+  std::vector<std::size_t> outputs; ///< DataflowRunConfig::outputs
+  /// The Model or the Nodes behind it. Null: an Output's match; or, with `node`, Nodes whose Inputs
+  /// do not all declare a shape: the first whole frame's tensors plan them (DataflowMatchRun).
+  std::shared_ptr<const DataflowModelRoute> model;
+  bool node = false; ///< Nodes of the program's own are behind it, no Model
   /// Of `model`: its nodes (an Input, the stages, the Outputs) and the Graph's options, to plan it
-  /// again for its cameras' frames once they are connected (plan_dataflow_match_model).
+  /// again for its cameras' frames once they are connected (plan_dataflow_match_model), or for the
+  /// first whole frame (plan_dataflow_match_nodes).
   std::vector<std::shared_ptr<Node>> model_route;
   std::vector<std::size_t> model_nodes; ///< as DataflowInputConfig::nodes
   GraphOptions graph_options;

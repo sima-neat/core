@@ -8,6 +8,8 @@
 #include "nodes/common/Output.h"
 #include "nodes/io/CameraInput.h"
 #include "nodes/io/Input.h"
+#include "nodes/sima/Cast.h"
+#include "nodes/sima/SimaArgMax.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
@@ -144,6 +146,68 @@ void the_limit() {
   push(run, "left", item(4096));
   push(run, "left", item(4097));
   require(scope.stop().counters.inputs_dropped == 1U, "frame 0 made room");
+}
+
+// A Combine's matches into processing Nodes: what this backend does not carry, and what to write
+// instead.
+void refused_nodes() {
+  const auto node = [] { return nodes::SimaArgMax({}); };
+  const auto left = nodes::Input("left", tensor_input());
+  const auto right = nodes::Input("right", tensor_input());
+  const auto out = nodes::Output("result");
+  const auto refused = [](Graph& app, const std::string& text) {
+    (void)sima_test::validated(app, error_codes::kPipelineShape, text);
+    require_neat_error([&] { (void)app.build(); }, error_codes::kPipelineShape, text);
+  };
+  const auto pair_of = [&](OutputOptions options) {
+    const auto pair = nodes::Output("pair", options);
+    Graph app;
+    app.connect(left, pair).connect(right, pair);
+    return std::pair{std::move(app), pair};
+  };
+  const OutputOptions by_frame{.combine_policy = CombinePolicy::ByFrame};
+  {
+    auto [app, pair] = pair_of({.match_within = std::chrono::milliseconds(5)});
+    const auto first = node();
+    app.connect(pair, first).connect(first, out);
+    refused(app, "Output \"pair\" matches by capture time, and its matches go on into node ");
+    refused(app, "end in Output \"pair\", and push what you pull from it into a Graph with that "
+                 "Node");
+  }
+  {
+    auto [app, pair] = pair_of(by_frame);
+    const auto first = node();
+    app.connect(pair, first).connect(first, out).connect(pair, nodes::Output("beside"));
+    refused(app, " and into Output \"beside\", and on this backend they go to Outputs, or into "
+                 "one line of Nodes");
+  }
+  {
+    auto [app, pair] = pair_of(by_frame);
+    const auto first = node();
+    const auto second = node();
+    app.connect(pair, first).connect(first, out);
+    app.connect(pair, second).connect(second, nodes::Output("second"));
+    refused(app, ", and on this backend they go to Outputs, or into one line of Nodes");
+  }
+  {
+    auto [app, pair] = pair_of(by_frame);
+    const auto outer = nodes::Output("outer", by_frame);
+    const auto first = node();
+    app.connect(pair, outer).connect(nodes::Input("third", tensor_input()), outer);
+    app.connect(outer, first).connect(first, out);
+    refused(app, "its matches go on into Output \"outer\" (another match): join all of their "
+                 "inputs in one graphs::Combine");
+  }
+  {
+    // A branch that is the results of another Node.
+    const auto pair = nodes::Output("pair", by_frame);
+    const auto cast = nodes::Cast(CastOptions{});
+    const auto first = node();
+    Graph app;
+    app.connect(left, cast).connect(cast, pair).connect(right, pair);
+    app.connect(pair, first).connect(first, out);
+    refused(app, "pull these items, and push them into an Input with the frame_id of their frame");
+  }
 }
 
 void refused_graphs() {
@@ -364,6 +428,7 @@ RUN_BACKEND_TEST("unit_dataflow_combine_test", ([] {
                    row("what waits", what_waits);
                    row("the limit", the_limit);
                    row("refused graphs", refused_graphs);
+                   row("refused Nodes", refused_nodes);
                    row("what is copied", what_is_copied);
                    row("device memory", device_memory);
                    row("a full output", a_full_output);

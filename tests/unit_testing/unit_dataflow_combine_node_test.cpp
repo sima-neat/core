@@ -1,0 +1,508 @@
+// What a Combine (CombinePolicy::ByFrame, ByPts) of pushed Inputs gives, into a processing Node:
+// the Node reads the items of one frame as its inputs, in the order in which the Combine names
+// them. The same graphs and frames on both backends; the run on GStreamer records what it pulls
+// and the run on Dataflow compares (support/backend_selection.h). Not compared, and why: a result's
+// stream_id, times and attributes. GStreamer takes stream_id and the times from the item that
+// arrived last and drops the attributes; on Dataflow a result has the frame_id, the stream_id and
+// the attributes of the Combine's first input and the oldest capture time (row stamps).
+// Built twice: for the kernels on the A65 and on the EV74.
+
+#ifndef SIMA_NEAT_INTERNAL
+#define SIMA_NEAT_INTERNAL 1
+#endif
+#include "graphs/Fragments.h"
+#include "neat/nodes.h"
+#include "nodes/common/Queue.h"
+#include "nodes/sima/SimaArgMax.h"
+#include "pipeline/GraphMetrics.h"
+#include "support/backend_selection.h"
+#include "support/bevfusion_kernel_test_utils.h"
+#include "test_main.h"
+#include "test_utils.h"
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+using namespace simaai::neat;
+namespace bt = bevfusion_test;
+namespace ref = bevfusion_test::reference;
+using Nodes = std::vector<std::shared_ptr<Node>>;
+using Names = std::vector<std::string>;
+
+constexpr int kSoonMs = 60000;
+
+const ref::VoxelizeCase& voxels() {
+  static const ref::VoxelizeCase of = ref::voxelize_case(bt::suite_target());
+  return of;
+}
+const ref::PillarScatterCase& pillars() {
+  static const ref::PillarScatterCase of = ref::pillar_scatter_case(bt::suite_target());
+  return of;
+}
+
+Tensor points_of(int frame) {
+  const std::vector<float> values =
+      ref::voxelize_shifted(voxels(), 0.25F * static_cast<float>(frame % 4), 0.F);
+  return bt::tensor(values, {static_cast<std::int64_t>(values.size() / 4U), 4}, "points");
+}
+Tensor count_of(int frame) {
+  return bt::count(voxels().point_count - frame % 4, "point_count");
+}
+Tensor features_of(int frame) {
+  std::vector<std::int8_t> values = pillars().features;
+  for (std::int8_t& value : values) {
+    value = static_cast<std::int8_t>(value + frame % 4);
+  }
+  return bt::tensor(
+      values,
+      {static_cast<std::int64_t>(pillars().pillars), static_cast<std::int64_t>(pillars().channels)},
+      "features");
+}
+Tensor coordinates() {
+  return bt::tensor(pillars().coordinates, {static_cast<std::int64_t>(pillars().pillars), 2},
+                    "coordinates");
+}
+
+// One item of `input`, with a time, a stream and attributes of its own.
+Sample item(const std::string& input, Tensor tensor, std::int64_t frame, std::int64_t pts) {
+  Sample out;
+  out.kind = SampleKind::TensorSet;
+  out.tensors = {std::move(tensor)};
+  out.frame_id = frame;
+  out.pts_ns = pts;
+  out.stream_id = input + " stream";
+  out.attributes = {{"of", input}, {input, std::to_string(frame)}};
+  return out;
+}
+
+RunOptions depth(int queue) {
+  RunOptions options = bt::run_options();
+  options.queue_depth = queue;
+  return options;
+}
+
+// A Graph of `nodes` between Input `in` and Output `out`.
+Graph line(const std::string& in, const Nodes& nodes, const std::string& out,
+           OutputOptions output = OutputOptions::EveryFrame(8)) {
+  Graph graph(out);
+  graph.add(nodes::Input(in, bt::input_options()));
+  for (const std::shared_ptr<Node>& node : nodes) {
+    graph.add(node);
+  }
+  graph.add(nodes::Output(out, output));
+  return graph;
+}
+
+// The Combine "in" of `inputs`, connected in the order of `connected`, in front of `nodes`.
+Graph joined(const Names& inputs, const Names& connected, const Nodes& nodes,
+             CombinePolicy policy = CombinePolicy::ByFrame,
+             const InputOptions& options = bt::input_options()) {
+  Graph app;
+  Graph join = graphs::Combine(inputs, "in", policy);
+  for (const std::string& name : connected) {
+    Graph source(name);
+    source.add(nodes::Input(name, options));
+    app.connect(source, join);
+  }
+  app.connect(join, line("in", nodes, "out"));
+  return app;
+}
+Graph voxelize(CombinePolicy policy = CombinePolicy::ByFrame,
+               const InputOptions& options = bt::input_options()) {
+  return joined({"points", "count"}, {"count", "points"}, {nodes::SimaVoxelize(voxels().options)},
+                policy, options);
+}
+const Names kScatterInputs{"features", "xy", "count"};
+Graph scatter(const Nodes& nodes = {nodes::SimaPillarScatter(pillars().options)}) {
+  return joined(kScatterInputs, {"count", "features", "xy"}, nodes);
+}
+
+void push(Run& run, const std::string& input, const Sample& sample) {
+  bt::require(run.push(input, sample), "push into " + input + ": " + run.last_error());
+}
+void push_scatter(Run& run, int frame) {
+  push(run, "features", item("features", features_of(frame), frame, 1000 + frame));
+  push(run, "xy", item("xy", coordinates(), frame, 1000 + frame));
+  push(run, "count", item("count", bt::count(pillars().count), frame, 1000 + frame));
+}
+void push_voxels(Run& run, int frame) {
+  push(run, "points", item("points", points_of(frame), frame, 1000 + frame));
+  push(run, "count", item("count", count_of(frame), frame, 1000 + frame));
+}
+
+Sample pull(Run& run, const std::string& at, const std::string& output = "out") {
+  Sample out;
+  PullError error;
+  bt::require(run.pull(output, kSoonMs, out, &error) == PullStatus::Ok,
+              at + ": [" + error.code + "] " + error.message + " " + run.last_error());
+  return out;
+}
+
+void compare(sima_test::Reference& reference, const std::string& row, Run& run, int frames) {
+  for (int i = 0; i < frames; ++i) {
+    const std::string at = row + ", result " + std::to_string(i);
+    const Sample result = pull(run, at);
+    std::string text = "kind " + sima_test::text(result.kind) + " frame " +
+                       std::to_string(result.frame_id) + " label " + result.stream_label;
+    for (const Tensor& tensor : tensors_from_sample(result, false)) {
+      text += "; " + tensor.route.name + " " + sima_test::text(tensor.dtype) +
+              sima_test::text(tensor.shape) + " quantized " +
+              sima_test::text(tensor.semantic.quant.has_value()) + " " +
+              sima_test::bytes_digest(tensor.copy_dense_bytes_tight());
+    }
+    reference.equal(at, text);
+  }
+}
+
+void require_closed(Run& run, const std::string& at) {
+  Sample none;
+  PullError error;
+  bt::require(run.pull("out", kSoonMs, none, &error) == PullStatus::Closed,
+              at + ": closed, but " + error.message);
+}
+
+// ------------------------------------------------------------ on both backends ---
+
+void by_frame(sima_test::Reference& reference) {
+  // The Inputs state their tensors as an ordered set, or nothing.
+  for (const bool stated : {true, false}) {
+    InputOptions options;
+    options.payload_type = PayloadType::Tensor;
+    Run run =
+        voxelize(CombinePolicy::ByFrame, stated ? bt::input_options() : options).build(depth(4));
+    const std::string row = stated ? "by frame" : "by frame, plain Inputs";
+    for (int frame = 5; frame < 8; ++frame) {
+      push_voxels(run, frame);
+      compare(reference, row + " " + std::to_string(frame), run, 1);
+    }
+    run.close();
+  }
+}
+
+// Of equal pts, with frame numbers that differ: a result has the ones of the first input.
+void by_pts(sima_test::Reference& reference) {
+  Run run = voxelize(CombinePolicy::ByPts).build(depth(4));
+  for (int frame = 0; frame < 2; ++frame) {
+    push(run, "points", item("points", points_of(frame), 100 + frame, 5000 + frame));
+    push(run, "count", item("count", count_of(frame), 100 + frame, 5000 + frame));
+    compare(reference, "by pts " + std::to_string(frame), run, 1);
+  }
+  run.close();
+}
+
+// Three inputs, connected in another order than the Combine names them; then two Nodes in a row,
+// in one Graph and in two, and a Queue in front.
+void lines(sima_test::Reference& reference) {
+  const auto turn = [&reference](const std::string& row, Graph app) {
+    Run run = app.build(depth(4));
+    for (int frame = 0; frame < 3; ++frame) {
+      push_scatter(run, frame);
+      compare(reference, row + " " + std::to_string(frame), run, 1);
+    }
+    run.close();
+  };
+  const auto scatter_node = nodes::SimaPillarScatter(pillars().options);
+  turn("three inputs", scatter());
+  turn("two Nodes", scatter({scatter_node, nodes::SimaArgMax({})}));
+  Graph app;
+  Graph join = graphs::Combine(kScatterInputs, "in");
+  for (const std::string& name : kScatterInputs) {
+    Graph source(name);
+    source.add(nodes::Input(name, bt::input_options()));
+    app.connect(source, join);
+  }
+  const Graph first = line("in", {scatter_node}, "canvas");
+  app.connect(join, first);
+  app.connect(first, line("canvas", {nodes::SimaArgMax({})}, "out"));
+  turn("two Graphs", std::move(app));
+}
+
+// A frame without its partner gives no result, and holds none back.
+void alone(sima_test::Reference& reference) {
+  Run run = voxelize().build(depth(4));
+  push(run, "points", item("points", points_of(0), 0, 1000));
+  for (int frame = 1; frame < 3; ++frame) {
+    push_voxels(run, frame);
+    compare(reference, "beside a frame alone " + std::to_string(frame), run, 1);
+  }
+  run.close_input();
+  require_closed(run, "a frame alone at the end");
+  run.close();
+}
+
+// The Node's own words where the Combine does not give it what it takes: at the first whole frame
+// (on GStreamer from the Run, on Dataflow from the push), or at the build when the Inputs declare
+// their tensors.
+void not_what_the_node_takes() {
+  const std::string text = "SimaPillarScatter: expects 3 input tensors "
+                           "(features, coordinates, count), got 2";
+  const Nodes nodes{nodes::SimaPillarScatter(pillars().options)};
+  Run run = joined({"features", "xy"}, {"features", "xy"}, nodes).build(depth(4));
+  std::string said;
+  try {
+    push(run, "features", item("features", features_of(0), 0, 1000));
+    push(run, "xy", item("xy", coordinates(), 0, 1000));
+    Sample none;
+    PullError error;
+    bt::require(run.pull("out", kSoonMs, none, &error) == PullStatus::Error, "the Run fails");
+    said = error.message + " " + run.last_error();
+  } catch (const std::exception& e) {
+    said = e.what();
+  }
+  require_contains(said, text, "two inputs for three");
+  run.close();
+}
+
+// ---------------------------------------------------------------- on Dataflow ---
+
+// Whose identity a result has, whichever item came last.
+void stamps() {
+  Run run = scatter().build(depth(4));
+  for (const bool first_last : {false, true}) {
+    const int frame = first_last ? 8 : 7;
+    const Sample features = item("features", features_of(0), frame, 3000);
+    if (!first_last) {
+      push(run, "features", features);
+    }
+    push(run, "xy", item("xy", coordinates(), frame, 2000));
+    push(run, "count", item("count", bt::count(pillars().count), frame, 4000));
+    if (first_last) {
+      push(run, "features", features);
+    }
+    const Sample result = pull(run, "a result");
+    bt::require(result.frame_id == frame && result.pts_ns == 2000 &&
+                    result.stream_id == "features stream" &&
+                    result.attributes == features.attributes,
+                "frame " + std::to_string(result.frame_id) + " pts " +
+                    std::to_string(result.pts_ns) + " stream " + result.stream_id);
+  }
+  run.close();
+}
+
+// Inputs that all declare their tensors: the Node is planned at the build, which refuses what it
+// does not take. A frame of another shape than the first one is refused at its push, and the Run
+// goes on.
+void shapes() {
+  const auto declared = [](const Tensor& of) {
+    InputOptions options;
+    options.payload_type = PayloadType::Tensor;
+    options.dtype = of.dtype;
+    options.shape = of.shape;
+    return options;
+  };
+  const auto app_of = [&declared](const Names& names, const TensorList& tensors,
+                                  const std::shared_ptr<Node>& node) {
+    Graph app;
+    Graph join = graphs::Combine(names, "in");
+    for (std::size_t k = 0; k < names.size(); ++k) {
+      Graph source(names[k]);
+      source.add(nodes::Input(names[k], declared(tensors[k])));
+      app.connect(source, join);
+    }
+    app.connect(join, line("in", {node}, "out"));
+    return app;
+  };
+  require_neat_error(
+      [&] {
+        (void)app_of({"features", "xy"}, {features_of(0), coordinates()},
+                     nodes::SimaPillarScatter(pillars().options))
+            .build(depth(4));
+      },
+      error_codes::kPipelineShape,
+      "SimaPillarScatter: expects 3 input tensors (features, coordinates, count), got 2");
+  for (const bool at_build : {true, false}) {
+    Run run = at_build ? app_of({"points", "count"}, {points_of(0), count_of(0)},
+                                nodes::SimaVoxelize(voxels().options))
+                             .build(depth(4))
+                       : voxelize().build(depth(4));
+    push_voxels(run, 0);
+    bt::require(pull(run, "frame 0").frame_id == 0, "frame 0");
+    std::vector<float> fewer = voxels().points;
+    fewer.resize(fewer.size() - 16U);
+    const Tensor other =
+        bt::tensor(fewer, {static_cast<std::int64_t>(fewer.size() / 4U), 4}, "points");
+    require_neat_error(
+        [&] { (void)run.push("points", item("points", other, 1, 1001)); }, error_codes::kInputShape,
+        at_build ? "axis 0 of [11, 4] is not the declared size" : "Input [points] was bound to");
+    push_voxels(run, 2);
+    bt::require(pull(run, "frame 2").frame_id == 2, "frame 2, behind the refused one");
+    run.close();
+  }
+  // Every branch gives the Node one tensor.
+  Run run =
+      joined({"both", "count"}, {"both", "count"}, {nodes::SimaPillarScatter(pillars().options)})
+          .build(depth(4));
+  Sample both = item("both", features_of(0), 0, 1000);
+  both.tensors.push_back(coordinates());
+  require_neat_error([&] { (void)run.push("both", both); }, error_codes::kInputShape,
+                     "branch \"both\" is not carried by the Dataflow backend: it gives 2 tensors, "
+                     "and a Node behind a match takes one of each branch");
+  run.close();
+}
+
+// One input is behind: the frames of the others wait in the program's memory, and no push waits
+// for it. With nobody at the Output, a frame waits in front of the Node, then its last push does.
+void one_input_behind() {
+  constexpr int kFrames = 64;
+  Run run = scatter().build(depth(2));
+  for (int frame = 0; frame < kFrames; ++frame) {
+    bt::require(run.try_push("features", item("features", features_of(frame), frame, frame)) &&
+                    run.try_push("xy", item("xy", coordinates(), frame, frame)),
+                "a push that waits for no other input");
+  }
+  int whole = 0;
+  const auto count = [](int frame) {
+    return item("count", bt::count(pillars().count), frame, frame);
+  };
+  for (auto last = std::chrono::steady_clock::now();
+       whole < kFrames && std::chrono::steady_clock::now() - last < std::chrono::seconds(1);) {
+    if (run.try_push("count", count(whole))) {
+      ++whole;
+      last = std::chrono::steady_clock::now();
+    } else {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+  std::cout << "[INFO] " << kFrames << " frames of two inputs waited; " << whole
+            << " whole frames were taken with nobody at the Output\n";
+  bt::require(whole >= 9 && whole < kFrames, "a full Output holds the frames back");
+  std::thread rest([&] {
+    try {
+      for (int frame = whole; frame < kFrames; ++frame) {
+        (void)run.push("count", count(frame));
+      }
+      run.close_input();
+    } catch (const std::exception&) { // stopped below, where the pulls failed
+    }
+  });
+  std::string wrong;
+  try {
+    for (int frame = 0; frame < kFrames; ++frame) {
+      const Sample result = pull(run, "frame " + std::to_string(frame));
+      if (result.frame_id != frame || result.attributes.at("features") != std::to_string(frame)) {
+        wrong = "frame " + std::to_string(result.frame_id) + " for " + std::to_string(frame);
+        break;
+      }
+    }
+  } catch (const std::exception& e) {
+    wrong = e.what();
+  }
+  if (!wrong.empty()) {
+    run.stop();
+  }
+  rest.join();
+  bt::require(wrong.empty(), "all frames, in order: " + wrong);
+  require_closed(run, "all frames pulled");
+  run.close();
+}
+
+// Inputs pushed by threads of their own; the Run is stopped after the first results, with frames in
+// the Combine, in front of the Node and in it.
+void stopped_at_work() {
+  for (int turn = 0; turn < 3; ++turn) {
+    Run run = scatter().build(depth(4));
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> threads;
+    for (const std::string& input : kScatterInputs) {
+      threads.emplace_back([&run, &stop, input] {
+        for (int frame = 0; !stop; ++frame) {
+          const Tensor tensor = input == "features" ? features_of(frame)
+                                : input == "xy"     ? coordinates()
+                                                    : bt::count(pillars().count);
+          try {
+            if (!run.push(input, item(input, tensor, frame, frame))) {
+              return;
+            }
+          } catch (const std::exception&) {
+            return; // the Run is stopped
+          }
+        }
+      });
+    }
+    std::string wrong;
+    try {
+      for (int frame = 0; frame <= 5 * turn; ++frame) {
+        const Sample result = pull(run, "at work");
+        bt::require(result.frame_id == frame, "in order");
+      }
+    } catch (const std::exception& e) {
+      wrong = e.what();
+    }
+    run.stop();
+    stop = true;
+    for (std::thread& thread : threads) {
+      thread.join();
+    }
+    run.close();
+    bt::require(wrong.empty(), wrong);
+  }
+}
+
+// The Node has its row in a measurement, and its results are counted.
+void measured() {
+  constexpr int kFrames = 6;
+  Run run = scatter().build(depth(4));
+  MeasureScope scope = run.start_measurement();
+  for (int frame = 0; frame < kFrames; ++frame) {
+    push_scatter(run, frame);
+    (void)pull(run, "measured");
+  }
+  run.close();
+  const MeasureReport report = scope.stop();
+  std::uint64_t samples = 0;
+  for (const GraphNodeMetrics& row : report.node_metrics) {
+    std::cout << "[INFO] " << row.node_id << " " << row.kind << " samples " << row.latency.samples
+              << " avg_ms " << row.latency.avg_ms << "\n";
+    if (row.kind.find("SimaPillarScatter") != std::string::npos) {
+      samples += row.latency.samples;
+      bt::require(row.latency.avg_ms > 0.0, "the Node's time");
+    }
+  }
+  bt::require(samples == kFrames, "the Node's samples: " + std::to_string(samples));
+  bt::require(report.counters.inputs_pushed == 3U * kFrames &&
+                  report.counters.outputs_ready == kFrames &&
+                  report.counters.outputs_pulled == kFrames,
+              "pushed " + std::to_string(report.counters.inputs_pushed) + ", ready " +
+                  std::to_string(report.counters.outputs_ready) + ", pulled " +
+                  std::to_string(report.counters.outputs_pulled));
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+  std::cout << std::unitbuf;
+  return sima_test::run_test("unit_dataflow_combine_node_test", [&] {
+    sima_test::select_backend(argc, argv);
+    sima_test::Reference reference = sima_test::Reference::from_args(argc, argv);
+    const std::string only = sima_test::arg_value(argc, argv, "row");
+    const auto row = [&only](const char* name, const auto& body) {
+      if (only.empty() || only == name) {
+        body();
+        std::cout << "[row] " << name << ": ok\n";
+      }
+    };
+    row("by_frame", [&] { by_frame(reference); });
+    row("by_pts", [&] { by_pts(reference); });
+    row("lines", [&] { lines(reference); });
+    row("alone", [&] { alone(reference); });
+    row("not_what_the_node_takes", not_what_the_node_takes);
+    if (sima_test::on_dataflow()) {
+      row("stamps", stamps);
+      row("shapes", shapes);
+      row("one_input_behind", one_input_behind);
+      row("stopped_at_work", stopped_at_work);
+      row("measured", measured);
+    }
+    if (only.empty()) {
+      reference.finish();
+    }
+  });
+}

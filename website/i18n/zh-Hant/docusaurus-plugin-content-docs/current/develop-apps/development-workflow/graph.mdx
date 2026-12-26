@@ -448,6 +448,16 @@ render_inputs_graph = pyneat.graphs.combine(
 
 當分支來自感測器或攝影機，且各有自己的擷取時間時，請使用 `match_within`。當您的程式自行為項目編號，且相同編號屬於一組時，請使用 `ByFrame`。`CombinePolicy::RoundRobin` 僅在 GStreamer 後端上執行。
 
+#### `Combine` 之後的處理節點 {#combine-into-node}
+
+兩個以上 `Input` 的 `Combine` 所輸出的內容，可以繼續傳入讀取多個張量的處理節點（例如 `nodes::SimaVoxelize`），以及其後排成一列的其他節點。每個項目是一個張量，第一個節點會依照 `Combine` 列出輸入的順序，讀取同一影格的各個項目。
+
+- **結果沿用誰的識別資訊：** 在 Dataflow 後端上，是 `Combine` 列出的第一個輸入的 `frame_id`、`stream_id` 與屬性，以及各項目中最早的擷取時間。在 GStreamer 後端上，是最後到達之項目的 `frame_id`、`stream_id` 與時間，且沒有屬性。
+- **何時檢查張量：** 若每個 `Input` 都宣告其形狀，由 `Graph::build` 檢查；否則由湊齊第一個影格的 push 檢查。
+- **配對後的項目還能傳往何處：** 在 Dataflow 後端上，不能再傳往其他地方，既不能傳入 `Output`，也不能傳入第二個節點。最後一個節點的結果會傳入 `Output`。
+
+若要在節點中使用 `match_within` 匹配的項目，請讓匹配在 `Output` 結束，再將 pull 取得的內容 push 到含有該節點的 `Graph`。
+
 ### 完整的分支與合併範例
 
 現在將各個部分整合起來。輸入影像會被分割成兩個路徑。其中一個路徑會經過模型，並產生邊界框。另一個路徑則會保留原始影像，以便在後續的渲染階段使用。

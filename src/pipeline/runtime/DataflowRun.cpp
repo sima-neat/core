@@ -1147,9 +1147,9 @@ private:
       for (const DataflowMatchedConfig& matched : config_.matched) {
         for (const DataflowMatchConfig& match : matched.matches) {
           for (std::size_t k = 0; k < match.branches.size(); ++k) {
-            // A matched Model's result is an item of its first branch.
+            // The result of a Model or of Nodes behind a match is an item of its first branch.
             if (!match.branches[k].of_camera() && match.branches[k].source == i &&
-                (!match.model || k == 0U)) {
+                (match.model_route.empty() || k == 0U)) {
               add(match.outputs, k);
             }
           }
@@ -1503,6 +1503,7 @@ private:
       if (!match->combine) {
         match->check_item(item, port);
       }
+      DataflowMatchRun::check_one_tensor(item.tensors, port.config(), item.where);
       DataflowMatchRun::check_frame_size(item.tensors.front(), port.config(), item.where);
       DataflowMatchRun::check_geometry(item.tensors, port.config(), item.where);
     }
@@ -1751,7 +1752,7 @@ private:
       taken.component = slot.component;
     }
     const df::Stamp& stamp = message.stamp();
-    if (!matched) {
+    if (!matched || fetched.times) {
       taken.published_ns = published_at(fetched.times, stamp.seq, stamp);
     } else {
       const DataflowMatchConfig& match = *run.matches[fetched.match].config;

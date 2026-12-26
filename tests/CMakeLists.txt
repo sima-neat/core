@@ -1131,6 +1131,26 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   set_tests_properties(unit_dataflow_combine_test PROPERTIES TIMEOUT 300)
   set_property(TEST unit_dataflow_combine_test APPEND PROPERTY LABELS "unit;dataflow")
 endif()
+# What a Combine gives into a processing Node, on both backends: the kernels on the A65, and the
+# same program with them on the EV74.
+foreach(_target a65 ev74)
+  set(_combine_node unit_dataflow_combine_node_test)
+  if (_target STREQUAL "ev74")
+    set(_combine_node unit_dataflow_combine_node_ev_test)
+  endif()
+  if (SIMANEAT_DATAFLOW_LINKED AND NOT _combine_node IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+    simaneat_backend_pair_args(${_combine_node} _pair_args)
+    add_pipeline_test(${_combine_node} LOCK_ACCELERATOR
+      SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_combine_node_test.cpp
+      ARGS ${_pair_args})
+    string(TOUPPER "${_target}" _define)
+    target_compile_definitions(${_combine_node} PRIVATE SIMA_BEVFUSION_TARGET_${_define}=1)
+    set_tests_properties(${_combine_node} PROPERTIES TIMEOUT 300)
+    set_property(TEST ${_combine_node} APPEND PROPERTY LABELS
+      "e2e;dataflow;${_target};kernel-runner;modalix-only")
+    simaneat_add_backend_pair(${_combine_node})
+  endif()
+endforeach()
 if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_combine_frames_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   add_pipeline_test(unit_dataflow_combine_frames_test

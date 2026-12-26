@@ -2844,13 +2844,9 @@ std::string image_node_text(const Preproc& node) {
          (label.empty() ? std::string() : " '" + label + "'");
 }
 
-// The tensors the route's first stage reads, for the contracts of the nodes that take their shape,
-// dtype and geometry from them, as GStreamer's build compiles them: the build's seed, else a tensor
-// as the Input declares it. None: the Input declares no shape.
-std::optional<Sample> route_ingress(const InputOptions& declared, std::span<const Tensor> seed) {
-  if (!seed.empty()) {
-    return sample_from_tensors(TensorList(seed.begin(), seed.end()));
-  }
+} // namespace
+
+std::optional<Tensor> dataflow_declared_tensor(const InputOptions& declared) {
   if (declared.shape.empty()) {
     return std::nullopt;
   }
@@ -2869,7 +2865,20 @@ std::optional<Sample> route_ingress(const InputOptions& declared, std::span<cons
   tensor.strides_bytes = pipeline_internal::contiguous_strides_bytes(tensor.shape, element);
   tensor.storage = make_cpu_owned_storage(static_cast<std::size_t>(tensor.shape.front()) *
                                           static_cast<std::size_t>(tensor.strides_bytes.front()));
-  return sample_from_tensors({std::move(tensor)});
+  return tensor;
+}
+
+namespace {
+
+// The tensors the route's first stage reads, for the contracts of the nodes that take their shape,
+// dtype and geometry from them, as GStreamer's build compiles them: the build's seed, else a tensor
+// as the Input declares it. None: the Input declares no shape.
+std::optional<Sample> route_ingress(const InputOptions& declared, std::span<const Tensor> seed) {
+  if (!seed.empty()) {
+    return sample_from_tensors(TensorList(seed.begin(), seed.end()));
+  }
+  std::optional<Tensor> tensor = dataflow_declared_tensor(declared);
+  return tensor ? std::optional(sample_from_tensors({std::move(*tensor)})) : std::nullopt;
 }
 
 // What an image Node says of a camera's frame it does not take, with what the program can change.
@@ -4734,8 +4743,11 @@ std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowMo
         options.joined.views.push_back({.port = static_cast<std::uint32_t>(port),
                                         .offset = view.offset - route.inputs[view.item].offset});
       }
-      if (!request.ev74) {
-        options.inputs.assign(branches->ports.size(), carried.memory);
+      if (!request.ev74) { // each as its producer gives it
+        options.inputs.clear();
+        for (const df::PortSpec& port : branches->ports) {
+          options.inputs.push_back(port.memory);
+        }
       }
     }
     // A packed side: one port of the side's bytes, each kernel tensor a view of it at its offset
