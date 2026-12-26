@@ -15,13 +15,18 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `UsbCameraInputOptions`, `UsbCameraInfo`, `PreprocOptions`, `ColorConvertOptions`, `SimaEncodeOptions`에 필드가 추가되었습니다. `usb_camera_info()`가 더 커진 `UsbCameraInfo`를 값으로 반환하므로 MJPEG 카메라만 사용하는 C++ 애플리케이션도 영향을 받습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요. 소스 코드는 변경할 필요가 없습니다. ABI 7 바이너리(0.6.2)를 재사용하거나 호환용 심볼릭 링크를 추가하지 마세요.
 - `SimaBEVPool`은 항상 밀집 NHWC `[1,nX,nY,nZ*C]` 텐서를 출력하며, BEV 모델은 이를 입력으로 바로 받습니다. `SimaBEVPoolOptions::output_storage`와 `pyneat.SimaBEVPoolOptions.output_storage`는 이들이 선택하던 NCHW 출력과 함께 제거되었습니다. NCHW가 필요하면 bev를 직접 전치하세요. bev의 채널은 축 3에서 축소하세요(예: `SimaArgMaxOptions::axis = 3`). `SimaBEVPoolOptions`의 레이아웃은 ABI 8(`libsima_neat.so.8`)에서 변경됩니다. 일치하는 헤더로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
 - `dtype`을 명시하지 않으면 이제 `Tensor.from_list`에서 정수를 `Int32`로 변환하는 동안 오버플로가 발생할 때 `ValueError`가 발생합니다. 표시된 인덱스를 확인하여 값을 수정하거나 값을 정확히 유지할 수 있는 지원 데이터 유형을 선택하세요.
-- Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `OutputOptions`와 `Model::RouteOptions`에 필드가 추가되었습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
+- Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `OutputOptions`, `Model::RouteOptions`, `SimaDecodeOptions`, `RtspDecodedInputOptions`에 필드가 추가되어 `SimaDecode`도 커졌습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
 - `Run::push`와 `Run::try_push`는 명시적인 입력, 입력 경계 및 실행 수명 주기 오류에 대해 이제 `NeatError`를 발생시킵니다. 이전 `[runtime.pull]` 접두사와 비교하는 대신 `misconfig.input_shape`, `misconfig.pipeline_shape` 또는 새 코드 `runtime.push`를 사용하십시오. 백프레셔, 입력 종료 시 false를 반환하는 동작 및 풀 동작은 바뀌지 않습니다.
 - `Run::run`과 `Model::Runner::run`은 입력 검증과 제출에 같은 `NeatError` 코드를 사용합니다. 예를 들어 `close_input()` 이후 제출이 거부되고 더 구체적인 원인이 없으면 `runtime.push`를 사용합니다. Python에서 이 오류는 `RuntimeError`만 잡는 대신 `pyneat.NeatError`를 잡고 `error_code`에 따라 분기하십시오. 출력 대기와 시간 초과는 바뀌지 않습니다.
 - 잘못된 추론 종료 단계 선택, 전처리 설정(모델 관리형 `Preproc`의 출력 데이터 유형 포함), 비디오 그룹 `RtspEncodedInput`, `RtspDecodedInput`, `HttpMjpegDecodedInput`, `VideoSender`와 팩터리 `SimaEncode`, `RTSPInput`, `HttpSource`, `MultipartJpegDemux`의 옵션은 이제 기존 검증 시점에 `NeatError`를 발생시킵니다. `normalize_multipart_header_capture()`는 여전히 `std::invalid_argument`를 발생시킵니다. `Graph::load`는 크기가 홀수인 저장된 `VideoSender`를 `io.parse`로 거부합니다. Python에서 `RuntimeError` 또는 `ValueError`만 잡는 코드를 `pyneat.NeatError`로 바꾸고 `error_code`에 따라 분기하십시오. C++에서는 이러한 오류를 `std::invalid_argument` 대신 `NeatError`로 잡고 `report().error_code`를 읽으십시오. [오류 코드 카탈로그](/reference/error-codes)를 참조하십시오.
 - C++ 및 Python의 `queue_depth` 기본값이 `-1`로 바뀌었습니다. 프리셋을 따르려면 설정하지 마세요. 4를 명시하면 `Realtime`의 2, `Reliable`의 8, 동기 실행의 1 대신 모두 4를 사용합니다. 깊이를 설정하지 않은 경우 분기 또는 이름이 지정된 입력이나 출력이 있는 비동기 그래프는 모든 출력이 공유하는 장치 기반 샘플 한도로 `Realtime` 4개(이전 6개), `Balanced` 6개, `Reliable` 10개(이전 6개)를 사용합니다. 이름 없는 단순 선형 그래프는 세그먼트별 한도를 유지합니다.
 - 이제 PyNeat에서 `Sample.tensor` 또는 `Sample.tensors`를 읽으면 텐서 메타데이터가 복사됩니다. 메타데이터를 수정한 후 텐서 또는 목록을 샘플에 다시 할당하세요. 텐서 데이터는 계속 공유됩니다.
 - JSON을 내보낼 때 들여쓰기가 1024를 초과하면 이제 `misconfig.option_out_of_range` 오류가 발생합니다. 이전에는 JSON이 손상되거나 프로세스가 중단될 수 있었습니다. 측정한 Run을 내보내면 각 플러그인이 해당 노드 아래에 한 번만 표시되므로 이 행들의 합계가 달라질 수 있습니다.
+- `SimaDecode`, `H264Decode` 및 디코딩 입력 그룹은 이제 노드 생성 시 다음 설정을 거부합니다. 오류는 `misconfig.option_out_of_range`를 담은 `NeatError`(Python에서는 `pyneat.NeatError`)입니다. `catch` 및 `except` 절을 업데이트하십시오.
+  - `raw_output`을 사용할 때 `SimaDecode`에서는 NV12, I420, NV16(JPEG/MJPEG만) 이외, `H264Decode`에서는 NV12, I420 이외의 `out_format`. 이전에는 `SimaDecode`가 그래프 빌드 시 `std::invalid_argument`(Python에서는 `ValueError`)를 던졌고, `H264Decode`는 디코더가 NV12를 출력하는데도 이를 받아들였습니다. `H264Decode`는 대소문자에 관계없이 NV12와 I420을 받으며, `YUV420`과 `YUV420P`는 I420의 다른 이름입니다. 이제 I420으로도 디코딩합니다. 이제 모든 `FormatSpec`에서 `YUV420P`는 I420을 뜻합니다. 이전에는 형식 미지정으로 처리되어 `SimaDecode`가 NV12로 디코딩했습니다. `raw_output`을 사용하지 않는 `H264Decode`는 이제 `FormatSpec`과 같은 표기로 형식을 지정하므로 소문자 형식 이름도 사용할 수 있습니다.
+  - 2~100 범위를 벗어난 양수 디코더 `num_buffers`와 `input_buffers`(0 이하는 디코더 기본값). 이전에는 디코더가 이 값을 무시했습니다.
+- `SimaEncode`는 실행을 시작할 때 하드웨어 인코더 제한을 벗어난 프레임 크기를 거부합니다. H.264는 128x96 미만, H.265는 256x128 미만, MJPEG는 32x32 미만이거나 너비가 16의 배수가 아닌 경우, 4096을 넘는 크기(MJPEG 높이는 8192), H.264 또는 H.265의 홀수 크기가 해당합니다. 이 크기 중 일부는 이전에는 인코딩되었습니다. 표는 노드 문서의 ‘하드웨어 인코딩’을 참조하십시오.
+- 디코더 또는 인코더 다음 요소가 caps를 거부하면(not-negotiated) 이제 실행이 `misconfig.media_caps`로 실패합니다.
 
 ### EV74 펌웨어 {#v070-ev74-firmware}
 
@@ -48,6 +53,76 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.
 - C++과 PyNeat의 `InputOptions::memory_policy`와 `InputMemoryPolicy`는 사용이 권장되지 않으며 향후 릴리스에서 제거됩니다. 새 그래프에서는 입력 메모리 할당을 Core에 맡기세요. 기존 재정의와 저장된 그래프는 마이그레이션 기간 동안 계속 지원됩니다.
+- `decoder_tuning`과 `memory_opt`(`RtspDecodedInputOptions`에서는 `decoder_memory_opt`)는 더 이상 사용되지 않으며, 설정하면 각각 프로세스마다 경고를 한 번 출력하며, PyNeat에서는 할당할 때 `DeprecationWarning`도 발생합니다. `memory_opt`는 효과가 없습니다. `decoder_tuning`이 `throughput-low-latency`이고 `dpb_mode`가 비어 있으면 `dpb_mode`를 `no-reordering`으로 설정합니다. 이는 이전에 이 프리셋이 적용하던 DPB 설정입니다. 다른 프리셋은 효과가 없습니다. `decoder_tuning`은 계속 검증됩니다. 대신 `dpb_mode`를 설정하십시오.
+
+### 디코더 {#v070-decoder}
+
+- 새 `SimaDecodeOptions::dpb_mode`(`RtspDecodedInputOptions::decoder_dpb_mode`, `pyneat`에는 둘 다 있음)는 디코더 DPB 모드 `normal` 또는 `no-reordering`을 선택하며 `dpb-mode`로 `neatdecoder`에 전달됩니다.
+  `no-reordering`은 스트림에 재정렬이 필요 없다는 호출자의 약속입니다.
+  프로그레시브 H.264에서는 스트림이 무엇을 선언하든 적용되며, 재정렬이 있는 스트림도 (출력 버퍼가 충분하면. 최솟값보다 작으면 오류 없이 멈출 수 있습니다) 오류 없이 디코딩되지만 프레임은 디코딩 순서로 출력되고 각자의 타임스탬프를 가집니다.
+  HEVC는 이를 출력 동작에만 적용합니다.
+  픽처는 디코딩이 끝나기 전까지 출력되고, DPB 크기는 레벨의 값 그대로입니다.
+  재정렬이 있는 HEVC 스트림은 표시 순서도 보장된 디코딩 순서도 아닌 순서로 출력되며, 각 프레임은 한 번씩 출력됩니다.
+  SPS가 인터레이스 부호화를 허용하는 H.264(`frame_mbs_only_flag` 0)와 JPEG는 일반 모드로 동작하며 디코더가 경고를 출력합니다.
+  프레임 자르기가 없는 프레임 픽처로 된 이런 H.264 스트림(MBAFF 아님, 필드 픽처 아님)은 일반 DPB로 디코딩되며, 설정된 너비 곱하기 높이가 921,600픽셀 이하(1280x720과 720x1280 포함)이면 명령을 하나만 처리 중으로 두고 동작합니다. DevKit 한 대에서 `no-reordering`을 지정한 1280x704 스트림은 60프레임을 모두 소프트웨어 디코딩과 같게 디코딩했고, 경고 `dpb-mode=no-reordering was not applied; the decoder runs with the normal DPB (minimum output count 8)`가 출력되었습니다. 페이싱 없는 속도는 기본 모드보다 36퍼센트 낮았고(프로그레시브 스트림은 37퍼센트 낮음), 자동 출력 개수는 기본 모드의 11에 비해 10이었습니다(`no-reordering`을 지정한 프로그레시브 스트림은 7).
+  프레임 자르기가 있으면 디코더는 SPS 수직 오프셋의 절반만 자릅니다. 16행을 자르도록 1280x736으로 부호화된 1280x720 스트림은 1280x728로 보고되고, 플러그인이 다시 시작되며 첫 GOP가 손실되고(60프레임 중 30프레임), `no-reordering`에서는 실행이 `Automatic decoder output count changed`로 실패합니다.
+  디코더는 H.264 필드 픽처를 프레임을 전달하기 전에 거부하지만(상태 525, `neatdecoder`의 치명적 오류 하나 `Decoder refused the stream: unsupported interlaced stream`, 재시작 없음. 슬라이스 헤더가 필드 픽처를 선언하도록 만든 클립(헤더만 고친 것이며 인코더가 만든 필드 스트림이 아닙니다)으로 보드에서 확인했습니다) MBAFF 스트림은 스트림 끝이 알려진 뒤에야 거부하며(상태 527), 그때까지는 프레임도 오류도 전달하지 않습니다.
+  `dpb-mode` 속성이 없는 `neatdecoder`는 파이프라인 파싱에 실패하므로, 이 속성이 있는 스케줄러에서만 사용하십시오.
+  한 측정(gst 플러그인 파이프라인, 보드 한 대, 개수마다 한 번 실행, VUI `bitstream_restriction`이 없고 참조 프레임이 넷인 60프레임 720p H.264 스트림)에서 일반 DPB는 레벨 3.1에서 출력 버퍼 2, 3, 4, 6개, 레벨 4.0에서 2, 3, 4, 6, 8, 10개일 때 멈췄고 8개와 13개부터 모든 프레임을 디코딩했습니다(7, 11, 12개는 시도하지 않았습니다).
+  `no-reordering`(명령은 하나만 처리 중)에서는 참조 프레임이 하나인 스트림은 두 레벨 모두 버퍼 2~6개로 60프레임을 모두 디코딩했고, 참조 프레임이 넷인 스트림은 버퍼 2개와 3개에서 멈췄고 5개로 디코딩했습니다.
+  이는 보장이 아닙니다.
+  `decoder_tuning`의 `throughput-low-latency`만 설정해도 이제 `dpb-mode`가 전송되므로, 이 속성이 있는 `neatdecoder`의 스케줄러가 필요합니다.
+
+- `dpb_mode`가 `no-reordering`이면(`decoder_tuning`의 `throughput-low-latency`로도 설정됨) 설정된 너비 곱하기 높이가 921,600픽셀 이하(1280x720과 720x1280 포함)인 H.264와 H.265는 동시에 처리 중인 명령을 둘이 아니라 하나만 유지하고, H.264의 모션 벡터 및 픽처 순서 버퍼는 레벨이 아니라 스트림 SPS에서 도출한 DPB 크기로 산정하며, 최소 출력 개수는 DevKit 한 대에서 읽은 디코더의 출력 요청 기준으로 명령 두 개를 처리할 때보다 1 낮아집니다. 참조 프레임이 하나인 720p H.264 스트림은 6 대신 5, 참조 프레임이 넷이면 8 대신 7이고, HEVC는 레벨 3.1에서 9 대신 8, 레벨 4.0에서 15 대신 14입니다.
+  DevKit 한 대에서 720p H.264를 측정한 결과, 출력 버퍼 4개로 10 fps 스트림 60개가 모든 채널 9.8 fps 이상의 풀 레이트로 디코딩되었고 DMA-BUF 최대치는 1,359 MiB(스트림당 약 22.7 MiB)였습니다. 모든 채널이 9.0 fps 이상이면 최대 64개였습니다.
+  22.7 MiB는 스트림 60~76개 실행에서 보드의 파이프라인 전체(디코더만이 아님)의 최대 DMA-BUF를 스트림 수로 나눈 값이며, 설정은 `decoder_tuning` `throughput-low-latency`로 이것이 `no-reordering`을 선택합니다.
+  이 변경 이전 디코더에서는 같은 예제와 설정으로 스트림 60개를 실행했을 때 최대치가 1,528 MiB(같은 측정량), 스트림당 약 25.5 MiB였습니다. 그 디코더에서는 이 실행에 쓴 `decoder_tuning` `throughput-low-latency` 프리셋이 이미 설정된 너비 곱하기 높이가 921,600픽셀 이하(1280x720과 720x1280 포함)에서 재정렬 없음과 동시에 처리 중인 명령 하나를 선택했습니다.
+  출력 버퍼 개수를 자동으로 두고 스트림 하나만 실행했을 때의 최대치는 새 디코더의 중간 빌드(이후의 디코더 변경, 예를 들어 입력 버퍼를 작게 시작하는 변경 이전)에서 약 31.0 MiB였고, 같은 프리셋을 쓴 이 변경 이전 디코더에서는 약 28.4 MiB였습니다. 두 빌드에서 측정한 스트림 하나 구성 모두(기본 모드 포함)에서 중간 빌드가 이 변경 이전 디코더보다 2.5~2.7 MiB 높았습니다. 22.7 MiB 수치의 빌드에서는 측정하지 않았습니다.
+  출력 버퍼 6개에서는 HEVC 스트림(720p, 레벨 3.1, 10 fps)이 최대 67개, 모든 채널 9.2 fps 이상으로 디코딩되었습니다. 이 변경 이전 디코더에서는 50개와 52개가 디코더 인터럽트 비율이 예상의 90% 이상이어서 통과했고, 55개는 여기에 도달하지 못했으며 53개와 54개는 시도하지 않았습니다.
+  두 실행 모두 위의 최소값(H.264는 5, 레벨 3.1의 HEVC는 8)보다 적은 출력 버퍼를 사용했습니다. 이런 개수에서는 디코더가 경고를 출력하므로, 이 개수는 측정값이며 지원되는 구성이 아닙니다.
+  그 중간 빌드에서 명령을 하나만 처리 중으로 두면 I 프레임과 P 프레임으로 된 720p 스트림 하나가 속도 제한 없이 H.264는 378.1 fps, H.265는 429.0 fps로 디코딩되었고, 기본 `dpb_mode`(명령 두 개)에서는 625.3 fps와 682.4 fps였습니다(제로 카피 출력과 `fakesink`를 쓰는 `gst-launch` 파이프라인, DevKit 한 대, 3회 중앙값).
+  이 변경 이전 디코더에서는 같은 파이프라인이 `decoder_tuning` `throughput-low-latency`로 378.5 fps와 423.2 fps, 기본 튜닝으로 576.8 fps와 671.9 fps였습니다.
+  30 fps에서의 지연은 그 중간 빌드에서 두 설정 모두 같았습니다(H.264는 2.9 ms, H.265는 2.7 ms). 여러 채널을 동시에 돌릴 때의 영향은 측정하지 않았습니다.
+
+- 4K의 H.264와 H.265는 다음 요소를 위해 버퍼를 2개 예약합니다.
+  `gst-launch` 파이프라인으로 DevKit 한 대에서 측정하고(스트림마다 디코더 프로세스 하나, 30 fps 4K의 I 프레임과 P 프레임 클립) 이 변경 이전 디코더(기준선)와 비교한 결과, 4K 스트림 하나가 점유하는 DMA-BUF는 339 MiB(H.265)와 367 MiB(H.264)로 기준선과 같고, 1,788 MiB 디코더 영역에 H.265 5개, H.264 4개 스트림이 들어갑니다(기준선은 H.264 4개, H.265는 4회 실행 중 3회에서 5개).
+  스트림 하나의 4K 속도(I 프레임과 P 프레임으로 된 합성 클립, GOP 30, 24 Mbps, 다른 DevKit에서 측정)는 H.265 93.2 fps, H.264 77.2 fps입니다(기준선은 85.1 fps와 68.9 fps).
+
+- 디코더는 버퍼를 DevKit의 1,788 MiB `linux,cma` 영역에서 가져오며, `/proc/meminfo`의 `CmaTotal` 전체에서 가져오지 않습니다.
+  `decoder_tuning` `throughput-low-latency`(`no-reordering`을 선택하며 동시에 처리 중인 명령 하나)으로 DevKit 한 대에서 스트림 60~76개 실행(720p H.264)에서는 보드의 파이프라인 전체(디코더만이 아님)의 최대 DMA-BUF를 스트림 수로 나눈 값이 출력 버퍼 4개에서 스트림당 약 22.7 MiB였고, 스트림 62~67개 실행(720p HEVC)에서는 출력 버퍼 6개에서 스트림당 약 25.7 MiB였습니다.
+  출력 버퍼 개수를 자동으로 둔 H.264 스트림 하나만 실행했을 때의 최대치는 새 디코더의 중간 빌드(이후의 디코더 변경, 예를 들어 입력 버퍼를 작게 시작하는 변경 이전)에서 약 31.0 MiB였습니다.
+  위 수치의 빌드에서는 측정하지 않았습니다.
+  디코더 버퍼는 열린 파일입니다.
+  이 실행에서 프로세스가 연 파일은 720p H.264 스트림당 약 51개, 720p HEVC 스트림당 약 61개였으므로(모든 파일 포함, 열린 파일 한도는 65,536으로 올려 둠), 채널을 많이 실행하는 프로세스는 열린 파일 한도(`ulimit -n`)에 도달할 수 있습니다.
+  노드 문서의 ‘디코더 메모리와 채널 한도’에 테스트한 스트림 수와 조건이 있습니다.
+  한도는 해상도, 코덱, 버퍼 개수, 스트림 구조에 따라 달라집니다.
+
+- 디코더는 너비가 홀수인 MJPEG 프레임을 받아 NV16 또는 NV12로 출력합니다. 너비가 홀수인 I420 출력은 여전히 거부됩니다. 디코더 IP는 JPEG 너비와 높이를 8의 배수로 규정하므로 홀수 크기는 사양 밖이며 하드웨어가 보장하지 않습니다. 플러그인은 이를 소프트웨어가 허용하는 레이아웃으로만 받습니다. 디코더 이후 노드가 모두 이런 프레임을 받는 것은 아닙니다. `Tensor::validate()`는 NV12, NV16, I420의 홀수 너비를 유효하지 않다고 보고하고, 이미지 변환은 YUV 입력과 YUV 출력 모두에서 NV12, NV16, I420의 짝수 너비와 NV12, I420의 짝수 높이를 요구하며, `SimaRender`는 너비와 높이가 짝수인 NV12와 I420만 받고, 인코더는 홀수 크기를 거부합니다. 이런 프레임은 먼저 잘라내거나 변환하십시오. 규칙은 노드 문서의 ‘MJPEG 카메라 디코딩’에 있습니다. 크기가 홀수인 프레임의 디코더 쪽은 보드에서 실행했지만, 디코더 이후 노드에는 이런 프레임을 통과시키지 않았습니다. H.264 또는 H.265에서는 시작할 때 `neatdecoder` 플러그인의 `NV16 output is only available for 4:2:2 MJPEG; H.264/H.265 4:2:2 decoding is unsupported` 오류로 NV16을 거부합니다. 이전에는 시작이 `Decoder init failed before start`로 실패했습니다. `SimaDecode` 노드는 H.264 또는 H.265에서 NV16을 생성 시점에 더 일찍 거부합니다. 시작 시점의 거부와 너비가 홀수인 프레임의 디코딩은 보드에서 확인했습니다. 오류 문구는 플러그인에서 나오므로 플러그인과 함께 바뀔 수 있습니다.
+
+- 새 `SimaDecodeOptions::sched`(`RtspDecodedInputOptions::decoder_sched`, `pyneat`에는 둘 다 있음)는 디코더의 채널 허용 방식에 대한 선택적 부하 검사이며 `dec-sched`로 `neatdecoder`에 전달됩니다. 비워 두면 디코더 기본값인 `non-realtime`, 즉 디코더가 이전에 사용하던 모드가 적용되므로 `sched`를 설정하지 않은 애플리케이션은 이전과 동일하게 동작합니다. `realtime`은 이 프로세스 기준으로 계산한 디코더 용량에 맞지 않는 채널을 거부합니다. `non-realtime`은 부하 검사를 하지 않으므로 전체 부하가 디코더 IP가 처리할 수 있는 양을 넘을 수 있고, 그러면 모든 프레임 레이트가 떨어집니다. 두 모드를 한 프로세스에서 섞을 수 없습니다. `dec-sched` 속성이 없는 `neatdecoder`는 파이프라인 구문 분석에 실패하므로, 이 옵션은 해당 속성이 있는 스케줄러와만 사용하십시오.
+
+- 채널 거부(상태 506)나 스트림 거부(지원하지 않는 비트 심도, 크로마 형식, 해상도, 레벨, 인터레이스 또는 프로파일, 상태 521~526)가 있으면 실행은 `neatdecoder` 오류 하나로 실패합니다.
+  이 오류에는 상태가 표시되고, 스트림 거부에서는 코덱과 설정된 크기도 표시됩니다.
+  지원하지 않는 스트림(상태 527, 예: MBAFF)도 같은 방식으로 거부되지만 스트림 끝이 알려진 뒤에야 거부되며, 그때까지 라이브 스트림은 프레임도 오류도 전달하지 않습니다.
+
+- 4:2:2 JPEG 또는 MJPEG 스트림은 NV16(`raw_output`에서 `out_format` NV16)으로 네이티브 디코딩되며 추가 버퍼가 없습니다. `out_format`이 I420이면 디코더 라이브러리가 CPU에서 변환합니다. 이 변환은 출력마다 버퍼 개수에 포함되지 않는 NV16 버퍼 하나(720p에서 1,966,080 B)를 추가로 보유합니다. NV12는 `misconfig.media_format`으로 거부됩니다. NV16 또는 I420을 요청하고, NV12가 필요하면 다운스트림에서 직접 변환하십시오. 4:2:2는 디코더 IP가 명시한 8비트 4:2:0 JPEG에 포함되지 않으므로 하드웨어가 보장하지 않습니다.
+
+- 채널의 첫 프레임과 크로마 형식이 다른 JPEG 또는 MJPEG 프레임은 디코딩되지 않으며 디코더 오류와 함께 채널이 실패합니다. 4:2:0 프레임 뒤에 오는 단일 구성요소(그레이스케일) 프레임은 이전에는 디코딩되었지만 이제는 해당 프레임에서 채널이 실패합니다. 그레이스케일 첫 프레임은 이전처럼 거부됩니다. 하나의 스트림 안에서 크로마 형식이 바뀌는 경우는 디코더 IP가 명시한 8비트 4:2:0 JPEG에 포함되지 않으므로 하드웨어가 보장하지 않습니다.
+
+### 인코더 {#v070-encoder}
+
+- 1366x768처럼 8의 배수가 아닌 H.264 및 H.265 프레임 크기도 이제 픽처 전체를 인코딩합니다. 이전에는 마지막 열과 행이 손실되었습니다. 스트림은 정확한 크기를 유지합니다.
+- H.265는 0.6.2의 기본 스케일링 리스트가 아니라 평탄한 스케일링 리스트(새 코덱 라이브러리의 기본값)로 인코딩합니다. 같은 설정이라도 비트스트림은 다르며, 실제 영상에서의 품질은 거의 같습니다.
+- 인코더는 모든 H.264 및 H.265 스트림에서 모든 액세스 유닛에 Picture-Timing SEI 메시지를, I 픽처에 Buffering-Period SEI 메시지를 기록하며, H.265는 모든 액세스 유닛에 Active Parameter Sets SEI 메시지도 기록합니다. 이전에는 기록하지 않았습니다. 아직 이를 끄는 옵션은 없습니다.
+- H.265는 레벨 4.0 요청(기본값이기도 함)을 레벨 4.1로 기록합니다. 이전에는 4.0으로 기록되었습니다. H.264는 변경되지 않았습니다.
+- 사용자 지정 SEI(`enc-sei-payload-type`, `enc-sei-prefix`, `enc-sei-payload-hex`)를 설정한 `neatencoder`는 16바이트 UUID로 시작하는 프리픽스 `user_data_unregistered` 메시지(type 5)만 받습니다. 그 밖의 SEI 설정은 오류와 함께 인코더 시작에 실패합니다. 이전에는 다른 타입도 그대로 전달되었습니다.
+- `SimaEncode`(`neatencoder` 요소)는 non-realtime 인코더 채널을 요청합니다. 따라서 너비가 2048 이하이고 인코더 코어를 하나씩 사용하는 인코더를 한 프로세스에서 세 개 이상 시작할 수 있습니다. 이전에는 인코더를 하나씩 차례로 시작하면 한 프로세스의 세 번째 인코더가 거부되었습니다. non-realtime 채널에는 부하 검사가 없으므로 모든 채널의 전체 부하가 인코더 IP가 처리할 수 있는 양을 넘을 수 있고, 그러면 모든 채널의 프레임 레이트가 떨어집니다. 모드를 바꾸는 옵션은 없습니다.
+
+### 진단 {#v070-diagnostics}
+
+- Neat GStreamer 요소(`neat*`, `sima*`)의 WARNING은 요소와 텍스트 조합당 한 번, 파이프라인마다 처음 64개 조합까지 `[WARN] <element>: <text>` 형식으로 stderr에 출력되고 `GraphReport::bus`에 보관됩니다. 이 bus는 모든 ERROR와 그 밖의 메시지 중 처음 64개와 마지막 192개를 보관하고, 생략한 개수는 `DROPPED` 항목 하나로 표시합니다. 앱은 실행이 실패하면 `NeatError::report()` 또는 `PullError::report`에서 이 bus를 읽습니다. 원시 포인터, 소스 경로 또는 `gst_`를 포함하거나, 240바이트를 넘거나, 여러 줄인 텍스트는 출력되지 않으며, URL 자격 증명은 가려집니다. 실행이 시작된 후에 게시된 경고는 출력되거나 보관된다고 보장되지 않습니다. Input과 Output이 모두 없는 실행은 이 경고를 읽지 않습니다.
+- 이런 요소의 구성 오류에 구조화된 이유가 없거나 비슷한 필터가 그 이유를 거부하면, 위 필터가 허용하는 경우 요소의 메시지가 `io.parse` 진단의 `Reason:` 줄에 표시됩니다.
+- 스트림에 대한 디코더 최솟값보다 작은 명시적 디코더 `num_buffers`는 경고를 한 번 출력하고 디코딩하지만, 오류 없이 멈출 수 있습니다. 측정(gst 플러그인 파이프라인, 보드 한 대, 개수마다 한 번 실행, 720p H.264 스트림)에서 파이프라인은 0~4프레임 뒤에 오류도 종료도 없이 멈췄고, 시작 시 경고와 약 2.5초마다(`GST_DEBUG` 레벨 2, 경고) `No session completion` 경고만 출력했습니다. 경고에 표시되는 최솟값은 보수적이며, 그보다 작은 개수에서도 모든 프레임을 디코딩한 경우가 있었으며, 예를 들어 최솟값 9에 대해 버퍼 6개로 720p H.264 파일의 150프레임을 모두 디코딩했습니다. `num_buffers`를 설정하지 않은 상태(`-1`)로 두거나 권장값 이상을 사용하십시오.
 
 ## 0.6.2 {#v062}
 

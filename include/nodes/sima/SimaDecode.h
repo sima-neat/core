@@ -41,18 +41,19 @@ struct SimaDecodeOptions {
   int dec_width = -1;       ///< Decoded frame width override; `-1` = upstream-defined.
   int dec_height = -1;      ///< Decoded frame height override; `-1` = upstream-defined.
   int dec_fps = -1;         ///< Decoded frame rate override; `-1` = upstream-defined.
-  int num_buffers = -1;     ///< Output buffer pool size override; `-1` = element default.
-  int input_buffers = -1;   ///< Decoder input buffer count override; `-1` = element default.
-  std::string decoder_tuning; ///< Optional native decoder tuning. Canonical presets: "auto",
-                              ///< "default", "low-memory" and "throughput-low-latency"; the
-                              ///< decoder's aliases ("low_memory", "memory", "throughput",
-                              ///< "throughput_low_latency", "low-latency-throughput") are also
-                              ///< accepted. Matching ignores ASCII case and surrounding
-                              ///< whitespace, and the value is forwarded as written. Empty =
-                              ///< decoder default (property omitted). Any other value makes
-                              ///< construction throw `NeatError` with
-                              ///< `misconfig.option_out_of_range`.
-  bool memory_opt = false;    ///< If true, enable the decoder memory-optimized path.
+  /// Output pool 2..100, decoder caps at 50; <= 0 = element default. Below the stream's minimum
+  /// the decoder warns and can stall; the minimum is lower with dpb_mode "no-reordering".
+  int num_buffers = -1;
+  int input_buffers = -1; ///< Decoder input buffer count: 2..100; <= 0 = element default.
+  /// Deprecated, warns once: throughput-low-latency sets dpb_mode no-reordering (see dpb_mode) if
+  /// that is empty, other values have no effect. Unknown: misconfig.option_out_of_range.
+  std::string decoder_tuning;
+  bool memory_opt = false; ///< Deprecated, no effect: warns once when true.
+  /// "" = decoder default, "normal", "no-reordering" (the caller's promise of no reordering).
+  /// Reordering: progressive H.264 decode order, HEVC any. JPEG, H.264 interlace SPS: normal, warn.
+  std::string dpb_mode;
+  /// Channel admission: "" = decoder default (non-realtime), "realtime" or "non-realtime".
+  std::string sched;
 };
 
 /**
@@ -65,6 +66,8 @@ struct SimaDecodeOptions {
  */
 class SimaDecode final : public Node, public OutputSpecProvider {
 public:
+  /// @throws NeatError `misconfig.option_out_of_range`: num_buffers or input_buffers above 0 and
+  /// outside 2..100, unknown decoder_tuning/dpb_mode/sched, raw_output with unsupported out_format.
   explicit SimaDecode(SimaDecodeOptions opt = {});
 
   std::string kind() const override {
@@ -90,5 +93,6 @@ private:
 
 namespace simaai::neat::nodes {
 /// Convenience factory for a native `SimaDecode` node.
+/// @throws NeatError as the SimaDecode constructor.
 std::shared_ptr<simaai::neat::Node> SimaDecode(SimaDecodeOptions opt = {});
 } // namespace simaai::neat::nodes

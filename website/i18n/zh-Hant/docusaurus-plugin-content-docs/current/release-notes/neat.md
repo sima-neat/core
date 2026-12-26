@@ -15,13 +15,18 @@ SiMa.ai Neat Library 的版本資訊。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`UsbCameraInputOptions`、`UsbCameraInfo`、`PreprocOptions`、`ColorConvertOptions` 和 `SimaEncodeOptions` 新增了欄位，且 `usb_camera_info()` 以傳值方式傳回變大的 `UsbCameraInfo`，因此只使用 MJPEG 攝影機的 C++ 應用程式也會受到影響。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式和 Python 繫結；原始碼不需要修改。請勿重複使用 ABI 7 的二進位檔（0.6.2），也不要新增相容性符號連結。
 - `SimaBEVPool` 一律輸出密集的 NHWC `[1,nX,nY,nZ*C]` 張量，BEV 模型可直接將其作為輸入。`SimaBEVPoolOptions::output_storage` 與 `pyneat.SimaBEVPoolOptions.output_storage` 已連同其所選的 NCHW 輸出一併移除；若需要 NCHW，請自行轉置 bev。請在軸 3 上縮減 bev 的通道，例如 `SimaArgMaxOptions::axis = 3`。`SimaBEVPoolOptions` 的佈局在 ABI 8（`libsima_neat.so.8`）中變更：請使用相符的標頭重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - 若未明確指定 `dtype`，現在 `Tensor.from_list` 在整數轉換成 `Int32` 會溢位時，會引發 `ValueError`。請檢查顯示的索引並修正該值，或選擇能精確保留該值且受支援的資料類型。
-- Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions` 和 `Model::RouteOptions` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
+- Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions`、`Model::RouteOptions`、`SimaDecodeOptions` 和 `RtspDecodedInputOptions` 新增了欄位，因此 `SimaDecode` 也變大了。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - `Run::push` 和 `Run::try_push` 現在會在發生明確的輸入、輸入端點或生命週期錯誤時擲出 `NeatError`。請改用 `misconfig.input_shape`、`misconfig.pipeline_shape` 或新的 `runtime.push`，而非比對舊有的 `[runtime.pull]` 前綴。背壓、輸入端關閉時傳回 false 的行為，以及拉取行為均維持不變。
 - `Run::run` 和 `Model::Runner::run` 現在對輸入驗證與提交使用相同的 `NeatError` 代碼。呼叫 `close_input()` 後提交遭拒且沒有更明確原因時，代碼為 `runtime.push`。在 Python 中，請捕捉 `pyneat.NeatError`，而不是只捕捉 `RuntimeError`，並依 `error_code` 分流。等待輸出與逾時的行為不變。
 - 無效的推論終止階段選擇、前處理設定（包括由模型管理的 `Preproc` 輸出資料類型），以及視訊群組 `RtspEncodedInput`、`RtspDecodedInput`、`HttpMjpegDecodedInput`、`VideoSender` 與工廠函式 `SimaEncode`、`RTSPInput`、`HttpSource`、`MultipartJpegDemux` 的選項，現在都會在原有的驗證時點擲出 `NeatError`。`normalize_multipart_header_capture()` 仍會擲出 `std::invalid_argument`。`Graph::load` 會以 `io.parse` 拒絕尺寸為奇數的已儲存 `VideoSender`。在 Python 中，請將只捕捉 `RuntimeError` 或 `ValueError` 的處理改為捕捉 `pyneat.NeatError`，並依 `error_code` 分流。在 C++ 中，這些錯誤請改捕捉 `NeatError`，而非 `std::invalid_argument`，並讀取 `report().error_code`。請參閱[錯誤碼目錄](/reference/error-codes)。
 - C++ 和 Python 的 `queue_depth` 預設值現為 `-1`。若要沿用預設組態，請勿設定此值。明確指定 4 時，現在在 `Realtime` 下為 4（先前為 2）、在 `Reliable` 下為 4（先前為 8），同步執行也為 4（先前為 1）。未設定深度時，具有分支或具名輸入／輸出的非同步圖形會由所有輸出共用裝置記憶體樣本上限：`Realtime` 為 4 個（先前為 6 個）、`Balanced` 為 6 個、`Reliable` 為 10 個（先前為 6 個）。沒有名稱的簡單線性圖形維持區段本身的視窗。
 - 現在讀取 `Sample.tensor` 或 `Sample.tensors` 時，PyNeat 會複製張量的中繼資料。編輯中繼資料後，請將張量或清單指派回樣本的欄位。張量資料仍會共用。
 - 匯出 JSON 時，縮排超過 1024 現在會傳回 `misconfig.option_out_of_range`。先前這可能導致 JSON 損毀或程序當機。匯出 Run 的量測結果時，每個外掛程式現在只會在所屬節點下列出一次，因此這些列的總和可能會改變。
+- `SimaDecode`、`H264Decode` 與解碼輸入群組現在會在建立節點時拒絕下列設定，錯誤為帶有 `misconfig.option_out_of_range` 的 `NeatError`（Python 中為 `pyneat.NeatError`）；請更新 `catch` 與 `except` 子句：
+  - 使用 `raw_output` 時，`SimaDecode` 上 NV12、I420、NV16（僅 JPEG/MJPEG）以外，以及 `H264Decode` 上 NV12、I420 以外的 `out_format`。先前 `SimaDecode` 會在建置圖時擲出 `std::invalid_argument`（Python 中為 `ValueError`），而 `H264Decode` 會接受它，儘管解碼器輸出的是 NV12。`H264Decode` 接受不分大小寫的 NV12 與 I420，`YUV420` 與 `YUV420P` 為 I420 的別名，且現在可解碼為 I420。現在 `YUV420P` 在所有 `FormatSpec` 中都代表 I420；先前它代表未指定格式，`SimaDecode` 會解碼為 NV12。未使用 `raw_output` 的 `H264Decode` 現在以與 `FormatSpec` 相同的寫法指定格式，因此小寫的格式名稱也可使用。
+  - 超出 2 至 100 的正數解碼器 `num_buffers` 與 `input_buffers`（0 以下使用解碼器預設值）。先前解碼器會忽略這些值。
+- `SimaEncode` 會在執行開始時拒絕超出硬體編碼器限制的影格尺寸：H.264 小於 128x96、H.265 小於 256x128、MJPEG 小於 32x32 或寬度不是 16 的倍數、任何大於 4096 的尺寸（MJPEG 高度為 8192），以及 H.264 或 H.265 的奇數尺寸。其中部分尺寸以前可以編碼。表格請見節點說明頁的「硬體編碼」。
+- 解碼器或編碼器之後的元素拒絕 caps（not-negotiated）時，執行現在會以 `misconfig.media_caps` 失敗。
 
 ### EV74 韌體 {#v070-ev74-firmware}
 
@@ -48,6 +53,42 @@ SiMa.ai Neat Library 的版本資訊。
 
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。
 - C++ 和 PyNeat 的 `InputOptions::memory_policy` 和 `InputMemoryPolicy` 已棄用，將於未來版本移除。在新圖中，請讓 Core 選擇如何配置輸入記憶體。移轉期間仍支援現有的覆寫設定和已儲存的圖。
+- `decoder_tuning` 與 `memory_opt`（在 `RtspDecodedInputOptions` 上為 `decoder_memory_opt`）已棄用，設定時每個處理序各警告一次，PyNeat 在指派時也會引發 `DeprecationWarning`。`memory_opt` 沒有作用。`decoder_tuning` 為 `throughput-low-latency` 且 `dpb_mode` 為空時，會將 `dpb_mode` 設為 `no-reordering`，這是該預設組態先前所做的 DPB 設定；其他預設組態沒有作用。`decoder_tuning` 仍會驗證。請改為設定 `dpb_mode`。
+
+### 解碼器 {#v070-decoder}
+
+- 新增的 `SimaDecodeOptions::dpb_mode`（`RtspDecodedInputOptions::decoder_dpb_mode`；`pyneat` 兩者皆有）用於選擇解碼器的 DPB 模式 `normal` 或 `no-reordering`，並以 `dpb-mode` 傳送給 `neatdecoder`。`no-reordering` 是呼叫端承諾串流不需要重新排序。對漸進式 H.264 而言，不論串流內容如何都會套用；確實有重新排序的串流仍會正常解碼而不報錯（需有足夠的輸出緩衝區；低於最小值時可能停住且不會回報錯誤），但影格會依解碼順序輸出，並保有各自的時間戳記。HEVC 僅將其套用於輸出行為：圖像最晚在其解碼結束時輸出，DPB 大小維持為該層級的值。有重新排序的 HEVC 串流會以既非顯示順序、也不保證為解碼順序的順序輸出，每個影格一次。SPS 允許交錯式編碼的 H.264（`frame_mbs_only_flag` 為 0）與 JPEG 以一般模式執行，且解碼器會輸出警告。這類沒有影格裁切（frame cropping）、由影格圖像（frame picture）組成的 H.264 串流（非 MBAFF、非場圖像）以一般 DPB 解碼，且在設定的寬度乘以高度不超過 921,600 像素（含 1280x720 與 720x1280）時，以同時處理一個命令的方式執行。在一台 DevKit 上，以 `no-reordering` 解碼的 1280x704 串流解碼了全部 60 個影格，與軟體解碼結果相同，並輸出警告 `dpb-mode=no-reordering was not applied; the decoder runs with the normal DPB (minimum output count 8)`；其不限速的速度比預設模式低 36%（漸進式串流低 37%），自動輸出數量為 10，預設模式為 11（漸進式串流搭配 `no-reordering` 為 7）。有影格裁切時，解碼器只會裁切 SPS 垂直偏移量的一半：以 1280x736 編碼、裁切 16 列的 1280x720 串流會被回報為 1280x728，外掛程式會重新啟動，第一個 GOP 遺失（60 個影格中的 30 個），而搭配 `no-reordering` 時，執行會以 `Automatic decoder output count changed` 失敗。解碼器會在送出任何影格之前拒絕 H.264 的交錯式場圖像（field picture）（狀態 525，一則致命的 `neatdecoder` 錯誤 `Decoder refused the stream: unsupported interlaced stream`，不重新啟動；已在板子上以特製片段確認，其切片標頭宣告場圖像，僅修改標頭，並非編碼器產生的場串流），但 MBAFF 串流要等到串流結束被通知之後才會被拒絕（狀態 527）；在此之前不會傳回影格，也不會傳回錯誤。沒有 `dpb-mode` 屬性的 `neatdecoder` 會導致管線解析失敗，因此僅在排程器具有此屬性時使用。在一次量測中（gst 外掛管線、一塊板子、每個數量執行一次、無 VUI `bitstream_restriction` 且有四個參考影格、60 個影格的 720p H.264 串流），一般 DPB 在層級 3.1 以 2、3、4 與 6 個輸出緩衝區時停住，在層級 4.0 以 2、3、4、6、8 與 10 個時停住，從 8 與 13 起解碼了全部影格（未嘗試 7、11 與 12）。使用 `no-reordering`（同時處理一個命令）時，有一個參考影格的串流在兩個層級都以 2 至 6 個緩衝區解碼了全部 60 個影格，有四個參考影格的串流以 2 與 3 個緩衝區時停住，以 5 個時解碼。這並非保證。`decoder_tuning` 的 `throughput-low-latency` 單獨設定時現在也會送出 `dpb-mode`，因此也需要其 `neatdecoder` 具有該屬性的排程器。
+
+- 當 `dpb_mode` 為 `no-reordering`（`decoder_tuning` 的 `throughput-low-latency` 也會設定它）時，設定的寬度乘以高度不超過 921,600 像素（含 1280x720 與 720x1280）的 H.264 與 H.265 同時處理的命令由兩個減為一個，H.264 的動態向量與圖像順序緩衝區依串流 SPS 推得的 DPB 大小而非層級計算，依在一台 DevKit 上讀取的解碼器輸出請求，最小輸出數量比同時處理兩個命令時少 1：具有一個參考影格的 720p H.264 串流由 6 變為 5，具有四個時由 8 變為 7；HEVC 在層級 3.1 由 9 變為 8，在層級 4.0 由 15 變為 14。在一台 DevKit 上量測 720p H.264：以 4 個輸出緩衝區以滿速解碼了 60 條 10 fps 的串流（每個通道至少 9.8 fps），DMA-BUF 峰值 1,359 MiB，每條串流約 22.7 MiB；每個通道至少 9.0 fps 時最多 64 條。22.7 MiB 是 60 至 76 條串流執行中，板子上整個管線（不只是解碼器）的 DMA-BUF 峰值除以串流數量；設定為 `decoder_tuning` `throughput-low-latency`（會選擇 `no-reordering`）。在此變更之前的解碼器上，以相同的範例與設定執行 60 條串流，峰值為 1,528 MiB（相同的量測值），每條串流約 25.5 MiB。在該解碼器上，這些執行所用的 `decoder_tuning` `throughput-low-latency` 預設組態已在設定的寬度乘以高度不超過 921,600 像素（含 1280x720 與 720x1280）時選擇不重新排序與同時處理一個命令。單獨一條串流在輸出緩衝區數量為自動時，在新解碼器的中間建置（早於後續的解碼器變更，包括讓輸入緩衝區從小開始的變更）上峰值約為 31.0 MiB，在此變更之前的解碼器上搭配同一預設組態則約為 28.4 MiB。在兩個建置上都量測的每種單一串流組態中（包括預設模式），中間建置都比此變更之前的解碼器高 2.5 至 2.7 MiB。單獨一條串流並未在得出 22.7 MiB 的建置上量測。在 6 個輸出緩衝區下，最多 67 條 HEVC 串流（720p、層級 3.1、10 fps）解碼時每個通道至少 9.2 fps。在此變更之前的解碼器上，50 與 52 條串流通過，解碼器中斷率至少為預期的 90%；55 條未達到，53 與 54 條則未嘗試。兩次執行使用的輸出緩衝區都少於上述最小值（H.264 為 5，層級 3.1 的 HEVC 為 8）；數量低於最小值時解碼器會發出警告，因此這些數量是量測結果，並非支援的設定。在該中間建置上，同時只處理一個命令時，由 I 與 P 影格組成的單一 720p 串流在不限速下的解碼速度 H.264 為 378.1 fps、H.265 為 429.0 fps，使用預設 `dpb_mode`（同時處理兩個命令）時則為 625.3 與 682.4 fps（使用零複製輸出與 `fakesink` 的 `gst-launch` 管線，一台 DevKit，三次執行的中位數）。在此變更之前的解碼器上，同一條管線搭配 `decoder_tuning` `throughput-low-latency` 時為 378.5 與 423.2 fps，使用其預設調校時為 576.8 與 671.9 fps。30 fps 下，在該中間建置上兩種設定的延遲相同（H.264 為 2.9 ms，H.265 為 2.7 ms）。同時處理多個通道的影響並未量測。
+
+- 4K 的 H.264 與 H.265 為下一個元素保留 2 個緩衝區。以 `gst-launch` 管線在一台 DevKit 上量測（每條串流一個解碼器處理序，30 fps 的 4K、由 I 與 P 影格組成的片段），並與此變更之前的解碼器（基線版本）比較，單一 4K 串流佔用的 DMA-BUF 為 339 MiB（H.265）與 367 MiB（H.264），與基線版本相同，且 1,788 MiB 的解碼器區域可容納 5 條 H.265 與 4 條 H.264 串流（基線版本：H.264 為 4 條，H.265 在 4 次執行中有 3 次為 5 條）。單一串流的 4K 速度（由 I 與 P 影格組成的合成片段，GOP 30，24 Mbps，在另一台 DevKit 上量測）為 H.265 93.2 fps、H.264 77.2 fps（基線版本：85.1 fps 與 68.9 fps）。
+
+- 解碼器從 DevKit 的 1,788 MiB `linux,cma` 區域取得緩衝區，而不是從 `/proc/meminfo` 中整個 `CmaTotal` 取得。在一台 DevKit 上以 `decoder_tuning` `throughput-low-latency`（會選擇 `no-reordering`，同時處理一個命令）量測，在 60 至 76 條串流的執行（720p H.264）中，板子上整個管線（不只是解碼器）的 DMA-BUF 峰值除以串流數量，在 4 個輸出緩衝區時每條串流約 22.7 MiB；在 62 至 67 條串流的執行（720p HEVC）中，在 6 個輸出緩衝區時每條串流約 25.7 MiB。單獨一條 H.264 串流在輸出緩衝區數量為自動時，在新解碼器的中間建置（早於後續的解碼器變更，包括讓輸入緩衝區從小開始的變更）上，峰值約為 31.0 MiB；並未在得出上述數據的建置上量測。解碼器緩衝區是一個開啟檔案：在這些執行中，處理序持有的開啟檔案每條 720p H.264 串流約 51 個、每條 720p HEVC 串流約 61 個（已計入其所有檔案；開啟檔案數上限已調高至 65,536），因此執行大量通道的處理序可能達到其開啟檔案數的上限（`ulimit -n`）。節點說明頁中的「解碼器記憶體與通道上限」列出已測試的串流數量及其條件；上限取決於解析度、編解碼器、緩衝區數量與串流結構。
+
+- 解碼器接受寬度為奇數的 MJPEG 影格，並以 NV16 或 NV12 輸出；寬度為奇數的 I420 輸出仍會被拒絕。解碼器 IP 規定 JPEG 的寬度與高度為 8 的倍數，因此奇數尺寸不在規格範圍內，也沒有硬體保證；外掛程式只把它當作軟體容許的版面配置接受。解碼器之後的節點並非都接受這樣的影格：`Tensor::validate()` 會將 NV12、NV16 與 I420 的奇數寬度回報為無效，影像轉換不論是 YUV 來源還是 YUV 輸出，在 NV12、NV16 與 I420 都需要偶數寬度、在 NV12 與 I420 都需要偶數高度，`SimaRender` 只接受寬度與高度皆為偶數的 NV12 與 I420，編碼器則會拒絕奇數尺寸。請先裁切或轉換這類影格；規則列於節點說明頁的「解碼 MJPEG 攝影機」。奇數尺寸影格的解碼器端已在板子上執行；解碼器之後的節點並未以這樣的影格執行。對 H.264 或 H.265，NV16 在啟動時會以 `neatdecoder` 外掛程式的錯誤 `NV16 output is only available for 4:2:2 MJPEG; H.264/H.265 4:2:2 decoding is unsupported` 被拒絕；先前啟動會以 `Decoder init failed before start` 失敗。`SimaDecode` 節點對 H.264 或 H.265 的 NV16 會更早在建立時拒絕。啟動時的拒絕與寬度為奇數的影格解碼，已在板子上確認；該錯誤文字來自外掛程式，可能隨之改變。
+
+- 新增的 `SimaDecodeOptions::sched`（`RtspDecodedInputOptions::decoder_sched`；`pyneat` 兩者皆有）是可選擇啟用、針對解碼器通道准入方式的負載檢查，並以 `dec-sched` 傳送給 `neatdecoder`；留空則使用解碼器預設值 `non-realtime`，也就是解碼器先前使用的模式，因此未設定 `sched` 的應用程式行為與先前相同。`realtime` 會拒絕不符合本程序所計算之解碼器容量的通道；`non-realtime` 不做負載檢查，因此總負載可能超過解碼器 IP 所能負擔的量，所有影格率隨之下降。兩種模式不能在同一程序中混用。沒有 `dec-sched` 屬性的 `neatdecoder` 會導致管線解析失敗，因此請僅搭配具有該屬性的排程器使用此選項。
+
+- 通道被拒絕（狀態 506）或串流被拒絕（不支援的位元深度、色度格式、解析度、層級、交錯或設定檔；狀態 521 至 526）時，執行會以一則 `neatdecoder` 錯誤失敗，該錯誤會指出狀態；串流被拒絕時還會指出編解碼器與設定的尺寸。不支援的串流（狀態 527，例如 MBAFF）會以相同方式被拒絕，但要等到串流結束被通知之後；在此之前，即時串流不會傳回影格，也不會傳回錯誤。
+
+- 4:2:2 的 JPEG 或 MJPEG 串流會原生解碼為 NV16（`raw_output` 搭配 `out_format` NV16），不需要額外緩衝區。使用 `out_format` I420 時，解碼器函式庫會在 CPU 上轉換；此轉換會讓每個輸出多持有一個未計入緩衝區數量的 NV16 緩衝區（720p 為 1,966,080 B）。NV12 會被 `misconfig.media_format` 拒絕：請要求 NV16 或 I420，若需要 NV12，請在下游自行轉換。4:2:2 不在解碼器 IP 所規定的 8 位元 4:2:0 JPEG 範圍內，因此不屬於硬體保證。
+
+- 色度格式與通道第一個畫面不同的 JPEG 或 MJPEG 畫面不會被解碼，通道會以解碼器錯誤失敗。接在 4:2:0 畫面之後的單分量（灰階）畫面，先前可解碼，現在會在該畫面使通道失敗；灰階的第一個畫面仍如先前一樣被拒絕。在同一串流內變更色度格式，不在解碼器 IP 所規定的 8 位元 4:2:0 JPEG 範圍內，因此不屬於硬體保證。
+
+### 編碼器 {#v070-encoder}
+
+- 寬高不是 8 的倍數的 H.264 與 H.265 影格尺寸（例如 1366x768）現在會編碼完整畫面；以前最後幾欄與幾列會遺失。串流保持精確尺寸。
+- H.265 以平坦縮放清單（新編碼器函式庫的預設值）編碼，而非 0.6.2 的預設縮放清單。相同設定下位元串流不同；在實際影片上的品質大致相同。
+- 編碼器會在每個 H.264 與 H.265 串流的每個存取單元寫入 Picture-Timing SEI 訊息，並在 I 畫面寫入 Buffering-Period SEI 訊息；H.265 另外會在每個存取單元寫入 Active Parameter Sets SEI 訊息；先前不會寫入。目前尚無選項可將其關閉。
+- H.265 會將層級 4.0 的要求（亦為預設值）寫為層級 4.1；先前寫為 4.0。H.264 不變。
+- 設定自訂 SEI（`enc-sei-payload-type`、`enc-sei-prefix`、`enc-sei-payload-hex`）的 `neatencoder` 只接受以 16 位元組 UUID 開頭的前綴 `user_data_unregistered` 訊息（type 5）。任何其他 SEI 設定都會使編碼器啟動失敗並回報錯誤；先前其他類型會原樣傳遞。
+- `SimaEncode`（`neatencoder` 元素）會要求 non-realtime 編碼器通道。因此，寬度不超過 2048 且各使用一個編碼器核心的編碼器，可在同一程序中啟動超過兩個；以前，若編碼器一個接一個啟動，同一程序中的第三個編碼器會被拒絕。non-realtime 通道沒有負載檢查，因此所有通道的總負載可能超過編碼器 IP 所能負擔的量，所有通道的影格率隨之下降。沒有可變更此模式的選項。
+
+### 診斷 {#v070-diagnostics}
+
+- Neat GStreamer 元素（`neat*`、`sima*`）的 WARNING 會以 `[WARN] <element>: <text>` 輸出到 stderr，每個元素與文字組合各一次，每條管線最多前 64 組，並保留在 `GraphReport::bus` 中；此 bus 會保留所有 ERROR，以及其他訊息的前 64 則與最後 192 則，並以一則 `DROPPED` 項目列出省略的數量。執行失敗時，應用程式可從 `NeatError::report()` 或 `PullError::report` 讀取此 bus。含有原始指標、原始碼路徑或 `gst_`、超過 240 位元組或多於一行的文字不會輸出；URL 中的憑證會被遮蔽。執行開始後送出的警告不保證會被輸出或保留。沒有 Input 也沒有 Output 的執行不會讀取這些警告。
+- 此類元素的組態錯誤若未帶結構化原因，或其原因遭類似的過濾條件拒絕，則在上述過濾條件允許時，會將元素的訊息顯示為 `io.parse` 診斷的 `Reason:` 行。
+- 明確設定且低於該串流解碼器最小值的解碼器 `num_buffers` 會發出一次警告並解碼，但解碼可能停止且不會回報錯誤。在量測中（gst 外掛管線、一塊板子、每個數量執行一次、720p H.264 串流），管線在 0 至 4 個影格後停止，沒有錯誤也沒有結束，只輸出啟動時的警告與約每 2.5 秒一次（`GST_DEBUG` 層級 2，警告）的 `No session completion` 警告。警告中的最小值偏保守：部分低於它的數量也解碼了全部影格；例如在最小值為 9 時，6 個緩衝區即解碼了一個 720p H.264 檔案的全部 150 個影格。請將 `num_buffers` 保持未設定（`-1`），或至少使用建議數量。
 
 ## 0.6.2 {#v062}
 
@@ -118,7 +159,7 @@ SiMa.ai Neat Library 的版本資訊。
 - C++ 和 Python 可透過 `SimaDecode` 與 `RtspDecodedInput` 使用原生 H.265/HEVC 解碼。`RtspEncodedInput` 無需解碼即可提供已剖析的 H.265 存取單元。H.265 輸入必須使用 HEVC Main 設定檔、8 位元、4:2:0。編解碼器選擇器接受 `H265` 和 `HEVC`；H.264 選擇器也接受 `AVC`。`FormatTag` / `pyneat.Format` 在編碼資料的圖邊界接受相同別名，並仍序列化為 `H264` 和 `H265`。
 - `VideoSender` 透過 `VideoSenderOptions::Passthrough(codec)` / `pyneat.VideoSenderOptions.passthrough(codec)`，將已編碼的 H.264 或 H.265 以 RTP over UDP 轉送，全程不重新編碼。H.265 預設使用 RTP 負載類型 98；H.264 維持 96。`H264RtpUdpFromEncoded()` 已棄用，請改用 `Passthrough(RtspCodec::H264)`。
 - 若原始 `VideoSender` 輸入是相容的 DMA 支援 NV12，且已安裝的編碼器宣告 `input-layout-aware=true`，現在會自動省略格式轉換。既有的編碼器輸入邊界會在最終編碼器儲存空間中準備其他原始輸入。`H264RtpUdpFromRaw(...)` C++ 與 Python API 維持不變。
-- `InputMemoryPolicy::Auto` 區分偏好的配置與必要的輸入儲存空間。偏好裝置的路徑會保留呼叫端擁有的 `Tensor` 與 `Sample` 儲存空間，而不經由 CPU 影像轉換。相容的 DMA-BUF 輸入維持零複製；既有 CPU 輸入仍可能需要在裝置輸入處實體化。明確的 EV74／DMS0 輸入要求仍會執行。
+- `InputMemoryPolicy::Auto` 區分偏好的設定與必要的輸入儲存空間。偏好裝置的路徑會保留呼叫端擁有的 `Tensor` 與 `Sample` 儲存空間，而不經由 CPU 影像轉換。相容的 DMA-BUF 輸入維持零複製；既有 CPU 輸入仍可能需要在裝置輸入處實體化。明確的 EV74／DMS0 輸入要求仍會執行。
 - RTSP 輸入使用 `RtspEncodedInputOptions` 和 `RtspDecodedInputOptions` 上單一且不依賴編解碼器的 `payload_type` 欄位來選擇 RTP 負載類型：`-1` 選擇編解碼器預設值（H.264/H.265 為 96，MJPEG 為 26）、`0` 停用負載篩選，而正值則選擇指定的負載。`RtspEncodedInputOptions::h264_payload_type` 和 `mjpeg_payload_type` 已棄用；若它們改變解析後的負載，執行階段會發出一次警告。
 - 一般的 `build()` 現在會針對符合條件的即時扇入自動選擇融合式 lowering。直接編碼的 H.264 或 H.265 `VideoSender` 分支會在解碼前融合，無需將解碼後的影格複製至 CPU。來源、解碼器與傳送端的編解碼器必須一致；不一致的組合仍會留在不同的管線區段中。若要進行即時預覽，請將該邊緣設為 `RealtimeLatestByStream`，讓速度較慢的視訊接收器以新存取單元取代過時的存取單元，而不是對解碼器分支施加背壓。
 

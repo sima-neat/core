@@ -287,12 +287,108 @@ void run_case(const std::string& name, std::vector<Sample> frames,
           "retained output changed during later decoding or stop");
   std::cout << "[OK] " << name << " frames=" << frames.size() << "\n";
 }
+
+// Only the decoder's 4:2:2 refusal passes: misconfig.media_format from the decoder stage, with
+// neatdecoder's own message (the JPEG chroma refusal) on the bus.
+void require_422_refusal(const std::string& name, const std::string& code,
+                         const std::string& message, const GraphReport* report) {
+  const std::string stage = "refused_422_decoder";
+  require(code == "misconfig.media_format",
+          name + ": 4:2:2 JPEG refusal has error code '" + code + "': " + message);
+  require(message.find("Stage: " + stage) != std::string::npos,
+          name + ": 4:2:2 JPEG refusal did not name the decoder stage: " + message);
+  require(report != nullptr, name + ": 4:2:2 JPEG refusal carried no report");
+  const bool decoder_said_422 =
+      std::any_of(report->bus.begin(), report->bus.end(), [&](const BusMessage& m) {
+        return m.type == "error" && m.src.rfind(stage, 0) == 0 &&
+               m.detail.find("JPEG chroma does not match the requested decoder output") !=
+                   std::string::npos;
+      });
+  std::string bus = "\nbus messages: " + std::to_string(report->bus.size());
+  for (const auto& m : report->bus)
+    bus += "\n  " + m.type + " " + m.src + ": " + m.detail.substr(0, 300);
+  require(decoder_said_422, name + ": no decoder bus ERROR refused the 4:2:2 sampling" + bus);
+}
+
+// A 4:2:2 stream with NV12 requested must fail with an error, never produce frames or stall
+// silently.
+void run_refused_case(const std::string& name, const std::vector<Sample>& frames,
+                      SimaDecodeOptions decode, int width, int height, int fps,
+                      const char* custom_decoder = nullptr) {
+  Graph graph(name);
+  InputOptions input;
+  input.payload_type = PayloadType::Encoded;
+  input.caps_override = frames.front().caps_string;
+  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+  input.block = true;
+  input.pool_max_buffers = 4;
+  graph.add(nodes::Input(input));
+  decode.dec_width = width;
+  decode.dec_height = height;
+  decode.dec_fps = fps;
+  decode.decoder_name = "refused_422_decoder";
+  if (custom_decoder)
+    graph.custom(custom_decoder);
+  else
+    graph.add(nodes::SimaDecode(decode));
+  graph.add(nodes::Output(OutputOptions::EveryFrame(2)));
+  RunOptions options;
+  options.output_memory = OutputMemory::Owned;
+  options.overflow_policy = OverflowPolicy::Block;
+  options.queue_depth = 4;
+  options.startup_preflight = true;
+  std::string failure;
+  try {
+    auto run = graph.build(Sample{frames.front()}, options);
+    for (const auto& frame : frames) {
+      if (!run.push(Sample{frame}))
+        break;
+    }
+    run.close_input();
+    Sample out;
+    PullError error;
+    const PullStatus status = run.pull(10000, out, &error);
+    run.stop();
+    require(status != PullStatus::Ok, name + ": 4:2:2 JPEG produced a decoded frame");
+    require(status == PullStatus::Error, name + ": 4:2:2 JPEG refusal did not surface as an error");
+    failure = error.message;
+    require_422_refusal(name, error.code, error.message, error.report ? &*error.report : nullptr);
+  } catch (const NeatError& e) {
+    failure = e.what();
+    require_422_refusal(name, e.report().error_code, failure, &e.report());
+  }
+  std::cout << "[OK] " << name << " refused: " << failure.substr(0, failure.find('\n')) << "\n";
+}
 } // namespace
 
 int main() {
   try {
     gst_init_once();
     const auto root = sima_test::test_codec_perf_h264_fixture_path().parent_path();
+    std::vector<Sample> jpeg;
+    std::vector<std::uint8_t> reference;
+    for (int i = 0; i < 4; ++i) {
+      const auto stem = "jpeg422_" + std::to_string(i);
+      // The sampling a JPEG parser reports.
+      jpeg.push_back(make_encoded_sample(read_bytes(root / (stem + ".jpg")),
+                                         "image/jpeg,width=160,height=96,framerate=10/1,"
+                                         "sampling=YCbCr-4:2:2",
+                                         i * 100000000LL, i * 100000000LL, 100000000LL));
+      const auto bytes = read_bytes(root / (stem + ".i420"));
+      reference.insert(reference.end(), bytes.begin(), bytes.end());
+    }
+    SimaDecodeOptions jpeg_options;
+    jpeg_options.type = SimaDecodeType::MJPEG;
+    jpeg_options.out_format = FormatTag::NV12;
+    require(reference.size() == jpeg.size() * 160U * 96U * 3U / 2U, "short JPEG reference");
+    run_refused_case("mjpeg-negotiated-nv12", jpeg, jpeg_options, 160, 96, 10,
+                     "neatdecoder name=refused_422_decoder");
+    run_refused_case("mjpeg-422-nv12", jpeg, jpeg_options, 160, 96, 10);
+    jpeg_options.out_format = FormatTag::I420;
+    run_case("mjpeg-negotiated-i420", jpeg, reference, jpeg_options, OutputMemory::Owned, 160, 96,
+             10, "neatdecoder dec-fmt=YUV420P zero-copy-output=false");
+    run_case("mjpeg-422-i420", std::move(jpeg), reference, jpeg_options, OutputMemory::Owned, 160,
+             96, 10);
     for (auto codec : {SimaDecodeType::H264, SimaDecodeType::H265}) {
       const std::string name = codec == SimaDecodeType::H264 ? "h264" : "h265";
       const auto no_b = codec == SimaDecodeType::H264
@@ -309,11 +405,13 @@ int main() {
       options.decoder_tuning = "default";
       const auto reordered = load_access_units(root / (name + "_ipb.mp4"), codec, true);
       const auto reordered_pixels = read_bytes(root / (name + "_ipb.nv12"));
+      // The HEVC decode minimum is 128x128, so the H.265 fixture is 160x128.
+      const int ipb_height = codec == SimaDecodeType::H264 ? 96 : 128;
       run_case(name + "-ipb-auto", reordered, reordered_pixels, options,
                codec == SimaDecodeType::H264 ? OutputMemory::ZeroCopy : OutputMemory::Owned, 160,
-               96, 10);
+               ipb_height, 10);
       run_case(name + "-ipb-parser", reordered, reordered_pixels, options, OutputMemory::Owned, 160,
-               96, 10, nullptr, true);
+               ipb_height, 10, nullptr, true);
       if (codec == SimaDecodeType::H264) {
         for (const auto* decoder : {"neatdecoder", "neatdecoder dec-type=\"H264\""}) {
           run_case(decoder, load_access_units(root / "h264_ipb.mp4", codec, true),
@@ -331,23 +429,6 @@ int main() {
                codec == SimaDecodeType::H264 ? OutputMemory::Owned : OutputMemory::ZeroCopy, 1280,
                720, 30);
     }
-    std::vector<Sample> jpeg;
-    std::vector<std::uint8_t> reference;
-    for (int i = 0; i < 4; ++i) {
-      const auto stem = "jpeg422_" + std::to_string(i);
-      jpeg.push_back(make_encoded_sample(read_bytes(root / (stem + ".jpg")),
-                                         "image/jpeg,width=160,height=96,framerate=10/1",
-                                         i * 100000000LL, i * 100000000LL, 100000000LL));
-      const auto bytes = read_bytes(root / (stem + ".i420"));
-      reference.insert(reference.end(), bytes.begin(), bytes.end());
-    }
-    SimaDecodeOptions options;
-    options.type = SimaDecodeType::MJPEG;
-    options.out_format = FormatTag::I420;
-    run_case("mjpeg-negotiated-i420", jpeg, reference, options, OutputMemory::Owned, 160, 96, 10,
-             "neatdecoder dec-fmt=YUV420P zero-copy-output=false");
-    run_case("mjpeg-422-i420", std::move(jpeg), reference, options, OutputMemory::Owned, 160, 96,
-             10);
     return 0;
   } catch (const std::exception& error) {
     std::cerr << "[FAIL] " << error.what() << "\n";

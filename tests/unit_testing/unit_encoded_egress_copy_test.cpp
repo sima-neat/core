@@ -57,7 +57,7 @@ bool has_node(const runtime::PipelineSegmentPlan& segment, const std::string& ki
 // sender's segment copies encoded input, and building it hands that to its InputStream. The
 // sender ends in JpegRtpUdpSink when neatjpegudpsink is installed, else in rtpjpegpay ! udpsink.
 // With JpegRtpUdpSink and a default decode edge the compiler fuses the fan-out instead: one
-// source pipeline whose tee feeds the sink and the decoder in place, so no segment copies. A
+// source pipeline whose tee feeds the sink and the decoder one buffer, so no segment copies. A
 // RealtimeLatestByStream decode edge keeps the sink segmented and copying.
 void sender_segment_is_the_only_copying_segment(GraphLinkPolicy policy, bool jpeg_rtp_udp_sink,
                                                 bool decode_realtime = false) {

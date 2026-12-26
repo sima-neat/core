@@ -2,6 +2,7 @@
 import importlib
 import json
 import socket
+import sys
 import warnings
 
 import numpy as np
@@ -174,6 +175,36 @@ def _assert_not_type_error(call):
     call()
   except Exception as exc:
     assert not isinstance(exc, TypeError), str(exc)
+
+
+def test_deprecated_decoder_options_warn_at_assignment() -> None:
+  rtsp = pyneat.RtspDecodedInputOptions()
+  cases = [
+      (pyneat.SimaDecodeOptions(), "decoder_tuning", "throughput-low-latency", "decoder_tuning"),
+      (pyneat.SimaDecodeOptions(), "memory_opt", True, "memory_opt"),
+      (rtsp, "decoder_tuning", "low-memory", "decoder_tuning"),
+      (rtsp, "decoder_memory_opt", True, "memory_opt"),
+  ]
+  for obj, field, value, text in cases:
+    with warnings.catch_warnings(record=True) as caught:
+      warnings.simplefilter("always")
+      line = sys._getframe().f_lineno + 1
+      setattr(obj, field, value)
+      assert getattr(obj, field) == value
+      warning, = caught
+      assert warning.category is DeprecationWarning
+      assert text in str(warning.message) and "is deprecated" in str(warning.message)
+      assert (warning.filename, warning.lineno) == (__file__, line)
+    with warnings.catch_warnings(record=True) as caught:
+      warnings.simplefilter("always")
+      setattr(obj, field, type(value)())
+      assert not caught
+  with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    opts = pyneat.SimaDecodeOptions()
+    opts.dpb_mode = "no-reordering"
+    opts.num_buffers = 4
+    assert not caught
 
 
 def test_superpoint_named_options_surface():
@@ -1087,6 +1118,8 @@ def test_explicit_rtsp_decode_node_factories_present_and_accept_expected_args():
   assert native_decode.input_buffers == -1
   assert native_decode.decoder_tuning == ""
   assert native_decode.memory_opt is False
+  assert native_decode.dpb_mode == ""
+  assert native_decode.sched == ""
   _assert_not_type_error(lambda: pyneat.nodes.sima_decode())
   _assert_not_type_error(lambda: pyneat.nodes.sima_decode(native_decode))
   native_decode.type = pyneat.SimaDecodeType.AVC
@@ -1103,6 +1136,10 @@ def test_explicit_rtsp_decode_node_factories_present_and_accept_expected_args():
   assert native_decode.input_buffers == 4
   assert native_decode.decoder_tuning == "throughput-low-latency"
   assert native_decode.memory_opt is True
+  native_decode.dpb_mode = "no-reordering"
+  assert native_decode.dpb_mode == "no-reordering"
+  native_decode.sched = "realtime"
+  assert native_decode.sched == "realtime"
   _assert_not_type_error(lambda: pyneat.nodes.sima_decode(native_decode))
   native_decode.type = pyneat.SimaDecodeType.MJPEG
   _assert_not_type_error(lambda: pyneat.nodes.sima_decode(native_decode))
@@ -1235,6 +1272,8 @@ def test_rtsp_encoded_and_decoded_groups_are_exposed():
   assert decoded.decoder_input_buffers == -1
   assert decoded.decoder_tuning == ""
   assert decoded.decoder_memory_opt is False
+  assert decoded.decoder_dpb_mode == ""
+  assert decoded.decoder_sched == ""
   assert decoded.source_fps == -1
   assert decoded.use_videorate is False
   assert decoded.video_rate_fps == -1
@@ -1260,12 +1299,27 @@ def test_rtsp_encoded_and_decoded_groups_are_exposed():
     backend = pyneat.groups.rtsp_decoded_input(decoded).describe_backend().lower()
     assert "dec-ip-cnt=2" in backend
     assert "num-buffers=4" in backend
-    assert f"decoder-tuning={tuning}" in backend
-    assert "memory-opt=true" in backend
+    assert "decoder-tuning" not in backend
+    assert "memory-opt" not in backend
+    expected = tuning == "throughput-low-latency"
+    assert ("dpb-mode=no-reordering" in backend) is expected
+  decoded.decoder_tuning = "throughput-low-latency"
+  decoded.decoder_dpb_mode = "normal"
+  backend = pyneat.groups.rtsp_decoded_input(decoded).describe_backend().lower()
+  assert "dpb-mode=normal" in backend and "no-reordering" not in backend
+  decoded.decoder_dpb_mode = ""
   decoded.decoder_input_buffers = -1
   decoded.num_buffers = -1
   decoded.decoder_memory_opt = False
   decoded.decoder_tuning = ""
+  decoded.decoder_dpb_mode = "no-reordering"
+  assert decoded.decoder_dpb_mode == "no-reordering"
+  assert "dpb-mode=no-reordering" in pyneat.groups.rtsp_decoded_input(decoded).describe_backend()
+  decoded.decoder_dpb_mode = ""
+  decoded.decoder_sched = "realtime"
+  assert decoded.decoder_sched == "realtime"
+  assert "dec-sched=realtime" in pyneat.groups.rtsp_decoded_input(decoded).describe_backend()
+  decoded.decoder_sched = ""
   h265_decoded_spec = pyneat.groups.rtsp_decoded_output_spec(decoded)
   assert h265_decoded_spec.media_type == "video/x-raw"
   assert h265_decoded_spec.format == "NV12"
@@ -2787,6 +2841,17 @@ def test_http_mjpeg_option_errors(fields, code, reason):
   with pytest.raises(pyneat.NeatError) as failure:
     pyneat.groups.http_mjpeg_decoded_input(opt)
   _assert_option_error(failure.value, code, reason)
+
+
+def test_decoder_pool_counts_outside_range_are_refused() -> None:
+  # neatdecoder pools are 2..100; other positive counts fail at node creation.
+  for field in ("num_buffers", "input_buffers"):
+    opt = pyneat.SimaDecodeOptions()
+    setattr(opt, field, 101)
+    with pytest.raises(pyneat.NeatError) as excinfo:
+      pyneat.nodes.sima_decode(opt)
+    assert "misconfig.option_out_of_range" in str(excinfo.value)
+    assert f"{field} must be in 2..100" in str(excinfo.value)
 
 
 def test_sima_decode_rejects_unknown_decoder_tuning():

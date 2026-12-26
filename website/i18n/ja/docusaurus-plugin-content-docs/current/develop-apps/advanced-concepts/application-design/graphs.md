@@ -737,18 +737,24 @@ RTSP デコード入力グループは、C++ と Python で同じデコーダー
 
 | `RtspDecodedInputOptions` フィールド | デフォルト | 用途 |
 | --- | --- | --- |
-| `decoder_input_buffers` | `-1` | 圧縮入力バッファー数。未設定ならランタイムのデフォルトを使用します。 |
-| `num_buffers` | `-1` | デコード出力プール数。未設定なら自動設定します。 |
-| `decoder_tuning` | `""` | `throughput-low-latency` などの任意のデコーダープリセット。 |
-| `decoder_memory_opt` | `false` | 従来のメモリプリセット。明示的な `decoder_tuning` が優先されます。 |
+| `decoder_input_buffers` | `-1` | 圧縮入力プール数（2 から 100）。未設定ならデコーダーのデフォルトを使用します。 |
+| `num_buffers` | `-1` | デコード出力プール数（2 から 100）。未設定ならデコーダーのデフォルトを使用します。 |
+| `decoder_tuning` | `""` | 非推奨。設定すると警告を一度出力します。`throughput-low-latency` は `decoder_dpb_mode` が空の場合に `no-reordering` を設定し、他の値に効果はありません。 |
+| `decoder_memory_opt` | `false` | 非推奨で効果なし。true にすると警告を一度出力します。 |
+| `decoder_dpb_mode` | `""` | `normal` または `no-reordering`（ストリームに並べ替えが不要であるという呼び出し側の約束）。空の場合はデコーダーの既定値を使用します。 |
+| `decoder_sched` | `""` | チャネル受け入れに対するオプトインの負荷チェック: `realtime` は収まらないチャネルを拒否します。空ならデコーダーの既定値（`non-realtime`。負荷チェックなし、従来どおり）。 |
 
-正のバッファー数の指定は、チューニングプリセットと併用しても有効です。未設定の数には `-1` を使用します。従来の 0 以下の値も、プロパティを未設定のままにします。`throughput-low-latency` プリセットは並べ替えを無効にするため、B フレームの表示順の並べ替えを必要としない互換ストリームで使用してください。入力バッファー数はバイト容量を設定しません。これらの制御は、`SimaDecodeOptions` の `input_buffers`、`num_buffers`、`decoder_tuning`、`memory_opt` として既に提供されています。
+未設定の数には `-1` を使用します。従来の 0 以下の値も、プロパティを未設定のままにします。2 から 100 の範囲外の正の数を指定すると、グループは作成時に `misconfig.option_out_of_range` で拒否します。デコーダーが使用する入力は最大 64、出力は最大 50です。これより大きい `decoder_input_buffers` と `num_buffers` は、それぞれ警告を出して引き下げます。入力バッファー数はバイト容量を設定しません。`decoder_tuning` と `decoder_memory_opt` はデコーダーに送信されません。`decoder_memory_opt` に効果はありません。これらの制御は、`SimaDecodeOptions` にも `input_buffers`、`num_buffers`、`decoder_tuning`、`memory_opt` として用意されています。
+
+`decoder_dpb_mode`（`SimaDecodeOptions` では `dpb_mode`）は `dpb-mode` として `neatdecoder` に送られます。`no-reordering` は、ストリームに並べ替えが不要であるという呼び出し側の約束です。プログレッシブ H.264 ではストリームの内容にかかわらず適用され、並べ替えのあるストリームも（出力バッファーが十分なら）エラーなしでデコードされますが、フレームはデコード順に出力され、それぞれ自身のタイムスタンプを持ちます。HEVC はこれを出力動作にのみ適用します。ピクチャーはデコードの終了までに出力され、DPB サイズはレベルの値のままです。並べ替えのある HEVC ストリームは、表示順でも保証されたデコード順でもない順序で出力され、各フレームは 1 回ずつ出力されます。SPS がインターレース符号化を許可する H.264（`frame_mbs_only_flag` が 0）と JPEG は通常モードで動作し、デコーダーが警告を出力します。フレームクロッピングのないフレームピクチャーのこのような H.264 ストリーム（MBAFF とフィールドピクチャーを除く）は、通常の DPB でデコードされ、設定された幅×高さが 921,600 ピクセル以下（1280x720 と 720x1280 を含む）であれば、処理中のコマンドを 1 つにしたまま動作します。DevKit 一台では、`no-reordering` を指定した 1280x704 のストリームの 60 フレームすべてがソフトウェアデコードと同一にデコードされ、警告 `dpb-mode=no-reordering was not applied; the decoder runs with the normal DPB (minimum output count 8)` が出力されました。ペーシングなしの速度は既定モードより 36 パーセント低く（プログレッシブストリームでは 37 パーセント低く）、自動の出力数は既定モードの 11 に対して 10 でした（`no-reordering` を指定したプログレッシブストリームでは 7）。フレームクロッピングがある場合、デコーダーは SPS の垂直オフセットの半分だけをクロップします。クロップ 16 行で 1280x736 として符号化された 1280x720 のストリームは 1280x728 と報告され、プラグインは再起動し、最初の GOP が失われ（60 フレーム中 30 フレーム）、`no-reordering` では実行が `Automatic decoder output count changed` で失敗します。デコーダーは H.264 のフィールドピクチャーを、フレームを返す前に拒否します（ステータス 525、`neatdecoder` の致命的エラーが一件 `Decoder refused the stream: unsupported interlaced stream`、再起動なし。スライスヘッダーがフィールドピクチャーを宣言する細工したクリップ（ヘッダーのみの編集で、エンコーダーが作ったフィールドストリームではありません）でボード上で確認しました）が、MBAFF のストリームはストリームの終了が通知された後にだけ拒否し（ステータス 527）、それまではフレームもエラーも返しません。設定された幅×高さが 921,600 ピクセル以下（1280x720 と 720x1280 を含む）の H.264 と H.265 では、`no-reordering` は最小出力数をコマンドを 2 つ処理する場合より 1 小さくし、ある計測では既定モードと比べてデコーダーのメモリ使用量も減らしました。[デコーダーのメモリとチャネル上限](/develop-apps/development-workflow/node#decoder-memory-and-channel-limits)を参照してください。`dpb-mode` プロパティを持たない
+`neatdecoder` では、パイプラインの解析が失敗します。
+
+`decoder_sched`（`SimaDecodeOptions` では `sched`）は `dec-sched` として `neatdecoder` に送られます。2 つのモードについてはノードのリファレンスを参照してください。`dec-sched` プロパティを持たない `neatdecoder` はパイプラインの解析に失敗します。
 
 ```python
 source = pyneat.RtspDecodedInputOptions()
 source.url = "rtsp://camera/stream"
 source.decoder_input_buffers = 2
-source.decoder_tuning = "throughput-low-latency"
 # Leave num_buffers at -1 to use automatic output sizing.
 app.add(pyneat.groups.rtsp_decoded_input(source))
 ```
