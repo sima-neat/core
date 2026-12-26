@@ -6869,7 +6869,11 @@ template <typename EnumT> int model_options_enum_int(EnumT value) {
   return static_cast<int>(value);
 }
 
+// In the functions that write options a structured binding names every one: a new option does not
+// compile until it has its place there, and then Graph::load must read it (GraphIo.cpp).
 nlohmann::ordered_json resize_spec_json(const ResizeSpec& spec) {
+  [[maybe_unused]] const auto& [enable, width, height, mode, pad_value, scaling_type, interpolation,
+                                shorter_side, placement] = spec;
   nlohmann::ordered_json out{{"enable", model_options_enum_int(spec.enable)},
                              {"width", spec.width},
                              {"height", spec.height},
@@ -6889,16 +6893,19 @@ nlohmann::ordered_json resize_spec_json(const ResizeSpec& spec) {
 }
 
 nlohmann::ordered_json color_convert_spec_json(const ColorConvertSpec& spec) {
+  [[maybe_unused]] const auto& [enable, input_format, output_format] = spec;
   return {{"enable", model_options_enum_int(spec.enable)},
           {"input_format", model_options_enum_int(spec.input_format)},
           {"output_format", model_options_enum_int(spec.output_format)}};
 }
 
 nlohmann::ordered_json layout_convert_spec_json(const LayoutConvertSpec& spec) {
+  [[maybe_unused]] const auto& [enable, perm] = spec;
   return {{"enable", model_options_enum_int(spec.enable)}, {"perm", spec.perm}};
 }
 
 nlohmann::ordered_json normalize_spec_json(const NormalizeSpec& spec) {
+  [[maybe_unused]] const auto& [enable, mean, stddev, has_explicit_stats] = spec;
   return {{"enable", model_options_enum_int(spec.enable)},
           {"mean", spec.mean},
           {"stddev", spec.stddev},
@@ -6906,6 +6913,7 @@ nlohmann::ordered_json normalize_spec_json(const NormalizeSpec& spec) {
 }
 
 nlohmann::ordered_json quantize_spec_json(const QuantizeSpec& spec) {
+  [[maybe_unused]] const auto& [enable, zero_point, scale, output_dtype] = spec;
   return {{"enable", model_options_enum_int(spec.enable)},
           {"zero_point", spec.zero_point},
           {"scale", spec.scale},
@@ -6913,10 +6921,13 @@ nlohmann::ordered_json quantize_spec_json(const QuantizeSpec& spec) {
 }
 
 nlohmann::ordered_json tessellate_spec_json(const TessellateSpec& spec) {
+  [[maybe_unused]] const auto& [enable, slice_shape] = spec;
   return {{"enable", model_options_enum_int(spec.enable)}, {"slice_shape", spec.slice_shape}};
 }
 
 nlohmann::ordered_json transform_json(const Transform& transform) {
+  [[maybe_unused]] const auto& [type, resize, color_convert, layout_convert, normalize, quantize,
+                                tessellate] = transform;
   return {{"type", model_options_enum_int(transform.type)},
           {"resize", resize_spec_json(transform.resize)},
           {"color_convert", color_convert_spec_json(transform.color_convert)},
@@ -6927,6 +6938,11 @@ nlohmann::ordered_json transform_json(const Transform& transform) {
 }
 
 nlohmann::ordered_json preprocess_options_json(const PreprocessOptions& opt) {
+  [[maybe_unused]] const auto& [kind, enable, input_max_width, input_max_height, input_max_depth,
+                                resize, color_convert, layout_convert, normalize, quantize,
+                                tessellate, all_transforms, preset, rescale_factor,
+                                quantization_step, color_conversion_placement,
+                                floating_conversion] = opt;
   nlohmann::ordered_json transforms = nlohmann::ordered_json::array();
   for (const auto& transform : opt.transforms) {
     transforms.push_back(transform_json(transform));
@@ -6956,99 +6972,137 @@ nlohmann::ordered_json preprocess_options_json(const PreprocessOptions& opt) {
 }
 
 nlohmann::ordered_json processcvu_options_json(const ProcessCvuOptions& opt) {
+  [[maybe_unused]] const auto& [pre_run_target, post_run_target, async] = opt;
   return {{"pre_run_target", opt.pre_run_target},
           {"post_run_target", opt.post_run_target},
           {"async", opt.async}};
 }
 
 nlohmann::ordered_json processmla_options_json(const ProcessMlaOptions& opt) {
+  [[maybe_unused]] const auto& [async, output_pool_buffers, defer_output_invalidate] = opt;
   return {{"async", opt.async},
           {"output_pool_buffers", opt.output_pool_buffers},
           {"defer_output_invalidate", opt.defer_output_invalidate}};
 }
 
 nlohmann::ordered_json prepared_runner_options_json(const PreparedRunnerOptions& opt) {
+  [[maybe_unused]] const auto& [mode, ring_depth, profile, dequant_flags] = opt;
   return {{"mode", opt.mode},
           {"ring_depth", opt.ring_depth},
           {"profile", opt.profile},
           {"dequant_flags", opt.dequant_flags}};
 }
 
-std::string model_options_json_for_graph_provenance(const Model::Options& opt) {
-  nlohmann::ordered_json terminal;
-  terminal["mla_only"] = opt.inference_terminal.mla_only;
-  if (opt.inference_terminal.last_stage_index.has_value()) {
-    terminal["last_stage_index"] = *opt.inference_terminal.last_stage_index;
-  }
-  if (opt.inference_terminal.last_stage_name.has_value()) {
-    terminal["last_stage_name"] = *opt.inference_terminal.last_stage_name;
-  }
-  if (opt.inference_terminal.last_plugin_id.has_value()) {
-    terminal["last_plugin_id"] = *opt.inference_terminal.last_plugin_id;
-  }
-  if (opt.inference_terminal.last_processor.has_value()) {
-    terminal["last_processor"] = *opt.inference_terminal.last_processor;
-  }
+} // namespace
 
+namespace internal {
+
+std::string verbose_options_json(const VerboseOptions& opt) {
+  const auto& [level, progress, progress_force, gstreamer, planner, graph, pipeline, inputstream,
+               tensor, plugins] = opt;
+  return nlohmann::ordered_json{{"level", model_options_enum_int(level)},
+                                {"progress", progress},
+                                {"progress_force", progress_force},
+                                {"gstreamer", gstreamer},
+                                {"planner", planner},
+                                {"graph", graph},
+                                {"pipeline", pipeline},
+                                {"inputstream", inputstream},
+                                {"tensor", tensor},
+                                {"plugins", plugins}}
+      .dump();
+}
+
+std::string advanced_execution_json(const AdvancedExecutionOptions& opt) {
+  const auto& [preprocess_target, postprocess_target, preprocess_async, inference_async,
+               inference_output_buffers, defer_output_cache_sync, prepared_runner,
+               internal_queue_depth] = opt;
+  nlohmann::ordered_json out = nlohmann::ordered_json::object();
+  const auto add = [&out](const char* key, const auto& value) {
+    if (value)
+      out[key] = *value;
+  };
+  add("preprocess_target", preprocess_target);
+  add("postprocess_target", postprocess_target);
+  add("preprocess_async", preprocess_async);
+  add("inference_async", inference_async);
+  add("inference_output_buffers", inference_output_buffers);
+  add("defer_output_cache_sync", defer_output_cache_sync);
+  if (prepared_runner)
+    out["prepared_runner"] = prepared_runner_options_json(*prepared_runner);
+  add("internal_queue_depth", internal_queue_depth);
+  return out.dump();
+}
+
+std::string model_options_json(const Model::Options& opt) {
+  const auto& [preprocess, decode_type, decode_type_option, score_threshold, nms_iou_threshold,
+               top_k, superpoint, num_classes, yolox_seg_pose, semantic_segmentation,
+               boxdecode_original_width, boxdecode_original_height, boxdecode_resize_mode,
+               upstream_name, name_suffix, cleanup_extracted_model_data, verbose,
+               inference_terminal, processcvu, processmla, prepared_runner, async_queue_depth,
+               advanced_execution, multimask_output] = opt;
+  const auto& [mla_only, last_stage_index, last_stage_name, last_plugin_id, last_processor] =
+      inference_terminal;
+  nlohmann::ordered_json terminal;
+  terminal["mla_only"] = mla_only;
+  if (last_stage_index)
+    terminal["last_stage_index"] = *last_stage_index;
+  if (last_stage_name)
+    terminal["last_stage_name"] = *last_stage_name;
+  if (last_plugin_id)
+    terminal["last_plugin_id"] = *last_plugin_id;
+  if (last_processor)
+    terminal["last_processor"] = *last_processor;
+
+  const auto& [profile, nms_radius, border_margin, descriptor_output_dtype, output_format] =
+      superpoint;
+  const auto& [pose_classes] = yolox_seg_pose;
+  const auto& [enable, output_width, output_height, align_corners] = semantic_segmentation;
   nlohmann::ordered_json out;
-  out["preprocess"] = preprocess_options_json(opt.preprocess);
-  out["decode_type"] = model_options_enum_int(opt.decode_type);
-  out["decode_type_option"] = model_options_enum_int(opt.decode_type_option);
-  out["superpoint"] = {
-      {"profile", model_options_enum_int(opt.superpoint.profile)},
-      {"nms_radius", opt.superpoint.nms_radius},
-      {"border_margin", opt.superpoint.border_margin},
-      {"descriptor_output_dtype", model_options_enum_int(opt.superpoint.descriptor_output_dtype)},
-      {"output_format", model_options_enum_int(opt.superpoint.output_format)}};
-  out["score_threshold"] = opt.score_threshold;
-  out["nms_iou_threshold"] = opt.nms_iou_threshold;
-  out["top_k"] = opt.top_k;
-  out["yolox_seg_pose"] = {{"pose_classes", opt.yolox_seg_pose.pose_classes}};
-  out["semantic_segmentation"] = {{"enable", opt.semantic_segmentation.enable},
-                                  {"output_width", opt.semantic_segmentation.output_width},
-                                  {"output_height", opt.semantic_segmentation.output_height},
-                                  {"align_corners", opt.semantic_segmentation.align_corners}};
-  out["num_classes"] = opt.num_classes;
-  out["boxdecode_original_width"] = opt.boxdecode_original_width;
-  out["boxdecode_original_height"] = opt.boxdecode_original_height;
+  out["preprocess"] = preprocess_options_json(preprocess);
+  out["decode_type"] = model_options_enum_int(decode_type);
+  out["superpoint"] = {{"profile", model_options_enum_int(profile)},
+                       {"nms_radius", nms_radius},
+                       {"border_margin", border_margin},
+                       {"descriptor_output_dtype", model_options_enum_int(descriptor_output_dtype)},
+                       {"output_format", model_options_enum_int(output_format)}};
+  out["score_threshold"] = score_threshold;
+  out["nms_iou_threshold"] = nms_iou_threshold;
+  out["top_k"] = top_k;
+  out["yolox_seg_pose"] = {{"pose_classes", pose_classes}};
+  out["boxdecode_original_width"] = boxdecode_original_width;
+  out["boxdecode_original_height"] = boxdecode_original_height;
   out["boxdecode_resize_mode"] =
-      opt.boxdecode_resize_mode
-          ? nlohmann::ordered_json(model_options_enum_int(*opt.boxdecode_resize_mode))
-          : nlohmann::ordered_json(nullptr);
-  out["upstream_name"] = opt.upstream_name;
-  out["name_suffix"] = opt.name_suffix;
-  out["cleanup_extracted_model_data"] = opt.cleanup_extracted_model_data;
+      boxdecode_resize_mode ? nlohmann::ordered_json(model_options_enum_int(*boxdecode_resize_mode))
+                            : nlohmann::ordered_json(nullptr);
+  out["upstream_name"] = upstream_name;
+  out["name_suffix"] = name_suffix;
+  out["cleanup_extracted_model_data"] = cleanup_extracted_model_data;
   out["inference_terminal"] = std::move(terminal);
-  out["processcvu"] = processcvu_options_json(opt.processcvu);
-  out["processmla"] = processmla_options_json(opt.processmla);
-  out["prepared_runner"] = prepared_runner_options_json(opt.prepared_runner);
-  out["async_queue_depth"] = opt.async_queue_depth;
-  nlohmann::ordered_json advanced = nlohmann::ordered_json::object();
-  const auto& execution = opt.advanced_execution;
-  if (execution.preprocess_target)
-    advanced["preprocess_target"] = *execution.preprocess_target;
-  if (execution.postprocess_target)
-    advanced["postprocess_target"] = *execution.postprocess_target;
-  if (execution.preprocess_async)
-    advanced["preprocess_async"] = *execution.preprocess_async;
-  if (execution.inference_async)
-    advanced["inference_async"] = *execution.inference_async;
-  if (execution.inference_output_buffers)
-    advanced["inference_output_buffers"] = *execution.inference_output_buffers;
-  if (execution.defer_output_cache_sync)
-    advanced["defer_output_cache_sync"] = *execution.defer_output_cache_sync;
-  if (execution.prepared_runner)
-    advanced["prepared_runner"] = prepared_runner_options_json(*execution.prepared_runner);
-  if (execution.internal_queue_depth)
-    advanced["internal_queue_depth"] = *execution.internal_queue_depth;
-  out["advanced_execution"] = std::move(advanced);
-  // Added only when set, so existing stage identities are unchanged.
-  if (!opt.multimask_output)
+  out["processcvu"] = processcvu_options_json(processcvu);
+  out["processmla"] = processmla_options_json(processmla);
+  out["prepared_runner"] = prepared_runner_options_json(prepared_runner);
+  out["async_queue_depth"] = async_queue_depth;
+  // Written only when set, so existing graphs keep their established text.
+  if (decode_type_option != BoxDecodeTypeOption::Auto)
+    out["decode_type_option"] = model_options_enum_int(decode_type_option);
+  if (num_classes != 0)
+    out["num_classes"] = num_classes;
+  if (enable || output_width != 0 || output_height != 0 || align_corners)
+    out["semantic_segmentation"] = {{"enable", enable},
+                                    {"output_width", output_width},
+                                    {"output_height", output_height},
+                                    {"align_corners", align_corners}};
+  if (const std::string set = advanced_execution_json(advanced_execution); set != "{}")
+    out["advanced_execution"] = nlohmann::ordered_json::parse(set);
+  if (const std::string set = verbose_options_json(verbose); set != verbose_options_json({}))
+    out["verbose"] = nlohmann::ordered_json::parse(set);
+  if (!multimask_output)
     out["multimask_output"] = false;
   return out.dump();
 }
 
-} // namespace
+} // namespace internal
 
 Graph Model::preprocess() const {
   return internal::ModelAccess::build_stage_graph_fragment(*this, Model::Stage::Preprocess);
@@ -8349,7 +8403,8 @@ std::string model_stage_options_cache_identity(const Model::Options& options) {
   effective.prepared_runner = execution.prepared_runner;
   effective.async_queue_depth = execution.async_queue_depth;
   effective.advanced_execution = {};
-  return model_options_json_for_graph_provenance(effective);
+  effective.verbose = {};
+  return model_options_json(effective);
 }
 
 std::string ModelAccess::source_path(const Model& model) {
@@ -8985,8 +9040,7 @@ Graph ModelAccess::build_stage_graph_fragment(const Model& model, Model::Stage s
   provenance.model_id = ModelAccess::model_id(model);
   provenance.model_source_path = ModelAccess::source_path(model);
   provenance.model_stage_role = public_stage_role_name(stage);
-  provenance.model_options_json =
-      model_options_json_for_graph_provenance(ModelAccess::options(model));
+  provenance.model_options_json = model_options_json(ModelAccess::options(model));
   graph.attach_fragment_boundary_hints_(0, range_end, std::move(hints), std::move(provenance));
   return graph;
 }
@@ -9071,21 +9125,8 @@ Graph ModelAccess::build_graph_fragment(const Model& model, Model::RouteOptions 
   provenance.model_id = ModelAccess::model_id(model);
   provenance.model_source_path = ModelAccess::source_path(model);
   provenance.model_stage_role = "route";
-  provenance.model_options_json =
-      model_options_json_for_graph_provenance(ModelAccess::options(model));
-  provenance.model_route.present = true;
-  provenance.model_route.upstream_name = opt.upstream_name;
-  provenance.model_route.name_suffix = opt.name_suffix;
-  provenance.model_route.buffer_name = opt.buffer_name;
-  provenance.model_route.processcvu_requested_run_target = opt.processcvu_requested_run_target;
-  provenance.model_route.processcvu = opt.processcvu;
-  provenance.model_route.processmla = opt.processmla;
-  provenance.model_route.prepared_runner = opt.prepared_runner;
-  provenance.model_route.async_queue_depth = opt.async_queue_depth;
-  provenance.model_route.expose_all_outputs = opt.expose_all_outputs;
-  provenance.model_route.output = opt.output;
-  provenance.model_route.match_within = opt.match_within;
-  provenance.model_route.reuse_last = opt.reuse_last;
+  provenance.model_route = std::move(opt);
+  provenance.model_options_json = model_options_json(ModelAccess::options(model));
   graph.attach_fragment_boundary_hints_(0, range_end, std::move(fragment_hints),
                                         std::move(provenance));
 

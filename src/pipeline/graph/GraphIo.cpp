@@ -1050,26 +1050,6 @@ template <typename EnumT> int enum_int(EnumT value) {
   return static_cast<int>(value);
 }
 
-void write_float3_json(std::ostream& oss, const std::array<float, 3>& values) {
-  oss << "[" << values[0] << "," << values[1] << "," << values[2] << "]";
-}
-
-void write_resize_json(std::ostream& oss, const ResizeSpec& spec) {
-  oss << "{\"enable\":" << enum_int(spec.enable) << "," << "\"width\":" << spec.width << ","
-      << "\"height\":" << spec.height << "," << "\"mode\":" << enum_int(spec.mode) << ","
-      << "\"scaling_type\":\"" << json_escape(spec.scaling_type) << "\"";
-  // Unset stays unset: the key is written only for a value the user gave.
-  if (spec.pad_value)
-    oss << ",\"pad_value\":" << *spec.pad_value;
-  if (spec.placement != LetterboxPlacement::Center)
-    oss << ",\"placement\":" << enum_int(spec.placement);
-  if (spec.interpolation)
-    oss << ",\"interpolation\":" << enum_int(*spec.interpolation);
-  if (spec.shorter_side)
-    oss << ",\"shorter_side\":" << *spec.shorter_side;
-  oss << "}";
-}
-
 ResizeSpec parse_resize_json(const JsonValue::JsonObject& obj) {
   ResizeSpec spec;
   spec.enable = static_cast<AutoFlag>(int_field(obj, "enable", enum_int(spec.enable)));
@@ -1104,12 +1084,6 @@ ResizeSpec parse_resize_json(const JsonValue::JsonObject& obj) {
   return spec;
 }
 
-void write_color_convert_json(std::ostream& oss, const ColorConvertSpec& spec) {
-  oss << "{\"enable\":" << enum_int(spec.enable) << ","
-      << "\"input_format\":" << enum_int(spec.input_format) << ","
-      << "\"output_format\":" << enum_int(spec.output_format) << "}";
-}
-
 ColorConvertSpec parse_color_convert_json(const JsonValue::JsonObject& obj) {
   ColorConvertSpec spec;
   spec.enable = static_cast<AutoFlag>(int_field(obj, "enable", enum_int(spec.enable)));
@@ -1120,25 +1094,11 @@ ColorConvertSpec parse_color_convert_json(const JsonValue::JsonObject& obj) {
   return spec;
 }
 
-void write_layout_convert_json(std::ostream& oss, const LayoutConvertSpec& spec) {
-  oss << "{\"enable\":" << enum_int(spec.enable) << ",\"perm\":";
-  write_int_vector_json(oss, spec.perm);
-  oss << "}";
-}
-
 LayoutConvertSpec parse_layout_convert_json(const JsonValue::JsonObject& obj) {
   LayoutConvertSpec spec;
   spec.enable = static_cast<AutoFlag>(int_field(obj, "enable", enum_int(spec.enable)));
   spec.perm = int_array_field(obj, "perm");
   return spec;
-}
-
-void write_normalize_json(std::ostream& oss, const NormalizeSpec& spec) {
-  oss << "{\"enable\":" << enum_int(spec.enable) << ",\"mean\":";
-  write_float3_json(oss, spec.mean);
-  oss << ",\"stddev\":";
-  write_float3_json(oss, spec.stddev);
-  oss << ",\"has_explicit_stats\":" << (spec.has_explicit_stats ? "true" : "false") << "}";
 }
 
 NormalizeSpec parse_normalize_json(const JsonValue::JsonObject& obj) {
@@ -1150,12 +1110,6 @@ NormalizeSpec parse_normalize_json(const JsonValue::JsonObject& obj) {
   return spec;
 }
 
-void write_quantize_json(std::ostream& oss, const QuantizeSpec& spec) {
-  oss << "{\"enable\":" << enum_int(spec.enable) << "," << "\"zero_point\":" << spec.zero_point
-      << "," << "\"scale\":" << spec.scale << "," << "\"output_dtype\":\""
-      << json_escape(spec.output_dtype) << "\"}";
-}
-
 QuantizeSpec parse_quantize_json(const JsonValue::JsonObject& obj) {
   QuantizeSpec spec;
   spec.enable = static_cast<AutoFlag>(int_field(obj, "enable", enum_int(spec.enable)));
@@ -1165,33 +1119,11 @@ QuantizeSpec parse_quantize_json(const JsonValue::JsonObject& obj) {
   return spec;
 }
 
-void write_tessellate_json(std::ostream& oss, const TessellateSpec& spec) {
-  oss << "{\"enable\":" << enum_int(spec.enable) << ",\"slice_shape\":";
-  write_int_vector_json(oss, spec.slice_shape);
-  oss << "}";
-}
-
 TessellateSpec parse_tessellate_json(const JsonValue::JsonObject& obj) {
   TessellateSpec spec;
   spec.enable = static_cast<AutoFlag>(int_field(obj, "enable", enum_int(spec.enable)));
   spec.slice_shape = int_array_field(obj, "slice_shape");
   return spec;
-}
-
-void write_transform_json(std::ostream& oss, const Transform& transform) {
-  oss << "{\"type\":" << enum_int(transform.type) << ",\"resize\":";
-  write_resize_json(oss, transform.resize);
-  oss << ",\"color_convert\":";
-  write_color_convert_json(oss, transform.color_convert);
-  oss << ",\"layout_convert\":";
-  write_layout_convert_json(oss, transform.layout_convert);
-  oss << ",\"normalize\":";
-  write_normalize_json(oss, transform.normalize);
-  oss << ",\"quantize\":";
-  write_quantize_json(oss, transform.quantize);
-  oss << ",\"tessellate\":";
-  write_tessellate_json(oss, transform.tessellate);
-  oss << "}";
 }
 
 Transform parse_transform_json(const JsonValue::JsonObject& obj) {
@@ -1222,47 +1154,6 @@ Transform parse_transform_json(const JsonValue::JsonObject& obj) {
     transform.tessellate = parse_tessellate_json(*v->obj);
   }
   return transform;
-}
-
-void write_preprocess_options_json(std::ostream& oss, const PreprocessOptions& opt) {
-  const auto previous_precision = oss.precision();
-  if (opt.rescale_factor || opt.quantization_step ||
-      opt.color_conversion_placement != PreprocColorConversionPlacement::AfterResize ||
-      opt.floating_conversion != PreprocFloatingConversion::Legacy)
-    oss << std::setprecision(std::numeric_limits<float>::max_digits10);
-  oss << "{\"kind\":" << enum_int(opt.kind) << "," << "\"enable\":" << enum_int(opt.enable) << ","
-      << "\"input_max_width\":" << opt.input_max_width << ","
-      << "\"input_max_height\":" << opt.input_max_height << ","
-      << "\"input_max_depth\":" << opt.input_max_depth << ",\"resize\":";
-  write_resize_json(oss, opt.resize);
-  oss << ",\"color_convert\":";
-  write_color_convert_json(oss, opt.color_convert);
-  oss << ",\"layout_convert\":";
-  write_layout_convert_json(oss, opt.layout_convert);
-  oss << ",\"normalize\":";
-  write_normalize_json(oss, opt.normalize);
-  oss << ",\"quantize\":";
-  write_quantize_json(oss, opt.quantize);
-  oss << ",\"tessellate\":";
-  write_tessellate_json(oss, opt.tessellate);
-  oss << ",\"transforms\":[";
-  for (std::size_t i = 0; i < opt.transforms.size(); ++i) {
-    if (i) {
-      oss << ",";
-    }
-    write_transform_json(oss, opt.transforms[i]);
-  }
-  oss << "],\"preset\":" << enum_int(opt.preset);
-  if (opt.rescale_factor)
-    oss << ",\"rescale_factor\":" << *opt.rescale_factor;
-  if (opt.quantization_step)
-    oss << ",\"quantization_step\":" << *opt.quantization_step;
-  if (opt.color_conversion_placement != PreprocColorConversionPlacement::AfterResize)
-    oss << ",\"color_conversion_placement\":" << enum_int(opt.color_conversion_placement);
-  if (opt.floating_conversion != PreprocFloatingConversion::Legacy)
-    oss << ",\"floating_conversion\":" << enum_int(opt.floating_conversion);
-  oss << "}";
-  oss.precision(previous_precision);
 }
 
 PreprocessOptions parse_preprocess_options_json(const JsonValue::JsonObject& obj) {
@@ -1371,22 +1262,80 @@ PreparedRunnerOptions parse_prepared_runner_options_json(const JsonValue::JsonOb
   return opt;
 }
 
-void write_model_route_options_json(std::ostream& oss,
-                                    const runtime::ModelRouteOptionsProvenance& opt) {
-  oss << "{\"upstream_name\":\"" << json_escape(opt.upstream_name) << "\"," << "\"name_suffix\":\""
-      << json_escape(opt.name_suffix) << "\"," << "\"buffer_name\":\""
-      << json_escape(opt.buffer_name) << "\"," << "\"processcvu_requested_run_target\":\""
-      << json_escape(opt.processcvu_requested_run_target) << "\"," << "\"processcvu\":";
-  write_processcvu_options_json(oss, opt.processcvu);
+VerboseOptions parse_verbose_options_json(const JsonValue::JsonObject& obj) {
+  VerboseOptions opt;
+  opt.level = static_cast<VerbosityLevel>(int_field(obj, "level", enum_int(opt.level)));
+  opt.progress = bool_field(obj, "progress", opt.progress);
+  opt.progress_force = bool_field(obj, "progress_force", opt.progress_force);
+  opt.gstreamer = bool_field(obj, "gstreamer", opt.gstreamer);
+  opt.planner = bool_field(obj, "planner", opt.planner);
+  opt.graph = bool_field(obj, "graph", opt.graph);
+  opt.pipeline = bool_field(obj, "pipeline", opt.pipeline);
+  opt.inputstream = bool_field(obj, "inputstream", opt.inputstream);
+  opt.tensor = bool_field(obj, "tensor", opt.tensor);
+  opt.plugins = bool_field(obj, "plugins", opt.plugins);
+  return opt;
+}
+
+AdvancedExecutionOptions parse_advanced_execution_json(const JsonValue::JsonObject& obj) {
+  AdvancedExecutionOptions opt;
+  const auto read = [&obj](const char* key, auto& value, auto field) {
+    if (object_field(obj, key))
+      value = field(obj, key, {});
+  };
+  read("preprocess_target", opt.preprocess_target, string_field);
+  read("postprocess_target", opt.postprocess_target, string_field);
+  read("preprocess_async", opt.preprocess_async, bool_field);
+  read("inference_async", opt.inference_async, bool_field);
+  read("inference_output_buffers", opt.inference_output_buffers, int_field);
+  read("defer_output_cache_sync", opt.defer_output_cache_sync, bool_field);
+  if (const JsonValue* v = object_field(obj, "prepared_runner"); v && v->obj)
+    opt.prepared_runner = parse_prepared_runner_options_json(*v->obj);
+  read("internal_queue_depth", opt.internal_queue_depth, int_field);
+  return opt;
+}
+
+// "verbose" and "advanced_execution", written only when set.
+void write_verbose_json(std::ostream& oss, const VerboseOptions& opt) {
+  if (const std::string text = internal::verbose_options_json(opt);
+      text != internal::verbose_options_json({}))
+    oss << ",\"verbose\":" << text;
+}
+
+template <class Options> void parse_verbose(const JsonValue::JsonObject& obj, Options& opt) {
+  if (const JsonValue* v = object_field(obj, "verbose"); v && v->obj)
+    opt.verbose = parse_verbose_options_json(*v->obj);
+}
+
+template <class Options>
+void parse_advanced_execution(const JsonValue::JsonObject& obj, Options& opt) {
+  if (const JsonValue* v = object_field(obj, "advanced_execution"); v && v->obj)
+    opt.advanced_execution = parse_advanced_execution_json(*v->obj);
+}
+
+void write_model_route_options_json(std::ostream& oss, const Model::RouteOptions& opt) {
+  // A new option does not compile here until it is written below; the parser must read it then.
+  // include_input and include_output: the file's Input and Output in the Model's range say it.
+  const auto& [include_input, include_output, expose_all_outputs, upstream_name, name_suffix,
+               buffer_name, verbose, processcvu_requested_run_target, processcvu, processmla,
+               prepared_runner, async_queue_depth, advanced_execution, output, match_within,
+               reuse_last] = opt;
+  oss << "{\"upstream_name\":\"" << json_escape(upstream_name) << "\",\"name_suffix\":\""
+      << json_escape(name_suffix) << "\",\"buffer_name\":\"" << json_escape(buffer_name)
+      << "\",\"processcvu_requested_run_target\":\"" << json_escape(processcvu_requested_run_target)
+      << "\",\"processcvu\":";
+  write_processcvu_options_json(oss, processcvu);
   oss << ",\"processmla\":";
-  write_processmla_options_json(oss, opt.processmla);
+  write_processmla_options_json(oss, processmla);
   oss << ",\"prepared_runner\":";
-  write_prepared_runner_options_json(oss, opt.prepared_runner);
-  oss << ",\"async_queue_depth\":" << opt.async_queue_depth
-      << ",\"expose_all_outputs\":" << (opt.expose_all_outputs ? "true" : "false")
-      << ",\"output\":";
-  write_output_options_json(oss, opt.output);
-  write_match_json(oss, opt);
+  write_prepared_runner_options_json(oss, prepared_runner);
+  oss << ",\"async_queue_depth\":" << async_queue_depth
+      << ",\"expose_all_outputs\":" << (expose_all_outputs ? "true" : "false") << ",\"output\":";
+  write_output_options_json(oss, output);
+  write_match_json(oss, opt); // match_within, reuse_last
+  if (const std::string set = internal::advanced_execution_json(advanced_execution); set != "{}")
+    oss << ",\"advanced_execution\":" << set;
+  write_verbose_json(oss, verbose);
   oss << "}";
 }
 
@@ -1415,68 +1364,64 @@ Model::RouteOptions parse_model_route_options_json(const JsonValue::JsonObject& 
       output && output->type == JsonValue::Type::Object && output->obj)
     opt.output = parse_output_options(*output->obj);
   parse_match(obj, opt);
+  parse_advanced_execution(obj, opt);
+  parse_verbose(obj, opt);
   return opt;
 }
 
-void write_model_options_json(std::ostream& oss, const Model::Options& opt) {
-  oss << "{\"preprocess\":";
-  write_preprocess_options_json(oss, opt.preprocess);
-  oss << ",\"decode_type\":" << enum_int(opt.decode_type) << ","
-      << "\"score_threshold\":" << opt.score_threshold << ","
-      << "\"nms_iou_threshold\":" << opt.nms_iou_threshold << "," << "\"top_k\":" << opt.top_k
-      << ",\"superpoint\":{" << "\"profile\":" << enum_int(opt.superpoint.profile) << ","
-      << "\"nms_radius\":" << opt.superpoint.nms_radius << ","
-      << "\"border_margin\":" << opt.superpoint.border_margin << ","
-      << "\"descriptor_output_dtype\":" << enum_int(opt.superpoint.descriptor_output_dtype)
-      << ",\"output_format\":" << enum_int(opt.superpoint.output_format) << "},"
-      << "\"yolox_seg_pose\":{\"pose_classes\":[";
-  for (std::size_t i = 0; i < opt.yolox_seg_pose.pose_classes.size(); ++i) {
-    oss << (i == 0 ? "" : ",") << opt.yolox_seg_pose.pose_classes[i];
-  }
-  oss << "]}," << "\"boxdecode_original_width\":" << opt.boxdecode_original_width << ","
-      << "\"boxdecode_original_height\":" << opt.boxdecode_original_height << ","
-      << "\"boxdecode_resize_mode\":";
-  if (opt.boxdecode_resize_mode.has_value()) {
-    oss << enum_int(*opt.boxdecode_resize_mode);
-  } else {
-    oss << "null";
-  }
-  oss << "," << "\"upstream_name\":\"" << json_escape(opt.upstream_name) << "\","
-      << "\"name_suffix\":\"" << json_escape(opt.name_suffix) << "\","
-      << "\"cleanup_extracted_model_data\":"
-      << (opt.cleanup_extracted_model_data ? "true" : "false") << ","
-      << "\"inference_terminal\":{\"mla_only\":"
-      << (opt.inference_terminal.mla_only ? "true" : "false");
-  if (opt.inference_terminal.last_stage_index.has_value()) {
-    oss << ",\"last_stage_index\":" << *opt.inference_terminal.last_stage_index;
-  }
-  if (opt.inference_terminal.last_stage_name.has_value()) {
-    oss << ",\"last_stage_name\":\"" << json_escape(*opt.inference_terminal.last_stage_name)
-        << "\"";
-  }
-  if (opt.inference_terminal.last_plugin_id.has_value()) {
-    oss << ",\"last_plugin_id\":\"" << json_escape(*opt.inference_terminal.last_plugin_id) << "\"";
-  }
-  if (opt.inference_terminal.last_processor.has_value()) {
-    oss << ",\"last_processor\":\"" << json_escape(*opt.inference_terminal.last_processor) << "\"";
-  }
-  oss << "},\"processcvu\":";
-  write_processcvu_options_json(oss, opt.processcvu);
+// The Graph's own options, written only when one is set. The names are the creator's: the
+// "element_name_suffix" of the file may be the number the Graph got.
+std::string graph_options_json(const GraphOptions& opt, const NameTransform& names) {
+  // A new option does not compile here until it is written below; the parser must read it then.
+  // advanced_execution is in the others already (GraphOptions::resolve_advanced_execution).
+  const auto& [callback_timeout_ms, prefix, suffix, verbose, processcvu_requested_run_target,
+               processcvu, processmla, prepared_runner, async_queue_depth,
+               kernel_runner_a65_workers, advanced_execution] = opt;
+  std::ostringstream oss;
+  oss << "{\"callback_timeout_ms\":" << callback_timeout_ms << ",\"element_name_prefix\":\""
+      << json_escape(names.prefix) << "\",\"element_name_suffix\":\"" << json_escape(names.suffix)
+      << "\",\"processcvu_requested_run_target\":\"" << json_escape(processcvu_requested_run_target)
+      << "\",\"processcvu\":";
+  write_processcvu_options_json(oss, processcvu);
   oss << ",\"processmla\":";
-  write_processmla_options_json(oss, opt.processmla);
+  write_processmla_options_json(oss, processmla);
   oss << ",\"prepared_runner\":";
-  write_prepared_runner_options_json(oss, opt.prepared_runner);
-  oss << ",\"async_queue_depth\":" << opt.async_queue_depth;
-  // Written only when set, so existing graphs keep their established text.
-  if (!opt.multimask_output)
-    oss << ",\"multimask_output\":false";
+  write_prepared_runner_options_json(oss, prepared_runner);
+  oss << ",\"async_queue_depth\":" << async_queue_depth
+      << ",\"kernel_runner_a65_workers\":" << kernel_runner_a65_workers;
+  write_verbose_json(oss, verbose);
   oss << "}";
+  return oss.str();
 }
 
-std::string model_options_json_string(const Model::Options& opt) {
-  std::ostringstream oss;
-  write_model_options_json(oss, opt);
-  return oss.str();
+void write_graph_options_json(std::ostream& oss, const GraphOptions& opt,
+                              const NameTransform& names) {
+  if (const std::string text = graph_options_json(opt, names); text != graph_options_json({}, {}))
+    oss << "  \"graph_options\": " << text << ",\n";
+}
+
+GraphOptions parse_graph_options(const JsonValue::JsonObject& root) {
+  GraphOptions opt;
+  const JsonValue* value = object_field(root, "graph_options");
+  if (!value || !value->obj)
+    return opt;
+  const auto& obj = *value->obj;
+  opt.callback_timeout_ms = int_field(obj, "callback_timeout_ms", opt.callback_timeout_ms);
+  opt.element_name_prefix = string_field(obj, "element_name_prefix");
+  opt.element_name_suffix = string_field(obj, "element_name_suffix");
+  opt.processcvu_requested_run_target =
+      string_field(obj, "processcvu_requested_run_target", opt.processcvu_requested_run_target);
+  if (const JsonValue* v = object_field(obj, "processcvu"); v && v->obj)
+    opt.processcvu = parse_processcvu_options_json(*v->obj);
+  if (const JsonValue* v = object_field(obj, "processmla"); v && v->obj)
+    opt.processmla = parse_processmla_options_json(*v->obj);
+  if (const JsonValue* v = object_field(obj, "prepared_runner"); v && v->obj)
+    opt.prepared_runner = parse_prepared_runner_options_json(*v->obj);
+  opt.async_queue_depth = int_field(obj, "async_queue_depth", opt.async_queue_depth);
+  opt.kernel_runner_a65_workers =
+      int_field(obj, "kernel_runner_a65_workers", opt.kernel_runner_a65_workers);
+  parse_verbose(obj, opt);
+  return opt;
 }
 
 Model::Options parse_model_options_json(const JsonValue::JsonObject& obj) {
@@ -1487,6 +1432,16 @@ Model::Options parse_model_options_json(const JsonValue::JsonObject& obj) {
   }
   opt.decode_type =
       static_cast<BoxDecodeType>(int_field(obj, "decode_type", enum_int(opt.decode_type)));
+  opt.decode_type_option = static_cast<BoxDecodeTypeOption>(
+      int_field(obj, "decode_type_option", enum_int(opt.decode_type_option)));
+  opt.num_classes = int_field(obj, "num_classes", opt.num_classes);
+  if (const JsonValue* v = object_field(obj, "semantic_segmentation"); v && v->obj) {
+    auto& segmentation = opt.semantic_segmentation;
+    segmentation.enable = bool_field(*v->obj, "enable");
+    segmentation.output_width = int_field(*v->obj, "output_width");
+    segmentation.output_height = int_field(*v->obj, "output_height");
+    segmentation.align_corners = bool_field(*v->obj, "align_corners");
+  }
   opt.score_threshold =
       static_cast<float>(double_field(obj, "score_threshold", opt.score_threshold));
   opt.nms_iou_threshold =
@@ -1571,50 +1526,9 @@ Model::Options parse_model_options_json(const JsonValue::JsonObject& obj) {
     opt.prepared_runner = parse_prepared_runner_options_json(*v->obj);
   }
   opt.async_queue_depth = int_field(obj, "async_queue_depth", opt.async_queue_depth);
+  parse_advanced_execution(obj, opt);
+  parse_verbose(obj, opt);
   return opt;
-}
-
-const internal::ModelLineageBinding*
-node_model_lineage_binding_for_io(const std::shared_ptr<Node>& node) {
-  if (!node) {
-    return nullptr;
-  }
-  if (auto* pre = dynamic_cast<Preproc*>(node.get())) {
-    return pre->options().model_lineage.get();
-  }
-  if (auto* quant = dynamic_cast<Quant*>(node.get())) {
-    return quant->options().model_lineage.get();
-  }
-  if (auto* tess = dynamic_cast<Tess*>(node.get())) {
-    return tess->options().model_lineage.get();
-  }
-  if (auto* quanttess = dynamic_cast<QuantTess*>(node.get())) {
-    return quanttess->options().model_lineage.get();
-  }
-  if (auto* cast = dynamic_cast<Cast*>(node.get())) {
-    return cast->options().model_lineage.get();
-  }
-  if (auto* casttess = dynamic_cast<CastTess*>(node.get())) {
-    return casttess->options().model_lineage.get();
-  }
-  if (auto* box = dynamic_cast<SimaBoxDecode*>(node.get())) {
-    return box->model_lineage_binding_internal().get();
-  }
-  if (auto* provider = dynamic_cast<const internal::ModelLineageProvider*>(node.get())) {
-    return provider->model_lineage_binding();
-  }
-  return nullptr;
-}
-
-template <typename Vertices>
-const internal::ModelLineageBinding*
-lineage_for_fragment_range(const Vertices& vertices, const runtime::FragmentPlan& fragment) {
-  for (std::size_t i = fragment.graph_start; i < fragment.graph_end && i < vertices.size(); ++i) {
-    if (const auto* binding = node_model_lineage_binding_for_io(vertices[i])) {
-      return binding;
-    }
-  }
-  return nullptr;
 }
 
 bool has_model_fragment_provenance(const runtime::FragmentPlan& fragment) {
@@ -1625,10 +1539,8 @@ bool has_any_model_fragment_provenance(const std::vector<runtime::FragmentPlan>&
   return std::any_of(fragments.begin(), fragments.end(), has_model_fragment_provenance);
 }
 
-template <typename Vertices>
 void write_model_fragments_json(std::ostream& oss,
-                                const std::vector<runtime::FragmentPlan>& fragments,
-                                const Vertices& vertices) {
+                                const std::vector<runtime::FragmentPlan>& fragments) {
   oss << "  \"model_fragments\": [\n";
   bool first = true;
   for (const auto& fragment : fragments) {
@@ -1642,16 +1554,11 @@ void write_model_fragments_json(std::ostream& oss,
     oss << "    {\"start\":" << fragment.graph_start << "," << "\"end\":" << fragment.graph_end
         << "," << "\"model_id\":\"" << json_escape(fragment.provenance.model_id) << "\","
         << "\"source_path\":\"" << json_escape(fragment.provenance.model_source_path) << "\","
-        << "\"stage_role\":\"" << json_escape(fragment.provenance.model_stage_role) << "\"";
-    if (const auto* binding = lineage_for_fragment_range(vertices, fragment)) {
-      oss << ",\"model_options\":";
-      write_model_options_json(oss, binding->base_options);
-    } else if (!fragment.provenance.model_options_json.empty()) {
-      oss << ",\"model_options\":" << fragment.provenance.model_options_json;
-    }
-    if (fragment.provenance.model_route.present) {
+        << "\"stage_role\":\"" << json_escape(fragment.provenance.model_stage_role)
+        << "\",\"model_options\":" << fragment.provenance.model_options_json;
+    if (fragment.provenance.model_route) {
       oss << ",\"route_options\":";
-      write_model_route_options_json(oss, fragment.provenance.model_route);
+      write_model_route_options_json(oss, *fragment.provenance.model_route);
     }
     oss << "}";
   }
@@ -1729,7 +1636,7 @@ std::vector<LoadedModelPart> load_model_parts(const JsonValue::JsonObject& root,
       }
       route.include_input = saved_kind(nodes[start]) == "Input";
       route.include_output = saved_kind(nodes[end - 1]) == "Output";
-      const std::pair key{source_path, model_options_json_string(options)};
+      const std::pair key{source_path, internal::model_options_json(options)};
       auto model = models.find(key);
       if (model == models.end()) {
         model = models.emplace(key, Model(source_path, options)).first;
@@ -1916,6 +1823,7 @@ void Graph::save(const std::string& path) const {
     oss << "  \"graph_name\":\"" << json_escape(endpoint_name_) << "\",\n";
     oss << "  \"element_name_prefix\":\"" << json_escape(opt_.element_name_prefix) << "\",\n";
     oss << "  \"element_name_suffix\":\"" << json_escape(opt_.element_name_suffix) << "\",\n";
+    write_graph_options_json(oss, opt_, composition_->creator_names);
     oss << "  \"nodes\": [\n";
 
     const bool plan_linear =
@@ -2032,7 +1940,7 @@ void Graph::save(const std::string& path) const {
       oss << "}";
     }
     oss << "\n  ],\n";
-    write_model_fragments_json(oss, composition_->fragments, composition_->vertices);
+    write_model_fragments_json(oss, composition_->fragments);
     oss << "\n}\n";
 
     std::ofstream out(path, std::ios::binary);
@@ -2050,7 +1958,9 @@ void Graph::save(const std::string& path) const {
   }
 
   std::ostringstream oss;
-  oss << "{\n  \"version\": 1,\n  \"nodes\": [\n";
+  oss << "{\n  \"version\": 1,\n";
+  write_graph_options_json(oss, opt_, composition_ ? composition_->creator_names : NameTransform{});
+  oss << "  \"nodes\": [\n";
 
   const auto nodes = linear_nodes_snapshot("Graph::save");
   const std::vector<std::shared_ptr<Node>> save_nodes =
@@ -2148,7 +2058,7 @@ Graph Graph::load(const std::string& path) {
                      "'edges' must be an array for connected Graph schema");
     }
 
-    Graph graph(string_field(*root.obj, "graph_name"));
+    Graph graph(string_field(*root.obj, "graph_name"), parse_graph_options(*root.obj));
     graph.opt_.element_name_prefix = string_field(*root.obj, "element_name_prefix");
     graph.opt_.element_name_suffix = string_field(*root.obj, "element_name_suffix");
 
@@ -2348,7 +2258,7 @@ Graph Graph::load(const std::string& path) {
     return graph;
   }
 
-  Graph sess;
+  Graph sess(parse_graph_options(*root.obj));
   // Loaded fragments already carry any name transforms applied at save time.
   sess.opt_.element_name_prefix.clear();
   sess.opt_.element_name_suffix.clear();

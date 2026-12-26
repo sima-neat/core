@@ -178,8 +178,8 @@ bool states_tensor_list(const std::string& caps) {
 // The Model's Graph that `fragment` of `vertices` is; none for another fragment.
 std::optional<DataflowGraphView::ModelGraph>
 model_graph(const FragmentPlan& fragment, std::span<const std::shared_ptr<Node>> vertices) {
-  const ModelRouteOptionsProvenance& route = fragment.provenance.model_route;
-  if (!route.present || !fragment.boundary_hints) {
+  const std::optional<Model::RouteOptions>& route = fragment.provenance.model_route;
+  if (!route || !fragment.boundary_hints) {
     return std::nullopt;
   }
   const FragmentBoundaryHints& hints = *fragment.boundary_hints;
@@ -195,8 +195,8 @@ model_graph(const FragmentPlan& fragment, std::span<const std::shared_ptr<Node>>
   if (!hints.ingress_inputs.empty()) {
     out.input = hints.ingress_inputs.front();
   }
-  out.match.match_within = route.match_within;
-  out.match.reuse_last = route.reuse_last;
+  out.match.match_within = route->match_within;
+  out.match.reuse_last = route->reuse_last;
   out.image_inputs = hints.image_inputs;
   out.image_width = hints.image_width;
   out.image_height = hints.image_height;

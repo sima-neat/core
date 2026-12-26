@@ -1618,6 +1618,19 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   simaneat_add_backend_pair(unit_dataflow_model_entry_test)
 endif()
 
+# A Graph that holds a Model, saved and loaded, gives the bytes of the Graph that was saved, on both
+# backends (simaneat_add_backend_pair), public API only. Needs the MLA and a compiled YOLOv8s
+# (SIMA_YOLO_TAR).
+if (SIMANEAT_DATAFLOW_LINKED AND NOT graph_save_load_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  simaneat_backend_pair_args(graph_save_load_test _pair_args)
+  add_pipeline_test(graph_save_load_test LOCK_ACCELERATOR
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/e2e_testing/graph_save_load_test.cpp
+    ARGS ${_pair_args})
+  set_tests_properties(graph_save_load_test PROPERTIES TIMEOUT 300)
+  set_property(TEST graph_save_load_test APPEND PROPERTY LABELS "e2e;dataflow")
+  simaneat_add_backend_pair(graph_save_load_test)
+endif()
+
 # The time per node of a measurement: the same rows as GStreamer's, from its record
 # (simaneat_add_backend_pair). Needs the EV74 on the Kernels firmware and a compiled YOLOv8
 # detection package (--model-package, SIMA_TEST_BOXDECODE_MODEL_PACKAGE or SIMA_YOLO_TAR).

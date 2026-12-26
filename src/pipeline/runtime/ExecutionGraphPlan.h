@@ -8,6 +8,7 @@
 #include "builder/OutputSpec.h"
 #include "graph/GraphTypes.h"
 #include "internal/InputStream.h"
+#include "model/Model.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "nodes/io/UdpOutput.h"
@@ -54,29 +55,13 @@ class InputSpecSpecializationContext;
 
 namespace simaai::neat::runtime {
 
-struct ModelRouteOptionsProvenance {
-  bool present = false;
-  std::string upstream_name;
-  std::string name_suffix;
-  std::string buffer_name;
-  std::string processcvu_requested_run_target = "AUTO";
-  ProcessCvuOptions processcvu;
-  ProcessMlaOptions processmla;
-  PreparedRunnerOptions prepared_runner;
-  int async_queue_depth = 0;
-  bool expose_all_outputs = false;
-  OutputOptions output;
-  std::optional<std::chrono::milliseconds> match_within;
-  std::map<std::string, std::chrono::milliseconds> reuse_last;
-};
-
 struct Provenance {
   std::string user_label;
   std::string model_id;
   std::string model_source_path;
   std::string model_stage_role;
   std::string model_options_json;
-  ModelRouteOptionsProvenance model_route;
+  std::optional<Model::RouteOptions> model_route; ///< of Model::graph()
   std::string mpk_plugin_id;
   std::size_t graph_start = 0;
   std::size_t graph_end = 0;

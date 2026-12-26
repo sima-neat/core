@@ -34,6 +34,8 @@ YOLOV8S_TESTS = {
     'core_scheduler_yolov8_render_integration_test',
     'dataflow_camera_model_match_test',
     'dataflow_video_file_model_test',
+    'graph_save_load_test',
+    'graph_save_load_test_dataflow',
     'graphpipes_yolo_metadata_sender_16stream_test',
     'model_execution_plan_test',
     'model_seeded_input_capacity_defaults_test',

@@ -29,10 +29,14 @@ std::filesystem::path tmp_path(const std::string& name) {
   return std::filesystem::path(tmp ? tmp : "/tmp") / name;
 }
 
+std::string file_text(const std::filesystem::path& path) {
+  std::ifstream in(path);
+  return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
 void require_file_contains(const std::filesystem::path& path, const std::string& needle,
                            const std::string& label) {
-  std::ifstream in(path);
-  const std::string body((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  const std::string body = file_text(path);
   if (body.find(needle) == std::string::npos) {
     throw std::runtime_error(label + ": missing '" + needle + "' in\n" + body);
   }
@@ -141,6 +145,9 @@ RUN_TEST("graph_migration_phaseC_model_endpoint_exposure_test", [] {
   route_opt.buffer_name = "route_pool";
   route_opt.processmla.output_pool_buffers = 6;
   route_opt.async_queue_depth = 5;
+  route_opt.verbose.progress = false;
+  route_opt.advanced_execution.preprocess_target = "CPU";
+  route_opt.advanced_execution.inference_output_buffers = 6;
   Graph left_route;
   left_route.add(nodes::Input("image_l"));
   Graph right_route;
@@ -187,6 +194,9 @@ RUN_TEST("graph_migration_phaseC_model_endpoint_exposure_test", [] {
   require_file_contains(
       route_resaved_path, "\"async_queue_depth\":5",
       "loaded explicit route Graph should preserve route async depth when resaved");
+
+  require(file_text(route_resaved_path) == file_text(route_saved_path),
+          "a loaded Graph should save the file it was loaded from");
 
   Model::RouteOptions linear_route_opt;
   linear_route_opt.include_input = true;

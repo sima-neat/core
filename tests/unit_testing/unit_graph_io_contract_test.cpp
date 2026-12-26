@@ -615,6 +615,66 @@ RUN_TEST(
         require(rejected, "a non-boolean multimask_output must be rejected");
       }
 
+      // Options that are written only when they are set: absent in the file of a Model that sets
+      // none, and all there again after load and save.
+      {
+        const nlohmann::json execution = {
+            {"preprocess_target", "CPU"},
+            {"postprocess_target", "CPU"},
+            {"preprocess_async", false},
+            {"inference_async", false},
+            {"inference_output_buffers", 5},
+            {"defer_output_cache_sync", false},
+            {"prepared_runner",
+             {{"mode", "async"}, {"ring_depth", 2}, {"profile", true}, {"dequant_flags", "0"}}},
+            {"internal_queue_depth", 6}};
+        const nlohmann::json verbose = {
+            {"level", 0},      {"progress", false}, {"progress_force", true}, {"gstreamer", true},
+            {"planner", true}, {"graph", true},     {"pipeline", true},       {"inputstream", true},
+            {"tensor", true},  {"plugins", true}};
+        const nlohmann::json model_set = {{"decode_type_option", 5},
+                                          {"num_classes", 7},
+                                          {"semantic_segmentation",
+                                           {{"enable", false},
+                                            {"output_width", 640},
+                                            {"output_height", 480},
+                                            {"align_corners", true}}},
+                                          {"advanced_execution", execution},
+                                          {"verbose", verbose}};
+        nlohmann::json graph_set =
+            nlohmann::json::parse(R"({"callback_timeout_ms":250,"element_name_prefix":"p_",
+              "element_name_suffix":"_s","processcvu_requested_run_target":"CPU",
+              "processcvu":{"pre_run_target":"CPU","post_run_target":"CPU","async":false},
+              "processmla":{"async":false,"output_pool_buffers":3,"defer_output_invalidate":false},
+              "prepared_runner":{"mode":"async","ring_depth":2,"profile":true,"dequant_flags":"0"},
+              "async_queue_depth":4,"kernel_runner_a65_workers":3})");
+        graph_set["verbose"] = verbose;
+        const auto roundtrip = [&](const nlohmann::json& file) {
+          const auto path = tmp_json_path("graph_io_set_options.json");
+          write_text(path, file.dump());
+          const auto again = tmp_json_path("graph_io_set_options_roundtrip.json");
+          Graph::load(path).save(again);
+          return nlohmann::json::parse(read_text(again));
+        };
+        auto set = nlohmann::json::parse(superpoint_options_json);
+        const auto none = roundtrip(nlohmann::json::parse(superpoint_options_json));
+        set["model_fragments"][0]["model_options"].update(model_set);
+        set["graph_options"] = graph_set;
+        const auto restored = roundtrip(set);
+        const auto same = [&](const nlohmann::json& before, const nlohmann::json& got,
+                              const nlohmann::json& unset) {
+          for (const auto& [key, value] : before.items()) {
+            require(!unset.contains(key), key + " is written although it is not set");
+            require(got.contains(key) && got[key] == value,
+                    key + " changed during graph save/load: " + got.dump());
+          }
+        };
+        const auto& fragment = restored["model_fragments"][0];
+        const auto& unset = none["model_fragments"][0];
+        same(model_set, fragment["model_options"], unset["model_options"]);
+        same({{"graph_options", graph_set}}, restored, none);
+      }
+
       Graph realtime_app("graph_io_realtime_link_options");
       GraphLinkOptions realtime_link;
       realtime_link.policy = GraphLinkPolicy::RealtimeLatestByStream;

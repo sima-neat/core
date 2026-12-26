@@ -196,6 +196,12 @@ PreprocessRuntimeMeta resolve_benchmark_preprocess_meta(const Tensor& tensor,
 PreprocessRuntimeMeta sam_benchmark_preprocess_meta(BoxDecodeType decode_type, int source_width,
                                                     int source_height);
 
+// Model::Options as a saved Graph holds them, which Graph::load reads again.
+std::string model_options_json(const Model::Options& options);
+// Of a saved Graph's own options and of a Model's route options.
+std::string verbose_options_json(const VerboseOptions& options);
+std::string advanced_execution_json(const AdvancedExecutionOptions& options);
+
 // Internal serializer shared with cache-compatibility regression tests. Advanced execution
 // overlays are resolved before serialization; diagnostic verbosity is intentionally excluded.
 std::string model_stage_options_cache_identity(const Model::Options& options);
