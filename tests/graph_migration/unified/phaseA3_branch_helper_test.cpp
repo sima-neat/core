@@ -105,5 +105,17 @@ RUN_TEST("graph_migration_phaseA3_branch_helper_test", [] {
     require(report.error_code.empty(),
             "Branch boundary elision with realtime fanout should validate, got " +
                 report.error_code + ": " + report.repro_note);
+
+    simaai::neat::Run run = app.build();
+    require(run.push("source", simaai::neat::Sample{graph_phase3_test::make_tensor_sample(
+                                   12, "branch-helper")}),
+            "Branch helper realtime push failed: " + run.last_error());
+    for (const char* output : {"detections", "video"}) {
+      const auto sample = sima_test::pull_sample(run, output, 5000);
+      require(sample.has_value(), std::string("Branch helper realtime pull timed out: ") + output);
+      require(sample->stream_id == "stream0",
+              std::string("Branch helper realtime link should name the stream of ") + output);
+    }
+    run.close();
   }
 });

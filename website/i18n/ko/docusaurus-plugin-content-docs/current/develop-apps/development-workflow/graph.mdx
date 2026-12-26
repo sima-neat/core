@@ -738,6 +738,8 @@ app.connect(camera_fragment, detector_fragment, link)
 
 `RealtimeLatestByStream`은 각 스트림당 항상 하나의 대기 중인 샘플을 유지합니다. `queue_depth`는 소스 호환성을 위해 `GraphLinkOptions`에 유지되며, 이 정책을 위해 예약되어 있습니다. 이 값을 변경해도 하나의 슬롯 제한이 증가하지 않습니다.
 
+`Input` 또는 노드와 그 출력 사이에서는 소스가 여러 링크로 전달할 때 이 정책이 작동합니다. 이 정책을 사용하는 링크는 push를 기다리게 하지 않으며, `Output`에 자리가 없는 항목을 버립니다. 그 옆의 정책 없는 링크는 아무것도 잃지 않습니다. 소스의 유일한 링크도 아무것도 잃지 않습니다. Dataflow 백엔드에서 이러한 `Output`은 모든 스트림을 합쳐 최신 `OutputOptions::max_buffers` + 1개의 항목을 보관하므로, 스트림이 여러 개이면 `max_buffers`를 스트림 수 이상으로 설정하세요. GStreamer 백엔드는 가장 오래된 `max_buffers`개의 항목과 각 스트림의 최신 항목을 보관합니다. 다른 링크와 나란히 모델이나 노드로 들어가는 링크와 여러 `Input`에서 하나의 엔드포인트로 들어가는 링크에서는, push한 프레임에 대한 이 정책을 Dataflow 백엔드의 `Graph::build`가 거부하고 대신 사용할 것을 알려 줍니다.
+
 일반적인 `build()` API를 통해 채널 수가 많은 실시간 그래프를 생성합니다.
 
 ```cpp

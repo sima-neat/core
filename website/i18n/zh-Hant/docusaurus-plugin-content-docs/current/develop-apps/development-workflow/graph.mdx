@@ -730,6 +730,8 @@ app.connect(camera_fragment, detector_fragment, link)
 
 `RealtimeLatestByStream` 總是會為每個資料流保留一個待處理的樣本。`queue_depth` 仍然保留在 `GraphLinkOptions` 中，以確保來源相容性，並且專用於此原則；更改它不會增加單一插槽的限制。
 
+在 `Input` 或節點與其輸出之間，當來源供應多個連結時，此原則才會生效：使用此原則的連結絕不會讓 push 等待，並會捨棄 `Output` 沒有空間容納的項目；旁邊未使用此原則的連結不會遺失任何項目。來源唯一的連結也不會遺失任何項目。在 Dataflow 後端上，這樣的 `Output` 會保留所有資料流合計最新的 `OutputOptions::max_buffers` + 1 個項目，因此有多個資料流時，請將 `max_buffers` 設為至少與資料流數量相同。GStreamer 後端則保留最舊的 `max_buffers` 個項目，以及每個資料流的最新項目。若連結與其他連結並列進入模型或節點，或由多個 `Input` 進入同一個端點，Dataflow 後端的 `Graph::build` 會拒絕對 push 的影格使用此原則，並說明應改用什麼。
+
 透過標準的 `build()` API 建立一個具有大量頻道的即時圖：
 
 ```cpp

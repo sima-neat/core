@@ -422,6 +422,7 @@ struct Qualification {
   std::vector<std::size_t> inputs;   // public Input vertices, vertex order
   std::vector<std::size_t> outputs;  // public Output vertices, vertex order
   std::vector<std::size_t> producer; // per output (index into outputs): its input (into inputs)
+  std::vector<bool> latest;          // per output: a RealtimeLatestByStream link beside others
   // A model route: the model's stage vertices in chain order, between the one Input and the
   // one Output (or the camera's decoder and the Output); empty otherwise.
   std::vector<std::size_t> stages;
@@ -921,8 +922,8 @@ Qualification qualify(const DataflowGraphView& view) {
       return true; // the Model's stages follow the match: links of their own
     }
     if (edge.policy != GraphLinkPolicy::Default) {
-      if (!camera || edge.policy != GraphLinkPolicy::RealtimeLatestByStream ||
-          path.realtime != kNoEdge) {
+      if (edge.policy != GraphLinkPolicy::RealtimeLatestByStream ||
+          (camera ? path.realtime != kNoEdge : !q.matches.empty())) {
         decline(kThisGraph, "a link of it has a policy other than GraphLinkPolicy::Default");
         return false;
       }
@@ -1480,6 +1481,7 @@ Qualification qualify(const DataflowGraphView& view) {
 
   constexpr std::size_t kNone = static_cast<std::size_t>(-1);
   q.producer.assign(q.outputs.size(), kNone);
+  q.latest.assign(q.outputs.size(), false);
   if (camera) {
     // A camera graph: no public Input, and one chain per camera, each a component of its own:
     //   RTSPInput -> Queue* -> the depacketizer (H.264, H.265, Motion JPEG)
@@ -2104,6 +2106,35 @@ Qualification qualify(const DataflowGraphView& view) {
     check_combines();
     check_node_branches();
     return q;
+  }
+  // GraphLinkPolicy::RealtimeLatestByStream without a camera. As on GStreamer it does something
+  // only where what the link leaves feeds several links: a link by itself loses nothing.
+  for (std::size_t l = 0; l < links.size(); ++l) {
+    if (std::exchange(link_realtime[l], kNoEdge) == kNoEdge) {
+      continue;
+    }
+    const auto [from, to] = links[l];
+    const auto into = std::ranges::count(links, to, &std::pair<std::size_t, std::size_t>::second);
+    if (into > 1) {
+      decline("node " + text(to),
+              std::to_string(into) +
+                  " links join in it with GraphLinkPolicy::RealtimeLatestByStream, and this "
+                  "backend joins cameras so, not pushed Inputs: push all of the streams into one "
+                  "Input, each item with its Sample::stream_id");
+      return q;
+    }
+    if (std::ranges::count(links, from, &std::pair<std::size_t, std::size_t>::first) == 1) {
+      continue;
+    }
+    if (kind[to] != Kind::Out) {
+      decline("node " + text(to),
+              "it is behind node " + text(from) +
+                  " beside other links, by one with GraphLinkPolicy::RealtimeLatestByStream, and "
+                  "this backend drops frames so in front of Outputs only: connect it without "
+                  "options, and drop at the push (RunOptions::overflow_policy = KeepLatest)");
+      return q;
+    }
+    q.latest[output_of[to]] = true;
   }
   if (!fragments.empty() && q.matches.empty()) {
     // The model route: exactly Input -> stage node -> ... -> stage node -> Output, every stage
@@ -3355,6 +3386,11 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
       output.queues.add(*queue);
     }
     output.terminal_drop = output.output.drop;
+    if (q.latest[o] && !output.terminal_drop) {
+      // It never makes the producer wait: the queue of the Output and the item that waits at it.
+      output.terminal_drop = true;
+      ++output.terminal_depth;
+    }
     output.input = q.producer[o];
   }
   for (std::size_t i = 0; i < q.inputs.size(); ++i) {
@@ -3494,7 +3530,8 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
     }
     if (lossy && lossless && config.link_policy != OverflowPolicy::Block) {
       why->subject = "Input " + dataflow_names_text(input.names);
-      why->fact = "it feeds Outputs with and without OutputOptions::drop under OverflowPolicy::" +
+      why->fact = "it feeds Outputs with and without OutputOptions::drop (or a link with "
+                  "GraphLinkPolicy::RealtimeLatestByStream) under OverflowPolicy::" +
                   std::string(policy_text(config.link_policy)) +
                   ": a blocking push would wait for room on some of its links and evict on the "
                   "others";

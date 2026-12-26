@@ -51,7 +51,9 @@ namespace simaai::neat {
  * `RealtimeLatestByStream` keeps producers non-blocking, retains only the latest frame per
  * `Sample::stream_id` (or per source edge when the stream id is empty), and schedules ready
  * streams fairly into the downstream graph. Ordinary `Graph::build()` automatically chooses
- * fused lowering for eligible live fan-in.
+ * fused lowering for eligible live fan-in. A link that is the only one of its source and of its
+ * target loses nothing. On the Dataflow backend, frames that you push are dropped by links into an
+ * `Output` only, which keeps the newest `OutputOptions::max_buffers` + 1 of all streams together.
  */
 enum class GraphLinkPolicy {
   Default = 0,

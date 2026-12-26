@@ -55,6 +55,7 @@ SiMa.ai Neat Library 的版本資訊。
 - 您自行放入 `Graph` 的處理節點現在可在 Dataflow 後端上執行：放在 `Model::inference()` 前後的自有 `Preproc` 與 `SimaBoxDecode`，或放在 `Input` 與 `Output` 之間的節點，例如 `Dequant`、`Cast`、`SimaVoxelize`、`SimaPillarScatter`、`SimaBEVPool`、`SimaCenterHeadDecode`、`ResizeArgMax` 或 `TrackKLT`。一個節點可以讀取並發布多個張量。先前這些圖形會在 `Graph::build` 時遭拒絕。沒有模型的節點會從建置取得張量的形狀與資料型別：請呼叫 `Graph::build(inputs)`，或宣告 `InputOptions::shape` 與 `dtype`；在具名 `Input` 的圖形中，也可由第一個推入的項目提供。連續兩個節點而第二個讀取的不是第一個的單一完整張量，或此後端沒有對應核心的節點，都會在 `Graph::build` 時遭拒絕，錯誤訊息會指出是哪一個。
 - 您放入 `Graph` 的 `Resize`、`ColorConvert` 與 `Normalization` 可在 Dataflow 後端上執行：接在 `Input` 或攝影機之後、前後相接，以及放在模型之前。先前它們會在 `Graph::build` 時遭拒絕。請參閱[調整大小、色彩轉換與正規化](/develop-apps/advanced-concepts/image-transforms#dataflow-backend)。
 - `Graph` 節點之間的 `Queue` 可在 Dataflow 後端執行。它會保留 `QueueOptions::max_buffers` 個項目；未設定時最多保留 10 MB 且最多 200 個項目。沒有名稱的 Combine 分支會使用其節點的名稱，與 GStreamer 後端相同。
+- `GraphLinkPolicy::RealtimeLatestByStream` 可在 Dataflow 後端用於 `Input` 或節點與多個輸出之間的連結。先前 `Graph::build` 會拒絕。請參閱[連接即時片段](/develop-apps/development-workflow/graph#connect-live-fragments)。
 - `stages::Preproc`、`Infer`、`MLA`、`BoxDecode` 與 `Postprocess` 可在 Dataflow 後端上執行，也可使用您的程式自行建立的輸出頭。若邊界框解碼前方沒有影像階段，您推送的張量會依每個影格所述的影像幾何（`Semantic::preprocess`）解碼，且該幾何可隨影格變動；未說明解碼所需資訊的影格會在推送時遭拒絕。這些呼叫的結果，您想保留多少個都可以。`stages::Preproc` 也接受感興趣區域清單：請參閱 [Preproc ROI 清單](/reference/preproc_roi)。
 - 直接位於 `Input` 後方的 `groups::mla(model)`，在 Dataflow 後端上同樣接受以位元組串流（`ByteFormat::Raw`）表示的 MLA 輸入緩衝區。大小不符的張量會在 `Graph::build` 時遭拒絕，並指出模型所需的位元組數。
 

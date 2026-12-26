@@ -285,6 +285,43 @@ void beside(sima_test::Reference& reference) {
   run.close();
 }
 
+// A Node's results into two Outputs by links that keep the newest item only: nobody pulls, and the
+// pushes go on.
+void realtime_outputs() {
+  constexpr int kFrames = 24;
+  Graph node("node");
+  node.add(nodes::Input("in", bt::input_options()));
+  node.add(nodes::SimaArgMax({}));
+  GraphLinkOptions latest;
+  latest.policy = GraphLinkPolicy::RealtimeLatestByStream;
+  Graph app;
+  for (const std::string name : {"out", "second"}) {
+    Graph sink(name);
+    sink.add(nodes::Output(name, OutputOptions::EveryFrame(4)));
+    app.connect(node, sink, latest);
+  }
+  // Deep enough that on GStreamer what waits at the Outputs leaves the Node a buffer.
+  Run run = app.build(TensorList{scores()}, depth(16));
+  for (int frame = 0; frame < kFrames; ++frame) {
+    push(run, "in", item("in", scores(), frame, 1000 + frame));
+  }
+  run.close_input();
+  for (const std::string output : {"out", "second"}) {
+    std::string seen;
+    std::int64_t last = -1;
+    int results = 0;
+    for (; last != kFrames - 1; ++results) {
+      const std::int64_t frame = pull(run, "realtime " + output + seen, output).frame_id;
+      seen += " " + std::to_string(frame);
+      bt::require(frame > last, "realtime " + output + ", results in order:" + seen);
+      last = frame;
+    }
+    bt::require(results < kFrames, "realtime " + output + ": older results are dropped");
+    require_closed(run, "realtime " + output, output);
+  }
+  run.close();
+}
+
 // A branch that is the results of a Node behind its Input, and one behind a Queue.
 Graph behind_nodes() {
   const auto declared = [](const Tensor& of) {
@@ -1186,6 +1223,7 @@ int main(int argc, char** argv) {
     row("by_pts", [&] { by_pts(reference); });
     row("lines", [&] { lines(reference); });
     row("beside", [&] { beside(reference); });
+    row("realtime_outputs", realtime_outputs);
     row("behind_a_node", [&] { behind_a_node(reference); });
     row("alone", [&] { alone(reference); });
     row("not_what_the_node_takes", not_what_the_node_takes);

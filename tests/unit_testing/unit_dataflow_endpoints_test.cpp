@@ -33,6 +33,7 @@
 #include "nodes/io/UdpOutput.h"
 #include "nodes/sima/H264EncodeSima.h"
 #include "nodes/sima/H264Parse.h"
+#include "nodes/sima/SimaArgMax.h"
 #include "nodes/sima/SimaDecode.h"
 #include "nodes/sima/SimaEncode.h"
 #include "pipeline/ErrorCodes.h"
@@ -1090,6 +1091,39 @@ void graphs_not_carried() {
                     "Output \"combined\" is not carried by the Dataflow backend: its "
                     "CombinePolicy::RoundRobin forwards the items of its inputs one by one: "
                     "give each input an Output of its own");
+  }
+  // Links that keep the newest item only (GraphLinkPolicy::RealtimeLatestByStream): from pushed
+  // Inputs into one Output, and beside another link into a Node.
+  {
+    GraphLinkOptions latest;
+    latest.policy = GraphLinkPolicy::RealtimeLatestByStream;
+    const auto one = [](const std::string& name, const std::shared_ptr<Node>& node) {
+      Graph graph(name);
+      graph.add(node);
+      return graph;
+    };
+    const Graph out = one("out", nodes::Output("out"));
+    Graph join;
+    join.connect(one("left", nodes::Input("left")), out, latest);
+    join.connect(one("right", nodes::Input("right")), out, latest);
+    require_refused(join, error_codes::kPipelineShape,
+                    "2 links join in it with GraphLinkPolicy::RealtimeLatestByStream, and this "
+                    "backend joins cameras so, not pushed Inputs: push all of the streams into one "
+                    "Input, each item with its Sample::stream_id");
+    InputOptions scores;
+    scores.payload_type = PayloadType::Tensor;
+    scores.dtype = TensorDType::Float32;
+    scores.shape = {4, 8};
+    const Graph in = one("in", nodes::Input("in", scores));
+    Graph classes = one("classes", nodes::SimaArgMax({}));
+    classes.add(nodes::Output("classes"));
+    Graph fork;
+    fork.connect(in, one("raw", nodes::Output("raw")), latest);
+    fork.connect(in, classes, latest);
+    require_refused(fork, error_codes::kPipelineShape,
+                    "beside other links, by one with GraphLinkPolicy::RealtimeLatestByStream, and "
+                    "this backend drops frames so in front of Outputs only: connect it without "
+                    "options, and drop at the push (RunOptions::overflow_policy = KeepLatest)");
   }
   // An Input that feeds nothing.
   {

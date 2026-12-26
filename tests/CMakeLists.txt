@@ -1145,6 +1145,16 @@ if (SIMANEAT_DATAFLOW_LINKED AND NOT unit_combine_test IN_LIST PIPELINESESSION_T
   set_property(TEST unit_combine_test APPEND PROPERTY LABELS "unit;dataflow")
   simaneat_add_backend_pair(unit_combine_test)
 endif()
+
+# GraphLinkPolicy::RealtimeLatestByStream between an Input and Outputs, on both backends.
+if (SIMANEAT_DATAFLOW_LINKED AND NOT unit_realtime_links_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  simaneat_backend_pair_args(unit_realtime_links_test _pair_args)
+  add_pipeline_test(unit_realtime_links_test
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_realtime_links_test.cpp
+    ARGS ${_pair_args})
+  set_property(TEST unit_realtime_links_test APPEND PROPERTY LABELS "unit;dataflow")
+  simaneat_add_backend_pair(unit_realtime_links_test)
+endif()
 if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_combine_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   add_pipeline_test(unit_dataflow_combine_test

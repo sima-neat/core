@@ -747,6 +747,8 @@ app.connect(camera_fragment, detector_fragment, link)
 
 `RealtimeLatestByStream` always retains one pending sample per stream. `queue_depth` remains in `GraphLinkOptions` for source compatibility and is reserved for this policy; changing it does not increase that one-slot bound.
 
+Between an `Input` or a node and its outputs, the policy works where the source feeds several links: a link with it never makes a push wait and drops what its `Output` has no room for, and a link beside it without the policy loses nothing. The only link of a source loses nothing either. On the Dataflow backend, such an `Output` keeps the newest `OutputOptions::max_buffers` + 1 items of all streams together, so with several streams set `max_buffers` to at least their number. The GStreamer backend keeps the oldest `max_buffers` items and the newest of each stream. Into a model or a node beside other links, and from several `Input`s into one endpoint, `Graph::build` refuses the policy for pushed frames on the Dataflow backend and says what to use instead.
+
 Build a high-channel-count live graph through the ordinary `build()` API:
 
 ```cpp
