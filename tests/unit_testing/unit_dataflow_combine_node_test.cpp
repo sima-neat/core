@@ -5,12 +5,15 @@
 // stream_id, times and attributes. GStreamer takes stream_id and the times from the item that
 // arrived last and drops the attributes; on Dataflow a result has the frame_id, the stream_id and
 // the attributes of the Combine's first input and the oldest capture time (row stamps).
-// Built twice: for the kernels on the A65 and on the EV74.
+// Built twice: for the kernels on the A65 and on the EV74. With --model, and nothing else then, a
+// Model on the MLA is behind the Node: a package made of the program of the YOLOv8s one in
+// SIMA_YOLO_TAR, whose input has as many bytes as the Node's canvas.
 
 #ifndef SIMA_NEAT_INTERNAL
 #define SIMA_NEAT_INTERNAL 1
 #endif
 #include "graphs/Fragments.h"
+#include "model/Model.h"
 #include "neat/nodes.h"
 #include "nodes/common/Queue.h"
 #include "nodes/sima/SimaArgMax.h"
@@ -19,13 +22,19 @@
 #include "support/bevfusion_kernel_test_utils.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "tracker_model_fixture.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -123,6 +132,10 @@ Graph voxelize(CombinePolicy policy = CombinePolicy::ByFrame,
 const Names kScatterInputs{"features", "xy", "count"};
 Graph scatter(const Nodes& nodes = {nodes::SimaPillarScatter(pillars().options)}) {
   return joined(kScatterInputs, {"count", "features", "xy"}, nodes);
+}
+
+Graph plain() {
+  return scatter();
 }
 
 void push(Run& run, const std::string& input, const Sample& sample) {
@@ -264,8 +277,8 @@ void not_what_the_node_takes() {
 // ---------------------------------------------------------------- on Dataflow ---
 
 // Whose identity a result has, whichever item came last.
-void stamps() {
-  Run run = scatter().build(depth(4));
+void stamps(const std::function<Graph()>& app = plain) {
+  Run run = app().build(depth(4));
   for (const bool first_last : {false, true}) {
     const int frame = first_last ? 8 : 7;
     const Sample features = item("features", features_of(0), frame, 3000);
@@ -406,9 +419,9 @@ void one_input_behind() {
 
 // Inputs pushed by threads of their own; the Run is stopped after the first results, with frames in
 // the Combine, in front of the Node and in it.
-void stopped_at_work() {
+void stopped_at_work(const std::function<Graph()>& app = plain) {
   for (int turn = 0; turn < 3; ++turn) {
-    Run run = scatter().build(depth(4));
+    Run run = app().build(depth(4));
     std::atomic<bool> stop{false};
     std::vector<std::thread> threads;
     for (const std::string& input : kScatterInputs) {
@@ -446,10 +459,10 @@ void stopped_at_work() {
   }
 }
 
-// The Node has its row in a measurement, and its results are counted.
-void measured() {
+// Each of `kinds` has its row in a measurement, and the results are counted.
+void measured(const std::function<Graph()>& app = plain, const Names& kinds = {"PillarScatter"}) {
   constexpr int kFrames = 6;
-  Run run = scatter().build(depth(4));
+  Run run = app().build(depth(4));
   MeasureScope scope = run.start_measurement();
   for (int frame = 0; frame < kFrames; ++frame) {
     push_scatter(run, frame);
@@ -457,16 +470,24 @@ void measured() {
   }
   run.close();
   const MeasureReport report = scope.stop();
-  std::uint64_t samples = 0;
+  std::vector<std::uint64_t> samples(kinds.size());
   for (const GraphNodeMetrics& row : report.node_metrics) {
     std::cout << "[INFO] " << row.node_id << " " << row.kind << " samples " << row.latency.samples
               << " avg_ms " << row.latency.avg_ms << "\n";
-    if (row.kind.find("SimaPillarScatter") != std::string::npos) {
-      samples += row.latency.samples;
-      bt::require(row.latency.avg_ms > 0.0, "the Node's time");
+    for (std::size_t k = 0; k < kinds.size(); ++k) {
+      if (row.kind.find(kinds[k]) != std::string::npos) {
+        samples[k] += row.latency.samples;
+        bt::require(row.latency.avg_ms > 0.0, "the time of " + kinds[k]);
+      }
+      for (const GraphElementMetrics& work : row.elements) { // Nodes that run together: one row
+        samples[k] += work.name == kinds[k] ? work.latency.samples : 0U;
+      }
     }
   }
-  bt::require(samples == kFrames, "the Node's samples: " + std::to_string(samples));
+  for (std::size_t k = 0; k < kinds.size(); ++k) {
+    bt::require(samples[k] == kFrames,
+                "the samples of " + kinds[k] + ": " + std::to_string(samples[k]));
+  }
   bt::require(report.counters.inputs_pushed == 3U * kFrames &&
                   report.counters.outputs_ready == kFrames &&
                   report.counters.outputs_pulled == kFrames,
@@ -475,12 +496,126 @@ void measured() {
                   std::to_string(report.counters.outputs_pulled));
 }
 
+// ------------------------------------------------ a Model behind the Node (--model) ---
+
+// Its MLA program takes the canvas as the Node writes it, 1x480x160x16 INT8.
+Model canvas_model(const std::string& package) {
+  const std::string root = sima_test::make_fixture_temp_dir("canvas_program");
+  bt::require(std::system(("tar -xzf '" + package + "' -C '" + root + "'").c_str()) == 0,
+              "unpack " + package);
+  std::string program;
+  for (const auto& file : std::filesystem::recursive_directory_iterator(root)) {
+    program = file.path().extension() == ".elf" ? file.path().string() : program;
+  }
+  bt::require(!program.empty(), "an MLA program in " + package);
+  Model::Options options;
+  options.preprocess.kind = InputKind::Tensor;
+  if (bt::suite_target() == SimaKernelTarget::CPU) {
+    options.processcvu.pre_run_target = "CPU";
+    options.processcvu.post_run_target = "CPU";
+  }
+  Model model(sima_test::image_model_package("canvas", {{"canvas", {1, 480, 160, 16}}},
+                                             {{1, 480, 630, 2}}, program),
+              options);
+  std::filesystem::remove_all(root);
+  return model;
+}
+Graph canvas_line(const std::string& out) {
+  SimaPillarScatterOptions options = pillars().options;
+  options.rows = 480;
+  options.columns = 160;
+  return line("in", {nodes::SimaPillarScatter(options)}, out);
+}
+// `app`, and the Model behind its `from`, whose results go to Output "out".
+Graph with_model(Graph app, const Graph& from, const Model& model) {
+  const Graph inference = model.inference();
+  const Graph post = model.postprocess();
+  Graph results("results");
+  results.add(nodes::Input("results"));
+  results.add(nodes::Output("out", OutputOptions::EveryFrame(8)));
+  app.connect(from, inference);
+  app.connect(inference, post);
+  app.connect(post, results);
+  return app;
+}
+Graph behind_combine(const Graph& behind) {
+  Graph app;
+  Graph join = graphs::Combine(kScatterInputs, "in");
+  for (const std::string& name : {"count", "features", "xy"}) {
+    Graph source(name);
+    source.add(nodes::Input(name, bt::input_options()));
+    app.connect(source, join);
+  }
+  app.connect(join, behind);
+  return app;
+}
+
+// The results of a frame are those of the same Model for the Node's canvas, pulled and pushed.
+void model_behind(const Model& model) {
+  const auto app = [&model] {
+    const Graph canvas = canvas_line("canvas");
+    return with_model(behind_combine(canvas), canvas, model);
+  };
+  constexpr int kFrames = 4;
+  const auto digest = [](const Sample& result) {
+    return sima_test::bytes_digest(
+        tensors_from_sample(result, true).front().copy_dense_bytes_tight());
+  };
+  std::vector<std::string> expected;
+  {
+    Run canvases = behind_combine(canvas_line("out")).build(depth(4));
+    Graph source("canvas");
+    source.add(nodes::Input("canvas", bt::input_options()));
+    Sample first;
+    for (int frame = 0; frame < kFrames; ++frame) {
+      push_scatter(canvases, frame);
+      const TensorList canvas{tensors_from_sample(pull(canvases, "a canvas"), true).front().dsp()};
+      Graph alone;
+      Run run = with_model(std::move(alone), source, model).build(canvas, depth(4));
+      bt::require(run.push("canvas", canvas), "push the canvas: " + run.last_error());
+      expected.push_back(digest(pull(run, "of a canvas alone")));
+      run.close();
+    }
+    canvases.close();
+  }
+  bt::require(expected[0] != expected[1], "results that differ from frame to frame");
+  Run run = app().build(depth(4));
+  for (int frame = 0; frame < kFrames; ++frame) {
+    push_scatter(run, frame);
+    const Sample result = pull(run, "behind the Node");
+    bt::require(result.frame_id == frame && digest(result) == expected[frame],
+                "frame " + std::to_string(frame) + ": the results of its canvas");
+  }
+  // What is in front of the Model or in it when the Inputs close still comes.
+  for (int frame = kFrames; frame < 2 * kFrames; ++frame) {
+    push_scatter(run, frame);
+  }
+  run.close_input();
+  for (int frame = kFrames; frame < 2 * kFrames; ++frame) {
+    bt::require(digest(pull(run, "after the close")) == expected[frame % kFrames],
+                "frame " + std::to_string(frame) + " after the close");
+  }
+  require_closed(run, "all results pulled");
+  run.close();
+  if (sima_test::on_dataflow()) {
+    stamps(app);
+    stopped_at_work(app);
+    measured(app, {"PillarScatter", "inference"});
+  }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
   std::cout << std::unitbuf;
   return sima_test::run_test("unit_dataflow_combine_node_test", [&] {
     sima_test::select_backend(argc, argv);
+    if (std::find(argv + 1, argv + argc, std::string_view("--model")) != argv + argc) {
+      const char* const package = std::getenv("SIMA_YOLO_TAR");
+      bt::require(package && *package, "--model needs a YOLOv8s package in SIMA_YOLO_TAR");
+      model_behind(canvas_model(package));
+      return;
+    }
     sima_test::Reference reference = sima_test::Reference::from_args(argc, argv);
     const std::string only = sima_test::arg_value(argc, argv, "row");
     const auto row = [&only](const char* name, const auto& body) {
@@ -495,11 +630,11 @@ int main(int argc, char** argv) {
     row("alone", [&] { alone(reference); });
     row("not_what_the_node_takes", not_what_the_node_takes);
     if (sima_test::on_dataflow()) {
-      row("stamps", stamps);
+      row("stamps", [] { stamps(); });
       row("shapes", shapes);
       row("one_input_behind", one_input_behind);
-      row("stopped_at_work", stopped_at_work);
-      row("measured", measured);
+      row("stopped_at_work", [] { stopped_at_work(); });
+      row("measured", [] { measured(); });
     }
     if (only.empty()) {
       reference.finish();

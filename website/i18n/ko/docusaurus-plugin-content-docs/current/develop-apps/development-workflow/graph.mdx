@@ -458,7 +458,7 @@ render_inputs_graph = pyneat.graphs.combine(
 
 #### `Combine` 뒤의 처리 노드 {#combine-into-node}
 
-둘 이상의 `Input`을 묶은 `Combine`이 내보내는 것은 `nodes::SimaVoxelize`처럼 여러 텐서를 읽는 처리 노드로, 그리고 그 뒤에 한 줄로 이어지는 노드로 전달할 수 있습니다. 각 항목은 텐서 하나이며, 첫 번째 노드는 한 프레임의 항목을 `Combine`이 입력 이름을 나열한 순서대로 읽습니다.
+둘 이상의 `Input`을 묶은 `Combine`이 내보내는 것은 `nodes::SimaVoxelize`처럼 여러 텐서를 읽는 처리 노드로, 그리고 그 뒤에 한 줄로 이어지는 노드나 `Model`로 전달할 수 있습니다. 각 항목은 텐서 하나이며, 첫 번째 노드는 한 프레임의 항목을 `Combine`이 입력 이름을 나열한 순서대로 읽습니다.
 
 - **결과가 이어받는 식별 정보:** Dataflow 백엔드에서는 `Combine`이 첫 번째로 나열한 입력의 `frame_id`, `stream_id`, 속성과 항목들 중 가장 오래된 캡처 시각입니다. GStreamer 백엔드에서는 마지막에 도착한 항목의 `frame_id`, `stream_id`, 시각이며, 속성은 없습니다.
 - **텐서를 검사하는 시점:** 모든 `Input`이 형상을 선언하면 `Graph::build`에서, 그렇지 않으면 첫 프레임을 완성하는 push에서 검사합니다.

@@ -16,6 +16,7 @@
 #include "nodes/io/Input.h"
 #include "nodes/sima/Preproc.h"
 #include "nodes/sima/SimaArgMax.h"
+#include "nodes/sima/SimaPillarScatter.h"
 #include "nodes/sima/SimaVoxelize.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
@@ -623,28 +624,103 @@ void pushed_model_rows(const std::string& package) {
                      "Output \"scene\" matches by capture time, and its matches go on",
                      "a match in front of a Model");
   }
+}
+
+// A Combine goes on into a Model, by itself or behind a Node of the program's own.
+void combine_into_model_rows() {
+  const Model::Options options = [] {
+    Model::Options out;
+    out.preprocess.kind = InputKind::Tensor;
+    out.processcvu.pre_run_target = "CPU";
+    out.processcvu.post_run_target = "CPU";
+    return out;
+  }();
+  using Shape = std::vector<std::int64_t>;
+  const Shape canvas{1, 4, 6, 16};
+  const Shape small{1, 4, 4, 2};
+  const Model one(sima_test::image_model_package("canvas", {{"canvas", canvas}}, {{1, 4, 6, 2}}),
+                  options);
+  const Model two(
+      sima_test::image_model_package("two", {{"left", canvas}, {"right", small}}, {{1, 4, 6, 2}}),
+      options);
+  const auto declared = [](const std::string& name, const Shape& shape, TensorDType dtype) {
+    InputOptions of;
+    of.payload_type = PayloadType::Tensor;
+    of.shape = shape;
+    of.dtype = dtype;
+    return nodes::Input(name, of);
+  };
+  const auto scatter = [] {
+    SimaPillarScatterOptions of;
+    of.rows = 4;
+    of.columns = 6;
+    return nodes::SimaPillarScatter(of);
+  };
+  // The three tensors of a scatter, in front of `next`.
+  const auto combined = [&](Graph& app, const auto& next) {
+    const auto pair = nodes::Output("pair", {.combine_policy = CombinePolicy::ByFrame});
+    app.connect(declared("features", {5, 16}, TensorDType::Int8), pair)
+        .connect(declared("xy", {5, 2}, TensorDType::Int32), pair)
+        .connect(declared("count", {1}, TensorDType::Int32), pair);
+    app.connect(pair, next);
+  };
+  const auto behind = [](const runtime::DataflowRunConfig& config) -> const auto& {
+    require(config.matched.size() == 1U && config.matched[0].matches.size() == 1U, "one match");
+    require(config.matched[0].matches[0].model != nullptr, "planned at the build");
+    return config.matched[0].matches[0];
+  };
+  for (const bool post : {false, true}) {
+    const auto node = scatter();
+    const Graph inference = one.inference();
+    const Graph results = one.postprocess();
+    Graph app;
+    combined(app, node);
+    app.connect(node, inference);
+    if (post) {
+      app.connect(inference, results).connect(results, nodes::Output("out"));
+    } else {
+      app.connect(inference, nodes::Output("out"));
+    }
+    const runtime::DataflowRunConfig config = plan(app);
+    const runtime::DataflowMatchConfig& match = behind(config);
+    require_text(text(config, match), "pair(features xy count)->[out]");
+    require(!match.of_model && match.model->inputs.size() == 3U &&
+                match.model->stages.size() == (post ? 3U : 2U),
+            "the Node, the MLA and what is behind it");
+  }
+  // The first tensors plan it where the Inputs do not declare theirs.
   {
     const auto pair = nodes::Output("pair", {.combine_policy = CombinePolicy::ByFrame});
+    const auto node = scatter();
+    const Graph inference = one.inference();
     Graph app;
-    app.connect(input("cloud"), pair).connect(input("count"), pair);
-    app.connect(pair, model).connect(model, objects);
-    require_contains(refusal(app),
-                     "it is a Model's, and on this backend what Output \"pair\" gives goes to "
-                     "Outputs and into Nodes that run a kernel: pull it from an Output, and push "
-                     "its tensors into an Input in front of the Model",
-                     "a Combine in front of a Model");
+    app.connect(nodes::Input("features"), pair).connect(nodes::Input("xy"), pair);
+    app.connect(nodes::Input("count"), pair).connect(pair, node);
+    app.connect(node, inference).connect(inference, nodes::Output("out"));
+    require(!plan(app).matched.at(0).matches.at(0).model, "planned with the first frame");
   }
-  {
+  // A Model of two inputs, straight behind the Combine: the k-th tensor is its k-th input.
+  const auto straight = [&](const Model& model, const Shape& second) {
     const auto pair = nodes::Output("pair", {.combine_policy = CombinePolicy::ByFrame});
-    const auto node = nodes::SimaArgMax({});
+    const Graph pre = model.preprocess();
+    const Graph inference = model.inference();
     Graph app;
-    app.connect(input("cloud"), pair).connect(input("count"), pair).connect(pair, node);
-    app.connect(node, model).connect(model, objects);
-    require_contains(refusal(app),
-                     "which takes the matches of Output \"pair\": pull the results of that Node, "
-                     "and push them into an Input in front of the Model",
-                     "a Model behind a Node of a Combine");
+    app.connect(declared("left", canvas, TensorDType::Float32), pair)
+        .connect(declared("right", second, TensorDType::Float32), pair);
+    app.connect(pair, pre).connect(pre, inference).connect(inference, nodes::Output("out"));
+    return app;
+  };
+  {
+    const runtime::DataflowRunConfig config = plan(straight(two, small));
+    const runtime::DataflowMatchConfig& match = behind(config);
+    require(match.of_model && match.model->inputs.size() == 2U, "the Model's own first stage");
   }
+  require_contains(refusal(straight(two, {1, 4, 4, 1})), "it reads ", "a tensor it does not take");
+  // A Model of one input: what the refusal says to do is planned (the Node above).
+  require_contains(refusal(straight(one, small)),
+                   "it takes one tensor, and Output \"pair\" gives 2: put a Node that reads all of "
+                   "them in front of it",
+                   "a Model of one input");
 }
 
 // A Model of several inputs is alone behind its Input.
@@ -1317,6 +1393,7 @@ RUN_TEST("unit_dataflow_match_plan_test", ([] {
            set_backend(RunBackend::Dataflow);
            rows();
            combine_node_rows();
+           combine_into_model_rows();
            camera_rows();
            if (const char* package = std::getenv("SIMA_YOLO_TAR")) {
              camera_format_rows(package);

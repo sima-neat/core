@@ -290,8 +290,8 @@ struct DataflowInputConfig {
 // (OutputOptions::combine_policy; of several Inputs, which feed nothing else): its branches, in the
 // order they were connected, and the Outputs its results go to (the Output itself, or those behind
 // it). Or a Model's match of its inputs (Model::RouteOptions::match_within): the Model runs on
-// each, and its results go to the Outputs. Or a Combine in front of Nodes of the program's own,
-// which run as such a Model does: branch k is the first one's k-th tensor.
+// each, and its results go to the Outputs. Or a Combine in front of a line of Nodes, the program's
+// own or a Model's, which run as such a Model does: branch k is the first one's k-th tensor.
 struct DataflowMatchConfig {
   /// What gives a branch's items: an Input, the results of a Model behind an Input, a camera's
   /// frames, or the results of a camera's Model.
@@ -324,7 +324,8 @@ struct DataflowMatchConfig {
   /// The Model or the Nodes behind it. Null: an Output's match; or, with `node`, Nodes whose Inputs
   /// do not all declare a shape: the first whole frame's tensors plan them (DataflowMatchRun).
   std::shared_ptr<const DataflowModelRoute> model;
-  bool node = false; ///< Nodes of the program's own are behind it, no Model
+  bool node = false;     ///< a line of Nodes is behind it, no Model that matches its inputs
+  bool of_model = false; ///< and it begins with a Model's own, not with one of the program's
   /// Of `model`: its nodes (an Input, the stages, the Outputs) and the Graph's options, to plan it
   /// again for its cameras' frames once they are connected (plan_dataflow_match_model), or for the
   /// first whole frame (plan_dataflow_match_nodes).

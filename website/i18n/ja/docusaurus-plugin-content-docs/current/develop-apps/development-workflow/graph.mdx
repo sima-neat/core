@@ -432,7 +432,7 @@ render_inputs_graph = pyneat.graphs.combine(
 
 #### `Combine` の後ろの処理ノード {#combine-into-node}
 
-2 つ以上の `Input` の `Combine` が出力するものは、`nodes::SimaVoxelize` のように複数のテンソルを読み取る処理ノードへ、さらにその後ろに一列に並ぶノードへ渡せます。各項目は 1 つのテンソルです。最初のノードは、1 つのフレームの項目を、`Combine` が入力の名前を挙げた順に読み取ります。
+2 つ以上の `Input` の `Combine` が出力するものは、`nodes::SimaVoxelize` のように複数のテンソルを読み取る処理ノードへ、さらにその後ろに一列に並ぶノードや `Model` へ渡せます。各項目は 1 つのテンソルです。最初のノードは、1 つのフレームの項目を、`Combine` が入力の名前を挙げた順に読み取ります。
 
 - **結果が引き継ぐ識別情報：** Dataflow バックエンドでは、`Combine` が最初に名前を挙げた入力の `frame_id`、`stream_id`、属性と、項目の中で最も古い取得時刻です。GStreamer バックエンドでは、最後に届いた項目の `frame_id`、`stream_id`、時刻で、属性はありません。
 - **テンソルが検査される時点：** すべての `Input` が形状を宣言している場合は `Graph::build`、それ以外の場合は最初のフレームをそろえる push です。

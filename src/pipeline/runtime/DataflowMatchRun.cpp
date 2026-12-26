@@ -147,7 +147,7 @@ plan_dataflow_match_nodes(const DataflowMatchConfig& match, std::span<const Tens
   std::shared_ptr<const DataflowModelRoute> route =
       plan_dataflow_model_route(match.model_route, match.graph_options,
                                 static_cast<const Input&>(*match.model_route.front()).options(),
-                                tensors, why, /*decoded=*/nullptr, {}, /*node=*/true);
+                                tensors, why, /*decoded=*/nullptr, {}, /*node=*/!match.of_model);
   if (!route) {
     return nullptr;
   }
@@ -160,7 +160,9 @@ plan_dataflow_match_nodes(const DataflowMatchConfig& match, std::span<const Tens
   if (route->inputs.size() != tensors.size()) {
     const std::size_t takes = std::max<std::size_t>(route->inputs.size(), 1U);
     return decline("it takes " + (takes == 1U ? "one tensor" : std::to_string(takes) + " tensors") +
-                   ", and " + given);
+                   ", and " + given +
+                   (takes == 1U ? ": put a Node that reads all of them in front of it"
+                                : ": give the Combine one Input for each"));
   }
   if (!route->constants.bytes.empty()) {
     return decline("its kernel reads constants beside its inputs, which " +

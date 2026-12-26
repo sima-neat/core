@@ -14,11 +14,13 @@
 namespace sima_test {
 
 // A package as the compiler states it, of a Model whose inputs are quantized for the MLA and whose
-// Float32 results are cast behind it. Nothing is run.
+// Float32 results are cast behind it. Nothing is run; or, with one input and one result, `program`,
+// the MLA program (.elf) of another package whose input and results have as many bytes.
 inline std::string
 image_model_package(const std::string& name,
                     const std::vector<std::pair<std::string, std::vector<std::int64_t>>>& inputs,
-                    const std::vector<std::vector<std::int64_t>>& results) {
+                    const std::vector<std::vector<std::int64_t>>& results,
+                    const std::string& program = {}) {
   using Nodes = std::vector<std::pair<std::string, std::int64_t>>;
   nlohmann::json mpk = {{"name", name}, {"sequence", 1}, {"model_sdk_version", "3.0.0"}};
   const auto add = [&mpk](const std::string& plugin, const std::string& kernel,
@@ -66,7 +68,12 @@ image_model_package(const std::string& name,
       make_model_archive_fixture(name + "_" + std::to_string(::getpid()),
                                  {{"etc/" + name + "_mpk.json", mpk.dump()}}, false)
           .root_dir;
-  write_mpk_topology_elfs(root, mpk.dump());
+  if (program.empty()) {
+    write_mpk_topology_elfs(root, mpk.dump());
+  } else {
+    fs::create_directories(fs::path(root) / "share");
+    fs::copy_file(program, fs::path(root) / "share" / (name + "_stage1_mla.elf"));
+  }
   const std::string archive = name + ".tar.gz"; // whose name is the Model's
   if (std::system(("cd '" + root + "' && tar -czf " + archive + " etc share").c_str()) != 0) {
     throw std::runtime_error("image_model_package: failed to archive");

@@ -1171,6 +1171,17 @@ foreach(_target a65 ev74)
     set_property(TEST ${_combine_node} APPEND PROPERTY LABELS
       "e2e;dataflow;${_target};kernel-runner;modalix-only")
     simaneat_add_backend_pair(${_combine_node})
+    # The same program with a Model behind the Node; CI prepares its YOLOv8 package
+    # (tools/ci/partition_devkit_e2e.py).
+    foreach(_backend gstreamer dataflow)
+      set(_model_test ${_combine_node}_model_${_backend})
+      simaneat_add_test(NAME ${_model_test} COMMAND ${_combine_node} --backend=${_backend} --model)
+      simaneat_append_ctest_env(${_model_test})
+      set_tests_properties(${_model_test} PROPERTIES
+        TIMEOUT 300 RESOURCE_LOCK "accelerator-device")
+      set_property(TEST ${_model_test} APPEND PROPERTY LABELS
+        "strict;e2e;dataflow;${_target};kernel-runner;modalix-only")
+    endforeach()
   endif()
 endforeach()
 if (SIMANEAT_DATAFLOW_LINKED AND

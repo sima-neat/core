@@ -1123,25 +1123,9 @@ Qualification qualify(const DataflowGraphView& view) {
     }
     return true;
   };
-  // The Nodes behind `match`, an Output's: none is a Model's; the first one's k-th tensor is the
-  // Combine's k-th input, in the order in which the program declared them.
-  const auto order_node_tensors = [&](Qualification::Match& match) {
-    for (std::size_t s = 0; s < match.stages.size(); ++s) {
-      const std::size_t stage = match.stages[s];
-      if (!view.model_stage[stage] && view.vertices[stage]->kind() != "ModelFragment") {
-        continue;
-      }
-      decline("node " + text(stage),
-              s == 0U ? "it is a Model's, and on this backend what " + match.subject().text() +
-                            " gives goes to Outputs and into Nodes that run a kernel: pull it "
-                            "from an Output, and push its tensors into an Input in front of "
-                            "the Model"
-                      : "it is a Model's behind node " + text(match.stages[s - 1U]) +
-                            ", which takes the matches of " + match.subject().text() +
-                            ": pull the results of that Node, and push them into an Input in "
-                            "front of the Model");
-      return false;
-    }
+  // The branches of `match`, an Output's with Nodes behind it, in the order in which the first one
+  // takes their tensors: the k-th is the Combine's k-th input, as the program declared them.
+  const auto order_node_tensors = [](Qualification::Match& match) {
     std::vector<std::size_t> order(match.into.size());
     std::iota(order.begin(), order.end(), std::size_t{0});
     std::ranges::sort(order, {}, [&match](std::size_t k) { return match.into[k]; });
@@ -1154,7 +1138,6 @@ Qualification qualify(const DataflowGraphView& view) {
     };
     match.branches = sorted(match.branches);
     match.sources = sorted(match.sources);
-    return true;
   };
   // The stages of a Model behind its match, or the Nodes that an Output's matches go on into, one
   // line, and the Outputs of its results; false when they are not that.
@@ -1205,7 +1188,10 @@ Qualification qualify(const DataflowGraphView& view) {
       }
       match.outputs.push_back(output_of[to]);
     }
-    return match.model || order_node_tensors(match);
+    if (!match.model) {
+      order_node_tensors(match);
+    }
+    return true;
   };
   std::vector<bool> matched(q.outputs.size(), false); // fed by a match
   for (Qualification::Match& match : q.matches) {
@@ -2836,12 +2822,15 @@ bool plan_matched_model(const DataflowGraphView& view, const Qualification& q,
   return true;
 }
 
-// The Nodes of `found` behind its Combine into `match`, planned when every Input declares its
-// tensor, else with the first whole frame. False with `why` set when Dataflow does not carry them.
+// The Nodes of `found` behind its Combine into `match`, the program's own and a Model's, planned
+// when every Input declares its tensor, else with the first whole frame. False with `why` set when
+// Dataflow does not carry them.
 bool plan_matched_nodes(const DataflowGraphView& view, const Qualification& q,
                         const Qualification::Match& found, DataflowMatchConfig& match,
                         DataflowNotCarried* why) {
   match.node = true;
+  const std::size_t first = found.stages.front();
+  match.of_model = view.model_stage[first] || view.vertices[first]->kind() == "ModelFragment";
   match.model_route = {nodes::Input(InputOptions{.payload_type = PayloadType::Tensor})};
   for (const std::size_t stage : found.stages) {
     match.model_route.insert(match.model_route.end(), q.queues[stage].begin(),
