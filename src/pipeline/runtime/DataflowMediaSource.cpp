@@ -3,6 +3,7 @@
 
 #include "pipeline/runtime/DataflowMediaSource.h"
 
+#include "builder/internal/ElementNames.h"
 #include "nodes/common/Queue.h"
 #include "nodes/common/internal/QueueOptionsAccess.h"
 #include "nodes/common/EncodedCapsFixup.h"
@@ -409,6 +410,13 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
       return decline("node " + text_of(*node),
                      "it is fed a USB camera's JPEG frames, which go on this backend to Outputs "
                      "or to a SimaDecode of type MJPEG (a Queue between them allowed)");
+    }
+    // Graph::load knows such a node by its GStreamer text alone. A source and a Queue say so below.
+    if (role != DataflowCameraNode::Source && role != DataflowCameraNode::Queue &&
+        dynamic_cast<const SerializedElementNames*>(node.get())) {
+      return decline("node " + text_of(*node),
+                     "it comes from a saved Graph, which keeps no options of a camera's nodes: "
+                     "build it in the program");
     }
     switch (role) {
     case DataflowCameraNode::Source: {

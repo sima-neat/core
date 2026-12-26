@@ -2109,6 +2109,19 @@ void file_rows() {
             "",
             "it comes from a saved Graph, which keeps no options of a source: build it in the "
             "program");
+    Graph decoder;
+    decoder.add(nodes::SimaDecode());
+    decoder.add(nodes::Output("frames"));
+    decoder.save(saved);
+    Graph units;
+    units.add(nodes::RTSPInput(camera().url()));
+    units.add(nodes::H264Depacketize());
+    Graph g;
+    g.connect(units, Graph::load(saved));
+    refused("shape: a loaded decoder behind a camera", std::move(g), error_codes::kOptionOutOfRange,
+            "",
+            "it comes from a saved Graph, which keeps no options of a camera's nodes: build it in "
+            "the program");
   }
 }
 
