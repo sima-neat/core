@@ -76,8 +76,9 @@ struct BoxDecodeOptionsInternal;
  * Detection-family output starts with a `BBOX` payload. Use `decode_bbox_tensor()`,
  * `decode_bbox()`, or `stages::BoxDecodeResults()` when you only need boxes. For task-specific
  * payloads, use `decode_pose()` to get boxes plus `[N, 17, 3]` keypoints, or
- * `decode_segmentation()` to get boxes plus masks. YOLO uses model-grid `[N, 160, 160]`
- * soft masks; Segment Anything uses original-size binary masks. See
+ * `decode_segmentation()` to get boxes plus masks. YOLO uses model-grid `[N, H, W]`
+ * soft masks (at the prototype size, such as `[N, 160, 160]` or `[N, 144, 192]`);
+ * Segment Anything uses original-size binary masks. See
  * `SegmentationDecodeTensors` for how the masks relate to the box coordinates.
  * `BoxDecodeType::YoloXSegPose` carries masks and keypoints in one payload; consume it with
  * `decode_segmentation_pose()` to get all three tensors at once. `decode_bbox()` still works on

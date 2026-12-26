@@ -66,8 +66,8 @@ opt.top_k = 100;
 | 検出 | `decode_bbox(...)` | `pyneat.decode_bbox(...)` | `[N, 6]` float32 boxes: `x1, y1, x2, y2, score, class_id` |
 | 回転物体検出 | `decode_obb(...)` | `pyneat.decode_obb(...)` | 所有権を持つジオメトリ `[N, 5]` float32（`cx, cy, width, height, angle_radians`）、スコア `[N]` float32、クラス ID `[N]` int32 |
 | ポーズ | `decode_pose(...)` | `pyneat.decode_pose(...)` | ボックス `[N, 6]` とキーポイント `[N, 17, 3]` float32: `x, y, visibility` |
-| YOLO セグメンテーション | `decode_segmentation(...)` | `pyneat.decode_segmentation(...)` | ボックス `[N, 6]` float32、モデルグリッド上のマスク `[N, 160, 160]` uint8 |
-| YOLOX セグメンテーション + ポーズ | `decode_segmentation_pose(...)` | `pyneat.decode_segmentation_pose(...)` | ボックス `[N, 6]` float32、モデルグリッド上のマスク `[N, 160, 160]` uint8、キーポイント `[N, 17, 3]` float32 |
+| YOLO セグメンテーション | `decode_segmentation(...)` | `pyneat.decode_segmentation(...)` | ボックス `[N, 6]` float32、モデルグリッド上のマスク `[N, H, W]` uint8（`[N, 160, 160]` や `[N, 144, 192]` など、マスクプロトタイプのサイズ） |
+| YOLOX セグメンテーション + ポーズ | `decode_segmentation_pose(...)` | `pyneat.decode_segmentation_pose(...)` | ボックス `[N, 6]` float32、モデルグリッド上のマスク `[N, H, W]` uint8（`[N, 160, 160]` や `[N, 144, 192]` など、マスクプロトタイプのサイズ）、キーポイント `[N, 17, 3]` float32 |
 | Segment Anything | `decode_segmentation(...)` | `pyneat.decode_segmentation(...)` | ボックス `[N, 6]` float32 と元画像サイズのマスク `[N, H, W]` uint8（プロンプトデコーダーでは N は 1） |
 | SuperPoint | `decode_superpoint(...)` | `pyneat.decode_superpoint(...)` | キーポイント `[N,2]`、スコア `[N]`、記述子 `[N,D]` |
 
@@ -415,7 +415,7 @@ offset  size  content
 
 ### セグメンテーション + ポーズの結合ペイロード
 
-`yolox-seg-pose` は、3 つの領域を含む単一のバッファーを出力します。すべての領域は同じスロット数 `top_k` に基づいて配置されます。
+`yolox-seg-pose` は単一のバッファーを出力します。マスクが 160×160 の場合、バージョン付きヘッダーはなく、カウントの後に 3 つの領域が続きます。すべての領域は同じスロット数 `top_k` に基づいて配置されます。
 
 | 領域 | オフセット | ストライド | 内容 |
 | --- | --- | --- | --- |
@@ -424,7 +424,9 @@ offset  size  content
 | マスク | `4 + 24*top_k` | `mask_w * mask_h` | `uint8`、スロットごとに 1 平面 |
 | ポーズ | `4 + (24 + mask_w*mask_h)*top_k` | 204 | 17 x `{uint32 x, uint32 y, float32 visibility}` |
 
-`decode_segmentation_pose(...)` でボックス、マスク、キーポイントを取得します。各テンソルの行 `i` は同じ検出を表します。マスクは [YOLO マスクを重ね合わせる](#overlay-yolo-masks)と同じ方法で配置します。ボックスのみが必要な場合は、`decode_bbox(...)` または `BoxDecodeResults(...)` を使用してください。
+それ以外のマスクサイズでは、バッファーは `pipeline/DetectionTypes.h` の [`SegmentationPoseHeaderV1`](/reference/cppapi/structs/simaai-neat-segmentationposeheaderv1)（マジック `MSP1`）で始まります。その後にボックス、キーポイント、マスクがこの順に続きます。各領域のオフセットとストライド、およびマスクのサイズはヘッダーから取得してください。
+
+どちらのレイアウトでも、`decode_segmentation_pose(...)` でボックス、マスク、キーポイントを取得できます。各テンソルの行 `i` は同じ検出を表します。マスクは [YOLO マスクを重ね合わせる](#overlay-yolo-masks)と同じ方法で配置します。ボックスのみが必要な場合は、`decode_bbox(...)` または `BoxDecodeResults(...)` を使用してください。
 
 複合デコーダーは従来の `BBOX` タグも受け付けます。マスクとポーズの同時描画はサポートされません。複合バッファを `poseyolo` に渡さないでください。このレンダラーはボックスの直後にキーポイントがあることを想定しますが、複合ペイロードではその位置にマスクが格納されます。
 
@@ -449,7 +451,11 @@ options.yolox_seg_pose.pose_classes = [0, 5]
 
 ### バージョン付きマスクペイロード {#versioned-masks-payload}
 
-Segment Anything は、先頭のカウントの代わりにバージョン付きヘッダーを使用します。マスクの寸法ではなく、ヘッダーでペイロードを識別してください。そのレイアウトは `pipeline/DetectionTypes.h` の [`SegmentationMasksHeaderV1`](/reference/cppapi/structs/simaai-neat-segmentationmasksheaderv1) で、ヘッダー、`RawBox` レコード、レコードごとに 1 つの `uint8` マスク（値は 0 または 255）の順に並びます。読み取りには `decode_segmentation` を使ってください。ボックスとマスクを返し、不正なヘッダーや範囲は拒否します。新しいテンソルには `BBOX_SEGMENTATION` タグが付きます。`decode_segmentation` と `decode_bbox` は、旧形式の `BBOX` テンソルもマスクヘッダーで識別します。`SimaRender` はこのペイロードを受け付けません。
+Segment Anything は、先頭のカウントの代わりに常にバージョン付きヘッダーを使用します。YOLO セグメンテーションも、マスクが 160×160 でない場合は同じヘッダーを使用します。マスクの寸法ではなく、ヘッダー（マジック `MAS1`）でペイロードを識別してください。そのレイアウトは `pipeline/DetectionTypes.h` の [`SegmentationMasksHeaderV1`](/reference/cppapi/structs/simaai-neat-segmentationmasksheaderv1) で、ヘッダー、`RawBox` レコード、レコードごとに 1 つの `uint8` マスクの順に並びます。読み取りには `decode_segmentation` を使ってください。ボックスとマスクを返し、不正なヘッダーや範囲は拒否します。新しいテンソルには `BBOX_SEGMENTATION` タグが付きます。`decode_segmentation` と `decode_bbox` は、旧形式の `BBOX` テンソルもマスクヘッダーで識別します。
+
+ヘッダーからはマスクの意味は分かりません。それを決めるのはデコードタイプです。YOLO マスクはモデルグリッド上にあり、0～255 の連続的な強度を持ちます。Segment Anything のマスクは元画像のサイズで、値は 0 または 255 です。
+
+`SimaRender` はバージョン付きペイロードを受け付けないため、YOLO マスクを描画できるのは 160×160 の場合だけです。
 
 ## `model.run` が生のヘッドを返す場合
 
@@ -613,8 +619,8 @@ seg = pyneat.decode_segmentation(outputs)[0]  # segmentation model: seg.boxes, s
 
 ### 複合 YOLOX 入力の受け入れ条件
 
-`YoloXSegPose` は BF16 と INT8 のヘッド、または連続ストレージか、正で重なりのないストライド付きストレージ（平面 CHW ビューを含む）に置かれたネイティブ FP32 ヘッドを受け付けます。FP32 のアドレスとストライドは 4 バイト境界に整列させる必要があります。チャネルブロック化された FP32 と UINT8 は拒否されます。損失を伴う暗黙の FP32 変換は追加されません。プロトタイプは独自の dtype とテンソル単位の INT8 量子化を持ちますが、各検出ヘッド内の役割間では dtype が一致している必要があります。Core は、最初のヘッドの dtype や量子化をすべてのポートに適用するのではなく、Kernels の受け入れ検証のためにポートごとの情報を保持します。3 つの検出レベルは両軸ともストライド 8、16、32 です。モデルの幅と高さは 32 の倍数である必要がありますが、同じ値である必要はありません。プロトタイプは 160×160×32 のままで、モデル寸法に合わせて暗黙にリサイズされることはありません。
-長方形のキャンバスでは、160×160 マスクグリッドの間隔が軸ごとに異なります。
+`YoloXSegPose` は BF16 と INT8 のヘッド、または連続ストレージか、正で重なりのないストライド付きストレージ（平面 CHW ビューを含む）に置かれたネイティブ FP32 ヘッドを受け付けます。FP32 のアドレスとストライドは 4 バイト境界に整列させる必要があります。チャネルブロック化された FP32 と UINT8 は拒否されます。損失を伴う暗黙の FP32 変換は追加されません。プロトタイプは独自の dtype とテンソル単位の INT8 量子化を持ちます。各検出ヘッド内では、ボックス、スコア、マスク係数の入力の dtype が一致している必要があります。キーポイント入力は、それらとは独立に INT8、BF16、FP32 のいずれかを使用できます。Core は、最初のヘッドの dtype や量子化をすべてのポートに適用するのではなく、Kernels の受け入れ検証のためにポートごとの情報を保持します。3 つの検出レベルは両軸ともストライド 8、16、32 です。モデルの幅と高さは 32 の倍数である必要がありますが、同じ値である必要はありません。プロトタイプは 32 チャネルで、モデルキャンバス全体を覆います。その高さと幅がマスクのサイズになります。たとえば、768×576（幅 × 高さ）のモデルでプロトタイプのストライドが 4 の場合、マスクは `[N, 144, 192]` です。
+グリッドとキャンバスの縦横比が異なる場合、マスクの間隔は軸ごとに異なります。
 
 中心からずれたパディングやクロップの座標には、前処理メタデータを使います。アフィン変換の方向は**モデル座標から元画像座標へ**です。この複合プロファイルでは、せん断、回転、および複数スロットの ROI リストはサポートされません。クロップには準備時に信頼できるアフィンメタデータが必要です。これは外部で前処理されたテンソルのデコーダー契約であり、`Model` の前処理でクロップを生成する新機能ではありません。キーポイントが 17 個未満のモデルでも、公開ワイヤ形式は固定の 17 スロットを使い、未使用スロットはゼロに設定されます。
 

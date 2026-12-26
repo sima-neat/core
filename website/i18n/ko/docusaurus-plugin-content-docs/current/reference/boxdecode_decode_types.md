@@ -78,8 +78,8 @@ opt.top_k = 100;
 | 감지 | `decode_bbox(...)` | `pyneat.decode_bbox(...)` | `[N, 6]` float32 박스: `x1, y1, x2, y2, score, class_id` |
 | 회전 객체 감지 | `decode_obb(...)` | `pyneat.decode_obb(...)` | 소유권이 있는 기하 정보 `[N, 5]` float32 (`cx, cy, width, height, angle_radians`), 점수 `[N]` float32, 클래스 ID `[N]` int32 |
 | 자세 | `decode_pose(...)` | `pyneat.decode_pose(...)` | 박스 `[N, 6]` 및 키포인트 `[N, 17, 3]` float32: `x, y, visibility` |
-| YOLO 분할 | `decode_segmentation(...)` | `pyneat.decode_segmentation(...)` | 박스 `[N, 6]` float32 및 모델 격자의 마스크 `[N, 160, 160]` uint8 |
-| YOLOX 분할 + 포즈 | `decode_segmentation_pose(...)` | `pyneat.decode_segmentation_pose(...)` | 박스 `[N, 6]` float32, 모델 격자의 마스크 `[N, 160, 160]` uint8, 키포인트 `[N, 17, 3]` float32 |
+| YOLO 분할 | `decode_segmentation(...)` | `pyneat.decode_segmentation(...)` | 박스 `[N, 6]` float32 및 모델 격자의 마스크 `[N, H, W]` uint8(`[N, 160, 160]` 또는 `[N, 144, 192]`와 같은 마스크 프로토타입 크기) |
+| YOLOX 분할 + 포즈 | `decode_segmentation_pose(...)` | `pyneat.decode_segmentation_pose(...)` | 박스 `[N, 6]` float32, 모델 격자의 마스크 `[N, H, W]` uint8(`[N, 160, 160]` 또는 `[N, 144, 192]`와 같은 마스크 프로토타입 크기), 키포인트 `[N, 17, 3]` float32 |
 | Segment Anything | `decode_segmentation(...)` | `pyneat.decode_segmentation(...)` | 박스 `[N, 6]` float32와 원본 이미지 크기의 마스크 `[N, H, W]` uint8(프롬프트 디코더에서는 N이 1) |
 | SuperPoint | `decode_superpoint(...)` | `pyneat.decode_superpoint(...)` | 키포인트 `[N,2]`, 점수 `[N]`, 디스크립터 `[N,D]` |
 
@@ -427,7 +427,7 @@ offset  size  content
 
 ### 분할 + 포즈 결합 페이로드
 
-`yolox-seg-pose`는 세 영역을 담은 단일 버퍼를 출력합니다. 모든 영역은 동일한 슬롯 수 `top_k`를 기준으로 배치됩니다.
+`yolox-seg-pose`는 단일 버퍼를 출력합니다. 마스크가 160×160이면 버전이 지정된 헤더가 없으며 개수 뒤에 세 영역이 이어집니다. 모든 영역은 동일한 슬롯 수 `top_k`를 기준으로 배치됩니다.
 
 | 영역 | 오프셋 | 스트라이드 | 내용 |
 | --- | --- | --- | --- |
@@ -436,7 +436,9 @@ offset  size  content
 | 마스크 | `4 + 24*top_k` | `mask_w * mask_h` | `uint8`, 슬롯당 평면 하나 |
 | 포즈 | `4 + (24 + mask_w*mask_h)*top_k` | 204 | 17 x `{uint32 x, uint32 y, float32 visibility}` |
 
-`decode_segmentation_pose(...)`로 박스, 마스크, 키포인트를 가져옵니다. 각 텐서의 행 `i`는 동일한 검출을 나타냅니다. 마스크는 [YOLO 마스크 겹쳐 표시하기](#overlay-yolo-masks)와 같은 방법으로 배치하십시오. 박스만 필요하면 `decode_bbox(...)` 또는 `BoxDecodeResults(...)`를 사용하십시오.
+마스크 크기가 이와 다르면 버퍼는 `pipeline/DetectionTypes.h`의 [`SegmentationPoseHeaderV1`](/reference/cppapi/structs/simaai-neat-segmentationposeheaderv1)(매직 `MSP1`)로 시작합니다. 그 뒤에 박스, 키포인트, 마스크가 순서대로 이어집니다. 각 영역의 오프셋과 스트라이드, 마스크 크기는 헤더에서 읽으십시오.
+
+두 레이아웃 모두 `decode_segmentation_pose(...)`로 박스, 마스크, 키포인트를 가져옵니다. 각 텐서의 행 `i`는 동일한 검출을 나타냅니다. 마스크는 [YOLO 마스크 겹쳐 표시하기](#overlay-yolo-masks)와 같은 방법으로 배치하십시오. 박스만 필요하면 `decode_bbox(...)` 또는 `BoxDecodeResults(...)`를 사용하십시오.
 
 결합 디코더는 레거시 `BBOX` 태그도 허용합니다. 마스크와 포즈의 동시 렌더링은
 지원하지 않습니다. 결합 버퍼를 `poseyolo`에 전달하지 마세요. 해당 렌더러는 박스
@@ -463,7 +465,11 @@ options.yolox_seg_pose.pose_classes = [0, 5]
 
 ### 버전이 지정된 마스크 페이로드 {#versioned-masks-payload}
 
-Segment Anything은 선두의 개수 대신 버전이 지정된 헤더를 사용합니다. 마스크 크기가 아니라 헤더로 페이로드를 식별하십시오. 레이아웃은 `pipeline/DetectionTypes.h`의 [`SegmentationMasksHeaderV1`](/reference/cppapi/structs/simaai-neat-segmentationmasksheaderv1)이며, 헤더 뒤에 `RawBox` 레코드가 오고, 그 뒤에 레코드마다 하나의 `uint8` 마스크(값 0 또는 255)가 옵니다. `decode_segmentation`으로 읽으세요. 이 함수는 박스와 마스크를 반환하고 잘못된 헤더나 범위는 거부합니다. 새 텐서에는 `BBOX_SEGMENTATION` 태그가 붙습니다. `decode_segmentation`과 `decode_bbox`는 마스크 헤더를 통해 이전 형식의 `BBOX` 텐서도 식별합니다. `SimaRender`는 이 페이로드를 받지 않습니다.
+Segment Anything은 선두의 개수 대신 항상 버전이 지정된 헤더를 사용합니다. YOLO 분할도 마스크가 160×160이 아니면 같은 헤더를 사용합니다. 마스크 크기가 아니라 헤더(매직 `MAS1`)로 페이로드를 식별하십시오. 레이아웃은 `pipeline/DetectionTypes.h`의 [`SegmentationMasksHeaderV1`](/reference/cppapi/structs/simaai-neat-segmentationmasksheaderv1)이며, 헤더 뒤에 `RawBox` 레코드가 오고, 그 뒤에 레코드마다 하나의 `uint8` 마스크가 옵니다. `decode_segmentation`으로 읽으세요. 이 함수는 박스와 마스크를 반환하고 잘못된 헤더나 범위는 거부합니다. 새 텐서에는 `BBOX_SEGMENTATION` 태그가 붙습니다. `decode_segmentation`과 `decode_bbox`는 마스크 헤더를 통해 이전 형식의 `BBOX` 텐서도 식별합니다.
+
+마스크의 의미는 헤더가 아니라 디코드 유형이 결정합니다. YOLO 마스크는 모델 격자에 있으며 0~255의 연속적인 강도 값을 가집니다. Segment Anything 마스크는 원본 이미지 크기이며 값은 0 또는 255입니다.
+
+`SimaRender`는 버전이 지정된 페이로드를 받지 않으므로 YOLO 마스크는 160×160일 때만 그립니다.
 
 ## `model.run`이 원본 헤더를 반환할 때
 
@@ -645,12 +651,14 @@ seg = pyneat.decode_segmentation(outputs)[0]  # segmentation model: seg.boxes, s
 저장소(평면 CHW 뷰 포함)의 네이티브 FP32 헤드를 허용합니다. FP32 주소와 스트라이드는
 4바이트 정렬이어야 하며, 채널 블록 FP32와 UINT8은 거부합니다. 암묵적인 손실 FP32
 변환은 추가하지 않습니다. 프로토타입에는 자체 dtype과 텐서별 INT8 양자화가 있습니다.
-각 감지 헤드의 역할 간 dtype은 여전히 일치해야 합니다. Core는 첫 헤드의 dtype이나
+각 감지 헤드에서 박스, 점수, 마스크 계수 입력의 dtype은 일치해야 합니다. 키포인트 입력은
+이와 별개로 INT8, BF16 또는 FP32를 사용할 수 있습니다. Core는 첫 헤드의 dtype이나
 양자화를 모든 포트에 적용하지 않고 포트별 정보를 보존하여 Kernels 허용 검사에 전달합니다.
 세 감지 수준의 스트라이드는 두 축 모두 8, 16, 32입니다. 모델 너비와 높이는 32의
-배수여야 하지만 같을 필요는 없습니다. 프로토타입은 160×160×32로 유지되며 모델
-크기에 맞춰 조용히 리사이즈되지 않습니다.
-직사각형 캔버스에서는 160×160 마스크 격자의 간격이 축마다 다릅니다.
+배수여야 하지만 같을 필요는 없습니다. 프로토타입은 32채널이며 모델
+캔버스 전체를 덮습니다. 프로토타입의 높이와 너비가 마스크 크기를 결정합니다. 예를 들어
+768×576(너비 × 높이) 모델에서 프로토타입의 스트라이드가 4이면 마스크는 `[N, 144, 192]`입니다.
+격자와 캔버스의 가로세로 비율이 다르면 마스크 간격이 축마다 다릅니다.
 
 중심에서 벗어난 패딩이나 자르기 좌표에는 전처리 메타데이터를 사용합니다. 아핀은
 **모델에서 원본으로** 좌표를 매핑합니다. 이 결합 프로파일은 전단, 회전 및 슬롯이 둘 이상인 ROI 목록을

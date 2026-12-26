@@ -76,8 +76,8 @@ opt.top_k = 100;
 | 偵測 | `decode_bbox(...)` | `pyneat.decode_bbox(...)` | `[N, 6]` float32 框：`x1, y1, x2, y2, score, class_id` |
 | 旋轉物件偵測 | `decode_obb(...)` | `pyneat.decode_obb(...)` | 具有自身儲存空間的幾何資料 `[N, 5]` float32（`cx, cy, width, height, angle_radians`）、分數 `[N]` float32、類別 ID `[N]` int32 |
 | 姿勢 | `decode_pose(...)` | `pyneat.decode_pose(...)` | 方框 `[N, 6]` 和關鍵點 `[N, 17, 3]` float32：`x, y, visibility` |
-| YOLO 分割 | `decode_segmentation(...)` | `pyneat.decode_segmentation(...)` | 邊界框 `[N, 6]` float32，以及模型網格上的遮罩 `[N, 160, 160]` uint8 |
-| YOLOX 分割 + 姿態 | `decode_segmentation_pose(...)` | `pyneat.decode_segmentation_pose(...)` | 邊界框 `[N, 6]` float32、模型網格上的遮罩 `[N, 160, 160]` uint8、關鍵點 `[N, 17, 3]` float32 |
+| YOLO 分割 | `decode_segmentation(...)` | `pyneat.decode_segmentation(...)` | 邊界框 `[N, 6]` float32，以及模型網格上的遮罩 `[N, H, W]` uint8（採用遮罩原型的大小，例如 `[N, 160, 160]` 或 `[N, 144, 192]`） |
+| YOLOX 分割 + 姿態 | `decode_segmentation_pose(...)` | `pyneat.decode_segmentation_pose(...)` | 邊界框 `[N, 6]` float32、模型網格上的遮罩 `[N, H, W]` uint8（採用遮罩原型的大小，例如 `[N, 160, 160]` 或 `[N, 144, 192]`）、關鍵點 `[N, 17, 3]` float32 |
 | Segment Anything | `decode_segmentation(...)` | `pyneat.decode_segmentation(...)` | 邊界框 `[N, 6]` float32，以及原始影像大小的遮罩 `[N, H, W]` uint8；提示解碼器的 N 為 1 |
 | SuperPoint | `decode_superpoint(...)` | `pyneat.decode_superpoint(...)` | 關鍵點 `[N,2]`，分數 `[N]`，描述子 `[N,D]` |
 
@@ -427,7 +427,7 @@ offset  size  content
 
 ### 分割 + 姿態的組合酬載
 
-`yolox-seg-pose` 輸出單一緩衝區，其中包含三個區域。所有區域均依相同的槽位數 `top_k` 配置：
+`yolox-seg-pose` 輸出單一緩衝區。遮罩為 160×160 時，緩衝區沒有版本化標頭，計數之後是三個區域。所有區域均依相同的槽位數 `top_k` 配置：
 
 | 區域 | 偏移量 | 步幅 | 內容 |
 | --- | --- | --- | --- |
@@ -436,7 +436,9 @@ offset  size  content
 | 遮罩 | `4 + 24*top_k` | `mask_w * mask_h` | `uint8`，每個槽位一個平面 |
 | 姿態 | `4 + (24 + mask_w*mask_h)*top_k` | 204 | 17 x `{uint32 x, uint32 y, float32 visibility}` |
 
-使用 `decode_segmentation_pose(...)` 取得邊界框、遮罩及關鍵點。各張量的第 `i` 列代表同一次偵測。請依照[疊加 YOLO 遮罩](#overlay-yolo-masks)放置遮罩。若只需邊界框，請使用 `decode_bbox(...)` 或 `BoxDecodeResults(...)`。
+若遮罩為其他大小，緩衝區會以 `pipeline/DetectionTypes.h` 中的 [`SegmentationPoseHeaderV1`](/reference/cppapi/structs/simaai-neat-segmentationposeheaderv1)（魔術值 `MSP1`）開頭，之後依序為邊界框、關鍵點與遮罩。請從標頭讀取各區域的偏移量、步幅以及遮罩大小。
+
+這兩種配置都可使用 `decode_segmentation_pose(...)` 取得邊界框、遮罩及關鍵點。各張量的第 `i` 列代表同一次偵測。請依照[疊加 YOLO 遮罩](#overlay-yolo-masks)放置遮罩。若只需邊界框，請使用 `decode_bbox(...)` 或 `BoxDecodeResults(...)`。
 
 組合解碼器也接受舊式 `BBOX` 標籤。不支援同時繪製遮罩與姿態。
 不要將組合緩衝區傳給 `poseyolo`：該繪製器預期方框後緊接關鍵點，
@@ -463,7 +465,11 @@ options.yolox_seg_pose.pose_classes = [0, 5]
 
 ### 版本化遮罩酬載 {#versioned-masks-payload}
 
-Segment Anything 使用版本化標頭，而不是開頭的計數。請以標頭而非遮罩尺寸識別酬載。其配置定義於 `pipeline/DetectionTypes.h` 中的 [`SegmentationMasksHeaderV1`](/reference/cppapi/structs/simaai-neat-segmentationmasksheaderv1)：先是標頭，接著是 `RawBox` 記錄，然後每筆記錄一個 `uint8` 遮罩，值為 0 或 255。請使用 `decode_segmentation` 讀取，它會傳回邊界框與遮罩，並拒絕格式錯誤的標頭或範圍。新產生的張量帶有 `BBOX_SEGMENTATION` 標籤。`decode_segmentation` 和 `decode_bbox` 也能透過遮罩標頭辨識帶有 `BBOX` 標籤的舊版張量。`SimaRender` 不接受此酬載。
+Segment Anything 一律使用版本化標頭，而不是開頭的計數。YOLO 分割的遮罩不是 160×160 時，也使用相同的標頭。請以標頭（魔術值 `MAS1`）而非遮罩尺寸識別酬載。其配置定義於 `pipeline/DetectionTypes.h` 中的 [`SegmentationMasksHeaderV1`](/reference/cppapi/structs/simaai-neat-segmentationmasksheaderv1)：先是標頭，接著是 `RawBox` 記錄，然後每筆記錄一個 `uint8` 遮罩。請使用 `decode_segmentation` 讀取，它會傳回邊界框與遮罩，並拒絕格式錯誤的標頭或範圍。新產生的張量帶有 `BBOX_SEGMENTATION` 標籤。`decode_segmentation` 和 `decode_bbox` 也能透過遮罩標頭辨識帶有 `BBOX` 標籤的舊版張量。
+
+標頭不會說明遮罩的意義；這取決於解碼類型。YOLO 遮罩位於模型網格上，值為 0 到 255 的連續強度。Segment Anything 遮罩為原始影像大小，值為 0 或 255。
+
+`SimaRender` 不接受版本化酬載，因此只有在 YOLO 遮罩為 160×160 時才會繪製。
 
 ## 當 `model.run` 傳回原始的標題時
 
@@ -636,12 +642,13 @@ seg = pyneat.decode_segmentation(outputs)[0]  # segmentation model: seg.boxes, s
 `YoloXSegPose` 接受 BF16 與 INT8 輸出頭，或儲存在連續或正值、不重疊步幅空間中的
 原生 FP32 輸出頭（包括平面式 CHW 檢視）。FP32 位址與步幅必須四位元組對齊；
 不接受通道分塊 FP32 與 UINT8。不會加入隱含、有損的 FP32 轉換。
-原型具有自己的 dtype 與逐張量 INT8 量化；每個偵測輸出頭的角色仍須採用一致 dtype。
+原型具有自己的 dtype 與逐張量 INT8 量化；在每個偵測輸出頭中，邊界框、分數與遮罩係數輸入
+的 dtype 必須一致；關鍵點輸入則可獨立採用 INT8、BF16 或 FP32。
 Core 保留這些逐埠資訊供 Kernels 准入使用，而不會將第一個輸出頭的 dtype 或量化
 套用到所有埠。三個偵測層級在兩軸的步幅分別為 8、16 與 32。
-模型寬度與高度必須是 32 的倍數，但不必相等。原型維持 160×160×32，
-不會隨模型尺寸暗中調整大小。
-長方形畫布上的 160×160 遮罩網格在兩個軸上有不同間距。
+模型寬度與高度必須是 32 的倍數，但不必相等。原型有 32 個通道，
+並涵蓋整個模型畫布。其高度與寬度決定遮罩大小：768×576（寬 × 高）的模型搭配步幅為 4 的原型時，
+遮罩為 `[N, 144, 192]`。若網格與畫布的長寬比不同，遮罩在兩個軸上的間距也會不同。
 
 偏心填補或裁切座標請使用前處理中繼資料。仿射轉換將**模型映射到原始**座標；
 此組合設定不支援剪切、旋轉，以及含多個槽位的 ROI 清單。裁切在準備階段需要權威性的仿射中繼資料。

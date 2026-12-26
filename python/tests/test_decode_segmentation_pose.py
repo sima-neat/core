@@ -141,3 +141,54 @@ def test_positional_one_to_one():
   assert len(results) == 2
   assert results[0].boxes.to_numpy().shape[0] == 1
   assert results[1].boxes.to_numpy().shape[0] == 2
+
+
+def _align16(value: int) -> int:
+  return (value + 15) // 16 * 16
+
+
+def _payload_v1(count: int, capacity: int, height: int, width: int) -> bytes:
+  """Build a versioned ("MSP1") payload: header, boxes, keypoints, then masks."""
+  poses_offset = _align16(64 + capacity * BOX_BYTES)
+  masks_offset = _align16(poses_offset + capacity * POSE_BYTES)
+  stride = height * width
+  out = bytearray(struct.pack("<4sHH14I", b"MSP1", 1, 64, masks_offset + capacity * stride, count,
+                              capacity, height, width, POSE_POINTS, 64, BOX_BYTES, poses_offset,
+                              POSE_BYTES, masks_offset, stride, 0, 0))
+  assert len(out) == 64
+  for slot in range(capacity):
+    out += struct.pack("<iiiifi", 100 + slot, 200 + slot, 30, 40, 0.5, 7 + slot)
+  out += bytes(poses_offset - len(out))
+  for slot in range(capacity):
+    for point in range(POSE_POINTS):
+      out += struct.pack("<IIf", 1000 * (slot + 1) + point, 2000 * (slot + 1) + point,
+                         0.01 * (point + 1))
+  out += bytes(masks_offset - len(out))
+  for slot in range(capacity):
+    out += bytes([slot + 1]) * stride
+  return bytes(out)
+
+
+def test_versioned_payload_keeps_its_mask_size():
+  payload = _payload_v1(2, 3, 144, 192)
+  result = _decode(payload)
+  legacy = _decode(_payload(2, 3))
+  masks = result.masks.to_numpy()
+
+  assert masks.shape == (2, 144, 192)
+  assert masks.dtype == np.uint8
+  assert np.all(masks[0] == 1)
+  assert np.all(masks[1] == 2)
+  np.testing.assert_array_equal(result.boxes.to_numpy(), legacy.boxes.to_numpy())
+  np.testing.assert_array_equal(result.keypoints.to_numpy(), legacy.keypoints.to_numpy())
+  np.testing.assert_array_equal(
+      pyneat.decode_bbox([_tensor(payload)])[0].to_numpy(), legacy.boxes.to_numpy())
+
+
+def test_versioned_payload_rejects_bad_extent_and_other_decoders():
+  payload = _payload_v1(1, 1, 144, 192)
+  with pytest.raises(ValueError, match="masks-pose V1"):
+    _decode(payload[:-1])
+  for decode in (pyneat.decode_pose, pyneat.decode_segmentation):
+    with pytest.raises(RuntimeError, match="decode_segmentation_pose"):
+      decode([_tensor(payload)])

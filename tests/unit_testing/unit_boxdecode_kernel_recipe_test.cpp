@@ -1203,6 +1203,51 @@ void combined_task() {
           "native C-block combined reader introduced source copies");
 }
 
+// A 768x576 canvas has 144x192 mask prototypes. The masks keep that extent and are
+// written in place after a versioned prefix.
+void dynamic_mask_extent() {
+  constexpr std::size_t capacity = 4, mask_bytes = capacity * 144 * 192;
+  constexpr std::size_t records_end = 64 + capacity * 24;
+  for (const auto type :
+       {BoxDecodeType::YoloXSegPose, BoxDecodeType::YoloV8Seg, BoxDecodeType::YoloV26Seg}) {
+    const bool seg_pose = type == BoxDecodeType::YoloXSegPose;
+    auto s = source(type);
+    for (const int stride : {8, 16, 32}) {
+      const int h = 576 / stride, w = 768 / stride;
+      input(s, h, w, type == BoxDecodeType::YoloV8Seg ? 64 : 4);
+      input(s, h, w, seg_pose ? 3 : 2);
+      input(s, h, w, 32);
+      if (seg_pose)
+        input(s, h, w, 39);
+    }
+    input(s, 144, 192, 32);
+    const auto r = check(s, {768, 576, 768, 576, ResizeMode::Letterbox});
+    const auto& members = r.compiled.recipe->members;
+    const auto& decode = members[r.decode_member];
+    const auto& publish = members.back();
+    const std::size_t prefix = seg_pose ? (records_end + capacity * 204 + 15) / 16 * 16
+                                        : (48 + capacity * 24 + 15) / 16 * 16;
+    const auto numerical = inspect(decode.executable);
+    require(numerical.outputs()[4].shape == std::vector<std::int64_t>({4, 144, 192}) &&
+                numerical.output_requirements()[4].storage_bytes == mask_bytes,
+            "mask output must follow the prototype extent");
+    require(decode.outputs[4].tensor == 0 && decode.outputs[4].byte_offset == prefix &&
+                decode.outputs[4].source == gs::TensorStagePortSource::Output,
+            "masks must be written in place after the versioned prefix");
+    require(inspect(publish.executable).inputs().size() == (seg_pose ? 5U : 4U) &&
+                publish.inputs.size() == (seg_pose ? 5U : 4U) &&
+                r.compiled.recipe->private_outputs.size() == (seg_pose ? 5U : 4U),
+            "versioned publication must not borrow or copy the masks");
+    if (seg_pose)
+      require(publish.inputs[4].tensor == decode.outputs[5].tensor,
+              "versioned publication must read the keypoint output");
+    const auto& wire = r.compiled.runtime_contract.logical_outputs.front();
+    require(wire.size_bytes == prefix + mask_bytes &&
+                wire.publication_relation == PublicationViewRelation::PackedStorage,
+            "versioned wire extent or packed authority mismatch");
+  }
+}
+
 // A real host allocation adapter, not a numerical mock. Runner executes the
 // canonical checked kernel and Core publication using ordinary retained leases.
 struct HostStorage final {
@@ -2082,6 +2127,141 @@ void combined_execution(bool planar, int ingress_route = 0, bool gaps = false) {
                   "combined pose padding/tail was not cleared");
       }
     }
+  }
+}
+
+// Runs a 768x576 seg-pose recipe end to end: the kernel writes 144x192 masks directly into the
+// MSP1 wire, the publication adds the prefix, and the public decoder reads the result.
+void dynamic_mask_execution() {
+  constexpr std::size_t capacity = 4, mask_h = 144, mask_w = 192;
+  constexpr std::size_t mask_plane = mask_h * mask_w, mask_bytes = capacity * mask_plane;
+  const auto sigmoid = [](float x) { return 1.f / (1.f + std::exp(-x)); };
+  auto s = source(BoxDecodeType::YoloXSegPose, 2);
+  for (const int stride : {8, 16, 32})
+    for (const int channels : {4, 3, 32, 3})
+      input(s, 576 / stride, 768 / stride, channels, "FP32");
+  input(s, mask_h, mask_w, 32, "FP32");
+  const auto recipe = check(s, {768, 576, 768, 576, ResizeMode::Letterbox});
+  const auto& members = recipe.compiled.recipe->members;
+  require(members.size() == 2, "dynamic mask execution gained an adapter or staging copy");
+  const auto numerical = inspect(members[0].executable);
+  const auto mask_offset = members[0].outputs[4].byte_offset;
+  const auto wire_bytes = recipe.compiled.runtime_contract.logical_outputs.front().size_bytes;
+  require(mask_offset + mask_bytes == wire_bytes, "masks must fill the end of the MSP1 wire");
+
+  std::vector<std::shared_ptr<HostStorage>> inputs, results;
+  std::vector<c::ConstBytes> in, prefix_inputs;
+  std::vector<c::MutableBytes> out;
+  for (const auto requirement : numerical.input_requirements()) {
+    inputs.push_back(std::make_shared<HostStorage>(requirement.storage_bytes));
+    in.push_back(
+        {static_cast<const std::byte*>(inputs.back()->memory.get()), requirement.storage_bytes});
+  }
+  auto storage = make_cpu_owned_storage(wire_bytes);
+  {
+    auto wire = storage->map(MapMode::Write);
+    auto* bytes = static_cast<std::byte*>(wire.data);
+    std::memset(bytes, 0xa5, wire_bytes);
+    for (std::size_t i = 0; i < 6; ++i) {
+      if (i == 4) {
+        out.push_back({bytes + mask_offset, mask_bytes});
+        continue;
+      }
+      const auto size = numerical.output_requirements()[i].storage_bytes;
+      results.push_back(std::make_shared<HostStorage>(size));
+      out.push_back({static_cast<std::byte*>(results.back()->memory.get()), size});
+      prefix_inputs.push_back({out.back().data, size});
+    }
+    const std::array<c::MutableBytes, 1> prefix{{{bytes, mask_offset}}};
+
+    // Stride-8 cells. The first box maps past mask column 160, so a fixed 160x160 grid fails.
+    struct Cell {
+      int x, y, class_id;
+      float class_logit, coefficient;
+    };
+    constexpr Cell cells[]{{90, 10, 1, 3.f, 2.f}, {10, 60, 0, 2.f, 1.f}};
+    for (const std::size_t port : {1U, 5U, 9U})
+      for (std::size_t i = 0; i < inputs[port]->size / 4; ++i)
+        inputs[port]->set_float(i, -8.f);
+    for (std::size_t pixel = 0; pixel < mask_plane; ++pixel)
+      inputs[12]->set_float(pixel * 32, 1.f);
+    for (const auto& cell : cells) {
+      const std::size_t index = cell.y * 96 + cell.x;
+      inputs[1]->set_float(index * 3, 2.f);
+      inputs[1]->set_float(index * 3 + 1 + cell.class_id, cell.class_logit);
+      inputs[2]->set_float(index * 32, cell.coefficient);
+      inputs[3]->set_float(index * 3, .25f);
+      inputs[3]->set_float(index * 3 + 1, .5f);
+      inputs[3]->set_float(index * 3 + 2, 2.f);
+    }
+
+    const auto take = []<class T>(c::Result<T> result) -> T {
+      if (const auto* error = std::get_if<c::Error>(&result))
+        throw std::runtime_error(error->field + ": " + error->message);
+      return std::get<T>(std::move(result));
+    };
+    test::OperationProbe decoder, publisher;
+    require(!decoder.prepare(members[0].executable) && !publisher.prepare(members[1].executable),
+            "dynamic mask operations did not prepare");
+    auto decoding = take(decoder.bind_host(decoder.operation(), in, out));
+    auto publishing = take(publisher.bind_host(publisher.operation(), prefix_inputs, prefix));
+    const auto decoded = decoder.submit(decoding);
+    require(!publisher.submit(publishing, {&decoded, 1}).wait(), "dynamic mask execution failed");
+    require(std::all_of(bytes + mask_offset + 2 * mask_plane, bytes + wire_bytes,
+                        [](std::byte value) { return value == std::byte{0}; }),
+            "unused dynamic mask slots were not cleared");
+  }
+
+  Tensor wire;
+  wire.storage = storage;
+  wire.dtype = TensorDType::UInt8;
+  wire.layout = TensorLayout::Unknown;
+  wire.shape = {static_cast<std::int64_t>(wire_bytes)};
+  wire.device = {DeviceType::CPU, 0};
+  wire.read_only = true;
+  tag_detection_format(wire, recipe.compiled.recipe->output_format);
+  const auto result = decode_segmentation_pose_tensor(wire, 0, 0, 0, true);
+  require(result.boxes.shape == std::vector<std::int64_t>({2, 6}) &&
+              result.masks.shape == std::vector<std::int64_t>({2, 144, 192}) &&
+              result.keypoints.shape == std::vector<std::int64_t>({2, 17, 3}),
+          "decoded dynamic mask shapes mismatch");
+  const auto floats = [](const Tensor& tensor) {
+    const auto bytes = tensor.copy_payload_bytes();
+    std::vector<float> values(bytes.size() / sizeof(float));
+    std::memcpy(values.data(), bytes.data(), bytes.size());
+    return values;
+  };
+  const auto near = [](const std::vector<float>& actual, std::size_t at,
+                       std::initializer_list<float> expected) {
+    return std::equal(expected.begin(), expected.end(), actual.begin() + at,
+                      [](float a, float b) { return std::abs(a - b) < 1e-5f; });
+  };
+  const auto boxes = floats(result.boxes), keypoints = floats(result.keypoints);
+  const auto masks = result.masks.copy_payload_bytes();
+  // An 8x8 box centered on (8x, 8y) covers mask cells [2x-1, 2x+1) by [2y-1, 2y+1).
+  struct Expected {
+    float x1, y1, x2, y2, score, class_id, keypoint_x, keypoint_y;
+    std::size_t mask_x, mask_y;
+    std::uint8_t mask;
+  };
+  const Expected expected[]{{716, 76, 724, 84, sigmoid(2.f) * sigmoid(3.f), 1, 724, 88, 179, 19,
+                             std::uint8_t(sigmoid(2.f) * 255.f)},
+                            {76, 476, 84, 484, sigmoid(2.f) * sigmoid(2.f), 0, 84, 488, 19, 119,
+                             std::uint8_t(sigmoid(1.f) * 255.f)}};
+  for (std::size_t row = 0; row < 2; ++row) {
+    const auto& e = expected[row];
+    require(near(boxes, row * 6, {e.x1, e.y1, e.x2, e.y2, e.score, e.class_id}),
+            "dynamic mask box, score or class mismatch");
+    require(near(keypoints, row * 51, {e.keypoint_x, e.keypoint_y, sigmoid(2.f)}) &&
+                std::all_of(keypoints.begin() + row * 51 + 3, keypoints.begin() + (row + 1) * 51,
+                            [](float value) { return value == 0.f; }),
+            "dynamic mask keypoint or unused keypoint slot mismatch");
+    for (std::size_t y = 0; y < mask_h; ++y)
+      for (std::size_t x = 0; x < mask_w; ++x) {
+        const bool inside = x >= e.mask_x && x < e.mask_x + 2 && y >= e.mask_y && y < e.mask_y + 2;
+        require(masks[row * mask_plane + y * mask_w + x] == (inside ? e.mask : 0),
+                "dynamic mask pixel mismatch");
+      }
   }
 }
 
@@ -3310,6 +3490,11 @@ int main(int argc, char** argv) {
       std::cout << "YOLO26_DIRECT_MASK_PROJECTION_HOST_OPERATIONS_PASS\n";
       return 0;
     }
+    if (argc == 2 && std::string(argv[1]) == "--dynamic-mask-extent") {
+      dynamic_mask_extent();
+      std::cout << "DYNAMIC_MASK_EXTENT_PASS_NO_EXECUTION\n";
+      return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--sam-core-contract") {
       sam_core_contract();
       sam_requires_input_geometry();
@@ -3376,6 +3561,7 @@ int main(int argc, char** argv) {
     roi_affine_geometry();
     yolo26_seg_identity_resize_contract();
     yolo26_direct_mask_projection();
+    dynamic_mask_extent();
     combined_task();
     combined_execution(false);
     combined_execution(true);
@@ -3383,6 +3569,7 @@ int main(int argc, char** argv) {
       combined_execution(true, route);
       combined_execution(false, route, true);
     }
+    dynamic_mask_execution();
     normalization();
     superpoint();
     output_capacity();
