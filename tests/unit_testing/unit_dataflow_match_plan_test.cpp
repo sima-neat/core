@@ -14,6 +14,7 @@
 #include "nodes/groups/RtspEncodedInput.h"
 #include "nodes/io/CameraInput.h"
 #include "nodes/io/Input.h"
+#include "nodes/sima/ImageTransform.h"
 #include "nodes/sima/Preproc.h"
 #include "nodes/sima/SimaArgMax.h"
 #include "nodes/sima/SimaPillarScatter.h"
@@ -273,6 +274,150 @@ void combine_node_rows() {
   add_line(app, "a_", points({16, 4}));
   add_line(app, "b_", points({}));
   require(plan(app).matched.size() == 2U, "two lines");
+}
+
+// A match by capture time in front of processing Nodes, one line and nothing beside it. What a
+// refusal says to do is planned as well.
+void time_node_rows() {
+  const auto declared = [](const std::string& name, std::vector<std::int64_t> shape,
+                           TensorDType dtype) {
+    InputOptions of;
+    of.payload_type = PayloadType::Tensor;
+    of.shape = std::move(shape);
+    of.dtype = dtype;
+    return nodes::Input(name, of);
+  };
+  const auto scatter = [] {
+    SimaPillarScatterOptions of;
+    of.rows = 4;
+    of.columns = 6;
+    return nodes::SimaPillarScatter(of);
+  };
+  const OutputOptions within{.match_within = 20ms, .reuse_last = {}};
+  const auto pairs_of = [&](const std::map<std::string, std::chrono::milliseconds>& reuse) {
+    return nodes::Output("pairs", {.match_within = 20ms, .reuse_last = reuse});
+  };
+  // `features` and two Inputs into `pairs`.
+  const auto features = declared("features", {5, 16}, TensorDType::Int8);
+  const auto connect = [&](Graph& app, const std::shared_ptr<Node>& first,
+                           const std::shared_ptr<Node>& pairs) {
+    app.connect(first, pairs)
+        .connect(declared("xy", {5, 2}, TensorDType::Int32), pairs)
+        .connect(declared("count", {1}, TensorDType::Int32), pairs);
+  };
+  const auto match_of = [](const runtime::DataflowRunConfig& config) -> const auto& {
+    require(config.matched.size() == 1U && config.matched[0].matches.size() == 1U, "one match");
+    return config.matched[0].matches[0];
+  };
+
+  // The k-th branch that is connected is the Node's k-th input. First in the match is the one that
+  // gives a result its identity: the first that is not in reuse_last.
+  for (const auto& [reuse, expected, items] :
+       {std::tuple(std::map<std::string, std::chrono::milliseconds>{},
+                   "pairs(features xy count)->[out]", std::vector<std::size_t>{0, 1, 2}),
+        std::tuple(std::map<std::string, std::chrono::milliseconds>{{"xy", 1h}},
+                   "pairs(features xy* count)->[out]", std::vector<std::size_t>{0, 1, 2}),
+        std::tuple(std::map<std::string, std::chrono::milliseconds>{{"features", 1h}, {"xy", 1h}},
+                   "pairs(count features* xy*)->[out]", std::vector<std::size_t>{2, 0, 1})}) {
+    const auto pairs = pairs_of(reuse);
+    const auto node = scatter();
+    const auto search = nodes::SimaArgMax({});
+    Graph app;
+    connect(app, features, pairs);
+    app.connect(pairs, node).connect(node, search).connect(search, nodes::Output("out"));
+    const runtime::DataflowRunConfig config = plan(app);
+    const runtime::DataflowMatchConfig& match = match_of(config);
+    require_text(text(config, match), expected);
+    require(match.node && match.model && match.model->stages.size() == 2U && !match.in_turn(),
+            "a Node of three inputs and one behind it, matched by time");
+    for (std::size_t k = 0; k < items.size(); ++k) {
+      require(match.branches[k].item == items[k], std::string("the Node's inputs, ") + expected);
+    }
+  }
+
+  // Places that a camera's line of Nodes finds: planned at once when the camera's size is stated,
+  // else (an IP camera's) once it is connected. The pushed features are then bound to the memory of
+  // both cores.
+  for (const bool stated : {false, true}) {
+    const auto xy = nodes::Output("xy");
+    const auto pairs = pairs_of({{"features", 1h}, {"count", 1h}});
+    const auto node = scatter();
+    std::shared_ptr<Node> last = nodes::ColorConvert({.output_format = ImageFormat::RGB});
+    Graph app;
+    app.connect(features, pairs);
+    if (stated) {
+      app.connect(camera("cam0"), last);
+    } else {
+      app.connect(ip_camera(), last);
+    }
+    for (const std::shared_ptr<Node>& next :
+         {nodes::Resize({.width = 2, .height = 5}), nodes::SimaArgMax({}), xy, pairs}) {
+      app.connect(last, next);
+      last = next;
+    }
+    app.connect(declared("count", {1}, TensorDType::Int32), pairs);
+    app.connect(pairs, node).connect(node, nodes::Output("out"));
+    const runtime::DataflowRunConfig config = plan(app);
+    require_text(text(config, match_of(config)), "pairs(xy%0 features* count*)->[out]");
+    require((match_of(config).model != nullptr) == stated,
+            stated ? "planned at once" : "planned once connected");
+    require(config.inputs[0].matched_on_ev74 == !stated, "which cores read the features");
+  }
+
+  // What the refusals say.
+  const auto refused = [](const std::string& text, const std::string& fact,
+                          const std::string& hint) {
+    require_contains(text, fact, hint);
+    require_contains(text, hint, fact);
+  };
+  const auto pairs = nodes::Output("pairs", within);
+  const std::string its =
+      "Output \"pairs\" matches by capture time, and its matches go on into node ";
+  for (const bool output : {true, false}) { // an Output beside the line, or a second line
+    const auto one = scatter();
+    const auto two = scatter();
+    Graph app;
+    connect(app, features, pairs);
+    app.connect(pairs, one).connect(one, nodes::Output("out"));
+    if (output) {
+      app.connect(pairs, nodes::Output("beside"));
+    } else {
+      app.connect(pairs, two).connect(two, nodes::Output("beside"));
+    }
+    const std::string text = mistake(app);
+    refused(text, its,
+            "end in Output \"pairs\", and push what you pull from it into a Graph for "
+            "each of them");
+    require_contains(text, "and into something else beside it", "what is refused");
+  }
+  { // what it says: the match ends in its Output, and a Graph takes what is pulled
+    Graph app, next;
+    const auto node = scatter();
+    connect(app, features, pairs);
+    next.connect(nodes::Input("in"), node).connect(node, nodes::Output("out"));
+    require_text(text(plan(app), match_of(plan(app))), "pairs(features xy count)->[pairs]");
+    (void)plan(next);
+  }
+  {
+    const auto frames = nodes::Output("frames");
+    const auto node = scatter();
+    Graph app;
+    app.connect(camera("cam0"), frames);
+    connect(app, frames, pairs);
+    app.connect(pairs, node).connect(node, nodes::Output("out"));
+    refused(refusal(app), "it is a camera's frames, and node ",
+            "end in Output \"pairs\", and push what you pull from it into a Graph with that Node");
+  }
+  {
+    const auto node = scatter();
+    Graph app;
+    connect(app, nodes::Input("features"), pairs);
+    app.connect(pairs, node).connect(node, nodes::Output("out"));
+    refused(refusal(app),
+            "Input \"features\" is not carried by the Dataflow backend: it declares "
+            "no tensor, and node ",
+            "set InputOptions::shape and dtype");
+  }
 }
 
 void camera_rows() {
@@ -648,9 +793,10 @@ void pushed_model_rows(const std::string& package) {
     Graph app;
     app.connect(frames(), scene).connect(input("cloud"), scene);
     app.connect(scene, model).connect(model, objects);
-    require_contains(mistake(app),
-                     "Output \"scene\" matches by capture time, and its matches go on",
-                     "a match in front of a Model");
+    require_contains(refusal(app),
+                     "Input \"frames\" is not carried by the Dataflow backend: it "
+                     "declares no tensor, and node ",
+                     "a match in front of a Model of one input");
   }
 }
 
@@ -685,8 +831,8 @@ void combine_into_model_rows() {
     return nodes::SimaPillarScatter(of);
   };
   // The three tensors of a scatter, in front of `next`.
-  const auto combined = [&](Graph& app, const auto& next) {
-    const auto pair = nodes::Output("pair", {.combine_policy = CombinePolicy::ByFrame});
+  const auto combined = [&](Graph& app, const auto& next, const OutputOptions& options_of_pair) {
+    const auto pair = nodes::Output("pair", options_of_pair);
     app.connect(declared("features", {5, 16}, TensorDType::Int8), pair)
         .connect(declared("xy", {5, 2}, TensorDType::Int32), pair)
         .connect(declared("count", {1}, TensorDType::Int32), pair);
@@ -697,12 +843,16 @@ void combine_into_model_rows() {
     require(config.matched[0].matches[0].model != nullptr, "planned at the build");
     return config.matched[0].matches[0];
   };
-  for (const bool post : {false, true}) {
+  for (const auto& [post, matched] :
+       {std::pair(false, OutputOptions{.combine_policy = CombinePolicy::ByFrame}),
+        std::pair(true, OutputOptions{.combine_policy = CombinePolicy::ByFrame}),
+        std::pair(false, OutputOptions{.match_within = 20ms}),
+        std::pair(true, OutputOptions{.match_within = 20ms})}) {
     const auto node = scatter();
     const Graph inference = one.inference();
     const Graph results = one.postprocess();
     Graph app;
-    combined(app, node);
+    combined(app, node, matched);
     app.connect(node, inference);
     if (post) {
       app.connect(inference, results).connect(results, nodes::Output("out"));
@@ -1498,6 +1648,7 @@ RUN_TEST("unit_dataflow_match_plan_test", ([] {
            set_backend(RunBackend::Dataflow);
            rows();
            combine_node_rows();
+           time_node_rows();
            combine_into_model_rows();
            camera_rows();
            if (const char* package = std::getenv("SIMA_YOLO_TAR")) {

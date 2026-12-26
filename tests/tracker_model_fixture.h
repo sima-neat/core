@@ -6,16 +6,20 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
 namespace sima_test {
 
 // A package as the compiler states it, of a Model whose inputs are quantized for the MLA and whose
-// Float32 results are cast behind it. Nothing is run; or, with one input and one result, `program`,
-// the MLA program (.elf) of another package whose input and results have as many bytes.
+// Float32 results are cast behind it. Nothing is run; or, with one input, `program`, the MLA
+// program
+// (.elf) of another package whose input and results have as many bytes.
 inline std::string
 image_model_package(const std::string& name,
                     const std::vector<std::pair<std::string, std::vector<std::int64_t>>>& inputs,
@@ -79,6 +83,54 @@ image_model_package(const std::string& name,
     throw std::runtime_error("image_model_package: failed to archive");
   }
   return root + "/" + archive;
+}
+
+// The MLA program of a package, unpacked, and the bytes of each buffer that it writes.
+struct Program {
+  explicit Program(const std::string& package) : root(make_fixture_temp_dir("program")) {
+    if (std::system(("tar -xzf '" + package + "' -C '" + root + "'").c_str()) != 0) {
+      throw std::runtime_error("Program: failed to unpack " + package);
+    }
+    for (const auto& file : fs::recursive_directory_iterator(root)) {
+      const std::string path = file.path().string();
+      if (file.path().extension() == ".elf") {
+        elf = path;
+      } else if (path.ends_with("_mpk.json")) {
+        std::ifstream in(path);
+        const nlohmann::json mpk = nlohmann::json::parse(in);
+        for (const auto& plugin : mpk.at("plugins")) {
+          for (const auto& node : plugin.at("output_nodes")) {
+            if (plugin.at("processor") == "MLA") {
+              outputs.push_back(node.at("size").get<std::int64_t>());
+            }
+          }
+        }
+      }
+    }
+    if (elf.empty() || outputs.empty()) {
+      throw std::runtime_error("Program: no MLA program in " + package);
+    }
+  }
+  Program(const Program&) = delete;
+  ~Program() {
+    std::error_code ignored;
+    fs::remove_all(root, ignored);
+  }
+  std::string root;
+  std::string elf;
+  std::vector<std::int64_t> outputs;
+};
+
+// `image_model_package` of one input with `program`, whose every buffer is a result of
+// [1, n, 2, 8] BF16 values.
+inline std::string program_package(const std::string& name,
+                                   const std::pair<std::string, std::vector<std::int64_t>>& input,
+                                   const Program& program) {
+  std::vector<std::vector<std::int64_t>> results;
+  for (const std::int64_t bytes : program.outputs) {
+    results.push_back({1, bytes / 32, 2, 8});
+  }
+  return image_model_package(name, {input}, results, program.elf);
 }
 
 // Of two images of unlike sizes and a mask.

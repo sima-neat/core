@@ -26,9 +26,10 @@
 //
 // Nothing is copied on the way: a kernel of the pre stage reads the slot its Input's push wrote.
 //
-// A Node of the program's own behind a Combine is behind its match in the same way, in the place of
-// the pre stage; its k-th tensor is the Combine's k-th input. Its kernel is made for the tensors it
-// reads: at the build when every Input declares its own, else for those of the first whole frame.
+// A Node of the program's own behind an Output that matches, by time or as a Combine, is behind its
+// match in the same way, in the place of the pre stage; its k-th tensor is the k-th branch's. Its
+// kernel is made for the tensors it reads: at the build when they are known, else once the cameras
+// are connected, or, of a Combine, for those of the first whole frame.
 //
 // What is here is the matches' part of that Session: the Feeds and the Models behind them, the
 // TimeMatches and the Fetches behind them, and what a push and a pull read of them. A group of
@@ -173,7 +174,8 @@ struct DataflowMatchSource {
   const df::PortSpec* spec = nullptr;
   df::LinkPolicy link;
   std::uint32_t hold = 0;
-  const DataflowDecodedFrame* frame = nullptr; ///< of a camera's frames: their layout
+  const DataflowDecodedFrame* frame = nullptr;  ///< of a camera's frames: their layout
+  const DataflowPulledTensor* result = nullptr; ///< of a line behind an Input or a camera
 };
 /// The items a match may keep of a branch while the others are behind: half a second of 30 a
 /// second; of a camera above that rate twice as many, so that they reach back as far.
@@ -188,8 +190,14 @@ plan_dataflow_match_model(const DataflowMatchConfig& match,
                           std::span<const DataflowDecodedFrame> cameras, const char* where,
                           pipeline_internal::DataflowNotCarried* why);
 
-// The Nodes behind `match`, a Combine, for `tensors`, one of each branch. Null with `why` when
-// Dataflow does not carry them; throws what the Nodes themselves say of the tensors.
+// The one dense tensor that `result` is, for the Nodes behind a match; none with `why`, whose
+// subject is `branch`, when it is not one.
+std::optional<Tensor> dataflow_result_tensor(const DataflowPulledTensor& result, std::string branch,
+                                             pipeline_internal::DataflowNotCarried* why);
+
+// The Nodes behind `match`, an Output's, for `tensors`, one of each branch in the order in which
+// the first Node reads them (DataflowMatchConfig::Branch::item). Null with `why` when Dataflow does
+// not carry them; throws what the Nodes themselves say of the tensors.
 std::shared_ptr<const DataflowModelRoute>
 plan_dataflow_match_nodes(const DataflowMatchConfig& match, std::span<const Tensor> tensors,
                           pipeline_internal::DataflowNotCarried* why);

@@ -1083,6 +1083,10 @@ struct ComponentPlan {
     if (!route.model) {
       pipeline_internal::throw_dataflow_not_carried(where, why);
     }
+    if (planned.matched) {
+      config.matched[*planned.matched].place_results(route.model, DataflowMatchConfig::From::Model,
+                                                     k);
+    }
     if (by_layout) {
       // Each layout's route, for its preproc's and its BoxDecode's kernels and its facts.
       for (std::uint32_t key = 0; key < run->layouts.layouts.size(); ++key) {
@@ -1347,7 +1351,11 @@ struct ComponentPlan {
           const bool fast = run->chains[k].framerate_milli > 30'000U;
           const std::uint32_t hold = fast ? kDataflowMatchHeldFast : kDataflowMatchHeld;
           if (branch.from == DataflowMatchConfig::From::Model) {
-            return DataflowMatchSource{results[k].from, &results[k].spec, results[k].link, hold};
+            return DataflowMatchSource{.from = results[k].from,
+                                       .spec = &results[k].spec,
+                                       .link = results[k].link,
+                                       .hold = hold,
+                                       .result = &run->chains[k].route.model->output};
           }
           // In front of a Model one frame waits, the newest: one that waits longer is only older.
           return DataflowMatchSource{

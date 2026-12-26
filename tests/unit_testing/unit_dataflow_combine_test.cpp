@@ -168,10 +168,10 @@ void refused_nodes() {
   {
     auto [app, pair] = pair_of({.match_within = std::chrono::milliseconds(5)});
     const auto first = node();
-    app.connect(pair, first).connect(first, out);
+    app.connect(pair, first).connect(first, out).connect(pair, nodes::Output("beside"));
     refused(app, "Output \"pair\" matches by capture time, and its matches go on into node ");
-    refused(app, "end in Output \"pair\", and push what you pull from it into a Graph with that "
-                 "Node");
+    refused(app, "end in Output \"pair\", and push what you pull from it into a Graph for each of "
+                 "them");
   }
   {
     auto [app, pair] = pair_of(by_frame);
@@ -193,8 +193,9 @@ void refused_nodes() {
     Graph app;
     app.connect(camera, frames).connect(frames, pair).connect(camera, pair);
     app.connect(pair, first).connect(first, out);
-    refused(app, "of Output \"pair\" is not carried by the Dataflow backend: it is a camera's, and "
-                 "node ");
+    refused(app,
+            "of Output \"pair\" is not carried by the Dataflow backend: it is a camera's frames, "
+            "and node ");
     refused(app, "end in Output \"pair\", and push what you pull from it into a Graph with that "
                  "Node");
   }

@@ -17,6 +17,9 @@
 //                     Model's results) gives the newest item; the Output beside it loses none
 //   image Nodes       the program's own Resize and ColorConvert of a camera's frames, of one camera
 //                     and of two in a merge; what the camera's size does not allow is its open's
+//   into Nodes        places that the camera's picture gives, by the program's own Nodes or
+//                     (--model) by a Model, matched with pushed features that are used again: into
+//                     a Node on each core, and (--model) into the Model behind it
 //   a camera away     lost and back: the match goes on; not there at the build: its error
 //   a Model           with --model, and nothing else then: a frame and the Model's result of it,
 //                     its boxes or its heads (one record), of the YOLOv8 package in SIMA_YOLO_TAR;
@@ -40,6 +43,7 @@
 #include "pipeline/Result.h"
 #include "asset_utils.h"
 #include "support/backend_selection.h"
+#include "tracker_model_fixture.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -58,6 +62,7 @@
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -383,9 +388,11 @@ void a_limited_match() {
 
 // tests/assets/video/b_frames.h264 again and again, 20 pictures a second: each GOP is the pictures
 // 0 2 1 4 3 6 5 8 7, one slice each.
+std::filesystem::path b_frames_file() {
+  return sima_test::test_shared_asset_path("tests/assets/video/b_frames.h264");
+}
 void film_of_b_frames(t::ScriptStream& stream) {
-  std::ifstream file(sima_test::test_shared_asset_path("tests/assets/video/b_frames.h264"),
-                     std::ios::binary);
+  std::ifstream file(b_frames_file(), std::ios::binary);
   const std::string bytes{std::istreambuf_iterator<char>(file), {}};
   const std::string start("\0\0\1", 3);
   std::vector<std::string> nals;
@@ -422,6 +429,7 @@ void film_of_b_frames(t::ScriptStream& stream) {
 }
 
 void b_frames() {
+  require(std::filesystem::exists(b_frames_file()), "missing: " + b_frames_file().string());
   const std::string media =
       "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1\r\n";
   t::ScriptServer server(camera_that(film_of_b_frames, media));
@@ -637,6 +645,140 @@ void image_nodes() {
   tiny.add(nodes::Output());
   require_neat_error([&] { (void)tiny.build(); }, error_codes::kPipelineShape,
                      "a camera's 160x120 NV12 frame");
+}
+
+Tensor device(const Tensor& tensor, std::int64_t captured_ns) {
+  Stamp stamp;
+  stamp.source_time = {captured_ns, ClockId::Monotonic};
+  return tensor.dsp().with_stamp(stamp);
+}
+std::shared_ptr<Node> tensor_of(const std::string& name, const Tensor& of) {
+  InputOptions options;
+  options.payload_type = PayloadType::Tensor;
+  options.shape = of.shape;
+  options.dtype = of.dtype;
+  return nodes::Input(name, options);
+}
+
+// The canvas of pushed features at the places that the Nodes of `find` (behind the camera) find in
+// each picture, and with `behind` that Model's results of the canvas: what a second Graph gives for
+// the same places, pulled and pushed. A result is of its picture, not of the features used again.
+void into_nodes(const std::function<std::shared_ptr<Node>(Graph&, const Graph&)>& find,
+                std::int64_t pillars, SimaKernelTarget target, const Model* behind = nullptr) {
+  std::vector<std::int8_t> values(static_cast<std::size_t>(pillars) * 16U);
+  for (std::size_t k = 0; k < values.size(); ++k) {
+    values[k] = static_cast<std::int8_t>(k * 7U % 251U);
+  }
+  const Tensor features =
+      device(Tensor::from_vector(values, {pillars, 16}, TensorMemory::CPU), now_ns());
+  const Tensor count =
+      device(Tensor::from_vector(std::vector<std::int32_t>{static_cast<std::int32_t>(pillars)}, {1},
+                                 TensorMemory::CPU),
+             now_ns());
+  SimaPillarScatterOptions scatter;
+  scatter.rows = behind ? 480 : 8;
+  scatter.columns = behind ? 160 : 8;
+  scatter.target = target;
+  const auto line_into = [&](Graph& app, const std::shared_ptr<Node>& from) {
+    const auto node = nodes::SimaPillarScatter(scatter);
+    const auto out = nodes::Output("out", OutputOptions::EveryFrame(4));
+    app.connect(from, node);
+    if (behind) {
+      const Graph inference = behind->inference();
+      const Graph results = behind->postprocess();
+      app.connect(node, inference).connect(inference, results).connect(results, out);
+    } else {
+      app.connect(node, out);
+    }
+  };
+  t::ScriptServer server(camera_that(film));
+  const auto places = nodes::Output("places");
+  const auto pairs =
+      nodes::Output("pairs", {.match_within = kLimit,
+                              .reuse_last = {{"features", std::chrono::milliseconds::max()},
+                                             {"count", std::chrono::milliseconds::max()}}});
+  Graph app;
+  app.connect(tensor_of("features", features), pairs);
+  const std::shared_ptr<Node> last = find(app, camera(server.url("/camera")));
+  app.connect(last, nodes::Output("found", OutputOptions::EveryFrame(8)));
+  app.connect(last, places).connect(places, pairs).connect(tensor_of("count", count), pairs);
+  line_into(app, pairs);
+  Run run = app.build();
+  require(run.push("features", {features}) && run.push("count", {count}), "push the features");
+
+  Graph alone;
+  line_into(alone, nodes::Input("in"));
+  std::optional<Run> second;
+  std::map<std::int64_t, Tensor> found;
+  std::int64_t before = -1;
+  for (int k = 0; k < 10; ++k) {
+    const Result<TensorList> result = run.pull("out", kSoon);
+    require(result.ok(), result.error().message);
+    const Stamp& stamp = result->front().stamp();
+    require(stamp.frame_id > before && captured(result->front()) > captured(features),
+            "a later picture's number and time: " + std::to_string(stamp.frame_id) + " after " +
+                std::to_string(before) + ", stream " + stamp.stream_name + ", " +
+                std::to_string(captured(result->front()) - captured(features)) + " ns later");
+    before = stamp.frame_id;
+    while (!found.contains(before)) {
+      const Result<TensorList> next = run.pull("found", kSoon);
+      require(next.ok(), next.error().message);
+      found.insert_or_assign(next->front().stamp().frame_id, next->front());
+    }
+    require(captured(found.at(before)) == captured(result->front()), "the picture's time");
+    const TensorList frame{features, found.at(before).dsp(), count};
+    if (!second) {
+      second.emplace(alone.build(frame));
+    }
+    require(second->push("in", frame), second->last_error());
+    const Result<TensorList> expected = second->pull("out", kSoon);
+    require(expected.ok(), expected.error().message);
+    require(result->size() == expected->size(), "the tensors that two Graphs give");
+    for (std::size_t i = 0; i < result->size(); ++i) {
+      require((*result)[i].copy_payload_bytes() == (*expected)[i].copy_payload_bytes(),
+              "picture " + std::to_string(before) + ": the bytes that two Graphs give");
+    }
+  }
+}
+
+// The largest channel of each pixel of a small picture, as places: BGR 40, 120, 200 is (2, 2).
+std::shared_ptr<Node> places_of_a_picture(Graph& app, const Graph& source) {
+  const auto color = nodes::ColorConvert({.output_format = ImageFormat::BGR});
+  const auto small = nodes::Resize({.width = 2, .height = 5});
+  const auto largest = nodes::SimaArgMax({});
+  app.connect(source, color).connect(color, small).connect(small, largest);
+  return largest;
+}
+
+// The same with a Model behind the match; and a Model in front of it, where the program of
+// `package` writes one buffer: its result is places of 8 scores each, two for a place.
+void models_around_a_match(const std::string& package) {
+  const sima_test::Program program(package);
+  Model::Options tensor;
+  tensor.preprocess.kind = InputKind::Tensor;
+  const Model reads(sima_test::program_package("canvas", {"canvas", {1, 480, 160, 16}}, program),
+                    tensor);
+  if (program.outputs.size() != 1U) {
+    std::cout << "[INFO] the Model's program writes " << program.outputs.size()
+              << " buffers: the places in front of the match are the picture's\n";
+    into_nodes(places_of_a_picture, 5, SimaKernelTarget::DSP, &reads);
+    return;
+  }
+  Model::Options image;
+  image.preprocess.kind = InputKind::Image;
+  image.preprocess.color_convert.input_format = PreprocessColorFormat::NV12;
+  const Model finds(sima_test::program_package("places", {"image", {1, 640, 640, 3}}, program),
+                    image);
+  into_nodes(
+      [&finds](Graph& app, const Graph& source) -> std::shared_ptr<Node> {
+        const Graph preprocess = finds.preprocess();
+        const Graph inference = finds.inference();
+        const auto largest = nodes::SimaArgMax({});
+        app.connect(source, preprocess).connect(preprocess, inference);
+        app.connect(inference, largest);
+        return largest;
+      },
+      program.outputs.front() / 32, SimaKernelTarget::DSP, &reads);
 }
 
 // `decoded`: the Model gives its boxes, one tensor; else its heads, several. `options_of_scene`:
@@ -893,6 +1035,7 @@ RUN_BACKEND_TEST(
         a_model_behind_the_camera(package, /*decoded=*/true, {.match_within = 0ms});
         a_model_behind_the_camera(package, /*decoded=*/false, {.match_within = 0ms});
         a_slow_program(package);
+        models_around_a_match(package);
         {
           Model::Options options;
           options.preprocess.kind = InputKind::Image;
@@ -925,6 +1068,9 @@ RUN_BACKEND_TEST(
       nobody_pulls();
       a_silent_camera();
       a_camera_that_ends();
+      for (const SimaKernelTarget target : {SimaKernelTarget::CPU, SimaKernelTarget::DSP}) {
+        into_nodes(places_of_a_picture, 5, target);
+      }
       image_nodes();
       a_camera_away();
       t::ScriptServer server(camera_that(film_of_40));

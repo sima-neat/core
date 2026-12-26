@@ -323,8 +323,9 @@ struct DataflowMatchConfig {
   /// With a Model the first one is used once: its item gives the results' frame_id and stream.
   std::vector<Branch> branches;
   std::vector<std::size_t> outputs; ///< DataflowRunConfig::outputs
-  /// The Model or the Nodes behind it. Null: an Output's match; or, with `node`, Nodes whose Inputs
-  /// do not all declare a shape: the first whole frame's tensors plan them (DataflowMatchRun).
+  /// The Model or the Nodes behind it. Null: an Output's match; or, with `node`, Nodes that read a
+  /// tensor not known yet: of a Combine's Input that declares no shape, the first whole frame plans
+  /// them; of a camera, its connection (DataflowMatchRun).
   std::shared_ptr<const DataflowModelRoute> model;
   bool node = false;     ///< a line of Nodes is behind it, no Model that matches its inputs
   bool of_model = false; ///< and it begins with a Model's own, not with one of the program's
@@ -368,6 +369,13 @@ struct DataflowMatchedConfig {
   std::set<std::size_t> cameras; ///< the graph's chains (CameraGraph::chains), its component's
   std::vector<DataflowMatchConfig> matches;
   bool files = false; ///< the cameras are files: their pictures' times are the files' own
+
+  /// Has `route`, whose results are the branch `from` `source` (`model`: which of its Input's),
+  /// write them where the EV74 reaches them when a Node behind a match reads them there, or may:
+  /// one that is planned once its cameras are connected.
+  void place_results(std::shared_ptr<const DataflowModelRoute>& route,
+                     DataflowMatchConfig::From from, std::size_t source,
+                     std::size_t model = 0) const;
 };
 
 // What DataflowGraphCompiler decided for a qualifying graph of public Inputs and Outputs, each

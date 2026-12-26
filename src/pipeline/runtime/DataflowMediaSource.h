@@ -218,6 +218,8 @@ struct DataflowCameraConfig {
   std::vector<std::shared_ptr<Node>> model_route;
   std::vector<std::size_t> model_nodes; ///< those stages' vertices in the Graph
   GraphOptions graph_options;
+  /// That route as the build plans it. Null: its result depends on the frame size, not known yet.
+  std::shared_ptr<const DataflowModelRoute> planned;
   /// The options of the Queue right behind the decoder; none when the chain has no Queue there.
   std::optional<QueueOptions> frames_queue;
   /// The Outputs it feeds (indexes into the Run's outputs): those of its decoded frames, and those

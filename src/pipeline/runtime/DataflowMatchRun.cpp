@@ -141,6 +141,47 @@ std::string first_node(const DataflowMatchConfig& match) {
 }
 } // namespace
 
+void DataflowMatchedConfig::place_results(std::shared_ptr<const DataflowModelRoute>& route,
+                                          DataflowMatchConfig::From from, std::size_t source,
+                                          std::size_t model) const {
+  const bool read = std::ranges::any_of(matches, [&](const DataflowMatchConfig& match) {
+    return match.node && (!match.model || match.model->ev74_input) &&
+           std::ranges::any_of(match.branches, [&](const DataflowMatchConfig::Branch& branch) {
+             return branch.from == from && branch.source == source && branch.model == model;
+           });
+  });
+  if (read) {
+    auto placed = std::make_shared<DataflowModelRoute>(*route);
+    placed->dsp_output = true;
+    route = std::move(placed);
+  }
+}
+
+std::optional<Tensor> dataflow_result_tensor(const DataflowPulledTensor& result, std::string branch,
+                                             pipeline_internal::DataflowNotCarried* why) {
+  std::string fact;
+  if (!result.more.empty()) {
+    fact = "it gives " + std::to_string(result.more.size() + 1U) +
+           " tensors, and a Node behind a match takes one of each branch: pull them, and push each "
+           "into an Input of its own";
+  } else if (result.tess || result.wire || !result.planes.empty()) {
+    fact = "its result is no dense tensor, and a Node behind a match takes one of each branch: "
+           "pull it, and push the tensor that the Node reads into an Input of its own";
+  }
+  if (!fact.empty()) {
+    *why = {error_codes::kPipelineShape, std::move(branch), std::move(fact)};
+    return std::nullopt;
+  }
+  InputOptions given;
+  given.shape = result.shape;
+  given.dtype = result.dtype;
+  std::optional<Tensor> tensor = dataflow_declared_tensor(given);
+  if (tensor) {
+    tensor->semantic.quant = result.quant;
+  }
+  return tensor;
+}
+
 std::shared_ptr<const DataflowModelRoute>
 plan_dataflow_match_nodes(const DataflowMatchConfig& match, std::span<const Tensor> tensors,
                           pipeline_internal::DataflowNotCarried* why) {
@@ -162,7 +203,7 @@ plan_dataflow_match_nodes(const DataflowMatchConfig& match, std::span<const Tens
     return decline("it takes " + (takes == 1U ? "one tensor" : std::to_string(takes) + " tensors") +
                    ", and " + given +
                    (takes == 1U ? ": put a Node that reads all of them in front of it"
-                                : ": give the Combine one Input for each"));
+                                : ": connect one branch for each to it"));
   }
   if (!route->constants.bytes.empty()) {
     return decline("its kernel reads constants beside its inputs, which " +
@@ -172,9 +213,10 @@ plan_dataflow_match_nodes(const DataflowMatchConfig& match, std::span<const Tens
   for (std::size_t k = 0; k < tensors.size(); ++k) {
     const DataflowModelRoute::PackedInput& takes = route->inputs[k];
     if (takes.dtype != tensors[k].dtype || takes.bytes != tensors[k].dense_bytes_tight()) {
-      return decline("it reads " + dataflow_tensor_text(takes.dtype, takes.shape) + " from \"" +
-                     match.branches[k].name + "\", which gives " +
-                     dataflow_tensor_text(tensors[k].dtype, tensors[k].shape));
+      return decline(
+          "it reads " + dataflow_tensor_text(takes.dtype, takes.shape) + " from \"" +
+          std::ranges::find(match.branches, k, &DataflowMatchConfig::Branch::item)->name +
+          "\", which gives " + dataflow_tensor_text(tensors[k].dtype, tensors[k].shape));
     }
   }
   return route;
@@ -195,10 +237,7 @@ void add_matched_model(df::Net& net, const DataflowRunConfig& config,
     const DataflowMatchConfig::Branch& branch = match.branches[k];
     branches.items.push_back(branch.item);
     branches.offsets.push_back(
-        branch.from == DataflowMatchConfig::From::InputModel
-            ? static_cast<std::size_t>(
-                  config.inputs[branch.source].models[branch.model].model->output.byte_offset)
-            : 0U);
+        sources[k].result ? static_cast<std::size_t>(sources[k].result->byte_offset) : 0U);
     branches.reused |= std::uint64_t{branch.reuse ? 1U : 0U} << k;
   }
   std::vector<DataflowRouteOutput> outputs;
@@ -368,6 +407,31 @@ std::vector<df::MatchInputReport> rows_of(const df::Session& session,
   return rows;
 }
 
+// The Nodes behind `match` for what `sources` (per branch) give, its cameras connected.
+std::shared_ptr<const DataflowModelRoute>
+plan_connected(const DataflowRunConfig& config, const DataflowMatchConfig& match,
+               std::span<const DataflowMatchSource> sources) {
+  pipeline_internal::DataflowNotCarried why;
+  std::vector<Tensor> tensors(sources.size());
+  for (std::size_t k = 0; !why && k < sources.size(); ++k) {
+    const DataflowMatchConfig::Branch& branch = match.branches[k];
+    std::optional<Tensor> given =
+        sources[k].result
+            ? dataflow_result_tensor(
+                  *sources[k].result,
+                  "branch " + quoted(branch.name) + " of " + MatchSubject{match.name}.text(), &why)
+            : dataflow_declared_tensor(config.inputs[branch.source].input);
+    if (given) {
+      tensors[branch.item] = std::move(*given);
+    }
+  }
+  auto nodes = why ? nullptr : plan_dataflow_match_nodes(match, tensors, &why);
+  if (!nodes) {
+    pipeline_internal::throw_dataflow_not_carried(config.where.c_str(), why);
+  }
+  return nodes;
+}
+
 } // namespace
 
 void add_dataflow_matches(
@@ -487,7 +551,11 @@ void add_dataflow_matches(
         df::LinkPolicy link = results.link;
         link.depth = std::max(link.depth, branch.queues.depth(df::slot_bytes(results.spec)));
         sources.push_back(
-            {results.from, &results.spec, link, branch.reuse ? kDataflowMatchHeld : held});
+            {.from = results.from,
+             .spec = &results.spec,
+             .link = link,
+             .hold = branch.reuse ? kDataflowMatchHeld : held,
+             .result = &config.inputs[branch.source].models[branch.model].model->output});
       }
       names->push_back(branch.name);
     }
@@ -508,6 +576,8 @@ void add_dataflow_matches(
       if (!model) {
         pipeline_internal::throw_dataflow_not_carried(where, not_carried);
       }
+    } else if (!model && match.node) {
+      model = plan_connected(config, match, sources);
     }
     const std::uint32_t op =
         add_match(net, config, match, model.get(), index, sources, *run, status);

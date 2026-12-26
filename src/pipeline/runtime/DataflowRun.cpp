@@ -1770,11 +1770,15 @@ private:
   }
 
   // What a pull of a match answers when its Session gave `error`: why nothing matched in time, and
-  // which branch's end ended it (a camera's: with the camera's own error).
-  PullStatus no_match(const df::Error& error, std::size_t o, int timeout_ms,
-                      const std::string& where, PullError* err) {
+  // which branch's end ended it (a camera's: with the camera's own error); or which node failed.
+  PullStatus no_match(const df::Error& error, std::size_t o, int timeout_ms, std::string where,
+                      PullError* err) {
     const OutputSlot& slot = slots_[o];
     const DataflowMatchRun& run = *slot.match;
+    if (const auto at = std::ranges::find(run.timed, error.op, &DataflowTimedOp::op);
+        at != run.timed.end()) {
+      where += ": node " + config_.nodes[at->vertex]->kind();
+    }
     if (run.combine) {
       return no_message(
           error, o, timeout_ms, where, err, [&] { return own_pools(slot); },
