@@ -108,6 +108,8 @@ graph.add(pyneat.groups.video_sender(opt))
 
 無論是原始傳送或直通，只要已安裝的 Scheduler 提供 `neatjpegudpsink`，MJPEG 就會透過它傳送。這個單一輸出端會讀取每個影格的 JPEG 標頭、建立 RTP/JPEG 封包並透過 UDP 傳送；當輸入 caps 帶有寬度與高度時（USB 攝影機、編碼器、caps 帶有尺寸的 `Input`），其前方不會有 `jpegparse`。caps 可能缺少尺寸的輸入，例如 HTTP multipart MJPEG 或只有 `image/jpeg` caps 的 `Input`，會在輸出端前方保留 `jpegparse`。若 Scheduler 較舊，Neat 會保留 `jpegparse`、`rtpjpegpay` 與 `udpsink`。主機、連接埠、酬載類型、`sync` 與 `async` 設定在兩種情況下皆相同。
 
+每個影格的 RTP 時間戳記，是該影格的 `Sample.pts_ns` 換算到 90 kHz RTP 時脈後的值：`pts_ns × 90000 / 10^9`，再對 2^32 取餘數。因此，以取自 `pts_ns` 的時間戳記傳送中繼資料的應用程式，可以將它與視訊影格配對。若第一個 PTS 不是 0，例如帶有編輯清單的 MP4（大多數含 B 影格的 H.264 檔案），第一個 RTP 時間戳記也不會是 0。此值在 PTS 約 13.25 小時後會繞回，因此請以 2^32 為模數進行比較。對於含有多個編輯的 MP4，RTP 時間戳記會跟隨 PTS，並在每個編輯邊界跳變，而不是連續遞增。這適用於 Neat 建立的 RTP 元件（`rtph264pay`、`rtph265pay`、`rtpjpegpay` 與 `neatjpegudpsink`），且不影響 `sync=true` 的傳送節奏。
+
 當 RTSP 來源同時供應此傳送端與 `SimaDecode` 時，預設的 `async=false` 讓 Core 將傳送端放在來源管線中的 GStreamer `tee` 之後，因此來源、傳送端與解碼器會一起啟動、停止與失敗。若要保持各自獨立的管線，請設定 `async=true`（Python 中為 `async_`）。
 
 H.265 範例：
