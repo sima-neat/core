@@ -1,6 +1,7 @@
 #include "genai/internal/SpeechTranscriberNodeFactory.h"
 
 #include "genai/ASRModel.h"
+#include "genai/GenAIInternal.h"
 #include "graph/StageExecutor.h"
 #include "graph/nodes/StageNode.h"
 #include "pipeline/GraphOptions.h"
@@ -8,9 +9,9 @@
 
 #include <filesystem>
 #include <iomanip>
-#include <mutex>
 #include <sstream>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <utility>
 
@@ -131,14 +132,7 @@ public:
   }
 
   void request_stop() override {
-    GenerationStream* active = nullptr;
-    {
-      std::lock_guard<std::mutex> lock(active_stream_mutex_);
-      active = active_stream_;
-    }
-    if (active != nullptr) {
-      active->cancel();
-    }
+    stop_.request_stop();
   }
 
   void on_input(graph::StageMsg&& msg, std::vector<graph::StageOutMsg>& out) override {
@@ -158,7 +152,7 @@ public:
       }
 
       if (!options_.streaming) {
-        GenerationResult result = model_->run(request);
+        GenerationResult result = internal::ModelAccess::run(*model_, request, stop_.get_token());
         if (!emit_or_append(tokens_port_, make_text_sample(result.text, kTokensPort, msg.sample),
                             out)) {
           return;
@@ -169,23 +163,8 @@ public:
       }
 
       GenerationStream stream = model_->stream(request);
-      struct ActiveStreamGuard {
-        SpeechTranscriberExecutor& owner;
-        GenerationStream* stream;
-
-        ActiveStreamGuard(SpeechTranscriberExecutor& owner_in, GenerationStream* stream_in)
-            : owner(owner_in), stream(stream_in) {
-          std::lock_guard<std::mutex> lock(owner.active_stream_mutex_);
-          owner.active_stream_ = stream;
-        }
-
-        ~ActiveStreamGuard() {
-          std::lock_guard<std::mutex> lock(owner.active_stream_mutex_);
-          if (owner.active_stream_ == stream) {
-            owner.active_stream_ = nullptr;
-          }
-        }
-      } active_stream{*this, &stream};
+      // The Run's stop cancels the stream, also a stop that has already come.
+      const std::stop_callback cancel(stop_.get_token(), [&stream] { stream.cancel(); });
 
       std::string transcript;
       GenerationMetrics last_metrics;
@@ -248,8 +227,7 @@ private:
   std::shared_ptr<ASRModel> model_;
   SpeechTranscriberOptions options_;
   graph::StageEmitter* emitter_ = nullptr;
-  std::mutex active_stream_mutex_;
-  GenerationStream* active_stream_ = nullptr;
+  std::stop_source stop_; // the Run's stop
   graph::PortId audio_port_ = graph::kInvalidPort;
   graph::PortId audio_path_port_ = graph::kInvalidPort;
   graph::PortId tokens_port_ = graph::kInvalidPort;

@@ -1,5 +1,6 @@
 #include "genai/internal/VisionLanguageNodeFactory.h"
 
+#include "genai/GenAIInternal.h"
 #include "genai/VisionLanguageModel.h"
 #include "graph/StageExecutor.h"
 #include "graph/nodes/StageNode.h"
@@ -9,9 +10,9 @@
 #include <algorithm>
 #include <cctype>
 #include <iomanip>
-#include <mutex>
 #include <sstream>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <utility>
 #include <vector>
@@ -227,14 +228,7 @@ public:
   }
 
   void request_stop() override {
-    GenerationStream* active = nullptr;
-    {
-      std::lock_guard<std::mutex> lock(active_stream_mutex_);
-      active = active_stream_;
-    }
-    if (active != nullptr) {
-      active->cancel();
-    }
+    stop_.request_stop();
   }
 
   void on_input(graph::StageMsg&& msg, std::vector<graph::StageOutMsg>& out) override {
@@ -323,7 +317,8 @@ private:
     }
 
     if (!options_.streaming) {
-      const GenerationResult result = model_->run(request);
+      const GenerationResult result =
+          internal::ModelAccess::run(*model_, request, stop_.get_token());
       if (!emit_or_append(tokens_port_, make_text_sample(result.text, kTokensPort, msg.sample),
                           out)) {
         return;
@@ -334,23 +329,8 @@ private:
     }
 
     GenerationStream stream = model_->stream(request);
-    struct ActiveStreamGuard {
-      VisionLanguageExecutor& owner;
-      GenerationStream* stream;
-
-      ActiveStreamGuard(VisionLanguageExecutor& owner_in, GenerationStream* stream_in)
-          : owner(owner_in), stream(stream_in) {
-        std::lock_guard<std::mutex> lock(owner.active_stream_mutex_);
-        owner.active_stream_ = stream;
-      }
-
-      ~ActiveStreamGuard() {
-        std::lock_guard<std::mutex> lock(owner.active_stream_mutex_);
-        if (owner.active_stream_ == stream) {
-          owner.active_stream_ = nullptr;
-        }
-      }
-    } active_stream{*this, &stream};
+    // The Run's stop cancels the stream, also a stop that has already come.
+    const std::stop_callback cancel(stop_.get_token(), [&stream] { stream.cancel(); });
 
     std::string generated_text;
     GenerationMetrics last_metrics;
@@ -406,8 +386,7 @@ private:
   std::shared_ptr<VisionLanguageModel> model_;
   VisionLanguageOptions options_;
   graph::StageEmitter* emitter_ = nullptr;
-  std::mutex active_stream_mutex_;
-  GenerationStream* active_stream_ = nullptr;
+  std::stop_source stop_; // the Run's stop
   std::vector<Tensor> latest_images_;
   ImageSource latest_image_source_ = ImageSource::None;
   bool use_cached_image_ = false;

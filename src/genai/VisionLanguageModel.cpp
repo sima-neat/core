@@ -228,10 +228,11 @@ struct VisionLanguageModel::Impl {
     }
   }
 
-  GenerationResult run(const GenerationRequest& request) {
+  GenerationResult run(const GenerationRequest& request, std::stop_token stop = {}) {
     validate_thinking_request(request);
     GenerationResult result;
     llima::GenerationOptions options;
+    options.stop = std::move(stop);
     options.callbacks.info = [&](const std::string& metric, double value) {
       if (metric == "ttft")
         result.metrics.time_to_first_token_s = value;
@@ -406,6 +407,12 @@ bool VisionLanguageModel::encode(const std::vector<cv::Mat>& images) {
 
 GenerationResult VisionLanguageModel::run(const GenerationRequest& request) {
   return impl_->run(request);
+}
+
+GenerationResult internal::ModelAccess::run(VisionLanguageModel& model,
+                                            const GenerationRequest& request,
+                                            std::stop_token stop) {
+  return model.impl_->run(request, std::move(stop));
 }
 
 GenerationStream VisionLanguageModel::stream(const GenerationRequest& request) {

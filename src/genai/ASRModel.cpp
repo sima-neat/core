@@ -46,14 +46,18 @@ struct ASRModel::Impl {
     whisper_model = std::make_unique<simaai::llima::WhisperModel>(info.root, files);
   }
 
-  GenerationResult run(const GenerationRequest& request) {
+  GenerationResult run(const GenerationRequest& request, std::stop_token stop = {}) {
     internal::validate_asr_generation_request(request);
     load();
 
-    std::lock_guard run_lock(operations);
-    auto transcription = transcribe(request);
-
     GenerationResult result;
+    if (!operations.lock(stop)) {
+      result.finish_reason = "interrupted";
+      return result;
+    }
+    std::lock_guard run_lock(operations, std::adopt_lock);
+    auto transcription = transcribe(request, {}, std::move(stop));
+
     result.text = std::move(transcription.text);
     result.language = std::move(transcription.language);
     result.no_speech_prob = transcription.no_speech_prob;
@@ -113,6 +117,11 @@ std::string ASRModel::model_id() const {
 
 GenerationResult ASRModel::run(const GenerationRequest& request) {
   return impl_->run(request);
+}
+
+GenerationResult internal::ModelAccess::run(ASRModel& model, const GenerationRequest& request,
+                                            std::stop_token stop) {
+  return model.impl_->run(request, std::move(stop));
 }
 
 GenerationStream ASRModel::stream(const GenerationRequest& request) {

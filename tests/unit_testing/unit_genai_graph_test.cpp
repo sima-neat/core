@@ -3,6 +3,7 @@
 // VisionLanguageModel and ASRModel that the fragments call, and the fragments' sources are
 // compiled into this program, so that the real steps run without a model package or a device.
 #include "genai/ASRModel.h"
+#include "genai/GenAIInternal.h"
 #include "genai/GraphFragments.h"
 #include "genai/VisionLanguageModel.h"
 #include "pipeline/Graph.h"
@@ -13,6 +14,7 @@
 
 #include <opencv2/core/mat.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
@@ -38,9 +40,10 @@ constexpr int kPullMs = 60'000; // an answer that comes; a test that waits this 
 struct Script {
   std::mutex mutex;
   std::condition_variable_any changed;
-  bool released = false; // the prompts "wait" may answer
-  int generating = 0;    // generations that run now
-  int started = 0;       // and that have begun
+  bool released = false;               // the prompts "wait" may answer
+  int generating = 0;                  // generations that run now
+  int started = 0;                     // and that have begun
+  std::function<void()> before_stream; // called as stream() begins
 
   void release() {
     std::lock_guard lock(mutex);
@@ -142,12 +145,17 @@ int asked_about(const GenerationRequest& request, int cached) {
 }
 } // namespace
 
-GenerationResult VisionLanguageModel::run(const GenerationRequest& request) {
-  return generate(*impl_->script, asked_about(request, impl_->cached), *request.prompt, {},
-                  [](const std::string&) {});
+GenerationResult internal::ModelAccess::run(VisionLanguageModel& model,
+                                            const GenerationRequest& request,
+                                            std::stop_token stop) {
+  return generate(*model.impl_->script, asked_about(request, model.impl_->cached), *request.prompt,
+                  std::move(stop), [](const std::string&) {});
 }
 
 GenerationStream VisionLanguageModel::stream(const GenerationRequest& request) {
+  if (impl_->script->before_stream) {
+    impl_->script->before_stream();
+  }
   return GenerationStream([script = impl_->script, image = asked_about(request, impl_->cached),
                            request](GenerationStream::Producer& producer, std::stop_token stop) {
     return last_token(
@@ -163,11 +171,16 @@ struct ASRModel::Impl {
 ASRModel::ASRModel(std::filesystem::path) : impl_(std::make_shared<Impl>()) {}
 ASRModel::~ASRModel() = default;
 
-GenerationResult ASRModel::run(const GenerationRequest& request) {
-  return generate(*impl_->script, 0, request.audio_file->string(), {}, [](const std::string&) {});
+GenerationResult internal::ModelAccess::run(ASRModel& model, const GenerationRequest& request,
+                                            std::stop_token stop) {
+  return generate(*model.impl_->script, 0, request.audio_file->string(), std::move(stop),
+                  [](const std::string&) {});
 }
 
 GenerationStream ASRModel::stream(const GenerationRequest& request) {
+  if (impl_->script->before_stream) {
+    impl_->script->before_stream();
+  }
   return GenerationStream([script = impl_->script, request](GenerationStream::Producer& producer,
                                                             std::stop_token stop) {
     return last_token(
@@ -193,6 +206,13 @@ struct Program {
                                           std::move(options)));
     run.emplace(app.build(opt));
   }
+  explicit Program(genai::SpeechTranscriberOptions options) {
+    g_script = script;
+    neat::Graph app;
+    app.add(genai::graphs::SpeechTranscriber(std::make_shared<genai::ASRModel>("model"),
+                                             std::move(options)));
+    run.emplace(app.build());
+  }
 
   // Every answer comes, also of a test that failed: the Run's stop does not wait for one.
   ~Program() {
@@ -207,6 +227,10 @@ struct Program {
   void ask(const std::string& text, std::int64_t frame = -1) {
     require(run->push("prompt", prompt(text, frame)),
             "push(prompt \"" + text + "\"): " + run->last_error());
+  }
+  void speak(const std::string& path) {
+    require(run->push("audio_path", neat::TensorList{neat::Tensor::from_text(path)}),
+            "push(audio_path): " + run->last_error());
   }
   static neat::Tensor image(int id) {
     return neat::Tensor::from_cv_mat(cv::Mat(8, 8, CV_8UC3, cv::Scalar(id, 1, 2)),
@@ -330,6 +354,69 @@ void latest_prompts_keep_their_image() {
   }
 }
 
+// stop() during an answer ends the answer, with `streaming` or without, and also when it comes just
+// before the answer starts. The generation has ended when stop() returns: it has not gone on in the
+// background.
+void stop_ends_the_answer() {
+  for (const bool speech : {false, true}) {
+    for (const bool streaming : {true, false}) {
+      for (const bool early : {false, true}) {
+        const std::string what = std::string(speech ? "speech" : "language") +
+                                 (streaming ? ", streaming" : ", one text") +
+                                 (early ? ", before the answer" : ", in the answer");
+        Program program = speech ? Program(genai::SpeechTranscriberOptions{.streaming = streaming})
+                                 : Program(genai::VisionLanguageOptions{.streaming = streaming});
+        Script& script = *program.script;
+        if (early && !streaming) {
+          continue; // no stream
+        }
+        std::atomic<bool> asked{false};
+        if (early) {
+          script.before_stream = [&] {
+            asked = true;
+            while (program.run->running()) {
+              std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50)); // the step is told by now
+          };
+        }
+        if (speech) {
+          program.speak("wait");
+        } else {
+          program.show(1);
+          (void)program.pull("encoded");
+          program.ask("wait");
+        }
+        if (early) {
+          while (!asked) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+          }
+        } else {
+          script.until([&] { return script.generating == 1; }, what + ": no answer began");
+        }
+        program.run->stop();
+        std::lock_guard lock(script.mutex);
+        require(script.generating == 0 && script.started == 1,
+                what + ": the answer goes on after stop()");
+      }
+    }
+  }
+}
+
+// One text: `tokens` has it once, as the model's run() gives it, spaces and line ends included.
+void one_text() {
+  Program program(genai::VisionLanguageOptions{.streaming = false});
+  program.show(7);
+  program.ask("all at once");
+  require(program.pull("tokens") == about(7, "all at once") &&
+              program.pull("done") == about(7, "all at once"),
+          "the text of streaming = false");
+  Program speech(genai::SpeechTranscriberOptions{.streaming = false});
+  speech.speak("a.wav");
+  require(speech.pull("tokens") == about(0, "a.wav") && speech.pull("done") == about(0, "a.wav"),
+          "the text of streaming = false, of speech");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -345,5 +432,7 @@ int main(int argc, char** argv) {
     row("order", each_answer_about_its_image);
     row("ahead", prompts_taken_ahead);
     row("latest", latest_prompts_keep_their_image);
+    row("stop", stop_ends_the_answer);
+    row("one text", one_text);
   });
 }

@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <optional>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,11 @@ struct ModelAccess {
   static GenAIModel create(ModelLoadContext context);
   static VisionLanguageModel vision(ModelLoadContext context);
   static ASRModel asr(ModelLoadContext context);
+  // run() that `stop` interrupts; its finish_reason is then "interrupted".
+  static GenerationResult run(VisionLanguageModel& model, const GenerationRequest& request,
+                              std::stop_token stop);
+  static GenerationResult run(ASRModel& model, const GenerationRequest& request,
+                              std::stop_token stop);
 };
 
 std::string model_id_from_path(const std::filesystem::path& path);
