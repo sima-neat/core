@@ -33,6 +33,8 @@ LLM, VLM 또는 ASR 작업이 더 큰 작업의 한 단계일 때 GenAI 그래�
 
 이 조각을 더 큰 애플리케이션 그래프에 추가합니다. 이 조각은 공개 엔드포인트 이름을 유지하므로 애플리케이션 코드는 이름을 사용하여 데이터를 푸시하고 가져올 수 있습니다.
 
+기본값인 Dataflow 백엔드에서는 카메라, 모델 또는 다른 노드를 두 번째 그래프에 두고 그 이미지를 이 그래프에 푸시합니다. [카메라 또는 다른 그래프의 이미지 사용](/develop-apps/development-workflow/genai-model/direct-api#images-from-another-graph)을 참조하세요.
+
 ### 그래프 입력 생성 및 푸시 {#step-push-prompt}
 
 그래프를 기반으로 `Run`이미지 샘플을 푸시하여 `image` 입력한 후 텍스트 샘플을 다음으로 전송합니다. `prompt` 입력을 제공하고 GenAI 단계에서 토큰을 생성합니다.

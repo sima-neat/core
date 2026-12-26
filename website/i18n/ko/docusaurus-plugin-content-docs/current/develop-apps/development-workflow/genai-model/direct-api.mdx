@@ -373,6 +373,64 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 </CodeTab>
 </CodeTabs>
 
+### 카메라 또는 다른 그래프의 이미지 사용 {#images-from-another-graph}
+
+기본값인 Dataflow 백엔드에서 GenAI 프래그먼트는 자체 Graph에서 실행됩니다. 같은 Graph에 카메라, `Model` 또는 다른 노드가 있으면 `Graph::build`가 그 Graph를 거부합니다. 한 프로그램에서 두 개의 그래프를 빌드하세요. 첫 번째 그래프의 끝에 RGB로 변환하는 `ColorConvert`와 `Output`을 두고, 여기서 이미지를 풀하여 두 번째 그래프의 입력 `image`에 푸시합니다. `camera`는 사용하는 `CameraInputOptions`입니다.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+namespace neat = simaai::neat;
+using namespace std::chrono_literals;
+
+neat::Graph images;
+images.add(neat::nodes::CameraInput(camera));
+images.add(neat::nodes::ColorConvert({.output_format = neat::ImageFormat::RGB}));
+images.add(neat::nodes::Output("rgb", neat::OutputOptions::Latest()));
+neat::Run image_run = images.build();
+
+neat::Graph answers;
+answers.add(fragment);
+neat::Run answer_run = answers.build();
+
+const neat::TensorList image = image_run.pull("rgb", 5000ms).value();
+answer_run.push("image", image);
+answer_run.push("prompt", {neat::Tensor::from_text("What is in front of the camera?")});
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+rgb = neat.ColorConvertOptions()
+rgb.output_format = neat.ImageFormat.RGB
+
+images = neat.Graph()
+images.add(neat.nodes.camera_input(camera))
+images.add(neat.nodes.color_convert(rgb))
+images.add(neat.nodes.output("rgb", neat.OutputOptions.latest()))
+image_run = images.build()
+
+answers = neat.Graph()
+answers.add(fragment)
+answer_run = answers.build()
+
+image = image_run.pull_result("rgb", 5000).value()
+answer_run.push("image", image)
+answer_run.push("prompt", [neat.Tensor.from_text("What is in front of the camera?")])
+```
+
+</CodeTab>
+</CodeTabs>
+
+### GenAI 프래그먼트의 Run 동작 {#run-of-a-genai-fragment}
+
+- 프롬프트에 대한 답변은 그 앞에 푸시한 이미지에 관한 것입니다. 여러 쌍을 미리 푸시한 경우에도 같습니다.
+- `tokens`와 `done`을 풀하세요. 이 출력이 가득 차 있는 동안 모델은 기다리며, 답변은 일부도 손실되지 않습니다.
+- `encoded`와 `error`는 읽지 않아도 됩니다. 각각 최신 항목 64개를 유지합니다.
+- `stop()`은 모델이 생성 중인 답변을 끝냅니다. 인코딩 중인 이미지가 있으면 그 인코딩이 먼저 완료됩니다.
+
 ## 요청 규칙
 
 `GenerationRequest`는 의도적으로 명확하게 정의되어 있습니다.

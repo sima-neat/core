@@ -374,6 +374,64 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 </CodeTab>
 </CodeTabs>
 
+### 使用攝影機或其他圖的影像 {#images-from-another-graph}
+
+在預設的 Dataflow 後端上，GenAI 片段在自己的 Graph 中執行。如果同一個 Graph 中還有攝影機、`Model` 或其他節點，`Graph::build` 會拒絕該 Graph。請在一個程式中建置兩個圖：第一個圖以轉換為 RGB 的 `ColorConvert` 和 `Output` 結尾，從中提取影像，再將影像推送到第二個圖的輸入 `image`。`camera` 是您的 `CameraInputOptions`：
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+namespace neat = simaai::neat;
+using namespace std::chrono_literals;
+
+neat::Graph images;
+images.add(neat::nodes::CameraInput(camera));
+images.add(neat::nodes::ColorConvert({.output_format = neat::ImageFormat::RGB}));
+images.add(neat::nodes::Output("rgb", neat::OutputOptions::Latest()));
+neat::Run image_run = images.build();
+
+neat::Graph answers;
+answers.add(fragment);
+neat::Run answer_run = answers.build();
+
+const neat::TensorList image = image_run.pull("rgb", 5000ms).value();
+answer_run.push("image", image);
+answer_run.push("prompt", {neat::Tensor::from_text("What is in front of the camera?")});
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+rgb = neat.ColorConvertOptions()
+rgb.output_format = neat.ImageFormat.RGB
+
+images = neat.Graph()
+images.add(neat.nodes.camera_input(camera))
+images.add(neat.nodes.color_convert(rgb))
+images.add(neat.nodes.output("rgb", neat.OutputOptions.latest()))
+image_run = images.build()
+
+answers = neat.Graph()
+answers.add(fragment)
+answer_run = answers.build()
+
+image = image_run.pull_result("rgb", 5000).value()
+answer_run.push("image", image)
+answer_run.push("prompt", [neat.Tensor.from_text("What is in front of the camera?")])
+```
+
+</CodeTab>
+</CodeTabs>
+
+### GenAI 片段的 Run 行為 {#run-of-a-genai-fragment}
+
+- 提示的回答是關於在它之前推送的影像，即使您預先推送了多組也是如此。
+- 請提取 `tokens` 和 `done`。當它們已滿時，模型會等待，回答的任何部分都不會遺失。
+- `encoded` 和 `error` 可以不讀取。兩者各保留最新的 64 個項目。
+- `stop()` 會結束模型正在產生的回答。如果有影像正在編碼，會先完成該編碼。
+
 ## 請求規則
 
 `GenerationRequest` 的設計是為了明確：

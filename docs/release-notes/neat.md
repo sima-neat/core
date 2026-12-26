@@ -76,6 +76,13 @@ Release notes for the SiMa.ai Neat Library.
 
 - `MeasureReport::node_metrics`, `run.node_metrics` of a saved run and `build_graph_metrics_report_run_lifetime` have the time of each node on the Dataflow backend, with the same rows as on the GStreamer backend. They used to be empty. See [Time per node](/reference/diagnostics#time-per-node).
 
+### GenAI in a Graph {#v070-genai-graph}
+
+- `genai::graphs::VisionLanguage` and `genai::graphs::SpeechTranscriber` run on the Dataflow backend, each in a Graph of its own. `Graph::build` used to refuse them. To ask about the images of a camera, use a second Graph: see [Images from a camera or another graph](/develop-apps/development-workflow/genai-model/direct-api#images-from-another-graph).
+- A prompt is answered about the image pushed before it. It could be answered about an older image when both were pushed quickly, one after the other.
+- `Run::stop()` ends the answer that a GenAI fragment is generating, also with `streaming = false`. It used to wait for the whole answer when `streaming` was `false`, or when the answer was just starting.
+- The outputs `encoded` and `error` of a GenAI fragment keep their newest 64 items. Leaving them unread used to stop the answers after a few images or errors.
+
 ### Deprecations {#v070-deprecations}
 
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.

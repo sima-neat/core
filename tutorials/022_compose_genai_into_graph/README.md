@@ -33,6 +33,8 @@ bundle reports the detected source language and, when available,
 
 Add the fragment to a larger application graph. The fragment keeps its public endpoint names, so application code can push and pull by name.
 
+On the Dataflow backend, the default, keep a camera, a model or other nodes in a second graph and push its images into this one: see [Images from a camera or another graph](/develop-apps/development-workflow/genai-model/direct-api#images-from-another-graph).
+
 ### Build and push graph inputs {#step-push-prompt}
 
 Build the graph into a `Run`, push an image sample to the `image` input, then push a text sample to the `prompt` input and let the GenAI stage produce tokens.

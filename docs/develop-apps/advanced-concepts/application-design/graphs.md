@@ -857,6 +857,8 @@ The exact GenAI fragment factory and sample helper names depend on the installed
 Graph rule is the same: add or connect public fragments, then use named `Run::push(...)` and
 `Run::pull(...)`.
 
+On the Dataflow backend, the default, a GenAI fragment runs in a Graph of its own. To ask about the images of a camera or of another graph, see [Images from a camera or another graph](/develop-apps/development-workflow/genai-model/direct-api#images-from-another-graph).
+
 ## Anti-patterns and gotchas
 
 ### Do not use Graph labels as endpoints

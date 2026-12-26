@@ -811,6 +811,8 @@ auto token = run.pull("tokens", std::chrono::milliseconds(1000));
 
 精確的 GenAI 程式碼片段工廠和範例輔助函式的名稱取決於已安裝的 GenAI 套件。圖的規則相同：新增或連接公用程式碼片段，然後使用具名稱的 `Run::push(...)` 和 `Run::pull(...)`。
 
+在預設的 Dataflow 後端上，GenAI 片段在自己的 Graph 中執行。若要詢問攝影機或其他圖的影像，請參閱[使用攝影機或其他圖的影像](/develop-apps/development-workflow/genai-model/direct-api#images-from-another-graph)。
+
 ## 應避免的模式和常見錯誤
 
 ### 不要將圖標籤用作端點

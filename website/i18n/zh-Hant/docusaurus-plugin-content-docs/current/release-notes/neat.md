@@ -76,6 +76,13 @@ SiMa.ai Neat Library 的版本資訊。
 
 - `MeasureReport::node_metrics`、已儲存執行的 `run.node_metrics` 以及 `build_graph_metrics_report_run_lifetime` 在 Dataflow 後端也提供每個節點的時間，各列與 GStreamer 後端相同。以前這些內容為空。請參閱[各節點的時間](/reference/diagnostics#time-per-node)。
 
+### Graph 中的 GenAI {#v070-genai-graph}
+
+- `genai::graphs::VisionLanguage` 和 `genai::graphs::SpeechTranscriber` 可在 Dataflow 後端上執行，各自使用自己的 Graph。以往 `Graph::build` 會拒絕它們。若要詢問攝影機的影像，請使用第二個 Graph：請參閱[使用攝影機或其他圖的影像](/develop-apps/development-workflow/genai-model/direct-api#images-from-another-graph)。
+- 提示的回答是關於在它之前推送的影像。以往若快速接連推送兩者，回答可能是關於較舊的影像。
+- `Run::stop()` 會結束 GenAI 片段正在產生的回答，`streaming = false` 時也一樣。以往當 `streaming` 為 `false` 或回答剛要開始時，它會等待整個回答完成。
+- GenAI 片段的輸出 `encoded` 和 `error` 保留最新的 64 個項目。以往若不讀取它們，在幾張影像或幾個錯誤之後，回答就會停止。
+
 ### 棄用項目 {#v070-deprecations}
 
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。

@@ -808,6 +808,8 @@ auto token = run.pull("tokens", std::chrono::milliseconds(1000));
 正確な GenAI フラグメントファクトリとサンプルヘルパーの名前は、インストールされている GenAI パッケージによって異なります。
 グラフルールは同じです。パブリックフラグメントを追加または接続し、次に名前付きの `Run::push(...)` と `Run::pull(...)` を使用します。
 
+既定の Dataflow バックエンドでは、GenAI フラグメントは専用の Graph で実行します。カメラや別のグラフの画像について質問するには、[カメラや別のグラフの画像を使う](/develop-apps/development-workflow/genai-model/direct-api#images-from-another-graph)を参照してください。
+
 ## 避けるべきパターンと注意点
 
 ### グラフラベルをエンドポイントとして使用しない

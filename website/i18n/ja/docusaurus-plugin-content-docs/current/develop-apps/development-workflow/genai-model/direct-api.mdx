@@ -373,6 +373,64 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 </CodeTab>
 </CodeTabs>
 
+### カメラや別のグラフの画像を使う {#images-from-another-graph}
+
+既定の Dataflow バックエンドでは、GenAI フラグメントは専用の Graph で実行します。カメラ、`Model`、その他のノードが同じ Graph にあると、`Graph::build` はその Graph を拒否します。1 つのプログラムで 2 つのグラフをビルドしてください。1 つ目のグラフの末尾に RGB への `ColorConvert` と `Output` を置き、そこから画像をプルして、2 つ目のグラフの入力 `image` にプッシュします。`camera` は使用する `CameraInputOptions` です。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+namespace neat = simaai::neat;
+using namespace std::chrono_literals;
+
+neat::Graph images;
+images.add(neat::nodes::CameraInput(camera));
+images.add(neat::nodes::ColorConvert({.output_format = neat::ImageFormat::RGB}));
+images.add(neat::nodes::Output("rgb", neat::OutputOptions::Latest()));
+neat::Run image_run = images.build();
+
+neat::Graph answers;
+answers.add(fragment);
+neat::Run answer_run = answers.build();
+
+const neat::TensorList image = image_run.pull("rgb", 5000ms).value();
+answer_run.push("image", image);
+answer_run.push("prompt", {neat::Tensor::from_text("What is in front of the camera?")});
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+rgb = neat.ColorConvertOptions()
+rgb.output_format = neat.ImageFormat.RGB
+
+images = neat.Graph()
+images.add(neat.nodes.camera_input(camera))
+images.add(neat.nodes.color_convert(rgb))
+images.add(neat.nodes.output("rgb", neat.OutputOptions.latest()))
+image_run = images.build()
+
+answers = neat.Graph()
+answers.add(fragment)
+answer_run = answers.build()
+
+image = image_run.pull_result("rgb", 5000).value()
+answer_run.push("image", image)
+answer_run.push("prompt", [neat.Tensor.from_text("What is in front of the camera?")])
+```
+
+</CodeTab>
+</CodeTabs>
+
+### GenAI フラグメントの Run の動作 {#run-of-a-genai-fragment}
+
+- プロンプトには、その直前にプッシュした画像についての回答が返ります。複数の組を先にプッシュした場合も同じです。
+- `tokens` と `done` をプルしてください。これらが満杯の間、モデルは待機し、回答は一部も失われません。
+- `encoded` と `error` は読み取らなくてもかまいません。それぞれ最新の 64 件を保持します。
+- `stop()` は、モデルが生成中の回答を終了します。エンコード中の画像がある場合は、そのエンコードが先に完了します。
+
 ## リクエストルール
 
 `GenerationRequest` は、意図的に明確に定義されています。

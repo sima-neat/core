@@ -420,6 +420,64 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 </CodeTab>
 </CodeTabs>
 
+### Images from a camera or another graph {#images-from-another-graph}
+
+On the Dataflow backend, the default, a GenAI fragment runs in a Graph of its own. `Graph::build` refuses a Graph that has a camera, a `Model` or other nodes beside it. Build two graphs in one program: end the first one in a `ColorConvert` to RGB and an `Output`, pull an image from it, and push the image into the input `image` of the second one. `camera` is your `CameraInputOptions`:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+namespace neat = simaai::neat;
+using namespace std::chrono_literals;
+
+neat::Graph images;
+images.add(neat::nodes::CameraInput(camera));
+images.add(neat::nodes::ColorConvert({.output_format = neat::ImageFormat::RGB}));
+images.add(neat::nodes::Output("rgb", neat::OutputOptions::Latest()));
+neat::Run image_run = images.build();
+
+neat::Graph answers;
+answers.add(fragment);
+neat::Run answer_run = answers.build();
+
+const neat::TensorList image = image_run.pull("rgb", 5000ms).value();
+answer_run.push("image", image);
+answer_run.push("prompt", {neat::Tensor::from_text("What is in front of the camera?")});
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+rgb = neat.ColorConvertOptions()
+rgb.output_format = neat.ImageFormat.RGB
+
+images = neat.Graph()
+images.add(neat.nodes.camera_input(camera))
+images.add(neat.nodes.color_convert(rgb))
+images.add(neat.nodes.output("rgb", neat.OutputOptions.latest()))
+image_run = images.build()
+
+answers = neat.Graph()
+answers.add(fragment)
+answer_run = answers.build()
+
+image = image_run.pull_result("rgb", 5000).value()
+answer_run.push("image", image)
+answer_run.push("prompt", [neat.Tensor.from_text("What is in front of the camera?")])
+```
+
+</CodeTab>
+</CodeTabs>
+
+### What to expect from the Run of a GenAI fragment {#run-of-a-genai-fragment}
+
+- A prompt is answered about the image that you pushed before it, also when you push several pairs ahead.
+- Pull `tokens` and `done`. The model waits while they are full, and no part of an answer is lost.
+- `encoded` and `error` can stay unread. Each keeps its newest 64 items.
+- `stop()` ends the answer that the model is generating. An image that is being encoded is finished first.
+
 ## Request rules
 
 `GenerationRequest` is intentionally explicit:

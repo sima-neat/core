@@ -807,6 +807,8 @@ auto token = run.pull("tokens", std::chrono::milliseconds(1000));
 
 정확한 GenAI 조각 팩토리 및 샘플 헬퍼 이름은 설치된 GenAI 패키지에 따라 다릅니다. 그래프 규칙은 동일합니다. 공개 조각을 추가하거나 연결한 다음, 이름이 지정된 `Run::push(...)` 및 `Run::pull(...)`을 사용합니다.
 
+기본값인 Dataflow 백엔드에서 GenAI 프래그먼트는 자체 Graph에서 실행됩니다. 카메라 또는 다른 그래프의 이미지에 대해 질문하려면 [카메라 또는 다른 그래프의 이미지 사용](/develop-apps/development-workflow/genai-model/direct-api#images-from-another-graph)을 참조하세요.
+
 ## 좋지 않은 패턴 및 주의 사항
 
 ### 그래프 레이블을 엔드포인트로 사용하지 마십시오.

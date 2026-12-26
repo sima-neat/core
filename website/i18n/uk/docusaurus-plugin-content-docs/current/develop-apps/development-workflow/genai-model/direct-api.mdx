@@ -381,6 +381,64 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 </CodeTab>
 </CodeTabs>
 
+### Зображення з камери або іншого графа {#images-from-another-graph}
+
+На бекенді Dataflow, який використовується за замовчуванням, фрагмент GenAI працює у власному Graph. `Graph::build` відхиляє Graph, у якому поруч із ним є камера, `Model` або інші вузли. Побудуйте два графи в одній програмі: завершіть перший вузлом `ColorConvert` у RGB та `Output`, отримайте з нього зображення й передайте його на вхід `image` другого графа. `camera` — це ваші `CameraInputOptions`:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+namespace neat = simaai::neat;
+using namespace std::chrono_literals;
+
+neat::Graph images;
+images.add(neat::nodes::CameraInput(camera));
+images.add(neat::nodes::ColorConvert({.output_format = neat::ImageFormat::RGB}));
+images.add(neat::nodes::Output("rgb", neat::OutputOptions::Latest()));
+neat::Run image_run = images.build();
+
+neat::Graph answers;
+answers.add(fragment);
+neat::Run answer_run = answers.build();
+
+const neat::TensorList image = image_run.pull("rgb", 5000ms).value();
+answer_run.push("image", image);
+answer_run.push("prompt", {neat::Tensor::from_text("What is in front of the camera?")});
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+rgb = neat.ColorConvertOptions()
+rgb.output_format = neat.ImageFormat.RGB
+
+images = neat.Graph()
+images.add(neat.nodes.camera_input(camera))
+images.add(neat.nodes.color_convert(rgb))
+images.add(neat.nodes.output("rgb", neat.OutputOptions.latest()))
+image_run = images.build()
+
+answers = neat.Graph()
+answers.add(fragment)
+answer_run = answers.build()
+
+image = image_run.pull_result("rgb", 5000).value()
+answer_run.push("image", image)
+answer_run.push("prompt", [neat.Tensor.from_text("What is in front of the camera?")])
+```
+
+</CodeTab>
+</CodeTabs>
+
+### Як поводиться Run фрагмента GenAI {#run-of-a-genai-fragment}
+
+- Відповідь на запит стосується зображення, яке ви передали перед ним, також якщо ви передали кілька таких пар наперед.
+- Отримуйте `tokens` і `done`. Поки вони заповнені, модель чекає, і жодна частина відповіді не втрачається.
+- `encoded` та `error` можна не читати. Кожен із них зберігає 64 найновіші елементи.
+- `stop()` завершує відповідь, яку модель саме генерує. Кодування зображення, яке вже почалося, спершу завершиться.
+
 ## Правила запитів
 
 `GenerationRequest` навмисно сформульовано чітко:

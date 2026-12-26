@@ -29,6 +29,8 @@
 
 將片段新增到更大的應用程式圖中。該片段會保留其公開端點名稱，因此應用程式程式碼可以按名稱推送和提取。
 
+在預設的 Dataflow 後端上，請將攝影機、模型或其他節點放在第二個圖中，並將其影像推送到這個圖：請參閱[使用攝影機或其他圖的影像](/develop-apps/development-workflow/genai-model/direct-api#images-from-another-graph)。
+
 ### 建置並推送圖的輸入 {#step-push-prompt}
 
 將圖建置為 `Run`，將圖像樣本推送至 `image` 輸入，然後將文字樣本推送至 `prompt` 輸入，並讓 GenAI 階段產生 token。

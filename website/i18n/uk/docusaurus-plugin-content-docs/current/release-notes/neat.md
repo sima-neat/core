@@ -76,6 +76,13 @@ sidebar_position: 3
 
 - `MeasureReport::node_metrics`, `run.node_metrics` збереженого запуску та `build_graph_metrics_report_run_lifetime` містять час кожного вузла і на бекенді Dataflow, з тими самими рядками, що й на бекенді GStreamer. Раніше вони були порожні. Див. [Час за вузлами](/reference/diagnostics#time-per-node).
 
+### GenAI у Graph {#v070-genai-graph}
+
+- `genai::graphs::VisionLanguage` і `genai::graphs::SpeechTranscriber` працюють на бекенді Dataflow, кожен у власному Graph. Раніше `Graph::build` відхиляв їх. Щоб ставити запитання про зображення з камери, використовуйте другий Graph: див. [Зображення з камери або іншого графа](/develop-apps/development-workflow/genai-model/direct-api#images-from-another-graph).
+- Відповідь на запит стосується зображення, переданого перед ним. Раніше, якщо передати їх швидко одне за одним, відповідь могла стосуватися старішого зображення.
+- `Run::stop()` завершує відповідь, яку генерує фрагмент GenAI, також із `streaming = false`. Раніше він чекав на всю відповідь, якщо `streaming` мав значення `false` або якщо відповідь щойно починалася.
+- Виходи `encoded` та `error` фрагмента GenAI зберігають 64 найновіші елементи. Раніше, якщо їх не читати, відповіді припинялися після кількох зображень або помилок.
+
 ### Застарілі API {#v070-deprecations}
 
 - Поле `RunAdvancedOptions::prepare_output_cpu_visible` у C++ і PyNeat застаріло. Його вилучать у версії 1.0. Залишайте це поле без налаштування. Core забезпечує видимість даних для CPU під час відображення вихідних тензорів у пам’ять.

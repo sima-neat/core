@@ -76,6 +76,13 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - `MeasureReport::node_metrics`, 저장한 실행의 `run.node_metrics`, `build_graph_metrics_report_run_lifetime`이 Dataflow 백엔드에서도 각 노드의 시간을 제공하며, 행은 GStreamer 백엔드와 같습니다. 이전에는 비어 있었습니다. [노드별 시간](/reference/diagnostics#time-per-node)을 참조하십시오.
 
+### Graph의 GenAI {#v070-genai-graph}
+
+- `genai::graphs::VisionLanguage`와 `genai::graphs::SpeechTranscriber`는 각각 자체 Graph에서 Dataflow 백엔드로도 실행됩니다. 이전에는 `Graph::build`가 이를 거부했습니다. 카메라의 이미지에 대해 질문하려면 두 번째 Graph를 사용하세요. [카메라 또는 다른 그래프의 이미지 사용](/develop-apps/development-workflow/genai-model/direct-api#images-from-another-graph)을 참조하세요.
+- 프롬프트에 대한 답변은 그 앞에 푸시한 이미지에 관한 것입니다. 이전에는 둘을 빠르게 이어서 푸시하면 더 오래된 이미지에 대한 답변이 나올 수 있었습니다.
+- `Run::stop()`은 `streaming = false`인 경우를 포함하여 GenAI 프래그먼트가 생성 중인 답변을 끝냅니다. 이전에는 `streaming`이 `false`이거나 답변이 막 시작되는 경우 전체 답변이 끝날 때까지 기다렸습니다.
+- GenAI 프래그먼트의 출력 `encoded`와 `error`는 최신 항목 64개를 유지합니다. 이전에는 이를 읽지 않으면 이미지나 오류가 몇 개 쌓인 뒤 답변이 멈췄습니다.
+
 ### 사용 중단 예정 {#v070-deprecations}
 
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.
