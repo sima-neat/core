@@ -1717,7 +1717,8 @@ private:
     taken.wait_start_ns = dataflow_now_ns();
     df::Result<df::Message> pulled = DataflowInputPort::pull(*bound, slot.link, deadline);
     if (const df::Error* error = df::failure(pulled)) {
-      return no_message(*error, o, timeout_ms, where(), err, [port] { return port->report(); }, {});
+      return no_message(
+          *error, o, timeout_ms, where(), err, [port] { return port->report(); }, {}, bound->timed);
     }
     message = std::get<df::Message>(std::move(pulled));
     taken.published_ns =
@@ -1744,8 +1745,9 @@ private:
     bound = fetched.bound;
     const bool matched = fetched.match != DataflowMatchRun::kNoMatch;
     if (const df::Error* error = df::failure(pulled)) {
-      return !matched ? no_message(*error, o, timeout_ms, where(), err,
-                                   [&] { return own_pools(slot); }, {})
+      return !matched ? no_message(
+                            *error, o, timeout_ms, where(), err, [&] { return own_pools(slot); },
+                            {}, run.timed)
                       : no_match(*error, o, timeout_ms, where(), err);
     }
     message = std::get<df::Message>(std::move(pulled));
@@ -1775,14 +1777,10 @@ private:
                       PullError* err) {
     const OutputSlot& slot = slots_[o];
     const DataflowMatchRun& run = *slot.match;
-    if (const auto at = std::ranges::find(run.timed, error.op, &DataflowTimedOp::op);
-        at != run.timed.end()) {
-      where += ": node " + config_.nodes[at->vertex]->kind();
-    }
     if (run.combine) {
       return no_message(
           error, o, timeout_ms, where, err, [&] { return own_pools(slot); },
-          run.combine->text(error.code == df::ErrorCode::Closed));
+          run.combine->text(error.code == df::ErrorCode::Closed), run.timed);
     }
     const DataflowMatchRun::Fetched& fetched = run.outputs[slot.link];
     const DataflowMatchRun::Match& match = run.matches[fetched.match];
@@ -1797,7 +1795,7 @@ private:
         }
       }
       PullError failed;
-      status = camera_failure(camera, error, of, where, failed);
+      status = camera_failure(camera, error, of, at_node(error, run.timed, where), failed);
       if (status == PullStatus::Error) {
         return camera_failed(std::move(failed), err);
       }
@@ -1820,7 +1818,18 @@ private:
         reason = "\"" + ended->name + "\" was closed";
       }
     }
-    return no_message(error, o, timeout_ms, where, err, [&] { return own_pools(slot); }, reason);
+    return no_message(
+        error, o, timeout_ms, where, err, [&] { return own_pools(slot); }, reason, run.timed);
+  }
+
+  // `where` and the node whose kernel gave `error`, one of `timed`, its Session's.
+  std::string at_node(const df::Error& error, std::span<const DataflowTimedOp> timed,
+                      std::string where) const {
+    if (const auto at = std::ranges::find(timed, error.op, &DataflowTimedOp::op);
+        at != timed.end()) {
+      where += ": node " + config_.nodes[at->vertex]->kind();
+    }
+    return where;
   }
 
   // The report of a match's Session, without the pools of its cameras and their decoders: those are
@@ -1844,11 +1853,11 @@ private:
   }
 
   // What a pull of output `o` answers when its Session gave `error` and no message. `report` reads
-  // the output's Session's; `reason`: what a match knows of it.
+  // the output's Session's; `reason`: what a match knows of it; `timed`: that Session's operators.
   template <class Report>
   PullStatus no_message(const df::Error& error, std::size_t o, int timeout_ms,
                         const std::string& where, PullError* err, const Report& report,
-                        const std::string& reason) {
+                        const std::string& reason, std::span<const DataflowTimedOp> timed) {
     const pipeline_internal::DataflowErrorMapping mapping =
         pipeline_internal::map_dataflow_error(error);
     if (mapping.status == PullStatus::Timeout) {
@@ -1876,7 +1885,8 @@ private:
       }
       return status;
     }
-    const std::string text = pipeline_internal::dataflow_error_text(error, where);
+    const std::string text =
+        pipeline_internal::dataflow_error_text(error, at_node(error, timed, where));
     error_util::set_pull_error(err, mapping.code, text,
                                error_util::make_report(mapping.code, text));
     if (mapping.terminal) {
@@ -2292,7 +2302,8 @@ private:
     const DataflowDecodedFrame& frame = dataflow_camera_layout(camera, of);
     return dataflow_camera_pull_failure(
         error, frame.width, frame.height, dataflow_camera_codec(camera.cameras, of, error),
-        dataflow_sender_where(camera.senders, error, where), failed, resized());
+        dataflow_sender_where(camera.senders, error, at_node(error, camera.timed, where)), failed,
+        resized());
   }
   // What to do when a camera's frames get another size: GStreamer runs no match by capture time.
   pipeline_internal::DataflowRemedy resized() const {

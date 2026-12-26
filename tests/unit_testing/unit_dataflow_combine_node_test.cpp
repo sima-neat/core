@@ -1073,6 +1073,28 @@ void the_kernel_fails() {
   const Result<TensorList> result = pairs.first.pull("out", std::chrono::milliseconds(kSoonMs));
   bt::require(result.status() == PullStatus::Error, "the kernel refuses the count");
   require_contains(result.error().message, ": node SimaPillarScatter: ", result.error().message);
+
+  // The same kernel behind one Input, and behind a Combine by frame.
+  const Tensor many = bt::count(static_cast<std::int32_t>(pillars().pillars) + 90);
+  const auto names_the_node = [](Run& run, const std::string& at) {
+    const Result<TensorList> failed = run.pull("out", std::chrono::milliseconds(kSoonMs));
+    bt::require(failed.status() == PullStatus::Error, at + ": the kernel refuses the count");
+    require_contains(failed.error().message, ": node SimaPillarScatter: ", at);
+    require_contains(run.last_error(), ": node SimaPillarScatter: ", at + ": last_error()");
+  };
+  const Nodes chain{nodes::SimaPillarScatter(pillars().options), nodes::SimaArgMax({})};
+  Run alone =
+      line("in", chain, "out")
+          .build(TensorList{features_of(0), coordinates(), bt::count(1)}, bt::run_options());
+  bt::require(alone.push("in", TensorList{features_of(0), coordinates(), many}),
+              "push: " + alone.last_error());
+  names_the_node(alone, "behind an Input");
+
+  Run joined = scatter(chain).build(bt::run_options());
+  push(joined, "xy", item("xy", coordinates(), 1, 1));
+  push(joined, "features", item("features", features_of(1), 1, 1));
+  push(joined, "count", item("count", many, 1, 1));
+  names_the_node(joined, "behind a Combine");
 }
 
 // From the push of a pair's later item to its result, as one Graph and as two.
