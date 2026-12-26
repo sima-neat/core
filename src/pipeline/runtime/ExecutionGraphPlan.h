@@ -529,6 +529,10 @@ throw_shared_output_name(const std::string& name,
                          std::span<const std::shared_ptr<simaai::neat::Node>> vertices,
                          std::size_t first, std::size_t second);
 
+// Whether the plan is one GenAI step with only public Inputs in front of it and public Outputs
+// behind it. Such a Run has no pipeline: it is the step's thread and the queues around it.
+bool is_lone_genai_step(const ExecutionGraphPlan& plan);
+
 // Built-in routing stages preserve tensor storage and shape.
 bool stage_forwards_payload(const ExecutionGraphPlan& plan, graph::NodeId node);
 

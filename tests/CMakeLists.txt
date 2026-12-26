@@ -1113,6 +1113,20 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   simaneat_add_backend_pair(unit_dataflow_http_camera_test)
 endif()
 
+# The GenAI Graph fragments with a model of the test's own, which defines the members of the model
+# classes that the fragments call: their sources are therefore compiled into the test.
+if (SIMA_WITH_OPENCV AND OPENCV_FOUND AND
+    NOT unit_genai_graph_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  add_pipeline_test(unit_genai_graph_test
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_genai_graph_test.cpp
+      ${PROJECT_SOURCE_DIR}/src/genai/GraphFragments.cpp
+      ${PROJECT_SOURCE_DIR}/src/genai/nodes/SpeechTranscriberNode.cpp
+      ${PROJECT_SOURCE_DIR}/src/genai/nodes/VisionLanguageNode.cpp
+    ARGS --backend=gstreamer)
+  set_tests_properties(unit_genai_graph_test PROPERTIES TIMEOUT 300)
+  set_property(TEST unit_genai_graph_test APPEND PROPERTY LABELS "unit")
+endif()
+
 # CombinePolicy::ByFrame and ByPts of pushed Inputs: the same bundles on both backends, what the
 # Dataflow backend adds (limits, counts, texts), and its frames that wait, against the runtime alone.
 if (SIMANEAT_DATAFLOW_LINKED AND NOT unit_combine_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)

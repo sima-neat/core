@@ -5,12 +5,14 @@
  */
 #pragma once
 
-#include <chrono>
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
-#include <deque>
 #include <cstdint>
+#include <deque>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <utility>
@@ -236,9 +238,11 @@ public:
     return offer(std::move(item), nullptr) == QueueOffer::Enqueued;
   }
 
-  /// Offer without waiting. If full, move the oldest queued item into `evicted` when supplied.
-  QueueOffer offer(T&& item, std::optional<T>* evicted) {
-    return offer_impl(std::move(item), evicted);
+  /// Offer without waiting. If full, move the oldest queued item into `evicted` when supplied: the
+  /// oldest one that `may_evict` accepts, or the oldest of all when it accepts none.
+  QueueOffer offer(T&& item, std::optional<T>* evicted,
+                   const std::function<bool(const T&)>& may_evict = {}) {
+    return offer_impl(std::move(item), evicted, may_evict);
   }
 
   /// Restore an item to the front of the queue. Intended for a consumer that popped an item but
@@ -391,7 +395,9 @@ private:
     return queue_.size() + restore_reservations_;
   }
 
-  template <class U> QueueOffer offer_impl(U&& item, std::optional<T>* evicted) {
+  template <class U>
+  QueueOffer offer_impl(U&& item, std::optional<T>* evicted,
+                        const std::function<bool(const T&)>& may_evict = {}) {
     const bool timing = timing_enabled();
     std::lock_guard<std::mutex> lock(mu_);
     if (closed_) {
@@ -404,13 +410,21 @@ private:
       push_timeout_count_.fetch_add(1, std::memory_order_relaxed);
       return QueueOffer::Full;
     }
+    if (evicted) {
+      auto oldest = queue_.begin();
+      if (may_evict) {
+        oldest = std::find_if(queue_.begin(), queue_.end(),
+                              [&](const QueueEntry& entry) { return may_evict(entry.value); });
+        if (oldest == queue_.end()) {
+          oldest = queue_.begin();
+        }
+      }
+      // Only the move overload requests eviction. The copy overload also supports copy-only T.
+      evicted->emplace(std::forward<U>(oldest->value));
+      queue_.erase(oldest);
+    }
     queue_.emplace_back(std::forward<U>(item), timing ? std::chrono::steady_clock::now()
                                                       : std::chrono::steady_clock::time_point{});
-    if (evicted) {
-      // Only the move overload requests eviction. The copy overload also supports copy-only T.
-      evicted->emplace(std::forward<U>(queue_.front().value));
-      queue_.pop_front();
-    }
     push_count_.fetch_add(1, std::memory_order_relaxed);
     update_high_watermark_locked();
     cv_not_empty_.notify_one();

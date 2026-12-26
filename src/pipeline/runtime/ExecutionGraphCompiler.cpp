@@ -47,6 +47,22 @@
 
 namespace simaai::neat::runtime {
 
+bool is_lone_genai_step(const ExecutionGraphPlan& plan) {
+  if (plan.stage_nodes.size() != 1U || !plan.stage_nodes.front().node ||
+      !plan.stage_nodes.front().node->kind().starts_with("GenAI")) {
+    return false;
+  }
+  const graph::NodeId step = plan.stage_nodes.front().node_id;
+  return std::ranges::all_of(plan.pipeline_segments,
+                             [](const PipelineSegmentPlan& segment) {
+                               return segment.boundary.direct_graph_source ||
+                                      segment.boundary.direct_graph_sink;
+                             }) &&
+         std::ranges::all_of(plan.edges, [step](const EdgePlan& edge) {
+           return edge.from == step || edge.to == step;
+         });
+}
+
 bool stage_forwards_payload(const ExecutionGraphPlan& plan, graph::NodeId node_id) {
   for (const auto& stage : plan.stage_nodes) {
     if (stage.node_id != node_id || !stage.node) {

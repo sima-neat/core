@@ -360,6 +360,10 @@ void materialize_pipeline_runtimes(const std::shared_ptr<RunCore>& core) {
   ExecutionGraphRuntime& execution = core->graph_execution();
   execution.pipelines.reserve(execution.plan.pipeline_segments.size());
   const auto compatible_producers = compatible_output_producers(execution.plan);
+  // A GenAI step answers a prompt about the image pushed before it, so the pushes of all its
+  // Inputs go straight into its inbox, in their order (materialize_stage_runtimes gives it the
+  // room). Behind a queue and a thread per Input a prompt can overtake its image.
+  const bool lone_genai_step = is_lone_genai_step(execution.plan);
   for (const auto& seg : execution.plan.pipeline_segments) {
     if (seg.consumed_by_fused_realtime_ingress) {
       continue;
@@ -460,8 +464,8 @@ void materialize_pipeline_runtimes(const std::shared_ptr<RunCore>& core) {
     runtime->seg.materialized_node_attribution =
         make_materialized_node_attribution(seg, injected_input, injected_output);
     runtime->transport.has_input =
-        seg.boundary.needs_input ||
-        (seg.boundary.direct_graph_source && core->graph_options.queue_public_input);
+        seg.boundary.needs_input || (seg.boundary.direct_graph_source &&
+                                     core->graph_options.queue_public_input && !lone_genai_step);
     runtime->transport.has_output = seg.boundary.needs_output;
     runtime->transport.flattens_bundle_input = segment_reads_one_kernel_tensor_set(runtime->seg);
     if (seg.boundary.direct_graph_source) {
@@ -527,8 +531,17 @@ void materialize_stage_runtimes(const std::shared_ptr<RunCore>& core) {
     group.options = opt_node;
     group.instances.reserve(static_cast<std::size_t>(opt_node.instances));
 
-    const std::size_t capacity =
+    std::size_t capacity =
         (opt_node.max_inflight > 0) ? opt_node.max_inflight : core->graph_options.edge_queue;
+    if (capacity > 0 && core->graph_options.queue_public_input &&
+        is_lone_genai_step(execution.plan)) {
+      // This inbox takes the place of a queue and a waiting item per public Input.
+      capacity += (core->graph_options.edge_queue + 1U) *
+                  static_cast<std::size_t>(std::ranges::count_if(
+                      execution.plan.pipeline_segments, [](const PipelineSegmentPlan& segment) {
+                        return segment.boundary.direct_graph_source;
+                      }));
+    }
 
     for (int i = 0; i < opt_node.instances; ++i) {
       auto rt = std::make_unique<StageRuntime>(capacity);

@@ -31,6 +31,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <type_traits>
 #include <unordered_set>
 #include <utility>
 
@@ -1013,8 +1014,10 @@ bool RunCore::ensure_graph_pipeline_built(std::size_t index, const Sample& sampl
 // Only public input admission applies the Run overflow policy. Downstream queues keep their
 // own link and Output policies after the graph has accepted a sample.
 template <class Message>
-static bool enqueue_graph_input(RunCore& core, graph::runtime::BlockingQueue<Message>& queue,
-                                Message&& message, const EdgeRouterOptions& options) {
+static bool enqueue_graph_input(
+    RunCore& core, graph::runtime::BlockingQueue<Message>& queue, Message&& message,
+    const EdgeRouterOptions& options,
+    const std::function<bool(const std::type_identity_t<Message>&)>& may_evict = {}) {
   if (!options.public_try_push_policy) {
     return queue.push_interruptible(std::move(message), options.push_timeout_ms, [&] {
       return core.graph_stop_requested() || core.graph_public_input_closed();
@@ -1030,8 +1033,8 @@ static bool enqueue_graph_input(RunCore& core, graph::runtime::BlockingQueue<Mes
     if (execution.public_ingress_closed || core.graph_stop_requested()) {
       return false;
     }
-    result =
-        queue.offer(std::move(message), policy == OverflowPolicy::KeepLatest ? &evicted : nullptr);
+    result = queue.offer(std::move(message),
+                         policy == OverflowPolicy::KeepLatest ? &evicted : nullptr, may_evict);
   }
   if (result == QueueOffer::ReplacedOldest) {
     pipeline_internal::release_realtime_frame_credits_for_sample(evicted->sample,
@@ -1083,8 +1086,13 @@ bool RunCore::graph_dispatch_to_stage_group(std::size_t group_index,
   const auto cancelled = [&] {
     return graph_stop_requested() || (cancel_on_public_input_close && graph_public_input_closed());
   };
+  // The step's Inputs share its inbox: a new item takes the place of an old one of its own Input,
+  // so that prompts do not push out the image they ask about.
   const bool ok = cancel_on_public_input_close
-                      ? enqueue_graph_input(*this, stage.inbox, std::move(next), options)
+                      ? enqueue_graph_input(*this, stage.inbox, std::move(next), options,
+                                            [port](const RuntimeStageQueueMsg& queued) {
+                                              return queued.in_port == port;
+                                            })
                       : stage.inbox.push(std::move(next), options.push_timeout_ms);
   if (!ok && options.request_stop_on_backpressure && !cancelled()) {
     std::ostringstream msg;
