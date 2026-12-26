@@ -494,15 +494,14 @@ void declined(const Model& model, const std::string& archive) {
     throw std::runtime_error(std::string("declined: ") + what + " built on the Dataflow backend");
   };
   {
-    // The model told its frames are I420 (three planes): whatever the seed, the stage is
-    // declined. (NV12 frames, and a build that does not say the frame's size, run:
-    // unit_dataflow_frame_route_test.)
+    // An I420 model with a packed seed. (I420, GRAY8 and NV12 frames, and a build that does not
+    // say the frame's size, run: unit_dataflow_frame_route_test.)
     const Model i420(archive, model_options(PreprocessColorFormat::I420));
-    fails(graph(i420), true, "only packed RGB and BGR frames and NV12 frames", "an I420 input");
+    fails(graph(i420), true, "the seed is not an I420 frame", "a BGR seed for an I420 model");
     // NV16 frames run behind a 4:2:2 Motion JPEG camera only (unit_dataflow_camera_plan_test):
     // a Model told its pushed frames are NV16 is declined as before.
     const Model nv16(archive, model_options(PreprocessColorFormat::NV16));
-    fails(graph(nv16), true, "only packed RGB and BGR frames and NV12 frames", "an NV16 input");
+    fails(graph(nv16), true, "it reads NV16 frames, where a pushed image is", "an NV16 input");
     // An NV12 model with a packed seed: the seed is not a frame the stage reads.
     const Model nv12(archive, model_options(PreprocessColorFormat::NV12));
     fails(graph(nv12), true, "the seed is not an NV12 frame", "a BGR seed for an NV12 model");

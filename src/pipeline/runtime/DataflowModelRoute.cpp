@@ -185,8 +185,10 @@ bool mla_pads(std::uint64_t tensor, std::uint64_t buffer) {
 // The axes of an image stage's frame tensor, [1, height, width, channels].
 constexpr std::size_t kHeightAxis = 1, kWidthAxis = 2;
 
-// The channels of a BGR or RGB frame when nothing the build says gives them.
-constexpr std::int64_t kFrameChannels = 3;
+// The channels of a packed frame when nothing the build says gives them.
+std::int64_t channels_of(std::string_view format) {
+  return format == "GRAY8" ? 1 : 3;
+}
 
 // What a program sets when a Preproc's data type is one its kernel or a pull does not have.
 constexpr const char* kPreprocDtypes = "set PreprocOptions::output_dtype to \"INT8\" or \"BF16\"";
@@ -1377,10 +1379,6 @@ std::string planned_frame(const InputOptions& declared, std::span<const Tensor> 
         return "the seed is not a packed UInt8 image of shape [height, width, channels] (or with "
                "a batch axis of 1 in front)";
       }
-      if (!tensor.is_contiguous() && !route.node) {
-        return "the seed's rows are padded (its row stride is not width x channels) where the "
-               "stage reads frames whose rows are tight";
-      }
       frame.channels = channels;
     }
   }
@@ -1479,21 +1477,16 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   if (first) {
     route.frame_format = format;
   }
-  const bool planar = format == "NV12" || (transform && format == "I420" && !decoded);
+  const bool planar = format == "NV12" || format == "I420";
   // NV16 frames come from a camera's decoder only (a 4:2:2 Motion JPEG camera): its frame is one
   // buffer of two planes, as an NV12 decoder's.
   const bool nv16 = format == "NV16" && (decoded || front);
   // YUYV frames come from a USB camera only: one packed plane at the camera's pitch.
   const bool yuyv = camera_yuyv && dataflow_yuyv_format(format);
-  if (format != "RGB" && format != "BGR" && !planar && !nv16 && !yuyv &&
-      !(transform && format == "GRAY8")) {
-    if (transform) {
-      return "it reads " + format +
-             " frames, where a pushed image is RGB, BGR, GRAY8, NV12 or I420: " + kNv16AsNv12;
-    }
-    return "it reads " + (format.empty() ? std::string("an unnamed format") : format) +
-           " frames: only packed RGB and BGR frames and NV12 frames run (I420 and NV16 are other "
-           "plane layouts, GRAY another packing)";
+  if (format != "RGB" && format != "BGR" && format != "GRAY8" && !planar && !nv16 && !yuyv) {
+    return "it reads " + (format.empty() ? std::string("unnamed") : format) +
+           " frames, where a pushed image is RGB, BGR, GRAY8, NV12 or I420" +
+           (format == "NV16" ? std::string(": ") + kNv16AsNv12 : std::string());
   }
   const char* const decoder_format = decoded ? dataflow_frame_format_name(decoded->format) : "NV12";
   if (decoded && format != decoder_format) {
@@ -1565,8 +1558,8 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   // it (DecodeOp::FrameSpec), as GStreamer's video meta states them to the stage's bind.
   DataflowDecodedFrame camera;
   const auto request_at = [&](std::int64_t width, std::int64_t height) {
-    std::vector<Adapter::FramePlane> planes =
-        tight_planes(format, width, height, frame.channels > 0 ? frame.channels : kFrameChannels);
+    std::vector<Adapter::FramePlane> planes = tight_planes(
+        format, width, height, frame.channels > 0 ? frame.channels : channels_of(format));
     if (decoded) {
       const std::uint64_t at[2] = {camera.y_offset, camera.uv_offset};
       for (std::size_t i = 0; i < planes.size(); ++i) {
@@ -3382,6 +3375,9 @@ std::string bind_dataflow_model_input(const DataflowModelRoute& route, const Inp
       return std::string("the input's spec is not valid: ") + status->message;
     }
     binding.rank = want.size();
+    if (tail != 0U) { // as dataflow_model_input_view brings each image to the port
+      binding.layout = TensorLayout::HWC;
+    }
     describe();
   } else {
     // A kernel reads one size: an axis the Input bounds (InputOptions::max_*) is the kernel's.
@@ -3676,7 +3672,7 @@ const Tensor& dataflow_model_input_view(const DataflowModelRoute& route, const T
   const std::vector<std::int64_t>& want = route.frames ? route.frame_shape : route.input_shape;
   if (!route.kernel_input || route.planar_input || tensor.shape.size() >= want.size() ||
       tensor.shape.empty() || !tensor.is_dense() ||
-      (!tensor.is_contiguous() && !(route.node && route.frame_input))) {
+      (!tensor.is_contiguous() && !route.frame_input)) {
     return tensor;
   }
   const bool padded = !tensor.is_contiguous(); // a frame's rows: copied into the slot tight

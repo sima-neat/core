@@ -699,7 +699,7 @@ void frames(const Yolo& y) {
     Tensor padded = bgr(1280, 720);
     padded.strides_bytes = {1280 * 3 + 64, 3, 1};
     a.seed = {padded};
-    declines(a, "the seed's rows are padded", "a seed with padded rows");
+    accepts(a, "a seed with padded rows (copied into the slot tight)");
   }
   {
     Ask a = y.pre;
@@ -734,8 +734,23 @@ void image(const Yolo& y) {
     a.manifest.stages[0].logical_outputs.resize(1);
     declines(a, "is an image stage with per-frame geometry", "the image preproc behind the MLA");
   }
-  declines(pre_stage([](si::StageStaticSpec& s) { s.processcvu.input_img_type = "I420"; }),
-           "only packed RGB and BGR frames and NV12 frames", "I420 frames");
+  for (const char* format : {"I420", "GRAY8"}) {
+    Ask a = pre_stage([format](si::StageStaticSpec& s) { s.processcvu.input_img_type = format; });
+    a.seed.clear();
+    a.declared.max_width = 1280;
+    a.declared.max_height = 720;
+    accepts(a, std::string(format) + " frames");
+    // Nothing says the frame's channels: they are the format's.
+    const auto route =
+        plan_dataflow_route_stages(a.manifest, a.declared, a.seed, a.ev74_obstacle, nullptr);
+    const std::size_t pixels = 1280U * 720U;
+    check(route && route->input_bytes == (format[0] == 'I' ? pixels * 3U / 2U : pixels),
+          std::string(format) + " frames: the bytes of the largest frame");
+  }
+  declines(pre_stage([](si::StageStaticSpec& s) { s.processcvu.input_img_type = "NV16"; }),
+           "it reads NV16 frames, where a pushed image is RGB, BGR, GRAY8, NV12 or I420: push an "
+           "NV16 frame as NV12",
+           "NV16 frames");
   declines(pre_stage([](si::StageStaticSpec& s) { s.processcvu.batch_size = 2; }),
            "has a batch of 2", "a batched image stage");
   {

@@ -57,6 +57,9 @@
 //   nv12             a model that reads NV12 frames: the frame's two planes as two views of the
 //                    input's one buffer; a frame of the declared bound's size (wrapped) and a
 //                    smaller one (copied to the port's offsets).
+//   i420             a model that reads I420 frames (three planes), as `nv12`: whole, half and
+//                    whole again, one of another size (642x482) and one whose rows are padded.
+//   gray8            the same for a model that reads GRAY8 images.
 //   behind_image     the whole route behind a Resize (frames of a changing size) and behind a
 //                    ColorConvert (NV12 frames) of the program's own: boxes and geometry are those
 //                    of the image which that Node gives.
@@ -172,6 +175,44 @@ Tensor nv12(const cv::Mat& image) {
   chroma.strides_bytes = {w, 1};
   chroma.byte_offset = static_cast<std::int64_t>(w) * h;
   t.planes = {luma, chroma};
+  return t;
+}
+
+// The I420 or GRAY8 frame of a BGR image (even sizes), in EV74 memory, its planes one behind the
+// other; `padding`: bytes behind every luma row (half as many behind a chroma row).
+Tensor planar(const cv::Mat& image, ImageSpec::PixelFormat format, int padding = 0) {
+  const bool i420 = format == ImageSpec::PixelFormat::I420;
+  cv::Mat from;
+  cv::cvtColor(image, from, i420 ? cv::COLOR_BGR2YUV_I420 : cv::COLOR_BGR2GRAY);
+  std::vector<std::uint8_t> bytes;
+  std::vector<Plane> planes;
+  const std::uint8_t* row = from.data;
+  for (const PlaneRole role : {PlaneRole::Y, PlaneRole::U, PlaneRole::V}) {
+    const int part = role == PlaneRole::Y ? 1 : 2;
+    const std::int64_t h = image.rows / part, w = image.cols / part, pitch = w + padding / part;
+    Plane plane;
+    plane.role = role;
+    plane.shape = {h, w};
+    plane.strides_bytes = {pitch, 1};
+    plane.byte_offset = static_cast<std::int64_t>(bytes.size());
+    planes.push_back(plane);
+    for (std::int64_t y = 0; y < h; ++y, row += w) {
+      bytes.insert(bytes.end(), row, row + w);
+      bytes.insert(bytes.end(), static_cast<std::size_t>(pitch - w), std::uint8_t{0xEE});
+    }
+    if (!i420) {
+      break;
+    }
+  }
+  Tensor t =
+      Tensor::from_vector(bytes, {static_cast<std::int64_t>(bytes.size())}, TensorMemory::DSP);
+  t.layout = TensorLayout::HW;
+  t.shape = planes[0].shape;
+  t.strides_bytes = planes[0].strides_bytes;
+  t.semantic.image = ImageSpec{format, ""};
+  if (i420) {
+    t.planes = planes;
+  }
   return t;
 }
 
@@ -1012,6 +1053,29 @@ void nv12_frames(sima_test::Reference& ref, const std::string& archive,
   }
 }
 
+// A model that reads I420 or GRAY8 frames: whole images and half ones in turn, one of 642x482
+// (its rows and planes begin at no round address) and one with padded rows.
+void planar_frames(sima_test::Reference& ref, const std::string& archive,
+                   const std::vector<cv::Mat>& images, PreprocessColorFormat reads,
+                   ImageSpec::PixelFormat format, const std::string& name) {
+  Model::Options options = image_options(reads);
+  options.preprocess.color_convert.output_format = PreprocessColorFormat::RGB;
+  const Model model(archive, options);
+  std::vector<TensorList> frames;
+  for (std::size_t i = 0; i < 4U; ++i) {
+    const cv::Mat& image = images[i % images.size()];
+    frames.push_back(
+        {planar(i % 2U == 1U ? resized(image, kWidth / 2, kHeight / 2) : image, format)});
+  }
+  frames.push_back({planar(cropped(images[0], 642, 482), format)});
+  frames.push_back({planar(images[0], format, 64)});
+  for (int stages : {1, 3}) {
+    const std::string row = name + (stages == 1 ? " preprocess" : "");
+    compare(ref, run_frames(route_graph(model, stages), frames, on(), row), frames, stages == 3,
+            row);
+  }
+}
+
 void behind_image(sima_test::Reference& ref, const Model& model, const std::vector<cv::Mat>& images,
                   std::size_t real) {
   const auto behind = [&](const std::string& row, const std::shared_ptr<Node>& front,
@@ -1213,6 +1277,14 @@ int main(int argc, char** argv) {
     row("sample_format", [&] { sample_format(archive, images, expected); });
     row("nv12", [&] { nv12_frames(ref, archive, images); });
     row("behind_image", [&] { behind_image(ref, model, images, real); });
+    row("i420", [&] {
+      planar_frames(ref, archive, images, PreprocessColorFormat::I420, ImageSpec::PixelFormat::I420,
+                    "i420");
+    });
+    row("gray8", [&] {
+      planar_frames(ref, archive, images, PreprocessColorFormat::GRAY8,
+                    ImageSpec::PixelFormat::GRAY8, "gray8");
+    });
     row("nv12_642x482", [&] { nv12_unaligned(ref, archive, images); });
     if (g_decode.task == sima_test::DecodeTask::Oriented) {
       row("scales", [&] { scales(ref, model, images); });

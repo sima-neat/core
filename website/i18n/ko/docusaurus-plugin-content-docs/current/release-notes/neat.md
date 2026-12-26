@@ -56,6 +56,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - `Graph`에 직접 배치한 `Resize`, `ColorConvert`, `Normalization`이 Dataflow 백엔드에서 동작합니다. `Input`이나 카메라 뒤에, 연달아, 그리고 모델 앞에 둘 수 있습니다. 이전에는 `Graph::build`에서 거부되었습니다. [크기 조정, 색상 변환 및 정규화](/develop-apps/advanced-concepts/image-transforms#dataflow-backend)를 참고하세요.
 - `Graph`의 노드 사이에 있는 `Queue`는 Dataflow 백엔드에서 실행됩니다. `QueueOptions::max_buffers`개의 항목을 보관하며, 설정하지 않으면 최대 10 MB, 최대 200개를 보관합니다. 이름이 없는 Combine 브랜치는 GStreamer 백엔드와 마찬가지로 해당 노드의 이름을 받습니다.
 - `GraphLinkPolicy::RealtimeLatestByStream`이 Dataflow 백엔드에서 `Input` 또는 노드와 여러 출력 사이의 링크에서도 동작합니다. 이전에는 `Graph::build`에서 거부되었습니다. [라이브 프래그먼트 연결](/develop-apps/development-workflow/graph#connect-live-fragments)을 참고하세요.
+- Dataflow 백엔드의 모델이 GStreamer 백엔드와 마찬가지로 push한 `I420` 및 `GRAY8` 이미지와, 행에 패딩이 있는 `RGB`, `BGR`, `GRAY8` 이미지를 받습니다. `preprocess.color_convert.input_format`을 설정하고, `GRAY8`이면 `output_format`도 설정하세요. 이전에는 `Graph::build`에서 거부되었습니다.
 - `stages::Preproc`, `Infer`, `MLA`, `BoxDecode`, `Postprocess`가 Dataflow 백엔드에서 동작합니다. 프로그램이 직접 만든 헤드도 사용할 수 있습니다. 앞에 이미지 단계가 없는 박스 디코딩에 푸시한 텐서는 각 프레임이 명시한 이미지 기하 정보(`Semantic::preprocess`)로 디코딩되며, 이 정보는 프레임마다 달라질 수 있습니다. 디코딩에 필요한 정보를 명시하지 않은 프레임은 푸시할 때 거부됩니다. 이 호출들의 결과는 원하는 만큼 보관할 수 있습니다. `stages::Preproc`은 관심 영역 목록도 받습니다. [Preproc ROI 목록](/reference/preproc_roi)을 참조하세요.
 - `Input` 바로 뒤에 둔 `groups::mla(model)`은 Dataflow 백엔드에서도 MLA의 입력 버퍼를 바이트 스트림(`ByteFormat::Raw`)으로 받습니다. 크기가 다른 텐서는 `Graph::build`에서 거부되며, 모델에 필요한 바이트 수가 표시됩니다.
 

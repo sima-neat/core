@@ -1399,7 +1399,7 @@ void image_rows(const std::string& package) {
               "Float32 [1,1,1,64].",
           "connect it to an image input: \"search\", \"template\"");
   refused(
-      mistake(behind(model, {{"search", images(FormatTag::I420, 640, 480)}, {"template", ready}})),
+      mistake(behind(model, {{"search", images(FormatTag::NV16, 640, 480)}, {"template", ready}})),
       "Graph::build: input \"search\" of " + tracker +
           " cannot take the images of "
           "\"search\": ",
