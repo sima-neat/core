@@ -192,8 +192,14 @@ void add_matched_model(df::Net& net, const DataflowRunConfig& config,
   DataflowRouteBranches branches;
   for (std::size_t k = 0; k < sources.size(); ++k) {
     branches.ports.push_back(*sources[k].spec);
-    branches.items.push_back(match.branches[k].item);
-    branches.reused |= std::uint64_t{match.branches[k].reuse ? 1U : 0U} << k;
+    const DataflowMatchConfig::Branch& branch = match.branches[k];
+    branches.items.push_back(branch.item);
+    branches.offsets.push_back(
+        branch.from == DataflowMatchConfig::From::InputModel
+            ? static_cast<std::size_t>(
+                  config.inputs[branch.source].models[branch.model].model->output.byte_offset)
+            : 0U);
+    branches.reused |= std::uint64_t{branch.reuse ? 1U : 0U} << k;
   }
   std::vector<DataflowRouteOutput> outputs;
   for (const std::size_t o : match.outputs) {
@@ -290,6 +296,9 @@ std::uint32_t held_of_pushed(const DataflowRunConfig& config, const DataflowMatc
       std::size_t ahead = static_cast<std::size_t>(config.run.queue_depth);
       for (const DataflowModelStage& stage : behind.model->stages) {
         ahead += 3U + stage.queue;
+      }
+      if (match.in_turn()) { // what waits behind the Model
+        ahead += branch.queues.depth(behind.model->stages.back().output_bytes);
       }
       held = std::max(held, ahead);
     }
@@ -450,6 +459,15 @@ void add_dataflow_matches(
   for (const DataflowMatchConfig& match : matched.matches) {
     std::vector<DataflowMatchSource> sources;
     const std::uint32_t held = held_of_pushed(config, match);
+    // A match in turn: the links from the pushed Inputs are equally deep, whichever a Queue is in
+    // front of: with room on one, a push finds room on all (DataflowCombine.h).
+    std::uint32_t queued = 0;
+    for (const DataflowMatchConfig::Branch& branch : match.branches) {
+      if (match.in_turn() && branch.from == DataflowMatchConfig::From::Input) {
+        const std::size_t bytes = df::slot_bytes(run->feds.at(branch.source).binding.spec);
+        queued = std::max(queued, branch.queues.depth(bytes));
+      }
+    }
     auto names = std::make_shared<std::vector<std::string>>();
     for (const DataflowMatchConfig::Branch& branch : match.branches) {
       if (branch.of_camera()) {
@@ -459,8 +477,9 @@ void add_dataflow_matches(
         sources.push_back(
             {.from = df::OperatorRef<df::Feed>{fed.feed}.out(),
              .spec = &fed.binding.spec,
-             .link = feed_link((match.in_turn() ? held : depth) +
-                                   branch.queues.depth(df::slot_bytes(fed.binding.spec)),
+             .link = feed_link(match.in_turn()
+                                   ? held + queued
+                                   : depth + branch.queues.depth(df::slot_bytes(fed.binding.spec)),
                                false, match.in_turn()),
              .hold = branch.reuse ? kDataflowMatchHeld : held});
       } else {
@@ -548,6 +567,13 @@ void DataflowMatchRun::bind(df::Session& running) {
                            .fetch = read.fetches[k],
                            .bound = &read,
                            .times = v == 0U ? nullptr : fed.port->publish_times(v - 1U)});
+      }
+    }
+    for (Fetched& output : outputs) { // of Nodes behind a Combine of this Input alone
+      if (output.match != kNoMatch && !output.times) {
+        const DataflowMatchConfig& match = *matches[output.match].config;
+        output.times =
+            match.node && match.branches.front().source == i ? fed.port->publish_times() : nullptr;
       }
     }
   }

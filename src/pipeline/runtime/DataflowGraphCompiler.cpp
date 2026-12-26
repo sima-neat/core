@@ -1418,7 +1418,7 @@ Qualification qualify(const DataflowGraphView& view) {
       }
     }
   };
-  // What the Nodes behind a match take: items pushed into two or more Inputs.
+  // What the Nodes behind a match take: what is pushed into Inputs, and the results behind them.
   const auto check_node_branches = [&] {
     using Source = Qualification::Match::Source;
     for (const Qualification::Match& match : q.matches) {
@@ -1426,25 +1426,27 @@ Qualification qualify(const DataflowGraphView& view) {
         continue;
       }
       const std::string node = "node " + text(match.stages.front()) + " behind it";
-      const auto pushed = [](const Source& source) {
-        return source.from == DataflowMatchConfig::From::Input;
+      const auto camera = [](const Source& source) {
+        return source.from == DataflowMatchConfig::From::Frames ||
+               source.from == DataflowMatchConfig::From::Model;
       };
-      const auto other = std::ranges::find_if_not(match.sources, pushed);
+      const auto other = std::ranges::find_if(match.sources, camera);
       if (other != match.sources.end()) {
         const MatchBranch& branch =
             match.branches[static_cast<std::size_t>(other - match.sources.begin())];
         decline(match.branch_text(branch.name),
-                "it comes from node " + branch.from + ", and " + node +
-                    " takes on this backend what is pushed into Inputs: pull these items, and "
-                    "push them into an Input with the frame_id of their frame");
+                "it is a camera's, and " + node +
+                    " takes on this backend what is pushed into Inputs and the results of the "
+                    "Nodes and Models behind them: end in Output \"" +
+                    match.name + "\", and push what you pull from it into a Graph with that Node");
         return;
       }
       if (std::ranges::count(match.sources, match.sources.front().vertex, &Source::vertex) ==
           std::ssize(match.sources)) {
         decline(match.subject().text(), "its branches are all node " + match.branches.front().from +
                                             ", and " + node +
-                                            " takes on this backend the items of two or more "
-                                            "Inputs: give each branch an Input of its own");
+                                            " takes on this backend one of each: give each branch "
+                                            "an Input of its own");
         return;
       }
     }
@@ -2816,9 +2818,70 @@ bool plan_matched_model(const DataflowGraphView& view, const Qualification& q,
   return true;
 }
 
+// The route of `model`, behind an Input that declares `declares`, to its Outputs and matches.
+std::shared_ptr<const DataflowModelRoute> plan_input_model(
+    const DataflowGraphView& view, const Qualification& q, const Qualification::Model& model,
+    const InputOptions& declares, std::span<const Tensor> seed,
+    const std::shared_ptr<DataflowDecodeGeometries>& geometries, DataflowNotCarried* why) {
+  std::vector<std::shared_ptr<Node>> route{view.vertices[q.inputs[model.input]]};
+  for (const std::size_t stage : model.stages) {
+    route.insert(route.end(), q.queues[stage].begin(), q.queues[stage].end());
+    route.push_back(view.vertices[stage]);
+  }
+  for (const std::size_t vertex : model.outputs) {
+    route.push_back(view.vertices[vertex]);
+  }
+  return plan_dataflow_model_route(route, view.options, declares, seed, why, nullptr, {}, false,
+                                   geometries);
+}
+
+// The tensor that branch `k` of `found` brings the Nodes behind it: the one its Input declares
+// (none: it declares none), or the one result of the line behind that Input. None with `why` set
+// for results that a Node behind a match does not take.
+std::optional<Tensor> branch_tensor(const DataflowGraphView& view, const Qualification& q,
+                                    const Qualification::Match& found, std::size_t k,
+                                    DataflowNotCarried* why) {
+  const Qualification::Match::Source& source = found.sources[k];
+  if (source.from == DataflowMatchConfig::From::Input) {
+    return dataflow_declared_tensor(*view.inputs[q.inputs[source.index]]);
+  }
+  const Qualification::Model& model = q.models[source.index];
+  const InputOptions& declares = *view.inputs[q.inputs[model.input]];
+  if (!dataflow_declared_tensor(declares) && (declares.width <= 0 || declares.height <= 0)) {
+    return std::nullopt; // refused with every Input that declares no shape
+  }
+  const auto route = plan_input_model(view, q, model, declares, {}, nullptr, why);
+  if (!route) {
+    return std::nullopt;
+  }
+  const DataflowPulledTensor& result = route->output;
+  std::string fact;
+  if (!result.more.empty()) {
+    fact = "it gives " + std::to_string(result.more.size() + 1U) +
+           " tensors, and a Node behind a match takes one of each branch: pull them, and push each "
+           "into an Input of its own";
+  } else if (result.tess || result.wire || !result.planes.empty()) {
+    fact = "its result is no dense tensor, and a Node behind a match takes one of each branch: "
+           "pull it, and push the tensor that the Node reads into an Input of its own";
+  }
+  if (!fact.empty()) {
+    *why = {error_codes::kPipelineShape, found.branch_text(found.branches[k].name),
+            std::move(fact)};
+    return std::nullopt;
+  }
+  InputOptions given;
+  given.shape = result.shape;
+  given.dtype = result.dtype;
+  std::optional<Tensor> tensor = dataflow_declared_tensor(given);
+  if (tensor) {
+    tensor->semantic.quant = result.quant;
+  }
+  return tensor;
+}
+
 // The Nodes of `found` behind its Combine into `match`, the program's own and a Model's, planned
-// when every Input declares its tensor, else with the first whole frame. False with `why` set when
-// Dataflow does not carry them.
+// when every branch's tensor is declared, else with the first whole frame. False with `why` set
+// when Dataflow does not carry them.
 bool plan_matched_nodes(const DataflowGraphView& view, const Qualification& q,
                         const Qualification::Match& found, DataflowMatchConfig& match,
                         DataflowNotCarried* why) {
@@ -2839,16 +2902,18 @@ bool plan_matched_nodes(const DataflowGraphView& view, const Qualification& q,
   std::vector<Tensor> tensors;
   for (std::size_t k = 0; k < match.branches.size(); ++k) {
     match.branches[k].item = k;
-    if (std::optional<Tensor> declared =
-            dataflow_declared_tensor(*view.inputs[q.inputs[match.branches[k].source]])) {
-      tensors.push_back(std::move(*declared));
+    if (std::optional<Tensor> tensor = branch_tensor(view, q, found, k, why)) {
+      tensors.push_back(std::move(*tensor));
+    } else if (*why) {
+      return false;
     }
   }
   if (tensors.size() < match.branches.size()) {
     return true;
   }
   match.model = plan_dataflow_match_nodes(match, tensors, why);
-  if (!match.model && why->code && std::string_view(why->code) == error_codes::kInputShape) {
+  if (!match.model && match.waits() && !match.of_models() && why->code &&
+      std::string_view(why->code) == error_codes::kInputShape) {
     *why = {}; // a contract that needs the tensors themselves
     return true;
   }
@@ -3042,6 +3107,20 @@ std::string link_stream(const DataflowGraphView& view, std::size_t vertex) {
   return {};
 }
 
+// Whether a Node on the EV74 behind a match reads the results of Model `model` behind `input`.
+bool read_on_ev74(const DataflowRunConfig& config, std::size_t input, std::size_t model) {
+  const auto reads = [&](const DataflowMatchConfig& match) {
+    return match.node && match.model && match.model->ev74_input &&
+           std::ranges::any_of(match.branches, [&](const DataflowMatchConfig::Branch& branch) {
+             return branch.from == DataflowMatchConfig::From::InputModel &&
+                    branch.source == input && branch.model == model;
+           });
+  };
+  return std::ranges::any_of(config.matched, [&reads](const DataflowMatchedConfig& matched) {
+    return std::ranges::any_of(matched.matches, reads);
+  });
+}
+
 // The Models behind an Input that shares a Session (`models`), into `input.models`: each one's
 // route, and its own Outputs. All read the pushed item as it is, so their first stages must take
 // the same item, of the one size the Input declares, or else that of `seed`, the build's first
@@ -3066,23 +3145,20 @@ bool plan_input_models(const DataflowGraphView& view, const Qualification& q,
   for (const Qualification::Model* model : models) {
     DataflowInputConfig::Results& behind = input.models.emplace_back();
     behind.nodes = model->stages;
-    std::vector<std::shared_ptr<Node>> route{view.vertices[q.inputs[model->input]]};
-    for (const std::size_t stage : model->stages) {
-      route.insert(route.end(), q.queues[stage].begin(), q.queues[stage].end());
-      route.push_back(view.vertices[stage]);
-    }
     for (const std::size_t vertex : model->outputs) {
-      route.push_back(view.vertices[vertex]);
-      if (q.matching(vertex)) {
-        continue;
+      if (!q.matching(vertex)) {
+        behind.outputs.push_back(static_cast<std::size_t>(
+            std::find(q.outputs.begin(), q.outputs.end(), vertex) - q.outputs.begin()));
       }
-      behind.outputs.push_back(static_cast<std::size_t>(
-          std::find(q.outputs.begin(), q.outputs.end(), vertex) - q.outputs.begin()));
     }
-    behind.model = plan_dataflow_model_route(route, view.options, input.input, seed, why, nullptr,
-                                             {}, false, geometries);
+    behind.model = plan_input_model(view, q, *model, input.input, seed, geometries, why);
     if (!behind.model) {
       return false;
+    }
+    if (read_on_ev74(config, model->input, input.models.size() - 1U)) {
+      auto placed = std::make_shared<DataflowModelRoute>(*behind.model);
+      placed->dsp_output = true;
+      behind.model = std::move(placed);
     }
     if (!behind.model->inputs.empty()) {
       return refuse("node " + text_of(view, model->stages.front()),

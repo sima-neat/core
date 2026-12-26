@@ -4685,6 +4685,9 @@ std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowMo
         carried.memory = next.ev74 ? df::MemoryKind::Ev74 : df::MemoryKind::Dms0;
       }
 #endif
+      if (last && route.dsp_output) {
+        carried.memory = df::MemoryKind::Ev74;
+      }
       carried.media = media;
       options.outputs = {carried};
       operators.push_back(net.add<df::soc::MlaOp>("mla" + suffix, model, std::move(options)).index);
@@ -4740,8 +4743,9 @@ std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowMo
       options.joined.ports = branches->ports;
       for (const DataflowModelStage::View& view : request.packed_inputs) {
         const auto port = std::ranges::find(branches->items, view.item) - branches->items.begin();
-        options.joined.views.push_back({.port = static_cast<std::uint32_t>(port),
-                                        .offset = view.offset - route.inputs[view.item].offset});
+        options.joined.views.push_back(
+            {.port = static_cast<std::uint32_t>(port),
+             .offset = view.offset - route.inputs[view.item].offset + branches->offsets[port]});
       }
       if (!request.ev74) { // each as its producer gives it
         options.inputs.clear();

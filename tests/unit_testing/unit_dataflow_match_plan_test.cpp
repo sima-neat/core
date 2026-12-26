@@ -743,6 +743,28 @@ void combine_into_model_rows() {
     require(match.of_model && match.model->inputs.size() == 2U, "the Model's own first stage");
   }
   require_contains(refusal(straight(two, {1, 4, 4, 1})), "it reads ", "a tensor it does not take");
+  // A branch that is the results of a Model behind an Input; of the Input beside it itself too.
+  for (const bool itself : {false, true}) {
+    const Model wide(sima_test::image_model_package(
+                         "wide", {{"left", canvas}, {"right", {1, 4, 6, 2}}}, {{1, 4, 6, 2}}),
+                     options);
+    const auto pair = nodes::Output("pair", {.combine_policy = CombinePolicy::ByFrame});
+    const auto left = declared("left", canvas, TensorDType::Float32);
+    const auto other = declared("other", canvas, TensorDType::Float32);
+    const Graph first = one.graph();
+    const Graph pre = wide.preprocess();
+    const Graph inference = wide.inference();
+    Graph app;
+    app.connect(left, pair).connect(itself ? left : other, first).connect(first, pair);
+    app.connect(pair, pre).connect(pre, inference).connect(inference, nodes::Output("out"));
+    const runtime::DataflowRunConfig config = plan(app);
+    const runtime::DataflowMatchConfig& match = behind(config);
+    require(match.waits() == !itself && match.of_models() && match.model->inputs.size() == 2U,
+            "the results of the Model behind the Input");
+    const auto& in =
+        *std::ranges::find_if(config.inputs, [](const auto& any) { return !any.models.empty(); });
+    require(in.models.size() == 1U && in.match_links == (itself ? 2U : 1U), "its links");
+  }
   // A Model of one input: what the refusal says to do is planned (the Node above).
   require_contains(refusal(straight(one, small)),
                    "it takes one tensor, and Output \"pair\" gives 2: put a Node that reads all of "

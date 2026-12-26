@@ -8,7 +8,6 @@
 #include "nodes/common/Output.h"
 #include "nodes/io/CameraInput.h"
 #include "nodes/io/Input.h"
-#include "nodes/sima/Cast.h"
 #include "nodes/sima/SimaArgMax.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
@@ -184,14 +183,20 @@ void refused_nodes() {
                  "inputs in one graphs::Combine");
   }
   {
-    // A branch that is the results of another Node.
+    // Branches that are a camera's.
     const auto pair = nodes::Output("pair", by_frame);
-    const auto cast = nodes::Cast(CastOptions{});
     const auto first = node();
+    CameraInputOptions options;
+    options.camera_name = "cam0";
+    const auto camera = nodes::CameraInput(options);
+    const auto frames = nodes::Output("frames");
     Graph app;
-    app.connect(left, cast).connect(cast, pair).connect(right, pair);
+    app.connect(camera, frames).connect(frames, pair).connect(camera, pair);
     app.connect(pair, first).connect(first, out);
-    refused(app, "pull these items, and push them into an Input with the frame_id of their frame");
+    refused(app, "of Output \"pair\" is not carried by the Dataflow backend: it is a camera's, and "
+                 "node ");
+    refused(app, "end in Output \"pair\", and push what you pull from it into a Graph with that "
+                 "Node");
   }
 }
 

@@ -406,7 +406,8 @@ struct DataflowModelRoute {
   bool ev74_input = false;
   /// The stages are a Node of the program's own, no Model's: what messages call it.
   bool node = false;
-  /// An Output of these Nodes sets OutputPlacement::DSP: the last one writes linux,cma memory.
+  /// An Output of these Nodes sets OutputPlacement::DSP, or an EV74 Node behind a match reads the
+  /// results: the last stage writes linux,cma memory.
   bool dsp_output = false;
   const char* owner() const noexcept {
     return node ? "the Node" : "the model";
@@ -570,6 +571,7 @@ private:
 struct DataflowRouteBranches {
   std::vector<pipeline_internal::df::PortSpec> ports; ///< per branch, as its producer gives it
   std::vector<std::size_t> items;                     ///< per branch: which of `route.inputs`
+  std::vector<std::size_t> offsets;                   ///< per branch: its tensor's, in its port
   std::uint64_t reused = 0;                           ///< a bit per branch
 };
 

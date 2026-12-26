@@ -467,7 +467,7 @@ Use `match_within` when the branches come from sensors or cameras, each with its
 
 #### A processing node behind a `Combine` {#combine-into-node}
 
-What a `Combine` of two or more `Input`s gives can go on into a processing node that reads several tensors, such as `nodes::SimaVoxelize`, and into more nodes, or a `Model`, in a line behind it. Each item is one tensor, and the first node reads the items of one frame in the order in which the `Combine` names its inputs.
+What a `Combine` of two or more `Input`s gives can go on into a processing node that reads several tensors, such as `nodes::SimaVoxelize`, and into more nodes, or a `Model`, in a line behind it. Each item is one tensor, and the first node reads the items of one frame in the order in which the `Combine` names its inputs. An item is what you push into an `Input`, or the one tensor that a node or a `Model` behind that `Input` makes of it. On the Dataflow backend, an `Input` with such a node in front of the `Combine` declares its shape.
 
 - **Whose identity a result has:** on the Dataflow backend, the `frame_id`, the `stream_id` and the attributes of the first input that the `Combine` names, and the oldest capture time of the items. On the GStreamer backend, the `frame_id`, the `stream_id` and the times of the item that arrived last, and no attributes.
 - **When the tensors are checked:** by `Graph::build` when every `Input` declares its shape, otherwise by the push that completes the first frame.

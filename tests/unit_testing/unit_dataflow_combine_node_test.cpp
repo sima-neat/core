@@ -80,6 +80,20 @@ Tensor coordinates() {
                     "coordinates");
 }
 
+// Scores whose largest along the last axis is at each coordinate.
+Tensor scores() {
+  const std::vector<std::int32_t>& places = pillars().coordinates;
+  const std::size_t classes = 1U + static_cast<std::size_t>(*std::ranges::max_element(places));
+  std::vector<float> values(places.size() * classes);
+  for (std::size_t i = 0; i < places.size(); ++i) {
+    values[i * classes + static_cast<std::size_t>(places[i])] = 1.F;
+  }
+  return bt::tensor(
+      values,
+      {static_cast<std::int64_t>(places.size() / 2U), 2, static_cast<std::int64_t>(classes)},
+      "scores");
+}
+
 // One item of `input`, with a time, a stream and attributes of its own.
 Sample item(const std::string& input, Tensor tensor, std::int64_t frame, std::int64_t pts) {
   Sample out;
@@ -262,6 +276,46 @@ void beside(sima_test::Reference& reference) {
     for (const std::string output : {"whole", "second", "out"}) {
       compare(reference, "beside " + output + " " + std::to_string(frame), run, 1, output);
     }
+  }
+  run.close();
+}
+
+// A branch that is the results of a Node behind its Input, and one behind a Queue.
+Graph behind_nodes() {
+  const auto declared = [](const Tensor& of) {
+    InputOptions options = bt::input_options();
+    options.caps_override.clear();
+    options.dtype = of.dtype;
+    options.shape = of.shape;
+    return options;
+  };
+  Graph app;
+  Graph join = graphs::Combine(kScatterInputs, "in");
+  Graph features("features"), xy("xy"), count("count");
+  features.add(nodes::Input("features", declared(features_of(0))));
+  features.add(nodes::Queue()).add(nodes::Output("features"));
+  xy.add(nodes::Input("scores", declared(scores())));
+  xy.add(nodes::SimaArgMax({})).add(nodes::Output("xy"));
+  count.add(nodes::Input("count", declared(bt::count(pillars().count))));
+  app.connect(count, join);
+  app.connect(features, join);
+  app.connect(xy, join);
+  app.connect(join, line("in", {nodes::SimaPillarScatter(pillars().options)}, "out"));
+  return app;
+}
+void push_behind_nodes(Run& run, int frame) {
+  push(run, "scores", item("scores", scores(), frame, 1000 + frame));
+  push(run, "count", item("count", bt::count(pillars().count), frame, 1000 + frame));
+  push(run, "features", item("features", features_of(frame), frame, 1000 + frame));
+}
+// GStreamer runs no such Node behind another one's results in a Combine: there the coordinates are
+// pushed, and the results are the same.
+void behind_a_node(sima_test::Reference& reference) {
+  const bool whole = sima_test::on_dataflow();
+  Run run = (whole ? behind_nodes() : scatter()).build(depth(4));
+  for (int frame = 0; frame < 4; ++frame) {
+    (whole ? push_behind_nodes : push_scatter)(run, frame);
+    compare(reference, "behind a Node " + std::to_string(frame), run, 1);
   }
   run.close();
 }
@@ -501,6 +555,37 @@ void a_slow_line() {
   run.close();
 }
 
+// With nobody at the Output, a try_push that finds no room returns, whichever Input is behind the
+// Queue or the Node, and every frame that was taken comes.
+void no_room_behind_nodes() {
+  Run run = behind_nodes().build(depth(2));
+  int taken = 0;
+  for (auto last = std::chrono::steady_clock::now();
+       std::chrono::steady_clock::now() - last < std::chrono::seconds(1);) {
+    bt::require(run.try_push("features", item("features", features_of(taken), taken, taken)) &&
+                    run.try_push("count", item("count", bt::count(pillars().count), taken, taken)),
+                "a push that waits for no other input");
+    if (run.try_push("scores", item("scores", scores(), taken, taken))) {
+      ++taken;
+      last = std::chrono::steady_clock::now();
+    } else {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    bt::require(taken < 1000, "a full Output holds the frames back");
+  }
+  std::cout << "[INFO] " << taken << " frames were taken with nobody at the Output\n";
+  run.close_input();
+  for (int frame = 0; frame < taken; ++frame) {
+    const Sample result = pull(run, "frame " + std::to_string(frame));
+    bt::require(result.frame_id == frame &&
+                    result.attributes.at("features") == std::to_string(frame) &&
+                    result.stream_id == "features stream" && result.pts_ns == frame,
+                "the identity of the first input's item");
+  }
+  require_closed(run, "all frames pulled");
+  run.close();
+}
+
 // Inputs pushed by threads of their own; the Run is stopped after the first results, with frames in
 // the Combine, in front of the Node and in it.
 void stopped_at_work(const std::function<Graph()>& app = plain) {
@@ -712,6 +797,7 @@ int main(int argc, char** argv) {
     row("by_pts", [&] { by_pts(reference); });
     row("lines", [&] { lines(reference); });
     row("beside", [&] { beside(reference); });
+    row("behind_a_node", [&] { behind_a_node(reference); });
     row("alone", [&] { alone(reference); });
     row("not_what_the_node_takes", not_what_the_node_takes);
     if (sima_test::on_dataflow()) {
@@ -719,6 +805,7 @@ int main(int argc, char** argv) {
       row("shapes", shapes);
       row("one_input_behind", one_input_behind);
       row("a_slow_line", a_slow_line);
+      row("no_room_behind_nodes", no_room_behind_nodes);
       row("stopped_at_work", [] { stopped_at_work(); });
       row("measured", [] { measured(); });
     }
