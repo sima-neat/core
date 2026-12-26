@@ -601,7 +601,8 @@ void describe_pulled(const si::StageStaticSpec& stage, const si::LogicalTensorSt
 // writes them all into one buffer (a model of several inputs, DataflowModelRoute.h): each physical
 // output of `pre` at a multiple of kSlotAlignment, in its physical order, as long as the longer of
 // what `pre` writes there and what the MLA reads there; each MLA input buffer a range of the
-// output it is bound to, from the offset the manifest gives it there.
+// output it is bound to, from the offset the manifest gives it there. Or the MLA reads one buffer
+// that the package packs the outputs into: each where the package puts it.
 struct MlaInputLayout {
   std::vector<std::size_t> buffer_at;            ///< per physical output of `pre`: its offset
   std::vector<DataflowModelStage::Range> inputs; ///< per MLA input buffer, the model's order
@@ -616,6 +617,24 @@ std::string lay_out_mla_inputs(const si::StageStaticSpec& pre, const si::StageSt
   const std::size_t inputs = mla.physical_inputs.size();
   const std::string of_pre = " of stage '" + stage_key_of(pre) + "'";
   const int batch = std::max(mla.processmla.batch_size, mla.processmla.batch_sz_model);
+  // A package that packs the model's inputs: the MLA's one input buffer is the carrier that all
+  // outputs of `pre` lie in, each at its offset there.
+  if (inputs == 1U && buffers > 1U && mla.physical_inputs.front().model_carrier_id) {
+    const si::PhysicalBufferStaticSpec& whole = mla.physical_inputs.front();
+    std::size_t end = 0;
+    for (const si::PhysicalBufferStaticSpec& part : pre.physical_outputs) {
+      if (part.model_carrier_id != whole.model_carrier_id || part.source_byte_offset < 0 ||
+          static_cast<std::uint64_t>(part.source_byte_offset) < end) {
+        return "output " + std::to_string(part.physical_index) + of_pre +
+               " has no place of its own in the MLA's one input buffer";
+      }
+      layout.buffer_at.push_back(static_cast<std::size_t>(part.source_byte_offset));
+      end = layout.buffer_at.back() + static_cast<std::size_t>(part.size_bytes);
+    }
+    layout.bytes = static_cast<std::size_t>(whole.size_bytes);
+    layout.inputs = {{0U, layout.bytes}};
+    return end <= layout.bytes ? "" : "the outputs" + of_pre + " end behind its one input buffer";
+  }
   // Which output of `pre` each MLA input buffer is, and where in it: the stage's binding of the
   // tensor in the buffer, and the buffer's own offset in its source.
   std::vector<std::size_t> source(inputs, buffers);

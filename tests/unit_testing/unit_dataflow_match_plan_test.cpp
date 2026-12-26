@@ -26,6 +26,7 @@
 #include "pipeline/runtime/DataflowMediaSource.h"
 #include "pipeline/runtime/DataflowModelRoute.h"
 #include "support/graph_validate.h"
+#include "packed_inputs_fixture.h"
 #include "test_main.h"
 #include "test_utils.h"
 #include "tracker_model_fixture.h"
@@ -764,6 +765,21 @@ void combine_into_model_rows() {
     const auto& in =
         *std::ranges::find_if(config.inputs, [](const auto& any) { return !any.models.empty(); });
     require(in.models.size() == 1U && in.match_links == (itself ? 2U : 1U), "its links");
+  }
+  // A package that packs the inputs into the MLA's one buffer: each tensor at its place there.
+  {
+    const auto package = sima_test::packed_inputs_fixture("packed_inputs");
+    const Graph graph = Model(package.tar_path).graph();
+    Graph app;
+    app.connect(nodes::Input("image_uv"), graph).connect(nodes::Input("image_l"), graph);
+    app.connect(graph, nodes::Output("classes"));
+    const runtime::DataflowRunConfig config = plan(app);
+    const std::vector<runtime::DataflowModelStage>& stages = behind(config).model->stages;
+    const auto& kernel = std::get<runtime::DataflowModelStage::Kernel>(stages.at(0).kind);
+    require(kernel.packed_outputs.size() == 2U && kernel.packed_outputs[0].offset == 0U &&
+                kernel.packed_outputs[1].offset == 16U && stages[0].output_bytes == 32U &&
+                stages.at(1).input_bytes == 32U,
+            "two tensors of 16 bytes in one buffer of 32");
   }
   // One Input into both inputs of a Model without match_within: its item is the frame.
   {
