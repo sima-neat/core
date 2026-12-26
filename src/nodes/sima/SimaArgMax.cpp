@@ -1,6 +1,7 @@
 #include "nodes/sima/SimaArgMax.h"
 
 #include "gst/GstHelpers.h"
+#include "nodes/sima/internal/LidarBevKernelRequests.h"
 #include "pipeline/internal/contract/CompiledNodeContractQuery.h"
 #include "pipeline/internal/contract/CompiledKernelTensor.h"
 #include "pipeline/internal/sima/KernelTensorLayout.h"
@@ -11,7 +12,6 @@
 #include <simaai/scheduler/client/kernel.h>
 
 #include <algorithm>
-#include <cctype>
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -21,22 +21,8 @@ namespace {
 namespace rt = ::simaai::scheduler::client;
 namespace si = pipeline_internal::sima;
 namespace specs = si::specbuilders;
-rt::DType kernel_dtype(std::string token) {
-  std::transform(token.begin(), token.end(), token.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-  if (token == "FP32" || token == "FLOAT32")
-    return rt::DType::Float32;
-  if (token == "BF16" || token == "BFLOAT16")
-    return rt::DType::BFloat16;
-  if (token == "INT8")
-    return rt::DType::Int8;
-  if (token == "UINT8")
-    return rt::DType::UInt8;
-  if (token == "INT16")
-    return rt::DType::Int16;
-  if (token == "INT32")
-    return rt::DType::Int32;
-  throw std::invalid_argument("SimaArgMax: unsupported input dtype " + token);
+rt::DType kernel_dtype(const std::string& token) {
+  return nodes_internal::kernel_requests::dtype_from_token(token, "SimaArgMax");
 }
 // Resolve actual ingress storage before projecting the shared static contract.
 // ArgMax's typed-input policy stays here; carrier identity and view sizing do not.

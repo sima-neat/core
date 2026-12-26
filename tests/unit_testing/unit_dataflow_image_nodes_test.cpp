@@ -169,6 +169,8 @@ void chains(sima_test::Reference& ref) {
     frames(name + "convert, resize", {convert(To::NV12), resize(128)}, same, ref);
     frames(name + "RGB, GRAY8", {convert(To::RGB), convert(To::GRAY8)}, same, ref);
     frames(name + "RGB, normalized", {convert(To::RGB), nodes::Normalization()}, same, ref);
+    frames(name + "the strongest color",
+           {convert(To::RGB), nodes::Normalization(), nodes::SimaArgMax({})}, same, ref);
     frames(name + "a first push", {resize(), convert(To::RGB)}, same, ref, {}, false);
   }
 }

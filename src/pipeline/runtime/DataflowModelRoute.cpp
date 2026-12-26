@@ -2515,6 +2515,17 @@ std::string place_behind_mla(const si::StageStaticSpec& stage,
   return {};
 }
 
+// Whether two kernels mean the same bytes by `a` and `b`: one shape, or two dense ones that differ
+// in dimensions of one alone (an image Node's result has a batch of one, its reader's may not).
+bool same_shape(const client::TensorSpec& a, const client::TensorSpec& b) {
+  const auto without_ones = [](std::vector<std::int64_t> shape) {
+    std::erase(shape, 1);
+    return shape;
+  };
+  return a.shape == b.shape ||
+         (lies_dense(a) && lies_dense(b) && without_ones(a.shape) == without_ones(b.shape));
+}
+
 // The port between two kernel stages, two Nodes of the program in a row: a buffer of the one tensor
 // that the stage `front` writes, which the kernel behind it reads whole and in the same layout.
 std::string place_behind_kernel(const si::StageStaticSpec& stage,
@@ -2525,7 +2536,7 @@ std::string place_behind_kernel(const si::StageStaticSpec& stage,
   const client::TensorSpec& read = reader.input;
   if (reads.size() != 1U || reads.front().port.source != client::TensorStagePortSource::Input ||
       reads.front().port.byte_offset != 0U || writer.made.size() != 1U ||
-      writer.packed_outputs.size() > 1U || read.shape != writer.output.shape ||
+      writer.packed_outputs.size() > 1U || !same_shape(read, writer.output) ||
       read.dtype != writer.output.dtype ||
       !((lies_dense(read) && lies_dense(writer.output)) ||
         reader.made.front()->inputs().front().payload ==
