@@ -443,7 +443,7 @@ render_inputs_graph = pyneat.graphs.combine(
 
 `Model` з кількома входами не потребує `Combine`: під’єднайте `Input` до кожного з них, і [елементи з одним `frame_id` надійдуть разом](/develop-apps/development-workflow/match-by-capture-time#model-inputs).
 
-Щоб використати у вузлі те, що зіставив `match_within`, завершіть зіставлення в `Output` і передайте отримане через pull у `Graph` із цим вузлом.
+Те, що зіставив `match_within`, теж можна передати далі у вузли, в одну лінію: див. [Передавайте зіставлене у вузол](/develop-apps/development-workflow/match-by-capture-time#into-nodes).
 
 ### Повний приклад розгалуження та злиття
 

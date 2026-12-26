@@ -491,6 +491,95 @@ while True:
 - **상자는 이미지 하나를 기준으로 합니다.** 모델의 상자를 그래프에서 디코딩할 때는 두 이미지의 크기가 같고 두 입력의 크기도 같아야 하며, 그렇지 않으면 `Graph::build`가 거부합니다. `decode_type`을 설정하지 않으면 어떤 이미지 두 개로도 모델의 텐서를 받을 수 있습니다.
 - 카메라 하나를 두 입력에 모두 연결할 수도 있습니다. `match_within = 0ms`로 설정하면 각 결과는 프레임 하나에서 나옵니다.
 
+## 매칭된 항목을 노드로 보내기 {#into-nodes}
+
+매칭된 항목은 여러 텐서를 읽는 처리 노드로, 그리고 그 뒤에 한 줄로 이어지는 노드와 모델로 한 그래프 안에서 전달할 수 있습니다. 다음 프로그램은 카메라에 보이는 것을 지면 지도에 놓습니다. `columns`는 영상의 512개 열을 각각 특징 16개로 나타내는 `Model`입니다. 그 열에 보이는 물체까지의 거리는 LiDAR가 알려 주며, 그 거리로 지도의 어느 셀에 있는지가 정해집니다.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+InputOptions cells_input; // the grid's row and column for each picture column
+cells_input.payload_type = PayloadType::Tensor;
+cells_input.shape = {512, 2};
+cells_input.dtype = TensorDType::Int32;
+InputOptions count_input; // how many of them are used
+count_input.payload_type = PayloadType::Tensor;
+count_input.shape = {1};
+count_input.dtype = TensorDType::Int32;
+
+const Graph prepare = columns.preprocess();
+const Graph infer = columns.inference();
+const auto features = nodes::Output("features"); // names the branch
+const auto match = nodes::Output(
+    "match", {.match_within = 50ms, .reuse_last = {{"count", std::chrono::milliseconds::max()}}});
+const auto grid = nodes::SimaPillarScatter(
+    {.rows = 480, .columns = 160, .target = SimaKernelTarget::DSP});
+
+Graph app;
+app.connect(camera, prepare).connect(prepare, infer);
+app.connect(infer, features).connect(features, match);    // the node's first input
+app.connect(nodes::Input("cells", cells_input), match);   // the second
+app.connect(nodes::Input("count", count_input), match);   // the third
+app.connect(match, grid).connect(grid, nodes::Output("grid"));
+Run run = app.build();
+
+run.push("count", {stamped(count, 0)});
+run.push("cells", {stamped(cells, scan_captured_ns)}); // for every scan
+const Result<TensorList> result = run.pull("grid", 1000ms);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+cells_input = pyneat.InputOptions()  # the grid's row and column for each picture column
+cells_input.payload_type = pyneat.PayloadType.Tensor
+cells_input.shape = [512, 2]
+cells_input.dtype = pyneat.TensorDType.Int32
+count_input = pyneat.InputOptions()  # how many of them are used
+count_input.payload_type = pyneat.PayloadType.Tensor
+count_input.shape = [1]
+count_input.dtype = pyneat.TensorDType.Int32
+
+prepare = columns.preprocess()
+infer = columns.inference()
+features = pyneat.nodes.output("features")  # names the branch
+options = pyneat.OutputOptions()
+options.match_within_ms = 50
+options.reuse_last = {"count": None}
+match = pyneat.nodes.output("match", options)
+grid_options = pyneat.SimaPillarScatterOptions()
+grid_options.rows = 480
+grid_options.columns = 160
+grid_options.target = pyneat.SimaKernelTarget.DSP
+grid = pyneat.nodes.sima_pillar_scatter(grid_options)
+
+app = pyneat.Graph()
+app.connect(camera, prepare).connect(prepare, infer)
+app.connect(infer, features).connect(features, match)  # the node's first input
+app.connect(pyneat.nodes.input("cells", cells_input), match)  # the second
+app.connect(pyneat.nodes.input("count", count_input), match)  # the third
+app.connect(match, grid).connect(grid, pyneat.nodes.output("grid"))
+run = app.build()
+
+dsp = pyneat.TensorMemory.DSP
+run.push("count", [stamped(count, 0, memory=dsp)])
+run.push("cells", [stamped(cells, scan_captured_ns, memory=dsp)])  # for every scan
+result = run.pull_result("grid", 1000)
+```
+
+</CodeTab>
+</CodeTabs>
+
+텐서는 [모델의 입력 매칭하기](#model-inputs)에서처럼 `TensorMemory::DSP`로 push하세요.
+
+- **브랜치의 순서가 노드 입력의 순서입니다.** 가장 먼저 연결한 브랜치가 노드의 첫 번째 입력이며, `reuse_last`에 무엇을 지정하든 바뀌지 않습니다.
+- **브랜치는 텐서 하나를 줍니다.** `shape`와 `dtype`을 선언한 `Input`에 push한 것이거나, `Input` 또는 카메라 뒤에 있는 모델이나 처리 노드의 결과 하나입니다. 카메라의 프레임 자체는 노드로 보낼 수 없습니다. 매칭을 `Output`에서 끝내고, pull한 것을 그 노드가 있는 `Graph`에 push하세요.
+- **결과는 한 브랜치의 식별 정보를 이어받습니다.** `reuse_last`에 없는 브랜치 중 가장 먼저 연결한 것의 `frame_id`, `stream_name`, 속성입니다. 시각은 `reuse_last`에 없는 브랜치 중 가장 오래된 것입니다.
+- **이 줄이 느리거나 아무도 pull하지 않으면 매칭된 항목이 기다립니다.** 그동안 카메라는 오래된 프레임을 버리고 최신 프레임을 남기며, push는 기다리거나 `OverflowPolicy`에 따라 버립니다.
+- **매칭된 항목은 한 줄로만 갑니다.** 노드 옆에 매칭된 항목의 `Output`을 두거나 두 번째 노드 줄을 두려면 매칭을 `Output`에서 끝내고, pull한 것을 `Tensor::dsp()`로 복사하여 각각의 `Graph`에 push하세요.
+
 ## 결과를 브랜치 이름으로 읽기
 
 `result["cloud"]`는 브랜치 `cloud`의 항목입니다. 다른 이름을 지정하면 `std::out_of_range`(Python에서는 `KeyError`)가 발생하며, 메시지에 브랜치 목록이 표시됩니다. 리스트(C++에서는 `*result`, Python에서는 `result.value()`)에는 브랜치를 연결한 순서대로 항목이 들어 있습니다.
@@ -666,5 +755,5 @@ MIPI 카메라의 버퍼는 최대 128개입니다. 기본 옵션에서는 초�
 - 입력이 여러 개인 모델의 결과는 매칭의 브랜치가 될 수 없습니다. 결과를 pull한 다음, 해당 스탬프를 붙여 매칭의 입력에 push하세요.
 - 카메라는 매칭과 같은 그래프의 `GraphLinkPolicy::RealtimeLatestByStream` 링크에 동시에 속할 수 없습니다.
 - 카메라 모델의 결과를 별도의 `Output`으로도 보낸다면 그쪽도 pull하세요. 그쪽이 가득 차면 모델이 멈추고, 매칭의 해당 브랜치도 함께 멈춥니다.
-- `Output`에서 이루어진 매칭의 결과는 `Output`으로 가며, 모델이나 다른 매칭으로는 갈 수 없습니다.
+- 매칭의 결과는 `Output`이나 [노드와 모델의 한 줄](#into-nodes)로 가며, 다른 매칭으로는 갈 수 없습니다.
 - `match_within`과 `combine_policy`는 함께 사용할 수 없습니다. `CombinePolicy::ByFrame`은 `frame_id`가 같은 항목을 짝짓습니다. [팬인](/develop-apps/development-workflow/graph#fan-in-using-connect)을 참조하세요.

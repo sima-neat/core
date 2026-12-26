@@ -491,6 +491,95 @@ while True:
 - **ボックスは 1 つの画像を基準にします。** モデルのボックスをグラフ内でデコードする場合は、2 つの画像が同じサイズで、2 つの入力も同じサイズでなければなりません。それ以外は `Graph::build` が拒否します。`decode_type` を設定しなければ、どの 2 つの画像からでもモデルのテンソルが得られます。
 - 1 台のカメラを両方の入力に接続することもできます。`match_within = 0ms` に設定すると、各結果は 1 つのフレームから得られます。
 
+## 対応付けた項目をノードへ渡す {#into-nodes}
+
+対応付けた項目は、複数のテンソルを読み取る処理ノードへ、さらにその後ろに一列に並ぶノードやモデルへ、1 つのグラフの中で渡せます。次のプログラムは、カメラに映るものを地面の地図に置きます。`columns` は、画像の 512 列のそれぞれを 16 個の特徴量で表す `Model` です。その列に映る物体までの距離は LiDAR から分かり、そこから地図のどのセルにあるかが決まります。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+InputOptions cells_input; // the grid's row and column for each picture column
+cells_input.payload_type = PayloadType::Tensor;
+cells_input.shape = {512, 2};
+cells_input.dtype = TensorDType::Int32;
+InputOptions count_input; // how many of them are used
+count_input.payload_type = PayloadType::Tensor;
+count_input.shape = {1};
+count_input.dtype = TensorDType::Int32;
+
+const Graph prepare = columns.preprocess();
+const Graph infer = columns.inference();
+const auto features = nodes::Output("features"); // names the branch
+const auto match = nodes::Output(
+    "match", {.match_within = 50ms, .reuse_last = {{"count", std::chrono::milliseconds::max()}}});
+const auto grid = nodes::SimaPillarScatter(
+    {.rows = 480, .columns = 160, .target = SimaKernelTarget::DSP});
+
+Graph app;
+app.connect(camera, prepare).connect(prepare, infer);
+app.connect(infer, features).connect(features, match);    // the node's first input
+app.connect(nodes::Input("cells", cells_input), match);   // the second
+app.connect(nodes::Input("count", count_input), match);   // the third
+app.connect(match, grid).connect(grid, nodes::Output("grid"));
+Run run = app.build();
+
+run.push("count", {stamped(count, 0)});
+run.push("cells", {stamped(cells, scan_captured_ns)}); // for every scan
+const Result<TensorList> result = run.pull("grid", 1000ms);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+cells_input = pyneat.InputOptions()  # the grid's row and column for each picture column
+cells_input.payload_type = pyneat.PayloadType.Tensor
+cells_input.shape = [512, 2]
+cells_input.dtype = pyneat.TensorDType.Int32
+count_input = pyneat.InputOptions()  # how many of them are used
+count_input.payload_type = pyneat.PayloadType.Tensor
+count_input.shape = [1]
+count_input.dtype = pyneat.TensorDType.Int32
+
+prepare = columns.preprocess()
+infer = columns.inference()
+features = pyneat.nodes.output("features")  # names the branch
+options = pyneat.OutputOptions()
+options.match_within_ms = 50
+options.reuse_last = {"count": None}
+match = pyneat.nodes.output("match", options)
+grid_options = pyneat.SimaPillarScatterOptions()
+grid_options.rows = 480
+grid_options.columns = 160
+grid_options.target = pyneat.SimaKernelTarget.DSP
+grid = pyneat.nodes.sima_pillar_scatter(grid_options)
+
+app = pyneat.Graph()
+app.connect(camera, prepare).connect(prepare, infer)
+app.connect(infer, features).connect(features, match)  # the node's first input
+app.connect(pyneat.nodes.input("cells", cells_input), match)  # the second
+app.connect(pyneat.nodes.input("count", count_input), match)  # the third
+app.connect(match, grid).connect(grid, pyneat.nodes.output("grid"))
+run = app.build()
+
+dsp = pyneat.TensorMemory.DSP
+run.push("count", [stamped(count, 0, memory=dsp)])
+run.push("cells", [stamped(cells, scan_captured_ns, memory=dsp)])  # for every scan
+result = run.pull_result("grid", 1000)
+```
+
+</CodeTab>
+</CodeTabs>
+
+テンソルは、[モデルの入力を対応付ける](#model-inputs)場合と同じく、`TensorMemory::DSP` で push してください。
+
+- **ブランチの順序が、ノードの入力の順序になります。** 最初に接続したブランチがノードの最初の入力です。`reuse_last` に何を指定しても変わりません。
+- **ブランチは 1 つのテンソルを渡します。** `shape` と `dtype` を宣言した `Input` に push したもの、または `Input` やカメラの後ろにあるモデルや処理ノードの 1 つの結果です。カメラのフレームそのものはノードへ渡せません。対応付けを `Output` で終わらせ、pull したものを、そのノードを持つ `Graph` に push してください。
+- **結果は 1 つのブランチの識別情報を引き継ぎます。** `reuse_last` に含まれないブランチのうち、最初に接続したものの `frame_id`、`stream_name`、属性です。時刻は、`reuse_last` に含まれないブランチの中で最も古いものです。
+- **列の処理が遅いとき、または誰も pull しないとき、対応付けた項目は待機します。** その間、カメラは古いフレームを破棄して最新のものを残します。push は待機するか、`OverflowPolicy` に従って破棄します。
+- **対応付けた項目の行き先は 1 つの列だけです。** ノードの横に対応付けた項目の `Output` を置く場合や、2 つ目のノードの列を置く場合は、対応付けを `Output` で終わらせ、pull したものを `Tensor::dsp()` でコピーして、それぞれの `Graph` に push してください。
+
 ## 結果をブランチ名で読み取る
 
 `result["cloud"]` はブランチ `cloud` の項目です。別の名前を指定すると `std::out_of_range`（Python では `KeyError`）が送出され、そのメッセージにブランチの一覧が示されます。リスト（C++ では `*result`、Python では `result.value()`）には、ブランチを接続した順に項目が並びます。
@@ -666,5 +755,5 @@ MIPI カメラのバッファーは最大 128 個です。デフォルトのオ�
 - 複数の入力を持つモデルの結果は、対応付けのブランチにできません。結果を pull し、そのスタンプを付けて対応付けの入力に push してください。
 - カメラは、対応付けと、同じグラフの `GraphLinkPolicy::RealtimeLatestByStream` のリンクの両方に接続できません。
 - カメラのモデルの結果を専用の `Output` にも送る場合は、そちらも pull してください。いっぱいになるとモデルが停止し、対応付けのブランチも停止します。
-- `Output` での対応付けの結果は `Output` に送られます。モデルや別の対応付けには送れません。
+- 対応付けの結果は `Output`、または[ノードとモデルの 1 つの列](#into-nodes)に送られます。別の対応付けには送れません。
 - `match_within` と `combine_policy` は同時に使えません。`CombinePolicy::ByFrame` は、`frame_id` が等しい項目を組にします。[ファンイン](/develop-apps/development-workflow/graph#fan-in-using-connect)を参照してください。

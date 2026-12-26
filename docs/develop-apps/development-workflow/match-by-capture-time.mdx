@@ -491,6 +491,95 @@ while True:
 - **Boxes refer to one image.** When the model's boxes are decoded in the graph, both images need the same size, and both inputs too; `Graph::build` refuses others. Without `decode_type` you get the model's tensors for any two images.
 - One camera can also feed both inputs. With `match_within = 0ms`, each result is then of one frame.
 
+## Send the matches into a node {#into-nodes}
+
+What a match gives can go on into a processing node that reads several tensors, and into more nodes and models in a line behind it, in one graph. This program puts what a camera sees on a map of the ground. `columns` is a `Model` that describes each of 512 columns of the picture by 16 features. A LiDAR says how far away that column's object is, and so in which cell of the map it stands:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+InputOptions cells_input; // the grid's row and column for each picture column
+cells_input.payload_type = PayloadType::Tensor;
+cells_input.shape = {512, 2};
+cells_input.dtype = TensorDType::Int32;
+InputOptions count_input; // how many of them are used
+count_input.payload_type = PayloadType::Tensor;
+count_input.shape = {1};
+count_input.dtype = TensorDType::Int32;
+
+const Graph prepare = columns.preprocess();
+const Graph infer = columns.inference();
+const auto features = nodes::Output("features"); // names the branch
+const auto match = nodes::Output(
+    "match", {.match_within = 50ms, .reuse_last = {{"count", std::chrono::milliseconds::max()}}});
+const auto grid = nodes::SimaPillarScatter(
+    {.rows = 480, .columns = 160, .target = SimaKernelTarget::DSP});
+
+Graph app;
+app.connect(camera, prepare).connect(prepare, infer);
+app.connect(infer, features).connect(features, match);    // the node's first input
+app.connect(nodes::Input("cells", cells_input), match);   // the second
+app.connect(nodes::Input("count", count_input), match);   // the third
+app.connect(match, grid).connect(grid, nodes::Output("grid"));
+Run run = app.build();
+
+run.push("count", {stamped(count, 0)});
+run.push("cells", {stamped(cells, scan_captured_ns)}); // for every scan
+const Result<TensorList> result = run.pull("grid", 1000ms);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+cells_input = pyneat.InputOptions()  # the grid's row and column for each picture column
+cells_input.payload_type = pyneat.PayloadType.Tensor
+cells_input.shape = [512, 2]
+cells_input.dtype = pyneat.TensorDType.Int32
+count_input = pyneat.InputOptions()  # how many of them are used
+count_input.payload_type = pyneat.PayloadType.Tensor
+count_input.shape = [1]
+count_input.dtype = pyneat.TensorDType.Int32
+
+prepare = columns.preprocess()
+infer = columns.inference()
+features = pyneat.nodes.output("features")  # names the branch
+options = pyneat.OutputOptions()
+options.match_within_ms = 50
+options.reuse_last = {"count": None}
+match = pyneat.nodes.output("match", options)
+grid_options = pyneat.SimaPillarScatterOptions()
+grid_options.rows = 480
+grid_options.columns = 160
+grid_options.target = pyneat.SimaKernelTarget.DSP
+grid = pyneat.nodes.sima_pillar_scatter(grid_options)
+
+app = pyneat.Graph()
+app.connect(camera, prepare).connect(prepare, infer)
+app.connect(infer, features).connect(features, match)  # the node's first input
+app.connect(pyneat.nodes.input("cells", cells_input), match)  # the second
+app.connect(pyneat.nodes.input("count", count_input), match)  # the third
+app.connect(match, grid).connect(grid, pyneat.nodes.output("grid"))
+run = app.build()
+
+dsp = pyneat.TensorMemory.DSP
+run.push("count", [stamped(count, 0, memory=dsp)])
+run.push("cells", [stamped(cells, scan_captured_ns, memory=dsp)])  # for every scan
+result = run.pull_result("grid", 1000)
+```
+
+</CodeTab>
+</CodeTabs>
+
+Push the tensors in `TensorMemory::DSP`, as in [match the inputs of a model](#model-inputs).
+
+- **The order of the branches is the order of the node's inputs.** The branch you connect first is the node's first input, whatever `reuse_last` names.
+- **A branch gives one tensor.** It is what you push into an `Input` that declares `shape` and `dtype`, or the one result of a model or of processing nodes behind an `Input` or a camera. A camera's frame itself does not go into a node: end the match in the `Output`, and push what you pull into a `Graph` with that node.
+- **A result has the identity of one branch**: the `frame_id`, the `stream_name` and the attributes of the first branch you connected that is not in `reuse_last`. Its time is the oldest one of the branches that are not in `reuse_last`.
+- **When the line is slow or nobody pulls, the matches wait**: a camera then drops its older frames and keeps the newest, and a push waits, or drops as its `OverflowPolicy` says.
+- **The match feeds one line and nothing beside it.** For an `Output` of the matches beside the node, or a second line of nodes, end the match in the `Output`, and push what you pull, copied with `Tensor::dsp()`, into a `Graph` for each of them.
+
 ## Read a result by branch name
 
 `result["cloud"]` is the item of the branch `cloud`. Another name throws `std::out_of_range` (Python: `KeyError`), and the text lists the branches. The list, `*result` in C++ and `result.value()` in Python, holds the items in the order you connected the branches.
@@ -666,5 +755,5 @@ A camera of a match behaves as it does without one:
 - The results of a model of several inputs are not a branch of a match. Pull them, and push them into an input of the match with their stamp.
 - A camera cannot be in a match and also in a `GraphLinkPolicy::RealtimeLatestByStream` link of the same graph.
 - When the results of a camera's model also go to an `Output` of their own, pull that one too: a full one stops the model, and with it the match's branch.
-- The results of a match at an `Output` go to `Output`s, not into a model or another match.
+- The results of a match go to `Output`s, or into [one line of nodes and models](#into-nodes), not into another match.
 - `match_within` and `combine_policy` exclude each other. `CombinePolicy::ByFrame` pairs items by equal `frame_id`; see [fan-in](/develop-apps/development-workflow/graph#fan-in-using-connect).

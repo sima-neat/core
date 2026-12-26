@@ -491,6 +491,95 @@ while True:
 - **方框以一張影像為準。** 若模型的方框在圖中解碼，兩張影像的大小必須相同，兩個輸入的大小也必須相同；否則 `Graph::build` 會拒絕。若未設定 `decode_type`，則任何兩張影像都能取得模型的張量。
 - 一部攝影機也可以連接到兩個輸入。設定 `match_within = 0ms` 時，每個結果都來自同一個影格。
 
+## 將匹配的項目傳入節點 {#into-nodes}
+
+匹配的項目可以在同一個圖形中，繼續傳入讀取多個張量的處理節點，以及其後排成一列的其他節點與模型。以下程式會將攝影機所見的內容放到地面地圖上。`columns` 是一個 `Model`，以 16 個特徵描述影像 512 欄中的每一欄。LiDAR 會提供該欄中物體的距離，由此可知它位於地圖的哪個儲存格：
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+InputOptions cells_input; // the grid's row and column for each picture column
+cells_input.payload_type = PayloadType::Tensor;
+cells_input.shape = {512, 2};
+cells_input.dtype = TensorDType::Int32;
+InputOptions count_input; // how many of them are used
+count_input.payload_type = PayloadType::Tensor;
+count_input.shape = {1};
+count_input.dtype = TensorDType::Int32;
+
+const Graph prepare = columns.preprocess();
+const Graph infer = columns.inference();
+const auto features = nodes::Output("features"); // names the branch
+const auto match = nodes::Output(
+    "match", {.match_within = 50ms, .reuse_last = {{"count", std::chrono::milliseconds::max()}}});
+const auto grid = nodes::SimaPillarScatter(
+    {.rows = 480, .columns = 160, .target = SimaKernelTarget::DSP});
+
+Graph app;
+app.connect(camera, prepare).connect(prepare, infer);
+app.connect(infer, features).connect(features, match);    // the node's first input
+app.connect(nodes::Input("cells", cells_input), match);   // the second
+app.connect(nodes::Input("count", count_input), match);   // the third
+app.connect(match, grid).connect(grid, nodes::Output("grid"));
+Run run = app.build();
+
+run.push("count", {stamped(count, 0)});
+run.push("cells", {stamped(cells, scan_captured_ns)}); // for every scan
+const Result<TensorList> result = run.pull("grid", 1000ms);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+cells_input = pyneat.InputOptions()  # the grid's row and column for each picture column
+cells_input.payload_type = pyneat.PayloadType.Tensor
+cells_input.shape = [512, 2]
+cells_input.dtype = pyneat.TensorDType.Int32
+count_input = pyneat.InputOptions()  # how many of them are used
+count_input.payload_type = pyneat.PayloadType.Tensor
+count_input.shape = [1]
+count_input.dtype = pyneat.TensorDType.Int32
+
+prepare = columns.preprocess()
+infer = columns.inference()
+features = pyneat.nodes.output("features")  # names the branch
+options = pyneat.OutputOptions()
+options.match_within_ms = 50
+options.reuse_last = {"count": None}
+match = pyneat.nodes.output("match", options)
+grid_options = pyneat.SimaPillarScatterOptions()
+grid_options.rows = 480
+grid_options.columns = 160
+grid_options.target = pyneat.SimaKernelTarget.DSP
+grid = pyneat.nodes.sima_pillar_scatter(grid_options)
+
+app = pyneat.Graph()
+app.connect(camera, prepare).connect(prepare, infer)
+app.connect(infer, features).connect(features, match)  # the node's first input
+app.connect(pyneat.nodes.input("cells", cells_input), match)  # the second
+app.connect(pyneat.nodes.input("count", count_input), match)  # the third
+app.connect(match, grid).connect(grid, pyneat.nodes.output("grid"))
+run = app.build()
+
+dsp = pyneat.TensorMemory.DSP
+run.push("count", [stamped(count, 0, memory=dsp)])
+run.push("cells", [stamped(cells, scan_captured_ns, memory=dsp)])  # for every scan
+result = run.pull_result("grid", 1000)
+```
+
+</CodeTab>
+</CodeTabs>
+
+請 push 位於 `TensorMemory::DSP` 的張量，與[匹配模型的輸入](#model-inputs)相同。
+
+- **分支的順序就是節點輸入的順序。** 您最先連接的分支是節點的第一個輸入，與 `reuse_last` 指定的內容無關。
+- **每個分支提供一個張量。** 它可以是您 push 到已宣告 `shape` 與 `dtype` 之 `Input` 的內容，也可以是 `Input` 或攝影機之後的模型或處理節點的單一結果。攝影機的影格本身不能傳入節點：請讓匹配在 `Output` 結束，再將 pull 取得的內容 push 到含有該節點的 `Graph`。
+- **結果沿用一個分支的識別資訊**：即不在 `reuse_last` 中、且您最先連接之分支的 `frame_id`、`stream_name` 與屬性。其時間是不在 `reuse_last` 中的各分支裡最早的時間。
+- **當這一列處理緩慢或無人 pull 時，匹配的項目會等待**：此時攝影機會捨棄較舊的影格並保留最新的影格，而 push 會等待，或依其 `OverflowPolicy` 捨棄。
+- **匹配只會傳入一列，旁邊不能有其他去處。** 若需要在節點旁另設匹配項目的 `Output`，或需要第二列節點，請讓匹配在 `Output` 結束，並將 pull 取得的內容以 `Tensor::dsp()` 複製後，分別 push 到各自的 `Graph`。
+
 ## 依分支名稱讀取結果
 
 `result["cloud"]` 是分支 `cloud` 的項目。使用其他名稱會擲出 `std::out_of_range`（Python 為 `KeyError`），其文字會列出各分支。清單（C++ 為 `*result`，Python 為 `result.value()`）依您連接分支的順序存放項目。
@@ -666,5 +755,5 @@ MIPI 攝影機最多有 128 個緩衝區。使用預設選項時，每秒不超�
 - 具有多個輸入的模型，其結果不能作為匹配的分支。請 pull 這些結果，再以其戳記 push 到匹配的輸入。
 - 攝影機不能同時位於匹配和同一個圖的 `GraphLinkPolicy::RealtimeLatestByStream` 連結中。
 - 當攝影機模型的結果也送往自己的 `Output` 時，也請從那裡 pull：若它已滿，模型就會停止，匹配的分支也會隨之停止。
-- 在 `Output` 上匹配的結果會送往 `Output`，不會送入模型或另一個匹配。
+- 匹配的結果會送往 `Output`，或傳入[一列節點與模型](#into-nodes)，不會送入另一個匹配。
 - `match_within` 與 `combine_policy` 不能同時使用。`CombinePolicy::ByFrame` 會配對 `frame_id` 相同的項目；請參閱[匯聚](/develop-apps/development-workflow/graph#fan-in-using-connect)。

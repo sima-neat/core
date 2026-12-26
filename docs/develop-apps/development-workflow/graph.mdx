@@ -475,7 +475,7 @@ What a `Combine` of two or more `Input`s gives can go on into a processing node 
 
 A `Model` of several inputs needs no `Combine`: connect an `Input` to each of them, and [the items of one `frame_id` go in together](/develop-apps/development-workflow/match-by-capture-time#model-inputs).
 
-To use the matches of `match_within` in a node, end them in an `Output`, and push what you pull into a `Graph` with that node.
+The matches of `match_within` go on into nodes too, in one line: see [Send the matches into a node](/develop-apps/development-workflow/match-by-capture-time#into-nodes).
 
 ### Complete branching and merging example
 

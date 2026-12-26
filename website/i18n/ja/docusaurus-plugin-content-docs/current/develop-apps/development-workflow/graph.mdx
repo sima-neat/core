@@ -440,7 +440,7 @@ render_inputs_graph = pyneat.graphs.combine(
 
 複数の入力を持つ `Model` に `Combine` は不要です。それぞれの入力に `Input` を接続すると、[同じ `frame_id` の項目が一緒に渡されます](/develop-apps/development-workflow/match-by-capture-time#model-inputs)。
 
-`match_within` で対応付けた項目をノードで使うには、`Output` で終わらせ、pull したものを、そのノードを持つ `Graph` に push してください。
+`match_within` で対応付けた項目も、1 つの列に並ぶノードへ渡せます。[対応付けた項目をノードへ渡す](/develop-apps/development-workflow/match-by-capture-time#into-nodes)を参照してください。
 
 ### ブランチ作成とマージの完全な例
 

@@ -73,8 +73,10 @@ struct OutputOptions {
   /// Match branches by capture time: connect two to eight branches to this Output, and each result
   /// holds one item of each, captured at most this far apart (`Stamp::source_time`), the closest
   /// ones. Every item is used once; one without a partner is dropped, and the next match follows.
-  /// Read a result by branch name: `result["objects"]`. Unset: no matching. Runs on the Dataflow
-  /// backend. Not together with `combine_policy`.
+  /// Read a result by branch name: `result["objects"]`. Or connect this Output to a processing Node
+  /// that reads several tensors, with more Nodes and Models in a line behind it: the first branch
+  /// connected is its first input. Unset: no matching. Runs on the Dataflow backend. Not together
+  /// with `combine_policy`.
   std::optional<std::chrono::milliseconds> match_within{};
   /// Branches whose last item stays valid and is used again, such as a position: the branch's name
   /// and how old that item may be, against the other items of the result

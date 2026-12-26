@@ -25,6 +25,7 @@ Release notes for the SiMa.ai Neat Library.
 
 - An `Output` can match its branches by capture time. Set `OutputOptions::match_within` (Python: `match_within_ms`), connect two to eight branches, and read each result by branch name: `result["cloud"]`. A branch is an input you push to, a camera's frames, or the results of a model behind a camera or behind an input. `OutputOptions::reuse_last` names branches whose last item is used again, such as a position. Matching runs on the Dataflow backend; `Graph::build` refuses it on the GStreamer backend. See [Match Branches by Capture Time](/develop-apps/development-workflow/match-by-capture-time).
 - A model of several inputs can match them the same way. Set `Model::RouteOptions::match_within` (Python: `match_within_ms`), connect an `Input` to each input of `Model::graph(route)`, and each run of the model reads one item of each. `reuse_last` names inputs whose last item is used again. An image input also takes a camera's frames, or images that you push, and the model prepares them. Two cameras can feed the two image inputs of one model; see [use two cameras with one model](/develop-apps/development-workflow/match-by-capture-time#two-cameras). See [match the inputs of a model](/develop-apps/development-workflow/match-by-capture-time#model-inputs).
+- The matches of an `Output` with `match_within` can go on into one line of processing nodes and models, such as `SimaPillarScatter` with a detector behind it, in the same graph. See [send the matches into a node](/develop-apps/development-workflow/match-by-capture-time#into-nodes).
 
 ### Output placement {#v070-output-placement}
 
@@ -37,6 +38,12 @@ Release notes for the SiMa.ai Neat Library.
 ### Combine on the Dataflow backend {#v070-dataflow-combine}
 
 - `CombinePolicy::ByFrame` and `CombinePolicy::ByPts` run on the Dataflow backend for inputs that you push to, for the results of the models behind them, and for a camera's frames with the results of its model; `Graph::build` used to refuse them there. With several inputs, up to 4096 frames and 1 GiB wait for their partners. A push beyond that fails and names the missing input, and a push without the frame number or timestamp fails by itself while the run goes on. See [Frames that wait for a partner](/develop-apps/development-workflow/graph#combine-waiting).
+- What a `Combine` of inputs that you push to gives can go on into a processing node that reads several tensors, on the Dataflow backend as on the GStreamer backend. See [a processing node behind a `Combine`](/develop-apps/development-workflow/graph#combine-into-node).
+- A model can stand in that line of nodes, or begin it.
+- Several such lines and `Output`s can stand beside each other behind one `Combine`.
+- A branch of such a `Combine` can be the one tensor that a node or a model behind an input gives.
+- The inputs of a model of several inputs can come from an `Input` each, matched by `frame_id`, without `match_within`. See [match the inputs of a model](/develop-apps/development-workflow/match-by-capture-time#model-inputs).
+- A model whose package packs its inputs into one buffer runs on the Dataflow backend.
 
 ### Pushed frame attributes on the Dataflow backend {#v070-dataflow-attributes}
 

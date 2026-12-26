@@ -25,6 +25,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - `Output`이 브랜치를 캡처 시각으로 매칭할 수 있습니다. `OutputOptions::match_within`(Python에서는 `match_within_ms`)을 설정하고 브랜치를 두 개에서 여덟 개까지 연결한 다음, `result["cloud"]`처럼 브랜치 이름으로 각 결과를 읽으세요. 브랜치는 push하는 입력, 카메라의 프레임, 또는 카메라나 입력 뒤에 있는 모델의 결과입니다. `OutputOptions::reuse_last`에는 위치처럼 마지막 항목을 다시 사용할 브랜치를 지정합니다. 매칭은 Dataflow 백엔드에서 동작하며, GStreamer 백엔드에서는 `Graph::build`가 거부합니다. [캡처 시각으로 브랜치 매칭하기](/develop-apps/development-workflow/match-by-capture-time)를 참조하세요.
 - 입력이 여러 개인 모델도 같은 방식으로 입력을 매칭할 수 있습니다. `Model::RouteOptions::match_within`(Python에서는 `match_within_ms`)을 설정하고 `Model::graph(route)`의 각 입력에 `Input`을 연결하면, 모델은 실행할 때마다 입력마다 항목을 하나씩 읽습니다. `reuse_last`에는 마지막 항목을 다시 사용할 입력을 지정합니다. 이미지 입력은 카메라의 프레임이나 push한 이미지도 받으며, 모델이 이를 전처리합니다. 카메라 두 대를 한 모델의 이미지 입력 두 개에 연결할 수 있습니다. [카메라 두 대를 하나의 모델에 사용하기](/develop-apps/development-workflow/match-by-capture-time#two-cameras)를 참조하세요. [모델의 입력 매칭하기](/develop-apps/development-workflow/match-by-capture-time#model-inputs)를 참조하세요.
+- `match_within`을 설정한 `Output`에서 매칭된 항목을 같은 그래프 안에서 처리 노드와 모델의 한 줄로 보낼 수 있습니다. 예를 들면 `SimaPillarScatter`와 그 뒤의 검출 모델입니다. [매칭된 항목을 노드로 보내기](/develop-apps/development-workflow/match-by-capture-time#into-nodes)를 참조하세요.
 
 ### 출력 배치 {#v070-output-placement}
 
@@ -37,6 +38,12 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 ### Dataflow 백엔드의 Combine {#v070-dataflow-combine}
 
 - `CombinePolicy::ByFrame`과 `CombinePolicy::ByPts`가 push하는 입력, 그 뒤에 있는 모델의 결과, 그리고 카메라의 프레임과 해당 모델의 결과에 대해 Dataflow 백엔드에서 동작합니다. 이전에는 `Graph::build`가 거부했습니다. 입력이 여러 개이면 최대 4096개 프레임과 1 GiB까지 짝을 기다립니다. 이를 넘는 push는 실패하고 빠진 입력의 이름을 알려 주며, 프레임 번호나 타임스탬프가 없는 push는 그 push만 실패하고 Run은 계속됩니다. [짝을 기다리는 프레임](/develop-apps/development-workflow/graph#combine-waiting)을 참조하세요.
+- push하는 입력을 묶은 `Combine`이 내보내는 것을 GStreamer 백엔드처럼 Dataflow 백엔드에서도 여러 텐서를 읽는 처리 노드로 보낼 수 있습니다. [`Combine` 뒤의 처리 노드](/develop-apps/development-workflow/graph#combine-into-node)를 참조하세요.
+- 그 노드 줄 안이나 맨 앞에 모델을 둘 수 있습니다.
+- `Combine` 하나의 뒤에 이런 줄과 `Output`을 여러 개 나란히 둘 수 있습니다.
+- 이런 `Combine`의 브랜치로 입력 뒤에 있는 노드나 모델이 내보내는 텐서 하나도 사용할 수 있습니다.
+- 입력이 여러 개인 모델의 각 입력을 저마다의 `Input`에서 `match_within` 없이 `frame_id`로 짝지을 수 있습니다. [모델의 입력 매칭하기](/develop-apps/development-workflow/match-by-capture-time#model-inputs)를 참조하세요.
+- 입력들을 버퍼 하나로 묶는 패키지의 모델이 Dataflow 백엔드에서 동작합니다.
 
 ### Dataflow 백엔드에서 push한 프레임의 속성 {#v070-dataflow-attributes}
 

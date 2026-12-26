@@ -4447,7 +4447,8 @@ NB_MODULE(_pyneat_core, m) {
       "Match branches by capture time: connect two to eight branches to this Output, and each "
       "result holds one item of each, captured at most this many milliseconds apart, the "
       "closest ones. Every item is used once; one without a partner is dropped. Read a result "
-      "by branch name: result[\"objects\"]. None: no matching.",
+      "by branch name: result[\"objects\"]. Or connect this Output to a processing node that reads "
+      "several tensors: the first branch connected is its first input. None: no matching.",
       "Branches whose last item stays valid and is used again, such as a position: the "
       "branch's name and how old that item may be in milliseconds (None: any age). Assign a "
       "whole dict; the value read back is read-only.");

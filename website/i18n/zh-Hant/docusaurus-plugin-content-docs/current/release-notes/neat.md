@@ -25,6 +25,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 - `Output` 可以依擷取時間匹配其分支。請設定 `OutputOptions::match_within`（Python 為 `match_within_ms`），連接二到八個分支，並依分支名稱讀取每個結果：`result["cloud"]`。分支可以是您 push 資料的輸入、攝影機的影格，或攝影機或輸入後方模型的結果。`OutputOptions::reuse_last` 用於指定會重複使用最後一個項目的分支，例如位置。匹配在 Dataflow 後端上執行；在 GStreamer 後端上，`Graph::build` 會拒絕它。請參閱[依擷取時間匹配分支](/develop-apps/development-workflow/match-by-capture-time)。
 - 具有多個輸入的模型也能以相同方式匹配其輸入。請設定 `Model::RouteOptions::match_within`（Python 為 `match_within_ms`），並將 `Input` 連接到 `Model::graph(route)` 的每個輸入，模型每次執行時就會從每個輸入讀取一個項目。`reuse_last` 用於指定會重複使用最後一個項目的輸入。影像輸入也可以接收攝影機的影格或您 push 的影像，並由模型準備。兩部攝影機可以連接到同一個模型的兩個影像輸入；請參閱[以一個模型使用兩部攝影機](/develop-apps/development-workflow/match-by-capture-time#two-cameras)。請參閱[匹配模型的輸入](/develop-apps/development-workflow/match-by-capture-time#model-inputs)。
+- 設定了 `match_within` 的 `Output` 所匹配的項目，可以在同一個圖形中繼續傳入一列處理節點與模型，例如 `SimaPillarScatter` 及其後的偵測模型。請參閱[將匹配的項目傳入節點](/develop-apps/development-workflow/match-by-capture-time#into-nodes)。
 
 ### 輸出配置 {#v070-output-placement}
 
@@ -37,6 +38,12 @@ SiMa.ai Neat Library 的版本資訊。
 ### Dataflow 後端上的 Combine {#v070-dataflow-combine}
 
 - `CombinePolicy::ByFrame` 與 `CombinePolicy::ByPts` 現在可在 Dataflow 後端上用於您 push 資料的輸入、其後方模型的結果，以及攝影機影格與其模型的結果；先前 `Graph::build` 會在該後端上拒絕它們。有多個輸入時，最多有 4096 個影格和 1 GiB 等待其配對。超過時 push 會失敗並指出缺少的輸入；沒有影格編號或時間戳記的 push 只有它本身失敗，Run 會繼續執行。請參閱[等待配對的影格](/develop-apps/development-workflow/graph#combine-waiting)。
+- 您 push 資料的輸入經 `Combine` 輸出的內容，現在可在 Dataflow 後端上繼續傳入讀取多個張量的處理節點，與 GStreamer 後端相同。請參閱[`Combine` 之後的處理節點](/develop-apps/development-workflow/graph#combine-into-node)。
+- 模型可以位於這列節點之中，或作為其開頭。
+- 一個 `Combine` 之後可以並列多個這樣的節點列與 `Output`。
+- 這類 `Combine` 的分支可以是輸入之後的節點或模型所提供的單一張量。
+- 具有多個輸入的模型，其每個輸入可以各自來自一個 `Input`，並依 `frame_id` 配對，無需 `match_within`。請參閱[匹配模型的輸入](/develop-apps/development-workflow/match-by-capture-time#model-inputs)。
+- 套件會將多個輸入打包到同一個緩衝區的模型，可在 Dataflow 後端上執行。
 
 ### Dataflow 後端上所 push 影格的屬性 {#v070-dataflow-attributes}
 

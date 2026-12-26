@@ -364,6 +364,32 @@ void time_node_rows() {
     require(config.inputs[0].matched_on_ev74 == !stated, "which cores read the features");
   }
 
+  // The program of the documentation: a camera's Model gives the features, on the EV74.
+  {
+    Model::Options options;
+    options.preprocess.kind = InputKind::Image;
+    options.preprocess.color_convert.input_format = PreprocessColorFormat::NV12;
+    const Model columns(
+        sima_test::image_model_package("columns", {{"image", {1, 640, 640, 3}}}, {{1, 512, 1, 16}}),
+        options);
+    const Graph prepare = columns.preprocess();
+    const Graph infer = columns.inference();
+    const auto of_model = nodes::Output("features");
+    const auto pairs = pairs_of({{"count", std::chrono::milliseconds::max()}});
+    const auto grid =
+        nodes::SimaPillarScatter({.rows = 480, .columns = 160, .target = SimaKernelTarget::DSP});
+    Graph app;
+    app.connect(camera("cam0"), prepare).connect(prepare, infer);
+    app.connect(infer, of_model).connect(of_model, pairs);
+    app.connect(declared("cells", {512, 2}, TensorDType::Int32), pairs);
+    app.connect(declared("count", {1}, TensorDType::Int32), pairs);
+    app.connect(pairs, grid).connect(grid, nodes::Output("grid"));
+    const runtime::DataflowRunConfig config = plan(app);
+    const runtime::DataflowMatchConfig& match = match_of(config);
+    require_text(text(config, match), "pairs(features%0 cells count*)->[grid]");
+    require(match.model && match.model->ev74_input, "planned at the build, on the EV74");
+  }
+
   // What the refusals say.
   const auto refused = [](const std::string& text, const std::string& fact,
                           const std::string& hint) {

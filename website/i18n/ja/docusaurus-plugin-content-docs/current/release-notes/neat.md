@@ -25,6 +25,7 @@ SiMa.ai Neat Library のリリースノート。
 
 - `Output` は、ブランチを取得時刻で対応付けられるようになりました。`OutputOptions::match_within`（Python では `match_within_ms`）を設定し、2 つから 8 つのブランチを接続して、各結果を `result["cloud"]` のようにブランチ名で読み取ります。ブランチは、push する入力、カメラのフレーム、またはカメラか入力の後ろにあるモデルの結果です。`OutputOptions::reuse_last` には、位置のように最後の項目を再利用するブランチを指定します。対応付けは Dataflow バックエンドで動作し、GStreamer バックエンドでは `Graph::build` が拒否します。[取得時刻でブランチを対応付ける](/develop-apps/development-workflow/match-by-capture-time)を参照してください。
 - 複数の入力を持つモデルも、同じ方法で入力を対応付けられます。`Model::RouteOptions::match_within`（Python では `match_within_ms`）を設定し、`Model::graph(route)` の各入力に `Input` を接続すると、モデルは実行のたびに各入力から項目を 1 つずつ読み取ります。`reuse_last` には、最後の項目を再利用する入力を指定します。画像入力は、カメラのフレームや push した画像も受け取り、モデルがそれらを前処理します。 2 台のカメラを、1 つのモデルの 2 つの画像入力に接続できます。[2 台のカメラを 1 つのモデルで使う](/develop-apps/development-workflow/match-by-capture-time#two-cameras)を参照してください。[モデルの入力を対応付ける](/develop-apps/development-workflow/match-by-capture-time#model-inputs)を参照してください。
+- `match_within` を設定した `Output` で対応付けた項目を、同じグラフの中で、処理ノードとモデルの 1 つの列へ渡せるようになりました。たとえば `SimaPillarScatter` とその後ろの検出モデルです。[対応付けた項目をノードへ渡す](/develop-apps/development-workflow/match-by-capture-time#into-nodes)を参照してください。
 
 ### 出力の配置 {#v070-output-placement}
 
@@ -37,6 +38,12 @@ SiMa.ai Neat Library のリリースノート。
 ### Dataflow バックエンドでの Combine {#v070-dataflow-combine}
 
 - `CombinePolicy::ByFrame` と `CombinePolicy::ByPts` が、push する入力、その後段のモデルの結果、およびカメラのフレームとそのモデルの結果に対して、Dataflow バックエンドで動作するようになりました。以前は `Graph::build` が拒否していました。入力が複数ある場合、相手を待てるのは 4096 フレームおよび 1 GiB までです。それを超える push は失敗して足りない入力の名前を示し、フレーム番号またはタイムスタンプのない push はその push だけが失敗して、Run は続行します。[相手を待つフレーム](/develop-apps/development-workflow/graph#combine-waiting)を参照してください。
+- push する入力の `Combine` が出力するものを、GStreamer バックエンドと同様に Dataflow バックエンドでも、複数のテンソルを読み取る処理ノードへ渡せるようになりました。[`Combine` の後ろの処理ノード](/develop-apps/development-workflow/graph#combine-into-node)を参照してください。
+- そのノードの列の中、または先頭にモデルを置けます。
+- 1 つの `Combine` の後ろに、このような列と `Output` をいくつも並べて置けます。
+- このような `Combine` のブランチには、入力の後ろのノードやモデルが出力する 1 つのテンソルも使えます。
+- 複数の入力を持つモデルの各入力を、それぞれ別の `Input` から、`match_within` なしで `frame_id` により組にできます。[モデルの入力を対応付ける](/develop-apps/development-workflow/match-by-capture-time#model-inputs)を参照してください。
+- 複数の入力を 1 つのバッファーにまとめるパッケージのモデルが、Dataflow バックエンドで動作します。
 
 ### Dataflow バックエンドでの push したフレームの属性 {#v070-dataflow-attributes}
 

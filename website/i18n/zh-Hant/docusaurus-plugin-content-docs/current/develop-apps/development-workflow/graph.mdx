@@ -458,7 +458,7 @@ render_inputs_graph = pyneat.graphs.combine(
 
 具有多個輸入的 `Model` 不需要 `Combine`：將一個 `Input` 連接到每個輸入，[`frame_id` 相同的項目便會一起傳入](/develop-apps/development-workflow/match-by-capture-time#model-inputs)。
 
-若要在節點中使用 `match_within` 匹配的項目，請讓匹配在 `Output` 結束，再將 pull 取得的內容 push 到含有該節點的 `Graph`。
+`match_within` 匹配的項目也能繼續傳入排成一列的節點：請參閱[將匹配的項目傳入節點](/develop-apps/development-workflow/match-by-capture-time#into-nodes)。
 
 ### 完整的分支與合併範例
 

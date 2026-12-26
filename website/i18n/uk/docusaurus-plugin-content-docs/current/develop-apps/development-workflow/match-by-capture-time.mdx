@@ -491,6 +491,95 @@ while True:
 - **Рамки стосуються одного зображення.** Якщо рамки моделі декодуються в графі, обидва зображення повинні мати однаковий розмір, і обидва входи теж; інші `Graph::build` відхиляє. Без `decode_type` ви отримуєте тензори моделі для будь-яких двох зображень.
 - Одну камеру також можна під’єднати до обох входів. З `match_within = 0ms` кожен результат тоді належить одному кадру.
 
+## Передавайте зіставлене у вузол {#into-nodes}
+
+Те, що дає зіставлення, можна передати далі у вузол обробки, який читає кілька тензорів, і в наступні вузли та моделі, що йдуть за ним в одну лінію, у межах одного графа. Ця програма наносить те, що бачить камера, на карту місцевості. `columns` — це `Model`, яка описує кожен із 512 стовпців зображення 16 ознаками. LiDAR показує, на якій відстані розташований об’єкт цього стовпця, а отже, у якій клітинці карти він стоїть:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+InputOptions cells_input; // the grid's row and column for each picture column
+cells_input.payload_type = PayloadType::Tensor;
+cells_input.shape = {512, 2};
+cells_input.dtype = TensorDType::Int32;
+InputOptions count_input; // how many of them are used
+count_input.payload_type = PayloadType::Tensor;
+count_input.shape = {1};
+count_input.dtype = TensorDType::Int32;
+
+const Graph prepare = columns.preprocess();
+const Graph infer = columns.inference();
+const auto features = nodes::Output("features"); // names the branch
+const auto match = nodes::Output(
+    "match", {.match_within = 50ms, .reuse_last = {{"count", std::chrono::milliseconds::max()}}});
+const auto grid = nodes::SimaPillarScatter(
+    {.rows = 480, .columns = 160, .target = SimaKernelTarget::DSP});
+
+Graph app;
+app.connect(camera, prepare).connect(prepare, infer);
+app.connect(infer, features).connect(features, match);    // the node's first input
+app.connect(nodes::Input("cells", cells_input), match);   // the second
+app.connect(nodes::Input("count", count_input), match);   // the third
+app.connect(match, grid).connect(grid, nodes::Output("grid"));
+Run run = app.build();
+
+run.push("count", {stamped(count, 0)});
+run.push("cells", {stamped(cells, scan_captured_ns)}); // for every scan
+const Result<TensorList> result = run.pull("grid", 1000ms);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+cells_input = pyneat.InputOptions()  # the grid's row and column for each picture column
+cells_input.payload_type = pyneat.PayloadType.Tensor
+cells_input.shape = [512, 2]
+cells_input.dtype = pyneat.TensorDType.Int32
+count_input = pyneat.InputOptions()  # how many of them are used
+count_input.payload_type = pyneat.PayloadType.Tensor
+count_input.shape = [1]
+count_input.dtype = pyneat.TensorDType.Int32
+
+prepare = columns.preprocess()
+infer = columns.inference()
+features = pyneat.nodes.output("features")  # names the branch
+options = pyneat.OutputOptions()
+options.match_within_ms = 50
+options.reuse_last = {"count": None}
+match = pyneat.nodes.output("match", options)
+grid_options = pyneat.SimaPillarScatterOptions()
+grid_options.rows = 480
+grid_options.columns = 160
+grid_options.target = pyneat.SimaKernelTarget.DSP
+grid = pyneat.nodes.sima_pillar_scatter(grid_options)
+
+app = pyneat.Graph()
+app.connect(camera, prepare).connect(prepare, infer)
+app.connect(infer, features).connect(features, match)  # the node's first input
+app.connect(pyneat.nodes.input("cells", cells_input), match)  # the second
+app.connect(pyneat.nodes.input("count", count_input), match)  # the third
+app.connect(match, grid).connect(grid, pyneat.nodes.output("grid"))
+run = app.build()
+
+dsp = pyneat.TensorMemory.DSP
+run.push("count", [stamped(count, 0, memory=dsp)])
+run.push("cells", [stamped(cells, scan_captured_ns, memory=dsp)])  # for every scan
+result = run.pull_result("grid", 1000)
+```
+
+</CodeTab>
+</CodeTabs>
+
+Передавайте тензори в `TensorMemory::DSP`, як і під час [зіставлення входів моделі](#model-inputs).
+
+- **Порядок гілок — це порядок входів вузла.** Гілка, яку ви під’єднали першою, — перший вхід вузла, незалежно від того, що названо в `reuse_last`.
+- **Гілка дає один тензор.** Це те, що ви передаєте через push в `Input`, який оголошує `shape` і `dtype`, або єдиний результат моделі чи вузлів обробки за `Input` або камерою. Сам кадр камери у вузол не надходить: завершіть зіставлення в `Output` і передайте отримане через pull у `Graph` із цим вузлом.
+- **Результат має ідентичність однієї гілки**: `frame_id`, `stream_name` і атрибути першої під’єднаної гілки, якої немає в `reuse_last`. Його час — найдавніший серед гілок, яких немає в `reuse_last`.
+- **Коли лінія повільна або ніхто не робить pull, зіставлене чекає**: камера тоді відкидає старіші кадри й залишає найновіший, а push чекає або відкидає дані згідно зі своєю `OverflowPolicy`.
+- **Зіставлення живить одну лінію і нічого поруч із нею.** Якщо потрібен `Output` зіставленого поруч із вузлом або друга лінія вузлів, завершіть зіставлення в `Output` і передайте отримане через pull, скопійоване за допомогою `Tensor::dsp()`, в окремий `Graph` для кожного з них.
+
 ## Читайте результат за назвою гілки
 
 `result["cloud"]` — це елемент гілки `cloud`. Для іншої назви генерується виняток `std::out_of_range` (у Python — `KeyError`), текст якого перелічує гілки. Список, тобто `*result` у C++ і `result.value()` у Python, містить елементи в тому порядку, у якому ви під’єднали гілки.
@@ -666,5 +755,5 @@ its rate x (how old the slow branch's items are when they arrive + the time betw
 - Результати моделі з кількома входами не можуть бути гілкою зіставлення. Отримайте їх через pull і передайте через push у вхід зіставлення з їхнім штампом.
 - Камера не може бути водночас у зіставленні та у зв’язку `GraphLinkPolicy::RealtimeLatestByStream` того самого графа.
 - Якщо результати моделі камери надходять також до окремого `Output`, отримуйте через pull і їх: якщо він заповнений, модель зупиняється, а з нею і гілка зіставлення.
-- Результати зіставлення в `Output` надходять до `Output`, а не до моделі чи іншого зіставлення.
+- Результати зіставлення надходять до `Output` або в [одну лінію вузлів і моделей](#into-nodes), а не до іншого зіставлення.
 - `match_within` і `combine_policy` виключають одне одного. `CombinePolicy::ByFrame` поєднує елементи з однаковим `frame_id`; див. [зведення](/develop-apps/development-workflow/graph#fan-in-using-connect).

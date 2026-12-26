@@ -693,22 +693,41 @@ OutputOptions pairs_options() {
   return {.match_within = std::chrono::milliseconds(20),
           .reuse_last = {{"xy", std::chrono::milliseconds::max()}}};
 }
+SimaPillarScatterOptions canvas_options() { // the canvas of canvas_model
+  SimaPillarScatterOptions options = pillars().options;
+  options.rows = 480;
+  options.columns = 160;
+  return options;
+}
 Nodes scatter_nodes() {
   return {nodes::SimaPillarScatter(pillars().options), nodes::SimaArgMax({})};
 }
 
+// The Nodes behind `from`; or the canvas that `model` reads, and that Model.
+void line_behind(Graph& app, const std::shared_ptr<Node>& from, const Model* model) {
+  const auto out = nodes::Output("out", OutputOptions::EveryFrame(8));
+  if (!model) {
+    const Nodes nodes = scatter_nodes();
+    app.connect(from, nodes[0]).connect(nodes[0], nodes[1]).connect(nodes[1], out);
+    return;
+  }
+  const auto canvas = nodes::SimaPillarScatter(canvas_options());
+  const Graph inference = model->inference();
+  const Graph results = model->postprocess();
+  app.connect(from, canvas).connect(canvas, inference).connect(inference, results);
+  app.connect(results, out);
+}
+
 // Features and counts of the same moment, and the last coordinates, in Output "pairs"; with
 // `whole`, which goes on into the Nodes.
-Graph pairs_graph(bool whole) {
+Graph pairs_graph(bool whole, const Model* model) {
   const auto pairs = nodes::Output("pairs", pairs_options());
   Graph app;
   app.connect(declared_input("features", features_of(0)), pairs);
   app.connect(declared_input("xy", coordinates()), pairs);
   app.connect(declared_input("count", bt::count(pillars().count)), pairs);
   if (whole) {
-    const Nodes nodes = scatter_nodes();
-    app.connect(pairs, nodes[0]).connect(nodes[0], nodes[1]);
-    app.connect(nodes[1], nodes::Output("out", OutputOptions::EveryFrame(8)));
+    line_behind(app, pairs, model);
   }
   return app;
 }
@@ -716,9 +735,13 @@ Graph pairs_graph(bool whole) {
 // The program as one Graph, or as two: the second one takes the pairs that the first one gives.
 class Pairs {
 public:
-  explicit Pairs(bool whole, int queue = 4) : first(pairs_graph(whole).build(depth(queue))) {
+  explicit Pairs(bool whole, const Model* model = nullptr, int queue = 4)
+      : first(pairs_graph(whole, model).build(depth(queue))) {
     if (!whole) {
-      second.emplace(line("in", scatter_nodes(), "out").build(depth(queue)));
+      Graph next;
+      line_behind(next, nodes::Input("in", bt::input_options()), model);
+      second.emplace(
+          next.build({features_of(0), coordinates(), bt::count(pillars().count)}, depth(queue)));
     }
   }
   ~Pairs() {
@@ -781,9 +804,9 @@ std::string digest_of(const TensorList& tensors) {
 
 // The results of one Graph are those of two, byte for byte, and have the frame_id and the stream of
 // the first branch that is not reused, and the oldest capture time of the others.
-void one_graph_or_two() {
-  const auto results = [](bool whole, bool threads) {
-    Pairs pairs(whole);
+void one_graph_or_two(const Model* model = nullptr) {
+  const auto results = [model](bool whole, bool threads) {
+    Pairs pairs(whole, model);
     push_coordinates(pairs, false);
     std::vector<std::string> out;
     std::atomic<int> pulled{0};
@@ -928,7 +951,7 @@ void a_full_line() {
   enum class Then { Stop, Close, Pull };
   for (const Then then : {Then::Stop, Then::Close, Then::Pull}) {
     for (const bool waiting : {false, true}) {
-      Pairs pairs(true, 2);
+      Pairs pairs(true, nullptr, 2);
       Run& run = pairs.first;
       push_coordinates(pairs, false);
       const auto tensor = [](const std::string& input, int frame) {
@@ -1016,9 +1039,9 @@ void the_kernel_fails() {
 }
 
 // From the push of a pair's later item to its result, as one Graph and as two.
-void latency() {
+void latency(const Model* model = nullptr) {
   for (const bool whole : {false, true}) {
-    Pairs pairs(whole);
+    Pairs pairs(whole, model);
     push_coordinates(pairs, false);
     std::vector<double> us;
     for (int frame = 0; frame < 200; ++frame) {
@@ -1033,8 +1056,9 @@ void latency() {
     }
     std::ranges::sort(us);
     std::cout << "[INFO] from the later item's push to its result, "
-              << (whole ? "one Graph" : "two Graphs") << ": median " << us[us.size() / 2U]
-              << " us, 90 % " << us[us.size() * 9U / 10U] << " us\n";
+              << (model ? "with a Model, " : "") << (whole ? "one Graph" : "two Graphs")
+              << ": median " << us[us.size() / 2U] << " us, 90 % " << us[us.size() * 9U / 10U]
+              << " us\n";
   }
 }
 
@@ -1053,10 +1077,7 @@ Model canvas_model(const std::string& package) {
                options);
 }
 Graph canvas_line(const std::string& out) {
-  SimaPillarScatterOptions options = pillars().options;
-  options.rows = 480;
-  options.columns = 160;
-  return line("in", {nodes::SimaPillarScatter(options)}, out);
+  return line("in", {nodes::SimaPillarScatter(canvas_options())}, out);
 }
 // `app`, and the Model behind its `from`, whose results go to Output "out".
 Graph with_model(Graph app, const Graph& from, const Model& model) {
@@ -1136,6 +1157,8 @@ void model_behind(const Model& model) {
     stamps(app);
     stopped_at_work(app);
     measured(app, {"PillarScatter", "inference"});
+    one_graph_or_two(&model);
+    latency(&model);
   }
 }
 
@@ -1174,7 +1197,7 @@ int main(int argc, char** argv) {
       row("no_room_behind_nodes", no_room_behind_nodes);
       row("stopped_at_work", [] { stopped_at_work(); });
       row("measured", [] { measured(); });
-      row("one_graph_or_two", one_graph_or_two);
+      row("one_graph_or_two", [] { one_graph_or_two(); });
       row("reused_first", reused_first);
       row("timed_behind_a_node", timed_behind_a_node);
       row("a_full_line", a_full_line);
@@ -1182,7 +1205,7 @@ int main(int argc, char** argv) {
       if (!bt::on_ev74()) { // whose kernel would read that far
         row("the_kernel_fails", the_kernel_fails);
       }
-      row("latency", latency);
+      row("latency", [] { latency(); });
     }
     if (only.empty()) {
       reference.finish();
