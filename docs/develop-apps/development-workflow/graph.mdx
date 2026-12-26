@@ -916,7 +916,7 @@ Use these after the basic graph path works. They are reference tools, not the fi
 
 Prefer public nodes and groups first. Reach for raw custom fragments only when a stable node does not exist for the task.
 
-### Save and reload graph definitions
+### Save and reload graph definitions {#save-and-reload-graph-definitions}
 
 Save a graph when you want to hand a composed definition to another tool, keep a CI artifact, or compare graph construction across changes. Load it when the saved definition is the source of truth for the run.
 
@@ -942,6 +942,14 @@ run = loaded.build()
 
 </CodeTab>
 </CodeTabs>
+
+A graph with a model keeps the path of the model package and the options that you set, not the package. `Graph::load()` opens the package again, so the loaded graph builds and gives the same results as the graph that you saved.
+
+- Keep the package at its path. A relative path starts at the working directory of the program that loads the file.
+- If the package is missing, or another package with other nodes is there, `Graph::load()` fails with `io.parse` and names the path.
+- The nodes of the model come from the package. A change of their text in the file has no effect: change the options in your program and save again.
+
+Two things do not come back. `Graph::build()` refuses a loaded graph with a node of your own that runs a kernel, such as `SimaArgMax`, and the Dataflow backend also refuses the loaded nodes of an IP camera, a MIPI camera or a video file. A function that you set with `set_tensor_callback(...)` is not saved. Compose such graphs in your program.
 
 Treat saved graph files as build artifacts unless your application deliberately versions them. They capture graph composition; they do not replace model contracts, input data, or runtime measurement.
 

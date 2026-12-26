@@ -1472,7 +1472,7 @@ BoxDecode 提供兩個版本化的 A65 實際時間元件：
 管線可以儲存並還原為 JSON 格式：
 
 * `Graph::save(path)` 會寫入包含節點類型/標籤/片段/元素的版本化 JSON
-* `Graph::load(path)` 會透過 `ConfiguredNode` 封裝來重新建立節點
+* `Graph::load(path)` 會透過 `ConfiguredNode` 封裝來重新建立節點，Model 的節點則由其套件重新產生
 
 目前的結構設計是簡潔且可重現的，並且可以演進到更豐富的節點設定。這也可用於未來綁定和工具的橋樑。
 

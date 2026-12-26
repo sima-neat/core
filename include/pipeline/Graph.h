@@ -458,9 +458,12 @@ public:
   /// Set the per-tensor callback used by source-mode `run()`.
   void set_tensor_callback(TensorCallback cb);
 
-  /// Save the Graph's Node list, options, and topology to a JSON file at `path`.
+  /// Save the Graph's Node list, options, and topology to a JSON file at `path`. A Model's package
+  /// is saved as its path, a tensor callback not at all.
   void save(const std::string& path) const;
-  /// Reconstruct a Graph from a previously-saved JSON file.
+  /// Reconstruct a Graph from a previously-saved JSON file. The Nodes of a Model are made again
+  /// from its package, at the path it had at the save (a relative one: from the working directory),
+  /// with the options in the file; a missing or another package fails with `io.parse`.
   static Graph load(const std::string& path);
 
   /**

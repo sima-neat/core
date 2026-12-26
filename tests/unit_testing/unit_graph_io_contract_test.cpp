@@ -1,5 +1,6 @@
 #include "model_archive_fixture_utils.h"
 #include "sam_decoder_fixtures.h"
+#include "tracker_model_fixture.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "nodes/io/internal/InputMemoryTarget.h"
@@ -350,6 +351,12 @@ RUN_TEST(
           tmp_json_path("graph_io_superpoint_options_base.json");
       superpoint_provenance_graph.save(superpoint_base_path);
       std::string superpoint_options_json = read_text(superpoint_base_path);
+      // The one Node stands for the Model's MLA Node.
+      const std::string text_kind = "\"kind\":\"CustomNode\"";
+      const std::size_t kind_at = superpoint_options_json.find(text_kind);
+      require(kind_at != std::string::npos,
+              io_case("superpoint_fixture_kind", "saved node kind is missing"));
+      superpoint_options_json.replace(kind_at, text_kind.size(), "\"kind\":\"ModelFragment\"");
       const std::size_t root_end = superpoint_options_json.rfind('}');
       require(root_end != std::string::npos,
               io_case("superpoint_fixture_root", "saved graph root is missing"));
@@ -358,7 +365,7 @@ RUN_TEST(
           "\"model_id\":\"superpoint\","
           "\"source_path\":\"" +
           model_fixture.tar_path +
-          "\",\"stage_role\":\"route\",\"model_options\":{"
+          "\",\"stage_role\":\"inference\",\"model_options\":{"
           "\"superpoint\":{\"profile\":2,\"nms_radius\":7,\"border_margin\":3,"
           "\"descriptor_output_dtype\":5,\"output_format\":2},"
           "\"yolox_seg_pose\":{\"pose_classes\":[0,5]}}}]\n";
@@ -416,10 +423,11 @@ RUN_TEST(
                                "SuperPoint output format should survive save/load"));
 
       // Exercise authored Model options through the actual graph writer and
-      // reader. The infer-only provenance does not execute/qualify pixels.
+      // reader. The inference part does not execute/qualify pixels.
       auto typed_options = nlohmann::json::parse(superpoint_options_json);
       auto& typed_fragment = typed_options["model_fragments"][0];
-      typed_fragment["stage_role"] = "infer";
+      typed_fragment["source_path"] = sima_test::image_model_package(
+          "graph_io_image", {{"image", {1, 256, 256, 3}}}, {{1, 8, 8, 4}});
       const float source_factor = 0x1.010102p-8f;
       const float source_step = std::bit_cast<float>(std::uint32_t{0x3c46a60c});
       typed_fragment["model_options"]["preprocess"] = {
@@ -569,7 +577,12 @@ RUN_TEST(
       // A SAM decoder's multimask_output survives save/load; true stays implicit.
       const auto decoder = sima_test::make_model_archive_fixture(
           "graph_io_edgetam_options",
-          {{"etc/edgetam_mask_decoder_mpk.json", sam_test::edgetam_decoder_mpk()}});
+          {{"etc/edgetam_mask_decoder_mpk.json", sam_test::edgetam_decoder_mpk()}}, false);
+      sima_test::write_mpk_topology_elfs(decoder.root_dir, sam_test::edgetam_decoder_mpk());
+      const std::string pack = "tar -czf " +
+                               sima_test::model_archive_shell_quote(decoder.tar_path) + " -C " +
+                               sima_test::model_archive_shell_quote(decoder.root_dir) + " .";
+      require(std::system(pack.c_str()) == 0, "failed to archive the decoder's package");
       for (const bool multimask : {true, false}) {
         auto sam = typed_options;
         sam["model_fragments"][0]["source_path"] = decoder.tar_path;

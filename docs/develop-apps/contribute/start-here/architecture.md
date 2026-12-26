@@ -2103,7 +2103,7 @@ Use it when you need the full `Sample` envelope with its metadata instead of the
 Pipelines can be saved and restored as JSON:
 
 * `Graph::save(path)` writes a versioned JSON with node kind/label/fragment/elements
-* `Graph::load(path)` rehydrates nodes via a `ConfiguredNode` wrapper
+* `Graph::load(path)` rehydrates nodes via a `ConfiguredNode` wrapper, and the nodes of a Model from its package
 
 The current schema is intentionally minimal and reproducible, and can evolve to richer
 node configs later. This also serves as the bridge for future bindings and tooling.

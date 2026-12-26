@@ -70,6 +70,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <cstddef>
 #include <cstdint>
 #include <cctype>
@@ -1657,6 +1658,96 @@ void write_model_fragments_json(std::ostream& oss,
   oss << "\n  ]";
 }
 
+// A "model_fragments" entry: the nodes [start, end) of the file, and that part of the Model, made
+// from its package again.
+struct LoadedModelPart {
+  std::size_t start = 0;
+  std::size_t end = 0;
+  std::string source_path;
+  Graph graph;
+};
+
+std::string saved_kind(const JsonValue& node) {
+  return node.obj ? string_field(*node.obj, "kind", "Gst") : std::string();
+}
+
+Graph make_model_part(const Model& model, const std::string& role, Model::RouteOptions route) {
+  if (role == "preprocess")
+    return model.preprocess();
+  if (role == "inference")
+    return model.inference();
+  if (role == "postprocess")
+    return model.postprocess();
+  if (role == "full")
+    return model.fragment(Model::Stage::Full);
+  if (role == "route")
+    return model.graph(std::move(route));
+  throw std::invalid_argument("unknown stage_role '" + role + "'");
+}
+
+std::vector<LoadedModelPart> load_model_parts(const JsonValue::JsonObject& root,
+                                              const JsonValue::JsonArray& nodes,
+                                              const std::string& path) {
+  std::vector<LoadedModelPart> parts;
+  const JsonValue* entries = object_field(root, "model_fragments");
+  if (!entries) {
+    return parts;
+  }
+  if (entries->type != JsonValue::Type::Array || !entries->arr) {
+    throw_io_error(error_codes::kIoParse, "Graph::load", path,
+                   "'model_fragments' must be an array");
+  }
+  // By path and options: parts of one Model come from one Model again, as a build needs them to.
+  std::map<std::pair<std::string, std::string>, Model> models;
+  for (std::size_t midx = 0; midx < entries->arr->size(); ++midx) {
+    const std::string at = " (index=" + std::to_string(midx) + ")";
+    const auto& item = (*entries->arr)[midx];
+    if (item.type != JsonValue::Type::Object || !item.obj) {
+      throw_io_error(error_codes::kIoParse, "Graph::load", path,
+                     "model_fragments entry must be object" + at);
+    }
+    const auto& mobj = *item.obj;
+    const int start = int_field(mobj, "start", -1);
+    const int end = int_field(mobj, "end", -1);
+    if (start < 0 || end <= start || static_cast<std::size_t>(end) > nodes.size()) {
+      throw_io_error(error_codes::kIoParse, "Graph::load", path,
+                     "model_fragments entry has invalid range" + at);
+    }
+    const std::string source_path = string_field(mobj, "source_path");
+    if (source_path.empty()) {
+      throw_io_error(error_codes::kIoParse, "Graph::load", path,
+                     "model_fragments entry is missing source_path" + at);
+    }
+    try {
+      Model::Options options;
+      if (const JsonValue* value = object_field(mobj, "model_options"); value && value->obj) {
+        options = parse_model_options_json(*value->obj);
+      }
+      Model::RouteOptions route;
+      if (const JsonValue* value = object_field(mobj, "route_options"); value && value->obj) {
+        route = parse_model_route_options_json(*value->obj);
+      }
+      route.include_input = saved_kind(nodes[start]) == "Input";
+      route.include_output = saved_kind(nodes[end - 1]) == "Output";
+      const std::pair key{source_path, model_options_json_string(options)};
+      auto model = models.find(key);
+      if (model == models.end()) {
+        model = models.emplace(key, Model(source_path, options)).first;
+      }
+      parts.push_back({static_cast<std::size_t>(start), static_cast<std::size_t>(end), source_path,
+                       make_model_part(model->second, string_field(mobj, "stage_role", "route"),
+                                       std::move(route))});
+    } catch (const std::exception& e) {
+      throw_io_error(error_codes::kIoParse, "Graph::load", path,
+                     "failed to rehydrate model fragment from source_path '" + source_path +
+                         "': " + e.what(),
+                     "Ensure the original model archive is still available, or rebuild the "
+                     "Graph from Model objects instead of loading this saved file.");
+    }
+  }
+  return parts;
+}
+
 // Node wrapper used for load() when only the fragment is available.
 class ConfiguredNode final : public Node, public SerializedElementNames {
 public:
@@ -2062,6 +2153,30 @@ Graph Graph::load(const std::string& path) {
     graph.opt_.element_name_suffix = string_field(*root.obj, "element_name_suffix");
 
     const auto& nodes = *it_nodes->second.arr;
+    std::vector<LoadedModelPart> model_parts = load_model_parts(*root.obj, nodes, path);
+    std::vector<const CompositionGraph::CompositionVertex*> model_vertices(nodes.size());
+    for (const auto& part : model_parts) {
+      const auto& made = part.graph.composition_->vertices;
+      std::string saved_kinds;
+      std::string made_kinds;
+      for (std::size_t idx = part.start; idx < part.end; ++idx) {
+        saved_kinds += " " + saved_kind(nodes[idx]);
+      }
+      for (std::size_t i = 0; i < made.size(); ++i) {
+        made_kinds += " " + made[i]->kind();
+        if (part.start + i < part.end) {
+          model_vertices[part.start + i] = &made[i];
+        }
+      }
+      if (made_kinds != saved_kinds) {
+        throw_io_error(error_codes::kIoParse, "Graph::load", path,
+                       "the model package '" + part.source_path +
+                           "' is another one than at the save: its Nodes are" + made_kinds +
+                           ", those in the file" + saved_kinds,
+                       "Put the package of the save back at this path, or make the Graph from "
+                       "the new package and save it again.");
+      }
+    }
     graph.composition_->vertices.reserve(nodes.size());
     graph.composition_->pipeline_vertex_by_identity.reserve(nodes.size());
     for (std::size_t idx = 0; idx < nodes.size(); ++idx) {
@@ -2102,6 +2217,8 @@ Graph Graph::load(const std::string& path) {
         }
         node = endpoint.empty() ? simaai::neat::nodes::Output(std::move(opt))
                                 : simaai::neat::nodes::Output(endpoint, std::move(opt));
+      } else if (model_vertices[idx]) {
+        node = model_vertices[idx]->pipeline_node;
       } else {
         std::vector<std::string> elements;
         if (const JsonValue* elems_value = object_field(nobj, "elements");
@@ -2131,6 +2248,10 @@ Graph Graph::load(const std::string& path) {
         saved->applied_name_transform = make_name_transform(graph.opt_);
       }
       graph.composition_->append_unlinked_pipeline_vertex(node, "Graph::load");
+      if (model_vertices[idx]) {
+        graph.composition_->vertices.back().input_allocation =
+            model_vertices[idx]->input_allocation;
+      }
       graph.groups_.push_back(Graph::GroupMeta{
           .start = idx,
           .end = idx + 1U,
@@ -2195,90 +2316,22 @@ Graph Graph::load(const std::string& path) {
       graph.composition_->edges.push_back(std::move(edge));
     }
 
-    if (const auto it_model_fragments = root.obj->find("model_fragments");
-        it_model_fragments != root.obj->end()) {
-      if (it_model_fragments->second.type != JsonValue::Type::Array ||
-          !it_model_fragments->second.arr) {
-        throw_io_error(error_codes::kIoParse, "Graph::load", path,
-                       "'model_fragments' must be an array");
-      }
-      for (std::size_t midx = 0; midx < it_model_fragments->second.arr->size(); ++midx) {
-        const auto& item = (*it_model_fragments->second.arr)[midx];
-        if (item.type != JsonValue::Type::Object || !item.obj) {
-          throw_io_error(error_codes::kIoParse, "Graph::load", path,
-                         "model_fragments entry must be object (index=" + std::to_string(midx) +
-                             ")");
-        }
-        const auto& mobj = *item.obj;
-        const int start_i = int_field(mobj, "start", -1);
-        const int end_i = int_field(mobj, "end", -1);
-        const std::string source_path = string_field(mobj, "source_path");
-        if (start_i < 0 || end_i <= start_i ||
-            static_cast<std::size_t>(end_i) > graph.composition_->vertices.size()) {
-          throw_io_error(error_codes::kIoParse, "Graph::load", path,
-                         "model_fragments entry has invalid range (index=" + std::to_string(midx) +
-                             ")");
-        }
-        if (source_path.empty()) {
-          throw_io_error(
-              error_codes::kIoParse, "Graph::load", path,
-              "model_fragments entry is missing source_path (index=" + std::to_string(midx) + ")");
-        }
-
-        runtime::FragmentBoundaryHints hints;
-        runtime::Provenance provenance;
-        Model::RouteOptions route_options;
-        Model::Options model_options;
-        const std::string stage_role = string_field(mobj, "stage_role", "route");
-        const bool route_like_fragment =
-            stage_role.empty() || stage_role == "route" || stage_role == "full";
-        bool has_route_options = false;
-        try {
-          if (const JsonValue* opt_value = object_field(mobj, "model_options");
-              opt_value && opt_value->type == JsonValue::Type::Object && opt_value->obj) {
-            model_options = parse_model_options_json(*opt_value->obj);
+    for (auto& part : model_parts) {
+      for (auto& fragment : part.graph.composition_->fragments) {
+        const std::size_t start = part.start + fragment.graph_start;
+        const std::size_t end = part.start + fragment.graph_end;
+        // A Model's one output is named after the folder its package is unpacked into, which is
+        // another one in every process.
+        if (const auto& names = fragment.boundary_hints->egress_endpoint_names;
+            names.size() == 1U) {
+          for (auto& edge : graph.composition_->edges) {
+            if (edge.endpoint && edge.from >= start && edge.from < end) {
+              edge.endpoint->from_endpoint = names.front();
+            }
           }
-          if (const JsonValue* route_value = object_field(mobj, "route_options");
-              route_value && route_value->type == JsonValue::Type::Object && route_value->obj) {
-            route_options = parse_model_route_options_json(*route_value->obj);
-            has_route_options = true;
-          }
-          const Model model(source_path, model_options);
-          if (route_like_fragment) {
-            (void)internal::ModelAccess::build_graph_fragment(model, route_options, &hints);
-          }
-        } catch (const std::exception& e) {
-          throw_io_error(error_codes::kIoParse, "Graph::load", path,
-                         "failed to rehydrate model fragment from source_path '" + source_path +
-                             "': " + e.what(),
-                         "Ensure the original model archive is still available, or rebuild the "
-                         "Graph from Model objects instead of loading this saved file.");
         }
-
-        provenance.model_id = string_field(mobj, "model_id");
-        provenance.model_source_path = source_path;
-        provenance.model_stage_role = stage_role;
-        provenance.model_options_json = model_options_json_string(model_options);
-        if (route_like_fragment || has_route_options) {
-          provenance.model_route.present = true;
-          provenance.model_route.upstream_name = route_options.upstream_name;
-          provenance.model_route.name_suffix = route_options.name_suffix;
-          provenance.model_route.buffer_name = route_options.buffer_name;
-          provenance.model_route.processcvu_requested_run_target =
-              route_options.processcvu_requested_run_target;
-          provenance.model_route.processcvu = route_options.processcvu;
-          provenance.model_route.processmla = route_options.processmla;
-          provenance.model_route.prepared_runner = route_options.prepared_runner;
-          provenance.model_route.async_queue_depth = route_options.async_queue_depth;
-          provenance.model_route.expose_all_outputs = route_options.expose_all_outputs;
-          provenance.model_route.output = route_options.output;
-          provenance.model_route.match_within = route_options.match_within;
-          provenance.model_route.reuse_last = route_options.reuse_last;
-        }
-
-        graph.attach_fragment_boundary_hints_(static_cast<std::size_t>(start_i),
-                                              static_cast<std::size_t>(end_i), std::move(hints),
-                                              std::move(provenance));
+        graph.attach_fragment_boundary_hints_(start, end, std::move(*fragment.boundary_hints),
+                                              std::move(fragment.provenance));
       }
     }
 
