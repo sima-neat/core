@@ -417,6 +417,37 @@ void one_text() {
           "the text of streaming = false, of speech");
 }
 
+// `encoded` and `error` may stay unread: they never hold up an answer, keep the latest 64 notices
+// for a program that reads them later, and keep no image alive.
+void unread_notices() {
+  Program program;
+  std::weak_ptr<neat::TensorBuffer> pixels;
+  {
+    const neat::Tensor image = Program::image(100);
+    pixels = image.storage;
+    require(program.run->push("image", neat::TensorList{image}), "push(image)");
+  }
+  program.ask("first");
+  require(program.answer() == about(100, "first"), "the first answer");
+  require(pixels.expired(), "an unread notice keeps its image");
+  for (int turn = 0; turn < 70; ++turn) {
+    neat::Sample image = neat::make_tensor_sample("image", Program::image(turn));
+    image.frame_id = turn;
+    require(program.run->push("image", image), "push(image): " + program.run->last_error());
+    program.ask("fail", turn);
+    program.ask("turn");
+    require(program.answer() == about(turn, "turn"), "turn " + std::to_string(turn));
+  }
+  for (const char* output : {"encoded", "error"}) {
+    for (int turn = 6; turn < 70; ++turn) {
+      const auto notice = sima_test::pull_sample(*program.run, output, kPullMs);
+      require(notice && notice->frame_id == turn,
+              std::string(output) + ": the notice of turn " + std::to_string(turn) + " is missing");
+    }
+    require(!sima_test::pull_sample(*program.run, output, 0), std::string(output) + ": one more");
+  }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -434,5 +465,6 @@ int main(int argc, char** argv) {
     row("latest", latest_prompts_keep_their_image);
     row("stop", stop_ends_the_answer);
     row("one text", one_text);
+    row("notices", unread_notices);
   });
 }

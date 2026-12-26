@@ -23,9 +23,15 @@ std::size_t add_input_endpoint(Graph& graph, const char* name) {
       std::make_shared<Input>(std::string(name), std::move(opt)));
 }
 
-std::size_t add_output_endpoint(Graph& graph, const char* name) {
+std::size_t add_output_endpoint(Graph& graph, const char* name, OutputOptions options = {}) {
   return graph.append_pipeline_vertex_for_internal_graph_(
-      std::make_shared<Output>(std::string(name)));
+      std::make_shared<Output>(std::string(name), std::move(options)));
+}
+
+// `encoded` and `error` are short notices that a program may leave unread. They keep the latest
+// ones, where `tokens` and `done`, the answer, make the step wait until they are pulled.
+std::size_t add_notice_endpoint(Graph& graph, const char* name) {
+  return add_output_endpoint(graph, name, {.max_buffers = 64, .drop = true});
 }
 
 void connect_input_to_stage(Graph& graph, std::size_t input, std::size_t stage, const char* port) {
@@ -53,8 +59,8 @@ Graph VisionLanguage(std::shared_ptr<VisionLanguageModel> model, VisionLanguageO
       nodes::VisionLanguage(std::move(model), std::move(options), "vision_language"));
   const std::size_t tokens = add_output_endpoint(graph, "tokens");
   const std::size_t done = add_output_endpoint(graph, "done");
-  const std::size_t encoded = add_output_endpoint(graph, "encoded");
-  const std::size_t error = add_output_endpoint(graph, "error");
+  const std::size_t encoded = add_notice_endpoint(graph, "encoded");
+  const std::size_t error = add_notice_endpoint(graph, "error");
 
   connect_input_to_stage(graph, prompt, stage, "prompt");
   connect_input_to_stage(graph, image, stage, "image");
@@ -79,7 +85,7 @@ Graph SpeechTranscriber(std::shared_ptr<ASRModel> model, SpeechTranscriberOption
       nodes::SpeechTranscriber(std::move(model), std::move(options), "speech_transcriber"));
   const std::size_t tokens = add_output_endpoint(graph, "tokens");
   const std::size_t done = add_output_endpoint(graph, "done");
-  const std::size_t error = add_output_endpoint(graph, "error");
+  const std::size_t error = add_notice_endpoint(graph, "error");
 
   connect_input_to_stage(graph, audio, stage, "audio");
   connect_input_to_stage(graph, audio_path, stage, "audio_path");
