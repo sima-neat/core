@@ -327,9 +327,11 @@ public:
         continue;
       }
       make_dataflow_combine(run, config_, matched, ports_, &attributes_);
-      const std::vector<std::size_t>& outputs = matched.matches.front().outputs;
-      for (std::size_t k = 0; k < outputs.size(); ++k) { // its Fetches come in this order
-        slots_[outputs[k]] = OutputSlot{.link = k, .match = run};
+      std::size_t link = 0; // its Fetches come in this order
+      for (const DataflowMatchConfig& match : matched.matches) {
+        for (const std::size_t output : match.outputs) {
+          slots_[output] = OutputSlot{.link = link++, .match = run};
+        }
       }
     }
     // The unnamed push and pull reach the only input and the only output; with several there is

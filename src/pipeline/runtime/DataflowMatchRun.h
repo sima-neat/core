@@ -150,8 +150,9 @@ struct DataflowMatchRun {
     df::Session own;
   };
   std::unique_ptr<DataflowCombine> combine; ///< of a Combine of several Inputs alone
-  /// The Nodes behind it, where its first whole frame planned them; kept for another attempt.
-  std::shared_ptr<const DataflowModelRoute> nodes;
+  /// Per match of it, the Nodes behind it, some of which its first whole frame planned; kept for
+  /// another attempt.
+  std::vector<std::shared_ptr<const DataflowModelRoute>> nodes;
   std::unique_ptr<DataflowPublishTimes> times; ///< of its frames, with Nodes behind it
   DataflowAttributes* attributes = nullptr;    ///< a Combine's: the Run's table
   df::PlanReport plan;                         ///< its operators' names in its report

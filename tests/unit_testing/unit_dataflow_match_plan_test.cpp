@@ -240,6 +240,33 @@ void combine_node_rows() {
               "a declared bound is the size");
     }
   }
+  // Two lines and an Output behind one Combine: a match each, of the same branches, in one Session.
+  // The Output has the branches as they were connected, a Node as the Combine names them.
+  {
+    const auto join = graphs::Combine({"points", "count"}, "in");
+    const auto line = [&](const std::string& out) {
+      Graph node(out);
+      node.add(nodes::Input("in")).add(nodes::SimaVoxelize(options)).add(nodes::Output(out));
+      return node;
+    };
+    Graph first("count"), second("points"), whole("whole"), app;
+    first.add(nodes::Input("count", count));
+    second.add(nodes::Input("points", points({16, 4})));
+    whole.add(nodes::Input("in")).add(nodes::Output("whole"));
+    app.connect(first, join);
+    app.connect(second, join);
+    app.connect(join, line("one"));
+    app.connect(join, whole);
+    app.connect(join, line("two"));
+    const runtime::DataflowRunConfig config = plan(app);
+    require(config.matched.size() == 1U && config.matched[0].matches.size() == 3U, "one Session");
+    const auto& matches = config.matched[0].matches;
+    require_text(text(config, matches[0]), "in(count points)->[whole]");
+    require_text(text(config, matches[1]), "in(points count)->[one]");
+    require_text(text(config, matches[2]), "in(points count)->[two]");
+    require(!matches[0].node && matches[1].model && matches[2].model, "planned at the build");
+    require(config.inputs[0].match_links == 3U && config.inputs[1].match_links == 3U, "links");
+  }
   // Two such lines of Inputs of their own are two Sessions.
   Graph app;
   add_line(app, "a_", points({16, 4}));

@@ -345,7 +345,7 @@ struct DataflowMatchConfig {
     });
   }
   /// A Combine of several Inputs: its frames wait until they are whole (DataflowCombine.h). It is
-  /// alone in its Session.
+  /// alone in its Session, a match for its Outputs and one per line of Nodes behind it.
   bool waits() const {
     return in_turn() && std::any_of(branches.begin(), branches.end(), [this](const Branch& branch) {
              return branch.source != branches.front().source;

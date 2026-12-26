@@ -176,21 +176,6 @@ void refused_nodes() {
   }
   {
     auto [app, pair] = pair_of(by_frame);
-    const auto first = node();
-    app.connect(pair, first).connect(first, out).connect(pair, nodes::Output("beside"));
-    refused(app, " and into Output \"beside\", and on this backend they go to Outputs, or into "
-                 "one line of Nodes");
-  }
-  {
-    auto [app, pair] = pair_of(by_frame);
-    const auto first = node();
-    const auto second = node();
-    app.connect(pair, first).connect(first, out);
-    app.connect(pair, second).connect(second, nodes::Output("second"));
-    refused(app, ", and on this backend they go to Outputs, or into one line of Nodes");
-  }
-  {
-    auto [app, pair] = pair_of(by_frame);
     const auto outer = nodes::Output("outer", by_frame);
     const auto first = node();
     app.connect(pair, outer).connect(nodes::Input("third", tensor_input()), outer);

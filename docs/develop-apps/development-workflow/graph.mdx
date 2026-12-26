@@ -471,7 +471,7 @@ What a `Combine` of two or more `Input`s gives can go on into a processing node 
 
 - **Whose identity a result has:** on the Dataflow backend, the `frame_id`, the `stream_id` and the attributes of the first input that the `Combine` names, and the oldest capture time of the items. On the GStreamer backend, the `frame_id`, the `stream_id` and the times of the item that arrived last, and no attributes.
 - **When the tensors are checked:** by `Graph::build` when every `Input` declares its shape, otherwise by the push that completes the first frame.
-- **What else the matches feed:** on the Dataflow backend nothing, neither an `Output` nor a second node. The results of the last node go to `Output`s.
+- **What else the matches feed:** any number of `Output`s and of such lines of nodes, beside each other. Each of them gets every frame. When nobody pulls the results of one, its queue fills, and then the others wait for it. The results of the last node of a line go to `Output`s.
 
 To use the matches of `match_within` in a node, end them in an `Output`, and push what you pull into a `Graph` with that node.
 

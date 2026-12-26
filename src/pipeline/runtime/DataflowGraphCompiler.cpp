@@ -1098,31 +1098,6 @@ Qualification qualify(const DataflowGraphView& view) {
     }
     return next;
   };
-  // Whether `next`, what the matches of `match`, an Output's, go on into beside Outputs, is one
-  // line of Nodes that this backend runs behind it.
-  const auto check_nodes_behind = [&](const Qualification::Match& match,
-                                      const std::vector<std::size_t>& next) {
-    const std::string node = "node " + text(next.front());
-    if (match.policy == CombinePolicy::None) {
-      q.mistake = {error_codes::kPipelineShape,
-                   match.subject().text() +
-                       " matches by capture time, and its matches go on into " + node,
-                   "end in Output \"" + match.name +
-                       "\", and push what you pull from it into a Graph with that Node"};
-      return false;
-    }
-    if (next.size() > 1U || !match.outputs.empty()) {
-      decline(
-          match.subject().text(),
-          "its matches go on into " + node + " and into " +
-              (next.size() > 1U
-                   ? "node " + text(next[1])
-                   : "Output \"" + match_output_name(view, q.outputs[match.outputs[0]]) + "\"") +
-              ", and on this backend they go to Outputs, or into one line of Nodes");
-      return false;
-    }
-    return true;
-  };
   // The branches of `match`, an Output's with Nodes behind it, in the order in which the first one
   // takes their tensors: the k-th is the Combine's k-th input, as the program declared them.
   const auto order_node_tensors = [](Qualification::Match& match) {
@@ -1139,17 +1114,18 @@ Qualification qualify(const DataflowGraphView& view) {
     match.branches = sorted(match.branches);
     match.sources = sorted(match.sources);
   };
-  // The stages of a Model behind its match, or the Nodes that an Output's matches go on into, one
-  // line, and the Outputs of its results; false when they are not that.
-  const auto walk_behind_match = [&](Qualification::Match& match) {
-    std::vector<std::size_t> next =
-        match.model ? std::vector{match.vertex} : successors(match.vertex);
-    if (next.empty()) {
-      return true; // an Output's, to Outputs only
-    }
-    if (!match.model && !check_nodes_behind(match, next)) {
+  // The line that begins with `first` behind `match`, the stages of its Model or Nodes that an
+  // Output's matches go on into, and the Outputs of its results; false when it is not that.
+  const auto walk_behind_match = [&](Qualification::Match& match, std::size_t first) {
+    if (!match.model && match.policy == CombinePolicy::None) {
+      q.mistake = {error_codes::kPipelineShape,
+                   match.subject().text() +
+                       " matches by capture time, and its matches go on into node " + text(first),
+                   "end in Output \"" + match.name +
+                       "\", and push what you pull from it into a Graph with that Node"};
       return false;
     }
+    std::vector<std::size_t> next{first};
     while (next.size() == 1U && kind[next.front()] == Kind::Fragment &&
            match.stages.size() < fragments.size()) {
       match.stages.push_back(next.front());
@@ -1193,12 +1169,30 @@ Qualification qualify(const DataflowGraphView& view) {
     }
     return true;
   };
-  std::vector<bool> matched(q.outputs.size(), false); // fed by a match
-  for (Qualification::Match& match : q.matches) {
+  // Every line behind an Output's matches is a match of its own of the same branches, beside the
+  // one that its Outputs give: in turn, all of them match the same items.
+  std::vector<Qualification::Match> lines;
+  for (const Qualification::Match& match : q.matches) {
     q.mistake = match_branches_mistake(match.subject(), match_options(view, match), match.branches);
-    if (q.mistake || !walk_behind_match(match)) {
+    if (q.mistake) {
       return q;
     }
+    const std::vector<std::size_t> next =
+        match.model ? std::vector{match.vertex} : successors(match.vertex);
+    if (next.empty() || !match.outputs.empty()) {
+      lines.push_back(match);
+    }
+    for (const std::size_t first : next) {
+      Qualification::Match& line = lines.emplace_back(match);
+      line.outputs.clear();
+      if (!walk_behind_match(line, first)) {
+        return q;
+      }
+    }
+  }
+  q.matches = std::move(lines);
+  std::vector<bool> matched(q.outputs.size(), false); // fed by a match
+  for (const Qualification::Match& match : q.matches) {
     for (const std::size_t output : match.outputs) {
       const std::size_t vertex = q.outputs[output];
       const auto links_in = std::count_if(
@@ -1382,7 +1376,7 @@ Qualification qualify(const DataflowGraphView& view) {
         for (const Qualification::Match& any : q.matches) {
           feeds += static_cast<std::size_t>(
               std::count_if(any.sources.begin(), any.sources.end(), [&](const Source& source) {
-                return &any != &match && source.vertex == vertex;
+                return any.vertex != match.vertex && source.vertex == vertex;
               }));
         }
         return feeds;
@@ -2953,8 +2947,8 @@ bool group_matches(const DataflowGraphView& view, const Qualification& q, Datafl
 // Input is bound before it is known which core runs them: to the memory that both reach.
 void fit_node_input(DataflowInputConfig& input, const DataflowMatchConfig& match) {
   input.matched_by_node = true;
-  input.matched_on_a65 = !match.model || !match.model->ev74_input;
-  input.matched_on_ev74 = !match.model || match.model->ev74_input;
+  input.matched_on_a65 |= !match.model || !match.model->ev74_input;
+  input.matched_on_ev74 |= !match.model || match.model->ev74_input;
   if (input.matched_on_ev74) {
     input.input.memory_policy =
         pipeline_internal::legacy_input_memory_policy(pipeline_internal::InputMemoryTarget::Cma);

@@ -204,11 +204,14 @@ void add_matched_model(df::Net& net, const DataflowRunConfig& config,
   }
   df::LinkPolicy into = kDataflowRouteLink;
   into.depth = std::max(into.depth, model.stages.front().queue);
+  // Lines behind one Combine have its name, and may run the same Node.
+  const std::string own =
+      " (" + match.name + (index == 0U ? "" : " " + std::to_string(index)) + ")";
   const DataflowRoutePart part =
       add_dataflow_route(net, model, match.model_nodes, load_dataflow_model_route(model, where),
                          {op.out(0), branches.ports.front(), into}, outputs, where,
                          pipeline_internal::DataflowErrorSite::Build, /*joined=*/false,
-                         /*media=*/false, {}, " (" + match.name + ")", &branches);
+                         /*media=*/false, {}, own, &branches);
   for (std::uint32_t k = 1; k < sources.size(); ++k) {
     check(net.connect(op.out(k), df::OperatorRef<df::Operator>{part.first}.in(k), into), where);
   }
@@ -396,6 +399,9 @@ void add_dataflow_matches(
     std::uint32_t model_depth = depth;
     for (const DataflowMatchConfig& match : matched.matches) {
       combined = combined || (match.in_turn() && match.takes(i));
+    }
+    if (!matched.matches.empty()) { // of a Combine that waits, all are of the same branches
+      const DataflowMatchConfig& match = matched.matches.front();
       if (match.waits() && combine_inputs(config, match).back() != i) {
         model_depth = held_of_pushed(config, match);
       }
@@ -470,7 +476,9 @@ void add_dataflow_matches(
         match.model && sources.front().frame && std::ranges::count_if(match.branches, once) == 1) {
       sources.front().hold = kHeldAlone; // plan_matched_model puts that branch first
     }
-    std::shared_ptr<const DataflowModelRoute> model = match.model ? match.model : run->nodes;
+    const std::size_t index = run->matches.size();
+    std::shared_ptr<const DataflowModelRoute> model =
+        index < run->nodes.size() ? run->nodes[index] : match.model;
     if (model && std::ranges::any_of(sources, &DataflowMatchSource::frame)) {
       std::vector<DataflowDecodedFrame> frames;
       for (const DataflowMatchSource& source : sources) {
@@ -483,7 +491,7 @@ void add_dataflow_matches(
       }
     }
     const std::uint32_t op =
-        add_match(net, config, match, model.get(), run->matches.size(), sources, *run, status);
+        add_match(net, config, match, model.get(), index, sources, *run, status);
     check(status, where);
     run->matches.push_back({.config = &match,
                             .op = op,
@@ -722,7 +730,7 @@ void make_dataflow_combine(DataflowMatchRun* run, const DataflowRunConfig& confi
                            std::span<const std::unique_ptr<DataflowInputPort>> ports,
                            DataflowAttributes* attributes) {
   run->attributes = attributes;
-  const DataflowMatchConfig& match = matched.matches.front();
+  const DataflowMatchConfig& match = matched.matches.front(); // the others are of its branches
   const std::vector<std::size_t> inputs = combine_inputs(config, match);
   std::vector<std::string> names; // of an Input's own branch, else the Input's
   for (const std::size_t i : inputs) {
@@ -734,17 +742,27 @@ void make_dataflow_combine(DataflowMatchRun* run, const DataflowRunConfig& confi
                     : config.inputs[i].names.empty() ? "input " + std::to_string(i)
                                                      : config.inputs[i].names.front());
   }
-  if (match.node) {
+  if (std::ranges::any_of(matched.matches, &DataflowMatchConfig::node)) {
     run->times = std::make_unique<DataflowPublishTimes>();
   }
-  const bool at_build = match.of_models() || match.model; // which is loaded there
-  const auto make = [&config, &matched, ports, run, inputs,
-                     at_build](const char* where, DataflowCombine::Items frame) {
+  const auto first_frame_plans = [](const DataflowMatchConfig& any) {
+    return any.node && !any.model;
+  };
+  // A Model is loaded at the build.
+  const bool at_build =
+      match.of_models() || (std::ranges::any_of(matched.matches, &DataflowMatchConfig::node) &&
+                            std::ranges::none_of(matched.matches, first_frame_plans));
+  const auto make = [&config, &matched, ports, run, inputs, at_build,
+                     first_frame_plans](const char* where, DataflowCombine::Items frame) {
     using Site = pipeline_internal::DataflowErrorSite;
     run->clear();
-    if (const DataflowMatchConfig& joined = matched.matches.front();
-        joined.node && !joined.model && !run->nodes) {
-      run->nodes = plan_first_frame(joined, inputs, frame, ports, where);
+    if (run->nodes.empty()) {
+      std::vector<std::shared_ptr<const DataflowModelRoute>> nodes;
+      for (const DataflowMatchConfig& any : matched.matches) {
+        nodes.push_back(first_frame_plans(any) ? plan_first_frame(any, inputs, frame, ports, where)
+                                               : any.model);
+      }
+      run->nodes = std::move(nodes);
     }
     start_dataflow_match(run, config, matched, ports, where,
                          at_build ? Site::Build : Site::FirstPush);

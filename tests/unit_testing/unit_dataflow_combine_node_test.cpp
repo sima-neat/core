@@ -159,15 +159,17 @@ Sample pull(Run& run, const std::string& at, const std::string& output = "out") 
   return out;
 }
 
-void compare(sima_test::Reference& reference, const std::string& row, Run& run, int frames) {
+void compare(sima_test::Reference& reference, const std::string& row, Run& run, int frames,
+             const std::string& output = "out") {
   for (int i = 0; i < frames; ++i) {
     const std::string at = row + ", result " + std::to_string(i);
-    const Sample result = pull(run, at);
+    const Sample result = pull(run, at, output);
     std::string text = "kind " + sima_test::text(result.kind) + " frame " +
                        std::to_string(result.frame_id) + " label " + result.stream_label;
     for (const Tensor& tensor : tensors_from_sample(result, false)) {
-      text += "; " + tensor.route.name + " " + sima_test::text(tensor.dtype) +
-              sima_test::text(tensor.shape) + " quantized " +
+      // Of what was pushed, Dataflow keeps no route name: an Output beside a Node has its items.
+      text += "; " + (result.kind == SampleKind::Bundle ? std::string() : tensor.route.name) + " " +
+              sima_test::text(tensor.dtype) + sima_test::text(tensor.shape) + " quantized " +
               sima_test::text(tensor.semantic.quant.has_value()) + " " +
               sima_test::bytes_digest(tensor.copy_dense_bytes_tight());
     }
@@ -175,10 +177,10 @@ void compare(sima_test::Reference& reference, const std::string& row, Run& run, 
   }
 }
 
-void require_closed(Run& run, const std::string& at) {
+void require_closed(Run& run, const std::string& at, const std::string& output = "out") {
   Sample none;
   PullError error;
-  bt::require(run.pull("out", kSoonMs, none, &error) == PullStatus::Closed,
+  bt::require(run.pull(output, kSoonMs, none, &error) == PullStatus::Closed,
               at + ": closed, but " + error.message);
 }
 
@@ -236,6 +238,32 @@ void lines(sima_test::Reference& reference) {
   app.connect(join, first);
   app.connect(first, line("canvas", {nodes::SimaArgMax({})}, "out"));
   turn("two Graphs", std::move(app));
+}
+
+// Beside each other behind one Combine: a Node, a line of two, and an Output. Each has every frame.
+Graph fork() {
+  Graph app;
+  Graph join = graphs::Combine(kScatterInputs, "in");
+  for (const std::string& name : kScatterInputs) {
+    Graph source(name);
+    source.add(nodes::Input(name, bt::input_options()));
+    app.connect(source, join);
+  }
+  const auto scatter_node = [] { return nodes::SimaPillarScatter(pillars().options); };
+  app.connect(join, line("in", {scatter_node()}, "out"));
+  app.connect(join, line("in", {scatter_node(), nodes::SimaArgMax({})}, "second"));
+  app.connect(join, line("in", {}, "whole"));
+  return app;
+}
+void beside(sima_test::Reference& reference) {
+  Run run = fork().build(depth(4));
+  for (int frame = 0; frame < 3; ++frame) {
+    push_scatter(run, frame);
+    for (const std::string output : {"whole", "second", "out"}) {
+      compare(reference, "beside " + output + " " + std::to_string(frame), run, 1, output);
+    }
+  }
+  run.close();
 }
 
 // A frame without its partner gives no result, and holds none back.
@@ -417,6 +445,62 @@ void one_input_behind() {
   run.close();
 }
 
+// Of two lines behind one Combine, one's results are pulled slowly: the other waits for it once
+// what is between them is full, and neither loses a frame.
+void a_slow_line() {
+  constexpr int kFrames = 48;
+  Run run = fork().build(depth(2));
+  std::thread frames([&run] {
+    try {
+      for (int frame = 0; frame < kFrames; ++frame) {
+        push_scatter(run, frame);
+      }
+      run.close_input();
+    } catch (const std::exception&) { // stopped below, where the pulls failed
+    }
+  });
+  std::string wrong;
+  int ahead = 0;
+  int slow = 0;
+  int whole = 0;
+  const auto next = [&](const std::string& output, int& frame, int ms) {
+    Sample result;
+    PullError error;
+    const PullStatus status = run.pull(output, ms, result, &error);
+    if (status == PullStatus::Ok) {
+      bt::require(result.frame_id == frame, output + ": frame " + std::to_string(result.frame_id) +
+                                                " for " + std::to_string(frame));
+      ++frame;
+    }
+    return status == PullStatus::Ok;
+  };
+  try {
+    while (next("out", ahead, ahead == 0 ? kSoonMs : 1000)) {
+    }
+    std::cout << "[INFO] with nobody at the other two, one line gave " << ahead << " of " << kFrames
+              << " frames\n";
+    bt::require(ahead >= 8 && ahead < kFrames, "it waits for the others");
+    while (slow < kFrames) {
+      bt::require(next("second", slow, kSoonMs) && next("whole", whole, kSoonMs), "a slow line");
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      while (ahead < kFrames && next("out", ahead, 0)) {
+      }
+    }
+    while (ahead < kFrames) {
+      bt::require(next("out", ahead, kSoonMs), "the fast line");
+    }
+  } catch (const std::exception& e) {
+    wrong = e.what();
+    run.stop();
+  }
+  frames.join();
+  bt::require(wrong.empty(), "every frame, in order: " + wrong + " " + run.last_error());
+  for (const std::string output : {"out", "second", "whole"}) {
+    require_closed(run, output + ", all frames pulled", output);
+  }
+  run.close();
+}
+
 // Inputs pushed by threads of their own; the Run is stopped after the first results, with frames in
 // the Combine, in front of the Node and in it.
 void stopped_at_work(const std::function<Graph()>& app = plain) {
@@ -541,7 +625,7 @@ Graph with_model(Graph app, const Graph& from, const Model& model) {
 Graph behind_combine(const Graph& behind) {
   Graph app;
   Graph join = graphs::Combine(kScatterInputs, "in");
-  for (const std::string& name : {"count", "features", "xy"}) {
+  for (const std::string name : {"count", "features", "xy"}) {
     Graph source(name);
     source.add(nodes::Input(name, bt::input_options()));
     app.connect(source, join);
@@ -627,12 +711,14 @@ int main(int argc, char** argv) {
     row("by_frame", [&] { by_frame(reference); });
     row("by_pts", [&] { by_pts(reference); });
     row("lines", [&] { lines(reference); });
+    row("beside", [&] { beside(reference); });
     row("alone", [&] { alone(reference); });
     row("not_what_the_node_takes", not_what_the_node_takes);
     if (sima_test::on_dataflow()) {
       row("stamps", [] { stamps(); });
       row("shapes", shapes);
       row("one_input_behind", one_input_behind);
+      row("a_slow_line", a_slow_line);
       row("stopped_at_work", [] { stopped_at_work(); });
       row("measured", [] { measured(); });
     }
