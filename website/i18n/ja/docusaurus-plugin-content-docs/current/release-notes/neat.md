@@ -57,6 +57,7 @@ SiMa.ai Neat Library のリリースノート。
 - `Graph` のノード間に置いた `Queue` は Dataflow バックエンドで動作します。`QueueOptions::max_buffers` 個の項目を保持し、未設定の場合は最大 10 MB、最大 200 個を保持します。名前のない Combine のブランチには、GStreamer バックエンドと同様に、そのノードの名前が付きます。
 - `GraphLinkPolicy::RealtimeLatestByStream` が、Dataflow バックエンドで `Input` またはノードと複数の出力の間のリンクでも動作するようになりました。以前は `Graph::build` で拒否されていました。[ライブフラグメントを接続する](/develop-apps/development-workflow/graph#connect-live-fragments)を参照してください。
 - Dataflow バックエンドのモデルが、push した `I420` と `GRAY8` の画像、および行に余白のある `RGB`、`BGR`、`GRAY8` の画像を、GStreamer バックエンドと同様に受け取ります。`preprocess.color_convert.input_format` を設定してください。`GRAY8` では `output_format` も設定します。以前は `Graph::build` で拒否されていました。
+- 名前のない `Input` が複数ある `Graph` が、GStreamer バックエンドと同様に Dataflow バックエンドでもビルドできます。最初の 1 つの名前は `input` です。名前を指定しない `push` は拒否され、名前の一覧が示されます。すべての `Input` に push するには、それぞれに名前を付けてください。
 - `stages::Preproc`、`Infer`、`MLA`、`BoxDecode`、`Postprocess` が Dataflow バックエンドで動作します。プログラムが作成したヘッドも使用できます。前段に画像ステージのないボックスデコードにプッシュしたテンソルは、各フレームが示す画像ジオメトリ（`Semantic::preprocess`）でデコードされ、ジオメトリはフレームごとに変わってもかまいません。デコードに必要な情報を示さないフレームは、プッシュ時に拒否されます。これらの呼び出しの結果は、いくつでも保持できます。`stages::Preproc` は関心領域のリストも受け付けます。[Preproc ROI リスト](/reference/preproc_roi)を参照してください。
 - `Input` の直後に置いた `groups::mla(model)` は、Dataflow バックエンドでも MLA の入力バッファをバイトストリーム（`ByteFormat::Raw`）として受け取ります。サイズの異なるテンソルは `Graph::build` で拒否され、モデルに必要なバイト数が示されます。
 

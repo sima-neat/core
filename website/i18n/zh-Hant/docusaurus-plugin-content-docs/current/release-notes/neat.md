@@ -57,6 +57,7 @@ SiMa.ai Neat Library 的版本資訊。
 - `Graph` 節點之間的 `Queue` 可在 Dataflow 後端執行。它會保留 `QueueOptions::max_buffers` 個項目；未設定時最多保留 10 MB 且最多 200 個項目。沒有名稱的 Combine 分支會使用其節點的名稱，與 GStreamer 後端相同。
 - `GraphLinkPolicy::RealtimeLatestByStream` 可在 Dataflow 後端用於 `Input` 或節點與多個輸出之間的連結。先前 `Graph::build` 會拒絕。請參閱[連接即時片段](/develop-apps/development-workflow/graph#connect-live-fragments)。
 - Dataflow 後端上的模型可接受您 push 的 `I420` 與 `GRAY8` 影像，以及資料列含填補的 `RGB`、`BGR` 與 `GRAY8` 影像，與 GStreamer 後端相同。請設定 `preprocess.color_convert.input_format`；若為 `GRAY8`，也請設定 `output_format`。先前 `Graph::build` 會拒絕它們。
+- 含有多個未命名 `Input` 的 `Graph` 可在 Dataflow 後端建置，與 GStreamer 後端相同。第一個名為 `input`；未指定名稱的 `push` 會遭拒絕並列出名稱。若要使用所有 `Input`，請為每個指定名稱。
 - `stages::Preproc`、`Infer`、`MLA`、`BoxDecode` 與 `Postprocess` 可在 Dataflow 後端上執行，也可使用您的程式自行建立的輸出頭。若邊界框解碼前方沒有影像階段，您推送的張量會依每個影格所述的影像幾何（`Semantic::preprocess`）解碼，且該幾何可隨影格變動；未說明解碼所需資訊的影格會在推送時遭拒絕。這些呼叫的結果，您想保留多少個都可以。`stages::Preproc` 也接受感興趣區域清單：請參閱 [Preproc ROI 清單](/reference/preproc_roi)。
 - 直接位於 `Input` 後方的 `groups::mla(model)`，在 Dataflow 後端上同樣接受以位元組串流（`ByteFormat::Raw`）表示的 MLA 輸入緩衝區。大小不符的張量會在 `Graph::build` 時遭拒絕，並指出模型所需的位元組數。
 

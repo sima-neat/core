@@ -210,19 +210,6 @@ void ambiguous_input_is_refused() {
   simaai::neat::Graph ambiguous_inputs;
   ambiguous_inputs.connect(input_a, sink_a);
   ambiguous_inputs.connect(input_b, sink_b);
-  if (sima_test::on_dataflow()) {
-    // Refused at the build, which says what to name. GStreamer builds it, and then only its first
-    // Input can be pushed into by name.
-    std::string said;
-    try {
-      (void)ambiguous_inputs.build();
-    } catch (const std::exception& e) {
-      said = e.what();
-    }
-    require_contains(said, "2 Inputs without a name: give each a name, such as nodes::Input(",
-                     "the build should name the ambiguous inputs");
-    return;
-  }
   simaai::neat::Run ambiguous_input_run = ambiguous_inputs.build();
   bool push_threw = false;
   try {
@@ -235,6 +222,22 @@ void ambiguous_input_is_refused() {
                      "ambiguous input diagnostic should name default input ambiguity");
   }
   require(push_threw, "ambiguous connected Graph input should fail closed");
+  // The first of them has the default name, and its item comes out at the first Output.
+  require(ambiguous_input_run.input_names() == std::vector<std::string>{"input"},
+          "only one Input without a name can be reached");
+  require(ambiguous_input_run.output_names() == std::vector<std::string>{"output", "output_2"},
+          "the Outputs without a name are numbered");
+  require(ambiguous_input_run.push("input", simaai::neat::TensorList{push_tensor}),
+          "push by the default name: " + ambiguous_input_run.last_error());
+  simaai::neat::Sample first;
+  simaai::neat::PullError unnamed;
+  require(ambiguous_input_run.pull(1000, first, &unnamed) == simaai::neat::PullStatus::Error,
+          "a pull without a name should fail closed");
+  require_contains(unnamed.message, "no unambiguous default output",
+                   "ambiguous output diagnostic should name default output ambiguity");
+  require(ambiguous_input_run.pull("output", 5000, first) == simaai::neat::PullStatus::Ok,
+          "the first Input feeds the first Output: " + ambiguous_input_run.last_error());
+  ambiguous_input_run.close_input();
   ambiguous_input_run.stop();
 }
 

@@ -1053,20 +1053,6 @@ void refusals_name_a_way_out() {
     require(pull_one(run, "out", 2000ms, "link stream_id").stamp().stream_name == "cam0",
             "of a TensorList too");
   }
-  // Two Inputs that the program gave no name: not a name it never wrote.
-  Graph g;
-  g.connect(nodes::Input(floats_in), nodes::Output("x"));
-  g.connect(nodes::Input(floats_in), nodes::Output("y"));
-  // The build's error has no code: validate gives the one of a graph's shape.
-  (void)sima_test::validated(g, error_codes::kPipelineShape, "two Inputs without a name");
-  std::string said;
-  try {
-    (void)g.build(dataflow());
-  } catch (const std::exception& e) {
-    said = e.what();
-  }
-  require_contains(said, "the graph has 2 Inputs without a name: give each a name",
-                   "two Inputs without a name");
 }
 
 void graphs_not_carried() {

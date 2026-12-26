@@ -2192,10 +2192,12 @@ Qualification qualify(const DataflowGraphView& view) {
 // else, for each named fragment holding it, the fragment's name when it is the fragment's only
 // public Input, or that name and its index among them ("frames_1", add_fragment_named_candidates);
 // kept only when the Graph lists it (its prune to Graph::inputs()). Sorted. `inputs` are the public
-// Inputs' vertices.
+// Inputs' vertices. A default name goes to the first Input that takes it (`taken`: every name so
+// far): of several Inputs without a name only one can be pushed into.
 std::vector<std::string> input_names(const DataflowGraphView& view,
                                      const std::vector<std::size_t>& inputs, std::size_t vertex,
-                                     const std::vector<std::string>& listed) {
+                                     const std::vector<std::string>& listed,
+                                     std::set<std::string>& taken) {
   std::vector<std::string> names;
   const auto* input = dynamic_cast<const Input*>(view.vertices[vertex].get());
   if (input && !input->endpoint_name().empty()) {
@@ -2217,7 +2219,10 @@ std::vector<std::string> input_names(const DataflowGraphView& view,
             ++count;
           }
         }
-        names.push_back(count > 1U ? named.name + "_" + std::to_string(index) : named.name);
+        const std::string name = count > 1U ? named.name + "_" + std::to_string(index) : named.name;
+        if (user_named || !taken.contains(name)) {
+          names.push_back(name);
+        }
       }
     }
   }
@@ -2226,6 +2231,7 @@ std::vector<std::string> input_names(const DataflowGraphView& view,
   });
   std::sort(names.begin(), names.end());
   names.erase(std::unique(names.begin(), names.end()), names.end());
+  taken.insert(names.begin(), names.end());
   return names;
 }
 
@@ -3254,25 +3260,11 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
   const std::vector<std::string> listed_inputs = graph.inputs();
   config.inputs.resize(q.inputs.size());
   config.outputs.resize(q.outputs.size());
+  std::set<std::string> taken;
   for (std::size_t i = 0; i < q.inputs.size(); ++i) {
-    config.inputs[i].names = input_names(view, q.inputs, q.inputs[i], listed_inputs);
+    config.inputs[i].names = input_names(view, q.inputs, q.inputs[i], listed_inputs, taken);
   }
   const std::string shared = shared_input_name(config.inputs);
-  // Inputs without a name share their default one, which the program never wrote.
-  std::size_t unnamed = 0;
-  for (std::size_t i = 0; i < q.inputs.size(); ++i) {
-    const auto* input = dynamic_cast<const Input*>(view.vertices[q.inputs[i]].get());
-    const bool counts = input && input->endpoint_name().empty() &&
-                        std::ranges::any_of(config.inputs[i].names, [&](const std::string& name) {
-                          return shared.find("'" + name + "'") != std::string::npos;
-                        });
-    unnamed += counts ? 1U : 0U;
-  }
-  if (unnamed > 1) {
-    throw std::runtime_error("the graph has " + std::to_string(unnamed) +
-                             " Inputs without a name: give each a name, such as "
-                             "nodes::Input(\"left\"), and push to it by that name");
-  }
   if (!shared.empty()) {
     throw std::runtime_error(shared);
   }
