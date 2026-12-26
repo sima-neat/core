@@ -4,6 +4,7 @@
 #include "pipeline/Graph.h"
 #include "pipeline/Run.h"
 #include "pipeline/TensorCore.h"
+#include "support/pull_sample.h"
 #include "test_utils.h"
 
 #include <cctype>
@@ -95,17 +96,17 @@ struct GraphOutputs {
 GraphOutputs pull_graph_outputs(simaai::neat::Run& run, bool stop_on_error = false) {
   GraphOutputs outputs;
   for (int i = 0; i < 256; ++i) {
-    if (auto sample = run.pull("tokens", 250)) {
+    if (auto sample = sima_test::pull_sample(run, "tokens", 250)) {
       outputs.tokens += sample_text(*sample);
       outputs.token_samples += 1;
       continue;
     }
-    if (auto sample = run.pull("done", 10)) {
+    if (auto sample = sima_test::pull_sample(run, "done", 10)) {
       outputs.done = *sample;
       outputs.saw_done = true;
       break;
     }
-    if (auto sample = run.pull("error", 10)) {
+    if (auto sample = sima_test::pull_sample(run, "error", 10)) {
       outputs.error = sample_text(*sample);
       outputs.saw_error = true;
       if (stop_on_error) {

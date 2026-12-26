@@ -3,6 +3,7 @@
 #include "genai_test_utils.h"
 #include "pipeline/Graph.h"
 #include "pipeline/Run.h"
+#include "support/pull_sample.h"
 #include "test_utils.h"
 
 #include <cmath>
@@ -176,21 +177,21 @@ struct GraphOutputs {
 GraphOutputs pull_graph_outputs(simaai::neat::Run& run, bool stop_on_error = false) {
   GraphOutputs outputs;
   for (int i = 0; i < 64; ++i) {
-    if (auto sample = run.pull("tokens", 500)) {
+    if (auto sample = sima_test::pull_sample(run, "tokens", 500)) {
       outputs.tokens += sample_text(*sample);
       continue;
     }
-    if (auto sample = run.pull("done", 10)) {
+    if (auto sample = sima_test::pull_sample(run, "done", 10)) {
       outputs.done = *sample;
       outputs.saw_done = true;
       if (outputs.tokens.empty()) {
-        if (auto trailing_token = run.pull("tokens", 500)) {
+        if (auto trailing_token = sima_test::pull_sample(run, "tokens", 500)) {
           outputs.tokens += sample_text(*trailing_token);
         }
       }
       break;
     }
-    if (auto sample = run.pull("error", 10)) {
+    if (auto sample = sima_test::pull_sample(run, "error", 10)) {
       outputs.error = sample_text(*sample);
       outputs.saw_error = true;
       if (stop_on_error) {

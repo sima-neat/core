@@ -4,6 +4,7 @@
 #include "pipeline/Graph.h"
 #include "pipeline/Run.h"
 #include "pipeline/TensorCore.h"
+#include "support/pull_sample.h"
 #include "test_utils.h"
 
 #include <opencv2/imgcodecs.hpp>
@@ -124,22 +125,22 @@ struct GraphOutputs {
 GraphOutputs pull_until_done_or_error(simaai::neat::Run& run) {
   GraphOutputs outputs;
   for (int i = 0; i < 256; ++i) {
-    if (auto sample = run.pull("tokens", 250)) {
+    if (auto sample = sima_test::pull_sample(run, "tokens", 250)) {
       outputs.tokens += sample_text(*sample);
       outputs.token_samples += 1;
       continue;
     }
-    if (auto sample = run.pull("encoded", 10)) {
+    if (auto sample = sima_test::pull_sample(run, "encoded", 10)) {
       outputs.encoded = *sample;
       outputs.saw_encoded = true;
       continue;
     }
-    if (auto sample = run.pull("done", 10)) {
+    if (auto sample = sima_test::pull_sample(run, "done", 10)) {
       outputs.done = *sample;
       outputs.saw_done = true;
       break;
     }
-    if (auto sample = run.pull("error", 10)) {
+    if (auto sample = sima_test::pull_sample(run, "error", 10)) {
       outputs.error = sample_text(*sample);
       outputs.saw_error = true;
       break;
@@ -150,10 +151,10 @@ GraphOutputs pull_until_done_or_error(simaai::neat::Run& run) {
 
 simaai::neat::Sample pull_encoded(simaai::neat::Run& run) {
   for (int i = 0; i < 16; ++i) {
-    if (auto sample = run.pull("encoded", 60000)) {
+    if (auto sample = sima_test::pull_sample(run, "encoded", 60000)) {
       return *sample;
     }
-    if (auto sample = run.pull("error", 10)) {
+    if (auto sample = sima_test::pull_sample(run, "error", 10)) {
       throw std::runtime_error("GenAI graph VLM image input emitted error: " +
                                sample_text(*sample));
     }

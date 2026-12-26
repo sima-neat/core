@@ -254,6 +254,14 @@ def _bundle_field_text(bundle, name):
   raise AssertionError(f"missing bundle field: {name}")
 
 
+def _pull(run, output, timeout_ms):
+  """The next Sample of `output`, or None on a Timeout or once the output is Closed."""
+  status, sample, error = run.pull_status(output, timeout_ms)
+  if status == pyneat.PullStatus.Error:
+    raise RuntimeError(f"{output}: {error.code}: {error.message}")
+  return sample if status == pyneat.PullStatus.Ok else None
+
+
 def _pull_public_language_outputs(run, stop_on_error=False):
   tokens = []
   done = None
@@ -261,21 +269,21 @@ def _pull_public_language_outputs(run, stop_on_error=False):
   token_samples = 0
 
   for _ in range(256):
-    sample = run.pull("tokens", 250)
+    sample = _pull(run, "tokens", 250)
     if sample is not None:
       tokens.append(sample.to_text())
       token_samples += 1
       continue
-    sample = run.pull("done", 10)
+    sample = _pull(run, "done", 10)
     if sample is not None:
       done = sample
       if token_samples == 0:
-        trailing_token = run.pull("tokens", 500)
+        trailing_token = _pull(run, "tokens", 500)
         if trailing_token is not None:
           tokens.append(trailing_token.to_text())
           token_samples += 1
       break
-    sample = run.pull("error", 10)
+    sample = _pull(run, "error", 10)
     if sample is not None:
       error = sample.to_text()
       if stop_on_error:
@@ -286,10 +294,10 @@ def _pull_public_language_outputs(run, stop_on_error=False):
 
 def _pull_public_encoded(run):
   for _ in range(16):
-    sample = run.pull("encoded", 60000)
+    sample = _pull(run, "encoded", 60000)
     if sample is not None:
       return sample
-    sample = run.pull("error", 10)
+    sample = _pull(run, "error", 10)
     if sample is not None:
       raise AssertionError(f"image input emitted error: {sample.to_text()}")
   raise AssertionError("image input did not emit encoded")
